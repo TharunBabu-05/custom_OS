@@ -119,13 +119,32 @@ static void dma_scratch(void)
     struct mmu_translation t;
     l.dma_scratch=l.text_start+0x95000;
     assert(mmu_plan_make(&m,MMU_PI5,&l,&p)==MMU_OK && mmu_tables_build(tables,l.tables,&p)==MMU_OK);
-    assert(mmu_lookup(tables,l.dma_scratch,&t) && t.level==3 && t.kind==MMU_DMA_WB && t.physical==l.dma_scratch);
+    assert(mmu_lookup(tables,l.dma_scratch,&t) && t.level==3 && t.kind==MMU_WB && t.physical==l.dma_scratch);
     assert((t.descriptor&~MMU_OUTPUT_MASK)==0x006000000000070bULL);
     assert(mmu_plan_range(&p,l.dma_scratch-4096,4096,MMU_RW) && mmu_plan_range(&p,l.dma_scratch+4096,4096,MMU_RW));
     assert(!mmu_plan_range(&p,l.dma_scratch,4096,MMU_RW));
     l.dma_scratch=l.tables;
     assert(mmu_plan_make(&m,MMU_PI5,&l,&p)!=MMU_OK);
     puts("PASS: isolated write-back DMA scratch with non-cacheable neighbors and EL1 RW/XN permissions");
+}
+static void cache_pools(void)
+{
+    struct memory_map m=ram(true);
+    struct mmu_layout l=layout(true);
+    struct mmu_plan p;
+    struct mmu_translation t;
+    uint64_t length=PAGE_POOL_PAGES*PAGE_SIZE,heap=0x400000,dma=0x500000;
+    m.pools[PAGE_POOL_HEAP]=(struct memory_range){heap,length};
+    m.pools[PAGE_POOL_DMA]=(struct memory_range){dma,length};
+    assert(mmu_plan_make(&m,MMU_PI5,&l,&p)==MMU_OK && mmu_tables_build(tables,l.tables,&p)==MMU_OK);
+    assert(mmu_lookup(tables,heap+length-1,&t) && t.kind==MMU_WB && (t.descriptor&~MMU_OUTPUT_MASK)==0x006000000000070bULL);
+    assert(mmu_lookup(tables,heap+length,&t) && t.kind==MMU_RW);
+    assert(mmu_lookup(tables,dma,&t) && t.kind==MMU_RW && mmu_plan_range(&p,dma,(size_t)length,MMU_RW));
+    assert(!mmu_plan_range(&p,heap-4096,8192,MMU_RW));
+    m.pools[PAGE_POOL_DMA].base=heap;assert(mmu_plan_make(&m,MMU_PI5,&l,&p)!=MMU_OK);
+    m.pools[PAGE_POOL_DMA].base=dma;
+    m.framebuffer=(struct memory_range){heap+4096,4096};assert(mmu_plan_make(&m,MMU_PI5,&l,&p)!=MMU_OK);
+    puts("PASS: write-back heap leaves stay NX and separate from the DMA pool and framebuffer.");
 }
 int main(void)
 {
@@ -135,5 +154,5 @@ int main(void)
     assert(!mmu_page_descriptor(0x48000,MMU_NONE));
     SYSTEM_INFO system;GetSystemInfo(&system);size_t rounded=(sizeof(*tables)+4095)&~(size_t)4095;
     unsigned char *allocation=VirtualAlloc(NULL,rounded+4096,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);assert(allocation && system.dwPageSize==4096);DWORD old;assert(VirtualProtect(allocation+rounded,4096,PAGE_NOACCESS,&old));tables=(struct mmu_tables *)allocation;
-    profiles();invalid();controls_and_faults();task_guards();dma_scratch();assert(VirtualFree(allocation,0,MEM_RELEASE));return 0;
+    profiles();invalid();controls_and_faults();task_guards();dma_scratch();cache_pools();assert(VirtualFree(allocation,0,MEM_RELEASE));return 0;
 }

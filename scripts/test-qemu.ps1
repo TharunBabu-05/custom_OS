@@ -28,7 +28,7 @@ function Run-Case([string]$Name,[string]$Cpu,[int]$MemoryMB,[string[]]$Commands,
         $started=$true
         $stdout=$process.StandardOutput.ReadToEndAsync()
         $stderr=$process.StandardError.ReadToEndAsync()
-        Start-Sleep -Milliseconds 800
+        Start-Sleep -Milliseconds 2800
         if ($process.HasExited) { throw $stderr.Result }
         $mathSeen=@{}
         foreach ($line in $Commands) {

@@ -5,7 +5,7 @@
 #define MMU_MAIR 0xff4400ULL /* Device-nGnRnE, Normal NC, Normal WB. */
 #define MMU_OUTPUT_MASK 0x0000fffffffff000ULL
 enum { MMU_MAX_REGIONS=64, MMU_TABLE_PAGES=32 };
-enum mmu_kind { MMU_NONE,MMU_RW,MMU_RX,MMU_RO,MMU_DEVICE,MMU_DMA_WB };
+enum mmu_kind { MMU_NONE,MMU_RW,MMU_RX,MMU_RO,MMU_DEVICE,MMU_WB };
 enum mmu_profile { MMU_QEMU,MMU_PI5 };
 enum mmu_result { MMU_OK,MMU_ARGUMENT,MMU_RAM,MMU_OVERLAP,MMU_LIMIT,MMU_TABLE_FULL,MMU_CPU,MMU_STATE };
 struct mmu_region { uint64_t base,size;enum mmu_kind kind; };
@@ -38,6 +38,7 @@ const char *mmu_kind_text(enum mmu_kind);
 bool mmu_enabled(void);
 bool mmu_ensure_enabled(void);
 bool mmu_enable_secondary(void);
+bool mmu_writeback_active(void);
 /* Global-map changes still require the flushing root switch. */
 void mmu_switch_root(uint64_t ttbr0);
 /* TCR.AS=0 and TCR.A1=0. Kernel uses tag 0, private mappings use nG. */
@@ -54,7 +55,7 @@ bool mmu_dma_buffer(uint64_t physical,size_t bytes);
 unsigned mmu_dma_cache_begin(uint64_t physical);
 void mmu_dma_cache_handoff(uint64_t physical,unsigned stride);
 void mmu_dma_cache_receive(uint64_t physical,unsigned stride);
-void mmu_dma_cache_end(uint64_t physical,unsigned stride);
+void mmu_dma_cache_end(uint64_t physical,unsigned stride,bool quiesced);
 void mmu_setup(const char *board,uintptr_t dtb);
 bool mmu_command(const char *line);
 uintptr_t mmu_handle_probe_abort(uint64_t esr,uintptr_t pc,uintptr_t far);

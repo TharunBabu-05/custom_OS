@@ -92,9 +92,9 @@ bool network_worker_stop(void)
     return state==WORKER_IDLE;
 }
 
-bool network_worker_dma_alloc(uint64_t *physical)
+bool network_worker_dma_alloc(struct memory_range window,uint64_t *physical)
 {
-    if (state!=WORKER_IDLE || dma_owned || !page_alloc(physical)) { return false; }
+    if (state!=WORKER_IDLE || dma_owned || !page_pool_alloc(PAGE_POOL_DMA,1,window,physical)) { return false; }
     dma_page=*physical;dma_owned=true;
     return true;
 }
@@ -148,7 +148,8 @@ bool network_worker_cleanup_test(void)
 {
     struct app_args args;
     uint64_t physical;
-    if (!app_args_parse("/boot/SLEEP.ELF 250",&args) || !network_worker_dma_alloc(&physical)) { return false; }
+    if (!app_args_parse("/boot/SLEEP.ELF 250",&args) ||
+        !network_worker_dma_alloc((struct memory_range){0,PMM_ADDRESS_LIMIT},&physical)) { return false; }
     if (!network_worker_start(cleanup_test_entry,&physical)) {
         (void)network_worker_dma_free(physical);
         return false;

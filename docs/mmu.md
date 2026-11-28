@@ -111,7 +111,7 @@ The prepared pool becomes read-only and is never rebuilt while active.
 The linker page-aligns text/rodata boundaries and adds a reserved, unmapped
 4 KiB page immediately below the existing 64 KiB boot stack.
 
-**I/D caches stay off.** Keeping RAM and page-table walks non-cacheable avoids
+**Default profile.** Keeping RAM and page-table walks non-cacheable with I/D caches off avoids
 introducing DMA cache-maintenance requirements into the existing driver path
 in the same phase. USB still validates the firmware DMA window, additionally
 accepts only MMU-off or our verified identity profile, and checks that DMA

@@ -1,6 +1,7 @@
 #include "console.h"
 #include "cpu.h"
 #include "memory.h"
+#include "mmu.h"
 #include <string.h>
 
 enum { SLOT_COUNT=16, MAX_RUN_PAGES=256 };
@@ -152,12 +153,45 @@ static void benchmark(void)
                                      "FAIL: memory benchmark data or page release.\n");
 }
 
+static bool cache_copy(uint64_t physical,uint64_t *ticks)
+{
+    unsigned char *source=(void *)(uintptr_t)physical,*target=source+PAGE_SIZE;
+    for (size_t i=0;i<PAGE_SIZE;++i) { source[i]=(unsigned char)(i*31+i/256); }
+    memset(target,0,PAGE_SIZE);
+    uint64_t start=timer_ticks();
+    for (unsigned i=0;i<128;++i) { memcpy(target,source,PAGE_SIZE); }
+    *ticks=timer_ticks()-start;
+    return check_page(target,source,0);
+}
+
+static void cache_benchmark(void)
+{
+    if (!mmu_writeback_active()) { console_write("cachebench requires the ouros.cache=wb boot profile.\n");return; }
+    uint64_t nc,wb,nc_ticks,wb_ticks;
+    if (!page_alloc_run(2,&nc)) { console_write("cachebench needs two ordinary pages.\n");return; }
+    if (!page_pool_alloc(PAGE_POOL_HEAP,2,(struct memory_range){0,PMM_ADDRESS_LIMIT},&wb)) {
+        console_write(page_free_run(nc,2) ? "cachebench needs two write-back pages.\n" : "FAIL: cachebench scratch release.\n");return;
+    }
+    bool ok=mmu_dma_buffer(nc,2*PAGE_SIZE) && !mmu_dma_buffer(wb,2*PAGE_SIZE);
+    ok&=cache_copy(nc,&nc_ticks);ok&=cache_copy(wb,&wb_ticks);
+    ok&=page_free_run(nc,2);ok&=page_free_run(wb,2);
+    console_write("Cache benchmark copy_bytes=");console_u64(128*PAGE_SIZE);
+    console_write(" counter_hz=");console_u64(timer_frequency());
+    console_write(" nc_ticks=");console_u64(nc_ticks);console_write(" wb_ticks=");console_u64(wb_ticks);console_write("\n");
+    console_write(ok ? "PASS: cache benchmark verified data, DMA exclusion and scratch release.\n" :
+                       "FAIL: cache benchmark data, mapping or scratch release.\n");
+}
+
 bool page_monitor_command(const char *line)
 {
     if (word(&line,"pagerun")) { allocate(line,false); }
     else if (word(&line,"membench")) {
         if (*line) { console_write("Usage: membench\n"); }
         else { benchmark(); }
+    }
+    else if (word(&line,"cachebench")) {
+        if (*line) { console_write("Usage: cachebench\n"); }
+        else { cache_benchmark(); }
     }
     else if (word(&line,"pagealloc")) { allocate(line,true); }
     else if (word(&line,"pagetrim")) { release_pages(line,true); }

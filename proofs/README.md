@@ -1,5 +1,10 @@
 # Real Raspberry Pi 5 proof
 
+The Pi retired all 15 assigned ASIDs after four concurrent heap checks
+and eight image replacements. The switch benchmark took 38,138 ticks
+with full invalidation and 16,792 ticks with tags. The global remap and
+storage checks passed. [ASID capture](pi5-asids-2026-11-28.txt)
+
 Three `membench` runs passed on the Pi. The page copy and fill checks
 released both scratch pages every time. The legacy firmware supplied the
 DTB at `0x200000` and OurOS reported it at `0x02000000` after relocation.

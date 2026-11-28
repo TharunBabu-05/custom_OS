@@ -1,0 +1,41 @@
+User-supplied Raspberry Pi 5 serial excerpt, received 2026-11-28.
+Board: rpi5-header. USB boot, v5 /data generation 5 with both banks valid.
+
+> asidinfo
+EL0 ASIDs bits=8 kernel=0 in_use=0 limit=12 assignments=1 reuses=0 mapping_invalidations=2 retirements=1
+> asidbench
+ASID benchmark switches=512 counter_hz=54000000 flush_ticks=38138 tagged_ticks=16792
+PASS: ASID switch benchmark restored the kernel root.
+> smpstart
+Secondary CPU 0x0000000000000100 online at EL1, entered EL2.
+Secondary CPU 0x0000000000000200 online at EL1, entered EL2.
+Secondary CPU 0x0000000000000300 online at EL1, entered EL2.
+Secondary CPUs online=3
+> smpirq on
+Secondary SGI routes ready.
+> appmulti /boot/HEAPCHK.ELF /boot/HEAPCHK.ELF /boot/HEAPCHK.ELF /boot/HEAPCHK.ELF
+PASS: user malloc/calloc/realloc/free alignment, shared small pages, zeroed growth, failure retention, invalid pointers, record/quota limits and complete cleanup.
+PASS: user malloc/calloc/realloc/free alignment, shared small pages, zeroed growth, failure retention, invalid pointers, record/quota limits and complete cleanup.
+PASS: user malloc/calloc/realloc/free alignment, shared small pages, zeroed growth, failure retention, invalid pointers, record/quota limits and complete cleanup.
+PASS: user malloc/calloc/realloc/free alignment, shared small pages, zeroed growth, failure retention, invalid pointers, record/quota limits and complete cleanup.
+Multicore EL0 workers=3 peak=4 rounds=44 overlapping_pairs=102 measured_peak=4
+App resources restored; monitor ready.
+> appterm 20 /boot/EXECCHK.ELF
+PASS: failed exec retained the original process, stack and open handle; invalid buffers/argv/ELF/paths refused.
+PASS: exec retained PID/cwd/handle cursor and arguments; eight images used fresh stacks and preserved resources.
+App resources restored; monitor ready.
+> asidinfo
+EL0 ASIDs bits=8 kernel=0 in_use=0 limit=12 assignments=15 reuses=11 mapping_invalidations=98 retirements=15
+> smptlb map
+SMP map CPUs A/unmapped/B/revoked/restored=4/4/4/4/4
+PASS: SMP remap, EL1 read-only and EL0 denial, roots and pages restored.
+> smpirq off
+Secondary SGI routes released.
+> smpstop
+Secondary CPU stacks released.
+> storagetest
+PASS: read-only storage sectors=512 fnv1a32=0x00000000e4d803dc
+> datacheck
+Mounted /data bank=0 generation=5
+bank=0 status=valid generation=5 matches_mounted=yes
+bank=1 status=valid generation=4

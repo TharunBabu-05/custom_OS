@@ -72,7 +72,7 @@ static bool initialize(void)
 {
     (void)irq_save();
     if (controller.attempted) { console_write(controller.ready && !failed ? "IRQ controller already initialized.\n" : "IRQ initialization already attempted/failed; reboot before retry.\n");return controller.ready && !failed; }
-    if (cpu_el()!=1 || !mmu_dma_compatible()) { console_write("IRQ init refused: requires EL1 and caches-off known memory profile.\n");return false; }
+    if (cpu_el()!=1 || !mmu_dma_compatible()) { console_write("IRQ init refused: requires EL1 and a verified memory profile.\n");return false; }
     struct gic_description description;
     if (!gic_discover(board,(const void *)dtb,0x200000,&description)) { console_write("IRQ init refused: unsupported DT GICv2/timer profile.\n");return false; }
     const struct resource_range claims[]={

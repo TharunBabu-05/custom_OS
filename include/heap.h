@@ -17,6 +17,8 @@ struct heap_stats {
  * Pages come from the PMM and use identity addresses (MMU off or identity profile).
  * Repeated init preserves all live allocations. No allocations at init. */
 bool heap_init(void);
+/* Pick a PMM-backed allocator before initialized heap pages exist. */
+bool heap_init_with_pages(bool (*allocate)(uint64_t *physical));
 /* 1..4096 bytes, rounded to a power-of-two class, 16-byte alignment.
  * New allocations (including spare capacity) are zeroed. */
 void *kmalloc(size_t bytes);

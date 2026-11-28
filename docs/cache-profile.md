@@ -1,0 +1,39 @@
+# Write-back heap and DMA pools
+
+The default boot uses the existing non-cacheable RAM profile. Add
+`ouros.cache=wb` once to firmware boot arguments to select the test profile.
+On Pi 5, the argument goes on the existing `CMDLINE.TXT` line. `image-rpi5.ps1
+-WriteBack` generates a full image with the argument set. A boot-file update
+preserves an existing `CMDLINE.TXT`.
+
+The test profile enables the D-cache on the boot CPU and started workers.
+It reserves 128 pages for the kernel heap and 128 separate non-cacheable
+pages for device DMA. Pool pages count in PMM statistics and are available
+only through the selected pool allocator. The PMM places the DMA pool below
+4 GiB and drivers additionally check their reachable bus window. Both pools
+avoid firmware reservations, the kernel, bitmap, DTB and framebuffer. The
+default profile is selected if either pool cannot be reserved.
+
+Only CPU heap pages and the RP1 test scratch have Normal-WB mappings in the
+test profile. Heap objects include RAMFS file data and VFS allocations.
+Normal allocations, user memory, page tables, CPU startup data and
+framebuffer scanout retain Normal-NC attributes. The instruction cache
+stays off. [Arm memory aliasing and cacheability](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/Learn%20the%20Architecture/Armv8-A%20memory%20model%20guide.pdf?revision=58b1dd0a-3800-4218-b21a-f95a0332034c)
+
+| Device path | Memory and ownership |
+| --- | --- |
+| Pi xHCI storage and accessory tests | Rings, descriptors and transfer buffers use contiguous NC pool pages. The driver checks resource ownership, bus reachability and mapping attributes before publishing DMA addresses. |
+| RP1 GEM | Descriptor and frame buffers use the NC pool, including wired background sessions. The driver checks the 32-bit bus limit and releases its page after verified controller cleanup. |
+| RP1 DMA diagnostic | The default test workspace stays NC. The `cached` workspace has its own WB page. It cleans and invalidates before submission, and invalidates after verified device completion or quiescence. Unverified quiescence retains the workspace and claims until reboot. |
+| Pi firmware mailbox and QEMU virtio block | Static NC buffers retain the original backing and lifetime. |
+| QEMU xHCI | Uses the DMA pool in the WB profile and a reserved NC workspace in the default profile. |
+| Pi SDIO Wi-Fi and microSD reads | The implemented transports use programmed I/O through controller registers. |
+
+`cacheinfo` shows the active cache bits and each pool's free page count.
+`cachebench` times the same aligned copy from NC and WB scratch pages,
+verifies the results, confirms that WB scratch fails the DMA buffer check,
+and returns both allocations. Native tests cover exhaustion, reachable
+ranges, malformed reservations and page attributes. The QEMU cache suite
+boots the profile, runs SMP memory checks, checks live xHCI pool ownership,
+writes a v5 marker, and verifies it after reopening the disk. Physical USB,
+RP1, network and power-cut acceptance require a Pi run of this profile.

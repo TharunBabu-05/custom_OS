@@ -1,10 +1,10 @@
 /* Original single-core EL1 activation; table writes and translations are
  * synchronized before M=1. Identity mappings cover this code and its stack.
- * RAM/table walks remain non-cacheable; I/D caches stay disabled. */
+ * Table walks remain non-cacheable; only the selected D-cache bit can be set. */
 .section .text, "ax"
 .global mmu_arch_enable
 .type mmu_arch_enable, %function
-mmu_arch_enable:                 /* x0=root PA, x1=TCR, x2=MAIR */
+mmu_arch_enable:                 /* x0=root PA, x1=TCR, x2=MAIR, x3=cache mask */
     dsb sy
     msr mair_el1, x2
     msr tcr_el1, x1
@@ -14,12 +14,13 @@ mmu_arch_enable:                 /* x0=root PA, x1=TCR, x2=MAIR */
     tlbi vmalle1
     dsb sy
     isb
-    mrs x3, sctlr_el1
-    bic x3, x3, #4
-    bic x3, x3, #0x1000
-    orr x3, x3, #0x80000        /* WXN: writable mappings cannot execute. */
-    orr x3, x3, #1
-    msr sctlr_el1, x3
+    mrs x4, sctlr_el1
+    bic x4, x4, #4
+    bic x4, x4, #0x1000
+    orr x4, x4, x3
+    orr x4, x4, #0x80000        /* WXN: writable mappings cannot execute. */
+    orr x4, x4, #1
+    msr sctlr_el1, x4
     isb
     ret
 .size mmu_arch_enable, . - mmu_arch_enable

@@ -231,6 +231,45 @@ static void bitmap_cases(void)
     assert(!pages_init(&m,NULL,PMM_BITMAP_BYTES));
     puts("PASS: external 1 MiB bitmap claim, overlap/alignment/cap/exhaustion checks, self-reservation excluded from every allocation/free, bounded storage and no static kernel bitmap");
 }
+static void cache_pool_cases(void)
+{
+    struct memory_map map={.ram={{0x40000000,8*PMM_BITMAP_BYTES}},.ram_count=1};
+    assert(memory_normalize(&map));
+    uint64_t bitmap;
+    assert(memory_claim_bitmap(&map,&bitmap));
+    assert(memory_reserve(&map,0x40200000,4097,"firmware reservation"));
+    assert(memory_claim_cache_pools(&map) && INIT(&map));
+    struct memory_range dma=page_pool_range(PAGE_POOL_DMA),heap=page_pool_range(PAGE_POOL_HEAP);
+    assert(dma.size==PAGE_POOL_PAGES*PAGE_SIZE && heap.size==dma.size && dma.base+dma.size<=heap.base);
+    assert(dma.base%(PAGE_POOL_ALIGNMENT_PAGES*PAGE_SIZE)==0 && heap.base%(PAGE_POOL_ALIGNMENT_PAGES*PAGE_SIZE)==0);
+    assert(page_window_layout(dma).managed==0 && page_window_layout(heap).managed==0 && !page_free(bitmap));
+
+    uint64_t physical=UINT64_MAX;
+    assert(!page_alloc_window(1,1,0,dma,&physical) && physical==UINT64_MAX);
+    assert(!page_pool_alloc(PAGE_POOL_DMA,1,heap,&physical) && physical==UINT64_MAX);
+    struct memory_range window={dma.base+PAGE_SIZE,26*PAGE_SIZE};
+    assert(page_pool_alloc(PAGE_POOL_DMA,26,window,&physical) && physical==window.base);
+    assert(page_pool_layout(PAGE_POOL_DMA).free==PAGE_POOL_PAGES-26);
+    assert(page_pool_alloc(PAGE_POOL_HEAP,PAGE_POOL_PAGES,heap,&physical) && physical==heap.base);
+    assert(!page_pool_alloc(PAGE_POOL_HEAP,1,heap,&physical));
+    assert(!page_free_run(heap.base-PAGE_SIZE,2));
+    assert(page_free_run(heap.base,PAGE_POOL_PAGES) && page_free_run(window.base,26));
+    assert(pages_stats().allocated_pages==0 && page_pool_layout(PAGE_POOL_DMA).free==PAGE_POOL_PAGES);
+
+    uint64_t general=pages_stats().free_pages-2*PAGE_POOL_PAGES;
+    for (uint64_t i=0;i<general;++i) {
+        assert(page_alloc(&physical));
+        assert((physical<dma.base || physical>=dma.base+dma.size) &&
+               (physical<heap.base || physical>=heap.base+heap.size));
+    }
+    assert(!page_alloc(&physical) && page_pool_layout(PAGE_POOL_HEAP).free==PAGE_POOL_PAGES);
+    struct memory_map bad=map;
+    assert(memory_reserve(&bad,heap.base+PAGE_SIZE,PAGE_SIZE,"conflicting reservation") && !INIT(&bad));
+    bad=map;bad.pools[PAGE_POOL_HEAP]=bad.pools[PAGE_POOL_DMA];assert(!INIT(&bad));
+    struct memory_map small={.ram={{0x40000000,PAGE_POOL_PAGES*PAGE_SIZE}},.ram_count=1};
+    assert(!memory_claim_cache_pools(&small) && !small.reserved_count && !small.pools[PAGE_POOL_DMA].size);
+    puts("PASS: DMA and heap pools stay isolated from ordinary pages, honor windows and restore combined accounting.");
+}
 static void run_cases(void)
 {
     struct memory_map m={0};
@@ -316,7 +355,7 @@ static void real_dtb(const char *path)
 int main(int argc,char **argv)
 {
     memory_helpers();
-    parser_cases(); allocator_cases();bitmap_cases();run_cases();window_cases();guarded_cases();
+    parser_cases(); allocator_cases();bitmap_cases();cache_pool_cases();run_cases();window_cases();guarded_cases();
     for (int i=1;i<argc;++i) { real_dtb(argv[i]); }
     return 0;
 }

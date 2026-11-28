@@ -5,6 +5,7 @@
 struct heap_page { uintptr_t base;uint64_t bits[4];unsigned size,live; };
 static struct heap_page pool[HEAP_MAX_PAGES];
 static struct heap_stats stats;
+static bool (*allocate_backing)(uint64_t *);
 static void wipe(void *p,size_t bytes) { volatile unsigned char *v=p;while (bytes--) { *v++=0; } }
 static unsigned class_size(size_t n)
 { if (!n || n>HEAP_MAX_ALLOCATION) { return 0; }unsigned size=HEAP_ALIGNMENT;while (size<n) { size*=2; }return size; }
@@ -23,12 +24,14 @@ static struct heap_page *owner(const void *p,unsigned *slot)
         }
     }return NULL;
 }
-bool heap_init(void)
+bool heap_init_with_pages(bool (*allocate)(uint64_t *))
 {
     if (stats.ready) { return !stats.poisoned; }
-    if (!pages_stats().ready) { return false; }
+    if (!allocate || !pages_stats().ready) { return false; }
+    allocate_backing=allocate;
     for (unsigned i=0;i<HEAP_CLASSES;++i) { stats.classes[i].size=HEAP_ALIGNMENT<<i; }stats.ready=true;return true;
 }
+bool heap_init(void) { return heap_init_with_pages(page_alloc); }
 void *kmalloc(size_t bytes)
 {
     unsigned size=class_size(bytes);
@@ -42,7 +45,7 @@ void *kmalloc(size_t bytes)
     if (!page) {
         uint64_t physical=0;
         if (!empty) { ++stats.failures;++stats.page_limit_failures;return NULL; }
-        if (!page_alloc(&physical)) { ++stats.failures;++stats.backing_failures;return NULL; }
+        if (!allocate_backing(&physical)) { ++stats.failures;++stats.backing_failures;return NULL; }
         bool valid=physical && physical<=UINTPTR_MAX-(PAGE_SIZE-1) && !(physical&(PAGE_SIZE-1));
         for (unsigned i=0;i<HEAP_MAX_PAGES;++i) { if (pool[i].base==physical) { valid=false; } }
         /* A broken PMM must not let us clear a foreign/live page or release

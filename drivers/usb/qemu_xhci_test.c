@@ -34,7 +34,7 @@ static uint64_t ticks(void *context) { (void)context; return timer_ticks(); }
 static bool run(uintptr_t dtb,uintptr_t uart_base,bool enumerate,struct block_device *storage)
 {
     (void)uart_base;
-    if (state.attempted) { xhci_test_report(XHCI_TEST_USED,&state); return false; }
+    if (state.attempted || ticket) { xhci_test_report(XHCI_TEST_USED,&state); return false; }
     const unsigned char *p; uint32_t n;
     if (!dt_property((const void *)dtb,0x200000,"/pcie@10000000","reg",&p,&n) ||
         n!=16 || be64(p)!=0x4010000000ULL || be64(p+8)!=0x10000000) {
@@ -50,12 +50,22 @@ static bool run(uintptr_t dtb,uintptr_t uart_base,bool enumerate,struct block_de
     uint32_t bar,high,command;
     rd((void *)pci,0x10,&bar); rd((void *)pci,0x14,&high); rd((void *)pci,4,&command);
     if ((bar&15)!=4) { console_write("QEMU xHCI BAR is not supported 64-bit memory.\n"); return false; }
+    enum { DMA_PAGES=(sizeof(memory)+PAGE_SIZE-1)/PAGE_SIZE };
+    uint64_t physical=0;
+    struct xhci_test_memory *workspace=&memory;
+    if (page_pool_range(PAGE_POOL_DMA).size) {
+        if (!page_pool_alloc(PAGE_POOL_DMA,DMA_PAGES,(struct memory_range){0,PMM_ADDRESS_LIMIT},&physical)) {
+            console_write("QEMU xHCI test refused: DMA pool exhausted.\n");return false;
+        }
+        workspace=(void *)(uintptr_t)physical;
+    }
     const struct resource_range claims[]={
         {RESOURCE_MMIO,0,pci,0x1000},{RESOURCE_MMIO,0,0x10000000,0x4000},
-        {RESOURCE_DMA_MEMORY,0,(uintptr_t)&memory,sizeof(memory)}
+        {RESOURCE_DMA_MEMORY,0,(uintptr_t)workspace,sizeof(*workspace)}
     };
     ticket=resource_acquire("qemu-xhci",claims,3);
     if (!ticket) {
+        if (physical) { (void)page_free_run(physical,DMA_PAGES); }
         console_write("QEMU xHCI test refused: resource claim unavailable.\n");return false;
     }
     /* Only this known emulator device is configured. No bridge reset. */
@@ -65,7 +75,7 @@ static bool run(uintptr_t dtb,uintptr_t uart_base,bool enumerate,struct block_de
     console_write("QEMU qemu-xhci BAR0=0x10000000; command/event DMA test.\n");
     struct xhci_test_io io={{rd,(void *)0x10000000,0x4000},wr,dma,barrier,ticks,timer_frequency()};
     struct usb_device_info info;
-    enum xhci_test_result r=storage ? xhci_storage_start(&io,&memory,&state,&info,storage) : enumerate ? xhci_device_test(&io,&memory,&state,&info) : xhci_ring_test(&io,&memory,&state);
+    enum xhci_test_result r=storage ? xhci_storage_start(&io,workspace,&state,&info,storage) : enumerate ? xhci_device_test(&io,workspace,&state,&info) : xhci_ring_test(&io,workspace,&state);
     if (!state.attempted) {
         wr((void *)pci,4,command&0xffffu&~6u);
         wr((void *)pci,0x10,bar); wr((void *)pci,0x14,high);
@@ -73,8 +83,10 @@ static bool run(uintptr_t dtb,uintptr_t uart_base,bool enumerate,struct block_de
         uint32_t low_now,high_now,command_now;
         rd((void *)pci,0x10,&low_now); rd((void *)pci,0x14,&high_now); rd((void *)pci,4,&command_now);
         if (low_now==bar && high_now==high && ((command_now^command)&0xffffu)==0) {
-            (void)resource_release(ticket);
-            ticket=0;
+            if (resource_release(ticket)) {
+                ticket=0;
+                if (physical) { (void)page_free_run(physical,DMA_PAGES); }
+            }
         }
     }
     if (!storage || r!=XHCI_TEST_OK) { xhci_test_report(r,&state); }

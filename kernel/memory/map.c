@@ -1,6 +1,7 @@
 #include "memory.h"
 
-bool memory_claim_bitmap(struct memory_map *map,uint64_t *physical)
+static bool claim_arena(struct memory_map *map,uint64_t bytes,uint64_t alignment,uint64_t limit,
+                        const char *reason,uint64_t *physical)
 {
     if (!map || !physical || !map->ram_count || map->ram_count>MEMORY_MAX_RAM || map->reserved_count>=MEMORY_MAX_RESERVED) { return false; }
     uint64_t previous=0;
@@ -9,21 +10,41 @@ bool memory_claim_bitmap(struct memory_map *map,uint64_t *physical)
     }
     for (unsigned i=0;i<map->reserved_count;++i) { struct memory_range r=map->reserved[i].range;if (!r.size || r.base>UINT64_MAX-r.size) { return false; } }
     for (unsigned i=0;i<map->ram_count;++i) {
-        uint64_t at=map->ram[i].base,end=at+map->ram[i].size;if (end>PMM_ADDRESS_LIMIT) { end=PMM_ADDRESS_LIMIT; }
-        if (at>UINT64_MAX-(PAGE_SIZE-1)) { continue; }at=(at+PAGE_SIZE-1)&~(PAGE_SIZE-1);if (!at) { at=PAGE_SIZE; }
+        uint64_t at=map->ram[i].base,end=at+map->ram[i].size;if (end>limit) { end=limit; }
+        uint64_t mask=alignment-1;
+        if (at>UINT64_MAX-mask) { continue; }at=(at+mask)&~mask;if (!at) { at=alignment; }
         while (at<end) {
             uint64_t blocked=at,next=end;
             for (unsigned j=0;j<map->reserved_count;++j) {
                 struct memory_range r=map->reserved[j].range;uint64_t stop=r.base+r.size;
                 if (r.base<=at && stop>blocked) { blocked=stop; }else if (r.base>at && r.base<next) { next=r.base; }
             }
-            if (blocked>at) { if (blocked>UINT64_MAX-(PAGE_SIZE-1)) { break; }at=(blocked+PAGE_SIZE-1)&~(PAGE_SIZE-1);continue; }
-            if (next-at>=PMM_BITMAP_BYTES) {
-                if (!memory_reserve(map,at,PMM_BITMAP_BYTES,"physical page bitmap")) { return false; }*physical=at;return true;
+            if (blocked>at) { if (blocked>UINT64_MAX-mask) { break; }at=(blocked+mask)&~mask;continue; }
+            if (next-at>=bytes) {
+                if (!memory_reserve(map,at,bytes,reason)) { return false; }*physical=at;return true;
             }
-            if (next>=end || next>UINT64_MAX-(PAGE_SIZE-1)) { break; }at=(next+PAGE_SIZE-1)&~(PAGE_SIZE-1);
+            if (next>=end || next>UINT64_MAX-mask) { break; }at=(next+mask)&~mask;
         }
     }return false;
+}
+
+bool memory_claim_bitmap(struct memory_map *map,uint64_t *physical)
+{ return claim_arena(map,PMM_BITMAP_BYTES,PAGE_SIZE,PMM_ADDRESS_LIMIT,"physical page bitmap",physical); }
+
+bool memory_claim_cache_pools(struct memory_map *map)
+{
+    if (!map || map->pools[PAGE_POOL_DMA].size || map->pools[PAGE_POOL_HEAP].size) { return false; }
+    const uint64_t bytes=PAGE_POOL_PAGES*PAGE_SIZE,alignment=PAGE_POOL_ALIGNMENT_PAGES*PAGE_SIZE;
+    unsigned count=map->reserved_count;
+    uint64_t dma,heap;
+    if (!claim_arena(map,bytes,alignment,1ULL<<32,"non-cacheable DMA pool",&dma) ||
+        !claim_arena(map,bytes,alignment,PMM_ADDRESS_LIMIT,"write-back heap pool",&heap)) {
+        map->reserved_count=count;
+        return false;
+    }
+    map->pools[PAGE_POOL_DMA]=(struct memory_range){dma,bytes};
+    map->pools[PAGE_POOL_HEAP]=(struct memory_range){heap,bytes};
+    return true;
 }
 
 bool memory_reserve(struct memory_map *map, uint64_t base, uint64_t size, const char *reason)

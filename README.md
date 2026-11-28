@@ -252,7 +252,7 @@ QEMU virt tests shared code and does not emulate the Pi 5's RP1 hardware.
 - [ ] Broaden kernel and driver concurrency, and extend IRQ affinity.
 - [ ] Verify wired Gigabit negotiation, add network route selection, and capture DHCP rebinding and lease-loss cases on hardware.
 - [x] GitHub Actions workflow for documentation, host tests, and QEMU builds and checks.
-- [ ] Continue remaining peripheral drivers and Pi Zero 2 W bring-up.
+47- [ ] Continue remaining peripheral drivers and Pi Zero 2 W bring-up.
 
 [Detailed roadmap](docs/remaining-os-roadmap.md) · [Hardware driver plan](docs/platform-driver-plan.md)
 

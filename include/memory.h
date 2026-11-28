@@ -8,6 +8,8 @@
 #define PMM_ADDRESS_LIMIT (32ULL * 1024 * 1024 * 1024)
 #define PMM_BITMAP_BYTES (PMM_ADDRESS_LIMIT/PAGE_SIZE/8)
 enum { MEMORY_MAX_RAM=16, MEMORY_MAX_RESERVED=64, MEMORY_MAX_USABLE=128 };
+enum page_pool { PAGE_POOL_DMA, PAGE_POOL_HEAP, PAGE_POOL_COUNT };
+enum { PAGE_POOL_PAGES=128, PAGE_POOL_ALIGNMENT_PAGES=64 };
 struct memory_range { uint64_t base, size; };
 struct memory_reservation { struct memory_range range; const char *reason; };
 struct memory_map {
@@ -17,6 +19,7 @@ struct memory_map {
     uint32_t dtb_size;
     uint64_t ram_bytes;
     struct memory_range framebuffer; /* page-rounded, reserved before allocation */
+    struct memory_range pools[PAGE_POOL_COUNT];
 };
 struct page_stats {
     uint64_t ram_bytes, managed_pages, free_pages, allocated_pages;
@@ -31,6 +34,7 @@ bool memory_normalize(struct memory_map *map);
 /* Claim a page-aligned bitmap arena from normalized RAM, excluding every
  * reservation. Does not touch RAM; map/output change only on success. */
 bool memory_claim_bitmap(struct memory_map *,uint64_t *physical);
+bool memory_claim_cache_pools(struct memory_map *);
 /* Single-core physical pages; no MMU, synchronization or per-caller ownership. */
 bool pages_init(const struct memory_map *map,void *bitmap,size_t bytes);
 bool page_alloc(uint64_t *physical);
@@ -41,14 +45,19 @@ bool page_alloc_aligned(unsigned count,unsigned alignment,uint64_t *physical);
  * boundary is a power of two in pages that a run must not cross. */
 bool page_alloc_window(unsigned count,unsigned alignment,unsigned boundary,
                        struct memory_range window,uint64_t *physical);
+/* With dedicated pools, allocations may only use the requested pool.
+ * The default profile uses general pages within the requested window. */
+bool page_pool_alloc(enum page_pool,unsigned count,struct memory_range window,uint64_t *physical);
+struct memory_range page_pool_range(enum page_pool);
 struct page_layout { uint64_t managed,free,runs,largest; };
 struct page_layout page_window_layout(struct memory_range window);
+struct page_layout page_pool_layout(enum page_pool);
 bool page_monitor_command(const char *line);
 bool page_free(uint64_t physical);
 /* The caller owns the entire run. Validate all pages before freeing any. */
 bool page_free_run(uint64_t physical,unsigned count);
 struct page_stats pages_stats(void);
-void memory_boot_init(uintptr_t dtb);
+void memory_boot_init(uintptr_t dtb,bool cache_requested);
 bool memory_boot_map(struct memory_map *out);
 void memory_print_info(void);
 void memory_print_map(void);

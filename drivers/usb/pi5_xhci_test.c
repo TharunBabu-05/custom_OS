@@ -54,7 +54,7 @@ void pi5_usb_accessory(uintptr_t dtb,uintptr_t uart,unsigned host,const struct x
 
     uint64_t physical;
     struct memory_range reachable={accessory_window.cpu,accessory_window.size};
-    if (!page_alloc_window(XHCI_MEMORY_PAGES,1,0,reachable,&physical)) {
+    if (!page_pool_alloc(PAGE_POOL_DMA,XHCI_MEMORY_PAGES,reachable,&physical)) {
         console_write("USB accessory DMA window has no suitable free run.\n"); return;
     }
     const struct resource_range claims[]={
@@ -110,7 +110,7 @@ static bool run(uintptr_t dtb,uintptr_t uart_base,bool enumerate,struct block_de
             if (storage) { continue; }
             console_write("USB test refused: selected host unavailable.\n"); break;
         }
-        if (!physical && !page_alloc_window(XHCI_MEMORY_PAGES,1,0,(struct memory_range){window.cpu,window.size},&physical)) {
+        if (!physical && !page_pool_alloc(PAGE_POOL_DMA,XHCI_MEMORY_PAGES,(struct memory_range){window.cpu,window.size},&physical)) {
             console_write("USB storage DMA window has no suitable free run.\n");break;
         }
         struct xhci_test_memory *memory=(void *)(uintptr_t)physical;

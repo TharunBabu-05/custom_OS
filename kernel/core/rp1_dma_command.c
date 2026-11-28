@@ -110,7 +110,8 @@ static void run(uintptr_t dtb,uintptr_t uart,bool cached)
     const struct rp1_dma_io io={(void *)base,read,write,ticks,barrier};
     struct rp1_dma_report report;
     enum rp1_dma_result result=rp1_dma_copy(&io,descriptor,timer_frequency()/4,&report);
-    if (cached) { mmu_dma_cache_receive(scratch,stride); }
+    bool quiesced=result!=RP1_DMA_RETAIN;
+    if (cached && quiesced) { mmu_dma_cache_receive(scratch,stride); }
     bool matched=true;
     if (result==RP1_DMA_OK) {
         const volatile struct dma_test_memory *actual=memory;
@@ -121,7 +122,7 @@ static void run(uintptr_t dtb,uintptr_t uart,bool cached)
         }
     }
     if (cached) {
-        mmu_dma_cache_end(scratch,stride);
+        mmu_dma_cache_end(scratch,stride,quiesced);
         matched &= mmu_dma_compatible();
         irq_restore(flags);
     }

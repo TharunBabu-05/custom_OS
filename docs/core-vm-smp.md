@@ -70,6 +70,10 @@ Its ticks measure the two switch sequences. Application throughput needs a
 separate workload. The Cortex-A53 and Cortex-A76 QEMU acceptance checks use
 the same virtual addresses in distinct processes and exercise exec,
 permission changes, faults, services and tag reuse.
+The Pi verified four overlapping EL0 slices, eight image replacements in
+one process, 15 tag retirements and zero tags left allocated. The tagged
+microbenchmark took 16,792 ticks versus 38,138 with full invalidation.
+[ASID capture](../proofs/pi5-asids-2026-11-28.txt)
 
 ## Cache-aware DMA
 
@@ -78,7 +82,10 @@ descriptor, source, destination and guards. It enables the boot CPU data
 cache for the transfer, cleans and invalidates the scratch page before
 device ownership, and invalidates it again before inspecting the result.
 The test restores the cache setting and DMA claims on normal completion.
-Other RAM and live USB/Ethernet DMA areas retain their Normal-NC mappings.
+The opt-in write-back heap profile adds an exclusively CPU-owned heap
+arena and reserves non-cacheable pages for xHCI and GEM DMA. In that
+profile the RP1 scratch test preserves D-cache enable on return.
+[Cache profile and DMA inventory](cache-profile.md)
 The Pi USB controller workspace now obtains a contiguous PMM run inside
 the live inbound DMA window. [Arm cache coherency fundamentals](https://developer.arm.com/community/arm-community-blogs/b/soc-design-and-simulation-blog/posts/extended-system-coherency---part-1---cache-coherency-fundamentals)
 

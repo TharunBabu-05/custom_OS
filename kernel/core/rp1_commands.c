@@ -299,8 +299,13 @@ static bool ethernet_dma_page(const struct xhci_observer *bridge,const void *tre
     struct pi5_dma_window window;
     uint64_t physical,bus;
     if (!mmu_dma_compatible() || !pi5_dma_description(tree,0x200000) ||
-        !pi5_dma_window_read(bridge,&window) ||
-        !(background ? network_worker_dma_alloc(&physical) : page_alloc(&physical))) {
+        !pi5_dma_window_read(bridge,&window) || window.bus>UINT32_MAX) {
+        console_write("Ethernet DMA unavailable.\n"); return false;
+    }
+    uint64_t reachable=(1ULL<<32)-window.bus;
+    if (reachable>window.size) { reachable=window.size; }
+    struct memory_range range={window.cpu,reachable};
+    if (!(background ? network_worker_dma_alloc(range,&physical) : page_pool_alloc(PAGE_POOL_DMA,1,range,&physical))) {
         console_write("Ethernet DMA unavailable.\n"); return false;
     }
     const uintptr_t base=RP1_LIVE_BASE+RP1_ETH_OFFSET;

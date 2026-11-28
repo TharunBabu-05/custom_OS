@@ -12,7 +12,8 @@ bool network_worker_due(void);
 void network_worker_service(void);
 bool network_worker_stop(void);
 /* One optional DMA backing page, held until hardware teardown is verified. */
-bool network_worker_dma_alloc(uint64_t *physical);
+struct memory_range;
+bool network_worker_dma_alloc(struct memory_range window,uint64_t *physical);
 bool network_worker_dma_free(uint64_t physical);
 unsigned network_worker_dma_pages(void);
 bool network_worker_test(bool with_user);
