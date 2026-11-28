@@ -30,6 +30,11 @@ the USB port wait update. It launched the EL0 shell, passed read-only storage
 checks, and mounted the newest v5 bank. Both banks validated.
 [Write-back kernel text capture](pi5-cached-text-usb-2026-11-28.txt)
 
+The Pi booted with write-back EL0 memory, passed the mixed SMP batch,
+demand paging and core IPC checks, and reclaimed all 1,024 EL0 pages.
+Cached RP1 DMA, USB reads and both v5 bank checks also passed.
+[Write-back EL0 capture](pi5-cached-user-2026-11-28.txt)
+
 The Pi retired all 15 assigned ASIDs after four concurrent heap checks
 and eight image replacements. The switch benchmark took 38,138 ticks
 with full invalidation and 16,792 ticks with tags. The global remap and

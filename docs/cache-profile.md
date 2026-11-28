@@ -56,10 +56,13 @@ arena from ordinary and DMA allocations. If the arena cannot be reserved
 at boot, OurOS uses `wb-text` when its pools are available. `cacheinfo`
 reports the actual profile and the free page count.
 
-The four-core Cortex-A53 and Cortex-A76 QEMU runs passed concurrent ELF execution, exec
-replacement, heap allocation, demand paging, shared memory, TLB changes,
-and storage while checking that all backing pages return to the pool.
-Physical verification and workload timings for `wb-user` are pending.
+The four-core Cortex-A53 and Cortex-A76 QEMU runs passed concurrent ELF
+execution, exec replacement, heap allocation, demand paging, shared memory,
+TLB changes, and storage while checking that all backing pages return to
+the pool. The Pi 5 passed a mixed SMP application batch, demand paging,
+shared memory and cached RP1 DMA, then reported all 1,024 EL0 pages free.
+Workload timings for `wb-user` are pending.
+[Pi 5 EL0 cache capture](../proofs/pi5-cached-user-2026-11-28.txt)
 
 | Device path | Memory and ownership |
 | --- | --- |

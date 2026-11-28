@@ -281,3 +281,18 @@ Windows updater passed installation and rollback tests on a scratch boot
 directory. The Pi passed both VM checks and matched the 16,001-byte hash.
 It reaped all 10 child processes, closed all files, and verified v5
 generation 41. [Pi capture](../proofs/pi5-file-mappings-2026-11-26.txt)
+
+## Static ELF segment permissions
+
+`user/runtime/user-segmented.ld` emits separate page-aligned PT_LOAD
+segments for code, read-only constants and writable globals. The writable
+segment includes the zero-filled BSS tail. The linker enforces the loader's
+eight-page image arena. The build uses this profile for `ELFCHK.ELF` and
+continues to use the compact single-segment layout for existing apps.
+[GNU ld program headers](https://sourceware.org/binutils/docs/ld/PHDRS.html)
+
+`ELFCHK.ELF` checks initialized data, BSS across more than one page,
+private globals, and reset of globals on exec. It checks the fault address
+and permission fault code from a child that writes to read-only data and a
+child that tries to execute from writable data. The QEMU suite runs it twice
+alongside the legacy `HELLO.ELF` with default and write-back EL0 mappings.

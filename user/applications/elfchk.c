@@ -1,0 +1,94 @@
+#include "user.h"
+
+static const unsigned char readonly_byte=0x39;
+/* A valid return instruction lets the test distinguish an NX fault from
+ * an invalid instruction if the data page accidentally becomes executable. */
+static volatile uint32_t initialized_word=0xd65f03c0u;
+static volatile unsigned char zero_bytes[4096+256];
+
+static bool initial_state(void)
+{
+    if (*(const volatile unsigned char *)&readonly_byte!=0x39 || initialized_word!=0xd65f03c0u) { return false; }
+    for (size_t i=0;i<sizeof(zero_bytes);++i) {
+        if (zero_bytes[i]) { return false; }
+    }
+    return true;
+}
+
+static bool change_state(void)
+{
+    initialized_word=0x67546321;
+    for (size_t i=0;i<sizeof(zero_bytes);++i) {
+        zero_bytes[i]=(unsigned char)(1+(i%251));
+    }
+    for (size_t i=0;i<sizeof(zero_bytes);++i) {
+        if (zero_bytes[i]!=(unsigned char)(1+(i%251))) { return false; }
+    }
+    return initialized_word==0x67546321;
+}
+
+static struct app_args self_args(char mode)
+{
+    struct app_args args={.count=2,.used=sizeof("/boot/ELFCHK.ELF\0f"),
+        .offset={0,sizeof("/boot/ELFCHK.ELF")},.bytes="/boot/ELFCHK.ELF\0f"};
+    args.bytes[args.offset[1]]=mode;
+    return args;
+}
+
+static bool fault_check(char mode,unsigned exception,uintptr_t address)
+{
+    struct app_args args=self_args(mode);
+    int64_t child=uos_spawn(&args,3);
+    if (child<=0) { return false; }
+    uint64_t pid=(uint64_t)child;
+    struct uos_child_info status;
+    do {
+        if (uos_child_poll(pid,&status)) { return false; }
+        if (!status.finished) { (void)uos_sleep_ms(10); }
+    } while (!status.finished);
+
+    struct uos_fault_info fault;
+    bool captured=uos_child_fault(pid,&fault)==0;
+    int64_t code=uos_wait(pid);
+    return captured && code==125 && fault.reason==UOS_STOP_FAULT &&
+        (fault.flags&UOS_FAULT_FAR_VALID) && fault.far==address &&
+        (fault.esr>>26)==exception && (fault.esr&63)==15 &&
+        (exception!=0x24 || (fault.esr&(1u<<6)));
+}
+
+static int child_mode(char mode)
+{
+    if (mode=='f') { return 0; }
+    if (mode=='e') {
+        struct app_args args=self_args('f');
+        if (change_state()) { (void)uos_exec(&args); }
+        return 2;
+    }
+    if (mode=='r') {
+        __asm__ volatile("strb wzr, [%0]" :: "r"(&readonly_byte) : "memory");
+    } else if (mode=='x') {
+        __asm__ volatile("blr %0" :: "r"(&initialized_word) : "x30","memory");
+    }
+    return 2;
+}
+
+int app_main(void)
+{
+    if (!initial_state()) { uos_puts("FAIL: ELF data initialization or BSS zeroing.\n");return 1; }
+    if (uos_argc()==2) {
+        char mode[2];
+        return uos_arg(1,mode,sizeof(mode))==1 ? child_mode(mode[0]) : 2;
+    }
+    if (uos_argc()!=1 || !change_state()) { uos_puts("FAIL: ELF writable globals.\n");return 1; }
+
+    struct app_args args=self_args('e');
+    int64_t child=uos_spawn(&args,3);
+    if (child<=0 || uos_wait((uint64_t)child)!=0 || initialized_word!=0x67546321 || zero_bytes[4096]!=(1+4096%251)) {
+        uos_puts("FAIL: ELF globals across spawn and exec.\n");return 1;
+    }
+    if (!fault_check('r',0x24,(uintptr_t)&readonly_byte) || !fault_check('x',0x20,(uintptr_t)&initialized_word)) {
+        uos_puts("FAIL: ELF read-only or non-executable mappings.\n");return 1;
+    }
+    uos_puts("PASS: segmented ELF data, multi-page BSS, spawn/exec isolation, RO and NX faults.\n");
+    return 0;
+}
