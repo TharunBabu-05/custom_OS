@@ -3,7 +3,7 @@
 param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]$Smoke,[switch]$Stdio,[switch]$Pipes,[switch]$Data2,[switch]$Data4,[switch]$Backup,[switch]$Rename,[switch]$Directories,[switch]$TreeRestore,[switch]$Replace,[switch]$Exec,[switch]$Environment,[switch]$Profiles,[switch]$UserMemory,[switch]$UserAllocator,[switch]$ProcessControl,[switch]$ShellJobs,
       [switch]$Data4Backup,[switch]$Startup,[switch]$DataRecovery,[switch]$DataHistory,[switch]$StorageApps,[string]$RepositoryPin,[switch]$LongShell,[switch]$MemoryPressure,[switch]$PeripheralIrq,[switch]$Reboot,[switch]$TwoJobs,[switch]$CommandLists,[switch]$Extents,[switch]$AppLifecycle,[switch]$NetworkWorker,[switch]$UdpSockets,[switch]$TcpSockets,[switch]$TrustTime,[switch]$PinnedCert,[switch]$TlsTranscript,[switch]$PackageDownload,[string]$ExpectedTreeBackup,
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
-      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile)
+      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -62,31 +62,57 @@ function Session([string]$Disk,[string]$Name,[string]$Cpu,[string]$Virt,[object[
         Write-Output "PASS: $Name"
     } finally { if ($started -and !$p.HasExited) { $p.Kill();$p.WaitForExit() };$p.Dispose() }
 }
-if ($CacheProfile) {
-    $argsWb='ouros.cache=wb'
+if ($CacheProfile -or $CachedText) {
+    $argsWb=if ($CachedText) { 'ouros.cache=wb-text' } else { 'ouros.cache=wb' }
     $marker='write-back-profile-retained'
-    $profile='Cache profile=write-back heap D-cache=on I-cache=off'
+    $profile=if ($CachedText) { 'Cache profile=write-back kernel text and heap D-cache=on I-cache=on' }
+        else { 'Cache profile=write-back heap D-cache=on I-cache=off' }
+    $suite=if ($CachedText) { 'cached-text' } else { 'cache-profile' }
+    $extraActions=@()
+    $extraExpected=@()
+    $restores=2
+    if ($CachedText) {
+        $scalarBatch='appmulti -t 10 /boot/EXECCHK.ELF /boot/LIMCHK.ELF /boot/TMRCHK.ELF /boot/TMRCHK.ELF'
+        $extraActions=@('mmuinfo','appmulti -t 0 /boot/SPIN.ELF /boot/SPIN.ELF',
+            'appmulti -t 31 /boot/SPIN.ELF /boot/SPIN.ELF',@{Text=$scalarBatch;Delay=3200})
+        $extraExpected=@('Normal-WB EL1 RO executable','Usage: appmulti [-t 1..30]',
+            'PASS: exec retained PID/cwd/handle cursor and arguments;',
+            'PASS: irreversible permissions, inheritance, exec and handle cleanup.',
+            'budget_seconds=10')
+        ++$restores
+    }
     $bootHash=Range-Hash $source 0 (260096L*512)
     foreach ($cpu in @(@('cortex-a53','off'),@('cortex-a76','on'))) {
-        $name="cache-profile-$($cpu[0])"
+        $name="$suite-$($cpu[0])"
         $disk=Join-Path $ProjectRoot "build/usb-tests/$name-$([guid]::NewGuid().ToString('N')).img"
         Copy-Item -LiteralPath $source -Destination $disk
         try {
-            Session $disk $name $cpu[0] $cpu[1] @(
+            $actions=@(
                 @{Text='';Delay=1800},
                 'cacheinfo','cachebench','storageinit','datainit','cacheinfo','irqinit','timerstart','mmutest','heaptest',
                 @{Text='smpstart';Delay=1200},'smpirq on',
                 @{Text='smpmem 16';Delay=1600},
-                @{Text='appmulti /boot/HEAPCHK.ELF /boot/HEAPCHK.ELF';Delay=2500},
+                @{Text='appmulti /boot/HEAPCHK.ELF /boot/HEAPCHK.ELF';Delay=2500}
+            )+$extraActions+@(
                 'appshell',"write /data/cachechk.txt $marker",'cat /data/cachechk.txt','exit',
                 'smptlb map','smpirq off','smpstop','storagetest','datacheck','cacheinfo','fileinfo','pwd','halt'
-            ) @($profile,'PASS: cache benchmark verified data, DMA exclusion and scratch release.',
+            )
+            $expected=@($profile,'PASS: cache benchmark verified data, DMA exclusion and scratch release.',
                 'PASS: MMU null/guard translation faults','PASS: heap alignment',
                 'PASS: user malloc/calloc/realloc/free alignment',"`r`n$marker`r`n",
                 'Secondary CPUs online=3','SMP map CPUs A/unmapped/B/revoked/restored=4/4/4/4/4',
                 'SMP PMM direct: primary allocation cycles=16','PASS: SMP memory workers=3 rounds=16',
-                'PASS: read-only storage','matches_mounted=yes','Open files: 0/16') 2 $argsWb $false $false $false 4 $false 12
+                'PASS: read-only storage','matches_mounted=yes','Open files: 0/16')+$extraExpected
+            Session $disk $name $cpu[0] $cpu[1] $actions $expected $restores $argsWb $false $false $false 4 $false 12
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+            if ($CachedText) {
+                $scalarLog=[regex]::Match($log,'(?s)> '+[regex]::Escape($scalarBatch)+'\r?\n(.*?)App resources restored; monitor ready\.').Groups[1].Value
+                if ($scalarLog -notmatch 'worker_syscalls=[1-9]\d* worker_svc_mask=0x0+f' -or
+                    [regex]::Matches($scalarLog,'path=/boot/(EXECCHK|LIMCHK|TMRCHK)\.ELF state=exited code=0').Count -ne 4 -or
+                    [regex]::Matches($log,'Usage: appmulti \[-t 1\.\.30\]').Count -ne 2) {
+                    throw "$name cached instructions or batch timeout checks differed"
+                }
+            }
             $free=@([regex]::Matches($log,'DMA pool NC base=0x\w+ pages=128 free=(\d+)') |
                 ForEach-Object { [int]$_.Groups[1].Value })
             if ($free.Count -ne 3 -or $free[0] -ne 128 -or $free[1] -ge 128 -or $free[2] -ne $free[1] -or
@@ -99,8 +125,8 @@ if ($CacheProfile) {
             if ((Range-Hash $disk 0 (260096L*512)) -ne $bootHash) { throw "$name boot region changed" }
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     }
-    Session $source 'cache-profile-duplicate' 'cortex-a53' 'off' @(@{Text='';Delay=1800},'cacheinfo','mmuinit','cacheinfo','pwd','halt') @(
-        'Cache profile=default D-cache=off I-cache=off','I/D caches stay off.') 0 'ouros.cache=wb ouros.cache=wb' $false $true
+    Session $source "$suite-duplicate" 'cortex-a53' 'off' @(@{Text='';Delay=1800},'cacheinfo','mmuinit','cacheinfo','pwd','halt') @(
+        'Cache profile=default D-cache=off I-cache=off','I/D caches stay off.') 0 "$argsWb ouros.cache=wb" $false $true
     if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $original) { throw 'Delivery image changed' }
     return
 }

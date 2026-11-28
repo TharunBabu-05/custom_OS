@@ -1,6 +1,6 @@
 /* Original single-core EL1 activation; table writes and translations are
  * synchronized before M=1. Identity mappings cover this code and its stack.
- * Table walks remain non-cacheable; only the selected D-cache bit can be set. */
+ * Table walks remain non-cacheable. x3 carries the selected I/D-cache bits. */
 .section .text, "ax"
 .global mmu_arch_enable
 .type mmu_arch_enable, %function

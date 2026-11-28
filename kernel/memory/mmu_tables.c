@@ -12,9 +12,10 @@ static uint64_t attributes(enum mmu_kind k)
 {
     if (k==MMU_DEVICE) { return AF|PXN|UXN|(2ULL<<8); }
     if (k==MMU_WB) { return AF|PXN|UXN|(3ULL<<8)|(2ULL<<2); }
+    if (k==MMU_RX_WB) { return AF|UXN|(3ULL<<8)|(2ULL<<2)|(1ULL<<7); }
     return AF|UXN|(3ULL<<8)|(1ULL<<2)|(k==MMU_RW ? PXN : 1ULL<<7)|(k==MMU_RO ? PXN : 0);
 }
-static bool normal(enum mmu_kind k) { return k==MMU_RW || k==MMU_RO || k==MMU_RX || k==MMU_WB; }
+static bool normal(enum mmu_kind k) { return k==MMU_RW || k==MMU_RO || k==MMU_RX || k==MMU_WB || k==MMU_RX_WB; }
 uint64_t mmu_page_descriptor(uint64_t physical,enum mmu_kind kind)
 {
     if ((physical&~MMU_OUTPUT_MASK) || (!normal(kind) && kind!=MMU_DEVICE)) { return 0; }
@@ -58,7 +59,7 @@ enum mmu_result mmu_plan_make(const struct memory_map *map,enum mmu_profile prof
         enum mmu_result result=add(&p,first,end-first,MMU_RW);if (result!=MMU_OK) { return result; }
     }
     if (!mmu_plan_range(&p,l->text_start,(size_t)(l->kernel_end-l->text_start),MMU_RW) ||
-        !change(&p,l->text_start,l->text_end-l->text_start,MMU_RX) ||
+        !change(&p,l->text_start,l->text_end-l->text_start,l->cache_text ? MMU_RX_WB : MMU_RX) ||
         !change(&p,l->text_end,l->rodata_end-l->text_end,MMU_RO) ||
         !change(&p,l->tables,MMU_TABLE_PAGES*PAGE_SIZE,MMU_RO) || !change(&p,l->guard,PAGE_SIZE,MMU_NONE) ||
         !change(&p,l->dtb&~(PAGE_SIZE-1),up(l->dtb+l->dtb_bytes)-(l->dtb&~(PAGE_SIZE-1)),MMU_RO)) { return MMU_RAM; }
@@ -139,7 +140,7 @@ bool mmu_lookup(const struct mmu_tables *t,uint64_t va,struct mmu_translation *o
         if ((d&3)!=(level==3 ? 3u : 1u)) { return false; }
         uint64_t size=1ULL<<shift,base=d&MMU_OUTPUT_MASK;if (base&(size-1)) { return false; }
         enum mmu_kind kind=MMU_NONE;
-        for (enum mmu_kind k=MMU_RW;k<=MMU_WB;++k) { if ((d&~MMU_OUTPUT_MASK)==(attributes(k)|(level==3 ? 3u : 1u))) { kind=k; } }
+        for (enum mmu_kind k=MMU_RW;k<=MMU_RX_WB;++k) { if ((d&~MMU_OUTPUT_MASK)==(attributes(k)|(level==3 ? 3u : 1u))) { kind=k; } }
         if (kind==MMU_NONE) { return false; }*out=(struct mmu_translation){base+(va&(size-1)),d,kind,level};return true;
     }return false;
 }
@@ -165,4 +166,4 @@ const char *mmu_result_text(enum mmu_result r)
     return (unsigned)r<sizeof(names)/sizeof(names[0]) ? names[r] : "unknown MMU error";
 }
 const char *mmu_kind_text(enum mmu_kind k)
-{ switch (k) { case MMU_RW:return "Normal-NC EL1 RW XN";case MMU_RX:return "Normal-NC EL1 RO executable";case MMU_RO:return "Normal-NC EL1 RO XN";case MMU_DEVICE:return "Device-nGnRnE EL1 RW XN";case MMU_WB:return "Normal-WB EL1 RW XN";default:return "unmapped"; } }
+{ switch (k) { case MMU_RW:return "Normal-NC EL1 RW XN";case MMU_RX:return "Normal-NC EL1 RO executable";case MMU_RO:return "Normal-NC EL1 RO XN";case MMU_DEVICE:return "Device-nGnRnE EL1 RW XN";case MMU_WB:return "Normal-WB EL1 RW XN";case MMU_RX_WB:return "Normal-WB EL1 RO executable";default:return "unmapped"; } }

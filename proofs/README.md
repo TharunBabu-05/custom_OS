@@ -1,5 +1,10 @@
 # Real Raspberry Pi 5 proof
 
+The Pi reported worker syscall mask `0xf` and both timer checks exited
+successfully. The exec and policy checks reached the two-second batch
+limit. IRQ routes, stacks, handles and storage checks passed afterward.
+[Partial worker syscall capture](pi5-scalar-syscalls-partial-2026-11-28.txt)
+
 The primary and all three workers passed 16 direct physical allocation
 rounds with the write-back heap enabled. Each worker released all 64 runs.
 Allocator usage returned to 28 pages, and timer and storage checks passed.

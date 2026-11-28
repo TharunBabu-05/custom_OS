@@ -214,7 +214,7 @@ static void command(const char *line)
         console_write("excinfo exctest irqinit irqinfo irqtest timerstart timerinfo timertest timerstop\n");
         console_write("taskinfo schedtest (three cooperative kernel tasks; requires MMU and timer IRQs)\n");
         console_write("appinfo apptest apprun <ELF> [more paths] (EL0; requires MMU/timer)\n");
-        console_write("appmulti <ELF> <ELF> [more paths] (secondary EL0; requires smpstart and smpirq on)\n");
+        console_write("appmulti [-t 1..30] <ELF> <ELF> [more paths] (requires smpstart and smpirq on)\n");
         console_write("proclog (recent process lifecycle events)\n");
         console_write("timerobjects (process timer usage)  deadlineinfo (idle timer IRQs)\n");
         console_write("svc | svc list | svc status|stop|restart [NAME]\n");
@@ -342,8 +342,9 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     console_write("\nBoard="); console_write(board.name);
     console_write(" entered EL"); console_u64(entry_el);
     console_write(" running EL"); console_u64(cpu_el()); console_write("\n");
-    memory_boot_init(dtb,boot_requested(dtb,"ouros.cache=","wb"));
-    mmu_setup(board.name,dtb);
+    bool cache_text=boot_requested(dtb,"ouros.cache=","wb-text");
+    memory_boot_init(dtb,cache_text || boot_requested(dtb,"ouros.cache=","wb"));
+    mmu_setup(board.name,dtb,cache_text);
     irq_setup(board.name,dtb);
     console_write(pages_stats().ready ? "Physical page allocator ready; type meminfo or memmap.\n" :
         "Physical page allocator disabled; type meminfo for the reason.\n");

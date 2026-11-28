@@ -38,7 +38,7 @@ static void process_events_report(void)
         cursor=page.cursor;
     } while (cursor<page.latest);
 }
-static bool service_option(const char **p,char option)
+static bool take_option(const char **p,char option)
 {
     space(p);
     if ((*p)[0]!='-' || (*p)[1]!=option || ((*p)[2] && (*p)[2]!=' ')) { return false; }
@@ -55,15 +55,15 @@ static void service_command(const char *p)
         const char *label=NULL,*requires=NULL;
         char dependency[SERVICE_NAME_MAX+1];
         unsigned permissions=UOS_POLICY_ALL;
-        if (service_option(&p,'n')) {
+        if (take_option(&p,'n')) {
             if (word(&p,name,sizeof(name))!=1) { goto usage; }
             label=name;
-            if (service_option(&p,'d')) {
+            if (take_option(&p,'d')) {
                 if (word(&p,dependency,sizeof(dependency))!=1) { goto usage; }
                 requires=dependency;
             }
         }
-        if (service_option(&p,'m')) {
+        if (take_option(&p,'m')) {
             char mask[3];
             if (word(&p,mask,sizeof(mask))!=1 || !app_args_uint(mask,UOS_POLICY_ALL,&permissions)) { goto usage; }
         }
@@ -145,6 +145,11 @@ term_usage:console_write("Usage: appterm <1..300 seconds> <ELF> [arguments]\n");
     if (app_file_command(verb,p) || package_command(verb,p)) { return true; }
     bool multi=same(verb,"appmulti");
     if (!multi && !same(verb,"apprun")) { return false; }
+    unsigned seconds=PROCESS_BATCH_SECONDS;
+    if (multi && take_option(&p,'t')) {
+        char number[3];
+        if (word(&p,number,sizeof(number))!=1 || !app_args_uint(number,PROCESS_MULTI_MAX_SECONDS,&seconds) || !seconds) { goto usage; }
+    }
     char paths[PROCESS_LIMIT][RAMFS_PATH_MAX];const char *arguments[PROCESS_LIMIT];unsigned count=0;
     for (;;) {
         space(&p);if (!*p) { break; }if (count==PROCESS_LIMIT) { goto usage; }
@@ -154,10 +159,10 @@ term_usage:console_write("Usage: appterm <1..300 seconds> <ELF> [arguments]\n");
         arguments[count]=paths[count];++count;
     }
     if (!count || (multi && count<2)) { goto usage; }
-    if (multi) { (void)process_run_multi(arguments,count); }
+    if (multi) { (void)process_run_multi(arguments,count,seconds); }
     else { (void)process_run(arguments,count); }
     return true;
 usage:
-    console_write(multi ? "Usage: appmulti <ELF path> <ELF path> [more paths, up to eight total]\n" :
+    console_write(multi ? "Usage: appmulti [-t 1..30] <ELF path> <ELF path> [more paths, up to eight total]\n" :
                           "Usage: apprun <ELF path> [additional ELF paths, up to eight total]\n");return true;
 }

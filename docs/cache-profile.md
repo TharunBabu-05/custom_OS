@@ -20,6 +20,28 @@ Normal allocations, user memory, page tables, CPU startup data and
 framebuffer scanout retain Normal-NC attributes. The instruction cache
 stays off. [Arm memory aliasing and cacheability](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/Learn%20the%20Architecture/Armv8-A%20memory%20model%20guide.pdf?revision=58b1dd0a-3800-4218-b21a-f95a0332034c)
 
+## Kernel text cache
+
+`ouros.cache=wb-text` selects the write-back heap profile and also maps the
+immutable kernel text as inner/outer write-back, EL1 read-only executable.
+The boot CPU and each secondary verify both cache-enable bits. Kernel data
+outside the heap arena, EL0 backing pages, page-table walks, framebuffer
+and DMA pools keep their previous attributes. The profile remains opt-in.
+
+The loader completes its stores to NC executable backing and broadcasts
+instruction invalidation to the inner-shareable domain before dispatch.
+The local `ISB` and the workers' context entry synchronize instruction
+fetch on each executing CPU. A future write-back EL0 image arena also needs
+a data-cache clean to the point of unification before invalidation.
+[Arm multicore instruction synchronization](https://developer.arm.com/community/arm-community-blogs/b/architectures-and-processors-blog/posts/caches-self-modifying-code-working-with-threads)
+
+`cacheinfo` reports `D-cache=on I-cache=on`, and `mmuinfo` shows the
+`Normal-WB EL1 RO executable` text range. Both four-core QEMU profiles
+passed mapping protection, multi-image exec, DMA pool and v5 remount
+checks. The new profile awaits physical Pi verification. Use
+`ouros.cache=wb` on the same kernel for a Pi comparison run before quoting
+performance changes.
+
 | Device path | Memory and ownership |
 | --- | --- |
 | Pi xHCI storage and accessory tests | Rings, descriptors and transfer buffers use contiguous NC pool pages. The driver checks resource ownership, bus reachability and mapping attributes before publishing DMA addresses. |

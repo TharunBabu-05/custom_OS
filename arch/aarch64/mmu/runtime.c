@@ -16,7 +16,7 @@ extern unsigned mmu_probe_exec(uintptr_t address);
 static struct mmu_tables tables;
 static struct mmu_plan plan;
 static struct mmu_fault_expect expected;
-static struct { const char *board;uintptr_t dtb,dma_scratch;bool attempted,active,writeback;enum mmu_result result;uint64_t tcr,mmfr0,last_esr;unsigned tests,passed_mask;bool observed; } state;
+static struct { const char *board;uintptr_t dtb,dma_scratch;bool attempted,active,writeback,cache_text;enum mmu_result result;uint64_t tcr,mmfr0,last_esr;unsigned tests,passed_mask;bool observed; } state;
 enum { SMP_ROOT_SLOT=511, SMP_LEAF=2, SMP_PAGE_A=3, SMP_PAGE_B=4, SMP_PAGES=5 };
 #define SMP_ALIAS_VA ((uint64_t)SMP_ROOT_SLOT<<30)
 #define SMP_PATTERN 0x13579bdf2468ace0ULL
@@ -27,10 +27,12 @@ static bool same(const char *a,const char *b) { if (!a || !b) { return false; }w
 static uint64_t sctlr(void) { uint64_t x;__asm__ volatile("mrs %0, sctlr_el1" : "=r"(x));return x; }
 static uint64_t current_root(void) { uint64_t x;__asm__ volatile("mrs %0, ttbr0_el1" : "=r"(x));return x; }
 bool mmu_enabled(void) { return !!(sctlr()&1); }
+static uint64_t cache_mask(void)
+{ return (state.writeback ? 4 : 0)|(state.cache_text ? 0x1000 : 0); }
 static bool readback(void)
 {
     uint64_t other,tcr,mair;__asm__ volatile("mrs %0, ttbr1_el1" : "=r"(other));__asm__ volatile("mrs %0, tcr_el1" : "=r"(tcr));__asm__ volatile("mrs %0, mair_el1" : "=r"(mair));
-    uint64_t expected=0x80001 | (state.writeback ? 4 : 0);
+    uint64_t expected=0x80001 | cache_mask();
     return current_root()==tables.physical && !other && tcr==state.tcr && mair==MMU_MAIR && (sctlr()&0x81005)==expected;
 }
 bool mmu_writeback_active(void) { return state.active && state.writeback && readback(); }
@@ -75,7 +77,15 @@ void mmu_dma_cache_end(uint64_t physical,unsigned stride,bool quiesced)
     if (quiesced) { mmu_dma_cache_handoff(physical,stride); }
     if (!state.writeback) { data_cache(sctlr()&~4ULL); }
 }
-void mmu_setup(const char *board,uintptr_t dtb) { state.board=board;state.dtb=dtb; }
+void mmu_publish_user_code(void)
+{
+    /* EL0 backing remains Normal-NC. Complete its stores and invalidate
+     * instruction lines across the shareable domain before dispatch. */
+    if (state.cache_text) { __asm__ volatile("dsb ish; ic ialluis; dsb ish; isb" ::: "memory"); }
+    else { __asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory"); }
+}
+void mmu_setup(const char *board,uintptr_t dtb,bool cache_text)
+{ state.board=board;state.dtb=dtb;state.cache_text=cache_text; }
 static void initialize(void)
 {
     if (state.attempted || mmu_enabled()) { console_write("MMU activation already attempted or MMU already on; use mmuinfo. No table rebuild.\n");return; }
@@ -88,25 +98,28 @@ static void initialize(void)
     else if (same(state.board,"rpi5-header") || same(state.board,"rpi5")) { profile=MMU_PI5; }
     else { state.result=MMU_ARGUMENT;goto failed; }
     struct memory_map map;if (!memory_boot_map(&map)) { state.result=MMU_RAM;goto failed; }
+    state.writeback=map.pools[PAGE_POOL_HEAP].size!=0;
+    state.cache_text=state.cache_text && state.writeback;
     const struct mmu_layout layout={
         (uintptr_t)__text_start,(uintptr_t)__text_end,(uintptr_t)__rodata_end,(uintptr_t)__kernel_end,
         (uintptr_t)__stack_guard,(uintptr_t)__stack_bottom,(uintptr_t)__stack_top,
         (uintptr_t)tables.entries,state.dtb,map.dtb_size,(uintptr_t)task_stacks,TASK_LIMIT,
 #ifdef OUROS_PI5
-        rp1_dma_scratch_address()
+        rp1_dma_scratch_address(),
 #else
-        0
+        0,
 #endif
+        state.cache_text
     };
     state.result=mmu_plan_make(&map,profile,&layout,&plan);if (state.result!=MMU_OK) { goto failed; }
     uint64_t end=plan.regions[plan.count-1].base+plan.regions[plan.count-1].size;
     if (!mmu_cpu_config(state.mmfr0,end,&state.tcr)) { state.result=MMU_CPU;goto failed; }
     state.result=mmu_tables_build(&tables,(uintptr_t)tables.entries,&plan);if (state.result!=MMU_OK) { goto failed; }
-    state.writeback=map.pools[PAGE_POOL_HEAP].size!=0;
     state.dma_scratch=layout.dma_scratch;
-    console_write(state.writeback ? "Enabling EL1 MMU: write-back heap, non-cacheable DMA, D-cache on, I-cache off.\n" :
+    console_write(state.cache_text ? "Enabling EL1 MMU: write-back kernel text and heap, non-cacheable DMA, D/I caches on.\n" :
+        state.writeback ? "Enabling EL1 MMU: write-back heap, non-cacheable DMA, D-cache on, I-cache off.\n" :
         "Enabling EL1 MMU: identity mappings, RAM Normal-NC, devices nGnRnE; I/D caches stay off.\n");
-    mmu_arch_enable(tables.physical,state.tcr,MMU_MAIR,state.writeback ? 4 : 0);state.active=readback();
+    mmu_arch_enable(tables.physical,state.tcr,MMU_MAIR,cache_mask());state.active=readback();
     if (!state.active) { console_write("FATAL: MMU control readback differs from prepared policy.\n");cpu_halt(); }
     console_write("MMU enabled: kernel code RO executable; constants/DTB/tables RO XN; data RW XN; null/stack guard unmapped.\n");return;
 failed:console_write("MMU activation refused before register changes: ");console_write(mmu_result_text(state.result));console_write(". Existing monitor remains available.\n");
@@ -119,7 +132,7 @@ bool mmu_ensure_enabled(void)
 bool mmu_enable_secondary(void)
 {
     if (!state.active) { return false; }
-    mmu_arch_enable(tables.physical,state.tcr,MMU_MAIR,state.writeback ? 4 : 0);
+    mmu_arch_enable(tables.physical,state.tcr,MMU_MAIR,cache_mask());
     return readback();
 }
 
@@ -269,7 +282,8 @@ static void cache_info(void)
 {
     uint64_t control=sctlr();
     bool selected=page_pool_range(PAGE_POOL_HEAP).size!=0;
-    console_write("Cache profile=");console_write(selected ? "write-back heap" : "default");
+    console_write("Cache profile=");
+    console_write(state.active && state.cache_text ? "write-back kernel text and heap" : selected ? "write-back heap" : "default");
     console_write(control&4 ? " D-cache=on" : " D-cache=off");
     console_write(control&0x1000 ? " I-cache=on\n" : " I-cache=off\n");
     if (!selected) { return; }

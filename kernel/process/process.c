@@ -1300,7 +1300,7 @@ static bool service_load(struct supervised_service *s)
         s->task->permissions=s->permissions;
         ++s->launches;
         record_event(s->task,UOS_PROCESS_EVENT_START,0);
-        __asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory");
+        mmu_publish_user_code();
         return true;
     }
     service_release(s,false);
@@ -2292,7 +2292,7 @@ static int64_t replace_image(struct process *p,uint64_t address,struct exception
     user_timers_close_owner(p->owner);
     copy(p,staged,sizeof(*p));zero(staged,sizeof(*staged));
     record_event(p,UOS_PROCESS_EVENT_EXEC,0);
-    __asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory");
+    mmu_publish_user_code();
     restore_user_registers(p->sp,p->thread_pointer);*f=p->context;return 0;
 }
 static int64_t streams_copy(struct process *p,uint64_t address,struct uos_stdio *io,char *output,bool append,unsigned permissions)
@@ -2341,7 +2341,7 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
     child->quantum_ticks=p->quantum_ticks;child->permissions=(unsigned)permissions;
     if (slot>=total) { total=slot+1; }++children_spawned;
     record_event(child,UOS_PROCESS_EVENT_START,0);
-    __asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory");
+    mmu_publish_user_code();
     return (int64_t)(child->owner&~(1ULL<<63))+1;
 }
 static int64_t pipeline_start(struct process *p,struct exception_frame *f)
@@ -2391,7 +2391,7 @@ static int64_t pipeline_start(struct process *p,struct exception_frame *f)
     zero(process_io.elf,sizeof(process_io.elf));channel.active=true;channel.parent=current;channel.count=(unsigned)count;p->status=CHILD_WAIT;
     if (slots[count-1]>=total) { total=slots[count-1]+1; }
     children_spawned+=count;++pipe_runs;input_clear();
-    __asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory");return 0;
+    mmu_publish_user_code();return 0;
 fail:
     for (unsigned i=0;i<prepared;++i) {
         struct process *stage=&tasks[slots[i]];
@@ -2890,7 +2890,7 @@ static int run(const char *const *paths,unsigned count,const struct app_args *ar
             console_write("Terminal assigned to EL0; Ctrl+C cancels; session_seconds=");console_u64(budget_seconds);console_write("\n");
         }
         started=timer_ticks();running=true;network_checkpoint=false;
-        __asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory");
+        mmu_publish_user_code();
         bool first=true;
         if (workers) { run_remote(workers,flags); }
         else for (;;) {
@@ -2933,8 +2933,9 @@ static int run(const char *const *paths,unsigned count,const struct app_args *ar
     if (vfs_data_failed()) { vfs_data_info();platform_storage_info(); }
     return !loaded ? 2 : success && last_clean ? 0 : 1;
 }
-int process_run(const char *const *paths,unsigned count) { return run(paths,count,NULL,false,2,false); }
-int process_run_multi(const char *const *paths,unsigned count) { return count>=2 ? run(paths,count,NULL,false,2,true) : 2; }
+int process_run(const char *const *paths,unsigned count) { return run(paths,count,NULL,false,PROCESS_BATCH_SECONDS,false); }
+int process_run_multi(const char *const *paths,unsigned count,unsigned seconds)
+{ return count>=2 && seconds && seconds<=PROCESS_MULTI_MAX_SECONDS ? run(paths,count,NULL,false,seconds,true) : 2; }
 static int exec_args(const struct app_args *args,bool terminal,unsigned seconds)
 {
     if (!args_valid(args)) { return 2; }const char *paths[]={args->bytes};return run(paths,1,args,terminal,seconds,false);

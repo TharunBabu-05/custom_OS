@@ -5,7 +5,7 @@
 #define MMU_MAIR 0xff4400ULL /* Device-nGnRnE, Normal NC, Normal WB. */
 #define MMU_OUTPUT_MASK 0x0000fffffffff000ULL
 enum { MMU_MAX_REGIONS=64, MMU_TABLE_PAGES=32 };
-enum mmu_kind { MMU_NONE,MMU_RW,MMU_RX,MMU_RO,MMU_DEVICE,MMU_WB };
+enum mmu_kind { MMU_NONE,MMU_RW,MMU_RX,MMU_RO,MMU_DEVICE,MMU_WB,MMU_RX_WB };
 enum mmu_profile { MMU_QEMU,MMU_PI5 };
 enum mmu_result { MMU_OK,MMU_ARGUMENT,MMU_RAM,MMU_OVERLAP,MMU_LIMIT,MMU_TABLE_FULL,MMU_CPU,MMU_STATE };
 struct mmu_region { uint64_t base,size;enum mmu_kind kind; };
@@ -15,6 +15,7 @@ struct mmu_layout {
     uint64_t tables,dtb,dtb_bytes;
     uint64_t task_base;unsigned task_count;
     uint64_t dma_scratch;
+    bool cache_text;
 };
 struct mmu_tables {
     _Alignas(4096) uint64_t entries[MMU_TABLE_PAGES][512];
@@ -56,7 +57,9 @@ unsigned mmu_dma_cache_begin(uint64_t physical);
 void mmu_dma_cache_handoff(uint64_t physical,unsigned stride);
 void mmu_dma_cache_receive(uint64_t physical,unsigned stride);
 void mmu_dma_cache_end(uint64_t physical,unsigned stride,bool quiesced);
-void mmu_setup(const char *board,uintptr_t dtb);
+/* Publish executable bytes copied through the EL0 image's NC backing. */
+void mmu_publish_user_code(void);
+void mmu_setup(const char *board,uintptr_t dtb,bool cache_text);
 bool mmu_command(const char *line);
 uintptr_t mmu_handle_probe_abort(uint64_t esr,uintptr_t pc,uintptr_t far);
 

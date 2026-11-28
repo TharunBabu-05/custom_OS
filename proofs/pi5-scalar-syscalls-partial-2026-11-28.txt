@@ -1,0 +1,32 @@
+User-supplied Raspberry Pi 5 serial excerpt, received 2026-11-28.
+Board: rpi5-header. USB boot, write-back heap profile.
+The serial capture dropped some characters. The rows below preserve the
+reported mask, exits, and cleanup results.
+
+> smpstart
+Secondary CPUs online=3
+> smpirq on
+Secondary SGI routes ready.
+> appmulti /boot/EXECCHK.ELF /boot/LIMCHK.ELF /boot/TMRCHK.ELF /boot/TMRCHK.ELF
+PASS: user timers, event waits, ownership and exec cleanup.
+PASS: user timers, event waits, ownership and exec cleanup.
+Multicore EL0 workers=3 peak=4 rounds=114 overlapping_pairs=0 measured_peak=0 wrker_syscalls=22 worker_svc_mask=0x000000000000000f
+process=0 path=/boot/EXECCHK.ELF state=timeout code=124
+process=1 path=/boot/LIMCHK.ELF state=timeout code=124
+process=2 path=/boot/TMRCHK.ELF state=exited code=0
+process=3 path=/boot/TMRCHK.ELF state=exited code=0
+App resources restored; monitor ready.
+> timertest
+PASS: periodic timer IRQs delivered; asynchronous GPR/SP/NZCV sentinels preservd and foreground responsive.
+> smpirq off
+Secondary SGI routes released.
+> smpstop
+Secondary CPU stacks released.
+> fileinfo
+Open files: 0/16; shared readers or one writer; task-owned kernel handles
+> storagetest
+PASS: read-only storage sectors=512 fnv1a32=0x00000000e4d803dc
+> datacheck
+Mounted /data bank=0 generation=5
+bank=0 status=valid generation=5 matches_mounted=yes
+bank=1 status=valid generation=4

@@ -141,10 +141,19 @@ static void cache_pools(void)
     assert(mmu_lookup(tables,heap+length,&t) && t.kind==MMU_RW);
     assert(mmu_lookup(tables,dma,&t) && t.kind==MMU_RW && mmu_plan_range(&p,dma,(size_t)length,MMU_RW));
     assert(!mmu_plan_range(&p,heap-4096,8192,MMU_RW));
+    l.cache_text=true;
+    assert(mmu_plan_make(&m,MMU_PI5,&l,&p)==MMU_OK && mmu_tables_build(tables,l.tables,&p)==MMU_OK);
+    assert(mmu_plan_range(&p,l.text_start,l.text_end-l.text_start,MMU_RX_WB));
+    assert(!mmu_plan_range(&p,l.text_start,l.text_end-l.text_start,MMU_RW));
+    assert(mmu_lookup(tables,l.text_start,&t) && t.kind==MMU_RX_WB && (t.descriptor&~MMU_OUTPUT_MASK)==0x004000000000078bULL);
+    assert(mmu_lookup(tables,l.text_end,&t) && t.kind==MMU_RO);
+    assert(mmu_lookup(tables,l.tables,&t) && t.kind==MMU_RO);
+    assert(mmu_lookup(tables,dma,&t) && t.kind==MMU_RW);
     m.pools[PAGE_POOL_DMA].base=heap;assert(mmu_plan_make(&m,MMU_PI5,&l,&p)!=MMU_OK);
     m.pools[PAGE_POOL_DMA].base=dma;
     m.framebuffer=(struct memory_range){heap+4096,4096};assert(mmu_plan_make(&m,MMU_PI5,&l,&p)!=MMU_OK);
     puts("PASS: write-back heap leaves stay NX and separate from the DMA pool and framebuffer.");
+    puts("PASS: write-back kernel text stays EL1 RO/X with non-cacheable constants, tables and DMA.");
 }
 int main(void)
 {

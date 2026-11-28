@@ -92,13 +92,17 @@ total includes both local calls and brokered calls.
 
 Both four-core QEMU profiles reported mask `0xf` while running the exec,
 policy and timer checks together. They also passed timer preemption of four
-spin processes, isolated an EL0 fault and released the IRQ routes. The
-local syscall path still awaits a Pi run.
+spin processes, isolated an EL0 fault and released the IRQ routes. The Pi
+reported all four worker syscall types and completed both timer checks.
+The exec and permissions checks timed out at the two-second batch limit.
+Use `appmulti -t 10` for the full mixed acceptance batch.
+[Partial Pi capture](../proofs/pi5-scalar-syscalls-partial-2026-11-28.txt)
 
 ### Batch execution
 
-`appmulti` runs two to eight ELF paths within the existing two-second
-noninteractive batch budget. It requires at least two online workers with
+`appmulti` runs two to eight ELF paths with a two-second default batch
+budget. `appmulti -t SECONDS` accepts 1–30 seconds for heavier tests. It
+requires at least two online workers with
 verified GICv2 SGI routes. Up to three workers execute distinct EL0
 contexts in one round. The architectural counter sets each worker's
 quantum. Workers return their integer registers, stack pointer and thread
