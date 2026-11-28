@@ -125,6 +125,23 @@ int main(void)
     assert(stats.session.generation==session+1 && !stats.full_drops && !stats.datagrams_tx);
     int64_t next=udp_open(1,&target);assert(next>handle && udp_close(1,handle)==UOS_EBADF && udp_close(1,next)==0);
     assert(!udp_open_count());udp_link_down();
+    /* Off-link peers resolve the gateway and use its MAC with the peer IP. */
+    static const unsigned char gateway[]={192,0,2,254},gateway_mac[]={2,0,0,0,0,9};
+    static const struct uos_udp_peer far={{198,51,100,7},53,0};
+    assert(!udp_set_gateway(gateway) && udp_link_up(local_mac,local_ip,mask));
+    assert(udp_open(1,&far)==UOS_EHOSTUNREACH);
+    assert(!udp_set_gateway(far.ipv4) && !udp_set_gateway(local_ip) && udp_set_gateway(gateway));
+    int64_t routed=udp_open(1,&far);assert(routed>0);
+    assert(udp_send(1,routed,"query",5,100)==5);
+    memset(&wire,0,sizeof(wire));wire.result=BLOCK_OK;
+    step(100);assert(wire.arp==1 && !memcmp(wire.frame+38,gateway,4));
+    unsigned char resolved[60];arp(resolved);memcpy(resolved+6,gateway_mac,6);memcpy(resolved+22,gateway_mac,6);memcpy(resolved+28,gateway,4);
+    udp_receive(resolved,sizeof(resolved),101);
+    step(102);assert(wire.udp==1 && !memcmp(wire.frame,gateway_mac,6) && !memcmp(wire.frame+30,far.ipv4,4));
+    assert(udp_set_gateway(NULL) && udp_close(1,routed)==0);
+    static const struct uos_udp_peer other={{203,0,113,1},53,0};
+    assert(udp_open(1,&other)==UOS_EHOSTUNREACH);udp_link_down();
     puts("PASS: UDP packet bytes, checksum and peer filtering, queue and handle bounds, ARP timeout/recovery and link cleanup.");
+    puts("PASS: UDP gateway routing for off-link peers.");
     return 0;
 }

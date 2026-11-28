@@ -10,6 +10,8 @@
 
 struct exception_frame;
 struct smp_worker;
+struct fp_state;
+struct app_args;
 
 static inline struct smp_worker *smp_current_worker(void)
 {
@@ -30,6 +32,13 @@ struct smp_user_slice {
     uint64_t ttbr0,stack,thread_pointer,quantum,begin,end;
     uint64_t pid,counter_hz,scalar_calls;
     unsigned argc,permissions,scalar_kinds;
+    /* The process FP/SIMD context. fp_used means it holds live state to
+     * restore; fp_live means this CPU enabled EL0 access during the slice. */
+    struct fp_state *fp;
+    bool fp_used,fp_live;
+    /* Immutable for the slice: argv and cwd for worker-local ARG and GETCWD. */
+    const struct app_args *args;
+    const char *cwd;
     bool irq_ok;
 };
 /* Preflight routed workers, then run one frame per worker. Every worker

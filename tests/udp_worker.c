@@ -78,6 +78,8 @@ struct tcp_test_peer {
 static enum block_result tcp_echo_tx(void *context,const struct tcp_packet *p)
 {
     struct tcp_test_peer *peer=context;
+    /* One reply frame at a time: further segments wait, as on a busy NIC. */
+    if (peer->bytes) { return BLOCK_NOT_READY; }
     if (!tcp_packet_pending(p)) { return BLOCK_IO; }
     if (!p->peer_mac) {
         reply_arp(peer->frame,p->local_mac,p->local_ip,p->peer_ip);peer->bytes=60;return BLOCK_OK;
@@ -128,9 +130,94 @@ static bool test_tcp_app(const char *command,unsigned bytes,bool client_first)
     bool ok=process_terminal(&args,8)==0 && peer.fin && peer.echoed==bytes && peer.syns==2 && !tcp_open_count();
     return network_worker_stop() && ok;
 }
+/* Server mode: the peer connects to TCPSRV.ELF, sends a line in the
+ * handshake ACK, expects the same bytes back, then closes first. */
+static const unsigned char remote_ip[]={192,0,2,2};
+static const char server_line[]="ouros-server-check";
+enum { SERVER_PORT=7100, CLIENT_PORT=40100 };
+struct tcp_server_peer {
+    unsigned char frame[TCP_FRAME_MAX];size_t bytes;
+    uint64_t now,next_syn;
+    uint32_t seq,expect;unsigned echoed,syn_acks;bool connected,fin_sent,fin_acked,mismatch;
+    uint16_t client_port;
+};
+static bool server_frame(struct tcp_server_peer *peer,unsigned flags,const void *data,size_t n)
+{
+    const struct tcp_packet packet={.local_mac=peer_mac,.local_ip=remote_ip,.peer_mac=local_mac,.peer_ip=local_ip,
+        .seq=peer->seq,.ack=peer->expect,.local_port=peer->client_port,.peer_port=SERVER_PORT,.window=1024,
+        .flags=flags,.payload=data,.bytes=n};
+    return tcp_encode(&packet,peer->frame,sizeof(peer->frame),&peer->bytes);
+}
+static enum block_result server_tx(void *context,const struct tcp_packet *p)
+{
+    struct tcp_server_peer *peer=context;
+    if (peer->bytes) { return BLOCK_NOT_READY; }
+    if (!tcp_packet_pending(p) || p->local_port!=SERVER_PORT) { return BLOCK_IO; }
+    /* Late ACKs from an earlier, finished connection: a real client drops them. */
+    if (p->peer_port!=peer->client_port) { return BLOCK_OK; }
+    if (p->flags==(TCP_SYN|TCP_ACK)) {
+        if (p->ack!=1001) { return BLOCK_IO; }
+        ++peer->syn_acks;peer->connected=true;
+        peer->seq=1001;peer->expect=p->seq+1;
+        /* Handshake ACK carrying the request line. */
+        if (!server_frame(peer,TCP_ACK|TCP_PSH,server_line,sizeof(server_line)-1)) { return BLOCK_IO; }
+        peer->seq+=(uint32_t)(sizeof(server_line)-1);return BLOCK_OK;
+    }
+    if (p->bytes) {
+        if (p->seq!=peer->expect || peer->echoed+p->bytes>sizeof(server_line)-1) { return BLOCK_IO; }
+        const unsigned char *got=p->payload;
+        for (size_t i=0;i<p->bytes;++i) { if (got[i]!=(unsigned char)server_line[peer->echoed+i]) { peer->mismatch=true; } }
+        peer->echoed+=(unsigned)p->bytes;peer->expect+=(uint32_t)p->bytes;
+        unsigned flags=TCP_ACK;
+        if (peer->echoed==sizeof(server_line)-1 && !peer->fin_sent) { flags|=TCP_FIN;peer->fin_sent=true; }
+        if (!server_frame(peer,flags,NULL,0)) { return BLOCK_IO; }
+        if (flags&TCP_FIN) { ++peer->seq; }
+        return BLOCK_OK;
+    }
+    if (p->flags&TCP_FIN) {
+        if (!peer->fin_sent || p->seq!=peer->expect) { return BLOCK_IO; }
+        ++peer->expect;peer->fin_acked=true;
+        return server_frame(peer,TCP_ACK,NULL,0) ? BLOCK_OK : BLOCK_IO;
+    }
+    return BLOCK_OK;
+}
+static void tcp_server_link(void *context)
+{
+    struct tcp_server_peer *peer=context;const unsigned char secret[32]={5};
+    if (!tcp_link_up(local_mac,local_ip,mask,secret)) { return; }
+    while (network_worker_pause()) {
+        peer->now=timer_ticks()*1000/timer_frequency();
+        if (peer->bytes) { tcp_receive(peer->frame,peer->bytes);peer->bytes=0; }
+        /* Keep offering SYNs until the listener answers. */
+        if (!peer->connected && peer->now>=peer->next_syn) {
+            peer->seq=1000;peer->expect=0;
+            if (server_frame(peer,TCP_SYN,NULL,0)) { tcp_receive(peer->frame,peer->bytes); }
+            peer->bytes=0;peer->next_syn=peer->now+200;
+        }
+        if (tcp_service(server_tx,peer,peer->now)!=BLOCK_OK) { break; }
+    }
+    tcp_link_down();
+}
+static bool test_tcp_server(void)
+{
+    struct tcp_server_peer peer={.client_port=CLIENT_PORT};struct app_args args;
+    if (!app_args_parse("/boot/TCPSRV.ELF 7100 6",&args) || !network_worker_start(tcp_server_link,&peer)) { return false; }
+    bool ok=true;
+    /* Two servers on the same port in one session, as on the Pi: the first
+     * connection is still closing or in TIME-WAIT when the second listens.
+     * Each client uses a fresh source port, like Windows. The worker only
+     * runs inside process_terminal, so resetting the peer here is safe. */
+    for (unsigned round=0;round<2 && ok;++round) {
+        peer=(struct tcp_server_peer){.client_port=(uint16_t)(CLIENT_PORT+round)};
+        ok=process_terminal(&args,8)==0 && peer.connected && peer.echoed==sizeof(server_line)-1 &&
+           !peer.mismatch && peer.fin_acked && !tcp_open_count();
+    }
+    return network_worker_stop() && ok;
+}
 bool tcp_worker_test(void)
 {
-    return test_tcp_app("/boot/TCPCHK.ELF model",5,false) &&
+    return test_tcp_server() &&
+           test_tcp_app("/boot/TCPCHK.ELF model",5,false) &&
            test_tcp_app("/boot/TCPCHK.ELF 192.0.2.2 34002",16384,false) &&
            test_tcp_app("/boot/TLSECHO.ELF transport-check",700,false) &&
            test_tcp_app("/boot/TCPCHK.ELF 192.0.2.2 34004 half",16384,true);

@@ -39,9 +39,9 @@ jobs:
           & scripts/test-qemu.ps1
           & scripts/build.ps1 -Target handoff-test
           & scripts/test-qemu.ps1 -Handoff
-          foreach ($test in 'memory','mmu','user-mmu','persist-v5','usb','rp1','tick') {
-              & "scripts/test-$test.ps1" -HostCompiler $env:OUROS_HOST_CC
-          }
+          # Every native suite, including crypto, Wi-Fi, DHCP/DNS, storage
+          # formats and process state. Node generates independent vectors.
+          & scripts/test-host.ps1 -HostCompiler $env:OUROS_HOST_CC
           $result = @(& scripts/image-rpi5.ps1 -Console header -DataVersion 5 -KeepBuildFiles -BuildOnly)
           $result | Write-Output
           $image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
@@ -49,6 +49,7 @@ jobs:
           & scripts/test-elf-app.ps1 -HostCompiler $env:OUROS_HOST_CC -Images build/apps/HELLO.ELF,build/apps/ELFCHK.ELF
           & scripts/test-shell-qemu.ps1 -Image $image -SegmentedElf -StackGrowth
           & scripts/test-shell-qemu.ps1 -Image $image -CoreVmSmp
+          & scripts/test-shell-qemu.ps1 -Image $image -FpSimd
           & scripts/test-shell-qemu.ps1 -Image $image -Asids
           & scripts/test-shell-qemu.ps1 -Image $image -CacheProfile
           & scripts/test-shell-qemu.ps1 -Image $image -CachedText

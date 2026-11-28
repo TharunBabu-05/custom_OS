@@ -21,6 +21,8 @@ void udp_link_down(void);
 void udp_receive(const void *,size_t,uint64_t now_ms);
 enum block_result udp_service(udp_transmit,void *,uint64_t now_ms);
 int64_t udp_open(uint64_t owner,const struct uos_udp_peer *);
+/* Off-link peers go through this on-link IPv4 router; NULL removes it. */
+bool udp_set_gateway(const unsigned char gateway[4]);
 int64_t udp_send(uint64_t owner,uint64_t handle,const void *,size_t,uint64_t now_ms);
 int64_t udp_recv(uint64_t owner,uint64_t handle,void *,size_t);
 unsigned udp_ready(uint64_t owner,uint64_t handle);

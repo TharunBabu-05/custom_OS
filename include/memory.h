@@ -42,6 +42,8 @@ bool pages_init(const struct memory_map *map,void *bitmap,size_t bytes);
  * Runtime PMM operations serialize across cores. Hard IRQ handlers do not
  * allocate pages. Callers retain ownership of their own allocations. */
 void pages_enable_smp(void);
+/* True when the shared PMM lock uses the exclusive monitor on a WB word. */
+bool pages_lock_atomic(void);
 bool page_alloc(uint64_t *physical);
 bool page_alloc_run(unsigned count,uint64_t *physical);
 /* Alignment is a power of two in pages. The output changes on success. */

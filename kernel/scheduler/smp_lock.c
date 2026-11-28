@@ -9,9 +9,33 @@ static uint32_t ticket(const struct smp_lock *lock,unsigned slot)
 static void set_ticket(struct smp_lock *lock,unsigned slot,uint32_t value)
 { __atomic_store_n(&lock->tickets[slot],value,__ATOMIC_SEQ_CST); }
 
+static uint32_t *atomic_word(const struct smp_lock *lock)
+{ return __atomic_load_n(&lock->word,__ATOMIC_ACQUIRE); }
+
+bool smp_lock_bind_atomic(struct smp_lock *lock,uint32_t *word)
+{
+    if (!word || ((uintptr_t)word&3) || atomic_word(lock) || !smp_lock_idle(lock)) { return false; }
+    __atomic_store_n(word,0,__ATOMIC_RELAXED);
+    __atomic_store_n(&lock->word,word,__ATOMIC_RELEASE);
+    return true;
+}
+
+bool smp_lock_atomic(const struct smp_lock *lock) { return atomic_word(lock)!=0; }
+
 bool smp_lock_acquire(struct smp_lock *lock,unsigned slot,uint64_t start,uint64_t budget)
 {
     if (slot>=SMP_LOCK_SLOTS || ticket(lock,slot) || timer_ticks()-start>=budget) { return false; }
+    uint32_t *word=atomic_word(lock);
+    if (word) {
+        /* Owner identity is slot+1. A slot never re-enters its own lock. */
+        if (__atomic_load_n(word,__ATOMIC_RELAXED)==slot+1) { return false; }
+        for (;;) {
+            uint32_t expected=0;
+            if (__atomic_compare_exchange_n(word,&expected,slot+1,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED)) { return true; }
+            if (timer_ticks()-start>=budget) { return false; }
+            __asm__ volatile("yield");
+        }
+    }
 
     /* The doorway and ticket share one atomic word. The boot CPU and
      * each worker write only their own word. */
@@ -42,10 +66,18 @@ withdraw:
 }
 
 void smp_lock_release(struct smp_lock *lock,unsigned slot)
-{ set_ticket(lock,slot,0); }
+{
+    uint32_t *word=atomic_word(lock);
+    if (!word) { set_ticket(lock,slot,0);return; }
+    /* Only the owner clears the word; a stray release leaves it held. */
+    uint32_t owner=slot+1;
+    (void)__atomic_compare_exchange_n(word,&owner,0,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
+}
 
 bool smp_lock_idle(const struct smp_lock *lock)
 {
+    uint32_t *word=atomic_word(lock);
+    if (word && __atomic_load_n(word,__ATOMIC_ACQUIRE)) { return false; }
     for (unsigned slot=0;slot<SMP_LOCK_SLOTS;++slot) {
         if (ticket(lock,slot)) { return false; }
     }

@@ -589,6 +589,8 @@ static enum block_result wired_claim(struct wired_dhcp_context *d,const unsigned
     wired.session.ipv4=ipv4;
     wired.session.tcp_enabled=true;
     if (!wired_sockets(&ipv4,secret)) { return BLOCK_IO; }
+    /* The leased router becomes the default route for off-link peers. */
+    if (lease->have_router) { (void)udp_set_gateway(lease->router);if (wired.tcp) { (void)tcp_set_gateway(lease->router); } }
     wired.lease_started=true;
     const struct dhcp_renew_io renew={d,wired_renew_tx,wired_renew_random,wired_dhcp_ms};
     while (wired_dhcp_pause()) {

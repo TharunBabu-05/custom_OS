@@ -1,0 +1,16 @@
+[CmdletBinding()]
+param([string]$HostCompiler='C:/msys64/mingw64/bin/gcc.exe')
+. "$PSScriptRoot/windows-tools.ps1"
+Push-Location $ProjectRoot
+try {
+    New-Item -ItemType Directory -Force build/app-tests | Out-Null
+    # Process lifecycle history ring and process-owned timer objects.
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/process_events_host.c kernel/process/process_events.c -o build/app-tests/test-process-events.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Process event test compilation failed' }
+    & ./build/app-tests/test-process-events.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Process event tests failed' }
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/user_timers_host.c kernel/process/user_timers.c -o build/app-tests/test-user-timers.exe
+    if ($LASTEXITCODE -ne 0) { throw 'User timer test compilation failed' }
+    & ./build/app-tests/test-user-timers.exe
+    if ($LASTEXITCODE -ne 0) { throw 'User timer tests failed' }
+} finally { Pop-Location }

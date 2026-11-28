@@ -179,3 +179,18 @@ written by the agent.
 - [SD Association simplified specifications](https://www.sdcard.org/downloads/pls/)
 - [Virtio 1.2, MMIO transport and block device](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html)
 - [Microsoft-authored FAT format specification](https://www.scs.stanford.edu/~zyedidia/docs/_other/fat.pdf)
+
+## /boot sector cache
+
+`/boot` reads go through a 64-sector (32 KiB) least-recently-used cache in
+the block layer. Program launches and FAT cluster-chain walks no longer
+repeat USB BOT transactions for the same sectors. The cache is opt-in per
+device copy. `vfs_mount_boot` enables it for the read-only FAT32 mount and
+empties it on each mount. `/data` never uses it: the persistent formats read
+each committed sector back from the device to prove the write, and a
+cached copy would hide that check. A write through any device copy evicts
+the matching cached sector. `storageinfo` reports `cache_hits`,
+`cache_misses` and `cache_sectors`. Native tests cover cached reads during a
+device failure, error reporting after the cache is dropped, and every
+persistent-format failure point unchanged.
+[Block layer](../drivers/storage/block.c)

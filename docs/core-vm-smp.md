@@ -213,3 +213,29 @@ completed the seven-stage pipeline and reaped all 23 children. Both cached
 DMA copies passed. The workers released their routes and stacks, open files
 returned to zero, and resource claims returned to 8/16. USB reads and the
 mounted v4 data bank passed after cleanup. [Pi serial capture](../proofs/pi5-core-smp-vm-dma-2026-11-27.txt)
+
+## Exclusive-monitor PMM lock
+
+The BCM2712 aborts exclusive load/store transactions to Normal-NC memory,
+so SMP locks were Lamport bakery locks over plain loads and stores.
+[Abort capture](../proofs/pi5-cpu-atomic-abort-2026-11-24.txt) When a
+write-back profile is active (the default), `smpstart` binds the shared
+physical-page allocator lock to a word allocated from the write-back heap
+arena. Every CPU maps that arena Normal-WB inner shareable with its D-cache
+on; workers whose cache bits differ are powered off at startup. The lock
+then uses an `LDAXR`/`STXR` compare-exchange with the same timeout budget
+and owner checks. Under `ouros.cache=nc` it keeps the bakery path, as does
+the SMP work-queue lock, whose `smplock` test covers bakery withdrawal.
+`smpstart` prints `PMM lock: exclusive monitor on a write-back word.` or
+`PMM lock: bakery (uncached profile).` [Lock](../kernel/scheduler/smp_lock.c)
+
+## Worker-local ARG and GETCWD
+
+Besides the four scalar calls, a slice now completes `UOS_SYS_ARG` and
+`UOS_SYS_GETCWD` on the CPU that runs it. Their sources, argv and the
+working directory, cannot change while the slice runs. Before copying,
+the CPU translates every destination page with `AT S1E0W` and checks
+`PAR_EL1.F`, so the copy happens only when EL0 itself could write there.
+Demand-zero pages, stack growth and bad pointers fail that check and go to
+the boot CPU as before. `worker_svc_mask` adds `0x10` for ARG and `0x20` for
+GETCWD.

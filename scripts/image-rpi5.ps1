@@ -1,7 +1,7 @@
 # Writes a regular project-local disk-image file; never opens a physical device.
 [CmdletBinding()]
 param([ValidateSet('debug','header')][string]$Console = 'debug',[ValidateSet(1,2,3,4,5)][int]$DataVersion=4,[string]$DataBackup,
-      [string[]]$Repository,[switch]$SpareRecoveryTest,[switch]$WriteBack,[switch]$KeepBuildFiles,[switch]$BuildOnly)
+      [string[]]$Repository,[switch]$SpareRecoveryTest,[switch]$WriteBack,[switch]$Uncached,[switch]$KeepBuildFiles,[switch]$BuildOnly)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/rpi5-profile.ps1"
 if ($SpareRecoveryTest -and $DataVersion -ne 5) { throw 'SpareRecoveryTest requires v5' }
@@ -187,7 +187,10 @@ Building creates regular project files, flashes no physical drive and pushes
 nothing to GitHub. Filesystem validation does not establish hardware boot.
 '@
 if ($Console -eq 'header') {
-    $bootArgs=if ($WriteBack) { 'ouros.startup=shell ouros.cache=wb' } else { 'ouros.startup=shell' }
+    # The kernel defaults to write-back EL0, text and heap. -WriteBack selects
+    # the heap-only test profile; -Uncached keeps every RAM mapping Normal-NC.
+    if ($WriteBack -and $Uncached) { throw 'Choose -WriteBack or -Uncached, not both' }
+    $bootArgs=if ($WriteBack) { 'ouros.startup=shell ouros.cache=wb' } elseif ($Uncached) { 'ouros.startup=shell ouros.cache=nc' } else { 'ouros.startup=shell' }
     [IO.File]::WriteAllText((Join-Path $files 'CMDLINE.TXT'),$bootArgs+"`n",[Text.Encoding]::ASCII)
     $readme=$readme.Replace('Application setup: storageinit, datainit, mmuinit, irqinit, timerstart.',
         "On power-up CMDLINE.TXT selects the serial shell. Type df to see mounts.`r`nType exit to reach the monitor, then startup to reopen the shell.`r`nUse ouros.startup=monitor in CMDLINE.TXT for manual startup.")

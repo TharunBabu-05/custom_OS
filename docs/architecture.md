@@ -1,29 +1,24 @@
 # Architecture and staged implementation
 
-Current status: native Windows cross-builds pass for both CPUs, and the first
-QEMU kernel/monitor is tested. See [first-kernel.md](first-kernel.md). WSL is
-optional following the user's updated direction. The [Pi 5 boot candidate](rpi5-boot.md)
-now builds/packages and its EL1/EL2 entry assembly is emulator-tested. The RP1
-header-console kernel has booted on the user's Pi 5 with working commands,
-CPU information and advancing uptime; see [hardware evidence](pi5-hardware-verification.md).
-Directory placeholders do not imply driver support.
-The [RAM/reservation discovery and physical page allocator](memory.md) pass
-host/QEMU tests and now have physical Pi evidence. The bounded [RAMFS root
-filesystem](ramfs.md) also has physical evidence. [Read-only storage/FAT32](storage.md)
-works through USB2 BOT on the Pi and virtio/USB in QEMU. [Wi-Fi](wifi.md) now has
-Pi evidence through WPA3, DHCP, ARP, DNS, hostname/numeric Internet pings and
-clean disconnect. Pi SD handoff, storage writes and long-lived network
-maintenance remain unfinished.
+Current status (2026-11-28): the staged milestones below are complete through
+the multicore user-space stage. The tested Pi 5 boots from USB into an EL0
+serial shell with MMU protection, ASID-tagged private address spaces, timer
+preemption on all four CPUs, persistent v5 storage, wired and Wi-Fi IPv4,
+TLS 1.3 and signed packages. QEMU `virt` exercises the shared kernel, process,
+storage and SMP paths. The [status checklist](os-status.md) lists each
+subsystem with its evidence, and the [remaining roadmap](remaining-os-roadmap.md)
+holds the current phase sequence. The [proof index](../proofs/README.md)
+records every physical acceptance run.
 
-**Current phase: [exceptions, interrupts and periodic timer IRQs](interrupts.md).**
-The [latest Pi capture](../proofs/pi5-mmu-usb-protection-2026-11-12.txt) verifies
-MMU activation/protection, repeated heap/page tests, RAMFS edits and USB/FAT
-reads with the MMU on. The new common exception frame, GICv2 PPI30 driver,
-100 Hz physical timer and start/stop/self-tests pass native/QEMU A53/A76 checks;
-their physical Pi test is pending. Next come scheduling/context switching,
-sleep/wakeup services and EL0/system calls. The full
-[feature and driver checklist](os-status.md) records status and limitations.
-No placeholder directory should be treated as an implemented subsystem.
+The text below keeps the original design contracts and milestone order. The
+early "next step" notes in later sections describe the plan as written at
+the time; the roadmap supersedes them. Directory placeholders, such as
+`boards/rpi_zero2w/`, still do not imply driver support.
+
+**Current work:** multicore kernel concurrency, cache profiles, user runtime
+growth, networking routes and larger storage. See the
+[extended plan](remaining-os-roadmap.md#extended-plan) and the
+[core expansion sequence](remaining-os-roadmap.md#core-os-expansion-sequence).
 
 ## Design
 

@@ -149,8 +149,13 @@ static void boot_and_data(void)
     uint64_t h;unsigned char bytes[64];size_t n;uint32_t offset;
     assert(kfile_open(30,"/","/boot/CONFIG.TXT",KFILE_READ,&h)==FS_OK);
     assert(kfile_read(30,h,bytes,7,&n)==FS_OK && n==7 && !memcmp(bytes,"# OurOS",7));
-    fail_read=true;assert(kfile_read(30,h,bytes,7,&n)==FS_IO && !n);fail_read=false;
-    assert(position(30,h)==7 && kfile_close(30,h)==FS_OK);
+    /* /boot reads go through the sector cache: a cached sector is still
+     * served while the device fails, and the error surfaces once dropped. */
+    fail_read=true;assert(kfile_read(30,h,bytes,7,&n)==FS_OK && n==7);
+    block_cache_reset();assert(kfile_read(30,h,bytes,7,&n)==FS_IO && !n);fail_read=false;
+    struct block_cache_stats cache=block_cache_stats();
+    assert(cache.hits>=1 && cache.misses>=1 && !cache.valid);
+    assert(position(30,h)==14 && kfile_close(30,h)==FS_OK);
     assert(kfile_open(30,"/","/boot/CONFIG.TXT",KFILE_WRITE,&h)==FS_READ_ONLY);
     assert(kfile_open(30,"/","/boot/new.txt",KFILE_WRITE|KFILE_CREATE,&h)==FS_READ_ONLY);
     assert(kfile_open(31,"/","/data/owned.txt",KFILE_READ|KFILE_WRITE|KFILE_CREATE,&h)==FS_OK);

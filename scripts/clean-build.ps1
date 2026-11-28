@@ -25,7 +25,7 @@ foreach ($profile in @('rpi5','rpi5-header','qemu_virt','handoff-test','apps')) 
             $original=$item.FullName -replace '\.(json|sha256)$',''
             if (Test-Path -LiteralPath $original -PathType Leaf) { $targets+=$item.FullName }
         }
-        elseif (!$item.PSIsContainer -and $item.Extension -eq '.o') { $targets+=$item.FullName }
+        elseif (!$item.PSIsContainer -and $item.Extension -in @('.o','.d','.cmd')) { $targets+=$item.FullName }
     }
 }
 if ($IncludeTestImages) {

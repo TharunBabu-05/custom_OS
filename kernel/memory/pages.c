@@ -3,17 +3,37 @@
 #include "cpu.h"
 #include "irq.h"
 #include "smp_lock.h"
+#include "heap.h"
+#include "mmu.h"
 
 static bool smp_enabled;
 static struct smp_lock page_lock;
 struct page_guard { uint64_t flags;unsigned slot; };
 
+static bool heap_pool_word(const void *word)
+{
+    struct memory_range heap=page_pool_range(PAGE_POOL_HEAP);
+    uint64_t at=(uintptr_t)word;
+    return heap.size && at>=heap.base && at-heap.base<=heap.size-sizeof(uint32_t);
+}
+
 void pages_enable_smp(void)
 {
     /* Set once before the first CPU_ON. Keep early, unmapped boot on the
      * single-owner path. The shared MMU profile is verified by smpstart. */
-    if (!__atomic_load_n(&smp_enabled,__ATOMIC_RELAXED)) { __atomic_store_n(&smp_enabled,true,__ATOMIC_RELEASE); }
+    if (__atomic_load_n(&smp_enabled,__ATOMIC_RELAXED)) { return; }
+    /* With the write-back profile every CPU maps the heap arena Normal-WB
+     * inner shareable and runs with its D-cache on (workers that cannot
+     * match the boot CPU's cache bits are powered off), so the exclusive
+     * monitor is usable there. The word is allocated once and kept. */
+    if (mmu_writeback_active()) {
+        uint32_t *word=kmalloc(sizeof(*word));
+        if (word && (!heap_pool_word(word) || !smp_lock_bind_atomic(&page_lock,word))) { (void)kfree(word); }
+    }
+    __atomic_store_n(&smp_enabled,true,__ATOMIC_RELEASE);
 }
+
+bool pages_lock_atomic(void) { return smp_lock_atomic(&page_lock); }
 
 static struct page_guard page_enter(void)
 {

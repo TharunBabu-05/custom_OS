@@ -31,4 +31,7 @@ bool process_exception(struct exception_frame *,bool timer_tick,bool irq_ok);
 struct smp_user_slice;
 /* Scalar SVCs with immutable per-dispatch inputs and no user-memory access. */
 bool process_slice_syscall(struct smp_user_slice *,struct exception_frame *);
+/* Load or trap EL0 FP/SIMD for a slice, then save it when the slice ends. */
+void process_slice_fp_enter(struct smp_user_slice *);
+void process_slice_fp_exit(struct smp_user_slice *);
 #endif

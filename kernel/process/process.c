@@ -28,6 +28,7 @@
 #include "trust_time.h"
 #include "rng200.h"
 #include "crypto.h"
+#include "fpsimd.h"
 /* The boot CPU serializes ELF loads and file copy syscalls. */
 static union {
     unsigned char elf[APP_ELF_MAX_BYTES];
@@ -63,6 +64,10 @@ struct process {
     uint64_t ipc_peer,wait_address,ipc_image,ipc_wait_link;
     unsigned inbox_count,event_count,stop_signal;
     bool signal_pending,has_exception;
+    /* EL0 FP/SIMD context. fp_used becomes true on the first trapped access;
+     * until then EL0 FP traps and the saved state is unused. */
+    bool fp_used;
+    struct fp_state fp;
 };
 static struct process tasks[PROCESS_LIMIT];
 struct ipc_listener { uint64_t token,owner;char name[UOS_PORT_NAME_MAX+1]; };
@@ -329,6 +334,8 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
     p->asid=allocate_asid();
     if (!p->asid) { console_write("App load failed: no free EL0 ASID.\n");return false; }
     p->context=(struct exception_frame){.elr=plan.entry,.spsr=0x340};
+    /* A new image never inherits FP/SIMD contents from an earlier occupant. */
+    p->fp_used=false;zero(&p->fp,sizeof(p->fp));
     p->stack_low=USER_STACK_BASE;p->sp=USER_STACK_TOP;p->status=READY;
     p->quantum_ticks=UOS_SCHED_NORMAL;p->permissions=UOS_POLICY_ALL;
     size_t i=0;do { p->path[i]=absolute[i]; } while (absolute[i++]);
@@ -341,6 +348,42 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
 static bool load(struct process *p,const char *path,const char *cwd,const struct app_args *args,const struct app_environment *env)
 { return load_at(p,path,cwd,args,env,0); }
 static bool live(const struct process *p) { return p && p->tables && p->status>=READY && p->status<EXITED; }
+/* Boot-CPU FP/SIMD ownership outside multicore slices. fp_hw names the
+ * process whose registers are live in hardware with EL0 access enabled;
+ * fp_hw_owner guards against a reused slot. Workers and the boot lane of a
+ * multicore round save and restore per slice instead. */
+static struct process *fp_hw;
+static uint64_t fp_hw_owner;
+static uint64_t fp_traps,fp_saves,fp_loads;
+static void fp_release(void)
+{
+    if (fp_hw && fp_hw->owner==fp_hw_owner && live(fp_hw)) { fp_save(&fp_hw->fp);++fp_saves; }
+    if (fp_hw) { fp_hw=NULL;fp_hw_owner=0;fp_access(false); }
+}
+static void fp_switch_to(struct process *next)
+{
+    if (next && fp_hw==next && fp_hw_owner==next->owner) { return; }
+    fp_release();
+    if (next && live(next) && next->fp_used) {
+        fp_access(true);fp_load(&next->fp);++fp_loads;
+        fp_hw=next;fp_hw_owner=next->owner;
+    } else { fp_access(false); }
+}
+/* First EL0 FP access: start from zeroed registers and retry the instruction. */
+static void fp_first_use(struct process *p)
+{
+    ++fp_traps;
+    p->fp_used=true;zero(&p->fp,sizeof(p->fp));
+    fp_release();
+    fp_access(true);fp_zero();
+    fp_hw=p;fp_hw_owner=p->owner;
+}
+/* An image replacement drops FP state that belonged to the old image. */
+static void fp_forget(struct process *p)
+{
+    if (fp_hw==p) { fp_hw=NULL;fp_hw_owner=0;fp_access(false); }
+    p->fp_used=false;zero(&p->fp,sizeof(p->fp));
+}
 static struct process *task_at(unsigned slot)
 { return slot<PROCESS_LIMIT ? &tasks[slot] : services[slot-PROCESS_LIMIT].task; }
 static unsigned foreground_slot(const struct process *p)
@@ -412,6 +455,12 @@ static int64_t system_stats(struct process *caller,uint64_t output,uint64_t byte
     if (vfs_boot_mounted()) { snapshot.flags|=UOS_SYSTEM_BOOT; }
     if (vfs_data_mounted()) { snapshot.flags|=UOS_SYSTEM_DATA; }
     if (vfs_data_failed()) { snapshot.flags|=UOS_SYSTEM_DATA_FAILED; }
+    uint64_t pfr0,isar0;
+    __asm__ volatile("mrs %0, id_aa64pfr0_el1; mrs %1, id_aa64isar0_el1" : "=r"(pfr0),"=r"(isar0));
+    /* PFR0.FP and AdvSIMD are 0xf when absent. ISAR0.AES>=1, SHA2>=1. */
+    if (((pfr0>>16)&15)!=15 && ((pfr0>>20)&15)!=15) { snapshot.flags|=UOS_SYSTEM_FPSIMD; }
+    if ((isar0>>4)&15) { snapshot.flags|=UOS_SYSTEM_AES; }
+    if ((isar0>>12)&15) { snapshot.flags|=UOS_SYSTEM_SHA2; }
     user_copy(caller,output,&snapshot,sizeof(snapshot),true);
     return 0;
 }
@@ -1680,6 +1729,8 @@ static int64_t tcp_call(struct process *p,struct exception_frame *f)
     uint64_t handle=f->x[0],address=f->x[1],bytes=f->x[2],call=f->x[8];
     if (call==UOS_SYS_TCP_STATUS) { return tcp_status(p->owner,handle); }
     if (call==UOS_SYS_TCP_SHUTDOWN) { return tcp_shutdown_write(p->owner,handle); }
+    if (call==UOS_SYS_TCP_LISTEN) { return handle && handle<=65535 ? tcp_listen(p->owner,(uint16_t)handle) : UOS_ERROR; }
+    if (call==UOS_SYS_TCP_ACCEPT) { return tcp_accept(p->owner,handle); }
     if (call==UOS_SYS_TCP_OPEN) {
         struct uos_tcp_peer peer;
         if (!user_range(p,handle,sizeof(peer),false)) { return UOS_EFAULT; }
@@ -1795,9 +1846,64 @@ static unsigned scalar_syscall(struct exception_frame *f,uint64_t pid,unsigned a
     }
 }
 
+/* Per-slice FP/SIMD handling on the CPU that runs the slice. State moves
+ * through memory at slice boundaries, so a process may run its next slice
+ * on any CPU. The kernel never uses FP/SIMD between enter and exit. */
+void process_slice_fp_enter(struct smp_user_slice *slice)
+{
+    slice->fp_live=slice->fp && slice->fp_used;
+    fp_access(slice->fp_live);
+    if (slice->fp_live) { fp_load(slice->fp); }
+}
+void process_slice_fp_exit(struct smp_user_slice *slice)
+{
+    if (slice->fp_live) { fp_save(slice->fp);slice->fp_live=false; }
+    fp_access(false);
+}
+/* True when every page of [address, address+bytes) translates for an EL0
+ * write in the active (user) translation regime. Missing demand pages,
+ * stack growth and bad pointers all fail here and go to the broker. */
+static bool slice_user_writable(uint64_t address,size_t bytes)
+{
+    if (!bytes) { return true; }
+    if (address>=1ULL<<39 || bytes>(1ULL<<39)-address) { return false; }
+    for (uint64_t page=address&~4095ULL;page<=((address+bytes-1)&~4095ULL);page+=4096) {
+        uint64_t par;
+        __asm__ volatile("at s1e0w, %1\n isb\n mrs %0, par_el1" : "=r"(par) : "r"(page) : "memory");
+        if (par&1) { return false; }
+    }
+    return true;
+}
+/* Same contract as string_out on the boot CPU; false means "broker it". */
+static bool slice_string_out(struct exception_frame *f,uint64_t address,uint64_t capacity,const char *text)
+{
+    size_t n=length(text);
+    if (capacity>512 || capacity<=n) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
+    if (!slice_user_writable(address,n+1)) { return false; }
+    copy((void *)(uintptr_t)address,text,n+1);
+    f->x[0]=n;return true;
+}
+enum { SCALAR_ARG=16,SCALAR_CWD=32 };
+static unsigned slice_string_syscall(struct smp_user_slice *slice,struct exception_frame *f)
+{
+    if (f->vector!=8 || (f->esr>>26)!=0x15 || (f->esr&0xffff) || !slice->args || !slice->cwd) { return 0; }
+    if (f->x[8]==UOS_SYS_ARG) {
+        if (f->x[0]>=slice->args->count) { f->x[0]=(uint64_t)UOS_ERROR;return SCALAR_ARG; }
+        return slice_string_out(f,f->x[1],f->x[2],slice->args->bytes+slice->args->offset[f->x[0]]) ? SCALAR_ARG : 0;
+    }
+    if (f->x[8]==UOS_SYS_GETCWD) { return slice_string_out(f,f->x[0],f->x[1],slice->cwd) ? SCALAR_CWD : 0; }
+    return 0;
+}
 bool process_slice_syscall(struct smp_user_slice *slice,struct exception_frame *f)
 {
+    if (f->vector==8 && ((f->esr>>26)&63)==0x07 && slice->fp && !slice->fp_live) {
+        /* First FP access in this process: zeroed registers, then retry. */
+        fp_access(true);fp_zero();
+        slice->fp_used=slice->fp_live=true;
+        return true;
+    }
     unsigned kind=scalar_syscall(f,slice->pid,slice->argc,slice->permissions,slice->counter_hz);
+    if (!kind) { kind=slice_string_syscall(slice,f); }
     if (!kind) { return false; }
     ++slice->scalar_calls;
     slice->scalar_kinds|=kind;
@@ -2327,6 +2433,7 @@ static int64_t replace_image(struct process *p,uint64_t address,struct exception
     if (!release_vm(p)) { child_cleanup_failed=true; }
     (void)kfile_close_on_exec(p->owner);
     user_timers_close_owner(p->owner);
+    fp_forget(p);
     copy(p,staged,sizeof(*p));zero(staged,sizeof(*staged));
     record_event(p,UOS_PROCESS_EVENT_EXEC,0);
     mmu_publish_user_code();
@@ -2440,7 +2547,8 @@ fail:
 static unsigned syscall_permission(const struct process *p,const struct exception_frame *f)
 {
     uint64_t call=f->x[8];
-    if ((call>=UOS_SYS_UDP_OPEN && call<=UOS_SYS_TCP_CLOSE) || call==UOS_SYS_TCP_SHUTDOWN) {
+    if ((call>=UOS_SYS_UDP_OPEN && call<=UOS_SYS_TCP_CLOSE) || call==UOS_SYS_TCP_SHUTDOWN ||
+        call==UOS_SYS_TCP_LISTEN || call==UOS_SYS_TCP_ACCEPT) {
         return UOS_ALLOW_NETWORK;
     }
     switch (call) {
@@ -2476,6 +2584,15 @@ static bool dispatch_exception(struct exception_frame *f,bool timer_tick,bool ir
         account_tick(p);
         return schedule(f,true);
     }
+    if (((f->esr>>26)&63)==0x07) {
+        /* Trapped EL0 FP/SIMD access (CPACR_EL1.FPEN). Directly running
+         * processes get zeroed live registers now and retry. A brokered
+         * slice frame only records first use; its next slice loads it. */
+        if (remote_dispatch) {
+            if (!p->fp_used) { p->fp_used=true;zero(&p->fp,sizeof(p->fp)); }
+        } else { fp_first_use(p); }
+        return true;
+    }
     ++p->calls;
     if (scalar_syscall(f,process_pid(p),p->args.count,p->permissions,0)) { return true; }
     save_user_registers(p);
@@ -2500,7 +2617,8 @@ static bool dispatch_exception(struct exception_frame *f,bool timer_tick,bool ir
         if (f->x[8]>=UOS_SYS_UDP_OPEN && f->x[8]<=UOS_SYS_UDP_CLOSE) {
             f->x[0]=(uint64_t)udp_call(p,f);return p->status!=UDP_WAIT || schedule(f,false);
         }
-        if ((f->x[8]>=UOS_SYS_TCP_OPEN && f->x[8]<=UOS_SYS_TCP_CLOSE) || f->x[8]==UOS_SYS_TCP_SHUTDOWN) {
+        if ((f->x[8]>=UOS_SYS_TCP_OPEN && f->x[8]<=UOS_SYS_TCP_CLOSE) || f->x[8]==UOS_SYS_TCP_SHUTDOWN ||
+            f->x[8]==UOS_SYS_TCP_LISTEN || f->x[8]==UOS_SYS_TCP_ACCEPT) {
             f->x[0]=(uint64_t)tcp_call(p,f);return true;
         }
         if (f->x[8]==UOS_SYS_IPC_SEND || f->x[8]==UOS_SYS_IPC_RECV ||
@@ -2618,7 +2736,12 @@ bool process_exception(struct exception_frame *f,bool timer_tick,bool irq_ok)
      * makes allocator/DMA policy checks valid and keeps active user tables
      * out of the child teardown path. User copies walk explicit private maps. */
     mmu_switch_context(kernel_root);bool handled=dispatch_exception(f,timer_tick,irq_ok);
-    if (handled && !(f->spsr&15)) { mmu_switch_context(process_ttbr0(task_at(current))); }
+    /* Resuming EL0 hands the FP/SIMD file to the scheduled process; a return
+     * to the kernel loop saves the live owner and traps EL0 access again. */
+    if (handled && !(f->spsr&15)) {
+        mmu_switch_context(process_ttbr0(task_at(current)));
+        fp_switch_to(task_at(current));
+    } else if (handled) { fp_release(); }
     return handled;
 }
 static bool service_lock(uint64_t *flags)
@@ -2751,6 +2874,7 @@ void process_service_step(void)
         p->slice_left=p->quantum_ticks;
         ++p->dispatches;
         mmu_switch_context(process_ttbr0(p));
+        fp_switch_to(p);
         process_arch_enter(&p->context,p->sp,p->thread_pointer);
         current=foreground;running=false;
     }
@@ -2785,6 +2909,8 @@ void process_info(void)
     console_write(" written=");console_u64(pipe_written);console_write(" read=");console_u64(pipe_read);
     console_write(" reader_waits=");console_u64(pipe_read_waits);console_write(" writer_waits=");console_u64(pipe_write_waits);
     console_write(" left_exit=");console_u64((unsigned)pipe_left_code);console_write(" right_exit=");console_u64((unsigned)pipe_right_code);console_write("\n");
+    console_write("FP/SIMD: boot_cpu_first_use=");console_u64(fp_traps);console_write(" saves=");console_u64(fp_saves);
+    console_write(" loads=");console_u64(fp_loads);console_write(" (worker slices save per slice)\n");
     for (unsigned i=0;i<total;++i) {
         const struct process *p=&tasks[i];if (p->status==UNUSED) { continue; }console_write("process=");console_u64(i);console_write(" path=");console_write(p->path);
         console_write(" state=");console_write(p->status==EXITED ? "exited" : p->status==FAULTED ? "faulted" : p->status==TIMED_OUT ? "timeout" : p->status==CANCELLED ? "cancelled" : "not-run");
@@ -2809,7 +2935,9 @@ static void run_boot_slice(void *context)
     boot_slice=slice;
     mmu_switch_context(slice->ttbr0);
     slice->begin=timer_ticks();
+    process_slice_fp_enter(slice);
     process_arch_enter(slice->frame,slice->stack,slice->thread_pointer);
+    process_slice_fp_exit(slice);
     boot_slice=NULL;
     irq_restore(flags);
 }
@@ -2834,7 +2962,8 @@ static void run_remote(unsigned workers,uint64_t flags)
             frames[count]=p->context;
             slices[count]=(struct smp_user_slice){.frame=&frames[count],.ttbr0=process_ttbr0(p),.stack=p->sp,
                 .thread_pointer=p->thread_pointer,.quantum=(hz*p->quantum_ticks+99)/100,
-                .pid=process_pid(p),.counter_hz=hz,.argc=p->args.count,.permissions=p->permissions};
+                .pid=process_pid(p),.counter_hz=hz,.argc=p->args.count,.permissions=p->permissions,
+                .fp=&p->fp,.fp_used=p->fp_used,.args=&p->args,.cwd=p->cwd};
             slots[count++]=slot;
             selected|=1u<<slot;
         }
@@ -2852,6 +2981,7 @@ static void run_remote(unsigned workers,uint64_t flags)
                 if (elapsed>longest) { longest=elapsed; }
                 struct process *p=task_at(slots[i]);
                 p->calls+=slices[i].scalar_calls;
+                if (slices[i].fp_used) { p->fp_used=true; }
                 if (i) { worker_syscalls+=slices[i].scalar_calls;worker_kinds|=slices[i].scalar_kinds; }
                 uint64_t ticks=elapsed*100+p->user_tick_remainder;
                 p->user_ticks+=ticks/hz;
@@ -2936,7 +3066,7 @@ static int run(const char *const *paths,unsigned count,const struct app_args *ar
         started=timer_ticks();running=true;network_checkpoint=false;
         mmu_publish_user_code();
         bool first=true;
-        if (workers) { run_remote(workers,flags); }
+        if (workers) { fp_release();run_remote(workers,flags); }
         else for (;;) {
             network_worker_service();
             refresh();
@@ -2953,8 +3083,9 @@ static int run(const char *const *paths,unsigned count,const struct app_args *ar
             if (!resume) { dispatch(next,checkpoint); }
             first=false;
             struct process *p=task_at(next);
-            mmu_switch_context(process_ttbr0(p));process_arch_enter(&p->context,p->sp,p->thread_pointer);
+            mmu_switch_context(process_ttbr0(p));fp_switch_to(p);process_arch_enter(&p->context,p->sp,p->thread_pointer);
         }
+        fp_release();
         running=false;
     }
     input_clear();

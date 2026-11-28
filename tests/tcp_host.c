@@ -58,12 +58,14 @@ static void half_close(void)
     assert(last.bytes==3 && !(last.flags&TCP_FIN));
     segment(TCP_ACK,peer,local+1,512,NULL,0,false);
     tick(3);
+    assert(last.bytes==3);
+    tick(1003);
     assert(last.seq==local+1 && last.bytes==2 && !(last.flags&TCP_FIN));
     local+=3;
     segment(TCP_ACK,peer,local,512,NULL,0,false);
-    tick(4);
-    assert(last.flags==(TCP_FIN|TCP_ACK) && last.seq==local);
     tick(1004);
+    assert(last.flags==(TCP_FIN|TCP_ACK) && last.seq==local);
+    tick(2004);
     assert(last.flags==(TCP_FIN|TCP_ACK) && last.seq==local);
     assert(!(tcp_ready(1,h)&UOS_EVENT_FIN_ACK));
 
@@ -73,19 +75,19 @@ static void half_close(void)
     assert(!tcp_socket_info(1,h,&info) && info.rx_bytes==5 && info.tx_bytes==0 &&
            info.flags==(UOS_SOCKET_RX_PENDING|UOS_SOCKET_PEER_FIN) && (info.ready&UOS_EVENT_FIN_ACK));
     peer+=6;
-    tick(1005);
+    tick(2005);
     assert(last.flags==TCP_ACK && last.ack==peer);
     segment(TCP_RST,peer,0,0,NULL,0,false);
     char buffer[8];
     assert(tcp_status(1,h)==0 && tcp_read(1,h,buffer,sizeof(buffer))==5 && !memcmp(buffer,"reply",5));
     assert(tcp_read(1,h,buffer,sizeof(buffer))==0 && (tcp_ready(1,h)&UOS_EVENT_READ));
-    assert(!tcp_close(1,h,1006) && tcp_ready(1,h)==UOS_EVENT_HANGUP);
+    assert(!tcp_close(1,h,2006) && tcp_ready(1,h)==UOS_EVENT_HANGUP);
     struct uos_tcp_stats stats;
     tcp_stats(&stats);
     assert(stats.session.online && stats.session.used==1 && stats.closing==1 && !stats.established);
-    tick(1006);tick(1007);
+    tick(2006);tick(2007);
     segment(TCP_ACK|TCP_FIN,peer-1,local+1,512,NULL,0,false);
-    tick(1008);
+    tick(2008);
     assert(last.flags==TCP_ACK && last.ack==peer && !tcp_open_count());
     tcp_stats(&stats);
     assert(stats.time_wait==1 && !stats.closing && stats.bytes_tx==5 && stats.bytes_rx==5 &&
@@ -100,6 +102,114 @@ static void half_close(void)
     assert(stats.session.generation==session+1 && stats.session.prefix==24 && !memcmp(stats.session.ipv4,local_ip,4) &&
            !stats.arp_requests && !stats.fin_acked && !stats.bytes_rx);
     tcp_link_down();
+}
+/* A segment from any MAC/IP/port pair to this host. */
+static void frame_from(const unsigned char *mac,const unsigned char *ip,uint16_t from,uint16_t to,unsigned flags,
+                       uint32_t seq,uint32_t ack,unsigned window,const char *data,size_t n)
+{
+    unsigned char p[TCP_FRAME_MAX];size_t bytes;
+    const struct tcp_packet packet={mac,ip,local_mac,local_ip,seq,ack,from,to,(uint16_t)window,flags,data,n};
+    assert(tcp_encode(&packet,p,sizeof(p),&bytes));
+    tcp_receive(p,bytes);
+}
+static void arp_from(const unsigned char *mac,const unsigned char *ip)
+{
+    unsigned char p[60]={0};const unsigned char header[]={8,6,0,1,8,0,6,4,0,2};
+    memcpy(p,local_mac,6);memcpy(p+6,mac,6);memcpy(p+12,header,sizeof(header));
+    memcpy(p+22,mac,6);memcpy(p+28,ip,4);memcpy(p+32,local_mac,6);memcpy(p+38,local_ip,4);
+    tcp_receive(p,sizeof(p));
+}
+/* Several MSS segments in flight up to the peer window, then go-back-N. */
+static void windowed(void)
+{
+    assert(tcp_link_up(local_mac,local_ip,mask,secret));
+    int64_t h=tcp_open(1,&ep,0);assert(h>0);
+    tick(0);arp();tick(1);
+    uint32_t una=last.seq+1,peer=901;
+    segment(TCP_SYN|TCP_ACK,peer-1,una,1500,NULL,0,false);
+    char block[512];
+    for (unsigned i=0;i<sizeof(block);++i) { block[i]=(char)i; }
+    unsigned queued=0;
+    while (tcp_write(1,h,block,sizeof(block))==(int64_t)sizeof(block)) { queued+=sizeof(block); }
+    assert(queued==4096 && tcp_write(1,h,block,1)==UOS_EAGAIN && !(tcp_ready(1,h)&UOS_EVENT_WRITE));
+    unsigned before_sends=sends;
+    tick(2);assert(last.seq==una && last.bytes==512);
+    tick(3);assert(last.seq==una+512 && last.bytes==512);
+    tick(4);assert(last.seq==una+1024 && last.bytes==476);   /* 1500-byte window */
+    tick(5);assert(sends==before_sends+3);
+    segment(TCP_ACK,peer,una+1024,1500,NULL,0,false);
+    tick(6);assert(last.seq==una+1500 && last.bytes==512 && sends==before_sends+4);
+    tick(7);assert(last.seq==una+2012 && last.bytes==512);
+    tick(8);assert(sends==before_sends+5);
+    /* No further ACK: the timer expires and resending starts at una. */
+    tick(1006);assert(last.seq==una+1024 && last.bytes==512);
+    tick(1007);assert(last.seq==una+1536 && last.bytes==512);
+    struct uos_tcp_stats stats;tcp_stats(&stats);
+    assert(stats.retransmissions==2);
+    segment(TCP_ACK,peer,una+2524,4096,NULL,0,false);
+    assert(tcp_ready(1,h)&UOS_EVENT_WRITE);
+    struct uos_socket_info info;
+    assert(!tcp_socket_info(1,h,&info) && info.tx_bytes==4096-2524);
+    tcp_close_owner(1,1008);tcp_link_down();
+}
+/* Passive open: listen, SYN, SYN-ACK, handshake ACK with data, accept. */
+static void passive(void)
+{
+    assert(tcp_listen(1,8080)==UOS_ENETDOWN && tcp_link_up(local_mac,local_ip,mask,secret));
+    int64_t listener=tcp_listen(1,8080);
+    assert(listener>0 && tcp_listen(2,8080)==UOS_EBUSY && tcp_listen(1,0)==UOS_ERROR);
+    assert(!tcp_ready(1,listener) && tcp_accept(1,listener)==UOS_EAGAIN && tcp_accept(2,listener)==UOS_EBADF);
+    struct uos_socket_info info;
+    assert(!tcp_socket_info(1,listener,&info) && info.state==UOS_SOCKET_LISTENING && info.local_port==8080);
+    frame_from(remote_mac,remote_ip,40001,8080,TCP_SYN,5000,0,1024,NULL,0);
+    tick(10);
+    assert(last.flags==(TCP_SYN|TCP_ACK) && last.ack==5001 && last.local_port==8080 && last.peer_port==40001);
+    uint32_t isn=last.seq;
+    assert(tcp_accept(1,listener)==UOS_EAGAIN);
+    /* A repeated SYN means the SYN-ACK was lost: it is sent again. */
+    unsigned before=sends;
+    frame_from(remote_mac,remote_ip,40001,8080,TCP_SYN,5000,0,1024,NULL,0);
+    tick(11);assert(sends==before+1 && last.flags==(TCP_SYN|TCP_ACK) && last.seq==isn);
+    frame_from(remote_mac,remote_ip,40001,8080,TCP_ACK|TCP_PSH,5001,isn+1,1024,"hi",2);
+    assert(tcp_ready(1,listener)==UOS_EVENT_READ);
+    int64_t c=tcp_accept(1,listener);
+    assert(c>0 && c!=listener && !tcp_status(1,c) && tcp_accept(1,listener)==UOS_EAGAIN);
+    char buffer[4];
+    assert(tcp_read(1,c,buffer,sizeof(buffer))==2 && !memcmp(buffer,"hi",2));
+    assert(tcp_write(1,c,"ok",2)==2);
+    tick(12);assert(last.seq==isn+1 && last.ack==5003 && last.bytes==2 && !memcmp(sent+54,"ok",2));
+    /* Closing the listener keeps accepted connections. */
+    assert(!tcp_close(1,listener,13) && tcp_socket_info(1,listener,&info)==UOS_EBADF && !tcp_status(1,c));
+    int64_t again=tcp_listen(1,8080);assert(again>0);
+    /* Pi regression: after the server closes its connection and stops
+     * listening, the closing/TIME-WAIT connection must not block a new
+     * listener on the same port. */
+    assert(!tcp_close(1,c,14) && !tcp_close(1,again,14));
+    struct uos_tcp_stats closing;tcp_stats(&closing);assert(closing.closing==1);
+    assert(tcp_listen(1,8080)>0);
+    tcp_close_owner(1,14);
+    tcp_link_down();assert(!tcp_open_count());
+}
+/* Off-link peers resolve and use the gateway's MAC. */
+static void routed(void)
+{
+    static const unsigned char gateway[]={192,0,2,254},gateway_mac[]={2,0,0,0,0,9};
+    static const struct uos_tcp_peer far={{198,51,100,7},443,0};
+    assert(tcp_link_up(local_mac,local_ip,mask,secret));
+    assert(tcp_open(1,&far,0)==UOS_EHOSTUNREACH);
+    assert(!tcp_set_gateway(far.ipv4) && !tcp_set_gateway(local_ip) && tcp_set_gateway(gateway));
+    int64_t h=tcp_open(1,&far,0);assert(h>0);
+    tick(0);assert(!last.peer_mac && !memcmp(last.peer_ip,gateway,4) && !memcmp(sent+38,gateway,4));
+    arp_from(gateway_mac,gateway);
+    tick(1);
+    assert(last.flags==TCP_SYN && !memcmp(last.peer_mac,gateway_mac,6) && !memcmp(sent,gateway_mac,6) && !memcmp(sent+30,far.ipv4,4));
+    uint32_t una=last.seq+1;
+    frame_from(gateway_mac,far.ipv4,443,last.local_port,TCP_SYN|TCP_ACK,7000,una,2048,NULL,0);
+    assert(!tcp_status(1,h));
+    assert(tcp_set_gateway(NULL));
+    static const struct uos_tcp_peer other={{203,0,113,1},80,0};
+    assert(tcp_open(1,&other,2)==UOS_EHOSTUNREACH);
+    tcp_close_owner(1,3);tcp_link_down();
 }
 int main(void)
 {
@@ -120,12 +230,16 @@ int main(void)
     assert(tcp_ready(1,h)==UOS_EVENT_WRITE);
     tick(1002);assert(sends==4 && last.flags==TCP_ACK && last.seq==ack && last.ack==seq);
 
-    assert(tcp_write(1,h,"abcde",5)==5 && tcp_write(1,h,"x",1)==UOS_EAGAIN);
-    assert(!tcp_ready(1,h));
+    /* Queued data leaves room for another full write. */
+    assert(tcp_write(1,h,"abcde",5)==5 && tcp_ready(1,h)==UOS_EVENT_WRITE);
     tick(1003);assert(sends==5 && last.flags==(TCP_ACK|TCP_PSH) && last.seq==ack && last.bytes==5 && !memcmp(sent+54,"abcde",5));
+    tick(1004);assert(sends==5);
     tick(2003);assert(sends==6 && last.seq==ack && !memcmp(sent+54,"abcde",5));
+    /* A partial ACK with a two-byte window restarts the timer; the rest is
+     * resent from the oldest byte when it expires. */
     segment(TCP_ACK,seq,ack+2,2,NULL,0,false);ack+=2;
-    tick(2004);assert(last.seq==ack && last.bytes==2 && !memcmp(sent+54,"cd",2));
+    tick(2004);assert(sends==6);
+    tick(3004);assert(sends==7 && last.seq==ack && last.bytes==2 && !memcmp(sent+54,"cd",2));
     segment(TCP_ACK,seq,ack+3,20,NULL,0,false);ack+=3;
     assert(tcp_write(1,h,NULL,0)==0);
 
@@ -165,5 +279,9 @@ int main(void)
     assert(tcp_ready(1,h)==UOS_EVENT_HANGUP);
     assert(tcp_link_up(local_mac,local_ip,mask,secret) && tcp_status(1,h)==UOS_EBADF);tcp_link_down();
     half_close();
-    puts("PASS: TCP handshake, lost SYN/data, partial ACK, reordering, duplicate/overlap, sequence wrap, FIN, reset, timeout and ownership.");return 0;
+    windowed();
+    passive();
+    routed();
+    puts("PASS: TCP handshake, lost SYN/data, partial ACK, reordering, duplicate/overlap, sequence wrap, FIN, reset, timeout and ownership.");
+    puts("PASS: TCP send window with go-back-N, 4 KiB queue, listen/accept with lost SYN-ACK, and gateway routing.");return 0;
 }

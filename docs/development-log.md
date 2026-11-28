@@ -1,5 +1,55 @@
 # Development log
 
+Newest entries first. Each entry links the guide or Pi capture that holds
+the full evidence; the [proof index](../proofs/README.md) lists every run.
+
+## 2026-11-28 - Cache profiles, ASIDs, segmented ELFs and stack growth
+
+Shared 64-bit copy and fill routines measured about 4.0x faster copy and
+15.6x faster fill on the Pi. 8-bit ASIDs let address-space switches keep
+TLB entries; `asidbench` measured 2.27x faster switches. Secondary CPUs gained
+local one-shot slice timers, direct physical page allocation and four
+scalar syscalls, and the boot CPU now sleeps until its earliest deadline.
+Opt-in `ouros.cache=wb`, `wb-text` and `wb-user` profiles enable write-back
+heap, kernel text with the instruction cache, and EL0 memory, each with
+separate non-cacheable DMA pools. Segmented static ELFs add writable
+globals and BSS, and EL0 stacks grow on demand from 16 KiB to 32 KiB.
+[Four CPUs](../proofs/pi5-four-cpu-el0-2026-11-28.txt) ·
+[ASIDs](../proofs/pi5-asids-2026-11-28.txt) ·
+[Write-back EL0](../proofs/pi5-cached-user-2026-11-28.txt) ·
+[Segmented ELF](../proofs/pi5-segmented-elf-2026-11-28.txt)
+
+## 2026-11-27 - Multicore EL0, demand paging and wired DHCP
+
+Normal launches and the shell schedule EL0 slices on the boot CPU and three
+workers. Demand-zero reservations, broadcast TLB invalidation and cached RP1
+DMA passed on the Pi. The RP1 Ethernet driver gained a two-entry TX ring, a
+cancellable DHCP client with ARP conflict detection, renewal and rebinding.
+A spare drive passed v4-to-v5 archive import and a physical power cut.
+[Core SMP/VM](../proofs/pi5-core-smp-vm-dma-2026-11-27.txt) ·
+[Wired DHCP](../proofs/pi5-wired-dhcp-bound-2026-11-27.txt) ·
+[Power cut](../proofs/pi5-storage-migration-power-cut-2026-11-27.txt)
+
+## 2026-11-26 - Secondary CPUs, services, IPC and socket readiness
+
+Phases 36 to 55: private file snapshots, named IPC ports and channels,
+multi-source event waits, named services with dependencies, irreversible
+process permissions, three secondary EL1 workers with SGIs, work queues,
+TLB remaps and page leases, system statistics, process history, process
+timers, TCP/UDP readiness, TCP half-close, `netstat`, and Ethernet carrier
+recovery. [Secondary CPUs](secondary-cpus.md) ·
+[Process control](process-control.md) · [Socket readiness](socket-readiness.md)
+
+## 2026-11-24 - Ethernet, microSD, PCIe and the Core OS milestones
+
+The RP1 GEM driver passed PHY reset, link, MAC loopback, ARP, ICMP, UDP and
+TCP on a direct cable. Read-only microSD reads, PCIe inventory, RTC and
+power queries, WAV tools, text pipelines and ustar archives passed. Phases
+27 to 30 completed the six original Core OS milestones, verified by
+`CORECHK.ELF`. [Ethernet](../proofs/pi5-ethernet-tcp-pass-2026-11-24.txt) ·
+[Core OS](../proofs/pi5-core-os-2026-11-24.txt) ·
+[Platform driver plan](platform-driver-plan.md)
+
 ## 2026-11-22 - Pi package download verified and HDMI text output
 
 The Pi downloaded and verified the Windows ELF, refused to overwrite it

@@ -1,0 +1,56 @@
+Raspberry Pi 5 header build, review increment (uncommitted on c9451da).
+Direct cable: Pi RP1 Ethernet 192.0.2.2/30 (ethtcpup), Windows 'Ethernet 3'
+192.0.2.1/30 added in Administrator PowerShell (ActiveStore).
+
+Pi serial console:
+
+> ethdown
+PHY hold released.
+> ethup
+PHY reset pulsed.
+GEM id=0x0000000000070109 phy=1 id=0x00000000600d84a2 link=down autoneg=pending held=yes
+> ethprobe
+GEM id=0x0000000000070109 phy=1 id=0x00000000600d84a2 link=up autoneg=complete held=yes
+> ethtcpup
+Ethernet link Mbps=100
+Ethernet TCP and UDP active at 192.0.2.2/30. Use ethdown to stop.
+...
+> appterm 150 /boot/TCPSRV.ELF 7000 120
+Terminal assigned to EL0; Ctrl+C cancels; session_seconds=150
+tcpsrv: listening on port 7000
+tcpsrv: client connected
+PASS: tcpsrv echoed 18 bytes and closed.
+EL0 processes: limit=8; private pages; timer preempts users only; runs=7 switches=0 preemptions=0 yields=0 idle_waits=1024 terminal=yes budget_seconds=150 children_started=0 children_reaped=0 last_child_code=0 cleanup=restored
+FP/SIMD: boot_cpu_first_use=5 saves=144 loads=144 (worker slices save per slice)
+process=0 path=/boot/TCPSRV.ELF state=exited code=0 syscalls=42 dispatches=6 sleeps=5 wakes=5 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+> appterm 150 /boot/TCPSRV.ELF 7000 120
+Terminal assigned to EL0; Ctrl+C cancels; session_seconds=150
+tcpsrv: listen failed: port in use
+
+Windows PowerShell client (connected during the passing run):
+
+PS> $c=[Net.Sockets.TcpClient]::new('192.0.2.2',7000); $c.ReceiveTimeout=5000
+PS> $s=$c.GetStream()
+PS> $b=[Text.Encoding]::ASCII.GetBytes('hello from windows')
+PS> $s.Write($b,0,$b.Length); $c.Client.Shutdown('Send')
+PS> $r=New-Object byte[] 64; $n=$s.Read($r,0,64)
+PS> [Text.Encoding]::ASCII.GetString($r,0,$n); $c.Close()
+hello from windows
+PS> ping.exe -n 2 192.0.2.2
+Reply from 192.0.2.2: bytes=32 time=8ms TTL=64
+Reply from 192.0.2.2: bytes=32 time=4ms TTL=64
+
+Result: passive TCP open (listen/accept), echo of 18 bytes, write
+half-close and process cleanup passed on hardware. FP/SIMD context
+counters show five first uses and 144 save/load pairs on the boot CPU
+during the same boot, with no faults.
+
+Defect found: a second TCPSRV on the same port within the 60-second
+TIME-WAIT of the first connection failed with "port in use". tcp_listen
+treated the closed passive connection as an active-open conflict. Fixed by
+marking passive connections (network/tcp.c) so listeners may reuse the
+port; segments still match by 4-tuple first. Native regression added in
+tests/tcp_host.c and a two-round same-port server check in the QEMU worker
+test (tests/udp_worker.c); the QEMU TcpSockets suite passes on Cortex-A53
+and Cortex-A76. The fixed boot update still needs the repeated-run Pi check.

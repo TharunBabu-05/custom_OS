@@ -115,3 +115,41 @@ with app resources restored. [Pi and Windows capture](../proofs/pi5-tcp-echo-202
 | --- | --- |
 | `OurOS-Pi5-header-phase9-tcp-boot-update.zip` | `3c9e054dd1c1b448c6f8af880b522b2cf14c38804da12381770ddcae36b4a61d` |
 | `OUROS.IMG` | `bd5c501403178c22687e9c180c7c501794fb319b10ec35dac7b4497d8cc5f688` |
+
+## Server sockets, send window and default route
+
+This increment adds three features to the same bounded TCP engine.
+Native tests cover each one. The QEMU worker test runs `TCPSRV.ELF` against
+an in-kernel peer. Physical acceptance on the Pi is pending.
+[TCP engine](../network/tcp.c) · [Host tests](../tests/tcp_host.c)
+
+| Feature | Behavior |
+| --- | --- |
+| Listen and accept | `uos_tcp_listen(port)` (syscall 102) opens one of two listening ports. A SYN for that port starts a passive open with a hashed initial sequence number; a repeated SYN resends a lost SYN-ACK. The handshake ACK may carry data. `uos_tcp_accept(listener)` (syscall 103) returns a connected handle or `UOS_EAGAIN`, and the listener reports `UOS_EVENT_READ` through event waits while a connection is ready. Each listener holds at most two connections that have not been accepted. Closing it closes those, and connections that were already accepted stay open. `uos_socket_info` reports `UOS_SOCKET_LISTENING`. |
+| Send window | Each connection queues up to 4 KiB and sends MSS-sized segments (512 bytes) up to the peer's advertised window, so several segments can be in flight. One retransmission timer covers the oldest unacknowledged byte. On expiry the sender rewinds to that byte and resends (go-back-N) with exponential backoff, and a partial ACK restarts the timer. Writes stay all-or-nothing, so a successful write queued every byte. The receive window is now 4 KiB. |
+| Default route | `tcp_set_gateway` and `udp_set_gateway` accept an on-link IPv4 router. Off-link peers resolve the router's MAC with ARP and keep their own IP address in each packet. Wired and Wi-Fi DHCP sessions install the leased router automatically. Without a router, off-link peers still return `UOS_EHOSTUNREACH`. |
+
+Capacity: four connections in total, three per process, and two listeners.
+
+### Pi check: echo server
+
+Start a TCP session first: `ethtcpup` on the direct cable with Windows at
+`192.0.2.1/30` (set in Administrator PowerShell), `ethdhcp up` with the DHCP
+fixture running, or Wi-Fi (`netup <SSID>`). Then start the server from the
+`>` monitor. Use `appterm`, not the shell's `run`: `run` gives a program
+only 10 seconds (`runio` at most 30) and stops it with exit code 124.
+
+```text
+appterm 150 /boot/TCPSRV.ELF 7000 120
+```
+
+From Windows, connect, send a line and close the write side:
+
+```powershell
+$c=[Net.Sockets.TcpClient]::new('<pi-address>',7000);$s=$c.GetStream()
+$b=[Text.Encoding]::ASCII.GetBytes('hello from windows');$s.Write($b,0,$b.Length);$c.Client.Shutdown('Send')
+$r=New-Object byte[] 64;$n=$s.Read($r,0,64);[Text.Encoding]::ASCII.GetString($r,0,$n);$c.Close()
+```
+
+The Pi should print `PASS: tcpsrv echoed 18 bytes and closed.`, and
+`netstat` afterwards should show no established connections.

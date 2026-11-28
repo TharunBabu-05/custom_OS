@@ -241,6 +241,14 @@ static inline int64_t uos_tcp_close(uint64_t handle)
 { return uos_call2(UOS_SYS_TCP_CLOSE,handle,0); }
 static inline int64_t uos_tcp_shutdown_write(uint64_t handle)
 { return uos_call2(UOS_SYS_TCP_SHUTDOWN,handle,0); }
+/* Listen on a local TCP port. The listener reports UOS_EVENT_READ through
+ * uos_event_wait (source UOS_EVENT_TCP) when a connection can be accepted;
+ * uos_tcp_accept returns a connected handle or UOS_EAGAIN. Closing the
+ * listener resets connections that were not accepted. */
+static inline int64_t uos_tcp_listen(uint16_t port)
+{ return uos_call2(UOS_SYS_TCP_LISTEN,port,0); }
+static inline int64_t uos_tcp_accept(uint64_t listener)
+{ return uos_call2(UOS_SYS_TCP_ACCEPT,listener,0); }
 static inline int64_t uos_spawn_io(const struct app_args *args,unsigned seconds,const struct uos_stdio *io)
 { return uos_call4(UOS_SYS_SPAWN_IO,(uintptr_t)args,seconds,(uintptr_t)io,0); }
 static inline int64_t uos_spawn_append(const struct app_args *args,unsigned seconds,const struct uos_stdio *io)

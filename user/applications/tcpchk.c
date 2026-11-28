@@ -128,7 +128,11 @@ static int model(void)
     unsigned char data[]={1,0,2,3,4},reply[5];
     int64_t deadline=uos_time_ms()+40;
     if (tcp_read_until(socket,reply,1,deadline)!=UOS_ETIMEDOUT || uos_time_ms()<deadline) { return 18; }
-    if (uos_tcp_write(socket,data,sizeof(data))!=sizeof(data) || uos_tcp_write(socket,data,1)!=UOS_EAGAIN) { return 14; }
+    /* The 4 KiB send queue accepts the write and still reports room for a
+     * full-size write; oversized writes are refused before any copy. */
+    if (uos_tcp_write(socket,data,sizeof(data))!=sizeof(data) ||
+        uos_tcp_write(socket,data,UOS_TCP_MAX_BYTES+1)!=UOS_EMSGSIZE ||
+        uos_socket_wait(UOS_EVENT_TCP,socket,UOS_EVENT_WRITE,0)!=UOS_EVENT_WRITE) { return 14; }
     for (size_t at=0;at<sizeof(reply);) {
         int64_t n=tcp_read_until(socket,reply+at,1,uos_time_ms()+4000);
         if (n!=1 || reply[at]!=data[at]) { return 15; }++at;

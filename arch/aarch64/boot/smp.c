@@ -249,7 +249,9 @@ static void execute_user(struct smp_worker *w,uint64_t request)
         ++w->timer_arms;
     }
     publish(&slice->begin,begin);
+    process_slice_fp_enter(slice);
     process_arch_enter(slice->frame,slice->stack,slice->thread_pointer);
+    process_slice_fp_exit(slice);
     publish(&user_jobs[slot].request,0);
     irq_restore(flags);
     publish(&w->reply,request);
@@ -1170,6 +1172,8 @@ bool smp_command(const char *line,const void *dtb)
             count+=online(w);
         }
         console_write("Secondary CPUs online=");console_u64(count);console_write("\n");
+        console_write(pages_lock_atomic() ? "PMM lock: exclusive monitor on a write-back word.\n" :
+                                            "PMM lock: bakery (uncached profile).\n");
     } else if (cmd==INFO) { information(); }
     else if (cmd==PARK) { park_workers(mask); }
     else if (cmd==FAULT) { test_fault(mask); }

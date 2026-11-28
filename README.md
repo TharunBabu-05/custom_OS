@@ -32,8 +32,8 @@ timer. Run `df` in the shell to inspect the mounts, `exit` to reach the kernel
 monitor, or `startup` at the monitor to reopen the shell.
 [Boot and update guide](docs/boot-updates-tharun_verified.md)
 
-The current build produces **96 userland ELF programs**. The OurOS syscall ABI
-defines **102 syscall IDs (0–101)**, including demand-paged reservations.
+The current build produces **99 userland ELF programs**. The OurOS syscall ABI
+defines **104 syscall IDs (0–103)**, including demand-paged reservations.
 The kernel supports **8 foreground process slots and 3 supervised service
 slots**, nested process trees, named IPC, and pipelines of up to 7 stages.
 [Application build list](scripts/build-apps.ps1) · [Syscall ABI](include/user_abi.h) ·
@@ -121,11 +121,11 @@ four-process batch overlapped on all four CPUs on the Pi.
 | Subsystem | Implementation |
 | :--- | :--- |
 | Boot and interrupts | AArch64 EL1/EL2 entry, device-tree discovery, GICv2, architectural timer, peripheral SPI dispatch, and SGIs |
-| Memory and isolation | 4 KiB physical pages, small-object kernel heap, protected kernel and user mappings, private ELF address spaces, file-backed snapshots, shared mappings, demand-zero pages, and broadcast TLB invalidation |
-| Processes and IPC | ELF loading and exec, nested process trees, weighted EL0 scheduling, named IPC, descriptor passing, signals, fault records, and timed waits |
+| Memory and isolation | 4 KiB physical pages, small-object kernel heap, protected kernel and user mappings, private ELF address spaces, file-backed snapshots, shared mappings, demand-zero pages, broadcast TLB invalidation, and write-back caching with the instruction cache on by default (`ouros.cache=nc` turns it off) |
+| Processes and IPC | ELF loading and exec, nested process trees, weighted EL0 scheduling, named IPC, descriptor passing, signals, fault records, timed waits, and per-process FP/SIMD state. A small C library supplies printf, string, parsing, sorting and heap routines. |
 | Shell and services | Interactive serial shell, redirected I/O, seven-stage pipelines, four shell jobs, three supervised service slots, and checked file and socket descriptors |
-| Filesystems and storage | Writable RAMFS at `/`, read-only FAT32 at `/boot`, and USB-backed v5 extents at `/data` with up to 32 nodes and 32 KiB per file. The kernel also supports older data formats and explicit v4 archive import into v5. |
-| Networking | WPA3/SAE station sessions, RP1 Ethernet, DHCP, ARP, IPv4, ICMP and DNS, UDP sockets, and bounded outbound TCP with half-close. User applications exercise pinned P-256 TLS 1.3 and HTTPS downloads. |
+| Filesystems and storage | Writable RAMFS at `/`, read-only FAT32 at `/boot`, and USB-backed v5 extents at `/data` with up to 32 nodes and 32 KiB per file. The kernel also supports older data formats and explicit v4 archive import into v5. A 64-sector cache serves repeated `/boot` reads. |
+| Networking | WPA3/SAE station sessions, RP1 Ethernet, DHCP, ARP, IPv4, ICMP and DNS, UDP sockets, and bounded TCP with listen/accept, a 4 KiB sliding send window, half-close and a DHCP-provided default route. User applications exercise pinned P-256 TLS 1.3 and HTTPS downloads. |
 | Packages | Managed ELF versions with rollback, and a signed multi-file repository with dependency validation and installer commands |
 | Platform drivers | PL011, timer and GICv2, USB xHCI/BOT, microSD reads, GPIO, PCIe and RP1 diagnostics. The local console combines the firmware framebuffer and USB boot-keyboard input. |
 
@@ -208,6 +208,7 @@ SD card after checking the target, since flashing replaces the drive contents.
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-doc-sync.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-qemu.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-gdb.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-host.ps1 -HostCompiler <path-to-mingw64-gcc.exe>
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-fdt.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-memory.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-ramfs.ps1
@@ -250,10 +251,12 @@ QEMU virt tests shared code and does not emulate the Pi 5's RP1 hardware.
 
 - [ ] Verify the ordinary shell with routed workers and capture the firmware's DTB load at `0x02000000` on the Pi. The current boot layout allows a 31.5 MiB kernel span before the DTB window.
 - [ ] Verify standalone HDMI and USB keyboard input on the Pi, including reconnect. The display and keyboard paths have QEMU regression tests.
-- [ ] Broaden kernel and driver concurrency, and extend IRQ affinity.
-- [ ] Verify wired Gigabit negotiation, add network route selection, and capture DHCP rebinding and lease-loss cases on hardware.
+- [ ] Broaden kernel and driver concurrency, and extend IRQ affinity. Workers now serve six syscalls locally and share an exclusive-monitor allocator lock under the default cache profile.
+- [ ] Verify wired Gigabit negotiation, routed TCP/UDP through the DHCP gateway, the TCP echo server, and DHCP rebinding and lease-loss cases on hardware.
+- [ ] Verify the default write-back cache profile, FP/SIMD context switching (`FPCHK.ELF`) and the C library (`LIBCCHK.ELF`) on the Pi. [FP/SIMD and libc](docs/fpsimd-libc.md)
+- [ ] Add a larger extent-backed storage format beside v5, with migration and power-cut tests on spare media. The `/boot` sector cache is the first block-cache step.
 - [x] GitHub Actions workflow for documentation, host tests, and QEMU builds and checks.
-47- [ ] Continue remaining peripheral drivers and Pi Zero 2 W bring-up.
+- [ ] Continue remaining peripheral drivers and Pi Zero 2 W bring-up.
 
 [Detailed roadmap](docs/remaining-os-roadmap.md) · [Hardware driver plan](docs/platform-driver-plan.md)
 
@@ -266,6 +269,8 @@ QEMU virt tests shared code and does not emulate the Pi 5's RP1 hardware.
 - [Pi board and firmware integration](docs/boards.md)
 - [Hardware verification](docs/pi5-hardware-verification.md)
 - [Memory subsystem and commands](docs/memory.md)
+- [FP/SIMD, CPU feature flags and the C library](docs/fpsimd-libc.md)
+- [Cache profiles and DMA pools](docs/cache-profile.md)
 - [RAM root filesystem and commands](docs/ramfs.md)
 - [Storage reads and the FAT32 mount](docs/storage.md)
 - [USB pendrive roadmap and controller discovery](docs/usb.md)

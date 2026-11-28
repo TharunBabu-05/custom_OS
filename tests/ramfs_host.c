@@ -33,6 +33,8 @@ bool page_free(uint64_t physical)
 }
 static char console_output[256]; static size_t output_length;
 void uart_putc(char c) { assert(output_length+1<sizeof(console_output)); console_output[output_length++]=c; console_output[output_length]='\0'; }
+/* The console mirrors output to the firmware framebuffer; no display here. */
+void framebuffer_console_putc(char c) { (void)c; }
 static void sizes(void)
 {
     const uint64_t bytes[]={0,4096,8585740288ULL,7516192768ULL,UINT64_MAX};

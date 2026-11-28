@@ -3,7 +3,7 @@
 param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]$Smoke,[switch]$Stdio,[switch]$Pipes,[switch]$Data2,[switch]$Data4,[switch]$Backup,[switch]$Rename,[switch]$Directories,[switch]$TreeRestore,[switch]$Replace,[switch]$Exec,[switch]$Environment,[switch]$Profiles,[switch]$UserMemory,[switch]$UserAllocator,[switch]$ProcessControl,[switch]$ShellJobs,
       [switch]$Data4Backup,[switch]$Startup,[switch]$DataRecovery,[switch]$DataHistory,[switch]$StorageApps,[string]$RepositoryPin,[switch]$LongShell,[switch]$MemoryPressure,[switch]$PeripheralIrq,[switch]$Reboot,[switch]$TwoJobs,[switch]$CommandLists,[switch]$Extents,[switch]$AppLifecycle,[switch]$NetworkWorker,[switch]$UdpSockets,[switch]$TcpSockets,[switch]$TrustTime,[switch]$PinnedCert,[switch]$TlsTranscript,[switch]$PackageDownload,[string]$ExpectedTreeBackup,
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
-      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth)
+      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -62,19 +62,57 @@ function Session([string]$Disk,[string]$Name,[string]$Cpu,[string]$Virt,[object[
         Write-Output "PASS: $Name"
     } finally { if ($started -and !$p.HasExited) { $p.Kill();$p.WaitForExit() };$p.Dispose() }
 }
+if ($FpSimd) {
+    # Three FPCHK processes share the boot CPU with timer preemption; four
+    # more migrate across the boot CPU and three workers under appmulti.
+    $disk=Join-Path $ProjectRoot "build/usb-tests/fpsimd-$([guid]::NewGuid().ToString('N')).img"
+    Copy-Item -LiteralPath $source -Destination $disk
+    $pass='PASS: FP/SIMD fresh zero state, V0-V31 and FPCR preserved'
+    try {
+        foreach ($profile in @(
+            @{Name='fpsimd-nc';Cpu='cortex-a53';Virt='off';Args='ouros.cache=nc';Workers=$false},
+            @{Name='fpsimd-default';Cpu='cortex-a76';Virt='on';Args='';Workers=$true}
+        )) {
+            $actions=@(@{Text='';Delay=1800},'storageinit','datainit','mmuinit','irqinit','timerstart',
+                @{Text='apprun /boot/FPCHK.ELF /boot/FPCHK.ELF /boot/FPCHK.ELF';Delay=4500},
+                @{Text='apprun /boot/LIBCCHK.ELF';Delay=3500})
+            $expected=@('FP/SIMD: boot_cpu_first_use=3','Open files: 0/16','PASS: read-only storage','matches_mounted=yes',
+                'PASS: libc formatting, parsing, strings, ctype, qsort/bsearch and heap','path=/boot/LIBCCHK.ELF state=exited code=0')
+            $passes=3;$restores=2
+            if ($profile.Workers) {
+                $actions+=@(@{Text='smpstart';Delay=1100},'smpirq on',
+                    @{Text='appmulti -t 10 /boot/FPCHK.ELF /boot/FPCHK.ELF /boot/FPCHK.ELF /boot/FPCHK.ELF';Delay=6000},
+                    'smpirq off','smpstop')
+                $expected+=@('Secondary CPUs online=3','PMM lock: exclusive monitor on a write-back word.',
+                    'Multicore EL0 workers=3 peak=4','Secondary CPU stacks released.')
+                $passes+=4;$restores+=1
+            }
+            $actions+=@('fileinfo','storagetest','datacheck','pwd','halt')
+            $cpuCount=if ($profile.Workers) { 4 } else { 1 }
+            Session $disk $profile.Name $profile.Cpu $profile.Virt $actions $expected $restores $profile.Args $false $false $false $cpuCount
+            $log=Get-Content -Raw -LiteralPath (Join-Path $out "$($profile.Name).log")
+            if ([regex]::Matches($log,[regex]::Escape($pass)).Count -ne $passes -or
+                [regex]::Matches($log,'path=/boot/FPCHK\.ELF state=exited code=0').Count -ne $passes) {
+                throw "$($profile.Name) FP/SIMD outcomes differed"
+            }
+        }
+    } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
+    if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $original) { throw 'Delivery image changed' }
+    return
+}
 if ($SegmentedElf -or $StackGrowth) {
     $suite=if ($StackGrowth) { 'stack-growth' } else { 'segmented-elf' }
     $disk=Join-Path $ProjectRoot "build/usb-tests/$suite-$([guid]::NewGuid().ToString('N')).img"
     Copy-Item -LiteralPath $source -Destination $disk
     try {
         foreach ($profile in @(
-            @{Name="$suite-nc";Cpu='cortex-a53';Virt='off';Args='';Cache='Cache profile=default D-cache=off I-cache=off'},
+            @{Name="$suite-nc";Cpu='cortex-a53';Virt='off';Args='ouros.cache=nc';Cache='Cache profile=default D-cache=off I-cache=off'},
             @{Name="$suite-wb";Cpu='cortex-a76';Virt='on';Args='ouros.cache=wb-user';Cache='Cache profile=write-back EL0, kernel text and heap'}
         )) {
             $actions=@(@{Text='';Delay=1800},'storageinit','datainit','mmuinit','irqinit','timerstart','cacheinfo')
             $expected=@($profile.Cache,'Hello from an OurOS EL0 application.','Open files: 0/16',
                 'PASS: read-only storage','matches_mounted=yes')
-            $workers=$StackGrowth -and $profile.Args
+            $workers=$StackGrowth -and $profile.Args -like '*wb-user*'
             if ($workers) {
                 $actions+=@(@{Text='smpstart';Delay=1100},'smpirq on')
                 $expected+=@('Secondary CPUs online=3','Secondary SGI routes ready.','Secondary CPU stacks released.',
@@ -100,7 +138,7 @@ if ($SegmentedElf -or $StackGrowth) {
                 [regex]::Matches($log,'(?m)^child exit=0\r?$').Count -ne (1+2*$checks.Count)) {
                 throw "$($profile.Name) application outcomes differed"
             }
-            if ($profile.Args -and [regex]::Matches($log,'EL0 pool WB base=0x\w+ pages=1024 free=1024').Count -ne 2) {
+            if ($profile.Args -like '*wb-user*' -and [regex]::Matches($log,'EL0 pool WB base=0x\w+ pages=1024 free=1024').Count -ne 2) {
                 throw "$($profile.Name) EL0 pool accounting differed"
             }
         }
@@ -161,7 +199,7 @@ if ($CacheProfile -or $CachedText -or $CachedUser) {
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
             if ($CachedText -or $CachedUser) {
                 $scalarLog=[regex]::Match($log,'(?s)> '+[regex]::Escape($scalarBatch)+'\r?\n(.*?)App resources restored; monitor ready\.').Groups[1].Value
-                if ($scalarLog -notmatch 'worker_syscalls=[1-9]\d* worker_svc_mask=0x0+f' -or
+                if ($scalarLog -notmatch 'worker_syscalls=[1-9]\d* worker_svc_mask=0x0+[0-3]?f' -or
                     [regex]::Matches($scalarLog,'path=/boot/(EXECCHK|LIMCHK|TMRCHK)\.ELF state=exited code=0').Count -ne 4 -or
                     [regex]::Matches($log,'Usage: appmulti \[-t 1\.\.30\]').Count -ne 2) {
                     throw "$name cached instructions or batch timeout checks differed"
@@ -280,7 +318,7 @@ if ($CoreVmSmp) {
                 }
             }
             $scalarLog=[regex]::Match($log,'(?s)> '+[regex]::Escape($scalarBatch)+'\r?\n(.*?)App resources restored; monitor ready\.').Groups[1].Value
-            if ($scalarLog -notmatch 'worker_syscalls=[1-9]\d* worker_svc_mask=0x0+f' -or
+            if ($scalarLog -notmatch 'worker_syscalls=[1-9]\d* worker_svc_mask=0x0+[0-3]?f' -or
                 [regex]::Matches($scalarLog,'path=/boot/(EXECCHK|LIMCHK|TMRCHK)\.ELF state=exited code=0 syscalls=[1-9]\d+').Count -ne 4 -or
                 [regex]::Matches($scalarLog,'PASS: user timers, event waits, ownership and exec cleanup\.').Count -ne 2 -or
                 [regex]::Matches($log,'PASS: demand-zero pages').Count -ne 2 -or
@@ -662,7 +700,7 @@ if ($SecondaryCores) {
                 'PASS: periodic timer IRQs delivered;',
                 'smp-shell-ok','PASS: irreversible permissions, inheritance, exec and handle cleanup.',
                 'Secondary CPU stacks released.','Open files: 0/16','PASS: read-only storage','matches_mounted=yes'
-            ) 1 '' $false $false $false 4
+            ) 1 'ouros.cache=nc' $false $false $false 4
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
             $affinities=[regex]::Matches($log,'(?m)^CPU affinity=0x[0-9a-f]+ dt=enabled psci=(on|off)\r?$')
             $states=@($affinities | ForEach-Object { $_.Groups[1].Value }) -join ' '
@@ -718,7 +756,7 @@ if ($CpuPlatform) {
                 'Run mmuinit before atomictest.','MMU enabled:',
                 "DT CPUs=4 PSCI=$($case[2])",'dt=enabled current psci=on','Cache I=off D=off',
                 'L1 instruction line_bytes=','L1 data line_bytes=','PASS: read-only storage','matches_mounted=yes'
-            ) 0 '' $false $false $false 4
+            ) 0 'ouros.cache=nc' $false $false $false 4
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
             if ([regex]::Matches($log,'dt=enabled psci=off').Count -ne 3 -or
                 [regex]::Matches($log,'PASS: boot CPU acquire/release').Count -ne 2 -or
@@ -1835,12 +1873,12 @@ if ($TcpSockets) {
                 'PASS: TCP worker and EL0 file transfer.',
                 'PASS: network snapshot ABI, checked output and socket lookup.',
                 'PASS: network diagnostics honor process permissions.',
-                'TCP session=down generation=4 slots=0/3',
+                'TCP session=down generation=5 slots=0/4',
                 'retransmissions=1 bytes_tx=16384 bytes_rx=16396',
                 'fin_acked=1 resets=0 timeouts=0 arp_requests=1 arp_failures=0',
                 'PASS: paced TCP echo exceeded ten seconds and finished within the runio budget.',
                 "PASS: TCP echoed 16384 bytes. SHA-256 $digest",
-                'TCP requires an active ','Open files: 0/16') 7
+                'TCP requires an active ','Open files: 0/16','PASS: tcpsrv echoed 18 bytes and closed.') 9
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
             $slow=$log.Substring($log.IndexOf('> tcpmodeltest slow',[StringComparison]::Ordinal))
             if (!$slow.Contains("PASS: TCP echoed 16384 bytes. SHA-256 $digest") -or

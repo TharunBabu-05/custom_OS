@@ -92,13 +92,15 @@ static bool math_command(const char *line)
     }
     return false;
 }
-/* Require one exact setting even if firmware appended other boot args. */
+/* Require one exact setting even if firmware appended other boot args.
+ * A null value asks whether the key appears at all; malformed arguments
+ * count as present so that a caller's default never overrides them. */
 static bool boot_requested(uintptr_t dtb,const char *key,const char *value)
 {
     const unsigned char *args;
     uint32_t length;
-    if (!dtb || !dt_property((const void *)dtb,0x200000,"/chosen","bootargs",&args,&length) ||
-        !length || args[length-1]!=0) { return false; }
+    if (!dtb || !dt_property((const void *)dtb,0x200000,"/chosen","bootargs",&args,&length) || !length) { return false; }
+    if (args[length-1]!=0) { return !value; }
     bool selected=false;
     uint32_t pos=0;
     while (pos<length-1) {
@@ -106,13 +108,14 @@ static bool boot_requested(uintptr_t dtb,const char *key,const char *value)
         if (c==' ' || c=='\t') { ++pos;continue; }
         uint32_t first=pos;
         while (pos<length-1 && args[pos]!=' ' && args[pos]!='\t') {
-            if (!args[pos]) { return false; }
+            if (!args[pos]) { return !value; }
             ++pos;
         }
         uint32_t n=pos-first;
         uint32_t prefix=0;
         while (prefix<n && key[prefix] && args[first+prefix]==(unsigned char)key[prefix]) { ++prefix; }
         if (key[prefix]) { continue; }
+        if (!value) { return true; }
         uint32_t matched=0;
         while (prefix+matched<n && value[matched] && args[first+prefix+matched]==(unsigned char)value[matched]) { ++matched; }
         if (selected || value[matched] || prefix+matched!=n) { return false; }
@@ -342,8 +345,13 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     console_write("\nBoard="); console_write(board.name);
     console_write(" entered EL"); console_u64(entry_el);
     console_write(" running EL"); console_u64(cpu_el()); console_write("\n");
-    bool cache_user=boot_requested(dtb,"ouros.cache=","wb-user");
+    /* Write-back EL0, kernel text and heap is the default. ouros.cache=nc
+     * keeps every RAM mapping Normal-NC with both caches off. Duplicate or
+     * malformed cache arguments also select the uncached profile. */
+    bool cache_default=!boot_requested(dtb,"ouros.cache=",NULL);
+    bool cache_user=cache_default || boot_requested(dtb,"ouros.cache=","wb-user");
     bool cache_text=cache_user || boot_requested(dtb,"ouros.cache=","wb-text");
+    if (cache_default) { console_write("Cache: default write-back profile; boot with ouros.cache=nc to disable.\n"); }
     memory_boot_init(dtb,cache_text || boot_requested(dtb,"ouros.cache=","wb"),cache_user);
     mmu_setup(board.name,dtb,cache_text);
     irq_setup(board.name,dtb);

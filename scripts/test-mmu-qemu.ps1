@@ -9,7 +9,7 @@ foreach ($case in $cases) {
     $name="mmu-$($case[0])-$($case[1])-$($case[2])"
     $start=New-Object System.Diagnostics.ProcessStartInfo
     $start.FileName=$QemuExe
-    $start.Arguments="-machine virt-9.2,virtualization=$($case[2]),secure=off -cpu $($case[0]) -accel tcg -smp 1 -m $($case[1]) -display none -monitor none -serial stdio -net none -kernel `"$kernel`""
+    $start.Arguments="-machine virt-9.2,virtualization=$($case[2]),secure=off -cpu $($case[0]) -accel tcg -smp 1 -m $($case[1]) -display none -monitor none -serial stdio -net none -kernel `"$kernel`" -append `"ouros.cache=nc`""
     $start.UseShellExecute=$false; $start.CreateNoWindow=$true
     $start.RedirectStandardInput=$true; $start.RedirectStandardOutput=$true; $start.RedirectStandardError=$true
     $process=New-Object System.Diagnostics.Process; $process.StartInfo=$start; $started=$false

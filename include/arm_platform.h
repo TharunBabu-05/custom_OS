@@ -41,5 +41,7 @@ static inline int32_t psci_call(enum psci_conduit method,uint32_t function,uint6
     return psci_call_args(method,function,arg0,0,0);
 }
 bool arm_platform_command(const char *,const void *dtb);
+/* SCTLR I/D bits, minimum line sizes and the CLIDR cache geometry. */
+void cpu_cache_report(void);
 #endif
 #endif

@@ -1,7 +1,27 @@
 [CmdletBinding()]
 param([ValidateSet('check','virt','rpi5','handoff-test')][string]$Target = 'check',
-      [ValidateSet('debug','header')][string]$Console = 'debug',[switch]$KeepBuildFiles)
+      [ValidateSet('debug','header')][string]$Console = 'debug',[switch]$KeepBuildFiles,[switch]$Rebuild)
 . "$PSScriptRoot/windows-tools.ps1"
+# Incremental compilation: an object is current when its recorded command
+# line matches and it is newer than its source and every header that GCC
+# listed in the dependency file. Any doubt recompiles. -Rebuild forces all.
+function Test-ObjectCurrent([string]$Object,[string]$CommandLine) {
+    $deps="$Object.d";$cmd="$Object.cmd"
+    if (!(Test-Path -LiteralPath $Object) -or !(Test-Path -LiteralPath $deps) -or !(Test-Path -LiteralPath $cmd)) { return $false }
+    if ((Get-Content -Raw -LiteralPath $cmd) -cne $CommandLine) { return $false }
+    $built=(Get-Item -LiteralPath $Object).LastWriteTimeUtc
+    # Make output: "object: dep dep \" continuation lines; Windows drive
+    # colons appear only inside paths, after the first "object:" separator.
+    $text=(Get-Content -Raw -LiteralPath $deps) -replace '\\\r?\n',' '
+    $colon=$text.IndexOf(': ')
+    if ($colon -lt 0) { return $false }
+    foreach ($dependency in ($text.Substring($colon+2) -split '\s+' | Where-Object { $_ })) {
+        $path=$dependency -replace '\\ ',' '
+        if (!(Test-Path -LiteralPath $path)) { return $false }
+        if ((Get-Item -LiteralPath $path).LastWriteTimeUtc -ge $built) { return $false }
+    }
+    return $true
+}
 . "$PSScriptRoot/rpi5-profile.ps1"
 if ($Console -eq 'header' -and $Target -ne 'rpi5') { throw '-Console header requires -Target rpi5' }
 Push-Location $ProjectRoot
@@ -66,7 +86,7 @@ try {
         }
         New-Item -ItemType Directory -Force -Path $out | Out-Null
         $sources = @($entrySource,'arch/aarch64/interrupts/vectors.S','arch/aarch64/interrupts/test_context.S','arch/aarch64/interrupts/test_irq_context.S','arch/aarch64/interrupts/irq.c','kernel/interrupts/exception.c','kernel/interrupts/tick.c','kernel/interrupts/irq_work.c','drivers/irq/gic.c','drivers/irq/gic_dt.c','drivers/irq/irq_probe.c','arch/aarch64/mmu/control.S','arch/aarch64/mmu/runtime.c','kernel/memory/mmu_tables.c',
-            $boardSource,'drivers/uart/pl011.c','drivers/timer/arch_timer.c','arch/aarch64/context/switch.S','arch/aarch64/context/test_switch.S','kernel/scheduler/policy.c','kernel/scheduler/tasks.c','kernel/scheduler/smp_lock.c',
+            $boardSource,'drivers/uart/pl011.c','drivers/timer/arch_timer.c','arch/aarch64/context/switch.S','arch/aarch64/context/fpsimd.S','arch/aarch64/context/test_switch.S','kernel/scheduler/policy.c','kernel/scheduler/tasks.c','kernel/scheduler/smp_lock.c',
             'kernel/core/console.c','kernel/core/terminal.c','kernel/core/console_input.c','kernel/core/main.c','kernel/core/trust_time_commands.c','kernel/core/reboot.c','kernel/scheduler/network_worker.c','arch/aarch64/boot/reset.c','drivers/reset/reset_dt.c','lib/memory.c',
             'arch/aarch64/boot/cpu_commands.c','kernel/core/cpu_topology.c','arch/aarch64/boot/secondary.S','arch/aarch64/boot/smp.c','kernel/memory/smp_memory.c',
             'kernel/memory/map.c','kernel/memory/fdt_memory.c','kernel/memory/pages.c',
@@ -88,6 +108,7 @@ try {
         if ($Target -eq 'rpi5') { $sources+=@('drivers/platform/rp1_probe.c','drivers/platform/rp1_dma_test.c','drivers/platform/rp1_msix.c','drivers/platform/rp1_eth.c','drivers/platform/rp1_eth_loop.c','network/ethernet_ipv4.c','drivers/platform/pi5_pcie.c') }
         if ($Target -ne 'rpi5') { $sources+='kernel/core/fdt.c' }
         $objects = @()
+        $compiled = 0
         foreach ($source in $sources) {
             $object = "$out/" + ($source -replace '[/\\.]','_') + '.o'
             # Favor smaller implementations for bounded kernel paths.
@@ -129,9 +150,15 @@ try {
             # Keep shared CPU paths on the Armv8.0 baseline for the A53 and A76 profiles.
             $sourceCpu=if ($source -in @('arch/aarch64/boot/cpu_commands.c','arch/aarch64/boot/smp.c',
                 'arch/aarch64/mmu/runtime.c','kernel/scheduler/smp_lock.c','kernel/memory/smp_memory.c')) { 'cortex-a53' } else { $cpu }
-            Invoke-Tool gcc ($common + $optimize + @("-mcpu=$sourceCpu",'-c',$source,'-o',$object))
+            $arguments=$common + $optimize + @("-mcpu=$sourceCpu",'-c',$source,'-o',$object)
+            if ($Rebuild -or !(Test-ObjectCurrent $object ($arguments -join ' '))) {
+                Invoke-Tool gcc ($arguments + @('-MMD','-MF',"$object.d"))
+                Set-Content -Encoding ASCII -NoNewline -LiteralPath "$object.cmd" -Value ($arguments -join ' ')
+                ++$compiled
+            }
             $objects += $object
         }
+        Write-Output "Compiled $compiled of $($sources.Count) sources; the rest were current."
         Invoke-Tool ld ($linkOptions + @('--build-id=none','--no-undefined','--gc-sections','-T',$linker,"-Map=$out/kernel.map",'-o',"$out/kernel.elf") + $objects)
         Verify-Elf $out 'kernel'
         if ($Target -ne 'virt') {

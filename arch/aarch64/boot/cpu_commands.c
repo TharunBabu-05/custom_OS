@@ -64,7 +64,7 @@ static void cache_row(unsigned level,const char *name,bool instruction,bool exte
     console_write("\n");
 }
 
-static void cache_info(void)
+void cpu_cache_report(void)
 {
     uint64_t ctr,clidr,mmfr2,sctlr;
     __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
@@ -118,7 +118,7 @@ static void atomic_test(void)
 bool arm_platform_command(const char *line,const void *dtb)
 {
     if (equal(line,"cpulist") || equal(line,"cpustate")) { topology(dtb,line[3]=='s'); return true; }
-    if (equal(line,"cacheinfo")) { cache_info(); return true; }
+    if (equal(line,"cacheinfo")) { cpu_cache_report(); return true; }
     if (equal(line,"atomictest")) { atomic_test(); return true; }
     return smp_command(line,dtb);
 }

@@ -4,6 +4,7 @@
 #include "heap.h"
 #include "irq.h"
 #include "task.h"
+#include "arm_platform.h"
 extern unsigned char __text_start[],__text_end[],__rodata_end[],__kernel_end[],__stack_guard[],__stack_bottom[],__stack_top[];
 #ifdef OUROS_PI5
 #include "rp1_dma_test.h"
@@ -301,6 +302,8 @@ static void asid_bench(void)
 
 static void cache_info(void)
 {
+    /* CPU cache bits and geometry first, then the active OurOS profile. */
+    cpu_cache_report();
     uint64_t control=sctlr();
     bool selected=page_pool_range(PAGE_POOL_HEAP).size!=0;
     console_write("Cache profile=");

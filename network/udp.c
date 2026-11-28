@@ -7,7 +7,7 @@ enum { UDP_SEND_MS=3000,UDP_ARP_MS=1000,UDP_NEIGHBOR_MS=30000 };
 static struct udp_socket {
     uint64_t owner,handle,deadline,next_arp,learned;
     struct uos_udp_peer peer;
-    unsigned char neighbor[6];
+    unsigned char neighbor[6],hop[4];
     bool sending,received,known;
     unsigned arp_sent;
     int64_t send_error;
@@ -16,8 +16,8 @@ static struct udp_socket {
 } sockets[UDP_SOCKET_LIMIT];
 
 static struct {
-    bool online;
-    unsigned char mac[6],ip[4];
+    bool online,routed;
+    unsigned char mac[6],ip[4],gateway[4];
     uint32_t mask;
     unsigned next;
 } link;
@@ -86,6 +86,13 @@ bool udp_link_up(const unsigned char mac[6],const unsigned char ip[4],const unsi
 }
 void udp_link_down(void)
 { memset(sockets,0,sizeof(sockets));memset(&link,0,sizeof(link)); }
+bool udp_set_gateway(const unsigned char gateway[4])
+{
+    if (!link.online) { return false; }
+    if (!gateway) { link.routed=false;memset(link.gateway,0,4);return true; }
+    if (!on_link(gateway) || net_equal(gateway,link.ip,4)) { return false; }
+    memcpy(link.gateway,gateway,4);link.routed=true;return true;
+}
 
 static struct udp_socket *find(uint64_t owner,uint64_t handle)
 {
@@ -106,7 +113,9 @@ int64_t udp_open(uint64_t owner,const struct uos_udp_peer *peer)
 {
     if (!owner || !peer || !peer->port || (peer->local_port && peer->local_port<1024)) { return UOS_ERROR; }
     if (!link.online) { return UOS_ENETDOWN; }
-    if (!on_link(peer->ipv4) || net_equal(peer->ipv4,link.ip,4)) { return UOS_EHOSTUNREACH; }
+    if (!unicast_ip(peer->ipv4) || net_equal(peer->ipv4,link.ip,4)) { return UOS_EHOSTUNREACH; }
+    bool direct=on_link(peer->ipv4);
+    if (!direct && !link.routed) { return UOS_EHOSTUNREACH; }
     struct udp_socket *slot=NULL;unsigned owned=0;
     for (unsigned i=0;i<UDP_SOCKET_LIMIT;++i) {
         if (sockets[i].owner==owner) { ++owned; }
@@ -122,6 +131,7 @@ int64_t udp_open(uint64_t owner,const struct uos_udp_peer *peer)
         } while (port_used(local_port));
     }
     slot->owner=owner;slot->handle=++next_handle;slot->peer=*peer;slot->peer.local_port=local_port;
+    memcpy(slot->hop,direct ? peer->ipv4 : link.gateway,4);
     return (int64_t)slot->handle;
 }
 int64_t udp_send(uint64_t owner,uint64_t handle,const void *payload,size_t bytes,uint64_t now)
@@ -208,7 +218,7 @@ static void receive_arp(const unsigned char *p,uint64_t now)
         !net_equal(a+8,p+6,6) || !net_equal(a+18,link.mac,6) || !net_equal(a+24,link.ip,4)) { return; }
     for (unsigned i=0;i<UDP_SOCKET_LIMIT;++i) {
         struct udp_socket *s=&sockets[i];
-        if (s->sending && s->arp_sent && (int64_t)(now-s->deadline)<0 && !neighbor_valid(s,now) && net_equal(a+14,s->peer.ipv4,4)) {
+        if (s->sending && s->arp_sent && (int64_t)(now-s->deadline)<0 && !neighbor_valid(s,now) && net_equal(a+14,s->hop,4)) {
             memcpy(s->neighbor,a+8,6);s->learned=now;s->known=true;
         }
     }
@@ -252,7 +262,7 @@ enum block_result udp_service(udp_transmit transmit,void *context,uint64_t now)
             continue;
         }
         if (!known && (s->arp_sent>=3 || (int64_t)(now-s->next_arp)<0)) { continue; }
-        const struct udp_packet packet={link.mac,link.ip,known ? s->neighbor : NULL,s->peer.ipv4,
+        const struct udp_packet packet={link.mac,link.ip,known ? s->neighbor : NULL,known ? s->peer.ipv4 : s->hop,
             s->peer.local_port,s->peer.port,s->tx,s->tx_bytes};
         link.next=(index+1)%UDP_SOCKET_LIMIT;
         enum block_result r=transmit(context,&packet);

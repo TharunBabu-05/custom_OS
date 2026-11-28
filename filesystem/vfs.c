@@ -112,7 +112,11 @@ static const char *boot_path(const char *path)
 enum fs_result vfs_mount_boot(const struct block_device *device)
 {
     if (boot.ready) { return FS_BUSY; }
-    return fat32_mount(&boot,device);
+    if (!device) { return FS_BAD_ARGUMENT; }
+    /* /boot is never written by OurOS, so its reads may use the sector cache. */
+    struct block_device cached=*device;cached.cached=true;
+    block_cache_reset();
+    return fat32_mount(&boot,&cached);
 }
 bool vfs_boot_mounted(void) { return boot.ready; }
 enum fs_result vfs_boot_open(const char *absolute,struct fat32_file *file)
@@ -129,6 +133,9 @@ void vfs_boot_info(void)
     if (!boot.ready) { console_write("/boot: not mounted; run storageinit\n"); return; }
     console_write("/boot: FAT32 read-only start_lba="); console_u64(boot.start);
     console_write(" sectors="); console_u64(boot.sectors); console_write(" clusters="); console_u64(boot.clusters);
+    struct block_cache_stats cache=block_cache_stats();
+    console_write(" cache_hits="); console_u64(cache.hits); console_write(" cache_misses="); console_u64(cache.misses);
+    console_write(" cache_sectors="); console_u64(cache.valid); console_write("/"); console_u64(cache.capacity);
     console_write("\n");
 }
 static enum fs_result stat_path(const char *path,bool *directory)

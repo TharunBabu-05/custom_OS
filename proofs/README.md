@@ -1,5 +1,11 @@
 # Real Raspberry Pi 5 proof
 
+The Pi ran `TCPSRV.ELF` on port 7000 over the direct cable at
+`192.0.2.2/30`. A Windows client connected, sent 18 bytes, received the
+same bytes back and the server closed cleanly. The run exposed a port-reuse
+defect for a second server within TIME-WAIT, now fixed and pending a Pi
+retest. [TCP server capture](pi5-tcp-server-2026-11-29.txt)
+
 The Pi reported worker syscall mask `0xf` and both timer checks exited
 successfully. The exec and policy checks reached the two-second batch
 limit. IRQ routes, stacks, handles and storage checks passed afterward.

@@ -8,7 +8,7 @@ $cases=if ($Handoff) { @(@('cortex-a76','off'),@('cortex-a76','on')) } else { @(
 foreach ($case in $cases) {
     $name="irq-$($case[0])-$($case[1])"
     $start=New-Object System.Diagnostics.ProcessStartInfo
-    $start.FileName=$QemuExe;$start.Arguments="-machine virt-9.2,virtualization=$($case[1]),secure=off -cpu $($case[0]) -accel tcg -smp 1 -m 128 -display none -monitor none -serial stdio -net none -kernel `"$kernel`""
+    $start.FileName=$QemuExe;$start.Arguments="-machine virt-9.2,virtualization=$($case[1]),secure=off -cpu $($case[0]) -accel tcg -smp 1 -m 128 -display none -monitor none -serial stdio -net none -kernel `"$kernel`" -append `"ouros.cache=nc`""
     $start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.RedirectStandardInput=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
     $process=New-Object System.Diagnostics.Process;$process.StartInfo=$start;$started=$false
     try {

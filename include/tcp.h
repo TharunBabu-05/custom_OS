@@ -21,6 +21,11 @@ void tcp_link_down(void);
 void tcp_receive(const void *,size_t);
 enum block_result tcp_service(tcp_transmit,void *,uint64_t now);
 int64_t tcp_open(uint64_t owner,const struct uos_tcp_peer *,uint64_t now);
+/* Off-link peers go through this on-link IPv4 router; NULL removes it. */
+bool tcp_set_gateway(const unsigned char gateway[4]);
+/* Passive open: a listening port and accepted connections. */
+int64_t tcp_listen(uint64_t owner,uint16_t port);
+int64_t tcp_accept(uint64_t owner,uint64_t listener);
 int64_t tcp_status(uint64_t owner,uint64_t handle);
 int64_t tcp_write(uint64_t owner,uint64_t handle,const void *,size_t);
 int64_t tcp_read(uint64_t owner,uint64_t handle,void *,size_t);

@@ -500,6 +500,11 @@ static enum block_result session_run(struct adapter *a)
         if (!a->s->udp_live) { return BLOCK_NOT_READY; }
         unsigned char secret[32]={0};
         if (a->base->tcp_tx && session_random(a,secret)) { a->s->tcp_live=tcp_link_up(net->mac,net->lease.address,net->lease.mask,secret); }
+        /* The leased router becomes the default route for off-link peers. */
+        if (net->lease.have_router) {
+            (void)udp_set_gateway(net->lease.router);
+            if (a->s->tcp_live) { (void)tcp_set_gateway(net->lease.router); }
+        }
         crypto_wipe(secret,sizeof(secret));
     }
     enum block_result r=a->base->session_yield ?

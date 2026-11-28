@@ -1,12 +1,32 @@
 # Write-back heap and DMA pools
 
-The default boot uses the existing non-cacheable RAM profile. Add
-`ouros.cache=wb` once to firmware boot arguments to select the test profile.
-On Pi 5, the argument goes on the existing `CMDLINE.TXT` line. `image-rpi5.ps1
--WriteBack` generates a full image with the argument set. A boot-file update
-preserves an existing `CMDLINE.TXT`.
+## Default profile
 
-The test profile enables the D-cache on the boot CPU and started workers.
+Without an `ouros.cache=` boot argument, OurOS now selects the `wb-user`
+profile described below: write-back kernel text, heap and EL0 memory with
+the instruction and data caches on, plus separate non-cacheable DMA pools.
+The boot log prints `Cache: default write-back profile`. Each profile falls
+back to the next smaller one, and finally to the uncached profile, when its
+pools cannot be reserved.
+
+| Boot argument | Profile |
+| --- | --- |
+| none | `wb-user` (default) |
+| `ouros.cache=wb-user` | Write-back EL0, kernel text and heap; I/D caches on |
+| `ouros.cache=wb-text` | Write-back kernel text and heap; I/D caches on |
+| `ouros.cache=wb` | Write-back heap; D-cache on, I-cache off |
+| `ouros.cache=nc`, an unknown value, or a duplicate key | Normal-NC RAM; both caches off |
+
+On Pi 5, the argument goes on the existing `CMDLINE.TXT` line. A boot-file
+update preserves an existing `CMDLINE.TXT`, so a drive with no cache argument
+boots the default after updating. To return to the earlier uncached boot,
+add `ouros.cache=nc` to that line. `image-rpi5.ps1 -Uncached` builds a full
+image with `nc`, and `-WriteBack` builds one with the heap-only `wb` test
+profile. The sections below describe each profile in the order it was added.
+
+## Write-back heap
+
+`ouros.cache=wb` enables the D-cache on the boot CPU and started workers.
 It reserves 128 pages for the kernel heap and 128 separate non-cacheable
 pages for device DMA. Pool pages count in PMM statistics and are available
 only through the selected pool allocator. The PMM places the DMA pool below
@@ -26,7 +46,7 @@ stays off. [Arm memory aliasing and cacheability](https://developer.arm.com/-/me
 immutable kernel text as inner/outer write-back, EL1 read-only executable.
 The boot CPU and each secondary verify both cache-enable bits. Kernel data
 outside the heap arena, EL0 backing pages, page-table walks, framebuffer
-and DMA pools keep their previous attributes. The profile remains opt-in.
+and DMA pools keep their previous attributes. It was introduced as an opt-in profile; `wb-user` now builds on it as the default.
 
 The loader completes its stores to NC executable backing and broadcasts
 instruction invalidation to the inner-shareable domain before dispatch.

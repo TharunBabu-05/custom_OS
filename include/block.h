@@ -14,11 +14,19 @@ struct block_device {
      * and synchronous flush support; users select a bounded data volume. */
     enum block_result (*write)(void *context,uint64_t lba,const unsigned char *sector);
     enum block_result (*flush)(void *context);
+    /* Opt-in read cache for read-only mounts such as /boot. Never set it on
+     * a writable volume: persist verifies writes by reading them back. */
+    bool cached;
 };
 enum block_result block_read(const struct block_device *device,uint64_t lba,void *sector);
 enum block_result block_write(const struct block_device *device,uint64_t lba,const void *sector);
 enum block_result block_flush(const struct block_device *device);
 const char *block_error(enum block_result result);
+/* Shared LRU sector cache for devices with cached set. Writes through any
+ * device evict matching sectors; reset drops everything (remount). */
+struct block_cache_stats { uint64_t hits,misses,evictions;unsigned capacity,valid; };
+void block_cache_reset(void);
+struct block_cache_stats block_cache_stats(void);
 bool platform_storage_attach(struct block_device *device,uintptr_t dtb);
 /* Foreground only, after any writable mount has been flushed. */
 enum block_result platform_storage_quiesce(void);

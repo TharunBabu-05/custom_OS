@@ -1,0 +1,369 @@
+/* Original OurOS C library subset. See libc.h for scope and build rules. */
+#include "libc.h"
+#include "user.h"
+#include "allocator.h"
+
+/* ---- string.h ---- */
+void *memmove(void *destination,const void *source,size_t count)
+{
+    unsigned char *d=destination;const unsigned char *s=source;
+    if (d==s || !count) { return destination; }
+    if (d<s || d>=s+count) { while (count--) { *d++=*s++; } }
+    else { d+=count;s+=count;while (count--) { *--d=*--s; } }
+    return destination;
+}
+int memcmp(const void *a,const void *b,size_t count)
+{
+    const unsigned char *x=a,*y=b;
+    for (size_t i=0;i<count;++i) { if (x[i]!=y[i]) { return x[i]<y[i] ? -1 : 1; } }
+    return 0;
+}
+void *memchr(const void *s,int c,size_t count)
+{
+    const unsigned char *p=s;
+    for (size_t i=0;i<count;++i) { if (p[i]==(unsigned char)c) { return (void *)(p+i); } }
+    return NULL;
+}
+size_t strlen(const char *s) { size_t n=0;while (s[n]) { ++n; }return n; }
+size_t strnlen(const char *s,size_t limit) { size_t n=0;while (n<limit && s[n]) { ++n; }return n; }
+int strcmp(const char *a,const char *b)
+{
+    while (*a && *a==*b) { ++a;++b; }
+    return (unsigned char)*a<(unsigned char)*b ? -1 : (unsigned char)*a>(unsigned char)*b;
+}
+int strncmp(const char *a,const char *b,size_t count)
+{
+    for (;count;--count,++a,++b) {
+        if (*a!=*b) { return (unsigned char)*a<(unsigned char)*b ? -1 : 1; }
+        if (!*a) { return 0; }
+    }
+    return 0;
+}
+char *strcpy(char *destination,const char *source)
+{ char *d=destination;while ((*d++=*source++)) { }return destination; }
+char *strncpy(char *destination,const char *source,size_t count)
+{
+    size_t i=0;
+    for (;i<count && source[i];++i) { destination[i]=source[i]; }
+    for (;i<count;++i) { destination[i]=0; }
+    return destination;
+}
+char *strcat(char *destination,const char *source)
+{ strcpy(destination+strlen(destination),source);return destination; }
+char *strchr(const char *s,int c)
+{
+    for (;;++s) { if (*s==(char)c) { return (char *)s; }if (!*s) { return NULL; } }
+}
+char *strrchr(const char *s,int c)
+{
+    const char *last=NULL;
+    for (;;++s) { if (*s==(char)c) { last=s; }if (!*s) { return (char *)last; } }
+}
+char *strstr(const char *haystack,const char *needle)
+{
+    size_t n=strlen(needle);
+    if (!n) { return (char *)haystack; }
+    for (;*haystack;++haystack) { if (*haystack==*needle && !strncmp(haystack,needle,n)) { return (char *)haystack; } }
+    return NULL;
+}
+size_t strspn(const char *s,const char *accept)
+{ size_t n=0;while (s[n] && strchr(accept,s[n])) { ++n; }return n; }
+size_t strcspn(const char *s,const char *reject)
+{ size_t n=0;while (s[n] && !strchr(reject,s[n])) { ++n; }return n; }
+char *strdup(const char *s)
+{ size_t n=strlen(s)+1;char *p=malloc(n);if (p) { memcpy(p,s,n); }return p; }
+
+/* ---- ctype.h (ASCII) ---- */
+int isdigit(int c) { return c>='0' && c<='9'; }
+int isxdigit(int c) { return isdigit(c) || (c>='a' && c<='f') || (c>='A' && c<='F'); }
+int isupper(int c) { return c>='A' && c<='Z'; }
+int islower(int c) { return c>='a' && c<='z'; }
+int isalpha(int c) { return isupper(c) || islower(c); }
+int isalnum(int c) { return isalpha(c) || isdigit(c); }
+int isspace(int c) { return c==' ' || (c>='\t' && c<='\r'); }
+int isprint(int c) { return c>=32 && c<127; }
+int ispunct(int c) { return isprint(c) && c!=' ' && !isalnum(c); }
+int toupper(int c) { return islower(c) ? c-32 : c; }
+int tolower(int c) { return isupper(c) ? c+32 : c; }
+
+/* ---- stdlib.h ---- */
+static struct uos_allocator heap;
+static bool heap_ready;
+static bool heap_start(void)
+{
+    if (!heap_ready) { heap_ready=uos_allocator_init(&heap); }
+    return heap_ready;
+}
+void *malloc(size_t bytes) { return heap_start() ? uos_malloc(&heap,bytes) : NULL; }
+void *calloc(size_t count,size_t bytes) { return heap_start() ? uos_calloc(&heap,count,bytes) : NULL; }
+void *realloc(void *pointer,size_t bytes) { return heap_start() ? uos_realloc(&heap,pointer,bytes) : NULL; }
+void free(void *pointer) { if (pointer && heap_ready) { (void)uos_free(&heap,pointer); } }
+
+static int digit_value(int c)
+{
+    if (isdigit(c)) { return c-'0'; }
+    if (islower(c)) { return c-'a'+10; }
+    if (isupper(c)) { return c-'A'+10; }
+    return 99;
+}
+/* Shared parser: optional space, sign and base prefix; saturates on overflow. */
+static unsigned long long parse(const char *s,char **end,int base,bool *negative,bool *overflow)
+{
+    const char *p=s;unsigned long long value=0;bool any=false;
+    *negative=false;*overflow=false;
+    while (isspace((unsigned char)*p)) { ++p; }
+    if (*p=='+' || *p=='-') { *negative=*p=='-';++p; }
+    if ((base==0 || base==16) && p[0]=='0' && (p[1]=='x' || p[1]=='X') && digit_value((unsigned char)p[2])<16) { p+=2;base=16; }
+    else if (base==0 && p[0]=='0') { base=8; }
+    else if (base==0) { base=10; }
+    if (base<2 || base>36) { if (end) { *end=(char *)s; }return 0; }
+    for (;;++p) {
+        int d=digit_value((unsigned char)*p);
+        if (d>=base) { break; }
+        any=true;
+        if (value>(~0ULL-(unsigned)d)/(unsigned)base) { *overflow=true; }
+        else { value=value*(unsigned)base+(unsigned)d; }
+    }
+    if (end) { *end=(char *)(any ? p : s); }
+    return *overflow ? ~0ULL : value;
+}
+long long strtoll(const char *s,char **end,int base)
+{
+    bool negative,overflow;unsigned long long v=parse(s,end,base,&negative,&overflow);
+    if (negative) { return overflow || v>(1ULL<<63) ? INT64_MIN : -(long long)v; }
+    return overflow || v>(unsigned long long)INT64_MAX ? INT64_MAX : (long long)v;
+}
+unsigned long long strtoull(const char *s,char **end,int base)
+{
+    bool negative,overflow;unsigned long long v=parse(s,end,base,&negative,&overflow);
+    return overflow ? ~0ULL : negative ? 0ULL-v : v;
+}
+long strtol(const char *s,char **end,int base) { return (long)strtoll(s,end,base); }
+unsigned long strtoul(const char *s,char **end,int base) { return (unsigned long)strtoull(s,end,base); }
+int atoi(const char *s) { return (int)strtol(s,NULL,10); }
+long atol(const char *s) { return strtol(s,NULL,10); }
+int abs(int n) { return n<0 ? -n : n; }
+long labs(long n) { return n<0 ? -n : n; }
+
+static void swap_bytes(unsigned char *a,unsigned char *b,size_t size)
+{ while (size--) { unsigned char t=*a;*a++=*b;*b++=t; } }
+static void sift(unsigned char *base,size_t root,size_t count,size_t size,int (*compare)(const void *,const void *))
+{
+    for (;;) {
+        size_t child=root*2+1;
+        if (child>=count) { return; }
+        if (child+1<count && compare(base+child*size,base+(child+1)*size)<0) { ++child; }
+        if (compare(base+root*size,base+child*size)>=0) { return; }
+        swap_bytes(base+root*size,base+child*size,size);
+        root=child;
+    }
+}
+/* Heapsort: O(n log n) time, no recursion and no extra memory. */
+void qsort(void *base,size_t count,size_t size,int (*compare)(const void *,const void *))
+{
+    unsigned char *b=base;
+    if (count<2 || !size) { return; }
+    for (size_t i=count/2;i-->0;) { sift(b,i,count,size,compare); }
+    for (size_t end=count-1;end>0;--end) { swap_bytes(b,b+end*size,size);sift(b,0,end,size,compare); }
+}
+void *bsearch(const void *key,const void *base,size_t count,size_t size,int (*compare)(const void *,const void *))
+{
+    const unsigned char *b=base;size_t low=0,high=count;
+    while (low<high) {
+        size_t mid=low+(high-low)/2;int r=compare(key,b+mid*size);
+        if (!r) { return (void *)(b+mid*size); }
+        if (r<0) { high=mid; } else { low=mid+1; }
+    }
+    return NULL;
+}
+static char environment_value[APP_ENV_VALUE_BYTES];
+char *getenv(const char *name)
+{ return uos_getenv(name,environment_value,sizeof(environment_value))<0 ? NULL : environment_value; }
+void exit(int code)
+{
+    (void)uos_call2(UOS_SYS_EXIT,(uint64_t)(unsigned)code,0);
+    for (;;) { }
+}
+
+/* ---- stdio.h ---- */
+struct sink { char *buffer;size_t capacity,length; };
+static void emit(struct sink *s,char c)
+{ if (s->length+1<s->capacity) { s->buffer[s->length]=c; }++s->length; }
+static void emit_repeat(struct sink *s,char c,int n) { while (n-->0) { emit(s,c); } }
+enum { LEFT=1,PLUS=2,SPACE=4,ZERO=8,ALT=16 };
+/* Lay out sign/prefix, zero or space padding and digits for one field. */
+static void field(struct sink *s,const char *prefix,const char *digits,int count,int width,int precision,unsigned flags)
+{
+    int plen=(int)strlen(prefix),zeros=precision>count ? precision-count : 0;
+    int body=plen+zeros+count,pad=width>body ? width-body : 0;
+    if (!(flags&LEFT) && !((flags&ZERO) && precision<0)) { emit_repeat(s,' ',pad);pad=0; }
+    for (int i=0;i<plen;++i) { emit(s,prefix[i]); }
+    if (!(flags&LEFT)) { emit_repeat(s,'0',pad);pad=0; }
+    emit_repeat(s,'0',zeros);
+    for (int i=0;i<count;++i) { emit(s,digits[i]); }
+    emit_repeat(s,' ',pad);
+}
+static int to_digits(unsigned long long v,unsigned base,bool upper,char out[24])
+{
+    const char *set=upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    char reversed[24];int n=0;
+    do { reversed[n++]=set[v%base];v/=base; } while (v);
+    for (int i=0;i<n;++i) { out[i]=reversed[n-1-i]; }
+    return n;
+}
+static const double powers[]={1,1e1,1e2,1e3,1e4,1e5,1e6,1e7,1e8,1e9,1e10,1e11,1e12,1e13,1e14,1e15,1e16,1e17};
+/* Fixed or exponent notation; precision is clamped to 17 digits. */
+static void format_double(struct sink *s,double v,int width,int precision,unsigned flags,char kind)
+{
+    char prefix[2]={0,0},digits[64];int n=0;
+    bool upper=kind=='F' || kind=='E';
+    if (precision<0) { precision=6; }
+    if (precision>17) { precision=17; }
+    if (v<0 || (v==0 && 1/v<0)) { prefix[0]='-';v=-v; }
+    else if (flags&PLUS) { prefix[0]='+'; }
+    else if (flags&SPACE) { prefix[0]=' '; }
+    if (v!=v || v>1.7976931348623157e308) {
+        const char *word=v!=v ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf");
+        field(s,prefix,word,3,width,-1,flags&~ZERO);return;
+    }
+    int exponent=0;
+    if (kind=='e' || kind=='E') {
+        if (v!=0) {
+            while (v>=10) { v/=10;++exponent; }
+            while (v<1) { v*=10;--exponent; }
+            /* Rounding can carry into a new leading digit. */
+            if (v+0.5/powers[precision]>=10) { v/=10;++exponent; }
+        }
+    } else if (v>=1e17) {
+        format_double(s,prefix[0]=='-' ? -v : v,width,precision,flags,upper ? 'E' : 'e');return;
+    }
+    double rounded=v+0.5/powers[precision];
+    unsigned long long integer=(unsigned long long)rounded;
+    double fraction=rounded-(double)integer;
+    unsigned long long scaled=(unsigned long long)(fraction*powers[precision]);
+    unsigned long long limit=(unsigned long long)powers[precision];
+    if (scaled>=limit) { scaled=limit-1; }
+    n=to_digits(integer,10,false,digits);
+    if (precision || (flags&ALT)) { digits[n++]='.'; }
+    for (int i=precision;i>0;--i) { digits[n+i-1]=(char)('0'+scaled%10);scaled/=10; }
+    n+=precision;
+    if (kind=='e' || kind=='E') {
+        digits[n++]=upper ? 'E' : 'e';
+        digits[n++]=exponent<0 ? '-' : '+';
+        unsigned e=(unsigned)(exponent<0 ? -exponent : exponent);
+        if (e<10) { digits[n++]='0'; }
+        char text[24];int k=to_digits(e,10,false,text);
+        for (int i=0;i<k;++i) { digits[n++]=text[i]; }
+    }
+    field(s,prefix,digits,n,width,-1,flags);
+}
+static int format(struct sink *s,const char *f,va_list args)
+{
+    for (;*f;++f) {
+        if (*f!='%') { emit(s,*f);continue; }
+        unsigned flags=0;int width=0,precision=-1;
+        for (;;++f) {
+            char c=f[1];
+            if (c=='-') { flags|=LEFT; } else if (c=='+') { flags|=PLUS; } else if (c==' ') { flags|=SPACE; }
+            else if (c=='0') { flags|=ZERO; } else if (c=='#') { flags|=ALT; } else { break; }
+        }
+        ++f;
+        if (*f=='*') { width=va_arg(args,int);if (width<0) { flags|=LEFT;width=-width; }++f; }
+        else { while (isdigit((unsigned char)*f)) { width=width*10+(*f++-'0'); } }
+        if (*f=='.') {
+            ++f;precision=0;
+            if (*f=='*') { precision=va_arg(args,int);if (precision<0) { precision=-1; }++f; }
+            else { while (isdigit((unsigned char)*f)) { precision=precision*10+(*f++-'0'); } }
+        }
+        int length=0; /* 0 int, 1 long, 2 long long/size, -1 short, -2 char */
+        for (;;++f) {
+            if (*f=='l') { ++length; } else if (*f=='h') { --length; }
+            else if (*f=='z' || *f=='t' || *f=='j') { length=2; } else { break; }
+        }
+        char kind=*f,digits[24],prefix[3]={0,0,0};
+        if (!kind) { break; }
+        switch (kind) {
+        case '%': emit(s,'%');break;
+        case 'c': { char c=(char)va_arg(args,int);field(s,"",&c,1,width,-1,flags&~ZERO);break; }
+        case 's': {
+            const char *text=va_arg(args,const char *);
+            if (!text) { text="(null)"; }
+            int n=(int)(precision>=0 ? strnlen(text,(size_t)precision) : strlen(text));
+            field(s,"",text,n,width,-1,flags&~ZERO);break;
+        }
+        case 'd': case 'i': {
+            long long v=length>=2 ? va_arg(args,long long) : length==1 ? va_arg(args,long) : va_arg(args,int);
+            if (length==-1) { v=(short)v; } else if (length<=-2) { v=(signed char)v; }
+            unsigned long long magnitude=v<0 ? 0ULL-(unsigned long long)v : (unsigned long long)v;
+            prefix[0]=v<0 ? '-' : (flags&PLUS) ? '+' : (flags&SPACE) ? ' ' : 0;
+            int n=precision==0 && !v ? 0 : to_digits(magnitude,10,false,digits);
+            field(s,prefix,digits,n,width,precision,flags);break;
+        }
+        case 'u': case 'x': case 'X': case 'o': case 'p': {
+            unsigned long long v;
+            if (kind=='p') { v=(uintptr_t)va_arg(args,void *);flags|=ALT; }
+            else { v=length>=2 ? va_arg(args,unsigned long long) : length==1 ? va_arg(args,unsigned long) : va_arg(args,unsigned); }
+            if (kind!='p' && length==-1) { v=(unsigned short)v; } else if (kind!='p' && length<=-2) { v=(unsigned char)v; }
+            unsigned base=kind=='o' ? 8 : kind=='u' ? 10 : 16;
+            if ((flags&ALT) && base==16 && (v || kind=='p')) { prefix[0]='0';prefix[1]=kind=='X' ? 'X' : 'x'; }
+            int n=precision==0 && !v ? 0 : to_digits(v,base,kind=='X',digits);
+            if ((flags&ALT) && base==8 && (!n || digits[0]!='0')) { prefix[0]='0'; }
+            field(s,prefix,digits,n,width,precision,flags);break;
+        }
+        case 'f': case 'F': case 'e': case 'E':
+            format_double(s,va_arg(args,double),width,precision,flags,kind);break;
+        default: emit(s,'%');emit(s,kind);break;
+        }
+    }
+    return (int)s->length;
+}
+int vsnprintf(char *buffer,size_t capacity,const char *format_text,va_list args)
+{
+    struct sink s={buffer,capacity,0};
+    int n=format(&s,format_text,args);
+    if (capacity) { buffer[s.length<capacity ? s.length : capacity-1]=0; }
+    return n;
+}
+int snprintf(char *buffer,size_t capacity,const char *format_text,...)
+{
+    va_list args;va_start(args,format_text);
+    int n=vsnprintf(buffer,capacity,format_text,args);
+    va_end(args);return n;
+}
+int vprintf(const char *format_text,va_list args)
+{
+    char text[512];
+    va_list copy;va_copy(copy,args);
+    int n=vsnprintf(text,sizeof(text),format_text,copy);
+    va_end(copy);
+    if (n<0) { return n; }
+    if ((size_t)n<sizeof(text)) { return uos_write(text,(size_t)n)<0 ? -1 : n; }
+    /* Longer output: format into a heap buffer when one is available. */
+    char *large=malloc((size_t)n+1);
+    if (!large) { return uos_write(text,sizeof(text)-1)<0 ? -1 : (int)sizeof(text)-1; }
+    (void)vsnprintf(large,(size_t)n+1,format_text,args);
+    int written=0;
+    while (written<n) {
+        size_t chunk=(size_t)(n-written)>512 ? 512 : (size_t)(n-written);
+        if (uos_write(large+written,chunk)<0) { free(large);return -1; }
+        written+=(int)chunk;
+    }
+    free(large);return n;
+}
+int printf(const char *format_text,...)
+{
+    va_list args;va_start(args,format_text);
+    int n=vprintf(format_text,args);
+    va_end(args);return n;
+}
+int puts(const char *s)
+{
+    size_t n=strlen(s);
+    while (n) {
+        size_t chunk=n>512 ? 512 : n;
+        if (uos_write(s,chunk)<0) { return -1; }
+        s+=chunk;n-=chunk;
+    }
+    return uos_write("\n",1)<0 ? -1 : 0;
+}
+int putchar(int c) { char ch=(char)c;return uos_write(&ch,1)<0 ? -1 : (unsigned char)ch; }
