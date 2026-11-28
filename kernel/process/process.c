@@ -778,7 +778,7 @@ static void udp_wait_ready(struct process *p,uint64_t now)
         result=UOS_ETIMEDOUT;
     }
     p->udp_handle=p->udp_address=p->udp_capacity=0;
-    p->context.x[0]=(uint64_t)result;p->status=READY;
+    p->context.x[0]=(uint64_t)result;p->status=READY;p->wake=0;
 }
 static struct process *ipc_peer(const struct process *p,uint64_t pid)
 {
@@ -1038,6 +1038,7 @@ static void wait_complete(struct process *p,int64_t result)
 {
     p->context.x[0]=(uint64_t)result;
     p->status=READY;
+    p->wake=0;
     p->ipc_peer=p->wait_address=p->ipc_image=p->ipc_wait_link=0;
     p->event_count=0;
     zero(&p->wait_data,sizeof(p->wait_data));
@@ -1369,7 +1370,7 @@ static void refresh(void)
         else if ((i<PROCESS_LIMIT && expired) || (p->deadline && (int64_t)(now-p->deadline)>=0)) {
             stop_process(p,TIMED_OUT,124,0);
         }
-        else if (p->status==SLEEPING && (int64_t)(now-p->wake)>=0) { p->status=READY;++p->wakes; }
+        else if (p->status==SLEEPING && (int64_t)(now-p->wake)>=0) { p->status=READY;p->wake=0;++p->wakes; }
         else if (p->status==UDP_WAIT) { udp_wait_ready(p,now); }
     }
     if (!service_slice) {
@@ -1385,6 +1386,46 @@ static void refresh(void)
     service_refresh(now);
 }
 static bool network_checkpoint;
+
+static uint64_t earlier_deadline(uint64_t current_deadline,uint64_t candidate)
+{ return candidate && (!current_deadline || candidate<current_deadline) ? candidate : current_deadline; }
+
+static uint64_t timer_deadline_ticks(uint64_t ms,uint64_t hz)
+{
+    if (!ms || !hz || hz>(UINT64_MAX-999)/1000) { return 0; }
+    uint64_t fraction=((ms%1000)*hz+999)/1000;
+    return ms/1000>(UINT64_MAX-fraction)/hz ? 0 : (ms/1000)*hz+fraction;
+}
+
+static void idle_wait(uint64_t flags)
+{
+    /* Live wait slots are the deadline set. Select the earliest at each
+     * idle boundary, after refresh has applied completions and teardown. */
+    uint64_t hz=timer_frequency();
+    uint64_t deadline=budget_seconds ? started+hz*budget_seconds : 0;
+    unsigned slots=scheduled_slots();
+    for (unsigned i=0;i<slots;++i) {
+        const struct process *p=task_at(i);
+        if (!live(p)) { continue; }
+        deadline=earlier_deadline(deadline,p->deadline);
+        deadline=earlier_deadline(deadline,p->wake);
+        if (p->status!=EVENT_WAIT) { continue; }
+        for (unsigned j=0;j<p->event_count;++j) {
+            const struct uos_event *event=&p->wait_data.events[j];
+            if (event->source==UOS_EVENT_TIMER) {
+                uint64_t ms=user_timer_deadline(p->owner,event->object);
+                deadline=earlier_deadline(deadline,timer_deadline_ticks(ms,hz));
+            }
+        }
+    }
+    for (unsigned i=0;i<SERVICE_LIMIT;++i) {
+        const struct supervised_service *s=&services[i];
+        if (s->enabled && !s->task) { deadline=earlier_deadline(deadline,s->retry_at); }
+    }
+    ++idles;
+    irq_idle_wait(flags,deadline,interactive || network_worker_active());
+}
+
 static bool foreground_live(void)
 {
     for (unsigned i=0;i<total;++i) { if (live(&tasks[i])) { return true; } }
@@ -2781,7 +2822,7 @@ static void run_remote(unsigned workers,uint64_t flags)
             }
             remote_dispatch=false;
         } else {
-            ++idles;irq_restore(flags);__asm__ volatile("wfi" ::: "memory");(void)irq_save();
+            idle_wait(flags);
         }
     }
     console_write("Multicore EL0 workers=");console_u64(workers);
@@ -2832,9 +2873,7 @@ static int run(const char *const *paths,unsigned count,const struct app_args *ar
             bool resume=checkpoint && live(old) && old->status==READY && old->slice_left;
             unsigned next=resume ? current : next_ready(first ? 0 : current+1,0,slots);
             if (next==slots) {
-                /* Back on the kernel root/stack, outside exception dispatch.
-                 * The periodic IRQ bounds the check-to-WFI wakeup race. */
-                ++idles;irq_restore(flags);__asm__ volatile("wfi" ::: "memory");(void)irq_save();continue;
+                idle_wait(flags);continue;
             }
             if (!resume) { dispatch(next,checkpoint); }
             first=false;

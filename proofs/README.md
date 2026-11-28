@@ -1,5 +1,10 @@
 # Real Raspberry Pi 5 proof
 
+Each of the Pi's three secondary CPUs delivered 67 local EL0 timer
+expiries with zero watchdog stops. Four spin processes overlapped, an EL0
+fault stayed contained, and the timer routes and stacks were released.
+[Worker timer capture](pi5-worker-timers-2026-11-28.txt)
+
 The Pi enabled the write-back heap and separate non-cacheable DMA pool.
 The cache benchmark, both RP1 DMA modes, GEM loopback and USB reads passed.
 The existing v5 volume mounted at generation 5 with both banks valid.

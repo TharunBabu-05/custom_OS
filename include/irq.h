@@ -12,6 +12,9 @@ void irq_restore(uint64_t saved);
 void irq_fatal_stop(void);
 bool irq_timer_running(void);
 bool irq_ensure_periodic(void);
+/* Boot CPU only, entered and returned with IRQs masked. Zero uses the next
+ * periodic tick. Polling caps the sleep at the next periodic tick. */
+void irq_idle_wait(uint64_t saved,uint64_t deadline,bool poll);
 /* Delivered IRQs since timerstart; snapshot with CPU IRQs briefly masked. */
 uint64_t irq_timer_delivered(void);
 struct irq_counters { uint64_t delivered,skipped,unexpected; bool timer_running; };

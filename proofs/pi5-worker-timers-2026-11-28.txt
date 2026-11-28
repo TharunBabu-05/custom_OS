@@ -1,0 +1,38 @@
+User-supplied Raspberry Pi 5 serial excerpt, received 2026-11-28.
+Board: rpi5-header. USB boot, write-back heap profile.
+
+> smpirq on
+Secondary SGI routes ready.
+> appmulti /boot/SPIN.ELF /boot/SPIN.ELF /boot/SPIN.ELF /boot/SPIN.ELF
+Multicore EL0 workers=3 peak=4 rounds=68 overlapping_pairs=402 measured_peak=4
+process=0 path=/boot/SPIN.ELF state=timeout code=124 syscalls=1 dispatches=68 sleeps=0 wakes=0 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+process=1 path=/boot/SPIN.ELF state=timeout code=124 syscalls=1 dispatches=68 sleeps=0 wakes=0 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+process=2 path=/boot/SPIN.ELF state=timeout code=124 syscalls=1 dispatches=68 sleeps=0 wakes=0 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+process=3 path=/boot/SPIN.ELF state=timeout code=124 syscalls=1 dispatches=68 sleeps=0 wakes=0 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+> appmulti /boot/BUSY.ELF /boot/FAULT.ELF
+EL0 fault test: reading unmapped address zero.
+PASS: EL0 busy loop completed under timer preemption.
+process=1 path=/boot/FAULT.ELF state=faulted code=125 syscalls=2 dispatches=2 sleeps=0 wakes=0 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0 ESR=0x0000000092000007 PC=0x00000020000000d0 FAR=0x0000000000000000
+App resources restored; monitor ready.
+> smptimer
+Secondary CPU 0x0000000000000100 timer=local arms=70 expiries=67 cancels=3 watchdogs=0
+Secondary CPU 0x0000000000000200 timer=local arms=68 expiries=67 cancels=1 watchdogs=0
+Secondary CPU 0x0000000000000300 timer=local arms=68 expiries=67 cancels=1 watchdogs=0
+> smptlb map
+SMP map CPUs A/unmapped/B/revoked/restored=4/4/4/4/4
+PASS: SMP remap, EL1 read-only and EL0 denial, roots and pages restored.
+> smpirq off
+Secondary SGI routes released.
+> smptimer
+Secondary CPU 0x0000000000000100 timer=off arms=70 expiries=67 cancels=3 watchdogs=0
+Secondary CPU 0x0000000000000200 timer=off arms=68 expiries=67 cancels=1 watchdogs=0
+Secondary CPU 0x0000000000000300 timer=off arms=68 expiries=67 cancels=1 watchdogs=0
+> smpstop
+Secondary CPU stacks released.
+> storagetest
+PASS: read-only storage sectors=512 fnv1a32=0x00000000e4d803dc
+> datacheck
+Mounted /data bank=0 generation=5
+bank=0 status=valid generation=5 matches_mounted=yes
+bank=1 status=valid generation=4

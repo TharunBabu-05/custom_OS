@@ -94,6 +94,12 @@ int64_t user_timer_close(uint64_t owner,uint64_t token)
     return 0;
 }
 
+uint64_t user_timer_deadline(uint64_t owner,uint64_t token)
+{
+    const struct timer_slot *slot=find(owner,token);
+    return slot ? slot->info.deadline_ms : 0;
+}
+
 void user_timers_close_owner(uint64_t owner)
 {
     if (!owner) { return; }

@@ -203,21 +203,34 @@ if ($UserTimers) {
         Copy-Item -LiteralPath $source -Destination $disk
         try {
             Session $disk $name $cpu[0] $cpu[1] @(
-                'storageinit','datainit','mmuinit','irqinit','timerstart','timerobjects','appshell',
+                @{Text='';Delay=1800},'storageinit','datainit','mmuinit','irqinit','timerstart','deadlineinfo',
+                'appexec /boot/SLEEP.ELF 250','deadlineinfo',
+                'appexec /boot/TMRCHK.ELF once 75','deadlineinfo',
+                @{Text='apprun /boot/TMRCHK.ELF /boot/TMRCHK.ELF';Delay=2100},
+                'timerobjects','appshell',
                 @{Text='tmrchk';Delay=1500},'tmrchk once 75 | cat','tmrchk fault','bg 1 /boot/TMRCHK.ELF hold',
                 @{Text='waitall';Delay=1500},'exit','timerobjects',
                 'svc start -n timers /boot/TMRCHK.ELF hold','timerobjects',
                 'svc restart timers','timerobjects','svc stop timers','timerobjects',
-                'proclog','fileinfo','storagetest','datacheck','pwd','halt'
+                'deadlineinfo',@{Text='timertest';Delay=1000},'proclog','fileinfo','storagetest','datacheck','pwd','halt'
             ) @('PASS: user timers, event waits, ownership and exec cleanup.',
-                'timer fired elapsed_ms=','pipeline exit=0','child exit=125','exit=124',
+                'sleep complete','timer fired elapsed_ms=','pipeline exit=0','child exit=125','exit=124',
+                'PASS: periodic timer IRQs delivered',
                 'Service started.','Service restarted.','reason=fault code=125',
-                'Open files: 0/16','PASS: read-only storage','matches_mounted=yes') 1 '' $false $false $false 1 $false 12
+                'Open files: 0/16','PASS: read-only storage','matches_mounted=yes') 4 '' $false $false $false 1 $false 12
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
             $counts=@([regex]::Matches($log,'(?m)^Timer objects: (\d+)/16\r?$') |
                 ForEach-Object { $_.Groups[1].Value }) -join ','
-            $once=[regex]::Match($log,'(?m)^timer fired elapsed_ms=(\d+)')
-            if ($counts -cne '0,0,1,1,0' -or !$once.Success -or [int]$once.Groups[1].Value -lt 75 -or
+            $once=@([regex]::Matches($log,'(?m)^timer fired elapsed_ms=(\d+)'))
+            $deadlines=@([regex]::Matches($log,'Idle deadlines arms=(\d+) expiries=(\d+) cancels=(\d+) suppressed_ticks=(\d+) max_late_counter_ticks=(\d+) counter_hz=([1-9]\d*)'))
+            if ($counts -cne '0,0,1,1,0' -or $once.Count -ne 2 -or
+                ($once | Where-Object { [long]$_.Groups[1].Value -lt 75 }) -or
+                $deadlines.Count -ne 4 -or ($deadlines | Where-Object {
+                    [long]$_.Groups[1].Value -ne ([long]$_.Groups[2].Value+[long]$_.Groups[3].Value)
+                }) -or [long]$deadlines[0].Groups[1].Value -ne 0 -or
+                [long]$deadlines[1].Groups[2].Value -lt 1 -or [long]$deadlines[1].Groups[4].Value -lt 20 -or
+                [long]$deadlines[2].Groups[2].Value -le [long]$deadlines[1].Groups[2].Value -or
+                [regex]::Matches($log,'PASS: user timers, event waits, ownership and exec cleanup\.').Count -ne 3 -or
                 (Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw "$name timer timing, cleanup or disk differs" }
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     }

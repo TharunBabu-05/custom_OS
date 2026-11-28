@@ -58,4 +58,20 @@ static void invalid(void)
     assert(tick_init((uint64_t)INT64_MAX,1,0,&s));assert(tick_advance(&s,s.deadline)==TICK_OK && s.deadline==UINT64_MAX-1);preserved(&s,s.deadline,TICK_OVERFLOW);
     puts("PASS: initialization/corrupt-state validation, overflow in deadlines/counters and unsupported counter wrap preserve state without scheduling into the past");
 }
-int main(void) { exact();delays();invalid();return 0; }
+static void idle(void)
+{
+    struct tick_state s;
+    assert(tick_init(1000,100,1,&s));
+    assert(tick_advance(&s,11)==TICK_OK);
+    assert(tick_suppress(&s,20)==TICK_EARLY && s.deadline==21 && !s.suppressed);
+    assert(tick_suppress(&s,54)==TICK_OK && s.deadline==61);
+    assert(s.periods==5 && s.delivered==1 && !s.late && s.suppressed==4);
+    assert(tick_advance(&s,74)==TICK_OK && s.deadline==81);
+    assert(s.periods==7 && s.delivered==2 && s.late==1 && s.suppressed==4);
+    s.suppressed=UINT64_MAX;
+    assert(tick_suppress(&s,89)==TICK_INVALID && s.deadline==81);
+    assert(tick_init(1000,100,UINT64_MAX-10,&s));
+    assert(tick_suppress(&s,UINT64_MAX)==TICK_OVERFLOW && !s.suppressed);
+    puts("PASS: idle deadline accounting preserves periodic phase and separates suppressed ticks from late delivery.");
+}
+int main(void) { exact();delays();invalid();idle();return 0; }

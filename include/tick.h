@@ -4,7 +4,7 @@
 #include <stdint.h>
 enum tick_result { TICK_OK,TICK_EARLY,TICK_INVALID,TICK_OVERFLOW };
 struct tick_state {
-    uint64_t frequency,period,deadline,delivered,periods,late;
+    uint64_t frequency,period,deadline,delivered,periods,late,suppressed;
     unsigned requested_hz;
 };
 /* Pure absolute-counter arithmetic, no register I/O or allocations.
@@ -17,4 +17,6 @@ bool tick_init(uint64_t frequency,unsigned hz,uint64_t now,struct tick_state *ou
  * delay. Advance once, in O(1), to a deadline strictly later than `now`.
  * `late` counts skipped periods, not elapsed counter ticks or milliseconds. */
 enum tick_result tick_advance(struct tick_state *,uint64_t now);
+/* Advance the same periodic schedule over an intentional idle interval. */
+enum tick_result tick_suppress(struct tick_state *,uint64_t now);
 #endif

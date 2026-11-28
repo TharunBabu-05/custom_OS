@@ -32,12 +32,40 @@ banked settings. [Arm Generic Timer](https://developer.arm.com/-/media/Arm%20Dev
 `smptimer` displays each worker's route, arms, expiries, cancellations and
 watchdog stops. After a batch, arms equal expiries plus cancellations. The
 boot CPU still services EL0 traps, drivers and the existing user timer and
-event waits. The one-shot wakeup queue is a subsequent increment.
+event waits.
 
 Four-core Cortex-A53 and Cortex-A76 QEMU runs recorded local expiries on
 every worker, balanced timer counts, zero watchdog stops and restored
 routes. Both runs exercised demand paging, an isolated EL0 fault,
-pipelines and job control. Pi 5 timer routing awaits acceptance.
+pipelines and job control. The Pi recorded 67 local expiries on each
+worker, zero watchdog stops, a contained fault and clean route release.
+[Worker timer capture](../proofs/pi5-worker-timers-2026-11-28.txt)
+
+### Boot CPU idle deadlines
+
+When all EL0 processes are blocked, the scheduler selects the earliest
+deadline from its live wait slots. This includes sleeps, blocking syscall
+timeouts, watched user timer objects, foreground time budgets and service
+retries. It recomputes the minimum after completing waits and tearing down
+processes. User timer handles and timeout semantics stay the same.
+
+Noninteractive sessions without an active network worker use the selected
+deadline as a one-shot wakeup. Interactive and network sessions wake no
+later than the next periodic tick for device polling. A runnable EL0 task
+keeps the periodic scheduler tick. Idle entry leaves IRQ delivery masked
+until after `WFI`, so a pending interrupt can wake the CPU before the
+handler consumes it. [Arm interrupt prioritization](https://documentation-service.arm.com/static/5ed6547eca06a95ce53f9321)
+
+`deadlineinfo` shows arms, expiries, cancellations, suppressed periodic
+ticks and maximum comparator-to-handler delay in counter ticks. Deliberate
+idle suppression is excluded from the periodic timer's skipped count.
+The counters reset at `timerstart`. The one-shot IRQ resumes foreground
+scheduler work and leaves user copies and device polling outside its handler.
+
+Both QEMU CPU profiles woke a 250 ms sleep with one deadline IRQ and 25
+suppressed periodic ticks. They also passed user timer events, including
+concurrent waiters, and the periodic register-preservation check. Pi 5
+acceptance is pending for the boot CPU idle change.
 
 ## Phase 63 multicore EL0 batches
 

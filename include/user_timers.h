@@ -10,6 +10,7 @@ int64_t user_timer_disarm(uint64_t owner,uint64_t token);
 int64_t user_timer_info(uint64_t owner,uint64_t token,uint64_t now,struct uos_timer_info *out);
 int64_t user_timer_read(uint64_t owner,uint64_t token,uint64_t now,uint64_t *out);
 int64_t user_timer_close(uint64_t owner,uint64_t token);
+uint64_t user_timer_deadline(uint64_t owner,uint64_t token);
 void user_timers_close_owner(uint64_t owner);
 unsigned user_timers_count(void);
 #endif
