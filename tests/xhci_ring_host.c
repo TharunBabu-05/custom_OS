@@ -9,9 +9,18 @@ struct model {
     uint32_t reg[0x5000/4],writes;
     uint64_t time;
     unsigned mode,next_command,next_event,next_ep;
+    unsigned connect_reads,reconnect_reads,port_reads;
 };
 static bool rd(void *context,uint32_t offset,uint32_t *value)
-{ struct model *m=context; assert(!(offset&3) && offset<sizeof(m->reg)); *value=m->reg[offset/4]; return true; }
+{
+    struct model *m=context;
+    assert(!(offset&3) && offset<sizeof(m->reg));
+    if (offset==0x440 && m->connect_reads && ++m->port_reads==m->connect_reads) {
+        m->reg[offset/4]=0x603;
+    }
+    *value=m->reg[offset/4];
+    return true;
+}
 static bool map(void *context,const void *p,size_t n,uint64_t *bus)
 {
     struct model *m=context;
@@ -69,6 +78,11 @@ static bool wr(void *context,uint32_t offset,uint32_t value)
     if (offset==0x40) {
         if (value&2) {
             if (m->mode==3) { m->reg[offset/4]=value; return true; }
+            if (m->reconnect_reads) {
+                m->reg[0x440/4]=512;
+                m->connect_reads=m->reconnect_reads;
+                m->port_reads=0;
+            }
             m->reg[offset/4]=0; m->reg[0x44/4]=1; return true;
         }
         assert(!(value&12)); /* Interrupt enables stay off. */
@@ -107,6 +121,29 @@ static void seed(struct model *m)
     memset(m,0,sizeof(*m)); m->reg[0]=0x01100040; m->reg[1]=(3u<<24)|(4u<<8)|64;
     m->reg[2]=2u<<27; m->reg[4]=5; m->reg[5]=0x1000; m->reg[6]=0x2000;
     m->reg[0x40/4]=13; m->reg[0x44/4]=0x18; m->reg[0x48/4]=1;
+}
+static void storage_connection_tests(void)
+{
+    struct model m;
+    seed(&m); m.mode=12;
+    struct xhci_test_io io={{rd,&m,sizeof(m.reg)},wr,map,barrier,ticks,100};
+    struct xhci_test_state state={0};
+    m.reg[4]|=0x100u<<16; m.reg[0x400/4]=0x02000002; m.reg[0x404/4]=0x20425355; m.reg[0x408/4]=0x0301;
+    m.reg[0x440/4]=0xa03;
+    struct usb_device_info info; struct block_device disk={0};
+    assert(xhci_storage_start(&io,&memory,&state,&info,&disk)==XHCI_TEST_NO_PORT && !state.attempted && !m.writes);
+    m.reg[0x440/4]=512;
+    m.connect_reads=3;
+    m.reconnect_reads=5;
+    assert(xhci_storage_start(&io,&memory,&state,&info,&disk)==XHCI_TEST_NO_BOT && state.halted);
+    assert(info.identified && !info.mass_storage && !disk.read && !memory.dcbaa[1] && m.next_command==8);
+    seed(&m); m.mode=12; state=(struct xhci_test_state){0};
+    m.reg[4]|=0x100u<<16; m.reg[0x400/4]=0x02000002; m.reg[0x404/4]=0x20425355; m.reg[0x408/4]=0x0301;
+    m.reg[0x440/4]=0x603;
+    m.reconnect_reads=1000;
+    assert(xhci_storage_start(&io,&memory,&state,&info,&disk)==XHCI_TEST_NO_PORT);
+    assert(state.attempted && state.halted && state.phase==XHCI_PORT && !state.usb_requests && !disk.read);
+    puts("PASS: bounded USB2 connection wait around reset, low-speed skip and HID-only cleanup");
 }
 static void dma_tests(void)
 {
@@ -169,13 +206,5 @@ void ring_tests(void)
     assert(xhci_accessory_test(&io,&memory,&state,&probe)==XHCI_TEST_OK && state.halted && !memory.dcbaa[1]);
     assert(m.next_command==8 && m.next_ep==12);
     puts("PASS: standalone accessory preflight, selected-port enumeration and verified slot/controller cleanup");
-    seed(&m); m.mode=12; state=(struct xhci_test_state){0};
-    m.reg[4]|=0x100u<<16; m.reg[0x400/4]=0x02000002; m.reg[0x404/4]=0x20425355; m.reg[0x408/4]=0x0301;
-    m.reg[0x440/4]=0xa03;
-    struct usb_device_info info; struct block_device disk={0};
-    assert(xhci_storage_start(&io,&memory,&state,&info,&disk)==XHCI_TEST_NO_BOT && !state.attempted && !m.writes);
-    m.reg[0x440/4]=0x603; /* Pi capture: a connected full-speed accessory on the first controller. */
-    assert(xhci_storage_start(&io,&memory,&state,&info,&disk)==XHCI_TEST_NO_BOT && state.halted);
-    assert(info.identified && !info.mass_storage && !disk.read && !memory.dcbaa[1] && m.next_command==8);
-    puts("PASS: storage skips low-speed devices without register writes and releases enumerated HID-only hosts");
+    storage_connection_tests();
 }

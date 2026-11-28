@@ -50,6 +50,13 @@ The checksum depends on the flashed image. It is a transport check, not a
 cryptographic image signature. A subsequent `cat` verifies reads remain usable.
 Capture all output on failure, including `storageinfo` and `usbprobe`.
 
+Storage discovery checks USB2 root ports for up to 250 ms before taking
+over a host and again after xHCI reset. A Pi diagnostic names each host
+that had no eligible port and distinguishes that from an enumerated host
+without a supported BOT interface. It tries the next host only when the
+first was untouched or verified halted.
+[Intel xHCI specification](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf)
+
 The driver supports one directly connected USB2 BOT/SCSI disk, LUN 0, 512-byte
 logical sectors and READ CAPACITY(10) capacity below 2 TiB. No hub, USB3, UAS,
 hotplug, concurrent I/O or stall/reset recovery is provided. Use the same

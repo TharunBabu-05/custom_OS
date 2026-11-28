@@ -81,7 +81,7 @@ static bool run(uintptr_t dtb,uintptr_t uart_base,bool enumerate,struct block_de
 {
     if (state.attempted || ticket) { xhci_test_report(XHCI_TEST_USED,&state); return false; }
     if (uart_base!=0x1c00030000ULL || !mmu_dma_compatible() || !pi5_dma_description((const void *)dtb,0x200000)) {
-        console_write("USB test refused: requires known Pi header mapping, caches off, MMU off/verified identity profile and supported RP1 DMA description.\n"); return false;
+        console_write("USB test refused: requires known Pi header mapping, verified DMA-safe MMU/cache policy and supported RP1 DMA description.\n"); return false;
     }
     struct xhci_observer bridge={rd,(void *)0x1000120000ULL,0x9310};
     bool valid=pi5_dma_window_read(&bridge,&window);
@@ -128,12 +128,20 @@ static bool run(uintptr_t dtb,uintptr_t uart_base,bool enumerate,struct block_de
         struct xhci_test_io io={{rd,(void *)base,d.span},wr,dma,barrier,ticks,timer_frequency()};
         struct usb_device_info info;
         enum xhci_test_result r=storage ? xhci_storage_start(&io,memory,&state,&info,storage) : enumerate ? xhci_device_test(&io,memory,&state,&info) : xhci_ring_test(&io,memory,&state);
-        bool try_next=storage && r==XHCI_TEST_NO_BOT && (!state.attempted || state.halted);
+        bool try_next=storage && (r==XHCI_TEST_NO_PORT || r==XHCI_TEST_NO_BOT) &&
+            (!state.attempted || state.halted);
         if (!state.attempted || try_next) {
             if (!resource_release(ticket)) { console_write("USB DMA claim retained until reboot.\n");return false; }
             ticket=0;
         }
-        if (try_next) { state=(struct xhci_test_state){0}; continue; }
+        if (try_next) {
+            console_write("usb"); console_u64(chosen); console_write(": ");
+            console_write(xhci_test_error(r));
+            if (r==XHCI_TEST_NO_PORT) { console_write(state.attempted ? " after reset" : " before reset"); }
+            console_write(".\n");
+            state=(struct xhci_test_state){0};
+            continue;
+        }
         if (storage && r==XHCI_TEST_OK) {
             console_write("storageinit selected usb"); console_u64(chosen);
             console_write(" port="); console_u64(info.port); console_write(" (USB2 BOT).\n");

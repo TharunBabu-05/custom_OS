@@ -28,6 +28,25 @@ static bool map(const struct xhci_test_io *io,const void *p,size_t n,uint64_t al
     return !((uintptr_t)p&(alignment-1)) && io->map_dma(io->observer.context,p,n,dma) &&
         !(*dma&(alignment-1)) && n && n-1<=UINT64_MAX-*dma;
 }
+
+static enum xhci_test_result wait_storage_port(const struct xhci_test_io *io,struct xhci_snapshot *snapshot)
+{
+    uint64_t start=io->ticks(io->observer.context);
+    uint64_t budget=io->hz/4+1;
+    /* After HCRST a root port can report disconnected while the link
+     * comes back. Sample PORTSC before deciding that storage is absent. */
+    for (unsigned poll=0;poll<20000000;++poll) {
+        for (unsigned i=0;i<snapshot->ports;++i) {
+            struct usb_port_snapshot *port=&snapshot->port[i];
+            if (port->protocol_major!=2) { continue; }
+            if (!rd(io,snapshot->cap_length+0x400+i*16,&port->status)) { return XHCI_TEST_IO; }
+            if (xhci_storage_candidate(port)) { return XHCI_TEST_OK; }
+        }
+        if (io->ticks(io->observer.context)-start>=budget) { break; }
+    }
+    return XHCI_TEST_NO_PORT;
+}
+
 static enum xhci_test_result run(const struct xhci_test_io *io,struct xhci_test_memory *m,struct xhci_test_state *s,struct usb_device_info *info,struct block_device *storage,const struct xhci_accessory *accessory)
 {
     if (!io || !m || !s || !io->observer.read32 || !io->write32 || !io->map_dma ||
@@ -42,9 +61,8 @@ static enum xhci_test_result run(const struct xhci_test_io *io,struct xhci_test_
         return XHCI_TEST_UNSUPPORTED;
     }
     if (storage) {
-        unsigned i=0;
-        while (i<snapshot.ports && !xhci_storage_candidate(&snapshot.port[i])) { ++i; }
-        if (i==snapshot.ports) { return XHCI_TEST_NO_BOT; }
+        enum xhci_test_result result=wait_storage_port(io,&snapshot);
+        if (result!=XHCI_TEST_OK) { return result; }
     }
     unsigned op=snapshot.cap_length; uint32_t hcs2,hcc,db,rt;
     if (!rd(io,8,&hcs2) || !rd(io,16,&hcc) || !rd(io,20,&db) || !rd(io,24,&rt)) { return XHCI_TEST_IO; }
@@ -121,6 +139,10 @@ static enum xhci_test_result run(const struct xhci_test_io *io,struct xhci_test_
         if (io->ticks(io->observer.context)-start>=io->hz*2) { break; }
     }
     r=s->completed==4 ? XHCI_TEST_OK : XHCI_TEST_TIMEOUT;
+    if (r==XHCI_TEST_OK && storage) {
+        s->phase=XHCI_PORT;
+        r=wait_storage_port(io,&snapshot);
+    }
     if (r==XHCI_TEST_OK && info) { r=xhci_enumerate(io,m,s,&snapshot,&consumed,info,storage,accessory); }
     if (r==XHCI_TEST_OK && storage) { s->phase=XHCI_STORAGE_READY; return r; }
 stop:
@@ -168,6 +190,7 @@ const char *xhci_test_error(enum xhci_test_result r)
     case XHCI_TEST_UNSUPPORTED: return "unsupported USB device, speed, descriptor or topology";
     case XHCI_TEST_STALL: return "USB endpoint stalled";
     case XHCI_TEST_NO_BOT: return "no supported direct USB2 BOT storage";
+    case XHCI_TEST_NO_PORT: return "no connected full/high-speed USB2 root port";
     default: return "BIOS ownership present; no takeover attempted";
     }
 }
