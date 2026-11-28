@@ -35,8 +35,12 @@ bool memory_normalize(struct memory_map *map);
  * reservation. Does not touch RAM; map/output change only on success. */
 bool memory_claim_bitmap(struct memory_map *,uint64_t *physical);
 bool memory_claim_cache_pools(struct memory_map *);
-/* Single-core physical pages; no MMU, synchronization or per-caller ownership. */
+/* Initialize once on the boot CPU, before publishing the allocator. */
 bool pages_init(const struct memory_map *map,void *bitmap,size_t bytes);
+/* Boot CPU only, after the shared MMU profile is active and before CPU_ON.
+ * Runtime PMM operations serialize across cores. Hard IRQ handlers do not
+ * allocate pages. Callers retain ownership of their own allocations. */
+void pages_enable_smp(void);
 bool page_alloc(uint64_t *physical);
 bool page_alloc_run(unsigned count,uint64_t *physical);
 /* Alignment is a power of two in pages. The output changes on success. */

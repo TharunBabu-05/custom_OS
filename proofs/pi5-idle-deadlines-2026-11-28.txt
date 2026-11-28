@@ -1,0 +1,38 @@
+User-supplied Raspberry Pi 5 serial excerpt, received 2026-11-28.
+Board: rpi5-header. USB boot, write-back heap profile.
+
+> deadlineinfo
+Idle deadlines arms=0 expiries=0 cancels=0 suppressed_ticks=0 max_late_counter_ticks=0 counter_hz=54000000
+> appexec /boot/SLEEP.ELF 250
+sleep complete
+process=0 path=/boot/SLEEP.ELF state=exited code=0 syscalls=5 dispatches=2 sleeps=1 wakes=1 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+> deadlineinfo
+Idle deadlines arms=1 expiries=1 cancels=0 suppressed_ticks=25 max_late_counter_ticks=367 counter_hz=54000000
+> appexec /boot/SLEEP.ELF 250
+sleep complete
+process=0 path=/boot/SLEEP.ELF state=exited code=0 syscalls=5 dispatches=2 sleeps=1 wakes=1 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+> deadlineinfo
+Idle deadlines arms=2 expiries=2 cancels=0 suppressed_ticks=50 max_late_counter_ticks=367 counter_hz=54000000
+> appexec /boot/TMRCHK.ELF once 75
+timer fired elapsed_ms=75
+App resources restored; monitor ready.
+> apprun /boot/TMRCHK.ELF /boot/TMRCHK.ELF
+App load failed: path not found: /boot/NOAPP.ELF
+App load failed: path not found: /boot/NOAPP.ELF
+PASS: user timers, event waits, ownership and exec cleanup.
+PASS: user timers, event waits, ownership and exec cleanup.
+App resources restored; monitor ready.
+> deadlineinfo
+Idle deadlines arms=5 expiries=5 cancels=0 suppressed_ticks=66 max_late_counter_ticks=369 counter_hz=54000000
+> timertest
+PASS: periodic timer IRQs delivered; asynchronous GPR/SP/NZCV sentinels preserved and foreground responsive.
+> timerobjects
+Timer objects: 0/16
+> storagetest
+PASS: read-only storage sectors=512 fnv1a32=0x00000000e4d803dc
+> datacheck
+Mounted /data bank=0 generation=5
+bank=0 status=valid generation=5 matches_mounted=yes
+bank=1 status=valid generation=4

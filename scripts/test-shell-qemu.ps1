@@ -76,6 +76,7 @@ if ($CacheProfile) {
                 @{Text='';Delay=1800},
                 'cacheinfo','cachebench','storageinit','datainit','cacheinfo','irqinit','timerstart','mmutest','heaptest',
                 @{Text='smpstart';Delay=1200},'smpirq on',
+                @{Text='smpmem 16';Delay=1600},
                 @{Text='appmulti /boot/HEAPCHK.ELF /boot/HEAPCHK.ELF';Delay=2500},
                 'appshell',"write /data/cachechk.txt $marker",'cat /data/cachechk.txt','exit',
                 'smptlb map','smpirq off','smpstop','storagetest','datacheck','cacheinfo','fileinfo','pwd','halt'
@@ -83,6 +84,7 @@ if ($CacheProfile) {
                 'PASS: MMU null/guard translation faults','PASS: heap alignment',
                 'PASS: user malloc/calloc/realloc/free alignment',"`r`n$marker`r`n",
                 'Secondary CPUs online=3','SMP map CPUs A/unmapped/B/revoked/restored=4/4/4/4/4',
+                'SMP PMM direct: primary allocation cycles=16','PASS: SMP memory workers=3 rounds=16',
                 'PASS: read-only storage','matches_mounted=yes','Open files: 0/16') 2 $argsWb $false $false $false 4 $false 12
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
             $free=@([regex]::Matches($log,'DMA pool NC base=0x\w+ pages=128 free=(\d+)') |
@@ -349,7 +351,7 @@ if ($SecondaryMemory) {
         Copy-Item -LiteralPath $source -Destination $disk
         try {
             Session $disk $name $case[0] $case[1] @(
-                'smpmem','smpmem 0','smpmem 17','storageinit','datainit','mmuinit','irqinit','timerstart','meminfo','resinfo',
+                @{Text='';Delay=1800},'smpmem','smpmem 0','smpmem 17','storageinit','datainit','mmuinit','irqinit','timerstart','meminfo','resinfo',
                 'smpstart 0X1',@{Text='smpmem 1';Delay=1000},'smpmeminfo','meminfo',
                 'smpstart','smpirq on','resinfo','meminfo','smpqueue 64','smpmem 1','smpmeminfo','smpcancel',
                 @{Text='smpmem';Delay=1500},'smppark 0X2','smptlb','smptlb map',
@@ -364,10 +366,12 @@ if ($SecondaryMemory) {
                 'PASS: secondary checksum jobs=3','memory-shell-ok','PASS: four distinct pages written/read/freed;',
                 'PASS: periodic timer IRQs delivered;','Secondary SGI routes released.',
                 'Secondary CPU stacks released.','Open files: 0/16','PASS: read-only storage','matches_mounted=yes'
-            ) 1 '' $false $false $false 4
+            ) 1 '' $false $false $false 4 $false 12
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
             $verified=@([regex]::Matches($log,'(?m)^PASS: SMP memory workers=(\d+) rounds=(\d+)\r?$') |
                 ForEach-Object { "$($_.Groups[1].Value)/$($_.Groups[2].Value)" }) -join ','
+            $primary=@([regex]::Matches($log,'(?m)^SMP PMM direct: primary allocation cycles=(\d+)\r?$') |
+                ForEach-Object { $_.Groups[1].Value }) -join ','
             $pages=@([regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=(\d+)\r?$') |
                 ForEach-Object { [int]$_.Groups[1].Value })
             $claims=@([regex]::Matches($log,'(?m)^Resource claims: (\d+)/16\r?$') |
@@ -375,7 +379,7 @@ if ($SecondaryMemory) {
             $totals='(?m)^Secondary CPU 0x0+1 memory_pages=0 peak=10 allocations=92 releases=92 rejected=137 quota_rejections=46 reclaimed_pages=0 retained=no\r?\n' +
                 'Secondary CPU 0x0+2 memory_pages=0 peak=10 allocations=80 releases=80 rejected=120 quota_rejections=40 reclaimed_pages=0 retained=no\r?\n' +
                 'Secondary CPU 0x0+3 memory_pages=0 peak=10 allocations=24 releases=24 rejected=36 quota_rejections=12 reclaimed_pages=0 retained=no\r?$'
-            if ($verified -cne '1/1,3/4,2/2,2/16' -or $log -notmatch $totals -or
+            if ($verified -cne '1/1,3/4,2/2,2/16' -or $primary -cne '1,4,2,16' -or $log -notmatch $totals -or
                 $pages.Count -ne 5 -or $pages[1] -ne ($pages[0]+1) -or $pages[2] -ne ($pages[0]+3) -or
                 $pages[3] -ne $pages[2] -or $pages[4] -ne $pages[0] -or
                 $claims.Count -ne 3 -or $claims[1] -ne ($claims[0]+1) -or $claims[2] -ne $claims[0] -or

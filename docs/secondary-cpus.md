@@ -49,7 +49,7 @@ Firmware reports an accepted startup as pending until it transitions
 the core to on.
 [Arm PSCI specification](https://documentation-service.arm.com/static/6703a8b8d7e4b739d817e10d)
 
-PMM changes happen on the boot core. If startup or shutdown cannot be
+The boot CPU allocates and releases worker stacks. If startup or shutdown cannot be
 verified, the boot core retains the stack page so it cannot be reused
 while a secondary might still access it. `smpinfo` shows retained
 stacks. Both caches remain off under the existing Normal-NC profile.
@@ -325,12 +325,42 @@ the next queue should pass. After `smpstop`, all three workers should
 be off, page allocations and resource claims should match the baseline,
 and the storage checks should pass.
 
+## Direct physical page allocation
+
+`smpstart` enables the physical page allocator lock after verifying the
+MMU and before starting a secondary. All CPUs use one shared lock for the
+bitmap, allocation cursor, statistics and layout snapshots. It uses the
+same per-CPU bakery tickets as the SMP queue. The aligned tickets and the
+bitmap stay in shareable Normal-NC memory in both cache profiles.
+[Arm memory ordering guide](https://documentation-service.arm.com/static/62a304f231ea212bb662321d)
+
+The lock masks local IRQ delivery until release and restores the caller's
+previous IRQ state. The PMM lock is innermost. Its critical sections touch
+allocator state and never enter other subsystems or wait for another CPU
+to complete a mailbox or IPI. Hard IRQ handlers leave allocation to their
+foreground callers. The lock timeout stops the affected CPU. If a CPU
+faults during an update, the other CPUs leave its ticket and pages in place
+until reboot rather than guessing which allocator writes completed.
+
+`smpmem [ROUNDS]` now exercises direct allocation and release on each
+selected worker while the boot CPU also allocates and frees pages. Each
+worker owns its lease records and clears its pages outside the lock. At a
+barrier, the boot CPU verifies disjoint runs and shares peer addresses for
+wrong-owner release checks. The test retains unverified leases until it
+can confirm the CPU is off and reclaim them. Heap, page-table, process and
+driver ownership rules still apply to those subsystems.
+
+Four-core Cortex-A53 and Cortex-A76 QEMU runs passed the worker count,
+quota, alignment, IRQ return and cleanup checks. With write-back enabled,
+all three workers and the primary completed 16 allocation rounds. Pi 5
+verification is pending for direct worker allocation.
+
 ## Phase 46 Worker physical page leases
 
-The boot CPU services allocation and release requests from one mailbox
-per worker. It owns the bitmap and the lease records. A worker publishes
-its request with a release store and reads the acknowledgement with an
-acquire load before using the granted span. [Arm memory ordering guide](https://documentation-service.arm.com/static/62a304f231ea212bb662321d)
+Phase 46 used one mailbox per worker for allocation and release. The boot
+CPU owned the bitmap and the lease records. A worker published its request
+with a release store and acquired the acknowledgement before using the
+granted span.
 
 - `page_alloc_aligned` allocates runs with a power-of-two alignment in pages.
 - `page_free_run` checks the full span before returning any pages. Process

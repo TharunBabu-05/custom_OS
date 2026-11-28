@@ -1,5 +1,10 @@
 # Real Raspberry Pi 5 proof
 
+Each of two 250 ms sleeps used one idle deadline IRQ and suppressed 25
+periodic ticks. The 75 ms user timer and concurrent waiters passed. The
+largest comparator-to-handler delay was 369 ticks at 54 MHz, about 6.8 µs.
+[Idle deadline capture](pi5-idle-deadlines-2026-11-28.txt)
+
 Each of the Pi's three secondary CPUs delivered 67 local EL0 timer
 expiries with zero watchdog stops. Four spin processes overlapped, an EL0
 fault stayed contained, and the timer routes and stacks were released.

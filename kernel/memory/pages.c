@@ -1,4 +1,45 @@
 #include "memory.h"
+#if defined(__aarch64__) && !__STDC_HOSTED__
+#include "cpu.h"
+#include "irq.h"
+#include "smp_lock.h"
+
+static bool smp_enabled;
+static struct smp_lock page_lock;
+struct page_guard { uint64_t flags;unsigned slot; };
+
+void pages_enable_smp(void)
+{
+    /* Set once before the first CPU_ON. Keep early, unmapped boot on the
+     * single-owner path. The shared MMU profile is verified by smpstart. */
+    if (!__atomic_load_n(&smp_enabled,__ATOMIC_RELAXED)) { __atomic_store_n(&smp_enabled,true,__ATOMIC_RELEASE); }
+}
+
+static struct page_guard page_enter(void)
+{
+    if (!__atomic_load_n(&smp_enabled,__ATOMIC_RELAXED)) { return (struct page_guard){.slot=SMP_LOCK_SLOTS}; }
+    struct page_guard guard={irq_save(),smp_current_slot()};
+    if (!smp_lock_acquire(&page_lock,guard.slot,timer_ticks(),timer_frequency())) {
+        /* A stalled owner can leave a partial bitmap update. Never take
+         * over its ticket or return a fabricated allocator snapshot. */
+        __asm__ volatile("brk #0x42" ::: "memory");
+        cpu_halt();
+    }
+    return guard;
+}
+
+static void page_leave(struct page_guard guard)
+{
+    if (guard.slot==SMP_LOCK_SLOTS) { return; }
+    smp_lock_release(&page_lock,guard.slot);
+    irq_restore(guard.flags);
+}
+#else
+struct page_guard { unsigned unused; };
+static struct page_guard page_enter(void) { return (struct page_guard){0}; }
+static void page_leave(struct page_guard guard) { (void)guard; }
+#endif
+
 #define BITMAP_WORDS (PMM_ADDRESS_LIMIT/PAGE_SIZE/64)
 static uint64_t *used;
 static struct memory_range usable[MEMORY_MAX_USABLE];
@@ -94,7 +135,7 @@ static bool reserved_word(size_t word)
     uint64_t base=(uint64_t)word*64*PAGE_SIZE;
     return contains(pools[PAGE_POOL_DMA],base,PAGE_SIZE) || contains(pools[PAGE_POOL_HEAP],base,PAGE_SIZE);
 }
-bool page_alloc(uint64_t *physical)
+static bool allocate_one(uint64_t *physical)
 {
     if (!physical || !stats.ready) { return false; }
     if (!stats.free_pages) { ++stats.exhausted_allocations;return false; }
@@ -113,6 +154,13 @@ bool page_alloc(uint64_t *physical)
     } while (word != next_word);
     return false;
 }
+bool page_alloc(uint64_t *physical)
+{
+    struct page_guard guard=page_enter();
+    bool ok=allocate_one(physical);
+    page_leave(guard);
+    return ok;
+}
 static bool window_pages(struct memory_range window,struct memory_range range,uint64_t *start,uint64_t *end)
 {
     if (!window.size || window.base>=PMM_ADDRESS_LIMIT) { return false; }
@@ -127,20 +175,35 @@ static void scan_layout(struct page_layout *layout,uint64_t start,uint64_t end)
 {
     uint64_t run=0;
     layout->managed+=end-start;
-    for (uint64_t page=start;page<end;++page) {
-        if (used[page/64]&(1ULL<<(page%64))) { run=0;continue; }
-        if (!run) { ++layout->runs; }
-        ++layout->free;
-        if (++run>layout->largest) { layout->largest=run; }
+    while (start<end) {
+        unsigned bit=start%64,span=64-bit;
+        if (span>end-start) { span=(unsigned)(end-start); }
+        uint64_t word=used[start/64];
+        if (!word) {
+            if (!run) { ++layout->runs; }
+            run+=span;layout->free+=span;
+            if (run>layout->largest) { layout->largest=run; }
+        } else if (word==UINT64_MAX) { run=0; }
+        else {
+            for (unsigned i=bit;i<bit+span;++i) {
+                if (word&(1ULL<<i)) { run=0;continue; }
+                if (!run) { ++layout->runs; }
+                ++layout->free;
+                if (++run>layout->largest) { layout->largest=run; }
+            }
+        }
+        start+=span;
     }
 }
 struct page_layout page_window_layout(struct memory_range window)
 {
+    struct page_guard guard=page_enter();
     struct page_layout layout={0};
     for (unsigned i=0;stats.ready && i<usable_count;++i) {
         uint64_t start,end;
         if (window_pages(window,usable[i],&start,&end)) { scan_layout(&layout,start,end); }
     }
+    page_leave(guard);
     return layout;
 }
 struct memory_range page_pool_range(enum page_pool pool)
@@ -149,13 +212,21 @@ struct page_layout page_pool_layout(enum page_pool pool)
 {
     struct page_layout layout={0};
     struct memory_range range=page_pool_range(pool);
-    if (range.size) { scan_layout(&layout,range.base/PAGE_SIZE,(range.base+range.size)/PAGE_SIZE); }
+    if (range.size) {
+        struct page_guard guard=page_enter();
+        scan_layout(&layout,range.base/PAGE_SIZE,(range.base+range.size)/PAGE_SIZE);
+        page_leave(guard);
+    }
     return layout;
 }
 static bool allocate_range(uint64_t start,uint64_t end,unsigned count,unsigned alignment,unsigned boundary,uint64_t *physical)
 {
     uint64_t mask=alignment-1;
     for (uint64_t first=(start+mask)&~mask;first<end && count<=end-first;) {
+        if (used[first/64]==UINT64_MAX) {
+            first=(((first/64)+1)*64+mask)&~mask;
+            continue;
+        }
         if (boundary && (first&(boundary-1))+count>boundary) {
             first=(first+boundary)&~((uint64_t)boundary-1);
             continue;
@@ -175,8 +246,8 @@ static bool allocate_range(uint64_t start,uint64_t end,unsigned count,unsigned a
     }
     return false;
 }
-bool page_alloc_window(unsigned count,unsigned alignment,unsigned boundary,
-                       struct memory_range window,uint64_t *physical)
+static bool allocate_window(unsigned count,unsigned alignment,unsigned boundary,
+                            struct memory_range window,uint64_t *physical)
 {
     if (!count || !physical || !alignment || (alignment&(alignment-1)) ||
         (boundary && ((boundary&(boundary-1)) || count>boundary)) ||
@@ -189,22 +260,32 @@ bool page_alloc_window(unsigned count,unsigned alignment,unsigned boundary,
     ++stats.exhausted_allocations;
     return false;
 }
+bool page_alloc_window(unsigned count,unsigned alignment,unsigned boundary,
+                       struct memory_range window,uint64_t *physical)
+{
+    struct page_guard guard=page_enter();
+    bool ok=allocate_window(count,alignment,boundary,window,physical);
+    page_leave(guard);
+    return ok;
+}
 bool page_pool_alloc(enum page_pool pool,unsigned count,struct memory_range window,uint64_t *physical)
 {
     if ((unsigned)pool>=PAGE_POOL_COUNT || !stats.ready || !count || !physical) { return false; }
     struct memory_range range=pools[pool];
     if (!range.size) { return page_alloc_window(count,1,0,window,physical); }
+    struct page_guard guard=page_enter();
     uint64_t start,end;
-    if (window_pages(window,range,&start,&end) && allocate_range(start,end,count,1,0,physical)) { return true; }
-    ++stats.exhausted_allocations;
-    return false;
+    bool ok=window_pages(window,range,&start,&end) && allocate_range(start,end,count,1,0,physical);
+    if (!ok) { ++stats.exhausted_allocations; }
+    page_leave(guard);
+    return ok;
 }
 bool page_alloc_aligned(unsigned count,unsigned alignment,uint64_t *physical)
 { return page_alloc_window(count,alignment,0,(struct memory_range){0,PMM_ADDRESS_LIMIT},physical); }
 bool page_alloc_run(unsigned count,uint64_t *physical)
 { return page_alloc_aligned(count,1,physical); }
 
-bool page_free_run(uint64_t physical,unsigned count)
+static bool free_range(uint64_t physical,unsigned count)
 {
     if (!stats.ready || !count || (physical&(PAGE_SIZE-1)) || physical>=PMM_ADDRESS_LIMIT ||
         count>(PMM_ADDRESS_LIMIT-physical)/PAGE_SIZE) { return false; }
@@ -227,6 +308,19 @@ bool page_free_run(uint64_t physical,unsigned count)
     stats.allocated_pages-=count;
     return true;
 }
+bool page_free_run(uint64_t physical,unsigned count)
+{
+    struct page_guard guard=page_enter();
+    bool ok=free_range(physical,count);
+    page_leave(guard);
+    return ok;
+}
 bool page_free(uint64_t physical)
 { return page_free_run(physical,1); }
-struct page_stats pages_stats(void) { return stats; }
+struct page_stats pages_stats(void)
+{
+    struct page_guard guard=page_enter();
+    struct page_stats snapshot=stats;
+    page_leave(guard);
+    return snapshot;
+}

@@ -6,16 +6,9 @@
 #include "smp_memory.h"
 
 enum { RUN_LIMIT=4, PAGE_LIMIT=16 };
-enum operation { ALLOCATE, RELEASE, BARRIER };
 enum answer { NO_REPLY, GRANTED, DENIED };
-struct request {
-    enum operation op;
-    uint64_t address;
-    unsigned pages,alignment;
-};
 struct mailbox {
     uint64_t sequence,reply;
-    struct request request;
     uint64_t address;
     enum answer answer;
 };
@@ -162,32 +155,31 @@ static bool disjoint_runs(void)
 void smp_memory_service(void)
 {
     unsigned waiting=0;
-    uint64_t sequences[SMP_WORKER_LIMIT];
+    uint64_t sequences[SMP_WORKER_LIMIT],bases[SMP_WORKER_LIMIT];
     for (unsigned slot=0;slot<SMP_WORKER_LIMIT;++slot) {
         if (!(active&(1u<<slot))) { continue; }
         struct mailbox *mail=&owners[slot].mailbox;
         uint64_t sequence=load(&mail->sequence);
         if (sequence==load(&mail->reply)) { continue; }
-        struct request req=mail->request;
-        if (req.op==BARRIER && !aborted) {
+        if (!aborted) {
             waiting|=1u<<slot;
             sequences[slot]=sequence;
-            continue;
+        } else {
+            respond(slot,sequence,false,0);
         }
-        uint64_t address=0;
-        bool ok=!aborted && (req.op==ALLOCATE ? grant(slot,req.pages,req.alignment,&address) :
-                            req.op==RELEASE && release(slot,req.address,req.pages));
-        if (!ok) { ++owners[slot].rejected; }
-        respond(slot,sequence,ok,address);
     }
     if (!waiting || waiting!=active) { return; }
 
     bool valid=disjoint_runs();
+    /* Snapshot addresses before any worker may leave the barrier and free. */
+    for (unsigned slot=0;slot<SMP_WORKER_LIMIT;++slot) {
+        bases[slot]=(waiting&(1u<<slot)) ? owners[slot].runs[0].base : 0;
+    }
     for (unsigned slot=0;slot<SMP_WORKER_LIMIT;++slot) {
         if (!(waiting&(1u<<slot))) { continue; }
         uint64_t peer=0;
         for (unsigned other=0;other<SMP_WORKER_LIMIT;++other) {
-            if (other!=slot && (waiting&(1u<<other))) { peer=owners[other].runs[0].base;break; }
+            if (other!=slot && bases[other]) { peer=bases[other];break; }
         }
         respond(slot,sequences[slot],valid,peer);
     }
@@ -195,6 +187,7 @@ void smp_memory_service(void)
 
 void smp_memory_print(unsigned slot)
 {
+    if (retained&(1u<<slot)) { console_write("memory ownership unverified retained=yes\n");return; }
     console_write("memory_pages=");console_u64(owners[slot].pages);
     console_write(" peak=");console_u64(owners[slot].peak);
     console_write(" allocations=");console_u64(owners[slot].allocations);
@@ -202,14 +195,13 @@ void smp_memory_print(unsigned slot)
     console_write(" rejected=");console_u64(owners[slot].rejected);
     console_write(" quota_rejections=");console_u64(owners[slot].quota_rejections);
     console_write(" reclaimed_pages=");console_u64(owners[slot].reclaimed);
-    console_write(retained&(1u<<slot) ? " retained=yes\n" : " retained=no\n");
+    console_write(" retained=no\n");
 }
 
-static enum answer request(unsigned slot,struct request req,uint64_t *address)
+static enum answer barrier(unsigned slot,uint64_t *address)
 {
     struct mailbox *mail=&owners[slot].mailbox;
     uint64_t sequence=load(&mail->sequence)+1;
-    mail->request=req;
     publish(&mail->sequence,sequence);
     uint64_t start=timer_ticks(),budget=timer_frequency()*3;
     while (load(&mail->reply)!=sequence) {
@@ -221,10 +213,19 @@ static enum answer request(unsigned slot,struct request req,uint64_t *address)
 }
 
 static enum answer allocate(unsigned slot,unsigned pages,unsigned alignment,uint64_t *address)
-{ return request(slot,(struct request){.op=ALLOCATE,.pages=pages,.alignment=alignment},address); }
+{
+    uint64_t base;
+    if (!grant(slot,pages,alignment,&base)) { ++owners[slot].rejected;return DENIED; }
+    if (address) { *address=base; }
+    return GRANTED;
+}
 
 static enum answer return_pages(unsigned slot,uint64_t address,unsigned pages)
-{ return request(slot,(struct request){.op=RELEASE,.address=address,.pages=pages},NULL); }
+{
+    if (release(slot,address,pages)) { return GRANTED; }
+    ++owners[slot].rejected;
+    return DENIED;
+}
 
 static bool pattern(struct run run,uint64_t seed,bool fill)
 {
@@ -253,9 +254,9 @@ static bool check_runs(unsigned slot,unsigned round)
         return_pages(slot,runs[0].base,1)!=DENIED) { return false; }
 
     uint64_t peer;
-    if (request(slot,(struct request){.op=BARRIER},&peer)!=GRANTED ||
+    if (barrier(slot,&peer)!=GRANTED ||
         (peer && return_pages(slot,peer,pages[0])!=DENIED) ||
-        request(slot,(struct request){.op=BARRIER},NULL)!=GRANTED) { return false; }
+        barrier(slot,NULL)!=GRANTED) { return false; }
     for (unsigned i=0;i<RUN_LIMIT;++i) {
         if (!pattern(runs[i],seed|((uint64_t)i<<24),false) ||
             return_pages(slot,runs[i].base,runs[i].pages)!=GRANTED) { return false; }

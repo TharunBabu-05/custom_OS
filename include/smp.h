@@ -19,6 +19,7 @@ static inline struct smp_worker *smp_current_worker(void)
 }
 
 void smp_worker_exception(struct smp_worker *,struct exception_frame *);
+unsigned smp_current_slot(void);
 bool smp_command(const char *line,const void *dtb);
 bool smp_shutdown(void);
 struct smp_worker_counts { unsigned ready,parked,faulted,transitioning; };

@@ -4,8 +4,8 @@
 
 enum { SMP_MEMORY_MAX_ROUNDS=16, SMP_MEMORY_DEFAULT_ROUNDS=4 };
 
-/* The boot CPU services the mailboxes and owns all lease metadata and PMM
- * changes. Each secondary uses only its own mailbox and granted spans. */
+/* Each worker owns its leases and calls the synchronized PMM directly.
+ * Boot reads live leases only at the barrier or after verified quiescence. */
 bool smp_memory_begin(unsigned workers);
 void smp_memory_service(void);
 void smp_memory_abort(void);

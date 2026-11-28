@@ -64,8 +64,11 @@ scheduler work and leaves user copies and device polling outside its handler.
 
 Both QEMU CPU profiles woke a 250 ms sleep with one deadline IRQ and 25
 suppressed periodic ticks. They also passed user timer events, including
-concurrent waiters, and the periodic register-preservation check. Pi 5
-acceptance is pending for the boot CPU idle change.
+concurrent waiters, and the periodic register-preservation check. The Pi
+repeated the 250 ms sleep twice with 25 suppressed ticks each, delivered
+the 75 ms event, and released all timer objects after both concurrent
+checks. The largest recorded IRQ delivery delay was 369 counter ticks at
+54 MHz. [Idle deadline capture](../proofs/pi5-idle-deadlines-2026-11-28.txt)
 
 ## Phase 63 multicore EL0 batches
 
@@ -75,7 +78,7 @@ verified GICv2 SGI routes. Up to three workers execute distinct EL0
 contexts in one round. The architectural counter sets each worker's
 quantum. Workers return their integer registers, stack pointer and thread
 pointer, then restore the canonical root before the boot CPU processes the
-traps. System calls, driver operations and page ownership changes remain
+traps. System calls, driver operations and EL0 mapping changes remain
 serialized on the boot CPU. `appsmpshell` uses the same scheduler for
 interactive jobs and pipelines. Supervised services run on the boot CPU
 between worker rounds.

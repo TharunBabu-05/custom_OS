@@ -47,6 +47,13 @@ _Static_assert(sizeof(struct smp_worker)==SMP_WORKER_SIZE &&
                "secondary entry layout");
 
 struct smp_worker smp_workers[SMP_WORKER_LIMIT];
+
+unsigned smp_current_slot(void)
+{
+    const struct smp_worker *worker=smp_current_worker();
+    return worker ? (unsigned)(worker-smp_workers) : SMP_LOCK_BOOT;
+}
+
 static unsigned worker_count;
 static enum psci_conduit conduit;
 static uint64_t sequence;
@@ -883,6 +890,19 @@ static void memory_info(void)
     }
 }
 
+static bool test_primary_pmm(void)
+{
+    uint64_t flags=irq_save(),page;
+    irq_restore(flags);
+    if (!page_alloc(&page)) { return false; }
+    struct page_stats snapshot=pages_stats();
+    bool freed=page_free(page);
+    uint64_t restored=irq_save();
+    irq_restore(flags);
+    return freed && snapshot.ready && snapshot.allocated_pages &&
+        snapshot.free_pages+snapshot.allocated_pages==snapshot.managed_pages && !((restored^flags)&0x80);
+}
+
 static void test_memory(unsigned rounds)
 {
     unsigned mask=online_mask();
@@ -900,9 +920,15 @@ static void test_memory(unsigned rounds)
     }
     wake_workers();
 
-    unsigned pending=mask,acknowledged=0,verified=0;
+    unsigned pending=mask,acknowledged=0,verified=0,primary_cycles=0;
+    bool primary_ok=true;
     uint64_t start=timer_ticks(),budget=timer_frequency()*5;
     while (pending && timer_ticks()-start<budget) {
+        if (primary_ok && primary_cycles<rounds) {
+            primary_ok=test_primary_pmm();
+            if (primary_ok) { ++primary_cycles; }
+            else { smp_memory_abort(); }
+        }
         smp_memory_service();
         for (unsigned i=0;i<worker_count;++i) {
             unsigned bit=1u<<i;
@@ -928,8 +954,9 @@ static void test_memory(unsigned rounds)
     struct page_stats after=pages_stats();
     unsigned count=0;
     for (unsigned i=0;i<worker_count;++i) { count+=!!(mask&(1u<<i)); }
-    bool pass=verified==count && clean && before.free_pages==after.free_pages &&
+    bool pass=verified==count && primary_ok && primary_cycles==rounds && clean && before.free_pages==after.free_pages &&
         before.allocated_pages==after.allocated_pages;
+    console_write("SMP PMM direct: primary allocation cycles=");console_u64(primary_cycles);console_write("\n");
     console_write(pass ? "PASS: SMP memory workers=" : "FAIL: SMP memory workers verified=");
     console_u64(verified);console_write(" rounds=");console_u64(rounds);console_write("\n");
     memory_info();
@@ -1133,6 +1160,7 @@ bool smp_command(const char *line,const void *dtb)
         console_write("Unknown secondary CPU affinity. Use smpinfo and a hexadecimal value.\n");return true;
     }
     if (cmd==START) {
+        pages_enable_smp();
         unsigned count=0;
         for (unsigned i=0;i<worker_count;++i) {
             struct smp_worker *w=&smp_workers[i];
