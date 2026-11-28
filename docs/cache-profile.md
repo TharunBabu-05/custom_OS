@@ -35,5 +35,9 @@ verifies the results, confirms that WB scratch fails the DMA buffer check,
 and returns both allocations. Native tests cover exhaustion, reachable
 ranges, malformed reservations and page attributes. The QEMU cache suite
 boots the profile, runs SMP memory checks, checks live xHCI pool ownership,
-writes a v5 marker, and verifies it after reopening the disk. Physical USB,
-RP1, network and power-cut acceptance require a Pi run of this profile.
+writes a v5 marker, and verifies it after reopening the disk. The Pi passed
+both RP1 DMA modes, GEM loopback, USB reads and a v5 bank check with this
+profile. Its 512 KiB copy took 774,544 ticks from NC scratch and 771,615
+ticks from WB scratch. Physical writes, power-cut recovery, and end-to-end
+Ethernet and Wi-Fi transfers under this profile are pending.
+[Write-back heap capture](../proofs/pi5-writeback-heap-2026-11-28.txt)

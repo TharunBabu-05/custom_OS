@@ -155,6 +155,7 @@ if ($CoreVmSmp) {
         Copy-Item -LiteralPath $source -Destination $disk
         try {
             Session $disk $name $cpu[0] $cpu[1] @(
+                @{Text='';Delay=1800},
                 'storageinit','datainit','mmuinit','irqinit','timerstart',
                 'appmulti /boot/BUSY.ELF /boot/BUSY.ELF',
                 @{'Text'='smpstart';Delay=1200},'smpirq on','smptlb map',
@@ -163,7 +164,7 @@ if ($CoreVmSmp) {
                 @{'Text'='appmulti /boot/BUSY.ELF /boot/FAULT.ELF';Delay=3000},
                 'appshell',@{Text='run /boot/PAGECHK.ELF';Delay=1700},
                 @{Text='source -e /boot/PROCS35.OSH';Delay=9000},'exit',
-                'smpirq off','smpstop','fileinfo','storagetest','datacheck','pwd','halt'
+                'smptimer','smpirq off','smptimer','smpstop','fileinfo','storagetest','datacheck','pwd','halt'
             ) @('Multicore EL0 requires two routed workers',
                 'SMP map CPUs A/unmapped/B/revoked/restored=4/4/4/4/4',
                 'PASS: demand-zero pages, syscall fault-in, quota, protection and cleanup.',
@@ -172,6 +173,19 @@ if ($CoreVmSmp) {
                 'Multicore EL0 workers=3 peak=4', 'measured_peak=4', 'Open files: 0/16', 'PASS: read-only storage', 'matches_mounted=yes'
             ) 4 '' $false $false $false 4 $false 12
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+            $timers=@([regex]::Matches($log,'Secondary CPU (\w+) timer=(local|off) arms=(\d+) expiries=(\d+) cancels=(\d+) watchdogs=(\d+)'))
+            if ($timers.Count -ne 6) { throw "$name missing worker timer routes" }
+            for ($i=0;$i -lt 3;$i++) {
+                $active=$timers[$i].Groups
+                $closed=$timers[$i+3].Groups
+                if ($active[2].Value -ne 'local' -or $closed[2].Value -ne 'off' -or
+                    [long]$active[4].Value -lt 2 -or
+                    [long]$active[5].Value -lt 1 -or [long]$active[6].Value -gt [long]$active[5].Value -or
+                    [long]$active[3].Value -ne ([long]$active[4].Value + [long]$active[5].Value) -or
+                    $timers[$i].Value.Replace('timer=local','timer=off') -ne $timers[$i+3].Value) {
+                    throw "$name worker timer expiry, cancellation or route restoration differed"
+                }
+            }
             if ([regex]::Matches($log,'PASS: demand-zero pages').Count -ne 2 -or
                 [regex]::Matches($log,'PASS: EL0 busy loop completed').Count -ne 3 -or
                 [regex]::Matches($log,'path=/boot/SPIN\.ELF state=timeout code=124').Count -ne 4 -or

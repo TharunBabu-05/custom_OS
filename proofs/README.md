@@ -1,5 +1,10 @@
 # Real Raspberry Pi 5 proof
 
+The Pi enabled the write-back heap and separate non-cacheable DMA pool.
+The cache benchmark, both RP1 DMA modes, GEM loopback and USB reads passed.
+The existing v5 volume mounted at generation 5 with both banks valid.
+[Write-back heap capture](pi5-writeback-heap-2026-11-28.txt)
+
 The Pi retired all 15 assigned ASIDs after four concurrent heap checks
 and eight image replacements. The switch benchmark took 38,138 ticks
 with full invalidation and 16,792 ticks with tags. The global remap and

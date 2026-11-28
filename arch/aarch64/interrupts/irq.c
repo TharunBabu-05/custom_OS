@@ -27,9 +27,6 @@ uint64_t irq_save(void)
 { uint64_t flags;__asm__ volatile("mrs %0, daif; msr daifset, #2; isb" : "=r"(flags) :: "memory");return flags; }
 void irq_restore(uint64_t flags)
 { if (!(flags&0x80)) { __asm__ volatile("msr daifclr, #2; isb" ::: "memory"); }else { __asm__ volatile("msr daifset, #2; isb" ::: "memory"); } }
-static void timer_control(uint64_t value) { __asm__ volatile("msr cntp_ctl_el0, %0; isb" :: "r"(value) : "memory"); }
-static uint64_t timer_status(void) { uint64_t x;__asm__ volatile("mrs %0, cntp_ctl_el0" : "=r"(x));return x; }
-static void deadline(uint64_t value) { __asm__ volatile("msr cntp_cval_el0, %0; isb" :: "r"(value) : "memory"); }
 static bool read32(void *ctx,bool cpu,unsigned offset,uint32_t *out)
 {
     (void)ctx;const struct gic_description *d=&controller.description;uint64_t base=cpu ? d->cpu : d->distributor;uint32_t span=cpu ? d->cpu_span : d->distributor_span;
@@ -43,7 +40,7 @@ static bool write32(void *ctx,bool cpu,unsigned offset,uint32_t value)
     __asm__ volatile("dsb sy" ::: "memory");*(volatile uint32_t *)(uintptr_t)(base+offset)=value;__asm__ volatile("dsb sy" ::: "memory");return true;
 }
 void irq_setup(const char *name,uintptr_t blob) { board=name;dtb=blob; }
-void irq_fatal_stop(void) { __asm__ volatile("msr daifset, #2; isb" ::: "memory");if (running) { timer_control(0); }running=false; }
+void irq_fatal_stop(void) { __asm__ volatile("msr daifset, #2; isb" ::: "memory");if (running) { timer_local_control(0); }running=false; }
 bool irq_timer_running(void) { uint64_t f=irq_save();bool value=running;irq_restore(f);return value; }
 uint64_t irq_timer_delivered(void) { uint64_t f=irq_save(),value=tick.delivered;irq_restore(f);return value; }
 struct irq_counters irq_read_counters(void)
@@ -83,7 +80,7 @@ static bool initialize(void)
     if (!resource_acquire("gic-timer",claims,3)) {
         console_write("IRQ init refused: resource claim unavailable.\n");return false;
     }
-    timer_control(0);controller.description=description;
+    timer_local_control(0);controller.description=description;
     const struct gic_io io={NULL,read32,write32};enum gic_result r=gic_initialize(&controller,&description,&io);
     console_write("GICv2 initialization: ");console_write(gic_error(r));console_write(" timer_INTID=");console_u64(description.timer_irq);console_write(". CPU IRQ stays masked until timerstart.\n");return r==GIC_OK;
 }
@@ -93,9 +90,9 @@ static bool start(void)
     if (running) { console_write("Timer already running.\n");__asm__ volatile("msr daifclr, #2; isb" ::: "memory");return true; }
     if (!controller.ready || failed) { console_write("Timer start refused: run irqinit successfully first; reboot after an IRQ fault.\n");return false; }
     if (!tick_init(timer_frequency(),100,timer_ticks(),&tick)) { console_write("Timer start refused: unsupported counter frequency/deadline.\n");return false; }
-    timer_control(0);deadline(tick.deadline);
+    timer_local_control(0);timer_local_deadline(tick.deadline);
     if (gic_timer_enable(&controller)!=GIC_OK) { failed=true;console_write("Timer PPI enable failed; IRQs remain masked.\n");return false; }
-    running=true;timer_control(1);__asm__ volatile("msr daifclr, #2; isb" ::: "memory");
+    running=true;timer_local_control(1);__asm__ volatile("msr daifclr, #2; isb" ::: "memory");
     console_write("Periodic physical timer started: requested_hz=100; CPU IRQ unmasked.\n");return true;
 }
 bool irq_ensure_periodic(void)
@@ -104,7 +101,7 @@ bool irq_ensure_periodic(void)
 }
 static void stop(void)
 {
-    (void)irq_save();timer_control(0);running=false;
+    (void)irq_save();timer_local_control(0);running=false;
     if (controller.attempted && gic_timer_disable(&controller)!=GIC_OK) { failed=true; }
 }
 bool irq_dispatch(void)
@@ -117,8 +114,8 @@ bool irq_dispatch(void)
         if (id==controller.description.timer_irq && running) {
             /* Stop the level source before EOIR; late service skips elapsed
              * deadlines once rather than generating an interrupt burst. */
-            timer_control(2);enum tick_result r=tick_advance(&tick,timer_ticks());
-            if (r==TICK_OK || r==TICK_EARLY) { if (r==TICK_EARLY) { ++early; }deadline(tick.deadline);timer_control(1);good=true; }
+            timer_local_control(2);enum tick_result r=tick_advance(&tick,timer_ticks());
+            if (r==TICK_OK || r==TICK_EARLY) { if (r==TICK_EARLY) { ++early; }timer_local_deadline(tick.deadline);timer_local_control(1);good=true; }
         } else {
             enum irq_work_result result=irq_work_receive(&peripheral,id);
             if (result==IRQ_WORK_QUEUED) {
@@ -130,7 +127,7 @@ bool irq_dispatch(void)
                 good=gic_mask_unexpected(&controller,id)==GIC_OK;
             }
         }
-        if (!good) { timer_control(0);running=false;failed=true; }
+        if (!good) { timer_local_control(0);running=false;failed=true; }
         __asm__ volatile("dsb sy" ::: "memory");if (gic_eoi(&controller,raw)!=GIC_OK) { failed=true; }
         if (failed) { break; }
     }
@@ -243,7 +240,7 @@ static void peripheral_test(bool edge)
 }
 static void info(void)
 {
-    uint64_t flags=irq_save();struct tick_state t=tick;struct gic_state g=controller;bool active=running,error=failed;uint64_t bad=unexpected,empty=spurious,e=early,ctl=timer_status();irq_restore(flags);
+    uint64_t flags=irq_save();struct tick_state t=tick;struct gic_state g=controller;bool active=running,error=failed;uint64_t bad=unexpected,empty=spurious,e=early,ctl=timer_local_status();irq_restore(flags);
     console_write("IRQ controller: ");console_write(!g.attempted ? "not initialized" : g.ready ? "GICv2 ready" : gic_error(g.result));console_write(" fault=");console_write(error ? "yes" : "no");
     console_write("\nPIDR2=");console_hex(g.pidr2);console_write(" TYPER=");console_hex(g.typer);console_write(" CPU_targets=");console_hex(g.cpu_targets);console_write(" PMR=");console_hex(g.priority_mask);
     console_write(" distributor=");console_hex(g.description.distributor);console_write(" cpu_interface=");console_hex(g.description.cpu);console_write("\nTimer: ");console_write(active ? "running" : "stopped");console_write(" CPU_IRQ=");console_write(flags&0x80 ? "masked" : "unmasked");

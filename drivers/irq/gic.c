@@ -192,12 +192,11 @@ uint8_t gic_sgi_target(const struct gic_state *s)
     return (target&(target-1)) || (target&~cpu_targets(s)) ? 0 : target;
 }
 
-static bool sgi_priority(const struct gic_state *s,uint8_t byte)
+static bool worker_priority(const struct gic_state *s,unsigned reg,unsigned shift,uint8_t byte)
 {
     uint32_t v;
-    return read(s,false,SGI_PRIORITY,&v) &&
-        sgi_write(s,false,SGI_PRIORITY,(v&~(255u<<SGI_SHIFT))|((uint32_t)byte<<SGI_SHIFT)) &&
-        read(s,false,SGI_PRIORITY,&v) && (uint8_t)(v>>SGI_SHIFT)==byte;
+    return read(s,false,reg,&v) && sgi_write(s,false,reg,(v&~(255u<<shift))|((uint32_t)byte<<shift)) &&
+        read(s,false,reg,&v) && (uint8_t)(v>>shift)==byte;
 }
 
 bool gic_sgi_close(const struct gic_state *s,struct gic_sgi_route *r)
@@ -206,7 +205,7 @@ bool gic_sgi_close(const struct gic_state *s,struct gic_sgi_route *r)
     if (!r->saved) { return true; }
     bool ok=sgi_write(s,false,SGI_CLEAR,255u<<SGI_SHIFT);
     if (!r->enabled) { ok=sgi_write(s,false,D_DISABLE,SGI_BIT) && ok; }
-    ok=sgi_priority(s,r->priority) && ok;
+    ok=worker_priority(s,SGI_PRIORITY,SGI_SHIFT,r->priority) && ok;
     ok=sgi_write(s,true,C_PMR,r->mask) && ok;
     ok=sgi_write(s,true,C_CTLR,r->control) && ok;
     uint32_t enabled,pending,active,ctl,pmr;
@@ -230,7 +229,7 @@ bool gic_sgi_open(const struct gic_state *s,struct gic_sgi_route *r)
         !read(s,true,C_CTLR,&ctl) || !read(s,true,C_PMR,&pmr)) { return false; }
     *r=(struct gic_sgi_route){.control=ctl,.mask=pmr,.priority=priority>>SGI_SHIFT,
                               .enabled=!!(enabled&SGI_BIT),.saved=true};
-    if (sgi_priority(s,WORK_PRIORITY) &&
+    if (worker_priority(s,SGI_PRIORITY,SGI_SHIFT,WORK_PRIORITY) &&
         (r->enabled || sgi_write(s,false,D_ENABLE,SGI_BIT)) &&
         read(s,false,D_ENABLE,&enabled) && (enabled&SGI_BIT) &&
         sgi_write(s,true,C_PMR,WORK_PMR) && read(s,true,C_PMR,&pmr) && pmr==WORK_PMR &&
@@ -249,10 +248,40 @@ bool gic_sgi_send(const struct gic_state *s,uint8_t targets)
         sgi_write(s,false,D_SGIR,((uint32_t)targets<<16)|GIC_WORK_SGI);
 }
 
-bool gic_sgi_take(const struct gic_state *s,uint32_t *token)
+bool gic_worker_timer_close(const struct gic_state *s,struct gic_ppi_route *route)
 {
-    return read(s,true,C_IAR,token) && ((*token&1023)>=1020 || sgi_write(s,true,C_EOI,*token));
+    if (!route->saved) { return true; }
+    unsigned id=s->description.timer_irq;
+    uint32_t bit=1u<<id,enabled,pending,active;
+    if (!sgi_write(s,false,D_DISABLE,bit) || !sgi_write(s,false,D_PENDING_CLEAR,bit) ||
+        !read(s,false,D_ENABLE,&enabled) || !read(s,false,D_PENDING,&pending) ||
+        !read(s,false,D_ACTIVE,&active) || ((enabled|pending|active)&bit) ||
+        !worker_priority(s,D_PRIORITY+4*(id/4),(id&3)*8,route->priority)) { return false; }
+    route->saved=false;
+    return true;
 }
+
+bool gic_worker_timer_open(const struct gic_state *s,struct gic_ppi_route *route)
+{
+    if (route->saved) { return false; }
+    unsigned id=s->description.timer_irq,reg=D_PRIORITY+4*(id/4),shift=(id&3)*8;
+    uint32_t bit=1u<<id,enabled,pending,active,config,priority;
+    if (!read(s,false,D_ENABLE,&enabled) || !read(s,false,D_PENDING,&pending) ||
+        !read(s,false,D_ACTIVE,&active) || ((enabled|pending|active)&bit) ||
+        !read(s,false,D_CONFIG+4,&config) || (config&(2u<<((id&15)*2))) ||
+        !read(s,false,reg,&priority)) { return false; }
+    *route=(struct gic_ppi_route){.priority=priority>>shift,.saved=true};
+    if (worker_priority(s,reg,shift,WORK_PRIORITY) && sgi_write(s,false,D_ENABLE,bit) &&
+        read(s,false,D_ENABLE,&enabled) && (enabled&bit)) { return true; }
+    (void)gic_worker_timer_close(s,route);
+    return false;
+}
+
+bool gic_worker_ack(const struct gic_state *s,uint32_t *token)
+{ return read(s,true,C_IAR,token); }
+
+bool gic_worker_eoi(const struct gic_state *s,uint32_t token)
+{ return (token&1023)>=1020 || sgi_write(s,true,C_EOI,token); }
 
 const char *gic_error(enum gic_result r)
 { switch (r) { case GIC_OK:return "ok";case GIC_ARGUMENT:return "invalid GIC argument";case GIC_UNSUPPORTED:return "unsupported GIC/CPU/active timer state";case GIC_IO:return "GIC register I/O error";default:return "GIC not ready or register readback differs"; } }

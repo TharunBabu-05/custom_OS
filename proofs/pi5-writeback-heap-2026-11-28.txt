@@ -1,0 +1,22 @@
+User-supplied Raspberry Pi 5 serial excerpt, received 2026-11-28.
+Board: rpi5-header. USB boot, write-back heap profile.
+
+> cacheinfo
+Cache profile=write-back heap D-cache=on I-cache=off
+DMA pool NC base=0x0000000040100000 pages=128 free=102
+Heap pool WB base=0x0000000040180000 pages=128 free=126
+> cachebench
+Cache benchmark copy_bytes=524288 counter_hz=54000000 nc_ticks=774544 wb_ticks=771615
+PASS: cache benchmark verified data, DMA exclusion and scratch release.
+> rp1dmatest
+PASS: RP1 DMA copied 64 bytes, guards intact, channel and claims restored.
+> rp1dmatest cached
+PASS: cached RP1 DMA copied 64 bytes, guards, cache state and claims restored.
+> ethloop
+PASS: GEM looped back 96 bytes, guards intact, DMA page and claims released.
+> storagetest
+PASS: read-only storage sectors=512 fnv1a32=0x00000000e4d803dc
+> datacheck
+Mounted /data bank=0 generation=5
+bank=0 status=valid generation=5 matches_mounted=yes
+bank=1 status=valid generation=4

@@ -13,5 +13,8 @@ static inline void cpu_halt(void)
 }
 uint64_t timer_ticks(void);
 uint64_t timer_frequency(void);
+void timer_local_deadline(uint64_t ticks);
+void timer_local_control(uint64_t control);
+uint64_t timer_local_status(void);
 uint64_t cpu_uptime_ticks(void);
 #endif

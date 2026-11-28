@@ -23,6 +23,7 @@ struct gic_sgi_route {
     uint8_t target,priority;
     bool enabled,saved;
 };
+struct gic_ppi_route { uint8_t priority;bool saved; };
 /* Only the explicitly supported Pi5/QEMU DT profiles, no MMIO. */
 bool gic_discover(const char *board,const void *dtb,size_t bytes,struct gic_description *out);
 /* Caller masks CPU IRQs and disables the architectural timer first. Single CPU.
@@ -48,6 +49,10 @@ uint8_t gic_sgi_target(const struct gic_state *);
 bool gic_sgi_open(const struct gic_state *,struct gic_sgi_route *);
 bool gic_sgi_close(const struct gic_state *,struct gic_sgi_route *);
 bool gic_sgi_send(const struct gic_state *,uint8_t targets);
-bool gic_sgi_take(const struct gic_state *,uint32_t *token);
+/* Local timer PPI ownership with the timer quiescent and local IRQs masked. */
+bool gic_worker_timer_open(const struct gic_state *,struct gic_ppi_route *);
+bool gic_worker_timer_close(const struct gic_state *,struct gic_ppi_route *);
+bool gic_worker_ack(const struct gic_state *,uint32_t *token);
+bool gic_worker_eoi(const struct gic_state *,uint32_t token);
 const char *gic_error(enum gic_result);
 #endif

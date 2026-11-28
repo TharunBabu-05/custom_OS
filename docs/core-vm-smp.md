@@ -4,9 +4,10 @@
 
 With routed secondary workers online, normal foreground launches and the
 shell use a shared ready queue across the boot CPU and up to three secondary
-CPUs. Ready services participate in those rounds. A timer drives preemption
-on the boot CPU and SGIs stop worker slices. Workers and the boot CPU return
-to kernel mappings before the boot CPU handles the round's traps and syscalls.
+CPUs. Ready services participate in those rounds. A periodic timer drives
+preemption on the boot CPU. Secondary CPUs use one-shot local deadlines.
+Workers and the boot CPU return to kernel mappings before the boot CPU
+handles the round's traps and syscalls.
 Each process appears at most once per round. When there are no routed
 workers, the normal launch path uses the existing boot-CPU scheduler.
 
@@ -16,24 +17,47 @@ On the Pi, four `SPIN.ELF` processes reached `measured_peak=4`. All ended
 with the expected timeout code 124, and shutdown released the GIC routes
 and worker stacks. [Four-CPU batch capture](../proofs/pi5-four-cpu-el0-2026-11-28.txt)
 
+### Worker slice timers
+
+`smpirq on` opens each worker's banked GICv2 timer PPI 30 if the line is
+disabled, inactive, clear of pending interrupts and level-triggered. The
+worker arms its EL1 physical timer for the end of each EL0 quantum and
+disables it before completing an expiry interrupt. A syscall or fault
+cancels the outstanding deadline before the worker restores the kernel root.
+The boot CPU can send the existing SGI if a slice is still running 20 ms
+beyond its local deadline. Workers with an unavailable PPI use SGIs at the
+original deadline. `smpirq off` releases the routes and restores the saved
+banked settings. [Arm Generic Timer](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/Learn%20the%20Architecture/Generic%20Timer.pdf?revision=c710e7a7-9f52-4901-8c9d-91b19f44f9c7)
+
+`smptimer` displays each worker's route, arms, expiries, cancellations and
+watchdog stops. After a batch, arms equal expiries plus cancellations. The
+boot CPU still services EL0 traps, drivers and the existing user timer and
+event waits. The one-shot wakeup queue is a subsequent increment.
+
+Four-core Cortex-A53 and Cortex-A76 QEMU runs recorded local expiries on
+every worker, balanced timer counts, zero watchdog stops and restored
+routes. Both runs exercised demand paging, an isolated EL0 fault,
+pipelines and job control. Pi 5 timer routing awaits acceptance.
+
 ## Phase 63 multicore EL0 batches
 
 `appmulti` runs two to eight ELF paths within the existing two-second
 noninteractive batch budget. It requires at least two online workers with
 verified GICv2 SGI routes. Up to three workers execute distinct EL0
 contexts in one round. The architectural counter sets each worker's
-quantum and the boot CPU sends the preemption SGI. Workers return their
-integer registers, stack pointer and thread pointer, then restore the
-canonical root before the boot CPU processes the traps. System calls, driver operations and page
-ownership changes remain serialized on the boot CPU. `appsmpshell` uses the
-same scheduler for interactive jobs and pipelines. Supervised services run
-on the boot CPU between worker rounds.
+quantum. Workers return their integer registers, stack pointer and thread
+pointer, then restore the canonical root before the boot CPU processes the
+traps. System calls, driver operations and page ownership changes remain
+serialized on the boot CPU. `appsmpshell` uses the same scheduler for
+interactive jobs and pipelines. Supervised services run on the boot CPU
+between worker rounds.
 
 The batch reports the maximum number of simultaneous assignments and the
 number of pairs whose measured slices overlapped for at least one
 millisecond. The context-switch count measures dispatches. The preemption
-count measures workers stopped by their quantum SGI. The kernel retains
-mappings and halts if a worker cannot be confirmed quiescent.
+count measures scheduler preemptions from timer or deadline interrupts.
+The kernel retains mappings and halts if a worker cannot be confirmed
+quiescent.
 
 ## Demand-zero pages
 

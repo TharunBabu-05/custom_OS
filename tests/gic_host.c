@@ -179,9 +179,10 @@ static void sgi_routes(void)
     assert(gic_sgi_send(&state,0x06) && model.d[0xf00/4]==0x0006000f);
     uint32_t raw;
     model.c[12/4]=0x80f;
-    assert(gic_sgi_take(&state,&raw) && raw==0x80f && model.eoi==raw);
+    assert(gic_worker_ack(&state,&raw) && raw==0x80f && !model.eoi);
+    assert(gic_worker_eoi(&state,raw) && model.eoi==raw);
     model.c[12/4]=1023;
-    assert(gic_sgi_take(&state,&raw) && raw==1023 && model.eoi==0x80f);
+    assert(gic_worker_ack(&state,&raw) && raw==1023 && gic_worker_eoi(&state,raw) && model.eoi==0x80f);
     model.d[0xf1c/4]|=0x03000000;
     model.d[0x200/4]|=bit;
     assert(gic_sgi_close(&state,&route) && !route.saved && !route.target && !(model.d[0x200/4]&bit));
@@ -210,6 +211,37 @@ static void sgi_routes(void)
     model.d[0x200/4]&=~bit;model.d[0x300/4]|=bit;assert(!gic_sgi_open(&state,&route));
     assert(model.writes==before);
     puts("PASS: banked SGI target checks, setup rollback, pending cleanup, restore retry and full IAR tokens.");
+}
+static void worker_timer(void)
+{
+    const uint32_t bit=1u<<30;
+    struct gic_ppi_route timer={0};
+    seed_sgi();
+    unsigned before=model.calls;
+    assert(gic_worker_timer_open(&state,&timer) && timer.saved);
+    unsigned steps=model.calls-before;
+    assert(model.d[0x100/4]==(0x3456|bit) && model.d[0x41c/4]==0x12405678);
+    assert(!state.timer_enabled && model.c[0]==0x260 && model.c[1]==0xe0);
+    model.d[0x200/4]|=bit;
+    assert(gic_worker_timer_close(&state,&timer) && !timer.saved);
+    assert(model.d[0x100/4]==0x3456 && model.d[0x41c/4]==0x12a05678 && !(model.d[0x200/4]&bit));
+    for (unsigned step=1;step<=steps;++step) {
+        seed_sgi();model.fail_at=model.calls+step;
+        assert(!gic_worker_timer_open(&state,&timer) && !timer.saved);
+        assert(model.d[0x100/4]==0x3456 && model.d[0x41c/4]==0x12a05678);
+    }
+    const unsigned owned[]={0x100,0x200,0x300,0xc04};
+    for (unsigned i=0;i<sizeof(owned)/sizeof(owned[0]);++i) {
+        seed_sgi();model.d[owned[i]/4]|=i==3 ? 1u<<29 : bit;
+        before=model.writes;
+        assert(!gic_worker_timer_open(&state,&timer) && !timer.saved && model.writes==before);
+    }
+    seed_sgi();assert(gic_worker_timer_open(&state,&timer));
+    model.disable_ignored=true;
+    assert(!gic_worker_timer_close(&state,&timer) && timer.saved);
+    model.disable_ignored=false;
+    assert(gic_worker_timer_close(&state,&timer) && !timer.saved);
+    puts("PASS: worker timer PPI ownership, neighboring priority fields, setup rollback and cleanup retry.");
 }
 struct event_probe { unsigned acks,calls;bool stuck; };
 static bool event_ack(void *context)
@@ -283,7 +315,7 @@ static void dt(const char *path,bool pi)
 int main(int argc,char **argv)
 {
     assert(argc==5);
-    driver();failures();spi_routes();sgi_routes();deferred_work();
+    driver();failures();spi_routes();sgi_routes();worker_timer();deferred_work();
     dt(argv[1],true);
     for (int i=2;i<argc;++i) { dt(argv[i],false); }
     return 0;

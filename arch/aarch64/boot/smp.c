@@ -35,7 +35,9 @@ struct smp_worker {
     uint64_t launches,verified,resumes;
     uint64_t queue_jobs;
     uint64_t irq_state,ipi_request,ipi_reply,ipi_count,tlb_count,ipi_token,ipi_verified;
+    uint64_t timer_local,timer_arms,timer_expiries,timer_cancels,timer_watchdogs;
     struct gic_sgi_route route;
+    struct gic_ppi_route timer_route;
     int32_t off_status;
     unsigned rounds;
     bool retained;
@@ -63,7 +65,7 @@ static bool ipi_blocked;
 static unsigned user_mask;
 static uint64_t user_sequence;
 static unsigned user_pending;
-static uint64_t user_request,user_retry;
+static uint64_t user_request,user_retry,user_timer_grace;
 static struct {
     struct smp_user_slice *slice;
     uint64_t kernel_root,request,interrupt;
@@ -96,7 +98,10 @@ static bool ipi_operation(unsigned op)
 static __attribute__((noinline)) bool worker_irq_off(struct smp_worker *w)
 {
     (void)irq_save();
-    bool clean=mmu_smp_restore();
+    timer_local_control(0);
+    publish(&w->timer_local,0);
+    bool clean=gic_worker_timer_close(ipi_controller,&w->timer_route);
+    clean=mmu_smp_restore() && clean;
     if (w->route.saved) { clean=gic_sgi_close(ipi_controller,&w->route) && clean; }
     publish(&w->irq_state,clean ? 0 : IRQ_RESTORE_FAILED);
     return clean;
@@ -106,6 +111,9 @@ static void worker_irq_config(struct smp_worker *w,bool enable)
 {
     if (!enable) { (void)worker_irq_off(w);return; }
     if (gic_sgi_open(ipi_controller,&w->route)) {
+        bool local=gic_worker_timer_open(ipi_controller,&w->timer_route);
+        if (!local && w->timer_route.saved) { (void)worker_irq_off(w);return; }
+        publish(&w->timer_local,local);
         publish(&w->irq_state,w->route.target);
         irq_restore(0);
     } else {
@@ -113,12 +121,27 @@ static void worker_irq_config(struct smp_worker *w,bool enable)
     }
 }
 
+static bool worker_timer_irq(const struct smp_worker *w,uint32_t token)
+{ return acquire(&w->timer_local) && (token&1023u)==ipi_controller->description.timer_irq; }
+
+static bool worker_irq_take(const struct smp_worker *w,uint32_t *token,bool *expired)
+{
+    *expired=false;
+    if (!gic_worker_ack(ipi_controller,token)) { return false; }
+    if (worker_timer_irq(w,*token) && (timer_local_status()&5)==5) {
+        timer_local_control(0);
+        *expired=true;
+    }
+    return gic_worker_eoi(ipi_controller,*token);
+}
+
 static __attribute__((noinline)) void worker_ipi(struct smp_worker *w,struct exception_frame *f)
 {
     uint32_t token;
-    if (gic_sgi_take(ipi_controller,&token)) {
+    bool expired;
+    if (worker_irq_take(w,&token,&expired)) {
         unsigned id=token&1023u;
-        if (id>=1020) { return; }
+        if (id>=1020 || worker_timer_irq(w,token)) { return; }
         if (id==GIC_WORK_SGI && (1u<<((token>>10)&7))==ipi_source) {
             uint64_t request=acquire(&w->ipi_request);
             if (request!=acquire(&w->ipi_reply)) {
@@ -148,7 +171,7 @@ static uint64_t checksum(uint64_t input)
 static _Noreturn CPU_LIFECYCLE_CODE void worker_poweroff(struct smp_worker *w,enum worker_phase phase)
 {
     publish(&w->phase,phase);
-    if (w->route.saved) { (void)worker_irq_off(w); }
+    if (w->route.saved || w->timer_route.saved) { (void)worker_irq_off(w); }
     __asm__ volatile("dsb sy" ::: "memory");
     w->off_status=psci_call(conduit,PSCI_CPU_OFF,0);
     publish(&w->phase,OFF_RETURNED);
@@ -163,13 +186,23 @@ CPU_LIFECYCLE_CODE void smp_worker_exception(struct smp_worker *w,struct excepti
     uint64_t request=acquire(&user_jobs[slot].request);
     if (request && (f->spsr&15)==0 && (f->vector==8 || f->vector==9)) {
         struct smp_user_slice *slice=user_jobs[slot].slice;
-        bool irq_ok=true;
+        bool irq_ok=true,expired=false;
+        bool local=acquire(&w->timer_local);
         if (f->vector==9) {
             uint32_t token;
-            irq_ok=gic_sgi_take(ipi_controller,&token);
+            irq_ok=worker_irq_take(w,&token,&expired);
             if (irq_ok && (token&1023)>=1020) { return; }
-            irq_ok=irq_ok && (token&1023)==GIC_WORK_SGI && (1u<<((token>>10)&7))==ipi_source;
-            if (irq_ok && acquire(&user_jobs[slot].interrupt)!=request) { return; }
+            if (irq_ok && worker_timer_irq(w,token)) {
+                if (!expired) { return; }
+            } else {
+                irq_ok=irq_ok && (token&1023)==GIC_WORK_SGI && (1u<<((token>>10)&7))==ipi_source;
+                if (irq_ok && acquire(&user_jobs[slot].interrupt)!=request) { return; }
+                if (irq_ok && local) { ++w->timer_watchdogs; }
+            }
+        }
+        if (local) {
+            if (expired) { ++w->timer_expiries; }
+            else { timer_local_control(0);++w->timer_cancels; }
         }
         slice->end=timer_ticks();
         slice->irq_ok=irq_ok;
@@ -200,7 +233,13 @@ static void execute_user(struct smp_worker *w,uint64_t request)
     struct smp_user_slice *slice=user_jobs[slot].slice;
     publish(&user_jobs[slot].request,request);
     mmu_switch_context(slice->ttbr0);
-    publish(&slice->begin,timer_ticks());
+    uint64_t begin=timer_ticks();
+    if (acquire(&w->timer_local)) {
+        timer_local_deadline(begin+slice->quantum);
+        timer_local_control(1);
+        ++w->timer_arms;
+    }
+    publish(&slice->begin,begin);
     process_arch_enter(slice->frame,slice->stack,slice->thread_pointer);
     publish(&user_jobs[slot].request,0);
     irq_restore(flags);
@@ -343,7 +382,9 @@ static bool release_stack(struct smp_worker *w)
     w->stack_top=0;
     w->retained=false;
     if (w->route.saved) { cpu_label(w);console_write("SGI restore unverified at CPU_OFF.\n"); }
+    if (w->timer_route.saved) { cpu_label(w);console_write("Timer PPI restore unverified at CPU_OFF.\n"); }
     w->route=(struct gic_sgi_route){0};
+    w->timer_route=(struct gic_ppi_route){0};
     publish(&w->irq_state,0);
     if (!intact) { cpu_label(w);console_write("stack canary changed.\n"); }
     return intact;
@@ -710,7 +751,8 @@ void smp_user_kick(void)
         if (acquire(&w->reply)==user_request) { continue; }
         const struct smp_user_slice *s=user_jobs[i].slice;
         uint64_t begin=acquire(&s->begin);
-        if (!begin || (int64_t)(now-begin)<0 || now-begin<s->quantum) { continue; }
+        uint64_t grace=acquire(&w->timer_local) ? user_timer_grace : 0;
+        if (!begin || (int64_t)(now-begin)<0 || now-begin<s->quantum+grace) { continue; }
         if (acquire(&user_jobs[i].interrupt)!=user_request || (int64_t)(now-user_retry)>=0) {
             publish(&user_jobs[i].interrupt,user_request);
             targets|=(uint8_t)acquire(&w->irq_state);
@@ -735,6 +777,7 @@ void smp_user_round(struct smp_user_slice *slices,unsigned count,uint64_t kernel
         if (pending&(1u<<i)) { publish(&smp_workers[i].request,request); }
     }
     uint64_t start=timer_ticks(),hz=timer_frequency();
+    user_timer_grace=hz/50+1;
     user_request=request;user_pending=pending;user_retry=start;
     wake_workers();
     run_boot(context);
@@ -1028,12 +1071,26 @@ static unsigned select_workers(const char *arg)
     return 0;
 }
 
+static void timer_information(void)
+{
+    for (unsigned i=0;i<worker_count;++i) {
+        const struct smp_worker *w=&smp_workers[i];
+        cpu_label(w);
+        console_write("timer=");
+        console_write(acquire(&w->timer_local) ? "local" : target_mask(acquire(&w->irq_state)) ? "sgi" : "off");
+        console_write(" arms=");console_u64(w->timer_arms);
+        console_write(" expiries=");console_u64(w->timer_expiries);
+        console_write(" cancels=");console_u64(w->timer_cancels);
+        console_write(" watchdogs=");console_u64(w->timer_watchdogs);console_write("\n");
+    }
+}
+
 bool smp_command(const char *line,const void *dtb)
 {
-    enum { START,INFO,TEST,FAULT,STOP,PARK,SUBMIT,WAIT,CANCEL,IRQ,IPI,TLB,QUEUE,LOCK,MEMORY,MEMINFO,COMMAND_COUNT };
+    enum { START,INFO,TEST,FAULT,STOP,PARK,SUBMIT,WAIT,CANCEL,IRQ,IPI,TLB,QUEUE,LOCK,MEMORY,MEMINFO,TIMER,COMMAND_COUNT };
     static const char *const commands[COMMAND_COUNT]={
         "smpstart","smpinfo","smptest","smpfault","smpstop","smppark","smpsubmit","smpwait","smpcancel",
-        "smpirq","smpipi","smptlb","smpqueue","smplock","smpmem","smpmeminfo"
+        "smpirq","smpipi","smptlb","smpqueue","smplock","smpmem","smpmeminfo","smptimer"
     };
     unsigned cmd=0;
     const char *arg=line;
@@ -1064,7 +1121,7 @@ bool smp_command(const char *line,const void *dtb)
         return true;
     }
     if (cmd==WAIT || cmd==CANCEL) { collect_batch(cmd==CANCEL);return true; }
-    if (batch_mask && cmd!=INFO && cmd!=MEMINFO && cmd!=IPI && (cmd!=TLB || map)) {
+    if (batch_mask && cmd!=INFO && cmd!=MEMINFO && cmd!=TIMER && cmd!=IPI && (cmd!=TLB || map)) {
         console_write("Secondary batch pending. Use smpwait or smpcancel.\n");return true;
     }
     if (cmd==START && !(mmu_enabled() && mmu_dma_compatible())) {
@@ -1087,6 +1144,7 @@ bool smp_command(const char *line,const void *dtb)
     else if (cmd==PARK) { park_workers(mask); }
     else if (cmd==FAULT) { test_fault(mask); }
     else if (cmd==IRQ) { irq_mode(enable); }
+    else if (cmd==TIMER) { timer_information(); }
     else if (cmd==MEMORY) { test_memory(rounds); }
     else if (cmd==MEMINFO) { memory_info(); }
     else if (cmd==IPI || cmd==TLB) {
