@@ -352,8 +352,9 @@ driver ownership rules still apply to those subsystems.
 
 Four-core Cortex-A53 and Cortex-A76 QEMU runs passed the worker count,
 quota, alignment, IRQ return and cleanup checks. With write-back enabled,
-all three workers and the primary completed 16 allocation rounds. Pi 5
-verification is pending for direct worker allocation.
+all three workers and the primary completed 16 allocation rounds. The Pi
+repeated this with 64 allocations and releases per worker, and returned to
+28 allocated pages after shutdown. [Pi capture](../proofs/pi5-shared-pmm-2026-11-28.txt)
 
 ## Phase 46 Worker physical page leases
 

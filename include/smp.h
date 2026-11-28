@@ -28,10 +28,12 @@ struct smp_worker_counts smp_count_workers(void);
 struct smp_user_slice {
     struct exception_frame *frame;
     uint64_t ttbr0,stack,thread_pointer,quantum,begin,end;
+    uint64_t pid,counter_hz,scalar_calls;
+    unsigned argc,permissions,scalar_kinds;
     bool irq_ok;
 };
 /* Preflight routed workers, then run one frame per worker. Every worker
- * returns to the kernel root before the boot CPU may service any frame. */
+ * returns to the kernel root before the boot CPU services brokered traps. */
 unsigned smp_user_workers(void);
 void smp_user_round(struct smp_user_slice *,unsigned workers,uint64_t kernel_root,
                     void (*run_boot)(void *),void *context);

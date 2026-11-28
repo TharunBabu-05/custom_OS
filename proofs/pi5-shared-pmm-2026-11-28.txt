@@ -1,0 +1,34 @@
+User-supplied Raspberry Pi 5 serial excerpt, received 2026-11-28.
+Board: rpi5-header. USB boot, write-back heap profile.
+
+> meminfo
+managed_pages=1834752 free_pages=1834724 allocated_pages=28
+peak_allocated_pages=41 exhausted_allocations=0
+> smpstart
+Secondary CPU 0x0000000000000100 online at EL1, entered EL2.
+Secondary CPU 0x0000000000000200 online at EL1, entered EL2.
+Secondary CPU 0x0000000000000300 online at EL1, entered EL2.
+Secondary CPUs online=3
+> smpirq on
+Secondary SGI routes ready.
+> smpmem 16
+SMP PMM direct: primary allocation cycles=16
+PASS: SMP memory workers=3 rounds=16
+Secondary CPU 0x0000000000000100 memory_pages=0 peak=10 allocations=64 releases=64 rejected=96 quota_rejections=32 reclaimed_pages=0 retained=no
+Secondary CPU 0x0000000000000200 memory_pages=0 peak=10 allocations=64 releases=64 rejected=96 quota_rejections=32 reclaimed_pages=0 retained=no
+Secondary CPU 0x0000000000000300 memory_pages=0 peak=10 allocations=64 releases=64 rejected=96 quota_rejections=32 reclaimed_pages=0 retained=no
+> timertest
+PASS: periodic timer IRQs delivered; asynchronous GPR/SP/NZCV sentinels preserved and foreground responsive.
+> smpirq off
+Secondary SGI routes released.
+> smpstop
+Secondary CPU stacks released.
+> meminfo
+managed_pages=1834752 free_pages=1834724 allocated_pages=28
+peak_allocated_pages=61 exhausted_allocations=0
+> storagetest
+PASS: read-only storage sectors=512 fnv1a32=0x00000000e4d803dc
+> datacheck
+Mounted /data bank=0 generation=5
+bank=0 status=valid generation=5 matches_mounted=yes
+bank=1 status=valid generation=4

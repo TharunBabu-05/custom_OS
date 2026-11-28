@@ -151,6 +151,7 @@ if ($Asids) {
     return
 }
 if ($CoreVmSmp) {
+    $scalarBatch='appmulti /boot/EXECCHK.ELF /boot/LIMCHK.ELF /boot/TMRCHK.ELF /boot/TMRCHK.ELF'
     foreach ($cpu in @(@('cortex-a53','off'),@('cortex-a76','on'))) {
         $name="core-vm-smp-$($cpu[0])"
         $disk=Join-Path $ProjectRoot "build/usb-tests/$name-$([guid]::NewGuid().ToString('N')).img"
@@ -164,16 +165,19 @@ if ($CoreVmSmp) {
                 @{'Text'='appmulti /boot/BUSY.ELF /boot/BUSY.ELF /boot/PAGECHK.ELF';Delay=2800},
                 @{'Text'='appmulti /boot/SPIN.ELF /boot/SPIN.ELF /boot/SPIN.ELF /boot/SPIN.ELF';Delay=3300},
                 @{'Text'='appmulti /boot/BUSY.ELF /boot/FAULT.ELF';Delay=3000},
+                @{Text=$scalarBatch;Delay=2800},
                 'appshell',@{Text='run /boot/PAGECHK.ELF';Delay=1700},
                 @{Text='source -e /boot/PROCS35.OSH';Delay=9000},'exit',
                 'smptimer','smpirq off','smptimer','smpstop','fileinfo','storagetest','datacheck','pwd','halt'
             ) @('Multicore EL0 requires two routed workers',
                 'SMP map CPUs A/unmapped/B/revoked/restored=4/4/4/4/4',
                 'PASS: demand-zero pages, syscall fault-in, quota, protection and cleanup.',
+                'PASS: irreversible permissions, inheritance, exec and handle cleanup.',
+                'PASS: exec retained PID/cwd/handle cursor and arguments;',
                 'PASS: seven-stage binary pipeline, process inventory and four-job control.',
                 'a1f259d4365ed4320c377ce26f5c8c56dcdc9a89e7b641bfd8eabfbbeac86654',
                 'Multicore EL0 workers=3 peak=4', 'measured_peak=4', 'Open files: 0/16', 'PASS: read-only storage', 'matches_mounted=yes'
-            ) 4 '' $false $false $false 4 $false 12
+            ) 5 '' $false $false $false 4 $false 12
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
             $timers=@([regex]::Matches($log,'Secondary CPU (\w+) timer=(local|off) arms=(\d+) expiries=(\d+) cancels=(\d+) watchdogs=(\d+)'))
             if ($timers.Count -ne 6) { throw "$name missing worker timer routes" }
@@ -188,7 +192,11 @@ if ($CoreVmSmp) {
                     throw "$name worker timer expiry, cancellation or route restoration differed"
                 }
             }
-            if ([regex]::Matches($log,'PASS: demand-zero pages').Count -ne 2 -or
+            $scalarLog=[regex]::Match($log,'(?s)> '+[regex]::Escape($scalarBatch)+'\r?\n(.*?)App resources restored; monitor ready\.').Groups[1].Value
+            if ($scalarLog -notmatch 'worker_syscalls=[1-9]\d* worker_svc_mask=0x0+f' -or
+                [regex]::Matches($scalarLog,'path=/boot/(EXECCHK|LIMCHK|TMRCHK)\.ELF state=exited code=0 syscalls=[1-9]\d+').Count -ne 4 -or
+                [regex]::Matches($scalarLog,'PASS: user timers, event waits, ownership and exec cleanup\.').Count -ne 2 -or
+                [regex]::Matches($log,'PASS: demand-zero pages').Count -ne 2 -or
                 [regex]::Matches($log,'PASS: EL0 busy loop completed').Count -ne 3 -or
                 [regex]::Matches($log,'path=/boot/SPIN\.ELF state=timeout code=124').Count -ne 4 -or
                 $log -notmatch 'path=/boot/FAULT\.ELF state=faulted code=125' -or

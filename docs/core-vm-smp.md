@@ -7,7 +7,7 @@ shell use a shared ready queue across the boot CPU and up to three secondary
 CPUs. Ready services participate in those rounds. A periodic timer drives
 preemption on the boot CPU. Secondary CPUs use one-shot local deadlines.
 Workers and the boot CPU return to kernel mappings before the boot CPU
-handles the round's traps and syscalls.
+handles brokered traps and syscalls.
 Each process appears at most once per round. When there are no routed
 workers, the normal launch path uses the existing boot-CPU scheduler.
 
@@ -72,13 +72,38 @@ checks. The largest recorded IRQ delivery delay was 369 counter ticks at
 
 ## Phase 63 multicore EL0 batches
 
+### Local scalar syscalls
+
+The boot CPU and workers complete four scalar syscalls within an EL0
+slice. They read monotonic time, the process PID, the argument count, or
+the process's own policy mask. The scheduler publishes those scalar inputs
+when it dispatches each slice. It uses the boot CPU's counter frequency on
+every lane so the clock conversion follows the same ABI. [Arm Generic Timer](https://developer.arm.com/documentation/102379/latest/)
+
+The exception updates only saved `x0` and returns to EL0 with the slice timer
+still armed. Calls that use a user pointer, look up another process, change
+policy, or replace the image end the slice and go through the boot CPU.
+The next dispatch takes a fresh snapshot after policy changes or `exec`.
+
+`worker_syscalls` counts calls completed on secondary CPUs. `worker_svc_mask`
+records which calls ran there, using bits `0x1` for time, `0x2` for PID,
+`0x4` for argument count, and `0x8` for self policy. The per-process syscall
+total includes both local calls and brokered calls.
+
+Both four-core QEMU profiles reported mask `0xf` while running the exec,
+policy and timer checks together. They also passed timer preemption of four
+spin processes, isolated an EL0 fault and released the IRQ routes. The
+local syscall path still awaits a Pi run.
+
+### Batch execution
+
 `appmulti` runs two to eight ELF paths within the existing two-second
 noninteractive batch budget. It requires at least two online workers with
 verified GICv2 SGI routes. Up to three workers execute distinct EL0
 contexts in one round. The architectural counter sets each worker's
 quantum. Workers return their integer registers, stack pointer and thread
 pointer, then restore the canonical root before the boot CPU processes the
-traps. System calls, driver operations and EL0 mapping changes remain
+traps. Brokered syscalls, driver operations and EL0 mapping changes remain
 serialized on the boot CPU. `appsmpshell` uses the same scheduler for
 interactive jobs and pipelines. Supervised services run on the boot CPU
 between worker rounds.

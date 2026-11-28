@@ -1,10 +1,11 @@
 # Remaining operating-system work
 
 OurOS runs a serial shell, protected EL0 applications, and bounded persistent
-storage. EL0 workloads can use four CPUs while the boot CPU handles syscalls
-and drivers. The MMU, exceptions, GIC/timer IRQs, cooperative
-kernel tasks, preempted user programs, USB writes, ELF loading, and checked
-system calls have Pi evidence. The Pi verified secondary worker startup,
+storage. EL0 workloads can use four CPUs and complete selected scalar syscalls
+on each CPU. The boot CPU handles shared process state and drivers. The
+MMU, exceptions, GIC/timer IRQs, cooperative kernel tasks, preempted user
+programs, USB writes, ELF loading, and checked system calls have Pi
+evidence. The Pi verified secondary worker startup,
 same-boot recovery, cancellation, shutdown, and interprocessor
 interrupts. The Pi passed shared work queues and remaps with parked
 workers. The Pi passed Phase 46 worker leases with three workers and one
@@ -47,7 +48,7 @@ hardware discovery, driver ownership and extra devices for physical tests.
 
 ## Core OS milestones
 
-Phase 29 and Phase 30 completed the planned Core OS milestones.
+Phase 29 and Phase 30 completed all six original Core OS milestones.
 Both QEMU profiles and the Raspberry Pi 5 acceptance runs passed.
 
 | Milestone | Implementation and acceptance |
@@ -137,7 +138,7 @@ initial single-job acceptance scope.
 | Exceptions | Contained EL0 faults and deadlines, targeted signals, and structured stop records | Debugger integration and extended signal policies |
 | System calls | Checked file, terminal, process, and socket I/O, blocking IPC, local event waits, and Pi-verified inherited process permissions | Asynchronous storage and process credentials |
 | Executables | Static AArch64 ELF subset and compact runtime. The current shell adds command lists and bounded text scripts. [Shell workflows](shell-workflows.md) | Pi broader exec/update validation, stored-shell persistence, larger VM and broader toolchain tests |
-| Concurrency | The boot CPU brokers traps and drivers. Three secondary CPUs run EL0 slices and passed shared queues, cancellation, parked remaps and scoped page leases on the Pi. | IRQ affinity, subsystem locking and concurrent kernel execution |
+| Concurrency | Three secondary CPUs run EL0 slices, serve four scalar calls and share the physical allocator. The Pi verified shared queues, cancellation, parked remaps and direct page allocation. | IRQ affinity, driver locking and broader concurrent kernel execution |
 
 Acceptance should keep checking resource restoration, failure containment and
 storage integrity while expanding the scheduler. A larger application runtime
@@ -238,7 +239,7 @@ workloads and hardware configurations.
 | 1. Memory routines and baseline | Shared integer-only copy and fill between the kernel and EL0, with aligned 64-bit transfers and byte fallbacks. | Native guard tests and QEMU passed. Three Pi runs measured about 4.0× faster aligned copy and 15.6× faster aligned fill for this benchmark. [Pi capture](../proofs/pi5-memory-benchmark-dtb-2026-11-28.txt) |
 | 2. Tagged address spaces | 8-bit ASIDs, reserved kernel tag, distinct staged exec tag, scoped mapping and retirement invalidation, and full invalidation for global-map tests. [MMU implementation](core-vm-smp.md#mapping-updates-and-tlb-invalidation) | QEMU passed isolation, exec, permission changes and service teardown. The Pi retired all 15 tags and measured 2.27× faster synthetic switches in `asidbench`. [Pi capture](../proofs/pi5-asids-2026-11-28.txt) |
 | 3. Cacheable RAM and DMA | Add an opt-in WB heap arena, separate NC xHCI and GEM pool, and explicit maintenance for the RP1 test workspace. Broader WB mappings need matching kernel and EL0 aliases plus secondary bootstrap and instruction coherency checks. [Cache profile](cache-profile.md) | Pi 5 verified RP1 DMA, GEM loopback, USB reads and v5 bank validation. Check physical writes and power-cut recovery, SMP and end-to-end Ethernet and Wi-Fi under this profile. [Pi capture](../proofs/pi5-writeback-heap-2026-11-28.txt) |
-| 4. Timers and kernel concurrency | Worker EL0 slices use local one-shot preemption. The boot CPU selects the earliest live process or event deadline while idle. The shared page allocator now has an IRQ-masked lock and a direct worker exercise. Extend kernel ownership and lock order to selected process and syscall work next. Test RTC alarms and fan control in separate platform increments. [Direct PMM](secondary-cpus.md#direct-physical-page-allocation) | The Pi passed worker timer delivery and cleanup and boot CPU idle deadlines. Verify direct worker PMM contention and IRQ return on the Pi before expanding shared kernel work. [Pi capture](../proofs/pi5-idle-deadlines-2026-11-28.txt) |
+| 4. Timers and kernel concurrency | Worker EL0 slices use local one-shot preemption. The boot CPU selects the earliest live deadline while idle. Workers allocate pages through the shared PMM lock and serve four scalar syscalls from per-slice state. Extend kernel ownership to selected process mutations in a later increment. Test RTC alarms and fan control in separate platform increments. [Local syscalls](core-vm-smp.md#local-scalar-syscalls) | The Pi passed both timer stages and 16 direct allocation rounds on all four CPUs. Verify the local syscall mask and cleanup on the Pi. [Pi allocator capture](../proofs/pi5-shared-pmm-2026-11-28.txt) |
 | 5. VM and applications | Allocate page-table levels on demand. Add a static build profile exercising the loader's RX, RO and RW support and BSS zeroing. Retain compatibility with old ELFs. Add bounded stack growth and reference counts before copy-on-write. Measure allocator scans before choosing a buddy allocator or per-CPU caches, and add larger kernel allocations with quotas. Introduce unified file descriptors with compatibility wrappers, then grow process capacity and the userspace libc subset. | Load old apps and an ELF with writable globals. Reject overlapping segments and writable code, verify read-only sharing and CoW under memory pressure, and stress descriptor lifetime and large process trees. |
 | 6. Terminal | Store screen cells in RAM and render dirty cells to HDMI. Introduce a bounded ANSI parser and then cursor editing, recall and completion. Add input rings with independent UART and USB producer ownership. Extend canonical and raw modes and add Ctrl+Z after process suspension is verified. | Verify old serial sessions, HDMI scroll/rendering, input bursts, reconnect, line editing and escape parser bounds. Confirm both UART and local use on the Pi. |
 | 7. Storage | Add a reusable block cache with explicit flush semantics. Prototype a larger extent-backed format alongside v5 on spare media, with migration and recovery. Test microSD writes on a supported spare card. Develop NVMe after external PCIe enumeration and DMA are stable and an adapter is available. | Exercise large files, full disks, write ordering, interrupted flushes and recovery. Retain a v5 read/import path and measure verified throughput on each transport. |

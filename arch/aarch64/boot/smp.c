@@ -6,6 +6,7 @@
 #include "gic.h"
 #include "irq.h"
 #include "mmu.h"
+#include "process.h"
 #include "smp.h"
 #include "smp_lock.h"
 #include "smp_memory.h"
@@ -193,6 +194,7 @@ CPU_LIFECYCLE_CODE void smp_worker_exception(struct smp_worker *w,struct excepti
     uint64_t request=acquire(&user_jobs[slot].request);
     if (request && (f->spsr&15)==0 && (f->vector==8 || f->vector==9)) {
         struct smp_user_slice *slice=user_jobs[slot].slice;
+        if (process_slice_syscall(slice,f)) { return; }
         bool irq_ok=true,expired=false;
         bool local=acquire(&w->timer_local);
         if (f->vector==9) {

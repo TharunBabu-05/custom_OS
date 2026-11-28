@@ -111,9 +111,10 @@ later storage, networking, and user-mode tests.
 
 OurOS uses a modular monolithic kernel. After `smpstart` and `smpirq on`,
 ordinary ELF launches and the shell can schedule EL0 slices on the boot
-CPU and up to three secondary CPUs. The boot CPU serializes syscalls,
-device drivers, and page ownership. Kernel tasks use cooperative EL1
-scheduling. A four-process batch overlapped on all four CPUs on the Pi.
+CPU and up to three secondary CPUs. Each CPU can serve selected scalar
+syscalls and use the shared page allocator. The boot CPU serializes process
+mutations and drivers. Kernel tasks use cooperative EL1 scheduling. A
+four-process batch overlapped on all four CPUs on the Pi.
 [Multicore scheduling and memory](docs/core-vm-smp.md) ·
 [Kernel tasks](docs/kernel-tasks.md)
 

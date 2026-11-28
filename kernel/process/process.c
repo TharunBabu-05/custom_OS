@@ -1749,6 +1749,35 @@ static int64_t timer_call(struct process *p,const struct exception_frame *f)
     default:return UOS_ERROR;
     }
 }
+
+enum scalar_kind { SCALAR_TIME=1,SCALAR_PID=2,SCALAR_ARGC=4,SCALAR_POLICY=8 };
+
+/* Only unconditional scalar reads belong here. Process mutations, user
+ * pointers and child lookups go through the boot CPU after quiescence. */
+static unsigned scalar_syscall(struct exception_frame *f,uint64_t pid,unsigned argc,unsigned permissions,uint64_t hz)
+{
+    if (f->vector!=8 || (f->esr>>26)!=0x15 || (f->esr&0xffff)) { return 0; }
+    switch (f->x[8]) {
+    case UOS_SYS_TIME_MS:
+        f->x[0]=ticks_ms(timer_ticks(),hz ? hz : timer_frequency());return SCALAR_TIME;
+    case UOS_SYS_GETPID:f->x[0]=pid;return SCALAR_PID;
+    case UOS_SYS_ARGC:f->x[0]=argc;return SCALAR_ARGC;
+    case UOS_SYS_POLICY_GET:
+        if (f->x[0]) { return 0; }
+        f->x[0]=permissions;return SCALAR_POLICY;
+    default:return 0;
+    }
+}
+
+bool process_slice_syscall(struct smp_user_slice *slice,struct exception_frame *f)
+{
+    unsigned kind=scalar_syscall(f,slice->pid,slice->argc,slice->permissions,slice->counter_hz);
+    if (!kind) { return false; }
+    ++slice->scalar_calls;
+    slice->scalar_kinds|=kind;
+    return true;
+}
+
 static int64_t syscall(struct process *p,struct exception_frame *f)
 {
     uint64_t a=f->x[0],b=f->x[1],c=f->x[2];unsigned char buffer[512];size_t count=0;enum fs_result r;
@@ -1767,7 +1796,7 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
     case UOS_SYS_CHILD_FAULT:return process_control(p,f);
     case UOS_SYS_SCHED_GET:case UOS_SYS_SCHED_SET:return scheduling_call(p,f);
     case UOS_SYS_POLICY_GET: {
-        const struct process *target=a ? owned_child(a) : p;
+        const struct process *target=owned_child(a);
         return target ? (int64_t)target->permissions : UOS_ECHILD;
     }
     case UOS_SYS_POLICY_RESTRICT:return restrict_policy(p,a);
@@ -1787,7 +1816,6 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
     }
     case UOS_SYS_COPY:case UOS_SYS_FILEHASH:return file_operation(p,f);
     case UOS_SYS_SYNC:return vfs_data_sync()==FS_OK ? 0 : UOS_ERROR;
-    case UOS_SYS_ARGC:return p->args.count;
     case UOS_SYS_ARG:if (a>=p->args.count) { return UOS_ERROR; }return string_out(p,b,c,p->args.bytes+p->args.offset[a]);
     case UOS_SYS_GETCWD:return string_out(p,a,b,p->cwd);
     case UOS_SYS_PACKAGE_PATH: {
@@ -1800,7 +1828,6 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
         r=package_path(name,path);
         return r==FS_OK ? string_out(p,c,f->x[3],path) : r==FS_NOT_FOUND ? UOS_ENOENT : UOS_ERROR;
     }
-    case UOS_SYS_GETPID:return (int64_t)process_pid(p);
     case UOS_SYS_SYSTEM_STATS:return system_stats(p,a,b);
     case UOS_SYS_NET_STATS:return net_stats(p,a,b);
     case UOS_SYS_SOCKET_INFO:return socket_info(p,a,b,c,f->x[3]);
@@ -1843,9 +1870,6 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
         r=kfile_read(p->owner,p->stdin_handle,buffer,(size_t)b,&count);
         if (r!=FS_OK) { p->io_failed=true;return UOS_ERROR; }
         user_copy(p,a,buffer,count,true);return (int64_t)count;
-    case UOS_SYS_TIME_MS: {
-        return (int64_t)ticks_ms(timer_ticks(),timer_frequency());
-    }
     case UOS_SYS_UTC_TIME: {
         if (!user_range(p,a,sizeof(struct uos_utc_time),true)) { return UOS_EFAULT; }
         struct utc_sample now;
@@ -2416,6 +2440,7 @@ static bool dispatch_exception(struct exception_frame *f,bool timer_tick,bool ir
         return schedule(f,true);
     }
     ++p->calls;
+    if (scalar_syscall(f,process_pid(p),p->args.count,p->permissions,0)) { return true; }
     if ((f->esr>>26)==0x15 && !(f->esr&0xffff)) {
         if (p->permissions!=UOS_POLICY_ALL && (syscall_permission(p,f)&~p->permissions)) {
             f->x[0]=(uint64_t)UOS_EACCES;
@@ -2533,6 +2558,7 @@ bool process_exception(struct exception_frame *f,bool timer_tick,bool irq_ok)
     if (!running || current>=scheduled_slots() || !task_at(current) || (f->spsr&15)!=0 ||
         (f->vector!=8 && f->vector!=9)) { return false; }
     if (boot_slice) {
+        if (process_slice_syscall(boot_slice,f)) { return true; }
         if (f->vector==9 && irq_ok) {
             if (timer_tick) { smp_user_kick(); }
             if (!timer_tick || timer_ticks()-boot_slice->begin<boot_slice->quantum) { return true; }
@@ -2747,8 +2773,8 @@ static void run_boot_slice(void *context)
 static void run_remote(unsigned workers,uint64_t flags)
 {
     enum { LANES=SMP_WORKER_LIMIT+1 };
-    unsigned cursor=0,peak=0,overlaps=0,measured_peak=0;
-    uint64_t rounds=0,hz=timer_frequency();
+    unsigned cursor=0,peak=0,overlaps=0,measured_peak=0,worker_kinds=0;
+    uint64_t rounds=0,worker_syscalls=0,hz=timer_frequency();
     while (foreground_live()) {
         network_worker_service();
         refresh();
@@ -2763,7 +2789,8 @@ static void run_remote(unsigned workers,uint64_t flags)
             dispatch(slot,false);
             frames[count]=p->context;
             slices[count]=(struct smp_user_slice){.frame=&frames[count],.ttbr0=process_ttbr0(p),.stack=p->sp,
-                .thread_pointer=p->thread_pointer,.quantum=(hz*p->quantum_ticks+99)/100};
+                .thread_pointer=p->thread_pointer,.quantum=(hz*p->quantum_ticks+99)/100,
+                .pid=process_pid(p),.counter_hz=hz,.argc=p->args.count,.permissions=p->permissions};
             slots[count++]=slot;
             selected|=1u<<slot;
         }
@@ -2780,6 +2807,8 @@ static void run_remote(unsigned workers,uint64_t flags)
                 uint64_t elapsed=slices[i].end-slices[i].begin;
                 if (elapsed>longest) { longest=elapsed; }
                 struct process *p=task_at(slots[i]);
+                p->calls+=slices[i].scalar_calls;
+                if (i) { worker_syscalls+=slices[i].scalar_calls;worker_kinds|=slices[i].scalar_kinds; }
                 uint64_t ticks=elapsed*100+p->user_tick_remainder;
                 p->user_ticks+=ticks/hz;
                 p->user_tick_remainder=ticks%hz;
@@ -2828,7 +2857,9 @@ static void run_remote(unsigned workers,uint64_t flags)
     console_write("Multicore EL0 workers=");console_u64(workers);
     console_write(" peak=");console_u64(peak);console_write(" rounds=");console_u64(rounds);
     console_write(" overlapping_pairs=");console_u64(overlaps);
-    console_write(" measured_peak=");console_u64(measured_peak);console_write("\n");
+    console_write(" measured_peak=");console_u64(measured_peak);
+    console_write(" worker_syscalls=");console_u64(worker_syscalls);
+    console_write(" worker_svc_mask=");console_hex(worker_kinds);console_write("\n");
 }
 
 static int run(const char *const *paths,unsigned count,const struct app_args *args,bool terminal,unsigned seconds,bool multicore)

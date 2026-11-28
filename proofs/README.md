@@ -1,5 +1,10 @@
 # Real Raspberry Pi 5 proof
 
+The primary and all three workers passed 16 direct physical allocation
+rounds with the write-back heap enabled. Each worker released all 64 runs.
+Allocator usage returned to 28 pages, and timer and storage checks passed.
+[Shared allocator capture](pi5-shared-pmm-2026-11-28.txt)
+
 Each of two 250 ms sleeps used one idle deadline IRQ and suppressed 25
 periodic ticks. The 75 ms user timer and concurrent waiters passed. The
 largest comparator-to-handler delay was 369 ticks at 54 MHz, about 6.8 µs.
