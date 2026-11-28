@@ -36,6 +36,26 @@ mmu_switch_root:
     ret
 .size mmu_switch_root, . - mmu_switch_root
 
+.global mmu_switch_context
+.type mmu_switch_context, %function
+mmu_switch_context:
+    dsb sy
+    msr ttbr0_el1, x0
+    isb
+    ret
+.size mmu_switch_context, . - mmu_switch_context
+
+.global mmu_invalidate_asid
+.type mmu_invalidate_asid, %function
+mmu_invalidate_asid:
+    ubfiz x0, x0, #48, #8
+    dsb ishst
+    tlbi aside1is, x0
+    dsb ish
+    isb
+    ret
+.size mmu_invalidate_asid, . - mmu_invalidate_asid
+
 .global mmu_tlb_sync
 .type mmu_tlb_sync, %function
 mmu_tlb_sync:

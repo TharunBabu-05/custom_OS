@@ -49,14 +49,27 @@ Unmap, exec, and process teardown release resident pages.
 
 ## Mapping updates and TLB invalidation
 
-The boot CPU clears changed user leaves, completes `VMALLE1IS`, and
-publishes the replacements. It invalidates translations before withdrawing
-backing memory during teardown. All roots use the same inner-shareable
-stage-1 regime and the implementation invalidates all ASIDs. Worker roots
-are quiescent during process mapping changes. The `smptlb map` test warms
-the same alias on four cores, withdraws it, installs another physical page
-and withdraws it again. The workers observe the broadcast result without a
-local invalidate at the alias. [Arm stage-1 TLB invalidate instruction](https://developer.arm.com/documentation/ddi0601/2024-03/AArch64-Instructions/TLBI-VMALLE1IS--TLB-Invalidate-by-VMID--All-at-stage-1--EL1--Inner-Shareable)
+The scheduler selects an 8-bit address-space ID (ASID) through `TTBR0_EL1`.
+The kernel uses tag 0. The boot CPU owns a pool of 12 user tags for eight
+foreground slots, three service slots, and one staged `exec`. Each live
+address space has its own tag. An `exec` gets a distinct tag while the old
+image remains usable. All scheduled roots share the same global kernel
+mappings and mark their EL0 leaves non-global. A normal switch writes the
+tagged root without invalidating the TLB. [Arm translation control](https://support.arm.com/documentation/111107/2026-09/AArch64-Registers/TCR-EL1--Translation-Control-Register--EL1-)
+
+The boot CPU clears changed user leaves, completes `ASIDE1IS`, and publishes
+the replacements. It also completes a scoped invalidate before recycling a
+tag or freeing backing pages. Workers have returned to the kernel root
+before either operation. `smptlb map` still uses full `VMALLE1IS` broadcasts
+when changing the global test alias. [Arm ASID invalidation](https://support.arm.com/documentation/ddi0601/2024-06/AArch64-Instructions/TLBI-ASIDE1IS--TLB-Invalidate-by-ASID--EL1--Inner-Shareable)
+
+`asidinfo` reports active tags, assignments, reuses, mapping invalidations
+and retirements. `asidbench` compares 512 synthetic root switches per case
+using the same kernel mappings, with and without a full local invalidation.
+Its ticks measure the two switch sequences. Application throughput needs a
+separate workload. The Cortex-A53 and Cortex-A76 QEMU acceptance checks use
+the same virtual addresses in distinct processes and exercise exec,
+permission changes, faults, services and tag reuse.
 
 ## Cache-aware DMA
 

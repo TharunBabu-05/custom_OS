@@ -91,6 +91,12 @@ bool process_command(const char *line)
 {
     const char *p=line;char verb[16];if (word(&p,verb,sizeof(verb))!=1) { return false; }
     if (same(verb,"svc")) { service_command(p);return true; }
+    if (same(verb,"asidinfo")) {
+        space(&p);
+        if (*p) { console_write("Usage: asidinfo\n"); }
+        else { process_asid_info(); }
+        return true;
+    }
     if (same(verb,"timerobjects")) {
         space(&p);
         if (*p) { console_write("Usage: timerobjects\n");return true; }

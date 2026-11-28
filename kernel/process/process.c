@@ -46,6 +46,7 @@ struct process {
     uint64_t sp,thread_pointer,owner,calls,dispatches,esr,far,pc;
     uint64_t user_ticks,ready_ticks,user_tick_remainder,ready_tick_remainder;
     unsigned quantum_ticks,slice_left,permissions;
+    uint8_t asid;
     enum status status;int code;
     char path[RAMFS_PATH_MAX];
     char cwd[RAMFS_PATH_MAX];struct app_args args;
@@ -82,8 +83,12 @@ static struct supervised_service services[SERVICE_LIMIT];
 static uint64_t service_tick=UINT64_MAX;
 static unsigned service_cursor;
 static bool service_slice;
-enum { SCHEDULE_LIMIT=PROCESS_LIMIT+SERVICE_LIMIT,
+enum { SCHEDULE_LIMIT=PROCESS_LIMIT+SERVICE_LIMIT, ASID_LIMIT=SCHEDULE_LIMIT+1,
        SERVICE_CONTEXT_PAGES=(sizeof(struct process)+PAGE_SIZE-1)/PAGE_SIZE };
+_Static_assert(ASID_LIMIT<32,"ASID pool must fit the bitmap");
+/* Tag 0 belongs to the kernel. One extra tag permits transactional exec. */
+static uint32_t active_asids,used_asids;
+static uint64_t asid_assignments,asid_reuses,asid_updates,asid_retirements;
 /* Exec and mapping changes stage their data in separate, serialized EL1 calls. */
 static union {
     struct process image;
@@ -187,13 +192,44 @@ static bool vm_release(struct vm_region *region,uint64_t owner)
     zero(region,sizeof(*region));
     return good;
 }
+static uint8_t allocate_asid(void)
+{
+    for (unsigned asid=1;asid<=ASID_LIMIT;++asid) {
+        uint32_t bit=1u<<asid;
+        if (active_asids&bit) { continue; }
+        active_asids|=bit;
+        ++asid_assignments;
+        if (used_asids&bit) { ++asid_reuses; }
+        used_asids|=bit;
+        return (uint8_t)asid;
+    }
+    return 0;
+}
+static uint64_t process_ttbr0(const struct process *p)
+{ return mmu_tagged_root(p->tables->physical,p->asid); }
+
+void process_asid_info(void)
+{
+    console_write("EL0 ASIDs bits=8 kernel=0 in_use=");console_u64(asid_assignments-asid_retirements);
+    console_write(" limit=");console_u64(ASID_LIMIT);
+    console_write(" assignments=");console_u64(asid_assignments);
+    console_write(" reuses=");console_u64(asid_reuses);
+    console_write(" mapping_invalidations=");console_u64(asid_updates);
+    console_write(" retirements=");console_u64(asid_retirements);console_write("\n");
+}
+
 static bool release_memory(struct process *p)
 {
     bool good=true;
-    if (p->tables && p->tables->ready) {
+    if (p->asid) {
+        /* The boot CPU owns this tag, and the scheduler has returned every
+         * slice to the kernel root. Reuse only after the broadcast completes. */
         uint64_t *leaf=p->tables->entries[USER_TABLE_PAGES-1];
         for (unsigned i=0;i<512;++i) { leaf[i]=0; }
-        mmu_tlb_sync();
+        mmu_invalidate_asid(p->asid);
+        active_asids&=~(1u<<p->asid);
+        p->asid=0;
+        ++asid_retirements;
     }
     for (unsigned i=0;i<p->map_count;++i) {
         if (p->maps[i].virtual_address>=USER_VM_BASE) { continue; }
@@ -265,6 +301,8 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
     zero(p->tables,sizeof(*p->tables));
     enum user_mmu_result ur=user_mmu_build(p->tables,root,(const uint64_t *)(uintptr_t)kernel_root,p->maps,p->map_count);
     if (ur!=USER_MMU_OK) { console_write("User mapping failed: ");console_write(user_mmu_result_text(ur));console_write("\n");return false; }
+    p->asid=allocate_asid();
+    if (!p->asid) { console_write("App load failed: no free EL0 ASID.\n");return false; }
     p->context=(struct exception_frame){.elr=plan.entry,.spsr=0x340};p->sp=USER_STACK_BASE+USER_STACK_PAGES*4096;p->status=READY;
     p->quantum_ticks=UOS_SCHED_NORMAL;p->permissions=UOS_POLICY_ALL;
     size_t i=0;do { p->path[i]=absolute[i]; } while (absolute[i++]);
@@ -1397,10 +1435,10 @@ static bool schedule(struct exception_frame *frame,bool timer)
     if (next!=slots) {
         dispatch(next,timer);
         struct process *p=task_at(next);
-        mmu_switch_root(p->tables->physical);restore_user_registers(p->sp,p->thread_pointer);*frame=p->context;return true;
+        restore_user_registers(p->sp,p->thread_pointer);*frame=p->context;return true;
     }
 kernel:
-    mmu_switch_root(kernel_root);frame->elr=(uintptr_t)process_arch_return;frame->spsr=0x3c5;return true;
+    frame->elr=(uintptr_t)process_arch_return;frame->spsr=0x3c5;return true;
 }
 static int64_t string_out(struct process *p,uint64_t address,uint64_t capacity,const char *text)
 {
@@ -1865,9 +1903,9 @@ static bool heap_publish(void *context,const struct user_mapping *maps,unsigned 
         const uint64_t *next=staged->entries[USER_TABLE_PAGES-1];
         bool invalidate=false;
         for (unsigned i=0;i<512;++i) {
-            if (leaf[i] && leaf[i]!=next[i]) { leaf[i]=0;invalidate=true; }
+            if (leaf[i]!=next[i]) { leaf[i]=0;invalidate=true; }
         }
-        if (invalidate) { mmu_tlb_sync(); }
+        if (invalidate) { mmu_invalidate_asid(p->asid);++asid_updates; }
         for (unsigned i=0;i<512;++i) { leaf[i]=next[i]; }
         __asm__ volatile("dsb ishst; isb" ::: "memory");
     }
@@ -2462,14 +2500,14 @@ bool process_exception(struct exception_frame *f,bool timer_tick,bool irq_ok)
         boot_slice->end=timer_ticks();
         boot_slice->irq_ok=irq_ok;
         __asm__ volatile("mrs %0, sp_el0; mrs %1, tpidr_el0" : "=r"(boot_slice->stack),"=r"(boot_slice->thread_pointer));
-        mmu_switch_root(kernel_root);f->elr=(uintptr_t)process_arch_return;f->spsr=0x3c5;
+        mmu_switch_context(kernel_root);f->elr=(uintptr_t)process_arch_return;f->spsr=0x3c5;
         return true;
     }
     /* All lower-EL kernel work uses the verified identity root. This also
      * makes allocator/DMA policy checks valid and keeps active user tables
      * out of the child teardown path. User copies walk explicit private maps. */
-    mmu_switch_root(kernel_root);bool handled=dispatch_exception(f,timer_tick,irq_ok);
-    if (handled && !(f->spsr&15)) { mmu_switch_root(task_at(current)->tables->physical); }
+    mmu_switch_context(kernel_root);bool handled=dispatch_exception(f,timer_tick,irq_ok);
+    if (handled && !(f->spsr&15)) { mmu_switch_context(process_ttbr0(task_at(current))); }
     return handled;
 }
 static bool service_lock(uint64_t *flags)
@@ -2601,7 +2639,7 @@ void process_service_step(void)
         service_cursor=(next-PROCESS_LIMIT+1)%SERVICE_LIMIT;
         p->slice_left=p->quantum_ticks;
         ++p->dispatches;
-        mmu_switch_root(p->tables->physical);
+        mmu_switch_context(process_ttbr0(p));
         process_arch_enter(&p->context,p->sp,p->thread_pointer);
         current=foreground;running=false;
     }
@@ -2658,7 +2696,7 @@ static void run_boot_slice(void *context)
     struct smp_user_slice *slice=context;
     uint64_t flags=irq_save();
     boot_slice=slice;
-    mmu_switch_root(slice->root);
+    mmu_switch_context(slice->ttbr0);
     slice->begin=timer_ticks();
     process_arch_enter(slice->frame,slice->stack,slice->thread_pointer);
     boot_slice=NULL;
@@ -2683,7 +2721,7 @@ static void run_remote(unsigned workers,uint64_t flags)
             if (!live(p) || p->status!=READY) { continue; }
             dispatch(slot,false);
             frames[count]=p->context;
-            slices[count]=(struct smp_user_slice){.frame=&frames[count],.root=p->tables->physical,.stack=p->sp,
+            slices[count]=(struct smp_user_slice){.frame=&frames[count],.ttbr0=process_ttbr0(p),.stack=p->sp,
                 .thread_pointer=p->thread_pointer,.quantum=(hz*p->quantum_ticks+99)/100};
             slots[count++]=slot;
             selected|=1u<<slot;
@@ -2801,7 +2839,7 @@ static int run(const char *const *paths,unsigned count,const struct app_args *ar
             if (!resume) { dispatch(next,checkpoint); }
             first=false;
             struct process *p=task_at(next);
-            mmu_switch_root(p->tables->physical);process_arch_enter(&p->context,p->sp,p->thread_pointer);
+            mmu_switch_context(process_ttbr0(p));process_arch_enter(&p->context,p->sp,p->thread_pointer);
         }
         running=false;
     }

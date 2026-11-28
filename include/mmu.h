@@ -38,7 +38,13 @@ const char *mmu_kind_text(enum mmu_kind);
 bool mmu_enabled(void);
 bool mmu_ensure_enabled(void);
 bool mmu_enable_secondary(void);
-void mmu_switch_root(uint64_t physical);
+/* Global-map changes still require the flushing root switch. */
+void mmu_switch_root(uint64_t ttbr0);
+/* TCR.AS=0 and TCR.A1=0. Kernel uses tag 0, private mappings use nG. */
+static inline uint64_t mmu_tagged_root(uint64_t physical,uint8_t asid)
+{ return physical | ((uint64_t)asid<<48); }
+void mmu_switch_context(uint64_t ttbr0);
+void mmu_invalidate_asid(uint8_t asid);
 /* Invalidate stage-1 translations for the shared EL1 regime on all cores. */
 void mmu_tlb_sync(void);
 bool mmu_dma_compatible(void);

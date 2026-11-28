@@ -1,0 +1,31 @@
+User-supplied Raspberry Pi 5 serial excerpt, received 2026-11-28.
+Board: rpi5-header. USB boot, v5 /data generation 5 with both banks valid.
+
+27.08 Loading 'PI5.DTB' to 0x00000000 offset 0x200000
+27.96 Read PI5.DTB bytes    78770 hnd 0xcdf
+27.34 MESS:00:00:27.341610:0: Device tree loaded to 0x200000 (size 0x13a40)
+
+> membench
+Memory benchmark bytes_per_case=524288 counter_hz=54000000
+copy byte_ticks=3094084 word_ticks=774499
+fill byte_ticks=6145152 word_ticks=392788
+PASS: memory copy and fill verified; scratch pages released.
+> membench
+Memory benchmark bytes_per_case=524288 counter_hz=54000000
+copy byte_ticks=3091529 word_ticks=774390
+fill byte_ticks=6142840 word_ticks=392836
+PASS: memory copy and fill verified; scratch pages released.
+> membench
+Memory benchmark bytes_per_case=524288 counter_hz=54000000
+copy byte_ticks=3094234 word_ticks=774479
+fill byte_ticks=6145338 word_ticks=392869
+PASS: memory copy and fill verified; scratch pages released.
+> info
+OurOS development kernel | board=rpi5-header | EL1 | entered EL2
+Firmware DTB pointer=0x0000000002000000
+Single core; polling UART; MMU on; no user processes.
+Root filesystem: RAMFS (volatile).
+> fbinfo
+Framebuffer: no enabled firmware simple-framebuffer.
+> usbkbd
+USB keyboard console=off

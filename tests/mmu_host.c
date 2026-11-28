@@ -81,6 +81,10 @@ static void invalid(void)
 static void controls_and_faults(void)
 {
     uint64_t tcr=0;assert(mmu_cpu_config(2,0x4020000000ULL,&tcr) && tcr==0x280993019ULL);assert(mmu_cpu_config(6,MMU_VA_LIMIT,&tcr) && tcr==0x580993019ULL);
+    assert(mmu_cpu_config(2|(2ULL<<4),0x4020000000ULL,&tcr) && tcr==0x280993019ULL);
+    assert(!mmu_cpu_config(2|(1ULL<<4),0x4020000000ULL,&tcr));
+    assert(!(tcr&((1ULL<<36)|(1ULL<<22))));
+    assert(mmu_tagged_root(0x12345000,0)==0x12345000 && mmu_tagged_root(0x12345000,255)==0x00ff000012345000ULL);
     assert(!mmu_cpu_config(1,0x4020000000ULL,&tcr) && !mmu_cpu_config(15,1,&tcr) && !mmu_cpu_config(2|(15ULL<<28),1,&tcr) && !mmu_cpu_config(2,MMU_VA_LIMIT+1,&tcr) && !mmu_cpu_config(2,0,&tcr));
     const struct mmu_fault_expect base={.armed=true,.pc=0x80000,.address=0x90000,.resume=0x80100};
     for (unsigned mode=0;mode<3;++mode) {

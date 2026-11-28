@@ -208,7 +208,7 @@ static void command(const char *line)
         console_write("trustlist trustadd <SHA-256> trustcheck <SHA-256> <from UTC> <to UTC> trustclear\n");
         console_write("startup (mount boot and data, enable MMU and timer, launch the serial shell)\n");
         console_write("memmap membench pagealloc pagefree <slot> pagetest pageslots pagetrim <slot> <keep-pages>\npagezone <all|low32|high> | pagerun <pages> <alignment-pages> <boundary-pages|0> <all|low32|high>\n");
-        console_write("mmuinfo mmuinit (enable identity protection; caches off) mmutest\n");
+        console_write("mmuinfo mmuinit (enable identity protection; caches off) mmutest asidinfo asidbench\n");
         console_write("fbinfo fbtest fbon fboff (firmware HDMI framebuffer and UART mirror)\n");
         console_write("excinfo exctest irqinit irqinfo irqtest timerstart timerinfo timertest timerstop\n");
         console_write("taskinfo schedtest (three cooperative kernel tasks; requires MMU and timer IRQs)\n");
@@ -270,7 +270,7 @@ static void command(const char *line)
         console_write(" | EL"); console_u64(cpu_el());
         console_write(" | entered EL"); console_u64(entry_el);
         console_write("\nFirmware DTB pointer="); console_hex(firmware_dtb);
-        console_write("\nSingle core; polling UART; MMU ");console_write(mmu_enabled() ? "on" : "off");console_write("; no user processes.\n");
+        console_write("\nKernel monitor; polling UART; MMU ");console_write(mmu_enabled() ? "on\n" : "off\n");
         console_write(ramfs_get_stats().ready ? "Root filesystem: RAMFS (volatile).\n" : "Root filesystem unavailable.\n");
     } else if (equal(line,"uartinfo")) {
         struct uart_rx_status status=uart_rx_status();

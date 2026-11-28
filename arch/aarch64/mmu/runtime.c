@@ -225,7 +225,41 @@ static void test(void)
     good=good && mask==31 && before.free_pages==after.free_pages && before.allocated_pages==after.allocated_pages && heap.objects==final.objects && heap.pages==final.pages && heap.capacity_bytes==final.capacity_bytes && heap_check();
     ++state.tests;state.passed_mask=mask;console_write(good ? "PASS: MMU null/guard translation faults, code/constants write faults, data execution fault; heap/PMM counts restored.\n" : "FAIL: MMU protection tests.\n");
 }
+enum { ASID_BENCH_ROUNDS=256 };
+static uint64_t switch_ticks(void (*switcher)(uint64_t))
+{
+    /* Use the same global kernel mappings with both tags. 255 is reserved
+     * for this benchmark and never assigned to a user address space. */
+    uint64_t root=tables.physical,other=mmu_tagged_root(root,255);
+    uint64_t start=timer_ticks();
+    for (unsigned i=0;i<ASID_BENCH_ROUNDS;++i) {
+        switcher(other);
+        switcher(root);
+    }
+    return timer_ticks()-start;
+}
+
+static void asid_bench(void)
+{
+    if (!state.active || !readback()) {
+        console_write("ASID benchmark requires the verified kernel MMU root. Use mmuinit.\n");
+        return;
+    }
+    uint64_t flags=irq_save();
+    uint64_t flush_ticks=switch_ticks(mmu_switch_root);
+    uint64_t tagged_ticks=switch_ticks(mmu_switch_context);
+    bool restored=readback();
+    irq_restore(flags);
+    console_write("ASID benchmark switches=");console_u64(2*ASID_BENCH_ROUNDS);
+    console_write(" counter_hz=");console_u64(timer_frequency());
+    console_write(" flush_ticks=");console_u64(flush_ticks);
+    console_write(" tagged_ticks=");console_u64(tagged_ticks);console_write("\n");
+    console_write(restored ? "PASS: ASID switch benchmark restored the kernel root.\n" :
+                             "FAIL: ASID benchmark root readback.\n");
+}
+
 bool mmu_command(const char *line)
 {
+    if (same(line,"asidbench")) { asid_bench();return true; }
     if (same(line,"mmuinit")) { initialize();return true; }if (same(line,"mmuinfo")) { information();return true; }if (same(line,"mmutest")) { test();return true; }return false;
 }

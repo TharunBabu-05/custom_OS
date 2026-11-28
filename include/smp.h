@@ -26,7 +26,7 @@ struct smp_worker_counts smp_count_workers(void);
 
 struct smp_user_slice {
     struct exception_frame *frame;
-    uint64_t root,stack,thread_pointer,quantum,begin,end;
+    uint64_t ttbr0,stack,thread_pointer,quantum,begin,end;
     bool irq_ok;
 };
 /* Preflight routed workers, then run one frame per worker. Every worker

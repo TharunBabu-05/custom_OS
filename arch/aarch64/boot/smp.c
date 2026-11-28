@@ -66,7 +66,7 @@ static unsigned user_pending;
 static uint64_t user_request,user_retry;
 static struct {
     struct smp_user_slice *slice;
-    uint64_t root,request,interrupt;
+    uint64_t kernel_root,request,interrupt;
 } user_jobs[SMP_WORKER_LIMIT];
 enum { IRQ_RESTORE_FAILED=256, IRQ_SETUP_FAILED, IRQ_HANDLER_FAILED };
 extern unsigned char smp_secondary_entry[];
@@ -175,7 +175,7 @@ CPU_LIFECYCLE_CODE void smp_worker_exception(struct smp_worker *w,struct excepti
         slice->irq_ok=irq_ok;
         __asm__ volatile("mrs %0, sp_el0; mrs %1, tpidr_el0" : "=r"(slice->stack),"=r"(slice->thread_pointer));
         *slice->frame=*f;
-        mmu_switch_root(user_jobs[slot].root);
+        mmu_switch_context(user_jobs[slot].kernel_root);
         f->elr=(uintptr_t)process_arch_return;f->spsr=0x3c5;
         return;
     }
@@ -199,7 +199,7 @@ static void execute_user(struct smp_worker *w,uint64_t request)
     uint64_t flags=irq_save();
     struct smp_user_slice *slice=user_jobs[slot].slice;
     publish(&user_jobs[slot].request,request);
-    mmu_switch_root(slice->root);
+    mmu_switch_context(slice->ttbr0);
     publish(&slice->begin,timer_ticks());
     process_arch_enter(slice->frame,slice->stack,slice->thread_pointer);
     publish(&user_jobs[slot].request,0);
@@ -727,7 +727,7 @@ void smp_user_round(struct smp_user_slice *slices,unsigned count,uint64_t kernel
     for (unsigned i=0;i<worker_count && index<count;++i) {
         if (!(user_mask&(1u<<i))) { continue; }
         user_jobs[i].slice=&slices[index++];
-        user_jobs[i].root=kernel_root;
+        user_jobs[i].kernel_root=kernel_root;
         publish(&user_jobs[i].interrupt,0);
         pending|=1u<<i;
     }

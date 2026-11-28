@@ -225,8 +225,8 @@ hardware-facing behavior.
 
 ## Core OS expansion sequence
 
-The current kernel switches roots with a full local stage-1 invalidation.
-RAM is mapped non-cacheable except in the scoped RP1 DMA test. The bundled
+The scheduler now switches tagged EL0 roots without a full local stage-1
+invalidation. RAM is non-cacheable except in the scoped RP1 DMA test. The bundled
 ELF build emits one RX load segment. The loader already accepts disjoint
 RX, RO, and RW segments and zero-fills backed pages within a fixed arena.
 Timer readiness already reaches the event wait API through the scheduler's
@@ -235,19 +235,19 @@ workloads and hardware configurations.
 
 | Order | Work | Acceptance |
 | --- | --- | --- |
-| 1. Memory routines and baseline | Share integer-only copy and fill between the kernel and EL0. Use aligned 64-bit transfers and byte fallbacks. Add a counter-based benchmark. Record boot and ordinary shell measurements on the same Pi revision before comparing later changes. | Guarded host alignment and length checks, unchanged ELFs' load contract, QEMU monitor and app checks, Pi `membench` results. |
-| 2. Tagged address spaces | Start with the broadly supported 8-bit ASID path. Reserve the kernel tag, define process tag allocation and reuse, and distinguish switch, map update, and teardown invalidation. Retain broad invalidation for shared/global mappings. | Different processes use the same virtual address without aliasing. Stress ASID reuse, exec, process exit, remap and permission revocation across CPUs. Compare switch cost under the same workload. |
+| 1. Memory routines and baseline | Shared integer-only copy and fill between the kernel and EL0, with aligned 64-bit transfers and byte fallbacks. | Native guard tests and QEMU passed. Three Pi runs measured about 4.0× faster aligned copy and 15.6× faster aligned fill for this benchmark. [Pi capture](../proofs/pi5-memory-benchmark-dtb-2026-11-28.txt) |
+| 2. Tagged address spaces | 8-bit ASIDs, reserved kernel tag, distinct staged exec tag, scoped mapping and retirement invalidation, and full invalidation for global-map tests. [MMU implementation](core-vm-smp.md#mapping-updates-and-tlb-invalidation) | Both QEMU CPU profiles passed isolation at identical virtual addresses, tag reuse, exec, service teardown and permission revocation. Run `asidbench` on the Pi for the switch cost. |
 | 3. Cacheable RAM and DMA | Inventory DMA mappings and every ownership transfer. Keep shared controller descriptors and buffers in dedicated non-cacheable pools where practical. Add explicit clean/invalidate and ordering for cacheable DMA buffers. Enable cacheable CPU RAM in a separate test profile before changing the default, with consistent attributes for every alias and core. | Exercise USB BOT read, write, flush and recovery, GEM traffic and link recovery, and Wi-Fi transfers. Compare end-to-end checksums and repeat SMP and power-cut tests on the Pi. |
 | 4. Timers and kernel concurrency | Add a local scheduler timer per CPU, then one-shot wakeups and a deadline queue behind the existing timer and event wait APIs. Define lock order and IRQ rules before moving PMM, process and selected syscall work to workers. Keep drivers under their existing owner until their locking is verified. Test RTC alarms and fan control as separate platform increments. | Verify expiry, cancellation, timer races, IRQ nesting and process faults under concurrent load. Measure wake latency and idle interrupts. The counter tick period is distinct from interrupt delivery latency. |
 | 5. VM and applications | Allocate page-table levels on demand. Add a static build profile exercising the loader's RX, RO and RW support and BSS zeroing. Retain compatibility with old ELFs. Add bounded stack growth and reference counts before copy-on-write. Measure allocator scans before choosing a buddy allocator or per-CPU caches, and add larger kernel allocations with quotas. Introduce unified file descriptors with compatibility wrappers, then grow process capacity and the userspace libc subset. | Load old apps and an ELF with writable globals. Reject overlapping segments and writable code, verify read-only sharing and CoW under memory pressure, and stress descriptor lifetime and large process trees. |
 | 6. Terminal | Store screen cells in RAM and render dirty cells to HDMI. Introduce a bounded ANSI parser and then cursor editing, recall and completion. Add input rings with independent UART and USB producer ownership. Extend canonical and raw modes and add Ctrl+Z after process suspension is verified. | Verify old serial sessions, HDMI scroll/rendering, input bursts, reconnect, line editing and escape parser bounds. Confirm both UART and local use on the Pi. |
 | 7. Storage | Add a reusable block cache with explicit flush semantics. Prototype a larger extent-backed format alongside v5 on spare media, with migration and recovery. Test microSD writes on a supported spare card. Develop NVMe after external PCIe enumeration and DMA are stable and an adapter is available. | Exercise large files, full disks, write ordering, interrupted flushes and recovery. Retain a v5 read/import path and measure verified throughput on each transport. |
 
-Pi acceptance can proceed alongside the implementation increments. The
-next boot capture should show the EEPROM's DTB load address and the kernel's
-retained address. `fbinfo` and `usbkbd` identify the display and input paths
-after the keyboard-reconnect check. Wired DHCP rebinding and route selection
-remain in the networking track and do not depend on the memory changes.
+The Pi verified relocation from the legacy firmware DTB address
+`0x200000` to `0x02000000` during kernel startup. Direct firmware loading
+into the new window remains a full-image test. The same serial run reported
+no enabled framebuffer and keyboard console off. Wired DHCP rebinding and
+route selection remain in the networking track. [Memory and DTB capture](../proofs/pi5-memory-benchmark-dtb-2026-11-28.txt)
 [Arm memory management](https://developer.arm.com/documentation/101811/latest/) ·
 [Arm Generic Timer](https://developer.arm.com/documentation/102379/latest/) ·
 [AArch64 ELF ABI](https://github.com/ARM-software/abi-aa/blob/main/aaelf64/aaelf64.rst)

@@ -47,5 +47,6 @@ jobs:
           $image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
           if (!$image) { throw 'Missing verified test image' }
           & scripts/test-shell-qemu.ps1 -Image $image -CoreVmSmp
+          & scripts/test-shell-qemu.ps1 -Image $image -Asids
           & scripts/test-usb-qemu.ps1 -Handoff -Storage -ConsoleKeyboard -StorageImage $image
           & scripts/test-framebuffer.ps1 -HostCompiler $env:OUROS_HOST_CC

@@ -3,7 +3,7 @@
 param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]$Smoke,[switch]$Stdio,[switch]$Pipes,[switch]$Data2,[switch]$Data4,[switch]$Backup,[switch]$Rename,[switch]$Directories,[switch]$TreeRestore,[switch]$Replace,[switch]$Exec,[switch]$Environment,[switch]$Profiles,[switch]$UserMemory,[switch]$UserAllocator,[switch]$ProcessControl,[switch]$ShellJobs,
       [switch]$Data4Backup,[switch]$Startup,[switch]$DataRecovery,[switch]$DataHistory,[switch]$StorageApps,[string]$RepositoryPin,[switch]$LongShell,[switch]$MemoryPressure,[switch]$PeripheralIrq,[switch]$Reboot,[switch]$TwoJobs,[switch]$CommandLists,[switch]$Extents,[switch]$AppLifecycle,[switch]$NetworkWorker,[switch]$UdpSockets,[switch]$TcpSockets,[switch]$TrustTime,[switch]$PinnedCert,[switch]$TlsTranscript,[switch]$PackageDownload,[string]$ExpectedTreeBackup,
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
-      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp)
+      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -61,6 +61,52 @@ function Session([string]$Disk,[string]$Name,[string]$Cpu,[string]$Virt,[object[
         if (![regex]::IsMatch($text,'> pwd\r?\n/\r?\n')) { throw "$Name shell changed monitor cwd" }
         Write-Output "PASS: $Name"
     } finally { if ($started -and !$p.HasExited) { $p.Kill();$p.WaitForExit() };$p.Dispose() }
+}
+if ($Asids) {
+    $heapPass='PASS: user malloc/calloc/realloc/free alignment'
+    foreach ($cpu in @(@('cortex-a53','off'),@('cortex-a76','on'))) {
+        $name="asids-$($cpu[0])"
+        $disk=Join-Path $ProjectRoot "build/usb-tests/$name-$([guid]::NewGuid().ToString('N')).img"
+        Copy-Item -LiteralPath $source -Destination $disk
+        try {
+            $heaps=('/boot/HEAPCHK.ELF '*4).Trim()
+            Session $disk $name $cpu[0] $cpu[1] @(
+                'storageinit','datainit','mmuinit','irqinit','timerstart','asidinfo','asidbench',
+                @{Text="apprun $heaps";Delay=3100},'asidinfo',
+                @{Text='smpstart';Delay=1200},'smpirq on',
+                'svc start -n asidhold /boot/TMRCHK.ELF hold','asidinfo',
+                @{Text="appmulti $heaps";Delay=3100},'appshell',
+                @{Text='run /boot/EXECCHK.ELF';Delay=4000},
+                @{Text='run /boot/PAGECHK.ELF';Delay=1500},
+                'run /boot/HEAPCHK.ELF uaf','exit','asidinfo',
+                'svc restart asidhold','asidinfo','svc stop asidhold','asidinfo',
+                'smptlb map','smpirq off','smpstop','fileinfo','storagetest','datacheck','pwd','halt'
+            ) @($heapPass,'PASS: ASID switch benchmark restored the kernel root.',
+                'PASS: exec retained PID/cwd/handle cursor and arguments; eight images used fresh stacks and preserved resources.',
+                'PASS: demand-zero pages, syscall fault-in, quota, protection and cleanup.',
+                'child exit=125','Service restarted.',
+                'SMP map CPUs A/unmapped/B/revoked/restored=4/4/4/4/4',
+                'Open files: 0/16','PASS: read-only storage','matches_mounted=yes') 3 '' $false $false $false 4 $false 12
+            $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+            $rows=[regex]::Matches($log,'EL0 ASIDs bits=8 kernel=0 in_use=(\d+) limit=12 assignments=(\d+) reuses=(\d+) mapping_invalidations=(\d+) retirements=(\d+)')
+            $counts=@($rows | ForEach-Object { $_.Groups[1].Value }) -join ','
+            if ($counts -cne '0,0,1,1,1,0') { throw "$name ASID ownership differed: $counts" }
+            foreach ($row in $rows) {
+                if ([long]$row.Groups[2].Value - [long]$row.Groups[5].Value -ne [long]$row.Groups[1].Value) {
+                    throw "$name ASID assignment and retirement counts do not balance"
+                }
+            }
+            $final=$rows[$rows.Count-1]
+            if ([regex]::Matches($log,[regex]::Escape($heapPass)).Count -ne 8 -or
+                $log -notmatch 'ASID benchmark switches=512 counter_hz=[1-9]\d* flush_ticks=[1-9]\d* tagged_ticks=[1-9]\d*' -or
+                [long]$final.Groups[2].Value -lt 22 -or [long]$final.Groups[3].Value -lt 10 -or
+                [long]$final.Groups[4].Value -lt 10 -or (Get-FileHash -LiteralPath $disk).Hash -ne $original) {
+                throw "$name missing tagged reuse, mapping changes, isolated address spaces or an unchanged disk"
+            }
+            Write-Output "PASS: $name isolated identical virtual addresses, recycled tags, scoped mapping changes, exec and service teardown."
+        } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
+    }
+    return
 }
 if ($CoreVmSmp) {
     foreach ($cpu in @(@('cortex-a53','off'),@('cortex-a76','on'))) {

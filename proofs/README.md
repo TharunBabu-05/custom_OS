@@ -1,5 +1,10 @@
 # Real Raspberry Pi 5 proof
 
+Three `membench` runs passed on the Pi. The page copy and fill checks
+released both scratch pages every time. The legacy firmware supplied the
+DTB at `0x200000` and OurOS reported it at `0x02000000` after relocation.
+[Memory and DTB capture](pi5-memory-benchmark-dtb-2026-11-28.txt)
+
 The Pi ran four simultaneous EL0 slices across the boot CPU and three
 workers. The spin programs reached the expected timeout and the monitor
 released the SGI routes and secondary stacks. [Four-CPU capture](pi5-four-cpu-el0-2026-11-28.txt)
