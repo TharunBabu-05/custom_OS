@@ -35,6 +35,10 @@ demand paging and core IPC checks, and reclaimed all 1,024 EL0 pages.
 Cached RP1 DMA, USB reads and both v5 bank checks also passed.
 [Write-back EL0 capture](pi5-cached-user-2026-11-28.txt)
 
+The legacy app and both segmented ELF checks passed on the Pi with
+`wb-user`. The shell reaped all nine children and the EL0 pool returned to
+1,024 free pages. [Segmented ELF capture](pi5-segmented-elf-2026-11-28.txt)
+
 The Pi retired all 15 assigned ASIDs after four concurrent heap checks
 and eight image replacements. The switch benchmark took 38,138 ticks
 with full invalidation and 16,792 ticks with tags. The global remap and

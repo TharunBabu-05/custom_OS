@@ -3,7 +3,7 @@
 param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]$Smoke,[switch]$Stdio,[switch]$Pipes,[switch]$Data2,[switch]$Data4,[switch]$Backup,[switch]$Rename,[switch]$Directories,[switch]$TreeRestore,[switch]$Replace,[switch]$Exec,[switch]$Environment,[switch]$Profiles,[switch]$UserMemory,[switch]$UserAllocator,[switch]$ProcessControl,[switch]$ShellJobs,
       [switch]$Data4Backup,[switch]$Startup,[switch]$DataRecovery,[switch]$DataHistory,[switch]$StorageApps,[string]$RepositoryPin,[switch]$LongShell,[switch]$MemoryPressure,[switch]$PeripheralIrq,[switch]$Reboot,[switch]$TwoJobs,[switch]$CommandLists,[switch]$Extents,[switch]$AppLifecycle,[switch]$NetworkWorker,[switch]$UdpSockets,[switch]$TcpSockets,[switch]$TrustTime,[switch]$PinnedCert,[switch]$TlsTranscript,[switch]$PackageDownload,[string]$ExpectedTreeBackup,
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
-      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf)
+      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -62,28 +62,46 @@ function Session([string]$Disk,[string]$Name,[string]$Cpu,[string]$Virt,[object[
         Write-Output "PASS: $Name"
     } finally { if ($started -and !$p.HasExited) { $p.Kill();$p.WaitForExit() };$p.Dispose() }
 }
-if ($SegmentedElf) {
-    $disk=Join-Path $ProjectRoot "build/usb-tests/segmented-elf-$([guid]::NewGuid().ToString('N')).img"
+if ($SegmentedElf -or $StackGrowth) {
+    $suite=if ($StackGrowth) { 'stack-growth' } else { 'segmented-elf' }
+    $disk=Join-Path $ProjectRoot "build/usb-tests/$suite-$([guid]::NewGuid().ToString('N')).img"
     Copy-Item -LiteralPath $source -Destination $disk
     try {
         foreach ($profile in @(
-            @{Name='segmented-elf-nc';Cpu='cortex-a53';Virt='off';Args='';Cache='Cache profile=default D-cache=off I-cache=off'},
-            @{Name='segmented-elf-wb';Cpu='cortex-a76';Virt='on';Args='ouros.cache=wb-user';Cache='Cache profile=write-back EL0, kernel text and heap'}
+            @{Name="$suite-nc";Cpu='cortex-a53';Virt='off';Args='';Cache='Cache profile=default D-cache=off I-cache=off'},
+            @{Name="$suite-wb";Cpu='cortex-a76';Virt='on';Args='ouros.cache=wb-user';Cache='Cache profile=write-back EL0, kernel text and heap'}
         )) {
-            $checks='PASS: segmented ELF data, multi-page BSS, spawn/exec isolation, RO and NX faults.'
-            Session $disk $profile.Name $profile.Cpu $profile.Virt @(
-                @{Text='';Delay=1800},'storageinit','datainit','mmuinit','irqinit','timerstart','cacheinfo','appshell',
-                'run /boot/HELLO.ELF',@{Text='run /boot/ELFCHK.ELF';Delay=2300},
-                @{Text='run /boot/ELFCHK.ELF';Delay=2300},'exit','cacheinfo','fileinfo','storagetest','datacheck','pwd','halt'
-            ) @($profile.Cache,'Hello from an OurOS EL0 application.',$checks,'Open files: 0/16',
-                'PASS: read-only storage','matches_mounted=yes') 1 $profile.Args $false $false $false
+            $actions=@(@{Text='';Delay=1800},'storageinit','datainit','mmuinit','irqinit','timerstart','cacheinfo')
+            $expected=@($profile.Cache,'Hello from an OurOS EL0 application.','Open files: 0/16',
+                'PASS: read-only storage','matches_mounted=yes')
+            $workers=$StackGrowth -and $profile.Args
+            if ($workers) {
+                $actions+=@(@{Text='smpstart';Delay=1100},'smpirq on')
+                $expected+=@('Secondary CPUs online=3','Secondary SGI routes ready.','Secondary CPU stacks released.',
+                    'Multicore EL0 workers=3 peak=2')
+            }
+            $actions+=@('appshell','run /boot/HELLO.ELF')
+            $checks=@()
+            if ($SegmentedElf) {
+                $checks+='PASS: segmented ELF data, multi-page BSS, spawn/exec isolation, RO and NX faults.'
+                $actions+=@(@{Text='run /boot/ELFCHK.ELF';Delay=2300},@{Text='run /boot/ELFCHK.ELF';Delay=2300})
+            }
+            if ($StackGrowth) {
+                $checks+='PASS: guarded stack growth, syscall buffers, NX and exec reset.'
+                $actions+=@(@{Text='run /boot/STACKCHK.ELF';Delay=2300},@{Text='run /boot/STACKCHK.ELF';Delay=2300})
+            }
+            $actions+='exit'
+            if ($workers) { $actions+=@('smpirq off','smpstop') }
+            $actions+=@('cacheinfo','fileinfo','storagetest','datacheck','pwd','halt')
+            $cpuCount=if ($workers) { 4 } else { 1 }
+            Session $disk $profile.Name $profile.Cpu $profile.Virt $actions ($expected+$checks) 1 $profile.Args $false $false $false $cpuCount
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$($profile.Name).log")
-            if ([regex]::Matches($log,[regex]::Escape($checks)).Count -ne 2 -or
-                [regex]::Matches($log,'(?m)^child exit=0\r?$').Count -ne 3) {
+            if (($checks | Where-Object { [regex]::Matches($log,[regex]::Escape($_)).Count -ne 2 }) -or
+                [regex]::Matches($log,'(?m)^child exit=0\r?$').Count -ne (1+2*$checks.Count)) {
                 throw "$($profile.Name) application outcomes differed"
             }
             if ($profile.Args -and [regex]::Matches($log,'EL0 pool WB base=0x\w+ pages=1024 free=1024').Count -ne 2) {
-                throw "$($profile.Name) EL0 pool was not reclaimed"
+                throw "$($profile.Name) EL0 pool accounting differed"
             }
         }
     } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }

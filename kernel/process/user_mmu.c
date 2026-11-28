@@ -18,13 +18,13 @@ static bool vm_page(uint64_t va)
 static bool user_page(uint64_t va)
 {
     return aligned(va) && ((va>=USER_VA_BASE && va-USER_VA_BASE<USER_IMAGE_PAGES*PAGE) ||
-        (va>=USER_STACK_BASE && va-USER_STACK_BASE<USER_STACK_PAGES*PAGE) ||
+        (va>=USER_STACK_LIMIT && va<USER_STACK_TOP) ||
         (va>=USER_HEAP_BASE && va-USER_HEAP_BASE<USER_HEAP_PAGES*PAGE) || vm_page(va));
 }
 static bool allows(uint64_t va,enum user_page_kind kind)
 {
     if (vm_page(va)) { return kind==USER_PAGE_RO || kind==USER_PAGE_RW; }
-    return va<USER_STACK_BASE || kind==USER_PAGE_RW;
+    return va<USER_STACK_LIMIT || kind==USER_PAGE_RW;
 }
 static uint64_t flags(enum user_page_kind kind,bool writeback)
 {

@@ -130,7 +130,7 @@ syscalls and timer preemption. It contains deliberate null/kernel-access,
 RX-write and NX-stack faults and times out a runaway user loop.
 Expect final PASS, cleanup=restored, zero handles, responsive monitor and
 passing task/memory checks. Only user frames switch; kernel drivers remain
-synchronous. Batch budget 2 seconds; image max32KiB, guarded stack16KiB.
+synchronous. Batch budget 2 seconds; image max32KiB, guarded stack16-32KiB.
 INTERACTIVE SHELL: after MMU/timer/storage setup, run appshell.
 EL0 prompt user:/$ supports help pwd cd ls cat echo write mkdir rm rmdir exit.
 write /tmp/note "hello from EL0" creates or replaces the whole file.

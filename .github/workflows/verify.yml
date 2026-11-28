@@ -47,7 +47,7 @@ jobs:
           $image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
           if (!$image) { throw 'Missing verified test image' }
           & scripts/test-elf-app.ps1 -HostCompiler $env:OUROS_HOST_CC -Images build/apps/HELLO.ELF,build/apps/ELFCHK.ELF
-          & scripts/test-shell-qemu.ps1 -Image $image -SegmentedElf
+          & scripts/test-shell-qemu.ps1 -Image $image -SegmentedElf -StackGrowth
           & scripts/test-shell-qemu.ps1 -Image $image -CoreVmSmp
           & scripts/test-shell-qemu.ps1 -Image $image -Asids
           & scripts/test-shell-qemu.ps1 -Image $image -CacheProfile

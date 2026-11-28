@@ -1,0 +1,28 @@
+User-supplied Raspberry Pi 5 serial excerpt, received 2026-11-28.
+Board rpi5-header, USB boot, write-back EL0 profile.
+
+user:/$ run /boot/HELLO.ELF
+Hello from an OurOS EL0 application.
+child exit=0
+user:/$ run /boot/ELFCHK.ELF
+PASS: segmented ELF data, multi-page BSS, spawn/exec isolation, RO and NX faults.
+child exit=0
+user:/$ run /boot/ELFCHK.ELF
+PASS: segmented ELF data, multi-page BSS, spawn/exec isolation, RO and NX faults.
+child exit=0
+user:/$ exit
+EL0 processes: limit=8; private pages; timer preempts users only; runs=1 switches=18 preemptions=2 yields=0 idle_waits=1360 terminal=yes budget_seconds=unlimited children_started=9 children_reaped=9 last_child_code=0 cleanup=restored
+App resources restored; monitor ready.
+> cacheinfo
+Cache profile=write-back EL0, kernel text and heap D-cache=on I-cache=on
+DMA pool NC base=0x0000000040100000 pages=128 free=102
+Heap pool WB base=0x0000000040180000 pages=128 free=126
+EL0 pool WB base=0x0000000040200000 pages=1024 free=1024
+> fileinfo
+Open files: 0/16; shared readers or one writer; task-owned kernel handles
+> storagetest
+PASS: read-only storage sectors=512 fnv1a32=0x00000000e4d803dc
+> datacheck
+Mounted /data bank=0 generation=5
+bank=0 status=valid generation=5 matches_mounted=yes
+bank=1 status=valid generation=4

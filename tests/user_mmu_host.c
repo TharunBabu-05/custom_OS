@@ -15,7 +15,7 @@ static void seed(void)
     for (unsigned i=0;i<USER_IMAGE_PAGES;++i) {
         maps[count++]=(struct user_mapping){USER_VA_BASE+(uint64_t)i*4096,0x40000000+(uint64_t)i*4096,i==0 ? USER_PAGE_RX : i<4 ? USER_PAGE_RO : USER_PAGE_RW};
     }
-    for (unsigned i=0;i<USER_STACK_PAGES;++i) { maps[count++]=(struct user_mapping){USER_STACK_BASE+(uint64_t)i*4096,0x41000000+(uint64_t)i*4096,USER_PAGE_RW}; }
+    for (unsigned i=0;i<USER_STACK_INITIAL_PAGES;++i) { maps[count++]=(struct user_mapping){USER_STACK_BASE+(uint64_t)i*4096,0x41000000+(uint64_t)i*4096,USER_PAGE_RW}; }
 }
 /* Raw independent descriptor oracle: AP, PXN, UXN, AttrIndx, AF, SH and nG. */
 static uint64_t wanted(enum user_page_kind kind)
@@ -55,7 +55,7 @@ static void invalid(void)
     assert(user_mmu_build(&table,0x100000,root,maps,USER_MAPPING_LIMIT+1)==USER_MMU_ARGUMENT && !table.ready);
     const uint64_t bad_tables[]={0,1,0x100001,UINT64_MAX,0x0001000000000000ULL,0x0000ffffffffe000ULL};
     for (unsigned i=0;i<sizeof(bad_tables)/sizeof(bad_tables[0]);++i) { assert(user_mmu_build(&table,bad_tables[i],root,maps,count)==USER_MMU_ADDRESS && !table.ready); }
-    const uint64_t bad_va[]={0,1,USER_VA_BASE-4096,USER_VA_BASE+1,USER_VA_BASE+8*4096,USER_VA_BASE+15*4096,
+    const uint64_t bad_va[]={0,1,USER_VA_BASE-4096,USER_VA_BASE+1,USER_VA_BASE+8*4096,USER_STACK_LIMIT-4096,
         USER_STACK_BASE+4*4096,0x8000000000ULL,UINT64_MAX};
     for (unsigned i=0;i<sizeof(bad_va)/sizeof(bad_va[0]);++i) {
         seed();maps[0].virtual_address=bad_va[i];assert(user_mmu_build(&table,0x100000,root,maps,count)==USER_MMU_ADDRESS && !table.ready);
@@ -106,7 +106,7 @@ static void dynamic_pages(void)
 {
     seed();unsigned base=count;
     for (unsigned i=0;i<USER_HEAP_PAGES;++i) { maps[count++]=(struct user_mapping){USER_HEAP_BASE+i*4096ULL,0x42000000+i*4096ULL,USER_PAGE_RW}; }
-    assert(count==USER_IMAGE_PAGES+USER_STACK_PAGES+USER_HEAP_PAGES);
+    assert(count==USER_IMAGE_PAGES+USER_STACK_INITIAL_PAGES+USER_HEAP_PAGES);
     assert(user_mmu_build(&table,0x100000,root,maps,count)==USER_MMU_OK);
     struct user_translation t;
     for (unsigned i=base;i<count;++i) {
@@ -156,4 +156,22 @@ static void writeback_pages(void)
     assert(user_mmu_build_cached(&table,0x100000,root,maps,count,pool)==USER_MMU_ADDRESS && !table.ready);
     puts("PASS: write-back user leaves preserve permissions and reject mismatched or out-of-arena backing.");
 }
-int main(void) { layout();invalid();corruption();staged_replacement();dynamic_pages();vm_pages();writeback_pages();return 0; }
+static void stack_extension(void)
+{
+    seed();
+    for (uint64_t va=USER_STACK_LIMIT;va<USER_STACK_BASE;va+=PAGE_SIZE) {
+        maps[count++]=(struct user_mapping){va,0x42000000+va-USER_STACK_LIMIT,USER_PAGE_RW};
+    }
+    assert(user_mmu_build(&table,0x100000,root,maps,count)==USER_MMU_OK);
+    struct user_translation t;
+    assert(user_mmu_lookup(&table,USER_STACK_LIMIT,&t) && t.kind==USER_PAGE_RW);
+    assert(user_mmu_lookup(&table,USER_STACK_TOP-1,&t) && t.kind==USER_PAGE_RW);
+    assert(!user_mmu_lookup(&table,USER_STACK_LIMIT-1,&t) && !user_mmu_lookup(&table,USER_STACK_TOP,&t));
+    maps[count-1].kind=USER_PAGE_RX;
+    assert(user_mmu_build(&table,0x100000,root,maps,count)==USER_MMU_PERMISSION);
+    maps[count-1].kind=USER_PAGE_RW;
+    maps[count-1].virtual_address=USER_STACK_LIMIT-PAGE_SIZE;
+    assert(user_mmu_build(&table,0x100000,root,maps,count)==USER_MMU_ADDRESS);
+    puts("PASS: extended stack pages stay RW/NX and both guard boundaries stay unmapped.");
+}
+int main(void) { layout();invalid();corruption();staged_replacement();dynamic_pages();vm_pages();writeback_pages();stack_extension();return 0; }

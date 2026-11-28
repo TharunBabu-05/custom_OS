@@ -128,8 +128,9 @@ The current arena layout, relative to `USER_VA_BASE=0x2000000000`, is:
 | Offset range | Mapping |
 | --- | --- |
 | 0x00000..0x07fff | Up to eight static ELF image pages, existing RX/RO/RW rules |
-| 0x08000..0x0ffff | Unmapped gap/stack guard |
-| 0x10000..0x13fff | Four existing RW/NX stack pages |
+| 0x08000..0x0bfff | Unmapped gap and permanent lower stack guard |
+| 0x0c000..0x0ffff | Up to four RW/NX stack pages allocated on demand |
+| 0x10000..0x13fff | Four initial RW/NX stack pages |
 | 0x14000..0x1ffff | Unmapped gap/lower heap guard |
 | 0x20000..0x2ffff | Sixteen demand-allocated RW/NX arena pages |
 | 0x30000 onward | Unmapped upper heap guard/outside the supported arena |
@@ -296,3 +297,26 @@ private globals, and reset of globals on exec. It checks the fault address
 and permission fault code from a child that writes to read-only data and a
 child that tries to execute from writable data. The QEMU suite runs it twice
 alongside the legacy `HELLO.ELF` with default and write-back EL0 mappings.
+Both `ELFCHK` runs passed on the Pi under `wb-user`.
+[Pi 5 ELFCHK capture](../proofs/pi5-segmented-elf-2026-11-28.txt)
+
+## Guarded stack growth
+
+The initial 16 KiB stack and entry SP retain the original addresses. A
+process can grow its stack down to 32 KiB, backed by zeroed private RW/NX
+pages. An aligned user SP must be inside the stack bounds. Checked syscall
+buffers can grow the active stack on first use. A write fault also permits a
+bounded pre-indexed push displacement below the saved SP. The ceiling and
+lower guard apply in both cases.
+[Arm AArch64 procedure call standard](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst#the-stack)
+
+Growth stages one contiguous extension and publishes it through the
+existing ASID invalidation path. Allocation or publication failure
+releases the staged pages. Exec and process teardown reclaim all grown
+pages. `STACKCHK.ELF` covers a push across the initial boundary, demand
+growth through a checked file read, zero fill, the lower guard, the
+saved-SP bound, NX and exec reset.
+
+QEMU passed on Cortex-A53 with the default cache profile and on four
+Cortex-A76 cores with `wb-user`. The write-back pool returned to 1,024
+free pages and the file handle table was empty after both runs.

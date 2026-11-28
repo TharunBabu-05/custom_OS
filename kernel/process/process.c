@@ -43,7 +43,7 @@ struct process {
     struct user_heap heap;
     struct uos_memory_pressure pressure;
     struct exception_frame context;
-    uint64_t sp,thread_pointer,owner,calls,dispatches,esr,far,pc;
+    uint64_t sp,stack_low,thread_pointer,owner,calls,dispatches,esr,far,pc;
     uint64_t user_ticks,ready_ticks,user_tick_remainder,ready_tick_remainder;
     unsigned quantum_ticks,slice_left,permissions;
     uint8_t asid;
@@ -136,21 +136,32 @@ static void restore_user_registers(uint64_t sp,uint64_t thread_pointer)
 { __asm__ volatile("msr sp_el0, %0; msr tpidr_el0, %1" :: "r"(sp),"r"(thread_pointer) : "memory"); }
 static bool vm_fault_in(struct process *p,uint64_t first,uint64_t last);
 static const struct vm_region *vm_demand_at(const struct process *p,uint64_t address);
+static bool stack_grow(struct process *p,uint64_t first);
+static bool stack_pending(const struct process *p,uint64_t address,unsigned allowance)
+{
+    return p->sp>=USER_STACK_LIMIT && p->sp<=USER_STACK_TOP && !(p->sp&15) &&
+        address>=USER_STACK_LIMIT && address<p->stack_low &&
+        (address>=p->sp || p->sp-address<=allowance);
+}
 static bool user_range(struct process *p,uint64_t address,size_t bytes,bool write)
 {
     if (!bytes) { return true; }if (address>=1ULL<<39 || bytes>(1ULL<<39)-address) { return false; }
     uint64_t first=address&~4095ULL,last=(address+bytes-1)&~4095ULL;
     bool missing=false;
+    uint64_t stack_page=0;
     for (uint64_t va=first;va<=last;va+=4096) {
         struct user_translation t;
         if (user_mmu_lookup(p->tables,va,&t)) {
             if (write && t.kind!=USER_PAGE_RW) { return false; }
+        } else if (stack_pending(p,va==first ? address : va,0)) {
+            if (!stack_page) { stack_page=va; }
         } else {
             const struct vm_region *region=vm_demand_at(p,va);
             if (!region || (write && !(region->live_rights&UOS_WRITE))) { return false; }
             missing=true;
         }
     }
+    if (stack_page) { return stack_grow(p,stack_page); }
     return !missing || vm_fault_in(p,first,last);
 }
 static void user_copy(const struct process *p,uint64_t address,void *buffer,size_t bytes,bool to_user)
@@ -301,7 +312,9 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
             if (kind==USER_PAGE_RX) { mmu_clean_user_code(physical); }
         }
     }
-    for (unsigned i=0;i<USER_STACK_PAGES;++i) { if (!allocate(p,USER_STACK_BASE+(uint64_t)i*4096,USER_PAGE_RW)) { return false; } }
+    for (uint64_t va=USER_STACK_BASE;va<USER_STACK_TOP;va+=PAGE_SIZE) {
+        if (!allocate(p,va,USER_PAGE_RW)) { return false; }
+    }
     uint64_t root;
     if (!page_alloc_run(TABLE_BACKING_PAGES,&root)) { return false; }
     if (!mmu_dma_buffer(root,sizeof(*p->tables))) {
@@ -315,7 +328,8 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
     if (ur!=USER_MMU_OK) { console_write("User mapping failed: ");console_write(user_mmu_result_text(ur));console_write("\n");return false; }
     p->asid=allocate_asid();
     if (!p->asid) { console_write("App load failed: no free EL0 ASID.\n");return false; }
-    p->context=(struct exception_frame){.elr=plan.entry,.spsr=0x340};p->sp=USER_STACK_BASE+USER_STACK_PAGES*4096;p->status=READY;
+    p->context=(struct exception_frame){.elr=plan.entry,.spsr=0x340};
+    p->stack_low=USER_STACK_BASE;p->sp=USER_STACK_TOP;p->status=READY;
     p->quantum_ticks=UOS_SCHED_NORMAL;p->permissions=UOS_POLICY_ALL;
     size_t i=0;do { p->path[i]=absolute[i]; } while (absolute[i++]);
     copy(p->cwd,cwd,length(cwd)+1);
@@ -1983,6 +1997,22 @@ static bool heap_publish(void *context,const struct user_mapping *maps,unsigned 
     }
     zero(staged,sizeof(*staged));return r==USER_MMU_OK;
 }
+static bool stack_grow(struct process *p,uint64_t first)
+{
+    unsigned count=p->map_count;
+    for (uint64_t va=first;va<p->stack_low;va+=PAGE_SIZE) {
+        uint64_t physical;
+        if (count==USER_MAPPING_LIMIT || !allocate_backing(p,&physical)) { goto fail; }
+        p->maps[count++]=(struct user_mapping){va,physical,USER_PAGE_RW};
+    }
+    if (!heap_publish(p,p->maps,count)) { goto fail; }
+    p->stack_low=first;p->map_count=count;return true;
+fail:
+    while (count>p->map_count) {
+        if (!heap_release_page(p,p->maps[--count].physical)) { child_cleanup_failed=true; }
+    }
+    return false;
+}
 static uint64_t region_address(const struct vm_region *region)
 { return USER_VM_BASE+(uint64_t)(region-regions)*USER_VM_REGION_PAGES*4096; }
 static const struct vm_region *vm_demand_at(const struct process *p,uint64_t address)
@@ -2448,6 +2478,7 @@ static bool dispatch_exception(struct exception_frame *f,bool timer_tick,bool ir
     }
     ++p->calls;
     if (scalar_syscall(f,process_pid(p),p->args.count,p->permissions,0)) { return true; }
+    save_user_registers(p);
     if ((f->esr>>26)==0x15 && !(f->esr&0xffff)) {
         if (p->permissions!=UOS_POLICY_ALL && (syscall_permission(p,f)&~p->permissions)) {
             f->x[0]=(uint64_t)UOS_EACCES;
@@ -2554,8 +2585,14 @@ static bool dispatch_exception(struct exception_frame *f,bool timer_tick,bool ir
     /* Lower-EL data abort, valid FAR, L3 translation fault. Never resolve
      * instruction, permission, walk, or cache-maintenance faults here. */
     struct user_translation existing;
-    if (((f->esr>>26)&63)==0x24 && (f->esr&0x5bf)==7 && vm_demand_at(p,f->far) &&
-        !user_mmu_lookup(p->tables,f->far,&existing) && user_range(p,f->far,1,(f->esr&0x40)!=0)) { return true; }
+    if (((f->esr>>26)&63)==0x24 && (f->esr&0x5bf)==7 &&
+        !user_mmu_lookup(p->tables,f->far,&existing)) {
+        /* A pre-indexed push can fault before SP writeback. Allow its
+         * bounded displacement only for writes. The guard is unconditional. */
+        unsigned allowance=(f->esr&0x40) ? 1024 : 0;
+        if (stack_pending(p,f->far,allowance) && stack_grow(p,f->far&~(PAGE_SIZE-1))) { return true; }
+        if (vm_demand_at(p,f->far) && user_range(p,f->far,1,(f->esr&0x40)!=0)) { return true; }
+    }
     p->has_exception=true;p->esr=f->esr;p->far=f->far;p->pc=f->elr;
     stop_process(p,FAULTED,125,0);
     (void)kfile_close_owner(p->owner);return schedule(f,false);
