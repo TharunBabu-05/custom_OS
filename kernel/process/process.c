@@ -163,12 +163,21 @@ static void user_copy(const struct process *p,uint64_t address,void *buffer,size
         address+=n;b+=n;bytes-=n;
     }
 }
+static bool allocate_backing(struct process *p,uint64_t *physical)
+{
+    struct memory_range pool=page_pool_range(PAGE_POOL_USER);
+    if (!(pool.size ? page_pool_alloc(PAGE_POOL_USER,1,pool,physical) : page_alloc(physical))) { return false; }
+    if (!mmu_user_page(*physical)) {
+        if (!page_free(*physical)) { p->heap.failed=true;child_cleanup_failed=true; }
+        return false;
+    }
+    zero((void *)(uintptr_t)*physical,PAGE_SIZE);return true;
+}
 static bool allocate(struct process *p,uint64_t va,enum user_page_kind kind)
 {
     if (p->map_count==USER_MAPPING_LIMIT) { return false; }uint64_t physical;
-    if (!page_alloc(&physical)) { return false; }
-    if (!mmu_dma_buffer(physical,4096)) { (void)page_free(physical);return false; }
-    zero((void *)(uintptr_t)physical,4096);p->maps[p->map_count++]=(struct user_mapping){va,physical,kind};return true;
+    if (!allocate_backing(p,&physical)) { return false; }
+    p->maps[p->map_count++]=(struct user_mapping){va,physical,kind};return true;
 }
 enum { TABLE_BACKING_PAGES=sizeof(struct user_tables)/4096 };
 _Static_assert(sizeof(struct user_tables)%4096==0,"user table backing pages");
@@ -287,7 +296,9 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
         for (uint64_t at=0;at<s->memsz;at+=4096) {
             if (!allocate(p,s->vaddr+at,kind)) { return false; }
             size_t bytes_here=at<s->filesz ? (size_t)(s->filesz-at) : 0;if (bytes_here>4096) { bytes_here=4096; }
-            copy((void *)(uintptr_t)p->maps[p->map_count-1].physical,process_io.elf+s->offset+(bytes_here ? at : 0),bytes_here);
+            uint64_t physical=p->maps[p->map_count-1].physical;
+            copy((void *)(uintptr_t)physical,process_io.elf+s->offset+(bytes_here ? at : 0),bytes_here);
+            if (kind==USER_PAGE_RX) { mmu_clean_user_code(physical); }
         }
     }
     for (unsigned i=0;i<USER_STACK_PAGES;++i) { if (!allocate(p,USER_STACK_BASE+(uint64_t)i*4096,USER_PAGE_RW)) { return false; } }
@@ -299,7 +310,8 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
     }
     p->tables=(void *)(uintptr_t)root;
     zero(p->tables,sizeof(*p->tables));
-    enum user_mmu_result ur=user_mmu_build(p->tables,root,(const uint64_t *)(uintptr_t)kernel_root,p->maps,p->map_count);
+    enum user_mmu_result ur=user_mmu_build_cached(p->tables,root,(const uint64_t *)(uintptr_t)kernel_root,
+        p->maps,p->map_count,page_pool_range(PAGE_POOL_USER));
     if (ur!=USER_MMU_OK) { console_write("User mapping failed: ");console_write(user_mmu_result_text(ur));console_write("\n");return false; }
     p->asid=allocate_asid();
     if (!p->asid) { console_write("App load failed: no free EL0 ASID.\n");return false; }
@@ -1949,20 +1961,15 @@ static bool args_valid(const struct app_args *args)
     return end==args->used;
 }
 static bool heap_allocate_page(void *context,uint64_t *physical)
-{
-    struct process *p=context;if (!page_alloc(physical)) { return false; }
-    if (!mmu_dma_buffer(*physical,4096)) {
-        if (!page_free(*physical)) { p->heap.failed=true;child_cleanup_failed=true; }return false;
-    }
-    zero((void *)(uintptr_t)*physical,4096);return true;
-}
+{ return allocate_backing(context,physical); }
 static bool heap_release_page(void *context,uint64_t physical)
 { (void)context;zero((void *)(uintptr_t)physical,4096);return page_free(physical); }
 static bool heap_publish(void *context,const struct user_mapping *maps,unsigned count)
 {
     struct process *p=context;
     struct user_tables *staged=&process_staging.tables;
-    enum user_mmu_result r=user_mmu_build(staged,(uintptr_t)p->tables->entries,(const uint64_t *)(uintptr_t)kernel_root,maps,count);
+    enum user_mmu_result r=user_mmu_build_cached(staged,(uintptr_t)p->tables->entries,
+        (const uint64_t *)(uintptr_t)kernel_root,maps,count,p->tables->writeback);
     if (r==USER_MMU_OK) {
         uint64_t *leaf=p->tables->entries[USER_TABLE_PAGES-1];
         const uint64_t *next=staged->entries[USER_TABLE_PAGES-1];

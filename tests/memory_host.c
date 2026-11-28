@@ -238,15 +238,22 @@ static void cache_pool_cases(void)
     uint64_t bitmap;
     assert(memory_claim_bitmap(&map,&bitmap));
     assert(memory_reserve(&map,0x40200000,4097,"firmware reservation"));
-    assert(memory_claim_cache_pools(&map) && INIT(&map));
+    assert(memory_claim_cache_pools(&map) && memory_claim_user_pool(&map) && INIT(&map));
     struct memory_range dma=page_pool_range(PAGE_POOL_DMA),heap=page_pool_range(PAGE_POOL_HEAP);
     assert(dma.size==PAGE_POOL_PAGES*PAGE_SIZE && heap.size==dma.size && dma.base+dma.size<=heap.base);
     assert(dma.base%(PAGE_POOL_ALIGNMENT_PAGES*PAGE_SIZE)==0 && heap.base%(PAGE_POOL_ALIGNMENT_PAGES*PAGE_SIZE)==0);
     assert(page_window_layout(dma).managed==0 && page_window_layout(heap).managed==0 && !page_free(bitmap));
 
+    struct memory_range user=page_pool_range(PAGE_POOL_USER);
+    assert(user.size==PAGE_POOL_USER_PAGES*PAGE_SIZE && user.base>=heap.base+heap.size);
+    assert(page_window_layout(user).managed==0);
     uint64_t physical=UINT64_MAX;
     assert(!page_alloc_window(1,1,0,dma,&physical) && physical==UINT64_MAX);
     assert(!page_pool_alloc(PAGE_POOL_DMA,1,heap,&physical) && physical==UINT64_MAX);
+    assert(!page_pool_alloc(PAGE_POOL_DMA,1,user,&physical) && physical==UINT64_MAX);
+    assert(page_pool_alloc(PAGE_POOL_USER,PAGE_POOL_USER_PAGES,user,&physical) && physical==user.base);
+    assert(!page_pool_alloc(PAGE_POOL_USER,1,(struct memory_range){0,PMM_ADDRESS_LIMIT},&physical));
+    assert(page_free_run(user.base,PAGE_POOL_USER_PAGES) && page_pool_layout(PAGE_POOL_USER).free==PAGE_POOL_USER_PAGES);
     struct memory_range window={dma.base+PAGE_SIZE,26*PAGE_SIZE};
     assert(page_pool_alloc(PAGE_POOL_DMA,26,window,&physical) && physical==window.base);
     assert(page_pool_layout(PAGE_POOL_DMA).free==PAGE_POOL_PAGES-26);
@@ -256,11 +263,12 @@ static void cache_pool_cases(void)
     assert(page_free_run(heap.base,PAGE_POOL_PAGES) && page_free_run(window.base,26));
     assert(pages_stats().allocated_pages==0 && page_pool_layout(PAGE_POOL_DMA).free==PAGE_POOL_PAGES);
 
-    uint64_t general=pages_stats().free_pages-2*PAGE_POOL_PAGES;
+    uint64_t general=pages_stats().free_pages-2*PAGE_POOL_PAGES-PAGE_POOL_USER_PAGES;
     for (uint64_t i=0;i<general;++i) {
         assert(page_alloc(&physical));
         assert((physical<dma.base || physical>=dma.base+dma.size) &&
-               (physical<heap.base || physical>=heap.base+heap.size));
+               (physical<heap.base || physical>=heap.base+heap.size) &&
+               (physical<user.base || physical>=user.base+user.size));
     }
     assert(!page_alloc(&physical) && page_pool_layout(PAGE_POOL_HEAP).free==PAGE_POOL_PAGES);
     struct memory_map bad=map;
@@ -268,7 +276,7 @@ static void cache_pool_cases(void)
     bad=map;bad.pools[PAGE_POOL_HEAP]=bad.pools[PAGE_POOL_DMA];assert(!INIT(&bad));
     struct memory_map small={.ram={{0x40000000,PAGE_POOL_PAGES*PAGE_SIZE}},.ram_count=1};
     assert(!memory_claim_cache_pools(&small) && !small.reserved_count && !small.pools[PAGE_POOL_DMA].size);
-    puts("PASS: DMA and heap pools stay isolated from ordinary pages, honor windows and restore combined accounting.");
+    puts("PASS: DMA, heap and EL0 pools stay isolated from ordinary pages and restore combined accounting.");
 }
 static void run_cases(void)
 {

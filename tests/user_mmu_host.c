@@ -139,4 +139,21 @@ static void vm_pages(void)
     assert(user_mmu_build(&table,0x100000,root,maps,count)==USER_MMU_PERMISSION);
     puts("PASS: 48 VM pages preserve read/write protection and refuse executable mappings.");
 }
-int main(void) { layout();invalid();corruption();staged_replacement();dynamic_pages();vm_pages();return 0; }
+static void writeback_pages(void)
+{
+    seed();
+    struct memory_range pool={0x40000000,PAGE_POOL_USER_PAGES*PAGE_SIZE};
+    for (unsigned i=0;i<count;++i) { maps[i].physical=pool.base+i*PAGE_SIZE; }
+    assert(user_mmu_build_cached(&table,0x100000,root,maps,count,pool)==USER_MMU_OK);
+    struct user_translation t;
+    for (unsigned i=0;i<count;++i) {
+        assert(user_mmu_lookup(&table,maps[i].virtual_address+PAGE_SIZE-1,&t));
+        assert(t.descriptor==(maps[i].physical|((wanted(maps[i].kind)&~(7ULL<<2))|(2ULL<<2))));
+    }
+    table.entries[2][0]^=3ULL<<2;
+    assert(!user_mmu_lookup(&table,USER_VA_BASE,&t));
+    maps[count-1].physical=pool.base+pool.size;
+    assert(user_mmu_build_cached(&table,0x100000,root,maps,count,pool)==USER_MMU_ADDRESS && !table.ready);
+    puts("PASS: write-back user leaves preserve permissions and reject mismatched or out-of-arena backing.");
+}
+int main(void) { layout();invalid();corruption();staged_replacement();dynamic_pages();vm_pages();writeback_pages();return 0; }

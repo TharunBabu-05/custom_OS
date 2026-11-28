@@ -80,8 +80,10 @@ enum mmu_result mmu_plan_make(const struct memory_map *map,enum mmu_profile prof
         enum mmu_result result=add(&p,fb.base,fb.size,MMU_RW);if (result!=MMU_OK) { return result; }
     }
     struct memory_range dma=map->pools[PAGE_POOL_DMA],heap=map->pools[PAGE_POOL_HEAP];
-    if (!!dma.size!=!!heap.size || (dma.size &&
+    struct memory_range user=map->pools[PAGE_POOL_USER];
+    if (!!dma.size!=!!heap.size || (user.size && (!heap.size || !l->cache_text)) || (dma.size &&
         (!change(&p,heap.base,heap.size,MMU_WB) ||
+         (user.size && !change(&p,user.base,user.size,MMU_WB)) ||
          !mmu_plan_range(&p,dma.base,(size_t)dma.size,MMU_RW) ||
          (fb.size && !mmu_plan_range(&p,fb.base,(size_t)fb.size,MMU_RW))))) { return MMU_ARGUMENT; }
     const struct mmu_region pi[]={{0x1000000000ULL,0x80000000ULL,MMU_DEVICE},{0x1c00000000ULL,0x400000,MMU_DEVICE}};

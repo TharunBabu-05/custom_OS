@@ -149,11 +149,27 @@ static void cache_pools(void)
     assert(mmu_lookup(tables,l.text_end,&t) && t.kind==MMU_RO);
     assert(mmu_lookup(tables,l.tables,&t) && t.kind==MMU_RO);
     assert(mmu_lookup(tables,dma,&t) && t.kind==MMU_RW);
+    uint64_t user=0x600000,user_length=PAGE_POOL_USER_PAGES*PAGE_SIZE;
+    m.pools[PAGE_POOL_USER]=(struct memory_range){user,user_length};
+    assert(mmu_plan_make(&m,MMU_PI5,&l,&p)==MMU_OK && mmu_tables_build(tables,l.tables,&p)==MMU_OK);
+    assert(mmu_plan_range(&p,user,(size_t)user_length,MMU_WB));
+    assert(!mmu_plan_range(&p,user,(size_t)user_length,MMU_RW));
+    assert(mmu_lookup(tables,user+user_length-1,&t) && t.kind==MMU_WB);
+    assert((t.descriptor&0x00600000000003dcULL)==0x0060000000000308ULL);
+    m.framebuffer=(struct memory_range){user+PAGE_SIZE,PAGE_SIZE};
+    assert(mmu_plan_make(&m,MMU_PI5,&l,&p)!=MMU_OK);
+    m.framebuffer=(struct memory_range){0};
+    l.cache_text=false;
+    assert(mmu_plan_make(&m,MMU_PI5,&l,&p)!=MMU_OK);
+    l.cache_text=true;
+    m.pools[PAGE_POOL_DMA].base=user;
+    assert(mmu_plan_make(&m,MMU_PI5,&l,&p)!=MMU_OK);
     m.pools[PAGE_POOL_DMA].base=heap;assert(mmu_plan_make(&m,MMU_PI5,&l,&p)!=MMU_OK);
     m.pools[PAGE_POOL_DMA].base=dma;
     m.framebuffer=(struct memory_range){heap+4096,4096};assert(mmu_plan_make(&m,MMU_PI5,&l,&p)!=MMU_OK);
     puts("PASS: write-back heap leaves stay NX and separate from the DMA pool and framebuffer.");
     puts("PASS: write-back kernel text stays EL1 RO/X with non-cacheable constants, tables and DMA.");
+    puts("PASS: EL0 backing has a WB, inner-shareable, EL1 RW/XN alias isolated from DMA and scanout.");
 }
 int main(void)
 {

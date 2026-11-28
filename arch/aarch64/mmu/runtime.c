@@ -42,8 +42,19 @@ bool mmu_dma_buffer(uint64_t physical,size_t bytes)
 {
     if (!bytes || bytes-1>UINT64_MAX-physical || !mmu_dma_compatible()) { return false; }
     if (mmu_enabled()) { return mmu_plan_range(&plan,physical,bytes,MMU_RW); }
-    struct memory_range heap=page_pool_range(PAGE_POOL_HEAP);
-    return !heap.size || physical>=heap.base+heap.size || (physical<heap.base && bytes<=heap.base-physical);
+    for (unsigned pool=PAGE_POOL_HEAP;pool<PAGE_POOL_COUNT;++pool) {
+        struct memory_range range=page_pool_range(pool);
+        if (range.size && physical<range.base+range.size &&
+            (physical>=range.base || bytes>range.base-physical)) { return false; }
+    }
+    return true;
+}
+bool mmu_user_page(uint64_t physical)
+{
+    struct memory_range pool=page_pool_range(PAGE_POOL_USER);
+    if (!pool.size) { return mmu_dma_buffer(physical,PAGE_SIZE); }
+    return physical>=pool.base && physical-pool.base<=pool.size-PAGE_SIZE &&
+        state.cache_text && state.active && readback() && mmu_plan_range(&plan,physical,PAGE_SIZE,MMU_WB);
 }
 static void data_cache(uint64_t control)
 { __asm__ volatile("dsb sy; msr sctlr_el1, %0; isb" :: "r"(control) : "memory"); }
@@ -77,10 +88,19 @@ void mmu_dma_cache_end(uint64_t physical,unsigned stride,bool quiesced)
     if (quiesced) { mmu_dma_cache_handoff(physical,stride); }
     if (!state.writeback) { data_cache(sctlr()&~4ULL); }
 }
+void mmu_clean_user_code(uint64_t physical)
+{
+    if (!page_pool_range(PAGE_POOL_USER).size) { return; }
+    uint64_t ctr;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    unsigned stride=4u<<((ctr>>16)&15);
+    for (unsigned i=0;i<PAGE_SIZE;i+=stride) {
+        __asm__ volatile("dc cvau, %0" :: "r"(physical+i) : "memory");
+    }
+}
 void mmu_publish_user_code(void)
 {
-    /* EL0 backing remains Normal-NC. Complete its stores and invalidate
-     * instruction lines across the shareable domain before dispatch. */
+    /* Complete any page cleans and synchronize instruction fetch before dispatch. */
     if (state.cache_text) { __asm__ volatile("dsb ish; ic ialluis; dsb ish; isb" ::: "memory"); }
     else { __asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory"); }
 }
@@ -116,7 +136,8 @@ static void initialize(void)
     if (!mmu_cpu_config(state.mmfr0,end,&state.tcr)) { state.result=MMU_CPU;goto failed; }
     state.result=mmu_tables_build(&tables,(uintptr_t)tables.entries,&plan);if (state.result!=MMU_OK) { goto failed; }
     state.dma_scratch=layout.dma_scratch;
-    console_write(state.cache_text ? "Enabling EL1 MMU: write-back kernel text and heap, non-cacheable DMA, D/I caches on.\n" :
+    console_write(map.pools[PAGE_POOL_USER].size ? "Enabling EL1 MMU: write-back kernel text, heap and EL0 backing, non-cacheable DMA, D/I caches on.\n" :
+        state.cache_text ? "Enabling EL1 MMU: write-back kernel text and heap, non-cacheable DMA, D/I caches on.\n" :
         state.writeback ? "Enabling EL1 MMU: write-back heap, non-cacheable DMA, D-cache on, I-cache off.\n" :
         "Enabling EL1 MMU: identity mappings, RAM Normal-NC, devices nGnRnE; I/D caches stay off.\n");
     mmu_arch_enable(tables.physical,state.tcr,MMU_MAIR,cache_mask());state.active=readback();
@@ -283,14 +304,17 @@ static void cache_info(void)
     uint64_t control=sctlr();
     bool selected=page_pool_range(PAGE_POOL_HEAP).size!=0;
     console_write("Cache profile=");
-    console_write(state.active && state.cache_text ? "write-back kernel text and heap" : selected ? "write-back heap" : "default");
+    if (state.active && page_pool_range(PAGE_POOL_USER).size) { console_write("write-back EL0, kernel text and heap"); }
+    else { console_write(state.active && state.cache_text ? "write-back kernel text and heap" : selected ? "write-back heap" : "default"); }
     console_write(control&4 ? " D-cache=on" : " D-cache=off");
     console_write(control&0x1000 ? " I-cache=on\n" : " I-cache=off\n");
     if (!selected) { return; }
     for (unsigned pool=0;pool<PAGE_POOL_COUNT;++pool) {
         struct memory_range range=page_pool_range(pool);
+        if (!range.size) { continue; }
         struct page_layout layout=page_pool_layout(pool);
-        console_write(pool==PAGE_POOL_DMA ? "DMA pool NC" : "Heap pool WB");
+        const char *const labels[PAGE_POOL_COUNT]={"DMA pool NC","Heap pool WB","EL0 pool WB"};
+        console_write(labels[pool]);
         console_write(" base=");console_hex(range.base);
         console_write(" pages=");console_u64(layout.managed);
         console_write(" free=");console_u64(layout.free);console_write("\n");

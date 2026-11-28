@@ -1,7 +1,6 @@
 #ifndef OS_USER_MMU_H
 #define OS_USER_MMU_H
-#include <stdbool.h>
-#include <stdint.h>
+#include "memory.h"
 
 #define USER_VA_BASE 0x2000000000ULL
 #define USER_STACK_BASE (USER_VA_BASE+0x10000ULL)
@@ -17,6 +16,7 @@ struct user_mapping { uint64_t virtual_address,physical;enum user_page_kind kind
 struct user_tables {
     _Alignas(4096) uint64_t entries[USER_TABLE_PAGES][512];
     uint64_t physical;
+    struct memory_range writeback;
     bool ready;
 };
 struct user_translation { uint64_t physical,descriptor;enum user_page_kind kind; };
@@ -31,6 +31,9 @@ struct user_translation { uint64_t physical,descriptor;enum user_page_kind kind;
  * A failure marks the output not ready. Do not build into active tables. */
 enum user_mmu_result user_mmu_build(struct user_tables *,uint64_t physical,
     const uint64_t kernel_root[512],const struct user_mapping *,unsigned count);
+/* A non-empty WB arena requires every backing page to lie inside it. */
+enum user_mmu_result user_mmu_build_cached(struct user_tables *,uint64_t physical,
+    const uint64_t kernel_root[512],const struct user_mapping *,unsigned count,struct memory_range writeback);
 /* Lookup only the private user arena. Inherited kernel mappings deliberately
  * do not count as accessible user mappings. Output changes only on success. */
 bool user_mmu_lookup(const struct user_tables *,uint64_t virtual_address,struct user_translation *);

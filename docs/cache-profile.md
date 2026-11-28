@@ -31,16 +31,35 @@ and DMA pools keep their previous attributes. The profile remains opt-in.
 The loader completes its stores to NC executable backing and broadcasts
 instruction invalidation to the inner-shareable domain before dispatch.
 The local `ISB` and the workers' context entry synchronize instruction
-fetch on each executing CPU. A future write-back EL0 image arena also needs
-a data-cache clean to the point of unification before invalidation.
+fetch on each executing CPU.
 [Arm multicore instruction synchronization](https://developer.arm.com/community/arm-community-blogs/b/architectures-and-processors-blog/posts/caches-self-modifying-code-working-with-threads)
 
 `cacheinfo` reports `D-cache=on I-cache=on`, and `mmuinfo` shows the
 `Normal-WB EL1 RO executable` text range. Both four-core QEMU profiles
 passed mapping protection, multi-image exec, DMA pool and v5 remount
-checks. The new profile awaits physical Pi verification. Use
-`ouros.cache=wb` on the same kernel for a Pi comparison run before quoting
-performance changes.
+checks. The Pi 5 booted the SanDisk USB drive into the shell after the USB
+port wait update. Read-only storage passed and both existing v5 banks
+validated. [Pi 5 kernel text cache capture](../proofs/pi5-cached-text-usb-2026-11-28.txt)
+
+## EL0 cache
+
+`ouros.cache=wb-user` adds a dedicated 1,024-page (4 MiB) arena for ELF
+segments, user stacks, heap pages, and anonymous and shared VM backing.
+The kernel identity mapping is EL1 read/write and execute-never. Every EL0
+mapping of those pages uses the same inner-shareable Normal-WB attributes,
+with permissions derived from the existing image and VM policy. Page tables
+and device DMA buffers continue to use Normal-NC.
+
+The loader cleans each write-back executable page to the point of unification
+before shared instruction invalidation and dispatch. The PMM excludes the
+arena from ordinary and DMA allocations. If the arena cannot be reserved
+at boot, OurOS uses `wb-text` when its pools are available. `cacheinfo`
+reports the actual profile and the free page count.
+
+The four-core Cortex-A53 and Cortex-A76 QEMU runs passed concurrent ELF execution, exec
+replacement, heap allocation, demand paging, shared memory, TLB changes,
+and storage while checking that all backing pages return to the pool.
+Physical verification and workload timings for `wb-user` are pending.
 
 | Device path | Memory and ownership |
 | --- | --- |

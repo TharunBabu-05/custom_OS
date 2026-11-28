@@ -25,6 +25,11 @@ The cache benchmark, both RP1 DMA modes, GEM loopback and USB reads passed.
 The existing v5 volume mounted at generation 5 with both banks valid.
 [Write-back heap capture](pi5-writeback-heap-2026-11-28.txt)
 
+The Pi booted its USB drive with kernel text and both caches enabled after
+the USB port wait update. It launched the EL0 shell, passed read-only storage
+checks, and mounted the newest v5 bank. Both banks validated.
+[Write-back kernel text capture](pi5-cached-text-usb-2026-11-28.txt)
+
 The Pi retired all 15 assigned ASIDs after four concurrent heap checks
 and eight image replacements. The switch benchmark took 38,138 ticks
 with full invalidation and 16,792 ticks with tags. The global remap and

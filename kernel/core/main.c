@@ -342,8 +342,9 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     console_write("\nBoard="); console_write(board.name);
     console_write(" entered EL"); console_u64(entry_el);
     console_write(" running EL"); console_u64(cpu_el()); console_write("\n");
-    bool cache_text=boot_requested(dtb,"ouros.cache=","wb-text");
-    memory_boot_init(dtb,cache_text || boot_requested(dtb,"ouros.cache=","wb"));
+    bool cache_user=boot_requested(dtb,"ouros.cache=","wb-user");
+    bool cache_text=cache_user || boot_requested(dtb,"ouros.cache=","wb-text");
+    memory_boot_init(dtb,cache_text || boot_requested(dtb,"ouros.cache=","wb"),cache_user);
     mmu_setup(board.name,dtb,cache_text);
     irq_setup(board.name,dtb);
     console_write(pages_stats().ready ? "Physical page allocator ready; type meminfo or memmap.\n" :

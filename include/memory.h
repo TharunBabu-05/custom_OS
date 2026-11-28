@@ -8,8 +8,8 @@
 #define PMM_ADDRESS_LIMIT (32ULL * 1024 * 1024 * 1024)
 #define PMM_BITMAP_BYTES (PMM_ADDRESS_LIMIT/PAGE_SIZE/8)
 enum { MEMORY_MAX_RAM=16, MEMORY_MAX_RESERVED=64, MEMORY_MAX_USABLE=128 };
-enum page_pool { PAGE_POOL_DMA, PAGE_POOL_HEAP, PAGE_POOL_COUNT };
-enum { PAGE_POOL_PAGES=128, PAGE_POOL_ALIGNMENT_PAGES=64 };
+enum page_pool { PAGE_POOL_DMA, PAGE_POOL_HEAP, PAGE_POOL_USER, PAGE_POOL_COUNT };
+enum { PAGE_POOL_PAGES=128, PAGE_POOL_USER_PAGES=1024, PAGE_POOL_ALIGNMENT_PAGES=64 };
 struct memory_range { uint64_t base, size; };
 struct memory_reservation { struct memory_range range; const char *reason; };
 struct memory_map {
@@ -35,6 +35,7 @@ bool memory_normalize(struct memory_map *map);
  * reservation. Does not touch RAM; map/output change only on success. */
 bool memory_claim_bitmap(struct memory_map *,uint64_t *physical);
 bool memory_claim_cache_pools(struct memory_map *);
+bool memory_claim_user_pool(struct memory_map *);
 /* Initialize once on the boot CPU, before publishing the allocator. */
 bool pages_init(const struct memory_map *map,void *bitmap,size_t bytes);
 /* Boot CPU only, after the shared MMU profile is active and before CPU_ON.
@@ -61,7 +62,7 @@ bool page_free(uint64_t physical);
 /* The caller owns the entire run. Validate all pages before freeing any. */
 bool page_free_run(uint64_t physical,unsigned count);
 struct page_stats pages_stats(void);
-void memory_boot_init(uintptr_t dtb,bool cache_requested);
+void memory_boot_init(uintptr_t dtb,bool cache_requested,bool cache_user);
 bool memory_boot_map(struct memory_map *out);
 void memory_print_info(void);
 void memory_print_map(void);

@@ -47,6 +47,18 @@ bool memory_claim_cache_pools(struct memory_map *map)
     return true;
 }
 
+bool memory_claim_user_pool(struct memory_map *map)
+{
+    if (!map || !map->pools[PAGE_POOL_HEAP].size || !map->pools[PAGE_POOL_DMA].size ||
+        map->pools[PAGE_POOL_USER].size) { return false; }
+    const uint64_t bytes=PAGE_POOL_USER_PAGES*PAGE_SIZE;
+    uint64_t base;
+    if (!claim_arena(map,bytes,PAGE_POOL_ALIGNMENT_PAGES*PAGE_SIZE,PMM_ADDRESS_LIMIT,
+                     "write-back EL0 pool",&base)) { return false; }
+    map->pools[PAGE_POOL_USER]=(struct memory_range){base,bytes};
+    return true;
+}
+
 bool memory_reserve(struct memory_map *map, uint64_t base, uint64_t size, const char *reason)
 {
     if (!map || !size || base > UINT64_MAX-size || !reason ||

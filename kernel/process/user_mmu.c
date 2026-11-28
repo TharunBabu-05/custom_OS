@@ -1,4 +1,4 @@
-/* AArch64 4 KiB stage-1 user leaves, Normal-NC AttrIndx 1. See Arm DDI0487
+/* AArch64 4 KiB stage-1 user leaves, Normal-NC AttrIndx 1 or WB AttrIndx 2. See Arm DDI0487
  * stage-1 table descriptors: AP=01 EL0 RW, AP=11 EL0 RO; PXN denies EL1
  * execution of user pages, UXN denies EL0 execution of data/stack pages. */
 #include "user_mmu.h"
@@ -26,17 +26,24 @@ static bool allows(uint64_t va,enum user_page_kind kind)
     if (vm_page(va)) { return kind==USER_PAGE_RO || kind==USER_PAGE_RW; }
     return va<USER_STACK_BASE || kind==USER_PAGE_RW;
 }
-static uint64_t flags(enum user_page_kind kind)
+static uint64_t flags(enum user_page_kind kind,bool writeback)
 {
-    return 3ULL|AF|NG|PXN|(3ULL<<8)|(1ULL<<2)|(1ULL<<6)|
+    return 3ULL|AF|NG|PXN|(3ULL<<8)|((writeback ? 2ULL : 1ULL)<<2)|(1ULL<<6)|
         (kind==USER_PAGE_RW ? UXN : (1ULL<<7)|(kind==USER_PAGE_RO ? UXN : 0));
 }
-enum user_mmu_result user_mmu_build(struct user_tables *out,uint64_t physical,
-    const uint64_t root[512],const struct user_mapping *maps,unsigned count)
+static bool in_pool(struct memory_range pool,uint64_t base)
+{ return base>=pool.base && pool.size>=PAGE && base-pool.base<=pool.size-PAGE; }
+enum user_mmu_result user_mmu_build_cached(struct user_tables *out,uint64_t physical,
+    const uint64_t root[512],const struct user_mapping *maps,unsigned count,struct memory_range writeback)
 {
     if (!out) { return USER_MMU_ARGUMENT; }out->ready=false;
     if (!root || !maps || !count || count>USER_MAPPING_LIMIT) { return USER_MMU_ARGUMENT; }
     if (!physical_page(physical) || physical>ADDRESS_MASK-(USER_TABLE_PAGES-1)*PAGE) { return USER_MMU_ADDRESS; }
+    if (writeback.size && (!physical_page(writeback.base) || !aligned(writeback.size) ||
+        writeback.size-PAGE>ADDRESS_MASK-writeback.base ||
+        (physical<writeback.base+writeback.size && writeback.base<physical+USER_TABLE_PAGES*PAGE))) {
+        return USER_MMU_ADDRESS;
+    }
     /* A private root cannot hide an existing kernel range. The existing
      * identity profile maps RAM/devices below this otherwise-empty slot. */
     if (root[ROOT_SLOT]) { return USER_MMU_COLLISION; }
@@ -47,7 +54,8 @@ enum user_mmu_result user_mmu_build(struct user_tables *out,uint64_t physical,
     for (unsigned i=0;i<count;++i) {
         const struct user_mapping *m=&checked[i];
         if (!user_page(m->virtual_address) || !physical_page(m->physical) ||
-            (m->physical>=physical && m->physical-physical<USER_TABLE_PAGES*PAGE)) { return USER_MMU_ADDRESS; }
+            (m->physical>=physical && m->physical-physical<USER_TABLE_PAGES*PAGE) ||
+            (writeback.size && !in_pool(writeback,m->physical))) { return USER_MMU_ADDRESS; }
         if (m->kind!=USER_PAGE_RX && m->kind!=USER_PAGE_RO && m->kind!=USER_PAGE_RW) { return USER_MMU_PERMISSION; }
         if (!allows(m->virtual_address,m->kind)) { return USER_MMU_PERMISSION; }
         for (unsigned j=0;j<i;++j) {
@@ -58,9 +66,14 @@ enum user_mmu_result user_mmu_build(struct user_tables *out,uint64_t physical,
     out->entries[0][ROOT_SLOT]=(physical+PAGE)|3;
     out->entries[1][0]=(physical+2*PAGE)|3;
     for (unsigned i=0;i<count;++i) {
-        const struct user_mapping *m=&checked[i];out->entries[2][(m->virtual_address>>12)&511]=m->physical|flags(m->kind);
+        const struct user_mapping *m=&checked[i];out->entries[2][(m->virtual_address>>12)&511]=m->physical|flags(m->kind,writeback.size!=0);
     }
-    out->physical=physical;out->ready=true;return USER_MMU_OK;
+    out->physical=physical;out->writeback=writeback;out->ready=true;return USER_MMU_OK;
+}
+enum user_mmu_result user_mmu_build(struct user_tables *out,uint64_t physical,
+    const uint64_t root[512],const struct user_mapping *maps,unsigned count)
+{
+    return user_mmu_build_cached(out,physical,root,maps,count,(struct memory_range){0});
 }
 bool user_mmu_lookup(const struct user_tables *t,uint64_t va,struct user_translation *out)
 {
@@ -68,11 +81,12 @@ bool user_mmu_lookup(const struct user_tables *t,uint64_t va,struct user_transla
     if (t->physical>ADDRESS_MASK-(USER_TABLE_PAGES-1)*PAGE ||
         t->entries[0][ROOT_SLOT]!=((t->physical+PAGE)|3) || t->entries[1][0]!=((t->physical+2*PAGE)|3)) { return false; }
     uint64_t raw=t->entries[2][(va>>12)&511],attributes=raw&~ADDRESS_MASK;
+    uint64_t base=raw&ADDRESS_MASK;
+    if (!physical_page(base) || (t->writeback.size && !in_pool(t->writeback,base))) { return false; }
     const enum user_page_kind kinds[]={USER_PAGE_RX,USER_PAGE_RO,USER_PAGE_RW};
     for (unsigned i=0;i<3;++i) {
         if (!allows(va,kinds[i])) { continue; }
-        if (attributes==flags(kinds[i])) {
-            uint64_t base=raw&ADDRESS_MASK;if (!physical_page(base)) { return false; }
+        if (attributes==flags(kinds[i],t->writeback.size!=0)) {
             *out=(struct user_translation){base+(va&(PAGE-1)),raw,kinds[i]};return true;
         }
     }return false;

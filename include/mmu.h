@@ -51,13 +51,15 @@ void mmu_invalidate_asid(uint8_t asid);
 void mmu_tlb_sync(void);
 bool mmu_dma_compatible(void);
 bool mmu_dma_buffer(uint64_t physical,size_t bytes);
+bool mmu_user_page(uint64_t physical);
 /* Only the exclusively owned WB scratch page is eligible. While active,
  * callers must serialize device ownership and keep boot-CPU IRQs masked. */
 unsigned mmu_dma_cache_begin(uint64_t physical);
 void mmu_dma_cache_handoff(uint64_t physical,unsigned stride);
 void mmu_dma_cache_receive(uint64_t physical,unsigned stride);
 void mmu_dma_cache_end(uint64_t physical,unsigned stride,bool quiesced);
-/* Publish executable bytes copied through the EL0 image's NC backing. */
+/* Clean a loaded WB executable page, then publish the image before dispatch. */
+void mmu_clean_user_code(uint64_t physical);
 void mmu_publish_user_code(void);
 void mmu_setup(const char *board,uintptr_t dtb,bool cache_text);
 bool mmu_command(const char *line);

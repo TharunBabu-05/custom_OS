@@ -7,7 +7,7 @@ static struct memory_map boot_map;
 static const char *status="not initialized";
 static bool map_valid;
 static uint64_t bitmap_address;
-void memory_boot_init(uintptr_t dtb,bool cache_requested)
+void memory_boot_init(uintptr_t dtb,bool cache_requested,bool cache_user)
 {
     /* Firmware-provided pointer is trusted to reference readable RAM. The
      * reader bounds every DTB section against this 2 MiB early-boot contract. */
@@ -28,6 +28,8 @@ void memory_boot_init(uintptr_t dtb,bool cache_requested)
     if (!memory_claim_bitmap(&boot_map,&bitmap_address)) { status="no safe RAM arena for page bitmap; allocator disabled";return; }
     if (cache_requested && !memory_claim_cache_pools(&boot_map)) {
         console_write("Write-back profile unavailable: could not reserve both pools. Using default RAM profile.\n");
+    } else if (cache_user && !memory_claim_user_pool(&boot_map)) {
+        console_write("EL0 cache pool unavailable. Using the kernel text and heap cache profile.\n");
     }
     if (!pages_init(&boot_map,(void *)(uintptr_t)bitmap_address,PMM_BITMAP_BYTES)) { status="unsupported or exhausted usable RAM; allocator disabled"; return; }
     status="ready";

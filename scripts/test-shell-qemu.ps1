@@ -3,7 +3,7 @@
 param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]$Smoke,[switch]$Stdio,[switch]$Pipes,[switch]$Data2,[switch]$Data4,[switch]$Backup,[switch]$Rename,[switch]$Directories,[switch]$TreeRestore,[switch]$Replace,[switch]$Exec,[switch]$Environment,[switch]$Profiles,[switch]$UserMemory,[switch]$UserAllocator,[switch]$ProcessControl,[switch]$ShellJobs,
       [switch]$Data4Backup,[switch]$Startup,[switch]$DataRecovery,[switch]$DataHistory,[switch]$StorageApps,[string]$RepositoryPin,[switch]$LongShell,[switch]$MemoryPressure,[switch]$PeripheralIrq,[switch]$Reboot,[switch]$TwoJobs,[switch]$CommandLists,[switch]$Extents,[switch]$AppLifecycle,[switch]$NetworkWorker,[switch]$UdpSockets,[switch]$TcpSockets,[switch]$TrustTime,[switch]$PinnedCert,[switch]$TlsTranscript,[switch]$PackageDownload,[string]$ExpectedTreeBackup,
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
-      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText)
+      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -62,16 +62,17 @@ function Session([string]$Disk,[string]$Name,[string]$Cpu,[string]$Virt,[object[
         Write-Output "PASS: $Name"
     } finally { if ($started -and !$p.HasExited) { $p.Kill();$p.WaitForExit() };$p.Dispose() }
 }
-if ($CacheProfile -or $CachedText) {
-    $argsWb=if ($CachedText) { 'ouros.cache=wb-text' } else { 'ouros.cache=wb' }
+if ($CacheProfile -or $CachedText -or $CachedUser) {
+    $argsWb=if ($CachedUser) { 'ouros.cache=wb-user' } elseif ($CachedText) { 'ouros.cache=wb-text' } else { 'ouros.cache=wb' }
     $marker='write-back-profile-retained'
-    $profile=if ($CachedText) { 'Cache profile=write-back kernel text and heap D-cache=on I-cache=on' }
+    $profile=if ($CachedUser) { 'Cache profile=write-back EL0, kernel text and heap D-cache=on I-cache=on' }
+        elseif ($CachedText) { 'Cache profile=write-back kernel text and heap D-cache=on I-cache=on' }
         else { 'Cache profile=write-back heap D-cache=on I-cache=off' }
-    $suite=if ($CachedText) { 'cached-text' } else { 'cache-profile' }
+    $suite=if ($CachedUser) { 'cached-user' } elseif ($CachedText) { 'cached-text' } else { 'cache-profile' }
     $extraActions=@()
     $extraExpected=@()
     $restores=2
-    if ($CachedText) {
+    if ($CachedText -or $CachedUser) {
         $scalarBatch='appmulti -t 10 /boot/EXECCHK.ELF /boot/LIMCHK.ELF /boot/TMRCHK.ELF /boot/TMRCHK.ELF'
         $extraActions=@('mmuinfo','appmulti -t 0 /boot/SPIN.ELF /boot/SPIN.ELF',
             'appmulti -t 31 /boot/SPIN.ELF /boot/SPIN.ELF',@{Text=$scalarBatch;Delay=3200})
@@ -81,6 +82,11 @@ if ($CacheProfile -or $CachedText) {
             'budget_seconds=10')
         ++$restores
     }
+    if ($CachedUser) {
+        $vmActions=@(@{Text='run /boot/PAGECHK.ELF';Delay=1700},@{Text='run /boot/CORECHK.ELF';Delay=6000})
+        $extraExpected+=@('PASS: demand-zero pages, syscall fault-in, quota, protection and cleanup.',
+            'PASS: core IPC, descriptor transfer, blocking, signals, fault reports and virtual memory.')
+    } else { $vmActions=@() }
     $bootHash=Range-Hash $source 0 (260096L*512)
     foreach ($cpu in @(@('cortex-a53','off'),@('cortex-a76','on'))) {
         $name="$suite-$($cpu[0])"
@@ -94,7 +100,9 @@ if ($CacheProfile -or $CachedText) {
                 @{Text='smpmem 16';Delay=1600},
                 @{Text='appmulti /boot/HEAPCHK.ELF /boot/HEAPCHK.ELF';Delay=2500}
             )+$extraActions+@(
-                'appshell',"write /data/cachechk.txt $marker",'cat /data/cachechk.txt','exit',
+                'appshell'
+            )+$vmActions+@(
+                "write /data/cachechk.txt $marker",'cat /data/cachechk.txt','exit',
                 'smptlb map','smpirq off','smpstop','storagetest','datacheck','cacheinfo','fileinfo','pwd','halt'
             )
             $expected=@($profile,'PASS: cache benchmark verified data, DMA exclusion and scratch release.',
@@ -105,12 +113,19 @@ if ($CacheProfile -or $CachedText) {
                 'PASS: read-only storage','matches_mounted=yes','Open files: 0/16')+$extraExpected
             Session $disk $name $cpu[0] $cpu[1] $actions $expected $restores $argsWb $false $false $false 4 $false 12
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
-            if ($CachedText) {
+            if ($CachedText -or $CachedUser) {
                 $scalarLog=[regex]::Match($log,'(?s)> '+[regex]::Escape($scalarBatch)+'\r?\n(.*?)App resources restored; monitor ready\.').Groups[1].Value
                 if ($scalarLog -notmatch 'worker_syscalls=[1-9]\d* worker_svc_mask=0x0+f' -or
                     [regex]::Matches($scalarLog,'path=/boot/(EXECCHK|LIMCHK|TMRCHK)\.ELF state=exited code=0').Count -ne 4 -or
                     [regex]::Matches($log,'Usage: appmulti \[-t 1\.\.30\]').Count -ne 2) {
                     throw "$name cached instructions or batch timeout checks differed"
+                }
+            }
+            if ($CachedUser) {
+                $userFree=@([regex]::Matches($log,'EL0 pool WB base=0x\w+ pages=1024 free=(\d+)') |
+                    ForEach-Object { [int]$_.Groups[1].Value })
+                if ($userFree.Count -ne 3 -or ($userFree | Where-Object { $_ -ne 1024 })) {
+                    throw "$name EL0 backing pool accounting differed"
                 }
             }
             $free=@([regex]::Matches($log,'DMA pool NC base=0x\w+ pages=128 free=(\d+)') |

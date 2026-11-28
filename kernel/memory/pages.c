@@ -70,7 +70,8 @@ static bool admit_pool(const struct memory_map *map,unsigned index)
 {
     struct memory_range r=map->pools[index];
     if (!r.size) { return !r.base; }
-    if (!r.base || r.base%(PAGE_POOL_ALIGNMENT_PAGES*PAGE_SIZE) || r.size!=PAGE_POOL_PAGES*PAGE_SIZE ||
+    unsigned pages=index==PAGE_POOL_USER ? PAGE_POOL_USER_PAGES : PAGE_POOL_PAGES;
+    if (!r.base || r.base%(PAGE_POOL_ALIGNMENT_PAGES*PAGE_SIZE) || r.size!=pages*PAGE_SIZE ||
         r.base>PMM_ADDRESS_LIMIT-r.size || (index && r.base==pools[0].base)) { return false; }
     bool present=false;
     for (unsigned i=0;i<map->ram_count;++i) { present|=contains(map->ram[i],r.base,r.size); }
@@ -92,7 +93,8 @@ bool pages_init(const struct memory_map *map,void *bitmap,size_t bytes)
     for (unsigned i=0;i<PAGE_POOL_COUNT;++i) { pools[i]=(struct memory_range){0}; }
     if (!bitmap || ((uintptr_t)bitmap&7) || bytes<PMM_BITMAP_BYTES || !map || !map->ram_count || map->ram_count > MEMORY_MAX_RAM ||
         map->reserved_count > MEMORY_MAX_RESERVED ||
-        (!!map->pools[PAGE_POOL_DMA].size!=!!map->pools[PAGE_POOL_HEAP].size)) { return false; }
+        (!!map->pools[PAGE_POOL_DMA].size!=!!map->pools[PAGE_POOL_HEAP].size) ||
+        (map->pools[PAGE_POOL_USER].size && !map->pools[PAGE_POOL_HEAP].size)) { return false; }
     /* Input must be normalized; reject overlap instead of double-counting it. */
     uint64_t previous_end=0, total=0;
     for (unsigned i=0; i<map->ram_count; ++i) {
@@ -129,11 +131,15 @@ bool pages_init(const struct memory_map *map,void *bitmap,size_t bytes)
     stats.ready=stats.free_pages != 0;
     return stats.ready;
 }
-_Static_assert(PAGE_POOL_PAGES%64==0 && PAGE_POOL_ALIGNMENT_PAGES%64==0,"page pools cover whole bitmap words");
+_Static_assert(PAGE_POOL_PAGES%64==0 && PAGE_POOL_USER_PAGES%64==0 &&
+               PAGE_POOL_ALIGNMENT_PAGES%64==0,"page pools cover whole bitmap words");
 static bool reserved_word(size_t word)
 {
     uint64_t base=(uint64_t)word*64*PAGE_SIZE;
-    return contains(pools[PAGE_POOL_DMA],base,PAGE_SIZE) || contains(pools[PAGE_POOL_HEAP],base,PAGE_SIZE);
+    for (unsigned i=0;i<PAGE_POOL_COUNT;++i) {
+        if (contains(pools[i],base,PAGE_SIZE)) { return true; }
+    }
+    return false;
 }
 static bool allocate_one(uint64_t *physical)
 {
