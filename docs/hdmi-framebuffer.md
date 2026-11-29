@@ -9,10 +9,20 @@ the Pi 5 case where firmware places scanout in the gap at the top
 of the first GiB. The HDMI commands require the verified MMU
 mapping. [Simple framebuffer binding](https://www.kernel.org/doc/Documentation/devicetree/bindings/display/simple-framebuffer.yaml) · [Pi 5 firmware notes](https://github.com/raspberrypi/rpi-eeprom/blob/master/firmware-2712/release-notes.md)
 
-The driver renders RGB565 and common 32-bit RGB/BGR modes with
-the public-domain Basic Latin font8x8. The text mirror wraps and
-scrolls within an 80-column by 25-row maximum viewport.
+The driver renders RGB565 and common 32-bit RGB/BGR modes. The console uses
+8×16 cells at normal display sizes by doubling the rows of the public-domain
+Basic Latin bitmap. It uses the full firmware-provided mode, so a 1920×1080
+framebuffer reports 240 columns and 67 rows. A RAM text shadow stores glyphs
+and colors. The driver redraws changed cells when scrolling and avoids
+reading scanout pixels. It uses write-back memory for the shadow when the
+cache profile provides it. `fboff` returns the shadow pages to the allocator.
 [Font source](https://github.com/dhepper/font8x8/blob/master/font8x8_basic.h)
+
+The HDMI text mirror supports ANSI cursor positioning, relative movement,
+save and restore, line and screen erasure, and 16 foreground and background
+colors. `fbansi` draws a red label and a green label on separate rows through
+the ordinary console output path. Scrollback and a full-screen editor remain
+future work. [ECMA-48 control functions](https://ecma-international.org/publications-and-standards/standards/ecma-48/)
 
 On a Pi 5 USB boot with a usable firmware framebuffer and
 `ouros.startup=shell`, startup enables the framebuffer and scans the
@@ -69,13 +79,17 @@ Now run the console mirror test.
 
 ```text
 fbon
+fbinfo
+fbansi
 echo HDMI mirror check
 fboff
 echo UART check
 ```
 
-The first echo should appear on HDMI and in PuTTY. The last echo should
-appear in PuTTY.
+The second `fbinfo` shows the text dimensions and shadow page count.
+`fbansi` should place the two colored labels at the top of the display.
+The first echo should appear on HDMI and in PuTTY. The last echo appears
+on UART after the mirror is disabled.
 
 ## Local verification
 
@@ -85,10 +99,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-framebuffer.ps1
 ```
 
 The native tests check the Pi scanout gap, rejection of conflicting
-memory, RGB565 and both 32-bit channel orders, padded strides, text
-editing, wrapping and scrolling. The Cortex-A53 and Cortex-A76 QEMU
-tests capture guest memory after the test pattern and after mirroring,
-with guards around the framebuffer. The MMU and package-download
+memory, RGB565 and both 32-bit channel orders, padded strides, shadow
+scrolling and ANSI text behavior. The Cortex-A53 and Cortex-A76 QEMU
+tests capture guest memory after the test pattern, ANSI output and normal
+mirroring, with guards around the framebuffer. The MMU and package-download
 regressions passed on both QEMU profiles. The updater passed preview,
 apply and rollback on scratch files. QEMU also verified shell input and
 keyboard reconnect with a live USB boot drive. Raspberry Pi HDMI scanout

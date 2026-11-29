@@ -12,15 +12,22 @@ struct fb_mode {
 struct fb_terminal {
     struct fb_mode mode;
     volatile unsigned char *pixels;
-    unsigned columns,rows,x,y,scale;
+    uint16_t *cells;
+    unsigned columns,rows,x,y,top,glyph_height,saved_x,saved_y;
+    unsigned foreground,background;
+    bool bright,reverse;
     bool wrap;
+    enum { FB_TEXT,FB_ESC,FB_CSI } escape;
+    unsigned arguments[8],argument;
+    bool ignore_csi;
 };
 
 bool fb_mode_valid(const struct fb_mode *);
 const char *fb_format_name(enum fb_format);
 enum fb_result fb_discover(const void *dtb,size_t bytes,struct fb_mode *);
 bool fb_claim(const struct fb_mode *,struct memory_map *,bool pi5);
-bool fb_terminal_attach(struct fb_terminal *,const struct fb_mode *,volatile void *pixels);
+size_t fb_terminal_cells(const struct fb_mode *);
+bool fb_terminal_attach(struct fb_terminal *,const struct fb_mode *,volatile void *pixels,uint16_t *cells,size_t capacity);
 void fb_terminal_pattern(struct fb_terminal *);
 void fb_terminal_clear(struct fb_terminal *);
 void fb_terminal_putc(struct fb_terminal *,char);

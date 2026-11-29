@@ -6,6 +6,7 @@ static struct fb_mode mode;
 static struct fb_terminal terminal;
 static enum fb_result status;
 static bool mirrored;
+static unsigned shadow_pages;
 
 void framebuffer_boot_init(const void *dtb,size_t bytes,struct memory_map *map)
 {
@@ -42,11 +43,41 @@ void framebuffer_console_clear_outputs(void)
 bool framebuffer_console_start(void)
 {
     if (mirrored) { return true; }
-    if (status!=FB_READY || !mmu_dma_buffer(mode.base,(size_t)mode.size) || !mmu_enabled() ||
-        !fb_terminal_attach(&terminal,&mode,(void *)(uintptr_t)mode.base)) { return false; }
+    if (shadow_pages || status!=FB_READY || !mmu_dma_buffer(mode.base,(size_t)mode.size) || !mmu_enabled()) { return false; }
+    size_t cells=fb_terminal_cells(&mode);
+    unsigned pages=(unsigned)((cells*sizeof(uint16_t)+PAGE_SIZE-1)/PAGE_SIZE);
+    uint64_t backing=0;
+    /* Use write-back RAM when the cache profile provides it. The NC
+     * profile can still keep the shadow in general RAM. */
+    bool allocated=page_pool_range(PAGE_POOL_HEAP).size ?
+        page_pool_alloc(PAGE_POOL_HEAP,pages,(struct memory_range){0,PMM_ADDRESS_LIMIT},&backing) :
+        page_alloc_run(pages,&backing);
+    if (!allocated) {
+        console_write("HDMI console unavailable: could not allocate the text shadow.\n");
+        return false;
+    }
+    if (!fb_terminal_attach(&terminal,&mode,(void *)(uintptr_t)mode.base,(void *)(uintptr_t)backing,cells)) {
+        (void)page_free_run(backing,pages);
+        return false;
+    }
+    shadow_pages=pages;
     fb_terminal_clear(&terminal);
     mirrored=true;
     return true;
+}
+
+static void stop_mirror(void)
+{
+    mirrored=false;
+    if (!shadow_pages) { return; }
+    uint64_t backing=(uintptr_t)terminal.cells;
+    for (unsigned i=0;i<shadow_pages;++i) { (void)page_zero(backing+i*PAGE_SIZE); }
+    if (!page_free_run(backing,shadow_pages)) {
+        console_write("HDMI console shadow release failed.\n");
+        return;
+    }
+    shadow_pages=0;
+    terminal=(struct fb_terminal){0};
 }
 
 static bool same(const char *a,const char *b)
@@ -66,13 +97,23 @@ static void information(void)
     console_write(" stride=");console_u64(mode.stride);
     console_write(" base=");console_hex(mode.base);console_write(" bytes=");console_u64(mode.size);
     console_write(mirrored ? " mirror=on\n" : " mirror=off\n");
+    if (mirrored) {
+        console_write("HDMI text columns=");console_u64(terminal.columns);
+        console_write(" rows=");console_u64(terminal.rows);
+        console_write(" shadow_pages=");console_u64(shadow_pages);console_write("\n");
+    }
 }
 
 bool framebuffer_command(const char *line)
 {
     if (same(line,"fbinfo")) { information();return true; }
+    if (same(line,"fbansi")) {
+        if (!mirrored) { console_write("Enable the HDMI console with fbon first.\n");return true; }
+        console_write("\033[2J\033[H\033[91mRED\033[0m\033[2;1H\033[92mGREEN\033[0m\033[K\n");
+        return true;
+    }
     if (same(line,"fboff")) {
-        mirrored=false;console_write("HDMI console mirror off.\n");return true;
+        stop_mirror();console_write("HDMI console mirror off.\n");return true;
     }
     bool pattern=same(line,"fbtest");
     if (!pattern && !same(line,"fbon")) { return false; }
@@ -81,9 +122,9 @@ bool framebuffer_command(const char *line)
         console_write("Framebuffer requires the verified MMU mapping. Use mmuinit.\n");return true;
     }
     if (pattern) {
-        if (!fb_terminal_attach(&terminal,&mode,(void *)(uintptr_t)mode.base)) { return true; }
-        mirrored=false;
-        fb_terminal_pattern(&terminal);
+        stop_mirror();
+        struct fb_terminal bars={.mode=mode,.pixels=(void *)(uintptr_t)mode.base};
+        fb_terminal_pattern(&bars);
         __asm__ volatile("dsb oshst" ::: "memory");
         console_write("Framebuffer test drawn. Look for red, green, blue and white bars.\n");
     } else if (framebuffer_console_start()) {

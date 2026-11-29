@@ -71,7 +71,19 @@ struct process {
     bool fp_used;
     struct fp_state fp;
 };
-static struct process tasks[PROCESS_LIMIT];
+_Static_assert(sizeof(struct process)<=HEAP_MAX_ALLOCATION,"process record must fit a kernel heap allocation");
+static struct process *tasks[PROCESS_LIMIT];
+/* Retain monitor/test results after the foreground allocations are freed. */
+static struct process_report {
+    enum status status;
+    int code;
+    char path[RAMFS_PATH_MAX];
+    uint64_t calls,dispatches,sleeps,wakes,lines,execs;
+    unsigned heap_live,heap_peak;
+    uint64_t heap_allocations,heap_frees;
+    bool has_exception;
+    struct uos_fault_info fault;
+} reports[PROCESS_LIMIT];
 struct ipc_listener { uint64_t token,owner;char name[UOS_PORT_NAME_MAX+1]; };
 struct ipc_link { uint64_t token,listener,client;bool accepted; };
 static struct ipc_listener listeners[UOS_PORT_MAX];
@@ -493,10 +505,27 @@ static void fp_forget(struct process *p)
     p->fp_used=false;zero(&p->fp,sizeof(p->fp));
 }
 static struct process *task_at(unsigned slot)
-{ return slot<PROCESS_LIMIT ? &tasks[slot] : services[slot-PROCESS_LIMIT].task; }
+{
+    if (slot<PROCESS_LIMIT) { return tasks[slot]; }
+    return slot<SCHEDULE_LIMIT ? services[slot-PROCESS_LIMIT].task : NULL;
+}
+static struct process *allocate_task(unsigned slot)
+{
+    struct process *p=kmalloc(sizeof(*p));
+    if (p) { tasks[slot]=p; }
+    return p;
+}
+static bool free_task(unsigned slot)
+{
+    struct process *p=tasks[slot];
+    if (fp_hw==p) { fp_release(); }
+    tasks[slot]=NULL;
+    return kfree(p);
+}
 static unsigned foreground_slot(const struct process *p)
 {
-    for (unsigned i=0;i<PROCESS_LIMIT;++i) { if (p==&tasks[i]) { return i; } }
+    if (!p) { return PROCESS_LIMIT; }
+    for (unsigned i=0;i<PROCESS_LIMIT;++i) { if (p==tasks[i]) { return i; } }
     return PROCESS_LIMIT;
 }
 static unsigned scheduled_slots(void)
@@ -575,7 +604,7 @@ static int64_t system_stats(struct process *caller,uint64_t output,uint64_t byte
 _Static_assert(PROCESS_LIMIT+1==UOS_PROCESS_MAX_V3,"snapshot includes the service slot");
 _Static_assert((unsigned)SCHEDULE_LIMIT==(unsigned)UOS_PROCESS_MAX_V4,"snapshot includes all service slots");
 _Static_assert(PROCESS_LIMIT==UOS_PIPE_STAGES+1,"pipeline and parent capacity");
-static uint64_t process_pid(const struct process *p) { return p->owner ? (p->owner&~(1ULL<<63))+1 : 0; }
+static uint64_t process_pid(const struct process *p) { return p && p->owner ? (p->owner&~(1ULL<<63))+1 : 0; }
 static unsigned public_state(const struct process *p)
 {
     switch (p->status) {
@@ -592,21 +621,21 @@ static unsigned public_state(const struct process *p)
 }
 static bool is_child(unsigned parent,const struct process *child)
 {
-    return parent<PROCESS_LIMIT && child->status!=UNUSED && child->parent==parent;
+    return parent<PROCESS_LIMIT && child && child->status!=UNUSED && child->parent==parent;
 }
 static struct process *child_of(const struct process *p,uint64_t pid)
 {
     unsigned parent=foreground_slot(p);
     if (parent==PROCESS_LIMIT || (channel.active && parent==channel.parent)) { return NULL; }
     for (unsigned i=0;i<total;++i) {
-        if (is_child(parent,&tasks[i]) && process_pid(&tasks[i])==pid) { return &tasks[i]; }
+        if (is_child(parent,tasks[i]) && process_pid(tasks[i])==pid) { return tasks[i]; }
     }
     return NULL;
 }
 static struct process *owned_child(uint64_t pid) { return child_of(task_at(current),pid); }
 static bool has_children(void)
 {
-    for (unsigned i=0;i<total;++i) { if (is_child(current,&tasks[i])) { return true; } }
+    for (unsigned i=0;i<total;++i) { if (is_child(current,tasks[i])) { return true; } }
     return false;
 }
 static int64_t scheduling_call(struct process *p,struct exception_frame *f)
@@ -652,7 +681,7 @@ static struct uos_fault_info stop_info(const struct process *p)
 static struct uos_process_event describe_event(const struct process *p,unsigned event)
 {
     bool service=foreground_slot(p)==PROCESS_LIMIT;
-    uint64_t parent=p->parent<total ? process_pid(&tasks[p->parent]) : 0;
+    uint64_t parent=p->parent<total ? process_pid(tasks[p->parent]) : 0;
     unsigned role=service ? UOS_PROCESS_ROLE_SERVICE : p->pipe_stage ? UOS_PROCESS_ROLE_PIPE :
                   parent ? UOS_PROCESS_ROLE_CHILD : UOS_PROCESS_ROLE_ROOT;
     struct uos_fault_info stop=stop_info(p);
@@ -721,7 +750,7 @@ static int64_t process_snapshot(struct process *p,uint64_t address,uint64_t byte
         }
         ++count;
         e->pid=process_pid(source);
-        if (source->parent<total && tasks[source->parent].status!=UNUSED) { e->parent_pid=process_pid(&tasks[source->parent]); }
+        if (source->parent<total) { e->parent_pid=process_pid(tasks[source->parent]); }
         e->state=public_state(source);e->syscalls=source->calls;e->dispatches=source->dispatches;e->heap_pages=source->heap.live;
         if (!live(source)) { e->exit_code=source->code; }
         e->flags=(i==current ? UOS_PROCESS_SELF : 0) | (source==owned_child(e->pid) ? UOS_PROCESS_CHILD : 0) |
@@ -773,22 +802,22 @@ static void input_clear(void)
 }
 static unsigned terminal_owner(void)
 {
-    if (!interactive || !live(&tasks[0])) { return PROCESS_LIMIT; }
+    if (!interactive || !live(tasks[0])) { return PROCESS_LIMIT; }
     unsigned owner=0;
-    while (owner<total && tasks[owner].status==CHILD_WAIT && !tasks[owner].stdin_handle) {
-        owner=tasks[owner].wait_child;
+    while (owner<total && tasks[owner] && tasks[owner]->status==CHILD_WAIT && !tasks[owner]->stdin_handle) {
+        owner=tasks[owner]->wait_child;
     }
     return owner;
 }
 static bool terminal_can_read(const struct process *p)
 {
-    if (!interactive || channel.active || !live(&tasks[0])) { return false; }
+    if (!interactive || channel.active || !live(tasks[0])) { return false; }
     unsigned slot=foreground_slot(p);
     /* A descendant may prepare a read early. Only the current terminal
      * owner consumes input, and redirected stdin ends the delegation. */
-    while (slot<total && !tasks[slot].stdin_handle) {
+    while (slot<total && tasks[slot] && !tasks[slot]->stdin_handle) {
         if (slot==0) { return true; }
-        slot=tasks[slot].parent;
+        slot=tasks[slot]->parent;
     }
     return false;
 }
@@ -798,8 +827,8 @@ static void terminal_deadlines(uint64_t now)
 {
     unsigned owner=terminal_owner();
     for (unsigned i=0;i<total;++i) {
-        struct process *p=&tasks[i];
-        if (!p->terminal_idle || !live(p)) { continue; }
+        struct process *p=tasks[i];
+        if (!live(p) || !p->terminal_idle) { continue; }
         bool waiting=i==owner && p->status==INPUT_WAIT;
         if (p->terminal_idle_since) {
             if (waiting) { continue; }
@@ -843,7 +872,7 @@ static int64_t pipe_transfer(struct process *p,bool reading,bool *blocked)
 static void pipeline_cancel(void)
 {
     for (unsigned i=0;i<channel.count;++i) {
-        struct process *p=&tasks[channel.slots[i]];
+        struct process *p=tasks[channel.slots[i]];
         if (live(p)) { stop_process(p,CANCELLED,130,UOS_SIGINT); }
     }
 }
@@ -851,30 +880,30 @@ static void pipeline_cancel(void)
 static void pipeline_refresh(void)
 {
     if (!channel.active) { return; }
-    struct process *parent=&tasks[channel.parent];
+    struct process *parent=tasks[channel.parent];
     if (!live(parent)) { pipeline_cancel(); }
     for (unsigned i=0;i+1<channel.count;++i) {
         struct byte_pipe *ring=&channel.rings[i];
-        if (!live(&tasks[channel.slots[i]]) && ring->writer) { byte_pipe_close_writer(ring); }
-        if (!live(&tasks[channel.slots[i+1]]) && ring->reader) { byte_pipe_close_reader(ring); }
+        if (!live(tasks[channel.slots[i]]) && ring->writer) { byte_pipe_close_writer(ring); }
+        if (!live(tasks[channel.slots[i+1]]) && ring->reader) { byte_pipe_close_reader(ring); }
     }
     for (unsigned round=0;round<2;++round) {
         for (unsigned i=0;i<channel.count;++i) {
-            struct process *p=&tasks[channel.slots[i]];
+            struct process *p=tasks[channel.slots[i]];
             if (p->status!=PIPE_READ_WAIT && p->status!=PIPE_WRITE_WAIT) { continue; }
             bool blocked;int64_t result=pipe_transfer(p,p->status==PIPE_READ_WAIT,&blocked);
             if (!blocked) { p->context.x[0]=(uint64_t)result;p->status=READY;p->pipe_bytes=0;zero(p->pipe_buffer,sizeof(p->pipe_buffer)); }
         }
     }
-    for (unsigned i=0;i<channel.count;++i) { if (live(&tasks[channel.slots[i]])) { return; } }
-    pipe_left_code=tasks[channel.slots[0]].code;pipe_right_code=tasks[channel.slots[channel.count-1]].code;
+    for (unsigned i=0;i<channel.count;++i) { if (live(tasks[channel.slots[i]])) { return; } }
+    pipe_left_code=tasks[channel.slots[0]]->code;pipe_right_code=tasks[channel.slots[channel.count-1]]->code;
     int result=0;
     bool clean=true;
     for (unsigned i=0;i<channel.count;++i) {
-        struct process *stage=&tasks[channel.slots[i]];
+        struct process *stage=tasks[channel.slots[i]];
         if (stage->code) { result=stage->code; }
         if (!reap_process(stage)) { clean=false; }
-        stage->status=UNUSED;
+        if (!free_task(channel.slots[i])) { clean=false; }
     }
     if (channel.cancelled) { result=130; }
     if (!clean) { child_cleanup_failed=true;result=126; }
@@ -885,24 +914,26 @@ static void pipeline_refresh(void)
 static int collect_child(struct process *child)
 {
     if (live(child)) { stop_process(child,CANCELLED,130,UOS_SIGINT); }
-    unsigned slot=(unsigned)(child-tasks);
+    unsigned slot=foreground_slot(child);
     /* Reclaim descendants before releasing their parent's slot. Spawn only
      * links unused slots, so this tree is acyclic and bounded by the table. */
     for (unsigned i=0;i<total;++i) {
-        if (is_child(slot,&tasks[i])) { (void)collect_child(&tasks[i]); }
+        if (is_child(slot,tasks[i])) { (void)collect_child(tasks[i]); }
     }
     int code=child->code;
     if (!reap_process(child)) { child_cleanup_failed=true;code=126; }
-    child->status=UNUSED;++children_reaped;child_last_code=code;return code;
+    if (!free_task(slot)) { child_cleanup_failed=true;code=126; }
+    ++children_reaped;child_last_code=code;return code;
 }
 /* Called only with the kernel root active. Never clear/free active user tables. */
 static void children_refresh(void)
 {
     for (unsigned i=0;i<total;++i) {
-        struct process *child=&tasks[i];
+        struct process *child=tasks[i];
+        if (!child) { continue; }
         unsigned owner=child->parent;
         if (child->status==UNUSED || owner>=total || (channel.active && owner==channel.parent)) { continue; }
-        struct process *p=&tasks[owner];
+        struct process *p=tasks[owner];
         if (!live(p)) {
             (void)collect_child(child);
         } else if (p->status==CHILD_WAIT && p->wait_child==i && !live(child)) {
@@ -921,7 +952,7 @@ static void terminal_cancel(struct process *p,int code)
 }
 static void terminal_interrupt(struct process *p)
 {
-    if (!budget_seconds && p==&tasks[0] && !p->execs && p->status==INPUT_WAIT &&
+    if (!budget_seconds && p==tasks[0] && !p->execs && p->status==INPUT_WAIT &&
         user_range(p,p->input_address,1,true)) {
         char empty='\0';
         user_copy(p,p->input_address,&empty,1,true);
@@ -1047,7 +1078,7 @@ static void terminal_deliver(struct process *p,int ch)
 static void terminal_poll(void)
 {
     if (channel.active) {
-        if (!interactive || !live(&tasks[channel.parent])) { return; }
+        if (!interactive || !live(tasks[channel.parent])) { return; }
         for (unsigned i=0;i<32;++i) {
             int ch=console_getc();if (ch<0) { break; }if (ch!=3) { continue; }
             channel.cancelled=true;pipeline_cancel();
@@ -1055,7 +1086,7 @@ static void terminal_poll(void)
         }
         return;
     }
-    unsigned owner=terminal_owner();if (owner>=total || !live(&tasks[owner])) { return; }struct process *p=&tasks[owner];
+    unsigned owner=terminal_owner();if (owner>=total || !live(tasks[owner])) { return; }struct process *p=tasks[owner];
     unsigned work=0;
     while (p->status==INPUT_WAIT && input_count && work++<32) {
         int ch=input_queue[input_head];input_queue[input_head]=0;input_head=(input_head+1)%TERMINAL_BYTES;--input_count;terminal_deliver(p,ch);
@@ -1104,7 +1135,7 @@ static struct process *ipc_peer(const struct process *p,uint64_t pid)
     unsigned slot=foreground_slot(p);
     if (slot==PROCESS_LIMIT) { return NULL; }
     for (unsigned i=0;i<total;++i) {
-        struct process *peer=&tasks[i];
+        struct process *peer=tasks[i];
         if (live(peer) && process_pid(peer)==pid && (p->parent==i || peer->parent==slot)) { return peer; }
     }
     return NULL;
@@ -1540,7 +1571,7 @@ static int64_t signal_call(struct process *p,struct exception_frame *f)
         /* An event wait samples the pending signal together with its sources. */
         if (child->status==IPC_SEND_WAIT || child->status==IPC_RECV_WAIT || child->status==IPC_ACCEPT_WAIT || child->status==UDP_WAIT ||
             child->status==SLEEPING || child->status==INPUT_WAIT) {
-            if (child->status==INPUT_WAIT && (unsigned)(child-tasks)==terminal_owner()) { input_clear(); }
+            if (child->status==INPUT_WAIT && foreground_slot(child)==terminal_owner()) { input_clear(); }
             wait_complete(child,UOS_EINTR);
         }
     }
@@ -1697,8 +1728,8 @@ static void refresh(void)
     if (!service_slice) {
         terminal_poll();
         for (unsigned i=0;i<total;++i) {
-            struct process *p=&tasks[i];
-            if (p->status==INPUT_WAIT && !p->input_capacity && (int64_t)(now-p->wake)>=0) {
+            struct process *p=tasks[i];
+            if (p && p->status==INPUT_WAIT && !p->input_capacity && (int64_t)(now-p->wake)>=0) {
                 if (p->context.x[0]==(uint64_t)UOS_ETIMEDOUT && i==terminal_owner()) {
                     raw_keys=(struct terminal_keys){0};
                 }
@@ -1763,7 +1794,7 @@ static void idle_wait(uint64_t flags)
 
 static bool foreground_live(void)
 {
-    for (unsigned i=0;i<total;++i) { if (live(&tasks[i])) { return true; } }
+    for (unsigned i=0;i<total;++i) { if (live(tasks[i])) { return true; } }
     return false;
 }
 static unsigned next_ready(unsigned first,unsigned base,unsigned count)
@@ -1803,7 +1834,7 @@ static bool reschedule(struct exception_frame *frame,bool timer,bool deadline)
         network_checkpoint=true;
         goto kernel;
     }
-    /* Refresh can release a service context, including the one that trapped. */
+    /* Refresh can release a process context, including the one that trapped. */
     struct process *resume=task_at(current);
     unsigned slots=scheduled_slots();
     bool keep=timer && live(resume) && resume->owner==owner && resume->status==READY && resume->slice_left;
@@ -2760,7 +2791,7 @@ static int64_t replace_image(struct process *p,uint64_t address,struct exception
     }
     staged->parent=p->parent;staged->deadline=p->deadline;staged->permissions=p->permissions;
     staged->terminal_idle=p->terminal_idle;
-    if (!budget_seconds && p==&tasks[0] && !p->execs) {
+    if (!budget_seconds && p==tasks[0] && !p->execs) {
         staged->deadline=timer_ticks()+timer_frequency()*30;
     }
     staged->stdin_handle=p->stdin_handle;staged->stdout_handle=p->stdout_handle;staged->io_failed=p->io_failed;
@@ -2819,9 +2850,9 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
     unsigned limit=call==UOS_SYS_SPAWN_EX && !redirected ? UOS_SPAWN_TIMEOUT_MAX : 30;
     if (current>=PROCESS_LIMIT || p->pipe_stage || !seconds || seconds>limit) { return UOS_ERROR; }
     unsigned children=0;
-    for (unsigned i=0;i<total;++i) { children+=is_child(current,&tasks[i]); }
+    for (unsigned i=0;i<total;++i) { children+=is_child(current,tasks[i]); }
     if (children>=(extended ? UOS_JOB_MAX : 2)) { return UOS_ERROR; }
-    unsigned slot=0;while (slot<PROCESS_LIMIT && tasks[slot].status!=UNUSED) { ++slot; }if (slot==PROCESS_LIMIT) { return UOS_ERROR; }
+    unsigned slot=0;while (slot<PROCESS_LIMIT && tasks[slot]) { ++slot; }if (slot==PROCESS_LIMIT) { return UOS_ERROR; }
     if (!user_range(p,address,sizeof(struct app_args),false)) { return UOS_EFAULT; }
     struct app_args args;user_copy(p,address,&args,sizeof(args),false);if (!args_valid(&args)) { return UOS_ERROR; }
     struct uos_stdio io={0};char output[RAMFS_PATH_MAX];
@@ -2829,11 +2860,13 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
         int64_t result=streams_copy(p,streams,&io,output,append,(unsigned)permissions);if (result) { return result; }
     }
     unsigned flags=KFILE_WRITE|KFILE_CREATE|(append ? KFILE_APPEND : KFILE_EXCL);
-    struct process *child=&tasks[slot];zero(child,sizeof(*child));
+    struct process *child=allocate_task(slot);
+    if (!child) { return UOS_ENOMEM; }
     if (!load(child,args.bytes,p->cwd,&args,&p->environment) ||
         (io.input[0] && kfile_open(child->owner,p->cwd,io.input,KFILE_READ,&child->stdin_handle)!=FS_OK) ||
         (io.output[0] && kfile_open(child->owner,"/",output,flags,&child->stdout_handle)!=FS_OK)) {
-        if (!release(child)) { child_cleanup_failed=true; }zero(child,sizeof(*child));
+        if (!release(child)) { child_cleanup_failed=true; }
+        if (!free_task(slot)) { child_cleanup_failed=true; }
         zero(process_io.elf,sizeof(process_io.elf));return UOS_ERROR;
     }
     zero(process_io.elf,sizeof(process_io.elf));child->parent=current;child->deadline=timer_ticks()+timer_frequency()*seconds;
@@ -2870,19 +2903,22 @@ static int64_t pipeline_start(struct process *p,struct exception_frame *f)
     }
     unsigned flags=KFILE_WRITE|KFILE_CREATE|(append ? KFILE_APPEND : KFILE_EXCL);
     unsigned slots[UOS_PIPE_STAGES],found=0;
-    for (unsigned i=0;i<PROCESS_LIMIT && found<count;++i) { if (tasks[i].status==UNUSED) { slots[found++]=i; } }
+    for (unsigned i=0;i<PROCESS_LIMIT && found<count;++i) { if (!tasks[i]) { slots[found++]=i; } }
     if (found!=count) { return UOS_ERROR; }
     unsigned prepared=0;
+    int64_t error=UOS_ERROR;
     for (unsigned i=0;i<count;++i) {
-        struct process *stage=&tasks[slots[i]];zero(stage,sizeof(*stage));++prepared;
+        struct process *stage=allocate_task(slots[i]);
+        if (!stage) { error=UOS_ENOMEM;goto fail; }
+        ++prepared;
         if (!load(stage,args[i].bytes,p->cwd,&args[i],&p->environment)) { goto fail; }
     }
-    struct process *first=&tasks[slots[0]],*last=&tasks[slots[count-1]];
+    struct process *first=tasks[slots[0]],*last=tasks[slots[count-1]];
     if ((io.input[0] && kfile_open(first->owner,p->cwd,io.input,KFILE_READ,&first->stdin_handle)!=FS_OK) ||
         (io.output[0] && kfile_open(last->owner,"/",output,flags,&last->stdout_handle)!=FS_OK)) { goto fail; }
     uint64_t deadline=timer_ticks()+timer_frequency()*f->x[2];
     for (unsigned i=0;i<count;++i) {
-        struct process *stage=&tasks[slots[i]];
+        struct process *stage=tasks[slots[i]];
         stage->parent=current;stage->deadline=deadline;stage->pipe_stage=i+1;channel.slots[i]=slots[i];
         stage->quantum_ticks=p->quantum_ticks;stage->permissions=p->permissions;
         record_event(stage,UOS_PROCESS_EVENT_START,0);
@@ -2894,11 +2930,11 @@ static int64_t pipeline_start(struct process *p,struct exception_frame *f)
     mmu_publish_user_code();return 0;
 fail:
     for (unsigned i=0;i<prepared;++i) {
-        struct process *stage=&tasks[slots[i]];
+        struct process *stage=tasks[slots[i]];
         if (!release(stage)) { child_cleanup_failed=true; }
-        zero(stage,sizeof(*stage));
+        if (!free_task(slots[i])) { child_cleanup_failed=true; }
     }
-    zero(process_io.elf,sizeof(process_io.elf));return UOS_ERROR;
+    zero(process_io.elf,sizeof(process_io.elf));return error;
 }
 static unsigned syscall_permission(const struct process *p,const struct exception_frame *f)
 {
@@ -3021,11 +3057,11 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
             if (!child) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
             if (!live(child)) { f->x[0]=(uint64_t)collect_child(child);return true; }
             bool handoff=current==terminal_owner() && !p->stdin_handle;
-            p->wait_child=(unsigned)(child-tasks);p->status=CHILD_WAIT;f->x[0]=0;
+            p->wait_child=foreground_slot(child);p->status=CHILD_WAIT;f->x[0]=0;
             if (handoff) {
                 input_clear();
                 unsigned owner=terminal_owner();
-                if (owner<total && tasks[owner].status==INPUT_WAIT) { (void)terminal_begin(&input_line,tasks[owner].input_capacity); }
+                if (owner<total && tasks[owner] && tasks[owner]->status==INPUT_WAIT) { (void)terminal_begin(&input_line,tasks[owner]->input_capacity); }
             }
             return schedule(f,false);
         }
@@ -3296,6 +3332,15 @@ static struct background_resources background_usage(void)
     }
     return usage;
 }
+static void save_report(unsigned slot,const struct process *p)
+{
+    struct process_report *report=&reports[slot];
+    *report=(struct process_report){.status=p->status,.code=p->code,.calls=p->calls,
+        .dispatches=p->dispatches,.sleeps=p->sleeps,.wakes=p->wakes,.lines=p->lines,.execs=p->execs,
+        .heap_live=p->heap.live,.heap_peak=p->heap.peak,.heap_allocations=p->heap.allocations,
+        .heap_frees=p->heap.free_calls,.has_exception=p->has_exception,.fault=stop_info(p)};
+    copy(report->path,p->path,length(p->path)+1);
+}
 void process_info(void)
 {
     console_write("EL0 processes: limit=");console_u64(PROCESS_LIMIT);
@@ -3314,16 +3359,16 @@ void process_info(void)
     console_write("FP/SIMD: boot_cpu_first_use=");console_u64(fp_traps);console_write(" saves=");console_u64(fp_saves);
     console_write(" loads=");console_u64(fp_loads);console_write(" (worker slices save per slice)\n");
     for (unsigned i=0;i<total;++i) {
-        const struct process *p=&tasks[i];if (p->status==UNUSED) { continue; }console_write("process=");console_u64(i);console_write(" path=");console_write(p->path);
+        const struct process_report *p=&reports[i];if (p->status==UNUSED) { continue; }console_write("process=");console_u64(i);console_write(" path=");console_write(p->path);
         console_write(" state=");console_write(p->status==EXITED ? "exited" : p->status==FAULTED ? "faulted" : p->status==TIMED_OUT ? "timeout" : p->status==CANCELLED ? "cancelled" : "not-run");
         console_write(" code=");console_u64((unsigned)p->code);console_write(" syscalls=");console_u64(p->calls);console_write(" dispatches=");console_u64(p->dispatches);
         console_write(" sleeps=");console_u64(p->sleeps);console_write(" wakes=");console_u64(p->wakes);
         console_write(" input_lines=");console_u64(p->lines);
         console_write(" execs=");console_u64(p->execs);
-        console_write(" heap_live_pages=");console_u64(p->heap.live);console_write(" heap_peak_pages=");console_u64(p->heap.peak);
-        console_write(" heap_allocations=");console_u64(p->heap.allocations);console_write(" heap_free_calls=");console_u64(p->heap.free_calls);
+        console_write(" heap_live_pages=");console_u64(p->heap_live);console_write(" heap_peak_pages=");console_u64(p->heap_peak);
+        console_write(" heap_allocations=");console_u64(p->heap_allocations);console_write(" heap_free_calls=");console_u64(p->heap_frees);
         if (p->has_exception) {
-            struct uos_fault_info fault=stop_info(p);
+            struct uos_fault_info fault=p->fault;
             console_write(" ESR=");console_hex(fault.esr);console_write(" PC=");console_hex(fault.pc);
             if (fault.flags&UOS_FAULT_FAR_VALID) { console_write(" FAR=");console_hex(fault.far); }
         }
@@ -3411,7 +3456,7 @@ static void run_remote(unsigned workers,uint64_t flags)
             remote_dispatch=true;
             for (unsigned i=0;i<count;++i) {
                 struct process *p=task_at(slots[i]);
-                if (!live(p) || p->status!=READY) { continue; }
+                if (!live(p) || p->status!=READY || process_pid(p)!=slices[i].pid) { continue; }
                 current=slots[i];
                 if (!slices[i].irq_ok) {
                     stop_process(p,FAULTED,126,0);
@@ -3451,15 +3496,20 @@ static int run(const char *const *paths,unsigned count,const struct app_args *ar
     struct page_stats before=pages_stats();struct heap_stats heap=heap_get_stats();unsigned handles=kfile_count();
     struct background_resources original_background=background_usage();
     __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(kernel_root));
-    zero(tasks,PROCESS_LIMIT*sizeof(tasks[0]));++epoch;total=count;current=0;switches=preemptions=yields=idles=0;last_clean=false;bool loaded=true,clean=true;
+    zero(reports,sizeof(reports));++epoch;total=count;current=0;switches=preemptions=yields=idles=0;last_clean=false;bool loaded=true,clean=true;
     children_spawned=children_reaped=0;child_last_code=0;child_cleanup_failed=false;
     zero(&channel,sizeof(channel));pipe_runs=pipe_completions=pipe_written=pipe_read=pipe_read_waits=pipe_write_waits=0;pipe_left_code=pipe_right_code=0;
     interactive=terminal;budget_seconds=seconds;
     input_clear();
-    for (unsigned i=0;i<count;++i) { if (!paths[i] || !load(&tasks[i],paths[i],filesystem_cwd(),args,NULL)) { loaded=false;break; } }
+    for (unsigned i=0;i<count;++i) {
+        if (!paths[i]) { loaded=false;break; }
+        struct process *p=allocate_task(i);
+        if (!p) { console_write("App load failed: process allocation exhausted.\n");loaded=false;break; }
+        if (!load(p,paths[i],filesystem_cwd(),args,NULL)) { loaded=false;break; }
+    }
     zero(process_io.elf,sizeof(process_io.elf));
     if (loaded) {
-        for (unsigned i=0;i<count;++i) { record_event(&tasks[i],UOS_PROCESS_EVENT_START,0); }
+        for (unsigned i=0;i<count;++i) { record_event(tasks[i],UOS_PROCESS_EVENT_START,0); }
         if (interactive && !budget_seconds) {
             console_write("Terminal assigned to EL0; shell stays open until exit.\n");
         } else if (interactive) {
@@ -3494,9 +3544,12 @@ static int run(const char *const *paths,unsigned count,const struct app_args *ar
     input_clear();
     bool success=loaded;
     for (unsigned i=0;i<total;++i) {
-        struct process *p=&tasks[i];
+        struct process *p=tasks[i];
+        if (!p) { continue; }
         if (p->status!=UNUSED && (p->status!=EXITED || p->code)) { success=false; }
         if (!(loaded && p->status!=UNUSED ? reap_process(p) : release(p))) { clean=false; }
+        if (p->status!=UNUSED) { save_report(i,p); }
+        if (!free_task(i)) { clean=false; }
     }
     struct page_stats after=pages_stats();struct heap_stats final=heap_get_stats();
     /* Charge heap, service and network pages to their own lifetimes. All
@@ -3540,15 +3593,15 @@ bool process_test(void)
      * global baseline. process_run reports the app's live file separately. */
     if (vfs_remove("/tmp/user-note.txt",false)!=FS_OK) { good=false; }
     const char *guarded[]={"/boot/BADPTR.ELF","/boot/LEAK.ELF","/boot/FAULT.ELF"};
-    r=process_run(guarded,3);good=r==1 && last_clean && tasks[0].status==EXITED && !tasks[0].code && tasks[1].status==EXITED && !tasks[1].code && tasks[2].status==FAULTED && good;
+    r=process_run(guarded,3);good=r==1 && last_clean && reports[0].status==EXITED && !reports[0].code && reports[1].status==EXITED && !reports[1].code && reports[2].status==FAULTED && good;
     const char *permissions[]={"/boot/KERN.ELF","/boot/TEXT.ELF","/boot/XSTACK.ELF"};
     r=process_run(permissions,3);good=r==1 && last_clean && good;
     for (unsigned i=0;i<3;++i) {
-        unsigned ec=(unsigned)(tasks[i].esr>>26),fsc=(unsigned)tasks[i].esr&63;
-        if (tasks[i].status!=FAULTED || ec!=(i==2 ? 0x20u : 0x24u) || fsc<13 || fsc>15) { good=false; }
+        unsigned ec=(unsigned)(reports[i].fault.esr>>26),fsc=(unsigned)reports[i].fault.esr&63;
+        if (reports[i].status!=FAULTED || ec!=(i==2 ? 0x20u : 0x24u) || fsc<13 || fsc>15) { good=false; }
     }
     const char *preempt[]={"/boot/BUSY.ELF","/boot/SPIN.ELF"};
-    r=process_run(preempt,2);good=r==1 && last_clean && preemptions>0 && tasks[0].status==EXITED && !tasks[0].code && tasks[1].status==TIMED_OUT && good;
+    r=process_run(preempt,2);good=r==1 && last_clean && preemptions>0 && reports[0].status==EXITED && !reports[0].code && reports[1].status==TIMED_OUT && good;
     struct page_stats after=pages_stats();struct heap_stats final=heap_get_stats();
     return good && heap_check() && heap.objects==final.objects && heap.pages==final.pages && heap.capacity_bytes==final.capacity_bytes &&
         pages.allocated_pages==after.allocated_pages && pages.free_pages==after.free_pages && handles==kfile_count();
@@ -3561,11 +3614,11 @@ bool process_tools_test(void)
     if (!good) { return false; }good=process_exec(&args)==0;
     const char *sleepers[]={"/boot/SLEEPER.ELF","/boot/SLEEPER.ELF","/boot/SLEEPER.ELF"};
     good=process_run(sleepers,3)==0 && idles>0 && good;
-    for (unsigned i=0;i<3;++i) { if (tasks[i].sleeps!=3 || tasks[i].wakes!=3) { good=false; } }
+    for (unsigned i=0;i<3;++i) { if (reports[i].sleeps!=3 || reports[i].wakes!=3) { good=false; } }
     const char *mixed[]={"/boot/SLEEPER.ELF","/boot/BUSY.ELF"};
-    good=process_run(mixed,2)==0 && tasks[0].sleeps==3 && tasks[0].wakes==3 && good;
+    good=process_run(mixed,2)==0 && reports[0].sleeps==3 && reports[0].wakes==3 && good;
     const char *timeout[]={"/boot/DOZER.ELF"};
-    good=process_run(timeout,1)==1 && last_clean && tasks[0].status==TIMED_OUT && idles>0 && good;
+    good=process_run(timeout,1)==1 && last_clean && reports[0].status==TIMED_OUT && idles>0 && good;
     struct page_stats after=pages_stats();struct heap_stats final=heap_get_stats();
     for (unsigned i=0;cwd[i] || filesystem_cwd()[i];++i) { if (cwd[i]!=filesystem_cwd()[i]) { good=false;break; } }
     return good && heap_check() && handles==kfile_count() && heap.pages==final.pages && heap.objects==final.objects && heap.capacity_bytes==final.capacity_bytes &&

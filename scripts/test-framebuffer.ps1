@@ -70,7 +70,9 @@ try {
             if (!$hello.QMP) { throw 'Unexpected QMP greeting' }
             Send-Qmp $reader $writer @{execute='qmp_capabilities'}
             $commands=@('fbinfo','fbtest')
-            if ($Draw) { $commands+=@('fbon','clear','echo HDMI mirror proof','fboff') }
+            if ($Draw) {
+                $commands+=@('meminfo','fbon','meminfo','fbinfo','fbansi','clear','echo HDMI mirror proof','fboff','meminfo')
+            }
             $commands+=@('echo UART still works','heaptest','halt')
             $shots=@{}
             foreach ($command in $commands) {
@@ -81,6 +83,7 @@ try {
                 }
                 Start-Sleep -Milliseconds 220
                 $shot=if ($Draw -and $command -eq 'fbtest') { 'bars' }
+                    elseif ($Draw -and $command -eq 'fbansi') { 'ansi' }
                     elseif ($Draw -and $command -eq 'echo HDMI mirror proof') { 'text' }
                     elseif ($Draw -and $command -eq 'fboff') { 'off' }
                     elseif ($Draw -and $command -eq 'echo UART still works') { 'serial' }
@@ -103,7 +106,8 @@ try {
             if ($log.Contains('FATAL') -or $log.Contains('FAIL:') -or
                 ($Draw -ne $log.Contains('Framebuffer test drawn.'))) { throw "$Name unexpected drawing or guest failure" }
             if ($Draw) {
-                foreach ($fragment in @('OurOS HDMI console mirror on.','HDMI console mirror off.')) {
+                foreach ($fragment in @('OurOS HDMI console mirror on.','HDMI console mirror off.',
+                    'HDMI text columns=40 rows=12 shadow_pages=1')) {
                     if (!$log.Contains($fragment)) { throw "$Name missing '$fragment'" }
                 }
                 $bars=$shots['bars']
@@ -122,6 +126,22 @@ try {
                     for ($y=0;$y -lt $height;++$y) {
                         if ([BitConverter]::ToUInt64($bytes,$guard+$y*$stride+$width*4)) { throw "$Name changed row padding" }
                     }
+                }
+                $ansi=$shots['ansi']
+                $red=$false
+                $green=$false
+                for ($y=0;$y -lt 32;++$y) {
+                    for ($x=0;$x -lt 40;++$x) {
+                        $pixel=[BitConverter]::ToUInt32($ansi,$guard+$y*$stride+$x*4)
+                        if ($y -lt 16 -and $pixel -eq 0xffff5555L) { $red=$true }
+                        if ($y -ge 16 -and $pixel -eq 0xff55ff55L) { $green=$true }
+                    }
+                }
+                if (!$red -or !$green) { throw "$Name ANSI colors or row positioning failed" }
+                $allocated=@([regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=(\d+)') |
+                    ForEach-Object { [int]$_.Groups[1].Value })
+                if ($allocated.Count -ne 3 -or $allocated[1] -ne $allocated[0]+1 -or $allocated[2] -ne $allocated[0]) {
+                    throw "$Name framebuffer shadow allocation or release differed"
                 }
                 $painted=$false
                 for ($i=$guard;$i -lt $guard+$stride*20;$i+=4) {

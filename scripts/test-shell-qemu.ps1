@@ -1066,12 +1066,18 @@ if ($ProcessCapacity) {
     $capacity='PASS: eight foreground slots and compatible process snapshots.'
     $header='PID PPID STATE PAGES QUANTUM USER_TICKS READY_TICKS ROLE PATH'
     $pass='PASS: seven-stage binary pipeline, process inventory and four-job control.'
+    # Leave only one process record's worth of heap. The second launch must
+    # roll back the first load and return its slot, ASID and backing pages.
+    $pressure=@(@('heapalloc 65536')*7)+@('heapalloc 32768','heapalloc 16384',
+        'apprun /boot/HELLO.ELF /boot/HELLO.ELF','asidinfo')
+    $pressure+=@(0..8 | ForEach-Object { "heapfree $_" })
+    $pressure+=@('apprun /boot/HELLO.ELF','heapinfo','fileinfo','storagetest','datacheck','pwd','halt')
     foreach ($case in @(@('cortex-a53','off'),@('cortex-a76','on'))) {
         $name="process-capacity-$($case[0])"
         $disk=Join-Path $ProjectRoot ('build/usb-tests/'+$name+'-'+[guid]::NewGuid().ToString('N')+'.img')
         Copy-Item -LiteralPath $source -Destination $disk
         try {
-            Session $disk $name $case[0] $case[1] @(
+            $actions=@(
                 'exit','cd /boot',@{Text=$fullBatch;Delay=1800},'cd /','svc start /boot/SPIN.ELF','appshell',
                 @{Text='source -e /boot/PROCS35.OSH';Delay=3800},
                 'bg 30 /boot/SPIN.ELF','bg 30 /boot/SPIN.ELF','bg 30 /boot/SPIN.ELF','bg 30 /boot/SPIN.ELF',
@@ -1080,12 +1086,14 @@ if ($ProcessCapacity) {
                 'bg 30 /boot/FAULT.ELF','bg 30 /boot/SPIN.ELF','stopall && echo stopall-collected','jobs',
                 'echo forbidden; cat | cat | cat | cat | cat | cat | cat | wc',
                 'echo ok | cat | cat | cat | cat | cat | /boot/CONFIG.TXT > /tmp/p35bad || echo pipe-failure=$?',
-                'stat /tmp/p35bad || echo pipe-output-absent','exit','svc stop','fileinfo','storagetest','datacheck','pwd','halt'
-            ) @($capacity,$header,$pass,'process=7 path=/boot/CAPCHK.ELF state=exited code=0',
+                'stat /tmp/p35bad || echo pipe-output-absent','exit','svc stop'
+            ) + $pressure
+            Session $disk $name $case[0] $case[1] $actions @($capacity,$header,$pass,'process=7 path=/boot/CAPCHK.ELF state=exited code=0',
                 'foreground-with-three-jobs','shell: use fg or stop first','refused-output-absent','waitall-fault=125',
                 'stopall-collected','shell: invalid pipe or redirection syntax','pipe-failure=127','pipe-output-absent',
                 'No background job.','children_started=31 children_reaped=31 last_child_code=130 cleanup=restored',
-                'Open files: 0/16','PASS: read-only storage','matches_mounted=yes') 3 'ouros.startup=shell'
+                'App load failed: process allocation exhausted.','in_use=0','Hello from an OurOS EL0 application.',
+                'run_pages=0 run_objects=0','Open files: 0/16','PASS: read-only storage','matches_mounted=yes') 5 'ouros.startup=shell'
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
             $rows=[regex]::Match($log,'(?m)^'+[regex]::Escape($header)+'\r?\n((?:\d+ \d+ [a-z-]+ \d+ \d+ \d+ \d+ (?:app|service) /[^\r\n]+\r?\n)+)')
             if (!$rows.Success -or [regex]::Matches($rows.Groups[1].Value,'(?m) app /').Count -ne 8 -or

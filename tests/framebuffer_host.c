@@ -61,15 +61,18 @@ static uint32_t pixel_at(const unsigned char *pixels,unsigned stride,unsigned x,
 
 static void render(enum fb_format format,uint32_t red,uint32_t green,uint32_t blue,uint32_t white)
 {
-    _Alignas(4) unsigned char data[1792];
+    _Alignas(4) unsigned char data[3352];
     memset(data,0xa5,sizeof(data));
     unsigned char *pixels=data+8;
     unsigned bytes=format==FB_RGB565 ? 2 : 4;
     const unsigned stride=24*bytes+8;
-    struct fb_mode mode={0x46000000,stride*16,24,16,stride,format};
+    struct fb_mode mode={0x46000000,stride*32,24,32,stride,format};
     struct fb_terminal terminal;
-    assert(!fb_terminal_attach(&terminal,&mode,pixels+1));
-    assert(fb_terminal_attach(&terminal,&mode,pixels));
+    uint16_t cells[6];
+    assert(fb_terminal_cells(&mode)==6);
+    assert(!fb_terminal_attach(&terminal,&mode,pixels+1,cells,6));
+    assert(!fb_terminal_attach(&terminal,&mode,pixels,cells,5));
+    assert(fb_terminal_attach(&terminal,&mode,pixels,cells,6));
     fb_terminal_pattern(&terminal);
     assert(pixel_at(pixels,stride,0,0,bytes)==red);
     assert(pixel_at(pixels,stride,7,1,bytes)==green);
@@ -81,7 +84,9 @@ static void render(enum fb_format format,uint32_t red,uint32_t green,uint32_t bl
     fb_terminal_putc(&terminal,'\n');
     fb_terminal_putc(&terminal,'B');
     unsigned char last[32];
-    memcpy(last,pixels+stride*8,8*bytes);
+    memcpy(last,pixels+stride*16,8*bytes);
+    /* A dirty tile must be rendered from cells even if scanout was changed. */
+    memset(pixels+stride*16,0xa5,8*bytes);
     fb_terminal_putc(&terminal,'\n');
     assert(!memcmp(last,pixels,8*bytes) && terminal.x==0 && terminal.y==1);
     fb_terminal_putc(&terminal,'A');fb_terminal_putc(&terminal,'B');fb_terminal_putc(&terminal,'C');
@@ -89,12 +94,44 @@ static void render(enum fb_format format,uint32_t red,uint32_t green,uint32_t bl
     fb_terminal_putc(&terminal,'\b');assert(!terminal.wrap && terminal.x==2);
     fb_terminal_putc(&terminal,'\r');assert(terminal.x==0);
     fb_terminal_putc(&terminal,'\t');assert(terminal.x==1 && terminal.y==1);
-    for (unsigned y=0;y<16;++y) {
+    for (unsigned y=0;y<32;++y) {
         for (unsigned x=24*bytes;x<stride;++x) { assert(pixels[y*stride+x]==0xa5); }
     }
     for (unsigned i=0;i<8;++i) { assert(data[i]==0xa5 && pixels[mode.size+i]==0xa5); }
     mode.stride=24*bytes-4;assert(!fb_mode_valid(&mode));
     mode.stride=stride;--mode.size;assert(!fb_mode_valid(&mode));
+}
+
+static void puts_terminal(struct fb_terminal *terminal,const char *text)
+{
+    while (*text) { fb_terminal_putc(terminal,*text++); }
+}
+
+static void ansi(void)
+{
+    const struct fb_mode native={0x46000000,7680*1080,1920,1080,7680,FB_XRGB8888};
+    assert(fb_terminal_cells(&native)==240*67);
+    const struct fb_mode uhd={0x46000000,15360*2160,3840,2160,15360,FB_XRGB8888};
+    assert(fb_terminal_cells(&uhd)==480*135);
+
+    static _Alignas(4) unsigned char pixels[24*4*48];
+    struct fb_mode mode={0x46000000,sizeof(pixels),24,48,24*4,FB_XRGB8888};
+    struct fb_terminal terminal;
+    uint16_t cells[9];
+    assert(fb_terminal_attach(&terminal,&mode,pixels,cells,9));
+    fb_terminal_clear(&terminal);
+    puts_terminal(&terminal,"\033[2;2H\033[1;31;44mA\033[s\033[3;1H\033[0mB\033[uC");
+    assert((cells[4]&127)=='A' && (cells[5]&127)=='C' && (cells[6]&127)=='B');
+    assert(pixel_at(pixels,mode.stride,10,16,4)==0xffff5555 && pixel_at(pixels,mode.stride,8,16,4)==0xff0000aa);
+    puts_terminal(&terminal,"\033[2K");
+    for (unsigned i=3;i<6;++i) { assert((cells[i]&127)==' '); }
+    assert((cells[6]&127)=='B' && terminal.x==2 && terminal.y==1 && !terminal.wrap);
+    puts_terminal(&terminal,"\033[999999999;1H\033[?25l\033[0;1;2;3;4;5;6;7;8m\033[38;2;255;0;0mA");
+    assert((cells[6]&127)=='A' && (cells[6]>>7)==15);
+    puts_terminal(&terminal,"\033[1D\033[0J");
+    assert((cells[6]&127)==' ' && terminal.x==0 && terminal.y==2);
+    puts_terminal(&terminal,"\033[HAA\033[2J");
+    for (unsigned i=0;i<9;++i) { assert((cells[i]&127)==' '); }
 }
 
 int main(int argc,char **argv)
@@ -107,6 +144,7 @@ int main(int argc,char **argv)
     render(FB_RGB565,0xf800,0x07e0,0x001f,0xffff);
     render(FB_ARGB8888,0xffff0000,0xff00ff00,0xff0000ff,0xffffffff);
     render(FB_XBGR8888,0xff0000ff,0xff00ff00,0xffff0000,0xffffffff);
-    puts("PASS: framebuffer discovery, Pi scanout gap mapping, format/stride bounds, text editing, wrap and scroll.");
+    ansi();
+    puts("PASS: framebuffer geometry, guarded rendering, shadow scroll, ANSI cursor, color and erase.");
     return 0;
 }

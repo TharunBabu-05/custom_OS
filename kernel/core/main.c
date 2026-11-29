@@ -260,7 +260,7 @@ static void command(const char *line)
         console_write("bootstats (kernel startup timestamps and stage results)\n");
         console_write("memmap membench pagealloc pagefree <slot> pagetest pageslots pagetrim <slot> <keep-pages>\npagezone <all|low32|high> | pagerun <pages> <alignment-pages> <boundary-pages|0> <all|low32|high>\n");
         console_write("mmuinfo mmuinit mmutest asidinfo asidbench cacheinfo cachebench\n");
-        console_write("fbinfo fbtest fbon fboff (firmware HDMI framebuffer and UART mirror)\n");
+        console_write("fbinfo fbtest fbansi fbon fboff (firmware HDMI framebuffer and UART mirror)\n");
         console_write("excinfo exctest irqinit irqinfo irqtest timerstart timerinfo timertest timerstop\n");
         console_write("taskinfo schedtest (three cooperative kernel tasks; requires MMU and timer IRQs)\n");
         console_write("appinfo elfshare apptest apprun <ELF> [more paths] (EL0; requires MMU/timer)\n");
