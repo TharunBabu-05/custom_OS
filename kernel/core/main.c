@@ -130,8 +130,8 @@ static bool boot_requested(uintptr_t dtb,const char *key,const char *value)
     }
     return selected;
 }
-static bool cache_heap_page(uint64_t *physical)
-{ return page_pool_alloc(PAGE_POOL_HEAP,1,(struct memory_range){0,PMM_ADDRESS_LIMIT},physical); }
+static bool cache_heap_pages(unsigned count,uint64_t *physical)
+{ return page_pool_alloc(PAGE_POOL_HEAP,count,(struct memory_range){0,PMM_ADDRESS_LIMIT},physical); }
 
 static void boot_mark(const char *name,bool ok)
 {
@@ -282,7 +282,7 @@ static void command(const char *line)
         console_write("datainit datainfo sync (persistent /data on the preformatted data partition)\n");
         console_write("datacheck (read both on-disk snapshots)\n");
         console_write("datahistory /data/PATH | datarecover /data/OLD /data/NEW (v5)\n");
-        console_write("heapinfo heaptest heapalloc <1..4096> heapfree <slot>\n");
+        console_write("heapinfo heaptest heapalloc <1..65536> heapfree <slot>\n");
         console_write("cryptotest (published vectors) rngtest (manual hardware source, no sample output)\n");
         console_write("keytest (offline AES/CMAC/unwrap/PTK/M2/M4/key-data/M3-retry vectors; no radio)\n");
         console_write("nettest (offline DHCP/ARP/ICMP/DNS fixtures) wifidhcp <SSID> (DHCP test) wifiping <SSID> (gateway test) netinfo\n");
@@ -410,7 +410,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
         "Physical page allocator disabled; type meminfo for the reason.\n");
     bool cached_heap=page_pool_range(PAGE_POOL_HEAP).size!=0;
     if (cached_heap) { boot_mark("early-mmu",mmu_ensure_enabled()); }
-    bool heap_ready=heap_init_with_pages(cached_heap ? cache_heap_page : page_alloc);
+    bool heap_ready=heap_init_with_pages(cached_heap ? cache_heap_pages : page_alloc_run);
     boot_mark("heap",heap_ready);
     console_write(heap_ready ?
         "Kernel heap ready; type heapinfo or heaptest.\n" : "Kernel heap disabled: physical allocator unavailable.\n");

@@ -72,7 +72,7 @@ function Expand-Rpi5UpdatePackage([string]$Package, [string]$Stage) {
                 'manifest.json' { 65536 }
                 { $_.EndsWith('.OSH',[StringComparison]::Ordinal) } { 4096 }
                 { $_.EndsWith('.OPR',[StringComparison]::Ordinal) } { 65536 }
-                default { 32768 }
+                default { 65536 }
             }
             if (($name -cne 'manifest.json' -and !(Test-Rpi5UpdateName $name)) -or
                 $seen.ContainsKey($name) -or $entry.Length -lt 1 -or $entry.Length -gt $limit) {

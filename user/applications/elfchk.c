@@ -5,11 +5,13 @@ static const unsigned char readonly_byte=0x39;
 /* A valid return instruction lets the test distinguish an NX fault from
  * an invalid instruction if the data page accidentally becomes executable. */
 static volatile uint32_t initialized_word=0xd65f03c0u;
-static volatile unsigned char zero_bytes[4096+256];
+static volatile unsigned char file_bytes[33*1024+1]={ [0]=0x51,[33*1024]=0xa6 };
+static volatile unsigned char zero_bytes[8*1024+256];
 
 static bool initial_state(void)
 {
-    if (*(const volatile unsigned char *)&readonly_byte!=0x39 || initialized_word!=0xd65f03c0u) { return false; }
+    if (*(const volatile unsigned char *)&readonly_byte!=0x39 || initialized_word!=0xd65f03c0u ||
+        file_bytes[0]!=0x51 || file_bytes[32*1024] || file_bytes[33*1024]!=0xa6) { return false; }
     for (size_t i=0;i<sizeof(zero_bytes);++i) {
         if (zero_bytes[i]) { return false; }
     }
@@ -125,5 +127,6 @@ int app_main(void)
     }
     uos_puts("PASS: segmented ELF data, multi-page BSS, spawn/exec isolation, RO and NX faults.\n");
     uos_puts("PASS: private ELF changes after EL0 stores and cross-page syscall writes.\n");
+    uos_puts("PASS: ELF initialized data loads beyond 32 KiB.\n");
     return 0;
 }

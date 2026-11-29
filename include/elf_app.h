@@ -4,7 +4,7 @@
 #include <stddef.h>
 
 #define APP_VA_BASE 0x2000000000ULL
-enum { APP_PAGE_BYTES=4096,APP_IMAGE_PAGES=8,APP_STACK_PAGES=4,
+enum { APP_PAGE_BYTES=4096,APP_IMAGE_PAGES=16,APP_STACK_PAGES=4,
        APP_ELF_MAX_BYTES=65536,APP_ELF_MAX_SEGMENTS=8 };
 enum { APP_PF_X=1,APP_PF_W=2,APP_PF_R=4 };
 struct app_segment { uint64_t vaddr,offset,filesz,memsz;uint32_t flags; };

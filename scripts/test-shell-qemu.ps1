@@ -200,7 +200,8 @@ if ($SegmentedElf -or $StackGrowth) {
             $checks=@()
             if ($SegmentedElf) {
                 $checks+='PASS: segmented ELF data, multi-page BSS, spawn/exec isolation, RO and NX faults.'
-                $expected+='PASS: private ELF changes after EL0 stores and cross-page syscall writes.'
+                $expected+=@('PASS: private ELF changes after EL0 stores and cross-page syscall writes.',
+                    'PASS: ELF initialized data loads beyond 32 KiB.')
                 $actions+=@(@{Text='run /boot/ELFCHK.ELF';Delay=2300},@{Text='run /boot/ELFCHK.ELF';Delay=2300})
             }
             if ($StackGrowth) {
@@ -236,7 +237,7 @@ if ($SegmentedElf -or $StackGrowth) {
                 }
                 $cow=@([regex]::Matches($log,'ELF COW templates pages=(\d+) refs=(\d+) saved=(\d+) copies=(\d+) promotions=(\d+) failures=(\d+)'))
                 $counts=@($cow | ForEach-Object { "$($_.Groups[1].Value):$($_.Groups[2].Value):$($_.Groups[3].Value)" })
-                if (($counts -join ',') -cne '0:0:0,2:2:0,2:4:2,2:4:2,2:2:0,0:0:0' -or
+                if (($counts -join ',') -cne '0:0:0,11:11:0,11:22:11,11:22:11,11:11:0,0:0:0' -or
                     [int]$cow[0].Groups[4].Value -lt 8 -or [int]$cow[0].Groups[5].Value -lt 2 -or
                     ($cow | Where-Object { $_.Groups[6].Value -ne '0' })) {
                     throw "$($profile.Name) ELF copy-on-write accounting differed"
@@ -282,6 +283,7 @@ if ($CacheProfile -or $CachedText -or $CachedUser) {
             $actions=@(
                 @{Text='';Delay=1800},
                 'cacheinfo','membench','cachebench','storageinit','datainit','cacheinfo','irqinit','timerstart','mmutest','heaptest',
+                'heapalloc 65536','heapinfo','heapfree 0',
                 @{Text='smpstart';Delay=1200},'smpirq on',
                 @{Text='smpmem 16';Delay=1600},
                 @{Text='appmulti /boot/HEAPCHK.ELF /boot/HEAPCHK.ELF';Delay=2500}
@@ -294,6 +296,7 @@ if ($CacheProfile -or $CachedText -or $CachedUser) {
             $expected=@($profile,'PASS: cache benchmark verified data, DMA exclusion and scratch release.',
                 'PASS: memory copy and fill verified; scratch pages released.',
                 'PASS: MMU null/guard translation faults','PASS: heap alignment',
+                'requested=65536 capacity=65536','run_pages=16 run_objects=1','Freed heap slot=0',
                 'PASS: user malloc/calloc/realloc/free alignment',"`r`n$marker`r`n",
                 'Secondary CPUs online=3','SMP map CPUs A/unmapped/B/revoked/restored=4/4/4/4/4',
                 'SMP PMM direct: primary allocation cycles=16','PASS: SMP memory workers=3 rounds=16',

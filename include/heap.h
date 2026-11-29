@@ -3,11 +3,12 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-enum { HEAP_ALIGNMENT=16, HEAP_MAX_ALLOCATION=4096, HEAP_MAX_PAGES=128, HEAP_CLASSES=9 };
+enum { HEAP_ALIGNMENT=16, HEAP_MAX_ALLOCATION=65536, HEAP_MAX_PAGES=128, HEAP_CLASSES=9 };
 struct heap_class_stats { unsigned size,pages,objects; };
 struct heap_stats {
     bool ready,poisoned;
     unsigned pages,objects,peak_pages,peak_objects;
+    unsigned run_pages,run_objects;
     size_t capacity_bytes;
     uint64_t allocations,frees,failures,rejected_frees;
     uint64_t page_limit_failures,backing_failures;
@@ -18,10 +19,10 @@ struct heap_stats {
  * Repeated init preserves all live allocations. No allocations at init. */
 bool heap_init(void);
 /* Pick a PMM-backed allocator before initialized heap pages exist. */
-bool heap_init_with_pages(bool (*allocate)(uint64_t *physical));
+bool heap_init_with_pages(bool (*allocate)(unsigned pages,uint64_t *physical));
 /* Boot CPU only before publishing the first worker. Heap may acquire PMM. */
 void heap_enable_smp(void);
-/* 1..4096 bytes, rounded to a power-of-two class, 16-byte alignment.
+/* 1..65536 bytes, rounded to a size class or a whole-page run.
  * New allocations (including spare capacity) are zeroed. */
 void *kmalloc(size_t bytes);
 void *kcalloc(size_t count,size_t bytes);

@@ -70,21 +70,26 @@ static void cases(void)
     assert(app_elf_plan(bytes,1024,&p)==APP_ELF_OK);
     memcpy(bytes,seed,sizeof(bytes));p16(bytes+56,1);ph(0,1,5,0,APP_VA_BASE,512,APP_IMAGE_PAGES*4096,4096);
     assert(app_elf_plan(bytes,1024,&p)==APP_ELF_OK && p.end==APP_VA_BASE+APP_IMAGE_PAGES*4096ULL);
-    /* Exactly eight disjoint read/execute load pages fit the image arena. */
+    /* Eight disjoint program segments fit the separate segment quota. */
     genesis();p16(bytes+56,8);p64(bytes+24,APP_VA_BASE+0x380);
     for (unsigned i=0;i<8;++i) { ph(i,1,5,0,APP_VA_BASE+(uint64_t)i*4096,1024,4096,1); }
     assert(app_elf_plan(bytes,1024,&p)==APP_ELF_OK && p.count==8);
+    memcpy(bytes,seed,sizeof(bytes));
+    ph(1,1,APP_PF_R|APP_PF_W,4096,APP_VA_BASE+4096,9*4096,10*4096,4096);
+    assert(app_elf_plan(bytes,10*4096,&p)==APP_ELF_OK && p.end==APP_VA_BASE+11*4096ULL && p.segments[1].filesz==9*4096);
+    reject(10*4096-1);
     puts("PASS: ELF64LE AArch64 static header/program bounds, modes/W^X, alignments, page ownership, arena/entry/BSS rules, ignored section metadata and unchanged output on every rejection");
 }
 static void oracle(const unsigned char *source,size_t n,const struct app_image_plan *p)
 {
     (void)source;assert(p->count && p->count<=8 && p->entry%4==0);
+    const uint64_t limit=APP_VA_BASE+APP_IMAGE_PAGES*(uint64_t)APP_PAGE_BYTES;
     bool executable=false;uint64_t end=APP_VA_BASE;
     for (unsigned i=0;i<p->count;++i) {
         const struct app_segment *s=&p->segments[i];assert(s->flags==4 || s->flags==5 || s->flags==6);
-        assert(s->vaddr%4096==0 && s->vaddr>=APP_VA_BASE && s->vaddr<APP_VA_BASE+32768 && s->memsz && s->filesz<=s->memsz);
-        assert(s->offset<=n && s->filesz<=n-s->offset && s->memsz<=APP_VA_BASE+32768-s->vaddr);
-        uint64_t stop=s->vaddr+((s->memsz+4095)/4096)*4096;assert(stop<=APP_VA_BASE+32768);
+        assert(s->vaddr%4096==0 && s->vaddr>=APP_VA_BASE && s->vaddr<limit && s->memsz && s->filesz<=s->memsz);
+        assert(s->offset<=n && s->filesz<=n-s->offset && s->memsz<=limit-s->vaddr);
+        uint64_t stop=s->vaddr+((s->memsz+4095)/4096)*4096;assert(stop<=limit);
         if (i) { const struct app_segment *prior=&p->segments[i-1];assert(prior->vaddr+((prior->memsz+4095)/4096)*4096<=s->vaddr); }
         if (stop>end) { end=stop; }if ((s->flags&1) && p->entry>=s->vaddr && p->entry-s->vaddr<s->filesz) { executable=true; }
     }assert(executable && end==p->end);

@@ -2,8 +2,8 @@
 #define OUR_OS_LIBC_H
 /* A small original C library subset for OurOS EL0 programs.
  *
- * Use it from segmented applications (user-segmented.ld): the allocator
- * state lives in writable globals. The library is built with FP/SIMD
+ * Link libuos.a with user-segmented.ld for libc users that need writable
+ * globals, including the allocator. The library is built with FP/SIMD
  * enabled so printf can format double arguments; the kernel saves the
  * FP/SIMD registers per process. memcpy and memset come from lib/memory.c.
  * Output functions write straight to the process stdout stream, so nothing

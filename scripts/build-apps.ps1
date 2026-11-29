@@ -41,6 +41,19 @@ try {
     foreach ($source in @('crypto','p256','ecdsa','trust_time','pinned_cert','tls13_auth','tls13_keys','aes','aes_gcm','tls13_client','http_download')) {
         Invoke-Tool gcc ($flags+@('-c',"lib/$source.c",'-o',"$out/$source.o"))
     }
+    $runtimeObjects=@('memory','allocator','allocator-svc','libc','app_args','sha256','tls_net',
+        'tcp_io','udp_io','dir_walk','wave','text_io','ustar','elf_app',
+        'crypto','p256','ecdsa','trust_time','pinned_cert','tls13_auth','tls13_keys','aes','aes_gcm',
+        'tls13_client','http_download')
+    $archive="$out/libuos.a"
+    $temporaryArchive="$out/libuos-$([guid]::NewGuid().ToString('N')).a"
+    try {
+        Invoke-Tool ar (@('rcs',$temporaryArchive)+@($runtimeObjects | ForEach-Object { "$out/$_.o" }))
+        Move-Item -LiteralPath $temporaryArchive -Destination $archive -Force
+    } finally {
+        if (Test-Path -LiteralPath $temporaryArchive) { Remove-Item -LiteralPath $temporaryArchive }
+    }
+    $imageLimit=65536
     $built=0
     $fpApps=@('fpchk','libcchk')
     # Segmented RX/RO/RW applications with writable globals.
@@ -52,36 +65,19 @@ try {
         # FP/SIMD applications: the kernel saves V0-V31, FPSR and FPCR per process.
         if ($app -in $fpApps) { $appFlags=@($appFlags | Where-Object { $_ -ne '-mgeneral-regs-only' }) }
         Invoke-Tool gcc ($appFlags+@('-c',"user/applications/$app.c",'-o',"$out/$app.o"))
-        $extra=if ($app -eq 'shell') { @("$out/app_args-shell.o") } else { @() }
-        if ($app -in @('hash','tcpchk')) { $extra+=@("$out/sha256.o") }
-        if ($app -in @('tcpchk','tlsecho','pkgget','tcpsrv')) { $extra+=@("$out/tcp_io.o") }
-        if ($app -eq 'udpchk') { $extra+=@("$out/udp_io.o") }
-        if ($app -in @('certchk','tlschk','tlsecho','pkgget')) {
-            $extra+=@('sha256','crypto','p256','ecdsa','trust_time','pinned_cert' | ForEach-Object { "$out/$_.o" })
-        }
-        if ($app -in @('tlschk','tlsecho','pkgget')) { $extra+=@("$out/tls13_auth.o","$out/tls13_keys.o") }
-        if ($app -in @('tlsecho','pkgget')) { $extra+=@("$out/tls_net.o","$out/tls13_client.o","$out/aes.o","$out/aes_gcm.o") }
-        if ($app -eq 'pkgget') { $extra+=@("$out/http_download.o","$out/elf_app.o") }
-        if ($app -in @('wavinfo','wavtone','wavedit')) { $extra+=@("$out/wave.o") }
-        if ($app -in @('tail','cut','sort','uniq','tr','sysstat','procevt','tmrchk','netstat','tty','more','edit')) { $extra+=@("$out/text_io.o") }
-        if ($app -eq 'tar') { $extra+=@("$out/ustar.o","$out/text_io.o","$out/dir_walk.o") }
-        if ($app -in @('find','du')) { $extra+=@("$out/dir_walk.o") }
-        if ($app -in @('heapchk','heapdemo')) { $extra+=@("$out/allocator.o","$out/allocator-svc.o") }
-        $memoryObject="$out/memory.o"
-        if ($app -eq 'libcchk') {
-            $memoryObject="$out/memory-neon-dispatch.o"
-            $extra+=@("$out/memory-neon.o","$out/libc.o","$out/allocator.o","$out/allocator-svc.o")
-        }
+        $extra=@()
+        if ($app -eq 'shell') { $extra+=@("$out/app_args-shell.o") }
+        if ($app -eq 'libcchk') { $extra+=@("$out/memory-neon-dispatch.o","$out/memory-neon.o") }
         $segmented=$app -in $segmentedApps
         $linker=if ($segmented) { 'user/runtime/user-segmented.ld' } else { 'user/runtime/user.ld' }
-        $limit=if ($app -in @('tlsecho','pkgget')) { 32768 } elseif ($app -in @('shell','heapchk','bigapp','certchk','tlschk','elfchk')) { 16384 } elseif ($app -eq 'libcchk') { 32768 } elseif ($app -in @('envchk','memchk','heapdemo','ps','v4chk','udpchk','tcpchk','tar','corechk','vmchk','chanchk','eventchk','limchk','tmrchk','tcpsrv')) { 8192 } else { 4096 }
+        $limit=if ($app -eq 'elfchk') { $imageLimit } elseif ($app -in @('tlsecho','pkgget','libcchk')) { 32768 } elseif ($app -in @('shell','heapchk','bigapp','certchk','tlschk')) { 16384 } elseif ($app -in @('envchk','memchk','heapdemo','ps','v4chk','udpchk','tcpchk','tar','corechk','vmchk','chanchk','eventchk','limchk','tmrchk','tcpsrv')) { 8192 } else { 4096 }
         if ($app -eq 'shell') {
             Invoke-Tool gcc (@('-flto','-Oz','-fomit-frame-pointer','-nostdlib','-fno-pie','-Wl,--build-id=none','-Wl,--no-undefined','-Wl,--gc-sections',
                 '-Wl,-z,max-page-size=4096',"-Wl,--defsym=__app_max_bytes=$limit",'-T','user/runtime/user.ld',
-                "-Wl,-Map=$out/$name.map",'-o',"$out/$name.ELF","$out/start.o","$out/$app.o","$out/memory.o")+$extra)
+                "-Wl,-Map=$out/$name.map",'-o',"$out/$name.ELF","$out/start.o","$out/$app.o")+$extra+@($archive))
         } else { Invoke-Tool ld (@('--build-id=none','--no-undefined','--gc-sections','-z','max-page-size=4096',
             "--defsym=__app_max_bytes=$limit",
-                '-T',$linker,"-Map=$out/$name.map",'-o',"$out/$name.ELF","$out/start.o","$out/$app.o",$memoryObject)+$extra) }
+                '-T',$linker,"-Map=$out/$name.map",'-o',"$out/$name.ELF","$out/start.o","$out/$app.o")+$extra+@($archive)) }
         $undefined=Invoke-Tool nm @('-u',"$out/$name.ELF")
         # Preserve the actual executable only. Symbol/section metadata is not
         # needed by the bounded loader. Small programs fit /data; the expanded
@@ -127,11 +123,13 @@ try {
                 [BitConverter]::ToUInt32($bytes,$at+4) -ne $expectedFlags[$i] -or
                 ($i -eq 0 -and ($offset -ne 0 -or $address -ne $base)) -or
                 ($offset % 4096) -or ($address % 4096) -or $address -lt $priorEnd -or
-                $address -ge $base+32768 -or $memory -gt $base+32768-$address -or
+                $address -ge $base+$imageLimit -or $memory -gt $base+$imageLimit-$address -or
                 !$stored -or $stored -gt $memory -or $offset -gt $bytes.Length -or $stored -gt $bytes.Length-$offset) {
                 throw "$name unexpected LOAD geometry"
             }
-            if ($app -eq 'elfchk' -and ($i -eq 2) -and $memory-$stored -lt 4096) { throw 'ELFCHK must exercise multi-page BSS' }
+            if ($app -eq 'elfchk' -and $i -eq 2 -and ($memory-$stored -lt 4096 -or $stored -le 32768)) {
+                throw 'ELFCHK must exercise multi-page BSS and initialized data beyond 32 KiB'
+            }
             $priorEnd=$address+$memory
         }
         if ($app -ne 'shell') { Invoke-Tool objdump @('-d',"$out/$name.ELF") | Set-Content -Encoding ASCII "$out/$name.disassembly.txt" }

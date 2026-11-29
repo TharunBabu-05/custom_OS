@@ -130,8 +130,8 @@ The current arena layout, relative to `USER_VA_BASE=0x2000000000`, is:
 
 | Offset range | Mapping |
 | --- | --- |
-| 0x00000..0x07fff | Up to eight static ELF image pages, existing RX/RO/RW rules |
-| 0x08000..0x1ffff | Unmapped gap below the heap |
+| 0x00000..0x0ffff | Up to sixteen static ELF image pages with RX, RO or RW permissions |
+| 0x10000..0x1ffff | Unmapped gap below the heap |
 | 0x20000..0x2ffff | Sixteen demand-allocated RW/NX arena pages |
 | 0x200000..0x27ffff | Shared, private and file-backed VM reservation slots |
 | 0x5f0000..0x5fbfff | Up to twelve RW/NX stack pages allocated on demand |
@@ -139,6 +139,11 @@ The current arena layout, relative to `USER_VA_BASE=0x2000000000`, is:
 
 The gaps around these arenas stay unmapped. The lower stack guard is
 the page immediately below offset `0x5f0000`.
+
+The loader accepts static ELF files up to 64 KiB. `ELFCHK.ELF` loads more
+than 32 KiB of initialized data from `/boot` and exercises writable pages,
+BSS, spawn, exec and NX protection. Small application builds keep the
+compact single-segment layout to fit older `/data` volumes.
 
 All user pointers, including dynamic buffers crossing page boundaries, still
 pass the existing checked user walker. A failed range check happens before

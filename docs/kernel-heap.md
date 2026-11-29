@@ -28,25 +28,25 @@ enabled by this change.
 
 ## What changed
 
-The new `kmalloc`, `kcalloc`, `krealloc` and `kfree` interfaces support 1..4096
-bytes per allocation with 16-byte alignment. Requests round up to classes
-16/32/64/128/256/512/1024/2048/4096. Each class page comes from the existing PMM,
-and slots in a page belong to separate allocations. Ownership bitmaps and
-page records are in bounded kernel metadata, outside client buffers.
+`kmalloc`, `kcalloc`, `krealloc` and `kfree` support allocations from one byte
+through 64 KiB with at least 16-byte alignment. Requests up to 4 KiB use
+power-of-two classes and share pages with other objects in the class. Larger
+requests round up to whole pages and use a contiguous run from the PMM. The
+cached heap takes both size-class pages and runs from its write-back pool.
+Ownership bitmaps and allocation records live outside client buffers.
 
 No pages are taken when the heap is initialized. New allocations are zeroed
-through their rounded capacity. Freed buffers are wiped; the last free in a
-page returns the cleared page to the PMM. A limit of 128 owned pages bounds
-heap backing to 512 KiB for this first implementation. It does not limit the
-installed/PMM-managed RAM. Metadata is separately part of kernel BSS.
+through their rounded capacity. Free wipes the buffer and returns a wholly
+unused page or run to the PMM. The 128-page heap limit includes all pages of
+each run. Runs also need sufficient contiguous free pages in the backing pool.
+Kernel BSS holds the allocation records.
 
 Invalid/interior/double/foreign pointers are rejected by metadata lookup
 without reading the supplied address. `kfree(NULL)` succeeds. A stale pointer
 whose address has since been reallocated cannot be distinguished from the new
-pointer; callers must still follow C ownership rules. No use-after-free or
-buffer-overrun protection is claimed. This heap is not synchronized for IRQ
-handlers or multiple CPUs, and is not an allocator for physically contiguous
-multi-page or device DMA buffers.
+pointer, so callers must follow C ownership rules. A kernel lock serializes
+heap access across CPUs. Use the heap from kernel thread context. Device DMA
+uses the separate DMA allocator.
 
 `kcalloc` checks multiplication bounds. `krealloc` preserves data on growth,
 allocates before freeing, leaves the old allocation valid if allocation fails,

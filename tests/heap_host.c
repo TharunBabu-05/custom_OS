@@ -5,27 +5,50 @@
 #include "host_assert.h"
 #include "heap.h"
 #include "memory.h"
-enum { HOST_PAGES=HEAP_MAX_PAGES+4 };
+enum { SINGLE_PAGES=HEAP_MAX_PAGES+4, RUN_PAGES=HEAP_MAX_ALLOCATION/PAGE_SIZE,
+       HOST_PAGES=SINGLE_PAGES+2*RUN_PAGES, ARENA_PAGES=2*SINGLE_PAGES+2*(RUN_PAGES+1) };
 static unsigned char *arena;static bool occupied[HOST_PAGES],pmm_ready,release_fail,duplicate,unaligned;
 static unsigned live,acquires,releases;static int budget=-1;
-static unsigned char *page_at(unsigned i) { return arena+(size_t)i*2*PAGE_SIZE; }
-bool page_alloc(uint64_t *out)
+static unsigned char *page_at(unsigned i)
 {
-    ++acquires;if (!out || !pmm_ready || budget==0) { return false; }
-    if (duplicate || unaligned) { *out=(uintptr_t)page_at(0)+(unaligned ? 1 : 0);return true; }
-    for (unsigned i=0;i<HOST_PAGES;++i) { if (!occupied[i]) { occupied[i]=true;++live;if (budget>0) { --budget; }memset(page_at(i),0xa5,PAGE_SIZE);*out=(uintptr_t)page_at(i);return true; } }return false;
+    if (i<SINGLE_PAGES) { return arena+(size_t)i*2*PAGE_SIZE; }
+    unsigned run_index=i-SINGLE_PAGES;
+    return arena+(size_t)(2*SINGLE_PAGES+run_index+run_index/RUN_PAGES)*PAGE_SIZE;
 }
-bool page_free(uint64_t physical)
+bool page_alloc_run(unsigned count,uint64_t *out)
 {
-    ++releases;if (release_fail) { return false; }
-    for (unsigned i=0;i<HOST_PAGES;++i) { if ((uintptr_t)page_at(i)==physical && occupied[i]) { for (unsigned j=0;j<PAGE_SIZE;++j) { assert(!page_at(i)[j]); }occupied[i]=false;--live;return true; } }return false;
+    ++acquires;if (!out || !pmm_ready || !count || count>HOST_PAGES || budget==0) { return false; }
+    if (duplicate || unaligned) { *out=(uintptr_t)page_at(0)+(unaligned ? 1 : 0);return true; }
+    for (unsigned i=0;i<=HOST_PAGES-count;++i) {
+        if (page_at(i+count-1)!=page_at(i)+(count-1)*PAGE_SIZE) { continue; }
+        unsigned j=0;
+        while (j<count && !occupied[i+j]) { ++j; }
+        if (j!=count) { continue; }
+        for (j=0;j<count;++j) { occupied[i+j]=true; }
+        live+=count;
+        if (budget>0) { --budget; }
+        memset(page_at(i),0xa5,count*PAGE_SIZE);*out=(uintptr_t)page_at(i);return true;
+    }
+    return false;
+}
+bool page_free_run(uint64_t physical,unsigned count)
+{
+    ++releases;if (release_fail || !count || count>HOST_PAGES) { return false; }
+    for (unsigned i=0;i<=HOST_PAGES-count;++i) {
+        if ((uintptr_t)page_at(i)!=physical || page_at(i+count-1)!=page_at(i)+(count-1)*PAGE_SIZE) { continue; }
+        for (unsigned j=0;j<count;++j) { assert(occupied[i+j]); }
+        for (unsigned j=0;j<count*PAGE_SIZE;++j) { assert(!page_at(i)[j]); }
+        for (unsigned j=0;j<count;++j) { occupied[i+j]=false; }
+        live-=count;return true;
+    }
+    return false;
 }
 struct page_stats pages_stats(void) { return (struct page_stats){.ready=pmm_ready,.free_pages=HOST_PAGES-live,.allocated_pages=live}; }
 static void empty(void) { struct heap_stats h=heap_get_stats();assert(!live && !h.pages && !h.objects && !h.capacity_bytes && heap_check()); }
 static void boundaries(void)
 {
     assert(!kmalloc(1) && !heap_init());pmm_ready=true;assert(heap_init() && heap_check() && !acquires && kfree(NULL));
-    assert(!kmalloc(0) && !kmalloc(4097) && !kmalloc(SIZE_MAX) && !kcalloc(SIZE_MAX,16) && !kcalloc(16,SIZE_MAX) && !kcalloc(0,1) && !kcalloc(1,0));
+    assert(!kmalloc(0) && !kmalloc(HEAP_MAX_ALLOCATION+1) && !kmalloc(SIZE_MAX) && !kcalloc(SIZE_MAX,16) && !kcalloc(16,SIZE_MAX) && !kcalloc(0,1) && !kcalloc(1,0));
     for (unsigned size=1;size<=4096;++size) {
         unsigned char *p=kmalloc(size);assert(p && !((uintptr_t)p&15));size_t capacity=heap_usable_size(p);assert(capacity>=size && capacity<=4096 && !(capacity&(capacity-1)));
         assert(heap_init() && heap_usable_size(p)==capacity);for (unsigned i=0;i<capacity;++i) { assert(!p[i]);p[i]=(unsigned char)(i+1); }
@@ -57,7 +80,7 @@ static void failures(void)
     assert(!krealloc(p,4096) && heap_usable_size(p)==32 && live==oldlive);for (unsigned i=0;i<32;++i) { assert(p[i]==0x5a); }
     assert(heap_get_stats().backing_failures==initial.backing_failures+1 &&
         heap_get_stats().page_limit_failures==initial.page_limit_failures);
-    assert(krealloc(p,1)==p && heap_usable_size(p)==32 && !krealloc(p,4097));budget=-1;
+    assert(krealloc(p,1)==p && heap_usable_size(p)==32 && !krealloc(p,HEAP_MAX_ALLOCATION+1));budget=-1;
     unsigned char *grown=krealloc(p,257);assert(grown && heap_usable_size(grown)==512 && !heap_usable_size(p));
     for (unsigned i=0;i<512;++i) { assert(grown[i]==(i<32 ? 0x5a : 0)); }assert(!krealloc(grown,0));empty();
     p=krealloc(NULL,1);assert(p && kfree(p));p=kcalloc(7,9);assert(p && heap_usable_size(p)==64);for (unsigned i=0;i<64;++i) { assert(!p[i]); }assert(kfree(p));empty();
@@ -68,6 +91,19 @@ static void failures(void)
     for (unsigned i=0;i<HEAP_MAX_PAGES;++i) { assert(kfree(full[i])); }empty();
     budget=0;assert(!kmalloc(1) && !live && heap_check());budget=-1;
     puts("PASS: realloc/calloc data preservation and fresh zeroed capacity, failed growth atomicity, shrink, descriptor/PMM exhaustion, overflow and successful recovery without leaked pages");
+}
+static void large_runs(void)
+{
+    unsigned char *p=kcalloc(3,1500);assert(p && heap_usable_size(p)==2*PAGE_SIZE && live==2);
+    struct heap_stats snapshot=heap_get_stats();assert(snapshot.run_objects==1 && snapshot.run_pages==2);
+    for (size_t i=0;i<2*PAGE_SIZE;++i) { assert(!p[i]);p[i]=(unsigned char)i; }
+    assert(!kfree(p+PAGE_SIZE) && heap_usable_size(p+PAGE_SIZE)==0);
+    budget=0;assert(!krealloc(p,HEAP_MAX_ALLOCATION) && heap_check());budget=-1;
+    unsigned char *grown=krealloc(p,HEAP_MAX_ALLOCATION);
+    assert(grown && heap_usable_size(grown)==HEAP_MAX_ALLOCATION && live==RUN_PAGES && !heap_usable_size(p));
+    for (size_t i=0;i<HEAP_MAX_ALLOCATION;++i) { assert(grown[i]==(i<2*PAGE_SIZE ? (unsigned char)i : 0)); }
+    assert(heap_check() && kfree(grown) && !kfree(grown));empty();
+    puts("PASS: page-run capacity, zeroing, interior rejection, growth through exhaustion, data preservation and release");
 }
 static void random_cases(void)
 {
@@ -95,14 +131,18 @@ static void random_cases(void)
 int main(int argc,char **argv)
 {
     SYSTEM_INFO system;GetSystemInfo(&system);assert(system.dwPageSize==PAGE_SIZE);
-    arena=VirtualAlloc(NULL,HOST_PAGES*2*PAGE_SIZE,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);assert(arena);
-    for (unsigned i=0;i<HOST_PAGES;++i) { DWORD previous;assert(VirtualProtect(page_at(i)+PAGE_SIZE,PAGE_SIZE,PAGE_NOACCESS,&previous)); }
+    arena=VirtualAlloc(NULL,ARENA_PAGES*PAGE_SIZE,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);assert(arena);
+    for (unsigned i=0;i<HOST_PAGES;++i) {
+        if (i<SINGLE_PAGES || (i-SINGLE_PAGES+1)%RUN_PAGES==0) {
+            DWORD previous;assert(VirtualProtect(page_at(i)+PAGE_SIZE,PAGE_SIZE,PAGE_NOACCESS,&previous));
+        }
+    }
     if (argc==2) {
         pmm_ready=true;assert(heap_init());unsigned char *p=kmalloc(16);assert(p);memset(p,0x6b,16);
         if (!strcmp(argv[1],"release")) { release_fail=true;assert(!kfree(p)); }
         else { if (!strcmp(argv[1],"duplicate")) { duplicate=true; }else { assert(!strcmp(argv[1],"unaligned"));unaligned=true; }assert(!kmalloc(32));for (unsigned i=0;i<16;++i) { assert(p[i]==0x6b); } }
         struct heap_stats h=heap_get_stats();unsigned calls=acquires;assert(h.poisoned && h.objects==1 && h.pages==1 && !heap_check() && !heap_init() && !kmalloc(16) && acquires==calls && !kfree(p));
         printf("PASS: PMM %s failure stops heap access without clearing foreign/live memory or claiming successful reclamation\n",argv[1]);
-    }else { assert(argc==1);boundaries();packing();failures();random_cases(); }
+    }else { assert(argc==1);boundaries();packing();failures();large_runs();random_cases(); }
     assert(VirtualFree(arena,0,MEM_RELEASE));return 0;
 }

@@ -54,8 +54,9 @@ static void layout(void)
         assert((raw&(1ULL<<6)) && (raw&(1ULL<<53)) && ((raw>>2)&7)==1 && (raw&(1ULL<<10)) && (raw&(1ULL<<11)));
         assert(m->kind==USER_PAGE_RW ? (raw&(1ULL<<54)) && !(raw&(1ULL<<7)) : (raw&(1ULL<<7))!=0);
     }
+    const uint64_t image_end=USER_VA_BASE+USER_IMAGE_PAGES*PAGE_SIZE;
     const uint64_t denied[]={0,0x80000,0x40000000,0x1000000000ULL,0x1c00030000ULL,USER_VA_BASE-1,
-        USER_VA_BASE+0x8000,USER_VA_BASE+0xf000,USER_STACK_BASE-1,USER_STACK_BASE+0x4000,0x8000000000ULL,UINT64_MAX};
+        image_end,USER_HEAP_BASE-1,USER_STACK_BASE-1,USER_STACK_TOP,0x8000000000ULL,UINT64_MAX};
     for (unsigned i=0;i<sizeof(denied)/sizeof(denied[0]);++i) {
         struct user_translation got={.physical=0xfeed};assert(!user_mmu_lookup(&table,denied[i],&got) && got.physical==0xfeed);
     }
@@ -68,8 +69,8 @@ static void invalid(void)
     assert(rebuild(root,NULL,count,(struct memory_range){0})==USER_MMU_ARGUMENT && !table.ready);
     assert(rebuild(root,maps,0,(struct memory_range){0})==USER_MMU_ARGUMENT && !table.ready);
     assert(rebuild(root,maps,USER_MAPPING_LIMIT+1,(struct memory_range){0})==USER_MMU_ARGUMENT && !table.ready);
-    const uint64_t bad_va[]={0,1,USER_VA_BASE-4096,USER_VA_BASE+1,USER_VA_BASE+8*4096,USER_STACK_LIMIT-4096,
-        USER_STACK_BASE+4*4096,0x8000000000ULL,UINT64_MAX};
+    const uint64_t bad_va[]={0,1,USER_VA_BASE-PAGE_SIZE,USER_VA_BASE+1,USER_VA_BASE+USER_IMAGE_PAGES*PAGE_SIZE,
+        USER_STACK_LIMIT-PAGE_SIZE,USER_STACK_TOP,0x8000000000ULL,UINT64_MAX};
     for (unsigned i=0;i<sizeof(bad_va)/sizeof(bad_va[0]);++i) {
         seed();maps[0].virtual_address=bad_va[i];assert(rebuild(root,maps,count,(struct memory_range){0})==USER_MMU_ADDRESS && !table.ready);
     }
@@ -78,7 +79,7 @@ static void invalid(void)
         seed();maps[0].physical=bad_pa[i];assert(rebuild(root,maps,count,(struct memory_range){0})==USER_MMU_ADDRESS && !table.ready);
     }
     seed();maps[0].kind=(enum user_page_kind)3;assert(rebuild(root,maps,count,(struct memory_range){0})==USER_MMU_PERMISSION && !table.ready);
-    seed();maps[11].kind=USER_PAGE_RX;assert(rebuild(root,maps,count,(struct memory_range){0})==USER_MMU_PERMISSION && !table.ready);
+    seed();maps[USER_IMAGE_PAGES].kind=USER_PAGE_RX;assert(rebuild(root,maps,count,(struct memory_range){0})==USER_MMU_PERMISSION && !table.ready);
     seed();maps[1].physical=maps[0].physical;assert(rebuild(root,maps,count,(struct memory_range){0})==USER_MMU_COLLISION && !table.ready);
     seed();maps[1].virtual_address=maps[0].virtual_address;assert(rebuild(root,maps,count,(struct memory_range){0})==USER_MMU_COLLISION && !table.ready);
     seed();root[128]=1;assert(rebuild(root,maps,count,(struct memory_range){0})==USER_MMU_COLLISION && !table.ready);
