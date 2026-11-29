@@ -346,3 +346,31 @@ watchdog reboot.
 | `OurOS-Pi5-header-boot-update.zip` | `8ea842f9e3172521e3cf4d42dfeae9a1ec6d787ac08fc1a8d3436270a3277512` |
 | `OUROS.IMG` | `d82cbda7805189b036c5c71950080dfa7c4c333e75ecd82abf346879bfb0591b` |
 | `SHELL.ELF` | `327d64c3de64230c9a54e43cb8e79f237417249f290e8a87cf2d271a53500cc1` |
+## Terminal tools
+
+`tty` reports the mirrored framebuffer's text area when available and
+uses 80 columns by 24 rows for UART alone. `tty clear` clears the local
+framebuffer and sends a clear-and-home sequence to the serial terminal.
+`tty key 5000` reads one key without echo. A timeout of zero only checks
+for queued input. Serial and USB arrows, Home, End, and Delete share key
+codes. Enter returns code 10 and Left returns code 131. Ctrl+C cancels
+the foreground program in both line and key input.
+
+`more PATH` reads text a page at a time. Space advances a page, Enter
+or Down advances one row, and `q` quits. `more -n 4 PATH` sets a
+four-row page. The pager wraps long lines and displays unsupported
+bytes as dots.
+
+`edit PATH` opens an existing writable ASCII text file up to 512 bytes
+with LF line endings.
+Use `list` to see line numbers, `add TEXT` to append a line, `set LINE
+TEXT` to replace one, and `del LINE` to remove one. `save` replaces the
+file in one filesystem operation, `quit` checks for unsaved changes,
+and `discard` exits without saving. Concurrent editor sessions use the
+last successful save.
+
+Syscall 108 (`uos_readkey`) accepts a timeout up to 30 seconds and
+returns `UOS_EAGAIN` for an empty nonblocking read or `UOS_ETIMEDOUT`
+when a timed read expires. Syscall 109 exposes terminal information and
+foreground screen clearing. Terminal input follows the same foreground
+ownership and redirection rules as line reads.

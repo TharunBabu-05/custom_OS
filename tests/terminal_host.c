@@ -6,6 +6,22 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"terminal check failed at %d\n",__LINE__);exit(1); } } while (0)
 int main(void)
 {
+    struct terminal_keys keys={0};
+    CHECK(terminal_key(&keys,27)==CONSOLE_NO_INPUT);
+    CHECK(terminal_key(&keys,'[')==CONSOLE_NO_INPUT);
+    CHECK(terminal_key(&keys,'D')==CONSOLE_KEY_LEFT);
+    CHECK(terminal_key(&keys,CONSOLE_KEY_LEFT)==CONSOLE_KEY_LEFT);
+    CHECK(terminal_key(&keys,27)==CONSOLE_NO_INPUT);
+    CHECK(terminal_key(&keys,'[')==CONSOLE_NO_INPUT);
+    CHECK(terminal_key(&keys,'3')==CONSOLE_NO_INPUT);
+    CHECK(terminal_key(&keys,'~')==CONSOLE_KEY_DELETE);
+    CHECK(terminal_key(&keys,27)==CONSOLE_NO_INPUT);
+    CHECK(terminal_key(&keys,'[')==CONSOLE_NO_INPUT);
+    CHECK(terminal_key(&keys,'1')==CONSOLE_NO_INPUT);
+    CHECK(terminal_key(&keys,';')==CONSOLE_NO_INPUT);
+    CHECK(terminal_key(&keys,'5')==CONSOLE_NO_INPUT);
+    CHECK(terminal_key(&keys,'D')==CONSOLE_NO_INPUT);
+    CHECK(terminal_key(&keys,'a')=='a');
     struct terminal_line l;
     CHECK(!terminal_begin(NULL,4));CHECK(!terminal_begin(&l,1));CHECK(terminal_feed(&l,'x')==TERM_NONE);CHECK(!terminal_begin(&l,129));
     CHECK(terminal_begin(&l,4));CHECK(terminal_feed(&l,'a')==TERM_ECHO);CHECK(terminal_feed(&l,'b')==TERM_ECHO);

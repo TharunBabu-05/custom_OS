@@ -375,11 +375,17 @@ valid and the four environment processes printed complete lines.
 
 The Pi passed immutable `/boot` ELF sharing and copy-on-write for writable ELF
 pages. The final COW service stop left zero template pages and both v5 banks
-valid. The demand-paged mapping API now loads read-only `/boot` file windows
-on first access. Demand-loading ELF program segments and copy-on-write for
-general private memory remain open.
+valid. The Pi also passed read-only demand-paged `/boot` mappings with
+identical eager and lazy hashes and zero open files after exit.
+Demand-loading ELF program segments and copy-on-write for general private
+memory remain open.
 [ELF page sharing and copy-on-write](core-vm-smp.md#immutable-elf-page-sharing)
 [Demand-paged boot file mappings](user-memory.md#demand-paged-boot-file-mappings)
+
+The terminal tools add timed and nonblocking key reads, shared UART and
+USB navigation key codes, framebuffer geometry, screen clearing, a pager,
+and an editor. Physical checks cover UART input and the HDMI/USB console.
+[Terminal tools](shell-workflows.md#terminal-tools)
 
 The first batch validates TCP peer ports before reserving a listener's
 connection slots. A peer-first close releases its slot after the final

@@ -11,6 +11,8 @@ struct text_reader {
 };
 
 bool text_count(const char *text,unsigned limit,unsigned *count);
+bool text_equal(const char *left,const char *right);
+bool text_unsigned(unsigned value);
 int64_t text_open_input(unsigned path_arg);
 bool text_write(const void *data,size_t length);
 int text_compare(const unsigned char *left,size_t left_bytes,const unsigned char *right,size_t right_bytes);

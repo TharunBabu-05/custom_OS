@@ -1,5 +1,19 @@
 #include "text_io.h"
 
+bool text_equal(const char *left,const char *right)
+{
+    while (*left && *left==*right) { ++left;++right; }
+    return *left==*right;
+}
+
+bool text_unsigned(unsigned value)
+{
+    char digits[10];
+    unsigned at=sizeof(digits);
+    do { digits[--at]=(char)('0'+value%10);value/=10; } while (value);
+    return text_write(digits+at,sizeof(digits)-at);
+}
+
 bool text_count(const char *text,unsigned limit,unsigned *count)
 {
     if (!*text) { return false; }

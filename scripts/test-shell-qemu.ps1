@@ -3,7 +3,7 @@
 param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]$Smoke,[switch]$Stdio,[switch]$Pipes,[switch]$Data2,[switch]$Data4,[switch]$Backup,[switch]$Rename,[switch]$Directories,[switch]$TreeRestore,[switch]$Replace,[switch]$Exec,[switch]$Environment,[switch]$Profiles,[switch]$UserMemory,[switch]$UserAllocator,[switch]$ProcessControl,[switch]$ShellJobs,
       [switch]$Data4Backup,[switch]$Startup,[switch]$DataRecovery,[switch]$DataHistory,[switch]$StorageApps,[string]$RepositoryPin,[switch]$LongShell,[switch]$MemoryPressure,[switch]$PeripheralIrq,[switch]$Reboot,[switch]$TwoJobs,[switch]$CommandLists,[switch]$Extents,[switch]$AppLifecycle,[switch]$NetworkWorker,[switch]$UdpSockets,[switch]$TcpSockets,[switch]$TrustTime,[switch]$PinnedCert,[switch]$TlsTranscript,[switch]$PackageDownload,[string]$ExpectedTreeBackup,
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
-      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits)
+      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -98,6 +98,38 @@ if ($InteractiveEdits) {
             throw 'Expected workers to serve environment inventory'
         }
         if ((Get-FileHash -LiteralPath $disk -Algorithm SHA256).Hash -ne $original) { throw 'Interactive edits changed the scratch disk' }
+    } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
+    return
+}
+if ($TerminalTools) {
+    $disk=Join-Path $ProjectRoot "build/usb-tests/terminal-tools-$([guid]::NewGuid().ToString('N')).img"
+    Copy-Item -LiteralPath $source -Destination $disk
+    $esc=[string][char]27
+    try {
+        Session $disk 'terminal-tools' 'cortex-a76' 'on' @(
+            'tty','tty key 0','tty key 120','tty key 3000',@{Text="$esc[D";Raw=$true;Delay=650},
+            'tty key 3000',@{Text="`r`n";Raw=$true;Delay=650},
+            'runio /etc/hostname - /boot/TTY.ELF','tty clear',
+            'echo start-text > /tmp/term-edit','edit /tmp/term-edit',
+            'add beta','set 1 alpha','add drop','del 3','list','quit','save','quit','cat /tmp/term-edit',
+            'edit /tmp/term-edit','set 2 unsaved','discard','cat /tmp/term-edit',
+            'more -n 1 /tmp/term-edit',@{Text='q';Raw=$true;Delay=650},
+            'more -n 1 /tmp/term-edit',@{Text=' ';Raw=$true;Delay=650},
+            'more -n 1 /tmp/term-edit',@{Text=[string][char]3;Raw=$true;Delay=650},
+            'echo returned-to-shell','exit','fileinfo','storagetest','datacheck','pwd','halt'
+        ) @('Terminal 80x24 UART defaults','No key waiting.','Key read timed out.',
+            'Key code 131','Key code 10','tty: no interactive terminal',"$esc[2J$esc[H",
+            "`n1  alpha`r`n2  beta`r`n",'edit: save or discard unsaved changes','Saved.',
+            '--More-- Space page, Enter line, q quit','child exit=130',"`nreturned-to-shell`r`n",
+            'Open files: 0/16','PASS: read-only storage sectors=512','matches_mounted=yes'
+        ) 1 'ouros.startup=shell'
+        $capture=Get-Content -Raw -LiteralPath (Join-Path $out 'terminal-tools.log')
+        if ([regex]::Matches($capture,'(?m)^alpha\r?\nbeta\r?$').Count -ne 2 -or
+            $capture -notmatch '(?m)^--More-- [^\r\n]*\r?\nchild exit=0\r?$' -or
+            $capture -notmatch '(?m)^--More-- [^\r\n]*\r?\nbeta\r?\nchild exit=0\r?$') {
+            throw 'Editor save or discard, pager quit, or pager advance did not match'
+        }
+        if ((Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw 'Terminal tools changed the scratch disk' }
     } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     return
 }

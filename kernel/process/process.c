@@ -17,6 +17,7 @@
 #include "resources.h"
 #include "cpu.h"
 #include "console.h"
+#include "framebuffer.h"
 #include "terminal.h"
 #include "sha256.h"
 #include "byte_pipe.h"
@@ -764,10 +765,13 @@ static struct {
     char draft[TERMINAL_BYTES];
     bool enabled;
 } input_editor;
+static struct terminal_keys raw_keys;
+_Static_assert((int)CONSOLE_KEY_UP==(int)UOS_KEY_UP && (int)CONSOLE_KEY_DELETE==(int)UOS_KEY_DELETE,"terminal key ABI");
 static void input_clear(void)
 {
     input_count=input_head=0;input_dropping=false;zero(input_queue,sizeof(input_queue));
     zero(&input_line,sizeof(input_line));zero(&input_editor,sizeof(input_editor));
+    raw_keys=(struct terminal_keys){0};
 }
 static unsigned terminal_owner(void)
 {
@@ -789,6 +793,24 @@ static bool terminal_can_read(const struct process *p)
         slot=tasks[slot].parent;
     }
     return false;
+}
+static int64_t terminal_control(struct process *p,uint64_t action,uint64_t out)
+{
+    if (!terminal_can_read(p)) { return UOS_ENOTTY; }
+    if (action==UOS_TERMINAL_CLEAR) {
+        if (out) { return UOS_ERROR; }
+        if (current!=terminal_owner() || p->stdout_handle) { return UOS_ENOTTY; }
+        framebuffer_console_clear_outputs();
+        return 0;
+    }
+    if (action!=UOS_TERMINAL_INFO) { return UOS_ERROR; }
+    if (!user_range(p,out,sizeof(struct uos_terminal_info),true)) { return UOS_EFAULT; }
+    unsigned columns=80,rows=24;
+    bool mirrored=framebuffer_console_size(&columns,&rows);
+    struct uos_terminal_info info={columns,rows,(mirrored ? UOS_TERMINAL_FRAMEBUFFER : 0) |
+        (p->stdout_handle ? UOS_TERMINAL_OUTPUT_FILE : 0),0};
+    user_copy(p,out,&info,sizeof(info),true);
+    return 0;
 }
 static int64_t pipe_transfer(struct process *p,bool reading,bool *blocked)
 {
@@ -976,6 +998,13 @@ static void terminal_history(struct process *p,bool up)
 }
 static void terminal_deliver(struct process *p,int ch)
 {
+    if (!p->input_capacity) {
+        int key=terminal_key(&raw_keys,ch);
+        if (key==CONSOLE_NO_INPUT || !key || key>CONSOLE_KEY_DELETE) { return; }
+        p->context.x[0]=(uint64_t)(key==CONSOLE_RX_ERROR ? UOS_ERROR : key=='\r' ? '\n' : key);
+        p->status=READY;p->wake=0;
+        return;
+    }
     unsigned previous=input_line.length,cursor=input_line.cursor;
     enum terminal_action a=terminal_feed(&input_line,ch);
     if (a==TERM_ECHO) { console_putc((char)ch); }
@@ -1650,6 +1679,15 @@ static void refresh(void)
     }
     if (!service_slice) {
         terminal_poll();
+        for (unsigned i=0;i<total;++i) {
+            struct process *p=&tasks[i];
+            if (p->status==INPUT_WAIT && !p->input_capacity && (int64_t)(now-p->wake)>=0) {
+                if (p->context.x[0]==(uint64_t)UOS_ETIMEDOUT && i==terminal_owner()) {
+                    raw_keys=(struct terminal_keys){0};
+                }
+                p->status=READY;p->wake=0;
+            }
+        }
         pipeline_refresh();
         children_refresh();
     }
@@ -2978,6 +3016,18 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
             return schedule(f,false);
         }
         if (f->x[8]==UOS_SYS_YIELD) { ++yields;f->x[0]=0;return schedule(f,false); }
+        if (f->x[8]==UOS_SYS_TERMINAL) {
+            f->x[0]=(uint64_t)terminal_control(p,f->x[0],f->x[1]);return true;
+        }
+        if (f->x[8]==UOS_SYS_READKEY) {
+            uint64_t timeout=f->x[0];
+            if (!terminal_can_read(p)) { f->x[0]=(uint64_t)UOS_ENOTTY;return true; }
+            if (timeout>UOS_KEY_TIMEOUT_MAX_MS) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
+            f->x[0]=(uint64_t)(timeout ? UOS_ETIMEDOUT : UOS_EAGAIN);
+            if (!timeout && current!=terminal_owner()) { return true; }
+            p->input_address=0;p->input_capacity=0;p->wake=wait_until(timeout);p->status=INPUT_WAIT;
+            return schedule(f,false);
+        }
         if (f->x[8]==UOS_SYS_READLINE || f->x[8]==UOS_SYS_READLINE_EDIT) {
             uint64_t address=f->x[0],capacity=f->x[1];
             bool edit=f->x[8]==UOS_SYS_READLINE_EDIT;
@@ -3001,7 +3051,10 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
                 input_editor.options=options;
                 input_editor.enabled=true;
             }
-            if (current==terminal_owner()) { (void)terminal_begin(&input_line,(unsigned)capacity); }
+            if (current==terminal_owner()) {
+                (void)terminal_begin(&input_line,(unsigned)capacity);
+                raw_keys=(struct terminal_keys){0};
+            }
             p->input_address=address;p->input_capacity=(unsigned)capacity;
             p->status=INPUT_WAIT;f->x[0]=0;return schedule(f,false);
         }

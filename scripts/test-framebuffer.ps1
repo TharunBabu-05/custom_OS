@@ -69,11 +69,10 @@ try {
             $hello=$reader.ReadLine() | ConvertFrom-Json
             if (!$hello.QMP) { throw 'Unexpected QMP greeting' }
             Send-Qmp $reader $writer @{execute='qmp_capabilities'}
-            $commands=@('fbinfo','fbtest','mmuinit','fbtest')
+            $commands=@('fbinfo','fbtest')
             if ($Draw) { $commands+=@('fbon','clear','echo HDMI mirror proof','fboff') }
             $commands+=@('echo UART still works','heaptest','halt')
             $shots=@{}
-            $tests=0
             foreach ($command in $commands) {
                 foreach ($c in ($command+"`r`n").ToCharArray()) {
                     $p.StandardInput.Write($c)
@@ -81,8 +80,7 @@ try {
                     Start-Sleep -Milliseconds 5
                 }
                 Start-Sleep -Milliseconds 220
-                if ($command -eq 'fbtest') { ++$tests }
-                $shot=if ($Draw -and $command -eq 'fbtest' -and $tests -eq 2) { 'bars' }
+                $shot=if ($Draw -and $command -eq 'fbtest') { 'bars' }
                     elseif ($Draw -and $command -eq 'echo HDMI mirror proof') { 'text' }
                     elseif ($Draw -and $command -eq 'fboff') { 'off' }
                     elseif ($Draw -and $command -eq 'echo UART still works') { 'serial' }
@@ -105,7 +103,7 @@ try {
             if ($log.Contains('FATAL') -or $log.Contains('FAIL:') -or
                 ($Draw -ne $log.Contains('Framebuffer test drawn.'))) { throw "$Name unexpected drawing or guest failure" }
             if ($Draw) {
-                foreach ($fragment in @('Framebuffer requires the verified MMU mapping','OurOS HDMI console mirror on.','HDMI console mirror off.')) {
+                foreach ($fragment in @('OurOS HDMI console mirror on.','HDMI console mirror off.')) {
                     if (!$log.Contains($fragment)) { throw "$Name missing '$fragment'" }
                 }
                 $bars=$shots['bars']

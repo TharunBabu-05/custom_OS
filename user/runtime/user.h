@@ -173,6 +173,11 @@ static inline int64_t uos_vm_info(uint64_t pid,struct uos_vm_info *out)
 static inline int64_t uos_vm_reserve(unsigned pages,unsigned rights,uint64_t *token)
 { return uos_call4(UOS_SYS_VM_RESERVE,pages,rights,(uintptr_t)token,0); }
 static inline int64_t uos_readline(char *p,size_t n) { return uos_call2(UOS_SYS_READLINE,(uintptr_t)p,n); }
+/* Zero milliseconds tries the input queue once. Ctrl+C still cancels the app. */
+static inline int64_t uos_readkey(uint64_t milliseconds) { return uos_call2(UOS_SYS_READKEY,milliseconds,0); }
+static inline int64_t uos_terminal_info(struct uos_terminal_info *info)
+{ return uos_call2(UOS_SYS_TERMINAL,UOS_TERMINAL_INFO,(uintptr_t)info); }
+static inline int64_t uos_terminal_clear(void) { return uos_call2(UOS_SYS_TERMINAL,UOS_TERMINAL_CLEAR,0); }
 static inline int64_t uos_readline_edit(char *p,size_t n,const struct uos_line_options *options)
 { return uos_call4(UOS_SYS_READLINE_EDIT,(uintptr_t)p,n,(uintptr_t)options,0); }
 static inline int64_t uos_mkdir(const char *p) { return uos_call2(UOS_SYS_MKDIR,(uintptr_t)p,uos_length(p)); }

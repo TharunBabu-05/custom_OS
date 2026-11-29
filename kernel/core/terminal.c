@@ -12,21 +12,42 @@ static enum terminal_action delete_at(struct terminal_line *l)
     for (unsigned i=l->cursor;i<=l->length;++i) { l->bytes[i]=l->bytes[i+1]; }
     return TERM_REDRAW;
 }
+int terminal_key(struct terminal_keys *keys,int ch)
+{
+    if (ch>=CONSOLE_KEY_UP && ch<=CONSOLE_KEY_DELETE) { keys->escape=0;return ch; }
+    if (ch==27) { keys->escape=1;keys->parameter=0;return CONSOLE_NO_INPUT; }
+    if (keys->escape==1) {
+        keys->escape=0;
+        if (ch=='[' || ch=='O') { keys->escape=2;return CONSOLE_NO_INPUT; }
+    } else if (keys->escape) {
+        if (ch>=' ' && ch<'@') {
+            keys->parameter=keys->escape==2 ? (unsigned char)ch : 255;
+            keys->escape=3;
+            return CONSOLE_NO_INPUT;
+        }
+        keys->escape=0;
+        if (ch>='@' && ch<='~') {
+            if (!keys->parameter && ch>='A' && ch<='D') { return CONSOLE_KEY_UP+ch-'A'; }
+            if ((!keys->parameter && ch=='H') || (ch=='~' && (keys->parameter=='1' || keys->parameter=='7'))) { return CONSOLE_KEY_HOME; }
+            if ((!keys->parameter && ch=='F') || (ch=='~' && (keys->parameter=='4' || keys->parameter=='8'))) { return CONSOLE_KEY_END; }
+            if (ch=='~' && keys->parameter=='3') { return CONSOLE_KEY_DELETE; }
+            return CONSOLE_NO_INPUT;
+        }
+    }
+    return ch;
+}
+
 static enum terminal_action cursor_key(struct terminal_line *l,int ch)
 {
     unsigned was=l->cursor;
     switch (ch) {
-    case 'A': return TERM_UP;
-    case 'B': return TERM_DOWN;
-    case 'C': if (l->cursor<l->length) { ++l->cursor; } break;
-    case 'D': if (l->cursor) { --l->cursor; } break;
-    case 'H': l->cursor=0;break;
-    case 'F': l->cursor=l->length;break;
-    case '~':
-        if (l->key=='3') { return delete_at(l); }
-        if (l->key=='1' || l->key=='7') { l->cursor=0; }
-        if (l->key=='4' || l->key=='8') { l->cursor=l->length; }
-        break;
+    case CONSOLE_KEY_UP: return TERM_UP;
+    case CONSOLE_KEY_DOWN: return TERM_DOWN;
+    case CONSOLE_KEY_RIGHT: if (l->cursor<l->length) { ++l->cursor; } break;
+    case CONSOLE_KEY_LEFT: if (l->cursor) { --l->cursor; } break;
+    case CONSOLE_KEY_HOME: l->cursor=0;break;
+    case CONSOLE_KEY_END: l->cursor=l->length;break;
+    case CONSOLE_KEY_DELETE: return delete_at(l);
     }
     return was==l->cursor ? TERM_NONE : TERM_REDRAW;
 }
@@ -39,27 +60,13 @@ enum terminal_action terminal_feed(struct terminal_line *l,int ch)
     if (ch=='\n' || ch=='\r') { l->done=true;return l->overflow ? TERM_REJECT : TERM_LINE; }
     if (ch==21) {
         for (unsigned i=0;i<TERMINAL_BYTES;++i) { l->bytes[i]=0; }
-        l->length=l->cursor=l->escape=0;l->overflow=false;return TERM_CLEAR;
+        l->length=l->cursor=0;l->keys=(struct terminal_keys){0};l->overflow=false;return TERM_CLEAR;
     }
     if (l->overflow) { return TERM_NONE; }
-    if (ch>=CONSOLE_KEY_UP && ch<=CONSOLE_KEY_DELETE) {
-        l->escape=0;l->key='3';return cursor_key(l,"ABCDHF~"[ch-CONSOLE_KEY_UP]);
-    }
-    if (ch==27) { l->escape=1;l->key=0;return TERM_NONE; }
-    if (l->escape==1) {
-        l->escape=0;
-        if (ch=='[' || ch=='O') { l->escape=2;return TERM_NONE; }
-    } else if (l->escape) {
-        if (ch>=' ' && ch<'@') {
-            l->key=l->escape==2 ? (unsigned char)ch : 0;l->escape=3;return TERM_NONE;
-        }
-        l->escape=0;
-        if (ch>='@' && ch<='~') {
-            if (!l->key || ch=='~') { return cursor_key(l,ch); }
-            return TERM_NONE;
-        }
-    }
-    if (ch==1 || ch==5) { return cursor_key(l,ch==1 ? 'H' : 'F'); }
+    int key=terminal_key(&l->keys,ch);
+    if (key==CONSOLE_NO_INPUT) { return TERM_NONE; }
+    if (key>=CONSOLE_KEY_UP && key<=CONSOLE_KEY_DELETE) { return cursor_key(l,key); }
+    if (ch==1 || ch==5) { return cursor_key(l,ch==1 ? CONSOLE_KEY_HOME : CONSOLE_KEY_END); }
     if (ch==11) {
         if (l->cursor==l->length) { return TERM_NONE; }
         l->bytes[l->cursor]=0;l->length=l->cursor;return TERM_REDRAW;

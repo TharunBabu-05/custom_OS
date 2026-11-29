@@ -41,7 +41,7 @@ try {
     $fpApps=@('fpchk','libcchk')
     # Segmented RX/RO/RW applications with writable globals.
     $segmentedApps=@('elfchk','libcchk')
-    foreach ($app in @('hello','counter','fault','badptr','files','leak','spin','busy','kern','text','xstack','echo','pwd','cat','ls','sleep','sleeper','dozer','toolchk','shell','ttychk','ttydeny','mutate','copychk','spawnchk','childchk','orphan','capchk','ttypar','iochk','ioraw','stream','hash','pipechk','datacap','datagen','mvchk','dirchk','replchk','exec','execchk','env','envchk','envrace','profchk','memchk','memdemo','heapchk','heapdemo','ps','v4chk','bigapp','df','udpchk','tcpchk','utccheck','certchk','tlschk','tlsecho','pkgget','grep','wc','head','find','du','cmp','hexdump','wavinfo','wavtone','wavedit','tail','cut','sort','uniq','tr','tar','fdchk','fddup','corechk','pkg32','treechk','schedchk','mapcat','vmchk','pagechk','ports','ipcecho','chanchk','eventchk','limchk','sysstat','procevt','tmrchk','netstat','elfchk','stackchk','fpchk','libcchk','tcpsrv')) {
+    foreach ($app in @('hello','counter','fault','badptr','files','leak','spin','busy','kern','text','xstack','echo','pwd','cat','ls','sleep','sleeper','dozer','toolchk','shell','ttychk','ttydeny','mutate','copychk','spawnchk','childchk','orphan','capchk','ttypar','iochk','ioraw','stream','hash','pipechk','datacap','datagen','mvchk','dirchk','replchk','exec','execchk','env','envchk','envrace','profchk','memchk','memdemo','heapchk','heapdemo','ps','v4chk','bigapp','df','udpchk','tcpchk','utccheck','certchk','tlschk','tlsecho','pkgget','grep','wc','head','find','du','cmp','hexdump','wavinfo','wavtone','wavedit','tail','cut','sort','uniq','tr','tar','fdchk','fddup','corechk','pkg32','treechk','schedchk','mapcat','vmchk','pagechk','ports','ipcecho','chanchk','eventchk','limchk','sysstat','procevt','tmrchk','netstat','elfchk','stackchk','fpchk','libcchk','tcpsrv','tty','more','edit')) {
         if ($Only -and $app -ne $Only) { continue }
         $name=$app.ToUpperInvariant()
         $appFlags=if ($app -eq 'shell') { $flags+@('-Oz','-fomit-frame-pointer','-flto') } else { $flags }
@@ -59,7 +59,7 @@ try {
         if ($app -in @('tlsecho','pkgget')) { $extra+=@("$out/tls_net.o","$out/tls13_client.o","$out/aes.o","$out/aes_gcm.o") }
         if ($app -eq 'pkgget') { $extra+=@("$out/http_download.o","$out/elf_app.o") }
         if ($app -in @('wavinfo','wavtone','wavedit')) { $extra+=@("$out/wave.o") }
-        if ($app -in @('tail','cut','sort','uniq','tr','sysstat','procevt','tmrchk','netstat')) { $extra+=@("$out/text_io.o") }
+        if ($app -in @('tail','cut','sort','uniq','tr','sysstat','procevt','tmrchk','netstat','tty','more','edit')) { $extra+=@("$out/text_io.o") }
         if ($app -eq 'tar') { $extra+=@("$out/ustar.o","$out/text_io.o","$out/dir_walk.o") }
         if ($app -in @('find','du')) { $extra+=@("$out/dir_walk.o") }
         if ($app -in @('heapchk','heapdemo')) { $extra+=@("$out/allocator.o","$out/allocator-svc.o") }

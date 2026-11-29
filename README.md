@@ -32,8 +32,8 @@ timer. Run `df` in the shell to inspect the mounts, `exit` to reach the kernel
 monitor, or `startup` at the monitor to reopen the shell.
 [Boot and update guide](docs/boot-updates-tharun_verified.md)
 
-The current build produces **99 userland ELF programs**. The OurOS syscall ABI
-defines **108 syscall IDs (0–107)**, including demand-paged reservations and a microsecond clock.
+The current build produces **102 userland ELF programs**. The OurOS syscall ABI
+defines **110 syscall IDs (0–109)**, including demand-paged reservations and a microsecond clock.
 The kernel supports **8 foreground process slots and 3 supervised service
 slots**, nested process trees, named IPC, and pipelines of up to 7 stages.
 [Application build list](scripts/build-apps.ps1) · [Syscall ABI](include/user_abi.h) ·

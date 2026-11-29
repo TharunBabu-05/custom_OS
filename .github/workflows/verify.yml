@@ -51,6 +51,7 @@ jobs:
           & scripts/test-shell-qemu.ps1 -Image $image -TcpSockets
           & scripts/test-shell-qemu.ps1 -Image $image -Startup
           & scripts/test-shell-qemu.ps1 -Image $image -InteractiveEdits
+          & scripts/test-shell-qemu.ps1 -Image $image -TerminalTools
           & scripts/test-shell-qemu.ps1 -Image $image -SegmentedElf -StackGrowth
           & scripts/test-shell-qemu.ps1 -Image $image -CoreVmSmp
           & scripts/test-shell-qemu.ps1 -Image $image -FpSimd

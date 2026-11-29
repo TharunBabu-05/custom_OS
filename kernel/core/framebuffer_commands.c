@@ -24,6 +24,21 @@ void framebuffer_console_putc(char c)
 void framebuffer_console_clear(void)
 { if (mirrored) { fb_terminal_clear(&terminal); } }
 
+bool framebuffer_console_size(unsigned *columns,unsigned *rows)
+{
+    if (!mirrored) { return false; }
+    *columns=terminal.columns;
+    *rows=terminal.rows;
+    return true;
+}
+
+void framebuffer_console_clear_outputs(void)
+{
+    static const char sequence[]="\033[2J\033[H";
+    for (unsigned i=0;i<sizeof(sequence)-1;++i) { uart_putc(sequence[i]); }
+    framebuffer_console_clear();
+}
+
 bool framebuffer_console_start(void)
 {
     if (mirrored) { return true; }
