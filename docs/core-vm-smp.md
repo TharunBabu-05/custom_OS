@@ -5,9 +5,9 @@
 The loader can share read-only and executable pages between live processes
 and services launched from `/boot`. Each launch still reads and validates the
 ELF. A page is reused only when its virtual address, permissions, initialized
-length and bytes all match. Zero-filled tails remain identical. Writable ELF
-segments, BSS, stacks and heaps use private pages. ELF images from writable
-mounts use private backing throughout.
+length and bytes all match. Zero-filled tails remain identical. Stacks and
+heaps use private pages. ELF images from writable mounts use private backing
+throughout.
 
 The boot CPU owns the reference table. Each address space keeps its own
 ASID and page tables. Teardown invalidates the departing ASID before dropping
@@ -18,9 +18,31 @@ Executable pages use the existing cache clean and publish path when loaded.
 [Arm cache maintenance guide](https://developer.arm.com/community/arm-community-blogs/b/architectures-and-processors-blog/posts/caches-self-modifying-code-implementing-clear-cache)
 
 `elfshare` reports resident RX and RO pages, total mappings, current and peak
-pages saved, reuse count and capacity fallbacks. With two `ELFCHK.ELF h`
+pages saved, reuse count and capacity fallbacks. With two `ELFCHK.ELF t`
 services, two physical pages serve four mappings. Stopping one service leaves
 two mappings. Stopping the last service reduces the resident counts to zero.
+
+### Copy-on-write ELF data
+
+Writable ELF pages from `/boot`, including BSS, can share their initial
+contents through read-only, non-executable mappings. The boot CPU handles a
+first store by copying the page when other mappings still reference it, or
+by making it writable in place for its sole remaining owner. Instruction and
+write faults on genuine RX or RO pages still follow the normal EL0 fault path.
+
+Kernel output through a syscall resolves the same permissions. A buffer
+crossing multiple COW pages prepares all replacements before publishing new
+mappings. Allocation or mapping failure frees staged copies and leaves the
+old mappings intact. The existing page-table publication path invalidates the
+target ASID before EL0 resumes. Workers send these faults to the boot CPU
+after their round quiesces.
+
+The `ELF COW templates` line in `elfshare` reports page and reference counts,
+pages saved, private copies, in-place promotions, and failed transitions. Two
+`ELFCHK.ELF t` services share two writable templates across four references.
+The regular `ELFCHK.ELF` check exercises direct stores, cross-page syscall
+output, isolation, and reinitialization after `exec`. General process fork
+and copy-on-write for heap pages remain future work.
 
 ## Current scheduler
 

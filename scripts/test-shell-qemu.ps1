@@ -160,6 +160,7 @@ if ($SegmentedElf -or $StackGrowth) {
             $checks=@()
             if ($SegmentedElf) {
                 $checks+='PASS: segmented ELF data, multi-page BSS, spawn/exec isolation, RO and NX faults.'
+                $expected+='PASS: private ELF changes after EL0 stores and cross-page syscall writes.'
                 $actions+=@(@{Text='run /boot/ELFCHK.ELF';Delay=2300},@{Text='run /boot/ELFCHK.ELF';Delay=2300})
             }
             if ($StackGrowth) {
@@ -169,8 +170,8 @@ if ($SegmentedElf -or $StackGrowth) {
             $actions+='exit'
             if ($workers) { $actions+=@('smpirq off','smpstop') }
             if ($SegmentedElf) {
-                $actions+=@('elfshare','svc start -n elfone /boot/ELFCHK.ELF h','elfshare',
-                    'svc start -n elftwo /boot/ELFCHK.ELF h','elfshare','svc restart elftwo','elfshare',
+                $actions+=@('elfshare','svc start -n elfone /boot/ELFCHK.ELF t','elfshare',
+                    'svc start -n elftwo /boot/ELFCHK.ELF t','elfshare','svc restart elftwo','elfshare',
                     'svc stop elfone','elfshare','svc stop elftwo','elfshare')
                 $expected+=@('Service restarted.','Service name=elfone depends=- enabled=no active=no',
                     'Service name=elftwo depends=- enabled=no active=no')
@@ -192,6 +193,13 @@ if ($SegmentedElf -or $StackGrowth) {
                 if (($snapshots -join ',') -cne '0:0:0:0,1:1:2:0,1:1:4:2,1:1:4:2,1:1:2:0,0:0:0:0' -or
                     $log -notmatch 'peak_saved=[1-9]\d* reuses=[1-9]\d*') {
                     throw "$($profile.Name) shared ELF reference counts differed"
+                }
+                $cow=@([regex]::Matches($log,'ELF COW templates pages=(\d+) refs=(\d+) saved=(\d+) copies=(\d+) promotions=(\d+) failures=(\d+)'))
+                $counts=@($cow | ForEach-Object { "$($_.Groups[1].Value):$($_.Groups[2].Value):$($_.Groups[3].Value)" })
+                if (($counts -join ',') -cne '0:0:0,2:2:0,2:4:2,2:4:2,2:2:0,0:0:0' -or
+                    [int]$cow[0].Groups[4].Value -lt 8 -or [int]$cow[0].Groups[5].Value -lt 2 -or
+                    ($cow | Where-Object { $_.Groups[6].Value -ne '0' })) {
+                    throw "$($profile.Name) ELF copy-on-write accounting differed"
                 }
             }
         }

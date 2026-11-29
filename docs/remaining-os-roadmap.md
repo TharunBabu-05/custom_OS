@@ -373,9 +373,12 @@ and delivered all eight active wake interrupts before the next periodic tick.
 The longest of eight 1.5 ms sleeps was 1,522 µs. Both v5 generations remained
 valid and the four environment processes printed complete lines.
 
-The next address-space increment shares immutable `/boot` ELF pages and
-reclaims them after the last mapping. Copy-on-write and fault-backed ELF
-loading remain separate milestones. [Immutable ELF page sharing](core-vm-smp.md#immutable-elf-page-sharing)
+The Pi passed immutable `/boot` ELF sharing across service restart. Two
+services held four references to two physical pages. The last service stop
+released both pages and both v5 banks remained valid. The next increment adds
+copy-on-write to writable ELF segments from `/boot`. Fault-backed loading and
+copy-on-write for general private memory remain separate milestones.
+[ELF page sharing and copy-on-write](core-vm-smp.md#immutable-elf-page-sharing)
 
 The first batch validates TCP peer ports before reserving a listener's
 connection slots. A peer-first close releases its slot after the final

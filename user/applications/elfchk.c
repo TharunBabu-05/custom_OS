@@ -1,4 +1,5 @@
 #include "user.h"
+#include "elf_app.h"
 
 static const unsigned char readonly_byte=0x39;
 /* A valid return instruction lets the test distinguish an NX fault from
@@ -25,6 +26,19 @@ static bool change_state(void)
         if (zero_bytes[i]!=(unsigned char)(1+(i%251))) { return false; }
     }
     return initialized_word==0x67546321;
+}
+
+static bool kernel_copy_state(void)
+{
+    static const char expected[]="/boot/ELFCHK.ELF";
+    /* Both bytes around this page boundary lie inside the BSS array. */
+    uintptr_t boundary=((uintptr_t)zero_bytes+APP_PAGE_BYTES)&~(uintptr_t)(APP_PAGE_BYTES-1);
+    char *out=(char *)(boundary-1);
+    if (uos_arg(0,out,sizeof(expected))!=(int64_t)sizeof(expected)-1) { return false; }
+    for (size_t i=0;i<sizeof(expected);++i) {
+        if (((volatile char *)out)[i]!=expected[i]) { return false; }
+    }
+    return initialized_word==0xd65f03c0u;
 }
 
 static struct app_args self_args(char mode)
@@ -59,6 +73,9 @@ static bool fault_check(char mode,unsigned exception,uintptr_t address)
 static int child_mode(char mode)
 {
     if (mode=='f') { return 0; }
+    if (mode=='m') { return change_state() ? 0 : 2; }
+    if (mode=='c') { return kernel_copy_state() ? 0 : 2; }
+    if (mode=='t') { for (;;) { if (uos_sleep_ms(1000) || !initial_state()) { return 2; } } }
     if (mode=='h') {
         if (!change_state()) { return 2; }
         while (!uos_sleep_ms(1000)) {
@@ -88,8 +105,15 @@ int app_main(void)
         char mode[2];
         return uos_arg(1,mode,sizeof(mode))==1 ? child_mode(mode[0]) : 2;
     }
-    if (uos_argc()!=1 || !change_state()) { uos_puts("FAIL: ELF writable globals.\n");return 1; }
-
+    if (uos_argc()!=1) { return 2; }
+    for (const char *mode="mc";*mode;++mode) {
+        struct app_args test=self_args(*mode);
+        int64_t child=uos_spawn(&test,3);
+        if (child<=0 || uos_wait((uint64_t)child)!=0 || !initial_state()) {
+            uos_puts("FAIL: ELF child write leaked into the parent image.\n");return 1;
+        }
+    }
+    if (!change_state()) { uos_puts("FAIL: ELF writable globals.\n");return 1; }
     struct app_args args=self_args('e');
     int64_t child=uos_spawn(&args,3);
     if (child<=0 || uos_wait((uint64_t)child)!=0 || initialized_word!=0x67546321 || zero_bytes[4096]!=(1+4096%251)) {
@@ -100,5 +124,6 @@ int app_main(void)
         uos_puts("FAIL: ELF read-only or non-executable mappings.\n");return 1;
     }
     uos_puts("PASS: segmented ELF data, multi-page BSS, spawn/exec isolation, RO and NX faults.\n");
+    uos_puts("PASS: private ELF changes after EL0 stores and cross-page syscall writes.\n");
     return 0;
 }

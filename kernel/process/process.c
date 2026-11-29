@@ -94,15 +94,17 @@ _Static_assert(ASID_LIMIT<32,"ASID pool must fit the bitmap");
 /* Tag 0 belongs to the kernel. One extra tag permits transactional exec. */
 static uint32_t active_asids,used_asids;
 static uint64_t asid_assignments,asid_reuses,asid_updates,asid_retirements;
-/* Only the boot CPU changes these references, with EL0 workers quiesced.
- * Entries name live immutable /boot mappings and hold no extra reference. */
+/* The boot CPU changes these references with EL0 workers quiesced. Entries
+ * name live immutable /boot pages or COW templates and hold no extra ref. */
 enum { ELF_SHARED_LIMIT=32 }; /* One bit per entry in background_usage. */
 static struct shared_elf_page {
     struct user_mapping map;
     unsigned bytes,refs;
+    bool cow;
 } shared_elf[ELF_SHARED_LIMIT];
 static uint64_t elf_reuses,elf_private_fallbacks;
 static unsigned elf_saved,elf_peak_saved;
+static uint64_t cow_copies,cow_promotions,cow_failures;
 /* Exec and mapping changes stage their data in separate, serialized EL1 calls. */
 static union {
     struct process image;
@@ -151,6 +153,8 @@ static void restore_user_registers(uint64_t sp,uint64_t thread_pointer)
 static bool vm_fault_in(struct process *p,uint64_t first,uint64_t last);
 static const struct vm_region *vm_demand_at(const struct process *p,uint64_t address);
 static bool stack_grow(struct process *p,uint64_t first);
+static bool cow_present(uint64_t va,const struct user_translation *translation);
+static bool cow_write(struct process *p,uint64_t first,uint64_t last);
 static bool stack_pending(const struct process *p,uint64_t address,unsigned allowance)
 {
     return p->sp>=USER_STACK_LIMIT && p->sp<=USER_STACK_TOP && !(p->sp&15) &&
@@ -161,12 +165,15 @@ static bool user_range(struct process *p,uint64_t address,size_t bytes,bool writ
 {
     if (!bytes) { return true; }if (address>=1ULL<<39 || bytes>(1ULL<<39)-address) { return false; }
     uint64_t first=address&~4095ULL,last=(address+bytes-1)&~4095ULL;
-    bool missing=false;
+    bool missing=false,cow=false;
     uint64_t stack_page=0;
     for (uint64_t va=first;va<=last;va+=4096) {
         struct user_translation t;
         if (user_mmu_lookup(p->tables,va,&t)) {
-            if (write && t.kind!=USER_PAGE_RW) { return false; }
+            if (write && t.kind!=USER_PAGE_RW) {
+                if (!cow_present(va,&t)) { return false; }
+                cow=true;
+            }
         } else if (stack_pending(p,va==first ? address : va,0)) {
             if (!stack_page) { stack_page=va; }
         } else {
@@ -175,6 +182,9 @@ static bool user_range(struct process *p,uint64_t address,size_t bytes,bool writ
             missing=true;
         }
     }
+    /* A contiguous valid range cannot span both the ELF arena and a lazy
+     * stack/VM region because of the unmapped guards between them. */
+    if (cow) { return cow_write(p,first,last); }
     if (stack_page) { return stack_grow(p,stack_page); }
     return !missing || vm_fault_in(p,first,last);
 }
@@ -215,44 +225,60 @@ static unsigned shared_elf_slot(const struct user_mapping *map)
 {
     if (map->kind!=USER_PAGE_RW && map->virtual_address<USER_VA_BASE+USER_IMAGE_PAGES*PAGE_SIZE) {
         for (unsigned i=0;i<ELF_SHARED_LIMIT;++i) {
-            if (shared_elf[i].refs && shared_elf[i].map.physical==map->physical) { return i; }
+            const struct shared_elf_page *entry=&shared_elf[i];
+            if (entry->refs && entry->map.physical==map->physical && entry->map.virtual_address==map->virtual_address &&
+                entry->map.kind==map->kind) { return i; }
         }
     }
     return ELF_SHARED_LIMIT;
+}
+static bool cow_present(uint64_t va,const struct user_translation *translation)
+{
+    if (translation->kind!=USER_PAGE_RO) { return false; }
+    const struct user_mapping map={va,translation->physical,USER_PAGE_RO};
+    unsigned slot=shared_elf_slot(&map);
+    return slot<ELF_SHARED_LIMIT && shared_elf[slot].cow;
 }
 static bool load_elf_page(struct process *p,uint64_t va,enum user_page_kind kind,
                           const unsigned char *data,unsigned bytes,bool allow_sharing)
 {
     if (p->map_count==USER_MAPPING_LIMIT) { return false; }
     struct shared_elf_page *empty=NULL;
-    if (allow_sharing && kind!=USER_PAGE_RW) {
+    bool cow=kind==USER_PAGE_RW;
+    enum user_page_kind shared_kind=cow ? USER_PAGE_RO : kind;
+    if (allow_sharing) {
         for (unsigned i=0;i<ELF_SHARED_LIMIT;++i) {
             struct shared_elf_page *entry=&shared_elf[i];
             if (!entry->refs) { if (!empty) { empty=entry; }continue; }
-            if (entry->map.virtual_address!=va || entry->map.kind!=kind || entry->bytes!=bytes ||
+            if (entry->map.virtual_address!=va || entry->map.kind!=shared_kind || entry->cow!=cow || entry->bytes!=bytes ||
                 !same_elf_bytes(data,entry->map.physical,bytes)) { continue; }
             /* Bytes beyond the file segment were zeroed on allocation. */
             p->maps[p->map_count++]=entry->map;
-            ++entry->refs;++elf_reuses;++elf_saved;
-            if (elf_saved>elf_peak_saved) { elf_peak_saved=elf_saved; }
+            ++entry->refs;
+            if (!cow) {
+                ++elf_reuses;++elf_saved;
+                if (elf_saved>elf_peak_saved) { elf_peak_saved=elf_saved; }
+            }
             return true;
         }
     }
-    if (!allocate(p,va,kind)) { return false; }
+    if (!allocate(p,va,empty ? shared_kind : kind)) { return false; }
     const struct user_mapping *map=&p->maps[p->map_count-1];
     copy((void *)(uintptr_t)map->physical,data,bytes);
     if (kind==USER_PAGE_RX) { mmu_clean_user_code(map->physical); }
-    if (empty) { *empty=(struct shared_elf_page){.map=*map,.bytes=bytes,.refs=1}; }
-    else if (allow_sharing && kind!=USER_PAGE_RW) { ++elf_private_fallbacks; }
+    if (empty) { *empty=(struct shared_elf_page){.map=*map,.bytes=bytes,.refs=1,.cow=cow}; }
+    else if (allow_sharing) { ++elf_private_fallbacks; }
     return true;
 }
 
 void process_elf_share_info(void)
 {
     unsigned rx=0,ro=0,refs=0;
+    unsigned templates=0,cow_refs=0;
     for (unsigned i=0;i<ELF_SHARED_LIMIT;++i) {
         const struct shared_elf_page *entry=&shared_elf[i];
         if (!entry->refs) { continue; }
+        if (entry->cow) { ++templates;cow_refs+=entry->refs;continue; }
         if (entry->map.kind==USER_PAGE_RX) { ++rx; } else { ++ro; }
         refs+=entry->refs;
     }
@@ -260,6 +286,10 @@ void process_elf_share_info(void)
     console_write(" refs=");console_u64(refs);console_write(" saved=");console_u64(elf_saved);
     console_write(" peak_saved=");console_u64(elf_peak_saved);console_write(" reuses=");console_u64(elf_reuses);
     console_write(" private_fallbacks=");console_u64(elf_private_fallbacks);console_write(" limit=");console_u64(ELF_SHARED_LIMIT);
+    console_write("\n");
+    console_write("ELF COW templates pages=");console_u64(templates);console_write(" refs=");console_u64(cow_refs);
+    console_write(" saved=");console_u64(cow_refs-templates);console_write(" copies=");console_u64(cow_copies);
+    console_write(" promotions=");console_u64(cow_promotions);console_write(" failures=");console_u64(cow_failures);
     console_write("\n");
 }
 enum { TABLE_BACKING_PAGES=sizeof(struct user_tables)/4096 };
@@ -328,7 +358,7 @@ static bool release_memory(struct process *p)
         if (map->virtual_address>=USER_VM_BASE) { continue; }
         unsigned slot=shared_elf_slot(map);
         if (slot<ELF_SHARED_LIMIT && --shared_elf[slot].refs) {
-            --elf_saved;
+            if (!shared_elf[slot].cow) { --elf_saved; }
             continue;
         }
         zero((void *)(uintptr_t)map->physical,PAGE_SIZE);
@@ -2294,6 +2324,40 @@ static bool heap_publish(void *context,const struct user_mapping *maps,unsigned 
     }
     zero(staged,sizeof(*staged));return r==USER_MMU_OK;
 }
+static bool cow_write(struct process *p,uint64_t first,uint64_t last)
+{
+    /* Other CPUs are out of EL0. Stage every changed mapping before
+     * publishing the leaf so a failed cross-page write commits none. */
+    struct { unsigned index,slot;bool copied; } changes[USER_IMAGE_PAGES];
+    unsigned count=0;
+    for (unsigned i=0;i<p->map_count;++i) {
+        struct user_mapping *map=&p->maps[i];
+        if (map->virtual_address<first || map->virtual_address>last) { continue; }
+        unsigned slot=shared_elf_slot(map);
+        if (slot==ELF_SHARED_LIMIT || !shared_elf[slot].cow) { continue; }
+        bool copied=shared_elf[slot].refs>1;
+        uint64_t physical=map->physical;
+        if (count==USER_IMAGE_PAGES || (copied && !allocate_backing(p,&physical))) { goto fail; }
+        if (copied) { copy((void *)(uintptr_t)physical,(const void *)(uintptr_t)map->physical,PAGE_SIZE); }
+        changes[count].index=i;changes[count].slot=slot;changes[count++].copied=copied;
+        map->kind=USER_PAGE_RW;map->physical=physical;
+    }
+    if (!count || !heap_publish(p,p->maps,p->map_count)) { goto fail; }
+    for (unsigned i=0;i<count;++i) {
+        --shared_elf[changes[i].slot].refs;
+        if (changes[i].copied) { ++cow_copies; } else { ++cow_promotions; }
+    }
+    return true;
+fail:
+    while (count) {
+        --count;
+        struct user_mapping *map=&p->maps[changes[count].index];
+        if (changes[count].copied && !heap_release_page(p,map->physical)) { child_cleanup_failed=true; }
+        *map=shared_elf[changes[count].slot].map;
+    }
+    ++cow_failures;
+    return false;
+}
 static bool stack_grow(struct process *p,uint64_t first)
 {
     unsigned count=p->map_count;
@@ -2908,10 +2972,15 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
         }
         f->x[0]=(uint64_t)syscall(p,f);return true;
     }
-    /* Lower-EL data abort, valid FAR, L3 translation fault. Never resolve
-     * instruction, permission, walk, or cache-maintenance faults here. */
+    /* A lower-EL data store with a valid FAR and a level-3 permission fault
+     * can retry only if it targets an eligible ELF COW template. */
+    bool data_abort=((f->esr>>26)&63)==0x24;
     struct user_translation existing;
-    if (((f->esr>>26)&63)==0x24 && (f->esr&0x5bf)==7 &&
+    uint64_t page=f->far&~(PAGE_SIZE-1);
+    if (data_abort && (f->esr&0x7ff)==0x4f && user_mmu_lookup(p->tables,page,&existing) &&
+        cow_present(page,&existing) && cow_write(p,page,page)) { return true; }
+    /* Demand-zero and stack growth only handle level-3 translation faults. */
+    if (data_abort && (f->esr&0x5bf)==7 &&
         !user_mmu_lookup(p->tables,f->far,&existing)) {
         /* A pre-indexed push can fault before SP writeback. Allow its
          * bounded displacement only for writes. The guard is unconditional. */
