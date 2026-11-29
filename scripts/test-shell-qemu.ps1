@@ -70,6 +70,13 @@ if ($InteractiveEdits) {
         Session $disk 'interactive-edits' 'cortex-a76' 'on' @(
             "echo cursor-okX$esc[D$esc[3~", 'echo recalled', "$esc[A", "echo draft-ok$esc[A$esc[B",
             "ec`t echo-completed", "run /boot/HEL`t",
+            'mkdir /tmp/complete','echo relative-path-ok > /tmp/complete/relative-file','cd /tmp/complete',
+            ('cat rela'+[char]9),('echo "quoted argument"; cat ./'+[char]9),('stat /da'+[char]9),'cd /',
+            'cp /boot/TEXTCHK.OSH /tmp/editor-view','edit -v /tmp/editor-view',
+            @{Text="X"+[char]19+[char]17;Raw=$true;Delay=1500},
+            'head -n 1 /tmp/editor-view',
+            'edit -v /tmp/editor-view',@{Text="Z"+[char]17+[char]24;Raw=$true;Delay=1100},
+            'head -n 1 /tmp/editor-view',
             'run -t 0 /boot/SPIN.ELF',@{Text='run -t 1 /boot/SPIN.ELF';Delay=2000},
             'run -t 120 /boot/ECHO.ELF long-budget-ok','bg 31 /boot/SPIN.ELF',
             'run /boot/TMRCHK.ELF clock','run /boot/TMRCHK.ELF active','run /boot/LIBCCHK.ELF',
@@ -80,13 +87,18 @@ if ($InteractiveEdits) {
             'smpirq off','smpstop','pwd','halt') @(
             "`ncursor-ok`r`n","`nrecalled`r`n","`ndraft-ok`r`n","`necho-completed`r`n",
             'Hello from an OurOS EL0 application.','run -t SECONDS PROGRAM (1..300s)','child exit=124',
+            'type=directory bytes=0 path=/data',
+            'Edit  ^S Save  ^Q Quit  ^X Discard','Unsaved changes  ^S Save  ^X Discard',
             "`nlong-budget-ok`r`n",'shell: timeout must be 1..30s',
             'PASS: monotonic microsecond clock and sleep deadline.','PASS: microsecond sleeps completed while another EL0 process ran.',
             'PASS: libc file streams.','PASS: demand-backed boot reads, padding, permissions, descriptor lifetime and exec cleanup.',
             "`nstream-ok`r`n",'Storage read benchmark counter_hz=','PASS: read-only storage sectors=512','status=valid',
             'Multicore EL0 workers=3 peak=4','path=/boot/ENV.ELF state=exited code=0','Secondary CPU stacks released.') 2 'ouros.startup=shell' $false $false $false 4
         $capture=Get-Content -LiteralPath (Join-Path $out 'interactive-edits.log') -Raw
-        if ([regex]::Matches($capture,'(?m)^recalled\r?$').Count -ne 2 -or $capture -notmatch 'read_ahead_batches=[1-9]\d*') {
+        if ([regex]::Matches($capture,'(?m)^recalled\r?$').Count -ne 2 -or
+            [regex]::Matches($capture,'(?m)^relative-path-ok\r?$').Count -ne 2 -or
+            [regex]::Matches($capture,'(?m)^X# Run with source -e /boot/TEXTCHK\.OSH\r?$').Count -ne 2 -or
+            $capture -notmatch 'read_ahead_batches=[1-9]\d*') {
             throw 'Expected history replay and cold USB read-ahead in the capture'
         }
         if ($capture -notmatch 'Active deadlines arms=[1-9]\d* expiries=[1-9]\d* before_tick=[1-9]\d*' -or
@@ -2269,7 +2281,7 @@ if ($Extents) {
                 'df /data','exit',@{Text='datarestore /boot/DEMO.BAK';Delay=8500},'datarestore /boot/DEMO.BAK',
                 'appshell','sha256 /data/pattern.bin',@{Text='cp /boot/EXTENT.BIN /data/big.bin';Delay=10000},
                 @{Text='sha256 /data/big.bin';Delay=2500},'exit')+$more+@(
-                'write /data/recovery older','write /data/recovery newer','datacheck','fileinfo','pwd','halt')) @(
+                'write /data/recovery older','write /data/recovery newer','datacheck','storageinfo','fileinfo','pwd','halt')) @(
                 '/data extents v5 max_file_bytes=32768 nodes=0/32 persistent',
                 'Data restore committed and read back','Data restore refused/failed: root or current directory is busy',
                 "$patternHash  /data/pattern.bin","$hash  /data/big.bin",'matches_mounted=yes','Open files: 0/16') 2 'ouros.startup=shell'
@@ -2279,6 +2291,10 @@ if ($Extents) {
                 "cat /data/recovery`r`nnewer",'matches_mounted=yes') 1 'ouros.startup=shell'
             if ((Get-FileHash -LiteralPath $disk).Hash -ne $normal) { throw "$name reboot changed the disk" }
             $created=Get-Content -Raw -LiteralPath (Join-Path $out "$name-create.log")
+            $writeback=[regex]::Match($created,'write_batches=([1-9]\d*) write_sectors=([1-9]\d*)')
+            if (!$writeback.Success -or [long]$writeback.Groups[2].Value -le [long]$writeback.Groups[1].Value) {
+                throw "$name did not combine staged v5 writes"
+            }
             $newest=[regex]::Match($created,'Mounted /data bank=(\d+) generation=(\d+)')
             if (!$newest.Success) { throw 'Cannot locate the committed bank' }
             $file=[IO.File]::Open($disk,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite)

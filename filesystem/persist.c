@@ -468,6 +468,11 @@ static bool extent_write(struct persist_volume *v,uint64_t lba,const unsigned ch
     v->write_lba=lba;v->write_io=block_write(&v->device,lba,data);
     return v->write_io==BLOCK_OK;
 }
+static bool extent_stage(struct persist_volume *v,uint64_t lba,const unsigned char *data)
+{
+    v->write_lba=lba;v->write_io=block_stage_write(&v->device,lba,data);
+    return v->write_io==BLOCK_OK;
+}
 static bool extent_flush(struct persist_volume *v,const char *phase)
 {
     v->write_phase=phase;v->write_io=block_flush(&v->device);
@@ -495,7 +500,7 @@ static bool extent_write_file(struct persist_volume *v,unsigned at,unsigned leng
 {
     unsigned blocks=sectors_for(length);uint64_t base=(uint64_t)v->start+at;
     v->write_phase="file-write";
-    for (unsigned i=0;i<blocks;++i) { if (!extent_write(v,base+i,v->staged_file+i*512)) { return false; } }
+    for (unsigned i=0;i<blocks;++i) { if (!extent_stage(v,base+i,v->staged_file+i*512)) { return false; } }
     if (!extent_flush(v,"file-flush")) { return false; }
     v->write_phase="file-readback";
     for (unsigned i=0;i<blocks;++i) { if (!extent_match(v,base+i,v->staged_file+i*512)) { return false; } }
@@ -508,7 +513,7 @@ static bool extent_publish(struct persist_volume *v)
     copy(index.directory,v->staged_directory,sizeof(index.directory));copy(index.extents,v->staged_extents,sizeof(index.extents));
     const unsigned char *raw=(const unsigned char *)&index;
     v->write_phase="index-write";
-    for (unsigned i=0;i<sizeof(index);i+=512) { if (!extent_write(v,base+1+i/512,raw+i)) { return false; } }
+    for (unsigned i=0;i<sizeof(index);i+=512) { if (!extent_stage(v,base+1+i/512,raw+i)) { return false; } }
     if (!extent_flush(v,"index-flush")) { return false; }
     v->write_phase="index-readback";
     for (unsigned i=0;i<sizeof(index);i+=512) { if (!extent_match(v,base+1+i/512,raw+i)) { return false; } }
@@ -542,7 +547,7 @@ static enum fs_result commit_extents(struct persist_volume *v)
         ok=false;
     }
     if (ok) { ok=extent_publish(v); }
-    if (!ok) { v->failed=true; }
+    if (!ok) { block_discard_staged(&v->device);v->failed=true; }
     stage_clear(v);return ok ? FS_OK : FS_IO;
 }
 static enum fs_result commit(struct persist_volume *v)
@@ -652,7 +657,7 @@ enum fs_result persist_patch(struct persist_volume *v,const char *path,uint32_t 
             if (first<end) { copy(sector+first-at,(const unsigned char *)buffer+first-offset,end-first); }
             sha256_update(&digest,sector,used);
             v->write_phase="file-write";
-            ok=extent_write(v,destination+at/512,sector);
+            ok=extent_stage(v,destination+at/512,sector);
         }
         if (ok && extent_flush(v,"file-flush")) {
             put32(row,target);
@@ -666,7 +671,7 @@ enum fs_result persist_patch(struct persist_volume *v,const char *path,uint32_t 
         } else { ok=false; }
     }
     if (ok) { ok=extent_publish(v); }
-    if (!ok) { v->failed=true; }
+    if (!ok) { block_discard_staged(&v->device);v->failed=true; }
     stage_clear(v);
     v->busy=false;
     return ok ? FS_OK : FS_IO;
@@ -978,7 +983,7 @@ enum fs_result persist_restore_extents(struct persist_volume *v,size_t length,pe
     if (!extent_publish(v)) { goto io; }
     goto done;
 io:
-    v->failed=true;result=FS_IO;
+    block_discard_staged(&v->device);v->failed=true;result=FS_IO;
 done:
     stage_clear(v);v->busy=false;return result;
 }

@@ -39,7 +39,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/serial-console.ps1 -
 The PowerShell console sends characters at 10 ms intervals and logs Pi
 output. Use Ctrl+Shift+V to paste one command in Windows Terminal. Wait
 for the next Pi prompt before pasting again. Press Ctrl+] to close the
-PowerShell serial console.
+PowerShell serial console. Keep serial flow control set to None so
+Ctrl+S and Ctrl+Q reach the full-screen editor. Ctrl+X discards changes
+and returns to the shell.
 
 ## Signed packages
 

@@ -43,7 +43,15 @@ static enum block_result flush(void *context)
     if (!bad || flush_commits) { memcpy(disk,cache,sizeof(disk)); }
     return bad ? BLOCK_IO : BLOCK_OK;
 }
-static const struct block_device device={.name="v5-memory",.sectors=START+2048,.capacity_known=true,.read=read,.write=write,.flush=flush};
+static enum block_result write_batch(void *context,uint64_t lba,const unsigned char *sectors,unsigned count)
+{
+    for (unsigned i=0;i<count;++i) {
+        enum block_result result=write(context,lba+i,sectors+i*512);
+        if (result!=BLOCK_OK) { return result; }
+    }
+    return BLOCK_OK;
+}
+static struct block_device device={.name="v5-memory",.sectors=START+2048,.capacity_known=true,.read=read,.write=write,.flush=flush};
 static void identity(unsigned char *header,unsigned bank)
 {
     put(header+12,bank);sha(header+512,META_BYTES,header+32);sha(header,64,header+64);
@@ -347,4 +355,15 @@ static void streamed_patch(void)
     printf("PASS: streamed cross-sector patch, shrink and zero-fill, with %u failure positions across three crash modes.\n",boundaries);
 }
 
-int main(void) { crashes();metadata();capacity();backups();path_history();recovery_crashes();spare_stop();streamed_patch();return 0; }
+int main(void)
+{
+    crashes();metadata();capacity();backups();path_history();recovery_crashes();spare_stop();streamed_patch();
+    static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char arena[BLOCK_CACHE_BACKING_PAGES*BLOCK_CACHE_PAGE_BYTES];
+    assert(block_cache_init(arena,sizeof(arena)));
+    device.write_batch=write_batch;
+    crashes();streamed_patch();
+    struct block_cache_stats cache=block_cache_stats();
+    assert(cache.write_batches && cache.write_sectors>cache.write_batches);
+    puts("PASS: staged v5 writes retain commit barriers and recover across every modeled fault.");
+    return 0;
+}

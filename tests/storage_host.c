@@ -171,7 +171,7 @@ static void mock_init(struct mock *m)
 }
 static void sdhci_tests(void)
 {
-    static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char arena[BLOCK_CACHE_PAGES*BLOCK_CACHE_PAGE_BYTES];
+    static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char arena[BLOCK_CACHE_BACKING_PAGES*BLOCK_CACHE_PAGE_BYTES];
     assert(block_cache_init(arena,sizeof(arena)));
     struct mock m; mock_init(&m); struct sdhci_host host; struct block_device dev;
     struct sdhci_io io={mock_read,mock_write,mock_time,&m,100};

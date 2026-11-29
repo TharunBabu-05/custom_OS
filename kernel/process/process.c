@@ -30,7 +30,7 @@
 #include "rng200.h"
 #include "crypto.h"
 #include "fpsimd.h"
-/* The boot CPU serializes ELF loads and file copy syscalls. */
+/* The boot CPU serializes ELF loads and bulk file syscalls. */
 static union {
     unsigned char elf[APP_ELF_MAX_BYTES];
     unsigned char file[VFS_FILE_MAX];
@@ -995,15 +995,28 @@ static void terminal_complete(struct process *p)
     struct terminal_line *line=&input_line;
     if (line->cursor!=line->length) { return; }
     unsigned start=0,base=0;
+    bool command_word=true,plain=true,escaped=false;
+    char quote=0;
     for (unsigned i=0;i<line->length;++i) {
         char ch=line->bytes[i];
-        if (ch==' ') { start=base=i+1; }
-        else if (!completion_char(ch)) { return; }
+        if (escaped) { escaped=false;continue; }
+        if (ch=='\\') { plain=false;escaped=true;continue; }
+        if (quote) {
+            if (ch==quote) { quote=0; }
+            continue;
+        }
+        if (ch=='\'' || ch=='"') { quote=ch;plain=false;continue; }
+        if (ch==' ' || ch==';' || ch=='|' || ch=='&' || ch=='<' || ch=='>') {
+            if (ch==';' || ch=='|' || ch=='&') { command_word=true; }
+            else if (ch!=' ' || i>start) { command_word=false; }
+            start=base=i+1;plain=true;
+        }
+        else if (!completion_char(ch)) { plain=false; }
         else if (ch=='/') { base=i+1; }
     }
-    if (start==line->length) { return; }
+    if (!plain || escaped || quote || (command_word && start==line->length)) { return; }
     struct completion c={.prefix=line->bytes+base};
-    if (!base) {
+    if (command_word && base==start) {
         uint64_t address=input_editor.options.commands;
         unsigned bytes=input_editor.options.command_bytes;
         if (!bytes || !user_range(p,address,bytes,false)) { return; }
@@ -2300,7 +2313,8 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
     case UOS_SYS_TIMER:return timer_call(p,f);
     case UOS_SYS_STAT:case UOS_SYS_READDIR:case UOS_SYS_CHDIR:return path_call(p,f);
     case UOS_SYS_MKDIR:case UOS_SYS_REMOVE:case UOS_SYS_REPLACE: {
-        if (!b || b>=RAMFS_PATH_MAX || (f->x[8]==UOS_SYS_REMOVE && c>1) || (f->x[8]==UOS_SYS_REPLACE && f->x[3]>512)) { return UOS_ERROR; }
+        if (!b || b>=RAMFS_PATH_MAX || (f->x[8]==UOS_SYS_REMOVE && c>1) ||
+            (f->x[8]==UOS_SYS_REPLACE && f->x[3]>sizeof(process_io.file))) { return UOS_ERROR; }
         if (!user_range(p,a,(size_t)b,false) || (f->x[8]==UOS_SYS_REPLACE && !user_range(p,c,(size_t)f->x[3],false))) { return UOS_EFAULT; }
         char requested[RAMFS_PATH_MAX],absolute[RAMFS_PATH_MAX];bool dir;
         user_copy(p,a,requested,(size_t)b,false);for (size_t i=0;i<b;++i) { if (!requested[i]) { return UOS_ERROR; } }requested[b]=0;
@@ -2317,7 +2331,11 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
         }
         r=vfs_prepare_write(p->cwd,requested,absolute);if (r!=FS_OK) { return UOS_ERROR; }
         if (f->x[8]==UOS_SYS_MKDIR) { return vfs_mkdir(absolute)==FS_OK ? 0 : UOS_ERROR; }
-        user_copy(p,c,buffer,(size_t)f->x[3],false);r=vfs_write(absolute,buffer,(size_t)f->x[3]);return r==FS_OK ? (int64_t)f->x[3] : UOS_ERROR;
+        size_t bytes=(size_t)f->x[3];
+        user_copy(p,c,process_io.file,bytes,false);
+        r=vfs_write(absolute,process_io.file,bytes);
+        zero(process_io.file,bytes);
+        return r==FS_OK ? (int64_t)bytes : UOS_ERROR;
     }
     case UOS_SYS_WRITE:
         if (current>=PROCESS_LIMIT) { return UOS_ENOTTY; }

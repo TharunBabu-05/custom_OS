@@ -380,6 +380,19 @@ to remove one. `undo` and `redo` apply to the most recent change.
 unsaved changes, and `discard` exits without saving. Concurrent editor
 sessions use the last successful save.
 
+`edit -v PATH` opens a full-screen editor for an existing writable ASCII
+file with LF line endings. Arrows move the cursor, Home and End move to
+the line boundaries, and Backspace and Delete remove text. Ctrl+S saves,
+Ctrl+Q quits when clean, and Ctrl+X exits and discards unsaved changes.
+The buffer grows in private pages up to the smaller of the available
+heap and the filesystem file limit. Saves use the same atomic replacement
+operation as the line editor.
+
+At the shell prompt, Tab completes a command word or an unquoted path
+argument. Relative names use the current directory. Completion also works
+after command separators and redirection operators. Prefixes with more than
+one match extend only to the shared part of those names.
+
 The original editor used a ten-second wall-clock limit, so a slow session
 could end with `child exit=124` at the `edit>` prompt. The boot-volume
 editor and pager now pause that budget while they own the terminal and

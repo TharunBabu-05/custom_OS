@@ -5,7 +5,7 @@
 struct mock {
     unsigned stage,commands,reads,mode,tur,writes,flushes,modes;
     uint32_t tag,length,lba;
-    unsigned char opcode,cdb[16],saved[512];
+    unsigned char opcode,cdb[16],saved[BLOCK_BATCH_SECTORS*512];
 };
 static uint32_t le(const unsigned char *p)
 { return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
@@ -34,7 +34,8 @@ static enum block_result transport(void *context,bool input,void *buffer,unsigne
         return BLOCK_OK;
     }
     if (m->stage==1 && m->opcode==0x2a) {
-        assert(!input && length==512 && m->cdb[7]==0 && m->cdb[8]==1);++m->writes;memcpy(m->saved,p,512);m->stage=2;
+        assert(!input && m->cdb[7]==0 && m->cdb[8]>=1 && m->cdb[8]<=BLOCK_BATCH_SECTORS);
+        assert(length==512u*m->cdb[8]);++m->writes;memcpy(m->saved,p,length);m->stage=2;
         if (m->mode==20) { return BLOCK_TIMEOUT; }if (m->mode==21) { *actual=511; }return BLOCK_OK;
     }
     assert(input);
@@ -118,7 +119,7 @@ static enum block_result transport(void *context,bool input,void *buffer,unsigne
 }
 int main(void)
 {
-    static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char block_arena[BLOCK_CACHE_PAGES*BLOCK_CACHE_PAGE_BYTES];
+    static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char block_arena[BLOCK_CACHE_BACKING_PAGES*BLOCK_CACHE_PAGE_BYTES];
     assert(!block_cache_init(block_arena+1,sizeof(block_arena)) && block_cache_init(block_arena,sizeof(block_arena)));
     struct usb_bot bot; struct block_device device; unsigned char sector[512];
     assert(!usb_bot_attach(NULL,NULL,NULL));
@@ -173,6 +174,34 @@ int main(void)
         assert(block_read(&device,7,sector)==BLOCK_OK && m.reads==2 && !block_cache_stats().valid);
         assert(block_read(&reader,7,sector)==BLOCK_OK && m.reads==3 && sector[0]==0x3d);
         assert(block_read(&reader,7,sector)==BLOCK_OK && m.reads==3);
+    }
+    {
+        struct mock m={0};struct usb_bot_io io={.transfer=transport,.context=&m};
+        assert(usb_bot_attach(&bot,&io,&device));
+        block_cache_reset();
+        assert(device.write_batch(&bot,1023,sector,2)==BLOCK_RANGE && !m.writes && bot.ready);
+        struct block_cache_stats before=block_cache_stats();
+        for (unsigned i=0;i<3;++i) {
+            memset(sector,(int)i+1,512);
+            assert(block_stage_write(&device,16+i,sector)==BLOCK_OK && !m.writes);
+        }
+        memset(sector,9,512);
+        assert(block_stage_write(&device,17,sector)==BLOCK_OK && !m.writes);
+        struct block_device reader=device;reader.cached=true;
+        assert(block_read(&reader,17,sector)==BLOCK_OK && block_cache_stats().valid);
+        assert(block_flush(&device)==BLOCK_OK && m.writes==1 && m.flushes==1 && !block_cache_stats().valid);
+        assert(m.saved[0]==1 && m.saved[512]==9 && m.saved[1024]==3);
+        struct block_cache_stats after=block_cache_stats();
+        assert(after.write_batches==before.write_batches+1 && after.write_sectors==before.write_sectors+3);
+        assert(block_stage_write(&device,23,sector)==BLOCK_OK && m.writes==1);
+        assert(block_stage_write(&device,24,sector)==BLOCK_OK && m.writes==2 && m.flushes==1);
+        block_discard_staged(&device);
+        assert(block_flush(&device)==BLOCK_OK && m.writes==2 && m.flushes==2);
+        assert(block_stage_write(&device,25,sector)==BLOCK_OK);
+        m.mode=20;
+        assert(block_flush(&device)==BLOCK_TIMEOUT && m.writes==3 && m.flushes==2);
+        block_discard_staged(&device);
+        puts("PASS: ordered stage drainage, multi-sector BOT WRITE10, overwrite coalescing, cache invalidation and discard.");
     }
     for (unsigned mode=19;mode<=27;++mode) {
         struct mock m={.mode=mode};struct usb_bot_io io={.transfer=transport,.context=&m};assert(usb_bot_attach(&bot,&io,&device));

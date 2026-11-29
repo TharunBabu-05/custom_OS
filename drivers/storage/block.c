@@ -12,11 +12,17 @@ static struct cache_page {
 } cache[BLOCK_CACHE_PAGES];
 static unsigned char *backing;
 static uint64_t cache_clock,cache_hits,cache_misses,cache_evictions,read_ahead_batches,read_ahead_sectors;
+static struct {
+    const struct block_device *device;
+    uint64_t first;
+    unsigned dirty;
+    uint64_t batches,sectors;
+} stage;
 
 bool block_cache_init(void *arena,size_t bytes)
 {
     if (!arena || ((uintptr_t)arena&(BLOCK_CACHE_PAGE_BYTES-1)) ||
-        bytes!=BLOCK_CACHE_PAGE_BYTES*BLOCK_CACHE_PAGES || bytes-1>UINTPTR_MAX-(uintptr_t)arena) { return false; }
+        bytes!=BLOCK_CACHE_PAGE_BYTES*BLOCK_CACHE_BACKING_PAGES || bytes-1>UINTPTR_MAX-(uintptr_t)arena) { return false; }
     if (backing) { return backing==arena; }
     backing=arena;
     return true;
@@ -65,7 +71,8 @@ void block_cache_invalidate(const struct block_device *device,uint64_t first,uin
 struct block_cache_stats block_cache_stats(void)
 {
     struct block_cache_stats s={.hits=cache_hits,.misses=cache_misses,.evictions=cache_evictions,
-        .read_ahead_batches=read_ahead_batches,.read_ahead_sectors=read_ahead_sectors};
+        .read_ahead_batches=read_ahead_batches,.read_ahead_sectors=read_ahead_sectors,
+        .write_batches=stage.batches,.write_sectors=stage.sectors};
     if (backing) { s.capacity=BLOCK_CACHE_PAGES*SECTORS_PER_PAGE; }
     for (unsigned i=0;i<BLOCK_CACHE_PAGES;++i) {
         unsigned valid=cache[i].valid;
@@ -125,11 +132,67 @@ enum block_result block_read_window(const struct block_device *device,uint64_t l
 }
 enum block_result block_read(const struct block_device *device,uint64_t lba,void *sector)
 { return block_read_window(device,lba,sector,1); }
+
+static bool same_transport(const struct block_device *a,const struct block_device *b)
+{ return a->read==b->read && a->write==b->write && a->flush==b->flush && a->context==b->context; }
+
+static unsigned char *staged_sector(unsigned slot)
+{ return backing+BLOCK_CACHE_PAGE_BYTES*BLOCK_CACHE_PAGES+slot*SECTOR_BYTES; }
+
+static enum block_result drain_stage(const struct block_device *device)
+{
+    if (!stage.dirty) { return BLOCK_OK; }
+    if (stage.device!=device) { return BLOCK_NOT_READY; }
+    if (device->check_media) {
+        enum block_result state=device->check_media(device->context);
+        if (state!=BLOCK_OK) { return state; }
+    }
+    while (stage.dirty) {
+        unsigned first=(unsigned)__builtin_ctz(stage.dirty),count=1;
+        while (count<BLOCK_BATCH_SECTORS && first+count<SECTORS_PER_PAGE && (stage.dirty&(1u<<(first+count)))) { ++count; }
+        enum block_result result=device->write_batch(device->context,stage.first+first,staged_sector(first),count);
+        if (result!=BLOCK_OK) { return result; }
+        block_cache_invalidate(device,stage.first+first,count);
+        stage.dirty&=~(((1u<<count)-1)<<first);
+        ++stage.batches;stage.sectors+=count;
+    }
+    stage.device=NULL;
+    return BLOCK_OK;
+}
+
+enum block_result block_stage_write(const struct block_device *device,uint64_t lba,const void *sector)
+{
+    if (!device || !sector) { return BLOCK_ARGUMENT; }
+    if (lba>=device->sectors) { return BLOCK_RANGE; }
+    if (!device->capacity_known || !device->write || !device->flush) { return BLOCK_UNSUPPORTED; }
+    if (!backing || !device->write_batch) { return block_write(device,lba,sector); }
+    unsigned slot=sector_slot(lba);
+    uint64_t first=lba-slot;
+    if (stage.dirty && (stage.first!=first || stage.device!=device)) {
+        enum block_result result=drain_stage(device);
+        if (result!=BLOCK_OK) { return result; }
+    }
+    stage.device=device;stage.first=first;
+    copy_sector(staged_sector(slot),sector);
+    stage.dirty|=1u<<slot;
+    block_cache_invalidate(device,lba,1);
+    return BLOCK_OK;
+}
+
+void block_discard_staged(const struct block_device *device)
+{
+    if (stage.device==device) { stage.dirty=0;stage.device=NULL; }
+}
+
 enum block_result block_write(const struct block_device *device,uint64_t lba,const void *sector)
 {
     if (!device || !sector) { return BLOCK_ARGUMENT; }
     if (lba>=device->sectors) { return BLOCK_RANGE; }
     if (!device->capacity_known || !device->write || !device->flush) { return BLOCK_UNSUPPORTED; }
+    if (stage.dirty && same_transport(device,stage.device)) {
+        enum block_result result=drain_stage(device);
+        if (result!=BLOCK_OK) { return result; }
+    }
     /* Any write through the same transport makes a cached copy stale. */
     struct cache_page *e=cache_find(device,lba);
     if (e) { e->valid&=~(1u<<sector_slot(lba)); }
@@ -139,6 +202,10 @@ enum block_result block_flush(const struct block_device *device)
 {
     if (!device) { return BLOCK_ARGUMENT; }
     if (!device->capacity_known || !device->write || !device->flush) { return BLOCK_UNSUPPORTED; }
+    if (stage.dirty && same_transport(device,stage.device)) {
+        enum block_result result=drain_stage(device);
+        if (result!=BLOCK_OK) { return result; }
+    }
     return device->flush(device->context);
 }
 const char *block_error(enum block_result result)

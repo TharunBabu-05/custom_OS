@@ -186,9 +186,20 @@ The block layer groups cached sectors into eight 4 KiB pages supplied by
 the physical allocator. Page replacement uses least recent use. Each page
 tracks which sectors it holds so bounded read-ahead stays within the caller's
 extent. `/boot` and ordinary `/data` v5 file reads share this cache. Mount
-validation, transaction readback and writes go directly to the device.
-Writes invalidate the affected sector even if the transport reports failure.
-`storageinfo` reports cache hits, misses, valid sectors and occupied pages.
-When backing RAM is unavailable, both mounts can still read the device directly.
-The cache holds clean data and all writes remain synchronous.
+validation and transaction readback bypass it.
+
+## Staged v5 writes
+
+A separate PMM-backed page stages v5 payload and index sectors within
+each existing commit phase. The USB transport writes up to three adjacent
+sectors per WRITE(10). At each barrier, the block layer drains the stage
+before calling the transport flush. The filesystem then reads the data
+back from the device. Header invalidation and publication use direct
+writes with their own barriers. A failed commit discards undrained sectors
+and retains the volume's existing failure state. User writes still complete
+synchronously after commit and readback.
+
+`storageinfo` reports read cache occupancy and staged write batches and
+sectors. Without cache backing or with a single-sector transport, writes
+use the existing synchronous path.
 [Block layer](../drivers/storage/block.c)

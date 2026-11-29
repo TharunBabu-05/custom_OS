@@ -140,6 +140,8 @@ void vfs_boot_info(void)
     console_write(" cache_pages=");console_u64(cache.pages);
     console_write(" read_ahead_batches=");console_u64(cache.read_ahead_batches);
     console_write(" read_ahead_sectors=");console_u64(cache.read_ahead_sectors);
+    console_write(" write_batches=");console_u64(cache.write_batches);
+    console_write(" write_sectors=");console_u64(cache.write_sectors);
     console_write("\n");
 }
 static enum fs_result stat_path(const char *path,bool *directory)

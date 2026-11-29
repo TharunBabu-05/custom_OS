@@ -160,7 +160,7 @@ New ABI calls preserve existing numbers 0..16:
 | READLINE (17) | output pointer, capacity 2..128; block until line; return length excluding NUL or negative error |
 | MKDIR (18) | path pointer, length excluding NUL; return zero on success |
 | REMOVE (19) | path pointer, length, directory flag 0/1; return zero on success |
-| REPLACE (20) | path pointer, length, data pointer, data length <=512; return bytes written |
+| REPLACE (20) | Path pointer and length, data pointer and length. Replacement is atomic and limited by the destination filesystem, with a kernel maximum of 32 KiB. Returns bytes written. |
 
 READLINE checks the entire output capacity for writable private mappings before
 accepting a request. It copies a NUL-terminated line only after successful
