@@ -173,7 +173,7 @@ try {
             $span=[BitConverter]::ToUInt64($bytes,16)
             Write-Output "Pi 5 kernel span: $span bytes. Space before firmware DTB: $($dtbAddress-0x80000-$span) bytes."
             if (!$KeepBuildFiles) { & "$PSScriptRoot/clean-build.ps1" }
-            Write-Output "Built Pi 5 candidate: $out/ouros-rpi5.img. Console=$Console. Hardware boot remains UNTESTED."
+            Write-Output "Built Pi 5 candidate at $out/ouros-rpi5.img. $($profile.HardwareEvidence)"
         } else { Write-Output "Built $out/kernel.elf for QEMU only." }
     }
 } finally { Pop-Location }

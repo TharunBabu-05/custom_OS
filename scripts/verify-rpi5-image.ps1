@@ -11,6 +11,10 @@ $path=(Resolve-Path -LiteralPath $Image).Path
 $stream=[IO.File]::OpenRead($path)
 function Require([bool]$Condition,[string]$Message) { if (!$Condition) { throw $Message } }
 try {
+    if ($expected.PSObject.Properties['hardware_status'] -or $expected.PSObject.Properties['profile_hardware_status']) {
+        Require ($expected.hardware_status -ceq 'ARTIFACT-UNVERIFIED' -and
+            $expected.profile_hardware_status -ceq $piProfile.HardwareProfile) 'Image hardware profile metadata mismatch'
+    }
     function ReadAt([long]$Offset,[int]$Count) {
         $data=New-Object byte[] $Count
         $stream.Position=$Offset

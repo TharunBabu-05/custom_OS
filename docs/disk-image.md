@@ -190,7 +190,9 @@ Identify the exact card, back up its contents and explicitly confirm the write
 before proceeding. Do not select a disk based only on its advertised capacity.
 The unused capacity on a larger card is not automatically partitioned or expanded.
 
-The hardware acceptance criterion is a captured UART banner plus working `info`,
-`cpuinfo`, `uptime` and `echo` commands on a real Pi 5. A blank HDMI display is
-expected and does not establish success or failure. Until that test is complete,
-this file must remain labelled experimental and hardware untested.
+Verify a new artifact on a Pi 5 using the captured UART banner and working
+`info`, `cpuinfo`, `uptime` and `echo` commands. The image manifest records
+the profile's previous boot evidence separately from verification of the
+current build. The header UART profile has physical boot evidence, and the
+dedicated UART10 profile awaits its first recorded boot. An HDMI monitor is
+optional for this UART check. [Pi hardware results](../proofs/README.md)

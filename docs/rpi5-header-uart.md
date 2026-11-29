@@ -88,9 +88,10 @@ The reported entry EL can differ; save the actual value. Run `help`, `info`,
 `cpuinfo`, `echo pi5-ok`, and `uptime`. Repeat `uptime` after ten seconds and
 check that it advances. Repeat the boot to check consistency. In the new memory
 revision, also run `meminfo`, `memmap` and `pagetest`; see the memory guide.
-HDMI is blank, and USB keyboards/networking
-are unsupported. Capture the complete log, image hash and EEPROM version if
-known. These results establish a kernel boot milestone, not a complete OS.
+HDMI text mirroring depends on a firmware framebuffer. The header profile
+supports direct USB boot keyboards and has physical wired and wireless
+networking results. Capture the complete log, image hash and EEPROM version
+if known. [Pi hardware results](../proofs/README.md)
 
 No output: check COM port, ground, correct physical pins, crossed TX/RX,
 3.3 V signals, adapter loopback and that the header image was flashed.

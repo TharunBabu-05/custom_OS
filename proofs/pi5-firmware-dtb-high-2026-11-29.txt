@@ -1,0 +1,24 @@
+User-supplied COM3 capture from the physical Raspberry Pi 5 header UART profile.
+Excerpt retains the firmware placement and the subsequent kernel boot.
+
+118.48 Loading 'PI5.DTB' to 0x00000000 offset 0x2000000
+118.01 Read PI5.DTB bytes    78770 hnd 0xcdf
+118.71 Loading 'OUROS.IMG' to 0x00000000 offset 0x80000
+118.51 Read OUROS.IMG bytes   626824 hnd 0x852
+118.75 MESS:00:01:58.752690:0: Device tree loaded to 0x2000000 (size 0x13a54)
+
+OurOS: AArch64 kernel booted
+Firmware configured PL011 at 0x0000001c00030000 (baud/clock preserved)
+Board=rpi5-header entered EL2 running EL1
+Physical page allocator ready; type meminfo or memmap.
+Enabling EL1 MMU: write-back kernel text, heap and EL0 backing, non-cacheable DMA, D/I caches on.
+MMU enabled: kernel code RO executable; constants/DTB/tables RO XN; data RW XN; null/stack guard unmapped.
+
+/data: OurOS extents v5; nodes=32 max_file_bytes=32768; writes=synchronous
+partition_start_lba=260096 sectors=2048 bank=0 generation=5 valid_banks=2
+
+Terminal assigned to EL0; shell stays open until exit.
+OurOS EL0 shell. Type help; exit returns to monitor.
+user:/$ tty
+Terminal 80x24 UART defaults
+child exit=0

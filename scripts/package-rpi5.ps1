@@ -36,7 +36,8 @@ $records=@(Get-ChildItem -LiteralPath $stage -File | Sort-Object Name | ForEach-
     [ordered]@{name=$_.Name; bytes=$_.Length; sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}
 })
 $manifest=[ordered]@{
-    board='Raspberry Pi 5 Model B'; hardware_status='UNTESTED'; format='boot-files-not-disk-image'
+    board='Raspberry Pi 5 Model B'; hardware_status='ARTIFACT-UNVERIFIED'; profile_hardware_status=$piProfile.HardwareProfile
+    format='boot-files-not-disk-image'
     kernel_load_address='0x80000'; dtb_address=('0x{0:x}' -f (Get-Rpi5DtbAddress (Get-Content -LiteralPath (Join-Path $stage 'config.txt')))); uart=$piProfile.Uart; console=$Console
     asset_repository=$assets.repository; asset_revision=$assets.revision
     asset_source_url="https://github.com/raspberrypi/firmware/tree/$($assets.revision)/boot"
@@ -53,4 +54,4 @@ $roundtrip=Join-Path $out ('archive-check-'+[guid]::NewGuid().ToString('N'))
 Expand-Archive -LiteralPath $zip -DestinationPath $roundtrip
 & "$PSScriptRoot/verify-rpi5-package.ps1" -Directory $roundtrip
 Write-Output "Created $zip"
-Write-Output 'Boot files only; physical boot remains UNTESTED. No SD card has been written.'
+Write-Output "Boot files only. $($piProfile.HardwareEvidence) This build awaits its own hardware check."

@@ -9,7 +9,10 @@ $manifest=Get-Content -Raw (Join-Path $Directory 'manifest.json') | ConvertFrom-
 $console=if ($manifest.PSObject.Properties['console']) { $manifest.console } else { 'debug' }
 $piProfile=Get-Rpi5Profile $console
 $required=@('COPYING.linux','LICENCE.broadcom','OUROSLIC.TXT','README.txt','bcm2712-rpi-5-b.dtb','config.txt','ouros-rpi5.img')
-if ($manifest.asset_revision -ne $assets.revision -or $manifest.hardware_status -ne 'UNTESTED' -or
+$legacyHardwareStatus=$manifest.hardware_status -ceq 'UNTESTED' -and !$manifest.PSObject.Properties['profile_hardware_status']
+$currentHardwareStatus=$manifest.hardware_status -ceq 'ARTIFACT-UNVERIFIED' -and
+    $manifest.profile_hardware_status -ceq $piProfile.HardwareProfile
+if ($manifest.asset_revision -ne $assets.revision -or !($legacyHardwareStatus -or $currentHardwareStatus) -or
     $manifest.format -ne 'boot-files-not-disk-image') { throw 'Unexpected package identity' }
 $names=@($manifest.files | ForEach-Object { $_.name })
 if ($names.Count -ne $required.Count -or (Compare-Object ($names | Sort-Object) ($required | Sort-Object))) {
@@ -42,4 +45,4 @@ if ($manifest.dtb_address -ne ('0x{0:x}' -f $dtbAddress)) { throw 'DTB address d
 if (!(Test-Rpi5KernelConsole $kernel $console) -or $manifest.uart -cne $piProfile.Uart) { throw 'Kernel/console profile mismatch' }
 $source=Get-Content -LiteralPath (Join-Path $root $piProfile.Config)
 if (($config -join "`n") -cne ($source -join "`n")) { throw 'Boot config differs from reviewed source' }
-Write-Output 'PASS: Pi 5 package files, hashes, config and Image header; hardware remains UNTESTED.'
+Write-Output 'PASS: Pi 5 package files, hashes, config and Image header.'

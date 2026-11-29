@@ -57,6 +57,10 @@ released both scratch pages every time. The legacy firmware supplied the
 DTB at `0x200000` and OurOS reported it at `0x02000000` after relocation.
 [Memory and DTB capture](pi5-memory-benchmark-dtb-2026-11-28.txt)
 
+A later header-profile boot loaded the DTB directly at `0x02000000`,
+enabled the MMU, mounted v5 `/data` with two valid banks and reached the
+EL0 shell. [Firmware DTB placement](pi5-firmware-dtb-high-2026-11-29.txt)
+
 The Pi ran four simultaneous EL0 slices across the boot CPU and three
 workers. The spin programs reached the expected timeout and the monitor
 released the SGI routes and secondary stacks. [Four-CPU capture](pi5-four-cpu-el0-2026-11-28.txt)

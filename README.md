@@ -241,7 +241,8 @@ QEMU virt tests shared code and does not emulate the Pi 5's RP1 hardware.
 
 - [x] USB boot to the serial shell with MMU protection, GICv2 timer IRQs, and protected EL0 programs.
 - [x] Eight foreground slots, three supervised service slots, nested processes, named IPC, descriptor passing, and the `CORECHK.ELF` suite.
-- [x] Seven-stage binary pipelines, four background shell jobs, and a four-CPU EL0 workload. [Pi capture](proofs/pi5-four-cpu-el0-2026-11-28.txt)
+- [x] Seven-stage binary pipelines and four background jobs under the opt-in multicore shell, plus a four-CPU EL0 workload. [Multicore shell](proofs/pi5-core-smp-vm-dma-2026-11-27.txt) · [Four-CPU workload](proofs/pi5-four-cpu-el0-2026-11-28.txt)
+- [x] Firmware placed the DTB at `0x02000000` and OurOS reached the EL0 shell. The layout allows a 31.5 MiB kernel span before the DTB window. [Pi capture](proofs/pi5-firmware-dtb-high-2026-11-29.txt)
 - [x] Secondary-core bring-up, SGIs and peripheral SPIs, shared work queues, worker page leases, general user-mapping TLB shootdown, demand paging, and cached RP1 DMA diagnostics.
 - [x] USB-backed v5 cold retention, v4 archive import and physical power-cut recovery on spare media, named-app lifecycle, and signed packages with dependencies.
 - [x] WPA3 Wi-Fi and hotspot reconnect, wired DHCP activation, UDP and outbound TCP echo, pinned TLS 1.3 echo, and HTTPS package download.
@@ -249,10 +250,10 @@ QEMU virt tests shared code and does not emulate the Pi 5's RP1 hardware.
 
 ### Open engineering work
 
-- [ ] Verify the ordinary shell with routed workers and capture the firmware's DTB load at `0x02000000` on the Pi. The current boot layout allows a 31.5 MiB kernel span before the DTB window.
+- [ ] Enable and verify multicore scheduling for the default startup shell. The ordinary startup path currently uses the boot CPU.
 - [ ] Verify standalone HDMI and USB keyboard input on the Pi, including reconnect. The display and keyboard paths have QEMU regression tests.
 - [ ] Broaden kernel and driver concurrency, and extend IRQ affinity. Workers now serve six syscalls locally and share an exclusive-monitor allocator lock under the default cache profile.
-- [ ] Verify wired Gigabit negotiation, routed TCP/UDP through the DHCP gateway, the TCP echo server, and DHCP rebinding and lease-loss cases on hardware.
+- [ ] Verify wired Gigabit negotiation, routed TCP/UDP through the DHCP gateway, and DHCP rebinding and lease-loss cases on hardware. The TCP echo server already passed on a direct cable. [Pi capture](proofs/pi5-tcp-server-2026-11-29.txt)
 - [ ] Verify the default write-back cache profile, FP/SIMD context switching (`FPCHK.ELF`) and the C library (`LIBCCHK.ELF`) on the Pi. [FP/SIMD and libc](docs/fpsimd-libc.md)
 - [ ] Add a larger extent-backed storage format beside v5, with migration and power-cut tests on spare media. The `/boot` sector cache is the first block-cache step.
 - [x] GitHub Actions workflow for documentation, host tests, and QEMU builds and checks.

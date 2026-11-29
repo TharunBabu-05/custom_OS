@@ -42,6 +42,8 @@ function Get-Rpi5Profile {
             Config='boot/rpi5/config-header.txt'; Readme='boot/rpi5/README-header.txt'
             Image='OurOS-Pi5-header-experimental-sd.img'
             Uart='RP1 UART0, GPIO14/15, physical header pins 8/10'
+            HardwareProfile='BOOT-OBSERVED'
+            HardwareEvidence='Pi 5 boot observed on the RP1 header UART profile.'
         }
     }
     return @{
@@ -49,5 +51,7 @@ function Get-Rpi5Profile {
         Config='boot/rpi5/config.txt'; Readme='boot/rpi5/README.txt'
         Image='OurOS-Pi5-experimental-sd.img'
         Uart='BCM2712 UART10, dedicated 3-pin connector'
+        HardwareProfile='BOOT-PENDING'
+        HardwareEvidence='Physical Pi 5 boot verification of the dedicated UART10 profile is pending.'
     }
 }
