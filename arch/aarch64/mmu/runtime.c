@@ -6,6 +6,7 @@
 #include "task.h"
 #include "arm_platform.h"
 extern unsigned char __text_start[],__text_end[],__rodata_end[],__kernel_end[],__stack_guard[],__stack_bottom[],__stack_top[];
+extern unsigned char __cpu_bss_start[],__cpu_bss_end[];
 #ifdef OUROS_PI5
 #include "rp1_dma_test.h"
 #endif
@@ -56,6 +57,19 @@ bool mmu_user_page(uint64_t physical)
     if (!pool.size) { return mmu_dma_buffer(physical,PAGE_SIZE); }
     return physical>=pool.base && physical-pool.base<=pool.size-PAGE_SIZE &&
         state.cache_text && state.active && readback() && mmu_plan_range(&plan,physical,PAGE_SIZE,MMU_WB);
+}
+unsigned mmu_zero_cacheable_page(uint64_t physical)
+{
+    if (physical%PAGE_SIZE || !state.active || (sctlr()&5)!=5 ||
+        !mmu_plan_range(&plan,physical,PAGE_SIZE,MMU_WB)) { return 0; }
+    uint64_t dczid;
+    __asm__ volatile("mrs %0, dczid_el0" : "=r"(dczid));
+    unsigned block=4u<<(dczid&15);
+    if ((dczid&16) || block>PAGE_SIZE) { return 0; }
+    for (unsigned i=0;i<PAGE_SIZE;i+=block) {
+        __asm__ volatile("dc zva, %0" :: "r"(physical+i) : "memory");
+    }
+    return block;
 }
 static void data_cache(uint64_t control)
 { __asm__ volatile("dsb sy; msr sctlr_el1, %0; isb" :: "r"(control) : "memory"); }
@@ -130,7 +144,8 @@ static void initialize(void)
 #else
         0,
 #endif
-        state.cache_text
+        state.cache_text,
+        {(uintptr_t)__cpu_bss_start,(uintptr_t)__cpu_bss_end-(uintptr_t)__cpu_bss_start}
     };
     state.result=mmu_plan_make(&map,profile,&layout,&plan);if (state.result!=MMU_OK) { goto failed; }
     uint64_t end=plan.regions[plan.count-1].base+plan.regions[plan.count-1].size;
@@ -311,6 +326,12 @@ static void cache_info(void)
     else { console_write(state.active && state.cache_text ? "write-back kernel text and heap" : selected ? "write-back heap" : "default"); }
     console_write(control&4 ? " D-cache=on" : " D-cache=off");
     console_write(control&0x1000 ? " I-cache=on\n" : " I-cache=off\n");
+    uintptr_t bss=(uintptr_t)__cpu_bss_start;
+    size_t bytes=(uintptr_t)__cpu_bss_end-bss;
+    if (state.active && bytes) {
+        console_write(mmu_plan_range(&plan,bss,bytes,MMU_WB) ? "CPU-only BSS WB" : "CPU-only BSS NC");
+        console_write(" base=");console_hex(bss);console_write(" bytes=");console_u64(bytes);console_write("\n");
+    }
     if (!selected) { return; }
     for (unsigned pool=0;pool<PAGE_POOL_COUNT;++pool) {
         struct memory_range range=page_pool_range(pool);

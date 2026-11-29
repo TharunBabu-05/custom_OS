@@ -45,6 +45,8 @@ void pages_enable_smp(void);
 /* True when the shared PMM lock uses the exclusive monitor on a WB word. */
 bool pages_lock_atomic(void);
 bool page_alloc(uint64_t *physical);
+/* Clear one owned RAM page through the kernel identity mapping. */
+unsigned page_zero(uint64_t physical);
 bool page_alloc_run(unsigned count,uint64_t *physical);
 /* Alignment is a power of two in pages. The output changes on success. */
 bool page_alloc_aligned(unsigned count,unsigned alignment,uint64_t *physical);

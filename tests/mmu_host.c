@@ -134,6 +134,7 @@ static void cache_pools(void)
     struct mmu_plan p;
     struct mmu_translation t;
     uint64_t length=PAGE_POOL_PAGES*PAGE_SIZE,heap=0x400000,dma=0x500000;
+    l.cpu_bss=(struct memory_range){l.rodata_end,2*PAGE_SIZE};
     m.pools[PAGE_POOL_HEAP]=(struct memory_range){heap,length};
     m.pools[PAGE_POOL_DMA]=(struct memory_range){dma,length};
     assert(mmu_plan_make(&m,MMU_PI5,&l,&p)==MMU_OK && mmu_tables_build(tables,l.tables,&p)==MMU_OK);
@@ -149,6 +150,7 @@ static void cache_pools(void)
     assert(mmu_lookup(tables,l.text_end,&t) && t.kind==MMU_RO);
     assert(mmu_lookup(tables,l.tables,&t) && t.kind==MMU_RO);
     assert(mmu_lookup(tables,dma,&t) && t.kind==MMU_RW);
+    assert(mmu_plan_range(&p,l.cpu_bss.base,l.cpu_bss.size,MMU_RW));
     uint64_t user=0x600000,user_length=PAGE_POOL_USER_PAGES*PAGE_SIZE;
     m.pools[PAGE_POOL_USER]=(struct memory_range){user,user_length};
     assert(mmu_plan_make(&m,MMU_PI5,&l,&p)==MMU_OK && mmu_tables_build(tables,l.tables,&p)==MMU_OK);
@@ -156,6 +158,14 @@ static void cache_pools(void)
     assert(!mmu_plan_range(&p,user,(size_t)user_length,MMU_RW));
     assert(mmu_lookup(tables,user+user_length-1,&t) && t.kind==MMU_WB);
     assert((t.descriptor&0x00600000000003dcULL)==0x0060000000000308ULL);
+    assert(mmu_plan_range(&p,l.cpu_bss.base,l.cpu_bss.size,MMU_WB));
+    assert(mmu_lookup(tables,l.cpu_bss.base+l.cpu_bss.size,&t) && t.kind==MMU_RW);
+    m.framebuffer=l.cpu_bss;
+    assert(mmu_plan_make(&m,MMU_PI5,&l,&p)!=MMU_OK);
+    m.framebuffer=(struct memory_range){0};
+    struct mmu_layout overlapping=l;
+    overlapping.cpu_bss.base=l.tables;
+    assert(mmu_plan_make(&m,MMU_PI5,&overlapping,&p)!=MMU_OK);
     m.framebuffer=(struct memory_range){user+PAGE_SIZE,PAGE_SIZE};
     assert(mmu_plan_make(&m,MMU_PI5,&l,&p)!=MMU_OK);
     m.framebuffer=(struct memory_range){0};

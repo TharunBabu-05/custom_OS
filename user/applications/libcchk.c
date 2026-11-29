@@ -21,6 +21,25 @@ static void expect_format(const char *got,const char *want)
 static int compare_int(const void *a,const void *b)
 { int x=*(const int *)a,y=*(const int *)b;return x<y ? -1 : x>y; }
 
+static bool check_bulk_memory(void)
+{
+    _Alignas(16) unsigned char source[288],target[288];
+    for (size_t i=0;i<sizeof(source);++i) { source[i]=(unsigned char)(i*29+3); }
+    if (memset(target,0xa5,sizeof(target))!=target ||
+        memcpy(target+16,source+16,231)!=target+16) { return false; }
+    for (size_t i=0;i<sizeof(target);++i) {
+        if (target[i]!=(i>=16 && i<247 ? source[i] : 0xa5)) { return false; }
+    }
+    if (memset(target+32,0x16f,207)!=target+32) { return false; }
+    for (size_t i=0;i<sizeof(target);++i) {
+        unsigned char expected=i>=32 && i<239 ? 0x6f : i>=16 && i<247 ? source[i] : 0xa5;
+        if (target[i]!=expected) { return false; }
+    }
+    if (memcpy(target+1,source+3,257)!=target+1 || memcmp(target+1,source+3,257) ||
+        target[0]!=0xa5 || target[258]!=0xa5) { return false; }
+    return memset(target+1,0,0)==target+1 && target[1]==source[3];
+}
+
 static bool check_streams(void)
 {
     static const char path[]="/tmp/libcchk-stream";
@@ -119,8 +138,10 @@ int app_main(void)
     int printed=wide ? printf("%s\n",wide) : -1;
     expect(printed==700,"long printf");free(wide);
     expect(check_streams(),"buffered file reads, write/append, EOF and error state");
+    expect(check_bulk_memory(),"aligned bulk memory, unaligned fallback, exact tails and guards");
     if (failures) { printf("FAIL: libc %u of %u checks failed\n",failures,checks);return 1; }
     printf("PASS: libc formatting, parsing, strings, ctype, qsort/bsearch and heap (%u checks).\n",checks);
     puts("PASS: libc file streams.");
+    puts("PASS: libc bulk memory, unaligned fallback and guards.");
     return 0;
 }

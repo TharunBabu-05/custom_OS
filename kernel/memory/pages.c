@@ -5,6 +5,14 @@
 #include "smp_lock.h"
 #include "heap.h"
 #include "mmu.h"
+#include <string.h>
+
+unsigned page_zero(uint64_t physical)
+{
+    unsigned block=mmu_zero_cacheable_page(physical);
+    if (!block) { memset((void *)(uintptr_t)physical,0,PAGE_SIZE); }
+    return block;
+}
 
 static bool smp_enabled;
 static struct smp_lock page_lock;

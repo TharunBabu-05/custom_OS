@@ -16,6 +16,7 @@ struct mmu_layout {
     uint64_t task_base;unsigned task_count;
     uint64_t dma_scratch;
     bool cache_text;
+    struct memory_range cpu_bss;
 };
 struct mmu_tables {
     _Alignas(4096) uint64_t entries[MMU_TABLE_PAGES][512];
@@ -52,6 +53,9 @@ void mmu_tlb_sync(void);
 bool mmu_dma_compatible(void);
 bool mmu_dma_buffer(uint64_t physical,size_t bytes);
 bool mmu_user_page(uint64_t physical);
+/* Zero one exclusively owned Normal-WB page with DC ZVA when supported.
+ * Returns the block length used, or zero without modifying memory. */
+unsigned mmu_zero_cacheable_page(uint64_t physical);
 /* Only the exclusively owned WB scratch page is eligible. While active,
  * callers must serialize device ownership and keep boot-CPU IRQs masked. */
 unsigned mmu_dma_cache_begin(uint64_t physical);

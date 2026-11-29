@@ -81,6 +81,12 @@ enum mmu_result mmu_plan_make(const struct memory_map *map,enum mmu_profile prof
     }
     struct memory_range dma=map->pools[PAGE_POOL_DMA],heap=map->pools[PAGE_POOL_HEAP];
     struct memory_range user=map->pools[PAGE_POOL_USER];
+    struct memory_range cpu=l->cpu_bss;
+    if (cpu.size && (cpu.base<l->rodata_end || cpu.base>=l->guard || cpu.size>l->guard-cpu.base ||
+        !aligned(cpu.base) || !aligned(cpu.size) || !mmu_plan_range(&p,cpu.base,(size_t)cpu.size,MMU_RW))) {
+        return MMU_ARGUMENT;
+    }
+    if (user.size && cpu.size && !change(&p,cpu.base,cpu.size,MMU_WB)) { return MMU_ARGUMENT; }
     if (!!dma.size!=!!heap.size || (user.size && (!heap.size || !l->cache_text)) || (dma.size &&
         (!change(&p,heap.base,heap.size,MMU_WB) ||
          (user.size && !change(&p,user.base,user.size,MMU_WB)) ||

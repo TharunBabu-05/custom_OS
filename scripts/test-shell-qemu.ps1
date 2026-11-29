@@ -154,7 +154,8 @@ if ($FpSimd) {
                 @{Text='apprun /boot/FPCHK.ELF /boot/FPCHK.ELF /boot/FPCHK.ELF';Delay=4500},
                 @{Text='apprun /boot/LIBCCHK.ELF';Delay=3500})
             $expected=@('FP/SIMD: boot_cpu_first_use=3','Open files: 0/16','PASS: read-only storage','matches_mounted=yes',
-                'PASS: libc formatting, parsing, strings, ctype, qsort/bsearch and heap','path=/boot/LIBCCHK.ELF state=exited code=0')
+                'PASS: libc formatting, parsing, strings, ctype, qsort/bsearch and heap',
+                'PASS: libc bulk memory, unaligned fallback and guards.','path=/boot/LIBCCHK.ELF state=exited code=0')
             $passes=3;$restores=2
             if ($profile.Workers) {
                 $actions+=@(@{Text='smpstart';Delay=1100},'smpirq on',
@@ -269,7 +270,8 @@ if ($CacheProfile -or $CachedText -or $CachedUser) {
     if ($CachedUser) {
         $vmActions=@(@{Text='run /boot/PAGECHK.ELF';Delay=1700},@{Text='run /boot/CORECHK.ELF';Delay=6000})
         $extraExpected+=@('PASS: demand-zero pages, syscall fault-in, quota, protection and cleanup.',
-            'PASS: core IPC, descriptor transfer, blocking, signals, fault reports and virtual memory.')
+            'PASS: core IPC, descriptor transfer, blocking, signals, fault reports and virtual memory.',
+            'CPU-only BSS WB base=')
     } else { $vmActions=@() }
     $bootHash=Range-Hash $source 0 (260096L*512)
     foreach ($cpu in @(@('cortex-a53','off'),@('cortex-a76','on'))) {
@@ -279,7 +281,7 @@ if ($CacheProfile -or $CachedText -or $CachedUser) {
         try {
             $actions=@(
                 @{Text='';Delay=1800},
-                'cacheinfo','cachebench','storageinit','datainit','cacheinfo','irqinit','timerstart','mmutest','heaptest',
+                'cacheinfo','membench','cachebench','storageinit','datainit','cacheinfo','irqinit','timerstart','mmutest','heaptest',
                 @{Text='smpstart';Delay=1200},'smpirq on',
                 @{Text='smpmem 16';Delay=1600},
                 @{Text='appmulti /boot/HEAPCHK.ELF /boot/HEAPCHK.ELF';Delay=2500}
@@ -290,6 +292,7 @@ if ($CacheProfile -or $CachedText -or $CachedUser) {
                 'smptlb map','smpirq off','smpstop','storagetest','datacheck','cacheinfo','fileinfo','pwd','halt'
             )
             $expected=@($profile,'PASS: cache benchmark verified data, DMA exclusion and scratch release.',
+                'PASS: memory copy and fill verified; scratch pages released.',
                 'PASS: MMU null/guard translation faults','PASS: heap alignment',
                 'PASS: user malloc/calloc/realloc/free alignment',"`r`n$marker`r`n",
                 'Secondary CPUs online=3','SMP map CPUs A/unmapped/B/revoked/restored=4/4/4/4/4',
@@ -297,6 +300,9 @@ if ($CacheProfile -or $CachedText -or $CachedUser) {
                 'PASS: read-only storage','matches_mounted=yes','Open files: 0/16')+$extraExpected
             Session $disk $name $cpu[0] $cpu[1] $actions $expected $restores $argsWb $false $false $false 4 $false 12
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+            if ($log -notmatch 'Cache benchmark [^\r\n]*zero_block=[1-9]\d*') {
+                throw "$name did not complete DC ZVA on a write-back page"
+            }
             if ($CachedText -or $CachedUser) {
                 $scalarLog=[regex]::Match($log,'(?s)> '+[regex]::Escape($scalarBatch)+'\r?\n(.*?)App resources restored; monitor ready\.').Groups[1].Value
                 if ($scalarLog -notmatch 'worker_syscalls=[1-9]\d* worker_svc_mask=0x0+[0-3]?f' -or

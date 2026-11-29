@@ -12,7 +12,7 @@ pools cannot be reserved.
 | Boot argument | Profile |
 | --- | --- |
 | none | `wb-user` (default) |
-| `ouros.cache=wb-user` | Write-back EL0, kernel text and heap; I/D caches on |
+| `ouros.cache=wb-user` | Write-back EL0, kernel text, heap and CPU-only staging; I/D caches on |
 | `ouros.cache=wb-text` | Write-back kernel text and heap; I/D caches on |
 | `ouros.cache=wb` | Write-back heap; D-cache on, I-cache off |
 | `ouros.cache=nc`, an unknown value, or a duplicate key | Normal-NC RAM; both caches off |
@@ -76,6 +76,13 @@ arena from ordinary and DMA allocations. If the arena cannot be reserved
 at boot, OurOS uses `wb-text` when its pools are available. `cacheinfo`
 reports the actual profile and the free page count.
 
+The default profile also maps a dedicated, page-aligned CPU-only BSS
+section as Normal-WB and execute-never. The ELF/file staging buffer and
+the software staging area for process images and page tables live there.
+The live page tables, DMA buffers, regular kernel globals and scanout
+keep their existing mappings. `cacheinfo` reports the section as
+`CPU-only BSS WB`. In smaller profiles it reports `CPU-only BSS NC`.
+
 The four-core Cortex-A53 and Cortex-A76 QEMU runs passed concurrent ELF
 execution, exec replacement, heap allocation, demand paging, shared memory,
 TLB changes, and storage while checking that all backing pages return to
@@ -105,3 +112,19 @@ profile. Its 512 KiB copy took 774,544 ticks from NC scratch and 771,615
 ticks from WB scratch. Physical writes, power-cut recovery, and end-to-end
 Ethernet and Wi-Fi transfers under this profile are pending.
 [Write-back heap capture](../proofs/pi5-writeback-heap-2026-11-28.txt)
+
+## Bulk copies and page clearing
+
+Kernel `memcpy` and `memset` use aligned integer register pairs for whole
+32-byte groups, then handle any tail with word and byte accesses. The
+segmented libc build uses paired NEON loads and stores for large aligned
+EL0 requests when the process capability query advertises FP/SIMD.
+`run /boot/LIBCCHK.ELF` checks the bulk path, unaligned fallback and guard
+bytes.
+
+The page allocator's clearing helper uses `DC ZVA` for owned, aligned
+Normal-WB pages when the data cache is enabled and the CPU exposes a
+usable block size in `DCZID_EL0`. Demand-zero allocations use the same
+helper. The ordinary store path covers NC pages and disabled or unavailable
+cache zeroing. `membench` checks the NC path. `cachebench` reports
+`zero_block` and verifies that both neighboring pages retain their contents.

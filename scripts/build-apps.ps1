@@ -15,6 +15,10 @@ try {
     Invoke-Tool gcc @('-mcpu=cortex-a53','-c','user/runtime/start.S','-o',"$out/start.o")
     # Keep the shared helpers inside the existing v4-compatible shell bound.
     Invoke-Tool gcc ($flags+@('-fno-tree-loop-optimize','-c','lib/memory.c','-o',"$out/memory.o"))
+    if (!$Only -or $Only -eq 'libcchk') {
+        Invoke-Tool gcc ($flags+@('-DOUROS_MEMORY_NEON','-fno-tree-loop-optimize','-c','lib/memory.c','-o',"$out/memory-neon-dispatch.o"))
+        Invoke-Tool gcc @('-mcpu=cortex-a53','-c','user/runtime/memory_neon.S','-o',"$out/memory-neon.o")
+    }
     Invoke-Tool gcc ($flags+@('-c','user/runtime/allocator.c','-o',"$out/allocator.o"))
     Invoke-Tool gcc ($flags+@('-c','user/runtime/allocator_svc.c','-o',"$out/allocator-svc.o"))
     # The C library subset formats doubles, so it keeps FP/SIMD enabled.
@@ -63,7 +67,11 @@ try {
         if ($app -eq 'tar') { $extra+=@("$out/ustar.o","$out/text_io.o","$out/dir_walk.o") }
         if ($app -in @('find','du')) { $extra+=@("$out/dir_walk.o") }
         if ($app -in @('heapchk','heapdemo')) { $extra+=@("$out/allocator.o","$out/allocator-svc.o") }
-        if ($app -eq 'libcchk') { $extra+=@("$out/libc.o","$out/allocator.o","$out/allocator-svc.o") }
+        $memoryObject="$out/memory.o"
+        if ($app -eq 'libcchk') {
+            $memoryObject="$out/memory-neon-dispatch.o"
+            $extra+=@("$out/memory-neon.o","$out/libc.o","$out/allocator.o","$out/allocator-svc.o")
+        }
         $segmented=$app -in $segmentedApps
         $linker=if ($segmented) { 'user/runtime/user-segmented.ld' } else { 'user/runtime/user.ld' }
         $limit=if ($app -in @('tlsecho','pkgget')) { 32768 } elseif ($app -in @('shell','heapchk','bigapp','certchk','tlschk','elfchk')) { 16384 } elseif ($app -eq 'libcchk') { 32768 } elseif ($app -in @('envchk','memchk','heapdemo','ps','v4chk','udpchk','tcpchk','tar','corechk','vmchk','chanchk','eventchk','limchk','tmrchk','tcpsrv')) { 8192 } else { 4096 }
@@ -73,7 +81,7 @@ try {
                 "-Wl,-Map=$out/$name.map",'-o',"$out/$name.ELF","$out/start.o","$out/$app.o","$out/memory.o")+$extra)
         } else { Invoke-Tool ld (@('--build-id=none','--no-undefined','--gc-sections','-z','max-page-size=4096',
             "--defsym=__app_max_bytes=$limit",
-            '-T',$linker,"-Map=$out/$name.map",'-o',"$out/$name.ELF","$out/start.o","$out/$app.o","$out/memory.o")+$extra) }
+                '-T',$linker,"-Map=$out/$name.map",'-o',"$out/$name.ELF","$out/start.o","$out/$app.o",$memoryObject)+$extra) }
         $undefined=Invoke-Tool nm @('-u',"$out/$name.ELF")
         # Preserve the actual executable only. Symbol/section metadata is not
         # needed by the bounded loader. Small programs fit /data; the expanded

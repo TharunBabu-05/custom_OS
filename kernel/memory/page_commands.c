@@ -141,6 +141,8 @@ static void benchmark(void)
     for (unsigned i = 0; i < REPEATS; ++i) { memset(target, (int)i + 128, PAGE_SIZE); }
     uint64_t word_fill = timer_ticks() - start;
     valid &= check_page(target, NULL, 255);
+    valid &= page_zero(scratch+PAGE_SIZE)==0 && check_page(target,NULL,0) && source[PAGE_SIZE-1]==
+             (unsigned char)((PAGE_SIZE-1)*17+(PAGE_SIZE-1)/256);
     bool released = page_free_run(scratch, 2);
 
     console_write("Memory benchmark bytes_per_case="); console_u64(REPEATS * PAGE_SIZE);
@@ -169,15 +171,20 @@ static void cache_benchmark(void)
     if (!mmu_writeback_active()) { console_write("cachebench requires the ouros.cache=wb boot profile.\n");return; }
     uint64_t nc,wb,nc_ticks,wb_ticks;
     if (!page_alloc_run(2,&nc)) { console_write("cachebench needs two ordinary pages.\n");return; }
-    if (!page_pool_alloc(PAGE_POOL_HEAP,2,(struct memory_range){0,PMM_ADDRESS_LIMIT},&wb)) {
+    if (!page_pool_alloc(PAGE_POOL_HEAP,3,(struct memory_range){0,PMM_ADDRESS_LIMIT},&wb)) {
         console_write(page_free_run(nc,2) ? "cachebench needs two write-back pages.\n" : "FAIL: cachebench scratch release.\n");return;
     }
-    bool ok=mmu_dma_buffer(nc,2*PAGE_SIZE) && !mmu_dma_buffer(wb,2*PAGE_SIZE);
+    bool ok=mmu_dma_buffer(nc,2*PAGE_SIZE) && !mmu_dma_buffer(wb,3*PAGE_SIZE);
     ok&=cache_copy(nc,&nc_ticks);ok&=cache_copy(wb,&wb_ticks);
-    ok&=page_free_run(nc,2);ok&=page_free_run(wb,2);
+    unsigned char *first=(void *)(uintptr_t)wb,*middle=first+PAGE_SIZE,*last=middle+PAGE_SIZE;
+    memset(first,0xb7,PAGE_SIZE);memset(last,0x6e,PAGE_SIZE);
+    unsigned zero_block=page_zero(wb+PAGE_SIZE);
+    ok&=check_page(first,NULL,0xb7) && check_page(middle,NULL,0) && check_page(last,NULL,0x6e);
+    ok&=page_free_run(nc,2);ok&=page_free_run(wb,3);
     console_write("Cache benchmark copy_bytes=");console_u64(128*PAGE_SIZE);
     console_write(" counter_hz=");console_u64(timer_frequency());
-    console_write(" nc_ticks=");console_u64(nc_ticks);console_write(" wb_ticks=");console_u64(wb_ticks);console_write("\n");
+    console_write(" nc_ticks=");console_u64(nc_ticks);console_write(" wb_ticks=");console_u64(wb_ticks);
+    console_write(" zero_block=");console_u64(zero_block);console_write("\n");
     console_write(ok ? "PASS: cache benchmark verified data, DMA exclusion and scratch release.\n" :
                        "FAIL: cache benchmark data, mapping or scratch release.\n");
 }

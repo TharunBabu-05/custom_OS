@@ -34,7 +34,7 @@
 static union {
     unsigned char elf[APP_ELF_MAX_BYTES];
     unsigned char file[VFS_FILE_MAX];
-} process_io;
+} process_io __attribute__((section(".bss.cpu_only")));
 static unsigned char profile_bytes[APP_PROFILE_BYTES];
 enum status { UNUSED,READY,SLEEPING,INPUT_WAIT,CHILD_WAIT,PIPE_READ_WAIT,PIPE_WRITE_WAIT,UDP_WAIT,
               IPC_SEND_WAIT,IPC_RECV_WAIT,IPC_ACCEPT_WAIT,SIGNAL_WAIT,EVENT_WAIT,EXITED,FAULTED,TIMED_OUT,CANCELLED };
@@ -111,7 +111,7 @@ static uint64_t cow_copies,cow_promotions,cow_failures;
 static union {
     struct process image;
     struct user_tables tables;
-} process_staging;
+} process_staging __attribute__((section(".bss.cpu_only")));
 struct vm_region {
     uint64_t token,creator,peer,file_offset,boot_handle;
     uint64_t physical[USER_VM_REGION_PAGES];
@@ -208,7 +208,7 @@ static bool allocate_backing(struct process *p,uint64_t *physical)
         if (!page_free(*physical)) { p->heap.failed=true;child_cleanup_failed=true; }
         return false;
     }
-    zero((void *)(uintptr_t)*physical,PAGE_SIZE);return true;
+    (void)page_zero(*physical);return true;
 }
 static bool allocate(struct process *p,uint64_t va,enum user_page_kind kind)
 {
@@ -316,7 +316,7 @@ static bool vm_release(struct vm_region *region,uint64_t owner)
     if (!region->token || region->creator || region->peer) { return good; }
     for (unsigned i=0;i<region->pages;++i) {
         if (!region->physical[i]) { continue; }
-        zero((void *)(uintptr_t)region->physical[i],4096);
+        (void)page_zero(region->physical[i]);
         if (!page_free(region->physical[i])) { good=false; }
     }
     zero(region,sizeof(*region));
@@ -369,7 +369,7 @@ static bool release_memory(struct process *p)
             if (!shared_elf[slot].cow) { --elf_saved; }
             continue;
         }
-        zero((void *)(uintptr_t)map->physical,PAGE_SIZE);
+        (void)page_zero(map->physical);
         if (!page_free(map->physical)) { good=false; }
     }
     p->map_count=0;
@@ -2369,7 +2369,7 @@ static bool args_valid(const struct app_args *args)
 static bool heap_allocate_page(void *context,uint64_t *physical)
 { return allocate_backing(context,physical); }
 static bool heap_release_page(void *context,uint64_t physical)
-{ (void)context;zero((void *)(uintptr_t)physical,4096);return page_free(physical); }
+{ (void)context;(void)page_zero(physical);return page_free(physical); }
 static bool heap_publish(void *context,const struct user_mapping *maps,unsigned count)
 {
     struct process *p=context;

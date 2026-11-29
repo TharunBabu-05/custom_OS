@@ -26,6 +26,9 @@ SECTIONS
     __image_file_end = .;
     .bss (NOLOAD) : {
         . = ALIGN(8); __bss_start = .;
+        . = ALIGN(4096); __cpu_bss_start = .;
+        *(.bss.cpu_only)
+        . = ALIGN(4096); __cpu_bss_end = .;
         /* Place the page-aligned tables, stacks and DMA buffers first. */
         *(SORT_BY_ALIGNMENT(.bss*)) *(COMMON)
         /* Exercise a footprint beyond the former 1.5 MiB cap in QEMU. */

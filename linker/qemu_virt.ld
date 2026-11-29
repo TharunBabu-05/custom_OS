@@ -19,6 +19,9 @@ SECTIONS
     .bss (NOLOAD) : {
         . = ALIGN(8);
         __bss_start = .;
+        . = ALIGN(4096); __cpu_bss_start = .;
+        *(.bss.cpu_only)
+        . = ALIGN(4096); __cpu_bss_end = .;
         *(.bss .bss.*) *(COMMON)
         . = ALIGN(8);
         __bss_end = .;
