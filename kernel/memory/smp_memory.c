@@ -1,5 +1,6 @@
 #include "console.h"
 #include "cpu.h"
+#include "heap.h"
 #include "memory.h"
 #include "mmu.h"
 #include "smp.h"
@@ -264,10 +265,28 @@ static bool check_runs(unsigned slot,unsigned round)
     return return_pages(slot,runs[0].base,pages[0])==DENIED;
 }
 
+bool smp_heap_cycle(unsigned seed)
+{
+    unsigned char *small=kcalloc(4,8);
+    if (!small) { return false; }
+    bool pass=heap_usable_size(small)==32;
+    for (unsigned i=0;i<32;++i) {
+        pass&=small[i]==0;
+        small[i]=(unsigned char)(seed+i);
+    }
+    unsigned char *large=krealloc(small,97);
+    if (!large) { (void)kfree(small);return false; }
+    pass&=heap_usable_size(large)==128;
+    for (unsigned i=0;i<128;++i) {
+        pass&=large[i]==(i<32 ? (unsigned char)(seed+i) : 0);
+    }
+    return kfree(large) && pass;
+}
+
 bool smp_memory_worker(unsigned slot,unsigned rounds)
 {
     for (unsigned round=0;round<rounds;++round) {
-        if (!check_runs(slot,round)) { return false; }
+        if (!smp_heap_cycle(slot*53+round) || !check_runs(slot,round)) { return false; }
     }
     return true;
 }

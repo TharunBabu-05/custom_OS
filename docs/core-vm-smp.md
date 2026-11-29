@@ -156,6 +156,11 @@ serialized on the boot CPU. `appsmpshell` uses the same scheduler for
 interactive jobs and pipelines. Supervised services run on the boot CPU
 between worker rounds.
 
+The kernel heap has its own worker-safe lock. It takes the PMM lock only
+when acquiring or releasing backing pages. `smpmem` exercises allocation,
+growth and release from the boot CPU and each worker and checks both
+allocators for leaked ownership. Hard IRQ handlers stay outside the heap.
+
 The batch reports the maximum number of simultaneous assignments and the
 number of pairs whose measured slices overlapped for at least one
 millisecond. The context-switch count measures dispatches. The preemption

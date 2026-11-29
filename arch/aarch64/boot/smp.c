@@ -4,6 +4,7 @@
 #include "cpu.h"
 #include "exception.h"
 #include "gic.h"
+#include "heap.h"
 #include "irq.h"
 #include "mmu.h"
 #include "process.h"
@@ -915,6 +916,7 @@ static void test_memory(unsigned rounds)
         console_write("SMP memory test unavailable. Check smpinfo and smpmeminfo.\n");return;
     }
     struct page_stats before=pages_stats();
+    struct heap_stats heap_before=heap_get_stats();
     uint64_t request=++sequence|MEMORY_BIT;
     for (unsigned i=0;i<worker_count;++i) {
         if (!(mask&(1u<<i))) { continue; }
@@ -929,7 +931,7 @@ static void test_memory(unsigned rounds)
     uint64_t start=timer_ticks(),budget=timer_frequency()*5;
     while (pending && timer_ticks()-start<budget) {
         if (primary_ok && primary_cycles<rounds) {
-            primary_ok=test_primary_pmm();
+            primary_ok=test_primary_pmm() && smp_heap_cycle(primary_cycles+197);
             if (primary_ok) { ++primary_cycles; }
             else { smp_memory_abort(); }
         }
@@ -958,11 +960,19 @@ static void test_memory(unsigned rounds)
     struct page_stats after=pages_stats();
     unsigned count=0;
     for (unsigned i=0;i<worker_count;++i) { count+=!!(mask&(1u<<i)); }
+    struct heap_stats heap_after=heap_get_stats();
+    uint64_t heap_cycles=(uint64_t)(count+1)*rounds;
+    bool heap_good=heap_check() && heap_after.pages==heap_before.pages && heap_after.objects==heap_before.objects &&
+        heap_after.allocations-heap_before.allocations==2*heap_cycles &&
+        heap_after.frees-heap_before.frees==2*heap_cycles;
     bool pass=verified==count && primary_ok && primary_cycles==rounds && clean && before.free_pages==after.free_pages &&
-        before.allocated_pages==after.allocated_pages;
+        before.allocated_pages==after.allocated_pages && heap_good;
     console_write("SMP PMM direct: primary allocation cycles=");console_u64(primary_cycles);console_write("\n");
     console_write(pass ? "PASS: SMP memory workers=" : "FAIL: SMP memory workers verified=");
     console_u64(verified);console_write(" rounds=");console_u64(rounds);console_write("\n");
+    if (pass) {
+        console_write("PASS: SMP heap allocation, growth and release cycles=");console_u64(heap_cycles);console_write("\n");
+    }
     memory_info();
 }
 
@@ -1165,6 +1175,7 @@ bool smp_command(const char *line,const void *dtb)
     }
     if (cmd==START) {
         pages_enable_smp();
+        heap_enable_smp();
         unsigned count=0;
         for (unsigned i=0;i<worker_count;++i) {
             struct smp_worker *w=&smp_workers[i];

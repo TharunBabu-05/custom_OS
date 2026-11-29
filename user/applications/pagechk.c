@@ -55,7 +55,7 @@ static bool run_checks(void)
         if (!info.finished) { (void)uos_yield(); }
     } while (!info.finished);
     return thread_pointer()==0x12345678 && !uos_child_fault((uint64_t)child,&fault) && fault.code==125 && (fault.flags&UOS_FAULT_FAR_VALID) &&
-        ((fault.esr>>26)&63)==0x24 && (fault.esr&63)==7 && uos_wait((uint64_t)child)==125;
+        ((fault.esr>>26)&63)==0x24 && ((fault.esr&63)==6 || (fault.esr&63)==7) && uos_wait((uint64_t)child)==125;
 }
 
 int app_main(void)

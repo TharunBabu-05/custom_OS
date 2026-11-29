@@ -2,6 +2,41 @@
  * outside client buffers; invalid pointers are compared, never dereferenced. */
 #include "heap.h"
 #include "memory.h"
+#if defined(__aarch64__) && !__STDC_HOSTED__
+#include "cpu.h"
+#include "irq.h"
+#include "smp_lock.h"
+static struct smp_lock heap_lock;
+static bool heap_shared;
+struct heap_guard { uint64_t flags;unsigned slot; };
+
+void heap_enable_smp(void)
+{ __atomic_store_n(&heap_shared,true,__ATOMIC_RELEASE); }
+
+static struct heap_guard heap_enter(void)
+{
+    if (!__atomic_load_n(&heap_shared,__ATOMIC_ACQUIRE)) { return (struct heap_guard){.slot=SMP_LOCK_SLOTS}; }
+    struct heap_guard guard={irq_save(),smp_current_slot()};
+    if (!smp_lock_acquire(&heap_lock,guard.slot,timer_ticks(),timer_frequency())) {
+        /* The current lock owner may have changed half an allocation. */
+        __asm__ volatile("brk #0x43" ::: "memory");
+        cpu_halt();
+    }
+    return guard;
+}
+
+static void heap_leave(struct heap_guard guard)
+{
+    if (guard.slot==SMP_LOCK_SLOTS) { return; }
+    smp_lock_release(&heap_lock,guard.slot);
+    irq_restore(guard.flags);
+}
+#else
+struct heap_guard { unsigned unused; };
+static struct heap_guard heap_enter(void) { return (struct heap_guard){0}; }
+static void heap_leave(struct heap_guard guard) { (void)guard; }
+#endif
+
 struct heap_page { uintptr_t base;uint64_t bits[4];unsigned size,live; };
 static struct heap_page pool[HEAP_MAX_PAGES];
 static struct heap_stats stats;
@@ -24,15 +59,22 @@ static struct heap_page *owner(const void *p,unsigned *slot)
         }
     }return NULL;
 }
-bool heap_init_with_pages(bool (*allocate)(uint64_t *))
+static bool init_locked(bool (*allocate)(uint64_t *))
 {
     if (stats.ready) { return !stats.poisoned; }
     if (!allocate || !pages_stats().ready) { return false; }
     allocate_backing=allocate;
     for (unsigned i=0;i<HEAP_CLASSES;++i) { stats.classes[i].size=HEAP_ALIGNMENT<<i; }stats.ready=true;return true;
 }
+bool heap_init_with_pages(bool (*allocate)(uint64_t *))
+{
+    struct heap_guard guard=heap_enter();
+    bool result=init_locked(allocate);
+    heap_leave(guard);
+    return result;
+}
 bool heap_init(void) { return heap_init_with_pages(page_alloc); }
-void *kmalloc(size_t bytes)
+static void *malloc_locked(size_t bytes)
 {
     unsigned size=class_size(bytes);
     if (!stats.ready || stats.poisoned || !size) { ++stats.failures;return NULL; }
@@ -61,14 +103,30 @@ void *kmalloc(size_t bytes)
     ++stats.objects;++stats.classes[cls].objects;stats.capacity_bytes+=size;++stats.allocations;
     if (stats.objects>stats.peak_objects) { stats.peak_objects=stats.objects; }return out;
 }
+void *kmalloc(size_t bytes)
+{
+    struct heap_guard guard=heap_enter();
+    void *result=malloc_locked(bytes);
+    heap_leave(guard);
+    return result;
+}
 void *kcalloc(size_t count,size_t bytes)
 {
-    if (!count || !bytes || count>HEAP_MAX_ALLOCATION || bytes>HEAP_MAX_ALLOCATION/count) { ++stats.failures;return NULL; }
-    return kmalloc(count*bytes);
+    if (count && count<=HEAP_MAX_ALLOCATION && bytes && bytes<=HEAP_MAX_ALLOCATION/count) { return kmalloc(count*bytes); }
+    struct heap_guard guard=heap_enter();
+    ++stats.failures;
+    heap_leave(guard);
+    return NULL;
 }
 size_t heap_usable_size(const void *p)
-{ unsigned slot;struct heap_page *page=owner(p,&slot);return page ? page->size : 0; }
-bool kfree(void *p)
+{
+    struct heap_guard guard=heap_enter();
+    unsigned slot;struct heap_page *page=owner(p,&slot);
+    size_t result=page ? page->size : 0;
+    heap_leave(guard);
+    return result;
+}
+static bool free_locked(void *p)
 {
     if (!p) { return true; }unsigned slot;struct heap_page *page=owner(p,&slot);
     if (!page) { ++stats.rejected_frees;return false; }
@@ -80,21 +138,41 @@ bool kfree(void *p)
     }else { page->bits[slot/64]&=~(1ULL<<(slot%64));--page->live; }
     --stats.objects;--stats.classes[cls].objects;stats.capacity_bytes-=size;++stats.frees;return true;
 }
-void *krealloc(void *p,size_t bytes)
+bool kfree(void *p)
 {
-    if (!p) { return kmalloc(bytes); }
+    struct heap_guard guard=heap_enter();
+    bool result=free_locked(p);
+    heap_leave(guard);
+    return result;
+}
+static void *realloc_locked(void *p,size_t bytes)
+{
+    if (!p) { return malloc_locked(bytes); }
     unsigned slot;struct heap_page *page=owner(p,&slot);
     if (!page) { ++stats.failures;return NULL; }
-    if (!bytes) { (void)kfree(p);return NULL; }
+    if (!bytes) { (void)free_locked(p);return NULL; }
     if (bytes<=page->size) { return p; }
-    size_t old=page->size;void *out=kmalloc(bytes);if (!out) { return NULL; }
+    size_t old=page->size;void *out=malloc_locked(bytes);if (!out) { return NULL; }
     for (size_t i=0;i<old;++i) { ((unsigned char *)out)[i]=((const unsigned char *)p)[i]; }
     /* A PMM release error poisons the entire heap; no recovery/ownership
      * transfer is claimed in that internal-corruption case. */
-    if (!kfree(p)) { return NULL; }return out;
+    if (!free_locked(p)) { return NULL; }return out;
 }
-struct heap_stats heap_get_stats(void) { return stats; }
-bool heap_check(void)
+void *krealloc(void *p,size_t bytes)
+{
+    struct heap_guard guard=heap_enter();
+    void *result=realloc_locked(p,bytes);
+    heap_leave(guard);
+    return result;
+}
+struct heap_stats heap_get_stats(void)
+{
+    struct heap_guard guard=heap_enter();
+    struct heap_stats result=stats;
+    heap_leave(guard);
+    return result;
+}
+static bool check_locked(void)
 {
     if (!stats.ready || stats.poisoned) { return false; }
     unsigned pages=0,objects=0;size_t bytes=0;struct heap_class_stats cls[HEAP_CLASSES]={0};
@@ -110,4 +188,11 @@ bool heap_check(void)
     }
     for (unsigned i=0;i<HEAP_CLASSES;++i) { if (stats.classes[i].size!=(unsigned)(HEAP_ALIGNMENT<<i) || cls[i].pages!=stats.classes[i].pages || cls[i].objects!=stats.classes[i].objects) { return false; } }
     return pages==stats.pages && objects==stats.objects && bytes==stats.capacity_bytes && stats.allocations-stats.frees==objects;
+}
+bool heap_check(void)
+{
+    struct heap_guard guard=heap_enter();
+    bool result=check_locked();
+    heap_leave(guard);
+    return result;
 }

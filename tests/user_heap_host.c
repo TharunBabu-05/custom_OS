@@ -2,6 +2,7 @@
 #include <string.h>
 #include "host_assert.h"
 #include "user_heap.h"
+#include "user_table_fixture.h"
 enum { POOL=32,PAGE=4096 };
 static struct user_heap heap;
 static struct user_mapping maps[USER_MAPPING_LIMIT];static unsigned count;
@@ -23,7 +24,8 @@ static bool release(void *ctx,uint64_t physical)
 static bool publish(void *ctx,const struct user_mapping *next,unsigned n)
 {
     (void)ctx;++publishes;if (fail_publish) { return false; }
-    assert(user_mmu_build(&stage,0x100000,root,next,n)==USER_MMU_OK);tables=stage;return true;
+    assert(user_mmu_build(&stage,root,next,n,(struct memory_range){0},&table_ops)==USER_MMU_OK);
+    assert(user_mmu_release(&tables,&table_ops));tables=stage;stage=(struct user_tables){0};return true;
 }
 static const struct user_heap_ops ops={allocate,release,publish,NULL};
 static void seed(void)
@@ -31,7 +33,8 @@ static void seed(void)
     memset(&heap,0,sizeof(heap));memset(maps,0,sizeof(maps));memset(root,0,sizeof(root));memset(used,0,sizeof(used));memset(storage,0xcc,sizeof(storage));
     allocations=releases=publishes=fail_alloc=fail_release=0;fail_publish=false;count=2;
     maps[0]=(struct user_mapping){USER_VA_BASE,0x40000000,USER_PAGE_RX};maps[1]=(struct user_mapping){USER_STACK_BASE,0x41000000,USER_PAGE_RW};
-    assert(user_mmu_build(&tables,0x100000,root,maps,count)==USER_MMU_OK);
+    assert(user_mmu_release(&tables,&table_ops));
+    assert(user_mmu_build(&tables,root,maps,count,(struct memory_range){0},&table_ops)==USER_MMU_OK);
 }
 static unsigned active(void) { unsigned n=0;for (unsigned i=0;i<POOL;++i) { n+=used[i]; }return n; }
 static unsigned char *at(uint64_t va)

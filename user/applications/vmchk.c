@@ -112,7 +112,8 @@ static bool lazy_fault(const char *mode,unsigned ec,unsigned fsc)
         if (uos_sleep_ms(10)) { return false; }
     }
     return uos_wait(pid)==125 && !result && fault.reason==UOS_STOP_FAULT &&
-        (fault.flags&UOS_FAULT_FAR_VALID) && (fault.esr>>26)==ec && (fault.esr&63)==fsc &&
+        (fault.flags&UOS_FAULT_FAR_VALID) && (fault.esr>>26)==ec &&
+        ((fault.esr&63)==fsc || (fsc==7 && (fault.esr&63)==6)) &&
         (ec!=0x24 || (fault.esr&(1u<<6)));
 }
 

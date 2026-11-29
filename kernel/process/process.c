@@ -40,7 +40,7 @@ enum status { UNUSED,READY,SLEEPING,INPUT_WAIT,CHILD_WAIT,PIPE_READ_WAIT,PIPE_WR
               IPC_SEND_WAIT,IPC_RECV_WAIT,IPC_ACCEPT_WAIT,SIGNAL_WAIT,EVENT_WAIT,EXITED,FAULTED,TIMED_OUT,CANCELLED };
 struct ipc_entry { struct uos_message message;uint64_t link; };
 struct process {
-    struct user_tables *tables;
+    struct user_tables tables;
     struct user_mapping maps[USER_MAPPING_LIMIT];unsigned map_count;
     struct user_heap heap;
     struct uos_memory_pressure pressure;
@@ -107,11 +107,7 @@ static struct shared_elf_page {
 static uint64_t elf_reuses,elf_private_fallbacks;
 static unsigned elf_saved,elf_peak_saved;
 static uint64_t cow_copies,cow_promotions,cow_failures;
-/* Exec and mapping changes stage their data in separate, serialized EL1 calls. */
-static union {
-    struct process image;
-    struct user_tables tables;
-} process_staging __attribute__((section(".bss.cpu_only")));
+static struct process process_staging __attribute__((section(".bss.cpu_only")));
 struct vm_region {
     uint64_t token,creator,peer,file_offset,boot_handle;
     uint64_t physical[USER_VM_REGION_PAGES];
@@ -171,7 +167,7 @@ static bool user_range(struct process *p,uint64_t address,size_t bytes,bool writ
     uint64_t stack_page=0;
     for (uint64_t va=first;va<=last;va+=4096) {
         struct user_translation t;
-        if (user_mmu_lookup(p->tables,va,&t)) {
+        if (user_mmu_lookup(&p->tables,va,&t)) {
             if (write && t.kind!=USER_PAGE_RW) {
                 if (!cow_present(va,&t)) { return false; }
                 cow=true;
@@ -194,7 +190,7 @@ static void user_copy(const struct process *p,uint64_t address,void *buffer,size
 {
     unsigned char *b=buffer;
     while (bytes) {
-        struct user_translation t;if (!user_mmu_lookup(p->tables,address,&t)) { exception_frame_fatal(&p->context); }
+        struct user_translation t;if (!user_mmu_lookup(&p->tables,address,&t)) { exception_frame_fatal(&p->context); }
         size_t n=4096-(size_t)(address&4095);if (n>bytes) { n=bytes; }
         if (to_user) { copy((void *)(uintptr_t)t.physical,b,n); }else { copy(b,(const void *)(uintptr_t)t.physical,n); }
         address+=n;b+=n;bytes-=n;
@@ -294,8 +290,23 @@ void process_elf_share_info(void)
     console_write(" promotions=");console_u64(cow_promotions);console_write(" failures=");console_u64(cow_failures);
     console_write("\n");
 }
-enum { TABLE_BACKING_PAGES=sizeof(struct user_tables)/4096 };
-_Static_assert(sizeof(struct user_tables)%4096==0,"user table backing pages");
+static bool allocate_table(struct user_table_page *out)
+{
+    uint64_t physical;
+    if (!page_alloc(&physical)) { return false; }
+    if (!mmu_dma_buffer(physical,PAGE_SIZE)) {
+        if (!page_free(physical)) { child_cleanup_failed=true; }
+        return false;
+    }
+    *out=(struct user_table_page){physical,(void *)(uintptr_t)physical};
+    return true;
+}
+static bool free_table(uint64_t physical)
+{
+    (void)page_zero(physical);
+    return page_free(physical);
+}
+static const struct user_table_ops table_ops={allocate_table,free_table};
 _Static_assert((unsigned)USER_VM_REGION_PAGES==(unsigned)UOS_VM_MAX_PAGES,"VM page limit ABI");
 _Static_assert((unsigned)USER_VM_REGIONS==(unsigned)UOS_VM_MAX_REGIONS,"VM table capacity ABI");
 /* Distinct from user handle owners and the IPC descriptor escrow bit. */
@@ -336,7 +347,7 @@ static uint8_t allocate_asid(void)
     return 0;
 }
 static uint64_t process_ttbr0(const struct process *p)
-{ return mmu_tagged_root(p->tables->physical,p->asid); }
+{ return mmu_tagged_root(p->tables.root.physical,p->asid); }
 
 void process_asid_info(void)
 {
@@ -354,8 +365,6 @@ static bool release_memory(struct process *p)
     if (p->asid) {
         /* The boot CPU owns this tag, and the scheduler has returned every
          * slice to the kernel root. Reuse only after the broadcast completes. */
-        uint64_t *leaf=p->tables->entries[USER_TABLE_PAGES-1];
-        for (unsigned i=0;i<512;++i) { leaf[i]=0; }
         mmu_invalidate_asid(p->asid);
         active_asids&=~(1u<<p->asid);
         p->asid=0;
@@ -363,7 +372,7 @@ static bool release_memory(struct process *p)
     }
     for (unsigned i=0;i<p->map_count;++i) {
         const struct user_mapping *map=&p->maps[i];
-        if (map->virtual_address>=USER_VM_BASE) { continue; }
+        if (user_vm_address(map->virtual_address)) { continue; }
         unsigned slot=shared_elf_slot(map);
         if (slot<ELF_SHARED_LIMIT && --shared_elf[slot].refs) {
             if (!shared_elf[slot].cow) { --elf_saved; }
@@ -373,12 +382,7 @@ static bool release_memory(struct process *p)
         if (!page_free(map->physical)) { good=false; }
     }
     p->map_count=0;
-    if (p->tables) {
-        uintptr_t physical=(uintptr_t)p->tables;
-        zero(p->tables,sizeof(*p->tables));
-        if (!page_free_run(physical,TABLE_BACKING_PAGES)) { good=false; }
-        p->tables=NULL;
-    }
+    if (!user_mmu_release(&p->tables,&table_ops)) { good=false; }
     zero(&p->environment,sizeof(p->environment));
     zero(p->heap.runs,sizeof(p->heap.runs));p->heap.live=0;
     zero(p->pipe_buffer,sizeof(p->pipe_buffer));p->pipe_bytes=p->pipe_address=0;return good;
@@ -431,16 +435,9 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
     for (uint64_t va=USER_STACK_BASE;va<USER_STACK_TOP;va+=PAGE_SIZE) {
         if (!allocate(p,va,USER_PAGE_RW)) { return false; }
     }
-    uint64_t root;
-    if (!page_alloc_run(TABLE_BACKING_PAGES,&root)) { return false; }
-    if (!mmu_dma_buffer(root,sizeof(*p->tables))) {
-        if (!page_free_run(root,TABLE_BACKING_PAGES)) { child_cleanup_failed=true; }
-        return false;
-    }
-    p->tables=(void *)(uintptr_t)root;
-    zero(p->tables,sizeof(*p->tables));
-    enum user_mmu_result ur=user_mmu_build_cached(p->tables,root,(const uint64_t *)(uintptr_t)kernel_root,
-        p->maps,p->map_count,page_pool_range(PAGE_POOL_USER));
+    enum user_mmu_result ur=user_mmu_build(&p->tables,(const uint64_t *)(uintptr_t)kernel_root,
+        p->maps,p->map_count,page_pool_range(PAGE_POOL_USER),&table_ops);
+    if (ur==USER_MMU_RELEASE) { child_cleanup_failed=true; }
     if (ur!=USER_MMU_OK) { console_write("User mapping failed: ");console_write(user_mmu_result_text(ur));console_write("\n");return false; }
     p->asid=allocate_asid();
     if (!p->asid) { console_write("App load failed: no free EL0 ASID.\n");return false; }
@@ -458,7 +455,7 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
 }
 static bool load(struct process *p,const char *path,const char *cwd,const struct app_args *args,const struct app_environment *env)
 { return load_at(p,path,cwd,args,env,0); }
-static bool live(const struct process *p) { return p && p->tables && p->status>=READY && p->status<EXITED; }
+static bool live(const struct process *p) { return p && p->tables.ready && p->status>=READY && p->status<EXITED; }
 /* Boot-CPU FP/SIMD ownership outside multicore slices. fp_hw names the
  * process whose registers are live in hardware with EL0 access enabled;
  * fp_hw_owner guards against a reused slot. Workers and the boot lane of a
@@ -2373,21 +2370,18 @@ static bool heap_release_page(void *context,uint64_t physical)
 static bool heap_publish(void *context,const struct user_mapping *maps,unsigned count)
 {
     struct process *p=context;
-    struct user_tables *staged=&process_staging.tables;
-    enum user_mmu_result r=user_mmu_build_cached(staged,(uintptr_t)p->tables->entries,
-        (const uint64_t *)(uintptr_t)kernel_root,maps,count,p->tables->writeback);
-    if (r==USER_MMU_OK) {
-        uint64_t *leaf=p->tables->entries[USER_TABLE_PAGES-1];
-        const uint64_t *next=staged->entries[USER_TABLE_PAGES-1];
-        bool invalidate=false;
-        for (unsigned i=0;i<512;++i) {
-            if (leaf[i]!=next[i]) { leaf[i]=0;invalidate=true; }
-        }
-        if (invalidate) { mmu_invalidate_asid(p->asid);++asid_updates; }
-        for (unsigned i=0;i<512;++i) { leaf[i]=next[i]; }
-        __asm__ volatile("dsb ishst; isb" ::: "memory");
-    }
-    zero(staged,sizeof(*staged));return r==USER_MMU_OK;
+    struct user_tables next={0};
+    enum user_mmu_result result=user_mmu_build(&next,(const uint64_t *)(uintptr_t)kernel_root,
+        maps,count,p->tables.writeback,&table_ops);
+    if (result==USER_MMU_RELEASE) { child_cleanup_failed=true; }
+    if (result!=USER_MMU_OK) { return false; }
+    /* No CPU is executing this ASID while the boot CPU publishes changes.
+     * Flush all references to the old tree, including walk-cache entries. */
+    mmu_invalidate_asid(p->asid);++asid_updates;
+    struct user_tables old=p->tables;
+    p->tables=next;
+    if (!user_mmu_release(&old,&table_ops)) { child_cleanup_failed=true; }
+    return true;
 }
 static bool cow_write(struct process *p,uint64_t first,uint64_t last)
 {
@@ -2458,7 +2452,7 @@ static unsigned vm_resident(const struct vm_region *r)
 static bool vm_fits(const struct process *p,unsigned pages)
 {
     unsigned mapped=0;
-    for (unsigned i=0;i<p->map_count;++i) { mapped+=p->maps[i].virtual_address>=USER_VM_BASE; }
+    for (unsigned i=0;i<p->map_count;++i) { mapped+=user_vm_address(p->maps[i].virtual_address); }
     for (unsigned i=0;i<USER_VM_REGIONS;++i) {
         const struct vm_region *r=&regions[i];
         if (r->demand && r->creator==p->owner) { mapped+=r->pages-vm_resident(r); }
@@ -2487,7 +2481,7 @@ static bool vm_fault_in(struct process *p,uint64_t first,uint64_t last)
     unsigned count=p->map_count;
     for (uint64_t va=first;va<=last;va+=4096) {
         struct user_translation t;
-        if (user_mmu_lookup(p->tables,va,&t)) { continue; }
+        if (user_mmu_lookup(&p->tables,va,&t)) { continue; }
         const struct vm_region *r=vm_demand_at(p,va);
         uint64_t physical;
         if (!r || r->physical[(va-region_address(r))/4096] || count==USER_MAPPING_LIMIT || !heap_allocate_page(p,&physical)) { goto fail; }
@@ -2661,7 +2655,7 @@ static int64_t vm_info(struct process *p,uint64_t pid,uint64_t out)
         if (!owner && !(r->peer==target->owner && r->peer_mapped)) { continue; }
         uint64_t address=region_address(r);
         struct user_translation map;
-        if (!r->demand && !user_mmu_lookup(target->tables,address,&map)) { return UOS_ERROR; }
+        if (!r->demand && !user_mmu_lookup(&target->tables,address,&map)) { return UOS_ERROR; }
         struct uos_vm_entry *e=&info.entries[info.count++];
         if (target==p) { e->address=address;e->token=r->token;e->file_offset=r->file_offset; }
         e->bytes=r->bytes;e->pages=r->pages;
@@ -2754,7 +2748,7 @@ static int64_t replace_image(struct process *p,uint64_t address,struct exception
     if (!user_range(p,address,sizeof(struct app_args),false)) { return UOS_EFAULT; }
     struct app_args args;user_copy(p,address,&args,sizeof(args),false);
     if (!args_valid(&args) || p->execs==UINT64_MAX) { return UOS_ERROR; }
-    struct process *staged=&process_staging.image;
+    struct process *staged=&process_staging;
     zero(staged,sizeof(*staged));
     /* The kernel root is active. Old pages, handles and frame remain intact
      * until every ELF byte, allocation and new table has been prepared. */
@@ -3098,11 +3092,12 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
     bool data_abort=((f->esr>>26)&63)==0x24;
     struct user_translation existing;
     uint64_t page=f->far&~(PAGE_SIZE-1);
-    if (data_abort && (f->esr&0x7ff)==0x4f && user_mmu_lookup(p->tables,page,&existing) &&
+    if (data_abort && (f->esr&0x7ff)==0x4f && user_mmu_lookup(&p->tables,page,&existing) &&
         cow_present(page,&existing) && cow_write(p,page,page)) { return true; }
     /* Lazy file pages, demand-zero and stack growth handle translation faults. */
-    if (data_abort && (f->esr&0x5bf)==7 &&
-        !user_mmu_lookup(p->tables,f->far,&existing)) {
+    unsigned translation=f->esr&0x5bf;
+    if (data_abort && (translation==6 || translation==7) &&
+        !user_mmu_lookup(&p->tables,f->far,&existing)) {
         /* A pre-indexed push can fault before SP writeback. Allow its
          * bounded displacement only for writes. The guard is unconditional. */
         unsigned allowance=(f->esr&0x40) ? 1024 : 0;
@@ -3290,7 +3285,7 @@ static struct background_resources background_usage(void)
         const struct process *p=services[i].task;
         usage.cleanup_failed|=services[i].cleanup_failed;
         if (!p) { continue; }
-        usage.pages+=SERVICE_CONTEXT_PAGES+TABLE_BACKING_PAGES;
+        usage.pages+=SERVICE_CONTEXT_PAGES+2+p->tables.count;
         for (unsigned j=0;j<p->map_count;++j) {
             unsigned slot=shared_elf_slot(&p->maps[j]);
             uint32_t bit=slot<ELF_SHARED_LIMIT ? 1u<<slot : 0;

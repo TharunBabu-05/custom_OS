@@ -15,4 +15,5 @@ void smp_memory_print(unsigned slot);
 
 /* The worker discards all aliases before returning, including on errors. */
 bool smp_memory_worker(unsigned slot,unsigned rounds);
+bool smp_heap_cycle(unsigned seed);
 #endif

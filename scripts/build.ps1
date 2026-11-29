@@ -150,7 +150,8 @@ try {
             if ($source -eq 'lib/memory.c') { $optimize=@('-DOUROS_MEMORY_PAIRS','-fno-tree-loop-optimize') }
             # Keep shared CPU paths on the Armv8.0 baseline for the A53 and A76 profiles.
             $sourceCpu=if ($source -in @('arch/aarch64/boot/cpu_commands.c','arch/aarch64/boot/smp.c',
-                'arch/aarch64/mmu/runtime.c','kernel/scheduler/smp_lock.c','kernel/memory/smp_memory.c')) { 'cortex-a53' } else { $cpu }
+                'arch/aarch64/mmu/runtime.c','kernel/scheduler/smp_lock.c','kernel/memory/heap.c',
+                'kernel/memory/smp_memory.c')) { 'cortex-a53' } else { $cpu }
             $arguments=$common + $optimize + @("-mcpu=$sourceCpu",'-c',$source,'-o',$object)
             if ($Rebuild -or !(Test-ObjectCurrent $object ($arguments -join ' '))) {
                 Invoke-Tool gcc ($arguments + @('-MMD','-MF',"$object.d"))

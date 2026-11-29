@@ -297,6 +297,7 @@ if ($CacheProfile -or $CachedText -or $CachedUser) {
                 'PASS: user malloc/calloc/realloc/free alignment',"`r`n$marker`r`n",
                 'Secondary CPUs online=3','SMP map CPUs A/unmapped/B/revoked/restored=4/4/4/4/4',
                 'SMP PMM direct: primary allocation cycles=16','PASS: SMP memory workers=3 rounds=16',
+                'PASS: SMP heap allocation, growth and release cycles=64',
                 'PASS: read-only storage','matches_mounted=yes','Open files: 0/16')+$extraExpected
             Session $disk $name $cpu[0] $cpu[1] $actions $expected $restores $argsWb $false $false $false 4 $false 12
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")

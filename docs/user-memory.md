@@ -131,12 +131,14 @@ The current arena layout, relative to `USER_VA_BASE=0x2000000000`, is:
 | Offset range | Mapping |
 | --- | --- |
 | 0x00000..0x07fff | Up to eight static ELF image pages, existing RX/RO/RW rules |
-| 0x08000..0x0bfff | Unmapped gap and permanent lower stack guard |
-| 0x0c000..0x0ffff | Up to four RW/NX stack pages allocated on demand |
-| 0x10000..0x13fff | Four initial RW/NX stack pages |
-| 0x14000..0x1ffff | Unmapped gap/lower heap guard |
+| 0x08000..0x1ffff | Unmapped gap below the heap |
 | 0x20000..0x2ffff | Sixteen demand-allocated RW/NX arena pages |
-| 0x30000 onward | Unmapped upper heap guard/outside the supported arena |
+| 0x200000..0x27ffff | Shared, private and file-backed VM reservation slots |
+| 0x5f0000..0x5fbfff | Up to twelve RW/NX stack pages allocated on demand |
+| 0x5fc000..0x5fffff | Four initial RW/NX stack pages |
+
+The gaps around these arenas stay unmapped. The lower stack guard is
+the page immediately below offset `0x5f0000`.
 
 All user pointers, including dynamic buffers crossing page boundaries, still
 pass the existing checked user walker. A failed range check happens before
@@ -155,10 +157,9 @@ Mapping changes run under the canonical kernel root while the user's root is
 inactive, with CPU IRQs masked. New backing pages and replacement tables are
 prepared before publication. A failed allocation or table publication rolls
 back temporary pages without changing the old mappings. Free first publishes
-the removal, then wipes/releases the old pages. The root-switch path supplies
-the required barriers/TLB invalidation before returning to EL0. This depends
-on the existing single-CPU, non-preemptible-kernel design; SMP requires a
-separate synchronization and shootdown design.
+the removal, then wipes/releases the old pages. Mapping changes are brokered
+by the boot CPU after worker slices return. A broadcast ASID invalidation
+completes before the kernel retires the old table tree.
 
 An internal PMM release failure marks the arena failed, retains unreleased
 pages in the owner's cleanup list and contains the process as an internal
@@ -325,8 +326,8 @@ Both `ELFCHK` runs passed on the Pi under `wb-user`.
 
 ## Guarded stack growth
 
-The initial 16 KiB stack and entry SP retain the original addresses. A
-process can grow its stack down to 32 KiB, backed by zeroed private RW/NX
+The process starts with 16 KiB at the top of a separate stack arena. It
+can grow downward to 64 KiB, backed by zeroed private RW/NX
 pages. An aligned user SP must be inside the stack bounds. Checked syscall
 buffers can grow the active stack on first use. A write fault also permits a
 bounded pre-indexed push displacement below the saved SP. The ceiling and
@@ -340,6 +341,15 @@ pages. `STACKCHK.ELF` covers a push across the initial boundary, demand
 growth through a checked file read, zero fill, the lower guard, the
 saved-SP bound, NX and exec reset.
 
-QEMU passed on Cortex-A53 with the default cache profile and on four
-Cortex-A76 cores with `wb-user`. The write-back pool returned to 1,024
-free pages and the file handle table was empty after both runs.
+## Sparse translation tables
+
+Each address space gets separately allocated root and middle tables, plus
+one leaf for each populated 2 MiB range. A cold VM reservation consumes no
+leaf table until it gains backing. Mapping changes stage a fresh sparse
+tree, invalidate the process's ASID after every executing CPU has returned
+to the kernel root, then publish the new tree and release the old one.
+A failed allocation leaves the old tree and mappings intact.
+
+The current per-process resident quotas still apply. A mapping update
+needs enough free PMM pages to stage its replacement tree. Diagnostic
+ELFs that use fixed stack addresses ship with the new build.

@@ -13,12 +13,14 @@ struct heap_stats {
     uint64_t page_limit_failures,backing_failures;
     struct heap_class_stats classes[HEAP_CLASSES];
 };
-/* Single-core, synchronous kernel buffers; not IRQ/SMP safe or a DMA API.
+/* Synchronous kernel buffers; never call from a hard IRQ handler.
  * Pages come from the PMM and use identity addresses (MMU off or identity profile).
  * Repeated init preserves all live allocations. No allocations at init. */
 bool heap_init(void);
 /* Pick a PMM-backed allocator before initialized heap pages exist. */
 bool heap_init_with_pages(bool (*allocate)(uint64_t *physical));
+/* Boot CPU only before publishing the first worker. Heap may acquire PMM. */
+void heap_enable_smp(void);
 /* 1..4096 bytes, rounded to a power-of-two class, 16-byte alignment.
  * New allocations (including spare capacity) are zeroed. */
 void *kmalloc(size_t bytes);
