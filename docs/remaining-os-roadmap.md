@@ -295,3 +295,85 @@ frequency and elapsed ticks, checks the results, then frees both scratch
 pages. Repeat on the same boot configuration before comparing results.
 QEMU checks verify correctness and cleanup. Use physical counter readings
 for speed claims.
+
+## Next-level implementation plan
+
+Reviewed on 2026-11-29 at `9727e77`. This sequence extends the six upgrade
+tracks above. It starts with measured baselines and terminal improvements,
+then delivers storage and runtime work in independent increments.
+
+### Starting point
+
+- The Pi passed two TCP echo sessions on port 7000. The latest commit records
+  that reuse test. Passive-open validation before slot allocation and cleanup
+  after peer-first close remain open. The retest showed two occupied
+  `TIME_WAIT` slots. Off-subnet TCP and UDP still need a Pi run through a
+  DHCP-provided router. [Pi TCP retest](../proofs/pi5-tcp-server-2026-11-29.txt)
+- The Pi passed FP/SIMD switching across explicit yields, libc smoke tests,
+  direct SMP page allocation with the exclusive-monitor lock, and six
+  worker-local syscall paths. A forced FP timer preemption test, verified
+  migration of the same live FP context, and a Pi boot with the cache argument
+  omitted remain acceptance work. [SMP implementation](core-vm-smp.md)
+- OurOS already supports demand-zero mappings, guarded stack growth, read-only
+  file snapshots, memory-pressure reports, and idle one-shot wakeups.
+  The shell already supports redirection, command lists, variables, `$?`,
+  history replay, and sourced scripts. Build on those interfaces.
+  [User memory](user-memory.md) · [Shell workflows](shell-workflows.md)
+- V5 already has directories, rename, two metadata banks, and write readback.
+  Its data pool uses bounded contiguous file extents. The existing 64-sector
+  cache serves `/boot` reads. The next storage step is a scalable allocation
+  and commit model. [V5 layout](data-v5.md) · [Boot cache](storage.md#boot-sector-cache)
+
+### Delivery order
+
+| Milestone | Implementation | Acceptance |
+| --- | --- | --- |
+| 1. Reliability and measurement | Close the TCP receive validation and peer-first close findings, and wire the TCP and file/cache regressions into CI. Settle libc numeric edge cases and add direct FP preemption and migration checks. Add boot-stage timestamps from the architectural counter. Add a monitor profiler that reports per-process user/kernel time and timed syscall aggregates, then add cycles and retired instructions where the PMU is available. | Measure repeated boots, ELF launches, pipelines, USB reads and Ethernet on the same Pi. Show that profiling distinguishes unsupported PMU events from a zero count, and preserves the existing boot and scheduling behavior. Record the actual FP preemptions and CPU transitions. |
+| 2. Interactive shell | Extend the line editor with left/right, Home/End, history navigation and Ctrl+A/E/K/U/W. Add tab completion for commands and paths, shared user-facing error strings, and a hint for known monitor commands. Add an explicit foreground timeout such as `run -t 120`, with a matching kernel budget contract and existing defaults preserved. | Check serial input splits, bounded paste, quoting, long lines, completion under both mounts, cancellation, and clean timeout/reap. Check v4 shell size compatibility. Repeat input and history checks with a USB keyboard when available. |
+| 3. Storage v6 and recovery | Specify redundant commit anchors, a variable inode table, bitmap allocation, multi-extent files, and the usable capacity bounds. Build host image, import and read-only checker tools first. Use a bounded metadata journal with staged data extents, flush ordering, checksummed commit records and verified replay. Land directory growth, rename, hard links and timestamps incrementally. Add explicit repair after the read-only checker. | Keep v5 mounted and importable. Verify larger files and directories, full/fragmented volumes, corrupt metadata, failed writes/flushes and interruption at every commit stage. Compare file and tree hashes after spare-media migration and Pi power cuts. |
+| 4. Runtime and usable applications | Extend libc with descriptor-backed `FILE` I/O, per-thread-ready `errno`, `strtod`, time conversion, `getopt` and event-wait-backed `poll`/`select`. Reuse existing `qsort` and allocator. Start with Lua as a static port. Add a small editor after terminal raw mode, and a bounded HTTP client and read-only server after TCP connection lifecycle tests pass. | Run upstream Lua tests applicable to the supported platform, test stdio buffering and errors, and compare the HTTP response bytes with known files over the direct cable. Verify socket cleanup and sequential connections beyond the current connection-slot limit. |
+| 5. Data-path performance | Add bounded USB multi-sector BOT reads and sequential `/boot` read-ahead. Compare per-target `-O2`, then optional LTO, against the current build. Benchmark integer pair-load/store copy routines first. Gate EL0 NEON and accelerated SHA-256/AES on capability checks and retain portable paths. Trial cache-maintained DMA on one payload path at a time, with explicit ownership and the NC path as a fallback. Use boot timings to tune the USB wait. | Compare median and tail times, CPU cost and bytes per second on the Pi. Verify hashes, partial transfers, unaligned/tail bytes, ring wrap, disconnect, and DMA quiescence before release. Require measurable gains for default changes. |
+| 6. Kernel scaling | Add subsystem ownership and lock ordering before moving work. Start with `/boot` cache-hit copies, then pipe state and sleep/wake queues. Move to per-CPU run queues and introduce stealing after ready, blocked and dying task handoffs are explicit. Add memory-budgeted process/service tables and preserve existing snapshot ABIs. Prove routed device interrupts and acknowledgments before moving xHCI and GEM completion work to selected cores. | Stress migration, process exit, pipe cancellation, slot exhaustion and interrupt routing under load. Record broker calls per syscall and per-core runnable work. Validate driver cleanup and compare tick latency with and without affinity. |
+| 7. Deadlines and clocks | Extend one-shot scheduling to runnable workloads. Use a bounded deadline queue and convert the existing sleep, event and network timeout paths incrementally. Add monotonic and realtime clock interfaces, preserve monotonic deadlines across wall-clock changes, and sync from RTC or NTP. Expose user and kernel CPU time in `ps` and add a separate CPU-time budget. Verify RTC alarm programming and wake. | Measure wakeup latency and idle interrupt counts. Exercise cancellation, periodic overruns, TCP/TLS timeout regressions and time jumps. Keep untrusted network time out of security-sensitive certificate decisions until validated by the trust policy. Verify alarm wake on the Pi. |
+| 8. Address-space and process model | Add page reference counts and immutable shared ELF text first. Expand to sparse page tables with per-process stack, heap and mapping quotas. Add fault-backed read-only `/boot` mappings, then evaluate copy-on-write for private pages against cheaper spawn. Add slab caches where measurements show benefit, richer `vmstat` counters, and a deterministic OOM policy after accounting is reliable. Grow toward shared-address-space threads, futex-style waits, signal handlers, SIGCHLD/SIGALRM and job suspension. | Verify permission and cache-alias consistency, final reference release, simultaneous write faults, TLB shootdown, and failure recovery under pressure. Stress thread teardown and signal delivery before adding Ctrl+Z. |
+| 9. Local console and developer tools | Add raw input through explicit terminal ownership, bounded ANSI handling, HDMI dirty redraw, scrollback, colour and a status line. Add `top`, a pager, simple `if` and `for` in sourced scripts, and optional prompt status. For diagnostics, add bounded panic register/backtrace output and process identity, an opt-in runtime watchdog, a serial GDB stub, syscall tracing and controlled core dumps. | Verify UART and HDMI/USB sessions, raw-mode restoration, reconnect and invalid escape handling. Exercise reset on a spare system. Persist a bounded panic record on a safe boot path after a warm reset if a suitable handoff region exists. Verify that faults in storage or locks leave serial reporting and recovery available. |
+| 10. Credentials, deployment and more media | Add process UID/GID inheritance and VFS checks before exposing privileged monitor actions or general installation. Carry owner/mode metadata into v6. Build signed catalog refresh, signer rotation and recoverable upgrades. Evaluate a shared runtime before dynamic linking. After v6 recovery is proven, add write-back with explicit flush, SD writes and NVMe as separate transport milestones. Use a dedicated writable FAT32 exchange volume if Windows interoperability is needed. | Test access checks, invalid signatures, interrupted installs and rollback on spare media. Verify transports independently with readback and power cuts before enabling writes in everyday use. |
+
+### Engineering constraints
+
+- A larger `/data` volume increases capacity. Windows file exchange needs
+  a supported exchange format or an import/export tool. Keep the firmware
+  boot volume read-only during normal OurOS use.
+- Early v6 commits should publish payload data before metadata references it.
+  Recovery tests must cover journal wrap, failed readback, and preservation of
+  the last committed state. Compare commit ordering against a documented
+  journal design. [Journal commit reference](https://docs.kernel.org/filesystems/ext4/journal.html)
+- Keep kernel FP/SIMD ownership isolated while evaluating accelerated copy.
+  PMU profiling must detect availability per CPU and handle counters that
+  wrap. Extend the existing architectural timer path for deadlines.
+  [Arm PMU reference](https://developer.arm.com/community/arm-community-blogs/b/tools-software-ides-blog/posts/profile-firmware-with-performance-monitor-unit-in-armv8-a-cpu) · [Arm Generic Timer guide](https://developer.arm.com/documentation/102379/latest/)
+- Keep collection on the panic path bounded and independent of filesystem
+  locks. Feed the runtime watchdog from verified kernel progress. Keep
+  hardware alarm and watchdog tests independent of ordinary boots.
+  [Raspberry Pi runtime watchdog](https://www.raspberrypi.com/documentation/computers/config_txt.html#kernel_watchdog_timeout)
+
+### Reliability and boot timing
+
+The first batch validates TCP peer ports before reserving a listener's
+connection slots. A peer-first close releases its slot after the final
+acknowledgment and handle close. The TCP model runs six sequential echo
+sessions on one port, and CI runs that model and the file/cache regression.
+[TCP server and close handling](tcp-sockets.md#server-sockets-send-window-and-default-route)
+
+Use `bootstats` at the monitor to read the original startup timestamps.
+Add `ouros.bootstats=on` once to the Pi's existing `CMDLINE.TXT` line to
+also print them before the automatic shell or on a mount failure. The
+counter starts at C kernel entry and excludes firmware time. Each row
+reports cumulative ticks, ticks since the previous checkpoint, and stage
+status. Convert ticks to seconds with the report's `counter_hz` value. The
+`shell-launch` checkpoint marks entry into the shell launch path, before
+ELF loading. Serial output between checkpoints counts toward elapsed time.
+
+Pi acceptance for this batch covers the timestamp report, six consecutive
+direct-cable echo sessions with slot release, and storage and resource
+checks after shutdown. PMU accounting and boot-path optimization follow.

@@ -203,11 +203,10 @@ static bool test_tcp_server(void)
     struct tcp_server_peer peer={.client_port=CLIENT_PORT};struct app_args args;
     if (!app_args_parse("/boot/TCPSRV.ELF 7100 6",&args) || !network_worker_start(tcp_server_link,&peer)) { return false; }
     bool ok=true;
-    /* Two servers on the same port in one session, as on the Pi: the first
-     * connection is still closing or in TIME-WAIT when the second listens.
+    /* Exceed the four connection slots with sequential peer-first closes.
      * Each client uses a fresh source port, like Windows. The worker only
      * runs inside process_terminal, so resetting the peer here is safe. */
-    for (unsigned round=0;round<2 && ok;++round) {
+    for (unsigned round=0;round<6 && ok;++round) {
         peer=(struct tcp_server_peer){.client_port=(uint16_t)(CLIENT_PORT+round)};
         ok=process_terminal(&args,8)==0 && peer.connected && peer.echoed==sizeof(server_line)-1 &&
            !peer.mismatch && peer.fin_acked && !tcp_open_count();

@@ -134,6 +134,12 @@ real router is still untested.
 
 Capacity: four connections in total, three per process, and two listeners.
 
+Passive opens validate peer ports before claiming a connection slot.
+When the peer sends FIN first, the slot can be reused after OurOS's FIN
+is acknowledged and the handle closes. Locally initiated and simultaneous
+closes still retain their tuple in `TIME_WAIT`. Native and QEMU tests
+cover six consecutive peer-first closes on one port.
+
 ### Pi check: echo server
 
 Start a TCP session first: `ethtcpup` on the direct cable with Windows at

@@ -1878,8 +1878,11 @@ if ($TcpSockets) {
                 'fin_acked=1 resets=0 timeouts=0 arp_requests=1 arp_failures=0',
                 'PASS: paced TCP echo exceeded ten seconds and finished within the runio budget.',
                 "PASS: TCP echoed 16384 bytes. SHA-256 $digest",
-                'TCP requires an active ','Open files: 0/16','PASS: tcpsrv echoed 18 bytes and closed.') 9
+                'TCP requires an active ','Open files: 0/16','PASS: tcpsrv echoed 18 bytes and closed.') 13
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+            if ([regex]::Matches($log,'PASS: tcpsrv echoed 18 bytes and closed\.').Count -ne 6) {
+                throw "$name sequential TCP server checks differed"
+            }
             $slow=$log.Substring($log.IndexOf('> tcpmodeltest slow',[StringComparison]::Ordinal))
             if (!$slow.Contains("PASS: TCP echoed 16384 bytes. SHA-256 $digest") -or
                 !$slow.Contains('PASS: TCP write half-close acknowledged and final reply received before EOF.') -or
@@ -2438,18 +2441,37 @@ if ($DataRecovery) {
     return
 }
 if ($Startup) {
+    $dataLabel=if ($layout.Version -eq 5) { 'extents' } else { 'snapshot' }
     foreach ($case in @(@('cortex-a53','off'),@('cortex-a76','on'))) {
         $name="startup-$($case[0])";$disk=Join-Path $ProjectRoot ('build/usb-tests/'+$name+'-'+[guid]::NewGuid().ToString('N')+'.img')
         Copy-Item -LiteralPath $source -Destination $disk
         Session $disk "$name-manual" $case[0] $case[1] @('storageinit','datainit','mmuinit','startup',
             'setenv CHECK startup-retained','profile save','exit','pwd','halt') @('Storage is opt-in','Profile saved: /data/session.env') 1
         $saved=(Get-FileHash -LiteralPath $disk).Hash
-        Session $disk "$name-auto" $case[0] $case[1] @('getenv CHECK','df /data','exit','startup','exit','pwd','fileinfo','halt') @(
+        Session $disk "$name-auto" $case[0] $case[1] @('getenv CHECK','df /data','exit','bootstats','startup','exit','bootstats','pwd','fileinfo','halt') @(
             'Starting serial shell from /boot/SHELL.ELF','user:/$','Kernel monitor ready.','shell: profile loaded /data/session.env','startup-retained',
-            "/data snapshot v$($layout.Version) max_file_bytes=$($layout.FileBytes)",'path=/boot/SHELL.ELF state=exited code=0','Open files: 0/16') 2 'console=ttyAMA0 ouros.startup=shell quiet'
+            "/data $dataLabel v$($layout.Version) max_file_bytes=$($layout.FileBytes)",'path=/boot/SHELL.ELF state=exited code=0','Open files: 0/16') 2 'console=ttyAMA0 ouros.startup=shell ouros.bootstats=on quiet'
         $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name-auto.log")
         if ($log.IndexOf('user:/$') -gt $log.IndexOf('Kernel monitor ready.') -or
             [regex]::Matches($log,'Periodic physical timer started').Count -ne 1) { throw 'Automatic shell order or timer reuse differs' }
+        $reports=[regex]::Matches($log,'(?m)^Boot timing origin=kernel_entry counter_hz=[1-9]\d*\r?\n(?:Boot stage [^\r\n]+\r?\n)+')
+        if ($reports.Count -ne 3 -or $reports[0].Index -gt $log.IndexOf('user:/$') -or
+            $reports[0].Value -cne $reports[1].Value -or $reports[0].Value -cne $reports[2].Value) {
+            throw 'Boot checkpoints were missing or changed after manual startup'
+        }
+        $stages=[regex]::Matches($reports[0].Value,'(?m)^Boot stage ([a-z-]+) elapsed_ticks=(\d+) delta_ticks=(\d+) status=ok\r?$')
+        if (($stages | ForEach-Object { $_.Groups[1].Value }) -join ' ' -cne
+            'console page-allocator early-mmu heap ramfs device-setup boot-mount data-mount startup-mmu timer shell-launch') {
+            throw 'Boot checkpoint sequence differs'
+        }
+        [uint64]$previous=0
+        foreach ($stage in $stages) {
+            [uint64]$elapsed=$stage.Groups[2].Value
+            if ($elapsed -lt $previous -or $elapsed-$previous -ne [uint64]$stage.Groups[3].Value) {
+                throw 'Boot checkpoint deltas differ'
+            }
+            $previous=$elapsed
+        }
         if ((Get-FileHash -LiteralPath $disk).Hash -ne $saved) { throw 'Read-only shell session changed the disk' }
     }
     $policies=@{monitor='ouros.startup=monitor'; unknown='ouros.startup=shell-extra'; conflicting='ouros.startup=shell ouros.startup=monitor'}
@@ -2460,7 +2482,12 @@ if ($Startup) {
     $f=[IO.File]::OpenWrite($disk)
     try { $f.Position=260096L*512;$f.WriteByte(0) } finally { $f.Dispose() }
     $damaged=(Get-FileHash -LiteralPath $disk).Hash
-    Session $disk 'startup-data-recovery' 'cortex-a76' 'on' @('pwd','halt') @('Startup stopped at /data.','No formatting attempted.','Kernel monitor ready.') 0 'ouros.startup=shell'
+    Session $disk 'startup-data-recovery' 'cortex-a76' 'on' @('bootstats','pwd','halt') @('Startup stopped at /data.','No formatting attempted.','Kernel monitor ready.') 0 'ouros.startup=shell'
+    $log=Get-Content -Raw -LiteralPath (Join-Path $out 'startup-data-recovery.log')
+    if ($log -notmatch 'Boot stage data-mount elapsed_ticks=\d+ delta_ticks=\d+ status=failed' -or
+        $log -match 'Boot stage shell-launch' -or [regex]::Matches($log,'Boot timing origin=').Count -ne 1) {
+        throw 'Failed startup checkpoint or opt-in reporting differs'
+    }
     if ((Get-FileHash -LiteralPath $disk).Hash -ne $damaged) { throw 'Recovery modified the invalid data volume' }
     $f=[IO.File]::OpenWrite($disk)
     try { $f.Position=510;$f.WriteByte(0) } finally { $f.Dispose() }

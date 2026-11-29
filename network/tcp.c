@@ -24,7 +24,7 @@ static struct connection {
      * high: one past the highest sequence number ever sent (retransmit test). */
     uint32_t una,next,high,expect,window_seq,window_ack;
     unsigned tries,tx_bytes,rx_head,rx_bytes;
-    bool ack,peer_fin,write_closed,fin_sent,fin_acked,accepted;
+    bool ack,peer_fin,peer_closed_first,write_closed,fin_sent,fin_acked,accepted;
     /* Started by a listener. Stays set through closing and TIME-WAIT, so a
      * new listener can reuse the port; segments still match by 4-tuple. */
     bool passive;
@@ -456,12 +456,15 @@ static void receive_segment(struct connection *s,const unsigned char *t,unsigned
         counters.bytes_rx+=accepted;
     }
     s->expect+=accepted;
-    if ((flags&TCP_FIN) && accepted==bytes-skip && s->rx_bytes<RX_BYTES) { ++s->expect;s->peer_fin=true; }
+    if ((flags&TCP_FIN) && accepted==bytes-skip && s->rx_bytes<RX_BYTES) {
+        ++s->expect;s->peer_fin=true;s->peer_closed_first=!s->fin_sent;
+    }
 }
 /* A SYN for a listening port with a free slot starts a passive open. */
 static void receive_syn(const unsigned char *p,const unsigned char *v,const unsigned char *t,unsigned header)
 {
-    uint16_t port=net_be16(t+2);
+    uint16_t peer_port=net_be16(t),port=net_be16(t+2);
+    if (!peer_port) { return; }
     struct listener *l=NULL;
     for (unsigned i=0;i<LISTEN_LIMIT && !l;++i) { if (listeners[i].owner && listeners[i].port==port) { l=&listeners[i]; } }
     if (!l || !ip_valid(v+12) || net_equal(v+12,link.ip,4)) { return; }
@@ -475,7 +478,7 @@ static void receive_syn(const unsigned char *p,const unsigned char *v,const unsi
     if (!slot || pending>=PENDING_LIMIT || !mss || !initial_sequence(&isn)) { return; }
     memset(slot,0,sizeof(*slot));
     slot->phase=SYN_RCVD;slot->owner=l->owner;slot->listener=l->handle;slot->port=port;slot->passive=true;
-    memcpy(slot->mac,p+6,6);memcpy(slot->peer.ipv4,v+12,4);memcpy(slot->hop,v+12,4);slot->peer.port=net_be16(t);
+    memcpy(slot->mac,p+6,6);memcpy(slot->peer.ipv4,v+12,4);memcpy(slot->hop,v+12,4);slot->peer.port=peer_port;
     slot->una=slot->next=slot->high=isn;slot->expect=net_be32(t+4)+1;slot->mss=(uint16_t)mss;
     slot->window=(uint16_t)net_be16(t+14);slot->window_seq=net_be32(t+4);
 }
@@ -523,8 +526,13 @@ static bool plan(struct connection *s,struct tcp_packet *packet,uint64_t now)
         if (s->tries==RETRY_LIMIT) { memset(s,0,sizeof(*s));return false; }
         packet->flags=TCP_SYN|TCP_ACK;packet->seq=s->una;return true;
     }
-    if (s->phase==OPEN && !s->owner && s->fin_acked && s->peer_fin && !s->ack) {
-        s->phase=TIME_WAIT;s->close_by=now+TIME_WAIT_MS;return false;
+    if (s->phase==OPEN && !s->owner && s->fin_acked && s->peer_fin &&
+        (s->peer_closed_first || !s->ack)) {
+        /* LAST-ACK ends once our FIN is acknowledged. An active or
+         * simultaneous close still retains the tuple in TIME-WAIT. */
+        if (s->peer_closed_first) { memset(s,0,sizeof(*s)); }
+        else { s->phase=TIME_WAIT;s->close_by=now+TIME_WAIT_MS; }
+        return false;
     }
     if (s->phase!=OPEN) { return s->ack; }
     unsigned flight=s->fin_sent ? 0 : s->next-s->una;

@@ -36,6 +36,13 @@
 static struct board_info board;
 static bool console_ready;
 static uint64_t boot_ticks;
+static uint64_t boot_entry_ticks;
+static struct boot_checkpoint {
+    const char *name;
+    uint64_t elapsed;
+    bool ok;
+} boot_checkpoints[12];
+static unsigned boot_checkpoint_count;
 uint64_t cpu_uptime_ticks(void) { return timer_ticks()-boot_ticks; }
 static unsigned long entry_el;
 static uintptr_t firmware_dtb;
@@ -125,15 +132,53 @@ static bool boot_requested(uintptr_t dtb,const char *key,const char *value)
 }
 static bool cache_heap_page(uint64_t *physical)
 { return page_pool_alloc(PAGE_POOL_HEAP,1,(struct memory_range){0,PMM_ADDRESS_LIMIT},physical); }
-static void startup(void)
+
+static void boot_mark(const char *name,bool ok)
+{
+    if (boot_checkpoint_count==sizeof(boot_checkpoints)/sizeof(boot_checkpoints[0])) { return; }
+    boot_checkpoints[boot_checkpoint_count++]=(struct boot_checkpoint){name,timer_ticks()-boot_entry_ticks,ok};
+}
+
+static void boot_stats(void)
+{
+    console_write("Boot timing origin=kernel_entry counter_hz=");console_u64(timer_frequency());console_write("\n");
+    uint64_t previous=0;
+    for (unsigned i=0;i<boot_checkpoint_count;++i) {
+        const struct boot_checkpoint *stage=&boot_checkpoints[i];
+        console_write("Boot stage ");console_write(stage->name);
+        console_write(" elapsed_ticks=");console_u64(stage->elapsed);
+        console_write(" delta_ticks=");console_u64(stage->elapsed-previous);
+        console_write(stage->ok ? " status=ok\n" : " status=failed\n");
+        previous=stage->elapsed;
+    }
+}
+
+static bool startup_prepare(bool record)
+{
+    bool ok=storage_mount_boot();
+    if (record) { boot_mark("boot-mount",ok); }
+    if (!ok) { console_write("Startup stopped at /boot.\n");return false; }
+    ok=storage_mount_data();
+    if (record) { boot_mark("data-mount",ok); }
+    if (!ok) { console_write("Startup stopped at /data.\n");return false; }
+    ok=mmu_ensure_enabled();
+    if (record) { boot_mark("startup-mmu",ok); }
+    if (!ok) { console_write("Startup stopped at MMU setup.\n");return false; }
+    ok=irq_ensure_periodic();
+    if (record) { boot_mark("timer",ok); }
+    if (!ok) { console_write("Startup stopped at timer setup.\n");return false; }
+    if (framebuffer_console_start()) { xhci_keyboard_enable(true,0); }
+    if (record) { boot_mark("shell-launch",true); }
+    return true;
+}
+
+static void startup(bool record,bool report)
 {
     console_write("Starting serial shell from /boot/SHELL.ELF\n");
-    if (!storage_mount_boot()) { console_write("Startup stopped at /boot.\n");return; }
-    if (!storage_mount_data()) { console_write("Startup stopped at /data.\n");return; }
-    if (!mmu_ensure_enabled()) { console_write("Startup stopped at MMU setup.\n");return; }
-    if (!irq_ensure_periodic()) { console_write("Startup stopped at timer setup.\n");return; }
-    if (framebuffer_console_start()) { xhci_keyboard_enable(true,0); }
-    if (process_shell()!=0) { console_write("Startup shell could not run or ended unsuccessfully.\n"); }
+    bool ready=startup_prepare(record);
+    if (!ready && record) { boot_mark("monitor-ready",true); }
+    if (report) { boot_stats(); }
+    if (ready && process_shell()!=0) { console_write("Startup shell could not run or ended unsuccessfully.\n"); }
 }
 static void command(const char *line)
 {
@@ -172,7 +217,8 @@ static void command(const char *line)
     if (rp1_command(line,firmware_dtb,board.uart_base)) { return; }
     if (rp1_gpio_command(line,firmware_dtb,board.uart_base)) { return; }
     if (rp1_dma_test_command(line,firmware_dtb,board.uart_base)) { return; }
-    if (equal(line,"startup")) { startup();return; }
+    if (equal(line,"startup")) { startup(false,false);return; }
+    if (equal(line,"bootstats")) { boot_stats();return; }
     if (process_command(line) || task_command(line) || file_command(line) || trust_time_command(line)) { return; }
     if (exception_command(line) || irq_command(line)) { return; }
     if (mmu_command(line)) { return; }
@@ -211,6 +257,7 @@ static void command(const char *line)
         console_write("utc | utc set <YYYY-MM-DDTHH:MM:SSZ> | utc clear\n");
         console_write("trustlist trustadd <SHA-256> trustcheck <SHA-256> <from UTC> <to UTC> trustclear\n");
         console_write("startup (mount boot and data, enable MMU and timer, launch the serial shell)\n");
+        console_write("bootstats (kernel startup timestamps and stage results)\n");
         console_write("memmap membench pagealloc pagefree <slot> pagetest pageslots pagetrim <slot> <keep-pages>\npagezone <all|low32|high> | pagerun <pages> <alignment-pages> <boundary-pages|0> <all|low32|high>\n");
         console_write("mmuinfo mmuinit mmutest asidinfo asidbench cacheinfo cachebench\n");
         console_write("fbinfo fbtest fbon fboff (firmware HDMI framebuffer and UART mirror)\n");
@@ -325,6 +372,7 @@ static void command(const char *line)
 }
 void kernel_main(uintptr_t dtb, unsigned long boot_el)
 {
+    boot_entry_ticks=timer_ticks();
     entry_el=boot_el;
     firmware_dtb=dtb;
     if (!board_init(&board,dtb)) { cpu_halt(); }
@@ -337,6 +385,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
         (header && !resource_acquire("hat-id",&hat,1))) { cpu_halt(); }
     console_ready=true;
     boot_ticks=timer_ticks();
+    boot_mark("console",true);
     console_write("\nOurOS: AArch64 kernel booted\n");
     console_write(board.uart_clock ? "DTB discovered PL011 at " : "Firmware configured PL011 at ");
     console_hex(board.uart_base);
@@ -355,19 +404,26 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     memory_boot_init(dtb,cache_text || boot_requested(dtb,"ouros.cache=","wb"),cache_user);
     mmu_setup(board.name,dtb,cache_text);
     irq_setup(board.name,dtb);
-    console_write(pages_stats().ready ? "Physical page allocator ready; type meminfo or memmap.\n" :
+    bool pages_ready=pages_stats().ready;
+    boot_mark("page-allocator",pages_ready);
+    console_write(pages_ready ? "Physical page allocator ready; type meminfo or memmap.\n" :
         "Physical page allocator disabled; type meminfo for the reason.\n");
     bool cached_heap=page_pool_range(PAGE_POOL_HEAP).size!=0;
-    if (cached_heap) { (void)mmu_ensure_enabled(); }
-    console_write(heap_init_with_pages(cached_heap ? cache_heap_page : page_alloc) ?
+    if (cached_heap) { boot_mark("early-mmu",mmu_ensure_enabled()); }
+    bool heap_ready=heap_init_with_pages(cached_heap ? cache_heap_page : page_alloc);
+    boot_mark("heap",heap_ready);
+    console_write(heap_ready ?
         "Kernel heap ready; type heapinfo or heaptest.\n" : "Kernel heap disabled: physical allocator unavailable.\n");
     enum fs_result fs=ramfs_init(board.name);
+    boot_mark("ramfs",fs==FS_OK);
     if (fs==FS_OK) { console_write("Root filesystem ready: RAMFS at / (volatile).\n"); }
     else { console_write("Root filesystem unavailable: "); console_write(ramfs_error(fs)); console_write("\n"); }
     storage_setup(board.name,dtb);
     usb_setup(board.name,dtb,board.uart_base);
+    boot_mark("device-setup",true);
+    bool report=boot_requested(dtb,"ouros.bootstats=","on");
     if (boot_requested(dtb,"ouros.startup=","shell")) {
-        startup();
+        startup(true,report);
     } else {
         console_write("Storage is opt-in: storageinit attempts read-only FAT32 at /boot.\n");
 #ifdef OUROS_PI5
@@ -375,6 +431,8 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
         console_write("For USB storage use storageinit before usbtest/usbenum on a fresh boot.\n");
         console_write("USB discovery: usbinfo (DT), usbprobe (read-only controller registers).\n");
 #endif
+        boot_mark("monitor-ready",true);
+        if (report) { boot_stats(); }
     }
     console_write("Kernel monitor ready. Type help.\n> ");
     struct terminal_line line;

@@ -190,6 +190,39 @@ static void passive(void)
     tcp_close_owner(1,14);
     tcp_link_down();assert(!tcp_open_count());
 }
+static void passive_peer_first_close(void)
+{
+    assert(tcp_link_up(local_mac,local_ip,mask,secret));
+    for (unsigned i=0;i<6;++i) {
+        uint64_t now=i*20;
+        uint16_t client=(uint16_t)(41000+i);
+        int64_t listener=tcp_listen(1,8080);
+        assert(listener>0);
+        frame_from(remote_mac,remote_ip,client,8080,TCP_SYN,5000,0,1024,NULL,0);
+        tick(now);
+        assert(last.flags==(TCP_SYN|TCP_ACK) && last.peer_port==client);
+        uint32_t seq=last.seq+1;
+        frame_from(remote_mac,remote_ip,client,8080,TCP_ACK,5001,seq,1024,NULL,0);
+        int64_t conn=tcp_accept(1,listener);
+        assert(conn>0 && !tcp_close(1,listener,now));
+        frame_from(remote_mac,remote_ip,client,8080,TCP_ACK|TCP_FIN,5001,seq,1024,NULL,0);
+        char byte;
+        assert(tcp_read(1,conn,&byte,1)==0 && !tcp_shutdown_write(1,conn));
+        tick(now+1);
+        assert(last.flags==(TCP_ACK|TCP_FIN) && last.seq==seq && last.ack==5002);
+        if (i%2) { assert(!tcp_close(1,conn,now+2)); }
+        frame_from(remote_mac,remote_ip,client,8080,TCP_ACK,5002,seq+1,1024,NULL,0);
+        if (!(i%2)) {
+            assert(tcp_ready(1,conn)&UOS_EVENT_FIN_ACK);
+            assert(!tcp_close(1,conn,now+2));
+        }
+        tick(now+3);
+        struct uos_tcp_stats stats;
+        tcp_stats(&stats);
+        assert(!stats.session.used && !stats.time_wait && stats.fin_acked==i+1 && !tcp_open_count());
+    }
+    tcp_link_down();
+}
 /* Off-link peers resolve and use the gateway's MAC. */
 static void routed(void)
 {
@@ -260,8 +293,9 @@ int main(void)
     assert(tcp_ready(1,h)==UOS_EVENT_HANGUP);
     tick(2006);assert(last.flags==(TCP_FIN|TCP_ACK) && last.ack==seq && last.seq==ack);
     segment(TCP_ACK,seq,ack+1,20,NULL,0,false);tick(2007);
+    unsigned after_close=sends;
     segment(TCP_ACK|TCP_FIN,seq-1,ack+1,20,NULL,0,false);tick(2008);
-    assert(last.flags==TCP_ACK && last.ack==seq && last.seq==ack+1);
+    assert(sends==after_close);
 
     h=tcp_open(1,&ep,3000);assert(h>0);tick(3000);arp();tick(3001);isn=last.seq;
     segment(TCP_RST|TCP_ACK,0,isn,0,NULL,0,false);assert(tcp_status(1,h)==UOS_EAGAIN);
@@ -281,7 +315,9 @@ int main(void)
     half_close();
     windowed();
     passive();
+    passive_peer_first_close();
     routed();
     puts("PASS: TCP handshake, lost SYN/data, partial ACK, reordering, duplicate/overlap, sequence wrap, FIN, reset, timeout and ownership.");
-    puts("PASS: TCP send window with go-back-N, 4 KiB queue, listen/accept with lost SYN-ACK, and gateway routing.");return 0;
+    puts("PASS: TCP send window with go-back-N, 4 KiB queue, listen/accept with lost SYN-ACK, and gateway routing.");
+    puts("PASS: six peer-first closes reclaimed their TCP connection slots.");return 0;
 }
