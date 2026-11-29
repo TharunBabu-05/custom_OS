@@ -1896,10 +1896,12 @@ static int64_t path_call(struct process *p,struct exception_frame *f)
     if (f->x[8]==UOS_SYS_CHDIR) { if (!dir) { return UOS_ERROR; }copy(p->cwd,absolute,length(absolute)+1);return 0; }
     struct directory_query q={0};
     if (f->x[8]==UOS_SYS_STAT) {
-        uint32_t bytes=0;if (!dir && vfs_file_size(absolute,&bytes)!=FS_OK) { return UOS_ERROR; }
+        uint64_t bytes=0;if (!dir && vfs_file_bytes(absolute,&bytes)!=FS_OK) { return UOS_ERROR; }
         q.entry.bytes=bytes;q.entry.type=dir ? UOS_DIRECTORY : UOS_FILE;
     } else {
-        if (!dir || f->x[2]>=1024) { return UOS_ERROR; }q.wanted=f->x[2];
+        _Static_assert((int)UOS_DIRECTORY_ENTRIES==(int)DATA_EXTENT_NODES,"extent directory bound");
+        if (!dir || f->x[2]>(vfs_on_extents(absolute) ? UOS_DIRECTORY_ENTRIES : 1023)) { return UOS_ERROR; }
+        q.wanted=f->x[2];
         if (vfs_list(absolute,directory_entry,&q)!=FS_OK || q.bad) { return UOS_ERROR; }
         if (!q.found) { return 0; }
     }

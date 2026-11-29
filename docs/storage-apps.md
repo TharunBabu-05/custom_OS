@@ -37,11 +37,37 @@ layout is separate from the earlier `.v6img` prototype described below.
 
 The host suite covers v4/v5 archive imports, 132 entries, a multi-extent
 file over 16 MiB, a read at the final block of a 3 GiB image, superblock
-fallback, slot wrap and corrupt-checkpoint recovery. The Pi continues to
-mount v1–v5. Kernel mounting, incremental updates, a dirty write-back
-cache and physical v6 power-cut tests remain open.
+fallback, slot wrap and corrupt-checkpoint recovery.
 
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-data-v6-extents.ps1
+
+## Read-only v6 kernel mount
+
+The kernel recognizes the same v6 layout inside a 2–64 GiB MBR type-DA
+partition. It verifies the mirrored superblocks, then checks generations
+from newest to oldest until it finds a valid index and payload. Mount and
+`datacheck` hash file contents, so their time grows with stored bytes.
+`datacheck` rereads all four slots and reports the matching mounted
+checkpoint. Read failures abort verification. A checkpoint with inconsistent
+metadata or content permits fallback to an older complete generation.
+
+The VFS exposes v6 as read-only `/data`. Directory listing and file
+statistics report 64-bit file sizes. The existing descriptor offsets
+support streaming reads for files up to 4 GiB minus one byte. Archive export,
+the in-kernel legacy restore command, and on-device writes remain tied to
+the earlier formats. Use the host extent tool for v4/v5 archive import.
+
+The QEMU test uses a scratch disk built from three host tool generations.
+It checks directory listing above the v5 node limit, streaming across an
+extent boundary, read-only enforcement on USB, and fallback after allocation
+map, payload and superblock corruption. The fallback run uses read-only
+virtio.
+
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Target handoff-test -KeepBuildFiles
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-shell-qemu.ps1 -ExtentsV6 -Image build/rpi5-header/OurOS-Pi5-header-experimental-sd.img
+
+Incremental v6 updates, dirty write-back and physical Pi v6 acceptance
+remain open.
 
 ## Host v6 journal prototype
 
@@ -54,8 +80,7 @@ and reports paths and file hashes. The host tests exercise both backup
 versions, slot wrap and fallback after corruption of the newest payload
 or its commit record.
 
-The Pi still mounts v1 through v5. Kernel mounting, live v6 updates and
-interrupted-write testing on physical spare media remain pending.
+This prototype is a host tool. The kernel mount uses the extent layout above.
 
 The prototype starts with one 512-byte `OUROSJ06` superblock. Each of the
 eight 4 MiB slots begins with an `OUROSC06` commit sector. The commit stores

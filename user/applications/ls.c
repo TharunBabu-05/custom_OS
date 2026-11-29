@@ -15,7 +15,7 @@ int app_main(void)
     if (argc>2 || (argc==2 && uos_arg(1,path,sizeof(path))<=0)) { uos_puts("usage: LS.ELF [path]\n");return 2; }
     if (uos_stat(path,&entry)<0) { uos_puts("ls: path unavailable\n");return 1; }
     if (entry.type==UOS_FILE) { print_entry(path,&entry);return 0; }
-    for (unsigned i=0;i<1024;++i) {
+    for (unsigned i=0;i<=UOS_DIRECTORY_ENTRIES;++i) {
         int64_t r=uos_readdir(path,i,&entry);if (r<0) { uos_puts("ls: directory read failed\n");return 1; }
         if (!r) { return 0; }print_entry(entry.name,&entry);
     }

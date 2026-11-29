@@ -12,7 +12,8 @@ struct kfile_entry { uint64_t token;struct kfile_status status;unsigned descript
  * called from IRQ context. Owners identify kernel tasks, not EL0 principals.
  * Tokens are opaque, generation checked, and owned by one nonzero owner.
  * Shared readers or one writer pin a canonical file until close/owner cleanup.
- * Writable files follow their mount's bound; reads <=65536. Seek stays within
+ * Writable files follow their mount's bound. Read-only extent files use the
+ * 32-bit descriptor size range; other reads are bounded at 64 KiB. Seek stays within
  * [0,length]; no sparse files. Persistent writes commit synchronously; close
  * only releases the handle and performs no additional device I/O. */
 enum fs_result kfile_open(uint64_t owner,const char *cwd,const char *path,unsigned flags,uint64_t *handle);

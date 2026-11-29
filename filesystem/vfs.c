@@ -2,8 +2,10 @@
 #include "console.h"
 #include "persist.h"
 #include "kfile.h"
+#include "data_extents.h"
 static struct fat32_volume boot;
 static struct persist_volume data_volume;
+static struct data_extents extents;
 static bool data_attempted;
 static enum fs_result data_mount_result;
 static bool package_edit;
@@ -23,29 +25,37 @@ static const char *data_path(const char *p)
 }
 size_t vfs_write_limit(const char *path)
 { return path && data_path(path) ? data_volume.ready ? data_volume.file_bytes : 0 : RAMFS_FILE_MAX; }
+bool vfs_on_extents(const char *path) { return extents.generation && data_path(path); }
 enum fs_result vfs_mount_data(const struct block_device *device)
 {
-    if (data_volume.ready) { return FS_BUSY; }
-    if (!data_attempted) { data_attempted=true;data_mount_result=persist_mount(&data_volume,device); }
+    if (vfs_data_mounted()) { return FS_BUSY; }
+    if (!data_attempted) {
+        data_attempted=true;
+        data_mount_result=data_extents_mount(&extents,device);
+        if (data_mount_result==FS_UNSUPPORTED) { data_mount_result=persist_mount(&data_volume,device); }
+    }
     return data_mount_result;
 }
-enum fs_result vfs_data_sync(void) { return persist_sync(&data_volume); }
+enum fs_result vfs_data_sync(void) { return extents.generation ? FS_OK : persist_sync(&data_volume); }
 bool vfs_data_failed(void) { return data_volume.failed; }
-bool vfs_data_mounted(void) { return data_volume.ready; }
+bool vfs_data_mounted(void) { return data_volume.ready || extents.generation; }
 enum fs_result vfs_data_check(struct persist_report *out) { return persist_check(&data_volume,out); }
+enum fs_result vfs_data_extent_check(struct data_extent_report *out) { return data_extents_check(&extents,out); }
 enum fs_result vfs_data_history(const char *path,struct persist_path_history *out)
 {
     const char *relative=data_path(path);
+    if (relative && extents.generation) { return FS_UNSUPPORTED; }
     return relative ? persist_history(&data_volume,relative,out) : FS_INVALID_PATH;
 }
 enum fs_result vfs_data_recover(const char *source,const char *destination,uint64_t *generation)
 {
     const char *from=data_path(source),*to=data_path(destination);
-    if (to && package_locked(destination)) { return FS_READ_ONLY; }
+    if (to && vfs_read_only(destination)) { return FS_READ_ONLY; }
     return from && to ? persist_recover_previous(&data_volume,from,to,generation) : FS_INVALID_PATH;
 }
 enum fs_result vfs_data_interruption_test(void)
 {
+    if (extents.generation) { return FS_READ_ONLY; }
     static const char marker[]="OurOS spare-media cut test v1\n", path[]="/boot/CUTTEST.TAG";
     char bytes[sizeof(marker)];
     size_t read=0;
@@ -55,8 +65,10 @@ enum fs_result vfs_data_interruption_test(void)
     if (kfile_path_busy("/data/cut32.txt",false)) { return FS_BUSY; }
     return persist_interruption_test(&data_volume);
 }
-enum fs_result vfs_data_export(persist_emit emit,void *context) { return persist_export(&data_volume,emit,context); }
-enum fs_result vfs_data_export_previous(persist_emit emit,void *context) { return persist_export_previous(&data_volume,emit,context); }
+enum fs_result vfs_data_export(persist_emit emit,void *context)
+{ return extents.generation ? FS_UNSUPPORTED : persist_export(&data_volume,emit,context); }
+enum fs_result vfs_data_export_previous(persist_emit emit,void *context)
+{ return extents.generation ? FS_UNSUPPORTED : persist_export_previous(&data_volume,emit,context); }
 static struct fat32_file restore_source;
 struct restore_cursor { uint32_t offset; };
 static bool restore_read_at(uint32_t offset,void *buffer,size_t bytes,void *context)
@@ -72,6 +84,7 @@ static bool restore_read(void *buffer,size_t bytes,void *context)
 }
 enum fs_result vfs_data_restore(const char *path)
 {
+    if (extents.generation) { return FS_READ_ONLY; }
     /* A fixed boot file source avoids writable path aliases and extra leases;
      * the archive may exceed the general per-file RAM/data bound. */
     struct restore_cursor cursor={0};enum fs_result r=vfs_boot_open(path,&restore_source);
@@ -83,10 +96,17 @@ enum fs_result vfs_data_restore(const char *path)
 }
 void vfs_data_info(void)
 {
+    if (extents.generation) {
+        console_write("/data: OurOS extents v6 read-only; nodes=");console_u64(extents.nodes);
+        console_write("\npartition_start_lba=");console_u64(extents.start);console_write(" sectors=");console_u64(extents.sectors);
+        console_write(" checkpoint=");console_u64(extents.slot);console_write(" generation=");console_u64(extents.generation);
+        console_write(" superblocks=");console_u64((extents.superblocks&1)+(extents.superblocks>>1));console_write("/2\n");
+        return;
+    }
     if (!data_volume.ready) {
-        console_write("/data: not mounted; datainit requires the new data-partition image and USB write/flush support.\n");
+        console_write("/data: not mounted; datainit requires a supported data partition.\n");
         if (data_attempted) {
-            console_write("Data mount phase=");console_write(data_volume.mount_phase ? data_volume.mount_phase : "arguments");
+            console_write("Data mount phase=");console_write(data_volume.mount_phase ? data_volume.mount_phase : "extent probe");
             console_write(" result=");console_write(ramfs_error(data_mount_result));console_write(" block_result=");console_write(block_error(data_volume.mount_io));
             console_write(" last_read_lba=");console_u64(data_volume.mount_lba);console_write("\nMount failure retained; reboot before retrying. No file writes were accepted.\n");
         }return;
@@ -128,7 +148,7 @@ enum fs_result vfs_boot_open(const char *absolute,struct fat32_file *file)
     if (!boot.ready || !path) { return FS_NOT_READY; }
     return fat32_open(&boot,path,file);
 }
-bool vfs_read_only(const char *path) { return path && (boot_path(path) || package_locked(path)); }
+bool vfs_read_only(const char *path) { return path && (boot_path(path) || vfs_on_extents(path) || package_locked(path)); }
 void vfs_boot_info(void)
 {
     if (!boot.ready) { console_write("/boot: not mounted; run storageinit\n"); return; }
@@ -146,7 +166,11 @@ void vfs_boot_info(void)
 }
 static enum fs_result stat_path(const char *path,bool *directory)
 {
-    const char *dp=data_path(path);if (dp) { return persist_stat(&data_volume,dp,directory); }
+    const char *dp=data_path(path);
+    if (dp) {
+        uint64_t size;
+        return extents.generation ? data_extents_stat(&extents,dp,directory,&size) : persist_stat(&data_volume,dp,directory);
+    }
     const char *relative=boot_path(path);
     if (relative && boot.ready) {
         struct fat32_entry entry; enum fs_result r=fat32_lookup(&boot,relative,&entry);
@@ -198,7 +222,8 @@ static bool fat_entry(const struct fat32_entry *entry,void *context)
 enum fs_result vfs_list(const char *absolute,ramfs_emit emit,void *context)
 {
     if (!absolute || !emit) { return FS_BAD_ARGUMENT; }
-    const char *dp=data_path(absolute);if (dp) { return persist_list(&data_volume,dp,emit,context); }
+    const char *dp=data_path(absolute);
+    if (dp) { return extents.generation ? data_extents_list(&extents,dp,emit,context) : persist_list(&data_volume,dp,emit,context); }
     const char *path=boot_path(absolute);
     if (path && boot.ready) { struct listing l={emit,context}; return fat32_list(&boot,path,fat_entry,&l); }
     return ramfs_list(0,absolute,emit,context);
@@ -206,7 +231,11 @@ enum fs_result vfs_list(const char *absolute,ramfs_emit emit,void *context)
 enum fs_result vfs_read(const char *absolute,uint32_t offset,void *buffer,size_t capacity,size_t *count)
 {
     if (!absolute || !buffer || !count) { return FS_BAD_ARGUMENT; }
-    const char *dp=data_path(absolute);if (dp) { return persist_read(&data_volume,dp,offset,buffer,capacity,count); }
+    const char *dp=data_path(absolute);
+    if (dp) {
+        return extents.generation ? data_extents_read(&extents,dp,offset,buffer,capacity,count) :
+            persist_read(&data_volume,dp,offset,buffer,capacity,count);
+    }
     const char *path=boot_path(absolute);
     if (path && boot.ready) {
         struct fat32_entry entry; enum fs_result r=fat32_lookup(&boot,path,&entry); if (r!=FS_OK) { return r; }
@@ -275,7 +304,7 @@ enum fs_result vfs_remove(const char *absolute,bool directory)
     if (kfile_path_busy(path,directory)) { return FS_BUSY; }const char *dp=data_path(path);
     return dp ? persist_remove(&data_volume,dp,directory) : ramfs_remove(0,path,directory);
 }
-struct file_size { uint32_t bytes;bool seen,bad; };
+struct file_size { uint64_t bytes;bool seen,bad; };
 static enum fs_result move_file(const char *cwd,const char *source,const char *target,bool replace)
 {
     if (!cwd || !source || !target) { return FS_BAD_ARGUMENT; }
@@ -299,20 +328,38 @@ enum fs_result vfs_publish(const char *cwd,const char *source,const char *target
 static void size_entry(const char *name,bool directory,size_t bytes,void *context)
 {
     (void)name;struct file_size *s=context;
-    if (s->seen || directory || bytes>UINT32_MAX) { s->bad=true; }s->seen=true;s->bytes=(uint32_t)bytes;
+    if (s->seen || directory) { s->bad=true; }s->seen=true;s->bytes=bytes;
 }
-enum fs_result vfs_file_size(const char *path,uint32_t *bytes)
+enum fs_result vfs_file_bytes(const char *path,uint64_t *bytes)
 {
     if (!path || !bytes) { return FS_BAD_ARGUMENT; }*bytes=0;bool directory;
+    if (vfs_on_extents(path)) {
+        uint64_t size;
+        enum fs_result r=data_extents_stat(&extents,data_path(path),&directory,&size);
+        if (r!=FS_OK) { return r; }
+        if (directory) { return FS_IS_DIR; }
+        *bytes=size;return FS_OK;
+    }
     enum fs_result r=stat_path(path,&directory);if (r!=FS_OK) { return r; }if (directory) { return FS_IS_DIR; }
     struct file_size size={0};r=vfs_list(path,size_entry,&size);if (r!=FS_OK) { return r; }
     if (!size.seen || size.bad) { return FS_CORRUPT; }*bytes=size.bytes;return FS_OK;
+}
+enum fs_result vfs_file_size(const char *path,uint32_t *bytes)
+{
+    if (!bytes) { return FS_BAD_ARGUMENT; }*bytes=0;
+    uint64_t size;
+    enum fs_result r=vfs_file_bytes(path,&size);
+    if (r!=FS_OK) { return r; }
+    if (size>UINT32_MAX) { return FS_FILE_TOO_LARGE; }
+    *bytes=(uint32_t)size;return FS_OK;
 }
 enum fs_result vfs_volume_info(const char *path,struct vfs_volume_info *out)
 {
     if (!path || !out) { return FS_BAD_ARGUMENT; }bool dir;enum fs_result r=stat_path(path,&dir);if (r!=FS_OK) { return r; }
     struct vfs_volume_info info={0};
-    if (data_path(path)) {
+    if (vfs_on_extents(path)) {
+        info.type=VFS_SNAPSHOT;info.version=6;info.flags=VFS_READONLY;info.nodes=DATA_EXTENT_NODES;info.used=extents.nodes;
+    } else if (data_path(path)) {
         info.type=VFS_SNAPSHOT;info.version=data_volume.version;info.max_write_bytes=data_volume.file_bytes;info.nodes=data_volume.files;
         for (unsigned i=0;i<data_volume.files;++i) { if (data_volume.live[i*64]) { ++info.used; } }
     } else if (boot_path(path)) { info.type=VFS_FAT;info.flags=VFS_READONLY; }

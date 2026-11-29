@@ -3,7 +3,8 @@
 param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]$Smoke,[switch]$Stdio,[switch]$Pipes,[switch]$Data2,[switch]$Data4,[switch]$Backup,[switch]$Rename,[switch]$Directories,[switch]$TreeRestore,[switch]$Replace,[switch]$Exec,[switch]$Environment,[switch]$Profiles,[switch]$UserMemory,[switch]$UserAllocator,[switch]$ProcessControl,[switch]$ShellJobs,
       [switch]$Data4Backup,[switch]$Startup,[switch]$DataRecovery,[switch]$DataHistory,[switch]$StorageApps,[string]$RepositoryPin,[switch]$LongShell,[switch]$MemoryPressure,[switch]$PeripheralIrq,[switch]$Reboot,[switch]$TwoJobs,[switch]$CommandLists,[switch]$Extents,[switch]$AppLifecycle,[switch]$NetworkWorker,[switch]$UdpSockets,[switch]$TcpSockets,[switch]$TrustTime,[switch]$PinnedCert,[switch]$TlsTranscript,[switch]$PackageDownload,[string]$ExpectedTreeBackup,
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
-      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq)
+      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
+      [switch]$ExtentsV6)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -61,6 +62,53 @@ function Session([string]$Disk,[string]$Name,[string]$Cpu,[string]$Virt,[object[
         if (![regex]::IsMatch($text,'> pwd\r?\n/\r?\n')) { throw "$Name shell changed monitor cwd" }
         Write-Output "PASS: $Name"
     } finally { if ($started -and !$p.HasExited) { $p.Kill();$p.WaitForExit() };$p.Dispose() }
+}
+if ($ExtentsV6) {
+    . "$PSScriptRoot/test-data-v6-qemu-fixture.ps1"
+    $work=Get-ArtifactPath (Join-Path $ProjectRoot ('build/v6-qemu-'+[guid]::NewGuid().ToString('N'))) (Join-Path $ProjectRoot 'build')
+    $null=New-Item -ItemType Directory -Path $work
+    try {
+        $fixture=New-ExtentDiskFixture $source $work
+        $common=@('storageinit',@{Text='datainit';Delay=2000},'datacheck','sync','irqinit','timerstart','appshell','ls /data','ls /data/docs')
+        $finish=@('exit','pwd','fileinfo','halt')
+        $digest=(Get-FileHash -LiteralPath $fixture.Disk).Hash
+        $actions=$common+@('ls /data/docs/nodes','cat /data/docs/version.txt','stat /data/docs/large',
+            @{Text='cat /data/docs/large';Delay=1500},'mkdir /data/no-write','echo mkdir-status=$?',
+            'rm /data/docs/version.txt','echo rm-status=$?','write /data/docs/version.txt bad',
+            'echo write-status=$?','cat /data/docs/version.txt')+$finish
+        Session $fixture.Disk 'v6-live' 'cortex-a76' 'on' $actions @(
+            '/data: OurOS extents v6 read-only; nodes=44','Mounted /data checkpoint=1 generation=2',
+            'Valid extent superblocks=2/2','checkpoint=0 status=valid generation=1',
+            'checkpoint=1 status=valid generation=2 matches_mounted=yes','checkpoint=2 status=invalid generation=3',
+            'Data volume is read-only.','d docs/','f 70003 large','type=file bytes=70003 path=/data/docs/large',
+            'mkdir-status=1','rm-status=1','write-status=1','Open files: 0/16'
+        ) 1 '' $false $false
+        $log=Get-Content -LiteralPath (Join-Path $out 'v6-live.log') -Raw
+        if (!$log.Contains($fixture.Large) -or [regex]::Matches($log,'(?m)^current-generation\r?$').Count -ne 2 -or
+            [regex]::Matches($log,'(?m)^f 0 entry-\d\d\r?$').Count -ne 40) {
+            throw 'V6 shell read differed from the fixture'
+        }
+        if ((Get-FileHash -LiteralPath $fixture.Disk).Hash -ne $digest) { throw 'Read-only mount changed the writable USB disk' }
+
+        $file=[IO.File]::Open($fixture.Disk,'Open','ReadWrite','None')
+        try {
+            $file.Position=$fixture.DataOffset;$file.WriteByte(0)
+            $file.Position=$fixture.TailOffset;$file.WriteByte(0)
+            $file.Flush($true)
+        } finally { $file.Dispose() }
+        $actions=$common+@('cat /data/docs/version.txt')+$finish
+        Session $fixture.Disk 'v6-fallback' 'cortex-a76' 'on' $actions @(
+            '/data: OurOS extents v6 read-only; nodes=2','Mounted /data checkpoint=0 generation=1',
+            'Valid extent superblocks=1/2','checkpoint=0 status=valid generation=1 matches_mounted=yes',
+            'checkpoint=1 status=invalid generation=2','previous-generation','Open files: 0/16'
+        ) 1 '' $false $true
+        if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Source boot image changed' }
+        Write-Output 'PASS: host-to-kernel v6 compatibility, fragmented reads across 2 GiB, no writes, and fallback on a read-only transport.'
+    } finally {
+        $resolved=Get-ArtifactPath $work (Join-Path $ProjectRoot 'build')
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+    return
 }
 if ($InteractiveEdits) {
     $disk=Join-Path $ProjectRoot "build/usb-tests/editing-$([guid]::NewGuid().ToString('N')).img"

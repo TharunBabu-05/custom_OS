@@ -338,6 +338,20 @@ static enum fs_result load(struct persist_volume *v,unsigned bank,uint64_t *gene
     for (unsigned i=0;i<v->payload_bytes/512;++i) { if (mount_read(v,base+1+i,v->live+i*512)!=BLOCK_OK) { return FS_IO; } }
     *generation=u64(h+16);copy(digest,h+32,32);*valid=checksum(v->live,v->payload_bytes,h+32) && valid_payload(v,v->live);return FS_OK;
 }
+enum fs_result persist_data_partition(const unsigned char m[512],uint64_t capacity,uint32_t *start,uint32_t *sectors)
+{
+    if (m[510]!=0x55 || m[511]!=0xaa) { return FS_CORRUPT; }
+    unsigned found=0;uint32_t first=0,count=0;
+    for (unsigned i=0;i<4;++i) {
+        const unsigned char *e=m+446+i*16;uint64_t a=u32(e+8),n=u32(e+12);
+        if (!e[4]) { if (a || n) { return FS_CORRUPT; }continue; }
+        if (a<2048 || !n || a+n>capacity || a+n>UINT32_MAX) { return FS_CORRUPT; }
+        for (unsigned j=0;j<i;++j) { const unsigned char *p=m+446+j*16;uint64_t b=u32(p+8),size=u32(p+12);if (p[4] && a<b+size && b<a+n) { return FS_CORRUPT; } }
+        if (e[4]==0xda) { ++found;first=(uint32_t)a;count=(uint32_t)n; }
+    }
+    if (found!=1 || count<DATA_MIN_SECTORS) { return FS_UNSUPPORTED; }
+    *start=first;*sectors=count;return FS_OK;
+}
 enum fs_result persist_mount(struct persist_volume *v,const struct block_device *device)
 {
     if (!v || !device) { return FS_BAD_ARGUMENT; }*v=(struct persist_volume){0};
@@ -345,16 +359,9 @@ enum fs_result persist_mount(struct persist_volume *v,const struct block_device 
     if (!device->read || !device->capacity_known || !device->write || !device->flush) { return FS_UNSUPPORTED; }
     v->mount_phase="mbr";
     unsigned char m[512],h[512];if (mount_read(v,0,m)!=BLOCK_OK) { return FS_IO; }
-    if (m[510]!=0x55 || m[511]!=0xaa) { return FS_CORRUPT; }
-    unsigned found=0;uint32_t start=0,sectors=0;
-    for (unsigned i=0;i<4;++i) {
-        const unsigned char *e=m+446+i*16;uint64_t a=u32(e+8),n=u32(e+12);
-        if (!e[4]) { if (a || n) { return FS_CORRUPT; }continue; }
-        if (a<2048 || !n || a+n>device->sectors || a+n>UINT32_MAX) { return FS_CORRUPT; }
-        for (unsigned j=0;j<i;++j) { const unsigned char *p=m+446+j*16;uint64_t b=u32(p+8),size=u32(p+12);if (p[4] && a<b+size && b<a+n) { return FS_CORRUPT; } }
-        if (e[4]==0xda) { ++found;start=(uint32_t)a;sectors=(uint32_t)n; }
-    }
-    if (found!=1 || sectors<DATA_MIN_SECTORS) { return FS_UNSUPPORTED; }
+    uint32_t start,sectors;
+    enum fs_result partition=persist_data_partition(m,device->sectors,&start,&sectors);
+    if (partition!=FS_OK) { return partition; }
     block_cache_invalidate(&v->device,start,sectors);
     v->mount_phase="superblock";
     if (mount_read(v,start,h)!=BLOCK_OK) { return FS_IO; }

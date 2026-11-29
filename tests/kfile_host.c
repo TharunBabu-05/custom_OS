@@ -376,7 +376,7 @@ static void mounted_capacity(void)
 }
 int main(int argc,char **argv)
 {
-    static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char block_arena[BLOCK_CACHE_PAGES*BLOCK_CACHE_PAGE_BYTES];
+    static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char block_arena[BLOCK_CACHE_BACKING_PAGES*BLOCK_CACHE_PAGE_BYTES];
     assert(block_cache_init(block_arena,sizeof(block_arena)));
     assert(argc==2);FILE *f=fopen(argv[1],"rb");assert(f && !fseek(f,0,SEEK_END));long bytes=ftell(f);assert(bytes==134217728);rewind(f);
     media_bytes=(size_t)bytes;media=malloc(media_bytes);assert(media && fread(media,1,media_bytes,f)==media_bytes);fclose(f);

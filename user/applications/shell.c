@@ -251,7 +251,7 @@ static int list(const char *path)
 {
     struct uos_entry e;if (uos_stat(path,&e)) { return 1; }
     if (e.type==UOS_FILE) { number(e.bytes);print(" ");print(path);print("\n");return 0; }
-    for (unsigned i=0;i<1024;++i) {
+    for (unsigned i=0;i<=UOS_DIRECTORY_ENTRIES;++i) {
         int64_t r=uos_readdir(path,i,&e);if (r<0) { return 1; }if (!r) { return 0; }
         print(e.type==UOS_DIRECTORY ? "d " : "f ");if (e.type==UOS_FILE) { number(e.bytes);print(" "); }
         print(e.name);print(e.type==UOS_DIRECTORY ? "/\n" : "\n");

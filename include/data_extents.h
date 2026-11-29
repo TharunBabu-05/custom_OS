@@ -1,0 +1,37 @@
+#ifndef OS_DATA_EXTENTS_H
+#define OS_DATA_EXTENTS_H
+
+#include "block.h"
+#include "ramfs.h"
+
+enum { DATA_EXTENT_SLOTS=4, DATA_EXTENT_NODES=4096 };
+enum data_extent_state { DATA_EXTENT_EMPTY, DATA_EXTENT_INVALID, DATA_EXTENT_VALID };
+struct data_extent_slot {
+    uint64_t generation;
+    enum data_extent_state state;
+    bool matches_mounted;
+};
+struct data_extent_report {
+    unsigned superblocks;
+    unsigned mounted_slot;
+    uint64_t mounted_generation;
+    struct data_extent_slot slots[DATA_EXTENT_SLOTS];
+};
+struct data_extents {
+    struct block_device disk;
+    uint32_t start,sectors,first_block,bitmap_bytes,slot_blocks;
+    unsigned superblocks,slot,nodes;
+    uint64_t generation;
+    const unsigned char *index;
+    uint32_t *entries;
+    unsigned char digest[32];
+};
+
+/* Returns FS_UNSUPPORTED for a volume belonging to the legacy backend. */
+enum fs_result data_extents_mount(struct data_extents *,const struct block_device *);
+enum fs_result data_extents_check(const struct data_extents *,struct data_extent_report *);
+enum fs_result data_extents_stat(const struct data_extents *,const char *,bool *,uint64_t *);
+enum fs_result data_extents_list(const struct data_extents *,const char *,ramfs_emit,void *);
+enum fs_result data_extents_read(const struct data_extents *,const char *,uint64_t,void *,size_t,size_t *);
+
+#endif

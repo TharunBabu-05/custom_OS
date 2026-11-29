@@ -100,6 +100,26 @@ static const char *bank_state(enum persist_bank_state state)
 }
 static void data_check(void)
 {
+    if (vfs_on_extents("/data")) {
+        struct data_extent_report checked;
+        enum fs_result r=vfs_data_extent_check(&checked);
+        if (r!=FS_OK) {
+            console_write("Data check unavailable: ");console_write(ramfs_error(r));console_write("\n");
+            return;
+        }
+        console_write("Mounted /data checkpoint=");console_u64(checked.mounted_slot);
+        console_write(" generation=");console_u64(checked.mounted_generation);console_write("\n");
+        console_write("Valid extent superblocks=");console_u64((checked.superblocks&1)+(checked.superblocks>>1));console_write("/2\n");
+        for (unsigned i=0;i<DATA_EXTENT_SLOTS;++i) {
+            const struct data_extent_slot *slot=&checked.slots[i];
+            static const char *const states[]={"empty","invalid","valid"};
+            console_write("checkpoint=");console_u64(i);console_write(" status=");console_write(states[slot->state]);
+            if (slot->generation) { console_write(" generation=");console_u64(slot->generation); }
+            if (i==checked.mounted_slot) { console_write(slot->matches_mounted ? " matches_mounted=yes" : " matches_mounted=no"); }
+            console_write("\n");
+        }
+        return;
+    }
     struct persist_report report;
     enum fs_result result=vfs_data_check(&report);
     if (result!=FS_OK) {
@@ -217,7 +237,9 @@ bool storage_command(const char *line)
     if (same(line,"datainit")) { (void)storage_mount_data();return true; }
     if (same(line,"datainfo")) { vfs_data_info();return true; }
     if (same(line,"sync")) {
-        enum fs_result r=vfs_data_sync();console_write(r==FS_OK ? "Data cache flushed; file updates already commit synchronously.\n" : "Data sync failed: ");
+        enum fs_result r=vfs_data_sync();
+        console_write(r!=FS_OK ? "Data sync failed: " : vfs_on_extents("/data") ?
+            "Data volume is read-only.\n" : "Data cache flushed; file updates already commit synchronously.\n");
         if (r!=FS_OK) { console_write(ramfs_error(r));console_write("\n");if (vfs_data_failed()) { vfs_data_info();platform_storage_info(); } }return true;
     }
     if (same(line,"nettest")) { console_write(dhcp_selftest() ? "PASS: Ethernet/IPv4/UDP/DHCP public packet fixtures; no network I/O.\n" : "FAIL: DHCP packet fixtures.\n");console_write(netprobe_selftest() ? "PASS: ARP/ICMP gateway public packet fixtures; no network I/O.\n" : "FAIL: ARP/ICMP packet fixtures.\n");console_write(dns_selftest() ? "PASS: DNS A query/compressed-answer public fixtures; no network I/O.\n" : "FAIL: DNS packet fixtures.\n");return true; }

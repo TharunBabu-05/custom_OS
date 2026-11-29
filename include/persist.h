@@ -64,6 +64,7 @@ struct persist_path_history {
 };
 /* Original bounded snapshot format in its own MBR type-DA partition. No
  * format/resize/raw-write command; only preformatted, verified volumes mount. */
+enum fs_result persist_data_partition(const unsigned char mbr[512],uint64_t capacity,uint32_t *start,uint32_t *sectors);
 enum fs_result persist_mount(struct persist_volume *,const struct block_device *);
 enum fs_result persist_stat(const struct persist_volume *,const char *relative,bool *directory);
 enum fs_result persist_list(const struct persist_volume *,const char *,ramfs_emit,void *);

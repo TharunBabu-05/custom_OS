@@ -342,9 +342,11 @@ then delivers storage and runtime work in independent increments.
 The extent image format now has a Windows host reader and writer. Tests
 cover legacy backup import, extent reads beyond the 2 GiB boundary, multi-extent
 files, and recovery from corrupt commit records, allocation maps and payloads.
-The next storage increment is a read-only kernel mount against the same
-format. Incremental transactions and physical recovery testing follow.
-[Host v6 extent images](storage-apps.md#host-v6-extent-images)
+The kernel mounts the same format read-only and exposes recovery diagnostics
+through `datacheck`. QEMU exercises interoperability with the host writer,
+read-only enforcement, and corrupt-checkpoint fallback. Incremental
+transactions and physical recovery testing remain open.
+[Read-only v6 kernel mount](storage-apps.md#read-only-v6-kernel-mount)
 
 ### Engineering constraints
 

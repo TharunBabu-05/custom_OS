@@ -2,6 +2,7 @@
 #define OS_VFS_H
 #include "fat32.h"
 #include "persist.h"
+#include "data_extents.h"
 enum { VFS_FILE_MAX=DATA_V5_FILE_BYTES, VFS_BOOT_FILE_MAX=65536 };
 enum { VFS_RAM=1,VFS_FAT=2,VFS_SNAPSHOT=3,VFS_READONLY=1,VFS_VOLATILE=2 };
 struct vfs_volume_info { uint64_t max_write_bytes;uint32_t type,version,nodes,used;uint64_t flags; };
@@ -13,6 +14,7 @@ enum fs_result vfs_mount_boot(const struct block_device *device);
 bool vfs_boot_mounted(void);
 /* Classify a previously resolved regular-file path without disk I/O. */
 bool vfs_on_boot(const char *canonical);
+bool vfs_on_extents(const char *canonical);
 enum fs_result vfs_boot_open(const char *absolute,struct fat32_file *file);
 void vfs_boot_info(void);
 enum fs_result vfs_resolve(const char *cwd,const char *path,char *absolute,bool *directory);
@@ -25,6 +27,7 @@ void vfs_data_info(void);
 bool vfs_data_failed(void);
 bool vfs_data_mounted(void);
 enum fs_result vfs_data_check(struct persist_report *);
+enum fs_result vfs_data_extent_check(struct data_extent_report *);
 enum fs_result vfs_data_history(const char *,struct persist_path_history *);
 enum fs_result vfs_data_recover(const char *source,const char *destination,uint64_t *generation);
 enum fs_result vfs_data_interruption_test(void);
@@ -41,6 +44,7 @@ enum fs_result vfs_rename(const char *cwd,const char *source,const char *target)
 /* Explicit atomic replacement: consumes source, same writable mount, no open
  * source/target handles. Directories cannot be published or replaced. */
 enum fs_result vfs_publish(const char *cwd,const char *source,const char *target);
+enum fs_result vfs_file_bytes(const char *canonical,uint64_t *bytes);
 enum fs_result vfs_file_size(const char *canonical,uint32_t *bytes);
 /* Trusted handle backend: caller holds an exclusive canonical-path lease.
  * Public mutations below the handle layer must use vfs_write instead. */

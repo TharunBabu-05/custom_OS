@@ -80,6 +80,7 @@ enum { UOS_RANDOM_MAX=64 };
 /* Fixed 48-byte result; unused/reserved bytes are always zero. Directory
  * index is a fresh traversal, not a stable cursor across filesystem edits. */
 struct uos_entry { uint64_t bytes;uint32_t type,reserved;char name[32]; };
+enum { UOS_DIRECTORY_ENTRIES=4096 };
 /* Empty path keeps the terminal/default stream. Output creates a new file;
  * existing files are refused. Paths are relative to the spawning process. */
 struct uos_stdio { char input[256],output[256]; };
