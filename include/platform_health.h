@@ -44,4 +44,6 @@ enum pi5_reply pi5_rtc_arm_alarm(struct pi5_mailbox *, const struct pi5_mailbox_
 enum pi5_reply pi5_rtc_disable_alarm(struct pi5_mailbox *, const struct pi5_mailbox_io *,
                                     uintptr_t base, uint64_t timeout_ticks);
 bool platform_health_command(const char *line, const void *dtb, bool pi5);
+uintptr_t platform_rtc_wake_arm(const void *dtb,uint32_t seconds);
+bool platform_rtc_wake_cancel(uintptr_t base);
 #endif

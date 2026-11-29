@@ -1674,13 +1674,11 @@ counts and addresses. USB readback passed, eight claims remained, and
 | `rtcalarm off` | Disables the alarm, clears the pending flag, and verifies both registers. |
 | `powerinfo` | Shows the raw word and current and historical undervoltage, frequency capping, throttling, and soft temperature limit flags. |
 | `poweroff` | Stops the network worker, flushes mounted `/data`, quiesces storage, and requests a firmware halt on Pi or PSCI system off on QEMU. |
+| `poweroff wake <SECONDS>` | Verifies a relative RTC alarm before requesting firmware standby on the Pi 5. |
 
-For a wake test, arm an alarm before using `poweroff` and keep the Pi
-connected to its power supply. The Raspberry Pi documentation specifies
-`POWER_OFF_ON_HALT=1` and `WAKE_ON_GPIO=0` for the low-power wake test.
-Firmware mailbox alarm behavior is covered by the host model. A physical
-wake from OurOS still needs confirmation.
-[Raspberry Pi RTC reference](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#real-time-clock-rtc)
+The Pi 5 wake test uses `poweroff wake 120` and keeps the power supply
+connected. A physical wake from OurOS still needs confirmation.
+[Safe reboot and RTC wake](safe-reboot.md#power-off-with-an-rtc-wake-alarm)
 
 The Pi UART run of the RTC alarm update passed the microsecond timer and
 notification tests, then reported zero allocated timer objects. It read
@@ -1696,6 +1694,11 @@ response, and expected value where applicable. The host model covers
 short acknowledgements, wrong selectors, and acknowledgements where the
 register fails to change.
 [Firmware property interface](https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface)
+
+The next Pi capture confirmed that the mailbox build armed an alarm from
+the reset clock, reached `pending=yes`, and returned the disabled alarm
+and `pending=no` after cancellation. The following shutdown check
+exercises the separate firmware standby and automatic wake path.
 
 The RTC write and software UTC import are separate operator actions.
 Alarm setup and wake testing are later work. The Pi's off state depends

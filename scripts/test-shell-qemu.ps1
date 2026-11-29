@@ -2438,8 +2438,9 @@ if ($Reboot) {
                 (Range-Hash $disk 0 (260096L*512)) -cne $boot) { throw "$name boot, persistence or boot partition differs" }
             $beforeOff=(Get-FileHash -LiteralPath $disk).Hash
             Session $disk "poweroff-$($case[0])" $case[0] $case[1] @('sha256 /data/reboot.bin','exit',
-                'datacheck','pwd',@{Text="poweroff`n";Delay=1000;Raw=$true}) @(
-                $fileHash,$generations[0].Value,"Poweroff: storage synchronized and idle. Halt via PSCI $($case[2])."
+                'poweroff wake 120','poweroff wake 9','datacheck','pwd',@{Text="poweroff`n";Delay=1000;Raw=$true}) @(
+                $fileHash,$generations[0].Value,'Poweroff wake requires a Raspberry Pi 5.',
+                'Usage: poweroff wake <seconds, minimum 10>',"Poweroff: storage synchronized and idle. Halt via PSCI $($case[2])."
             ) 1 'ouros.startup=shell' $false $false $true
             if ((Get-FileHash -LiteralPath $disk).Hash -cne $beforeOff) { throw "$name poweroff changed the disk" }
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }

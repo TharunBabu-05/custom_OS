@@ -1,17 +1,34 @@
 #include "block.h"
 #include "console.h"
 #include "irq.h"
+#include "network_worker.h"
+#include "platform_health.h"
 #include "reboot.h"
 #include "smp.h"
 #include "vfs.h"
 
-void system_power_transition(const char *board,uintptr_t dtb,bool poweroff)
+static void cancel_wake(uintptr_t mailbox)
+{
+    if (!mailbox) { return; }
+    console_write(platform_rtc_wake_cancel(mailbox) ? "RTC wake cancelled.\n" :
+                                                    "RTC wake cancellation unverified.\n");
+}
+
+static void system_power_transition(const char *board,uintptr_t dtb,bool poweroff,uint32_t wake_seconds)
 {
     const char *name=poweroff ? "Poweroff" : "Reboot";
     struct reset_target target;
     if (!reset_discover(board,(const void *)dtb,0x200000,&target)) {
         console_write(name);
         console_write(" refused: no supported reset method in the device tree.\n");
+        return;
+    }
+    if (wake_seconds && target.method!=RESET_BCM2712) {
+        console_write("Poweroff wake requires a Raspberry Pi 5.\n");
+        return;
+    }
+    if (!network_worker_stop()) {
+        console_write("Power transition refused: network worker active.\n");
         return;
     }
     /* The monitor owns the foreground. Filesystem and block operations finish
@@ -24,13 +41,28 @@ void system_power_transition(const char *board,uintptr_t dtb,bool poweroff)
             return;
         }
     }
+    uintptr_t mailbox=0;
+    if (wake_seconds) {
+        if (!smp_shutdown()) {
+            console_write("Poweroff refused: secondary CPU shutdown unverified.\n");
+            return;
+        }
+        /* Arm after the potentially long flush and CPU stop. A rejected
+         * alarm still leaves the storage controller available. */
+        mailbox=platform_rtc_wake_arm((const void *)dtb,wake_seconds);
+        if (!mailbox) {
+            console_write("Poweroff refused: RTC wake alarm unverified.\n");
+            return;
+        }
+    }
     enum block_result stopped=platform_storage_quiesce();
     if (stopped!=BLOCK_OK) {
         console_write(name); console_write(" refused: storage quiesce failed: ");
         console_write(block_error(stopped));console_write("\n");
+        cancel_wake(mailbox);
         return;
     }
-    (void)smp_shutdown();
+    if (!wake_seconds) { (void)smp_shutdown(); }
     console_write(name); console_write(": storage synchronized and idle. ");
     console_write(poweroff ? "Halt via " : "Reset via ");
     console_write(target.method==RESET_BCM2712 ? "BCM2712 watchdog.\n" :
@@ -39,5 +71,37 @@ void system_power_transition(const char *board,uintptr_t dtb,bool poweroff)
     uint64_t flags=irq_save();
     reset_request(&target,poweroff);
     irq_restore(flags);
+    cancel_wake(mailbox);
     console_write(name); console_write(": reset request returned. Storage is quiesced.\n");
+}
+
+static bool same(const char *a,const char *b)
+{
+    while (*a && *a==*b) { ++a;++b; }
+    return *a==*b;
+}
+
+bool system_power_command(const char *line,const char *board,uintptr_t dtb)
+{
+    if (same(line,"reboot") || same(line,"poweroff")) {
+        system_power_transition(board,dtb,line[0]=='p',0);
+        return true;
+    }
+    for (const char *prefix="poweroff wake";*prefix;++prefix) {
+        if (*line++!=*prefix) { return false; }
+    }
+    if (*line && *line!=' ') { return false; }
+    if (*line) { ++line; }
+    uint64_t seconds=0;
+    while (*line>='0' && *line<='9') {
+        seconds=seconds*10+(unsigned)(*line++-'0');
+        if (seconds>UINT32_MAX) { break; }
+    }
+    /* Leave time for storage quiesce and for firmware to enter standby. */
+    if (*line || seconds<10 || seconds>UINT32_MAX) {
+        console_write("Usage: poweroff wake <seconds, minimum 10>\n");
+    } else {
+        system_power_transition(board,dtb,true,(uint32_t)seconds);
+    }
+    return true;
 }

@@ -18,6 +18,34 @@ The Pi 5 uses the BCM2712 power-management watchdog and the default
 firmware boot partition. QEMU `virt` uses PSCI `SYSTEM_RESET` through the
 device-tree `hvc` or `smc` method. [Pi watchdog driver](https://raw.githubusercontent.com/raspberrypi/linux/rpi-6.12.y/drivers/watchdog/bcm2835_wdt.c) · [Pi 5 device tree](https://raw.githubusercontent.com/raspberrypi/linux/rpi-6.12.y/arch/arm64/boot/dts/broadcom/bcm2712-ds.dtsi) · [QEMU virtual board](https://raw.githubusercontent.com/qemu/qemu/v9.2.0/hw/arm/virt.c)
 
+## Power off with an RTC wake alarm
+
+`poweroff wake <SECONDS>` on the Pi 5 stops the network worker, flushes
+`/data`, and stops secondary CPUs before it calculates the relative wake
+time. It verifies the alarm before halting the storage controller. It
+preserves a previously enabled alarm and refuses the shutdown in that
+case. If storage quiesce fails after arming, it attempts to cancel the
+new alarm and reports the cancellation result. Allow at least ten seconds
+for the remaining shutdown and firmware handoff.
+
+For the physical test, use EEPROM settings `POWER_OFF_ON_HALT=1` and
+`WAKE_ON_GPIO=0`. Keep the power supply connected. With no other RTC alarm
+armed, run the following at the Pi monitor.
+[Raspberry Pi RTC documentation](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#real-time-clock-rtc)
+
+```text
+datacheck
+rtcalarm
+poweroff wake 120
+```
+
+Capture the verified wake timestamp and standby transition, then wait for a
+fresh boot banner without touching power or the power button. After boot,
+exit the shell and run `rtcinfo`, `rtcalarm`, and `datacheck`. Compare the
+mounted generation and bank validity with the pre-shutdown report. The
+bootloader version can affect whether the pending flag survives startup.
+[EEPROM release notes](https://github.com/raspberrypi/rpi-eeprom/blob/master/firmware-2712/release-notes.md)
+
 ## Verify on the Raspberry Pi 5
 
 Apply the boot update to the existing header-UART installation. With the

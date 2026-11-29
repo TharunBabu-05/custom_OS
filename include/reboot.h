@@ -10,5 +10,5 @@ struct reset_target { enum reset_method method; uintptr_t registers; };
 bool reset_discover(const char *board,const void *dtb,size_t bytes,struct reset_target *out);
 /* Issued after storage is quiescent and CPU IRQs are masked. */
 void reset_request(const struct reset_target *target,bool poweroff);
-void system_power_transition(const char *board,uintptr_t dtb,bool poweroff);
+bool system_power_command(const char *line,const char *board,uintptr_t dtb);
 #endif

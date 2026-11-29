@@ -5,6 +5,8 @@
 #include "console.h"
 #include "dt_property.h"
 #include "irq.h"
+#include "network_worker.h"
+#include "platform_health.h"
 #include "reboot.h"
 #include "smp.h"
 #include "vfs.h"
@@ -12,6 +14,7 @@
 static char calls[16],message[256];
 static unsigned count;
 static bool mounted,requested_poweroff;
+static bool network_ok=true,workers_ok=true,arm_ok=true,cancel_ok=true;
 static enum fs_result flush_result;
 static enum block_result stop_result;
 static struct reset_target requested;
@@ -23,7 +26,16 @@ static void record(char step)
 bool vfs_data_mounted(void) { record('m');return mounted; }
 enum fs_result vfs_data_sync(void) { record('f');return flush_result; }
 enum block_result platform_storage_quiesce(void) { record('q');return stop_result; }
-bool smp_shutdown(void) { record('s');return true; }
+bool smp_shutdown(void) { record('s');return workers_ok; }
+bool network_worker_stop(void) { record('n');return network_ok; }
+uintptr_t platform_rtc_wake_arm(const void *dtb,uint32_t seconds)
+{
+    assert(dtb && seconds==120);record('a');return arm_ok ? 0x107c013880ULL : 0;
+}
+bool platform_rtc_wake_cancel(uintptr_t base)
+{
+    assert(base==0x107c013880ULL);record('c');return cancel_ok;
+}
 const char *ramfs_error(enum fs_result result) { return result==FS_BUSY ? "busy" : "I/O error"; }
 const char *block_error(enum block_result result) { assert(result==BLOCK_TIMEOUT);return "timeout"; }
 void console_write(const char *text)
@@ -36,12 +48,42 @@ void irq_restore(uint64_t state) { assert(state==0xc0);record('u'); }
 void reset_request(const struct reset_target *target,bool poweroff)
 { record('r'); requested=*target; requested_poweroff=poweroff; }
 
-static void run(const char *board,const void *dtb,bool poweroff,bool has_data,enum fs_result flush,
+static void run(const char *board,const void *dtb,const char *command,bool has_data,enum fs_result flush,
     enum block_result stop,const char *order,const char *feedback)
 {
     mounted=has_data;flush_result=flush;stop_result=stop;count=0;calls[0]=message[0]='\0';
-    system_power_transition(board,(uintptr_t)dtb,poweroff);
+    assert(system_power_command(command,board,(uintptr_t)dtb));
     assert(!strcmp(order,calls) && strstr(message,feedback));
+}
+static void wake_cases(const char *board,const void *dtb,enum reset_method method)
+{
+    const char *wake="poweroff wake 120";
+    run(board,dtb,"poweroff wake",true,FS_OK,BLOCK_OK,"","Usage:");
+    run(board,dtb,"poweroff wake 9",true,FS_OK,BLOCK_OK,"","Usage:");
+    run(board,dtb,"poweroff wake 4294967296",true,FS_OK,BLOCK_OK,"","Usage:");
+    run(board,dtb,"poweroff wake 120 extra",true,FS_OK,BLOCK_OK,"","Usage:");
+    assert(!system_power_command("poweroff watcher",board,(uintptr_t)dtb));
+    if (method!=RESET_BCM2712) {
+        run(board,dtb,wake,true,FS_OK,BLOCK_OK,"","Poweroff wake requires a Raspberry Pi 5.");
+        return;
+    }
+    network_ok=false;
+    run(board,dtb,wake,true,FS_OK,BLOCK_OK,"n","network worker active");
+    network_ok=true;
+    run(board,dtb,wake,true,FS_IO,BLOCK_OK,"nmf","/data flush failed");
+    workers_ok=false;
+    run(board,dtb,wake,true,FS_OK,BLOCK_OK,"nmfs","secondary CPU shutdown unverified");
+    workers_ok=true;
+    arm_ok=false;
+    run(board,dtb,wake,true,FS_OK,BLOCK_OK,"nmfsa","RTC wake alarm unverified");
+    arm_ok=true;
+    run(board,dtb,wake,true,FS_OK,BLOCK_TIMEOUT,"nmfsaqc","RTC wake cancelled.");
+    assert(strstr(message,"storage quiesce failed"));
+    cancel_ok=false;
+    run(board,dtb,wake,true,FS_OK,BLOCK_TIMEOUT,"nmfsaqc","RTC wake cancellation unverified.");
+    cancel_ok=true;
+    run(board,dtb,wake,true,FS_OK,BLOCK_OK,"nmfsaqdiruc","Halt via BCM2712 watchdog.");
+    assert(requested_poweroff && requested.method==RESET_BCM2712 && strstr(message,"RTC wake cancelled."));
 }
 static unsigned char *load(const char *path,size_t *length)
 {
@@ -59,20 +101,22 @@ static void target(const char *file,const char *board,enum reset_method method)
     assert(found.registers==(method==RESET_BCM2712 ? 0x107d200000ULL : 0));
     assert(!reset_discover(board,dtb,32,&found));
     for (unsigned off=0;off<2;++off) {
-        run(board,dtb,off,true,FS_OK,BLOCK_OK,"mfqsdiru",off ? "Halt via " : "Reset via ");
+        const char *command=off ? "poweroff" : "reboot";
+        run(board,dtb,command,true,FS_OK,BLOCK_OK,"nmfqsdiru",off ? "Halt via " : "Reset via ");
         assert(requested.method==method && requested.registers==found.registers && requested_poweroff==(bool)off);
-        run(board,dtb,off,false,FS_IO,BLOCK_OK,"mqsdiru","reset request returned");
-        run(board,dtb,off,true,FS_IO,BLOCK_OK,"mf","/data flush failed: I/O error");
-        run(board,dtb,off,true,FS_BUSY,BLOCK_OK,"mf","/data flush failed: busy");
-        run(board,dtb,off,true,FS_OK,BLOCK_TIMEOUT,"mfq","storage quiesce failed: timeout");
-        run("unsupported",dtb,off,true,FS_OK,BLOCK_OK,"","no supported reset method");
+        run(board,dtb,command,false,FS_IO,BLOCK_OK,"nmqsdiru","reset request returned");
+        run(board,dtb,command,true,FS_IO,BLOCK_OK,"nmf","/data flush failed: I/O error");
+        run(board,dtb,command,true,FS_BUSY,BLOCK_OK,"nmf","/data flush failed: busy");
+        run(board,dtb,command,true,FS_OK,BLOCK_TIMEOUT,"nmfq","storage quiesce failed: timeout");
+        run("unsupported",dtb,command,true,FS_OK,BLOCK_OK,"","no supported reset method");
     }
+    wake_cases(board,dtb,method);
     const unsigned char *property;uint32_t size;
     const char *node=method==RESET_BCM2712 ? "/soc@107c000000/watchdog@7d200000" : "/psci";
     assert(dt_property(dtb,bytes,node,method==RESET_BCM2712 ? "reg" : "method",&property,&size) && size);
     dtb[property-dtb]^=1;
     assert(!reset_discover(board,dtb,bytes,&found));
-    run(board,dtb,false,true,FS_OK,BLOCK_OK,"","no supported reset method");
+    run(board,dtb,"reboot",true,FS_OK,BLOCK_OK,"","no supported reset method");
     free(dtb);
 }
 int main(int argc,char **argv)
@@ -82,4 +126,5 @@ int main(int argc,char **argv)
     target(argv[2],"qemu_virt",RESET_PSCI_HVC);
     target(argv[3],"qemu_virt",RESET_PSCI_SMC);
     puts("PASS: Pi watchdog and PSCI validation, reboot and poweroff ordering, no-mount path, and refusal on busy, failed flush or failed quiesce.");
+    puts("PASS: RTC wake command, validation before shutdown, verified alarm ordering, and cancellation on failure.");
 }

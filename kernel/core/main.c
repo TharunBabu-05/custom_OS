@@ -226,6 +226,7 @@ static void command(const char *line)
     if (device_inventory_command(line,(const void *)firmware_dtb,&board)) { return; }
     if (platform_health_command(line,(const void *)firmware_dtb,
                                 equal(board.name,"rpi5-header") || equal(board.name,"rpi5"))) { return; }
+    if (system_power_command(line,board.name,firmware_dtb)) { return; }
     if (framebuffer_command(line)) { return; }
     if (page_monitor_command(line) || heap_command(line)) { return; }
     if (filesystem_command(line)) { return; }
@@ -246,6 +247,7 @@ static void command(const char *line)
         console_write("smpmem [rounds]  smpmeminfo\n");
         console_write("platforminfo therminfo powerinfo rtcinfo rtcset <UTC> rtcsync\n");
         console_write("rtcalarm [off | wait [SECONDS] | +SECONDS | set <UTC>]\n");
+        console_write("poweroff wake <SECONDS> (Pi 5 RTC wake)\n");
         console_write("devlist [DT path|alias] | devinfo <DT path|alias> (device tree)\n");
         console_write("mediainfo (device-tree media controllers)\n");
         console_write("resinfo (active hardware resource claims)\n");
@@ -359,10 +361,6 @@ static void command(const char *line)
         const char *escape="\033[2J\033[H";
         while (*escape) { uart_putc(*escape++); }
         framebuffer_console_clear();
-    } else if (equal(line,"reboot") || equal(line,"poweroff")) {
-        bool poweroff=line[0]=='p';
-        if (network_worker_stop()) { system_power_transition(board.name,firmware_dtb,poweroff); }
-        else { console_write("Power transition refused: network worker active.\n"); }
     } else if (equal(line,"halt")) {
         if (!network_worker_stop()) { console_write("Halt refused: Wi-Fi worker still running.\n");return; }
         (void)smp_shutdown();

@@ -134,6 +134,21 @@ static void show_rtc(const char *label,uint32_t value)
     console_write("\n");
 }
 
+uintptr_t platform_rtc_wake_arm(const void *dtb,uint32_t seconds)
+{
+    struct pi5_health resources=pi5_health_discover(dtb,0x200000);
+    uintptr_t base=resources.rtc ? resources.mailbox : 0;
+    uint32_t target;
+    if (!firmware_property(base,PI5_RTC_ALARM,RTC_ARM_REL,seconds,&target)) { return 0; }
+    show_rtc("RTC wake armed and verified unix_seconds=",target);
+    return base;
+}
+
+bool platform_rtc_wake_cancel(uintptr_t base)
+{
+    return firmware_property(base,PI5_RTC_ALARM_ENABLE,RTC_DISABLE,0,NULL);
+}
+
 static bool parse_seconds(const char *text,uint64_t *value)
 {
     uint64_t n=0;
