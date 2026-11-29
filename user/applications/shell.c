@@ -22,7 +22,7 @@ static bool monitor_hint(const char *line)
     bool network=monitor_command(line,"netup\0netping\0netrenew\0netinfo\0netdown\0networktest\0");
     if (!network && !monitor_command(line,"smpstart\0smpinfo\0smptest\0smpfault\0smpstop\0smppark\0"
         "smpsubmit\0smpwait\0smpcancel\0smpirq\0smpipi\0smptlb\0smpqueue\0smplock\0"
-        "smpmem\0smpmeminfo\0cpustate\0meminfo\0fileinfo\0storagetest\0datacheck\0")) {
+        "smpmem\0smpmeminfo\0cpustate\0meminfo\0fileinfo\0storagetest\0datacheck\0ethup\0ethdown\0ethtcpup\0storagebench\0")) {
         return false;
     }
     print("Type exit, then run this command at the > monitor prompt.");
@@ -30,9 +30,10 @@ static bool monitor_hint(const char *line)
     return true;
 }
 enum shell_command { CMD_OTHER=0,CMD_JOBS,CMD_STOP,CMD_STATUS,CMD_EXIT,CMD_HELP,CMD_FG,CMD_PATH,CMD_GETENV,CMD_ENV,CMD_SETENV,CMD_UNSETENV,CMD_PROFILE,CMD_EXEC,CMD_RUN,CMD_RUNIO,CMD_PIPE,CMD_PIPEIO,CMD_BG,CMD_BGIO,CMD_CP,CMD_MV,CMD_REPLACE,CMD_STAT,CMD_SYNC,CMD_SHA256,CMD_PWD,CMD_CD,CMD_LS,CMD_CAT,CMD_ECHO,CMD_WRITE,CMD_MKDIR,CMD_RM,CMD_RMDIR,CMD_SOURCE,CMD_HISTORY,CMD_SCHED,CMD_WAITALL,CMD_STOPALL,CMD_VMSTAT,CMD_POLICY,CMD_RUNLIM };
+static const char command_names[]="jobs\0""stop\0""status\0""exit\0""help\0""fg\0""path\0""getenv\0""env\0""setenv\0""unsetenv\0""profile\0""exec\0""run\0""runio\0""pipe\0""pipeio\0""bg\0""bgio\0""cp\0""mv\0""replace\0""stat\0""sync\0""sha256\0""pwd\0""cd\0""ls\0""cat\0""echo\0""write\0""mkdir\0""rm\0""rmdir\0""source\0""history\0""sched\0""waitall\0""stopall\0""vmstat\0""policy\0""runlim\0";
 static unsigned command_kind(const char *cmd)
 {
-    const char *name="jobs\0""stop\0""status\0""exit\0""help\0""fg\0""path\0""getenv\0""env\0""setenv\0""unsetenv\0""profile\0""exec\0""run\0""runio\0""pipe\0""pipeio\0""bg\0""bgio\0""cp\0""mv\0""replace\0""stat\0""sync\0""sha256\0""pwd\0""cd\0""ls\0""cat\0""echo\0""write\0""mkdir\0""rm\0""rmdir\0""source\0""history\0""sched\0""waitall\0""stopall\0""vmstat\0""policy\0""runlim\0";unsigned kind=1;
+    const char *name=command_names;unsigned kind=1;
     while (*name) { if (same(cmd,name)) { return kind; }while (*name++) { }++kind; }return CMD_OTHER;
 }
 static void number(uint64_t n)
@@ -90,8 +91,8 @@ static void job_result(int64_t code,int piping,uint64_t *last_status)
 }
 static unsigned timeout(const char *s)
 {
-    unsigned n=0;for (unsigned i=0;s[i];++i) { if (s[i]<'0' || s[i]>'9' || n>30) { return 0; }n=n*10+(unsigned)(s[i]-'0'); }
-    return n<=30 ? n : 0;
+    unsigned n=0;for (unsigned i=0;s[i];++i) { if (s[i]<'0' || s[i]>'9' || n>UOS_SPAWN_TIMEOUT_MAX) { return 0; }n=n*10+(unsigned)(s[i]-'0'); }
+    return n<=UOS_SPAWN_TIMEOUT_MAX ? n : 0;
 }
 enum { JOB_LIMIT=UOS_JOB_MAX };
 static unsigned job_count(const uint64_t jobs[JOB_LIMIT])
@@ -538,7 +539,7 @@ static bool execute_line(struct shell_state *state,char *line)
     struct command_list commands;
     if (!split_commands(line,&commands)) {
         state->status=2;
-        if (!monitor_hint(line)) { print("shell: invalid quoting, expansion or argument bounds (command list)\n"); }
+        if (!monitor_hint(line)) { print("shell: invalid quoting, expansion or argument bounds\n"); }
         return false;
     }
     struct stream_command stream;
@@ -566,14 +567,18 @@ static bool execute_line(struct shell_state *state,char *line)
         if (!(kind==CMD_STATUS)) { state->status=0; }
         if (kind==CMD_EXIT && args.count==1) { state->exiting=true;return true; }
         if ((kind==CMD_HELP) && args.count==1) {
-            print("help pwd cd ls stat cat echo write mkdir rm rmdir cp mv replace sha256 sync status path exit\nrun|exec PROGRAM [args]\nrunio IN|- OUT|- PROGRAM [args]\npipe PROGRAM [args] -- PROGRAM [args]\npipeio IN|- OUT|- PROGRAM [args] -- PROGRAM [args]\n");
-            print("bg SECONDS PROGRAM [args]\nbgio SECONDS IN|- OUT|- PROGRAM [args]\njobs | fg [PID] | stop [PID] (four jobs, 1..30 seconds)\nwaitall | stopall\nenv | getenv NAME | setenv NAME VALUE | unsetenv NAME\nprofile save|load [path]\nsource [-e] PATH | lists with ; && ||\nsha256 PATH [expected-hex]\n$NAME ${NAME} $?; single quotes keep literals\n");
-            print("Use exit for the kernel monitor (Wi-Fi commands and networktest).\n");
-            print("PROGRAM < IN > NEWOUT | PROGRAM >> OUT | up to seven pipeline stages\n");
-            print("history [-c] | !! repeats last | !N repeats entry N\n");
-            print("sched [PID [low|normal|high]] | vmstat [PID]\n");
-            print("ports | ipcecho call NAME MESSAGE\n");
-            print("policy [PID] | runlim MASK PROGRAM [args]\n");
+            print("help pwd cd ls stat cat echo write mkdir rm rmdir cp mv replace sha256 sync status path exit\n"
+                "run|exec PROGRAM [args]\nrun -t SECONDS PROGRAM [args]\n"
+                "runio IN|- OUT|- PROGRAM\npipe PROGRAM -- PROGRAM\npipeio IN|- OUT|- PROGRAM -- PROGRAM\n"
+                "bg SECONDS PROGRAM\nbgio SECONDS IN|- OUT|- PROGRAM\n"
+                "jobs | fg [PID] | stop [PID]\nwaitall | stopall\n"
+                "env | getenv NAME | setenv NAME VALUE | unsetenv NAME\nprofile save|load [path]\n"
+                "source PATH | lists with ; && ||\nsource -e PATH stops on error\n"
+                "sha256 PATH [hex]\n$NAME ${NAME} $?\n"
+                "PROGRAM < IN > OUT, >> appends, | joins programs\n"
+                "history [-c] | !! | !N | Up/Down\n"
+                "sched [PID [low|normal|high]] | vmstat [PID]\nports | ipcecho call NAME MESSAGE\n"
+                "policy [PID] | runlim MASK PROGRAM\n");
         } else if ((kind==CMD_STATUS) && args.count==1) { number(state->status);print("\n"); }
         else if (kind==CMD_HISTORY) { history_command(state,&args); }
         else if (kind==CMD_SCHED) { state->status=scheduling_command(&args); }
@@ -621,7 +626,13 @@ static bool execute_line(struct shell_state *state,char *line)
             }
             bool redirected=(kind==CMD_RUNIO) || (kind==CMD_PIPEIO) || (kind==CMD_BGIO);
             unsigned first=(redirected ? 3u : 1u)+(background ? 1u : 0u),seconds=redirected ? 30 : 10;
-            if (background && !(seconds=timeout(p))) { state->status=2;print("shell: timeout must be 1..30s\n");continue; }
+            if (kind==CMD_RUN && same(p,"-t")) {
+                if (args.count<4 || !(seconds=timeout(args.bytes+args.offset[2]))) {
+                    state->status=2;print("run -t SECONDS PROGRAM (1..300s)\n");continue;
+                }
+                first=3;
+            }
+            if (background && (!(seconds=timeout(p)) || seconds>30)) { state->status=2;print("shell: timeout must be 1..30s\n");continue; }
             if (redirected) {
                 for (unsigned i=0;i<2;++i) {
                     const char *path=args.bytes+args.offset[i+1+(background ? 1u : 0u)];char *target=i ? io.output : io.input;
@@ -635,7 +646,7 @@ static bool execute_line(struct shell_state *state,char *line)
                 if (separators!=1 || split==first || split+1==args.count) { state->status=2;print("shell: use pipe <ELF> [args] -- <ELF> [args]\n");continue; }
             }
             words(&child,&args,first,split);int64_t code;
-            if (program(&child)) { state->status=127;print("shell: program not found\n");continue; }
+            if (program(&child)) { state->status=127;print("shell: program not found: ");print(child.bytes);print("\n");continue; }
             if (piping) {
                 words(&right,&args,split+1,args.count);
                 if (program(&right)) { state->status=127;print("shell: program not found\n");continue; }
@@ -702,6 +713,7 @@ static bool execute_line(struct shell_state *state,char *line)
             const char *data=args.bytes+args.offset[2];size_t bytes=uos_length(data);result=uos_replace(p,data,bytes)!=(int64_t)bytes;
         } else if ((kind==CMD_MKDIR) && args.count==2) { result=uos_mkdir(p)!=0; }
         else if (((kind==CMD_RM) || (kind==CMD_RMDIR)) && args.count==2) { result=uos_remove(p,(kind==CMD_RMDIR))!=0; }
+        else if (kind!=CMD_OTHER) { state->status=2;print("Invalid arguments: ");print(args.bytes);print("\n"); }
         else if (monitor_hint(args.bytes)) { state->status=2; }
         else {
             if (job_count(state->jobs)==JOB_LIMIT) { state->status=1;print("shell: use fg or stop first\n");continue; }
@@ -753,7 +765,9 @@ int app_main(void)
     while (!state.exiting) {
         if (uos_getcwd(cwd,sizeof(cwd))<0) { result=1;break; }
         print("user:");print(cwd);print("$ ");
-        int64_t n=uos_readline(line,sizeof(line));if (n==UOS_EOF) { break; }
+        struct uos_line_options options={.history=(uintptr_t)state.history.lines,.commands=(uintptr_t)command_names,
+            .count=state.history.count,.next=(unsigned)(state.history.last%HISTORY_LIMIT),.command_bytes=sizeof(command_names)};
+        int64_t n=uos_readline_edit(line,sizeof(line),&options);if (n==UOS_EOF) { break; }
         if (n<0) { state.status=2;print("shell: input rejected; command not executed\n");if (n==UOS_ERROR) { continue; }result=1;break; }
         if (n) { submit_line(&state,line); }
     }

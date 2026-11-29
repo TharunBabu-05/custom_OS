@@ -136,6 +136,8 @@ void vfs_boot_info(void)
     struct block_cache_stats cache=block_cache_stats();
     console_write(" cache_hits="); console_u64(cache.hits); console_write(" cache_misses="); console_u64(cache.misses);
     console_write(" cache_sectors="); console_u64(cache.valid); console_write("/"); console_u64(cache.capacity);
+    console_write(" read_ahead_batches=");console_u64(cache.read_ahead_batches);
+    console_write(" read_ahead_sectors=");console_u64(cache.read_ahead_sectors);
     console_write("\n");
 }
 static enum fs_result stat_path(const char *path,bool *directory)

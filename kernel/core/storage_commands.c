@@ -10,6 +10,7 @@
 #include "sha256.h"
 #include "network_worker.h"
 #include "rp1_probe.h"
+#include "cpu.h"
 static struct block_device disk;
 static bool attached;
 static uintptr_t firmware_dtb;
@@ -288,14 +289,29 @@ bool storage_command(const char *line)
     if (begins(line,"wifiprepare ")) { platform_wifi_prepare(line+12);return true; }
     if (same(line,"wifiprobe")) { platform_wifi_probe(); return true; }
     if (same(line,"storageinit")) { (void)storage_mount_boot();return true; }
-    if (same(line,"storagetest")) {
+    if (same(line,"storagetest") || same(line,"storagebench")) {
         if (!attached) { console_write("Run storageinit first.\n"); return true; }
-        unsigned char sector[512]; uint32_t hash=2166136261u;
+        bool benchmark=line[7]=='b';
+        if (benchmark && !disk.read_batch) { console_write("Storage batch reads unavailable.\n");return true; }
+        unsigned char sector[BLOCK_BATCH_SECTORS*512]; uint32_t hash=2166136261u;
         uint64_t count=disk.capacity_known && disk.sectors<512 ? disk.sectors : 512;
-        for (uint64_t lba=0;lba<count;++lba) {
-            enum block_result r=block_read(&disk,lba,sector);
-            if (r!=BLOCK_OK) { console_write("Storage read test failed: "); console_write(block_error(r)); console_write("\n"); return true; }
-            for (unsigned i=0;i<512;++i) { hash=(hash^sector[i])*16777619u; }
+        uint32_t single_hash=0;uint64_t elapsed[2];
+        for (unsigned pass=0;pass<(benchmark ? 2u : 1u);++pass) {
+            uint64_t start=timer_ticks();hash=2166136261u;
+            for (uint64_t lba=0;lba<count;) {
+                unsigned span=pass ? (count-lba<BLOCK_BATCH_SECTORS ? (unsigned)(count-lba) : BLOCK_BATCH_SECTORS) : 1;
+                enum block_result r=pass ? disk.read_batch(disk.context,lba,sector,span) : block_read(&disk,lba,sector);
+                if (r!=BLOCK_OK) { console_write("Storage read test failed: ");console_write(block_error(r));console_write("\n");return true; }
+                for (unsigned i=0;i<span*512;++i) { hash=(hash^sector[i])*16777619u; }
+                lba+=span;
+            }
+            elapsed[pass]=timer_ticks()-start;
+            if (!pass) { single_hash=hash; }
+        }
+        if (benchmark) {
+            console_write("Storage read benchmark counter_hz=");console_u64(timer_frequency());
+            console_write(" single_ticks=");console_u64(elapsed[0]);console_write(" batch_ticks=");console_u64(elapsed[1]);console_write("\n");
+            if (single_hash!=hash) { console_write("FAIL: single and batched storage hashes differ.\n");return true; }
         }
         console_write("PASS: read-only storage sectors="); console_u64(count);
         console_write(" fnv1a32="); console_hex(hash); console_write("\n"); return true;

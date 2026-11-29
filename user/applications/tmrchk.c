@@ -167,6 +167,14 @@ int app_main(void)
     char mode[16],arg[24];
     if (argc==1) { return check(); }
     if (argc>=2 && uos_arg(1,mode,sizeof(mode))>0) {
+        if (argc==2 && same(mode,"clock")) {
+            int64_t start=uos_time_us();
+            CHECK(start>=0 && !uos_sleep_us(2500));
+            int64_t end=uos_time_us();
+            CHECK(end>=start && end-start>=2500);
+            CHECK(uos_sleep_us(1000001)==UOS_ERROR && !uos_sleep_us(0) && uos_time_us()>=end);
+            uos_puts("PASS: monotonic microsecond clock and sleep deadline.\n");return 0;
+        }
         if (argc==2 && (same(mode,"hold") || same(mode,"fault"))) {
             int64_t timer=uos_timer_open();
             CHECK(timer>0 && !uos_timer_arm((uint64_t)timer,1000,1000));
@@ -188,6 +196,6 @@ int app_main(void)
             }
         }
     }
-    uos_puts("Usage: tmrchk [once <1..1000>]\n");
+    uos_puts("Usage: tmrchk [clock | once <1..1000>]\n");
     return 2;
 }

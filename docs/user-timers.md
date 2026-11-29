@@ -22,6 +22,12 @@ leaves the pending count available for `uos_timer_read`, which consumes
 the count or returns `UOS_EAGAIN` when empty. Task wakeups follow
 the existing scheduler tick, so a blocked caller can wake after its deadline.
 
+`uos_time_us()` reads the same monotonic counter in microseconds. It can
+run on a worker CPU. `uos_sleep_us()` sets a scheduler deadline rounded up
+to the next counter tick and accepts up to 1,000,000 microseconds. A zero
+delay yields. Wakeup latency still depends on scheduling and interrupt load.
+`run /boot/TMRCHK.ELF clock` checks monotonicity, range and the sleep bound.
+
 ## Pi 5 acceptance
 
 Power off the Pi and connect its boot pendrive. From the project directory

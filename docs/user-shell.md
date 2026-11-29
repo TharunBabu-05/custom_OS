@@ -1,7 +1,17 @@
 # Interactive EL0 serial shell
 
-The current shell supports two background jobs, command lists and `source`.
+The shell supports four background jobs, command lists and `source`.
 For commands and installation limits, see [Phase 4 shell workflows](shell-workflows.md).
+
+Use Left/Right, Home/End, Backspace and Delete to edit the current line.
+Ctrl+A/E move to the start/end. Ctrl+K deletes to the end, Ctrl+U clears
+the line and Ctrl+W deletes the preceding word.
+Up/Down browse the existing `history` entries and return to the unfinished
+line. Tab extends the shared prefix of matching builtins or simple unquoted
+paths at the end of a line. Completion skips names that require shell quoting.
+`run -t 1 /boot/SPIN.ELF` gives the child one second and reports exit 124.
+The explicit timeout accepts 1 to 300 seconds. Plain `run` keeps its 10-second
+budget. `scripts/serial-console.ps1` forwards the editing keys to the Pi.
 
 The v4 storage phase added `df` and larger persistent files. The original
 single-job release fit the 8 KiB v2/v3 limit. The Phase 4 shell runs from

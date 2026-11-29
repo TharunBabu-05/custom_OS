@@ -106,12 +106,16 @@ static void run(uintptr_t dtb,uintptr_t uart,bool cached)
         memory->guard_after[i]=0x5a;
     }
     rp1_dma_descriptor_init(&memory->descriptor,source,destination);
+    uint64_t start=timer_ticks();
     if (cached) { mmu_dma_cache_handoff(scratch,stride); }
+    uint64_t submitted=timer_ticks();
     const struct rp1_dma_io io={(void *)base,read,write,ticks,barrier};
     struct rp1_dma_report report;
     enum rp1_dma_result result=rp1_dma_copy(&io,descriptor,timer_frequency()/4,&report);
+    uint64_t completed=timer_ticks();
     bool quiesced=result!=RP1_DMA_RETAIN;
     if (cached && quiesced) { mmu_dma_cache_receive(scratch,stride); }
+    uint64_t received=timer_ticks();
     bool matched=true;
     if (result==RP1_DMA_OK) {
         const volatile struct dma_test_memory *actual=memory;
@@ -134,6 +138,13 @@ static void run(uintptr_t dtb,uintptr_t uart,bool cached)
     }
     if (result==RP1_DMA_OK) {
         if (!matched) { console_write("FAIL: RP1 DMA data or guard mismatch; channel restored.\n");return; }
+        console_write("RP1 DMA timing counter_hz=");console_u64(timer_frequency());
+        console_write(" channel_ticks=");console_u64(completed-submitted);
+        if (cached) {
+            console_write(" handoff_ticks=");console_u64(submitted-start);
+            console_write(" receive_ticks=");console_u64(received-completed);
+        }
+        console_write("\n");
         console_write(cached ? "PASS: cached RP1 DMA copied 64 bytes, guards, cache state and claims restored.\n" :
                                "PASS: RP1 DMA copied 64 bytes, guards intact, channel and claims restored.\n");
         return;

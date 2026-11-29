@@ -1,4 +1,4 @@
-/* Bounded SCSI BOT, LUN zero: single-sector read/write and synchronous flush.
+/* Bounded SCSI BOT, LUN zero: sector reads, single-sector writes and synchronous flush.
  * Only the separately validated data volume calls the write callbacks. */
 #include "usb_bot.h"
 static void le32(unsigned char *p,uint32_t value)
@@ -20,7 +20,8 @@ static enum block_result unstall(struct usb_bot *b,bool input)
 static enum block_result command(struct usb_bot *b,const unsigned char *cdb,unsigned cdb_length,
                                  unsigned char *data,unsigned length,unsigned *received,bool *check)
 {
-    if (!cdb || cdb_length<6 || cdb_length>16 || length>512 || (length && !data)) { return BLOCK_ARGUMENT; }
+    if (!cdb || cdb_length<6 || cdb_length>16 || length>BLOCK_BATCH_SECTORS*512 || (length && !data) ||
+        (length>512 && cdb[0]!=0x28)) { return BLOCK_ARGUMENT; }
     if (cdb[0]!=0x00 && cdb[0]!=0x03 && cdb[0]!=0x12 && cdb[0]!=0x1a && cdb[0]!=0x5a && cdb[0]!=0x25 && cdb[0]!=0x28 && cdb[0]!=0x2a && cdb[0]!=0x35) { return BLOCK_UNSUPPORTED; }
     if (cdb[0]==0x1a && (cdb_length!=6 || (length!=64 && length!=192) || (cdb[1]!=0 && cdb[1]!=8) || (cdb[2]!=8 && cdb[2]!=0x3f) || cdb[3] || cdb[4]!=length || cdb[5])) { return BLOCK_ARGUMENT; }
     if (cdb[0]==0x5a && (cdb_length!=10 || length!=192 || cdb[1] || (cdb[2]!=8 && cdb[2]!=0x3f) || cdb[3] || cdb[4] || cdb[5] || cdb[6] || cdb[7] || cdb[8]!=length || cdb[9])) { return BLOCK_ARGUMENT; }
@@ -150,21 +151,24 @@ bool usb_bot_attach(struct usb_bot *b,const struct usb_bot_io *io,struct block_d
     uint32_t last=getbe(data),size=getbe(data+4);
     if (last==UINT32_MAX || size!=512) { b->error=BLOCK_UNSUPPORTED; return false; }
     b->sectors=(uint64_t)last+1; b->ready=true; b->error=BLOCK_OK;
-    *device=(struct block_device){.name="usb-bot",.sectors=b->sectors,.capacity_known=true,.read=usb_bot_read,.context=b,.write=usb_bot_write,.flush=usb_bot_flush}; return true;
+    *device=(struct block_device){.name="usb-bot",.sectors=b->sectors,.capacity_known=true,.read=usb_bot_read,
+        .context=b,.write=usb_bot_write,.flush=usb_bot_flush,.read_batch=usb_bot_read_batch}; return true;
 }
-enum block_result usb_bot_read(void *context,uint64_t lba,unsigned char *sector)
+enum block_result usb_bot_read_batch(void *context,uint64_t lba,unsigned char *sector,unsigned count)
 {
     struct usb_bot *b=context;
     if (!b || !b->ready) { return BLOCK_NOT_READY; }
-    if (!sector) { return BLOCK_ARGUMENT; }
-    if (lba>=b->sectors || lba>UINT32_MAX) { return BLOCK_RANGE; }
-    unsigned char cdb[10]={0x28}; be32(cdb+2,(uint32_t)lba); cdb[8]=1;
+    if (!sector || !count || count>BLOCK_BATCH_SECTORS) { return BLOCK_ARGUMENT; }
+    if (lba>=b->sectors || count>b->sectors-lba || lba>UINT32_MAX-(count-1)) { return BLOCK_RANGE; }
+    unsigned char cdb[10]={0x28}; be32(cdb+2,(uint32_t)lba); cdb[8]=(unsigned char)count;
     unsigned n; bool check;
-    enum block_result r=command(b,cdb,10,sector,512,&n,&check);
+    enum block_result r=command(b,cdb,10,sector,512*count,&n,&check);
     if (r==BLOCK_OK && check) { (void)sense(b); }
-    if (r==BLOCK_OK && (check || n!=512)) { r=BLOCK_IO; }
+    if (r==BLOCK_OK && (check || n!=512*count)) { r=BLOCK_IO; }
     b->error=r; if (r!=BLOCK_OK) { b->ready=false; } return r;
 }
+enum block_result usb_bot_read(void *context,uint64_t lba,unsigned char *sector)
+{ return usb_bot_read_batch(context,lba,sector,1); }
 enum block_result usb_bot_write(void *context,uint64_t lba,const unsigned char *sector)
 {
     struct usb_bot *b=context;if (!b || !b->ready) { return BLOCK_NOT_READY; }

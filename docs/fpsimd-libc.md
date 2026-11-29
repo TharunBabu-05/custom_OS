@@ -46,6 +46,7 @@ provide:
 | Character classes | `isdigit isxdigit isalpha isalnum isspace isupper islower isprint ispunct toupper tolower` (ASCII) |
 | stdlib | `malloc calloc realloc free` on the existing page allocator, `strtol strtoul strtoll strtoull atoi atol abs labs qsort bsearch getenv exit` |
 | Output | `printf vprintf snprintf vsnprintf puts putchar` with `d i u x X o p s c % f F e E`, the `- + space 0 #` flags, width, precision, `*` and `hh h l ll z t j` |
+| File streams | `fopen fclose fread fwrite fgets fputs feof ferror clearerr`. Modes `r`, `w` and `a` accept an optional `b`. Reads are buffered and writes go directly through the file handle. |
 
 `qsort` is an in-place heapsort. Parsing saturates on overflow. `%f` and
 `%e` round half away from zero and support up to 17 fraction digits.
@@ -55,8 +56,8 @@ uses the heap for longer output.
 
 The library keeps its allocator in writable globals. It needs the
 segmented layout, so put the application in `$segmentedApps` and
-`$fpApps`. `LIBCCHK.ELF` is the reference: it checks 27 formatting, parsing,
-string, sorting and heap cases against exact expected output.
+`$fpApps`. `LIBCCHK.ELF` checks formatting, parsing, strings, sorting, heap
+behavior and file streams against exact expected results.
 
 ## Verification
 

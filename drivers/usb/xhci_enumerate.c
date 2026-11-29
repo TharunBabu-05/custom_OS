@@ -101,10 +101,10 @@ static enum xhci_test_result command(struct session *t,unsigned type,uint64_t po
 static enum xhci_test_result request_index(struct session *t,unsigned request_type,unsigned request_number,unsigned value,unsigned index,unsigned n)
 {
     unsigned stages=n ? 3 : 2;
-    if (n>sizeof(t->m->data) || (n && request_type!=0x80)) { return XHCI_TEST_ARGUMENT; }
+    if (n>512 || (n && request_type!=0x80)) { return XHCI_TEST_ARGUMENT; }
     struct xhci_trb *ring=t->control_ring;
     reserve_ring(t,ring,t->ep0,&t->ep,&t->ep_cycle,&t->ep_wraps,stages,t->control_trbs);
-    for (unsigned i=0;i<sizeof(t->m->data);++i) { t->m->data[i]=0; }
+    for (unsigned i=0;i<n;++i) { t->m->data[i]=0; }
     unsigned at=t->ep; t->ep+=stages; t->s->usb_requests=true;
     /* Queue the tail before publishing Setup, which makes the whole TD live. */
     publish(t,&ring[at+stages-1],(struct xhci_trb){0,0,0,(4u<<10)|(1u<<5)|(n ? 0 : 1u<<16)|t->ep_cycle});
@@ -153,6 +153,15 @@ static int key_character(unsigned usage,unsigned modifiers)
         static const unsigned char plain[]={13,27,8,9,' ','-','=','[',']','\\',0,';','\'', '`',',','.','/'};
         static const unsigned char upper[]={13,27,8,9,' ','_','+','{','}','|',0,':','"','~','<','>','?'};
         return (shift ? upper : plain)[usage-40];
+    }
+    switch (usage) {
+    case 74: return CONSOLE_KEY_HOME;
+    case 76: return CONSOLE_KEY_DELETE;
+    case 77: return CONSOLE_KEY_END;
+    case 79: return CONSOLE_KEY_RIGHT;
+    case 80: return CONSOLE_KEY_LEFT;
+    case 81: return CONSOLE_KEY_DOWN;
+    case 82: return CONSOLE_KEY_UP;
     }
     return -1;
 }
@@ -294,7 +303,7 @@ enum block_result xhci_storage_quiesce(void)
 static enum block_result bulk(void *context,bool input,void *data,unsigned length,unsigned *actual)
 {
     (void)context; if (!disk.online) { return BLOCK_NOT_READY; }
-    if (!data || !actual || !length || length>512 || (!input && length!=31 && length!=512)) { return BLOCK_ARGUMENT; }
+    if (!data || !actual || !length || length>sizeof(disk.t.m->data) || (!input && length!=31 && length!=512)) { return BLOCK_ARGUMENT; }
     *actual=0;
     struct session *t=&disk.t; struct pipe *p=input ? &disk.in : &disk.out;
     unsigned char *buffer=input ? (length==13 ? t->m->csw : t->m->data) : (length==31 ? t->m->cbw : t->m->data);
@@ -329,12 +338,14 @@ static enum block_result clear_halt(void *context,bool input)
     ++disk.clears;
     return BLOCK_OK;
 }
-static enum block_result read_disk(void *context,uint64_t lba,unsigned char *sector)
+static enum block_result read_disk_batch(void *context,uint64_t lba,unsigned char *sector,unsigned count)
 {
-    (void)context; enum block_result r=usb_bot_read(&disk.bot,lba,sector);
+    (void)context; enum block_result r=usb_bot_read_batch(&disk.bot,lba,sector,count);
     if (r!=BLOCK_OK && r!=BLOCK_ARGUMENT && r!=BLOCK_RANGE && disk.online) { stop_storage(); }
     return r;
 }
+static enum block_result read_disk(void *context,uint64_t lba,unsigned char *sector)
+{ return read_disk_batch(context,lba,sector,1); }
 static enum block_result write_disk(void *context,uint64_t lba,const unsigned char *sector)
 {
     (void)context;enum block_result r=usb_bot_write(&disk.bot,lba,sector);
@@ -383,7 +394,8 @@ static enum xhci_test_result start_storage(struct session *source,struct usb_dev
     info->configured=true; disk.info.configured=true; disk.online=true;
     struct usb_bot_io bot_io={.transfer=bulk,.clear_halt=clear_halt};
     if (!usb_bot_attach(&disk.bot,&bot_io,device)) { disk.online=false; return XHCI_TEST_IO; }
-    device->read=read_disk;device->write=write_disk;device->flush=flush_disk; device->context=NULL; return XHCI_TEST_OK;
+    device->read=read_disk;device->write=write_disk;device->flush=flush_disk;
+    device->context=NULL;device->read_batch=read_disk_batch;return XHCI_TEST_OK;
 }
 bool xhci_storage_check(void)
 {

@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 enum { CONSOLE_NO_INPUT=-1, CONSOLE_RX_ERROR=-2 };
+enum { CONSOLE_KEY_UP=128,CONSOLE_KEY_DOWN,CONSOLE_KEY_RIGHT,CONSOLE_KEY_LEFT,
+    CONSOLE_KEY_HOME,CONSOLE_KEY_END,CONSOLE_KEY_DELETE };
 struct uart_rx_status {
     uint64_t bytes,framing,parity,breaks,overruns;
     bool fifo;

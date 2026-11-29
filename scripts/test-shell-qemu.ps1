@@ -3,7 +3,7 @@
 param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]$Smoke,[switch]$Stdio,[switch]$Pipes,[switch]$Data2,[switch]$Data4,[switch]$Backup,[switch]$Rename,[switch]$Directories,[switch]$TreeRestore,[switch]$Replace,[switch]$Exec,[switch]$Environment,[switch]$Profiles,[switch]$UserMemory,[switch]$UserAllocator,[switch]$ProcessControl,[switch]$ShellJobs,
       [switch]$Data4Backup,[switch]$Startup,[switch]$DataRecovery,[switch]$DataHistory,[switch]$StorageApps,[string]$RepositoryPin,[switch]$LongShell,[switch]$MemoryPressure,[switch]$PeripheralIrq,[switch]$Reboot,[switch]$TwoJobs,[switch]$CommandLists,[switch]$Extents,[switch]$AppLifecycle,[switch]$NetworkWorker,[switch]$UdpSockets,[switch]$TcpSockets,[switch]$TrustTime,[switch]$PinnedCert,[switch]$TlsTranscript,[switch]$PackageDownload,[string]$ExpectedTreeBackup,
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
-      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd)
+      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -61,6 +61,39 @@ function Session([string]$Disk,[string]$Name,[string]$Cpu,[string]$Virt,[object[
         if (![regex]::IsMatch($text,'> pwd\r?\n/\r?\n')) { throw "$Name shell changed monitor cwd" }
         Write-Output "PASS: $Name"
     } finally { if ($started -and !$p.HasExited) { $p.Kill();$p.WaitForExit() };$p.Dispose() }
+}
+if ($InteractiveEdits) {
+    $disk=Join-Path $ProjectRoot "build/usb-tests/editing-$([guid]::NewGuid().ToString('N')).img"
+    Copy-Item -LiteralPath $source -Destination $disk
+    $esc=[string][char]27
+    try {
+        Session $disk 'interactive-edits' 'cortex-a76' 'on' @(
+            "echo cursor-okX$esc[D$esc[3~", 'echo recalled', "$esc[A", "echo draft-ok$esc[A$esc[B",
+            "ec`t echo-completed", "run /boot/HEL`t",
+            'run -t 0 /boot/SPIN.ELF',@{Text='run -t 1 /boot/SPIN.ELF';Delay=2000},
+            'run -t 120 /boot/ECHO.ELF long-budget-ok','bg 31 /boot/SPIN.ELF',
+            'run /boot/TMRCHK.ELF clock','run /boot/LIBCCHK.ELF','echo stream-ok >> /tmp/test-output','cat /tmp/test-output',
+            'exit',@{Text='storagebench';Delay=2500},'storageinfo','datacheck',
+            @{Text='smpstart';Delay=1100},'smpirq on',
+            @{Text='appmulti /boot/ENV.ELF /boot/ENV.ELF /boot/ENV.ELF /boot/ENV.ELF';Delay=2200},
+            'smpirq off','smpstop','pwd','halt') @(
+            "`ncursor-ok`r`n","`nrecalled`r`n","`ndraft-ok`r`n","`necho-completed`r`n",
+            'Hello from an OurOS EL0 application.','run -t SECONDS PROGRAM (1..300s)','child exit=124',
+            "`nlong-budget-ok`r`n",'shell: timeout must be 1..30s',
+            'PASS: monotonic microsecond clock and sleep deadline.','PASS: libc file streams.',
+            "`nstream-ok`r`n",'Storage read benchmark counter_hz=','PASS: read-only storage sectors=512','status=valid',
+            'Multicore EL0 workers=3 peak=4','path=/boot/ENV.ELF state=exited code=0','Secondary CPU stacks released.') 2 'ouros.startup=shell' $false $false $false 4
+        $capture=Get-Content -LiteralPath (Join-Path $out 'interactive-edits.log') -Raw
+        if ([regex]::Matches($capture,'(?m)^recalled\r?$').Count -ne 2 -or $capture -notmatch 'read_ahead_batches=[1-9]\d*') {
+            throw 'Expected history replay and cold USB read-ahead in the capture'
+        }
+        $mask=[regex]::Match($capture,'worker_svc_mask=0x([0-9a-f]+)')
+        if (!$mask.Success -or !([Convert]::ToUInt64($mask.Groups[1].Value,16) -band 64)) {
+            throw 'Expected workers to serve environment inventory'
+        }
+        if ((Get-FileHash -LiteralPath $disk -Algorithm SHA256).Hash -ne $original) { throw 'Interactive edits changed the scratch disk' }
+    } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
+    return
 }
 if ($FpSimd) {
     # Three FPCHK processes share the boot CPU with timer preemption; four

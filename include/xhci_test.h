@@ -17,7 +17,7 @@ struct xhci_test_memory {
     _Alignas(4096) unsigned char input[4096];
     _Alignas(4096) volatile unsigned char output[4096];
     _Alignas(4096) struct xhci_trb ep0[XHCI_RING_TRBS];
-    _Alignas(4096) unsigned char data[512];
+    _Alignas(4096) unsigned char data[BLOCK_BATCH_SECTORS*512];
     /* Fit the temporary keyboard rings in the alignment gap before bulk_in. */
     _Alignas(64) struct xhci_trb key_control[XHCI_KEY_TRBS],key_interrupt[XHCI_KEY_TRBS];
     _Alignas(64) unsigned char key_report[64];

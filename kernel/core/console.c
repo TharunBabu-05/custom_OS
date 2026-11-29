@@ -1,5 +1,6 @@
 #include "console.h"
 #include "framebuffer.h"
+#include "terminal.h"
 void console_putc(char c)
 {
     if (c == '\n') { uart_putc('\r'); }
@@ -9,6 +10,14 @@ void console_putc(char c)
 void console_write(const char *text)
 {
     while (*text) { console_putc(*text++); }
+}
+void terminal_redraw(const struct terminal_line *line,unsigned previous_length,unsigned previous_cursor)
+{
+    for (unsigned i=0;i<previous_cursor;++i) { console_putc('\b'); }
+    console_write(line->bytes);
+    unsigned end=line->length;
+    while (end<previous_length) { console_putc(' ');++end; }
+    while (end>line->cursor) { console_putc('\b');--end; }
 }
 void console_hex(uint64_t value)
 {

@@ -85,7 +85,7 @@ try {
     }
     if ($ConsoleKeyboard) {
         $commands=$commands[0..6]+@('qmp-add','startup',
-            'qmp-type echo keyboard-ready','qmp-remove','qmp-add','qmp-type echo keyboard-back','qmp-type exit',
+            'qmp-edit echo keyboard-readyx','qmp-remove','qmp-add','qmp-type echo keyboard-back','qmp-type exit',
             'fbinfo','usbkbd','usbkbd off')+$commands[7..($commands.Count-1)]
     }
     if ($WifiFiles) { $commands=@('usbdevices','storageinit','cryptotest','keytest','nettest','p256test','h2etest','saetest','rngtest','wififiles','wifiload','wifistart','wificontrol','wificaps','wifiprepare IN','wifiscan',"wifitarget Jack's","wifiauthprep Jack's","wifijoinprobe Jack's","wifisaeprobe Jack's","wifisaeauth Jack's","wifiassoc Jack's","wifidhcp Jack's","wifiping Jack's","wificonnect Jack's",'netinfo')+$commands[1..($commands.Count-1)] }
@@ -100,9 +100,13 @@ try {
             Start-Sleep -Milliseconds 900
             continue
         }
-        if ($line -like 'qmp-type *') {
-            foreach ($character in $line.Substring(9).ToCharArray()+@("`r")) {
-                $key=switch ($character) { ' ' {'spc'} '-' {'minus'} "`r" {'ret'} default {[string]$character} }
+        if ($line -like 'qmp-type *' -or $line -like 'qmp-edit *') {
+            $keys=@(foreach ($character in $line.Substring(9).ToCharArray()) {
+                switch ($character) { ' ' {'spc'} '-' {'minus'} default {[string]$character} }
+            })
+            if ($line -like 'qmp-edit *') { $keys+=@('left','delete','ret','up','ret') }
+            else { $keys+='ret' }
+            foreach ($key in $keys) {
                 Invoke-Qmp @{execute='send-key';arguments=@{keys=@(@{type='qcode';data=$key});'hold-time'=30}}
                 Start-Sleep -Milliseconds 85
             }
@@ -209,9 +213,9 @@ try {
             $expectedLines=@('USB keyboard console=active port=2','USB keyboard console=off',
                 'Framebuffer: firmware 320x192','mirror=on','App resources restored; monitor ready.')
             foreach ($fragment in $expectedLines) { if (!$text.Contains($fragment)) { throw "$name missing '$fragment'" } }
-            if ($text -notmatch '(?m)^keyboard-ready\r?$' -or $text -notmatch '(?m)^keyboard-back\r?$' -or
+            if ([regex]::Matches($text,'(?m)^keyboard-ready\r?$').Count -ne 2 -or $text -notmatch '(?m)^keyboard-back\r?$' -or
                 $text -notmatch '(?m)^user:/\$ exit\r?$') { throw "$name did not deliver the shell commands through HID" }
-            Write-Output 'PASS: local console startup enabled the framebuffer and USB keyboard. Input and storage worked after reconnect.'
+            Write-Output 'PASS: USB keyboard cursor editing and history on the local console. Input and storage worked after reconnect.'
         }
         if ($BootWithKeyboard) {
             if ($text -notmatch 'USB root port=2 protocol=2 present=yes enabled=yes [^\r\n]+owner=usb-bot' -or

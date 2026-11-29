@@ -4,10 +4,17 @@
 static uint16_t u16(const unsigned char *p) { return (uint16_t)p[0] | (uint16_t)p[1]<<8; }
 static uint32_t u32(const unsigned char *p) { return (uint32_t)u16(p) | (uint32_t)u16(p+2)<<16; }
 static bool valid_cluster(const struct fat32_volume *v,uint32_t c) { return c>=2 && c<v->clusters+2; }
-static enum fs_result sector(struct fat32_volume *v,uint32_t lba,unsigned char *data)
+static enum fs_result sector_window(struct fat32_volume *v,uint32_t lba,unsigned char *data,unsigned count)
 {
-    if (lba<v->start || (uint64_t)lba-v->start>=v->sectors) { return FS_CORRUPT; }
-    return block_read(&v->device,lba,data)==BLOCK_OK ? FS_OK : FS_IO;
+    if (lba<v->start || (uint64_t)lba-v->start>=v->sectors || count>v->sectors-(lba-v->start)) { return FS_CORRUPT; }
+    return block_read_window(&v->device,lba,data,count)==BLOCK_OK ? FS_OK : FS_IO;
+}
+static enum fs_result sector(struct fat32_volume *v,uint32_t lba,unsigned char *data)
+{ return sector_window(v,lba,data,1); }
+static unsigned read_window(size_t capacity,unsigned offset)
+{
+    size_t sectors=(capacity+offset%512+511)/512;
+    return sectors>BLOCK_BATCH_SECTORS ? BLOCK_BATCH_SECTORS : (unsigned)sectors;
 }
 enum fs_result fat32_mount(struct fat32_volume *v,const struct block_device *device)
 {
@@ -158,7 +165,10 @@ enum fs_result fat32_file_read(const struct fat32_file *f,uint32_t offset,void *
     while (*count<capacity) {
         unsigned index=offset/(v->spc*512),within=offset%(v->spc*512);
         if (index>=f->clusters || !valid_cluster(v,f->chain[index])) { return FS_CORRUPT; }
-        unsigned char data[512]; enum fs_result r=sector(v,v->data_lba+(f->chain[index]-2)*v->spc+within/512,data);
+        unsigned span=v->spc-within/512,want=read_window(capacity-*count,offset);
+        for (unsigned i=index+1;span<want && i<f->clusters && f->chain[i]==f->chain[i-1]+1;++i) { span+=v->spc; }
+        unsigned char data[512];
+        enum fs_result r=sector_window(v,v->data_lba+(f->chain[index]-2)*v->spc+within/512,data,span<want ? span : want);
         if (r!=FS_OK) { return r; }
         size_t n=512-offset%512; if (n>capacity-*count) { n=capacity-*count; }
         for (size_t i=0;i<n;++i) { out[*count+i]=data[offset%512+i]; }
@@ -192,8 +202,21 @@ enum fs_result fat32_read(struct fat32_volume *v,const struct fat32_entry *e,uin
     }
     uint32_t within=offset%cluster_bytes; unsigned chain=0; unsigned char *out=buffer;
     while (*count<capacity) {
+        unsigned span=1;
+        if (v->device.cached && v->device.read_batch) {
+            unsigned want=read_window(capacity-*count,within);
+            uint32_t last=cluster;
+            span=v->spc-within/512;
+            while (span<want) {
+                uint32_t next;
+                enum fs_result r=next_cluster(v,last,&next);if (r!=FS_OK) { return r; }
+                if (!valid_cluster(v,next) || next!=last+1) { break; }
+                span+=v->spc;last=next;
+            }
+            if (span>want) { span=want; }
+        }
         unsigned char data[512];
-        enum fs_result r=sector(v,v->data_lba+(cluster-2)*v->spc+within/512,data); if (r!=FS_OK) { return r; }
+        enum fs_result r=sector_window(v,v->data_lba+(cluster-2)*v->spc+within/512,data,span);if (r!=FS_OK) { return r; }
         size_t n=512-within%512; if (n>capacity-*count) { n=capacity-*count; }
         for (size_t i=0;i<n;++i) { out[*count+i]=data[within%512+i]; }
         *count+=n; within+=(uint32_t)n;

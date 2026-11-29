@@ -88,6 +88,8 @@ static inline int64_t uos_chdir(const char *p) { return uos_call2(UOS_SYS_CHDIR,
 static inline int64_t uos_stat(const char *p,struct uos_entry *e) { return uos_call4(UOS_SYS_STAT,(uintptr_t)p,uos_length(p),(uintptr_t)e,0); }
 static inline int64_t uos_readdir(const char *p,unsigned index,struct uos_entry *e) { return uos_call4(UOS_SYS_READDIR,(uintptr_t)p,uos_length(p),index,(uintptr_t)e); }
 static inline int64_t uos_sleep_ms(unsigned ms) { return uos_call2(UOS_SYS_SLEEP_MS,ms,0); }
+static inline int64_t uos_time_us(void) { return uos_call2(UOS_SYS_TIME_US,0,0); }
+static inline int64_t uos_sleep_us(unsigned us) { return uos_call2(UOS_SYS_SLEEP_US,us,0); }
 static inline int64_t uos_getpid(void) { return uos_call2(UOS_SYS_GETPID,0,0); }
 /* Query self with PID zero, or query a direct child before reaping it. */
 static inline int64_t uos_policy_get(uint64_t pid) { return uos_call2(UOS_SYS_POLICY_GET,pid,0); }
@@ -168,6 +170,8 @@ static inline int64_t uos_vm_info(uint64_t pid,struct uos_vm_info *out)
 static inline int64_t uos_vm_reserve(unsigned pages,unsigned rights,uint64_t *token)
 { return uos_call4(UOS_SYS_VM_RESERVE,pages,rights,(uintptr_t)token,0); }
 static inline int64_t uos_readline(char *p,size_t n) { return uos_call2(UOS_SYS_READLINE,(uintptr_t)p,n); }
+static inline int64_t uos_readline_edit(char *p,size_t n,const struct uos_line_options *options)
+{ return uos_call4(UOS_SYS_READLINE_EDIT,(uintptr_t)p,n,(uintptr_t)options,0); }
 static inline int64_t uos_mkdir(const char *p) { return uos_call2(UOS_SYS_MKDIR,(uintptr_t)p,uos_length(p)); }
 static inline int64_t uos_remove(const char *p,int directory) { return uos_call4(UOS_SYS_REMOVE,(uintptr_t)p,uos_length(p),(uint64_t)directory,0); }
 static inline int64_t uos_replace(const char *p,const void *data,size_t n) { return uos_call4(UOS_SYS_REPLACE,(uintptr_t)p,uos_length(p),(uintptr_t)data,n); }

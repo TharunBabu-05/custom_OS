@@ -50,6 +50,7 @@ jobs:
           & scripts/test-elf-app.ps1 -HostCompiler $env:OUROS_HOST_CC -Images build/apps/HELLO.ELF,build/apps/ELFCHK.ELF
           & scripts/test-shell-qemu.ps1 -Image $image -TcpSockets
           & scripts/test-shell-qemu.ps1 -Image $image -Startup
+          & scripts/test-shell-qemu.ps1 -Image $image -InteractiveEdits
           & scripts/test-shell-qemu.ps1 -Image $image -SegmentedElf -StackGrowth
           & scripts/test-shell-qemu.ps1 -Image $image -CoreVmSmp
           & scripts/test-shell-qemu.ps1 -Image $image -FpSimd

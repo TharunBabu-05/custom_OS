@@ -23,7 +23,7 @@ try {
     Invoke-Tool gcc ($flags+@('-c','kernel/process/app_args.c','-o',"$out/app_args.o"))
     # Optimize the shell across its parser boundary.
     if (!$Only -or $Only -eq 'shell') {
-        Invoke-Tool gcc ($flags+@('-fomit-frame-pointer','-flto','-c','kernel/process/app_args.c','-o',"$out/app_args-shell.o"))
+        Invoke-Tool gcc ($flags+@('-Oz','-fomit-frame-pointer','-flto','-c','kernel/process/app_args.c','-o',"$out/app_args-shell.o"))
     }
     Invoke-Tool gcc ($flags+@('-c','lib/sha256.c','-o',"$out/sha256.o"))
     Invoke-Tool gcc ($flags+@('-c','user/runtime/tls_net.c','-o',"$out/tls_net.o"))
@@ -44,7 +44,7 @@ try {
     foreach ($app in @('hello','counter','fault','badptr','files','leak','spin','busy','kern','text','xstack','echo','pwd','cat','ls','sleep','sleeper','dozer','toolchk','shell','ttychk','ttydeny','mutate','copychk','spawnchk','childchk','orphan','capchk','ttypar','iochk','ioraw','stream','hash','pipechk','datacap','datagen','mvchk','dirchk','replchk','exec','execchk','env','envchk','envrace','profchk','memchk','memdemo','heapchk','heapdemo','ps','v4chk','bigapp','df','udpchk','tcpchk','utccheck','certchk','tlschk','tlsecho','pkgget','grep','wc','head','find','du','cmp','hexdump','wavinfo','wavtone','wavedit','tail','cut','sort','uniq','tr','tar','fdchk','fddup','corechk','pkg32','treechk','schedchk','mapcat','vmchk','pagechk','ports','ipcecho','chanchk','eventchk','limchk','sysstat','procevt','tmrchk','netstat','elfchk','stackchk','fpchk','libcchk','tcpsrv')) {
         if ($Only -and $app -ne $Only) { continue }
         $name=$app.ToUpperInvariant()
-        $appFlags=if ($app -eq 'shell') { $flags+@('-fomit-frame-pointer','-flto') } else { $flags }
+        $appFlags=if ($app -eq 'shell') { $flags+@('-Oz','-fomit-frame-pointer','-flto') } else { $flags }
         # FP/SIMD applications: the kernel saves V0-V31, FPSR and FPCR per process.
         if ($app -in $fpApps) { $appFlags=@($appFlags | Where-Object { $_ -ne '-mgeneral-regs-only' }) }
         Invoke-Tool gcc ($appFlags+@('-c',"user/applications/$app.c",'-o',"$out/$app.o"))
@@ -68,7 +68,7 @@ try {
         $linker=if ($segmented) { 'user/runtime/user-segmented.ld' } else { 'user/runtime/user.ld' }
         $limit=if ($app -in @('tlsecho','pkgget')) { 32768 } elseif ($app -in @('shell','heapchk','bigapp','certchk','tlschk','elfchk')) { 16384 } elseif ($app -eq 'libcchk') { 32768 } elseif ($app -in @('envchk','memchk','heapdemo','ps','v4chk','udpchk','tcpchk','tar','corechk','vmchk','chanchk','eventchk','limchk','tcpsrv')) { 8192 } else { 4096 }
         if ($app -eq 'shell') {
-            Invoke-Tool gcc (@('-flto','-Os','-fomit-frame-pointer','-nostdlib','-fno-pie','-Wl,--build-id=none','-Wl,--no-undefined','-Wl,--gc-sections',
+            Invoke-Tool gcc (@('-flto','-Oz','-fomit-frame-pointer','-nostdlib','-fno-pie','-Wl,--build-id=none','-Wl,--no-undefined','-Wl,--gc-sections',
                 '-Wl,-z,max-page-size=4096',"-Wl,--defsym=__app_max_bytes=$limit",'-T','user/runtime/user.ld',
                 "-Wl,-Map=$out/$name.map",'-o',"$out/$name.ELF","$out/start.o","$out/$app.o","$out/memory.o")+$extra)
         } else { Invoke-Tool ld (@('--build-id=none','--no-undefined','--gc-sections','-z','max-page-size=4096',

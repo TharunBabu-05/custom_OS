@@ -649,8 +649,17 @@ static int64_t process_control(struct process *p,struct exception_frame *f)
     struct uos_child_info result={0};result.pid=process_pid(child);result.state=public_state(child);result.finished=!live(child);
     if (result.finished) { result.exit_code=child->code; }user_copy(p,f->x[1],&result,sizeof(result),true);return 0;
 }
+static struct {
+    struct uos_line_options options;
+    unsigned depth,draft_length,draft_cursor;
+    char draft[TERMINAL_BYTES];
+    bool enabled;
+} input_editor;
 static void input_clear(void)
-{ input_count=input_head=0;input_dropping=false;zero(input_queue,sizeof(input_queue));zero(&input_line,sizeof(input_line)); }
+{
+    input_count=input_head=0;input_dropping=false;zero(input_queue,sizeof(input_queue));
+    zero(&input_line,sizeof(input_line));zero(&input_editor,sizeof(input_editor));
+}
 static unsigned terminal_owner(void)
 {
     if (!interactive || !live(&tasks[0])) { return PROCESS_LIMIT; }
@@ -779,14 +788,96 @@ static void terminal_interrupt(struct process *p)
     }
     terminal_cancel(p,130);
 }
+static bool completion_char(char c)
+{
+    return (c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') ||
+        c=='.' || c=='_' || c=='-' || c=='/';
+}
+struct completion { const char *prefix;char match[TERMINAL_BYTES];unsigned length,seen; };
+static void completion_match(const char *name,bool directory,size_t bytes,void *context)
+{
+    (void)bytes;struct completion *c=context;
+    if (c->seen++>=256) { return; }
+    unsigned i=0,valid=0;
+    while (c->prefix[i]) { if (c->prefix[i]!=name[i]) { return; }++i; }
+    while (name[valid] && completion_char(name[valid])) { ++valid; }
+    if (name[valid] || valid+2>sizeof(c->match)) { return; }
+    unsigned size=valid+(unsigned)directory;
+    if (!c->length) {
+        copy(c->match,name,valid);if (directory) { c->match[valid]='/'; }c->length=size;
+    } else {
+        while (i<c->length && i<size && c->match[i]==(i<valid ? name[i] : '/')) { ++i; }
+        c->length=i;
+    }
+}
+static void terminal_complete(struct process *p)
+{
+    struct terminal_line *line=&input_line;
+    if (line->cursor!=line->length) { return; }
+    unsigned start=0,base=0;
+    for (unsigned i=0;i<line->length;++i) {
+        char ch=line->bytes[i];
+        if (ch==' ') { start=base=i+1; }
+        else if (!completion_char(ch)) { return; }
+        else if (ch=='/') { base=i+1; }
+    }
+    if (start==line->length) { return; }
+    struct completion c={.prefix=line->bytes+base};
+    if (!base) {
+        uint64_t address=input_editor.options.commands;
+        unsigned bytes=input_editor.options.command_bytes;
+        if (!bytes || !user_range(p,address,bytes,false)) { return; }
+        char names[UOS_LINE_COMMAND_MAX];user_copy(p,address,names,bytes,false);names[bytes-1]=0;
+        for (unsigned i=0;i<bytes && names[i];i+=(unsigned)length(names+i)+1) {
+            completion_match(names+i,false,0,&c);
+        }
+    } else {
+        char folder[TERMINAL_BYTES]=".",absolute[RAMFS_PATH_MAX];bool directory;
+        if (base>start) { copy(folder,line->bytes+start,base-start);folder[base-start]=0; }
+        if (vfs_resolve(p->cwd,folder,absolute,&directory)!=FS_OK || !directory ||
+            vfs_list(absolute,completion_match,&c)!=FS_OK) { return; }
+    }
+    if (c.seen>256 || c.length<=line->length-base || c.length>=line->capacity-base) { return; }
+    copy(line->bytes+base,c.match,c.length);line->cursor=line->length=base+c.length;line->bytes[line->length]=0;
+}
+static void terminal_history(struct process *p,bool up)
+{
+    struct terminal_line *line=&input_line;
+    unsigned depth=input_editor.depth;
+    if (up ? depth>=input_editor.options.count : !depth) { return; }
+    if (up && !depth) {
+        input_editor.draft_length=line->length;input_editor.draft_cursor=line->cursor;
+        copy(input_editor.draft,line->bytes,line->length+1);
+    }
+    depth=up ? depth+1 : depth-1;
+    if (!depth) {
+        line->length=input_editor.draft_length;line->cursor=input_editor.draft_cursor;
+        copy(line->bytes,input_editor.draft,line->length+1);
+    } else {
+        unsigned slot=(input_editor.options.next+UOS_LINE_HISTORY_MAX-depth)%UOS_LINE_HISTORY_MAX;
+        uint64_t address=input_editor.options.history+slot*TERMINAL_BYTES;
+        if (!user_range(p,address,TERMINAL_BYTES,false)) { return; }
+        char entry[TERMINAL_BYTES];user_copy(p,address,entry,sizeof(entry),false);
+        unsigned n=0;
+        while (n<line->capacity && entry[n]>=' ' && entry[n]<='~') { ++n; }
+        if (n>=line->capacity || entry[n]) { return; }
+        copy(line->bytes,entry,n+1);line->length=line->cursor=n;
+    }
+    input_editor.depth=depth;
+}
 static void terminal_deliver(struct process *p,int ch)
 {
-    unsigned previous=input_line.length;enum terminal_action a=terminal_feed(&input_line,ch);
+    unsigned previous=input_line.length,cursor=input_line.cursor;
+    enum terminal_action a=terminal_feed(&input_line,ch);
     if (a==TERM_ECHO) { console_putc((char)ch); }
     else if (a==TERM_ERASE) { console_write("\b \b"); }
-    else if (a==TERM_CLEAR) { while (previous--) { console_write("\b \b"); } }
+    else if (a==TERM_CLEAR || a==TERM_REDRAW) { terminal_redraw(&input_line,previous,cursor); }
     else if (a==TERM_CANCEL) { terminal_interrupt(p); }
-    else if (a==TERM_LINE || a==TERM_REJECT || a==TERM_EOF || a==TERM_RX_REJECT) {
+    else if (input_editor.enabled && (a==TERM_COMPLETE || a==TERM_UP || a==TERM_DOWN)) {
+        if (a==TERM_COMPLETE) { terminal_complete(p); }
+        else { terminal_history(p,a==TERM_UP); }
+        if (previous!=input_line.length || cursor!=input_line.cursor || a!=TERM_COMPLETE) { terminal_redraw(&input_line,previous,cursor); }
+    } else if (a==TERM_LINE || a==TERM_REJECT || a==TERM_EOF || a==TERM_RX_REJECT) {
         console_write(a==TERM_RX_REJECT ? "\nSerial receive error; input discarded.\n" : "\n");
         p->context.x[0]=(uint64_t)(a==TERM_EOF ? UOS_EOF : UOS_ERROR);
         if (a==TERM_LINE) {
@@ -797,7 +888,7 @@ static void terminal_deliver(struct process *p,int ch)
                 p->context.x[0]=input_line.length;++p->lines;
             } else { p->context.x[0]=(uint64_t)UOS_EFAULT; }
         }
-        p->status=READY;p->input_address=0;zero(&input_line,sizeof(input_line));
+        p->status=READY;p->input_address=0;zero(&input_line,sizeof(input_line));zero(&input_editor,sizeof(input_editor));
     }
 }
 static void terminal_poll(void)
@@ -1837,6 +1928,15 @@ static unsigned scalar_syscall(struct exception_frame *f,uint64_t pid,unsigned a
     switch (f->x[8]) {
     case UOS_SYS_TIME_MS:
         f->x[0]=ticks_ms(timer_ticks(),hz ? hz : timer_frequency());return SCALAR_TIME;
+    case UOS_SYS_TIME_US: {
+        uint64_t count=timer_ticks(),frequency=hz ? hz : timer_frequency();
+        if (!frequency || frequency>UINT32_MAX || count/frequency>=(uint64_t)INT64_MAX/1000000) {
+            f->x[0]=(uint64_t)UOS_ERROR;
+        } else {
+            f->x[0]=count/frequency*1000000+count%frequency*1000000/frequency;
+        }
+        return SCALAR_TIME;
+    }
     case UOS_SYS_GETPID:f->x[0]=pid;return SCALAR_PID;
     case UOS_SYS_ARGC:f->x[0]=argc;return SCALAR_ARGC;
     case UOS_SYS_POLICY_GET:
@@ -1883,7 +1983,7 @@ static bool slice_string_out(struct exception_frame *f,uint64_t address,uint64_t
     copy((void *)(uintptr_t)address,text,n+1);
     f->x[0]=n;return true;
 }
-enum { SCALAR_ARG=16,SCALAR_CWD=32 };
+enum { SCALAR_ARG=16,SCALAR_CWD=32,SCALAR_ENV_ENTRY=64 };
 static unsigned slice_string_syscall(struct smp_user_slice *slice,struct exception_frame *f)
 {
     if (f->vector!=8 || (f->esr>>26)!=0x15 || (f->esr&0xffff) || !slice->args || !slice->cwd) { return 0; }
@@ -1892,6 +1992,16 @@ static unsigned slice_string_syscall(struct smp_user_slice *slice,struct excepti
         return slice_string_out(f,f->x[1],f->x[2],slice->args->bytes+slice->args->offset[f->x[0]]) ? SCALAR_ARG : 0;
     }
     if (f->x[8]==UOS_SYS_GETCWD) { return slice_string_out(f,f->x[0],f->x[1],slice->cwd) ? SCALAR_CWD : 0; }
+    if (f->x[8]==UOS_SYS_ENV_ENTRY && slice->environment) {
+        uint64_t i=f->x[0],address=f->x[1];
+        if (i>=APP_ENV_LIMIT) { f->x[0]=(uint64_t)UOS_ERROR;return SCALAR_ENV_ENTRY; }
+        if (!slice_user_writable(address,sizeof(struct app_env_entry))) { return 0; }
+        f->x[0]=0;
+        if (i<slice->environment->count) {
+            copy((void *)(uintptr_t)address,&slice->environment->entries[i],sizeof(struct app_env_entry));f->x[0]=1;
+        }
+        return SCALAR_ENV_ENTRY;
+    }
     return 0;
 }
 bool process_slice_syscall(struct smp_user_slice *slice,struct exception_frame *f)
@@ -2462,7 +2572,8 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
     if (extended && (f->x[3]>UOS_SPAWN_STDOUT_APPEND || (f->x[3] && !streams))) { return UOS_ERROR; }
     bool redirected=extended ? streams!=0 : call!=UOS_SYS_SPAWN;
     bool append=call==UOS_SYS_SPAWN_APPEND || (extended && f->x[3]==UOS_SPAWN_STDOUT_APPEND);
-    if (current>=PROCESS_LIMIT || p->pipe_stage || !seconds || seconds>30) { return UOS_ERROR; }
+    unsigned limit=call==UOS_SYS_SPAWN_EX && !redirected ? UOS_SPAWN_TIMEOUT_MAX : 30;
+    if (current>=PROCESS_LIMIT || p->pipe_stage || !seconds || seconds>limit) { return UOS_ERROR; }
     unsigned children=0;
     for (unsigned i=0;i<total;++i) { children+=is_child(current,&tasks[i]); }
     if (children>=(extended ? UOS_JOB_MAX : 2)) { return UOS_ERROR; }
@@ -2681,22 +2792,38 @@ static bool dispatch_exception(struct exception_frame *f,bool timer_tick,bool ir
             return schedule(f,false);
         }
         if (f->x[8]==UOS_SYS_YIELD) { ++yields;f->x[0]=0;return schedule(f,false); }
-        if (f->x[8]==UOS_SYS_READLINE) {
+        if (f->x[8]==UOS_SYS_READLINE || f->x[8]==UOS_SYS_READLINE_EDIT) {
             uint64_t address=f->x[0],capacity=f->x[1];
+            bool edit=f->x[8]==UOS_SYS_READLINE_EDIT;
             /* A child may run between spawn and wait. Validate and block its
              * read now, but do not consume input until its parent hands over
              * the terminal. Each waiter retains its own buffer/capacity. */
             if (!terminal_can_read(p)) { f->x[0]=(uint64_t)UOS_ENOTTY;return true; }
             if (capacity<2 || capacity>TERMINAL_BYTES) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
             if (!user_range(p,address,(size_t)capacity,true)) { f->x[0]=(uint64_t)UOS_EFAULT;return true; }
+            if (edit) {
+                if (current!=terminal_owner()) { f->x[0]=(uint64_t)UOS_ENOTTY;return true; }
+                struct uos_line_options options;
+                if (!user_range(p,f->x[2],sizeof(options),false)) { f->x[0]=(uint64_t)UOS_EFAULT;return true; }
+                user_copy(p,f->x[2],&options,sizeof(options),false);
+                if (options.reserved || options.count>UOS_LINE_HISTORY_MAX || options.next>=UOS_LINE_HISTORY_MAX ||
+                    options.command_bytes>UOS_LINE_COMMAND_MAX) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
+                if ((options.count && !user_range(p,options.history,UOS_LINE_HISTORY_MAX*TERMINAL_BYTES,false)) ||
+                    (options.command_bytes && !user_range(p,options.commands,options.command_bytes,false))) {
+                    f->x[0]=(uint64_t)UOS_EFAULT;return true;
+                }
+                input_editor.options=options;
+                input_editor.enabled=true;
+            }
             if (current==terminal_owner()) { (void)terminal_begin(&input_line,(unsigned)capacity); }
-            p->input_address=address;p->input_capacity=(unsigned)capacity;p->status=INPUT_WAIT;f->x[0]=0;return schedule(f,false);
+            p->input_address=address;p->input_capacity=(unsigned)capacity;
+            p->status=INPUT_WAIT;f->x[0]=0;return schedule(f,false);
         }
-        if (f->x[8]==UOS_SYS_SLEEP_MS) {
-            uint64_t ms=f->x[0],hz=timer_frequency();
-            if (ms>1000 || !hz || hz>(UINT64_MAX-999)/1000) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
-            f->x[0]=0;if (!ms) { ++yields;return schedule(f,false); }
-            p->wake=timer_ticks()+(hz*ms+999)/1000;p->status=SLEEPING;++p->sleeps;return schedule(f,false);
+        if (f->x[8]==UOS_SYS_SLEEP_MS || f->x[8]==UOS_SYS_SLEEP_US) {
+            uint64_t duration=f->x[0],hz=timer_frequency(),units=f->x[8]==UOS_SYS_SLEEP_US ? 1000000 : 1000;
+            if (duration>units || !hz || hz>UINT32_MAX) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
+            f->x[0]=0;if (!duration) { ++yields;return schedule(f,false); }
+            p->wake=timer_ticks()+(hz*duration+units-1)/units;p->status=SLEEPING;++p->sleeps;return schedule(f,false);
         }
         f->x[0]=(uint64_t)syscall(p,f);return true;
     }
@@ -2963,7 +3090,7 @@ static void run_remote(unsigned workers,uint64_t flags)
             slices[count]=(struct smp_user_slice){.frame=&frames[count],.ttbr0=process_ttbr0(p),.stack=p->sp,
                 .thread_pointer=p->thread_pointer,.quantum=(hz*p->quantum_ticks+99)/100,
                 .pid=process_pid(p),.counter_hz=hz,.argc=p->args.count,.permissions=p->permissions,
-                .fp=&p->fp,.fp_used=p->fp_used,.args=&p->args,.cwd=p->cwd};
+                .fp=&p->fp,.fp_used=p->fp_used,.args=&p->args,.cwd=p->cwd,.environment=&p->environment};
             slots[count++]=slot;
             selected|=1u<<slot;
         }

@@ -73,4 +73,14 @@ int vprintf(const char *format,va_list args);
 int printf(const char *format,...) __attribute__((format(printf,1,2)));
 int puts(const char *s);
 int putchar(int c);
+typedef struct uos_file FILE;
+FILE *fopen(const char *path,const char *mode);
+int fclose(FILE *file);
+size_t fread(void *buffer,size_t size,size_t count,FILE *file);
+size_t fwrite(const void *buffer,size_t size,size_t count,FILE *file);
+char *fgets(char *buffer,int capacity,FILE *file);
+int fputs(const char *text,FILE *file);
+int feof(FILE *file);
+int ferror(FILE *file);
+void clearerr(FILE *file);
 #endif

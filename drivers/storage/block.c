@@ -12,7 +12,7 @@ static struct cache_entry {
     bool valid;
     unsigned char data[512];
 } cache[BLOCK_CACHE_SECTORS];
-static uint64_t cache_clock,cache_hits,cache_misses,cache_evictions;
+static uint64_t cache_clock,cache_hits,cache_misses,cache_evictions,read_ahead_batches,read_ahead_sectors;
 
 static void copy_sector(void *destination,const void *source)
 { unsigned char *d=destination;const unsigned char *s=source;for (unsigned i=0;i<512;++i) { d[i]=s[i]; } }
@@ -30,18 +30,12 @@ void block_cache_reset(void)
 }
 struct block_cache_stats block_cache_stats(void)
 {
-    struct block_cache_stats s={cache_hits,cache_misses,cache_evictions,BLOCK_CACHE_SECTORS,0};
+    struct block_cache_stats s={cache_hits,cache_misses,cache_evictions,read_ahead_batches,read_ahead_sectors,BLOCK_CACHE_SECTORS,0};
     for (unsigned i=0;i<BLOCK_CACHE_SECTORS;++i) { s.valid+=cache[i].valid; }
     return s;
 }
-enum block_result block_read(const struct block_device *device,uint64_t lba,void *sector)
+static void remember(const struct block_device *device,uint64_t lba,const unsigned char *bytes)
 {
-    if (!device || !device->read || !sector) { return BLOCK_ARGUMENT; }
-    if (lba>=device->sectors) { return BLOCK_RANGE; }
-    if (!device->cached) { return device->read(device->context,lba,sector); }
-    struct cache_entry *e=cache_find(device,lba);
-    if (e) { ++cache_hits;e->used=++cache_clock;copy_sector(sector,e->data);return BLOCK_OK; }
-    ++cache_misses;
     /* Replace an empty slot first, then the least recently used one. */
     struct cache_entry *slot=&cache[0];
     for (unsigned i=0;i<BLOCK_CACHE_SECTORS;++i) {
@@ -49,13 +43,35 @@ enum block_result block_read(const struct block_device *device,uint64_t lba,void
         if (cache[i].used<slot->used) { slot=&cache[i]; }
     }
     if (slot->valid) { ++cache_evictions; }
-    slot->valid=false;
-    enum block_result r=device->read(device->context,lba,slot->data);
-    if (r!=BLOCK_OK) { return r; }
+    copy_sector(slot->data,bytes);
     slot->read=device->read;slot->context=device->context;slot->lba=lba;slot->used=++cache_clock;slot->valid=true;
-    copy_sector(sector,slot->data);
+}
+enum block_result block_read_window(const struct block_device *device,uint64_t lba,void *sector,unsigned contiguous)
+{
+    if (!device || !device->read || !sector || !contiguous) { return BLOCK_ARGUMENT; }
+    if (lba>=device->sectors) { return BLOCK_RANGE; }
+    if (!device->cached) { return device->read(device->context,lba,sector); }
+    struct cache_entry *e=cache_find(device,lba);
+    if (e) { ++cache_hits;e->used=++cache_clock;copy_sector(sector,e->data);return BLOCK_OK; }
+    ++cache_misses;
+    unsigned count=1;
+    while (device->read_batch && count<contiguous && count<BLOCK_BATCH_SECTORS &&
+           count<device->sectors-lba && !cache_find(device,lba+count)) { ++count; }
+    if (count==1) {
+        enum block_result r=device->read(device->context,lba,sector);
+        if (r==BLOCK_OK) { remember(device,lba,sector); }
+        return r;
+    }
+    unsigned char data[BLOCK_BATCH_SECTORS*512];
+    enum block_result r=device->read_batch(device->context,lba,data,count);
+    if (r!=BLOCK_OK) { return r; }
+    ++read_ahead_batches;read_ahead_sectors+=count-1;
+    for (unsigned i=0;i<count;++i) { remember(device,lba+i,data+i*512); }
+    copy_sector(sector,data);
     return BLOCK_OK;
 }
+enum block_result block_read(const struct block_device *device,uint64_t lba,void *sector)
+{ return block_read_window(device,lba,sector,1); }
 enum block_result block_write(const struct block_device *device,uint64_t lba,const void *sector)
 {
     if (!device || !sector) { return BLOCK_ARGUMENT; }

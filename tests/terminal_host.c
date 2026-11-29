@@ -21,12 +21,27 @@ int main(void)
     CHECK(terminal_begin(&l,128));CHECK(terminal_feed(&l,'a')==TERM_ECHO);
     CHECK(terminal_feed(&l,CONSOLE_RX_ERROR)==TERM_RX_REJECT && l.done);
     CHECK(terminal_feed(&l,'\n')==TERM_NONE);
+    CHECK(terminal_begin(&l,16));terminal_feed(&l,'a');terminal_feed(&l,'c');
+    terminal_feed(&l,27);terminal_feed(&l,'[');
+    CHECK(terminal_feed(&l,'D')==TERM_REDRAW && l.cursor==1);
+    CHECK(terminal_feed(&l,'b')==TERM_REDRAW && !strcmp(l.bytes,"abc"));
+    CHECK(terminal_feed(&l,1)==TERM_REDRAW && l.cursor==0);
+    terminal_feed(&l,27);terminal_feed(&l,'[');terminal_feed(&l,'3');
+    CHECK(terminal_feed(&l,'~')==TERM_REDRAW && !strcmp(l.bytes,"bc"));
+    terminal_feed(&l,27);terminal_feed(&l,'O');CHECK(terminal_feed(&l,'F')==TERM_REDRAW && l.cursor==2);
+    terminal_feed(&l,27);terminal_feed(&l,'[');CHECK(terminal_feed(&l,'A')==TERM_UP);
+    terminal_feed(&l,27);terminal_feed(&l,'[');CHECK(terminal_feed(&l,'B')==TERM_DOWN);
+    CHECK(terminal_feed(&l,'\t')==TERM_COMPLETE && !l.done);
+    CHECK(terminal_feed(&l,CONSOLE_KEY_LEFT)==TERM_REDRAW && l.cursor==1);
+    CHECK(terminal_feed(&l,11)==TERM_REDRAW && !strcmp(l.bytes,"b"));
+    terminal_feed(&l,' ');terminal_feed(&l,'d');
+    CHECK(terminal_feed(&l,23)==TERM_REDRAW && !strcmp(l.bytes,"b "));
     unsigned seed=17;
     for (unsigned round=0;round<20000;++round) {
         unsigned cap=2+round%127;CHECK(terminal_begin(&l,cap));
         for (unsigned i=0;i<300;++i) {
             seed=seed*1664525+1013904223;int ch=(int)(seed>>24);struct terminal_line previous=l;
-            enum terminal_action a=terminal_feed(&l,ch);CHECK(l.length<cap && l.bytes[l.length]==0 && l.capacity==cap);
+            enum terminal_action a=terminal_feed(&l,ch);CHECK(l.cursor<=l.length && l.length<cap && l.bytes[l.length]==0 && l.capacity==cap);
             if (previous.done) { CHECK(a==TERM_NONE && !memcmp(&l,&previous,sizeof(l))); }
             if (a==TERM_LINE) { CHECK(!l.overflow && l.done); }if (a==TERM_REJECT) { CHECK(l.overflow && l.done); }
         }

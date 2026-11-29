@@ -14,6 +14,11 @@ $serial.WriteTimeout=1000
 $control=[Console]::TreatControlCAsInput
 $capture=$null
 $byte=New-Object byte[] 1
+$esc=[string][char]27
+$editKeys=@{
+    UpArrow="$esc[A";DownArrow="$esc[B";RightArrow="$esc[C";LeftArrow="$esc[D"
+    Home="$esc[H";End="$esc[F";Delete="$esc[3~"
+}
 try {
     $serial.Open()
     if ($Log) {
@@ -35,8 +40,14 @@ try {
         $key=[Console]::ReadKey($true)
         $character=[int]$key.KeyChar
         if ($character -eq 29) { break }
+        $sequence=$editKeys[$key.Key.ToString()]
+        if ($sequence) {
+            $serial.Write($sequence)
+            [Threading.Thread]::Sleep($CharacterDelayMs)
+            continue
+        }
         if ($key.Key -eq [ConsoleKey]::Enter) { $character=13 }
-        if ($character -in 3,4,8,9,13,21,127 -or ($character -ge 32 -and $character -le 126)) {
+        if ($character -in 1,3,4,5,8,9,11,13,21,23,127 -or ($character -ge 32 -and $character -le 126)) {
             $byte[0]=[byte]$character
             $serial.Write($byte,0,1)
             [Threading.Thread]::Sleep($CharacterDelayMs)

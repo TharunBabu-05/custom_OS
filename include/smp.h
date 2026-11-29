@@ -12,6 +12,7 @@ struct exception_frame;
 struct smp_worker;
 struct fp_state;
 struct app_args;
+struct app_environment;
 
 static inline struct smp_worker *smp_current_worker(void)
 {
@@ -36,8 +37,9 @@ struct smp_user_slice {
      * restore; fp_live means this CPU enabled EL0 access during the slice. */
     struct fp_state *fp;
     bool fp_used,fp_live;
-    /* Immutable for the slice: argv and cwd for worker-local ARG and GETCWD. */
+    /* Immutable for the slice, for worker-local ARG, GETCWD and ENV_ENTRY. */
     const struct app_args *args;
+    const struct app_environment *environment;
     const char *cwd;
     bool irq_ok;
 };

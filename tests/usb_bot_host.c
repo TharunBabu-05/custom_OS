@@ -78,10 +78,10 @@ static enum block_result transport(void *context,bool input,void *buffer,unsigne
             assert(length==8); putbe(p,m->mode==10 ? UINT32_MAX : 1023);
             putbe(p+4,m->mode==11 ? 4096 : 512); break;
         case 0x28:
-            assert(length==512 && m->cdb[7]==0 && m->cdb[8]==1);
+            assert(m->cdb[7]==0 && m->cdb[8]>0 && m->cdb[8]<=BLOCK_BATCH_SECTORS && length==m->cdb[8]*512u);
             m->lba=(uint32_t)m->cdb[2]<<24|(uint32_t)m->cdb[3]<<16|(uint32_t)m->cdb[4]<<8|m->cdb[5];
-            assert(m->lba<1024); ++m->reads;
-            for (unsigned i=0;i<512;++i) { p[i]=(unsigned char)(m->lba+i); }
+            assert(m->lba+m->cdb[8]<=1024); ++m->reads;
+            for (unsigned i=0;i<length;++i) { p[i]=(unsigned char)(m->lba+i/512+i%512); }
             if (m->writes) { memcpy(p,m->saved,512); }
             if (m->mode==3 || m->mode==4) { *actual=256; }
             break;
@@ -142,6 +142,19 @@ int main(void)
         }
     }
     puts("PASS: BOT read framing/opcode allowlist, SCSI identity/capacity/sense retry, read bounds, 601 reads, malformed/short CSW, tag/residue/status failures and no reuse after I/O errors");
+    {
+        struct mock m={0};struct usb_bot_io io={.transfer=transport,.context=&m};assert(usb_bot_attach(&bot,&io,&device));
+        device.cached=true;block_cache_reset();
+        assert(block_read_window(&device,100,sector,3)==BLOCK_OK && m.reads==1 && sector[0]==100);
+        assert(block_read(&device,101,sector)==BLOCK_OK && m.reads==1 && sector[0]==101);
+        assert(block_read(&device,102,sector)==BLOCK_OK && m.reads==1 && sector[0]==102);
+        struct block_cache_stats stats=block_cache_stats();assert(stats.read_ahead_batches==1 && stats.read_ahead_sectors==2);
+        assert(block_read_window(&device,1023,sector,3)==BLOCK_OK && m.reads==2 && m.cdb[8]==1);
+        assert(usb_bot_read_batch(&bot,1023,sector,2)==BLOCK_RANGE && bot.ready && m.reads==2);
+        block_cache_reset();m.mode=3;
+        assert(block_read_window(&device,100,sector,3)==BLOCK_IO && !block_cache_stats().valid);
+        puts("PASS: bounded three-sector BOT read-ahead, cache hits, end-of-disk clamp and failed batch isolation");
+    }
     for (unsigned mode=19;mode<=27;++mode) {
         struct mock m={.mode=mode};struct usb_bot_io io={.transfer=transport,.context=&m};assert(usb_bot_attach(&bot,&io,&device));
         unsigned before=m.commands;assert(block_write(&device,1024,sector)==BLOCK_RANGE && block_write(&device,0,NULL)==BLOCK_ARGUMENT && m.commands==before);

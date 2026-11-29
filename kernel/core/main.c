@@ -295,7 +295,7 @@ static void command(const char *line)
         console_write("Math tests cache PASS/FAIL until reboot; append ' force' to rerun.\n");
         console_write("pwd ls [path] cd [path] cat <path> mkdir <path> touch <path>\n");
         console_write("write <path> <text> rm <path> rmdir <path> fsinfo\n");
-        console_write("storageinit storageinfo storagetest sdinfo sdprobe sdtest sdscan [tail] wifi wifiinfo wifiprobe wifiinit wificores\n");
+        console_write("storageinit storageinfo storagetest storagebench sdinfo sdprobe sdtest sdscan [tail] wifi wifiinfo wifiprobe wifiinit wificores\n");
         console_write("wififiles (verify /boot assets) wifiload (upload/readback; radio CPU stays halted)\n");
         console_write("wifistart (release verified firmware; check shared memory; no connection yet)\n");
         console_write("wificontrol (F2/SDPCM and read-only firmware version queries)\n");
@@ -443,12 +443,12 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
         int input=console_getc();
         if (input==CONSOLE_NO_INPUT) { process_service_step(); }
         if (input==CONSOLE_NO_INPUT || input==4) { continue; }
-        unsigned previous=line.length;
+        unsigned previous=line.length,cursor=line.cursor;
         switch (terminal_feed(&line,input)) {
-        case TERM_NONE: case TERM_EOF: continue;
+        case TERM_NONE: case TERM_EOF: case TERM_UP: case TERM_DOWN: case TERM_COMPLETE: continue;
         case TERM_ECHO: console_putc((char)input);continue;
         case TERM_ERASE: console_write("\b \b");continue;
-        case TERM_CLEAR: while (previous--) { console_write("\b \b"); }continue;
+        case TERM_CLEAR: case TERM_REDRAW: terminal_redraw(&line,previous,cursor);continue;
         case TERM_CANCEL: console_write("^C\n");break;
         case TERM_REJECT: console_write("\nInput too long; command discarded.\n");break;
         case TERM_RX_REJECT: console_write("\nSerial receive error; input discarded.\n");break;

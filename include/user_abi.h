@@ -35,8 +35,14 @@ enum uos_syscall {
     UOS_SYS_POLICY_GET=92,UOS_SYS_POLICY_RESTRICT=93,UOS_SYS_SPAWN_LIMITED=94,
     UOS_SYS_SYSTEM_STATS=95,UOS_SYS_PROCESS_EVENTS=96,UOS_SYS_TIMER=97,UOS_SYS_TCP_SHUTDOWN=98,
     UOS_SYS_NET_STATS=99,UOS_SYS_SOCKET_INFO=100,UOS_SYS_VM_RESERVE=101,
-    UOS_SYS_TCP_LISTEN=102,UOS_SYS_TCP_ACCEPT=103
+    UOS_SYS_TCP_LISTEN=102,UOS_SYS_TCP_ACCEPT=103,
+    UOS_SYS_TIME_US=104,UOS_SYS_SLEEP_US=105,UOS_SYS_READLINE_EDIT=106
 };
+/* Optional shell-owned history and NUL-separated builtin names for the
+ * interactive editor. History uses 128-byte slots and a next-write index. */
+enum { UOS_LINE_HISTORY_MAX=16,UOS_LINE_COMMAND_MAX=256 };
+struct uos_line_options { uint64_t history,commands;uint32_t count,next,command_bytes,reserved; };
+_Static_assert(sizeof(struct uos_line_options)==32,"edit options ABI size");
 enum {
     UOS_SYSTEM_STATS_VERSION=1,
     UOS_SYSTEM_TIMER=1, UOS_SYSTEM_PMM=2, UOS_SYSTEM_HEAP=4, UOS_SYSTEM_HEAP_FAILED=8,
@@ -71,7 +77,7 @@ struct uos_entry { uint64_t bytes;uint32_t type,reserved;char name[32]; };
  * existing files are refused. Paths are relative to the spawning process. */
 struct uos_stdio { char input[256],output[256]; };
 _Static_assert(sizeof(struct uos_stdio)==512,"standard stream ABI size");
-enum { UOS_JOB_MAX=4,UOS_SPAWN_STDOUT_APPEND=1 };
+enum { UOS_JOB_MAX=4,UOS_SPAWN_STDOUT_APPEND=1,UOS_SPAWN_TIMEOUT_MAX=300 };
 enum { UOS_FILE=1,UOS_DIRECTORY=2 };
 _Static_assert(sizeof(struct uos_entry)==48,"directory ABI size");
 /* Private dynamic page arena, separate from the executable and stack. */

@@ -1,6 +1,7 @@
 /* Acceptance check for the EL0 C library subset (user/runtime/libc.c).
  * Segmented layout: uses initialized and zero-filled writable globals. */
 #include "libc.h"
+#include "user.h"
 
 static unsigned failures;
 static unsigned checks;
@@ -19,6 +20,31 @@ static void expect_format(const char *got,const char *want)
 }
 static int compare_int(const void *a,const void *b)
 { int x=*(const int *)a,y=*(const int *)b;return x<y ? -1 : x>y; }
+
+static bool check_streams(void)
+{
+    static const char path[]="/tmp/libcchk-stream";
+    char block[520];memset(block,'x',sizeof(block));block[515]='\n';
+    if (fopen(path,"q") || fopen("/boot/HELLO.ELF","w")) { return false; }
+    FILE *file=fopen(path,"wb");
+    if (!file) { return false; }
+    bool ok=fwrite(block,4,130,file)==130 && !ferror(file);
+    if (fclose(file)) { ok=false; }
+    file=fopen(path,"a");
+    if (!file) { return false; }
+    if (fputs("done\n",file) || ferror(file)) { ok=false; }
+    if (fclose(file)) { ok=false; }
+    file=fopen(path,"rb");
+    if (!file) { return false; }
+    if (!fgets(block,sizeof(block),file) || strlen(block)!=516 || block[515]!='\n') { ok=false; }
+    if (fread(block,2,4,file)!=4 || memcmp(block,"xxxxdone",8)) { ok=false; }
+    if (!fgets(block,sizeof(block),file) || strcmp(block,"\n") || feof(file)) { ok=false; }
+    if (fgets(block,sizeof(block),file) || !feof(file) || ferror(file)) { ok=false; }
+    if (fwrite(block,1,1,file) || !ferror(file)) { ok=false; }
+    clearerr(file);if (feof(file) || ferror(file)) { ok=false; }
+    if (fclose(file)) { ok=false; }
+    return !uos_remove(path,false) && ok;
+}
 
 int app_main(void)
 {
@@ -46,6 +72,7 @@ int app_main(void)
     expect(strtol("  -0x1fZ",&end,0)==-31 && *end=='Z',"strtol hex prefix");
     expect(strtol("0755",NULL,0)==493 && strtol("101",NULL,2)==5 && strtol("zz",NULL,36)==1295,"strtol bases");
     expect(strtoll("99999999999999999999",NULL,10)==9223372036854775807LL,"strtoll saturates");
+    expect(strtoll("-9223372036854775808",NULL,10)==INT64_MIN,"signed minimum parses exactly");
     expect(strtoul("-1",NULL,10)==~0UL && atoi("  +12abc")==12,"strtoul and atoi");
     expect(strtol("abc",&end,10)==0 && !strcmp(end,"abc"),"strtol no digits");
     /* Strings and ctype. */
@@ -91,7 +118,9 @@ int app_main(void)
     if (wide) { memset(wide,'=',699);wide[699]=0; }
     int printed=wide ? printf("%s\n",wide) : -1;
     expect(printed==700,"long printf");free(wide);
+    expect(check_streams(),"buffered file reads, write/append, EOF and error state");
     if (failures) { printf("FAIL: libc %u of %u checks failed\n",failures,checks);return 1; }
     printf("PASS: libc formatting, parsing, strings, ctype, qsort/bsearch and heap (%u checks).\n",checks);
+    puts("PASS: libc file streams.");
     return 0;
 }

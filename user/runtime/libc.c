@@ -130,7 +130,7 @@ static unsigned long long parse(const char *s,char **end,int base,bool *negative
 long long strtoll(const char *s,char **end,int base)
 {
     bool negative,overflow;unsigned long long v=parse(s,end,base,&negative,&overflow);
-    if (negative) { return overflow || v>(1ULL<<63) ? INT64_MIN : -(long long)v; }
+    if (negative) { return overflow || v>=(1ULL<<63) ? INT64_MIN : -(long long)v; }
     return overflow || v>(unsigned long long)INT64_MAX ? INT64_MAX : (long long)v;
 }
 unsigned long long strtoull(const char *s,char **end,int base)
@@ -367,3 +367,87 @@ int puts(const char *s)
     return uos_write("\n",1)<0 ? -1 : 0;
 }
 int putchar(int c) { char ch=(char)c;return uos_write(&ch,1)<0 ? -1 : (unsigned char)ch; }
+
+struct uos_file {
+    uint64_t handle;
+    unsigned at,end;
+    bool writable,eof,error;
+    unsigned char buffer[512];
+};
+FILE *fopen(const char *path,const char *mode)
+{
+    if (!path || !mode || !mode[0] || (mode[1] && (mode[1]!='b' || mode[2]))) { return NULL; }
+    unsigned flags;
+    switch (mode[0]) {
+    case 'r': flags=UOS_READ;break;
+    case 'w': flags=UOS_WRITE|UOS_CREATE|UOS_TRUNC;break;
+    case 'a': flags=UOS_WRITE|UOS_CREATE|UOS_APPEND;break;
+    default: return NULL;
+    }
+    FILE *file=calloc(1,sizeof(*file));
+    if (!file) { return NULL; }
+    int64_t handle=uos_open(path,flags|UOS_CLOEXEC);
+    if (handle<0) { free(file);return NULL; }
+    file->handle=(uint64_t)handle;file->writable=(flags&UOS_WRITE)!=0;return file;
+}
+int fclose(FILE *file)
+{
+    int result=uos_close(file->handle) ? -1 : 0;
+    free(file);return result;
+}
+static bool stream_ready(FILE *file)
+{
+    if (file->writable) { file->error=true;return false; }
+    if (file->at<file->end) { return true; }
+    if (file->eof) { return false; }
+    int64_t n=uos_read(file->handle,file->buffer,sizeof(file->buffer));
+    if (n<0) { file->error=true;return false; }
+    if (!n) { file->eof=true;return false; }
+    file->at=0;file->end=(unsigned)n;return true;
+}
+size_t fread(void *buffer,size_t size,size_t count,FILE *file)
+{
+    if (!size || !count) { return 0; }
+    if (count>SIZE_MAX/size) { file->error=true;return 0; }
+    size_t wanted=size*count,done=0;
+    while (done<wanted && stream_ready(file)) {
+        size_t n=file->end-file->at;
+        if (n>wanted-done) { n=wanted-done; }
+        memcpy((unsigned char *)buffer+done,file->buffer+file->at,n);
+        done+=n;file->at+=(unsigned)n;
+    }
+    return done/size;
+}
+size_t fwrite(const void *buffer,size_t size,size_t count,FILE *file)
+{
+    if (!size || !count) { return 0; }
+    if (!file->writable || count>SIZE_MAX/size) { file->error=true;return 0; }
+    size_t wanted=size*count,done=0;
+    while (done<wanted) {
+        size_t n=wanted-done;
+        if (n>512) { n=512; }
+        int64_t written=uos_write_file(file->handle,(const unsigned char *)buffer+done,n);
+        if (written>0) { done+=(size_t)written; }
+        if (written!=(int64_t)n) { file->error=true;break; }
+    }
+    return done/size;
+}
+char *fgets(char *buffer,int capacity,FILE *file)
+{
+    if (capacity<=0) { return NULL; }
+    int n=0;
+    while (n<capacity-1 && stream_ready(file)) {
+        char ch=(char)file->buffer[file->at++];buffer[n++]=ch;
+        if (ch=='\n') { break; }
+    }
+    if (!n && capacity>1) { return NULL; }
+    buffer[n]=0;return buffer;
+}
+int fputs(const char *text,FILE *file)
+{
+    size_t bytes=strlen(text);
+    return fwrite(text,1,bytes,file)==bytes ? 0 : -1;
+}
+int feof(FILE *file) { return file->eof; }
+int ferror(FILE *file) { return file->error; }
+void clearerr(FILE *file) { file->error=file->eof=false; }

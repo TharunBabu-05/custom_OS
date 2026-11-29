@@ -1,5 +1,31 @@
 # Phase 32 Storage and apps
 
+## Host v6 journal prototype
+
+`scripts/data-v6-journal.ps1` imports verified v4 or v5 backups or a host
+directory tree into a project-local `.v6img`. Each committed snapshot can
+hold up to 128 nodes, up to 256 KiB per file and just under 4 MiB in total.
+It uses eight rotating slots and flushes the payload before publishing the
+checksummed commit record. Inspection selects the newest valid snapshot
+and reports paths and file hashes. The host tests exercise both backup
+versions, slot wrap and fallback after corruption of the newest payload
+or its commit record.
+
+The Pi still mounts v1 through v5. Kernel mounting, live v6 updates and
+interrupted-write testing on physical spare media remain pending.
+
+The prototype starts with one 512-byte `OUROSJ06` superblock. Each of the
+eight 4 MiB slots begins with an `OUROSC06` commit sector. The commit stores
+a 64-bit generation at offset 8, the payload length at offset 16, the
+payload SHA-256 at offset 32 and a SHA-256 of bytes 0 through 63 at offset 64.
+Generation `g` occupies slot `(g - 1) % 8`. The payload is a sequence of
+records with a 16-bit path length, a 16-bit kind and a 32-bit byte length,
+followed by the relative ASCII path and file data. Integers are little-endian.
+Each directory has its own empty record. The writer invalidates the old
+slot header and flushes, writes and flushes the snapshot, then publishes
+and flushes the new commit sector. Recovery checks the surviving slots and
+validates every selected path, parent and file range.
+
 ## Serial console on Windows
 
 Close PuTTY to release COM3. From an interactive PowerShell or Windows
