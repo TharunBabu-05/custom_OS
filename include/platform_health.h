@@ -11,10 +11,10 @@ struct pi5_health {
 struct pi5_health pi5_health_discover(const void *dtb, size_t bytes);
 bool pi5_temperature(uint32_t status, int32_t *millicelsius);
 
-enum pi5_property { PI5_THROTTLED, PI5_RTC_TIME, PI5_RTC_ALARM, PI5_RTC_ALARM_ENABLE };
+enum pi5_property { PI5_THROTTLED, PI5_RTC_TIME, PI5_RTC_ALARM, PI5_RTC_ALARM_PENDING, PI5_RTC_ALARM_ENABLE };
 enum pi5_reply {
     PI5_REPLY_OK, PI5_REPLY_BUSY, PI5_REPLY_TIMEOUT, PI5_REPLY_MISMATCH,
-    PI5_REPLY_REJECTED, PI5_REPLY_INVALID, PI5_REPLY_BLOCKED
+    PI5_REPLY_REJECTED, PI5_REPLY_INVALID, PI5_REPLY_BLOCKED, PI5_REPLY_ALARM_ACTIVE, PI5_REPLY_ALARM_TIME
 };
 enum { PI5_MESSAGE_WORDS = 8 };
 struct pi5_mailbox {
@@ -33,5 +33,10 @@ enum pi5_reply pi5_property_read(struct pi5_mailbox *, const struct pi5_mailbox_
                                uintptr_t base, uint64_t timeout_ticks, enum pi5_property, uint32_t *);
 enum pi5_reply pi5_rtc_set_time(struct pi5_mailbox *, const struct pi5_mailbox_io *,
                                uintptr_t base, uint64_t timeout_ticks, uint32_t seconds, uint32_t *verified);
+enum pi5_reply pi5_rtc_arm_alarm(struct pi5_mailbox *, const struct pi5_mailbox_io *,
+                                uintptr_t base, uint64_t timeout_ticks, uint32_t seconds,
+                                bool relative, uint32_t *verified);
+enum pi5_reply pi5_rtc_disable_alarm(struct pi5_mailbox *, const struct pi5_mailbox_io *,
+                                    uintptr_t base, uint64_t timeout_ticks);
 bool platform_health_command(const char *line, const void *dtb, bool pi5);
 #endif

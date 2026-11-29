@@ -166,6 +166,32 @@ static int notify(void)
     return 0;
 }
 
+static int microsecond_timers(void)
+{
+    int64_t handle=uos_timer_open(),start=uos_time_us();
+    CHECK(handle>0 && start>0);
+    uint64_t timer=(uint64_t)handle;
+    struct uos_timer_info_us us;
+    struct uos_timer_info ms;
+    CHECK(!uos_timer_arm_us(timer,500000,1350));
+    CHECK(!uos_timer_info_us(timer,&us) && us.interval_us==1350 && !us.pending);
+    CHECK(us.deadline_us>=(uint64_t)start+500000);
+    CHECK(!uos_timer_info(timer,&ms) && ms.deadline_ms==(us.deadline_us+999)/1000 && ms.interval_ms==2);
+    CHECK(uos_timer_arm_us(timer,0,0)==UOS_ERROR);
+    CHECK(uos_timer_info_us(timer,0)==UOS_EFAULT);
+
+    start=uos_time_us();
+    CHECK(start>0);
+    uint64_t target=(uint64_t)start+75500;
+    CHECK(!uos_timer_arm_at_us(timer,target,0));
+    CHECK(wait_timer(timer,WAIT_MS,UOS_EVENT_READ));
+    CHECK(uos_time_us()>=(int64_t)target);
+    uint64_t count;
+    CHECK(!uos_timer_read(timer,&count) && count==1 && !uos_timer_close(timer));
+    uos_puts("PASS: microsecond timer arms, exact deadlines, millisecond compatibility and expiry.\n");
+    return 0;
+}
+
 static int active_deadlines(void)
 {
     struct app_args args={0};
@@ -211,6 +237,7 @@ int app_main(void)
     if (argc==1) { return check(); }
     if (argc>=2 && uos_arg(1,mode,sizeof(mode))>0) {
         if (argc==2 && same(mode,"notify")) { return notify(); }
+        if (argc==2 && same(mode,"micro")) { return microsecond_timers(); }
         if (argc==2 && same(mode,"active")) { return active_deadlines(); }
         if (argc==2 && same(mode,"clock")) {
             int64_t start=uos_time_us();
@@ -241,6 +268,6 @@ int app_main(void)
             }
         }
     }
-    uos_puts("Usage: tmrchk [clock | active | notify | once <1..1000>]\n");
+    uos_puts("Usage: tmrchk [clock | active | notify | micro | once <1..1000>]\n");
     return 2;
 }

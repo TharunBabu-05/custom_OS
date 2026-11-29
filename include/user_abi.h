@@ -220,13 +220,17 @@ _Static_assert(sizeof(struct uos_net_stats)==216,"network statistics ABI size");
 _Static_assert(sizeof(struct uos_socket_info)==40,"socket information ABI size");
 enum {
     UOS_TIMER_OPEN=1,UOS_TIMER_ARM_REL,UOS_TIMER_ARM_ABS,UOS_TIMER_DISARM,
-    UOS_TIMER_INFO,UOS_TIMER_READ,UOS_TIMER_CLOSE,UOS_TIMER_NOTIFY
+    UOS_TIMER_INFO,UOS_TIMER_READ,UOS_TIMER_CLOSE,UOS_TIMER_NOTIFY,
+    UOS_TIMER_ARM_REL_US,UOS_TIMER_ARM_ABS_US,UOS_TIMER_INFO_US
 };
 enum { UOS_TIMER_MAX=64,UOS_TIMER_OWNER_MAX=8,UOS_TIMER_MAX_MS=3600000 };
 /* Times are milliseconds in the UOS_SYS_TIME_MS clock domain. A zero
  * deadline means disarmed. An interval of zero selects a one-shot. */
 struct uos_timer_info { uint64_t deadline_ms,interval_ms,pending; };
 _Static_assert(sizeof(struct uos_timer_info)==24,"timer object ABI size");
+/* The same timer can also be queried in the UOS_SYS_TIME_US clock domain. */
+struct uos_timer_info_us { uint64_t deadline_us,interval_us,pending; };
+_Static_assert(sizeof(struct uos_timer_info_us)==24,"microsecond timer object ABI size");
 enum { UOS_SIGINT=2,UOS_SIGUSR1=10,UOS_SIGALRM=14,UOS_SIGTERM=15 };
 enum { UOS_STOP_EXIT=1,UOS_STOP_FAULT,UOS_STOP_TIMEOUT,UOS_STOP_SIGNAL,UOS_STOP_KERNEL };
 enum { UOS_PROCESS_EVENT_VERSION=1,UOS_PROCESS_EVENT_ROWS=8 };

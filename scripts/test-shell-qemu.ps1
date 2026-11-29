@@ -453,13 +453,15 @@ if ($UserTimers) {
                 'appexec /boot/TMRCHK.ELF once 75','deadlineinfo',
                 @{Text='apprun /boot/TMRCHK.ELF /boot/TMRCHK.ELF';Delay=2100},
                 'timerobjects','appshell',
-                @{Text='tmrchk';Delay=1500},'tmrchk once 75 | cat','tmrchk notify','tmrchk fault','bg 1 /boot/TMRCHK.ELF hold',
+                @{Text='tmrchk';Delay=1500},'tmrchk once 75 | cat','tmrchk notify','tmrchk micro','tmrchk fault',
+                'bg 1 /boot/TMRCHK.ELF hold',
                 @{Text='waitall';Delay=1500},'exit','timerobjects',
                 'svc start -n timers /boot/TMRCHK.ELF hold','timerobjects',
                 'svc restart timers','timerobjects','svc stop timers','timerobjects',
                 'deadlineinfo',@{Text='timertest';Delay=1000},'proclog','fileinfo','storagetest','datacheck','pwd','halt'
             ) @('PASS: user timers, event waits, ownership and exec cleanup.',
                 'PASS: timer alarm interrupts sleep, wakes signal wait and preserves the expiry count.',
+                'PASS: microsecond timer arms, exact deadlines, millisecond compatibility and expiry.',
                 'sleep complete','timer fired elapsed_ms=','pipeline exit=0','child exit=125','exit=124',
                 'PASS: periodic timer IRQs delivered',
                 'Service started.','Service restarted.','reason=fault code=125',
@@ -884,7 +886,8 @@ if ($PlatformHealth) {
         Copy-Item -LiteralPath $source -Destination $disk
         try {
             Session $disk $name $case[0] $case[1] @('exit','datacheck','utc','platforminfo','therminfo','powerinfo','rtcinfo',
-                'rtcsync','rtcalarm','rtcset 2026-11-24T00:00:00Z',
+                'rtcsync','rtcalarm','rtcalarm +120','rtcalarm set 2026-11-30T00:00:00Z','rtcalarm off',
+                'rtcset 2026-11-24T00:00:00Z',
                 'devlist','devinfo /pl011@9000000','devinfo /does-not-exist','rp1info','rp1msiinfo','rp1dmatest','ethprobe','ethprobe reset','ethup','ethdown','ethrecover','ethloop','etharp','ethping','ethudpup','ethtcpup',
                 'ethaddr','ethaddr ip','ethaddr 192.0.2.6/30','ethstatus','ethstats','ethdhcp','ethdhcp up','ethdhcp cancel','ethdhcp wait','ethdhcp renew','ethlease',
                 'pcieinfo','pcieinfo rp1','pciewin','pciewin rp1',
@@ -920,7 +923,9 @@ if ($PlatformHealth) {
                 $log -notmatch '(?m)^> gpioinfo 28\r?\nUsage: gpioinfo <BCM GPIO 0\.\.27>\r?$') {
                 throw "$name rejected valid GPIO 27 or accepted GPIO 28"
             }
-            foreach ($command in @('platforminfo','therminfo','powerinfo','rtcinfo','rtcsync','rtcalarm','rtcset 2026-11-24T00:00:00Z')) {
+            foreach ($command in @('platforminfo','therminfo','powerinfo','rtcinfo','rtcsync','rtcalarm',
+                                   'rtcalarm +120','rtcalarm set 2026-11-30T00:00:00Z','rtcalarm off',
+                                   'rtcset 2026-11-24T00:00:00Z')) {
                 if (!$log.Contains("> $command`r`nPlatform health: requires Raspberry Pi 5.")) { throw "Missing $command refusal" }
             }
             if ([regex]::Matches($log,'UTC unset\. Use utc set').Count -ne 2 -or

@@ -135,10 +135,16 @@ static inline int64_t uos_timer_arm(uint64_t timer,uint64_t delay_ms,uint64_t in
 { return uos_call4(UOS_SYS_TIMER,UOS_TIMER_ARM_REL,timer,delay_ms,interval_ms); }
 static inline int64_t uos_timer_arm_at(uint64_t timer,uint64_t deadline_ms,uint64_t interval_ms)
 { return uos_call4(UOS_SYS_TIMER,UOS_TIMER_ARM_ABS,timer,deadline_ms,interval_ms); }
+static inline int64_t uos_timer_arm_us(uint64_t timer,uint64_t delay_us,uint64_t interval_us)
+{ return uos_call4(UOS_SYS_TIMER,UOS_TIMER_ARM_REL_US,timer,delay_us,interval_us); }
+static inline int64_t uos_timer_arm_at_us(uint64_t timer,uint64_t deadline_us,uint64_t interval_us)
+{ return uos_call4(UOS_SYS_TIMER,UOS_TIMER_ARM_ABS_US,timer,deadline_us,interval_us); }
 static inline int64_t uos_timer_disarm(uint64_t timer)
 { return uos_call2(UOS_SYS_TIMER,UOS_TIMER_DISARM,timer); }
 static inline int64_t uos_timer_info(uint64_t timer,struct uos_timer_info *out)
 { return uos_call4(UOS_SYS_TIMER,UOS_TIMER_INFO,timer,(uintptr_t)out,0); }
+static inline int64_t uos_timer_info_us(uint64_t timer,struct uos_timer_info_us *out)
+{ return uos_call4(UOS_SYS_TIMER,UOS_TIMER_INFO_US,timer,(uintptr_t)out,0); }
 static inline int64_t uos_timer_read(uint64_t timer,uint64_t *pending)
 { return uos_call4(UOS_SYS_TIMER,UOS_TIMER_READ,timer,(uintptr_t)pending,0); }
 static inline int64_t uos_timer_close(uint64_t timer)

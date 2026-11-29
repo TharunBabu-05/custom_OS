@@ -1100,8 +1100,10 @@ sectors in one CMD18 PIO transfer with automatic CMD12. `sdbatch tail`
 reads the last eight sectors. Each hash should match its corresponding
 `sdscan` result. Both commands report transfer counter ticks and frequency.
 The diagnostic uses legacy card timing. The native model covers head and
-tail reads, a latched removal, and Auto CMD12 failure. Physical Pi
-verification of CMD18 is pending.
+tail reads, a latched removal, and Auto CMD12 failure. The Pi produced
+matching CMD17 and CMD18 hashes at both ends of the card, and rejected a
+scan after card removal.
+[Pi capture](../proofs/pi5-timer-deadlines-and-sd-2026-11-29.txt)
 
 ```powershell
 $pkg = 'build/rpi5-header/OurOS-Pi5-header-phase17-sd-tail-boot-update.zip'
@@ -1665,9 +1667,18 @@ counts and addresses. USB readback passed, eight claims remained, and
 | --- | --- |
 | `rtcset <YYYY-MM-DDTHH:MM:SSZ>` | Sets the hardware RTC and verifies it with a separate readback. Accepted values run from 2000-01-01 through 2106-02-07T06:28:15Z. |
 | `rtcsync` | Explicitly imports the RTC into the current OurOS UTC clock. UTC reports `source=rtc` and retains the existing 24-hour freshness limit and backward-time check. |
-| `rtcalarm` | Reads the firmware alarm timestamp and enable state. |
+| `rtcalarm` | Reads the firmware alarm timestamp, enable state, and pending flag. |
+| `rtcalarm +SECONDS` or `rtcalarm set <UTC>` | Sets a future RTC alarm and checks the timestamp and enable register. An enabled alarm stays in place until explicitly disabled. |
+| `rtcalarm off` | Disables the alarm, checks the enable register, and clears the pending flag. |
 | `powerinfo` | Shows the raw word and current and historical undervoltage, frequency capping, throttling, and soft temperature limit flags. |
 | `poweroff` | Stops the network worker, flushes mounted `/data`, quiesces storage, and requests a firmware halt on Pi or PSCI system off on QEMU. |
+
+For a wake test, arm an alarm before using `poweroff` and keep the Pi
+connected to its power supply. The Raspberry Pi documentation specifies
+`POWER_OFF_ON_HALT=1` and `WAKE_ON_GPIO=0` for the low-power wake test.
+Firmware mailbox alarm behavior is covered by the host model. A physical
+wake from OurOS still needs confirmation.
+[Raspberry Pi RTC reference](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#real-time-clock-rtc)
 
 The RTC write and software UTC import are separate operator actions.
 Alarm setup and wake testing are later work. The Pi's off state depends

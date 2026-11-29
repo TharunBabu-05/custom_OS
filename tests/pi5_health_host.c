@@ -5,13 +5,15 @@
 #include <string.h>
 
 enum reply { VALID, SHORT_RTC, NO_REPLY, WRONG_ADDRESS, BAD_LENGTH, BAD_SELECTOR, REFUSED, UNSUPPORTED,
-             STALE_TIME, READ_TIMEOUT, ENABLE_FLAGS, SET_ACK, SHORT_ZERO_SELECTOR, ZERO_SELECTOR };
+             STALE_TIME, READ_TIMEOUT, ENABLE_FLAGS, SET_ACK, SHORT_ZERO_SELECTOR, ZERO_SELECTOR,
+             STALE_ALARM, STALE_ENABLE, ENABLE_TIMEOUT };
 static _Alignas(16) uint32_t message[PI5_MESSAGE_WORDS];
 static struct pi5_mailbox mailbox={.message=message,.bus_address=0xc0080000};
 static enum reply mode;
 static bool pending, tx_full, frozen_counter;
 static unsigned writes, barriers, reads;
-static uint32_t rtc_time=1795341600;
+static uint32_t rtc_time=1795341600,alarm_time=1796000000,alarm_enabled=1,alarm_pending;
+static unsigned alarm_mutations;
 static uint64_t count;
 
 static uint32_t read_reg(uintptr_t base, unsigned offset)
@@ -35,11 +37,12 @@ static void write_reg(uintptr_t base, unsigned offset, uint32_t word)
     assert(barriers>0 && message[1]==0 && message[4]==0);
     bool set=message[2]==0x38087,rtc=set || message[2]==0x30087;
     unsigned selector=message[5];
-    assert((!selector || (rtc && !set && (selector==1 || selector==3))) && (set || !message[6]));
+    assert((rtc ? selector<=3 : selector==0) && (set || !message[6]));
     assert(message[2]==0x30046 || rtc);
     assert(message[3]==(rtc ? 8u : 4u) && message[0]==(rtc ? 32u : 28u) && message[rtc ? 7 : 6]==0);
     ++writes;
-    if (mode==NO_REPLY || mode==WRONG_ADDRESS || (mode==READ_TIMEOUT && !set)) {
+    if (mode==NO_REPLY || mode==WRONG_ADDRESS || (mode==READ_TIMEOUT && !set) ||
+        (mode==ENABLE_TIMEOUT && !set && selector==3 && alarm_enabled)) {
         pending=mode==WRONG_ADDRESS;
         return;
     }
@@ -52,8 +55,19 @@ static void write_reg(uintptr_t base, unsigned offset, uint32_t word)
     if (rtc) {
         message[5]=mode==BAD_SELECTOR ? selector^1 : selector;
         if (mode==SHORT_ZERO_SELECTOR || mode==ZERO_SELECTOR) { message[5]=0; }
-        if (set && mode!=STALE_TIME && mode!=REFUSED && mode!=UNSUPPORTED) { rtc_time=message[6]; }
-        if (!set) { message[6]=selector==3 ? (mode==ENABLE_FLAGS ? 2 : 1) : selector==1 ? 1796000000 : rtc_time; }
+        if (set && mode!=REFUSED && mode!=UNSUPPORTED) {
+            if (!selector && mode!=STALE_TIME) { rtc_time=message[6]; }
+            if (selector) { ++alarm_mutations; }
+            if (selector==1 && mode!=STALE_ALARM) { alarm_time=message[6]; }
+            if (selector==2) { assert(message[6]==1);alarm_pending=0; }
+            if (selector==3) { assert(message[6]<=1);alarm_enabled=message[6]; }
+        }
+        if (!set) {
+            const uint32_t registers[]={rtc_time,alarm_time,alarm_pending,alarm_enabled};
+            message[6]=registers[selector];
+            if (selector==3 && mode==ENABLE_FLAGS) { message[6]=2; }
+            if (selector==3 && mode==STALE_ENABLE) { message[6]=0; }
+        }
     } else {
         message[5]=0x10001;
     }
@@ -142,6 +156,38 @@ static void clock_test(void)
     assert(pi5_rtc_set_time(&mailbox,&io,0x1000,4,1796000100,&value)==PI5_REPLY_BLOCKED && writes==before+5);
 }
 
+static void alarm_test(void)
+{
+    mailbox.blocked=false;mode=SET_ACK;
+    uint32_t value=42;
+    const uint32_t now=rtc_time;
+    assert(pi5_rtc_arm_alarm(&mailbox,&io,0x1000,4,now,false,&value)==PI5_REPLY_ALARM_TIME);
+    assert(pi5_rtc_arm_alarm(&mailbox,&io,0x1000,4,UINT32_MAX,true,&value)==PI5_REPLY_ALARM_TIME);
+    assert(pi5_rtc_arm_alarm(&mailbox,&io,0x1000,4,60,true,&value)==PI5_REPLY_ALARM_ACTIVE);
+    assert(value==42 && !alarm_mutations && alarm_enabled);
+
+    alarm_pending=1;
+    assert(pi5_rtc_disable_alarm(&mailbox,&io,0x1000,4)==PI5_REPLY_OK && !alarm_enabled && !alarm_pending);
+    assert(pi5_rtc_arm_alarm(&mailbox,&io,0x1000,4,60,true,&value)==PI5_REPLY_OK);
+    assert(value==now+60 && value==alarm_time && alarm_enabled);
+    assert(pi5_property_read(&mailbox,&io,0x1000,4,PI5_RTC_ALARM_PENDING,&value)==PI5_REPLY_OK && !value);
+    assert(pi5_rtc_disable_alarm(&mailbox,&io,0x1000,4)==PI5_REPLY_OK);
+    assert(pi5_rtc_arm_alarm(&mailbox,&io,0x1000,4,now+90,false,&value)==PI5_REPLY_OK && value==now+90);
+    assert(pi5_rtc_disable_alarm(&mailbox,&io,0x1000,4)==PI5_REPLY_OK);
+
+    mode=STALE_ALARM;
+    assert(pi5_rtc_arm_alarm(&mailbox,&io,0x1000,4,60,true,&value)==PI5_REPLY_INVALID);
+    assert(!alarm_enabled && value==now+90);
+    mode=STALE_ENABLE;
+    assert(pi5_rtc_arm_alarm(&mailbox,&io,0x1000,4,60,true,&value)==PI5_REPLY_INVALID);
+    assert(!alarm_enabled && !alarm_pending && value==now+90);
+    mode=ENABLE_TIMEOUT;
+    assert(pi5_rtc_arm_alarm(&mailbox,&io,0x1000,4,60,true,&value)==PI5_REPLY_TIMEOUT);
+    assert(mailbox.blocked && alarm_enabled && value==now+90);
+    unsigned before=writes;
+    assert(pi5_rtc_disable_alarm(&mailbox,&io,0x1000,4)==PI5_REPLY_BLOCKED && writes==before);
+}
+
 int main(int argc,char **argv)
 {
     assert(argc==2);
@@ -179,7 +225,9 @@ int main(int argc,char **argv)
     assert(pi5_temperature((1u<<10)|840,&temperature) && temperature==-12000);
     mailbox_test();
     clock_test();
+    alarm_test();
     puts("PASS: Pi 5 health DT wiring, thermal conversion, mailbox reply validation and bounded recovery.");
     puts("PASS: RTC SET readback, short alarm replies, date/enable validation, stale reads and timeout retention.");
+    puts("PASS: alarm arm, pending clear, disable, active alarm preservation and failed readback recovery.");
     return 0;
 }

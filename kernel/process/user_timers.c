@@ -5,7 +5,7 @@ _Static_assert(UOS_TIMER_MAX==(1u<<TIMER_SLOT_BITS),"timer handle slot layout");
 _Static_assert(UOS_TIMER_MAX<=64,"notification mask width");
 struct timer_slot {
     uint64_t token,owner;
-    struct uos_timer_info info;
+    struct uos_timer_info_us info;
     unsigned heap_position; /* One-based, zero means disarmed. */
     bool notify;
 };
@@ -16,8 +16,8 @@ static uint64_t sequence,notify_pending;
 
 static bool earlier(const struct timer_slot *a,const struct timer_slot *b)
 {
-    return a->info.deadline_ms<b->info.deadline_ms ||
-        (a->info.deadline_ms==b->info.deadline_ms && a->token<b->token);
+    return a->info.deadline_us<b->info.deadline_us ||
+        (a->info.deadline_us==b->info.deadline_us && a->token<b->token);
 }
 
 static void place(unsigned at,struct timer_slot *slot)
@@ -59,7 +59,7 @@ static void disarm(struct timer_slot *slot)
 {
     remove_deadline(slot);
     notify_pending&=~(1ULL<<(slot-timers));
-    slot->info=(struct uos_timer_info){0};
+    slot->info=(struct uos_timer_info_us){0};
 }
 
 static struct timer_slot *find(uint64_t owner,uint64_t token)
@@ -88,16 +88,16 @@ int64_t user_timer_arm(uint64_t owner,uint64_t token,uint64_t now,uint64_t value
 {
     struct timer_slot *slot=find(owner,token);
     if (!slot) { return UOS_EBADF; }
-    if (!value || interval>UOS_TIMER_MAX_MS) { return UOS_ERROR; }
+    if (!value || interval>1000ULL*UOS_TIMER_MAX_MS) { return UOS_ERROR; }
     uint64_t deadline=value;
     if (absolute) {
-        if (value>now && value-now>UOS_TIMER_MAX_MS) { return UOS_ERROR; }
+        if (value>now && value-now>1000ULL*UOS_TIMER_MAX_MS) { return UOS_ERROR; }
     } else {
-        if (value>UOS_TIMER_MAX_MS || value>UINT64_MAX-now) { return UOS_ERROR; }
+        if (value>1000ULL*UOS_TIMER_MAX_MS || value>UINT64_MAX-now) { return UOS_ERROR; }
         deadline=now+value;
     }
     disarm(slot);
-    slot->info=(struct uos_timer_info){.deadline_ms=deadline,.interval_ms=interval};
+    slot->info=(struct uos_timer_info_us){.deadline_us=deadline,.interval_us=interval};
     sift_up(armed++,slot);
     return 0;
 }
@@ -112,20 +112,20 @@ int64_t user_timer_disarm(uint64_t owner,uint64_t token)
 
 static void update(struct timer_slot *slot,uint64_t now)
 {
-    struct uos_timer_info *timer=&slot->info;
-    if (!timer->deadline_ms || now<timer->deadline_ms) { return; }
+    struct uos_timer_info_us *timer=&slot->info;
+    if (!timer->deadline_us || now<timer->deadline_us) { return; }
     remove_deadline(slot);
     if (slot->notify) { notify_pending|=1ULL<<(slot-timers); }
-    uint64_t elapsed=now-timer->deadline_ms,period=timer->interval_ms;
+    uint64_t elapsed=now-timer->deadline_us,period=timer->interval_us;
     uint64_t count=period ? 1+elapsed/period : 1;
     if (count>UINT64_MAX-timer->pending) { timer->pending=UINT64_MAX; }
     else { timer->pending+=count; }
     uint64_t advance=period ? period-elapsed%period : 0;
-    timer->deadline_ms=advance && advance<=UINT64_MAX-now ? now+advance : 0;
-    if (timer->deadline_ms) { sift_up(armed++,slot); }
+    timer->deadline_us=advance && advance<=UINT64_MAX-now ? now+advance : 0;
+    if (timer->deadline_us) { sift_up(armed++,slot); }
 }
 
-int64_t user_timer_info(uint64_t owner,uint64_t token,uint64_t now,struct uos_timer_info *out)
+int64_t user_timer_info(uint64_t owner,uint64_t token,uint64_t now,struct uos_timer_info_us *out)
 {
     struct timer_slot *slot=find(owner,token);
     if (!slot) { return UOS_EBADF; }
@@ -164,11 +164,11 @@ int64_t user_timer_notify(uint64_t owner,uint64_t token,bool enabled)
 }
 
 uint64_t user_timers_next_deadline(void)
-{ return armed ? deadline_heap[0]->info.deadline_ms : 0; }
+{ return armed ? deadline_heap[0]->info.deadline_us : 0; }
 
 void user_timers_expire(uint64_t now,void (*notify)(uint64_t owner))
 {
-    while (armed && deadline_heap[0]->info.deadline_ms<=now) { update(deadline_heap[0],now); }
+    while (armed && deadline_heap[0]->info.deadline_us<=now) { update(deadline_heap[0],now); }
     while (notify && notify_pending) {
         unsigned i=(unsigned)__builtin_ctzll(notify_pending);
         notify_pending&=notify_pending-1;

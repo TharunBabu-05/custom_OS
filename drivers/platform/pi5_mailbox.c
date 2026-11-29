@@ -17,7 +17,7 @@ static enum pi5_reply transfer(struct pi5_mailbox *mailbox,const struct pi5_mail
     }
 
     const bool rtc=property!=PI5_THROTTLED;
-    const uint32_t selector=property==PI5_RTC_ALARM_ENABLE ? 3 : property==PI5_RTC_ALARM;
+    const uint32_t selector=rtc ? (uint32_t)(property-PI5_RTC_TIME) : 0;
     const uint32_t tag=rtc ? (set ? 0x38087 : 0x30087) : 0x30046;
     const uint32_t value_bytes=rtc ? 8 : 4;
     const uint32_t end=5+value_bytes/4;
@@ -59,8 +59,7 @@ static enum pi5_reply transfer(struct pi5_mailbox *mailbox,const struct pi5_mail
             (reply_bytes!=value_bytes && !short_reply) || message[end] ||
             (rtc && returned_selector!=selector && !omitted_selector)) { return PI5_REPLY_INVALID; }
         uint32_t value=mailbox->reply_value;
-        /* The firmware alarm-enable field uses bit 0. */
-        if (property==PI5_RTC_ALARM_ENABLE) { value&=1; }
+        if (property==PI5_RTC_ALARM_ENABLE || property==PI5_RTC_ALARM_PENDING) { value&=1; }
         if (result) { *result=value; }
         return PI5_REPLY_OK;
     }
@@ -88,5 +87,55 @@ enum pi5_reply pi5_rtc_set_time(struct pi5_mailbox *mailbox,const struct pi5_mai
     /* Allow the hardware clock to advance while the two requests complete. */
     if (readback<seconds || readback-seconds>2) { return PI5_REPLY_INVALID; }
     *verified=readback;
+    return PI5_REPLY_OK;
+}
+
+static enum pi5_reply set_and_check(struct pi5_mailbox *mailbox,const struct pi5_mailbox_io *io,
+                                    uintptr_t base,uint64_t timeout,enum pi5_property property,uint32_t value)
+{
+    enum pi5_reply reply=transfer(mailbox,io,base,timeout,property,true,value,NULL);
+    if (reply!=PI5_REPLY_OK) { return reply; }
+    uint32_t readback;
+    reply=pi5_property_read(mailbox,io,base,timeout,property,&readback);
+    return reply==PI5_REPLY_OK && readback!=value ? PI5_REPLY_INVALID : reply;
+}
+
+enum pi5_reply pi5_rtc_disable_alarm(struct pi5_mailbox *mailbox,const struct pi5_mailbox_io *io,
+                                    uintptr_t base,uint64_t timeout)
+{
+    enum pi5_reply reply=set_and_check(mailbox,io,base,timeout,PI5_RTC_ALARM_ENABLE,0);
+    if (reply!=PI5_REPLY_OK) { return reply; }
+    return transfer(mailbox,io,base,timeout,PI5_RTC_ALARM_PENDING,true,1,NULL);
+}
+
+enum pi5_reply pi5_rtc_arm_alarm(struct pi5_mailbox *mailbox,const struct pi5_mailbox_io *io,
+                                uintptr_t base,uint64_t timeout,uint32_t seconds,bool relative,uint32_t *verified)
+{
+    if (!seconds || !verified) { return PI5_REPLY_INVALID; }
+    uint32_t now,enabled;
+    enum pi5_reply reply=pi5_property_read(mailbox,io,base,timeout,PI5_RTC_TIME,&now);
+    if (reply!=PI5_REPLY_OK) { return reply; }
+    if (now<UTC_FIRST_SET || (relative ? seconds>UINT32_MAX-now : seconds<=now)) {
+        return PI5_REPLY_ALARM_TIME;
+    }
+    uint32_t target=relative ? now+seconds : seconds;
+    reply=pi5_property_read(mailbox,io,base,timeout,PI5_RTC_ALARM_ENABLE,&enabled);
+    if (reply!=PI5_REPLY_OK) { return reply; }
+    if (enabled) { return PI5_REPLY_ALARM_ACTIVE; }
+
+    reply=transfer(mailbox,io,base,timeout,PI5_RTC_ALARM_PENDING,true,1,NULL);
+    if (reply!=PI5_REPLY_OK) { return reply; }
+    reply=set_and_check(mailbox,io,base,timeout,PI5_RTC_ALARM,target);
+    if (reply!=PI5_REPLY_OK) { return reply; }
+    reply=pi5_property_read(mailbox,io,base,timeout,PI5_RTC_TIME,&now);
+    if (reply!=PI5_REPLY_OK) { return reply; }
+    if (now>=target) { return PI5_REPLY_ALARM_TIME; }
+    reply=set_and_check(mailbox,io,base,timeout,PI5_RTC_ALARM_ENABLE,1);
+    if (reply!=PI5_REPLY_OK) {
+        /* An unverified enable may have reached the PMIC. */
+        if (!mailbox->blocked) { (void)pi5_rtc_disable_alarm(mailbox,io,base,timeout); }
+        return reply;
+    }
+    *verified=target;
     return PI5_REPLY_OK;
 }

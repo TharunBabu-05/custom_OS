@@ -1,0 +1,44 @@
+Pi 5 header UART capture excerpt from the timer-deadlines boot update.
+The microSD card was removed before the final sdscan.
+
+user:/$ run /boot/TMRCHK.ELF notify
+PASS: timer alarm interrupts sleep, wakes signal wait and preserves the expiry count.
+child exit=0
+user:/$ run /boot/TMRCHK.ELF active
+EL0 timeout test: infinite user loop.
+Active sleep 1500 us, longest sample us=1526
+PASS: microsecond sleeps completed while another EL0 process ran.
+child exit=0
+user:/$ exit
+EL0 processes: limit=8; private writable pages; timer preempts users only; runs=1 switches=20 preemptions=8 yields=0 idle_waits=10546 terminal=yes budget_seconds=unlimited children_started=3 children_reaped=3 last_child_code=0 cleanup=restored
+Pipelines: started=0 completed=0 written=0 read=0 reader_waits=0 writer_waits=0 left_exit=0 right_exit=0
+FP/SIMD: boot_cpu_first_use=0 saves=0 loads=0 (worker slices save per slice)
+process=0 path=/boot/SHELL.ELF state=exited code=0 syscalls=31 dispatches=7 sleeps=0 wakes=0 input_lines=3 execs=0 heap_live_pages=0 heap_peak_pages=1 heap_allocations=1 heap_free_calls=1
+App resources restored; monitor ready.
+Kernel monitor ready. Type help.
+> timerobjects
+Timer objects: 0/64
+> deadlineinfo
+Idle deadlines arms=3 expiries=3 cancels=0 suppressed_ticks=0 max_late_counter_ticks=67 counter_hz=54000000
+Active deadlines arms=26 expiries=8 before_tick=8 max_late_counter_ticks=112
+> fileinfo
+Open files: 0/16; shared readers or one writer; task-owned kernel handles
+> datacheck
+Mounted /data bank=0 generation=11
+bank=0 status=valid generation=11 matches_mounted=yes
+bank=1 status=valid generation=10
+> sdscan
+PASS: read-only microSD sectors=125173760 lba=0 read=8 fnv1a32=0x000000005a670174
+SD transfer cmd=17 ticks=4630127 counter_hz=54000000
+> sdbatch
+PASS: read-only microSD sectors=125173760 lba=0 read=8 fnv1a32=0x000000005a670174
+SD transfer cmd=18 ticks=4511138 counter_hz=54000000
+> sdscan tail
+PASS: read-only microSD sectors=125173760 lba=125173752 read=8 fnv1a32=0x0000000076efddc5
+SD transfer cmd=17 ticks=4628224 counter_hz=54000000
+> sdbatch tail
+PASS: read-only microSD sectors=125173760 lba=125173752 read=8 fnv1a32=0x0000000076efddc5
+SD transfer cmd=18 ticks=4511406 counter_hz=54000000
+> sdscan
+sdtest: no card detected.
+>

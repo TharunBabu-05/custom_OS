@@ -8,8 +8,12 @@ by that process. A failed image load keeps its timers.
 
 The runtime exposes `uos_timer_open`, `uos_timer_arm`, `uos_timer_arm_at`,
 `uos_timer_info`, `uos_timer_read`, `uos_timer_disarm`, and `uos_timer_close`
-through syscall 97. Relative delays are in milliseconds. Absolute
-deadlines use the same clock as `uos_time_ms`. Future deadlines can be up
+through syscall 97. The original operations use milliseconds and
+`uos_time_ms`. `uos_timer_arm_us`, `uos_timer_arm_at_us`, and
+`uos_timer_info_us` use microseconds and `uos_time_us`. Both APIs
+operate on the same handles. A millisecond query rounds fractional
+milliseconds up, including the interval of a timer armed in microseconds.
+Future deadlines can be up
 to one hour ahead. A past absolute deadline becomes ready immediately.
 An interval of zero gives a one-shot timer. A positive interval of up
 to one hour repeats at the scheduled cadence. Missed periods accumulate
@@ -33,8 +37,9 @@ delay yields. Wakeup latency still depends on scheduling and interrupt load.
 On the boot CPU, the scheduler also arms the physical timer for the
 earliest process deadline while foreground EL0 work is runnable. This
 includes sleeps, timed waits, process budgets, and the earliest armed timer
-from a deadline heap. A deadline interrupt refreshes waiters and can
-dispatch a newly runnable task. Periodic scheduling still uses a 100 Hz tick.
+from a deadline heap. The comparison rounds up to a counter tick.
+A deadline interrupt refreshes waiters and can dispatch a newly runnable
+task. Periodic scheduling still uses a 100 Hz tick.
 `deadlineinfo` reports active comparator selections, expiries, expiries
 handled before the next periodic tick and maximum interrupt lateness in
 counter ticks separately from idle deadline statistics.
@@ -47,6 +52,8 @@ maximum includes dispatch delays and depends on hardware and load.
 
 `run /boot/TMRCHK.ELF notify` checks sleep interruption, signal wait,
 retention of the unread expiration count, and disabling notifications.
+`run /boot/TMRCHK.ELF micro` checks relative and absolute microsecond
+arms, expiration, and compatibility with the original timer queries.
 
 ## Pi 5 acceptance
 
@@ -54,7 +61,7 @@ Power off the Pi and connect its boot pendrive. From the project directory
 in Windows PowerShell, preview and apply the update.
 
 ```powershell
-$pkg = 'build/rpi5-header/OurOS-Pi5-header-timer-deadlines-boot-update.zip'
+$pkg = 'build/rpi5-header/OurOS-Pi5-header-rtc-alarms-boot-update.zip'
 $volumes = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.VolumeLabel -eq 'OUROSBOOT' })
 if ($volumes.Count -ne 1) { throw 'Connect exactly one OUROSBOOT pendrive.' }
 $boot = $volumes[0].Name
@@ -71,6 +78,7 @@ prompt before sending the next line.
 tmrchk
 tmrchk once 75 | cat
 tmrchk notify
+tmrchk micro
 tmrchk fault
 bg 1 /boot/TMRCHK.ELF hold
 waitall
@@ -106,3 +114,7 @@ Both profiles returned to zero timers after service shutdown.
 The Pi measured 75 ms for the one-shot. The service ran with one timer
 before and after restart and released it at shutdown.
 [Phase 50 Pi capture](../proofs/pi5-user-timers-2026-11-26.txt)
+
+The [deadline and microSD capture](../proofs/pi5-timer-deadlines-and-sd-2026-11-29.txt)
+records alarm delivery, eight early deadline IRQs, and zero timers after
+the apps exited.

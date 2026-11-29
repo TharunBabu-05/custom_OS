@@ -152,6 +152,8 @@ static void zero(void *p,size_t n) { volatile unsigned char *d=p;while (n--) { *
 static void copy(void *d,const void *s,size_t n) { unsigned char *a=d;const unsigned char *b=s;while (n--) { *a++=*b++; } }
 static uint64_t ticks_ms(uint64_t ticks,uint64_t hz)
 { return hz ? (ticks/hz)*1000+(ticks%hz)*1000/hz : 0; }
+static uint64_t ticks_us(uint64_t ticks,uint64_t hz)
+{ return hz ? (ticks/hz)*1000000+(ticks%hz)*1000000/hz : 0; }
 static void close_sockets(uint64_t owner)
 { udp_close_owner(owner);tcp_close_owner(owner,ticks_ms(timer_ticks(),timer_frequency())); }
 static size_t length(const char *s) { size_t n=0;while (s[n]) { ++n; }return n; }
@@ -1486,8 +1488,8 @@ static unsigned event_ready(struct process *p,const struct uos_event *event,uint
     }
     case UOS_EVENT_SIGNAL:return p->pending_signals ? UOS_EVENT_READ : 0;
     case UOS_EVENT_TIMER: {
-        struct uos_timer_info timer;
-        if (user_timer_info(p->owner,object,ticks_ms(now,timer_frequency()),&timer)) {
+        struct uos_timer_info_us timer;
+        if (user_timer_info(p->owner,object,ticks_us(now,timer_frequency()),&timer)) {
             return UOS_EVENT_HANGUP;
         }
         return timer.pending ? UOS_EVENT_READ : 0;
@@ -1724,7 +1726,7 @@ static void service_refresh(uint64_t now)
 static void refresh(void)
 {
     uint64_t now=timer_ticks();bool expired=budget_seconds && now-started>=timer_frequency()*budget_seconds;
-    user_timers_expire(ticks_ms(now,timer_frequency()),timer_signal);
+    user_timers_expire(ticks_us(now,timer_frequency()),timer_signal);
     if (!service_slice) { terminal_deadlines(now); }
     unsigned first=service_slice ? PROCESS_LIMIT : 0,slots=scheduled_slots();
     for (unsigned i=first;i<slots;++i) {
@@ -1764,11 +1766,11 @@ static bool network_checkpoint;
 static uint64_t earlier_deadline(uint64_t current_deadline,uint64_t candidate)
 { return candidate && (!current_deadline || candidate<current_deadline) ? candidate : current_deadline; }
 
-static uint64_t timer_deadline_ticks(uint64_t ms,uint64_t hz)
+static uint64_t timer_deadline_ticks(uint64_t us,uint64_t hz)
 {
-    if (!ms || !hz || hz>(UINT64_MAX-999)/1000) { return 0; }
-    uint64_t fraction=((ms%1000)*hz+999)/1000;
-    return ms/1000>(UINT64_MAX-fraction)/hz ? 0 : (ms/1000)*hz+fraction;
+    if (!us || !hz || hz>(UINT64_MAX-999999)/1000000) { return 0; }
+    uint64_t fraction=((us%1000000)*hz+999999)/1000000;
+    return us/1000000>(UINT64_MAX-fraction)/hz ? 0 : (us/1000000)*hz+fraction;
 }
 
 static uint64_t next_process_deadline(void)
@@ -2102,7 +2104,7 @@ static int64_t descriptor_call(struct process *p,struct exception_frame *f)
 static int64_t timer_call(struct process *p,const struct exception_frame *f)
 {
     uint64_t operation=f->x[0],token=f->x[1],argument=f->x[2];
-    uint64_t now=ticks_ms(timer_ticks(),timer_frequency());
+    uint64_t now=ticks_us(timer_ticks(),timer_frequency());
     user_timers_expire(now,timer_signal);
     switch (operation) {
     case UOS_TIMER_OPEN:return user_timer_open(p->owner);
@@ -2110,13 +2112,23 @@ static int64_t timer_call(struct process *p,const struct exception_frame *f)
     case UOS_TIMER_DISARM:return user_timer_disarm(p->owner,token);
     case UOS_TIMER_NOTIFY:return argument<=1 ? user_timer_notify(p->owner,token,argument!=0) : UOS_ERROR;
     case UOS_TIMER_ARM_REL:case UOS_TIMER_ARM_ABS:
-        return user_timer_arm(p->owner,token,now,argument,f->x[3],operation==UOS_TIMER_ARM_ABS);
-    case UOS_TIMER_INFO: {
-        struct uos_timer_info info;
+        if (argument>UINT64_MAX/1000 || f->x[3]>UOS_TIMER_MAX_MS) { return UOS_ERROR; }
+        return user_timer_arm(p->owner,token,now-now%1000,argument*1000,f->x[3]*1000,
+                              operation==UOS_TIMER_ARM_ABS);
+    case UOS_TIMER_ARM_REL_US:case UOS_TIMER_ARM_ABS_US:
+        return user_timer_arm(p->owner,token,now,argument,f->x[3],operation==UOS_TIMER_ARM_ABS_US);
+    case UOS_TIMER_INFO:case UOS_TIMER_INFO_US: {
+        struct uos_timer_info_us info;
         if (!user_range(p,argument,sizeof(info),true)) { return UOS_EFAULT; }
         int64_t status=user_timer_info(p->owner,token,now,&info);
-        if (!status) { user_copy(p,argument,&info,sizeof(info),true); }
-        return status;
+        if (status) { return status; }
+        if (operation==UOS_TIMER_INFO_US) { user_copy(p,argument,&info,sizeof(info),true); }
+        else {
+            struct uos_timer_info ms={info.deadline_us/1000+(info.deadline_us%1000!=0),
+                                      info.interval_us/1000+(info.interval_us%1000!=0),info.pending};
+            user_copy(p,argument,&ms,sizeof(ms),true);
+        }
+        return 0;
     }
     case UOS_TIMER_READ: {
         uint64_t count;
@@ -2144,7 +2156,7 @@ static unsigned scalar_syscall(struct exception_frame *f,uint64_t pid,unsigned a
         if (!frequency || frequency>UINT32_MAX || count/frequency>=(uint64_t)INT64_MAX/1000000) {
             f->x[0]=(uint64_t)UOS_ERROR;
         } else {
-            f->x[0]=count/frequency*1000000+count%frequency*1000000/frequency;
+            f->x[0]=ticks_us(count,frequency);
         }
         return SCALAR_TIME;
     }
@@ -3030,12 +3042,12 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
             return p->status==READY || schedule(f,false);
         }
         if (f->x[8]==UOS_SYS_EVENT_WAIT) {
-            user_timers_expire(ticks_ms(timer_ticks(),timer_frequency()),timer_signal);
+            user_timers_expire(ticks_us(timer_ticks(),timer_frequency()),timer_signal);
             f->x[0]=(uint64_t)event_call(p,f);
             return p->status==READY || schedule(f,false);
         }
         if (f->x[8]==UOS_SYS_SIGNAL_SEND || f->x[8]==UOS_SYS_SIGNAL_WAIT) {
-            user_timers_expire(ticks_ms(timer_ticks(),timer_frequency()),timer_signal);
+            user_timers_expire(ticks_us(timer_ticks(),timer_frequency()),timer_signal);
             f->x[0]=(uint64_t)signal_call(p,f);
             return p->status==READY || schedule(f,false);
         }
