@@ -6,7 +6,8 @@
 
 enum reply { VALID, SHORT_RTC, NO_REPLY, WRONG_ADDRESS, BAD_LENGTH, BAD_SELECTOR, REFUSED, UNSUPPORTED,
              STALE_TIME, READ_TIMEOUT, ENABLE_FLAGS, SET_ACK, SHORT_ZERO_SELECTOR, ZERO_SELECTOR,
-             STALE_ALARM, STALE_ENABLE, ENABLE_TIMEOUT, STICKY_PENDING };
+             STALE_ALARM, STALE_ENABLE, ENABLE_TIMEOUT, STICKY_PENDING,
+             SET_SHORT_ZERO_SELECTOR, SET_ACK_NO_PAYLOAD, SET_WRONG_SELECTOR, SET_NO_EFFECT };
 static _Alignas(16) uint32_t message[PI5_MESSAGE_WORDS];
 static struct pi5_mailbox mailbox={.message=message,.bus_address=0xc0080000};
 static enum reply mode;
@@ -49,13 +50,16 @@ static void write_reg(uintptr_t base, unsigned offset, uint32_t word)
     message[1]=mode==REFUSED ? 0x80000001 : 0x80000000;
     uint32_t reply_bytes=message[3];
     if (mode==SHORT_RTC || mode==SHORT_ZERO_SELECTOR) { reply_bytes=4; }
-    if (mode==SET_ACK && set) { reply_bytes=0; }
+    if (mode==SET_SHORT_ZERO_SELECTOR && set) { reply_bytes=4; }
+    if ((mode==SET_ACK || mode==SET_ACK_NO_PAYLOAD) && set) { reply_bytes=0; }
     if (mode==BAD_LENGTH) { reply_bytes=3; }
     message[4]=mode==UNSUPPORTED ? 0 : 0x80000000 | reply_bytes;
     if (rtc) {
         message[5]=mode==BAD_SELECTOR ? selector^1 : selector;
         if (mode==SHORT_ZERO_SELECTOR || mode==ZERO_SELECTOR) { message[5]=0; }
-        if (set && mode!=REFUSED && mode!=UNSUPPORTED) {
+        if (set && mode==SET_SHORT_ZERO_SELECTOR) { message[5]=0; }
+        if (set && (mode==SET_ACK_NO_PAYLOAD || mode==SET_WRONG_SELECTOR)) { message[5]=4; }
+        if (set && mode!=REFUSED && mode!=UNSUPPORTED && mode!=SET_NO_EFFECT && mode!=SET_WRONG_SELECTOR) {
             if (!selector && mode!=STALE_TIME) { rtc_time=message[6]; }
             if (selector) { ++alarm_mutations; }
             if (selector==1 && mode!=STALE_ALARM) { alarm_time=message[6]; }
@@ -183,20 +187,31 @@ static void alarm_test(void)
     assert(pi5_rtc_disable_alarm(&mailbox,&io,0x1000,4)==PI5_REPLY_INVALID && !alarm_enabled);
     assert(pi5_rtc_arm_alarm(&mailbox,&io,0x1000,4,60,true,&value)==PI5_REPLY_INVALID);
     assert(!alarm_enabled && alarm_pending && alarm_time==94 && value==94);
-    mode=SET_ACK;
+    mode=SET_SHORT_ZERO_SELECTOR;
     assert(pi5_rtc_arm_alarm(&mailbox,&io,0x1000,4,60,true,&value)==PI5_REPLY_OK);
     assert(value==now+60 && value==alarm_time && alarm_enabled);
     assert(pi5_property_read(&mailbox,&io,0x1000,4,PI5_RTC_ALARM_PENDING,&value)==PI5_REPLY_OK && !value);
     assert(pi5_rtc_disable_alarm(&mailbox,&io,0x1000,4)==PI5_REPLY_OK);
+    mode=SET_ACK_NO_PAYLOAD;
     assert(pi5_rtc_arm_alarm(&mailbox,&io,0x1000,4,now+90,false,&value)==PI5_REPLY_OK && value==now+90);
     assert(pi5_rtc_disable_alarm(&mailbox,&io,0x1000,4)==PI5_REPLY_OK);
 
+    mode=SET_WRONG_SELECTOR;
+    assert(pi5_rtc_arm_alarm(&mailbox,&io,0x1000,4,60,true,&value)==PI5_REPLY_INVALID);
+    assert(mailbox.trace.received && mailbox.trace.set && mailbox.trace.property==PI5_RTC_ALARM_PENDING);
+    assert(mailbox.trace.selector==4 && mailbox.trace.tag_status==0x80000008 && !alarm_enabled);
+    mode=SET_NO_EFFECT;
+    assert(pi5_rtc_arm_alarm(&mailbox,&io,0x1000,4,60,true,&value)==PI5_REPLY_INVALID);
+    assert(mailbox.trace.readback_mismatch && mailbox.trace.property==PI5_RTC_ALARM && !alarm_enabled);
+    assert(mailbox.trace.expected==now+60 && mailbox.trace.value==now+90 && value==now+90);
     mode=STALE_ALARM;
     assert(pi5_rtc_arm_alarm(&mailbox,&io,0x1000,4,60,true,&value)==PI5_REPLY_INVALID);
     assert(!alarm_enabled && value==now+90);
     mode=STALE_ENABLE;
     assert(pi5_rtc_arm_alarm(&mailbox,&io,0x1000,4,60,true,&value)==PI5_REPLY_INVALID);
     assert(!alarm_enabled && !alarm_pending && value==now+90);
+    assert(mailbox.trace.readback_mismatch && mailbox.trace.property==PI5_RTC_ALARM_ENABLE);
+    assert(!mailbox.trace.set && mailbox.trace.expected==1 && !mailbox.trace.value);
     mode=ENABLE_TIMEOUT;
     assert(pi5_rtc_arm_alarm(&mailbox,&io,0x1000,4,60,true,&value)==PI5_REPLY_TIMEOUT);
     assert(mailbox.blocked && alarm_enabled && value==now+90);
@@ -245,5 +260,6 @@ int main(int argc,char **argv)
     puts("PASS: Pi 5 health DT wiring, thermal conversion, mailbox reply validation and bounded recovery.");
     puts("PASS: RTC SET readback, short alarm replies, date/enable validation, stale reads and timeout retention.");
     puts("PASS: relative alarm with unset UTC, absolute guard, pending readback, disable and failure recovery.");
+    puts("PASS: empty and short RTC SET responses, rejection of wrong selectors, and independent register readback.");
     return 0;
 }

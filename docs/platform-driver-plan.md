@@ -1670,7 +1670,7 @@ counts and addresses. USB readback passed, eight claims remained, and
 | `rtcalarm` | Reads the firmware alarm timestamp, enable state, and pending flag. |
 | `rtcalarm +SECONDS` | Arms an alarm relative to the running RTC counter, including when UTC is unset. |
 | `rtcalarm set <UTC>` | Arms an absolute alarm after the RTC clock has been set. Both arm commands verify the timestamp and enable flag and preserve an existing enabled alarm. |
-| `rtcalarm wait [SECONDS]` | Waits for the hardware pending flag for up to 30 seconds by default. The range is 1 to 300 seconds. Ctrl+C ends the wait and leaves the alarm armed. |
+| `rtcalarm wait [SECONDS]` | Waits for the hardware pending flag for up to 30 seconds by default. The range is 1 to 300 seconds. If the wait expires, it reports whether the RTC reached the alarm timestamp. Ctrl+C ends the wait and leaves the alarm armed. |
 | `rtcalarm off` | Disables the alarm, clears the pending flag, and verifies both registers. |
 | `powerinfo` | Shows the raw word and current and historical undervoltage, frequency capping, throttling, and soft temperature limit flags. |
 | `poweroff` | Stops the network worker, flushes mounted `/data`, quiesces storage, and requests a firmware halt on Pi or PSCI system off on QEMU. |
@@ -1687,6 +1687,15 @@ notification tests, then reported zero allocated timer objects. It read
 the RTC 34 seconds into its initial epoch, with the alarm disabled and
 the pending flag clear. The next hardware check can use `rtcalarm +10`,
 `rtcalarm wait 20`, and `rtcalarm off` with the RTC at that epoch.
+
+A later Pi capture read the RTC at 24 seconds. Both arm and disable
+reported an invalid mailbox response. RTC writes now accept
+acknowledgements without a selector echo, and successful commands still
+require independent readback. Failures report the register, mailbox
+response, and expected value where applicable. The host model covers
+short acknowledgements, wrong selectors, and acknowledgements where the
+register fails to change.
+[Firmware property interface](https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface)
 
 The RTC write and software UTC import are separate operator actions.
 Alarm setup and wake testing are later work. The Pi's off state depends

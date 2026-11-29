@@ -95,11 +95,20 @@ static bool firmware_property(uintptr_t base,enum pi5_property property,enum rtc
         console_write(operation==RTC_READ ? "Firmware query: " :
                       operation==RTC_SET_CLOCK ? "RTC set unverified: " : "RTC alarm change unverified: ");
         console_write(failure[reply]); console_write(".\n");
-        if (reply==PI5_REPLY_INVALID && operation==RTC_READ && property>=PI5_RTC_ALARM) {
-            console_write("RTC alarm register="); console_u64(property-PI5_RTC_TIME);
-            console_write(" reply_bytes="); console_u64(mailbox.reply_length);
-            console_write(" selector="); console_hex(mailbox.reply_selector);
-            console_write(" value="); console_hex(mailbox.reply_value); console_write("\n");
+        const struct pi5_mailbox_trace *trace=&mailbox.trace;
+        if ((reply==PI5_REPLY_INVALID || reply==PI5_REPLY_REJECTED) && trace->received) {
+            console_write(trace->set ? "Mailbox SET" : "Mailbox GET");
+            if (trace->property!=PI5_THROTTLED) {
+                console_write(" RTC register=");console_u64(trace->property-PI5_RTC_TIME);
+            }
+            console_write(" status=");console_hex(trace->status);
+            console_write(" tag_status=");console_hex(trace->tag_status);
+            console_write(" selector=");console_hex(trace->selector);
+            console_write(" value=");console_hex(trace->value);
+            if (trace->set || trace->readback_mismatch) {
+                console_write(" expected=");console_hex(trace->expected);
+            }
+            console_write("\n");
         }
         return false;
     }
@@ -143,11 +152,12 @@ static void rtc_alarm_wait(uintptr_t base,uint64_t seconds)
         console_write("RTC alarm wait requires a working timer.\n");
         return;
     }
-    uint32_t pending,enabled;
+    uint32_t pending,enabled,target;
+    if (!firmware_property(base,PI5_RTC_ALARM_ENABLE,RTC_READ,0,&enabled)) { return; }
     if (!firmware_property(base,PI5_RTC_ALARM_PENDING,RTC_READ,0,&pending)) { return; }
     if (pending) { console_write("RTC alarm pending=yes\n");return; }
-    if (!firmware_property(base,PI5_RTC_ALARM_ENABLE,RTC_READ,0,&enabled)) { return; }
     if (!enabled) { console_write("RTC alarm wait: no alarm enabled.\n");return; }
+    if (!firmware_property(base,PI5_RTC_ALARM,RTC_READ,0,&target)) { return; }
 
     console_write("Waiting for the RTC alarm. Ctrl+C returns to the monitor.\n");
     uint64_t start=timer_ticks(),last=start;
@@ -157,7 +167,16 @@ static void rtc_alarm_wait(uintptr_t base,uint64_t seconds)
         if (now-last>=hz/10 || now-start>=hz*seconds) {
             if (!firmware_property(base,PI5_RTC_ALARM_PENDING,RTC_READ,0,&pending)) { return; }
             if (pending) { console_write("RTC alarm pending=yes\n");return; }
-            if (now-start>=hz*seconds) { console_write("RTC alarm wait timed out.\n");return; }
+            if (now-start>=hz*seconds) {
+                uint32_t rtc_now;
+                if (firmware_property(base,PI5_RTC_TIME,RTC_READ,0,&rtc_now)) {
+                    console_write(rtc_now>=target ? "RTC alarm time reached, pending flag still clear." :
+                                                   "RTC alarm wait timed out before the alarm time.");
+                    console_write(" rtc=");console_u64(rtc_now);
+                    console_write(" alarm=");console_u64(target);console_write("\n");
+                }
+                return;
+            }
             last=now;
         }
         irq_run_deferred();

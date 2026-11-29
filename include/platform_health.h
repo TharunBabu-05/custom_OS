@@ -17,11 +17,16 @@ enum pi5_reply {
     PI5_REPLY_REJECTED, PI5_REPLY_INVALID, PI5_REPLY_BLOCKED, PI5_REPLY_ALARM_ACTIVE, PI5_REPLY_ALARM_TIME
 };
 enum { PI5_MESSAGE_WORDS = 8 };
+struct pi5_mailbox_trace {
+    enum pi5_property property;
+    bool set, received, readback_mismatch;
+    uint32_t status, tag_status, selector, value, expected;
+};
 struct pi5_mailbox {
     volatile uint32_t *message;
     uint32_t bus_address;
     bool blocked;
-    uint32_t reply_length,reply_selector,reply_value;
+    struct pi5_mailbox_trace trace;
 };
 struct pi5_mailbox_io {
     uint32_t (*read)(uintptr_t base, unsigned offset);
