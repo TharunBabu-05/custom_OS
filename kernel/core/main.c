@@ -245,7 +245,7 @@ static void command(const char *line)
         console_write("smpqueue [jobs]  smplock\n");
         console_write("smpmem [rounds]  smpmeminfo\n");
         console_write("platforminfo therminfo powerinfo rtcinfo rtcset <UTC> rtcsync\n");
-        console_write("rtcalarm [off | +SECONDS | set <UTC>]\n");
+        console_write("rtcalarm [off | wait [SECONDS] | +SECONDS | set <UTC>]\n");
         console_write("devlist [DT path|alias] | devinfo <DT path|alias> (device tree)\n");
         console_write("mediainfo (device-tree media controllers)\n");
         console_write("resinfo (active hardware resource claims)\n");

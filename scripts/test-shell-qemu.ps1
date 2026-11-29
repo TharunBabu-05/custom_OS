@@ -886,7 +886,7 @@ if ($PlatformHealth) {
         Copy-Item -LiteralPath $source -Destination $disk
         try {
             Session $disk $name $case[0] $case[1] @('exit','datacheck','utc','platforminfo','therminfo','powerinfo','rtcinfo',
-                'rtcsync','rtcalarm','rtcalarm +120','rtcalarm set 2026-11-30T00:00:00Z','rtcalarm off',
+                'rtcsync','rtcalarm','rtcalarm +120','rtcalarm set 2026-11-30T00:00:00Z','rtcalarm wait 20','rtcalarm off',
                 'rtcset 2026-11-24T00:00:00Z',
                 'devlist','devinfo /pl011@9000000','devinfo /does-not-exist','rp1info','rp1msiinfo','rp1dmatest','ethprobe','ethprobe reset','ethup','ethdown','ethrecover','ethloop','etharp','ethping','ethudpup','ethtcpup',
                 'ethaddr','ethaddr ip','ethaddr 192.0.2.6/30','ethstatus','ethstats','ethdhcp','ethdhcp up','ethdhcp cancel','ethdhcp wait','ethdhcp renew','ethlease',
@@ -924,7 +924,7 @@ if ($PlatformHealth) {
                 throw "$name rejected valid GPIO 27 or accepted GPIO 28"
             }
             foreach ($command in @('platforminfo','therminfo','powerinfo','rtcinfo','rtcsync','rtcalarm',
-                                   'rtcalarm +120','rtcalarm set 2026-11-30T00:00:00Z','rtcalarm off',
+                                   'rtcalarm +120','rtcalarm set 2026-11-30T00:00:00Z','rtcalarm wait 20','rtcalarm off',
                                    'rtcset 2026-11-24T00:00:00Z')) {
                 if (!$log.Contains("> $command`r`nPlatform health: requires Raspberry Pi 5.")) { throw "Missing $command refusal" }
             }

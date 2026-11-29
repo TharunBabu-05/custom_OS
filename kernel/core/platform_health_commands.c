@@ -1,7 +1,10 @@
 #include "console.h"
 #include "cpu.h"
+#include "irq.h"
 #include "mmu.h"
+#include "network_worker.h"
 #include "platform_health.h"
+#include "process.h"
 #include "trust_time.h"
 
 static _Alignas(16) volatile uint32_t message[PI5_MESSAGE_WORDS];
@@ -87,7 +90,7 @@ static bool firmware_property(uintptr_t base,enum pi5_property property,enum rtc
             [PI5_REPLY_INVALID]="invalid request or response",
             [PI5_REPLY_BLOCKED]="disabled until reboot",
             [PI5_REPLY_ALARM_ACTIVE]="an alarm is already enabled; use rtcalarm off to replace it",
-            [PI5_REPLY_ALARM_TIME]="set the RTC clock and specify a future time in the RTC range"
+            [PI5_REPLY_ALARM_TIME]="deadline must be in the future and within the RTC range. Absolute alarms require a set RTC clock"
         };
         console_write(operation==RTC_READ ? "Firmware query: " :
                       operation==RTC_SET_CLOCK ? "RTC set unverified: " : "RTC alarm change unverified: ");
@@ -133,6 +136,38 @@ static bool parse_seconds(const char *text,uint64_t *value)
     return !*text && n;
 }
 
+static void rtc_alarm_wait(uintptr_t base,uint64_t seconds)
+{
+    uint64_t hz=timer_frequency();
+    if (hz<10 || hz>UINT64_MAX/seconds || !irq_timer_running()) {
+        console_write("RTC alarm wait requires a working timer.\n");
+        return;
+    }
+    uint32_t pending,enabled;
+    if (!firmware_property(base,PI5_RTC_ALARM_PENDING,RTC_READ,0,&pending)) { return; }
+    if (pending) { console_write("RTC alarm pending=yes\n");return; }
+    if (!firmware_property(base,PI5_RTC_ALARM_ENABLE,RTC_READ,0,&enabled)) { return; }
+    if (!enabled) { console_write("RTC alarm wait: no alarm enabled.\n");return; }
+
+    console_write("Waiting for the RTC alarm. Ctrl+C returns to the monitor.\n");
+    uint64_t start=timer_ticks(),last=start;
+    while (irq_timer_running()) {
+        if (console_getc()==3) { console_write("RTC alarm wait interrupted.\n");return; }
+        uint64_t now=timer_ticks();
+        if (now-last>=hz/10 || now-start>=hz*seconds) {
+            if (!firmware_property(base,PI5_RTC_ALARM_PENDING,RTC_READ,0,&pending)) { return; }
+            if (pending) { console_write("RTC alarm pending=yes\n");return; }
+            if (now-start>=hz*seconds) { console_write("RTC alarm wait timed out.\n");return; }
+            last=now;
+        }
+        irq_run_deferred();
+        network_worker_service();
+        process_service_step();
+        if (irq_timer_running()) { __asm__ volatile("wfi" ::: "memory"); }
+    }
+    console_write("RTC alarm wait stopped because the timer stopped.\n");
+}
+
 static void rtc_alarm_command(uintptr_t base,const char *line)
 {
     uint32_t value,enabled;
@@ -149,6 +184,13 @@ static void rtc_alarm_command(uintptr_t base,const char *line)
         }
         return;
     }
+    if (equal(line," wait") || prefix(line," wait ")) {
+        uint64_t seconds=30;
+        if (line[5] && (!parse_seconds(line+6,&seconds) || seconds>300)) {
+            console_write("Usage: rtcalarm wait [1..300]\n");
+        } else { rtc_alarm_wait(base,seconds); }
+        return;
+    }
     if (equal(line," off")) {
         if (firmware_property(base,PI5_RTC_ALARM_ENABLE,RTC_DISABLE,0,NULL)) {
             console_write("RTC alarm disabled and pending cleared.\n");
@@ -159,7 +201,7 @@ static void rtc_alarm_command(uintptr_t base,const char *line)
     bool relative=prefix(line," +");
     if (!(relative ? parse_seconds(line+2,&seconds) :
           prefix(line," set ") && utc_parse(line+5,&seconds) && seconds>=UTC_FIRST_SET && seconds<=UINT32_MAX)) {
-        console_write("Usage: rtcalarm [off | +SECONDS | set YYYY-MM-DDTHH:MM:SSZ]\n");
+        console_write("Usage: rtcalarm [off | wait [SECONDS] | +SECONDS | set YYYY-MM-DDTHH:MM:SSZ]\n");
         return;
     }
     if (firmware_property(base,PI5_RTC_ALARM,relative ? RTC_ARM_REL : RTC_ARM,(uint32_t)seconds,&value)) {
@@ -204,6 +246,9 @@ bool platform_health_command(const char *line, const void *dtb, bool pi5)
             else { (void)system_utc_set(value,true); }
         } else {
             show_rtc(set ? "RTC set verified unix_seconds=" : "RTC unix_seconds=",value);
+            if (value<UTC_FIRST_SET) {
+                console_write("RTC UTC unset. Relative alarms can use the running RTC counter.\n");
+            }
         }
     }
     return true;

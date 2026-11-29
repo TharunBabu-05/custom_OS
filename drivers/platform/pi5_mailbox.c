@@ -100,12 +100,21 @@ static enum pi5_reply set_and_check(struct pi5_mailbox *mailbox,const struct pi5
     return reply==PI5_REPLY_OK && readback!=value ? PI5_REPLY_INVALID : reply;
 }
 
+static enum pi5_reply clear_alarm_pending(struct pi5_mailbox *mailbox,const struct pi5_mailbox_io *io,
+                                          uintptr_t base,uint64_t timeout)
+{
+    enum pi5_reply reply=transfer(mailbox,io,base,timeout,PI5_RTC_ALARM_PENDING,true,1,NULL);
+    if (reply!=PI5_REPLY_OK) { return reply; }
+    uint32_t pending;
+    reply=pi5_property_read(mailbox,io,base,timeout,PI5_RTC_ALARM_PENDING,&pending);
+    return reply==PI5_REPLY_OK && pending ? PI5_REPLY_INVALID : reply;
+}
+
 enum pi5_reply pi5_rtc_disable_alarm(struct pi5_mailbox *mailbox,const struct pi5_mailbox_io *io,
                                     uintptr_t base,uint64_t timeout)
 {
     enum pi5_reply reply=set_and_check(mailbox,io,base,timeout,PI5_RTC_ALARM_ENABLE,0);
-    if (reply!=PI5_REPLY_OK) { return reply; }
-    return transfer(mailbox,io,base,timeout,PI5_RTC_ALARM_PENDING,true,1,NULL);
+    return reply==PI5_REPLY_OK ? clear_alarm_pending(mailbox,io,base,timeout) : reply;
 }
 
 enum pi5_reply pi5_rtc_arm_alarm(struct pi5_mailbox *mailbox,const struct pi5_mailbox_io *io,
@@ -115,7 +124,8 @@ enum pi5_reply pi5_rtc_arm_alarm(struct pi5_mailbox *mailbox,const struct pi5_ma
     uint32_t now,enabled;
     enum pi5_reply reply=pi5_property_read(mailbox,io,base,timeout,PI5_RTC_TIME,&now);
     if (reply!=PI5_REPLY_OK) { return reply; }
-    if (now<UTC_FIRST_SET || (relative ? seconds>UINT32_MAX-now : seconds<=now)) {
+    /* A relative alarm uses the PMIC's running counter even before UTC is set. */
+    if (relative ? seconds>UINT32_MAX-now : now<UTC_FIRST_SET || seconds<=now) {
         return PI5_REPLY_ALARM_TIME;
     }
     uint32_t target=relative ? now+seconds : seconds;
@@ -123,7 +133,7 @@ enum pi5_reply pi5_rtc_arm_alarm(struct pi5_mailbox *mailbox,const struct pi5_ma
     if (reply!=PI5_REPLY_OK) { return reply; }
     if (enabled) { return PI5_REPLY_ALARM_ACTIVE; }
 
-    reply=transfer(mailbox,io,base,timeout,PI5_RTC_ALARM_PENDING,true,1,NULL);
+    reply=clear_alarm_pending(mailbox,io,base,timeout);
     if (reply!=PI5_REPLY_OK) { return reply; }
     reply=set_and_check(mailbox,io,base,timeout,PI5_RTC_ALARM,target);
     if (reply!=PI5_REPLY_OK) { return reply; }

@@ -118,3 +118,5 @@ before and after restart and released it at shutdown.
 The [deadline and microSD capture](../proofs/pi5-timer-deadlines-and-sd-2026-11-29.txt)
 records alarm delivery, eight early deadline IRQs, and zero timers after
 the apps exited.
+The subsequent Pi UART check also passed `tmrchk micro` and `tmrchk notify`
+and returned to zero timer objects.
