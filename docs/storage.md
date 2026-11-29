@@ -182,15 +182,13 @@ written by the agent.
 
 ## /boot sector cache
 
-`/boot` reads go through a 64-sector (32 KiB) least-recently-used cache in
-the block layer. Program launches and FAT cluster-chain walks no longer
-repeat USB BOT transactions for the same sectors. The cache is opt-in per
-device copy. `vfs_mount_boot` enables it for the read-only FAT32 mount and
-empties it on each mount. `/data` never uses it: the persistent formats read
-each committed sector back from the device to prove the write, and a
-cached copy would hide that check. A write through any device copy evicts
-the matching cached sector. `storageinfo` reports `cache_hits`,
-`cache_misses` and `cache_sectors`. Native tests cover cached reads during a
-device failure, error reporting after the cache is dropped, and every
-persistent-format failure point unchanged.
+The block layer groups cached sectors into eight 4 KiB pages supplied by
+the physical allocator. Page replacement uses least recent use. Each page
+tracks which sectors it holds so bounded read-ahead stays within the caller's
+extent. `/boot` and ordinary `/data` v5 file reads share this cache. Mount
+validation, transaction readback and writes go directly to the device.
+Writes invalidate the affected sector even if the transport reports failure.
+`storageinfo` reports cache hits, misses, valid sectors and occupied pages.
+When backing RAM is unavailable, both mounts can still read the device directly.
+The cache holds clean data and all writes remain synchronous.
 [Block layer](../drivers/storage/block.c)

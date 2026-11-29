@@ -309,4 +309,42 @@ static void spare_stop(void)
     assert(persist_write(&reopened,"/cut32.txt","after-boot",10,false)==FS_OK);
     puts("PASS: spare-media stop flushes staged data, retains the prior file on mount, and allows later writes");
 }
-int main(void) { crashes();metadata();capacity();backups();path_history();recovery_crashes();spare_stop();return 0; }
+static void streamed_patch(void)
+{
+    unsigned char before[1030],after[1300]={0};
+    const unsigned char patch[]={0x13,0x57,0xdc,0xfa,0x81};
+    for (unsigned i=0;i<sizeof(before);++i) { before[i]=(unsigned char)(i*17); }
+    memcpy(after,before,sizeof(before));
+    memcpy(after+510,patch,sizeof(patch));
+    blank();
+    assert(persist_write(&volume,"/patch",before,sizeof(before),false)==FS_OK);
+    memcpy(baseline,disk,sizeof(disk));
+    event=fault=0;armed=true;
+    assert(persist_patch(&volume,"/patch",sizeof(after),510,patch,sizeof(patch))==FS_OK);
+    unsigned boundaries=event;armed=false;
+    assert(boundaries>20 && volume.generation==3);
+    value(&volume,"/patch",after,sizeof(after));
+    assert(persist_patch(&volume,"/patch",514,0,NULL,0)==FS_OK);
+    assert(persist_patch(&volume,"/patch",1025,0,NULL,0)==FS_OK);
+    unsigned char grown[1025]={0};memcpy(grown,after,514);
+    value(&volume,"/patch",grown,sizeof(grown));
+    assert(persist_patch(&volume,"/patch",0,0,NULL,0)==FS_OK);
+    value(&volume,"/patch","",0);
+    for (unsigned mode=0;mode<3;++mode) {
+        for (unsigned step=1;step<=boundaries;++step) {
+            memcpy(disk,baseline,sizeof(disk));memcpy(cache,disk,sizeof(cache));
+            assert(persist_mount(&volume,&device)==FS_OK && volume.generation==2);
+            event=0;fault=step;armed=true;torn=mode==1;flush_commits=mode==2;
+            assert(persist_patch(&volume,"/patch",sizeof(after),510,patch,sizeof(patch))==FS_IO);
+            assert(volume.failed && volume.generation==2);
+            armed=false;memcpy(cache,disk,sizeof(cache));
+            assert(persist_mount(&reopened,&device)==FS_OK);
+            assert(reopened.generation==2 || reopened.generation==3);
+            if (reopened.generation==2) { value(&reopened,"/patch",before,sizeof(before)); }
+            else { value(&reopened,"/patch",after,sizeof(after)); }
+        }
+    }
+    printf("PASS: streamed cross-sector patch, shrink and zero-fill, with %u failure positions across three crash modes.\n",boundaries);
+}
+
+int main(void) { crashes();metadata();capacity();backups();path_history();recovery_crashes();spare_stop();streamed_patch();return 0; }

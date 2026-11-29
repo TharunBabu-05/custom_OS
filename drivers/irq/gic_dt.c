@@ -46,6 +46,25 @@ bool gic_discover(const char *board,const void *dtb,size_t bytes,struct gic_desc
     if (dt_property(dtb,bytes,"/timer","status",&p,&n) && !((n==3 && same((const char *)p,"ok")) || (n==5 && same((const char *)p,"okay")))) { return false; }
     *out=result;return true;
 }
+unsigned gic_virt_uart_irq(const void *dtb,size_t bytes)
+{
+    const char *uart="/pl011@9000000";
+    const unsigned char *p;
+    uint32_t n;
+    if (!dt_property(dtb,bytes,"/intc@8000000","phandle",&p,&n) || n!=4 || !be32(p)) { return 0; }
+    uint32_t parent=be32(p);
+    enum dt_lookup explicit_parent=dt_optional_property(dtb,bytes,uart,"interrupt-parent",&p,&n);
+    if (explicit_parent==DT_MISSING) {
+        if (!scalar(dtb,bytes,"/","interrupt-parent",parent)) { return 0; }
+    } else if (explicit_parent!=DT_FOUND || n!=4 || be32(p)!=parent) { return 0; }
+    if (dt_property(dtb,bytes,uart,"status",&p,&n) &&
+        !((n==3 && same((const char *)p,"ok")) || (n==5 && same((const char *)p,"okay")))) { return 0; }
+    if (!dt_property(dtb,bytes,uart,"compatible",&p,&n) || !string_list(p,n,"arm,pl011") ||
+        !dt_property(dtb,bytes,uart,"reg",&p,&n) || n!=16 || be64(p)!=0x09000000 || be64(p+8)!=0x1000 ||
+        dt_optional_property(dtb,bytes,uart,"interrupts-extended",&p,&n)!=DT_MISSING ||
+        !dt_property(dtb,bytes,uart,"interrupts",&p,&n) || n!=12 || be32(p)!=0 || be32(p+4)!=1 || be32(p+8)!=4) { return 0; }
+    return 33;
+}
 bool irq_probe_discover(const char *board,const void *dtb,size_t bytes,struct irq_probe *out)
 {
     struct gic_description gic;

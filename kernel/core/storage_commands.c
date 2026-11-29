@@ -11,6 +11,7 @@
 #include "network_worker.h"
 #include "rp1_probe.h"
 #include "cpu.h"
+#include "memory.h"
 static struct block_device disk;
 static bool attached;
 static uintptr_t firmware_dtb;
@@ -60,6 +61,15 @@ bool storage_mount_boot(void)
         platform_storage_info(); return false;
     }
     if (!vfs_boot_mounted()) {
+        if (!block_cache_stats().capacity) {
+            uint64_t physical;
+            bool allocated=page_pool_range(PAGE_POOL_HEAP).size ?
+                page_pool_alloc(PAGE_POOL_HEAP,BLOCK_CACHE_PAGES,(struct memory_range){0,PMM_ADDRESS_LIMIT},&physical) :
+                page_alloc_run(BLOCK_CACHE_PAGES,&physical);
+            if (allocated && !block_cache_init((void *)(uintptr_t)physical,BLOCK_CACHE_PAGES*BLOCK_CACHE_PAGE_BYTES)) {
+                (void)page_free_run(physical,BLOCK_CACHE_PAGES);
+            }
+        }
         enum fs_result r=vfs_mount_boot(&disk);
         if (r!=FS_OK) { console_write("FAT mount failed: "); console_write(ramfs_error(r)); console_write("\n"); }
     }

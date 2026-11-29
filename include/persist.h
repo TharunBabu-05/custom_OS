@@ -69,6 +69,9 @@ enum fs_result persist_stat(const struct persist_volume *,const char *relative,b
 enum fs_result persist_list(const struct persist_volume *,const char *,ramfs_emit,void *);
 enum fs_result persist_read(const struct persist_volume *,const char *,uint32_t,void *,size_t,size_t *);
 enum fs_result persist_write(struct persist_volume *,const char *,const void *,size_t,bool touch);
+/* Rewrite an existing v5 file into a fresh extent. Preserve old bytes up to
+ * size, zero-fill growth and overlay the supplied byte range. */
+enum fs_result persist_patch(struct persist_volume *,const char *,uint32_t size,uint32_t offset,const void *,size_t);
 enum fs_result persist_remove(struct persist_volume *,const char *,bool directory);
 enum fs_result persist_rename(struct persist_volume *,const char *source,const char *target);
 /* Publish source at target, replacing a regular target in one commit. */

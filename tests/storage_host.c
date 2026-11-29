@@ -33,6 +33,11 @@ bool page_free(uint64_t physical)
     for (unsigned i=0;i<32;++i) { if (physical==(uintptr_t)pages[i] && allocated[i]) { allocated[i]=false; return true; } }
     return false;
 }
+/* These fixtures allocate small filesystem buffers from single pages. */
+bool page_alloc_run(unsigned count,uint64_t *physical)
+{ return count==1 && page_alloc(physical); }
+bool page_free_run(uint64_t physical,unsigned count)
+{ return count==1 && page_free(physical); }
 void console_write(const char *text) { (void)text; }
 void console_u64(uint64_t value) { (void)value; }
 static void put16(unsigned char *p,uint16_t n) { p[0]=(unsigned char)n; p[1]=(unsigned char)(n>>8); }

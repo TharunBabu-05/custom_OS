@@ -55,6 +55,10 @@ The handle layer does not format or mount a disk automatically.
 
 Read access is bounded to the 64 KiB VFS file limit. Writable files follow
 their mount's size limit, including 4 KiB on RAMFS and 32 KiB on extents v5.
+On v5, positioned writes, appends and truncation assemble the replacement
+file sector by sector in a fresh extent. The kernel flushes the payload and
+verifies its digest and zero padding from the device before publishing a new
+bank. Older snapshot formats use the whole-file path.
 An ordinary write starts at the current offset and preserves bytes after the
 replaced range. It advances the offset by the number of bytes written.
 Seek accepts a signed offset relative to `set`, `cur`, or `end` and permits

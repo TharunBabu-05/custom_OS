@@ -118,6 +118,8 @@ static enum block_result transport(void *context,bool input,void *buffer,unsigne
 }
 int main(void)
 {
+    static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char block_arena[BLOCK_CACHE_PAGES*BLOCK_CACHE_PAGE_BYTES];
+    assert(!block_cache_init(block_arena+1,sizeof(block_arena)) && block_cache_init(block_arena,sizeof(block_arena)));
     struct usb_bot bot; struct block_device device; unsigned char sector[512];
     assert(!usb_bot_attach(NULL,NULL,NULL));
     for (unsigned mode=0;mode<=14;++mode) {
@@ -148,12 +150,29 @@ int main(void)
         assert(block_read_window(&device,100,sector,3)==BLOCK_OK && m.reads==1 && sector[0]==100);
         assert(block_read(&device,101,sector)==BLOCK_OK && m.reads==1 && sector[0]==101);
         assert(block_read(&device,102,sector)==BLOCK_OK && m.reads==1 && sector[0]==102);
-        struct block_cache_stats stats=block_cache_stats();assert(stats.read_ahead_batches==1 && stats.read_ahead_sectors==2);
+        struct block_cache_stats stats=block_cache_stats();
+        assert(stats.read_ahead_batches==1 && stats.read_ahead_sectors==2 && stats.pages==1 && stats.valid==3);
         assert(block_read_window(&device,1023,sector,3)==BLOCK_OK && m.reads==2 && m.cdb[8]==1);
         assert(usb_bot_read_batch(&bot,1023,sector,2)==BLOCK_RANGE && bot.ready && m.reads==2);
+        block_cache_invalidate(&device,101,2);
+        assert(block_cache_stats().valid==2 && block_cache_stats().pages==2);
+        assert(block_read(&device,100,sector)==BLOCK_OK && m.reads==2);
+        assert(block_read(&device,101,sector)==BLOCK_OK && m.reads==3);
         block_cache_reset();m.mode=3;
         assert(block_read_window(&device,100,sector,3)==BLOCK_IO && !block_cache_stats().valid);
         puts("PASS: bounded three-sector BOT read-ahead, cache hits, end-of-disk clamp and failed batch isolation");
+    }
+    {
+        struct mock m={.mode=19};struct usb_bot_io io={.transfer=transport,.context=&m};
+        assert(usb_bot_attach(&bot,&io,&device));
+        struct block_device reader=device;reader.cached=true;block_cache_reset();
+        assert(block_read(&reader,7,sector)==BLOCK_OK && m.reads==1 && block_cache_stats().valid==1);
+        memset(sector,0x3d,512);
+        assert(block_write(&device,7,sector)==BLOCK_OK && block_cache_stats().valid==0);
+        assert(block_flush(&device)==BLOCK_OK);
+        assert(block_read(&device,7,sector)==BLOCK_OK && m.reads==2 && !block_cache_stats().valid);
+        assert(block_read(&reader,7,sector)==BLOCK_OK && m.reads==3 && sector[0]==0x3d);
+        assert(block_read(&reader,7,sector)==BLOCK_OK && m.reads==3);
     }
     for (unsigned mode=19;mode<=27;++mode) {
         struct mock m={.mode=mode};struct usb_bot_io io={.transfer=transport,.context=&m};assert(usb_bot_attach(&bot,&io,&device));

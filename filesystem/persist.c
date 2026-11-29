@@ -341,7 +341,7 @@ static enum fs_result load(struct persist_volume *v,unsigned bank,uint64_t *gene
 enum fs_result persist_mount(struct persist_volume *v,const struct block_device *device)
 {
     if (!v || !device) { return FS_BAD_ARGUMENT; }*v=(struct persist_volume){0};
-    v->device=*device;v->mount_phase="capabilities";
+    v->device=*device;v->device.cached=false;v->mount_phase="capabilities";
     if (!device->read || !device->capacity_known || !device->write || !device->flush) { return FS_UNSUPPORTED; }
     v->mount_phase="mbr";
     unsigned char m[512],h[512];if (mount_read(v,0,m)!=BLOCK_OK) { return FS_IO; }
@@ -355,6 +355,7 @@ enum fs_result persist_mount(struct persist_volume *v,const struct block_device 
         if (e[4]==0xda) { ++found;start=(uint32_t)a;sectors=(uint32_t)n; }
     }
     if (found!=1 || sectors<DATA_MIN_SECTORS) { return FS_UNSUPPORTED; }
+    block_cache_invalidate(&v->device,start,sectors);
     v->mount_phase="superblock";
     if (mount_read(v,start,h)!=BLOCK_OK) { return FS_IO; }
     v->version=u32(h+8);
@@ -370,7 +371,7 @@ enum fs_result persist_mount(struct persist_volume *v,const struct block_device 
     if (!equal(h,"OUROSDAT",8) || u32(h+12)!=512 || u32(h+16)!=sectors || u32(h+20)!=v->bank_sectors ||
         u32(h+24)!=v->files || u32(h+28)!=v->file_bytes || sectors<1+2*v->bank_sectors ||
         !zeros(h+32,32) || !zeros(h+96,416) || !checksum(h,64,h+64)) { return FS_CORRUPT; }
-    v->device=*device;v->start=start;v->sectors=sectors;
+    v->start=start;v->sectors=sectors;
     if (v->version==5) {
         enum fs_result r=mount_extents(v);if (r!=FS_OK) { return r; }
     } else {
@@ -417,10 +418,12 @@ enum fs_result persist_read(const struct persist_volume *v,const char *path,uint
     uint32_t length=u32(v->live+id*64+32);if (offset>=length) { return FS_OK; }size_t n=length-offset;if (n>capacity) { n=capacity; }
     if (v->version==5) {
         uint64_t base=(uint64_t)v->start+u32(v->extents+(unsigned)id*64);
+        struct block_device reader=v->device;
+        reader.cached=true;
         size_t done=0;unsigned char sector[512];
         while (done<n) {
             unsigned within=offset%512;size_t take=512-within;if (take>n-done) { take=n-done; }
-            if (block_read(&v->device,base+offset/512,sector)!=BLOCK_OK) { return FS_IO; }
+            if (block_read_window(&reader,base+offset/512,sector,sectors_for((unsigned)(within+n-done)))!=BLOCK_OK) { return FS_IO; }
             copy((unsigned char *)buffer+done,sector+within,take);done+=take;offset+=(uint32_t)take;
         }
         *count=n;return FS_OK;
@@ -600,6 +603,73 @@ enum fs_result persist_write(struct persist_volume *v,const char *path,const voi
     if (id<0) { for (unsigned i=0;i<v->files;++i) { if (!v->live[i*64]) { id=(int)i;break; } } }if (id<0) { return FS_NO_NODES; }
     v->busy=true;stage_regular(v,(unsigned)id,key,parent,(unsigned)length);copy(v->staged_file,data,length);
     r=commit(v);v->busy=false;return r;
+}
+
+enum fs_result persist_patch(struct persist_volume *v,const char *path,uint32_t size,uint32_t offset,
+                             const void *buffer,size_t length)
+{
+    if (!v || (length && !buffer) || offset>size || length>size-offset) { return FS_BAD_ARGUMENT; }
+    if (!v->ready) { return FS_NOT_READY; }
+    if (v->failed) { return FS_IO; }
+    if (v->busy) { return FS_BUSY; }
+    if (v->version!=5) { return FS_UNSUPPORTED; }
+    if (v->generation==UINT64_MAX) { return FS_UNSUPPORTED; }
+    if (size>v->file_bytes) { return FS_FILE_TOO_LARGE; }
+    int id;
+    enum fs_result result=lookup(v,v->live,path,&id);
+    if (result!=FS_OK) { return result; }
+    if (id<0 || is_dir(v,v->live+(unsigned)id*64)) { return FS_IS_DIR; }
+    unsigned slot=(unsigned)id;
+    const unsigned char *entry=v->live+slot*64;
+    unsigned old_size=u32(entry+32),preserve=old_size<size ? old_size : size;
+    if (offset>old_size) { return FS_BAD_ARGUMENT; }
+    if (!length && size==old_size) { return FS_OK; }
+    unsigned target=size ? find_extent(v,sectors_for(size)) : 0;
+    if (size && !target) { return FS_NO_SPACE; }
+    uint64_t source=(uint64_t)v->start+u32(v->extents+slot*64),destination=(uint64_t)v->start+target;
+
+    v->busy=true;
+    stage_regular(v,slot,(const char *)entry,parent_id(v,entry),size);
+    unsigned char *row=v->staged_extents+slot*64;
+    zero(row,64);
+    bool ok=extent_begin(v);
+    if (ok && size) {
+        struct sha256 digest;
+        sha256_init(&digest);
+        for (unsigned at=0;ok && at<size;at+=512) {
+            unsigned char sector[512]={0};
+            unsigned used=size-at<512 ? size-at : 512;
+            if (at<preserve) {
+                v->write_phase="patch-source-read";
+                v->write_lba=source+at/512;
+                v->write_io=block_read(&v->device,v->write_lba,sector);
+                if (v->write_io!=BLOCK_OK) { ok=false;break; }
+                unsigned keep=preserve-at<512 ? preserve-at : 512;
+                zero(sector+keep,512-keep);
+            }
+            unsigned first=offset>at ? offset : at;
+            unsigned end=offset+(unsigned)length<at+used ? offset+(unsigned)length : at+used;
+            if (first<end) { copy(sector+first-at,(const unsigned char *)buffer+first-offset,end-first); }
+            sha256_update(&digest,sector,used);
+            v->write_phase="file-write";
+            ok=extent_write(v,destination+at/512,sector);
+        }
+        if (ok && extent_flush(v,"file-flush")) {
+            put32(row,target);
+            sha256_final(&digest,row+4);
+            struct persist_bank_report readback={0};
+            v->write_phase="file-readback";
+            ok=verify_extent(v,&readback,row,size,NULL);
+            v->write_io=readback.io;
+            v->write_lba=readback.lba ? readback.lba : destination;
+            v->readback_mismatch=!ok && readback.io==BLOCK_OK;
+        } else { ok=false; }
+    }
+    if (ok) { ok=extent_publish(v); }
+    if (!ok) { v->failed=true; }
+    stage_clear(v);
+    v->busy=false;
+    return ok ? FS_OK : FS_IO;
 }
 
 enum fs_result persist_recover_previous(struct persist_volume *v,const char *source,const char *destination,

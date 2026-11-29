@@ -1,58 +1,104 @@
 #include "block.h"
 
-/* A small least-recently-used sector cache for read-only mounts. Entries
- * are keyed by the transport (read callback and context) and LBA, so two
- * device copies over the same disk share entries. Boot CPU only, like the
- * transports underneath it. */
-enum { BLOCK_CACHE_SECTORS=64 };
-static struct cache_entry {
+/* Boot CPU only, like the transports underneath it. One backing page can
+ * remember any subset of its eight sectors without reading outside the
+ * requested contiguous window. */
+enum { SECTOR_BYTES=512, SECTORS_PER_PAGE=BLOCK_CACHE_PAGE_BYTES/SECTOR_BYTES };
+static struct cache_page {
     enum block_result (*read)(void *,uint64_t,unsigned char *);
     void *context;
-    uint64_t lba,used;
-    bool valid;
-    unsigned char data[512];
-} cache[BLOCK_CACHE_SECTORS];
+    uint64_t first,used;
+    unsigned valid;
+} cache[BLOCK_CACHE_PAGES];
+static unsigned char *backing;
 static uint64_t cache_clock,cache_hits,cache_misses,cache_evictions,read_ahead_batches,read_ahead_sectors;
 
-static void copy_sector(void *destination,const void *source)
-{ unsigned char *d=destination;const unsigned char *s=source;for (unsigned i=0;i<512;++i) { d[i]=s[i]; } }
-static struct cache_entry *cache_find(const struct block_device *device,uint64_t lba)
+bool block_cache_init(void *arena,size_t bytes)
 {
-    for (unsigned i=0;i<BLOCK_CACHE_SECTORS;++i) {
-        struct cache_entry *e=&cache[i];
-        if (e->valid && e->lba==lba && e->read==device->read && e->context==device->context) { return e; }
+    if (!arena || ((uintptr_t)arena&(BLOCK_CACHE_PAGE_BYTES-1)) ||
+        bytes!=BLOCK_CACHE_PAGE_BYTES*BLOCK_CACHE_PAGES || bytes-1>UINTPTR_MAX-(uintptr_t)arena) { return false; }
+    if (backing) { return backing==arena; }
+    backing=arena;
+    return true;
+}
+
+static void copy_sector(void *destination,const void *source)
+{ unsigned char *d=destination;const unsigned char *s=source;for (unsigned i=0;i<SECTOR_BYTES;++i) { d[i]=s[i]; } }
+
+static unsigned sector_slot(uint64_t lba) { return (unsigned)(lba%SECTORS_PER_PAGE); }
+static struct cache_page *page_find(const struct block_device *device,uint64_t lba)
+{
+    uint64_t first=lba-sector_slot(lba);
+    for (unsigned i=0;i<BLOCK_CACHE_PAGES;++i) {
+        struct cache_page *p=&cache[i];
+        if (p->valid && p->first==first && p->read==device->read && p->context==device->context) { return p; }
     }
     return NULL;
 }
+
+static struct cache_page *cache_find(const struct block_device *device,uint64_t lba)
+{
+    struct cache_page *page=page_find(device,lba);
+    return page && (page->valid&(1u<<sector_slot(lba))) ? page : NULL;
+}
+
+static unsigned char *sector_data(const struct cache_page *page,uint64_t lba)
+{ return backing+(size_t)(page-cache)*BLOCK_CACHE_PAGE_BYTES+sector_slot(lba)*SECTOR_BYTES; }
+
 void block_cache_reset(void)
 {
-    for (unsigned i=0;i<BLOCK_CACHE_SECTORS;++i) { cache[i].valid=false; }
+    for (unsigned i=0;i<BLOCK_CACHE_PAGES;++i) { cache[i].valid=0; }
 }
+
+void block_cache_invalidate(const struct block_device *device,uint64_t first,uint64_t sectors)
+{
+    for (unsigned i=0;i<BLOCK_CACHE_PAGES;++i) {
+        struct cache_page *page=&cache[i];
+        if (!page->valid || page->read!=device->read || page->context!=device->context) { continue; }
+        for (unsigned bit=0;bit<SECTORS_PER_PAGE;++bit) {
+            uint64_t lba=page->first+bit;
+            if (lba>=first && lba-first<sectors) { page->valid&=~(1u<<bit); }
+        }
+    }
+}
+
 struct block_cache_stats block_cache_stats(void)
 {
-    struct block_cache_stats s={cache_hits,cache_misses,cache_evictions,read_ahead_batches,read_ahead_sectors,BLOCK_CACHE_SECTORS,0};
-    for (unsigned i=0;i<BLOCK_CACHE_SECTORS;++i) { s.valid+=cache[i].valid; }
+    struct block_cache_stats s={.hits=cache_hits,.misses=cache_misses,.evictions=cache_evictions,
+        .read_ahead_batches=read_ahead_batches,.read_ahead_sectors=read_ahead_sectors};
+    if (backing) { s.capacity=BLOCK_CACHE_PAGES*SECTORS_PER_PAGE; }
+    for (unsigned i=0;i<BLOCK_CACHE_PAGES;++i) {
+        unsigned valid=cache[i].valid;
+        if (valid) { ++s.pages; }
+        while (valid) { ++s.valid;valid&=valid-1; }
+    }
     return s;
 }
+
 static void remember(const struct block_device *device,uint64_t lba,const unsigned char *bytes)
 {
-    /* Replace an empty slot first, then the least recently used one. */
-    struct cache_entry *slot=&cache[0];
-    for (unsigned i=0;i<BLOCK_CACHE_SECTORS;++i) {
-        if (!cache[i].valid) { slot=&cache[i];break; }
-        if (cache[i].used<slot->used) { slot=&cache[i]; }
+    struct cache_page *slot=page_find(device,lba);
+    if (!slot) {
+        slot=&cache[0];
+        for (unsigned i=0;i<BLOCK_CACHE_PAGES;++i) {
+            if (!cache[i].valid) { slot=&cache[i];break; }
+            if (cache[i].used<slot->used) { slot=&cache[i]; }
+        }
+        if (slot->valid) { ++cache_evictions; }
+        *slot=(struct cache_page){.read=device->read,.context=device->context,.first=lba-sector_slot(lba)};
     }
-    if (slot->valid) { ++cache_evictions; }
-    copy_sector(slot->data,bytes);
-    slot->read=device->read;slot->context=device->context;slot->lba=lba;slot->used=++cache_clock;slot->valid=true;
+    copy_sector(sector_data(slot,lba),bytes);
+    slot->used=++cache_clock;
+    slot->valid|=1u<<sector_slot(lba);
 }
+
 enum block_result block_read_window(const struct block_device *device,uint64_t lba,void *sector,unsigned contiguous)
 {
     if (!device || !device->read || !sector || !contiguous) { return BLOCK_ARGUMENT; }
     if (lba>=device->sectors) { return BLOCK_RANGE; }
-    if (!device->cached) { return device->read(device->context,lba,sector); }
-    struct cache_entry *e=cache_find(device,lba);
-    if (e) { ++cache_hits;e->used=++cache_clock;copy_sector(sector,e->data);return BLOCK_OK; }
+    if (!device->cached || !backing) { return device->read(device->context,lba,sector); }
+    struct cache_page *e=cache_find(device,lba);
+    if (e) { ++cache_hits;e->used=++cache_clock;copy_sector(sector,sector_data(e,lba));return BLOCK_OK; }
     ++cache_misses;
     unsigned count=1;
     while (device->read_batch && count<contiguous && count<BLOCK_BATCH_SECTORS &&
@@ -78,8 +124,8 @@ enum block_result block_write(const struct block_device *device,uint64_t lba,con
     if (lba>=device->sectors) { return BLOCK_RANGE; }
     if (!device->capacity_known || !device->write || !device->flush) { return BLOCK_UNSUPPORTED; }
     /* Any write through the same transport makes a cached copy stale. */
-    struct cache_entry *e=cache_find(device,lba);
-    if (e) { e->valid=false; }
+    struct cache_page *e=cache_find(device,lba);
+    if (e) { e->valid&=~(1u<<sector_slot(lba)); }
     return device->write(device->context,lba,sector);
 }
 enum block_result block_flush(const struct block_device *device)

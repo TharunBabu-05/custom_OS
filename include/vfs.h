@@ -45,6 +45,7 @@ enum fs_result vfs_file_size(const char *canonical,uint32_t *bytes);
 /* Trusted handle backend: caller holds an exclusive canonical-path lease.
  * Public mutations below the handle layer must use vfs_write instead. */
 enum fs_result vfs_replace_open(const char *canonical,const void *,size_t);
+enum fs_result vfs_patch_open(const char *canonical,uint32_t size,uint32_t offset,const void *,size_t);
 /* The serial monitor installer holds this while staging or publishing.
  * It must clear access before returning or entering EL0. */
 void vfs_package_edit(bool);

@@ -3,7 +3,7 @@
 param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]$Smoke,[switch]$Stdio,[switch]$Pipes,[switch]$Data2,[switch]$Data4,[switch]$Backup,[switch]$Rename,[switch]$Directories,[switch]$TreeRestore,[switch]$Replace,[switch]$Exec,[switch]$Environment,[switch]$Profiles,[switch]$UserMemory,[switch]$UserAllocator,[switch]$ProcessControl,[switch]$ShellJobs,
       [switch]$Data4Backup,[switch]$Startup,[switch]$DataRecovery,[switch]$DataHistory,[switch]$StorageApps,[string]$RepositoryPin,[switch]$LongShell,[switch]$MemoryPressure,[switch]$PeripheralIrq,[switch]$Reboot,[switch]$TwoJobs,[switch]$CommandLists,[switch]$Extents,[switch]$AppLifecycle,[switch]$NetworkWorker,[switch]$UdpSockets,[switch]$TcpSockets,[switch]$TrustTime,[switch]$PinnedCert,[switch]$TlsTranscript,[switch]$PackageDownload,[string]$ExpectedTreeBackup,
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
-      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools)
+      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -1513,6 +1513,28 @@ if ($PipelineTools) {
     if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Delivery changed' }
     return
 }
+if ($SerialIrq) {
+    $break=@{Text=([string][char]1+'b');Raw=$true;Delay=300}
+    foreach ($case in @(@('cortex-a53','off'),@('cortex-a76','on'))) {
+        $name="serial-irq-$($case[0])"
+        $disk=Join-Path $ProjectRoot ("build/usb-tests/$name-"+[guid]::NewGuid().ToString('N')+'.img')
+        Copy-Item -LiteralPath $source -Destination $disk
+        try {
+            Session $disk $name $case[0] $case[1] @(
+                'exit','uartirq on','echo monitor-irq-input','uartinfo','appshell','echo shell-irq-input',
+                @{Text='echo damaged';Raw=$true;Delay=200},$break,'discarded-irq-tail','echo shell-irq-recovered',
+                'exit','uartinfo','uartirq off','echo monitor-polling-again','uartinfo','resinfo','pwd','halt'
+            ) @('UART RX IRQ buffering on.',"`r`nmonitor-irq-input`r`n","`r`nshell-irq-input`r`n",
+                'shell: input rejected',"`r`nshell-irq-recovered`r`n",'UART RX uses polling.',"`r`nmonitor-polling-again`r`n") `
+                2 'ouros.startup=shell' $false $false $false 1 $true
+            $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+            if ($log -notmatch 'breaks=1 overruns=0 mode=irq rx_irqs=[1-9]\d* queue_overflows=0' -or
+                $log -notmatch 'mode=poll rx_irqs=[1-9]\d*' -or $log -match 'discarded-irq-tail|owner=uart-rx' -or
+                (Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw "$name IRQ delivery, recovery or release differed" }
+        } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
+    }
+    return
+}
 if ($SerialBatch) {
     $digest='BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD'
     $check=@{Text='source -e /boot/WAVCHECK.OSH';Delay=1800}
@@ -1549,7 +1571,7 @@ if ($SerialBatch) {
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
             if ([regex]::Matches($log,[regex]::Escape($pass)).Count -ne 2 -or
                 [regex]::Matches($log,'(?m)^child exit=0\r?$').Count -ne 12 -or
-                $log -notmatch '(?m)^PL011 FIFO=on rx_bytes=[1-9]\d* framing=0 parity=0 breaks=2 overruns=0\r?$' -or
+                $log -notmatch '(?m)^PL011 FIFO=on rx_bytes=[1-9]\d* framing=0 parity=0 breaks=2 overruns=0 mode=poll rx_irqs=0 queue_overflows=0\r?$' -or
                 $log -match '(discarded-(shell|monitor)-tail|(?m:^(monitor-abandoned|monitor-erased|broken-shell|broken-monitor)\r?$))' -or
                 (Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw "$name serial output or disk differs" }
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }

@@ -8,13 +8,17 @@ enum { CONSOLE_KEY_UP=128,CONSOLE_KEY_DOWN,CONSOLE_KEY_RIGHT,CONSOLE_KEY_LEFT,
     CONSOLE_KEY_HOME,CONSOLE_KEY_END,CONSOLE_KEY_DELETE };
 struct uart_rx_status {
     uint64_t bytes,framing,parity,breaks,overruns;
-    bool fifo;
+    uint64_t interrupts,queue_overflows;
+    bool fifo,interrupt_mode;
 };
 bool uart_init(uintptr_t base, uint32_t clock, uint32_t baud);
 bool uart_attach_firmware(uintptr_t base);
 void uart_putc(char c);
 int uart_getc(void);
 struct uart_rx_status uart_rx_status(void);
+/* Boot CPU only, with IRQs masked by the route owner. */
+void uart_rx_interrupt_enable(bool);
+void uart_rx_interrupt(void);
 void uart_drain(void);
 /* Normalizes CRLF and reports RX errors after discarding through Enter. */
 int console_getc(void);

@@ -137,6 +137,7 @@ void vfs_boot_info(void)
     struct block_cache_stats cache=block_cache_stats();
     console_write(" cache_hits="); console_u64(cache.hits); console_write(" cache_misses="); console_u64(cache.misses);
     console_write(" cache_sectors="); console_u64(cache.valid); console_write("/"); console_u64(cache.capacity);
+    console_write(" cache_pages=");console_u64(cache.pages);
     console_write(" read_ahead_batches=");console_u64(cache.read_ahead_batches);
     console_write(" read_ahead_sectors=");console_u64(cache.read_ahead_sectors);
     console_write("\n");
@@ -245,6 +246,13 @@ enum fs_result vfs_replace_open(const char *absolute,const void *bytes,size_t le
     if (!absolute || absolute[0]!='/') { return FS_BAD_ARGUMENT; }
     if (vfs_read_only(absolute)) { return FS_READ_ONLY; }const char *dp=data_path(absolute);
     return dp ? persist_write(&data_volume,dp,bytes,length,false) : ramfs_write(0,absolute,bytes,length);
+}
+enum fs_result vfs_patch_open(const char *absolute,uint32_t size,uint32_t offset,const void *bytes,size_t length)
+{
+    if (!absolute || absolute[0]!='/') { return FS_BAD_ARGUMENT; }
+    if (vfs_read_only(absolute)) { return FS_READ_ONLY; }
+    const char *path=data_path(absolute);
+    return path ? persist_patch(&data_volume,path,size,offset,bytes,length) : FS_UNSUPPORTED;
 }
 enum fs_result vfs_touch(const char *absolute)
 {

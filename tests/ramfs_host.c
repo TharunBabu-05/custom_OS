@@ -31,6 +31,11 @@ bool page_free(uint64_t physical)
     unsigned i=(unsigned)((physical-base)/PAGE_SIZE);
     if (!occupied[i]) { return false; } occupied[i]=false; --live; return true;
 }
+/* These fixtures allocate small filesystem buffers from single pages. */
+bool page_alloc_run(unsigned count,uint64_t *physical)
+{ return count==1 && page_alloc(physical); }
+bool page_free_run(uint64_t physical,unsigned count)
+{ return count==1 && page_free(physical); }
 static char console_output[256]; static size_t output_length;
 void uart_putc(char c) { assert(output_length+1<sizeof(console_output)); console_output[output_length++]=c; console_output[output_length]='\0'; }
 /* The console mirrors output to the firmware framebuffer; no display here. */

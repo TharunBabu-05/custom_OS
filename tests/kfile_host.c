@@ -33,6 +33,11 @@ bool page_free(uint64_t physical)
         used_pages[i]=false;--live_pages;return true;
     } }return false;
 }
+/* These fixtures allocate small filesystem buffers from single pages. */
+bool page_alloc_run(unsigned count,uint64_t *physical)
+{ return count==1 && page_alloc(physical); }
+bool page_free_run(uint64_t physical,unsigned count)
+{ return count==1 && page_free(physical); }
 void console_write(const char *text) { (void)text; }
 void console_u64(uint64_t value) { (void)value; }
 void console_hex(uint64_t value) { (void)value; }
@@ -162,6 +167,12 @@ static void boot_and_data(void)
     assert(kfile_write(31,h,"persisted",9,&n)==FS_OK && n==9);
     assert(kfile_seek(31,h,0,KFILE_SET,&offset)==FS_OK && offset==0);
     assert(kfile_read(31,h,bytes,9,&n)==FS_OK && n==9 && !memcmp(bytes,"persisted",9));
+    if (media[260096*512+8]==5) {
+        uint64_t warm=reads;
+        assert(kfile_pread(31,h,bytes,9,0,&n)==FS_OK && n==9 && reads==warm);
+        struct persist_report report;
+        assert(vfs_data_check(&report)==FS_OK && report.banks[report.mounted_bank].matches_mounted && reads>warm);
+    }
     assert(vfs_write("/data//owned.txt","bad",3)==FS_BUSY && vfs_remove("/data/owned.txt",false)==FS_BUSY);
     assert(kfile_close_owner(31)==1 && !kfile_count());content("/data/owned.txt","persisted");
     static struct persist_volume independently_mounted;
@@ -365,6 +376,8 @@ static void mounted_capacity(void)
 }
 int main(int argc,char **argv)
 {
+    static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char block_arena[BLOCK_CACHE_PAGES*BLOCK_CACHE_PAGE_BYTES];
+    assert(block_cache_init(block_arena,sizeof(block_arena)));
     assert(argc==2);FILE *f=fopen(argv[1],"rb");assert(f && !fseek(f,0,SEEK_END));long bytes=ftell(f);assert(bytes==134217728);rewind(f);
     media_bytes=(size_t)bytes;media=malloc(media_bytes);assert(media && fread(media,1,media_bytes,f)==media_bytes);fclose(f);
     const unsigned char *super=media+260096*512;

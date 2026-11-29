@@ -2,12 +2,17 @@
  * The caller supplies the CPU physical base and UART input clock. */
 #include "console.h"
 #include "cpu.h"
+#include "irq.h"
 enum { DR=0x00, ECR=0x04, FR=0x18, IBRD=0x24, FBRD=0x28, LCRH=0x2c,
        CR=0x30, IMSC=0x38, RIS=0x3c, ICR=0x44 };
 enum { RX_EMPTY=1u<<4, FIFO_ENABLE=1u<<4, FRAME_ERROR=1u<<8, PARITY_ERROR=1u<<9,
        BREAK_ERROR=1u<<10, OVERRUN_ERROR=1u<<11, RX_ERRORS=0xf00 };
+enum { RX_IRQ_MASK=(1u<<4)|(1u<<6)|(RX_ERRORS>>1), RX_QUEUE=1024, RX_DRAIN_BUDGET=64 };
 static uintptr_t uart_base;
 static struct uart_rx_status rx;
+static unsigned char pending[RX_QUEUE];
+static unsigned head,tail;
+static bool lost,paused;
 static uint32_t read_reg(unsigned offset)
 {
     uint32_t value = *(volatile uint32_t *)(uart_base + offset);
@@ -74,7 +79,7 @@ static int receive_error(uint32_t errors)
     write_reg(ICR,errors>>1);
     return CONSOLE_RX_ERROR;
 }
-int uart_getc(void)
+static int hardware_getc(void)
 {
     /* Detect a full-FIFO overrun before returning any earlier queued byte. */
     if (read_reg(RIS)&(OVERRUN_ERROR>>1)) { return receive_error(OVERRUN_ERROR); }
@@ -84,9 +89,60 @@ int uart_getc(void)
     ++rx.bytes;
     return (int)(data & 0xff);
 }
+static void queue_receive(void)
+{
+    for (unsigned i=0;i<RX_DRAIN_BUDGET;++i) {
+        int c=hardware_getc();
+        if (c==CONSOLE_NO_INPUT) { return; }
+        unsigned after=(head+1)%RX_QUEUE;
+        if (after==tail || c==CONSOLE_RX_ERROR) {
+            if (after==tail) { ++rx.queue_overflows; }
+            /* A gap invalidates the buffered input. Report it before any
+             * later byte so readline discards the damaged line. */
+            tail=head;
+            lost=true;
+            continue;
+        }
+        pending[head]=(unsigned char)c;
+        head=after;
+    }
+    /* Bound time in the IRQ handler even with continuous input. Foreground
+     * drains the remainder before rearming the source. */
+    write_reg(IMSC,0);
+    paused=true;
+}
+void uart_rx_interrupt_enable(bool enabled)
+{
+    write_reg(IMSC,enabled ? RX_IRQ_MASK : 0);
+    rx.interrupt_mode=enabled;
+    paused=false;
+}
+void uart_rx_interrupt(void)
+{
+    ++rx.interrupts;
+    queue_receive();
+}
+int uart_getc(void)
+{
+    if (!rx.interrupt_mode && head==tail && !lost) { return hardware_getc(); }
+    uint64_t flags=irq_save();
+    if (paused && head==tail) {
+        paused=false;
+        queue_receive();
+        if (!paused) { write_reg(IMSC,RX_IRQ_MASK); }
+    }
+    int result=CONSOLE_NO_INPUT;
+    if (lost) { lost=false;result=CONSOLE_RX_ERROR; }
+    else if (head!=tail) { result=pending[tail];tail=(tail+1)%RX_QUEUE; }
+    else if (!rx.interrupt_mode) { result=hardware_getc(); }
+    irq_restore(flags);
+    return result;
+}
 struct uart_rx_status uart_rx_status(void)
 {
+    uint64_t flags=irq_save();
     struct uart_rx_status status=rx;
     status.fifo=(read_reg(LCRH)&FIFO_ENABLE)!=0;
+    irq_restore(flags);
     return status;
 }

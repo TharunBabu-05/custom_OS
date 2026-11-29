@@ -25,6 +25,8 @@ static volatile bool deferred_ready;
 static struct irq_probe probe;
 static unsigned probe_events;
 static unsigned sgi_ticket;
+static struct gic_spi_route serial_route;
+static unsigned serial_ticket;
 extern uint64_t irq_test_registers(uint64_t duration_ticks);
 uint64_t irq_save(void)
 { uint64_t flags;__asm__ volatile("mrs %0, daif; msr daifset, #2; isb" : "=r"(flags) :: "memory");return flags; }
@@ -101,6 +103,17 @@ static bool start(void)
     running=true;timer_local_control(1);__asm__ volatile("msr daifclr, #2; isb" ::: "memory");
     console_write("Periodic physical timer started: requested_hz=100; CPU IRQ unmasked.\n");return true;
 }
+static bool serial_stop(void)
+{
+    if (!serial_ticket) { return true; }
+    uart_rx_interrupt_enable(false);
+    if (gic_spi_release(&controller,&serial_route)!=GIC_OK) {
+        failed=true;irq_fatal_stop();return false;
+    }
+    bool released=resource_release(serial_ticket);
+    serial_ticket=0;
+    return released;
+}
 bool irq_ensure_periodic(void)
 {
     return irq_timer_running() || (initialize() && start());
@@ -108,6 +121,7 @@ bool irq_ensure_periodic(void)
 static void stop(void)
 {
     (void)irq_save();timer_local_control(0);running=false;
+    if (!serial_stop()) { console_write("UART RX IRQ release failed.\n"); }
     if (controller.attempted && gic_timer_disable(&controller)!=GIC_OK) { failed=true; }
 }
 void irq_idle_wait(uint64_t saved,uint64_t deadline,bool poll)
@@ -191,6 +205,9 @@ bool irq_dispatch(unsigned *timer_events)
         bool good=false;
         if (id==controller.description.timer_irq && running) {
             good=timer_interrupt(timer_events);
+        } else if (serial_ticket && id==serial_route.intid) {
+            uart_rx_interrupt();
+            good=true;
         } else {
             enum irq_work_result result=irq_work_receive(&peripheral,id);
             if (result==IRQ_WORK_QUEUED) {
@@ -355,6 +372,37 @@ static void deadline_info(void)
     console_write(" max_late_counter_ticks=");console_u64(active_delay);console_write("\n");
 }
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
+static void serial_command(bool enable)
+{
+    uint64_t flags=irq_save();
+    if (!enable) {
+        bool ok=serial_stop();
+        if (!failed) { irq_restore(flags); }
+        console_write(ok ? "UART RX uses polling.\n" : "UART RX IRQ release failed.\n");
+        return;
+    }
+    if (!board || !same(board,"qemu_virt")) {
+        irq_restore(flags);console_write("UART RX IRQ routing is available on QEMU virt. Polling is active.\n");return;
+    }
+    if (!running || failed || (flags&0x80)) {
+        irq_restore(flags);console_write("UART RX IRQ requires irqinit and timerstart.\n");return;
+    }
+    if (!serial_ticket) {
+        unsigned id=gic_virt_uart_irq((const void *)dtb,0x200000);
+        if (id) {
+            const struct resource_range claim={RESOURCE_IRQ,controller.description.distributor,id,1};
+            unsigned ticket=resource_acquire("uart-rx",&claim,1);
+            if (ticket && gic_spi_claim(&controller,id,&serial_route)==GIC_OK) {
+                serial_ticket=ticket;
+                if (gic_spi_enable(&controller,&serial_route)==GIC_OK) { uart_rx_interrupt_enable(true); }
+                else { (void)serial_stop(); }
+            } else if (ticket && controller.ready) { (void)resource_release(ticket); }
+        }
+    }
+    if (!controller.ready) { failed=true;irq_fatal_stop(); }
+    if (!failed) { irq_restore(flags); }
+    console_write(serial_ticket && !failed ? "UART RX IRQ buffering on.\n" : "UART RX IRQ route unavailable.\n");
+}
 bool irq_command(const char *line)
 {
     if (same(line,"irqinit")) { if (irq_timer_running()) { console_write("Timer is running; timerstop before irqinit.\n"); }else { (void)initialize(); }return true; }
@@ -362,6 +410,8 @@ bool irq_command(const char *line)
     if (same(line,"timerstop")) { stop();console_write("Periodic timer stopped; CPU IRQ masked.\n");return true; }
     if (same(line,"irqinfo") || same(line,"timerinfo")) { info();return true; }
     if (same(line,"deadlineinfo")) { deadline_info();return true; }
+    if (same(line,"uartirq on")) { serial_command(true);return true; }
+    if (same(line,"uartirq off")) { serial_command(false);return true; }
     if (same(line,"irqtest")) { peripheral_test(false);return true; }
     if (same(line,"rp1irqtest")) { peripheral_test(true);return true; }
     if (same(line,"timertest")) { test();return true; }return false;

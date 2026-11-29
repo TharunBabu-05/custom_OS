@@ -137,8 +137,15 @@ enum fs_result kfile_pread(uint64_t owner,uint64_t handle,void *buffer,size_t ca
 static enum fs_result replace_bytes(struct description *f,uint32_t bytes,uint32_t offset,
                                     const void *buffer,size_t length)
 {
+    operating=true;
+    enum fs_result r=vfs_patch_open(f->path,bytes,offset,buffer,length);
+    if (r!=FS_UNSUPPORTED) {
+        if (r==FS_OK) { f->length=bytes; }
+        operating=false;
+        return r;
+    }
     size_t preserve=bytes<f->length ? bytes : f->length;
-    operating=true;size_t actual=0;enum fs_result r=FS_OK;
+    size_t actual=0;
     if (preserve) {
         r=vfs_read(f->path,0,scratch,preserve,&actual);
         if (r!=FS_OK || actual!=preserve) { if (r==FS_OK) { r=FS_IO; }goto out; }

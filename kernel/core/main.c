@@ -237,6 +237,7 @@ static void command(const char *line)
     if (equal(line,"rngtest")) { platform_rng_test(firmware_dtb);return; }
     if (equal(line,"help")) {
         console_write("help info uartinfo cpuinfo meminfo uptime echo <text> clear reboot poweroff halt fault\n");
+        console_write("uartirq on | uartirq off (QEMU virt serial receive)\n");
         console_write("cpulist cpustate cacheinfo atomictest\n");
         console_write("smpstart|smppark|smpfault [0xAFFINITY]  smpinfo smptest smpstop\n");
         console_write("smpsubmit [rounds]  smpwait smpcancel\n");
@@ -330,7 +331,10 @@ static void command(const char *line)
         console_write(" framing=");console_u64(status.framing);
         console_write(" parity=");console_u64(status.parity);
         console_write(" breaks=");console_u64(status.breaks);
-        console_write(" overruns=");console_u64(status.overruns);console_write("\n");
+        console_write(" overruns=");console_u64(status.overruns);
+        console_write(status.interrupt_mode ? " mode=irq" : " mode=poll");
+        console_write(" rx_irqs=");console_u64(status.interrupts);
+        console_write(" queue_overflows=");console_u64(status.queue_overflows);console_write("\n");
     } else if (equal(line,"cpuinfo")) {
         uint64_t midr;
         __asm__ volatile ("mrs %0, midr_el1" : "=r"(midr));

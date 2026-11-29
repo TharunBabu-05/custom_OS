@@ -238,7 +238,7 @@ guide before it counts as hardware-accepted.
 | User runtime | A C library subset for segmented applications (`LIBCCHK.ELF`). | `run /boot/LIBCCHK.ELF` |
 | Networking | TCP listen/accept (syscalls 102–103), a 4 KiB sliding send window with go-back-N, and DHCP-provided default routes for TCP and UDP. `TCPSRV.ELF` is a one-client echo server. [TCP sockets](tcp-sockets.md#server-sockets-send-window-and-default-route) | On-link server passed on the Pi: a Windows client over the direct cable, two back-to-back servers on one port, with clean claims and storage afterward. [TCP server capture](../proofs/pi5-tcp-server-2026-11-29.txt) The routed peer through a real router is still open. |
 | Kernel concurrency | Workers also serve `ARG` and `GETCWD`, using `AT S1E0W` to check destination pages. [Worker-local syscalls](core-vm-smp.md#worker-local-arg-and-getcwd) | `appmulti` with `EXECCHK.ELF` and `worker_svc_mask` containing `0x10`. |
-| Storage | A 64-sector `/boot` read cache in the block layer. `/data` stays uncached so write readback still reaches the media. A larger extent format remains the next storage phase. [Boot sector cache](storage.md#boot-sector-cache) | `storageinfo` shows cache hits after a few program launches. |
+| Storage | Eight RAM pages cache ordinary `/boot` and `/data` v5 reads. Write verification reaches the media. A larger extent format remains open. [Block read cache](storage.md#boot-sector-cache) | `storageinfo` shows occupied cache pages and hits after repeated reads. |
 | Tooling | Incremental kernel builds (`build.ps1 -Rebuild` forces all), one host-test runner (`test-host.ps1`) in CI, the three orphaned host tests wired in, and the RAMFS test link fixed. | None |
 
 ## Core OS expansion sequence

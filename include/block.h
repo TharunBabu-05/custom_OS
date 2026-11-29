@@ -15,8 +15,7 @@ struct block_device {
      * and synchronous flush support; users select a bounded data volume. */
     enum block_result (*write)(void *context,uint64_t lba,const unsigned char *sector);
     enum block_result (*flush)(void *context);
-    /* Opt-in read cache for read-only mounts such as /boot. Never set it on
-     * a writable volume: persist verifies writes by reading them back. */
+    /* Opt-in for ordinary reads. Commit verification uses uncached reads. */
     bool cached;
     enum block_result (*read_batch)(void *context,uint64_t lba,unsigned char *sectors,unsigned count);
 };
@@ -25,10 +24,13 @@ enum block_result block_read_window(const struct block_device *device,uint64_t l
 enum block_result block_write(const struct block_device *device,uint64_t lba,const void *sector);
 enum block_result block_flush(const struct block_device *device);
 const char *block_error(enum block_result result);
-/* Shared LRU sector cache for devices with cached set. Writes through any
- * device evict matching sectors; reset drops everything (remount). */
-struct block_cache_stats { uint64_t hits,misses,evictions,read_ahead_batches,read_ahead_sectors;unsigned capacity,valid; };
+enum { BLOCK_CACHE_PAGE_BYTES=4096,BLOCK_CACHE_PAGES=8 };
+/* The boot CPU supplies kernel-owned RAM for the lifetime of the cache. */
+bool block_cache_init(void *arena,size_t bytes);
+/* Shared page LRU with sector validity. Writes invalidate overlapping data. */
+struct block_cache_stats { uint64_t hits,misses,evictions,read_ahead_batches,read_ahead_sectors;unsigned capacity,valid,pages; };
 void block_cache_reset(void);
+void block_cache_invalidate(const struct block_device *,uint64_t first,uint64_t sectors);
 struct block_cache_stats block_cache_stats(void);
 bool platform_storage_attach(struct block_device *device,uintptr_t dtb);
 /* Foreground only, after any writable mount has been flushed. */
