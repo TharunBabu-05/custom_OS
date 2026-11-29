@@ -1,5 +1,48 @@
 # Phase 32 Storage and apps
 
+## Host v6 extent images
+
+`scripts/data-v6-extents.ps1` creates a sparse `.v6extents` file under
+`build/` with 2–64 GiB of logical capacity. It can import a host tree or a
+verified v4/v5 backup, append a generation, and inspect the latest complete
+generation. Inspection reports paths, kinds, lengths, extent counts and file
+SHA-256 hashes. The current format allows 4096 entries and streams file data
+through a 64 KiB buffer. Files may span multiple extents. Each retained
+generation uses its own payload blocks.
+
+The format uses 4096-byte blocks and little-endian fields. Blocks 0 and 1
+contain identical `OUROSE06` superblocks with the block size, slot count,
+volume block count, slot block count, allocation bitmap length, and first
+payload block at offsets 8, 12, 16, 24, 28 and 32, respectively. A SHA-256 of
+the first 64 bytes sits at offset 64. Four equal metadata slots follow the
+superblocks. Each has a header block and room for the volume allocation
+bitmap plus up to 2 MiB of entries.
+
+Generation `g` uses slot `(g - 1) % 4`. Its `OUROSX06` header stores the
+64-bit generation, 32-bit index length, 32-bit entry count and 64-bit used
+block count at offsets 8, 16, 20 and 24. The index and header SHA-256
+digests begin at offsets 32 and 64. The index starts with one bit per
+volume block, with least-significant bits first in each byte. Each entry
+has a 16-bit path length, 16-bit kind (file 1, directory 2), 32-bit extent
+count, 64-bit byte length and 32-byte content digest. The relative ASCII
+path and the extent list follow. An extent is a 64-bit starting block and
+a 32-bit block count. Directories carry zero content, extents and digest.
+
+The writer reserves extents outside every retained generation, flushes
+retired headers, then flushes the payload, index and new commit header in
+that order. Inspection checks both superblocks, validates paths and parents,
+checks extent bounds and overlaps, reconciles the bitmap and hashes file
+contents. It selects the highest complete generation. The extent image
+layout is separate from the earlier `.v6img` prototype described below.
+
+The host suite covers v4/v5 archive imports, 132 entries, a multi-extent
+file over 16 MiB, a read at the final block of a 3 GiB image, superblock
+fallback, slot wrap and corrupt-checkpoint recovery. The Pi continues to
+mount v1–v5. Kernel mounting, incremental updates, a dirty write-back
+cache and physical v6 power-cut tests remain open.
+
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-data-v6-extents.ps1
+
 ## Host v6 journal prototype
 
 `scripts/data-v6-journal.ps1` imports verified v4 or v5 backups or a host

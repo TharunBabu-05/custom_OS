@@ -339,6 +339,13 @@ then delivers storage and runtime work in independent increments.
 | 9. Local console and developer tools | Add raw input through explicit terminal ownership, bounded ANSI handling, HDMI dirty redraw, scrollback, colour and a status line. Add `top`, a pager, simple `if` and `for` in sourced scripts, and optional prompt status. For diagnostics, add bounded panic register/backtrace output and process identity, an opt-in runtime watchdog, a serial GDB stub, syscall tracing and controlled core dumps. | Verify UART and HDMI/USB sessions, raw-mode restoration, reconnect and invalid escape handling. Exercise reset on a spare system. Persist a bounded panic record on a safe boot path after a warm reset if a suitable handoff region exists. Verify that faults in storage or locks leave serial reporting and recovery available. |
 | 10. Credentials, deployment and more media | Add process UID/GID inheritance and VFS checks before exposing privileged monitor actions or general installation. Carry owner/mode metadata into v6. Build signed catalog refresh, signer rotation and recoverable upgrades. Evaluate a shared runtime before dynamic linking. After v6 recovery is proven, add write-back with explicit flush, SD writes and NVMe as separate transport milestones. Use a dedicated writable FAT32 exchange volume if Windows interoperability is needed. | Test access checks, invalid signatures, interrupted installs and rollback on spare media. Verify transports independently with readback and power cuts before enabling writes in everyday use. |
 
+The extent image format now has a Windows host reader and writer. Tests
+cover legacy backup import, extent reads beyond the 2 GiB boundary, multi-extent
+files, and recovery from corrupt commit records, allocation maps and payloads.
+The next storage increment is a read-only kernel mount against the same
+format. Incremental transactions and physical recovery testing follow.
+[Host v6 extent images](storage-apps.md#host-v6-extent-images)
+
 ### Engineering constraints
 
 - A larger `/data` volume increases capacity. Windows file exchange needs
