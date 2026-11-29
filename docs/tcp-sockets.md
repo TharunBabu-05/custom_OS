@@ -120,8 +120,11 @@ with app resources restored. [Pi and Windows capture](../proofs/pi5-tcp-echo-202
 
 This increment adds three features to the same bounded TCP engine.
 Native tests cover each one. The QEMU worker test runs `TCPSRV.ELF` against
-an in-kernel peer. Physical acceptance on the Pi is pending.
-[TCP engine](../network/tcp.c) · [Host tests](../tests/tcp_host.c)
+an in-kernel peer, twice on the same port. On the Pi, a Windows client
+reached `TCPSRV.ELF` over the direct cable, and a second server reused the
+port while the first connection was in TIME-WAIT. A peer routed through a
+real router is still untested.
+[TCP engine](../network/tcp.c) · [Host tests](../tests/tcp_host.c) · [Pi capture](../proofs/pi5-tcp-server-2026-11-29.txt)
 
 | Feature | Behavior |
 | --- | --- |
@@ -143,13 +146,16 @@ only 10 seconds (`runio` at most 30) and stops it with exit code 124.
 appterm 150 /boot/TCPSRV.ELF 7000 120
 ```
 
-From Windows, connect, send a line and close the write side:
+From Windows, [tcp-client.ps1](../scripts/tcp-client.ps1) connects, sends
+a line, closes the write side and compares the echo. `-Address` defaults to
+the direct-cable `192.0.2.2`. Pass the leased address for DHCP or Wi-Fi.
 
 ```powershell
-$c=[Net.Sockets.TcpClient]::new('<pi-address>',7000);$s=$c.GetStream()
-$b=[Text.Encoding]::ASCII.GetBytes('hello from windows');$s.Write($b,0,$b.Length);$c.Client.Shutdown('Send')
-$r=New-Object byte[] 64;$n=$s.Read($r,0,64);[Text.Encoding]::ASCII.GetString($r,0,$n);$c.Close()
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tcp-client.ps1 -Address 192.0.2.2 -Port 7000
 ```
 
-The Pi should print `PASS: tcpsrv echoed 18 bytes and closed.`, and
-`netstat` afterwards should show no established connections.
+Windows prints `PASS: TCP echo matched.` and the Pi prints
+`PASS: tcpsrv echoed 18 bytes and closed.`. You can start a second server
+on the same port right away. Afterward, `NETSTAT.ELF` should show no
+established connections, and closed ones may stay in `time_wait` for up to
+60 seconds.

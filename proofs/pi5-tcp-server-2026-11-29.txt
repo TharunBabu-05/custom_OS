@@ -53,4 +53,87 @@ marking passive connections (network/tcp.c) so listeners may reuse the
 port; segments still match by 4-tuple first. Native regression added in
 tests/tcp_host.c and a two-round same-port server check in the QEMU worker
 test (tests/udp_worker.c); the QEMU TcpSockets suite passes on Cortex-A53
-and Cortex-A76. The fixed boot update still needs the repeated-run Pi check.
+and Cortex-A76.
+
+Retest with the fixed boot update (OUROS.IMG replaced; the existing
+CMDLINE.TXT was preserved, so the drive's explicit ouros.cache=wb-user
+profile stayed in effect: "write-back kernel text, heap and EL0 backing,
+non-cacheable DMA, D/I caches on"). Two servers on port 7000, back to back:
+
+> ethup
+PHY reset pulsed.
+GEM id=0x0000000000070109 phy=1 id=0x00000000600d84a2 link=down autoneg=pending held=yes
+> ethprobe
+GEM id=0x0000000000070109 phy=1 id=0x00000000600d84a2 link=up autoneg=complete held=yes
+> ethtcpup
+Ethernet link Mbps=100
+Ethernet TCP and UDP active at 192.0.2.2/30. Use ethdown to stop.
+> appterm 150 /boot/TCPSRV.ELF 7000 120
+Terminal assigned to EL0; Ctrl+C cancels; session_seconds=150
+tcpsrv: listening on port 7000
+tcpsrv: client connected
+PASS: tcpsrv echoed 18 bytes and closed.
+EL0 processes: limit=8; private pages; timer preempts users only; runs=2 switches=0 preemptions=0 yields=0 idle_waits=1377 terminal=yes budget_seconds=150 children_started=0 children_reaped=0 last_child_code=0 cleanup=restored
+process=0 path=/boot/TCPSRV.ELF state=exited code=0 syscalls=38 dispatches=5 sleeps=4 wakes=4 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+> appterm 150 /boot/TCPSRV.ELF 7000 120
+Terminal assigned to EL0; Ctrl+C cancels; session_seconds=150
+tcpsrv: listening on port 7000
+tcpsrv: client connected
+PASS: tcpsrv echoed 10 bytes and closed.
+EL0 processes: limit=8; private pages; timer preempts users only; runs=3 switches=0 preemptions=0 yields=0 idle_waits=568 terminal=yes budget_seconds=150 children_started=0 children_reaped=0 last_child_code=0 cleanup=restored
+process=0 path=/boot/TCPSRV.ELF state=exited code=0 syscalls=35 dispatches=4 sleeps=3 wakes=3 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+> appshell
+user:/$ run /boot/NETSTAT.ELF
+TCP session=up generation=1 slots=2/4 address=192.0.2.2/30
+  connecting=0 established=0 failed=0 closing=0 time_wait=2
+  segments_tx=10 retransmissions=0 bytes_tx=28 bytes_rx=28
+  fin_acked=2 resets=0 timeouts=0 arp_requests=0 arp_failures=0
+UDP session=up generation=1 slots=0/4 address=192.0.2.2/30
+  datagrams_tx=0 datagrams_rx=0 bytes_tx=0 bytes_rx=0
+  full_drops=0 timeouts=0 arp_requests=0 arp_failures=0
+child exit=0
+user:/$ exit
+> ethdown
+PHY hold released.
+> resinfo
+owner=serial-console kind=mmio start=0x0000001c00030000 length=256
+owner=serial-console kind=gpio domain=0x0000001c000d0000 start=14 length=2
+owner=hat-id kind=gpio domain=0x0000001c000d0000 start=0 length=2
+owner=usb1-xhci kind=mmio start=0x0000001c00300000 length=1048576
+owner=usb1-xhci kind=dma-memory start=0x0000000040100000 length=106496
+owner=gic-timer kind=mmio start=0x000000107fff9000 length=4096
+owner=gic-timer kind=mmio start=0x000000107fffa000 length=8192
+owner=gic-timer kind=irq domain=0x000000107fff9000 start=30 length=1
+Resource claims: 8/16
+> storagetest
+PASS: read-only storage sectors=512 fnv1a32=0x00000000e4d803dc
+> datacheck
+Mounted /data bank=0 generation=5
+bank=0 status=valid generation=5 matches_mounted=yes
+bank=1 status=valid generation=4
+
+Windows (scripts/tcp-client.ps1):
+
+PS> ping.exe -n 2 192.0.2.2
+Reply from 192.0.2.2: bytes=32 time=27ms TTL=64
+Reply from 192.0.2.2: bytes=32 time=7ms TTL=64
+PS> powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tcp-client.ps1
+Sent 18 bytes, received 18: hello from windows
+PASS: TCP echo matched.
+PS> powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tcp-client.ps1 -Text 'second run'
+Sent 10 bytes, received 10: second run
+PASS: TCP echo matched.
+
+Retest result: the port-reuse fix passed on hardware. The second listener
+opened port 7000 while the first connection was still in TIME-WAIT, and
+NETSTAT shows both closed connections in TIME-WAIT at once (time_wait=2,
+fin_acked=2, no retransmissions, resets or timeouts). After ethdown the
+Ethernet claims were released (8/16 claims, none for RP1 Ethernet), the
+read-only storage hash matched, and /data stayed at generation 5.
+TCPSRV does not use FP/SIMD, so this boot shows zero first uses; the earlier
+counters came from other programs run during that boot.
+
+Still open for TCP: a routed peer through a real router (default route
+from a DHCP lease).
