@@ -65,7 +65,7 @@ static bool card_present(void *context)
     return probe_read(context,SD_GPIO_DATA,&level) && (level&SD_GPIO_MASK)==SD_GPIO_READY;
 }
 
-void pi5_sd_test(const void *dtb,unsigned count,bool tail)
+void pi5_sd_test(const void *dtb,unsigned count,bool tail,bool batch)
 {
     static unsigned ticket;
     if (ticket) { console_write("microSD host restore unverified. Reboot before retrying.\n"); return; }
@@ -88,7 +88,7 @@ void pi5_sd_test(const void *dtb,unsigned count,bool tail)
     if (pin!=s.pin_select) { write_reg(NULL,SD_PIN_SELECT,pin); }
     const struct sdhci_io io={read_reg,write_reg,ticks,NULL,timer_frequency()};
     struct sdhci_cold_result out={0};
-    enum block_result result=(read_reg(NULL,SD_PIN_SELECT)&3)==2 ? sdhci_cold_test(&io,write_byte,card_present,count,tail,&out) : BLOCK_IO;
+    enum block_result result=(read_reg(NULL,SD_PIN_SELECT)&3)==2 ? sdhci_cold_test(&io,write_byte,card_present,count,tail,batch,&out) : BLOCK_IO;
     if (pin!=s.pin_select) { write_reg(NULL,SD_PIN_SELECT,s.pin_select); }
     if ((read_reg(NULL,SD_PIN_SELECT)&3)!=(s.pin_select&3)) { out.restore_errors|=SD_RESTORE_PINS; }
     if (!out.restore_errors) {
@@ -99,6 +99,9 @@ void pi5_sd_test(const void *dtb,unsigned count,bool tail)
         console_write(" lba="); console_u64(out.first_lba);
         console_write(" read="); console_u64(out.completed);
         console_write(" fnv1a32="); console_hex(out.hash); console_write("\n");
+        console_write("SD transfer cmd=");console_u64(out.command);
+        console_write(" ticks=");console_u64(out.transfer_ticks);
+        console_write(" counter_hz=");console_u64(io.hz);console_write("\n");
         return;
     }
     console_write("sdtest: "); console_write(block_error(ticket ? BLOCK_IO : result));

@@ -171,6 +171,8 @@ static void mock_init(struct mock *m)
 }
 static void sdhci_tests(void)
 {
+    static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char arena[BLOCK_CACHE_PAGES*BLOCK_CACHE_PAGE_BYTES];
+    assert(block_cache_init(arena,sizeof(arena)));
     struct mock m; mock_init(&m); struct sdhci_host host; struct block_device dev;
     struct sdhci_io io={mock_read,mock_write,mock_time,&m,100};
     m.regs[36/4]|=1u<<17;
@@ -178,11 +180,13 @@ static void sdhci_tests(void)
     assert(card.present && card.stable && card.powered && card.clocked && !card.busy && !card.cqe && !m.writes);
     assert(sdhci_attach(&host,&io,&dev)); assert(host.ready && !dev.capacity_known && dev.sectors==(1ULL<<32));
     assert(m.commands==1 && m.regs[40/4]==((1u<<8)|2) && (m.regs[44/4]&0xffff)==0x0107);
+    dev.cached=true;
     unsigned char data[512]; assert(block_read(&dev,2048,data)==BLOCK_OK && m.regs[8/4]==2048);
+    assert(block_cache_stats().valid==1);
     assert(data[510]==0x55 && data[511]==0xaa);
     m.regs[36/4]=0;
     unsigned writes=m.writes;
-    assert(block_read(&dev,0,data)==BLOCK_NOT_READY && !host.ready && m.writes==writes);
+    assert(block_read(&dev,2048,data)==BLOCK_NOT_READY && !host.ready && m.writes==writes && !block_cache_stats().valid);
     m.regs[36/4]=1u<<16;
     assert(block_read(&dev,0,data)==BLOCK_NOT_READY && m.writes==writes);
     mock_init(&m); assert(sdhci_attach(&host,&io,&dev));
@@ -211,7 +215,7 @@ static void sdhci_tests(void)
 }
 struct cold_mock {
     struct mock common;
-    bool present,tail;
+    bool present,tail,batch;
     unsigned failure,busy_reads;
 };
 static bool cold_present(void *context) { return ((struct cold_mock *)context)->present; }
@@ -243,6 +247,18 @@ static uint32_t cold_read(void *context,unsigned offset)
         --cold->busy_reads;
         return m->regs[offset/4]|2;
     }
+    if (cold->batch && offset==32) {
+        assert(m->position<SDHCI_TEST_MAX_SECTORS*128);
+        unsigned position=m->position++,word=position%128;
+        if (word==127) {
+            if (cold->failure==10) { m->regs[48/4]|=1u<<7; }
+            else if (m->position==SDHCI_TEST_MAX_SECTORS*128) {
+                m->regs[48/4]|=cold->failure==11 ? 1u<<24 : 2u;
+                if (!cold->failure) { cold->busy_reads=4; }
+            } else { m->regs[48/4]|=32; }
+        }
+        return word ? m->data[word] : m->regs[8/4]+position/128;
+    }
     if (!cold->failure && offset==32 && m->position==127) { cold->busy_reads=4; }
     return mock_read(m,offset);
 }
@@ -268,6 +284,13 @@ static void cold_write(void *context,unsigned offset,uint32_t value)
     if (i>=first_read) {
         uint32_t lba=(cold->tail ? UINT32_MAX-(SDHCI_TEST_MAX_SECTORS-1) : 0)+(i-first_read);
         assert(m->regs[8/4]==lba);
+        if (cold->batch) {
+            assert(i==first_read && value==0x123a0036u);
+            assert(m->regs[4/4]==((SDHCI_TEST_MAX_SECTORS<<16)|512u) && (m->regs[52/4]&(1u<<7)));
+            m->regs[48/4]=1|32;
+            ++m->commands;
+            return;
+        }
         assert(value==0x113a0010u);
         if (cold->failure==3 || (cold->failure==6 && lba==1)) { cold->present=false; }
         m->data[0]=lba;
@@ -307,7 +330,7 @@ static void cold_tests(void)
         m.common.regs[64/4]=0x0168c800; m.common.regs[0xfc/4]=0x20000;
         struct sdhci_cold_result out;
         unsigned count=i==0 || i==6 || tail ? SDHCI_TEST_MAX_SECTORS : 1;
-        assert(sdhci_cold_test(&io,cold_write8,cold_present,count,tail,&out)==expected[i]);
+        assert(sdhci_cold_test(&io,cold_write8,cold_present,count,tail,false,&out)==expected[i]);
         assert(out.restore_errors==(i==5 ? SD_RESTORE_CLOCK : i==7 || i==8 ? SD_RESTORE_CONTROL : 0));
         assert(((m.common.regs[44/4]&~2u)==0)==(i!=5));
         assert(out.control_before==0x00400026u && out.control_after==m.common.regs[40/4]);
@@ -332,12 +355,37 @@ static void cold_tests(void)
     }
     m=(struct cold_mock){0};
     struct sdhci_cold_result out;
-    assert(sdhci_cold_test(&io,cold_write8,cold_present,0,false,&out)==BLOCK_ARGUMENT && !m.common.writes);
-    assert(sdhci_cold_test(&io,cold_write8,cold_present,SDHCI_TEST_MAX_SECTORS+1,false,&out)==BLOCK_ARGUMENT && !m.common.writes);
-    assert(sdhci_cold_test(&io,cold_write8,cold_present,1,false,&out)==BLOCK_NOT_READY && !m.common.writes);
+    assert(sdhci_cold_test(&io,cold_write8,cold_present,0,false,false,&out)==BLOCK_ARGUMENT && !m.common.writes);
+    assert(sdhci_cold_test(&io,cold_write8,cold_present,SDHCI_TEST_MAX_SECTORS+1,false,false,&out)==BLOCK_ARGUMENT && !m.common.writes);
+    assert(sdhci_cold_test(&io,cold_write8,cold_present,1,false,false,&out)==BLOCK_NOT_READY && !m.common.writes);
     m.present=true;
-    assert(sdhci_cold_test(&io,cold_write8,cold_present,1,false,&out)==BLOCK_UNSUPPORTED && !m.common.writes);
+    assert(sdhci_cold_test(&io,cold_write8,cold_present,1,false,false,&out)==BLOCK_UNSUPPORTED && !m.common.writes);
+    for (unsigned run=0;run<4;++run) {
+        bool tail=run==1;
+        m=(struct cold_mock){.present=true,.tail=tail,.batch=true,.failure=run<2 ? 0 : run+8};
+        mock_init(&m.common);
+        m.common.regs[36/4]=0x30000;
+        m.common.regs[40/4]=0x00400026u;m.common.regs[44/4]=0;
+        m.common.regs[52/4]=0x40;m.common.regs[56/4]=0x80;
+        m.common.regs[64/4]=0x0168c800;m.common.regs[0xfc/4]=0x20000;
+        enum block_result want=run<2 ? BLOCK_OK : run==2 ? BLOCK_NOT_READY : BLOCK_IO;
+        assert(sdhci_cold_test(&io,cold_write8,cold_present,SDHCI_TEST_MAX_SECTORS,tail,true,&out)==want);
+        assert(out.command==18 && !out.restore_errors && m.common.commands==sizeof(cold_commands)/sizeof(*cold_commands)+1);
+        if (run<2) {
+            uint32_t hash=2166136261u;
+            uint64_t sectors=tail ? 1ULL<<32 : 32768,first=tail ? sectors-SDHCI_TEST_MAX_SECTORS : 0;
+            for (unsigned i=0;i<SDHCI_TEST_MAX_SECTORS;++i) {
+                for (unsigned n=0;n<512;++n) {
+                    uint32_t word=n<4 ? (uint32_t)(first+i) : m.common.data[n/4];
+                    hash=(hash^((word>>(8*(n%4)))&255))*16777619u;
+                }
+            }
+            assert(out.first_lba==first && out.sectors==sectors && out.hash==hash && out.completed==SDHCI_TEST_MAX_SECTORS);
+        } else { assert(!out.hash && !out.completed); }
+        assert(m.common.regs[52/4]==0x40 && m.common.regs[56/4]==0x80 && !(m.common.regs[36/4]&3));
+    }
     puts("PASS: SD head and SDXC tail hashes, removal and separate control-byte restores, sticky voltage readback and failed power-off detection");
+    puts("PASS: CMD18 head/tail data, latched removal, Auto CMD12 failure and no partial batch success.");
 }
 struct sd_probe_mock { unsigned reads,fail_at; };
 static bool sd_probe_read(void *context,uint64_t address,uint32_t *value)

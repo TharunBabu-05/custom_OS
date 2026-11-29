@@ -296,7 +296,7 @@ static void command(const char *line)
         console_write("Math tests cache PASS/FAIL until reboot; append ' force' to rerun.\n");
         console_write("pwd ls [path] cd [path] cat <path> mkdir <path> touch <path>\n");
         console_write("write <path> <text> rm <path> rmdir <path> fsinfo\n");
-        console_write("storageinit storageinfo storagetest storagebench sdinfo sdprobe sdtest sdscan [tail] wifi wifiinfo wifiprobe wifiinit wificores\n");
+        console_write("storageinit storageinfo storagetest storagebench sdinfo sdprobe sdtest sdscan [tail] sdbatch [tail] wifi wifiinfo wifiprobe wifiinit wificores\n");
         console_write("wififiles (verify /boot assets) wifiload (upload/readback; radio CPU stays halted)\n");
         console_write("wifistart (release verified firmware; check shared memory; no connection yet)\n");
         console_write("wificontrol (F2/SDPCM and read-only firmware version queries)\n");

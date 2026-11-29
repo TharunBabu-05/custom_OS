@@ -1,4 +1,4 @@
-/* SDHC/SDXC single-sector PIO and a separate legacy-speed diagnostic. */
+/* SDHC/SDXC PIO and a separate legacy-speed diagnostic. */
 #include "sdhci.h"
 enum { BLOCK_SIZE_COUNT=4, ARGUMENT=8, COMMAND=12, RESPONSE=16, DATA=32,
     PRESENT=36, CONTROL0=40, POWER_CONTROL=41, CONTROL1=44, INTERRUPT=48, STATUS_ENABLE=52,
@@ -26,26 +26,34 @@ struct sdhci_card_state sdhci_card_status(const struct sdhci_io *io)
 }
 static bool card_available(struct sdhci_host *h)
 {
-    if (h->card_present) { return h->card_present(h->io.context); }
-    return (rd(h,PRESENT)&CARD_INSERTED) && !(rd(h,INTERRUPT)&CARD_REMOVED);
+    bool inserted=h->card_present ? h->card_present(h->io.context) : (rd(h,PRESENT)&CARD_INSERTED)!=0;
+    return inserted && (!h->watch_removal || !(rd(h,INTERRUPT)&CARD_REMOVED));
 }
 static enum block_result wait_irq(struct sdhci_host *h,uint32_t wanted)
 {
     uint64_t start=h->io.ticks(h->io.context);
     for (unsigned spins=0;spins<10000000;++spins) {
         uint32_t value=rd(h,INTERRUPT); h->last_interrupt=value;
-        if (h->card_present ? !card_available(h) : h->ready && (value&CARD_REMOVED)) { return BLOCK_NOT_READY; }
+        if ((h->card_present && !h->card_present(h->io.context)) ||
+            (h->watch_removal && (value&CARD_REMOVED))) { return BLOCK_NOT_READY; }
         if (value&ERRORS) { return (value&((1u<<16)|(1u<<20))) ? BLOCK_TIMEOUT : BLOCK_IO; }
         if (value&wanted) { wr(h,INTERRUPT,wanted); return BLOCK_OK; }
         if (h->io.ticks(h->io.context)-start>=h->io.hz) { break; }
     }
     return BLOCK_TIMEOUT;
 }
-enum block_result sdhci_read_sector(void *context,uint64_t lba,unsigned char *data)
+static enum block_result check_media(void *context)
 {
     struct sdhci_host *h=context;
     if (!h || !h->ready) { return BLOCK_NOT_READY; }
-    if (!data || lba>UINT32_MAX) { return BLOCK_ARGUMENT; }
+    if (card_available(h)) { return BLOCK_OK; }
+    h->ready=false;h->error=BLOCK_NOT_READY;
+    return h->error;
+}
+static enum block_result read_blocks(struct sdhci_host *h,uint64_t lba,unsigned char *data,unsigned count)
+{
+    if (!h || !h->ready) { return BLOCK_NOT_READY; }
+    if (!data || !count || count>SDHCI_TEST_MAX_SECTORS || lba>UINT32_MAX-(count-1)) { return BLOCK_ARGUMENT; }
     uint64_t start=h->io.ticks(h->io.context);
     for (unsigned spins=0;;++spins) {
         if (!card_available(h)) { h->ready=false; h->error=BLOCK_NOT_READY; return h->error; }
@@ -55,27 +63,33 @@ enum block_result sdhci_read_sector(void *context,uint64_t lba,unsigned char *da
         }
     }
     wr(h,INTERRUPT,READ_STATUS);
-    wr(h,BLOCK_SIZE_COUNT,(1u<<16)|512u);
+    wr(h,BLOCK_SIZE_COUNT,(count<<16)|512u);
     wr(h,ARGUMENT,(uint32_t)lba);
-    wr(h,COMMAND,(17u<<24)|(0x3au<<16)|0x10u); /* R1, CRC/index, data, read; DMA off */
+    /* Multiple-block PIO uses Block Count Enable and Auto CMD12. */
+    unsigned cmd=count>1 ? 18 : 17;
+    unsigned mode=count>1 ? 0x36 : 0x10;
+    wr(h,COMMAND,(cmd<<24)|(0x3au<<16)|mode);
     enum block_result result=wait_irq(h,1);
     if (result==BLOCK_OK) {
         h->last_response=rd(h,RESPONSE);
         if (h->last_response&0xfdffe008u) { result=BLOCK_IO; }
     }
-    if (result==BLOCK_OK) { result=wait_irq(h,1u<<5); }
-    if (result==BLOCK_OK) {
+    for (unsigned block=0;block<count && result==BLOCK_OK;++block) {
+        result=wait_irq(h,1u<<5);
+        if (result!=BLOCK_OK) { break; }
         for (unsigned i=0;i<512;i+=4) {
             uint32_t value=rd(h,DATA);
-            for (unsigned j=0;j<4;++j) { data[i+j]=(unsigned char)(value>>(j*8)); }
+            for (unsigned j=0;j<4;++j) { data[block*512+i+j]=(unsigned char)(value>>(j*8)); }
         }
-        result=wait_irq(h,2);
     }
+    if (result==BLOCK_OK) { result=wait_irq(h,2); }
     if (result==BLOCK_OK && !card_available(h)) { result=BLOCK_NOT_READY; }
     h->error=result;
     if (result!=BLOCK_OK) { h->ready=false; }
     return result;
 }
+enum block_result sdhci_read_sector(void *context,uint64_t lba,unsigned char *data)
+{ return read_blocks(context,lba,data,1); }
 bool sdhci_attach(struct sdhci_host *h,const struct sdhci_io *io,struct block_device *device)
 {
     if (!h || !io || !device || !io->read || !io->write || !io->ticks || !io->hz || io->hz>10000000000ULL) { return false; }
@@ -89,11 +103,12 @@ bool sdhci_attach(struct sdhci_host *h,const struct sdhci_io *io,struct block_de
     wr(h,SIGNAL_ENABLE,0); wr(h,STATUS_ENABLE,READ_STATUS|CARD_REMOVED);
     wr(h,INTERRUPT,CARD_REMOVED);
     wr(h,CONTROL1,(clock&~0x000f0000u)|(14u<<16));
-    h->ready=true;
+    h->ready=true;h->watch_removal=true;
     unsigned char first[512];
     if (sdhci_read_sector(h,0,first)!=BLOCK_OK) { return false; }
     if (first[510]!=0x55 || first[511]!=0xaa) { h->error=BLOCK_UNSUPPORTED; h->ready=false; return false; }
-    *device=(struct block_device){.name="pi5-sdhci-handoff",.sectors=1ULL<<32,.capacity_known=false,.read=sdhci_read_sector,.context=h};
+    *device=(struct block_device){.name="pi5-sdhci-handoff",.sectors=1ULL<<32,.capacity_known=false,
+        .read=sdhci_read_sector,.context=h,.check_media=check_media};
     return true;
 }
 
@@ -167,7 +182,7 @@ static enum block_result identify(struct sdhci_host *h,struct sdhci_cold_result 
 }
 
 enum block_result sdhci_cold_test(const struct sdhci_io *io,sdhci_write8 write8,bool (*card_present)(void *),
-                                  unsigned count,bool tail,struct sdhci_cold_result *out)
+                                  unsigned count,bool tail,bool batch,struct sdhci_cold_result *out)
 {
     if (!io || !out || !count || count>SDHCI_TEST_MAX_SECTORS || !card_present || !write8 || !io->read || !io->write || !io->ticks ||
         io->hz<1000 || io->hz>10000000000ULL) { return BLOCK_ARGUMENT; }
@@ -182,7 +197,11 @@ enum block_result sdhci_cold_test(const struct sdhci_io *io,sdhci_write8 write8,
     if (!card_available(&h)) { return BLOCK_NOT_READY; }
 
     wr(&h,SIGNAL_ENABLE,0);
-    wr(&h,STATUS_ENABLE,READ_STATUS);
+    wr(&h,STATUS_ENABLE,READ_STATUS|(batch ? CARD_REMOVED : 0));
+    if (batch) {
+        wr(&h,INTERRUPT,CARD_REMOVED);
+        h.watch_removal=true;
+    }
     uint8_t host_control=(uint8_t)control;
     uint8_t legacy=host_control&~BUS_MODE_BITS;
     if (legacy!=host_control) { write8(io->context,CONTROL0,legacy); }
@@ -197,17 +216,21 @@ enum block_result sdhci_cold_test(const struct sdhci_io *io,sdhci_write8 write8,
     }
     if (result==BLOCK_OK && count>out->sectors) { result=BLOCK_RANGE; }
     if (result==BLOCK_OK && tail) { out->first_lba=out->sectors-count; }
-    for (unsigned i=0;i<count && result==BLOCK_OK;++i) {
-        unsigned char sector[512];
+    uint64_t begin=io->ticks(io->context);
+    for (unsigned first=0;first<count && result==BLOCK_OK;) {
+        unsigned char data[SDHCI_TEST_MAX_SECTORS*512];
+        unsigned blocks=batch ? count : 1;
         h.ready=true;
-        out->command=17;
-        result=sdhci_read_sector(&h,out->first_lba+i,sector);
+        out->command=blocks>1 ? 18 : 17;
+        result=read_blocks(&h,out->first_lba+first,data,blocks);
         if (result==BLOCK_OK) {
-            if (!i) { out->hash=2166136261u; }
-            for (unsigned j=0;j<sizeof(sector);++j) { out->hash=(out->hash^sector[j])*16777619u; }
-            ++out->completed;
+            if (!first) { out->hash=2166136261u; }
+            for (unsigned i=0;i<blocks*512;++i) { out->hash=(out->hash^data[i])*16777619u; }
+            out->completed+=blocks;
         }
+        first+=blocks;
     }
+    out->transfer_ticks=io->ticks(io->context)-begin;
     out->last_interrupt=h.last_interrupt;
     out->last_response=h.last_response;
     if (!wait_register(&h,PRESENT,3,0)) {
@@ -222,7 +245,7 @@ enum block_result sdhci_cold_test(const struct sdhci_io *io,sdhci_write8 write8,
     wr(&h,CONTROL1,clock&CLOCK_CONFIG);
     write8(io->context,POWER_CONTROL,(uint8_t)(control>>8));
     if ((uint8_t)rd(&h,CONTROL0)!=host_control) { write8(io->context,CONTROL0,host_control); }
-    wr(&h,INTERRUPT,READ_STATUS);
+    wr(&h,INTERRUPT,READ_STATUS|(batch ? CARD_REMOVED : 0));
     wr(&h,STATUS_ENABLE,status);
     wr(&h,SIGNAL_ENABLE,signal);
     /* Clock stable is read-only and may remain set when the clock is disabled. */

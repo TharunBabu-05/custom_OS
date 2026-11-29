@@ -13,7 +13,7 @@ struct sdhci_host {
     struct sdhci_io io;
     uint32_t last_interrupt,last_response;
     enum block_result error;
-    bool ready;
+    bool ready,watch_removal;
     bool (*card_present)(void *);
 };
 struct sdhci_card_state {
@@ -29,7 +29,7 @@ enum block_result pi5_sd_snapshot(const void *dtb,size_t bytes,pi5_sd_read32 rea
 #ifdef OUROS_PI5
 void pi5_sd_info(void);
 void pi5_sd_probe(const void *dtb);
-void pi5_sd_test(const void *dtb,unsigned count,bool tail);
+void pi5_sd_test(const void *dtb,unsigned count,bool tail,bool batch);
 #endif
 enum { SDHCI_TEST_MAX_SECTORS=8 };
 enum sdhci_restore_error {
@@ -37,13 +37,13 @@ enum sdhci_restore_error {
     SD_RESTORE_BUSY=16, SD_RESTORE_PINS=32
 };
 struct sdhci_cold_result {
-    uint64_t sectors,first_lba;
+    uint64_t sectors,first_lba,transfer_ticks;
     uint32_t hash,last_interrupt,last_response,control_before,control_after;
     unsigned command,completed,restore_errors;
 };
 typedef void (*sdhci_write8)(void *,unsigned,uint8_t);
 enum block_result sdhci_cold_test(const struct sdhci_io *io,sdhci_write8 write8,bool (*card_present)(void *),
-                                  unsigned count,bool tail,struct sdhci_cold_result *out);
+                                  unsigned count,bool tail,bool batch,struct sdhci_cold_result *out);
 bool sdhci_attach(struct sdhci_host *host,const struct sdhci_io *io,struct block_device *device);
 enum block_result sdhci_read_sector(void *context,uint64_t lba,unsigned char *sector);
 /* CMD5 argument zero only: query a clocked SDIO device without negotiating OCR. */

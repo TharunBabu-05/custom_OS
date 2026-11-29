@@ -1095,6 +1095,14 @@ on a card with 2³² sectors, separate byte restoration, and rejection if
 power stays enabled. The test issues read commands and leaves the card
 unmounted.
 
+With the Pi booted from USB, `sdbatch` reads the first eight microSD
+sectors in one CMD18 PIO transfer with automatic CMD12. `sdbatch tail`
+reads the last eight sectors. Each hash should match its corresponding
+`sdscan` result. Both commands report transfer counter ticks and frequency.
+The diagnostic uses legacy card timing. The native model covers head and
+tail reads, a latched removal, and Auto CMD12 failure. Physical Pi
+verification of CMD18 is pending.
+
 ```powershell
 $pkg = 'build/rpi5-header/OurOS-Pi5-header-phase17-sd-tail-boot-update.zip'
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update-rpi5-boot.ps1 -BootDirectory D:\ -Package $pkg

@@ -147,6 +147,25 @@ static int once(unsigned ms)
     return 0;
 }
 
+static int notify(void)
+{
+    int64_t timer=uos_timer_open();
+    CHECK(timer>0 && uos_timer_notify((uint64_t)timer,true)==0);
+    CHECK(!uos_timer_arm((uint64_t)timer,40,0));
+    CHECK(uos_sleep_ms(1000)==UOS_EINTR);
+    CHECK(uos_signal_wait(0)==UOS_SIGALRM && uos_signal_wait(0)==UOS_EAGAIN);
+    uint64_t count=0;
+    CHECK(!uos_timer_read((uint64_t)timer,&count) && count==1);
+    CHECK(!uos_timer_arm((uint64_t)timer,30,0));
+    CHECK(uos_signal_wait(WAIT_MS)==UOS_SIGALRM && uos_signal_wait(0)==UOS_EAGAIN);
+    CHECK(!uos_timer_read((uint64_t)timer,&count) && count==1);
+    CHECK(!uos_timer_notify((uint64_t)timer,false) && !uos_timer_arm((uint64_t)timer,30,0));
+    CHECK(wait_timer((uint64_t)timer,WAIT_MS,UOS_EVENT_READ));
+    CHECK(uos_signal_wait(0)==UOS_EAGAIN && !uos_timer_close((uint64_t)timer));
+    uos_puts("PASS: timer alarm interrupts sleep, wakes signal wait and preserves the expiry count.\n");
+    return 0;
+}
+
 static int active_deadlines(void)
 {
     struct app_args args={0};
@@ -191,6 +210,7 @@ int app_main(void)
     char mode[16],arg[24];
     if (argc==1) { return check(); }
     if (argc>=2 && uos_arg(1,mode,sizeof(mode))>0) {
+        if (argc==2 && same(mode,"notify")) { return notify(); }
         if (argc==2 && same(mode,"active")) { return active_deadlines(); }
         if (argc==2 && same(mode,"clock")) {
             int64_t start=uos_time_us();
@@ -221,6 +241,6 @@ int app_main(void)
             }
         }
     }
-    uos_puts("Usage: tmrchk [clock | active | once <1..1000>]\n");
+    uos_puts("Usage: tmrchk [clock | active | notify | once <1..1000>]\n");
     return 2;
 }

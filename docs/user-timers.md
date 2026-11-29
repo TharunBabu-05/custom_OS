@@ -1,7 +1,7 @@
-# Phase 50 process timers
+# Process timers
 
-An app or supervised service can open up to four timers. The kernel has
-16 slots shared by all processes. Each handle belongs to the process
+An app or supervised service can open up to eight timers. The kernel has
+64 slots shared by all processes. Each handle belongs to the process
 that opened it, and a closed handle stays invalid when its slot is reused.
 Process stops and successful image replacements release every timer owned
 by that process. A failed image load keeps its timers.
@@ -19,8 +19,10 @@ in the expiration count. Rearming and disarming clear unread counts.
 source. READ means at least one expiration is pending. HANGUP means the
 handle is closed or belongs to a different process. A readiness check
 leaves the pending count available for `uos_timer_read`, which consumes
-the count or returns `UOS_EAGAIN` when empty. Task wakeups follow
-the existing scheduler tick, so a blocked caller can wake after its deadline.
+the count or returns `UOS_EAGAIN` when empty. Apps can also opt in to
+`UOS_SIGALRM` with `uos_timer_notify`. The signal can wake
+`uos_signal_wait` or interrupt a blocked sleep. Repeated notifications
+coalesce while the expiration count remains available through the timer.
 
 `uos_time_us()` reads the same monotonic counter in microseconds. It can
 run on a worker CPU. `uos_sleep_us()` sets a scheduler deadline rounded up
@@ -29,10 +31,10 @@ delay yields. Wakeup latency still depends on scheduling and interrupt load.
 `run /boot/TMRCHK.ELF clock` checks monotonicity, range and the sleep bound.
 
 On the boot CPU, the scheduler also arms the physical timer for the
-earliest process deadline while EL0 work is runnable. This includes sleeps,
-timed waits and user timers watched by `event_wait`, as well as process
-budgets. A deadline interrupt refreshes waiters and can dispatch a newly
-runnable task. The 100 Hz tick still accounts for periodic scheduling.
+earliest process deadline while foreground EL0 work is runnable. This
+includes sleeps, timed waits, process budgets, and the earliest armed timer
+from a deadline heap. A deadline interrupt refreshes waiters and can
+dispatch a newly runnable task. Periodic scheduling still uses a 100 Hz tick.
 `deadlineinfo` reports active comparator selections, expiries, expiries
 handled before the next periodic tick and maximum interrupt lateness in
 counter ticks separately from idle deadline statistics.
@@ -43,13 +45,16 @@ boundaries. [Arm Generic Timer guide](https://developer.arm.com/documentation/10
 EL0 spinner. The check verifies the lower bound and cleanup. The measured
 maximum includes dispatch delays and depends on hardware and load.
 
+`run /boot/TMRCHK.ELF notify` checks sleep interruption, signal wait,
+retention of the unread expiration count, and disabling notifications.
+
 ## Pi 5 acceptance
 
 Power off the Pi and connect its boot pendrive. From the project directory
 in Windows PowerShell, preview and apply the update.
 
 ```powershell
-$pkg = 'build/rpi5-header/OurOS-Pi5-header-phase50-user-timers-boot-update.zip'
+$pkg = 'build/rpi5-header/OurOS-Pi5-header-timer-deadlines-boot-update.zip'
 $volumes = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.VolumeLabel -eq 'OUROSBOOT' })
 if ($volumes.Count -ne 1) { throw 'Connect exactly one OUROSBOOT pendrive.' }
 $boot = $volumes[0].Name
@@ -65,6 +70,7 @@ prompt before sending the next line.
 ```text
 tmrchk
 tmrchk once 75 | cat
+tmrchk notify
 tmrchk fault
 bg 1 /boot/TMRCHK.ELF hold
 waitall

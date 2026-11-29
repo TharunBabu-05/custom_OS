@@ -453,18 +453,19 @@ if ($UserTimers) {
                 'appexec /boot/TMRCHK.ELF once 75','deadlineinfo',
                 @{Text='apprun /boot/TMRCHK.ELF /boot/TMRCHK.ELF';Delay=2100},
                 'timerobjects','appshell',
-                @{Text='tmrchk';Delay=1500},'tmrchk once 75 | cat','tmrchk fault','bg 1 /boot/TMRCHK.ELF hold',
+                @{Text='tmrchk';Delay=1500},'tmrchk once 75 | cat','tmrchk notify','tmrchk fault','bg 1 /boot/TMRCHK.ELF hold',
                 @{Text='waitall';Delay=1500},'exit','timerobjects',
                 'svc start -n timers /boot/TMRCHK.ELF hold','timerobjects',
                 'svc restart timers','timerobjects','svc stop timers','timerobjects',
                 'deadlineinfo',@{Text='timertest';Delay=1000},'proclog','fileinfo','storagetest','datacheck','pwd','halt'
             ) @('PASS: user timers, event waits, ownership and exec cleanup.',
+                'PASS: timer alarm interrupts sleep, wakes signal wait and preserves the expiry count.',
                 'sleep complete','timer fired elapsed_ms=','pipeline exit=0','child exit=125','exit=124',
                 'PASS: periodic timer IRQs delivered',
                 'Service started.','Service restarted.','reason=fault code=125',
                 'Open files: 0/16','PASS: read-only storage','matches_mounted=yes') 4 '' $false $false $false 1 $false 12
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
-            $counts=@([regex]::Matches($log,'(?m)^Timer objects: (\d+)/16\r?$') |
+            $counts=@([regex]::Matches($log,'(?m)^Timer objects: (\d+)/64\r?$') |
                 ForEach-Object { $_.Groups[1].Value }) -join ','
             $once=@([regex]::Matches($log,'(?m)^timer fired elapsed_ms=(\d+)'))
             $deadlines=@([regex]::Matches($log,'Idle deadlines arms=(\d+) expiries=(\d+) cancels=(\d+) suppressed_ticks=(\d+) max_late_counter_ticks=(\d+) counter_hz=([1-9]\d*)'))

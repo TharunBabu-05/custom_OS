@@ -326,9 +326,11 @@ bool storage_command(const char *line)
         console_write("PASS: read-only storage sectors="); console_u64(count);
         console_write(" fnv1a32="); console_hex(hash); console_write("\n"); return true;
     }
-    if (same(line,"sdtest") || same(line,"sdscan") || same(line,"sdscan tail")) {
+    bool sd_batch=same(line,"sdbatch") || same(line,"sdbatch tail");
+    if (sd_batch || same(line,"sdtest") || same(line,"sdscan") || same(line,"sdscan tail")) {
 #ifdef OUROS_PI5
-        pi5_sd_test((const void *)firmware_dtb,line[2]=='t' ? 1 : SDHCI_TEST_MAX_SECTORS,line[6]==' ');
+        bool tail=same(line,"sdscan tail") || same(line,"sdbatch tail");
+        pi5_sd_test((const void *)firmware_dtb,line[2]=='t' ? 1 : SDHCI_TEST_MAX_SECTORS,tail,sd_batch);
 #else
         console_write("microSD read test requires a Raspberry Pi 5.\n");
 #endif

@@ -18,6 +18,8 @@ struct block_device {
     /* Opt-in for ordinary reads. Commit verification uses uncached reads. */
     bool cached;
     enum block_result (*read_batch)(void *context,uint64_t lba,unsigned char *sectors,unsigned count);
+    /* Removable transports validate the mounted session before cache hits. */
+    enum block_result (*check_media)(void *context);
 };
 enum block_result block_read(const struct block_device *device,uint64_t lba,void *sector);
 enum block_result block_read_window(const struct block_device *device,uint64_t lba,void *sector,unsigned contiguous);

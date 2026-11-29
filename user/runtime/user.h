@@ -143,6 +143,9 @@ static inline int64_t uos_timer_read(uint64_t timer,uint64_t *pending)
 { return uos_call4(UOS_SYS_TIMER,UOS_TIMER_READ,timer,(uintptr_t)pending,0); }
 static inline int64_t uos_timer_close(uint64_t timer)
 { return uos_call2(UOS_SYS_TIMER,UOS_TIMER_CLOSE,timer); }
+/* Expiry posts a coalesced UOS_SIGALRM without consuming the timer count. */
+static inline int64_t uos_timer_notify(uint64_t timer,bool enabled)
+{ return uos_call4(UOS_SYS_TIMER,UOS_TIMER_NOTIFY,timer,enabled,0); }
 static inline int64_t uos_signal_send(uint64_t child,unsigned signal)
 { return uos_call2(UOS_SYS_SIGNAL_SEND,child,signal); }
 static inline int64_t uos_signal_wait(unsigned wait_ms)

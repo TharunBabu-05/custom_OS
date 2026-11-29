@@ -96,6 +96,13 @@ enum block_result block_read_window(const struct block_device *device,uint64_t l
 {
     if (!device || !device->read || !sector || !contiguous) { return BLOCK_ARGUMENT; }
     if (lba>=device->sectors) { return BLOCK_RANGE; }
+    if (device->check_media) {
+        enum block_result state=device->check_media(device->context);
+        if (state!=BLOCK_OK) {
+            block_cache_invalidate(device,0,device->sectors);
+            return state;
+        }
+    }
     if (!device->cached || !backing) { return device->read(device->context,lba,sector); }
     struct cache_page *e=cache_find(device,lba);
     if (e) { ++cache_hits;e->used=++cache_clock;copy_sector(sector,sector_data(e,lba));return BLOCK_OK; }

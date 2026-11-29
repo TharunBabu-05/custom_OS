@@ -65,7 +65,8 @@ struct process {
     union { struct uos_message outgoing;struct uos_event events[UOS_EVENT_MAX]; } wait_data;
     uint64_t ipc_peer,wait_address,ipc_image,ipc_wait_link;
     unsigned inbox_count,event_count,stop_signal;
-    bool signal_pending,has_exception;
+    unsigned pending_signals;
+    bool has_exception;
     /* EL0 FP/SIMD context. fp_used becomes true on the first trapped access;
      * until then EL0 FP traps and the saved state is unused. */
     bool fp_used;
@@ -1483,7 +1484,7 @@ static unsigned event_ready(struct process *p,const struct uos_event *event,uint
         if (!child) { return UOS_EVENT_HANGUP; }
         return live(child) ? 0 : UOS_EVENT_READ;
     }
-    case UOS_EVENT_SIGNAL:return p->signal_pending ? UOS_EVENT_READ : 0;
+    case UOS_EVENT_SIGNAL:return p->pending_signals ? UOS_EVENT_READ : 0;
     case UOS_EVENT_TIMER: {
         struct uos_timer_info timer;
         if (user_timer_info(p->owner,object,ticks_ms(now,timer_frequency()),&timer)) {
@@ -1508,7 +1509,7 @@ static int64_t event_probe(struct process *p,struct uos_event *events,unsigned c
         event->revents=(uint16_t)(event_ready(p,event,now)&mask);
         ready+=event->revents!=0;
     }
-    return p->signal_pending && !watches_signal ? UOS_EINTR : (int64_t)ready;
+    return p->pending_signals && !watches_signal ? UOS_EINTR : (int64_t)ready;
 }
 static int64_t event_call(struct process *p,const struct exception_frame *f)
 {
@@ -1550,11 +1551,31 @@ static void event_refresh(struct process *p,uint64_t now)
     if (ready>=0) { user_copy(p,p->wait_address,p->wait_data.events,bytes,true); }
     wait_complete(p,ready);
 }
+static void post_signal(struct process *p,unsigned signal)
+{
+    if (p->status==SIGNAL_WAIT) { wait_complete(p,signal);return; }
+    p->pending_signals|=1u<<signal;
+    /* An event wait samples pending signals together with its sources. */
+    if (p->status==IPC_SEND_WAIT || p->status==IPC_RECV_WAIT || p->status==IPC_ACCEPT_WAIT || p->status==UDP_WAIT ||
+        p->status==SLEEPING || p->status==INPUT_WAIT) {
+        if (p->status==INPUT_WAIT && foreground_slot(p)==terminal_owner()) { input_clear(); }
+        wait_complete(p,UOS_EINTR);
+    }
+}
+static void timer_signal(uint64_t owner)
+{
+    struct process *p=ipc_owner(owner);
+    if (p) { post_signal(p,UOS_SIGALRM); }
+}
 static int64_t signal_call(struct process *p,struct exception_frame *f)
 {
     if (f->x[8]==UOS_SYS_SIGNAL_WAIT) {
         if (f->x[0]>UOS_WAIT_MAX_MS) { return UOS_ERROR; }
-        if (p->signal_pending) { p->signal_pending=false;return UOS_SIGUSR1; }
+        if (p->pending_signals) {
+            unsigned signal=(unsigned)__builtin_ctz(p->pending_signals);
+            p->pending_signals&=p->pending_signals-1;
+            return signal;
+        }
         if (!f->x[0]) { return UOS_EAGAIN; }
         p->wake=wait_until(f->x[0]);p->status=SIGNAL_WAIT;++p->sleeps;return 0;
     }
@@ -1564,17 +1585,7 @@ static int64_t signal_call(struct process *p,struct exception_frame *f)
     if (!child || !live(child)) { return UOS_ECHILD; }
     if (signal!=UOS_SIGUSR1) {
         stop_process(child,CANCELLED,128+(int)signal,signal);
-    } else if (child->status==SIGNAL_WAIT) {
-        wait_complete(child,signal);
-    } else {
-        child->signal_pending=true;
-        /* An event wait samples the pending signal together with its sources. */
-        if (child->status==IPC_SEND_WAIT || child->status==IPC_RECV_WAIT || child->status==IPC_ACCEPT_WAIT || child->status==UDP_WAIT ||
-            child->status==SLEEPING || child->status==INPUT_WAIT) {
-            if (child->status==INPUT_WAIT && foreground_slot(child)==terminal_owner()) { input_clear(); }
-            wait_complete(child,UOS_EINTR);
-        }
-    }
+    } else { post_signal(child,signal); }
     return 0;
 }
 static void ipc_refresh(struct process *p,uint64_t now)
@@ -1713,6 +1724,7 @@ static void service_refresh(uint64_t now)
 static void refresh(void)
 {
     uint64_t now=timer_ticks();bool expired=budget_seconds && now-started>=timer_frequency()*budget_seconds;
+    user_timers_expire(ticks_ms(now,timer_frequency()),timer_signal);
     if (!service_slice) { terminal_deadlines(now); }
     unsigned first=service_slice ? PROCESS_LIMIT : 0,slots=scheduled_slots();
     for (unsigned i=first;i<slots;++i) {
@@ -1761,24 +1773,17 @@ static uint64_t timer_deadline_ticks(uint64_t ms,uint64_t hz)
 
 static uint64_t next_process_deadline(void)
 {
-    /* Live wait slots are the deadline set. Select the earliest at each
-     * idle boundary, after refresh has applied completions and teardown. */
+    /* User timer objects have a separate heap. Merge its earliest absolute
+     * deadline with process waits, run budgets and service restart times. */
     uint64_t hz=timer_frequency();
     uint64_t deadline=budget_seconds ? started+hz*budget_seconds : 0;
+    deadline=earlier_deadline(deadline,timer_deadline_ticks(user_timers_next_deadline(),hz));
     unsigned slots=scheduled_slots();
     for (unsigned i=0;i<slots;++i) {
         const struct process *p=task_at(i);
         if (!live(p)) { continue; }
         if (!p->terminal_idle_since) { deadline=earlier_deadline(deadline,p->deadline); }
         deadline=earlier_deadline(deadline,p->wake);
-        if (p->status!=EVENT_WAIT) { continue; }
-        for (unsigned j=0;j<p->event_count;++j) {
-            const struct uos_event *event=&p->wait_data.events[j];
-            if (event->source==UOS_EVENT_TIMER) {
-                uint64_t ms=user_timer_deadline(p->owner,event->object);
-                deadline=earlier_deadline(deadline,timer_deadline_ticks(ms,hz));
-            }
-        }
     }
     for (unsigned i=0;i<SERVICE_LIMIT;++i) {
         const struct supervised_service *s=&services[i];
@@ -2097,24 +2102,26 @@ static int64_t descriptor_call(struct process *p,struct exception_frame *f)
 static int64_t timer_call(struct process *p,const struct exception_frame *f)
 {
     uint64_t operation=f->x[0],token=f->x[1],argument=f->x[2];
+    uint64_t now=ticks_ms(timer_ticks(),timer_frequency());
+    user_timers_expire(now,timer_signal);
     switch (operation) {
     case UOS_TIMER_OPEN:return user_timer_open(p->owner);
     case UOS_TIMER_CLOSE:return user_timer_close(p->owner,token);
     case UOS_TIMER_DISARM:return user_timer_disarm(p->owner,token);
+    case UOS_TIMER_NOTIFY:return argument<=1 ? user_timer_notify(p->owner,token,argument!=0) : UOS_ERROR;
     case UOS_TIMER_ARM_REL:case UOS_TIMER_ARM_ABS:
-        return user_timer_arm(p->owner,token,ticks_ms(timer_ticks(),timer_frequency()),
-                              argument,f->x[3],operation==UOS_TIMER_ARM_ABS);
+        return user_timer_arm(p->owner,token,now,argument,f->x[3],operation==UOS_TIMER_ARM_ABS);
     case UOS_TIMER_INFO: {
         struct uos_timer_info info;
         if (!user_range(p,argument,sizeof(info),true)) { return UOS_EFAULT; }
-        int64_t status=user_timer_info(p->owner,token,ticks_ms(timer_ticks(),timer_frequency()),&info);
+        int64_t status=user_timer_info(p->owner,token,now,&info);
         if (!status) { user_copy(p,argument,&info,sizeof(info),true); }
         return status;
     }
     case UOS_TIMER_READ: {
         uint64_t count;
         if (!user_range(p,argument,sizeof(count),true)) { return UOS_EFAULT; }
-        int64_t status=user_timer_read(p->owner,token,ticks_ms(timer_ticks(),timer_frequency()),&count);
+        int64_t status=user_timer_read(p->owner,token,now,&count);
         if (!status) { user_copy(p,argument,&count,sizeof(count),true); }
         return status;
     }
@@ -3023,10 +3030,12 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
             return p->status==READY || schedule(f,false);
         }
         if (f->x[8]==UOS_SYS_EVENT_WAIT) {
+            user_timers_expire(ticks_ms(timer_ticks(),timer_frequency()),timer_signal);
             f->x[0]=(uint64_t)event_call(p,f);
             return p->status==READY || schedule(f,false);
         }
         if (f->x[8]==UOS_SYS_SIGNAL_SEND || f->x[8]==UOS_SYS_SIGNAL_WAIT) {
+            user_timers_expire(ticks_ms(timer_ticks(),timer_frequency()),timer_signal);
             f->x[0]=(uint64_t)signal_call(p,f);
             return p->status==READY || schedule(f,false);
         }
