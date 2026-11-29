@@ -1,5 +1,27 @@
 # Phase 63 Core OS foundations
 
+## Immutable ELF page sharing
+
+The loader can share read-only and executable pages between live processes
+and services launched from `/boot`. Each launch still reads and validates the
+ELF. A page is reused only when its virtual address, permissions, initialized
+length and bytes all match. Zero-filled tails remain identical. Writable ELF
+segments, BSS, stacks and heaps use private pages. ELF images from writable
+mounts use private backing throughout.
+
+The boot CPU owns the reference table. Each address space keeps its own
+ASID and page tables. Teardown invalidates the departing ASID before dropping
+references, and frees the physical page after its final reference. Successful
+and failed image replacements use the same reference release path. The table
+tracks up to 32 physical pages, and a full table falls back to private backing.
+Executable pages use the existing cache clean and publish path when loaded.
+[Arm cache maintenance guide](https://developer.arm.com/community/arm-community-blogs/b/architectures-and-processors-blog/posts/caches-self-modifying-code-implementing-clear-cache)
+
+`elfshare` reports resident RX and RO pages, total mappings, current and peak
+pages saved, reuse count and capacity fallbacks. With two `ELFCHK.ELF h`
+services, two physical pages serve four mappings. Stopping one service leaves
+two mappings. Stopping the last service reduces the resident counts to zero.
+
 ## Current scheduler
 
 With routed secondary workers online, normal foreground launches and the

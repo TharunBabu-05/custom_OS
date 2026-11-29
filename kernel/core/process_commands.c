@@ -97,6 +97,12 @@ bool process_command(const char *line)
         else { process_asid_info(); }
         return true;
     }
+    if (same(verb,"elfshare")) {
+        space(&p);
+        if (*p) { console_write("Usage: elfshare\n"); }
+        else { process_elf_share_info(); }
+        return true;
+    }
     if (same(verb,"timerobjects")) {
         space(&p);
         if (*p) { console_write("Usage: timerobjects\n");return true; }

@@ -168,6 +168,13 @@ if ($SegmentedElf -or $StackGrowth) {
             }
             $actions+='exit'
             if ($workers) { $actions+=@('smpirq off','smpstop') }
+            if ($SegmentedElf) {
+                $actions+=@('elfshare','svc start -n elfone /boot/ELFCHK.ELF h','elfshare',
+                    'svc start -n elftwo /boot/ELFCHK.ELF h','elfshare','svc restart elftwo','elfshare',
+                    'svc stop elfone','elfshare','svc stop elftwo','elfshare')
+                $expected+=@('Service restarted.','Service name=elfone depends=- enabled=no active=no',
+                    'Service name=elftwo depends=- enabled=no active=no')
+            }
             $actions+=@('cacheinfo','fileinfo','storagetest','datacheck','pwd','halt')
             $cpuCount=if ($workers) { 4 } else { 1 }
             Session $disk $profile.Name $profile.Cpu $profile.Virt $actions ($expected+$checks) 1 $profile.Args $false $false $false $cpuCount
@@ -178,6 +185,14 @@ if ($SegmentedElf -or $StackGrowth) {
             }
             if ($profile.Args -like '*wb-user*' -and [regex]::Matches($log,'EL0 pool WB base=0x\w+ pages=1024 free=1024').Count -ne 2) {
                 throw "$($profile.Name) EL0 pool accounting differed"
+            }
+            if ($SegmentedElf) {
+                $snapshots=@([regex]::Matches($log,'ELF shared pages rx=(\d+) ro=(\d+) refs=(\d+) saved=(\d+) peak_saved=(\d+) reuses=(\d+)') |
+                    ForEach-Object { "$($_.Groups[1].Value):$($_.Groups[2].Value):$($_.Groups[3].Value):$($_.Groups[4].Value)" })
+                if (($snapshots -join ',') -cne '0:0:0:0,1:1:2:0,1:1:4:2,1:1:4:2,1:1:2:0,0:0:0:0' -or
+                    $log -notmatch 'peak_saved=[1-9]\d* reuses=[1-9]\d*') {
+                    throw "$($profile.Name) shared ELF reference counts differed"
+                }
             }
         }
     } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }

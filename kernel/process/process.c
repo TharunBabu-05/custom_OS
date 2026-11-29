@@ -94,6 +94,15 @@ _Static_assert(ASID_LIMIT<32,"ASID pool must fit the bitmap");
 /* Tag 0 belongs to the kernel. One extra tag permits transactional exec. */
 static uint32_t active_asids,used_asids;
 static uint64_t asid_assignments,asid_reuses,asid_updates,asid_retirements;
+/* Only the boot CPU changes these references, with EL0 workers quiesced.
+ * Entries name live immutable /boot mappings and hold no extra reference. */
+enum { ELF_SHARED_LIMIT=32 }; /* One bit per entry in background_usage. */
+static struct shared_elf_page {
+    struct user_mapping map;
+    unsigned bytes,refs;
+} shared_elf[ELF_SHARED_LIMIT];
+static uint64_t elf_reuses,elf_private_fallbacks;
+static unsigned elf_saved,elf_peak_saved;
 /* Exec and mapping changes stage their data in separate, serialized EL1 calls. */
 static union {
     struct process image;
@@ -195,6 +204,64 @@ static bool allocate(struct process *p,uint64_t va,enum user_page_kind kind)
     if (!allocate_backing(p,&physical)) { return false; }
     p->maps[p->map_count++]=(struct user_mapping){va,physical,kind};return true;
 }
+
+static bool same_elf_bytes(const unsigned char *disk,uint64_t physical,size_t bytes)
+{
+    const unsigned char *resident=(const void *)(uintptr_t)physical;
+    for (size_t i=0;i<bytes;++i) { if (disk[i]!=resident[i]) { return false; } }
+    return true;
+}
+static unsigned shared_elf_slot(const struct user_mapping *map)
+{
+    if (map->kind!=USER_PAGE_RW && map->virtual_address<USER_VA_BASE+USER_IMAGE_PAGES*PAGE_SIZE) {
+        for (unsigned i=0;i<ELF_SHARED_LIMIT;++i) {
+            if (shared_elf[i].refs && shared_elf[i].map.physical==map->physical) { return i; }
+        }
+    }
+    return ELF_SHARED_LIMIT;
+}
+static bool load_elf_page(struct process *p,uint64_t va,enum user_page_kind kind,
+                          const unsigned char *data,unsigned bytes,bool allow_sharing)
+{
+    if (p->map_count==USER_MAPPING_LIMIT) { return false; }
+    struct shared_elf_page *empty=NULL;
+    if (allow_sharing && kind!=USER_PAGE_RW) {
+        for (unsigned i=0;i<ELF_SHARED_LIMIT;++i) {
+            struct shared_elf_page *entry=&shared_elf[i];
+            if (!entry->refs) { if (!empty) { empty=entry; }continue; }
+            if (entry->map.virtual_address!=va || entry->map.kind!=kind || entry->bytes!=bytes ||
+                !same_elf_bytes(data,entry->map.physical,bytes)) { continue; }
+            /* Bytes beyond the file segment were zeroed on allocation. */
+            p->maps[p->map_count++]=entry->map;
+            ++entry->refs;++elf_reuses;++elf_saved;
+            if (elf_saved>elf_peak_saved) { elf_peak_saved=elf_saved; }
+            return true;
+        }
+    }
+    if (!allocate(p,va,kind)) { return false; }
+    const struct user_mapping *map=&p->maps[p->map_count-1];
+    copy((void *)(uintptr_t)map->physical,data,bytes);
+    if (kind==USER_PAGE_RX) { mmu_clean_user_code(map->physical); }
+    if (empty) { *empty=(struct shared_elf_page){.map=*map,.bytes=bytes,.refs=1}; }
+    else if (allow_sharing && kind!=USER_PAGE_RW) { ++elf_private_fallbacks; }
+    return true;
+}
+
+void process_elf_share_info(void)
+{
+    unsigned rx=0,ro=0,refs=0;
+    for (unsigned i=0;i<ELF_SHARED_LIMIT;++i) {
+        const struct shared_elf_page *entry=&shared_elf[i];
+        if (!entry->refs) { continue; }
+        if (entry->map.kind==USER_PAGE_RX) { ++rx; } else { ++ro; }
+        refs+=entry->refs;
+    }
+    console_write("ELF shared pages rx=");console_u64(rx);console_write(" ro=");console_u64(ro);
+    console_write(" refs=");console_u64(refs);console_write(" saved=");console_u64(elf_saved);
+    console_write(" peak_saved=");console_u64(elf_peak_saved);console_write(" reuses=");console_u64(elf_reuses);
+    console_write(" private_fallbacks=");console_u64(elf_private_fallbacks);console_write(" limit=");console_u64(ELF_SHARED_LIMIT);
+    console_write("\n");
+}
 enum { TABLE_BACKING_PAGES=sizeof(struct user_tables)/4096 };
 _Static_assert(sizeof(struct user_tables)%4096==0,"user table backing pages");
 _Static_assert((unsigned)USER_VM_REGION_PAGES==(unsigned)UOS_VM_MAX_PAGES,"VM page limit ABI");
@@ -257,9 +324,15 @@ static bool release_memory(struct process *p)
         ++asid_retirements;
     }
     for (unsigned i=0;i<p->map_count;++i) {
-        if (p->maps[i].virtual_address>=USER_VM_BASE) { continue; }
-        zero((void *)(uintptr_t)p->maps[i].physical,4096);
-        if (!page_free(p->maps[i].physical)) { good=false; }
+        const struct user_mapping *map=&p->maps[i];
+        if (map->virtual_address>=USER_VM_BASE) { continue; }
+        unsigned slot=shared_elf_slot(map);
+        if (slot<ELF_SHARED_LIMIT && --shared_elf[slot].refs) {
+            --elf_saved;
+            continue;
+        }
+        zero((void *)(uintptr_t)map->physical,PAGE_SIZE);
+        if (!page_free(map->physical)) { good=false; }
     }
     p->map_count=0;
     if (p->tables) {
@@ -307,14 +380,14 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
     }
     struct app_image_plan plan;enum app_elf_result er=app_elf_plan(process_io.elf,bytes,&plan);
     if (er!=APP_ELF_OK) { console_write("ELF rejected: ");console_write(app_elf_error(er));console_write("\n");return false; }
+    bool share_image=ancestor("/boot",absolute);
     for (unsigned i=0;i<plan.count;++i) {
         const struct app_segment *s=&plan.segments[i];enum user_page_kind kind=s->flags&APP_PF_X ? USER_PAGE_RX : s->flags&APP_PF_W ? USER_PAGE_RW : USER_PAGE_RO;
-        for (uint64_t at=0;at<s->memsz;at+=4096) {
-            if (!allocate(p,s->vaddr+at,kind)) { return false; }
-            size_t bytes_here=at<s->filesz ? (size_t)(s->filesz-at) : 0;if (bytes_here>4096) { bytes_here=4096; }
-            uint64_t physical=p->maps[p->map_count-1].physical;
-            copy((void *)(uintptr_t)physical,process_io.elf+s->offset+(bytes_here ? at : 0),bytes_here);
-            if (kind==USER_PAGE_RX) { mmu_clean_user_code(physical); }
+        for (uint64_t at=0;at<s->memsz;at+=PAGE_SIZE) {
+            unsigned bytes_here=at<s->filesz ? (unsigned)(s->filesz-at) : 0;
+            if (bytes_here>PAGE_SIZE) { bytes_here=PAGE_SIZE; }
+            const unsigned char *data=process_io.elf+s->offset+(bytes_here ? at : 0);
+            if (!load_elf_page(p,s->vaddr+at,kind,data,bytes_here,share_image)) { return false; }
         }
     }
     for (uint64_t va=USER_STACK_BASE;va<USER_STACK_TOP;va+=PAGE_SIZE) {
@@ -3022,11 +3095,18 @@ struct background_resources { unsigned pages,handles;bool cleanup_failed; };
 static struct background_resources background_usage(void)
 {
     struct background_resources usage={.pages=network_worker_dma_pages()};
+    uint32_t shared=0;
     for (unsigned i=0;i<SERVICE_LIMIT;++i) {
         const struct process *p=services[i].task;
         usage.cleanup_failed|=services[i].cleanup_failed;
         if (!p) { continue; }
-        usage.pages+=SERVICE_CONTEXT_PAGES+TABLE_BACKING_PAGES+p->map_count;
+        usage.pages+=SERVICE_CONTEXT_PAGES+TABLE_BACKING_PAGES;
+        for (unsigned j=0;j<p->map_count;++j) {
+            unsigned slot=shared_elf_slot(&p->maps[j]);
+            uint32_t bit=slot<ELF_SHARED_LIMIT ? 1u<<slot : 0;
+            usage.pages+=!(shared&bit);
+            shared|=bit;
+        }
         usage.handles+=kfile_owner_count(p->owner)+kfile_owner_count(ipc_escrow(p));
     }
     return usage;
@@ -3034,7 +3114,7 @@ static struct background_resources background_usage(void)
 void process_info(void)
 {
     console_write("EL0 processes: limit=");console_u64(PROCESS_LIMIT);
-    console_write("; private pages; timer preempts users only; runs=");console_u64(epoch);
+    console_write("; private writable pages; timer preempts users only; runs=");console_u64(epoch);
     console_write(" switches=");console_u64(switches);console_write(" preemptions=");console_u64(preemptions);console_write(" yields=");console_u64(yields);
     console_write(" idle_waits=");console_u64(idles);
     console_write(" terminal=");console_write(interactive ? "yes" : "no");console_write(" budget_seconds=");

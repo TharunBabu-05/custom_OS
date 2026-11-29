@@ -59,6 +59,13 @@ static bool fault_check(char mode,unsigned exception,uintptr_t address)
 static int child_mode(char mode)
 {
     if (mode=='f') { return 0; }
+    if (mode=='h') {
+        if (!change_state()) { return 2; }
+        while (!uos_sleep_ms(1000)) {
+            if (initialized_word!=0x67546321 || zero_bytes[4096]!=(1+4096%251)) { return 2; }
+        }
+        return 2;
+    }
     if (mode=='e') {
         struct app_args args=self_args('f');
         if (change_state()) { (void)uos_exec(&args); }
@@ -66,6 +73,8 @@ static int child_mode(char mode)
     }
     if (mode=='r') {
         __asm__ volatile("strb wzr, [%0]" :: "r"(&readonly_byte) : "memory");
+    } else if (mode=='w') {
+        __asm__ volatile("strb wzr, [%0]" :: "r"(&child_mode) : "memory");
     } else if (mode=='x') {
         __asm__ volatile("blr %0" :: "r"(&initialized_word) : "x30","memory");
     }
@@ -86,7 +95,8 @@ int app_main(void)
     if (child<=0 || uos_wait((uint64_t)child)!=0 || initialized_word!=0x67546321 || zero_bytes[4096]!=(1+4096%251)) {
         uos_puts("FAIL: ELF globals across spawn and exec.\n");return 1;
     }
-    if (!fault_check('r',0x24,(uintptr_t)&readonly_byte) || !fault_check('x',0x20,(uintptr_t)&initialized_word)) {
+    if (!fault_check('r',0x24,(uintptr_t)&readonly_byte) || !fault_check('w',0x24,(uintptr_t)&child_mode) ||
+        !fault_check('x',0x20,(uintptr_t)&initialized_word)) {
         uos_puts("FAIL: ELF read-only or non-executable mappings.\n");return 1;
     }
     uos_puts("PASS: segmented ELF data, multi-page BSS, spawn/exec isolation, RO and NX faults.\n");

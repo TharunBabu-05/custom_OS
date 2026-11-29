@@ -368,7 +368,14 @@ matched. This capture contains no physical keyboard editing check.
 The following increment adds active one-shot process deadlines on the
 boot CPU, line-at-a-time output from `ENV.ELF`, and an opt-in boot updater
 transition from the legacy 2 MiB DTB placement to 32 MiB. It backs up the
-original profile and kernel together. Physical acceptance remains open.
+original profile and kernel together. The Pi booted with the relocated DTB
+and delivered all eight active wake interrupts before the next periodic tick.
+The longest of eight 1.5 ms sleeps was 1,522 µs. Both v5 generations remained
+valid and the four environment processes printed complete lines.
+
+The next address-space increment shares immutable `/boot` ELF pages and
+reclaims them after the last mapping. Copy-on-write and fault-backed ELF
+loading remain separate milestones. [Immutable ELF page sharing](core-vm-smp.md#immutable-elf-page-sharing)
 
 The first batch validates TCP peer ports before reserving a listener's
 connection slots. A peer-first close releases its slot after the final

@@ -16,6 +16,7 @@ int process_shell_multi(void);
 bool process_tools_test(void);
 void process_info(void);
 void process_asid_info(void);
+void process_elf_share_info(void);
 /* A null name selects the default monitor service. */
 bool process_service_start(const struct app_args *args,const char *name,const char *dependency,unsigned permissions);
 bool process_service_restart(const char *name);
