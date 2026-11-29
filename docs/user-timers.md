@@ -28,6 +28,21 @@ to the next counter tick and accepts up to 1,000,000 microseconds. A zero
 delay yields. Wakeup latency still depends on scheduling and interrupt load.
 `run /boot/TMRCHK.ELF clock` checks monotonicity, range and the sleep bound.
 
+On the boot CPU, the scheduler also arms the physical timer for the
+earliest process deadline while EL0 work is runnable. This includes sleeps,
+timed waits and user timers watched by `event_wait`, as well as process
+budgets. A deadline interrupt refreshes waiters and can dispatch a newly
+runnable task. The 100 Hz tick still accounts for periodic scheduling.
+`deadlineinfo` reports active comparator selections, expiries, expiries
+handled before the next periodic tick and maximum interrupt lateness in
+counter ticks separately from idle deadline statistics.
+The round-based multicore scheduler still handles blocked tasks at round
+boundaries. [Arm Generic Timer guide](https://developer.arm.com/documentation/102379/latest/)
+
+`run /boot/TMRCHK.ELF active` measures eight 1.5 ms sleeps with a competing
+EL0 spinner. The check verifies the lower bound and cleanup. The measured
+maximum includes dispatch delays and depends on hardware and load.
+
 ## Pi 5 acceptance
 
 Power off the Pi and connect its boot pendrive. From the project directory

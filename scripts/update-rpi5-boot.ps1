@@ -3,6 +3,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$BootDirectory,
     [Parameter(ParameterSetName='Update')][string]$Package,
+    [Parameter(ParameterSetName='Update')][switch]$UpgradeDtbProfile,
     [Parameter(Mandatory=$true,ParameterSetName='Restore')][string]$RestoreFrom,
     [switch]$Apply
 )
@@ -63,18 +64,29 @@ try {
     }
 
     $config=Get-BootFile 'CONFIG.TXT'
-    if (!(Test-Path -LiteralPath $config -PathType Leaf) -or
-        (Get-InstalledHash (Get-BootFile 'PI5.DTB')) -cne $manifest.dtb_sha256) {
+    if ((Get-InstalledHash (Get-BootFile 'PI5.DTB')) -cne $manifest.dtb_sha256) {
         throw "CONFIG.TXT or PI5.DTB on $boot differs from the supported Pi 5 header boot profile"
     }
-    $installedConfigHash=Get-Rpi5ConfigHash $config
-    if ($installedConfigHash -cne $manifest.config_sha256) {
-        # A boot file update can keep the exact legacy profile when the new
-        # Image still fits below its firmware DTB. Reject other config edits.
+    $installedConfigHash=if (Test-Path -LiteralPath $config -PathType Leaf) { Get-Rpi5ConfigHash $config }
+    $profileChange=$null
+    if ($RestoreFrom -and $manifest.relocated_config_sha256) {
+        $savedConfig=Get-ArtifactPath (Join-Path $source 'CONFIG.TXT') $source
+        $configRecord=$manifest.files | Where-Object name -CEQ 'CONFIG.TXT'
+        if ((Get-Rpi5UpdateHash $savedConfig) -cne $configRecord.sha256 -or
+            (Get-Rpi5ConfigHash $savedConfig) -cne $manifest.config_sha256) { throw 'Saved boot profile checksum mismatch' }
+        $original=[IO.File]::ReadAllText($savedConfig)
+        $candidate=ConvertTo-Rpi5RelocatedConfig $original
+        if ($candidate -ceq $original) { throw 'Saved boot profile has no legacy DTB settings' }
+        if ((Get-Rpi5ConfigTextHash $candidate) -cne $manifest.relocated_config_sha256) { throw 'Saved boot profile migration hash mismatch' }
+        $savedKernel=Get-ArtifactPath (Join-Path $source 'OUROS.IMG') $source
+        Assert-Rpi5ImageHeader ([IO.File]::ReadAllBytes($savedKernel)) 0x200000
+    } elseif ($installedConfigHash -cne $manifest.config_sha256) {
+        if (!$installedConfigHash -or $RestoreFrom) {
+            throw "CONFIG.TXT or PI5.DTB on $boot differs from the supported Pi 5 header boot profile"
+        }
         $original=Get-Content -Raw -LiteralPath $config
-        $upgraded=$original -creplace '(?m)^device_tree_address=0x200000(?=\r?$)', 'device_tree_address=0x02000000' `
-            -creplace '(?m)^device_tree_end=0x300000(?=\r?$)', 'device_tree_end=0x02200000'
-        if ($RestoreFrom -or $upgraded -ceq $original) {
+        $upgraded=ConvertTo-Rpi5RelocatedConfig $original
+        if ($upgraded -ceq $original) {
             throw "CONFIG.TXT or PI5.DTB on $boot differs from the supported Pi 5 header boot profile"
         }
         $candidate=Join-Path $work 'profile-check.txt'
@@ -82,7 +94,16 @@ try {
         if ((Get-Rpi5ConfigHash $candidate) -cne $manifest.config_sha256) {
             throw "CONFIG.TXT or PI5.DTB on $boot differs from the supported Pi 5 header boot profile"
         }
-        Assert-Rpi5ImageHeader ([IO.File]::ReadAllBytes((Join-Path $source 'OUROS.IMG'))) 0x200000
+        $image=[IO.File]::ReadAllBytes((Join-Path $source 'OUROS.IMG'))
+        Assert-Rpi5ImageHeader $image 0x02000000
+        if ($UpgradeDtbProfile) {
+            Assert-Rpi5ImageHeader ([IO.File]::ReadAllBytes((Get-BootFile 'OUROS.IMG'))) 0x200000
+            $profileChange=[pscustomobject]@{ Name='CONFIG.TXT';Path=$config;Source=$candidate;
+                Before=(Get-InstalledHash $config);After=(Get-Rpi5UpdateHash $candidate) }
+        } else {
+            try { Assert-Rpi5ImageHeader $image 0x200000 }
+            catch { throw "$($_.Exception.Message). Preview again with -UpgradeDtbProfile." }
+        }
     }
     if (!$RestoreFrom -and !(Test-Path -LiteralPath (Get-BootFile 'OUROS.IMG') -PathType Leaf)) {
         throw 'Existing OUROS.IMG required for an update. Use the previous backup if recovering an interrupted update.'
@@ -99,9 +120,21 @@ try {
             [pscustomobject]@{ Name=$file.name; Path=$destination; Source=$payload; Before=$current; After=$expected }
         }
     })
+    if ($profileChange) {
+        # Save a kernel rollback record even if the current image is unchanged.
+        if (!($plan | Where-Object Name -CEQ 'OUROS.IMG')) {
+            $kernel=Get-BootFile 'OUROS.IMG'
+            $current=Get-InstalledHash $kernel
+            $plan+= [pscustomobject]@{Name='OUROS.IMG';Path=$kernel;Source=(Join-Path $source 'OUROS.IMG');Before=$current;After=$current}
+        }
+        $plan=@($profileChange)+$plan
+    } elseif ($RestoreFrom -and $manifest.relocated_config_sha256) {
+        $plan=@($plan | Sort-Object { $_.Name -ceq 'CONFIG.TXT' })
+    }
     Write-Output "Boot directory $boot"
     if (!$plan.Count) { Write-Output 'All selected boot files already match.'; return }
     foreach ($file in $plan) {
+        if ($file.After -ceq $file.Before) { continue }
         $action=if (!$file.After) { 'Remove' } elseif (!$file.Before) { 'Add' } else { 'Replace' }
         Write-Output "$action $($file.Name)"
     }
@@ -118,6 +151,7 @@ try {
             config_sha256=$installedConfigHash; dtb_sha256=$manifest.dtb_sha256
             files=@($plan | ForEach-Object { @{ name=$_.Name; sha256=$_.Before } })
         }
+        if ($profileChange) { $rollback.relocated_config_sha256=$manifest.config_sha256 }
         $rollbackPath=Join-Path $work 'rollback.json'
         $rollback | ConvertTo-Json -Depth 4 | Set-Content -Encoding ASCII -LiteralPath $rollbackPath
         Assert-Rpi5UpdateManifest (Get-Content -Raw -LiteralPath $rollbackPath | ConvertFrom-Json) 'OurOS boot rollback v1'
@@ -127,6 +161,7 @@ try {
 
     foreach ($file in $plan) {
         if ([string](Get-InstalledHash (Get-BootFile $file.Name)) -cne $file.Before) { throw "File changed during update: $($file.Name)" }
+        if ($file.After -ceq $file.Before) { continue }
         if ($file.After) {
             Copy-VerifiedFile $file.Source $file.Path $file.After
         } else {
@@ -134,7 +169,8 @@ try {
             if (Test-Path -LiteralPath $file.Path) { throw "Could not remove $($file.Name)" }
         }
     }
-    Write-Output "Verified $($plan.Count) boot file changes. Safely eject the drive before booting the Pi."
+    $changes=@($plan | Where-Object { $_.Before -cne $_.After }).Count
+    Write-Output "Verified $changes boot file changes. Safely eject the drive before booting the Pi."
 } finally {
     if ($locked) { $mutex.ReleaseMutex() }
     $mutex.Dispose()

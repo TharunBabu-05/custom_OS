@@ -66,7 +66,7 @@ try {
         if ($app -eq 'libcchk') { $extra+=@("$out/libc.o","$out/allocator.o","$out/allocator-svc.o") }
         $segmented=$app -in $segmentedApps
         $linker=if ($segmented) { 'user/runtime/user-segmented.ld' } else { 'user/runtime/user.ld' }
-        $limit=if ($app -in @('tlsecho','pkgget')) { 32768 } elseif ($app -in @('shell','heapchk','bigapp','certchk','tlschk','elfchk')) { 16384 } elseif ($app -eq 'libcchk') { 32768 } elseif ($app -in @('envchk','memchk','heapdemo','ps','v4chk','udpchk','tcpchk','tar','corechk','vmchk','chanchk','eventchk','limchk','tcpsrv')) { 8192 } else { 4096 }
+        $limit=if ($app -in @('tlsecho','pkgget')) { 32768 } elseif ($app -in @('shell','heapchk','bigapp','certchk','tlschk','elfchk')) { 16384 } elseif ($app -eq 'libcchk') { 32768 } elseif ($app -in @('envchk','memchk','heapdemo','ps','v4chk','udpchk','tcpchk','tar','corechk','vmchk','chanchk','eventchk','limchk','tmrchk','tcpsrv')) { 8192 } else { 4096 }
         if ($app -eq 'shell') {
             Invoke-Tool gcc (@('-flto','-Oz','-fomit-frame-pointer','-nostdlib','-fno-pie','-Wl,--build-id=none','-Wl,--no-undefined','-Wl,--gc-sections',
                 '-Wl,-z,max-page-size=4096',"-Wl,--defsym=__app_max_bytes=$limit",'-T','user/runtime/user.ld',

@@ -1563,7 +1563,7 @@ static uint64_t timer_deadline_ticks(uint64_t ms,uint64_t hz)
     return ms/1000>(UINT64_MAX-fraction)/hz ? 0 : (ms/1000)*hz+fraction;
 }
 
-static void idle_wait(uint64_t flags)
+static uint64_t next_process_deadline(void)
 {
     /* Live wait slots are the deadline set. Select the earliest at each
      * idle boundary, after refresh has applied completions and teardown. */
@@ -1588,8 +1588,12 @@ static void idle_wait(uint64_t flags)
         const struct supervised_service *s=&services[i];
         if (s->enabled && !s->task) { deadline=earlier_deadline(deadline,s->retry_at); }
     }
+    return deadline;
+}
+static void idle_wait(uint64_t flags)
+{
     ++idles;
-    irq_idle_wait(flags,deadline,interactive || network_worker_active());
+    irq_idle_wait(flags,next_process_deadline(),interactive || network_worker_active());
 }
 
 static bool foreground_live(void)
@@ -1623,7 +1627,7 @@ static void account_tick(struct process *p)
         if (i!=current && live(peer) && peer->status==READY) { ++peer->ready_ticks; }
     }
 }
-static bool schedule(struct exception_frame *frame,bool timer)
+static bool reschedule(struct exception_frame *frame,bool timer,bool deadline)
 {
     if (remote_dispatch) { return true; }
     struct process *old=task_at(current);uint64_t owner=old->owner;
@@ -1636,9 +1640,11 @@ static bool schedule(struct exception_frame *frame,bool timer)
     }
     /* Refresh can release a service context, including the one that trapped. */
     struct process *resume=task_at(current);
-    if (timer && live(resume) && resume->owner==owner && resume->status==READY && resume->slice_left) { return true; }
     unsigned slots=scheduled_slots();
+    bool keep=timer && live(resume) && resume->owner==owner && resume->status==READY && resume->slice_left;
+    if (keep && !deadline) { return true; }
     unsigned next=next_ready(current+1,0,slots);
+    if (keep && next==current) { return true; }
     if (next!=slots) {
         dispatch(next,timer);
         struct process *p=task_at(next);
@@ -1647,6 +1653,8 @@ static bool schedule(struct exception_frame *frame,bool timer)
 kernel:
     frame->elr=(uintptr_t)process_arch_return;frame->spsr=0x3c5;return true;
 }
+static bool schedule(struct exception_frame *frame,bool timer)
+{ return reschedule(frame,timer,false); }
 static int64_t string_out(struct process *p,uint64_t address,uint64_t capacity,const char *text)
 {
     size_t n=length(text);if (capacity>512 || capacity<=n) { return UOS_ERROR; }
@@ -2680,7 +2688,7 @@ static unsigned syscall_permission(const struct process *p,const struct exceptio
     default:return 0;
     }
 }
-static bool dispatch_exception(struct exception_frame *f,bool timer_tick,bool irq_ok)
+static bool dispatch_exception(struct exception_frame *f,unsigned events,bool irq_ok)
 {
     struct process *p=task_at(current);
     if (f->vector==9) {
@@ -2691,9 +2699,9 @@ static bool dispatch_exception(struct exception_frame *f,bool timer_tick,bool ir
             }
             return schedule(f,false);
         }
-        if (!timer_tick) { return true; }
-        account_tick(p);
-        return schedule(f,true);
+        if (!events) { return true; }
+        if (events&IRQ_PERIODIC_TICK) { account_tick(p); }
+        return reschedule(f,true,(events&IRQ_PROCESS_DEADLINE)!=0);
     }
     if (((f->esr>>26)&63)==0x07) {
         /* Trapped EL0 FP/SIMD access (CPACR_EL1.FPEN). Directly running
@@ -2842,13 +2850,14 @@ static bool dispatch_exception(struct exception_frame *f,bool timer_tick,bool ir
     stop_process(p,FAULTED,125,0);
     (void)kfile_close_owner(p->owner);return schedule(f,false);
 }
-bool process_exception(struct exception_frame *f,bool timer_tick,bool irq_ok)
+bool process_exception(struct exception_frame *f,unsigned events,bool irq_ok)
 {
     if (!running || current>=scheduled_slots() || !task_at(current) || (f->spsr&15)!=0 ||
         (f->vector!=8 && f->vector!=9)) { return false; }
     if (boot_slice) {
         if (process_slice_syscall(boot_slice,f)) { return true; }
         if (f->vector==9 && irq_ok) {
+            bool timer_tick=(events&IRQ_PERIODIC_TICK)!=0;
             if (timer_tick) { smp_user_kick(); }
             if (!timer_tick || timer_ticks()-boot_slice->begin<boot_slice->quantum) { return true; }
         }
@@ -2862,13 +2871,14 @@ bool process_exception(struct exception_frame *f,bool timer_tick,bool irq_ok)
     /* All lower-EL kernel work uses the verified identity root. This also
      * makes allocator/DMA policy checks valid and keeps active user tables
      * out of the child teardown path. User copies walk explicit private maps. */
-    mmu_switch_context(kernel_root);bool handled=dispatch_exception(f,timer_tick,irq_ok);
+    mmu_switch_context(kernel_root);bool handled=dispatch_exception(f,events,irq_ok);
     /* Resuming EL0 hands the FP/SIMD file to the scheduled process; a return
      * to the kernel loop saves the live owner and traps EL0 access again. */
     if (handled && !(f->spsr&15)) {
+        if (!service_slice) { irq_process_deadline(next_process_deadline()); }
         mmu_switch_context(process_ttbr0(task_at(current)));
         fp_switch_to(task_at(current));
-    } else if (handled) { fp_release(); }
+    } else if (handled) { irq_process_deadline(0);fp_release(); }
     return handled;
 }
 static bool service_lock(uint64_t *flags)
@@ -3210,6 +3220,7 @@ static int run(const char *const *paths,unsigned count,const struct app_args *ar
             if (!resume) { dispatch(next,checkpoint); }
             first=false;
             struct process *p=task_at(next);
+            irq_process_deadline(next_process_deadline());
             mmu_switch_context(process_ttbr0(p));fp_switch_to(p);process_arch_enter(&p->context,p->sp,p->thread_pointer);
         }
         fp_release();

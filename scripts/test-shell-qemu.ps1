@@ -72,20 +72,25 @@ if ($InteractiveEdits) {
             "ec`t echo-completed", "run /boot/HEL`t",
             'run -t 0 /boot/SPIN.ELF',@{Text='run -t 1 /boot/SPIN.ELF';Delay=2000},
             'run -t 120 /boot/ECHO.ELF long-budget-ok','bg 31 /boot/SPIN.ELF',
-            'run /boot/TMRCHK.ELF clock','run /boot/LIBCCHK.ELF','echo stream-ok >> /tmp/test-output','cat /tmp/test-output',
-            'exit',@{Text='storagebench';Delay=2500},'storageinfo','datacheck',
+            'run /boot/TMRCHK.ELF clock','run /boot/TMRCHK.ELF active','run /boot/LIBCCHK.ELF','echo stream-ok >> /tmp/test-output','cat /tmp/test-output',
+            'exit','deadlineinfo',@{Text='storagebench';Delay=2500},'storageinfo','datacheck',
             @{Text='smpstart';Delay=1100},'smpirq on',
             @{Text='appmulti /boot/ENV.ELF /boot/ENV.ELF /boot/ENV.ELF /boot/ENV.ELF';Delay=2200},
             'smpirq off','smpstop','pwd','halt') @(
             "`ncursor-ok`r`n","`nrecalled`r`n","`ndraft-ok`r`n","`necho-completed`r`n",
             'Hello from an OurOS EL0 application.','run -t SECONDS PROGRAM (1..300s)','child exit=124',
             "`nlong-budget-ok`r`n",'shell: timeout must be 1..30s',
-            'PASS: monotonic microsecond clock and sleep deadline.','PASS: libc file streams.',
+            'PASS: monotonic microsecond clock and sleep deadline.','PASS: microsecond sleeps completed while another EL0 process ran.',
+            'PASS: libc file streams.',
             "`nstream-ok`r`n",'Storage read benchmark counter_hz=','PASS: read-only storage sectors=512','status=valid',
             'Multicore EL0 workers=3 peak=4','path=/boot/ENV.ELF state=exited code=0','Secondary CPU stacks released.') 2 'ouros.startup=shell' $false $false $false 4
         $capture=Get-Content -LiteralPath (Join-Path $out 'interactive-edits.log') -Raw
         if ([regex]::Matches($capture,'(?m)^recalled\r?$').Count -ne 2 -or $capture -notmatch 'read_ahead_batches=[1-9]\d*') {
             throw 'Expected history replay and cold USB read-ahead in the capture'
+        }
+        if ($capture -notmatch 'Active deadlines arms=[1-9]\d* expiries=[1-9]\d* before_tick=[1-9]\d*' -or
+            [regex]::Matches($capture,'(?m)^PATH=/data/bin:/boot\r?$').Count -ne 4) {
+            throw 'Expected active wake interrupts and four complete environment lines'
         }
         $mask=[regex]::Match($capture,'worker_svc_mask=0x([0-9a-f]+)')
         if (!$mask.Success -or !([Convert]::ToUInt64($mask.Groups[1].Value,16) -band 64)) {

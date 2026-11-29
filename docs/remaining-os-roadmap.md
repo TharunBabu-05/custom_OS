@@ -359,6 +359,17 @@ then delivers storage and runtime work in independent increments.
 
 ### Reliability and boot timing
 
+The Pi passed the libc, clock and timeout tests, both DMA modes, storage
+bank checks and worker-side environment queries after the shell/runtime
+update. On the SanDisk stick, a single 512-sector measurement took about
+256 ms for individual reads and 98 ms for batched reads. The hashes
+matched. This capture contains no physical keyboard editing check.
+
+The following increment adds active one-shot process deadlines on the
+boot CPU, line-at-a-time output from `ENV.ELF`, and an opt-in boot updater
+transition from the legacy 2 MiB DTB placement to 32 MiB. It backs up the
+original profile and kernel together. Physical acceptance remains open.
+
 The first batch validates TCP peer ports before reserving a listener's
 connection slots. A peer-first close releases its slot after the final
 acknowledgment and handle close. The TCP model runs six sequential echo

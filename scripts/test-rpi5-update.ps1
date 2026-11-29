@@ -12,6 +12,7 @@ $boot=Join-Path $work 'boot'
 $stage=Join-Path $work 'package'
 $null=New-Item -ItemType Directory -Path $boot,$stage
 $backup=$null
+$migrationBackup=$null
 
 function Write-Fixture([string]$Name,[string]$Contents) {
     [IO.File]::WriteAllText((Join-Path $boot $Name),$Contents,[Text.Encoding]::ASCII)
@@ -93,9 +94,48 @@ try {
     $null=& "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -RestoreFrom $backup -Apply
     Assert ((Get-Inventory) -ceq $original) 'Rollback differs from original inventory'
     Write-Output 'PASS: preview, profile and hash rejection, installation, command-line preservation, repeat update and interrupted-write rollback.'
+
+    if ($legacy -cne $config) {
+        # Use a regular legacy-compatible Image fixture and preserve its bytes
+        # through a migration, a damaged kernel, and a missing CONFIG.TXT.
+        $stagedKernel=Join-Path $stage 'OUROS.IMG'
+        $kernel=[IO.File]::ReadAllBytes($stagedKernel)
+        $migrationPackage=$packagePath
+        if ([BitConverter]::ToUInt64($kernel,16) -le 0x180000) {
+            [BitConverter]::GetBytes([uint64]0x181000).CopyTo($kernel,16)
+            [IO.File]::WriteAllBytes($stagedKernel,$kernel)
+            ($manifest.files | Where-Object name -CEQ 'OUROS.IMG').sha256=Get-Rpi5UpdateHash $stagedKernel
+            $manifest | ConvertTo-Json -Depth 4 | Set-Content -Encoding ASCII -LiteralPath (Join-Path $stage 'manifest.json')
+            $migrationPackage=Join-Path $work 'relocated.zip'
+            [IO.Compression.ZipFile]::CreateFromDirectory($stage,$migrationPackage)
+        }
+        [BitConverter]::GetBytes([uint64]0x180000).CopyTo($kernel,16)
+        [IO.File]::WriteAllBytes((Join-Path $boot 'OUROS.IMG'),$kernel)
+        Write-Fixture 'CONFIG.TXT' $legacy
+        Write-Fixture 'CMDLINE.TXT' 'ouros.startup=shell ouros.cache=wb-user'
+        $beforeMigration=Get-Inventory
+        $errorText=try { & "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -Package $migrationPackage }
+            catch { $_.Exception.Message }
+        Assert ($errorText -like '*overlaps the configured DTB*UpgradeDtbProfile*') 'Legacy profile accepted an oversized update without relocation'
+        $preview=& "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -Package $migrationPackage -UpgradeDtbProfile
+        Assert ($preview -contains 'Replace CONFIG.TXT' -and (Get-Inventory) -ceq $beforeMigration) 'DTB migration preview changed the volume'
+        $result=@(& "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -Package $migrationPackage -UpgradeDtbProfile -Apply)
+        $backupLine=$result | Where-Object { $_ -like 'Verified backup: *' }
+        Assert ([bool]$backupLine) 'DTB migration had no rollback backup'
+        $migrationBackup=$backupLine.Substring('Verified backup: '.Length)
+        Assert ((Get-Rpi5ConfigHash (Join-Path $boot 'CONFIG.TXT')) -ceq $manifest.config_sha256) 'DTB profile migration mismatch'
+        $installedKernel=[IO.File]::ReadAllBytes((Join-Path $boot 'OUROS.IMG'))
+        Assert ([BitConverter]::ToUInt64($installedKernel,16) -gt 0x180000) 'Relocated boot profile did not install the larger Image'
+        Assert ([IO.File]::ReadAllText((Join-Path $boot 'CMDLINE.TXT')) -ceq 'ouros.startup=shell ouros.cache=wb-user') 'DTB migration changed boot arguments'
+        Write-Fixture 'OUROS.IMG' 'interrupted kernel copy'
+        [IO.File]::Delete((Join-Path $boot 'CONFIG.TXT'))
+        $null=& "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -RestoreFrom $migrationBackup -Apply
+        Assert ((Get-Inventory) -ceq $beforeMigration) 'Interrupted DTB migration rollback did not restore the original config and boot files'
+        Write-Output 'PASS: previewed and applied the DTB relocation profile and restored a missing config and interrupted kernel update.'
+    }
 } finally {
-    if ($backup) {
-        $checked=Get-ArtifactPath $backup (Join-Path $project 'backups')
+    foreach ($item in @($backup,$migrationBackup) | Where-Object { $_ }) {
+        $checked=Get-ArtifactPath $item (Join-Path $project 'backups')
         if ((Split-Path $checked -Leaf) -cnotmatch '^pi5-boot-\d{8}-\d{6}-[0-9a-f]{8}$') { throw 'Unexpected test backup path' }
         $null=@(Get-ArtifactFiles $checked)
         Remove-Item -LiteralPath $checked -Recurse -Force

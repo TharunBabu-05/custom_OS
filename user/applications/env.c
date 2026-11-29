@@ -8,8 +8,14 @@ int app_main(void)
     }
     if (uos_argc()!=1) { uos_puts("Usage: ENV.ELF [name]\n");return 2; }
     struct app_env_entry e;
+    char line[APP_ENV_NAME_BYTES+APP_ENV_VALUE_BYTES];
     for (unsigned i=0;i<APP_ENV_LIMIT;++i) {
         int64_t r=uos_env_entry(i,&e);if (r<0) { return 1; }if (!r) { break; }
-        uos_puts(e.name);uos_puts("=");uos_puts(e.value);uos_puts("\n");
+        unsigned n=0;
+        for (const char *p=e.name;*p;++p) { line[n++]=*p; }
+        line[n++]='=';
+        for (const char *p=e.value;*p;++p) { line[n++]=*p; }
+        line[n++]='\n';
+        if (uos_write(line,n)!=(int64_t)n) { return 1; }
     }return 0;
 }

@@ -12,8 +12,9 @@
 #endif
 static struct gic_state controller;
 static struct tick_state tick;
-static uint64_t idle_compare;
+static uint64_t idle_compare,process_compare;
 static struct { uint64_t arms,expiries,cancels,max_delay; } idle_stats;
+static struct { uint64_t arms,expiries,before_tick,max_delay; } process_stats;
 static const char *board;
 static uintptr_t dtb;
 static bool running,failed;
@@ -92,7 +93,9 @@ static bool start(void)
     if (running) { console_write("Timer already running.\n");__asm__ volatile("msr daifclr, #2; isb" ::: "memory");return true; }
     if (!controller.ready || failed) { console_write("Timer start refused: run irqinit successfully first; reboot after an IRQ fault.\n");return false; }
     if (!tick_init(timer_frequency(),100,timer_ticks(),&tick)) { console_write("Timer start refused: unsupported counter frequency/deadline.\n");return false; }
-    idle_compare=0;idle_stats.arms=idle_stats.expiries=idle_stats.cancels=idle_stats.max_delay=0;
+    idle_compare=process_compare=0;
+    idle_stats.arms=idle_stats.expiries=idle_stats.cancels=idle_stats.max_delay=0;
+    process_stats.arms=process_stats.expiries=process_stats.before_tick=process_stats.max_delay=0;
     timer_local_control(0);timer_local_deadline(tick.deadline);
     if (gic_timer_enable(&controller)!=GIC_OK) { failed=true;console_write("Timer PPI enable failed; IRQs remain masked.\n");return false; }
     running=true;timer_local_control(1);__asm__ volatile("msr daifclr, #2; isb" ::: "memory");
@@ -127,7 +130,21 @@ void irq_idle_wait(uint64_t saved,uint64_t deadline,bool poll)
     }
 }
 
-static bool timer_interrupt(void)
+static uint64_t next_compare(void)
+{
+    if (idle_compare) { return idle_compare; }
+    return process_compare && process_compare<tick.deadline ? process_compare : tick.deadline;
+}
+void irq_process_deadline(uint64_t deadline)
+{
+    if (!running || deadline==process_compare) { return; }
+    uint64_t previous=next_compare();
+    process_compare=deadline;
+    uint64_t next=next_compare();
+    if (next!=previous) { timer_local_deadline(next); }
+    if (deadline) { ++process_stats.arms; }
+}
+static bool timer_interrupt(unsigned *events)
 {
     /* Deassert the PPI before EOI, then program the next comparator. */
     timer_local_control(2);
@@ -143,23 +160,37 @@ static bool timer_interrupt(void)
             result=tick_suppress(&tick,now);
             if (result==TICK_EARLY) { result=TICK_OK; }
         }
-    } else { result=tick_advance(&tick,now); }
+    } else {
+        bool expired=process_compare && now>=process_compare;
+        if (expired) {
+            uint64_t delay=now-process_compare;
+            if (delay>process_stats.max_delay) { process_stats.max_delay=delay; }
+            ++process_stats.expiries;
+            if (now<tick.deadline) { ++process_stats.before_tick; }
+            process_compare=0;
+            if (events) { *events|=IRQ_PROCESS_DEADLINE; }
+        }
+        result=tick_advance(&tick,now);
+        if (result==TICK_OK && events) { *events|=IRQ_PERIODIC_TICK; }
+        if (result==TICK_EARLY && expired) { result=TICK_OK; }
+    }
     if (result!=TICK_OK && result!=TICK_EARLY) { return false; }
     if (result==TICK_EARLY) { ++early; }
-    timer_local_deadline(idle_compare ? idle_compare : tick.deadline);
+    timer_local_deadline(next_compare());
     timer_local_control(1);
     return true;
 }
 
-bool irq_dispatch(void)
+bool irq_dispatch(unsigned *timer_events)
 {
+    if (timer_events) { *timer_events=0; }
     if (!controller.ready || failed) { irq_fatal_stop();failed=true;return false; }
     for (unsigned n=0;n<16;++n) {
         uint32_t raw;if (gic_ack(&controller,&raw)!=GIC_OK) { break; }unsigned id=raw&1023;
         if (id>=1020) { ++spurious;return !failed; }
         bool good=false;
         if (id==controller.description.timer_irq && running) {
-            good=timer_interrupt();
+            good=timer_interrupt(timer_events);
         } else {
             enum irq_work_result result=irq_work_receive(&peripheral,id);
             if (result==IRQ_WORK_QUEUED) {
@@ -309,6 +340,8 @@ static void deadline_info(void)
     uint64_t flags=irq_save();
     uint64_t arms=idle_stats.arms,expiries=idle_stats.expiries,cancels=idle_stats.cancels;
     uint64_t skipped=tick.suppressed,delay=idle_stats.max_delay,frequency=tick.frequency;
+    uint64_t active_arms=process_stats.arms,active_expiries=process_stats.expiries,active_delay=process_stats.max_delay;
+    uint64_t before_tick=process_stats.before_tick;
     irq_restore(flags);
     console_write("Idle deadlines arms=");console_u64(arms);
     console_write(" expiries=");console_u64(expiries);
@@ -316,6 +349,10 @@ static void deadline_info(void)
     console_write(" suppressed_ticks=");console_u64(skipped);
     console_write(" max_late_counter_ticks=");console_u64(delay);
     console_write(" counter_hz=");console_u64(frequency);console_write("\n");
+    console_write("Active deadlines arms=");console_u64(active_arms);
+    console_write(" expiries=");console_u64(active_expiries);
+    console_write(" before_tick=");console_u64(before_tick);
+    console_write(" max_late_counter_ticks=");console_u64(active_delay);console_write("\n");
 }
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
 bool irq_command(const char *line)

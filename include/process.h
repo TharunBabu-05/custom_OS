@@ -27,7 +27,7 @@ bool process_test(void);
 bool process_command(const char *line);
 bool app_file_command(const char *verb,const char *arguments);
 /* Called only for lower-AArch64 sync/IRQ frames after IRQ acknowledgement. */
-bool process_exception(struct exception_frame *,bool timer_tick,bool irq_ok);
+bool process_exception(struct exception_frame *,unsigned timer_events,bool irq_ok);
 struct smp_user_slice;
 /* Scalar SVCs with immutable per-dispatch inputs and no user-memory access. */
 bool process_slice_syscall(struct smp_user_slice *,struct exception_frame *);

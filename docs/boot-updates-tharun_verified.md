@@ -24,6 +24,13 @@ It adds `CMDLINE.TXT` with `ouros.startup=shell` if absent and preserves any
 existing command line. The separate `/data` partition stays in place.
 Safely eject the drive before reconnecting it to the Pi.
 
+If the firmware log shows a DTB offset of `0x200000`, use
+`-UpgradeDtbProfile` in both the preview and apply commands to move the
+DTB to `0x02000000`. The updater accepts the recognized legacy profile,
+verifies the relocated profile against the package, and saves the
+original configuration and kernel together. The preview lists
+`Replace CONFIG.TXT` when that change is needed.
+
 ## Recover the previous boot files
 
 Use the backup folder printed during installation. The restore preview
@@ -37,7 +44,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update-rpi5-boot.ps1
 Keep the PC backup until the Pi boots successfully. An interruption can leave
 a mixture of old and new files on FAT. Restore the recorded backup on the
 same drive before retrying. The updater requires the stock header configuration
-and matching DTB. Review firmware or configuration changes separately.
+and matching DTB. A backup from `-UpgradeDtbProfile` also restores the
+original `CONFIG.TXT`, including when it is missing after an interrupted
+update. Review other firmware or configuration changes separately.
 
 ## Which files to update
 

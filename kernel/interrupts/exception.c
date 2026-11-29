@@ -23,11 +23,11 @@ void exception_dispatch(struct exception_frame *f)
     if (!f || dispatching) { if (f) { exception_frame_fatal(f); }for (;;) { __asm__ volatile("wfi"); } }
     dispatching=true;
     if (f->vector==9) {
-        ++irq_count;uint64_t before=irq_timer_delivered();bool good=irq_dispatch();
-        if (process_exception(f,irq_timer_delivered()!=before,good)) { dispatching=false;return; }
+        ++irq_count;unsigned events;bool good=irq_dispatch(&events);
+        if (process_exception(f,events,good)) { dispatching=false;return; }
     }
     if (f->vector==8) { ++sync_count;if (process_exception(f,false,true)) { dispatching=false;return; } }
-    if (f->vector==5) { ++irq_count;if (!irq_dispatch()) { f->spsr|=0x80; }dispatching=false;return; }
+    if (f->vector==5) { ++irq_count;if (!irq_dispatch(0)) { f->spsr|=0x80; }dispatching=false;return; }
     if (f->vector==4) {
         ++sync_count;
         if (testing && f->elr==(uintptr_t)exception_test_trap && f->esr==0xf2000043ULL) { observed=true;testing=false;f->elr=(uintptr_t)exception_test_resume;dispatching=false;return; }

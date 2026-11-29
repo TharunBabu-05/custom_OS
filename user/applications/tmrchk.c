@@ -147,6 +147,30 @@ static int once(unsigned ms)
     return 0;
 }
 
+static int active_deadlines(void)
+{
+    struct app_args args={0};
+    word(&args,"/boot/SPIN.ELF");
+    int64_t pid=uos_spawn(&args,4);
+    CHECK(pid>0);
+    int64_t worst=0;
+    for (unsigned i=0;i<8;++i) {
+        int64_t start=uos_time_us();
+        CHECK(start>=0 && !uos_sleep_us(1500));
+        int64_t end=uos_time_us();
+        CHECK(end>=start && end-start>=1500);
+        if (end-start>worst) { worst=end-start; }
+    }
+    struct uos_child_info info;
+    CHECK(!uos_child_poll((uint64_t)pid,&info) && !info.finished);
+    CHECK(!uos_child_cancel((uint64_t)pid) && uos_wait((uint64_t)pid)==130);
+    char digits[21];
+    uos_puts("Active sleep 1500 us, longest sample us=");
+    uos_puts(decimal(digits,(uint64_t)worst));
+    uos_puts("\nPASS: microsecond sleeps completed while another EL0 process ran.\n");
+    return 0;
+}
+
 static bool parse_token(const char *text,uint64_t *token)
 {
     uint64_t value=0;
@@ -167,6 +191,7 @@ int app_main(void)
     char mode[16],arg[24];
     if (argc==1) { return check(); }
     if (argc>=2 && uos_arg(1,mode,sizeof(mode))>0) {
+        if (argc==2 && same(mode,"active")) { return active_deadlines(); }
         if (argc==2 && same(mode,"clock")) {
             int64_t start=uos_time_us();
             CHECK(start>=0 && !uos_sleep_us(2500));
@@ -196,6 +221,6 @@ int app_main(void)
             }
         }
     }
-    uos_puts("Usage: tmrchk [clock | once <1..1000>]\n");
+    uos_puts("Usage: tmrchk [clock | active | once <1..1000>]\n");
     return 2;
 }

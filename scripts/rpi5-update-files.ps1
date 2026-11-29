@@ -9,11 +9,20 @@ function Get-Rpi5UpdateHash([string]$Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash
 }
 
-function Get-Rpi5ConfigHash([string]$Path) {
-    $config=[Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($Path)).Replace("`r`n","`n")
+function Get-Rpi5ConfigTextHash([string]$Contents) {
+    $config=$Contents.Replace("`r`n","`n")
     $hasher=[Security.Cryptography.SHA256]::Create()
     try { [BitConverter]::ToString($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($config))).Replace('-','') }
     finally { $hasher.Dispose() }
+}
+
+function Get-Rpi5ConfigHash([string]$Path) {
+    Get-Rpi5ConfigTextHash ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($Path)))
+}
+
+function ConvertTo-Rpi5RelocatedConfig([string]$Contents) {
+    $Contents -creplace '(?m)^device_tree_address=0x200000(?=\r?$)', 'device_tree_address=0x02000000' `
+        -creplace '(?m)^device_tree_end=0x300000(?=\r?$)', 'device_tree_end=0x02200000'
 }
 
 function Assert-Rpi5UpdateManifest($Manifest, [string]$Format) {
@@ -22,17 +31,26 @@ function Assert-Rpi5UpdateManifest($Manifest, [string]$Format) {
         throw 'Invalid Pi 5 header boot-update manifest'
     }
     $seen=@{}
+    $profileBackup=$Manifest.PSObject.Properties['relocated_config_sha256']
+    if ($profileBackup -and ($Format -cne 'OurOS boot rollback v1' -or
+        $profileBackup.Value -cnotmatch '\A[0-9A-F]{64}\z' -or $profileBackup.Value -ceq $Manifest.config_sha256)) {
+        throw 'Invalid relocated boot configuration hash'
+    }
     $records=@($Manifest.files)
     if ($records.Count -lt 1 -or $records.Count -gt 126) { throw 'Invalid boot-update file count' }
     foreach ($file in $records) {
-        if (!(Test-Rpi5UpdateName $file.name) -or $seen.ContainsKey($file.name)) { throw "Invalid boot-update name: $($file.name)" }
+        if ((!(Test-Rpi5UpdateName $file.name) -and (!$profileBackup -or $file.name -cne 'CONFIG.TXT')) -or
+            $seen.ContainsKey($file.name)) { throw "Invalid boot-update name: $($file.name)" }
         if ([string]::IsNullOrEmpty($file.sha256)) {
-            if ($Format -cne 'OurOS boot rollback v1' -or $file.name -ceq 'OUROS.IMG' -or
+            if ($Format -cne 'OurOS boot rollback v1' -or $file.name -cin @('OUROS.IMG','CONFIG.TXT') -or
                 'sha256' -cnotin $file.PSObject.Properties.Name) { throw "Missing hash for $($file.name)" }
         } elseif ($file.sha256 -cnotmatch '\A[0-9A-F]{64}\z') {
             throw "Invalid hash for $($file.name)"
         }
         $seen[$file.name]=$true
+    }
+    if ($profileBackup -and (!$seen.ContainsKey('CONFIG.TXT') -or !$seen.ContainsKey('OUROS.IMG'))) {
+        throw 'Relocated profile rollback requires CONFIG.TXT and OUROS.IMG'
     }
     if ($Format -ceq 'OurOS boot package v1' -and
         (!$seen.ContainsKey('OUROS.IMG') -or !$seen.ContainsKey('SHELL.ELF') -or !$seen.ContainsKey('CMDLINE.TXT'))) {
