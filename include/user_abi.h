@@ -84,7 +84,7 @@ struct uos_entry { uint64_t bytes;uint32_t type,reserved;char name[32]; };
  * existing files are refused. Paths are relative to the spawning process. */
 struct uos_stdio { char input[256],output[256]; };
 _Static_assert(sizeof(struct uos_stdio)==512,"standard stream ABI size");
-enum { UOS_JOB_MAX=4,UOS_SPAWN_STDOUT_APPEND=1,UOS_SPAWN_TIMEOUT_MAX=300 };
+enum { UOS_JOB_MAX=4,UOS_SPAWN_STDOUT_APPEND=1,UOS_SPAWN_TERMINAL_IDLE=2,UOS_SPAWN_TIMEOUT_MAX=300 };
 enum { UOS_FILE=1,UOS_DIRECTORY=2 };
 _Static_assert(sizeof(struct uos_entry)==48,"directory ABI size");
 /* Private dynamic page arena, separate from the executable and stack. */

@@ -55,7 +55,8 @@ struct process {
     struct app_environment environment;
     uint64_t wake,sleeps,wakes,execs;
     uint64_t input_address,lines;unsigned input_capacity;
-    unsigned parent,wait_child;uint64_t deadline;
+    unsigned parent,wait_child;uint64_t deadline,terminal_idle_since;
+    bool terminal_idle;
     uint64_t stdin_handle,stdout_handle;bool io_failed;
     uint64_t pipe_address;size_t pipe_bytes;unsigned char pipe_buffer[512];unsigned pipe_stage;
     uint64_t udp_handle,udp_address;size_t udp_capacity;
@@ -793,6 +794,23 @@ static bool terminal_can_read(const struct process *p)
         slot=tasks[slot].parent;
     }
     return false;
+}
+
+/* Only input waits of the current terminal owner suspend a child deadline. */
+static void terminal_deadlines(uint64_t now)
+{
+    unsigned owner=terminal_owner();
+    for (unsigned i=0;i<total;++i) {
+        struct process *p=&tasks[i];
+        if (!p->terminal_idle || !live(p)) { continue; }
+        bool waiting=i==owner && p->status==INPUT_WAIT;
+        if (p->terminal_idle_since) {
+            if (waiting) { continue; }
+            p->deadline+=now-p->terminal_idle_since;
+            p->terminal_idle_since=0;
+        }
+        if (waiting && (int64_t)(now-p->deadline)<0) { p->terminal_idle_since=now; }
+    }
 }
 static int64_t terminal_control(struct process *p,uint64_t action,uint64_t out)
 {
@@ -1667,11 +1685,13 @@ static void service_refresh(uint64_t now)
 static void refresh(void)
 {
     uint64_t now=timer_ticks();bool expired=budget_seconds && now-started>=timer_frequency()*budget_seconds;
+    if (!service_slice) { terminal_deadlines(now); }
     unsigned first=service_slice ? PROCESS_LIMIT : 0,slots=scheduled_slots();
     for (unsigned i=first;i<slots;++i) {
         struct process *p=task_at(i);if (!live(p)) { continue; }
         if (!irq_timer_running()) { stop_process(p,FAULTED,126,0); }
-        else if ((i<PROCESS_LIMIT && expired) || (p->deadline && (int64_t)(now-p->deadline)>=0)) {
+        else if ((i<PROCESS_LIMIT && expired) ||
+                 (p->deadline && !p->terminal_idle_since && (int64_t)(now-p->deadline)>=0)) {
             stop_process(p,TIMED_OUT,124,0);
         }
         else if (p->status==SLEEPING && (int64_t)(now-p->wake)>=0) { p->status=READY;p->wake=0;++p->wakes; }
@@ -1697,6 +1717,7 @@ static void refresh(void)
         else if (p && p->status!=UNUSED) { close_sockets(p->owner);ipc_discard(p); }
     }
     service_refresh(now);
+    if (!service_slice) { terminal_deadlines(timer_ticks()); }
 }
 static bool network_checkpoint;
 
@@ -1720,7 +1741,7 @@ static uint64_t next_process_deadline(void)
     for (unsigned i=0;i<slots;++i) {
         const struct process *p=task_at(i);
         if (!live(p)) { continue; }
-        deadline=earlier_deadline(deadline,p->deadline);
+        if (!p->terminal_idle_since) { deadline=earlier_deadline(deadline,p->deadline); }
         deadline=earlier_deadline(deadline,p->wake);
         if (p->status!=EVENT_WAIT) { continue; }
         for (unsigned j=0;j<p->event_count;++j) {
@@ -2744,6 +2765,7 @@ static int64_t replace_image(struct process *p,uint64_t address,struct exception
         zero(staged,sizeof(*staged));return UOS_ERROR;
     }
     staged->parent=p->parent;staged->deadline=p->deadline;staged->permissions=p->permissions;
+    staged->terminal_idle=p->terminal_idle;
     if (!budget_seconds && p==&tasks[0] && !p->execs) {
         staged->deadline=timer_ticks()+timer_frequency()*30;
     }
@@ -2793,7 +2815,11 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
     uint64_t permissions=limited ? f->x[4] : p->permissions;
     if (permissions>UOS_POLICY_ALL) { return UOS_ERROR; }
     if (permissions&~(uint64_t)p->permissions) { return UOS_EACCES; }
-    if (extended && (f->x[3]>UOS_SPAWN_STDOUT_APPEND || (f->x[3] && !streams))) { return UOS_ERROR; }
+    uint64_t flags_arg=extended ? f->x[3] : 0;
+    bool terminal_idle=flags_arg==UOS_SPAWN_TERMINAL_IDLE;
+    if (terminal_idle) {
+        if (limited || streams || !terminal_can_read(p) || current!=terminal_owner()) { return UOS_ENOTTY; }
+    } else if (flags_arg>UOS_SPAWN_STDOUT_APPEND || (flags_arg && !streams)) { return UOS_ERROR; }
     bool redirected=extended ? streams!=0 : call!=UOS_SYS_SPAWN;
     bool append=call==UOS_SYS_SPAWN_APPEND || (extended && f->x[3]==UOS_SPAWN_STDOUT_APPEND);
     unsigned limit=call==UOS_SYS_SPAWN_EX && !redirected ? UOS_SPAWN_TIMEOUT_MAX : 30;
@@ -2817,6 +2843,7 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
         zero(process_io.elf,sizeof(process_io.elf));return UOS_ERROR;
     }
     zero(process_io.elf,sizeof(process_io.elf));child->parent=current;child->deadline=timer_ticks()+timer_frequency()*seconds;
+    child->terminal_idle=terminal_idle;
     child->quantum_ticks=p->quantum_ticks;child->permissions=(unsigned)permissions;
     if (slot>=total) { total=slot+1; }++children_spawned;
     record_event(child,UOS_PROCESS_EVENT_START,0);

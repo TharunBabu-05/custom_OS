@@ -26,7 +26,7 @@ static bool monitor_hint(const char *line)
         return false;
     }
     print("Type exit, then run this command at the > monitor prompt.");
-    print(network ? " For the EL0 test use networktest el0 (lowercase L, digit zero).\n" : "\n");
+    print(network ? " EL0: networktest el0 (lowercase L).\n" : "\n");
     return true;
 }
 enum shell_command { CMD_OTHER=0,CMD_JOBS,CMD_STOP,CMD_STATUS,CMD_EXIT,CMD_HELP,CMD_FG,CMD_PATH,CMD_GETENV,CMD_ENV,CMD_SETENV,CMD_UNSETENV,CMD_PROFILE,CMD_EXEC,CMD_RUN,CMD_RUNIO,CMD_PIPE,CMD_PIPEIO,CMD_BG,CMD_BGIO,CMD_CP,CMD_MV,CMD_REPLACE,CMD_STAT,CMD_SYNC,CMD_SHA256,CMD_PWD,CMD_CD,CMD_LS,CMD_CAT,CMD_ECHO,CMD_WRITE,CMD_MKDIR,CMD_RM,CMD_RMDIR,CMD_SOURCE,CMD_HISTORY,CMD_SCHED,CMD_WAITALL,CMD_STOPALL,CMD_VMSTAT,CMD_POLICY,CMD_RUNLIM };
@@ -86,8 +86,19 @@ static int64_t program(struct app_args *args)
 }
 static void job_result(int64_t code,int piping,uint64_t *last_status)
 {
-    if (code<0) { *last_status=127;print("shell: launch/wait failed; check ELF/input/output paths\n"); }
+    if (code<0) { *last_status=127;print("shell: launch/wait failed\n"); }
     else { *last_status=(uint64_t)code;print(piping ? "pipeline exit=" : "child exit=");number(*last_status);print("\n"); }
+}
+static __attribute__((noinline,noclone)) unsigned terminal_tool(const char *path)
+{
+    char lower[15];
+    for (unsigned i=0;i<14;++i) {
+        if (!path[i]) { return 0; }
+        lower[i]=(char)(path[i]|32);
+    }
+    if (path[14]) { return 0; }
+    lower[14]=0;
+    return same(lower,"/boot/edit.elf") || same(lower,"/boot/more.elf") ? UOS_SPAWN_TERMINAL_IDLE : 0;
 }
 static unsigned timeout(const char *s)
 {
@@ -567,18 +578,17 @@ static bool execute_line(struct shell_state *state,char *line)
         if (!(kind==CMD_STATUS)) { state->status=0; }
         if (kind==CMD_EXIT && args.count==1) { state->exiting=true;return true; }
         if ((kind==CMD_HELP) && args.count==1) {
-            print("help pwd cd ls stat cat echo write mkdir rm rmdir cp mv replace sha256 sync status path exit\n"
-                "run|exec PROGRAM [args]\nrun -t SECONDS PROGRAM [args]\n"
-                "runio IN|- OUT|- PROGRAM\npipe PROGRAM -- PROGRAM\npipeio IN|- OUT|- PROGRAM -- PROGRAM\n"
-                "bg SECONDS PROGRAM\nbgio SECONDS IN|- OUT|- PROGRAM\n"
-                "jobs | fg [PID] | stop [PID]\nwaitall | stopall\n"
-                "env | getenv NAME | setenv NAME VALUE | unsetenv NAME\nprofile save|load [path]\n"
-                "source PATH | lists with ; && ||\nsource -e PATH stops on error\n"
+            print("pwd cd ls stat cat echo write mkdir rm rmdir cp mv replace sync status path exit\n"
+                "run [-i|-t SECONDS] PROGRAM\nexec PROGRAM\n"
+                "runio IN OUT PROGRAM | pipe PROGRAM -- PROGRAM\n"
+                "pipeio | bg SECONDS PROGRAM | bgio\n"
+                "jobs fg stop waitall stopall\n"
+                "env getenv setenv unsetenv | profile save|load\n"
+                "source [-e] PATH | ; && ||\n"
                 "sha256 PATH [hex]\n$NAME ${NAME} $?\n"
-                "PROGRAM < IN > OUT, >> appends, | joins programs\n"
+                "< IN > OUT >> OUT | PROGRAM\n"
                 "history [-c] | !! | !N | Up/Down\n"
-                "sched [PID [low|normal|high]] | vmstat [PID]\nports | ipcecho call NAME MESSAGE\n"
-                "policy [PID] | runlim MASK PROGRAM\n");
+                "sched | vmstat | policy [PID] | runlim MASK PROGRAM\n");
         } else if ((kind==CMD_STATUS) && args.count==1) { number(state->status);print("\n"); }
         else if (kind==CMD_HISTORY) { history_command(state,&args); }
         else if (kind==CMD_SCHED) { state->status=scheduling_command(&args); }
@@ -626,7 +636,11 @@ static bool execute_line(struct shell_state *state,char *line)
             }
             bool redirected=(kind==CMD_RUNIO) || (kind==CMD_PIPEIO) || (kind==CMD_BGIO);
             unsigned first=(redirected ? 3u : 1u)+(background ? 1u : 0u),seconds=redirected ? 30 : 10;
-            if (kind==CMD_RUN && same(p,"-t")) {
+            unsigned launch_flags=0;
+            if (kind==CMD_RUN && same(p,"-i")) {
+                if (args.count<3) { state->status=2;print("run -i PROGRAM\n");continue; }
+                first=2;launch_flags=UOS_SPAWN_TERMINAL_IDLE;
+            } else if (kind==CMD_RUN && same(p,"-t")) {
                 if (args.count<4 || !(seconds=timeout(args.bytes+args.offset[2]))) {
                     state->status=2;print("run -t SECONDS PROGRAM (1..300s)\n");continue;
                 }
@@ -653,7 +667,8 @@ static bool execute_line(struct shell_state *state,char *line)
                 code=uos_pipeline(&child,&right,seconds,redirected ? &io : 0);
             }
             else {
-                int64_t pid=uos_spawn_ex(&child,seconds,redirected ? &io : 0,0);
+                if (kind==CMD_RUN && first==1) { launch_flags=terminal_tool(child.bytes); }
+                int64_t pid=uos_spawn_ex(&child,seconds,redirected ? &io : 0,launch_flags);
                 if (background && pid>=0) { state->jobs[slot]=(uint64_t)pid;print("job pid=");number((uint64_t)pid);print("\n");continue; }
                 code=pid<0 ? UOS_ERROR : uos_wait((uint64_t)pid);
             }
@@ -718,7 +733,7 @@ static bool execute_line(struct shell_state *state,char *line)
         else {
             if (job_count(state->jobs)==JOB_LIMIT) { state->status=1;print("shell: use fg or stop first\n");continue; }
             if (program(&args)) { state->status=127;print("shell: unknown command or arguments; type help\n");continue; }
-            int64_t pid=uos_spawn_ex(&args,10,0,0);job_result(pid<0 ? UOS_ERROR : uos_wait((uint64_t)pid),0,&state->status);
+            int64_t pid=uos_spawn_ex(&args,10,0,terminal_tool(args.bytes));job_result(pid<0 ? UOS_ERROR : uos_wait((uint64_t)pid),0,&state->status);
         }
         if (result) { state->status=1;print("shell: operation failed\n"); }
     }

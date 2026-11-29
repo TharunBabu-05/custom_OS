@@ -111,20 +111,26 @@ if ($TerminalTools) {
             'tty key 3000',@{Text="`r`n";Raw=$true;Delay=650},
             'runio /etc/hostname - /boot/TTY.ELF','tty clear',
             'echo start-text > /tmp/term-edit','edit /tmp/term-edit',
-            'add beta','set 1 alpha','add drop','del 3','list','quit','save','quit','cat /tmp/term-edit',
+            @{Text='set 1 alpha';Delay=11300},'add beta','insert 2 marker','find arker','undo','redo',
+            'del 2','list','quit','save','undo','status','redo','status','quit','cat /tmp/term-edit',
             'edit /tmp/term-edit','set 2 unsaved','discard','cat /tmp/term-edit',
-            'more -n 1 /tmp/term-edit',@{Text='q';Raw=$true;Delay=650},
+            @{Text='more -n 1 /tmp/term-edit';Delay=11300},@{Text='q';Raw=$true;Delay=650},
             'more -n 1 /tmp/term-edit',@{Text=' ';Raw=$true;Delay=650},
             'more -n 1 /tmp/term-edit',@{Text=[string][char]3;Raw=$true;Delay=650},
+            @{Text='run -t 1 /boot/EDIT.ELF /tmp/term-edit';Delay=1700},
+            @{Text='run -i /boot/TTY.ELF key 18000';Delay=11200},@{Text="$esc[A";Raw=$true;Delay=650},
+            @{Text='run -i /boot/SPIN.ELF';Delay=11300},
             'echo returned-to-shell','exit','fileinfo','storagetest','datacheck','pwd','halt'
         ) @('Terminal 80x24 UART defaults','No key waiting.','Key read timed out.',
             'Key code 131','Key code 10','tty: no interactive terminal',"$esc[2J$esc[H",
-            "`n1  alpha`r`n2  beta`r`n",'edit: save or discard unsaved changes','Saved.',
+            "`n1  alpha`r`n2  beta`r`n","`n2  marker`r`n",'edit: save or discard unsaved changes','Saved.',
+            "`nUnsaved changes.`r`n","`nNo unsaved changes.`r`n",'Key code 128',
             '--More-- Space page, Enter line, q quit','child exit=130',"`nreturned-to-shell`r`n",
             'Open files: 0/16','PASS: read-only storage sectors=512','matches_mounted=yes'
         ) 1 'ouros.startup=shell'
         $capture=Get-Content -Raw -LiteralPath (Join-Path $out 'terminal-tools.log')
         if ([regex]::Matches($capture,'(?m)^alpha\r?\nbeta\r?$').Count -ne 2 -or
+            [regex]::Matches($capture,'child exit=124').Count -ne 2 -or
             $capture -notmatch '(?m)^--More-- [^\r\n]*\r?\nchild exit=0\r?$' -or
             $capture -notmatch '(?m)^--More-- [^\r\n]*\r?\nbeta\r?\nchild exit=0\r?$') {
             throw 'Editor save or discard, pager quit, or pager advance did not match'

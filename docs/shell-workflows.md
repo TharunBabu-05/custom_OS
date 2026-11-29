@@ -346,6 +346,7 @@ watchdog reboot.
 | `OurOS-Pi5-header-boot-update.zip` | `8ea842f9e3172521e3cf4d42dfeae9a1ec6d787ac08fc1a8d3436270a3277512` |
 | `OUROS.IMG` | `d82cbda7805189b036c5c71950080dfa7c4c333e75ecd82abf346879bfb0591b` |
 | `SHELL.ELF` | `327d64c3de64230c9a54e43cb8e79f237417249f290e8a87cf2d271a53500cc1` |
+
 ## Terminal tools
 
 `tty` reports the mirrored framebuffer's text area when available and
@@ -363,14 +364,31 @@ bytes as dots.
 
 `edit PATH` opens an existing writable ASCII text file up to 512 bytes
 with LF line endings.
-Use `list` to see line numbers, `add TEXT` to append a line, `set LINE
-TEXT` to replace one, and `del LINE` to remove one. `save` replaces the
-file in one filesystem operation, `quit` checks for unsaved changes,
-and `discard` exits without saving. Concurrent editor sessions use the
-last successful save.
+Use `list` to see line numbers and `find TEXT` to show all lines that
+contain the literal text. Use `add TEXT` to append a line, `insert LINE TEXT`
+to insert before a line, `set LINE TEXT` to replace one, and `del LINE`
+to remove one. `undo` and `redo` apply to the most recent change.
+`status` compares the buffer with the last saved contents.
+`save` replaces the file in one filesystem operation, `quit` checks for
+unsaved changes, and `discard` exits without saving. Concurrent editor
+sessions use the last successful save.
+
+The original editor used a ten-second wall-clock limit, so a slow session
+could end with `child exit=124` at the `edit>` prompt. The boot-volume
+editor and pager now pause that budget while they own the terminal and
+are blocked on input. Use `run -i PROGRAM [args]` for the same behavior
+with another foreground program. The budget resumes whenever the app
+becomes runnable, changes wait reason, or loses terminal ownership.
+`run -t SECONDS PROGRAM [args]` sets a fixed wall-clock deadline.
+Ctrl+C still cancels a foreground program.
 
 Syscall 108 (`uos_readkey`) accepts a timeout up to 30 seconds and
 returns `UOS_EAGAIN` for an empty nonblocking read or `UOS_ETIMEDOUT`
 when a timed read expires. Syscall 109 exposes terminal information and
 foreground screen clearing. Terminal input follows the same foreground
 ownership and redirection rules as line reads.
+
+`UOS_SPAWN_TERMINAL_IDLE` on `UOS_SYS_SPAWN_EX` requests the paused
+terminal budget without changing the syscall number or argument layout.
+Only the current terminal owner can request it, and the launch takes
+no redirection descriptor. A timed key read keeps its own timeout.
