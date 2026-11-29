@@ -373,12 +373,13 @@ and delivered all eight active wake interrupts before the next periodic tick.
 The longest of eight 1.5 ms sleeps was 1,522 µs. Both v5 generations remained
 valid and the four environment processes printed complete lines.
 
-The Pi passed immutable `/boot` ELF sharing across service restart. Two
-services held four references to two physical pages. The last service stop
-released both pages and both v5 banks remained valid. The next increment adds
-copy-on-write to writable ELF segments from `/boot`. Fault-backed loading and
-copy-on-write for general private memory remain separate milestones.
+The Pi passed immutable `/boot` ELF sharing and copy-on-write for writable ELF
+pages. The final COW service stop left zero template pages and both v5 banks
+valid. The demand-paged mapping API now loads read-only `/boot` file windows
+on first access. Demand-loading ELF program segments and copy-on-write for
+general private memory remain open.
 [ELF page sharing and copy-on-write](core-vm-smp.md#immutable-elf-page-sharing)
+[Demand-paged boot file mappings](user-memory.md#demand-paged-boot-file-mappings)
 
 The first batch validates TCP peer ports before reserving a listener's
 connection slots. A peer-first close releases its slot after the final

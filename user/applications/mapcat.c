@@ -16,10 +16,10 @@ static bool size_arg(unsigned index,uint64_t *value)
     return true;
 }
 
-static bool write_window(uint64_t handle,uint64_t offset,size_t length)
+static bool write_window(uint64_t handle,uint64_t offset,size_t length,bool lazy)
 {
     uint64_t token;
-    int64_t address=uos_vm_file(handle,offset,length,UOS_READ,&token);
+    int64_t address=lazy ? uos_vm_boot_file(handle,offset,length,&token) : uos_vm_file(handle,offset,length,UOS_READ,&token);
     if (address<0) { uos_puts("mapcat: cannot map file window\n");return false; }
     const unsigned char *view=(const void *)(uintptr_t)address;
     bool good=true;
@@ -36,9 +36,11 @@ int app_main(void)
     char path[256];
     int64_t argc=uos_argc();
     uint64_t offset=0,length=UINT64_MAX;
-    if (argc<2 || argc>4 || uos_arg(1,path,sizeof(path))<=0 ||
-        (argc>=3 && !size_arg(2,&offset)) || (argc==4 && !size_arg(3,&length))) {
-        uos_puts("Usage: mapcat PATH [OFFSET [LENGTH]]\n");return 2;
+    bool lazy=argc>=2 && uos_arg(1,path,sizeof(path))==2 && path[0]=='-' && path[1]=='l';
+    unsigned first=lazy ? 2u : 1u;
+    if (argc<first+1 || argc>first+3 || uos_arg(first,path,sizeof(path))<=0 ||
+        (argc>=first+2 && !size_arg(first+1,&offset)) || (argc==first+3 && !size_arg(first+2,&length))) {
+        uos_puts("Usage: mapcat [-l] PATH [OFFSET [LENGTH]]\n");return 2;
     }
     int64_t handle=uos_open(path,UOS_READ);
     if (handle<0) { uos_puts("mapcat: cannot open file\n");return 1; }
@@ -52,7 +54,7 @@ int app_main(void)
     bool good=true;
     while (length) {
         size_t window=length>WINDOW_BYTES ? WINDOW_BYTES : (size_t)length;
-        if (!write_window((uint64_t)handle,offset,window)) { good=false;break; }
+        if (!write_window((uint64_t)handle,offset,window,lazy)) { good=false;break; }
         offset+=window;length-=window;
     }
     return uos_close((uint64_t)handle)!=0 || !good;

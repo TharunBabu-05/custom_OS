@@ -233,6 +233,17 @@ enum fs_result kfile_dup_to(uint64_t owner,uint64_t handle,uint64_t recipient,un
 }
 enum fs_result kfile_dup(uint64_t owner,uint64_t handle,unsigned access,unsigned flags,uint64_t *duplicate)
 { return kfile_dup_to(owner,handle,owner,access,flags,duplicate); }
+enum fs_result kfile_pin_boot(uint64_t owner,uint64_t handle,uint64_t recipient,uint64_t *pin)
+{
+    if (!pin) { return FS_BAD_ARGUMENT; }
+    *pin=0;
+    if (operating) { return FS_BUSY; }
+    struct descriptor *fd=lookup(owner,handle);
+    if (!fd) { return FS_BAD_HANDLE; }
+    if (!(fd->flags&KFILE_READ) || !vfs_on_boot(fd->file->path)) { return FS_ACCESS; }
+    if (fd->file->length>VFS_BOOT_FILE_MAX) { return FS_FILE_TOO_LARGE; }
+    return kfile_dup_to(owner,handle,recipient,KFILE_READ,0,pin);
+}
 enum fs_result kfile_receive(uint64_t escrow,uint64_t handle,uint64_t recipient)
 {
     if (!recipient) { return FS_BAD_ARGUMENT; }

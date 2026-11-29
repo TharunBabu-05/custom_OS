@@ -6,6 +6,9 @@ private reservation API with deferred backing and resident-page accounting.
 [Phase 36 file snapshots and shared views](#phase-36-file-snapshots-and-shared-views)
 extends the separate region arena added in Phase 30.
 
+[Demand-paged boot file mappings](#demand-paged-boot-file-mappings) load
+read-only FAT32 file windows as they are accessed.
+
 Read the largest available virtual run and failure counters with the
 pressure query. [Memory pressure](memory-pressure.md)
 
@@ -282,6 +285,26 @@ Windows updater passed installation and rollback tests on a scratch boot
 directory. The Pi passed both VM checks and matched the 16,001-byte hash.
 It reaped all 10 child processes, closed all files, and verified v5
 generation 41. [Pi capture](../proofs/pi5-file-mappings-2026-11-26.txt)
+
+## Demand-paged boot file mappings
+
+`uos_vm_boot_file` (syscall 107) reserves a private read-only, non-executable
+mapping of a file on the mounted FAT32 `/boot` volume. It takes a readable
+descriptor, a byte offset and a length. The file limit is 64 KiB and each
+mapping can cover up to 128 KiB within the existing per-process region quota.
+An offset past EOF is refused. The bytes beyond EOF and through the end of
+the final page are zero.
+
+Creation loads zero pages. The kernel loads individual pages on first read,
+including when a system call reads a buffer backed by the mapping. Reading
+pages leaves the original file cursor intact. Each mapping uses one entry in
+the system-wide handle table to keep the source available after the original
+descriptor closes. Unmap, exec and process exit release that entry and any
+resident pages. `vmstat` reports the resident page count.
+
+Run `run /boot/VMCHK.ELF lazy` for lifetime, bounds and permission checks.
+`mapcat -l /boot/SHELL.ELF | hash` hashes bytes through the demand-paged API.
+The original `mapcat` syntax and `uos_vm_file` still use eager snapshots.
 
 ## Static ELF segment permissions
 

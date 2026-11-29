@@ -3,6 +3,7 @@
 enum { PAGE=4096, LARGE_BYTES=16384, READ_WRITE=UOS_READ|UOS_WRITE };
 static const char large[]="/boot/LARGE.BIN";
 static const char app[]="/boot/VMCHK.ELF";
+static const char boot_file[]="/boot/SHELL.ELF";
 
 static int failed(unsigned line)
 {
@@ -77,6 +78,103 @@ static int file_checks(void)
     view=(void *)(uintptr_t)addr;
     CHECK(view[0]=='r' && view[2]=='m' && !view[3] && !view[PAGE*UOS_VM_MAX_PAGES-1] &&
           uos_vm_create(0,17,0,&unused)==UOS_ENOSPC && !unused && !uos_vm_unmap(token));
+    return 0;
+}
+
+static int lazy_lifecycle(char mode)
+{
+    int64_t handle=uos_open(boot_file,UOS_READ);
+    uint64_t token;
+    CHECK(handle>0);
+    int64_t address=uos_vm_boot_file((uint64_t)handle,0,16,&token);
+    CHECK(address>0 && !uos_close((uint64_t)handle));
+    volatile unsigned char *view=(void *)(uintptr_t)address;
+    if (mode=='w') { *view=0; }
+    if (mode=='n') {
+        CHECK(*view==0x7f);
+        __asm__ volatile("blr %0" :: "r"(view) : "x30","memory");
+    }
+    if (mode=='z') {
+        struct app_args next=command("clear");
+        (void)uos_exec(&next);
+    }
+    return failed(__LINE__);
+}
+
+static bool lazy_fault(const char *mode,unsigned ec,unsigned fsc)
+{
+    int64_t child=start(mode);
+    if (child<=0) { return false; }
+    uint64_t pid=(uint64_t)child;
+    struct uos_fault_info fault;
+    int64_t result;
+    while ((result=uos_child_fault(pid,&fault))==UOS_EAGAIN) {
+        if (uos_sleep_ms(10)) { return false; }
+    }
+    return uos_wait(pid)==125 && !result && fault.reason==UOS_STOP_FAULT &&
+        (fault.flags&UOS_FAULT_FAR_VALID) && (fault.esr>>26)==ec && (fault.esr&63)==fsc &&
+        (ec!=0x24 || (fault.esr&(1u<<6)));
+}
+
+static int lazy_checks(void)
+{
+    int64_t handle=uos_open(boot_file,UOS_READ);
+    uint64_t token,unused=0;
+    struct uos_file_info file;
+    CHECK(handle>0 && !uos_fstat((uint64_t)handle,&file) && file.bytes>PAGE*2);
+    CHECK(uos_vm_boot_file((uint64_t)handle,file.bytes+1,1,&unused)==UOS_ERROR && !unused);
+    CHECK(uos_vm_boot_file((uint64_t)handle,0,1,0)==UOS_EFAULT);
+    CHECK(uos_seek((uint64_t)handle,17,UOS_SEEK_SET)==17);
+    unsigned char expected,first;
+    CHECK(uos_pread((uint64_t)handle,&first,1,13)==1);
+    CHECK(uos_pread((uint64_t)handle,&expected,1,PAGE+16)==1);
+    int64_t address=uos_vm_boot_file((uint64_t)handle,13,PAGE+8,&token);
+    CHECK(address>0 && token);
+    volatile unsigned char *view=(void *)(uintptr_t)address;
+    struct uos_vm_info info;
+    CHECK(!uos_vm_info(0,&info) && info.count==1 && info.pages==2);
+    const struct uos_vm_entry *entry=&info.entries[0];
+    CHECK(entry->flags==(UOS_VM_DEMAND|UOS_VM_FILE_BACKED) && !entry->resident_pages &&
+          entry->rights==UOS_READ && entry->ceiling==UOS_READ && entry->file_offset==13 && entry->bytes==PAGE+8);
+    CHECK(uos_vm_protect(token,READ_WRITE)==UOS_EACCES &&
+          uos_pread((uint64_t)handle,(void *)view,1,0)==UOS_EFAULT);
+    CHECK(!uos_vm_info(0,&info) && !entry->resident_pages);
+    /* A read at the rounded end of a missing page sees zero padding. */
+    CHECK(!view[PAGE*2-1] && view[PAGE+3]==expected);
+    CHECK(!uos_vm_info(0,&info) && entry->resident_pages==1);
+    CHECK(!uos_fstat((uint64_t)handle,&file) && file.offset==17 && !uos_close((uint64_t)handle));
+    struct uos_fd_table files;
+    CHECK(!uos_fd_list(&files) && !files.count);
+    CHECK(view[0]==first && !uos_vm_info(0,&info) && entry->resident_pages==2);
+    CHECK(uos_vm_boot_file((uint64_t)handle,0,1,&unused)==UOS_EBADF && !unused && !uos_vm_unmap(token));
+    CHECK(!uos_vm_info(0,&info) && !info.count && uos_write((const void *)view,1)==UOS_EFAULT);
+
+    handle=uos_open(boot_file,UOS_READ);
+    CHECK(handle>0 && uos_pread((uint64_t)handle,&expected,1,file.bytes-2)==1);
+    address=uos_vm_boot_file((uint64_t)handle,file.bytes-2,PAGE+1,&token);
+    CHECK(address>0 && !uos_close((uint64_t)handle));
+    view=(void *)(uintptr_t)address;
+    CHECK(!view[PAGE] && view[0]==expected && !view[2] && !uos_vm_unmap(token));
+    handle=uos_open("/etc/hostname",UOS_READ);
+    CHECK(handle>0 && uos_vm_boot_file((uint64_t)handle,0,1,&unused)==UOS_EACCES && !unused && !uos_close((uint64_t)handle));
+
+    uint64_t held[UOS_FD_MAX];
+    for (unsigned i=0;i<UOS_FD_MAX;++i) {
+        handle=uos_open(boot_file,UOS_READ);
+        CHECK(handle>0);held[i]=(uint64_t)handle;
+    }
+    CHECK(uos_vm_boot_file(held[0],0,1,&unused)==UOS_ENOSPC && !unused && !uos_vm_info(0,&info) && !info.count);
+    CHECK(!uos_close(held[UOS_FD_MAX-1]));
+    address=uos_vm_boot_file(held[0],0,1,&token);
+    CHECK(address>0);
+    for (unsigned i=0;i<UOS_FD_MAX-1;++i) { CHECK(!uos_close(held[i])); }
+    CHECK(*(const volatile unsigned char *)(uintptr_t)address==0x7f && !uos_vm_unmap(token));
+
+    CHECK(lazy_fault("write",0x24,7));
+    CHECK(lazy_fault("nx",0x20,15));
+    int64_t child=start("zero-exec");
+    CHECK(child>0 && uos_wait((uint64_t)child)==0);
+    uos_puts("PASS: demand-backed boot reads, padding, permissions, descriptor lifetime and exec cleanup.\n");
     return 0;
 }
 
@@ -175,6 +273,8 @@ int app_main(void)
     if (uos_argc()>1) {
         char mode[16];
         CHECK(uos_arg(1,mode,sizeof(mode))>0);
+        if (mode[0]=='l') { return lazy_checks(); }
+        if (mode[0]=='w' || mode[0]=='n' || mode[0]=='z') { return lazy_lifecycle(mode[0]); }
         if (mode[0]=='p' || mode[0]=='r' || mode[0]=='b') { return peer_check(mode[0]); }
         return lifecycle(mode[0]);
     }

@@ -119,6 +119,7 @@ enum fs_result vfs_mount_boot(const struct block_device *device)
     return fat32_mount(&boot,&cached);
 }
 bool vfs_boot_mounted(void) { return boot.ready; }
+bool vfs_on_boot(const char *canonical) { return canonical && boot.ready && boot_path(canonical); }
 enum fs_result vfs_boot_open(const char *absolute,struct fat32_file *file)
 {
     if (file) { file->ready=false; }
@@ -206,7 +207,7 @@ enum fs_result vfs_read(const char *absolute,uint32_t offset,void *buffer,size_t
     const char *path=boot_path(absolute);
     if (path && boot.ready) {
         struct fat32_entry entry; enum fs_result r=fat32_lookup(&boot,path,&entry); if (r!=FS_OK) { return r; }
-        if (entry.size>65536) { return FS_FILE_TOO_LARGE; }
+        if (entry.size>VFS_BOOT_FILE_MAX) { return FS_FILE_TOO_LARGE; }
         return fat32_read(&boot,&entry,offset,buffer,capacity,count);
     }
     const char *data; size_t length; enum fs_result r=ramfs_read(0,absolute,&data,&length); if (r!=FS_OK) { return r; }

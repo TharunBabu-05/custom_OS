@@ -72,7 +72,8 @@ if ($InteractiveEdits) {
             "ec`t echo-completed", "run /boot/HEL`t",
             'run -t 0 /boot/SPIN.ELF',@{Text='run -t 1 /boot/SPIN.ELF';Delay=2000},
             'run -t 120 /boot/ECHO.ELF long-budget-ok','bg 31 /boot/SPIN.ELF',
-            'run /boot/TMRCHK.ELF clock','run /boot/TMRCHK.ELF active','run /boot/LIBCCHK.ELF','echo stream-ok >> /tmp/test-output','cat /tmp/test-output',
+            'run /boot/TMRCHK.ELF clock','run /boot/TMRCHK.ELF active','run /boot/LIBCCHK.ELF',
+            'run /boot/VMCHK.ELF lazy','echo stream-ok >> /tmp/test-output','cat /tmp/test-output',
             'exit','deadlineinfo',@{Text='storagebench';Delay=2500},'storageinfo','datacheck',
             @{Text='smpstart';Delay=1100},'smpirq on',
             @{Text='appmulti /boot/ENV.ELF /boot/ENV.ELF /boot/ENV.ELF /boot/ENV.ELF';Delay=2200},
@@ -81,7 +82,7 @@ if ($InteractiveEdits) {
             'Hello from an OurOS EL0 application.','run -t SECONDS PROGRAM (1..300s)','child exit=124',
             "`nlong-budget-ok`r`n",'shell: timeout must be 1..30s',
             'PASS: monotonic microsecond clock and sleep deadline.','PASS: microsecond sleeps completed while another EL0 process ran.',
-            'PASS: libc file streams.',
+            'PASS: libc file streams.','PASS: demand-backed boot reads, padding, permissions, descriptor lifetime and exec cleanup.',
             "`nstream-ok`r`n",'Storage read benchmark counter_hz=','PASS: read-only storage sectors=512','status=valid',
             'Multicore EL0 workers=3 peak=4','path=/boot/ENV.ELF state=exited code=0','Secondary CPU stacks released.') 2 'ouros.startup=shell' $false $false $false 4
         $capture=Get-Content -LiteralPath (Join-Path $out 'interactive-edits.log') -Raw
@@ -1062,16 +1063,21 @@ if ($FileMappings) {
             Session $disk $name $case[0] $case[1] @(
                 'vmstat','bg 30 /boot/VMCHK.ELF hold','vmstat 3','stop 3','vmstat 3',
                 @{Text='source -e /boot/VM36.OSH';Delay=7000},
-                @{Text='mapcat /boot/LARGE.BIN 123 16001 | hash';Delay=2200},'exit','fileinfo','storagetest','datacheck','pwd','halt'
+                @{Text='mapcat /boot/LARGE.BIN 123 16001 | hash';Delay=2200},
+                'run /boot/VMCHK.ELF lazy',@{Text='mapcat -l /boot/LARGE.BIN 123 16001 | hash';Delay=2200},
+                'exit','fileinfo','storagetest','datacheck','pwd','halt'
             ) @($pass,'vm pid=2 pages=0/48 regions=0','vm pid=3 pages=1/48 regions=1',
                 'file private bytes=1 pages=1 rights=rw ceiling=rw','vmstat: process unavailable','child exit=130',
                 'b83d3c832f2110bf760f831a9b22f0e85264092cd5f370d1aec11d7fd43e258b  /tmp/vm36.part',
                 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  /tmp/vm36.eof',
                 'PASS: mapped file range, EOF and VM shell diagnostics.',
-                'children_started=11 children_reaped=11 last_child_code=0 cleanup=restored','Open files: 0/16',
+                'PASS: demand-backed boot reads, padding, permissions, descriptor lifetime and exec cleanup.',
+                'children_started=17 children_reaped=17 last_child_code=0 cleanup=restored','Open files: 0/16',
                 'PASS: read-only storage','matches_mounted=yes') 1 'ouros.startup=shell' -CharacterDelayMs 24
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
-            if ($log -notmatch "(?m)^$windowDigest\r?\npipeline exit=0\r?$") { throw "$name multi-window SHA-256 differs" }
+            if ([regex]::Matches($log,"(?m)^$windowDigest\r?\npipeline exit=0\r?$").Count -ne 2) {
+                throw "$name eager and lazy multi-window SHA-256 differ"
+            }
             if ((Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw "$name changed the scratch disk" }
             Session $disk "$name-persistent" $case[0] $case[1] @(
                 'exit',@{Text='datarestore /boot/DEMO.BAK';Delay=7000},'appshell',

@@ -162,6 +162,9 @@ static inline int64_t uos_vm_unmap(uint64_t token) { return uos_call2(UOS_SYS_VM
  * Writable mappings can be changed in memory and have no writeback. */
 static inline int64_t uos_vm_file(uint64_t handle,uint64_t offset,size_t bytes,unsigned rights,uint64_t *token)
 { return uos_call(UOS_SYS_VM_FILE,handle,offset,bytes,rights,(uintptr_t)token,0); }
+/* Demand-backed read-only /boot view. The caller may close its handle. */
+static inline int64_t uos_vm_boot_file(uint64_t handle,uint64_t offset,size_t bytes,uint64_t *token)
+{ return uos_call4(UOS_SYS_VM_BOOT_FILE,handle,offset,bytes,(uintptr_t)token); }
 static inline int64_t uos_vm_protect(uint64_t token,unsigned rights)
 { return uos_call2(UOS_SYS_VM_PROTECT,token,rights); }
 static inline int64_t uos_vm_revoke(uint64_t token) { return uos_call2(UOS_SYS_VM_REVOKE,token,0); }

@@ -111,9 +111,9 @@ static union {
     struct user_tables tables;
 } process_staging;
 struct vm_region {
-    uint64_t token,creator,peer,file_offset;
+    uint64_t token,creator,peer,file_offset,boot_handle;
     uint64_t physical[USER_VM_REGION_PAGES];
-    unsigned bytes,pages,owner_rights,peer_rights,live_rights;
+    unsigned bytes,pages,owner_rights,peer_rights,live_rights,boot_bytes;
     bool peer_mapped,file_backed,demand;
 };
 static struct vm_region regions[USER_VM_REGIONS];
@@ -296,16 +296,22 @@ enum { TABLE_BACKING_PAGES=sizeof(struct user_tables)/4096 };
 _Static_assert(sizeof(struct user_tables)%4096==0,"user table backing pages");
 _Static_assert((unsigned)USER_VM_REGION_PAGES==(unsigned)UOS_VM_MAX_PAGES,"VM page limit ABI");
 _Static_assert((unsigned)USER_VM_REGIONS==(unsigned)UOS_VM_MAX_REGIONS,"VM table capacity ABI");
+/* Distinct from user handle owners and the IPC descriptor escrow bit. */
+static uint64_t vm_file_owner(uint64_t owner) { return owner|(1ULL<<62); }
 static bool vm_release(struct vm_region *region,uint64_t owner)
 {
     if (!owner) { return true; }
+    bool good=true;
     if (region->creator==owner) {
+        if (region->boot_handle) {
+            good=kfile_close(vm_file_owner(owner),region->boot_handle)==FS_OK;
+            region->boot_handle=0;
+        }
         region->creator=0;
         if (!region->peer_mapped) { region->peer=0; }
     }
     if (region->peer==owner) { region->peer=0;region->peer_mapped=false; }
-    if (!region->token || region->creator || region->peer) { return true; }
-    bool good=true;
+    if (!region->token || region->creator || region->peer) { return good; }
     for (unsigned i=0;i<region->pages;++i) {
         if (!region->physical[i]) { continue; }
         zero((void *)(uintptr_t)region->physical[i],4096);
@@ -2382,7 +2388,7 @@ static const struct vm_region *vm_demand_at(const struct process *p,uint64_t add
     uint64_t index=(address-USER_VM_BASE)/(USER_VM_REGION_PAGES*4096);
     if (index>=USER_VM_REGIONS) { return NULL; }
     const struct vm_region *r=&regions[index];
-    return r->demand && r->creator==p->owner && address-region_address(r)<r->bytes ? r : NULL;
+    return r->demand && r->creator==p->owner && address-region_address(r)<(uint64_t)r->pages*PAGE_SIZE ? r : NULL;
 }
 static unsigned vm_resident(const struct vm_region *r)
 {
@@ -2427,6 +2433,13 @@ static bool vm_fault_in(struct process *p,uint64_t first,uint64_t last)
         uint64_t physical;
         if (!r || r->physical[(va-region_address(r))/4096] || count==USER_MAPPING_LIMIT || !heap_allocate_page(p,&physical)) { goto fail; }
         p->maps[count++]=(struct user_mapping){va,physical,vm_page_kind(r->live_rights)};
+        size_t offset=(size_t)(va-region_address(r));
+        if (r->boot_handle && offset<r->boot_bytes) {
+            size_t want=r->boot_bytes-offset,got=0;
+            if (want>PAGE_SIZE) { want=PAGE_SIZE; }
+            if (kfile_pread(vm_file_owner(p->owner),r->boot_handle,(void *)(uintptr_t)physical,
+                           want,r->file_offset+offset,&got)!=FS_OK || got!=want) { goto fail; }
+        }
     }
     if (!heap_publish(p,p->maps,count)) { goto fail; }
     for (;p->map_count<count;++p->map_count) {
@@ -2500,6 +2513,33 @@ static int64_t vm_create_demand(struct process *p,const struct exception_frame *
     region->demand=true;
     region->pages=(unsigned)pages;
     region->live_rights=(unsigned)rights;
+    user_copy(p,out,&region->token,sizeof(region->token),true);
+    return (int64_t)region_address(region);
+}
+
+static int64_t vm_boot_file(struct process *p,const struct exception_frame *f)
+{
+    uint64_t handle=f->x[0],offset=f->x[1],bytes=f->x[2],out=f->x[3];
+    if (!bytes || bytes>USER_VM_REGION_PAGES*4096ULL) { return UOS_ERROR; }
+    if (!user_range(p,out,sizeof(uint64_t),true)) { return UOS_EFAULT; }
+    struct kfile_status file;
+    enum fs_result result=kfile_stat(p->owner,handle,&file);
+    if (result!=FS_OK) { return file_error(result,true); }
+    if (offset>file.bytes) { return UOS_ERROR; }
+    unsigned pages=(unsigned)((bytes+4095)/4096);
+    struct vm_region *region=vm_reserve(p,pages,(unsigned)bytes,UOS_READ);
+    if (!region) { return UOS_ENOSPC; }
+    result=kfile_pin_boot(p->owner,handle,vm_file_owner(p->owner),&region->boot_handle);
+    if (result!=FS_OK) {
+        (void)vm_release(region,p->owner);
+        if (result==FS_NO_HANDLES) { return UOS_ENOSPC; }
+        if (result==FS_ACCESS) { return UOS_EACCES; }
+        return file_error(result,true);
+    }
+    uint64_t available=file.bytes-offset;
+    region->boot_bytes=(unsigned)(bytes<available ? bytes : available);
+    region->file_backed=true;region->file_offset=offset;
+    region->demand=true;region->pages=pages;region->live_rights=UOS_READ;
     user_copy(p,out,&region->token,sizeof(region->token),true);
     return (int64_t)region_address(region);
 }
@@ -2579,6 +2619,7 @@ static int64_t vm_call(struct process *p,struct exception_frame *f)
 {
     if (f->x[8]==UOS_SYS_VM_CREATE) { return vm_create(p,f); }
     if (f->x[8]==UOS_SYS_VM_RESERVE) { return vm_create_demand(p,f); }
+    if (f->x[8]==UOS_SYS_VM_BOOT_FILE) { return vm_boot_file(p,f); }
     if (f->x[8]==UOS_SYS_VM_FILE) { return vm_file(p,f); }
     if (f->x[8]==UOS_SYS_VM_INFO) { return vm_info(p,f->x[0],f->x[1]); }
     struct vm_region *region=NULL;
@@ -2862,7 +2903,7 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
             f->x[0]=(uint64_t)memory_call(p,f);if (!live(p)) { return schedule(f,false); }return true;
         }
         if ((f->x[8]>=UOS_SYS_VM_CREATE && f->x[8]<=UOS_SYS_VM_UNMAP) ||
-            (f->x[8]>=UOS_SYS_VM_FILE && f->x[8]<=UOS_SYS_VM_INFO) || f->x[8]==UOS_SYS_VM_RESERVE) {
+            (f->x[8]>=UOS_SYS_VM_FILE && f->x[8]<=UOS_SYS_VM_INFO) || f->x[8]==UOS_SYS_VM_RESERVE || f->x[8]==UOS_SYS_VM_BOOT_FILE) {
             f->x[0]=(uint64_t)vm_call(p,f);return live(p) || schedule(f,false);
         }
         if (f->x[8]==UOS_SYS_EXEC) {
@@ -2979,7 +3020,7 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
     uint64_t page=f->far&~(PAGE_SIZE-1);
     if (data_abort && (f->esr&0x7ff)==0x4f && user_mmu_lookup(p->tables,page,&existing) &&
         cow_present(page,&existing) && cow_write(p,page,page)) { return true; }
-    /* Demand-zero and stack growth only handle level-3 translation faults. */
+    /* Lazy file pages, demand-zero and stack growth handle translation faults. */
     if (data_abort && (f->esr&0x5bf)==7 &&
         !user_mmu_lookup(p->tables,f->far,&existing)) {
         /* A pre-indexed push can fault before SP writeback. Allow its
@@ -3176,7 +3217,7 @@ static struct background_resources background_usage(void)
             usage.pages+=!(shared&bit);
             shared|=bit;
         }
-        usage.handles+=kfile_owner_count(p->owner)+kfile_owner_count(ipc_escrow(p));
+        usage.handles+=kfile_owner_count(p->owner)+kfile_owner_count(ipc_escrow(p))+kfile_owner_count(vm_file_owner(p->owner));
     }
     return usage;
 }
