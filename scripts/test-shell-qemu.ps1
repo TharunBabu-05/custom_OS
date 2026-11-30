@@ -4,7 +4,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$Data4Backup,[switch]$Startup,[switch]$DataRecovery,[switch]$DataHistory,[switch]$StorageApps,[string]$RepositoryPin,[switch]$LongShell,[switch]$MemoryPressure,[switch]$PeripheralIrq,[switch]$Reboot,[switch]$TwoJobs,[switch]$CommandLists,[switch]$Extents,[switch]$AppLifecycle,[switch]$NetworkWorker,[switch]$UdpSockets,[switch]$TcpSockets,[switch]$TrustTime,[switch]$PinnedCert,[switch]$TlsTranscript,[switch]$PackageDownload,[string]$ExpectedTreeBackup,
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
-      [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred)
+      [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -1498,6 +1498,25 @@ if ($ProcessPolicy) {
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     }
     if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Delivery changed' }
+    return
+}
+if ($NumberedDescriptors) {
+    $disk=Join-Path $ProjectRoot ('build/usb-tests/numbered-'+[guid]::NewGuid().ToString('N')+'.img')
+    Copy-Item -LiteralPath $source -Destination $disk
+    try {
+        Session $disk 'numbered-descriptors' 'cortex-a76' 'on' @(
+            'run /boot/FDNUM.ELF','runlim 0 /boot/FDNUM.ELF limited',
+            '/boot/FDNUM.ELF produce | /boot/FDNUM.ELF consume',
+            @{Text='run /boot/FDNUM.ELF tty';Delay=1200},@{Text='K';Raw=$true;Delay=1100},
+            'source -e /boot/DUPCHK.OSH','exit','fileinfo','datacheck','pwd','halt'
+        ) @('PASS: numbered files, shared offsets, dup2, permissions and exec cleanup.',
+            'PASS: numbered descriptor write policy.',
+            'PASS: numbered pipe aliases, poll, binary reads and EOF.','pipeline exit=0',
+            'FDNUM ready: send K','PASS: numbered terminal input and output.',
+            'PASS: descriptor lifecycle and redirected exec.','Open files: 0/16','matches_mounted=yes'
+        ) 1 'ouros.startup=shell'
+        if ((Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw 'Numbered descriptor test changed the disk' }
+    } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     return
 }
 if ($Descriptors) {

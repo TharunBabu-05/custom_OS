@@ -37,7 +37,7 @@ enum uos_syscall {
     UOS_SYS_NET_STATS=99,UOS_SYS_SOCKET_INFO=100,UOS_SYS_VM_RESERVE=101,
     UOS_SYS_TCP_LISTEN=102,UOS_SYS_TCP_ACCEPT=103,
     UOS_SYS_TIME_US=104,UOS_SYS_SLEEP_US=105,UOS_SYS_READLINE_EDIT=106,UOS_SYS_VM_BOOT_FILE=107,
-    UOS_SYS_READKEY=108,UOS_SYS_TERMINAL=109
+    UOS_SYS_READKEY=108,UOS_SYS_TERMINAL=109,UOS_SYS_NUMBERED_FD=110
 };
 enum { UOS_KEY_UP=128,UOS_KEY_DOWN,UOS_KEY_RIGHT,UOS_KEY_LEFT,UOS_KEY_HOME,UOS_KEY_END,UOS_KEY_DELETE };
 enum { UOS_KEY_TIMEOUT_MAX_MS=30000 };
@@ -171,13 +171,14 @@ _Static_assert(sizeof(struct uos_port_table)==136,"IPC port inventory ABI size")
 enum { UOS_EVENT_MAX=UOS_CHANNEL_MAX+1 };
 enum uos_event_source {
     UOS_EVENT_LISTENER=1,UOS_EVENT_CHANNEL,UOS_EVENT_MAILBOX,UOS_EVENT_CHILD,UOS_EVENT_SIGNAL,
-    UOS_EVENT_TIMER,UOS_EVENT_UDP,UOS_EVENT_TCP
+    UOS_EVENT_TIMER,UOS_EVENT_UDP,UOS_EVENT_TCP,UOS_EVENT_FD
 };
 enum {
     UOS_EVENT_READ=1,UOS_EVENT_WRITE=2,UOS_EVENT_HANGUP=4,UOS_EVENT_ERROR=8,
     UOS_EVENT_FIN_ACK=16,UOS_EVENT_WRITE_CLOSED=32
 };
-/* READ includes TCP data or EOF. WRITE applies to channels and sockets.
+/* READ includes file/pipe EOF and TCP data or EOF. WRITE applies to
+ * channels, sockets and writable descriptors.
  * HANGUP and socket ERROR are output flags and wake any interest.
  * TCP accepts FIN_ACK as an interest and reports WRITE_CLOSED for WRITE.
  * Mailbox object zero watches any direct message. Signal uses zero. */
@@ -282,6 +283,10 @@ enum { UOS_READ=1,UOS_WRITE=2,UOS_CREATE=4,UOS_TRUNC=8,UOS_EXCL=16,UOS_APPEND=32
 struct uos_file_info { uint64_t bytes,offset;uint32_t flags,reserved; };
 _Static_assert(sizeof(struct uos_file_info)==24,"file-handle info ABI size");
 enum { UOS_FD_MAX=16 };
+enum { UOS_NUMBERED_FD_MAX=16 };
+enum uos_numbered_fd_op {
+    UOS_NFD_OPEN=1,UOS_NFD_READ,UOS_NFD_WRITE,UOS_NFD_CLOSE,UOS_NFD_DUP2,UOS_NFD_SEEK
+};
 struct uos_fd_entry { uint64_t token;uint32_t bytes,offset,flags,descriptor_flags; };
 struct uos_fd_table { uint32_t count,reserved;struct uos_fd_entry entries[UOS_FD_MAX]; };
 _Static_assert(sizeof(struct uos_fd_table)==392,"file-handle table ABI size");

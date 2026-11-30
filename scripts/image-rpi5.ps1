@@ -135,7 +135,7 @@ See PROVENANCE.md in the source repository for details.
 $entries=@(Get-ChildItem -LiteralPath $files -File | Sort-Object Name)
 # One volume label and one explicit end marker in addition to each file.
 $rootClusters=[int][Math]::Ceiling(($entries.Count+2)/16.0)
-if ($rootClusters -lt 1 -or $rootClusters -gt 8) { throw 'Root directory capacity exceeded' }
+if ($rootClusters -lt 1 -or $rootClusters -gt 16) { throw 'Root directory capacity exceeded' }
 
 # The boot partition has the same geometry on all data formats.
 $sector=512; $start=2048; $dataStart=260096; $total=$dataStart-$start

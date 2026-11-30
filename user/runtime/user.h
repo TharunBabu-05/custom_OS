@@ -79,6 +79,18 @@ static inline int64_t uos_ftruncate(uint64_t h,uint64_t bytes)
 static inline int64_t uos_seek(uint64_t h,int64_t n,unsigned base)
 { return uos_call4(UOS_SYS_SEEK,h,(uint64_t)n,base,0); }
 static inline int64_t uos_close(uint64_t h) { return uos_call2(UOS_SYS_CLOSE,h,0); }
+static inline int64_t uos_nfd_open(const char *path,unsigned flags)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_OPEN,(uintptr_t)path,uos_length(path),flags); }
+static inline int64_t uos_nfd_read(unsigned fd,void *bytes,size_t count)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_READ,fd,(uintptr_t)bytes,count); }
+static inline int64_t uos_nfd_write(unsigned fd,const void *bytes,size_t count)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_WRITE,fd,(uintptr_t)bytes,count); }
+static inline int64_t uos_nfd_close(unsigned fd)
+{ return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_CLOSE,fd); }
+static inline int64_t uos_nfd_dup2(unsigned from,unsigned to,unsigned flags)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_DUP2,from,to,flags); }
+static inline int64_t uos_nfd_seek(unsigned fd,int64_t delta,unsigned base)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SEEK,fd,(uint64_t)delta,base); }
 static inline int64_t uos_argc(void) { return uos_call2(UOS_SYS_ARGC,0,0); }
 static inline int64_t uos_arg(unsigned i,char *p,size_t n) { return uos_call4(UOS_SYS_ARG,i,(uintptr_t)p,n,0); }
 static inline int64_t uos_getcwd(char *p,size_t n) { return uos_call2(UOS_SYS_GETCWD,(uintptr_t)p,n); }

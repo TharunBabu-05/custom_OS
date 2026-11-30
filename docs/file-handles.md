@@ -257,3 +257,33 @@ EL0 entry and a syscall interface, followed by broader task creation,
 blocking I/O and preemptive scheduling. File handles prepare a stable API for
 that work; built-in monitor commands and cooperative test workers remain
 kernel code. The full subsystem list is in [os-status.md](os-status.md).
+
+## Numbered descriptors
+
+New programs can use `uos_nfd_open`, `uos_nfd_read`, `uos_nfd_write`,
+`uos_nfd_seek`, `uos_nfd_close` and `uos_nfd_dup2` from `user.h`.
+Each process gets 16 slots and starts with stdin, stdout and stderr at
+0, 1 and 2. Spawn and pipeline redirection supplies the initial streams.
+An open returns the lowest free slot. Closing a slot releases its
+underlying file or pipe endpoint when the last alias closes.
+
+`dup2` replaces the destination slot and preserves shared file offsets.
+An optional `UOS_CLOEXEC` applies to that destination slot. Successful
+exec closes marked slots and keeps the others. Legacy `uos_write` and
+`uos_stdin` follow slots 1 and 0, so they also honor `dup2`.
+
+Wait on numbered descriptors by passing `UOS_EVENT_FD` to
+`uos_event_wait` with the descriptor number as the object. Regular files
+are readable even at EOF. Pipeline endpoints can report read readiness,
+write readiness or hangup. Terminal input returns `UOS_EAGAIN` when no
+byte is queued for the caller. An invalid or closed slot reports
+`UOS_EVENT_ERROR`. Explicit pipe I/O uses the existing blocking scheduler
+path. Numbered I/O transfers at most 512 bytes per call.
+
+The legacy file-handle calls retain their ABI and inventory. Socket,
+channel and timer tokens still use their existing APIs. The current
+numbered pipe endpoints come from the shell or process pipeline API.
+
+In the EL0 shell, `run /boot/FDNUM.ELF` tests file and exec semantics.
+The numbered-descriptor QEMU suite also covers policy checks, a binary
+pipeline, terminal readiness and compatibility with the legacy ABI.
