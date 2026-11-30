@@ -21,7 +21,10 @@ static bool valid(const struct user_heap *h,const struct user_mapping *maps,unsi
         }
         uint64_t va=maps[i].virtual_address;if (!heap_page(va)) { continue; }
         unsigned slot=(unsigned)((va-USER_HEAP_BASE)/PAGE);
-        if (!h->runs[slot] || seen[slot] || maps[i].kind!=USER_PAGE_RW) { return false; }seen[slot]=true;++mapped;
+        if (!h->runs[slot] || seen[slot] || (maps[i].kind!=USER_PAGE_RW && maps[i].kind!=USER_PAGE_COW)) {
+            return false;
+        }
+        seen[slot]=true;++mapped;
     }
     return mapped==h->live;
 }

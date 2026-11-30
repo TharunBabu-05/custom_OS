@@ -41,16 +41,10 @@ static int valid(const struct uos_process_table *t)
 static const struct uos_process_entry *find(const struct uos_process_table *t,uint64_t pid)
 { for (unsigned i=0;i<t->count;++i) { if (t->entries[i].pid==pid) { return &t->entries[i]; } }return NULL; }
 static int snapshot(struct uos_process_table *t) { return !uos_processes(t) && valid(t); }
-static int show(bool detail)
+static void show_rows(const struct uos_process_page *page,bool detail)
 {
-    struct uos_process_table_v4 t;
-    if (uos_processes_v4(&t) || t.version!=UOS_PROCESS_VERSION_V4 || !t.count ||
-        t.count>UOS_PROCESS_MAX_V4 || t.caller_pid!=(uint64_t)uos_getpid()) {
-        uos_puts("ps: snapshot failed\n");return 1;
-    }
-    uos_puts(detail ? "PID PPID STATE PAGES QUANTUM USER_TICKS READY_TICKS ROLE PATH\n" : "PID PPID STATE PAGES PATH\n");
-    for (unsigned i=0;i<t.count;++i) {
-        const struct uos_process_entry_v3 *row=&t.entries[i];
+    for (unsigned i=0;i<page->count;++i) {
+        const struct uos_process_entry_v3 *row=&page->entries[i];
         const struct uos_process_entry *e=&row->process;number(e->pid);uos_puts(" ");number(e->parent_pid);uos_puts(" ");
         uos_puts(state(e->state));uos_puts(" ");number(e->heap_pages);uos_puts(" ");
         if (detail) {
@@ -59,7 +53,25 @@ static int show(bool detail)
         }
         char safe[256];unsigned at=0;do { unsigned char c=(unsigned char)e->path[at];safe[at]=c>=32 && c<127 ? (char)c : c ? '.' : 0; }while (e->path[at++]);
         uos_puts(safe);uos_puts("\n");
-    }return 0;
+    }
+}
+static int show(bool detail)
+{
+    struct uos_process_page page;
+    uint64_t cursor=0,pid=(uint64_t)uos_getpid();
+    do {
+        if (uos_processes_page(&page,cursor) || page.version!=UOS_PROCESS_VERSION_PAGE ||
+            page.count>UOS_PROCESS_PAGE_MAX || page.caller_pid!=pid ||
+            (page.next_cursor && (page.next_cursor<=cursor || page.count!=UOS_PROCESS_PAGE_MAX))) {
+            uos_puts("ps: snapshot failed\n");return 1;
+        }
+        if (!cursor) {
+            uos_puts(detail ? "PID PPID STATE PAGES QUANTUM USER_TICKS READY_TICKS ROLE PATH\n" : "PID PPID STATE PAGES PATH\n");
+        }
+        show_rows(&page,detail);
+        cursor=page.next_cursor;
+    } while (cursor);
+    return 0;
 }
 static int until(uint64_t pid,unsigned wanted,struct uos_child_info *out)
 {

@@ -3,6 +3,7 @@
 #include "exception.h"
 #include "app_args.h"
 enum { PROCESS_LIMIT=8, SERVICE_LIMIT=3, SERVICE_NAME_MAX=15 };
+enum { PROCESS_SLOT_MAX=24, SERVICE_SLOT_MAX=8 };
 enum { PROCESS_BATCH_SECONDS=2, PROCESS_MULTI_MAX_SECONDS=30 };
 /* Foreground EL0 batch; timer IRQs preempt users, never kernel drivers.
  * 0 = all exited successfully, 1 = contained process failure, 2 = refused. */
@@ -15,12 +16,16 @@ int process_shell(void);
 int process_shell_multi(void);
 bool process_tools_test(void);
 void process_info(void);
+void process_capacity(unsigned *foreground,unsigned *services);
+bool process_set_capacity(unsigned foreground,unsigned services);
 void process_asid_info(void);
 void process_elf_share_info(void);
+void process_fork_info(void);
 /* A null name selects the default monitor service. */
 bool process_service_start(const struct app_args *args,const char *name,const char *dependency,unsigned permissions);
 bool process_service_restart(const char *name);
 void process_service_stop(const char *name);
+bool process_service_forget(const char *name);
 void process_service_info(const char *name);
 void process_service_list(void);
 void process_service_step(void);

@@ -79,18 +79,50 @@ static void service_command(const char *p)
     if (same(action,"list") && !target) { process_service_list();return; }
     if (same(action,"status")) { process_service_info(target);return; }
     if (same(action,"stop")) { process_service_stop(target);process_service_info(target);return; }
+    if (same(action,"forget")) {
+        console_write(process_service_forget(target) ? "Service forgotten.\n" : "Service forget refused.\n");
+        return;
+    }
     if (same(action,"restart")) {
         console_write(process_service_restart(target) ? "Service restarted.\n" : "Service restart refused.\n");
         return;
     }
 usage:
-    console_write("Usage: svc | svc list | svc status|stop|restart [NAME]\n"
+    console_write("Usage: svc | svc list | svc status|stop|restart|forget [NAME]\n"
                   "       svc start [-n NAME [-d DEPENDENCY]] [-m MASK] ELF [arguments]\n");
+}
+static void capacity_command(const char *arguments)
+{
+    const char *p=arguments;
+    unsigned foreground,services;
+    space(&p);
+    if (*p) {
+        char fg[4],svc[4];
+        if (word(&p,fg,sizeof(fg))!=1 || word(&p,svc,sizeof(svc))!=1 ||
+            !app_args_uint(fg,PROCESS_SLOT_MAX,&foreground) || !app_args_uint(svc,SERVICE_SLOT_MAX,&services)) {
+            goto usage;
+        }
+        space(&p);
+        if (*p || !foreground || !services) { goto usage; }
+        if (!process_set_capacity(foreground,services)) {
+            console_write("Process capacity change refused. Stop and forget services above the new limit.\n");
+            return;
+        }
+    }
+    process_capacity(&foreground,&services);
+    console_write("Process capacity: foreground=");console_u64(foreground);
+    console_write(" services=");console_u64(services);
+    console_write(" maximum=");console_u64(PROCESS_SLOT_MAX);
+    console_write("/");console_u64(SERVICE_SLOT_MAX);console_write("\n");
+    return;
+usage:
+    console_write("Usage: proclimits [FOREGROUND SERVICES]\n");
 }
 bool process_command(const char *line)
 {
     const char *p=line;char verb[16];if (word(&p,verb,sizeof(verb))!=1) { return false; }
     if (same(verb,"svc")) { service_command(p);return true; }
+    if (same(verb,"proclimits")) { capacity_command(p);return true; }
     if (same(verb,"asidinfo")) {
         space(&p);
         if (*p) { console_write("Usage: asidinfo\n"); }
@@ -101,6 +133,12 @@ bool process_command(const char *line)
         space(&p);
         if (*p) { console_write("Usage: elfshare\n"); }
         else { process_elf_share_info(); }
+        return true;
+    }
+    if (same(verb,"forkinfo")) {
+        space(&p);
+        if (*p) { console_write("Usage: forkinfo\n"); }
+        else { process_fork_info(); }
         return true;
     }
     if (same(verb,"timerobjects")) {
@@ -156,19 +194,29 @@ term_usage:console_write("Usage: appterm <1..300 seconds> <ELF> [arguments]\n");
         char number[3];
         if (word(&p,number,sizeof(number))!=1 || !app_args_uint(number,PROCESS_MULTI_MAX_SECONDS,&seconds) || !seconds) { goto usage; }
     }
-    char paths[PROCESS_LIMIT][RAMFS_PATH_MAX];const char *arguments[PROCESS_LIMIT];unsigned count=0;
+    unsigned limit,service_slots;
+    process_capacity(&limit,&service_slots);
+    unsigned repeat=1;
+    if (take_option(&p,'n')) {
+        char number[4];
+        if (word(&p,number,sizeof(number))!=1 || !app_args_uint(number,limit,&repeat) || !repeat) { goto usage; }
+    }
+    char paths[PROCESS_SLOT_MAX][RAMFS_PATH_MAX];const char *arguments[PROCESS_SLOT_MAX];unsigned count=0;
     for (;;) {
-        space(&p);if (!*p) { break; }if (count==PROCESS_LIMIT) { goto usage; }
+        space(&p);if (!*p) { break; }if (count==limit) { goto usage; }
         char requested[RAMFS_PATH_MAX];if (word(&p,requested,sizeof(requested))!=1) { goto usage; }
         bool directory;enum fs_result r=vfs_resolve(filesystem_cwd(),requested,paths[count],&directory);
         if (r!=FS_OK || directory) { failure(r==FS_OK ? FS_IS_DIR : r);return true; }
-        arguments[count]=paths[count];++count;
+        const char *path=paths[count];
+        for (unsigned i=0;i<repeat;++i) { arguments[count++]=path; }
+        repeat=1;
     }
     if (!count || (multi && count<2)) { goto usage; }
     if (multi) { (void)process_run_multi(arguments,count,seconds); }
     else { (void)process_run(arguments,count); }
     return true;
 usage:
-    console_write(multi ? "Usage: appmulti [-t 1..30] <ELF path> <ELF path> [more paths, up to eight total]\n" :
-                          "Usage: apprun <ELF path> [additional ELF paths, up to eight total]\n");return true;
+    console_write(multi ? "Usage: appmulti [-t 1..30] [-n COUNT] ELF [more paths]\n" :
+                          "Usage: apprun [-n COUNT] ELF [more paths]\n");
+    console_write("-n repeats the first ELF. Use proclimits to check the foreground limit.\n");return true;
 }

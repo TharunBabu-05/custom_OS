@@ -4,7 +4,8 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$Data4Backup,[switch]$Startup,[switch]$DataRecovery,[switch]$DataHistory,[switch]$StorageApps,[string]$RepositoryPin,[switch]$LongShell,[switch]$MemoryPressure,[switch]$PeripheralIrq,[switch]$Reboot,[switch]$TwoJobs,[switch]$CommandLists,[switch]$Extents,[switch]$AppLifecycle,[switch]$NetworkWorker,[switch]$UdpSockets,[switch]$TcpSockets,[switch]$TrustTime,[switch]$PinnedCert,[switch]$TlsTranscript,[switch]$PackageDownload,[string]$ExpectedTreeBackup,
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
-      [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors)
+      [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
+      [switch]$ElasticProcesses,[switch]$Fork)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -1438,7 +1439,8 @@ if ($Services) {
                 @{Text='svc start -n retry /boot/CORECHK.ELF service';Delay=1550},
                 'svc status retry','appexec /boot/IPCECHO.ELF call anchor independent',
                 'svc stop retry','svc stop anchor','rm /tmp/core30-started','rm /tmp/core30-beat',
-                'appexec /boot/PORTS.ELF','fileinfo','meminfo','storagetest','datacheck','pwd','halt'
+                'appexec /boot/PORTS.ELF','fileinfo','svc forget anchor','svc forget retry','svc forget leaf',
+                'meminfo','storagetest','datacheck','pwd','halt'
             ) @('No configured services.','App load failed: path not found: /boot/NONE.ELF',
                 'Service name=broken depends=- enabled=no active=no launches=0 restarts=0 last_reason=5 last_code=126 cleanup=ok',
                 'Service name=leaf depends=hub enabled=yes active=yes launches=1 restarts=0',
@@ -1498,6 +1500,74 @@ if ($ProcessPolicy) {
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     }
     if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Delivery changed' }
+    return
+}
+if ($Fork) {
+    foreach ($profile in @(
+        @{Name='fork-nc';Cpu='cortex-a53';Virt='off';Cache='nc';Cpus=1},
+        @{Name='fork-smp';Cpu='cortex-a76';Virt='on';Cache='wb-user';Cpus=4}
+    )) {
+        $disk=Join-Path $ProjectRoot ('build/usb-tests/'+$profile.Name+'-'+[guid]::NewGuid().ToString('N')+'.img')
+        Copy-Item -LiteralPath $source -Destination $disk
+        try {
+            $actions=@('exit','forkinfo')
+            $expected=@('Forks=0 refused=0 shared_pages=0','Open files: 0/16','matches_mounted=yes',
+                'PASS: fork context, private heap and stack, file inheritance and failure cleanup.')
+            if ($profile.Cpus -gt 1) {
+                $actions+=@(@{Text='smpstart';Delay=1200},'smpirq on')
+                $expected+=@('Secondary CPUs online=3','Secondary SGI routes ready.',
+                    'Multicore EL0 workers=3 peak=','Secondary CPU stacks released.')
+            }
+            $check=@{Text='run /boot/FORKCHK.ELF';Delay=3800}
+            $actions+=@('appshell',$check,$check,'exit','forkinfo','asidinfo','fileinfo')
+            if ($profile.Cpus -gt 1) { $actions+=@('smpirq off','smpstop') }
+            $actions+=@('datacheck','pwd','halt')
+            Session $disk $profile.Name $profile.Cpu $profile.Virt $actions $expected 2 "ouros.startup=shell ouros.cache=$($profile.Cache)" $false $false $false $profile.Cpus
+            $log=Get-Content -Raw -LiteralPath (Join-Path $out "$($profile.Name).log")
+            if ([regex]::Matches($log,'PASS: fork context').Count -ne 2 -or
+                $log -notmatch 'Forks=6 refused=4 shared_pages=0 copies=[1-9]\d* promotions=[1-9]\d* cow_failures=0' -or
+                $log -notmatch 'EL0 ASIDs bits=8 kernel=0 in_use=0' -or
+                (Get-FileHash -LiteralPath $disk).Hash -ne $original) {
+                throw "$($profile.Name) fork results or disk readback differ"
+            }
+        } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
+    }
+    return
+}
+if ($ElasticProcesses) {
+    $name='elastic-processes'
+    $disk=Join-Path $ProjectRoot ('build/usb-tests/'+$name+'-'+[guid]::NewGuid().ToString('N')+'.img')
+    Copy-Item -LiteralPath $source -Destination $disk
+    try {
+        $serviceNames=1..8 | ForEach-Object { 'growth'+$_ }
+        $actions=@('exit','meminfo','proclimits','proclimits 25 8','proclimits 24 8',
+            'apprun -n 25 /boot/HELLO.ELF')
+        $actions+=@($serviceNames | ForEach-Object { "svc start -n $_ /boot/DOZER.ELF" })
+        $actions+=@('svc start -n overflow /boot/DOZER.ELF','svc forget growth8','proclimits 8 3',
+            'asidinfo',@{Text='apprun -n 23 /boot/HELLO.ELF /boot/PS.ELF';Delay=4500},'asidinfo')
+        $actions+=@($serviceNames | ForEach-Object { "svc stop $_";"svc forget $_" })
+        $actions+=@('svc list','proclimits 8 3','asidinfo','meminfo','fileinfo','datacheck','pwd','halt')
+        Session $disk $name 'cortex-a76' 'on' $actions @(
+            'Process capacity: foreground=8 services=3 maximum=24/8',
+            'Process capacity: foreground=24 services=8 maximum=24/8',
+            'Usage: proclimits [FOREGROUND SERVICES]','Usage: apprun [-n COUNT] ELF',
+            'Service start refused.','Service forget refused.','Process capacity change refused.',
+            'EL0 ASIDs bits=8 kernel=0 in_use=8 limit=33',
+            'EL0 ASIDs bits=8 kernel=0 in_use=0 limit=12',
+            'process=23 path=/boot/PS.ELF state=exited code=0',
+            'No configured services.','Open files: 0/16','matches_mounted=yes') 2 'ouros.startup=shell'
+        $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+        $table=[regex]::Match($log,'(?m)^PID PPID STATE PAGES PATH\r?\n((?:\d+ [^\r\n]+\r?\n)+)')
+        $rows=[regex]::Matches($table.Groups[1].Value,'(?m)^(\d+) (\d+) .* (/boot/[^\r\n]+)\r?$')
+        $pageCounts=[regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
+        if ($rows.Count -ne 32 -or ($rows | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique).Count -ne 32 -or
+            ($rows | Where-Object { $_.Groups[3].Value -ceq '/boot/DOZER.ELF' }).Count -ne 8 -or
+            [regex]::Matches($log,'(?m)^Service forgotten\.\r?$').Count -ne 8 -or
+            $pageCounts.Count -ne 2 -or $pageCounts[0].Value -cne $pageCounts[1].Value -or
+            (Get-FileHash -LiteralPath $disk).Hash -ne $original) {
+            throw "$name inventory pagination, service reclamation or storage results differ"
+        }
+    } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     return
 }
 if ($NumberedDescriptors) {

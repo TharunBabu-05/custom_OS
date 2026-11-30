@@ -60,6 +60,11 @@ static void layout(void)
     for (unsigned i=0;i<sizeof(denied)/sizeof(denied[0]);++i) {
         struct user_translation got={.physical=0xfeed};assert(!user_mmu_lookup(&table,denied[i],&got) && got.physical==0xfeed);
     }
+    maps[USER_IMAGE_PAGES].kind=USER_PAGE_COW;
+    assert(rebuild(root,maps,count,(struct memory_range){0})==USER_MMU_OK);
+    struct user_translation cow;
+    assert(user_mmu_lookup(&table,USER_STACK_BASE,&cow) && cow.kind==USER_PAGE_COW &&
+           cow.physical==maps[USER_IMAGE_PAGES].physical && cow.descriptor==(cow.physical|wanted(USER_PAGE_RO)));
     puts("PASS: private user RX/RO/RW and stack pages have exact EL0 AP/PXN/UXN/Normal-NC/AF/nG flags; inherited kernel root unchanged; holes, guard and kernel/device pointers denied");
 }
 static void invalid(void)
@@ -78,7 +83,10 @@ static void invalid(void)
     for (unsigned i=0;i<sizeof(bad_pa)/sizeof(bad_pa[0]);++i) {
         seed();maps[0].physical=bad_pa[i];assert(rebuild(root,maps,count,(struct memory_range){0})==USER_MMU_ADDRESS && !table.ready);
     }
-    seed();maps[0].kind=(enum user_page_kind)3;assert(rebuild(root,maps,count,(struct memory_range){0})==USER_MMU_PERMISSION && !table.ready);
+    seed();maps[0].kind=(enum user_page_kind)(USER_PAGE_COW+1);
+    assert(rebuild(root,maps,count,(struct memory_range){0})==USER_MMU_PERMISSION && !table.ready);
+    seed();maps[0].kind=USER_PAGE_COW;maps[0].virtual_address=USER_VM_BASE;
+    assert(rebuild(root,maps,count,(struct memory_range){0})==USER_MMU_PERMISSION && !table.ready);
     seed();maps[USER_IMAGE_PAGES].kind=USER_PAGE_RX;assert(rebuild(root,maps,count,(struct memory_range){0})==USER_MMU_PERMISSION && !table.ready);
     seed();maps[1].physical=maps[0].physical;assert(rebuild(root,maps,count,(struct memory_range){0})==USER_MMU_COLLISION && !table.ready);
     seed();maps[1].virtual_address=maps[0].virtual_address;assert(rebuild(root,maps,count,(struct memory_range){0})==USER_MMU_COLLISION && !table.ready);

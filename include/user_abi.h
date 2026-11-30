@@ -37,7 +37,7 @@ enum uos_syscall {
     UOS_SYS_NET_STATS=99,UOS_SYS_SOCKET_INFO=100,UOS_SYS_VM_RESERVE=101,
     UOS_SYS_TCP_LISTEN=102,UOS_SYS_TCP_ACCEPT=103,
     UOS_SYS_TIME_US=104,UOS_SYS_SLEEP_US=105,UOS_SYS_READLINE_EDIT=106,UOS_SYS_VM_BOOT_FILE=107,
-    UOS_SYS_READKEY=108,UOS_SYS_TERMINAL=109,UOS_SYS_NUMBERED_FD=110
+    UOS_SYS_READKEY=108,UOS_SYS_TERMINAL=109,UOS_SYS_NUMBERED_FD=110,UOS_SYS_FORK=111
 };
 enum { UOS_KEY_UP=128,UOS_KEY_DOWN,UOS_KEY_RIGHT,UOS_KEY_LEFT,UOS_KEY_HOME,UOS_KEY_END,UOS_KEY_DELETE };
 enum { UOS_KEY_TIMEOUT_MAX_MS=30000 };
@@ -103,6 +103,7 @@ enum { UOS_PROCESS_MAX=3,UOS_PROCESS_VERSION=1,UOS_PROCESS_SELF=1,UOS_PROCESS_CH
 enum { UOS_PROCESS_MAX_V2=5,UOS_PROCESS_VERSION_V2=2 };
 enum { UOS_PROCESS_MAX_V3=9,UOS_PROCESS_VERSION_V3=3,UOS_PROCESS_SERVICE=4 };
 enum { UOS_PROCESS_MAX_V4=11,UOS_PROCESS_VERSION_V4=4 };
+enum { UOS_PROCESS_PAGE_MAX=8,UOS_PROCESS_VERSION_PAGE=5 };
 enum { UOS_PIPE_STAGES=7,UOS_PIPE_APPEND=1 };
 enum uos_process_state {
     UOS_PROCESS_RUNNING=1,UOS_PROCESS_READY,UOS_PROCESS_SLEEPING,UOS_PROCESS_INPUT,
@@ -128,16 +129,19 @@ struct uos_process_entry_v3 {
     uint64_t user_ticks,ready_ticks;
     uint32_t quantum_ticks,reserved;
 };
-/* Includes the supervised service while it is active. A service calling
- * PROCESSES sees its own row. The foreground table has eight slots. */
+/* Fixed compatibility snapshots. Services see only their own row. */
 struct uos_process_table_v3 {
     uint32_t version,count;uint64_t caller_pid;
     struct uos_process_entry_v3 entries[UOS_PROCESS_MAX_V3];
 };
-/* Eight foreground slots and all three service slots. */
 struct uos_process_table_v4 {
     uint32_t version,count;uint64_t caller_pid;
     struct uos_process_entry_v3 entries[UOS_PROCESS_MAX_V4];
+};
+/* Start with cursor zero. A nonzero next_cursor resumes the slot scan. */
+struct uos_process_page {
+    uint32_t version,count;uint64_t caller_pid,next_cursor;
+    struct uos_process_entry_v3 entries[UOS_PROCESS_PAGE_MAX];
 };
 struct uos_child_info { uint64_t pid;uint32_t state,finished;int32_t exit_code;uint32_t reserved; };
 _Static_assert(sizeof(struct uos_process_entry)==312,"process entry ABI size");
@@ -146,6 +150,7 @@ _Static_assert(sizeof(struct uos_process_table_v2)==1576,"process table v2 ABI s
 _Static_assert(sizeof(struct uos_process_entry_v3)==336,"process entry v3 ABI size");
 _Static_assert(sizeof(struct uos_process_table_v3)==3040,"process table v3 ABI size");
 _Static_assert(sizeof(struct uos_process_table_v4)==3712,"process table v4 ABI size");
+_Static_assert(sizeof(struct uos_process_page)==2712,"process page ABI size");
 _Static_assert(sizeof(struct uos_child_info)==24,"child info ABI size");
 enum { UOS_SCHED_LOW=1,UOS_SCHED_NORMAL=2,UOS_SCHED_HIGH=4 };
 /* Tick samples taken while EL0 is executing. Ready ticks count samples

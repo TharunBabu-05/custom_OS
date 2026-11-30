@@ -41,8 +41,35 @@ The `ELF COW templates` line in `elfshare` reports page and reference counts,
 pages saved, private copies, in-place promotions, and failed transitions. Two
 `ELFCHK.ELF t` services share two writable templates across four references.
 The regular `ELFCHK.ELF` check exercises direct stores, cross-page syscall
-output, isolation, and reinitialization after `exec`. General process fork
-and copy-on-write for heap pages remain future work.
+output, isolation, and reinitialization after `exec`.
+
+### Process fork
+
+`uos_fork()` resumes the caller at the same instruction in parent and child.
+The parent receives the child PID and the child receives zero. The child
+inherits the calling registers, FP/SIMD state, thread pointer, arguments,
+environment, working directory, permissions and scheduling priority.
+Foreground ancestry governs wait, cancellation and cleanup. The child
+inherits the parent's execution deadline when one exists.
+
+Fork retains physical pages and marks private writable ELF, heap and
+committed stack mappings read-only until the first write. The PMM keeps
+sparse reference counts and clears private backing on the last release.
+Stores and syscall output copy a shared page or promote a sole owner's
+mapping. Heap shrink retains the parent's pages and `exec` drops the
+child's old mappings. Failed fork releases staged files, pages and tables
+before returning an error to the parent.
+
+Regular numbered and token file handles keep their values and flags across
+fork. Their offsets and append status are shared, and each process closes
+its own handles. The parent retains ownership of sockets, timers, IPC
+endpoints and pending events. Fork refuses callers in pipeline stages and
+callers that own or map explicit VM regions. The existing process and
+file-handle quotas also apply.
+
+Run `run /boot/FORKCHK.ELF` at the EL0 shell. The monitor's `forkinfo`
+reports successful and refused forks, live shared pages, copies, promotions
+and failed copy-on-write transitions.
 
 ## Current scheduler
 

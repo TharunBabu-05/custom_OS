@@ -267,8 +267,9 @@ static void command(const char *line)
         console_write("fbinfo fbtest fbansi fbon fboff (firmware HDMI framebuffer and UART mirror)\n");
         console_write("excinfo exctest irqinit irqinfo irqtest timerstart timerinfo timertest timerstop\n");
         console_write("taskinfo schedtest (three cooperative kernel tasks; requires MMU and timer IRQs)\n");
-        console_write("appinfo elfshare apptest apprun <ELF> [more paths] (EL0; requires MMU/timer)\n");
-        console_write("appmulti [-t 1..30] <ELF> <ELF> [more paths] (requires smpstart and smpirq on)\n");
+        console_write("appinfo elfshare forkinfo apptest apprun [-n COUNT] <ELF> [more paths] (EL0; requires MMU/timer)\n");
+        console_write("proclimits [FOREGROUND SERVICES] (show or set EL0 slot limits)\n");
+        console_write("appmulti [-t 1..30] [-n COUNT] <ELF> [more paths] (requires smpstart and smpirq on)\n");
         console_write("proclog (recent process lifecycle events)\n");
         console_write("timerobjects (process timer usage)  deadlineinfo (idle and active timer IRQs)\n");
         console_write("svc | svc list | svc status|stop|restart [NAME]\n");

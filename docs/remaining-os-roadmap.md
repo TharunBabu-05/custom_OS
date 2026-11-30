@@ -46,6 +46,26 @@ storage, shell and networking evidence.
 The [UART-first platform driver plan](platform-driver-plan.md) tracks
 hardware discovery, driver ownership and extra devices for physical tests.
 
+## Process and service capacity
+
+The kernel allocates foreground process records and grows their directory as
+slots are used. Batch teardown releases the directory and saves the latest
+monitor report. Supervised service records are allocated when configured.
+`svc stop NAME` keeps the restart configuration and stop report.
+`svc forget NAME` releases a stopped service's record.
+
+Use `proclimits` in the monitor to see the current limits. For example,
+`proclimits 24 8` admits up to 24 foreground processes and 8 supervised
+services for the current boot. Allocation still depends on available memory.
+Stop and forget services in higher slots before lowering the service limit.
+The ASID allocator permits a tag per admitted process and a spare tag for
+exec. `apprun -n COUNT ELF [more paths]` repeats the first ELF in a batch.
+
+`ps` uses paged process enumeration and can display more than one page of
+rows. Each page reports the state at the time of its syscall. Services
+continue to see only their own row, and earlier snapshot ABIs remain
+available. Existing per-parent job limits and pipeline lengths still apply.
+
 ## Core OS milestones
 
 Phase 29 and Phase 30 completed all six original Core OS milestones.
@@ -392,9 +412,11 @@ The Pi passed immutable `/boot` ELF sharing and copy-on-write for writable ELF
 pages. The final COW service stop left zero template pages and both v5 banks
 valid. The Pi also passed read-only demand-paged `/boot` mappings with
 identical eager and lazy hashes and zero open files after exit.
-Demand-loading ELF program segments and copy-on-write for general private
-memory remain open.
+Fork adds copy-on-write for private heap and stack pages.
+Demand-loading ELF program segments and inheriting explicit VM regions
+across fork remain open.
 [ELF page sharing and copy-on-write](core-vm-smp.md#immutable-elf-page-sharing)
+[Process fork](core-vm-smp.md#process-fork)
 [Demand-paged boot file mappings](user-memory.md#demand-paged-boot-file-mappings)
 
 The terminal tools add timed and nonblocking key reads, shared UART and

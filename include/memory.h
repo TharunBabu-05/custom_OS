@@ -63,6 +63,12 @@ struct page_layout page_window_layout(struct memory_range window);
 struct page_layout page_pool_layout(enum page_pool);
 bool page_monitor_command(const char *line);
 bool page_free(uint64_t physical);
+/* Reference-counted user backing. The allocation owns the initial reference.
+ * Retain/release run from the kernel root. The last release clears the page. */
+bool page_retain(uint64_t physical);
+unsigned page_references(uint64_t physical);
+bool page_release_user(uint64_t physical);
+unsigned page_shared_count(void);
 /* The caller owns the entire run. Validate all pages before freeing any. */
 bool page_free_run(uint64_t physical,unsigned count);
 struct page_stats pages_stats(void);

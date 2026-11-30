@@ -1,0 +1,131 @@
+#include "user.h"
+
+static volatile unsigned marker=17;
+
+static int fail(unsigned line)
+{
+    char text[12];
+    unsigned i=sizeof(text)-1;
+    text[i]=0;
+    do { text[--i]=(char)('0'+line%10);line/=10; } while (line);
+    uos_puts("FAIL: fork check line ");uos_puts(text+i);uos_puts("\n");
+    return 1;
+}
+#define CHECK(test) do { if (!(test)) { return fail(__LINE__); } } while (0)
+
+static _Noreturn void child_exit(unsigned code)
+{
+    (void)uos_call2(UOS_SYS_EXIT,code,0);
+    for (;;) { }
+}
+
+static int64_t fork_registers(bool *same)
+{
+    const uint64_t tls=0x12345678ULL,fp=0xa1b2c3d4e5f60718ULL,control=1ULL<<22;
+    uint64_t tls_after,fp_after,control_after;
+    register uint64_t x0 __asm__("x0")=0;
+    register uint64_t x8 __asm__("x8")=UOS_SYS_FORK;
+    __asm__ volatile(
+        "mrs x9, tpidr_el0\n mrs x10, fpcr\n"
+        "msr tpidr_el0, %[tls]\n fmov d31, %[fp]\n msr fpcr, %[control]\n svc #0\n"
+        "mrs %[tls_after], tpidr_el0\n fmov %[fp_after], d31\n mrs %[control_after], fpcr\n"
+        "msr tpidr_el0, x9\n msr fpcr, x10\n"
+        : "+r"(x0),[tls_after]"=&r"(tls_after),[fp_after]"=&r"(fp_after),[control_after]"=&r"(control_after)
+        : "r"(x8),[tls]"r"(tls),[fp]"r"(fp),[control]"r"(control)
+        : "x9","x10","v31","memory","cc");
+    *same=tls_after==tls && fp_after==fp && control_after==control;
+    return (int64_t)x0;
+}
+
+static int rollback_checks(void)
+{
+    uint64_t reservation;
+    CHECK(uos_vm_reserve(1,UOS_READ|UOS_WRITE,&reservation)>0);
+    CHECK(uos_fork()==UOS_EBUSY && !uos_vm_unmap(reservation));
+
+    uint64_t legacy[3];
+    unsigned numbered[6];
+    for (unsigned i=0;i<3;++i) {
+        int64_t handle=uos_open("/boot/HELLO.ELF",UOS_READ);
+        CHECK(handle>0);
+        legacy[i]=(uint64_t)handle;
+    }
+    for (unsigned i=0;i<6;++i) {
+        int64_t fd=uos_nfd_open("/boot/HELLO.ELF",UOS_READ);
+        CHECK(fd>=0);
+        numbered[i]=(unsigned)fd;
+    }
+    CHECK(uos_fork()==UOS_ENOSPC);
+    unsigned char byte;
+    for (unsigned i=0;i<3;++i) {
+        CHECK(uos_read(legacy[i],&byte,1)==1 && byte==0x7f && !uos_close(legacy[i]));
+    }
+    for (unsigned i=0;i<6;++i) {
+        CHECK(uos_nfd_read(numbered[i],&byte,1)==1 && byte==0x7f && !uos_nfd_close(numbered[i]));
+    }
+    return 0;
+}
+
+static int copy_checks(void)
+{
+    enum { PAGE=4096, ARG_OFFSET=PAGE-3 };
+    volatile unsigned char stack[5*PAGE+64];
+    stack[0]=9;stack[sizeof(stack)-1]=13;
+    uint64_t parent=(uint64_t)uos_getpid();
+    int64_t address=uos_alloc_pages(3),tail=uos_alloc_pages(2);
+    CHECK(address>0 && tail>0);
+    volatile unsigned char *heap=(void *)(uintptr_t)address,*trim=(void *)(uintptr_t)tail;
+    heap[ARG_OFFSET]=31;heap[PAGE]=37;heap[2*PAGE]=41;trim[PAGE]=53;
+    int64_t handle=uos_open("/boot/SPIN.ELF",UOS_READ),fd=uos_nfd_open("/boot/HELLO.ELF",UOS_READ);
+    CHECK(handle>0 && fd>=3 && uos_nfd_dup2((unsigned)fd,11,UOS_CLOEXEC)==11);
+    CHECK(uos_chdir("/tmp")==0);
+    unsigned char byte;
+    CHECK(uos_read((uint64_t)handle,&byte,1)==1 && byte==0x7f);
+
+    bool registers=false;
+    int64_t child=fork_registers(&registers);
+    CHECK(child>=0 && registers && marker==17 && stack[0]==9 && stack[sizeof(stack)-1]==13);
+    if (!child) {
+        char cwd[16];
+        CHECK((uint64_t)uos_getpid()!=parent && uos_getcwd(cwd,sizeof(cwd))==4 && cwd[1]=='t');
+        CHECK(uos_read((uint64_t)handle,&byte,1)==1 && byte=='E' && !uos_close((uint64_t)handle));
+        CHECK(!uos_nfd_close((unsigned)fd) && uos_nfd_read(11,&byte,1)==1 && byte==0x7f);
+        CHECK(uos_arg(0,(char *)heap+ARG_OFFSET,64)>3 && heap[ARG_OFFSET]=='/' && heap[PAGE]=='o');
+        CHECK(uos_resize_pages((void *)trim,1)==0 && !uos_free_pages((void *)trim));
+        heap[2*PAGE]=59;stack[0]=61;marker=67;
+        int64_t grandchild=uos_fork();
+        CHECK(grandchild>=0);
+        if (!grandchild) { CHECK(marker==67 && stack[0]==61);marker=71;child_exit(7); }
+        CHECK(uos_wait((uint64_t)grandchild)==7 && marker==67);
+        CHECK(!uos_free_pages((void *)heap) && !uos_nfd_close(11));
+        child_exit(0);
+    }
+    CHECK(uos_wait((uint64_t)child)==0 && marker==17 && stack[0]==9);
+    CHECK(heap[ARG_OFFSET]==31 && heap[PAGE]==37 && heap[2*PAGE]==41 && trim[PAGE]==53);
+    CHECK(uos_read((uint64_t)handle,&byte,1)==1 && byte=='L' && !uos_close((uint64_t)handle));
+    CHECK(uos_nfd_read((unsigned)fd,&byte,1)==1 && byte=='E');
+    heap[2*PAGE]=73;
+
+    struct app_args args;
+    CHECK(app_args_parse("/boot/FORKCHK.ELF after-exec",&args));
+    child=uos_fork();
+    CHECK(child>=0);
+    if (!child) { (void)uos_exec(&args);return fail(__LINE__); }
+    CHECK(uos_wait((uint64_t)child)==0 && uos_nfd_read(11,&byte,1)==1 && byte=='L');
+    CHECK(!uos_nfd_close(11) && !uos_nfd_close((unsigned)fd));
+    CHECK(!uos_free_pages((void *)heap) && !uos_free_pages((void *)trim));
+    return 0;
+}
+
+int app_main(void)
+{
+    if (uos_argc()==2) {
+        struct uos_memory_info memory;
+        unsigned char byte;
+        CHECK(uos_nfd_read(11,&byte,1)==UOS_EBADF && !uos_memory_info(&memory) && !memory.live_pages);
+        return 0;
+    }
+    if (rollback_checks() || copy_checks()) { return 1; }
+    uos_puts("PASS: fork context, private heap and stack, file inheritance and failure cleanup.\n");
+    return 0;
+}

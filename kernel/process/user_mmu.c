@@ -24,12 +24,12 @@ static bool user_page(uint64_t va)
 static bool allows(uint64_t va,enum user_page_kind kind)
 {
     if (user_vm_address(va)) { return kind==USER_PAGE_RO || kind==USER_PAGE_RW; }
-    return image_page(va) || kind==USER_PAGE_RW;
+    return image_page(va) || kind==USER_PAGE_RW || kind==USER_PAGE_COW;
 }
 static uint64_t flags(enum user_page_kind kind,bool writeback)
 {
     return 3ULL|AF|NG|PXN|(3ULL<<8)|((writeback ? 2ULL : 1ULL)<<2)|(1ULL<<6)|
-        (kind==USER_PAGE_RW ? UXN : (1ULL<<7)|(kind==USER_PAGE_RO ? UXN : 0));
+        (kind==USER_PAGE_RW ? UXN : (1ULL<<7)|(kind==USER_PAGE_RX ? 0 : UXN));
 }
 static bool in_pool(struct memory_range pool,uint64_t base)
 { return base>=pool.base && pool.size>=PAGE && base-pool.base<=pool.size-PAGE; }
@@ -91,7 +91,7 @@ enum user_mmu_result user_mmu_build(struct user_tables *out,const uint64_t root[
         const struct user_mapping *m=&maps[i];
         if (!user_page(m->virtual_address) || !physical_page(m->physical) ||
             (writeback.size && !in_pool(writeback,m->physical))) { return USER_MMU_ADDRESS; }
-        if (m->kind!=USER_PAGE_RX && m->kind!=USER_PAGE_RO && m->kind!=USER_PAGE_RW) { return USER_MMU_PERMISSION; }
+        if ((unsigned)m->kind>USER_PAGE_COW) { return USER_MMU_PERMISSION; }
         if (!allows(m->virtual_address,m->kind)) { return USER_MMU_PERMISSION; }
         for (unsigned j=0;j<i;++j) {
             if (m->virtual_address==maps[j].virtual_address || m->physical==maps[j].physical) { return USER_MMU_COLLISION; }
@@ -132,8 +132,8 @@ bool user_mmu_lookup(const struct user_tables *t,uint64_t va,struct user_transla
     uint64_t raw=t->leaves[leaf].page.entries[(va>>12)&511],attributes=raw&~ADDRESS_MASK;
     uint64_t base=raw&ADDRESS_MASK;
     if (!physical_page(base) || (t->writeback.size && !in_pool(t->writeback,base))) { return false; }
-    const enum user_page_kind kinds[]={USER_PAGE_RX,USER_PAGE_RO,USER_PAGE_RW};
-    for (unsigned i=0;i<3;++i) {
+    const enum user_page_kind kinds[]={USER_PAGE_RX,USER_PAGE_RO,USER_PAGE_RW,USER_PAGE_COW};
+    for (unsigned i=0;i<sizeof(kinds)/sizeof(kinds[0]);++i) {
         if (!allows(va,kinds[i])) { continue; }
         if (attributes==flags(kinds[i],t->writeback.size!=0)) {
             *out=(struct user_translation){base+(va&(PAGE-1)),raw,kinds[i]};return true;

@@ -75,6 +75,15 @@ static struct memory_range pools[PAGE_POOL_COUNT];
 static struct page_stats stats;
 static unsigned usable_count;
 static size_t next_word;
+enum { META_PAGES=1024 };
+/* Ordinary allocations have one implicit reference. A metadata block covers
+ * only a range containing shared pages and leaves when its last share ends. */
+static struct page_meta {
+    struct page_meta *next;
+    uint64_t first;
+    unsigned shared;
+    uint8_t extra[META_PAGES];
+} *page_metadata;
 static uint64_t down(uint64_t n) { return n & ~(PAGE_SIZE-1); }
 static uint64_t up(uint64_t n) { return n > UINT64_MAX-(PAGE_SIZE-1) ? UINT64_MAX : down(n+PAGE_SIZE-1); }
 static void mark_managed(uint64_t start,uint64_t end)
@@ -117,7 +126,7 @@ static bool admit_pool(const struct memory_map *map,unsigned index)
 }
 bool pages_init(const struct memory_map *map,void *bitmap,size_t bytes)
 {
-    stats=(struct page_stats){0}; usable_count=0; next_word=0;used=NULL;
+    stats=(struct page_stats){0}; usable_count=0; next_word=0;used=NULL;page_metadata=NULL;
     for (unsigned i=0;i<PAGE_POOL_COUNT;++i) { pools[i]=(struct memory_range){0}; }
     if (!bitmap || ((uintptr_t)bitmap&7) || bytes<PMM_BITMAP_BYTES || !map || !map->ram_count || map->ram_count > MEMORY_MAX_RAM ||
         map->reserved_count > MEMORY_MAX_RESERVED ||
@@ -319,7 +328,7 @@ bool page_alloc_aligned(unsigned count,unsigned alignment,uint64_t *physical)
 bool page_alloc_run(unsigned count,uint64_t *physical)
 { return page_alloc_aligned(count,1,physical); }
 
-static bool free_range(uint64_t physical,unsigned count)
+static bool allocated_range(uint64_t physical,unsigned count)
 {
     if (!stats.ready || !count || (physical&(PAGE_SIZE-1)) || physical>=PMM_ADDRESS_LIMIT ||
         count>(PMM_ADDRESS_LIMIT-physical)/PAGE_SIZE) { return false; }
@@ -336,6 +345,17 @@ static bool free_range(uint64_t physical,unsigned count)
     for (uint64_t page=first;page<stop;++page) {
         if (!(used[page/64]&(1ULL<<(page%64)))) { return false; }
     }
+    return true;
+}
+static bool free_range(uint64_t physical,unsigned count)
+{
+    if (!allocated_range(physical,count)) { return false; }
+    uint64_t first=physical/PAGE_SIZE,stop=first+count;
+    for (const struct page_meta *meta=page_metadata;meta;meta=meta->next) {
+        uint64_t at=first>meta->first ? first : meta->first;
+        uint64_t end=meta->first+META_PAGES<stop ? meta->first+META_PAGES : stop;
+        for (;at<end;++at) { if (meta->extra[at-meta->first]) { return false; } }
+    }
     for (uint64_t page=first;page<stop;++page) { used[page/64]&=~(1ULL<<(page%64)); }
     if (first/64<next_word) { next_word=(size_t)(first/64); }
     stats.free_pages+=count;
@@ -351,6 +371,81 @@ bool page_free_run(uint64_t physical,unsigned count)
 }
 bool page_free(uint64_t physical)
 { return page_free_run(physical,1); }
+#if defined(__aarch64__) && !__STDC_HOSTED__
+static struct page_meta **metadata_slot(uint64_t page)
+{
+    uint64_t first=page-page%META_PAGES;
+    struct page_meta **slot=&page_metadata;
+    while (*slot && (*slot)->first!=first) { slot=&(*slot)->next; }
+    return slot;
+}
+bool page_retain(uint64_t physical)
+{
+    if (!mmu_user_page(physical)) { return false; }
+    uint64_t page=physical/PAGE_SIZE;
+    struct page_meta *candidate=NULL;
+    struct page_guard guard=page_enter();
+    if (!*metadata_slot(page)) {
+        /* Heap growth takes the page lock. Allocate outside that lock and
+         * check again before publishing the block. */
+        page_leave(guard);
+        candidate=kmalloc(sizeof(*candidate));
+        guard=page_enter();
+    }
+    struct page_meta **slot=metadata_slot(page);
+    bool ok=allocated_range(physical,1);
+    if (ok && !*slot && candidate) {
+        candidate->first=page-page%META_PAGES;
+        *slot=candidate;candidate=NULL;
+    }
+    ok=ok && *slot && (*slot)->extra[page%META_PAGES]!=UINT8_MAX;
+    if (ok) {
+        struct page_meta *meta=*slot;
+        if (!meta->extra[page%META_PAGES]++) { ++meta->shared; }
+    }
+    page_leave(guard);
+    (void)kfree(candidate);
+    return ok;
+}
+unsigned page_references(uint64_t physical)
+{
+    struct page_guard guard=page_enter();
+    uint64_t page=physical/PAGE_SIZE;
+    const struct page_meta *meta=*metadata_slot(page);
+    unsigned refs=allocated_range(physical,1) ? 1+(meta ? meta->extra[page%META_PAGES] : 0) : 0;
+    page_leave(guard);
+    return refs;
+}
+bool page_release_user(uint64_t physical)
+{
+    if (!mmu_user_page(physical)) { return false; }
+    struct page_guard guard=page_enter();
+    bool ok=allocated_range(physical,1);
+    struct page_meta *retired=NULL;
+    if (ok) {
+        uint64_t page=physical/PAGE_SIZE;
+        struct page_meta **slot=metadata_slot(page),*meta=*slot;
+        if (meta && meta->extra[page%META_PAGES]) {
+            if (!--meta->extra[page%META_PAGES] && !--meta->shared) {
+                *slot=meta->next;retired=meta;
+            }
+        } else {
+            (void)page_zero(physical);
+            ok=free_range(physical,1);
+        }
+    }
+    page_leave(guard);
+    return kfree(retired) && ok;
+}
+unsigned page_shared_count(void)
+{
+    struct page_guard guard=page_enter();
+    unsigned count=0;
+    for (const struct page_meta *meta=page_metadata;meta;meta=meta->next) { count+=meta->shared; }
+    page_leave(guard);
+    return count;
+}
+#endif
 struct page_stats pages_stats(void)
 {
     struct page_guard guard=page_enter();

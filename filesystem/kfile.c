@@ -25,7 +25,11 @@ static struct descriptor *lookup(uint64_t owner,uint64_t token)
 {
     if (!owner || !token) { return NULL; }
     struct descriptor *fd=&handles[token&(KFILE_LIMIT-1)];
-    return fd->owner==owner && fd->token==token ? fd : NULL;
+    if (fd->owner==owner && fd->token==token) { return fd; }
+    for (unsigned i=0;i<KFILE_LIMIT;++i) {
+        if (handles[i].owner==owner && handles[i].token==token) { return &handles[i]; }
+    }
+    return NULL;
 }
 enum { TOKEN_BITS=4, ACCESS=KFILE_READ|KFILE_WRITE };
 _Static_assert(KFILE_LIMIT==(1<<TOKEN_BITS),"file token slot encoding");
@@ -242,6 +246,21 @@ enum fs_result kfile_dup_to(uint64_t owner,uint64_t handle,uint64_t recipient,un
 }
 enum fs_result kfile_dup(uint64_t owner,uint64_t handle,unsigned access,unsigned flags,uint64_t *duplicate)
 { return kfile_dup_to(owner,handle,owner,access,flags,duplicate); }
+enum fs_result kfile_clone_owner(uint64_t owner,uint64_t recipient)
+{
+    if (!owner || !recipient || owner==recipient) { return FS_BAD_ARGUMENT; }
+    if (operating || kfile_owner_count(recipient)) { return FS_BUSY; }
+    if (kfile_owner_count(owner)>KFILE_LIMIT-kfile_count()) { return FS_NO_HANDLES; }
+    for (unsigned i=0;i<KFILE_LIMIT;++i) {
+        const struct descriptor *source=&handles[i];
+        if (source->owner!=owner) { continue; }
+        struct descriptor *target=&handles[free_slot()];
+        *target=*source;
+        target->owner=recipient;
+        ++target->file->refs;
+    }
+    return FS_OK;
+}
 enum fs_result kfile_pin_boot(uint64_t owner,uint64_t handle,uint64_t recipient,uint64_t *pin)
 {
     if (!pin) { return FS_BAD_ARGUMENT; }

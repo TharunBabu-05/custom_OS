@@ -30,6 +30,8 @@ unsigned kfile_close_writers(uint64_t owner);
 /* Zero access keeps the source rights. Duplicates share the cursor. */
 enum fs_result kfile_dup(uint64_t owner,uint64_t handle,unsigned access,unsigned flags,uint64_t *duplicate);
 enum fs_result kfile_dup_to(uint64_t owner,uint64_t handle,uint64_t recipient,unsigned access,unsigned flags,uint64_t *duplicate);
+/* Fork inherits the same owner-local token values, rights and cursors. */
+enum fs_result kfile_clone_owner(uint64_t owner,uint64_t recipient);
 /* Hold a read-only descriptor for a /boot mapping after the caller closes
  * its handle. The mapping uses positioned reads on its own owner ID. */
 enum fs_result kfile_pin_boot(uint64_t owner,uint64_t handle,uint64_t recipient,uint64_t *pin);
