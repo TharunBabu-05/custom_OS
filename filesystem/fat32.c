@@ -4,7 +4,7 @@
 static uint16_t u16(const unsigned char *p) { return (uint16_t)p[0] | (uint16_t)p[1]<<8; }
 static uint32_t u32(const unsigned char *p) { return (uint32_t)u16(p) | (uint32_t)u16(p+2)<<16; }
 static bool valid_cluster(const struct fat32_volume *v,uint32_t c) { return c>=2 && c<v->clusters+2; }
-static enum fs_result sector_window(struct fat32_volume *v,uint32_t lba,unsigned char *data,unsigned count)
+static enum fs_result sector_window(const struct fat32_volume *v,uint32_t lba,unsigned char *data,unsigned count)
 {
     if (lba<v->start || (uint64_t)lba-v->start>=v->sectors || count>v->sectors-(lba-v->start)) { return FS_CORRUPT; }
     return block_read_window(&v->device,lba,data,count)==BLOCK_OK ? FS_OK : FS_IO;
@@ -137,23 +137,81 @@ enum fs_result fat32_list(struct fat32_volume *v,const char *path,fat32_emit emi
     if (!e.directory) { (void)emit(&e,context); return FS_OK; }
     return directory(v,e.cluster,emit,context);
 }
-enum fs_result fat32_open(struct fat32_volume *v,const char *path,struct fat32_file *file)
+static enum fs_result index_chain(struct fat32_volume *v,const struct fat32_entry *entry,
+                                  uint32_t *chain,unsigned capacity,unsigned *count)
 {
-    if (!file || !path) { return FS_BAD_ARGUMENT; } file->ready=false;
-    enum fs_result r=fat32_lookup(v,path,&file->entry); if (r!=FS_OK) { return r; }
-    if (file->entry.directory) { return FS_IS_DIR; }
-    uint64_t needed=((uint64_t)file->entry.size+v->spc*512-1)/(v->spc*512);
-    if (needed>4096 || needed>v->clusters) { return FS_FILE_TOO_LARGE; }
-    uint32_t cluster=file->entry.cluster;
+    if (entry->directory) { return FS_IS_DIR; }
+    uint64_t needed=((uint64_t)entry->size+v->spc*512-1)/(v->spc*512);
+    if (needed>capacity || needed>v->clusters) { return FS_FILE_TOO_LARGE; }
+    uint32_t cluster=entry->cluster;
     for (unsigned i=0;i<needed;++i) {
         if (!valid_cluster(v,cluster)) { return FS_CORRUPT; }
-        for (unsigned j=0;j<i;++j) { if (file->chain[j]==cluster) { return FS_CORRUPT; } }
-        file->chain[i]=cluster; uint32_t next;
-        r=next_cluster(v,cluster,&next); if (r!=FS_OK) { return r; }
+        for (unsigned j=0;j<i;++j) { if (chain[j]==cluster) { return FS_CORRUPT; } }
+        chain[i]=cluster;uint32_t next;
+        enum fs_result r=next_cluster(v,cluster,&next);if (r!=FS_OK) { return r; }
         if (i+1==needed) { if (next<0x0ffffff8) { return FS_CORRUPT; } }
         else { if (next>=0x0ffffff8) { return FS_CORRUPT; } cluster=next; }
     }
-    file->volume=v;file->clusters=(unsigned)needed;file->ready=true;return FS_OK;
+    *count=(unsigned)needed;
+    return FS_OK;
+}
+enum fs_result fat32_open(struct fat32_volume *v,const char *path,struct fat32_file *file)
+{
+    if (!file || !path) { return FS_BAD_ARGUMENT; } file->ready=false;
+    enum fs_result r=fat32_lookup(v,path,&file->entry);
+    if (r==FS_OK) { r=index_chain(v,&file->entry,file->chain,4096,&file->clusters); }
+    if (r!=FS_OK) { return r; }
+    file->volume=v;file->ready=true;return FS_OK;
+}
+enum fs_result fat32_plan_open(struct fat32_volume *v,const char *path,struct fat32_read_plan *plan)
+{
+    if (!plan) { return FS_BAD_ARGUMENT; }
+    plan->volume=NULL;
+    if (!v || !v->ready || !v->device.cached || v->device.check_media) { return FS_UNSUPPORTED; }
+    struct fat32_entry entry;
+    enum fs_result r=fat32_lookup(v,path,&entry);
+    if (r!=FS_OK) { return r; }
+    if (entry.size>FAT32_PLAN_SECTORS*512u) { return FS_FILE_TOO_LARGE; }
+    uint32_t chain[FAT32_PLAN_SECTORS];
+    unsigned count;
+    r=index_chain(v,&entry,chain,FAT32_PLAN_SECTORS,&count);
+    if (r!=FS_OK) { return r; }
+    unsigned sectors=(entry.size+511)/512;
+    if (sectors>count*v->spc) { return FS_CORRUPT; }
+    for (unsigned i=0;i<sectors;++i) { plan->lba[i]=v->data_lba+(chain[i/v->spc]-2)*v->spc+i%v->spc; }
+    plan->bytes=entry.size;
+    plan->volume=v;
+    return FS_OK;
+}
+enum fs_result fat32_plan_read(const struct fat32_read_plan *plan,uint32_t offset,void *buffer,
+                               size_t capacity,size_t *count,bool cache_only)
+{
+    if (!count || (!buffer && capacity)) { return FS_BAD_ARGUMENT; }
+    *count=0;
+    if (!plan || !plan->volume || !plan->volume->ready || plan->bytes>FAT32_PLAN_SECTORS*512u) { return FS_NOT_READY; }
+    if (offset>=plan->bytes || !capacity) { return FS_OK; }
+    if (capacity>plan->bytes-offset) { capacity=plan->bytes-offset; }
+    unsigned char *out=buffer;
+    size_t copied=0;
+    while (copied<capacity) {
+        unsigned char sector_bytes[512];
+        unsigned index=offset/512,within=offset%512;
+        uint32_t lba=plan->lba[index];
+        if (cache_only) {
+            if (!block_cache_peek(&plan->volume->device,lba,sector_bytes)) { return FS_NOT_READY; }
+        } else {
+            unsigned span=1,want=read_window(capacity-copied,offset);
+            while (span<want && plan->lba[index+span]==lba+span) { ++span; }
+            enum fs_result r=sector_window(plan->volume,lba,sector_bytes,span);
+            if (r!=FS_OK) { return r; }
+        }
+        size_t chunk=512-within;
+        if (chunk>capacity-copied) { chunk=capacity-copied; }
+        for (size_t i=0;i<chunk;++i) { out[copied+i]=sector_bytes[within+i]; }
+        copied+=chunk;offset+=(uint32_t)chunk;
+    }
+    *count=copied;
+    return FS_OK;
 }
 enum fs_result fat32_file_read(const struct fat32_file *f,uint32_t offset,void *buffer,size_t capacity,size_t *count)
 {

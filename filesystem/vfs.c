@@ -276,6 +276,11 @@ enum fs_result vfs_boot_open(const char *absolute,struct fat32_file *file)
     if (!boot.ready || !path) { return FS_NOT_READY; }
     return fat32_open(&boot,path,file);
 }
+enum fs_result vfs_boot_plan(const char *absolute,struct fat32_read_plan *plan)
+{
+    const char *path=absolute ? boot_path(absolute) : NULL;
+    return path && boot.ready ? fat32_plan_open(&boot,path,plan) : FS_NOT_READY;
+}
 bool vfs_read_only(const char *path)
 { return path && (boot_path(path) || (vfs_on_extents(path) && !extents.writable) || package_locked(path)); }
 void vfs_boot_info(void)

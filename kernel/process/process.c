@@ -2769,7 +2769,8 @@ static bool slice_string_out(struct exception_frame *f,uint64_t address,uint64_t
     f->x[0]=n;return true;
 }
 enum { SCALAR_ARG=16,SCALAR_CWD=32,SCALAR_ENV_ENTRY=64 };
-enum { LOCAL_ENV_GET=1,LOCAL_MEMORY=2,LOCAL_PRESSURE=4 };
+enum { LOCAL_ENV_GET=1,LOCAL_MEMORY=2,LOCAL_PRESSURE=4,LOCAL_READ=8,LOCAL_PREAD=16,
+       LOCAL_NUMBERED_READ=32,LOCAL_STDIN=64,LOCAL_FSTAT=128 };
 static bool slice_env_get(const struct app_environment *env,struct exception_frame *f)
 {
     uint64_t a=f->x[0],n=f->x[1],out=f->x[2],capacity=f->x[3];
@@ -2814,6 +2815,46 @@ static unsigned slice_local_syscall(struct smp_user_slice *slice,struct exceptio
     f->x[0]=0;
     return kind;
 }
+static unsigned slice_file_syscall(struct smp_user_slice *slice,struct exception_frame *f)
+{
+    if (f->vector!=8 || (f->esr>>26)!=0x15 || (f->esr&0xffff) || !slice->process) { return 0; }
+    const struct process *p=slice->process;
+    uint64_t call=f->x[8],owner=p->owner,token=f->x[0],address=f->x[1],bytes=f->x[2];
+    bool positioned=call==UOS_SYS_PREAD;
+    unsigned kind=positioned ? LOCAL_PREAD : LOCAL_READ;
+    if (call==UOS_SYS_FSTAT) {
+        struct kfile_status stat;
+        struct uos_file_info out;
+        if (!slice_user_access(address,sizeof(out),true) || kfile_stat(owner,token,&stat)!=FS_OK) { goto brokered; }
+        out=(struct uos_file_info){.bytes=stat.bytes,.offset=stat.offset,.flags=stat.flags};
+        copy((void *)(uintptr_t)address,&out,sizeof(out));
+        f->x[0]=0;
+        return LOCAL_FSTAT;
+    }
+    if (call==UOS_SYS_STDIN || call==UOS_SYS_NUMBERED_FD) {
+        bool legacy=call==UOS_SYS_STDIN;
+        if (!legacy && f->x[0]!=UOS_NFD_READ) { return 0; }
+        uint64_t slot=legacy ? 0 : f->x[1];
+        if (slot>=UOS_NUMBERED_FD_MAX) { goto brokered; }
+        struct numbered_fd fd=p->numbered[slot];
+        if (fd.kind!=FD_FILE && fd.kind!=FD_INPUT) { goto brokered; }
+        if (descriptor_pipe(p,fd.kind)) { goto brokered; }
+        token=descriptor_file(p,fd,&owner);
+        address=legacy ? f->x[0] : f->x[2];
+        bytes=legacy ? f->x[1] : f->x[3];
+        kind=legacy ? LOCAL_STDIN : LOCAL_NUMBERED_READ;
+    } else if (call!=UOS_SYS_READ && !positioned) { return 0; }
+    unsigned char buffer[512];
+    size_t actual;
+    if (bytes>sizeof(buffer) || !token || !slice_user_access(address,(size_t)bytes,true) ||
+        !kfile_cached_read(owner,token,buffer,(size_t)bytes,f->x[3],positioned,&actual)) { goto brokered; }
+    copy((void *)(uintptr_t)address,buffer,actual);
+    f->x[0]=actual;
+    return kind;
+brokered:
+    ++slice->local_brokered;
+    return 0;
+}
 static unsigned slice_string_syscall(struct smp_user_slice *slice,struct exception_frame *f)
 {
     if (f->vector!=8 || (f->esr>>26)!=0x15 || (f->esr&0xffff) || !slice->args || !slice->cwd) { return 0; }
@@ -2846,6 +2887,7 @@ bool process_slice_syscall(struct smp_user_slice *slice,struct exception_frame *
     if (!kind) { kind=slice_string_syscall(slice,f); }
     if (!kind) {
         unsigned local=slice_local_syscall(slice,f);
+        if (!local) { local=slice_file_syscall(slice,f); }
         if (!local) { return false; }
         slice->local_mask|=local;
         ++slice->local_calls;
@@ -4158,7 +4200,7 @@ static void run_remote(unsigned workers,uint64_t flags)
                 .thread_pointer=p->thread_pointer,.quantum=(hz*p->quantum_ticks+99)/100,
                 .pid=process_pid(p),.counter_hz=hz,.argc=p->args.count,.permissions=p->permissions,
                 .fp=&p->fp,.fp_used=p->fp_used,.args=&p->args,.cwd=p->cwd,.environment=&p->environment,
-                .memory=&memory[count],.pressure=&pressure[count]};
+                .memory=&memory[count],.pressure=&pressure[count],.process=p};
             slots[count++]=slot;
             selected|=1u<<slot;
         }

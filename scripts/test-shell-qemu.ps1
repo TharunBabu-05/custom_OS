@@ -5,7 +5,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
       [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
-      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial)
+      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -1502,6 +1502,34 @@ if ($ProcessPolicy) {
     if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Delivery changed' }
     return
 }
+if ($WorkerBootReads) {
+    foreach ($cache in @('nc','wb-user')) {
+        $name="worker-boot-reads-$cache"
+        $disk=Join-Path $ProjectRoot ('build/usb-tests/'+$name+'-'+[guid]::NewGuid().ToString('N')+'.img')
+        Copy-Item -LiteralPath $source -Destination $disk
+        try {
+            $job='bgio 8 /boot/FORKCHK.ELF - /boot/FDNUM.ELF bootio'
+            $pass='PASS: warm boot reads, descriptor cursors and cross-page buffers.'
+            Session $disk $name 'cortex-a76' 'on' @(
+                'exit',@{Text='smpstart';Delay=1200},'smpirq on','appshell',
+                "$job; $job",$job,@{Text='waitall';Delay=4300},'exit',
+                'smpirq off','smpstop','fileinfo','storagetest','datacheck','pwd','halt'
+            ) @('Secondary SGI routes ready.','Secondary CPU stacks released.',
+                $pass,'Open files: 0/16','PASS: read-only storage','matches_mounted=yes'
+            ) 2 "ouros.startup=shell ouros.cache=$cache" $false $false $false 4 $false 10
+            $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+            $worker=[regex]::Match($log,'worker_local_mask=0x([0-9a-f]+) worker_local_calls=(\d+) worker_local_brokered=(\d+)')
+            if (!$worker.Success -or ([Convert]::ToUInt32($worker.Groups[1].Value,16) -band 0xf8) -ne 0xf8 -or
+                [int]$worker.Groups[2].Value -lt 5 -or ![int]$worker.Groups[3].Value -or
+                [regex]::Matches($log,[regex]::Escape($pass)).Count -ne 3 -or
+                [regex]::Matches($log,'(?m)^job pid=\d+ exit=0\r?$').Count -ne 3 -or
+                (Get-FileHash -LiteralPath $disk).Hash -ne $original) {
+                throw "$name cache hit, fallback, cursor or disk results differ"
+            }
+        } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
+    }
+    return
+}
 if ($WorkerKernel) {
     $name='worker-kernel'
     $disk=Join-Path $ProjectRoot ('build/usb-tests/'+$name+'-'+[guid]::NewGuid().ToString('N')+'.img')
@@ -1518,14 +1546,16 @@ if ($WorkerKernel) {
             'Worker IRQ test requires a running timer and a routed secondary CPU.',
             'PASS: worker SPI acknowledged and route restored.',
             'PASS: local environment and heap diagnostics, cross-page buffers and checked fallback.',
-            'worker_local_mask=0x0000000000000007','Open files: 0/16','PASS: read-only storage',
+            'worker_local_mask=','Open files: 0/16','PASS: read-only storage',
             'matches_mounted=yes') 2 'ouros.startup=shell' $false $false $false 4 $false 10
         $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
         $claims=[regex]::Matches($log,'(?m)^(?:owner=[^\r\n]+\r?\n)+Resource claims: \d+/16\r?$')
+        $worker=[regex]::Match($log,'worker_local_mask=0x([0-9a-f]+)')
         if ([regex]::Matches($log,'PASS: worker SPI acknowledged').Count -ne 3 -or
             $log -notmatch 'Worker SPI edge cpu=0x1 .*target=0x0+2 received=1 errors=0 timer_delta=[1-9]' -or
             $log -notmatch 'Worker SPI level cpu=0x2 .*target=0x0+4 received=1 errors=0 timer_delta=[1-9]' -or
             $log -notmatch 'Worker SPI edge cpu=0x3 .*target=0x0+8 received=1 errors=0 timer_delta=[1-9]' -or
+            !$worker.Success -or ([Convert]::ToUInt32($worker.Groups[1].Value,16) -band 7) -ne 7 -or
             $log -notmatch 'worker_local_calls=[1-9]\d* worker_local_brokered=[1-9]\d*' -or
             [regex]::Matches($log,'PASS: local environment and heap diagnostics').Count -ne 3 -or
             [regex]::Matches($log,'job pid=\d+ exit=0').Count -ne 3 -or

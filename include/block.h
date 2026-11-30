@@ -24,6 +24,9 @@ struct block_device {
 };
 enum block_result block_read(const struct block_device *device,uint64_t lba,void *sector);
 enum block_result block_read_window(const struct block_device *device,uint64_t lba,void *sector,unsigned contiguous);
+/* Read a resident clean sector without transport calls or cache mutation.
+ * The owner must keep the cache frozen until all readers have returned. */
+bool block_cache_peek(const struct block_device *,uint64_t lba,void *buffer);
 enum block_result block_write(const struct block_device *device,uint64_t lba,const void *sector);
 enum block_result block_flush(const struct block_device *device);
 /* A boot-CPU transaction may queue dirty sectors across several pages.

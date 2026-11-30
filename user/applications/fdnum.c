@@ -171,6 +171,44 @@ static int tcp_server(void)
 }
 static bool match(const char *a,const char *b)
 { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
+static bool bytes_equal(const unsigned char *left,const unsigned char *right,size_t count)
+{
+    for (size_t i=0;i<count;++i) { if (left[i]!=right[i]) { return false; } }
+    return true;
+}
+static int boot_reads(void)
+{
+    static const char path[]="/boot/FORKCHK.ELF";
+    int64_t token=uos_open(path,UOS_READ);
+    int64_t fd=uos_nfd_open(path,UOS_READ),address=uos_alloc_pages(2);
+    if (token<=0 || fd<3 || address<=0) { return 37; }
+    uint64_t handle=(uint64_t)token;
+    unsigned char *split=(void *)(uintptr_t)(address+4094);
+    unsigned char sample[16],expected[16],boundary[16];
+    if (uos_pread(handle,boundary,sizeof(boundary),507)!=sizeof(boundary)) { return 38; }
+    for (unsigned i=0;i<24;++i) {
+        unsigned offset=i*sizeof(expected);
+        struct uos_file_info stat;
+        if (uos_pread(handle,expected,sizeof(expected),offset)!=sizeof(expected) ||
+            uos_pread(handle,split,sizeof(boundary),507)!=sizeof(boundary) ||
+            !bytes_equal(split,boundary,sizeof(boundary)) ||
+            uos_read(handle,split,sizeof(expected))!=sizeof(expected) ||
+            !bytes_equal(split,expected,sizeof(expected)) ||
+            uos_nfd_read((unsigned)fd,split,sizeof(expected))!=sizeof(expected) ||
+            !bytes_equal(split,expected,sizeof(expected)) ||
+            uos_stdin(sample,sizeof(sample))!=sizeof(sample) ||
+            !bytes_equal(sample,expected,sizeof(sample)) ||
+            uos_fstat(handle,&stat) || stat.offset!=offset+sizeof(expected) ||
+            uos_sleep_ms(75)) { return 39; }
+    }
+    if (uos_pread(handle,0,1,0)!=UOS_EFAULT ||
+        uos_pread(handle,sample,sizeof(sample),UINT64_MAX)!=0 ||
+        uos_close(handle) || uos_nfd_close((unsigned)fd) || uos_free_pages((void *)(uintptr_t)address)) {
+        return 40;
+    }
+    uos_puts("PASS: warm boot reads, descriptor cursors and cross-page buffers.\n");
+    return 0;
+}
 int app_main(void)
 {
     if (uos_argc()==1) { return files(); }
@@ -186,6 +224,7 @@ int app_main(void)
     if (match(mode,"udp")) { return udp(); }
     if (match(mode,"tcp")) { return tcp(); }
     if (match(mode,"tcp-server")) { return tcp_server(); }
+    if (match(mode,"bootio")) { return boot_reads(); }
     uos_puts(program);
     return 26;
 }

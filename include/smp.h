@@ -15,6 +15,7 @@ struct app_args;
 struct app_environment;
 struct uos_memory_info;
 struct uos_memory_pressure;
+struct process;
 
 static inline struct smp_worker *smp_current_worker(void)
 {
@@ -53,6 +54,7 @@ struct smp_user_slice {
     const char *cwd;
     const struct uos_memory_info *memory;
     const struct uos_memory_pressure *pressure;
+    const struct process *process;
     unsigned local_mask;
     uint64_t local_calls,local_brokered;
     bool irq_ok;

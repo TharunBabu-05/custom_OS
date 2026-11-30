@@ -1,8 +1,7 @@
 #include "block.h"
 
-/* Boot CPU only, like the transports underneath it. One backing page can
- * remember any subset of its eight sectors without reading outside the
- * requested contiguous window. */
+/* The boot CPU owns the cache and transports. EL0 slices may only peek at
+ * published clean sectors, with the writer quiesced for the whole round. */
 enum { SECTOR_BYTES=512, SECTORS_PER_PAGE=BLOCK_CACHE_PAGE_BYTES/SECTOR_BYTES };
 static struct cache_page {
     enum block_result (*read)(void *,uint64_t,unsigned char *);
@@ -52,6 +51,15 @@ static struct cache_page *cache_find(const struct block_device *device,uint64_t 
 
 static unsigned char *sector_data(const struct cache_page *page,uint64_t lba)
 { return backing+(size_t)(page-cache)*BLOCK_CACHE_PAGE_BYTES+sector_slot(lba)*SECTOR_BYTES; }
+bool block_cache_peek(const struct block_device *device,uint64_t lba,void *buffer)
+{
+    if (!device || !device->read || !device->cached || device->check_media ||
+        !buffer || !backing || lba>=device->sectors) { return false; }
+    const struct cache_page *page=cache_find(device,lba);
+    if (!page) { return false; }
+    copy_sector(buffer,sector_data(page,lba));
+    return true;
+}
 
 void block_cache_reset(void)
 {

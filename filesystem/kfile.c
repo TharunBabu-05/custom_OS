@@ -3,10 +3,13 @@
 #include "kfile.h"
 #include "vfs.h"
 #include "console.h"
+#include "heap.h"
 struct description {
     uint32_t offset,length;
     unsigned flags,refs;
     char path[RAMFS_PATH_MAX];
+    struct fat32_read_plan *plan;
+    bool plan_attempted;
 };
 struct descriptor {
     uint64_t owner,token;
@@ -48,7 +51,10 @@ static uint64_t install(unsigned slot,uint64_t owner,struct description *file,un
 }
 static void close_descriptor(struct descriptor *fd)
 {
-    if (!--fd->file->refs) { wipe(fd->file,sizeof(*fd->file)); }
+    if (!--fd->file->refs) {
+        (void)kfree(fd->file->plan);
+        wipe(fd->file,sizeof(*fd->file));
+    }
     wipe(fd,sizeof(*fd));
 }
 static struct kfile_status status_of(const struct descriptor *fd)
@@ -116,6 +122,15 @@ enum fs_result kfile_open(uint64_t owner,const char *cwd,const char *path,unsign
 out:
     operating=false;return r;
 }
+static void index_boot_file(struct description *f)
+{
+    if (f->plan_attempted || !vfs_on_boot(f->path)) { return; }
+    f->plan_attempted=true;
+    struct fat32_read_plan *plan=kmalloc(sizeof(*plan));
+    if (!plan) { return; }
+    if (vfs_boot_plan(f->path,plan)==FS_OK && plan->bytes==f->length) { f->plan=plan; }
+    else { (void)kfree(plan); }
+}
 static enum fs_result read_at(uint64_t owner,uint64_t handle,void *buffer,size_t capacity,
                               uint64_t offset,bool positioned,size_t *count)
 {
@@ -126,7 +141,11 @@ static enum fs_result read_at(uint64_t owner,uint64_t handle,void *buffer,size_t
     if (!positioned) { offset=f->offset; }
     if (!capacity || offset>=f->length) { return FS_OK; }
     size_t n=f->length-(size_t)offset;if (n>capacity) { n=capacity; }size_t actual=0;
-    operating=true;enum fs_result r=vfs_read(f->path,(size_t)offset,buffer,n,&actual);operating=false;
+    operating=true;
+    index_boot_file(f);
+    enum fs_result r=f->plan ? fat32_plan_read(f->plan,(uint32_t)offset,buffer,n,&actual,false) :
+        vfs_read(f->path,(uint32_t)offset,buffer,n,&actual);
+    operating=false;
     /* Pinned length and backend contracts require an exact read before EOF.
      * Unexpected shortening must not silently advance the application's cursor. */
     if (r!=FS_OK) { return r; }if (actual!=n) { return FS_IO; }
@@ -137,6 +156,22 @@ enum fs_result kfile_read(uint64_t owner,uint64_t handle,void *buffer,size_t cap
 { return read_at(owner,handle,buffer,capacity,0,false,count); }
 enum fs_result kfile_pread(uint64_t owner,uint64_t handle,void *buffer,size_t capacity,uint64_t offset,size_t *count)
 { return read_at(owner,handle,buffer,capacity,offset,true,count); }
+bool kfile_cached_read(uint64_t owner,uint64_t handle,void *buffer,size_t capacity,
+                       uint64_t offset,bool positioned,size_t *count)
+{
+    if (!count || (!buffer && capacity)) { return false; }
+    *count=0;
+    if (operating) { return false; }
+    const struct descriptor *fd=lookup(owner,handle);
+    if (!fd || !(fd->flags&KFILE_READ)) { return false; }
+    struct description *file=fd->file;
+    if (!file->plan || (!positioned && file->refs!=1)) { return false; }
+    if (!positioned) { offset=file->offset; }
+    if (offset>=file->length || !capacity) { return true; }
+    if (fat32_plan_read(file->plan,(uint32_t)offset,buffer,capacity,count,true)!=FS_OK) { return false; }
+    if (!positioned) { file->offset+=(uint32_t)*count; }
+    return true;
+}
 
 /* The caller holds the write lease and has checked the final length. Only
  * advance the cached length after the filesystem publishes the new bytes. */

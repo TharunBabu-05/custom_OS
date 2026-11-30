@@ -333,3 +333,22 @@ lookup, `0x2` for heap info and `0x4` for heap pressure.
 calls and the calls handed back by secondary CPUs. `ENVCHK.ELF local`
 exercises these operations, including a cross-page output and bad-pointer
 fallback.
+
+### Worker-local boot file reads
+
+The boot CPU validates the FAT32 chain on the first nonempty read and keeps
+the resulting sector index with the open file description. During an EL0
+round the boot cache is stable. A worker can copy resident sectors without
+updating the cache or touching the storage controller. The index is released
+with the last descriptor that refers to it.
+
+`worker_local_mask` adds `0x8` for `read`, `0x10` for `pread`, `0x20` for
+numbered descriptor reads, `0x40` for stdin redirected from a boot file and
+`0x80` for `fstat`. Positioned reads leave shared cursors alone. Sequential
+reads that share a cursor, cold reads, media-checked devices and buffers
+requiring fault handling return to the boot CPU. Worker reads stage the
+whole request before publishing bytes to EL0.
+
+The `WorkerBootReads` QEMU suite checks all five paths with both `nc` and
+`wb-user`, including a cross-page buffer, an error fallback, descriptor
+cleanup and unchanged disk contents.

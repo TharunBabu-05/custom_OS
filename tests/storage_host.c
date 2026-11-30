@@ -21,6 +21,7 @@ static enum block_result disk_read(void *context,uint64_t lba,unsigned char *sec
     memcpy(sector,image+lba*512,512); return BLOCK_OK;
 }
 static struct block_device disk;
+static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char arena[BLOCK_CACHE_BACKING_PAGES*BLOCK_CACHE_PAGE_BYTES];
 _Alignas(4096) static unsigned char pages[32][4096]; static bool allocated[32];
 struct page_stats pages_stats(void) { return (struct page_stats){.ready=true}; }
 bool page_alloc(uint64_t *physical)
@@ -105,6 +106,19 @@ static void fat_tests(void)
     uint64_t indexed_before=reads;
     assert(fat32_file_read(&opened,500,data,40,&n)==FS_OK && n==40 && reads-indexed_before==2);
     for (unsigned i=0;i<40;++i) { assert(data[i]==(i<12 ? 'A' : 'B')); }
+    v.device.cached=true;
+    struct fat32_read_plan plan;
+    assert(fat32_plan_open(&v,"/testdir/frag.txt",&plan)==FS_OK);
+    assert(plan.bytes==700 && plan.lba[1]==plan.lba[0]+2);
+    assert(fat32_plan_read(&plan,500,data,12,&n,false)==FS_OK && n==12);
+    indexed_before=reads;
+    assert(fat32_plan_read(&plan,500,data,40,&n,true)==FS_NOT_READY && !n && reads==indexed_before);
+    assert(fat32_plan_read(&plan,500,data,40,&n,false)==FS_OK && n==40 && reads==indexed_before+1);
+    indexed_before=reads;
+    assert(fat32_plan_read(&plan,500,data,40,&n,true)==FS_OK && n==40 && reads==indexed_before);
+    for (unsigned i=0;i<40;++i) { assert(data[i]==(i<12 ? 'A' : 'B')); }
+    v.device.cached=false;
+    block_cache_reset();
     fat_set(&v,c1,c1); assert(fat32_read(&v,&e,0,data,700,&n)==FS_CORRUPT);
     assert(fat32_open(&v,"/testdir/frag.txt",&opened)==FS_CORRUPT && !opened.ready);
     fat_set(&v,c1,0x0fffffff); assert(fat32_read(&v,&e,0,data,700,&n)==FS_CORRUPT);
@@ -171,8 +185,7 @@ static void mock_init(struct mock *m)
 }
 static void sdhci_tests(void)
 {
-    static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char arena[BLOCK_CACHE_BACKING_PAGES*BLOCK_CACHE_PAGE_BYTES];
-    assert(block_cache_init(arena,sizeof(arena)));
+    block_cache_reset();
     struct mock m; mock_init(&m); struct sdhci_host host; struct block_device dev;
     struct sdhci_io io={mock_read,mock_write,mock_time,&m,100};
     m.regs[36/4]|=1u<<17;
@@ -460,5 +473,6 @@ int main(int argc,char **argv)
     long n=ftell(f); assert(n==134217728); rewind(f); image_size=(size_t)n;
     image=malloc(image_size); assert(image && fread(image,1,image_size,f)==image_size); fclose(f);
     disk=(struct block_device){.name="host-image",.sectors=image_size/512,.capacity_known=true,.read=disk_read};
+    assert(block_cache_init(arena,sizeof(arena)));
     fat_tests(); sdhci_tests(); cold_tests(); property_tests(); free(image); return 0;
 }

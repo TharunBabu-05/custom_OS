@@ -16,6 +16,7 @@ bool vfs_boot_mounted(void);
 bool vfs_on_boot(const char *canonical);
 bool vfs_on_extents(const char *canonical);
 enum fs_result vfs_boot_open(const char *absolute,struct fat32_file *file);
+enum fs_result vfs_boot_plan(const char *absolute,struct fat32_read_plan *);
 void vfs_boot_info(void);
 enum fs_result vfs_resolve(const char *cwd,const char *path,char *absolute,bool *directory);
 enum fs_result vfs_list(const char *absolute,ramfs_emit emit,void *context);
