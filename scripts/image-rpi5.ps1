@@ -7,6 +7,7 @@ param([ValidateSet('debug','header')][string]$Console = 'debug',[ValidateSet(1,2
 . "$PSScriptRoot/rpi5-profile.ps1"
 . "$PSScriptRoot/disk-image-backups.ps1"
 $extentVolume=$DataVersion -eq 6
+$bootLabel=if ($extentVolume -and $SpareRecoveryTest) { 'OUROSV6CUT' } else { 'OUROSBOOT' }
 if ($SpareRecoveryTest -and $DataVersion -notin 5,6) { throw 'SpareRecoveryTest requires v5 or v6' }
 if ($PSBoundParameters.ContainsKey('DataSizeGiB') -and !$extentVolume) { throw 'DataSizeGiB requires v6' }
 if ($extentVolume -and $SpareRecoveryTest -and $DataBackup) { throw 'The v6 spare recovery fixture uses its own v4 archive' }
@@ -187,7 +188,7 @@ try {
     Put32 $boot 28 $start; Put32 $boot 32 $total; Put32 $boot 36 $fatSectors
     Put32 $boot 44 2; Put16 $boot 48 1; Put16 $boot 50 6
     $boot[64]=0x80; $boot[66]=0x29; Put32 $boot 67 0x4f555235
-    PutText $boot 71 'OUROSBOOT  '; PutText $boot 82 'FAT32   '
+    PutText $boot 71 ($bootLabel.PadRight(11)); PutText $boot 82 'FAT32   '
     $boot[90]=0xeb; $boot[91]=0xfe # x86 loop, irrelevant to Pi firmware.
     $boot[510]=0x55; $boot[511]=0xaa
     WriteAt ($start*$sector) $boot
@@ -199,7 +200,7 @@ try {
         Put32 $fat ((2+$i)*4) $value
     }
     $directory=New-Object byte[] ($rootClusters*512)
-    PutText $directory 0 'OUROSBOOT  '; $directory[11]=8
+    PutText $directory 0 ($bootLabel.PadRight(11)); $directory[11]=8
     $nextCluster=2+$rootClusters; $slot=1
     $records=@()
     foreach ($entry in $entries) {
@@ -257,6 +258,7 @@ $manifest=[ordered]@{board='Raspberry Pi 5 Model B';status='EXPERIMENTAL';
 if ($extentVolume) {
     $manifest.data_entries=@()
     $manifest.spare_recovery_test=[bool]$SpareRecoveryTest
+    $manifest.boot_label=$bootLabel
     if ($expectedData) {
         $manifest.data_entries=@($expectedData.Entries | Select-Object Path,Directory,Bytes,SHA256)
         $manifest.data_source_version=$expectedData.Version

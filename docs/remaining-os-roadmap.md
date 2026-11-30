@@ -347,8 +347,11 @@ diagnostics through `datacheck`. The opt-in writer publishes copy-on-write
 updates through the checkpoint ring. Native interruption tests and QEMU
 exercise recovery, read-only enforcement, and interoperability with the
 host tooling. The Pi image builder can create a spare recovery image
-seeded from a v4 archive. Physical v6 recovery testing and deferred page
-write-back remain open. [Pi v6 spare-media acceptance](storage-apps.md#pi-v6-spare-media-acceptance)
+seeded from a v4 archive. Physical v6 recovery testing remains open.
+The transaction cache now queues four dirty pages and batches adjacent
+sectors across page boundaries. Deferred file-level write-back remains
+open. [Pi v6 spare-media acceptance](storage-apps.md#pi-v6-spare-media-acceptance) ·
+[Transaction write cache](storage-apps.md#transaction-write-cache)
 
 ### Engineering constraints
 

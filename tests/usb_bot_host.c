@@ -193,15 +193,37 @@ int main(void)
         assert(m.saved[0]==1 && m.saved[512]==9 && m.saved[1024]==3);
         struct block_cache_stats after=block_cache_stats();
         assert(after.write_batches==before.write_batches+1 && after.write_sectors==before.write_sectors+3);
-        assert(block_stage_write(&device,23,sector)==BLOCK_OK && m.writes==1);
-        assert(block_stage_write(&device,24,sector)==BLOCK_OK && m.writes==2 && m.flushes==1);
-        block_discard_staged(&device);
+        memset(sector,23,512);
+        assert(block_stage_write(&device,23,sector)==BLOCK_OK);
+        memset(sector,24,512);
+        assert(block_stage_write(&device,24,sector)==BLOCK_OK);
+        memset(sector,25,512);
+        assert(block_stage_write(&device,25,sector)==BLOCK_OK && m.writes==1 && m.flushes==1);
+        after=block_cache_stats();
+        assert(after.dirty_pages==2 && after.dirty_sectors==3);
+        assert(block_flush(&reader)==BLOCK_NOT_READY && m.writes==1 && m.flushes==1);
         assert(block_flush(&device)==BLOCK_OK && m.writes==2 && m.flushes==2);
-        assert(block_stage_write(&device,25,sector)==BLOCK_OK);
-        m.mode=20;
-        assert(block_flush(&device)==BLOCK_TIMEOUT && m.writes==3 && m.flushes==2);
+        assert(m.saved[0]==23 && m.saved[512]==24 && m.saved[1024]==25);
+
+        for (unsigned i=0;i<BLOCK_WRITE_CACHE_PAGES;++i) {
+            memset(sector,40+(int)i,512);
+            assert(block_stage_write(&device,40+16*i,sector)==BLOCK_OK && m.writes==2);
+        }
+        after=block_cache_stats();
+        assert(after.dirty_pages==BLOCK_WRITE_CACHE_PAGES && after.peak_dirty_pages==BLOCK_WRITE_CACHE_PAGES);
+        assert(block_stage_write(&device,112,sector)==BLOCK_OK && m.writes==3 && m.flushes==2);
+        assert(m.saved[0]==40 && block_cache_stats().dirty_pages==BLOCK_WRITE_CACHE_PAGES);
+        block_discard_staged(&reader);
+        assert(block_cache_stats().dirty_pages==BLOCK_WRITE_CACHE_PAGES);
         block_discard_staged(&device);
-        puts("PASS: ordered stage drainage, multi-sector BOT WRITE10, overwrite coalescing, cache invalidation and discard.");
+        assert(block_flush(&device)==BLOCK_OK && m.writes==3 && m.flushes==3 && !block_cache_stats().dirty_pages);
+        assert(block_stage_write(&device,25,sector)==BLOCK_OK);
+        assert(block_stage_write(&device,48,sector)==BLOCK_OK);
+        m.mode=20;
+        assert(block_flush(&device)==BLOCK_TIMEOUT && m.writes==4 && m.flushes==3 && block_cache_stats().dirty_pages==2);
+        block_discard_staged(&device);
+        assert(!block_cache_stats().dirty_pages && !block_cache_stats().dirty_sectors);
+        puts("PASS: dirty-page queue, cross-page USB batching, ordered eviction, ownership, cache invalidation and discard.");
     }
     for (unsigned mode=19;mode<=27;++mode) {
         struct mock m={.mode=mode};struct usb_bot_io io={.transfer=transport,.context=&m};assert(usb_bot_attach(&bot,&io,&device));

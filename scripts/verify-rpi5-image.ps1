@@ -79,6 +79,10 @@ try {
     }
     Require ((U32 $mbr 486) -eq 0 -and (U32 $mbr 502) -eq 0) 'Unexpected extra partitions'
     $boot=ReadAt ([long]$start*512) 512
+    $bootLabel=if ($expected.PSObject.Properties['boot_label']) { [string]$expected.boot_label } else { 'OUROSBOOT' }
+    Require ($bootLabel -cin 'OUROSBOOT','OUROSV6CUT' -and
+        ($bootLabel -cne 'OUROSV6CUT' -or ($extentVolume -and $expected.spare_recovery_test)) -and
+        [Text.Encoding]::ASCII.GetString($boot,71,11) -ceq $bootLabel.PadRight(11)) 'Boot volume label mismatch'
     $reserved=U16 $boot 14; $fatSectors=U32 $boot 36
     Require ((U16 $boot 11) -eq 512 -and $boot[13] -eq 1 -and $boot[16] -eq 2 -and
         $reserved -eq 32 -and $fatSectors -eq 2048 -and (U32 $boot 32) -eq $total -and
@@ -123,7 +127,7 @@ try {
         $block=ReadAt (([long]$dataLba+$rootChain[$i]-2)*512) 512
         [Buffer]::BlockCopy($block,0,$directory,$i*512,512)
     }
-    Require ([Text.Encoding]::ASCII.GetString($directory,0,11) -ceq 'OUROSBOOT  ' -and $directory[11] -eq 8 -and
+    Require ([Text.Encoding]::ASCII.GetString($directory,0,11) -ceq $bootLabel.PadRight(11) -and $directory[11] -eq 8 -and
         (U16 $directory 20) -eq 0 -and (U16 $directory 26) -eq 0 -and (U32 $directory 28) -eq 0) 'Invalid root volume label'
     $manifestFiles=@{}
     foreach ($record in $expected.files) {

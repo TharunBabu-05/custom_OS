@@ -26,18 +26,22 @@ enum block_result block_read(const struct block_device *device,uint64_t lba,void
 enum block_result block_read_window(const struct block_device *device,uint64_t lba,void *sector,unsigned contiguous);
 enum block_result block_write(const struct block_device *device,uint64_t lba,const void *sector);
 enum block_result block_flush(const struct block_device *device);
-/* A boot-CPU transaction may stage writes between explicit barriers.
- * Call block_flush before readback and discard the stage on transaction failure. */
+/* A boot-CPU transaction may queue dirty sectors across several pages.
+ * Reads see the transport. Flush before readback and discard pending sectors
+ * on transaction failure. A full queue may issue writes before the barrier. */
 enum block_result block_stage_write(const struct block_device *device,uint64_t lba,const void *sector);
 void block_discard_staged(const struct block_device *device);
 const char *block_error(enum block_result result);
-enum { BLOCK_CACHE_PAGE_BYTES=4096,BLOCK_CACHE_PAGES=8,BLOCK_CACHE_BACKING_PAGES=BLOCK_CACHE_PAGES+1 };
+enum {
+    BLOCK_CACHE_PAGE_BYTES=4096,BLOCK_CACHE_PAGES=8,BLOCK_WRITE_CACHE_PAGES=4,
+    BLOCK_CACHE_BACKING_PAGES=BLOCK_CACHE_PAGES+BLOCK_WRITE_CACHE_PAGES
+};
 /* The boot CPU supplies kernel-owned RAM for the lifetime of the cache. */
 bool block_cache_init(void *arena,size_t bytes);
 /* Shared page LRU with sector validity. Writes invalidate overlapping data. */
 struct block_cache_stats {
     uint64_t hits,misses,evictions,read_ahead_batches,read_ahead_sectors,write_batches,write_sectors;
-    unsigned capacity,valid,pages;
+    unsigned capacity,valid,pages,dirty_pages,dirty_sectors,peak_dirty_pages;
 };
 void block_cache_reset(void);
 void block_cache_invalidate(const struct block_device *,uint64_t first,uint64_t sectors);

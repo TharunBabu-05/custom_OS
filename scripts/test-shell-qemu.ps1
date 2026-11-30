@@ -138,14 +138,14 @@ if ($ExtentsV6 -or $ExtentsV6Write) {
                 'mv /data/work/note /data/work/renamed','cat /data/work/renamed',
                 'write /data/work/staged beta','replace /data/work/staged /data/work/renamed',
                 'cat /data/work/renamed','touch /data/work/gone','rm /data/work/gone',
-                'mkdir /data/empty','rmdir /data/empty','sync','datacheck','pwd','fileinfo','halt')
+                'mkdir /data/empty','rmdir /data/empty','sync','datacheck','storageinfo','pwd','fileinfo','halt')
             Session $disk 'v6-write' 'cortex-a76' 'on' $actions @(
                 '/data: OurOS extents v6 writable; nodes=44 max_write_bytes=1048576',
                 'Opened handle=16','File offset=5','Written bytes=5','alpha-tail',
                 "beta`r`n",'Data cache flushed','Mounted /data checkpoint=3 generation=12',
                 'checkpoint=0 status=valid generation=9','checkpoint=1 status=valid generation=10',
                 'checkpoint=2 status=valid generation=11','checkpoint=3 status=valid generation=12 matches_mounted=yes',
-                'Open files: 0/16'
+                'dirty_pages=0 dirty_sectors=0 peak_dirty_pages=4','Open files: 0/16'
             ) 0 '' $false $false
             $actions=$mount+@('datawrite on','cat /data/work/renamed','stat /data/docs/large','ls /data/work','datacheck','pwd','halt')
             Session $disk 'v6-write-reopen' 'cortex-a76' 'on' $actions @(

@@ -103,7 +103,7 @@ payload and index, then stops before publishing the commit header.
 `image-rpi5.ps1 -Console header -DataVersion 6 -SpareRecoveryTest` builds
 a sparse bootable disk image with a 2 GiB v6 data partition. The builder
 imports the included v4 archive into generation 1 and places `CUTTEST.TAG`
-on the FAT32 boot partition. Its verifier compares every imported path and
+on the FAT32 boot volume labeled `OUROSV6CUT`. Its verifier compares every imported path and
 content hash against the archive and extracts the boot files independently.
 For a normal v6 image, omit `-SpareRecoveryTest`. An optional `-DataBackup`
 supplies a verified v4 or v5 archive for the initial checkpoint.
@@ -111,6 +111,9 @@ supplies a verified v4 or v5 archive for the initial checkpoint.
 The build prints the exact image path. Flash it only to a designated
 spare drive because a full image replaces both partitions. Use the
 Windows host tool to inspect the v6 partition in the regular image file.
+Windows shows the `OUROSV6CUT` label after flashing and mounting the
+spare's FAT32 partition. A blank spare or a spare with an older image
+will have a different label.
 
     $build = powershell -NoProfile -ExecutionPolicy Bypass -File scripts/image-rpi5.ps1 -Console header -DataVersion 6 -SpareRecoveryTest -KeepBuildFiles
     if ($LASTEXITCODE -ne 0) { throw 'Spare image build failed' }
@@ -119,7 +122,12 @@ Windows host tool to inspect the v6 partition in the regular image file.
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Target handoff-test -KeepBuildFiles
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-shell-qemu.ps1 -ExtentsV6Cut -Image $image
 
-After booting the spare, exit the shell and run at the Pi monitor:
+After booting the spare, exit the shell and run `datainfo` at the Pi
+monitor. Continue only when it prints `/data: OurOS extents v6 read-only`.
+After initial verification, `datacheck` should show checkpoint 0 at
+generation 1, and `cat /data/cut32.txt` should print `before-cut`.
+
+    datainfo
 
     datacheck
     cat /data/restore.txt
@@ -142,7 +150,24 @@ still present. Generation 2 should contain the subsequent successful
 write. After the orderly power-off and another cold boot, use
 `datacheck` and `cat /data/after-cut` to check retention. The QEMU test
 exercises the same sequence using a scratch copy. Physical Pi acceptance
-and deferred dirty write-back remain open.
+remains open.
+
+## Transaction write cache
+
+The boot CPU allocates twelve 4 KiB pages for storage caching. Eight pages
+cache clean reads. Four pages keep dirty sectors for the active write
+transaction. Repeated writes to the same pending sector coalesce, and
+adjacent sectors can share a USB write even across a page boundary. When
+all four dirty pages are occupied, the oldest page drains to make room.
+
+Filesystem barriers drain queued writes, flush the device and then allow
+uncached verification reads. Failed transactions discard pending sectors.
+The v5 and opt-in v6 file APIs still commit synchronously. Deferred
+file-level write-back remains open.
+
+`storageinfo` reports the current dirty page and sector counts and the
+peak number of dirty pages. Native USB and filesystem tests exercise
+cross-page batching, eviction, flush failure and checkpoint recovery.
 
 ## Host v6 journal prototype
 

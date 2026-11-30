@@ -99,7 +99,16 @@ static enum block_result flush_disk(void *ctx)
     }
     return fail ? BLOCK_IO : BLOCK_OK;
 }
-static const struct block_device disk={
+static enum block_result write_batch(void *ctx,uint64_t lba,const unsigned char *bytes,unsigned count)
+{
+    assert(count>0 && count<=BLOCK_BATCH_SECTORS);
+    for (unsigned i=0;i<count;++i) {
+        enum block_result r=write_disk(ctx,lba+i,bytes+i*SECTOR);
+        if (r!=BLOCK_OK) { return r; }
+    }
+    return BLOCK_OK;
+}
+static struct block_device disk={
     .sectors=START+SECTORS,.capacity_known=true,.read=read_disk,.write=write_disk,.flush=flush_disk
 };
 static void counters(void)
@@ -261,6 +270,14 @@ int main(int argc,char **argv)
     put32(mbr+454,START);put32(mbr+458,SECTORS);
     mutation_tests();
     fault_tests();
+    static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char backing[BLOCK_CACHE_BACKING_PAGES*BLOCK_CACHE_PAGE_BYTES];
+    assert(block_cache_init(backing,sizeof(backing)));
+    disk.write_batch=write_batch;
+    fault_tests();
+    struct block_cache_stats stats=block_cache_stats();
+    assert(stats.peak_dirty_pages==BLOCK_WRITE_CACHE_PAGES && !stats.dirty_pages && !stats.dirty_sectors &&
+        stats.write_sectors>stats.write_batches);
+    puts("PASS: v6 recovery also holds with multi-page write staging and batched transport.");
     puts("PASS: v6 mount and mutation allocations returned to baseline.");
     return 0;
 }
