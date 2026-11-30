@@ -53,7 +53,7 @@ cannot be opened as files. `/boot` remains read-only, including attempts to
 create or truncate a file. An unavailable `/data` mount remains unavailable.
 The handle layer does not format or mount a disk automatically.
 
-Read access on read-only v6 extents supports the 32-bit descriptor size range.
+Read access on v6 extents supports the 32-bit descriptor size range.
 Other mounts retain the 64 KiB read limit. Writable files follow
 their mount's size limit, including 4 KiB on RAMFS and 32 KiB on extents v5.
 On v5, positioned writes, appends and truncation assemble the replacement

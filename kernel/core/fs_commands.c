@@ -78,13 +78,18 @@ move_usage:
     }
     if (*p) { console_write("fs: only one path argument is supported\n"); return true; }
     if (same(verb,"stat")) {
-        uint32_t bytes=0;enum fs_result r=dir ? FS_OK : vfs_file_size(absolute,&bytes);report(r);
+        uint64_t bytes=0;enum fs_result r=dir ? FS_OK : vfs_file_bytes(absolute,&bytes);report(r);
         if (r==FS_OK) { console_write(dir ? "type=directory bytes=" : "type=file bytes=");console_u64(bytes);console_write(" path=");console_write(absolute);console_write("\n"); }
     } else if (same(verb,"ls")) { report(vfs_list(absolute,entry,NULL));
     } else if (same(verb,"cd")) {
         if (!dir) { report(FS_NOT_DIR); }
         else { size_t i=0; do { cwd[i]=absolute[i]; } while (absolute[i++]); }
     } else if (same(verb,"cat")) {
+        if (vfs_on_extents(absolute)) {
+            uint32_t size;
+            enum fs_result r=vfs_file_size(absolute,&size);
+            if (r!=FS_OK) { report(r);return true; }
+        }
         unsigned char data[512]; uint32_t offset=0; unsigned char last='\n';
         for (;;) {
             size_t length=0; enum fs_result r=vfs_read(absolute,offset,data,sizeof(data),&length);

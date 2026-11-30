@@ -51,11 +51,11 @@ from newest to oldest until it finds a valid index and payload. Mount and
 checkpoint. Read failures abort verification. A checkpoint with inconsistent
 metadata or content permits fallback to an older complete generation.
 
-The VFS exposes v6 as read-only `/data`. Directory listing and file
-statistics report 64-bit file sizes. The existing descriptor offsets
-support streaming reads for files up to 4 GiB minus one byte. Archive export,
-the in-kernel legacy restore command, and on-device writes remain tied to
-the earlier formats. Use the host extent tool for v4/v5 archive import.
+The VFS mounts v6 as read-only `/data` by default. Directory listing and
+file statistics report 64-bit file sizes. The existing descriptor offsets
+support streaming reads for files up to 4 GiB minus one byte. Use the host
+extent tool for v4/v5 archive import. The kernel archive commands still
+serve the earlier formats.
 
 The QEMU test uses a scratch disk built from three host tool generations.
 It checks directory listing above the v5 node limit, streaming across an
@@ -66,8 +66,38 @@ virtio.
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Target handoff-test -KeepBuildFiles
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-shell-qemu.ps1 -ExtentsV6 -Image build/rpi5-header/OurOS-Pi5-header-experimental-sd.img
 
-Incremental v6 updates, dirty write-back and physical Pi v6 acceptance
-remain open.
+## Writable v6 transactions
+
+At the monitor, `datawrite on` enables synchronous updates for the mounted
+v6 partition after a successful device flush. Each reboot starts read-only.
+The writer supports file creation, replacement, positioned writes and
+truncate, directory creation and removal, and atomic file rename and
+replacement. Updated file contents are limited to 1 MiB per file. Existing
+larger files can still be read or renamed.
+
+An update reuses the extent records of unchanged files and reserves the
+payload blocks referenced by the retained checkpoints. It flushes and reads
+back the retired slot header, then writes and verifies the changed file
+and the new index in that order. The new commit header is published, flushed,
+and read back last. An I/O failure latches the write error and keeps the old
+view in memory. The next mount selects the latest complete checkpoint. An
+error during publication can leave a complete new checkpoint on disk.
+
+The native test checks drop, torn-write, and ambiguous-completion outcomes
+at each sector write and flush boundary for one update. It also checks a
+failed final header read, deliberate prepublication interruption, and a
+successful update after remount. The QEMU suite exercises the monitor and
+descriptor paths on emulated USB and rereads the result with both read-only
+virtio and the independent PowerShell inspector.
+
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-data-v6-writes.ps1
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-shell-qemu.ps1 -ExtentsV6Write -Image build/rpi5-header/OurOS-Pi5-header-experimental-sd.img
+
+The existing `datacut` spare-media guard also applies to v6. A test volume
+needs the exact boot marker described below and a `/data/cut32.txt` file
+containing `before-cut`. The command stages and verifies the replacement
+payload and index, then stops before publishing the commit header.
+Physical Pi v6 acceptance and dirty write-back remain open.
 
 ## Host v6 journal prototype
 

@@ -4,7 +4,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$Data4Backup,[switch]$Startup,[switch]$DataRecovery,[switch]$DataHistory,[switch]$StorageApps,[string]$RepositoryPin,[switch]$LongShell,[switch]$MemoryPressure,[switch]$PeripheralIrq,[switch]$Reboot,[switch]$TwoJobs,[switch]$CommandLists,[switch]$Extents,[switch]$AppLifecycle,[switch]$NetworkWorker,[switch]$UdpSockets,[switch]$TcpSockets,[switch]$TrustTime,[switch]$PinnedCert,[switch]$TlsTranscript,[switch]$PackageDownload,[string]$ExpectedTreeBackup,
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
-      [switch]$ExtentsV6)
+      [switch]$ExtentsV6,[switch]$ExtentsV6Write)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -63,12 +63,47 @@ function Session([string]$Disk,[string]$Name,[string]$Cpu,[string]$Virt,[object[
         Write-Output "PASS: $Name"
     } finally { if ($started -and !$p.HasExited) { $p.Kill();$p.WaitForExit() };$p.Dispose() }
 }
-if ($ExtentsV6) {
+if ($ExtentsV6 -or $ExtentsV6Write) {
     . "$PSScriptRoot/test-data-v6-qemu-fixture.ps1"
     $work=Get-ArtifactPath (Join-Path $ProjectRoot ('build/v6-qemu-'+[guid]::NewGuid().ToString('N'))) (Join-Path $ProjectRoot 'build')
     $null=New-Item -ItemType Directory -Path $work
     try {
         $fixture=New-ExtentDiskFixture $source $work
+        if ($ExtentsV6Write) {
+            $disk=$fixture.Disk
+            $prefix=Range-Hash $disk 0 ($fixture.DataOffset+8192)
+            $mount=@('storageinit',@{Text='datainit';Delay=2000})
+            $actions=$mount+@('datawrite on','mkdir /data/work','write /data/work/note alpha',
+                'fopen /data/work/note rw','fseek 16 0 end','fwrite 16 -tail','fclose 16',
+                'mv /data/work/note /data/work/renamed','cat /data/work/renamed',
+                'write /data/work/staged beta','replace /data/work/staged /data/work/renamed',
+                'cat /data/work/renamed','touch /data/work/gone','rm /data/work/gone',
+                'mkdir /data/empty','rmdir /data/empty','sync','datacheck','pwd','fileinfo','halt')
+            Session $disk 'v6-write' 'cortex-a76' 'on' $actions @(
+                '/data: OurOS extents v6 writable; nodes=44 max_write_bytes=1048576',
+                'Opened handle=16','File offset=5','Written bytes=5','alpha-tail',
+                "beta`r`n",'Data cache flushed','Mounted /data checkpoint=3 generation=12',
+                'checkpoint=0 status=valid generation=9','checkpoint=1 status=valid generation=10',
+                'checkpoint=2 status=valid generation=11','checkpoint=3 status=valid generation=12 matches_mounted=yes',
+                'Open files: 0/16'
+            ) 0 '' $false $false
+            $actions=$mount+@('datawrite on','cat /data/work/renamed','stat /data/docs/large','ls /data/work','datacheck','pwd','halt')
+            Session $disk 'v6-write-reopen' 'cortex-a76' 'on' $actions @(
+                '/data: OurOS extents v6 read-only; nodes=46','Data write enable failed:',
+                "beta`r`n",'type=file bytes=70003 path=/data/docs/large','f 4 renamed',
+                'checkpoint=3 status=valid generation=12 matches_mounted=yes'
+            ) 0 '' $false $true
+            if ((Range-Hash $disk 0 ($fixture.DataOffset+8192)) -ne $prefix) { throw 'Writes changed the partition table, boot files or superblocks' }
+            $readback=Read-ExtentDiskFixture $fixture $work
+            $record=$readback.Entries | Where-Object Path -CEQ 'work/renamed'
+            if ($readback.Generation -ne 12 -or $readback.ValidGenerations -ne 4 -or
+                $record.Bytes -ne 4 -or $record.SHA256 -cne 'f44e64e75f3948e9f73f8dfa94721c4ce8cbb4f265c4790c702b2d41cfbf2753') {
+                throw 'Host reader did not verify the committed kernel file'
+            }
+            if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Source boot image changed' }
+            Write-Output 'PASS: writable v6, descriptor patch, rename/replacement, ring wrap, remount and independent host readback.'
+            return
+        }
         $common=@('storageinit',@{Text='datainit';Delay=2000},'datacheck','sync','irqinit','timerstart','appshell','ls /data','ls /data/docs')
         $finish=@('exit','pwd','fileinfo','halt')
         $digest=(Get-FileHash -LiteralPath $fixture.Disk).Hash

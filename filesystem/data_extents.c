@@ -18,6 +18,9 @@ struct checkpoint {
 static uint16_t u16(const unsigned char *p) { return (uint16_t)(p[0]+((unsigned)p[1]<<8)); }
 static uint32_t u32(const unsigned char *p) { return u16(p)|((uint32_t)u16(p+2)<<16); }
 static uint64_t u64(const unsigned char *p) { return u32(p)|((uint64_t)u32(p+4)<<32); }
+static void put16(unsigned char *p,unsigned n) { p[0]=(unsigned char)n;p[1]=(unsigned char)(n>>8); }
+static void put32(unsigned char *p,uint32_t n) { put16(p,n);put16(p+2,n>>16); }
+static void put64(unsigned char *p,uint64_t n) { put32(p,(uint32_t)n);put32(p+4,(uint32_t)(n>>32)); }
 static bool zeros(const unsigned char *p,size_t bytes)
 {
     while (bytes--) { if (*p++) { return false; } }
@@ -29,11 +32,15 @@ static bool equal(const unsigned char *a,const void *b,size_t bytes)
     while (bytes--) { if (*a++!=*other++) { return false; } }
     return true;
 }
-static bool digest_ok(const void *bytes,size_t size,const unsigned char expected[32])
+static void hash_bytes(const void *bytes,size_t size,unsigned char digest[32])
 {
     struct sha256 hash;
-    unsigned char digest[32];
     sha256_init(&hash);sha256_update(&hash,bytes,size);sha256_final(&hash,digest);
+}
+static bool digest_ok(const void *bytes,size_t size,const unsigned char expected[32])
+{
+    unsigned char digest[32];
+    hash_bytes(bytes,size,digest);
     return equal(digest,expected,sizeof(digest));
 }
 static uint64_t slot_block(const struct data_extents *v,unsigned slot)
@@ -199,31 +206,35 @@ static bool valid_index(const struct data_extents *v,const struct checkpoint *c,
     }
     return true;
 }
+static enum fs_result validate_file(const struct data_extents *v,const unsigned char *p)
+{
+    if (directory(p)) { return FS_OK; }
+    unsigned char buffer[EXTENT_BLOCK];
+    struct sha256 hash;
+    sha256_init(&hash);
+    uint64_t remaining=u64(p+8);
+    const unsigned char *run=entry_runs(p);
+    for (uint32_t n=0;n<u32(p+4);++n,run+=RUN_BYTES) {
+        uint64_t block=u64(run);
+        for (unsigned b=0;b<u32(run+8);++b) {
+            enum fs_result r=sectors(v,(block+b)*SECTORS_PER_BLOCK,SECTORS_PER_BLOCK,buffer);
+            if (r!=FS_OK) { return r; }
+            unsigned bytes=remaining<sizeof(buffer) ? (unsigned)remaining : sizeof(buffer);
+            if (!zeros(buffer+bytes,sizeof(buffer)-bytes)) { return FS_CORRUPT; }
+            sha256_update(&hash,buffer,bytes);
+            remaining-=bytes;
+        }
+    }
+    unsigned char digest[32];
+    sha256_final(&hash,digest);
+    return equal(digest,p+16,sizeof(digest)) ? FS_OK : FS_CORRUPT;
+}
 static enum fs_result validate_files(const struct data_extents *v,const unsigned char *index,
                                      const uint32_t *entries,unsigned nodes)
 {
-    unsigned char buffer[EXTENT_BLOCK];
     for (unsigned i=0;i<nodes;++i) {
-        const unsigned char *p=index+entries[i];
-        if (directory(p)) { continue; }
-        struct sha256 hash;
-        sha256_init(&hash);
-        uint64_t remaining=u64(p+8);
-        const unsigned char *run=entry_runs(p);
-        for (uint32_t n=0;n<u32(p+4);++n,run+=RUN_BYTES) {
-            uint64_t block=u64(run);
-            for (unsigned b=0;b<u32(run+8);++b) {
-                enum fs_result r=sectors(v,(block+b)*SECTORS_PER_BLOCK,SECTORS_PER_BLOCK,buffer);
-                if (r!=FS_OK) { return r; }
-                unsigned bytes=remaining<sizeof(buffer) ? (unsigned)remaining : sizeof(buffer);
-                if (!zeros(buffer+bytes,sizeof(buffer)-bytes)) { return FS_CORRUPT; }
-                sha256_update(&hash,buffer,bytes);
-                remaining-=bytes;
-            }
-        }
-        unsigned char digest[32];
-        sha256_final(&hash,digest);
-        if (!equal(digest,p+16,sizeof(digest))) { return FS_CORRUPT; }
+        enum fs_result r=validate_file(v,index+entries[i]);
+        if (r!=FS_OK) { return r; }
     }
     return FS_OK;
 }
@@ -246,6 +257,7 @@ static enum fs_result verify(const struct data_extents *v,unsigned slot,const st
     if (r==FS_OK && mounted) {
         unsigned bitmap_pages=v->bitmap_bytes/EXTENT_BLOCK;
         mounted->index=c->nodes ? index : NULL;
+        mounted->index_pages=pages-bitmap_pages;
         mounted->entries=entries;mounted->nodes=c->nodes;
         mounted->slot=slot;mounted->generation=c->status.generation;
         memcpy(mounted->digest,c->digest,sizeof(mounted->digest));
@@ -264,7 +276,7 @@ enum fs_result data_extents_mount(struct data_extents *out,const struct block_de
     if (!device->read || !device->capacity_known || device->sectors<2u*SECTORS_PER_GIB) { return FS_UNSUPPORTED; }
     unsigned char mbr[SECTOR_BYTES];
     struct data_extents v={.disk=*device};
-    v.disk.cached=false;v.disk.write=NULL;v.disk.write_batch=NULL;v.disk.flush=NULL;
+    v.disk.cached=false;
     if (block_read(&v.disk,0,mbr)!=BLOCK_OK) { return FS_IO; }
     enum fs_result r=persist_data_partition(mbr,device->sectors,&v.start,&v.sectors);
     if (r!=FS_OK) { return FS_UNSUPPORTED; }
@@ -416,4 +428,395 @@ enum fs_result data_extents_read(const struct data_extents *v,const char *path,u
     if (done!=bytes) { return FS_CORRUPT; }
     *count=done;
     return FS_OK;
+}
+
+struct extent_edit {
+    const unsigned char *old,*replaced,*reuse;
+    const char *path;
+    const void *bytes;
+    uint32_t size,offset;
+    size_t count;
+    bool preserve,directory,interrupt;
+};
+
+static enum fs_result can_mutate(const struct data_extents *v)
+{
+    if (!v || !v->generation) { return FS_NOT_READY; }
+    if (v->failed) { return FS_IO; }
+    if (!v->writable) { return FS_READ_ONLY; }
+    return v->generation<INT64_MAX ? FS_OK : FS_NO_SPACE;
+}
+enum fs_result data_extents_sync(struct data_extents *v)
+{
+    if (!v || !v->generation) { return FS_NOT_READY; }
+    if (v->failed) { return FS_IO; }
+    if (!v->writable) { return FS_OK; }
+    if (block_flush(&v->disk)==BLOCK_OK) { return FS_OK; }
+    v->failed=true;v->write_phase="sync";
+    return FS_IO;
+}
+enum fs_result data_extents_enable_writes(struct data_extents *v)
+{
+    if (!v || !v->generation) { return FS_NOT_READY; }
+    if (v->failed) { return FS_IO; }
+    if (v->writable) { return FS_OK; }
+    if (!v->disk.write || !v->disk.flush) { return FS_READ_ONLY; }
+    if (block_flush(&v->disk)!=BLOCK_OK) { return FS_IO; }
+    v->writable=true;
+    return FS_OK;
+}
+
+/* A digest-consistent but damaged older payload still occupies its extents.
+ * Conservatively reserve its bitmap as well as every complete generation. */
+static enum fs_result retained_blocks(const struct data_extents *v,unsigned target,
+                                     unsigned char *occupied,unsigned char *scratch)
+{
+    bool mounted=false;
+    for (unsigned i=0;i<DATA_EXTENT_SLOTS;++i) {
+        if (i==target) { continue; }
+        struct checkpoint c={0};
+        enum fs_result r=read_checkpoint(v,i,&c);
+        if (r!=FS_OK) { return r; }
+        if (!c.status.generation) { continue; }
+        r=sectors(v,(slot_block(v,i)+1)*SECTORS_PER_BLOCK,
+                  (c.bytes+SECTOR_BYTES-1)/SECTOR_BYTES,scratch);
+        if (r!=FS_OK) { return r; }
+        if (!digest_ok(scratch,c.bytes,c.digest)) { continue; }
+        if (i==v->slot) {
+            mounted=c.status.generation==v->generation && equal(v->digest,c.digest,32);
+        }
+        for (unsigned at=0;at<v->bitmap_bytes;++at) { occupied[at]|=scratch[at]; }
+    }
+    return mounted ? FS_OK : FS_CORRUPT;
+}
+static void mark_blocks(unsigned char *map,uint32_t first,uint32_t count)
+{
+    while (count) {
+        unsigned bit=first%8,take=8-bit;
+        if (take>count) { take=count; }
+        map[first/8]|=(unsigned char)(((1u<<take)-1)<<bit);
+        first+=take;count-=take;
+    }
+}
+static uint32_t record_bytes(const unsigned char *entry)
+{ return RECORD_BYTES+u16(entry)+RUN_BYTES*u32(entry+4); }
+static void record_allocation(unsigned char *map,const unsigned char *entry,uint64_t *used)
+{
+    const unsigned char *run=entry_runs(entry);
+    for (unsigned i=0;i<u32(entry+4);++i,run+=RUN_BYTES) {
+        unsigned count=u32(run+8);
+        mark_blocks(map,(uint32_t)u64(run),count);
+        *used+=count;
+    }
+}
+static bool block_taken(const unsigned char *map,uint32_t block)
+{ return (map[block/8] & (1u<<(block%8)))!=0; }
+static enum fs_result allocate_runs(const struct data_extents *v,const unsigned char *occupied,
+                                   unsigned char *entry,unsigned char *end)
+{
+    uint32_t need=((uint32_t)u64(entry+8)+EXTENT_BLOCK-1)/EXTENT_BLOCK;
+    uint32_t at=v->first_block,limit=v->sectors/SECTORS_PER_BLOCK,runs=0;
+    unsigned char *run=entry+RECORD_BYTES+u16(entry);
+    while (need) {
+        while (at<limit && block_taken(occupied,at)) {
+            at+=at%8==0 && occupied[at/8]==0xff ? 8 : 1;
+        }
+        if (at==limit || (size_t)(end-run)<RUN_BYTES) { return FS_NO_SPACE; }
+        uint32_t first=at;
+        while (at<limit && at-first<need && !block_taken(occupied,at)) { ++at; }
+        put64(run,first);put32(run+8,at-first);
+        run+=RUN_BYTES;need-=at-first;++runs;
+    }
+    put32(entry+4,runs);
+    return FS_OK;
+}
+static enum fs_result plan_edit(const struct data_extents *v,const struct extent_edit *edit,
+                               unsigned char *body,const unsigned char *occupied,struct checkpoint *c,
+                               unsigned char **created)
+{
+    memset(body,0,v->bitmap_bytes);
+    unsigned char *index=body+v->bitmap_bytes,*at=index,*end=index+INDEX_LIMIT;
+    for (unsigned i=0;i<v->nodes;++i) {
+        const unsigned char *entry=v->index+v->entries[i];
+        if (entry==edit->old || entry==edit->replaced) { continue; }
+        unsigned bytes=record_bytes(entry);
+        memcpy(at,entry,bytes);at+=bytes;
+        record_allocation(body,entry,&c->used);
+        ++c->nodes;
+    }
+    if (edit->path) {
+        if (c->nodes==DATA_EXTENT_NODES) { return FS_NO_NODES; }
+        unsigned length=0;
+        while (edit->path[1+length]) { ++length; }
+        if ((size_t)(end-at)<RECORD_BYTES+length) { return FS_NO_SPACE; }
+        if (edit->reuse) {
+            unsigned runs=u32(edit->reuse+4);
+            if ((size_t)(end-at-RECORD_BYTES-length)<RUN_BYTES*runs) { return FS_NO_SPACE; }
+            memcpy(at,edit->reuse,RECORD_BYTES);
+            memcpy(at+RECORD_BYTES+length,entry_runs(edit->reuse),RUN_BYTES*runs);
+        } else {
+            memset(at,0,RECORD_BYTES);
+            put16(at+2,edit->directory ? 2 : 1);put64(at+8,edit->size);
+        }
+        put16(at,length);memcpy(at+RECORD_BYTES,edit->path+1,length);
+        if (!edit->reuse && !edit->directory) {
+            enum fs_result r=allocate_runs(v,occupied,at,end);
+            if (r!=FS_OK) { return r; }
+            *created=at;
+        }
+        record_allocation(body,at,&c->used);
+        at+=record_bytes(at);++c->nodes;
+    }
+    c->bytes=(uint32_t)(at-body);
+    return FS_OK;
+}
+
+static enum fs_result write_sectors(struct data_extents *v,uint64_t first,const unsigned char *bytes,unsigned count)
+{
+    if (first>=v->sectors || count>v->sectors-first) { return FS_CORRUPT; }
+    for (unsigned i=0;i<count;++i) {
+        if (block_stage_write(&v->disk,v->start+first+i,bytes+i*SECTOR_BYTES)!=BLOCK_OK) { return FS_IO; }
+    }
+    return FS_OK;
+}
+static enum fs_result readback(const struct data_extents *v,uint64_t first,const unsigned char *bytes,unsigned count)
+{
+    unsigned char buffer[EXTENT_BLOCK];
+    while (count) {
+        unsigned n=count<SECTORS_PER_BLOCK ? count : SECTORS_PER_BLOCK;
+        enum fs_result r=sectors(v,first,n,buffer);
+        if (r!=FS_OK) { return r; }
+        if (!equal(buffer,bytes,n*SECTOR_BYTES)) { return FS_CORRUPT; }
+        first+=n;count-=n;bytes+=n*SECTOR_BYTES;
+    }
+    return FS_OK;
+}
+static enum fs_result write_barrier(struct data_extents *v,uint64_t first,const unsigned char *bytes,
+                                    unsigned count)
+{
+    enum fs_result r=write_sectors(v,first,bytes,count);
+    if (r!=FS_OK) { return r; }
+    if (block_flush(&v->disk)!=BLOCK_OK) { return FS_IO; }
+    return readback(v,first,bytes,count);
+}
+static enum fs_result write_contents(struct data_extents *v,const struct extent_edit *edit,unsigned char *entry)
+{
+    unsigned char block[EXTENT_BLOCK];
+    uint32_t at=0;
+    struct sha256 hash;
+    sha256_init(&hash);
+    const unsigned char *run=entry_runs(entry);
+    for (unsigned i=0;i<u32(entry+4);++i,run+=RUN_BYTES) {
+        for (unsigned b=0;b<u32(run+8);++b) {
+            memset(block,0,sizeof(block));
+            unsigned n=edit->size-at;
+            if (n>EXTENT_BLOCK) { n=EXTENT_BLOCK; }
+            if (edit->preserve) {
+                size_t read;
+                enum fs_result r=data_extents_read(v,edit->path,at,block,n,&read);
+                if (r!=FS_OK) { return r; }
+            }
+            uint32_t first=at>edit->offset ? at : edit->offset;
+            uint32_t last=at+n,patch_end=edit->offset+(uint32_t)edit->count;
+            if (last>patch_end) { last=patch_end; }
+            if (last>first) { memcpy(block+first-at,(const unsigned char *)edit->bytes+first-edit->offset,last-first); }
+            sha256_update(&hash,block,n);
+            enum fs_result r=write_sectors(v,(u64(run)+b)*SECTORS_PER_BLOCK,block,SECTORS_PER_BLOCK);
+            if (r!=FS_OK) { return r; }
+            at+=n;
+        }
+    }
+    sha256_final(&hash,entry+16);
+    if (block_flush(&v->disk)!=BLOCK_OK) { return FS_IO; }
+    return validate_file(v,entry);
+}
+static void make_header(unsigned char header[EXTENT_BLOCK],const struct checkpoint *c,uint64_t generation)
+{
+    memset(header,0,EXTENT_BLOCK);
+    memcpy(header,"OUROSX06",8);
+    put64(header+8,generation);put32(header+16,c->bytes);put32(header+20,c->nodes);put64(header+24,c->used);
+    memcpy(header+32,c->digest,32);
+    hash_bytes(header,64,header+64);
+}
+static void adopt_edit(struct data_extents *v,uint64_t work,unsigned work_pages,uint32_t *entries,
+                       const struct checkpoint *c,unsigned target)
+{
+    if (v->index_pages) { (void)page_free_run((uintptr_t)v->index,v->index_pages); }
+    (void)kfree(v->entries);
+    unsigned map_pages=v->bitmap_bytes/EXTENT_BLOCK,used_pages=(c->bytes+EXTENT_BLOCK-1)/EXTENT_BLOCK;
+    (void)page_free_run(work,map_pages);
+    if (work_pages>used_pages) { (void)page_free_run(work+(uint64_t)used_pages*EXTENT_BLOCK,work_pages-used_pages); }
+    v->index_pages=used_pages-map_pages;
+    v->index=v->index_pages ? (const void *)(uintptr_t)(work+v->bitmap_bytes) : NULL;
+    v->entries=entries;v->nodes=c->nodes;v->slot=target;++v->generation;
+    memcpy(v->digest,c->digest,32);
+}
+static enum fs_result commit_edit(struct data_extents *v,const struct extent_edit *edit)
+{
+    unsigned map_pages=v->bitmap_bytes/EXTENT_BLOCK,work_pages=map_pages+INDEX_LIMIT/EXTENT_BLOCK;
+    unsigned target=(unsigned)(v->generation%DATA_EXTENT_SLOTS);
+    uint64_t work,map;
+    if (!page_alloc_run(work_pages,&work)) { return FS_NO_MEMORY; }
+    if (!page_alloc_run(map_pages,&map)) { (void)page_free_run(work,work_pages);return FS_NO_MEMORY; }
+    unsigned char *body=(void *)(uintptr_t)work,*occupied=(void *)(uintptr_t)map;
+    memset(occupied,0,v->bitmap_bytes);
+    uint32_t *entries=NULL;
+    unsigned char *created=NULL;
+    struct checkpoint c={0};
+    v->write_phase="retained checkpoints";
+    enum fs_result r=retained_blocks(v,target,occupied,body);
+    if (r!=FS_OK) { v->failed=true;goto out; }
+    r=plan_edit(v,edit,body,occupied,&c,&created);
+    if (r!=FS_OK) { goto out; }
+    if (c.nodes) {
+        entries=kcalloc(c.nodes,sizeof(*entries));
+        if (!entries) { r=FS_NO_MEMORY;goto out; }
+    }
+    memcpy(occupied,body,v->bitmap_bytes);
+    if (!valid_index(v,&c,occupied,body+v->bitmap_bytes,entries)) { r=FS_CORRUPT;goto out; }
+    (void)page_free_run(map,map_pages);
+    map_pages=0;
+
+    unsigned char header[EXTENT_BLOCK]={0};
+    uint64_t first=slot_block(v,target)*SECTORS_PER_BLOCK;
+    v->write_phase="retire checkpoint";
+    r=write_barrier(v,first,header,SECTORS_PER_BLOCK);
+    if (r!=FS_OK) { goto failed; }
+    v->write_phase="payload";
+    if (created) {
+        r=write_contents(v,edit,created);
+        if (r!=FS_OK) { goto failed; }
+    }
+    v->write_phase="index";
+    unsigned count=(c.bytes+SECTOR_BYTES-1)/SECTOR_BYTES;
+    memset(body+c.bytes,0,count*SECTOR_BYTES-c.bytes);
+    hash_bytes(body,c.bytes,c.digest);
+    r=write_barrier(v,first+SECTORS_PER_BLOCK,body,count);
+    if (r!=FS_OK) { goto failed; }
+    if (edit->interrupt) {
+        v->write_phase="test interruption";v->failed=true;goto out;
+    }
+    v->write_phase="publish checkpoint";
+    make_header(header,&c,v->generation+1);
+    r=write_barrier(v,first,header,SECTORS_PER_BLOCK);
+    if (r!=FS_OK) { goto failed; }
+    adopt_edit(v,work,work_pages,entries,&c,target);
+    v->write_phase=NULL;
+    return FS_OK;
+failed:
+    block_discard_staged(&v->disk);
+    v->failed=true;
+out:
+    if (map_pages) { (void)page_free_run(map,map_pages); }
+    (void)page_free_run(work,work_pages);
+    (void)kfree(entries);
+    return r;
+}
+
+static enum fs_result target_entry(const struct data_extents *v,const char *path,const unsigned char **entry)
+{
+    if (!path || path[0]!='/') { return FS_BAD_ARGUMENT; }
+    unsigned length=0;
+    while (length<=PATH_LIMIT && path[1+length]) { ++length; }
+    if (length>PATH_LIMIT) { return FS_PATH_TOO_LONG; }
+    if (!length || !valid_path((const unsigned char *)path+1,length)) { return FS_INVALID_PATH; }
+    unsigned parent=parent_length((const unsigned char *)path+1,length);
+    if (parent) {
+        bool found;
+        unsigned i=search(v->index,v->entries,v->nodes,(const unsigned char *)path+1,parent,&found);
+        if (!found) { return FS_NOT_FOUND; }
+        if (!directory(v->index+v->entries[i])) { return FS_NOT_DIR; }
+    }
+    enum fs_result r=lookup(v,path,entry);
+    if (r==FS_NOT_FOUND) { *entry=NULL;return FS_OK; }
+    return r;
+}
+static enum fs_result change_file(struct data_extents *v,struct extent_edit *edit,bool touch)
+{
+    enum fs_result r=can_mutate(v);
+    if (r!=FS_OK) { return r; }
+    r=target_entry(v,edit->path,&edit->old);
+    if (r!=FS_OK) { return r; }
+    if (edit->old && directory(edit->old)) { return FS_IS_DIR; }
+    if (edit->preserve && !edit->old) { return FS_NOT_FOUND; }
+    if (edit->preserve && edit->size) {
+        if (u64(edit->old+8)>DATA_EXTENT_WRITE_MAX) { return FS_FILE_TOO_LARGE; }
+        r=validate_file(v,edit->old);
+        if (r!=FS_OK) { v->failed=true;v->write_phase="existing payload";return r; }
+    }
+    return touch && edit->old ? FS_OK : commit_edit(v,edit);
+}
+enum fs_result data_extents_write(struct data_extents *v,const char *path,const void *bytes,size_t count,bool touch)
+{
+    if ((!bytes && count) || (touch && count)) { return FS_BAD_ARGUMENT; }
+    if (count>DATA_EXTENT_WRITE_MAX) { return FS_FILE_TOO_LARGE; }
+    struct extent_edit edit={.path=path,.bytes=bytes,.size=(uint32_t)count,.count=count};
+    return change_file(v,&edit,touch);
+}
+enum fs_result data_extents_patch(struct data_extents *v,const char *path,uint32_t size,uint32_t offset,
+                                 const void *bytes,size_t count)
+{
+    if (size>DATA_EXTENT_WRITE_MAX) { return FS_FILE_TOO_LARGE; }
+    if ((!bytes && count) || offset>size || count>size-offset) { return FS_BAD_ARGUMENT; }
+    struct extent_edit edit={.path=path,.bytes=bytes,.size=size,.offset=offset,.count=count,.preserve=true};
+    return change_file(v,&edit,false);
+}
+enum fs_result data_extents_mkdir(struct data_extents *v,const char *path)
+{
+    enum fs_result r=can_mutate(v);
+    if (r!=FS_OK) { return r; }
+    const unsigned char *entry;
+    r=target_entry(v,path,&entry);
+    if (r!=FS_OK) { return r; }
+    if (entry) { return FS_EXISTS; }
+    const struct extent_edit edit={.path=path,.directory=true};
+    return commit_edit(v,&edit);
+}
+enum fs_result data_extents_remove(struct data_extents *v,const char *path,bool is_dir)
+{
+    enum fs_result r=can_mutate(v);
+    if (r!=FS_OK) { return r; }
+    const unsigned char *entry;
+    r=lookup(v,path,&entry);
+    if (r!=FS_OK) { return r; }
+    if (!entry) { return FS_BUSY; }
+    if (is_dir!=directory(entry)) { return is_dir ? FS_NOT_DIR : FS_IS_DIR; }
+    if (is_dir) {
+        unsigned length=u16(entry);
+        for (unsigned i=0;i<v->nodes;++i) {
+            const unsigned char *p=v->index+v->entries[i],*name=entry_path(p);
+            if (u16(p)>length && name[length]=='/' && equal(name,entry_path(entry),length)) { return FS_NOT_EMPTY; }
+        }
+    }
+    const struct extent_edit edit={.old=entry};
+    return commit_edit(v,&edit);
+}
+enum fs_result data_extents_move(struct data_extents *v,const char *from,const char *to,bool replace)
+{
+    enum fs_result r=can_mutate(v);
+    if (r!=FS_OK) { return r; }
+    const unsigned char *old,*entry;
+    r=lookup(v,from,&old);
+    if (r!=FS_OK) { return r; }
+    if (!old || directory(old)) { return FS_IS_DIR; }
+    r=target_entry(v,to,&entry);
+    if (r!=FS_OK) { return r; }
+    if (entry==old) { return FS_OK; }
+    if (entry && !replace) { return FS_EXISTS; }
+    if (entry && directory(entry)) { return FS_IS_DIR; }
+    const struct extent_edit edit={.path=to,.old=old,.replaced=entry,.reuse=old};
+    return commit_edit(v,&edit);
+}
+enum fs_result data_extents_interruption_test(struct data_extents *v)
+{
+    static const char path[]="/cut32.txt",before[]="before-cut",after[]="staged-new";
+    enum fs_result r=can_mutate(v);
+    if (r!=FS_OK) { return r; }
+    char bytes[sizeof(before)];
+    size_t count;
+    r=data_extents_read(v,path,0,bytes,sizeof(bytes),&count);
+    if (r!=FS_OK) { return r; }
+    if (count!=sizeof(before)-1 || !equal((const unsigned char *)bytes,before,count)) { return FS_INVALID_PATH; }
+    struct extent_edit edit={.path=path,.bytes=after,.size=sizeof(after)-1,.count=sizeof(after)-1,.interrupt=true};
+    return change_file(v,&edit,false);
 }

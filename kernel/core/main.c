@@ -285,6 +285,7 @@ static void command(const char *line)
         console_write("fseek <handle> <signed offset> set|cur|end | fclose <handle>\n");
         console_write("datainit datainfo sync (persistent /data on the preformatted data partition)\n");
         console_write("datacheck (verify on-disk data generations)\n");
+        console_write("datawrite on (enable synchronous writes on mounted v6 storage)\n");
         console_write("datahistory /data/PATH | datarecover /data/OLD /data/NEW (v5)\n");
         console_write("heapinfo heaptest heapalloc <1..65536> heapfree <slot>\n");
         console_write("cryptotest (published vectors) rngtest (manual hardware source, no sample output)\n");

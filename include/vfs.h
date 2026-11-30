@@ -23,6 +23,7 @@ enum fs_result vfs_read(const char *absolute,uint32_t offset,void *buffer,size_t
 bool vfs_read_only(const char *absolute);
 enum fs_result vfs_prepare_write(const char *cwd,const char *path,char *absolute);
 enum fs_result vfs_mount_data(const struct block_device *device);
+enum fs_result vfs_data_enable_writes(void);
 void vfs_data_info(void);
 bool vfs_data_failed(void);
 bool vfs_data_mounted(void);

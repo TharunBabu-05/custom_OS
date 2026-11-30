@@ -129,3 +129,24 @@ function New-ExtentDiskFixture([string]$Source,[string]$Work) {
     } finally { $boot.Dispose() }
     [pscustomobject]@{Disk=$image;DataOffset=$offset;TailOffset=$offset+$last*4096;Large=$large}
 }
+
+function Read-ExtentDiskFixture($Fixture,[string]$Work) {
+    $path=Join-Path $Work 'readback.v6extents'
+    [IO.File]::Open($path,'CreateNew','Write','None').Dispose()
+    & fsutil.exe sparse setflag $path
+    if ($LASTEXITCODE -ne 0) { throw 'Fixture readback requires sparse file support' }
+    $source=[IO.File]::OpenRead($Fixture.Disk)
+    try {
+        $out=[IO.File]::Open($path,'Open','ReadWrite','None')
+        try {
+            $out.SetLength($source.Length-$Fixture.DataOffset)
+            # This fixture allocates from the low prefix and its one high block.
+            $bytes=Read-V6FixtureBytes $source $Fixture.DataOffset 16MB
+            $out.Write($bytes,0,$bytes.Length)
+            $bytes=Read-V6FixtureBytes $source $Fixture.TailOffset 4096
+            $out.Position=$Fixture.TailOffset-$Fixture.DataOffset
+            $out.Write($bytes,0,$bytes.Length)
+        } finally { $out.Dispose() }
+    } finally { $source.Dispose() }
+    & "$PSScriptRoot/data-v6-extents.ps1" -Image $path
+}
