@@ -2742,16 +2742,19 @@ void process_slice_fp_exit(struct smp_user_slice *slice)
     if (slice->fp_live) { fp_save(slice->fp);slice->fp_live=false; }
     fp_access(false);
 }
-/* True when every page of [address, address+bytes) translates for an EL0
- * write in the active (user) translation regime. Missing demand pages,
- * stack growth and bad pointers all fail here and go to the broker. */
-static bool slice_user_writable(uint64_t address,size_t bytes)
+/* Check EL0 permissions in the active translation regime. Demand paging,
+ * stack growth, copy-on-write and bad pointers go to the broker. */
+static bool slice_user_access(uint64_t address,size_t bytes,bool write)
 {
     if (!bytes) { return true; }
     if (address>=1ULL<<39 || bytes>(1ULL<<39)-address) { return false; }
     for (uint64_t page=address&~4095ULL;page<=((address+bytes-1)&~4095ULL);page+=4096) {
         uint64_t par;
-        __asm__ volatile("at s1e0w, %1\n isb\n mrs %0, par_el1" : "=r"(par) : "r"(page) : "memory");
+        if (write) {
+            __asm__ volatile("at s1e0w, %1\n isb\n mrs %0, par_el1" : "=r"(par) : "r"(page) : "memory");
+        } else {
+            __asm__ volatile("at s1e0r, %1\n isb\n mrs %0, par_el1" : "=r"(par) : "r"(page) : "memory");
+        }
         if (par&1) { return false; }
     }
     return true;
@@ -2761,11 +2764,56 @@ static bool slice_string_out(struct exception_frame *f,uint64_t address,uint64_t
 {
     size_t n=length(text);
     if (capacity>512 || capacity<=n) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
-    if (!slice_user_writable(address,n+1)) { return false; }
+    if (!slice_user_access(address,n+1,true)) { return false; }
     copy((void *)(uintptr_t)address,text,n+1);
     f->x[0]=n;return true;
 }
 enum { SCALAR_ARG=16,SCALAR_CWD=32,SCALAR_ENV_ENTRY=64 };
+enum { LOCAL_ENV_GET=1,LOCAL_MEMORY=2,LOCAL_PRESSURE=4 };
+static bool slice_env_get(const struct app_environment *env,struct exception_frame *f)
+{
+    uint64_t a=f->x[0],n=f->x[1],out=f->x[2],capacity=f->x[3];
+    if (!n || n>=APP_ENV_NAME_BYTES || !capacity || capacity>APP_ENV_VALUE_BYTES) {
+        f->x[0]=(uint64_t)UOS_ERROR;return true;
+    }
+    if (!slice_user_access(a,(size_t)n,false) || !slice_user_access(out,(size_t)capacity,true)) { return false; }
+    char name[APP_ENV_NAME_BYTES],value[APP_ENV_VALUE_BYTES];size_t bytes=0;
+    copy(name,(const void *)(uintptr_t)a,(size_t)n);
+    for (unsigned i=0;i<n;++i) {
+        if (!name[i]) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
+    }
+    name[n]=0;
+    enum app_env_result result=app_env_get(env,name,value,(size_t)capacity,&bytes);
+    if (result==APP_ENV_OK) { copy((void *)(uintptr_t)out,value,bytes+1); }
+    zero(value,sizeof(value));
+    f->x[0]=result==APP_ENV_OK ? bytes : result==APP_ENV_MISSING ? (uint64_t)UOS_ENOENT : (uint64_t)UOS_ERROR;
+    return true;
+}
+static unsigned slice_local_syscall(struct smp_user_slice *slice,struct exception_frame *f)
+{
+    if (f->vector!=8 || (f->esr>>26)!=0x15 || (f->esr&0xffff)) { return 0; }
+    const void *snapshot;
+    size_t bytes;
+    unsigned kind;
+    switch (f->x[8]) {
+    case UOS_SYS_ENV_GET:
+        if (slice->environment && slice_env_get(slice->environment,f)) { return LOCAL_ENV_GET; }
+        ++slice->local_brokered;
+        return 0;
+    case UOS_SYS_MEMORY_INFO:
+        snapshot=slice->memory;bytes=sizeof(*slice->memory);kind=LOCAL_MEMORY;break;
+    case UOS_SYS_MEMORY_PRESSURE:
+        snapshot=slice->pressure;bytes=sizeof(*slice->pressure);kind=LOCAL_PRESSURE;break;
+    default:return 0;
+    }
+    if (!snapshot || !slice_user_access(f->x[0],bytes,true)) {
+        ++slice->local_brokered;
+        return 0;
+    }
+    copy((void *)(uintptr_t)f->x[0],snapshot,bytes);
+    f->x[0]=0;
+    return kind;
+}
 static unsigned slice_string_syscall(struct smp_user_slice *slice,struct exception_frame *f)
 {
     if (f->vector!=8 || (f->esr>>26)!=0x15 || (f->esr&0xffff) || !slice->args || !slice->cwd) { return 0; }
@@ -2777,7 +2825,7 @@ static unsigned slice_string_syscall(struct smp_user_slice *slice,struct excepti
     if (f->x[8]==UOS_SYS_ENV_ENTRY && slice->environment) {
         uint64_t i=f->x[0],address=f->x[1];
         if (i>=APP_ENV_LIMIT) { f->x[0]=(uint64_t)UOS_ERROR;return SCALAR_ENV_ENTRY; }
-        if (!slice_user_writable(address,sizeof(struct app_env_entry))) { return 0; }
+        if (!slice_user_access(address,sizeof(struct app_env_entry),true)) { return 0; }
         f->x[0]=0;
         if (i<slice->environment->count) {
             copy((void *)(uintptr_t)address,&slice->environment->entries[i],sizeof(struct app_env_entry));f->x[0]=1;
@@ -2796,7 +2844,12 @@ bool process_slice_syscall(struct smp_user_slice *slice,struct exception_frame *
     }
     unsigned kind=scalar_syscall(f,slice->pid,slice->argc,slice->permissions,slice->counter_hz);
     if (!kind) { kind=slice_string_syscall(slice,f); }
-    if (!kind) { return false; }
+    if (!kind) {
+        unsigned local=slice_local_syscall(slice,f);
+        if (!local) { return false; }
+        slice->local_mask|=local;
+        ++slice->local_calls;
+    }
     ++slice->scalar_calls;
     slice->scalar_kinds|=kind;
     return true;
@@ -3317,18 +3370,27 @@ static int64_t vm_call(struct process *p,struct exception_frame *f)
     child_cleanup_failed=true;stop_process(p,FAULTED,126,0);
     return UOS_ERROR;
 }
+static struct uos_memory_info memory_snapshot(const struct process *p)
+{
+    return (struct uos_memory_info){PAGE_SIZE,USER_HEAP_PAGES,p->heap.live,p->heap.peak,p->heap.allocations,p->heap.free_calls};
+}
+static struct uos_memory_pressure pressure_snapshot(const struct process *p)
+{
+    struct uos_memory_pressure info=p->pressure;
+    info.free_pages=USER_HEAP_PAGES-p->heap.live;
+    info.largest_run=user_heap_largest_free_run(&p->heap);
+    return info;
+}
 static int64_t memory_call(struct process *p,struct exception_frame *f)
 {
     if (f->x[8]==UOS_SYS_MEMORY_PRESSURE) {
         if (!user_range(p,f->x[0],sizeof(struct uos_memory_pressure),true)) { return UOS_EFAULT; }
-        struct uos_memory_pressure info=p->pressure;
-        info.free_pages=USER_HEAP_PAGES-p->heap.live;
-        info.largest_run=user_heap_largest_free_run(&p->heap);
+        struct uos_memory_pressure info=pressure_snapshot(p);
         user_copy(p,f->x[0],&info,sizeof(info),true);return 0;
     }
     if (f->x[8]==UOS_SYS_MEMORY_INFO) {
         if (!user_range(p,f->x[0],sizeof(struct uos_memory_info),true)) { return UOS_EFAULT; }
-        struct uos_memory_info info={4096,USER_HEAP_PAGES,p->heap.live,p->heap.peak,p->heap.allocations,p->heap.free_calls};
+        struct uos_memory_info info=memory_snapshot(p);
         user_copy(p,f->x[0],&info,sizeof(info),true);return 0;
     }
     struct user_heap_ops ops={heap_allocate_page,heap_release_page,heap_publish,p};enum user_heap_result r;uint64_t address=0;
@@ -4073,14 +4135,16 @@ static void run_boot_slice(void *context)
 static void run_remote(unsigned workers,uint64_t flags)
 {
     enum { LANES=SMP_WORKER_LIMIT+1 };
-    unsigned cursor=0,peak=0,overlaps=0,measured_peak=0,worker_kinds=0;
-    uint64_t rounds=0,worker_syscalls=0,hz=timer_frequency();
+    unsigned cursor=0,peak=0,overlaps=0,measured_peak=0,worker_kinds=0,local_mask=0;
+    uint64_t rounds=0,worker_syscalls=0,local_calls=0,local_brokered=0,hz=timer_frequency();
     while (foreground_live()) {
         network_worker_service();
         refresh();
         if (!foreground_live()) { break; }
         struct exception_frame frames[LANES];
         struct smp_user_slice slices[LANES];
+        struct uos_memory_info memory[LANES];
+        struct uos_memory_pressure pressure[LANES];
         unsigned slots[LANES],count=0,selected=0,capacity=scheduled_slots();
         for (unsigned step=0;step<capacity && count<=workers;++step) {
             unsigned slot=(cursor+step)%capacity;
@@ -4088,10 +4152,13 @@ static void run_remote(unsigned workers,uint64_t flags)
             if (!live(p) || p->status!=READY) { continue; }
             dispatch(slot,false);
             frames[count]=p->context;
+            memory[count]=memory_snapshot(p);
+            pressure[count]=pressure_snapshot(p);
             slices[count]=(struct smp_user_slice){.frame=&frames[count],.ttbr0=process_ttbr0(p),.stack=p->sp,
                 .thread_pointer=p->thread_pointer,.quantum=(hz*p->quantum_ticks+99)/100,
                 .pid=process_pid(p),.counter_hz=hz,.argc=p->args.count,.permissions=p->permissions,
-                .fp=&p->fp,.fp_used=p->fp_used,.args=&p->args,.cwd=p->cwd,.environment=&p->environment};
+                .fp=&p->fp,.fp_used=p->fp_used,.args=&p->args,.cwd=p->cwd,.environment=&p->environment,
+                .memory=&memory[count],.pressure=&pressure[count]};
             slots[count++]=slot;
             selected|=1u<<slot;
         }
@@ -4110,7 +4177,13 @@ static void run_remote(unsigned workers,uint64_t flags)
                 struct process *p=task_at(slots[i]);
                 p->calls+=slices[i].scalar_calls;
                 if (slices[i].fp_used) { p->fp_used=true; }
-                if (i) { worker_syscalls+=slices[i].scalar_calls;worker_kinds|=slices[i].scalar_kinds; }
+                if (i) {
+                    worker_syscalls+=slices[i].scalar_calls;
+                    worker_kinds|=slices[i].scalar_kinds;
+                    local_mask|=slices[i].local_mask;
+                    local_calls+=slices[i].local_calls;
+                    local_brokered+=slices[i].local_brokered;
+                }
                 uint64_t ticks=elapsed*100+p->user_tick_remainder;
                 p->user_ticks+=ticks/hz;
                 p->user_tick_remainder=ticks%hz;
@@ -4161,7 +4234,10 @@ static void run_remote(unsigned workers,uint64_t flags)
     console_write(" overlapping_pairs=");console_u64(overlaps);
     console_write(" measured_peak=");console_u64(measured_peak);
     console_write(" worker_syscalls=");console_u64(worker_syscalls);
-    console_write(" worker_svc_mask=");console_hex(worker_kinds);console_write("\n");
+    console_write(" worker_svc_mask=");console_hex(worker_kinds);
+    console_write(" worker_local_mask=");console_hex(local_mask);
+    console_write(" worker_local_calls=");console_u64(local_calls);
+    console_write(" worker_local_brokered=");console_u64(local_brokered);console_write("\n");
 }
 
 static int run(const char *const *paths,unsigned count,const struct app_args *args,bool terminal,unsigned seconds,bool multicore)

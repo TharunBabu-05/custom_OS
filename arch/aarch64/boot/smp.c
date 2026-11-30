@@ -79,6 +79,11 @@ static struct {
     struct smp_user_slice *slice;
     uint64_t kernel_root,request,interrupt;
 } user_jobs[SMP_WORKER_LIMIT];
+static struct worker_spi {
+    uint64_t intid,received,errors;
+    bool (*ack)(void *);
+    void *context;
+} worker_spis[SMP_WORKER_LIMIT];
 enum { IRQ_RESTORE_FAILED=256, IRQ_SETUP_FAILED, IRQ_HANDLER_FAILED };
 extern unsigned char smp_secondary_entry[];
 extern void smp_test_break(void);
@@ -133,10 +138,23 @@ static void worker_irq_config(struct smp_worker *w,bool enable)
 static bool worker_timer_irq(const struct smp_worker *w,uint32_t token)
 { return acquire(&w->timer_local) && (token&1023u)==ipi_controller->description.timer_irq; }
 
-static bool worker_irq_take(const struct smp_worker *w,uint32_t *token,bool *expired)
+static bool worker_irq_take(const struct smp_worker *w,uint32_t *token,bool *expired,bool *peripheral)
 {
     *expired=false;
+    *peripheral=false;
     if (!gic_worker_ack(ipi_controller,token)) { return false; }
+    unsigned id=*token&1023u;
+    struct worker_spi *spi=&worker_spis[w-smp_workers];
+    if (id>=32 && id==acquire(&spi->intid)) {
+        *peripheral=true;
+        uint64_t received=acquire(&spi->received);
+        bool acked=!received && spi->ack(spi->context);
+        bool masked=acked || gic_worker_mask_spi(ipi_controller,id);
+        bool retired=gic_worker_eoi(ipi_controller,*token);
+        if (!acked || !retired) { publish(&spi->errors,acquire(&spi->errors)+1); }
+        publish(&spi->received,received+1);
+        return masked && retired;
+    }
     if (worker_timer_irq(w,*token) && (timer_local_status()&5)==5) {
         timer_local_control(0);
         *expired=true;
@@ -147,10 +165,10 @@ static bool worker_irq_take(const struct smp_worker *w,uint32_t *token,bool *exp
 static __attribute__((noinline)) void worker_ipi(struct smp_worker *w,struct exception_frame *f)
 {
     uint32_t token;
-    bool expired;
-    if (worker_irq_take(w,&token,&expired)) {
+    bool expired,peripheral;
+    if (worker_irq_take(w,&token,&expired,&peripheral)) {
         unsigned id=token&1023u;
-        if (id>=1020 || worker_timer_irq(w,token)) { return; }
+        if (peripheral || id>=1020 || worker_timer_irq(w,token)) { return; }
         if (id==GIC_WORK_SGI && (1u<<((token>>10)&7))==ipi_source) {
             uint64_t request=acquire(&w->ipi_request);
             if (request!=acquire(&w->ipi_reply)) {
@@ -200,8 +218,9 @@ CPU_LIFECYCLE_CODE void smp_worker_exception(struct smp_worker *w,struct excepti
         bool local=acquire(&w->timer_local);
         if (f->vector==9) {
             uint32_t token;
-            irq_ok=worker_irq_take(w,&token,&expired);
-            if (irq_ok && (token&1023)>=1020) { return; }
+            bool peripheral;
+            irq_ok=worker_irq_take(w,&token,&expired,&peripheral);
+            if (irq_ok && (peripheral || (token&1023)>=1020)) { return; }
             if (irq_ok && worker_timer_irq(w,token)) {
                 if (!expired) { return; }
             } else {
@@ -736,6 +755,34 @@ static bool ipi_exchange(unsigned mask,unsigned op,unsigned *replies)
     ipi_blocked=!complete;
     return complete && verified;
 }
+bool smp_spi_bind(unsigned worker,unsigned intid,bool (*ack)(void *),void *context)
+{
+    unsigned replies;
+    if (worker>=worker_count || intid<32 || intid>=1020 || !ack || batch_mask || user_pending ||
+        !online(&smp_workers[worker]) || acquire(&worker_spis[worker].intid) ||
+        !ipi_exchange(1u<<worker,IPI_PING,&replies) || replies!=1) { return false; }
+    struct worker_spi *spi=&worker_spis[worker];
+    spi->ack=ack;
+    spi->context=context;
+    publish(&spi->errors,0);
+    publish(&spi->received,0);
+    publish(&spi->intid,intid);
+    return true;
+}
+struct smp_spi_result smp_spi_read(unsigned worker)
+{
+    const struct worker_spi *spi=&worker_spis[worker];
+    uint64_t received=acquire(&spi->received);
+    return (struct smp_spi_result){received,acquire(&spi->errors)};
+}
+bool smp_spi_unbind(unsigned worker)
+{
+    unsigned replies;
+    if (worker>=worker_count || !acquire(&worker_spis[worker].intid) ||
+        !ipi_exchange(1u<<worker,IPI_PING,&replies) || replies!=1) { return false; }
+    publish(&worker_spis[worker].intid,0);
+    return true;
+}
 
 unsigned smp_user_workers(void)
 {
@@ -1110,6 +1157,18 @@ static unsigned select_workers(const char *arg)
         if (smp_workers[i].affinity==affinity) { return 1u<<i; }
     }
     return 0;
+}
+int smp_spi_select(const char *affinity,uint8_t *target)
+{
+    unsigned mask=*affinity ? select_workers(affinity) : 0;
+    if (!target || !mask || (mask&(mask-1)) || batch_mask || user_pending || ipi_blocked || !ipi_controller) {
+        return -1;
+    }
+    uint8_t destination=ipi_targets(mask);
+    unsigned worker=(unsigned)__builtin_ctz(mask);
+    if (!destination || !online(&smp_workers[worker])) { return -1; }
+    *target=destination;
+    return (int)worker;
 }
 
 static void timer_information(void)

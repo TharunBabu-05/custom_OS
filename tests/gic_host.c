@@ -109,6 +109,17 @@ static void spi_routes(void)
     assert(gic_mask_line(&state,40)==GIC_OK && model.d[0x104/4]==0x200 && !state.masked_unexpected);
     assert(gic_eoi(&state,raw)==GIC_OK && model.eoi==40);
     assert(gic_spi_release(&state,&route)==GIC_OK && model.d[0x428/4]==0x72463250 && model.d[0x828/4]==0x01020408);
+    before=model.writes;
+    assert(gic_spi_claim_worker(&state,40,0,false,&route)==GIC_ARGUMENT && model.writes==before);
+    assert(gic_spi_claim_worker(&state,40,1,false,&route)==GIC_ARGUMENT && model.writes==before);
+    assert(gic_spi_claim_worker(&state,40,6,false,&route)==GIC_ARGUMENT && model.writes==before);
+    assert(gic_spi_claim_worker(&state,40,16,false,&route)==GIC_ARGUMENT && model.writes==before);
+    assert(gic_spi_claim_worker(&state,40,4,true,&route)==GIC_OK && route.target==8 && route.restore_trigger);
+    assert(model.d[0x428/4]==0x72463260 && model.d[0x828/4]==0x01020404 && model.d[0xc08/4]==0x20000);
+    assert(gic_spi_test_pending(&state,&route)==GIC_OK && gic_spi_enable(&state,&route)==GIC_OK);
+    assert(gic_worker_mask_spi(&state,40) && model.d[0x104/4]==0x200 && state.ready);
+    assert(gic_spi_release(&state,&route)==GIC_OK && model.d[0x428/4]==0x72463250 &&
+           model.d[0x828/4]==0x01020408 && !model.d[0xc08/4]);
     for (unsigned step=1;step<=steps;++step) {
         seed();assert(gic_initialize(&state,&description,&io)==GIC_OK);
         model.d[0x104/4]=0x200;

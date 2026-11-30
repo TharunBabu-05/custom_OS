@@ -5,7 +5,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
       [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
-      [switch]$ElasticProcesses,[switch]$Fork)
+      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -1500,6 +1500,40 @@ if ($ProcessPolicy) {
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     }
     if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Delivery changed' }
+    return
+}
+if ($WorkerKernel) {
+    $name='worker-kernel'
+    $disk=Join-Path $ProjectRoot ('build/usb-tests/'+$name+'-'+[guid]::NewGuid().ToString('N')+'.img')
+    Copy-Item -LiteralPath $source -Destination $disk
+    try {
+        $batch='bg 8 /boot/ENVCHK.ELF local; bg 8 /boot/ENVCHK.ELF local; bg 8 /boot/ENVCHK.ELF local'
+        Session $disk $name 'cortex-a76' 'on' @(
+            'exit','smpirqtest e 0x1',@{Text='smpstart';Delay=1200},'smpirq on','resinfo',
+            'smpirqtest e 0x99',@{Text='smpirqtest e 0x1';Delay=4800},@{Text='smpirqtest l 0x2';Delay=4800},
+            @{Text='smpirqtest e 0x3';Delay=4800},'resinfo',
+            'appshell',$batch,@{Text='waitall';Delay=3400},'exit',
+            'smpirq off','smpstop','fileinfo','storagetest','datacheck','pwd','halt'
+        ) @('Secondary SGI routes ready.','Secondary CPU stacks released.',
+            'Worker IRQ test requires a running timer and a routed secondary CPU.',
+            'PASS: worker SPI acknowledged and route restored.',
+            'PASS: local environment and heap diagnostics, cross-page buffers and checked fallback.',
+            'worker_local_mask=0x0000000000000007','Open files: 0/16','PASS: read-only storage',
+            'matches_mounted=yes') 2 'ouros.startup=shell' $false $false $false 4 $false 10
+        $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+        $claims=[regex]::Matches($log,'(?m)^(?:owner=[^\r\n]+\r?\n)+Resource claims: \d+/16\r?$')
+        if ([regex]::Matches($log,'PASS: worker SPI acknowledged').Count -ne 3 -or
+            $log -notmatch 'Worker SPI edge cpu=0x1 .*target=0x0+2 received=1 errors=0 timer_delta=[1-9]' -or
+            $log -notmatch 'Worker SPI level cpu=0x2 .*target=0x0+4 received=1 errors=0 timer_delta=[1-9]' -or
+            $log -notmatch 'Worker SPI edge cpu=0x3 .*target=0x0+8 received=1 errors=0 timer_delta=[1-9]' -or
+            $log -notmatch 'worker_local_calls=[1-9]\d* worker_local_brokered=[1-9]\d*' -or
+            [regex]::Matches($log,'PASS: local environment and heap diagnostics').Count -ne 3 -or
+            [regex]::Matches($log,'job pid=\d+ exit=0').Count -ne 3 -or
+            $claims.Count -ne 2 -or $claims[0].Value -cne $claims[1].Value -or
+            (Get-FileHash -LiteralPath $disk).Hash -ne $original) {
+            throw "$name IRQ affinity, worker syscall or resource results differ"
+        }
+    } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     return
 }
 if ($Fork) {
@@ -3351,7 +3385,7 @@ if ($Environment) {
             'PASS: checked environment names/values/buffers, full-table recovery, private spawn snapshots, child exec preservation, failed-exec retention and cleanup.',
             'PASS: both pipeline environments inherited privately and survived exec with binary streams.',
             'PASS: concurrent root environments remain private across yields and sleeps.',
-            'env | getenv NAME | setenv NAME VALUE | unsetenv NAME',
+            'env getenv setenv unsetenv | profile save|load',
             'PATH=/data/bin:/boot','HOME=/home/user','TERM=serial','user:/home/user$',
             'hello from environment','MESSAGE=hello from environment','data-only-path','search-order','local-before-boot',
             'skipped-relative-components','user:/etc$','exec-kept','fresh-session',

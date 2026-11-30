@@ -266,6 +266,7 @@ static void command(const char *line)
         console_write("mmuinfo mmuinit mmutest asidinfo asidbench cacheinfo cachebench\n");
         console_write("fbinfo fbtest fbansi fbon fboff (firmware HDMI framebuffer and UART mirror)\n");
         console_write("excinfo exctest irqinit irqinfo irqtest timerstart timerinfo timertest timerstop\n");
+        console_write("smpirqtest e|l 0xAFFINITY (secondary edge or level SPI probe)\n");
         console_write("taskinfo schedtest (three cooperative kernel tasks; requires MMU and timer IRQs)\n");
         console_write("appinfo elfshare forkinfo apptest apprun [-n COUNT] <ELF> [more paths] (EL0; requires MMU/timer)\n");
         console_write("proclimits [FOREGROUND SERVICES] (show or set EL0 slot limits)\n");

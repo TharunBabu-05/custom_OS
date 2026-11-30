@@ -41,9 +41,29 @@ static int checks(void)
     if (uos_unsetenv("REUSED")) { return 13; }
     return 0;
 }
+static int local_checks(void)
+{
+    int64_t address=uos_alloc_pages(2);
+    if (address<=0 || uos_setenv("WORKER","local")) { return 40; }
+    char *cross=(char *)(uintptr_t)address+4094;
+    struct uos_memory_info info;
+    struct uos_memory_pressure pressure;
+    for (unsigned i=0;i<20;++i) {
+        if (uos_getenv("WORKER",cross,8)!=5 || !same(cross,"local") ||
+            uos_memory_info(&info) || info.live_pages!=2 ||
+            uos_memory_pressure(&pressure) || pressure.free_pages+2!=info.limit_pages ||
+            pressure.largest_run!=pressure.free_pages || uos_sleep_ms(45)) { return 41; }
+    }
+    if (uos_getenv("WORKER",0,8)!=UOS_EFAULT ||
+        uos_memory_info(0)!=UOS_EFAULT || uos_memory_pressure(0)!=UOS_EFAULT ||
+        uos_free_pages((void *)(uintptr_t)address)) { return 42; }
+    uos_puts("PASS: local environment and heap diagnostics, cross-page buffers and checked fallback.\n");
+    return 0;
+}
 int app_main(void)
 {
     char mode[32],out[128];int64_t argc=uos_argc();if (argc>1 && uos_arg(1,mode,sizeof(mode))<0) { return 14; }
+    if (argc==2 && same(mode,"local")) { return local_checks(); }
     if (argc==2 && same(mode,"child")) {
         if (!has("MARKER","snapshot") || uos_setenv("MARKER","child-only") || uos_unsetenv("HOME")) { return 15; }
         return exec_mode("after-child");

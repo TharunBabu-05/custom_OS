@@ -99,6 +99,8 @@ static uint8_t local_target(const struct gic_state *s)
     uint32_t bytes=s->cpu_targets;
     return (uint8_t)(bytes|(bytes>>8)|(bytes>>16)|(bytes>>24));
 }
+static unsigned cpu_targets(const struct gic_state *s)
+{ return (1u<<(((s->typer>>5)&7)+1))-1; }
 static bool set_edge(struct gic_state *s,unsigned id,bool edge)
 {
     unsigned reg=D_CONFIG+4*(id/16);
@@ -128,12 +130,17 @@ enum gic_result gic_spi_release(struct gic_state *s,const struct gic_spi_route *
     }
     return GIC_OK;
 }
-static enum gic_result claim_spi(struct gic_state *s,unsigned id,struct gic_spi_route *route,bool edge)
+static enum gic_result claim_spi(struct gic_state *s,unsigned id,struct gic_spi_route *route,bool edge,uint8_t worker)
 {
     if (!s || !s->ready || !route || id<32 || !implemented(s,id)) { return GIC_ARGUMENT; }
     unsigned bank=4*(id/32),field=4*(id/4),shift=(id&3)*8;
     uint32_t bit=1u<<(id&31),enabled,active,pending,config,priority,target=0;
     uint8_t local=local_target(s);
+    if (worker && (!local || (worker&(worker-1)) || (worker&~cpu_targets(s)) || worker==local)) {
+        return GIC_ARGUMENT;
+    }
+    uint8_t destination=worker ? worker : local;
+    uint8_t irq_priority=worker ? 0x60 : 0xa0;
     if (!read(s,false,D_ENABLE+bank,&enabled) || !read(s,false,D_ACTIVE+bank,&active) ||
         !read(s,false,D_PENDING+bank,&pending) || !read(s,false,D_CONFIG+4*(id/16),&config) ||
         !read(s,false,D_PRIORITY+field,&priority) || (local && !read(s,false,D_TARGET+field,&target))) { return GIC_IO; }
@@ -144,9 +151,9 @@ static enum gic_result claim_spi(struct gic_state *s,unsigned id,struct gic_spi_
      * fixed routing. Its target registers read as zero and ignore writes. */
     enum gic_result result=GIC_IO;
     if ((!edge || set_edge(s,id,true)) &&
-        write_byte(s,D_PRIORITY,id,0xa0) && read(s,false,D_PRIORITY+field,&priority) &&
-        (!local || (write_byte(s,D_TARGET,id,local) && read(s,false,D_TARGET+field,&target)))) {
-        if (((priority>>shift)&0xf0)==0xa0 && (!local || (uint8_t)(target>>shift)==local)) {
+        write_byte(s,D_PRIORITY,id,irq_priority) && read(s,false,D_PRIORITY+field,&priority) &&
+        (!destination || (write_byte(s,D_TARGET,id,destination) && read(s,false,D_TARGET+field,&target)))) {
+        if (((priority>>shift)&0xf0)==irq_priority && (!destination || (uint8_t)(target>>shift)==destination)) {
             *route=saved;return GIC_OK;
         }
         result=GIC_STATE;
@@ -154,9 +161,11 @@ static enum gic_result claim_spi(struct gic_state *s,unsigned id,struct gic_spi_
     return gic_spi_release(s,&saved)==GIC_OK ? result : s->result;
 }
 enum gic_result gic_spi_claim(struct gic_state *s,unsigned id,struct gic_spi_route *route)
-{ return claim_spi(s,id,route,false); }
+{ return claim_spi(s,id,route,false,0); }
 enum gic_result gic_spi_claim_edge(struct gic_state *s,unsigned id,struct gic_spi_route *route)
-{ return claim_spi(s,id,route,true); }
+{ return claim_spi(s,id,route,true,0); }
+enum gic_result gic_spi_claim_worker(struct gic_state *s,unsigned id,uint8_t target,bool edge,struct gic_spi_route *route)
+{ return target ? claim_spi(s,id,route,edge,target) : GIC_ARGUMENT; }
 enum gic_result gic_spi_test_pending(struct gic_state *s,const struct gic_spi_route *route)
 {
     if (!s || !s->ready || !route || !route->restore_trigger || route->intid<32 ||
@@ -180,9 +189,6 @@ enum { SGI_BIT=1u<<GIC_WORK_SGI, SGI_SHIFT=(GIC_WORK_SGI%4)*8,
        WORK_PRIORITY=0x40, WORK_PMR=0x80 };
 static bool sgi_write(const struct gic_state *s,bool cpu,unsigned at,uint32_t v)
 { return s->io.write32(s->io.context,cpu,at,v); }
-
-static unsigned cpu_targets(const struct gic_state *s)
-{ return (1u<<(((s->typer>>5)&7)+1))-1; }
 
 uint8_t gic_sgi_target(const struct gic_state *s)
 {
@@ -282,6 +288,13 @@ bool gic_worker_ack(const struct gic_state *s,uint32_t *token)
 
 bool gic_worker_eoi(const struct gic_state *s,uint32_t token)
 { return (token&1023)>=1020 || sgi_write(s,true,C_EOI,token); }
+bool gic_worker_mask_spi(const struct gic_state *s,unsigned id)
+{
+    if (id<32 || !implemented(s,id)) { return false; }
+    unsigned bank=4*(id/32);
+    uint32_t bit=1u<<(id&31),enabled;
+    return sgi_write(s,false,D_DISABLE+bank,bit) && read(s,false,D_ENABLE+bank,&enabled) && !(enabled&bit);
+}
 
 const char *gic_error(enum gic_result r)
 { switch (r) { case GIC_OK:return "ok";case GIC_ARGUMENT:return "invalid GIC argument";case GIC_UNSUPPORTED:return "unsupported GIC/CPU/active timer state";case GIC_IO:return "GIC register I/O error";default:return "GIC not ready or register readback differs"; } }

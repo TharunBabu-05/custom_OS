@@ -13,6 +13,8 @@ struct smp_worker;
 struct fp_state;
 struct app_args;
 struct app_environment;
+struct uos_memory_info;
+struct uos_memory_pressure;
 
 static inline struct smp_worker *smp_current_worker(void)
 {
@@ -27,6 +29,14 @@ bool smp_command(const char *line,const void *dtb);
 bool smp_shutdown(void);
 struct smp_worker_counts { unsigned ready,parked,faulted,transitioning; };
 struct smp_worker_counts smp_count_workers(void);
+/* Single-source SPI handoff. Boot CPU owns distributor programming. The
+ * worker acknowledges the device with IRQs masked and publishes after EOI. */
+int smp_spi_select(const char *affinity,uint8_t *target);
+bool smp_spi_bind(unsigned worker,unsigned intid,bool (*ack)(void *),void *context);
+struct smp_spi_result { uint64_t received,errors; };
+struct smp_spi_result smp_spi_read(unsigned worker);
+/* Mask the SPI first. An unverified barrier leaves the binding published. */
+bool smp_spi_unbind(unsigned worker);
 
 struct smp_user_slice {
     struct exception_frame *frame;
@@ -41,6 +51,10 @@ struct smp_user_slice {
     const struct app_args *args;
     const struct app_environment *environment;
     const char *cwd;
+    const struct uos_memory_info *memory;
+    const struct uos_memory_pressure *pressure;
+    unsigned local_mask;
+    uint64_t local_calls,local_brokered;
     bool irq_ok;
 };
 /* Preflight routed workers, then run one frame per worker. Every worker

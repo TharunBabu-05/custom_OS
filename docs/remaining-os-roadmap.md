@@ -158,7 +158,7 @@ initial single-job acceptance scope.
 | Exceptions | Contained EL0 faults and deadlines, targeted signals, and structured stop records | Debugger integration and extended signal policies |
 | System calls | Checked file, terminal, process, and socket I/O, blocking IPC, local event waits, and Pi-verified inherited process permissions | Asynchronous storage and process credentials |
 | Executables | Static AArch64 ELF subset and compact runtime. The current shell adds command lists and bounded text scripts. [Shell workflows](shell-workflows.md) | Pi broader exec/update validation, stored-shell persistence, larger VM and broader toolchain tests |
-| Concurrency | Three secondary CPUs run EL0 slices, serve four scalar calls and share the physical allocator. The Pi verified shared queues, cancellation, parked remaps and direct page allocation. | IRQ affinity, driver locking and broader concurrent kernel execution |
+| Concurrency | Three secondary CPUs run EL0 slices and share the physical allocator. The Pi verified shared queues, cancellation, parked remaps and direct page allocation. Secondary SPI probes and additional worker-local environment and heap reads extend that path. | Device-driver IRQ ownership, driver locking and concurrent VFS, network and process mutations |
 
 Acceptance should keep checking resource restoration, failure containment and
 storage integrity while expanding the scheduler. A larger application runtime

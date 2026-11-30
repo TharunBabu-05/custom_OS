@@ -19,6 +19,22 @@ device-tree route before accessing registers. The command restores the saved
 compare register, priority and CPU target when it releases the line.
 [GICv2 programming reference](https://arm-software.github.io/CMSIS_5/Core_A/html/structGICDistributor__Type.html) · [BCM system timer driver](https://raw.githubusercontent.com/raspberrypi/linux/rpi-6.12.y/drivers/clocksource/bcm2835_timer.c) · [QEMU virt board](https://qemu.googlesource.com/qemu/+/25fef09ce17ac1ae22638a0b57d97c2bd5cd7d83/hw/arm/virt.c)
 
+## Secondary CPU routing
+
+With the timer running, use `smpstart`, `smpirq on` and `smpinfo` to
+identify the secondary CPUs. `smpirqtest e 0x100` sends the software test
+edge to the selected Pi CPU. `smpirqtest l 0x200` routes the BCM timer
+compare to another CPU. QEMU uses affinities `0x1` through `0x3` and the
+PL031 alarm for the level probe.
+
+The boot CPU reserves the source, changes its target and checks register
+readback. The selected worker acknowledges the source before sending the
+original token to EOIR. A failed acknowledgement masks the source. Teardown
+masks delivery, waits for a worker SGI barrier, then restores the saved
+priority, target and edge configuration. A successful probe reports one
+worker delivery, zero errors and a positive boot timer delta. The existing
+UART, xHCI and GEM driver paths keep their current CPU ownership.
+
 ## Verify on the Raspberry Pi 5
 
 Apply the boot package to the existing header-UART installation with the

@@ -40,6 +40,8 @@ enum gic_result gic_mask_unexpected(struct gic_state *,unsigned id);
 enum gic_result gic_spi_claim(struct gic_state *,unsigned id,struct gic_spi_route *);
 /* Edge-mode claim for an unused SPI. The previous trigger mode is restored. */
 enum gic_result gic_spi_claim_edge(struct gic_state *,unsigned id,struct gic_spi_route *);
+/* Route a quiescent SPI to one verified secondary CPU interface. */
+enum gic_result gic_spi_claim_worker(struct gic_state *,unsigned id,uint8_t target,bool edge,struct gic_spi_route *);
 enum gic_result gic_spi_test_pending(struct gic_state *,const struct gic_spi_route *);
 enum gic_result gic_spi_enable(struct gic_state *,const struct gic_spi_route *);
 enum gic_result gic_spi_release(struct gic_state *,const struct gic_spi_route *);
@@ -55,5 +57,6 @@ bool gic_worker_timer_open(const struct gic_state *,struct gic_ppi_route *);
 bool gic_worker_timer_close(const struct gic_state *,struct gic_ppi_route *);
 bool gic_worker_ack(const struct gic_state *,uint32_t *token);
 bool gic_worker_eoi(const struct gic_state *,uint32_t token);
+bool gic_worker_mask_spi(const struct gic_state *,unsigned id);
 const char *gic_error(enum gic_result);
 #endif

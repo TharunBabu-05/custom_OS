@@ -7,6 +7,7 @@
 #include "console.h"
 #include "cpu.h"
 #include "resources.h"
+#include "smp.h"
 #ifdef OUROS_PI5
 #include "rp1_probe.h"
 #endif
@@ -27,6 +28,7 @@ static unsigned probe_events;
 static unsigned sgi_ticket;
 static struct gic_spi_route serial_route;
 static unsigned serial_ticket;
+static bool worker_probe_retained;
 extern uint64_t irq_test_registers(uint64_t duration_ticks);
 uint64_t irq_save(void)
 { uint64_t flags;__asm__ volatile("mrs %0, daif; msr daifset, #2; isb" : "=r"(flags) :: "memory");return flags; }
@@ -257,6 +259,70 @@ static unsigned rp1_test_intid(void)
     return 223; /* Same unused test INTID on the supported QEMU virt profile. */
 #endif
 }
+static void worker_peripheral_test(bool edge,const char *affinity)
+{
+    uint8_t destination;
+    int selected=smp_spi_select(affinity,&destination);
+    if (worker_probe_retained || selected<0 || !irq_timer_running()) {
+        console_write("Worker IRQ test requires a running timer and a routed secondary CPU.\n");
+        return;
+    }
+    unsigned worker=(unsigned)selected;
+    struct irq_probe source={0};
+    if (edge) { source.intid=rp1_test_intid(); }
+    else if (!irq_probe_discover(board,(const void *)dtb,0x200000,&source)) { source.intid=0; }
+    if (!source.intid || (!edge && !irq_probe_available(&source))) {
+        console_write("Worker IRQ test source unavailable or busy.\n");return;
+    }
+    const struct resource_range claims[]={
+        {RESOURCE_IRQ,controller.description.distributor,source.intid,1},
+        {RESOURCE_MMIO,0,source.base,0x1000}
+    };
+    uint64_t flags=irq_save();
+    unsigned ticket=resource_acquire("smp-spi-test",claims,edge ? 1 : 2);
+    if (!ticket) { irq_restore(flags);console_write("Worker IRQ test claim unavailable.\n");return; }
+    static struct irq_probe worker_probe;
+    worker_probe=source;
+    struct gic_spi_route route;
+    enum gic_result status=gic_spi_claim_worker(&controller,source.intid,destination,edge,&route);
+    bool claimed=status==GIC_OK;
+    bool bound=claimed && smp_spi_bind(worker,source.intid,edge ? ack_edge : irq_probe_ack,&worker_probe);
+    bool armed=false;
+    uint64_t before=tick.delivered;
+    if (bound) {
+        if (edge) { status=gic_spi_test_pending(&controller,&route); }
+        if (status==GIC_OK) { status=gic_spi_enable(&controller,&route); }
+        if (status==GIC_OK && !edge) { irq_probe_arm(&worker_probe);armed=true; }
+    }
+    irq_restore(flags);
+    if (bound && status==GIC_OK) {
+        uint64_t started=timer_ticks(),limit=timer_frequency()*4;
+        while (timer_ticks()-started<limit) {
+            if (smp_spi_read(worker).received && irq_timer_delivered()!=before) { break; }
+            __asm__ volatile("yield");
+        }
+    }
+    flags=irq_save();
+    bool clean=controller.ready && (!claimed || gic_mask_line(&controller,source.intid)==GIC_OK);
+    if (bound) { clean=clean && smp_spi_unbind(worker); }
+    if (clean && armed) { irq_probe_restore(&worker_probe); }
+    if (clean && claimed) { clean=gic_spi_release(&controller,&route)==GIC_OK; }
+    if (clean) { clean=resource_release(ticket); }
+    else { worker_probe_retained=true; }
+    struct smp_spi_result result=bound ? smp_spi_read(worker) : (struct smp_spi_result){0};
+    uint64_t ticks=tick.delivered-before;
+    if (controller.ready) { irq_restore(flags); }
+    else { irq_fatal_stop();failed=true; }
+    console_write("Worker SPI ");console_write(edge ? "edge" : "level");
+    console_write(" cpu=");console_write(affinity);
+    console_write(" intid=");console_u64(source.intid);
+    console_write(" target=");console_hex(destination);
+    console_write(" received=");console_u64(result.received);
+    console_write(" errors=");console_u64(result.errors);
+    console_write(" timer_delta=");console_u64(ticks);console_write("\n");
+    console_write(bound && status==GIC_OK && clean && result.received==1 && !result.errors && ticks ?
+        "PASS: worker SPI acknowledged and route restored.\n" : "FAIL: worker SPI probe or restoration.\n");
+}
 
 static void peripheral_test(bool edge)
 {
@@ -405,6 +471,14 @@ static void serial_command(bool enable)
 }
 bool irq_command(const char *line)
 {
+    const char *spi="smpirqtest",*arg=line;
+    while (*spi && *spi==*arg) { ++spi;++arg; }
+    if (!*spi && (!*arg || *arg==' ')) {
+        if (*arg==' ' && (arg[1]=='e' || arg[1]=='l') && arg[2]==' ' && arg[3]) {
+            worker_peripheral_test(arg[1]=='e',arg+3);
+        } else { console_write("Usage: smpirqtest e|l 0xAFFINITY\n"); }
+        return true;
+    }
     if (same(line,"irqinit")) { if (irq_timer_running()) { console_write("Timer is running; timerstop before irqinit.\n"); }else { (void)initialize(); }return true; }
     if (same(line,"timerstart")) { (void)start();return true; }
     if (same(line,"timerstop")) { stop();console_write("Periodic timer stopped; CPU IRQ masked.\n");return true; }

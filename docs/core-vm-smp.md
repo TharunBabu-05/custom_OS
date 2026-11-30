@@ -152,8 +152,9 @@ when it dispatches each slice. It uses the boot CPU's counter frequency on
 every lane so the clock conversion follows the same ABI. [Arm Generic Timer](https://developer.arm.com/documentation/102379/latest/)
 
 The exception updates only saved `x0` and returns to EL0 with the slice timer
-still armed. Calls that use a user pointer, look up another process, change
-policy, or replace the image end the slice and go through the boot CPU.
+still armed. Cross-process lookups, policy changes and image replacement end
+the slice and go through the boot CPU. The worker-local buffer calls below
+can finish in place after validating every required page.
 The next dispatch takes a fresh snapshot after policy changes or `exec`.
 
 `worker_syscalls` counts calls completed on secondary CPUs. `worker_svc_mask`
@@ -315,3 +316,20 @@ the CPU translates every destination page with `AT S1E0W` and checks
 Demand-zero pages, stack growth and bad pointers fail that check and go to
 the boot CPU as before. `worker_svc_mask` adds `0x10` for ARG and `0x20` for
 GETCWD.
+
+### Worker-local environment and heap reads
+
+`UOS_SYS_ENV_GET` reads the caller's private environment. The worker checks
+the input with `AT S1E0R`, checks the output with `AT S1E0W` and uses the
+same name and size rules as the boot CPU. `UOS_SYS_MEMORY_INFO` and
+`UOS_SYS_MEMORY_PRESSURE` copy immutable heap snapshots taken at dispatch.
+Any buffer that needs a fault, copy-on-write or error handling returns to the
+boot CPU. Normal memory allocation and environment changes still use the
+boot CPU path.
+
+The multicore report's `worker_local_mask` uses bits `0x1` for environment
+lookup, `0x2` for heap info and `0x4` for heap pressure.
+`worker_local_calls` and `worker_local_brokered` count the completed local
+calls and the calls handed back by secondary CPUs. `ENVCHK.ELF local`
+exercises these operations, including a cross-page output and bad-pointer
+fallback.
