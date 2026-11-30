@@ -3356,7 +3356,7 @@ void process_service_step(void)
 struct background_resources { unsigned pages,handles;bool cleanup_failed; };
 static struct background_resources background_usage(void)
 {
-    struct background_resources usage={.pages=network_worker_dma_pages()};
+    struct background_resources usage={.pages=network_worker_dma_pages()+vfs_data_owned_pages()};
     uint32_t shared=0;
     for (unsigned i=0;i<SERVICE_LIMIT;++i) {
         const struct process *p=services[i].task;
@@ -3593,7 +3593,7 @@ static int run(const char *const *paths,unsigned count,const struct app_args *ar
         if (!free_task(i)) { clean=false; }
     }
     struct page_stats after=pages_stats();struct heap_stats final=heap_get_stats();
-    /* Charge heap, service and network pages to their own lifetimes. All
+    /* Charge heap, service, network and storage pages to their own lifetimes. All
      * foreground process pages and private descriptors must be released. */
     struct background_resources final_background=background_usage();
     last_clean=clean && !child_cleanup_failed && !final_background.cleanup_failed &&

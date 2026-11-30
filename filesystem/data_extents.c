@@ -439,6 +439,20 @@ struct extent_edit {
     bool preserve,directory,interrupt;
 };
 
+/* Load a whole file before allowing an in-memory edit to preserve its bytes. */
+enum fs_result data_extents_load_verified(const struct data_extents *v,const char *path,void *bytes,size_t length)
+{
+    const unsigned char *entry;
+    enum fs_result r=lookup(v,path,&entry);
+    if (r!=FS_OK) { return r; }
+    if (!entry || directory(entry)) { return FS_IS_DIR; }
+    if (u64(entry+8)!=length) { return FS_CORRUPT; }
+    size_t read;
+    r=data_extents_read(v,path,0,bytes,length,&read);
+    if (r!=FS_OK) { return r; }
+    return read==length && digest_ok(bytes,read,entry+16) ? FS_OK : FS_CORRUPT;
+}
+
 static enum fs_result can_mutate(const struct data_extents *v)
 {
     if (!v || !v->generation) { return FS_NOT_READY; }

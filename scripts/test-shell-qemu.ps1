@@ -4,7 +4,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$Data4Backup,[switch]$Startup,[switch]$DataRecovery,[switch]$DataHistory,[switch]$StorageApps,[string]$RepositoryPin,[switch]$LongShell,[switch]$MemoryPressure,[switch]$PeripheralIrq,[switch]$Reboot,[switch]$TwoJobs,[switch]$CommandLists,[switch]$Extents,[switch]$AppLifecycle,[switch]$NetworkWorker,[switch]$UdpSockets,[switch]$TcpSockets,[switch]$TrustTime,[switch]$PinnedCert,[switch]$TlsTranscript,[switch]$PackageDownload,[string]$ExpectedTreeBackup,
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
-      [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut)
+      [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -123,12 +123,55 @@ if ($ExtentsV6Cut) {
     }
     return
 }
-if ($ExtentsV6 -or $ExtentsV6Write) {
+if ($ExtentsV6 -or $ExtentsV6Write -or $ExtentsV6Deferred) {
     . "$PSScriptRoot/test-data-v6-qemu-fixture.ps1"
     $work=Get-ArtifactPath (Join-Path $ProjectRoot ('build/v6-qemu-'+[guid]::NewGuid().ToString('N'))) (Join-Path $ProjectRoot 'build')
     $null=New-Item -ItemType Directory -Path $work
     try {
         $fixture=New-ExtentDiskFixture $source $work
+        if ($ExtentsV6Deferred) {
+            $disk=$fixture.Disk
+            $mount=@('storageinit',@{Text='datainit';Delay=2000})
+            $edit=@('datawrite deferred','fopen /data/docs/version.txt rw','fseek 16 0 end')
+            $digest=(Get-FileHash -LiteralPath $disk).Hash
+            $actions=$mount+$edit+@('fwrite 16 volatile','fclose 16','stat /data/docs/version.txt',
+                'ls /data/docs','cat /data/docs/version.txt','datainfo','datacheck','fileinfo','pwd')
+            Session $disk 'v6-deferred-cut' 'cortex-a76' 'on' $actions @(
+                'File offset=19','Written bytes=8','type=file bytes=27 path=/data/docs/version.txt',
+                'f 27 version.txt',"`r`nvolatile`r`n",'pending_files=1 pending_pages=1',
+                'checkpoint=1 status=valid generation=2 matches_mounted=yes','Open files: 0/16'
+            ) 0 '' $false $false
+            if ((Get-FileHash -LiteralPath $disk).Hash -ne $digest) { throw 'Unsynced edits changed disk bytes' }
+
+            $actions=$mount+@('stat /data/docs/version.txt')+$edit+@('fwrite 16 persisted','fclose 16',
+                'irqinit','timerstart','appshell','sync','exit','datainfo','datacheck',
+                'cat /data/docs/version.txt','pwd','poweroff')
+            Session $disk 'v6-deferred-sync' 'cortex-a76' 'on' $actions @(
+                'type=file bytes=19 path=/data/docs/version.txt','Written bytes=9','pending_files=0 pending_pages=0',
+                'checkpoint=2 status=valid generation=3 matches_mounted=yes',"`r`npersisted`r`n",
+                'Poweroff: storage synchronized and idle.'
+            ) 1 '' $false $false $true
+
+            $actions=$mount+@('stat /data/docs/version.txt','cat /data/docs/version.txt','datawrite deferred')
+            for ($i=1;$i -le 5;++$i) {
+                $path='/data/docs/nodes/entry-{0:00}' -f $i
+                $actions+=@("fopen $path rw","fwrite $($i*16) item-$i","fclose $($i*16)")
+            }
+            $actions+=@('datainfo','cat /data/docs/nodes/entry-01','cat /data/docs/nodes/entry-05','pwd','poweroff')
+            Session $disk 'v6-deferred-pressure' 'cortex-a76' 'on' $actions @(
+                'type=file bytes=28 path=/data/docs/version.txt',"`r`npersisted`r`n",
+                'generation=4 superblocks=2/2','pending_files=4 pending_pages=4',
+                "`r`nitem-1`r`n","`r`nitem-5`r`n",'Poweroff: storage synchronized and idle.'
+            ) 0 '' $false $false $true
+
+            $actions=$mount+@('cat /data/docs/nodes/entry-01','cat /data/docs/nodes/entry-05','datacheck','pwd','halt')
+            Session $disk 'v6-deferred-retained' 'cortex-a76' 'on' $actions @(
+                "`r`nitem-1`r`n","`r`nitem-5`r`n",'checkpoint=3 status=valid generation=8 matches_mounted=yes'
+            ) 0 '' $false $true
+            if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Source boot image changed' }
+            Write-Output 'PASS: deferred visibility, unsynced loss, EL0 sync, pressure eviction and orderly poweroff retention.'
+            return
+        }
         if ($ExtentsV6Write) {
             $disk=$fixture.Disk
             $prefix=Range-Hash $disk 0 ($fixture.DataOffset+8192)

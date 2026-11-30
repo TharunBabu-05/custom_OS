@@ -35,6 +35,7 @@ enum fs_result data_extents_check(const struct data_extents *,struct data_extent
 enum fs_result data_extents_stat(const struct data_extents *,const char *,bool *,uint64_t *);
 enum fs_result data_extents_list(const struct data_extents *,const char *,ramfs_emit,void *);
 enum fs_result data_extents_read(const struct data_extents *,const char *,uint64_t,void *,size_t,size_t *);
+enum fs_result data_extents_load_verified(const struct data_extents *,const char *,void *,size_t);
 enum fs_result data_extents_enable_writes(struct data_extents *);
 enum fs_result data_extents_sync(struct data_extents *);
 enum fs_result data_extents_write(struct data_extents *,const char *,const void *,size_t,bool touch);

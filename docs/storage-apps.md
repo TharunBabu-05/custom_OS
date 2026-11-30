@@ -162,12 +162,39 @@ all four dirty pages are occupied, the oldest page drains to make room.
 
 Filesystem barriers drain queued writes, flush the device and then allow
 uncached verification reads. Failed transactions discard pending sectors.
-The v5 and opt-in v6 file APIs still commit synchronously. Deferred
-file-level write-back remains open.
+The v5 file API and the v6 `datawrite on` mode commit synchronously.
 
 `storageinfo` reports the current dirty page and sector counts and the
 peak number of dirty pages. Native USB and filesystem tests exercise
 cross-page batching, eviction, flush failure and checkpoint recovery.
+
+### Deferred v6 file writes
+
+`datawrite deferred` enables write-back for v6 descriptor writes and
+truncation. The first edit verifies the existing file's digest. Up to four
+files of at most 1 MiB each can hold pending data in PMM pages. Reads,
+directory listings and file sizes reflect those pending edits immediately.
+`datainfo` reports how many files and pages are pending. Closing a file
+releases the handle and leaves the buffered contents visible.
+
+`sync` in the shell or monitor, an orderly shutdown, and switching back to
+`datawrite on` flush the pending files. A fifth dirty file flushes the oldest
+entry to make room. Each file publishes its own v6 checkpoint. Creation,
+whole-file replacement and namespace operations stay synchronous. A rename
+flushes a dirty source first. Successful replacement or removal drops the
+superseded buffer.
+
+A crash can lose edits that are still pending. A failed barrier is reported
+to the caller and leaves uncommitted buffers visible in that boot. A
+multi-file sync can commit some files before a later file fails. Reboot
+recovers the last complete checkpoint. `datacut` requires an empty pending
+queue so the intentional recovery test has an unambiguous starting point.
+
+The QEMU test checks live visibility, loss on an abrupt stop before sync,
+EL0 `sync`, eviction under pressure, and retention after orderly poweroff.
+
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Target handoff-test -KeepBuildFiles
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-shell-qemu.ps1 -ExtentsV6Deferred -Image build/rpi5-header/OurOS-Pi5-header-experimental-sd.img
 
 ## Host v6 journal prototype
 

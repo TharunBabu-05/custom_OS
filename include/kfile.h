@@ -14,8 +14,8 @@ struct kfile_entry { uint64_t token;struct kfile_status status;unsigned descript
  * Shared readers or one writer pin a canonical file until close/owner cleanup.
  * Writable files follow their mount's bound. Read-only extent files use the
  * 32-bit descriptor size range; other reads are bounded at 64 KiB. Seek stays within
- * [0,length]; no sparse files. Persistent writes commit synchronously; close
- * only releases the handle and performs no additional device I/O. */
+ * [0,length]; no sparse files. Deferred v6 descriptor writes commit at sync
+ * or cache pressure. Close releases the handle without additional I/O. */
 enum fs_result kfile_open(uint64_t owner,const char *cwd,const char *path,unsigned flags,uint64_t *handle);
 enum fs_result kfile_read(uint64_t owner,uint64_t handle,void *buffer,size_t capacity,size_t *count);
 enum fs_result kfile_write(uint64_t owner,uint64_t handle,const void *buffer,size_t length,size_t *count);

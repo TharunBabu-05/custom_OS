@@ -239,8 +239,9 @@ bool storage_command(const char *line)
         if (vfs_data_failed()) { vfs_data_info();platform_storage_info(); }return true;
     }
     if (same(line,"datainit")) { (void)storage_mount_data();return true; }
-    if (same(line,"datawrite on")) {
-        enum fs_result r=vfs_data_enable_writes();
+    bool deferred=same(line,"datawrite deferred");
+    if (deferred || same(line,"datawrite on")) {
+        enum fs_result r=vfs_data_enable_writes(deferred);
         if (r==FS_OK) { vfs_data_info(); }
         else { console_write("Data write enable failed: ");console_write(ramfs_error(r));console_write("\n"); }
         return true;
@@ -249,7 +250,7 @@ bool storage_command(const char *line)
     if (same(line,"sync")) {
         enum fs_result r=vfs_data_sync();
         console_write(r!=FS_OK ? "Data sync failed: " : vfs_on_extents("/data") && vfs_read_only("/data") ?
-            "Data volume is read-only.\n" : "Data cache flushed; file updates already commit synchronously.\n");
+            "Data volume is read-only.\n" : "Data cache flushed.\n");
         if (r!=FS_OK) { console_write(ramfs_error(r));console_write("\n");if (vfs_data_failed()) { vfs_data_info();platform_storage_info(); } }return true;
     }
     if (same(line,"nettest")) { console_write(dhcp_selftest() ? "PASS: Ethernet/IPv4/UDP/DHCP public packet fixtures; no network I/O.\n" : "FAIL: DHCP packet fixtures.\n");console_write(netprobe_selftest() ? "PASS: ARP/ICMP gateway public packet fixtures; no network I/O.\n" : "FAIL: ARP/ICMP packet fixtures.\n");console_write(dns_selftest() ? "PASS: DNS A query/compressed-answer public fixtures; no network I/O.\n" : "FAIL: DNS packet fixtures.\n");return true; }
