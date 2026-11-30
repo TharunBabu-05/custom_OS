@@ -97,7 +97,52 @@ The existing `datacut` spare-media guard also applies to v6. A test volume
 needs the exact boot marker described below and a `/data/cut32.txt` file
 containing `before-cut`. The command stages and verifies the replacement
 payload and index, then stops before publishing the commit header.
-Physical Pi v6 acceptance and dirty write-back remain open.
+
+### Pi v6 spare-media acceptance
+
+`image-rpi5.ps1 -Console header -DataVersion 6 -SpareRecoveryTest` builds
+a sparse bootable disk image with a 2 GiB v6 data partition. The builder
+imports the included v4 archive into generation 1 and places `CUTTEST.TAG`
+on the FAT32 boot partition. Its verifier compares every imported path and
+content hash against the archive and extracts the boot files independently.
+For a normal v6 image, omit `-SpareRecoveryTest`. An optional `-DataBackup`
+supplies a verified v4 or v5 archive for the initial checkpoint.
+
+The build prints the exact image path. Flash it only to a designated
+spare drive because a full image replaces both partitions. Use the
+Windows host tool to inspect the v6 partition in the regular image file.
+
+    $build = powershell -NoProfile -ExecutionPolicy Bypass -File scripts/image-rpi5.ps1 -Console header -DataVersion 6 -SpareRecoveryTest -KeepBuildFiles
+    if ($LASTEXITCODE -ne 0) { throw 'Spare image build failed' }
+    $image = ($build | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1).Substring(7)
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/data-v6-extents.ps1 -Image $image -Disk
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Target handoff-test -KeepBuildFiles
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-shell-qemu.ps1 -ExtentsV6Cut -Image $image
+
+After booting the spare, exit the shell and run at the Pi monitor:
+
+    datacheck
+    cat /data/restore.txt
+    cat /data/cut32.txt
+    datawrite on
+    datacut
+
+Disconnect the Pi's power only after `CUT READY`. Reconnect power with
+the same spare, exit the shell and run:
+
+    datacheck
+    cat /data/cut32.txt
+    datawrite on
+    write /data/after-cut recovered
+    datacheck
+    poweroff
+
+The first post-cut check should show generation 1 with `before-cut`
+still present. Generation 2 should contain the subsequent successful
+write. After the orderly power-off and another cold boot, use
+`datacheck` and `cat /data/after-cut` to check retention. The QEMU test
+exercises the same sequence using a scratch copy. Physical Pi acceptance
+and deferred dirty write-back remain open.
 
 ## Host v6 journal prototype
 

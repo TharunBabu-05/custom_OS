@@ -1,10 +1,15 @@
 # Writes a regular project-local disk-image file; never opens a physical device.
 [CmdletBinding()]
-param([ValidateSet('debug','header')][string]$Console = 'debug',[ValidateSet(1,2,3,4,5)][int]$DataVersion=4,[string]$DataBackup,
-      [string[]]$Repository,[switch]$SpareRecoveryTest,[switch]$WriteBack,[switch]$Uncached,[switch]$KeepBuildFiles,[switch]$BuildOnly)
+param([ValidateSet('debug','header')][string]$Console = 'debug',[ValidateSet(1,2,3,4,5,6)][int]$DataVersion=4,[string]$DataBackup,
+      [string[]]$Repository,[switch]$SpareRecoveryTest,[switch]$WriteBack,[switch]$Uncached,[switch]$KeepBuildFiles,[switch]$BuildOnly,
+      [ValidateRange(2,64)][int]$DataSizeGiB=2)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/rpi5-profile.ps1"
-if ($SpareRecoveryTest -and $DataVersion -ne 5) { throw 'SpareRecoveryTest requires v5' }
+. "$PSScriptRoot/disk-image-backups.ps1"
+$extentVolume=$DataVersion -eq 6
+if ($SpareRecoveryTest -and $DataVersion -notin 5,6) { throw 'SpareRecoveryTest requires v5 or v6' }
+if ($PSBoundParameters.ContainsKey('DataSizeGiB') -and !$extentVolume) { throw 'DataSizeGiB requires v6' }
+if ($extentVolume -and $SpareRecoveryTest -and $DataBackup) { throw 'The v6 spare recovery fixture uses its own v4 archive' }
 $piProfile=Get-Rpi5Profile $Console
 & "$PSScriptRoot/package-rpi5.ps1" -Console $Console -KeepBuildFiles:$KeepBuildFiles
 $out=Join-Path $ProjectRoot $piProfile.Output
@@ -28,7 +33,7 @@ if ($Repository) {
 if ($SpareRecoveryTest) {
     [IO.File]::WriteAllText((Join-Path $files 'CUTTEST.TAG'),"OurOS spare-media cut test v1`n",[Text.Encoding]::ASCII)
 }
-if ($DataBackup) {
+if ($DataBackup -and !$extentVolume) {
     $backup=Get-OurOSDataBackup $DataBackup
     if ($backup.Version -ne $DataVersion -and !($DataVersion -eq 5 -and $backup.Version -eq 4)) { throw 'Backup format is incompatible with the target data format' }
     [IO.File]::WriteAllBytes((Join-Path $files 'DATA.BAK'),$backup.Raw)
@@ -36,9 +41,12 @@ if ($DataBackup) {
 # Public demonstration archive: restoring it is always explicit and empty-target-only.
 [byte[]]$pattern=New-Object byte[] 8192;for ($i=0;$i -lt $pattern.Length;$i++) { $pattern[$i]=[byte]($i%256) }
 if ($DataVersion -eq 1) { $pattern=New-Object byte[] 4096;for ($i=0;$i -lt $pattern.Length;$i++) { $pattern[$i]=[byte]($i%256) } }
-$demoVersion=if ($DataVersion -eq 5) { 4 } else { $DataVersion }
-$demo=New-OurOSDataBackup -Version $demoVersion -Files @(
-    @{Name='restore.txt';Data=[Text.Encoding]::ASCII.GetBytes("OurOS verified backup restore.`n")},@{Name='pattern.bin';Data=$pattern})
+$demoVersion=if ($DataVersion -ge 5) { 4 } else { $DataVersion }
+$demoFiles=@(@{Name='restore.txt';Data=[Text.Encoding]::ASCII.GetBytes("OurOS verified backup restore.`n")},@{Name='pattern.bin';Data=$pattern})
+if ($extentVolume -and $SpareRecoveryTest) {
+    $demoFiles+=@{Name='cut32.txt';Data=[Text.Encoding]::ASCII.GetBytes('before-cut')}
+}
+$demo=New-OurOSDataBackup -Version $demoVersion -Files $demoFiles
 [IO.File]::WriteAllBytes((Join-Path $files 'DEMO.BAK'),$demo)
 [byte[]]$large=New-Object byte[] 16384;for ($i=0;$i -lt $large.Length;$i++) { $large[$i]=[byte](($i*29+7)%256) }
 [IO.File]::WriteAllBytes((Join-Path $files 'LARGE.BIN'),$large)
@@ -63,8 +71,13 @@ $config=Get-Content -Raw -LiteralPath (Join-Path $bundle 'config.txt')
 $config=$config.Replace('kernel=ouros-rpi5.img','kernel=OUROS.IMG').Replace('device_tree=bcm2712-rpi-5-b.dtb','device_tree=PI5.DTB')
 [IO.File]::WriteAllText((Join-Path $files 'CONFIG.TXT'),$config,[Text.Encoding]::ASCII)
 . "$PSScriptRoot/data-geometry.ps1"
-$geometry=Get-OurOSDataGeometry $DataVersion
-$dataKind=if ($DataVersion -eq 5) { 'extents' } else { 'snapshot' }
+$storageDescription=if ($extentVolume) {
+    "/data is OurFS v6 on a ${DataSizeGiB} GiB partition. Use datawrite on at the monitor to enable writes for this boot."
+} else {
+    $geometry=Get-OurOSDataGeometry $DataVersion
+    $kind=if ($DataVersion -eq 5) { 'extents' } else { 'snapshot' }
+    "/data is $kind v$DataVersion with $($geometry.Files) nodes and up to $($geometry.FileBytes) bytes per file.`nThe data partition is 1 MiB."
+}
 if ($Console -eq 'header') {
     # The default is write-back kernel text, heap and EL0 backing.
     if ($WriteBack -and $Uncached) { throw 'Choose -WriteBack or -Uncached, not both' }
@@ -93,8 +106,8 @@ $quickStart
 
 STORAGE
 Root / is volatile RAMFS. /boot is read-only FAT32.
-/data is $dataKind v$($geometry.Version) with $($geometry.Files) nodes and up to $($geometry.FileBytes) bytes per file.
-The data partition is 1 MiB. Reflashing replaces both partitions.
+$storageDescription
+Reflashing replaces both partitions.
 At the monitor, use storagetest and datacheck after boot on the header profile.
 
 BOOT ASSETS
@@ -123,8 +136,10 @@ $entries=@(Get-ChildItem -LiteralPath $files -File | Sort-Object Name)
 $rootClusters=[int][Math]::Ceiling(($entries.Count+2)/16.0)
 if ($rootClusters -lt 1 -or $rootClusters -gt 8) { throw 'Root directory capacity exceeded' }
 
-# Fixed 128 MiB disk, 1 MiB partition alignment, FAT32 with 512-byte clusters.
-$sector=512; $diskSectors=262144; $start=2048; $dataSectors=2048; $dataStart=$diskSectors-$dataSectors; $total=$dataStart-$start
+# The boot partition has the same geometry on all data formats.
+$sector=512; $start=2048; $dataStart=260096; $total=$dataStart-$start
+$dataSectors=if ($extentVolume) { [uint32]($DataSizeGiB*1GB/$sector) } else { 2048 }
+$diskSectors=$dataStart+$dataSectors
 $reserved=32; $fatSectors=2048; $clusters=$total-$reserved-2*$fatSectors
 if ($clusters -lt 65525 -or ($clusters+2)*4 -gt $fatSectors*$sector) { throw 'Invalid FAT32 geometry' }
 $dataLba=$start+$reserved+2*$fatSectors
@@ -134,7 +149,21 @@ $temporary=Join-Path $work 'disk.img'
 function Put16([byte[]]$Buffer,[int]$Offset,[uint16]$Value) { [BitConverter]::GetBytes($Value).CopyTo($Buffer,$Offset) }
 function Put32([byte[]]$Buffer,[int]$Offset,[uint32]$Value) { [BitConverter]::GetBytes($Value).CopyTo($Buffer,$Offset) }
 function PutText([byte[]]$Buffer,[int]$Offset,[string]$Value) { [Text.Encoding]::ASCII.GetBytes($Value).CopyTo($Buffer,$Offset) }
-$stream=[IO.File]::Open($temporary,[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+$mode=[IO.FileMode]::CreateNew
+if ($extentVolume) {
+    $volumePath=Join-Path $work 'data.v6extents'
+    $extentArgs=@{Image=$volumePath;SizeGiB=$DataSizeGiB}
+    if ($SpareRecoveryTest) { $extentArgs.Backup=Join-Path $files 'DEMO.BAK' }
+    elseif ($DataBackup) { $extentArgs.Backup=$DataBackup }
+    else { $extentArgs.Tree=(New-Item -ItemType Directory -Path (Join-Path $work 'empty')).FullName }
+    $expectedData=if ($extentArgs.Backup) { Get-OurOSDataBackup $extentArgs.Backup }
+    $volume=& "$PSScriptRoot/data-v6-extents.ps1" @extentArgs
+    [IO.File]::Open($temporary,'CreateNew','Write','None').Dispose()
+    & fsutil.exe sparse setflag $temporary
+    if ($LASTEXITCODE -ne 0) { throw 'The image directory must support sparse files' }
+    $mode=[IO.FileMode]::Open
+}
+$stream=[IO.File]::Open($temporary,$mode,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
 try {
     $stream.SetLength([long]$diskSectors*$sector)
     function WriteAt([long]$Offset,[byte[]]$Bytes) {
@@ -206,21 +235,45 @@ try {
     WriteAt (($start+7)*$sector) $fsinfo
     $extra=New-Object byte[] 512; $extra[510]=0x55; $extra[511]=0xaa
     WriteAt (($start+2)*$sector) $extra; WriteAt (($start+8)*$sector) $extra
-    . "$PSScriptRoot/data-format.ps1"
-    $dataPartition=New-OurOSDataPartition -Version $DataVersion
-    WriteAt ([long]$dataStart*$sector) $dataPartition
-    $dataHasher=[Security.Cryptography.SHA256]::Create()
-    try { $dataDigest=([BitConverter]::ToString($dataHasher.ComputeHash($dataPartition))).Replace('-','').ToLowerInvariant() } finally { $dataHasher.Dispose() }
-    $stream.Flush()
+    if ($extentVolume) {
+        $stream.Position=[long]$dataStart*$sector
+        $dataStream=[IO.File]::OpenRead($volumePath)
+        try { Copy-ImageRange $dataStream $stream 0 $volume.PopulatedBytes }
+        finally { $dataStream.Dispose() }
+    } else {
+        . "$PSScriptRoot/data-format.ps1"
+        $dataPartition=New-OurOSDataPartition -Version $DataVersion
+        WriteAt ([long]$dataStart*$sector) $dataPartition
+        $dataHasher=[Security.Cryptography.SHA256]::Create()
+        try { $dataDigest=([BitConverter]::ToString($dataHasher.ComputeHash($dataPartition))).Replace('-','').ToLowerInvariant() } finally { $dataHasher.Dispose() }
+    }
+    $stream.Flush($true)
 } finally { $stream.Dispose() }
 $manifest=[ordered]@{board='Raspberry Pi 5 Model B';status='EXPERIMENTAL';
     hardware_status='ARTIFACT-UNVERIFIED';profile_hardware_status=$piProfile.HardwareProfile;
-    bytes=134217728;partition_lba=$start;partition_sectors=$total;fat='FAT32';
+    bytes=[long]$diskSectors*$sector;partition_lba=$start;partition_sectors=$total;fat='FAT32';
     asset_revision=$assets.revision;wifi_revision=$WifiAssets.revision;console=$Console;files=$records;
-    data_format=$DataVersion;data_lba=$dataStart;data_sectors=$dataSectors;data_sha256=$dataDigest}
+    data_format=$DataVersion;data_lba=$dataStart;data_sectors=$dataSectors}
+if ($extentVolume) {
+    $manifest.data_entries=@()
+    $manifest.spare_recovery_test=[bool]$SpareRecoveryTest
+    if ($expectedData) {
+        $manifest.data_entries=@($expectedData.Entries | Select-Object Path,Directory,Bytes,SHA256)
+        $manifest.data_source_version=$expectedData.Version
+        $manifest.data_source_sha256=$expectedData.SHA256
+    }
+} else { $manifest.data_sha256=$dataDigest }
 $manifestPath=Join-Path $work 'image-manifest.json'
 $manifest | ConvertTo-Json -Depth 6 | Set-Content -Encoding ASCII $manifestPath
 & "$PSScriptRoot/verify-rpi5-image.ps1" -Image $temporary -Manifest $manifestPath
+if ($extentVolume) {
+    $name=if ($SpareRecoveryTest) { 'OurOS-Pi5-v6-spare.img' } else { 'OurOS-Pi5-v6.img' }
+    $verifiedImage=Join-Path $work $name
+    [IO.File]::Move($temporary,$verifiedImage)
+    Write-Output "IMAGE: $verifiedImage"
+    Write-Output "MANIFEST: $manifestPath"
+    return
+}
 if ($BuildOnly) { Write-Output "IMAGE: $temporary";return }
 if ($Console -eq 'header') {
     $update=Join-Path $work 'OurOS-startup-boot-update.zip'

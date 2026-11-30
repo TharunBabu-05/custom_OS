@@ -20,6 +20,16 @@ function Get-ArtifactFiles([string]$Directory) {
         if ($item.PSIsContainer) { Get-ArtifactFiles $item.FullName } else { $item }
     }
 }
+function Copy-ImageRange([IO.Stream]$Source,[IO.Stream]$Destination,[long]$SourceOffset,[long]$Bytes) {
+    $buffer=New-Object byte[] 1MB
+    $Source.Position=$SourceOffset
+    while ($Bytes -gt 0) {
+        $count=$Source.Read($buffer,0,[int][Math]::Min($Bytes,$buffer.Length))
+        if (!$count) { throw 'Short disk image range' }
+        $Destination.Write($buffer,0,$count)
+        $Bytes-=$count
+    }
+}
 function Test-CompleteDiskImage([string]$Image) {
     if (!(Test-Path -LiteralPath $Image -PathType Leaf) -or (Get-Item -LiteralPath $Image).Length -ne 134217728) { return $false }
     $stream=[IO.File]::OpenRead($Image)

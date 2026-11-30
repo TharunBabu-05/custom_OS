@@ -3,6 +3,7 @@ param([Parameter(Mandatory=$true)][string]$Image,
       [Parameter(Mandatory=$true)][string]$Manifest)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/data-geometry.ps1"
+. "$PSScriptRoot/disk-image-backups.ps1"
 $expected=Get-Content -Raw -LiteralPath $Manifest | ConvertFrom-Json
 . "$PSScriptRoot/rpi5-profile.ps1"
 $console=if ($expected.PSObject.Properties['console']) { $expected.console } else { 'debug' }
@@ -29,12 +30,31 @@ try {
     function U16([byte[]]$Data,[int]$Offset) { [BitConverter]::ToUInt16($Data,$Offset) }
     function U32([byte[]]$Data,[int]$Offset) { [BitConverter]::ToUInt32($Data,$Offset) }
     function Same([byte[]]$A,[byte[]]$B) { [Convert]::ToBase64String($A) -ceq [Convert]::ToBase64String($B) }
-    Require ($stream.Length -eq 134217728 -and $expected.bytes -eq $stream.Length) 'Unexpected image size'
+    $extentVolume=$expected.data_format -eq 6
+    Require (($extentVolume -or $stream.Length -eq 134217728) -and $expected.bytes -eq $stream.Length) 'Unexpected image size'
     $mbr=ReadAt 0 512
     Require ($mbr[510] -eq 85 -and $mbr[511] -eq 170 -and $mbr[450] -eq 12) 'Invalid MBR/FAT32 partition type'
     $start=U32 $mbr 454; $total=U32 $mbr 458
     $hasData=$null -ne $expected.PSObject.Properties['data_format']
-    if ($hasData) {
+    if ($extentVolume) {
+        $dataSectors=U32 $mbr 474
+        Require ($start -eq 2048 -and $total -eq 258048 -and $mbr[466] -eq 0xda -and
+            (U32 $mbr 470) -eq 260096 -and $expected.data_lba -eq 260096 -and
+            $dataSectors -eq $expected.data_sectors -and (260096L+$dataSectors)*512 -eq $stream.Length) 'Extent image partition mismatch'
+        $volume=& "$PSScriptRoot/data-v6-extents.ps1" -Image $path -Disk
+        Require ($volume.Generation -eq 1 -and $volume.ValidGenerations -eq 1 -and $volume.Superblocks -eq 2 -and
+            $volume.CapacityBytes -eq ([long]$dataSectors*512) -and
+            $volume.Entries.Count -eq $expected.data_entries.Count) 'Initial extent checkpoint mismatch'
+        $byPath=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+        foreach ($entry in $volume.Entries) { $byPath.Add($entry.Path,$entry) }
+        foreach ($entry in $expected.data_entries) {
+            Require ($byPath.ContainsKey($entry.Path)) "Missing imported path $($entry.Path)"
+            $actual=$byPath[$entry.Path]
+            Require ($actual.Directory -eq $entry.Directory -and $actual.Bytes -eq $entry.Bytes -and
+                ($entry.Directory -or $actual.SHA256 -ceq $entry.SHA256)) "Imported content mismatch $($entry.Path)"
+            [void]$byPath.Remove($entry.Path)
+        }
+    } elseif ($hasData) {
         Require ($expected.data_format -in @(1,2,3,4,5) -and $start -eq 2048 -and $total -eq 258048 -and $mbr[466] -eq 0xda -and
             (U32 $mbr 470) -eq 260096 -and (U32 $mbr 474) -eq 2048 -and $expected.data_lba -eq 260096 -and $expected.data_sectors -eq 2048) 'Data partition extent mismatch'
         $data=ReadAt (260096L*512) (2048*512)
@@ -147,10 +167,22 @@ try {
 $seven=Join-Path $ProjectRoot '.dist/7zip/7z.exe'
 $work=Join-Path $ProjectRoot ('build/rpi5/image-check-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
-# 7-Zip automatically descends through a single MBR partition into its FAT.
-& $seven t $path | Set-Content (Join-Path $work 'fat-test.log')
-if ($LASTEXITCODE -ne 0) { throw 'Independent FAT test failed' }
-if ($hasData) {
+if ($extentVolume) {
+    # Extract only the independently checked FAT range. A sparse multi-GiB
+    # data partition should not materialize as a second dense scratch file.
+    $fatPath=Join-Path $work 'boot.fat'
+    $source=[IO.File]::OpenRead($path)
+    try {
+        $fatStream=[IO.File]::Open($fatPath,'CreateNew','Write','None')
+        try { Copy-ImageRange $source $fatStream ([long]$start*512) ([long]$total*512) }
+        finally { $fatStream.Dispose() }
+    } finally { $source.Dispose() }
+} else {
+    # 7-Zip automatically descends through a single MBR partition into FAT.
+    & $seven t $path | Set-Content (Join-Path $work 'fat-test.log')
+    if ($LASTEXITCODE -ne 0) { throw 'Independent FAT test failed' }
+}
+if ($hasData -and !$extentVolume) {
     & $seven x $path "-o$work/partitions" -y | Set-Content (Join-Path $work 'partition-extract.log')
     if ($LASTEXITCODE -ne 0) { throw 'Independent partition extraction failed' }
     $fatPartitions=@(Get-ChildItem -LiteralPath (Join-Path $work 'partitions') -File | Where-Object { $_.Length -eq [long]$total*512 })
@@ -158,7 +190,7 @@ if ($hasData) {
     $fatPath=$fatPartitions[0].FullName
     & $seven t $fatPath | Set-Content (Join-Path $work 'fat-partition-test.log')
     if ($LASTEXITCODE -ne 0) { throw 'Independent FAT partition test failed' }
-} else { $fatPath=$path }
+} elseif (!$extentVolume) { $fatPath=$path }
 & $seven x $fatPath "-o$work/files" -y | Set-Content (Join-Path $work 'fat-extract.log')
 if ($LASTEXITCODE -ne 0) { throw 'Independent FAT extraction failed' }
 $actual=@(Get-ChildItem -LiteralPath (Join-Path $work 'files') -File)
@@ -168,6 +200,15 @@ foreach ($file in $expected.files) {
     $entry=Join-Path $work "files/$($file.name)"
     Require ((Get-Item -LiteralPath $entry).Length -eq $file.bytes -and
         (Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash -eq $file.sha256) "File mismatch: $($file.name)"
+}
+if ($extentVolume -and $expected.spare_recovery_test) {
+    . "$PSScriptRoot/data-backup.ps1"
+    $legacy=Get-OurOSDataBackup (Join-Path $work 'files/DEMO.BAK')
+    $cut=@($legacy.Entries | Where-Object { $_.Path -ceq 'cut32.txt' -and !$_.Directory })
+    Require ($legacy.Version -eq 4 -and $legacy.Version -eq $expected.data_source_version -and
+        $legacy.SHA256 -ceq $expected.data_source_sha256 -and $cut.Count -eq 1 -and
+        [Text.Encoding]::ASCII.GetString($legacy.Raw,$cut[0].DataOffset,$cut[0].Bytes) -ceq 'before-cut' -and
+        [IO.File]::ReadAllText((Join-Path $work 'files/CUTTEST.TAG')) -ceq "OurOS spare-media cut test v1`n") 'Spare recovery fixture mismatch'
 }
 $config=Get-Content -Raw -LiteralPath (Join-Path $work 'files/CONFIG.TXT')
 $reviewed=Get-Content -Raw -LiteralPath (Join-Path $ProjectRoot $piProfile.Config)
@@ -187,3 +228,4 @@ $kernel=[IO.File]::ReadAllBytes((Join-Path $work 'files/OUROS.IMG'))
 Require (Test-Rpi5KernelConsole $kernel $console) 'Kernel/console profile mismatch'
 Assert-Rpi5ImageHeader $kernel (Get-Rpi5DtbAddress (Get-Content -LiteralPath (Join-Path $work 'files/CONFIG.TXT')))
 Write-Output 'PASS: MBR, FAT32 geometry/backups/mirrors/free space, independent extraction, all file hashes and boot configuration.'
+if ($extentVolume) { Write-Output 'PASS: verified initial v6 checkpoint and imported file hashes directly from the disk image.' }

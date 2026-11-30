@@ -124,7 +124,7 @@ try {
         $stream.Flush($true)
     } finally { $stream.Dispose() }
     $next=& $tool -Image $image
-    Assert ($next.Generation -eq 7 -and $next.Entries[0].SHA256 -ceq
+    Assert ($next.Generation -eq 7 -and $next.Superblocks -eq 1 -and $next.Entries[0].SHA256 -ceq
         (Get-FileHash -LiteralPath $smallFile).Hash.ToLowerInvariant()) 'Mirror or final-block read failed'
 
     $stream=[IO.File]::Open($image,'Open','ReadWrite','None')

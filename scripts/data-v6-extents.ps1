@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory=$true)][string]$Image,
     [Parameter(Mandatory=$true,ParameterSetName='Tree')][string]$Tree,
     [Parameter(Mandatory=$true,ParameterSetName='Backup')][string]$Backup,
+    [Parameter(Mandatory=$true,ParameterSetName='Disk')][switch]$Disk,
     [ValidateRange(2,64)][int]$SizeGiB=2
 )
 $ErrorActionPreference='Stop'
@@ -11,7 +12,9 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot/disk-image-backups.ps1"
 
 $path=Get-ArtifactPath $Image (Join-Path (Split-Path $PSScriptRoot -Parent) 'build')
-if ([IO.Path]::GetExtension($path) -ine '.v6extents') { throw 'Use a project-local build/*.v6extents file' }
+$extension=if ($Disk) { '.img' } else { '.v6extents' }
+if ([IO.Path]::GetExtension($path) -ine $extension) { throw "Use a project-local build/*$extension file" }
+$partitionOffset=0L
 $blockBytes=4096
 $slots=4
 $indexBytes=2MB
@@ -35,7 +38,7 @@ function Read-Exact([IO.Stream]$Stream,[byte[]]$Buffer,[int]$Count) {
 
 function Read-At([IO.Stream]$Stream,[long]$Offset,[int]$Count) {
     $bytes=New-Object byte[] $Count
-    $Stream.Position=$Offset
+    $Stream.Position=$partitionOffset+$Offset
     Read-Exact $Stream $bytes $Count
     return ,$bytes
 }
@@ -102,7 +105,7 @@ function Copy-ExtentData([IO.Stream]$ImageStream,$Entry,[IO.Stream]$Source) {
     try {
         $remaining=[long]$Entry.Bytes
         foreach ($run in $Entry.Extents) {
-            $ImageStream.Position=$run.Start*$blockBytes
+            $ImageStream.Position=$partitionOffset+$run.Start*$blockBytes
             for ($length=[long]$run.Count*$blockBytes;$length -gt 0;$length-=$chunk) {
                 $chunk=[int][Math]::Min($length,$buffer.Length)
                 $used=[int][Math]::Min($remaining,$chunk)
@@ -203,6 +206,7 @@ function Read-Commits([IO.Stream]$Stream) {
     $primary=Equal-Bytes (Read-At $Stream 0 $blockBytes) $super
     $mirror=Equal-Bytes (Read-At $Stream $blockBytes $blockBytes) $super
     Check ($primary -or $mirror) 'Both extent superblocks are invalid'
+    $validSuperblocks=[int]$primary+[int]$mirror
     for ($slot=0;$slot -lt $slots;++$slot) {
         $offset=(2+$slot*$slotBlocks)*$blockBytes
         $head=Read-At $Stream $offset $blockBytes
@@ -218,7 +222,7 @@ function Read-Commits([IO.Stream]$Stream) {
         if (!(Equal-Bytes (New-Commit $gen $body $nodes $used) $head)) { continue }
         try {
             $entries=Read-Index $Stream $body $nodes $used
-            [pscustomobject]@{Slot=$slot;Generation=[long]$gen;UsedBlocks=$used;Entries=$entries}
+            [pscustomobject]@{Slot=$slot;Generation=[long]$gen;UsedBlocks=$used;Entries=$entries;Superblocks=$validSuperblocks}
         } catch [FormatException] {
             Write-Verbose "Rejected generation $gen. $($_.Exception.Message)"
         }
@@ -324,8 +328,34 @@ $stream=$null
 $temporary=$null
 try {
     $exists=Test-Path -LiteralPath $path
-    if (!$exists -and $PSCmdlet.ParameterSetName -eq 'Inspect') { throw 'Extent image does not exist' }
+    $readOnly=$PSCmdlet.ParameterSetName -in 'Inspect','Disk'
+    if (!$exists -and $readOnly) { throw 'Extent image does not exist' }
     $size=if ($exists) { (Get-Item -LiteralPath $path).Length } else { [long]$SizeGiB*1GB }
+    if ($Disk) {
+        $stream=[IO.File]::OpenRead($path)
+        $mbr=Read-At $stream 0 512
+        Check ($size%512 -eq 0 -and $mbr[510] -eq 0x55 -and $mbr[511] -eq 0xaa) 'Invalid extent disk MBR'
+        $partitions=@()
+        for ($i=446;$i -lt 510;$i+=16) {
+            $type=$mbr[$i+4]
+            $start=[long][BitConverter]::ToUInt32($mbr,$i+8)
+            $length=[long][BitConverter]::ToUInt32($mbr,$i+12)
+            if (!$type) {
+                Check (!$start -and !$length) 'Invalid unused partition'
+                continue
+            }
+            $end=$start+$length
+            Check ($start -ge 2048 -and $length -gt 0 -and $end -le $size/512 -and $end -le [uint32]::MaxValue) 'Extent disk partition outside image'
+            foreach ($other in $partitions) {
+                Check ($end -le $other.Start -or $start -ge $other.End) 'Overlapping extent disk partitions'
+            }
+            $partitions+=@{Type=$type;Start=$start;End=$end;Length=$length}
+        }
+        $data=@($partitions | Where-Object { $_.Type -eq 0xda })
+        Check ($data.Count -eq 1) 'Expected one OurOS data partition'
+        $partitionOffset=$data[0].Start*512
+        $size=$data[0].Length*512
+    }
     Check ($size -ge 2GB -and $size -le 64GB -and $size%1GB -eq 0) 'Invalid extent image capacity'
     if ($PSBoundParameters.ContainsKey('SizeGiB')) {
         Check ($size -eq [long]$SizeGiB*1GB) 'Existing extent image capacity differs from SizeGiB'
@@ -334,7 +364,6 @@ try {
     $bitmapBytes=[int]($totalBlocks/8)
     $slotBlocks=1+(Blocks-For ($bitmapBytes+$indexBytes))
     $dataFirst=2+$slots*$slotBlocks
-    $readOnly=$PSCmdlet.ParameterSetName -eq 'Inspect'
     $entries=@()
     if (!$readOnly) {
         if ($Backup) {
@@ -354,8 +383,10 @@ try {
         Check-Tree $entries
     }
     if ($exists) {
-        $stream=if ($readOnly) { [IO.File]::OpenRead($path) } else { [IO.File]::Open($path,'Open','ReadWrite','None') }
-        Check ($stream.Length -eq $size) 'Extent image length changed'
+        if (!$Disk) {
+            $stream=if ($readOnly) { [IO.File]::OpenRead($path) } else { [IO.File]::Open($path,'Open','ReadWrite','None') }
+            Check ($stream.Length -eq $size) 'Extent image length changed'
+        }
         $commits=@(Read-Commits $stream | Sort-Object Generation -Descending)
         Check ($commits.Count -gt 0) 'No complete extent generation'
     } else {
@@ -381,8 +412,15 @@ try {
     $stream.Dispose();$stream=$null
     if ($temporary) { [IO.File]::Move($temporary,$path);$temporary=$null }
     $latest=$commits[0]
+    $endBlock=$dataFirst
+    foreach ($commit in $commits) {
+        foreach ($entry in $commit.Entries) {
+            foreach ($run in $entry.Extents) { $endBlock=[Math]::Max($endBlock,$run.Start+$run.Count) }
+        }
+    }
     [pscustomobject]@{
         Version=6;Generation=$latest.Generation;ValidGenerations=$commits.Count;CapacityBytes=$size
+        PartitionOffset=$partitionOffset;PopulatedBytes=$endBlock*$blockBytes;Superblocks=$latest.Superblocks
         UsedBlocks=$latest.UsedBlocks;Entries=@($latest.Entries | ForEach-Object {
             [pscustomobject]@{Path=$_.Path;Directory=$_.Directory;Bytes=$_.Bytes;Extents=$_.Extents.Count;
                 SHA256=$(if (!$_.Directory) { [BitConverter]::ToString($_.Digest).Replace('-','').ToLowerInvariant() })}

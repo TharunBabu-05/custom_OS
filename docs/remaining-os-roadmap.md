@@ -346,8 +346,9 @@ The kernel mounts the same format read-only by default and exposes recovery
 diagnostics through `datacheck`. The opt-in writer publishes copy-on-write
 updates through the checkpoint ring. Native interruption tests and QEMU
 exercise recovery, read-only enforcement, and interoperability with the
-host tooling. Physical v6 recovery testing and deferred page write-back
-remain open. [Writable v6 transactions](storage-apps.md#writable-v6-transactions)
+host tooling. The Pi image builder can create a spare recovery image
+seeded from a v4 archive. Physical v6 recovery testing and deferred page
+write-back remain open. [Pi v6 spare-media acceptance](storage-apps.md#pi-v6-spare-media-acceptance)
 
 ### Engineering constraints
 

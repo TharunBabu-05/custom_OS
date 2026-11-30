@@ -187,7 +187,11 @@ bool storage_command(const char *line)
     if (same(line,"datacheck")) { data_check();return true; }
     if (same(line,"datacut")) {
         enum fs_result result=vfs_data_interruption_test();
-        if (result==FS_OK) { console_write("CUT READY: new data flushed; index unpublished. Power off the spare-media Pi now.\n"); }
+        if (result==FS_OK) {
+            console_write(vfs_on_extents("/data") ?
+                "CUT READY: new data and index flushed; checkpoint unpublished. Power off the spare-media Pi now.\n" :
+                "CUT READY: new data flushed; index unpublished. Power off the spare-media Pi now.\n");
+        }
         else { console_write("Spare-media cut test refused/failed: ");console_write(ramfs_error(result));console_write("\n"); }
         return true;
     }

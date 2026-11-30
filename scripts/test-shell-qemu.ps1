@@ -4,12 +4,12 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$Data4Backup,[switch]$Startup,[switch]$DataRecovery,[switch]$DataHistory,[switch]$StorageApps,[string]$RepositoryPin,[switch]$LongShell,[switch]$MemoryPressure,[switch]$PeripheralIrq,[switch]$Reboot,[switch]$TwoJobs,[switch]$CommandLists,[switch]$Extents,[switch]$AppLifecycle,[switch]$NetworkWorker,[switch]$UdpSockets,[switch]$TcpSockets,[switch]$TrustTime,[switch]$PinnedCert,[switch]$TlsTranscript,[switch]$PackageDownload,[string]$ExpectedTreeBackup,
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
-      [switch]$ExtentsV6,[switch]$ExtentsV6Write)
+      [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
 . "$PSScriptRoot/data-layout.ps1"
-$layout=Get-OurOSDataLayout $source
+if (!$ExtentsV6Cut) { $layout=Get-OurOSDataLayout $source }
 $original=(Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
 $contentHasher=[Security.Cryptography.SHA256]::Create()
 try { $contentHash=([BitConverter]::ToString($contentHasher.ComputeHash([Text.Encoding]::ASCII.GetBytes('persistent shell data')))).Replace('-','').ToLowerInvariant() } finally { $contentHasher.Dispose() }
@@ -62,6 +62,66 @@ function Session([string]$Disk,[string]$Name,[string]$Cpu,[string]$Virt,[object[
         if (![regex]::IsMatch($text,'> pwd\r?\n/\r?\n')) { throw "$Name shell changed monitor cwd" }
         Write-Output "PASS: $Name"
     } finally { if ($started -and !$p.HasExited) { $p.Kill();$p.WaitForExit() };$p.Dispose() }
+}
+if ($ExtentsV6Cut) {
+    . "$PSScriptRoot/disk-image-backups.ps1"
+    $root=Join-Path $ProjectRoot 'build'
+    $work=Get-ArtifactPath (Join-Path $root ('v6-cut-qemu-'+[guid]::NewGuid().ToString('N'))) $root
+    $disk=Join-Path $work 'disk.img'
+    $tool=Join-Path $PSScriptRoot 'data-v6-extents.ps1'
+    $initial=& $tool -Image $source -Disk
+    $cut=@($initial.Entries | Where-Object { $_.Path -ceq 'cut32.txt' })
+    if ($initial.Generation -ne 1 -or $initial.ValidGenerations -ne 1 -or $cut.Count -ne 1 -or $cut[0].Directory) {
+        throw 'ExtentsV6Cut requires a freshly built v6 spare recovery image'
+    }
+    $null=New-Item -ItemType Directory -Path $work
+    try {
+        [IO.File]::Open($disk,'CreateNew','Write','None').Dispose()
+        & fsutil.exe sparse setflag $disk
+        if ($LASTEXITCODE -ne 0) { throw 'Scratch disk requires sparse file support' }
+        $inputDisk=[IO.File]::OpenRead($source)
+        try {
+            $outputDisk=[IO.File]::Open($disk,'Open','ReadWrite','None')
+            try {
+                $outputDisk.SetLength($inputDisk.Length)
+                Copy-ImageRange $inputDisk $outputDisk 0 ($initial.PartitionOffset+$initial.PopulatedBytes)
+                $outputDisk.Flush($true)
+            } finally { $outputDisk.Dispose() }
+        } finally { $inputDisk.Dispose() }
+        $prefixBytes=$initial.PartitionOffset+8192
+        $prefix=Range-Hash $source 0 $prefixBytes
+        $mount=@('storageinit',@{Text='datainit';Delay=2000})
+        $ready='CUT READY: new data and index flushed; checkpoint unpublished.'
+        $actions=$mount+@('cat /data/cut32.txt','datawrite on',@{Text='datacut';Delay=2000},'datainfo','pwd')
+        # After the marker, kill the emulator with the storage session open.
+        Session $disk 'v6-cut' 'cortex-a76' 'on' $actions @(
+            '/data: OurOS extents v6 read-only; nodes=3',"`r`nbefore-cut`r`n",$ready,
+            'Data writes stopped at test interruption.'
+        ) 0 '' $false $false
+        $afterCut=& $tool -Image $disk -Disk
+        $recovered=$afterCut.Entries | Where-Object Path -CEQ 'cut32.txt'
+        if ($afterCut.Generation -ne 1 -or $recovered.SHA256 -cne $cut[0].SHA256) { throw 'Host inspector did not recover the old file' }
+        $actions=$mount+@('cat /data/cut32.txt','datacheck','datawrite on','write /data/after-cut recovered',
+            'cat /data/after-cut','datacheck','sync','pwd','halt')
+        Session $disk 'v6-cut-reopen' 'cortex-a76' 'on' $actions @(
+            "`r`nbefore-cut`r`n",'Mounted /data checkpoint=0 generation=1',
+            'checkpoint=0 status=valid generation=1 matches_mounted=yes','checkpoint=1 status=empty',
+            "`r`nrecovered`r`n",'checkpoint=1 status=valid generation=2 matches_mounted=yes','Data cache flushed'
+        ) 0 '' $false $false
+        $actions=$mount+@('cat /data/cut32.txt','cat /data/after-cut','datacheck','pwd','halt')
+        Session $disk 'v6-cut-retained' 'cortex-a76' 'on' $actions @(
+            '/data: OurOS extents v6 read-only; nodes=4',"`r`nbefore-cut`r`n","`r`nrecovered`r`n",
+            'checkpoint=1 status=valid generation=2 matches_mounted=yes'
+        ) 0 '' $false $true
+        if ((Range-Hash $disk 0 $prefixBytes) -cne $prefix -or (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -cne $original) {
+            throw 'Source image, boot partition or v6 superblocks changed'
+        }
+        Write-Output 'PASS: v6 spare image, guarded cut, old generation recovery, subsequent commit and cold remount.'
+    } finally {
+        $resolved=Get-ArtifactPath $work $root
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+    return
 }
 if ($ExtentsV6 -or $ExtentsV6Write) {
     . "$PSScriptRoot/test-data-v6-qemu-fixture.ps1"
