@@ -1508,13 +1508,19 @@ if ($NumberedDescriptors) {
             'run /boot/FDNUM.ELF','runlim 0 /boot/FDNUM.ELF limited',
             '/boot/FDNUM.ELF produce | /boot/FDNUM.ELF consume',
             @{Text='run /boot/FDNUM.ELF tty';Delay=1200},@{Text='K';Raw=$true;Delay=1100},
-            'source -e /boot/DUPCHK.OSH','exit','fileinfo','datacheck','pwd','halt'
+            'run /boot/FDNUM.ELF timer','source -e /boot/DUPCHK.OSH','exit',
+            @{Text='fdmodeltest';Delay=6000},'timerobjects','fileinfo','datacheck','pwd','halt'
         ) @('PASS: numbered files, shared offsets, dup2, permissions and exec cleanup.',
             'PASS: numbered descriptor write policy.',
             'PASS: numbered pipe aliases, poll, binary reads and EOF.','pipeline exit=0',
             'FDNUM ready: send K','PASS: numbered terminal input and output.',
+            'PASS: numbered timer aliases, expiry counts and exec cleanup.',
+            'PASS: numbered UDP alias, mixed socket/timer wait and policy cleanup.',
+            'PASS: numbered TCP connect, alias I/O, EOF and half-close.',
+            'PASS: numbered TCP listen, poll, accept and connection teardown.',
+            'PASS: numbered socket worker integration.','Timer objects: 0/64',
             'PASS: descriptor lifecycle and redirected exec.','Open files: 0/16','matches_mounted=yes'
-        ) 1 'ouros.startup=shell'
+        ) 4 'ouros.startup=shell'
         if ((Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw 'Numbered descriptor test changed the disk' }
     } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     return

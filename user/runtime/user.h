@@ -91,6 +91,22 @@ static inline int64_t uos_nfd_dup2(unsigned from,unsigned to,unsigned flags)
 { return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_DUP2,from,to,flags); }
 static inline int64_t uos_nfd_seek(unsigned fd,int64_t delta,unsigned base)
 { return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SEEK,fd,(uint64_t)delta,base); }
+static inline int64_t uos_nfd_udp_open(const struct uos_udp_peer *peer)
+{ return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_UDP_OPEN,(uintptr_t)peer); }
+static inline int64_t uos_nfd_tcp_open(const struct uos_tcp_peer *peer)
+{ return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_TCP_OPEN,(uintptr_t)peer); }
+static inline int64_t uos_nfd_tcp_listen(unsigned port)
+{ return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_TCP_LISTEN,port); }
+static inline int64_t uos_nfd_tcp_accept(unsigned fd)
+{ return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_TCP_ACCEPT,fd); }
+static inline int64_t uos_nfd_tcp_shutdown_write(unsigned fd)
+{ return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_TCP_SHUTDOWN,fd); }
+static inline int64_t uos_nfd_timer_open(void)
+{ return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_TIMER_OPEN,0); }
+static inline int64_t uos_nfd_timer_arm_us(unsigned fd,uint64_t delay,uint64_t interval)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_TIMER_ARM_US,fd,delay,interval); }
+static inline int64_t uos_nfd_timer_disarm(unsigned fd)
+{ return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_TIMER_DISARM,fd); }
 static inline int64_t uos_argc(void) { return uos_call2(UOS_SYS_ARGC,0,0); }
 static inline int64_t uos_arg(unsigned i,char *p,size_t n) { return uos_call4(UOS_SYS_ARG,i,(uintptr_t)p,n,0); }
 static inline int64_t uos_getcwd(char *p,size_t n) { return uos_call2(UOS_SYS_GETCWD,(uintptr_t)p,n); }

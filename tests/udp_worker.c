@@ -5,6 +5,7 @@
 #include "cpu.h"
 #include "udp.h"
 #include "tcp.h"
+#include "user_timers.h"
 
 static const unsigned char local_mac[]={2,0,0,0,0,1},peer_mac[]={2,0,0,0,0,2};
 static const unsigned char local_ip[]={192,0,2,1},mask[]={255,255,255,0};
@@ -198,15 +199,15 @@ static void tcp_server_link(void *context)
     }
     tcp_link_down();
 }
-static bool test_tcp_server(void)
+static bool test_tcp_server(const char *command,unsigned rounds)
 {
     struct tcp_server_peer peer={.client_port=CLIENT_PORT};struct app_args args;
-    if (!app_args_parse("/boot/TCPSRV.ELF 7100 6",&args) || !network_worker_start(tcp_server_link,&peer)) { return false; }
+    if (!app_args_parse(command,&args) || !network_worker_start(tcp_server_link,&peer)) { return false; }
     bool ok=true;
     /* Exceed the four connection slots with sequential peer-first closes.
      * Each client uses a fresh source port, like Windows. The worker only
      * runs inside process_terminal, so resetting the peer here is safe. */
-    for (unsigned round=0;round<6 && ok;++round) {
+    for (unsigned round=0;round<rounds && ok;++round) {
         peer=(struct tcp_server_peer){.client_port=(uint16_t)(CLIENT_PORT+round)};
         ok=process_terminal(&args,8)==0 && peer.connected && peer.echoed==sizeof(server_line)-1 &&
            !peer.mismatch && peer.fin_acked && !tcp_open_count();
@@ -215,11 +216,17 @@ static bool test_tcp_server(void)
 }
 bool tcp_worker_test(void)
 {
-    return test_tcp_server() &&
+    return test_tcp_server("/boot/TCPSRV.ELF 7100 6",6) &&
            test_tcp_app("/boot/TCPCHK.ELF model",5,false) &&
            test_tcp_app("/boot/TCPCHK.ELF 192.0.2.2 34002",16384,false) &&
            test_tcp_app("/boot/TLSECHO.ELF transport-check",700,false) &&
            test_tcp_app("/boot/TCPCHK.ELF 192.0.2.2 34004 half",16384,true);
+}
+bool numbered_socket_test(void)
+{
+    return test_app("/boot/FDNUM.ELF udp",false,0,0) &&
+           test_tcp_app("/boot/FDNUM.ELF tcp",5,false) &&
+           test_tcp_server("/boot/FDNUM.ELF tcp-server",1) && !user_timers_count();
 }
 
 bool tcp_worker_slow_test(void)

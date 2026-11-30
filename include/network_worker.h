@@ -21,6 +21,7 @@ bool network_worker_cleanup_test(void);
 #ifndef OUROS_PI5
 bool udp_worker_test(void);
 bool tcp_worker_test(void);
+bool numbered_socket_test(void);
 bool tcp_worker_slow_test(void);
 #endif
 #endif

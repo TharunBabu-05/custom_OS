@@ -255,6 +255,10 @@ bool storage_command(const char *line)
     }
     if (same(line,"nettest")) { console_write(dhcp_selftest() ? "PASS: Ethernet/IPv4/UDP/DHCP public packet fixtures; no network I/O.\n" : "FAIL: DHCP packet fixtures.\n");console_write(netprobe_selftest() ? "PASS: ARP/ICMP gateway public packet fixtures; no network I/O.\n" : "FAIL: ARP/ICMP packet fixtures.\n");console_write(dns_selftest() ? "PASS: DNS A query/compressed-answer public fixtures; no network I/O.\n" : "FAIL: DNS packet fixtures.\n");return true; }
 #ifndef OUROS_PI5
+    if (same(line,"fdmodeltest")) {
+        console_write(numbered_socket_test() ? "PASS: numbered socket worker integration.\n" :
+            "FAIL: numbered socket worker integration.\n");return true;
+    }
     if (same(line,"tcpmodeltest")) {
         console_write(tcp_worker_test() ? "PASS: TCP worker and EL0 file transfer.\n" : "FAIL: TCP worker integration.\n");
         return true;

@@ -269,8 +269,9 @@ underlying file or pipe endpoint when the last alias closes.
 
 `dup2` replaces the destination slot and preserves shared file offsets.
 An optional `UOS_CLOEXEC` applies to that destination slot. Successful
-exec closes marked slots and keeps the others. Legacy `uos_write` and
-`uos_stdin` follow slots 1 and 0, so they also honor `dup2`.
+exec closes marked slots and all socket and timer slots, following the
+existing process lifetime rule for those objects. Legacy `uos_write`
+and `uos_stdin` follow slots 1 and 0, so they also honor `dup2`.
 
 Wait on numbered descriptors by passing `UOS_EVENT_FD` to
 `uos_event_wait` with the descriptor number as the object. Regular files
@@ -280,10 +281,26 @@ byte is queued for the caller. An invalid or closed slot reports
 `UOS_EVENT_ERROR`. Explicit pipe I/O uses the existing blocking scheduler
 path. Numbered I/O transfers at most 512 bytes per call.
 
-The legacy file-handle calls retain their ABI and inventory. Socket,
-channel and timer tokens still use their existing APIs. The current
-numbered pipe endpoints come from the shell or process pipeline API.
+Use `uos_nfd_udp_open` for a connected datagram socket, or
+`uos_nfd_tcp_open` for a TCP client. `uos_nfd_tcp_listen` and
+`uos_nfd_tcp_accept` return descriptors. Poll a listener for read readiness
+before accepting. TCP write half-close uses `uos_nfd_tcp_shutdown_write`,
+and its acknowledgement can be watched through `UOS_EVENT_FIN_ACK`.
+Socket reads and writes can return `UOS_EAGAIN` while awaiting progress.
+UDP retains its 256-byte datagram limit and TCP its 512-byte transfer limit.
+Aliases share the socket, and dropping network permission closes its slots.
+
+`uos_nfd_timer_open`, `uos_nfd_timer_arm_us`, and
+`uos_nfd_timer_disarm` control a timer. Read readiness indicates pending
+expirations. A read of at least eight bytes returns one `uint64_t`
+expiration count and consumes that count across all aliases. A read
+with no pending expiration returns `UOS_EAGAIN`.
+
+The legacy file, socket and timer calls retain their ABI. Channels still
+use their token API. Numbered pipe endpoints come from the shell or
+process pipeline API.
 
 In the EL0 shell, `run /boot/FDNUM.ELF` tests file and exec semantics.
 The numbered-descriptor QEMU suite also covers policy checks, a binary
-pipeline, terminal readiness and compatibility with the legacy ABI.
+pipeline, terminal readiness, mixed socket/timer waits, TCP client and
+server I/O, and compatibility with the legacy ABI.

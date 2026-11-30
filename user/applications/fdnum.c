@@ -100,6 +100,75 @@ static int tty(void)
     }
     return 24;
 }
+static int timer(void)
+{
+    uint64_t count;
+    if (uos_nfd_timer_open()!=3 || uos_nfd_dup2(3,4,0)!=4 || uos_nfd_close(3) ||
+        uos_nfd_read(4,&count,sizeof(count))!=UOS_EAGAIN ||
+        uos_nfd_timer_arm_us(4,30000,0) || !ready(4,UOS_EVENT_READ,UOS_EVENT_READ,1000) ||
+        uos_nfd_read(4,NULL,sizeof(count))!=UOS_EFAULT ||
+        uos_nfd_read(4,&count,1)!=UOS_EMSGSIZE ||
+        uos_nfd_read(4,&count,sizeof(count))!=sizeof(count) || count!=1 ||
+        !ready(4,UOS_EVENT_READ,0,0) || uos_nfd_timer_disarm(4) || uos_nfd_close(4)) { return 27; }
+    struct app_args args;
+    if (uos_nfd_timer_open()!=3 || uos_nfd_timer_arm_us(3,500000,500000) ||
+        !app_args_parse("/boot/FDNUM.ELF timer-exec",&args)) { return 28; }
+    (void)uos_exec(&args);
+    return 29;
+}
+static int timer_exec(void)
+{
+    if (!ready(3,UOS_EVENT_READ,UOS_EVENT_ERROR,0) || uos_nfd_timer_open()!=3 || uos_nfd_close(3)) { return 30; }
+    uos_puts("PASS: numbered timer aliases, expiry counts and exec cleanup.\n");
+    return 0;
+}
+static int udp(void)
+{
+    static const struct uos_udp_peer peer={{192,0,2,2},32001,39000};
+    char data[5];
+    if (uos_nfd_udp_open(NULL)!=UOS_EFAULT || uos_nfd_udp_open(&peer)!=3 ||
+        uos_nfd_dup2(3,4,0)!=4 || uos_nfd_close(3) ||
+        uos_nfd_udp_open(&peer)!=UOS_EBUSY || uos_nfd_timer_open()!=3 ||
+        uos_nfd_timer_arm_us(3,1500000,0)) { return 31; }
+    struct uos_event events[]={
+        {.object=4,.source=UOS_EVENT_FD,.events=UOS_EVENT_READ},
+        {.object=3,.source=UOS_EVENT_FD,.events=UOS_EVENT_READ}
+    };
+    if (uos_nfd_write(4,"hello",5)!=5 || uos_event_wait(events,2,2000)!=1 ||
+        events[0].revents!=UOS_EVENT_READ || events[1].revents || uos_nfd_read(4,data,sizeof(data))!=5 ||
+        data[0]!='h' || data[4]!='o' || uos_nfd_close(4) || uos_nfd_udp_open(&peer)!=4) { return 32; }
+    if (uos_policy_restrict(UOS_POLICY_ALL&~UOS_ALLOW_NETWORK) ||
+        !ready(4,UOS_EVENT_READ,UOS_EVENT_ERROR,0) || uos_nfd_udp_open(&peer)!=UOS_EACCES ||
+        uos_nfd_close(3)) { return 33; }
+    uos_puts("PASS: numbered UDP alias, mixed socket/timer wait and policy cleanup.\n");
+    return 0;
+}
+static int tcp(void)
+{
+    static const struct uos_tcp_peer peer={{192,0,2,2},34001,0};
+    char data[5];
+    if (uos_nfd_tcp_open(&peer)!=3 || uos_nfd_dup2(3,4,0)!=4 || uos_nfd_close(3) ||
+        !ready(4,UOS_EVENT_WRITE,UOS_EVENT_WRITE,3500) || uos_nfd_write(4,"hello",5)!=5 ||
+        !ready(4,UOS_EVENT_READ,UOS_EVENT_READ,1500) || uos_nfd_read(4,data,sizeof(data))!=5 ||
+        data[0]!='h' || data[4]!='o' || uos_nfd_read(4,data,sizeof(data))!=0 ||
+        uos_nfd_tcp_shutdown_write(4) || !ready(4,UOS_EVENT_FIN_ACK,UOS_EVENT_FIN_ACK,1500) ||
+        uos_nfd_close(4)) { return 34; }
+    uos_puts("PASS: numbered TCP connect, alias I/O, EOF and half-close.\n");
+    return 0;
+}
+static int tcp_server(void)
+{
+    static const char request[]="ouros-server-check";
+    char data[32];
+    if (uos_nfd_tcp_listen(7100)!=3 || !ready(3,UOS_EVENT_READ,UOS_EVENT_READ,2500) ||
+        uos_nfd_tcp_accept(3)!=4 || uos_nfd_close(3)) { return 35; }
+    int64_t n=uos_nfd_read(4,data,sizeof(data));
+    if (n!=sizeof(request)-1 || uos_nfd_write(4,data,(size_t)n)!=n || !ready(4,UOS_EVENT_READ,UOS_EVENT_READ,1500) ||
+        uos_nfd_read(4,data,sizeof(data)) || uos_nfd_tcp_shutdown_write(4) ||
+        !ready(4,UOS_EVENT_FIN_ACK,UOS_EVENT_FIN_ACK,1500) || uos_nfd_close(4)) { return 36; }
+    uos_puts("PASS: numbered TCP listen, poll, accept and connection teardown.\n");
+    return 0;
+}
 static bool match(const char *a,const char *b)
 { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
 int app_main(void)
@@ -112,6 +181,11 @@ int app_main(void)
     if (match(mode,"produce")) { return produce(); }
     if (match(mode,"consume")) { return consume(); }
     if (match(mode,"tty")) { return tty(); }
+    if (match(mode,"timer")) { return timer(); }
+    if (match(mode,"timer-exec")) { return timer_exec(); }
+    if (match(mode,"udp")) { return udp(); }
+    if (match(mode,"tcp")) { return tcp(); }
+    if (match(mode,"tcp-server")) { return tcp_server(); }
     uos_puts(program);
     return 26;
 }

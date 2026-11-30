@@ -285,8 +285,12 @@ _Static_assert(sizeof(struct uos_file_info)==24,"file-handle info ABI size");
 enum { UOS_FD_MAX=16 };
 enum { UOS_NUMBERED_FD_MAX=16 };
 enum uos_numbered_fd_op {
-    UOS_NFD_OPEN=1,UOS_NFD_READ,UOS_NFD_WRITE,UOS_NFD_CLOSE,UOS_NFD_DUP2,UOS_NFD_SEEK
+    UOS_NFD_OPEN=1,UOS_NFD_READ,UOS_NFD_WRITE,UOS_NFD_CLOSE,UOS_NFD_DUP2,UOS_NFD_SEEK,
+    UOS_NFD_UDP_OPEN,UOS_NFD_TCP_OPEN,UOS_NFD_TCP_LISTEN,UOS_NFD_TCP_ACCEPT,
+    UOS_NFD_TCP_SHUTDOWN,UOS_NFD_TIMER_OPEN,UOS_NFD_TIMER_ARM_US,UOS_NFD_TIMER_DISARM
 };
+/* Timer reads return one uint64_t expiry count. Socket and timer I/O can
+ * return UOS_EAGAIN; wait on UOS_EVENT_FD before retrying. */
 struct uos_fd_entry { uint64_t token;uint32_t bytes,offset,flags,descriptor_flags; };
 struct uos_fd_table { uint32_t count,reserved;struct uos_fd_entry entries[UOS_FD_MAX]; };
 _Static_assert(sizeof(struct uos_fd_table)==392,"file-handle table ABI size");
