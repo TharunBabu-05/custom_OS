@@ -65,6 +65,32 @@ unsigned gic_virt_uart_irq(const void *dtb,size_t bytes)
         !dt_property(dtb,bytes,uart,"interrupts",&p,&n) || n!=12 || be32(p)!=0 || be32(p+4)!=1 || be32(p+8)!=4) { return 0; }
     return 33;
 }
+unsigned gic_debug_uart_irq(const void *dtb,size_t bytes)
+{
+    const char *uart="/soc@107c000000/serial@7d001000",*soc="/soc@107c000000";
+    const char *gic="/soc@107c000000/interrupt-controller@7fff9000";
+    struct gic_description description;
+    const unsigned char *p;
+    uint32_t n;
+    if (!gic_discover("rpi5",dtb,bytes,&description) ||
+        !scalar(dtb,bytes,soc,"#address-cells",1) || !scalar(dtb,bytes,soc,"#size-cells",1) ||
+        !dt_property(dtb,bytes,gic,"phandle",&p,&n) || n!=4) { return 0; }
+    uint32_t parent=be32(p);
+    enum dt_lookup state=dt_optional_property(dtb,bytes,uart,"interrupt-parent",&p,&n);
+    if (state==DT_MISSING) { state=dt_optional_property(dtb,bytes,soc,"interrupt-parent",&p,&n); }
+    if (state==DT_MISSING) {
+        if (!scalar(dtb,bytes,"/","interrupt-parent",parent)) { return 0; }
+    } else if (state!=DT_FOUND || n!=4 || be32(p)!=parent) { return 0; }
+    state=dt_optional_property(dtb,bytes,uart,"status",&p,&n);
+    if (state!=DT_MISSING && (state!=DT_FOUND ||
+        !((n==3 && same((const char *)p,"ok")) || (n==5 && same((const char *)p,"okay"))))) { return 0; }
+    if (!dt_property(dtb,bytes,uart,"compatible",&p,&n) || !string_list(p,n,"arm,pl011") ||
+        !dt_property(dtb,bytes,uart,"reg",&p,&n) || n!=8 || be32(p)!=0x7d001000 || be32(p+4)!=0x200 ||
+        dt_optional_property(dtb,bytes,uart,"interrupts-extended",&p,&n)!=DT_MISSING ||
+        !dt_property(dtb,bytes,uart,"interrupts",&p,&n) || n!=12 || be32(p)!=0 || be32(p+4)!=121 ||
+        be32(p+8)!=4) { return 0; }
+    return 153;
+}
 bool irq_probe_discover(const char *board,const void *dtb,size_t bytes,struct irq_probe *out)
 {
     struct gic_description gic;

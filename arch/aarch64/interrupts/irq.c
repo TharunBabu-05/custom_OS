@@ -28,6 +28,9 @@ static unsigned probe_events;
 static unsigned sgi_ticket;
 static struct gic_spi_route serial_route;
 static unsigned serial_ticket;
+static int serial_worker=-1;
+static uint8_t serial_target;
+static bool serial_active;
 static bool worker_probe_retained;
 extern uint64_t irq_test_registers(uint64_t duration_ticks);
 uint64_t irq_save(void)
@@ -108,13 +111,30 @@ static bool start(void)
 static bool serial_stop(void)
 {
     if (!serial_ticket) { return true; }
+    uart_rx_interrupt_mask();
+    serial_active=false;
+    if (serial_worker>=0) {
+        if (gic_mask_line(&controller,serial_route.intid)!=GIC_OK) {
+            failed=true;irq_fatal_stop();return false;
+        }
+        if (!smp_spi_unbind((unsigned)serial_worker)) { return false; }
+        serial_worker=-1;
+        serial_target=0;
+    }
     uart_rx_interrupt_enable(false);
     if (gic_spi_release(&controller,&serial_route)!=GIC_OK) {
         failed=true;irq_fatal_stop();return false;
     }
-    bool released=resource_release(serial_ticket);
+    if (!resource_release(serial_ticket)) { return false; }
     serial_ticket=0;
-    return released;
+    return true;
+}
+bool irq_release_worker_serial(unsigned worker_mask)
+{
+    uint64_t flags=irq_save();
+    bool clean=serial_worker<0 || !(worker_mask&(1u<<(unsigned)serial_worker)) || serial_stop();
+    if (!failed) { irq_restore(flags); }
+    return clean;
 }
 bool irq_ensure_periodic(void)
 {
@@ -207,8 +227,8 @@ bool irq_dispatch(unsigned *timer_events)
         bool good=false;
         if (id==controller.description.timer_irq && running) {
             good=timer_interrupt(timer_events);
-        } else if (serial_ticket && id==serial_route.intid) {
-            uart_rx_interrupt();
+        } else if (serial_active && serial_worker<0 && id==serial_route.intid) {
+            uart_rx_interrupt(false);
             good=true;
         } else {
             enum irq_work_result result=irq_work_receive(&peripheral,id);
@@ -286,7 +306,7 @@ static void worker_peripheral_test(bool edge,const char *affinity)
     struct gic_spi_route route;
     enum gic_result status=gic_spi_claim_worker(&controller,source.intid,destination,edge,&route);
     bool claimed=status==GIC_OK;
-    bool bound=claimed && smp_spi_bind(worker,source.intid,edge ? ack_edge : irq_probe_ack,&worker_probe);
+    bool bound=claimed && smp_spi_bind(worker,source.intid,false,edge ? ack_edge : irq_probe_ack,&worker_probe);
     bool armed=false;
     uint64_t before=tick.delivered;
     if (bound) {
@@ -438,7 +458,27 @@ static void deadline_info(void)
     console_write(" max_late_counter_ticks=");console_u64(active_delay);console_write("\n");
 }
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
-static void serial_command(bool enable)
+static bool serial_worker_ack(void *context)
+{
+    (void)context;
+    uart_rx_interrupt(true);
+    return true;
+}
+static void serial_status(void)
+{
+    if (!serial_ticket) { console_write("UART RX route=poll\n");return; }
+    console_write("UART RX route=");
+    console_write(!serial_active ? "retained" : serial_worker<0 ? "boot" : "worker");
+    console_write(" intid=");console_u64(serial_route.intid);
+    if (serial_worker>=0) {
+        struct smp_spi_result result=smp_spi_read((unsigned)serial_worker);
+        console_write(" target=");console_hex(serial_target);
+        console_write(" received=");console_u64(result.received);
+        console_write(" errors=");console_u64(result.errors);
+    }
+    console_write("\n");
+}
+static void serial_command(bool enable,const char *affinity)
 {
     uint64_t flags=irq_save();
     if (!enable) {
@@ -447,27 +487,49 @@ static void serial_command(bool enable)
         console_write(ok ? "UART RX uses polling.\n" : "UART RX IRQ release failed.\n");
         return;
     }
-    if (!board || !same(board,"qemu_virt")) {
-        irq_restore(flags);console_write("UART RX IRQ routing is available on QEMU virt. Polling is active.\n");return;
-    }
     if (!running || failed || (flags&0x80)) {
         irq_restore(flags);console_write("UART RX IRQ requires irqinit and timerstart.\n");return;
     }
-    if (!serial_ticket) {
-        unsigned id=gic_virt_uart_irq((const void *)dtb,0x200000);
-        if (id) {
-            const struct resource_range claim={RESOURCE_IRQ,controller.description.distributor,id,1};
-            unsigned ticket=resource_acquire("uart-rx",&claim,1);
-            if (ticket && gic_spi_claim(&controller,id,&serial_route)==GIC_OK) {
-                serial_ticket=ticket;
-                if (gic_spi_enable(&controller,&serial_route)==GIC_OK) { uart_rx_interrupt_enable(true); }
-                else { (void)serial_stop(); }
-            } else if (ticket && controller.ready) { (void)resource_release(ticket); }
-        }
+    unsigned id=0;
+    if (board && same(board,"qemu_virt")) { id=gic_virt_uart_irq((const void *)dtb,0x200000); }
+    if (board && same(board,"rpi5")) { id=gic_debug_uart_irq((const void *)dtb,0x200000); }
+    if (!id) {
+        irq_restore(flags);console_write("UART RX IRQ route unavailable for this console. Polling is active.\n");return;
+    }
+    uint8_t target=0;
+    int worker=affinity ? smp_spi_select(affinity,&target) : -1;
+    if (affinity && worker<0) {
+        irq_restore(flags);console_write("UART RX worker route requires a routed secondary CPU.\n");return;
+    }
+    if (serial_active && worker==serial_worker) {
+        irq_restore(flags);serial_status();return;
+    }
+    if (!serial_stop()) {
+        if (!failed) { irq_restore(flags); }
+        console_write("UART RX IRQ release failed.\n");return;
+    }
+    const struct resource_range claim={RESOURCE_IRQ,controller.description.distributor,id,1};
+    unsigned ticket=resource_acquire("uart-rx",&claim,1);
+    if (ticket) {
+        enum gic_result route=worker<0 ? gic_spi_claim(&controller,id,&serial_route) :
+            gic_spi_claim_worker(&controller,id,target,false,&serial_route);
+        if (route==GIC_OK) {
+            serial_ticket=ticket;
+            bool bound=worker<0 || smp_spi_bind((unsigned)worker,id,true,serial_worker_ack,NULL);
+            if (bound) {
+                serial_worker=worker;
+                serial_target=target;
+            }
+            if (bound && gic_spi_enable(&controller,&serial_route)==GIC_OK) {
+                serial_active=true;
+                uart_rx_interrupt_enable(true);
+            } else { (void)serial_stop(); }
+        } else if (controller.ready) { (void)resource_release(ticket); }
     }
     if (!controller.ready) { failed=true;irq_fatal_stop(); }
     if (!failed) { irq_restore(flags); }
-    console_write(serial_ticket && !failed ? "UART RX IRQ buffering on.\n" : "UART RX IRQ route unavailable.\n");
+    console_write(serial_active && !failed ? "UART RX IRQ buffering on.\n" : "UART RX IRQ route unavailable.\n");
+    if (serial_worker>=0) { serial_status(); }
 }
 bool irq_command(const char *line)
 {
@@ -484,8 +546,12 @@ bool irq_command(const char *line)
     if (same(line,"timerstop")) { stop();console_write("Periodic timer stopped; CPU IRQ masked.\n");return true; }
     if (same(line,"irqinfo") || same(line,"timerinfo")) { info();return true; }
     if (same(line,"deadlineinfo")) { deadline_info();return true; }
-    if (same(line,"uartirq on")) { serial_command(true);return true; }
-    if (same(line,"uartirq off")) { serial_command(false);return true; }
+    if (same(line,"uartirq on")) { serial_command(true,NULL);return true; }
+    if (same(line,"uartirq off")) { serial_command(false,NULL);return true; }
+    if (same(line,"uartirq status")) { serial_status();return true; }
+    const char *uart="uartirq cpu ",*affinity=line;
+    while (*uart && *uart==*affinity) { ++uart;++affinity; }
+    if (!*uart) { serial_command(true,affinity);return true; }
     if (same(line,"irqtest")) { peripheral_test(false);return true; }
     if (same(line,"rp1irqtest")) { peripheral_test(true);return true; }
     if (same(line,"timertest")) { test();return true; }return false;

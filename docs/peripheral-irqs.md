@@ -32,8 +32,33 @@ readback. The selected worker acknowledges the source before sending the
 original token to EOIR. A failed acknowledgement masks the source. Teardown
 masks delivery, waits for a worker SGI barrier, then restores the saved
 priority, target and edge configuration. A successful probe reports one
-worker delivery, zero errors and a positive boot timer delta. The existing
-UART, xHCI and GEM driver paths keep their current CPU ownership.
+worker delivery, zero errors and a positive boot timer delta. The Pi header
+UART, xHCI and GEM paths keep their current CPU ownership.
+
+## PL011 receive affinity
+
+On QEMU virt and the Pi 5 dedicated debug UART profile, `uartirq on` enables
+interrupt-driven serial receive on the boot CPU. With secondary SGIs enabled,
+`uartirq cpu 0xAFFINITY` can move the live receive route between CPUs.
+`uartirq status` shows the current route and reports deliveries and errors
+on a worker. `uartirq off` returns the console to polling.
+The Pi debug profile checks the BCM2712 UART node, peripheral address and
+level-triggered INTID 153 in the device tree before claiming the line.
+The RP1 header UART uses a different interrupt path and remains polling.
+
+One CPU drains the PL011 FIFO and publishes bytes into the receive ring.
+The boot CPU consumes them for the kernel monitor or EL0 shell. A FIFO
+error or queue overflow signals the reader to discard the damaged line.
+The recurring interrupt handler drains a bounded number of bytes per
+interrupt. `uartinfo` shows total and worker interrupts, queue depth, and
+bytes dropped during a reported receive gap.
+
+Before parking or stopping the owning CPU, disabling secondary routing,
+or stopping the timer, the kernel disables the receive source and restores
+polling after the worker finishes handling any in-flight interrupt.
+The four-core QEMU suite exercises worker-to-worker and worker-to-boot
+switches, break recovery, and resource restoration with both cache profiles.
+The Pi debug connector still needs a physical run.
 
 ## Verify on the Raspberry Pi 5
 

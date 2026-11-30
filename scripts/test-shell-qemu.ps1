@@ -5,7 +5,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
       [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
-      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel)
+      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -1846,6 +1846,51 @@ if ($PipelineTools) {
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     }
     if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Delivery changed' }
+    return
+}
+if ($WorkerSerial) {
+    $serialBreak=@{Text=([string][char]1+'b');Raw=$true;Delay=300}
+    foreach ($profile in @(@{Name='worker-serial-nc';Cache='nc'},@{Name='worker-serial-wb';Cache='wb-user'})) {
+        $name=$profile.Name
+        $disk=Join-Path $ProjectRoot ('build/usb-tests/'+$name+'-'+[guid]::NewGuid().ToString('N')+'.img')
+        Copy-Item -LiteralPath $source -Destination $disk
+        try {
+            Session $disk $name 'cortex-a76' 'on' @(
+                'exit','resinfo','uartirq status','uartirq cpu 0x1',
+                @{Text='smpstart';Delay=1200},'smpirq on','uartirq cpu 0x1',
+                'echo worker-console','uartirq status','uartirq cpu 0x99','uartirq status',
+                @{Text='smpirqtest e 0x3';Delay=4400},'uartirq cpu 0x2','appshell',
+                'echo worker-shell',@{Text='echo damaged';Raw=$true;Delay=200},$serialBreak,
+                'discarded-worker-tail','echo worker-recovered','exit','uartinfo','uartirq status',
+                'uartirq on','uartirq status','echo boot-console',
+                'uartirq cpu 0x3','smppark 0x3','uartirq status','echo polling-after-park',
+                'uartirq cpu 0x1','smpirq off','uartirq status','echo polling-after-irq-off',
+                'smpirq on','uartirq cpu 0x2','timerstop','uartirq status','echo polling-after-timerstop',
+                'timerstart','uartirq cpu 0x2','smpstop','uartirq status','echo polling-after-stop',
+                'uartinfo','resinfo','datacheck','pwd','halt'
+            ) @('UART RX route=boot intid=33','UART RX route=poll','Secondary CPUs parked=1',
+                'UART RX worker route requires a routed secondary CPU.',
+                'PASS: worker SPI acknowledged and route restored.',
+                'Secondary SGI routes released.','Secondary CPU stacks released.',
+                'shell: input rejected',"`r`nworker-console`r`n","`r`nworker-shell`r`n",
+                "`r`nworker-recovered`r`n","`r`nboot-console`r`n","`r`npolling-after-park`r`n",
+                "`r`npolling-after-irq-off`r`n","`r`npolling-after-timerstop`r`n",
+                "`r`npolling-after-stop`r`n",'matches_mounted=yes') 2 `
+                "ouros.startup=shell ouros.cache=$($profile.Cache)" $false $false $false 4 $true 8
+            $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+            $claims=[regex]::Matches($log,'(?m)^(?:owner=[^\r\n]+\r?\n)+Resource claims: \d+/16\r?$')
+            if ($log -notmatch 'UART RX route=worker intid=33 target=0x0+2 received=[1-9]\d* errors=0' -or
+                $log -notmatch 'UART RX route=worker intid=33 target=0x0+4 received=[1-9]\d* errors=0' -or
+                $log -notmatch 'UART RX route=worker intid=33 target=0x0+8 received=\d+ errors=0' -or
+                [regex]::Matches($log,'(?m)^UART RX route=poll\r?$').Count -ne 5 -or
+                $log -notmatch 'breaks=1 overruns=0 mode=poll rx_irqs=[1-9]\d* queue_overflows=0 worker_irqs=[1-9]\d*' -or
+                $log -match '(?m)^discarded-worker-tail\r?$|\broute=retained\b|owner=uart-rx' -or
+                $claims.Count -ne 2 -or $claims[0].Value -cne $claims[1].Value -or
+                (Get-FileHash -LiteralPath $disk).Hash -ne $original) {
+                throw "$name routing, worker queue or cleanup differed"
+            }
+        } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
+    }
     return
 }
 if ($SerialIrq) {

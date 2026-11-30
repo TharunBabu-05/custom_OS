@@ -357,11 +357,12 @@ for queued input. Serial and USB arrows, Home, End, and Delete share key
 codes. Enter returns code 10 and Left returns code 131. Ctrl+C cancels
 the foreground program in both line and key input.
 
-On QEMU virt, `uartirq on` at the kernel monitor enables a bounded PL011
-receive queue after `irqinit` and `timerstart`. `uartinfo` reports delivery
-and overflow counts. UART errors invalidate the queued input and use the
-ordinary damaged-line recovery. `uartirq off` restores polling and releases
-the interrupt route. Pi header UART still uses polling.
+On direct PL011 interrupt routes, `uartirq on` enables the receive queue
+after `irqinit` and `timerstart`. `uartirq cpu 0xAFFINITY` selects a routed
+secondary CPU, and `uartirq status` reports the current target. UART errors
+invalidate queued input and use the ordinary damaged-line recovery.
+`uartirq off` restores polling. Pi header UART still uses polling.
+[PL011 receive affinity](peripheral-irqs.md#pl011-receive-affinity)
 [PL011 technical reference manual](https://documentation-service.arm.com/static/5e8e36c2fd977155116a90b5)
 
 `more PATH` reads text a page at a time. Space advances a page, Enter

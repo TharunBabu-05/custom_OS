@@ -26,4 +26,6 @@ struct gic_state;
 /* Foreground reservation. The returned controller has immutable banked I/O. */
 const struct gic_state *irq_claim_sgi(void);
 bool irq_release_sgi(void);
+/* Quiesce a serial IRQ route owned by a worker in the supplied slot mask. */
+bool irq_release_worker_serial(unsigned worker_mask);
 #endif

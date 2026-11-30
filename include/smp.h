@@ -29,10 +29,10 @@ bool smp_command(const char *line,const void *dtb);
 bool smp_shutdown(void);
 struct smp_worker_counts { unsigned ready,parked,faulted,transitioning; };
 struct smp_worker_counts smp_count_workers(void);
-/* Single-source SPI handoff. Boot CPU owns distributor programming. The
+/* SPI handoff. Boot CPU owns distributor programming. The
  * worker acknowledges the device with IRQs masked and publishes after EOI. */
 int smp_spi_select(const char *affinity,uint8_t *target);
-bool smp_spi_bind(unsigned worker,unsigned intid,bool (*ack)(void *),void *context);
+bool smp_spi_bind(unsigned worker,unsigned intid,bool recurring,bool (*ack)(void *),void *context);
 struct smp_spi_result { uint64_t received,errors; };
 struct smp_spi_result smp_spi_read(unsigned worker);
 /* Mask the SPI first. An unverified barrier leaves the binding published. */

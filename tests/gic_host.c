@@ -303,6 +303,12 @@ static void dt(const char *path,bool pi)
     assert(irq_probe_discover(board,data,n,&probe) && probe.intid==(pi ? 99 : 34) &&
         probe.base==(pi ? 0x107c003000ULL : 0x09010000));
     const unsigned char *irq;uint32_t irq_bytes;
+    const char *uart=pi ? "/soc@107c000000/serial@7d001000" : "/pl011@9000000";
+    unsigned (*uart_irq)(const void *,size_t)=pi ? gic_debug_uart_irq : gic_virt_uart_irq;
+    assert(uart_irq(data,n)==(pi ? 153u : 33u) && !uart_irq(data,n-1));
+    assert(dt_property(data,n,uart,"interrupts",&irq,&irq_bytes) && irq_bytes==12);
+    size_t uart_irq_byte=(size_t)(irq-data)+7;
+    data[uart_irq_byte]^=1;assert(!uart_irq(data,n));data[uart_irq_byte]^=1;
     assert(dt_property(data,n,pi ? "/soc@107c000000/timer@7c003000" : "/pl031@9010000","interrupts",&irq,&irq_bytes));
     size_t irq_flags=(size_t)(irq-data)+irq_bytes-1;
     data[irq_flags]^=1;assert(!irq_probe_discover(board,data,n,&probe));data[irq_flags]^=1;

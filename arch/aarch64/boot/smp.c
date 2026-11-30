@@ -83,6 +83,7 @@ static struct worker_spi {
     uint64_t intid,received,errors;
     bool (*ack)(void *);
     void *context;
+    bool recurring;
 } worker_spis[SMP_WORKER_LIMIT];
 enum { IRQ_RESTORE_FAILED=256, IRQ_SETUP_FAILED, IRQ_HANDLER_FAILED };
 extern unsigned char smp_secondary_entry[];
@@ -148,7 +149,7 @@ static bool worker_irq_take(const struct smp_worker *w,uint32_t *token,bool *exp
     if (id>=32 && id==acquire(&spi->intid)) {
         *peripheral=true;
         uint64_t received=acquire(&spi->received);
-        bool acked=!received && spi->ack(spi->context);
+        bool acked=(spi->recurring || !received) && spi->ack(spi->context);
         bool masked=acked || gic_worker_mask_spi(ipi_controller,id);
         bool retired=gic_worker_eoi(ipi_controller,*token);
         if (!acked || !retired) { publish(&spi->errors,acquire(&spi->errors)+1); }
@@ -560,6 +561,7 @@ static bool release_ipi(void)
 
 bool smp_shutdown(void)
 {
+    if (!irq_release_worker_serial((1u<<SMP_WORKER_LIMIT)-1)) { return false; }
     bool active=false,clean=true,retained=false;
     for (unsigned i=0;i<worker_count;++i) {
         struct smp_worker *w=&smp_workers[i];
@@ -583,6 +585,9 @@ bool smp_shutdown(void)
 
 static void park_workers(unsigned mask)
 {
+    if (!irq_release_worker_serial(mask)) {
+        console_write("CPU park refused: UART IRQ route still owned.\n");return;
+    }
     unsigned count=0;
     for (unsigned i=0;i<worker_count;++i) {
         if (!(mask&(1u<<i))) { continue; }
@@ -712,7 +717,8 @@ static void irq_mode(bool enable)
 {
     unsigned mask=resident_mask();
     if (!enable) {
-        bool clean=!ipi_controller || (route_workers(mask,false) && release_ipi());
+        bool clean=irq_release_worker_serial(mask) &&
+            (!ipi_controller || (route_workers(mask,false) && release_ipi()));
         if (!clean) { ipi_blocked=true; }
         console_write(clean ? "Secondary SGI routes released.\n" : "Secondary SGI cleanup unverified.\n");
         return;
@@ -755,7 +761,7 @@ static bool ipi_exchange(unsigned mask,unsigned op,unsigned *replies)
     ipi_blocked=!complete;
     return complete && verified;
 }
-bool smp_spi_bind(unsigned worker,unsigned intid,bool (*ack)(void *),void *context)
+bool smp_spi_bind(unsigned worker,unsigned intid,bool recurring,bool (*ack)(void *),void *context)
 {
     unsigned replies;
     if (worker>=worker_count || intid<32 || intid>=1020 || !ack || batch_mask || user_pending ||
@@ -764,6 +770,7 @@ bool smp_spi_bind(unsigned worker,unsigned intid,bool (*ack)(void *),void *conte
     struct worker_spi *spi=&worker_spis[worker];
     spi->ack=ack;
     spi->context=context;
+    spi->recurring=recurring;
     publish(&spi->errors,0);
     publish(&spi->received,0);
     publish(&spi->intid,intid);
@@ -1129,6 +1136,9 @@ static void collect_batch(bool cancel)
 
 static void test_fault(unsigned mask)
 {
+    if (!irq_release_worker_serial(mask)) {
+        console_write("Secondary fault test refused: UART IRQ route still owned.\n");return;
+    }
     for (unsigned i=0;i<worker_count;++i) {
         struct smp_worker *w=&smp_workers[i];
         if (!(mask&(1u<<i)) || !online(w)) { continue; }

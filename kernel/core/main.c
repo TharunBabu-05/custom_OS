@@ -238,7 +238,7 @@ static void command(const char *line)
     if (equal(line,"rngtest")) { platform_rng_test(firmware_dtb);return; }
     if (equal(line,"help")) {
         console_write("help info uartinfo cpuinfo meminfo uptime echo <text> clear reboot poweroff halt fault\n");
-        console_write("uartirq on | uartirq off (QEMU virt serial receive)\n");
+        console_write("uartirq on | off | status | cpu 0xAFFINITY (direct PL011 receive route)\n");
         console_write("cpulist cpustate cacheinfo atomictest\n");
         console_write("smpstart|smppark|smpfault [0xAFFINITY]  smpinfo smptest smpstop\n");
         console_write("smpsubmit [rounds]  smpwait smpcancel\n");
@@ -340,7 +340,10 @@ static void command(const char *line)
         console_write(" overruns=");console_u64(status.overruns);
         console_write(status.interrupt_mode ? " mode=irq" : " mode=poll");
         console_write(" rx_irqs=");console_u64(status.interrupts);
-        console_write(" queue_overflows=");console_u64(status.queue_overflows);console_write("\n");
+        console_write(" queue_overflows=");console_u64(status.queue_overflows);
+        console_write(" worker_irqs=");console_u64(status.worker_interrupts);
+        console_write(" queued=");console_u64(status.queued);
+        console_write(" discarded=");console_u64(status.discarded);console_write("\n");
     } else if (equal(line,"cpuinfo")) {
         uint64_t midr;
         __asm__ volatile ("mrs %0, midr_el1" : "=r"(midr));
@@ -366,7 +369,7 @@ static void command(const char *line)
         framebuffer_console_clear();
     } else if (equal(line,"halt")) {
         if (!network_worker_stop()) { console_write("Halt refused: Wi-Fi worker still running.\n");return; }
-        (void)smp_shutdown();
+        if (!smp_shutdown()) { console_write("Halt refused: secondary CPU shutdown unverified.\n");return; }
         irq_fatal_stop();
         console_write("CPU halted. Reset the board or close the emulator.\n"); cpu_halt();
     } else if (equal(line,"fault")) {
