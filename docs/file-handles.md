@@ -265,11 +265,13 @@ New programs can use `uos_nfd_open`, `uos_nfd_read`, `uos_nfd_write`,
 Each process gets 16 slots and starts with stdin, stdout and stderr at
 0, 1 and 2. Spawn and pipeline redirection supplies the initial streams.
 An open returns the lowest free slot. Closing a slot releases its
-underlying file or pipe endpoint when the last alias closes.
+underlying object when the last alias closes.
+The kernel dispatches reads, writes, readiness checks and final closes
+through a descriptor operations table.
 
 `dup2` replaces the destination slot and preserves shared file offsets.
 An optional `UOS_CLOEXEC` applies to that destination slot. Successful
-exec closes marked slots and all socket and timer slots, following the
+exec closes marked slots and all socket, timer and channel slots, following the
 existing process lifetime rule for those objects. Legacy `uos_write`
 and `uos_stdin` follow slots 1 and 0, so they also honor `dup2`.
 
@@ -296,11 +298,25 @@ expirations. A read of at least eight bytes returns one `uint64_t`
 expiration count and consumes that count across all aliases. A read
 with no pending expiration returns `UOS_EAGAIN`.
 
-The legacy file, socket and timer calls retain their ABI. Channels still
-use their token API. Numbered pipe endpoints come from the shell or
+Use `uos_nfd_port_listen`, `uos_nfd_port_connect` and
+`uos_nfd_port_accept` to get descriptors for named IPC. Wait for read
+readiness to accept a pending connection. An accepted channel uses
+`uos_nfd_read` and `uos_nfd_write` for one message per call, up to
+96 bytes. Empty queues and full peer queues report `UOS_EAGAIN`.
+A short buffer, a zero-length message or a file attachment makes a
+nonzero byte read return `UOS_EMSGSIZE` and leaves the message queued.
+Use `uos_nfd_channel_send` and `uos_nfd_channel_recv` for full message
+records, file-handle passing and optional timeouts. File attachments
+retain the existing file-handle ABI and rights checks. Closing the last
+listener alias closes its channels, following the named-port lifetime rule.
+
+The legacy file, socket, timer and IPC calls retain their ABI. A numbered
+channel can communicate with a peer that opened its endpoint through
+the legacy token API. Numbered pipe endpoints come from the shell or
 process pipeline API.
 
 In the EL0 shell, `run /boot/FDNUM.ELF` tests file and exec semantics.
 The numbered-descriptor QEMU suite also covers policy checks, a binary
 pipeline, terminal readiness, mixed socket/timer waits, TCP client and
-server I/O, and compatibility with the legacy ABI.
+server I/O, numbered IPC (`run /boot/CHANCHK.ELF num`) and compatibility
+with the legacy ABI.

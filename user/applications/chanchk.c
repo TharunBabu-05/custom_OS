@@ -249,8 +249,79 @@ static int cancellation_checks(void)
           !uos_wait((uint64_t)pid) && uos_port_connect(life_port,0)==UOS_ENOENT);
     return 0;
 }
+static bool fd_ready(unsigned fd,unsigned interest,unsigned expected,unsigned ms)
+{
+    struct uos_event event={.object=fd,.source=UOS_EVENT_FD,.events=interest};
+    return uos_event_wait(&event,1,ms)==(expected!=0) && event.revents==expected;
+}
+static int numbered_client(uint64_t parent)
+{
+    int64_t link=uos_port_connect(life_port,parent);
+    CHECK(link>0 && notify(parent,(uint64_t)link));
+    unsigned char payload[]={0,'A',255};
+    struct uos_message message={.bytes=sizeof(payload)};
+    for (unsigned i=0;i<sizeof(payload);++i) { message.data[i]=payload[i]; }
+    CHECK(!uos_channel_send((uint64_t)link,&message,2000) && receive_byte((uint64_t)link,parent,'x'));
+    int64_t file_handle=uos_open("/README.txt",UOS_READ);
+    CHECK(file_handle>0);
+    message=(struct uos_message){.handle=(uint64_t)file_handle,.rights=UOS_READ};
+    CHECK(!uos_channel_send((uint64_t)link,&message,2000) && !uos_close((uint64_t)file_handle));
+    CHECK(uos_channel_recv((uint64_t)link,&message,2000)==UOS_EPIPE);
+    return 0;
+}
+static int numbered_checks(void)
+{
+    CHECK(uos_nfd_port_listen(life_port)==3 && uos_nfd_dup2(3,7,0)==7 && !uos_nfd_close(3));
+    CHECK(uos_nfd_port_accept(3)==UOS_EBADF && uos_nfd_port_accept(7)==UOS_EAGAIN &&
+          uos_nfd_write(7,"x",1)==UOS_EBADF && uos_nfd_port_connect(life_port,0)==UOS_EACCES);
+    int64_t pid=start("numpeer");
+    CHECK(pid>0 && fd_ready(7,UOS_EVENT_READ,UOS_EVENT_READ,2000) && uos_nfd_port_accept(7)==3);
+    uint64_t raw_link=await((uint64_t)pid);
+    struct uos_message message;
+    unsigned char payload[3];
+    CHECK(raw_link && uos_channel_recv(raw_link,&message,0)==UOS_EBADF && uos_port_close(raw_link)==UOS_EBADF);
+    CHECK(uos_nfd_dup2(3,8,0)==8 && !uos_nfd_close(3) && fd_ready(8,UOS_EVENT_READ,UOS_EVENT_READ,2000));
+    CHECK(uos_nfd_read(8,payload,1)==UOS_EMSGSIZE && uos_nfd_read(8,0,sizeof(payload))==UOS_EFAULT &&
+          uos_nfd_read(8,payload,sizeof(payload))==sizeof(payload) && payload[0]==0 &&
+          payload[1]=='A' && payload[2]==255 && uos_nfd_read(8,payload,sizeof(payload))==UOS_EAGAIN);
+    CHECK(fd_ready(8,UOS_EVENT_WRITE,UOS_EVENT_WRITE,0) && uos_nfd_write(8,"x",1)==1 &&
+          fd_ready(8,UOS_EVENT_READ,UOS_EVENT_READ,2000) && uos_nfd_read(8,payload,sizeof(payload))==UOS_EMSGSIZE);
+    CHECK(!uos_nfd_channel_recv(8,&message,0) && message.peer==(uint64_t)pid &&
+          !message.bytes && message.handle && message.rights==UOS_READ);
+    CHECK(uos_read(message.handle,payload,1)==1 && !uos_close(message.handle) &&
+          !uos_nfd_close(8) && !uos_wait((uint64_t)pid) && !uos_nfd_close(7));
+
+    CHECK(uos_nfd_port_listen(life_port)==3);
+    pid=start("numconn");
+    CHECK(pid>0 && fd_ready(3,UOS_EVENT_READ,UOS_EVENT_READ,2000) && uos_nfd_port_accept(3)==4);
+    CHECK(!uos_nfd_channel_recv(4,&message,2000) && message.peer==(uint64_t)pid && message.bytes==1 &&
+          message.data[0]=='y' && !message.handle && !message.rights && notify((uint64_t)pid,1));
+    CHECK(fd_ready(4,UOS_EVENT_READ,UOS_EVENT_HANGUP,2000) && !uos_wait((uint64_t)pid) &&
+          uos_nfd_read(4,payload,sizeof(payload))==UOS_EPIPE && !uos_nfd_close(4));
+
+    struct app_args args={0};
+    word(&args,app);word(&args,"numexec");
+    (void)uos_exec(&args);
+    return failed(__LINE__);
+}
+static int numbered_connect(uint64_t parent)
+{
+    static const struct uos_message message={.bytes=1,.data={'y'}};
+    CHECK(uos_nfd_port_connect(life_port,parent)==3 && !uos_nfd_channel_send(3,&message,2000));
+    CHECK(await(parent)==1);
+    return 0;
+}
 int app_main(void)
 {
+    if (uos_argc()==2) {
+        char mode[8];
+        CHECK(uos_arg(1,mode,sizeof(mode))>0);
+        if (same(mode,"num")) { return numbered_checks(); }
+        CHECK(same(mode,"numexec") && fd_ready(3,UOS_EVENT_READ,UOS_EVENT_ERROR,0) &&
+              uos_nfd_port_listen(life_port)==3 && !uos_nfd_close(3));
+        uos_puts("PASS: numbered IPC, legacy peers, file passing, readiness and exec cleanup.\n");
+        return 0;
+    }
     if (uos_argc()==3) {
         char mode[8],text[21];
         CHECK(uos_arg(1,mode,sizeof(mode))>0 && uos_arg(2,text,sizeof(text))>0);
@@ -260,6 +331,8 @@ int app_main(void)
         if (same(mode,"client")) { return client(parent); }
         if (same(mode,"join")) { return join_port(parent); }
         if (same(mode,"signal")) { return interrupted_accept(parent); }
+        if (same(mode,"numpeer")) { return numbered_client(parent); }
+        if (same(mode,"numconn")) { return numbered_connect(parent); }
         return endpoint_lifecycle(parent,same(mode,"exec"));
     }
     if (registry() || sibling_checks() || lifecycle_checks() || cancellation_checks()) { return 1; }

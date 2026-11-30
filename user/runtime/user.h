@@ -107,6 +107,16 @@ static inline int64_t uos_nfd_timer_arm_us(unsigned fd,uint64_t delay,uint64_t i
 { return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_TIMER_ARM_US,fd,delay,interval); }
 static inline int64_t uos_nfd_timer_disarm(unsigned fd)
 { return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_TIMER_DISARM,fd); }
+static inline int64_t uos_nfd_port_listen(const char *name)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_PORT_LISTEN,(uintptr_t)name,uos_length(name),0); }
+static inline int64_t uos_nfd_port_connect(const char *name,uint64_t pid)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_PORT_CONNECT,(uintptr_t)name,uos_length(name),pid); }
+static inline int64_t uos_nfd_port_accept(unsigned fd)
+{ return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_PORT_ACCEPT,fd); }
+static inline int64_t uos_nfd_channel_send(unsigned fd,const struct uos_message *message,uint64_t ms)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_CHANNEL_SEND,fd,(uintptr_t)message,ms); }
+static inline int64_t uos_nfd_channel_recv(unsigned fd,struct uos_message *message,uint64_t ms)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_CHANNEL_RECV,fd,(uintptr_t)message,ms); }
 static inline int64_t uos_argc(void) { return uos_call2(UOS_SYS_ARGC,0,0); }
 static inline int64_t uos_arg(unsigned i,char *p,size_t n) { return uos_call4(UOS_SYS_ARG,i,(uintptr_t)p,n,0); }
 static inline int64_t uos_getcwd(char *p,size_t n) { return uos_call2(UOS_SYS_GETCWD,(uintptr_t)p,n); }

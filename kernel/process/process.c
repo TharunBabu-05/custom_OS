@@ -39,8 +39,19 @@ static unsigned char profile_bytes[APP_PROFILE_BYTES];
 enum status { UNUSED,READY,SLEEPING,INPUT_WAIT,CHILD_WAIT,PIPE_READ_WAIT,PIPE_WRITE_WAIT,UDP_WAIT,
               IPC_SEND_WAIT,IPC_RECV_WAIT,IPC_ACCEPT_WAIT,SIGNAL_WAIT,EVENT_WAIT,EXITED,FAULTED,TIMED_OUT,CANCELLED };
 struct ipc_entry { struct uos_message message;uint64_t link; };
-enum descriptor_kind { FD_CLOSED,FD_FILE,FD_INPUT,FD_OUTPUT,FD_CONSOLE,FD_UDP,FD_TCP,FD_TCP_LISTENER,FD_TIMER };
+enum descriptor_kind {
+    FD_CLOSED,FD_FILE,FD_INPUT,FD_OUTPUT,FD_CONSOLE,FD_UDP,FD_TCP,FD_TCP_LISTENER,FD_TIMER,
+    FD_IPC_LISTENER,FD_IPC_CHANNEL,FD_KIND_COUNT
+};
 struct numbered_fd { uint64_t token;uint8_t kind,flags; };
+struct process;
+struct descriptor_ops {
+    int64_t (*transfer)(struct process *p,struct numbered_fd fd,uint64_t address,size_t bytes,
+                        bool reading,bool legacy);
+    unsigned (*ready)(struct process *p,struct numbered_fd fd,uint64_t now);
+    void (*close)(struct process *p,struct numbered_fd fd);
+};
+static const struct descriptor_ops fd_ops[FD_KIND_COUNT];
 struct process {
     struct user_tables tables;
     struct user_mapping maps[USER_MAPPING_LIMIT];unsigned map_count;
@@ -175,6 +186,16 @@ static bool numbered_timer_token(const struct process *p,uint64_t token)
 {
     for (unsigned i=0;i<UOS_NUMBERED_FD_MAX;++i) {
         if (p->numbered[i].kind==FD_TIMER && p->numbered[i].token==token) { return true; }
+    }
+    return false;
+}
+static bool numbered_ipc(unsigned kind)
+{ return kind==FD_IPC_LISTENER || kind==FD_IPC_CHANNEL; }
+static bool numbered_ipc_token(const struct process *p,uint64_t token)
+{
+    for (unsigned i=0;i<UOS_NUMBERED_FD_MAX;++i) {
+        struct numbered_fd fd=p->numbered[i];
+        if (numbered_ipc(fd.kind) && fd.token==token) { return true; }
     }
     return false;
 }
@@ -438,6 +459,7 @@ static bool release_vm(struct process *p)
     return good;
 }
 static void ipc_discard(struct process *p);
+static int64_t ipc_close(struct process *p,uint64_t token);
 static bool release(struct process *p)
 {
     close_sockets(p->owner);ipc_discard(p);close_process_files(p->owner);
@@ -910,6 +932,27 @@ static uint64_t descriptor_file(const struct process *p,struct numbered_fd fd,ui
     *owner=numbered_owner(p->owner);
     return fd.token;
 }
+static void socket_fd_close(struct process *p,struct numbered_fd fd)
+{
+    if (fd.kind==FD_UDP) { (void)udp_close(p->owner,fd.token); }
+    else { (void)tcp_close(p->owner,fd.token,ticks_ms(timer_ticks(),timer_frequency())); }
+}
+static void timer_fd_close(struct process *p,struct numbered_fd fd)
+{ (void)user_timer_close(p->owner,fd.token); }
+static void ipc_fd_close(struct process *p,struct numbered_fd fd)
+{ (void)ipc_close(p,fd.token); }
+static void stream_fd_close(struct process *p,struct numbered_fd fd)
+{
+    struct byte_pipe *pipe=descriptor_pipe(p,fd.kind);
+    if (pipe) {
+        if (fd.kind==FD_INPUT) { byte_pipe_close_reader(pipe); }
+        else { byte_pipe_close_writer(pipe); }
+    }
+    uint64_t owner,token=descriptor_file(p,fd,&owner);
+    if (token) { (void)kfile_close(owner,token); }
+    if (fd.kind==FD_INPUT) { p->stdin_handle=0; }
+    if (fd.kind==FD_OUTPUT) { p->stdout_handle=0; }
+}
 static void numbered_close(struct process *p,unsigned slot)
 {
     struct numbered_fd old=p->numbered[slot];
@@ -918,20 +961,8 @@ static void numbered_close(struct process *p,unsigned slot)
     for (unsigned i=0;i<UOS_NUMBERED_FD_MAX;++i) {
         if (old.kind==p->numbered[i].kind && old.token==p->numbered[i].token) { return; }
     }
-    if (old.kind==FD_UDP) { (void)udp_close(p->owner,old.token);return; }
-    if (old.kind==FD_TCP || old.kind==FD_TCP_LISTENER) {
-        (void)tcp_close(p->owner,old.token,ticks_ms(timer_ticks(),timer_frequency()));return;
-    }
-    if (old.kind==FD_TIMER) { (void)user_timer_close(p->owner,old.token);return; }
-    struct byte_pipe *pipe=descriptor_pipe(p,old.kind);
-    if (pipe) {
-        if (old.kind==FD_INPUT) { byte_pipe_close_reader(pipe); }
-        else { byte_pipe_close_writer(pipe); }
-    }
-    uint64_t owner,token=descriptor_file(p,old,&owner);
-    if (token) { (void)kfile_close(owner,token); }
-    if (old.kind==FD_INPUT) { p->stdin_handle=0; }
-    if (old.kind==FD_OUTPUT) { p->stdout_handle=0; }
+    const struct descriptor_ops *ops=&fd_ops[old.kind];
+    if (ops->close) { ops->close(p,old); }
 }
 static int64_t pipe_transfer(struct process *p,bool reading,bool *blocked)
 {
@@ -1501,16 +1532,10 @@ static void wait_complete(struct process *p,int64_t result)
     p->udp_handle=p->udp_address=p->udp_capacity=0;
     ++p->wakes;
 }
-static int64_t ipc_call(struct process *p,struct exception_frame *f)
+static int64_t ipc_message_call(struct process *p,bool sending,uint64_t link,uint64_t peer_pid,
+                                uint64_t address,uint64_t ms)
 {
-    uint64_t call=f->x[8];
-    bool channel_io=call==UOS_SYS_CHANNEL_SEND || call==UOS_SYS_CHANNEL_RECV;
-    bool sending=call==UOS_SYS_IPC_SEND || call==UOS_SYS_CHANNEL_SEND;
-    uint64_t link=channel_io ? f->x[0] : 0;
-    uint64_t address=call==UOS_SYS_IPC_SEND ? f->x[0] : f->x[1];
-    uint64_t ms=call==UOS_SYS_IPC_SEND ? f->x[1] : f->x[2];
     if (ms>UOS_WAIT_MAX_MS) { return UOS_ERROR; }
-    if (channel_io && !link) { return UOS_EPIPE; }
     int64_t result;
     if (sending) {
         if (!user_range(p,address,sizeof(struct uos_message),false)) { return UOS_EFAULT; }
@@ -1529,10 +1554,9 @@ static int64_t ipc_call(struct process *p,struct exception_frame *f)
         p->wait_data.outgoing=message;
         p->ipc_image=link ? 0 : peer->execs;
     } else {
-        uint64_t peer=link ? 0 : f->x[0];
-        result=ipc_dequeue(p,peer,address,link);
+        result=ipc_dequeue(p,peer_pid,address,link);
         if (result!=UOS_EAGAIN || !ms) { return result; }
-        p->ipc_peer=peer;
+        p->ipc_peer=peer_pid;
         p->wait_address=address;
     }
     p->ipc_wait_link=link;
@@ -1541,16 +1565,27 @@ static int64_t ipc_call(struct process *p,struct exception_frame *f)
     ++p->sleeps;
     return 0;
 }
+static int64_t ipc_call(struct process *p,const struct exception_frame *f)
+{
+    uint64_t call=f->x[8],a=f->x[0],b=f->x[1],c=f->x[2];
+    if (call==UOS_SYS_IPC_SEND) { return ipc_message_call(p,true,0,0,a,b); }
+    if (call==UOS_SYS_IPC_RECV) { return ipc_message_call(p,false,0,a,b,c); }
+    if (c>UOS_WAIT_MAX_MS) { return UOS_ERROR; }
+    if (!a) { return UOS_EPIPE; }
+    if (numbered_ipc_token(p,a)) { return UOS_EBADF; }
+    return ipc_message_call(p,call==UOS_SYS_CHANNEL_SEND,a,0,b,c);
+}
 static int64_t port_call(struct process *p,const struct exception_frame *f)
 {
     uint64_t a=f->x[0],b=f->x[1];
     switch (f->x[8]) {
     case UOS_SYS_PORT_LISTEN:return ipc_open(p,a,b,0,true);
     case UOS_SYS_PORT_CONNECT:return ipc_open(p,a,b,f->x[2],false);
-    case UOS_SYS_PORT_CLOSE:return ipc_close(p,a);
+    case UOS_SYS_PORT_CLOSE:return numbered_ipc_token(p,a) ? UOS_EBADF : ipc_close(p,a);
     case UOS_SYS_PORT_LIST:return ipc_list(p,a);
     case UOS_SYS_PORT_ACCEPT: {
         if (b>UOS_WAIT_MAX_MS) { return UOS_ERROR; }
+        if (numbered_ipc_token(p,a)) { return UOS_EBADF; }
         int64_t result=ipc_accept(p,a);
         if (result!=UOS_EAGAIN || !b) { return result; }
         p->ipc_wait_link=a;
@@ -1562,25 +1597,68 @@ static int64_t port_call(struct process *p,const struct exception_frame *f)
     default:return UOS_ERROR;
     }
 }
+static unsigned ipc_ready(struct process *p,uint64_t token,bool listener)
+{
+    if (listener) {
+        const struct ipc_listener *port=ipc_listener(token);
+        if (!port || port->owner!=p->owner) { return UOS_EVENT_HANGUP; }
+        return ipc_pending(token) ? UOS_EVENT_READ : 0;
+    }
+    if (!token) { return UOS_EVENT_HANGUP; }
+    struct process *peer;
+    int64_t status=ipc_target(p,0,token,&peer);
+    if (status==UOS_EPIPE) { return UOS_EVENT_HANGUP; }
+    if (status) { return 0; }
+    unsigned ready=ipc_entry_index(p,0,token)<p->inbox_count ? UOS_EVENT_READ : 0;
+    if (peer->inbox_count<UOS_IPC_DEPTH) { ready|=UOS_EVENT_WRITE; }
+    return ready;
+}
+static unsigned ipc_fd_ready(struct process *p,struct numbered_fd fd,uint64_t now)
+{
+    (void)now;
+    return ipc_ready(p,fd.token,fd.kind==FD_IPC_LISTENER);
+}
+static unsigned socket_fd_ready(struct process *p,struct numbered_fd fd,uint64_t now)
+{
+    (void)now;
+    if (!(p->permissions&UOS_ALLOW_NETWORK)) { return UOS_EVENT_ERROR; }
+    return fd.kind==FD_UDP ? udp_ready(p->owner,fd.token) : tcp_ready(p->owner,fd.token);
+}
+static unsigned timer_fd_ready(struct process *p,struct numbered_fd fd,uint64_t now)
+{
+    struct uos_timer_info_us info;
+    if (user_timer_info(p->owner,fd.token,ticks_us(now,timer_frequency()),&info)) { return UOS_EVENT_HANGUP; }
+    return info.pending ? UOS_EVENT_READ : 0;
+}
+static unsigned stream_fd_ready(struct process *p,struct numbered_fd fd,uint64_t now)
+{
+    (void)now;
+    struct byte_pipe *pipe=descriptor_pipe(p,fd.kind);
+    if (pipe) {
+        if (fd.kind==FD_INPUT) {
+            return (pipe->count || !pipe->writer ? UOS_EVENT_READ : 0) |
+                (!pipe->writer ? UOS_EVENT_HANGUP : 0);
+        }
+        return !pipe->reader ? UOS_EVENT_HANGUP : pipe->count<BYTE_PIPE_CAPACITY ? UOS_EVENT_WRITE : 0;
+    }
+    uint64_t owner,token=descriptor_file(p,fd,&owner);
+    if (token) {
+        struct kfile_status status;
+        if (kfile_stat(owner,token,&status)!=FS_OK) { return UOS_EVENT_ERROR; }
+        return (status.flags&KFILE_READ ? UOS_EVENT_READ : 0) |
+            ((status.flags&KFILE_WRITE) && (p->permissions&UOS_ALLOW_FILE_WRITE) ? UOS_EVENT_WRITE : 0);
+    }
+    if (fd.kind!=FD_INPUT) { return foreground_slot(p)<PROCESS_LIMIT ? UOS_EVENT_WRITE : UOS_EVENT_HANGUP; }
+    return terminal_access(p) ? (terminal_owner()==foreground_slot(p) && input_count ? UOS_EVENT_READ : 0) :
+        UOS_EVENT_HANGUP;
+}
 static unsigned event_ready(struct process *p,const struct uos_event *event,uint64_t now)
 {
     uint64_t object=event->object;
     switch (event->source) {
-    case UOS_EVENT_LISTENER: {
-        const struct ipc_listener *port=ipc_listener(object);
-        if (!port || port->owner!=p->owner) { return UOS_EVENT_HANGUP; }
-        return ipc_pending(object) ? UOS_EVENT_READ : 0;
-    }
-    case UOS_EVENT_CHANNEL: {
-        if (!object) { return UOS_EVENT_HANGUP; }
-        struct process *peer;
-        int64_t status=ipc_target(p,0,object,&peer);
-        if (status==UOS_EPIPE) { return UOS_EVENT_HANGUP; }
-        if (status) { return 0; }
-        unsigned ready=ipc_entry_index(p,0,object)<p->inbox_count ? UOS_EVENT_READ : 0;
-        if (peer->inbox_count<UOS_IPC_DEPTH) { ready|=UOS_EVENT_WRITE; }
-        return ready;
-    }
+    case UOS_EVENT_LISTENER:case UOS_EVENT_CHANNEL:
+        return numbered_ipc_token(p,object) ? UOS_EVENT_HANGUP :
+            ipc_ready(p,object,event->source==UOS_EVENT_LISTENER);
     case UOS_EVENT_MAILBOX:
         if (ipc_entry_index(p,object,0)<p->inbox_count) { return UOS_EVENT_READ; }
         return object && !ipc_peer(p,object) ? UOS_EVENT_HANGUP : 0;
@@ -1591,47 +1669,16 @@ static unsigned event_ready(struct process *p,const struct uos_event *event,uint
     }
     case UOS_EVENT_SIGNAL:return p->pending_signals ? UOS_EVENT_READ : 0;
     case UOS_EVENT_TIMER: {
-        struct uos_timer_info_us timer;
-        if (numbered_timer_token(p,object) || user_timer_info(p->owner,object,ticks_us(now,timer_frequency()),&timer)) {
-            return UOS_EVENT_HANGUP;
-        }
-        return timer.pending ? UOS_EVENT_READ : 0;
+        return numbered_timer_token(p,object) ? UOS_EVENT_HANGUP :
+            timer_fd_ready(p,(struct numbered_fd){.token=object,.kind=FD_TIMER},now);
     }
     case UOS_EVENT_UDP:return numbered_socket_token(p,object,true) ? UOS_EVENT_HANGUP : udp_ready(p->owner,object);
     case UOS_EVENT_TCP:return numbered_socket_token(p,object,false) ? UOS_EVENT_HANGUP : tcp_ready(p->owner,object);
     case UOS_EVENT_FD: {
         if (object>=UOS_NUMBERED_FD_MAX) { return UOS_EVENT_ERROR; }
         struct numbered_fd fd=p->numbered[object];
-        if (!fd.kind) { return UOS_EVENT_ERROR; }
-        if (numbered_socket(fd.kind)) {
-            if (!(p->permissions&UOS_ALLOW_NETWORK)) { return UOS_EVENT_ERROR; }
-            return fd.kind==FD_UDP ? udp_ready(p->owner,fd.token) : tcp_ready(p->owner,fd.token);
-        }
-        if (fd.kind==FD_TIMER) {
-            struct uos_timer_info_us info;
-            if (user_timer_info(p->owner,fd.token,ticks_us(now,timer_frequency()),&info)) {
-                return UOS_EVENT_HANGUP;
-            }
-            return info.pending ? UOS_EVENT_READ : 0;
-        }
-        struct byte_pipe *pipe=descriptor_pipe(p,fd.kind);
-        if (pipe) {
-            if (fd.kind==FD_INPUT) {
-                return (pipe->count || !pipe->writer ? UOS_EVENT_READ : 0) |
-                    (!pipe->writer ? UOS_EVENT_HANGUP : 0);
-            }
-            return !pipe->reader ? UOS_EVENT_HANGUP : pipe->count<BYTE_PIPE_CAPACITY ? UOS_EVENT_WRITE : 0;
-        }
-        uint64_t owner,token=descriptor_file(p,fd,&owner);
-        if (token) {
-            struct kfile_status status;
-            if (kfile_stat(owner,token,&status)!=FS_OK) { return UOS_EVENT_ERROR; }
-            return (status.flags&KFILE_READ ? UOS_EVENT_READ : 0) |
-                ((status.flags&KFILE_WRITE) && (p->permissions&UOS_ALLOW_FILE_WRITE) ? UOS_EVENT_WRITE : 0);
-        }
-        if (fd.kind!=FD_INPUT) { return foreground_slot(p)<PROCESS_LIMIT ? UOS_EVENT_WRITE : UOS_EVENT_HANGUP; }
-        return terminal_access(p) ? (terminal_owner()==foreground_slot(p) && input_count ? UOS_EVENT_READ : 0) :
-            UOS_EVENT_HANGUP;
+        const struct descriptor_ops *ops=&fd_ops[fd.kind];
+        return ops->ready ? ops->ready(p,fd,now) : UOS_EVENT_ERROR;
     }
     default:return 0;
     }
@@ -2292,9 +2339,10 @@ static int64_t numbered_open(struct process *p,uint64_t address,uint64_t bytes,u
     if (r!=FS_OK) { return numbered_error(r); }
     return numbered_install(p,slot,FD_FILE,(int64_t)token,(unsigned)flags);
 }
-static int64_t numbered_object_open(struct process *p,uint64_t operation,uint64_t arg)
+static int64_t numbered_object_open(struct process *p,uint64_t operation,uint64_t arg,uint64_t bytes,uint64_t pid)
 {
-    if (operation!=UOS_NFD_TIMER_OPEN && !(p->permissions&UOS_ALLOW_NETWORK)) { return UOS_EACCES; }
+    if (operation>=UOS_NFD_UDP_OPEN && operation<=UOS_NFD_TCP_ACCEPT &&
+        !(p->permissions&UOS_ALLOW_NETWORK)) { return UOS_EACCES; }
     unsigned slot=numbered_free(p);
     if (slot==UOS_NUMBERED_FD_MAX) { return UOS_ENOSPC; }
     switch (operation) {
@@ -2318,6 +2366,13 @@ static int64_t numbered_object_open(struct process *p,uint64_t operation,uint64_
         return numbered_install(p,slot,FD_TCP,tcp_accept(p->owner,p->numbered[arg].token),0);
     case UOS_NFD_TIMER_OPEN:
         return numbered_install(p,slot,FD_TIMER,user_timer_open(p->owner),0);
+    case UOS_NFD_PORT_LISTEN:case UOS_NFD_PORT_CONNECT: {
+        bool listen=operation==UOS_NFD_PORT_LISTEN;
+        return numbered_install(p,slot,listen ? FD_IPC_LISTENER : FD_IPC_CHANNEL,ipc_open(p,arg,bytes,pid,listen),0);
+    }
+    case UOS_NFD_PORT_ACCEPT:
+        if (arg>=UOS_NUMBERED_FD_MAX || p->numbered[arg].kind!=FD_IPC_LISTENER) { return UOS_EBADF; }
+        return numbered_install(p,slot,FD_IPC_CHANNEL,ipc_accept(p,p->numbered[arg].token),0);
     default:return UOS_ERROR;
     }
 }
@@ -2325,12 +2380,16 @@ static int64_t numbered_control(struct process *p,const struct exception_frame *
 {
     uint64_t operation=f->x[0],slot=f->x[1],arg=f->x[2],flags=f->x[3];
     if (operation==UOS_NFD_OPEN) { return numbered_open(p,slot,arg,flags); }
-    if ((operation>=UOS_NFD_UDP_OPEN && operation<=UOS_NFD_TCP_ACCEPT) || operation==UOS_NFD_TIMER_OPEN) {
-        return numbered_object_open(p,operation,slot);
+    if ((operation>=UOS_NFD_UDP_OPEN && operation<=UOS_NFD_TCP_ACCEPT) || operation==UOS_NFD_TIMER_OPEN ||
+        (operation>=UOS_NFD_PORT_LISTEN && operation<=UOS_NFD_PORT_ACCEPT)) {
+        return numbered_object_open(p,operation,slot,arg,flags);
     }
     if (slot>=UOS_NUMBERED_FD_MAX || !p->numbered[slot].kind) { return UOS_EBADF; }
     struct numbered_fd fd=p->numbered[slot];
     switch (operation) {
+    case UOS_NFD_CHANNEL_SEND:case UOS_NFD_CHANNEL_RECV:
+        if (fd.kind!=FD_IPC_CHANNEL) { return UOS_EBADF; }
+        return ipc_message_call(p,operation==UOS_NFD_CHANNEL_SEND,fd.token,0,arg,flags);
     case UOS_NFD_TCP_SHUTDOWN:
         if (fd.kind!=FD_TCP) { return UOS_EBADF; }
         return p->permissions&UOS_ALLOW_NETWORK ? tcp_shutdown_write(p->owner,fd.token) : UOS_EACCES;
@@ -2362,46 +2421,72 @@ static int64_t numbered_control(struct process *p,const struct exception_frame *
     }
 }
 
-static int64_t descriptor_transfer(struct process *p,uint64_t slot,uint64_t address,uint64_t bytes,
-                                   bool reading,bool legacy)
+static int64_t ipc_fd_transfer(struct process *p,struct numbered_fd fd,uint64_t address,size_t bytes,
+                               bool reading,bool legacy)
 {
-    if (bytes>sizeof(p->pipe_buffer)) { return UOS_ERROR; }
-    if (!user_range(p,address,(size_t)bytes,reading)) { return UOS_EFAULT; }
-    if (slot>=UOS_NUMBERED_FD_MAX || !p->numbered[slot].kind) { return UOS_EBADF; }
-    struct numbered_fd fd=p->numbered[slot];
-    if ((reading && (fd.kind==FD_OUTPUT || fd.kind==FD_CONSOLE)) || (!reading && fd.kind==FD_INPUT)) { return UOS_EBADF; }
+    if (legacy && foreground_slot(p)>=PROCESS_LIMIT && !reading) { return UOS_ENOTTY; }
+    if (!bytes) { return 0; }
+    uint64_t token=fd.token;
+    struct process *peer;
+    int64_t result=ipc_target(p,0,token,&peer);
+    if (result) { return result; }
+    if (!reading) {
+        if (bytes>UOS_IPC_BYTES) { return UOS_EMSGSIZE; }
+        struct uos_message message={.bytes=(uint32_t)bytes};
+        user_copy(p,address,message.data,bytes,false);
+        result=ipc_enqueue(p,peer,&message,token);
+        return result ? result : (int64_t)bytes;
+    }
+    unsigned i=ipc_entry_index(p,0,token);
+    if (i==p->inbox_count) { return UOS_EAGAIN; }
+    struct uos_message *message=&p->inbox[i].message;
+    size_t count=message->bytes;
+    if (message->handle || !count || bytes<count) { return UOS_EMSGSIZE; }
+    user_copy(p,address,message->data,count,true);
+    ipc_remove_entry(p,i);
+    return (int64_t)count;
+}
+static int64_t socket_fd_transfer(struct process *p,struct numbered_fd fd,uint64_t address,size_t bytes,
+                                  bool reading,bool legacy)
+{
+    if (!(p->permissions&UOS_ALLOW_NETWORK)) { return UOS_EACCES; }
+    if (legacy && foreground_slot(p)>=PROCESS_LIMIT && !reading) { return UOS_ENOTTY; }
+    if (fd.kind==FD_TCP_LISTENER) { return UOS_EBADF; }
+    if (fd.kind==FD_UDP && bytes>UOS_UDP_MAX_BYTES) { return UOS_EMSGSIZE; }
     unsigned char buffer[512];
-    if (numbered_socket(fd.kind)) {
-        if (!(p->permissions&UOS_ALLOW_NETWORK)) { return UOS_EACCES; }
-        if (legacy && foreground_slot(p)>=PROCESS_LIMIT && !reading) { return UOS_ENOTTY; }
-        if (fd.kind==FD_TCP_LISTENER) { return UOS_EBADF; }
-        if (fd.kind==FD_UDP && bytes>UOS_UDP_MAX_BYTES) { return UOS_EMSGSIZE; }
-        int64_t result;
-        if (reading) {
-            result=fd.kind==FD_UDP ? udp_recv(p->owner,fd.token,buffer,(size_t)bytes) :
-                tcp_read(p->owner,fd.token,buffer,(size_t)bytes);
-            if (result>0) { user_copy(p,address,buffer,(size_t)result,true); }
-        } else {
-            user_copy(p,address,buffer,(size_t)bytes,false);
-            result=fd.kind==FD_UDP ? udp_send(p->owner,fd.token,buffer,(size_t)bytes,ticks_ms(timer_ticks(),timer_frequency())) :
-                tcp_write(p->owner,fd.token,buffer,(size_t)bytes);
-        }
+    if (reading) {
+        int64_t result=fd.kind==FD_UDP ? udp_recv(p->owner,fd.token,buffer,bytes) :
+            tcp_read(p->owner,fd.token,buffer,bytes);
+        if (result>0) { user_copy(p,address,buffer,(size_t)result,true); }
         return result;
     }
-    if (fd.kind==FD_TIMER) {
-        if (!reading) { return UOS_EBADF; }
-        if (bytes<sizeof(uint64_t)) { return UOS_EMSGSIZE; }
-        uint64_t count,now=ticks_us(timer_ticks(),timer_frequency());
-        user_timers_expire(now,timer_signal);
-        int64_t result=user_timer_read(p->owner,fd.token,now,&count);
-        if (result) { return result; }
-        user_copy(p,address,&count,sizeof(count),true);
-        return sizeof(count);
+    user_copy(p,address,buffer,bytes,false);
+    return fd.kind==FD_UDP ? udp_send(p->owner,fd.token,buffer,bytes,ticks_ms(timer_ticks(),timer_frequency())) :
+        tcp_write(p->owner,fd.token,buffer,bytes);
+}
+static int64_t timer_fd_transfer(struct process *p,struct numbered_fd fd,uint64_t address,size_t bytes,
+                                 bool reading,bool legacy)
+{
+    (void)legacy;
+    if (!reading) { return UOS_EBADF; }
+    if (bytes<sizeof(uint64_t)) { return UOS_EMSGSIZE; }
+    uint64_t count,now=ticks_us(timer_ticks(),timer_frequency());
+    user_timers_expire(now,timer_signal);
+    int64_t result=user_timer_read(p->owner,fd.token,now,&count);
+    if (result) { return result; }
+    user_copy(p,address,&count,sizeof(count),true);
+    return sizeof(count);
+}
+static int64_t stream_fd_transfer(struct process *p,struct numbered_fd fd,uint64_t address,size_t bytes,
+                                  bool reading,bool legacy)
+{
+    if ((reading && (fd.kind==FD_OUTPUT || fd.kind==FD_CONSOLE)) || (!reading && fd.kind==FD_INPUT)) {
+        return UOS_EBADF;
     }
     if (descriptor_pipe(p,fd.kind)) {
         if (!bytes) { return 0; }
-        p->pipe_address=address;p->pipe_bytes=(size_t)bytes;p->pipe_legacy=legacy;
-        if (!reading) { user_copy(p,address,p->pipe_buffer,(size_t)bytes,false); }
+        p->pipe_address=address;p->pipe_bytes=bytes;p->pipe_legacy=legacy;
+        if (!reading) { user_copy(p,address,p->pipe_buffer,bytes,false); }
         bool blocked;
         int64_t result=pipe_transfer(p,reading,&blocked);
         if (blocked) {
@@ -2410,6 +2495,7 @@ static int64_t descriptor_transfer(struct process *p,uint64_t slot,uint64_t addr
         } else { p->pipe_bytes=0;zero(p->pipe_buffer,sizeof(p->pipe_buffer)); }
         return result;
     }
+    unsigned char buffer[512];
     uint64_t owner,token=descriptor_file(p,fd,&owner);
     if (token) {
         if (!reading && !(p->permissions&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
@@ -2442,6 +2528,28 @@ static int64_t descriptor_transfer(struct process *p,uint64_t slot,uint64_t addr
         input_head=(input_head+1)%TERMINAL_BYTES;--input_count;
     }
     user_copy(p,address,buffer,count,true);return (int64_t)count;
+}
+static const struct descriptor_ops fd_ops[FD_KIND_COUNT]={
+    [FD_FILE]={stream_fd_transfer,stream_fd_ready,stream_fd_close},
+    [FD_INPUT]={stream_fd_transfer,stream_fd_ready,stream_fd_close},
+    [FD_OUTPUT]={stream_fd_transfer,stream_fd_ready,stream_fd_close},
+    [FD_CONSOLE]={stream_fd_transfer,stream_fd_ready,NULL},
+    [FD_UDP]={socket_fd_transfer,socket_fd_ready,socket_fd_close},
+    [FD_TCP]={socket_fd_transfer,socket_fd_ready,socket_fd_close},
+    [FD_TCP_LISTENER]={socket_fd_transfer,socket_fd_ready,socket_fd_close},
+    [FD_TIMER]={timer_fd_transfer,timer_fd_ready,timer_fd_close},
+    [FD_IPC_LISTENER]={NULL,ipc_fd_ready,ipc_fd_close},
+    [FD_IPC_CHANNEL]={ipc_fd_transfer,ipc_fd_ready,ipc_fd_close}
+};
+static int64_t descriptor_transfer(struct process *p,uint64_t slot,uint64_t address,uint64_t bytes,
+                                   bool reading,bool legacy)
+{
+    if (bytes>sizeof(p->pipe_buffer)) { return UOS_ERROR; }
+    if (!user_range(p,address,(size_t)bytes,reading)) { return UOS_EFAULT; }
+    if (slot>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
+    struct numbered_fd fd=p->numbered[slot];
+    const struct descriptor_ops *ops=&fd_ops[fd.kind];
+    return ops->transfer ? ops->transfer(p,fd,address,(size_t)bytes,reading,legacy) : UOS_EBADF;
 }
 static int64_t timer_call(struct process *p,const struct exception_frame *f)
 {
@@ -3165,7 +3273,9 @@ static int64_t replace_image(struct process *p,uint64_t address,struct exception
     if (!release_vm(p)) { child_cleanup_failed=true; }
     for (unsigned i=0;i<UOS_NUMBERED_FD_MAX;++i) {
         struct numbered_fd fd=p->numbered[i];
-        if ((fd.flags&UOS_CLOEXEC) || numbered_socket(fd.kind) || fd.kind==FD_TIMER) { numbered_close(p,i); }
+        if ((fd.flags&UOS_CLOEXEC) || numbered_socket(fd.kind) || fd.kind==FD_TIMER || numbered_ipc(fd.kind)) {
+            numbered_close(p,i);
+        }
     }
     copy(staged->numbered,p->numbered,sizeof(p->numbered));
     staged->stdin_handle=p->stdin_handle;staged->stdout_handle=p->stdout_handle;
