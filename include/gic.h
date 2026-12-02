@@ -27,6 +27,7 @@ struct gic_ppi_route { uint8_t priority;bool saved; };
 /* Only the explicitly supported Pi5/QEMU DT profiles, no MMIO. */
 bool gic_discover(const char *board,const void *dtb,size_t bytes,struct gic_description *out);
 unsigned gic_virt_uart_irq(const void *dtb,size_t bytes);
+unsigned gic_virt_pci_irq(const void *dtb,size_t bytes,unsigned slot,unsigned pin);
 unsigned gic_debug_uart_irq(const void *dtb,size_t bytes);
 /* Caller masks CPU IRQs and disables the architectural timer first. Single CPU.
  * Group/security configuration is retained from firmware. No global SPI reset. */

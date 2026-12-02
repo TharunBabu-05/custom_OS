@@ -8,6 +8,7 @@
 #include "xhci_test.h"
 void ring_tests(void);
 void platform_usb_test(uintptr_t dtb,uintptr_t uart_base) { (void)dtb; (void)uart_base; }
+void platform_usb_irq_test(uintptr_t dtb,const char *affinity) { (void)dtb; (void)affinity; }
 void platform_usb_enumerate(uintptr_t dtb,uintptr_t uart_base) { (void)dtb; (void)uart_base; }
 bool platform_usb_storage_attach(uintptr_t dtb,uintptr_t uart_base,struct block_device *device)
 { (void)dtb; (void)uart_base; (void)device; return false; }

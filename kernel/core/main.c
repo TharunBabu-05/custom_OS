@@ -323,6 +323,9 @@ static void command(const char *line)
         console_write("replace <source-file> <target> (atomic publication; consumes source)\n");
         console_write("dataexport [previous] | datarestore /boot/DATA.BAK (empty /data; v5 accepts v4 archives)\n");
         console_write("usbtest (takes over one USB controller, tests DMA, halts it; reboot to repeat)\n");
+#ifndef OUROS_PI5
+        console_write("usbtest irq 0xAFFINITY (QEMU xHCI worker IRQ probe)\n");
+#endif
         console_write("usbenum (direct USB2 device descriptors; reboot before usbtest/usbenum reuse)\n");
     } else if (equal(line,"info")) {
         console_write("OurOS development kernel | board="); console_write(board.name);

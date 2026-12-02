@@ -1,6 +1,7 @@
 /* Polling one-shot controller setup and No-op check, optionally followed by
  * descriptor diagnostics or a persistent read-only storage session. */
 #include "xhci_test.h"
+enum { CMD_RUN=1, CMD_IRQ=4, STS_HALTED=1, STS_EVENT_IRQ=8, IMAN_PENDING=1, IMAN_ENABLE=2 };
 static bool rd(const struct xhci_test_io *io,uint32_t offset,uint32_t *value)
 {
     if ((offset&3) || offset>io->observer.span || io->observer.span-offset<4) { return false; }
@@ -28,6 +29,32 @@ static bool map(const struct xhci_test_io *io,const void *p,size_t n,uint64_t al
     return !((uintptr_t)p&(alignment-1)) && io->map_dma(io->observer.context,p,n,dma) &&
         !(*dma&(alignment-1)) && n && n-1<=UINT64_MAX-*dma;
 }
+bool xhci_irq_prepare(struct xhci_irq_probe *probe,const struct xhci_test_io *io,
+                      bool (*wait)(void *,unsigned),void *context)
+{
+    struct xhci_snapshot snapshot;
+    uint32_t rt,iman;
+    if (!probe || !io || !wait || xhci_observe(&io->observer,&snapshot)!=USB_PROBE_OK ||
+        (snapshot.command&(CMD_RUN|CMD_IRQ|2u)) || !(snapshot.status&STS_HALTED) ||
+        (snapshot.status&STS_EVENT_IRQ) || !snapshot.interrupters || !rd(io,24,&rt)) { return false; }
+    rt&=~31u;
+    if (rt<snapshot.cap_length+0x400u+(unsigned)snapshot.ports*16 ||
+        rt>0xbfc0 || !rd(io,rt+0x20,&iman) || (iman&(IMAN_PENDING|IMAN_ENABLE))) { return false; }
+    *probe=(struct xhci_irq_probe){*io,snapshot.cap_length+4u,rt+0x20,wait,context};
+    return true;
+}
+bool xhci_irq_ack(void *context)
+{
+    const struct xhci_irq_probe *probe=context;
+    const struct xhci_test_io *io=&probe->io;
+    uint32_t status,iman;
+    /* Clear only the event cause. Advancing ERDP is the ring owner's job. */
+    return rd(io,probe->status,&status) && (status&STS_EVENT_IRQ) &&
+        rd(io,probe->iman,&iman) && (iman&(IMAN_PENDING|IMAN_ENABLE))==(IMAN_PENDING|IMAN_ENABLE) &&
+        wr(io,probe->status,STS_EVENT_IRQ) && wr(io,probe->iman,IMAN_ENABLE|IMAN_PENDING) &&
+        rd(io,probe->status,&status) && !(status&STS_EVENT_IRQ) &&
+        rd(io,probe->iman,&iman) && (iman&(IMAN_PENDING|IMAN_ENABLE))==IMAN_ENABLE;
+}
 
 static enum xhci_test_result wait_storage_port(const struct xhci_test_io *io,struct xhci_snapshot *snapshot)
 {
@@ -47,7 +74,33 @@ static enum xhci_test_result wait_storage_port(const struct xhci_test_io *io,str
     return XHCI_TEST_NO_PORT;
 }
 
-static enum xhci_test_result run(const struct xhci_test_io *io,struct xhci_test_memory *m,struct xhci_test_state *s,struct usb_device_info *info,struct block_device *storage,const struct xhci_accessory *accessory)
+static enum xhci_test_result consume_noops(const struct xhci_test_io *io,const struct xhci_test_memory *m,
+    struct xhci_test_state *s,unsigned op,unsigned rt,unsigned ports,unsigned goal,unsigned *consumed)
+{
+    uint64_t start=io->ticks(io->observer.context);
+    for (unsigned spin=0;spin<20000000 && s->completed<goal;++spin) {
+        const volatile struct xhci_trb *event=&m->event[*consumed];
+        uint32_t control=event->control;
+        if ((control&1)==1) {
+            io->barrier(io->observer.context);
+            uint64_t pointer=(uint64_t)event->parameter_hi<<32|event->parameter_lo;
+            uint32_t status=event->status; s->last_pointer=pointer;
+            s->last_event_type=(control>>10)&63; s->last_completion=status>>24;
+            if (s->last_event_type==33) {
+                if (pointer!=s->command_dma+s->completed*16 || s->last_completion!=1) { return XHCI_TEST_EVENT; }
+                ++s->completed;
+            } else if (s->last_event_type!=34 || !(pointer>>24&255) || (pointer>>24&255)>ports) {
+                return XHCI_TEST_EVENT;
+            }
+            if (++*consumed>=XHCI_RING_TRBS) { return XHCI_TEST_EVENT; }
+            if (!wr64(io,rt+0x38,(s->event_dma+*consumed*16)|8)) { return XHCI_TEST_IO; }
+        }
+        if (!rd(io,op+4,&s->last_status) || (s->last_status&((1u<<2)|(1u<<12)))) { return XHCI_TEST_IO; }
+        if (io->ticks(io->observer.context)-start>=io->hz*2) { break; }
+    }
+    return s->completed==goal ? XHCI_TEST_OK : XHCI_TEST_TIMEOUT;
+}
+static enum xhci_test_result run(const struct xhci_test_io *io,struct xhci_test_memory *m,struct xhci_test_state *s,struct usb_device_info *info,struct block_device *storage,const struct xhci_accessory *accessory,const struct xhci_irq_probe *irq)
 {
     if (!io || !m || !s || !io->observer.read32 || !io->write32 || !io->map_dma ||
         !io->barrier || !io->ticks || !io->hz || io->hz>UINT64_MAX/2 || ((uintptr_t)m&4095)) { return XHCI_TEST_ARGUMENT; }
@@ -70,6 +123,7 @@ static enum xhci_test_result run(const struct xhci_test_io *io,struct xhci_test_
     uint32_t limit=io->observer.span<0xc000 ? io->observer.span : 0xc000;
     if (rt>limit-0x40 || db>limit-4 || (rt<op+0x400+(unsigned)snapshot.ports*16) ||
         (db<op+0x400+(unsigned)snapshot.ports*16)) { return XHCI_TEST_LAYOUT; }
+    if (irq && (irq->status!=op+4 || irq->iman!=rt+0x20)) { return XHCI_TEST_LAYOUT; }
     s->scratchpads=((hcs2>>27)&31)|((hcs2>>21)&31)<<5;
     if (s->scratchpads>XHCI_SCRATCHPADS) { return XHCI_TEST_LAYOUT; }
     uint32_t at=(hcc>>16)*4;
@@ -103,7 +157,7 @@ static enum xhci_test_result run(const struct xhci_test_io *io,struct xhci_test_
     if (s->scratchpads) { m->dcbaa[0]=array; }
     m->erst.base=s->event_dma; m->erst.size=XHCI_RING_TRBS;
     m->command[XHCI_RING_TRBS-1]=(struct xhci_trb){(uint32_t)s->command_dma,(uint32_t)(s->command_dma>>32),0,(6u<<10)|3};
-    for (unsigned i=0;i<4;++i) { m->command[i].control=(23u<<10)|1; }
+    if (!irq) { for (unsigned i=0;i<4;++i) { m->command[i].control=(23u<<10)|1; } }
     io->barrier(io->observer.context);
     if (!wr(io,op+0x38,snapshot.slots<64 ? snapshot.slots : 64) || !wr64(io,op+0x30,dcbaa) ||
         !wr64(io,op+0x18,s->command_dma|1) || !wr(io,rt+0x20,1) || !wr(io,rt+0x24,0) ||
@@ -111,34 +165,22 @@ static enum xhci_test_result run(const struct xhci_test_io *io,struct xhci_test_
         !wr(io,op+4,0x1c)) { r=XHCI_TEST_IO; goto stop; }
     s->phase=XHCI_START;
     io->barrier(io->observer.context);
-    if (!wr(io,op,1)) { r=XHCI_TEST_IO; goto stop; }
+    if ((irq && !wr(io,irq->iman,IMAN_ENABLE|IMAN_PENDING)) ||
+        !wr(io,op,CMD_RUN|(irq ? CMD_IRQ : 0))) { r=XHCI_TEST_IO; goto stop; }
     r=wait_bits(io,op+4,1,0); if (r!=XHCI_TEST_OK) { goto stop; }
     s->phase=XHCI_NOOP;
-    /* All four No-ops are queued before ringing; one doorbell starts the batch. */
-    if (!wr(io,db,0)) { r=XHCI_TEST_IO; goto stop; }
-    uint64_t start=io->ticks(io->observer.context); unsigned consumed=0;
-    for (unsigned spin=0;spin<20000000 && s->completed<4;++spin) {
-        volatile struct xhci_trb *event=&m->event[consumed%XHCI_RING_TRBS];
-        uint32_t control=event->control;
-        if ((control&1)==1) {
+    unsigned consumed=0;
+    /* Publish one command at a time for recurring IRQ verification. */
+    for (unsigned goal=irq ? 1 : 4;goal<=4;++goal) {
+        if (irq) {
+            *(volatile uint32_t *)&m->command[goal-1].control=(23u<<10)|1;
             io->barrier(io->observer.context);
-            uint64_t pointer=(uint64_t)event->parameter_hi<<32|event->parameter_lo;
-            uint32_t status=event->status; s->last_pointer=pointer;
-            s->last_event_type=(control>>10)&63; s->last_completion=status>>24;
-            if (s->last_event_type==33) {
-                if (pointer!=s->command_dma+s->completed*16 || s->last_completion!=1) { r=XHCI_TEST_EVENT; goto stop; }
-                ++s->completed;
-            } else if (s->last_event_type!=34 || !(pointer>>24&255) || (pointer>>24&255)>snapshot.ports) {
-                r=XHCI_TEST_EVENT; goto stop;
-            }
-            if (++consumed>=XHCI_RING_TRBS) { r=XHCI_TEST_EVENT; goto stop; }
-            if (!wr64(io,rt+0x38,(s->event_dma+consumed*16)|8)) { r=XHCI_TEST_IO; goto stop; }
         }
-        if (!rd(io,op+4,&s->last_status)) { r=XHCI_TEST_IO; goto stop; }
-        if (s->last_status&((1u<<2)|(1u<<12))) { r=XHCI_TEST_IO; goto stop; }
-        if (io->ticks(io->observer.context)-start>=io->hz*2) { break; }
+        if (!wr(io,db,0)) { r=XHCI_TEST_IO; goto stop; }
+        if (irq && !irq->wait(irq->context,goal)) { r=XHCI_TEST_IRQ; goto stop; }
+        r=consume_noops(io,m,s,op,rt,snapshot.ports,goal,&consumed);
+        if (r!=XHCI_TEST_OK) { goto stop; }
     }
-    r=s->completed==4 ? XHCI_TEST_OK : XHCI_TEST_TIMEOUT;
     if (r==XHCI_TEST_OK && storage) {
         s->phase=XHCI_PORT;
         r=wait_storage_port(io,&snapshot);
@@ -151,6 +193,9 @@ stop:
     uint32_t command;
     if (rd(io,op,&command) && !(command&2) && wr(io,op,command&~13u)) {
         enum xhci_test_result stopped=wait_bits(io,op+4,1,1);
+        if (irq && stopped==XHCI_TEST_OK && (!rd(io,op,&command) || (command&(CMD_RUN|CMD_IRQ)))) {
+            stopped=XHCI_TEST_IO;
+        }
         s->halted=stopped==XHCI_TEST_OK;
         if (r==XHCI_TEST_OK && !s->halted) { r=stopped; }
     } else if (r==XHCI_TEST_OK) { r=XHCI_TEST_IO; }
@@ -159,22 +204,24 @@ stop:
     return r;
 }
 enum xhci_test_result xhci_ring_test(const struct xhci_test_io *io,struct xhci_test_memory *m,struct xhci_test_state *s)
-{ return run(io,m,s,NULL,NULL,NULL); }
+{ return run(io,m,s,NULL,NULL,NULL,NULL); }
+enum xhci_test_result xhci_ring_irq_test(struct xhci_irq_probe *irq,struct xhci_test_memory *m,struct xhci_test_state *s)
+{ return irq && irq->wait ? run(&irq->io,m,s,NULL,NULL,NULL,irq) : XHCI_TEST_ARGUMENT; }
 enum xhci_test_result xhci_device_test(const struct xhci_test_io *io,struct xhci_test_memory *m,struct xhci_test_state *s,struct usb_device_info *info)
 {
-    if (!info) { return XHCI_TEST_ARGUMENT; } *info=(struct usb_device_info){0}; return run(io,m,s,info,NULL,NULL);
+    if (!info) { return XHCI_TEST_ARGUMENT; } *info=(struct usb_device_info){0}; return run(io,m,s,info,NULL,NULL,NULL);
 }
 enum xhci_test_result xhci_accessory_test(const struct xhci_test_io *io,struct xhci_test_memory *m,
                                         struct xhci_test_state *s,const struct xhci_accessory *accessory)
 {
     struct usb_device_info info={0};
     if (!accessory || !io || io->hz>UINT64_MAX/8) { return XHCI_TEST_ARGUMENT; }
-    return run(io,m,s,&info,NULL,accessory);
+    return run(io,m,s,&info,NULL,accessory,NULL);
 }
 enum xhci_test_result xhci_storage_start(const struct xhci_test_io *io,struct xhci_test_memory *m,struct xhci_test_state *s,struct usb_device_info *info,struct block_device *storage)
 {
     if (!info || !storage) { return XHCI_TEST_ARGUMENT; }
-    *info=(struct usb_device_info){0}; return run(io,m,s,info,storage,NULL);
+    *info=(struct usb_device_info){0}; return run(io,m,s,info,storage,NULL,NULL);
 }
 const char *xhci_test_error(enum xhci_test_result r)
 {
@@ -191,6 +238,7 @@ const char *xhci_test_error(enum xhci_test_result r)
     case XHCI_TEST_STALL: return "USB endpoint stalled";
     case XHCI_TEST_NO_BOT: return "no supported direct USB2 BOT storage";
     case XHCI_TEST_NO_PORT: return "no connected full/high-speed USB2 root port";
+    case XHCI_TEST_IRQ: return "xHCI worker interrupt missing or unacknowledged";
     default: return "BIOS ownership present; no takeover attempted";
     }
 }

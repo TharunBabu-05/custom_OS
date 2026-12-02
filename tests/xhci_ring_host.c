@@ -10,6 +10,8 @@ struct model {
     uint64_t time;
     unsigned mode,next_command,next_event,next_ep;
     unsigned connect_reads,reconnect_reads,port_reads;
+    unsigned irq_deliveries;
+    bool irq,drop_irq,stuck_irq;
 };
 static bool rd(void *context,uint32_t offset,uint32_t *value)
 {
@@ -85,21 +87,35 @@ static bool wr(void *context,uint32_t offset,uint32_t value)
             }
             m->reg[offset/4]=0; m->reg[0x44/4]=1; return true;
         }
-        assert(!(value&12)); /* Interrupt enables stay off. */
+        assert(!(value&8) && (!(value&4) || (m->irq && (value&1))));
         m->reg[offset/4]=value;
         if (m->mode!=2) { m->reg[0x44/4]=(value&1) ? 0 : 1; }
         return true;
     }
     if (offset==0x44) { m->reg[offset/4]&=~value; return true; }
+    if (m->irq && offset==0x2020) {
+        uint32_t old=m->reg[offset/4];
+        m->reg[offset/4]=(value&2)|(old&1&(~value|m->stuck_irq));
+        return true;
+    }
     m->reg[offset/4]=value;
     if (offset==0x1000) {
-        assert(value==0 && m->reg[0x40/4]==1);
+        assert(value==0 && m->reg[0x40/4]==(m->irq ? 5u : 1u));
         assert(pair(m,0x58)==(0x1000000000ULL|1));
         assert(pair(m,0x70)==0x1000000000ULL+offsetof(struct xhci_test_memory,dcbaa));
         assert(pair(m,0x2030)==0x1000000000ULL+offsetof(struct xhci_test_memory,erst));
         assert(memory.erst.base==0x1000000000ULL+offsetof(struct xhci_test_memory,event) && memory.erst.size==256);
         assert(memory.dcbaa[0]==0x1000000000ULL+offsetof(struct xhci_test_memory,scratch_array));
         for (unsigned i=0;i<2;++i) { assert(memory.scratch_array[i]==0x1000000000ULL+offsetof(struct xhci_test_memory,scratch)+i*4096); }
+        if (m->irq) {
+            unsigned at=m->next_command++;
+            assert(at<4 && memory.command[at].control==((23u<<10)|1) &&
+                !memory.command[at+1].control && m->reg[0x2020/4]==2);
+            enum_event(m,0x1000000000ULL+at*16,33);
+            m->reg[0x44/4]|=8|16;
+            m->reg[0x2020/4]|=1;
+            return true;
+        }
         if (m->mode==4) { return true; } /* No DMA completion. */
         unsigned at=0;
         if (m->mode==7) { memory.event[at++]=(struct xhci_trb){1u<<24,0,0,(34u<<10)|1}; }
@@ -121,6 +137,33 @@ static void seed(struct model *m)
     memset(m,0,sizeof(*m)); m->reg[0]=0x01100040; m->reg[1]=(3u<<24)|(4u<<8)|64;
     m->reg[2]=2u<<27; m->reg[4]=5; m->reg[5]=0x1000; m->reg[6]=0x2000;
     m->reg[0x40/4]=13; m->reg[0x44/4]=0x18; m->reg[0x48/4]=1;
+}
+static bool wait_irq(void *context,unsigned count)
+{
+    struct xhci_irq_probe *probe=context;
+    struct model *m=probe->io.observer.context;
+    if (m->drop_irq || !xhci_irq_ack(probe)) { return false; }
+    assert((m->reg[0x44/4]&24)==16 && m->reg[0x2020/4]==2);
+    return ++m->irq_deliveries==count;
+}
+static void irq_tests(void)
+{
+    struct model m;
+    struct xhci_irq_probe probe;
+    const struct xhci_test_io io={{rd,&m,sizeof(m.reg)},wr,map,barrier,ticks,100};
+    seed(&m);
+    assert(!xhci_irq_prepare(&probe,&io,wait_irq,&probe) && !m.writes);
+    for (unsigned trial=0;trial<3;++trial) {
+        seed(&m);
+        m.irq=true;m.drop_irq=trial==1;m.stuck_irq=trial==2;
+        m.reg[0x40/4]=0;m.reg[0x44/4]=1;
+        assert(xhci_irq_prepare(&probe,&io,wait_irq,&probe) && !xhci_irq_ack(&probe) && !m.writes);
+        struct xhci_test_state state={0};
+        assert(xhci_ring_irq_test(&probe,&memory,&state)==(trial ? XHCI_TEST_IRQ : XHCI_TEST_OK));
+        assert(state.halted && !m.reg[0x40/4] && state.completed==(trial ? 0u : 4u));
+        assert(m.irq_deliveries==(trial ? 0u : 4u));
+    }
+    puts("PASS: recurrent xHCI interrupt acknowledgement, unrelated status preservation, missed/stuck IRQ halt.");
 }
 static void storage_connection_tests(void)
 {
@@ -170,6 +213,7 @@ static void dma_tests(void)
 }
 void ring_tests(void)
 {
+    irq_tests();
     struct model m; seed(&m);
     struct xhci_test_io io={{rd,&m,sizeof(m.reg)},wr,map,barrier,ticks,100}; struct xhci_test_state state={0};
     assert(xhci_ring_test(&io,&memory,&state)==XHCI_TEST_OK && state.completed==4 && state.halted);

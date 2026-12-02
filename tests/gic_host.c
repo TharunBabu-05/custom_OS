@@ -322,6 +322,21 @@ static void dt(const char *path,bool pi)
         assert(!gic_discover(board,data,n,&d) && !memcmp(&d,&sentinel,sizeof(d)));data[offset+58]^=2;
     }
     if (!pi) {
+        for (unsigned slot=0;slot<32;++slot) {
+            for (unsigned pin=1;pin<=4;++pin) {
+                assert(gic_virt_pci_irq(data,n,slot,pin)==35+((slot+pin-1)&3));
+            }
+        }
+        assert(!gic_virt_pci_irq(data,n,32,1) && !gic_virt_pci_irq(data,n,0,5) &&
+            !gic_virt_pci_irq(data,n-1,0,1));
+        assert(dt_property(data,n,"/pcie@10000000","interrupt-map",&p,&bytes) && bytes==640);
+        size_t route=(size_t)(p-data);
+        data[route+39]^=1;assert(!gic_virt_pci_irq(data,n,1,1));data[route+39]^=1;
+        unsigned char saved_route[40];
+        memcpy(saved_route,data+route+40,40);
+        memcpy(data+route+40,data+route,40);
+        assert(!gic_virt_pci_irq(data,n,1,1));
+        memcpy(data+route+40,saved_route,40);
         assert(dt_property(data,n,"/intc@8000000","reg",&p,&bytes));
         if (bytes==64) { size_t extra=(size_t)(p-data)+39;old=data[extra];data[extra]^=1;d=sentinel;assert(!gic_discover(board,data,n,&d) && !memcmp(&d,&sentinel,sizeof(d)));data[extra]=old; }
     }

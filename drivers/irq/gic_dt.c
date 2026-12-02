@@ -65,6 +65,34 @@ unsigned gic_virt_uart_irq(const void *dtb,size_t bytes)
         !dt_property(dtb,bytes,uart,"interrupts",&p,&n) || n!=12 || be32(p)!=0 || be32(p+4)!=1 || be32(p+8)!=4) { return 0; }
     return 33;
 }
+unsigned gic_virt_pci_irq(const void *dtb,size_t bytes,unsigned slot,unsigned pin)
+{
+    const char *pci="/pcie@10000000",*gic="/intc@8000000";
+    const unsigned char *p;
+    uint32_t n;
+    if (slot>=32 || pin<1 || pin>4 ||
+        !dt_property(dtb,bytes,pci,"compatible",&p,&n) || !string_list(p,n,"pci-host-ecam-generic") ||
+        !scalar(dtb,bytes,pci,"#address-cells",3) || !scalar(dtb,bytes,pci,"#interrupt-cells",1) ||
+        !scalar(dtb,bytes,gic,"#address-cells",2) || !scalar(dtb,bytes,gic,"#interrupt-cells",3) ||
+        !dt_property(dtb,bytes,gic,"phandle",&p,&n) || n!=4 || !be32(p)) { return 0; }
+    uint32_t parent=be32(p);
+    if (!dt_property(dtb,bytes,pci,"interrupt-map-mask",&p,&n) || n!=16 ||
+        be32(p)!=0x1800 || be32(p+4) || be32(p+8) || be32(p+12)!=7 ||
+        !dt_property(dtb,bytes,pci,"interrupt-map",&p,&n) || n!=16*40) { return 0; }
+    unsigned seen=0,irq=0;
+    for (unsigned i=0;i<n;i+=40) {
+        const unsigned char *row=p+i;
+        unsigned key=be32(row),line=be32(row+12),spi=be32(row+32);
+        if ((key&~0x1800u) || line<1 || line>4 || be32(row+4) || be32(row+8) ||
+            be32(row+16)!=parent || be32(row+20) || be32(row+24) || be32(row+28) ||
+            spi!=3+(((key>>11)+line-1)&3) || be32(row+36)!=4) { return 0; }
+        unsigned entry=1u<<((key>>11)*4+line-1);
+        if (seen&entry) { return 0; }
+        seen|=entry;
+        if (key==((slot&3)<<11) && line==pin) { irq=32+spi; }
+    }
+    return irq;
+}
 unsigned gic_debug_uart_irq(const void *dtb,size_t bytes)
 {
     const char *uart="/soc@107c000000/serial@7d001000",*soc="/soc@107c000000";

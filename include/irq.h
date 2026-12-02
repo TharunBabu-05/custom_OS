@@ -2,6 +2,7 @@
 #define OS_IRQ_H
 #include <stdint.h>
 #include <stdbool.h>
+#include "gic.h"
 void irq_setup(const char *board,uintptr_t dtb);
 bool irq_command(const char *line);
 enum { IRQ_PERIODIC_TICK=1, IRQ_PROCESS_DEADLINE=2 };
@@ -28,4 +29,10 @@ const struct gic_state *irq_claim_sgi(void);
 bool irq_release_sgi(void);
 /* Quiesce a serial IRQ route owned by a worker in the supplied slot mask. */
 bool irq_release_worker_serial(unsigned worker_mask);
+/* Synchronous probes open with their source disabled. Close masks delivery
+ * and waits for the worker. An unverified source retains its route claim. */
+struct irq_worker_route { struct gic_spi_route saved;unsigned ticket,worker;bool bound; };
+bool irq_worker_open(struct irq_worker_route *,const char *owner,unsigned id,const char *affinity,
+                     bool (*ack)(void *),void *context);
+bool irq_worker_close(struct irq_worker_route *,bool source_quiescent);
 #endif

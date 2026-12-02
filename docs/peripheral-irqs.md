@@ -60,6 +60,29 @@ The four-core QEMU suite exercises worker-to-worker and worker-to-boot
 switches, break recovery, and resource restoration with both cache profiles.
 The Pi debug connector still needs a physical run.
 
+## xHCI controller interrupt probe
+
+On four-core QEMU virt, `usbtest irq 0xAFFINITY` routes the emulator's
+xHCI PCI INTx pin to a selected secondary CPU. The probe validates the
+GIC parent, trigger, PCI slot and pin against the virt interrupt map.
+It requires a halted controller, an unused INTx line and a free worker
+interrupt slot. [QEMU virt PCI interrupt map](https://gitlab.com/qemu-project/qemu/-/raw/v9.2.0/hw/arm/virt.c) · [QEMU xHCI PCI interrupt model](https://gitlab.com/qemu-project/qemu/-/raw/v9.2.0/hw/usb/hcd-xhci-pci.c)
+
+The boot CPU publishes four No-op commands individually. The worker
+clears and verifies the xHCI event status and interrupter pending bits
+before GIC EOI. The boot CPU then validates the matching completion and
+advances the event ring. The test disables the controller's interrupt
+gate and verifies halt before restoring the GIC route, PCI configuration
+and DMA allocation. Unverified halt or routing retains the relevant
+claims.
+
+The QEMU worker IRQ test keeps UART RX on one secondary and tries to
+claim that worker first. After verified rollback it runs the xHCI
+test on a different secondary and compares resource and page counts.
+Host tests model missing and stuck acknowledgements. Live RP1 MSI-X,
+GEM interrupts and worker consumption of the completion rings remain
+separate milestones.
+
 ## Verify on the Raspberry Pi 5
 
 Apply the boot package to the existing header-UART installation with the

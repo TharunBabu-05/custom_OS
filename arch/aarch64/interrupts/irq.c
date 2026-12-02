@@ -136,6 +136,48 @@ bool irq_release_worker_serial(unsigned worker_mask)
     if (!failed) { irq_restore(flags); }
     return clean;
 }
+bool irq_worker_close(struct irq_worker_route *route,bool source_quiescent)
+{
+    if (!route->ticket) { return true; }
+    uint64_t flags=irq_save();
+    bool clean=controller.ready;
+    if (clean && route->bound) {
+        clean=gic_mask_line(&controller,route->saved.intid)==GIC_OK && smp_spi_unbind(route->worker);
+        if (clean) { route->bound=false; }
+    }
+    clean=clean && source_quiescent;
+    if (clean && route->saved.intid) {
+        clean=gic_spi_release(&controller,&route->saved)==GIC_OK;
+        if (clean) { route->saved.intid=0; }
+    }
+    if (clean) {
+        clean=resource_release(route->ticket);
+        if (clean) { *route=(struct irq_worker_route){0}; }
+    }
+    if (!controller.ready) { failed=true;irq_fatal_stop(); }
+    if (!failed) { irq_restore(flags); }
+    return clean;
+}
+bool irq_worker_open(struct irq_worker_route *route,const char *owner,unsigned id,const char *affinity,
+                     bool (*ack)(void *),void *context)
+{
+    uint64_t flags=irq_save();
+    uint8_t target;
+    int worker=smp_spi_select(affinity,&target);
+    if (!running || failed || (flags&0x80) || route->ticket || worker<0 || !id) {
+        irq_restore(flags);return false;
+    }
+    const struct resource_range claim={RESOURCE_IRQ,controller.description.distributor,id,1};
+    route->ticket=resource_acquire(owner,&claim,1);
+    if (!route->ticket) { irq_restore(flags);return false; }
+    route->worker=(unsigned)worker;
+    bool claimed=gic_spi_claim_worker(&controller,id,target,false,&route->saved)==GIC_OK;
+    route->bound=claimed && smp_spi_bind(route->worker,id,true,ack,context);
+    bool ready=route->bound && gic_spi_enable(&controller,&route->saved)==GIC_OK;
+    if (!ready) { (void)irq_worker_close(route,true); }
+    if (!failed) { irq_restore(flags); }
+    return ready;
+}
 bool irq_ensure_periodic(void)
 {
     return irq_timer_running() || (initialize() && start());

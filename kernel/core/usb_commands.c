@@ -117,6 +117,18 @@ bool usb_command(const char *line)
     }
     if (same(line,"usbcheck")) { (void)xhci_storage_check();return true; }
     if (same(line,"usbtest")) { platform_usb_test(firmware_dtb,console_base); return true; }
+    const char *irq_command="usbtest irq",*affinity=line;
+    while (*irq_command && *irq_command==*affinity) { ++irq_command;++affinity; }
+    if (!*irq_command && (!*affinity || *affinity==' ')) {
+        while (*affinity==' ') { ++affinity; }
+        if (!*affinity) { console_write("Usage: usbtest irq 0xAFFINITY\n");return true; }
+#ifdef OUROS_PI5
+        console_write("xHCI worker INTx test is available on QEMU virt.\n");
+#else
+        platform_usb_irq_test(firmware_dtb,affinity);
+#endif
+        return true;
+    }
     if (same(line,"usbenum")) { platform_usb_enumerate(firmware_dtb,console_base); return true; }
     bool probe=same(line,"usbprobe"); if (!probe && !same(line,"usbinfo")) { return false; }
     console_write("USB: discovery diagnostics; storageinit enables experimental read-only USB2 BOT.\n");

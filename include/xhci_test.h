@@ -33,7 +33,7 @@ struct xhci_test_io {
     uint64_t hz;
 };
 enum xhci_test_result { XHCI_TEST_OK,XHCI_TEST_ARGUMENT,XHCI_TEST_LAYOUT,XHCI_TEST_DMA,
-    XHCI_TEST_TIMEOUT,XHCI_TEST_IO,XHCI_TEST_EVENT,XHCI_TEST_USED,XHCI_TEST_LEGACY,XHCI_TEST_UNSUPPORTED,XHCI_TEST_STALL,XHCI_TEST_NO_BOT,XHCI_TEST_NO_PORT };
+    XHCI_TEST_TIMEOUT,XHCI_TEST_IO,XHCI_TEST_EVENT,XHCI_TEST_USED,XHCI_TEST_LEGACY,XHCI_TEST_UNSUPPORTED,XHCI_TEST_STALL,XHCI_TEST_NO_BOT,XHCI_TEST_NO_PORT,XHCI_TEST_IRQ };
 enum xhci_test_phase { XHCI_PREFLIGHT,XHCI_HALT,XHCI_RESET,XHCI_SETUP,XHCI_START,XHCI_NOOP,XHCI_STOP,XHCI_DONE,
     XHCI_PORT,XHCI_SLOT,XHCI_ADDRESS,XHCI_DESCRIPTOR,XHCI_CONFIG,XHCI_STORAGE_CONFIG,XHCI_STORAGE_READY };
 struct xhci_test_state {
@@ -57,6 +57,15 @@ static inline bool xhci_storage_candidate(const struct usb_port_snapshot *port)
 }
 /* One shot. Caller reserves memory for the entire boot, including failures. */
 enum xhci_test_result xhci_ring_test(const struct xhci_test_io *io,struct xhci_test_memory *memory,struct xhci_test_state *state);
+struct xhci_irq_probe {
+    struct xhci_test_io io;
+    uint32_t status,iman;
+    bool (*wait)(void *,unsigned count);
+    void *context;
+};
+bool xhci_irq_prepare(struct xhci_irq_probe *,const struct xhci_test_io *,bool (*wait)(void *,unsigned),void *context);
+bool xhci_irq_ack(void *);
+enum xhci_test_result xhci_ring_irq_test(struct xhci_irq_probe *,struct xhci_test_memory *,struct xhci_test_state *);
 enum xhci_test_result xhci_device_test(const struct xhci_test_io *io,struct xhci_test_memory *memory,struct xhci_test_state *state,struct usb_device_info *info);
 enum xhci_test_result xhci_enumerate(const struct xhci_test_io *io,struct xhci_test_memory *memory,struct xhci_test_state *state,const struct xhci_snapshot *snapshot,unsigned *event_cursor,struct usb_device_info *info,struct block_device *storage,const struct xhci_accessory *accessory);
 enum xhci_test_result xhci_accessory_test(const struct xhci_test_io *,struct xhci_test_memory *,struct xhci_test_state *,const struct xhci_accessory *);
@@ -83,6 +92,7 @@ void usb_device_report(const struct usb_device_info *info);
 const char *xhci_test_error(enum xhci_test_result result);
 void xhci_test_report(enum xhci_test_result result,const struct xhci_test_state *state);
 void platform_usb_test(uintptr_t dtb,uintptr_t uart_base);
+void platform_usb_irq_test(uintptr_t dtb,const char *affinity);
 void platform_usb_enumerate(uintptr_t dtb,uintptr_t uart_base);
 bool platform_usb_storage_attach(uintptr_t dtb,uintptr_t uart_base,struct block_device *device);
 bool usb_storage_attach(struct block_device *device);
