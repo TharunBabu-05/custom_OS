@@ -1,4 +1,5 @@
 #include "rp1_msix.h"
+#include "exception.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -7,14 +8,15 @@ static uint32_t registers[0x9310/4];
 static unsigned writes,config_reads;
 static bool fail_restore,fail_select;
 static unsigned window_writes,failed_write,failed_read,failed_readback_write;
-static bool failure_lands;
-enum { INDEX=0x9000/4, ENDPOINT=0x8000/4, BAR4=0x40d4/4, REMAP4=0x410c/4 };
+static bool failure_lands,drop_link;
+enum { BUSES=0x18/4, INDEX=0x9000/4, ENDPOINT=0x8000/4, LINK=0x4068/4, BAR4=0x40d4/4, REMAP4=0x410c/4 };
+static unsigned bus_writes;
 
 static bool read_register(void *context,uint32_t offset,uint32_t *value)
 {
     assert(context==registers && !(offset&3) && offset<sizeof(registers));
     if (offset>=0x8000 && offset<0x8100) {
-        assert(registers[INDEX]==0x00100000);
+        assert(registers[INDEX]==0x00100000 && (registers[BUSES]>>8&0xffff)==0x0101);
         ++config_reads;
     }
     if (failed_read && offset==failed_read) { failed_read=0; return false; }
@@ -32,6 +34,81 @@ static bool write_selector(void *context,uint32_t offset,uint32_t value)
     return true;
 }
 
+static bool injected_write(unsigned sequence,uint32_t offset,uint32_t value)
+{
+    bool failed=sequence==failed_write;
+    if (!failed || failure_lands) { registers[offset/4]=value; }
+    if (sequence==failed_readback_write) { failed_read=offset; }
+    return !failed;
+}
+
+static bool write_bus_probe(void *context,uint32_t offset,uint32_t value)
+{
+    assert(context==registers && (offset==BUSES*4 || offset==INDEX*4));
+    if (offset==BUSES*4) {
+        assert((value&0xff000000)==0x5a000000);
+        assert((value&0xffffff)==0x010100 || !(value&0xffffff));
+        if (drop_link && (value&0xffffff)) { registers[LINK]&=~0x20u; }
+    } else {
+        assert((registers[BUSES]&0xffffff)==0x010100);
+    }
+    return injected_write(++bus_writes,offset,value);
+}
+
+static void bus_tests(const struct xhci_observer *bridge)
+{
+    uint64_t uart=0x1c00030000ULL;
+    registers[LINK]=0x0003e0b0; /* Pi capture with the bus fields clear. */
+    registers[BUSES]=0x5a000000; /* Preserve the secondary latency byte. */
+    registers[INDEX]=0x02000000;
+    static uint32_t before[sizeof(registers)/sizeof(*registers)];
+    memcpy(before,registers,sizeof(registers));
+    struct rp1_msix result={0};
+    assert(rp1_msix_read_unnumbered(bridge,write_bus_probe,uart,&result)==RP1_PCI_OK);
+    assert(result.bus==1 && result.entries==61 && bus_writes==4 && !memcmp(before,registers,sizeof(registers)));
+
+    registers[BUSES]|=0x100;
+    assert(rp1_msix_read_unnumbered(bridge,write_bus_probe,uart,&result)==RP1_PCI_BUS && bus_writes==4);
+    memcpy(registers,before,sizeof(registers));
+    registers[0x0c/4]=0;
+    assert(rp1_msix_read_unnumbered(bridge,write_bus_probe,uart,&result)==RP1_PCI_LINK && bus_writes==4);
+    memcpy(registers,before,sizeof(registers));
+    drop_link=true;
+    bus_writes=0;
+    unsigned reads=config_reads;
+    assert(rp1_msix_read_unnumbered(bridge,write_bus_probe,uart,&result)==RP1_PCI_LINK);
+    assert(bus_writes==2 && config_reads==reads && registers[BUSES]==before[BUSES]);
+    drop_link=false;
+    memcpy(registers,before,sizeof(registers));
+
+    result.bus=99;
+    assert(rp1_msix_read_unnumbered(bridge,write_bus_probe,uart+0x100,&result)==RP1_PCI_UART);
+    assert(result.bus==99 && !memcmp(before,registers,sizeof(registers)));
+    registers[ENDPOINT]=UINT32_MAX;
+    assert(rp1_msix_read_unnumbered(bridge,write_bus_probe,uart,&result)==RP1_PCI_ENDPOINT);
+    assert(result.bus==99 && registers[BUSES]==before[BUSES] && registers[INDEX]==before[INDEX]);
+    memcpy(registers,before,sizeof(registers));
+
+    static const enum rp1_pci_result errors[]={RP1_PCI_BUS_SETUP,RP1_PCI_SELECTOR,RP1_PCI_RESTORE,RP1_PCI_BUS_RESTORE};
+    for (unsigned i=1;i<=sizeof(errors)/sizeof(*errors);++i) {
+        for (unsigned fault=0;fault<3;++fault) {
+            failed_write=fault<2 ? i : 0;
+            failure_lands=fault==1;
+            failed_readback_write=fault==2 ? i : 0;
+            bus_writes=0;
+            reads=config_reads;
+            assert(rp1_msix_read_unnumbered(bridge,write_bus_probe,uart,&result)==errors[i-1]);
+            assert(result.bus==99 && (i>2 || config_reads==reads));
+            if (i!=4 || fault) { assert(registers[BUSES]==before[BUSES]); }
+            if (i!=3 || fault) { assert(registers[INDEX]==before[INDEX]); }
+            memcpy(registers,before,sizeof(registers));
+        }
+    }
+    failed_readback_write=0;
+    registers[BUSES]=0;
+    registers[INDEX]=0;
+}
+
 static bool write_window(void *context,uint32_t offset,uint32_t value)
 {
     assert(context==registers);
@@ -42,10 +119,26 @@ static bool write_window(void *context,uint32_t offset,uint32_t value)
     if (reg==BAR4 && value) {
         assert(registers[BAR4+1]==0xff && registers[REMAP4]==0x00130001 && registers[REMAP4+1]==0x10);
     }
-    bool failed=++window_writes==failed_write;
-    if (!failed || failure_lands) { registers[reg]=value; }
-    if (window_writes==failed_readback_write) { failed_read=offset; }
-    return !failed;
+    return injected_write(++window_writes,offset,value);
+}
+
+static void abort_tests(void)
+{
+    uintptr_t load=0x80000;
+    struct exception_frame f={.elr=load,.far=0x1000128000ULL,.esr=0x96000010};
+    f.x[0]=f.far;
+    assert(exception_mmio_read_abort(&f,load));
+    assert(!exception_mmio_read_abort(&f,load+4));
+    f.far=0;
+    assert(!exception_mmio_read_abort(&f,load));
+    f.esr|=1u<<10;
+    assert(exception_mmio_read_abort(&f,load));
+    static const uint32_t unrelated[]={0x92000010,0x96000047,0x96000050,0x96000090,0x96000110,0xbe000000};
+    f.far=f.x[0];
+    for (unsigned i=0;i<sizeof(unrelated)/sizeof(*unrelated);++i) {
+        f.esr=unrelated[i];
+        assert(!exception_mmio_read_abort(&f,load));
+    }
 }
 
 static void window_tests(const struct xhci_observer *bridge,const struct rp1_msix *endpoint)
@@ -208,13 +301,16 @@ int main(void)
     assert(rp1_pci_cpu_address(&bridge,0x30000,0x100,&cpu) && cpu==0x1c00030000ULL);
     assert(rp1_pci_cpu_address(&bridge,out.table_bus,out.entries*16,&cpu) && cpu==0x1c00400000ULL);
     assert(!rp1_pci_cpu_address(&bridge,0xfffff0,32,&cpu) && cpu==0x1c00400000ULL);
+    bus_tests(&bridge);
     registers[0x4074/4]=0x00400000;
     registers[0x4088/4]=0x1f;
     registers[0x408c/4]=0x1f;
     assert(!rp1_pci_cpu_address(&bridge,out.table_bus,out.entries*16,&cpu));
 
     window_tests(&bridge,&out);
+    abort_tests();
     puts("PASS: RP1 bridge diagnostics, PCI selector restoration, MSI-X capability and doorbell mapping.");
+    puts("PASS: temporary RP1 numbering, link and BAR validation, rollback and exact MMIO abort classification.");
     puts("PASS: RP1 MIP conflict detection, temporary mapping and rollback at every write.");
     return 0;
 }

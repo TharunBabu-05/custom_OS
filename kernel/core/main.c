@@ -254,7 +254,7 @@ static void command(const char *line)
         console_write("pcieinfo [rp1] | pciewin [rp1] (Pi 5 device tree)\n");
         console_write("rp1info ethprobe [reset] ethup ethdown ethrecover ethstatus ethstats ethloop etharp ethping ethaddr [ip|IPv4/prefix] ethudpup ethtcpup\n");
         console_write("ethdhcp [up|wait|renew|cancel] | ethlease (wired DHCP)\n");
-        console_write("rp1msiinfo [window] (Pi 5 MSI-X inventory or temporary doorbell mapping test)\n");
+        console_write("rp1msiinfo [bus|window] (Pi 5 MSI-X inventory and temporary bridge probes)\n");
         console_write("rp1dmatest [cached] (Pi 5 DMA scratch copy)\n");
         console_write("rp1irqtest (GIC edge dispatch on test INTID)\n");
         console_write("gpioinfo <0..27> | gpiotest <0..27> | gpiopull <0..27> | gpioloop\n");

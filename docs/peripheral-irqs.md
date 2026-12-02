@@ -100,9 +100,30 @@ requires MSI-X vector setup and a device interrupt source.
 
 Host tests cover conflicting windows, MSI ownership, active DMA BAR
 preservation and failure at every write. QEMU verifies that the monitor
-commands refuse on virt. The existing [Pi capture](../proofs/pi5-rp1-gpio-2026-11-22.txt)
-shows an unnumbered secondary bus, which prevents the window test from
-passing preflight on that firmware setup.
+commands refuse on virt.
+
+## RP1 endpoint discovery on an unnumbered bus
+
+The [Pi capture](../proofs/pi5-rp1-gpio-2026-11-22.txt) shows an active link
+with all three bus fields clear. `rp1msiinfo bus` can temporarily assign bus
+1 to a verified RP1 root port in that state. It preserves the secondary
+latency byte, reads function 0, and verifies the saved selector and bus
+register before returning. The endpoint's peripheral BAR must translate to
+the running UART address. Existing valid firmware numbering is reused.
+[BCM PCIe configuration access](https://raw.githubusercontent.com/raspberrypi/linux/rpi-6.12.y/drivers/pci/controller/pcie-brcmstb.c) · [PCI bridge bus fields](https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/linux/pci_regs.h)
+
+Both `rp1msiinfo bus` and `rp1msiinfo window` can use the temporary bus.
+The renumbering path requires the RP1 peripheral MMIO claims to be free
+apart from the UART and checks that both xHCI controllers, GEM and the DMA
+engine are idle. A fresh monitor session before `storageinit` allows those
+checks to run. If bus restoration is unverified, both the bridge and
+peripheral claims stay held until reboot. A synchronous external abort
+from a guarded load is reported as a failed read so cleanup can run.
+
+Host tests exercise these transactions, including partial writes, failed
+readbacks, link loss and an endpoint BAR mismatch. Pi execution of the
+temporary numbering and live device interrupt delivery still need hardware
+verification.
 
 ## Verify on the Raspberry Pi 5
 

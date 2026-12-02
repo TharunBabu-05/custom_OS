@@ -10,4 +10,11 @@ void exception_dispatch(struct exception_frame *);
 void exception_frame_fatal(const struct exception_frame *);
 bool exception_command(const char *);
 const char *exception_class(uint64_t esr);
+/* Boot-CPU probe. The destination is written only after a successful device read. */
+bool exception_mmio_read32(uintptr_t address,uint32_t *value);
+static inline bool exception_mmio_read_abort(const struct exception_frame *f,uintptr_t load)
+{
+    return f->elr==load && (f->esr>>26&63)==0x25 && (f->esr&0x1ff)==0x10 &&
+           ((f->esr&(1u<<10)) || f->far==f->x[0]);
+}
 #endif

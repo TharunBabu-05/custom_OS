@@ -3,10 +3,12 @@
 #include "rp1_msix.h"
 
 enum gpio_command { GPIO_READ, GPIO_TEST, GPIO_LOOP, GPIO_PULL };
+enum msix_command { MSIX_INFO, MSIX_BUS, MSIX_WINDOW };
 
 #ifdef OUROS_PI5
 #include "cpu.h"
 #include "crypto.h"
+#include "exception.h"
 #include "irq.h"
 #include "memory.h"
 #include "mmu.h"
@@ -32,6 +34,21 @@ static bool write_register(void *context,uint32_t offset,uint32_t value)
     *(volatile uint32_t *)((uintptr_t)context+offset)=value;
     __asm__ volatile("dsb sy" ::: "memory");
     return true;
+}
+
+static bool read_guarded(void *context,uint32_t offset,uint32_t *out)
+{
+    return exception_mmio_read32((uintptr_t)context+offset,out);
+}
+
+static bool read_pci_register(void *context,uint32_t offset,uint32_t *out)
+{
+    if (offset>=RP1_PCI_CONFIG_DATA && offset<RP1_PCI_CONFIG_DATA+RP1_PCI_CONFIG_BYTES) {
+        uint32_t link;
+        return read_register(context,RP1_PCI_LINK_STATUS,&link) && (link&0x70)==0x30 &&
+               read_guarded(context,offset,out);
+    }
+    return read_register(context,offset,out);
 }
 
 static uint64_t ethernet_ticks(void *context) { (void)context; return timer_ticks(); }
@@ -130,7 +147,41 @@ static bool mip_window_described(const void *dtb)
     return false;
 }
 
-static void report_msix(const void *dtb,uintptr_t uart,bool test_window)
+static bool rp1_dma_idle(const struct xhci_observer *bridge)
+{
+    enum { PERIPHERAL_BYTES=0x400000, GEM_TX_STATUS=0x14, GEM_TX_ACTIVE=1u<<3,
+           DMA_CONFIG=0x10, DMA_ENABLE=1, DMA_CHANNELS=0x18 };
+    if (rp1_reachable(bridge,PERIPHERAL_BYTES-1)!=RP1_SNAPSHOT_OK) { return false; }
+    for (unsigned i=0;i<2;++i) {
+        const struct xhci_observer usb={read_guarded,(void *)(RP1_LIVE_BASE+0x200000+i*0x100000),0x100000};
+        struct xhci_snapshot status;
+        if (xhci_observe(&usb,&status)!=USB_PROBE_OK || (status.command&1) || !(status.status&1)) { return false; }
+    }
+    uint32_t eth_control,eth_tx,dma_config,dma_channels;
+    void *eth=(void *)(RP1_LIVE_BASE+RP1_ETH_OFFSET),*dma=(void *)(RP1_LIVE_BASE+RP1_DMA_OFFSET);
+    return read_guarded(eth,0,&eth_control) && !(eth_control&RP1_GEM_RX_TX) &&
+           read_guarded(eth,GEM_TX_STATUS,&eth_tx) && !(eth_tx&GEM_TX_ACTIVE) &&
+           read_guarded(dma,DMA_CONFIG,&dma_config) && !(dma_config&DMA_ENABLE) &&
+           read_guarded(dma,DMA_CHANNELS,&dma_channels) && !(dma_channels&0xff);
+}
+
+static enum rp1_pci_result probe_unnumbered_bus(const struct xhci_observer *bridge,uintptr_t uart,
+                                                struct rp1_msix *msix)
+{
+    /* Exclude the polled PL011 from the temporary claim over the live RP1 aperture. */
+    const struct resource_range claims[]={
+        {RESOURCE_MMIO,0,RP1_LIVE_BASE,0x30000},
+        {RESOURCE_MMIO,0,RP1_LIVE_BASE+0x30100,0x400000-0x30100}
+    };
+    unsigned ticket=resource_acquire("rp1-bus-probe",claims,2);
+    if (!ticket) { return RP1_PCI_BUSY; }
+    enum rp1_pci_result result=rp1_dma_idle(bridge) ? rp1_msix_read_unnumbered(bridge,write_register,uart,msix) :
+                                                   RP1_PCI_BUSY;
+    if (result!=RP1_PCI_BUS_RESTORE) { (void)resource_release(ticket); }
+    return result;
+}
+
+static void report_msix(const void *dtb,uintptr_t uart,enum msix_command command)
 {
     struct rp1_topology topology;
     struct rp1_mip mip;
@@ -140,7 +191,8 @@ static void report_msix(const void *dtb,uintptr_t uart,bool test_window)
         console_write("RP1 MSI-X preflight requires the known Pi 5 header and device tree.\n");
         return;
     }
-    const struct xhci_observer bridge={read_register,(void *)RP1_PCIE_BASE,0x9310};
+    const struct xhci_observer bridge={read_pci_register,(void *)RP1_PCIE_BASE,RP1_PCIE_SPAN};
+    bool test_window=command==MSIX_WINDOW;
     struct rp1_mip_window window={0};
     enum rp1_mip_aperture aperture=rp1_mip_aperture_read(&bridge,&window);
     console_write("RP1 PCIe doorbell="); console_hex(mip.doorbell);
@@ -164,19 +216,24 @@ static void report_msix(const void *dtb,uintptr_t uart,bool test_window)
         }
     }
 
-    /* The temporary window test owns the bridge registers across setup and rollback. */
+    /* The opt-in probes own the bridge registers across setup and rollback. */
     const struct resource_range claims[]={
-        {RESOURCE_MMIO,0,RP1_PCIE_BASE+0x8000,0x100},
-        {RESOURCE_MMIO,0,RP1_PCIE_BASE+0x9000,4}
+        {RESOURCE_MMIO,0,RP1_PCIE_BASE+RP1_PCI_CONFIG_DATA,RP1_PCI_CONFIG_BYTES},
+        {RESOURCE_MMIO,0,RP1_PCIE_BASE+RP1_PCI_CONFIG_INDEX,4}
     };
     const struct resource_range bridge_claim={RESOURCE_MMIO,0,RP1_PCIE_BASE,bridge.span};
-    unsigned ticket=test_window ? resource_acquire("rp1-mip-test",&bridge_claim,1) :
-                                  resource_acquire("rp1-pci-observe",claims,2);
+    unsigned ticket=command==MSIX_INFO ? resource_acquire("rp1-pci-observe",claims,2) :
+                                         resource_acquire("rp1-pci-probe",&bridge_claim,1);
     if (!ticket) { console_write("RP1 PCI configuration window already claimed.\n"); return; }
     struct rp1_pci_header root;
     struct rp1_msix msix;
     enum rp1_pci_result result=rp1_msix_read(&bridge,write_register,&root,&msix);
-    if (result!=RP1_PCI_RESTORE && (!test_window || result!=RP1_PCI_OK)) { (void)resource_release(ticket); }
+    bool temporary=result==RP1_PCI_BUS && command!=MSIX_INFO && !(root.buses&0xffffff) &&
+                   (root.link&0xf0)==0xb0 && (root.header>>16&0x7f)==1;
+    if (temporary) { result=probe_unnumbered_bus(&bridge,uart,&msix); }
+    if (result!=RP1_PCI_RESTORE && result!=RP1_PCI_BUS_RESTORE && (!test_window || result!=RP1_PCI_OK)) {
+        (void)resource_release(ticket);
+    }
     if (result!=RP1_PCI_BRIDGE) {
         console_write("RP1 PCIe root link="); console_hex(root.link);
         console_write(" header="); console_hex(root.header>>16&0xff);
@@ -192,7 +249,11 @@ static void report_msix(const void *dtb,uintptr_t uart,bool test_window)
             [RP1_PCI_SELECTOR]="selector unavailable or did not match",
             [RP1_PCI_ENDPOINT]="unknown endpoint or memory decoding off",
             [RP1_PCI_CAPABILITY]="MSI-X capability unavailable or malformed",
-            [RP1_PCI_RESTORE]="selector restore unverified; claims retained"
+            [RP1_PCI_RESTORE]="selector restore unverified, bridge claim retained",
+            [RP1_PCI_BUS_SETUP]="temporary numbering failed, original bus register verified",
+            [RP1_PCI_BUS_RESTORE]="bus restore unverified, bridge and peripheral claims retained",
+            [RP1_PCI_UART]="endpoint peripheral BAR does not map to the live UART",
+            [RP1_PCI_BUSY]="temporary numbering requires idle, unclaimed RP1 DMA devices"
         };
         console_write("RP1 MSI-X preflight: "); console_write(failures[result]); console_write("\n");
         return;
@@ -203,9 +264,10 @@ static void report_msix(const void *dtb,uintptr_t uart,bool test_window)
     console_write(msix.control&0x8000 ? " enabled=yes" : " enabled=no");
     console_write(msix.control&0x4000 ? " function_mask=yes" : " function_mask=no");
     console_write(msix.msi_enabled ? " legacy_msi=yes\n" : " legacy_msi=no\n");
+    if (temporary) { console_write("PASS: RP1 endpoint observed with temporary bus numbering and original registers restored.\n"); }
     if (test_window) {
         unsigned bar;
-        bool direct=(root.header>>16&0x7f)==1 && !(root.buses&255) && (root.buses>>16&255)==msix.bus;
+        bool direct=temporary || ((root.header>>16&0x7f)==1 && !(root.buses&255) && (root.buses>>16&255)==msix.bus);
         enum rp1_mip_test_result status=direct ? rp1_mip_aperture_test(&bridge,write_register,&msix,&bar) :
                                                 RP1_MIP_TEST_REFUSED;
         if (status!=RP1_MIP_TEST_RESTORE) { (void)resource_release(ticket); }
@@ -1069,18 +1131,19 @@ bool rp1_command(const char *line,uintptr_t dtb,uintptr_t uart)
     if (msix) { line+=3; }
     if (!(line[0]=='i' && line[1]=='n' && line[2]=='f' && line[3]=='o')) { return false; }
     line+=4;
-    bool test_window=false;
-    if (*line) {
-        const char *suffix=" window";
-        while (*suffix && *line==*suffix) { ++line; ++suffix; }
-        if (!msix || *suffix || *line) { return false; }
-        test_window=true;
+    static const char *const arguments[]={""," bus"," window"};
+    unsigned command=0;
+    for (;command<sizeof(arguments)/sizeof(*arguments);++command) {
+        const char *input=line,*argument=arguments[command];
+        while (*argument && *input==*argument) { ++input; ++argument; }
+        if (!*input && !*argument) { break; }
     }
+    if (command>MSIX_WINDOW || (!msix && command!=MSIX_INFO)) { return false; }
 #ifdef OUROS_PI5
-    if (msix) { report_msix((const void *)dtb,uart,test_window); }
+    if (msix) { report_msix((const void *)dtb,uart,(enum msix_command)command); }
     else { report_rp1(dtb,uart); }
 #else
-    (void)dtb; (void)uart; (void)test_window;
+    (void)dtb; (void)uart;
     console_write(msix ? "RP1 MSI-X preflight requires a Raspberry Pi 5.\n" :
                          "RP1 observation requires a Raspberry Pi 5.\n");
 #endif

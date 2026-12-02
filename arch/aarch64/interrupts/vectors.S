@@ -73,4 +73,20 @@ exception_vectors:
     ldr x30, [sp, #240]
     add sp, sp, #288
     eret
+
+.section .text, "ax"
+.global exception_mmio_read32, exception_mmio_load, exception_mmio_resume
+.type exception_mmio_read32, %function
+exception_mmio_read32:
+exception_mmio_load:
+    ldr w2, [x0]
+    dmb sy
+    str w2, [x1]
+    mov w0, #1
+    ret
+exception_mmio_resume:
+    mov w0, #0
+    ret
+.size exception_mmio_read32, . - exception_mmio_read32
+
 .section .note.GNU-stack, "", %progbits

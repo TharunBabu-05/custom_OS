@@ -2,7 +2,8 @@
 #include "rp1_probe.h"
 
 enum {
-    CONFIG_DATA=0x8000, CONFIG_INDEX=0x9000, LINK_STATUS=0x4068,
+    HEADER=0x0c, BUS_NUMBERS=0x18,
+    BUS_NUMBERS_MASK=0xffffff, PROBE_SECONDARY_BUS=1,
     BRIDGE_MSI_LO=0x4044, BRIDGE_MSI_HI=0x4048,
     OUTBOUND_COUNT=4, INBOUND_COUNT=10, EXTENDED_BAR_FIRST=4, RP1_BAR0_BYTES=0x4000,
     INBOUND_SIZE_MASK=31, INBOUND_4K=28, REMAP_ENABLE=1, MSIX_ENABLE=1u<<15
@@ -19,7 +20,7 @@ bool rp1_pci_description(const void *dtb,size_t bytes)
     }
     return dt_property(dtb,bytes,path,"reg",&p,&n) && n==16 &&
            dt_cell(p)==0x10 && dt_cell(p+4)==0x00120000 &&
-           !dt_cell(p+8) && dt_cell(p+12)==0x9310;
+           !dt_cell(p+8) && dt_cell(p+12)==RP1_PCIE_SPAN;
 }
 
 static bool read(const struct xhci_observer *io,uint32_t offset,uint32_t *value)
@@ -37,19 +38,19 @@ static bool write_verify(const struct xhci_observer *io,rp1_pci_write write,unsi
 static bool capability(const struct xhci_observer *io,struct rp1_msix *out)
 {
     uint32_t pointer;
-    if (!read(io,CONFIG_DATA+0x34,&pointer)) { return false; }
+    if (!read(io,RP1_PCI_CONFIG_DATA+0x34,&pointer)) { return false; }
     uint64_t visited=0;
     unsigned offset=pointer&255;
     while (offset) {
         if (offset<0x40 || offset>0xfc || (offset&3) || (visited>>(offset/4)&1)) { return false; }
         visited|=1ULL<<(offset/4);
         uint32_t header;
-        if (!read(io,CONFIG_DATA+offset,&header)) { return false; }
+        if (!read(io,RP1_PCI_CONFIG_DATA+offset,&header)) { return false; }
         if ((header&255)==5 && (header&(1u<<16))) { out->msi_enabled=true; }
         if ((header&255)==0x11) {
             uint32_t table,pba;
             if (offset>0xf4 || out->capability ||
-                !read(io,CONFIG_DATA+offset+4,&table) || !read(io,CONFIG_DATA+offset+8,&pba)) { return false; }
+                !read(io,RP1_PCI_CONFIG_DATA+offset+4,&table) || !read(io,RP1_PCI_CONFIG_DATA+offset+8,&pba)) { return false; }
             unsigned entries=((header>>16)&0x7ff)+1;
             /* The C0 BAR0 is 16 KiB and its PBA is outside the table's page. */
             unsigned table_offset=table&~7u,pba_offset=pba&~7u;
@@ -68,39 +69,75 @@ static bool capability(const struct xhci_observer *io,struct rp1_msix *out)
     return out->capability!=0;
 }
 
-enum rp1_pci_result rp1_msix_read(const struct xhci_observer *io,rp1_pci_write write,
-                                  struct rp1_pci_header *bridge,struct rp1_msix *out)
+static bool root_header(const struct xhci_observer *io,struct rp1_pci_header *root)
 {
-    struct rp1_pci_header root;
-    if (!write || !out || !bridge || !read(io,LINK_STATUS,&root.link) ||
-        !read(io,0x0c,&root.header) || !read(io,0x18,&root.buses)) { return RP1_PCI_BRIDGE; }
-    *bridge=root;
-    if ((root.link&0x70)!=0x30 || (!(root.link&0x80) && (root.header>>16&0x7f)!=1)) {
-        return RP1_PCI_LINK;
-    }
-    unsigned primary=root.buses&255,secondary=root.buses>>8&255,subordinate=root.buses>>16&255;
-    if (!secondary || primary==secondary || subordinate<secondary) { return RP1_PCI_BUS; }
+    return read(io,RP1_PCI_LINK_STATUS,&root->link) && read(io,HEADER,&root->header) && read(io,BUS_NUMBERS,&root->buses);
+}
+
+static enum rp1_pci_result read_endpoint(const struct xhci_observer *io,rp1_pci_write write,
+                                         unsigned secondary,struct rp1_msix *out)
+{
     uint32_t selector;
-    if (!read(io,CONFIG_INDEX,&selector)) { return RP1_PCI_SELECTOR; }
+    if (!read(io,RP1_PCI_CONFIG_INDEX,&selector)) { return RP1_PCI_SELECTOR; }
 
     struct rp1_msix result={.bus=secondary};
     enum rp1_pci_result status=RP1_PCI_SELECTOR;
-    if (write_verify(io,write,CONFIG_INDEX,(uint32_t)result.bus<<20)) {
+    if (write_verify(io,write,RP1_PCI_CONFIG_INDEX,(uint32_t)result.bus<<20)) {
         status=RP1_PCI_ENDPOINT;
         uint32_t id,command,header,bar0,bar1;
-        if (read(io,CONFIG_DATA,&id) && id==0x00011de4 &&
-            read(io,CONFIG_DATA+4,&command) && (command&0x00100002)==0x00100002 &&
-            read(io,CONFIG_DATA+0x0c,&header) && !(header&0x00ff0000) &&
-            read(io,CONFIG_DATA+0x10,&bar0) && !(bar0&7) &&
-            read(io,CONFIG_DATA+0x14,&bar1) && !(bar1&7)) {
+        if (read(io,RP1_PCI_CONFIG_DATA,&id) && id==0x00011de4 &&
+            read(io,RP1_PCI_CONFIG_DATA+4,&command) && (command&0x00100002)==0x00100002 &&
+            read(io,RP1_PCI_CONFIG_DATA+HEADER,&header) && !(header&0x00ff0000) &&
+            read(io,RP1_PCI_CONFIG_DATA+0x10,&bar0) && !(bar0&7) &&
+            read(io,RP1_PCI_CONFIG_DATA+0x14,&bar1) && !(bar1&7)) {
             result.table_bus=result.pba_bus=bar0&~15u;
             result.peripheral_bus=bar1&~15u;
             status=capability(io,&result) ? RP1_PCI_OK : RP1_PCI_CAPABILITY;
         }
     }
-    if (!write_verify(io,write,CONFIG_INDEX,selector)) { return RP1_PCI_RESTORE; }
+    if (!write_verify(io,write,RP1_PCI_CONFIG_INDEX,selector)) { return RP1_PCI_RESTORE; }
     if (status==RP1_PCI_OK) { *out=result; }
     return status;
+}
+
+enum rp1_pci_result rp1_msix_read(const struct xhci_observer *io,rp1_pci_write write,
+                                  struct rp1_pci_header *bridge,struct rp1_msix *out)
+{
+    struct rp1_pci_header root;
+    if (!write || !out || !bridge || !root_header(io,&root)) { return RP1_PCI_BRIDGE; }
+    *bridge=root;
+    if ((root.link&0x70)!=0x30 || (!(root.link&0x80) && (root.header>>16&0x7f)!=1)) { return RP1_PCI_LINK; }
+    unsigned primary=root.buses&255,secondary=root.buses>>8&255,subordinate=root.buses>>16&255;
+    if (!secondary || primary==secondary || subordinate<secondary) { return RP1_PCI_BUS; }
+    return read_endpoint(io,write,secondary,out);
+}
+
+enum rp1_pci_result rp1_msix_read_unnumbered(const struct xhci_observer *io,rp1_pci_write write,
+                                           uint64_t uart,struct rp1_msix *out)
+{
+    struct rp1_pci_header root;
+    if (!write || !uart || !out || !root_header(io,&root)) { return RP1_PCI_BRIDGE; }
+    if ((root.link&0xf0)!=0xb0 || (root.header>>16&0x7f)!=1) { return RP1_PCI_LINK; }
+    if (root.buses&BUS_NUMBERS_MASK) { return RP1_PCI_BUS; }
+
+    uint32_t buses=root.buses | (PROBE_SECONDARY_BUS<<8) | (PROBE_SECONDARY_BUS<<16);
+    enum rp1_pci_result status=RP1_PCI_BUS_SETUP;
+    struct rp1_msix result;
+    if (write_verify(io,write,BUS_NUMBERS,buses)) {
+        uint32_t link;
+        status=read(io,RP1_PCI_LINK_STATUS,&link) && (link&0xf0)==0xb0 ?
+            read_endpoint(io,write,PROBE_SECONDARY_BUS,&result) : RP1_PCI_LINK;
+    }
+    /* A reported write failure can still change the register. Restore it on every attempted setup. */
+    if (!write_verify(io,write,BUS_NUMBERS,root.buses)) { return RP1_PCI_BUS_RESTORE; }
+    if (status!=RP1_PCI_OK) { return status; }
+
+    uint64_t live_uart;
+    if (!rp1_pci_cpu_address(io,result.peripheral_bus+0x30000,0x100,&live_uart) || live_uart!=uart) {
+        return RP1_PCI_UART;
+    }
+    *out=result;
+    return RP1_PCI_OK;
 }
 
 bool rp1_pci_cpu_address(const struct xhci_observer *io,uint64_t bus,uint32_t bytes,uint64_t *cpu)

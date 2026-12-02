@@ -12,12 +12,23 @@ foreach ($case in $cases) {
     $start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.RedirectStandardInput=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
     $process=New-Object System.Diagnostics.Process;$process.StartInfo=$start;$started=$false
     try {
-        if (!$process.Start()) { throw 'Cannot start QEMU' };$started=$true;$stdout=$process.StandardOutput.ReadToEndAsync();$stderr=$process.StandardError.ReadToEndAsync();Start-Sleep -Milliseconds 900
+        if (!$process.Start()) { throw 'Cannot start QEMU' }
+        $started=$true
+        $stderr=$process.StandardError.ReadToEndAsync()
+        $boot=[Text.StringBuilder]::new()
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        do {
+            $lineTask=$process.StandardOutput.ReadLineAsync()
+            $remaining=[Math]::Max(0,15000-$clock.ElapsedMilliseconds)
+            if (!$lineTask.Wait([int]$remaining) -or $null -eq $lineTask.Result) { throw "$name monitor did not start" }
+            $null=$boot.AppendLine($lineTask.Result)
+        } until ($lineTask.Result -eq 'Kernel monitor ready. Type help.')
+        $stdout=$process.StandardOutput.ReadToEndAsync()
         foreach ($line in @('exctest','timerstart','irqinit','timerstart','mmuinit','timerstop','mmuinit','mmutest','irqinit','timerstart','timerinfo','timertest','exctest','heaptest','pagetest','mmutest','write /tmp/irq.txt irq-files-ok','cat /tmp/irq.txt','rm /tmp/irq.txt','timerinfo','timerstop','timerinfo','uptime','timerinfo','timerstart','timertest','timerstop','exctest','excinfo','echo irq-monitor-ok','fault')) {
             foreach ($c in ($line+"`r`n").ToCharArray()) { $process.StandardInput.Write($c);$process.StandardInput.Flush();Start-Sleep -Milliseconds 5 }
             Start-Sleep -Milliseconds $(if ($line -eq 'timertest') { 800 } else { 220 })
         }
-        Start-Sleep -Milliseconds 400;if (!$process.HasExited) { $process.Kill() };$process.WaitForExit();$text=$stdout.Result
+        Start-Sleep -Milliseconds 400;if (!$process.HasExited) { $process.Kill() };$process.WaitForExit();$text=$boot.ToString()+$stdout.Result
         $text | Set-Content -Encoding ASCII (Join-Path $out "$name.log");$stderr.Result | Set-Content -Encoding ASCII (Join-Path $out "$name.stderr.log")
         foreach ($fragment in @('GICv2 initialization: ok timer_INTID=30','Periodic physical timer started: requested_hz=100','Timer: running CPU_IRQ=unmasked','Timer: stopped CPU_IRQ=masked','Timer start refused: run irqinit',
           'MMU activation deferred: timerstop first, then mmuinit. No activation attempt consumed.',
