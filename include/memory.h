@@ -7,6 +7,7 @@
 #define PAGE_SIZE 4096ULL
 #define PMM_ADDRESS_LIMIT (32ULL * 1024 * 1024 * 1024)
 #define PMM_BITMAP_BYTES (PMM_ADDRESS_LIMIT/PAGE_SIZE/8)
+enum { PMM_BUDDY_MAX_ORDER=10, PMM_LINK_BYTES=2*sizeof(uint32_t) };
 enum { MEMORY_MAX_RAM=16, MEMORY_MAX_RESERVED=64, MEMORY_MAX_USABLE=128 };
 enum page_pool { PAGE_POOL_DMA, PAGE_POOL_HEAP, PAGE_POOL_USER, PAGE_POOL_COUNT };
 enum { PAGE_POOL_PAGES=128, PAGE_POOL_USER_PAGES=1024, PAGE_POOL_ALIGNMENT_PAGES=64 };
@@ -31,13 +32,15 @@ struct page_stats {
 bool fdt_read_memory(const void *blob, size_t available, struct memory_map *out);
 bool memory_reserve(struct memory_map *map, uint64_t base, uint64_t size, const char *reason);
 bool memory_normalize(struct memory_map *map);
-/* Claim a page-aligned bitmap arena from normalized RAM, excluding every
- * reservation. Does not touch RAM; map/output change only on success. */
-bool memory_claim_bitmap(struct memory_map *,uint64_t *physical);
+/* Occupancy bitmap followed by links for whole RAM pages below the cap. */
+size_t memory_pmm_workspace_bytes(const struct memory_map *);
+/* Reserve the workspace in one normalized RAM bank. Map and output change
+ * only on success. */
+bool memory_claim_pmm(struct memory_map *,uint64_t *physical);
 bool memory_claim_cache_pools(struct memory_map *);
 bool memory_claim_user_pool(struct memory_map *);
 /* Initialize once on the boot CPU, before publishing the allocator. */
-bool pages_init(const struct memory_map *map,void *bitmap,size_t bytes);
+bool pages_init(const struct memory_map *map,void *workspace,size_t bytes);
 /* Boot CPU only, after the shared MMU profile is active and before CPU_ON.
  * Runtime PMM operations serialize across cores. Hard IRQ handlers do not
  * allocate pages. Callers retain ownership of their own allocations. */

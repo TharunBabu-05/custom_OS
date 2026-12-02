@@ -48,7 +48,7 @@ static struct page_guard page_enter(void)
     if (!__atomic_load_n(&smp_enabled,__ATOMIC_RELAXED)) { return (struct page_guard){.slot=SMP_LOCK_SLOTS}; }
     struct page_guard guard={irq_save(),smp_current_slot()};
     if (!smp_lock_acquire(&page_lock,guard.slot,timer_ticks(),timer_frequency())) {
-        /* A stalled owner can leave a partial bitmap update. Never take
+        /* A stalled owner can leave a partial allocator update. Never take
          * over its ticket or return a fabricated allocator snapshot. */
         __asm__ volatile("brk #0x42" ::: "memory");
         cpu_halt();
@@ -74,7 +74,16 @@ static struct memory_range usable[MEMORY_MAX_USABLE];
 static struct memory_range pools[PAGE_POOL_COUNT];
 static struct page_stats stats;
 static unsigned usable_count;
-static size_t next_word;
+enum { BUDDY_GENERAL=PAGE_POOL_COUNT, BUDDY_ORDER_SHIFT=24, BUDDY_PREV_MASK=(1u<<BUDDY_ORDER_SHIFT)-1 };
+/* Encoded page numbers use zero as the end of a list. The upper byte of
+ * previous stores order+1 only at the head of a free buddy block. */
+struct buddy_link { uint32_t previous,next; };
+_Static_assert(sizeof(struct buddy_link)==PMM_LINK_BYTES && PMM_ADDRESS_LIMIT/PAGE_SIZE<=BUDDY_PREV_MASK,
+               "buddy workspace and link encoding must cover the physical address cap");
+static struct buddy_bank { uint32_t first,end; struct buddy_link *links; } banks[MEMORY_MAX_RAM];
+static unsigned bank_count;
+static uint32_t heads[PAGE_POOL_COUNT+1][PMM_BUDDY_MAX_ORDER+1];
+static unsigned orders[PAGE_POOL_COUNT+1];
 enum { META_PAGES=1024 };
 /* Ordinary allocations have one implicit reference. A metadata block covers
  * only a range containing shared pages and leaves when its last share ends. */
@@ -86,19 +95,106 @@ static struct page_meta {
 } *page_metadata;
 static uint64_t down(uint64_t n) { return n & ~(PAGE_SIZE-1); }
 static uint64_t up(uint64_t n) { return n > UINT64_MAX-(PAGE_SIZE-1) ? UINT64_MAX : down(n+PAGE_SIZE-1); }
-static void mark_managed(uint64_t start,uint64_t end)
+
+static struct buddy_link *link_at(uint32_t page)
+{
+    for (unsigned i=0;i<bank_count;++i) {
+        if (page>=banks[i].first && page<banks[i].end) { return &banks[i].links[page-banks[i].first]; }
+    }
+    return NULL;
+}
+
+static void buddy_push(unsigned zone,unsigned order,uint32_t page)
+{
+    uint32_t *head=&heads[zone][order];
+    if (*head) {
+        struct buddy_link *old=link_at(*head-1);
+        old->previous=(old->previous&~BUDDY_PREV_MASK)|(page+1);
+    }
+    *link_at(page)=(struct buddy_link){(order+1)<<BUDDY_ORDER_SHIFT,*head};
+    *head=page+1;
+    orders[zone]|=1u<<order;
+}
+
+static bool buddy_has(uint32_t page,unsigned order)
+{
+    const struct buddy_link *link=link_at(page);
+    return link && (link->previous>>BUDDY_ORDER_SHIFT)==order+1;
+}
+
+static void buddy_remove(unsigned zone,unsigned order,uint32_t page)
+{
+    struct buddy_link *link=link_at(page);
+    uint32_t previous=link->previous&BUDDY_PREV_MASK,next=link->next;
+    if (previous) { link_at(previous-1)->next=next; }
+    else { heads[zone][order]=next; }
+    if (next) {
+        struct buddy_link *after=link_at(next-1);
+        after->previous=(after->previous&~BUDDY_PREV_MASK)|previous;
+    }
+    *link=(struct buddy_link){0};
+    if (!heads[zone][order]) { orders[zone]&=~(1u<<order); }
+}
+
+static void buddy_add_span(unsigned zone,uint32_t first,uint32_t end,uint32_t low,uint32_t high)
+{
+    while (first<end) {
+        unsigned order=PMM_BUDDY_MAX_ORDER;
+        while ((first&((1u<<order)-1)) || (1u<<order)>end-first) { --order; }
+        uint32_t page=first;
+        first+=1u<<order;
+        while (order<PMM_BUDDY_MAX_ORDER) {
+            uint32_t other=page^(1u<<order);
+            if (other<low || other+(1u<<order)>high || !buddy_has(other,order)) { break; }
+            buddy_remove(zone,order,other);
+            if (other<page) { page=other; }
+            ++order;
+        }
+        buddy_push(zone,order,page);
+    }
+}
+
+/* A constrained bitmap search can choose part of one or more buddy blocks.
+ * Return the unclaimed prefixes and suffixes to their original zone. */
+static void buddy_take_span(unsigned zone,uint32_t first,uint32_t end)
+{
+    while (first<end) {
+        unsigned order=PMM_BUDDY_MAX_ORDER;
+        uint32_t block=first&~((1u<<order)-1);
+        while (order && !buddy_has(block,order)) { block=first&~((1u<<--order)-1); }
+        uint32_t limit=block+(1u<<order);
+        buddy_remove(zone,order,block);
+        buddy_add_span(zone,block,first,block,limit);
+        buddy_add_span(zone,end,limit,block,limit);
+        first=limit;
+    }
+}
+
+static void change_usage(uint32_t first,uint32_t end,bool allocated)
+{
+    while (first<end) {
+        unsigned shift=first%64,span=64-shift;
+        if (span>end-first) { span=end-first; }
+        uint64_t mask=(UINT64_MAX>>(64-span))<<shift;
+        if (allocated) { used[first/64]|=mask; }
+        else { used[first/64]&=~mask; }
+        first+=span;
+    }
+}
+
+static void mark_managed(uint64_t start,uint64_t end,unsigned zone)
 {
     stats.managed_pages+=(end-start)/PAGE_SIZE;
-    for (uint64_t page=start/PAGE_SIZE; page<end/PAGE_SIZE; ++page) {
-        used[page/64]&=~(1ULL<<(page%64));
-    }
+    uint32_t first=(uint32_t)(start/PAGE_SIZE),stop=(uint32_t)(end/PAGE_SIZE);
+    change_usage(first,stop,false);
+    buddy_add_span(zone,first,stop,first,stop);
 }
 static bool add_usable(uint64_t start, uint64_t end)
 {
     if (start >= end) { return true; }
     if (usable_count == MEMORY_MAX_USABLE) { return false; }
     usable[usable_count++]=(struct memory_range){start,end-start};
-    mark_managed(start,end);
+    mark_managed(start,end,BUDDY_GENERAL);
     return true;
 }
 static bool contains(struct memory_range range,uint64_t base,uint64_t bytes)
@@ -121,30 +217,42 @@ static bool admit_pool(const struct memory_map *map,unsigned index)
     }
     if (found!=1) { return false; }
     pools[index]=r;
-    mark_managed(r.base,r.base+r.size);
+    mark_managed(r.base,r.base+r.size,index);
     return true;
 }
-bool pages_init(const struct memory_map *map,void *bitmap,size_t bytes)
+bool pages_init(const struct memory_map *map,void *workspace,size_t bytes)
 {
-    stats=(struct page_stats){0}; usable_count=0; next_word=0;used=NULL;page_metadata=NULL;
+    stats=(struct page_stats){0}; usable_count=0; bank_count=0;used=NULL;page_metadata=NULL;
     for (unsigned i=0;i<PAGE_POOL_COUNT;++i) { pools[i]=(struct memory_range){0}; }
-    if (!bitmap || ((uintptr_t)bitmap&7) || bytes<PMM_BITMAP_BYTES || !map || !map->ram_count || map->ram_count > MEMORY_MAX_RAM ||
+    size_t needed=memory_pmm_workspace_bytes(map);
+    if (!workspace || ((uintptr_t)workspace&7) || !needed || bytes<needed ||
         map->reserved_count > MEMORY_MAX_RESERVED ||
         (!!map->pools[PAGE_POOL_DMA].size!=!!map->pools[PAGE_POOL_HEAP].size) ||
         (map->pools[PAGE_POOL_USER].size && !map->pools[PAGE_POOL_HEAP].size)) { return false; }
-    /* Input must be normalized; reject overlap instead of double-counting it. */
-    uint64_t previous_end=0, total=0;
+    uint64_t total=0;
     for (unsigned i=0; i<map->ram_count; ++i) {
         struct memory_range r=map->ram[i];
-        if (!r.size || r.base > UINT64_MAX-r.size || (i && r.base < previous_end) ||
-            total > UINT64_MAX-r.size) { return false; }
-        previous_end=r.base+r.size; total+=r.size;
+        if (total>UINT64_MAX-r.size) { return false; }
+        total+=r.size;
     }
     for (unsigned i=0; i<map->reserved_count; ++i) {
         struct memory_range r=map->reserved[i].range;
         if (!r.size || r.base > UINT64_MAX-r.size) { return false; }
     }
-    used=bitmap;for (size_t i=0;i<BITMAP_WORDS;++i) { used[i]=UINT64_MAX; }
+    for (unsigned zone=0;zone<=BUDDY_GENERAL;++zone) {
+        orders[zone]=0;
+        for (unsigned order=0;order<=PMM_BUDDY_MAX_ORDER;++order) { heads[zone][order]=0; }
+    }
+    struct buddy_link *links=(void *)((unsigned char *)workspace+PMM_BITMAP_BYTES);
+    for (unsigned i=0;i<map->ram_count;++i) {
+        uint64_t start=up(map->ram[i].base),end=down(map->ram[i].base+map->ram[i].size);
+        if (end>PMM_ADDRESS_LIMIT) { end=PMM_ADDRESS_LIMIT; }
+        if (start>=end) { continue; }
+        uint32_t first=(uint32_t)(start/PAGE_SIZE),stop=(uint32_t)(end/PAGE_SIZE);
+        banks[bank_count++]=(struct buddy_bank){first,stop,links};
+        for (uint32_t page=first;page<stop;++page) { *links++=(struct buddy_link){0}; }
+    }
+    used=workspace;for (size_t i=0;i<BITMAP_WORDS;++i) { used[i]=UINT64_MAX; }
     for (unsigned i=0; i<map->ram_count; ++i) {
         uint64_t at=up(map->ram[i].base), end=down(map->ram[i].base+map->ram[i].size);
         if (end > PMM_ADDRESS_LIMIT) { end=PMM_ADDRESS_LIMIT; }
@@ -168,39 +276,34 @@ bool pages_init(const struct memory_map *map,void *bitmap,size_t bytes)
     stats.ready=stats.free_pages != 0;
     return stats.ready;
 }
-_Static_assert(PAGE_POOL_PAGES%64==0 && PAGE_POOL_USER_PAGES%64==0 &&
-               PAGE_POOL_ALIGNMENT_PAGES%64==0,"page pools cover whole bitmap words");
-static bool reserved_word(size_t word)
+static bool account_allocation(uint32_t first,unsigned count,uint64_t *physical)
 {
-    uint64_t base=(uint64_t)word*64*PAGE_SIZE;
-    for (unsigned i=0;i<PAGE_POOL_COUNT;++i) {
-        if (contains(pools[i],base,PAGE_SIZE)) { return true; }
-    }
-    return false;
+    change_usage(first,first+count,true);
+    stats.free_pages-=count;
+    stats.allocated_pages+=count;
+    if (stats.allocated_pages>stats.peak_allocated_pages) { stats.peak_allocated_pages=stats.allocated_pages; }
+    *physical=(uint64_t)first*PAGE_SIZE;
+    return true;
 }
-static bool allocate_one(uint64_t *physical)
+
+static bool buddy_alloc(unsigned zone,unsigned order,uint64_t *physical)
 {
-    if (!physical || !stats.ready) { return false; }
-    if (!stats.free_pages) { ++stats.exhausted_allocations;return false; }
-    size_t word=next_word;
-    do {
-        if (used[word] != UINT64_MAX && !reserved_word(word)) {
-            uint64_t free_bits=~used[word]; unsigned bit=0;
-            while (!(free_bits & (1ULL<<bit))) { ++bit; }
-            used[word]|=1ULL<<bit;
-            *physical=((uint64_t)word*64+bit)*PAGE_SIZE;
-            next_word=word; --stats.free_pages; ++stats.allocated_pages;
-            if (stats.allocated_pages>stats.peak_allocated_pages) { stats.peak_allocated_pages=stats.allocated_pages; }
-            return true;
-        }
-        if (++word == BITMAP_WORDS) { word=0; }
-    } while (word != next_word);
-    return false;
+    unsigned available=orders[zone]&(~0u<<order);
+    if (!available) { return false; }
+    unsigned from=(unsigned)__builtin_ctz(available);
+    uint32_t page=heads[zone][from]-1;
+    buddy_remove(zone,from,page);
+    while (from>order) { --from;buddy_push(zone,from,page+(1u<<from)); }
+    return account_allocation(page,1u<<order,physical);
 }
 bool page_alloc(uint64_t *physical)
 {
     struct page_guard guard=page_enter();
-    bool ok=allocate_one(physical);
+    bool ok=false;
+    if (physical && stats.ready) {
+        ok=buddy_alloc(BUDDY_GENERAL,0,physical);
+        if (!ok) { ++stats.exhausted_allocations; }
+    }
     page_leave(guard);
     return ok;
 }
@@ -262,7 +365,7 @@ struct page_layout page_pool_layout(enum page_pool pool)
     }
     return layout;
 }
-static bool allocate_range(uint64_t start,uint64_t end,unsigned count,unsigned alignment,unsigned boundary,uint64_t *physical)
+static bool allocate_range(unsigned zone,uint64_t start,uint64_t end,unsigned count,unsigned alignment,unsigned boundary,uint64_t *physical)
 {
     uint64_t mask=alignment-1;
     for (uint64_t first=(start+mask)&~mask;first<end && count<=end-first;) {
@@ -280,12 +383,8 @@ static bool allocate_range(uint64_t start,uint64_t end,unsigned count,unsigned a
             first=(page+1+mask)&~mask;
             continue;
         }
-        for (page=first;page<stop;++page) { used[page/64]|=1ULL<<(page%64); }
-        stats.free_pages-=count;
-        stats.allocated_pages+=count;
-        if (stats.allocated_pages>stats.peak_allocated_pages) { stats.peak_allocated_pages=stats.allocated_pages; }
-        *physical=first*PAGE_SIZE;
-        return true;
+        buddy_take_span(zone,(uint32_t)first,(uint32_t)stop);
+        return account_allocation((uint32_t)first,count,physical);
     }
     return false;
 }
@@ -295,10 +394,17 @@ static bool allocate_window(unsigned count,unsigned alignment,unsigned boundary,
     if (!count || !physical || !alignment || (alignment&(alignment-1)) ||
         (boundary && ((boundary&(boundary-1)) || count>boundary)) ||
         alignment>PMM_ADDRESS_LIMIT/PAGE_SIZE || !stats.ready || count>stats.free_pages) { return false; }
+    if (!window.base && window.size>=PMM_ADDRESS_LIMIT && alignment<=count &&
+        !(count&(count-1)) && count<=(1u<<PMM_BUDDY_MAX_ORDER)) {
+        if (buddy_alloc(BUDDY_GENERAL,(unsigned)__builtin_ctz(count),physical)) { return true; }
+        /* Exact unaligned runs may span smaller buddy blocks. Aligned
+         * power-of-two requests cannot, so their failure is also bounded. */
+        if (alignment==count) { ++stats.exhausted_allocations;return false; }
+    }
     for (unsigned i=0;i<usable_count;++i) {
         uint64_t start,end;
         if (window_pages(window,usable[i],&start,&end) &&
-            allocate_range(start,end,count,alignment,boundary,physical)) { return true; }
+            allocate_range(BUDDY_GENERAL,start,end,count,alignment,boundary,physical)) { return true; }
     }
     ++stats.exhausted_allocations;
     return false;
@@ -318,7 +424,13 @@ bool page_pool_alloc(enum page_pool pool,unsigned count,struct memory_range wind
     if (!range.size) { return page_alloc_window(count,1,0,window,physical); }
     struct page_guard guard=page_enter();
     uint64_t start,end;
-    bool ok=window_pages(window,range,&start,&end) && allocate_range(start,end,count,1,0,physical);
+    bool ok=window_pages(window,range,&start,&end);
+    if (ok) {
+        bool whole_pool=start*PAGE_SIZE==range.base && (end-start)*PAGE_SIZE==range.size;
+        ok=(whole_pool && !(count&(count-1)) && count<=(1u<<PMM_BUDDY_MAX_ORDER) &&
+            buddy_alloc((unsigned)pool,(unsigned)__builtin_ctz(count),physical)) ||
+            allocate_range((unsigned)pool,start,end,count,1,0,physical);
+    }
     if (!ok) { ++stats.exhausted_allocations; }
     page_leave(guard);
     return ok;
@@ -328,36 +440,42 @@ bool page_alloc_aligned(unsigned count,unsigned alignment,uint64_t *physical)
 bool page_alloc_run(unsigned count,uint64_t *physical)
 { return page_alloc_aligned(count,1,physical); }
 
-static bool allocated_range(uint64_t physical,unsigned count)
+static const struct memory_range *allocated_range(uint64_t physical,unsigned count)
 {
     if (!stats.ready || !count || (physical&(PAGE_SIZE-1)) || physical>=PMM_ADDRESS_LIMIT ||
-        count>(PMM_ADDRESS_LIMIT-physical)/PAGE_SIZE) { return false; }
-    bool managed=false;
+        count>(PMM_ADDRESS_LIMIT-physical)/PAGE_SIZE) { return NULL; }
+    const struct memory_range *range=NULL;
     uint64_t bytes=(uint64_t)count*PAGE_SIZE;
     for (unsigned i=0; i<usable_count; ++i) {
         if (contains(usable[i],physical,bytes)) {
-            managed=true;break;
+            range=&usable[i];break;
         }
     }
-    for (unsigned i=0;!managed && i<PAGE_POOL_COUNT;++i) { managed=contains(pools[i],physical,bytes); }
-    if (!managed) { return false; }
+    for (unsigned i=0;!range && i<PAGE_POOL_COUNT;++i) {
+        if (contains(pools[i],physical,bytes)) { range=&pools[i]; }
+    }
+    if (!range) { return NULL; }
     uint64_t first=physical/PAGE_SIZE,stop=first+count;
     for (uint64_t page=first;page<stop;++page) {
-        if (!(used[page/64]&(1ULL<<(page%64)))) { return false; }
+        if (!(used[page/64]&(1ULL<<(page%64)))) { return NULL; }
     }
-    return true;
+    return range;
 }
 static bool free_range(uint64_t physical,unsigned count)
 {
-    if (!allocated_range(physical,count)) { return false; }
+    const struct memory_range *range=allocated_range(physical,count);
+    if (!range) { return false; }
     uint64_t first=physical/PAGE_SIZE,stop=first+count;
     for (const struct page_meta *meta=page_metadata;meta;meta=meta->next) {
         uint64_t at=first>meta->first ? first : meta->first;
         uint64_t end=meta->first+META_PAGES<stop ? meta->first+META_PAGES : stop;
         for (;at<end;++at) { if (meta->extra[at-meta->first]) { return false; } }
     }
-    for (uint64_t page=first;page<stop;++page) { used[page/64]&=~(1ULL<<(page%64)); }
-    if (first/64<next_word) { next_word=(size_t)(first/64); }
+    unsigned zone=BUDDY_GENERAL;
+    for (unsigned i=0;i<PAGE_POOL_COUNT;++i) { if (range==&pools[i]) { zone=i;break; } }
+    change_usage((uint32_t)first,(uint32_t)stop,false);
+    buddy_add_span(zone,(uint32_t)first,(uint32_t)stop,(uint32_t)(range->base/PAGE_SIZE),
+                   (uint32_t)((range->base+range->size)/PAGE_SIZE));
     stats.free_pages+=count;
     stats.allocated_pages-=count;
     return true;

@@ -5,8 +5,9 @@
 #include <string.h>
 #include <windows.h>
 #include "memory.h"
-static uint64_t test_bitmap[PMM_BITMAP_BYTES/8];
-#define INIT(map) pages_init((map),test_bitmap,sizeof(test_bitmap))
+enum { TEST_RAM_PAGES=65536 };
+static uint64_t workspace[(PMM_BITMAP_BYTES+TEST_RAM_PAGES*PMM_LINK_BYTES)/8];
+#define INIT(map) pages_init((map),workspace,sizeof(workspace))
 
 void *ouros_memcpy(void *destination, const void *source, size_t count);
 void *ouros_memset(void *destination, int value, size_t count);
@@ -161,8 +162,12 @@ static void parser_cases(void)
     assert(memory_reserve(&m,0,0x200000,"boot guard"));
     assert(memory_reserve(&m,0x80000,0x120000,"kernel"));
     assert(memory_reserve(&m,0x200000,0x14000,"DTB"));
-    assert(INIT(&m)); assert(pages_stats().managed_pages==15ULL*1024*1024*1024/PAGE_SIZE);
-    uint64_t first; assert(page_alloc(&first) && first==0x40000000); assert(page_free(first));
+    size_t bytes=memory_pmm_workspace_bytes(&m);
+    void *large_workspace=malloc(bytes);
+    assert(large_workspace && pages_init(&m,large_workspace,bytes));
+    assert(pages_stats().managed_pages==15ULL*1024*1024*1024/PAGE_SIZE);
+    uint64_t first; assert(page_alloc(&first) && first>=0x40000000 && first<16ULL*1024*1024*1024);
+    assert(page_free(first));free(large_workspace);
     puts("PASS: DT cells, multi-bank/high RAM, overlap normalization, fixed/dynamic reservations, initrd and fail-closed cases");
 }
 static void allocator_cases(void)
@@ -181,7 +186,9 @@ static void allocator_cases(void)
         assert(p[i]<0x2000 || p[i]>=0x6000);
         for (unsigned j=0;j<i;++j) { assert(p[i]!=p[j]); }
     }
-    assert(p[4]==0x100000000ULL); assert(!page_alloc(&p[6]));
+    unsigned high=0;
+    for (unsigned i=0;i<6;++i) { if (p[i]>=0x100000000ULL) { ++high; } }
+    assert(high==2 && !page_alloc(&p[6]));
     assert(pages_stats().peak_allocated_pages==6 && pages_stats().exhausted_allocations==1);
 
     assert(!page_free(0x2000)); assert(!page_free(0x9000)); assert(!page_free(p[0]+1));
@@ -195,7 +202,7 @@ static void allocator_cases(void)
     assert(page_alloc_run(3,&replacement) && replacement==0x6000);
     assert(page_alloc_run(2,&replacement) && replacement==0x100000000ULL);
     assert(pages_stats().allocated_pages==5);
-    for (unsigned i=1;i<6;++i) { assert(page_free(p[i])); }
+    assert(page_free_run(0x6000,3) && page_free_run(replacement,2));
 
     memset(&m,0,sizeof(m)); m.ram_count=1;
     m.ram[0]=(struct memory_range){PMM_ADDRESS_LIMIT-PAGE_SIZE,2*PAGE_SIZE};
@@ -211,32 +218,34 @@ static void allocator_cases(void)
     assert(!memory_reserve(&m,UINT64_MAX,1,"overflow"));
     puts("PASS: page uniqueness, holes, overlapping/partial reservations, high addresses, exhaustion, reuse, double-free and cap");
 }
-static void bitmap_cases(void)
+static void workspace_cases(void)
 {
     struct memory_map m={0};m.ram_count=1;m.ram[0]=(struct memory_range){0x40000000,4*PMM_BITMAP_BYTES};assert(memory_normalize(&m));
     assert(memory_reserve(&m,0x40000000,0x20001,"unaligned guard"));assert(memory_reserve(&m,0x40010000,0x30000,"overlap"));
-    uint64_t address=0xdeadbeef;assert(memory_claim_bitmap(&m,&address) && address==0x40040000 && m.reserved_count==3);
-    assert(!strcmp(m.reserved[2].reason,"physical page bitmap") && m.reserved[2].range.size==PMM_BITMAP_BYTES);
+    size_t bytes=memory_pmm_workspace_bytes(&m);
+    assert(bytes==PMM_BITMAP_BYTES+2*PAGE_SIZE);
+    uint64_t address=0xdeadbeef;assert(memory_claim_pmm(&m,&address) && address==0x40040000 && m.reserved_count==3);
+    assert(!strcmp(m.reserved[2].reason,"physical page allocator") && m.reserved[2].range.size==bytes);
     assert(INIT(&m) && !page_free(address));uint64_t p;unsigned count=0;
-    while (page_alloc(&p)) { assert(p<address || p>=address+PMM_BITMAP_BYTES);++count; }
-    assert(count==(4*PMM_BITMAP_BYTES-0x40000-PMM_BITMAP_BYTES)/PAGE_SIZE);
+    while (page_alloc(&p)) { assert(p<address || p>=address+bytes);++count; }
+    assert(count==(4*PMM_BITMAP_BYTES-0x40000-bytes)/PAGE_SIZE);
     struct memory_map bad=m;bad.ram[0].size=PMM_BITMAP_BYTES-1;address=0xdeadbeef;unsigned reservations=bad.reserved_count;
-    assert(!memory_claim_bitmap(&bad,&address) && address==0xdeadbeef && bad.reserved_count==reservations);
-    bad=m;bad.reserved_count=MEMORY_MAX_RESERVED;assert(!memory_claim_bitmap(&bad,&address));
-    bad=m;bad.ram[0]=(struct memory_range){PMM_ADDRESS_LIMIT,2*PMM_BITMAP_BYTES};assert(!memory_claim_bitmap(&bad,&address));
-    bad=m;bad.reserved[0].range=(struct memory_range){UINT64_MAX,2};assert(!memory_claim_bitmap(&bad,&address));
-    bad=m;bad.ram_count=2;bad.ram[1]=bad.ram[0];assert(!memory_claim_bitmap(&bad,&address));
-    memset(test_bitmap,0xa5,sizeof(test_bitmap));assert(!pages_init(&m,test_bitmap,sizeof(test_bitmap)-1) && test_bitmap[0]==0xa5a5a5a5a5a5a5a5ULL);
-    assert(!pages_init(&m,(unsigned char *)test_bitmap+1,sizeof(test_bitmap)) && !page_alloc(&p));
+    assert(!memory_claim_pmm(&bad,&address) && address==0xdeadbeef && bad.reserved_count==reservations);
+    bad=m;bad.reserved_count=MEMORY_MAX_RESERVED;assert(!memory_claim_pmm(&bad,&address));
+    bad=m;bad.ram[0]=(struct memory_range){PMM_ADDRESS_LIMIT,2*PMM_BITMAP_BYTES};assert(!memory_claim_pmm(&bad,&address));
+    bad=m;bad.reserved[0].range=(struct memory_range){UINT64_MAX,2};assert(!memory_claim_pmm(&bad,&address));
+    bad=m;bad.ram_count=2;bad.ram[1]=bad.ram[0];assert(!memory_claim_pmm(&bad,&address));
+    memset(workspace,0xa5,sizeof(workspace));assert(!pages_init(&m,workspace,bytes-1) && workspace[0]==0xa5a5a5a5a5a5a5a5ULL);
+    assert(!pages_init(&m,(unsigned char *)workspace+1,sizeof(workspace)) && !page_alloc(&p));
     assert(!pages_init(&m,NULL,PMM_BITMAP_BYTES));
-    puts("PASS: external 1 MiB bitmap claim, overlap/alignment/cap/exhaustion checks, self-reservation excluded from every allocation/free, bounded storage and no static kernel bitmap");
+    puts("PASS: RAM-sized allocator workspace, overlap/alignment/cap/exhaustion checks and self-reservation.");
 }
 static void cache_pool_cases(void)
 {
     struct memory_map map={.ram={{0x40000000,8*PMM_BITMAP_BYTES}},.ram_count=1};
     assert(memory_normalize(&map));
     uint64_t bitmap;
-    assert(memory_claim_bitmap(&map,&bitmap));
+    assert(memory_claim_pmm(&map,&bitmap));
     assert(memory_reserve(&map,0x40200000,4097,"firmware reservation"));
     assert(memory_claim_cache_pools(&map) && memory_claim_user_pool(&map) && INIT(&map));
     struct memory_range dma=page_pool_range(PAGE_POOL_DMA),heap=page_pool_range(PAGE_POOL_HEAP);
@@ -289,7 +298,7 @@ static void run_cases(void)
     assert(!page_alloc_aligned(0,4,&unchanged) && !page_alloc_aligned(1,1u<<31,&unchanged));
     assert(unchanged==0xdeadbeef && pages_stats().allocated_pages==0);
     assert(page_alloc_aligned(3,4,&aligned) && aligned==0xc000);
-    assert(page_alloc_aligned(2,2,&small) && small==0x2000);
+    assert(page_alloc_window(2,2,0,(struct memory_range){0x2000,2*PAGE_SIZE},&small) && small==0x2000);
     assert(!page_free_run(small,3) && !page_free_run(0x5000,5));
     assert(!page_free_run(small,0) && !page_free_run(small+1,2) && !page_free_run(small,UINT32_MAX));
     assert(pages_stats().allocated_pages==5);
@@ -329,6 +338,152 @@ static void window_cases(void)
     assert(page_free_run(base,8) && pages_stats().allocated_pages==0);
     puts("PASS: address windows, partial pages, boundaries, alignment, zone fragmentation and full release.");
 }
+static void buddy_cases(void)
+{
+    const uint64_t base=0x40000000;
+    enum { BLOCK_PAGES=1u<<PMM_BUDDY_MAX_ORDER };
+    struct memory_map map={.ram={{base,2*BLOCK_PAGES*PAGE_SIZE}},.ram_count=1};
+    assert(INIT(&map));
+    uint64_t boundary=base+(BLOCK_PAGES-1)*PAGE_SIZE,physical;
+    assert(page_alloc_window(33,1,0,(struct memory_range){boundary,33*PAGE_SIZE},&physical) && physical==boundary);
+    assert(page_free_run(boundary,33));
+    assert(page_alloc_run(BLOCK_PAGES+1,&physical) && physical==base);
+    assert(page_free_run(physical,BLOCK_PAGES+1));
+    for (unsigned order=0;order<=PMM_BUDDY_MAX_ORDER;++order) {
+        unsigned count=1u<<order;
+        assert(page_alloc_aligned(count,count,&physical) && !(physical%(count*PAGE_SIZE)));
+        assert(page_free_run(physical,count));
+    }
+    static uint64_t singles[2*BLOCK_PAGES];
+    for (unsigned i=0;i<2*BLOCK_PAGES;++i) { assert(page_alloc(&singles[i])); }
+    assert(!page_alloc(&physical));
+    for (unsigned i=0;i<2*BLOCK_PAGES;++i) {
+        if (!((singles[i]/PAGE_SIZE)&1)) { assert(page_free(singles[i])); }
+    }
+    struct page_layout layout=page_window_layout(map.ram[0]);
+    assert(layout.free==BLOCK_PAGES && layout.largest==1 && !page_alloc_aligned(2,2,&physical));
+    for (unsigned i=0;i<2*BLOCK_PAGES;++i) {
+        if ((singles[i]/PAGE_SIZE)&1) { assert(page_free(singles[i])); }
+    }
+    uint64_t other;
+    assert(page_alloc_aligned(BLOCK_PAGES,BLOCK_PAGES,&physical));
+    assert(page_alloc_aligned(BLOCK_PAGES,BLOCK_PAGES,&other) && physical!=other);
+    assert(page_free_run(physical,BLOCK_PAGES) && page_free_run(other,BLOCK_PAGES));
+    assert(pages_stats().free_pages==2*BLOCK_PAGES && !pages_stats().allocated_pages);
+    puts("PASS: all buddy orders, split and coalesce, checkerboard fragmentation and exact cross-block runs.");
+}
+
+enum { BENCH_PAGES=8192, BENCH_SLOTS=1024, BENCH_OPERATIONS=65536 };
+static uint64_t reference_bitmap[BENCH_PAGES/64];
+static unsigned reference_hint;
+static const uint64_t bench_base=0x40000000;
+static void reference_change(unsigned first,unsigned count,bool allocate)
+{
+    for (unsigned page=first;page<first+count;++page) {
+        uint64_t bit=1ULL<<(page%64);
+        if (allocate) { reference_bitmap[page/64]|=bit; }
+        else { reference_bitmap[page/64]&=~bit; }
+    }
+}
+
+/* The old next-word singleton and aligned first-fit bitmap searches. Both
+ * allocators replay the same requests against the same contiguous arena. */
+static bool reference_allocate(unsigned count,uint64_t *physical)
+{
+    if (count==1) {
+        unsigned word=reference_hint;
+        do {
+            if (reference_bitmap[word]!=UINT64_MAX) {
+                unsigned bit=(unsigned)__builtin_ctzll(~reference_bitmap[word]);
+                reference_bitmap[word]|=1ULL<<bit;
+                reference_hint=word;
+                *physical=bench_base+(word*64+bit)*PAGE_SIZE;
+                return true;
+            }
+            word=(word+1)%(BENCH_PAGES/64);
+        } while (word!=reference_hint);
+        return false;
+    }
+    for (unsigned first=0;first<=BENCH_PAGES-count;) {
+        if (reference_bitmap[first/64]==UINT64_MAX) { first=(first/64+1)*64;continue; }
+        unsigned page=first;
+        while (page<first+count && !(reference_bitmap[page/64]&(1ULL<<(page%64)))) { ++page; }
+        if (page==first+count) {
+            reference_change(first,count,true);
+            *physical=bench_base+first*PAGE_SIZE;
+            return true;
+        }
+        first=(page+count)&~(count-1);
+    }
+    return false;
+}
+
+static void reference_release(uint64_t physical,unsigned count)
+{
+    unsigned first=(unsigned)((physical-bench_base)/PAGE_SIZE);
+    reference_change(first,count,false);
+    if (first/64<reference_hint) { reference_hint=first/64; }
+}
+
+static struct page_layout reference_layout(void)
+{
+    struct page_layout layout={.managed=BENCH_PAGES};
+    unsigned run=0;
+    for (unsigned i=0;i<BENCH_PAGES;++i) {
+        if (reference_bitmap[i/64]&(1ULL<<(i%64))) { run=0;continue; }
+        if (!run++) { ++layout.runs; }
+        ++layout.free;
+        if (run>layout.largest) { layout.largest=run; }
+    }
+    return layout;
+}
+
+static void allocator_benchmark(void)
+{
+    static struct { uint64_t physical;unsigned count; } slots[BENCH_SLOTS];
+    struct memory_map map={.ram={{bench_base,BENCH_PAGES*PAGE_SIZE}},.ram_count=1};
+    LARGE_INTEGER hz;
+    assert(QueryPerformanceFrequency(&hz));
+    for (unsigned buddy=0;buddy<2;++buddy) {
+        assert(INIT(&map));
+        memset(slots,0,sizeof(slots));
+        unsigned random=0x91d04171,failures=0,allocated=0;
+        LARGE_INTEGER start,end;
+        QueryPerformanceCounter(&start);
+        for (unsigned i=0;i<BENCH_OPERATIONS;++i) {
+            random^=random<<13;random^=random>>17;random^=random<<5;
+            unsigned slot=random%BENCH_SLOTS,count=slots[slot].count;
+            if (count) {
+                if (buddy) { assert(page_free_run(slots[slot].physical,count)); }
+                else { reference_release(slots[slot].physical,count); }
+                allocated-=count;slots[slot].count=0;
+            } else {
+                count=1u<<((random>>16)%7);
+                uint64_t physical=UINT64_MAX;
+                bool ok=buddy ? (count==1 ? page_alloc(&physical) : page_alloc_aligned(count,count,&physical)) :
+                                reference_allocate(count,&physical);
+                if (ok) {
+                    slots[slot].physical=physical;slots[slot].count=count;allocated+=count;
+                } else { assert(physical==UINT64_MAX);++failures; }
+            }
+        }
+        QueryPerformanceCounter(&end);
+        struct page_layout layout=buddy ? page_window_layout(map.ram[0]) : reference_layout();
+        assert(allocated+layout.free==BENCH_PAGES);
+        printf("%s: %u requests, %.1f ns/request, failures=%u free=%llu runs=%llu largest=%llu pages\n",
+               buddy ? "Buddy" : "Bitmap reference",BENCH_OPERATIONS,
+               (end.QuadPart-start.QuadPart)*1e9/(hz.QuadPart*BENCH_OPERATIONS),failures,
+               (unsigned long long)layout.free,(unsigned long long)layout.runs,(unsigned long long)layout.largest);
+        for (unsigned slot=0;slot<BENCH_SLOTS;++slot) {
+            if (!slots[slot].count) { continue; }
+            if (buddy) { assert(page_free_run(slots[slot].physical,slots[slot].count)); }
+            else { reference_release(slots[slot].physical,slots[slot].count); }
+        }
+        layout=buddy ? page_window_layout(map.ram[0]) : reference_layout();
+        assert(layout.free==BENCH_PAGES && layout.largest==BENCH_PAGES && layout.runs==1);
+    }
+    puts("PASS: buddy and bitmap fragmentation benchmark released every live run.");
+}
 static void guarded_cases(void)
 {
     start(2,2); memory(2,2,0,0x1000000); size_t n=finish();
@@ -363,7 +518,8 @@ static void real_dtb(const char *path)
 int main(int argc,char **argv)
 {
     memory_helpers();
-    parser_cases(); allocator_cases();bitmap_cases();cache_pool_cases();run_cases();window_cases();guarded_cases();
+    parser_cases();allocator_cases();workspace_cases();cache_pool_cases();run_cases();window_cases();guarded_cases();
+    buddy_cases();allocator_benchmark();
     for (int i=1;i<argc;++i) { real_dtb(argv[i]); }
     return 0;
 }

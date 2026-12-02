@@ -28,8 +28,26 @@ static bool claim_arena(struct memory_map *map,uint64_t bytes,uint64_t alignment
     }return false;
 }
 
-bool memory_claim_bitmap(struct memory_map *map,uint64_t *physical)
-{ return claim_arena(map,PMM_BITMAP_BYTES,PAGE_SIZE,PMM_ADDRESS_LIMIT,"physical page bitmap",physical); }
+size_t memory_pmm_workspace_bytes(const struct memory_map *map)
+{
+    if (!map || !map->ram_count || map->ram_count>MEMORY_MAX_RAM) { return 0; }
+    uint64_t previous_end=0,pages=0;
+    for (unsigned i=0;i<map->ram_count;++i) {
+        struct memory_range ram=map->ram[i];
+        if (!ram.size || ram.base>UINT64_MAX-ram.size || ram.base<previous_end) { return 0; }
+        previous_end=ram.base+ram.size;
+        uint64_t first=ram.base/PAGE_SIZE+(ram.base%PAGE_SIZE!=0);
+        uint64_t end=(previous_end<PMM_ADDRESS_LIMIT ? previous_end : PMM_ADDRESS_LIMIT)/PAGE_SIZE;
+        if (first<end) { pages+=end-first; }
+    }
+    return pages ? (size_t)((PMM_BITMAP_BYTES+pages*PMM_LINK_BYTES+PAGE_SIZE-1)&~(PAGE_SIZE-1)) : 0;
+}
+
+bool memory_claim_pmm(struct memory_map *map,uint64_t *physical)
+{
+    size_t bytes=memory_pmm_workspace_bytes(map);
+    return bytes && claim_arena(map,bytes,PAGE_SIZE,PMM_ADDRESS_LIMIT,"physical page allocator",physical);
+}
 
 bool memory_claim_cache_pools(struct memory_map *map)
 {

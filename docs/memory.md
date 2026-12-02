@@ -1,29 +1,25 @@
 # Physical memory discovery and pages
 
-**Current OS phase: [exceptions and timer IRQs](interrupts.md).** MMU protection
-and USB/FAT now have Pi evidence. The [kernel heap](kernel-heap.md)
-has Pi self-test and counter-restoration evidence. Small kernel buffers now
-use shared size-class pages. RAMFS's three seed files own three buffers but
-only two PMM pages; `heapinfo`/`heaptest` inspect and exercise the new layer.
-MMU identity protection is opt-in and needs Pi validation; synchronization and
-process address spaces remain future work.
+The PMM maintains free lists for orders 0 through 10 in each memory pool
+and in general RAM. A nonempty-order mask selects one list in constant time
+for a single page or a naturally aligned power-of-two block. Splits and
+coalescing visit at most ten levels. Free blocks stay within their original
+RAM extent and pool. Allocated pages still support the existing reference
+counting and partial release APIs.
 
-**Current bitmap layout:** the [foreground Wi-Fi revision](wifi-session.md#allocator-bitmap-relocation)
-removes the static 1 MiB bitmap from kernel BSS and claims a separately reserved,
-aligned RAM arena from the DT map. `meminfo` shows it and `memmap` lists
-`reason=physical page bitmap`. The 32 GiB address limit is unchanged. Managed
-RAM can be 1 MiB below older screenshots because that cost is now explicit.
-The [12 November Pi capture](../proofs/pi5-live-session-internet-ping-2026-11-12.txt)
-confirms the new arena at `0x40000000`, managed RAM 7167 MiB, and a passing
-page test before successful USB/FAT and live Wi-Fi/Internet pings.
-The historical measurements below predate this change.
+Exact-length runs and constrained address-window searches use the occupancy
+bitmap and remove the selected interval from its buddy lists. `meminfo`
+prints the `PMM arena`. `memmap` lists `reason=physical page allocator`.
+The arena reserves the 1 MiB occupancy bitmap and eight bytes of link space
+per whole firmware-described RAM page below the 32 GiB cap, rounded up to
+a page. Physical address holes consume bitmap bits and have no link entries.
 
-OurOS has shared firmware-DTB RAM discovery and a single-core 4 KiB physical
-page allocator. The user's Pi screenshot confirms memory discovery, page
-patterns, allocation/release counters and double-free rejection on hardware;
-see [hardware evidence](pi5-hardware-verification.md). The subsequent
-[RAM filesystem revision](ramfs.md) also has a physical capture, including the
-MB/MiB display. The latest [storage/mount revision](storage.md) awaits its own test.
+The host memory suite replays a fixed 65,536-operation allocation/free trace
+against both the buddy allocator and a bitmap baseline. It reports elapsed
+time, allocation failures, free runs, and the largest contiguous free run.
+Additional tests cover all orders, checkerboard fragmentation, exact runs
+across buddy blocks, high memory, pool isolation and reservation boundaries.
+The Pi captures below document the earlier bitmap allocator.
 
 ## Monitor commands
 
@@ -100,22 +96,18 @@ It is not a general bus translation or peripheral discovery library.
 
 ## Allocator limits
 
-- Separately reserved 1 MiB bitmap arena, covering physical addresses below **32 GiB**.
+- Physical addresses below **32 GiB**, with buddy orders capped at 10.
 - RAM beyond the limit is reported in described RAM but remains unavailable.
 - Only whole 4 KiB pages within declared RAM and outside every reservation are managed.
 - Up to 16 RAM tuples before merging, 64 reservations and 128 usable extents.
-- The page-backed kernel heap is now implemented. MMU, virtual address mapping,
-  synchronization and process ownership remain future work.
 - The allocator rejects reserved, unaligned, out-of-range and already freed pages.
 - Invalid/unsupported DT structure or exceeded capacities disable allocation;
   the UART monitor remains available to report the problem.
 - Kexec-style usable-memory restrictions and translated/nested reserved-memory
   layouts are rejected instead of being ignored.
 
-The bitmap occupies its own reserved RAM arena, selected from the DT map;
-it is no longer part of kernel BSS and cannot be allocated or freed by the PMM.
-The Pi linker still enforces that the full kernel footprint stays below the
-DTB window at `0x200000`. Nothing writes to physical storage during these tests.
+The boot allocator reserves the PMM workspace in a single RAM bank. The
+workspace is excluded from the pages the PMM manages.
 
 ## Build and verification
 

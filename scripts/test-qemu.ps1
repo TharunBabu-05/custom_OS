@@ -109,7 +109,7 @@ $expected=@('OurOS: AArch64 kernel booted','clock_hz=24000000','board=qemu_virt 
     'No Pi RNG200 source on QEMU virt; randomness unavailable.',
     'help info uartinfo cpuinfo meminfo uptime','timer_hz=',"`r`nnative-windows-ok`r`n", "`r`nbackspace`r`n",'uptime_seconds=',
     'Unknown command. Type help.','Input too long; command discarded.',"`r`nrecovered`r`n",'CPU halted.',
-    'Memory: ready','reason=kernel/BSS/stack','reason=DTB','reason=physical page bitmap','Bitmap arena=',
+    'Memory: ready','reason=kernel/BSS/stack','reason=DTB','reason=physical page allocator','PMM arena=',
     'Kernel heap ready; type heapinfo or heaptest.','Kernel heap: ready','Heap slot=0 requested=17 capacity=32','Heap slot=1 requested=33 capacity=64',
     'Freed heap slot=0','Freed heap slot=1','Invalid or unallocated heap slot.','Usage: heapalloc <1..65536>',
     'PASS: four distinct pages written/read/freed; counters restored.',
