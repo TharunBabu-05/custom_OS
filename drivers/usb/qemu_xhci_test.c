@@ -10,6 +10,7 @@
 static struct xhci_test_memory memory;
 static struct xhci_test_state state;
 static unsigned ticket;
+static uintptr_t storage_pci;
 static struct irq_worker_route irq_route;
 static struct xhci_irq_probe irq_probe;
 enum {
@@ -277,7 +278,10 @@ static bool run(uintptr_t dtb,bool enumerate,struct block_device *storage,const 
     }
     if (!storage || r!=XHCI_TEST_OK) { xhci_test_report(r,&state); }
     if (enumerate && r==XHCI_TEST_OK) { usb_device_report(&info); }
-    if (storage) { xhci_storage_info(); }
+    if (storage) {
+        if (r==XHCI_TEST_OK) { storage_pci=pci; }
+        xhci_storage_info();
+    }
     return r==XHCI_TEST_OK;
 }
 void platform_usb_test(uintptr_t dtb,uintptr_t uart_base) { (void)uart_base;(void)run(dtb,false,NULL,NULL,XHCI_IRQ_INTX); }
@@ -285,3 +289,42 @@ void platform_usb_irq_test(uintptr_t dtb,const char *affinity,enum xhci_irq_mode
 void platform_usb_enumerate(uintptr_t dtb,uintptr_t uart_base) { (void)uart_base;(void)run(dtb,true,NULL,NULL,XHCI_IRQ_INTX); }
 bool platform_usb_storage_attach(uintptr_t dtb,uintptr_t uart_base,struct block_device *device)
 { (void)uart_base;return run(dtb,true,device,NULL,XHCI_IRQ_INTX); }
+
+void platform_usb_storage_irq_check(uintptr_t dtb,const char *affinity)
+{
+    void *pci=(void *)storage_pci;
+    uint32_t command;
+    struct xhci_msix msix={0};
+    if (irq_route.ticket || !storage_pci ||
+        !resource_contains(ticket,RESOURCE_MMIO,0,storage_pci,0x1000) ||
+        !resource_contains(ticket,RESOURCE_MMIO,0,XHCI_BAR,0x4000) ||
+        !rd(pci,4,&command) || (command&6)!=6 || !pci_matches(pci,XHCI_BAR|4u,0,command) ||
+        !irq_capabilities(pci,command,&msix) || !msix_available(pci,&msix,(const void *)dtb) ||
+        !msix_save(&msix) || !xhci_storage_irq_prepare(XHCI_BAR) ||
+        !irq_worker_open(&irq_route,"xhci-storage-check",GICV2M_FIRST_INTID,affinity,true,xhci_storage_irq_ack,NULL)) {
+        console_write(irq_route.ticket ? "FAIL: USB storage worker IRQ route held.\n" :
+            "USB storage worker unavailable. Check storageinit, MSI-X, secondary SGIs and worker affinity.\n");
+        return;
+    }
+    unsigned worker=irq_route.worker,events=0;
+    uint32_t routed_command=(command&0xffffu)|PCI_INTX_DISABLE;
+    bool checked=wr(pci,4,routed_command) && pci_matches(pci,XHCI_BAR|4u,0,routed_command) &&
+        msix_enable(pci,&msix) && xhci_storage_irq_enable() && xhci_storage_check();
+    bool quiet=xhci_storage_irq_disable();
+    bool vector_restored=msix_restore(pci,&msix);
+    bool route_restored=irq_worker_close(&irq_route,quiet && vector_restored);
+    bool config_restored=vector_restored && wr(pci,4,command&0xffffu) && pci_matches(pci,XHCI_BAR|4u,0,command);
+    bool ring_restored=!irq_route.bound && xhci_storage_irq_finish(&events);
+    struct smp_spi_result deliveries=smp_spi_read(worker);
+    console_write("USB storage worker cpu=");console_write(affinity);
+    console_write(" irqs=");console_u64(deliveries.received);
+    console_write(" events=");console_u64(events);
+    console_write(" errors=");console_u64(deliveries.errors);console_write("\n");
+    if (checked && ring_restored && route_restored && config_restored &&
+        !deliveries.errors && deliveries.received && deliveries.received<=events) {
+        console_write("PASS: USB storage completions delivered on worker; polling and PCI/IRQ settings restored.\n");
+        return;
+    }
+    if (!ring_restored || !route_restored || !config_restored || deliveries.errors) { (void)xhci_storage_quiesce(); }
+    console_write("FAIL: USB storage worker check or restoration.\n");
+}

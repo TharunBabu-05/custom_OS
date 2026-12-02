@@ -116,6 +116,18 @@ bool usb_command(const char *line)
         return true;
     }
     if (same(line,"usbcheck")) { (void)xhci_storage_check();return true; }
+    const char *worker_prefix="usbcheck worker",*worker_affinity=line;
+    while (*worker_prefix && *worker_prefix==*worker_affinity) { ++worker_prefix;++worker_affinity; }
+    if (!*worker_prefix && (!*worker_affinity || *worker_affinity==' ')) {
+        while (*worker_affinity==' ') { ++worker_affinity; }
+        if (!*worker_affinity) { console_write("Usage: usbcheck worker 0xAFFINITY\n");return true; }
+#ifdef OUROS_PI5
+        console_write("USB storage worker check is available on QEMU virt.\n");
+#else
+        platform_usb_storage_irq_check(firmware_dtb,worker_affinity);
+#endif
+        return true;
+    }
     if (same(line,"usbtest")) { platform_usb_test(firmware_dtb,console_base); return true; }
     const char *const irq_modes[]={ [XHCI_IRQ_INTX]="usbtest irq",[XHCI_IRQ_MSIX]="usbtest msix",[XHCI_IRQ_DRAIN]="usbtest drain" };
     for (unsigned mode=0;mode<sizeof(irq_modes)/sizeof(*irq_modes);++mode) {

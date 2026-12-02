@@ -319,6 +319,9 @@ static void command(const char *line)
         console_write("usbdevices (cached descriptors) usbports (live USB ports)\n");
         console_write("usbidentify | usbkeytest [usb0|usb1] <USB2 port> | usbkbd [auto|off|USB2 port]\n");
         console_write("usbcheck (after storageinit; read-only ring reuse and disk check)\n");
+#ifndef OUROS_PI5
+        console_write("usbcheck worker 0xAFFINITY (QEMU MSI-X storage validation)\n");
+#endif
         console_write("mv <source-file> <new-path> (same filesystem; no overwrite) | stat <path>\n");
         console_write("replace <source-file> <target> (atomic publication; consumes source)\n");
         console_write("dataexport [previous] | datarestore /boot/DATA.BAK (empty /data; v5 accepts v4 archives)\n");

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param([switch]$Handoff,[switch]$Enumerate,[switch]$Keyboard,[switch]$Storage,[switch]$WifiFiles,[switch]$Hotplug,[switch]$BootWithKeyboard,[switch]$ConsoleKeyboard,
-      [switch]$WorkerIrq,[switch]$WorkerMsix,[switch]$WorkerDrain,[switch]$Uncached,
+      [switch]$WorkerIrq,[switch]$WorkerMsix,[switch]$WorkerDrain,[switch]$WorkerStorage,[switch]$Uncached,
       [string]$StorageImage='build/rpi5-header/OurOS-Pi5-header-experimental-sd.img')
 . "$PSScriptRoot/windows-tools.ps1"
 $out=Join-Path $ProjectRoot $(if ($Handoff) { 'build/handoff-test' } else { 'build/qemu_virt' })
@@ -12,6 +12,7 @@ $virt=if ($Handoff) { 'on' } else { 'off' }
 $storageOptions=''
 if (@($Enumerate,$Keyboard,$Storage,$WorkerIrq,$WorkerMsix,$WorkerDrain).Where({ $_ }).Count -gt 1) { throw 'Choose one USB mode' }
 $workerTest=$WorkerIrq -or $WorkerMsix -or $WorkerDrain
+if ($WorkerStorage -and (!$Storage -or $Hotplug -or $BootWithKeyboard -or $ConsoleKeyboard -or $WifiFiles)) { throw '-WorkerStorage requires -Storage alone' }
 if ($WifiFiles -and !$Storage) { throw '-WifiFiles requires -Storage' }
 if ($Hotplug -and (!$Storage -or $WifiFiles)) { throw '-Hotplug requires -Storage alone' }
 if ($BootWithKeyboard -and (!$Storage -or $Hotplug -or $WifiFiles)) { throw '-BootWithKeyboard requires -Storage alone' }
@@ -27,9 +28,9 @@ if ($BootWithKeyboard) {
     $storageOptions+=' -device usb-kbd,bus=xhci.0,port=1'
 }
 $xhciDevice=if ($Enumerate -or $Keyboard -or $Storage) { 'qemu-xhci,id=xhci,p3=0' } else { 'qemu-xhci,id=xhci' }
-$cpus=if ($workerTest) { 4 } else { 1 }
-if ($workerTest) { $xhciDevice+=',addr=0x3' }
-if ($WorkerMsix -or $WorkerDrain) { $xhciDevice+=',msix=on' }
+$cpus=if ($workerTest -or $WorkerStorage) { 4 } else { 1 }
+if ($workerTest -or $WorkerStorage) { $xhciDevice+=',addr=0x3' }
+if ($WorkerMsix -or $WorkerDrain -or $WorkerStorage) { $xhciDevice+=',msix=on' }
 $start.Arguments="-machine virt-9.2,virtualization=$virt,secure=off -cpu cortex-a76 -accel tcg -smp $cpus -m 128 -display none -monitor none -serial stdio -net none -device $xhciDevice -kernel `"$kernel`"$storageOptions"
 if ($Uncached) { $start.Arguments+=' -append ouros.cache=nc' }
 if ($Hotplug -or $ConsoleKeyboard) {
@@ -90,6 +91,11 @@ try {
             $commands[4..($commands.Count-1)]
     }
     if ($Storage) { $commands=@('usbdevices','storageinit','usbdevices','storageinit','storageinfo','ls /boot','cat /boot/CONFIG.TXT','storagetest','usbdevices','storageinfo','cat /boot/SOURCE.TXT','uptime','cat /etc/board','pagetest','heaptest','heapinfo','fsinfo','echo usb-ring-monitor-ok','halt') }
+    if ($WorkerStorage) {
+        $commands=$commands[0..6]+@('usbcheck worker 0x2','smpstart','smpirq on','resinfo','meminfo',
+            'usbcheck worker 0x0','resinfo','meminfo','usbcheck worker 0x2','resinfo','meminfo',
+            'usbcheck worker 0x3','resinfo','meminfo','smpirq off','smpstop')+$commands[7..($commands.Count-1)]
+    }
     if ($BootWithKeyboard) { $commands=@('sdinfo','sdprobe','sdtest','sdscan','sdscan tail')+$commands[0..6]+@('usbports','usbidentify 1')+$commands[7..($commands.Count-1)] }
     if ($Hotplug) {
         $commands=@('usbports')+$commands[0..6]+@('usbports','usbkeytest 1','usbkeytest 2','qmp-mouse','usbidentify 2','qmp-remove','qmp-add','usbports',
@@ -133,6 +139,7 @@ try {
         }
         if ($line -eq 'wififiles') { Start-Sleep -Milliseconds 12000 }
         elseif ($workerTest -and $line -like "$probe *") { Start-Sleep -Milliseconds $(if ($WorkerDrain) { 3000 } else { 1400 }) }
+        elseif ($WorkerStorage -and $line -like 'usbcheck worker *') { Start-Sleep -Milliseconds 3500 }
         elseif ($line -eq 'keytest') { Start-Sleep -Seconds 2 }
         elseif ($line -eq 'saetest') { Start-Sleep -Seconds 20 }
         elseif ($line -eq 'p256test' -or $line -eq 'h2etest') { Start-Sleep -Seconds 12 }
@@ -152,6 +159,7 @@ try {
     if ($WorkerIrq) { $name=$name.Replace('ring','worker-irq') }
     if ($WorkerMsix) { $name=$name.Replace('ring','worker-msix') }
     if ($WorkerDrain) { $name=$name.Replace('ring','worker-drain') }
+    if ($WorkerStorage) { $name=$name.Replace('storage','worker-storage') }
     if ($Uncached) { $name+='-nc' }
     $text | Set-Content -Encoding ASCII (Join-Path $out "$name.log")
     $stderr.Result | Set-Content -Encoding ASCII (Join-Path $out "$name.stderr.log")
@@ -248,6 +256,27 @@ try {
             throw "USB storage inventory differs before and after reads; see $out/$name.log"
         }
         if ($text -match 'Storage attachment failed|FAT mount failed|Storage read test failed|fs:') { throw 'USB storage operation failed' }
+        if ($WorkerStorage) {
+            $refusal='USB storage worker unavailable. Check storageinit, MSI-X, secondary SGIs and worker affinity.'
+            $success='PASS: USB storage completions delivered on worker; polling and PCI/IRQ settings restored.'
+            foreach ($pattern in @($refusal,$success,'PASS: USB command/control ring reuse, device identity and sector zero unchanged; no disk writes.')) {
+                if ([regex]::Matches($text,[regex]::Escape($pattern)).Count -ne 2) { throw "$name missing two occurrences of '$pattern'" }
+            }
+            foreach ($cpu in @('0x2','0x3')) {
+                if ($text -notmatch "(?m)^USB storage worker cpu=$cpu irqs=606 events=606 errors=0\r?$") { throw "$name failed completion accounting on $cpu" }
+            }
+            $claims=[regex]::Matches($text,'(?m)^(?:owner=[^\r\n]+\r?\n)+Resource claims: \d+/16\r?$')
+            $pages=[regex]::Matches($text,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
+            foreach ($snapshots in @($claims,$pages)) {
+                if ($snapshots.Count -ne 4 -or @($snapshots | ForEach-Object Value | Select-Object -Unique).Count -ne 1) {
+                    throw "$name changed resource claims or page counts"
+                }
+            }
+            if (!$text.Contains('Secondary CPU stacks released.') -or $text.IndexOf($expected) -lt $text.LastIndexOf($success)) {
+                throw "$name did not stop workers and resume polled reads"
+            }
+            Write-Output "PASS: $name BOT and command/control events crossed ring wrap on two workers, with clean refusal and polling restored"
+        }
         if ($ConsoleKeyboard) {
             $expectedLines=@('USB keyboard console=active port=2','USB keyboard console=off',
                 'Framebuffer: firmware 320x192','mirror=on','App resources restored; monitor ready.')

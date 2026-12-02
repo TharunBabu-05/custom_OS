@@ -14,6 +14,9 @@ struct session {
     unsigned control_trbs;
     uint64_t transfer_wait;
     bool discarding_slot;
+#ifndef OUROS_PI5
+    bool worker_events;
+#endif
     uint64_t input,output,ep0,data; uint8_t slot;
 };
 struct completion { uint64_t address;uint32_t status,control;unsigned kind; };
@@ -27,16 +30,55 @@ static bool wr64(struct session *t,unsigned offset,uint64_t value)
 static void sync(struct session *t) { t->io->barrier(t->io->observer.context); }
 static bool map(struct session *t,const void *p,size_t n,uint64_t *dma)
 { return t->io->map_dma(t->io->observer.context,p,n,dma) && !(*dma&63) && n-1<=UINT64_MAX-*dma; }
+static bool read_event(struct session *t,unsigned cursor,struct xhci_trb *event)
+{
+    unsigned index=cursor%XHCI_RING_TRBS,cycle=1^((cursor/XHCI_RING_TRBS)&1);
+    const volatile struct xhci_trb *entry=&t->m->event[index];
+    uint32_t control=entry->control;
+    if ((control&1)!=cycle) { return false; }
+    sync(t);
+    *event=(struct xhci_trb){entry->parameter_lo,entry->parameter_hi,entry->status,control};
+    return true;
+}
+#ifndef OUROS_PI5
+enum { STORAGE_IRQ_QUEUE=8, CMD_RUN=1, CMD_RESET=2, CMD_IRQ=4,
+       STS_EVENT_IRQ=8, STS_UNUSABLE=1|(1u<<2)|(1u<<11)|(1u<<12),
+       IMAN_PENDING=1, IMAN_ENABLE=2, ERDP_BUSY=8 };
+/* The ISR owns head and cursor. The boot CPU owns tail and retains the
+ * command and transfer validation in event_for(). */
+static struct storage_irq_queue {
+    struct xhci_trb queue[STORAGE_IRQ_QUEUE];
+    unsigned head,tail,cursor;
+    bool failed;
+} storage_irq;
+static int take_worker_event(struct xhci_trb *event)
+{
+    if (__atomic_load_n(&storage_irq.failed,__ATOMIC_ACQUIRE)) { return -1; }
+    unsigned tail=__atomic_load_n(&storage_irq.tail,__ATOMIC_RELAXED);
+    if (tail==__atomic_load_n(&storage_irq.head,__ATOMIC_ACQUIRE)) { return 0; }
+    *event=storage_irq.queue[tail%STORAGE_IRQ_QUEUE];
+    __atomic_store_n(&storage_irq.tail,tail+1,__ATOMIC_RELEASE);
+    return 1;
+}
+#endif
 /* 0 = empty, 1 = consumed, -1 = acknowledgement failed. */
 static int take_event(struct session *t,struct completion *value)
 {
-    unsigned index=*t->event%XHCI_RING_TRBS,cycle=1^((*t->event/XHCI_RING_TRBS)&1);
-    volatile struct xhci_trb *e=&t->m->event[index];uint32_t control=e->control;
-    if ((control&1)!=cycle) { return 0; }
-    sync(t);
-    *value=(struct completion){(uint64_t)e->parameter_hi<<32|e->parameter_lo,e->status,control,(control>>10)&63};
+    struct xhci_trb entry;
+#ifndef OUROS_PI5
+    if (t->worker_events) {
+        int ready=take_worker_event(&entry);
+        if (ready<=0) { return ready; }
+    } else
+#endif
+    if (!read_event(t,*t->event,&entry)) { return 0; }
+    *value=(struct completion){(uint64_t)entry.parameter_hi<<32|entry.parameter_lo,
+                               entry.status,entry.control,(entry.control>>10)&63};
     t->s->last_event_type=value->kind;t->s->last_completion=value->status>>24;t->s->last_pointer=value->address;
     ++*t->event;
+#ifndef OUROS_PI5
+    if (t->worker_events) { return 1; }
+#endif
     return wr64(t,t->rt+0x38,(t->s->event_dma+(*t->event%XHCI_RING_TRBS)*16)|8) ? 1 : -1;
 }
 static enum xhci_test_result event_for(struct session *t,unsigned type,uint64_t pointer,unsigned endpoint,bool short_ok,uint32_t *result,uint32_t *transfer_status)
@@ -300,6 +342,106 @@ enum block_result xhci_storage_quiesce(void)
 {
     return !disk.t.s || disk.t.s->halted ? BLOCK_OK : stop_storage();
 }
+#ifndef OUROS_PI5
+static uint64_t storage_dequeue(const struct session *t,unsigned cursor)
+{
+    return t->s->event_dma+(cursor%XHCI_RING_TRBS)*sizeof(struct xhci_trb);
+}
+
+static bool storage_ring_idle(struct session *t,unsigned cursor)
+{
+    uint64_t expected=storage_dequeue(t,cursor);
+    uint32_t low,high;
+    struct xhci_trb entry;
+    return rd(t,t->rt+0x38,&low) && low==(uint32_t)expected &&
+        rd(t,t->rt+0x3c,&high) && high==(uint32_t)(expected>>32) &&
+        !read_event(t,cursor,&entry);
+}
+
+bool xhci_storage_irq_prepare(uintptr_t base)
+{
+    struct session *t=&disk.t;
+    uint32_t command,status,iman;
+    if (!disk.online || !disk.bot.ready || disk.keyboard_blocked || keyboard.enabled || keyboard.slot || t->worker_events ||
+        (uintptr_t)t->io->observer.context!=base || (t->s->event_dma&4095) ||
+        !rd(t,t->op,&command) || (command&(CMD_RUN|CMD_RESET|CMD_IRQ))!=CMD_RUN ||
+        !rd(t,t->op+4,&status) || (status&STS_UNUSABLE) ||
+        !rd(t,t->rt+0x20,&iman) || (iman&IMAN_ENABLE) ||
+        !storage_ring_idle(t,disk.events)) { return false; }
+    storage_irq=(struct storage_irq_queue){.cursor=disk.events};
+    return true;
+}
+
+bool xhci_storage_irq_enable(void)
+{
+    struct session *t=&disk.t;
+    uint32_t command,iman,status;
+    t->worker_events=true;
+    return rd(t,t->op,&command) && wr(t,t->op+4,STS_EVENT_IRQ) &&
+        wr(t,t->rt+0x20,IMAN_ENABLE|IMAN_PENDING) &&
+        rd(t,t->rt+0x20,&iman) && (iman&(IMAN_ENABLE|IMAN_PENDING))==IMAN_ENABLE &&
+        rd(t,t->op+4,&status) && !(status&(STS_EVENT_IRQ|STS_UNUSABLE)) &&
+        wr(t,t->op,command|CMD_IRQ) && rd(t,t->op,&command) && (command&CMD_IRQ);
+}
+
+bool xhci_storage_irq_disable(void)
+{
+    struct session *t=&disk.t;
+    uint32_t command,iman;
+    if (!t->worker_events) { return true; }
+    bool global=rd(t,t->op,&command) && wr(t,t->op,command&~CMD_IRQ) &&
+        rd(t,t->op,&command) && !(command&CMD_IRQ);
+    bool local=wr(t,t->rt+0x20,IMAN_PENDING) && rd(t,t->rt+0x20,&iman) &&
+        !(iman&(IMAN_ENABLE|IMAN_PENDING));
+    return global && local;
+}
+
+/* Called after the worker route is unbound. */
+bool xhci_storage_irq_finish(unsigned *events)
+{
+    struct session *t=&disk.t;
+    uint32_t command,iman;
+    *events=storage_irq.tail;
+    if (!t->worker_events) { return true; }
+    t->worker_events=false;
+    return !storage_irq.failed && storage_irq.head==storage_irq.tail &&
+        storage_irq.cursor==disk.events && rd(t,t->op,&command) && !(command&CMD_IRQ) &&
+        rd(t,t->rt+0x20,&iman) && !(iman&(IMAN_ENABLE|IMAN_PENDING)) && storage_ring_idle(t,disk.events);
+}
+
+bool xhci_storage_irq_ack(void *unused)
+{
+    (void)unused;
+    struct session *t=&disk.t;
+    uint32_t status,iman,erdp;
+    if (!rd(t,t->op+4,&status) || !(status&STS_EVENT_IRQ) || (status&STS_UNUSABLE) ||
+        !rd(t,t->rt+0x20,&iman) || !(iman&IMAN_ENABLE) ||
+        !rd(t,t->rt+0x38,&erdp) || !(erdp&ERDP_BUSY) ||
+        (erdp&~15u)!=(uint32_t)storage_dequeue(t,storage_irq.cursor)) { goto fail; }
+    unsigned head=__atomic_load_n(&storage_irq.head,__ATOMIC_RELAXED);
+    unsigned tail=__atomic_load_n(&storage_irq.tail,__ATOMIC_ACQUIRE);
+    unsigned cursor=storage_irq.cursor,ready=0;
+    struct xhci_trb entry;
+    while (read_event(t,cursor,&entry)) {
+        if (head+ready-tail==STORAGE_IRQ_QUEUE) { goto fail; }
+        storage_irq.queue[(head+ready)%STORAGE_IRQ_QUEUE]=entry;
+        ++cursor;++ready;
+    }
+    uint32_t next=(uint32_t)storage_dequeue(t,cursor);
+    /* The aligned event ring stays within one 4 KiB page. Only the low
+     * pointer changes. The same write clears EHB and can notify more work. */
+    if (!ready || !wr(t,t->op+4,STS_EVENT_IRQ) ||
+        ((iman&IMAN_PENDING) && !wr(t,t->rt+0x20,IMAN_ENABLE|IMAN_PENDING)) ||
+        !wr(t,t->rt+0x38,next|ERDP_BUSY) || !rd(t,t->rt+0x38,&erdp) ||
+        (erdp&~15u)!=next) { goto fail; }
+    storage_irq.cursor=cursor;
+    __atomic_store_n(&storage_irq.head,head+ready,__ATOMIC_RELEASE);
+    return true;
+fail:
+    __atomic_store_n(&storage_irq.failed,true,__ATOMIC_RELEASE);
+    return false;
+}
+#endif
 static enum block_result bulk(void *context,bool input,void *data,unsigned length,unsigned *actual)
 {
     (void)context; if (!disk.online) { return BLOCK_NOT_READY; }

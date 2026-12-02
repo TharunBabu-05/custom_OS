@@ -92,6 +92,14 @@ void pi5_usb_accessory(uintptr_t dtb,uintptr_t uart,unsigned host,const struct x
 struct usb_boot_keyboard { uint8_t interface,endpoint,interval; uint16_t packet; };
 bool usb_find_boot_keyboard(const unsigned char *,size_t,struct usb_boot_keyboard *);
 bool xhci_storage_check(void);
+#ifndef OUROS_PI5
+bool xhci_storage_irq_prepare(uintptr_t controller);
+bool xhci_storage_irq_enable(void);
+bool xhci_storage_irq_disable(void);
+bool xhci_storage_irq_finish(unsigned *events);
+bool xhci_storage_irq_ack(void *context);
+void platform_usb_storage_irq_check(uintptr_t dtb,const char *affinity);
+#endif
 enum block_result xhci_storage_quiesce(void);
 bool usb_parse_device(const unsigned char *data,size_t length,struct usb_device_info *info);
 bool usb_parse_configuration(const unsigned char *data,size_t length,struct usb_device_info *info);

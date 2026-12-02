@@ -68,6 +68,63 @@ static void seed(struct model *m,bool input,bool wrap)
     disk.out=(struct pipe){.ring=memory.bulk_out,.dma=address(memory.bulk_out),.endpoint=4,.cycle=1,.index=!input && wrap ? 254 : 0};
     disk.cbw=address(memory.cbw);disk.csw=address(memory.csw);
 }
+struct irq_registers { uint32_t command,status,iman,erdp; bool stuck_dequeue; };
+static bool irq_read_reg(void *ctx,uint32_t offset,uint32_t *value)
+{
+    const struct irq_registers *m=ctx;
+    switch (offset) {
+    case 0x40: *value=m->command;return true;
+    case 0x44: *value=m->status;return true;
+    case 0x2020: *value=m->iman;return true;
+    case 0x2038: *value=m->erdp;return true;
+    case 0x203c: *value=(uint32_t)(state.event_dma>>32);return true;
+    default: return false;
+    }
+}
+static bool irq_write_reg(void *ctx,uint32_t offset,uint32_t value)
+{
+    struct irq_registers *m=ctx;
+    switch (offset) {
+    case 0x40: m->command=value;return true;
+    case 0x44: m->status&=~value;return true;
+    case 0x2020: m->iman=(value&IMAN_ENABLE)|(m->iman&IMAN_PENDING&~value);return true;
+    case 0x2038: if (!m->stuck_dequeue) { m->erdp=value&~ERDP_BUSY; } return true;
+    default: return false;
+    }
+}
+static void worker_events(void)
+{
+    for (unsigned overflow=0;overflow<2;++overflow) {
+        unsigned count=overflow ? STORAGE_IRQ_QUEUE+1 : 2;
+        struct model m;seed(&m,true,false);
+        m.produced=disk.events=XHCI_RING_TRBS-1;
+        for (unsigned i=0;i<disk.events;++i) { memory.event[i].control=1; }
+        struct irq_registers registers={.command=CMD_RUN,.erdp=(uint32_t)storage_dequeue(&disk.t,disk.events)};
+        disk.io.observer.context=&registers;disk.io.observer.read32=irq_read_reg;disk.io.write32=irq_write_reg;
+        disk.bot.ready=true;
+        assert(xhci_storage_irq_prepare((uintptr_t)&registers) && xhci_storage_irq_enable());
+        for (unsigned i=0;i<count;++i) { emit(&m,0x1000+i*16,33,0,1); }
+        registers.status=STS_EVENT_IRQ;registers.erdp|=ERDP_BUSY;
+        struct completion event;
+        if (overflow) {
+            assert(!xhci_storage_irq_ack(NULL) && take_event(&disk.t,&event)==-1);
+            assert(registers.erdp&ERDP_BUSY);
+        } else {
+            assert(xhci_storage_irq_ack(NULL) && !(registers.erdp&ERDP_BUSY));
+            for (unsigned i=0;i<count;++i) {
+                assert(take_event(&disk.t,&event)==1 && event.address==0x1000+i*16 && event.kind==33);
+            }
+            assert(take_event(&disk.t,&event)==0);
+            emit(&m,0x2000,33,0,1);
+            registers.status=STS_EVENT_IRQ;registers.erdp|=ERDP_BUSY;registers.stuck_dequeue=true;
+            assert(!xhci_storage_irq_ack(NULL) && take_event(&disk.t,&event)==-1);
+        }
+        unsigned consumed;
+        assert(xhci_storage_irq_disable() && !xhci_storage_irq_finish(&consumed));
+        assert(consumed==(overflow ? 0 : count));
+    }
+    puts("PASS: storage worker copies ordered bursts across wrap, rejects a full queue and detects an unacknowledged dequeue.");
+}
 int main(void)
 {
     for (unsigned input=0;input<2;++input) { for (unsigned wrap=0;wrap<2;++wrap) {
@@ -87,5 +144,6 @@ int main(void)
     }
     struct model m;seed(&m,true,false);disk.online=false;assert(clear_halt(NULL,true)==BLOCK_NOT_READY && !m.step);
     puts("PASS: production xHCI matched STALL stays online; Reset Endpoint -> exact CLEAR_FEATURE endpoint/index -> Set Dequeue with correct cycle/wrap; next transfer succeeds; reset/control/mismatched/timeout failures halt and recovery is bounded");
+    worker_events();
     return 0;
 }

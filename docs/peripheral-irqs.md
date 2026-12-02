@@ -120,9 +120,23 @@ rings each wrap once, exercising their separate cycle states.
 The QEMU suite checks a UART route conflict, all 260 interrupts, both
 wraps, controller halt and restored PCI, IRQ and DMA claims. The host model
 refuses attached devices, unsolicited completions, stale cycle bits, wrong
-command pointers and unsuccessful dequeue writes. The test covers the
-diagnostic command ring. USB storage completion ownership still needs its
-own integration and verification.
+command pointers and unsuccessful dequeue writes.
+
+## QEMU USB storage worker check
+
+With QEMU USB storage mounted and secondary SGIs enabled, `usbcheck worker
+0x2` runs the existing read-only storage check through MSI-X. The worker
+copies completion TRBs into a bounded queue and advances the hardware event
+ring. The boot CPU consumes the copies and matches command and transfer
+completions, including USB mass-storage BOT responses. Each check reads
+sector zero before and after 300 descriptor and No-op pairs. Teardown restores
+the PCI configuration and interrupt route. The mounted disk resumes polling
+after the queue and ring cursors agree.
+
+The `-Storage -WorkerStorage` cases of `scripts/test-usb-qemu.ps1` check two
+worker affinities, route refusal, ring wrap, restored IRQ and page claims,
+and a subsequent polled 512-sector read. The suite also verifies the whole
+disk image hash. This mode is scoped to QEMU virt. RP1 storage uses polling.
 
 ## RP1 MSI doorbell window
 
