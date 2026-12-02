@@ -5,7 +5,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
       [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
-      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues)
+      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -340,7 +340,7 @@ if ($TerminalTools) {
 }
 if ($FpSimd) {
     # Three FPCHK processes share the boot CPU with timer preemption; four
-    # more migrate across the boot CPU and three workers under appmulti.
+    # more run on the boot CPU and three workers under appmulti.
     $disk=Join-Path $ProjectRoot "build/usb-tests/fpsimd-$([guid]::NewGuid().ToString('N')).img"
     Copy-Item -LiteralPath $source -Destination $disk
     $pass='PASS: FP/SIMD fresh zero state, V0-V31 and FPCR preserved'
@@ -636,6 +636,43 @@ if ($CoreVmSmp) {
                 $log -notmatch 'path=/boot/FAULT\.ELF state=faulted code=125' -or
                 $log -notmatch 'preemptions=[1-9][0-9]*' -or $log -notmatch 'overlapping_pairs=[1-9][0-9]*' -or
                 (Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw "$name concurrency, fault isolation or disk differs" }
+        } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
+    }
+    return
+}
+if ($RunQueues) {
+    $mixed='appmulti -t 2 SPIN.ELF SPIN.ELF SPIN.ELF FAULT.ELF SPIN.ELF HELLO.ELF SPIN.ELF HELLO.ELF'
+    foreach ($cache in @('nc','wb-user')) {
+        $name="run-queues-$cache"
+        $disk=Join-Path $ProjectRoot "build/usb-tests/$name-$([guid]::NewGuid().ToString('N')).img"
+        Copy-Item -LiteralPath $source -Destination $disk
+        try {
+            Session $disk $name 'cortex-a76' 'on' @(
+                'exit',@{Text='smpstart';Delay=1200},'smpirq on','cd /boot',
+                @{Text=$mixed;Delay=3400},'cd /','appsmpshell',
+                @{Text='source -e /boot/PROCS35.OSH';Delay=6500},
+                @{Text='run /boot/FORKCHK.ELF';Delay=1300},'exit','waitinfo',
+                'smpirq off','smppark 0x2','smpirq on','cd /boot',
+                @{Text='appmulti HELLO.ELF SPIN.ELF SPIN.ELF';Delay=3200},'cd /',
+                'smpirq off','smpstop','fileinfo','storagetest','datacheck','pwd','halt'
+            ) @('Multicore EL0 workers=3 peak=4','Secondary CPUs parked=1',
+                'Multicore EL0 workers=2 peak=3','Secondary CPU stacks released.',
+                'PASS: seven-stage binary pipeline, process inventory and four-job control.',
+                'PASS: fork context, private heap and stack, file inheritance and failure cleanup.',
+                'Timed waits: foreground=0 services=0','Open files: 0/16',
+                'PASS: read-only storage','matches_mounted=yes'
+            ) 4 "ouros.startup=shell ouros.cache=$cache" $false $false $false 4 $false 23
+            $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+            $reports=[regex]::Matches($log,'Run queues lanes=0x([a-f0-9]+) steals=(\d+) migrations=(\d+) worker_only_rounds=(\d+) dispatches=(\d+)/(\d+)/(\d+)/(\d+)')
+            if ($reports.Count -ne 3 -or $reports[0].Groups[1].Value -notmatch '^0*f$' -or
+                ![int]$reports[0].Groups[2].Value -or ![int]$reports[0].Groups[3].Value -or
+                $reports[2].Groups[1].Value -notmatch '^0*b$' -or ![int]$reports[2].Groups[4].Value -or
+                ![int]$reports[2].Groups[5].Value -or ![int]$reports[2].Groups[6].Value -or
+                [int]$reports[2].Groups[7].Value -or ![int]$reports[2].Groups[8].Value -or
+                [regex]::Matches($log,'path=/boot/SPIN\.ELF state=timeout code=124').Count -ne 7 -or
+                [regex]::Matches($log,'path=/boot/FAULT\.ELF state=faulted code=125').Count -ne 1 -or
+                [regex]::Matches($log,'path=/boot/HELLO\.ELF state=exited code=0').Count -ne 3 -or
+                (Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw "$name balance, topology, retirement or disk results differ" }
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     }
     return

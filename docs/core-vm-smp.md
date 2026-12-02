@@ -74,13 +74,24 @@ and failed copy-on-write transitions.
 ## Current scheduler
 
 With routed secondary workers online, normal foreground launches and the
-shell use a shared ready queue across the boot CPU and up to three secondary
-CPUs. Ready services participate in those rounds. A periodic timer drives
-preemption on the boot CPU. Secondary CPUs use one-shot local deadlines.
-Workers and the boot CPU return to kernel mappings before the boot CPU
-handles brokered traps and syscalls.
-Each process appears at most once per round. When there are no routed
-workers, the normal launch path uses the existing boot-CPU scheduler.
+shell use one runnable FIFO per CPU. Ready services participate in those
+rounds. A new task joins the shortest eligible queue. A returning task
+prefers its last CPU and rejoins the tail. Each CPU takes its own queue's
+head first. An idle CPU can then take the oldest task from the longest
+remaining queue. Parked workers have no queue in a new session.
+
+The boot CPU owns all queue changes. Dispatch removes the task before
+publishing the slice. Workers return to kernel mappings before the boot
+CPU handles traps and requeues runnable tasks. Tasks that block join
+again on wakeup. Cancellation and teardown remove any queued entry before
+the process slot is reused. A round with work on secondary CPUs can run
+while the boot CPU coordinates in EL1. Sessions without a routed worker
+use the boot-CPU scheduler.
+
+`Run queues` reports the active lane mask, steals, migrations, worker-only
+rounds and dispatch totals in boot/worker order. The `RunQueues` QEMU
+suite checks balancing after a fault and exits, pipeline and job cleanup,
+slot reuse and dispatch around a parked worker.
 
 The kernel reports both assigned `peak` and `measured_peak`, the maximum
 number of slices with at least one millisecond of simultaneous execution.
@@ -192,8 +203,8 @@ quantum. Workers return their integer registers, stack pointer and thread
 pointer, then restore the canonical root before the boot CPU processes the
 traps. Brokered syscalls, driver operations and EL0 mapping changes remain
 serialized on the boot CPU. `appsmpshell` uses the same scheduler for
-interactive jobs and pipelines. Supervised services run on the boot CPU
-between worker rounds.
+interactive jobs and pipelines. Supervised services can join foreground
+rounds. The monitor runs them on the boot CPU between foreground sessions.
 
 The kernel heap has its own worker-safe lock. It takes the PMM lock only
 when acquiring or releasing backing pages. `smpmem` exercises allocation,

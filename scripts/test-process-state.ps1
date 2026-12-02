@@ -4,7 +4,7 @@ param([string]$HostCompiler='C:/msys64/mingw64/bin/gcc.exe')
 Push-Location $ProjectRoot
 try {
     New-Item -ItemType Directory -Force build/app-tests | Out-Null
-    # Process lifecycle history ring, deadline queues and timer objects.
+    # Process lifecycle history ring, scheduler queues and timer objects.
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/process_events_host.c kernel/process/process_events.c -o build/app-tests/test-process-events.exe
     if ($LASTEXITCODE -ne 0) { throw 'Process event test compilation failed' }
     & ./build/app-tests/test-process-events.exe
@@ -13,6 +13,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Deadline queue test compilation failed' }
     & ./build/app-tests/test-deadline-queue.exe
     if ($LASTEXITCODE -ne 0) { throw 'Deadline queue tests failed' }
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/run_queue_host.c kernel/scheduler/run_queue.c -o build/app-tests/test-run-queue.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Run queue test compilation failed' }
+    & ./build/app-tests/test-run-queue.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Run queue tests failed' }
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/user_timers_host.c kernel/process/user_timers.c kernel/scheduler/deadline_queue.c -o build/app-tests/test-user-timers.exe
     if ($LASTEXITCODE -ne 0) { throw 'User timer test compilation failed' }
     & ./build/app-tests/test-user-timers.exe

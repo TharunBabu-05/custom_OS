@@ -65,10 +65,10 @@ static inline uint64_t smp_slice_deadline(const struct smp_user_slice *slice,uin
     uint64_t end=begin+slice->quantum;
     return slice->deadline && slice->deadline<end ? slice->deadline : end;
 }
-/* Preflight routed workers, then run one frame per worker. Every worker
- * returns to the kernel root before the boot CPU services brokered traps. */
-unsigned smp_user_workers(void);
-void smp_user_round(struct smp_user_slice *,unsigned workers,uint64_t kernel_root,
+/* Return the preflighted worker count and worker-slot mask. Round frames
+ * follow the selected worker slots in ascending order. The boot lane is optional. */
+unsigned smp_user_workers(unsigned *mask);
+void smp_user_round(struct smp_user_slice *,unsigned worker_mask,uint64_t kernel_root,
                     void (*run_boot)(void *),void *context);
 void smp_user_kick(void);
 #endif

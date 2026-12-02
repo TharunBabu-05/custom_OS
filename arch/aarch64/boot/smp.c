@@ -71,7 +71,6 @@ static const struct gic_state *ipi_controller;
 static uint8_t ipi_source;
 static uint64_t ipi_sequence;
 static bool ipi_blocked;
-static unsigned user_mask;
 static uint64_t user_sequence;
 static unsigned user_pending;
 static uint64_t user_request,user_retry,user_timer_grace;
@@ -792,18 +791,19 @@ bool smp_spi_unbind(unsigned worker)
     return true;
 }
 
-unsigned smp_user_workers(void)
+unsigned smp_user_workers(unsigned *routed)
 {
-    user_mask=0;
+    *routed=0;
     if (batch_mask || ipi_blocked || !ipi_controller) { return 0; }
-    unsigned mask=online_mask(),count=0,replies;
+    unsigned mask=online_mask(),usable=0,count=0,replies;
     for (unsigned i=0;i<worker_count;++i) {
         struct smp_worker *w=&smp_workers[i];
         if ((mask&(1u<<i)) && target_mask(acquire(&w->irq_state)) && stack_intact(w)) {
-            user_mask|=1u<<i;++count;
+            usable|=1u<<i;++count;
         }
     }
-    if (!count || !ipi_exchange(user_mask,IPI_PING,&replies) || replies!=count) { user_mask=0;return 0; }
+    if (!count || !ipi_exchange(usable,IPI_PING,&replies) || replies!=count) { return 0; }
+    *routed=usable;
     return count;
 }
 
@@ -828,13 +828,13 @@ void smp_user_kick(void)
     if (targets) { (void)gic_sgi_send(ipi_controller,targets);user_retry=now+timer_frequency()/500+1; }
 }
 
-void smp_user_round(struct smp_user_slice *slices,unsigned count,uint64_t kernel_root,
+void smp_user_round(struct smp_user_slice *slices,unsigned worker_mask,uint64_t kernel_root,
                     void (*run_boot)(void *),void *context)
 {
     unsigned index=0,pending=0;
     uint64_t request=USER_BIT|(++user_sequence&(USER_BIT-1));
-    for (unsigned i=0;i<worker_count && index<count;++i) {
-        if (!(user_mask&(1u<<i))) { continue; }
+    for (unsigned i=0;i<worker_count;++i) {
+        if (!(worker_mask&(1u<<i))) { continue; }
         user_jobs[i].slice=&slices[index++];
         user_jobs[i].kernel_root=kernel_root;
         publish(&user_jobs[i].interrupt,0);
@@ -847,7 +847,7 @@ void smp_user_round(struct smp_user_slice *slices,unsigned count,uint64_t kernel
     user_timer_grace=hz/50+1;
     user_request=request;user_pending=pending;user_retry=start;
     wake_workers();
-    run_boot(context);
+    if (run_boot) { run_boot(context); }
     while (pending) {
         smp_user_kick();
         for (unsigned i=0;i<worker_count;++i) {
