@@ -195,6 +195,11 @@ static inline int64_t uos_signal_send(uint64_t child,unsigned signal)
 { return uos_call2(UOS_SYS_SIGNAL_SEND,child,signal); }
 static inline int64_t uos_signal_wait(unsigned wait_ms)
 { return uos_call2(UOS_SYS_SIGNAL_WAIT,wait_ms,0); }
+/* Wait on an aligned 32-bit shared word, or wake up to count of its waiters. */
+static inline int64_t uos_word_wait(const volatile uint32_t *word,uint32_t expected,unsigned timeout_ms)
+{ return uos_call4(UOS_SYS_WORD_WAIT,(uintptr_t)word,expected,timeout_ms,0); }
+static inline int64_t uos_word_wake(volatile uint32_t *word,unsigned count)
+{ return uos_call2(UOS_SYS_WORD_WAKE,(uintptr_t)word,count); }
 static inline int64_t uos_child_fault(uint64_t child,struct uos_fault_info *out)
 { return uos_call2(UOS_SYS_CHILD_FAULT,child,(uintptr_t)out); }
 /* Query self with PID zero, or query a direct child until it is collected. */

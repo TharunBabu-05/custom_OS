@@ -114,6 +114,13 @@ static void files(void)
     assert(user_vm_map(&vm,root,c,7,rw,UOS_MAP_PRIVATE,1,1,PAGE_SIZE,true)==(int64_t)c);
     assert(user_vm_map(&vm,root,c+PAGE_SIZE,7,rw,UOS_MAP_SHARED,1,1,PAGE_SIZE,false)==UOS_EACCES);
     assert(pins==3 && !live);
+    struct shared_word first,alias_word;
+    assert(user_vm_shared_word(&vm,a,true,&first) && first.object==file && first.offset==PAGE_SIZE);
+    assert(user_vm_shared_word(&vm,b,false,&alias_word) && alias_word.object==first.object &&
+           alias_word.offset==first.offset);
+    assert(!user_vm_shared_word(&vm,b,true,&alias_word) && !user_vm_shared_word(&vm,c,false,&alias_word));
+    assert(!user_vm_shared_word(&vm,a+1,false,&alias_word) && !user_vm_shared_word(&vm,a+4,false,&alias_word));
+    assert(!live);
     fail_read=true;
     assert(user_vm_fault(&vm,root,1,a,true,3)==USER_VM_FAULT_DENIED);
     assert(pins==3 && !live && !root[ROOT_INDEX]);
@@ -149,10 +156,13 @@ static void files(void)
     assert(user_vm_owned_pages(spaces,2)==7 && user_vm_owned_pages(spaces,2)==7);
     assert(user_vm_restrict(&vm,1) && !user_vm_access(&vm,a,true));
     assert(user_vm_protect(&vm,1,b,7,rw)==UOS_EACCES);
+    assert(!user_vm_shared_word(&vm,a,true,&alias_word));
+    assert(!user_vm_protect(&vm,1,b,7,0) && !user_vm_shared_word(&vm,b,false,&alias_word));
     assert(!user_vm_unmap(&child,child_root,2,a,3*PAGE_SIZE) && !child_root[ROOT_INDEX]);
     fail_write=true;
     assert(!user_vm_unmap(&vm,root,1,a,3*PAGE_SIZE) && !root[ROOT_INDEX]);
     assert(!live && !objects && !pins);
+    assert(!user_vm_shared_word(&vm,a,false,&alias_word));
     puts("PASS: file alias identity, private CoW across fork, failed writeback retains mapping, rights and pin cleanup.");
 }
 

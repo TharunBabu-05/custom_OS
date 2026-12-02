@@ -17,6 +17,9 @@ struct user_vm_space {
 bool user_vm_install(const struct user_vm_space *,uint64_t root[512]);
 bool user_vm_access(const struct user_vm_space *,uint64_t address,bool write);
 bool user_vm_lookup(const struct user_vm_space *,uint64_t address,struct user_translation *);
+struct shared_word { const void *object;uint64_t offset; };
+bool user_vm_shared_word(const struct user_vm_space *,uint64_t address,bool write,
+                         struct shared_word *);
 int64_t user_vm_map(struct user_vm_space *,uint64_t *root,uint64_t address,uint64_t bytes,
                     uint64_t protection,uint64_t flags,uint64_t owner,uint64_t handle,uint64_t offset,bool allow_write);
 enum user_vm_fault_result { USER_VM_FAULT_DENIED,USER_VM_FAULT_OK,USER_VM_FAULT_NO_PAGES };

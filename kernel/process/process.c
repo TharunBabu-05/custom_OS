@@ -42,7 +42,7 @@ static union {
 } process_io __attribute__((section(".bss.cpu_only")));
 static unsigned char profile_bytes[APP_PROFILE_BYTES];
 enum status { UNUSED,READY,SLEEPING,INPUT_WAIT,CHILD_WAIT,PIPE_READ_WAIT,PIPE_WRITE_WAIT,UDP_WAIT,
-              IPC_SEND_WAIT,IPC_RECV_WAIT,IPC_ACCEPT_WAIT,SIGNAL_WAIT,EVENT_WAIT,EXITED,FAULTED,TIMED_OUT,CANCELLED,OOM_KILLED };
+              IPC_SEND_WAIT,IPC_RECV_WAIT,IPC_ACCEPT_WAIT,SIGNAL_WAIT,EVENT_WAIT,WORD_WAIT,EXITED,FAULTED,TIMED_OUT,CANCELLED,OOM_KILLED };
 struct ipc_entry { struct uos_message message;uint64_t link; };
 enum descriptor_kind {
     FD_CLOSED,FD_FILE,FD_INPUT,FD_OUTPUT,FD_CONSOLE,FD_UDP,FD_TCP,FD_TCP_LISTENER,FD_TIMER,
@@ -84,8 +84,11 @@ struct process {
     bool pipe_legacy;
     uint64_t udp_handle,udp_address;size_t udp_capacity;
     struct ipc_entry inbox[UOS_IPC_DEPTH];
-    /* A process can block on a send or a wait set, one at a time. */
-    union { struct uos_message outgoing;struct uos_event events[UOS_EVENT_MAX]; } wait_data;
+    union {
+        struct uos_message outgoing;
+        struct uos_event events[UOS_EVENT_MAX];
+        struct shared_word word;
+    } wait_data;
     uint64_t ipc_peer,wait_address,ipc_image,ipc_wait_link;
     unsigned inbox_count,event_count,stop_signal;
     unsigned pending_signals;
@@ -849,6 +852,7 @@ static unsigned public_state(const struct process *p)
     case IPC_SEND_WAIT:return UOS_PROCESS_IPC_SEND;
     case IPC_RECV_WAIT:case IPC_ACCEPT_WAIT:case EVENT_WAIT:return UOS_PROCESS_IPC_RECV;
     case SIGNAL_WAIT:return UOS_PROCESS_SIGNAL_WAIT;
+    case WORD_WAIT:return UOS_PROCESS_WORD_WAIT;
     case FAULTED:return UOS_PROCESS_FAULTED;case TIMED_OUT:return UOS_PROCESS_TIMEOUT;
     case CANCELLED:case OOM_KILLED:return UOS_PROCESS_CANCELLED;default:return 0;
     }
@@ -2079,7 +2083,7 @@ static void post_signal(struct process *p,unsigned signal)
     p->pending_signals|=1u<<signal;
     /* An event wait samples pending signals together with its sources. */
     if (p->status==IPC_SEND_WAIT || p->status==IPC_RECV_WAIT || p->status==IPC_ACCEPT_WAIT || p->status==UDP_WAIT ||
-        p->status==SLEEPING || p->status==INPUT_WAIT) {
+        p->status==SLEEPING || p->status==INPUT_WAIT || p->status==WORD_WAIT) {
         if (p->status==INPUT_WAIT && foreground_slot(p)==terminal_owner()) { input_clear(); }
         wait_complete(p,UOS_EINTR);
     }
@@ -2264,7 +2268,7 @@ static void expire_waits(struct deadline_queue *queue,uint64_t now)
             break;
         case UDP_WAIT:udp_complete(p,UOS_ETIMEDOUT);break;
         case EVENT_WAIT:event_refresh(p,now,true);break;
-        case IPC_SEND_WAIT:case IPC_RECV_WAIT:case IPC_ACCEPT_WAIT:case SIGNAL_WAIT:
+        case IPC_SEND_WAIT:case IPC_RECV_WAIT:case IPC_ACCEPT_WAIT:case SIGNAL_WAIT:case WORD_WAIT:
             wait_complete(p,UOS_ETIMEDOUT);break;
         default:child_cleanup_failed=true;break;
         }
@@ -3451,6 +3455,62 @@ fail:
 }
 static uint64_t region_address(const struct vm_region *region)
 { return USER_VM_BASE+(uint64_t)(region-regions)*USER_VM_REGION_PAGES*4096; }
+static bool shared_word_at(struct process *p,uint64_t address,bool write,struct shared_word *word)
+{
+    if (address%sizeof(uint32_t)) { return false; }
+    if (user_mmap_address(address)) { return user_vm_shared_word(&p->vm,address,write,word); }
+    if (!user_vm_address(address)) { return false; }
+    const struct vm_region *region=&regions[(address-USER_VM_BASE)/(USER_VM_REGION_PAGES*PAGE_SIZE)];
+    uint64_t offset=address-region_address(region);
+    if (!region->token || region->file_backed || region->demand ||
+        offset>=region->bytes || sizeof(uint32_t)>region->bytes-offset ||
+        (region->creator!=p->owner && !(region->peer==p->owner && region->peer_mapped))) { return false; }
+    struct user_translation mapping;
+    if (!user_mmu_lookup(&p->tables,address,&mapping) || (write && mapping.kind!=USER_PAGE_RW)) { return false; }
+    *word=(struct shared_word){region,offset};
+    return true;
+}
+static int64_t word_wake(const struct shared_word *word,unsigned count)
+{
+    unsigned woken=0;
+    uint64_t now=timer_ticks();
+    /* Publish stores preceding this syscall before making the waiters ready. */
+    __atomic_thread_fence(__ATOMIC_ACQ_REL);
+    for (unsigned i=0;i<scheduled_slots() && woken<count;++i) {
+        struct process *peer=task_at(i);
+        if (!live(peer) || peer->status!=WORD_WAIT || peer->wait_data.word.object!=word->object ||
+            peer->wait_data.word.offset!=word->offset) { continue; }
+        if (peer->wake.at<=now) { wait_complete(peer,UOS_ETIMEDOUT);continue; }
+        wait_complete(peer,0);
+        ++woken;
+    }
+    return woken;
+}
+static int64_t word_call(struct process *p,const struct exception_frame *f)
+{
+    uint64_t address=f->x[0],value=f->x[1],timeout=f->x[2];
+    bool wake=f->x[8]==UOS_SYS_WORD_WAKE;
+    if (value>UINT32_MAX || (!wake && timeout>UOS_WAIT_MAX_MS)) { return UOS_ERROR; }
+    struct shared_word word;
+    if (!shared_word_at(p,address,wake,&word)) { return UOS_EFAULT; }
+    if (wake) { return word_wake(&word,(unsigned)value); }
+
+    struct user_translation mapping;
+    if (!user_range(p,address,sizeof(uint32_t),false) || !process_translation(p,address,&mapping)) { return UOS_EFAULT; }
+    /* The boot CPU serializes compare/enqueue with every wake and revoke,
+     * including the syscalls brokered by secondary CPUs. */
+    const uint32_t *backing=(const uint32_t *)(uintptr_t)mapping.physical;
+    uint32_t observed;
+    /* Handoff runs on Armv8.0 as well as CPUs with RCpc acquire loads. */
+    __asm__ volatile("ldar %w0, %1" : "=r"(observed) : "Q"(*backing) : "memory");
+    if (observed!=(uint32_t)value) { return UOS_EAGAIN; }
+    if (p->pending_signals) { return UOS_EINTR; }
+    if (!timeout) { return UOS_ETIMEDOUT; }
+    if (!wait_arm(p,WORD_WAIT,wait_until(timeout))) { return UOS_ERROR; }
+    p->wait_data.word=word;
+    ++p->sleeps;
+    return 0;
+}
 static const struct vm_region *vm_demand_at(const struct process *p,uint64_t address)
 {
     if (address<USER_VM_BASE) { return NULL; }
@@ -3711,6 +3771,9 @@ static int64_t vm_call(struct process *p,struct exception_frame *f)
         if (region->peer_mapped) {
             struct process *mapped=owned_child((region->peer&~(1ULL<<63))+1);
             if (!mapped || !vm_change(mapped,region,true,USER_PAGE_RO)) { return UOS_ERROR; }
+            if (mapped->status==WORD_WAIT && mapped->wait_data.word.object==region) {
+                wait_complete(mapped,UOS_EFAULT);
+            }
         }
         (void)vm_release(region,region->peer);
         return 0;
@@ -4120,6 +4183,10 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
         }
         if (f->x[8]>=UOS_SYS_MMAP && f->x[8]<=UOS_SYS_MSYNC) {
             f->x[0]=(uint64_t)general_vm_call(p,f);return true;
+        }
+        if (f->x[8]==UOS_SYS_WORD_WAIT || f->x[8]==UOS_SYS_WORD_WAKE) {
+            f->x[0]=(uint64_t)word_call(p,f);
+            return p->status==READY || schedule(f,false);
         }
         if (f->x[8]==UOS_SYS_EXEC) {
             int64_t result=replace_image(p,f->x[0],f);

@@ -99,6 +99,18 @@ bool user_vm_access(const struct user_vm_space *vm,uint64_t address,bool write)
     return area && (area->protection&(write ? UOS_WRITE : UOS_READ));
 }
 
+bool user_vm_shared_word(const struct user_vm_space *vm,uint64_t address,bool write,
+                         struct shared_word *word)
+{
+    if (address%sizeof(uint32_t)) { return false; }
+    const struct user_vma *area=area_at(vm,address);
+    if (!area || !area->shared || !(area->protection&(write ? UOS_WRITE : UOS_READ))) { return false; }
+    uint64_t offset=area->offset+address-area->first;
+    if (offset>area->file->bytes || area->file->bytes-offset<sizeof(uint32_t)) { return false; }
+    *word=(struct shared_word){area->file->identity,offset};
+    return true;
+}
+
 bool user_vm_lookup(const struct user_vm_space *vm,uint64_t address,struct user_translation *out)
 {
     if (!user_mmap_address(address)) { return false; }

@@ -32,8 +32,8 @@ timer. Run `df` in the shell to inspect the mounts, `exit` to reach the kernel
 monitor, or `startup` at the monitor to reopen the shell.
 [Boot and update guide](docs/boot-updates-tharun_verified.md)
 
-The current build produces **106 userland ELF programs**. The OurOS syscall ABI
-defines **116 syscall IDs (0–115)**, including fork, demand-paged reservations
+The current build produces **107 userland ELF programs**. The OurOS syscall ABI
+defines **118 syscall IDs (0–117)**, including fork, demand-paged reservations
 and a microsecond clock.
 The default capacity is **8 foreground process slots and 3 supervised service
 slots**. The monitor can raise the limits to 24 foreground and 8 service

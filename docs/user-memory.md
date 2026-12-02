@@ -416,3 +416,30 @@ permissions. Compaction reserves every destination before changing a
 mapping. If it encounters pinned pages or cannot reserve the destinations,
 it leaves the original mappings in place. Release the reserved run with
 `pagefree <slot>`. `compacttest` exercises relocation and data preservation.
+
+## Shared word waits
+
+`uos_word_wait(word, expected, timeout_ms)` compares an aligned 32-bit
+word and sleeps when it matches. The compare and enqueue are serialized
+with wake and revocation. A changed value returns `UOS_EAGAIN`. A matching
+value with zero timeout or a wait that runs out of time returns
+`UOS_ETIMEDOUT`. The timeout limit is 10,000 ms. A pending or delivered
+signal interrupts the wait with `UOS_EINTR` and remains available through
+`uos_signal_wait`. A revoked mapping returns `UOS_EFAULT`.
+
+`uos_word_wake(word, count)` wakes up to `count` matching waiters and
+returns the number woken. Use a release store before waking and reload
+the shared predicate with acquire ordering after the wait. A successful
+wake makes the waiter runnable even if the word still holds the original
+value.
+
+Both calls accept anonymous regions created by `uos_vm_create` and
+file-backed `UOS_MAP_SHARED` mappings. Waiting requires a readable
+mapping and waking requires a writable mapping. File aliases match by
+file object and byte offset, so they can use different virtual addresses.
+The word must fit within the file's data. Private mappings, inaccessible
+words and misaligned addresses return `UOS_EFAULT`.
+
+`ps` reports blocked callers as `word-wait`. Cancellation and process
+exit remove their deadlines. `WORDCHK.ELF` checks alias matching, wake
+limits, timeouts, signals, revocation and cleanup.
