@@ -411,6 +411,7 @@ static bool release_stack(struct smp_worker *w)
     if (!page_free(w->stack_top-PAGE_SIZE)) {
         w->retained=true;cpu_label(w);console_write("stack release failed.\n");return false;
     }
+    pages_magazine_drain((unsigned)(w-smp_workers),true);
     w->stack_top=0;
     w->retained=false;
     if (w->route.saved) { cpu_label(w);console_write("SGI restore unverified at CPU_OFF.\n"); }
@@ -578,6 +579,7 @@ bool smp_shutdown(void)
         }
     }
     if (retained) { return false; }
+    pages_magazine_drain(SMP_LOCK_BOOT,false);
     queue.lock=(struct smp_lock){0};
     queue_unverified=false;
     return release_ipi() && clean;
@@ -594,7 +596,10 @@ static void park_workers(unsigned mask)
         struct smp_worker *w=&smp_workers[i];
         if (!w->stack_top || w->retained) { continue; }
         uint64_t phase=acquire(&w->phase);
-        if (parked(phase) || (phase==READY && transition(w,PARK_REQUEST,READY,PARKED))) { ++count; }
+        if (parked(phase) || (phase==READY && transition(w,PARK_REQUEST,READY,PARKED))) {
+            pages_magazine_drain(i,false);
+            ++count;
+        }
     }
     console_write("Secondary CPUs parked=");console_u64(count);console_write("\n");
 }

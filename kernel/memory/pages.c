@@ -17,6 +17,28 @@ unsigned page_zero(uint64_t physical)
 static bool smp_enabled;
 static struct smp_lock page_lock;
 struct page_guard { uint64_t flags;unsigned slot; };
+enum { PCP_CAPACITY=8, PCP_BATCH=4 };
+#define PCP_CACHED (UINT32_C(1)<<31)
+/* The low bits encode PFN+1. A nonzero entry without PCP_CACHED represents
+ * a caller-owned page that can be returned locally. A cached page stays
+ * marked used in the buddy bitmap until reclaimed under the PMM lock. */
+static struct page_magazine {
+    uint32_t entries[PCP_CAPACITY];
+    uint64_t alloc_hits,free_hits,refills,drained;
+    unsigned next;
+} __attribute__((aligned(128))) magazines[SMP_LOCK_SLOTS] __attribute__((section(".bss.cpu_only")));
+static bool pcp_enabled;
+
+static uint32_t pcp_load(const uint32_t *entry)
+{ return __atomic_load_n(entry,__ATOMIC_ACQUIRE); }
+
+static bool pcp_replace(uint32_t *entry,uint32_t old,uint32_t value)
+{ return __atomic_compare_exchange_n(entry,&old,value,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE); }
+
+/* Each counter has one writer at a time, on its owning CPU or under the
+ * buddy lock. Readers can sample it without touching another CPU's slots. */
+static void pcp_count(uint64_t *counter)
+{ __atomic_store_n(counter,__atomic_load_n(counter,__ATOMIC_RELAXED)+1,__ATOMIC_RELAXED); }
 
 static bool heap_pool_word(const void *word)
 {
@@ -38,6 +60,7 @@ void pages_enable_smp(void)
         uint32_t *word=kmalloc(sizeof(*word));
         if (word && (!heap_pool_word(word) || !smp_lock_bind_atomic(&page_lock,word))) { (void)kfree(word); }
     }
+    pcp_enabled=mmu_writeback_buffer((uintptr_t)magazines,sizeof(magazines));
     __atomic_store_n(&smp_enabled,true,__ATOMIC_RELEASE);
 }
 
@@ -199,6 +222,17 @@ static bool add_usable(uint64_t start, uint64_t end)
 }
 static bool contains(struct memory_range range,uint64_t base,uint64_t bytes)
 { return base>=range.base && bytes<=range.size && base-range.base<=range.size-bytes; }
+static const struct memory_range *managed_range(uint64_t physical,unsigned count)
+{
+    uint64_t bytes=(uint64_t)count*PAGE_SIZE;
+    for (unsigned i=0;i<usable_count;++i) {
+        if (contains(usable[i],physical,bytes)) { return &usable[i]; }
+    }
+    for (unsigned i=0;i<PAGE_POOL_COUNT;++i) {
+        if (contains(pools[i],physical,bytes)) { return &pools[i]; }
+    }
+    return NULL;
+}
 static bool admit_pool(const struct memory_map *map,unsigned index)
 {
     struct memory_range r=map->pools[index];
@@ -296,16 +330,172 @@ static bool buddy_alloc(unsigned zone,unsigned order,uint64_t *physical)
     while (from>order) { --from;buddy_push(zone,from,page+(1u<<from)); }
     return account_allocation(page,1u<<order,physical);
 }
+
+static void buddy_release(const struct memory_range *range,uint64_t physical,unsigned count)
+{
+    unsigned zone=BUDDY_GENERAL;
+    for (unsigned i=0;i<PAGE_POOL_COUNT;++i) { if (range==&pools[i]) { zone=i;break; } }
+    uint32_t first=(uint32_t)(physical/PAGE_SIZE);
+    change_usage(first,first+count,false);
+    buddy_add_span(zone,first,first+count,(uint32_t)(range->base/PAGE_SIZE),
+                   (uint32_t)((range->base+range->size)/PAGE_SIZE));
+    stats.free_pages+=count;
+    stats.allocated_pages-=count;
+}
+
+#if defined(__aarch64__) && !__STDC_HOSTED__
+static bool pcp_alloc_local(uint64_t *physical)
+{
+    uint64_t flags=irq_save();
+    struct page_magazine *cache=&magazines[smp_current_slot()];
+    bool ok=false;
+    for (unsigned i=0;i<PCP_CAPACITY;++i) {
+        uint32_t *entry=&cache->entries[i],old=pcp_load(entry);
+        if ((old&PCP_CACHED) && pcp_replace(entry,old,old&~PCP_CACHED)) {
+            *physical=(uint64_t)((old&~PCP_CACHED)-1)*PAGE_SIZE;
+            pcp_count(&cache->alloc_hits);
+            ok=true;break;
+        }
+    }
+    irq_restore(flags);
+    return ok;
+}
+
+/* 1: returned locally. -1: already cached. 0: shared ownership path. */
+static int pcp_free_local(uint64_t physical)
+{
+    if ((physical&(PAGE_SIZE-1)) || physical>=PMM_ADDRESS_LIMIT) { return 0; }
+    uint32_t id=(uint32_t)(physical/PAGE_SIZE)+1;
+    uint64_t flags=irq_save();
+    struct page_magazine *cache=&magazines[smp_current_slot()];
+    int result=0;
+    for (unsigned i=0;i<PCP_CAPACITY;++i) {
+        uint32_t *entry=&cache->entries[i],old=pcp_load(entry);
+        if ((old&~PCP_CACHED)!=id) { continue; }
+        if (old&PCP_CACHED) { result=-1; }
+        else if (pcp_replace(entry,old,old|PCP_CACHED)) { pcp_count(&cache->free_hits);result=1; }
+        break;
+    }
+    irq_restore(flags);
+    return result;
+}
+
+/* Only the local CPU can produce cached entries. IRQs are masked and the
+ * buddy lock excludes all concurrent detaches and pressure reclaim here. */
+static void pcp_refill(unsigned slot,uint64_t physical)
+{
+    struct page_magazine *cache=&magazines[slot];
+    for (unsigned i=0;i<PCP_BATCH;++i) {
+        if (i && !buddy_alloc(BUDDY_GENERAL,0,&physical)) { break; }
+        unsigned index=cache->next;
+        uint32_t id=(uint32_t)(physical/PAGE_SIZE)+1;
+        /* Replacing a live entry leaves that page with its caller and the
+         * normal PMM ownership checks. It releases no physical memory. */
+        __atomic_store_n(&cache->entries[index],id|(i ? PCP_CACHED : 0),__ATOMIC_RELEASE);
+        cache->next=(index+1)%PCP_CAPACITY;
+    }
+    pcp_count(&cache->refills);
+}
+
+static unsigned pcp_reclaim(unsigned slot,const struct memory_range *window,bool offline)
+{
+    if (!pcp_enabled) { return 0; }
+    struct page_magazine *cache=&magazines[slot];
+    unsigned returned=0;
+    for (unsigned i=0;i<PCP_CAPACITY;++i) {
+        uint32_t *entry=&cache->entries[i],old=pcp_load(entry);
+        if (old&PCP_CACHED) {
+            uint64_t address=(uint64_t)((old&~PCP_CACHED)-1)*PAGE_SIZE;
+            if ((window && !contains(*window,address,PAGE_SIZE)) || !pcp_replace(entry,old,0)) { continue; }
+            buddy_release(managed_range(address,1),address,1);
+            pcp_count(&cache->drained);
+            ++returned;
+        } else if (offline && old) {
+            __atomic_store_n(entry,0,__ATOMIC_RELEASE);
+        }
+    }
+    return returned;
+}
+
+/* The cache may still reserve a bitmap bit for a free page. Detaching a
+ * live entry gives refcounted and cross-CPU callers normal PMM ownership.
+ * A failed detach leaves any previously detached pages allocated. */
+static bool pcp_check_range(uint64_t physical,unsigned count,bool detach)
+{
+    if (!pcp_enabled) { return true; }
+    uint32_t first=(uint32_t)(physical/PAGE_SIZE)+1;
+    for (unsigned slot=0;slot<SMP_LOCK_SLOTS;++slot) {
+        for (unsigned i=0;i<PCP_CAPACITY;++i) {
+            uint32_t *entry=&magazines[slot].entries[i],old=pcp_load(entry),id=old&~PCP_CACHED;
+            if (id<first || id-first>=count) { continue; }
+            if ((old&PCP_CACHED) || (detach && !pcp_replace(entry,old,0))) { return false; }
+        }
+    }
+    return true;
+}
+#else
+static bool pcp_check_range(uint64_t physical,unsigned count,bool detach)
+{ (void)physical;(void)count;(void)detach;return true; }
+#endif
+
+static bool pcp_reclaim_all(const struct memory_range *window)
+{
+    unsigned returned=0;
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    for (unsigned slot=0;slot<SMP_LOCK_SLOTS;++slot) { returned+=pcp_reclaim(slot,window,false); }
+#else
+    (void)window;
+#endif
+    return returned!=0;
+}
+
 bool page_alloc(uint64_t *physical)
 {
+    if (!physical || !stats.ready) { return false; }
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    if (pcp_enabled && pcp_alloc_local(physical)) { return true; }
+#endif
     struct page_guard guard=page_enter();
-    bool ok=false;
-    if (physical && stats.ready) {
-        ok=buddy_alloc(BUDDY_GENERAL,0,physical);
-        if (!ok) { ++stats.exhausted_allocations; }
-    }
+    bool ok=buddy_alloc(BUDDY_GENERAL,0,physical) ||
+        (pcp_reclaim_all(NULL) && buddy_alloc(BUDDY_GENERAL,0,physical));
+    if (!ok) { ++stats.exhausted_allocations; }
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    if (ok && pcp_enabled) { pcp_refill(guard.slot,*physical); }
+#endif
     page_leave(guard);
     return ok;
+}
+
+struct page_magazine_stats pages_magazine_stats(unsigned slot)
+{
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    if (pcp_enabled && slot<SMP_LOCK_SLOTS) {
+        const struct page_magazine *cache=&magazines[slot];
+        unsigned cached=0;
+        for (unsigned i=0;i<PCP_CAPACITY;++i) { cached+=!!(pcp_load(&cache->entries[i])&PCP_CACHED); }
+        return (struct page_magazine_stats){
+            .alloc_hits=__atomic_load_n(&cache->alloc_hits,__ATOMIC_RELAXED),
+            .free_hits=__atomic_load_n(&cache->free_hits,__ATOMIC_RELAXED),
+            .refills=__atomic_load_n(&cache->refills,__ATOMIC_RELAXED),
+            .drained=__atomic_load_n(&cache->drained,__ATOMIC_RELAXED),.cached=cached,.enabled=true};
+    }
+#else
+    (void)slot;
+#endif
+    return (struct page_magazine_stats){0};
+}
+
+void pages_magazine_drain(unsigned slot,bool offline)
+{
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    if (pcp_enabled && slot<SMP_LOCK_SLOTS) {
+        struct page_guard guard=page_enter();
+        (void)pcp_reclaim(slot,NULL,offline);
+        page_leave(guard);
+    }
+#else
+    (void)slot;(void)offline;
+#endif
 }
 static bool window_pages(struct memory_range window,struct memory_range range,uint64_t *start,uint64_t *end)
 {
@@ -388,32 +578,36 @@ static bool allocate_range(unsigned zone,uint64_t start,uint64_t end,unsigned co
     }
     return false;
 }
-static bool allocate_window(unsigned count,unsigned alignment,unsigned boundary,
-                            struct memory_range window,uint64_t *physical)
+static bool search_window(unsigned count,unsigned alignment,unsigned boundary,
+                          struct memory_range window,uint64_t *physical)
 {
-    if (!count || !physical || !alignment || (alignment&(alignment-1)) ||
-        (boundary && ((boundary&(boundary-1)) || count>boundary)) ||
-        alignment>PMM_ADDRESS_LIMIT/PAGE_SIZE || !stats.ready || count>stats.free_pages) { return false; }
+    if (count>stats.free_pages) { return false; }
     if (!window.base && window.size>=PMM_ADDRESS_LIMIT && alignment<=count &&
         !(count&(count-1)) && count<=(1u<<PMM_BUDDY_MAX_ORDER)) {
         if (buddy_alloc(BUDDY_GENERAL,(unsigned)__builtin_ctz(count),physical)) { return true; }
         /* Exact unaligned runs may span smaller buddy blocks. Aligned
          * power-of-two requests cannot, so their failure is also bounded. */
-        if (alignment==count) { ++stats.exhausted_allocations;return false; }
+        if (alignment==count) { return false; }
     }
     for (unsigned i=0;i<usable_count;++i) {
         uint64_t start,end;
         if (window_pages(window,usable[i],&start,&end) &&
             allocate_range(BUDDY_GENERAL,start,end,count,alignment,boundary,physical)) { return true; }
     }
-    ++stats.exhausted_allocations;
     return false;
 }
 bool page_alloc_window(unsigned count,unsigned alignment,unsigned boundary,
                        struct memory_range window,uint64_t *physical)
 {
+    if (!count || !physical || !alignment || (alignment&(alignment-1)) ||
+        (boundary && ((boundary&(boundary-1)) || count>boundary)) ||
+        alignment>PMM_ADDRESS_LIMIT/PAGE_SIZE || !stats.ready || count>stats.managed_pages) { return false; }
+    if (count==1 && alignment==1 && !window.base && window.size>=PMM_ADDRESS_LIMIT) { return page_alloc(physical); }
     struct page_guard guard=page_enter();
-    bool ok=allocate_window(count,alignment,boundary,window,physical);
+    bool ok=search_window(count,alignment,boundary,window,physical) ||
+        (window.size && window.base<PMM_ADDRESS_LIMIT && pcp_reclaim_all(&window) &&
+         search_window(count,alignment,boundary,window,physical));
+    if (!ok && count<=stats.free_pages) { ++stats.exhausted_allocations; }
     page_leave(guard);
     return ok;
 }
@@ -444,22 +638,13 @@ static const struct memory_range *allocated_range(uint64_t physical,unsigned cou
 {
     if (!stats.ready || !count || (physical&(PAGE_SIZE-1)) || physical>=PMM_ADDRESS_LIMIT ||
         count>(PMM_ADDRESS_LIMIT-physical)/PAGE_SIZE) { return NULL; }
-    const struct memory_range *range=NULL;
-    uint64_t bytes=(uint64_t)count*PAGE_SIZE;
-    for (unsigned i=0; i<usable_count; ++i) {
-        if (contains(usable[i],physical,bytes)) {
-            range=&usable[i];break;
-        }
-    }
-    for (unsigned i=0;!range && i<PAGE_POOL_COUNT;++i) {
-        if (contains(pools[i],physical,bytes)) { range=&pools[i]; }
-    }
+    const struct memory_range *range=managed_range(physical,count);
     if (!range) { return NULL; }
     uint64_t first=physical/PAGE_SIZE,stop=first+count;
     for (uint64_t page=first;page<stop;++page) {
         if (!(used[page/64]&(1ULL<<(page%64)))) { return NULL; }
     }
-    return range;
+    return pcp_check_range(physical,count,false) ? range : NULL;
 }
 static bool free_range(uint64_t physical,unsigned count)
 {
@@ -471,17 +656,18 @@ static bool free_range(uint64_t physical,unsigned count)
         uint64_t end=meta->first+META_PAGES<stop ? meta->first+META_PAGES : stop;
         for (;at<end;++at) { if (meta->extra[at-meta->first]) { return false; } }
     }
-    unsigned zone=BUDDY_GENERAL;
-    for (unsigned i=0;i<PAGE_POOL_COUNT;++i) { if (range==&pools[i]) { zone=i;break; } }
-    change_usage((uint32_t)first,(uint32_t)stop,false);
-    buddy_add_span(zone,(uint32_t)first,(uint32_t)stop,(uint32_t)(range->base/PAGE_SIZE),
-                   (uint32_t)((range->base+range->size)/PAGE_SIZE));
-    stats.free_pages+=count;
-    stats.allocated_pages-=count;
+    if (!pcp_check_range(physical,count,true)) { return false; }
+    buddy_release(range,physical,count);
     return true;
 }
 bool page_free_run(uint64_t physical,unsigned count)
 {
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    if (pcp_enabled && count==1) {
+        int result=pcp_free_local(physical);
+        if (result) { return result>0; }
+    }
+#endif
     struct page_guard guard=page_enter();
     bool ok=free_range(physical,count);
     page_leave(guard);
@@ -511,8 +697,8 @@ bool page_retain(uint64_t physical)
         guard=page_enter();
     }
     struct page_meta **slot=metadata_slot(page);
-    bool ok=allocated_range(physical,1);
-    if (ok && !*slot && candidate) {
+    bool ok=allocated_range(physical,1) && (*slot || candidate) && pcp_check_range(physical,1,true);
+    if (ok && !*slot) {
         candidate->first=page-page%META_PAGES;
         *slot=candidate;candidate=NULL;
     }
@@ -538,7 +724,8 @@ bool page_release_user(uint64_t physical)
 {
     if (!mmu_user_page(physical)) { return false; }
     struct page_guard guard=page_enter();
-    bool ok=allocated_range(physical,1);
+    const struct memory_range *range=allocated_range(physical,1);
+    bool ok=range!=NULL;
     struct page_meta *retired=NULL;
     if (ok) {
         uint64_t page=physical/PAGE_SIZE;
@@ -547,10 +734,10 @@ bool page_release_user(uint64_t physical)
             if (!--meta->extra[page%META_PAGES] && !--meta->shared) {
                 *slot=meta->next;retired=meta;
             }
-        } else {
+        } else if (pcp_check_range(physical,1,true)) {
             (void)page_zero(physical);
-            ok=free_range(physical,1);
-        }
+            buddy_release(range,physical,1);
+        } else { ok=false; }
     }
     page_leave(guard);
     return kfree(retired) && ok;
@@ -568,6 +755,13 @@ struct page_stats pages_stats(void)
 {
     struct page_guard guard=page_enter();
     struct page_stats snapshot=stats;
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    for (unsigned slot=0;pcp_enabled && slot<SMP_LOCK_SLOTS;++slot) {
+        snapshot.cached_pages+=pages_magazine_stats(slot).cached;
+    }
+    snapshot.free_pages+=snapshot.cached_pages;
+    snapshot.allocated_pages-=snapshot.cached_pages;
+#endif
     page_leave(guard);
     return snapshot;
 }

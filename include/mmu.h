@@ -41,6 +41,7 @@ bool mmu_enabled(void);
 bool mmu_ensure_enabled(void);
 bool mmu_enable_secondary(void);
 bool mmu_writeback_active(void);
+bool mmu_writeback_buffer(uint64_t physical,size_t bytes);
 /* Global-map changes still require the flushing root switch. */
 void mmu_switch_root(uint64_t ttbr0);
 /* TCR.AS=0 and TCR.A1=0. Kernel uses tag 0, private mappings use nG. */

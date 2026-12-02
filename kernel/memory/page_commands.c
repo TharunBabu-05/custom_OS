@@ -2,6 +2,7 @@
 #include "cpu.h"
 #include "memory.h"
 #include "mmu.h"
+#include "smp_lock.h"
 #include <string.h>
 
 enum { SLOT_COUNT=16, MAX_RUN_PAGES=256 };
@@ -189,6 +190,44 @@ static void cache_benchmark(void)
                        "FAIL: cache benchmark data, mapping or scratch release.\n");
 }
 
+static void magazine_info(void)
+{
+    if (!pages_magazine_stats(SMP_LOCK_BOOT).enabled) {
+        console_write("Page magazines inactive. The shared PMM is available.\n");
+        return;
+    }
+    for (unsigned slot=0;slot<SMP_LOCK_SLOTS;++slot) {
+        struct page_magazine_stats state=pages_magazine_stats(slot);
+        console_write("PCP slot=");console_u64(slot);
+        console_write(slot==SMP_LOCK_BOOT ? " role=boot" : " role=worker");
+        console_write(" cached=");console_u64(state.cached);
+        console_write(" alloc_hits=");console_u64(state.alloc_hits);
+        console_write(" free_hits=");console_u64(state.free_hits);
+        console_write(" refills=");console_u64(state.refills);
+        console_write(" drained=");console_u64(state.drained);console_write("\n");
+    }
+}
+
+static void magazine_test(void)
+{
+    struct page_magazine_stats before=pages_magazine_stats(SMP_LOCK_BOOT);
+    if (!before.enabled) { console_write("Page magazine test requires smpstart and the write-back EL0 profile.\n");return; }
+    uint64_t page,again;
+    struct page_stats baseline=pages_stats();
+    if (!page_alloc(&page)) { console_write("FAIL: page magazine test allocation.\n");return; }
+    bool returned=page_free(page);
+    bool rejected=returned && !page_references(page) && !page_free(page);
+    bool reclaimed=returned && page_alloc_window(1,1,0,(struct memory_range){page,PAGE_SIZE},&again);
+    bool clean=reclaimed && page_free(again);
+    struct page_magazine_stats after=pages_magazine_stats(SMP_LOCK_BOOT);
+    struct page_stats final=pages_stats();
+    bool ok=rejected && reclaimed && again==page && clean && after.free_hits==before.free_hits+1 &&
+        after.drained>before.drained && baseline.free_pages==final.free_pages &&
+        baseline.allocated_pages==final.allocated_pages;
+    console_write(ok ? "PASS: page magazine rejected a duplicate free and released backing for an exact window.\n" :
+                       "FAIL: page magazine ownership, pressure reclaim or counters.\n");
+}
+
 bool page_monitor_command(const char *line)
 {
     if (word(&line,"pagerun")) { allocate(line,false); }
@@ -201,7 +240,13 @@ bool page_monitor_command(const char *line)
         else { cache_benchmark(); }
     }
     else if (word(&line,"pagealloc")) { allocate(line,true); }
-    else if (word(&line,"pagetrim")) { release_pages(line,true); }
+    else if (word(&line,"pcpinfo")) {
+        if (*line) { console_write("Usage: pcpinfo\n"); }
+        else { magazine_info(); }
+    } else if (word(&line,"pcptest")) {
+        if (*line) { console_write("Usage: pcptest\n"); }
+        else { magazine_test(); }
+    } else if (word(&line,"pagetrim")) { release_pages(line,true); }
     else if (word(&line,"pagefree")) { release_pages(line,false); }
     else if (word(&line,"pageslots")) {
         if (*line) { console_write("Usage: pageslots\n"); return true; }

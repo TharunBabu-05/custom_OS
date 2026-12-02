@@ -41,6 +41,8 @@ static bool readback(void)
     return current_root()==tables.physical && !other && tcr==state.tcr && mair==MMU_MAIR && (sctlr()&0x81005)==expected;
 }
 bool mmu_writeback_active(void) { return state.active && state.writeback && readback(); }
+bool mmu_writeback_buffer(uint64_t physical,size_t bytes)
+{ return mmu_writeback_active() && mmu_plan_range(&plan,physical,bytes,MMU_WB); }
 bool mmu_dma_compatible(void)
 { uint64_t control=sctlr();return control&1 ? state.active && readback() : !(control&0x1004); }
 bool mmu_dma_buffer(uint64_t physical,size_t bytes)

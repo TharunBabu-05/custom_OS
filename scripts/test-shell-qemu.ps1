@@ -5,7 +5,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
       [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
-      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets)
+      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets,[switch]$PageMagazines)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -898,6 +898,52 @@ if ($PagePlacement) {
             throw "$name placement, trim or baseline mismatch"
         }
     }
+    return
+}
+if ($PageMagazines) {
+    foreach ($profile in @('wb-user','nc')) {
+        $name="page-magazines-$profile"
+        $disk=Join-Path $ProjectRoot "build/usb-tests/$name-$([guid]::NewGuid().ToString('N')).img"
+        Copy-Item -LiteralPath $source -Destination $disk
+        try {
+            $commands=@('storageinit','mmuinit','irqinit','timerstart','meminfo','smpstart','smpirq on',
+                @{Text='smpmem 16';Delay=2400},'pcpinfo','smppark 0x2','pcpinfo','pcptest','smpstart 0x2',
+                @{Text='smpmem 4';Delay=1600},'smpirq off','smpstop','pcpinfo','meminfo','storagetest','pwd','halt')
+            $expected=@('Secondary CPUs online=3','PASS: SMP memory workers=3 rounds=16',
+                'PASS: SMP memory workers=3 rounds=4','Secondary CPUs parked=1',
+                'Secondary CPU stacks released.','PASS: read-only storage')
+            if ($profile -eq 'wb-user') {
+                $expected+='PASS: page magazine rejected a duplicate free and released backing for an exact window.'
+            } else {
+                $expected+=@('PMM lock: bakery (uncached profile).','Page magazines inactive.',
+                    'Page magazine test requires smpstart and the write-back EL0 profile.')
+            }
+            Session $disk $name 'cortex-a76' 'on' $commands $expected 0 "ouros.cache=$profile" $false $false $false 4
+            $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+            $pages=[regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
+            if ($pages.Count -ne 2 -or $pages[0].Value -cne $pages[1].Value) { throw "$name PMM totals changed" }
+            $pcp=[regex]::Matches($log,'(?m)^PCP slot=(\d+) role=(worker|boot) cached=(\d+) alloc_hits=(\d+) free_hits=(\d+) refills=(\d+) drained=(\d+)\r?$')
+            if ($profile -eq 'wb-user') {
+                if ($pcp.Count -ne 12) { throw "$name missing per-CPU magazine accounting" }
+                foreach ($slot in 0..3) {
+                    $warm=$pcp[$slot].Groups
+                    $stopped=$pcp[8+$slot].Groups
+                    if ([int]$warm[1].Value -ne $slot -or [int]$warm[3].Value -eq 0 -or
+                        [int]$warm[4].Value -lt 15 -or [int]$warm[5].Value -lt 16 -or [int]$warm[6].Value -lt 1 -or
+                        [int]$stopped[1].Value -ne $slot -or [int]$stopped[3].Value -ne 0) {
+                        throw "$name CPU $slot missed the local fast path or retained cached pages"
+                    }
+                }
+                if ([int]$pcp[5].Groups[3].Value -ne 0 -or
+                    [int]$pcp[5].Groups[7].Value -le [int]$pcp[1].Groups[7].Value) {
+                    throw "$name did not drain the parked CPU's magazine"
+                }
+            } elseif ($pcp.Count) { throw "$name attempted the atomic fast path in uncached memory" }
+            if ((Get-FileHash -LiteralPath $disk).Hash -cne $original) { throw "$name disk changed" }
+        } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
+    }
+    if ((Get-FileHash -LiteralPath $source).Hash -cne $original) { throw 'Delivery changed' }
+    Write-Output 'PASS: four CPU-local magazine paths, pressure and lifecycle drain, exact PMM cleanup and uncached fallback.'
     return
 }
 if ($SecondaryMemory) {

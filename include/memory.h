@@ -25,7 +25,7 @@ struct memory_map {
 struct page_stats {
     uint64_t ram_bytes, managed_pages, free_pages, allocated_pages;
     uint64_t peak_allocated_pages, exhausted_allocations;
-    unsigned usable_ranges;
+    unsigned usable_ranges,cached_pages;
     bool ready;
 };
 /* A bounded DTB v17 memory/reservation reader. Output changes only on success. */
@@ -42,11 +42,20 @@ bool memory_claim_user_pool(struct memory_map *);
 /* Initialize once on the boot CPU, before publishing the allocator. */
 bool pages_init(const struct memory_map *map,void *workspace,size_t bytes);
 /* Boot CPU only, after the shared MMU profile is active and before CPU_ON.
- * Runtime PMM operations serialize across cores. Hard IRQ handlers do not
- * allocate pages. Callers retain ownership of their own allocations. */
+ * The buddy lists serialize across cores. Local magazine hits bypass that
+ * lock. Hard IRQ handlers do not allocate pages. */
 void pages_enable_smp(void);
 /* True when the shared PMM lock uses the exclusive monitor on a WB word. */
 bool pages_lock_atomic(void);
+struct page_magazine_stats {
+    uint64_t alloc_hits,free_hits,refills,drained;
+    unsigned cached;
+    bool enabled;
+};
+struct page_magazine_stats pages_magazine_stats(unsigned slot);
+/* Release cached backing in one slot. Offlining also forgets live entries
+ * after that CPU is verified off. Live pages keep their normal PMM owners. */
+void pages_magazine_drain(unsigned slot,bool offline);
 bool page_alloc(uint64_t *physical);
 /* Clear one owned RAM page through the kernel identity mapping. */
 unsigned page_zero(uint64_t physical);

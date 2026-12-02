@@ -21,6 +21,32 @@ Additional tests cover all orders, checkerboard fragmentation, exact runs
 across buddy blocks, high memory, pool isolation and reservation boundaries.
 The Pi captures below document the earlier bitmap allocator.
 
+## Per-CPU page magazines
+
+`smpstart` activates the magazines when their CPU-only metadata is mapped
+write-back. Each CPU has eight entries. Its ordinary single-page allocation
+and free hits update only its entries with local IRQs masked. Refills take
+the shared PMM lock and acquire up to four pages from the buddy allocator.
+The uncached profile and profiles with uncached CPU-only metadata use the
+shared PMM path.
+
+The buddy bitmap reserves cached pages until the PMM reclaims them. Exact
+allocation windows reclaim cached pages inside the window and retry before
+reporting a miss. A free from another CPU goes through the buddy allocator.
+Retaining a live page for sharing also detaches it from the magazine. Parking
+drains the selected worker's cache. `smpstop` drains verified offline workers
+and the boot CPU. Outstanding allocations keep their usual owners.
+
+`pcpinfo` shows per-CPU hits, refills, cached pages and reclaimed pages.
+`pcptest` checks duplicate-free rejection and reclaim for an exact window.
+`meminfo` counts cached pages as free and reports them separately. Its peak
+PMM reservation includes pages held for refills. `pagezone` reports contiguous
+runs available in the buddy allocator.
+
+The QEMU `-PageMagazines` suite checks all four CPU fast paths, exact-window
+reclaim, worker park and shutdown, restored PMM counts and the uncached
+fallback.
+
 ## Monitor commands
 
 | Command | Behaviour |
