@@ -11,7 +11,7 @@ struct model {
     unsigned mode,next_command,next_event,next_ep;
     unsigned connect_reads,reconnect_reads,port_reads;
     unsigned irq_deliveries;
-    bool irq,drop_irq,stuck_irq;
+    bool irq,drop_irq,stuck_irq,auto_clear_ip,missing_busy;
 };
 static bool rd(void *context,uint32_t offset,uint32_t *value)
 {
@@ -113,7 +113,9 @@ static bool wr(void *context,uint32_t offset,uint32_t value)
                 !memory.command[at+1].control && m->reg[0x2020/4]==2);
             enum_event(m,0x1000000000ULL+at*16,33);
             m->reg[0x44/4]|=8|16;
-            m->reg[0x2020/4]|=1;
+            if (!m->auto_clear_ip) { m->reg[0x2020/4]|=1; }
+            if (!m->missing_busy) { m->reg[0x2038/4]|=8; }
+            else { m->reg[0x2038/4]&=~8u; }
             return true;
         }
         if (m->mode==4) { return true; } /* No DMA completion. */
@@ -152,18 +154,22 @@ static void irq_tests(void)
     struct xhci_irq_probe probe;
     const struct xhci_test_io io={{rd,&m,sizeof(m.reg)},wr,map,barrier,ticks,100};
     seed(&m);
-    assert(!xhci_irq_prepare(&probe,&io,wait_irq,&probe) && !m.writes);
-    for (unsigned trial=0;trial<3;++trial) {
+    assert(!xhci_irq_prepare(&probe,&io,false,wait_irq,&probe) && !m.writes);
+    for (unsigned trial=0;trial<6;++trial) {
         seed(&m);
         m.irq=true;m.drop_irq=trial==1;m.stuck_irq=trial==2;
+        bool message_signaled=trial==3 || trial==4;
+        m.auto_clear_ip=trial>=3;
+        m.missing_busy=trial==4;
         m.reg[0x40/4]=0;m.reg[0x44/4]=1;
-        assert(xhci_irq_prepare(&probe,&io,wait_irq,&probe) && !xhci_irq_ack(&probe) && !m.writes);
+        assert(xhci_irq_prepare(&probe,&io,message_signaled,wait_irq,&probe) && !xhci_irq_ack(&probe) && !m.writes);
         struct xhci_test_state state={0};
-        assert(xhci_ring_irq_test(&probe,&memory,&state)==(trial ? XHCI_TEST_IRQ : XHCI_TEST_OK));
-        assert(state.halted && !m.reg[0x40/4] && state.completed==(trial ? 0u : 4u));
-        assert(m.irq_deliveries==(trial ? 0u : 4u));
+        bool success=trial==0 || trial==3;
+        assert(xhci_ring_irq_test(&probe,&memory,&state)==(success ? XHCI_TEST_OK : XHCI_TEST_IRQ));
+        assert(state.halted && !m.reg[0x40/4] && state.completed==(success ? 4u : 0u));
+        assert(m.irq_deliveries==(success ? 4u : 0u));
     }
-    puts("PASS: recurrent xHCI interrupt acknowledgement, unrelated status preservation, missed/stuck IRQ halt.");
+    puts("PASS: xHCI INTx/MSI-X acknowledgement, automatically cleared IP, unrelated status and missed/stuck IRQ halt.");
 }
 static void storage_connection_tests(void)
 {

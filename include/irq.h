@@ -33,6 +33,6 @@ bool irq_release_worker_serial(unsigned worker_mask);
  * and waits for the worker. An unverified source retains its route claim. */
 struct irq_worker_route { struct gic_spi_route saved;unsigned ticket,worker;bool bound; };
 bool irq_worker_open(struct irq_worker_route *,const char *owner,unsigned id,const char *affinity,
-                     bool (*ack)(void *),void *context);
+                     bool edge,bool (*ack)(void *),void *context);
 bool irq_worker_close(struct irq_worker_route *,bool source_quiescent);
 #endif

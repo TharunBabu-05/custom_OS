@@ -1,7 +1,7 @@
 /* Polling one-shot controller setup and No-op check, optionally followed by
  * descriptor diagnostics or a persistent read-only storage session. */
 #include "xhci_test.h"
-enum { CMD_RUN=1, CMD_IRQ=4, STS_HALTED=1, STS_EVENT_IRQ=8, IMAN_PENDING=1, IMAN_ENABLE=2 };
+enum { CMD_RUN=1, CMD_IRQ=4, STS_HALTED=1, STS_EVENT_IRQ=8, IMAN_PENDING=1, IMAN_ENABLE=2, ERDP_BUSY=8 };
 static bool rd(const struct xhci_test_io *io,uint32_t offset,uint32_t *value)
 {
     if ((offset&3) || offset>io->observer.span || io->observer.span-offset<4) { return false; }
@@ -30,7 +30,7 @@ static bool map(const struct xhci_test_io *io,const void *p,size_t n,uint64_t al
         !(*dma&(alignment-1)) && n && n-1<=UINT64_MAX-*dma;
 }
 bool xhci_irq_prepare(struct xhci_irq_probe *probe,const struct xhci_test_io *io,
-                      bool (*wait)(void *,unsigned),void *context)
+                      bool message_signaled,bool (*wait)(void *,unsigned),void *context)
 {
     struct xhci_snapshot snapshot;
     uint32_t rt,iman;
@@ -40,18 +40,24 @@ bool xhci_irq_prepare(struct xhci_irq_probe *probe,const struct xhci_test_io *io
     rt&=~31u;
     if (rt<snapshot.cap_length+0x400u+(unsigned)snapshot.ports*16 ||
         rt>0xbfc0 || !rd(io,rt+0x20,&iman) || (iman&(IMAN_PENDING|IMAN_ENABLE))) { return false; }
-    *probe=(struct xhci_irq_probe){*io,snapshot.cap_length+4u,rt+0x20,wait,context};
+    *probe=(struct xhci_irq_probe){*io,snapshot.cap_length+4u,rt+0x20,wait,context,message_signaled};
     return true;
 }
 bool xhci_irq_ack(void *context)
 {
     const struct xhci_irq_probe *probe=context;
     const struct xhci_test_io *io=&probe->io;
-    uint32_t status,iman;
+    uint32_t status,iman,erdp;
+    if (!rd(io,probe->status,&status) || !(status&STS_EVENT_IRQ) ||
+        !rd(io,probe->iman,&iman) || !(iman&IMAN_ENABLE)) { return false; }
+    if (probe->message_signaled) {
+        /* A posted message can clear IP in hardware. EHB remains until the
+         * ring owner advances ERDP, so it still confirms an outstanding event. */
+        if (!rd(io,probe->iman+0x18,&erdp) || !(erdp&ERDP_BUSY)) { return false; }
+    } else if (!(iman&IMAN_PENDING)) { return false; }
     /* Clear only the event cause. Advancing ERDP is the ring owner's job. */
-    return rd(io,probe->status,&status) && (status&STS_EVENT_IRQ) &&
-        rd(io,probe->iman,&iman) && (iman&(IMAN_PENDING|IMAN_ENABLE))==(IMAN_PENDING|IMAN_ENABLE) &&
-        wr(io,probe->status,STS_EVENT_IRQ) && wr(io,probe->iman,IMAN_ENABLE|IMAN_PENDING) &&
+    return wr(io,probe->status,STS_EVENT_IRQ) &&
+        (!(iman&IMAN_PENDING) || wr(io,probe->iman,IMAN_ENABLE|IMAN_PENDING)) &&
         rd(io,probe->status,&status) && !(status&STS_EVENT_IRQ) &&
         rd(io,probe->iman,&iman) && (iman&(IMAN_PENDING|IMAN_ENABLE))==IMAN_ENABLE;
 }

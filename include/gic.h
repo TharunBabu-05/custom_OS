@@ -28,6 +28,8 @@ struct gic_ppi_route { uint8_t priority;bool saved; };
 bool gic_discover(const char *board,const void *dtb,size_t bytes,struct gic_description *out);
 unsigned gic_virt_uart_irq(const void *dtb,size_t bytes);
 unsigned gic_virt_pci_irq(const void *dtb,size_t bytes,unsigned slot,unsigned pin);
+#define GIC_VIRT_MSI_FRAME 0x08020000u
+bool gic_virt_msi_frame(const void *dtb,size_t bytes);
 unsigned gic_debug_uart_irq(const void *dtb,size_t bytes);
 /* Caller masks CPU IRQs and disables the architectural timer first. Single CPU.
  * Group/security configuration is retained from firmware. No global SPI reset. */

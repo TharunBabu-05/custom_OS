@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param([switch]$Handoff,[switch]$Enumerate,[switch]$Keyboard,[switch]$Storage,[switch]$WifiFiles,[switch]$Hotplug,[switch]$BootWithKeyboard,[switch]$ConsoleKeyboard,
-      [switch]$WorkerIrq,[switch]$Uncached,
+      [switch]$WorkerIrq,[switch]$WorkerMsix,[switch]$Uncached,
       [string]$StorageImage='build/rpi5-header/OurOS-Pi5-header-experimental-sd.img')
 . "$PSScriptRoot/windows-tools.ps1"
 $out=Join-Path $ProjectRoot $(if ($Handoff) { 'build/handoff-test' } else { 'build/qemu_virt' })
@@ -10,7 +10,8 @@ $start=New-Object System.Diagnostics.ProcessStartInfo
 $start.FileName=$QemuExe
 $virt=if ($Handoff) { 'on' } else { 'off' }
 $storageOptions=''
-if (@($Enumerate,$Keyboard,$Storage,$WorkerIrq).Where({ $_ }).Count -gt 1) { throw 'Choose one USB mode' }
+if (@($Enumerate,$Keyboard,$Storage,$WorkerIrq,$WorkerMsix).Where({ $_ }).Count -gt 1) { throw 'Choose one USB mode' }
+$workerTest=$WorkerIrq -or $WorkerMsix
 if ($WifiFiles -and !$Storage) { throw '-WifiFiles requires -Storage' }
 if ($Hotplug -and (!$Storage -or $WifiFiles)) { throw '-Hotplug requires -Storage alone' }
 if ($BootWithKeyboard -and (!$Storage -or $Hotplug -or $WifiFiles)) { throw '-BootWithKeyboard requires -Storage alone' }
@@ -26,8 +27,9 @@ if ($BootWithKeyboard) {
     $storageOptions+=' -device usb-kbd,bus=xhci.0,port=1'
 }
 $xhciDevice=if ($Enumerate -or $Keyboard -or $Storage) { 'qemu-xhci,id=xhci,p3=0' } else { 'qemu-xhci,id=xhci' }
-$cpus=if ($WorkerIrq) { 4 } else { 1 }
-if ($WorkerIrq) { $xhciDevice+=',addr=0x3' }
+$cpus=if ($workerTest) { 4 } else { 1 }
+if ($workerTest) { $xhciDevice+=',addr=0x3' }
+if ($WorkerMsix) { $xhciDevice+=',msix=on' }
 $start.Arguments="-machine virt-9.2,virtualization=$virt,secure=off -cpu cortex-a76 -accel tcg -smp $cpus -m 128 -display none -monitor none -serial stdio -net none -device $xhciDevice -kernel `"$kernel`"$storageOptions"
 if ($Uncached) { $start.Arguments+=' -append ouros.cache=nc' }
 if ($Hotplug -or $ConsoleKeyboard) {
@@ -80,10 +82,11 @@ try {
     }
     $usbCommand=if ($Enumerate -or $Keyboard) { 'usbenum' } else { 'usbtest' }
     $commands=@('usbdevices',$usbCommand,'usbdevices',$usbCommand,'uptime','cat /etc/board','pagetest','heaptest','heapinfo','fsinfo','echo usb-ring-monitor-ok','halt')
-    if ($WorkerIrq) {
+    if ($workerTest) {
+        $probe=if ($WorkerMsix) { 'usbtest msix' } else { 'usbtest irq' }
         $commands=@('usbdevices','smpstart','smpirq on','uartirq cpu 0x1','resinfo','meminfo',
-            'usbtest irq 0x1','resinfo','meminfo','usbtest irq 0x2','resinfo','meminfo',
-            'usbtest irq 0x2','echo worker-serial-still-usable','uartinfo','uartirq off','smpirq off','smpstop')+
+            "$probe 0x1",'resinfo','meminfo',"$probe 0x2",'resinfo','meminfo',
+            "$probe 0x2",'echo worker-serial-still-usable','uartinfo','uartirq off','smpirq off','smpstop')+
             $commands[4..($commands.Count-1)]
     }
     if ($Storage) { $commands=@('usbdevices','storageinit','usbdevices','storageinit','storageinfo','ls /boot','cat /boot/CONFIG.TXT','storagetest','usbdevices','storageinfo','cat /boot/SOURCE.TXT','uptime','cat /etc/board','pagetest','heaptest','heapinfo','fsinfo','echo usb-ring-monitor-ok','halt') }
@@ -129,7 +132,7 @@ try {
             Start-Sleep -Milliseconds 8
         }
         if ($line -eq 'wififiles') { Start-Sleep -Milliseconds 12000 }
-        elseif ($WorkerIrq -and $line -like 'usbtest irq *') { Start-Sleep -Milliseconds 1400 }
+        elseif ($workerTest -and $line -like "$probe *") { Start-Sleep -Milliseconds 1400 }
         elseif ($line -eq 'keytest') { Start-Sleep -Seconds 2 }
         elseif ($line -eq 'saetest') { Start-Sleep -Seconds 20 }
         elseif ($line -eq 'p256test' -or $line -eq 'h2etest') { Start-Sleep -Seconds 12 }
@@ -147,6 +150,7 @@ try {
     if ($ConsoleKeyboard) { $name=$name.Replace('storage','keyboard-console') }
     if ($WifiFiles) { $name=$name.Replace('storage','wifi-files') }
     if ($WorkerIrq) { $name=$name.Replace('ring','worker-irq') }
+    if ($WorkerMsix) { $name=$name.Replace('ring','worker-msix') }
     if ($Uncached) { $name+='-nc' }
     $text | Set-Content -Encoding ASCII (Join-Path $out "$name.log")
     $stderr.Result | Set-Content -Encoding ASCII (Join-Path $out "$name.stderr.log")
@@ -159,11 +163,16 @@ try {
         'Kernel heap: ready','PASS: heap alignment/zeroing/patterns/realloc/invalid free; live buffers and PMM pages restored.',
         'files=3 directories=13 data_pages=2','heap_buffers=3 capacity_bytes=544',"`r`nqemu_virt`r`n", "`r`nusb-ring-monitor-ok`r`n",'CPU halted.')
     if (!$Storage) { $fragments+=@('PASS: four xHCI No-op completions matched; controller halted.','completed=4','controller_changed=yes halted=yes','test already attempted; reboot before another attempt') }
-    if ($WorkerIrq) {
+    if ($workerTest) {
         $fragments+=@('QEMU xHCI worker IRQ route unavailable. Resources restored.',
-            'QEMU xHCI INTx cpu=0x2 intid=38 received=4 errors=0',
-            'PASS: xHCI worker acknowledged four INTx events; route, PCI config and DMA restored.',
             "`r`nworker-serial-still-usable`r`n",'Secondary CPU stacks released.')
+        if ($WorkerMsix) {
+            $fragments+=@('QEMU xHCI MSI-X cpu=0x2 intid=80 received=4 errors=0',
+                'PASS: xHCI worker acknowledged four MSI-X events; vector, route, PCI config and DMA restored.')
+        } else {
+            $fragments+=@('QEMU xHCI INTx cpu=0x2 intid=38 received=4 errors=0',
+                'PASS: xHCI worker acknowledged four INTx events; route, PCI config and DMA restored.')
+        }
         $claims=[regex]::Matches($text,'(?m)^(?:owner=[^\r\n]+\r?\n)+Resource claims: \d+/16\r?$')
         $pages=[regex]::Matches($text,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
         if ($claims.Count -ne 3 -or $claims[0].Value -cne $claims[1].Value -or $claims[1].Value -cne $claims[2].Value -or

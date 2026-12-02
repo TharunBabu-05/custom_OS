@@ -62,8 +62,10 @@ struct xhci_irq_probe {
     uint32_t status,iman;
     bool (*wait)(void *,unsigned count);
     void *context;
+    bool message_signaled;
 };
-bool xhci_irq_prepare(struct xhci_irq_probe *,const struct xhci_test_io *,bool (*wait)(void *,unsigned),void *context);
+bool xhci_irq_prepare(struct xhci_irq_probe *,const struct xhci_test_io *,bool message_signaled,
+                      bool (*wait)(void *,unsigned),void *context);
 bool xhci_irq_ack(void *);
 enum xhci_test_result xhci_ring_irq_test(struct xhci_irq_probe *,struct xhci_test_memory *,struct xhci_test_state *);
 enum xhci_test_result xhci_device_test(const struct xhci_test_io *io,struct xhci_test_memory *memory,struct xhci_test_state *state,struct usb_device_info *info);
@@ -92,7 +94,7 @@ void usb_device_report(const struct usb_device_info *info);
 const char *xhci_test_error(enum xhci_test_result result);
 void xhci_test_report(enum xhci_test_result result,const struct xhci_test_state *state);
 void platform_usb_test(uintptr_t dtb,uintptr_t uart_base);
-void platform_usb_irq_test(uintptr_t dtb,const char *affinity);
+void platform_usb_irq_test(uintptr_t dtb,const char *affinity,bool msix);
 void platform_usb_enumerate(uintptr_t dtb,uintptr_t uart_base);
 bool platform_usb_storage_attach(uintptr_t dtb,uintptr_t uart_base,struct block_device *device);
 bool usb_storage_attach(struct block_device *device);

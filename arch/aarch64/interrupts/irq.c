@@ -159,7 +159,7 @@ bool irq_worker_close(struct irq_worker_route *route,bool source_quiescent)
     return clean;
 }
 bool irq_worker_open(struct irq_worker_route *route,const char *owner,unsigned id,const char *affinity,
-                     bool (*ack)(void *),void *context)
+                     bool edge,bool (*ack)(void *),void *context)
 {
     uint64_t flags=irq_save();
     uint8_t target;
@@ -171,7 +171,7 @@ bool irq_worker_open(struct irq_worker_route *route,const char *owner,unsigned i
     route->ticket=resource_acquire(owner,&claim,1);
     if (!route->ticket) { irq_restore(flags);return false; }
     route->worker=(unsigned)worker;
-    bool claimed=gic_spi_claim_worker(&controller,id,target,false,&route->saved)==GIC_OK;
+    bool claimed=gic_spi_claim_worker(&controller,id,target,edge,&route->saved)==GIC_OK;
     route->bound=claimed && smp_spi_bind(route->worker,id,true,ack,context);
     bool ready=route->bound && gic_spi_enable(&controller,&route->saved)==GIC_OK;
     if (!ready) { (void)irq_worker_close(route,true); }

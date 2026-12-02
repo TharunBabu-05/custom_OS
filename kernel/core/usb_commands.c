@@ -117,15 +117,20 @@ bool usb_command(const char *line)
     }
     if (same(line,"usbcheck")) { (void)xhci_storage_check();return true; }
     if (same(line,"usbtest")) { platform_usb_test(firmware_dtb,console_base); return true; }
-    const char *irq_command="usbtest irq",*affinity=line;
-    while (*irq_command && *irq_command==*affinity) { ++irq_command;++affinity; }
-    if (!*irq_command && (!*affinity || *affinity==' ')) {
+    const char *const irq_modes[]={"usbtest irq","usbtest msix"};
+    for (unsigned mode=0;mode<sizeof(irq_modes)/sizeof(*irq_modes);++mode) {
+        const char *command=irq_modes[mode],*affinity=line;
+        while (*command && *command==*affinity) { ++command;++affinity; }
+        if (*command || (*affinity && *affinity!=' ')) { continue; }
         while (*affinity==' ') { ++affinity; }
-        if (!*affinity) { console_write("Usage: usbtest irq 0xAFFINITY\n");return true; }
+        if (!*affinity) {
+            console_write("Usage: ");console_write(irq_modes[mode]);console_write(" 0xAFFINITY\n");return true;
+        }
 #ifdef OUROS_PI5
-        console_write("xHCI worker INTx test is available on QEMU virt.\n");
+        console_write(mode ? "xHCI worker MSI-X test is available on QEMU virt.\n" :
+                             "xHCI worker INTx test is available on QEMU virt.\n");
 #else
-        platform_usb_irq_test(firmware_dtb,affinity);
+        platform_usb_irq_test(firmware_dtb,affinity,mode!=0);
 #endif
         return true;
     }

@@ -93,6 +93,31 @@ unsigned gic_virt_pci_irq(const void *dtb,size_t bytes,unsigned slot,unsigned pi
     }
     return irq;
 }
+bool gic_virt_msi_frame(const void *dtb,size_t bytes)
+{
+    const char *pci="/pcie@10000000",*frame="/intc@8000000/v2m@8020000";
+    const unsigned char *p;
+    uint32_t n;
+    struct gic_description gic;
+    if (!gic_discover("qemu_virt",dtb,bytes,&gic) ||
+        !dt_property(dtb,bytes,pci,"compatible",&p,&n) || !string_list(p,n,"pci-host-ecam-generic") ||
+        dt_optional_property(dtb,bytes,pci,"iommu-map",&p,&n)!=DT_MISSING ||
+        dt_optional_property(dtb,bytes,pci,"msi-map-mask",&p,&n)!=DT_MISSING ||
+        !dt_property(dtb,bytes,pci,"msi-map",&p,&n) || n!=16 || be32(p) || !be32(p+4) ||
+        be32(p+8) || be32(p+12)!=0x10000) { return false; }
+    uint32_t parent=be32(p+4);
+    struct dt_node node;
+    char path[DT_PATH_CAPACITY];
+    if (dt_find_phandle(dtb,bytes,parent,&node,path)!=DT_FOUND || !same(path,frame)) { return false; }
+    enum dt_lookup status=dt_node_property(&node,"status",&p,&n);
+    if (status!=DT_MISSING && (status!=DT_FOUND || !((n==3 && same((const char *)p,"ok")) ||
+                                                    (n==5 && same((const char *)p,"okay"))))) { return false; }
+    return
+        dt_node_property(&node,"compatible",&p,&n)==DT_FOUND && string_list(p,n,"arm,gic-v2m-frame") &&
+        dt_node_property(&node,"msi-controller",&p,&n)==DT_FOUND && !n &&
+        dt_node_property(&node,"reg",&p,&n)==DT_FOUND && n==16 && be64(p)==GIC_VIRT_MSI_FRAME && be64(p+8)==0x1000;
+}
+
 unsigned gic_debug_uart_irq(const void *dtb,size_t bytes)
 {
     const char *uart="/soc@107c000000/serial@7d001000",*soc="/soc@107c000000";

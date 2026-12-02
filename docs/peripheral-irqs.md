@@ -83,6 +83,30 @@ Host tests model missing and stuck acknowledgements. Live RP1 MSI-X,
 GEM interrupts and worker consumption of the completion rings remain
 separate milestones.
 
+## QEMU xHCI MSI-X delivery
+
+`usbtest msix 0xAFFINITY` uses the same xHCI completions and worker
+acknowledgment as the INTx probe. It validates the PCI MSI map, the GICv2m
+frame and its SPI range, and the endpoint's MSI-X table and pending array.
+The probe holds INTx disabled, programs vector 0, and routes the MSI-X
+doorbell to edge-triggered INTID 80 on the selected worker.
+[QEMU xHCI MSI-X model](https://raw.githubusercontent.com/qemu/qemu/v9.2.0/hw/usb/hcd-xhci-pci.c) · [Arm GICv2m registers](https://documentation-service.arm.com/static/6870cb719f5181111629af04#page=98)
+
+The worker acknowledges four messages and the boot CPU validates their
+command completions. The MSI-X handler checks Event Handler Busy because
+the emulator can clear the interrupt pending bit when it sends the message.
+[QEMU xHCI event model](https://raw.githubusercontent.com/qemu/qemu/v9.2.0/hw/usb/hcd-xhci.c)
+
+When halt is verified, the probe disables MSI-X,
+restores vector 0, verifies that its pending array is clear, and restores
+the GIC route and PCI configuration before releasing DMA memory. The test
+also tries the worker already handling UART input and checks that the
+conflict leaves resource and page counts consistent.
+
+The QEMU probe exercises the PCI MSI-X transport through GICv2m. RP1 uses
+the BCM2712 MIP, whose live delivery and GEM acknowledgment need separate
+Pi verification.
+
 ## RP1 MSI doorbell window
 
 `rp1msiinfo` reports whether the doorbell has an exact inbound BAR, an

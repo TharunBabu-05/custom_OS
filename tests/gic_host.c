@@ -322,6 +322,15 @@ static void dt(const char *path,bool pi)
         assert(!gic_discover(board,data,n,&d) && !memcmp(&d,&sentinel,sizeof(d)));data[offset+58]^=2;
     }
     if (!pi) {
+        assert(gic_virt_msi_frame(data,n) && !gic_virt_msi_frame(data,n-1));
+        assert(dt_property(data,n,"/pcie@10000000","msi-map",&p,&bytes) && bytes==16);
+        size_t msi_map=(size_t)(p-data);
+        for (unsigned i=0;i<bytes;++i) {
+            data[msi_map+i]^=1;assert(!gic_virt_msi_frame(data,n));data[msi_map+i]^=1;
+        }
+        assert(dt_property(data,n,"/intc@8000000/v2m@8020000","reg",&p,&bytes) && bytes==16);
+        size_t msi_reg=(size_t)(p-data);
+        data[msi_reg+15]^=1;assert(!gic_virt_msi_frame(data,n));data[msi_reg+15]^=1;
         for (unsigned slot=0;slot<32;++slot) {
             for (unsigned pin=1;pin<=4;++pin) {
                 assert(gic_virt_pci_irq(data,n,slot,pin)==35+((slot+pin-1)&3));
@@ -339,7 +348,7 @@ static void dt(const char *path,bool pi)
         memcpy(data+route+40,saved_route,40);
         assert(dt_property(data,n,"/intc@8000000","reg",&p,&bytes));
         if (bytes==64) { size_t extra=(size_t)(p-data)+39;old=data[extra];data[extra]^=1;d=sentinel;assert(!gic_discover(board,data,n,&d) && !memcmp(&d,&sentinel,sizeof(d)));data[extra]=old; }
-    }
+    } else { assert(!gic_virt_msi_frame(data,n)); }
     uint32_t random=17;unsigned char *mutated=malloc(n);assert(mutated);
     for (unsigned i=0;i<2000;++i) { memcpy(mutated,data,n);random=random*1664525u+1013904223u;mutated[random%n]^=(unsigned char)(1u<<(i%8));d=sentinel;if (gic_discover(board,mutated,n,&d)) { assert(d.distributor==(pi ? 0x107fff9000ULL : 0x08000000) && d.cpu==(pi ? 0x107fffa000ULL : 0x08010000) && d.timer_irq==30); }else { assert(!memcmp(&d,&sentinel,sizeof(d))); } }
     free(mutated);free(data);printf("PASS: %s GIC/timer DT binding/translation/CPU mask discovery, every truncation, altered timer rejection, 2000 mutations and unchanged output on failure\n",board);
