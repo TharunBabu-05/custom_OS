@@ -308,6 +308,9 @@ struct heap_stats heap_get_stats(void)
 {
     struct heap_guard guard=heap_enter();
     struct heap_stats result=stats;
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    result.virtual_table_pages=mmu_heap_table_pages();
+#endif
     heap_leave(guard);
     return result;
 }

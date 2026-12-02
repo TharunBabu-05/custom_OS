@@ -5,7 +5,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
       [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
-      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets,[switch]$PageMagazines,[switch]$KernelHeapVM)
+      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets,[switch]$PageMagazines,[switch]$KernelHeapVM,[switch]$GeneralMappings)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -1495,6 +1495,31 @@ if ($ProcessCapacity) {
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     }
     if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Delivery changed' }
+    return
+}
+if ($GeneralMappings) {
+    foreach ($case in @(@('wb-user','cortex-a76','on'),@('nc','cortex-a53','off'))) {
+        $profile,$cpu,$virt=$case
+        $name="general-mappings-$profile"
+        $commands=@('storageinit','mmuinit','irqinit','timerstart','meminfo','heapinfo','appshell',
+            @{Text='run -t 25 /boot/MMAPCHK.ELF';Delay=4800},
+            'run /boot/MMAPCHK.ELF read-only','run /boot/MMAPCHK.ELF none','run /boot/MMAPCHK.ELF exec','exit',
+            'meminfo','heapinfo','fileinfo','storagetest','pwd','halt')
+        Session $source $name $cpu $virt $commands @(
+            'PASS: sparse arena, 1280 resident pages, permissions, partial unmap and exact reuse.',
+            'PASS: shared file aliases, sync, private CoW, fork, descriptor lifetime and writeback on unmap.',
+            'PASS: exec cleared the old mappings and wrote back the shared page.',
+            'Open files: 0/16','PASS: read-only storage') 1 "ouros.cache=$profile" $false $true $false 4
+        $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+        if ([regex]::Matches($log,'(?m)^child exit=125\r?$').Count -ne 2 -or
+            [regex]::Matches($log,'(?m)^child exit=0\r?$').Count -ne 2) { throw "$name incorrect process exits" }
+        foreach ($expression in @('(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$',
+            '(?m)^pages=\d+ objects=\d+ capacity_bytes=\d+\r?$', '(?m)^metadata_pages=\d+ virtual_pages=\d+ virtual_objects=\d+\r?$')) {
+            $rows=[regex]::Matches($log,$expression)
+            if ($rows.Count -ne 2 -or $rows[0].Value -cne $rows[1].Value) { throw "$name held pages after exit" }
+        }
+    }
+    if ((Get-FileHash -LiteralPath $source).Hash -cne $original) { throw 'Delivery changed' }
     return
 }
 if ($FileMappings) {

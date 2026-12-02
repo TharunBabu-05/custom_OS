@@ -385,6 +385,27 @@ static void mounted_capacity(void)
     assert(vfs_volume_info("/data",&info)==FS_OK && !info.used && !kfile_count());
     puts("PASS: mount query/output preservation, per-format whole-file bounds, owned-handle tail/boundary writes and overflow cursor preservation.");
 }
+static void mapping_pin(void)
+{
+    const char *path="/data/mapped";
+    uint64_t h,pin;
+    const void *identity=NULL;
+    char bytes[9];size_t n;
+    assert(kfile_open(1,"/",path,KFILE_READ|KFILE_WRITE|KFILE_CREATE,&h)==FS_OK);
+    assert(kfile_write(1,h,"original",8,&n)==FS_OK && n==8);
+    assert(kfile_pin_mapping(1,h,2,KFILE_READ|KFILE_WRITE,&pin,&identity)==FS_OK && identity);
+    assert(kfile_pwrite(1,h,"no",2,0,&n)==FS_BUSY && !n && kfile_truncate(1,h,5)==FS_BUSY);
+    assert(kfile_write_mapping(1,h,"no",2,0)==FS_BUSY);
+    assert(kfile_write_mapping(2,pin,"ok",2,0)==FS_OK && position(1,h)==8);
+    assert(kfile_close(1,h)==FS_OK && kfile_sync_mapping(2,pin)==FS_OK);
+    assert(kfile_close(2,pin)==FS_OK);
+    static struct persist_volume remounted;
+    assert(persist_mount(&remounted,&disk)==FS_OK);
+    assert(persist_read(&remounted,"/mapped",0,bytes,sizeof(bytes),&n)==FS_OK && n==8 && !memcmp(bytes,"okiginal",8));
+    assert(vfs_remove(path,false)==FS_OK && !kfile_count());
+    puts("PASS: mapped writeback pins a writable descriptor, preserves its cursor and survives a data remount.");
+}
+
 int main(int argc,char **argv)
 {
     static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char block_arena[BLOCK_CACHE_BACKING_PAGES*BLOCK_CACHE_PAGE_BYTES];
@@ -401,7 +422,7 @@ int main(int argc,char **argv)
     disk=(struct block_device){.name="memory-copy",.sectors=media_bytes/512,.capacity_known=true,.read=sector_read,.write=sector_write,.flush=flush};
     assert(heap_init() && ramfs_init("host-test")==FS_OK && vfs_mount_boot(&disk)==FS_OK && vfs_mount_data(&disk)==FS_OK);
     mounted_capacity();cursors_and_modes();leases();limits_and_rollback();rename_leases();directory_leases();replacement_leases();
-    extended_handles();descriptor_lifecycle();boot_and_data();
+    extended_handles();descriptor_lifecycle();mapping_pin();boot_and_data();
     assert(vfs_remove("/tmp/base.txt",false)==FS_OK && !kfile_count() && heap_check());
     struct heap_stats heap=heap_get_stats();assert(heap.objects==3 && heap.pages==2 && heap.metadata_pages==1 && heap.capacity_bytes==544 && live_pages==3);
     printf("PASS: final handle/lease count zero, RAMFS/heap/page baseline restored; reads=%llu writes=%llu flushes=%llu; only in-memory data-bank sectors changed\n",(unsigned long long)reads,(unsigned long long)writes,(unsigned long long)flushes);

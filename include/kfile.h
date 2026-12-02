@@ -39,6 +39,12 @@ enum fs_result kfile_clone_owner(uint64_t owner,uint64_t recipient);
 /* Hold a read-only descriptor for a /boot mapping after the caller closes
  * its handle. The mapping uses positioned reads on its own owner ID. */
 enum fs_result kfile_pin_boot(uint64_t owner,uint64_t handle,uint64_t recipient,uint64_t *pin);
+/* Kernel-only mapping pin. Normal writes and truncate are serialized
+ * against live pins. Mapping writeback preserves the descriptor cursor. */
+enum fs_result kfile_pin_mapping(uint64_t owner,uint64_t handle,uint64_t recipient,unsigned access,
+                                uint64_t *pin,const void **identity);
+enum fs_result kfile_write_mapping(uint64_t owner,uint64_t pin,const void *buffer,size_t bytes,uint64_t offset);
+enum fs_result kfile_sync_mapping(uint64_t owner,uint64_t pin);
 enum fs_result kfile_receive(uint64_t escrow,uint64_t handle,uint64_t recipient);
 unsigned kfile_owner_count(uint64_t owner);
 enum fs_result kfile_set_cloexec(uint64_t owner,uint64_t handle,bool enabled);

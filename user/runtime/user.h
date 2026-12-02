@@ -205,6 +205,16 @@ static inline int64_t uos_sched_set(uint64_t child,unsigned quantum_ticks)
 static inline int64_t uos_vm_create(uint64_t peer,unsigned pages,unsigned rights,uint64_t *token)
 { return uos_call4(UOS_SYS_VM_CREATE,peer,pages,rights,(uintptr_t)token); }
 static inline int64_t uos_vm_map(uint64_t token) { return uos_call2(UOS_SYS_VM_MAP,token,0); }
+/* Zero selects an address. A nonzero address requests an exact vacant
+ * range. Use READ, READ|WRITE or 0 (no access). File offsets are page-aligned. */
+static inline int64_t uos_mmap(void *base,size_t bytes,unsigned protection,unsigned flags,uint64_t file,uint64_t offset)
+{ return uos_call(UOS_SYS_MMAP,(uintptr_t)base,bytes,protection,flags,file,offset); }
+static inline int64_t uos_mmap_fd(void *base,size_t bytes,unsigned protection,unsigned flags,unsigned fd,uint64_t offset)
+{ return uos_mmap(base,bytes,protection,flags|UOS_MAP_NUMBERED,fd,offset); }
+static inline int64_t uos_munmap(void *base,size_t bytes) { return uos_call2(UOS_SYS_MUNMAP,(uintptr_t)base,bytes); }
+static inline int64_t uos_mprotect(void *base,size_t bytes,unsigned protection)
+{ return uos_call4(UOS_SYS_MPROTECT,(uintptr_t)base,bytes,protection,0); }
+static inline int64_t uos_msync(void *base,size_t bytes) { return uos_call2(UOS_SYS_MSYNC,(uintptr_t)base,bytes); }
 static inline int64_t uos_vm_unmap(uint64_t token) { return uos_call2(UOS_SYS_VM_UNMAP,token,0); }
 /* Read a private snapshot of a descriptor's file starting at a byte offset.
  * Writable mappings can be changed in memory and have no writeback. */

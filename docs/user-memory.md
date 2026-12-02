@@ -1,5 +1,39 @@
 # Private dynamic application pages
 
+## Address-based mappings
+
+`uos_mmap` reserves a range in a separate 1 GiB arena per process. Pass
+zero to choose a free address or pass a page-aligned address to request
+an exact vacant range. Lengths round up to a page. Physical pages and page
+tables are allocated on access and charged to the process budget. The
+kernel reclaims empty tables as ranges are unmapped. The earlier token
+API retains its original layout and quotas for existing applications.
+Permission changes and unmaps invalidate translations for the process
+before reclaiming its old backing. [Arm translation maintenance](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/Learn%20the%20Architecture/LearnTheArchitecture-MemoryManagement-101811_0100_00_en.pdf#page=21)
+
+`uos_mprotect` and `uos_munmap` work on page-aligned subranges with a
+contiguous mapping. Protection can be read/write, read-only, or no access.
+Mappings are execute-never. A successful unmap releases the address for
+reuse. Fork shares writable file pages and applies copy-on-write to
+private pages. Exec discards the old address space and exit reclaims it.
+
+Use `UOS_MAP_PRIVATE | UOS_MAP_ANON` for demand-zero memory. File mappings
+take a readable file handle and a page-aligned file offset within the
+existing file. Use `uos_mmap_fd` for numbered descriptors.
+`UOS_MAP_PRIVATE` copies on the first write and never
+writes back. `UOS_MAP_SHARED` aliases from the same open file description
+see each other's changes. Writable shared views require a writable handle
+and file-write permission. Use `uos_msync` to publish changes to the file.
+Unmap also writes changes back and leaves the mapping live if that fails.
+The pinned description survives close, and direct descriptor writes and
+truncate return busy while a mapping pins it. Writeback preserves the
+descriptor cursor and ends at the file length.
+
+The QEMU `-GeneralMappings` suite exercises a 64 MiB reservation, 1,280
+resident pages, partial protection and unmap, fork, shared and private file
+views, and restored PMM, heap and handle counts. `MMAPCHK.ELF` runs from
+the EL0 shell.
+
 [Phase 63 demand paging](core-vm-smp.md#demand-zero-pages) adds a separate
 private reservation API with deferred backing and resident-page accounting.
 

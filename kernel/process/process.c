@@ -9,6 +9,7 @@
 #include "package.h"
 #include "elf_app.h"
 #include "user_mmu.h"
+#include "user_vm.h"
 #include "user_abi.h"
 #include "memory.h"
 #include "mmu.h"
@@ -58,6 +59,7 @@ struct descriptor_ops {
 static const struct descriptor_ops fd_ops[FD_KIND_COUNT];
 struct process {
     struct user_tables tables;
+    struct user_vm_space vm;
     struct user_mapping maps[USER_MAPPING_LIMIT];unsigned map_count;
     struct user_heap heap;
     struct uos_memory_pressure pressure;
@@ -146,9 +148,19 @@ static struct page_budget *process_budget(const struct process *p)
 { return p->slot<PROCESS_SLOT_MAX ? &foreground_budget : &service_budget; }
 
 /* Charge every resident mapping, including shared and COW aliases. */
+static unsigned image_charge(unsigned pages,const struct user_tables *tables,const struct user_vm_space *vm)
+{ return PROCESS_CONTEXT_PAGES+pages+2+tables->count+vm->resident+vm->table_pages; }
+
 static bool charge_image(struct process *p,unsigned pages,const struct user_tables *tables)
 {
-    return page_budget_resize(process_budget(p),&p->page_charge,PROCESS_CONTEXT_PAGES+pages+2+tables->count);
+    return page_budget_resize(process_budget(p),&p->page_charge,image_charge(pages,tables,&p->vm));
+}
+
+static unsigned available_budget(const struct process *p)
+{
+    const struct page_budget *budget=process_budget(p);
+    if (!budget->limit) { return UINT32_MAX; }
+    return budget->used<budget->limit ? budget->limit-budget->used : 0;
 }
 
 static void set_status(struct process *p,enum status status)
@@ -254,6 +266,16 @@ static const struct vm_region *vm_demand_at(const struct process *p,uint64_t add
 static bool stack_grow(struct process *p,uint64_t first);
 static bool cow_present(const struct process *p,uint64_t va,const struct user_translation *translation);
 static bool cow_write(struct process *p,uint64_t first,uint64_t last);
+static bool process_translation(const struct process *p,uint64_t va,struct user_translation *out)
+{
+    return user_mmap_address(va) ? user_vm_lookup(&p->vm,va,out) : user_mmu_lookup(&p->tables,va,out);
+}
+
+static bool general_fault(struct process *p,uint64_t va,bool write)
+{
+    if (!user_vm_fault(&p->vm,p->tables.root.entries,p->asid,va,write,available_budget(p))) { return false; }
+    return charge_image(p,p->map_count,&p->tables);
+}
 static bool stack_pending(const struct process *p,uint64_t address,unsigned allowance)
 {
     return p->sp>=USER_STACK_LIMIT && p->sp<=USER_STACK_TOP && !(p->sp&15) &&
@@ -264,9 +286,14 @@ static bool user_range(struct process *p,uint64_t address,size_t bytes,bool writ
 {
     if (!bytes) { return true; }if (address>=1ULL<<39 || bytes>(1ULL<<39)-address) { return false; }
     uint64_t first=address&~4095ULL,last=(address+bytes-1)&~4095ULL;
-    bool missing=false,cow=false;
+    bool missing=false,cow=false,general=false;
     uint64_t stack_page=0;
     for (uint64_t va=first;va<=last;va+=4096) {
+        if (user_mmap_address(va)) {
+            if (!user_vm_access(&p->vm,va,write)) { return false; }
+            general=true;
+            continue;
+        }
         struct user_translation t;
         if (user_mmu_lookup(&p->tables,va,&t)) {
             if (write && t.kind!=USER_PAGE_RW) {
@@ -283,13 +310,18 @@ static bool user_range(struct process *p,uint64_t address,size_t bytes,bool writ
     }
     if (stack_page && !stack_grow(p,stack_page)) { return false; }
     if (missing && !vm_fault_in(p,first,last)) { return false; }
+    for (uint64_t va=first;general && va<=last;va+=PAGE_SIZE) {
+        if (!user_mmap_address(va)) { continue; }
+        struct user_translation t;
+        if ((!user_vm_lookup(&p->vm,va,&t) || (write && t.kind!=USER_PAGE_RW)) && !general_fault(p,va,write)) { return false; }
+    }
     return !cow || cow_write(p,first,last);
 }
 static void user_copy(const struct process *p,uint64_t address,void *buffer,size_t bytes,bool to_user)
 {
     unsigned char *b=buffer;
     while (bytes) {
-        struct user_translation t;if (!user_mmu_lookup(&p->tables,address,&t)) { exception_frame_fatal(&p->context); }
+        struct user_translation t;if (!process_translation(p,address,&t)) { exception_frame_fatal(&p->context); }
         size_t n=4096-(size_t)(address&4095);if (n>bytes) { n=bytes; }
         if (to_user) { copy((void *)(uintptr_t)t.physical,b,n); }else { copy(b,(const void *)(uintptr_t)t.physical,n); }
         address+=n;b+=n;bytes-=n;
@@ -515,6 +547,7 @@ static bool release_memory(struct process *p)
     }
     p->map_count=0;
     if (!user_mmu_release(&p->tables,&table_ops)) { good=false; }
+    if (!user_vm_destroy(&p->vm,true)) { good=false; }
     zero(&p->environment,sizeof(p->environment));
     zero(p->heap.runs,sizeof(p->heap.runs));p->heap.live=0;
     zero(p->pipe_buffer,sizeof(p->pipe_buffer));p->pipe_bytes=p->pipe_address=0;return good;
@@ -1628,6 +1661,7 @@ static int64_t restrict_policy(struct process *p,uint64_t permissions)
     if (permissions>UOS_POLICY_ALL) { return UOS_ERROR; }
     if (permissions&~(uint64_t)p->permissions) { return UOS_EACCES; }
     unsigned lost=p->permissions&~(unsigned)permissions;
+    if ((lost&UOS_ALLOW_FILE_WRITE) && !user_vm_restrict(&p->vm,p->asid)) { return UOS_ERROR; }
     p->permissions=(unsigned)permissions;
     if (lost&UOS_ALLOW_NETWORK) {
         for (unsigned i=0;i<UOS_NUMBERED_FD_MAX;++i) {
@@ -2464,7 +2498,11 @@ static int64_t socket_info(struct process *p,uint64_t source,uint64_t handle,uin
     return result;
 }
 static int64_t file_error(enum fs_result result,bool extended)
-{ return extended && result==FS_BAD_HANDLE ? UOS_EBADF : UOS_ERROR; }
+{
+    if (extended && result==FS_BAD_HANDLE) { return UOS_EBADF; }
+    if (extended && result==FS_BUSY) { return UOS_EBUSY; }
+    return UOS_ERROR;
+}
 
 _Static_assert((int)UOS_EXCL==(int)KFILE_EXCL && (int)UOS_APPEND==(int)KFILE_APPEND &&
                (int)UOS_CLOEXEC==(int)KFILE_CLOEXEC && (int)UOS_FD_MAX==(int)KFILE_LIMIT,"file handle ABI");
@@ -3215,6 +3253,10 @@ static bool heap_publish(void *context,const struct user_mapping *maps,unsigned 
         maps,count,p->tables.writeback,&table_ops);
     if (result==USER_MMU_RELEASE) { child_cleanup_failed=true; }
     if (result!=USER_MMU_OK) { return false; }
+    if (!user_vm_install(&p->vm,next.root.entries)) {
+        if (!user_mmu_release(&next,&table_ops)) { child_cleanup_failed=true; }
+        return false;
+    }
     if (!charge_image(p,count,&next)) {
         ++p->pressure.quota_failures;
         if (!user_mmu_release(&next,&table_ops)) { child_cleanup_failed=true; }
@@ -3567,6 +3609,32 @@ static int64_t vm_call(struct process *p,struct exception_frame *f)
     child_cleanup_failed=true;stop_process(p,FAULTED,126,0);
     return UOS_ERROR;
 }
+
+static int64_t general_vm_call(struct process *p,const struct exception_frame *f)
+{
+    uint64_t address=f->x[0],bytes=f->x[1];
+    switch (f->x[8]) {
+    case UOS_SYS_MMAP: {
+        uint64_t flags=f->x[3],owner=p->owner,handle=f->x[4];
+        if (flags&UOS_MAP_NUMBERED) {
+            if (flags&UOS_MAP_ANON) { return UOS_ERROR; }
+            if (handle>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
+            handle=descriptor_file(p,p->numbered[handle],&owner);
+            if (!handle) { return UOS_EBADF; }
+            flags&=~(uint64_t)UOS_MAP_NUMBERED;
+        }
+        return user_vm_map(&p->vm,p->tables.root.entries,address,bytes,f->x[2],flags,owner,handle,f->x[5],
+                           (p->permissions&UOS_ALLOW_FILE_WRITE)!=0);
+    }
+    case UOS_SYS_MPROTECT:return user_vm_protect(&p->vm,p->asid,address,bytes,f->x[2]);
+    case UOS_SYS_MSYNC:return user_vm_sync(&p->vm,address,bytes);
+    default: {
+        int64_t result=user_vm_unmap(&p->vm,p->tables.root.entries,p->asid,address,bytes);
+        if (!charge_image(p,p->map_count,&p->tables)) { child_cleanup_failed=true; }
+        return result;
+    }
+    }
+}
 static struct uos_memory_info memory_snapshot(const struct process *p)
 {
     return (struct uos_memory_info){PAGE_SIZE,USER_HEAP_PAGES,p->heap.live,p->heap.peak,p->heap.allocations,p->heap.free_calls};
@@ -3624,7 +3692,8 @@ static int64_t replace_image(struct process *p,uint64_t address,struct exception
     bool loaded=load_at(staged,args.bytes,p->cwd,&args,&p->environment,p->owner);
     zero(process_io.elf,sizeof(process_io.elf));
     unsigned old_charge=p->page_charge;
-    if (!loaded || !charge_image(p,staged->map_count,&staged->tables)) {
+    if (!loaded || !page_budget_resize(process_budget(p),&p->page_charge,
+        image_charge(staged->map_count,&staged->tables,&staged->vm))) {
         if (!release_memory(staged)) { child_cleanup_failed=true; }
         zero(staged,sizeof(*staged));return loaded ? UOS_ENOMEM : UOS_ERROR;
     }
@@ -3703,7 +3772,9 @@ static int64_t fork_process(struct process *p,const struct exception_frame *f)
         child->maps,child->map_count,p->tables.writeback,&table_ops);
     if (built==USER_MMU_RELEASE) { child_cleanup_failed=true; }
     if (built!=USER_MMU_OK) { goto fail; }
-    if (!charge_image(child,child->map_count,&child->tables)) { goto fail; }
+    unsigned charge=image_charge(child->map_count,&child->tables,&p->vm);
+    if (!page_budget_resize(process_budget(child),&child->page_charge,charge) ||
+        !user_vm_clone(&child->vm,child->tables.root.entries,&p->vm)) { goto fail; }
     if (protect_parent) {
         if (!heap_publish(p,child->maps,child->map_count)) { goto fail; }
         copy(p->maps,child->maps,child->map_count*sizeof(child->maps[0]));
@@ -3726,12 +3797,14 @@ static int64_t fork_process(struct process *p,const struct exception_frame *f)
     if (fp_hw==p) { fp_save(&p->fp);++fp_saves; }
     child->fp_used=p->fp_used;
     if (p->fp_used) { child->fp=p->fp; }
+    user_vm_cow_parent(&p->vm,p->asid);
     set_status(child,READY);
     if (slot>=total) { total=slot+1; }
     ++children_spawned;++forks;
     record_event(child,UOS_PROCESS_EVENT_START,0);
     return (int64_t)process_pid(child);
 fail:
+    if (!user_vm_destroy(&child->vm,false)) { child_cleanup_failed=true; }
     if (!release(child)) { child_cleanup_failed=true; }
     if (!free_task(slot)) { child_cleanup_failed=true; }
     return error;
@@ -3925,6 +3998,9 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
             (f->x[8]>=UOS_SYS_VM_FILE && f->x[8]<=UOS_SYS_VM_INFO) || f->x[8]==UOS_SYS_VM_RESERVE || f->x[8]==UOS_SYS_VM_BOOT_FILE) {
             f->x[0]=(uint64_t)vm_call(p,f);return live(p) || schedule(f,false);
         }
+        if (f->x[8]>=UOS_SYS_MMAP && f->x[8]<=UOS_SYS_MSYNC) {
+            f->x[0]=(uint64_t)general_vm_call(p,f);return true;
+        }
         if (f->x[8]==UOS_SYS_EXEC) {
             int64_t result=replace_image(p,f->x[0],f);
             if (!live(p)) { return schedule(f,false); }
@@ -4064,6 +4140,9 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
         cow_present(p,page,&existing) && cow_write(p,page,page)) { return true; }
     /* Lazy file pages, demand-zero and stack growth handle translation faults. */
     unsigned translation=f->esr&0x5bf;
+    if (data_abort && user_mmap_address(f->far) &&
+        ((translation>=5 && translation<=7) || (f->esr&0x7ff)==0x4f) &&
+        general_fault(p,page,(f->esr&0x40)!=0)) { return true; }
     if (data_abort && (translation==6 || translation==7) &&
         !user_mmu_lookup(&p->tables,f->far,&existing)) {
         /* A pre-indexed push can fault before SP writeback. Allow its
@@ -4280,6 +4359,8 @@ struct background_resources { unsigned pages,handles;bool cleanup_failed; };
 static struct background_resources background_usage(void)
 {
     struct background_resources usage={.pages=network_worker_dma_pages()+vfs_data_owned_pages()};
+    const struct user_vm_space *spaces[SERVICE_SLOT_MAX];
+    unsigned space_count=0;
     uint32_t shared=0;
     for (unsigned i=0;i<service_limit;++i) {
         const struct supervised_service *s=services[i];
@@ -4287,6 +4368,7 @@ static struct background_resources background_usage(void)
         const struct process *p=s->task;
         usage.cleanup_failed|=s->cleanup_failed;
         if (!p) { continue; }
+        if (p->vm.resident) { spaces[space_count++]=&p->vm; }
         usage.pages+=PROCESS_CONTEXT_PAGES+2+p->tables.count;
         for (unsigned j=0;j<p->map_count;++j) {
             unsigned slot=shared_elf_slot(&p->maps[j]);
@@ -4295,8 +4377,10 @@ static struct background_resources background_usage(void)
             shared|=bit;
         }
         usage.handles+=kfile_owner_count(p->owner)+kfile_owner_count(numbered_owner(p->owner))+
-            kfile_owner_count(ipc_escrow(p))+kfile_owner_count(vm_file_owner(p->owner));
+            kfile_owner_count(ipc_escrow(p))+kfile_owner_count(vm_file_owner(p->owner))+
+            kfile_owner_count(vm_file_owner(numbered_owner(p->owner)));
     }
+    usage.pages+=user_vm_owned_pages(spaces,space_count);
     return usage;
 }
 static void save_report(unsigned slot,const struct process *p)
@@ -4574,9 +4658,11 @@ static int run(const char *const *paths,unsigned count,const struct app_args *ar
     /* Charge heap, service, network and storage pages to their own lifetimes. All
      * foreground process pages and private descriptors must be released. */
     struct background_resources final_background=background_usage();
+    unsigned before_heap=heap.pages+heap.metadata_pages+heap.virtual_table_pages;
+    unsigned after_heap=final.pages+final.metadata_pages+final.virtual_table_pages;
     last_clean=clean && !foreground_waits.count && !foreground_budget.used && !child_cleanup_failed && !final_background.cleanup_failed &&
-        before.allocated_pages+final.pages+final_background.pages==after.allocated_pages+heap.pages+original_background.pages &&
-        before.free_pages+heap.pages+original_background.pages==after.free_pages+final.pages+final_background.pages &&
+        before.allocated_pages+after_heap+final_background.pages==after.allocated_pages+before_heap+original_background.pages &&
+        before.free_pages+before_heap+original_background.pages==after.free_pages+after_heap+final_background.pages &&
         handles+final_background.handles==kfile_count()+original_background.handles && heap_check() && mmu_dma_compatible();
     irq_restore(flags);process_info();
     console_write(last_clean ? "App resources restored; monitor ready.\n" : "FAIL: application resource restoration.\n");

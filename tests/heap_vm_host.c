@@ -63,7 +63,7 @@ int main(void)
         assert(live==2 && translation(first)==first_pte && !translation(first+PAGE_SIZE));
     }
     budget=-1;
-    assert(mmu_heap_map(769,&other)==MMU_HEAP_OK && other==first+PAGE_SIZE && live==772);
+    assert(mmu_heap_map(769,&other)==MMU_HEAP_OK && other==first+PAGE_SIZE && live==772 && mmu_heap_table_pages()==2);
     uint64_t previous=0;
     for (unsigned page=0;page<769;++page) {
         uint64_t pte=translation(other+(uintptr_t)page*PAGE_SIZE);
@@ -76,7 +76,7 @@ int main(void)
     unsigned sync=invalidations;
     assert(mmu_heap_unmap(other,769) && invalidations==sync+1 && live==2);
     assert(!translation(other) && translation(first)==first_pte && !mmu_heap_unmap(other,769));
-    assert(mmu_heap_unmap(first,1) && !live);
+    assert(mmu_heap_unmap(first,1) && !live && !mmu_heap_table_pages());
     assert(mmu_heap_map(769,&other)==MMU_HEAP_OK && other==first);
     assert(mmu_heap_unmap(other,769) && !live);
     puts("PASS: shared kernel VM arena, scattered backing, permission descriptors, partial-map rollback, table reclaim and virtual address reuse.");

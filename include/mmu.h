@@ -48,6 +48,7 @@ bool mmu_heap_prepare(uint64_t root[512]);
 enum mmu_heap_result { MMU_HEAP_OK,MMU_HEAP_UNAVAILABLE,MMU_HEAP_CORRUPT };
 enum mmu_heap_result mmu_heap_map(unsigned pages,uintptr_t *base);
 bool mmu_heap_unmap(uintptr_t base,unsigned pages);
+unsigned mmu_heap_table_pages(void);
 /* Global-map changes still require the flushing root switch. */
 void mmu_switch_root(uint64_t ttbr0);
 /* TCR.AS=0 and TCR.A1=0. Kernel uses tag 0, private mappings use nG. */

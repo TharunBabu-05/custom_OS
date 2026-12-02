@@ -6,7 +6,7 @@
 #include "heap.h"
 struct description {
     uint32_t offset,length;
-    unsigned flags,refs;
+    unsigned flags,refs,mappings;
     char path[RAMFS_PATH_MAX];
     struct fat32_read_plan *plan;
     bool plan_attempted;
@@ -15,6 +15,7 @@ struct descriptor {
     uint64_t owner,token;
     struct description *file;
     unsigned flags;
+    bool mapping;
 };
 static struct descriptor handles[KFILE_LIMIT];
 static struct description files[KFILE_LIMIT];
@@ -45,12 +46,13 @@ static uint64_t install(unsigned slot,uint64_t owner,struct description *file,un
 {
     uint64_t token=(generation<<TOKEN_BITS)|slot;
     generation=generation==((uint64_t)INT64_MAX>>TOKEN_BITS) ? 0 : generation+1;
-    handles[slot]=(struct descriptor){owner,token,file,flags};
+    handles[slot]=(struct descriptor){owner,token,file,flags,false};
     ++file->refs;
     return token;
 }
 static void close_descriptor(struct descriptor *fd)
 {
+    if (fd->mapping) { --fd->file->mappings; }
     if (!--fd->file->refs) {
         (void)kfree(fd->file->plan);
         wipe(fd->file,sizeof(*fd->file));
@@ -200,12 +202,13 @@ out:
 }
 
 static enum fs_result write_at(uint64_t owner,uint64_t handle,const void *buffer,size_t length,
-                               uint64_t offset,bool positioned,size_t *count)
+                               uint64_t offset,bool positioned,bool mapping,size_t *count)
 {
     if (count) { *count=0; }if (!count || (!buffer && length)) { return FS_BAD_ARGUMENT; }
     if (operating) { return FS_BUSY; }struct descriptor *fd=lookup(owner,handle);if (!fd) { return FS_BAD_HANDLE; }
     if (!(fd->flags&KFILE_WRITE)) { return FS_ACCESS; }
     struct description *f=fd->file;
+    if (fd->mapping!=mapping || (!mapping && f->mappings)) { return FS_BUSY; }
     if (!positioned) { offset=(f->flags&KFILE_APPEND) ? f->length : f->offset; }
     if (offset>f->length) { return FS_BAD_ARGUMENT; }
     if (!length) { return FS_OK; }
@@ -221,9 +224,23 @@ static enum fs_result write_at(uint64_t owner,uint64_t handle,const void *buffer
     return r;
 }
 enum fs_result kfile_write(uint64_t owner,uint64_t handle,const void *buffer,size_t length,size_t *count)
-{ return write_at(owner,handle,buffer,length,0,false,count); }
+{ return write_at(owner,handle,buffer,length,0,false,false,count); }
 enum fs_result kfile_pwrite(uint64_t owner,uint64_t handle,const void *buffer,size_t length,uint64_t offset,size_t *count)
-{ return write_at(owner,handle,buffer,length,offset,true,count); }
+{ return write_at(owner,handle,buffer,length,offset,true,false,count); }
+enum fs_result kfile_write_mapping(uint64_t owner,uint64_t pin,const void *buffer,size_t bytes,uint64_t offset)
+{
+    size_t count;
+    enum fs_result result=write_at(owner,pin,buffer,bytes,offset,true,true,&count);
+    return result==FS_OK && count!=bytes ? FS_IO : result;
+}
+enum fs_result kfile_sync_mapping(uint64_t owner,uint64_t pin)
+{
+    const struct descriptor *fd=lookup(owner,pin);
+    if (!fd || !fd->mapping || !(fd->flags&KFILE_WRITE)) { return FS_BAD_HANDLE; }
+    const char *p=fd->file->path,*prefix="/data/";
+    while (*prefix && *p==*prefix) { ++p;++prefix; }
+    return *prefix ? FS_OK : vfs_data_sync();
+}
 
 enum fs_result kfile_stat(uint64_t owner,uint64_t handle,struct kfile_status *status)
 {
@@ -241,6 +258,7 @@ enum fs_result kfile_truncate(uint64_t owner,uint64_t handle,uint64_t bytes)
     if (!fd) { return FS_BAD_HANDLE; }
     if (!(fd->flags&KFILE_WRITE)) { return FS_ACCESS; }
     struct description *f=fd->file;
+    if (f->mappings) { return FS_BUSY; }
     if (bytes>vfs_write_limit(f->path)) { return FS_FILE_TOO_LARGE; }
     if (bytes==f->length) { return FS_OK; }
     enum fs_result r=replace_bytes(f,(uint32_t)bytes,0,NULL,0);
@@ -281,6 +299,18 @@ enum fs_result kfile_dup_to(uint64_t owner,uint64_t handle,uint64_t recipient,un
 }
 enum fs_result kfile_dup(uint64_t owner,uint64_t handle,unsigned access,unsigned flags,uint64_t *duplicate)
 { return kfile_dup_to(owner,handle,owner,access,flags,duplicate); }
+enum fs_result kfile_pin_mapping(uint64_t owner,uint64_t handle,uint64_t recipient,unsigned access,
+                                uint64_t *pin,const void **identity)
+{
+    if (!identity || !(access&KFILE_READ)) { return FS_BAD_ARGUMENT; }
+    enum fs_result result=kfile_dup_to(owner,handle,recipient,access,0,pin);
+    if (result!=FS_OK) { return result; }
+    struct descriptor *fd=lookup(recipient,*pin);
+    fd->mapping=true;
+    ++fd->file->mappings;
+    *identity=fd->file;
+    return FS_OK;
+}
 enum fs_result kfile_clone_owner(uint64_t owner,uint64_t recipient)
 {
     if (!owner || !recipient || owner==recipient) { return FS_BAD_ARGUMENT; }

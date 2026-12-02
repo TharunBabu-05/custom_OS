@@ -1,0 +1,36 @@
+#ifndef OUROS_USER_VM_H
+#define OUROS_USER_VM_H
+#include "user_mmu.h"
+
+#define USER_MMAP_BASE (USER_VA_BASE+(1ULL<<30))
+#define USER_MMAP_SIZE (1ULL<<30)
+struct user_vma;
+struct user_vm_leaf;
+struct user_vm_space {
+    struct user_vma *areas;
+    struct user_vm_leaf *leaves;
+    uint64_t *middle;
+    unsigned resident,table_pages;
+};
+/* The boot CPU edits quiesced process address spaces. This slot is shared
+ * with a replacement root only during publication of that process's tables. */
+bool user_vm_install(const struct user_vm_space *,uint64_t root[512]);
+bool user_vm_access(const struct user_vm_space *,uint64_t address,bool write);
+bool user_vm_lookup(const struct user_vm_space *,uint64_t address,struct user_translation *);
+int64_t user_vm_map(struct user_vm_space *,uint64_t *root,uint64_t address,uint64_t bytes,
+                    uint64_t protection,uint64_t flags,uint64_t owner,uint64_t handle,uint64_t offset,bool allow_write);
+bool user_vm_fault(struct user_vm_space *,uint64_t *root,uint8_t asid,uint64_t page,bool write,
+                   unsigned available_pages);
+int64_t user_vm_protect(struct user_vm_space *,uint8_t asid,uint64_t address,uint64_t bytes,uint64_t protection);
+int64_t user_vm_unmap(struct user_vm_space *,uint64_t *root,uint8_t asid,uint64_t address,uint64_t bytes);
+int64_t user_vm_sync(const struct user_vm_space *,uint64_t address,uint64_t bytes);
+/* Call after retiring the ASID. A staged space that has never run can
+ * drop its references without writing back pages owned by the parent. */
+bool user_vm_destroy(struct user_vm_space *,bool writeback);
+bool user_vm_restrict(struct user_vm_space *,uint8_t asid);
+bool user_vm_clone(struct user_vm_space *,uint64_t *root,const struct user_vm_space *source);
+void user_vm_cow_parent(struct user_vm_space *,uint8_t asid);
+unsigned user_vm_owned_pages(const struct user_vm_space *const *,unsigned count);
+
+static inline bool user_mmap_address(uint64_t va) { return va>=USER_MMAP_BASE && va-USER_MMAP_BASE<USER_MMAP_SIZE; }
+#endif

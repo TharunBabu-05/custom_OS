@@ -8,7 +8,7 @@ struct heap_class_stats { unsigned size,pages,objects; };
 struct heap_stats {
     bool ready,poisoned;
     unsigned pages,objects,peak_pages,peak_objects;
-    unsigned run_pages,run_objects,metadata_pages,virtual_pages,virtual_objects;
+    unsigned run_pages,run_objects,metadata_pages,virtual_pages,virtual_objects,virtual_table_pages;
     size_t capacity_bytes;
     uint64_t allocations,frees,failures,rejected_frees;
     uint64_t metadata_failures,backing_failures;

@@ -7,6 +7,7 @@ enum { HEAP_ROOT_SLOT=509, TABLE_ENTRIES=512, ARENA_PAGES=TABLE_ENTRIES*TABLE_EN
  * allocated L3 tables have writable Normal-NC identity aliases. */
 static _Alignas(PAGE_SIZE) uint64_t middle[TABLE_ENTRIES];
 static unsigned short used[TABLE_ENTRIES];
+static unsigned tables;
 static bool prepared,poisoned;
 
 static bool page_address(uint64_t physical)
@@ -65,7 +66,7 @@ static bool retire(unsigned first,unsigned pages)
             else { clean=false; }
         }
         if (!used[index] && clean) {
-            if (page_free((uintptr_t)table)) { middle[index]=0; }
+            if (page_free((uintptr_t)table)) { middle[index]=0;--tables; }
             else { clean=false; }
         }
     }
@@ -97,6 +98,7 @@ enum mmu_heap_result mmu_heap_map(unsigned pages,uintptr_t *base)
             table=(void *)(uintptr_t)physical;
             memset(table,0,PAGE_SIZE);
             middle[index]=physical|3u;
+            ++tables;
         }
         table[position%TABLE_ENTRIES]=descriptor;
         ++used[index];
@@ -123,3 +125,5 @@ bool mmu_heap_unmap(uintptr_t base,unsigned pages)
     }
     return retire(first,pages);
 }
+
+unsigned mmu_heap_table_pages(void) { return tables; }
