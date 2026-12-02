@@ -1,5 +1,29 @@
 # Kernel heap and smaller RAMFS buffers
 
+## Current allocator
+
+The slab classes cover 16 through 4096 bytes. Descriptor pages grow on demand
+and return to the PMM when empty. Slabs prefer the write-back heap pool and
+can grow into general RAM. `kmalloc` uses contiguous backing when available
+and can fall back to a virtual mapping for a multi-page buffer. `kvmalloc`
+prefers the virtual mapping when the MMU is active. `kfree`, `krealloc` and
+`heap_usable_size` accept either kind of buffer. Use the DMA allocator for
+device buffers that require a contiguous physical range.
+
+The virtual heap has a 1 GiB arena in upper TTBR0. Every process root inherits
+the same kernel subtree. It maps general RAM as EL1 RW, execute-never, with
+the same Normal-NC attribute as the identity alias. Leaf tables are allocated
+as needed. Teardown invalidates the shared translations before releasing
+backing and empty leaf tables. Allocation is limited by available RAM and
+virtual address space. [Arm translation maintenance](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/Learn%20the%20Architecture/LearnTheArchitecture-MemoryManagement-101811_0100_00_en.pdf#page=22)
+
+`heapvmtest` verifies slab growth beyond 128 backing pages, a 3 MiB buffer
+with discontiguous backing, EL0 denial, realloc and complete reclamation.
+`heapinfo` reports metadata pages separately from live buffer pages and
+shows how many pages and objects use virtual backing.
+
+## Earlier Pi milestone
+
 **Pi heap milestone verified:** the [latest capture](../proofs/pi5-heap-page-reclamation-2026-11-12.txt)
 passes repeated heap tests, allocation/free and expected invalid-free rejection,
 the two-page seed-file baseline and PMM counter restoration. File-edit sharing

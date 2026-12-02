@@ -42,6 +42,12 @@ bool mmu_ensure_enabled(void);
 bool mmu_enable_secondary(void);
 bool mmu_writeback_active(void);
 bool mmu_writeback_buffer(uint64_t physical,size_t bytes);
+/* Install a shared heap subtree before publishing the first TTBR0 root.
+ * The runtime map/release operations are serialized by the heap lock. */
+bool mmu_heap_prepare(uint64_t root[512]);
+enum mmu_heap_result { MMU_HEAP_OK,MMU_HEAP_UNAVAILABLE,MMU_HEAP_CORRUPT };
+enum mmu_heap_result mmu_heap_map(unsigned pages,uintptr_t *base);
+bool mmu_heap_unmap(uintptr_t base,unsigned pages);
 /* Global-map changes still require the flushing root switch. */
 void mmu_switch_root(uint64_t ttbr0);
 /* TCR.AS=0 and TCR.A1=0. Kernel uses tag 0, private mappings use nG. */

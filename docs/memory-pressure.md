@@ -6,7 +6,7 @@ application's private heap. Each report measures a different pool.
 | Command | Measurements |
 | --- | --- |
 | Monitor `meminfo` | Current physical page totals, peak allocated pages, and allocation attempts refused because the physical allocator had zero free pages |
-| Monitor `heapinfo` | Current and peak kernel heap use, failures at its 128-page limit, and failed requests for a backing page |
+| Monitor `heapinfo` | Live and peak kernel allocations, metadata and virtual backing, and failures to obtain metadata or backing pages |
 | Shell `run /boot/MEMDEMO.ELF pressure` | Free pages and the largest contiguous free run in the reporting app, followed by its failure counters |
 | Shell `run /boot/MEMCHK.ELF pressure` | Bounded test of private quota exhaustion, fragmentation, preservation of live bytes, and reuse after freeing pages |
 

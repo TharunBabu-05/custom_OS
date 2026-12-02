@@ -124,7 +124,7 @@ four-process batch overlapped on all four CPUs on the Pi.
 | Subsystem | Implementation |
 | :--- | :--- |
 | Boot and interrupts | AArch64 EL1/EL2 entry, device-tree discovery, GICv2, architectural timer, peripheral SPI dispatch, and SGIs |
-| Memory and isolation | 4 KiB physical pages, kernel heap allocations up to 64 KiB, protected kernel and user mappings, private ELF address spaces, file-backed snapshots, shared mappings, demand-zero pages, broadcast TLB invalidation, and write-back caching with the instruction cache on by default (`ouros.cache=nc` turns it off) |
+| Memory and isolation | 4 KiB physical pages, dynamic slab metadata and multi-megabyte virtual kernel buffers, protected kernel and user mappings, private ELF address spaces, file-backed snapshots, shared mappings, demand-zero pages, broadcast TLB invalidation, and write-back caching with the instruction cache on by default (`ouros.cache=nc` turns it off) |
 | Processes and IPC | ELF loading and exec, nested process trees, weighted EL0 scheduling, named IPC, descriptor passing, signals, fault records, timed waits, and per-process FP/SIMD state. Applications link against `libuos.a`, a static library with formatting, strings, parsing, sorting, and allocation routines. |
 | Shell and services | Interactive serial shell, redirected I/O, seven-stage pipelines, four shell jobs, three supervised service slots, and checked file and socket descriptors |
 | Filesystems and storage | Writable RAMFS at `/`, read-only FAT32 at `/boot`, and USB-backed v5 extents at `/data` with up to 32 nodes and 32 KiB per file. The kernel also supports older data formats and explicit v4 archive import into v5. A 64-sector cache serves repeated `/boot` reads. |

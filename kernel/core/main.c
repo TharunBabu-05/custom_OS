@@ -290,7 +290,7 @@ static void command(const char *line)
         console_write("datacheck (verify on-disk data generations)\n");
         console_write("datawrite on | datawrite deferred (enable writes on mounted v6 storage)\n");
         console_write("datahistory /data/PATH | datarecover /data/OLD /data/NEW (v5)\n");
-        console_write("heapinfo heaptest heapalloc <1..65536> heapfree <slot>\n");
+        console_write("heapinfo heaptest heapvmtest heapalloc <bytes> heapfree <slot>\n");
         console_write("cryptotest (published vectors) rngtest (manual hardware source, no sample output)\n");
         console_write("keytest (offline AES/CMAC/unwrap/PTK/M2/M4/key-data/M3-retry vectors; no radio)\n");
         console_write("nettest (offline DHCP/ARP/ICMP/DNS fixtures) wifidhcp <SSID> (DHCP test) wifiping <SSID> (gateway test) netinfo\n");

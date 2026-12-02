@@ -5,9 +5,9 @@
 static void *slots[16];
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
 static bool prefix(const char *p,const char *q) { while (*q) { if (*p++!=*q++) { return false; } }return true; }
-static bool decimal(const char *p,unsigned limit,unsigned *out)
+static bool decimal(const char *p,size_t limit,size_t *out)
 {
-    if (!*p) { return false; }unsigned v=0;
+    if (!*p) { return false; }size_t v=0;
     for (;*p;++p) { if (*p<'0' || *p>'9' || v>limit/10 || (v==limit/10 && (unsigned)(*p-'0')>limit%10)) { return false; }v=v*10+(unsigned)(*p-'0'); }
     *out=v;return true;
 }
@@ -17,13 +17,14 @@ static void information(void)
     console_write("\npages=");console_u64(s.pages);console_write(" objects=");console_u64(s.objects);console_write(" capacity_bytes=");console_u64(s.capacity_bytes);console_write("\nBacking RAM: ");console_memory_size((uint64_t)s.pages*PAGE_SIZE);
     console_write("\npeak_pages=");console_u64(s.peak_pages);console_write(" peak_objects=");console_u64(s.peak_objects);console_write(" allocations=");console_u64(s.allocations);console_write(" frees=");console_u64(s.frees);
     console_write(" failures=");console_u64(s.failures);console_write(" rejected_frees=");console_u64(s.rejected_frees);console_write("\n");
-    console_write("page_limit_failures=");console_u64(s.page_limit_failures);
+    console_write("metadata_failures=");console_u64(s.metadata_failures);
     console_write(" backing_failures=");console_u64(s.backing_failures);console_write("\n");
     for (unsigned i=0;i<HEAP_CLASSES;++i) { if (s.classes[i].pages) { console_write("class_bytes=");console_u64(s.classes[i].size);console_write(" pages=");console_u64(s.classes[i].pages);console_write(" objects=");console_u64(s.classes[i].objects);console_write("\n"); } }
     console_write("run_pages=");console_u64(s.run_pages);console_write(" run_objects=");console_u64(s.run_objects);
-    console_write("\n16-byte alignment; allocation limit=");console_u64(HEAP_MAX_ALLOCATION);
-    console_write("; page limit=");console_u64(HEAP_MAX_PAGES);
-    console_write(". Capacity counts rounded live buffers. Empty backing returns to PMM.\nMMU ");
+    console_write("\nmetadata_pages=");console_u64(s.metadata_pages);
+    console_write(" virtual_pages=");console_u64(s.virtual_pages);
+    console_write(" virtual_objects=");console_u64(s.virtual_objects);
+    console_write("\n16-byte alignment. Capacity counts rounded live buffers. Empty backing returns to PMM.\nMMU ");
     console_write(mmu_enabled() ? "on" : "off");console_write("; kernel thread context only.\n");
 }
 static void test(void)
@@ -47,14 +48,94 @@ static void test(void)
     good=good && heap_check() && before.pages==after.pages && before.objects==after.objects && before.capacity_bytes==after.capacity_bytes && pbefore.free_pages==pafter.free_pages && pbefore.allocated_pages==pafter.allocated_pages;
     console_write(good ? "PASS: heap alignment/zeroing/patterns/realloc/invalid free; live buffers and PMM pages restored.\n" : "FAIL: kernel heap test.\n");
 }
+
+static bool slab_scale_test(void)
+{
+    void *slabs[160];
+    unsigned count=0;
+    for (;count<sizeof(slabs)/sizeof(slabs[0]);++count) {
+        slabs[count]=kmalloc(PAGE_SIZE);
+        if (!slabs[count]) { break; }
+        *(unsigned *)slabs[count]=count+1;
+    }
+    bool ok=count==sizeof(slabs)/sizeof(slabs[0]) && heap_check();
+    for (unsigned i=0;i<count;++i) {
+        bool pattern=*(unsigned *)slabs[i]==i+1;
+        ok=kfree(slabs[i]) && pattern && ok;
+    }
+    return ok;
+}
+
+static uint64_t translate(uintptr_t va,bool user)
+{
+    uint64_t par;
+    if (user) { __asm__ volatile("at s1e0r, %1; isb; mrs %0, par_el1" : "=r"(par) : "r"(va) : "memory"); }
+    else { __asm__ volatile("at s1e1r, %1; isb; mrs %0, par_el1" : "=r"(par) : "r"(va) : "memory"); }
+    return par;
+}
+
+static bool virtual_test(unsigned *gaps)
+{
+    size_t bytes=3*1024*1024+PAGE_SIZE;
+    struct heap_stats baseline=heap_get_stats();
+    unsigned char *buffer=kvmalloc(bytes);
+    if (!buffer) { return false; }
+    uintptr_t original=(uintptr_t)buffer;
+    struct heap_stats active=heap_get_stats();
+    bool ok=active.virtual_pages==baseline.virtual_pages+bytes/PAGE_SIZE &&
+        (translate(original,true)&0x7f)==0x1f && !kfree(buffer+PAGE_SIZE);
+    uint64_t previous=0;
+    for (size_t offset=0;ok && offset<bytes;offset+=PAGE_SIZE) {
+        uint64_t par=translate((uintptr_t)(buffer+offset),false);
+        if ((par&1) || buffer[offset] || buffer[offset+PAGE_SIZE-1]) { ok=false;break; }
+        uint64_t physical=par&MMU_OUTPUT_MASK;
+        if (offset && physical!=previous+PAGE_SIZE) { ++*gaps; }
+        previous=physical;
+        buffer[offset]=(unsigned char)(offset/PAGE_SIZE);
+        buffer[offset+PAGE_SIZE-1]=0x79;
+    }
+    if (ok && krealloc(buffer,SIZE_MAX)) { ok=false; }
+    if (ok) {
+        unsigned char *grown=krealloc(buffer,bytes+2*PAGE_SIZE);
+        if (!grown) { ok=false; }
+        else {
+            buffer=grown;
+            ok=(translate(original,false)&1) && !buffer[bytes] && !buffer[bytes+2*PAGE_SIZE-1];
+            for (size_t offset=0;ok && offset<bytes;offset+=PAGE_SIZE) {
+                ok=buffer[offset]==(unsigned char)(offset/PAGE_SIZE) && buffer[offset+PAGE_SIZE-1]==0x79;
+            }
+        }
+    }
+    uintptr_t released=(uintptr_t)buffer;
+    return kfree(buffer) && (translate(released,false)&1) && ok;
+}
+
+static void test_virtual_heap(void)
+{
+    if (!mmu_enabled()) { console_write("Heap VM test requires mmuinit.\n");return; }
+    struct heap_stats before=heap_get_stats();
+    struct page_stats pages=pages_stats();
+    unsigned gaps=0;
+    bool ok=slab_scale_test() && virtual_test(&gaps);
+    struct heap_stats after=heap_get_stats();
+    struct page_stats final=pages_stats();
+    ok=ok && heap_check() && before.pages==after.pages && before.objects==after.objects &&
+        before.metadata_pages==after.metadata_pages && before.virtual_pages==after.virtual_pages &&
+        pages.free_pages==final.free_pages && pages.allocated_pages==final.allocated_pages;
+    console_write("Heap virtual buffer physical discontinuities=");console_u64(gaps);console_write("\n");
+    console_write(ok ? "PASS: dynamic slabs, multi-megabyte kernel VM, EL0 denial, realloc and complete PMM cleanup.\n" :
+                       "FAIL: dynamic slab or kernel VM test.\n");
+}
+
 bool heap_command(const char *line)
 {
     if (same(line,"heapinfo")) { information();return true; }
     if (same(line,"heaptest")) { test();return true; }
+    if (same(line,"heapvmtest")) { test_virtual_heap();return true; }
     if (same(line,"heapalloc") || prefix(line,"heapalloc ")) {
-        unsigned bytes;
-        if (!prefix(line,"heapalloc ") || !decimal(line+10,HEAP_MAX_ALLOCATION,&bytes) || !bytes) {
-            console_write("Usage: heapalloc <1..");console_u64(HEAP_MAX_ALLOCATION);console_write(">\n");return true;
+        size_t bytes;
+        if (!prefix(line,"heapalloc ") || !decimal(line+10,PMM_ADDRESS_LIMIT,&bytes) || !bytes) {
+            console_write("Usage: heapalloc <bytes>\n");return true;
         }
         unsigned slot=0;while (slot<16 && slots[slot]) { ++slot; }
         if (slot==16) { console_write("Heap monitor slots full; use heapfree <slot>.\n");return true; }
@@ -62,7 +143,7 @@ bool heap_command(const char *line)
         console_write("Heap slot=");console_u64(slot);console_write(" requested=");console_u64(bytes);console_write(" capacity=");console_u64(heap_usable_size(p));console_write(" address=");console_hex((uintptr_t)p);console_write("\n");return true;
     }
     if (same(line,"heapfree") || prefix(line,"heapfree ")) {
-        unsigned slot;
+        size_t slot;
         if (!prefix(line,"heapfree ") || !decimal(line+9,15,&slot) || !slots[slot]) { console_write("Invalid or unallocated heap slot.\n");return true; }
         if (!kfree(slots[slot])) { console_write("Heap release rejected.\n");return true; }slots[slot]=NULL;console_write("Freed heap slot=");console_u64(slot);console_write("\n");return true;
     }return false;

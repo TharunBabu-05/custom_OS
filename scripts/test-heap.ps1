@@ -12,4 +12,8 @@ try {
         & ./build/memory-tests/test-heap.exe $case
         if ($LASTEXITCODE -ne 0) { throw "Heap PMM failure case failed: $case" }
     }
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/heap_vm_host.c arch/aarch64/mmu/heap_vm.c kernel/memory/mmu_tables.c -o build/memory-tests/test-heap-vm.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Kernel heap VM host compilation failed' }
+    & ./build/memory-tests/test-heap-vm.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Kernel heap VM tests failed' }
 } finally { Pop-Location }

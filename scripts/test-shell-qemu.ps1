@@ -5,7 +5,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
       [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
-      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets,[switch]$PageMagazines)
+      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets,[switch]$PageMagazines,[switch]$KernelHeapVM)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -898,6 +898,33 @@ if ($PagePlacement) {
             throw "$name placement, trim or baseline mismatch"
         }
     }
+    return
+}
+if ($KernelHeapVM) {
+    foreach ($profile in @('wb-user','nc')) {
+        $name="kernel-heap-vm-$profile"
+        $commands=@('storageinit','mmuinit','irqinit','timerstart','smpstart','smpirq on','meminfo','heapinfo',
+            'heaptest',@{Text='heapvmtest';Delay=3600},'smptlb map',@{Text='heapvmtest';Delay=3600},
+            'meminfo','heapinfo','smpirq off','smpstop','storagetest','pwd','halt')
+        $success='PASS: dynamic slabs, multi-megabyte kernel VM, EL0 denial, realloc and complete PMM cleanup.'
+        Session $source $name 'cortex-a76' 'on' $commands @('Secondary CPUs online=3',
+            'PASS: heap alignment/zeroing/patterns/realloc/invalid free;', $success,
+            'PASS: SMP remap, EL1 read-only and EL0 denial, roots and pages restored.',
+            'Secondary CPU stacks released.','PASS: read-only storage') 0 "ouros.cache=$profile" $false $true $false 4
+        $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+        if ([regex]::Matches($log,[regex]::Escape($success)).Count -ne 2 -or
+            [regex]::Matches($log,'(?m)^Heap virtual buffer physical discontinuities=[1-9][0-9]*\r?$').Count -ne 2) {
+            throw "$name did not verify scattered backing twice"
+        }
+        foreach ($pattern in @('(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$',
+            '(?m)^pages=\d+ objects=\d+ capacity_bytes=\d+\r?$',
+            '(?m)^metadata_pages=\d+ virtual_pages=0 virtual_objects=0\r?$')) {
+            $snapshots=[regex]::Matches($log,$pattern)
+            if ($snapshots.Count -ne 2 -or $snapshots[0].Value -cne $snapshots[1].Value) { throw "$name heap baseline changed" }
+        }
+    }
+    if ((Get-FileHash -LiteralPath $source).Hash -cne $original) { throw 'Delivery changed' }
+    Write-Output 'PASS: slab growth and scattered kernel virtual heap on both MMU profiles.'
     return
 }
 if ($PageMagazines) {
@@ -3095,7 +3122,7 @@ if ($MemoryPressure) {
             'Private heap free_pages=16 largest_run=16','quota_failures=0 fragmentation_failures=0 backing_failures=0 mapping_failures=0',
             'Full arena: quota_failures=1 free_pages=0','Fragmented arena: fragmentation_failures=1 largest_run=1',
             'PASS: memory pressure distinguished quota and fragmentation, retained live data and recovered all private pages.',
-            'exhausted_allocations=0','page_limit_failures=0 backing_failures=0') 2 'ouros.startup=shell'
+            'exhausted_allocations=0','metadata_failures=0 backing_failures=0') 2 'ouros.startup=shell'
         $capture=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
         foreach ($pattern in @('(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+',
             '(?m)^pages=\d+ objects=\d+ capacity_bytes=\d+', '(?m)^Open files: 0/16')) {

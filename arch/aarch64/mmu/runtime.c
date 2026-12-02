@@ -193,6 +193,7 @@ static void initialize(void)
     uint64_t end=plan.regions[plan.count-1].base+plan.regions[plan.count-1].size;
     if (!mmu_cpu_config(state.mmfr0,end,&state.tcr)) { state.result=MMU_CPU;goto failed; }
     state.result=mmu_tables_build(&tables,(uintptr_t)tables.entries,&plan);if (state.result!=MMU_OK) { goto failed; }
+    if (!mmu_heap_prepare(tables.entries[0])) { state.result=MMU_OVERLAP;goto failed; }
     state.dma_scratch=layout.dma_scratch;
     console_write(map.pools[PAGE_POOL_USER].size ? "Enabling EL1 MMU: write-back kernel text, heap and EL0 backing, non-cacheable DMA, D/I caches on.\n" :
         state.cache_text ? "Enabling EL1 MMU: write-back kernel text and heap, non-cacheable DMA, D/I caches on.\n" :

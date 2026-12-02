@@ -5,7 +5,7 @@
 #include "host_assert.h"
 #include "heap.h"
 #include "memory.h"
-enum { SINGLE_PAGES=HEAP_MAX_PAGES+4, RUN_PAGES=HEAP_MAX_ALLOCATION/PAGE_SIZE,
+enum { SINGLE_PAGES=224, RUN_PAGES=1024, RUN_BYTES=RUN_PAGES*PAGE_SIZE,
        HOST_PAGES=SINGLE_PAGES+2*RUN_PAGES, ARENA_PAGES=2*SINGLE_PAGES+2*(RUN_PAGES+1) };
 static unsigned char *arena;static bool occupied[HOST_PAGES],pmm_ready,release_fail,duplicate,unaligned;
 static unsigned live,acquires,releases;static int budget=-1;
@@ -44,11 +44,11 @@ bool page_free_run(uint64_t physical,unsigned count)
     return false;
 }
 struct page_stats pages_stats(void) { return (struct page_stats){.ready=pmm_ready,.free_pages=HOST_PAGES-live,.allocated_pages=live}; }
-static void empty(void) { struct heap_stats h=heap_get_stats();assert(!live && !h.pages && !h.objects && !h.capacity_bytes && heap_check()); }
+static void empty(void) { struct heap_stats h=heap_get_stats();assert(!live && !h.pages && !h.metadata_pages && !h.objects && !h.capacity_bytes && heap_check()); }
 static void boundaries(void)
 {
     assert(!kmalloc(1) && !heap_init());pmm_ready=true;assert(heap_init() && heap_check() && !acquires && kfree(NULL));
-    assert(!kmalloc(0) && !kmalloc(HEAP_MAX_ALLOCATION+1) && !kmalloc(SIZE_MAX) && !kcalloc(SIZE_MAX,16) && !kcalloc(16,SIZE_MAX) && !kcalloc(0,1) && !kcalloc(1,0));
+    assert(!kmalloc(0) && !kmalloc(SIZE_MAX) && !kcalloc(SIZE_MAX,16) && !kcalloc(16,SIZE_MAX) && !kcalloc(0,1) && !kcalloc(1,0));
     for (unsigned size=1;size<=4096;++size) {
         unsigned char *p=kmalloc(size);assert(p && !((uintptr_t)p&15));size_t capacity=heap_usable_size(p);assert(capacity>=size && capacity<=4096 && !(capacity&(capacity-1)));
         assert(heap_init() && heap_usable_size(p)==capacity);for (unsigned i=0;i<capacity;++i) { assert(!p[i]);p[i]=(unsigned char)(i+1); }
@@ -63,12 +63,12 @@ static void boundaries(void)
 static void packing(void)
 {
     void *p[257];for (unsigned i=0;i<257;++i) { p[i]=kmalloc(1);assert(p[i]);for (unsigned j=0;j<i;++j) { assert(p[i]!=p[j]); }memset(p[i],(unsigned char)i,16); }
-    assert(live==2 && heap_get_stats().objects==257 && heap_get_stats().capacity_bytes==257*16 && heap_check());
+    assert(live==3 && heap_get_stats().objects==257 && heap_get_stats().capacity_bytes==257*16 && heap_check());
     for (unsigned i=0;i<256;i+=2) { assert(kfree(p[i]) && !kfree(p[i]));p[i]=NULL; }
     for (unsigned i=1;i<257;i+=2) { for (unsigned j=0;j<16;++j) { assert(((unsigned char *)p[i])[j]==(unsigned char)i); } }
     for (unsigned i=0;i<257;++i) { if (p[i]) { assert(kfree(p[i])); } }empty();
     for (unsigned cls=0;cls<HEAP_CLASSES;++cls) {
-        unsigned size=16u<<cls,count=4096/size;for (unsigned i=0;i<count;++i) { p[i]=kmalloc(size);assert(p[i]); }assert(live==1 && heap_check());
+        unsigned size=16u<<cls,count=4096/size;for (unsigned i=0;i<count;++i) { p[i]=kmalloc(size);assert(p[i]); }assert(live==2 && heap_check());
         for (unsigned i=0;i<count;++i) { assert(kfree(p[i])); }empty();
     }
     puts("PASS: all nine classes pack a full page, 256 small objects share a page, freed slots preserve neighbors and empty class pages return to PMM");
@@ -79,29 +79,29 @@ static void failures(void)
     struct heap_stats initial=heap_get_stats();
     assert(!krealloc(p,4096) && heap_usable_size(p)==32 && live==oldlive);for (unsigned i=0;i<32;++i) { assert(p[i]==0x5a); }
     assert(heap_get_stats().backing_failures==initial.backing_failures+1 &&
-        heap_get_stats().page_limit_failures==initial.page_limit_failures);
-    assert(krealloc(p,1)==p && heap_usable_size(p)==32 && !krealloc(p,HEAP_MAX_ALLOCATION+1));budget=-1;
+        heap_get_stats().metadata_failures==initial.metadata_failures);
+    assert(krealloc(p,1)==p && heap_usable_size(p)==32 && !krealloc(p,SIZE_MAX));budget=-1;
     unsigned char *grown=krealloc(p,257);assert(grown && heap_usable_size(grown)==512 && !heap_usable_size(p));
     for (unsigned i=0;i<512;++i) { assert(grown[i]==(i<32 ? 0x5a : 0)); }assert(!krealloc(grown,0));empty();
     p=krealloc(NULL,1);assert(p && kfree(p));p=kcalloc(7,9);assert(p && heap_usable_size(p)==64);for (unsigned i=0;i<64;++i) { assert(!p[i]); }assert(kfree(p));empty();
-    void *full[HEAP_MAX_PAGES];for (unsigned i=0;i<HEAP_MAX_PAGES;++i) { full[i]=kmalloc(4096);assert(full[i]); }
-    unsigned before=acquires;struct heap_stats snapshot=heap_get_stats();assert(!kmalloc(4096) && !kmalloc(1) && acquires==before && heap_check());
-    struct heap_stats after=heap_get_stats();assert(after.objects==snapshot.objects && after.pages==snapshot.pages && after.capacity_bytes==snapshot.capacity_bytes);
-    assert(after.page_limit_failures==snapshot.page_limit_failures+2 && after.backing_failures==snapshot.backing_failures);
-    for (unsigned i=0;i<HEAP_MAX_PAGES;++i) { assert(kfree(full[i])); }empty();
-    budget=0;assert(!kmalloc(1) && !live && heap_check());budget=-1;
-    puts("PASS: realloc/calloc data preservation and fresh zeroed capacity, failed growth atomicity, shrink, descriptor/PMM exhaustion, overflow and successful recovery without leaked pages");
+    void *full[200];for (unsigned i=0;i<200;++i) { full[i]=kmalloc(4096);assert(full[i]); }
+    struct heap_stats snapshot=heap_get_stats();
+    assert(snapshot.pages==200 && snapshot.metadata_pages>1 && live==snapshot.pages+snapshot.metadata_pages && heap_check());
+    for (unsigned i=0;i<200;++i) { assert(kfree(full[i])); }empty();
+    budget=0;assert(!kmalloc(1) && !live && heap_get_stats().metadata_failures==snapshot.metadata_failures+1);
+    budget=1;assert(!kmalloc(1));empty();budget=-1;
+    puts("PASS: dynamic metadata across 200 slabs, metadata and backing failure rollback, overflow rejection and growth atomicity.");
 }
 static void large_runs(void)
 {
-    unsigned char *p=kcalloc(3,1500);assert(p && heap_usable_size(p)==2*PAGE_SIZE && live==2);
+    unsigned char *p=kcalloc(3,1500);assert(p && heap_usable_size(p)==2*PAGE_SIZE && live==3);
     struct heap_stats snapshot=heap_get_stats();assert(snapshot.run_objects==1 && snapshot.run_pages==2);
     for (size_t i=0;i<2*PAGE_SIZE;++i) { assert(!p[i]);p[i]=(unsigned char)i; }
     assert(!kfree(p+PAGE_SIZE) && heap_usable_size(p+PAGE_SIZE)==0);
-    budget=0;assert(!krealloc(p,HEAP_MAX_ALLOCATION) && heap_check());budget=-1;
-    unsigned char *grown=krealloc(p,HEAP_MAX_ALLOCATION);
-    assert(grown && heap_usable_size(grown)==HEAP_MAX_ALLOCATION && live==RUN_PAGES && !heap_usable_size(p));
-    for (size_t i=0;i<HEAP_MAX_ALLOCATION;++i) { assert(grown[i]==(i<2*PAGE_SIZE ? (unsigned char)i : 0)); }
+    budget=0;assert(!krealloc(p,RUN_BYTES) && heap_check());budget=-1;
+    unsigned char *grown=krealloc(p,RUN_BYTES);
+    assert(grown && heap_usable_size(grown)==RUN_BYTES && live==RUN_PAGES+1 && !heap_usable_size(p));
+    for (size_t i=0;i<RUN_BYTES;++i) { assert(grown[i]==(i<2*PAGE_SIZE ? (unsigned char)i : 0)); }
     assert(heap_check() && kfree(grown) && !kfree(grown));empty();
     puts("PASS: page-run capacity, zeroing, interior rejection, growth through exhaustion, data preservation and release");
 }
@@ -123,7 +123,7 @@ static void random_cases(void)
                 *o=(struct object){out,cap,(unsigned char)(iteration+1)};memset(out,o->pattern,cap);
             }else if (o->p) { assert(heap_usable_size(o->p)==o->capacity);for (size_t j=0;j<o->capacity;++j) { assert(o->p[j]==o->pattern); } }
         }
-        if (!(iteration%127)) { assert(heap_check() && heap_get_stats().pages==live); }
+        if (!(iteration%127)) { struct heap_stats h=heap_get_stats();assert(heap_check() && h.pages+h.metadata_pages==live); }
     }
     for (unsigned i=0;i<384;++i) { if (slots[i].p) { assert(kfree(slots[i].p)); } }empty();
     puts("PASS: 40000 mixed allocation/grow/shrink/free operations, independent no-overlap/live-pattern model, bounded capacity and guard pages, no leaks or ownership-counter drift");

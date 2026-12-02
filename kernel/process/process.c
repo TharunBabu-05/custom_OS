@@ -93,7 +93,6 @@ struct process {
     bool fp_used;
     struct fp_state fp;
 };
-_Static_assert(sizeof(struct process)<=HEAP_MAX_ALLOCATION,"process record must fit a kernel heap allocation");
 static struct process **tasks;
 static unsigned task_capacity,foreground_limit=PROCESS_LIMIT,service_limit=SERVICE_LIMIT;
 /* Services also run from the monitor and keep their waits across sessions. */

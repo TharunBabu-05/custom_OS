@@ -1,11 +1,12 @@
-/* Original bounded page-backed size-class heap. All ownership metadata stays
- * outside client buffers; invalid pointers are compared, never dereferenced. */
+/* Slab and page-backed heap. Ownership metadata stays outside client buffers. */
 #include "heap.h"
 #include "memory.h"
+#include <string.h>
 #if defined(__aarch64__) && !__STDC_HOSTED__
 #include "cpu.h"
 #include "irq.h"
 #include "smp_lock.h"
+#include "mmu.h"
 static struct smp_lock heap_lock;
 static bool heap_shared;
 struct heap_guard { uint64_t flags;unsigned slot; };
@@ -37,35 +38,49 @@ static struct heap_guard heap_enter(void) { return (struct heap_guard){0}; }
 static void heap_leave(struct heap_guard guard) { (void)guard; }
 #endif
 
-struct heap_page { uintptr_t base;uint64_t bits[4];unsigned size,live; };
-static struct heap_page pool[HEAP_MAX_PAGES];
+struct heap_page { uintptr_t base;size_t size;uint64_t bits[4];unsigned live;bool mapped; };
+enum { DESCRIPTORS=(PAGE_SIZE-2*sizeof(uintptr_t))/sizeof(struct heap_page) };
+struct heap_metadata {
+    struct heap_metadata *next;
+    unsigned used;
+    struct heap_page pages[DESCRIPTORS];
+};
+_Static_assert(sizeof(struct heap_metadata)<=PAGE_SIZE,"slab descriptors fit a PMM page");
+static struct heap_metadata *metadata;
 static struct heap_stats stats;
 static bool (*allocate_backing)(unsigned,uint64_t *);
-static void wipe(void *p,size_t bytes) { volatile unsigned char *v=p;while (bytes--) { *v++=0; } }
-static unsigned allocation_size(size_t n)
+/* The freestanding build calls the out-of-line kernel memset, including
+ * on release. Use its wide stores for large spans of Normal-NC memory. */
+static void wipe(void *p,size_t bytes) { memset(p,0,bytes); }
+static size_t allocation_size(size_t n)
 {
-    if (!n || n>HEAP_MAX_ALLOCATION) { return 0; }
-    if (n>PAGE_SIZE) { return (unsigned)((n+PAGE_SIZE-1)&~(PAGE_SIZE-1)); }
+    if (!n || n>PMM_ADDRESS_LIMIT || n>SIZE_MAX-(PAGE_SIZE-1)) { return 0; }
+    if (n>PAGE_SIZE) { return (n+PAGE_SIZE-1)&~(PAGE_SIZE-1); }
     unsigned size=HEAP_ALIGNMENT;
     while (size<n) { size*=2; }
     return size;
 }
-static unsigned backing_size(unsigned size)
+static size_t backing_size(size_t size)
 { return size>PAGE_SIZE ? size : (unsigned)PAGE_SIZE; }
-static bool overlaps(uintptr_t a,unsigned a_bytes,uintptr_t b,unsigned b_bytes)
+static bool overlaps(uintptr_t a,size_t a_bytes,uintptr_t b,size_t b_bytes)
 { return a<=b ? b-a<a_bytes : a-b<b_bytes; }
-static unsigned class_index(unsigned size)
+static unsigned class_index(size_t size)
 { unsigned i=0;while (size>HEAP_ALIGNMENT) { size/=2;++i; }return i; }
 static struct heap_page *owner(const void *p,unsigned *slot)
 {
     uintptr_t address=(uintptr_t)p;
     if (!stats.ready || stats.poisoned || !address) { return NULL; }
-    for (unsigned i=0;i<HEAP_MAX_PAGES;++i) {
-        struct heap_page *page=&pool[i];
-        if (page->base && address>=page->base && address-page->base<backing_size(page->size)) {
+    for (struct heap_metadata *group=metadata;group;group=group->next) {
+        for (unsigned i=0;i<DESCRIPTORS;++i) {
+            struct heap_page *page=&group->pages[i];
+            if (!page->base || address<page->base || address-page->base>=backing_size(page->size)) { continue; }
             if (page->size<HEAP_ALIGNMENT || allocation_size(page->size)!=page->size) { stats.poisoned=true;return NULL; }
-            uintptr_t offset=address-page->base;if (offset%page->size) { return NULL; }unsigned bit=(unsigned)(offset/page->size);
-            if (!(page->bits[bit/64]&(1ULL<<(bit%64)))) { return NULL; }*slot=bit;return page;
+            uintptr_t offset=address-page->base;
+            if (offset%page->size) { return NULL; }
+            unsigned bit=(unsigned)(offset/page->size);
+            if (!(page->bits[bit/64]&(1ULL<<(bit%64)))) { return NULL; }
+            *slot=bit;
+            return page;
         }
     }return NULL;
 }
@@ -84,34 +99,112 @@ bool heap_init_with_pages(bool (*allocate)(unsigned,uint64_t *))
     return result;
 }
 bool heap_init(void) { return heap_init_with_pages(page_alloc_run); }
-static void *malloc_locked(size_t bytes)
+
+/* Check kernel-visible ownership before touching newly acquired backing. */
+static bool valid_backing(uintptr_t base,size_t bytes,const struct heap_page *self)
 {
-    unsigned size=allocation_size(bytes);
+    if (!base || (base&(PAGE_SIZE-1)) || base>UINTPTR_MAX-(bytes-1)) { return false; }
+    for (const struct heap_metadata *group=metadata;group;group=group->next) {
+        if (overlaps(base,bytes,(uintptr_t)group,PAGE_SIZE)) { return false; }
+        for (unsigned i=0;i<DESCRIPTORS;++i) {
+            const struct heap_page *page=&group->pages[i];
+            if (page!=self && page->base && overlaps(base,bytes,page->base,backing_size(page->size))) { return false; }
+        }
+    }
+    return true;
+}
+
+static struct heap_metadata *add_metadata(void)
+{
+    uint64_t physical;
+    if (!page_alloc_run(1,&physical)) { ++stats.metadata_failures;return NULL; }
+    if (!valid_backing(physical,PAGE_SIZE,NULL)) { stats.poisoned=true;++stats.metadata_failures;return NULL; }
+    struct heap_metadata *group=(void *)(uintptr_t)physical;
+    memset(group,0,PAGE_SIZE);
+    group->next=metadata;
+    metadata=group;
+    ++stats.metadata_pages;
+    return group;
+}
+
+static bool release_empty_metadata(struct heap_metadata *group)
+{
+    if (group->used) { return true; }
+    struct heap_metadata **link=&metadata;
+    while (*link!=group) { link=&(*link)->next; }
+    *link=group->next;
+    wipe(group,PAGE_SIZE);
+    if (!page_free_run((uintptr_t)group,1)) { stats.poisoned=true;return false; }
+    --stats.metadata_pages;
+    return true;
+}
+
+static struct heap_metadata *metadata_of(const struct heap_page *page)
+{ return (struct heap_metadata *)((uintptr_t)page&~(PAGE_SIZE-1)); }
+
+static bool map_backing(unsigned pages,uintptr_t *base)
+{
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    enum mmu_heap_result result=mmu_heap_map(pages,base);
+    if (result==MMU_HEAP_CORRUPT) { stats.poisoned=true; }
+    return result==MMU_HEAP_OK;
+#else
+    (void)pages;(void)base;return false;
+#endif
+}
+
+static bool take_backing(unsigned pages,bool prefer_virtual,uintptr_t *base,bool *mapped)
+{
+    if (pages>1 && prefer_virtual && map_backing(pages,base)) { *mapped=true;return true; }
+    if (stats.poisoned) { return false; }
+    uint64_t physical;
+    if (allocate_backing(pages,&physical) ||
+        (allocate_backing!=page_alloc_run && page_alloc_run(pages,&physical))) {
+        *base=(uintptr_t)physical;return true;
+    }
+    if (pages>1 && !prefer_virtual && map_backing(pages,base)) { *mapped=true;return true; }
+    return false;
+}
+
+static void *malloc_locked(size_t bytes,bool prefer_virtual)
+{
+    size_t size=allocation_size(bytes);
     if (!stats.ready || stats.poisoned || !size) { ++stats.failures;return NULL; }
     bool run=size>PAGE_SIZE;
-    unsigned pages=backing_size(size)/PAGE_SIZE;
+    size_t backing=backing_size(size);
+    unsigned pages=(unsigned)(backing/PAGE_SIZE);
     unsigned slots=run ? 1 : (unsigned)PAGE_SIZE/size;
     struct heap_page *page=NULL,*empty=NULL;
-    for (unsigned i=0;i<HEAP_MAX_PAGES;++i) {
-        if (!pool[i].base && !empty) { empty=&pool[i]; }
-        if (!run && pool[i].base && pool[i].size==size && pool[i].live<slots) { page=&pool[i];break; }
+    for (struct heap_metadata *group=metadata;group && !page;group=group->next) {
+        for (unsigned i=0;i<DESCRIPTORS;++i) {
+            struct heap_page *item=&group->pages[i];
+            if (!item->base && !empty) { empty=item; }
+            if (!run && item->base && item->size==size && item->live<slots) { page=item;break; }
+        }
     }
     unsigned cls=run ? HEAP_CLASSES : class_index(size);
     if (!page) {
-        uint64_t physical=0;
-        if (!empty || pages>HEAP_MAX_PAGES-stats.pages) { ++stats.failures;++stats.page_limit_failures;return NULL; }
-        if (!allocate_backing(pages,&physical)) { ++stats.failures;++stats.backing_failures;return NULL; }
-        bool valid=physical && physical<=UINTPTR_MAX-(backing_size(size)-1) && !(physical&(PAGE_SIZE-1));
-        for (unsigned i=0;valid && i<HEAP_MAX_PAGES;++i) {
-            if (pool[i].base && overlaps((uintptr_t)physical,backing_size(size),pool[i].base,backing_size(pool[i].size))) { valid=false; }
+        if (!empty) {
+            struct heap_metadata *group=add_metadata();
+            if (!group) { ++stats.failures;return NULL; }
+            empty=&group->pages[0];
+        }
+        struct heap_metadata *group=metadata_of(empty);
+        uintptr_t base=0;
+        bool mapped=false;
+        if (!take_backing(pages,prefer_virtual,&base,&mapped)) {
+            if (!stats.poisoned) { (void)release_empty_metadata(group); }
+            ++stats.failures;++stats.backing_failures;return NULL;
         }
         /* A broken PMM must not let us clear a foreign/live page or release
          * it twice. Retain diagnostics and stop subsequent heap operations. */
-        if (!valid) { stats.poisoned=true;++stats.failures;return NULL; }
-        page=empty;*page=(struct heap_page){.base=(uintptr_t)physical,.size=size};
+        if (!valid_backing(base,backing,NULL)) { stats.poisoned=true;++stats.failures;return NULL; }
+        page=empty;*page=(struct heap_page){.base=base,.size=size,.mapped=mapped};
+        ++group->used;
         if (!run) { wipe((void *)page->base,PAGE_SIZE); }
         stats.pages+=pages;
         if (run) { stats.run_pages+=pages; }else { ++stats.classes[cls].pages; }
+        if (mapped) { stats.virtual_pages+=pages;++stats.virtual_objects; }
         if (stats.pages>stats.peak_pages) { stats.peak_pages=stats.pages; }
     }
     unsigned slot=0;
@@ -126,13 +219,20 @@ static void *malloc_locked(size_t bytes)
 void *kmalloc(size_t bytes)
 {
     struct heap_guard guard=heap_enter();
-    void *result=malloc_locked(bytes);
+    void *result=malloc_locked(bytes,false);
+    heap_leave(guard);
+    return result;
+}
+void *kvmalloc(size_t bytes)
+{
+    struct heap_guard guard=heap_enter();
+    void *result=malloc_locked(bytes,true);
     heap_leave(guard);
     return result;
 }
 void *kcalloc(size_t count,size_t bytes)
 {
-    if (count && count<=HEAP_MAX_ALLOCATION && bytes && bytes<=HEAP_MAX_ALLOCATION/count) { return kmalloc(count*bytes); }
+    if (count && bytes && bytes<=SIZE_MAX/count) { return kmalloc(count*bytes); }
     struct heap_guard guard=heap_enter();
     ++stats.failures;
     heap_leave(guard);
@@ -150,18 +250,32 @@ static bool free_locked(void *p)
 {
     if (!p) { return true; }unsigned slot;struct heap_page *page=owner(p,&slot);
     if (!page) { ++stats.rejected_frees;return false; }
-    unsigned size=page->size,backing=backing_size(size),pages=backing/PAGE_SIZE;
+    size_t size=page->size,backing=backing_size(size);
+    unsigned pages=(unsigned)(backing/PAGE_SIZE);
     bool run=pages>1;
     unsigned cls=run ? HEAP_CLASSES : class_index(size);
+    bool clean=true;
     if (page->live==1) {
         wipe((void *)page->base,backing);
-        if (!page_free_run(page->base,pages)) { stats.poisoned=true;++stats.rejected_frees;return false; }
+        bool released;
+#if defined(__aarch64__) && !__STDC_HOSTED__
+        if (page->mapped) { released=mmu_heap_unmap(page->base,pages); }
+        else
+#endif
+        { released=page_free_run(page->base,pages); }
+        if (!released) { stats.poisoned=true;++stats.rejected_frees;return false; }
+        if (page->mapped) { stats.virtual_pages-=pages;--stats.virtual_objects; }
+        struct heap_metadata *group=metadata_of(page);
         *page=(struct heap_page){0};stats.pages-=pages;
         if (run) { stats.run_pages-=pages; }else { --stats.classes[cls].pages; }
+        --group->used;
+        clean=release_empty_metadata(group);
     }else { wipe(p,size);page->bits[slot/64]&=~(1ULL<<(slot%64));--page->live; }
     --stats.objects;
     if (run) { --stats.run_objects; }else { --stats.classes[cls].objects; }
-    stats.capacity_bytes-=size;++stats.frees;return true;
+    stats.capacity_bytes-=size;
+    if (clean) { ++stats.frees; }else { ++stats.rejected_frees; }
+    return clean;
 }
 bool kfree(void *p)
 {
@@ -172,13 +286,13 @@ bool kfree(void *p)
 }
 static void *realloc_locked(void *p,size_t bytes)
 {
-    if (!p) { return malloc_locked(bytes); }
+    if (!p) { return malloc_locked(bytes,false); }
     unsigned slot;struct heap_page *page=owner(p,&slot);
     if (!page) { ++stats.failures;return NULL; }
     if (!bytes) { (void)free_locked(p);return NULL; }
     if (bytes<=page->size) { return p; }
-    size_t old=page->size;void *out=malloc_locked(bytes);if (!out) { return NULL; }
-    for (size_t i=0;i<old;++i) { ((unsigned char *)out)[i]=((const unsigned char *)p)[i]; }
+    size_t old=page->size;void *out=malloc_locked(bytes,page->mapped);if (!out) { return NULL; }
+    memcpy(out,p,old);
     /* A PMM release error poisons the entire heap; no recovery/ownership
      * transfer is claimed in that internal-corruption case. */
     if (!free_locked(p)) { return NULL; }return out;
@@ -200,26 +314,37 @@ struct heap_stats heap_get_stats(void)
 static bool check_locked(void)
 {
     if (!stats.ready || stats.poisoned) { return false; }
-    unsigned pages=0,objects=0,run_pages=0,run_objects=0;
+    unsigned pages=0,objects=0,run_pages=0,run_objects=0,groups=0,virtual_pages=0,virtual_objects=0;
     size_t bytes=0;struct heap_class_stats cls[HEAP_CLASSES]={0};
-    for (unsigned i=0;i<HEAP_MAX_PAGES;++i) {
-        const struct heap_page *page=&pool[i];
-        if (!page->base) { if (page->size || page->live || page->bits[0] || page->bits[1] || page->bits[2] || page->bits[3]) { return false; }continue; }
-        unsigned backing=backing_size(page->size);
-        if ((page->base&(PAGE_SIZE-1)) || page->base>UINTPTR_MAX-(backing-1) || page->size<HEAP_ALIGNMENT || allocation_size(page->size)!=page->size) { return false; }
-        for (unsigned j=0;j<i;++j) {
-            if (pool[j].base && overlaps(page->base,backing,pool[j].base,backing_size(pool[j].size))) { return false; }
+    for (const struct heap_metadata *group=metadata;group;group=group->next) {
+        if (++groups>stats.metadata_pages || ((uintptr_t)group&(PAGE_SIZE-1))) { return false; }
+        unsigned occupied=0;
+        for (unsigned i=0;i<DESCRIPTORS;++i) {
+            const struct heap_page *page=&group->pages[i];
+            if (!page->base) {
+                if (page->size || page->live || page->mapped || page->bits[0] || page->bits[1] || page->bits[2] || page->bits[3]) { return false; }
+                continue;
+            }
+            ++occupied;
+            size_t backing=backing_size(page->size);
+            if (page->size<HEAP_ALIGNMENT || allocation_size(page->size)!=page->size || !valid_backing(page->base,backing,page)) { return false; }
+            bool run=backing>PAGE_SIZE;
+            unsigned live=0,slots=run ? 1 : (unsigned)(PAGE_SIZE/page->size);
+            for (unsigned bit=0;bit<256;++bit) {
+                if (page->bits[bit/64]&(1ULL<<(bit%64))) { if (bit>=slots) { return false; }++live; }
+            }
+            if (!live || live!=page->live || (page->mapped && !run)) { return false; }
+            unsigned count=(unsigned)(backing/PAGE_SIZE);
+            pages+=count;objects+=live;bytes+=(size_t)live*page->size;
+            if (page->mapped) { virtual_pages+=count;++virtual_objects; }
+            if (run) { run_pages+=count;++run_objects; }
+            else { unsigned c=class_index(page->size);++cls[c].pages;cls[c].objects+=live; }
         }
-        bool run=backing>PAGE_SIZE;
-        unsigned live=0,slots=run ? 1 : (unsigned)PAGE_SIZE/page->size;
-        for (unsigned bit=0;bit<256;++bit) { if (page->bits[bit/64]&(1ULL<<(bit%64))) { if (bit>=slots) { return false; }++live; } }
-        if (!live || live!=page->live) { return false; }
-        pages+=backing/PAGE_SIZE;objects+=live;bytes+=(size_t)live*page->size;
-        if (run) { run_pages+=backing/PAGE_SIZE;++run_objects; }
-        else { unsigned c=class_index(page->size);++cls[c].pages;cls[c].objects+=live; }
+        if (!occupied || occupied!=group->used) { return false; }
     }
     for (unsigned i=0;i<HEAP_CLASSES;++i) { if (stats.classes[i].size!=(unsigned)(HEAP_ALIGNMENT<<i) || cls[i].pages!=stats.classes[i].pages || cls[i].objects!=stats.classes[i].objects) { return false; } }
     return pages==stats.pages && objects==stats.objects && run_pages==stats.run_pages && run_objects==stats.run_objects &&
+           groups==stats.metadata_pages && virtual_pages==stats.virtual_pages && virtual_objects==stats.virtual_objects &&
            bytes==stats.capacity_bytes && stats.allocations-stats.frees==objects;
 }
 bool heap_check(void)
