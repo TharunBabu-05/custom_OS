@@ -33,6 +33,7 @@ foreach ($case in $cases) {
         foreach ($fragment in @('GICv2 initialization: ok timer_INTID=30','Periodic physical timer started: requested_hz=100','Timer: running CPU_IRQ=unmasked','Timer: stopped CPU_IRQ=masked','Timer start refused: run irqinit',
           'MMU activation deferred: timerstop first, then mmuinit. No activation attempt consumed.',
           'PASS: MMU null/guard translation faults, code/constants write faults, data execution fault; heap/PMM counts restored.',
+          'PASS: temporary MMIO alias matched GIC readback and was unmapped.',
           'PASS: heap alignment/zeroing/patterns/realloc/invalid free; live buffers and PMM pages restored.',
           'PASS: four distinct pages written/read/freed; counters restored.','irq-files-ok','irq-monitor-ok','FATAL exception vector=4','ESR=0x00000000f2000042','Exception class: AArch64 BRK')) {
             if (!$text.Contains($fragment)) { throw "$name missing '$fragment'; see $out/$name.log" }

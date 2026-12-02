@@ -52,6 +52,9 @@ void mmu_invalidate_asid(uint8_t asid);
 void mmu_tlb_sync(void);
 bool mmu_dma_compatible(void);
 bool mmu_dma_buffer(uint64_t physical,size_t bytes);
+/* Boot CPU only. The callback may access a verified MMIO span until it returns.
+ * IRQs are masked and the callback must not schedule or change translation roots. */
+bool mmu_device_window(uint64_t physical,size_t bytes,void (*access)(uintptr_t,void *),void *context);
 bool mmu_user_page(uint64_t physical);
 /* Zero one exclusively owned Normal-WB page with DC ZVA when supported.
  * Returns the block length used, or zero without modifying memory. */

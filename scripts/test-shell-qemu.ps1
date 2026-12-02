@@ -1198,7 +1198,7 @@ if ($PlatformHealth) {
             Session $disk $name $case[0] $case[1] @(@{Text='';Raw=$true;Delay=3000},'exit','datacheck','utc','platforminfo','therminfo','powerinfo','rtcinfo',
                 'rtcsync','rtcalarm','rtcalarm +120','rtcalarm set 2026-11-30T00:00:00Z','rtcalarm wait 20','rtcalarm off',
                 'rtcset 2026-11-24T00:00:00Z',
-                'devlist','devinfo /pl011@9000000','devinfo /does-not-exist','rp1info','rp1msiinfo','rp1msiinfo bus','rp1msiinfo window','rp1dmatest','ethprobe','ethprobe reset','ethup','ethdown','ethrecover','ethloop','etharp','ethping','ethudpup','ethtcpup',
+                'devlist','devinfo /pl011@9000000','devinfo /does-not-exist','rp1info','rp1msiinfo','rp1msiinfo bus','rp1msiinfo window','rp1msiinfo vector','rp1dmatest','ethprobe','ethprobe reset','ethup','ethdown','ethrecover','ethloop','etharp','ethping','ethudpup','ethtcpup',
                 'ethaddr','ethaddr ip','ethaddr 192.0.2.6/30','ethstatus','ethstats','ethdhcp','ethdhcp up','ethdhcp cancel','ethdhcp wait','ethdhcp renew','ethlease',
                 'pcieinfo','pcieinfo rp1','pciewin','pciewin rp1',
                 'gpioinfo 14','gpioinfo 27','gpioinfo 27 ','gpioinfo 28','gpiotest 17','gpiotest 28','gpioloop','gpioloop 17',
@@ -1220,7 +1220,7 @@ if ($PlatformHealth) {
                 'owner=qemu-xhci kind=dma-memory','owner=gic-timer kind=irq domain=0x0000000008000000 start=30 length=1',
                 'UTC unset. Use utc set','Platform health: requires Raspberry Pi 5.','platform-shell-ok') 2 'ouros.startup=shell'
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
-            if ([regex]::Matches($log,'RP1 MSI-X preflight requires a Raspberry Pi 5\.').Count -ne 3) { throw "$name RP1 MSI-X command routing failed" }
+            if ([regex]::Matches($log,'RP1 MSI-X preflight requires a Raspberry Pi 5\.').Count -ne 4) { throw "$name RP1 MSI-X command routing failed" }
             if ([regex]::Matches($log,'Ethernet probe requires a Raspberry Pi 5\.').Count -ne 5) { throw "$name Ethernet command routing failed" }
             if ([regex]::Matches($log,'Ethernet DMA test requires a Raspberry Pi 5\.').Count -ne 5) { throw "$name Ethernet DMA command routing failed" }
             if ([regex]::Matches($log,'Ethernet addressing requires a Raspberry Pi 5\.').Count -ne 3) { throw "$name Ethernet address command routing failed" }

@@ -1,6 +1,7 @@
 #include "mmu.h"
 #include "console.h"
 #include "cpu.h"
+#include "exception.h"
 #include "heap.h"
 #include "irq.h"
 #include "task.h"
@@ -19,7 +20,9 @@ static struct mmu_tables tables;
 static struct mmu_plan plan;
 static struct mmu_fault_expect expected;
 static struct { const char *board;uintptr_t dtb,dma_scratch;bool attempted,active,writeback,cache_text;enum mmu_result result;uint64_t tcr,mmfr0,last_esr;unsigned tests,passed_mask;bool observed; } state;
-enum { SMP_ROOT_SLOT=511, SMP_LEAF=2, SMP_PAGE_A=3, SMP_PAGE_B=4, SMP_PAGES=5 };
+enum { DEVICE_ROOT_SLOT=510, DEVICE_WINDOW_PAGES=4, DEVICE_TABLE_PAGES=3,
+       SMP_ROOT_SLOT=511, SMP_LEAF=2, SMP_PAGE_A=3, SMP_PAGE_B=4, SMP_PAGES=5 };
+#define DEVICE_ALIAS_VA ((uint64_t)DEVICE_ROOT_SLOT<<30)
 #define SMP_ALIAS_VA ((uint64_t)SMP_ROOT_SLOT<<30)
 #define SMP_PATTERN 0x13579bdf2468ace0ULL
 static uint64_t smp_root;
@@ -50,6 +53,43 @@ bool mmu_dma_buffer(uint64_t physical,size_t bytes)
             (physical>=range.base || bytes>range.base-physical)) { return false; }
     }
     return true;
+}
+bool mmu_device_window(uint64_t physical,size_t bytes,void (*access)(uintptr_t,void *),void *context)
+{
+    if (!access || !state.active || !readback() || tables.entries[0][DEVICE_ROOT_SLOT] ||
+        !physical || physical%PAGE_SIZE || !bytes || bytes%PAGE_SIZE || bytes>DEVICE_WINDOW_PAGES*PAGE_SIZE ||
+        physical>=MMU_VA_LIMIT || bytes>MMU_VA_LIMIT-physical) { return false; }
+    struct memory_map map;
+    if (!memory_boot_map(&map)) { return false; }
+    for (unsigned i=0;i<map.ram_count;++i) {
+        const struct memory_range *ram=&map.ram[i];
+        if (physical<ram->base+ram->size && ram->base<physical+bytes) { return false; }
+    }
+    for (unsigned i=0;i<plan.count;++i) {
+        const struct mmu_region *region=&plan.regions[i];
+        if (region->kind!=MMU_DEVICE && physical<region->base+region->size && region->base<physical+bytes) { return false; }
+    }
+    uint64_t flags=irq_save(),root;
+    if (!page_alloc_run(DEVICE_TABLE_PAGES,&root)) { irq_restore(flags); return false; }
+    bool ready=mmu_dma_buffer(root,DEVICE_TABLE_PAGES*PAGE_SIZE);
+    if (ready) {
+        const size_t words=PAGE_SIZE/sizeof(uint64_t);
+        uint64_t *scratch=(uint64_t *)(uintptr_t)root;
+        for (size_t i=0;i<words;++i) { scratch[i]=tables.entries[0][i]; }
+        for (size_t i=words;i<DEVICE_TABLE_PAGES*words;++i) { scratch[i]=0; }
+        scratch[DEVICE_ROOT_SLOT]=(root+PAGE_SIZE)|3u;
+        scratch[words]=(root+2*PAGE_SIZE)|3u;
+        for (size_t i=0;i<bytes/PAGE_SIZE;++i) {
+            scratch[2*words+i]=mmu_page_descriptor(physical+i*PAGE_SIZE,MMU_DEVICE);
+        }
+        mmu_switch_root(root);
+        access((uintptr_t)DEVICE_ALIAS_VA,context);
+        mmu_switch_root(tables.physical);
+        if (!readback()) { console_write("FATAL: device window kernel root restore failed.\n"); cpu_halt(); }
+    }
+    bool released=page_free_run(root,DEVICE_TABLE_PAGES);
+    irq_restore(flags);
+    return ready && released;
 }
 bool mmu_user_page(uint64_t physical)
 {
@@ -267,6 +307,23 @@ static bool probe(uintptr_t address,bool write,bool execute,bool translation)
     __asm__ volatile("dsb sy" ::: "memory");unsigned fault=execute ? mmu_probe_exec(address) : write ? mmu_probe_write(address) : mmu_probe_read(address);
     expected.armed=false;console_write("probe=");console_write(execute ? "data execute" : write ? "read-only write" : "unmapped read");console_write(" address=");console_hex(address);console_write(" ESR=");console_hex(state.observed ? state.last_esr : 0);console_write(fault && state.observed ? " caught\n" : " NOT PROTECTED\n");return fault && state.observed;
 }
+static void probe_device_alias(uintptr_t alias,void *context)
+{
+    uint32_t *value=context;
+    (void)exception_mmio_read32(alias+0xfe8,value); /* GICD_PIDR2 */
+}
+
+static bool test_device_window(void)
+{
+    uint32_t direct=0,alias=0;
+    if (!exception_mmio_read32(0x08000fe8,&direct) || (direct>>4&15)!=2 ||
+        mmu_device_window((uintptr_t)__stack_guard,PAGE_SIZE,probe_device_alias,&alias) ||
+        !mmu_device_window(0x08000000,PAGE_SIZE,probe_device_alias,&alias) || alias!=direct) { return false; }
+    uint64_t par;
+    __asm__ volatile("at s1e1r, %1; isb; mrs %0, par_el1" : "=r"(par) : "r"(DEVICE_ALIAS_VA) : "memory");
+    return (par&1)!=0;
+}
+
 static void test(void)
 {
     if (!state.active || !readback()) { console_write("MMU test unavailable: run mmuinit successfully first.\n");return; }
@@ -278,8 +335,14 @@ static void test(void)
     if (probe((uintptr_t)mmu_text_marker,true,false,false)) { mask|=4; }
     if (probe((uintptr_t)mmu_rodata_marker,true,false,false)) { mask|=8; }
     if (probe((uintptr_t)code,false,true,false)) { mask|=16; }
+    bool device=true;
+    if (same(state.board,"qemu_virt")) {
+        device=test_device_window();
+        console_write(device ? "PASS: temporary MMIO alias matched GIC readback and was unmapped.\n" :
+                               "FAIL: temporary MMIO alias validation.\n");
+    }
     bool good=kfree(code);struct page_stats after=pages_stats();struct heap_stats final=heap_get_stats();
-    good=good && mask==31 && before.free_pages==after.free_pages && before.allocated_pages==after.allocated_pages && heap.objects==final.objects && heap.pages==final.pages && heap.capacity_bytes==final.capacity_bytes && heap_check();
+    good=good && device && mask==31 && before.free_pages==after.free_pages && before.allocated_pages==after.allocated_pages && heap.objects==final.objects && heap.pages==final.pages && heap.capacity_bytes==final.capacity_bytes && heap_check();
     ++state.tests;state.passed_mask=mask;console_write(good ? "PASS: MMU null/guard translation faults, code/constants write faults, data execution fault; heap/PMM counts restored.\n" : "FAIL: MMU protection tests.\n");
 }
 enum { ASID_BENCH_ROUNDS=256 };

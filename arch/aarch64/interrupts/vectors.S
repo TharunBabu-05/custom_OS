@@ -89,4 +89,14 @@ exception_mmio_resume:
     ret
 .size exception_mmio_read32, . - exception_mmio_read32
 
+.global exception_mmio_write32, exception_mmio_store
+.type exception_mmio_write32, %function
+exception_mmio_write32:
+exception_mmio_store:
+    str w1, [x0]
+    dsb sy
+    mov w0, #1
+    ret
+.size exception_mmio_write32, . - exception_mmio_write32
+
 .section .note.GNU-stack, "", %progbits

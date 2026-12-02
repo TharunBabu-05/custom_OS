@@ -1,5 +1,6 @@
 #include "rp1_msix.h"
 #include "exception.h"
+#include "rp1_probe.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -127,18 +128,128 @@ static void abort_tests(void)
     uintptr_t load=0x80000;
     struct exception_frame f={.elr=load,.far=0x1000128000ULL,.esr=0x96000010};
     f.x[0]=f.far;
-    assert(exception_mmio_read_abort(&f,load));
-    assert(!exception_mmio_read_abort(&f,load+4));
+    assert(exception_mmio_abort(&f,load,false));
+    assert(!exception_mmio_abort(&f,load+4,false));
     f.far=0;
-    assert(!exception_mmio_read_abort(&f,load));
+    assert(!exception_mmio_abort(&f,load,false));
     f.esr|=1u<<10;
-    assert(exception_mmio_read_abort(&f,load));
+    assert(exception_mmio_abort(&f,load,false));
     static const uint32_t unrelated[]={0x92000010,0x96000047,0x96000050,0x96000090,0x96000110,0xbe000000};
     f.far=f.x[0];
     for (unsigned i=0;i<sizeof(unrelated)/sizeof(*unrelated);++i) {
         f.esr=unrelated[i];
-        assert(!exception_mmio_read_abort(&f,load));
+        assert(!exception_mmio_abort(&f,load,false));
     }
+    f.esr=0x96000050;
+    assert(exception_mmio_abort(&f,load,true));
+    assert(!exception_mmio_abort(&f,load+4,true));
+    f.esr|=1u<<7;
+    assert(!exception_mmio_abort(&f,load,true));
+}
+
+struct vector_fixture {
+    struct rp1_msix_bar bar;
+    uint32_t words[RP1_MSIX_BAR_BYTES/4];
+    unsigned writes,bad_write,drop_readback,raise_pending;
+    bool posted;
+};
+
+static bool vector_read(void *context,uint32_t offset,uint32_t *value)
+{
+    struct vector_fixture *fixture=context;
+    assert(!(offset&3) && offset<sizeof(fixture->words));
+    if (fixture->drop_readback && fixture->writes==fixture->drop_readback) {
+        fixture->drop_readback=0;
+        return false;
+    }
+    *value=fixture->words[offset/4];
+    return true;
+}
+
+static bool vector_write(void *context,uint32_t offset,uint32_t value)
+{
+    struct vector_fixture *fixture=context;
+    unsigned first=fixture->bar.entry;
+    assert(!(offset&3) && offset>=first && offset<first+16);
+    if (offset!=first+12) { assert(fixture->words[first/4+3]==1); }
+    bool fail=++fixture->writes==fixture->bad_write;
+    if (!fail || fixture->posted) { fixture->words[offset/4]=value; }
+    if (fixture->writes==fixture->raise_pending) {
+        fixture->words[fixture->bar.pending_offset/4]|=fixture->bar.pending_mask;
+    }
+    return !fail;
+}
+
+static void vector_tests(const struct xhci_observer *bridge,const struct rp1_msix *endpoint)
+{
+    const uint64_t uart=RP1_LIVE_BASE+0x30000;
+    struct rp1_mip mip={.doorbell=RP1_MIP_DOORBELL,.first_intid=160,.vectors=64};
+    struct rp1_route gem={.line=6,.trigger=4};
+    struct rp1_msix_vector vector;
+    assert(rp1_msix_vector_plan(&gem,&mip,&vector) && vector.line==6 && vector.intid==166 && vector.data==6);
+    mip.vectors=8;
+    mip.data_offset=56;
+    mip.first_intid=216;
+    assert(rp1_msix_vector_plan(&gem,&mip,&vector) && vector.intid==222 && vector.data==62);
+    ++mip.data_offset;
+    assert(!rp1_msix_vector_plan(&gem,&mip,&vector) && vector.data==62);
+    mip=(struct rp1_mip){.doorbell=RP1_MIP_DOORBELL,.first_intid=160,.vectors=64};
+    assert(rp1_msix_vector_plan(&gem,&mip,&vector));
+
+    struct rp1_msix_bar bar;
+    assert(rp1_msix_bar_address(bridge,endpoint,36,uart,&bar) && bar.entry==36*16 &&
+           bar.pending_offset==0x2004 && bar.pending_mask==(1u<<4));
+    assert(rp1_msix_bar_address(bridge,endpoint,vector.line,uart,&bar) &&
+           bar.cpu==0x1c00400000ULL && bar.entry==6*16 && bar.pending_offset==0x2000 && bar.pending_mask==(1u<<6));
+    struct rp1_msix malformed=*endpoint;
+    malformed.pba_bus=malformed.table_bus+32;
+    assert(!rp1_msix_bar_address(bridge,&malformed,6,uart,&bar));
+    malformed.table_bus=0;
+    malformed.pba_bus=0x2000;
+    assert(!rp1_msix_bar_address(bridge,&malformed,6,uart,&bar));
+    assert(!rp1_msix_bar_address(bridge,endpoint,endpoint->entries,uart,&bar));
+
+    static struct vector_fixture fixture;
+    const struct xhci_observer io={vector_read,&fixture,RP1_MSIX_BAR_BYTES};
+    fixture.bar=bar;
+    uint32_t *entry=fixture.words+bar.entry/4;
+    uint32_t *pending=fixture.words+bar.pending_offset/4;
+    entry[-1]=0x5a5a5a5a;
+    entry[0]=UINT32_MAX;
+    entry[1]=1;
+    entry[2]=UINT32_MAX;
+    entry[4]=0xa5a5a5a5;
+    *pending=1;
+    static uint32_t before[RP1_MSIX_BAR_BYTES/4];
+    memcpy(before,fixture.words,sizeof(before));
+    assert(rp1_msix_vector_test(&io,vector_write,&bar,&vector)==RP1_VECTOR_OK);
+    assert(fixture.writes==8 && !memcmp(before,fixture.words,sizeof(before)));
+
+    fixture.writes=0;
+    *pending|=bar.pending_mask;
+    assert(rp1_msix_vector_test(&io,vector_write,&bar,&vector)==RP1_VECTOR_BUSY && !fixture.writes);
+    *pending=1;
+    entry[3]=2;
+    assert(rp1_msix_vector_test(&io,vector_write,&bar,&vector)==RP1_VECTOR_BUSY && !fixture.writes);
+    entry[3]=0;
+    for (unsigned step=1;step<=8;++step) {
+        for (unsigned fault=0;fault<3;++fault) {
+            fixture.writes=0;
+            fixture.bad_write=fault<2 ? step : 0;
+            fixture.posted=fault==1;
+            fixture.drop_readback=fault==2 ? step : 0;
+            bool failed_restore=step>=5 && (step==8 || fault!=1);
+            enum rp1_msix_vector_result status=rp1_msix_vector_test(&io,vector_write,&bar,&vector);
+            assert(status==(step<5 ? RP1_VECTOR_IO : failed_restore ? RP1_VECTOR_RESTORE : RP1_VECTOR_OK));
+            if (failed_restore) { assert(entry[3]==(step<8 || !fault)); }
+            else { assert(!memcmp(before,fixture.words,sizeof(before))); }
+            memcpy(fixture.words,before,sizeof(before));
+        }
+    }
+    fixture.bad_write=fixture.drop_readback=fixture.writes=0;
+    fixture.raise_pending=7;
+    assert(rp1_msix_vector_test(&io,vector_write,&bar,&vector)==RP1_VECTOR_RESTORE && fixture.writes==7);
+    assert(entry[3]==1 && *pending==(1u|bar.pending_mask));
 }
 
 static void window_tests(const struct xhci_observer *bridge,const struct rp1_msix *endpoint)
@@ -301,6 +412,7 @@ int main(void)
     assert(rp1_pci_cpu_address(&bridge,0x30000,0x100,&cpu) && cpu==0x1c00030000ULL);
     assert(rp1_pci_cpu_address(&bridge,out.table_bus,out.entries*16,&cpu) && cpu==0x1c00400000ULL);
     assert(!rp1_pci_cpu_address(&bridge,0xfffff0,32,&cpu) && cpu==0x1c00400000ULL);
+    vector_tests(&bridge,&out);
     bus_tests(&bridge);
     registers[0x4074/4]=0x00400000;
     registers[0x4088/4]=0x1f;
@@ -311,6 +423,7 @@ int main(void)
     abort_tests();
     puts("PASS: RP1 bridge diagnostics, PCI selector restoration, MSI-X capability and doorbell mapping.");
     puts("PASS: temporary RP1 numbering, link and BAR validation, rollback and exact MMIO abort classification.");
+    puts("PASS: RP1 MSI-X vector planning, pending checks, masked programming and rollback at each write.");
     puts("PASS: RP1 MIP conflict detection, temporary mapping and rollback at every write.");
     return 0;
 }

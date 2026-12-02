@@ -7,7 +7,7 @@
 static bool dispatching,testing,observed;
 static uint64_t sync_count,irq_count;
 extern unsigned char exception_test_trap[],exception_test_resume[];
-extern unsigned char exception_mmio_load[],exception_mmio_resume[];
+extern unsigned char exception_mmio_load[],exception_mmio_store[],exception_mmio_resume[];
 extern uint64_t exception_test_registers(void);
 const char *exception_class(uint64_t esr)
 {
@@ -32,7 +32,8 @@ void exception_dispatch(struct exception_frame *f)
     if (f->vector==4) {
         ++sync_count;
         if (testing && f->elr==(uintptr_t)exception_test_trap && f->esr==0xf2000043ULL) { observed=true;testing=false;f->elr=(uintptr_t)exception_test_resume;dispatching=false;return; }
-        if (exception_mmio_read_abort(f,(uintptr_t)exception_mmio_load)) {
+        if (exception_mmio_abort(f,(uintptr_t)exception_mmio_load,false) ||
+            exception_mmio_abort(f,(uintptr_t)exception_mmio_store,true)) {
             f->elr=(uintptr_t)exception_mmio_resume;dispatching=false;return;
         }
         uintptr_t resume=mmu_handle_probe_abort(f->esr,f->elr,f->far);

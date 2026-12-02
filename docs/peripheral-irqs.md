@@ -125,6 +125,27 @@ readbacks, link loss and an endpoint BAR mismatch. Pi execution of the
 temporary numbering and live device interrupt delivery still need hardware
 verification.
 
+## Masked GEM MSI-X vector probe
+
+`rp1msiinfo vector` verifies the GEM vector's table entry with both PCI MSI
+modes disabled. It derives the message address, data and expected GIC INTID
+from the RP1 and MIP routes. The command checks the full BAR0 span against
+the live PCIe windows and the DT aperture, and cross-checks BAR1 against the
+running UART. [RP1 vector routing](https://raw.githubusercontent.com/raspberrypi/linux/rpi-6.12.y/drivers/mfd/rp1.c) · [MIP message format](https://raw.githubusercontent.com/raspberrypi/linux/rpi-6.12.y/drivers/irqchip/irq-bcm2712-mip.c)
+
+The boot CPU uses a temporary Device-nGnRnE mapping for BAR0 and owns the
+bridge, BAR0 and GEM claims while testing. The probe checks the selected
+pending bit, masks the vector, verifies all message words, then restores
+the original message before restoring the vector mask. A failed rollback
+retains the claims until reboot. The command does not enable MSI delivery.
+[MSI-X table format](https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/linux/pci_regs.h)
+
+The host fixture checks vector bounds, pending bits, writes that take effect
+despite reporting failure, and failed readbacks. QEMU verifies the
+temporary MMIO mapping by reading GIC identification through it and checking
+that the alias is unmapped after return. The Pi vector probe and live interrupt
+delivery still need hardware verification.
+
 ## Verify on the Raspberry Pi 5
 
 Apply the boot package to the existing header-UART installation with the

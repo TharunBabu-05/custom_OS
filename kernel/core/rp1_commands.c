@@ -3,7 +3,7 @@
 #include "rp1_msix.h"
 
 enum gpio_command { GPIO_READ, GPIO_TEST, GPIO_LOOP, GPIO_PULL };
-enum msix_command { MSIX_INFO, MSIX_BUS, MSIX_WINDOW };
+enum msix_command { MSIX_INFO, MSIX_BUS, MSIX_WINDOW, MSIX_VECTOR };
 
 #ifdef OUROS_PI5
 #include "cpu.h"
@@ -181,6 +181,79 @@ static enum rp1_pci_result probe_unnumbered_bus(const struct xhci_observer *brid
     return result;
 }
 
+static bool msix_bar_in_dt(const void *dtb,uint64_t cpu)
+{
+    struct pi5_pcie_bridge host;
+    struct pi5_pcie_window windows[PI5_PCIE_MAX_WINDOWS];
+    if (!pi5_pcie_describe(dtb,0x200000,PI5_PCIE_RP1,&host) || host.state!=DT_ENABLED) { return false; }
+    unsigned count=pi5_pcie_windows(dtb,0x200000,&host,false,windows);
+    for (unsigned i=0;i<count;++i) {
+        const struct pi5_pcie_window *window=&windows[i];
+        if (cpu>=window->cpu && window->bytes>=RP1_MSIX_BAR_BYTES &&
+            cpu-window->cpu<=window->bytes-RP1_MSIX_BAR_BYTES) { return true; }
+    }
+    return false;
+}
+
+static bool msix_link_up(void)
+{
+    uint32_t link;
+    return read_register((void *)RP1_PCIE_BASE,RP1_PCI_LINK_STATUS,&link) && (link&0x70)==0x30;
+}
+
+static bool read_msix_bar(void *context,uint32_t offset,uint32_t *out)
+{ return msix_link_up() && read_guarded(context,offset,out); }
+
+static bool write_msix_bar(void *context,uint32_t offset,uint32_t value)
+{ return msix_link_up() && exception_mmio_write32((uintptr_t)context+offset,value); }
+
+struct msix_vector_probe {
+    struct rp1_msix_bar bar;
+    struct rp1_msix_vector vector;
+    enum rp1_msix_vector_result status;
+};
+
+static void probe_msix_vector(uintptr_t alias,void *context)
+{
+    struct msix_vector_probe *probe=context;
+    const struct xhci_observer io={read_msix_bar,(void *)alias,RP1_MSIX_BAR_BYTES};
+    probe->status=rp1_msix_vector_test(&io,write_msix_bar,&probe->bar,&probe->vector);
+}
+
+static bool report_msix_vector(const void *dtb,const struct xhci_observer *bridge,const struct rp1_topology *topology,
+                               const struct rp1_mip *mip,const struct rp1_msix *msix,uintptr_t uart)
+{
+    struct msix_vector_probe probe={0};
+    if (msix->msi_enabled || (msix->control&0x8000) || !rp1_eth_description(dtb,0x200000) ||
+        !rp1_msix_vector_plan(&topology->routes[RP1_ETH],mip,&probe.vector) ||
+        !rp1_msix_bar_address(bridge,msix,probe.vector.line,uart,&probe.bar) || !msix_bar_in_dt(dtb,probe.bar.cpu)) {
+        console_write("RP1 vector test requires a verified GEM route and BAR0, with both MSI modes disabled.\n");
+        return true;
+    }
+    const struct resource_range claims[]={
+        {RESOURCE_MMIO,0,probe.bar.cpu,RP1_MSIX_BAR_BYTES},
+        {RESOURCE_MMIO,0,RP1_LIVE_BASE+RP1_ETH_OFFSET,RP1_ETH_SPAN}
+    };
+    unsigned ticket=resource_acquire("rp1-msix-vector",claims,2);
+    if (!ticket) { console_write("RP1 BAR0 or GEM already claimed.\n"); return true; }
+    bool mapped=mmu_device_window(probe.bar.cpu,RP1_MSIX_BAR_BYTES,probe_msix_vector,&probe);
+    if (probe.status==RP1_VECTOR_RESTORE) {
+        console_write("RP1 MSI-X entry restore unverified, bridge and device claims retained.\n");
+        return false;
+    }
+    (void)resource_release(ticket);
+    if (!mapped) { console_write("RP1 MSI-X device window could not be used.\n"); return true; }
+    if (probe.status!=RP1_VECTOR_OK) {
+        console_write(probe.status==RP1_VECTOR_BUSY ? "RP1 MSI-X entry is pending or uses unsupported control bits.\n" :
+                                                      "RP1 MSI-X entry access or setup could not be verified.\n");
+        return true;
+    }
+    console_write("PASS: RP1 GEM masked MSI-X vector programmed and restored. line="); console_u64(probe.vector.line);
+    console_write(" intid="); console_u64(probe.vector.intid);
+    console_write(" data="); console_hex(probe.vector.data); console_write("\n");
+    return true;
+}
+
 static void report_msix(const void *dtb,uintptr_t uart,enum msix_command command)
 {
     struct rp1_topology topology;
@@ -193,6 +266,7 @@ static void report_msix(const void *dtb,uintptr_t uart,enum msix_command command
     }
     const struct xhci_observer bridge={read_pci_register,(void *)RP1_PCIE_BASE,RP1_PCIE_SPAN};
     bool test_window=command==MSIX_WINDOW;
+    bool test_vector=command==MSIX_VECTOR;
     struct rp1_mip_window window={0};
     enum rp1_mip_aperture aperture=rp1_mip_aperture_read(&bridge,&window);
     console_write("RP1 PCIe doorbell="); console_hex(mip.doorbell);
@@ -231,7 +305,7 @@ static void report_msix(const void *dtb,uintptr_t uart,enum msix_command command
     bool temporary=result==RP1_PCI_BUS && command!=MSIX_INFO && !(root.buses&0xffffff) &&
                    (root.link&0xf0)==0xb0 && (root.header>>16&0x7f)==1;
     if (temporary) { result=probe_unnumbered_bus(&bridge,uart,&msix); }
-    if (result!=RP1_PCI_RESTORE && result!=RP1_PCI_BUS_RESTORE && (!test_window || result!=RP1_PCI_OK)) {
+    if (result!=RP1_PCI_RESTORE && result!=RP1_PCI_BUS_RESTORE && ((!test_window && !test_vector) || result!=RP1_PCI_OK)) {
         (void)resource_release(ticket);
     }
     if (result!=RP1_PCI_BRIDGE) {
@@ -265,9 +339,14 @@ static void report_msix(const void *dtb,uintptr_t uart,enum msix_command command
     console_write(msix.control&0x4000 ? " function_mask=yes" : " function_mask=no");
     console_write(msix.msi_enabled ? " legacy_msi=yes\n" : " legacy_msi=no\n");
     if (temporary) { console_write("PASS: RP1 endpoint observed with temporary bus numbering and original registers restored.\n"); }
-    if (test_window) {
-        unsigned bar;
+    if (test_window || test_vector) {
         bool direct=temporary || ((root.header>>16&0x7f)==1 && !(root.buses&255) && (root.buses>>16&255)==msix.bus);
+        if (test_vector) {
+            if (!direct) { console_write("RP1 vector test requires a directly attached endpoint.\n"); }
+            if (!direct || report_msix_vector(dtb,&bridge,&topology,&mip,&msix,uart)) { (void)resource_release(ticket); }
+            return;
+        }
+        unsigned bar;
         enum rp1_mip_test_result status=direct ? rp1_mip_aperture_test(&bridge,write_register,&msix,&bar) :
                                                 RP1_MIP_TEST_REFUSED;
         if (status!=RP1_MIP_TEST_RESTORE) { (void)resource_release(ticket); }
@@ -1131,14 +1210,14 @@ bool rp1_command(const char *line,uintptr_t dtb,uintptr_t uart)
     if (msix) { line+=3; }
     if (!(line[0]=='i' && line[1]=='n' && line[2]=='f' && line[3]=='o')) { return false; }
     line+=4;
-    static const char *const arguments[]={""," bus"," window"};
+    static const char *const arguments[]={""," bus"," window"," vector"};
     unsigned command=0;
     for (;command<sizeof(arguments)/sizeof(*arguments);++command) {
         const char *input=line,*argument=arguments[command];
         while (*argument && *input==*argument) { ++input; ++argument; }
         if (!*input && !*argument) { break; }
     }
-    if (command>MSIX_WINDOW || (!msix && command!=MSIX_INFO)) { return false; }
+    if (command>MSIX_VECTOR || (!msix && command!=MSIX_INFO)) { return false; }
 #ifdef OUROS_PI5
     if (msix) { report_msix((const void *)dtb,uart,(enum msix_command)command); }
     else { report_rp1(dtb,uart); }
