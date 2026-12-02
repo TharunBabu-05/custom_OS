@@ -1,0 +1,26 @@
+#include "host_assert.h"
+#include "page_budget.h"
+#include <limits.h>
+#include <stdio.h>
+
+int main(void)
+{
+    struct page_budget budget={.limit=16},service={.limit=1};
+    unsigned first=0,second=0,configured=0;
+    assert(page_budget_resize(&budget,&first,10) && budget.used==10 && budget.peak==10);
+    assert(page_budget_resize(&budget,&second,6) && budget.used==16 && budget.peak==16);
+    assert(!page_budget_resize(&budget,&first,11) && first==10 && budget.used==16 && budget.refused==1);
+    assert(page_budget_resize(&service,&configured,1) && service.used==1 && budget.used==16);
+    assert(page_budget_resize(&budget,&second,0) && budget.used==10 && budget.peak==16);
+    assert(page_budget_resize(&budget,&first,16) && budget.used==16 && budget.peak==16);
+    assert(page_budget_resize(&budget,&first,0) && !budget.used && service.used==1);
+    assert(page_budget_resize(&service,&configured,0) && !service.used);
+
+    budget.limit=0;
+    assert(page_budget_resize(&budget,&first,UINT_MAX) && budget.peak==UINT_MAX);
+    assert(!page_budget_resize(&budget,&second,1) && budget.used==UINT_MAX && !second);
+    assert(page_budget_resize(&budget,&first,0) && !budget.used);
+    assert(!page_budget_allows(&budget,1,0));
+    puts("PASS: separate budgets, charge replacement, refusal preservation, reclaim and overflow protection.");
+    return 0;
+}

@@ -5,6 +5,7 @@
 #include "user_timers.h"
 #include "deadline_queue.h"
 #include "run_queue.h"
+#include "page_budget.h"
 #include "package.h"
 #include "elf_app.h"
 #include "user_mmu.h"
@@ -63,7 +64,7 @@ struct process {
     struct exception_frame context;
     uint64_t sp,stack_low,thread_pointer,owner,calls,dispatches,esr,far,pc;
     uint64_t user_ticks,ready_ticks,user_tick_remainder,ready_tick_remainder;
-    unsigned slot,last_cpu;
+    unsigned slot,last_cpu,page_charge;
     unsigned quantum_ticks,slice_left,permissions;
     uint8_t asid;
     enum status status;int code;
@@ -134,11 +135,22 @@ static uint64_t service_tick=UINT64_MAX;
 static unsigned service_cursor;
 static bool service_slice;
 enum { SCHEDULE_LIMIT=PROCESS_SLOT_MAX+SERVICE_SLOT_MAX, ASID_LIMIT=SCHEDULE_LIMIT+1,
-       SERVICE_CONTEXT_PAGES=(sizeof(struct process)+PAGE_SIZE-1)/PAGE_SIZE };
+       PROCESS_CONTEXT_PAGES=(sizeof(struct process)+PAGE_SIZE-1)/PAGE_SIZE,
+       SERVICE_RECORD_PAGES=(sizeof(struct supervised_service)+PAGE_SIZE-1)/PAGE_SIZE };
 _Static_assert(ASID_LIMIT<64,"ASID pool must fit the bitmap");
 _Static_assert((int)SCHEDULE_LIMIT<=(int)RUN_QUEUE_SLOTS,"process slots must fit the run queues");
 _Static_assert(RUN_QUEUE_CPUS==SMP_WORKER_LIMIT+1,"run queue lanes must match SMP lanes");
 static struct run_queue runnable;
+static struct page_budget foreground_budget,service_budget;
+
+static struct page_budget *process_budget(const struct process *p)
+{ return p->slot<PROCESS_SLOT_MAX ? &foreground_budget : &service_budget; }
+
+/* Charge every resident mapping, including shared and COW aliases. */
+static bool charge_image(struct process *p,unsigned pages,const struct user_tables *tables)
+{
+    return page_budget_resize(process_budget(p),&p->page_charge,PROCESS_CONTEXT_PAGES+pages+2+tables->count);
+}
 
 static void set_status(struct process *p,enum status status)
 {
@@ -524,7 +536,8 @@ static bool release(struct process *p)
     deadline_remove(&p->wake);
     close_sockets(p->owner);ipc_discard(p);close_process_files(p->owner);
     bool good=release_memory(p);
-    return release_vm(p) && good;
+    if (!release_vm(p) || !good) { return false; }
+    return page_budget_resize(process_budget(p),&p->page_charge,0);
 }
 static bool load_at(struct process *p,const char *path,const char *cwd,const struct app_args *args,const struct app_environment *env,uint64_t owner)
 {
@@ -579,8 +592,16 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
     if (env) { p->environment=*env; }else { app_env_init(&p->environment); }
     return true;
 }
-static bool load(struct process *p,const char *path,const char *cwd,const struct app_args *args,const struct app_environment *env)
-{ return load_at(p,path,cwd,args,env,0); }
+static int64_t load(struct process *p,const char *path,const char *cwd,const struct app_args *args,const struct app_environment *env)
+{
+    if (!load_at(p,path,cwd,args,env,0)) { return UOS_ERROR; }
+    if (!charge_image(p,p->map_count,&p->tables)) {
+        p->status=UNUSED;
+        console_write("App load refused: process page budget exhausted.\n");
+        return UOS_ENOMEM;
+    }
+    return 0;
+}
 static bool live(const struct process *p) { return p && p->tables.ready && p->status>=READY && p->status<EXITED; }
 /* Boot-CPU FP/SIMD ownership outside multicore slices. fp_hw names the
  * process whose registers are live in hardware with EL0 access enabled;
@@ -685,6 +706,26 @@ bool process_set_capacity(unsigned foreground,unsigned service_slots)
     service_limit=service_slots;
     service_cursor%=service_limit;
     return true;
+}
+bool process_set_page_budgets(unsigned foreground,unsigned services_limit)
+{
+    if (running || (foreground && foreground<foreground_budget.used) ||
+        (services_limit && services_limit<service_budget.used)) { return false; }
+    foreground_budget.limit=foreground;
+    service_budget.limit=services_limit;
+    return true;
+}
+static void print_budget(const char *name,const struct page_budget *budget)
+{
+    console_write(name);console_write(" pages used=");console_u64(budget->used);
+    console_write(" limit=");console_u64(budget->limit);
+    console_write(" peak=");console_u64(budget->peak);
+    console_write(" refused=");console_u64(budget->refused);console_write("\n");
+}
+void process_page_budget_info(void)
+{
+    print_budget("Foreground", &foreground_budget);
+    print_budget("Services", &service_budget);
 }
 static int64_t system_stats(struct process *caller,uint64_t output,uint64_t bytes)
 {
@@ -1959,7 +2000,7 @@ static bool service_dependency_live(const char *name)
 }
 static void service_return_pages(struct supervised_service *s,uint64_t physical)
 {
-    if (!page_free_run(physical,SERVICE_CONTEXT_PAGES)) { s->cleanup_failed=true; }
+    if (!page_free_run(physical,PROCESS_CONTEXT_PAGES)) { s->cleanup_failed=true; }
 }
 static void service_release(struct supervised_service *s,bool published)
 {
@@ -1967,8 +2008,8 @@ static void service_release(struct supervised_service *s,bool published)
     struct uos_process_event event=describe_event(p,UOS_PROCESS_EVENT_REAP);
     bool clean=release(p);
     s->task=NULL;
-    zero(p,SERVICE_CONTEXT_PAGES*PAGE_SIZE);
-    clean=page_free_run((uintptr_t)p,SERVICE_CONTEXT_PAGES) && clean;
+    zero(p,PROCESS_CONTEXT_PAGES*PAGE_SIZE);
+    clean=page_free_run((uintptr_t)p,PROCESS_CONTEXT_PAGES) && clean;
     if (!clean) { s->cleanup_failed=true;event.flags=UOS_PROCESS_EVENT_CLEANUP_FAILED; }
     if (published) { process_event_append(0,event); }
 }
@@ -1978,16 +2019,16 @@ static bool service_load(struct supervised_service *s)
     while (slot<service_limit && services[slot]!=s) { ++slot; }
     if (slot==service_limit) { goto failed; }
     uint64_t physical;
-    if (!page_alloc_run(SERVICE_CONTEXT_PAGES,&physical)) { goto failed; }
-    if (!mmu_dma_buffer(physical,SERVICE_CONTEXT_PAGES*PAGE_SIZE)) {
+    if (!page_alloc_run(PROCESS_CONTEXT_PAGES,&physical)) { goto failed; }
+    if (!mmu_dma_buffer(physical,PROCESS_CONTEXT_PAGES*PAGE_SIZE)) {
         service_return_pages(s,physical);
         goto failed;
     }
     s->task=(struct process *)(uintptr_t)physical;
-    zero(s->task,SERVICE_CONTEXT_PAGES*PAGE_SIZE);
+    zero(s->task,PROCESS_CONTEXT_PAGES*PAGE_SIZE);
     s->task->slot=PROCESS_SLOT_MAX+slot;
     s->task->last_cpu=RUN_QUEUE_CPUS;
-    bool loaded=load(s->task,s->args.bytes,s->cwd,&s->args,NULL);
+    bool loaded=load(s->task,s->args.bytes,s->cwd,&s->args,NULL)==0;
     zero(process_io.elf,sizeof(process_io.elf));
     if (loaded) {
         s->task->permissions=s->permissions;
@@ -3175,6 +3216,11 @@ static bool heap_publish(void *context,const struct user_mapping *maps,unsigned 
         maps,count,p->tables.writeback,&table_ops);
     if (result==USER_MMU_RELEASE) { child_cleanup_failed=true; }
     if (result!=USER_MMU_OK) { return false; }
+    if (!charge_image(p,count,&next)) {
+        ++p->pressure.quota_failures;
+        if (!user_mmu_release(&next,&table_ops)) { child_cleanup_failed=true; }
+        return false;
+    }
     /* No CPU is executing this ASID while the boot CPU publishes changes.
      * Flush all references to the old tree, including walk-cache entries. */
     mmu_invalidate_asid(p->asid);++asid_updates;
@@ -3275,7 +3321,10 @@ static int64_t vm_attach(struct process *p,struct vm_region *region,enum user_pa
     for (unsigned i=0;i<region->pages;++i) {
         p->maps[p->map_count+i]=(struct user_mapping){address+(uint64_t)i*4096,region->physical[i],kind};
     }
-    if (!heap_publish(p,p->maps,p->map_count+region->pages)) { return UOS_ERROR; }
+    uint64_t refused=p->pressure.quota_failures;
+    if (!heap_publish(p,p->maps,p->map_count+region->pages)) {
+        return p->pressure.quota_failures!=refused ? UOS_ENOMEM : UOS_ERROR;
+    }
     p->map_count+=region->pages;
     return (int64_t)address;
 }
@@ -3543,6 +3592,7 @@ static int64_t memory_call(struct process *p,struct exception_frame *f)
         user_copy(p,f->x[0],&info,sizeof(info),true);return 0;
     }
     struct user_heap_ops ops={heap_allocate_page,heap_release_page,heap_publish,p};enum user_heap_result r;uint64_t address=0;
+    uint64_t refused=p->pressure.quota_failures;
     if (f->x[8]==UOS_SYS_ALLOC_PAGES) {
         if (!f->x[0] || f->x[0]>USER_HEAP_PAGES) { return UOS_ERROR; }
         r=user_heap_allocate(&p->heap,p->maps,&p->map_count,(unsigned)f->x[0],&ops,&address);
@@ -3555,7 +3605,9 @@ static int64_t memory_call(struct process *p,struct exception_frame *f)
     case USER_HEAP_QUOTA:++p->pressure.quota_failures;return UOS_ENOMEM;
     case USER_HEAP_FRAGMENTED:++p->pressure.fragmentation_failures;return UOS_ENOMEM;
     case USER_HEAP_NO_MEMORY:++p->pressure.backing_failures;return UOS_ENOMEM;
-    case USER_HEAP_MAP_FAILED:++p->pressure.mapping_failures;break;
+    case USER_HEAP_MAP_FAILED:
+        if (p->pressure.quota_failures!=refused) { return UOS_ENOMEM; }
+        ++p->pressure.mapping_failures;break;
     default:break;
     }
     return r==USER_HEAP_OK ? (int64_t)address : UOS_ERROR;
@@ -3572,10 +3624,12 @@ static int64_t replace_image(struct process *p,uint64_t address,struct exception
      * until every ELF byte, allocation and new table has been prepared. */
     bool loaded=load_at(staged,args.bytes,p->cwd,&args,&p->environment,p->owner);
     zero(process_io.elf,sizeof(process_io.elf));
-    if (!loaded) {
+    unsigned old_charge=p->page_charge;
+    if (!loaded || !charge_image(p,staged->map_count,&staged->tables)) {
         if (!release_memory(staged)) { child_cleanup_failed=true; }
-        zero(staged,sizeof(*staged));return UOS_ERROR;
+        zero(staged,sizeof(*staged));return loaded ? UOS_ENOMEM : UOS_ERROR;
     }
+    staged->page_charge=p->page_charge;
     staged->parent=p->parent;staged->deadline=p->deadline;staged->permissions=p->permissions;
     staged->slot=p->slot;staged->last_cpu=p->last_cpu;
     staged->terminal_idle=p->terminal_idle;
@@ -3594,6 +3648,7 @@ static int64_t replace_image(struct process *p,uint64_t address,struct exception
     /* No fallible load operation remains. An allocator corruption during
      * teardown is contained as a process fault, never a return to freed code. */
     if (!release_memory(p)) {
+        (void)page_budget_resize(process_budget(p),&p->page_charge,old_charge);
         child_cleanup_failed=true;stop_process(p,FAULTED,126,0);
         (void)release_memory(staged);zero(staged,sizeof(*staged));return UOS_ERROR;
     }
@@ -3649,6 +3704,7 @@ static int64_t fork_process(struct process *p,const struct exception_frame *f)
         child->maps,child->map_count,p->tables.writeback,&table_ops);
     if (built==USER_MMU_RELEASE) { child_cleanup_failed=true; }
     if (built!=USER_MMU_OK) { goto fail; }
+    if (!charge_image(child,child->map_count,&child->tables)) { goto fail; }
     if (protect_parent) {
         if (!heap_publish(p,child->maps,child->map_count)) { goto fail; }
         copy(p->maps,child->maps,child->map_count*sizeof(child->maps[0]));
@@ -3724,12 +3780,13 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
     unsigned flags=KFILE_WRITE|KFILE_CREATE|(append ? KFILE_APPEND : KFILE_EXCL);
     struct process *child=allocate_task(slot);
     if (!child) { return UOS_ENOMEM; }
-    if (!load(child,args.bytes,p->cwd,&args,&p->environment) ||
+    int64_t result=load(child,args.bytes,p->cwd,&args,&p->environment);
+    if (result ||
         (io.input[0] && kfile_open(child->owner,p->cwd,io.input,KFILE_READ,&child->stdin_handle)!=FS_OK) ||
         (io.output[0] && kfile_open(child->owner,"/",output,flags,&child->stdout_handle)!=FS_OK)) {
         if (!release(child)) { child_cleanup_failed=true; }
         if (!free_task(slot)) { child_cleanup_failed=true; }
-        zero(process_io.elf,sizeof(process_io.elf));return UOS_ERROR;
+        zero(process_io.elf,sizeof(process_io.elf));return result ? result : UOS_ERROR;
     }
     zero(process_io.elf,sizeof(process_io.elf));child->parent=current;child->deadline=timer_ticks()+timer_frequency()*seconds;
     child->terminal_idle=terminal_idle;
@@ -3774,7 +3831,8 @@ static int64_t pipeline_start(struct process *p,struct exception_frame *f)
         struct process *stage=allocate_task(slots[i]);
         if (!stage) { error=UOS_ENOMEM;goto fail; }
         ++prepared;
-        if (!load(stage,args[i].bytes,p->cwd,&args[i],&p->environment)) { goto fail; }
+        int64_t result=load(stage,args[i].bytes,p->cwd,&args[i],&p->environment);
+        if (result) { error=result;goto fail; }
     }
     struct process *first=task_at(slots[0]),*last=task_at(slots[count-1]);
     if ((io.input[0] && kfile_open(first->owner,p->cwd,io.input,KFILE_READ,&first->stdin_handle)!=FS_OK) ||
@@ -4082,8 +4140,16 @@ bool process_service_start(const struct app_args *args,const char *name,const ch
     uint64_t flags;
     if ((!s && vacant==service_limit) || !service_lock(&flags)) { return false; }
     if (vacant<service_limit) {
+        unsigned charge=0;
+        if (!page_budget_resize(&service_budget,&charge,SERVICE_RECORD_PAGES)) {
+            console_write("Service configuration refused: page budget exhausted.\n");
+            irq_restore(flags);return false;
+        }
         s=kmalloc(sizeof(*s));
-        if (!s) { irq_restore(flags);return false; }
+        if (!s) {
+            (void)page_budget_resize(&service_budget,&charge,0);
+            irq_restore(flags);return false;
+        }
         services[vacant]=s;
     }
     zero(s,sizeof(*s));
@@ -4132,6 +4198,8 @@ bool process_service_forget(const char *name)
         uint64_t flags=irq_save();
         services[i]=NULL;
         bool clean=kfree(s);
+        unsigned charge=SERVICE_RECORD_PAGES;
+        if (clean) { clean=page_budget_resize(&service_budget,&charge,0); }
         irq_restore(flags);
         return clean;
     }
@@ -4220,7 +4288,7 @@ static struct background_resources background_usage(void)
         const struct process *p=s->task;
         usage.cleanup_failed|=s->cleanup_failed;
         if (!p) { continue; }
-        usage.pages+=SERVICE_CONTEXT_PAGES+2+p->tables.count;
+        usage.pages+=PROCESS_CONTEXT_PAGES+2+p->tables.count;
         for (unsigned j=0;j<p->map_count;++j) {
             unsigned slot=shared_elf_slot(&p->maps[j]);
             uint32_t bit=slot<ELF_SHARED_LIMIT ? 1u<<slot : 0;
@@ -4455,7 +4523,7 @@ static int run(const char *const *paths,unsigned count,const struct app_args *ar
         if (!paths[i]) { loaded=false;break; }
         struct process *p=allocate_task(i);
         if (!p) { console_write("App load failed: process allocation exhausted.\n");loaded=false;break; }
-        if (!load(p,paths[i],filesystem_cwd(),args,NULL)) { loaded=false;break; }
+        if (load(p,paths[i],filesystem_cwd(),args,NULL)) { loaded=false;break; }
     }
     zero(process_io.elf,sizeof(process_io.elf));
     if (loaded) {
@@ -4507,7 +4575,7 @@ static int run(const char *const *paths,unsigned count,const struct app_args *ar
     /* Charge heap, service, network and storage pages to their own lifetimes. All
      * foreground process pages and private descriptors must be released. */
     struct background_resources final_background=background_usage();
-    last_clean=clean && !foreground_waits.count && !child_cleanup_failed && !final_background.cleanup_failed &&
+    last_clean=clean && !foreground_waits.count && !foreground_budget.used && !child_cleanup_failed && !final_background.cleanup_failed &&
         before.allocated_pages+final.pages+final_background.pages==after.allocated_pages+heap.pages+original_background.pages &&
         before.free_pages+heap.pages+original_background.pages==after.free_pages+final.pages+final_background.pages &&
         handles+final_background.handles==kfile_count()+original_background.handles && heap_check() && mmu_dma_compatible();

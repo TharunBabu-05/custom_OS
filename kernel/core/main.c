@@ -270,6 +270,7 @@ static void command(const char *line)
         console_write("taskinfo schedtest (three cooperative kernel tasks; requires MMU and timer IRQs)\n");
         console_write("appinfo elfshare forkinfo apptest apprun [-n COUNT] <ELF> [more paths] (EL0; requires MMU/timer)\n");
         console_write("proclimits [FOREGROUND SERVICES] (show or set EL0 slot limits)\n");
+        console_write("procbudget [FOREGROUND_PAGES SERVICE_PAGES] (show or set EL0 page budgets)\n");
         console_write("appmulti [-t 1..30] [-n COUNT] <ELF> [more paths] (requires smpstart and smpirq on)\n");
         console_write("proclog (recent process lifecycle events)\n");
         console_write("timerobjects (process timer usage)  waitinfo (queued waits)  deadlineinfo (timer IRQs)\n");

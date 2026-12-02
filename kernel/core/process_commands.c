@@ -118,11 +118,32 @@ static void capacity_command(const char *arguments)
 usage:
     console_write("Usage: proclimits [FOREGROUND SERVICES]\n");
 }
+static void page_budget_command(const char *p)
+{
+    space(&p);
+    if (*p) {
+        char fg[11],svc[11];
+        unsigned foreground,services;
+        if (word(&p,fg,sizeof(fg))!=1 || word(&p,svc,sizeof(svc))!=1 ||
+            !app_args_uint(fg,UINT32_MAX,&foreground) || !app_args_uint(svc,UINT32_MAX,&services)) { goto usage; }
+        space(&p);
+        if (*p) { goto usage; }
+        if (!process_set_page_budgets(foreground,services)) {
+            console_write("Page budget change refused. Limits must cover current charges.\n");
+            return;
+        }
+    }
+    process_page_budget_info();
+    return;
+usage:
+    console_write("Usage: procbudget [FOREGROUND_PAGES SERVICE_PAGES] (0 allows any available pages)\n");
+}
 bool process_command(const char *line)
 {
     const char *p=line;char verb[16];if (word(&p,verb,sizeof(verb))!=1) { return false; }
     if (same(verb,"svc")) { service_command(p);return true; }
     if (same(verb,"proclimits")) { capacity_command(p);return true; }
+    if (same(verb,"procbudget")) { page_budget_command(p);return true; }
     if (same(verb,"asidinfo")) {
         space(&p);
         if (*p) { console_write("Usage: asidinfo\n"); }

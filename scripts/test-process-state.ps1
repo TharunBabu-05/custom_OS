@@ -17,6 +17,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Run queue test compilation failed' }
     & ./build/app-tests/test-run-queue.exe
     if ($LASTEXITCODE -ne 0) { throw 'Run queue tests failed' }
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/page_budget_host.c kernel/process/page_budget.c -o build/app-tests/test-page-budget.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Page budget test compilation failed' }
+    & ./build/app-tests/test-page-budget.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Page budget tests failed' }
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/user_timers_host.c kernel/process/user_timers.c kernel/scheduler/deadline_queue.c -o build/app-tests/test-user-timers.exe
     if ($LASTEXITCODE -ne 0) { throw 'User timer test compilation failed' }
     & ./build/app-tests/test-user-timers.exe

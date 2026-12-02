@@ -18,6 +18,8 @@ bool process_tools_test(void);
 void process_info(void);
 void process_capacity(unsigned *foreground,unsigned *services);
 bool process_set_capacity(unsigned foreground,unsigned services);
+bool process_set_page_budgets(unsigned foreground,unsigned services);
+void process_page_budget_info(void);
 void process_asid_info(void);
 void process_elf_share_info(void);
 void process_fork_info(void);

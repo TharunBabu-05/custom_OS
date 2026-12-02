@@ -5,7 +5,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
       [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
-      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues)
+      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -636,6 +636,45 @@ if ($CoreVmSmp) {
                 $log -notmatch 'path=/boot/FAULT\.ELF state=faulted code=125' -or
                 $log -notmatch 'preemptions=[1-9][0-9]*' -or $log -notmatch 'overlapping_pairs=[1-9][0-9]*' -or
                 (Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw "$name concurrency, fault isolation or disk differs" }
+        } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
+    }
+    return
+}
+if ($ProcessBudgets) {
+    foreach ($cache in @('nc','wb-user')) {
+        $name="process-budgets-$cache"
+        $disk=Join-Path $ProjectRoot "build/usb-tests/$name-$([guid]::NewGuid().ToString('N')).img"
+        Copy-Item -LiteralPath $source -Destination $disk
+        try {
+            Session $disk $name 'cortex-a76' 'on' @(
+                'exit','procbudget','procbudget 20 1',
+                'svc start -n blocked /boot/DOZER.ELF','svc start -n overflow /boot/DOZER.ELF',
+                'procbudget','svc forget blocked','procbudget 20 30',
+                'svc start -n live /boot/DOZER.ELF','procbudget 1 1','procbudget',
+                @{Text='smpstart';Delay=1100},'smpirq on',
+                @{Text='apprun -n 2 /boot/HELLO.ELF';Delay=1300},
+                'procbudget',@{Text='appterm 7 /boot/FORKCHK.ELF budget';Delay=2800},'procbudget','svc status live',
+                'svc restart live','svc stop live','procbudget','svc forget live','procbudget',
+                'procbudget 0 0','smpirq off','smpstop','fileinfo','storagetest','datacheck','pwd','halt'
+            ) @('App load refused: process page budget exhausted.',
+                'Service configuration refused: page budget exhausted.',
+                'Page budget change refused. Limits must cover current charges.',
+                'PASS: quota rollback preserves heap, VM, fork, spawn and exec state.',
+                'Service restarted.','Secondary CPU stacks released.','Open files: 0/16',
+                'PASS: read-only storage','matches_mounted=yes'
+            ) 3 "ouros.startup=shell ouros.cache=$cache" $false $false $false 4 $false 20
+            $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+            $charges=[regex]::Matches($log,'(?m)^Foreground pages used=(\d+) limit=(\d+) peak=(\d+) refused=(\d+)\r?\nServices pages used=(\d+) limit=(\d+) peak=(\d+) refused=(\d+)')
+            if ($charges.Count -ne 10 -or ($charges | Where-Object { $_.Groups[1].Value -ne '0' }) -or
+                $charges[2].Groups[5].Value -ne '1' -or $charges[2].Groups[8].Value -ne '2' -or
+                $charges[4].Groups[2].Value -ne '20' -or $charges[4].Groups[6].Value -ne '30' -or
+                [int]$charges[4].Groups[5].Value -le 1 -or
+                [int]$charges[5].Groups[4].Value -ne 1 -or [int]$charges[6].Groups[4].Value -ne 6 -or
+                $charges[7].Groups[5].Value -ne '1' -or $charges[8].Groups[5].Value -ne '0' -or
+                $charges[9].Groups[2].Value -ne '0' -or $charges[9].Groups[6].Value -ne '0' -or
+                $log -notmatch '(?m)path=/boot/HELLO\.ELF state=exited code=0[^\r\n]+execs=1' -or
+                [regex]::Matches($log,'Hello from an OurOS EL0 application\.').Count -ne 1 -or
+                (Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw "$name quota, rollback or disk results differ" }
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     }
     return

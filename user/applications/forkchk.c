@@ -1,4 +1,5 @@
 #include "user.h"
+#include <string.h>
 
 static volatile unsigned marker=17;
 
@@ -117,9 +118,44 @@ static int copy_checks(void)
     return 0;
 }
 
+/* Run as the only foreground app with a 20-page foreground budget. */
+static int budget_checks(void)
+{
+    int64_t memory=uos_alloc_pages(2),file=uos_open("/boot/HELLO.ELF",UOS_READ);
+    CHECK(memory>0 && file>0);
+    volatile unsigned char *bytes=(void *)(uintptr_t)memory;
+    bytes[0]=19;bytes[4096]=23;
+    CHECK(uos_resize_pages((void *)bytes,16)==UOS_ENOMEM);
+    uint64_t token=0;
+    CHECK(uos_vm_create(0,16,0,&token)==UOS_ENOMEM && !token);
+    CHECK(uos_fork()==UOS_ENOMEM && bytes[0]==19 && bytes[4096]==23);
+
+    struct app_args args;
+    CHECK(app_args_parse("/boot/ELFCHK.ELF",&args));
+    CHECK(uos_spawn(&args,2)==UOS_ENOMEM && uos_exec(&args)==UOS_ENOMEM);
+    unsigned char first;
+    CHECK(uos_read((uint64_t)file,&first,1)==1 && first==0x7f && !uos_close((uint64_t)file));
+    struct uos_memory_pressure pressure;
+    CHECK(!uos_memory_pressure(&pressure) && pressure.quota_failures==2);
+    CHECK(uos_resize_pages((void *)bytes,1)==0 && bytes[0]==19 && !uos_free_pages((void *)bytes));
+    int64_t lazy=uos_vm_reserve(1,UOS_READ|UOS_WRITE,&token);
+    CHECK(lazy>0 && token);
+    volatile unsigned char *data=(void *)(uintptr_t)lazy;
+    CHECK(!*data);
+    *data=29;
+    CHECK(*data==29 && !uos_vm_unmap(token));
+
+    CHECK(app_args_parse("/boot/HELLO.ELF",&args));
+    uos_puts("PASS: quota rollback preserves heap, VM, fork, spawn and exec state.\n");
+    (void)uos_exec(&args);
+    return fail(__LINE__);
+}
+
 int app_main(void)
 {
     if (uos_argc()==2) {
+        char mode[16];
+        if (uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"budget")) { return budget_checks(); }
         struct uos_memory_info memory;
         unsigned char byte;
         CHECK(uos_nfd_read(11,&byte,1)==UOS_EBADF && !uos_memory_info(&memory) && !memory.live_pages);
