@@ -395,3 +395,31 @@ totals after the workers return.
 secondary CPUs. The `WorkerPipes` QEMU suite covers both cache profiles,
 checking a seven-stage binary pipeline, numbered aliases, failure paths and
 reuse after cancellation.
+
+## Shared-address-space threads
+
+An ordinary foreground process can create up to three joinable threads
+within the existing foreground slot and page budgets. Each thread has
+its own scheduler context, FP/SIMD state, `TPIDR_EL0` value and four-page
+demand-backed stack with a guard page. The threads share the leader's
+address-space root, ASID and mappings. The boot CPU publishes mapping
+changes after all user slices return to their kernel roots.
+
+`uos_thread_create(entry, argument, thread_pointer)` starts a C function
+on a 16-byte-aligned stack. The argument arrives in `x0` and a runtime
+trampoline in `x30` exits with the function's return status.
+[AArch64 procedure call standard](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst)
+
+`uos_getpid` gives all members the leader's PID. `uos_gettid` returns the
+calling context's ID. The leader uses `uos_thread_join(tid)` to collect
+each status once and release the stack. A guard fault returns status 125
+to the joiner. A leader that exits or is cancelled stops and collects its
+threads before the process slot is reused. Process and thread IDs occupy
+the same namespace and use their own wait calls.
+
+Workers can yield, sleep, read scalar process information, and wait or
+wake on [shared words](user-memory.md#shared-word-waits). The leader
+manages descriptors, terminal access and VM operations. Stack ranges
+stay reserved through join. Fork and exec require joining all threads.
+The `Threads` QEMU suite exercises shared mappings, thread identities,
+FP/SIMD contexts, stack guards, joined faults and owner teardown.

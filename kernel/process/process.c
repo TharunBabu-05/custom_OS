@@ -42,7 +42,8 @@ static union {
 } process_io __attribute__((section(".bss.cpu_only")));
 static unsigned char profile_bytes[APP_PROFILE_BYTES];
 enum status { UNUSED,READY,SLEEPING,INPUT_WAIT,CHILD_WAIT,PIPE_READ_WAIT,PIPE_WRITE_WAIT,UDP_WAIT,
-              IPC_SEND_WAIT,IPC_RECV_WAIT,IPC_ACCEPT_WAIT,SIGNAL_WAIT,EVENT_WAIT,WORD_WAIT,EXITED,FAULTED,TIMED_OUT,CANCELLED,OOM_KILLED };
+              IPC_SEND_WAIT,IPC_RECV_WAIT,IPC_ACCEPT_WAIT,SIGNAL_WAIT,EVENT_WAIT,WORD_WAIT,THREAD_JOIN,
+              EXITED,FAULTED,TIMED_OUT,CANCELLED,OOM_KILLED };
 struct ipc_entry { struct uos_message message;uint64_t link; };
 enum descriptor_kind {
     FD_CLOSED,FD_FILE,FD_INPUT,FD_OUTPUT,FD_CONSOLE,FD_UDP,FD_TCP,FD_TCP_LISTENER,FD_TIMER,
@@ -64,7 +65,7 @@ struct process {
     struct user_heap heap;
     struct uos_memory_pressure pressure;
     struct exception_frame context;
-    uint64_t sp,stack_low,thread_pointer,owner,calls,dispatches,esr,far,pc;
+    uint64_t sp,stack_low,thread_pointer,thread_stack,owner,calls,dispatches,esr,far,pc;
     uint64_t user_ticks,ready_ticks,user_tick_remainder,ready_tick_remainder;
     unsigned slot,last_cpu,page_charge;
     unsigned quantum_ticks,slice_left,permissions;
@@ -99,6 +100,12 @@ struct process {
     struct fp_state fp;
 };
 static struct process **tasks;
+static struct process *task_at(unsigned slot);
+/* A nonzero thread_stack denotes a joinable thread record. Its parent slot
+ * keeps the shared root and all mappings until its threads are collected. */
+#define THREAD_STACK_BYTES ((UOS_THREAD_STACK_PAGES+1)*PAGE_SIZE)
+static struct process *address_space(struct process *p)
+{ return p->thread_stack ? task_at(p->parent) : p; }
 static unsigned task_capacity,foreground_limit=PROCESS_LIMIT,service_limit=SERVICE_LIMIT;
 /* Services also run from the monitor and keep their waits across sessions. */
 static struct deadline_entry *foreground_wakes[PROCESS_SLOT_MAX],*service_wakes[SERVICE_SLOT_MAX];
@@ -272,61 +279,64 @@ static bool cow_present(const struct process *p,uint64_t va,const struct user_tr
 static bool cow_write(struct process *p,uint64_t first,uint64_t last);
 static bool process_translation(const struct process *p,uint64_t va,struct user_translation *out)
 {
-    return user_mmap_address(va) ? user_vm_lookup(&p->vm,va,out) : user_mmu_lookup(&p->tables,va,out);
+    const struct process *space=p->thread_stack ? task_at(p->parent) : p;
+    return user_mmap_address(va) ? user_vm_lookup(&space->vm,va,out) : user_mmu_lookup(&space->tables,va,out);
 }
 
-static bool oom_reap(const struct process *requester);
+static bool oom_reap(struct process *requester);
 static enum user_vm_fault_result general_fault(struct process *p,uint64_t va,bool write,bool reclaim)
 {
-    enum user_vm_fault_result result=user_vm_fault(&p->vm,p->tables.root.entries,p->asid,va,write,available_budget(p));
+    struct process *space=address_space(p);
+    enum user_vm_fault_result result=user_vm_fault(&space->vm,space->tables.root.entries,space->asid,va,write,available_budget(space));
     if (result==USER_VM_FAULT_NO_PAGES && reclaim && oom_reap(p)) {
-        result=user_vm_fault(&p->vm,p->tables.root.entries,p->asid,va,write,available_budget(p));
+        result=user_vm_fault(&space->vm,space->tables.root.entries,space->asid,va,write,available_budget(space));
     }
     if (result==USER_VM_FAULT_NO_PAGES && reclaim) { ++oom.unresolved; }
-    if (result==USER_VM_FAULT_OK && !charge_image(p,p->map_count,&p->tables)) { return USER_VM_FAULT_DENIED; }
+    if (result==USER_VM_FAULT_OK && !charge_image(space,space->map_count,&space->tables)) { return USER_VM_FAULT_DENIED; }
     return result;
 }
 static bool stack_pending(const struct process *p,uint64_t address,unsigned allowance)
 {
-    return p->sp>=USER_STACK_LIMIT && p->sp<=USER_STACK_TOP && !(p->sp&15) &&
+    return !p->thread_stack && p->sp>=USER_STACK_LIMIT && p->sp<=USER_STACK_TOP && !(p->sp&15) &&
         address>=USER_STACK_LIMIT && address<p->stack_low &&
         (address>=p->sp || p->sp-address<=allowance);
 }
 static bool user_range(struct process *p,uint64_t address,size_t bytes,bool write)
 {
     if (!bytes) { return true; }if (address>=1ULL<<39 || bytes>(1ULL<<39)-address) { return false; }
+    struct process *space=address_space(p);
     uint64_t first=address&~4095ULL,last=(address+bytes-1)&~4095ULL;
     bool missing=false,cow=false,general=false;
     uint64_t stack_page=0;
     for (uint64_t va=first;va<=last;va+=4096) {
         if (user_mmap_address(va)) {
-            if (!user_vm_access(&p->vm,va,write)) { return false; }
+            if (!user_vm_access(&space->vm,va,write)) { return false; }
             general=true;
             continue;
         }
         struct user_translation t;
-        if (user_mmu_lookup(&p->tables,va,&t)) {
+        if (user_mmu_lookup(&space->tables,va,&t)) {
             if (write && t.kind!=USER_PAGE_RW) {
-                if (!cow_present(p,va,&t)) { return false; }
+                if (!cow_present(space,va,&t)) { return false; }
                 cow=true;
             }
         } else if (stack_pending(p,va==first ? address : va,0)) {
             if (!stack_page) { stack_page=va; }
         } else {
-            const struct vm_region *region=vm_demand_at(p,va);
+            const struct vm_region *region=vm_demand_at(space,va);
             if (!region || (write && !(region->live_rights&UOS_WRITE))) { return false; }
             missing=true;
         }
     }
     if (stack_page && !stack_grow(p,stack_page)) { return false; }
-    if (missing && !vm_fault_in(p,first,last)) { return false; }
+    if (missing && !vm_fault_in(space,first,last)) { return false; }
     for (uint64_t va=first;general && va<=last;va+=PAGE_SIZE) {
         if (!user_mmap_address(va)) { continue; }
         struct user_translation t;
-        if ((!user_vm_lookup(&p->vm,va,&t) || (write && t.kind!=USER_PAGE_RW)) &&
+        if ((!user_vm_lookup(&space->vm,va,&t) || (write && t.kind!=USER_PAGE_RW)) &&
             general_fault(p,va,write,false)!=USER_VM_FAULT_OK) { return false; }
     }
-    return !cow || cow_write(p,first,last);
+    return !cow || cow_write(space,first,last);
 }
 static void user_copy(const struct process *p,uint64_t address,void *buffer,size_t bytes,bool to_user)
 {
@@ -527,8 +537,11 @@ static uint8_t allocate_asid(void)
     }
     return 0;
 }
-static uint64_t process_ttbr0(const struct process *p)
-{ return mmu_tagged_root(p->tables.root.physical,p->asid); }
+static uint64_t process_ttbr0(struct process *p)
+{
+    struct process *space=address_space(p);
+    return mmu_tagged_root(space->tables.root.physical,space->asid);
+}
 
 void process_asid_info(void)
 {
@@ -573,10 +586,21 @@ static bool release_vm(struct process *p)
 }
 static void ipc_discard(struct process *p);
 static int64_t ipc_close(struct process *p,uint64_t token);
+static void word_unmapped(const struct process *space,uint64_t start,uint64_t bytes);
 static bool release(struct process *p)
 {
     run_queue_remove(&runnable,p->slot);
     deadline_remove(&p->wake);
+    if (p->thread_stack) {
+        struct process *space=address_space(p);
+        if (space && space->tables.ready) {
+            uint64_t base=p->thread_stack;
+            if (user_vm_unmap(&space->vm,space->tables.root.entries,space->asid,base,THREAD_STACK_BYTES)) { return false; }
+            word_unmapped(space,base,THREAD_STACK_BYTES);
+            if (!charge_image(space,space->map_count,&space->tables)) { return false; }
+        }
+        return page_budget_resize(process_budget(p),&p->page_charge,0);
+    }
     close_sockets(p->owner);ipc_discard(p);close_process_files(p->owner);
     bool good=release_memory(p);
     if (!release_vm(p) || !good) { return false; }
@@ -645,7 +669,14 @@ static int64_t load(struct process *p,const char *path,const char *cwd,const str
     }
     return 0;
 }
-static bool live(const struct process *p) { return p && p->tables.ready && p->status>=READY && p->status<EXITED; }
+static bool active(const struct process *p)
+{ return p && p->status>=READY && p->status<EXITED; }
+static bool live(const struct process *p)
+{
+    if (!active(p)) { return false; }
+    const struct process *space=p->thread_stack ? task_at(p->parent) : p;
+    return active(space) && space->tables.ready;
+}
 /* Boot-CPU FP/SIMD ownership outside multicore slices. fp_hw names the
  * process whose registers are live in hardware with EL0 access enabled;
  * fp_hw_owner guards against a reused slot. Workers and the boot lane of a
@@ -853,6 +884,7 @@ static unsigned public_state(const struct process *p)
     case IPC_RECV_WAIT:case IPC_ACCEPT_WAIT:case EVENT_WAIT:return UOS_PROCESS_IPC_RECV;
     case SIGNAL_WAIT:return UOS_PROCESS_SIGNAL_WAIT;
     case WORD_WAIT:return UOS_PROCESS_WORD_WAIT;
+    case THREAD_JOIN:return UOS_PROCESS_THREAD_JOIN;
     case FAULTED:return UOS_PROCESS_FAULTED;case TIMED_OUT:return UOS_PROCESS_TIMEOUT;
     case CANCELLED:case OOM_KILLED:return UOS_PROCESS_CANCELLED;default:return 0;
     }
@@ -867,7 +899,7 @@ static struct process *child_of(const struct process *p,uint64_t pid)
     if (parent==PROCESS_SLOT_MAX || (channel.active && parent==channel.parent)) { return NULL; }
     for (unsigned i=0;i<total;++i) {
         struct process *child=task_at(i);
-        if (is_child(parent,child) && process_pid(child)==pid) { return child; }
+        if (is_child(parent,child) && !child->thread_stack && process_pid(child)==pid) { return child; }
     }
     return NULL;
 }
@@ -922,7 +954,8 @@ static struct uos_process_event describe_event(const struct process *p,unsigned 
 {
     bool service=foreground_slot(p)==PROCESS_SLOT_MAX;
     uint64_t parent=p->parent<total ? process_pid(task_at(p->parent)) : 0;
-    unsigned role=service ? UOS_PROCESS_ROLE_SERVICE : p->pipe_stage ? UOS_PROCESS_ROLE_PIPE :
+    unsigned role=service ? UOS_PROCESS_ROLE_SERVICE : p->thread_stack ? UOS_PROCESS_ROLE_THREAD :
+                  p->pipe_stage ? UOS_PROCESS_ROLE_PIPE :
                   parent ? UOS_PROCESS_ROLE_CHILD : UOS_PROCESS_ROLE_ROOT;
     struct uos_fault_info stop=stop_info(p);
     return (struct uos_process_event){
@@ -960,14 +993,16 @@ static bool stop_for_oom(struct process *p)
     if (!clean) { child_cleanup_failed=true;p->code=126; }
     return clean;
 }
-static bool oom_reap(const struct process *requester)
+static bool oom_reap(struct process *requester)
 {
     ++oom.requests;
+    const struct process *request_space=address_space(requester);
     struct process *victim=NULL;
     uint64_t best_score=0,best_pid=0;
     for (unsigned i=1;i<total;++i) {
         struct process *p=task_at(i);
-        if (!live(p) || p==requester || p->parent>=total || p->pipe_stage) { continue; }
+        if (!live(p) || p==request_space || p->parent>=total ||
+            p->pipe_stage || p->thread_stack) { continue; }
         bool has_children=false;
         for (unsigned j=1;j<total;++j) { has_children|=is_child(i,task_at(j)); }
         if (has_children || !user_vm_discardable(&p->vm)) { continue; }
@@ -1083,7 +1118,8 @@ static void process_snapshot_row(unsigned slot,const struct process *source,stru
     if (!live(source)) { entry->exit_code=source->code; }
     entry->flags=(slot==current ? UOS_PROCESS_SELF : 0) |
         (source==owned_child(entry->pid) ? UOS_PROCESS_CHILD : 0) |
-        (extended && slot>=PROCESS_SLOT_MAX ? UOS_PROCESS_SERVICE : 0);
+        (extended && slot>=PROCESS_SLOT_MAX ? UOS_PROCESS_SERVICE : 0) |
+        (extended && source->thread_stack ? UOS_PROCESS_THREAD : 0);
     size_t n=0;
     while (n+1<sizeof(entry->path) && source->path[n]) { entry->path[n]=source->path[n];++n; }
 }
@@ -1353,7 +1389,7 @@ static void pipeline_refresh(void)
 }
 static int collect_child(struct process *child)
 {
-    if (live(child)) { stop_process(child,CANCELLED,130,UOS_SIGINT); }
+    if (active(child)) { stop_process(child,CANCELLED,130,UOS_SIGINT); }
     unsigned slot=foreground_slot(child);
     /* Reclaim descendants before releasing their parent's slot. Spawn only
      * links unused slots, so this tree is acyclic and bounded by the table. */
@@ -1377,7 +1413,8 @@ static void children_refresh(void)
         struct process *p=task_at(owner);
         if (!live(p)) {
             (void)collect_child(child);
-        } else if (p->status==CHILD_WAIT && p->wait_child==i && !live(child)) {
+        } else if (p->status==(child->thread_stack ? THREAD_JOIN : CHILD_WAIT) &&
+                   p->wait_child==i && !live(child)) {
             bool owned_terminal=terminal_owner()==i;
             p->context.x[0]=(uint64_t)collect_child(child);
             p->wait_child=PROCESS_SLOT_MAX;set_status(p,READY);
@@ -1593,7 +1630,8 @@ static struct process *ipc_peer(const struct process *p,uint64_t pid)
     if (slot==PROCESS_SLOT_MAX) { return NULL; }
     for (unsigned i=0;i<total;++i) {
         struct process *peer=task_at(i);
-        if (live(peer) && process_pid(peer)==pid && (p->parent==i || peer->parent==slot)) { return peer; }
+        if (live(peer) && !peer->thread_stack && process_pid(peer)==pid &&
+            (p->parent==i || peer->parent==slot)) { return peer; }
     }
     return NULL;
 }
@@ -2960,7 +2998,7 @@ enum scalar_kind { SCALAR_TIME=1,SCALAR_PID=2,SCALAR_ARGC=4,SCALAR_POLICY=8 };
 
 /* Only unconditional scalar reads belong here. Process mutations, user
  * pointers and child lookups go through the boot CPU after quiescence. */
-static unsigned scalar_syscall(struct exception_frame *f,uint64_t pid,unsigned argc,unsigned permissions,uint64_t hz)
+static unsigned scalar_syscall(struct exception_frame *f,uint64_t pid,uint64_t tid,unsigned argc,unsigned permissions,uint64_t hz)
 {
     if (f->vector!=8 || (f->esr>>26)!=0x15 || (f->esr&0xffff)) { return 0; }
     switch (f->x[8]) {
@@ -2976,6 +3014,7 @@ static unsigned scalar_syscall(struct exception_frame *f,uint64_t pid,unsigned a
         return SCALAR_TIME;
     }
     case UOS_SYS_GETPID:f->x[0]=pid;return SCALAR_PID;
+    case UOS_SYS_GETTID:f->x[0]=tid;return SCALAR_PID;
     case UOS_SYS_ARGC:f->x[0]=argc;return SCALAR_ARGC;
     case UOS_SYS_POLICY_GET:
         if (f->x[0]) { return 0; }
@@ -3189,7 +3228,8 @@ bool process_slice_syscall(struct smp_user_slice *slice,struct exception_frame *
         slice->fp_used=slice->fp_live=true;
         return true;
     }
-    unsigned kind=scalar_syscall(f,slice->pid,slice->argc,slice->permissions,slice->counter_hz);
+    unsigned kind=scalar_syscall(f,slice->caller_pid,slice->pid,slice->argc,slice->permissions,slice->counter_hz);
+    if (!kind && !slice->process) { return false; }
     if (!kind) { kind=slice_string_syscall(slice,f); }
     if (!kind) {
         unsigned local=slice_local_syscall(slice,f);
@@ -3455,18 +3495,35 @@ fail:
 }
 static uint64_t region_address(const struct vm_region *region)
 { return USER_VM_BASE+(uint64_t)(region-regions)*USER_VM_REGION_PAGES*4096; }
+static unsigned thread_count(const struct process *owner)
+{
+    unsigned count=0;
+    for (unsigned i=0;i<total;++i) {
+        const struct process *thread=task_at(i);
+        count+=thread && thread->thread_stack && thread->parent==owner->slot;
+    }
+    return count;
+}
 static bool shared_word_at(struct process *p,uint64_t address,bool write,struct shared_word *word)
 {
     if (address%sizeof(uint32_t)) { return false; }
-    if (user_mmap_address(address)) { return user_vm_shared_word(&p->vm,address,write,word); }
+    struct process *space=address_space(p);
+    if (user_mmap_address(address)) {
+        if (user_vm_shared_word(&space->vm,address,write,word)) { return true; }
+        if (!(p->thread_stack || thread_count(space)) || !user_vm_private_word(&space->vm,address,write)) {
+            return false;
+        }
+        *word=(struct shared_word){space,address};
+        return true;
+    }
     if (!user_vm_address(address)) { return false; }
     const struct vm_region *region=&regions[(address-USER_VM_BASE)/(USER_VM_REGION_PAGES*PAGE_SIZE)];
     uint64_t offset=address-region_address(region);
     if (!region->token || region->file_backed || region->demand ||
         offset>=region->bytes || sizeof(uint32_t)>region->bytes-offset ||
-        (region->creator!=p->owner && !(region->peer==p->owner && region->peer_mapped))) { return false; }
+        (region->creator!=space->owner && !(region->peer==space->owner && region->peer_mapped))) { return false; }
     struct user_translation mapping;
-    if (!user_mmu_lookup(&p->tables,address,&mapping) || (write && mapping.kind!=USER_PAGE_RW)) { return false; }
+    if (!user_mmu_lookup(&space->tables,address,&mapping) || (write && mapping.kind!=USER_PAGE_RW)) { return false; }
     *word=(struct shared_word){region,offset};
     return true;
 }
@@ -3508,8 +3565,17 @@ static int64_t word_call(struct process *p,const struct exception_frame *f)
     if (!timeout) { return UOS_ETIMEDOUT; }
     if (!wait_arm(p,WORD_WAIT,wait_until(timeout))) { return UOS_ERROR; }
     p->wait_data.word=word;
+    p->wait_address=address;
     ++p->sleeps;
     return 0;
+}
+static void word_unmapped(const struct process *space,uint64_t start,uint64_t bytes)
+{
+    for (unsigned i=0;i<scheduled_slots();++i) {
+        struct process *p=task_at(i);
+        if (live(p) && p->status==WORD_WAIT && address_space(p)==space &&
+            p->wait_address>=start && p->wait_address-start<bytes) { wait_complete(p,UOS_EFAULT); }
+    }
 }
 static const struct vm_region *vm_demand_at(const struct process *p,uint64_t address)
 {
@@ -3719,6 +3785,7 @@ static bool vm_change(struct process *p,const struct vm_region *region,bool remo
     unsigned resident=region->demand ? vm_resident(region) : region->pages;
     if (changed!=resident || (changed && !heap_publish(p,next,count))) { return false; }
     copy(p->maps,next,count*sizeof(next[0]));p->map_count=count;
+    if (remove) { word_unmapped(p,address,region->pages*PAGE_SIZE); }
     return true;
 }
 
@@ -3771,9 +3838,6 @@ static int64_t vm_call(struct process *p,struct exception_frame *f)
         if (region->peer_mapped) {
             struct process *mapped=owned_child((region->peer&~(1ULL<<63))+1);
             if (!mapped || !vm_change(mapped,region,true,USER_PAGE_RO)) { return UOS_ERROR; }
-            if (mapped->status==WORD_WAIT && mapped->wait_data.word.object==region) {
-                wait_complete(mapped,UOS_EFAULT);
-            }
         }
         (void)vm_release(region,region->peer);
         return 0;
@@ -3793,9 +3857,21 @@ static int64_t vm_call(struct process *p,struct exception_frame *f)
     return UOS_ERROR;
 }
 
+static bool thread_stack_overlaps(const struct process *owner,uint64_t base,uint64_t length)
+{
+    for (unsigned i=0;i<total;++i) {
+        const struct process *thread=task_at(i);
+        if (!thread || !thread->thread_stack || thread->parent!=owner->slot) { continue; }
+        if (base<thread->thread_stack+THREAD_STACK_BYTES && thread->thread_stack<base+length) { return true; }
+    }
+    return false;
+}
 static int64_t general_vm_call(struct process *p,const struct exception_frame *f)
 {
     uint64_t address=f->x[0],bytes=f->x[1];
+    uint64_t length=bytes<=USER_MMAP_SIZE ? (bytes+PAGE_SIZE-1)&~(PAGE_SIZE-1) : 0;
+    if ((f->x[8]==UOS_SYS_MPROTECT || f->x[8]==UOS_SYS_MUNMAP) &&
+        length && user_mmap_address(address) && thread_stack_overlaps(p,address,length)) { return UOS_EBUSY; }
     switch (f->x[8]) {
     case UOS_SYS_MMAP: {
         uint64_t flags=f->x[3],owner=p->owner,handle=f->x[4];
@@ -3809,10 +3885,15 @@ static int64_t general_vm_call(struct process *p,const struct exception_frame *f
         return user_vm_map(&p->vm,p->tables.root.entries,address,bytes,f->x[2],flags,owner,handle,f->x[5],
                            (p->permissions&UOS_ALLOW_FILE_WRITE)!=0);
     }
-    case UOS_SYS_MPROTECT:return user_vm_protect(&p->vm,p->asid,address,bytes,f->x[2]);
+    case UOS_SYS_MPROTECT: {
+        int64_t result=user_vm_protect(&p->vm,p->asid,address,bytes,f->x[2]);
+        if (!result && !f->x[2]) { word_unmapped(p,address,length); }
+        return result;
+    }
     case UOS_SYS_MSYNC:return user_vm_sync(&p->vm,address,bytes);
     default: {
         int64_t result=user_vm_unmap(&p->vm,p->tables.root.entries,p->asid,address,bytes);
+        if (!result) { word_unmapped(p,address,length); }
         if (!charge_image(p,p->map_count,&p->tables)) { child_cleanup_failed=true; }
         return result;
     }
@@ -3926,7 +4007,7 @@ static int64_t replace_image(struct process *p,uint64_t address,struct exception
 static int64_t fork_process(struct process *p,const struct exception_frame *f)
 {
     if (current>=PROCESS_SLOT_MAX) { return UOS_EACCES; }
-    if (p->pipe_stage || p->heap.failed) { return UOS_EBUSY; }
+    if (p->pipe_stage || p->heap.failed || thread_count(p)) { return UOS_EBUSY; }
     for (unsigned i=0;i<USER_VM_REGIONS;++i) {
         const struct vm_region *r=&regions[i];
         if (r->creator==p->owner || (r->peer==p->owner && r->peer_mapped)) { return UOS_EBUSY; }
@@ -4022,7 +4103,10 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
     unsigned limit=call==UOS_SYS_SPAWN_EX && !redirected ? UOS_SPAWN_TIMEOUT_MAX : 30;
     if (current>=PROCESS_SLOT_MAX || p->pipe_stage || !seconds || seconds>limit) { return UOS_ERROR; }
     unsigned children=0;
-    for (unsigned i=0;i<total;++i) { children+=is_child(current,task_at(i)); }
+    for (unsigned i=0;i<total;++i) {
+        const struct process *child=task_at(i);
+        children+=is_child(current,child) && !child->thread_stack;
+    }
     if (children>=(extended ? UOS_JOB_MAX : 2)) { return UOS_ERROR; }
     unsigned slot=free_foreground_slot();
     if (slot==foreground_limit) { return UOS_ERROR; }
@@ -4113,6 +4197,72 @@ fail:
     }
     zero(process_io.elf,sizeof(process_io.elf));return error;
 }
+static bool thread_pc(const struct process *p,uint64_t address)
+{
+    struct user_translation translation;
+    return !(address&3) && user_mmu_lookup(&p->tables,address,&translation) && translation.kind==USER_PAGE_RX;
+}
+static int64_t thread_create(struct process *p,const struct exception_frame *f)
+{
+    if (p->slot>=PROCESS_SLOT_MAX || p->pipe_stage) { return UOS_EACCES; }
+    uint64_t entry=f->x[0],return_pc=f->x[3];
+    if (!thread_pc(p,entry) || !thread_pc(p,return_pc)) { return UOS_EFAULT; }
+    unsigned slot=free_foreground_slot();
+    if (slot==foreground_limit || thread_count(p)>=UOS_THREADS_MAX || pid_sequence>=(1ULL<<60)-1) {
+        return UOS_ENOSPC;
+    }
+    struct process *thread=allocate_task(slot);
+    if (!thread) { return UOS_ENOMEM; }
+    int64_t result=UOS_ENOMEM;
+    if (!page_budget_resize(process_budget(thread),&thread->page_charge,PROCESS_CONTEXT_PAGES)) { goto fail; }
+    result=user_vm_map(&p->vm,p->tables.root.entries,0,THREAD_STACK_BYTES,0,
+                       UOS_MAP_ANON|UOS_MAP_PRIVATE,p->owner,0,0,false);
+    if (result<0) { goto fail; }
+    uint64_t base=(uint64_t)result;
+    result=user_vm_protect(&p->vm,p->asid,base+PAGE_SIZE,THREAD_STACK_BYTES-PAGE_SIZE,UOS_READ|UOS_WRITE);
+    if (result) {
+        if (user_vm_unmap(&p->vm,p->tables.root.entries,p->asid,base,THREAD_STACK_BYTES)) {
+            child_cleanup_failed=true;
+        }
+        goto fail;
+    }
+    thread->thread_stack=base;thread->parent=p->slot;
+    thread->owner=(1ULL<<63)|++pid_sequence;
+    thread->sp=base+THREAD_STACK_BYTES;thread->thread_pointer=f->x[2];
+    thread->deadline=p->deadline;
+    thread->quantum_ticks=p->quantum_ticks;
+    thread->context=(struct exception_frame){.elr=entry,.spsr=0x340};
+    thread->context.x[0]=f->x[1];thread->context.x[30]=return_pc;
+    copy(thread->path,p->path,sizeof(thread->path));
+    if (slot>=total) { total=slot+1; }
+    set_status(thread,READY);
+    ++children_spawned;
+    record_event(thread,UOS_PROCESS_EVENT_START,0);
+    return (int64_t)process_pid(thread);
+fail:
+    if (!page_budget_resize(process_budget(thread),&thread->page_charge,0)) { child_cleanup_failed=true; }
+    if (!free_task(slot)) { child_cleanup_failed=true; }
+    return result;
+}
+static int64_t thread_join(struct process *p,uint64_t tid)
+{
+    for (unsigned i=0;i<total;++i) {
+        struct process *thread=task_at(i);
+        if (!thread || !thread->thread_stack || thread->parent!=p->slot || process_pid(thread)!=tid) { continue; }
+        if (!live(thread)) { return collect_child(thread); }
+        p->wait_child=i;
+        set_status(p,THREAD_JOIN);
+        return 0;
+    }
+    return UOS_ECHILD;
+}
+static bool thread_syscall(uint64_t call)
+{
+    /* Scalar reads are handled separately. The leader owns process I/O
+     * objects, terminal input, and VM management at this stage. */
+    return call==UOS_SYS_EXIT || call==UOS_SYS_YIELD || call==UOS_SYS_SLEEP_MS || call==UOS_SYS_SLEEP_US ||
+           call==UOS_SYS_WORD_WAIT || call==UOS_SYS_WORD_WAKE;
+}
 static unsigned syscall_permission(const struct process *p,const struct exception_frame *f)
 {
     uint64_t call=f->x[8];
@@ -4123,7 +4273,7 @@ static unsigned syscall_permission(const struct process *p,const struct exceptio
     switch (call) {
     case UOS_SYS_NET_STATS:case UOS_SYS_SOCKET_INFO:return UOS_ALLOW_NETWORK;
     case UOS_SYS_SPAWN:case UOS_SYS_SPAWN_IO:case UOS_SYS_SPAWN_APPEND:
-    case UOS_SYS_SPAWN_EX:case UOS_SYS_SPAWN_LIMITED:
+    case UOS_SYS_SPAWN_EX:case UOS_SYS_SPAWN_LIMITED:case UOS_SYS_THREAD_CREATE:
     case UOS_SYS_PIPE_RUN:case UOS_SYS_PIPE_APPEND:case UOS_SYS_PIPE_CHAIN:
         return UOS_ALLOW_SPAWN;
     case UOS_SYS_MKDIR:case UOS_SYS_REMOVE:case UOS_SYS_REPLACE:case UOS_SYS_COPY:
@@ -4166,9 +4316,13 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
         return true;
     }
     ++p->calls;
-    if (scalar_syscall(f,process_pid(p),p->args.count,p->permissions,0)) { return true; }
+    struct process *space=address_space(p);
+    if (scalar_syscall(f,process_pid(space),process_pid(p),space->args.count,space->permissions,0)) { return true; }
     save_user_registers(p);
     if ((f->esr>>26)==0x15 && !(f->esr&0xffff)) {
+        if (p->thread_stack && !thread_syscall(f->x[8])) {
+            f->x[0]=(uint64_t)UOS_EACCES;return true;
+        }
         if (p->permissions!=UOS_POLICY_ALL && (syscall_permission(p,f)&~p->permissions)) {
             f->x[0]=(uint64_t)UOS_EACCES;
             return true;
@@ -4186,6 +4340,10 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
         }
         if (f->x[8]==UOS_SYS_WORD_WAIT || f->x[8]==UOS_SYS_WORD_WAKE) {
             f->x[0]=(uint64_t)word_call(p,f);
+            return p->status==READY || schedule(f,false);
+        }
+        if (f->x[8]==UOS_SYS_THREAD_CREATE || f->x[8]==UOS_SYS_THREAD_JOIN) {
+            f->x[0]=(uint64_t)(f->x[8]==UOS_SYS_THREAD_CREATE ? thread_create(p,f) : thread_join(p,f->x[0]));
             return p->status==READY || schedule(f,false);
         }
         if (f->x[8]==UOS_SYS_EXEC) {
@@ -4323,8 +4481,8 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
     bool data_abort=((f->esr>>26)&63)==0x24;
     struct user_translation existing;
     uint64_t page=f->far&~(PAGE_SIZE-1);
-    if (data_abort && (f->esr&0x7ff)==0x4f && user_mmu_lookup(&p->tables,page,&existing) &&
-        cow_present(p,page,&existing) && cow_write(p,page,page)) { return true; }
+    if (data_abort && (f->esr&0x7ff)==0x4f && user_mmu_lookup(&space->tables,page,&existing) &&
+        cow_present(space,page,&existing) && cow_write(space,page,page)) { return true; }
     /* Lazy file pages, demand-zero and stack growth handle translation faults. */
     unsigned translation=f->esr&0x5bf;
     if (data_abort && user_mmap_address(f->far) &&
@@ -4332,17 +4490,18 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
         enum user_vm_fault_result result=general_fault(p,page,(f->esr&0x40)!=0,true);
         if (result==USER_VM_FAULT_OK) { return true; }
         if (result==USER_VM_FAULT_NO_PAGES) {
-            (void)stop_for_oom(p);
+            if (p->thread_stack) { stop_process(p,OOM_KILLED,137,0); }
+            else { (void)stop_for_oom(p); }
             return schedule(f,false);
         }
     }
     if (data_abort && (translation==6 || translation==7) &&
-        !user_mmu_lookup(&p->tables,f->far,&existing)) {
+        !user_mmu_lookup(&space->tables,f->far,&existing)) {
         /* A pre-indexed push can fault before SP writeback. Allow its
          * bounded displacement only for writes. The guard is unconditional. */
         unsigned allowance=(f->esr&0x40) ? 1024 : 0;
         if (stack_pending(p,f->far,allowance) && stack_grow(p,f->far&~(PAGE_SIZE-1))) { return true; }
-        if (vm_demand_at(p,f->far) && user_range(p,f->far,1,(f->esr&0x40)!=0)) { return true; }
+        if (vm_demand_at(space,f->far) && user_range(p,f->far,1,(f->esr&0x40)!=0)) { return true; }
     }
     p->has_exception=true;p->esr=f->esr;p->far=f->far;p->pc=f->elr;
     stop_process(p,FAULTED,125,0);
@@ -4672,11 +4831,13 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
             frames[count]=p->context;
             memory[count]=memory_snapshot(p);
             pressure[count]=pressure_snapshot(p);
+            const struct process *space=address_space(p);
             slices[count]=(struct smp_user_slice){.frame=&frames[count],.ttbr0=process_ttbr0(p),.stack=p->sp,
                 .thread_pointer=p->thread_pointer,.quantum=(hz*p->quantum_ticks+99)/100,.deadline=deadline,
-                .pid=process_pid(p),.counter_hz=hz,.argc=p->args.count,.permissions=p->permissions,
+                .pid=process_pid(p),.caller_pid=process_pid(space),.counter_hz=hz,
+                .argc=space->args.count,.permissions=space->permissions,
                 .fp=&p->fp,.fp_used=p->fp_used,.args=&p->args,.cwd=p->cwd,.environment=&p->environment,
-                .memory=&memory[count],.pressure=&pressure[count],.process=p};
+                .memory=&memory[count],.pressure=&pressure[count],.process=p->thread_stack ? NULL : p};
             slots[count++]=slot;
         }
         if (count) {

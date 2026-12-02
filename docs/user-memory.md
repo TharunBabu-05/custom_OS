@@ -437,8 +437,10 @@ Both calls accept anonymous regions created by `uos_vm_create` and
 file-backed `UOS_MAP_SHARED` mappings. Waiting requires a readable
 mapping and waking requires a writable mapping. File aliases match by
 file object and byte offset, so they can use different virtual addresses.
-The word must fit within the file's data. Private mappings, inaccessible
-words and misaligned addresses return `UOS_EFAULT`.
+The word must fit within the file's data. A process with joinable threads
+can also use its private `mmap` ranges for word waits within the group.
+Removing read access or unmapping a range wakes affected waiters with
+`UOS_EFAULT`. Inaccessible and misaligned words return the same error.
 
 `ps` reports blocked callers as `word-wait`. Cancellation and process
 exit remove their deadlines. `WORDCHK.ELF` checks alias matching, wake

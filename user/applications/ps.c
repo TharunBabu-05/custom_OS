@@ -20,6 +20,7 @@ static const char *state(unsigned s)
     case UOS_PROCESS_IPC_SEND:return "ipc-send";case UOS_PROCESS_IPC_RECV:return "ipc-recv";
     case UOS_PROCESS_SIGNAL_WAIT:return "signal-wait";
     case UOS_PROCESS_WORD_WAIT:return "word-wait";
+    case UOS_PROCESS_THREAD_JOIN:return "join-thread";
     case UOS_PROCESS_TIMEOUT:return "timeout";case UOS_PROCESS_CANCELLED:return "cancelled";default:return "invalid";
     }
 }
@@ -29,7 +30,7 @@ static int valid(const struct uos_process_table *t)
     for (unsigned i=0;i<UOS_PROCESS_MAX;++i) {
         const struct uos_process_entry *e=&t->entries[i];
         if (i>=t->count) { if (!filled(e,sizeof(*e),0)) { return 0; }continue; }
-        if (!e->pid || e->state<UOS_PROCESS_RUNNING || e->state>UOS_PROCESS_WORD_WAIT || e->flags&~3u || e->reserved || e->heap_pages>16) { return 0; }
+        if (!e->pid || e->state<UOS_PROCESS_RUNNING || e->state>UOS_PROCESS_THREAD_JOIN || e->flags&~3u || e->reserved || e->heap_pages>16) { return 0; }
         for (unsigned j=0;j<i;++j) { if (t->entries[j].pid==e->pid) { return 0; } }
         if (e->flags&UOS_PROCESS_SELF) { if (e->pid!=t->caller_pid || e->state!=UOS_PROCESS_RUNNING) { return 0; }++self; }
         else if (e->pid==t->caller_pid || e->state==UOS_PROCESS_RUNNING) { return 0; }
@@ -50,7 +51,7 @@ static void show_rows(const struct uos_process_page *page,bool detail)
         uos_puts(state(e->state));uos_puts(" ");number(e->heap_pages);uos_puts(" ");
         if (detail) {
             number(row->quantum_ticks);uos_puts(" ");number(row->user_ticks);uos_puts(" ");number(row->ready_ticks);
-            uos_puts(e->flags&UOS_PROCESS_SERVICE ? " service " : " app ");
+            uos_puts(e->flags&UOS_PROCESS_SERVICE ? " service " : e->flags&UOS_PROCESS_THREAD ? " thread " : " app ");
         }
         char safe[256];unsigned at=0;do { unsigned char c=(unsigned char)e->path[at];safe[at]=c>=32 && c<127 ? (char)c : c ? '.' : 0; }while (e->path[at++]);
         uos_puts(safe);uos_puts("\n");

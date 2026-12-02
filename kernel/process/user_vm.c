@@ -111,6 +111,12 @@ bool user_vm_shared_word(const struct user_vm_space *vm,uint64_t address,bool wr
     return true;
 }
 
+bool user_vm_private_word(const struct user_vm_space *vm,uint64_t address,bool write)
+{
+    const struct user_vma *area=area_at(vm,address);
+    return area && !area->shared && (area->protection&(write ? UOS_WRITE : UOS_READ));
+}
+
 bool user_vm_lookup(const struct user_vm_space *vm,uint64_t address,struct user_translation *out)
 {
     if (!user_mmap_address(address)) { return false; }

@@ -42,6 +42,14 @@ static inline int64_t uos_puts(const char *p) { return uos_write(p,uos_length(p)
 static inline int64_t uos_yield(void) { return uos_call2(UOS_SYS_YIELD,0,0); }
 static inline int64_t uos_time_ms(void) { return uos_call2(UOS_SYS_TIME_MS,0,0); }
 static inline int64_t uos_fork(void) { return uos_call2(UOS_SYS_FORK,0,0); }
+void uos_thread_return(void);
+static inline int64_t uos_thread_create(int (*entry)(void *),void *argument,uintptr_t thread_pointer)
+{
+    return uos_call4(UOS_SYS_THREAD_CREATE,(uintptr_t)entry,(uintptr_t)argument,thread_pointer,
+                     (uintptr_t)uos_thread_return);
+}
+static inline int64_t uos_thread_join(uint64_t tid) { return uos_call2(UOS_SYS_THREAD_JOIN,tid,0); }
+static inline int64_t uos_gettid(void) { return uos_call2(UOS_SYS_GETTID,0,0); }
 static inline int64_t uos_system_stats(struct uos_system_stats *out)
 { return uos_call2(UOS_SYS_SYSTEM_STATS,(uintptr_t)out,sizeof(*out)); }
 static inline int64_t uos_net_stats(struct uos_net_stats *out)

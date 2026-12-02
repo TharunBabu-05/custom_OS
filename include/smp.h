@@ -42,7 +42,7 @@ bool smp_spi_unbind(unsigned worker);
 struct smp_user_slice {
     struct exception_frame *frame;
     uint64_t ttbr0,stack,thread_pointer,quantum,deadline,begin,end;
-    uint64_t pid,counter_hz,scalar_calls;
+    uint64_t pid,caller_pid,counter_hz,scalar_calls;
     unsigned argc,permissions,scalar_kinds;
     /* The process FP/SIMD context. fp_used means it holds live state to
      * restore; fp_live means this CPU enabled EL0 access during the slice. */

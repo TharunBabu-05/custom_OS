@@ -74,6 +74,7 @@ static void sparse(void)
     const uint64_t size=96ULL<<20,base=USER_MMAP_BASE;
     unsigned permissions=UOS_READ|UOS_WRITE;
     assert(user_vm_map(&vm,root,0,size,permissions,UOS_MAP_PRIVATE|UOS_MAP_ANON,1,0,0,true)==(int64_t)base);
+    assert(user_vm_private_word(&vm,base,true) && !user_vm_private_word(&vm,base+size,false));
     assert(!live && !root[ROOT_INDEX] && user_vm_fault(&vm,root,1,base,true,2)==USER_VM_FAULT_DENIED);
     for (int budget=0;budget<3;++budget) {
         allocation_budget=budget;
@@ -92,6 +93,7 @@ static void sparse(void)
     uint64_t previous=entry.physical,destination;
     *(unsigned char *)(uintptr_t)previous=43;
     assert(!user_vm_protect(&vm,1,base,PAGE_SIZE,0) && !user_vm_lookup(&vm,base,&entry));
+    assert(!user_vm_private_word(&vm,base,false));
     assert(page_alloc(&destination) && user_vm_move_page(&vm,1,previous,destination));
     assert(!user_vm_lookup(&vm,base,&entry) && page_free(previous));
     assert(!user_vm_protect(&vm,1,base,PAGE_SIZE,permissions) && user_vm_lookup(&vm,base,&entry));

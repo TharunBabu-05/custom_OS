@@ -5,7 +5,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
       [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
-      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets,[switch]$PageMagazines,[switch]$KernelHeapVM,[switch]$GeneralMappings,[switch]$OomRecovery,[switch]$WordWaits)
+      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets,[switch]$PageMagazines,[switch]$KernelHeapVM,[switch]$GeneralMappings,[switch]$OomRecovery,[switch]$WordWaits,[switch]$Threads)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -1495,6 +1495,39 @@ if ($ProcessCapacity) {
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     }
     if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Delivery changed' }
+    return
+}
+if ($Threads) {
+    foreach ($case in @(@('nc','cortex-a53','off',$false),@('wb-user','cortex-a76','on',$true))) {
+        $profile,$cpu,$virt,$multi=$case
+        $name="threads-$profile"
+        $commands=@('storageinit','mmuinit','irqinit','timerstart','meminfo','asidinfo')
+        if ($multi) { $commands+=@('smpstart','smpirq on','appsmpshell') }
+        else { $commands+='appshell' }
+        $commands+=@(@{Text='run -t 15 /boot/THRCHK.ELF';Delay=1600},
+            @{Text='run -t 15 /boot/THRCHK.ELF abandon';Delay=1600},
+            @{Text='run -t 15 /boot/THRCHK.ELF';Delay=1600},'exit')
+        if ($multi) { $commands+=@('smpirq off','smpstop') }
+        $commands+=@('meminfo','asidinfo','procbudget','fileinfo','proclog','pwd','halt')
+        $expected=@('PASS: shared threads, guarded stacks, per-thread registers, join and mapping revocation.',
+            'PASS: owner exited with a blocked thread.','children_started=12 children_reaped=12',
+            'Foreground pages used=0','Open files: 0/16')
+        if ($multi) { $expected+=@('Secondary CPUs online=3','Multicore EL0 workers=3','Secondary CPU stacks released.') }
+        Session $source $name $cpu $virt $commands $expected 1 "ouros.cache=$profile" $false $true $false 4
+        $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+        $pages=[regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
+        if ($pages.Count -ne 2 -or $pages[0].Value -cne $pages[1].Value -or
+            [regex]::Matches($log,'(?m)^child exit=0\r?$').Count -ne 3 -or
+            [regex]::Matches($log,'(?m)^child exit=').Count -ne 3 -or
+            [regex]::Matches($log,'(?m)^EL0 ASIDs .* in_use=0 ').Count -ne 2 -or
+            ![regex]::IsMatch($log,'(?m)^EL0 ASIDs .* in_use=0 .* assignments=4 .* retirements=4\r?$') -or
+            ![regex]::IsMatch($log,'(?m) reap thread .* reason=fault code=125 .* cleanup=ok') -or
+            ![regex]::IsMatch($log,'(?m) reap thread .* reason=signal code=130 .* cleanup=ok') -or
+            [regex]::Matches($log,'(?m)^PASS: shared threads,').Count -ne 2) {
+            throw "$name process exits or resource accounting differ"
+        }
+    }
+    if ((Get-FileHash -LiteralPath $source).Hash -cne $original) { throw 'Delivery changed' }
     return
 }
 if ($WordWaits) {
