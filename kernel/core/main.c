@@ -272,7 +272,7 @@ static void command(const char *line)
         console_write("proclimits [FOREGROUND SERVICES] (show or set EL0 slot limits)\n");
         console_write("appmulti [-t 1..30] [-n COUNT] <ELF> [more paths] (requires smpstart and smpirq on)\n");
         console_write("proclog (recent process lifecycle events)\n");
-        console_write("timerobjects (process timer usage)  deadlineinfo (idle and active timer IRQs)\n");
+        console_write("timerobjects (process timer usage)  waitinfo (queued waits)  deadlineinfo (timer IRQs)\n");
         console_write("svc | svc list | svc status|stop|restart [NAME]\n");
         console_write("svc start [-n NAME [-d DEPENDENCY]] [-m MASK] ELF [arguments]\n");
         console_write("pkgtrust pkginstall pkglist pkgstart pkgpath pkgremove\n");

@@ -3,6 +3,7 @@
 #include "process.h"
 #include "process_events.h"
 #include "user_timers.h"
+#include "deadline_queue.h"
 #include "package.h"
 #include "elf_app.h"
 #include "user_mmu.h"
@@ -14,6 +15,7 @@
 #include "heap.h"
 #include "irq.h"
 #include "smp.h"
+#include "smp_lock.h"
 #include "resources.h"
 #include "cpu.h"
 #include "console.h"
@@ -66,7 +68,8 @@ struct process {
     char path[RAMFS_PATH_MAX];
     char cwd[RAMFS_PATH_MAX];struct app_args args;
     struct app_environment environment;
-    uint64_t wake,sleeps,wakes,execs;
+    struct deadline_entry wake;
+    uint64_t sleeps,wakes,execs;
     uint64_t input_address,lines;unsigned input_capacity;
     unsigned parent,wait_child;uint64_t deadline,terminal_idle_since;
     bool terminal_idle;
@@ -90,6 +93,15 @@ struct process {
 _Static_assert(sizeof(struct process)<=HEAP_MAX_ALLOCATION,"process record must fit a kernel heap allocation");
 static struct process **tasks;
 static unsigned task_capacity,foreground_limit=PROCESS_LIMIT,service_limit=SERVICE_LIMIT;
+/* Services also run from the monitor and keep their waits across sessions. */
+static struct deadline_entry *foreground_wakes[PROCESS_SLOT_MAX],*service_wakes[SERVICE_SLOT_MAX];
+static struct deadline_queue foreground_waits={.items=foreground_wakes,.capacity=PROCESS_SLOT_MAX};
+static struct deadline_queue service_waits={.items=service_wakes,.capacity=SERVICE_SLOT_MAX};
+void process_wait_info(void)
+{
+    console_write("Timed waits: foreground=");console_u64(foreground_waits.count);
+    console_write(" services=");console_u64(service_waits.count);console_write("\n");
+}
 /* Retain monitor/test results after the foreground allocations are freed. */
 static struct process_report {
     enum status status;
@@ -161,6 +173,7 @@ static struct {
     bool active,cancelled;
     unsigned parent,count,slots[UOS_PIPE_STAGES];
     struct byte_pipe rings[UOS_PIPE_STAGES-1];
+    struct smp_lock ring_locks[UOS_PIPE_STAGES-1];
 } channel;
 static uint64_t pipe_runs,pipe_completions,pipe_written,pipe_read,pipe_read_waits,pipe_write_waits;
 static int pipe_left_code,pipe_right_code;
@@ -496,6 +509,7 @@ static void ipc_discard(struct process *p);
 static int64_t ipc_close(struct process *p,uint64_t token);
 static bool release(struct process *p)
 {
+    deadline_remove(&p->wake);
     close_sockets(p->owner);ipc_discard(p);close_process_files(p->owner);
     bool good=release_memory(p);
     return release_vm(p) && good;
@@ -828,6 +842,7 @@ static void record_event(const struct process *p,unsigned kind,unsigned flags)
 }
 static void stop_process(struct process *p,enum status status,int code,unsigned signal)
 {
+    deadline_remove(&p->wake);
     p->status=status;
     p->code=code;
     p->stop_signal=signal;
@@ -1280,7 +1295,8 @@ static void terminal_deliver(struct process *p,int ch)
         int key=terminal_key(&raw_keys,ch);
         if (key==CONSOLE_NO_INPUT || !key || key>CONSOLE_KEY_DELETE) { return; }
         p->context.x[0]=(uint64_t)(key==CONSOLE_RX_ERROR ? UOS_ERROR : key=='\r' ? '\n' : key);
-        p->status=READY;p->wake=0;
+        deadline_remove(&p->wake);
+        p->status=READY;
         return;
     }
     unsigned previous=input_line.length,cursor=input_line.cursor;
@@ -1352,15 +1368,17 @@ static int64_t udp_read_to_user(struct process *p,uint64_t handle,uint64_t addre
     if (result>0) { user_copy(p,address,buffer,(size_t)result,true);zero(buffer,(size_t)result); }
     return result;
 }
-static void udp_wait_ready(struct process *p,uint64_t now)
+static void udp_complete(struct process *p,int64_t result)
+{
+    p->udp_handle=p->udp_address=p->udp_capacity=0;
+    p->context.x[0]=(uint64_t)result;
+    deadline_remove(&p->wake);
+    p->status=READY;
+}
+static void udp_wait_ready(struct process *p)
 {
     int64_t result=udp_read_to_user(p,p->udp_handle,p->udp_address,p->udp_capacity);
-    if (result==UOS_EAGAIN) {
-        if ((int64_t)(now-p->wake)<0) { return; }
-        result=UOS_ETIMEDOUT;
-    }
-    p->udp_handle=p->udp_address=p->udp_capacity=0;
-    p->context.x[0]=(uint64_t)result;p->status=READY;p->wake=0;
+    if (result!=UOS_EAGAIN) { udp_complete(p,result); }
 }
 static struct process *ipc_peer(const struct process *p,uint64_t pid)
 {
@@ -1629,11 +1647,18 @@ static int64_t ipc_dequeue(struct process *p,uint64_t peer,uint64_t address,uint
 }
 static uint64_t wait_until(uint64_t ms)
 { return timer_ticks()+(timer_frequency()*ms+999)/1000; }
+static bool wait_arm(struct process *p,enum status status,uint64_t when)
+{
+    struct deadline_queue *queue=current<PROCESS_SLOT_MAX ? &foreground_waits : &service_waits;
+    if (!deadline_insert(queue,&p->wake,when,p->owner)) { return false; }
+    p->status=status;
+    return true;
+}
 static void wait_complete(struct process *p,int64_t result)
 {
     p->context.x[0]=(uint64_t)result;
     p->status=READY;
-    p->wake=0;
+    deadline_remove(&p->wake);
     p->ipc_peer=p->wait_address=p->ipc_image=p->ipc_wait_link=0;
     p->event_count=0;
     zero(&p->wait_data,sizeof(p->wait_data));
@@ -1668,8 +1693,7 @@ static int64_t ipc_message_call(struct process *p,bool sending,uint64_t link,uin
         p->wait_address=address;
     }
     p->ipc_wait_link=link;
-    p->status=sending ? IPC_SEND_WAIT : IPC_RECV_WAIT;
-    p->wake=wait_until(ms);
+    if (!wait_arm(p,sending ? IPC_SEND_WAIT : IPC_RECV_WAIT,wait_until(ms))) { return UOS_ERROR; }
     ++p->sleeps;
     return 0;
 }
@@ -1696,9 +1720,8 @@ static int64_t port_call(struct process *p,const struct exception_frame *f)
         if (numbered_ipc_token(p,a)) { return UOS_EBADF; }
         int64_t result=ipc_accept(p,a);
         if (result!=UOS_EAGAIN || !b) { return result; }
+        if (!wait_arm(p,IPC_ACCEPT_WAIT,wait_until(b))) { return UOS_ERROR; }
         p->ipc_wait_link=a;
-        p->status=IPC_ACCEPT_WAIT;
-        p->wake=wait_until(b);
         ++p->sleeps;
         return 0;
     }
@@ -1830,20 +1853,19 @@ static int64_t event_call(struct process *p,const struct exception_frame *f)
         if (ready>=0) { user_copy(p,address,events,bytes,true); }
         return ready;
     }
+    if (!wait_arm(p,EVENT_WAIT,wait_until(ms))) { return UOS_ERROR; }
     copy(p->wait_data.events,events,bytes);
     p->wait_address=address;
     p->event_count=(unsigned)count;
-    p->wake=wait_until(ms);
-    p->status=EVENT_WAIT;
     ++p->sleeps;
     return 0;
 }
-static void event_refresh(struct process *p,uint64_t now)
+static void event_refresh(struct process *p,uint64_t now,bool expired)
 {
     size_t bytes=p->event_count*sizeof(struct uos_event);
     if (!user_range(p,p->wait_address,bytes,true)) { wait_complete(p,UOS_EFAULT);return; }
     int64_t ready=event_probe(p,p->wait_data.events,p->event_count,now);
-    if (!ready && (int64_t)(now-p->wake)<0) { return; }
+    if (!ready && !expired) { return; }
     if (ready>=0) { user_copy(p,p->wait_address,p->wait_data.events,bytes,true); }
     wait_complete(p,ready);
 }
@@ -1873,7 +1895,8 @@ static int64_t signal_call(struct process *p,struct exception_frame *f)
             return signal;
         }
         if (!f->x[0]) { return UOS_EAGAIN; }
-        p->wake=wait_until(f->x[0]);p->status=SIGNAL_WAIT;++p->sleeps;return 0;
+        if (!wait_arm(p,SIGNAL_WAIT,wait_until(f->x[0]))) { return UOS_ERROR; }
+        ++p->sleeps;return 0;
     }
     unsigned signal=(unsigned)f->x[1];
     if ((uint64_t)signal!=f->x[1] || (signal!=UOS_SIGINT && signal!=UOS_SIGTERM && signal!=UOS_SIGUSR1)) { return UOS_ERROR; }
@@ -1900,14 +1923,12 @@ static void ipc_refresh(struct process *p,uint64_t now)
     } else if (p->status==IPC_ACCEPT_WAIT) {
         result=ipc_accept(p,p->ipc_wait_link);
     } else if (p->status==EVENT_WAIT) {
-        event_refresh(p,now);
+        event_refresh(p,now,false);
         return;
-    } else if (p->status!=SIGNAL_WAIT) {
+    } else {
         return;
     }
-    if (result!=UOS_EAGAIN || (int64_t)(now-p->wake)>=0) {
-        wait_complete(p,result!=UOS_EAGAIN ? result : UOS_ETIMEDOUT);
-    }
+    if (result!=UOS_EAGAIN) { wait_complete(p,result); }
 }
 static struct supervised_service *service_find(const char *name)
 {
@@ -2017,6 +2038,28 @@ static void service_refresh(uint64_t now)
         }
     }
 }
+static void expire_waits(struct deadline_queue *queue,uint64_t now)
+{
+    struct deadline_entry *entry;
+    while ((entry=deadline_first(queue)) && entry->at<=now) {
+        struct process *p=(struct process *)((char *)entry - offsetof(struct process,wake));
+        deadline_remove(entry);
+        switch (p->status) {
+        case SLEEPING:p->status=READY;++p->wakes;break;
+        case INPUT_WAIT:
+            if (p->context.x[0]==(uint64_t)UOS_ETIMEDOUT && foreground_slot(p)==terminal_owner()) {
+                raw_keys=(struct terminal_keys){0};
+            }
+            p->status=READY;
+            break;
+        case UDP_WAIT:udp_complete(p,UOS_ETIMEDOUT);break;
+        case EVENT_WAIT:event_refresh(p,now,true);break;
+        case IPC_SEND_WAIT:case IPC_RECV_WAIT:case IPC_ACCEPT_WAIT:case SIGNAL_WAIT:
+            wait_complete(p,UOS_ETIMEDOUT);break;
+        default:child_cleanup_failed=true;break;
+        }
+    }
+}
 static void refresh(void)
 {
     uint64_t now=timer_ticks();bool expired=budget_seconds && now-started>=timer_frequency()*budget_seconds;
@@ -2030,20 +2073,10 @@ static void refresh(void)
                  (p->deadline && !p->terminal_idle_since && (int64_t)(now-p->deadline)>=0)) {
             stop_process(p,TIMED_OUT,124,0);
         }
-        else if (p->status==SLEEPING && (int64_t)(now-p->wake)>=0) { p->status=READY;p->wake=0;++p->wakes; }
-        else if (p->status==UDP_WAIT) { udp_wait_ready(p,now); }
+        else if (p->status==UDP_WAIT) { udp_wait_ready(p); }
     }
     if (!service_slice) {
         terminal_poll();
-        for (unsigned i=0;i<total;++i) {
-            struct process *p=task_at(i);
-            if (p && p->status==INPUT_WAIT && !p->input_capacity && (int64_t)(now-p->wake)>=0) {
-                if (p->context.x[0]==(uint64_t)UOS_ETIMEDOUT && i==terminal_owner()) {
-                    raw_keys=(struct terminal_keys){0};
-                }
-                p->status=READY;p->wake=0;
-            }
-        }
         pipeline_refresh();
         children_refresh();
     }
@@ -2052,6 +2085,8 @@ static void refresh(void)
         if (live(p)) { ipc_refresh(p,now); }
         else if (p && p->status!=UNUSED) { close_sockets(p->owner);ipc_discard(p); }
     }
+    if (!service_slice) { expire_waits(&foreground_waits,now); }
+    expire_waits(&service_waits,now);
     service_refresh(now);
     if (!service_slice) { terminal_deadlines(timer_ticks()); }
 }
@@ -2069,17 +2104,18 @@ static uint64_t timer_deadline_ticks(uint64_t us,uint64_t hz)
 
 static uint64_t next_process_deadline(void)
 {
-    /* User timer objects have a separate heap. Merge its earliest absolute
-     * deadline with process waits, run budgets and service restart times. */
+    /* Merge the queue heads with execution budgets and service restart times. */
     uint64_t hz=timer_frequency();
     uint64_t deadline=budget_seconds ? started+hz*budget_seconds : 0;
     deadline=earlier_deadline(deadline,timer_deadline_ticks(user_timers_next_deadline(),hz));
+    const struct deadline_entry *foreground=deadline_first(&foreground_waits),*service=deadline_first(&service_waits);
+    if (foreground) { deadline=earlier_deadline(deadline,foreground->at); }
+    if (service) { deadline=earlier_deadline(deadline,service->at); }
     unsigned slots=scheduled_slots();
     for (unsigned i=0;i<slots;++i) {
         const struct process *p=task_at(i);
         if (!live(p)) { continue; }
         if (!p->terminal_idle_since) { deadline=earlier_deadline(deadline,p->deadline); }
-        deadline=earlier_deadline(deadline,p->wake);
     }
     for (unsigned i=0;i<service_limit;++i) {
         const struct supervised_service *s=services[i];
@@ -2319,7 +2355,8 @@ static int64_t udp_call(struct process *p,struct exception_frame *f)
     if (timeout>UOS_UDP_MAX_WAIT_MS || (timeout && (!hz || hz>(UINT64_MAX-999)/UOS_UDP_MAX_WAIT_MS))) { return UOS_ERROR; }
     int64_t result=udp_read_to_user(p,a,b,(size_t)c);
     if (result==UOS_EAGAIN && timeout) {
-        p->udp_handle=a;p->udp_address=b;p->udp_capacity=(size_t)c;p->wake=now+(hz*timeout+999)/1000;p->status=UDP_WAIT;
+        if (!wait_arm(p,UDP_WAIT,now+(hz*timeout+999)/1000)) { return UOS_ERROR; }
+        p->udp_handle=a;p->udp_address=b;p->udp_capacity=(size_t)c;
     }
     return result;
 }
@@ -2770,7 +2807,8 @@ static bool slice_string_out(struct exception_frame *f,uint64_t address,uint64_t
 }
 enum { SCALAR_ARG=16,SCALAR_CWD=32,SCALAR_ENV_ENTRY=64 };
 enum { LOCAL_ENV_GET=1,LOCAL_MEMORY=2,LOCAL_PRESSURE=4,LOCAL_READ=8,LOCAL_PREAD=16,
-       LOCAL_NUMBERED_READ=32,LOCAL_STDIN=64,LOCAL_FSTAT=128 };
+       LOCAL_NUMBERED_READ=32,LOCAL_STDIN=64,LOCAL_FSTAT=128,
+       LOCAL_PIPE_STDIN=256,LOCAL_PIPE_STDOUT=512,LOCAL_PIPE_READ=1024,LOCAL_PIPE_WRITE=2048 };
 static bool slice_env_get(const struct app_environment *env,struct exception_frame *f)
 {
     uint64_t a=f->x[0],n=f->x[1],out=f->x[2],capacity=f->x[3];
@@ -2815,9 +2853,58 @@ static unsigned slice_local_syscall(struct smp_user_slice *slice,struct exceptio
     f->x[0]=0;
     return kind;
 }
+static unsigned slice_pipe_syscall(struct smp_user_slice *slice,struct exception_frame *f)
+{
+    const struct process *p=slice->process;
+    uint64_t slot,address,bytes;
+    unsigned kind;
+    bool reading;
+    switch (f->x[8]) {
+    case UOS_SYS_STDIN:case UOS_SYS_WRITE:
+        reading=f->x[8]==UOS_SYS_STDIN;
+        slot=reading ? 0 : 1;address=f->x[0];bytes=f->x[1];
+        kind=reading ? LOCAL_PIPE_STDIN : LOCAL_PIPE_STDOUT;
+        break;
+    case UOS_SYS_NUMBERED_FD:
+        if (f->x[0]!=UOS_NFD_READ && f->x[0]!=UOS_NFD_WRITE) { return 0; }
+        reading=f->x[0]==UOS_NFD_READ;
+        slot=f->x[1];address=f->x[2];bytes=f->x[3];
+        kind=reading ? LOCAL_PIPE_READ : LOCAL_PIPE_WRITE;
+        break;
+    default:return 0;
+    }
+    if (!p->pipe_stage || slot>=UOS_NUMBERED_FD_MAX ||
+        p->numbered[slot].kind!=(reading ? FD_INPUT : FD_OUTPUT)) { return 0; }
+    struct byte_pipe *ring=descriptor_pipe(p,p->numbered[slot].kind);
+    if (!ring) { return 0; }
+
+    unsigned char buffer[512];
+    if (bytes>sizeof(buffer) || !slice_user_access(address,(size_t)bytes,reading)) { goto brokered; }
+    if (!reading) { copy(buffer,(const void *)(uintptr_t)address,(size_t)bytes); }
+    /* Both lanes use the same per-ring bakery lock, usable on Normal-NC.
+     * The scheduler touches rings only after every lane returns. Yield the
+     * slice if the ring is busy or the operation needs to wait. */
+    struct smp_lock *lock=&channel.ring_locks[ring-channel.rings];
+    unsigned cpu=smp_current_slot();
+    if (!smp_lock_acquire(lock,cpu,timer_ticks(),slice->counter_hz/10000)) { goto brokered; }
+    size_t actual=(size_t)bytes;
+    enum byte_pipe_result result=reading ? byte_pipe_read(ring,buffer,actual,&actual) :
+        byte_pipe_write(ring,buffer,actual);
+    smp_lock_release(lock,cpu);
+    if (result!=BYTE_PIPE_OK) { goto brokered; }
+
+    if (reading) {
+        copy((void *)(uintptr_t)address,buffer,actual);
+        slice->pipe_bytes_read+=actual;
+    } else { slice->pipe_bytes_written+=actual; }
+    f->x[0]=actual;
+    return kind;
+brokered:
+    ++slice->local_brokered;
+    return 0;
+}
 static unsigned slice_file_syscall(struct smp_user_slice *slice,struct exception_frame *f)
 {
-    if (f->vector!=8 || (f->esr>>26)!=0x15 || (f->esr&0xffff) || !slice->process) { return 0; }
     const struct process *p=slice->process;
     uint64_t call=f->x[8],owner=p->owner,token=f->x[0],address=f->x[1],bytes=f->x[2];
     bool positioned=call==UOS_SYS_PREAD;
@@ -2838,7 +2925,7 @@ static unsigned slice_file_syscall(struct smp_user_slice *slice,struct exception
         if (slot>=UOS_NUMBERED_FD_MAX) { goto brokered; }
         struct numbered_fd fd=p->numbered[slot];
         if (fd.kind!=FD_FILE && fd.kind!=FD_INPUT) { goto brokered; }
-        if (descriptor_pipe(p,fd.kind)) { goto brokered; }
+        if (descriptor_pipe(p,fd.kind)) { return 0; }
         token=descriptor_file(p,fd,&owner);
         address=legacy ? f->x[0] : f->x[2];
         bytes=legacy ? f->x[1] : f->x[3];
@@ -2887,7 +2974,10 @@ bool process_slice_syscall(struct smp_user_slice *slice,struct exception_frame *
     if (!kind) { kind=slice_string_syscall(slice,f); }
     if (!kind) {
         unsigned local=slice_local_syscall(slice,f);
-        if (!local) { local=slice_file_syscall(slice,f); }
+        if (!local && slice->process && f->vector==8 && (f->esr>>26)==0x15 && !(f->esr&0xffff)) {
+            local=slice_pipe_syscall(slice,f);
+            if (!local) { local=slice_file_syscall(slice,f); }
+        }
         if (!local) { return false; }
         slice->local_mask|=local;
         ++slice->local_calls;
@@ -3489,6 +3579,7 @@ static int64_t replace_image(struct process *p,uint64_t address,struct exception
         child_cleanup_failed=true;stop_process(p,FAULTED,126,0);
         (void)release_memory(staged);zero(staged,sizeof(*staged));return UOS_ERROR;
     }
+    deadline_remove(&p->wake);
     close_sockets(p->owner);
     ipc_discard(p);
     if (!release_vm(p)) { child_cleanup_failed=true; }
@@ -3844,7 +3935,8 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
             if (timeout>UOS_KEY_TIMEOUT_MAX_MS) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
             f->x[0]=(uint64_t)(timeout ? UOS_ETIMEDOUT : UOS_EAGAIN);
             if (!timeout && current!=terminal_owner()) { return true; }
-            p->input_address=0;p->input_capacity=0;p->wake=wait_until(timeout);p->status=INPUT_WAIT;
+            if (!wait_arm(p,INPUT_WAIT,wait_until(timeout))) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
+            p->input_address=0;p->input_capacity=0;
             return schedule(f,false);
         }
         if (f->x[8]==UOS_SYS_READLINE || f->x[8]==UOS_SYS_READLINE_EDIT) {
@@ -3881,7 +3973,8 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
             uint64_t duration=f->x[0],hz=timer_frequency(),units=f->x[8]==UOS_SYS_SLEEP_US ? 1000000 : 1000;
             if (duration>units || !hz || hz>UINT32_MAX) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
             f->x[0]=0;if (!duration) { ++yields;return schedule(f,false); }
-            p->wake=timer_ticks()+(hz*duration+units-1)/units;p->status=SLEEPING;++p->sleeps;return schedule(f,false);
+            if (!wait_arm(p,SLEEPING,timer_ticks()+(hz*duration+units-1)/units)) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
+            ++p->sleeps;return schedule(f,false);
         }
         f->x[0]=(uint64_t)syscall(p,f);return true;
     }
@@ -3913,9 +4006,10 @@ bool process_exception(struct exception_frame *f,unsigned events,bool irq_ok)
     if (boot_slice) {
         if (process_slice_syscall(boot_slice,f)) { return true; }
         if (f->vector==9 && irq_ok) {
-            bool timer_tick=(events&IRQ_PERIODIC_TICK)!=0;
-            if (timer_tick) { smp_user_kick(); }
-            if (!timer_tick || timer_ticks()-boot_slice->begin<boot_slice->quantum) { return true; }
+            if (!events) { return true; }
+            smp_user_kick();
+            if (!(events&IRQ_PROCESS_DEADLINE) && timer_ticks()-boot_slice->begin<boot_slice->quantum) { return true; }
+            boot_slice->deadline_hit=(events&IRQ_PROCESS_DEADLINE) && boot_slice->deadline<boot_slice->begin+boot_slice->quantum;
         }
         *boot_slice->frame=*f;
         boot_slice->end=timer_ticks();
@@ -4167,9 +4261,11 @@ static void run_boot_slice(void *context)
     boot_slice=slice;
     mmu_switch_context(slice->ttbr0);
     slice->begin=timer_ticks();
+    irq_process_deadline(slice->deadline);
     process_slice_fp_enter(slice);
     process_arch_enter(slice->frame,slice->stack,slice->thread_pointer);
     process_slice_fp_exit(slice);
+    irq_process_deadline(0);
     boot_slice=NULL;
     irq_restore(flags);
 }
@@ -4179,6 +4275,8 @@ static void run_remote(unsigned workers,uint64_t flags)
     enum { LANES=SMP_WORKER_LIMIT+1 };
     unsigned cursor=0,peak=0,overlaps=0,measured_peak=0,worker_kinds=0,local_mask=0;
     uint64_t rounds=0,worker_syscalls=0,local_calls=0,local_brokered=0,hz=timer_frequency();
+    uint64_t worker_pipe_read=0,worker_pipe_written=0;
+    uint64_t deadline_preemptions=0,worker_deadline_preemptions=0;
     while (foreground_live()) {
         network_worker_service();
         refresh();
@@ -4188,6 +4286,7 @@ static void run_remote(unsigned workers,uint64_t flags)
         struct uos_memory_info memory[LANES];
         struct uos_memory_pressure pressure[LANES];
         unsigned slots[LANES],count=0,selected=0,capacity=scheduled_slots();
+        uint64_t deadline=next_process_deadline();
         for (unsigned step=0;step<capacity && count<=workers;++step) {
             unsigned slot=(cursor+step)%capacity;
             struct process *p=task_at(slot);
@@ -4197,7 +4296,7 @@ static void run_remote(unsigned workers,uint64_t flags)
             memory[count]=memory_snapshot(p);
             pressure[count]=pressure_snapshot(p);
             slices[count]=(struct smp_user_slice){.frame=&frames[count],.ttbr0=process_ttbr0(p),.stack=p->sp,
-                .thread_pointer=p->thread_pointer,.quantum=(hz*p->quantum_ticks+99)/100,
+                .thread_pointer=p->thread_pointer,.quantum=(hz*p->quantum_ticks+99)/100,.deadline=deadline,
                 .pid=process_pid(p),.counter_hz=hz,.argc=p->args.count,.permissions=p->permissions,
                 .fp=&p->fp,.fp_used=p->fp_used,.args=&p->args,.cwd=p->cwd,.environment=&p->environment,
                 .memory=&memory[count],.pressure=&pressure[count],.process=p};
@@ -4218,6 +4317,9 @@ static void run_remote(unsigned workers,uint64_t flags)
                 if (elapsed>longest) { longest=elapsed; }
                 struct process *p=task_at(slots[i]);
                 p->calls+=slices[i].scalar_calls;
+                pipe_read+=slices[i].pipe_bytes_read;
+                pipe_written+=slices[i].pipe_bytes_written;
+                deadline_preemptions+=slices[i].deadline_hit;
                 if (slices[i].fp_used) { p->fp_used=true; }
                 if (i) {
                     worker_syscalls+=slices[i].scalar_calls;
@@ -4225,6 +4327,9 @@ static void run_remote(unsigned workers,uint64_t flags)
                     local_mask|=slices[i].local_mask;
                     local_calls+=slices[i].local_calls;
                     local_brokered+=slices[i].local_brokered;
+                    worker_pipe_read+=slices[i].pipe_bytes_read;
+                    worker_pipe_written+=slices[i].pipe_bytes_written;
+                    worker_deadline_preemptions+=slices[i].deadline_hit;
                 }
                 uint64_t ticks=elapsed*100+p->user_tick_remainder;
                 p->user_ticks+=ticks/hz;
@@ -4279,7 +4384,11 @@ static void run_remote(unsigned workers,uint64_t flags)
     console_write(" worker_svc_mask=");console_hex(worker_kinds);
     console_write(" worker_local_mask=");console_hex(local_mask);
     console_write(" worker_local_calls=");console_u64(local_calls);
-    console_write(" worker_local_brokered=");console_u64(local_brokered);console_write("\n");
+    console_write(" worker_local_brokered=");console_u64(local_brokered);
+    console_write(" worker_pipe_read=");console_u64(worker_pipe_read);
+    console_write(" worker_pipe_written=");console_u64(worker_pipe_written);
+    console_write(" deadline_preemptions=");console_u64(deadline_preemptions);
+    console_write(" worker_deadline_preemptions=");console_u64(worker_deadline_preemptions);console_write("\n");
 }
 
 static int run(const char *const *paths,unsigned count,const struct app_args *args,bool terminal,unsigned seconds,bool multicore)
@@ -4357,7 +4466,7 @@ static int run(const char *const *paths,unsigned count,const struct app_args *ar
     /* Charge heap, service, network and storage pages to their own lifetimes. All
      * foreground process pages and private descriptors must be released. */
     struct background_resources final_background=background_usage();
-    last_clean=clean && !child_cleanup_failed && !final_background.cleanup_failed &&
+    last_clean=clean && !foreground_waits.count && !child_cleanup_failed && !final_background.cleanup_failed &&
         before.allocated_pages+final.pages+final_background.pages==after.allocated_pages+heap.pages+original_background.pages &&
         before.free_pages+heap.pages+original_background.pages==after.free_pages+final.pages+final_background.pages &&
         handles+final_background.handles==kfile_count()+original_background.handles && heap_check() && mmu_dma_compatible();

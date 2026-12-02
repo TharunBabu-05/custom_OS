@@ -148,6 +148,12 @@ bool process_command(const char *line)
         console_write("/");console_u64(UOS_TIMER_MAX);console_write("\n");
         return true;
     }
+    if (same(verb,"waitinfo")) {
+        space(&p);
+        if (*p) { console_write("Usage: waitinfo\n"); }
+        else { process_wait_info(); }
+        return true;
+    }
     if (same(verb,"proclog")) {
         space(&p);
         if (*p) { console_write("Usage: proclog\n"); }

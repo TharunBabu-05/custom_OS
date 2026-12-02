@@ -229,6 +229,7 @@ CPU_LIFECYCLE_CODE void smp_worker_exception(struct smp_worker *w,struct excepti
                 if (irq_ok && acquire(&user_jobs[slot].interrupt)!=request) { return; }
                 if (irq_ok && local) { ++w->timer_watchdogs; }
             }
+            slice->deadline_hit=irq_ok && slice->deadline && slice->deadline<slice->begin+slice->quantum;
         }
         if (local) {
             if (expired) { ++w->timer_expiries; }
@@ -265,7 +266,7 @@ static void execute_user(struct smp_worker *w,uint64_t request)
     mmu_switch_context(slice->ttbr0);
     uint64_t begin=timer_ticks();
     if (acquire(&w->timer_local)) {
-        timer_local_deadline(begin+slice->quantum);
+        timer_local_deadline(smp_slice_deadline(slice,begin));
         timer_local_control(1);
         ++w->timer_arms;
     }
@@ -818,7 +819,7 @@ void smp_user_kick(void)
         const struct smp_user_slice *s=user_jobs[i].slice;
         uint64_t begin=acquire(&s->begin);
         uint64_t grace=acquire(&w->timer_local) ? user_timer_grace : 0;
-        if (!begin || (int64_t)(now-begin)<0 || now-begin<s->quantum+grace) { continue; }
+        if (!begin || (int64_t)(now-smp_slice_deadline(s,begin))<(int64_t)grace) { continue; }
         if (acquire(&user_jobs[i].interrupt)!=user_request || (int64_t)(now-user_retry)>=0) {
             publish(&user_jobs[i].interrupt,user_request);
             targets|=(uint8_t)acquire(&w->irq_state);

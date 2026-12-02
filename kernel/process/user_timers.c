@@ -1,4 +1,5 @@
 #include "user_timers.h"
+#include "deadline_queue.h"
 
 enum { TIMER_SLOT_BITS=6 };
 _Static_assert(UOS_TIMER_MAX==(1u<<TIMER_SLOT_BITS),"timer handle slot layout");
@@ -6,58 +7,17 @@ _Static_assert(UOS_TIMER_MAX<=64,"notification mask width");
 struct timer_slot {
     uint64_t token,owner;
     struct uos_timer_info_us info;
-    unsigned heap_position; /* One-based, zero means disarmed. */
+    struct deadline_entry deadline;
     bool notify;
 };
 static struct timer_slot timers[UOS_TIMER_MAX];
-static struct timer_slot *deadline_heap[UOS_TIMER_MAX];
-static unsigned armed;
+static struct deadline_entry *timer_deadlines[UOS_TIMER_MAX];
+static struct deadline_queue deadlines={.items=timer_deadlines,.capacity=UOS_TIMER_MAX};
 static uint64_t sequence,notify_pending;
-
-static bool earlier(const struct timer_slot *a,const struct timer_slot *b)
-{
-    return a->info.deadline_us<b->info.deadline_us ||
-        (a->info.deadline_us==b->info.deadline_us && a->token<b->token);
-}
-
-static void place(unsigned at,struct timer_slot *slot)
-{
-    deadline_heap[at]=slot;
-    slot->heap_position=at+1;
-}
-
-static void sift_up(unsigned at,struct timer_slot *slot)
-{
-    while (at && earlier(slot,deadline_heap[(at-1)/2])) {
-        unsigned parent=(at-1)/2;
-        place(at,deadline_heap[parent]);
-        at=parent;
-    }
-    place(at,slot);
-}
-
-static void remove_deadline(struct timer_slot *slot)
-{
-    if (!slot->heap_position) { return; }
-    unsigned at=slot->heap_position-1;
-    struct timer_slot *last=deadline_heap[--armed];
-    deadline_heap[armed]=NULL;
-    slot->heap_position=0;
-    if (at==armed) { return; }
-    if (at && earlier(last,deadline_heap[(at-1)/2])) { sift_up(at,last);return; }
-    while (at*2+1<armed) {
-        unsigned child=at*2+1;
-        if (child+1<armed && earlier(deadline_heap[child+1],deadline_heap[child])) { ++child; }
-        if (!earlier(deadline_heap[child],last)) { break; }
-        place(at,deadline_heap[child]);
-        at=child;
-    }
-    place(at,last);
-}
 
 static void disarm(struct timer_slot *slot)
 {
-    remove_deadline(slot);
+    deadline_remove(&slot->deadline);
     notify_pending&=~(1ULL<<(slot-timers));
     slot->info=(struct uos_timer_info_us){0};
 }
@@ -97,8 +57,8 @@ int64_t user_timer_arm(uint64_t owner,uint64_t token,uint64_t now,uint64_t value
         deadline=now+value;
     }
     disarm(slot);
+    if (!deadline_insert(&deadlines,&slot->deadline,deadline,slot->token)) { return UOS_ENOSPC; }
     slot->info=(struct uos_timer_info_us){.deadline_us=deadline,.interval_us=interval};
-    sift_up(armed++,slot);
     return 0;
 }
 
@@ -114,7 +74,7 @@ static void update(struct timer_slot *slot,uint64_t now)
 {
     struct uos_timer_info_us *timer=&slot->info;
     if (!timer->deadline_us || now<timer->deadline_us) { return; }
-    remove_deadline(slot);
+    deadline_remove(&slot->deadline);
     if (slot->notify) { notify_pending|=1ULL<<(slot-timers); }
     uint64_t elapsed=now-timer->deadline_us,period=timer->interval_us;
     uint64_t count=period ? 1+elapsed/period : 1;
@@ -122,7 +82,10 @@ static void update(struct timer_slot *slot,uint64_t now)
     else { timer->pending+=count; }
     uint64_t advance=period ? period-elapsed%period : 0;
     timer->deadline_us=advance && advance<=UINT64_MAX-now ? now+advance : 0;
-    if (timer->deadline_us) { sift_up(armed++,slot); }
+    if (timer->deadline_us) {
+        /* This slot just freed its previous entry. */
+        (void)deadline_insert(&deadlines,&slot->deadline,timer->deadline_us,slot->token);
+    }
 }
 
 int64_t user_timer_info(uint64_t owner,uint64_t token,uint64_t now,struct uos_timer_info_us *out)
@@ -164,11 +127,17 @@ int64_t user_timer_notify(uint64_t owner,uint64_t token,bool enabled)
 }
 
 uint64_t user_timers_next_deadline(void)
-{ return armed ? deadline_heap[0]->info.deadline_us : 0; }
+{
+    const struct deadline_entry *first=deadline_first(&deadlines);
+    return first ? first->at : 0;
+}
 
 void user_timers_expire(uint64_t now,void (*notify)(uint64_t owner))
 {
-    while (armed && deadline_heap[0]->info.deadline_us<=now) { update(deadline_heap[0],now); }
+    struct deadline_entry *first;
+    while ((first=deadline_first(&deadlines)) && first->at<=now) {
+        update((struct timer_slot *)((char *)first - offsetof(struct timer_slot,deadline)),now);
+    }
     while (notify && notify_pending) {
         unsigned i=(unsigned)__builtin_ctzll(notify_pending);
         notify_pending&=notify_pending-1;

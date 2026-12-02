@@ -5,7 +5,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
       [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
-      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads)
+      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -636,6 +636,41 @@ if ($CoreVmSmp) {
                 $log -notmatch 'path=/boot/FAULT\.ELF state=faulted code=125' -or
                 $log -notmatch 'preemptions=[1-9][0-9]*' -or $log -notmatch 'overlapping_pairs=[1-9][0-9]*' -or
                 (Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw "$name concurrency, fault isolation or disk differs" }
+        } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
+    }
+    return
+}
+if ($WaitQueues) {
+    foreach ($cache in @('nc','wb-user')) {
+        $name="wait-queues-$cache"
+        $disk=Join-Path $ProjectRoot "build/usb-tests/$name-$([guid]::NewGuid().ToString('N')).img"
+        Copy-Item -LiteralPath $source -Destination $disk
+        try {
+            Session $disk $name 'cortex-a76' 'on' @(
+                'exit','waitinfo','svc start -n sleeper /boot/TMRCHK.ELF hold','waitinfo',
+                @{Text='smpstart';Delay=1200},'smpirq on','deadlineinfo','appsmpshell',
+                'bg 12 /boot/SPIN.ELF',@{Text='tmrchk active';Delay=1500},'stopall',
+                @{Text='tmrchk notify';Delay=950},'bg 1 /boot/TMRCHK.ELF hold',@{Text='waitall';Delay=1600},
+                'tmrchk clock','tty key 80','tty key 3000',@{Text='K';Raw=$true;Delay=450},
+                'exit','deadlineinfo','waitinfo',
+                'svc restart sleeper','waitinfo','svc stop sleeper','waitinfo',
+                'smpirq off','smpstop','fileinfo','storagetest','datacheck','pwd','halt'
+            ) @('Secondary SGI routes ready.','Secondary CPU stacks released.','Service restarted.',
+                'PASS: microsecond sleeps completed while another EL0 process ran.',
+                'PASS: timer alarm interrupts sleep, wakes signal wait and preserves the expiry count.',
+                'PASS: monotonic microsecond clock and sleep deadline.',
+                'Key read timed out.','Key code 75',
+                'exit=130','exit=124','Open files: 0/16','PASS: read-only storage','matches_mounted=yes'
+            ) 2 "ouros.startup=shell ouros.cache=$cache" $false $false $false 4 $false 25
+            $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+            $counts=@([regex]::Matches($log,'(?m)^Timed waits: foreground=0 services=(\d+)\r?$') |
+                ForEach-Object { $_.Groups[1].Value }) -join ','
+            $deadlines=[regex]::Matches($log,'Active deadlines arms=\d+ expiries=(\d+) before_tick=(\d+)')
+            if ($counts -cne '0,1,1,1,0' -or $deadlines.Count -ne 2 -or
+                [long]$deadlines[1].Groups[1].Value -le [long]$deadlines[0].Groups[1].Value -or
+                $log -notmatch 'Multicore EL0 workers=3 peak=[34].* deadline_preemptions=[1-9]\d* worker_deadline_preemptions=[1-9]\d*' -or
+                [regex]::Matches($log,'(?m)^child exit=0\r?$').Count -ne 4 -or
+                (Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw "$name wake, deadline or cleanup results differ" }
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     }
     return
@@ -1500,6 +1535,43 @@ if ($ProcessPolicy) {
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     }
     if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Delivery changed' }
+    return
+}
+if ($WorkerPipes) {
+    $hash='a1f259d4365ed4320c377ce26f5c8c56dcdc9a89e7b641bfd8eabfbbeac86654'
+    $numbered='/boot/FDNUM.ELF produce | /boot/FDNUM.ELF consume | cat'
+    $numberedPass='PASS: numbered pipe aliases, poll, binary reads and EOF.'
+    $pipePass='PASS: pipelines binary FIFO/EOF, blocking/wakeup, reuse, invalid setup, broken pipe, faults/timeouts and cleanup.'
+    foreach ($cache in @('nc','wb-user')) {
+        $name="worker-pipes-$cache"
+        $disk=Join-Path $ProjectRoot ('build/usb-tests/'+$name+'-'+[guid]::NewGuid().ToString('N')+'.img')
+        Copy-Item -LiteralPath $source -Destination $disk
+        try {
+            Session $disk $name 'cortex-a76' 'on' @(
+                'exit',@{Text='smpstart';Delay=1200},'smpirq on','appsmpshell',
+                @{Text='/boot/STREAM.ELF | cat | cat | cat | cat | cat | hash';Delay=900},
+                @{Text=$numbered;Delay=900},@{Text=$numbered;Delay=900},
+                'exit',@{Text='appterm 30 /boot/PIPECHK.ELF';Delay=5500},
+                'appsmpshell',@{Text="/boot/SPIN.ELF | $numbered";Delay=1200},
+                @{Text=[string][char]3;Raw=$true;Delay=500},'echo numbered-cancel=$?',
+                @{Text='/boot/STREAM.ELF | /boot/SPIN.ELF';Delay=700},
+                @{Text=[string][char]3;Raw=$true;Delay=500},'echo cancelled=$?',
+                'echo usable | cat','exit','smpirq off','smpstop','fileinfo','storagetest','datacheck','pwd','halt'
+            ) @('Secondary SGI routes ready.','Secondary CPU stacks released.',
+                $hash,$numberedPass,$pipePass,'numbered-cancel=130','cancelled=130',"`r`nusable`r`n",
+                'Open files: 0/16','PASS: read-only storage','matches_mounted=yes'
+            ) 4 "ouros.startup=shell ouros.cache=$cache" $false $false $false 4 $false 10
+            $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+            $rows=[regex]::Matches($log,'worker_local_mask=0x([0-9a-f]+) worker_local_calls=\d+ worker_local_brokered=(\d+) worker_pipe_read=(\d+) worker_pipe_written=(\d+)')
+            $mask=0
+            foreach ($row in $rows) { $mask=$mask -bor [Convert]::ToUInt32($row.Groups[1].Value,16) }
+            if ($rows.Count -ne 3 -or ($mask -band 0xf00) -ne 0xf00 -or
+                ![int]$rows[0].Groups[2].Value -or [int]$rows[0].Groups[3].Value -lt 16384 -or [int]$rows[0].Groups[4].Value -lt 16384 -or
+                $log -notmatch 'Pipelines: started=3 completed=3 written=(\d+) read=\1 reader_waits=' -or
+                [regex]::Matches($log,[regex]::Escape($numberedPass)).Count -ne 3 -or
+                (Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw "$name worker pipe, accounting or disk results differ" }
+        } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
+    }
     return
 }
 if ($WorkerBootReads) {

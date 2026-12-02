@@ -41,7 +41,7 @@ bool smp_spi_unbind(unsigned worker);
 
 struct smp_user_slice {
     struct exception_frame *frame;
-    uint64_t ttbr0,stack,thread_pointer,quantum,begin,end;
+    uint64_t ttbr0,stack,thread_pointer,quantum,deadline,begin,end;
     uint64_t pid,counter_hz,scalar_calls;
     unsigned argc,permissions,scalar_kinds;
     /* The process FP/SIMD context. fp_used means it holds live state to
@@ -57,8 +57,14 @@ struct smp_user_slice {
     const struct process *process;
     unsigned local_mask;
     uint64_t local_calls,local_brokered;
-    bool irq_ok;
+    uint64_t pipe_bytes_read,pipe_bytes_written;
+    bool irq_ok,deadline_hit;
 };
+static inline uint64_t smp_slice_deadline(const struct smp_user_slice *slice,uint64_t begin)
+{
+    uint64_t end=begin+slice->quantum;
+    return slice->deadline && slice->deadline<end ? slice->deadline : end;
+}
 /* Preflight routed workers, then run one frame per worker. Every worker
  * returns to the kernel root before the boot CPU services brokered traps. */
 unsigned smp_user_workers(void);

@@ -92,12 +92,13 @@ and worker stacks. [Four-CPU batch capture](../proofs/pi5-four-cpu-el0-2026-11-2
 
 `smpirq on` opens each worker's banked GICv2 timer PPI 30 if the line is
 disabled, inactive, clear of pending interrupts and level-triggered. The
-worker arms its EL1 physical timer for the end of each EL0 quantum and
+worker arms its EL1 physical timer for the earlier of its EL0 quantum
+end and the scheduler deadline published for that round. It
 disables it before completing an expiry interrupt. A syscall or fault
 cancels the outstanding deadline before the worker restores the kernel root.
 The boot CPU can send the existing SGI if a slice is still running 20 ms
 beyond its local deadline. Workers with an unavailable PPI use SGIs at the
-original deadline. `smpirq off` releases the routes and restores the saved
+same deadline. `smpirq off` releases the routes and restores the saved
 banked settings. [Arm Generic Timer](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/Learn%20the%20Architecture/Generic%20Timer.pdf?revision=c710e7a7-9f52-4901-8c9d-91b19f44f9c7)
 
 `smptimer` displays each worker's route, arms, expiries, cancellations and
@@ -112,18 +113,26 @@ pipelines and job control. The Pi recorded 67 local expiries on each
 worker, zero watchdog stops, a contained fault and clean route release.
 [Worker timer capture](../proofs/pi5-worker-timers-2026-11-28.txt)
 
-### Boot CPU idle deadlines
+### Scheduler wait queues
 
-When all EL0 processes are blocked, the scheduler selects the earliest
-deadline from its live wait slots. This includes sleeps, blocking syscall
-timeouts, watched user timer objects, foreground time budgets and service
-retries. It recomputes the minimum after completing waits and tearing down
-processes. User timer handles and timeout semantics stay the same.
+Foreground applications and supervised services have separate indexed
+deadline queues. Each process can publish one timeout for a sleep,
+signal wait, raw terminal read, UDP receive, IPC operation or event wait.
+Readiness and signals can complete a wait early. Completion, cancellation
+and teardown remove the entry immediately. The monitor's `waitinfo` command
+reports the outstanding entries in both queues.
+
+The scheduler uses the two queue heads together with user timer objects,
+execution budgets and service retries to select the next comparator
+deadline. Due waits become runnable on the boot CPU after readiness checks
+and after all workers have returned for that round. The same queue
+implementation orders user timer objects by their deadlines and tokens.
 
 Noninteractive sessions without an active network worker use the selected
 deadline as a one-shot wakeup. Interactive and network sessions wake no
-later than the next periodic tick for device polling. A runnable EL0 task
-keeps the periodic scheduler tick. Idle entry leaves IRQ delivery masked
+later than the next periodic tick for device polling. Runnable EL0 work
+keeps the periodic scheduler tick and can end early at the queued
+deadline on both the boot CPU and workers. Idle entry leaves IRQ delivery masked
 until after `WFI`, so a pending interrupt can wake the CPU before the
 handler consumes it. [Arm interrupt prioritization](https://documentation-service.arm.com/static/5ed6547eca06a95ce53f9321)
 
@@ -132,6 +141,8 @@ ticks and maximum comparator-to-handler delay in counter ticks. Deliberate
 idle suppression is excluded from the periodic timer's skipped count.
 The counters reset at `timerstart`. The one-shot IRQ resumes foreground
 scheduler work and leaves user copies and device polling outside its handler.
+Multicore reports include `deadline_preemptions` for all lanes and
+`worker_deadline_preemptions` for secondary CPUs.
 
 Both QEMU CPU profiles woke a 250 ms sleep with one deadline IRQ and 25
 suppressed periodic ticks. They also passed user timer events, including
@@ -352,3 +363,24 @@ whole request before publishing bytes to EL0.
 The `WorkerBootReads` QEMU suite checks all five paths with both `nc` and
 `wb-user`, including a cross-page buffer, an error fallback, descriptor
 cleanup and unchanged disk contents.
+
+### Worker-local pipe transfers
+
+Each pipeline ring has its own bounded SMP lock. During a scheduling round
+the producer and consumer can move data on their assigned CPUs, including
+through numbered aliases. Both lanes validate the entire user buffer before
+transferring data. Writes still commit a whole request and reads still drain
+the buffered bytes before EOF.
+
+The boot CPU retries transfers after the round when the ring is empty or
+full, lock acquisition times out, or the operation needs fault handling.
+It owns wait and wake transitions, endpoint closure, cancellation and
+cleanup. The per-slice byte counts are folded into the existing pipeline
+totals after the workers return.
+
+`worker_local_mask` gains bits `0x100` for stdin, `0x200` for stdout,
+`0x400` for numbered reads and `0x800` for numbered writes through pipes.
+`worker_pipe_read` and `worker_pipe_written` count bytes transferred by
+secondary CPUs. The `WorkerPipes` QEMU suite covers both cache profiles,
+checking a seven-stage binary pipeline, numbered aliases, failure paths and
+reuse after cancellation.
