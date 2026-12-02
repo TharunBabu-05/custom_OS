@@ -79,9 +79,8 @@ claims.
 The QEMU worker IRQ test keeps UART RX on one secondary and tries to
 claim that worker first. After verified rollback it runs the xHCI
 test on a different secondary and compares resource and page counts.
-Host tests model missing and stuck acknowledgements. Live RP1 MSI-X,
-GEM interrupts and worker consumption of the completion rings remain
-separate milestones.
+Host tests model missing and stuck acknowledgements. The MSI-X drain probe
+below exercises worker ownership of the event ring on QEMU.
 
 ## QEMU xHCI MSI-X delivery
 
@@ -106,6 +105,24 @@ conflict leaves resource and page counts consistent.
 The QEMU probe exercises the PCI MSI-X transport through GICv2m. RP1 uses
 the BCM2712 MIP, whose live delivery and GEM acknowledgment need separate
 Pi verification.
+
+## QEMU xHCI worker event-ring drain
+
+`usbtest drain 0xAFFINITY` runs 260 No-op commands against an empty QEMU
+xHCI controller through the MSI-X route. The boot CPU submits one command
+and waits for the worker before reusing the ring. The selected worker checks
+the event cycle, completion type, success code and exact command pointer.
+It acknowledges the event, writes the event-ring dequeue pointer, and
+verifies the pointer before publishing completion. The command and event
+rings each wrap once, exercising their separate cycle states.
+[xHCI ring and dequeue rules](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf)
+
+The QEMU suite checks a UART route conflict, all 260 interrupts, both
+wraps, controller halt and restored PCI, IRQ and DMA claims. The host model
+refuses attached devices, unsolicited completions, stale cycle bits, wrong
+command pointers and unsuccessful dequeue writes. The test covers the
+diagnostic command ring. USB storage completion ownership still needs its
+own integration and verification.
 
 ## RP1 MSI doorbell window
 

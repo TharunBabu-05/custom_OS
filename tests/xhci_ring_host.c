@@ -5,13 +5,15 @@
 #include "xhci_test.h"
 void ring_tests(void);
 static struct xhci_test_memory memory;
+enum drain_fault { DRAIN_VALID,DRAIN_WRONG_POINTER,DRAIN_WRONG_CYCLE,DRAIN_WRONG_CODE,DRAIN_BAD_DEQUEUE };
 struct model {
     uint32_t reg[0x5000/4],writes;
     uint64_t time;
     unsigned mode,next_command,next_event,next_ep;
     unsigned connect_reads,reconnect_reads,port_reads;
     unsigned irq_deliveries;
-    bool irq,drop_irq,stuck_irq,auto_clear_ip,missing_busy;
+    bool irq,drop_irq,stuck_irq,auto_clear_ip,missing_busy,drain,in_ack;
+    enum drain_fault drain_fault;
 };
 static bool rd(void *context,uint32_t offset,uint32_t *value)
 {
@@ -98,6 +100,13 @@ static bool wr(void *context,uint32_t offset,uint32_t value)
         m->reg[offset/4]=(value&2)|(old&1&(~value|m->stuck_irq));
         return true;
     }
+    if (m->irq && offset==0x2038) {
+        if (m->drain && m->next_command) { assert(m->in_ack); }
+        if (!m->in_ack || m->drain_fault!=DRAIN_BAD_DEQUEUE) {
+            m->reg[offset/4]=(value&~8u)|(m->reg[offset/4]&~value&8u);
+        }
+        return true;
+    }
     m->reg[offset/4]=value;
     if (offset==0x1000) {
         assert(value==0 && m->reg[0x40/4]==(m->irq ? 5u : 1u));
@@ -109,9 +118,24 @@ static bool wr(void *context,uint32_t offset,uint32_t value)
         for (unsigned i=0;i<2;++i) { assert(memory.scratch_array[i]==0x1000000000ULL+offsetof(struct xhci_test_memory,scratch)+i*4096); }
         if (m->irq) {
             unsigned at=m->next_command++;
-            assert(at<4 && memory.command[at].control==((23u<<10)|1) &&
-                !memory.command[at+1].control && m->reg[0x2020/4]==2);
-            enum_event(m,0x1000000000ULL+at*16,33);
+            if (m->drain) {
+                const unsigned commands=XHCI_RING_TRBS-1;
+                unsigned index=at%commands,cycle=1u^((at/commands)&1u);
+                unsigned next=(at+1)%commands,next_cycle=1u^(((at+1)/commands)&1u);
+                assert(at<XHCI_DRAIN_NOOPS && memory.command[index].control==((23u<<10)|cycle) &&
+                    (memory.command[next].control&1)!=next_cycle && m->reg[0x2020/4]==2);
+                if (!next) { assert(memory.command[commands].control==((6u<<10)|2|cycle)); }
+                unsigned event_index=at%XHCI_RING_TRBS,event_cycle=1u^((at/XHCI_RING_TRBS)&1u);
+                assert(pair(m,0x2038)==memory.erst.base+event_index*16);
+                bool bad_pointer=m->drain_fault==DRAIN_WRONG_POINTER;
+                bool bad_cycle=m->drain_fault==DRAIN_WRONG_CYCLE && at==XHCI_RING_TRBS;
+                memory.event[event_index]=(struct xhci_trb){(index+bad_pointer)*16,0x10,
+                    (m->drain_fault==DRAIN_WRONG_CODE ? 5u : 1u)<<24,(33u<<10)|(event_cycle^bad_cycle)};
+            } else {
+                assert(at<4 && memory.command[at].control==((23u<<10)|1) &&
+                    !memory.command[at+1].control && m->reg[0x2020/4]==2);
+                enum_event(m,0x1000000000ULL+at*16,33);
+            }
             m->reg[0x44/4]|=8|16;
             if (!m->auto_clear_ip) { m->reg[0x2020/4]|=1; }
             if (!m->missing_busy) { m->reg[0x2038/4]|=8; }
@@ -144,8 +168,13 @@ static bool wait_irq(void *context,unsigned count)
 {
     struct xhci_irq_probe *probe=context;
     struct model *m=probe->io.observer.context;
-    if (m->drop_irq || !xhci_irq_ack(probe)) { return false; }
+    if (m->drop_irq) { return false; }
+    m->in_ack=true;
+    bool acked=xhci_irq_ack(probe);
+    m->in_ack=false;
+    if (!acked) { return false; }
     assert((m->reg[0x44/4]&24)==16 && m->reg[0x2020/4]==2);
+    if (m->drain) { assert(pair(m,0x2038)==memory.erst.base+(count%XHCI_RING_TRBS)*16); }
     return ++m->irq_deliveries==count;
 }
 static void irq_tests(void)
@@ -154,15 +183,15 @@ static void irq_tests(void)
     struct xhci_irq_probe probe;
     const struct xhci_test_io io={{rd,&m,sizeof(m.reg)},wr,map,barrier,ticks,100};
     seed(&m);
-    assert(!xhci_irq_prepare(&probe,&io,false,wait_irq,&probe) && !m.writes);
+    assert(!xhci_irq_prepare(&probe,&io,XHCI_IRQ_INTX,wait_irq,&probe) && !m.writes);
     for (unsigned trial=0;trial<6;++trial) {
         seed(&m);
         m.irq=true;m.drop_irq=trial==1;m.stuck_irq=trial==2;
-        bool message_signaled=trial==3 || trial==4;
+        enum xhci_irq_mode mode=trial==3 || trial==4 ? XHCI_IRQ_MSIX : XHCI_IRQ_INTX;
         m.auto_clear_ip=trial>=3;
         m.missing_busy=trial==4;
         m.reg[0x40/4]=0;m.reg[0x44/4]=1;
-        assert(xhci_irq_prepare(&probe,&io,message_signaled,wait_irq,&probe) && !xhci_irq_ack(&probe) && !m.writes);
+        assert(xhci_irq_prepare(&probe,&io,mode,wait_irq,&probe) && !xhci_irq_ack(&probe) && !m.writes);
         struct xhci_test_state state={0};
         bool success=trial==0 || trial==3;
         assert(xhci_ring_irq_test(&probe,&memory,&state)==(success ? XHCI_TEST_OK : XHCI_TEST_IRQ));
@@ -170,6 +199,32 @@ static void irq_tests(void)
         assert(m.irq_deliveries==(success ? 4u : 0u));
     }
     puts("PASS: xHCI INTx/MSI-X acknowledgement, automatically cleared IP, unrelated status and missed/stuck IRQ halt.");
+}
+
+static void drain_tests(void)
+{
+    struct model m;
+    struct xhci_irq_probe probe;
+    const struct xhci_test_io io={{rd,&m,sizeof(m.reg)},wr,map,barrier,ticks,100};
+    for (enum drain_fault fault=DRAIN_VALID;fault<=DRAIN_BAD_DEQUEUE;++fault) {
+        seed(&m);
+        m.irq=m.drain=m.auto_clear_ip=true;
+        m.drain_fault=fault;
+        m.reg[0x40/4]=0;m.reg[0x44/4]=1;
+        m.reg[0x440/4]=1;
+        assert(!xhci_irq_prepare(&probe,&io,XHCI_IRQ_DRAIN,wait_irq,&probe) && !m.writes);
+        m.reg[0x440/4]=0;
+        assert(xhci_irq_prepare(&probe,&io,XHCI_IRQ_DRAIN,wait_irq,&probe));
+        m.reg[0x44/4]=8;m.reg[0x2020/4]=2;m.reg[0x2038/4]=8;
+        assert(!xhci_irq_ack(&probe) && !m.writes); /* No published command. */
+        m.reg[0x44/4]=1;m.reg[0x2020/4]=0;m.reg[0x2038/4]=0;
+        struct xhci_test_state state={0};
+        assert(xhci_ring_irq_test(&probe,&memory,&state)==(fault==DRAIN_VALID ? XHCI_TEST_OK : XHCI_TEST_IRQ));
+        unsigned retired=fault==DRAIN_VALID ? XHCI_DRAIN_NOOPS : fault==DRAIN_WRONG_CYCLE ? XHCI_RING_TRBS : 0;
+        assert(state.halted && !m.reg[0x40/4] && state.completed==retired && state.worker_completed==retired);
+        assert(probe.retired==retired && m.irq_deliveries==retired);
+    }
+    puts("PASS: worker drain, both ring wraps, empty controller gate, stale cycle, invalid pointer/code and ERDP readback.");
 }
 static void storage_connection_tests(void)
 {
@@ -220,6 +275,7 @@ static void dma_tests(void)
 void ring_tests(void)
 {
     irq_tests();
+    drain_tests();
     struct model m; seed(&m);
     struct xhci_test_io io={{rd,&m,sizeof(m.reg)},wr,map,barrier,ticks,100}; struct xhci_test_state state={0};
     assert(xhci_ring_test(&io,&memory,&state)==XHCI_TEST_OK && state.completed==4 && state.halted);

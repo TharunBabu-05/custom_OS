@@ -117,7 +117,7 @@ bool usb_command(const char *line)
     }
     if (same(line,"usbcheck")) { (void)xhci_storage_check();return true; }
     if (same(line,"usbtest")) { platform_usb_test(firmware_dtb,console_base); return true; }
-    const char *const irq_modes[]={"usbtest irq","usbtest msix"};
+    const char *const irq_modes[]={ [XHCI_IRQ_INTX]="usbtest irq",[XHCI_IRQ_MSIX]="usbtest msix",[XHCI_IRQ_DRAIN]="usbtest drain" };
     for (unsigned mode=0;mode<sizeof(irq_modes)/sizeof(*irq_modes);++mode) {
         const char *command=irq_modes[mode],*affinity=line;
         while (*command && *command==*affinity) { ++command;++affinity; }
@@ -130,7 +130,7 @@ bool usb_command(const char *line)
         console_write(mode ? "xHCI worker MSI-X test is available on QEMU virt.\n" :
                              "xHCI worker INTx test is available on QEMU virt.\n");
 #else
-        platform_usb_irq_test(firmware_dtb,affinity,mode!=0);
+        platform_usb_irq_test(firmware_dtb,affinity,(enum xhci_irq_mode)mode);
 #endif
         return true;
     }

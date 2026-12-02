@@ -150,7 +150,7 @@ static bool restore_pci(void *pci,uint32_t bar,uint32_t high,uint32_t command)
     wr(pci,0x10,bar);wr(pci,0x14,high);wr(pci,4,command&0xffffu);
     return pci_matches(pci,bar,high,command);
 }
-static bool run(uintptr_t dtb,bool enumerate,struct block_device *storage,const char *affinity,bool use_msix)
+static bool run(uintptr_t dtb,bool enumerate,struct block_device *storage,const char *affinity,enum xhci_irq_mode mode)
 {
     if (state.attempted || ticket) { xhci_test_report(XHCI_TEST_USED,&state); return false; }
     const unsigned char *p; uint32_t n;
@@ -170,6 +170,7 @@ static bool run(uintptr_t dtb,bool enumerate,struct block_device *storage,const 
     rd((void *)pci,0x10,&bar); rd((void *)pci,0x14,&high); rd((void *)pci,4,&command);
     if ((bar&15)!=4) { console_write("QEMU xHCI BAR is not supported 64-bit memory.\n"); return false; }
     unsigned intid=0;
+    bool use_msix=mode!=XHCI_IRQ_INTX,drain=mode==XHCI_IRQ_DRAIN;
     struct xhci_msix msix={0};
     if (affinity) {
         if (!irq_capabilities((void *)pci,command,&msix)) {
@@ -216,7 +217,7 @@ static bool run(uintptr_t dtb,bool enumerate,struct block_device *storage,const 
     struct smp_spi_result deliveries={0};
     enum xhci_test_result r;
     if (affinity) {
-        routed=pci_matches((void *)pci,XHCI_BAR|4u,0,enabled) && xhci_irq_prepare(&irq_probe,&io,use_msix,wait_irq,&irq_route) &&
+        routed=pci_matches((void *)pci,XHCI_BAR|4u,0,enabled) && xhci_irq_prepare(&irq_probe,&io,mode,wait_irq,&irq_route) &&
             (!use_msix || msix_save(&msix)) &&
             irq_worker_open(&irq_route,use_msix ? "xhci-msix-test" : "xhci-intx-test",
                             intid,affinity,use_msix,xhci_irq_ack,&irq_probe);
@@ -253,7 +254,18 @@ static bool run(uintptr_t dtb,bool enumerate,struct block_device *storage,const 
         console_write(" intid=");console_u64(intid);
         console_write(" received=");console_u64(deliveries.received);
         console_write(" errors=");console_u64(deliveries.errors);console_write("\n");
-        if (r==XHCI_TEST_OK && deliveries.received==4 && !deliveries.errors && restored) {
+        unsigned expected=drain ? XHCI_DRAIN_NOOPS : 4;
+        if (drain) {
+            console_write("xHCI worker completions=");console_u64(state.worker_completed);
+            console_write(" command_wraps=");console_u64(state.worker_completed/(XHCI_RING_TRBS-1));
+            console_write(" event_wraps=");console_u64(state.worker_completed/XHCI_RING_TRBS);console_write("\n");
+        }
+        if (r==XHCI_TEST_OK && deliveries.received==expected && !deliveries.errors && restored &&
+            (!drain || state.worker_completed==expected)) {
+            if (drain) {
+                console_write("PASS: xHCI worker drained the event ring across wraparound; controller halted and resources restored.\n");
+                return true;
+            }
             xhci_test_report(r,&state);
             console_write(use_msix ? "PASS: xHCI worker acknowledged four MSI-X events; vector, route, PCI config and DMA restored.\n" :
                           "PASS: xHCI worker acknowledged four INTx events; route, PCI config and DMA restored.\n");
@@ -268,8 +280,8 @@ static bool run(uintptr_t dtb,bool enumerate,struct block_device *storage,const 
     if (storage) { xhci_storage_info(); }
     return r==XHCI_TEST_OK;
 }
-void platform_usb_test(uintptr_t dtb,uintptr_t uart_base) { (void)uart_base;(void)run(dtb,false,NULL,NULL,false); }
-void platform_usb_irq_test(uintptr_t dtb,const char *affinity,bool msix) { (void)run(dtb,false,NULL,affinity,msix); }
-void platform_usb_enumerate(uintptr_t dtb,uintptr_t uart_base) { (void)uart_base;(void)run(dtb,true,NULL,NULL,false); }
+void platform_usb_test(uintptr_t dtb,uintptr_t uart_base) { (void)uart_base;(void)run(dtb,false,NULL,NULL,XHCI_IRQ_INTX); }
+void platform_usb_irq_test(uintptr_t dtb,const char *affinity,enum xhci_irq_mode mode) { (void)run(dtb,false,NULL,affinity,mode); }
+void platform_usb_enumerate(uintptr_t dtb,uintptr_t uart_base) { (void)uart_base;(void)run(dtb,true,NULL,NULL,XHCI_IRQ_INTX); }
 bool platform_usb_storage_attach(uintptr_t dtb,uintptr_t uart_base,struct block_device *device)
-{ (void)uart_base;return run(dtb,true,device,NULL,false); }
+{ (void)uart_base;return run(dtb,true,device,NULL,XHCI_IRQ_INTX); }

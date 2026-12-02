@@ -2,6 +2,7 @@
  * descriptor diagnostics or a persistent read-only storage session. */
 #include "xhci_test.h"
 enum { CMD_RUN=1, CMD_IRQ=4, STS_HALTED=1, STS_EVENT_IRQ=8, IMAN_PENDING=1, IMAN_ENABLE=2, ERDP_BUSY=8 };
+enum { TRB_LINK=6, TRB_NOOP=23, TRB_COMMAND_COMPLETE=33, COMMAND_TRBS=XHCI_RING_TRBS-1 };
 static bool rd(const struct xhci_test_io *io,uint32_t offset,uint32_t *value)
 {
     if ((offset&3) || offset>io->observer.span || io->observer.span-offset<4) { return false; }
@@ -30,36 +31,68 @@ static bool map(const struct xhci_test_io *io,const void *p,size_t n,uint64_t al
         !(*dma&(alignment-1)) && n && n-1<=UINT64_MAX-*dma;
 }
 bool xhci_irq_prepare(struct xhci_irq_probe *probe,const struct xhci_test_io *io,
-                      bool message_signaled,bool (*wait)(void *,unsigned),void *context)
+                      enum xhci_irq_mode mode,bool (*wait)(void *,unsigned),void *context)
 {
     struct xhci_snapshot snapshot;
     uint32_t rt,iman;
-    if (!probe || !io || !wait || xhci_observe(&io->observer,&snapshot)!=USB_PROBE_OK ||
+    if (!probe || !io || !wait || (unsigned)mode>XHCI_IRQ_DRAIN || xhci_observe(&io->observer,&snapshot)!=USB_PROBE_OK ||
         (snapshot.command&(CMD_RUN|CMD_IRQ|2u)) || !(snapshot.status&STS_HALTED) ||
         (snapshot.status&STS_EVENT_IRQ) || !snapshot.interrupters || !rd(io,24,&rt)) { return false; }
     rt&=~31u;
     if (rt<snapshot.cap_length+0x400u+(unsigned)snapshot.ports*16 ||
         rt>0xbfc0 || !rd(io,rt+0x20,&iman) || (iman&(IMAN_PENDING|IMAN_ENABLE))) { return false; }
-    *probe=(struct xhci_irq_probe){*io,snapshot.cap_length+4u,rt+0x20,wait,context,message_signaled};
+    if (mode==XHCI_IRQ_DRAIN) {
+        for (unsigned i=0;i<snapshot.ports;++i) {
+            if (snapshot.port[i].status&1) { return false; }
+        }
+    }
+    *probe=(struct xhci_irq_probe){.io=*io,.status=snapshot.cap_length+4u,.iman=rt+0x20,
+                                  .wait=wait,.context=context,.mode=mode};
     return true;
 }
+
+static bool worker_event(const struct xhci_irq_probe *probe,unsigned cursor)
+{
+    const struct xhci_test_io *io=&probe->io;
+    const volatile struct xhci_trb *event=&probe->events[cursor%XHCI_RING_TRBS];
+    uint32_t control=event->control;
+    unsigned cycle=1u^((cursor/XHCI_RING_TRBS)&1u);
+    if ((control&1)!=cycle || (control>>10&63)!=TRB_COMMAND_COMPLETE) { return false; }
+    io->barrier(io->observer.context);
+    uint64_t pointer=(uint64_t)event->parameter_hi<<32|event->parameter_lo;
+    return pointer==probe->command_dma+(cursor%COMMAND_TRBS)*sizeof(*event) && (event->status>>24)==1;
+}
+
 bool xhci_irq_ack(void *context)
 {
-    const struct xhci_irq_probe *probe=context;
+    struct xhci_irq_probe *probe=context;
     const struct xhci_test_io *io=&probe->io;
     uint32_t status,iman,erdp;
     if (!rd(io,probe->status,&status) || !(status&STS_EVENT_IRQ) ||
         !rd(io,probe->iman,&iman) || !(iman&IMAN_ENABLE)) { return false; }
-    if (probe->message_signaled) {
+    if (probe->mode!=XHCI_IRQ_INTX) {
         /* A posted message can clear IP in hardware. EHB remains until the
          * ring owner advances ERDP, so it still confirms an outstanding event. */
         if (!rd(io,probe->iman+0x18,&erdp) || !(erdp&ERDP_BUSY)) { return false; }
     } else if (!(iman&IMAN_PENDING)) { return false; }
-    /* Clear only the event cause. Advancing ERDP is the ring owner's job. */
-    return wr(io,probe->status,STS_EVENT_IRQ) &&
+    unsigned next=0;
+    if (probe->mode==XHCI_IRQ_DRAIN) {
+        next=__atomic_load_n(&probe->submitted,__ATOMIC_ACQUIRE);
+        if (!next || next>XHCI_DRAIN_NOOPS || next!=probe->retired+1 || !worker_event(probe,next-1)) { return false; }
+    }
+    bool cleared=wr(io,probe->status,STS_EVENT_IRQ) &&
         (!(iman&IMAN_PENDING) || wr(io,probe->iman,IMAN_ENABLE|IMAN_PENDING)) &&
         rd(io,probe->status,&status) && !(status&STS_EVENT_IRQ) &&
         rd(io,probe->iman,&iman) && (iman&(IMAN_PENDING|IMAN_ENABLE))==IMAN_ENABLE;
+    if (!cleared || !next) { return cleared; }
+    uint32_t offset=probe->iman+0x18;
+    uint64_t dequeue=probe->event_dma+(next%XHCI_RING_TRBS)*sizeof(struct xhci_trb);
+    /* The aligned event segment stays within one page. Only its low pointer
+     * changes, and the same write clears EHB. */
+    if (!wr(io,offset,(uint32_t)dequeue|ERDP_BUSY) || !rd(io,offset,&erdp) ||
+        (erdp&~7u)!=(uint32_t)dequeue) { return false; }
+    __atomic_store_n(&probe->retired,next,__ATOMIC_RELEASE);
+    return true;
 }
 
 static enum xhci_test_result wait_storage_port(const struct xhci_test_io *io,struct xhci_snapshot *snapshot)
@@ -106,7 +139,7 @@ static enum xhci_test_result consume_noops(const struct xhci_test_io *io,const s
     }
     return s->completed==goal ? XHCI_TEST_OK : XHCI_TEST_TIMEOUT;
 }
-static enum xhci_test_result run(const struct xhci_test_io *io,struct xhci_test_memory *m,struct xhci_test_state *s,struct usb_device_info *info,struct block_device *storage,const struct xhci_accessory *accessory,const struct xhci_irq_probe *irq)
+static enum xhci_test_result run(const struct xhci_test_io *io,struct xhci_test_memory *m,struct xhci_test_state *s,struct usb_device_info *info,struct block_device *storage,const struct xhci_accessory *accessory,struct xhci_irq_probe *irq)
 {
     if (!io || !m || !s || !io->observer.read32 || !io->write32 || !io->map_dma ||
         !io->barrier || !io->ticks || !io->hz || io->hz>UINT64_MAX/2 || ((uintptr_t)m&4095)) { return XHCI_TEST_ARGUMENT; }
@@ -162,8 +195,14 @@ static enum xhci_test_result run(const struct xhci_test_io *io,struct xhci_test_
     for (unsigned i=0;i<s->scratchpads;++i) { m->scratch_array[i]=scratch[i]; }
     if (s->scratchpads) { m->dcbaa[0]=array; }
     m->erst.base=s->event_dma; m->erst.size=XHCI_RING_TRBS;
-    m->command[XHCI_RING_TRBS-1]=(struct xhci_trb){(uint32_t)s->command_dma,(uint32_t)(s->command_dma>>32),0,(6u<<10)|3};
-    if (!irq) { for (unsigned i=0;i<4;++i) { m->command[i].control=(23u<<10)|1; } }
+    m->command[COMMAND_TRBS]=(struct xhci_trb){(uint32_t)s->command_dma,(uint32_t)(s->command_dma>>32),0,(TRB_LINK<<10)|3};
+    if (!irq) { for (unsigned i=0;i<4;++i) { m->command[i].control=(TRB_NOOP<<10)|1; } }
+    bool drain=irq && irq->mode==XHCI_IRQ_DRAIN;
+    if (drain) {
+        irq->events=m->event;
+        irq->command_dma=s->command_dma;
+        irq->event_dma=s->event_dma;
+    }
     io->barrier(io->observer.context);
     if (!wr(io,op+0x38,snapshot.slots<64 ? snapshot.slots : 64) || !wr64(io,op+0x30,dcbaa) ||
         !wr64(io,op+0x18,s->command_dma|1) || !wr(io,rt+0x20,1) || !wr(io,rt+0x24,0) ||
@@ -177,13 +216,27 @@ static enum xhci_test_result run(const struct xhci_test_io *io,struct xhci_test_
     s->phase=XHCI_NOOP;
     unsigned consumed=0;
     /* Publish one command at a time for recurring IRQ verification. */
-    for (unsigned goal=irq ? 1 : 4;goal<=4;++goal) {
+    for (unsigned goal=irq ? 1 : 4;goal<=(drain ? XHCI_DRAIN_NOOPS : 4);++goal) {
         if (irq) {
-            *(volatile uint32_t *)&m->command[goal-1].control=(23u<<10)|1;
+            unsigned index=(goal-1)%COMMAND_TRBS,cycle=1u^(((goal-1)/COMMAND_TRBS)&1u);
+            if (drain && index==COMMAND_TRBS-1) {
+                *(volatile uint32_t *)&m->command[COMMAND_TRBS].control=(TRB_LINK<<10)|2|cycle;
+            }
+            *(volatile uint32_t *)&m->command[index].control=(TRB_NOOP<<10)|cycle;
+            if (drain) { __atomic_store_n(&irq->submitted,goal,__ATOMIC_RELEASE); }
             io->barrier(io->observer.context);
         }
         if (!wr(io,db,0)) { r=XHCI_TEST_IO; goto stop; }
         if (irq && !irq->wait(irq->context,goal)) { r=XHCI_TEST_IRQ; goto stop; }
+        if (drain) {
+            if (__atomic_load_n(&irq->retired,__ATOMIC_ACQUIRE)!=goal) { r=XHCI_TEST_IRQ; goto stop; }
+            s->completed=goal;
+            s->worker_completed=goal;
+            s->last_event_type=TRB_COMMAND_COMPLETE;
+            s->last_completion=1;
+            s->last_pointer=s->command_dma+((goal-1)%COMMAND_TRBS)*sizeof(struct xhci_trb);
+            continue;
+        }
         r=consume_noops(io,m,s,op,rt,snapshot.ports,goal,&consumed);
         if (r!=XHCI_TEST_OK) { goto stop; }
     }

@@ -326,6 +326,7 @@ static void command(const char *line)
 #ifndef OUROS_PI5
         console_write("usbtest irq 0xAFFINITY (QEMU xHCI worker IRQ probe)\n");
         console_write("usbtest msix 0xAFFINITY (QEMU xHCI worker MSI-X probe)\n");
+        console_write("usbtest drain 0xAFFINITY (QEMU xHCI worker completion and ring wrap probe)\n");
 #endif
         console_write("usbenum (direct USB2 device descriptors; reboot before usbtest/usbenum reuse)\n");
     } else if (equal(line,"info")) {

@@ -3,6 +3,7 @@
 #include "usb.h"
 #include "block.h"
 #define XHCI_RING_TRBS 256
+#define XHCI_DRAIN_NOOPS (XHCI_RING_TRBS+4)
 #define XHCI_SCRATCHPADS 16
 #define USB_CONFIGURATION_MAX 256
 #define XHCI_KEY_TRBS 64
@@ -39,7 +40,7 @@ enum xhci_test_phase { XHCI_PREFLIGHT,XHCI_HALT,XHCI_RESET,XHCI_SETUP,XHCI_START
 struct xhci_test_state {
     bool attempted,halted,usb_requests;
     enum xhci_test_phase phase;
-    unsigned scratchpads,completed;
+    unsigned scratchpads,completed,worker_completed;
     uint32_t last_status,last_event_type,last_completion;
     uint64_t command_dma,event_dma,last_pointer;
 };
@@ -57,14 +58,18 @@ static inline bool xhci_storage_candidate(const struct usb_port_snapshot *port)
 }
 /* One shot. Caller reserves memory for the entire boot, including failures. */
 enum xhci_test_result xhci_ring_test(const struct xhci_test_io *io,struct xhci_test_memory *memory,struct xhci_test_state *state);
+enum xhci_irq_mode { XHCI_IRQ_INTX,XHCI_IRQ_MSIX,XHCI_IRQ_DRAIN };
 struct xhci_irq_probe {
     struct xhci_test_io io;
     uint32_t status,iman;
     bool (*wait)(void *,unsigned count);
     void *context;
-    bool message_signaled;
+    enum xhci_irq_mode mode;
+    const volatile struct xhci_trb *events;
+    uint64_t command_dma,event_dma;
+    unsigned submitted,retired;
 };
-bool xhci_irq_prepare(struct xhci_irq_probe *,const struct xhci_test_io *,bool message_signaled,
+bool xhci_irq_prepare(struct xhci_irq_probe *,const struct xhci_test_io *,enum xhci_irq_mode,
                       bool (*wait)(void *,unsigned),void *context);
 bool xhci_irq_ack(void *);
 enum xhci_test_result xhci_ring_irq_test(struct xhci_irq_probe *,struct xhci_test_memory *,struct xhci_test_state *);
@@ -94,7 +99,7 @@ void usb_device_report(const struct usb_device_info *info);
 const char *xhci_test_error(enum xhci_test_result result);
 void xhci_test_report(enum xhci_test_result result,const struct xhci_test_state *state);
 void platform_usb_test(uintptr_t dtb,uintptr_t uart_base);
-void platform_usb_irq_test(uintptr_t dtb,const char *affinity,bool msix);
+void platform_usb_irq_test(uintptr_t dtb,const char *affinity,enum xhci_irq_mode);
 void platform_usb_enumerate(uintptr_t dtb,uintptr_t uart_base);
 bool platform_usb_storage_attach(uintptr_t dtb,uintptr_t uart_base,struct block_device *device);
 bool usb_storage_attach(struct block_device *device);
