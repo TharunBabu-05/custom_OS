@@ -392,3 +392,27 @@ A failed allocation leaves the old tree and mappings intact.
 The current per-process resident quotas still apply. A mapping update
 needs enough free PMM pages to stage its replacement tree. Diagnostic
 ELFs that use fixed stack addresses ship with the new build.
+
+## Physical memory pressure
+
+When a user access in the general mapping arena exhausts physical pages,
+the kernel can reclaim a foreground leaf child and retry the fault once.
+The score is the process's page-budget charge plus its live heap pages and
+resident general-mapping pages. Equal scores favor the oldest PID.
+The policy protects the requester, session roots, parents, pipeline stages,
+services, and processes with dirty shared file mappings. If the retry
+cannot obtain backing, the requester is stopped and its resources are
+released. Quota, permission, and file I/O failures follow their existing
+error paths.
+
+The exit record remains available to the parent with stop reason
+`UOS_STOP_OOM` and status 137. `oominfo` shows pressure requests, selected
+victims, unresolved requests and general pages recovered from victims.
+
+`compactrun <0x physical address> <1..64 pages>` reserves an exact
+general-RAM span in a monitor page slot. It can move unshared private
+pages in quiesced service mappings while preserving their contents and
+permissions. Compaction reserves every destination before changing a
+mapping. If it encounters pinned pages or cannot reserve the destinations,
+it leaves the original mappings in place. Release the reserved run with
+`pagefree <slot>`. `compacttest` exercises relocation and data preservation.

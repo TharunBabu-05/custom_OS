@@ -61,5 +61,6 @@ jobs:
           & scripts/test-shell-qemu.ps1 -Image $image -CachedUser
           & scripts/test-shell-qemu.ps1 -Image $image -SecondaryMemory
           & scripts/test-shell-qemu.ps1 -Image $image -UserTimers
+          & scripts/test-shell-qemu.ps1 -Image $image -OomRecovery
           & scripts/test-usb-qemu.ps1 -Handoff -Storage -ConsoleKeyboard -StorageImage $image
           & scripts/test-framebuffer.ps1 -HostCompiler $env:OUROS_HOST_CC

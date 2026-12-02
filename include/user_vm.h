@@ -19,8 +19,13 @@ bool user_vm_access(const struct user_vm_space *,uint64_t address,bool write);
 bool user_vm_lookup(const struct user_vm_space *,uint64_t address,struct user_translation *);
 int64_t user_vm_map(struct user_vm_space *,uint64_t *root,uint64_t address,uint64_t bytes,
                     uint64_t protection,uint64_t flags,uint64_t owner,uint64_t handle,uint64_t offset,bool allow_write);
-bool user_vm_fault(struct user_vm_space *,uint64_t *root,uint8_t asid,uint64_t page,bool write,
-                   unsigned available_pages);
+enum user_vm_fault_result { USER_VM_FAULT_DENIED,USER_VM_FAULT_OK,USER_VM_FAULT_NO_PAGES };
+enum user_vm_fault_result user_vm_fault(struct user_vm_space *,uint64_t *root,uint8_t asid,
+                                        uint64_t page,bool write,unsigned available_pages);
+bool user_vm_discardable(const struct user_vm_space *);
+/* Both address spaces and physical page ownership must be stable. A zero
+ * destination only checks eligibility. The PMM owns the destination frame. */
+bool user_vm_move_page(struct user_vm_space *,uint8_t asid,uint64_t source,uint64_t destination);
 int64_t user_vm_protect(struct user_vm_space *,uint8_t asid,uint64_t address,uint64_t bytes,uint64_t protection);
 int64_t user_vm_unmap(struct user_vm_space *,uint64_t *root,uint8_t asid,uint64_t address,uint64_t bytes);
 int64_t user_vm_sync(const struct user_vm_space *,uint64_t address,uint64_t bytes);

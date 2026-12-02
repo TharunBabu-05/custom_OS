@@ -2,6 +2,7 @@
 #include "cpu.h"
 #include "memory.h"
 #include "mmu.h"
+#include "process.h"
 #include "smp_lock.h"
 #include <string.h>
 
@@ -74,6 +75,36 @@ static void allocate(const char *args,bool single)
     if (!ok) { console_write("No suitable physical page run.\n"); return; }
     slots[i].count=pages;
     console_write("Allocated "); inventory(i);
+}
+static void compact(const char *args)
+{
+    uint64_t base=0;
+    unsigned pages;
+    if (args[0]=='0' && args[1]=='x') {
+        args+=2;
+        while (base<PMM_ADDRESS_LIMIT) {
+            unsigned digit=(unsigned)(unsigned char)*args;
+            if (digit>='0' && digit<='9') { digit-='0'; }
+            else if ((digit|32)>='a' && (digit|32)<='f') { digit=(digit|32)-'a'+10; }
+            else { break; }
+            base=(base<<4)|digit;
+            ++args;
+        }
+    }
+    bool separated=*args==' ';
+    while (*args==' ') { ++args; }
+    if (!base || base>=PMM_ADDRESS_LIMIT || !separated || !number(&args,&pages) || *args ||
+        !pages || pages>PAGE_COMPACT_MAX) {
+        console_write("Usage: compactrun <0x physical address> <1..64 pages>\n");
+        return;
+    }
+    unsigned slot=0,moved;
+    while (slot<SLOT_COUNT && slots[slot].count) { ++slot; }
+    if (slot==SLOT_COUNT) { console_write("Monitor page slots full; use pagefree <slot>.\n");return; }
+    if (!process_compact_run(base,pages,&moved)) { console_write("Physical run unavailable after compaction.\n");return; }
+    slots[slot]=(struct page_slot){base,pages};
+    console_write("Compacted moved=");console_u64(moved);console_write(" ");
+    inventory(slot);
 }
 
 static void release_pages(const char *args,bool trim)
@@ -231,6 +262,13 @@ static void magazine_test(void)
 bool page_monitor_command(const char *line)
 {
     if (word(&line,"pagerun")) { allocate(line,false); }
+    else if (word(&line,"compactrun")) { compact(line); }
+    else if (word(&line,"compacttest")) {
+        if (*line) { console_write("Usage: compacttest\n"); }
+        else { console_write(process_compact_test() ?
+            "PASS: compaction moved private mappings and reserved a contiguous run.\n" :
+            "FAIL: compaction, mapping contents or cleanup.\n"); }
+    }
     else if (word(&line,"membench")) {
         if (*line) { console_write("Usage: membench\n"); }
         else { benchmark(); }

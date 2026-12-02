@@ -646,19 +646,71 @@ static const struct memory_range *allocated_range(uint64_t physical,unsigned cou
     }
     return pcp_check_range(physical,count,false) ? range : NULL;
 }
-static bool free_range(uint64_t physical,unsigned count)
+static bool has_extra_references(uint64_t physical,unsigned count)
 {
-    const struct memory_range *range=allocated_range(physical,count);
-    if (!range) { return false; }
     uint64_t first=physical/PAGE_SIZE,stop=first+count;
     for (const struct page_meta *meta=page_metadata;meta;meta=meta->next) {
         uint64_t at=first>meta->first ? first : meta->first;
         uint64_t end=meta->first+META_PAGES<stop ? meta->first+META_PAGES : stop;
-        for (;at<end;++at) { if (meta->extra[at-meta->first]) { return false; } }
+        for (;at<end;++at) { if (meta->extra[at-meta->first]) { return true; } }
     }
+    return false;
+}
+static bool free_range(uint64_t physical,unsigned count)
+{
+    const struct memory_range *range=allocated_range(physical,count);
+    if (!range || has_extra_references(physical,count)) { return false; }
     if (!pcp_check_range(physical,count,true)) { return false; }
     buddy_release(range,physical,count);
     return true;
+}
+bool page_compact_run(uint64_t base,unsigned count,const struct page_move_ops *ops,
+                     void *context,unsigned *moved)
+{
+    if (!stats.ready || !count || count>PAGE_COMPACT_MAX || (base&(PAGE_SIZE-1)) ||
+        base>=PMM_ADDRESS_LIMIT || count>(PMM_ADDRESS_LIMIT-base)/PAGE_SIZE ||
+        !ops || !ops->movable || !ops->relocate || !moved) { return false; }
+    uint64_t bytes=count*PAGE_SIZE,end=base+bytes;
+    struct page_guard guard=page_enter();
+    const struct memory_range *range=NULL;
+    for (unsigned i=0;i<usable_count;++i) {
+        if (contains(usable[i],base,bytes)) { range=&usable[i];break; }
+    }
+    struct { uint64_t source,destination; } moves[PAGE_COMPACT_MAX];
+    unsigned needed=0,reserved=0;
+    bool ok=range && !has_extra_references(base,count);
+    if (ok) {
+        (void)pcp_reclaim_all(NULL);
+        for (uint64_t at=base;at<end;at+=PAGE_SIZE) {
+            uint64_t page=at/PAGE_SIZE;
+            if (!(used[page/64]&(1ULL<<(page%64)))) { continue; }
+            if (!ops->movable(context,at) || !pcp_check_range(at,1,true)) { ok=false;break; }
+            moves[needed++].source=at;
+        }
+    }
+    while (ok && reserved<needed) {
+        uint64_t *destination=&moves[reserved].destination;
+        ok=search_window(1,1,0,(struct memory_range){0,base},destination) ||
+            search_window(1,1,0,(struct memory_range){end,PMM_ADDRESS_LIMIT-end},destination);
+        if (ok) { ++reserved; }
+    }
+    if (ok) {
+        for (unsigned i=0;i<needed;++i) {
+            ops->relocate(context,moves[i].source,moves[i].destination);
+            buddy_release(range,moves[i].source,1);
+        }
+        buddy_take_span(BUDDY_GENERAL,(uint32_t)(base/PAGE_SIZE),(uint32_t)(end/PAGE_SIZE));
+        uint64_t physical;
+        (void)account_allocation((uint32_t)(base/PAGE_SIZE),count,&physical);
+        *moved=needed;
+    } else {
+        while (reserved) {
+            uint64_t destination=moves[--reserved].destination;
+            buddy_release(managed_range(destination,1),destination,1);
+        }
+    }
+    page_leave(guard);
+    return ok;
 }
 bool page_free_run(uint64_t physical,unsigned count)
 {

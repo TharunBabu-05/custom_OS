@@ -20,3 +20,13 @@ bool page_budget_resize(struct page_budget *budget,unsigned *charge,unsigned pag
     if (budget->used>budget->peak) { budget->peak=budget->used; }
     return true;
 }
+
+uint64_t page_budget_oom_score(unsigned charge,unsigned heap_pages,unsigned resident_pages)
+{
+    return (uint64_t)charge+heap_pages+resident_pages;
+}
+
+bool page_budget_oom_prefer(uint64_t score,uint64_t pid,uint64_t best_score,uint64_t best_pid)
+{
+    return !best_pid || score>best_score || (score==best_score && pid<best_pid);
+}

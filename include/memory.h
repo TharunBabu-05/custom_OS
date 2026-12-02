@@ -66,6 +66,16 @@ bool page_alloc_aligned(unsigned count,unsigned alignment,uint64_t *physical);
  * boundary is a power of two in pages that a run must not cross. */
 bool page_alloc_window(unsigned count,unsigned alignment,unsigned boundary,
                        struct memory_range window,uint64_t *physical);
+enum { PAGE_COMPACT_MAX=64 };
+struct page_move_ops {
+    bool (*movable)(void *context,uint64_t physical);
+    void (*relocate)(void *context,uint64_t source,uint64_t destination);
+};
+/* Reserve an exact general-RAM run by moving eligible resident pages.
+ * Call with owners quiesced. Callbacks run under the PMM lock and cannot
+ * allocate, free, or fail relocation after confirming eligibility. */
+bool page_compact_run(uint64_t base,unsigned count,const struct page_move_ops *,
+                     void *context,unsigned *moved);
 /* With dedicated pools, allocations may only use the requested pool.
  * The default profile uses general pages within the requested window. */
 bool page_pool_alloc(enum page_pool,unsigned count,struct memory_range window,uint64_t *physical);

@@ -42,7 +42,7 @@ static union {
 } process_io __attribute__((section(".bss.cpu_only")));
 static unsigned char profile_bytes[APP_PROFILE_BYTES];
 enum status { UNUSED,READY,SLEEPING,INPUT_WAIT,CHILD_WAIT,PIPE_READ_WAIT,PIPE_WRITE_WAIT,UDP_WAIT,
-              IPC_SEND_WAIT,IPC_RECV_WAIT,IPC_ACCEPT_WAIT,SIGNAL_WAIT,EVENT_WAIT,EXITED,FAULTED,TIMED_OUT,CANCELLED };
+              IPC_SEND_WAIT,IPC_RECV_WAIT,IPC_ACCEPT_WAIT,SIGNAL_WAIT,EVENT_WAIT,EXITED,FAULTED,TIMED_OUT,CANCELLED,OOM_KILLED };
 struct ipc_entry { struct uos_message message;uint64_t link; };
 enum descriptor_kind {
     FD_CLOSED,FD_FILE,FD_INPUT,FD_OUTPUT,FD_CONSOLE,FD_UDP,FD_TCP,FD_TCP_LISTENER,FD_TIMER,
@@ -89,7 +89,7 @@ struct process {
     uint64_t ipc_peer,wait_address,ipc_image,ipc_wait_link;
     unsigned inbox_count,event_count,stop_signal;
     unsigned pending_signals;
-    bool has_exception;
+    bool has_exception,oom_reaped;
     /* EL0 FP/SIMD context. fp_used becomes true on the first trapped access;
      * until then EL0 FP traps and the saved state is unused. */
     bool fp_used;
@@ -194,6 +194,7 @@ struct vm_region {
 static struct vm_region regions[USER_VM_REGIONS];
 static uint64_t region_sequence;
 static bool running,last_clean,child_cleanup_failed;
+static struct { uint64_t requests,victims,unresolved,reclaimed,last_pid,last_score; } oom;
 static bool remote_dispatch;
 static struct smp_user_slice *boot_slice;
 static unsigned current,total;
@@ -271,10 +272,16 @@ static bool process_translation(const struct process *p,uint64_t va,struct user_
     return user_mmap_address(va) ? user_vm_lookup(&p->vm,va,out) : user_mmu_lookup(&p->tables,va,out);
 }
 
-static bool general_fault(struct process *p,uint64_t va,bool write)
+static bool oom_reap(const struct process *requester);
+static enum user_vm_fault_result general_fault(struct process *p,uint64_t va,bool write,bool reclaim)
 {
-    if (!user_vm_fault(&p->vm,p->tables.root.entries,p->asid,va,write,available_budget(p))) { return false; }
-    return charge_image(p,p->map_count,&p->tables);
+    enum user_vm_fault_result result=user_vm_fault(&p->vm,p->tables.root.entries,p->asid,va,write,available_budget(p));
+    if (result==USER_VM_FAULT_NO_PAGES && reclaim && oom_reap(p)) {
+        result=user_vm_fault(&p->vm,p->tables.root.entries,p->asid,va,write,available_budget(p));
+    }
+    if (result==USER_VM_FAULT_NO_PAGES && reclaim) { ++oom.unresolved; }
+    if (result==USER_VM_FAULT_OK && !charge_image(p,p->map_count,&p->tables)) { return USER_VM_FAULT_DENIED; }
+    return result;
 }
 static bool stack_pending(const struct process *p,uint64_t address,unsigned allowance)
 {
@@ -313,7 +320,8 @@ static bool user_range(struct process *p,uint64_t address,size_t bytes,bool writ
     for (uint64_t va=first;general && va<=last;va+=PAGE_SIZE) {
         if (!user_mmap_address(va)) { continue; }
         struct user_translation t;
-        if ((!user_vm_lookup(&p->vm,va,&t) || (write && t.kind!=USER_PAGE_RW)) && !general_fault(p,va,write)) { return false; }
+        if ((!user_vm_lookup(&p->vm,va,&t) || (write && t.kind!=USER_PAGE_RW)) &&
+            general_fault(p,va,write,false)!=USER_VM_FAULT_OK) { return false; }
     }
     return !cow || cow_write(p,first,last);
 }
@@ -842,7 +850,7 @@ static unsigned public_state(const struct process *p)
     case IPC_RECV_WAIT:case IPC_ACCEPT_WAIT:case EVENT_WAIT:return UOS_PROCESS_IPC_RECV;
     case SIGNAL_WAIT:return UOS_PROCESS_SIGNAL_WAIT;
     case FAULTED:return UOS_PROCESS_FAULTED;case TIMED_OUT:return UOS_PROCESS_TIMEOUT;
-    case CANCELLED:return UOS_PROCESS_CANCELLED;default:return 0;
+    case CANCELLED:case OOM_KILLED:return UOS_PROCESS_CANCELLED;default:return 0;
     }
 }
 static bool is_child(unsigned parent,const struct process *child)
@@ -891,6 +899,7 @@ static struct uos_fault_info stop_info(const struct process *p)
     case EXITED:out.reason=UOS_STOP_EXIT;break;
     case TIMED_OUT:out.reason=UOS_STOP_TIMEOUT;break;
     case CANCELLED:out.reason=UOS_STOP_SIGNAL;break;
+    case OOM_KILLED:out.reason=UOS_STOP_OOM;break;
     case FAULTED:
         out.reason=p->has_exception ? UOS_STOP_FAULT : UOS_STOP_KERNEL;
         if (p->has_exception) {
@@ -934,9 +943,120 @@ static void stop_process(struct process *p,enum status status,int code,unsigned 
 }
 static bool reap_process(struct process *p)
 {
+    if (p->oom_reaped) { return p->code==137; }
     bool clean=release(p);
     record_event(p,UOS_PROCESS_EVENT_REAP,clean ? 0 : UOS_PROCESS_EVENT_CLEANUP_FAILED);
     return clean;
+}
+static bool stop_for_oom(struct process *p)
+{
+    stop_process(p,OOM_KILLED,137,0);
+    bool clean=reap_process(p);
+    p->oom_reaped=true;
+    if (!clean) { child_cleanup_failed=true;p->code=126; }
+    return clean;
+}
+static bool oom_reap(const struct process *requester)
+{
+    ++oom.requests;
+    struct process *victim=NULL;
+    uint64_t best_score=0,best_pid=0;
+    for (unsigned i=1;i<total;++i) {
+        struct process *p=task_at(i);
+        if (!live(p) || p==requester || p->parent>=total || p->pipe_stage) { continue; }
+        bool has_children=false;
+        for (unsigned j=1;j<total;++j) { has_children|=is_child(i,task_at(j)); }
+        if (has_children || !user_vm_discardable(&p->vm)) { continue; }
+        uint64_t score=page_budget_oom_score(p->page_charge,p->heap.live,p->vm.resident);
+        uint64_t pid=process_pid(p);
+        if (page_budget_oom_prefer(score,pid,best_score,best_pid)) {
+            victim=p;best_score=score;best_pid=pid;
+        }
+    }
+    if (!victim) { return false; }
+    /* User roots on other cores are quiescent during brokered faults. Keep
+     * the exit record available to wait after returning all backing. */
+    struct memory_range general={0,PMM_ADDRESS_LIMIT};
+    uint64_t free_before=page_window_layout(general).free;
+    bool clean=stop_for_oom(victim);
+    uint64_t free_after=page_window_layout(general).free;
+    if (free_after>free_before) { oom.reclaimed+=free_after-free_before; }
+    ++oom.victims;
+    oom.last_pid=best_pid;
+    oom.last_score=best_score;
+    return clean;
+}
+void process_oom_info(void)
+{
+    console_write("OOM requests=");console_u64(oom.requests);
+    console_write(" victims=");console_u64(oom.victims);
+    console_write(" unresolved=");console_u64(oom.unresolved);
+    console_write(" reclaimed_pages=");console_u64(oom.reclaimed);
+    console_write(" last_pid=");console_u64(oom.last_pid);
+    console_write(" last_score=");console_u64(oom.last_score);console_write("\n");
+}
+static bool move_service_page(uint64_t source,uint64_t destination)
+{
+    for (unsigned i=0;i<service_limit;++i) {
+        struct process *p=task_at(PROCESS_SLOT_MAX+i);
+        if (live(p) && user_vm_move_page(&p->vm,p->asid,source,destination)) { return true; }
+    }
+    return false;
+}
+static bool compact_probe(void *context,uint64_t source)
+{
+    return context ? user_vm_move_page(context,0,source,0) : move_service_page(source,0);
+}
+static void compact_move(void *context,uint64_t source,uint64_t destination)
+{
+    if (context) { (void)user_vm_move_page(context,0,source,destination); }
+    else { (void)move_service_page(source,destination); }
+}
+static const struct page_move_ops compact_ops={compact_probe,compact_move};
+
+bool process_compact_run(uint64_t physical,unsigned pages,unsigned *moved)
+{
+    /* Services run through the same broker as shell processes. At the
+     * monitor there are no live slices or user-copy translations. */
+    return !running && page_compact_run(physical,pages,&compact_ops,NULL,moved);
+}
+bool process_compact_test(void)
+{
+    enum { TEST_PAGES=24 };
+    uint64_t *root=kmalloc(PAGE_SIZE);
+    if (!root) { return false; }
+    zero(root,PAGE_SIZE);
+    struct user_vm_space vm={0};
+    const uint64_t base=USER_MMAP_BASE,permissions=UOS_READ|UOS_WRITE;
+    bool ok=user_vm_map(&vm,root,base,TEST_PAGES*PAGE_SIZE,permissions,UOS_MAP_ANON|UOS_MAP_PRIVATE,
+                        0,0,0,false)==(int64_t)base;
+    uint64_t frames[TEST_PAGES],run=0;
+    unsigned moved=0;
+    for (unsigned i=0;ok && i<TEST_PAGES;++i) {
+        uint64_t va=base+i*PAGE_SIZE;
+        struct user_translation translation;
+        ok=user_vm_fault(&vm,root,0,va,true,UINT32_MAX)==USER_VM_FAULT_OK &&
+           user_vm_lookup(&vm,va,&translation);
+        if (ok) {
+            frames[i]=translation.physical;
+            *(uint64_t *)(uintptr_t)frames[i]=va;
+        }
+    }
+    for (unsigned i=0;ok && !run && i<TEST_PAGES;++i) {
+        if (page_compact_run(frames[i],2,&compact_ops,&vm,&moved)) { run=frames[i]; }
+    }
+    unsigned relocated=0;
+    for (unsigned i=0;ok && i<TEST_PAGES;++i) {
+        uint64_t va=base+i*PAGE_SIZE;
+        struct user_translation translation;
+        ok=user_vm_lookup(&vm,va,&translation) && translation.kind==USER_PAGE_RW &&
+           *(const uint64_t *)(uintptr_t)translation.physical==va;
+        if (ok && translation.physical!=frames[i]) { ++relocated; }
+    }
+    bool clean=!run || page_free_run(run,2);
+    clean=user_vm_destroy(&vm,false) && clean;
+    clean=kfree(root) && clean;
+    return ok && run && moved && relocated==moved && clean;
 }
 static int64_t events_call(struct process *p,uint64_t output,uint64_t bytes,uint64_t after)
 {
@@ -4141,8 +4261,14 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
     /* Lazy file pages, demand-zero and stack growth handle translation faults. */
     unsigned translation=f->esr&0x5bf;
     if (data_abort && user_mmap_address(f->far) &&
-        ((translation>=5 && translation<=7) || (f->esr&0x7ff)==0x4f) &&
-        general_fault(p,page,(f->esr&0x40)!=0)) { return true; }
+        ((translation>=5 && translation<=7) || (f->esr&0x7ff)==0x4f)) {
+        enum user_vm_fault_result result=general_fault(p,page,(f->esr&0x40)!=0,true);
+        if (result==USER_VM_FAULT_OK) { return true; }
+        if (result==USER_VM_FAULT_NO_PAGES) {
+            (void)stop_for_oom(p);
+            return schedule(f,false);
+        }
+    }
     if (data_abort && (translation==6 || translation==7) &&
         !user_mmu_lookup(&p->tables,f->far,&existing)) {
         /* A pre-indexed push can fault before SP writeback. Allow its
@@ -4411,7 +4537,7 @@ void process_info(void)
     console_write(" loads=");console_u64(fp_loads);console_write(" (worker slices save per slice)\n");
     for (unsigned i=0;i<total;++i) {
         const struct process_report *p=&reports[i];if (p->status==UNUSED) { continue; }console_write("process=");console_u64(i);console_write(" path=");console_write(p->path);
-        console_write(" state=");console_write(p->status==EXITED ? "exited" : p->status==FAULTED ? "faulted" : p->status==TIMED_OUT ? "timeout" : p->status==CANCELLED ? "cancelled" : "not-run");
+        console_write(" state=");console_write(p->status==EXITED ? "exited" : p->status==FAULTED ? "faulted" : p->status==TIMED_OUT ? "timeout" : p->status==CANCELLED ? "cancelled" : p->status==OOM_KILLED ? "oom" : "not-run");
         console_write(" code=");console_u64((unsigned)p->code);console_write(" syscalls=");console_u64(p->calls);console_write(" dispatches=");console_u64(p->dispatches);
         console_write(" sleeps=");console_u64(p->sleeps);console_write(" wakes=");console_u64(p->wakes);
         console_write(" input_lines=");console_u64(p->lines);

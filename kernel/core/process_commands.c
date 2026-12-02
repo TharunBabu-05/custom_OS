@@ -144,6 +144,12 @@ bool process_command(const char *line)
     if (same(verb,"svc")) { service_command(p);return true; }
     if (same(verb,"proclimits")) { capacity_command(p);return true; }
     if (same(verb,"procbudget")) { page_budget_command(p);return true; }
+    if (same(verb,"oominfo")) {
+        space(&p);
+        if (*p) { console_write("Usage: oominfo\n"); }
+        else { process_oom_info(); }
+        return true;
+    }
     if (same(verb,"asidinfo")) {
         space(&p);
         if (*p) { console_write("Usage: asidinfo\n"); }

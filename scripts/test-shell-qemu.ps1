@@ -5,7 +5,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
       [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
-      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets,[switch]$PageMagazines,[switch]$KernelHeapVM,[switch]$GeneralMappings)
+      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets,[switch]$PageMagazines,[switch]$KernelHeapVM,[switch]$GeneralMappings,[switch]$OomRecovery)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -26,11 +26,11 @@ function Range-Hash([string]$Path,[long]$Offset,[long]$Length) {
         $null=$sha.TransformFinalBlock((New-Object byte[] 0),0,0);return [Convert]::ToBase64String($sha.Hash)
     } finally { $f.Dispose();$sha.Dispose() }
 }
-function Session([string]$Disk,[string]$Name,[string]$Cpu,[string]$Virt,[object[]]$Actions,[string[]]$Expected,[int]$Restores,[string]$BootArgs,[bool]$FastClock,[bool]$ReadOnlyVirtio,[bool]$Poweroff,[int]$Smp=1,[bool]$SerialBreak=$false,[int]$CharacterDelayMs=6) {
+function Session([string]$Disk,[string]$Name,[string]$Cpu,[string]$Virt,[object[]]$Actions,[string[]]$Expected,[int]$Restores,[string]$BootArgs,[bool]$FastClock,[bool]$ReadOnlyVirtio,[bool]$Poweroff,[int]$Smp=1,[bool]$SerialBreak=$false,[int]$CharacterDelayMs=6,[int]$MemoryMiB=128) {
     $si=New-Object Diagnostics.ProcessStartInfo
     $si.FileName=$QemuExe
     $serial=if ($SerialBreak) { 'mon:stdio' } else { 'stdio' }
-    $si.Arguments="-machine virt-9.2,virtualization=$Virt,secure=off -cpu $Cpu -accel tcg -smp $Smp -m 128 -display none -monitor none -serial $serial -net none -kernel `"$kernel`""
+    $si.Arguments="-machine virt-9.2,virtualization=$Virt,secure=off -cpu $Cpu -accel tcg -smp $Smp -m $MemoryMiB -display none -monitor none -serial $serial -net none -kernel `"$kernel`""
     if ($ReadOnlyVirtio) {
         $si.Arguments+=" -global virtio-mmio.force-legacy=false -drive file=`"$Disk`",if=none,format=raw,readonly=on,id=shelldisk -device virtio-blk-device,drive=shelldisk"
     } else {
@@ -1495,6 +1495,40 @@ if ($ProcessCapacity) {
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     }
     if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Delivery changed' }
+    return
+}
+if ($OomRecovery) {
+    foreach ($case in @(@('wb-user','cortex-a76','on',$false),@('nc','cortex-a53','off',$false),
+                       @('wb-user','cortex-a76','on',$true))) {
+        $profile,$cpu,$virt,$multi=$case
+        $suffix=if ($multi) { '-smp' } else { '' }
+        $name="oom-recovery-$profile$suffix"
+        $commands=@('storageinit','mmuinit','irqinit','timerstart','meminfo','compacttest',
+            'compactrun 0x42e00000 1','pagefree 0')
+        if ($multi) { $commands+=@('smpstart','smpirq on','appsmpshell') }
+        else { $commands+='appshell' }
+        $commands+=@(@{Text='run -t 25 /boot/OOMCHK.ELF';Delay=8500},
+            @{Text='run -t 25 /boot/OOMCHK.ELF alone';Delay=8500},'run /boot/HELLO.ELF','exit')
+        if ($multi) { $commands+=@('smpirq off','smpstop') }
+        $commands+=@('meminfo','oominfo','procbudget','timerobjects','fileinfo','storagetest','pwd','halt')
+        $expected=@(
+            'PASS: compaction moved private mappings and reserved a contiguous run.',
+            'Compacted moved=0 slot=0 physical=0x0000000042e00000 bytes=4096','Freed slot=0',
+            'PASS: physical pressure reaped the largest child, retried the fault and preserved the smaller child.',
+            'child exit=137','Hello from an OurOS EL0 application.',
+            'OOM requests=2 victims=1 unresolved=1','Foreground pages used=0 limit=0',
+            'Timer objects: 0/64','Open files: 0/16','PASS: read-only storage')
+        if ($multi) { $expected+=@('Secondary CPUs online=3','Multicore EL0 workers=3','Secondary CPU stacks released.') }
+        Session $source $name $cpu $virt $commands $expected 1 "ouros.cache=$profile" $false $true $false 4 $false 6 48
+        $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+        $counters=[regex]::Match($log,'OOM requests=2 victims=1 unresolved=1 reclaimed_pages=(\d+) last_pid=(\d+) last_score=(\d+)')
+        if (!$counters.Success -or [long]$counters.Groups[1].Value -lt 3000) { throw "$name missing reclaimed backing" }
+        if ([regex]::Matches($log,'(?m)^child exit=0\r?$').Count -ne 2 -or
+            [regex]::Matches($log,'(?m)^child exit=137\r?$').Count -ne 1) { throw "$name incorrect process exits" }
+        $rows=[regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
+        if ($rows.Count -ne 2 -or $rows[0].Value -cne $rows[1].Value) { throw "$name held pages after exit" }
+    }
+    if ((Get-FileHash -LiteralPath $source).Hash -cne $original) { throw 'Delivery changed' }
     return
 }
 if ($GeneralMappings) {

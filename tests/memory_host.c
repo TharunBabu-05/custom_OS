@@ -315,6 +315,44 @@ static void run_cases(void)
     assert(page_alloc_aligned(3,4,&aligned) && aligned==0x40000 && page_free_run(aligned,3));
     puts("PASS: aligned runs skip holes and occupied pages; whole-run release is atomic across bitmap words.");
 }
+struct compact_fixture { uint64_t first,second;unsigned moves; };
+static bool compact_movable(void *context,uint64_t physical)
+{
+    const struct compact_fixture *fixture=context;
+    return physical==fixture->first || physical==fixture->second;
+}
+static void compact_relocate(void *context,uint64_t source,uint64_t destination)
+{
+    struct compact_fixture *fixture=context;
+    if (fixture->first==source) { fixture->first=destination; }
+    else { assert(fixture->second==source);fixture->second=destination; }
+    ++fixture->moves;
+}
+static void compaction_cases(void)
+{
+    const uint64_t base=0x1000,end=base+4*PAGE_SIZE;
+    struct memory_map map={.ram={{base,6*PAGE_SIZE}},.ram_count=1};
+    const struct page_move_ops ops={compact_movable,compact_relocate};
+    unsigned moved=99;
+    uint64_t span;
+    assert(INIT(&map) && page_alloc_run(6,&span) && span==base);
+    assert(page_free(base+PAGE_SIZE) && page_free(base+3*PAGE_SIZE) && page_free(end));
+    struct compact_fixture parts={base,base+2*PAGE_SIZE,0};
+    assert(!page_alloc_window(4,1,0,(struct memory_range){base,4*PAGE_SIZE},&span));
+    assert(!page_compact_run(base,4,&ops,&parts,&moved));
+    assert(moved==99 && !parts.moves && pages_stats().free_pages==3);
+    assert(!page_compact_run(base,6,&ops,&parts,&moved));
+    assert(!parts.moves);
+    assert(page_free(end+PAGE_SIZE));
+    struct compact_fixture pinned=parts;
+    pinned.second=0;
+    assert(!page_compact_run(base,4,&ops,&pinned,&moved) && !pinned.moves);
+    assert(page_compact_run(base,4,&ops,&parts,&moved) && moved==2 && parts.moves==2);
+    assert(parts.first>=end && parts.second>=end && parts.first!=parts.second);
+    assert(page_free(parts.first) && page_free(parts.second) && page_free_run(base,4));
+    assert(pages_stats().free_pages==6 && pages_stats().allocated_pages==0);
+    puts("PASS: compaction handles fragmentation, rejects pinned pages and rolls back partial reservations.");
+}
 static void window_cases(void)
 {
     struct memory_map map={0};
@@ -519,7 +557,7 @@ int main(int argc,char **argv)
 {
     memory_helpers();
     parser_cases();allocator_cases();workspace_cases();cache_pool_cases();run_cases();window_cases();guarded_cases();
-    buddy_cases();allocator_benchmark();
+    buddy_cases();compaction_cases();allocator_benchmark();
     for (int i=1;i<argc;++i) { real_dtb(argv[i]); }
     return 0;
 }
