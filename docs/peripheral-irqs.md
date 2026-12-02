@@ -83,6 +83,27 @@ Host tests model missing and stuck acknowledgements. Live RP1 MSI-X,
 GEM interrupts and worker consumption of the completion rings remain
 separate milestones.
 
+## RP1 MSI doorbell window
+
+`rp1msiinfo` reports whether the doorbell has an exact inbound BAR, an
+overlapping decode, or an unused extended BAR. A BAR must have all four
+address and remap registers clear to qualify as unused. The scan includes
+the bridge's built-in MSI decoder. [BCM2712 bridge register reference](https://raw.githubusercontent.com/raspberrypi/linux/rpi-6.12.y/drivers/pci/controller/pcie-brcmstb.c)
+
+The opt-in `rp1msiinfo window` test requires the DT doorbell range, a
+verified live DMA window and a directly attached RP1 with both MSI modes
+disabled. It claims the bridge for the duration of the test, verifies a
+temporary 4 KiB mapping, disables its PCI decode and restores the four
+registers. If rollback cannot be verified, the claim stays held until
+reboot. The test verifies the register values. Actual interrupt delivery
+requires MSI-X vector setup and a device interrupt source.
+
+Host tests cover conflicting windows, MSI ownership, active DMA BAR
+preservation and failure at every write. QEMU verifies that the monitor
+commands refuse on virt. The existing [Pi capture](../proofs/pi5-rp1-gpio-2026-11-22.txt)
+shows an unnumbered secondary bus, which prevents the window test from
+passing preflight on that firmware setup.
+
 ## Verify on the Raspberry Pi 5
 
 Apply the boot package to the existing header-UART installation with the

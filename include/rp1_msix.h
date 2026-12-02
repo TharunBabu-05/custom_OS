@@ -2,10 +2,15 @@
 #define OS_RP1_MSIX_H
 #include "usb.h"
 
+#define RP1_MIP_CPU 0x1000130000ULL
+#define RP1_MIP_DOORBELL 0xfffffff000ULL
+#define RP1_MIP_PAGE_BYTES 0x1000u
+
 struct rp1_msix {
     uint64_t table_bus,pba_bus,peripheral_bus;
     uint16_t control,entries;
     uint8_t capability,bus;
+    bool msi_enabled;
 };
 struct rp1_pci_header { uint32_t link,buses,header; };
 enum rp1_pci_result {
@@ -17,6 +22,11 @@ bool rp1_pci_description(const void *,size_t);
 enum rp1_pci_result rp1_msix_read(const struct xhci_observer *,rp1_pci_write,
                                   struct rp1_pci_header *,struct rp1_msix *);
 bool rp1_pci_cpu_address(const struct xhci_observer *,uint64_t bus,uint32_t bytes,uint64_t *cpu);
-enum rp1_mip_aperture { RP1_MIP_UNAVAILABLE, RP1_MIP_UNMAPPED, RP1_MIP_MAPPED };
-enum rp1_mip_aperture rp1_mip_aperture_read(const struct xhci_observer *);
+enum rp1_mip_aperture { RP1_MIP_UNAVAILABLE, RP1_MIP_UNMAPPED, RP1_MIP_MAPPED, RP1_MIP_CONFLICT };
+struct rp1_mip_window { unsigned mapped_bar,vacant_bar; };
+enum rp1_mip_aperture rp1_mip_aperture_read(const struct xhci_observer *,struct rp1_mip_window *);
+enum rp1_mip_test_result { RP1_MIP_TEST_OK, RP1_MIP_TEST_REFUSED, RP1_MIP_TEST_SETUP, RP1_MIP_TEST_RESTORE };
+/* Briefly map and restore a vacant extended inbound BAR. Caller owns the bridge. */
+enum rp1_mip_test_result rp1_mip_aperture_test(const struct xhci_observer *,rp1_pci_write,
+                                               const struct rp1_msix *,unsigned *bar);
 #endif

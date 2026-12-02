@@ -3,7 +3,9 @@
 
 enum {
     CONFIG_DATA=0x8000, CONFIG_INDEX=0x9000, LINK_STATUS=0x4068,
-    OUTBOUND_COUNT=4, INBOUND_COUNT=10, RP1_BAR0_BYTES=0x4000
+    BRIDGE_MSI_LO=0x4044, BRIDGE_MSI_HI=0x4048,
+    OUTBOUND_COUNT=4, INBOUND_COUNT=10, EXTENDED_BAR_FIRST=4, RP1_BAR0_BYTES=0x4000,
+    INBOUND_SIZE_MASK=31, INBOUND_4K=28, REMAP_ENABLE=1, MSIX_ENABLE=1u<<15
 };
 
 bool rp1_pci_description(const void *dtb,size_t bytes)
@@ -26,10 +28,10 @@ static bool read(const struct xhci_observer *io,uint32_t offset,uint32_t *value)
            io->read32(io->context,offset,value) && *value!=UINT32_MAX;
 }
 
-static bool select_config(const struct xhci_observer *io,rp1_pci_write write,uint32_t index)
+static bool write_verify(const struct xhci_observer *io,rp1_pci_write write,unsigned offset,uint32_t value)
 {
     uint32_t observed;
-    return write(io->context,CONFIG_INDEX,index) && read(io,CONFIG_INDEX,&observed) && observed==index;
+    return write(io->context,offset,value) && read(io,offset,&observed) && observed==value;
 }
 
 static bool capability(const struct xhci_observer *io,struct rp1_msix *out)
@@ -43,6 +45,7 @@ static bool capability(const struct xhci_observer *io,struct rp1_msix *out)
         visited|=1ULL<<(offset/4);
         uint32_t header;
         if (!read(io,CONFIG_DATA+offset,&header)) { return false; }
+        if ((header&255)==5 && (header&(1u<<16))) { out->msi_enabled=true; }
         if ((header&255)==0x11) {
             uint32_t table,pba;
             if (offset>0xf4 || out->capability ||
@@ -82,11 +85,12 @@ enum rp1_pci_result rp1_msix_read(const struct xhci_observer *io,rp1_pci_write w
 
     struct rp1_msix result={.bus=secondary};
     enum rp1_pci_result status=RP1_PCI_SELECTOR;
-    if (select_config(io,write,(uint32_t)result.bus<<20)) {
+    if (write_verify(io,write,CONFIG_INDEX,(uint32_t)result.bus<<20)) {
         status=RP1_PCI_ENDPOINT;
-        uint32_t id,command,bar0,bar1;
+        uint32_t id,command,header,bar0,bar1;
         if (read(io,CONFIG_DATA,&id) && id==0x00011de4 &&
             read(io,CONFIG_DATA+4,&command) && (command&0x00100002)==0x00100002 &&
+            read(io,CONFIG_DATA+0x0c,&header) && !(header&0x00ff0000) &&
             read(io,CONFIG_DATA+0x10,&bar0) && !(bar0&7) &&
             read(io,CONFIG_DATA+0x14,&bar1) && !(bar1&7)) {
             result.table_bus=result.pba_bus=bar0&~15u;
@@ -94,7 +98,7 @@ enum rp1_pci_result rp1_msix_read(const struct xhci_observer *io,rp1_pci_write w
             status=capability(io,&result) ? RP1_PCI_OK : RP1_PCI_CAPABILITY;
         }
     }
-    if (!select_config(io,write,selector)) { return RP1_PCI_RESTORE; }
+    if (!write_verify(io,write,CONFIG_INDEX,selector)) { return RP1_PCI_RESTORE; }
     if (status==RP1_PCI_OK) { *out=result; }
     return status;
 }
@@ -123,26 +127,69 @@ bool rp1_pci_cpu_address(const struct xhci_observer *io,uint64_t bus,uint32_t by
     return found;
 }
 
-enum rp1_mip_aperture rp1_mip_aperture_read(const struct xhci_observer *io)
+static unsigned bar_offset(unsigned bar)
+{ return bar<EXTENDED_BAR_FIRST ? 0x402c+8*(bar-1) : 0x40d4+8*(bar-EXTENDED_BAR_FIRST); }
+
+static unsigned remap_offset(unsigned bar)
+{ return bar<EXTENDED_BAR_FIRST ? 0x40ac+8*(bar-1) : 0x410c+8*(bar-EXTENDED_BAR_FIRST); }
+
+enum rp1_mip_aperture rp1_mip_aperture_read(const struct xhci_observer *io,struct rp1_mip_window *out)
 {
-    const uint64_t doorbell=0xfffffff000ULL;
-    bool covers=false,exact=false;
-    for (unsigned i=0;i<INBOUND_COUNT;++i) {
-        unsigned bar=i<3 ? 0x402c+8*i : 0x40d4+8*(i-3);
-        unsigned remap=i<3 ? 0x40ac+8*i : 0x410c+8*(i-3);
+    struct rp1_mip_window window={0};
+    uint32_t msi_low,msi_high;
+    if (!read(io,BRIDGE_MSI_LO,&msi_low) || !read(io,BRIDGE_MSI_HI,&msi_high)) { return RP1_MIP_UNAVAILABLE; }
+    uint64_t msi_page=(uint64_t)msi_high<<32|(msi_low&~(RP1_MIP_PAGE_BYTES-1));
+    unsigned overlaps=(msi_low&1) && msi_page==RP1_MIP_DOORBELL;
+    for (unsigned i=1;i<=INBOUND_COUNT;++i) {
+        unsigned bar=bar_offset(i),remap=remap_offset(i);
         uint32_t low,high,cpu_low,cpu_high;
         if (!read(io,bar,&low) || !read(io,bar+4,&high) ||
             !read(io,remap,&cpu_low) || !read(io,remap+4,&cpu_high)) { return RP1_MIP_UNAVAILABLE; }
-        unsigned size=low&31;
-        if (!size || !(cpu_low&1)) { continue; }
-        uint64_t bus=(uint64_t)high<<32|(low&~31u);
-        unsigned shift=size>=28 ? size-16 : size+15;
-        if (size>21 && size<28) { return RP1_MIP_UNAVAILABLE; }
-        if (doorbell<bus || doorbell-bus>=(1ULL<<shift)) { continue; }
-        if (covers) { return RP1_MIP_UNAVAILABLE; }
-        covers=true;
-        exact=size==28 && bus==doorbell && ((uint64_t)cpu_high<<32|cpu_low)==0x1000130001ULL;
+        unsigned size=low&INBOUND_SIZE_MASK;
+        if (!size) {
+            if (!(low|high|cpu_low|cpu_high) && i>=EXTENDED_BAR_FIRST && !window.vacant_bar) { window.vacant_bar=i; }
+            continue;
+        }
+        if (size>21 && size<INBOUND_4K) { return RP1_MIP_UNAVAILABLE; }
+        uint64_t bus=(uint64_t)high<<32|(low&~(uint32_t)INBOUND_SIZE_MASK);
+        uint64_t bytes=1ULL<<(size>=INBOUND_4K ? size-16 : size+15);
+        if (bus&(bytes-1)) { return RP1_MIP_UNAVAILABLE; }
+        if (RP1_MIP_DOORBELL<bus || RP1_MIP_DOORBELL-bus>=bytes) { continue; }
+        ++overlaps;
+        uint64_t target=(uint64_t)cpu_high<<32|cpu_low;
+        if (bytes==RP1_MIP_PAGE_BYTES && target==(RP1_MIP_CPU|REMAP_ENABLE)) { window.mapped_bar=i; }
     }
-    if (exact) { return RP1_MIP_MAPPED; }
-    return covers ? RP1_MIP_UNAVAILABLE : RP1_MIP_UNMAPPED;
+    enum rp1_mip_aperture result=RP1_MIP_UNMAPPED;
+    if (overlaps) {
+        result=overlaps==1 && window.mapped_bar ? RP1_MIP_MAPPED : RP1_MIP_CONFLICT;
+        window.vacant_bar=0;
+        if (result==RP1_MIP_CONFLICT) { window.mapped_bar=0; }
+    }
+    if (out) { *out=window; }
+    return result;
+}
+
+enum rp1_mip_test_result rp1_mip_aperture_test(const struct xhci_observer *io,rp1_pci_write write,
+                                               const struct rp1_msix *endpoint,unsigned *bar)
+{
+    struct rp1_mip_window window;
+    if (!write || !endpoint || !endpoint->capability || !bar || endpoint->msi_enabled ||
+        (endpoint->control&MSIX_ENABLE) || rp1_mip_aperture_read(io,&window)!=RP1_MIP_UNMAPPED ||
+        !window.vacant_bar) { return RP1_MIP_TEST_REFUSED; }
+    *bar=window.vacant_bar;
+    unsigned config=bar_offset(*bar),remap=remap_offset(*bar);
+    /* The vacant entry starts at zero. Publish PCI decoding after the target is verified. */
+    bool mapped=write_verify(io,write,config+4,RP1_MIP_DOORBELL>>32) &&
+        write_verify(io,write,remap+4,RP1_MIP_CPU>>32) &&
+        write_verify(io,write,remap,(uint32_t)RP1_MIP_CPU|REMAP_ENABLE) &&
+        write_verify(io,write,config,(uint32_t)RP1_MIP_DOORBELL|INBOUND_4K) &&
+        rp1_mip_aperture_read(io,&window)==RP1_MIP_MAPPED && window.mapped_bar==*bar;
+
+    /* A failed write can still reach the bridge. Verify decoding is off before clearing the target. */
+    if (!write_verify(io,write,config,0)) { return RP1_MIP_TEST_RESTORE; }
+    bool restored=write_verify(io,write,remap,0);
+    restored&=write_verify(io,write,remap+4,0);
+    restored&=write_verify(io,write,config+4,0);
+    if (!restored) { return RP1_MIP_TEST_RESTORE; }
+    return mapped ? RP1_MIP_TEST_OK : RP1_MIP_TEST_SETUP;
 }
