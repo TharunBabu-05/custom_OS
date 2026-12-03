@@ -80,4 +80,5 @@ enum fs_result vfs_patch_open(const char *canonical,uint32_t size,uint32_t offse
 /* The serial monitor installer holds this while staging or publishing.
  * It must clear access before returning or entering EL0. */
 void vfs_package_edit(bool);
+void vfs_account_edit(bool);
 #endif

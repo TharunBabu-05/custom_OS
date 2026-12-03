@@ -1,5 +1,6 @@
 #include "udp_io.h"
 #include "net_wire.h"
+#include "ipv6.h"
 
 enum { PROBE_ROUNDS_MAX=4, PROBE_ATTEMPTS=3, PROBE_SEND_MS=4000, PROBE_REPLY_MS=1500, PROBE_TOTAL_MS=24000 };
 
@@ -33,9 +34,8 @@ static int report(int64_t error)
     else { uos_puts("UDP echo failed.\n"); }
     return 1;
 }
-static int echo(const struct uos_udp_peer *peer,const char *message)
+static int echo(int64_t h,const char *message)
 {
-    int64_t h=uos_udp_open(peer);
     if (h<0) { return report(h); }
     size_t bytes=uos_length(message);
     int64_t result=uos_udp_send((uint64_t)h,message,bytes);
@@ -230,7 +230,7 @@ static int loss(bool readiness)
 
 int app_main(void)
 {
-    int64_t argc=uos_argc();char name[24],port[8];
+    int64_t argc=uos_argc();char name[48],port[8];
     if (argc>=2 && uos_arg(1,name,sizeof(name))>0) {
         if (argc==2 && same(name,"model")) { return model(); }
         if (argc==2 && same(name,"loss")) { return loss(false); }
@@ -249,13 +249,18 @@ int app_main(void)
             }
         }
         struct uos_udp_peer peer={0};
-        if ((argc==3 || argc==4) && parse_ip(name,peer.ipv4) && uos_arg(2,port,sizeof(port))>0) {
+        struct uos_ipv6_peer peer6={0};
+        bool v6=ipv6_parse(name,peer6.address);
+        if ((argc==3 || argc==4) && (v6 || parse_ip(name,peer.ipv4)) && uos_arg(2,port,sizeof(port))>0) {
             const char *p=port;uint64_t value=decimal(&p,65535);
             if (value && value<=65535 && !*p) {
-                char message[UOS_UDP_MAX_BYTES+1]="OurOS UDP echo";
-                if (argc==3 || uos_arg(3,message,sizeof(message))>=0) { peer.port=(uint16_t)value;return echo(&peer,message); }
+                char message[APP_ARG_BYTES]="OurOS UDP echo";
+                if (argc==3 || uos_arg(3,message,sizeof(message))>=0) {
+                    peer.port=peer6.port=(uint16_t)value;
+                    return echo(v6 ? uos_ipv6_socket(UOS_IPV6_UDP_OPEN,&peer6) : uos_udp_open(&peer),message);
+                }
             }
         }
     }
-    uos_puts("Usage: UDPCHK <LAN IPv4> <UDP port> [message]\n       UDPCHK probe <LAN IPv4> <UDP port> <1..4>\n");return 2;
+    uos_puts("Usage: UDPCHK <IPv4 or IPv6> <UDP port> [message]\n       UDPCHK probe <LAN IPv4> <UDP port> <1..4>\n");return 2;
 }

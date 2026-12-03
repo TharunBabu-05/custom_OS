@@ -1,0 +1,132 @@
+#include "accounts.h"
+#include "http1.h"
+#include "ipv6.h"
+#include "net_wire.h"
+#include "sntp.h"
+#include "tcp.h"
+#include "udp.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+struct byte_stream { const char *input;char output[128];size_t used; };
+
+static int64_t transfer_in(void *ctx,void *out,size_t bytes)
+{
+    struct byte_stream *s=ctx;
+    size_t count=strlen(s->input);
+    if (count>bytes) { count=bytes; }
+    if (count>7) { count=7; }
+    memcpy(out,s->input,count);s->input+=count;return (int64_t)count;
+}
+
+static bool transfer_out(void *ctx,const void *data,size_t count)
+{
+    struct byte_stream *s=ctx;
+    if (count>sizeof(s->output)-s->used-1) { return false; }
+    memcpy(s->output+s->used,data,count);s->used+=count;s->output[s->used]=0;return true;
+}
+
+static void http_tests(void)
+{
+    struct byte_stream s={.input="HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\nf"};
+    struct http1_io io={.context=&s,.read=transfer_in,.write=transfer_out};
+    struct http1_message message;
+    assert(http1_headers(&io,&message,false)==1 && message.chunked && !message.close);
+    assert(http1_body(&io,&message,transfer_out,&s) && !strcmp(s.output,"abcde"));
+    assert(http1_headers(&io,&message,false)==1 && message.has_length && message.close);
+    assert(http1_body(&io,&message,transfer_out,&s) && !strcmp(s.output,"abcdef"));
+    s.input="HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n";
+    io.first=io.last=0;
+    assert(http1_headers(&io,&message,false)==-1);
+    s.input="HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nxy";
+    io.first=io.last=0;
+    assert(http1_headers(&io,&message,false)==1 && !http1_body(&io,&message,transfer_out,&s));
+    s.used=0;
+    assert(http1_chunk(&io,"xyz",3) && http1_chunk(&io,NULL,0) && !strcmp(s.output,"3\r\nxyz\r\n0\r\n\r\n"));
+}
+
+static void route_tests(void)
+{
+    struct ip_route_table table={0};
+    struct ip_route_entry route={.interface=1,.family=IP_ROUTE_V4,.metric=99};
+    const uint8_t address[4]={192,0,2,15};
+    assert(ip_route_set(&table,&route));
+    route.prefix=24;route.interface=2;route.metric=100;memcpy(route.network,address,4);
+    assert(ip_route_set(&table,&route));
+    route.interface=3;route.metric=50;route.expires=100;
+    assert(ip_route_set(&table,&route));
+    assert(ip_route_lookup(&table,IP_ROUTE_V4,address,50)->interface==3);
+    assert(ip_route_lookup(&table,IP_ROUTE_V4,address,100)->interface==2);
+    ip_route_remove_interface(&table,2);
+    assert(ip_route_lookup(&table,IP_ROUTE_V4,address,100)->interface==1);
+    uint8_t ip[16];
+    assert(ipv6_parse("2001:db8::1234",ip) && ip[0]==0x20 && ip[1]==1 && ip[14]==0x12 && ip[15]==0x34);
+    assert(ipv6_parse("::1",ip) && ip[0]==0 && ip[15]==1);
+    assert(!ipv6_parse("::1::2",ip) && !ipv6_parse("1:2:3:4:5:6:7:8::",ip));
+    assert(!ipv6_parse("2001:db8:Q::1",ip) && !ipv6_parse(":1",ip));
+}
+
+static void time_tests(void)
+{
+    const uint8_t nonce[8]={1,2,3,4,5,6,7,8};
+    uint8_t packet[SNTP_PACKET_BYTES];
+    assert(sntp_request(packet,nonce) && packet[0]==0x23 && !memcmp(packet+40,nonce,8));
+    packet[0]=0x24;packet[1]=2;memcpy(packet+24,nonce,8);
+    const uint64_t unix_seconds=2208988800ULL;
+    const uint32_t wire=(uint32_t)(unix_seconds+2208988800ULL);
+    net_put32(packet+32,wire);net_put32(packet+40,wire);
+    uint64_t time=0;
+    assert(sntp_reply(packet,sizeof(packet),nonce,&time) && time==unix_seconds);
+    packet[24]^=1;
+    assert(!sntp_reply(packet,sizeof(packet),nonce,&time));
+    packet[24]^=1;packet[0]=0xe4;
+    assert(!sntp_reply(packet,sizeof(packet),nonce,&time));
+}
+
+static enum block_result no_tcp_wire(void *unused,const struct tcp_packet *packet)
+{ (void)unused;(void)packet;assert(!"loopback TCP transmitted to the wire");return BLOCK_IO; }
+static enum block_result no_udp_wire(void *unused,const struct udp_packet *packet)
+{ (void)unused;(void)packet;assert(!"loopback UDP transmitted to the wire");return BLOCK_IO; }
+
+static void loopback_tests(bool v6)
+{
+    static const unsigned char mac[6]={2,0,0,0,0,1},ip[4]={192,0,2,2},mask[4]={255,255,255,0},secret[32]={1};
+    const struct uos_tcp_peer tcp4={{127,0,0,1},4000,0};
+    const struct uos_ipv6_peer tcp6={{[15]=1},4000,0};
+    assert(tcp_link_up(mac,ip,mask,secret));
+    assert(udp_link_up(mac,ip,mask));
+    tcp_enable_loopback();udp_enable_loopback();
+    int64_t listener=v6 ? tcp_listen6(2,4000) : tcp_listen(2,4000);
+    int64_t client=v6 ? tcp_open6(3,&tcp6,tcp6.address,tcp6.address,0) : tcp_open(3,&tcp4,0);
+    assert(listener>0 && client>0);
+    enum block_result (*step_tcp)(tcp_transmit,void *,uint64_t)=v6 ? tcp_service6 : tcp_service;
+    for (unsigned i=0;i<4;++i) { assert(step_tcp(no_tcp_wire,NULL,i)==BLOCK_OK); }
+    int64_t peer=tcp_accept(2,(uint64_t)listener);
+    assert(peer>0 && !tcp_status(3,(uint64_t)client));
+    assert(tcp_write(3,(uint64_t)client,"yes",3)==3 && step_tcp(no_tcp_wire,NULL,5)==BLOCK_OK);
+    char reply[4];
+    assert(tcp_read(2,(uint64_t)peer,reply,sizeof(reply))==3 && !memcmp(reply,"yes",3));
+    const struct uos_udp_peer udp4a={{127,0,0,1},5051,5050},udp4b={{127,0,0,1},5050,5051};
+    const struct uos_ipv6_peer udp6a={{[15]=1},5051,5050},udp6b={{[15]=1},5050,5051};
+    int64_t a=v6 ? udp_open6(4,&udp6a,udp6a.address,udp6a.address) : udp_open(4,&udp4a);
+    int64_t b=v6 ? udp_open6(5,&udp6b,udp6b.address,udp6b.address) : udp_open(5,&udp4b);
+    assert(a>0 && b>0 && udp_send(4,(uint64_t)a,"udp",3,0)==3);
+    enum block_result result=v6 ? udp_service6(no_udp_wire,NULL,1) : udp_service(no_udp_wire,NULL,1);
+    assert(result==BLOCK_OK && udp_recv(5,(uint64_t)b,reply,sizeof(reply))==3 && !memcmp(reply,"udp",3));
+    udp_link_down();tcp_link_down();
+}
+
+int main(void)
+{
+    http_tests();route_tests();time_tests();loopback_tests(false);loopback_tests(true);
+    static const unsigned char salt[16]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+    static const unsigned char expected[32]={0x67,0x68,0xe2,0x24,0x04,0x0c,0x6e,0xf0,0x1f,0x03,0x9f,0xa9,0x07,0xee,0x74,0x95,
+        0x6f,0xfe,0x12,0xc3,0xc3,0xd0,0x50,0xcd,0x57,0x47,0x9a,0xc5,0xb1,0x77,0x7c,0x89};
+    unsigned char digest[32];
+    assert(account_password_hash("fixture password",16,salt,digest) && !memcmp(digest,expected,sizeof(digest)));
+    assert(account_password_hash("wrong password",14,salt,digest) && memcmp(digest,expected,sizeof(digest)));
+    puts("PASS: route preference and expiry, dual-stack TCP/UDP loopback, HTTP framing, SNTP checks and PBKDF2-SHA256.");
+    return 0;
+}

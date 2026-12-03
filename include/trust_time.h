@@ -25,6 +25,7 @@ enum trust_result trust_check(const struct trust_store *,const unsigned char [32
 
 enum utc_result system_utc(struct utc_sample *);
 bool system_utc_set(uint64_t seconds,bool from_rtc);
+bool system_utc_set_network(uint64_t seconds);
 enum trust_result system_trust_check(const unsigned char [32],uint64_t not_before,uint64_t not_after);
 bool trust_time_command(const char *);
 #endif

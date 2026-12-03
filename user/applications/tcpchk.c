@@ -1,5 +1,6 @@
 #include "tcp_io.h"
 #include "sha256.h"
+#include "ipv6.h"
 
 enum { ECHO_BYTES=16384,ECHO_TIMEOUT_MS=24000,ECHO_STEP_MS=5000,CONNECT_MS=8000 };
 
@@ -147,20 +148,22 @@ static int model(void)
 }
 int app_main(void)
 {
-    char address[24],port[8],mode[8];int64_t argc=uos_argc();
+    char address[48],port[8],mode[8];int64_t argc=uos_argc();
     if (argc>=2 && uos_arg(1,address,sizeof(address))>0 && argc==2 && same(address,"model")) { return model(); }
     struct uos_tcp_peer peer={0};
+    struct uos_ipv6_peer peer6={0};
+    bool v6=argc>=2 && uos_arg(1,address,sizeof(address))>0 && ipv6_parse(address,peer6.address);
     bool half_close=argc==4 && uos_arg(3,mode,sizeof(mode))>0 && same(mode,"half");
-    if ((argc!=3 && !half_close) || uos_arg(1,address,sizeof(address))<=0 || !parse_ip(address,peer.ipv4) ||
+    if ((argc!=3 && !half_close) || (!v6 && (uos_arg(1,address,sizeof(address))<=0 || !parse_ip(address,peer.ipv4))) ||
         uos_arg(2,port,sizeof(port))<=0) {
-        uos_puts("Usage: TCPCHK <LAN IPv4> <TCP port> [half]\n");return 2;
+        uos_puts("Usage: TCPCHK <IPv4 or IPv6> <TCP port> [half]\n");return 2;
     }
     const char *p=port;unsigned value=number(&p,65535);
-    if (!value || value>65535 || *p) { return error(UOS_ERROR); }peer.port=(uint16_t)value;
+    if (!value || value>65535 || *p) { return error(UOS_ERROR); }peer.port=peer6.port=(uint16_t)value;
     struct uos_entry info;
     if (uos_stat("/boot/LARGE.BIN",&info) || info.bytes!=ECHO_BYTES) { uos_puts("TCPCHK requires a 16 KiB /boot/LARGE.BIN.\n");return 2; }
     int64_t file=uos_open("/boot/LARGE.BIN",UOS_READ);if (file<0) { return error(file); }
-    int64_t h=uos_tcp_open(&peer),r=h;
+    int64_t h=v6 ? uos_ipv6_socket(UOS_IPV6_TCP_OPEN,&peer6) : uos_tcp_open(&peer),r=h;
     if (h>0) {
         int64_t limit=uos_time_ms()+ECHO_TIMEOUT_MS;
         r=tcp_wait_connected((uint64_t)h,step_deadline(limit,CONNECT_MS));

@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param([ValidateSet('debug','header')][string]$Console = 'debug',[ValidateSet(1,2,3,4,5,6)][int]$DataVersion=4,[string]$DataBackup,
       [string[]]$Repository,[switch]$SpareRecoveryTest,[switch]$WriteBack,[switch]$Uncached,[switch]$KeepBuildFiles,[switch]$BuildOnly,
-      [ValidateRange(2,64)][int]$DataSizeGiB=2,[switch]$CompressBootAssets)
+      [ValidateRange(2,64)][int]$DataSizeGiB=2,[switch]$CompressBootAssets,[string[]]$TestBootFile)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/rpi5-profile.ps1"
 . "$PSScriptRoot/disk-image-backups.ps1"
@@ -65,6 +65,14 @@ foreach ($library in @('LIBC.SO','LD-OUROS.SO')) {
 }
 Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'user/shell') -File -Filter '*.OSH' |
     Copy-Item -Destination $files
+foreach ($file in $TestBootFile) {
+    if (!$BuildOnly) { throw 'TestBootFile requires BuildOnly' }
+    $source=Get-Item -LiteralPath $file -ErrorAction Stop
+    if ($source.PSIsContainer -or $source.Name -cnotmatch '^QTEST[A-Z0-9]{1,3}\.(DER|BIN)$') {
+        throw "Invalid test boot fixture name $($source.Name)"
+    }
+    Copy-Item -LiteralPath $source.FullName -Destination $files
+}
 # Explicit 8.3 names avoid dependence on a custom long-filename implementation.
 $map=[ordered]@{'OUROS.IMG'='ouros-rpi5.img';'PI5.DTB'='bcm2712-rpi-5-b.dtb';
     'COPYING.TXT'='COPYING.linux';'LICENSE.TXT'='LICENCE.broadcom';'OUROSLIC.TXT'='OUROSLIC.TXT'}

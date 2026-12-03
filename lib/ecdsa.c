@@ -1,5 +1,6 @@
 #include "ecdsa.h"
 #include "p256.h"
+#include "crypto.h"
 #include <stdint.h>
 
 struct scalar { uint32_t v[8]; };
@@ -80,4 +81,36 @@ bool ecdsa_p256_verify(const unsigned char key[64],const unsigned char hash[32],
     uint32_t different=0;
     for (unsigned i=0;i<8;++i) { different|=x.v[i]^rr.v[i]; }
     return different==0;
+}
+
+static unsigned der_scalar(unsigned char *out,const unsigned char value[32])
+{
+    unsigned first=0;
+    while (first<31 && !value[first]) { ++first; }
+    unsigned pad=value[first]>>7;
+    out[0]=2;out[1]=(unsigned char)(32-first+pad);
+    if (pad) { out[2]=0; }
+    for (unsigned i=first;i<32;++i) { out[2+pad+i-first]=value[i]; }
+    return (unsigned)out[1]+2;
+}
+
+size_t ecdsa_p256_sign(const unsigned char key[32],const unsigned char nonce[32],
+                      const unsigned char hash[32],unsigned char der[72])
+{
+    if (!hash || !der || !p256_scalar_valid(key) || !p256_scalar_valid(nonce)) { return 0; }
+    unsigned char point[64],r_bytes[32],s_bytes[32];
+    p256_generator(point);
+    if (!p256_multiply(nonce,point,point)) { return 0; }
+    struct scalar r=decode(point),k=decode(nonce),d=decode(key),z=decode(hash);
+    r=reduce(&r);z=reduce(&z);
+    struct scalar rd=multiply(&r,&d),sum=add(&z,&rd),inverse=invert(&k),s=multiply(&inverse,&sum);
+    encode(&r,r_bytes);encode(&s,s_bytes);
+    size_t size=0;
+    if (p256_scalar_valid(r_bytes) && p256_scalar_valid(s_bytes)) {
+        der[0]=0x30;size=der_scalar(der+2,r_bytes);size+=der_scalar(der+2+size,s_bytes);
+        der[1]=(unsigned char)size;size+=2;
+    }
+    crypto_wipe(&d,sizeof(d));crypto_wipe(&k,sizeof(k));crypto_wipe(&rd,sizeof(rd));
+    crypto_wipe(&sum,sizeof(sum));crypto_wipe(&inverse,sizeof(inverse));crypto_wipe(&s,sizeof(s));
+    crypto_wipe(s_bytes,sizeof(s_bytes));crypto_wipe(point,sizeof(point));return size;
 }

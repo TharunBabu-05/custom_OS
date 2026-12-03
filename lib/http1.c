@@ -1,0 +1,178 @@
+#include "http1.h"
+
+static size_t length(const char *s) { size_t n=0;while (s[n]) { ++n; }return n; }
+static unsigned char lower(unsigned char c) { return c>='A' && c<='Z' ? (unsigned char)(c+32) : c; }
+static bool same(const char *a,const char *b)
+{
+    while (*a && lower((unsigned char)*a)==lower((unsigned char)*b)) { ++a;++b; }
+    return !*a && !*b;
+}
+static bool starts(const char *a,const char *b)
+{ while (*b) { if (*a++!=*b++) { return false; } }return true; }
+static int fill(struct http1_io *io)
+{
+    if (io->first<io->last) { return 1; }
+    int64_t n=io->read(io->context,io->buffer,sizeof(io->buffer));
+    if (n<=0) { return n<0 ? -1 : 0; }
+    if ((uint64_t)n>sizeof(io->buffer)) { return -1; }
+    io->first=0;io->last=(size_t)n;return 1;
+}
+static int next(struct http1_io *io)
+{ int ready=fill(io);return ready>0 ? io->buffer[io->first++] : ready-1; }
+static int line(struct http1_io *io,char *out,size_t cap)
+{
+    size_t n=0;
+    for (;;) {
+        int c=next(io);
+        if (c=='\r' && next(io)=='\n') { out[n]=0;return (int)n; }
+        if (c<0) { return c==-1 && !n ? -2 : -1; }
+        if ((c<32 && c!='\t') || c>=127 || n+1>=cap) { return -1; }
+        out[n++]=(char)c;
+    }
+}
+static bool valid_path(const char *path)
+{
+    if (*path!='/' || !path[1] || length(path)>=HTTP1_PATH_MAX) { return false; }
+    for (const char *p=path;*p;++p) {
+        char c=*p;
+        if (!(c=='/' || c=='.' || c=='_' || c=='-' || (c>='a' && c<='z') ||
+            (c>='A' && c<='Z') || (c>='0' && c<='9'))) { return false; }
+    }
+    return true;
+}
+static bool digits(const char *s,unsigned radix,size_t *value)
+{
+    if (!*s) { return false; }
+    size_t n=0;
+    for (;*s;++s) {
+        unsigned char c=lower((unsigned char)*s);
+        unsigned digit=c>='a' && c<='f' ? (unsigned)(c-'a'+10) : (unsigned)(c-'0');
+        if (digit>=radix || n>(HTTP1_BODY_MAX-digit)/radix) { return false; }
+        n=n*radix+digit;
+    }
+    *value=n;return true;
+}
+static bool split_header(char *line,char **value)
+{
+    char *p=line;
+    for (;*p && *p!=':';++p) {
+        unsigned char c=lower((unsigned char)*p);
+        if (c!='-' && !(c>='a' && c<='z') && !(c>='0' && c<='9')) { return false; }
+    }
+    if (p==line || !*p) { return false; }
+    *p++=0;
+    while (*p==' ' || *p=='\t') { ++p; }
+    *value=p;
+    char *end=p+length(p);
+    while (end>p && (end[-1]==' ' || end[-1]=='\t')) { *--end=0; }
+    return true;
+}
+static bool valid_host(const char *s)
+{
+    if (!*s || length(s)>253) { return false; }
+    for (;*s;++s) {
+        unsigned char c=lower((unsigned char)*s);
+        if (c!='.' && c!='-' && c!=':' && !(c>='a' && c<='z') && !(c>='0' && c<='9')) { return false; }
+    }
+    return true;
+}
+int http1_headers(struct http1_io *io,struct http1_message *out,bool request)
+{
+    char text[512];
+    *out=(struct http1_message){0};
+    int n=line(io,text,sizeof(text));
+    if (n<0) { return n==-2 ? 0 : -1; }
+    if (request) {
+        if (!starts(text,"GET ")) { return -1; }
+        char *path=text+4,*end=path;
+        while (*end && *end!=' ') { ++end; }
+        if (!*end || !starts(end+1,"HTTP/1.1") || end[9]) { return -1; }
+        *end=0;
+        if (!valid_path(path)) { return -1; }
+        for (size_t i=0;i<=(size_t)(end-path);++i) { out->path[i]=path[i]; }
+    } else {
+        if (n<13 || !starts(text,"HTTP/1.1 ") || text[12]!=' ') { return -1; }
+        for (unsigned i=9;i<12;++i) {
+            if (text[i]<'0' || text[i]>'9') { return -1; }
+            out->status=10*out->status+(unsigned)(text[i]-'0');
+        }
+    }
+    bool host=false,connection=false;
+    for (unsigned i=0;i<32;++i) {
+        n=line(io,text,sizeof(text));
+        if (n<0) { return -1; }
+        if (!n) {
+            if (out->chunked && out->has_length) { return -1; }
+            if (request ? !host || out->chunked || out->length : !out->chunked && !out->has_length) { return -1; }
+            return 1;
+        }
+        char *value;
+        if (!split_header(text,&value)) { return -1; }
+        if (same(text,"Content-Length")) {
+            if (out->has_length || !digits(value,10,&out->length)) { return -1; }
+            out->has_length=true;
+        } else if (same(text,"Transfer-Encoding")) {
+            if (out->chunked || !same(value,"chunked")) { return -1; }
+            out->chunked=true;
+        } else if (same(text,"Connection")) {
+            if (connection || (!same(value,"close") && !same(value,"keep-alive"))) { return -1; }
+            connection=true;out->close=same(value,"close");
+        } else if (same(text,"Host")) {
+            if (host || !valid_host(value)) { return -1; }
+            host=true;
+        }
+    }
+    return -1;
+}
+
+static bool stream_body(struct http1_io *io,size_t bytes,bool (*write)(void *,const void *,size_t),void *context)
+{
+    while (bytes) {
+        if (fill(io)<=0) { return false; }
+        size_t count=io->last-io->first;
+        if (count>bytes) { count=bytes; }
+        if (!write(context,io->buffer+io->first,count)) { return false; }
+        bytes-=count;io->first+=count;
+    }
+    return true;
+}
+
+bool http1_body(struct http1_io *io,const struct http1_message *msg,bool (*emit)(void *,const void *,size_t),void *context)
+{
+    if (!msg->chunked) { return msg->has_length && stream_body(io,msg->length,emit,context); }
+    size_t total=0;
+    for (unsigned chunks=0;chunks<8192;++chunks) {
+        char text[128];
+        size_t bytes;
+        if (line(io,text,sizeof(text))<=0 || !digits(text,16,&bytes) || bytes>HTTP1_BODY_MAX-total) { return false; }
+        if (!bytes) {
+            for (unsigned i=0;i<16;++i) {
+                char *value;
+                int n=line(io,text,sizeof(text));
+                if (!n) { return true; }
+                if (n<0 || !split_header(text,&value) || same(text,"Content-Length") ||
+                    same(text,"Transfer-Encoding") || same(text,"Connection") || same(text,"Host")) { return false; }
+            }
+            return false;
+        }
+        if (!stream_body(io,bytes,emit,context) || next(io)!='\r' || next(io)!='\n') { return false; }
+        total+=bytes;
+    }
+    return false;
+}
+static bool write_text(struct http1_io *io,const char *text) { return io->write(io->context,text,length(text)); }
+bool http1_chunk(struct http1_io *io,const void *data,size_t bytes)
+{
+    if (!bytes) { return write_text(io,"0\r\n\r\n"); }
+    char hex[2*sizeof(size_t)+2];
+    size_t pos=sizeof(hex)-2,n=bytes;
+    hex[pos]='\r';hex[pos+1]='\n';
+    do { hex[--pos]="0123456789abcdef"[n&15];n>>=4; } while (n);
+    return io->write(io->context,hex+pos,sizeof(hex)-pos) && io->write(io->context,data,bytes) && write_text(io,"\r\n");
+}
+bool http1_get(struct http1_io *io,const char *host,const char *path,bool close)
+{
+    return valid_host(host) && valid_path(path) && write_text(io,"GET ") && write_text(io,path) &&
+        write_text(io," HTTP/1.1\r\nHost: ") && write_text(io,host) &&
+        write_text(io,close ? "\r\nConnection: close\r\n\r\n" : "\r\nConnection: keep-alive\r\n\r\n");
+}

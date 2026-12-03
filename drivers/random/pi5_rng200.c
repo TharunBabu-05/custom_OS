@@ -62,8 +62,20 @@ void platform_rng_test(uintptr_t dtb)
     console_write(test_pass ? "PASS: hardware source supplied two distinct 64-byte conditioned samples; sample bytes erased.\n" : "RNG test failed; randomness unavailable. Reboot before retry.\n");
     console_write("No random bytes printed. Engineering health checks are not entropy certification; RNG testing alone does not authenticate Wi-Fi.\n");
 }
+#elif defined(OUROS_VIRTIO_RNG)
+#include "virtio_net.h"
+bool platform_rng_prepare(uintptr_t dtb) { (void)dtb;return virtio_rng_ready(); }
+enum block_result platform_random_bytes(void *out,size_t n) { return virtio_rng_read(out,n); }
+void platform_rng_test(uintptr_t dtb)
+{
+    (void)dtb;unsigned char sample[32];
+    console_write(virtio_rng_read(sample,sizeof(sample))==BLOCK_OK ?
+        "PASS: virtio-rng supplied an entropy sample.\n" : "virtio-rng unavailable.\n");
+    crypto_wipe(sample,sizeof(sample));
+}
 #else
 bool platform_rng_prepare(uintptr_t dtb) { (void)dtb;return false; }
-enum block_result platform_random_bytes(void *out,size_t n) { if (out && n<=256) { crypto_wipe(out,n); }return BLOCK_NOT_READY; }
-void platform_rng_test(uintptr_t dtb) { (void)dtb;console_write("No Pi RNG200 source on QEMU virt; randomness unavailable.\n"); }
+enum block_result platform_random_bytes(void *out,size_t n)
+{ if (out && n<=256) { crypto_wipe(out,n); }return BLOCK_NOT_READY; }
+void platform_rng_test(uintptr_t dtb) { (void)dtb;console_write("No platform RNG available.\n"); }
 #endif

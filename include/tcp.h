@@ -18,9 +18,16 @@ typedef enum block_result (*tcp_transmit)(void *,const struct tcp_packet *);
 /* Same single-core cooperative ownership as UDP. A null peer MAC is ARP. */
 bool tcp_link_up(const unsigned char mac[6],const unsigned char ip[4],const unsigned char mask[4],const unsigned char secret[32]);
 void tcp_link_down(void);
+void tcp_enable_loopback(void);
 void tcp_receive(const void *,size_t);
 enum block_result tcp_service(tcp_transmit,void *,uint64_t now);
 int64_t tcp_open(uint64_t owner,const struct uos_tcp_peer *,uint64_t now);
+int64_t tcp_open6(uint64_t,const struct uos_ipv6_peer *,const uint8_t *,const uint8_t *,uint64_t);
+int64_t tcp_listen6(uint64_t,uint16_t);
+void tcp_receive6(const uint8_t *mac,const uint8_t *source,const uint8_t *target,const void *,size_t);
+void tcp_neighbor6(const uint8_t *ip,const uint8_t *mac);
+enum block_result tcp_service6(tcp_transmit,void *,uint64_t);
+size_t tcp_segment_encode(const struct tcp_packet *,void *,size_t);
 /* Off-link peers go through this on-link IPv4 router; NULL removes it. */
 bool tcp_set_gateway(const unsigned char gateway[4]);
 /* Passive open: a listening port and accepted connections. */

@@ -2,6 +2,7 @@
 #include "trust_time.h"
 #include "ecdsa.h"
 #include "crypto.h"
+#include "p256.h"
 
 struct der { const unsigned char *p;size_t n; };
 static bool take(struct der *in,unsigned tag,struct der *out)
@@ -142,4 +143,128 @@ enum cert_result pinned_cert_verify(const void *data,size_t n,const char *name,s
     if (!ecdsa_p256_verify(key.p+2,hash,r,s)) { return CERT_SIGNATURE; }
     digest(data,n,result.digest);for (unsigned i=0;i<64;++i) { result.key[i]=key.p[2+i]; }
     *out=result;return CERT_OK;
+}
+
+struct chain_cert {
+    struct pinned_cert public;
+    struct der issuer,subject;
+    unsigned char signed_hash[32],r[32],s[32];
+    unsigned path_limit;
+};
+
+static bool chain_extensions(struct der set,struct der name,bool ca,struct chain_cert *cert)
+{
+    static const unsigned char server_auth[]={6,8,0x2b,6,1,5,5,7,3,1};
+    struct der rest;
+    uint64_t seen=0;
+    bool matches=false;
+    if (!single(set,0x30,&rest)) { return false; }
+    cert->path_limit=TLS13_CERT_CHAIN_MAX;
+    while (rest.n) {
+        struct der extension,oid,value,body,critical;
+        if (!take(&rest,0x30,&extension) || !take(&extension,6,&oid) || oid.n!=3 ||
+            oid.p[0]!=0x55 || oid.p[1]!=0x1d || oid.p[2]>63) { return false; }
+        unsigned type=oid.p[2];
+        uint64_t bit=1ULL<<type;
+        if (seen&bit) { return false; }
+        seen|=bit;
+        bool is_critical=take(&extension,1,&critical);
+        if ((is_critical && (critical.n!=1 || critical.p[0]!=255)) || !single(extension,4,&body)) { return false; }
+        switch (type) {
+        case 14: /* Subject key identifier */
+            if (is_critical || !single(body,4,&value) || !value.n || value.n>32) { return false; }
+            break;
+        case 15: /* Key usage */
+            if (!single(body,3,&value) || value.n<2 || value.n>3 || value.p[0]>7 ||
+                (value.p[value.n-1]&((1u<<value.p[0])-1)) ||
+                (ca ? !(value.p[1]&4) : (value.p[1]&0x84)!=0x80)) { return false; }
+            break;
+        case 17: /* Subject alternative name */
+            if (ca || !single(body,0x30,&value) || !value.n) { return false; }
+            while (value.n) {
+                struct der item;
+                if (!take(&value,0x82,&item) || !dns(item)) { return false; }
+                matches|=names_match(item,name);
+            }
+            break;
+        case 19: /* Basic constraints */
+            if (!single(body,0x30,&value)) { return false; }
+            if (!ca) { if (value.n) { return false; }break; }
+            if (!is_critical || !take(&value,1,&body) || body.n!=1 || *body.p!=255) { return false; }
+            if (value.n) {
+                if (!single(value,2,&body) || body.n!=1 || body.p[0]&128) { return false; }
+                cert->path_limit=*body.p;
+            }
+            break;
+        case 35: /* Authority key identifier is optional for ordered chains. */
+            if (is_critical || !single(body,0x30,&value) || !single(value,0x80,&body) ||
+                !body.n || body.n>32) { return false; }
+            break;
+        case 37:
+            if (ca || !single(body,0x30,&value) || !exact(value,server_auth,sizeof(server_auth))) { return false; }
+            break;
+        default:
+            return false;
+        }
+    }
+    return (seen&(1u<<15)) && (seen&(1u<<19)) && (ca || matches);
+}
+
+static bool parse_chain_cert(const struct tls13_certificate *item,struct der name,bool ca,uint64_t now,struct chain_cert *out)
+{
+    static const unsigned char sig_alg[]={6,8,0x2a,0x86,0x48,0xce,0x3d,4,3,2};
+    static const unsigned char ec_alg[]={6,7,0x2a,0x86,0x48,0xce,0x3d,2,1,6,8,0x2a,0x86,0x48,0xce,0x3d,3,1,7};
+    const unsigned char version[]={2,1,2};
+    struct der in={item->der,item->bytes},tbs,alg,sig,serial,validity,spki,key,extensions;
+    if (!in.p || !in.n || in.n>PINNED_CERT_MAX || !single(in,0x30,&in)) { return false; }
+    const unsigned char *signed_bytes=in.p;
+    if (!take(&in,0x30,&tbs)) { return false; }
+    digest(signed_bytes,(size_t)(in.p-signed_bytes),out->signed_hash);
+    if (!take(&in,0x30,&alg) || !exact(alg,sig_alg,sizeof(sig_alg)) ||
+        !single(in,3,&sig) || sig.n<2 || *sig.p ||
+        !ecdsa_p256_decode_der(sig.p+1,sig.n-1,out->r,out->s) ||
+        !take(&tbs,0xa0,&alg) || !exact(alg,version,sizeof(version)) ||
+        !take(&tbs,2,&serial) || !positive(serial,20) ||
+        !take(&tbs,0x30,&alg) || !exact(alg,sig_alg,sizeof(sig_alg)) ||
+        !take(&tbs,0x30,&out->issuer) || !out->issuer.n ||
+        !take(&tbs,0x30,&validity) || !time_value(&validity,&out->public.not_before) ||
+        !time_value(&validity,&out->public.not_after) || validity.n ||
+        !utc_validity_contains(out->public.not_before,out->public.not_after,now) ||
+        !take(&tbs,0x30,&out->subject) || !out->subject.n ||
+        !take(&tbs,0x30,&spki) || !take(&spki,0x30,&alg) || !exact(alg,ec_alg,sizeof(ec_alg)) ||
+        !single(spki,3,&key) || key.n!=66 || key.p[0] || key.p[1]!=4 || !p256_point_valid(key.p+2) ||
+        !single(tbs,0xa3,&extensions) || !chain_extensions(extensions,name,ca,out)) { return false; }
+    digest(item->der,item->bytes,out->public.digest);
+    for (unsigned i=0;i<64;++i) { out->public.key[i]=key.p[2+i]; }
+    return true;
+}
+
+static bool signed_by(const struct chain_cert *child,const struct chain_cert *issuer,unsigned below)
+{
+    return below<=issuer->path_limit && exact(child->issuer,issuer->subject.p,issuer->subject.n) &&
+        ecdsa_p256_verify(issuer->public.key,child->signed_hash,child->r,child->s);
+}
+
+enum cert_result x509_p256_verify_chain(const struct tls13_certificate *chain,size_t count,
+    const struct tls13_certificate *roots,size_t roots_count,const char *host,uint64_t now,struct pinned_cert *out)
+{
+    if (!chain || !count || count>TLS13_CERT_CHAIN_MAX || !roots || !roots_count ||
+        roots_count>TLS13_CERT_CHAIN_MAX || !host || !out) { return CERT_FORMAT; }
+    size_t bytes=0;
+    while (bytes<=253 && host[bytes]) { ++bytes; }
+    const struct der name={(const unsigned char *)host,bytes};
+    if (!dns(name)) { return CERT_NAME; }
+    struct chain_cert child,issuer;
+    if (!parse_chain_cert(&chain[0],name,false,now,&child)) { return CERT_FORMAT; }
+    struct pinned_cert leaf=child.public;
+    for (unsigned i=1;i<count;++i) {
+        if (!parse_chain_cert(&chain[i],name,true,now,&issuer) || !signed_by(&child,&issuer,i-1)) { return CERT_SIGNATURE; }
+        child=issuer;
+    }
+    for (unsigned i=0;i<roots_count;++i) {
+        if (!parse_chain_cert(&roots[i],name,true,now,&issuer) || !signed_by(&issuer,&issuer,0)) { continue; }
+        bool same_anchor=count>1 && crypto_equal(child.public.digest,issuer.public.digest,32);
+        if (same_anchor || signed_by(&child,&issuer,(unsigned)count-1)) { *out=leaf;return CERT_OK; }
+    }
+    return CERT_SIGNATURE;
 }

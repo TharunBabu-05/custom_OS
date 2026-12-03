@@ -9,6 +9,23 @@ struct tls13_io {
     bool (*write_all)(void *,const void *,size_t);
     bool (*random)(void *,void *,size_t);
 };
+enum { TLS13_CHANNEL_RECORD=TLS13_TRANSCRIPT_MAX+256 };
+struct tls13_traffic { unsigned char key[16],iv[12];uint64_t sequence; };
+struct tls13_channel {
+    struct tls13_io io;
+    struct tls13_traffic rx,tx;
+    size_t start,end,ticket_remaining;
+    unsigned char ticket_header[4];
+    unsigned ticket_header_bytes;
+    bool active,peer_closed;
+    unsigned char pending[TLS13_CHANNEL_RECORD];
+};
+struct tls13_identity {
+    const struct tls13_certificate *chain;
+    size_t count;
+    bool (*sign)(void *,const unsigned char digest[32],unsigned char der[72],size_t *);
+    void *context;
+};
 enum tls13_client_result {
     TLS13_CLIENT_OK,
     TLS13_CLIENT_ARGUMENT,
@@ -32,4 +49,10 @@ enum tls13_client_result tls13_request(const struct tls13_io *,const char *name,
  * The entropy callback must supply fresh cryptographic random bytes. */
 enum tls13_client_result tls13_echo(const struct tls13_io *,const char *name,
     tls13_trust_fn trust,void *trust_context,const void *message,size_t bytes,enum tls13_auth_result *auth);
+enum tls13_client_result tls13_connect(struct tls13_channel *,const struct tls13_io *,const char *,
+    tls13_trust_fn,void *,const struct tls13_roots *,enum tls13_auth_result *);
+enum tls13_client_result tls13_accept(struct tls13_channel *,const struct tls13_io *,const struct tls13_identity *);
+int64_t tls13_read(struct tls13_channel *,void *,size_t);
+bool tls13_write(struct tls13_channel *,const void *,size_t);
+bool tls13_close(struct tls13_channel *);
 #endif

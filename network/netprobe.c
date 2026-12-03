@@ -93,7 +93,7 @@ void netprobe_receive(struct netprobe *s,const void *buffer,size_t n)
     s->seen_mask|=1u<<(sequence-1);return;
 malformed:++s->malformed;
 }
-enum probe_mode { PROBE_TEST,PROBE_OPEN,PROBE_CLAIM };
+enum probe_mode { PROBE_TEST,PROBE_OPEN,PROBE_CLAIM,PROBE_GATEWAY };
 static enum block_result run(const struct netprobe_io *io,const unsigned char local[6],const struct dhcp_lease *lease,const unsigned char entropy[32],uint64_t origin,struct netprobe *s,enum probe_mode mode)
 {
     if (!io || !io->tx || !io->poll || !io->delay_us || !io->milliseconds || !io->ready || !s) { return BLOCK_ARGUMENT; }
@@ -105,7 +105,10 @@ static enum block_result run(const struct netprobe_io *io,const unsigned char lo
         uint64_t now=io->milliseconds(io->context),elapsed=now-s->start;
         if (elapsed>=30000 || now-s->lease_origin>=(uint64_t)s->lease.seconds*1000) { r=BLOCK_TIMEOUT;break; }
         for (unsigned j=0;j<3;++j) { unsigned bit=1u<<j;if ((s->seen_mask&s->written_mask&bit) && !(s->received_mask&bit)) { s->received_mask|=bit;s->latency_ms[j]=now-s->echo_started[j]; } }
-        if (s->phase==NP_RESOLVING && s->gateway_known && s->resolutions) { s->phase=NP_PING;next=elapsed; }
+        if (s->phase==NP_RESOLVING && s->gateway_known && s->resolutions) {
+            if (mode==PROBE_GATEWAY) { r=BLOCK_OK;break; }
+            s->phase=NP_PING;next=elapsed;
+        }
         if (s->phase==NP_PROBING && s->probes==3 && elapsed>=next) { s->phase=NP_ANNOUNCING; }
         if (s->phase==NP_ANNOUNCING && s->announcements==2 && elapsed>=next) {
             if (mode==PROBE_CLAIM) { r=BLOCK_OK;break; }
@@ -143,6 +146,8 @@ enum block_result netprobe_open(const struct netprobe_io *io,const unsigned char
 { return run(io,mac,l,e,origin,s,PROBE_OPEN); }
 enum block_result netprobe_claim(const struct netprobe_io *io,const unsigned char mac[6],const struct dhcp_lease *l,const unsigned char e[32],uint64_t origin,struct netprobe *s)
 { return run(io,mac,l,e,origin,s,PROBE_CLAIM); }
+enum block_result netprobe_gateway(const struct netprobe_io *io,const unsigned char mac[6],const struct dhcp_lease *l,const unsigned char e[32],uint64_t origin,struct netprobe *s)
+{ return run(io,mac,l,e,origin,s,PROBE_GATEWAY); }
 void netprobe_close(struct netprobe *s) { if (s) { s->live=s->active=s->armed=s->reply_pending=false;if (s->dns.status==DNS_PENDING) { s->dns.status=DNS_CANCELLED; } } }
 
 static bool route_supported(const struct netprobe *s,const unsigned char target[4])

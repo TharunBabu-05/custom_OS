@@ -72,6 +72,24 @@ struct tls13_io tls_net_io(struct tls_net *net)
 void tls_net_close(struct tls_net *net)
 { if (net->socket) { (void)uos_tcp_close(net->socket);net->socket=0; } }
 
+bool tls_file(const char *path,void *out,size_t capacity,size_t *bytes)
+{
+    int64_t fd=uos_open(path,UOS_READ);
+    if (fd<0) { return false; }
+    struct uos_file_info info;
+    bool ok=!uos_fstat((uint64_t)fd,&info) && info.bytes && info.bytes<=capacity;
+    size_t at=0;
+    while (ok && at<info.bytes) {
+        size_t count=info.bytes-at;
+        if (count>512) { count=512; }
+        if (uos_read((uint64_t)fd,(unsigned char *)out+at,count)!=(int64_t)count) { ok=false; }
+        at+=count;
+    }
+    if (uos_close((uint64_t)fd)) { ok=false; }
+    if (ok) { *bytes=at; }
+    return ok;
+}
+
 int tls_net_failure(enum tls13_client_result result,enum tls13_auth_result auth,int64_t policy,int64_t network)
 {
     if (result==TLS13_CLIENT_RANDOM) { uos_puts("TLS needs hardware randomness. Run rngtest in the monitor.\n"); }

@@ -16,10 +16,17 @@ struct inode {
 static struct node nodes[RAMFS_NODES];
 static struct inode inodes[RAMFS_NODES];
 static bool ready;
-static unsigned create_mask;
+static unsigned create_mask,current_uid,current_gid;
 static uint64_t now,serial;
 void ramfs_set_file_defaults(unsigned mask,uint64_t timestamp)
 { create_mask=mask&0777;now=timestamp; }
+void fs_identity(unsigned uid,unsigned gid) { current_uid=uid;current_gid=gid; }
+bool fs_mode_allows(const struct fs_metadata *info,unsigned owner_bits)
+{
+    unsigned shift=!current_uid || current_uid==info->uid ? 0 : current_gid==info->gid ? 3 : 6;
+    unsigned mask=owner_bits>>shift;
+    return (info->mode&mask)==mask;
+}
 static struct inode *inode_for(int node) { return &inodes[nodes[node].inode]; }
 static bool directory(int node) { return (inode_for(node)->info.mode&FS_MODE_TYPE)==FS_MODE_DIR; }
 static bool equal(const char *a,const char *b)
@@ -46,7 +53,8 @@ static void make_node(int n,int parent,const char *name,unsigned type)
     unsigned i=0;while (inodes[i].info.links) { ++i; }
     unsigned mode=type==FS_MODE_DIR || type==FS_MODE_LINK ? 0777 : 0666;
     if (type!=FS_MODE_LINK) { mode&=~create_mask; }
-    inodes[i]=(struct inode){.info={.inode=++serial,.created=now,.modified=now,.mode=type|mode,.links=1}};
+    inodes[i]=(struct inode){.info={.inode=++serial,.created=now,.modified=now,.mode=type|mode,.links=1,
+        .uid=current_uid,.gid=current_gid}};
     attach_node(n,parent,name,i);
 }
 static bool drop_node(int node)
@@ -78,7 +86,7 @@ enum fs_result ramfs_lookup(int cwd,const char *path,int *node)
     const char *p=path;
     while (*p) {
         if (!directory(current)) { return FS_NOT_DIR; }
-        if (!(inode_for(current)->info.mode&0100)) { return FS_ACCESS; }
+        if (!fs_mode_allows(&inode_for(current)->info,0100)) { return FS_ACCESS; }
         while (*p=='/') { ++p; }
         if (!*p) { break; }
         char name[RAMFS_NAME_MAX+1]; size_t n=0;
@@ -136,7 +144,7 @@ static enum fs_result parent_path(int cwd,const char *path,bool is_directory,int
         if (r!=FS_OK) { return r; }
     } else { *parent=cwd; }
     if (!valid_node(*parent) || !directory(*parent)) { return FS_NOT_DIR; }
-    if ((inode_for(*parent)->info.mode&0300)!=0300) { return FS_ACCESS; }
+    if (!fs_mode_allows(&inode_for(*parent)->info,0300)) { return FS_ACCESS; }
     char canonical[RAMFS_PATH_MAX]; r=ramfs_pwd(*parent,canonical,sizeof(canonical));
     if (r!=FS_OK) { return r; }
     size_t n=0; while (canonical[n]) { ++n; }
@@ -157,7 +165,7 @@ enum fs_result ramfs_list(int cwd,const char *path,ramfs_emit emit,void *context
     int node; enum fs_result r=ramfs_lookup(cwd,path,&node);
     if (r!=FS_OK) { return r; }
     if (!directory(node)) { emit(nodes[node].name,false,(size_t)inode_for(node)->info.bytes,context); return FS_OK; }
-    if (!(inode_for(node)->info.mode&0400)) { return FS_ACCESS; }
+    if (!fs_mode_allows(&inode_for(node)->info,0400)) { return FS_ACCESS; }
     for (int i=1;i<RAMFS_NODES;++i) {
         if (nodes[i].used && nodes[i].parent==node) { emit(nodes[i].name,directory(i),(size_t)inode_for(i)->info.bytes,context); }
     }
@@ -170,7 +178,7 @@ enum fs_result ramfs_read(int cwd,const char *path,const char **data,size_t *len
     if (r!=FS_OK) { return r; }
     if (directory(node)) { return FS_IS_DIR; }
     struct inode *inode=inode_for(node);
-    if (!(inode->info.mode&0400)) { return FS_ACCESS; }
+    if (!fs_mode_allows(&inode->info,0400)) { return FS_ACCESS; }
     *data=inode->data ? inode->data : "";
     *length=(size_t)inode->info.bytes; return FS_OK;
 }
@@ -197,7 +205,7 @@ enum fs_result ramfs_write(int cwd,const char *path,const char *data,size_t leng
     } else if (r!=FS_OK) { return r;
     } else if (directory(node)) { return FS_IS_DIR; }
     struct inode *inode=create ? NULL : inode_for(node);
-    if (inode && (inode->info.mode&(FS_MODE_TYPE|0200))!=(FS_MODE_FILE|0200)) { return FS_ACCESS; }
+    if (inode && ((inode->info.mode&FS_MODE_TYPE)!=FS_MODE_FILE || !fs_mode_allows(&inode->info,0200))) { return FS_ACCESS; }
     char *old=inode ? inode->data : NULL,*destination=NULL;size_t capacity=old ? heap_usable_size(old) : 0;
     if (old && !capacity) { return FS_BAD_ARGUMENT; }
     if (length) {
@@ -218,7 +226,7 @@ enum fs_result ramfs_touch(int cwd,const char *path)
     int node; enum fs_result r=ramfs_lookup(cwd,path,&node);
     if (r==FS_OK) {
         if (directory(node)) { return FS_IS_DIR; }
-        if (!(inode_for(node)->info.mode&0200)) { return FS_ACCESS; }
+        if (!fs_mode_allows(&inode_for(node)->info,0200)) { return FS_ACCESS; }
         inode_for(node)->info.modified=now;return FS_OK;
     }
     if (r!=FS_NOT_FOUND) { return r; }
@@ -229,7 +237,7 @@ enum fs_result ramfs_remove(int cwd,const char *path,bool is_directory)
     int node; enum fs_result r=ramfs_lookup(cwd,path,&node);
     if (r!=FS_OK) { return r; }
     if (!node || node==cwd) { return FS_BUSY; }
-    if ((inode_for(nodes[node].parent)->info.mode&0300)!=0300) { return FS_ACCESS; }
+    if (!fs_mode_allows(&inode_for(nodes[node].parent)->info,0300)) { return FS_ACCESS; }
     if (is_directory!=directory(node)) { return is_directory ? FS_NOT_DIR : FS_IS_DIR; }
     if (is_directory) {
         for (int i=1;i<RAMFS_NODES;++i) { if (nodes[i].used && nodes[i].parent==node) { return FS_NOT_EMPTY; } }
@@ -261,7 +269,7 @@ static enum fs_result move_file(int cwd,const char *source,const char *target,bo
 {
     int node;enum fs_result r=ramfs_lookup(cwd,source,&node);if (r!=FS_OK) { return r; }
     if (directory(node)) { return FS_IS_DIR; }
-    if ((inode_for(nodes[node].parent)->info.mode&0300)!=0300) { return FS_ACCESS; }
+    if (!fs_mode_allows(&inode_for(nodes[node].parent)->info,0300)) { return FS_ACCESS; }
     int parent;char name[RAMFS_NAME_MAX+1];r=parent_path(cwd,target,false,&parent,name);if (r!=FS_OK) { return r; }
     int existing=child(parent,name);if (existing==node) { return FS_OK; }
     if (existing>=0) {
@@ -290,6 +298,7 @@ enum fs_result ramfs_chmod(const char *path,unsigned mode)
     int node;enum fs_result r=ramfs_lookup(0,path,&node);
     if (r==FS_OK) {
         struct fs_metadata *info=&inode_for(node)->info;
+        if (current_uid && current_uid!=info->uid) { return FS_ACCESS; }
         info->mode=(info->mode&FS_MODE_TYPE)|mode;
     }
     return r;
@@ -299,6 +308,7 @@ enum fs_result ramfs_link(const char *source,const char *target)
     int node;enum fs_result r=ramfs_lookup(0,source,&node);
     if (r!=FS_OK) { return r; }
     if (directory(node)) { return FS_IS_DIR; }
+    if (current_uid && current_uid!=inode_for(node)->info.uid) { return FS_ACCESS; }
     int parent;char name[RAMFS_NAME_MAX+1];
     r=parent_path(0,target,false,&parent,name);if (r!=FS_OK) { return r; }
     if (child(parent,name)>=0) { return FS_EXISTS; }

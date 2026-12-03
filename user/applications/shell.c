@@ -58,6 +58,7 @@ static void words(struct app_args *out,const struct app_args *in,unsigned first,
 static int64_t program(struct app_args *args)
 {
     const char *name=args->bytes;size_t n=uos_length(name);int extension=0;
+    if (same(name,"su")) { name="login";n=5; }
     for (size_t i=0;i<n;++i) { if (name[i]=='/') { return 0; }if (name[i]=='.') { extension=1; } }
     char search[APP_ENV_VALUE_BYTES];if (!n || uos_getenv("PATH",search,sizeof(search))<0) { return UOS_ENOENT; }
     const char *dir=search;

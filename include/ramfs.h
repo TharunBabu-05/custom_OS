@@ -16,7 +16,9 @@ struct ramfs_stats { unsigned files, directories, pages,buffers; size_t bytes,ca
 typedef void (*ramfs_emit)(const char *name, bool directory, size_t bytes, void *context);
 enum { FS_MODE_FILE=0100000,FS_MODE_DIR=0040000,FS_MODE_LINK=0120000,
        FS_MODE_CHAR=0020000,FS_MODE_BLOCK=0060000,FS_MODE_TYPE=0170000 };
-struct fs_metadata { uint64_t inode,bytes,created,modified;uint32_t mode,links; };
+struct fs_metadata { uint64_t inode,bytes,created,modified;uint32_t mode,links,uid,gid; };
+void fs_identity(unsigned uid,unsigned gid);
+bool fs_mode_allows(const struct fs_metadata *,unsigned owner_bits);
 /* A single volatile root filesystem. Node IDs are internal, not open handles. */
 enum fs_result ramfs_init(const char *board);
 enum fs_result ramfs_lookup(int cwd, const char *path, int *node);

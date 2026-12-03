@@ -1,0 +1,25 @@
+#ifndef OS_HTTP1_H
+#define OS_HTTP1_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+enum { HTTP1_BODY_MAX=1024*1024,HTTP1_PATH_MAX=240 };
+struct http1_io {
+    void *context;
+    int64_t (*read)(void *,void *,size_t);
+    bool (*write)(void *,const void *,size_t);
+    size_t first,last;
+    unsigned char buffer[512];
+};
+struct http1_message {
+    char path[HTTP1_PATH_MAX];
+    size_t length;
+    unsigned status;
+    bool chunked,close,has_length;
+};
+int http1_headers(struct http1_io *,struct http1_message *,bool request);
+bool http1_body(struct http1_io *,const struct http1_message *,bool (*)(void *,const void *,size_t),void *);
+bool http1_chunk(struct http1_io *,const void *,size_t);
+bool http1_get(struct http1_io *,const char *host,const char *path,bool close);
+#endif

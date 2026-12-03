@@ -347,6 +347,8 @@ static inline int64_t uos_statfs(const char *path,struct uos_fs_info *out)
 { return uos_call4(UOS_SYS_STATFS,(uintptr_t)path,uos_length(path),(uintptr_t)out,0); }
 static inline int64_t uos_udp_open(const struct uos_udp_peer *peer)
 { return uos_call2(UOS_SYS_UDP_OPEN,(uintptr_t)peer,0); }
+static inline int64_t uos_ipv6_socket(unsigned operation,const struct uos_ipv6_peer *peer)
+{ return uos_call2(UOS_SYS_IPV6_SOCKET,operation,(uintptr_t)peer); }
 static inline int64_t uos_udp_send(uint64_t handle,const void *data,size_t bytes)
 { return uos_call4(UOS_SYS_UDP_SEND,handle,(uintptr_t)data,bytes,0); }
 static inline int64_t uos_udp_recv(uint64_t handle,void *data,size_t capacity,unsigned wait_ms)

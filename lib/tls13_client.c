@@ -8,7 +8,6 @@
 enum { CCS=20,ALERT=21,HANDSHAKE=22,APPLICATION=23,TAG_BYTES=16 };
 enum { RECORD_HEADER=5,RECORD_MAX=TLS13_TRANSCRIPT_MAX+256,RECORD_COUNT_MAX=64 };
 struct record { unsigned char data[RECORD_HEADER+RECORD_MAX];size_t size;unsigned type; };
-struct traffic { unsigned char key[16],iv[12];uint64_t sequence; };
 
 static void copy_bytes(unsigned char *to,const unsigned char *from,size_t n)
 { for (size_t i=0;i<n;++i) { to[i]=from[i]; } }
@@ -67,14 +66,18 @@ static size_t client_hello(unsigned char *out,const unsigned char random[64],
     return at+9+name_bytes;
 }
 
-static enum tls13_client_result receive(const struct tls13_io *io,struct record *record)
+static enum tls13_client_result receive_record(const struct tls13_io *io,struct record *record,bool legacy)
 {
     if (!io->read_exact(io->context,record->data,RECORD_HEADER)) { return TLS13_CLIENT_IO; }
     record->type=record->data[0];
     record->size=u16(record->data+3);
-    if (u16(record->data+1)!=0x0303 || !record->size || record->size>RECORD_MAX) { return TLS13_CLIENT_RECORD; }
+    unsigned version=u16(record->data+1);
+    if ((version!=0x0303 && !(legacy && version==0x0301)) || !record->size ||
+        record->size>RECORD_MAX) { return TLS13_CLIENT_RECORD; }
     return io->read_exact(io->context,record->data+RECORD_HEADER,record->size) ? TLS13_CLIENT_OK : TLS13_CLIENT_IO;
 }
+static enum tls13_client_result receive(const struct tls13_io *io,struct record *record)
+{ return receive_record(io,record,false); }
 
 static void record_header(struct record *record,unsigned type,unsigned version,size_t bytes)
 {
@@ -83,23 +86,23 @@ static void record_header(struct record *record,unsigned type,unsigned version,s
     put16(record->data+3,bytes);
 }
 
-static bool traffic_keys(struct traffic *out,const unsigned char secret[32])
+static bool traffic_keys(struct tls13_traffic *out,const unsigned char secret[32])
 {
     out->sequence=0;
     return tls13_expand(secret,"key",NULL,0,out->key,sizeof(out->key)) &&
         tls13_expand(secret,"iv",NULL,0,out->iv,sizeof(out->iv));
 }
 
-static void record_nonce(struct traffic *keys,unsigned char nonce[12])
+static void record_nonce(struct tls13_traffic *keys,unsigned char nonce[12])
 {
     copy_bytes(nonce,keys->iv,sizeof(keys->iv));
     for (unsigned i=0;i<8;++i) { nonce[11-i]^=(unsigned char)(keys->sequence>>(8*i)); }
     ++keys->sequence;
 }
 
-static bool unprotect(struct record *record,struct traffic *keys)
+static bool unprotect(struct record *record,struct tls13_traffic *keys)
 {
-    if (record->type!=APPLICATION || record->size<=TAG_BYTES) { return false; }
+    if (record->type!=APPLICATION || record->size<=TAG_BYTES || keys->sequence==UINT64_MAX) { return false; }
     unsigned char nonce[12],*payload=record->data+RECORD_HEADER;
     size_t bytes=record->size-TAG_BYTES;
     record_nonce(keys,nonce);
@@ -111,11 +114,12 @@ static bool unprotect(struct record *record,struct traffic *keys)
     return true;
 }
 
-static bool send_protected(const struct tls13_io *io,struct record *record,struct traffic *keys,
+static bool send_protected(const struct tls13_io *io,struct record *record,struct tls13_traffic *keys,
     unsigned type,const void *data,size_t bytes)
 {
     unsigned char nonce[12],*payload=record->data+RECORD_HEADER;
     size_t encrypted=bytes+1+TAG_BYTES;
+    if (bytes>RECORD_MAX-1-TAG_BYTES || keys->sequence==UINT64_MAX) { return false; }
     record_header(record,APPLICATION,0x0303,encrypted);
     copy_bytes(payload,data,bytes);
     payload[bytes]=(unsigned char)type;
@@ -125,11 +129,11 @@ static bool send_protected(const struct tls13_io *io,struct record *record,struc
 }
 
 static enum tls13_client_result read_hello(const struct tls13_io *io,struct record *record,
-    unsigned char *transcript,size_t *length)
+    unsigned char *transcript,size_t *length,bool legacy)
 {
     size_t start=*length;
     while (*length-start<4 || *length-start<message_bytes(transcript+start)) {
-        enum tls13_client_result r=receive(io,record);
+        enum tls13_client_result r=receive_record(io,record,legacy && *length==start);
         if (r!=TLS13_CLIENT_OK) { return r; }
         if (record->type!=HANDSHAKE || record->size>TLS13_TRANSCRIPT_MAX-*length) { return TLS13_CLIENT_HELLO; }
         copy_bytes(transcript+*length,record->data+RECORD_HEADER,record->size);
@@ -161,7 +165,7 @@ static bool server_extensions(const unsigned char *p,size_t bytes)
 }
 
 static enum tls13_client_result read_server_flight(const struct tls13_io *io,struct record *record,
-    struct traffic *keys,unsigned char *transcript,size_t *length)
+    struct tls13_traffic *keys,unsigned char *transcript,size_t *length)
 {
     static const unsigned char order[]={8,11,15,20};
     size_t cursor=*length,index=0;
@@ -187,7 +191,7 @@ static enum tls13_client_result read_server_flight(const struct tls13_io *io,str
     return TLS13_CLIENT_RECORD;
 }
 
-static enum tls13_client_result read_response(const struct tls13_io *io,struct record *record,struct traffic *keys,
+static enum tls13_client_result read_response(const struct tls13_io *io,struct record *record,struct tls13_traffic *keys,
     unsigned char *pending,tls13_response_fn response,void *context)
 {
     size_t buffered=0;
@@ -239,7 +243,7 @@ static enum tls13_client_result start(const struct tls13_io *io,struct record *r
     record_header(record,HANDSHAKE,0x0301,*length);
     copy_bytes(record->data+RECORD_HEADER,transcript,*length);
     if (!io->write_all(io->context,record->data,RECORD_HEADER+*length)) { result=TLS13_CLIENT_IO;goto done; }
-    result=read_hello(io,record,transcript,length);
+    result=read_hello(io,record,transcript,length,false);
     if (result!=TLS13_CLIENT_OK) { goto done; }
     result=TLS13_CLIENT_HELLO;
     const unsigned char *peer=tls13_server_share(transcript,*length);
@@ -264,7 +268,7 @@ enum tls13_client_result tls13_request(const struct tls13_io *io,const char *nam
     unsigned char transcript[TLS13_TRANSCRIPT_MAX],digest[32],finished[36]={20,0,0,32},secret[32];
     struct record record;
     struct tls13_key_schedule secrets;
-    struct traffic server,client;
+    struct tls13_traffic server,client;
     enum tls13_client_result result=start(io,&record,transcript,&length,name,name_bytes,&secrets);
     if (result!=TLS13_CLIENT_OK) { goto done; }
     result=TLS13_CLIENT_RECORD;
@@ -314,4 +318,276 @@ enum tls13_client_result tls13_echo(const struct tls13_io *io,const char *name,
     struct echo echo={message,bytes,0};
     enum tls13_client_result result=tls13_request(io,name,trust,trust_context,message,bytes,verify_echo,&echo,auth);
     return result==TLS13_CLIENT_RESPONSE ? TLS13_CLIENT_ECHO : result;
+}
+
+static bool channel_io(struct tls13_channel *channel,const struct tls13_io *io)
+{
+    if (!channel || !io || !io->read_exact || !io->write_all || !io->random) { return false; }
+    *channel=(struct tls13_channel){.io=*io};return true;
+}
+
+static bool application_keys(struct tls13_channel *channel,const struct tls13_key_schedule *keys,
+                             const unsigned char hash[32],bool server)
+{
+    unsigned char secret[32];
+    bool ok=tls13_expand(keys->master,"s ap traffic",hash,32,secret,32) &&
+        traffic_keys(server ? &channel->tx : &channel->rx,secret) &&
+        tls13_expand(keys->master,"c ap traffic",hash,32,secret,32) &&
+        traffic_keys(server ? &channel->rx : &channel->tx,secret);
+    crypto_wipe(secret,sizeof(secret));channel->active=ok;return ok;
+}
+
+enum tls13_client_result tls13_connect(struct tls13_channel *channel,const struct tls13_io *io,const char *host,
+    tls13_trust_fn trust,void *context,const struct tls13_roots *roots,enum tls13_auth_result *auth)
+{
+    size_t host_bytes=hostname_bytes(host),length=0;
+    if (!host_bytes || !auth || (!trust && !roots) || !channel_io(channel,io)) { return TLS13_CLIENT_ARGUMENT; }
+    *auth=TLS13_AUTH_FORMAT;
+    unsigned char transcript[TLS13_TRANSCRIPT_MAX],hash[32],finished[36]={20,0,0,32};
+    struct tls13_key_schedule keys;
+    struct tls13_traffic peer,local;
+    struct record record;
+    enum tls13_client_result status=start(io,&record,transcript,&length,host,host_bytes,&keys);
+    if (status!=TLS13_CLIENT_OK) { goto done; }
+    status=TLS13_CLIENT_RECORD;
+    if (!traffic_keys(&peer,keys.server) || !traffic_keys(&local,keys.client)) { goto done; }
+    status=read_server_flight(io,&record,&peer,transcript,&length);
+    if (status!=TLS13_CLIENT_OK) { goto done; }
+    *auth=roots ? tls13_authenticate_chain(transcript,length,keys.server,host,roots) :
+        tls13_authenticate(transcript,length,keys.server,host,trust,context);
+    status=TLS13_CLIENT_AUTH;
+    if (*auth!=TLS13_AUTH_OK) { goto done; }
+    tls13_hash(transcript,length,hash);
+    status=TLS13_CLIENT_IO;
+    if (tls13_finished(keys.client,hash,finished+4) &&
+        send_protected(io,&record,&local,HANDSHAKE,finished,sizeof(finished)) &&
+        application_keys(channel,&keys,hash,false)) { status=TLS13_CLIENT_OK; }
+done:
+    crypto_wipe(&keys,sizeof(keys));crypto_wipe(&peer,sizeof(peer));crypto_wipe(&local,sizeof(local));
+    crypto_wipe(finished,sizeof(finished));crypto_wipe(&record,sizeof(record));
+    if (status!=TLS13_CLIENT_OK) { crypto_wipe(channel,sizeof(*channel)); }
+    return status;
+}
+
+struct client_params { const unsigned char *session,*share;size_t session_bytes; };
+static bool contains16(const unsigned char *list,size_t bytes,unsigned value)
+{
+    if (bytes&1) { return false; }
+    for (size_t i=0;i<bytes;i+=2) { if (u16(list+i)==value) { return true; } }
+    return false;
+}
+static bool parse_client(const unsigned char *p,size_t bytes,struct client_params *out)
+{
+    if (bytes<44 || p[0]!=1 || u16(p+4)!=0x0303 || p[38]>32 || p[38]>bytes-41) { return false; }
+    out->session=p+39;out->session_bytes=p[38];out->share=NULL;
+    size_t at=39+out->session_bytes,suites=u16(p+at);
+    at+=2;
+    if (suites>bytes-at || bytes-at-suites<4 || !contains16(p+at,suites,0x1301)) { return false; }
+    at+=suites;
+    if (p[at]!=1 || p[at+1] || u16(p+at+2)!=bytes-at-4) { return false; }
+    at+=4;
+    bool version=false,signature=false,groups=false,shares=false;
+    while (at<bytes) {
+        if (bytes-at<4) { return false; }
+        unsigned kind=u16(p+at);size_t length=u16(p+at+2);
+        at+=4;
+        if (length>bytes-at) { return false; }
+        const unsigned char *value=p+at;
+        if (kind==43) {
+            if (version || length<3 || value[0]!=length-1 || !contains16(value+1,length-1,0x0304)) { return false; }
+            version=true;
+        } else if (kind==13 || kind==10) {
+            bool *found=kind==13 ? &signature : &groups;
+            if (*found || length<4 || u16(value)!=length-2 ||
+                !contains16(value+2,length-2,kind==13 ? 0x0403 : 23)) { return false; }
+            *found=true;
+        } else if (kind==51) {
+            if (shares || length<2 || u16(value)!=length-2) { return false; }
+            shares=true;
+            for (size_t pos=2;pos<length;) {
+                if (length-pos<4) { return false; }
+                unsigned group=u16(value+pos),count=u16(value+pos+2);
+                pos+=4;
+                if (!count || count>length-pos) { return false; }
+                if (group==23) {
+                    if (out->share || count!=65 || value[pos]!=4) { return false; }
+                    out->share=value+pos+1;
+                }
+                pos+=count;
+            }
+        }
+        at+=length;
+    }
+    return version && signature && groups && out->share;
+}
+
+static void put24(unsigned char *out,size_t size)
+{ out[0]=(unsigned char)(size>>16);put16(out+1,size); }
+static size_t make_server_hello(unsigned char *p,const struct client_params *client,
+                                const unsigned char random[32],const unsigned char point[64])
+{
+    p[0]=2;put16(p+4,0x0303);copy_bytes(p+6,random,32);
+    p[38]=(unsigned char)client->session_bytes;
+    copy_bytes(p+39,client->session,client->session_bytes);
+    size_t at=39+client->session_bytes;
+    put16(p+at,0x1301);p[at+2]=0;put16(p+at+3,79);
+    static const unsigned char extensions[]={0,43,0,2,3,4,0,51,0,69,0,23,0,65,4};
+    copy_bytes(p+at+5,extensions,sizeof(extensions));at+=5+sizeof(extensions);
+    copy_bytes(p+at,point,64);at+=64;
+    put24(p+1,at-4);return at;
+}
+static bool server_flight(unsigned char *transcript,size_t *length,const struct tls13_identity *identity,
+                          const unsigned char secret[32])
+{
+    unsigned char encrypted_extensions[]={8,0,0,2,0,0},hash[32],signed_hash[32],signature[72];
+    size_t begin=*length,at=begin+sizeof(encrypted_extensions),list_bytes=0;
+    for (size_t i=0;i<identity->count;++i) {
+        const struct tls13_certificate *cert=&identity->chain[i];
+        if (!cert->der || !cert->bytes || cert->bytes>PINNED_CERT_MAX) { return false; }
+        list_bytes+=cert->bytes+5;
+    }
+    if (at+8+list_bytes+8+sizeof(signature)+36>TLS13_TRANSCRIPT_MAX) { return false; }
+    copy_bytes(transcript+begin,encrypted_extensions,sizeof(encrypted_extensions));
+    transcript[at++]=11;put24(transcript+at,list_bytes+4);at+=3;transcript[at++]=0;
+    put24(transcript+at,list_bytes);at+=3;
+    for (size_t i=0;i<identity->count;++i) {
+        const struct tls13_certificate *cert=&identity->chain[i];
+        put24(transcript+at,cert->bytes);at+=3;
+        copy_bytes(transcript+at,cert->der,cert->bytes);at+=cert->bytes;
+        put16(transcript+at,0);at+=2;
+    }
+    tls13_hash(transcript,at,hash);tls13_certificate_verify_hash(hash,signed_hash);
+    size_t signed_bytes=sizeof(signature);
+    if (!identity->sign(identity->context,signed_hash,signature,&signed_bytes) ||
+        signed_bytes<8 || signed_bytes>sizeof(signature)) { return false; }
+    transcript[at++]=15;put24(transcript+at,signed_bytes+4);at+=3;
+    put16(transcript+at,0x0403);put16(transcript+at+2,signed_bytes);at+=4;
+    copy_bytes(transcript+at,signature,signed_bytes);at+=signed_bytes;
+    tls13_hash(transcript,at,hash);
+    transcript[at++]=20;put24(transcript+at,32);at+=3;
+    if (!tls13_finished(secret,hash,transcript+at)) { return false; }
+    *length=at+32;return true;
+}
+
+enum tls13_client_result tls13_accept(struct tls13_channel *channel,const struct tls13_io *io,
+                                     const struct tls13_identity *identity)
+{
+    if (!identity || !identity->chain || !identity->count || identity->count>TLS13_CERT_CHAIN_MAX ||
+        !identity->sign || !channel_io(channel,io)) { return TLS13_CLIENT_ARGUMENT; }
+    struct record record;
+    struct tls13_key_schedule keys;
+    struct tls13_traffic peer,local;
+    unsigned char transcript[TLS13_TRANSCRIPT_MAX],key[32],random[32],point[64],hash[32],finished[32];
+    size_t length=0;
+    enum tls13_client_result status=read_hello(io,&record,transcript,&length,true);
+    if (status!=TLS13_CLIENT_OK) { goto done; }
+    struct client_params client;
+    status=TLS13_CLIENT_HELLO;
+    if (length>TLS13_TRANSCRIPT_MAX-160 || !parse_client(transcript,length,&client)) { goto done; }
+    status=TLS13_CLIENT_RANDOM;
+    bool valid=false;
+    for (unsigned i=0;i<4 && !valid;++i) {
+        if (!io->random(io->context,key,sizeof(key))) { goto done; }
+        valid=p256_scalar_valid(key);
+    }
+    if (!valid || !io->random(io->context,random,sizeof(random))) { goto done; }
+    p256_generator(point);
+    if (!p256_multiply(key,point,point)) { goto done; }
+    size_t hello=make_server_hello(transcript+length,&client,random,point);
+    record_header(&record,HANDSHAKE,0x0303,hello);
+    copy_bytes(record.data+RECORD_HEADER,transcript+length,hello);length+=hello;
+    status=TLS13_CLIENT_HELLO;
+    if (!p256_multiply(key,client.share,point)) { goto done; }
+    tls13_hash(transcript,length,hash);
+    if (!tls13_handshake_keys(point,hash,&keys) || !traffic_keys(&local,keys.server) ||
+        !traffic_keys(&peer,keys.client)) { goto done; }
+    status=TLS13_CLIENT_IO;
+    if (!io->write_all(io->context,record.data,RECORD_HEADER+hello)) { goto done; }
+    size_t start=length;
+    status=TLS13_CLIENT_AUTH;
+    if (!server_flight(transcript,&length,identity,keys.server)) { goto done; }
+    status=TLS13_CLIENT_IO;
+    if (!send_protected(io,&record,&local,HANDSHAKE,transcript+start,length-start)) { goto done; }
+    tls13_hash(transcript,length,hash);
+    status=receive(io,&record);
+    if (status==TLS13_CLIENT_OK && record.type==CCS && record.size==1 && record.data[RECORD_HEADER]==1) {
+        status=receive(io,&record);
+    }
+    if (status!=TLS13_CLIENT_OK) { goto done; }
+    status=TLS13_CLIENT_AUTH;
+    unsigned char *verify=record.data+RECORD_HEADER;
+    if (unprotect(&record,&peer) && record.type==HANDSHAKE && record.size==36 && verify[0]==20 &&
+        message_bytes(verify)==36 && tls13_finished(keys.client,hash,finished) &&
+        crypto_equal(verify+4,finished,sizeof(finished)) && application_keys(channel,&keys,hash,true)) {
+        status=TLS13_CLIENT_OK;
+    }
+done:
+    crypto_wipe(&record,sizeof(record));crypto_wipe(&keys,sizeof(keys));crypto_wipe(&peer,sizeof(peer));
+    crypto_wipe(&local,sizeof(local));crypto_wipe(key,sizeof(key));crypto_wipe(point,sizeof(point));
+    crypto_wipe(finished,sizeof(finished));
+    if (status!=TLS13_CLIENT_OK) { crypto_wipe(channel,sizeof(*channel)); }
+    return status;
+}
+
+static bool skip_tickets(struct tls13_channel *channel,const unsigned char *data,size_t bytes)
+{
+    while (bytes) {
+        if (channel->ticket_remaining) {
+            size_t part=bytes<channel->ticket_remaining ? bytes : channel->ticket_remaining;
+            channel->ticket_remaining-=part;data+=part;bytes-=part;
+            continue;
+        }
+        channel->ticket_header[channel->ticket_header_bytes++]=*data++;
+        --bytes;
+        if (channel->ticket_header_bytes==4) {
+            size_t length=message_bytes(channel->ticket_header)-4;
+            if (channel->ticket_header[0]!=4 || length<13 || length>TLS13_TRANSCRIPT_MAX) { return false; }
+            channel->ticket_remaining=length;channel->ticket_header_bytes=0;
+        }
+    }
+    return true;
+}
+
+int64_t tls13_read(struct tls13_channel *channel,void *out,size_t capacity)
+{
+    if (!channel || !channel->active || (!out && capacity)) { return -1; }
+    if (!capacity || channel->peer_closed) { return 0; }
+    struct record record;
+    unsigned skipped=0;
+    while (channel->start==channel->end) {
+        if (++skipped>RECORD_COUNT_MAX || receive(&channel->io,&record)!=TLS13_CLIENT_OK ||
+            !unprotect(&record,&channel->rx)) { return -1; }
+        unsigned char *p=record.data+RECORD_HEADER;
+        if (record.type==HANDSHAKE && skip_tickets(channel,p,record.size)) { continue; }
+        if (channel->ticket_remaining || channel->ticket_header_bytes) { return -1; }
+        if (record.type==ALERT && record.size==2 && p[0]==1 && !p[1]) { channel->peer_closed=true;return 0; }
+        if (record.type!=APPLICATION) { return -1; }
+        copy_bytes(channel->pending,p,record.size);channel->start=0;channel->end=record.size;
+    }
+    size_t bytes=channel->end-channel->start;
+    if (bytes>capacity) { bytes=capacity; }
+    copy_bytes(out,channel->pending+channel->start,bytes);channel->start+=bytes;
+    return (int64_t)bytes;
+}
+
+bool tls13_write(struct tls13_channel *channel,const void *data,size_t bytes)
+{
+    if (!channel || !channel->active || channel->peer_closed || (!data && bytes)) { return false; }
+    struct record record;
+    const unsigned char *input=data;
+    while (bytes) {
+        size_t part=bytes>2048 ? 2048 : bytes;
+        if (!send_protected(&channel->io,&record,&channel->tx,APPLICATION,input,part)) { return false; }
+        input+=part;bytes-=part;
+    }
+    return true;
+}
+
+bool tls13_close(struct tls13_channel *channel)
+{
+    if (!channel || !channel->active) { return false; }
+    static const unsigned char close_notify[]={1,0};
+    struct record record;
+    bool ok=send_protected(&channel->io,&record,&channel->tx,ALERT,close_notify,sizeof(close_notify));
+    crypto_wipe(channel,sizeof(*channel));return ok;
 }

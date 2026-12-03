@@ -399,7 +399,7 @@ enum fs_result data_extents_metadata(const struct data_extents *v,const char *pa
     }
     unsigned type=kind==KIND_DIR ? FS_MODE_DIR : kind==KIND_LINK ? FS_MODE_LINK : FS_MODE_FILE;
     *out=(struct fs_metadata){inode,u64(entry+8),inode ? u64(entry+56) : 0,
-        inode ? u64(entry+64) : 0,type|entry_mode(entry),links};
+        inode ? u64(entry+64) : 0,type|entry_mode(entry),links,0,0};
     return FS_OK;
 }
 enum fs_result data_extents_readlink(const struct data_extents *v,const char *path,char *buffer,size_t limit,size_t *count)

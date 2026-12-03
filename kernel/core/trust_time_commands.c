@@ -4,7 +4,8 @@
 
 static struct utc_clock clock;
 static struct trust_store anchors;
-static bool rtc_source;
+enum utc_source { UTC_OPERATOR,UTC_RTC,UTC_SNTP };
+static enum utc_source source;
 
 enum utc_result system_utc(struct utc_sample *sample)
 { return utc_clock_read(&clock,timer_ticks(),timer_frequency(),sample); }
@@ -42,12 +43,12 @@ static void show_utc(void)
     }
     char date[UTC_TEXT_BYTES];(void)utc_format(now.seconds,date);
     console_write("UTC ");console_write(date);
-    console_write(rtc_source ? " source=rtc" : " source=operator");
+    console_write(source==UTC_RTC ? " source=rtc" : source==UTC_SNTP ? " source=sntp" : " source=operator");
     console_write(" age_seconds=");
     console_u64(now.age);console_write(" remaining_seconds=");console_u64(now.remaining);console_write("\n");
 }
 
-bool system_utc_set(uint64_t seconds,bool from_rtc)
+static bool set_utc(uint64_t seconds,enum utc_source how)
 {
     struct utc_sample now;
     if (system_utc(&now)==UTC_OK && seconds<now.seconds) {
@@ -58,9 +59,18 @@ bool system_utc_set(uint64_t seconds,bool from_rtc)
         console_write("UTC clock unavailable.\n");
         return false;
     }
-    rtc_source=from_rtc;
+    source=how;
     show_utc();
     return true;
+}
+bool system_utc_set(uint64_t seconds,bool from_rtc) { return set_utc(seconds,from_rtc ? UTC_RTC : UTC_OPERATOR); }
+bool system_utc_set_network(uint64_t seconds)
+{
+    struct utc_sample now;
+    if (system_utc(&now)==UTC_OK && seconds>now.seconds && seconds-now.seconds>300) {
+        console_write("SNTP correction exceeds five minutes. Check the server or clear UTC at the monitor.\n");return false;
+    }
+    return set_utc(seconds,UTC_SNTP);
 }
 static void list_anchors(void)
 {

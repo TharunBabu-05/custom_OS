@@ -10,4 +10,5 @@ struct tls13_io tls_net_io(struct tls_net *);
 void tls_net_close(struct tls_net *);
 bool tls_net_check_pin(const struct pinned_cert *,void *);
 int tls_net_failure(enum tls13_client_result,enum tls13_auth_result,int64_t policy,int64_t network);
+bool tls_file(const char *path,void *,size_t,size_t *);
 #endif

@@ -37,6 +37,10 @@
 #include "rng200.h"
 #include "crypto.h"
 #include "fpsimd.h"
+#include "accounts.h"
+#ifndef OUROS_PI5
+#include "virtio_net.h"
+#endif
 /* The boot CPU serializes ELF loads and bulk file syscalls. */
 static union {
     unsigned char elf[APP_LEGACY_IMAGE_PAGES*PAGE_SIZE];
@@ -97,7 +101,7 @@ struct process {
     uint64_t user_ticks,ready_ticks,user_tick_remainder,ready_tick_remainder;
     unsigned slot,last_cpu,page_charge;
     unsigned quantum_ticks,slice_left,permissions;
-    unsigned file_mask;
+    unsigned file_mask,uid,gid;
     unsigned tty_flags_xor,vt;
     bool tty_stream;
     uint64_t suspended_at;
@@ -2512,6 +2516,37 @@ static int64_t restrict_policy(struct process *p,uint64_t permissions)
     }
     return 0;
 }
+static int64_t credential_call(struct process *p,uint64_t action,uint64_t address)
+{
+    struct process *space=address_space(p);
+    if (action==UOS_CREDENTIAL_INFO) {
+        struct uos_credentials info={.uid=space->uid,.gid=space->gid,.capabilities=space->permissions};
+        if (!user_range(p,address,sizeof(info),true)) { return UOS_EFAULT; }
+        user_copy(p,address,&info,sizeof(info),true);return 0;
+    }
+    if (action!=UOS_CREDENTIAL_LOGIN || !user_range(p,address,sizeof(struct uos_login),false)) { return UOS_EFAULT; }
+    if (p!=space || current!=terminal_owner_on(p->vt) || !terminal_can_read(p) ||
+        p->stdin_handle || p->stdout_handle || p->pipe_stage || has_children()) { return UOS_EACCES; }
+    struct uos_login request;
+    struct uos_credentials result;
+    user_copy(p,address,&request,sizeof(request),false);
+    bool ok=request.bytes && request.bytes<=sizeof(request.password) &&
+        accounts_authenticate(request.name,request.password,request.bytes,&result);
+    crypto_wipe(&request,sizeof(request));
+    if (!ok) { return UOS_EACCES; }
+    if (!user_vm_restrict(&p->vm,p->asid)) { return UOS_EBUSY; }
+    int64_t changed=restrict_policy(p,p->permissions&result.capabilities);
+    if (changed) { return changed; }
+    for (unsigned i=0;i<UOS_NUMBERED_FD_MAX;++i) { numbered_close(p,i); }
+    close_process_files(p->owner);close_sockets(p->owner);ipc_discard(p);
+    p->numbered[0]=(struct numbered_fd){.kind=FD_INPUT};
+    p->numbered[1]=(struct numbered_fd){.kind=FD_OUTPUT};
+    p->numbered[2]=(struct numbered_fd){.kind=FD_CONSOLE};
+    p->uid=result.uid;p->gid=result.gid;p->file_mask=077;
+    copy(p->cwd,"/",2);
+    app_env_init(&p->environment);
+    return 0;
+}
 static int64_t ipc_enqueue(struct process *p,struct process *peer,const struct uos_message *message,uint64_t link)
 {
     if (message->handle && (!can_pass_file(p,message->rights) || !can_pass_file(peer,message->rights))) { return UOS_EACCES; }
@@ -3304,6 +3339,7 @@ static void account_tick(struct process *p)
 static bool reschedule(struct exception_frame *frame,bool timer,bool deadline)
 {
     if (remote_dispatch) { return true; }
+    fs_identity(0,0);
     struct process *old=task_at(current);uint64_t owner=old->owner;
     old->context=*frame;old->context.spsr=(frame->spsr&0xf0000000ULL)|0x340;save_user_registers(old);
     refresh();
@@ -4404,6 +4440,21 @@ static int64_t vfs_control(struct process *p,const struct exception_frame *f)
     char source[RAMFS_PATH_MAX],absolute[RAMFS_PATH_MAX];
     user_copy(p,f->x[1],source,(size_t)size,false);source[size]=0;
     for (size_t i=0;i<size;++i) { if (!source[i]) { return UOS_ERROR; } }
+    if (op==UOS_VFS_OPEN_BENEATH) {
+        if (arg>1 || bytes || source[0]!='/') { return UOS_ERROR; }
+        const char *root=arg ? "/data" : "/boot";
+        size_t prefix=length(root);
+        if (prefix+size>=sizeof(absolute)) { return UOS_ERROR; }
+        char full[RAMFS_PATH_MAX];
+        copy(full,root,prefix);copy(full+prefix,source,(size_t)size+1);
+        bool directory;
+        enum fs_result result=vfs_resolve("/",full,absolute,&directory);
+        if (result!=FS_OK) { return numbered_error(result); }
+        if (directory || !ancestor(root,absolute)) { return UOS_EACCES; }
+        uint64_t handle;
+        result=kfile_open(p->owner,"/",absolute,KFILE_READ,&handle);
+        return result==FS_OK ? (int64_t)handle : numbered_error(result);
+    }
     bool mutation=op==UOS_VFS_CHMOD || op==UOS_VFS_LINK || op==UOS_VFS_SYMLINK;
     if (mutation && !(p->permissions&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
     enum fs_result r;
@@ -4464,6 +4515,19 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
         return target ? (int64_t)target->permissions : UOS_ECHILD;
     }
     case UOS_SYS_POLICY_RESTRICT:return restrict_policy(p,a);
+    case UOS_SYS_CREDENTIALS:return credential_call(p,a,b);
+    case UOS_SYS_IPV6_SOCKET: {
+        struct uos_ipv6_peer peer;
+        if (a>UOS_IPV6_UDP_OPEN) { return UOS_ERROR; }
+        if (!user_range(p,b,sizeof(peer),false)) { return UOS_EFAULT; }
+        user_copy(p,b,&peer,sizeof(peer),false);
+        if (!peer.port) { return UOS_ERROR; }
+#ifdef OUROS_PI5
+        return UOS_ENETDOWN;
+#else
+        return qemu_ipv6_socket(p->owner,(unsigned)a,&peer);
+#endif
+    }
     case UOS_SYS_ENV_PROFILE:return profile_call(p,f);
     case UOS_SYS_ENV_GET:case UOS_SYS_ENV_SET:case UOS_SYS_ENV_UNSET:case UOS_SYS_ENV_ENTRY:return environment_call(p,f);
     case UOS_SYS_RENAME:case UOS_SYS_PUBLISH: {
@@ -5213,7 +5277,7 @@ static int64_t replace_image(struct process *p,uint64_t address,uint64_t path_ad
     }
     staged->page_charge=p->page_charge;
     staged->parent=p->parent;staged->deadline=p->deadline;staged->permissions=p->permissions;staged->file_mask=p->file_mask;
-    staged->vt=p->vt;staged->tty_flags_xor=p->tty_flags_xor;
+    staged->vt=p->vt;staged->tty_flags_xor=p->tty_flags_xor;staged->uid=p->uid;staged->gid=p->gid;
     staged->slot=p->slot;staged->last_cpu=p->last_cpu;
     staged->next=p->next;
     staged->ready_link=p->ready_link;
@@ -5265,7 +5329,7 @@ static int64_t replace_image(struct process *p,uint64_t address,uint64_t path_ad
 }
 static int64_t fork_process(struct process *p,const struct exception_frame *f)
 {
-    if (current>=SERVICE_SLOT_BASE) { return UOS_EACCES; }
+    if (current>=SERVICE_SLOT_BASE || !(p->permissions&UOS_ALLOW_SPAWN)) { return UOS_EACCES; }
     if (p->pipe_stage || p->heap.failed || thread_count(p)) { return UOS_EBUSY; }
     for (unsigned i=0;i<USER_VM_REGIONS;++i) {
         const struct vm_region *r=&regions[i];
@@ -5321,6 +5385,7 @@ static int64_t fork_process(struct process *p,const struct exception_frame *f)
     }
     child->stdin_handle=p->stdin_handle;child->stdout_handle=p->stdout_handle;
     child->heap=p->heap;child->permissions=p->permissions;child->quantum_ticks=p->quantum_ticks;child->file_mask=p->file_mask;
+    child->uid=p->uid;child->gid=p->gid;
     child->args=p->args;child->environment=p->environment;
     copy(child->cwd,p->cwd,length(p->cwd)+1);copy(child->path,p->path,length(p->path)+1);
     child->parent=current;child->wait_child=SERVICE_SLOT_BASE;child->vt=p->vt;child->tty_flags_xor=p->tty_flags_xor;
@@ -5407,6 +5472,7 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
     }
     zero(process_io.elf,sizeof(process_io.elf));child->parent=current;child->deadline=timer_ticks()+timer_frequency()*seconds;
     child->vt=p->vt;child->tty_flags_xor=p->tty_flags_xor;
+    child->uid=p->uid;child->gid=p->gid;
     child->terminal_idle=terminal_idle;
     child->quantum_ticks=p->quantum_ticks;child->permissions=(unsigned)permissions;child->file_mask=p->file_mask;
     set_status(child,READY);
@@ -5465,6 +5531,7 @@ static int64_t pipeline_start(struct process *p,struct exception_frame *f)
         struct process *stage=task_at(slots[i]);
         stage->parent=current;stage->deadline=deadline;stage->pipe_stage=i+1;stage->vt=p->vt;channel.slots[i]=slots[i];
         stage->quantum_ticks=p->quantum_ticks;stage->permissions=p->permissions;stage->file_mask=p->file_mask;
+        stage->uid=p->uid;stage->gid=p->gid;
         set_status(stage,READY);
         record_event(stage,UOS_PROCESS_EVENT_START,0);
         if (i+1<count) { byte_pipe_init(&channel.rings[i]); }
@@ -5560,7 +5627,7 @@ static unsigned syscall_permission(const struct process *p,const struct exceptio
         return UOS_ALLOW_NETWORK;
     }
     switch (call) {
-    case UOS_SYS_NET_STATS:case UOS_SYS_SOCKET_INFO:return UOS_ALLOW_NETWORK;
+    case UOS_SYS_NET_STATS:case UOS_SYS_SOCKET_INFO:case UOS_SYS_IPV6_SOCKET:return UOS_ALLOW_NETWORK;
     case UOS_SYS_SPAWN:case UOS_SYS_SPAWN_IO:case UOS_SYS_SPAWN_APPEND:
     case UOS_SYS_SPAWN_EX:case UOS_SYS_SPAWN_LIMITED:case UOS_SYS_THREAD_CREATE:case UOS_SYS_CLONE:
     case UOS_SYS_PIPE_RUN:case UOS_SYS_PIPE_APPEND:case UOS_SYS_PIPE_CHAIN:
@@ -5580,7 +5647,7 @@ static unsigned syscall_permission(const struct process *p,const struct exceptio
     default:return 0;
     }
 }
-static bool dispatch_exception(struct exception_frame *f,unsigned events,bool irq_ok)
+static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bool irq_ok)
 {
     struct process *p=task_at(current);
     if (f->vector==9) {
@@ -5833,6 +5900,14 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
     p->has_exception=true;p->esr=f->esr;p->far=f->far;p->pc=f->elr;
     stop_process(p,FAULTED,125,0);
     close_process_files(p->owner);return schedule(f,false);
+}
+static bool dispatch_exception(struct exception_frame *f,unsigned events,bool irq_ok)
+{
+    const struct process *space=address_space(task_at(current));
+    fs_identity(space->uid,space->gid);
+    bool handled=dispatch_user_exception(f,events,irq_ok);
+    fs_identity(0,0);
+    return handled;
 }
 bool process_exception(struct exception_frame *f,unsigned events,bool irq_ok)
 {
@@ -6311,6 +6386,9 @@ static int run(const char *const *paths,unsigned count,unsigned repeat,const str
         console_write("Multicore EL0 requires two routed workers. Use smpstart and smpirq on.\n");return 2;
     }
     uint64_t flags=irq_save();if (flags&0x80) { irq_restore(flags);console_write("App run refused: CPU IRQs must be unmasked.\n");return 2; }
+#ifndef OUROS_PI5
+    (void)platform_rng_prepare(entropy_dtb);
+#endif
     struct page_stats before=pages_stats();struct heap_stats heap=heap_get_stats();unsigned handles=kfile_count();
     struct background_resources original_background=background_usage();
     __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(kernel_root));

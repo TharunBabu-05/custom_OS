@@ -30,10 +30,15 @@
 #include "wpa_keys.h"
 #include "network_worker.h"
 #include "trust_time.h"
+#include "sntp.h"
+#include "accounts.h"
 #include "framebuffer.h"
 #include "xhci_test.h"
 #include "platform_health.h"
 #include "pi5_pcie.h"
+#ifndef OUROS_PI5
+#include "virtio_net.h"
+#endif
 static struct board_info board;
 static bool console_ready;
 static uint64_t boot_ticks;
@@ -215,12 +220,16 @@ static void command(const char *line)
     if (equal(line,"ethloop") || equal(line,"etharp")) {
         rp1_ethernet_command(firmware_dtb,board.uart_base,line[3]=='l' ? ETH_LOOP : ETH_ARP); return;
     }
+#ifndef OUROS_PI5
+    if (qemu_network_command(line)) { return; }
+#endif
     if (rp1_command(line,firmware_dtb,board.uart_base)) { return; }
     if (rp1_gpio_command(line,firmware_dtb,board.uart_base)) { return; }
     if (rp1_dma_test_command(line,firmware_dtb,board.uart_base)) { return; }
     if (equal(line,"startup")) { startup(false,false);return; }
     if (equal(line,"bootstats")) { boot_stats();return; }
-    if (process_command(line) || task_command(line) || file_command(line) || trust_time_command(line)) { return; }
+    if (process_command(line) || task_command(line) || file_command(line) || trust_time_command(line) ||
+        sntp_command(line) || accounts_command(line)) { return; }
     if (exception_command(line) || irq_command(line)) { return; }
     if (mmu_command(line)) { return; }
     if (arm_platform_command(line,(const void *)firmware_dtb)) { return; }
@@ -255,11 +264,15 @@ static void command(const char *line)
         console_write("pcieinfo [rp1] | pciewin [rp1] (Pi 5 device tree)\n");
         console_write("rp1info ethprobe [reset] ethup ethdown ethrecover ethstatus ethstats ethloop etharp ethping ethaddr [ip|IPv4/prefix] ethudpup ethtcpup\n");
         console_write("ethdhcp [up|wait|renew|cancel] | ethlease (wired DHCP)\n");
+#if !defined(OUROS_PI5)
+        console_write("qnet [up|down|ping IPv4|dns NAME [SERVER [PORT]]] (QEMU virtio networking)\n");
+#endif
         console_write("rp1msiinfo [bus|window|vector] (Pi 5 MSI-X inventory and probes)\n");
         console_write("rp1dmatest [cached] (Pi 5 DMA scratch copy)\n");
         console_write("rp1irqtest (GIC edge dispatch on test INTID)\n");
         console_write("gpioinfo <0..27> | gpiotest <0..27> | gpiopull <0..27> | gpioloop\n");
         console_write("utc | utc set <YYYY-MM-DDTHH:MM:SSZ> | utc clear\n");
+        console_write("ntpdate IPv4 [PORT] | accountadd NAME UID GID CAPABILITY_MASK\n");
         console_write("trustlist trustadd <SHA-256> trustcheck <SHA-256> <from UTC> <to UTC> trustclear\n");
         console_write("startup (mount boot and data, enable MMU and timer, launch the serial shell)\n");
         console_write("bootstats (kernel startup timestamps and stage results)\n");

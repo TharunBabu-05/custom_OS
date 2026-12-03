@@ -10,7 +10,7 @@ static struct persist_volume data_volume;
 static struct data_extents extents;
 static bool data_attempted;
 static enum fs_result data_mount_result;
-static bool package_edit;
+static bool package_edit,account_edit;
 /* Existing regular files only. Namespace changes still publish synchronously. */
 enum { PENDING_FILES=4 };
 struct pending_file {
@@ -45,6 +45,8 @@ static unsigned pending_pages(void)
 unsigned vfs_data_owned_pages(void) { return extents.index_pages+pending_pages(); }
 
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a; ++b; } return *a==*b; }
+static bool account_locked(const char *path) { return !account_edit && path && same(path,"/data/.passwd"); }
+void vfs_account_edit(bool enable) { account_edit=enable; }
 void vfs_file_defaults(unsigned mask,uint64_t timestamp)
 { ramfs_set_file_defaults(mask,timestamp);data_extents_file_defaults(mask,timestamp); }
 void vfs_package_edit(bool enable) { package_edit=enable; }
@@ -309,7 +311,7 @@ bool vfs_read_only(const char *path)
         return ops->lookup(path,&node)!=FS_OK || node.readonly;
     }
     return path && ((boot_path(path) && (!boot.writable || boot.failed)) ||
-                    (vfs_on_extents(path) && !extents.writable) || package_locked(path));
+                    (vfs_on_extents(path) && !extents.writable) || package_locked(path) || account_locked(path));
 }
 void vfs_boot_info(void)
 {
@@ -332,6 +334,7 @@ void vfs_boot_info(void)
 }
 static enum fs_result stat_path(const char *path,bool *directory)
 {
+    if (account_locked(path)) { return FS_ACCESS; }
     const struct vfs_virtual_ops *ops=vfs_virtual(path);
     if (ops) {
         struct vfs_virtual_node node;enum fs_result r=ops->lookup(path,&node);
@@ -372,7 +375,7 @@ static enum fs_result resolve(const char *cwd,const char *path,char *absolute,bo
         if (!is_dir) { return FS_NOT_DIR; }
         struct fs_metadata mode;
         if ((vfs_on_extents(absolute) || (!boot_path(absolute) && !data_path(absolute) && !vfs_virtual(absolute))) &&
-            vfs_metadata(absolute,&mode)==FS_OK && !(mode.mode&0100)) { return FS_ACCESS; }
+            vfs_metadata(absolute,&mode)==FS_OK && !fs_mode_allows(&mode,0100)) { return FS_ACCESS; }
         while (*p=='/') { ++p; } if (!*p) { break; }
         size_t containing=n;
         char name[FAT32_NAME_MAX+1]; size_t len=0;
@@ -505,7 +508,7 @@ enum fs_result vfs_list(const char *absolute,ramfs_emit emit,void *context)
         struct fs_metadata info;
         enum fs_result r=data_extents_metadata(&extents,dp,&info);
         if (r!=FS_OK) { return r; }
-        if ((info.mode&FS_MODE_TYPE)==FS_MODE_DIR && !(info.mode&0400)) { return FS_ACCESS; }
+        if ((info.mode&FS_MODE_TYPE)==FS_MODE_DIR && !fs_mode_allows(&info,0400)) { return FS_ACCESS; }
         if (!pending_count) { return data_extents_list(&extents,dp,emit,context); }
         struct overlay_listing overlay={emit,context,absolute};
         return data_extents_list(&extents,dp,overlay_entry,&overlay);
@@ -516,6 +519,7 @@ enum fs_result vfs_list(const char *absolute,ramfs_emit emit,void *context)
 }
 enum fs_result vfs_read(const char *absolute,uint32_t offset,void *buffer,size_t capacity,size_t *count)
 {
+    if (account_locked(absolute)) { return FS_ACCESS; }
     if (!absolute || !buffer || !count) { return FS_BAD_ARGUMENT; }
     const struct vfs_virtual_ops *ops=vfs_virtual(absolute);
     if (ops) { return ops->read(absolute,0,offset,buffer,capacity,count); }
@@ -525,7 +529,7 @@ enum fs_result vfs_read(const char *absolute,uint32_t offset,void *buffer,size_t
             struct fs_metadata info;
             enum fs_result r=data_extents_metadata(&extents,dp,&info);
             if (r!=FS_OK) { return r; }
-            if (!(info.mode&0400)) { return FS_ACCESS; }
+            if (!fs_mode_allows(&info,0400)) { return FS_ACCESS; }
         }
         unsigned i=pending_find(absolute);
         if (i<pending_count) {
@@ -709,6 +713,7 @@ static void size_entry(const char *name,bool directory,size_t bytes,void *contex
 }
 enum fs_result vfs_file_bytes(const char *path,uint64_t *bytes)
 {
+    if (account_locked(path)) { return FS_ACCESS; }
     if (!path || !bytes) { return FS_BAD_ARGUMENT; }*bytes=0;bool directory;
     const struct vfs_virtual_ops *ops=vfs_virtual(path);
     if (ops) {

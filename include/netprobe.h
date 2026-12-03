@@ -36,6 +36,7 @@ enum block_result netprobe_run(const struct netprobe_io *,const unsigned char ma
 enum block_result netprobe_open(const struct netprobe_io *,const unsigned char mac[6],const struct dhcp_lease *,const unsigned char entropy[32],uint64_t lease_origin,struct netprobe *);
 /* Verify and announce a local address without requiring a router or ping. */
 enum block_result netprobe_claim(const struct netprobe_io *,const unsigned char mac[6],const struct dhcp_lease *,const unsigned char entropy[32],uint64_t lease_origin,struct netprobe *);
+enum block_result netprobe_gateway(const struct netprobe_io *,const unsigned char mac[6],const struct dhcp_lease *,const unsigned char entropy[32],uint64_t lease_origin,struct netprobe *);
 enum block_result netprobe_ping_start(struct netprobe *,const unsigned char target[4],const unsigned char entropy[32],uint64_t now);
 enum block_result netprobe_dns_start(struct netprobe *,const char *name,const unsigned char entropy[32],uint64_t now);
 enum block_result netprobe_service(const struct netprobe_io *,struct netprobe *);
