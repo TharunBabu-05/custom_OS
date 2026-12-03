@@ -15,27 +15,30 @@ static unsigned char inverse(unsigned char a)
 }
 static unsigned char sbox(unsigned char a) { unsigned char b=inverse(a);return b^rotate(b,1)^rotate(b,2)^rotate(b,3)^rotate(b,4)^0x63; }
 static unsigned char invbox(unsigned char a) { return inverse(rotate(a,1)^rotate(a,3)^rotate(a,6)^0x05); }
-static void expand(const unsigned char key[16],unsigned char rk[176])
+static void expand_key(const unsigned char *key,unsigned bytes,unsigned char *rk,unsigned length)
 {
-    for (unsigned i=0;i<16;++i) { rk[i]=key[i]; }unsigned char rc=1,t[4];
-    for (unsigned at=16;at<176;at+=4) {
+    for (unsigned i=0;i<bytes;++i) { rk[i]=key[i]; }unsigned char rc=1,t[4];
+    for (unsigned at=bytes;at<length;at+=4) {
         for (unsigned j=0;j<4;++j) { t[j]=rk[at-4+j]; }
-        if (!(at%16)) { unsigned char first=t[0];t[0]=sbox(t[1])^rc;t[1]=sbox(t[2]);t[2]=sbox(t[3]);t[3]=sbox(first);rc=multiply(rc,2); }
-        for (unsigned j=0;j<4;++j) { rk[at+j]=rk[at-16+j]^t[j]; }
+        if (!(at%bytes)) { unsigned char first=t[0];t[0]=sbox(t[1])^rc;t[1]=sbox(t[2]);t[2]=sbox(t[3]);t[3]=sbox(first);rc=multiply(rc,2); }
+        else if (bytes==32 && at%bytes==16) { for (unsigned j=0;j<4;++j) { t[j]=sbox(t[j]); } }
+        for (unsigned j=0;j<4;++j) { rk[at+j]=rk[at-bytes+j]^t[j]; }
     }crypto_wipe(t,sizeof(t));
 }
-static void block(const unsigned char rk[176],bool decrypt,const unsigned char in[16],unsigned char out[16])
+static void expand(const unsigned char key[16],unsigned char rk[176])
+{ expand_key(key,16,rk,176); }
+static void rounds_block(const unsigned char *rk,unsigned rounds,bool decrypt,const unsigned char in[16],unsigned char out[16])
 {
-    unsigned char s[16],t[16];for (unsigned i=0;i<16;++i) { s[i]=in[i]^rk[(decrypt ? 160 : 0)+i]; }
-    for (unsigned round=1;round<=10;++round) {
+    unsigned char s[16],t[16];for (unsigned i=0;i<16;++i) { s[i]=in[i]^rk[(decrypt ? 16*rounds : 0)+i]; }
+    for (unsigned round=1;round<=rounds;++round) {
         if (decrypt) {
             for (unsigned row=0;row<4;++row) { for (unsigned col=0;col<4;++col) { t[4*col+row]=invbox(s[4*((col+4-row)%4)+row]); } }
-            for (unsigned i=0;i<16;++i) { s[i]=t[i]^rk[16*(10-round)+i]; }
+            for (unsigned i=0;i<16;++i) { s[i]=t[i]^rk[16*(rounds-round)+i]; }
         }else {
             for (unsigned row=0;row<4;++row) { for (unsigned col=0;col<4;++col) { t[4*col+row]=sbox(s[4*((col+row)%4)+row]); } }
             for (unsigned i=0;i<16;++i) { s[i]=t[i]; }
         }
-        if (round<10) {
+        if (round<rounds) {
             for (unsigned col=0;col<4;++col) {
                 unsigned char *p=s+4*col;
                 for (unsigned row=0;row<4;++row) {
@@ -47,6 +50,32 @@ static void block(const unsigned char rk[176],bool decrypt,const unsigned char i
         if (!decrypt) { for (unsigned i=0;i<16;++i) { s[i]^=rk[16*round+i]; } }
     }
     for (unsigned i=0;i<16;++i) { out[i]=s[i]; }crypto_wipe(s,sizeof(s));crypto_wipe(t,sizeof(t));
+}
+static void block(const unsigned char rk[176],bool decrypt,const unsigned char in[16],unsigned char out[16])
+{ rounds_block(rk,10,decrypt,in,out); }
+
+bool aes256_xts_init(struct aes256_xts *state,const unsigned char key[64])
+{
+    if (!state || !key || crypto_equal(key,key+32,32)) { return false; }
+    expand_key(key,32,state->data,240);expand_key(key+32,32,state->tweak,240);
+    return true;
+}
+void aes256_xts_sector(const struct aes256_xts *state,uint64_t sector,unsigned char bytes[512],bool decrypt)
+{
+    unsigned char tweak[16]={0},work[16];
+    for (unsigned i=0;i<8;++i) { tweak[i]=(unsigned char)(sector>>(i*8)); }
+    rounds_block(state->tweak,14,false,tweak,tweak);
+    for (unsigned at=0;at<512;at+=16) {
+        for (unsigned i=0;i<16;++i) { work[i]=bytes[at+i]^tweak[i]; }
+        rounds_block(state->data,14,decrypt,work,work);
+        for (unsigned i=0;i<16;++i) { bytes[at+i]=work[i]^tweak[i]; }
+        unsigned carry=0;
+        for (unsigned i=0;i<16;++i) {
+            unsigned next=tweak[i]>>7;tweak[i]=(unsigned char)((tweak[i]<<1)|carry);carry=next;
+        }
+        tweak[0]^=(unsigned char)(0x87&(0u-carry));
+    }
+    crypto_wipe(work,sizeof(work));crypto_wipe(tweak,sizeof(tweak));
 }
 static bool run(const unsigned char *key,const unsigned char *in,unsigned char *out,bool decrypt)
 {

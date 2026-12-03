@@ -54,11 +54,11 @@ static union {
 static unsigned char profile_bytes[APP_PROFILE_BYTES];
 enum status { UNUSED,READY,SLEEPING,INPUT_WAIT,CHILD_WAIT,PIPE_READ_WAIT,PIPE_WRITE_WAIT,UDP_WAIT,
               IPC_SEND_WAIT,IPC_RECV_WAIT,IPC_ACCEPT_WAIT,SIGNAL_WAIT,EVENT_WAIT,POLL_WAIT,WORD_WAIT,THREAD_JOIN,HASH_WAIT,
-              EXITED,FAULTED,TIMED_OUT,CANCELLED,OOM_KILLED };
+              FILE_LOCK_WAIT,EXITED,FAULTED,TIMED_OUT,CANCELLED,OOM_KILLED };
 struct ipc_entry { struct uos_message message;uint64_t link; };
 enum descriptor_kind {
     FD_CLOSED,FD_FILE,FD_INPUT,FD_OUTPUT,FD_CONSOLE,FD_UDP,FD_TCP,FD_TCP_LISTENER,FD_TIMER,
-    FD_IPC_LISTENER,FD_IPC_CHANNEL,FD_LOCAL,FD_KIND_COUNT
+    FD_IPC_LISTENER,FD_IPC_CHANNEL,FD_LOCAL,FD_WATCH,FD_KIND_COUNT
 };
 enum { NUMBERED_NO_READ=1,NUMBERED_NO_WRITE=2,NUMBERED_PIPE=4,NUMBERED_INHERIT=8 };
 struct fd_reference { uint64_t owner,token;unsigned kind,refs; };
@@ -296,9 +296,11 @@ static void clear_file_hash(struct process *p)
     (void)kfree(job);
 }
 
+static uint64_t numbered_owner(uint64_t owner);
 static void set_status(struct process *p,enum status status)
 {
     if (p->status==HASH_WAIT && status!=HASH_WAIT) { clear_file_hash(p); }
+    if (p->status==FILE_LOCK_WAIT && status!=FILE_LOCK_WAIT) { kfile_lock_cancel(numbered_owner(p->owner)); }
     bool withdrew=false;
     if (p->status==WORD_WAIT && status!=WORD_WAIT) {
         withdrew=p->pi_wait!=NULL;
@@ -1244,6 +1246,7 @@ static unsigned public_state(const struct process *p)
     case SIGNAL_WAIT:return UOS_PROCESS_SIGNAL_WAIT;
     case WORD_WAIT:return UOS_PROCESS_WORD_WAIT;
     case THREAD_JOIN:return UOS_PROCESS_THREAD_JOIN;
+    case FILE_LOCK_WAIT:return UOS_PROCESS_FILE_LOCK_WAIT;
     case FAULTED:return UOS_PROCESS_FAULTED;case TIMED_OUT:return UOS_PROCESS_TIMEOUT;
     case CANCELLED:case OOM_KILLED:return UOS_PROCESS_CANCELLED;default:return 0;
     }
@@ -1846,7 +1849,7 @@ static const char *proc_state(unsigned state)
 {
     static const char *const names[]={"invalid","running","ready","sleeping","input","wait-child","pipe-read",
         "pipe-write","exited","faulted","timeout","cancelled","udp-wait","ipc-send","ipc-recv","signal-wait",
-        "word-wait","join-thread","stopped"};
+        "word-wait","join-thread","stopped","file-lock"};
     return state<sizeof(names)/sizeof(*names) ? names[state] : names[0];
 }
 static void proc_path_text(struct proc_output *out,const char *path)
@@ -2049,6 +2052,7 @@ static void fd_object_close(uint64_t owner,uint64_t token,unsigned kind)
 {
     if (kind==FD_TIMER) { (void)user_timer_close(owner,token); }
     else if (kind==FD_UDP) { (void)udp_close(owner,token); }
+    else if (kind==FD_WATCH) { vfs_watch_close((void *)(uintptr_t)token); }
     else { (void)tcp_close(owner,token,ticks_ms(timer_ticks(),timer_frequency())); }
 }
 static bool fd_reference_get(struct fd_reference *object)
@@ -3275,7 +3279,7 @@ static void post_signal(struct process *p,unsigned signal)
     /* An event wait samples pending signals together with its sources. */
     if (p->status==IPC_SEND_WAIT || p->status==IPC_RECV_WAIT || p->status==IPC_ACCEPT_WAIT || p->status==UDP_WAIT ||
         p->status==SLEEPING || p->status==INPUT_WAIT || p->status==WORD_WAIT || p->status==POLL_WAIT ||
-        p->status==HASH_WAIT) {
+        p->status==HASH_WAIT || p->status==FILE_LOCK_WAIT) {
         if (p->status==INPUT_WAIT && foreground_slot(p)==terminal_owner_on(p->vt)) { input_clear_on(p->vt); }
         wait_complete(p,UOS_EINTR);
     }
@@ -3406,6 +3410,8 @@ static void ipc_refresh(struct process *p,uint64_t now)
     } else if (p->status==POLL_WAIT) {
         poll_refresh(p,now,false);
         return;
+    } else if (p->status==FILE_LOCK_WAIT) {
+        result=kfile_lock_retry(numbered_owner(p->owner));
     } else {
         return;
     }
@@ -3542,7 +3548,7 @@ static void expire_waits(struct deadline_queue *queue,uint64_t now)
         case UDP_WAIT:udp_complete(p,UOS_ETIMEDOUT);break;
         case EVENT_WAIT:event_refresh(p,now,true);break;
         case POLL_WAIT:poll_refresh(p,now,true);break;
-        case IPC_SEND_WAIT:case IPC_RECV_WAIT:case IPC_ACCEPT_WAIT:case SIGNAL_WAIT:case WORD_WAIT:
+        case IPC_SEND_WAIT:case IPC_RECV_WAIT:case IPC_ACCEPT_WAIT:case SIGNAL_WAIT:case WORD_WAIT:case FILE_LOCK_WAIT:
             wait_complete(p,UOS_ETIMEDOUT);break;
         default:child_cleanup_failed=true;break;
         }
@@ -4239,6 +4245,21 @@ static int64_t local_recvmsg(struct process *p,uint64_t token,uint64_t address,s
 static int64_t numbered_control(struct process *p,const struct exception_frame *f)
 {
     uint64_t operation=f->x[0],slot=f->x[1],arg=f->x[2],flags=f->x[3];
+    if (operation==UOS_NFD_WATCH) {
+        if (!arg || arg>=RAMFS_PATH_MAX || flags>UINT32_MAX) { return UOS_ERROR; }
+        if (!user_range(p,slot,(size_t)arg,false)) { return UOS_EFAULT; }
+        unsigned fd=numbered_free(p);
+        if (fd==UOS_NUMBERED_FD_MAX) { return UOS_ENOSPC; }
+        char path[RAMFS_PATH_MAX];
+        user_copy(p,slot,path,(size_t)arg,false);path[arg]=0;
+        if (length(path)!=arg) { return UOS_ERROR; }
+        struct fs_watch *watch;
+        enum fs_result r=vfs_watch_open(p->cwd,path,(unsigned)flags,&watch);
+        if (r!=FS_OK) { return numbered_error(r); }
+        int64_t result=numbered_install_object(p,fd,FD_WATCH,(intptr_t)watch,p->owner);
+        if (result>=0) { p->numbered[fd].flags=UOS_CLOEXEC; }
+        return result;
+    }
     if (operation==UOS_NFD_OPEN || operation==UOS_NFD_OPEN_MODE) { return numbered_open(p,slot,arg,flags); }
     if (operation==UOS_NFD_PIPE) { return numbered_pipe(p,slot,arg); }
     if ((operation>=UOS_NFD_UDP_OPEN && operation<=UOS_NFD_TCP_ACCEPT) || operation==UOS_NFD_TIMER_OPEN ||
@@ -4248,6 +4269,19 @@ static int64_t numbered_control(struct process *p,const struct exception_frame *
     }
     if (slot>=UOS_NUMBERED_FD_MAX || !p->numbered[slot].kind) { return UOS_EBADF; }
     struct numbered_fd fd=p->numbered[slot];
+    if (operation==UOS_NFD_LOCK) {
+        if (fd.kind!=FD_FILE) { return UOS_EBADF; }
+        struct uos_file_lock lock;
+        if (!user_range(p,arg,sizeof(lock),false)) { return UOS_EFAULT; }
+        user_copy(p,arg,&lock,sizeof(lock),false);
+        uint64_t owner=numbered_owner(p->owner);
+        int64_t result=kfile_lock_begin(owner,fd.token,&lock);
+        if (result!=UOS_EAGAIN || !lock.timeout_ms) { return result; }
+        if (!wait_arm(p,FILE_LOCK_WAIT,wait_until(lock.timeout_ms))) {
+            kfile_lock_cancel(owner);return UOS_ERROR;
+        }
+        return 0;
+    }
     if (operation==UOS_NFD_IOCTL) {
         if (fd.kind!=FD_FILE || arg>UINT32_MAX || f->x[4]>sizeof(struct uos_fb_mode)) { return UOS_ENOTTY; }
         size_t bytes=(size_t)f->x[4];
@@ -4450,6 +4484,22 @@ static int64_t local_fd_transfer(struct process *p,struct numbered_fd fd,uint64_
     user_copy(p,address,buffer,bytes,false);
     return local_socket_send(fd.token,&(struct local_packet){.data=buffer,.bytes=(unsigned)bytes});
 }
+static unsigned watch_fd_ready(struct process *p,struct numbered_fd fd,uint64_t now)
+{
+    (void)p;(void)now;
+    return vfs_watch_ready((const void *)(uintptr_t)fd.token) ? UOS_EVENT_READ : 0;
+}
+static int64_t watch_fd_read(struct process *p,struct numbered_fd fd,uint64_t address,size_t bytes,
+                             bool reading,bool legacy)
+{
+    (void)legacy;
+    if (!reading) { return UOS_EBADF; }
+    if (bytes<sizeof(struct uos_fs_event)) { return UOS_EMSGSIZE; }
+    struct uos_fs_event event;
+    if (!vfs_watch_read((void *)(uintptr_t)fd.token,&event)) { return UOS_EAGAIN; }
+    user_copy(p,address,&event,sizeof(event),true);
+    return sizeof(event);
+}
 static const struct descriptor_ops fd_ops[FD_KIND_COUNT]={
     [FD_FILE]={stream_fd_transfer,stream_fd_ready,stream_fd_close},
     [FD_INPUT]={stream_fd_transfer,stream_fd_ready,stream_fd_close},
@@ -4461,15 +4511,17 @@ static const struct descriptor_ops fd_ops[FD_KIND_COUNT]={
     [FD_TIMER]={timer_fd_transfer,timer_fd_ready,NULL},
     [FD_IPC_LISTENER]={NULL,ipc_fd_ready,ipc_fd_close},
     [FD_IPC_CHANNEL]={ipc_fd_transfer,ipc_fd_ready,ipc_fd_close},
-    [FD_LOCAL]={local_fd_transfer,local_fd_ready,NULL}
+    [FD_LOCAL]={local_fd_transfer,local_fd_ready,NULL},
+    [FD_WATCH]={watch_fd_read,watch_fd_ready,NULL}
 };
 static int64_t descriptor_transfer(struct process *p,uint64_t slot,uint64_t address,uint64_t bytes,
                                    bool reading,bool legacy)
 {
-    if (bytes>sizeof(p->pipe_buffer)) { return UOS_ERROR; }
-    if (!user_range(p,address,(size_t)bytes,reading)) { return UOS_EFAULT; }
     if (slot>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
     struct numbered_fd fd=p->numbered[slot];
+    size_t limit=fd.kind==FD_WATCH ? sizeof(struct uos_fs_event) : sizeof(p->pipe_buffer);
+    if (bytes>limit) { return UOS_ERROR; }
+    if (!user_range(p,address,(size_t)bytes,reading)) { return UOS_EFAULT; }
     const struct descriptor_ops *ops=&fd_ops[fd.kind];
     return ops->transfer ? ops->transfer(p,fd,address,(size_t)bytes,reading,legacy) : UOS_EBADF;
 }
@@ -4804,16 +4856,17 @@ static int64_t vfs_control(struct process *p,const struct exception_frame *f)
         result=kfile_open(p->owner,"/",absolute,KFILE_READ,&handle);
         return result==FS_OK ? (int64_t)handle : numbered_error(result);
     }
-    bool mutation=op==UOS_VFS_CHMOD || op==UOS_VFS_LINK || op==UOS_VFS_SYMLINK;
+    bool mutation=op==UOS_VFS_CHMOD || op==UOS_VFS_LINK || op==UOS_VFS_SYMLINK || op==UOS_VFS_REFLINK;
     if (mutation && !(p->permissions&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
     enum fs_result r;
-    if (op==UOS_VFS_LINK || op==UOS_VFS_SYMLINK) {
+    if (op==UOS_VFS_LINK || op==UOS_VFS_SYMLINK || op==UOS_VFS_REFLINK) {
         if (!bytes || bytes>=RAMFS_PATH_MAX) { return UOS_ERROR; }
         if (!user_range(p,arg,(size_t)bytes,false)) { return UOS_EFAULT; }
         char target[RAMFS_PATH_MAX];
         user_copy(p,arg,target,(size_t)bytes,false);target[bytes]=0;
         for (size_t i=0;i<bytes;++i) { if (!target[i]) { return UOS_ERROR; } }
-        r=op==UOS_VFS_LINK ? vfs_link(p->cwd,source,target) : vfs_symlink(p->cwd,source,target);
+        if (op==UOS_VFS_REFLINK) { r=vfs_clone(p->cwd,source,target); }
+        else { r=op==UOS_VFS_LINK ? vfs_link(p->cwd,source,target) : vfs_symlink(p->cwd,source,target); }
     } else {
         bool dir;
         r=op==UOS_VFS_STAT || op==UOS_VFS_CHMOD ? vfs_resolve(p->cwd,source,absolute,&dir) :
@@ -6241,6 +6294,7 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
         }
         if (f->x[8]==UOS_SYS_NUMBERED_FD) {
             uint64_t operation=f->x[0];
+            if (p->thread_stack && operation==UOS_NFD_LOCK) { f->x[0]=(uint64_t)UOS_EACCES;return true; }
             if (p->thread_stack && (operation==UOS_NFD_CHANNEL_SEND || operation==UOS_NFD_CHANNEL_RECV) && f->x[3]) {
                 /* A worker blocks with its own FD wait, independent of the
                  * leader's legacy channel wait and inbox. */

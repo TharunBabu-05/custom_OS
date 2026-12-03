@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
@@ -61,8 +62,10 @@ int main(int argc,char **argv)
     struct stat info;
     int file=open("/boot/HELLO.ELF",O_RDONLY), descriptors[2];
     char byte;
+    struct flock record={.l_type=F_RDLCK,.l_whence=SEEK_SET,.l_len=8};
     if (file<0 || stat("/boot/HELLO.ELF",&info) || !S_ISREG(info.st_mode) ||
-        read(file,&byte,1)!=1 || byte!=0x7f || close(file) || pipe(descriptors)) { return 3; }
+        read(file,&byte,1)!=1 || byte!=0x7f || flock(file,LOCK_SH|LOCK_NB) ||
+        fcntl(file,F_SETLK,&record) || flock(file,LOCK_UN) || close(file) || pipe(descriptors)) { return 3; }
     pid_t child=fork();
     if (child<0) { return 4; }
     if (!child) {
@@ -81,5 +84,6 @@ int main(int argc,char **argv)
         waitpid(child,&status,0)!=-1 || errno!=ECHILD) { return 8; }
     puts("PASS: POSIX signal return, descriptor I/O, pipe, fork, execve and waitpid.");
     puts("PASS: POSIX SCM_RIGHTS carries a pipe and a file in one message.");
+    puts("PASS: POSIX flock and fcntl advisory locking.");
     return 0;
 }

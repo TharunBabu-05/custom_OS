@@ -21,5 +21,7 @@ extern int errno;
 #define ENOSPC 28
 #define EROFS 30
 #define EPIPE 32
+#define EDEADLK 35
 #define ELOOP 40
+#define ETIMEDOUT 110
 #endif

@@ -190,6 +190,16 @@ static bool consume_blocks(unsigned char *map,uint64_t first,uint64_t count)
     }
     return true;
 }
+static bool shared_payload(const unsigned char *index,const unsigned char *entry)
+{
+    unsigned runs=u32(entry+4);
+    if (!runs || entry_kind(entry)!=KIND_FILE) { return false; }
+    for (const unsigned char *p=index;p<entry;p+=record_bytes(p)) {
+        if (entry_kind(p)==KIND_FILE && equal(p+4,entry+4,44) &&
+            equal(entry_runs(p),entry_runs(entry),runs*RUN_BYTES)) { return true; }
+    }
+    return false;
+}
 static bool valid_index(const struct data_extents *v,const struct checkpoint *c,unsigned char *map,
                         const unsigned char *index,uint32_t *entries)
 {
@@ -211,14 +221,15 @@ static bool valid_index(const struct data_extents *v,const struct checkpoint *c,
         const unsigned char *previous=find_inode(index,p,inode);
         if (previous && (kind==KIND_DIR || !equal(previous+2,p+2,head-2) ||
                          !equal(entry_runs(previous),entry_runs(p),runs*RUN_BYTES))) { return false; }
+        bool shared=previous || shared_payload(index,p);
         const unsigned char *run=entry_runs(p);
         uint64_t need=(size+EXTENT_BLOCK-1)/EXTENT_BLOCK;
         for (uint32_t n=0;n<runs;++n,run+=RUN_BYTES) {
             uint64_t first=u64(run);
             unsigned count=u32(run+8);
             if (first<v->first_block || first>=blocks || !count || count>blocks-first ||
-                count>need || (!previous && !consume_blocks(map,first,count))) { return false; }
-            need-=count;if (!previous) { used+=count; }
+                count>need || (!shared && !consume_blocks(map,first,count))) { return false; }
+            need-=count;if (!shared) { used+=count; }
         }
         if (need) { return false; }
         bool found;
@@ -494,7 +505,7 @@ struct extent_edit {
     uint32_t size,offset;
     size_t count;
     unsigned mode;
-    bool preserve,directory,interrupt,symlink,hardlink,change_mode,touch;
+    bool preserve,directory,interrupt,symlink,hardlink,change_mode,touch,clone;
 };
 
 /* Load a whole file before allowing an in-memory edit to preserve its bytes. */
@@ -621,7 +632,7 @@ static enum fs_result plan_edit(const struct data_extents *v,const struct extent
             put64(at+8,edit->size);
         }
         const unsigned char *metadata=source ? source : edit->old;
-        uint64_t inode=inode_number(metadata);
+        uint64_t inode=edit->clone ? 0 : inode_number(metadata);
         uint64_t created_at=inode ? u64(metadata+56) : edit_time;
         uint64_t modified=source && !edit->touch ? (inode ? u64(metadata+64) : 0) : edit_time;
         unsigned mode=edit->change_mode ? edit->mode : metadata ? entry_mode(metadata) :
@@ -652,7 +663,9 @@ static enum fs_result plan_edit(const struct data_extents *v,const struct extent
             unsigned bytes=record_bytes(entry);
             if ((size_t)(end-at)<bytes) { return FS_NO_SPACE; }
             memcpy(at,entry,bytes);
-            if (!find_inode(index,at,inode_number(entry))) { record_allocation(body,at,&c->used); }
+            if (!find_inode(index,at,inode_number(entry)) && !shared_payload(index,at)) {
+                record_allocation(body,at,&c->used);
+            }
         }
         at+=record_bytes(at);++c->nodes;
     }
@@ -933,6 +946,16 @@ enum fs_result data_extents_link(struct data_extents *v,const char *from,const c
     r=target_entry(v,to,&entry);if (r!=FS_OK) { return r; }
     if (entry) { return FS_EXISTS; }
     return commit_edit(v,&(struct extent_edit){.path=to,.old=old,.reuse=old,.hardlink=true});
+}
+enum fs_result data_extents_clone(struct data_extents *v,const char *from,const char *to)
+{
+    enum fs_result r=can_mutate(v);if (r!=FS_OK) { return r; }
+    const unsigned char *source,*target;
+    r=lookup(v,from,&source);if (r!=FS_OK) { return r; }
+    if (!source || entry_kind(source)!=KIND_FILE) { return FS_UNSUPPORTED; }
+    r=target_entry(v,to,&target);if (r!=FS_OK) { return r; }
+    if (target) { return FS_EXISTS; }
+    return commit_edit(v,&(struct extent_edit){.path=to,.reuse=source,.clone=true});
 }
 enum fs_result data_extents_symlink(struct data_extents *v,const char *target,const char *path)
 {

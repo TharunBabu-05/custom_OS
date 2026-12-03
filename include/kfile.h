@@ -28,6 +28,10 @@ enum fs_result kfile_pwrite(uint64_t owner,uint64_t handle,const void *buffer,si
 enum fs_result kfile_stat(uint64_t owner,uint64_t handle,struct kfile_status *status);
 enum fs_result kfile_ioctl(uint64_t owner,uint64_t handle,unsigned request,void *data,size_t bytes);
 unsigned kfile_ready(uint64_t owner,uint64_t handle);
+struct uos_file_lock;
+int64_t kfile_lock_begin(uint64_t owner,uint64_t handle,const struct uos_file_lock *);
+int64_t kfile_lock_retry(uint64_t owner);
+void kfile_lock_cancel(uint64_t owner);
 enum fs_result kfile_truncate(uint64_t owner,uint64_t handle,uint64_t bytes);
 enum fs_result kfile_seek(uint64_t owner,uint64_t handle,int64_t displacement,enum kfile_whence whence,uint32_t *position);
 enum fs_result kfile_close(uint64_t owner,uint64_t handle);

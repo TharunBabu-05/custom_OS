@@ -104,6 +104,106 @@ static int framebuffer(void)
         uos_nfd_close((unsigned)fd)) { return 31; }
     uos_puts("PASS: framebuffer device geometry, positioned pixel I/O and restore.\n");return 0;
 }
+
+static int watch_case(void)
+{
+    const char *directory="/tmp/watchcheck",*first="/tmp/watchcheck/one",*second="/tmp/watchcheck/two";
+    if (uos_mkdir(directory)) { return 40; }
+    int64_t watch=uos_fs_watch(directory,UOS_FS_CREATE|UOS_FS_MODIFY|UOS_FS_RENAME|UOS_FS_DELETE);
+    if (watch<0) { return 41; }
+    unsigned fd=(unsigned)watch;
+    int64_t child=uos_fork();
+    if (child<0) { return 42; }
+    if (!child) {
+        (void)uos_sleep_ms(50);
+        int64_t file=uos_nfd_open(first,UOS_WRITE|UOS_CREATE|UOS_EXCL);
+        if (file<0 || uos_nfd_write((unsigned)file,"one",3)!=3 || uos_nfd_close((unsigned)file) ||
+            uos_rename(first,second) || uos_remove(second,0)) { return 43; }
+        return 0;
+    }
+    unsigned expected[]={UOS_FS_CREATE,UOS_FS_MODIFY,UOS_FS_RENAME,UOS_FS_DELETE};
+    for (unsigned i=0;i<4;++i) {
+        struct uos_event ready={.source=UOS_EVENT_FD,.events=UOS_EVENT_READ,.object=fd};
+        struct uos_fs_event event;
+        if (uos_event_wait(&ready,1,2000)!=1 || uos_nfd_read(fd,&event,sizeof(event))!=sizeof(event) ||
+            event.kind!=expected[i] || strcmp(event.path,i==3 ? second : first) ||
+            (i==2 && strcmp(event.target,second))) { return 44; }
+    }
+    if (uos_wait((uint64_t)child) || uos_nfd_close(fd) || uos_remove(directory,1)) { return 45; }
+    uos_puts("PASS: VFS watch events woke a blocked EL0 descriptor reader in order.\n");return 0;
+}
+
+static int lock_case(void)
+{
+    const char *path="/tmp/file-lock";
+    int64_t open=uos_nfd_open(path,UOS_WRITE|UOS_CREATE|UOS_EXCL);
+    if (open<0) { return 50; }
+    unsigned fd=(unsigned)open;
+    struct uos_file_lock a={.length=8,.mode=UOS_LOCK_EXCLUSIVE};
+    struct uos_file_lock b={.first=8,.length=8,.mode=UOS_LOCK_EXCLUSIVE};
+    uint64_t parent=(uint64_t)uos_getpid();
+    if (uos_nfd_lock(fd,&a)) { return 51; }
+    int64_t child=uos_fork();
+    if (child<0) { return 52; }
+    if (!child) {
+        struct uos_message ready={.peer=parent,.bytes=1,.data={'R'}};
+        if (uos_nfd_lock(fd,&a)!=UOS_EAGAIN || uos_nfd_lock(fd,&b) || uos_ipc_send(&ready,1000)<0) { return 53; }
+        (void)uos_sleep_ms(120);
+        a.timeout_ms=2000;
+        if (uos_nfd_lock(fd,&a)!=UOS_EDEADLK || uos_nfd_close(fd)) { return 54; }
+        return 0;
+    }
+    struct uos_message ready;
+    if (uos_ipc_recv((uint64_t)child,&ready,2000)<0 || ready.data[0]!='R') { return 55; }
+    b.timeout_ms=3000;
+    if (uos_nfd_lock(fd,&b) || uos_wait((uint64_t)child) || uos_nfd_close(fd) || uos_remove(path,0)) { return 56; }
+    uos_puts("PASS: inherited descriptors, byte-range waits, cycle rejection and close release.\n");return 0;
+}
+
+static int64_t read_file(unsigned fd,unsigned char data[1024])
+{
+    int64_t first=uos_nfd_read(fd,data,512);
+    if (first<0 || first<512) { return first; }
+    int64_t second=uos_nfd_read(fd,data+512,512);
+    return second<0 ? second : first+second;
+}
+static int overlay_case(void)
+{
+    const char *upper="/overlay/HELLO.ELF",*lower="/boot/HELLO.ELF";
+    unsigned char previous[1024],current[1024];
+    int64_t fd=uos_nfd_open(upper,UOS_READ);
+    if (fd<0) { return 60; }
+    int64_t bytes=read_file((unsigned)fd,previous);
+    if (bytes<=0 || bytes>=(int64_t)sizeof(previous) || uos_nfd_close((unsigned)fd)) { return 61; }
+    fd=uos_nfd_open("/overlay/hello.elf",UOS_READ|UOS_WRITE|UOS_APPEND);
+    if (fd<0 || uos_nfd_write((unsigned)fd,"!",1)!=1 || uos_nfd_seek((unsigned)fd,0,0) ||
+        read_file((unsigned)fd,current)!=bytes+1 ||
+        memcmp(previous,current,(size_t)bytes) || current[bytes]!='!' || uos_nfd_close((unsigned)fd)) { return 62; }
+    if (uos_rename(upper,"/overlay/renamed") || uos_nfd_open("/overlay/hello.elf",UOS_READ)!=UOS_ENOENT ||
+        uos_remove("/overlay/renamed",0)) { return 63; }
+    fd=uos_nfd_open(lower,UOS_READ);
+    if (fd<0 || read_file((unsigned)fd,current)!=bytes ||
+        memcmp(previous,current,(size_t)bytes) || uos_nfd_close((unsigned)fd)) { return 64; }
+    uos_puts("PASS: overlay copy-up, rename whiteout and unchanged boot bytes.\n");return 0;
+}
+
+static int reflink_case(bool reopen)
+{
+    const char *source="/data/clone-source",*clone="/data/clone-copy";
+    if (reopen) {
+        if (!read_prefix(source,"original") || !read_prefix(clone,"changed")) { return 70; }
+        uos_puts("PASS: independent clone data survived remount.\n");return 0;
+    }
+    struct uos_file_metadata a,b;
+    if (uos_replace(source,"original",8)!=8 || uos_reflink(source,clone) ||
+        uos_vfs_control(UOS_VFS_STAT,source,(uintptr_t)&a,0) ||
+        uos_vfs_control(UOS_VFS_STAT,clone,(uintptr_t)&b,0) ||
+        !a.inode || a.inode==b.inode || a.links!=1 || b.links!=1 ||
+        !read_prefix(clone,"original") || uos_replace(clone,"changed",7)!=7 ||
+        !read_prefix(source,"original")) { return 71; }
+    uos_puts("PASS: reflink created a distinct inode and copy-on-write preserved the source.\n");return 0;
+}
+
 int app_main(void)
 {
     char mode[24];
@@ -113,5 +213,10 @@ int app_main(void)
     if (!strcmp(mode,"data")) { return links("/data/linkcheck",false); }
     if (!strcmp(mode,"data-reopen")) { return links("/data/linkcheck",true); }
     if (!strcmp(mode,"fb")) { return framebuffer(); }
+    if (!strcmp(mode,"watch")) { return watch_case(); }
+    if (!strcmp(mode,"lock")) { return lock_case(); }
+    if (!strcmp(mode,"overlay")) { return overlay_case(); }
+    if (!strcmp(mode,"reflink")) { return reflink_case(false); }
+    if (!strcmp(mode,"reflink-reopen")) { return reflink_case(true); }
     return namespace_check(!strcmp(mode,"virtio"));
 }

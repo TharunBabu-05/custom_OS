@@ -32,16 +32,19 @@ bool filesystem_command(const char *line)
     if (word(&p,verb,sizeof(verb))!=1) { return false; }
     if (!same(verb,"pwd") && !same(verb,"ls") && !same(verb,"cd") && !same(verb,"cat") &&
         !same(verb,"mkdir") && !same(verb,"touch") && !same(verb,"write") && !same(verb,"rm") &&
-        !same(verb,"rmdir") && !same(verb,"fsinfo") && !same(verb,"mv") && !same(verb,"replace") && !same(verb,"stat")) { return false; }
+        !same(verb,"rmdir") && !same(verb,"fsinfo") && !same(verb,"mv") && !same(verb,"replace") &&
+        !same(verb,"reflink") && !same(verb,"stat")) { return false; }
     struct ramfs_stats stats=ramfs_get_stats();
     if (!stats.ready) { report(FS_NOT_READY); return true; }
-    if (same(verb,"mv") || same(verb,"replace")) {
+    if (same(verb,"mv") || same(verb,"replace") || same(verb,"reflink")) {
         char from[RAMFS_PATH_MAX],to[RAMFS_PATH_MAX];
         if (word(&p,from,sizeof(from))!=1 || word(&p,to,sizeof(to))!=1) { goto move_usage; }
         spaces(&p);if (*p) { goto move_usage; }
-        report(same(verb,"replace") ? vfs_publish(cwd,from,to) : vfs_rename(cwd,from,to));return true;
+        if (same(verb,"reflink")) { report(vfs_clone(cwd,from,to)); }
+        else { report(same(verb,"replace") ? vfs_publish(cwd,from,to) : vfs_rename(cwd,from,to)); }
+        return true;
 move_usage:
-        console_write("Usage: mv <source> <new-path> (no overwrite) | replace <source> <target> (consumes source; replaces regular target)\n");return true;
+        console_write("Usage: mv | replace | reflink <source> <target>\n");return true;
     }
     spaces(&p);
     if (same(verb,"pwd") || same(verb,"fsinfo")) {

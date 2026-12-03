@@ -22,6 +22,15 @@ struct descriptor {
 };
 static struct descriptor handles[KFILE_LIMIT];
 static struct description files[KFILE_LIMIT];
+enum { LOCK_LIMIT=48 };
+struct file_lock {
+    struct description *file;
+    uint64_t owner,first,end;
+    unsigned mode;
+};
+struct lock_wait { struct file_lock request;uint64_t token; };
+static struct file_lock locks[LOCK_LIMIT];
+static struct lock_wait lock_waits[KFILE_LIMIT];
 static uint64_t generation=1;
 static bool operating;
 static unsigned char scratch[VFS_FILE_MAX];
@@ -52,15 +61,153 @@ static uint64_t install(unsigned slot,uint64_t owner,struct description *file,un
     ++file->refs;
     return token;
 }
+static void release_range_locks(const struct descriptor *fd)
+{
+    for (unsigned i=0;i<LOCK_LIMIT;++i) {
+        struct file_lock *lock=&locks[i];
+        if (lock->file && !(lock->mode&UOS_LOCK_WHOLE) && lock->owner==fd->owner &&
+            vfs_same_file(lock->file->path,fd->file->path)) {
+            *lock=(struct file_lock){0};
+        }
+    }
+    for (unsigned i=0;i<KFILE_LIMIT;++i) {
+        if (lock_waits[i].request.owner==fd->owner && lock_waits[i].token==fd->token) {
+            lock_waits[i]=(struct lock_wait){0};
+        }
+    }
+}
 static void close_descriptor(struct descriptor *fd)
 {
+    release_range_locks(fd);
     if (fd->mapping) { --fd->file->mappings; }
     if (!--fd->file->refs) {
+        for (unsigned i=0;i<LOCK_LIMIT;++i) {
+            if (locks[i].file==fd->file) { locks[i]=(struct file_lock){0}; }
+        }
         (void)kfree(fd->file->plan);
         (void)kfree(fd->file->snapshot);
         wipe(fd->file,sizeof(*fd->file));
     }
     wipe(fd,sizeof(*fd));
+}
+
+static bool lock_overlaps(const struct file_lock *a,const struct file_lock *b)
+{
+    return a->file && ((a->mode^b->mode)&UOS_LOCK_WHOLE)==0 && a->first<b->end && b->first<a->end &&
+           vfs_same_file(a->file->path,b->file->path);
+}
+static bool lock_same_owner(const struct file_lock *a,const struct file_lock *b)
+{ return (a->mode&UOS_LOCK_WHOLE) ? a->file==b->file : a->owner==b->owner; }
+static bool lock_conflicts(const struct file_lock *held,const struct file_lock *request)
+{
+    return lock_overlaps(held,request) && !lock_same_owner(held,request) &&
+           ((held->mode|request->mode)&UOS_LOCK_EXCLUSIVE);
+}
+
+static struct lock_wait *lock_wait_slot(uint64_t owner)
+{
+    if (!owner) { return NULL; }
+    for (unsigned i=0;i<KFILE_LIMIT;++i) { if (lock_waits[i].request.owner==owner) { return &lock_waits[i]; } }
+    return NULL;
+}
+void kfile_lock_cancel(uint64_t owner)
+{
+    struct lock_wait *wait=lock_wait_slot(owner);
+    if (wait) { *wait=(struct lock_wait){0}; }
+}
+
+static bool lock_cycle(const struct file_lock *request,uint64_t origin,unsigned *visited);
+static bool lock_reaches(uint64_t actor,uint64_t origin,unsigned *visited)
+{
+    if (actor==origin) { return true; }
+    const struct lock_wait *wait=lock_wait_slot(actor);
+    if (!wait) { return false; }
+    unsigned bit=1u<<(unsigned)(wait-lock_waits);
+    if (*visited&bit) { return false; }
+    *visited|=bit;
+    return lock_cycle(&wait->request,origin,visited);
+}
+static bool lock_cycle(const struct file_lock *request,uint64_t origin,unsigned *visited)
+{
+    for (unsigned i=0;i<LOCK_LIMIT;++i) {
+        const struct file_lock *held=&locks[i];
+        if (!lock_conflicts(held,request)) { continue; }
+        if (!(held->mode&UOS_LOCK_WHOLE)) {
+            if (lock_reaches(held->owner,origin,visited)) { return true; }
+            continue;
+        }
+        for (unsigned j=0;j<KFILE_LIMIT;++j) {
+            if (handles[j].token && handles[j].file==held->file &&
+                lock_reaches(handles[j].owner,origin,visited)) { return true; }
+        }
+    }
+    return false;
+}
+
+static int64_t lock_apply(const struct file_lock *request)
+{
+    struct file_lock edit[LOCK_LIMIT]={0};
+    unsigned count=0;
+    for (unsigned i=0;i<LOCK_LIMIT;++i) {
+        struct file_lock held=locks[i];
+        if (!held.file) { continue; }
+        if (!lock_overlaps(&held,request) || !lock_same_owner(&held,request)) {
+            if (count==LOCK_LIMIT) { return UOS_ENOSPC; }
+            edit[count++]=held;continue;
+        }
+        if (held.first<request->first) {
+            if (count==LOCK_LIMIT) { return UOS_ENOSPC; }
+            edit[count]=held;edit[count++].end=request->first;
+        }
+        if (request->end<held.end) {
+            if (count==LOCK_LIMIT) { return UOS_ENOSPC; }
+            edit[count]=held;edit[count++].first=request->end;
+        }
+    }
+    if (request->mode&(UOS_LOCK_SHARED|UOS_LOCK_EXCLUSIVE)) {
+        if (count==LOCK_LIMIT) { return UOS_ENOSPC; }
+        edit[count]=*request;
+    }
+    copy(locks,edit,sizeof(edit));
+    return 0;
+}
+
+static bool lock_blocked(const struct file_lock *request)
+{
+    if (!(request->mode&(UOS_LOCK_SHARED|UOS_LOCK_EXCLUSIVE))) { return false; }
+    for (unsigned i=0;i<LOCK_LIMIT;++i) { if (lock_conflicts(&locks[i],request)) { return true; } }
+    return false;
+}
+
+int64_t kfile_lock_begin(uint64_t owner,uint64_t token,const struct uos_file_lock *args)
+{
+    struct descriptor *fd=lookup(owner,token);
+    if (!fd || fd->file->kind) { return UOS_EBADF; }
+    bool whole=(args->mode&UOS_LOCK_WHOLE)!=0;
+    if (args->mode>(UOS_LOCK_EXCLUSIVE|UOS_LOCK_WHOLE) ||
+        (args->mode&(UOS_LOCK_EXCLUSIVE|UOS_LOCK_SHARED))==(UOS_LOCK_EXCLUSIVE|UOS_LOCK_SHARED) ||
+        args->timeout_ms>UOS_WAIT_MAX_MS || (whole && (args->first || args->length)) ||
+        args->first==UINT64_MAX || args->length>UINT64_MAX-args->first) { return UOS_ERROR; }
+    struct file_lock request={fd->file,owner,args->first,
+        args->length ? args->first+args->length : UINT64_MAX,args->mode};
+    if (!lock_blocked(&request)) { return lock_apply(&request); }
+    if (!args->timeout_ms) { return UOS_EAGAIN; }
+    unsigned visited=0;
+    if (lock_cycle(&request,owner,&visited)) { return UOS_EDEADLK; }
+    for (unsigned i=0;i<KFILE_LIMIT;++i) {
+        if (!lock_waits[i].token) { lock_waits[i]=(struct lock_wait){request,token};return UOS_EAGAIN; }
+    }
+    return UOS_ENOSPC;
+}
+int64_t kfile_lock_retry(uint64_t owner)
+{
+    struct lock_wait *wait=lock_wait_slot(owner);
+    if (!wait || !lookup(owner,wait->token)) { return UOS_EBADF; }
+    if (lock_blocked(&wait->request)) {
+        unsigned visited=0;
+        return lock_cycle(&wait->request,owner,&visited) ? UOS_EDEADLK : UOS_EAGAIN;
+    }
+    return lock_apply(&wait->request);
 }
 static struct kfile_status status_of(const struct descriptor *fd)
 {
@@ -406,6 +553,7 @@ enum fs_result kfile_receive(uint64_t escrow,uint64_t handle,uint64_t recipient)
     if (operating) { return FS_BUSY; }
     struct descriptor *fd=lookup(escrow,handle);
     if (!fd) { return FS_BAD_HANDLE; }
+    if (escrow!=recipient) { release_range_locks(fd); }
     fd->owner=recipient;
     return FS_OK;
 }

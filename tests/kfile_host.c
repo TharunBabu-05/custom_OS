@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "kfile.h"
+#include "user_abi.h"
 #include "vfs.h"
 #include "persist.h"
 #include "heap.h"
@@ -20,24 +21,35 @@ static unsigned data_min_sectors=DATA_MIN_SECTORS;
 struct page_stats pages_stats(void)
 { return (struct page_stats){.ready=true,.allocated_pages=live_pages,.free_pages=32-live_pages}; }
 bool page_alloc(uint64_t *physical)
-{
-    if (!physical || allocation_budget==0) { return false; }
-    for (unsigned i=0;i<32;++i) { if (!used_pages[i]) {
-        used_pages[i]=true;++live_pages;if (allocation_budget>0) { --allocation_budget; }
-        *physical=(uintptr_t)page_memory[i];return true;
-    } }return false;
-}
+{ return page_alloc_run(1,physical); }
 bool page_free(uint64_t physical)
-{
-    for (unsigned i=0;i<32;++i) { if (physical==(uintptr_t)page_memory[i] && used_pages[i]) {
-        used_pages[i]=false;--live_pages;return true;
-    } }return false;
-}
-/* These fixtures allocate small filesystem buffers from single pages. */
+{ return page_free_run(physical,1); }
 bool page_alloc_run(unsigned count,uint64_t *physical)
-{ return count==1 && page_alloc(physical); }
+{
+    if (!physical || !count || count>32 || (allocation_budget>=0 && count>(unsigned)allocation_budget)) { return false; }
+    unsigned run=0;
+    for (unsigned i=0;i<32;++i) {
+        run=used_pages[i] ? 0 : run+1;
+        if (run!=count) { continue; }
+        unsigned start=i+1-count;
+        for (unsigned j=start;j<=i;++j) { used_pages[j]=true; }
+        live_pages+=count;
+        if (allocation_budget>=0) { allocation_budget-=(int)count; }
+        *physical=(uintptr_t)page_memory[start];return true;
+    }
+    return false;
+}
 bool page_free_run(uint64_t physical,unsigned count)
-{ return count==1 && page_free(physical); }
+{
+    uintptr_t offset=physical-(uintptr_t)page_memory;
+    if (!count || offset%4096 || offset>=sizeof(page_memory) ||
+        count>(sizeof(page_memory)-offset)/4096) { return false; }
+    unsigned first=(unsigned)(offset/4096);
+    for (unsigned i=first;i<first+count;++i) { if (!used_pages[i]) { return false; } }
+    for (unsigned i=first;i<first+count;++i) { used_pages[i]=false; }
+    live_pages-=count;
+    return true;
+}
 void console_write(const char *text) { (void)text; }
 void console_u64(uint64_t value) { (void)value; }
 void console_hex(uint64_t value) { (void)value; }
@@ -406,6 +418,43 @@ static void mapping_pin(void)
     puts("PASS: mapped writeback pins a writable descriptor, preserves its cursor and survives a data remount.");
 }
 
+static void locking_and_watch(void)
+{
+    uint64_t first,second,inherited;
+    assert(kfile_open(501,"/","/tmp/base.txt",KFILE_READ,&first)==FS_OK);
+    assert(kfile_open(502,"/","/tmp/base.txt",KFILE_READ,&second)==FS_OK);
+    struct uos_file_lock shared={.mode=UOS_LOCK_WHOLE|UOS_LOCK_SHARED};
+    struct uos_file_lock exclusive={.mode=UOS_LOCK_WHOLE|UOS_LOCK_EXCLUSIVE,.timeout_ms=20};
+    struct uos_file_lock unlock={.mode=UOS_LOCK_WHOLE};
+    assert(!kfile_lock_begin(501,first,&shared) && !kfile_lock_begin(502,second,&shared));
+    assert(kfile_lock_begin(501,first,&exclusive)==UOS_EAGAIN);
+    assert(kfile_lock_begin(502,second,&exclusive)==UOS_EDEADLK);
+    assert(!kfile_lock_begin(502,second,&unlock));
+    assert(!kfile_lock_retry(501));kfile_lock_cancel(501);
+    assert(kfile_dup_to(501,first,503,0,0,&inherited)==FS_OK);
+    assert(kfile_close(501,first)==FS_OK);
+    assert(kfile_lock_begin(502,second,&shared)==UOS_EAGAIN);
+    assert(!kfile_lock_begin(503,inherited,&unlock));
+    assert(!kfile_lock_begin(502,second,&shared) && !kfile_lock_begin(502,second,&unlock));
+    struct uos_file_lock whole_range={.length=20,.mode=UOS_LOCK_EXCLUSIVE};
+    struct uos_file_lock middle={.first=5,.length=10};
+    assert(!kfile_lock_begin(503,inherited,&whole_range));
+    assert(!kfile_lock_begin(503,inherited,&middle));
+    middle.mode=UOS_LOCK_EXCLUSIVE;
+    assert(!kfile_lock_begin(502,second,&middle));
+    assert(kfile_lock_begin(502,second,&whole_range)==UOS_EAGAIN);
+    assert(kfile_close(503,inherited)==FS_OK && !kfile_lock_begin(502,second,&whole_range));
+    assert(kfile_close(502,second)==FS_OK);
+
+    struct fs_watch *watch;
+    assert(vfs_watch_open("/","/tmp/base.txt",UOS_FS_MODIFY,&watch)==FS_OK);
+    unsigned char bytes[]="watch";
+    for (unsigned i=0;i<9;++i) { assert(vfs_write("/tmp/base.txt",bytes,sizeof(bytes)-1)==FS_OK); }
+    struct uos_fs_event event;
+    assert(vfs_watch_ready(watch) && vfs_watch_read(watch,&event) && event.kind==UOS_FS_OVERFLOW);
+    assert(!vfs_watch_ready(watch));vfs_watch_close(watch);
+    puts("PASS: flock lifetime, contention cycles, interval unlock, close release and watch overflow.");
+}
 int main(int argc,char **argv)
 {
     static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char block_arena[BLOCK_CACHE_BACKING_PAGES*BLOCK_CACHE_PAGE_BYTES];
@@ -423,6 +472,7 @@ int main(int argc,char **argv)
     assert(heap_init() && ramfs_init("host-test")==FS_OK && vfs_mount_boot(&disk)==FS_OK && vfs_mount_data(&disk)==FS_OK);
     mounted_capacity();cursors_and_modes();leases();limits_and_rollback();rename_leases();directory_leases();replacement_leases();
     extended_handles();descriptor_lifecycle();mapping_pin();boot_and_data();
+    locking_and_watch();
     assert(vfs_remove("/tmp/base.txt",false)==FS_OK && !kfile_count() && heap_check());
     struct heap_stats heap=heap_get_stats();assert(heap.objects==3 && heap.pages==2 && heap.metadata_pages==1 && heap.capacity_bytes==544 && live_pages==3);
     printf("PASS: final handle/lease count zero, RAMFS/heap/page baseline restored; reads=%llu writes=%llu flushes=%llu; only in-memory data-bank sectors changed\n",(unsigned long long)reads,(unsigned long long)writes,(unsigned long long)flushes);

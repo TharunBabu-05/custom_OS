@@ -17,6 +17,14 @@ struct vfs_virtual_ops {
     enum fs_result (*ioctl)(const char *,uint64_t owner,unsigned,void *,size_t);
     unsigned (*ready)(const char *,uint64_t owner,unsigned access);
 };
+struct fs_watch;
+struct uos_fs_event;
+enum fs_result vfs_watch_open(const char *cwd,const char *path,unsigned mask,struct fs_watch **);
+void vfs_watch_close(struct fs_watch *);
+bool vfs_watch_ready(const struct fs_watch *);
+bool vfs_watch_read(struct fs_watch *,struct uos_fs_event *);
+enum fs_result vfs_overlay_mount(void);
+bool vfs_overlay_mounted(void);
 void vfs_register_virtual(const struct vfs_virtual_ops *);
 const struct vfs_virtual_ops *vfs_virtual(const char *);
 struct vfs_volume_info { uint64_t max_write_bytes;uint32_t type,version,nodes,used;uint64_t flags; };
@@ -38,6 +46,7 @@ enum fs_result vfs_lresolve(const char *cwd,const char *path,char *absolute,bool
 enum fs_result vfs_metadata(const char *,struct fs_metadata *);
 enum fs_result vfs_chmod(const char *,unsigned);
 enum fs_result vfs_link(const char *cwd,const char *source,const char *target);
+enum fs_result vfs_clone(const char *cwd,const char *source,const char *target);
 enum fs_result vfs_symlink(const char *cwd,const char *target,const char *path);
 enum fs_result vfs_readlink(const char *,char *,size_t,size_t *);
 bool vfs_same_file(const char *,const char *);

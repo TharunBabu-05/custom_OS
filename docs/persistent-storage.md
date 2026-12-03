@@ -220,6 +220,16 @@ evidence for the implementation, not proof against every flash-controller or
 power-loss failure. SHA256 detects accidental corruption; it is not encryption
 or authenticated access. Old file contents may remain in the other snapshot.
 
+## Extent clones
+
+On writable v6 volumes, `reflink SOURCE TARGET` creates a new file inode
+that references the source's extent runs. The destination must be absent.
+The clone commit publishes metadata only. An edit to either inode
+allocates replacement runs for that inode's contents. Older checkpoints
+retain their shared runs until they retire. New readers check that aliases
+share a complete run list, size and payload digest. Older v6 readers may
+reject checkpoints with shared runs.
+
 ## Verification and next phase
 
 Native tests cover create/replace/remove/full-volume limits, exact content and

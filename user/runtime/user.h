@@ -95,6 +95,10 @@ static inline int64_t uos_seek(uint64_t h,int64_t n,unsigned base)
 static inline int64_t uos_close(uint64_t h) { return uos_call2(UOS_SYS_CLOSE,h,0); }
 static inline int64_t uos_nfd_open(const char *path,unsigned flags)
 { return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_OPEN,(uintptr_t)path,uos_length(path),flags); }
+static inline int64_t uos_fs_watch(const char *path,unsigned mask)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_WATCH,(uintptr_t)path,uos_length(path),mask); }
+static inline int64_t uos_nfd_lock(unsigned fd,const struct uos_file_lock *request)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_LOCK,fd,(uintptr_t)request,0); }
 static inline int64_t uos_nfd_read(unsigned fd,void *bytes,size_t count)
 { return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_READ,fd,(uintptr_t)bytes,count); }
 static inline int64_t uos_nfd_write(unsigned fd,const void *bytes,size_t count)
@@ -109,6 +113,8 @@ static inline int64_t uos_ioctl(unsigned fd,unsigned request,void *out,size_t by
 { return uos_call(UOS_SYS_NUMBERED_FD,UOS_NFD_IOCTL,fd,request,(uintptr_t)out,bytes,0); }
 static inline int64_t uos_vfs_control(unsigned op,const char *path,uint64_t arg,size_t bytes)
 { return uos_call(UOS_SYS_VFS_CONTROL,op,(uintptr_t)path,uos_length(path),arg,bytes,0); }
+static inline int64_t uos_reflink(const char *source,const char *target)
+{ return uos_vfs_control(UOS_VFS_REFLINK,source,(uintptr_t)target,uos_length(target)); }
 static inline int64_t uos_nfd_udp_open(const struct uos_udp_peer *peer)
 { return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_UDP_OPEN,(uintptr_t)peer); }
 static inline int64_t uos_nfd_tcp_open(const struct uos_tcp_peer *peer)

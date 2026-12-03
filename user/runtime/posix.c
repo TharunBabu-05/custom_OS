@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -33,6 +34,8 @@ static int64_t result(int64_t value)
     case UOS_EAGAIN:errno=EAGAIN;break;
     case UOS_ELOOP:errno=ELOOP;break;
     case UOS_ENOTTY:errno=ENOTTY;break;
+    case UOS_EDEADLK:errno=EDEADLK;break;
+    case UOS_ETIMEDOUT:errno=ETIMEDOUT;break;
     default:errno=EINVAL;break;
     }
     return -1;
@@ -79,6 +82,49 @@ int open(const char *path,int flags,...)
         return (int)result(uos_call(UOS_SYS_NUMBERED_FD,UOS_NFD_OPEN_MODE,(uintptr_t)path,uos_length(path),native,mode&0777,0));
     }
     return (int)result(uos_nfd_open(path,native));
+}
+static int lock_request(int fd,struct uos_file_lock request,bool blocking)
+{
+    if (fd<0) { errno=EBADF;return -1; }
+    request.timeout_ms=blocking ? UOS_WAIT_MAX_MS : 0;
+    int64_t status;
+    do { status=uos_nfd_lock((unsigned)fd,&request); }
+    while (blocking && status==UOS_ETIMEDOUT);
+    return (int)result(status);
+}
+int flock(int fd,int operation)
+{
+    unsigned mode;
+    switch (operation&~LOCK_NB) {
+    case LOCK_SH:mode=UOS_LOCK_SHARED;break;
+    case LOCK_EX:mode=UOS_LOCK_EXCLUSIVE;break;
+    case LOCK_UN:mode=UOS_LOCK_UNLOCK;break;
+    default:errno=EINVAL;return -1;
+    }
+    return lock_request(fd,(struct uos_file_lock){.mode=mode|UOS_LOCK_WHOLE},!(operation&LOCK_NB));
+}
+int fcntl(int fd,int command,...)
+{
+    if (command!=F_SETLK && command!=F_SETLKW) { errno=EINVAL;return -1; }
+    va_list args;va_start(args,command);
+    const struct flock *range=va_arg(args,struct flock *);
+    va_end(args);
+    if (!range) { errno=EFAULT;return -1; }
+    unsigned mode;
+    switch (range->l_type) {
+    case F_RDLCK:mode=UOS_LOCK_SHARED;break;
+    case F_WRLCK:mode=UOS_LOCK_EXCLUSIVE;break;
+    case F_UNLCK:mode=UOS_LOCK_UNLOCK;break;
+    default:errno=EINVAL;return -1;
+    }
+    if (range->l_whence!=SEEK_SET || range->l_start<0 ||
+        (range->l_len<0 && range->l_start+range->l_len<0)) { errno=EINVAL;return -1; }
+    uint64_t start=(uint64_t)range->l_start,bytes=(uint64_t)range->l_len;
+    if (range->l_len<0) {
+        start=(uint64_t)(range->l_start+range->l_len);
+        bytes=(uint64_t)(-(range->l_len+1))+1;
+    }
+    return lock_request(fd,(struct uos_file_lock){.first=start,.length=bytes,.mode=mode},command==F_SETLKW);
 }
 static ssize_t transfer(int fd,void *buffer,size_t bytes,bool reading)
 {

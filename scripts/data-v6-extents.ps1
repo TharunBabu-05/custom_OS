@@ -133,8 +133,14 @@ function Get-Allocation($Entries) {
     $map=New-Object byte[] $bitmapBytes
     $used=0L
     $last=$dataFirst
-    $seen=[Collections.Generic.HashSet[uint64]]::new()
-    foreach ($run in @($Entries | ForEach-Object { if (!$_.Inode -or $seen.Add($_.Inode)) { $_.Extents } } | Sort-Object Start)) {
+    $seen=[Collections.Generic.HashSet[string]]::new()
+    foreach ($run in @($Entries | ForEach-Object {
+        if ($_.Extents.Count -and $null -ne $_.Digest) {
+            $runs=($_.Extents | ForEach-Object { "$($_.Start)/$($_.Count)" }) -join ','
+            $key="$($_.Bytes):$([Convert]::ToBase64String($_.Digest)):$runs"
+            if ($_.SymbolicLink -or $seen.Add($key)) { $_.Extents }
+        } else { $_.Extents }
+    } | Sort-Object Start)) {
         Check ($run.Start -ge $last -and $run.Start -lt $totalBlocks -and
                $run.Count -gt 0 -and $run.Count -le ($totalBlocks-$run.Start)) 'Overlapping or out-of-bounds extents'
         $last=$run.Start+$run.Count

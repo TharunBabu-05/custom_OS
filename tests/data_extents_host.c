@@ -16,7 +16,8 @@ static bool allocated[sizeof(arena)/BLOCK];
 static unsigned heap_objects;
 static unsigned events,writes,flushes,fail_at,fail_read_after;
 static enum fault fault_mode;
-static uint64_t first_write,last_write;
+static uint64_t first_write,last_write,observe_payload;
+static unsigned payload_writes;
 
 bool page_alloc_run(unsigned count,uint64_t *out)
 {
@@ -77,6 +78,7 @@ static enum block_result write_disk(void *ctx,uint64_t lba,const unsigned char *
     /* Neither superblock belongs to a transaction. */
     assert(at>=2*BLOCK);
     if (!writes++) { first_write=lba; }
+    if (observe_payload && lba>=observe_payload) { ++payload_writes; }
     last_write=lba;
     if (++events==fail_at) {
         unsigned n=fault_mode==DROP ? 0 : fault_mode==TEAR ? 43 : SECTOR;
@@ -261,6 +263,29 @@ static void mutation_tests(void)
     puts("PASS: v6 nested mutations, multi-block replacement, positioned patch, zero-filled growth, atomic rename, deletion, sync and ring wrap.");
 }
 
+static void clone_tests(void)
+{
+    struct data_extents v={0};
+    reset();open_device(&v,true);
+    assert(data_extents_write(&v,"/clone-source","original",8,false)==FS_OK);
+    observe_payload=START+(uint64_t)v.first_block*(BLOCK/SECTOR);
+    payload_writes=0;
+    assert(data_extents_clone(&v,"/clone-source","/clone-copy")==FS_OK);
+    assert(data_extents_clone(&v,"/clone-source","/clone-copy")==FS_EXISTS);
+    assert(!payload_writes);
+    observe_payload=0;
+    struct fs_metadata source,copy;
+    assert(data_extents_metadata(&v,"/clone-source",&source)==FS_OK);
+    assert(data_extents_metadata(&v,"/clone-copy",&copy)==FS_OK && source.inode!=copy.inode && copy.links==1);
+    release(&v);restart();open_device(&v,true);
+    equals(&v,"/clone-copy","original",8);
+    assert(data_extents_patch(&v,"/clone-copy",8,4,"CLON",4)==FS_OK);
+    equals(&v,"/clone-source","original",8);
+    assert(data_extents_remove(&v,"/clone-source",false)==FS_OK);
+    release(&v);restart();open_device(&v,false);
+    equals(&v,"/clone-copy","origCLON",8);release(&v);
+    puts("PASS: reflink shares allocation, preserves independent identity, copies on write and survives remount.");
+}
 static void torture(void)
 {
     static struct fault_media media={.random=0xb32fa4a7};
@@ -303,6 +328,7 @@ int main(int argc,char **argv)
     mbr[510]=0x55;mbr[511]=0xaa;mbr[450]=0xda;
     put32(mbr+454,START);put32(mbr+458,SECTORS);
     mutation_tests();
+    clone_tests();
     fault_tests();
     torture();
     static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char backing[BLOCK_CACHE_BACKING_PAGES*BLOCK_CACHE_PAGE_BYTES];

@@ -188,6 +188,7 @@ static enum fs_result generate(const char *path,struct proc_output *out)
         struct mount_view view=mounts[slot];
         rcu_read_unlock(&mount_rcu,0);
         for (unsigned i=0;i<3;++i) { if (view.mask&(1u<<i)) { mount_line(out,view.volume[i],i); } }
+        if (vfs_overlay_mounted()) { proc_text(out,"boot-overlay /overlay overlay rw 0 0\n"); }
         proc_text(out,"proc /proc proc ro 0 0\ndev /dev devfs rw 0 0\n");break;
     }
     case PROCESSES: process_proc_table(false,out);break;

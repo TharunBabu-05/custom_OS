@@ -13,7 +13,11 @@
 #include "cpu.h"
 #include "memory.h"
 #include "namespace.h"
+#include "storage_crypt.h"
+#include "crypto.h"
+#include "user_abi.h"
 static struct block_device disk;
+static struct storage_crypt encrypted;
 static bool attached;
 static uintptr_t firmware_dtb;
 static const char *board_name;
@@ -82,11 +86,33 @@ bool storage_mount_data(void)
 {
     if (!attached || !vfs_boot_mounted()) { console_write("Run storageinit before datainit.\n");return false; }
     if (!vfs_data_mounted()) {
-        enum fs_result r=vfs_mount_data(&disk);
+        struct block_device selected=disk;
+        unsigned char header[512];
+        if (block_read(&disk,STORAGE_CRYPT_HEADER_LBA,header)!=BLOCK_OK) {
+            console_write("Could not read the data encryption header sector.\n");return false;
+        }
+        bool crypt=storage_crypt_present(header);
+        if (crypt) {
+            unsigned char mbr[512],password[UOS_PASSWORD_MAX+1];
+            size_t length=0;
+            if (!disk.capacity_known || block_read(&disk,0,mbr)!=BLOCK_OK ||
+                persist_data_partition(mbr,disk.sectors,&encrypted.start,&encrypted.sectors)!=FS_OK) {
+                console_write("Encrypted data partition bounds are invalid.\n");return false;
+            }
+            console_write("OurFS-Crypt password (input hidden):\n");
+            bool ok=console_read_secret(password,sizeof(password),&length) &&
+                storage_crypt_unlock(header,password,length,encrypted.start,encrypted.sectors,&encrypted.keys);
+            crypto_wipe(password,sizeof(password));
+            if (!ok) { console_write("OurFS-Crypt unlock failed.\n");return false; }
+            encrypted.raw=disk;encrypted.raw.cached=false;selected=storage_crypt_device(&encrypted);
+        }
+        enum fs_result r=vfs_mount_data(&selected);
         if (r!=FS_OK) {
+            if (crypt) { crypto_wipe(&encrypted,sizeof(encrypted)); }
             console_write("Data mount failed: ");console_write(ramfs_error(r));console_write(". No formatting attempted.\n");
             vfs_data_info();platform_storage_info();return false;
         }
+        if (crypt) { console_write("OurFS-Crypt unlocked.\n"); }
     }
     vfs_data_info();
     return !vfs_data_failed();
@@ -247,6 +273,12 @@ bool storage_command(const char *line)
         if (vfs_data_failed()) { vfs_data_info();platform_storage_info(); }return true;
     }
     if (same(line,"datainit")) { (void)storage_mount_data();return true; }
+    if (same(line,"overlaymount")) {
+        enum fs_result r=vfs_overlay_mount();
+        console_write(r==FS_OK ? "Writable boot overlay mounted at /overlay.\n" : ramfs_error(r));
+        if (r!=FS_OK) { console_write("\n"); }
+        return true;
+    }
     bool deferred=same(line,"datawrite deferred");
     if (deferred || same(line,"datawrite on")) {
         enum fs_result r=vfs_data_enable_writes(deferred);

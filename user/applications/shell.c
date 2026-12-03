@@ -34,8 +34,9 @@ static bool monitor_hint(const char *line)
     print(network ? " EL0: networktest el0 (lowercase L).\n" : "\n");
     return true;
 }
-enum shell_command { CMD_OTHER=0,CMD_JOBS,CMD_STOP,CMD_STATUS,CMD_EXIT,CMD_HELP,CMD_FG,CMD_PATH,CMD_GETENV,CMD_ENV,CMD_SETENV,CMD_UNSETENV,CMD_PROFILE,CMD_EXEC,CMD_RUN,CMD_RUNIO,CMD_PIPE,CMD_PIPEIO,CMD_BG,CMD_BGIO,CMD_CP,CMD_MV,CMD_REPLACE,CMD_STAT,CMD_SYNC,CMD_SHA256,CMD_PWD,CMD_CD,CMD_LS,CMD_CAT,CMD_ECHO,CMD_WRITE,CMD_MKDIR,CMD_RM,CMD_RMDIR,CMD_SOURCE,CMD_HISTORY,CMD_SCHED,CMD_WAITALL,CMD_STOPALL,CMD_VMSTAT,CMD_POLICY,CMD_RUNLIM,CMD_EXPORT,CMD_ALIAS,CMD_UNALIAS };
-static const char command_names[]="jobs\0""stop\0""status\0""exit\0""help\0""fg\0""path\0""getenv\0""env\0""setenv\0""unsetenv\0""profile\0""exec\0""run\0""runio\0""pipe\0""pipeio\0""bg\0""bgio\0""cp\0""mv\0""replace\0""stat\0""sync\0""sha256\0""pwd\0""cd\0""ls\0""cat\0""echo\0""write\0""mkdir\0""rm\0""rmdir\0""source\0""history\0""sched\0""waitall\0""stopall\0""vmstat\0""policy\0""runlim\0""export\0""alias\0""unalias\0";
+enum shell_command { CMD_OTHER=0,CMD_JOBS,CMD_STOP,CMD_STATUS,CMD_EXIT,CMD_HELP,CMD_FG,CMD_PATH,CMD_GETENV,CMD_ENV,CMD_SETENV,CMD_UNSETENV,CMD_PROFILE,CMD_EXEC,CMD_RUN,CMD_RUNIO,CMD_PIPE,CMD_PIPEIO,CMD_BG,CMD_BGIO,CMD_CP,CMD_MV,CMD_REPLACE,CMD_STAT,CMD_SYNC,CMD_SHA256,CMD_PWD,CMD_CD,CMD_LS,CMD_CAT,CMD_ECHO,CMD_WRITE,CMD_MKDIR,CMD_RM,CMD_RMDIR,CMD_SOURCE,CMD_HISTORY,CMD_SCHED,CMD_WAITALL,CMD_STOPALL,CMD_VMSTAT,CMD_POLICY,CMD_RUNLIM,CMD_EXPORT,CMD_ALIAS,CMD_UNALIAS,CMD_REFLINK };
+static const char command_names[]="jobs\0""stop\0""status\0""exit\0""help\0""fg\0""path\0""getenv\0""env\0""setenv\0""unsetenv\0""profile\0""exec\0""run\0""runio\0""pipe\0""pipeio\0""bg\0""bgio\0""cp\0""mv\0""replace\0""stat\0""sync\0""sha256\0""pwd\0""cd\0""ls\0""cat\0""echo\0""write\0""mkdir\0""rm\0""rmdir\0""source\0""history\0""sched\0""waitall\0""stopall\0""vmstat\0""policy\0""runlim\0""export\0""alias\0""unalias\0""reflink\0";
+_Static_assert(sizeof(command_names)<=UOS_LINE_COMMAND_MAX,"shell completion table fits the terminal ABI");
 static unsigned command_kind(const char *cmd)
 {
     const char *name=command_names;unsigned kind=1;
@@ -941,7 +942,7 @@ static bool execute_line(struct shell_state *state,char *line)
         if (!(kind==CMD_STATUS)) { state->status=0; }
         if (kind==CMD_EXIT && args.count==1) { state->exiting=true;return true; }
         if ((kind==CMD_HELP) && args.count==1) {
-            print("pwd cd ls stat cat echo write mkdir rm rmdir cp mv replace sync status path exit\n"
+            print("pwd cd ls stat cat echo write mkdir rm rmdir cp mv replace reflink sync status path exit\n"
                 "run [-i|-t SECONDS] PROGRAM\nexec PROGRAM\n"
                 "runio IN OUT PROGRAM | pipe PROGRAM -- PROGRAM\n"
                 "pipeio | bg SECONDS PROGRAM [args] | bgio\n"
@@ -1044,6 +1045,7 @@ static bool execute_line(struct shell_state *state,char *line)
             job_result(code,piping,&state->status);
         }
         else if ((kind==CMD_CP) && args.count==3) { result=uos_copy(p,args.bytes+args.offset[2])<0; }
+        else if (kind==CMD_REFLINK && args.count==3) { result=uos_reflink(p,args.bytes+args.offset[2])<0; }
         else if (((kind==CMD_MV) || (kind==CMD_REPLACE)) && args.count==3) {
             int64_t r=(kind==CMD_REPLACE) ? uos_publish(p,args.bytes+args.offset[2]) : uos_rename(p,args.bytes+args.offset[2]);state->status=r ? 1 : 0;
             if (r) { print(r==UOS_EEXIST ? "shell: target exists; mv does not overwrite\n" :

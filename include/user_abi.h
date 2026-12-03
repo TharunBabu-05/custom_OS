@@ -52,7 +52,7 @@ enum { UOS_CREDENTIAL_INFO=0,UOS_CREDENTIAL_LOGIN=1,UOS_ACCOUNT_NAME=24,UOS_PASS
 struct uos_credentials { uint32_t uid,gid,capabilities,reserved; };
 struct uos_login { char name[UOS_ACCOUNT_NAME];uint32_t bytes;unsigned char password[UOS_PASSWORD_MAX]; };
 enum { UOS_VFS_STAT=1,UOS_VFS_LSTAT,UOS_VFS_CHMOD,UOS_VFS_LINK,UOS_VFS_SYMLINK,UOS_VFS_READLINK,UOS_VFS_UMASK,
-    UOS_VFS_OPEN_BENEATH };
+    UOS_VFS_OPEN_BENEATH,UOS_VFS_REFLINK };
 struct uos_file_metadata { uint64_t inode,bytes,created,modified;uint32_t mode,links; };
 #define UOS_SYS_WORD_WAIT UOS_SYS_FUTEX_WAIT
 #define UOS_SYS_WORD_WAKE UOS_SYS_FUTEX_WAKE
@@ -69,7 +69,7 @@ struct uos_terminal_info { uint32_t columns,rows,flags,reserved; };
 _Static_assert(sizeof(struct uos_terminal_info)==16,"terminal information ABI size");
 /* Optional shell-owned history and NUL-separated builtin names for the
  * interactive editor. History uses 128-byte slots and a next-write index. */
-enum { UOS_LINE_HISTORY_MAX=16,UOS_LINE_COMMAND_MAX=256 };
+enum { UOS_LINE_HISTORY_MAX=16,UOS_LINE_COMMAND_MAX=320 };
 struct uos_line_options { uint64_t history,commands;uint32_t count,next,command_bytes,reserved; };
 _Static_assert(sizeof(struct uos_line_options)==32,"edit options ABI size");
 enum {
@@ -132,7 +132,7 @@ enum uos_process_state {
     UOS_PROCESS_WAIT_CHILD,UOS_PROCESS_PIPE_READ,UOS_PROCESS_PIPE_WRITE,
     UOS_PROCESS_EXITED,UOS_PROCESS_FAULTED,UOS_PROCESS_TIMEOUT,UOS_PROCESS_CANCELLED,
     UOS_PROCESS_UDP_WAIT,UOS_PROCESS_IPC_SEND,UOS_PROCESS_IPC_RECV,UOS_PROCESS_SIGNAL_WAIT,
-    UOS_PROCESS_WORD_WAIT,UOS_PROCESS_THREAD_JOIN,UOS_PROCESS_STOPPED
+    UOS_PROCESS_WORD_WAIT,UOS_PROCESS_THREAD_JOIN,UOS_PROCESS_STOPPED,UOS_PROCESS_FILE_LOCK_WAIT
 };
 enum { UOS_THREADS_MAX=3,UOS_THREAD_STACK_PAGES=4 };
 enum { UOS_CLONE_VM=1,UOS_CLONE_FILES=2,UOS_CLONE_THREAD=4 };
@@ -349,8 +349,13 @@ enum uos_numbered_fd_op {
     UOS_NFD_PORT_LISTEN,UOS_NFD_PORT_CONNECT,UOS_NFD_PORT_ACCEPT,
     UOS_NFD_CHANNEL_SEND,UOS_NFD_CHANNEL_RECV,
     UOS_NFD_SOCKET,UOS_NFD_BIND,UOS_NFD_LISTEN,UOS_NFD_CONNECT,UOS_NFD_ACCEPT,
-    UOS_NFD_SENDMSG,UOS_NFD_RECVMSG,UOS_NFD_PIPE,UOS_NFD_IOCTL,UOS_NFD_OPEN_MODE
+    UOS_NFD_SENDMSG,UOS_NFD_RECVMSG,UOS_NFD_PIPE,UOS_NFD_IOCTL,UOS_NFD_OPEN_MODE,
+    UOS_NFD_WATCH,UOS_NFD_LOCK
 };
+enum { UOS_FS_CREATE=1,UOS_FS_MODIFY=2,UOS_FS_DELETE=4,UOS_FS_RENAME=8,UOS_FS_OVERFLOW=16 };
+struct uos_fs_event { uint32_t kind,reserved;char path[256],target[256]; };
+enum { UOS_LOCK_UNLOCK=0,UOS_LOCK_SHARED=1,UOS_LOCK_EXCLUSIVE=2,UOS_LOCK_WHOLE=4 };
+struct uos_file_lock { uint64_t first,length;uint32_t mode,timeout_ms; };
 enum { UOS_IOCTL_TTY_SIZE=1,UOS_IOCTL_FB_MODE=2,UOS_IOCTL_BLOCK_BYTES=3 };
 struct uos_fb_mode { uint32_t width,height,stride,format;uint64_t bytes; };
 struct uos_tty_size { uint32_t columns,rows; };

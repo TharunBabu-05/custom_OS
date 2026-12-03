@@ -188,6 +188,26 @@ tracks which sectors it holds so bounded read-ahead stays within the caller's
 extent. `/boot` and ordinary `/data` v5 file reads share this cache. Mount
 validation and transaction readback bypass it.
 
+## Encrypted data volumes
+
+`node scripts/crypt-image.mjs SOURCE.img NEW.img` prompts twice for a
+password and creates an encrypted copy. The boot partition and MBR keep
+their existing layout. A header in the reserved MBR gap binds the salt,
+partition geometry, and password verifier. The tool uses PBKDF2-SHA256
+followed by HKDF-SHA256 to derive the two AES-256-XTS keys and a separate
+header authentication key.
+
+Boot the encrypted image normally. Automated startup and the monitor's
+`datainit` prompt for the password with input hidden. Filesystem
+reads and writes use a partition-bounded block device with transparent
+sector encryption. The header is authenticated. XTS provides sector
+confidentiality and the filesystem continues to perform its own
+checkpoint validation. [NIST XTS-AES specification](https://csrc.nist.gov/pubs/sp/800/38/e/final)
+
+Encrypted copies retain the source filesystem format. Prepare a
+disposable image when testing. The host tool creates a new destination
+exclusively and leaves the source unchanged.
+
 ## Staged v5 writes
 
 A separate PMM-backed page stages v5 payload and index sectors within

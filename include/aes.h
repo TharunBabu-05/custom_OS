@@ -2,6 +2,10 @@
 #define OS_AES_H
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+struct aes256_xts { unsigned char data[240],tweak[240]; };
+bool aes256_xts_init(struct aes256_xts *,const unsigned char key[64]);
+void aes256_xts_sector(const struct aes256_xts *,uint64_t sector,unsigned char bytes[512],bool decrypt);
 /* Original AES-128 primitives. Fixed GF(256) inversion replaces secret-indexed
  * S-box tables. Source-level discipline is not an independent timing audit.
  * Block operations permit in-place input/output. CMAC permits message/output

@@ -4,6 +4,8 @@
 #include "kfile.h"
 #include "data_extents.h"
 #include "memory.h"
+#include "heap.h"
+#include "user_abi.h"
 #include <string.h>
 static struct fat32_volume boot;
 static struct persist_volume data_volume;
@@ -11,6 +13,15 @@ static struct data_extents extents;
 static bool data_attempted;
 static enum fs_result data_mount_result;
 static bool package_edit,account_edit;
+enum { WATCH_LIMIT=8,WATCH_QUEUE=8 };
+struct fs_watch {
+    struct uos_fs_event events[WATCH_QUEUE];
+    char path[RAMFS_PATH_MAX];
+    unsigned mask,head,count;
+    bool directory,overflow;
+};
+static struct fs_watch *watches[WATCH_LIMIT];
+static void watch_emit(unsigned kind,const char *path,const char *target);
 /* Existing regular files only. Namespace changes still publish synchronously. */
 enum { PENDING_FILES=4 };
 struct pending_file {
@@ -45,6 +56,75 @@ static unsigned pending_pages(void)
 unsigned vfs_data_owned_pages(void) { return extents.index_pages+pending_pages(); }
 
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a; ++b; } return *a==*b; }
+static const char *path_suffix(const char *root,const char *path)
+{
+    while (*root) { if (*root++!=*path++) { return NULL; } }
+    return !*path || *path=='/' ? path : NULL;
+}
+
+static bool watch_matches(const struct fs_watch *watch,const char *path)
+{
+    if (!path) { return false; }
+    if (same(watch->path,path)) { return true; }
+    if (!watch->directory) { return false; }
+    const char *child=same(watch->path,"/") ? path+1 : path_suffix(watch->path,path);
+    if (!child || !*child) { return false; }
+    if (*child=='/') { ++child; }
+    while (*child && *child!='/') { ++child; }
+    return !*child;
+}
+
+static void watch_emit(unsigned kind,const char *path,const char *target)
+{
+    if (same(path,"/data/.passwd") || (target && same(target,"/data/.passwd"))) { return; }
+    for (unsigned i=0;i<WATCH_LIMIT;++i) {
+        struct fs_watch *watch=watches[i];
+        if (!watch || !(watch->mask&kind) || watch->overflow ||
+            (!watch_matches(watch,path) && !watch_matches(watch,target))) { continue; }
+        if (watch->count==WATCH_QUEUE) { watch->overflow=true;watch->count=0;continue; }
+        struct uos_fs_event *event=&watch->events[(watch->head+watch->count)%WATCH_QUEUE];
+        *event=(struct uos_fs_event){.kind=kind};
+        unsigned n=0;do { event->path[n]=path[n]; } while (path[n++]);
+        if (target) { n=0;do { event->target[n]=target[n]; } while (target[n++]); }
+        ++watch->count;
+    }
+}
+
+enum fs_result vfs_watch_open(const char *cwd,const char *path,unsigned mask,struct fs_watch **result)
+{
+    if (!result || !mask || (mask&~(UOS_FS_CREATE|UOS_FS_MODIFY|UOS_FS_DELETE|UOS_FS_RENAME))) { return FS_BAD_ARGUMENT; }
+    char absolute[RAMFS_PATH_MAX];bool directory;
+    enum fs_result r=vfs_resolve(cwd,path,absolute,&directory);
+    if (r!=FS_OK) { return r; }
+    struct fs_metadata info;
+    r=vfs_metadata(absolute,&info);if (r!=FS_OK) { return r; }
+    if (vfs_virtual(absolute) || !fs_mode_allows(&info,directory ? 0500 : 0400)) { return FS_ACCESS; }
+    for (unsigned i=0;i<WATCH_LIMIT;++i) {
+        if (watches[i]) { continue; }
+        struct fs_watch *watch=kcalloc(1,sizeof(*watch));
+        if (!watch) { return FS_NO_MEMORY; }
+        watch->mask=mask;watch->directory=directory;
+        unsigned n=0;do { watch->path[n]=absolute[n]; } while (absolute[n++]);
+        *result=watches[i]=watch;return FS_OK;
+    }
+    return FS_NO_HANDLES;
+}
+void vfs_watch_close(struct fs_watch *watch)
+{
+    for (unsigned i=0;i<WATCH_LIMIT;++i) {
+        if (watches[i]==watch) { watches[i]=NULL;(void)kfree(watch);return; }
+    }
+}
+bool vfs_watch_ready(const struct fs_watch *watch) { return watch && (watch->count || watch->overflow); }
+bool vfs_watch_read(struct fs_watch *watch,struct uos_fs_event *event)
+{
+    if (!vfs_watch_ready(watch)) { return false; }
+    if (watch->overflow) { *event=(struct uos_fs_event){.kind=UOS_FS_OVERFLOW};watch->overflow=false; }
+    else {
+        *event=watch->events[watch->head];watch->head=(watch->head+1)%WATCH_QUEUE;--watch->count;
+    }
+    return true;
+}
 static bool account_locked(const char *path) { return !account_edit && path && same(path,"/data/.passwd"); }
 void vfs_account_edit(bool enable) { account_edit=enable; }
 void vfs_file_defaults(unsigned mask,uint64_t timestamp)
@@ -275,6 +355,102 @@ static const char *boot_path(const char *path)
     if (path[0]=='/' && path[1]=='b' && path[2]=='o' && path[3]=='o' && path[4]=='t' &&
         (path[5]=='/' || !path[5])) { return path[5] ? path+5 : "/"; } return NULL;
 }
+static const char union_root[]="/overlay",upper_root[]="/.ouros-overlay";
+static bool union_ready;
+bool vfs_overlay_mounted(void) { return union_ready; }
+static char whiteouts[RAMFS_NODES][RAMFS_PATH_MAX];
+
+static const char *union_path(const char *path)
+{ return union_ready && path ? path_suffix(union_root,path) : NULL; }
+
+static bool joined(char out[RAMFS_PATH_MAX],const char *prefix,const char *suffix)
+{
+    size_t at=0;
+    while (*prefix && at<RAMFS_PATH_MAX) { out[at++]=*prefix++; }
+    while (*suffix && at<RAMFS_PATH_MAX) { out[at++]=*suffix++; }
+    if (at==RAMFS_PATH_MAX) { return false; }
+    out[at]=0;return true;
+}
+
+enum fs_result vfs_overlay_mount(void)
+{
+    if (!boot.ready) { return FS_NOT_READY; }
+    if (union_ready || boot.writable) { return FS_BUSY; }
+    enum fs_result r=ramfs_mkdir(0,upper_root);
+    if (r!=FS_OK) { return r; }
+    r=ramfs_mkdir(0,union_root);
+    if (r!=FS_OK) { (void)ramfs_remove(0,upper_root,true);return r; }
+    union_ready=true;return FS_OK;
+}
+
+static unsigned whiteout_slot(const char *path,bool allocate)
+{
+    unsigned empty=RAMFS_NODES;
+    for (unsigned i=0;i<RAMFS_NODES;++i) {
+        if (whiteouts[i][0]) {
+            if (allocate ? same(whiteouts[i],path) : path_suffix(whiteouts[i],path)!=NULL) { return i; }
+        } else if (empty==RAMFS_NODES) { empty=i; }
+    }
+    return allocate ? empty : RAMFS_NODES;
+}
+
+static enum fs_result union_lower(const char *path,struct fat32_entry *entry)
+{
+    const char *suffix=union_path(path);
+    if (whiteout_slot(path,false)!=RAMFS_NODES) { return FS_NOT_FOUND; }
+    return fat32_lookup(&boot,*suffix ? suffix : "/",entry);
+}
+
+static enum fs_result union_metadata(const char *path,struct fs_metadata *info)
+{
+    char upper[RAMFS_PATH_MAX];
+    if (!joined(upper,upper_root,union_path(path))) { return FS_PATH_TOO_LONG; }
+    enum fs_result r=ramfs_metadata(upper,info);
+    if (r!=FS_NOT_FOUND) { return r; }
+    struct fat32_entry lower;
+    r=union_lower(path,&lower);
+    if (r==FS_OK) {
+        *info=(struct fs_metadata){.bytes=lower.size,.mode=lower.directory ? FS_MODE_DIR|0777 : FS_MODE_FILE|0666,.links=1};
+    }
+    return r;
+}
+
+static enum fs_result union_parents(char upper[RAMFS_PATH_MAX])
+{
+    for (char *p=upper+sizeof(upper_root);*p;++p) {
+        if (*p!='/') { continue; }
+        *p=0;
+        struct fs_metadata info;
+        enum fs_result r=ramfs_metadata(upper,&info);
+        if (r==FS_NOT_FOUND) { r=ramfs_mkdir(0,upper); }
+        else if (r==FS_OK && (info.mode&FS_MODE_TYPE)!=FS_MODE_DIR) { r=FS_NOT_DIR; }
+        *p='/';
+        if (r!=FS_OK) { return r; }
+    }
+    return FS_OK;
+}
+
+static enum fs_result union_copy_up(const char *path,char upper[RAMFS_PATH_MAX])
+{
+    if (!joined(upper,upper_root,union_path(path))) { return FS_PATH_TOO_LONG; }
+    struct fs_metadata info;
+    enum fs_result r=ramfs_metadata(upper,&info);
+    if (r!=FS_NOT_FOUND) { return r==FS_OK && (info.mode&FS_MODE_TYPE)==FS_MODE_DIR ? FS_IS_DIR : r; }
+    struct fat32_entry lower;
+    r=union_lower(path,&lower);
+    if (r!=FS_OK) { return r; }
+    if (lower.directory) { return FS_IS_DIR; }
+    if (lower.size>RAMFS_FILE_MAX) { return FS_FILE_TOO_LARGE; }
+    unsigned char *bytes=kmalloc(lower.size ? lower.size : 1);
+    if (!bytes) { return FS_NO_MEMORY; }
+    size_t got=0;
+    r=fat32_read(&boot,&lower,0,bytes,lower.size,&got);
+    if (r==FS_OK && got!=lower.size) { r=FS_IO; }
+    if (r==FS_OK) { r=union_parents(upper); }
+    if (r==FS_OK) { r=ramfs_write(0,upper,(const char *)bytes,got); }
+    (void)kfree(bytes);
+    return r;
+}
 enum fs_result vfs_mount_boot(const struct block_device *device)
 {
     if (boot.ready) { return FS_BUSY; }
@@ -286,7 +462,7 @@ enum fs_result vfs_mount_boot(const struct block_device *device)
 bool vfs_boot_mounted(void) { return boot.ready; }
 enum fs_result vfs_boot_enable_writes(void)
 {
-    if (kfile_path_busy("/boot",true)) { return FS_BUSY; }
+    if (union_ready || kfile_path_busy("/boot",true)) { return FS_BUSY; }
     return fat32_enable_writes(&boot);
 }
 bool vfs_on_boot(const char *canonical) { return canonical && boot.ready && boot_path(canonical); }
@@ -334,7 +510,13 @@ void vfs_boot_info(void)
 }
 static enum fs_result stat_path(const char *path,bool *directory)
 {
-    if (account_locked(path)) { return FS_ACCESS; }
+    if (account_locked(path) || path_suffix(upper_root,path)) { return FS_ACCESS; }
+    if (union_path(path)) {
+        struct fs_metadata info;
+        enum fs_result r=union_metadata(path,&info);
+        if (r==FS_OK) { *directory=(info.mode&FS_MODE_TYPE)==FS_MODE_DIR; }
+        return r;
+    }
     const struct vfs_virtual_ops *ops=vfs_virtual(path);
     if (ops) {
         struct vfs_virtual_node node;enum fs_result r=ops->lookup(path,&node);
@@ -403,6 +585,22 @@ static enum fs_result resolve(const char *cwd,const char *path,char *absolute,bo
             }
         } else {
             r=stat_path(absolute,&is_dir);
+            const char *suffix=union_path(absolute);
+            if (!parent && suffix && *suffix && (r==FS_OK || r==FS_NOT_FOUND)) {
+                struct fat32_entry lower;
+                if (fat32_lookup(&boot,suffix,&lower)==FS_OK) {
+                    size_t canonical=0;
+                    while (lower.name[canonical]) { ++canonical; }
+                    const char *name_on_disk=lower.name;
+                    if (canonical>RAMFS_NAME_MAX) {
+                        canonical=0;name_on_disk=lower.alias;
+                        while (name_on_disk[canonical]) { ++canonical; }
+                    }
+                    if (canonical>=RAMFS_PATH_MAX-(n-len)) { return FS_PATH_TOO_LONG; }
+                    n-=len;memcpy(absolute+n,name_on_disk,canonical+1);n+=canonical;
+                    r=stat_path(absolute,&is_dir);
+                }
+            }
         }
         if (r!=FS_OK) {
             const char *tail=p;while (*tail=='/') { ++tail; }
@@ -431,6 +629,8 @@ enum fs_result vfs_lresolve(const char *cwd,const char *path,char *absolute,bool
 enum fs_result vfs_metadata(const char *path,struct fs_metadata *info)
 {
     if (!path || !info) { return FS_BAD_ARGUMENT; }
+    if (path_suffix(upper_root,path)) { return FS_ACCESS; }
+    if (union_path(path)) { return union_metadata(path,info); }
     if (vfs_on_extents(path)) { return data_extents_metadata(&extents,data_path(path),info); }
     if (!data_path(path) && !boot_path(path) && !vfs_virtual(path)) { return ramfs_metadata(path,info); }
     const struct vfs_virtual_ops *ops=vfs_virtual(path);
@@ -453,6 +653,7 @@ enum fs_result vfs_metadata(const char *path,struct fs_metadata *info)
 bool vfs_same_file(const char *a,const char *b)
 {
     if (same(a,b)) { return true; }
+    if (union_path(a) || union_path(b)) { return false; }
     if (vfs_on_extents(a)!=vfs_on_extents(b) || boot_path(a) || boot_path(b) || vfs_virtual(a) || vfs_virtual(b) ||
         (data_path(a) && !vfs_on_extents(a)) || (data_path(b) && !vfs_on_extents(b))) { return false; }
     struct fs_metadata first,second;
@@ -468,6 +669,7 @@ enum fs_result vfs_readlink(const char *path,char *buffer,size_t bytes,size_t *c
 enum fs_result vfs_chmod(const char *path,unsigned mode)
 {
     if (vfs_read_only(path) || vfs_virtual(path)) { return FS_READ_ONLY; }
+    if (union_path(path) || path_suffix(upper_root,path)) { return FS_UNSUPPORTED; }
     if (vfs_on_extents(path)) {
         enum fs_result r=vfs_data_sync();
         return r==FS_OK ? data_extents_chmod(&extents,data_path(path),mode) : r;
@@ -497,9 +699,60 @@ static bool fat_entry(const struct fat32_entry *entry,void *context)
     while (n<=RAMFS_NAME_MAX && entry->name[n]) { ++n; }
     l->emit(n>RAMFS_NAME_MAX ? entry->alias : entry->name,entry->directory,entry->size,l->context);return true;
 }
+struct union_listing {
+    struct listing list;
+    const char *path;
+};
+static bool union_list_lower(const struct fat32_entry *entry,void *context)
+{
+    struct union_listing *listing=context;
+    char parent[RAMFS_PATH_MAX],child[RAMFS_PATH_MAX],upper[RAMFS_PATH_MAX];
+    size_t n=0;while (n<=RAMFS_NAME_MAX && entry->name[n]) { ++n; }
+    const char *name=n<=RAMFS_NAME_MAX ? entry->name : entry->alias;
+    if (!joined(parent,listing->path,"/") || !joined(child,parent,name) ||
+        !joined(upper,upper_root,union_path(child))) { return true; }
+    struct fs_metadata info;
+    if (whiteout_slot(child,false)==RAMFS_NODES && ramfs_metadata(upper,&info)==FS_NOT_FOUND) {
+        listing->list.emit(name,entry->directory,entry->size,listing->list.context);
+    }
+    return true;
+}
+
+static enum fs_result union_list(const char *path,ramfs_emit emit,void *context)
+{
+    struct fs_metadata info;
+    enum fs_result r=union_metadata(path,&info);
+    if (r!=FS_OK) { return r; }
+    const char *suffix=union_path(path);
+    char upper[RAMFS_PATH_MAX];
+    if (!joined(upper,upper_root,suffix)) { return FS_PATH_TOO_LONG; }
+    if ((info.mode&FS_MODE_TYPE)!=FS_MODE_DIR) {
+        const char *leaf=path;
+        while (*path) { if (*path++=='/') { leaf=path; } }
+        emit(leaf,false,(size_t)info.bytes,context);return FS_OK;
+    }
+    if (!fs_mode_allows(&info,0400)) { return FS_ACCESS; }
+    r=ramfs_list(0,upper,emit,context);
+    if (r!=FS_OK && r!=FS_NOT_FOUND) { return r; }
+    if (whiteout_slot(path,false)!=RAMFS_NODES) { return FS_OK; }
+    struct fat32_entry lower;
+    r=union_lower(path,&lower);
+    if (r==FS_NOT_FOUND || (r==FS_OK && !lower.directory)) { return FS_OK; }
+    if (r!=FS_OK) { return r; }
+    struct union_listing listing={{emit,context},path};
+    return fat32_list(&boot,*suffix ? suffix : "/",union_list_lower,&listing);
+}
+static void ramfs_public_entry(const char *name,bool directory,size_t bytes,void *context)
+{
+    struct listing *listing=context;
+    if (!same(name,upper_root+1)) { listing->emit(name,directory,bytes,listing->context); }
+}
+
 enum fs_result vfs_list(const char *absolute,ramfs_emit emit,void *context)
 {
     if (!absolute || !emit) { return FS_BAD_ARGUMENT; }
+    if (path_suffix(upper_root,absolute)) { return FS_ACCESS; }
+    if (union_path(absolute)) { return union_list(absolute,emit,context); }
     const struct vfs_virtual_ops *ops=vfs_virtual(absolute);
     if (ops) { return ops->list(absolute,emit,context); }
     const char *dp=data_path(absolute);
@@ -515,12 +768,28 @@ enum fs_result vfs_list(const char *absolute,ramfs_emit emit,void *context)
     }
     const char *path=boot_path(absolute);
     if (path && boot.ready) { struct listing l={emit,context}; return fat32_list(&boot,path,fat_entry,&l); }
-    return ramfs_list(0,absolute,emit,context);
+    struct listing listing={emit,context};
+    return same(absolute,"/") ? ramfs_list(0,absolute,ramfs_public_entry,&listing) :
+                                ramfs_list(0,absolute,emit,context);
 }
 enum fs_result vfs_read(const char *absolute,uint32_t offset,void *buffer,size_t capacity,size_t *count)
 {
     if (account_locked(absolute)) { return FS_ACCESS; }
     if (!absolute || !buffer || !count) { return FS_BAD_ARGUMENT; }
+    if (path_suffix(upper_root,absolute)) { return FS_ACCESS; }
+    char upper[RAMFS_PATH_MAX];
+    if (union_path(absolute)) {
+        if (!joined(upper,upper_root,union_path(absolute))) { return FS_PATH_TOO_LONG; }
+        struct fs_metadata info;
+        enum fs_result r=ramfs_metadata(upper,&info);
+        if (r==FS_NOT_FOUND) {
+            struct fat32_entry lower;
+            r=union_lower(absolute,&lower);
+            return r==FS_OK ? fat32_read(&boot,&lower,offset,buffer,capacity,count) : r;
+        }
+        if (r!=FS_OK) { return r; }
+        absolute=upper;
+    }
     const struct vfs_virtual_ops *ops=vfs_virtual(absolute);
     if (ops) { return ops->read(absolute,0,offset,buffer,capacity,count); }
     const char *dp=data_path(absolute);
@@ -569,30 +838,71 @@ enum fs_result vfs_link(const char *cwd,const char *source,const char *target)
     if (directory) { return FS_IS_DIR; }
     if (package_locked(from)) { return FS_READ_ONLY; }
     r=prepare(cwd,target,to,false);if (r!=FS_OK) { return r; }
+    if (union_path(from) || union_path(to)) { return FS_UNSUPPORTED; }
     if (vfs_on_extents(from)!=vfs_on_extents(to) || (data_path(from)!=NULL)!=(data_path(to)!=NULL) ||
         (boot_path(from)!=NULL)!=(boot_path(to)!=NULL) || (vfs_virtual(from)!=NULL)!=(vfs_virtual(to)!=NULL)) { return FS_CROSS_DEVICE; }
     if (vfs_on_extents(from)) {
-        r=vfs_data_sync();return r==FS_OK ? data_extents_link(&extents,data_path(from),data_path(to)) : r;
+        r=vfs_data_sync();
+        if (r==FS_OK) { r=data_extents_link(&extents,data_path(from),data_path(to)); }
+    } else if (data_path(from) || boot_path(from) || vfs_virtual(from)) {
+        return FS_UNSUPPORTED;
+    } else {
+        r=ramfs_link(from,to);
     }
-    if (data_path(from) || boot_path(from) || vfs_virtual(from)) { return FS_UNSUPPORTED; }
-    return ramfs_link(from,to);
+    if (r==FS_OK) { watch_emit(UOS_FS_CREATE,to,NULL); }
+    return r;
+}
+enum fs_result vfs_clone(const char *cwd,const char *source,const char *target)
+{
+    char from[RAMFS_PATH_MAX],to[RAMFS_PATH_MAX];
+    bool directory;
+    enum fs_result r=vfs_resolve(cwd,source,from,&directory);
+    if (r!=FS_OK) { return r; }
+    if (directory) { return FS_IS_DIR; }
+    r=prepare(cwd,target,to,false);
+    if (r!=FS_OK) { return r; }
+    if (!vfs_on_extents(from) || !vfs_on_extents(to)) { return FS_CROSS_DEVICE; }
+    struct fs_metadata info;
+    r=vfs_metadata(from,&info);
+    if (r!=FS_OK) { return r; }
+    if (!fs_mode_allows(&info,0400)) { return FS_ACCESS; }
+    r=pending_flush(pending_find(from));
+    if (r==FS_OK) { r=data_extents_clone(&extents,data_path(from),data_path(to)); }
+    if (r==FS_OK) { watch_emit(UOS_FS_CREATE,to,NULL); }
+    return r;
 }
 enum fs_result vfs_symlink(const char *cwd,const char *target,const char *path)
 {
     char absolute[RAMFS_PATH_MAX];enum fs_result r=prepare(cwd,path,absolute,false);
     if (r!=FS_OK) { return r; }
-    if (vfs_on_extents(absolute)) { return data_extents_symlink(&extents,target,data_path(absolute)); }
-    if (data_path(absolute) || boot_path(absolute) || vfs_virtual(absolute)) { return FS_UNSUPPORTED; }
-    return ramfs_symlink(target,absolute);
+    if (vfs_on_extents(absolute)) { r=data_extents_symlink(&extents,target,data_path(absolute)); }
+    else if (data_path(absolute) || boot_path(absolute) || vfs_virtual(absolute) || union_path(absolute)) { return FS_UNSUPPORTED; }
+    else { r=ramfs_symlink(target,absolute); }
+    if (r==FS_OK) { watch_emit(UOS_FS_CREATE,absolute,NULL); }
+    return r;
 }
 enum fs_result vfs_write(const char *absolute,const void *bytes,size_t length)
 {
     char path[RAMFS_PATH_MAX];enum fs_result r=vfs_prepare_write("/",absolute,path);if (r!=FS_OK) { return r; }
     if (kfile_path_busy(path,false)) { return FS_BUSY; }return vfs_replace_open(path,bytes,length);
 }
-enum fs_result vfs_replace_open(const char *absolute,const void *bytes,size_t length)
+static enum fs_result replace_open(const char *absolute,const void *bytes,size_t length)
 {
     if (!absolute || absolute[0]!='/') { return FS_BAD_ARGUMENT; }
+    if (path_suffix(upper_root,absolute)) { return FS_ACCESS; }
+    const char *suffix=union_path(absolute);
+    if (suffix) {
+        if (!*suffix) { return FS_IS_DIR; }
+        if (length>RAMFS_FILE_MAX) { return FS_FILE_TOO_LARGE; }
+        struct fs_metadata info;
+        enum fs_result r=union_metadata(absolute,&info);
+        if (r==FS_OK && (info.mode&FS_MODE_TYPE)==FS_MODE_DIR) { return FS_IS_DIR; }
+        if (r!=FS_OK && r!=FS_NOT_FOUND) { return r; }
+        char upper[RAMFS_PATH_MAX];
+        if (!joined(upper,upper_root,suffix)) { return FS_PATH_TOO_LONG; }
+        r=union_parents(upper);
+        return r==FS_OK ? ramfs_write(0,upper,bytes,length) : r;
+    }
     if (vfs_virtual(absolute)) { return FS_READ_ONLY; }
     if (vfs_read_only(absolute)) { return FS_READ_ONLY; }const char *dp=data_path(absolute);
     const char *fat=boot_path(absolute);
@@ -607,7 +917,15 @@ enum fs_result vfs_replace_open(const char *absolute,const void *bytes,size_t le
     }
     return dp ? persist_write(&data_volume,dp,bytes,length,false) : ramfs_write(0,absolute,bytes,length);
 }
-enum fs_result vfs_patch_open(const char *absolute,uint32_t size,uint32_t offset,const void *bytes,size_t length)
+enum fs_result vfs_replace_open(const char *absolute,const void *bytes,size_t length)
+{
+    bool directory;
+    bool create=absolute && stat_path(absolute,&directory)==FS_NOT_FOUND;
+    enum fs_result r=replace_open(absolute,bytes,length);
+    if (r==FS_OK) { watch_emit(create ? UOS_FS_CREATE : UOS_FS_MODIFY,absolute,NULL); }
+    return r;
+}
+static enum fs_result patch_open(const char *absolute,uint32_t size,uint32_t offset,const void *bytes,size_t length)
 {
     if (!absolute || absolute[0]!='/') { return FS_BAD_ARGUMENT; }
     if (vfs_virtual(absolute)) { return FS_READ_ONLY; }
@@ -629,11 +947,22 @@ enum fs_result vfs_patch_open(const char *absolute,uint32_t size,uint32_t offset
     }
     return path ? persist_patch(&data_volume,path,size,offset,bytes,length) : FS_UNSUPPORTED;
 }
-enum fs_result vfs_touch(const char *absolute)
+enum fs_result vfs_patch_open(const char *absolute,uint32_t size,uint32_t offset,const void *bytes,size_t length)
 {
-    char path[RAMFS_PATH_MAX];enum fs_result r=vfs_prepare_write("/",absolute,path);if (r!=FS_OK) { return r; }
+    enum fs_result r=patch_open(absolute,size,offset,bytes,length);
+    if (r==FS_OK) { watch_emit(UOS_FS_MODIFY,absolute,NULL); }
+    return r;
+}
+static enum fs_result touch(const char *path)
+{
+    enum fs_result r;
     if (vfs_virtual(path)) { return FS_READ_ONLY; }
     if (kfile_path_busy(path,false)) { return FS_BUSY; }const char *dp=data_path(path);
+    if (union_path(path)) {
+        char upper[RAMFS_PATH_MAX];
+        r=union_copy_up(path,upper);
+        return r==FS_NOT_FOUND ? replace_open(path,NULL,0) : r;
+    }
     const char *fat=boot_path(path);
     if (fat) {
         struct fat32_entry entry;r=fat32_lookup(&boot,fat,&entry);
@@ -643,39 +972,116 @@ enum fs_result vfs_touch(const char *absolute)
     if (dp && extents.generation) { return data_extents_write(&extents,dp,NULL,0,true); }
     return dp ? persist_write(&data_volume,dp,NULL,0,true) : ramfs_touch(0,path);
 }
-enum fs_result vfs_mkdir(const char *absolute)
+enum fs_result vfs_touch(const char *absolute)
 {
-    char path[RAMFS_PATH_MAX];enum fs_result r=vfs_prepare_write("/",absolute,path);if (r!=FS_OK) { return r; }
+    char path[RAMFS_PATH_MAX];bool directory;
+    enum fs_result r=vfs_prepare_write("/",absolute,path);
+    if (r!=FS_OK) { return r; }
+    bool create=stat_path(path,&directory)==FS_NOT_FOUND;
+    r=touch(path);
+    if (r==FS_OK) { watch_emit(create ? UOS_FS_CREATE : UOS_FS_MODIFY,path,NULL); }
+    return r;
+}
+static enum fs_result mkdir_path(const char *path)
+{
+    enum fs_result r;
     if (vfs_virtual(path)) { return FS_READ_ONLY; }
     if (kfile_path_busy(path,false)) { return FS_BUSY; }const char *dp=data_path(path);
+    if (union_path(path)) {
+        struct fs_metadata info;
+        r=union_metadata(path,&info);
+        if (r!=FS_NOT_FOUND) { return r==FS_OK ? FS_EXISTS : r; }
+        char upper[RAMFS_PATH_MAX];
+        if (!joined(upper,upper_root,union_path(path))) { return FS_PATH_TOO_LONG; }
+        r=union_parents(upper);
+        return r==FS_OK ? ramfs_mkdir(0,upper) : r;
+    }
     if (boot_path(path)) { return FS_UNSUPPORTED; }
     if (dp && extents.generation) { return data_extents_mkdir(&extents,dp); }
     return dp ? persist_mkdir(&data_volume,dp) : ramfs_mkdir(0,path);
 }
-enum fs_result vfs_remove(const char *absolute,bool directory)
+enum fs_result vfs_mkdir(const char *absolute)
 {
-    char path[RAMFS_PATH_MAX];bool dir;enum fs_result r=vfs_lresolve("/",absolute,path,&dir);if (r!=FS_OK) { return r; }
+    char path[RAMFS_PATH_MAX];
+    enum fs_result r=vfs_prepare_write("/",absolute,path);
+    if (r!=FS_OK) { return r; }
+    r=mkdir_path(path);
+    if (r==FS_OK) { watch_emit(UOS_FS_CREATE,path,NULL); }
+    return r;
+}
+static void found_entry(const char *name,bool directory,size_t bytes,void *context)
+{ (void)name;(void)directory;(void)bytes;*(bool *)context=true; }
+
+static enum fs_result union_remove(const char *path,bool directory)
+{
+    const char *suffix=union_path(path);
+    if (!*suffix) { return FS_BUSY; }
+    if (directory) {
+        bool has_child=false;
+        enum fs_result r=union_list(path,found_entry,&has_child);
+        if (r!=FS_OK || has_child) { return r==FS_OK ? FS_NOT_EMPTY : r; }
+    }
+    struct fat32_entry lower;
+    bool hide=union_lower(path,&lower)==FS_OK;
+    unsigned slot=hide ? whiteout_slot(path,true) : RAMFS_NODES;
+    if (hide && slot==RAMFS_NODES) { return FS_NO_NODES; }
+    char upper[RAMFS_PATH_MAX];
+    if (!joined(upper,upper_root,suffix)) { return FS_PATH_TOO_LONG; }
+    enum fs_result r=ramfs_remove(0,upper,directory);
+    if (r!=FS_OK && r!=FS_NOT_FOUND) { return r; }
+    if (hide) { (void)joined(whiteouts[slot],path,""); }
+    return FS_OK;
+}
+static enum fs_result remove_path(const char *path,bool directory,bool dir)
+{
     if (vfs_virtual(path) || vfs_read_only(path)) { return FS_READ_ONLY; }
     if (kfile_path_busy(path,directory)) { return FS_BUSY; }const char *dp=data_path(path);
+    if (union_path(path)) {
+        return dir==directory ? union_remove(path,directory) : directory ? FS_NOT_DIR : FS_IS_DIR;
+    }
     const char *fat=boot_path(path);
     if (fat) { return directory ? FS_UNSUPPORTED : fat32_unlink(&boot,fat); }
     if (dp && extents.generation) {
-        r=data_extents_remove(&extents,dp,directory);
+        enum fs_result r=data_extents_remove(&extents,dp,directory);
         if (r==FS_OK) { pending_drop(pending_find(path)); }
         return r;
     }
     return dp ? persist_remove(&data_volume,dp,directory) : ramfs_remove(0,path,directory);
 }
-struct file_size { uint64_t bytes;bool seen,bad; };
-static enum fs_result move_file(const char *cwd,const char *source,const char *target,bool replace)
+enum fs_result vfs_remove(const char *absolute,bool directory)
 {
-    if (!cwd || !source || !target) { return FS_BAD_ARGUMENT; }
-    size_t n=0;while (n<RAMFS_PATH_MAX && target[n]) { ++n; }
-    if (!n || n==RAMFS_PATH_MAX) { return FS_INVALID_PATH; }if (target[n-1]=='/') { return FS_NOT_DIR; }
-    char from[RAMFS_PATH_MAX],to[RAMFS_PATH_MAX];bool dir;enum fs_result r=vfs_lresolve(cwd,source,from,&dir);
-    if (r!=FS_OK) { return r; }if (dir) { return FS_IS_DIR; }
+    char path[RAMFS_PATH_MAX];bool dir;
+    enum fs_result r=vfs_lresolve("/",absolute,path,&dir);
+    if (r!=FS_OK) { return r; }
+    r=remove_path(path,directory,dir);
+    if (r==FS_OK) { watch_emit(UOS_FS_DELETE,path,NULL); }
+    return r;
+}
+struct file_size { uint64_t bytes;bool seen,bad; };
+static enum fs_result union_move(const char *from,const char *to,bool replace)
+{
+    struct fs_metadata info;
+    enum fs_result r=union_metadata(to,&info);
+    if (r==FS_OK && !replace) { return FS_EXISTS; }
+    if (r==FS_OK && (info.mode&FS_MODE_TYPE)==FS_MODE_DIR) { return FS_IS_DIR; }
+    if (r!=FS_OK && r!=FS_NOT_FOUND) { return r; }
+    struct fat32_entry lower;
+    bool hide=union_lower(from,&lower)==FS_OK;
+    unsigned slot=hide ? whiteout_slot(from,true) : RAMFS_NODES;
+    if (hide && slot==RAMFS_NODES) { return FS_NO_NODES; }
+    char upper_from[RAMFS_PATH_MAX],upper_to[RAMFS_PATH_MAX];
+    if (!joined(upper_to,upper_root,union_path(to))) { return FS_PATH_TOO_LONG; }
+    r=union_parents(upper_to);if (r!=FS_OK) { return r; }
+    r=union_copy_up(from,upper_from);if (r!=FS_OK) { return r; }
+    r=replace ? ramfs_publish_file(0,upper_from,upper_to) : ramfs_rename_file(0,upper_from,upper_to);
+    if (r==FS_OK && hide) { (void)joined(whiteouts[slot],from,""); }
+    return r;
+}
+
+static enum fs_result move_file(const char *from,const char *to,bool replace)
+{
+    enum fs_result r;
     if (vfs_virtual(from) || vfs_read_only(from)) { return FS_READ_ONLY; }
-    r=prepare(cwd,target,to,false);if (r!=FS_OK) { return r; }
     if (vfs_virtual(to)) { return FS_READ_ONLY; }
     if (boot_path(from) || boot_path(to)) {
         return boot_path(from) && boot_path(to) ? FS_UNSUPPORTED : FS_CROSS_DEVICE;
@@ -684,6 +1090,10 @@ static enum fs_result move_file(const char *cwd,const char *source,const char *t
     unsigned i=0;while (from[i] && from[i]==to[i]) { ++i; }
     bool identical=!from[i] && !to[i];
     if (!identical && (kfile_path_busy(from,false) || kfile_path_busy(to,false))) { return FS_BUSY; }
+    if (union_path(from) || union_path(to)) {
+        if (!union_path(from) || !union_path(to)) { return FS_CROSS_DEVICE; }
+        return identical ? FS_OK : union_move(from,to,replace);
+    }
     if (a && extents.generation) {
         if (!identical && pending_count) {
             bool target_dir;uint64_t target_bytes;
@@ -702,10 +1112,27 @@ static enum fs_result move_file(const char *cwd,const char *source,const char *t
     if (replace) { return a ? persist_publish(&data_volume,a,b) : ramfs_publish_file(0,from,to); }
     return a ? persist_rename(&data_volume,a,b) : ramfs_rename_file(0,from,to);
 }
+static enum fs_result move_and_notify(const char *cwd,const char *source,const char *target,bool replace)
+{
+    if (!cwd || !source || !target) { return FS_BAD_ARGUMENT; }
+    size_t n=0;while (n<RAMFS_PATH_MAX && target[n]) { ++n; }
+    if (!n || n==RAMFS_PATH_MAX) { return FS_INVALID_PATH; }
+    if (target[n-1]=='/') { return FS_NOT_DIR; }
+    char from[RAMFS_PATH_MAX],to[RAMFS_PATH_MAX];bool directory;
+    enum fs_result r=vfs_lresolve(cwd,source,from,&directory);
+    if (r!=FS_OK) { return r; }
+    if (directory) { return FS_IS_DIR; }
+    if (vfs_virtual(from) || vfs_read_only(from)) { return FS_READ_ONLY; }
+    r=prepare(cwd,target,to,false);
+    if (r!=FS_OK) { return r; }
+    r=move_file(from,to,replace);
+    if (r==FS_OK && !same(from,to)) { watch_emit(UOS_FS_RENAME,from,to); }
+    return r;
+}
 enum fs_result vfs_rename(const char *cwd,const char *source,const char *target)
-{ return move_file(cwd,source,target,false); }
+{ return move_and_notify(cwd,source,target,false); }
 enum fs_result vfs_publish(const char *cwd,const char *source,const char *target)
-{ return move_file(cwd,source,target,true); }
+{ return move_and_notify(cwd,source,target,true); }
 static void size_entry(const char *name,bool directory,size_t bytes,void *context)
 {
     (void)name;struct file_size *s=context;

@@ -22,6 +22,7 @@ static const char *state(unsigned s)
     case UOS_PROCESS_SIGNAL_WAIT:return "signal-wait";
     case UOS_PROCESS_WORD_WAIT:return "word-wait";
     case UOS_PROCESS_THREAD_JOIN:return "join-thread";
+    case UOS_PROCESS_FILE_LOCK_WAIT:return "file-lock";
     case UOS_PROCESS_TIMEOUT:return "timeout";case UOS_PROCESS_CANCELLED:return "cancelled";default:return "invalid";
     }
 }

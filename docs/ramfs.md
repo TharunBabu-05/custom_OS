@@ -153,6 +153,31 @@ exhaustion/reuse, exact path limits and 5000 guard-page path mutations. QEMU
 tests run real command sequences and compare both filesystem statistics and
 physical page counters before and after cleanup.
 
+## Boot overlay, file watches and advisory locks
+
+At the monitor, run `storageinit` followed by `overlaymount`. Applications
+can read and write `/overlay`, which merges the read-only FAT32 boot volume
+with a volatile RAMFS upper. Positioned writes and appends preserve lower
+bytes on copy-up. Deletion and rename retain whiteouts so covered lower
+names stay hidden for the rest of the boot. Upper storage uses the RAMFS
+file, name and node limits. `/boot` remains available as its own mount.
+
+`uos_fs_watch` returns a close-on-exec numbered descriptor. Wait for
+`UOS_EVENT_FD` readability and read one `struct uos_fs_event` per call.
+A watch matches a file path or a directory and its direct children.
+Rename carries both paths. A full queue returns an overflow record, which
+lets the caller rescan. There are eight watches with eight queued records
+each. Forked and duplicated descriptors share the queue.
+
+`uos_nfd_lock` supports shared and exclusive locks with an optional wait
+deadline. A zero range length extends to the end of the file. Whole-file
+locks belong to open descriptions and are shared by inherited descriptors.
+Byte-range locks belong to the process and closing a descriptor for the
+file releases its range locks. The two lock families are independent and
+advisory. Conflicting waits return an error if the wait graph contains a
+cycle. The POSIX shim includes `flock` and `fcntl` lock setters with
+`SEEK_SET` byte offsets.
+
 ## Following milestones
 
 This bounded RAMFS gives useful files now without waiting for virtual memory
