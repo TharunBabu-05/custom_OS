@@ -32,8 +32,8 @@ timer. Run `df` in the shell to inspect the mounts, `exit` to reach the kernel
 monitor, or `startup` at the monitor to reopen the shell.
 [Boot and update guide](docs/boot-updates-tharun_verified.md)
 
-The current build produces **113 userland ELF programs**. The OurOS syscall ABI
-defines **126 syscall IDs (0–125)**, including fork, demand-paged reservations
+The current build produces **115 userland ELF programs**. The OurOS syscall ABI
+defines **127 syscall IDs (0–126)**, including fork, demand-paged reservations
 and a microsecond clock.
 The default capacity is **8 foreground process slots and 3 supervised service
 slots**. Set either limit to zero with `proclimits` to admit tasks as
@@ -127,7 +127,7 @@ four-process batch overlapped on all four CPUs on the Pi.
 | Memory and isolation | 4 KiB physical pages, dynamic slab metadata and multi-megabyte virtual kernel buffers, protected kernel and user mappings, private ELF address spaces, file-backed snapshots, shared mappings, demand-zero pages, broadcast TLB invalidation, and write-back caching with the instruction cache on by default (`ouros.cache=nc` turns it off) |
 | Processes and IPC | ELF loading and exec, nested process trees, weighted EL0 scheduling, named IPC, descriptor passing, signals, fault records, timed waits, and per-process FP/SIMD state. Applications link against `libuos.a`, a static library with formatting, strings, parsing, sorting, and allocation routines. |
 | Shell and services | Interactive serial shell, redirected I/O, seven-stage pipelines, four shell jobs, three supervised services by default, and mixed readiness waits for numbered descriptors |
-| Filesystems and storage | Writable RAMFS at `/`, read-only FAT32 at `/boot`, and USB-backed v5 extents at `/data` with up to 32 nodes and 32 KiB per file. The kernel also supports older data formats and explicit v4 archive import into v5. A 64-sector cache serves repeated `/boot` reads. |
+| Filesystems and storage | Writable RAMFS, FAT32 with opt-in file writes, and persistent v4–v6 data volumes. Live `/proc` reports, `/dev` nodes, RAMFS and v6 links and permissions, and gzip/LZ4 tooling are described in [Filesystem namespaces](docs/filesystem-namespaces.md). |
 | Networking | WPA3/SAE station sessions, RP1 Ethernet, DHCP, ARP, IPv4, ICMP and DNS, UDP sockets, and bounded TCP with listen/accept, a 4 KiB sliding send window, half-close and a DHCP-provided default route. User applications exercise pinned P-256 TLS 1.3 and HTTPS downloads. |
 | Packages | Managed ELF versions with rollback, and a signed multi-file repository with dependency validation and installer commands |
 | Platform drivers | PL011, timer and GICv2, USB xHCI/BOT, microSD reads, GPIO, PCIe and RP1 diagnostics. The local console combines the firmware framebuffer and USB boot-keyboard input. |

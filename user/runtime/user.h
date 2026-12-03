@@ -105,6 +105,10 @@ static inline int64_t uos_nfd_dup2(unsigned from,unsigned to,unsigned flags)
 { return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_DUP2,from,to,flags); }
 static inline int64_t uos_nfd_seek(unsigned fd,int64_t delta,unsigned base)
 { return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SEEK,fd,(uint64_t)delta,base); }
+static inline int64_t uos_ioctl(unsigned fd,unsigned request,void *out,size_t bytes)
+{ return uos_call(UOS_SYS_NUMBERED_FD,UOS_NFD_IOCTL,fd,request,(uintptr_t)out,bytes,0); }
+static inline int64_t uos_vfs_control(unsigned op,const char *path,uint64_t arg,size_t bytes)
+{ return uos_call(UOS_SYS_VFS_CONTROL,op,(uintptr_t)path,uos_length(path),arg,bytes,0); }
 static inline int64_t uos_nfd_udp_open(const struct uos_udp_peer *peer)
 { return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_UDP_OPEN,(uintptr_t)peer); }
 static inline int64_t uos_nfd_tcp_open(const struct uos_tcp_peer *peer)

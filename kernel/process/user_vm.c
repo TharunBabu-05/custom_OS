@@ -33,6 +33,13 @@ struct user_vm_leaf {
 };
 static struct vm_page *file_pages,*image_pages;
 
+void user_vm_ranges(const struct user_vm_space *vm,user_vm_emit_range emit,void *context)
+{
+    for (const struct user_vma *area=vm->areas;area;area=area->next) {
+        emit(area->first,area->end,area->protection,area->shared,context);
+    }
+}
+
 static bool rounded(uint64_t bytes,uint64_t *length)
 {
     if (!bytes || bytes>USER_MMAP_SIZE) { return false; }

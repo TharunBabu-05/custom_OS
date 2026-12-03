@@ -15,6 +15,7 @@
 #include "irq.h"
 #include "task.h"
 #include "kfile.h"
+#include "namespace.h"
 #include "process.h"
 #include "ramfs.h"
 #include "reboot.h"
@@ -288,6 +289,7 @@ static void command(const char *line)
         console_write("fopen <path> r|rw|w | fread <handle> <1..512> | fwrite <handle> <text>\n");
         console_write("fseek <handle> <signed offset> set|cur|end | fclose <handle>\n");
         console_write("datainit datainfo sync (persistent /data on the preformatted data partition)\n");
+        console_write("fatwrite on (enable FAT32 file writes for this boot)\n");
         console_write("datacheck (verify on-disk data generations)\n");
         console_write("datawrite on | datawrite deferred (enable writes on mounted v6 storage)\n");
         console_write("datahistory /data/PATH | datarecover /data/OLD /data/NEW (v5)\n");
@@ -438,6 +440,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     boot_mark("ramfs",fs==FS_OK);
     if (fs==FS_OK) { console_write("Root filesystem ready: RAMFS at / (volatile).\n"); }
     else { console_write("Root filesystem unavailable: "); console_write(ramfs_error(fs)); console_write("\n"); }
+    namespace_init(board.name);
     storage_setup(board.name,dtb);
     usb_setup(board.name,dtb,board.uart_base);
     boot_mark("device-setup",true);

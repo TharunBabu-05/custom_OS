@@ -1,5 +1,17 @@
 #include "text_io.h"
 
+bool text_copy_file(const char *path)
+{
+    int64_t fd=file_input_open(path);
+    if (fd<0) { return false; }
+    unsigned char bytes[TEXT_IO_BYTES];
+    for (;;) {
+        int64_t n=file_input_read(fd,bytes,sizeof(bytes));
+        if (n<=0) { return file_input_finish(fd,n<0 ? 1 : 0)==0; }
+        if (!text_write(bytes,(size_t)n)) { (void)file_input_finish(fd,1);return false; }
+    }
+}
+
 bool text_equal(const char *left,const char *right)
 {
     while (*left && *left==*right) { ++left;++right; }

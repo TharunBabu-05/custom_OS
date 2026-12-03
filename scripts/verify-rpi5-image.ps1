@@ -225,7 +225,26 @@ if ($expected.PSObject.Properties['wifi_revision']) {
     Require ($expected.wifi_revision -eq $wifiPins.revision) 'Wi-Fi revision mismatch'
     foreach ($asset in $wifiPins.files) {
         $file=Join-Path $work "files/$($asset.name)"
-        Require ((Get-Item -LiteralPath $file).Length -eq $asset.bytes -and (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -eq $asset.sha256) "Wi-Fi asset pin mismatch: $($asset.name)"
+        if ($asset.name -ceq 'FW43455.BIN' -and !(Test-Path -LiteralPath $file)) {
+            $input=[IO.File]::OpenRead((Join-Path $work 'files/FW43455.GZ'))
+            $sha=[Security.Cryptography.SHA256]::Create()
+            try {
+                $gzip=[IO.Compression.GZipStream]::new($input,[IO.Compression.CompressionMode]::Decompress)
+                try {
+                    $plain=New-Object byte[] $asset.bytes
+                    $used=0
+                    while ($used -lt $plain.Length) {
+                        $n=$gzip.Read($plain,$used,$plain.Length-$used)
+                        if (!$n) { break }
+                        $used+=$n
+                    }
+                    $hash=[BitConverter]::ToString($sha.ComputeHash($plain)).Replace('-','')
+                    Require ($used -eq $asset.bytes -and $gzip.ReadByte() -eq -1 -and $hash -eq $asset.sha256) 'Compressed Wi-Fi asset pin mismatch'
+                } finally { $gzip.Dispose() }
+            } finally { $sha.Dispose();$input.Dispose() }
+        } else {
+            Require ((Get-Item -LiteralPath $file).Length -eq $asset.bytes -and (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -eq $asset.sha256) "Wi-Fi asset pin mismatch: $($asset.name)"
+        }
     }
 }
 $kernel=[IO.File]::ReadAllBytes((Join-Path $work 'files/OUROS.IMG'))

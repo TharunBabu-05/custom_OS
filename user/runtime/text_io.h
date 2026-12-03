@@ -15,6 +15,7 @@ bool text_equal(const char *left,const char *right);
 bool text_unsigned(unsigned value);
 int64_t text_open_input(unsigned path_arg);
 bool text_write(const void *data,size_t length);
+bool text_copy_file(const char *path);
 int text_compare(const unsigned char *left,size_t left_bytes,const unsigned char *right,size_t right_bytes);
 /* Returns 1 for a record, 0 at EOF, -1 on I/O error, and -2 for an oversized line.
  * The returned payload excludes LF. A final unterminated record is retained. */

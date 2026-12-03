@@ -133,7 +133,8 @@ function Get-Allocation($Entries) {
     $map=New-Object byte[] $bitmapBytes
     $used=0L
     $last=$dataFirst
-    foreach ($run in @($Entries | ForEach-Object { $_.Extents } | Sort-Object Start)) {
+    $seen=[Collections.Generic.HashSet[uint64]]::new()
+    foreach ($run in @($Entries | ForEach-Object { if (!$_.Inode -or $seen.Add($_.Inode)) { $_.Extents } } | Sort-Object Start)) {
         Check ($run.Start -ge $last -and $run.Start -lt $totalBlocks -and
                $run.Count -gt 0 -and $run.Count -le ($totalBlocks-$run.Start)) 'Overlapping or out-of-bounds extents'
         $last=$run.Start+$run.Count
@@ -149,8 +150,9 @@ function Get-Allocation($Entries) {
     [pscustomobject]@{Bitmap=$map;Used=$used}
 }
 
-function Read-Index([IO.Stream]$Stream,[byte[]]$Bytes,[uint32]$Nodes,[uint64]$Used) {
+function Read-Index([IO.Stream]$Stream,[byte[]]$Bytes,[uint32]$Nodes,[uint64]$Used,[uint64]$Generation) {
     $entries=[Collections.Generic.List[object]]::new()
+    $inodes=[Collections.Generic.Dictionary[uint64,object]]::new()
     $at=$bitmapBytes
     for ($node=0;$node -lt $Nodes;++$node) {
         Check ($Bytes.Length-$at -ge 48) 'Short extent node'
@@ -160,7 +162,20 @@ function Read-Index([IO.Stream]$Stream,[byte[]]$Bytes,[uint32]$Nodes,[uint64]$Us
         $length=[BitConverter]::ToUInt64($Bytes,$at+8)
         $digest=[byte[]]$Bytes[($at+16)..($at+47)]
         $at+=48
-        Check ($nameBytes -gt 0 -and $nameBytes -le 249 -and $kind -in 1,2 -and
+        $inode=0L;$created=0L;$modified=0L;$mode=if ($kind -eq 2) { 511 } else { 438 }
+        if ($kind -band 0x8000) {
+            $kind=$kind -band 0x7fff
+            Check ($Bytes.Length-$at -ge 28) 'Short inode metadata'
+            $inode=[BitConverter]::ToUInt64($Bytes,$at)
+            $created=[BitConverter]::ToUInt64($Bytes,$at+8)
+            $modified=[BitConverter]::ToUInt64($Bytes,$at+16)
+            $mode=[BitConverter]::ToUInt16($Bytes,$at+24)
+            Check ($inode -gt 0 -and $inode -le $Generation -and $mode -le 511 -and
+                   [BitConverter]::ToUInt16($Bytes,$at+26) -eq 0) 'Invalid inode metadata'
+            $at+=28
+        }
+        Check ($nameBytes -gt 0 -and $nameBytes -le 249 -and $kind -in 1,2,3 -and
+               ($kind -ne 3 -or ($inode -and $length -gt 0 -and $length -lt 256)) -and
                $length -le [uint64]($totalBlocks*$blockBytes) -and
                ($nameBytes+12L*$count) -le ($Bytes.Length-$at)) 'Invalid extent node bounds'
         for ($i=0;$i -lt $nameBytes;++$i) {
@@ -185,7 +200,19 @@ function Read-Index([IO.Stream]$Stream,[byte[]]$Bytes,[uint32]$Nodes,[uint64]$Us
         if ($kind -eq 2) {
             Check (!$length -and !$count -and (Equal-Bytes $digest $zero[0..31])) 'Directory has file data'
         }
-        $entries.Add([pscustomobject]@{Path=$name;Directory=($kind -eq 2);Bytes=[long]$length;Digest=$digest;Extents=$runs})
+        $entry=[pscustomobject]@{Path=$name;Directory=($kind -eq 2);SymbolicLink=($kind -eq 3);
+            Bytes=[long]$length;Digest=$digest;Extents=$runs;Inode=$inode;Mode=$mode;Created=$created;Modified=$modified}
+        if ($inode -and $inodes.ContainsKey($inode)) {
+            $first=$inodes[$inode]
+            Check ($kind -ne 2 -and !$first.Directory -and $entry.SymbolicLink -eq $first.SymbolicLink -and
+                $entry.Bytes -eq $first.Bytes -and $mode -eq $first.Mode -and $created -eq $first.Created -and
+                $modified -eq $first.Modified -and (Equal-Bytes $digest $first.Digest) -and
+                $runs.Count -eq $first.Extents.Count) 'Conflicting hard links'
+            for ($i=0;$i -lt $runs.Count;++$i) {
+                Check ($runs[$i].Start -eq $first.Extents[$i].Start -and $runs[$i].Count -eq $first.Extents[$i].Count) 'Conflicting hard link extents'
+            }
+        } elseif ($inode) { $inodes.Add($inode,$entry) }
+        $entries.Add($entry)
     }
     Check ($at -eq $Bytes.Length) 'Trailing extent metadata'
     Check-Tree $entries
@@ -221,7 +248,7 @@ function Read-Commits([IO.Stream]$Stream) {
         $body=Read-At $Stream ($offset+$blockBytes) $size
         if (!(Equal-Bytes (New-Commit $gen $body $nodes $used) $head)) { continue }
         try {
-            $entries=Read-Index $Stream $body $nodes $used
+            $entries=Read-Index $Stream $body $nodes $used $gen
             [pscustomobject]@{Slot=$slot;Generation=[long]$gen;UsedBlocks=$used;Entries=$entries;Superblocks=$validSuperblocks}
         } catch [FormatException] {
             Write-Verbose "Rejected generation $gen. $($_.Exception.Message)"
@@ -423,6 +450,7 @@ try {
         PartitionOffset=$partitionOffset;PopulatedBytes=$endBlock*$blockBytes;Superblocks=$latest.Superblocks
         UsedBlocks=$latest.UsedBlocks;Entries=@($latest.Entries | ForEach-Object {
             [pscustomobject]@{Path=$_.Path;Directory=$_.Directory;Bytes=$_.Bytes;Extents=$_.Extents.Count;
+                SymbolicLink=$_.SymbolicLink;Inode=$_.Inode;Mode=$_.Mode;Created=$_.Created;Modified=$_.Modified;
                 SHA256=$(if (!$_.Directory) { [BitConverter]::ToString($_.Digest).Replace('-','').ToLowerInvariant() })}
         })
     }

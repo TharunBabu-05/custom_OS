@@ -4,6 +4,8 @@
 #include "crypto.h"
 #include "elf_app.h"
 #include "tls13_keys.h"
+#include "compress.h"
+#include "ustar.h"
 #include <string.h>
 
 static bool repository_name(const char *name)
@@ -11,12 +13,18 @@ static bool repository_name(const char *name)
     size_t bytes=uos_length(name);
     return bytes>=5 && (crypto_equal(name+bytes-4,".OPR",4) || crypto_equal(name+bytes-4,".opr",4));
 }
+static bool archive_name(const char *name)
+{
+    size_t bytes=uos_length(name);
+    return bytes>7 && (crypto_equal(name+bytes-7,".tar.gz",7) || crypto_equal(name+bytes-7,".TAR.GZ",7));
+}
 static bool destination(const char *name,char path[38])
 {
     size_t bytes=uos_length(name);
-    if (bytes<5 || bytes>31 || (!repository_name(name) && !crypto_equal(name+bytes-4,".ELF",4) &&
+    bool archive=archive_name(name);
+    if (bytes<5 || bytes>31 || (!archive && !repository_name(name) && !crypto_equal(name+bytes-4,".ELF",4) &&
         !crypto_equal(name+bytes-4,".elf",4))) { return false; }
-    for (size_t i=0;i<bytes-4;++i) {
+    for (size_t i=0;i<bytes-(archive ? 7 : 4);++i) {
         unsigned char c=(unsigned char)name[i];
         if (!((c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') ||
             (i && (c=='-' || c=='_')))) { return false; }
@@ -62,21 +70,15 @@ static enum store_result publish(const char *target,const unsigned char *data,si
     return result;
 }
 
-static int verify_and_publish(const char *path,const unsigned char *body,size_t bytes,
+static int publish_package(const char *path,const unsigned char *body,size_t bytes,
     const unsigned char expected[32],const unsigned char nonce[8])
 {
-    unsigned char digest[32];
-    tls13_hash(body,bytes,digest);
-    if (!crypto_equal(digest,expected,sizeof(digest))) {
-        uos_puts("Package SHA-256 mismatch.\n");
-        return 1;
-    }
-    bool repository=repository_name(path);
+    bool repository=repository_name(path),archive=archive_name(path);
     struct app_image_plan plan;
     if (repository && (bytes<144 || !crypto_equal(body,"OUROSRP1",8))) {
         uos_puts("Repository header rejected.\n");return 1;
     }
-    if (!repository && app_elf_plan(body,bytes,&plan)!=APP_ELF_OK) {
+    if (!archive && !repository && app_elf_plan(body,bytes,&plan)!=APP_ELF_OK) {
         uos_puts("Package ELF rejected by the OurOS loader rules.\n");
         return 1;
     }
@@ -84,11 +86,46 @@ static int verify_and_publish(const char *path,const unsigned char *body,size_t 
     if (result==STORE_EXISTS) { uos_puts("Package destination already exists.\n");return 1; }
     if (result==STORE_IO) { uos_puts("Package staging or publication failed. Check /data.\n");return 1; }
     if (result==STORE_CLEANUP) { uos_puts("Package saved. The empty staging directory could not be removed.\n"); }
-    uos_puts(repository ? "PASS: HTTPS repository SHA-256 verified. Saved " :
+    uos_puts(archive ? "PASS: HTTPS gzip archive SHA-256 and ustar verified. Saved " :
+        repository ? "PASS: HTTPS repository SHA-256 verified. Saved " :
         "PASS: HTTPS package SHA-256 and ELF verified. Saved ");
     uos_puts(path);
     uos_puts("\n");
     return 0;
+}
+static int verify_and_publish(const char *path,const unsigned char *body,size_t bytes,
+    const unsigned char expected[32],const unsigned char nonce[8])
+{
+    unsigned char digest[32];
+    tls13_hash(body,bytes,digest);
+    if (!crypto_equal(digest,expected,sizeof(digest))) {
+        uos_puts("Package SHA-256 mismatch.\n");return 1;
+    }
+    if (bytes<2 || body[0]!=0x1f || body[1]!=0x8b) {
+        if (archive_name(path)) { return 1; }
+        return publish_package(path,body,bytes,expected,nonce);
+    }
+    int64_t address=uos_mmap(NULL,USTAR_LIMIT,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON,0,0);
+    if (address<0) { return 1; }
+    unsigned char *plain=(void *)(uintptr_t)address;
+    struct ustar_index index;size_t size;
+    int result=1;
+    if (gzip_unpack(body,bytes,plain,USTAR_LIMIT,&size) && ustar_scan(plain,size,&index)) {
+        if (archive_name(path)) { result=publish_package(path,body,bytes,expected,nonce); }
+        else {
+            const char *leaf=path+6;
+            for (unsigned i=0;i<index.count;++i) {
+                struct ustar_member member;
+                ustar_member_at(plain,index.offsets[i],&member);
+                if (member.directory || strcmp(member.path,leaf)) { continue; }
+                const unsigned char *file=plain+index.offsets[i]+USTAR_BLOCK;
+                tls13_hash(file,member.bytes,digest);
+                result=publish_package(path,file,member.bytes,digest,nonce);
+                break;
+            }
+        }
+    } else { uos_puts("Package gzip or ustar validation failed.\n"); }
+    return uos_munmap(plain,USTAR_LIMIT) ? 1 : result;
 }
 
 static int check_storage(void)
@@ -103,9 +140,15 @@ static int check_storage(void)
     for (unsigned i=0;i<sizeof(nonce);++i) { nonce[i]=(unsigned char)(pid>>(8*i)); }
     int64_t fd=uos_open("/boot/HELLO.ELF",UOS_READ);
     if (fd<0) { return 3; }
-    int64_t bytes=uos_read((uint64_t)fd,fixture,512);
-    int64_t extra=bytes>0 ? uos_read((uint64_t)fd,fixture+bytes,512) : 0;
-    if (uos_close((uint64_t)fd) || bytes<=0 || extra) { return 3; }
+    size_t fixture_bytes=0;int64_t read=0;
+    while (fixture_bytes<sizeof(fixture)) {
+        size_t request=sizeof(fixture)-fixture_bytes;if (request>512) { request=512; }
+        read=uos_read((uint64_t)fd,fixture+fixture_bytes,request);
+        if (read<=0) { break; }
+        fixture_bytes+=(size_t)read;
+    }
+    if (fixture_bytes==sizeof(fixture)) { unsigned char extra;read=uos_read((uint64_t)fd,&extra,1); }
+    if (uos_close((uint64_t)fd) || !fixture_bytes || read) { return 3; }
     /* Unmapped trailing bytes exercise the second staging write. */
     size_t size=sizeof(fixture);
     tls13_hash(fixture,size,digest);
@@ -119,7 +162,20 @@ static int check_storage(void)
     if (verify_and_publish(path,fixture,size,digest,nonce)) { return 3; }
     bool saved=publish(path,fixture,size,digest,nonce)==STORE_EXISTS &&
         !uos_filehash(path,stored) && crypto_equal(stored,digest,sizeof(stored));
-    if (uos_remove(path,0) || !saved || uos_statfs("/data",&after) || after.used_nodes!=before.used_nodes) { return 3; }
+    if (uos_remove(path,0) || !saved) { return 3; }
+    unsigned char archive[2560]={0},compressed[2944];
+    if (!ustar_make_header(archive,"PKGTEST.ELF",(uint32_t)size,false)) { return 3; }
+    memcpy(archive+USTAR_BLOCK,fixture,size);
+    size_t packed;
+    if (!gzip_pack(archive,sizeof(archive),compressed,sizeof(compressed),&packed)) { return 3; }
+    tls13_hash(compressed,packed,wrong);
+    if (verify_and_publish(path,compressed,packed,wrong,nonce) || uos_filehash(path,stored) ||
+        !crypto_equal(stored,digest,sizeof(stored)) || uos_remove(path,0)) { return 3; }
+    const char bundle[]="/data/PKGTEST.TAR.GZ";
+    if (verify_and_publish(bundle,compressed,packed,wrong,nonce) || uos_filehash(bundle,stored) ||
+        !crypto_equal(stored,wrong,sizeof(stored)) || uos_remove(bundle,0) ||
+        uos_statfs("/data",&after) || after.used_nodes!=before.used_nodes) { return 3; }
+    uos_puts("PASS: verified gzip package extraction and archive publication.\n");
     uos_puts("PASS: package staging preserved the destination, verified readback, and released its files.\n");
     return 0;
 }
@@ -135,7 +191,7 @@ int app_main(void)
     if (uos_argc()!=5 || uos_arg(1,address,sizeof(address))<=0 || uos_arg(2,port,sizeof(port))<=0 ||
         uos_arg(3,hash,sizeof(hash))!=64 || uos_arg(4,name,sizeof(name))<=0 ||
         !tls_net_peer(address,port,&peer) || !destination(name,path) || !trust_parse_digest(hash,expected)) {
-        uos_puts("Usage: PKGGET <LAN IPv4> <TCP port> <SHA-256> <new-name.ELF|new-name.OPR>\n");
+        uos_puts("Usage: PKGGET <LAN IPv4> <TCP port> <SHA-256> <new-name.ELF|new-name.OPR|new-name.tar.gz>\n");
         return 2;
     }
     struct uos_fs_info fs;

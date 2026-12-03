@@ -15,6 +15,7 @@
 #include "mmu.h"
 #include "kfile.h"
 #include "vfs.h"
+#include "namespace.h"
 #include "heap.h"
 #include "irq.h"
 #include "smp.h"
@@ -96,6 +97,7 @@ struct process {
     uint64_t user_ticks,ready_ticks,user_tick_remainder,ready_tick_remainder;
     unsigned slot,last_cpu,page_charge;
     unsigned quantum_ticks,slice_left,permissions;
+    unsigned file_mask;
     uint8_t asid;
     enum status status;int code;
     char path[RAMFS_PATH_MAX];
@@ -1503,6 +1505,133 @@ static bool terminal_access(const struct process *p)
 static bool terminal_can_read(const struct process *p)
 { return p->numbered[0].kind==FD_INPUT && terminal_access(p); }
 
+static struct process *proc_task(uint64_t id,bool by_owner)
+{
+    for (struct process *p=tasks;p;p=p->next) {
+        if (p->status==UNUSED) { continue; }
+        if (by_owner ? (p->owner==id || numbered_owner(p->owner)==id) : process_pid(p)==id) { return p; }
+    }
+    return NULL;
+}
+bool process_proc_access(uint64_t owner,unsigned permission)
+{
+    struct process *p=proc_task(owner,true);
+    return !owner || (p && (p->permissions&permission)==permission);
+}
+bool process_proc_pid(uint64_t pid) { return proc_task(pid,false)!=NULL; }
+bool process_proc_maps_access(uint64_t owner,uint64_t pid)
+{
+    const struct process *caller=proc_task(owner,true),*target=proc_task(pid,false);
+    return !owner || (caller && target && (caller==target || task_at(target->parent)==caller));
+}
+void process_proc_list(ramfs_emit emit,void *context)
+{
+    for (struct process *p=tasks;p;p=p->next) {
+        if (p->status==UNUSED) { continue; }
+        char digits[24]={0};struct proc_output out={.data=digits,.capacity=sizeof(digits)-1};
+        proc_number(&out,process_pid(p),10,0);emit(digits,true,0,context);
+    }
+}
+static const char *proc_state(unsigned state)
+{
+    static const char *const names[]={"invalid","running","ready","sleeping","input","wait-child","pipe-read",
+        "pipe-write","exited","faulted","timeout","cancelled","udp-wait","ipc-send","ipc-recv","signal-wait",
+        "word-wait","join-thread"};
+    return state<sizeof(names)/sizeof(*names) ? names[state] : names[0];
+}
+static void proc_path_text(struct proc_output *out,const char *path)
+{
+    for (;*path;++path) {
+        char text[2]={*path,0};
+        if ((unsigned char)*path<32 || (unsigned char)*path>=127) { text[0]='?'; }
+        proc_text(out,text);
+    }
+}
+static uint64_t proc_parent(const struct process *p)
+{ return p->parent<total ? process_pid(task_at(p->parent)) : 0; }
+void process_proc_table(bool detailed,struct proc_output *out)
+{
+    proc_text(out,detailed ? "PID PPID STATE PAGES QUANTUM USER_TICKS READY_TICKS ROLE PATH\n" : "PID PPID STATE PAGES PATH\n");
+    for (unsigned i=0;i<scheduled_slots();++i) {
+        unsigned slot=scheduled_slot(i);
+        const struct process *p=task_at(slot);
+        if (!p || p->status==UNUSED) { continue; }
+        proc_number(out,process_pid(p),10,0);proc_text(out," ");
+        proc_number(out,proc_parent(p),10,0);proc_text(out," ");
+        proc_text(out,proc_state(public_state(p)));proc_text(out," ");
+        proc_number(out,p->heap.live,10,0);proc_text(out," ");
+        if (detailed) {
+            proc_number(out,p->quantum_ticks,10,0);proc_text(out," ");
+            proc_number(out,p->user_ticks,10,0);proc_text(out," ");
+            proc_number(out,p->ready_ticks,10,0);
+            proc_text(out,slot>=SERVICE_SLOT_BASE ? " service " : p->thread_stack ? " thread " : " app ");
+        }
+        proc_path_text(out,p->path);proc_text(out,"\n");
+    }
+}
+static void proc_map(uint64_t first,uint64_t end,unsigned protection,bool shared,void *context)
+{
+    struct proc_output *out=context;
+    char mode[]={protection&1 ? 'r' : '-',protection&2 ? 'w' : '-',protection&4 ? 'x' : '-',shared ? 's' : 'p',0};
+    proc_number(out,first,16,12);proc_text(out,"-");proc_number(out,end,16,12);
+    proc_text(out," ");proc_text(out,mode);proc_text(out," 00000000 00:00 0\n");
+}
+bool process_proc_write(uint64_t pid,bool maps,struct proc_output *out)
+{
+    struct process *p=proc_task(pid,false);
+    if (!p) { return false; }
+    if (!maps) {
+        proc_text(out,"Name:\t");proc_path_text(out,p->path);
+        proc_text(out,"\nState:\t");proc_text(out,proc_state(public_state(p)));
+        proc_text(out,"\nPid:\t");proc_number(out,pid,10,0);
+        proc_text(out,"\nPPid:\t");proc_number(out,proc_parent(p),10,0);
+        proc_text(out,"\nVmRSS:\t");proc_number(out,(uint64_t)p->page_charge*4,10,0);proc_text(out," kB\n");
+    } else if (live(p)) {
+        struct process *space=address_space(p);
+        for (unsigned i=0;i<space->map_count;++i) {
+            const struct user_mapping *map=&space->maps[i];
+            unsigned rights=map->kind==USER_PAGE_RX ? 5 : map->kind==USER_PAGE_RO ? 1 : 3;
+            proc_map(map->virtual_address,map->virtual_address+PAGE_SIZE,rights,false,out);
+        }
+        user_vm_ranges(&space->vm,proc_map,out);
+    }
+    return true;
+}
+bool process_tty_write(uint64_t owner)
+{
+    struct process *p=proc_task(owner,true);
+    return !owner || (p && interactive && foreground_slot(p)<SERVICE_SLOT_BASE);
+}
+unsigned process_tty_ready(uint64_t owner)
+{
+    struct process *p=proc_task(owner,true);
+    if (!p || !terminal_access(p)) { return process_tty_write(owner) ? UOS_EVENT_WRITE : UOS_EVENT_ERROR; }
+    return UOS_EVENT_WRITE|((terminal_owner()==foreground_slot(p) && input_count) ? UOS_EVENT_READ : 0);
+}
+enum fs_result process_tty_read(uint64_t owner,void *data,size_t bytes,size_t *count)
+{
+    struct process *p=proc_task(owner,true);
+    if (!p || !terminal_access(p)) { return FS_NOT_TTY; }
+    if (terminal_owner()!=foreground_slot(p) || !input_count) { return FS_AGAIN; }
+    if (bytes>input_count) { bytes=input_count; }
+    for (size_t i=0;i<bytes;++i) {
+        ((unsigned char *)data)[i]=input_queue[input_head];input_queue[input_head]=0;
+        input_head=(input_head+1)%TERMINAL_BYTES;--input_count;
+    }
+    *count=bytes;return FS_OK;
+}
+bool process_random(void *buffer,size_t bytes)
+{
+    unsigned char *out=buffer;
+    while (bytes) {
+        uint64_t entropy;
+        if (!image_entropy(&entropy)) { zero(buffer,(size_t)(out-(unsigned char *)buffer));return false; }
+        size_t n=bytes<sizeof(entropy) ? bytes : sizeof(entropy);
+        copy(out,&entropy,n);out+=n;bytes-=n;
+    }
+    return true;
+}
+
 /* Only input waits of the current terminal owner suspend a child deadline. */
 static void terminal_deadlines(uint64_t now)
 {
@@ -2339,10 +2468,8 @@ static unsigned stream_fd_ready(struct process *p,struct numbered_fd fd,uint64_t
     }
     uint64_t owner,token=descriptor_file(p,fd,&owner);
     if (token) {
-        struct kfile_status status;
-        if (kfile_stat(owner,token,&status)!=FS_OK) { return UOS_EVENT_ERROR; }
-        return (status.flags&KFILE_READ ? UOS_EVENT_READ : 0) |
-            ((status.flags&KFILE_WRITE) && (p->permissions&UOS_ALLOW_FILE_WRITE) ? UOS_EVENT_WRITE : 0);
+        unsigned ready=kfile_ready(owner,token);
+        return p->permissions&UOS_ALLOW_FILE_WRITE ? ready : ready&~UOS_EVENT_WRITE;
     }
     if (fd.kind!=FD_INPUT) { return foreground_slot(p)<SERVICE_SLOT_BASE ? UOS_EVENT_WRITE : UOS_EVENT_HANGUP; }
     return terminal_access(p) ? (terminal_owner()==foreground_slot(p) && input_count ? UOS_EVENT_READ : 0) :
@@ -3244,6 +3371,9 @@ static int64_t numbered_error(enum fs_result r)
     case FS_NO_HANDLES:return UOS_ENOSPC;
     case FS_BUSY:return UOS_EBUSY;
     case FS_NO_MEMORY:return UOS_ENOMEM;
+    case FS_AGAIN:return UOS_EAGAIN;
+    case FS_NOT_TTY:return UOS_ENOTTY;
+    case FS_LOOP:return UOS_ELOOP;
     default:return UOS_ERROR;
     }
 }
@@ -3504,7 +3634,7 @@ static int64_t local_recvmsg(struct process *p,uint64_t token,uint64_t address,s
 static int64_t numbered_control(struct process *p,const struct exception_frame *f)
 {
     uint64_t operation=f->x[0],slot=f->x[1],arg=f->x[2],flags=f->x[3];
-    if (operation==UOS_NFD_OPEN) { return numbered_open(p,slot,arg,flags); }
+    if (operation==UOS_NFD_OPEN || operation==UOS_NFD_OPEN_MODE) { return numbered_open(p,slot,arg,flags); }
     if (operation==UOS_NFD_PIPE) { return numbered_pipe(p,slot,arg); }
     if ((operation>=UOS_NFD_UDP_OPEN && operation<=UOS_NFD_TCP_ACCEPT) || operation==UOS_NFD_TIMER_OPEN ||
         (operation>=UOS_NFD_PORT_LISTEN && operation<=UOS_NFD_PORT_ACCEPT) ||
@@ -3513,6 +3643,15 @@ static int64_t numbered_control(struct process *p,const struct exception_frame *
     }
     if (slot>=UOS_NUMBERED_FD_MAX || !p->numbered[slot].kind) { return UOS_EBADF; }
     struct numbered_fd fd=p->numbered[slot];
+    if (operation==UOS_NFD_IOCTL) {
+        if (fd.kind!=FD_FILE || arg>UINT32_MAX || f->x[4]>sizeof(struct uos_fb_mode)) { return UOS_ENOTTY; }
+        size_t bytes=(size_t)f->x[4];
+        if (!user_range(p,flags,bytes,true)) { return UOS_EFAULT; }
+        uint64_t data[sizeof(struct uos_fb_mode)/sizeof(uint64_t)]={0};
+        enum fs_result r=kfile_ioctl(numbered_owner(p->owner),fd.token,(unsigned)arg,data,bytes);
+        if (r!=FS_OK) { return numbered_error(r); }
+        user_copy(p,flags,data,bytes,true);return 0;
+    }
     switch (operation) {
     case UOS_NFD_BIND:case UOS_NFD_CONNECT:
         return fd.kind==FD_LOCAL ? local_name_call(p,fd.token,arg,flags,operation==UOS_NFD_BIND) : UOS_EBADF;
@@ -4029,6 +4168,61 @@ bool process_slice_syscall(struct smp_user_slice *slice,struct exception_frame *
     return true;
 }
 
+static void file_defaults(unsigned mask)
+{
+    struct utc_sample at;
+    vfs_file_defaults(mask,system_utc(&at)==UTC_OK ? at.seconds : 0);
+}
+static int64_t vfs_control(struct process *p,const struct exception_frame *f)
+{
+    uint64_t op=f->x[0],size=f->x[2],arg=f->x[3],bytes=f->x[4];
+    if (op==UOS_VFS_UMASK) {
+        if (f->x[1]>0777) { return UOS_ERROR; }
+        unsigned old=p->file_mask;p->file_mask=(unsigned)f->x[1];return old;
+    }
+    if (!size || size>=RAMFS_PATH_MAX) { return UOS_ERROR; }
+    if (!user_range(p,f->x[1],(size_t)size,false)) { return UOS_EFAULT; }
+    char source[RAMFS_PATH_MAX],absolute[RAMFS_PATH_MAX];
+    user_copy(p,f->x[1],source,(size_t)size,false);source[size]=0;
+    for (size_t i=0;i<size;++i) { if (!source[i]) { return UOS_ERROR; } }
+    bool mutation=op==UOS_VFS_CHMOD || op==UOS_VFS_LINK || op==UOS_VFS_SYMLINK;
+    if (mutation && !(p->permissions&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
+    enum fs_result r;
+    if (op==UOS_VFS_LINK || op==UOS_VFS_SYMLINK) {
+        if (!bytes || bytes>=RAMFS_PATH_MAX) { return UOS_ERROR; }
+        if (!user_range(p,arg,(size_t)bytes,false)) { return UOS_EFAULT; }
+        char target[RAMFS_PATH_MAX];
+        user_copy(p,arg,target,(size_t)bytes,false);target[bytes]=0;
+        for (size_t i=0;i<bytes;++i) { if (!target[i]) { return UOS_ERROR; } }
+        r=op==UOS_VFS_LINK ? vfs_link(p->cwd,source,target) : vfs_symlink(p->cwd,source,target);
+    } else {
+        bool dir;
+        r=op==UOS_VFS_STAT || op==UOS_VFS_CHMOD ? vfs_resolve(p->cwd,source,absolute,&dir) :
+            vfs_lresolve(p->cwd,source,absolute,&dir);
+        if (r!=FS_OK) { return numbered_error(r); }
+        if (op==UOS_VFS_CHMOD) {
+            if (arg>0777) { return UOS_ERROR; }
+            r=vfs_chmod(absolute,(unsigned)arg);
+        } else if (op==UOS_VFS_READLINK) {
+            if (!bytes || bytes>=RAMFS_PATH_MAX) { return UOS_ERROR; }
+            if (!user_range(p,arg,(size_t)bytes,true)) { return UOS_EFAULT; }
+            size_t actual;
+            r=vfs_readlink(absolute,source,(size_t)bytes,&actual);
+            if (r==FS_OK) { user_copy(p,arg,source,actual,true);return (int64_t)actual; }
+        } else if (op==UOS_VFS_STAT || op==UOS_VFS_LSTAT) {
+            struct fs_metadata info;
+            if (!user_range(p,arg,sizeof(struct uos_file_metadata),true)) { return UOS_EFAULT; }
+            r=vfs_metadata(absolute,&info);
+            if (r==FS_OK) {
+                struct uos_file_metadata result={info.inode,info.bytes,info.created,info.modified,info.mode,info.links};
+                user_copy(p,arg,&result,sizeof(result),true);
+            }
+        } else { return UOS_ERROR; }
+    }
+    if (r==FS_ACCESS) { return UOS_EACCES; }
+    if (r==FS_CROSS_DEVICE) { return UOS_EXDEV; }
+    return r==FS_OK ? 0 : numbered_error(r);
+}
 static int64_t syscall(struct process *p,struct exception_frame *f)
 {
     uint64_t a=f->x[0],b=f->x[1],c=f->x[2];unsigned char buffer[512];size_t count=0;enum fs_result r;
@@ -4080,6 +4274,7 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
         return r==FS_OK ? string_out(p,c,f->x[3],path) : r==FS_NOT_FOUND ? UOS_ENOENT : UOS_ERROR;
     }
     case UOS_SYS_SYSTEM_STATS:return system_stats(p,a,b);
+    case UOS_SYS_VFS_CONTROL:return vfs_control(p,f);
     case UOS_SYS_NET_STATS:return net_stats(p,a,b);
     case UOS_SYS_SOCKET_INFO:return socket_info(p,a,b,c,f->x[3]);
     case UOS_SYS_PROCESS_EVENTS:return events_call(p,a,b,c);
@@ -4092,7 +4287,7 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
         char requested[RAMFS_PATH_MAX],absolute[RAMFS_PATH_MAX];bool dir;
         user_copy(p,a,requested,(size_t)b,false);for (size_t i=0;i<b;++i) { if (!requested[i]) { return UOS_ERROR; } }requested[b]=0;
         if (f->x[8]==UOS_SYS_REMOVE) {
-            r=vfs_resolve(p->cwd,requested,absolute,&dir);
+            r=vfs_lresolve(p->cwd,requested,absolute,&dir);
             if (r==FS_OK && c) {
                 if (ancestor(absolute,filesystem_cwd())) { return UOS_ERROR; }
                 for (unsigned i=0;i<scheduled_slots();++i) {
@@ -4762,6 +4957,11 @@ static int64_t replace_image(struct process *p,uint64_t address,uint64_t path_ad
         size_t count=0;
         while (count<sizeof(requested) && requested[count]) { ++count; }
         if (!count || count==sizeof(requested)) { return UOS_ERROR; }
+        char canonical[RAMFS_PATH_MAX];bool directory;
+        enum fs_result access=vfs_resolve(p->cwd,requested,canonical,&directory);
+        if (access!=FS_OK) { return numbered_error(access); }
+        struct fs_metadata mode;
+        if (directory || vfs_metadata(canonical,&mode)!=FS_OK || !(mode.mode&0100)) { return UOS_EACCES; }
         path=requested;
         struct app_environment input={0};
         if (env_address) {
@@ -4789,7 +4989,7 @@ static int64_t replace_image(struct process *p,uint64_t address,uint64_t path_ad
         zero(staged,sizeof(*staged));return loaded ? UOS_ENOMEM : UOS_ERROR;
     }
     staged->page_charge=p->page_charge;
-    staged->parent=p->parent;staged->deadline=p->deadline;staged->permissions=p->permissions;
+    staged->parent=p->parent;staged->deadline=p->deadline;staged->permissions=p->permissions;staged->file_mask=p->file_mask;
     staged->slot=p->slot;staged->last_cpu=p->last_cpu;
     staged->next=p->next;
     staged->ready_link=p->ready_link;
@@ -4896,7 +5096,7 @@ static int64_t fork_process(struct process *p,const struct exception_frame *f)
         }
     }
     child->stdin_handle=p->stdin_handle;child->stdout_handle=p->stdout_handle;
-    child->heap=p->heap;child->permissions=p->permissions;child->quantum_ticks=p->quantum_ticks;
+    child->heap=p->heap;child->permissions=p->permissions;child->quantum_ticks=p->quantum_ticks;child->file_mask=p->file_mask;
     child->args=p->args;child->environment=p->environment;
     copy(child->cwd,p->cwd,length(p->cwd)+1);copy(child->path,p->path,length(p->path)+1);
     child->parent=current;child->wait_child=SERVICE_SLOT_BASE;
@@ -4974,7 +5174,7 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
     }
     zero(process_io.elf,sizeof(process_io.elf));child->parent=current;child->deadline=timer_ticks()+timer_frequency()*seconds;
     child->terminal_idle=terminal_idle;
-    child->quantum_ticks=p->quantum_ticks;child->permissions=(unsigned)permissions;
+    child->quantum_ticks=p->quantum_ticks;child->permissions=(unsigned)permissions;child->file_mask=p->file_mask;
     set_status(child,READY);
     if (slot>=total) { total=slot+1; }++children_spawned;
     record_event(child,UOS_PROCESS_EVENT_START,0);
@@ -5027,7 +5227,7 @@ static int64_t pipeline_start(struct process *p,struct exception_frame *f)
     for (unsigned i=0;i<count;++i) {
         struct process *stage=task_at(slots[i]);
         stage->parent=current;stage->deadline=deadline;stage->pipe_stage=i+1;channel.slots[i]=slots[i];
-        stage->quantum_ticks=p->quantum_ticks;stage->permissions=p->permissions;
+        stage->quantum_ticks=p->quantum_ticks;stage->permissions=p->permissions;stage->file_mask=p->file_mask;
         set_status(stage,READY);
         record_event(stage,UOS_PROCESS_EVENT_START,0);
         if (i+1<count) { byte_pipe_init(&channel.rings[i]); }
@@ -5247,7 +5447,9 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
         }
         if (f->x[8]==UOS_SYS_WRITE || f->x[8]==UOS_SYS_STDIN) {
             bool reading=f->x[8]==UOS_SYS_STDIN;
+            if (!reading) { file_defaults(space->file_mask); }
             f->x[0]=(uint64_t)descriptor_transfer(p,reading ? 0 : 1,f->x[0],f->x[1],reading,true);
+            if (!reading) { file_defaults(0); }
             return p->status==READY || schedule(f,false);
         }
         if (f->x[8]==UOS_SYS_NUMBERED_FD) {
@@ -5257,8 +5459,15 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
                  * leader's legacy channel wait and inbox. */
                 f->x[0]=(uint64_t)UOS_EACCES;return true;
             }
+            unsigned mask=space->file_mask;
+            if (operation==UOS_NFD_OPEN_MODE) {
+                if (f->x[4]>0777 || !(f->x[3]&UOS_CREATE)) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
+                mask|=0777&~(unsigned)f->x[4];
+            }
+            file_defaults(mask);
             f->x[0]=(uint64_t)(operation==UOS_NFD_READ || operation==UOS_NFD_WRITE ?
                 descriptor_transfer(space,f->x[1],f->x[2],f->x[3],operation==UOS_NFD_READ,false) : numbered_control(space,f));
+            file_defaults(0);
             return p->status==READY || schedule(f,false);
         }
         if (f->x[8]==UOS_SYS_SPAWN || f->x[8]==UOS_SYS_SPAWN_IO || f->x[8]==UOS_SYS_SPAWN_APPEND ||
@@ -5341,7 +5550,9 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
             if (!wait_arm(p,SLEEPING,timer_ticks()+(hz*duration+units-1)/units)) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
             ++p->sleeps;return schedule(f,false);
         }
-        f->x[0]=(uint64_t)syscall(p,f);return true;
+        file_defaults(address_space(p)->file_mask);
+        f->x[0]=(uint64_t)syscall(p,f);
+        file_defaults(0);return true;
     }
     /* A lower-EL data store with a valid FAR and a level-3 permission fault
      * can retry only if it targets a copy-on-write mapping. */

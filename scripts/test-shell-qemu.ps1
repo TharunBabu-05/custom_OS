@@ -5,6 +5,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
       [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
+      [switch]$FilesystemNamespaces,[switch]$ExtentLinks,
       [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets,[switch]$PageMagazines,[switch]$KernelHeapVM,[switch]$GeneralMappings,[switch]$OomRecovery,[switch]$WordWaits,[switch]$Threads,[switch]$DynamicTasks,[switch]$FutexMutex,[switch]$LocalSockets,[switch]$UnifiedPoll,[switch]$LargeElf,[switch]$PieElf,[switch]$DynamicElf,[switch]$LibcRuntime,[switch]$PosixRuntime)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
@@ -124,12 +125,63 @@ if ($ExtentsV6Cut) {
     }
     return
 }
-if ($ExtentsV6 -or $ExtentsV6Write -or $ExtentsV6Deferred) {
+if ($FilesystemNamespaces) {
+    $work=Join-Path $ProjectRoot ('build/usb-tests/filesystems-'+[guid]::NewGuid().ToString('N')+'.img')
+    Copy-Item -LiteralPath $source -Destination $work
+    $pass='PASS: live proc files, process maps, device I/O and checked ioctl.'
+    $init=@('storageinit','mmuinit','irqinit','timerstart')
+    Session $work 'filesystem-virtio' 'max' 'on' ($init+@('appterm 20 /boot/FSCHK.ELF virtio','pwd','fileinfo','halt')) @(
+        $pass,'device console ok','Open files: 0/16'
+    ) 1 '' $false $true
+    $actions=$init+@('datainit','utc set 2026-12-03T00:00:00Z',@{Text='wififiles';Delay=6500},
+        'appterm 20 /boot/FSCHK.ELF live','appterm 20 /boot/FSCHK.ELF ram',
+        'fatwrite on','appterm 20 /boot/FSCHK.ELF fat','appshell','ps -l','df','netstat -t',
+        'mkdir /tmp/gztest','echo compressed-example > /tmp/gztest/note',
+        'tar create-gz /tmp/gztest > /tmp/archive.gz','tar verify /tmp/archive.gz',
+        'tar extract /tmp/archive.gz note','/boot/COMPRESS.ELF lz4 /tmp/gztest/note > /tmp/note.lz4',
+        'run /boot/COMPRESS.ELF unlz4 /tmp/note.lz4','run /boot/PKGGET.ELF check',
+        'exit','pwd','fileinfo','poweroff')
+    Session $work 'filesystem-usb' 'max' 'on' $actions @(
+        $pass,'SHA256 pins verified','PASS: link traversal, ELOOP',
+        'PASS: writable FAT32 LFN and descriptor truncation.','PID PPID STATE PAGES QUANTUM',
+        'proc /proc proc ro 0 0',' sl local_address rem_address st','tar: valid ustar archive',
+        'PASS: verified gzip package extraction and archive publication.', 'Open files: 0/16',
+        'Poweroff: storage synchronized and idle.'
+    ) 4 '' $false $false $true
+    $capture=Get-Content -Raw -LiteralPath (Join-Path $out 'filesystem-usb.log')
+    if ([regex]::Matches($capture,'(?m)^compressed-example\r?$').Count -ne 2) { throw 'Compressed archive and block did not reproduce the input' }
+    Session $work 'fat32-reopen' 'cortex-a76' 'on' ($init+@('appshell','run /boot/CAT.ELF "/boot/OurOS FAT32 sample.txt"',
+        'exit','pwd','halt')) @('FAT write','child exit=0') 1 '' $false $true
+    if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Source image changed' }
+    return
+}
+if ($ExtentsV6 -or $ExtentsV6Write -or $ExtentsV6Deferred -or $ExtentLinks) {
     . "$PSScriptRoot/test-data-v6-qemu-fixture.ps1"
     $work=Get-ArtifactPath (Join-Path $ProjectRoot ('build/v6-qemu-'+[guid]::NewGuid().ToString('N'))) (Join-Path $ProjectRoot 'build')
     $null=New-Item -ItemType Directory -Path $work
     try {
         $fixture=New-ExtentDiskFixture $source $work
+        if ($ExtentLinks) {
+            $disk=$fixture.Disk
+            $actions=@('storageinit',@{Text='datainit';Delay=2000},'datawrite on','irqinit','timerstart',
+                'utc set 2026-12-03T00:00:00Z',
+                @{Text='appterm 30 /boot/FSCHK.ELF data';Delay=4000},'datacheck','pwd','fileinfo','poweroff')
+            Session $disk 'v6-links' 'cortex-a76' 'on' $actions @(
+                'PASS: link traversal, ELOOP','Open files: 0/16','Poweroff: storage synchronized and idle.'
+            ) 1 '' $false $false $true
+            $state=& "$PSScriptRoot/data-v6-extents.ps1" -Image $disk -Disk
+            $link=@($state.Entries | Where-Object Path -CEQ 'linkcheck/hard')
+            $sym=@($state.Entries | Where-Object Path -CEQ 'linkcheck/sym')
+            if ($link.Count -ne 1 -or !$link[0].Inode -or $link[0].Mode -ne 384 -or $link[0].Bytes -ne 5 -or
+                $link[0].Created -lt 1796256000 -or $link[0].Modified -lt $link[0].Created -or
+                $sym.Count -ne 1 -or !$sym[0].SymbolicLink -or $sym[0].Bytes -ne 4) { throw 'Independent inode readback failed' }
+            Session $disk 'v6-links-reopen' 'cortex-a76' 'on' @('storageinit',@{Text='datainit';Delay=2500},
+                'irqinit','timerstart','appterm 15 /boot/FSCHK.ELF data-reopen','pwd','fileinfo','halt') @(
+                'PASS: v6 hard link, symbolic link, and inode mode survived remount.','Open files: 0/16'
+            ) 1 '' $false $true
+            if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Source image changed' }
+            return
+        }
         if ($ExtentsV6Deferred) {
             $disk=$fixture.Disk
             $mount=@('storageinit',@{Text='datainit';Delay=2000})

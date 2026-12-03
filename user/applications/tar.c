@@ -2,6 +2,7 @@
 #include "elf_app.h"
 #include "text_io.h"
 #include "ustar.h"
+#include "compress.h"
 
 enum operation { CREATE, LIST, VERIFY, EXTRACT, COMPARE };
 enum file_result { FILE_MATCH, FILE_DIFFERENT, FILE_ERROR };
@@ -10,6 +11,12 @@ struct tar_archive {
     unsigned char *data;
     struct ustar_index index;
 };
+enum { GZIP_LIMIT=USTAR_LIMIT+USTAR_LIMIT/8+64 };
+static void *gzip_buffer(void)
+{
+    int64_t result=uos_mmap(NULL,GZIP_LIMIT,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON,0,0);
+    return result>0 ? (void *)(uintptr_t)result : NULL;
+}
 
 static bool same(const char *a,const char *b)
 {
@@ -78,33 +85,47 @@ static bool add_member(const char *path,const char *name,const struct uos_entry 
     return true;
 }
 
-static int create_archive(char root[USTAR_PATH],struct tar_archive *archive)
+static int create_archive(char root[USTAR_PATH],struct tar_archive *archive,bool gzip)
 {
     struct create_walk walk={.data=archive->data};
     if (dir_walk(root,add_member,&walk)!=DIR_WALK_OK) { return 2; }
     size_t bytes=walk.used+2*USTAR_BLOCK;
     for (size_t i=walk.used;i<bytes;++i) { archive->data[i]=0; }
-    return ustar_scan(archive->data,bytes,&archive->index) && text_write(archive->data,bytes) ? 0 : 2;
+    if (!ustar_scan(archive->data,bytes,&archive->index)) { return 2; }
+    if (!gzip) { return text_write(archive->data,bytes) ? 0 : 2; }
+    void *buffer=gzip_buffer();if (!buffer) { return 2; }
+    size_t compressed;
+    bool ok=gzip_pack(archive->data,bytes,buffer,GZIP_LIMIT,&compressed) && text_write(buffer,compressed);
+    return uos_munmap(buffer,GZIP_LIMIT) || !ok ? 2 : 0;
 }
 
 static bool read_archive(const char *path,struct tar_archive *archive)
 {
     int64_t input=file_input_open(path);
     if (input<0) { return false; }
+    unsigned char *data=gzip_buffer();
+    if (!data) { (void)file_input_finish(input,2);return false; }
     size_t used=0;
     int64_t n=0;
-    while (used<USTAR_LIMIT) {
-        size_t count=USTAR_LIMIT-used;
+    while (used<GZIP_LIMIT) {
+        size_t count=GZIP_LIMIT-used;
         if (count>TEXT_IO_BYTES) { count=TEXT_IO_BYTES; }
-        n=file_input_read(input,archive->data+used,count);
+        n=file_input_read(input,data+used,count);
         if (n<=0) { break; }
         used+=(size_t)n;
     }
-    if (used==USTAR_LIMIT) {
+    if (used==GZIP_LIMIT) {
         unsigned char extra;
         n=file_input_read(input,&extra,1);
     }
-    return !file_input_finish(input,n==0 ? 0 : 2) && ustar_scan(archive->data,used,&archive->index);
+    bool ok=!file_input_finish(input,n==0 ? 0 : 2);
+    if (ok && used>=2 && data[0]==0x1f && data[1]==0x8b) {
+        ok=gzip_unpack(data,used,archive->data,USTAR_LIMIT,&used);
+    } else if (ok && used<=USTAR_LIMIT) {
+        for (size_t i=0;i<used;++i) { archive->data[i]=data[i]; }
+    } else { ok=false; }
+    ok=!uos_munmap(data,GZIP_LIMIT) && ok;
+    return ok && ustar_scan(archive->data,used,&archive->index);
 }
 
 static unsigned find_member(const struct tar_archive *archive,const char *name,struct ustar_member *member)
@@ -193,9 +214,9 @@ static int compare_archive(char root[USTAR_PATH],const struct tar_archive *archi
     return 0;
 }
 
-static int archive_operation(enum operation op,char path[USTAR_PATH],char target[USTAR_PATH],struct tar_archive *archive)
+static int archive_operation(enum operation op,char path[USTAR_PATH],char target[USTAR_PATH],struct tar_archive *archive,bool gzip)
 {
-    if (op==CREATE) { return create_archive(path,archive); }
+    if (op==CREATE) { return create_archive(path,archive,gzip); }
     if (!read_archive(path,archive)) {
         if (op!=EXTRACT) { uos_puts("tar: invalid, unsupported or unreadable archive\n"); }
         return 2;
@@ -216,20 +237,22 @@ int app_main(void)
 {
     static const char *const names[]={"create","list","verify","extract","compare"};
     int64_t argc=uos_argc();
-    char mode[8],path[USTAR_PATH],target[USTAR_PATH];
+    char mode[12],path[USTAR_PATH],target[USTAR_PATH];
     if (argc<3 || argc>4 || uos_arg(1,mode,sizeof(mode))<=0 ||
         uos_arg(2,path,sizeof(path))<=0) { goto usage; }
     unsigned op=0;
-    for (;op<sizeof(names)/sizeof(names[0]);++op) { if (same(names[op],mode)) { break; } }
+    bool gzip=same(mode,"create-gz");
+    if (!gzip) { for (;op<sizeof(names)/sizeof(names[0]);++op) { if (same(names[op],mode)) { break; } } }
     if (op>COMPARE || argc!=(op>=EXTRACT ? 4 : 3) ||
         (argc==4 && uos_arg(3,target,sizeof(target))<=0)) { goto usage; }
     int64_t storage=uos_alloc_pages(USTAR_LIMIT/APP_PAGE_BYTES);
     if (storage<=0) { return 2; }
     struct tar_archive archive={.data=(void *)(uintptr_t)storage};
-    int result=archive_operation((enum operation)op,path,target,&archive);
+    int result=archive_operation((enum operation)op,path,target,&archive,gzip);
     return uos_free_pages(archive.data) ? 2 : result;
 usage:
-    uos_puts("Usage: tar create DIR > NEW.tar | tar list|verify ARCHIVE\n"
+    uos_puts("Usage: tar create DIR > NEW.tar | tar create-gz DIR > NEW.tar.gz\n"
+             "       tar list|verify ARCHIVE\n"
              "       tar extract ARCHIVE MEMBER > NEWFILE | tar compare ARCHIVE DIR\n"
              "       Use - for archive input from stdin.\n");
     return 2;

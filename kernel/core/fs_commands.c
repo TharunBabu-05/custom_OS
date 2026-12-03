@@ -68,7 +68,8 @@ move_usage:
     char absolute[RAMFS_PATH_MAX];
     bool dir=false;
     bool mutating=same(verb,"write") || same(verb,"mkdir") || same(verb,"touch");
-    enum fs_result resolved=mutating ? vfs_prepare_write(cwd,path,absolute) : vfs_resolve(cwd,path,absolute,&dir);
+    enum fs_result resolved=mutating ? vfs_prepare_write(cwd,path,absolute) :
+        same(verb,"rm") ? vfs_lresolve(cwd,path,absolute,&dir) : vfs_resolve(cwd,path,absolute,&dir);
     if (resolved!=FS_OK) { report(resolved); return true; }
     if (same(verb,"write")) {
         size_t path_length=0; while (path[path_length]) { ++path_length; }
@@ -85,6 +86,11 @@ move_usage:
         if (!dir) { report(FS_NOT_DIR); }
         else { size_t i=0; do { cwd[i]=absolute[i]; } while (absolute[i++]); }
     } else if (same(verb,"cat")) {
+        const struct vfs_virtual_ops *ops=vfs_virtual(absolute);
+        struct vfs_virtual_node node;
+        if (ops && ops->lookup(absolute,&node)==FS_OK && node.kind==VFS_STREAM_DEVICE && !same(absolute,"/dev/null")) {
+            report(FS_UNSUPPORTED);return true;
+        }
         if (vfs_on_extents(absolute)) {
             uint32_t size;
             enum fs_result r=vfs_file_size(absolute,&size);

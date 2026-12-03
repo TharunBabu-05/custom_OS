@@ -43,6 +43,12 @@ enum fs_result data_extents_patch(struct data_extents *,const char *,uint32_t,ui
 enum fs_result data_extents_mkdir(struct data_extents *,const char *);
 enum fs_result data_extents_remove(struct data_extents *,const char *,bool);
 enum fs_result data_extents_move(struct data_extents *,const char *,const char *,bool);
+void data_extents_file_defaults(unsigned mask,uint64_t timestamp);
+enum fs_result data_extents_metadata(const struct data_extents *,const char *,struct fs_metadata *);
+enum fs_result data_extents_chmod(struct data_extents *,const char *,unsigned);
+enum fs_result data_extents_link(struct data_extents *,const char *,const char *);
+enum fs_result data_extents_symlink(struct data_extents *,const char *,const char *);
+enum fs_result data_extents_readlink(const struct data_extents *,const char *,char *,size_t,size_t *);
 enum fs_result data_extents_interruption_test(struct data_extents *);
 
 #endif

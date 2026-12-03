@@ -21,6 +21,16 @@ static enum block_result disk_read(void *context,uint64_t lba,unsigned char *sec
     memcpy(sector,image+lba*512,512); return BLOCK_OK;
 }
 static struct block_device disk;
+static uint64_t writes;
+static bool write_failure;
+static enum block_result disk_write(void *context,uint64_t lba,const unsigned char *sector)
+{
+    (void)context;
+    assert(lba>=2048 && lba<260096);
+    if (write_failure) { return BLOCK_IO; }
+    memcpy(image+lba*512,sector,512);++writes;return BLOCK_OK;
+}
+static enum block_result disk_flush(void *context) { (void)context;return BLOCK_OK; }
 static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char arena[BLOCK_CACHE_BACKING_PAGES*BLOCK_CACHE_PAGE_BYTES];
 _Alignas(4096) static unsigned char pages[32][4096]; static bool allocated[32];
 struct page_stats pages_stats(void) { return (struct page_stats){.ready=true}; }
@@ -150,6 +160,44 @@ static void fat_tests(void)
     memcpy(image+462,image+446,16); assert(fat32_mount(&v,&disk)==FS_UNSUPPORTED); memcpy(image+462,second_partition,16);
     fail_lba=0; assert(fat32_mount(&v,&disk)==FS_IO); fail_lba=-1;
     puts("PASS: real-image MBR/FAT32/files, nested fragmented chains, corruption, read failures and VFS mount boundaries");
+}
+static void fat_write_tests(void)
+{
+    struct block_device writable=disk;writable.write=disk_write;writable.flush=disk_flush;
+    struct fat32_volume v;
+    assert(fat32_mount(&v,&writable)==FS_OK);
+    assert(fat32_replace(&v,"/SHORT.TXT",0,0,NULL,0,false)==FS_READ_ONLY && !writes);
+    assert(fat32_enable_writes(&v)==FS_OK);
+    assert(get32(image+(v.start+1)*512ULL+488)==UINT32_MAX && get32(image+(v.start+7)*512ULL+488)==UINT32_MAX);
+    assert(fat32_replace(&v,"/SHORT.TXT",3,0,"abc",3,false)==FS_OK);
+    const char *name="/FAT32 interop cafÃ©.txt";
+    unsigned char data[1800],back[1800];
+    for (unsigned i=0;i<sizeof(data);++i) { data[i]=(unsigned char)(i*7); }
+    assert(fat32_replace(&v,name,1300,0,data,1300,false)==FS_OK);
+    struct fat32_entry info;size_t n;
+    assert(fat32_lookup(&v,name,&info)==FS_OK && info.long_slots==2 && !strcmp(info.alias,"FAT32_~1.TXT"));
+    const unsigned char *raw=image+info.lba*512ULL+info.offset;
+    assert(raw[11]==32 && !memcmp(raw,"FAT32_~1TXT",11) && get32(raw+28)==1300);
+    assert(fat32_replace(&v,"/FAT32_~1.TXT",1700,509,"changed",7,true)==FS_OK);
+    assert(fat32_mount(&v,&writable)==FS_OK && !v.writable);
+    assert(fat32_lookup(&v,name,&info)==FS_OK && info.size==1700);
+    assert(fat32_read(&v,&info,0,back,sizeof(back),&n)==FS_OK && n==1700);
+    memcpy(data+509,"changed",7);memset(data+1300,0,400);
+    assert(!memcmp(data,back,1700));
+    assert(fat32_enable_writes(&v)==FS_OK && fat32_replace(&v,name,257,0,NULL,0,true)==FS_OK);
+    assert(fat32_lookup(&v,name,&info)==FS_OK && info.size==257);
+    unsigned char *fat=image+v.fat_lba*512ULL;
+    assert(!memcmp(fat,fat+v.fat_sectors*512ULL,v.fat_sectors*512ULL));
+    uint32_t old=info.cluster;
+    assert(fat32_unlink(&v,name)==FS_OK && !get32(fat+old*4));
+    assert(fat32_lookup(&v,name,&info)==FS_NOT_FOUND && fat32_lookup(&v,"/FAT32_~1.TXT",&info)==FS_NOT_FOUND);
+    write_failure=true;
+    assert(fat32_replace(&v,"/SHORT.TXT",4,0,"fail",4,false)==FS_IO && v.failed);
+    write_failure=false;
+    assert(fat32_unlink(&v,"/SHORT.TXT")==FS_IO);
+    assert(fat32_lookup(&v,"/SHORT.TXT",&info)==FS_OK && info.size==3);
+    assert(fat32_read(&v,&info,0,back,sizeof(back),&n)==FS_OK && n==3 && !memcmp(back,"abc",3));
+    puts("PASS: FAT32 short/LFN records, alias lookup, mirrored allocation, patch/grow/shrink, unlink and write-error fencing");
 }
 struct mock {
     uint32_t regs[256],data[128]; unsigned position,commands,writes;
@@ -474,5 +522,5 @@ int main(int argc,char **argv)
     image=malloc(image_size); assert(image && fread(image,1,image_size,f)==image_size); fclose(f);
     disk=(struct block_device){.name="host-image",.sectors=image_size/512,.capacity_known=true,.read=disk_read};
     assert(block_cache_init(arena,sizeof(arena)));
-    fat_tests(); sdhci_tests(); cold_tests(); property_tests(); free(image); return 0;
+    fat_tests(); fat_write_tests(); sdhci_tests(); cold_tests(); property_tests(); free(image); return 0;
 }

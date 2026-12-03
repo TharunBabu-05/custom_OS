@@ -41,6 +41,26 @@ static struct uos_tcp_stats counters;
 static uint64_t generation,isn_sequence;
 static uint16_t local_port=49152;
 
+void tcp_visit(tcp_emit_socket emit,void *context)
+{
+    static const unsigned states[]={0,2,2,3,1,6,7};
+    static const unsigned char none[4]={0};
+    for (unsigned i=0;i<LISTEN_LIMIT;++i) {
+        if (listeners[i].owner) { emit(link.ip,listeners[i].port,none,0,10,context); }
+    }
+    for (unsigned i=0;i<SLOT_COUNT;++i) {
+        const struct connection *c=&sockets[i];
+        if (c->phase==FREE) { continue; }
+        unsigned state=states[c->phase];
+        if (c->phase==OPEN) {
+            if (c->peer_fin && !c->fin_sent) { state=8; }
+            else if (c->peer_fin) { state=c->peer_closed_first ? 9 : 11; }
+            else if (c->fin_sent) { state=c->fin_acked ? 5 : 4; }
+        }
+        emit(link.ip,c->port,c->peer.ipv4,c->peer.port,state,context);
+    }
+}
+
 static bool mac_valid(const unsigned char *p)
 {
     static const unsigned char empty[6]={0};

@@ -4,11 +4,14 @@
 #include "vfs.h"
 #include "console.h"
 #include "heap.h"
+#include "user_abi.h"
 struct description {
     uint32_t offset,length;
     unsigned flags,refs,mappings;
     char path[RAMFS_PATH_MAX];
     struct fat32_read_plan *plan;
+    void *snapshot;
+    unsigned kind;
     bool plan_attempted;
 };
 struct descriptor {
@@ -24,7 +27,6 @@ static bool operating;
 static unsigned char scratch[VFS_FILE_MAX];
 static void wipe(void *p,size_t n) { volatile unsigned char *out=p;while (n--) { *out++=0; } }
 static void copy(void *d,const void *s,size_t n) { unsigned char *out=d;const unsigned char *in=s;while (n--) { *out++=*in++; } }
-static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
 static struct descriptor *lookup(uint64_t owner,uint64_t token)
 {
     if (!owner || !token) { return NULL; }
@@ -55,6 +57,7 @@ static void close_descriptor(struct descriptor *fd)
     if (fd->mapping) { --fd->file->mappings; }
     if (!--fd->file->refs) {
         (void)kfree(fd->file->plan);
+        (void)kfree(fd->file->snapshot);
         wipe(fd->file,sizeof(*fd->file));
     }
     wipe(fd,sizeof(*fd));
@@ -67,7 +70,7 @@ static struct kfile_status status_of(const struct descriptor *fd)
 static bool conflict(const char *path,bool writer)
 {
     for (unsigned i=0;i<KFILE_LIMIT;++i) {
-        if (files[i].refs && same(path,files[i].path) && (writer || (files[i].flags&KFILE_WRITE))) { return true; }
+        if (files[i].refs && (writer || (files[i].flags&KFILE_WRITE)) && vfs_same_file(path,files[i].path)) { return true; }
     }return false;
 }
 bool kfile_path_busy(const char *path,bool directory)
@@ -75,7 +78,7 @@ bool kfile_path_busy(const char *path,bool directory)
     if (!path) { return false; }
     for (unsigned i=0;i<KFILE_LIMIT;++i) {
         if (!files[i].refs) { continue; }
-        if (same(path,files[i].path)) { return true; }
+        if (vfs_same_file(path,files[i].path)) { return true; }
         if (directory) {
             if (path[0]=='/' && !path[1]) { return true; }
             size_t n=0;while (path[n] && path[n]==files[i].path[n]) { ++n; }
@@ -97,6 +100,11 @@ enum fs_result kfile_open(uint64_t owner,const char *cwd,const char *path,unsign
     for (unsigned i=0;i<KFILE_LIMIT;++i) { if (!files[i].refs) { f=&files[i];break; } }
     if (!f) { goto out; }
     char absolute[RAMFS_PATH_MAX];bool directory=false,missing=false;
+    if (flags&KFILE_EXCL) {
+        r=vfs_lresolve(cwd,path,absolute,&directory);
+        if (r==FS_OK) { r=FS_EXISTS;goto out; }
+        if (r!=FS_NOT_FOUND) { goto out; }
+    }
     r=vfs_resolve(cwd,path,absolute,&directory);
     if (r==FS_NOT_FOUND && (flags&KFILE_CREATE)) {
         size_t n=0;while (n<RAMFS_PATH_MAX && path[n]) { ++n; }
@@ -107,18 +115,36 @@ enum fs_result kfile_open(uint64_t owner,const char *cwd,const char *path,unsign
     if (r!=FS_OK) { goto out; }
     if (!missing && (flags&KFILE_EXCL)) { r=FS_EXISTS;goto out; }
     if (!missing && directory) { r=FS_IS_DIR;goto out; }
+    const struct vfs_virtual_ops *ops=vfs_virtual(absolute);
+    struct vfs_virtual_node virtual_node={0};
+    if (ops) {
+        if (flags&(KFILE_CREATE|KFILE_TRUNC|KFILE_APPEND)) { r=FS_READ_ONLY;goto out; }
+        r=ops->lookup(absolute,&virtual_node);if (r!=FS_OK) { goto out; }
+        r=ops->open(absolute,owner,flags&ACCESS);if (r!=FS_OK) { goto out; }
+    }
     if ((flags&KFILE_WRITE) && vfs_read_only(absolute)) { r=FS_READ_ONLY;goto out; }
-    if (conflict(absolute,(flags&KFILE_WRITE)!=0)) { r=FS_BUSY;goto out; }
+    if (!missing && !ops && !vfs_on_boot(absolute)) {
+        struct fs_metadata info;
+        r=vfs_metadata(absolute,&info);if (r!=FS_OK) { goto out; }
+        unsigned access=(flags&KFILE_READ ? 0400 : 0)|(flags&KFILE_WRITE ? 0200 : 0);
+        if ((info.mode&access)!=access) { r=FS_ACCESS;goto out; }
+    }
+    if (!ops && conflict(absolute,(flags&KFILE_WRITE)!=0)) { r=FS_BUSY;goto out; }
     uint32_t bytes=0;
-    if (!missing) { r=vfs_file_size(absolute,&bytes);if (r!=FS_OK) { goto out; } }
+    void *snapshot=NULL;
+    if (ops) {
+        if (virtual_node.kind==VFS_SNAPSHOT_FILE) {
+            r=ops->snapshot(absolute,&snapshot,&bytes);if (r!=FS_OK) { goto out; }
+        } else { bytes=(uint32_t)virtual_node.bytes; }
+    } else if (!missing) { r=vfs_file_size(absolute,&bytes);if (r!=FS_OK) { goto out; } }
     uint32_t read_limit=vfs_on_boot(absolute) ? VFS_BOOT_FILE_MAX : 65536;
-    if ((bytes>read_limit && !vfs_on_extents(absolute)) || ((flags&KFILE_WRITE) && bytes>vfs_write_limit(absolute))) {
+    if (!ops && ((bytes>read_limit && !vfs_on_extents(absolute)) || ((flags&KFILE_WRITE) && bytes>vfs_write_limit(absolute)))) {
         r=FS_FILE_TOO_LARGE;goto out;
     }
     if (missing || (flags&KFILE_TRUNC)) {
         r=vfs_replace_open(absolute,"",0);if (r!=FS_OK) { goto out; }bytes=0;
     }
-    f->offset=0;f->length=bytes;
+    f->offset=0;f->length=bytes;f->snapshot=snapshot;f->kind=virtual_node.kind;
     f->flags=flags&(KFILE_READ|KFILE_WRITE|KFILE_APPEND);
     size_t n=0;do { f->path[n]=absolute[n]; } while (absolute[n++]);
     *handle=install(slot,owner,f,flags&(ACCESS|KFILE_CLOEXEC));r=FS_OK;
@@ -142,8 +168,20 @@ static enum fs_result read_at(uint64_t owner,uint64_t handle,void *buffer,size_t
     if (!(fd->flags&KFILE_READ)) { return FS_ACCESS; }
     struct description *f=fd->file;
     if (!positioned) { offset=f->offset; }
+    if (f->kind==VFS_STREAM_DEVICE || f->kind==VFS_SEEK_DEVICE) {
+        if (positioned && f->kind==VFS_STREAM_DEVICE) { return FS_UNSUPPORTED; }
+        if (!capacity) { return FS_OK; }
+        enum fs_result r=vfs_virtual(f->path)->read(f->path,owner,offset,buffer,capacity,count);
+        if (r==FS_OK && !positioned && f->kind==VFS_SEEK_DEVICE) { f->offset+=(uint32_t)*count; }
+        return r;
+    }
     if (!capacity || offset>=f->length) { return FS_OK; }
     size_t n=f->length-(size_t)offset;if (n>capacity) { n=capacity; }size_t actual=0;
+    if (f->kind==VFS_SNAPSHOT_FILE) {
+        copy(buffer,(const unsigned char *)f->snapshot+offset,n);
+        if (!positioned) { f->offset+=(uint32_t)n; }
+        *count=n;return FS_OK;
+    }
     operating=true;
     index_boot_file(f);
     enum fs_result r=f->plan ? fat32_plan_read(f->plan,(uint32_t)offset,buffer,n,&actual,false) :
@@ -211,6 +249,13 @@ static enum fs_result write_at(uint64_t owner,uint64_t handle,const void *buffer
     struct description *f=fd->file;
     if (fd->mapping!=mapping || (!mapping && f->mappings)) { return FS_BUSY; }
     if (!positioned) { offset=(f->flags&KFILE_APPEND) ? f->length : f->offset; }
+    if (f->kind==VFS_STREAM_DEVICE || f->kind==VFS_SEEK_DEVICE) {
+        if (positioned && f->kind==VFS_STREAM_DEVICE) { return FS_UNSUPPORTED; }
+        if (!length) { return FS_OK; }
+        enum fs_result r=vfs_virtual(f->path)->write(f->path,owner,offset,buffer,length,count);
+        if (r==FS_OK && !positioned && f->kind==VFS_SEEK_DEVICE) { f->offset+=(uint32_t)*count; }
+        return r;
+    }
     if (offset>f->length) { return FS_BAD_ARGUMENT; }
     if (!length) { return FS_OK; }
     size_t maximum=vfs_write_limit(f->path);
@@ -251,6 +296,21 @@ enum fs_result kfile_stat(uint64_t owner,uint64_t handle,struct kfile_status *st
     if (!fd) { return FS_BAD_HANDLE; }
     *status=status_of(fd);return FS_OK;
 }
+enum fs_result kfile_ioctl(uint64_t owner,uint64_t handle,unsigned request,void *data,size_t bytes)
+{
+    struct descriptor *fd=lookup(owner,handle);
+    if (!fd) { return FS_BAD_HANDLE; }
+    const struct vfs_virtual_ops *ops=vfs_virtual(fd->file->path);
+    return ops ? ops->ioctl(fd->file->path,owner,request,data,bytes) : FS_NOT_TTY;
+}
+unsigned kfile_ready(uint64_t owner,uint64_t handle)
+{
+    const struct descriptor *fd=lookup(owner,handle);
+    if (!fd) { return UOS_EVENT_ERROR; }
+    const struct vfs_virtual_ops *ops=vfs_virtual(fd->file->path);
+    if (ops) { return ops->ready(fd->file->path,owner,fd->flags&ACCESS); }
+    return (fd->flags&KFILE_READ ? UOS_EVENT_READ : 0)|(fd->flags&KFILE_WRITE ? UOS_EVENT_WRITE : 0);
+}
 
 enum fs_result kfile_truncate(uint64_t owner,uint64_t handle,uint64_t bytes)
 {
@@ -259,6 +319,7 @@ enum fs_result kfile_truncate(uint64_t owner,uint64_t handle,uint64_t bytes)
     if (!fd) { return FS_BAD_HANDLE; }
     if (!(fd->flags&KFILE_WRITE)) { return FS_ACCESS; }
     struct description *f=fd->file;
+    if (f->kind) { return FS_UNSUPPORTED; }
     if (f->mappings) { return FS_BUSY; }
     if (bytes>vfs_write_limit(f->path)) { return FS_FILE_TOO_LARGE; }
     if (bytes==f->length) { return FS_OK; }
@@ -271,6 +332,7 @@ enum fs_result kfile_seek(uint64_t owner,uint64_t handle,int64_t delta,enum kfil
     if (!position || (whence!=KFILE_SET && whence!=KFILE_CUR && whence!=KFILE_END)) { return FS_BAD_ARGUMENT; }
     if (operating) { return FS_BUSY; }struct descriptor *fd=lookup(owner,handle);if (!fd) { return FS_BAD_HANDLE; }
     struct description *f=fd->file;
+    if (f->kind==VFS_STREAM_DEVICE) { return FS_UNSUPPORTED; }
     uint64_t base=whence==KFILE_SET ? 0 : whence==KFILE_CUR ? f->offset : f->length,next;
     if (delta<0) {
         uint64_t magnitude=(uint64_t)(-(delta+1))+1;if (magnitude>base) { return FS_BAD_ARGUMENT; }next=base-magnitude;

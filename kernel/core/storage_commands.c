@@ -12,6 +12,7 @@
 #include "rp1_probe.h"
 #include "cpu.h"
 #include "memory.h"
+#include "namespace.h"
 static struct block_device disk;
 static bool attached;
 static uintptr_t firmware_dtb;
@@ -61,6 +62,7 @@ bool storage_mount_boot(void)
         platform_storage_info(); return false;
     }
     if (!vfs_boot_mounted()) {
+        if (same(disk.name,"qemu-virtio-blk")) { namespace_virtio(&disk); }
         if (!block_cache_stats().capacity) {
             uint64_t physical;
             bool allocated=page_pool_range(PAGE_POOL_HEAP).size ?
@@ -184,6 +186,12 @@ static bool data_word(const char **line,char out[RAMFS_PATH_MAX])
 }
 bool storage_command(const char *line)
 {
+    if (same(line,"fatwrite on")) {
+        enum fs_result r=vfs_boot_enable_writes();
+        console_write(r==FS_OK ? "FAT32 file writes enabled for this boot.\n" : ramfs_error(r));
+        if (r!=FS_OK) { console_write("\n"); }
+        return true;
+    }
     if (same(line,"datacheck")) { data_check();return true; }
     if (same(line,"datacut")) {
         enum fs_result result=vfs_data_interruption_test();

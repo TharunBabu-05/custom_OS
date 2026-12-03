@@ -17,7 +17,9 @@ extern int errno;
 #define EEXIST 17
 #define EINVAL 22
 #define EMFILE 24
+#define ENOTTY 25
 #define ENOSPC 28
 #define EROFS 30
 #define EPIPE 32
+#define ELOOP 40
 #endif

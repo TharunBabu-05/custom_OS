@@ -6,9 +6,16 @@ struct fat32_volume {
     struct block_device device;
     uint32_t start,sectors,fat_lba,fat_sectors,data_lba,clusters,root;
     unsigned spc,fats;
-    bool ready;
+    uint32_t next_free,fsinfo,backup;
+    bool ready,writable,failed;
 };
-struct fat32_entry { char name[13]; uint32_t cluster,size; bool directory; };
+enum { FAT32_NAME_MAX=255 };
+struct fat32_entry {
+    char name[FAT32_NAME_MAX+1],alias[13];
+    uint32_t cluster,size,slot,parent,lba;
+    unsigned offset,long_slots;
+    bool directory,readonly;
+};
 /* Read-only opened file. Validate its complete chain once, then use a fixed
  * cluster index for bounded binary reads without repeated chain traversal. */
 struct fat32_file { struct fat32_volume *volume; struct fat32_entry entry; uint32_t chain[4096]; unsigned clusters; bool ready; };
@@ -30,4 +37,8 @@ enum fs_result fat32_plan_open(struct fat32_volume *,const char *path,struct fat
  * and the staging buffer can contain a prefix. */
 enum fs_result fat32_plan_read(const struct fat32_read_plan *,uint32_t offset,void *buffer,
                                size_t capacity,size_t *count,bool cache_only);
+enum fs_result fat32_enable_writes(struct fat32_volume *);
+enum fs_result fat32_replace(struct fat32_volume *,const char *,uint32_t size,
+                             uint32_t offset,const void *,size_t bytes,bool preserve);
+enum fs_result fat32_unlink(struct fat32_volume *,const char *);
 #endif

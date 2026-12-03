@@ -42,8 +42,10 @@ enum uos_syscall {
     UOS_SYS_FUTEX_WAIT=116,UOS_SYS_FUTEX_WAKE=117,
     UOS_SYS_THREAD_CREATE=118,UOS_SYS_THREAD_JOIN=119,UOS_SYS_GETTID=120,
     UOS_SYS_CLONE=121,UOS_SYS_SIGACTION=122,UOS_SYS_SIGRETURN=123,
-    UOS_SYS_EXECVE=124,UOS_SYS_WAITPID=125
+    UOS_SYS_EXECVE=124,UOS_SYS_WAITPID=125,UOS_SYS_VFS_CONTROL=126
 };
+enum { UOS_VFS_STAT=1,UOS_VFS_LSTAT,UOS_VFS_CHMOD,UOS_VFS_LINK,UOS_VFS_SYMLINK,UOS_VFS_READLINK,UOS_VFS_UMASK };
+struct uos_file_metadata { uint64_t inode,bytes,created,modified;uint32_t mode,links; };
 #define UOS_SYS_WORD_WAIT UOS_SYS_FUTEX_WAIT
 #define UOS_SYS_WORD_WAKE UOS_SYS_FUTEX_WAKE
 enum { UOS_KEY_UP=128,UOS_KEY_DOWN,UOS_KEY_RIGHT,UOS_KEY_LEFT,UOS_KEY_HOME,UOS_KEY_END,UOS_KEY_DELETE };
@@ -305,7 +307,8 @@ struct uos_vm_info {
 _Static_assert(sizeof(struct uos_vm_entry)==48,"VM entry ABI size");
 _Static_assert(sizeof(struct uos_vm_info)==216,"VM inventory ABI size");
 /* Query an existing path's mount; zero write limit means read-only. */
-enum { UOS_FS_RAM=1,UOS_FS_FAT=2,UOS_FS_SNAPSHOT=3,UOS_FS_READONLY=1,UOS_FS_VOLATILE=2 };
+enum { UOS_FS_RAM=1,UOS_FS_FAT=2,UOS_FS_SNAPSHOT=3,UOS_FS_PROC=4,UOS_FS_DEV=5,
+       UOS_FS_READONLY=1,UOS_FS_VOLATILE=2 };
 struct uos_fs_info { uint64_t max_write_bytes;uint32_t type,version,node_limit,used_nodes;uint64_t flags; };
 _Static_assert(sizeof(struct uos_fs_info)==32,"filesystem info ABI size");
 enum { UOS_READ=1,UOS_WRITE=2,UOS_CREATE=4,UOS_TRUNC=8,UOS_EXCL=16,UOS_APPEND=32,UOS_CLOEXEC=64 };
@@ -321,8 +324,11 @@ enum uos_numbered_fd_op {
     UOS_NFD_PORT_LISTEN,UOS_NFD_PORT_CONNECT,UOS_NFD_PORT_ACCEPT,
     UOS_NFD_CHANNEL_SEND,UOS_NFD_CHANNEL_RECV,
     UOS_NFD_SOCKET,UOS_NFD_BIND,UOS_NFD_LISTEN,UOS_NFD_CONNECT,UOS_NFD_ACCEPT,
-    UOS_NFD_SENDMSG,UOS_NFD_RECVMSG,UOS_NFD_PIPE
+    UOS_NFD_SENDMSG,UOS_NFD_RECVMSG,UOS_NFD_PIPE,UOS_NFD_IOCTL,UOS_NFD_OPEN_MODE
 };
+enum { UOS_IOCTL_TTY_SIZE=1,UOS_IOCTL_FB_MODE=2,UOS_IOCTL_BLOCK_BYTES=3 };
+struct uos_fb_mode { uint32_t width,height,stride,format;uint64_t bytes; };
+struct uos_tty_size { uint32_t columns,rows; };
 enum { UOS_AF_UNIX=1,UOS_SOCK_STREAM=1,UOS_SOCK_DGRAM=2 };
 enum { UOS_LOCAL_NAME_MAX=47,UOS_LOCAL_MSG_MAX=512,UOS_LOCAL_BACKLOG_MAX=8 };
 enum { UOS_MSG_TRUNC=1,UOS_MSG_CTRUNC=2,UOS_MSG_DISCARD_RIGHTS=4,UOS_MSG_INHERIT_RIGHTS=8 };
@@ -389,4 +395,5 @@ _Static_assert(sizeof(struct uos_utc_time)==16,"UTC time ABI size");
 #define UOS_ENORANDOM (-24LL)
 #define UOS_EINTR (-25LL)
 #define UOS_EACCES (-26LL)
+#define UOS_ELOOP (-27LL)
 #endif

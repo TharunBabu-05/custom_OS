@@ -1,10 +1,11 @@
 [CmdletBinding()]
-param([string]$HostCompiler='C:/msys64/mingw64/bin/gcc.exe')
+param([string]$HostCompiler='C:/msys64/mingw64/bin/gcc.exe',[string]$Image)
 . "$PSScriptRoot/windows-tools.ps1"
 Push-Location $ProjectRoot
 try {
     $out=(New-Item -ItemType Directory -Force build/framebuffer-tests).FullName
     $kernel=(Resolve-Path 'build/handoff-test/kernel.bin').Path
+    $disk=if ($Image) { (Resolve-Path -LiteralPath $Image).Path }
     $plain=Join-Path $out 'plain.dtb'
     $valid=Join-Path $out 'valid.dtb'
     $bad=Join-Path $out 'bad-stride.dtb'
@@ -42,6 +43,10 @@ try {
         $si.FileName=$QemuExe
         $si.Arguments="-machine virt-9.2,virtualization=$Virt,secure=off -cpu $Cpu -accel tcg -m 128 -smp 1 -display none -monitor none -net none -serial stdio -kernel `"$kernel`" -qmp tcp:127.0.0.1:${port},server=on,wait=off"
         if ($Dtb) { $si.Arguments+=" -dtb `"$Dtb`"" }
+        $deviceTest=$Draw -and $disk
+        if ($deviceTest) {
+            $si.Arguments+=" -global virtio-mmio.force-legacy=false -drive file=`"$disk`",if=none,format=raw,readonly=on,id=fbtestdisk -device virtio-blk-device,drive=fbtestdisk"
+        }
         $si.UseShellExecute=$false
         $si.CreateNoWindow=$true
         $si.RedirectStandardInput=$true
@@ -73,6 +78,7 @@ try {
             if ($Draw) {
                 $commands+=@('meminfo','fbon','meminfo','fbinfo','fbansi','clear','echo HDMI mirror proof','fboff','meminfo')
             }
+            if ($deviceTest) { $commands+=@('storageinit','irqinit','timerstart','appexec /boot/FSCHK.ELF fb') }
             $commands+=@('echo UART still works','heaptest','halt')
             $shots=@{}
             foreach ($command in $commands) {
@@ -105,6 +111,9 @@ try {
             }
             if ($log.Contains('FATAL') -or $log.Contains('FAIL:') -or
                 ($Draw -ne $log.Contains('Framebuffer test drawn.'))) { throw "$Name unexpected drawing or guest failure" }
+            if ($deviceTest -and !$log.Contains('PASS: framebuffer device geometry, positioned pixel I/O and restore.')) {
+                throw "$Name framebuffer descriptor check failed"
+            }
             if ($Draw) {
                 foreach ($fragment in @('OurOS HDMI console mirror on.','HDMI console mirror off.',
                     'HDMI text columns=40 rows=12 shadow_pages=1')) {

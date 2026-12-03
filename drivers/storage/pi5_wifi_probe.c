@@ -180,6 +180,7 @@ void platform_wifi_load(void)
     console_write("wifiload: verify files, keep CR4 halted, reset D11, upload and compare every byte.\nWait for the prompt; at 400 kHz SDIO this can take a minute or more.\n");
     struct brcm_fw_io io={NULL,wifi_file_open,wifi_file_read,core_read,firmware_write,firmware_ram,firmware_delay,firmware_progress};
     (void)brcm_fw_upload(&io,chip.chip_id_word,&cores,mac,&firmware);
+    wifi_file_close();
     wifi_files_report(&firmware);firmware_status();
     if (!card.selected) { host_status(); }
 }

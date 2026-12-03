@@ -1,5 +1,5 @@
 /* Process viewer and bounded ownership/lifecycle acceptance tool. */
-#include "user.h"
+#include "text_io.h"
 static int same(const char *a,const char *b) { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
 static void fill(void *p,size_t n,unsigned char v) { volatile unsigned char *s=p;while (n--) { *s++=v; } }
 static int filled(const void *p,size_t n,unsigned char v) { const unsigned char *s=p;while (n--) { if (*s++!=v) { return 0; } }return 1; }
@@ -43,37 +43,10 @@ static int valid(const struct uos_process_table *t)
 static const struct uos_process_entry *find(const struct uos_process_table *t,uint64_t pid)
 { for (unsigned i=0;i<t->count;++i) { if (t->entries[i].pid==pid) { return &t->entries[i]; } }return NULL; }
 static int snapshot(struct uos_process_table *t) { return !uos_processes(t) && valid(t); }
-static void show_rows(const struct uos_process_page *page,bool detail)
-{
-    for (unsigned i=0;i<page->count;++i) {
-        const struct uos_process_entry_v3 *row=&page->entries[i];
-        const struct uos_process_entry *e=&row->process;number(e->pid);uos_puts(" ");number(e->parent_pid);uos_puts(" ");
-        uos_puts(state(e->state));uos_puts(" ");number(e->heap_pages);uos_puts(" ");
-        if (detail) {
-            number(row->quantum_ticks);uos_puts(" ");number(row->user_ticks);uos_puts(" ");number(row->ready_ticks);
-            uos_puts(e->flags&UOS_PROCESS_SERVICE ? " service " : e->flags&UOS_PROCESS_THREAD ? " thread " : " app ");
-        }
-        char safe[256];unsigned at=0;do { unsigned char c=(unsigned char)e->path[at];safe[at]=c>=32 && c<127 ? (char)c : c ? '.' : 0; }while (e->path[at++]);
-        uos_puts(safe);uos_puts("\n");
-    }
-}
 static int show(bool detail)
 {
-    struct uos_process_page page;
-    uint64_t cursor=0,pid=(uint64_t)uos_getpid();
-    do {
-        if (uos_processes_page(&page,cursor) || page.version!=UOS_PROCESS_VERSION_PAGE ||
-            page.count>UOS_PROCESS_PAGE_MAX || page.caller_pid!=pid ||
-            (page.next_cursor && (page.next_cursor<=cursor || page.count!=UOS_PROCESS_PAGE_MAX))) {
-            uos_puts("ps: snapshot failed\n");return 1;
-        }
-        if (!cursor) {
-            uos_puts(detail ? "PID PPID STATE PAGES QUANTUM USER_TICKS READY_TICKS ROLE PATH\n" : "PID PPID STATE PAGES PATH\n");
-        }
-        show_rows(&page,detail);
-        cursor=page.next_cursor;
-    } while (cursor);
-    return 0;
+    if (text_copy_file(detail ? "/proc/processes-long" : "/proc/processes")) { return 0; }
+    uos_puts("ps: snapshot failed\n");return 1;
 }
 static int until(uint64_t pid,unsigned wanted,struct uos_child_info *out)
 {

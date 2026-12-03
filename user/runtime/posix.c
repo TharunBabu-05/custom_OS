@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/stat.h>
@@ -29,6 +30,8 @@ static int64_t result(int64_t value)
     case UOS_EPIPE:errno=EPIPE;break;
     case UOS_EINTR:errno=EINTR;break;
     case UOS_EAGAIN:errno=EAGAIN;break;
+    case UOS_ELOOP:errno=ELOOP;break;
+    case UOS_ENOTTY:errno=ENOTTY;break;
     default:errno=EINVAL;break;
     }
     return -1;
@@ -45,6 +48,13 @@ int open(const char *path,int flags,...)
     if (flags&O_TRUNC) { native|=UOS_TRUNC; }
     if (flags&O_APPEND) { native|=UOS_APPEND; }
     if (flags&O_CLOEXEC) { native|=UOS_CLOEXEC; }
+    if (flags&O_CREAT) {
+        va_list args;
+        va_start(args,flags);
+        unsigned mode=va_arg(args,unsigned);
+        va_end(args);
+        return (int)result(uos_call(UOS_SYS_NUMBERED_FD,UOS_NFD_OPEN_MODE,(uintptr_t)path,uos_length(path),native,mode&0777,0));
+    }
     return (int)result(uos_nfd_open(path,native));
 }
 static ssize_t transfer(int fd,void *buffer,size_t bytes,bool reading)
@@ -66,14 +76,39 @@ off_t lseek(int fd,off_t offset,int base) { return result(uos_nfd_seek((unsigned
 int close(int fd) { return (int)result(uos_nfd_close((unsigned)fd)); }
 int dup2(int fd,int to) { return (int)result(uos_nfd_dup2((unsigned)fd,(unsigned)to,0)); }
 int pipe(int descriptors[2]) { return (int)result(uos_pipe(descriptors,0)); }
-int stat(const char *path,struct stat *out)
+int ioctl(int fd,unsigned long request,...)
+{
+    size_t bytes;
+    switch (request) {
+    case UOS_IOCTL_TTY_SIZE:bytes=sizeof(struct uos_tty_size);break;
+    case UOS_IOCTL_FB_MODE:bytes=sizeof(struct uos_fb_mode);break;
+    case UOS_IOCTL_BLOCK_BYTES:bytes=sizeof(uint64_t);break;
+    default:errno=ENOTTY;return -1;
+    }
+    va_list args;va_start(args,request);
+    void *out=va_arg(args,void *);
+    va_end(args);
+    return (int)result(uos_ioctl((unsigned)fd,(unsigned)request,out,bytes));
+}
+static int stat_file(const char *path,struct stat *out,unsigned op)
 {
     if (!path || !out) { errno=EFAULT;return -1; }
-    struct uos_entry entry;
-    if (uos_stat(path,&entry)) { errno=ENOENT;return -1; }
-    *out=(struct stat){entry.type==UOS_DIRECTORY ? S_IFDIR|0755 : S_IFREG|0644,(off_t)entry.bytes};
+    struct uos_file_metadata info;
+    if (result(uos_vfs_control(op,path,(uintptr_t)&info,0))<0) { return -1; }
+    *out=(struct stat){info.mode,(off_t)info.bytes,info.inode,info.links,info.created,info.modified};
     return 0;
 }
+int stat(const char *path,struct stat *out) { return stat_file(path,out,UOS_VFS_STAT); }
+int lstat(const char *path,struct stat *out) { return stat_file(path,out,UOS_VFS_LSTAT); }
+int chmod(const char *path,mode_t mode) { return (int)result(uos_vfs_control(UOS_VFS_CHMOD,path,mode&0777,0)); }
+mode_t umask(mode_t mask) { return (mode_t)uos_call2(UOS_SYS_VFS_CONTROL,UOS_VFS_UMASK,mask&0777); }
+int link(const char *old,const char *path)
+{ return (int)result(uos_vfs_control(UOS_VFS_LINK,old,(uintptr_t)path,uos_length(path))); }
+int symlink(const char *target,const char *path)
+{ return (int)result(uos_vfs_control(UOS_VFS_SYMLINK,target,(uintptr_t)path,uos_length(path))); }
+ssize_t readlink(const char *path,char *out,size_t bytes)
+{ return (ssize_t)result(uos_vfs_control(UOS_VFS_READLINK,path,(uintptr_t)out,bytes>255 ? 255 : bytes)); }
+int unlink(const char *path) { return (int)result(uos_remove(path,0)); }
 pid_t getpid(void) { return (pid_t)uos_getpid(); }
 pid_t fork(void) { return result(uos_fork()); }
 pid_t waitpid(pid_t pid,int *status,int options)

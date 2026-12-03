@@ -34,6 +34,9 @@ unsigned tcp_ready(uint64_t owner,uint64_t handle);
 int64_t tcp_close(uint64_t owner,uint64_t handle,uint64_t now);
 void tcp_close_owner(uint64_t owner,uint64_t now);
 unsigned tcp_open_count(void);
+typedef void (*tcp_emit_socket)(const unsigned char local[4],uint16_t local_port,
+                                const unsigned char peer[4],uint16_t peer_port,unsigned state,void *);
+void tcp_visit(tcp_emit_socket,void *);
 void tcp_stats(struct uos_tcp_stats *);
 int64_t tcp_socket_info(uint64_t owner,uint64_t handle,struct uos_socket_info *);
 #endif

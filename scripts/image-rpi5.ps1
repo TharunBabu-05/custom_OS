@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param([ValidateSet('debug','header')][string]$Console = 'debug',[ValidateSet(1,2,3,4,5,6)][int]$DataVersion=4,[string]$DataBackup,
       [string[]]$Repository,[switch]$SpareRecoveryTest,[switch]$WriteBack,[switch]$Uncached,[switch]$KeepBuildFiles,[switch]$BuildOnly,
-      [ValidateRange(2,64)][int]$DataSizeGiB=2)
+      [ValidateRange(2,64)][int]$DataSizeGiB=2,[switch]$CompressBootAssets)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/rpi5-profile.ps1"
 . "$PSScriptRoot/disk-image-backups.ps1"
@@ -70,7 +70,19 @@ $map=[ordered]@{'OUROS.IMG'='ouros-rpi5.img';'PI5.DTB'='bcm2712-rpi-5-b.dtb';
     'COPYING.TXT'='COPYING.linux';'LICENSE.TXT'='LICENCE.broadcom';'OUROSLIC.TXT'='OUROSLIC.TXT'}
 foreach ($name in $map.Keys) { Copy-Item -LiteralPath (Join-Path $bundle $map[$name]) -Destination (Join-Path $files $name) }
 . "$PSScriptRoot/wifi-assets.ps1"
-foreach ($asset in $WifiAssets.files) { Copy-Item -LiteralPath (Join-Path $WifiCache $asset.name) -Destination (Join-Path $files $asset.name) }
+foreach ($asset in $WifiAssets.files) {
+    $originalAsset=Join-Path $WifiCache $asset.name
+    if ($CompressBootAssets -and $asset.name -ceq 'FW43455.BIN') {
+        $sourceFile=[IO.File]::OpenRead($originalAsset)
+        try {
+            $packedFile=[IO.File]::Create((Join-Path $files 'FW43455.GZ'))
+            try {
+                $gzip=[IO.Compression.GZipStream]::new($packedFile,[IO.Compression.CompressionLevel]::Optimal,$true)
+                try { $sourceFile.CopyTo($gzip) } finally { $gzip.Dispose() }
+            } finally { $packedFile.Dispose() }
+        } finally { $sourceFile.Dispose() }
+    } else { Copy-Item -LiteralPath $originalAsset -Destination (Join-Path $files $asset.name) }
+}
 $config=Get-Content -Raw -LiteralPath (Join-Path $bundle 'config.txt')
 $config=$config.Replace('kernel=ouros-rpi5.img','kernel=OUROS.IMG').Replace('device_tree=bcm2712-rpi-5-b.dtb','device_tree=PI5.DTB')
 [IO.File]::WriteAllText((Join-Path $files 'CONFIG.TXT'),$config,[Text.Encoding]::ASCII)

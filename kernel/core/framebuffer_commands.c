@@ -7,6 +7,11 @@ static struct fb_terminal terminal;
 static enum fb_result status;
 static bool mirrored;
 static unsigned shadow_pages;
+bool framebuffer_device_mode(struct fb_mode *out)
+{
+    if (status!=FB_READY || !mmu_enabled() || !mmu_dma_buffer(mode.base,(size_t)mode.size)) { return false; }
+    *out=mode;return true;
+}
 
 void framebuffer_boot_init(const void *dtb,size_t bytes,struct memory_map *map)
 {

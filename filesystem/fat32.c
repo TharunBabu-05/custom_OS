@@ -1,8 +1,22 @@
-/* Original read-only FAT32 subset: MBR FAT32 partitions, 512-byte sectors,
- * mirrored FATs, short names and bounded chains. Long filenames are skipped. */
+/* MBR FAT32 partitions, 512-byte sectors and mirrored allocation tables. */
 #include "fat32.h"
+#include <string.h>
+static size_t text_length(const char *s) { size_t n=0;while (s[n]) { ++n; }return n; }
+static const char *last_char(const char *s,char ch)
+{
+    const char *result=NULL;
+    for (;*s;++s) { if (*s==ch) { result=s; } }
+    return result;
+}
+static bool has_char(const char *s,unsigned ch)
+{
+    for (;*s;++s) { if ((unsigned char)*s==ch) { return true; } }
+    return false;
+}
 static uint16_t u16(const unsigned char *p) { return (uint16_t)p[0] | (uint16_t)p[1]<<8; }
 static uint32_t u32(const unsigned char *p) { return (uint32_t)u16(p) | (uint32_t)u16(p+2)<<16; }
+static void put16(unsigned char *p,uint16_t n) { p[0]=(unsigned char)n;p[1]=(unsigned char)(n>>8); }
+static void put32(unsigned char *p,uint32_t n) { put16(p,(uint16_t)n);put16(p+2,(uint16_t)(n>>16)); }
 static bool valid_cluster(const struct fat32_volume *v,uint32_t c) { return c>=2 && c<v->clusters+2; }
 static enum fs_result sector_window(const struct fat32_volume *v,uint32_t lba,unsigned char *data,unsigned count)
 {
@@ -40,10 +54,11 @@ enum fs_result fat32_mount(struct fat32_volume *v,const struct block_device *dev
     if (clusters<65525 || clusters>0x0fffffed || (uint64_t)(clusters+2)*4>(uint64_t)fat*512 ||
         root<2 || root>=clusters+2) { return FS_CORRUPT; }
     *v=(struct fat32_volume){.device=*device,.start=start,.sectors=sectors,.fat_lba=start+reserved,
-        .fat_sectors=fat,.data_lba=start+(uint32_t)overhead,.clusters=clusters,.root=root,.spc=spc,.fats=fats,.ready=true};
+        .fat_sectors=fat,.data_lba=start+(uint32_t)overhead,.clusters=clusters,.root=root,.spc=spc,.fats=fats,
+        .next_free=2,.fsinfo=u16(b+48),.backup=u16(b+50),.ready=true};
     return FS_OK;
 }
-static enum fs_result next_cluster(struct fat32_volume *v,uint32_t current,uint32_t *next)
+static enum fs_result fat_value(struct fat32_volume *v,uint32_t current,uint32_t *next)
 {
     if (!valid_cluster(v,current)) { return FS_CORRUPT; }
     unsigned char data[512],other[512]; uint32_t lba=v->fat_lba+current/128;
@@ -53,6 +68,11 @@ static enum fs_result next_cluster(struct fat32_volume *v,uint32_t current,uint3
         for (unsigned i=0;i<512;++i) { if (data[i]!=other[i]) { return FS_CORRUPT; } }
     }
     *next=u32(data+(current%128)*4)&0x0fffffff;
+    return FS_OK;
+}
+static enum fs_result next_cluster(struct fat32_volume *v,uint32_t current,uint32_t *next)
+{
+    enum fs_result r=fat_value(v,current,next);if (r!=FS_OK) { return r; }
     if (*next>=0x0ffffff8) { return FS_OK; }
     return valid_cluster(v,*next) ? FS_OK : FS_CORRUPT;
 }
@@ -64,35 +84,87 @@ static bool equal_case(const char *a,const char *b)
         if (x!=y) { return false; } if (!x) { return true; }
     }
 }
+static unsigned char short_checksum(const unsigned char *name)
+{
+    unsigned char sum=0;
+    for (unsigned i=0;i<11;++i) { sum=(unsigned char)((sum>>1)+(sum<<7)+name[i]); }
+    return sum;
+}
+static const unsigned char long_positions[]={1,3,5,7,9,14,16,18,20,22,24,28,30};
+struct long_name { uint16_t chars[260];unsigned total,next;unsigned char checksum; };
+static void long_piece(struct long_name *name,const unsigned char *p)
+{
+    unsigned sequence=p[0]&31;
+    if (p[0]&64) { name->total=sequence;name->next=sequence;name->checksum=p[13]; }
+    if (!sequence || sequence>20 || (p[0]&0xa0) || p[12] || u16(p+26) ||
+        sequence!=name->next || p[13]!=name->checksum) { name->total=0;name->next=0;return; }
+    for (unsigned i=0;i<13;++i) { name->chars[(sequence-1)*13+i]=u16(p+long_positions[i]); }
+    --name->next;
+}
+static bool long_text(const struct long_name *name,const unsigned char *p,char *out)
+{
+    if (!name->total || name->next || name->checksum!=short_checksum(p)) { return false; }
+    unsigned n=0;
+    for (unsigned i=0;i<name->total*13;++i) {
+        unsigned c=name->chars[i];
+        if (!c) {
+            if (!n) { return false; }
+            while (++i<name->total*13) { if (name->chars[i]!=0xffff) { return false; } }
+            break;
+        }
+        if (c<32 || c==0xffff || c=='/' || c=='\\') { return false; }
+        if (c>=0xd800 && c<=0xdbff) {
+            if (++i>=name->total*13 || name->chars[i]<0xdc00 || name->chars[i]>0xdfff) { return false; }
+            c=0x10000+((c-0xd800)<<10)+(name->chars[i]-0xdc00);
+        } else if (c>=0xdc00 && c<=0xdfff) { return false; }
+        unsigned count=c<128 ? 1 : c<2048 ? 2 : c<65536 ? 3 : 4;
+        if (count>FAT32_NAME_MAX-n) { return false; }
+        static const unsigned char prefix[]={0,0,0xc0,0xe0,0xf0};
+        out[n]=(char)(prefix[count]|(c>>(6*(count-1))));
+        for (unsigned k=1;k<count;++k) { out[n+k]=(char)(0x80|((c>>(6*(count-1-k)))&63)); }
+        n+=count;
+    }
+    out[n]=0;
+    return n!=0;
+}
 static enum fs_result directory(struct fat32_volume *v,uint32_t cluster,fat32_emit emit,void *context)
 {
     if (!valid_cluster(v,cluster)) { return FS_CORRUPT; }
+    uint32_t ordinal=0,parent=cluster;
+    struct long_name long_name={0};
     for (unsigned chain=0;chain<4096 && chain<v->clusters;++chain) {
         unsigned char data[512];
         for (unsigned s=0;s<v->spc;++s) {
-            enum fs_result r=sector(v,v->data_lba+(cluster-2)*v->spc+s,data); if (r!=FS_OK) { return r; }
-            for (unsigned i=0;i<512;i+=32) {
+            uint32_t lba=v->data_lba+(cluster-2)*v->spc+s;
+            enum fs_result r=sector(v,lba,data); if (r!=FS_OK) { return r; }
+            for (unsigned i=0;i<512;i+=32,++ordinal) {
                 const unsigned char *p=data+i;
                 if (!p[0]) { return FS_OK; }
-                if (p[0]==0xe5 || p[11]==0x0f || (p[11]&8) || p[0]=='.') { continue; }
+                if (p[0]!=0xe5 && p[11]==0x0f) { long_piece(&long_name,p);continue; }
+                unsigned pieces=long_name.total;long_name.total=0;
+                if (p[0]==0xe5 || (p[11]&8) || p[0]=='.') { continue; }
                 if (p[11]&0xc0) { return FS_CORRUPT; }
-                struct fat32_entry e={.cluster=((uint32_t)u16(p+20)<<16)|u16(p+26),.size=u32(p+28),.directory=(p[11]&16)!=0};
+                struct fat32_entry e={.cluster=((uint32_t)(u16(p+20)&0xfff)<<16)|u16(p+26),.size=u32(p+28),
+                    .directory=(p[11]&16)!=0,.readonly=(p[11]&1)!=0,.slot=ordinal,.parent=parent,.lba=lba,.offset=i};
                 unsigned n=0,last=8;
                 while (last && p[last-1]==' ') { --last; }
                 if (!last) { return FS_CORRUPT; }
                 for (unsigned j=0;j<last;++j) {
                     if (p[j]<33 || p[j]>126 || p[j]=='/' || p[j]=='\\') { return FS_UNSUPPORTED; }
-                    e.name[n++]=(char)p[j];
+                    e.alias[n++]=(char)p[j];
                 }
                 last=3; while (last && p[8+last-1]==' ') { --last; }
                 if (last) {
-                    e.name[n++]='.';
+                    e.alias[n++]='.';
                     for (unsigned j=0;j<last;++j) {
                         if (p[8+j]<33 || p[8+j]>126 || p[8+j]=='/' || p[8+j]=='\\') { return FS_UNSUPPORTED; }
-                        e.name[n++]=(char)p[8+j];
+                        e.alias[n++]=(char)p[8+j];
                     }
                 }
-                e.name[n]='\0';
+                long_name.total=pieces;
+                if (long_text(&long_name,p,e.name)) { e.long_slots=pieces; }
+                else { memcpy(e.name,e.alias,n+1); }
+                long_name.total=0;long_name.next=0;
                 if ((e.directory || e.size) && !valid_cluster(v,e.cluster)) { return FS_CORRUPT; }
                 if (!emit(&e,context)) { return FS_OK; }
             }
@@ -106,7 +178,7 @@ struct search { const char *name; struct fat32_entry entry; bool found; };
 static bool find_entry(const struct fat32_entry *entry,void *context)
 {
     struct search *s=context;
-    if (!equal_case(entry->name,s->name)) { return true; }
+    if (!equal_case(entry->name,s->name) && !equal_case(entry->alias,s->name)) { return true; }
     s->entry=*entry; s->found=true; return false;
 }
 enum fs_result fat32_lookup(struct fat32_volume *v,const char *path,struct fat32_entry *entry)
@@ -121,8 +193,8 @@ enum fs_result fat32_lookup(struct fat32_volume *v,const char *path,struct fat32
     while (*p) {
         if (!current.directory) { return FS_NOT_DIR; }
         while (*p=='/') { ++p; } if (!*p) { break; }
-        char name[13]; unsigned n=0;
-        while (*p && *p!='/') { if (n>=12) { return FS_NAME_TOO_LONG; } name[n++]=*p++; }
+        char name[FAT32_NAME_MAX+1]; unsigned n=0;
+        while (*p && *p!='/') { if (n>=FAT32_NAME_MAX) { return FS_NAME_TOO_LONG; } name[n++]=*p++; }
         name[n]='\0';
         if (equal_case(name,".") || equal_case(name,"..")) { return FS_INVALID_PATH; }
         struct search s={.name=name}; enum fs_result r=directory(v,current.cluster,find_entry,&s);
@@ -285,4 +357,357 @@ enum fs_result fat32_read(struct fat32_volume *v,const struct fat32_entry *e,uin
         }
     }
     return FS_OK;
+}
+
+enum { FAT_EOC=0x0fffffff, FAT_CLUSTERS_PER_FILE=32768 };
+
+static enum fs_result write_sector(struct fat32_volume *v,uint32_t lba,const unsigned char *bytes)
+{
+    if (lba<v->start || lba-v->start>=v->sectors) { return FS_CORRUPT; }
+    if (block_write(&v->device,lba,bytes)==BLOCK_OK) { return FS_OK; }
+    v->failed=true;return FS_IO;
+}
+static enum fs_result flush(struct fat32_volume *v)
+{
+    if (block_flush(&v->device)==BLOCK_OK) { return FS_OK; }
+    v->failed=true;return FS_IO;
+}
+static enum fs_result invalidate_fsinfo(struct fat32_volume *v,uint32_t offset)
+{
+    if (!offset || offset>=v->fat_lba-v->start) { return FS_OK; }
+    unsigned char sector_bytes[512];uint32_t lba=v->start+offset;
+    enum fs_result r=sector(v,lba,sector_bytes);
+    if (r!=FS_OK) { return r; }
+    if (u32(sector_bytes)!=0x41615252 || u32(sector_bytes+484)!=0x61417272 ||
+        u32(sector_bytes+508)!=0xaa550000) { return FS_OK; }
+    put32(sector_bytes+488,UINT32_MAX);put32(sector_bytes+492,UINT32_MAX);
+    return write_sector(v,lba,sector_bytes);
+}
+enum fs_result fat32_enable_writes(struct fat32_volume *v)
+{
+    if (!v || !v->ready) { return FS_NOT_READY; }
+    if (v->failed) { return FS_IO; }
+    if (!v->device.capacity_known || !v->device.write || !v->device.flush) { return FS_READ_ONLY; }
+    if (v->writable) { return FS_OK; }
+    enum fs_result r=flush(v);
+    if (r==FS_OK) { r=invalidate_fsinfo(v,v->fsinfo); }
+    if (r==FS_OK && v->backup && v->fsinfo) { r=invalidate_fsinfo(v,v->backup+v->fsinfo); }
+    if (r==FS_OK) { r=flush(v); }
+    v->writable=r==FS_OK;
+    return r;
+}
+static enum fs_result fat_set(struct fat32_volume *v,uint32_t cluster,uint32_t value)
+{
+    unsigned char bytes[512];uint32_t before;
+    enum fs_result r=fat_value(v,cluster,&before);
+    if (r!=FS_OK) { v->failed=true;return r; }
+    uint32_t lba=v->fat_lba+cluster/128;
+    r=sector(v,lba,bytes);if (r!=FS_OK) { v->failed=true;return r; }
+    unsigned at=cluster%128*4;
+    put32(bytes+at,(u32(bytes+at)&0xf0000000)|value);
+    for (unsigned i=0;i<v->fats;++i) {
+        r=write_sector(v,lba+i*v->fat_sectors,bytes);
+        if (r!=FS_OK) { return r; }
+    }
+    return FS_OK;
+}
+static enum fs_result allocate_cluster(struct fat32_volume *v,uint32_t *cluster)
+{
+    for (uint32_t i=0;i<v->clusters;++i) {
+        uint32_t candidate=v->next_free,value;
+        if (++v->next_free==v->clusters+2) { v->next_free=2; }
+        enum fs_result r=fat_value(v,candidate,&value);if (r!=FS_OK) { return r; }
+        if (!value) {
+            r=fat_set(v,candidate,FAT_EOC);
+            if (r==FS_OK) { *cluster=candidate; }
+            return r;
+        }
+    }
+    return FS_NO_SPACE;
+}
+static uint32_t cluster_lba(const struct fat32_volume *v,uint32_t cluster)
+{ return v->data_lba+(cluster-2)*v->spc; }
+
+static enum fs_result free_chain(struct fat32_volume *v,uint32_t cluster,uint32_t count)
+{
+    for (uint32_t i=0;i<count;++i) {
+        uint32_t next;
+        enum fs_result r=next_cluster(v,cluster,&next);if (r!=FS_OK) { return r; }
+        r=fat_set(v,cluster,0);if (r!=FS_OK) { return r; }
+        if (next>=0x0ffffff8) { return flush(v); }
+        cluster=next;
+    }
+    return count ? FS_CORRUPT : FS_OK;
+}
+static enum fs_result checked_chain(struct fat32_volume *v,const struct fat32_entry *entry,uint32_t *count)
+{
+    uint32_t bytes=v->spc*512;
+    *count=entry->size/bytes+(entry->size%bytes!=0);
+    if (*count>FAT_CLUSTERS_PER_FILE) { return FS_FILE_TOO_LARGE; }
+    if (!*count && entry->cluster) { return FS_CORRUPT; }
+    uint32_t cluster=entry->cluster;
+    for (uint32_t i=0;i<*count;++i) {
+        uint32_t next;enum fs_result r=next_cluster(v,cluster,&next);
+        if (r!=FS_OK) { return r; }
+        if ((i+1==*count)!=(next>=0x0ffffff8)) { return FS_CORRUPT; }
+        cluster=next;
+    }
+    return FS_OK;
+}
+static enum fs_result directory_sector(struct fat32_volume *v,uint32_t cluster,uint32_t slot,uint32_t *lba)
+{
+    unsigned per_cluster=v->spc*16;
+    for (uint32_t i=slot/per_cluster;i;--i) {
+        uint32_t next;enum fs_result r=next_cluster(v,cluster,&next);
+        if (r!=FS_OK) { return r; }
+        if (next>=0x0ffffff8) { return FS_NOT_FOUND; }
+        cluster=next;
+    }
+    *lba=cluster_lba(v,cluster)+slot%per_cluster/16;
+    return FS_OK;
+}
+static enum fs_result put_slot(struct fat32_volume *v,uint32_t parent,uint32_t slot,const unsigned char *entry)
+{
+    uint32_t lba;enum fs_result r=directory_sector(v,parent,slot,&lba);
+    if (r!=FS_OK) { return r; }
+    unsigned char bytes[512];
+    r=sector(v,lba,bytes);if (r!=FS_OK) { return r; }
+    unsigned at=(slot%16)*32;
+    if (entry) { memcpy(bytes+at,entry,32); } else { bytes[at]=0xe5; }
+    return write_sector(v,lba,bytes);
+}
+static enum fs_result find_slots(struct fat32_volume *v,uint32_t parent,unsigned need,uint32_t *slot)
+{
+    uint32_t cluster=parent;
+    unsigned run=0;uint32_t index=0;bool past_end=false;
+    for (unsigned chain=0;chain<4096 && chain<v->clusters;++chain) {
+        for (unsigned s=0;s<v->spc;++s) {
+            unsigned char bytes[512];
+            enum fs_result r=sector(v,cluster_lba(v,cluster)+s,bytes);
+            if (r!=FS_OK) { return r; }
+            for (unsigned i=0;i<512;i+=32,++index) {
+                if (!bytes[i]) { past_end=true; }
+                if (past_end || bytes[i]==0xe5) { ++run; } else { run=0; }
+                if (run==need) {
+                    *slot=index+1-need;
+                    if (!past_end) { return FS_OK; }
+                    unsigned char end[32]={0};
+                    r=put_slot(v,parent,index+1,end);
+                    return r==FS_NOT_FOUND ? FS_OK : r;
+                }
+            }
+        }
+        uint32_t next;enum fs_result r=next_cluster(v,cluster,&next);if (r!=FS_OK) { return r; }
+        if (next>=0x0ffffff8) {
+            if (chain+1>=4096 || chain+1>=v->clusters) { return FS_NO_SPACE; }
+            r=allocate_cluster(v,&next);if (r!=FS_OK) { return r; }
+            unsigned char blank[512]={0};
+            for (unsigned s=0;s<v->spc;++s) {
+                r=write_sector(v,cluster_lba(v,next)+s,blank);if (r!=FS_OK) { return r; }
+            }
+            r=flush(v);if (r!=FS_OK) { return r; }
+            r=fat_set(v,cluster,next);if (r!=FS_OK) { return r; }
+        }
+        cluster=next;
+    }
+    return FS_CORRUPT;
+}
+static bool short_char(unsigned c)
+{
+    return (c>='A' && c<='Z') || (c>='0' && c<='9') ||
+           has_char("$%'-_@`~!(){}^#&",c);
+}
+static unsigned upper(unsigned c) { return c>='a' && c<='z' ? c-32 : c; }
+static void alias_text(const unsigned char *raw,char *name)
+{
+    unsigned n=0;
+    for (unsigned i=0;i<8 && raw[i]!=' ';++i) { name[n++]=(char)raw[i]; }
+    if (raw[8]!=' ') {
+        name[n++]='.';
+        for (unsigned i=8;i<11 && raw[i]!=' ';++i) { name[n++]=(char)raw[i]; }
+    }
+    name[n]=0;
+}
+static enum fs_result make_alias(struct fat32_volume *v,uint32_t parent,const char *name,
+                                 unsigned char *raw,bool *long_entry)
+{
+    const char *dot=last_char(name,'.');
+    size_t base=dot && dot!=name ? (size_t)(dot-name) : text_length(name);
+    size_t extension=dot && dot!=name ? text_length(dot+1) : 0;
+    memset(raw,' ',11);
+    bool direct=base<=8 && extension<=3;
+    for (size_t i=0;i<base && i<8;++i) {
+        unsigned c=upper((unsigned char)name[i]);
+        direct=direct && short_char(c);
+        raw[i]=(unsigned char)(short_char(c) ? c : '_');
+    }
+    for (size_t i=0;i<extension && i<3;++i) {
+        unsigned c=upper((unsigned char)dot[1+i]);
+        direct=direct && short_char(c);
+        raw[8+i]=(unsigned char)(short_char(c) ? c : '_');
+    }
+    char display[13];
+    if (direct) {
+        alias_text(raw,display);
+        unsigned at=0;while (name[at] && name[at]==display[at]) { ++at; }
+        *long_entry=name[at]!=display[at];
+        return FS_OK;
+    }
+    *long_entry=true;
+    for (unsigned serial=1;serial<=999999;++serial) {
+        unsigned n=serial,length=1;
+        while (n>=10) { n/=10;++length; }
+        unsigned prefix=(unsigned)(base<7-length ? base : 7-length);
+        memset(raw+prefix,' ',8-prefix);raw[prefix]='~';n=serial;
+        for (unsigned i=length;i;--i) { raw[prefix+i]=(unsigned char)('0'+n%10);n/=10; }
+        alias_text(raw,display);
+        struct search found={.name=display};
+        enum fs_result r=directory(v,parent,find_entry,&found);
+        if (r!=FS_OK) { return r; }
+        if (!found.found) { return FS_OK; }
+    }
+    return FS_NO_SPACE;
+}
+static unsigned encode_name(const char *text,uint16_t *name)
+{
+    unsigned n=0;
+    for (const unsigned char *p=(const unsigned char *)text;*p;) {
+        unsigned c=*p++,continuation=0,min=0;
+        if (c>=0xc2 && c<=0xdf) { continuation=1;c&=31;min=128; }
+        else if (c>=0xe0 && c<=0xef) { continuation=2;c&=15;min=2048; }
+        else if (c>=0xf0 && c<=0xf4) { continuation=3;c&=7;min=65536; }
+        else if (c>=128) { return 0; }
+        while (continuation--) {
+            if ((*p&0xc0)!=0x80) { return 0; }
+            c=(c<<6)|(*p++&63);
+        }
+        if (c<min || c<32 || c==127 || c>0x10ffff || (c>=0xd800 && c<=0xdfff) ||
+            has_char("\"*/:<>?\\|",c)) { return 0; }
+        if (n+(c>=65536 ? 2u : 1u)>FAT32_NAME_MAX) { return 0; }
+        if (c>=65536) { c-=65536;name[n++]=(uint16_t)(0xd800+(c>>10));c=0xdc00+(c&1023); }
+        name[n++]=(uint16_t)c;
+    }
+    return n && name[n-1]!=' ' && name[n-1]!='.' ? n : 0;
+}
+static enum fs_result install_entry(struct fat32_volume *v,uint32_t parent,uint32_t slot,
+                                     unsigned char raw[32],const uint16_t *name,unsigned length,unsigned pieces)
+{
+    for (unsigned i=pieces;i;--i) {
+        unsigned char part[32]={0};
+        part[0]=(unsigned char)(i|(i==pieces ? 64 : 0));part[11]=15;part[13]=short_checksum(raw);
+        for (unsigned j=0;j<13;++j) {
+            unsigned at=(i-1)*13+j;
+            put16(part+long_positions[j],at<length ? name[at] : at==length ? 0 : 0xffff);
+        }
+        enum fs_result r=put_slot(v,parent,slot++,part);if (r!=FS_OK) { return r; }
+    }
+    return put_slot(v,parent,slot,raw);
+}
+static enum fs_result writable(struct fat32_volume *v)
+{
+    if (!v || !v->ready) { return FS_NOT_READY; }
+    if (v->failed) { return FS_IO; }
+    return v->writable ? FS_OK : FS_READ_ONLY;
+}
+static enum fs_result new_contents(struct fat32_volume *v,const struct fat32_entry *old,
+                                  uint32_t size,uint32_t offset,const unsigned char *input,size_t length,
+                                  uint32_t *start,uint32_t *allocated)
+{
+    uint32_t previous=0,source=old->cluster,at=0;
+    while (at<size) {
+        uint32_t cluster;
+        enum fs_result r=allocate_cluster(v,&cluster);if (r!=FS_OK) { return r; }
+        if (previous) {
+            r=fat_set(v,previous,cluster);if (r!=FS_OK) { return r; }
+        } else { *start=cluster; }
+        ++*allocated;previous=cluster;
+        for (unsigned s=0;s<v->spc && at<size;++s) {
+            unsigned char bytes[512]={0};
+            if (at<old->size) {
+                r=sector(v,cluster_lba(v,source)+s,bytes);if (r!=FS_OK) { return r; }
+                if (old->size-at<512) { memset(bytes+old->size-at,0,512-(old->size-at)); }
+            }
+            uint32_t end=at+(size-at<512 ? size-at : 512);
+            uint32_t first=at>offset ? at : offset;
+            uint32_t last=end<offset+length ? end : offset+(uint32_t)length;
+            if (first<last) { memcpy(bytes+first-at,input+first-offset,last-first); }
+            if (end-at<512) { memset(bytes+end-at,0,512-(end-at)); }
+            r=write_sector(v,cluster_lba(v,cluster)+s,bytes);if (r!=FS_OK) { return r; }
+            at=end;
+        }
+        if (at<old->size && at<size) {
+            r=next_cluster(v,source,&source);if (r!=FS_OK) { return r; }
+        }
+    }
+    return flush(v);
+}
+enum fs_result fat32_replace(struct fat32_volume *v,const char *path,uint32_t size,uint32_t offset,
+                             const void *bytes,size_t length,bool preserve)
+{
+    enum fs_result r=writable(v);if (r!=FS_OK) { return r; }
+    if (!path || *path!='/' || offset>size || length>size-offset || (length && !bytes)) { return FS_BAD_ARGUMENT; }
+    if (size>(uint64_t)FAT_CLUSTERS_PER_FILE*v->spc*512) { return FS_FILE_TOO_LARGE; }
+    struct fat32_entry old={0};
+    r=fat32_lookup(v,path,&old);
+    bool create=r==FS_NOT_FOUND;
+    if (!create && r!=FS_OK) { return r; }
+    if (old.directory) { return FS_IS_DIR; }
+    if (old.readonly) { return FS_READ_ONLY; }
+    unsigned char raw[32]={0};
+    uint16_t long_chars[FAT32_NAME_MAX];
+    unsigned pieces=0,chars=0;
+    uint32_t count=0;
+    if (create) {
+        const char *slash=last_char(path,'/');
+        size_t n=(size_t)(slash-path);
+        if (n>=RAMFS_PATH_MAX) { return FS_PATH_TOO_LONG; }
+        char prefix[RAMFS_PATH_MAX]="/";
+        if (n) { memcpy(prefix,path,n);prefix[n]=0; }
+        struct fat32_entry parent;
+        r=fat32_lookup(v,prefix,&parent);if (r!=FS_OK) { return r; }
+        if (!parent.directory) { return FS_NOT_DIR; }
+        chars=encode_name(slash+1,long_chars);
+        if (!chars) { return FS_INVALID_PATH; }
+        bool long_entry;
+        r=make_alias(v,parent.cluster,slash+1,raw,&long_entry);if (r!=FS_OK) { return r; }
+        pieces=long_entry ? (chars+12)/13 : 0;
+        old.parent=parent.cluster;
+        r=find_slots(v,old.parent,pieces+1,&old.slot);if (r!=FS_OK) { return r; }
+        raw[11]=32;
+        put16(raw+16,33);put16(raw+18,33);put16(raw+24,33);
+    } else {
+        r=checked_chain(v,&old,&count);if (r!=FS_OK) { return r; }
+        unsigned char dir[512];
+        r=sector(v,old.lba,dir);if (r!=FS_OK) { return r; }
+        memcpy(raw,dir+old.offset,32);raw[11]|=32;
+    }
+    struct fat32_entry empty={0};
+    uint32_t start=0,allocated=0;
+    r=new_contents(v,preserve ? &old : &empty,size,offset,bytes,length,&start,&allocated);
+    if (r!=FS_OK) {
+        if (!v->failed && allocated && free_chain(v,start,allocated)!=FS_OK) { v->failed=true; }
+        return r;
+    }
+    put16(raw+20,(uint16_t)(start>>16));put16(raw+26,(uint16_t)start);put32(raw+28,size);
+    r=install_entry(v,old.parent,old.slot,raw,long_chars,chars,pieces);
+    if (r==FS_OK) { r=flush(v); }
+    if (r==FS_OK) { r=free_chain(v,old.cluster,count); }
+    if (r!=FS_OK) { v->failed=true; }
+    return r;
+}
+enum fs_result fat32_unlink(struct fat32_volume *v,const char *path)
+{
+    enum fs_result r=writable(v);if (r!=FS_OK) { return r; }
+    struct fat32_entry entry;
+    r=fat32_lookup(v,path,&entry);if (r!=FS_OK) { return r; }
+    if (entry.directory) { return FS_IS_DIR; }
+    if (entry.readonly) { return FS_READ_ONLY; }
+    uint32_t count;
+    r=checked_chain(v,&entry,&count);if (r!=FS_OK) { return r; }
+    r=put_slot(v,entry.parent,entry.slot,NULL);
+    for (unsigned i=1;r==FS_OK && i<=entry.long_slots;++i) { r=put_slot(v,entry.parent,entry.slot-i,NULL); }
+    if (r==FS_OK) { r=flush(v); }
+    if (r==FS_OK) { r=free_chain(v,entry.cluster,count); }
+    if (r!=FS_OK) { v->failed=true; }
+    return r;
 }

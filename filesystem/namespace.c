@@ -1,0 +1,318 @@
+#include "namespace.h"
+#include "arm_platform.h"
+#include "console.h"
+#include "cpu.h"
+#include "framebuffer.h"
+#include "heap.h"
+#include "kfile.h"
+#include "memory.h"
+#include "smp.h"
+#include "tcp.h"
+#include "user_abi.h"
+#include <string.h>
+
+static const char *board_name;
+static struct block_device virtio;
+static const char *const devices[]={"null","zero","random","tty","console","fb0","vda"};
+enum { NULL_DEVICE,ZERO_DEVICE,RANDOM_DEVICE,TTY_DEVICE,CONSOLE_DEVICE,FB_DEVICE,VDA_DEVICE };
+static const char *const proc_files[]={"uptime","meminfo","cpuinfo","mounts","processes","processes-long","net"};
+enum { UPTIME,MEMINFO,CPUINFO,MOUNTS,PROCESSES,PROCESSES_LONG,NET,TCP,PID_DIR,STATUS,MAPS };
+
+static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
+static bool dev_path(const char *path) { return path[1]=='d'; }
+static int find(const char *name,const char *const *options,unsigned count)
+{
+    for (unsigned i=0;i<count;++i) { if (same(name,options[i])) { return (int)i; } }
+    return -1;
+}
+static int proc_path(const char *path,uint64_t *pid)
+{
+    if (same(path,"net/tcp")) { return TCP; }
+    int index=find(path,proc_files,sizeof(proc_files)/sizeof(*proc_files));
+    if (index>=0) { return index; }
+    if (*path<'1' || *path>'9') { return -1; }
+    uint64_t id=0;
+    while (*path>='0' && *path<='9') {
+        unsigned digit=(unsigned)(*path++-'0');
+        if (id>(UINT64_MAX-digit)/10) { return -1; }
+        id=id*10+digit;
+    }
+    if (!process_proc_pid(id)) { return -1; }
+    *pid=id;
+    if (!*path) { return PID_DIR; }
+    if (same(path,"/status")) { return STATUS; }
+    return same(path,"/maps") ? MAPS : -1;
+}
+static enum fs_result lookup(const char *path,struct vfs_virtual_node *node)
+{
+    bool dev=dev_path(path);
+    unsigned prefix=dev ? 4 : 5;
+    *node=(struct vfs_virtual_node){.kind=VFS_DIRECTORY,.readonly=true};
+    if (!path[prefix]) { return FS_OK; }
+    const char *name=path+prefix+1;
+    uint64_t pid;
+    if (!dev) {
+        int index=proc_path(name,&pid);
+        if (index<0) { return FS_NOT_FOUND; }
+        if (index!=NET && index!=PID_DIR) { node->kind=VFS_SNAPSHOT_FILE; }
+        return FS_OK;
+    }
+    int index=find(name,devices,sizeof(devices)/sizeof(*devices));
+    if (index<0) { return FS_NOT_FOUND; }
+    node->kind=index>=FB_DEVICE ? VFS_SEEK_DEVICE : VFS_STREAM_DEVICE;
+    node->readonly=index==RANDOM_DEVICE || index==VDA_DEVICE;
+    node->block=index==VDA_DEVICE;
+    if (index==FB_DEVICE) {
+        struct fb_mode mode;
+        if (framebuffer_device_mode(&mode) && mode.size<=UINT32_MAX) { node->bytes=mode.size; }
+    }
+    if (index==VDA_DEVICE && virtio.read) {
+        node->bytes=virtio.sectors>UINT32_MAX/512 ? UINT32_MAX : virtio.sectors*512;
+    }
+    return FS_OK;
+}
+static enum fs_result list(const char *path,ramfs_emit emit,void *context)
+{
+    struct vfs_virtual_node node;
+    enum fs_result r=lookup(path,&node);if (r!=FS_OK) { return r; }
+    if (node.kind!=VFS_DIRECTORY) {
+        const char *leaf=path;
+        for (const char *p=path;*p;++p) { if (*p=='/') { leaf=p+1; } }
+        emit(leaf,false,(size_t)node.bytes,context);
+    } else if (dev_path(path)) {
+        for (unsigned i=0;i<sizeof(devices)/sizeof(*devices);++i) { emit(devices[i],false,0,context); }
+    } else if (!path[5]) {
+        for (unsigned i=0;i<sizeof(proc_files)/sizeof(*proc_files);++i) { emit(proc_files[i],i==NET,0,context); }
+        process_proc_list(emit,context);
+    } else if (same(path+6,"net")) { emit("tcp",false,0,context); }
+    else { emit("status",false,0,context);emit("maps",false,0,context); }
+    return FS_OK;
+}
+static void write_text(struct proc_output *out,const char *text,size_t n)
+{
+    out->total+=n;
+    if (n<=out->skip) { out->skip-=n;return; }
+    text+=out->skip;n-=out->skip;out->skip=0;
+    if (n>out->capacity-out->used) { n=out->capacity-out->used; }
+    if (n) { memcpy(out->data+out->used,text,n);out->used+=n; }
+}
+void proc_text(struct proc_output *out,const char *text)
+{
+    size_t n=0;while (text[n]) { ++n; }write_text(out,text,n);
+}
+void proc_number(struct proc_output *out,uint64_t value,unsigned base,unsigned width)
+{
+    char digits[32];unsigned i=sizeof(digits);
+    do { digits[--i]="0123456789abcdef"[value%base];value/=base; } while (value);
+    while (sizeof(digits)-i<width) { digits[--i]='0'; }
+    write_text(out,digits+i,sizeof(digits)-i);
+}
+static void metric(struct proc_output *out,const char *name,uint64_t value,const char *unit)
+{ proc_text(out,name);proc_number(out,value,10,0);proc_text(out,unit); }
+static void omit_newlines(struct proc_output *out,const char *name)
+{
+    for (;*name;++name) { char c=*name;write_text(out,c>=32 && c<127 ? &c : "?",1); }
+}
+static void mount_line(struct proc_output *out,const char *path,const char *source,const char *type)
+{
+    struct vfs_volume_info info;
+    if (vfs_volume_info(path,&info)!=FS_OK) { return; }
+    proc_text(out,source);proc_text(out," ");proc_text(out,path);proc_text(out," ");proc_text(out,type);
+    proc_text(out,info.flags&VFS_READONLY ? " ro" : " rw");
+    proc_text(out,",version=");proc_number(out,info.version,10,0);
+    proc_text(out,",max_file_bytes=");proc_number(out,info.max_write_bytes,10,0);
+    proc_text(out,",used_nodes=");proc_number(out,info.used,10,0);
+    proc_text(out,",max_nodes=");proc_number(out,info.nodes,10,0);
+    proc_text(out," 0 0\n");
+}
+struct tcp_output { struct proc_output *out;unsigned row; };
+static void socket_line(const unsigned char local[4],uint16_t port,const unsigned char peer[4],
+                        uint16_t remote,unsigned state,void *context)
+{
+    struct tcp_output *line=context;struct proc_output *out=line->out;
+    proc_text(out," ");proc_number(out,line->row++,10,0);proc_text(out,": ");
+    for (unsigned i=4;i;--i) { proc_number(out,local[i-1],16,2); }
+    proc_text(out,":");proc_number(out,port,16,4);proc_text(out," ");
+    for (unsigned i=4;i;--i) { proc_number(out,peer[i-1],16,2); }
+    proc_text(out,":");proc_number(out,remote,16,4);proc_text(out," ");proc_number(out,state,16,2);proc_text(out,"\n");
+}
+static enum fs_result generate(const char *path,struct proc_output *out)
+{
+    uint64_t pid=0;
+    switch (proc_path(path+6,&pid)) {
+    case UPTIME: {
+        uint64_t ticks=cpu_uptime_ticks(),hz=timer_frequency();
+        if (!hz) { return FS_NOT_READY; }
+        proc_number(out,ticks/hz,10,0);proc_text(out,".");
+        proc_number(out,ticks%hz*100/hz,10,2);proc_text(out," 0.00\n");
+        break;
+    }
+    case MEMINFO: {
+        struct page_stats p=pages_stats();
+        metric(out,"MemTotal: ",p.ram_bytes/1024," kB\n");
+        metric(out,"MemFree: ",(uint64_t)p.free_pages*4," kB\n");
+        metric(out,"MemAvailable: ",(uint64_t)p.free_pages*4," kB\n");
+        break;
+    }
+    case CPUINFO: {
+        struct smp_worker_counts workers=smp_count_workers();
+        metric(out,"processor\t: ",0,"\n");
+        proc_text(out,"architecture\t: aarch64\nboard\t\t: ");omit_newlines(out,board_name);proc_text(out,"\n");
+        metric(out,"online CPUs\t: ",1+workers.ready,"\n");
+        break;
+    }
+    case MOUNTS:
+        mount_line(out,"/","ramfs","ramfs");
+        if (vfs_boot_mounted()) { mount_line(out,"/boot","boot","vfat"); }
+        if (vfs_data_mounted()) { mount_line(out,"/data","data","ouros"); }
+        proc_text(out,"proc /proc proc ro 0 0\ndev /dev devfs rw 0 0\n");break;
+    case PROCESSES: process_proc_table(false,out);break;
+    case PROCESSES_LONG: process_proc_table(true,out);break;
+    case TCP: {
+        struct tcp_output rows={out,0};
+        proc_text(out," sl local_address rem_address st\n");tcp_visit(socket_line,&rows);break;
+    }
+    case STATUS: return process_proc_write(pid,false,out) ? FS_OK : FS_NOT_FOUND;
+    case MAPS: return process_proc_write(pid,true,out) ? FS_OK : FS_NOT_FOUND;
+    case NET:case PID_DIR:return FS_IS_DIR;
+    default:return FS_NOT_FOUND;
+    }
+    return FS_OK;
+}
+static enum fs_result snapshot(const char *path,void **data,uint32_t *length)
+{
+    *data=NULL;*length=0;
+    struct proc_output measure={0};
+    enum fs_result r=generate(path,&measure);
+    if (r!=FS_OK) { return r; }
+    if (measure.total>1024*1024) { return FS_FILE_TOO_LARGE; }
+    char *buffer=measure.total ? kvmalloc(measure.total) : NULL;
+    if (!buffer && measure.total) { return FS_NO_MEMORY; }
+    struct proc_output out={.data=buffer,.capacity=measure.total};
+    r=generate(path,&out);
+    if (r!=FS_OK || out.total>measure.total) { kfree(buffer);return r==FS_OK ? FS_AGAIN : r; }
+    *data=buffer;*length=(uint32_t)out.used;
+    return FS_OK;
+}
+static enum fs_result open_node(const char *path,uint64_t owner,unsigned access)
+{
+    if (dev_path(path)) {
+        int index=find(path+5,devices,sizeof(devices)/sizeof(*devices));
+        if (index==TTY_DEVICE || index==CONSOLE_DEVICE) {
+            if (index==CONSOLE_DEVICE && (access&KFILE_READ)) { return FS_NOT_TTY; }
+            if (!process_tty_write(owner)) { return FS_NOT_TTY; }
+        }
+        if (index==FB_DEVICE) {
+            struct fb_mode mode;
+            if (!framebuffer_device_mode(&mode) || mode.size>UINT32_MAX) { return FS_NOT_READY; }
+        }
+        if (index==VDA_DEVICE) {
+            if (!virtio.read) { return FS_NOT_READY; }
+            if (!process_proc_access(owner,UOS_POLICY_ALL)) { return FS_ACCESS; }
+        }
+    } else {
+        uint64_t pid=0;
+        int index=proc_path(path+6,&pid);
+        if ((index==TCP && !process_proc_access(owner,UOS_ALLOW_NETWORK)) ||
+            (index==MAPS && !process_proc_maps_access(owner,pid))) { return FS_ACCESS; }
+    }
+    return FS_OK;
+}
+static enum fs_result block_read_bytes(uint64_t offset,void *buffer,size_t capacity,size_t *count)
+{
+    if (!virtio.read) { return FS_NOT_READY; }
+    uint64_t size=virtio.sectors>UINT32_MAX/512 ? UINT32_MAX : virtio.sectors*512;
+    if (offset>=size) { return FS_OK; }
+    if (capacity>size-offset) { capacity=(size_t)(size-offset); }
+    while (*count<capacity) {
+        unsigned char sector[512];unsigned start=(unsigned)(offset%512);
+        enum block_result r=block_read(&virtio,offset/512,sector);
+        if (r!=BLOCK_OK) { return FS_IO; }
+        size_t n=512-start;if (n>capacity-*count) { n=capacity-*count; }
+        memcpy((unsigned char *)buffer+*count,sector+start,n);
+        *count+=n;offset+=n;
+    }
+    return FS_OK;
+}
+static enum fs_result framebuffer_io(uint64_t offset,void *buffer,size_t capacity,size_t *count,bool write)
+{
+    struct fb_mode mode;
+    if (!framebuffer_device_mode(&mode)) { return FS_NOT_READY; }
+    if (offset>=mode.size) { return FS_OK; }
+    if (capacity>mode.size-offset) { capacity=(size_t)(mode.size-offset); }
+    volatile unsigned char *pixels=(volatile unsigned char *)(uintptr_t)(mode.base+offset);
+    unsigned char *data=buffer;
+    for (size_t i=0;i<capacity;++i) { if (write) { pixels[i]=data[i]; } else { data[i]=pixels[i]; } }
+    *count=capacity;return FS_OK;
+}
+static enum fs_result read_node(const char *path,uint64_t owner,uint64_t offset,void *buffer,size_t capacity,size_t *count)
+{
+    *count=0;
+    struct vfs_virtual_node node;
+    enum fs_result r=lookup(path,&node);
+    if (r!=FS_OK) { return r; }
+    if (node.kind==VFS_DIRECTORY) { return FS_IS_DIR; }
+    if (node.kind==VFS_SNAPSHOT_FILE) {
+        struct proc_output out={.data=buffer,.capacity=capacity,.skip=(size_t)offset};
+        r=generate(path,&out);*count=out.used;return r;
+    }
+    switch (find(path+5,devices,sizeof(devices)/sizeof(*devices))) {
+    case NULL_DEVICE:return FS_OK;
+    case ZERO_DEVICE:memset(buffer,0,capacity);break;
+    case RANDOM_DEVICE:if (!process_random(buffer,capacity)) { return FS_NOT_READY; }break;
+    case TTY_DEVICE:return process_tty_read(owner,buffer,capacity,count);
+    case FB_DEVICE:return framebuffer_io(offset,buffer,capacity,count,false);
+    case VDA_DEVICE:return block_read_bytes(offset,buffer,capacity,count);
+    default:return FS_NOT_TTY;
+    }
+    *count=capacity;return FS_OK;
+}
+static enum fs_result write_node(const char *path,uint64_t owner,uint64_t offset,const void *data,size_t bytes,size_t *count)
+{
+    *count=0;
+    if (!dev_path(path)) { return FS_READ_ONLY; }
+    switch (find(path+5,devices,sizeof(devices)/sizeof(*devices))) {
+    case NULL_DEVICE:case ZERO_DEVICE:break;
+    case FB_DEVICE:return framebuffer_io(offset,(void *)data,bytes,count,true);
+    case TTY_DEVICE:case CONSOLE_DEVICE:
+        if (!process_tty_write(owner)) { return FS_NOT_TTY; }
+        for (size_t i=0;i<bytes;++i) {
+            unsigned char c=((const unsigned char *)data)[i];
+            console_putc((c>=32 && c<127) || c=='\r' || c=='\n' || c=='\t' ? (char)c : '.');
+        }
+        break;
+    default:return FS_READ_ONLY;
+    }
+    *count=bytes;return FS_OK;
+}
+static enum fs_result ioctl_node(const char *path,uint64_t owner,unsigned request,void *data,size_t bytes)
+{
+    if (!dev_path(path)) { return FS_NOT_TTY; }
+    int index=find(path+5,devices,sizeof(devices)/sizeof(*devices));
+    if ((index==TTY_DEVICE || index==CONSOLE_DEVICE) && request==UOS_IOCTL_TTY_SIZE && bytes==sizeof(struct uos_tty_size)) {
+        if (!process_tty_write(owner)) { return FS_NOT_TTY; }
+        unsigned columns=80,rows=24;(void)framebuffer_console_size(&columns,&rows);
+        *(struct uos_tty_size *)data=(struct uos_tty_size){columns,rows};return FS_OK;
+    }
+    if (index==FB_DEVICE && request==UOS_IOCTL_FB_MODE && bytes==sizeof(struct uos_fb_mode)) {
+        struct fb_mode mode;if (!framebuffer_device_mode(&mode)) { return FS_NOT_READY; }
+        *(struct uos_fb_mode *)data=(struct uos_fb_mode){mode.width,mode.height,mode.stride,mode.format,mode.size};
+        return FS_OK;
+    }
+    if (index==VDA_DEVICE && request==UOS_IOCTL_BLOCK_BYTES && bytes==sizeof(uint64_t) && virtio.read) {
+        *(uint64_t *)data=virtio.sectors*512;return FS_OK;
+    }
+    return FS_NOT_TTY;
+}
+static unsigned ready(const char *path,uint64_t owner,unsigned access)
+{
+    unsigned rights=(access&KFILE_READ ? UOS_EVENT_READ : 0)|(access&KFILE_WRITE ? UOS_EVENT_WRITE : 0);
+    if (same(path,"/dev/tty")) { return rights&process_tty_ready(owner); }
+    return rights;
+}
+void namespace_virtio(const struct block_device *device) { if (device) { virtio=*device; } }
+void namespace_init(const char *board)
+{
+    static const struct vfs_virtual_ops handlers={lookup,list,open_node,snapshot,read_node,write_node,ioctl_node,ready};
+    board_name=board;vfs_register_virtual(&handlers);
+}
