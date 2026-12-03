@@ -40,6 +40,7 @@ bool page_free(uint64_t physical)
     assert(claimed[page]);claimed[page]=false;--live;return true;
 }
 void mmu_invalidate_asid(uint8_t tag) { assert(tag);++invalidations; }
+void mmu_clean_user_code(uint64_t physical) { assert(physical); }
 enum fs_result kfile_stat(uint64_t owner,uint64_t handle,struct kfile_status *info)
 {
     if (owner!=1 || handle!=1) { return FS_BAD_HANDLE; }

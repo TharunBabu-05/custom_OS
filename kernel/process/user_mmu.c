@@ -19,6 +19,8 @@ static bool user_page(uint64_t va)
 {
     return aligned(va) && (image_page(va) ||
         (va>=USER_STACK_LIMIT && va<USER_STACK_TOP) ||
+        (va>=USER_STACK_ASLR_BASE && va-USER_STACK_ASLR_BASE<(USER_ASLR_SLOTS+USER_STACK_PAGES)*PAGE) ||
+        (va>=USER_HEAP_ASLR_BASE && va-USER_HEAP_ASLR_BASE<(USER_ASLR_SLOTS+USER_HEAP_PAGES)*PAGE) ||
         (va>=USER_HEAP_BASE && va-USER_HEAP_BASE<USER_HEAP_PAGES*PAGE) || user_vm_address(va));
 }
 static bool allows(uint64_t va,enum user_page_kind kind)

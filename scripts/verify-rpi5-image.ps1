@@ -131,7 +131,7 @@ try {
         (U16 $directory 20) -eq 0 -and (U16 $directory 26) -eq 0 -and (U32 $directory 28) -eq 0) 'Invalid root volume label'
     $manifestFiles=@{}
     foreach ($record in $expected.files) {
-        Require ($record.name -cmatch '^[A-Z0-9_]{1,8}\.[A-Z0-9_]{1,3}$' -and !$manifestFiles.ContainsKey($record.name) -and
+        Require ($record.name -cmatch '^[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$' -and !$manifestFiles.ContainsKey($record.name) -and
             $record.bytes -gt 0 -and $record.bytes -le [long]$total*512) 'Invalid/duplicate file manifest record'
         $manifestFiles[$record.name]=$record
     }
@@ -147,7 +147,7 @@ try {
         $base=[Text.Encoding]::ASCII.GetString($directory,$at,8).TrimEnd(' ')
         $extension=[Text.Encoding]::ASCII.GetString($directory,$at+8,3).TrimEnd(' ')
         $name=$base+'.'+$extension
-        Require ($name -cmatch '^[A-Z0-9_]{1,8}\.[A-Z0-9_]{1,3}$' -and
+        Require ($name -cmatch '^[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$' -and
             [Text.Encoding]::ASCII.GetString($directory,$at,11) -ceq ($base.PadRight(8)+$extension.PadRight(3)) -and
             $found.Add($name) -and $manifestFiles.ContainsKey($name)) 'Invalid/duplicate/unexpected root file'
         $bytes=U32 $directory ($at+28)
@@ -200,7 +200,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Independent FAT extraction failed' }
 $actual=@(Get-ChildItem -LiteralPath (Join-Path $work 'files') -File)
 Require ($actual.Count -eq $expected.files.Count) 'Unexpected FAT file count'
 foreach ($file in $expected.files) {
-    Require ($file.name -cmatch '^[A-Z0-9_]{1,8}\.[A-Z0-9_]{1,3}$') 'Invalid manifest name'
+    Require ($file.name -cmatch '^[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$') 'Invalid manifest name'
     $entry=Join-Path $work "files/$($file.name)"
     Require ((Get-Item -LiteralPath $entry).Length -eq $file.bytes -and
         (Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash -eq $file.sha256) "File mismatch: $($file.name)"

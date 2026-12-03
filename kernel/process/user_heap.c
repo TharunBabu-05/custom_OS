@@ -1,8 +1,9 @@
 #include "user_heap.h"
 #define PAGE 4096ULL
 #define INTERIOR 255
-static bool heap_page(uint64_t va)
-{ return va>=USER_HEAP_BASE && va-USER_HEAP_BASE<USER_HEAP_PAGES*PAGE && !(va&(PAGE-1)); }
+static uint64_t heap_base(const struct user_heap *h) { return h->base ? h->base : USER_HEAP_BASE; }
+static bool heap_page(const struct user_heap *h,uint64_t va)
+{ return va>=heap_base(h) && va-heap_base(h)<USER_HEAP_PAGES*PAGE && !(va&(PAGE-1)); }
 static bool valid(const struct user_heap *h,const struct user_mapping *maps,unsigned count)
 {
     if (h->failed || count>USER_MAPPING_LIMIT || h->live>USER_HEAP_PAGES || h->peak<h->live || h->peak>USER_HEAP_PAGES) { return false; }
@@ -19,8 +20,8 @@ static bool valid(const struct user_heap *h,const struct user_mapping *maps,unsi
         for (unsigned j=0;j<i;++j) {
             if (maps[i].physical==maps[j].physical || maps[i].virtual_address==maps[j].virtual_address) { return false; }
         }
-        uint64_t va=maps[i].virtual_address;if (!heap_page(va)) { continue; }
-        unsigned slot=(unsigned)((va-USER_HEAP_BASE)/PAGE);
+        uint64_t va=maps[i].virtual_address;if (!heap_page(h,va)) { continue; }
+        unsigned slot=(unsigned)((va-heap_base(h))/PAGE);
         if (!h->runs[slot] || seen[slot] || (maps[i].kind!=USER_PAGE_RW && maps[i].kind!=USER_PAGE_COW)) {
             return false;
         }
@@ -63,7 +64,7 @@ static enum user_heap_result append_pages(struct user_heap *h,struct user_mappin
         if (!ops->allocate(ops->context,&physical)) {
             return rollback(h,maps,count,next+*count,made,ops,USER_HEAP_NO_MEMORY);
         }
-        next[*count+made]=(struct user_mapping){USER_HEAP_BASE+(first+made)*PAGE,physical,USER_PAGE_RW};
+        next[*count+made]=(struct user_mapping){heap_base(h)+(first+made)*PAGE,physical,USER_PAGE_RW};
     }
     if (!ops->publish(ops->context,next,*count+pages)) {
         return rollback(h,maps,count,next+*count,pages,ops,USER_HEAP_MAP_FAILED);
@@ -91,12 +92,12 @@ enum user_heap_result user_heap_allocate(struct user_heap *h,struct user_mapping
     h->runs[first]=(unsigned char)pages;
     for (unsigned i=1;i<pages;++i) { h->runs[first+i]=INTERIOR; }
     ++h->allocations;
-    *address=USER_HEAP_BASE+first*PAGE;return USER_HEAP_OK;
+    *address=heap_base(h)+first*PAGE;return USER_HEAP_OK;
 }
 static enum user_heap_result trim_run(struct user_heap *h,struct user_mapping *maps,unsigned *count,
     unsigned first,unsigned old_pages,unsigned pages,const struct user_heap_ops *ops)
 {
-    uint64_t start=USER_HEAP_BASE+(first+pages)*PAGE;
+    uint64_t start=heap_base(h)+(first+pages)*PAGE;
     unsigned released=old_pages-pages;
     struct user_mapping next[USER_MAPPING_LIMIT],removed[USER_HEAP_PAGES];unsigned kept=0,n=0;
     for (unsigned i=0;i<*count;++i) {
@@ -117,20 +118,20 @@ static enum user_heap_result trim_run(struct user_heap *h,struct user_mapping *m
 enum user_heap_result user_heap_free(struct user_heap *h,struct user_mapping *maps,unsigned *count,
     uint64_t address,const struct user_heap_ops *ops)
 {
-    if (!h || !maps || !count || !ops_valid(ops) || !heap_page(address)) { return USER_HEAP_ARGUMENT; }
+    if (!h || !maps || !count || !ops_valid(ops) || !heap_page(h,address)) { return USER_HEAP_ARGUMENT; }
     if (!valid(h,maps,*count)) { h->failed=true;return USER_HEAP_CORRUPT; }
-    unsigned first=(unsigned)((address-USER_HEAP_BASE)/PAGE),pages=h->runs[first];
+    unsigned first=(unsigned)((address-heap_base(h))/PAGE),pages=h->runs[first];
     if (!pages || pages==INTERIOR || h->free_calls==UINT64_MAX) { return USER_HEAP_ARGUMENT; }
     return trim_run(h,maps,count,first,pages,0,ops);
 }
 enum user_heap_result user_heap_resize(struct user_heap *h,struct user_mapping *maps,unsigned *count,
     uint64_t address,unsigned pages,const struct user_heap_ops *ops)
 {
-    if (!h || !maps || !count || !ops_valid(ops) || !heap_page(address) || !pages || pages>USER_HEAP_PAGES) {
+    if (!h || !maps || !count || !ops_valid(ops) || !heap_page(h,address) || !pages || pages>USER_HEAP_PAGES) {
         return USER_HEAP_ARGUMENT;
     }
     if (!valid(h,maps,*count)) { h->failed=true;return USER_HEAP_CORRUPT; }
-    unsigned first=(unsigned)((address-USER_HEAP_BASE)/PAGE),old_pages=h->runs[first];
+    unsigned first=(unsigned)((address-heap_base(h))/PAGE),old_pages=h->runs[first];
     if (!old_pages || old_pages==INTERIOR) { return USER_HEAP_ARGUMENT; }
     if (pages==old_pages) { return USER_HEAP_OK; }
     if (pages<old_pages) { return trim_run(h,maps,count,first,old_pages,pages,ops); }

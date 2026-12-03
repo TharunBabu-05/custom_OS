@@ -2,6 +2,7 @@
 #include "libc.h"
 #include "user.h"
 #include "allocator.h"
+#include <limits.h>
 
 /* ---- string.h ---- */
 void *memmove(void *destination,const void *source,size_t count)
@@ -181,6 +182,7 @@ char *getenv(const char *name)
 { return uos_getenv(name,environment_value,sizeof(environment_value))<0 ? NULL : environment_value; }
 void exit(int code)
 {
+    if (fflush(NULL) && !code) { code=1; }
     (void)uos_call2(UOS_SYS_EXIT,(uint64_t)(unsigned)code,0);
     for (;;) { }
 }
@@ -369,14 +371,20 @@ int puts(const char *s)
 int putchar(int c) { char ch=(char)c;return uos_write(&ch,1)<0 ? -1 : (unsigned char)ch; }
 
 struct uos_file {
+    struct uos_file *next;
     uint64_t handle;
     unsigned at,end;
-    bool writable,eof,error;
+    bool readable,writable,output,numbered,eof,error;
     unsigned char buffer[512];
 };
+static FILE regular_input={.readable=true,.numbered=true};
+static FILE regular_output={.handle=1,.writable=true,.numbered=true};
+static FILE regular_error={.handle=2,.writable=true,.numbered=true};
+FILE *const stdin=&regular_input,*const stdout=&regular_output,*const stderr=&regular_error;
+static FILE *open_streams;
 FILE *fopen(const char *path,const char *mode)
 {
-    if (!path || !mode || !mode[0] || (mode[1] && (mode[1]!='b' || mode[2]))) { return NULL; }
+    if (!path || !mode || !mode[0]) { return NULL; }
     unsigned flags;
     switch (mode[0]) {
     case 'r': flags=UOS_READ;break;
@@ -384,23 +392,89 @@ FILE *fopen(const char *path,const char *mode)
     case 'a': flags=UOS_WRITE|UOS_CREATE|UOS_APPEND;break;
     default: return NULL;
     }
+    bool binary=false,update=false;
+    for (const char *s=mode+1;*s;++s) {
+        if (*s=='b' && !binary) { binary=true; }
+        else if (*s=='+' && !update) { update=true;flags|=UOS_READ|UOS_WRITE; }
+        else { return NULL; }
+    }
     FILE *file=calloc(1,sizeof(*file));
     if (!file) { return NULL; }
     int64_t handle=uos_open(path,flags|UOS_CLOEXEC);
     if (handle<0) { free(file);return NULL; }
-    file->handle=(uint64_t)handle;file->writable=(flags&UOS_WRITE)!=0;return file;
+    file->handle=(uint64_t)handle;
+    file->readable=(flags&UOS_READ)!=0;file->writable=(flags&UOS_WRITE)!=0;
+    if ((flags&UOS_APPEND) && !update && uos_seek(file->handle,0,UOS_SEEK_END)<0) {
+        (void)uos_close(file->handle);free(file);return NULL;
+    }
+    file->next=open_streams;open_streams=file;
+    return file;
+}
+static int64_t stream_seek(FILE *file,int64_t offset,unsigned whence)
+{
+    return file->numbered ? uos_nfd_seek((unsigned)file->handle,offset,whence) :
+        uos_seek(file->handle,offset,whence);
+}
+int fflush(FILE *file)
+{
+    if (!file) {
+        int result=0;
+        for (FILE *row=open_streams;row;row=row->next) {
+            if (row->output && fflush(row)) { result=EOF; }
+        }
+        return result;
+    }
+    if (file->output) {
+        while (file->at<file->end) {
+            size_t bytes=file->end-file->at;
+            int64_t n=uos_write_file(file->handle,file->buffer+file->at,bytes);
+            if (n<=0) { file->error=true;return EOF; }
+            file->at+=(unsigned)n;
+        }
+    } else if (file->at<file->end && stream_seek(file,-(int64_t)(file->end-file->at),SEEK_CUR)<0) {
+        file->error=true;return EOF;
+    }
+    file->at=file->end=0;return 0;
+}
+int fseek(FILE *file,long offset,int whence)
+{
+    if (whence<SEEK_SET || whence>SEEK_END) { return EOF; }
+    if (file->output && fflush(file)) { return EOF; }
+    if (!file->output && whence==SEEK_CUR) {
+        unsigned pending=file->end-file->at;
+        if (offset<LONG_MIN+(long)pending) { return EOF; }
+        offset-=pending;
+    }
+    if (stream_seek(file,offset,(unsigned)whence)<0) { file->error=true;return EOF; }
+    file->at=file->end=0;file->eof=false;return 0;
+}
+long ftell(FILE *file)
+{
+    int64_t physical=stream_seek(file,0,SEEK_CUR);
+    if (physical<0) { file->error=true;return -1; }
+    long pending=(long)(file->end-file->at);
+    return (long)physical+(file->output ? pending : -pending);
 }
 int fclose(FILE *file)
 {
-    int result=uos_close(file->handle) ? -1 : 0;
-    free(file);return result;
+    int result=file->output ? fflush(file) : 0;
+    int64_t close=file->numbered ? uos_nfd_close((unsigned)file->handle) : uos_close(file->handle);
+    if (!file->numbered) {
+        FILE **link=&open_streams;
+        while (*link!=file) { link=&(*link)->next; }
+        *link=file->next;free(file);
+    }
+    return result || close ? EOF : 0;
 }
 static bool stream_ready(FILE *file)
 {
-    if (file->writable) { file->error=true;return false; }
+    if (!file->readable) { file->error=true;return false; }
+    if (file->output && fflush(file)) { return false; }
+    file->output=false;
     if (file->at<file->end) { return true; }
     if (file->eof) { return false; }
-    int64_t n=uos_read(file->handle,file->buffer,sizeof(file->buffer));
+    int64_t n=file->numbered ? uos_nfd_read((unsigned)file->handle,file->buffer,sizeof(file->buffer)) :
+        uos_read(file->handle,file->buffer,sizeof(file->buffer));
     if (n<0) { file->error=true;return false; }
     if (!n) { file->eof=true;return false; }
     file->at=0;file->end=(unsigned)n;return true;
@@ -422,15 +496,49 @@ size_t fwrite(const void *buffer,size_t size,size_t count,FILE *file)
 {
     if (!size || !count) { return 0; }
     if (!file->writable || count>SIZE_MAX/size) { file->error=true;return 0; }
+    if (!file->numbered && !file->output && fflush(file)) { return 0; }
+    file->output=!file->numbered;
     size_t wanted=size*count,done=0;
     while (done<wanted) {
         size_t n=wanted-done;
-        if (n>512) { n=512; }
-        int64_t written=uos_write_file(file->handle,(const unsigned char *)buffer+done,n);
-        if (written>0) { done+=(size_t)written; }
-        if (written!=(int64_t)n) { file->error=true;break; }
+        if (file->numbered) {
+            if (n>sizeof(file->buffer)) { n=sizeof(file->buffer); }
+            int64_t written=uos_nfd_write((unsigned)file->handle,(const unsigned char *)buffer+done,n);
+            if (written<=0) { file->error=true;break; }
+            done+=(size_t)written;
+        } else {
+            size_t room=sizeof(file->buffer)-file->end;
+            if (n>room) { n=room; }
+            memcpy(file->buffer+file->end,(const unsigned char *)buffer+done,n);
+            file->end+=(unsigned)n;done+=n;
+            if (file->end==sizeof(file->buffer) && fflush(file)) { break; }
+        }
     }
     return done/size;
+}
+int vfprintf(FILE *file,const char *format_text,va_list args)
+{
+    char local[256];
+    va_list copy;
+    va_copy(copy,args);
+    int size=vsnprintf(local,sizeof(local),format_text,copy);
+    va_end(copy);
+    if (size<0) { return EOF; }
+    char *text=local;
+    if ((unsigned)size>=sizeof(local)) {
+        text=malloc((size_t)size+1);
+        if (!text) { return EOF; }
+        (void)vsnprintf(text,(size_t)size+1,format_text,args);
+    }
+    size_t done=fwrite(text,1,(size_t)size,file);
+    if (text!=local) { free(text); }
+    return done==(size_t)size ? size : EOF;
+}
+int fprintf(FILE *file,const char *format_text,...)
+{
+    va_list args;va_start(args,format_text);
+    int n=vfprintf(file,format_text,args);
+    va_end(args);return n;
 }
 char *fgets(char *buffer,int capacity,FILE *file)
 {

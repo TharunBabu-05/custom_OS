@@ -2,7 +2,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include "elf_app.h"
-static unsigned char bytes[APP_ELF_MAX_BYTES],seed[APP_ELF_MAX_BYTES];
+static unsigned char bytes[65536],seed[65536];
 static void p16(unsigned char *p,uint16_t n) { p[0]=(unsigned char)n;p[1]=(unsigned char)(n>>8); }
 static void p32(unsigned char *p,uint32_t n) { for (unsigned i=0;i<4;++i) { p[i]=(unsigned char)(n>>(8*i)); } }
 static void p64(unsigned char *p,uint64_t n) { p32(p,(uint32_t)n);p32(p+4,(uint32_t)(n>>32)); }
@@ -51,9 +51,9 @@ static void cases(void)
     p64(bytes+64+40,511);reject(1024);
     memcpy(bytes,seed,sizeof(bytes));p64(bytes+64+16,APP_VA_BASE-4096);reject(1024);
     p64(bytes+64+16,UINT64_MAX-4095);reject(1024);p64(bytes+64+16,APP_VA_BASE+1);reject(1024);
-    p64(bytes+64+16,APP_VA_BASE+APP_IMAGE_PAGES*4096ULL);reject(1024);
+    p64(bytes+64+16,APP_VA_BASE+APP_LEGACY_IMAGE_PAGES*4096ULL);reject(1024);
     memcpy(bytes,seed,sizeof(bytes));p64(bytes+64+40,UINT64_MAX);reject(1024);
-    p64(bytes+64+40,APP_IMAGE_PAGES*4096ULL+1);reject(1024);
+    p64(bytes+64+40,APP_LEGACY_IMAGE_PAGES*4096ULL+1);reject(1024);
     memcpy(bytes,seed,sizeof(bytes));p64(bytes+64+8,UINT64_MAX);reject(1024);
     p64(bytes+64+8,513);reject(1024);p64(bytes+64+8,0);p64(bytes+64+32,UINT64_MAX);reject(1024);
     memcpy(bytes,seed,sizeof(bytes));p64(bytes+64+48,3);reject(1024);p64(bytes+64+48,8192);reject(1024);
@@ -68,8 +68,8 @@ static void cases(void)
     /* Section metadata may be absent or irrelevant: only program headers load. */
     p64(bytes+40,UINT64_MAX);p16(bytes+58,65535);p16(bytes+60,65535);
     assert(app_elf_plan(bytes,1024,&p)==APP_ELF_OK);
-    memcpy(bytes,seed,sizeof(bytes));p16(bytes+56,1);ph(0,1,5,0,APP_VA_BASE,512,APP_IMAGE_PAGES*4096,4096);
-    assert(app_elf_plan(bytes,1024,&p)==APP_ELF_OK && p.end==APP_VA_BASE+APP_IMAGE_PAGES*4096ULL);
+    memcpy(bytes,seed,sizeof(bytes));p16(bytes+56,1);ph(0,1,5,0,APP_VA_BASE,512,APP_LEGACY_IMAGE_PAGES*4096,4096);
+    assert(app_elf_plan(bytes,1024,&p)==APP_ELF_OK && p.end==APP_VA_BASE+APP_LEGACY_IMAGE_PAGES*4096ULL);
     /* Eight disjoint program segments fit the separate segment quota. */
     genesis();p16(bytes+56,8);p64(bytes+24,APP_VA_BASE+0x380);
     for (unsigned i=0;i<8;++i) { ph(i,1,5,0,APP_VA_BASE+(uint64_t)i*4096,1024,4096,1); }
@@ -83,16 +83,49 @@ static void cases(void)
 static void oracle(const unsigned char *source,size_t n,const struct app_image_plan *p)
 {
     (void)source;assert(p->count && p->count<=8 && p->entry%4==0);
-    const uint64_t limit=APP_VA_BASE+APP_IMAGE_PAGES*(uint64_t)APP_PAGE_BYTES;
     bool executable=false;uint64_t end=APP_VA_BASE;
     for (unsigned i=0;i<p->count;++i) {
         const struct app_segment *s=&p->segments[i];assert(s->flags==4 || s->flags==5 || s->flags==6);
-        assert(s->vaddr%4096==0 && s->vaddr>=APP_VA_BASE && s->vaddr<limit && s->memsz && s->filesz<=s->memsz);
+        uint64_t base=s->vaddr>=APP_LARGE_BASE ? APP_LARGE_BASE : APP_VA_BASE;
+        uint64_t limit=base+(base==APP_LARGE_BASE ? APP_IMAGE_BYTES : APP_LEGACY_IMAGE_PAGES*4096);
+        assert(s->vaddr%4096==0 && s->vaddr>=base && s->vaddr<limit && s->memsz && s->filesz<=s->memsz);
         assert(s->offset<=n && s->filesz<=n-s->offset && s->memsz<=limit-s->vaddr);
         uint64_t stop=s->vaddr+((s->memsz+4095)/4096)*4096;assert(stop<=limit);
         if (i) { const struct app_segment *prior=&p->segments[i-1];assert(prior->vaddr+((prior->memsz+4095)/4096)*4096<=s->vaddr); }
         if (stop>end) { end=stop; }if ((s->flags&1) && p->entry>=s->vaddr && p->entry-s->vaddr<s->filesz) { executable=true; }
     }assert(executable && end==p->end);
+}
+struct write_log { uint64_t address,value;unsigned writes; };
+static bool store_word(void *arg,uint64_t address,uint64_t value)
+{
+    struct write_log *log=arg;
+    *log=(struct write_log){address,value,log->writes+1};
+    return true;
+}
+static void relocation(void)
+{
+    genesis();p16(bytes+16,3);p16(bytes+56,3);p64(bytes+24,0x180);
+    ph(0,1,5,0,0,512,512,4096);
+    ph(1,1,6,512,4096,512,4096,16);
+    ph(2,2,6,512,4096,64,64,8);
+    p64(bytes+512,7);p64(bytes+520,0x1100);p64(bytes+528,8);p64(bytes+536,24);
+    p64(bytes+544,9);p64(bytes+552,24);
+    p64(bytes+768,0x1900);p64(bytes+776,1027);p64(bytes+784,0x180);
+    uint64_t bias=APP_LARGE_BASE+8192;
+    struct app_image_plan image;
+    struct app_elf_dynamic dynamic;
+    struct write_log written={0};
+    assert(app_elf_plan_at(bytes,1024,bias,false,&image)==APP_ELF_OK && image.entry==bias+0x180);
+    assert(app_elf_dynamic(bytes,&image,&dynamic));
+    assert(app_elf_relocate(bytes,&image,&dynamic,NULL,store_word,&written));
+    assert(written.writes==1 && written.address==bias+0x1900 && written.value==bias+0x180);
+    p64(bytes+768,0x180);
+    assert(!app_elf_relocate(bytes,&image,&dynamic,NULL,store_word,&written) && written.writes==1);
+    p64(bytes+768,0x1900);p64(bytes+776,UINT64_C(1)<<32|1027);
+    assert(!app_elf_relocate(bytes,&image,&dynamic,NULL,store_word,&written) && written.writes==1);
+    p64(bytes+528,8);p64(bytes+536,25);
+    assert(!app_elf_dynamic(bytes,&image,&dynamic));
+    puts("PASS: PIE relative relocations respect load bias, writable targets and exact table bounds.");
 }
 static void mutation(void)
 {
@@ -108,11 +141,13 @@ static void mutation(void)
 }
 int main(int argc,char **argv)
 {
-    cases();mutation();
+    cases();mutation();relocation();
     for (int i=1;i<argc;++i) {
         FILE *f=fopen(argv[i],"rb");assert(f);assert(!fseek(f,0,SEEK_END));long size=ftell(f);assert(size>=64 && size<=APP_ELF_MAX_BYTES);rewind(f);
-        assert(fread(bytes,1,(size_t)size,f)==(size_t)size);fclose(f);struct app_image_plan plan;
-        assert(app_elf_plan(bytes,(size_t)size,&plan)==APP_ELF_OK);oracle(bytes,(size_t)size,&plan);
+        unsigned char *file=malloc((size_t)size);assert(file);
+        assert(fread(file,1,(size_t)size,f)==(size_t)size);fclose(f);struct app_image_plan plan;
+        assert(app_elf_plan(file,(size_t)size,&plan)==APP_ELF_OK);oracle(file,(size_t)size,&plan);
+        free(file);
         printf("PASS: actual user ELF %s, bytes=%ld segments=%u\n",argv[i],size,plan.count);
     }return 0;
 }

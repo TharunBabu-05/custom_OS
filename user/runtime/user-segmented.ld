@@ -11,14 +11,15 @@ PHDRS
 
 SECTIONS
 {
-    . = 0x2000000000 + SIZEOF_HEADERS;
+    image_base = DEFINED(__app_base) ? __app_base : 0x2000000000;
+    . = image_base + SIZEOF_HEADERS;
     .text : ALIGN(16) { KEEP(*(.text.start)) *(.text .text.*) } :rx
 
     .rodata ALIGN(4096) : { *(.rodata .rodata.*) } :ro
-    .data ALIGN(4096) : { *(.data .data.*) } :rw
+    . = ALIGN(4096);
+    .data : { *(.data .data.*) } :rw
     .bss (NOLOAD) : ALIGN(16) { *(.bss .bss.* COMMON) } :rw
 
-    ASSERT(SIZEOF(.rodata) > 0 && SIZEOF(.data) > 0, "segmented applications need read-only and initialized writable data")
-    ASSERT(. - 0x2000000000 <= 65536, "segmented application exceeds the ELF image arena")
+    ASSERT(. - image_base <= 0x1000000, "segmented application exceeds the ELF image arena")
     /DISCARD/ : { *(.comment .note.* .eh_frame* .ARM.exidx* .ARM.extab*) }
 }

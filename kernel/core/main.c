@@ -394,6 +394,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     boot_entry_ticks=timer_ticks();
     entry_el=boot_el;
     firmware_dtb=dtb;
+    process_setup(dtb);
     if (!board_init(&board,dtb)) { cpu_halt(); }
     bool header=equal(board.name,"rpi5-header");
     const struct resource_range uart[]={

@@ -1,7 +1,7 @@
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 function Test-Rpi5UpdateName([string]$Name) {
-    $Name -cmatch '\A(OUROS\.IMG|CMDLINE\.TXT|OUROSLIC\.TXT|[A-Z][A-Z0-9_]{0,7}\.(ELF|OSH|OPR))\z' -and
+    $Name -cmatch '\A(OUROS\.IMG|CMDLINE\.TXT|OUROSLIC\.TXT|LIBC\.SO|LD-OUROS\.SO|[A-Z][A-Z0-9_]{0,7}\.(ELF|OSH|OPR))\z' -and
         $Name -cnotmatch '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\.'
 }
 

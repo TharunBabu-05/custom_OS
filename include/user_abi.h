@@ -41,7 +41,8 @@ enum uos_syscall {
     UOS_SYS_MMAP=112,UOS_SYS_MUNMAP=113,UOS_SYS_MPROTECT=114,UOS_SYS_MSYNC=115,
     UOS_SYS_FUTEX_WAIT=116,UOS_SYS_FUTEX_WAKE=117,
     UOS_SYS_THREAD_CREATE=118,UOS_SYS_THREAD_JOIN=119,UOS_SYS_GETTID=120,
-    UOS_SYS_CLONE=121
+    UOS_SYS_CLONE=121,UOS_SYS_SIGACTION=122,UOS_SYS_SIGRETURN=123,
+    UOS_SYS_EXECVE=124,UOS_SYS_WAITPID=125
 };
 #define UOS_SYS_WORD_WAIT UOS_SYS_FUTEX_WAIT
 #define UOS_SYS_WORD_WAKE UOS_SYS_FUTEX_WAKE
@@ -259,6 +260,9 @@ _Static_assert(sizeof(struct uos_timer_info)==24,"timer object ABI size");
 struct uos_timer_info_us { uint64_t deadline_us,interval_us,pending; };
 _Static_assert(sizeof(struct uos_timer_info_us)==24,"microsecond timer object ABI size");
 enum { UOS_SIGINT=2,UOS_SIGUSR1=10,UOS_SIGALRM=14,UOS_SIGTERM=15 };
+struct uos_sigaction { uint64_t handler,restorer; };
+struct uos_signal_frame { uint64_t cookie,signal; };
+enum { UOS_WNOHANG=1 };
 enum { UOS_STOP_EXIT=1,UOS_STOP_FAULT,UOS_STOP_TIMEOUT,UOS_STOP_SIGNAL,UOS_STOP_KERNEL,UOS_STOP_OOM };
 enum { UOS_PROCESS_EVENT_VERSION=1,UOS_PROCESS_EVENT_ROWS=8 };
 enum { UOS_PROCESS_EVENT_START=1,UOS_PROCESS_EVENT_EXEC,UOS_PROCESS_EVENT_STOP,UOS_PROCESS_EVENT_REAP };
@@ -317,11 +321,11 @@ enum uos_numbered_fd_op {
     UOS_NFD_PORT_LISTEN,UOS_NFD_PORT_CONNECT,UOS_NFD_PORT_ACCEPT,
     UOS_NFD_CHANNEL_SEND,UOS_NFD_CHANNEL_RECV,
     UOS_NFD_SOCKET,UOS_NFD_BIND,UOS_NFD_LISTEN,UOS_NFD_CONNECT,UOS_NFD_ACCEPT,
-    UOS_NFD_SENDMSG,UOS_NFD_RECVMSG
+    UOS_NFD_SENDMSG,UOS_NFD_RECVMSG,UOS_NFD_PIPE
 };
 enum { UOS_AF_UNIX=1,UOS_SOCK_STREAM=1,UOS_SOCK_DGRAM=2 };
 enum { UOS_LOCAL_NAME_MAX=47,UOS_LOCAL_MSG_MAX=512,UOS_LOCAL_BACKLOG_MAX=8 };
-enum { UOS_MSG_TRUNC=1 };
+enum { UOS_MSG_TRUNC=1,UOS_MSG_CTRUNC=2,UOS_MSG_DISCARD_RIGHTS=4,UOS_MSG_INHERIT_RIGHTS=8 };
 /* Name is a destination on send and the source on receive. fd=-1 omits
  * ancillary data on send. Received files get a numbered CLOEXEC slot. */
 struct uos_local_message {
@@ -332,6 +336,16 @@ struct uos_local_message {
     char name[UOS_LOCAL_NAME_MAX+1];
 };
 _Static_assert(sizeof(struct uos_local_message)==72,"local socket message ABI");
+enum { UOS_LOCAL_RIGHTS_MAX=UOS_NUMBERED_FD_MAX,UOS_LOCAL_MSG_VECTOR=1 };
+struct uos_local_right { int32_t fd;uint32_t rights; };
+/* count is the control array length on send and its capacity on receive.
+ * A successful receive sets it to the number of installed descriptors. */
+struct uos_local_msgvec {
+    struct uos_local_message message;
+    uint32_t count,reserved;
+    struct uos_local_right entries[UOS_LOCAL_RIGHTS_MAX];
+};
+_Static_assert(sizeof(struct uos_local_msgvec)==208,"local socket vector ABI");
 /* Timer reads return one uint64_t expiry count. Socket and timer I/O can
  * return UOS_EAGAIN; wait on UOS_EVENT_FD before retrying. */
 struct uos_fd_entry { uint64_t token;uint32_t bytes,offset,flags,descriptor_flags; };

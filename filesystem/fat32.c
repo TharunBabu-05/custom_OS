@@ -245,7 +245,8 @@ enum fs_result fat32_read(struct fat32_volume *v,const struct fat32_entry *e,uin
     if (capacity>e->size-offset) { capacity=e->size-offset; }
     uint32_t cluster=e->cluster,cluster_bytes=v->spc*512,skip=offset/cluster_bytes;
     uint64_t needed=((uint64_t)e->size+cluster_bytes-1)/cluster_bytes;
-    if (needed>4096 || needed>v->clusters) { return FS_FILE_TOO_LARGE; }
+    enum { STREAM_CLUSTERS=32768 };
+    if (needed>STREAM_CLUSTERS || needed>v->clusters) { return FS_FILE_TOO_LARGE; }
     uint32_t check=cluster;
     for (uint64_t i=0;i<needed;++i) {
         uint32_t next; enum fs_result r=next_cluster(v,check,&next); if (r!=FS_OK) { return r; }
@@ -253,7 +254,7 @@ enum fs_result fat32_read(struct fat32_volume *v,const struct fat32_entry *e,uin
         else { if (next>=0x0ffffff8) { return FS_CORRUPT; } check=next; }
     }
     /* Bound random-offset traversal; streamed commands also cap total bytes. */
-    if (skip>=4096) { return FS_FILE_TOO_LARGE; }
+    if (skip>=STREAM_CLUSTERS) { return FS_FILE_TOO_LARGE; }
     for (uint32_t i=0;i<skip;++i) {
         uint32_t next; enum fs_result r=next_cluster(v,cluster,&next); if (r!=FS_OK) { return r; }
         if (next>=0x0ffffff8) { return FS_CORRUPT; } cluster=next;
@@ -280,7 +281,7 @@ enum fs_result fat32_read(struct fat32_volume *v,const struct fat32_entry *e,uin
         *count+=n; within+=(uint32_t)n;
         if (*count<capacity && within==cluster_bytes) {
             uint32_t next; r=next_cluster(v,cluster,&next); if (r!=FS_OK) { return r; }
-            if (next>=0x0ffffff8 || ++chain>=4096) { return FS_CORRUPT; } cluster=next; within=0;
+            if (next>=0x0ffffff8 || ++chain>=STREAM_CLUSTERS) { return FS_CORRUPT; } cluster=next; within=0;
         }
     }
     return FS_OK;

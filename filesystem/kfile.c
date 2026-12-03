@@ -111,7 +111,8 @@ enum fs_result kfile_open(uint64_t owner,const char *cwd,const char *path,unsign
     if (conflict(absolute,(flags&KFILE_WRITE)!=0)) { r=FS_BUSY;goto out; }
     uint32_t bytes=0;
     if (!missing) { r=vfs_file_size(absolute,&bytes);if (r!=FS_OK) { goto out; } }
-    if ((bytes>65536 && !vfs_on_extents(absolute)) || ((flags&KFILE_WRITE) && bytes>vfs_write_limit(absolute))) {
+    uint32_t read_limit=vfs_on_boot(absolute) ? VFS_BOOT_FILE_MAX : 65536;
+    if ((bytes>read_limit && !vfs_on_extents(absolute)) || ((flags&KFILE_WRITE) && bytes>vfs_write_limit(absolute))) {
         r=FS_FILE_TOO_LARGE;goto out;
     }
     if (missing || (flags&KFILE_TRUNC)) {

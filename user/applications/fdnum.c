@@ -122,13 +122,24 @@ static int timer_exec(void)
     uos_puts("PASS: numbered timer aliases, expiry counts and exec cleanup.\n");
     return 0;
 }
+static bool pass_udp(unsigned fd)
+{
+    int64_t transport=uos_socket(UOS_AF_UNIX,UOS_SOCK_DGRAM,0);
+    static const char name[]="/tmp/fdnum-datagram";
+    if (transport<0 || uos_bind((unsigned)transport,name) || uos_connect((unsigned)transport,name)) { return false; }
+    struct uos_local_msgvec vector={.message={.fd=-1},.count=1,.entries={{(int32_t)fd,0}}};
+    if (uos_sendmsgv((unsigned)transport,&vector) || uos_nfd_close(fd) ||
+        uos_recvmsgv((unsigned)transport,&vector) || vector.count!=1 || vector.entries[0].fd!=(int32_t)fd ||
+        uos_nfd_close((unsigned)transport)) { return false; }
+    return true;
+}
 static int udp(void)
 {
     static const struct uos_udp_peer peer={{192,0,2,2},32001,39000};
     char data[5];
     if (uos_nfd_udp_open(NULL)!=UOS_EFAULT || uos_nfd_udp_open(&peer)!=3 ||
         uos_nfd_dup2(3,4,0)!=4 || uos_nfd_close(3) ||
-        uos_nfd_udp_open(&peer)!=UOS_EBUSY || uos_nfd_timer_open()!=3 ||
+        uos_nfd_udp_open(&peer)!=UOS_EBUSY || uos_nfd_timer_open()!=3 || !pass_udp(4) ||
         uos_nfd_timer_arm_us(3,1500000,0)) { return 31; }
     struct uos_poll_fd events[]={
         {.fd=4,.events=UOS_EVENT_READ},
@@ -141,6 +152,7 @@ static int udp(void)
         !ready(4,UOS_EVENT_READ,UOS_EVENT_ERROR,0) || uos_nfd_udp_open(&peer)!=UOS_EACCES ||
         uos_nfd_close(3)) { return 33; }
     uos_puts("PASS: numbered UDP alias, mixed socket/timer wait and policy cleanup.\n");
+    uos_puts("PASS: numbered UDP survives local descriptor transfer.\n");
     return 0;
 }
 static int tcp(void)

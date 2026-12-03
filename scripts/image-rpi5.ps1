@@ -60,6 +60,9 @@ if ($DataVersion -eq 5) {
 Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'build/apps') -Filter '*.ELF' -File | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $files $_.Name)
 }
+foreach ($library in @('LIBC.SO','LD-OUROS.SO')) {
+    Copy-Item -LiteralPath (Join-Path $ProjectRoot "build/apps/$library") -Destination $files
+}
 Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'user/shell') -File -Filter '*.OSH' |
     Copy-Item -Destination $files
 # Explicit 8.3 names avoid dependence on a custom long-filename implementation.
@@ -204,7 +207,7 @@ try {
     $nextCluster=2+$rootClusters; $slot=1
     $records=@()
     foreach ($entry in $entries) {
-        if ($entry.Name -cnotmatch '^[A-Z0-9_]{1,8}\.[A-Z0-9_]{1,3}$' -or $entry.Length -eq 0) { throw "Unsupported file: $($entry.Name)" }
+        if ($entry.Name -cnotmatch '^[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$' -or $entry.Length -eq 0) { throw "Unsupported file: $($entry.Name)" }
         $contents=[IO.File]::ReadAllBytes($entry.FullName)
         $count=[int][Math]::Ceiling($contents.Length/512.0)
         if ($nextCluster+$count -gt $clusters+2) { throw 'Image full' }

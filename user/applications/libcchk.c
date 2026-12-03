@@ -2,6 +2,10 @@
  * Segmented layout: uses initialized and zero-filled writable globals. */
 #include "libc.h"
 #include "user.h"
+#include <math.h>
+#include <regex.h>
+#include <setjmp.h>
+#include <time.h>
 
 static unsigned failures;
 static unsigned checks;
@@ -63,6 +67,37 @@ static bool check_streams(void)
     clearerr(file);if (feof(file) || ferror(file)) { ok=false; }
     if (fclose(file)) { ok=false; }
     return !uos_remove(path,false) && ok;
+}
+static bool check_runtime(void)
+{
+    FILE *file=fopen("/tmp/runtime-check","w+");
+    if (!file) { return false; }
+    char word[8]={0};
+    bool good=fprintf(file,"%s %d","hello",9)==7 && ftell(file)==7 &&
+        !fseek(file,0,SEEK_SET) && fread(word,1,2,file)==2 && ftell(file)==2 &&
+        !fseek(file,1,SEEK_CUR) && fread(word,1,4,file)==4 && !memcmp(word,"lo 9",4);
+    if (fclose(file) || uos_remove("/tmp/runtime-check",false)) { good=false; }
+    int integer,used=0;unsigned hex;
+    double decimal;
+    good=good && sscanf("-7 ff 1.25e1 token","%d %x %lf %5s%n",&integer,&hex,&decimal,word,&used)==4 &&
+        integer==-7 && hex==255 && decimal==12.5 && !strcmp(word,"token") && used==18;
+    time_t epoch=-1;
+    struct tm date;
+    char formatted[32];
+    good=good && gmtime_r(&epoch,&date)==&date && mktime(&date)==-1 &&
+        strftime(formatted,sizeof(formatted),"%F %T %Z",&date)==23 &&
+        !strcmp(formatted,"1969-12-31 23:59:59 UTC");
+    jmp_buf jump;
+    int code=setjmp(jump);
+    if (!code) { longjmp(jump,7); }
+    volatile double angle=1.5707963267948966,four=4;
+    good=good && code==7 && sqrt(four)==2 && sin(angle)>0.99999999999 && cos(angle)<1e-11 && cos(angle)>-1e-11;
+    regex_t regex;
+    if (regcomp(&regex,"^(ab|[0-9])+z?$",REG_EXTENDED|REG_ICASE)) { return false; }
+    regmatch_t match;
+    good=good && !regexec(&regex,"aB19Z",1,&match,0) && !match.rm_so && match.rm_eo==5 &&
+        regexec(&regex,"aBxx",0,NULL,0)==REG_NOMATCH;
+    regfree(&regex);return good;
 }
 
 int app_main(void)
@@ -139,9 +174,11 @@ int app_main(void)
     expect(printed==700,"long printf");free(wide);
     expect(check_streams(),"buffered file reads, write/append, EOF and error state");
     expect(check_bulk_memory(),"aligned bulk memory, unaligned fallback, exact tails and guards");
+    expect(check_runtime(),"buffered seek, scanning, UTC calendar, jump state, FP math and regex");
     if (failures) { printf("FAIL: libc %u of %u checks failed\n",failures,checks);return 1; }
     printf("PASS: libc formatting, parsing, strings, ctype, qsort/bsearch and heap (%u checks).\n",checks);
     puts("PASS: libc file streams.");
     puts("PASS: libc bulk memory, unaligned fallback and guards.");
+    puts("PASS: buffered stdio, sscanf, UTC time, setjmp, math and regular expressions.");
     return 0;
 }

@@ -108,6 +108,48 @@ static int datagrams(void)
     return 0;
 }
 
+static int send_vector(void)
+{
+    int64_t route=uos_socket(UOS_AF_UNIX,UOS_SOCK_DGRAM,0);
+    int64_t local=uos_socket(UOS_AF_UNIX,UOS_SOCK_DGRAM,0);
+    int64_t file=uos_nfd_open("/boot/HELLO.ELF",UOS_READ),timer=uos_nfd_timer_open();
+    CHECK(route>=0 && local>=0 && file>=0 && timer>=0);
+    CHECK(!uos_bind((unsigned)local,sender_name) && !uos_connect((unsigned)route,datagram_name));
+    CHECK(!uos_connect((unsigned)local,datagram_name) && !uos_nfd_timer_arm_us((unsigned)timer,10000,0));
+    struct uos_local_msgvec msg={.message={.data=(uintptr_t)"v",.bytes=1,.fd=-1},.count=4,
+        .entries={{(int32_t)file,UOS_READ},{(int32_t)timer,0},{(int32_t)local,0},{UOS_NUMBERED_FD_MAX,0}}};
+    CHECK(uos_sendmsgv((unsigned)route,&msg)==UOS_EBADF);
+    msg.count=3;
+    CHECK(uos_sendmsgv((unsigned)route,&msg)==1);
+    return 0;
+}
+
+static int descriptor_vector(void)
+{
+    int64_t route=uos_socket(UOS_AF_UNIX,UOS_SOCK_DGRAM,0);
+    CHECK(route>=0 && !uos_bind((unsigned)route,datagram_name));
+    int64_t peer=uos_fork();
+    CHECK(peer>=0);
+    if (!peer) {
+        (void)uos_call2(UOS_SYS_EXIT,(unsigned)send_vector(),0);
+        for (;;) {}
+    }
+    CHECK(!uos_wait((uint64_t)peer) && readable((unsigned)route));
+    char byte;
+    struct uos_local_msgvec vec={.message={.data=(uintptr_t)&byte,.bytes=1,.fd=-1},.count=2};
+    CHECK(uos_recvmsgv((unsigned)route,&vec)==UOS_ENOSPC);
+    vec.count=3;
+    CHECK(uos_recvmsgv((unsigned)route,&vec)==1 && vec.count==3 && byte=='v');
+    unsigned file=(unsigned)vec.entries[0].fd,timer=(unsigned)vec.entries[1].fd,local=(unsigned)vec.entries[2].fd;
+    CHECK(vec.entries[0].rights==UOS_READ && uos_nfd_read(file,&byte,1)==1 && byte==0x7f);
+    uint64_t expires;
+    CHECK(readable(timer) && uos_nfd_read(timer,&expires,sizeof(expires))==sizeof(expires) && expires==1);
+    CHECK(uos_nfd_write(local,"x",1)==1 && uos_nfd_read((unsigned)route,&byte,1)==1 && byte=='x');
+    CHECK(!uos_nfd_close(file) && !uos_nfd_close(timer) && !uos_nfd_close(local) && !uos_nfd_close((unsigned)route));
+    uos_puts("PASS: ancillary vectors preserve files, timers and local sockets after sender exit.\n");
+    return 0;
+}
+
 static int poll_check(void)
 {
     int64_t receiver=uos_socket(UOS_AF_UNIX,UOS_SOCK_DGRAM,0);
@@ -169,5 +211,5 @@ int app_main(void)
     CHECK(!accept_queue((unsigned)listener) && !receive_file((unsigned)listener));
     CHECK(!uos_nfd_close((unsigned)listener) && !datagrams());
     uos_puts("PASS: local stream backlog, stream EOF, datagrams and numbered file passing.\n");
-    return 0;
+    return descriptor_vector();
 }

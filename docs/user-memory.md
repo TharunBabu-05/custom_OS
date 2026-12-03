@@ -174,10 +174,20 @@ The current arena layout, relative to `USER_VA_BASE=0x2000000000`, is:
 The gaps around these arenas stay unmapped. The lower stack guard is
 the page immediately below offset `0x5f0000`.
 
-The loader accepts static ELF files up to 64 KiB. `ELFCHK.ELF` loads more
-than 32 KiB of initialized data from `/boot` and exercises writable pages,
-BSS, spawn, exec and NX protection. Small application builds keep the
-compact single-segment layout to fit older `/data` volumes.
+The loader accepts ELF files up to 16 MiB. The build gives writable data and
+BSS their own RW/NX segment. Small fixed-address images can use the legacy
+window above. Larger executables use sparse VM mappings with demand-zero BSS.
+`LARGECHK.ELF` exercises over 2 MiB of initialized data, private fork writes,
+and cleanup. The shell still fits the older v4 file limit when it has no
+writable segments.
+
+PIE executables use separate randomized image, stack and heap addresses on
+spawn and exec. The loader uses the platform RNG or the Arm RNDR instruction
+and resolves relative relocations before entering EL0. Programs with
+`PT_INTERP` use `/boot/LD-OUROS.SO`. The kernel resolves `DT_NEEDED`
+dependencies in `/boot`, applies GOT and PLT relocations eagerly, and lets
+concurrent processes share immutable library pages. Writable pages belong to
+the process that loaded them.
 
 All user pointers, including dynamic buffers crossing page boundaries, still
 pass the existing checked user walker. A failed range check happens before
@@ -350,9 +360,8 @@ The original `mapcat` syntax and `uos_vm_file` still use eager snapshots.
 
 `user/runtime/user-segmented.ld` emits separate page-aligned PT_LOAD
 segments for code, read-only constants and writable globals. The writable
-segment includes the zero-filled BSS tail. The linker enforces the loader's
-eight-page image arena. The build uses this profile for `ELFCHK.ELF` and
-continues to use the compact single-segment layout for existing apps.
+segment includes the zero-filled BSS tail. The smaller default script puts
+constants alongside code and keeps writable pages separate.
 [GNU ld program headers](https://sourceware.org/binutils/docs/ld/PHDRS.html)
 
 `ELFCHK.ELF` checks initialized data, BSS across more than one page,

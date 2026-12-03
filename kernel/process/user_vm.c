@@ -5,7 +5,7 @@
 #include "mmu.h"
 #include <string.h>
 
-enum { ROOT_SLOT=USER_MMAP_BASE>>30, LEAF_PAGES=512 };
+enum { ROOT_SLOT=USER_MMAP_BASE>>30, LEAF_PAGES=512,VM_EXEC=4 };
 struct mapped_file {
     uint64_t owner,pin;
     const void *identity;
@@ -23,7 +23,7 @@ struct vm_page {
     const void *identity;
     uint64_t offset,physical;
     unsigned refs;
-    bool dirty,counted;
+    bool dirty,counted,image;
 };
 struct user_vm_leaf {
     struct user_vm_leaf *next;
@@ -31,7 +31,7 @@ struct user_vm_leaf {
     unsigned index,used;
     struct vm_page *pages[LEAF_PAGES];
 };
-static struct vm_page *file_pages;
+static struct vm_page *file_pages,*image_pages;
 
 static bool rounded(uint64_t bytes,uint64_t *length)
 {
@@ -123,8 +123,9 @@ bool user_vm_lookup(const struct user_vm_space *vm,uint64_t address,struct user_
     const struct user_vm_leaf *leaf=leaf_at(vm,leaf_slot(address));
     uint64_t entry=leaf ? leaf->entries[page_slot(address)] : 0;
     if (!(entry&1)) { return false; }
-    *out=(struct user_translation){(entry&MMU_OUTPUT_MASK)|(address&(PAGE_SIZE-1)),entry,
-                                   entry&(1ULL<<7) ? USER_PAGE_RO : USER_PAGE_RW};
+    enum user_page_kind kind=!(entry&(1ULL<<54)) ? USER_PAGE_RX :
+                            entry&(1ULL<<7) ? USER_PAGE_RO : USER_PAGE_RW;
+    *out=(struct user_translation){(entry&MMU_OUTPUT_MASK)|(address&(PAGE_SIZE-1)),entry,kind};
     return true;
 }
 
@@ -189,8 +190,8 @@ int64_t user_vm_map(struct user_vm_space *vm,uint64_t *root,uint64_t address,uin
 static bool put_page(struct vm_page *page)
 {
     if (--page->refs) { return true; }
-    if (page->identity) {
-        struct vm_page **link=&file_pages;
+    if (page->identity || page->image) {
+        struct vm_page **link=page->image ? &image_pages : &file_pages;
         while (*link!=page) { link=&(*link)->next; }
         *link=page->next;
     }
@@ -241,7 +242,8 @@ static struct vm_page *read_page(const struct user_vma *area,uint64_t address,en
 static uint64_t descriptor(const struct vm_page *page,unsigned protection)
 {
     if (!protection) { return 0; }
-    return mmu_page_descriptor(page->physical,protection&UOS_WRITE ? MMU_RW : MMU_RO)|(1ULL<<6)|(1ULL<<11);
+    uint64_t entry=mmu_page_descriptor(page->physical,protection&UOS_WRITE ? MMU_RW : MMU_RO)|(1ULL<<6)|(1ULL<<11);
+    return protection&VM_EXEC ? entry&~(1ULL<<54) : entry;
 }
 
 static struct user_vm_leaf *new_leaf(unsigned index,enum user_vm_fault_result *result)
@@ -288,8 +290,8 @@ enum user_vm_fault_result user_vm_fault(struct user_vm_space *vm,uint64_t *root,
     }
     /* Change a valid descriptor via break-before-make before releasing
      * any old backing. Every slice of this ASID is already quiescent. */
-    if (leaf->entries[slot]) { leaf->entries[slot]=0;mmu_invalidate_asid(asid); }
-    leaf->entries[slot]=descriptor(page,write ? UOS_READ|UOS_WRITE : UOS_READ);
+    if (leaf->entries[slot]) { leaf->entries[slot]=0;if (asid) { mmu_invalidate_asid(asid); } }
+    leaf->entries[slot]=descriptor(page,write ? UOS_READ|UOS_WRITE : area->protection&(UOS_READ|VM_EXEC));
     leaf->pages[slot]=page;
     if (write && area->shared) { page->dirty=true; }
     if (!old) { ++vm->resident;++leaf->used; }
@@ -303,12 +305,63 @@ enum user_vm_fault_result user_vm_fault(struct user_vm_space *vm,uint64_t *root,
         root[ROOT_SLOT]=(uintptr_t)middle|3;
         ++vm->table_pages;
     }
-    mmu_invalidate_asid(asid);
+    if (asid) { mmu_invalidate_asid(asid); }
     return !old || old==page || put_page(old) ? USER_VM_FAULT_OK : USER_VM_FAULT_DENIED;
 fail:
     if (fresh) { (void)free_leaf(fresh); }
     if (middle!=vm->middle) { (void)release_table(middle); }
     return result;
+}
+
+static bool same_image_page(uint64_t a,uint64_t b)
+{
+    const uint64_t *left=(const void *)(uintptr_t)a,*right=(const void *)(uintptr_t)b;
+    for (unsigned i=0;i<PAGE_SIZE/sizeof(*left);++i) {
+        if (left[i]!=right[i]) { return false; }
+    }
+    return true;
+}
+static void share_image_page(struct user_vm_space *vm,uint64_t address,unsigned protection)
+{
+    struct user_vm_leaf *leaf=leaf_at(vm,leaf_slot(address));
+    unsigned slot=page_slot(address);
+    struct vm_page *page=leaf->pages[slot];
+    for (struct vm_page *candidate=image_pages;candidate;candidate=candidate->next) {
+        if (!same_image_page(page->physical,candidate->physical)) { continue; }
+        ++candidate->refs;leaf->pages[slot]=candidate;
+        leaf->entries[slot]=descriptor(candidate,protection);
+        if (protection&VM_EXEC) { mmu_clean_user_code(candidate->physical); }
+        (void)put_page(page);
+        return;
+    }
+    page->image=true;page->next=image_pages;image_pages=page;
+}
+unsigned user_vm_image_shared(unsigned *references)
+{
+    unsigned pages=0;*references=0;
+    for (const struct vm_page *page=image_pages;page;page=page->next) { ++pages;*references+=page->refs; }
+    return pages;
+}
+bool user_vm_load_segment(struct user_vm_space *vm,uint64_t *root,const struct app_segment *segment,
+                          const unsigned char *file,bool share)
+{
+    bool write=(segment->flags&APP_PF_W)!=0,execute=(segment->flags&APP_PF_X)!=0;
+    unsigned protection=UOS_READ|(write ? UOS_WRITE : 0);
+    if (user_vm_map(vm,root,segment->vaddr,segment->memsz,protection,UOS_MAP_ANON|UOS_MAP_PRIVATE,
+                    0,0,0,false)<0) { return false; }
+    struct user_vma *area=area_at(vm,segment->vaddr);
+    area->ceiling=area->protection=protection|(execute ? VM_EXEC : 0);
+    for (uint64_t at=0;at<segment->filesz;at+=PAGE_SIZE) {
+        uint64_t va=segment->vaddr+at;
+        if (user_vm_fault(vm,root,0,va,write,UINT32_MAX)!=USER_VM_FAULT_OK) { return false; }
+        struct user_translation mapping;
+        if (!user_vm_lookup(vm,va,&mapping)) { return false; }
+        size_t bytes=segment->filesz-at<PAGE_SIZE ? (size_t)(segment->filesz-at) : PAGE_SIZE;
+        memcpy((void *)(uintptr_t)mapping.physical,file+segment->offset+at,bytes);
+        if (execute) { mmu_clean_user_code(mapping.physical); }
+        if (share && !write) { share_image_page(vm,va,area->protection); }
+    }
+    return true;
 }
 bool user_vm_discardable(const struct user_vm_space *vm)
 {
@@ -325,7 +378,8 @@ bool user_vm_move_page(struct user_vm_space *vm,uint8_t asid,uint64_t source,uin
     for (struct user_vm_leaf *leaf=vm->leaves;leaf;leaf=leaf->next) {
         for (unsigned i=0;i<LEAF_PAGES;++i) {
             struct vm_page *page=leaf->pages[i];
-            if (!page || page->physical!=source || page->refs!=1 || page->identity) { continue; }
+            if (!page || page->physical!=source || page->refs!=1 || page->identity || page->image ||
+                (leaf->entries[i] && !(leaf->entries[i]&(1ULL<<54)))) { continue; }
             if (destination) {
                 uint64_t entry=leaf->entries[i];
                 leaf->entries[i]=0;
@@ -570,7 +624,8 @@ bool user_vm_clone(struct user_vm_space *target,uint64_t *root,const struct user
             if (!page) { continue; }
             const struct user_vma *area=area_at(source,leaf_base(leaf)+i*PAGE_SIZE);
             ++page->refs;
-            copy->pages[i]=page;copy->entries[i]=area->shared ? leaf->entries[i] : descriptor(page,area->protection&UOS_READ);
+            copy->pages[i]=page;
+            copy->entries[i]=area->shared ? leaf->entries[i] : descriptor(page,area->protection&(UOS_READ|VM_EXEC));
             ++copy->used;++target->resident;
         }
     }

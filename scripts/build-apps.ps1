@@ -11,7 +11,7 @@ try {
         '-fno-unwind-tables','-fno-asynchronous-unwind-tables','-mgeneral-regs-only',
         '-mstrict-align','-mno-outline-atomics','-mabi=lp64','-mlittle-endian',
         '-fno-tree-loop-distribute-patterns','-ffunction-sections','-fdata-sections',
-        '-mcpu=cortex-a53','-Iinclude','-Iuser/runtime')
+        '-mcpu=cortex-a53','-Iinclude','-Iuser/runtime','-Iuser/runtime/posix')
     Invoke-Tool gcc @('-mcpu=cortex-a53','-c','user/runtime/start.S','-o',"$out/start.o")
     # Keep the shared helpers inside the existing v4-compatible shell bound.
     Invoke-Tool gcc ($flags+@('-fno-tree-loop-optimize','-c','lib/memory.c','-o',"$out/memory.o"))
@@ -24,6 +24,11 @@ try {
     # The C library subset formats doubles, so it keeps FP/SIMD enabled.
     $fpFlags=@($flags | Where-Object { $_ -ne '-mgeneral-regs-only' })
     Invoke-Tool gcc ($fpFlags+@('-c','user/runtime/libc.c','-o',"$out/libc.o"))
+    foreach ($source in @('scan','time','math','regex')) {
+        $runtimeFlags=if ($source -in @('scan','math')) { $fpFlags } else { $flags }
+        Invoke-Tool gcc ($runtimeFlags+@('-c',"user/runtime/$source.c",'-o',"$out/$source.o"))
+    }
+    Invoke-Tool gcc @('-mcpu=cortex-a53','-c','user/runtime/setjmp.S','-o',"$out/setjmp.o")
     Invoke-Tool gcc ($flags+@('-c','kernel/process/app_args.c','-o',"$out/app_args.o"))
     # Optimize the shell across its parser boundary.
     if (!$Only -or $Only -eq 'shell') {
@@ -41,7 +46,7 @@ try {
     foreach ($source in @('crypto','p256','ecdsa','trust_time','pinned_cert','tls13_auth','tls13_keys','aes','aes_gcm','tls13_client','http_download')) {
         Invoke-Tool gcc ($flags+@('-c',"lib/$source.c",'-o',"$out/$source.o"))
     }
-    $runtimeObjects=@('memory','allocator','allocator-svc','libc','app_args','sha256','tls_net',
+    $runtimeObjects=@('memory','allocator','allocator-svc','libc','scan','time','math','regex','setjmp','app_args','sha256','tls_net',
         'tcp_io','udp_io','dir_walk','wave','text_io','ustar','elf_app',
         'crypto','p256','ecdsa','trust_time','pinned_cert','tls13_auth','tls13_keys','aes','aes_gcm',
         'tls13_client','http_download')
@@ -53,48 +58,131 @@ try {
     } finally {
         if (Test-Path -LiteralPath $temporaryArchive) { Remove-Item -LiteralPath $temporaryArchive }
     }
-    $imageLimit=65536
+    if (!$Only -or $Only -eq 'dynchk') {
+        $pic=@($flags+@('-fPIC'))
+        $picFp=@($fpFlags+@('-fPIC'))
+        Invoke-Tool gcc ($picFp+@('-c','user/runtime/libc.c','-o',"$out/libc-pic.o"))
+        Invoke-Tool gcc ($pic+@('-c','user/runtime/allocator.c','-o',"$out/allocator-pic.o"))
+        Invoke-Tool gcc ($pic+@('-c','user/runtime/allocator_svc.c','-o',"$out/allocator-svc-pic.o"))
+        Invoke-Tool gcc ($pic+@('-fno-tree-loop-optimize','-c','lib/memory.c','-o',"$out/memory-pic.o"))
+        foreach ($source in @('scan','time','math','regex')) {
+            $runtimeFlags=if ($source -in @('scan','math')) { $picFp } else { $pic }
+            Invoke-Tool gcc ($runtimeFlags+@('-c',"user/runtime/$source.c",'-o',"$out/$source-pic.o"))
+        }
+        $shared=@('-shared','--hash-style=sysv','--build-id=none','--no-undefined','-z','now','-z','max-page-size=4096',
+            '-T','user/runtime/user-pie.ld')
+        Invoke-Tool ld ($shared+@('-Bsymbolic','-soname','LIBC.SO','-e','0','-o',"$out/LIBC.SO",
+            "$out/libc-pic.o","$out/allocator-pic.o","$out/allocator-svc-pic.o","$out/memory-pic.o",
+            "$out/scan-pic.o","$out/time-pic.o","$out/math-pic.o","$out/regex-pic.o","$out/setjmp.o"))
+        Invoke-Tool gcc @('-mcpu=cortex-a53','-c','user/runtime/ld-ouros.S','-o',"$out/ld-ouros.o")
+        Invoke-Tool ld ($shared+@('-o',"$out/LD-OUROS.SO","$out/ld-ouros.o"))
+    }
+    if (!$Only -or $Only -eq 'posixchk') {
+        Invoke-Tool gcc ($flags+@('-c','user/runtime/posix.c','-o',"$out/posix.o"))
+        Invoke-Tool gcc ($flags+@('-c','user/runtime/posix_main.c','-o',"$out/posix_main.o"))
+        Invoke-Tool gcc @('-mcpu=cortex-a53','-c','user/runtime/sigreturn.S','-o',"$out/sigreturn.o")
+        Invoke-Tool ar @('rcs',"$out/libposix.a","$out/posix.o","$out/posix_main.o","$out/sigreturn.o")
+    }
+    $imageLimit=16777216
     $built=0
     $fpApps=@('fpchk','forkchk','libcchk','thrchk')
     # Segmented RX/RO/RW applications with writable globals.
     $segmentedApps=@('elfchk','forkchk','libcchk','thrchk')
-    foreach ($app in @('hello','counter','fault','badptr','files','leak','spin','busy','kern','text','xstack','echo','pwd','cat','ls','sleep','sleeper','dozer','toolchk','shell','ttychk','ttydeny','mutate','copychk','spawnchk','childchk','orphan','capchk','ttypar','iochk','ioraw','stream','hash','pipechk','datacap','datagen','mvchk','dirchk','replchk','exec','execchk','env','envchk','envrace','profchk','memchk','memdemo','heapchk','heapdemo','ps','v4chk','bigapp','df','udpchk','tcpchk','utccheck','certchk','tlschk','tlsecho','pkgget','grep','wc','head','find','du','cmp','hexdump','wavinfo','wavtone','wavedit','tail','cut','sort','uniq','tr','tar','fdchk','fddup','fdnum','corechk','pkg32','treechk','schedchk','mapcat','vmchk','mmapchk','oomchk','wordchk','thrchk','localchk','pagechk','ports','ipcecho','chanchk','eventchk','limchk','sysstat','procevt','tmrchk','netstat','elfchk','stackchk','fpchk','forkchk','libcchk','tcpsrv','tty','more','edit')) {
+    foreach ($app in @('hello','counter','fault','badptr','files','leak','spin','busy','kern','text','xstack','echo','pwd','cat','ls','sleep','sleeper','dozer','toolchk','shell','ttychk','ttydeny','mutate','copychk','spawnchk','childchk','orphan','capchk','ttypar','iochk','ioraw','stream','hash','pipechk','datacap','datagen','mvchk','dirchk','replchk','exec','execchk','env','envchk','envrace','profchk','memchk','memdemo','heapchk','heapdemo','ps','v4chk','bigapp','df','udpchk','tcpchk','utccheck','certchk','tlschk','tlsecho','pkgget','grep','wc','head','find','du','cmp','hexdump','wavinfo','wavtone','wavedit','tail','cut','sort','uniq','tr','tar','fdchk','fddup','fdnum','corechk','pkg32','treechk','schedchk','mapcat','vmchk','mmapchk','oomchk','wordchk','thrchk','localchk','largechk','piechk','dynchk','posixchk','pagechk','ports','ipcecho','chanchk','eventchk','limchk','sysstat','procevt','tmrchk','netstat','elfchk','stackchk','fpchk','forkchk','libcchk','tcpsrv','tty','more','edit')) {
         if ($Only -and $app -ne $Only) { continue }
         $name=$app.ToUpperInvariant()
         $appFlags=if ($app -eq 'shell') { $flags+@('-Oz','-fomit-frame-pointer','-flto') } else { $flags }
         # FP/SIMD applications: the kernel saves V0-V31, FPSR and FPCR per process.
         if ($app -in $fpApps) { $appFlags=@($appFlags | Where-Object { $_ -ne '-mgeneral-regs-only' }) }
+        if ($app -eq 'dynchk') {
+            $template=Get-Content -Raw -LiteralPath 'user/runtime/user-pie.ld'
+            $dynamicLinker="$out/user-dynamic.ld"
+            $template=$template.Replace('    dynamic PT_DYNAMIC FLAGS(6);',"    dynamic PT_DYNAMIC FLAGS(6);`n    interpreter PT_INTERP FLAGS(4);")
+            $template=$template.Replace('    .hash :',"    .interp : { *(.interp) } :ro :interpreter`n    .hash :")
+            Set-Content -Encoding ASCII -LiteralPath $dynamicLinker -Value $template
+            Invoke-Tool gcc ($appFlags+@('-fPIC','-c',"user/applications/$app.c",'-o',"$out/$app.o"))
+            Invoke-Tool ld @('-pie','-dynamic-linker','/boot/LD-OUROS.SO','--hash-style=sysv','--build-id=none','-z','now',
+                '-z','max-page-size=4096','--gc-sections','-T',$dynamicLinker,'-o',"$out/$name.ELF",
+                "$out/start.o","$out/$app.o","$out/LIBC.SO")
+            $headers=Invoke-Tool readelf @('-h','-l','-d','-r',"$out/$name.ELF")
+            $headers | Set-Content -Encoding ASCII "$out/$name.readelf.txt"
+            $report=$headers -join "`n"
+            if ($report -notmatch 'Requesting program interpreter: /boot/LD-OUROS.SO' -or
+                $report -notmatch 'Shared library: \[LIBC.SO\]' -or $report -notmatch 'R_AARCH64_JUMP_SL' -or
+                $report -notmatch 'R_AARCH64_GLOB_DA') { throw 'Dynamic ELF validation failed' }
+            Invoke-Tool strip @('--strip-all',"$out/$name.ELF","$out/LIBC.SO","$out/LD-OUROS.SO")
+            Write-Output "PASS: $name.ELF uses the OurOS interpreter and shared libc."
+            ++$built
+            continue
+        }
+        if ($app -eq 'piechk') {
+            Invoke-Tool gcc ($appFlags+@('-fPIE','-c',"user/applications/$app.c",'-o',"$out/$app.o"))
+            Invoke-Tool ld @('-pie','--no-dynamic-linker','--hash-style=sysv','--build-id=none','-z','now','-z','max-page-size=4096',
+                '--gc-sections','-T','user/runtime/user-pie.ld','-o',"$out/$name.ELF","$out/start.o","$out/$app.o",$archive)
+            $headers=Invoke-Tool readelf @('-h','-l','-d','-r',"$out/$name.ELF")
+            $headers | Set-Content -Encoding ASCII "$out/$name.readelf.txt"
+            if (($headers -join "\`n") -notmatch 'Type:\s+DYN' -or ($headers -join "\`n") -notmatch 'R_AARCH64_RELATIV') {
+                throw "$name did not produce an AArch64 relative relocation"
+            }
+            Invoke-Tool strip @('--strip-all',"$out/$name.ELF")
+            Write-Output "PASS: $name.ELF position-independent executable."
+            ++$built
+            continue
+        }
         Invoke-Tool gcc ($appFlags+@('-c',"user/applications/$app.c",'-o',"$out/$app.o"))
         $extra=@()
+        if ($app -eq 'posixchk') { $extra+=@("$out/libposix.a") }
         if ($app -eq 'shell') { $extra+=@("$out/app_args-shell.o") }
         if ($app -eq 'libcchk') { $extra+=@("$out/memory-neon-dispatch.o","$out/memory-neon.o") }
         $segmented=$app -in $segmentedApps
         $linker=if ($segmented) { 'user/runtime/user-segmented.ld' } else { 'user/runtime/user.ld' }
-        $limit=if ($app -eq 'elfchk') { $imageLimit } elseif ($app -in @('tlsecho','pkgget','libcchk','thrchk')) { 32768 } elseif ($app -in @('shell','heapchk','bigapp','certchk','tlschk','chanchk','forkchk')) { 16384 } elseif ($app -in @('envchk','memchk','heapdemo','ps','v4chk','udpchk','tcpchk','tar','fdnum','corechk','vmchk','mmapchk','localchk','eventchk','limchk','tmrchk','tcpsrv','edit')) { 8192 } else { 4096 }
-        if ($app -eq 'shell') {
-            Invoke-Tool gcc (@('-flto','-Oz','-fomit-frame-pointer','-nostdlib','-fno-pie','-Wl,--build-id=none','-Wl,--no-undefined','-Wl,--gc-sections',
-                '-Wl,-z,max-page-size=4096',"-Wl,--defsym=__app_max_bytes=$limit",'-T','user/runtime/user.ld',
-                "-Wl,-Map=$out/$name.map",'-o',"$out/$name.ELF","$out/start.o","$out/$app.o")+$extra+@($archive))
-        } else { Invoke-Tool ld (@('--build-id=none','--no-undefined','--gc-sections','-z','max-page-size=4096',
-            "--defsym=__app_max_bytes=$limit",
-                '-T',$linker,"-Map=$out/$name.map",'-o',"$out/$name.ELF","$out/start.o","$out/$app.o")+$extra+@($archive)) }
+        $base=0x2000000000L
+        $compactShell=$false
+        for ($attempt=0; $attempt -lt 3; ++$attempt) {
+            $define="--defsym=__app_base=$base"
+            if ($app -eq 'shell') {
+                Invoke-Tool gcc (@('-flto','-Oz','-fomit-frame-pointer','-nostdlib','-fno-pie','-Wl,--build-id=none','-Wl,--no-undefined','-Wl,--gc-sections',
+                    '-Wl,-z,max-page-size=4096',"-Wl,$define",'-T',$linker,
+                    "-Wl,-Map=$out/$name.map",'-o',"$out/$name.ELF","$out/start.o","$out/$app.o")+$extra+@($archive))
+            } else {
+                Invoke-Tool ld (@('--build-id=none','--no-undefined','--gc-sections','-z','max-page-size=4096',
+                    $define,'-T',$linker,"-Map=$out/$name.map",'-o',"$out/$name.ELF","$out/start.o","$out/$app.o")+$extra+@($archive))
+            }
+            $bytes=[IO.File]::ReadAllBytes((Join-Path $ProjectRoot "$out/$name.ELF"))
+            $programAt=[int][BitConverter]::ToUInt64($bytes,32)
+            $programs=[BitConverter]::ToUInt16($bytes,56)
+            $fileEnd=$programAt+56*$programs
+            $imageEnd=$base
+            $writable=$false
+            for ($i=0; $i -lt $programs; ++$i) {
+                $at=$programAt+56*$i
+                if ([BitConverter]::ToUInt32($bytes,$at) -ne 1) { continue }
+                $stored=[BitConverter]::ToUInt64($bytes,$at+32)
+                $memory=[BitConverter]::ToUInt64($bytes,$at+40)
+                if ($stored) { $fileEnd=[Math]::Max($fileEnd,[long]([BitConverter]::ToUInt64($bytes,$at+8)+$stored)) }
+                if ($memory) { $imageEnd=[Math]::Max($imageEnd,[long]([BitConverter]::ToUInt64($bytes,$at+16)+$memory)) }
+                $writable=$writable -or ($memory -and [BitConverter]::ToUInt32($bytes,$at+4) -eq 6)
+            }
+            if ($app -eq 'shell' -and !$compactShell -and !$writable -and $fileEnd -gt 16384) {
+                # The installed shell still fits a v4 file when it has no writable segments.
+                $source=Get-Content -Raw -LiteralPath $linker
+                $linker="$out/shell-compact.ld"
+                ($source -replace '(?m)^\s+writable PT_LOAD FLAGS\(6\);\r?\n','' -replace ':writable',':image') |
+                    Set-Content -Encoding ASCII -LiteralPath $linker
+                $compactShell=$true
+            } elseif ($base -eq 0x2000000000L -and $imageEnd-$base -gt 65536) {
+                $base=0x2070000000L
+            } else { break }
+        }
         $undefined=Invoke-Tool nm @('-u',"$out/$name.ELF")
-        # Preserve the actual executable only. Symbol/section metadata is not
-        # needed by the bounded loader. Small programs fit /data; the expanded
-        # shell uses the v4 persistent file bound.
         Invoke-Tool strip @('--strip-all',"$out/$name.ELF")
         if ($app -eq 'shell') {
-            # The loader needs the ELF/program headers and sole LOAD segment.
-            # Keep a disassembly before removing unused section-table metadata.
             Invoke-Tool objdump @('-d',"$out/$name.ELF") | Set-Content -Encoding ASCII "$out/$name.disassembly.txt"
-            $minimal=[IO.File]::ReadAllBytes((Join-Path $ProjectRoot "$out/$name.ELF"))
-            $programAt=[int][BitConverter]::ToUInt64($minimal,32)
-            if ($programAt -lt 64 -or $programAt+56 -gt $minimal.Length -or [BitConverter]::ToUInt16($minimal,56) -ne 1 -or
-                [BitConverter]::ToUInt32($minimal,$programAt) -ne 1 -or [BitConverter]::ToUInt64($minimal,$programAt+8) -ne 0) { throw 'Unexpected shell LOAD layout' }
-            $storedBytes=[int][BitConverter]::ToUInt64($minimal,$programAt+32)
-            if ($storedBytes -lt $programAt+56 -or $storedBytes -gt $limit -or $storedBytes -gt $minimal.Length) { throw 'Invalid shell LOAD extent' }
-            foreach ($index in (40..47)+(58..63)) { $minimal[$index]=0 }
-            [byte[]]$compact=New-Object byte[] $storedBytes;[Array]::Copy($minimal,$compact,$storedBytes)
+            $compactSource=[IO.File]::ReadAllBytes((Join-Path $ProjectRoot "$out/$name.ELF"))
+            if ($fileEnd -gt $compactSource.Length) { throw 'Invalid shell LOAD extent' }
+            foreach ($index in (40..47)+(58..63)) { $compactSource[$index]=0 }
+            [byte[]]$compact=New-Object byte[] $fileEnd
+            [Array]::Copy($compactSource,$compact,$fileEnd)
             [IO.File]::WriteAllBytes((Join-Path $ProjectRoot "$out/$name.ELF"),$compact)
         }
         $headers=Invoke-Tool readelf @('-h','-l','-d',"$out/$name.ELF")
@@ -104,36 +192,38 @@ try {
             $text -notmatch 'Type:\s+EXEC' -or $text -notmatch 'Data:.*little endian' -or
             $text -cmatch 'INTERP|NEEDED|DYNAMIC' -or $undefined) { throw "Invalid user ELF: $name" }
         $bytes=[IO.File]::ReadAllBytes((Join-Path $ProjectRoot "$out/$name.ELF"))
-        if (!$bytes.Length -or $bytes.Length -gt $limit) { throw "$name exceeds its configured executable bound" }
+        if (!$bytes.Length -or $bytes.Length -gt $imageLimit) { throw "$name exceeds its configured executable bound" }
         $phoff=[BitConverter]::ToUInt64($bytes,32)
         $phnum=[BitConverter]::ToUInt16($bytes,56)
-        $expectedFlags=if ($segmented) { 5,4,6 } else { 5 }
-        if ($phnum -ne $expectedFlags.Count -or $phoff -lt 64 -or $phoff -gt $bytes.Length-56*$phnum) {
+        if ($phnum -lt 1 -or $phnum -gt 3 -or $phoff -lt 64 -or $phoff -gt $bytes.Length-56*$phnum) {
             throw "$name unexpected program header table"
         }
-        $base=0x2000000000L
         $priorEnd=$base
+        $activeFlags=@()
         for ($i=0; $i -lt $phnum; ++$i) {
             $at=[int]$phoff+56*$i
             $offset=[BitConverter]::ToUInt64($bytes,$at+8)
             $address=[BitConverter]::ToUInt64($bytes,$at+16)
             $stored=[BitConverter]::ToUInt64($bytes,$at+32)
             $memory=[BitConverter]::ToUInt64($bytes,$at+40)
-            if ([BitConverter]::ToUInt32($bytes,$at) -ne 1 -or
-                [BitConverter]::ToUInt32($bytes,$at+4) -ne $expectedFlags[$i] -or
-                ($i -eq 0 -and ($offset -ne 0 -or $address -ne $base)) -or
-                ($offset % 4096) -or ($address % 4096) -or $address -lt $priorEnd -or
+            $mode=[BitConverter]::ToUInt32($bytes,$at+4)
+            if ([BitConverter]::ToUInt32($bytes,$at) -ne 1 -or $mode -notin 4,5,6) { throw "$name invalid LOAD header" }
+            if (!$stored -and !$memory) { continue }
+            if ((!$activeFlags.Count -and ($offset -ne 0 -or $address -ne $base -or $mode -ne 5)) -or
+                ($stored -and $offset % 4096) -or ($address % 4096) -or $address -lt $priorEnd -or
                 $address -ge $base+$imageLimit -or $memory -gt $base+$imageLimit-$address -or
-                !$stored -or $stored -gt $memory -or $offset -gt $bytes.Length -or $stored -gt $bytes.Length-$offset) {
+                $stored -gt $memory -or $offset -gt $bytes.Length -or $stored -gt $bytes.Length-$offset) {
                 throw "$name unexpected LOAD geometry"
             }
-            if ($app -eq 'elfchk' -and $i -eq 2 -and ($memory-$stored -lt 4096 -or $stored -le 32768)) {
+            if ($app -eq 'elfchk' -and $mode -eq 6 -and ($memory-$stored -lt 4096 -or $stored -le 32768)) {
                 throw 'ELFCHK must exercise multi-page BSS and initialized data beyond 32 KiB'
             }
+            $activeFlags+=$mode
             $priorEnd=$address+$memory
         }
+        if (!$activeFlags.Count) { throw "$name has no loadable image" }
         if ($app -ne 'shell') { Invoke-Tool objdump @('-d',"$out/$name.ELF") | Set-Content -Encoding ASCII "$out/$name.disassembly.txt" }
-        $layout=if ($segmented) { 'RX/RO/RW' } else { 'RX-only' }
+        $layout=(@($activeFlags | ForEach-Object { if ($_ -eq 5) { 'RX' } elseif ($_ -eq 4) { 'RO' } else { 'RW' } }) -join '/')
         Write-Output "PASS: $name.ELF AArch64 freestanding $layout user executable, $($bytes.Length) bytes."
         ++$built
     }

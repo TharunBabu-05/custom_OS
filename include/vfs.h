@@ -3,7 +3,7 @@
 #include "fat32.h"
 #include "persist.h"
 #include "data_extents.h"
-enum { VFS_FILE_MAX=DATA_V5_FILE_BYTES, VFS_BOOT_FILE_MAX=65536 };
+enum { VFS_FILE_MAX=DATA_V5_FILE_BYTES, VFS_BOOT_FILE_MAX=16*1024*1024 };
 enum { VFS_RAM=1,VFS_FAT=2,VFS_SNAPSHOT=3,VFS_READONLY=1,VFS_VOLATILE=2 };
 struct vfs_volume_info { uint64_t max_write_bytes;uint32_t type,version,nodes,used;uint64_t flags; };
 enum fs_result vfs_volume_info(const char *canonical,struct vfs_volume_info *);

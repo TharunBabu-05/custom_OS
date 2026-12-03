@@ -2,12 +2,10 @@
 #define OUR_OS_LIBC_H
 /* A small original C library subset for OurOS EL0 programs.
  *
- * Link libuos.a with user-segmented.ld for libc users that need writable
- * globals, including the allocator. The library is built with FP/SIMD
- * enabled so printf can format double arguments; the kernel saves the
- * FP/SIMD registers per process. memcpy and memset come from lib/memory.c.
- * Output functions write straight to the process stdout stream, so nothing
- * is lost when app_main returns without an explicit flush. */
+ * Link libuos.a with an ELF linker script that provides writable globals.
+ * The formatter uses FP/SIMD and the kernel saves those registers per
+ * process. memcpy and memset come from lib/memory.c. File streams buffer
+ * data. The direct printf/puts functions still write immediately. */
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -74,8 +72,20 @@ int printf(const char *format,...) __attribute__((format(printf,1,2)));
 int puts(const char *s);
 int putchar(int c);
 typedef struct uos_file FILE;
+extern FILE *const stdin,*const stdout,*const stderr;
+#define EOF (-1)
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
 FILE *fopen(const char *path,const char *mode);
 int fclose(FILE *file);
+int fflush(FILE *file);
+int fseek(FILE *file,long offset,int whence);
+long ftell(FILE *file);
+int vfprintf(FILE *file,const char *format,va_list args);
+int fprintf(FILE *file,const char *format,...) __attribute__((format(printf,2,3)));
+int vsscanf(const char *input,const char *format,va_list args);
+int sscanf(const char *input,const char *format,...) __attribute__((format(scanf,2,3)));
 size_t fread(void *buffer,size_t size,size_t count,FILE *file);
 size_t fwrite(const void *buffer,size_t size,size_t count,FILE *file);
 char *fgets(char *buffer,int capacity,FILE *file);

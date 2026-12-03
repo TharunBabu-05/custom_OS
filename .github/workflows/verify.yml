@@ -53,6 +53,11 @@ jobs:
           & scripts/test-shell-qemu.ps1 -Image $image -InteractiveEdits
           & scripts/test-shell-qemu.ps1 -Image $image -TerminalTools
           & scripts/test-shell-qemu.ps1 -Image $image -SegmentedElf -StackGrowth
+          & scripts/test-shell-qemu.ps1 -Image $image -LargeElf
+          & scripts/test-shell-qemu.ps1 -Image $image -PieElf
+          & scripts/test-shell-qemu.ps1 -Image $image -DynamicElf
+          & scripts/test-shell-qemu.ps1 -Image $image -LibcRuntime
+          & scripts/test-shell-qemu.ps1 -Image $image -PosixRuntime
           & scripts/test-shell-qemu.ps1 -Image $image -CoreVmSmp
           & scripts/test-shell-qemu.ps1 -Image $image -FpSimd
           & scripts/test-shell-qemu.ps1 -Image $image -Asids

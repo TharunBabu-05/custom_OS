@@ -12,7 +12,7 @@ int app_main(void)
     if (uos_call(UOS_SYS_MKDIR,(uintptr_t)"a\0b",3,0,0,0,0)!=UOS_ERROR) { return 8; }
     if (uos_call(UOS_SYS_MKDIR,0,3,0,0,0,0)!=UOS_EFAULT ||
         uos_call(UOS_SYS_REMOVE,(uintptr_t)file,uos_length(file),2,0,0,0)!=UOS_ERROR ||
-        uos_call(UOS_SYS_REPLACE,(uintptr_t)file,uos_length(file),(uintptr_t)b,513,0,0)!=UOS_ERROR) { return 9; }
+        uos_call(UOS_SYS_REPLACE,(uintptr_t)file,uos_length(file),(uintptr_t)b,UINT64_MAX,0,0)!=UOS_ERROR) { return 9; }
     if (uos_replace("/boot/CONFIG.TXT","broken",6)!=UOS_ERROR || uos_mkdir("/boot/new")!=UOS_ERROR || uos_remove("/boot/CONFIG.TXT",0)!=UOS_ERROR) { return 10; }
     if (uos_chdir(dir) || uos_remove(".",1)!=UOS_ERROR || uos_remove("..",1)!=UOS_ERROR || uos_chdir("/")) { return 11; }
     if (uos_remove(file,0) || uos_remove(dir,1)) { return 12; }

@@ -5,7 +5,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
       [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
-      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets,[switch]$PageMagazines,[switch]$KernelHeapVM,[switch]$GeneralMappings,[switch]$OomRecovery,[switch]$WordWaits,[switch]$Threads,[switch]$DynamicTasks,[switch]$FutexMutex,[switch]$LocalSockets,[switch]$UnifiedPoll)
+      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets,[switch]$PageMagazines,[switch]$KernelHeapVM,[switch]$GeneralMappings,[switch]$OomRecovery,[switch]$WordWaits,[switch]$Threads,[switch]$DynamicTasks,[switch]$FutexMutex,[switch]$LocalSockets,[switch]$UnifiedPoll,[switch]$LargeElf,[switch]$PieElf,[switch]$DynamicElf,[switch]$LibcRuntime,[switch]$PosixRuntime)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -375,6 +375,69 @@ if ($FpSimd) {
         }
     } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $original) { throw 'Delivery image changed' }
+    return
+}
+if ($LargeElf) {
+    foreach ($profile in @('nc','wb-user')) {
+        $name="large-elf-$profile"
+        Session $source $name 'cortex-a76' 'on' @('storageinit','mmuinit','irqinit','timerstart','meminfo','appshell',
+            @{Text='run -t 20 /boot/LARGECHK.ELF';Delay=8000},'exit','meminfo','fileinfo','pwd','halt') @(
+            'PASS: multi-megabyte ELF data, demand-zero BSS and private fork writes.',
+            'child exit=0','Open files: 0/16') 1 "ouros.cache=$profile" $false $true $false 4
+        $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+        $pages=[regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
+        if ($pages.Count -ne 2 -or $pages[0].Value -cne $pages[1].Value) { throw "$name held pages" }
+    }
+    return
+}
+if ($PieElf) {
+    $name='pie-elf'
+    Session $source $name 'max' 'on' @('storageinit','mmuinit','irqinit','timerstart','meminfo','appshell',
+        'run /boot/PIECHK.ELF','run /boot/PIECHK.ELF','exit','meminfo','fileinfo','pwd','halt') @(
+        'PASS: PIE relative relocation, writable globals and exec reset.',
+        'child exit=0','Open files: 0/16') 1 'ouros.cache=wb-user' $false $true
+    $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+    $samples=[regex]::Matches($log,'PIE image=(0x[0-9a-f]+) stack=(0x[0-9a-f]+) heap=(0x[0-9a-f]+)')
+    if ($samples.Count -ne 4) { throw 'PIE did not run through spawn and exec twice.' }
+    foreach ($i in 1..3) {
+        if (@($samples | ForEach-Object { $_.Groups[$i].Value } | Sort-Object -Unique).Count -lt 2) {
+            throw "PIE address class $i did not vary under ASLR."
+        }
+    }
+    $pages=[regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
+    if ($pages.Count -ne 2 -or $pages[0].Value -cne $pages[1].Value) { throw "$name held pages" }
+    return
+}
+if ($DynamicElf -or $LibcRuntime -or $PosixRuntime) {
+    $name=if ($DynamicElf) { 'dynamic-elf' } elseif ($PosixRuntime) { 'posix-runtime' } else { 'libc-runtime' }
+    $cpu=if ($DynamicElf) { 'max' } else { 'cortex-a76' }
+    $actions=@('storageinit','mmuinit','irqinit','timerstart','meminfo','appshell')
+    $expected=@('child exit=0','Open files: 0/16')
+    if ($DynamicElf) {
+        $actions+=@('run /boot/DYNCHK.ELF','exit','svc start -n dynone /boot/DYNCHK.ELF hold',
+            'svc start -n dyntwo /boot/DYNCHK.ELF hold','elfshare','svc stop dynone','svc stop dyntwo',
+            'svc forget dynone','svc forget dyntwo','elfshare')
+        $expected+=@('PASS: dynamic interpreter, libc symbols and PLT calls.',
+            'ELF shared object pages=0 refs=0')
+    } elseif ($PosixRuntime) {
+        $actions+=@(@{Text='run /boot/POSIXCHK.ELF';Delay=1500},'exit')
+        $expected+=@('PASS: POSIX signal return, descriptor I/O, pipe, fork, execve and waitpid.',
+            'PASS: POSIX SCM_RIGHTS carries a pipe and a file in one message.')
+    } else {
+        $actions+=@(@{Text='run /boot/LIBCCHK.ELF';Delay=1600},'exit')
+        $expected+='PASS: buffered stdio, sscanf, UTC time, setjmp, math and regular expressions.'
+    }
+    $actions+=@('meminfo','fileinfo','pwd','halt')
+    Session $source $name $cpu 'on' $actions $expected 1 'ouros.cache=wb-user' $false $true
+    $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+    $pages=[regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
+    if ($pages.Count -ne 2 -or $pages[0].Value -cne $pages[1].Value) { throw "$name held pages" }
+    if ($DynamicElf) {
+        $shared=[regex]::Match($log,'ELF shared object pages=([1-9]\d*) refs=([1-9]\d*)')
+        if (!$shared.Success -or [long]$shared.Groups[2].Value -le [long]$shared.Groups[1].Value) {
+            throw 'Two live processes did not share dynamic object pages'
+        }
+    }
     return
 }
 if ($SegmentedElf -or $StackGrowth) {
@@ -1534,7 +1597,8 @@ if ($LocalSockets -or $UnifiedPoll) {
                 'exit=124','Timer objects: 0/64','Timed waits: foreground=0 services=0')
         } else {
             $actions+=@{Text='run -t 15 /boot/LOCALCHK.ELF';Delay=2100}
-            $expected+='PASS: local stream backlog, stream EOF, datagrams and numbered file passing.'
+            $expected+=@('PASS: local stream backlog, stream EOF, datagrams and numbered file passing.',
+                'PASS: ancillary vectors preserve files, timers and local sockets after sender exit.')
         }
         $actions+='exit'
         if ($multi) { $actions+=@('smpirq off','smpstop') }
@@ -2057,6 +2121,7 @@ if ($NumberedDescriptors) {
             'PASS: numbered timer aliases, expiry counts and exec cleanup.',
             'PASS: numbered IPC, legacy peers, file passing, readiness and exec cleanup.','No listening ports.',
             'PASS: numbered UDP alias, mixed socket/timer wait and policy cleanup.',
+            'PASS: numbered UDP survives local descriptor transfer.',
             'PASS: numbered TCP connect, alias I/O, EOF and half-close.',
             'PASS: numbered TCP listen, poll, accept and connection teardown.',
             'PASS: numbered socket worker integration.','Timer objects: 0/64',

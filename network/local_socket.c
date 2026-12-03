@@ -1,12 +1,11 @@
 #include "local_socket.h"
 #include "heap.h"
-#include "kfile.h"
 #include <string.h>
 
 enum { ENDPOINT_LIMIT=64, PACKET_LIMIT=4 };
 struct packet {
-    uint64_t file;
-    unsigned bytes,offset,rights;
+    struct local_control *control;
+    unsigned bytes,offset;
     char from[UOS_LOCAL_NAME_MAX+1];
     unsigned char data[UOS_LOCAL_MSG_MAX];
 };
@@ -14,8 +13,8 @@ struct endpoint {
     struct endpoint *next,*peer,*listener;
     uint64_t token,destination,owner;
     char name[UOS_LOCAL_NAME_MAX+1];
-    unsigned type,backlog,head,count;
-    bool connected;
+    unsigned type,backlog,head,count,roots;
+    bool connected,reachable;
     struct packet packets[PACKET_LIMIT];
 };
 static struct endpoint *endpoints;
@@ -58,6 +57,7 @@ int64_t local_socket_open(uint64_t owner,unsigned type)
     struct endpoint *socket=kcalloc(1,sizeof(*socket));
     if (!socket) { return UOS_ENOMEM; }
     socket->type=type;
+    socket->roots=1;
     socket->owner=owner;
     socket->token=++sequence;
     socket->next=endpoints;
@@ -73,23 +73,56 @@ static void discard(struct endpoint *socket)
     *link=socket->next;
     if (socket->peer) { socket->peer->peer=NULL; }
     for (unsigned i=0;i<PACKET_LIMIT;++i) {
-        if (socket->packets[i].file) { (void)kfile_close(LOCAL_FILE_ESCROW,socket->packets[i].file); }
+        struct local_control *control=socket->packets[i].control;
+        if (control) { control->dispose(control); }
     }
     --endpoint_count;
     (void)kfree(socket);
 }
 
+/* File and network objects cannot own local sockets. Mark the only graph
+ * with cycles, the local socket descriptors carried in receive queues. */
+static void collect(void)
+{
+    for (struct endpoint *row=endpoints;row;row=row->next) { row->reachable=row->roots!=0; }
+    bool progress;
+    do {
+        progress=false;
+        for (struct endpoint *row=endpoints;row;row=row->next) {
+            if (!row->reachable && row->listener && row->listener->reachable) {
+                row->reachable=true;progress=true;
+            }
+            if (!row->reachable) { continue; }
+            for (unsigned i=0;i<PACKET_LIMIT;++i) {
+                const struct local_control *control=row->packets[i].control;
+                if (!control) { continue; }
+                for (unsigned j=0;j<control->targets;++j) {
+                    struct endpoint *target=lookup(control->sockets[j]);
+                    if (target && !target->reachable) { target->reachable=true;progress=true; }
+                }
+            }
+        }
+    } while (progress);
+    struct endpoint *row=endpoints;
+    while (row) {
+        struct endpoint *next=row->next;
+        if (!row->reachable) { discard(row); }
+        row=next;
+    }
+}
+
+bool local_socket_retain(uint64_t token)
+{
+    struct endpoint *socket=lookup(token);
+    if (!socket || socket->roots==UINT32_MAX) { return false; }
+    ++socket->roots;
+    return true;
+}
+
 void local_socket_close(uint64_t token)
 {
     struct endpoint *socket=lookup(token);
-    if (!socket) { return; }
-    struct endpoint *candidate=endpoints;
-    while (candidate) {
-        struct endpoint *next=candidate->next;
-        if (candidate->listener==socket) { discard(candidate); }
-        candidate=next;
-    }
-    discard(socket);
+    if (socket && socket->roots && !--socket->roots) { collect(); }
 }
 
 int64_t local_socket_bind(uint64_t token,const char *name)
@@ -141,6 +174,7 @@ int64_t local_socket_connect(uint64_t token,const char *name)
     if (peer<0) { return peer; }
     struct endpoint *accepted=endpoints;
     accepted->listener=target;
+    accepted->roots=0;
     accepted->connected=true;
     accepted->peer=socket;
     socket->connected=true;
@@ -156,7 +190,20 @@ int64_t local_socket_accept(uint64_t token)
     struct endpoint *next=pending(socket,&count);
     if (!next) { return UOS_EAGAIN; }
     next->listener=NULL;
+    next->roots=1;
     return (int64_t)next->token;
+}
+int64_t local_socket_pair(uint64_t owner,uint64_t ends[2])
+{
+    int64_t first=local_socket_open(owner,UOS_SOCK_STREAM);
+    if (first<0) { return first; }
+    int64_t second=local_socket_open(owner,UOS_SOCK_STREAM);
+    if (second<0) { local_socket_close((uint64_t)first);return second; }
+    struct endpoint *read=lookup((uint64_t)first),*write=lookup((uint64_t)second);
+    read->connected=write->connected=true;
+    read->peer=write;write->peer=read;
+    ends[0]=(uint64_t)first;ends[1]=(uint64_t)second;
+    return 0;
 }
 
 int64_t local_socket_send(uint64_t token,const struct local_packet *packet)
@@ -167,7 +214,7 @@ int64_t local_socket_send(uint64_t token,const struct local_packet *packet)
     struct endpoint *peer;
     if (socket->type==UOS_SOCK_STREAM) {
         if (!socket->connected || (packet->name && *packet->name)) { return UOS_ERROR; }
-        if (!packet->bytes) { return packet->file ? UOS_ERROR : 0; }
+        if (!packet->bytes) { return packet->control ? UOS_ERROR : 0; }
         peer=socket->peer;
     } else if (packet->name && *packet->name) {
         if (!name_bytes(packet->name)) { return UOS_ERROR; }
@@ -181,8 +228,7 @@ int64_t local_socket_send(uint64_t token,const struct local_packet *packet)
     struct packet *row=&peer->packets[(peer->head+peer->count)%PACKET_LIMIT];
     row->bytes=packet->bytes;
     row->offset=0;
-    row->file=packet->file;
-    row->rights=packet->rights;
+    row->control=packet->control;
     memcpy(row->from,socket->name,sizeof(row->from));
     if (row->bytes) { memcpy(row->data,packet->data,row->bytes); }
     ++peer->count;
@@ -197,23 +243,23 @@ int64_t local_socket_peek(uint64_t token,struct local_packet *packet)
         return socket->type==UOS_SOCK_STREAM && socket->connected && !socket->peer ? 0 : UOS_EAGAIN;
     }
     const struct packet *row=&socket->packets[socket->head];
-    *packet=(struct local_packet){.data=row->data+row->offset,.name=row->from,.file=row->file,
-        .bytes=row->bytes-row->offset,.rights=row->rights,.datagram=socket->type==UOS_SOCK_DGRAM};
+    *packet=(struct local_packet){.data=row->data+row->offset,.name=row->from,.control=row->control,
+        .bytes=row->bytes-row->offset,.datagram=socket->type==UOS_SOCK_DGRAM};
     return 1;
 }
 
-void local_socket_consume(uint64_t token,unsigned bytes,bool keep_file)
+void local_socket_consume(uint64_t token,unsigned bytes)
 {
     struct endpoint *socket=lookup(token);
     struct packet *row=&socket->packets[socket->head];
-    if (row->file && !keep_file) { (void)kfile_close(LOCAL_FILE_ESCROW,row->file); }
-    row->file=0;
-    row->rights=0;
+    struct local_control *control=row->control;
+    row->control=NULL;
     row->offset+=bytes;
     if (socket->type==UOS_SOCK_DGRAM || row->offset==row->bytes) {
         socket->head=(socket->head+1)%PACKET_LIMIT;
         --socket->count;
     }
+    if (control) { control->dispose(control);collect(); }
 }
 
 unsigned local_socket_ready(uint64_t token)
@@ -241,7 +287,10 @@ unsigned local_socket_pending_files(uint64_t owner)
     unsigned count=0;
     for (const struct endpoint *socket=endpoints;socket;socket=socket->next) {
         if (socket->owner!=owner) { continue; }
-        for (unsigned i=0;i<PACKET_LIMIT;++i) { count+=socket->packets[i].file!=0; }
+        for (unsigned i=0;i<PACKET_LIMIT;++i) {
+            const struct local_control *control=socket->packets[i].control;
+            if (control) { count+=control->files; }
+        }
     }
     return count;
 }

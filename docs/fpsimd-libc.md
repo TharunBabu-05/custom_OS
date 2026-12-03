@@ -46,7 +46,8 @@ provide:
 | Character classes | `isdigit isxdigit isalpha isalnum isspace isupper islower isprint ispunct toupper tolower` (ASCII) |
 | stdlib | `malloc calloc realloc free` on the existing page allocator, `strtol strtoul strtoll strtoull atoi atol abs labs qsort bsearch getenv exit` |
 | Output | `printf vprintf snprintf vsnprintf puts putchar` with `d i u x X o p s c % f F e E`, the `- + space 0 #` flags, width, precision, `*` and `hh h l ll z t j` |
-| File streams | `fopen fclose fread fwrite fgets fputs feof ferror clearerr`. Modes `r`, `w` and `a` accept an optional `b`. Reads are buffered and writes go directly through the file handle. |
+| File streams | `fopen fclose fread fwrite fgets fputs fprintf fflush fseek ftell feof ferror clearerr`. File reads and writes use buffers. Modes accept `b` and `+`. |
+| Parsing and utilities | `sscanf` for numeric and text fields, UTC calendar conversion and formatting, AArch64 `setjmp` and `longjmp`, `sin`, `cos`, `sqrt`, and a regular-expression engine with whole-match offsets. |
 
 `qsort` is an in-place heapsort. Parsing saturates on overflow. `%f` and
 `%e` round half away from zero and support up to 17 fraction digits.
@@ -54,10 +55,16 @@ Output goes straight to the process stdout, so output is complete when
 `app_main` returns. `printf` formats up to 511 bytes on the stack and
 uses the heap for longer output.
 
-The library keeps its allocator in writable globals. It needs the
-segmented layout, so put the application in `$segmentedApps` and
-`$fpApps`. `LIBCCHK.ELF` checks formatting, parsing, strings, sorting, heap
-behavior and file streams against exact expected results.
+The default linker supports the library's writable globals. Compile callers
+that pass floating-point values with FP/SIMD enabled. Use the headers in
+`user/runtime/posix` for programs that link `libposix.a`. Those programs
+enter through `main(argc, argv)` and flush buffered output on
+return. `POSIXCHK.ELF` checks the numbered descriptor and signal APIs through
+standard headers, including `open`, `read`, `write`, `stat`, `pipe`,
+`fork`, `execve`, and `waitpid`. Custom signal handlers run one at a time
+for SIGINT, SIGTERM, SIGUSR1, and SIGALRM. `sigaction` accepts an empty
+mask and zero flags. The math library uses hardware `sqrt` and approximate
+trigonometric functions. Regex matches report the whole expression's span.
 
 ## Verification
 

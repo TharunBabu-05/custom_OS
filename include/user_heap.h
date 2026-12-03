@@ -4,7 +4,7 @@
 struct user_heap {
     unsigned char runs[USER_HEAP_PAGES];
     unsigned live,peak;
-    uint64_t allocations,free_calls;
+    uint64_t base,allocations,free_calls;
     bool failed;
 };
 /* Called only while the user's root is inactive. Allocation yields a fresh,

@@ -145,6 +145,12 @@ static inline int64_t uos_sendmsg(unsigned fd,const struct uos_local_message *ms
 { return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SENDMSG,fd,(uintptr_t)msg,0); }
 static inline int64_t uos_recvmsg(unsigned fd,struct uos_local_message *msg)
 { return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_RECVMSG,fd,(uintptr_t)msg,0); }
+static inline int64_t uos_sendmsgv(unsigned fd,const struct uos_local_msgvec *msg)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SENDMSG,fd,(uintptr_t)msg,UOS_LOCAL_MSG_VECTOR); }
+static inline int64_t uos_recvmsgv(unsigned fd,struct uos_local_msgvec *msg)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_RECVMSG,fd,(uintptr_t)msg,UOS_LOCAL_MSG_VECTOR); }
+static inline int64_t uos_pipe(int descriptors[2],unsigned flags)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_PIPE,(uintptr_t)descriptors,flags,0); }
 static inline int64_t uos_argc(void) { return uos_call2(UOS_SYS_ARGC,0,0); }
 static inline int64_t uos_arg(unsigned i,char *p,size_t n) { return uos_call4(UOS_SYS_ARG,i,(uintptr_t)p,n,0); }
 static inline int64_t uos_getcwd(char *p,size_t n) { return uos_call2(UOS_SYS_GETCWD,(uintptr_t)p,n); }

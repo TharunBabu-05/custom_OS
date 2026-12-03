@@ -39,11 +39,16 @@ the destination in `uos_sendmsg`. A receive reports the sender's bound name
 and `UOS_MSG_TRUNC` when the supplied buffer is shorter than the datagram.
 Both types report receive readiness and backpressure using numbered events.
 
-`uos_sendmsg` can attach one open file descriptor. Set `fd` to `-1` for a
-message without a descriptor. A sender can reduce the file's rights. The
-receiver gets a close-on-exec descriptor through `uos_recvmsg`. An ordinary
-numbered read consumes the data and discards the attachment. Socket names live
-in the kernel namespace, and ancillary transfer currently covers open files.
+`uos_sendmsgv` and `uos_recvmsgv` carry arrays of descriptors. The portable
+socket header exposes the same operation as `sendmsg`, `recvmsg`, and
+`SCM_RIGHTS`. Transfer supports files, timers, TCP and UDP sockets, local
+sockets, and anonymous pipes. A sender using the native API can reduce file
+rights. The kernel keeps queued objects alive after the sender closes them
+and collects local sockets that refer to each other through undelivered messages.
+The one-descriptor `uos_sendmsg` and `uos_recvmsg` ABI remains available.
+An ordinary numbered read discards any attached descriptors. Process-bound
+terminal input, shell pipeline endpoints and named IPC ports retain their own
+ownership rules.
 
 `uos_poll` waits on an array of `struct uos_poll_fd` entries. The array can
 mix files, pipes, TCP or UDP sockets, local sockets, timers, numbered IPC

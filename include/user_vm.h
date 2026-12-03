@@ -23,6 +23,9 @@ bool user_vm_shared_word(const struct user_vm_space *,uint64_t address,bool writ
 bool user_vm_private_word(const struct user_vm_space *,uint64_t address,bool write);
 int64_t user_vm_map(struct user_vm_space *,uint64_t *root,uint64_t address,uint64_t bytes,
                     uint64_t protection,uint64_t flags,uint64_t owner,uint64_t handle,uint64_t offset,bool allow_write);
+bool user_vm_load_segment(struct user_vm_space *,uint64_t *root,const struct app_segment *,
+                          const unsigned char *file,bool share);
+unsigned user_vm_image_shared(unsigned *references);
 enum user_vm_fault_result { USER_VM_FAULT_DENIED,USER_VM_FAULT_OK,USER_VM_FAULT_NO_PAGES };
 enum user_vm_fault_result user_vm_fault(struct user_vm_space *,uint64_t *root,uint8_t asid,
                                         uint64_t page,bool write,unsigned available_pages);

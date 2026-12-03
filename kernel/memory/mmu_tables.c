@@ -156,7 +156,8 @@ bool mmu_cpu_config(uint64_t mmfr0,uint64_t end,uint64_t *tcr)
 {
     unsigned pa=(unsigned)(mmfr0&15);static const unsigned bits[]={32,36,40,42,44,48,52};
     unsigned asid_bits=(unsigned)((mmfr0>>4)&15);
-    if (!tcr || pa>6 || (asid_bits!=0 && asid_bits!=2) || ((mmfr0>>28)&15) || !end || end>MMU_VA_LIMIT) { return false; }
+    /* TGran4=1 also supports the existing 4 KiB descriptors with DS clear. */
+    if (!tcr || pa>6 || (asid_bits!=0 && asid_bits!=2) || ((mmfr0>>28)&15)>1 || !end || end>MMU_VA_LIMIT) { return false; }
     if (pa>5) { pa=5; }if (end>(1ULL<<bits[pa])) { return false; }
     /* Use 8-bit ASIDs from TTBR0 even on CPUs that support 16 bits. */
     *tcr=25ULL|(3ULL<<12)|(25ULL<<16)|(1ULL<<23)|(2ULL<<30)|((uint64_t)pa<<32);return true;
