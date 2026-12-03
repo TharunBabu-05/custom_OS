@@ -3,9 +3,11 @@
 #include "heap.h"
 #include "kfile.h"
 #include "mmu.h"
+#include "page_swap.h"
 #include <string.h>
 
 enum { ROOT_SLOT=USER_MMAP_BASE>>30, LEAF_PAGES=512,VM_EXEC=4 };
+#define ACCESS_FLAG (1ULL<<10)
 struct mapped_file {
     uint64_t owner,pin;
     const void *identity;
@@ -16,13 +18,13 @@ struct user_vma {
     struct mapped_file *file;
     uint64_t first,end,offset;
     unsigned protection,ceiling;
-    bool shared;
+    bool shared,huge,elf;
 };
 struct vm_page {
     struct vm_page *next;
     const void *identity;
     uint64_t offset,physical;
-    unsigned refs;
+    unsigned refs,swap;
     bool dirty,counted,image;
 };
 struct user_vm_leaf {
@@ -30,6 +32,11 @@ struct user_vm_leaf {
     uint64_t *entries;
     unsigned index,used;
     struct vm_page *pages[LEAF_PAGES];
+};
+struct user_vm_block {
+    struct user_vm_block *next;
+    uint64_t physical;
+    unsigned index;
 };
 static struct vm_page *file_pages,*image_pages;
 
@@ -127,6 +134,12 @@ bool user_vm_private_word(const struct user_vm_space *vm,uint64_t address,bool w
 bool user_vm_lookup(const struct user_vm_space *vm,uint64_t address,struct user_translation *out)
 {
     if (!user_mmap_address(address)) { return false; }
+    uint64_t middle=vm->middle ? vm->middle[leaf_slot(address)] : 0;
+    if ((middle&3)==1) {
+        *out=(struct user_translation){(middle&MMU_OUTPUT_MASK)|(address&(UOS_HUGE_PAGE_SIZE-1)),
+                                       middle,middle&(1ULL<<7) ? USER_PAGE_RO : USER_PAGE_RW};
+        return true;
+    }
     const struct user_vm_leaf *leaf=leaf_at(vm,leaf_slot(address));
     uint64_t entry=leaf ? leaf->entries[page_slot(address)] : 0;
     if (!(entry&1)) { return false; }
@@ -154,9 +167,11 @@ int64_t user_vm_map(struct user_vm_space *vm,uint64_t *root,uint64_t address,uin
 {
     const uint64_t limit=USER_MMAP_BASE+USER_MMAP_SIZE;
     uint64_t length,end;
-    bool anon=(flags&UOS_MAP_ANON)!=0,shared=(flags&UOS_MAP_SHARED)!=0;
+    bool anon=(flags&UOS_MAP_ANON)!=0,shared=(flags&UOS_MAP_SHARED)!=0,huge=(flags&UOS_MAP_HUGETLB)!=0;
+    uint64_t alignment=huge ? UOS_HUGE_PAGE_SIZE : PAGE_SIZE;
     if (!rights(protection) || !rounded(bytes,&length) ||
-        (flags&~(uint64_t)UOS_MAP_ANON)!=(shared ? UOS_MAP_SHARED : UOS_MAP_PRIVATE) ||
+        (flags&~(uint64_t)(UOS_MAP_ANON|UOS_MAP_HUGETLB))!=(shared ? UOS_MAP_SHARED : UOS_MAP_PRIVATE) ||
+        (huge && (!anon || bytes%alignment || address%alignment)) ||
         (anon ? handle || offset || shared : !handle || offset%PAGE_SIZE) ||
         (root[ROOT_SLOT]!= (vm->middle ? ((uintptr_t)vm->middle|3) : 0))) { return UOS_ERROR; }
     struct user_vma **link=&vm->areas;
@@ -166,7 +181,10 @@ int64_t user_vm_map(struct user_vm_space *vm,uint64_t *root,uint64_t address,uin
         if (*link && (*link)->first<end) { return UOS_EEXIST; }
     } else {
         address=USER_MMAP_BASE;
-        while (*link && length>(*link)->first-address) { address=(*link)->end;link=&(*link)->next; }
+        while (*link && ((*link)->first<address || length>(*link)->first-address)) {
+            if ((*link)->end>address) { address=((*link)->end+alignment-1)&~(alignment-1); }
+            link=&(*link)->next;
+        }
         if (length>limit-address) { return UOS_ENOSPC; }
         end=address+length;
     }
@@ -189,7 +207,10 @@ int64_t user_vm_map(struct user_vm_space *vm,uint64_t *root,uint64_t address,uin
                                  &backing->pin,&backing->identity);
         if (result!=FS_OK) { (void)kfree(backing);(void)kfree(area);return file_error(result); }
     }
-    *area=(struct user_vma){*link,backing,address,end,offset,(unsigned)protection,ceiling,shared};
+    *area=(struct user_vma){
+        .next=*link,.file=backing,.first=address,.end=end,.offset=offset,
+        .protection=(unsigned)protection,.ceiling=ceiling,.shared=shared,.huge=huge
+    };
     *link=area;
     return (int64_t)address;
 }
@@ -197,6 +218,7 @@ int64_t user_vm_map(struct user_vm_space *vm,uint64_t *root,uint64_t address,uin
 static bool put_page(struct vm_page *page)
 {
     if (--page->refs) { return true; }
+    if (page->swap) { page_swap_release(page->swap);return kfree(page); }
     if (page->identity || page->image) {
         struct vm_page **link=page->image ? &image_pages : &file_pages;
         while (*link!=page) { link=&(*link)->next; }
@@ -210,7 +232,7 @@ static bool put_page(struct vm_page *page)
 static struct vm_page *new_page(enum user_vm_fault_result *result)
 {
     struct vm_page *page=kmalloc(sizeof(*page));
-    if (!page) { return NULL; }
+    if (!page) { *result=USER_VM_FAULT_NO_PAGES;return NULL; }
     uint64_t physical;
     if (!page_alloc(&physical)) {
         *result=USER_VM_FAULT_NO_PAGES;
@@ -248,15 +270,85 @@ static struct vm_page *read_page(const struct user_vma *area,uint64_t address,en
 
 static uint64_t descriptor(const struct vm_page *page,unsigned protection)
 {
-    if (!protection) { return 0; }
+    if (!protection || page->swap) { return 0; }
     uint64_t entry=mmu_page_descriptor(page->physical,protection&UOS_WRITE ? MMU_RW : MMU_RO)|(1ULL<<6)|(1ULL<<11);
     return protection&VM_EXEC ? entry&~(1ULL<<54) : entry;
+}
+
+static uint64_t block_descriptor(uint64_t physical,unsigned protection)
+{
+    const struct vm_page page={.physical=physical};
+    return descriptor(&page,protection)&~2ULL;
+}
+
+static struct user_vm_block *block_at(const struct user_vm_space *vm,unsigned index)
+{
+    for (struct user_vm_block *block=vm->blocks;block;block=block->next) {
+        if (block->index==index) { return block; }
+    }
+    return NULL;
+}
+
+static struct user_vm_block *allocate_block(unsigned index)
+{
+    struct user_vm_block *block=kmalloc(sizeof(*block));
+    if (!block) { return NULL; }
+    if (!page_alloc_aligned(LEAF_PAGES,LEAF_PAGES,&block->physical)) {
+        (void)kfree(block);return NULL;
+    }
+    block->index=index;
+    return block;
+}
+
+static bool release_block(struct user_vm_block *block)
+{
+    memset((void *)(uintptr_t)block->physical,0,UOS_HUGE_PAGE_SIZE);
+    bool clean=page_free_run(block->physical,LEAF_PAGES);
+    return kfree(block) && clean;
+}
+
+static void attach_block(struct user_vm_space *vm,struct user_vm_block *block,unsigned protection)
+{
+    block->next=vm->blocks;vm->blocks=block;
+    vm->middle[block->index]=block_descriptor(block->physical,protection);
+    vm->resident+=LEAF_PAGES;
+}
+
+static enum user_vm_fault_result fault_block(struct user_vm_space *vm,uint64_t *root,uint8_t asid,
+                                             unsigned index,unsigned protection,unsigned available)
+{
+    struct user_vm_block *block=block_at(vm,index);
+    if (block) {
+        vm->middle[index]=0;
+        if (asid) { mmu_invalidate_asid(asid); }
+        vm->middle[index]=block_descriptor(block->physical,protection);
+    } else {
+        if (available<LEAF_PAGES+!vm->middle) { return USER_VM_FAULT_DENIED; }
+        uint64_t *middle=vm->middle ? vm->middle : table_page();
+        if (!middle) { return USER_VM_FAULT_NO_PAGES; }
+        block=allocate_block(index);
+        if (!block) {
+            if (!vm->middle) { (void)release_table(middle); }
+            return USER_VM_FAULT_NO_PAGES;
+        }
+        memset((void *)(uintptr_t)block->physical,0,UOS_HUGE_PAGE_SIZE);
+        if (!vm->middle) {
+            vm->middle=middle;root[ROOT_SLOT]=(uintptr_t)middle|3;
+            ++vm->table_pages;
+        }
+        attach_block(vm,block,protection);
+    }
+    if (asid) { mmu_invalidate_asid(asid); }
+    return USER_VM_FAULT_OK;
 }
 
 static struct user_vm_leaf *new_leaf(unsigned index,enum user_vm_fault_result *result)
 {
     struct user_vm_leaf *leaf=kmalloc(sizeof(*leaf));
-    if (!leaf) { return NULL; }
+    if (!leaf) {
+        if (result) { *result=USER_VM_FAULT_NO_PAGES; }
+        return NULL;
+    }
     leaf->entries=table_page();
     if (!leaf->entries) {
         if (result) { *result=USER_VM_FAULT_NO_PAGES; }
@@ -279,6 +371,7 @@ enum user_vm_fault_result user_vm_fault(struct user_vm_space *vm,uint64_t *root,
     const struct user_vma *area=area_at(vm,address);
     if (!area || !(area->protection&(write ? UOS_WRITE : UOS_READ))) { return USER_VM_FAULT_DENIED; }
     unsigned index=leaf_slot(address),slot=page_slot(address);
+    if (area->huge) { return fault_block(vm,root,asid,index,area->protection,available); }
     struct user_vm_leaf *leaf=leaf_at(vm,index),*fresh=NULL;
     struct vm_page *old=leaf ? leaf->pages[slot] : NULL;
     uint64_t *middle=vm->middle;
@@ -288,7 +381,14 @@ enum user_vm_fault_result user_vm_fault(struct user_vm_space *vm,uint64_t *root,
     if (!leaf && !(leaf=fresh=new_leaf(index,&result))) { goto fail; }
     struct vm_page *page=old ? old : read_page(area,address,&result);
     if (!page) { goto fail; }
-    if (write && !area->shared && (page->identity || page->refs>1)) {
+    bool from_swap=page->swap!=0;
+    if (from_swap) {
+        page=new_page(&result);
+        if (!page) { goto fail; }
+        if (!page_swap_load(old->swap,(void *)(uintptr_t)page->physical)) {
+            (void)put_page(page);goto fail;
+        }
+    } else if (write && !area->shared && (page->identity || page->refs>1)) {
         struct vm_page *private=new_page(&result);
         if (!private) { if (!old) { (void)put_page(page); }goto fail; }
         memcpy((void *)(uintptr_t)private->physical,(const void *)(uintptr_t)page->physical,PAGE_SIZE);
@@ -302,6 +402,7 @@ enum user_vm_fault_result user_vm_fault(struct user_vm_space *vm,uint64_t *root,
     leaf->pages[slot]=page;
     if (write && area->shared) { page->dirty=true; }
     if (!old) { ++vm->resident;++leaf->used; }
+    else if (from_swap) { ++vm->resident;--vm->swapped; }
     if (fresh) {
         leaf->next=vm->leaves;vm->leaves=leaf;
         middle[index]=(uintptr_t)leaf->entries|3;
@@ -318,6 +419,83 @@ fail:
     if (fresh) { (void)free_leaf(fresh); }
     if (middle!=vm->middle) { (void)release_table(middle); }
     return result;
+}
+
+void user_vm_touch(struct user_vm_space *vm,uint8_t asid,uint64_t address)
+{
+    struct user_vm_leaf *leaf=leaf_at(vm,leaf_slot(address));
+    if (!leaf) { return; }
+    uint64_t *entry=&leaf->entries[page_slot(address)];
+    if ((*entry&1) && !(*entry&ACCESS_FLAG)) {
+        *entry|=ACCESS_FLAG;
+        mmu_invalidate_asid(asid);
+    }
+}
+
+bool user_vm_reclaim(struct user_vm_space *vm,uint8_t asid,uint64_t skip,bool age)
+{
+    if (!vm->leaves || !page_swap_available()) { return false; }
+    struct user_vm_leaf *first=leaf_at(vm,vm->reclaim_leaf);
+    unsigned start=first ? vm->reclaim_offset : 0,offset=start,limit=LEAF_PAGES;
+    if (!first) { first=vm->leaves; }
+    bool aged=false,wrapped=false;
+    struct user_vm_leaf *leaf=first;
+    for (;;) {
+        for (unsigned i=offset;i<limit;++i) {
+            struct vm_page *page=leaf->pages[i];
+            if (!page || page->swap || page->refs!=1 || page->identity || page->image) { continue; }
+            uint64_t address=leaf_base(leaf)+i*PAGE_SIZE;
+            const struct user_vma *area=area_at(vm,address);
+            if (address==skip || area->file || area->elf) { continue; }
+            uint64_t *entry=&leaf->entries[i];
+            if (*entry&ACCESS_FLAG) {
+                if (age) { *entry&=~ACCESS_FLAG;aged=true; }
+                continue;
+            }
+            unsigned slot=page_swap_store((const void *)(uintptr_t)page->physical);
+            if (!slot) { continue; }
+            uint64_t previous=*entry;
+            *entry=0;mmu_invalidate_asid(asid);
+            if (!page_free(page->physical)) {
+                page_swap_release(slot);*entry=previous;mmu_invalidate_asid(asid);return false;
+            }
+            page->physical=0;page->swap=slot;
+            --vm->resident;++vm->swapped;
+            vm->reclaim_leaf=leaf->index;vm->reclaim_offset=i+1;
+            return true;
+        }
+        leaf=leaf->next ? leaf->next : vm->leaves;
+        offset=0;
+        if (leaf==first) {
+            if (wrapped || !start) { break; }
+            wrapped=true;limit=start;
+        }
+    }
+    if (aged) { mmu_invalidate_asid(asid); }
+    return false;
+}
+
+bool user_vm_restore_disk(struct user_vm_space *vm,uint8_t asid)
+{
+    for (struct user_vm_leaf *leaf=vm->leaves;leaf;leaf=leaf->next) {
+        for (unsigned i=0;i<LEAF_PAGES;++i) {
+            struct vm_page *old=leaf->pages[i];
+            if (!old || !page_swap_is_disk(old->swap)) { continue; }
+            enum user_vm_fault_result result=USER_VM_FAULT_DENIED;
+            struct vm_page *page=new_page(&result);
+            if (!page) { return false; }
+            if (!page_swap_load(old->swap,(void *)(uintptr_t)page->physical)) {
+                (void)put_page(page);return false;
+            }
+            const struct user_vma *area=area_at(vm,leaf_base(leaf)+i*PAGE_SIZE);
+            leaf->entries[i]=descriptor(page,area->protection);
+            leaf->pages[i]=page;
+            ++vm->resident;--vm->swapped;
+            mmu_invalidate_asid(asid);
+            if (!put_page(old)) { return false; }
+        }
+    }
+    return true;
 }
 
 static bool same_image_page(uint64_t a,uint64_t b)
@@ -357,6 +535,7 @@ bool user_vm_load_segment(struct user_vm_space *vm,uint64_t *root,const struct a
     if (user_vm_map(vm,root,segment->vaddr,segment->memsz,protection,UOS_MAP_ANON|UOS_MAP_PRIVATE,
                     0,0,0,false)<0) { return false; }
     struct user_vma *area=area_at(vm,segment->vaddr);
+    area->elf=true;
     area->ceiling=area->protection=protection|(execute ? VM_EXEC : 0);
     for (uint64_t at=0;at<segment->filesz;at+=PAGE_SIZE) {
         uint64_t va=segment->vaddr+at;
@@ -385,7 +564,7 @@ bool user_vm_move_page(struct user_vm_space *vm,uint8_t asid,uint64_t source,uin
     for (struct user_vm_leaf *leaf=vm->leaves;leaf;leaf=leaf->next) {
         for (unsigned i=0;i<LEAF_PAGES;++i) {
             struct vm_page *page=leaf->pages[i];
-            if (!page || page->physical!=source || page->refs!=1 || page->identity || page->image ||
+            if (!page || page->swap || page->physical!=source || page->refs!=1 || page->identity || page->image ||
                 (leaf->entries[i] && !(leaf->entries[i]&(1ULL<<54)))) { continue; }
             if (destination) {
                 uint64_t entry=leaf->entries[i];
@@ -481,9 +660,23 @@ static bool split_range(struct user_vm_space *vm,uint64_t first,uint64_t end)
     return true;
 }
 
+static bool block_boundaries(const struct user_vm_space *vm,uint64_t first,uint64_t end)
+{
+    const struct user_vma *left=area_at(vm,first),*right=area_at(vm,end-1);
+    return (!left || !left->huge || !(first%UOS_HUGE_PAGE_SIZE)) &&
+           (!right || !right->huge || !(end%UOS_HUGE_PAGE_SIZE));
+}
+
+static uint64_t block_base(const struct user_vm_block *block)
+{ return USER_MMAP_BASE+(uint64_t)block->index*UOS_HUGE_PAGE_SIZE; }
+
 static void protect_pages(struct user_vm_space *vm,uint8_t asid,uint64_t first,uint64_t end,unsigned protection)
 {
     bool changed=false;
+    for (struct user_vm_block *block=vm->blocks;block;block=block->next) {
+        uint64_t base=block_base(block);
+        if (base>=first && base<end) { vm->middle[block->index]=0;changed=true; }
+    }
     for (struct user_vm_leaf *leaf=vm->leaves;leaf;leaf=leaf->next) {
         unsigned low,high;
         if (!leaf_range(leaf,first,end,&low,&high)) { continue; }
@@ -493,6 +686,10 @@ static void protect_pages(struct user_vm_space *vm,uint8_t asid,uint64_t first,u
     }
     if (changed) { mmu_invalidate_asid(asid); }
     if (!protection) { return; }
+    for (struct user_vm_block *block=vm->blocks;block;block=block->next) {
+        uint64_t base=block_base(block);
+        if (base>=first && base<end) { vm->middle[block->index]=block_descriptor(block->physical,protection); }
+    }
     for (struct user_vm_leaf *leaf=vm->leaves;leaf;leaf=leaf->next) {
         unsigned low,high;
         if (!leaf_range(leaf,first,end,&low,&high)) { continue; }
@@ -506,7 +703,7 @@ static void protect_pages(struct user_vm_space *vm,uint8_t asid,uint64_t first,u
 int64_t user_vm_protect(struct user_vm_space *vm,uint8_t asid,uint64_t address,uint64_t bytes,uint64_t protection)
 {
     uint64_t end;
-    if (!extent(address,bytes,&end) || !rights(protection)) { return UOS_ERROR; }
+    if (!extent(address,bytes,&end) || !rights(protection) || !block_boundaries(vm,address,end)) { return UOS_ERROR; }
     if (!covered(vm,address,end,0)) { return UOS_ENOENT; }
     if (!covered(vm,address,end,(unsigned)protection)) { return UOS_EACCES; }
     if (!split_range(vm,address,end)) { return UOS_ENOMEM; }
@@ -531,22 +728,36 @@ static bool free_area(struct user_vma *area)
 int64_t user_vm_unmap(struct user_vm_space *vm,uint64_t *root,uint8_t asid,uint64_t first,uint64_t bytes)
 {
     uint64_t end;
-    if (!extent(first,bytes,&end)) { return UOS_ERROR; }
+    if (!extent(first,bytes,&end) || !block_boundaries(vm,first,end)) { return UOS_ERROR; }
     int64_t result=user_vm_sync(vm,first,bytes);
     if (result) { return result; }
     if (!split_range(vm,first,end)) { return UOS_ENOMEM; }
     bool changed=false,clean=true;
+    struct user_vm_block *retired=NULL,**block_link=&vm->blocks;
+    while (*block_link) {
+        struct user_vm_block *block=*block_link;
+        uint64_t base=block_base(block);
+        if (base<first || base>=end) { block_link=&block->next;continue; }
+        *block_link=block->next;
+        vm->middle[block->index]=0;vm->resident-=LEAF_PAGES;changed=true;
+        block->next=retired;retired=block;
+    }
     for (struct user_vm_leaf *leaf=vm->leaves;leaf;leaf=leaf->next) {
         unsigned low,high;
         if (!leaf_range(leaf,first,end,&low,&high)) { continue; }
         for (unsigned i=low;i<high;++i) {
             if (!leaf->pages[i]) { continue; }
-            leaf->entries[i]=0;--leaf->used;--vm->resident;changed=true;
+            leaf->entries[i]=0;--leaf->used;changed=true;
+            if (leaf->pages[i]->swap) { --vm->swapped; }else { --vm->resident; }
         }
         if (!leaf->used) { vm->middle[leaf->index]=0; }
     }
-    if (!vm->resident) { root[ROOT_SLOT]=0; }
+    if (!vm->resident && !vm->swapped) { root[ROOT_SLOT]=0; }
     if (changed) { mmu_invalidate_asid(asid); }
+    while (retired) {
+        struct user_vm_block *block=retired;retired=block->next;
+        clean=release_block(block) && clean;
+    }
     struct user_vm_leaf **leaf_link=&vm->leaves;
     while (*leaf_link) {
         struct user_vm_leaf *leaf=*leaf_link;
@@ -559,7 +770,7 @@ int64_t user_vm_unmap(struct user_vm_space *vm,uint64_t *root,uint8_t asid,uint6
         if (!leaf->used) { *leaf_link=leaf->next;clean=free_leaf(leaf) && clean;--vm->table_pages; }
         else { leaf_link=&leaf->next; }
     }
-    if (!vm->resident && vm->middle) {
+    if (!vm->resident && !vm->swapped && vm->middle) {
         clean=release_table(vm->middle) && clean;vm->middle=NULL;--vm->table_pages;
     }
     struct user_vma **link=&vm->areas;
@@ -584,6 +795,10 @@ bool user_vm_destroy(struct user_vm_space *vm,bool sync)
             if (leaf->pages[i]) { clean=put_page(leaf->pages[i]) && clean; }
         }
         clean=free_leaf(leaf) && clean;
+    }
+    while (vm->blocks) {
+        struct user_vm_block *block=vm->blocks;vm->blocks=block->next;
+        clean=release_block(block) && clean;
     }
     clean=release_table(vm->middle) && clean;
     while (vm->areas) {
@@ -621,6 +836,12 @@ bool user_vm_clone(struct user_vm_space *target,uint64_t *root,const struct user
     }
     if (source->middle && !(target->middle=table_page())) { goto fail; }
     target->table_pages=target->middle!=NULL;
+    for (const struct user_vm_block *block=source->blocks;block;block=block->next) {
+        struct user_vm_block *copy=allocate_block(block->index);
+        if (!copy) { goto fail; }
+        memcpy((void *)(uintptr_t)copy->physical,(const void *)(uintptr_t)block->physical,UOS_HUGE_PAGE_SIZE);
+        attach_block(target,copy,area_at(source,block_base(block))->protection);
+    }
     for (const struct user_vm_leaf *leaf=source->leaves;leaf;leaf=leaf->next) {
         struct user_vm_leaf *copy=new_leaf(leaf->index,NULL);
         if (!copy) { goto fail; }
@@ -633,7 +854,8 @@ bool user_vm_clone(struct user_vm_space *target,uint64_t *root,const struct user
             ++page->refs;
             copy->pages[i]=page;
             copy->entries[i]=area->shared ? leaf->entries[i] : descriptor(page,area->protection&(UOS_READ|VM_EXEC));
-            ++copy->used;++target->resident;
+            ++copy->used;
+            if (page->swap) { ++target->swapped; }else { ++target->resident; }
         }
     }
     if (user_vm_install(target,root)) { return true; }
@@ -645,7 +867,7 @@ fail:
 void user_vm_cow_parent(struct user_vm_space *vm,uint8_t asid)
 {
     for (const struct user_vma *area=vm->areas;area;area=area->next) {
-        if (!area->shared && (area->protection&UOS_WRITE)) {
+        if (!area->huge && !area->shared && (area->protection&UOS_WRITE)) {
             protect_pages(vm,asid,area->first,area->end,UOS_READ);
         }
     }
@@ -654,10 +876,13 @@ void user_vm_cow_parent(struct user_vm_space *vm,uint8_t asid)
 unsigned user_vm_mark_owned(const struct user_vm_space *space,bool mark)
 {
     unsigned pages=mark ? space->table_pages : 0;
+    for (const struct user_vm_block *block=space->blocks;mark && block;block=block->next) {
+        pages+=LEAF_PAGES;
+    }
     for (const struct user_vm_leaf *leaf=space->leaves;leaf;leaf=leaf->next) {
         for (unsigned i=0;i<LEAF_PAGES;++i) {
             struct vm_page *page=leaf->pages[i];
-            if (!page) { continue; }
+            if (!page || page->swap) { continue; }
             if (mark && !page->counted) { ++pages; }
             page->counted=mark;
         }

@@ -269,12 +269,39 @@ static int lifecycle(char mode)
     return failed(__LINE__);
 }
 
+static int huge_checks(void)
+{
+    const unsigned flags=UOS_MAP_ANON|UOS_MAP_PRIVATE|UOS_MAP_HUGETLB;
+    CHECK(uos_mmap(0,4096,READ_WRITE,flags,0,0)<0);
+    int64_t address=uos_mmap(0,UOS_HUGE_PAGE_SIZE,READ_WRITE,flags,0,0);
+    CHECK(address>0 && !(address%UOS_HUGE_PAGE_SIZE));
+    volatile unsigned char *block=(void *)(uintptr_t)address;
+    CHECK(block[0]==0 && block[UOS_HUGE_PAGE_SIZE-1]==0);
+    block[0]=17;block[UOS_HUGE_PAGE_SIZE-1]=53;
+    CHECK(uos_mprotect((void *)(uintptr_t)(address+4096),4096,UOS_READ)<0);
+    CHECK(!uos_mprotect((void *)(uintptr_t)address,UOS_HUGE_PAGE_SIZE,UOS_READ));
+    CHECK(block[UOS_HUGE_PAGE_SIZE-1]==53);
+    CHECK(!uos_mprotect((void *)(uintptr_t)address,UOS_HUGE_PAGE_SIZE,READ_WRITE));
+    int64_t child=uos_fork();
+    CHECK(child>=0);
+    if (!child) {
+        CHECK(block[0]==17 && block[UOS_HUGE_PAGE_SIZE-1]==53);
+        block[0]=22;
+        return 0;
+    }
+    CHECK(!uos_wait((uint64_t)child) && block[0]==17);
+    CHECK(!uos_munmap((void *)(uintptr_t)address,UOS_HUGE_PAGE_SIZE));
+    uos_puts("PASS: EL0 huge-page faults, full-block protection, fork isolation and release.\n");
+    return 0;
+}
+
 int app_main(void)
 {
     if (uos_argc()>1) {
         char mode[16];
         CHECK(uos_arg(1,mode,sizeof(mode))>0);
         if (mode[0]=='l') { return lazy_checks(); }
+        if (mode[0]=='H') { return huge_checks(); }
         if (mode[0]=='w' || mode[0]=='n' || mode[0]=='z') { return lazy_lifecycle(mode[0]); }
         if (mode[0]=='p' || mode[0]=='r' || mode[0]=='b') { return peer_check(mode[0]); }
         return lifecycle(mode[0]);

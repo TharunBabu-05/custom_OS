@@ -402,10 +402,38 @@ The current per-process resident quotas still apply. A mapping update
 needs enough free PMM pages to stage its replacement tree. Diagnostic
 ELFs that use fixed stack addresses ship with the new build.
 
+## Huge pages
+
+Add `UOS_MAP_HUGETLB` to a private anonymous `uos_mmap` request for
+2 MiB blocks. The length and any explicit address must be 2 MiB aligned.
+The first fault allocates 512 aligned physical pages and installs one L2
+descriptor. Protection changes and unmaps cover whole blocks. Fork copies
+resident blocks, and the normal page budget accounts for all 512 pages.
+Aligned kernel heap arenas can use L2 blocks and fall back to page tables
+when contiguous backing is unavailable. QEMU ramfb reserves block-aligned
+backing when the RAM map has room.
+
 ## Physical memory pressure
 
-When a user access in the general mapping arena exhausts physical pages,
-the kernel can reclaim a foreground leaf child and retry the fault once.
+Under pressure, the VM broker uses a rotating second-chance scan of
+private anonymous general mappings. Access flags separate active pages
+from inactive candidates. The broker first tries up to 64 LZ4-compressed
+RAM slots, then up to eight disk slots when disk swap is enabled.
+General mappings remain charged against their quotas while evicted.
+Faults restore the contents before publishing a valid leaf again.
+ELF segments, legacy heap and stack mappings, shared/COW and file-backed
+pages, and huge blocks are outside this reclaim pool.
+
+`swapon /data/<new-file>` exclusively creates and reserves a 32 KiB
+swap file on writable storage. It needs platform entropy for a boot-local
+key. The kernel syncs encrypted disk slots before releasing their RAM pages
+and verifies restored bytes against a RAM-held digest. `swapoff` restores
+live disk-backed pages before removing the file. It stays enabled if
+restoration fails. Swap is transient across reboot. `swapinfo` reports
+slot use, successful page-outs and page-ins for each backend, and errors.
+
+If page reclaim leaves a general mapping fault short of physical pages,
+the kernel can reap a foreground leaf child and retry.
 The score is the process's page-budget charge plus its live heap pages and
 resident general-mapping pages. Equal scores favor the oldest PID.
 The policy protects the requester, session roots, parents, pipeline stages,

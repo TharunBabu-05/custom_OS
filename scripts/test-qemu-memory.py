@@ -1,0 +1,143 @@
+"""Exercise huge pages, paging under pressure, and kernel debug memory checks."""
+
+import argparse
+from contextlib import contextmanager
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+helpers = runpy.run_path(str(ROOT / "scripts/test-qemu-diagnostics.py"))
+Console, QEMU = helpers["Console"], helpers["QEMU"]
+
+
+@contextmanager
+def session(kernel, extra=(), ram=128, boot="ouros.startup=monitor"):
+    args = [QEMU, "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "cortex-a76",
+            "-smp", "4", "-m", str(ram), "-display", "none", "-monitor", "none",
+            "-net", "none", "-serial", "stdio", "-kernel", kernel.with_suffix(".bin"),
+            "-append", boot, *extra]
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
+        try:
+            console = Console(process)
+            console.wait("Kernel monitor ready")
+            yield console
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+
+
+def timer(console):
+    console.check("irqinit", "GICv2 initialization")
+    console.check("timerstart", "Periodic physical timer started")
+
+
+def vm(kernel, image):
+    with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
+        disk = Path(directory) / "swap.img"
+        shutil.copyfile(image, disk)
+        devices = ["-device", "qemu-xhci,id=xhci,p3=0",
+                   "-drive", f"file={disk},if=none,format=raw,id=fixture",
+                   "-device", "usb-storage,bus=xhci.0,drive=fixture",
+                   "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device"]
+        with session(kernel, devices, ram=48) as guest:
+            guest.check("storageinit", "/boot: FAT32")
+            guest.check("datainit", "/data: OurOS extents v5")
+            guest.check("heapblocktest", "PASS: kernel heap L2 block")
+            print("PASS: contiguous kernel arena used an L2 block and released its backing.")
+            timer(guest)
+            guest.check("swapon /data/.vm-swap", "Disk swap enabled.")
+            guest.check("appshell", "OurOS EL0 shell")
+            guest.check("run /boot/VMCHK.ELF Huge", "PASS: EL0 huge-page faults")
+            guest.wait("child exit=0")
+            print("PASS: EL0 2 MiB mapping, protection, fork isolation and cleanup.")
+            guest.check("run -t 30 /boot/OOMCHK.ELF swap", "PASS: memory pressure paged anonymous data", timeout=40)
+            guest.wait("child exit=0")
+            guest.check("run -t 30 /boot/OOMCHK.ELF", "PASS: physical pressure reaped", timeout=40)
+            guest.wait("child exit=0")
+            guest.check("exit", "App resources restored")
+            line = guest.check("swapinfo", "Swap RAM used=")
+            assert re.search(r"RAM used=0 disk_enabled=1 disk_used=0 compressed_out=[1-9]\d* "
+                             r"disk_out=[1-9]\d* compressed_in=[1-9]\d* disk_in=[1-9]\d* errors=0", line), line
+            guest.check("svc start -n swapcheck /boot/OOMCHK.ELF swapwait", "Service started.")
+            deadline = time.monotonic() + 25
+            while time.monotonic() < deadline:
+                active = guest.check("swapinfo", "Swap RAM used=")
+                if re.search(r"disk_enabled=1 disk_used=[4-8]", active):
+                    break
+                status = guest.check("svc status swapcheck", "Service name=swapcheck")
+                assert "active=yes" in status, status
+            else:
+                raise RuntimeError(f"Service never filled its disk swap slots: {active}")
+            guest.check("swapoff", "Disk swap disabled.")
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                status = guest.check("svc status swapcheck", "Service name=swapcheck")
+                if "active=no" in status:
+                    assert "last_code=0 cleanup=ok" in status, status
+                    break
+            else:
+                raise RuntimeError("Swap test service did not finish")
+            guest.check("datacheck", "matches_mounted=yes")
+            print(f"PASS: RAM and disk reclaim, page-in, OOM fallback, and draining live disk slots. {line}")
+
+
+def debug(kernel):
+    port = helpers["local_port"]()
+    device = ["-serial", f"tcp:127.0.0.1:{port},server=on,wait=off"]
+    with session(kernel, device, boot="ouros.startup=monitor ouros.debug=on") as guest:
+        def trigger():
+            guest.wait("GDB RSP continued.")
+            guest.send("debugwatch")
+
+        for count, (command, report) in enumerate([
+            ("watch", "Hardware watchpoint 1"), ("rwatch", "Hardware read watchpoint 1"),
+            ("awatch", "Hardware access (read/write) watchpoint 1"),
+        ], start=1):
+            guest.check("debugbreak", "GDB RSP waiting on UART1")
+            output = helpers["gdb_run"](kernel, port, [f"{command} -l debug_watch_value", "continue",
+                                                        "delete 1", "hbreak console_write", "continue",
+                                                        "detach"], trigger)
+            assert report in output and "Breakpoint 2," in output, output
+            guest.wait(f"Watchpoint test value={count}")
+            print(f"PASS: guest hardware {command}, continue and detach through GDB.")
+
+
+def hardening(kernel):
+    with session(kernel) as guest:
+        guest.check("guardedfree", "PASS: freed kernel heap VA is unmapped")
+        timer(guest)
+        guest.check("preempttest", "PASS: timer preemption preserved EL1 registers")
+        guest.check("smpstart", "Secondary CPUs online=3")
+        guest.check("smpmem 4", "PASS: SMP memory workers=3")
+        guest.check("smpstop", "Secondary CPU stacks released")
+        print("PASS: guarded free and randomized canaries survive EL1 task switches and preemption.")
+    for command, marker in [
+        ("kasanoverflow", "KASAN-lite: poisoned write at"),
+        ("kasanuaf", "KASAN-lite: poisoned write at"),
+        ("canarycheck", "FATAL: kernel stack canary changed at"),
+    ]:
+        with session(kernel) as guest:
+            guest.check(command, marker)
+            print(f"PASS: {command} stopped at {marker}.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", type=Path, required=True)
+    parser.add_argument("--kernel", type=Path, default=ROOT / "build/handoff-test/kernel.elf")
+    parser.add_argument("--debug-kernel", type=Path, default=ROOT / "build/debug-memory/handoff-test/kernel.elf")
+    parser.add_argument("--only", choices=("all", "vm", "debug", "hardening"), default="all")
+    options = parser.parse_args()
+    if options.only in ("all", "vm"):
+        vm(options.kernel.resolve(), options.image.resolve())
+    if options.only in ("all", "debug"):
+        debug(options.kernel.resolve())
+    if options.only in ("all", "hardening"):
+        hardening(options.debug_kernel.resolve())

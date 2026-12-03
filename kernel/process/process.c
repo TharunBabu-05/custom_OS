@@ -6,6 +6,7 @@
 #include "deadline_queue.h"
 #include "run_queue.h"
 #include "page_budget.h"
+#include "page_swap.h"
 #include "package.h"
 #include "elf_app.h"
 #include "user_mmu.h"
@@ -258,9 +259,9 @@ static void inherit_cpu_policy(struct process *child,const struct process *paren
 static struct page_budget *process_budget(const struct process *p)
 { return p->slot<SERVICE_SLOT_BASE ? &foreground_budget : &service_budget; }
 
-/* Charge every resident mapping, including shared and COW aliases. */
+/* Charge resident and swapped mappings so eviction cannot bypass quotas. */
 static unsigned image_charge(unsigned pages,const struct user_tables *tables,const struct user_vm_space *vm)
-{ return PROCESS_CONTEXT_PAGES+pages+2+tables->count+vm->resident+vm->table_pages; }
+{ return PROCESS_CONTEXT_PAGES+pages+2+tables->count+vm->resident+vm->swapped+vm->table_pages; }
 
 static bool charge_image(struct process *p,unsigned pages,const struct user_tables *tables)
 {
@@ -427,10 +428,18 @@ static bool process_translation(const struct process *p,uint64_t va,struct user_
 }
 
 static bool oom_reap(struct process *requester);
+static bool reclaim_page(struct process *requester,uint64_t address);
 static enum user_vm_fault_result general_fault(struct process *p,uint64_t va,bool write,bool reclaim)
 {
     struct process *space=address_space(p);
+    if (reclaim && page_swap_has_disk() && pages_stats().free_pages<24 &&
+        !user_vm_lookup(&space->vm,va,&(struct user_translation){0})) {
+        (void)reclaim_page(space,va);
+    }
     enum user_vm_fault_result result=user_vm_fault(&space->vm,space->tables.root.entries,space->asid,va,write,available_budget(space));
+    while (result==USER_VM_FAULT_NO_PAGES && reclaim && reclaim_page(space,va)) {
+        result=user_vm_fault(&space->vm,space->tables.root.entries,space->asid,va,write,available_budget(space));
+    }
     if (result==USER_VM_FAULT_NO_PAGES && reclaim && oom_reap(p)) {
         result=user_vm_fault(&space->vm,space->tables.root.entries,space->asid,va,write,available_budget(space));
     }
@@ -479,6 +488,7 @@ static bool user_range(struct process *p,uint64_t address,size_t bytes,bool writ
         struct user_translation t;
         if ((!user_vm_lookup(&space->vm,va,&t) || (write && t.kind!=USER_PAGE_RW)) &&
             general_fault(p,va,write,false)!=USER_VM_FAULT_OK) { return false; }
+        user_vm_touch(&space->vm,space->asid,va);
     }
     return !cow || cow_write(space,first,last);
 }
@@ -1452,6 +1462,30 @@ static bool stop_for_oom(struct process *p)
     if (!clean) { child_cleanup_failed=true;p->code=126; }
     return clean;
 }
+static bool reclaim_page(struct process *requester,uint64_t address)
+{
+    /* First prefer inactive pages of other address spaces. If scanning
+     * clears access flags, give active pages one more pass before OOM. */
+    for (unsigned pass=0;pass<3;++pass) {
+        for (unsigned i=0;i<scheduled_slots();++i) {
+            struct process *p=task_at(scheduled_slot(i));
+            if (!p || p==requester || !live(p) || p->thread_stack) { continue; }
+            if (user_vm_reclaim(&p->vm,p->asid,0,pass==1)) { return true; }
+        }
+        if (user_vm_reclaim(&requester->vm,requester->asid,address,pass==1)) { return true; }
+    }
+    return false;
+}
+
+bool process_restore_disk_swap(void)
+{
+    for (unsigned i=0;i<scheduled_slots();++i) {
+        struct process *p=task_at(scheduled_slot(i));
+        if (p && p->asid && !user_vm_restore_disk(&p->vm,p->asid)) { return false; }
+    }
+    return true;
+}
+
 static bool oom_reap(struct process *requester)
 {
     ++oom.requests;
@@ -6328,7 +6362,8 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
     /* Lazy file pages, demand-zero and stack growth handle translation faults. */
     unsigned translation=f->esr&0x5bf;
     if (data_abort && user_mmap_address(f->far) &&
-        ((translation>=5 && translation<=7) || (f->esr&0x7ff)==0x4f)) {
+        ((translation>=5 && translation<=7) || translation==11 ||
+         (f->esr&0x7ff)==0x4e || (f->esr&0x7ff)==0x4f)) {
         enum user_vm_fault_result result=general_fault(p,page,(f->esr&0x40)!=0,true);
         if (result==USER_VM_FAULT_OK) { return true; }
         if (result==USER_VM_FAULT_NO_PAGES) {

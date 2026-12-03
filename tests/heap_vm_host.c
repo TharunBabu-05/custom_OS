@@ -27,6 +27,10 @@ bool page_free(uint64_t physical)
     unsigned i=(unsigned)((physical-base)/(2*PAGE_SIZE));
     assert(occupied[i]);occupied[i]=false;--live;return true;
 }
+bool page_alloc_aligned(unsigned count,unsigned alignment,uint64_t *physical)
+{ (void)count;(void)alignment;(void)physical;return false; }
+bool page_free_run(uint64_t physical,unsigned count)
+{ (void)physical;(void)count;return false; }
 
 bool mmu_enabled(void) { return enabled; }
 void mmu_tlb_sync(void) { ++invalidations; }

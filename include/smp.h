@@ -2,7 +2,8 @@
 #define OS_SMP_H
 
 #define SMP_WORKER_LIMIT 3
-#define SMP_WORKER_SIZE 256
+#define SMP_WORKER_SHIFT 8
+#define SMP_WORKER_SIZE (1<<SMP_WORKER_SHIFT)
 
 #ifndef __ASSEMBLER__
 #include <stdbool.h>

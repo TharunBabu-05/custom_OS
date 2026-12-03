@@ -127,11 +127,34 @@ static void test_virtual_heap(void)
                        "FAIL: dynamic slab or kernel VM test.\n");
 }
 
+static void test_heap_blocks(void)
+{
+    enum { BLOCK_BYTES=2*1024*1024 };
+    if (!mmu_enabled()) { console_write("Heap block test requires mmuinit.\n");return; }
+    unsigned tables=mmu_heap_table_pages();
+    struct page_stats baseline=pages_stats();
+    unsigned char *buffer=kvmalloc(BLOCK_BYTES);
+    bool ok=false;
+    if (buffer) {
+        uintptr_t address=(uintptr_t)buffer;
+        uint64_t first=translate(address,false),last=translate(address+BLOCK_BYTES-1,false);
+        ok=!(address%BLOCK_BYTES) && !(first&1) && !(last&1) &&
+           !((first&MMU_OUTPUT_MASK)%BLOCK_BYTES) &&
+           (last&MMU_OUTPUT_MASK)==(first&MMU_OUTPUT_MASK)+BLOCK_BYTES-PAGE_SIZE &&
+           mmu_heap_table_pages()==tables;
+        buffer[0]=31;buffer[BLOCK_BYTES-1]=63;
+        ok=kfree(buffer) && (translate(address,false)&1) && ok;
+        ok=ok && pages_stats().free_pages==baseline.free_pages;
+    }
+    console_write(ok ? "PASS: kernel heap L2 block and backing released.\n" : "FAIL: kernel heap block allocation.\n");
+}
+
 bool heap_command(const char *line)
 {
     if (same(line,"heapinfo")) { information();return true; }
     if (same(line,"heaptest")) { test();return true; }
     if (same(line,"heapvmtest")) { test_virtual_heap();return true; }
+    if (same(line,"heapblocktest")) { test_heap_blocks();return true; }
     if (same(line,"heapalloc") || prefix(line,"heapalloc ")) {
         size_t bytes;
         if (!prefix(line,"heapalloc ") || !decimal(line+10,PMM_ADDRESS_LIMIT,&bytes) || !bytes) {

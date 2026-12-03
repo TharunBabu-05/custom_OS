@@ -7,11 +7,14 @@
 #define USER_MMAP_SIZE (1ULL<<30)
 struct user_vma;
 struct user_vm_leaf;
+struct user_vm_block;
 struct user_vm_space {
     struct user_vma *areas;
     struct user_vm_leaf *leaves;
+    struct user_vm_block *blocks;
     uint64_t *middle;
-    unsigned resident,table_pages;
+    unsigned resident,swapped,table_pages;
+    unsigned reclaim_leaf,reclaim_offset;
 };
 /* The boot CPU edits quiesced process address spaces. This slot is shared
  * with a replacement root only during publication of that process's tables. */
@@ -31,6 +34,9 @@ unsigned user_vm_image_shared(unsigned *references);
 enum user_vm_fault_result { USER_VM_FAULT_DENIED,USER_VM_FAULT_OK,USER_VM_FAULT_NO_PAGES };
 enum user_vm_fault_result user_vm_fault(struct user_vm_space *,uint64_t *root,uint8_t asid,
                                         uint64_t page,bool write,unsigned available_pages);
+bool user_vm_reclaim(struct user_vm_space *,uint8_t asid,uint64_t skip,bool age);
+void user_vm_touch(struct user_vm_space *,uint8_t asid,uint64_t address);
+bool user_vm_restore_disk(struct user_vm_space *,uint8_t asid);
 bool user_vm_discardable(const struct user_vm_space *);
 /* Both address spaces and physical page ownership must be stable. A zero
  * destination only checks eligibility. The PMM owns the destination frame. */

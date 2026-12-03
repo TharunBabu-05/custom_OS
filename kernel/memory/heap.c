@@ -1,6 +1,7 @@
 /* Slab and page-backed heap. Ownership metadata stays outside client buffers. */
 #include "heap.h"
 #include "memory.h"
+#include "hardening.h"
 #include <string.h>
 #if defined(__aarch64__) && !__STDC_HOSTED__
 #include "cpu.h"
@@ -38,7 +39,16 @@ static struct heap_guard heap_enter(void) { return (struct heap_guard){0}; }
 static void heap_leave(struct heap_guard guard) { (void)guard; }
 #endif
 
-struct heap_page { uintptr_t base;size_t size;uint64_t bits[4];unsigned live;bool mapped; };
+struct heap_page {
+    uintptr_t base;
+    size_t size;
+#ifdef OUROS_DEBUG_MEMORY
+    size_t requested;
+#endif
+    uint64_t bits[4];
+    unsigned live;
+    bool mapped;
+};
 enum { DESCRIPTORS=(PAGE_SIZE-2*sizeof(uintptr_t))/sizeof(struct heap_page) };
 struct heap_metadata {
     struct heap_metadata *next;
@@ -51,7 +61,15 @@ static struct heap_stats stats;
 static bool (*allocate_backing)(unsigned,uint64_t *);
 /* The freestanding build calls the out-of-line kernel memset, including
  * on release. Use its wide stores for large spans of Normal-NC memory. */
-static void wipe(void *p,size_t bytes) { memset(p,0,bytes); }
+static void wipe(void *p,size_t bytes)
+{
+#ifdef OUROS_DEBUG_MEMORY
+    volatile unsigned char *out=p;
+    while (bytes--) { *out++=0; }
+#else
+    memset(p,0,bytes);
+#endif
+}
 static size_t allocation_size(size_t n)
 {
     if (!n || n>PMM_ADDRESS_LIMIT || n>SIZE_MAX-(PAGE_SIZE-1)) { return 0; }
@@ -142,6 +160,7 @@ static bool release_empty_metadata(struct heap_metadata *group)
 static struct heap_metadata *metadata_of(const struct heap_page *page)
 { return (struct heap_metadata *)((uintptr_t)page&~(PAGE_SIZE-1)); }
 
+#ifndef OUROS_DEBUG_MEMORY
 static bool map_backing(unsigned pages,uintptr_t *base)
 {
 #if defined(__aarch64__) && !__STDC_HOSTED__
@@ -152,9 +171,15 @@ static bool map_backing(unsigned pages,uintptr_t *base)
     (void)pages;(void)base;return false;
 #endif
 }
+#endif
 
 static bool take_backing(unsigned pages,bool prefer_virtual,uintptr_t *base,bool *mapped)
 {
+#ifdef OUROS_DEBUG_MEMORY
+    (void)prefer_virtual;
+    *mapped=true;
+    return mmu_heap_map_guarded(pages,base)==MMU_HEAP_OK;
+#else
     if (pages>1 && prefer_virtual && map_backing(pages,base)) { *mapped=true;return true; }
     if (stats.poisoned) { return false; }
     uint64_t physical;
@@ -164,12 +189,16 @@ static bool take_backing(unsigned pages,bool prefer_virtual,uintptr_t *base,bool
     }
     if (pages>1 && !prefer_virtual && map_backing(pages,base)) { *mapped=true;return true; }
     return false;
+#endif
 }
 
 static void *malloc_locked(size_t bytes,bool prefer_virtual)
 {
     size_t size=allocation_size(bytes);
     if (!stats.ready || stats.poisoned || !size) { ++stats.failures;return NULL; }
+#ifdef OUROS_DEBUG_MEMORY
+    if (size<PAGE_SIZE) { size=PAGE_SIZE; }
+#endif
     bool run=size>PAGE_SIZE;
     size_t backing=backing_size(size);
     unsigned pages=(unsigned)(backing/PAGE_SIZE);
@@ -211,6 +240,10 @@ static void *malloc_locked(size_t bytes,bool prefer_virtual)
     while (slot<slots && (page->bits[slot/64]&(1ULL<<(slot%64)))) { ++slot; }
     if (slot==slots) { stats.poisoned=true;++stats.failures;return NULL; }
     void *out=(void *)(page->base+(uintptr_t)slot*size);wipe(out,size);page->bits[slot/64]|=1ULL<<(slot%64);++page->live;
+#ifdef OUROS_DEBUG_MEMORY
+    page->requested=bytes;
+    hardening_shadow((uintptr_t)out,pages,bytes);
+#endif
     ++stats.objects;
     if (run) { ++stats.run_objects; }else { ++stats.classes[cls].objects; }
     stats.capacity_bytes+=size;++stats.allocations;
@@ -242,7 +275,11 @@ size_t heap_usable_size(const void *p)
 {
     struct heap_guard guard=heap_enter();
     unsigned slot;struct heap_page *page=owner(p,&slot);
+#ifdef OUROS_DEBUG_MEMORY
+    size_t result=page ? page->requested : 0;
+#else
     size_t result=page ? page->size : 0;
+#endif
     heap_leave(guard);
     return result;
 }
@@ -256,6 +293,9 @@ static bool free_locked(void *p)
     unsigned cls=run ? HEAP_CLASSES : class_index(size);
     bool clean=true;
     if (page->live==1) {
+#ifdef OUROS_DEBUG_MEMORY
+        hardening_shadow(page->base,pages,0);
+#endif
         wipe((void *)page->base,backing);
         bool released;
 #if defined(__aarch64__) && !__STDC_HOSTED__
@@ -290,8 +330,18 @@ static void *realloc_locked(void *p,size_t bytes)
     unsigned slot;struct heap_page *page=owner(p,&slot);
     if (!page) { ++stats.failures;return NULL; }
     if (!bytes) { (void)free_locked(p);return NULL; }
+#ifdef OUROS_DEBUG_MEMORY
+    if (bytes<=page->requested) {
+        page->requested=bytes;
+        hardening_shadow(page->base,(unsigned)(backing_size(page->size)/PAGE_SIZE),bytes);
+        return p;
+    }
+    size_t old=page->requested;
+#else
     if (bytes<=page->size) { return p; }
-    size_t old=page->size;void *out=malloc_locked(bytes,page->mapped);if (!out) { return NULL; }
+    size_t old=page->size;
+#endif
+    void *out=malloc_locked(bytes,page->mapped);if (!out) { return NULL; }
     memcpy(out,p,old);
     /* A PMM release error poisons the entire heap; no recovery/ownership
      * transfer is claimed in that internal-corruption case. */
@@ -336,7 +386,12 @@ static bool check_locked(void)
             for (unsigned bit=0;bit<256;++bit) {
                 if (page->bits[bit/64]&(1ULL<<(bit%64))) { if (bit>=slots) { return false; }++live; }
             }
-            if (!live || live!=page->live || (page->mapped && !run)) { return false; }
+            if (!live || live!=page->live) { return false; }
+#ifdef OUROS_DEBUG_MEMORY
+            if (!page->mapped || !page->requested || page->requested>page->size || live!=1) { return false; }
+#else
+            if (page->mapped && !run) { return false; }
+#endif
             unsigned count=(unsigned)(backing/PAGE_SIZE);
             pages+=count;objects+=live;bytes+=(size_t)live*page->size;
             if (page->mapped) { virtual_pages+=count;++virtual_objects; }

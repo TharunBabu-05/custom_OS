@@ -316,7 +316,8 @@ struct uos_fault_info {
 _Static_assert(sizeof(struct uos_fault_info)==48,"process stop ABI size");
 enum { UOS_VM_MAX_PAGES=32,UOS_VM_MAX_REGIONS=4 };
 enum { UOS_VM_FILE_BACKED=1,UOS_VM_SHARED=2,UOS_VM_PEER=4,UOS_VM_DEMAND=8 };
-enum { UOS_MAP_PRIVATE=1,UOS_MAP_SHARED=2,UOS_MAP_ANON=4,UOS_MAP_NUMBERED=8 };
+enum { UOS_MAP_PRIVATE=1,UOS_MAP_SHARED=2,UOS_MAP_ANON=4,UOS_MAP_NUMBERED=8,UOS_MAP_HUGETLB=16 };
+#define UOS_HUGE_PAGE_SIZE (2ULL<<20)
 struct uos_vm_entry {
     uint64_t token,address,file_offset;
     uint32_t bytes,pages,rights,ceiling,flags,resident_pages;

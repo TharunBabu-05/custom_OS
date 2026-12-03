@@ -9,6 +9,21 @@
 #include "cpu.h"
 #include "arm_platform.h"
 #include "memory.h"
+#include "page_swap.h"
+#include "hardening.h"
+#ifdef OUROS_DEBUG_MEMORY
+void hardening_probe(volatile unsigned char *object,unsigned offset)
+{ object[offset]=23; }
+
+unsigned hardening_canary_probe(void)
+{
+    volatile unsigned char local[16]={1};
+    uint64_t *guard;
+    __asm__ volatile("mrs %0,tpidrro_el0" : "=r"(guard));
+    *guard^=1;
+    return local[0];
+}
+#endif
 #include "heap.h"
 #include "mmu.h"
 #include "exception.h"
@@ -232,6 +247,10 @@ static void command(const char *line)
     if (qemu_audio_command(line,firmware_dtb)) { return; }
     if (qemu_desktop_command(line)) { return; }
 #endif
+#ifdef OUROS_DEBUG_MEMORY
+    if (hardening_command(line)) { return; }
+#endif
+    if (page_swap_command(line,firmware_dtb)) { return; }
     if (rp1_command(line,firmware_dtb,board.uart_base)) { return; }
     if (rp1_gpio_command(line,firmware_dtb,board.uart_base)) { return; }
     if (rp1_dma_test_command(line,firmware_dtb,board.uart_base)) { return; }
@@ -298,6 +317,7 @@ static void command(const char *line)
         console_write("proclimits [FOREGROUND SERVICES] (show or set EL0 slot limits)\n");
         console_write("procbudget [FOREGROUND_PAGES SERVICE_PAGES] (show or set EL0 page budgets)\n");
         console_write("oominfo compacttest compactrun <0x physical address> <1..64 pages>\n");
+        console_write("swapinfo | swapon /data/<new-file> | swapoff\n");
         console_write("appmulti [-t 1..30] [-n COUNT] <ELF> [more paths] (requires smpstart and smpirq on)\n");
         console_write("preempttest (EL1 timer preemption and priority-inheritance mutexes)\n");
         console_write("proclog (recent process lifecycle events)\n");
@@ -461,11 +481,18 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     console_write(pages_ready ? "Physical page allocator ready; type meminfo or memmap.\n" :
         "Physical page allocator disabled; type meminfo for the reason.\n");
     bool cached_heap=page_pool_range(PAGE_POOL_HEAP).size!=0;
+#ifdef OUROS_DEBUG_MEMORY
+    boot_mark("early-mmu",mmu_ensure_enabled());
+#else
     if (cached_heap) { boot_mark("early-mmu",mmu_ensure_enabled()); }
+#endif
     bool heap_ready=heap_init_with_pages(cached_heap ? cache_heap_pages : page_alloc_run);
     boot_mark("heap",heap_ready);
     console_write(heap_ready ?
         "Kernel heap ready; type heapinfo or heaptest.\n" : "Kernel heap disabled: physical allocator unavailable.\n");
+#ifdef OUROS_DEBUG_MEMORY
+    if (heap_ready) { console_write("Kernel heap guards and KASAN-lite active.\n"); }
+#endif
     enum fs_result fs=ramfs_init(board.name);
     boot_mark("ramfs",fs==FS_OK);
     if (fs==FS_OK) { console_write("Root filesystem ready: RAMFS at / (volatile).\n"); }

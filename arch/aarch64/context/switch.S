@@ -12,6 +12,13 @@ task_context_switch:
     stp x29, x30, [x0, #80]
     mov x2, sp
     str x2, [x0, #96]
+#ifdef OUROS_DEBUG_MEMORY
+    mrs x2, tpidrro_el0
+    str x2, [x0, #104]
+    ldr x2, [x1, #104]
+    msr tpidrro_el0, x2
+    isb
+#endif
     ldp x19, x20, [x1, #0]
     ldp x21, x22, [x1, #16]
     ldp x23, x24, [x1, #32]

@@ -16,9 +16,22 @@ The test copies the disk image before booting. It uses the regular console on
 UART0 and connects GDB to UART1 over a loopback TCP socket. The GDB stub is
 opt-in through `ouros.debug=on` and starts at the `debugbreak` monitor command.
 It exposes the boot CPU's integer registers, mapped Normal memory, two hardware
-breakpoints, and architectural single-stepping in EL1 and EL0. Use it with
+breakpoints, two hardware data watchpoints, and architectural single-stepping in EL1 and EL0.
+Use GDB's `watch -l`, `rwatch -l`, or `awatch -l` on a byte range contained
+within one aligned eight-byte word. Use the stub with
 secondary CPUs parked and keep the debugger connection local. Use `detach`
 to release the debugger and continue.
+
+`scripts/build.ps1 -Target handoff-test -DebugMemory -KeepBuildFiles`
+builds an opt-in GCC debug kernel in `build/debug-memory/handoff-test`.
+Compiler checks use heap shadow state to detect reads and writes into
+redzones and freed regions. The debug heap gives each allocation guard
+pages, unmaps backing at free, and advances through a finite 1 GiB virtual
+arena without reusing freed addresses during that boot. The compiler's
+strong stack protector uses a separate guard for each kernel task
+context. It also checks the monitor and secondary CPU stacks.
+`scripts/test-qemu-memory.py --image $image` checks the regular and debug
+builds with GDB and separate guests for each deliberate fatal test.
 
 With `ouros.crash=on` or the monitor command `crash on`, the next EL0 fault
 records registers, up to sixteen frame addresses and one resident stack page.

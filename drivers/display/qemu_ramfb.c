@@ -77,6 +77,19 @@ bool qemu_ramfb_init(const void *dtb,size_t bytes,struct memory_map *map,struct 
     for (unsigned bank=0;bank<map->ram_count;++bank) {
         struct memory_range range=map->ram[bank];
         uint64_t top=(range.base+range.size)&~(PAGE_SIZE-1);
+        const uint64_t block=1ULL<<21;
+        uint64_t end=top&~(block-1),span=(mode.size+block-1)&~(block-1);
+        if (end>=range.base && end-range.base>=span) {
+            struct fb_mode reserved=mode;
+            reserved.base=end-span;reserved.size=span;
+            struct memory_map candidate=*map;
+            if (fb_claim(&reserved,&candidate,false)) {
+                mode.base=reserved.base;
+                memset((void *)(uintptr_t)mode.base,0,(size_t)span);
+                if (!publish(base,item,&mode)) { return false; }
+                *map=candidate;*out=mode;return true;
+            }
+        }
         for (unsigned attempt=0;attempt<32 && top>range.base && top-range.base>=mode.size;++attempt) {
             mode.base=top-mode.size;
             struct memory_map candidate=*map;

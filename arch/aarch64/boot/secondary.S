@@ -63,7 +63,19 @@ smp_secondary_entry:
     dsb sy
     isb
     msr cpacr_el1, xzr
+#ifdef OUROS_DEBUG_MEMORY
+    adrp x2, smp_workers
+    add x2, x2, :lo12:smp_workers
+    sub x2, x0, x2
+    lsr x2, x2, #SMP_WORKER_SHIFT
+    adrp x3, worker_stack_guards
+    add x3, x3, :lo12:worker_stack_guards
+    add x3, x3, x2, lsl #3
+    msr tpidrro_el0, x3
+    isb
+#else
     msr tpidrro_el0, xzr
+#endif
     msr cntp_ctl_el0, xzr
     msr cntv_ctl_el0, xzr
     lsr x1, x1, #2

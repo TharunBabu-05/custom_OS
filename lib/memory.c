@@ -1,6 +1,7 @@
 /* Shared by the kernel and EL0 runtime. All wide accesses are aligned. */
 #include <stdint.h>
 #include <string.h>
+#include "hardening.h"
 
 #ifdef OUROS_MEMORY_NEON
 #include "user.h"
@@ -25,6 +26,9 @@ typedef uint64_t __attribute__((__may_alias__)) memory_word;
 
 void *memcpy(void *destination, const void *source, size_t count)
 {
+#ifdef OUROS_DEBUG_MEMORY
+    hardening_check(source,count,false);hardening_check(destination,count,true);
+#endif
     unsigned char *out = destination;
     const unsigned char *in = source;
 #ifdef OUROS_MEMORY_NEON
@@ -62,6 +66,9 @@ void *memcpy(void *destination, const void *source, size_t count)
 
 void *memmove(void *destination,const void *source,size_t count)
 {
+#ifdef OUROS_DEBUG_MEMORY
+    hardening_check(source,count,false);hardening_check(destination,count,true);
+#endif
     unsigned char *out=destination;
     const unsigned char *in=source;
     if (out==in || !count) { return destination; }
@@ -76,6 +83,9 @@ void *memmove(void *destination,const void *source,size_t count)
 
 void *memset(void *destination, int value, size_t count)
 {
+#ifdef OUROS_DEBUG_MEMORY
+    hardening_check(destination,count,true);
+#endif
     unsigned char *out = destination;
     const unsigned char byte = (unsigned char)value;
 

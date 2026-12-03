@@ -276,8 +276,9 @@ bool smp_heap_cycle(unsigned seed)
     }
     unsigned char *large=krealloc(small,97);
     if (!large) { (void)kfree(small);return false; }
-    pass&=heap_usable_size(large)==128;
-    for (unsigned i=0;i<128;++i) {
+    size_t capacity=heap_usable_size(large);
+    pass&=capacity>=97;
+    for (size_t i=0;i<capacity;++i) {
         pass&=large[i]==(i<32 ? (unsigned char)(seed+i) : 0);
     }
     return kfree(large) && pass;

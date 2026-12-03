@@ -4,6 +4,8 @@
 #define MMU_VA_LIMIT (1ULL<<39)
 #define MMU_MAIR 0xff4400ULL /* Device-nGnRnE, Normal NC, Normal WB. */
 #define MMU_OUTPUT_MASK 0x0000fffffffff000ULL
+#define MMU_HEAP_BASE (509ULL<<30)
+#define MMU_HEAP_SIZE (1ULL<<30)
 enum { MMU_MAX_REGIONS=64, MMU_TABLE_PAGES=32 };
 enum mmu_kind { MMU_NONE,MMU_RW,MMU_RX,MMU_RO,MMU_DEVICE,MMU_WB,MMU_RX_WB };
 enum mmu_profile { MMU_QEMU,MMU_PI5 };
@@ -47,6 +49,7 @@ bool mmu_writeback_buffer(uint64_t physical,size_t bytes);
 bool mmu_heap_prepare(uint64_t root[512]);
 enum mmu_heap_result { MMU_HEAP_OK,MMU_HEAP_UNAVAILABLE,MMU_HEAP_CORRUPT };
 enum mmu_heap_result mmu_heap_map(unsigned pages,uintptr_t *base);
+enum mmu_heap_result mmu_heap_map_guarded(unsigned pages,uintptr_t *base);
 bool mmu_heap_unmap(uintptr_t base,unsigned pages);
 unsigned mmu_heap_table_pages(void);
 /* Global-map changes still require the flushing root switch. */

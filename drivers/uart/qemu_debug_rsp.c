@@ -7,10 +7,12 @@
 #include "resources.h"
 #include "smp.h"
 
-enum { UART=0x09040000,PACKET=1024,BREAKPOINTS=2,BRK_IMMEDIATE=0x4f53 };
+enum { UART=0x09040000,PACKET=1024,BREAKPOINTS=2,WATCHPOINTS=2,BRK_IMMEDIATE=0x4f53 };
 enum { MASK_I=1u<<7,MASK_D=1u<<9,STEP=1u<<21,MDSCR_SS=1u,MDSCR_KDE=1u<<13,MDSCR_MDE=1u<<15 };
 static const char hex[]="0123456789abcdef";
 static uint64_t bp[BREAKPOINTS];
+static struct { uint64_t address,bytes;unsigned type; } watch[WATCHPOINTS];
+static volatile uint64_t debug_watch_value;
 static uint64_t original_control;
 static bool enabled,attached,resumed,internal_step,user_stop;
 static bool step_armed,step_irq_mask;
@@ -163,12 +165,31 @@ static const char *features(const char *p)
 static const char *breakpoint(const char *p,bool add)
 {
     uint64_t address,kind;
-    if ((*p!='0' && *p!='1') || p[1]!=',') { return "E01"; }
+    if (*p<'0' || *p>'4' || p[1]!=',') { return "E01"; }
+    unsigned type=(unsigned)(*p-'0');
     p+=2;
     if (!number(&p,&address)) { return "E01"; }
-    if (*p++!=',' || !number(&p,&kind) || *p || kind!=4 || !address || (address&3) || address>=MMU_VA_LIMIT) {
+    if (*p++!=',' || !number(&p,&kind) || *p || !address || address>=MMU_VA_LIMIT) {
         return "E01";
     }
+    if (type>=2) {
+        if (!kind || kind>8-(address&7)) { return "E01"; }
+        for (unsigned i=0;i<WATCHPOINTS;++i) {
+            if (watch[i].type==type && watch[i].address==address && watch[i].bytes==kind) {
+                if (!add) { watch[i].type=0; }
+                return "OK";
+            }
+        }
+        if (!add) { return "OK"; }
+        for (unsigned i=0;i<WATCHPOINTS;++i) {
+            if (!watch[i].type) {
+                watch[i].address=address;watch[i].bytes=kind;watch[i].type=type;
+                return "OK";
+            }
+        }
+        return "E1c";
+    }
+    if (kind!=4 || (address&3)) { return "E01"; }
     for (unsigned i=0;i<BREAKPOINTS;++i) {
         if (bp[i]==address) { if (!add) { bp[i]=0; }return "OK"; }
     }
@@ -179,7 +200,15 @@ static const char *breakpoint(const char *p,bool add)
     return "E1c";
 }
 
-static void program_debug(bool stepping,uint64_t skip)
+static uint64_t watch_control(unsigned i)
+{
+    if (!watch[i].type) { return 0; }
+    unsigned access=watch[i].type==2 ? 2 : watch[i].type==3 ? 1 : 3;
+    uint64_t lanes=((1ULL<<watch[i].bytes)-1)<<(watch[i].address&7);
+    return (lanes<<5)|(access<<3)|7; /* BAS, LSC, EL0/EL1 PAC and enable. */
+}
+
+static void program_debug(bool stepping,uint64_t skip,bool skip_watch)
 {
     uint64_t b0=bp[0] && bp[0]!=skip ? 0x1e7 : 0;
     uint64_t b1=bp[1] && bp[1]!=skip ? 0x1e7 : 0;
@@ -192,6 +221,9 @@ static void program_debug(bool stepping,uint64_t skip)
     }
     __asm__ volatile("msr dbgbvr0_el1,%0; msr dbgbvr1_el1,%1; msr dbgbcr0_el1,%2; msr dbgbcr1_el1,%3; msr mdscr_el1,%4; isb"
         :: "r"(bp[0]),"r"(bp[1]),"r"(b0),"r"(b1),"r"(control) : "memory");
+    __asm__ volatile("msr dbgwvr0_el1,%0; msr dbgwvr1_el1,%1; msr dbgwcr0_el1,%2; msr dbgwcr1_el1,%3; isb"
+        :: "r"(watch[0].address&~7ULL),"r"(watch[1].address&~7ULL),
+           "r"(skip_watch ? 0 : watch_control(0)),"r"(skip_watch ? 0 : watch_control(1)) : "memory");
 }
 
 bool debug_rsp_command(const char *line)
@@ -200,7 +232,13 @@ bool debug_rsp_command(const char *line)
     if (attached && startup && (!*startup || *startup==' ')) {
         console_write("Detach GDB before starting secondary CPUs.\n");return true;
     }
-    const char *end=prefix(line,"debugbreak");
+    const char *end=prefix(line,"debugwatch");
+    if (end && !*end) {
+        debug_watch_value=debug_watch_value+1;
+        console_write("Watchpoint test value=");console_u64(debug_watch_value);console_write("\n");
+        return true;
+    }
+    end=prefix(line,"debugbreak");
     if (!end || *end) { return false; }
     struct smp_worker_counts state=smp_count_workers();
     if (!enabled || state.ready || state.transitioning || !mmu_ensure_enabled()) {
@@ -222,7 +260,8 @@ bool debug_rsp_exception(struct exception_frame *f)
     unsigned kind=(unsigned)(f->esr>>26)&63;
     bool trap=kind==0x3c && (f->esr&65535)==BRK_IMMEDIATE;
     bool step=kind==0x32 || kind==0x33,hit=kind==0x30 || kind==0x31;
-    if (!trap && !step && !hit) { return false; }
+    bool watched=kind==0x34 || kind==0x35;
+    if (!trap && !step && !hit && !watched) { return false; }
     /* ERET restores the step bit only while debug exceptions are masked
      * at the exception handler's current level. */
     __asm__ volatile("msr daifset, #8" ::: "memory");
@@ -233,8 +272,22 @@ bool debug_rsp_exception(struct exception_frame *f)
         if (!step_irq_mask) { f->spsr&=~(uint64_t)MASK_I; }
         step_armed=false;
     }
-    if (step && internal_step) { internal_step=false;program_debug(false,0);return true; }
-    if (resumed) { send("T05thread:1;");resumed=false; }
+    if (step && internal_step) { internal_step=false;program_debug(false,0,false);return true; }
+    char stop[64]="T05thread:1;";
+    if (watched && !(f->esr&(1u<<10))) {
+        bool write=(f->esr&(1u<<6))!=0;
+        for (unsigned i=0;i<WATCHPOINTS;++i) {
+            if (!watch[i].type || f->far<watch[i].address || f->far-watch[i].address>=watch[i].bytes ||
+                (watch[i].type==2 && !write) || (watch[i].type==3 && write)) { continue; }
+            const char *field=watch[i].type==2 ? "watch:" : watch[i].type==3 ? "rwatch:" : "awatch:";
+            char *out=stop+12;
+            while (*field) { *out++=*field++; }
+            for (unsigned n=16;n;--n) { *out++=hex[(watch[i].address>>((n-1)*4))&15]; }
+            *out++=';';*out=0;
+            break;
+        }
+    }
+    if (resumed) { send(stop);resumed=false; }
     for (;;) {
         receive();
         const char *response="",*args;
@@ -246,7 +299,7 @@ bool debug_rsp_exception(struct exception_frame *f)
         else if (prefix(packet,"qC")) { response="QC1"; }
         else if (prefix(packet,"qfThreadInfo")) { response="m1"; }
         else if (prefix(packet,"qsThreadInfo")) { response="l"; }
-        else if (packet[0]=='?') { response="T05thread:1;"; }
+        else if (packet[0]=='?') { response=stop; }
         else if (packet[0]=='H' || packet[0]=='T' || prefix(packet,"qSymbol:")) { response="OK"; }
         else if (packet[0]=='g' && !packet[1]) {
             char *out=reply;
@@ -262,16 +315,18 @@ bool debug_rsp_exception(struct exception_frame *f)
         else if ((!packet[1] && packet[0]=='s') || prefix(packet,"vCont;s")) { continue_now=stepping=true; }
         else if ((!packet[1] && packet[0]=='c') || prefix(packet,"vCont;c")) { continue_now=true; }
         else if (packet[0]=='D') {
-            send("OK");attached=false;resumed=false;bp[0]=bp[1]=0;program_debug(false,0);return true;
+            send("OK");attached=false;resumed=false;bp[0]=bp[1]=0;
+            for (unsigned i=0;i<WATCHPOINTS;++i) { watch[i].type=0; }
+            program_debug(false,0,false);return true;
         }
         if (continue_now) {
-            internal_step=hit && !stepping && (bp[0]==f->elr || bp[1]==f->elr);
+            internal_step=!stepping && (watched || (hit && (bp[0]==f->elr || bp[1]==f->elr)));
             if (stepping || internal_step) {
                 /* A pending scheduler tick must wait until the step stops. */
                 step_armed=true;step_irq_mask=(f->spsr&MASK_I)!=0;
                 f->spsr|=STEP|MASK_I;
             }
-            program_debug(stepping || internal_step,hit ? f->elr : 0);
+            program_debug(stepping || internal_step,hit ? f->elr : 0,watched);
             resumed=true;return true;
         }
         send(response);

@@ -24,6 +24,39 @@ static int fail(const char *reason)
     uos_puts("FAIL: OOMCHK ");uos_puts(reason);uos_puts("\n");return 1;
 }
 
+static int swap_roundtrip(bool pause)
+{
+    const unsigned limit=56*MIB,block=(unsigned)UOS_HUGE_PAGE_SIZE;
+    unsigned flags=UOS_MAP_ANON|UOS_MAP_PRIVATE,rw=UOS_READ|UOS_WRITE;
+    int64_t reserve=uos_mmap(0,block,rw,flags|UOS_MAP_HUGETLB,0,0);
+    int64_t mapping=uos_mmap(0,limit,rw,flags,0,0);
+    if (reserve<=0 || mapping<=0) { return fail("swap setup"); }
+    *(volatile unsigned char *)(uintptr_t)reserve=1;
+    volatile unsigned char *data=(void *)(uintptr_t)mapping;
+    struct uos_system_stats before,after;
+    if (uos_system_stats(&before)) { return fail("initial swap statistics"); }
+    unsigned kept=0,evictions=0;
+    while (kept<limit && evictions<68) {
+        data[kept]=(unsigned char)(kept/PAGE+17);
+        kept+=PAGE;
+        if (uos_system_stats(&after)) { return fail("swap statistics"); }
+        if (after.free_pages>=before.free_pages) { ++evictions; }
+        before=after;
+    }
+    if (evictions!=68 || uos_munmap((void *)(uintptr_t)reserve,block)) {
+        return fail("swap pressure or reserve");
+    }
+    if (pause) {
+        uos_puts("Swap test waiting with live evictions.\n");
+        for (unsigned i=0;i<5;++i) { (void)uos_sleep_ms(1000); }
+    }
+    if (!intact(data,kept) || uos_munmap((void *)(uintptr_t)mapping,limit)) {
+        return fail("swap page-in or release");
+    }
+    uos_puts("PASS: memory pressure paged anonymous data out and back in byte-for-byte.\n");
+    return 0;
+}
+
 static int hold(uint64_t parent,unsigned bytes)
 {
     if (uos_open("/boot/HELLO.ELF",UOS_READ)<=0 || uos_timer_open()<=0 || !populate(bytes)) {
@@ -39,6 +72,9 @@ static int hold(uint64_t parent,unsigned bytes)
 int app_main(void)
 {
     if (uos_argc()==2) {
+        char mode[16];
+        int64_t length=uos_arg(1,mode,sizeof(mode));
+        if (length>0 && mode[0]=='s') { return swap_roundtrip(length>4 && mode[4]=='w'); }
         (void)populate(54*MIB);
         return fail("expected physical exhaustion");
     }

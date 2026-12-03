@@ -9,9 +9,17 @@
 #include "kfile.h"
 #include "vfs.h"
 #include "smp.h"
+#include "hardening.h"
 _Alignas(4096) unsigned char task_stacks[TASK_LIMIT][TASK_STACK_STRIDE];
 static struct task_queue queue={.current=-1};
 static struct task_context contexts[TASK_LIMIT],monitor;
+#ifdef OUROS_DEBUG_MEMORY
+void task_seed_guard(struct task_context *context)
+{
+    context->guard=hardening_guard();
+    context->guard_address=(uintptr_t)&context->guard;
+}
+#endif
 static bool attempted,active,failed;
 static bool preempting;
 static struct { unsigned count;bool pending; } preempt_cpu[SMP_WORKER_LIMIT+1];
@@ -92,6 +100,9 @@ bool task_compute_step(void (*run)(void *),void *argument,uint64_t flags)
         unsigned char *guard=(void *)bottom(0);
         for (unsigned i=0;i<64;++i) { guard[i]=0x6d; }
         contexts[0]=(struct task_context){.sp=top(0)};
+#ifdef OUROS_DEBUG_MEMORY
+        task_seed_guard(&contexts[0]);
+#endif
         contexts[0].x[11]=(uintptr_t)compute_entry;
         compute_flags=flags;compute_run=run;compute_argument=argument;
     } else if (compute_run!=run || compute_argument!=argument) { broken(); }
@@ -367,6 +378,9 @@ static void run_test(bool files,bool preempt)
         }
     }
     for (unsigned i=0;i<3;++i) { unsigned id;if (task_add(&queue,&id)!=TASK_OK || id!=i) { broken(); }contexts[i].sp=top(i);contexts[i].x[11]=(uintptr_t)entry; }
+#ifdef OUROS_DEBUG_MEMORY
+    for (unsigned i=0;i<3;++i) { task_seed_guard(&contexts[i]); }
+#endif
     attempted=active=true;++run_count;started=timer_ticks();irq_restore(flags);
     console_write(preempt ? "Starting three preemptible EL1 tasks.\n" :
         "Starting three cooperative tasks with private guarded stacks, heap buffers and timed sleeps.\n");

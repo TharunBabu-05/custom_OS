@@ -60,6 +60,9 @@ bool network_worker_start(void (*run)(void *),void *context)
     entry_flags=flags;irq_restore(flags);
     for (unsigned i=0;i<64;++i) { stack()[i]=0x6d; }
     worker=(struct task_context){.sp=(uintptr_t)stack()+TASK_STACK_BYTES};
+#ifdef OUROS_DEBUG_MEMORY
+    task_seed_guard(&worker);
+#endif
     worker.x[11]=(uintptr_t)enter;
     entry=run;argument=context;stopping=false;last_poll=timer_ticks();
     resume();

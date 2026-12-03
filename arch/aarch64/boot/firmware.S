@@ -118,6 +118,14 @@ firmware_entry:
     ldr x1, =exception_vectors
     msr vbar_el1, x1
     isb
+#ifdef OUROS_DEBUG_MEMORY
+    adrp x1, boot_stack_guard
+    add x1, x1, :lo12:boot_stack_guard
+    msr tpidrro_el0, x1
+    isb
+    mov x0, x20
+    bl hardening_bootstrap
+#endif
     mov x0, x20
     mov x1, x21
     bl kernel_main

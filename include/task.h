@@ -21,8 +21,17 @@ void task_cancel_all(struct task_queue *);
 const char *task_status_text(enum task_status);
 /* AAPCS64 procedure-call context: x19..x30 and SP. Context transfers only at
  * explicit calls, not at arbitrary interrupted instructions. SIMD disabled. */
-struct task_context { uint64_t x[12],sp; };
+struct task_context {
+    uint64_t x[12],sp;
+#ifdef OUROS_DEBUG_MEMORY
+    uint64_t guard_address,guard;
+#endif
+};
 _Static_assert(offsetof(struct task_context,sp)==96,"context SP offset");
+#ifdef OUROS_DEBUG_MEMORY
+_Static_assert(offsetof(struct task_context,guard_address)==104,"context guard pointer offset");
+void task_seed_guard(struct task_context *);
+#endif
 extern unsigned char task_stacks[TASK_LIMIT][TASK_STACK_STRIDE];
 bool task_command(const char *);
 bool task_yield(void);

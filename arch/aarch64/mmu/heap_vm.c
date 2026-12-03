@@ -2,13 +2,14 @@
 #include <string.h>
 
 enum { HEAP_ROOT_SLOT=509, TABLE_ENTRIES=512, ARENA_PAGES=TABLE_ENTRIES*TABLE_ENTRIES };
-#define HEAP_VA_BASE ((uintptr_t)HEAP_ROOT_SLOT<<30)
+#define HEAP_VA_BASE ((uintptr_t)MMU_HEAP_BASE)
 /* Every user root copies this L1 entry. The shared L2 and its lazily
  * allocated L3 tables have writable Normal-NC identity aliases. */
 static _Alignas(PAGE_SIZE) uint64_t middle[TABLE_ENTRIES];
 static unsigned short used[TABLE_ENTRIES];
 static unsigned tables;
 static bool prepared,poisoned;
+static unsigned guarded_next=1;
 
 static bool page_address(uint64_t physical)
 { return physical && !(physical&~MMU_OUTPUT_MASK); }
@@ -30,6 +31,7 @@ static bool find_span(unsigned pages,unsigned *first)
     unsigned run=0;
     for (unsigned i=0;i<TABLE_ENTRIES;++i) {
         const uint64_t *table=leaf(i);
+        if ((middle[i]&3)==1) { run=0;continue; }
         if (!table) {
             run+=TABLE_ENTRIES;
             if (run>=pages) { *first=(i+1)*TABLE_ENTRIES-run;return true; }
@@ -42,6 +44,24 @@ static bool find_span(unsigned pages,unsigned *first)
         }
     }
     return false;
+}
+
+static bool map_blocks(unsigned pages,uintptr_t *base)
+{
+    unsigned blocks=pages/TABLE_ENTRIES,run=0,first=0;
+    for (unsigned i=0;i<TABLE_ENTRIES;++i) {
+        run=middle[i] ? 0 : run+1;
+        if (run==blocks) { first=i+1-run;break; }
+    }
+    uint64_t physical;
+    if (run!=blocks || !page_alloc_aligned(pages,TABLE_ENTRIES,&physical)) { return false; }
+    for (unsigned i=0;i<blocks;++i) {
+        uint64_t address=physical+(uint64_t)i*TABLE_ENTRIES*PAGE_SIZE;
+        middle[first+i]=mmu_page_descriptor(address,MMU_RW)&~2ULL;
+    }
+    mmu_tlb_sync();
+    *base=HEAP_VA_BASE+(uintptr_t)first*TABLE_ENTRIES*PAGE_SIZE;
+    return true;
 }
 
 /* PA bits in invalid descriptors retain the pages' ownership until the
@@ -74,13 +94,20 @@ static bool retire(unsigned first,unsigned pages)
     return clean;
 }
 
-enum mmu_heap_result mmu_heap_map(unsigned pages,uintptr_t *base)
+static enum mmu_heap_result map_heap(unsigned pages,uintptr_t *base,bool guarded)
 {
     if (poisoned) { return MMU_HEAP_CORRUPT; }
     unsigned first;
     if (!prepared || !mmu_enabled() || !base || !pages || pages>ARENA_PAGES ||
-        pages>pages_stats().free_pages || !find_span(pages,&first)) {
+        pages>pages_stats().free_pages) {
         return MMU_HEAP_UNAVAILABLE;
+    }
+    if (guarded) {
+        if (guarded_next>=ARENA_PAGES || pages>=ARENA_PAGES-guarded_next) { return MMU_HEAP_UNAVAILABLE; }
+        first=guarded_next;
+    } else {
+        if (!(pages%TABLE_ENTRIES) && map_blocks(pages,base)) { return MMU_HEAP_OK; }
+        if (!find_span(pages,&first)) { return MMU_HEAP_UNAVAILABLE; }
     }
     unsigned mapped=0;
     bool clean=true;
@@ -110,8 +137,15 @@ enum mmu_heap_result mmu_heap_map(unsigned pages,uintptr_t *base)
     }
     mmu_tlb_sync();
     *base=HEAP_VA_BASE+(uintptr_t)first*PAGE_SIZE;
+    if (guarded) { guarded_next=first+pages+1; }
     return MMU_HEAP_OK;
 }
+
+enum mmu_heap_result mmu_heap_map(unsigned pages,uintptr_t *base)
+{ return map_heap(pages,base,false); }
+
+enum mmu_heap_result mmu_heap_map_guarded(unsigned pages,uintptr_t *base)
+{ return map_heap(pages,base,true); }
 
 bool mmu_heap_unmap(uintptr_t base,unsigned pages)
 {
@@ -119,6 +153,19 @@ bool mmu_heap_unmap(uintptr_t base,unsigned pages)
         (base&(PAGE_SIZE-1)) || base-HEAP_VA_BASE>=ARENA_PAGES*PAGE_SIZE || !pages) { return false; }
     unsigned first=(unsigned)((base-HEAP_VA_BASE)/PAGE_SIZE);
     if (pages>ARENA_PAGES-first) { return false; }
+    if ((middle[first/TABLE_ENTRIES]&3)==1) {
+        if (first%TABLE_ENTRIES || pages%TABLE_ENTRIES) { return false; }
+        unsigned index=first/TABLE_ENTRIES,blocks=pages/TABLE_ENTRIES;
+        uint64_t physical=middle[index]&MMU_OUTPUT_MASK;
+        for (unsigned i=0;i<blocks;++i) {
+            uint64_t expected=physical+(uint64_t)i*TABLE_ENTRIES*PAGE_SIZE;
+            if ((middle[index+i]&(MMU_OUTPUT_MASK|3))!=(expected|1)) { return false; }
+        }
+        for (unsigned i=0;i<blocks;++i) { middle[index+i]=0; }
+        mmu_tlb_sync();
+        poisoned=!page_free_run(physical,pages);
+        return !poisoned;
+    }
     for (unsigned i=first;i<first+pages;++i) {
         unsigned index=i/TABLE_ENTRIES;
         if ((middle[index]&3)!=3 || (leaf(index)[i%TABLE_ENTRIES]&3)!=3) { return false; }

@@ -21,6 +21,7 @@ static uint64_t now,serial;
 void ramfs_set_file_defaults(unsigned mask,uint64_t timestamp)
 { create_mask=mask&0777;now=timestamp; }
 void fs_identity(unsigned uid,unsigned gid) { current_uid=uid;current_gid=gid; }
+void fs_get_identity(unsigned *uid,unsigned *gid) { *uid=current_uid;*gid=current_gid; }
 bool fs_mode_allows(const struct fs_metadata *info,unsigned owner_bits)
 {
     unsigned shift=!current_uid || current_uid==info->uid ? 0 : current_gid==info->gid ? 3 : 6;

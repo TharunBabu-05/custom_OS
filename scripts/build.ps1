@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param([ValidateSet('check','virt','rpi5','handoff-test')][string]$Target = 'check',
       [ValidateSet('debug','header')][string]$Console = 'debug',[switch]$KeepBuildFiles,[switch]$Rebuild,
-      [ValidateSet('Gcc','Clang')][string]$Compiler='Gcc',[string]$ClangDirectory)
+      [ValidateSet('Gcc','Clang')][string]$Compiler='Gcc',[string]$ClangDirectory,
+      [switch]$DebugMemory)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/compact-symbols.ps1"
 # Incremental compilation: an object is current when its recorded command
@@ -26,6 +27,9 @@ function Test-ObjectCurrent([string]$Object,[string]$CommandLine) {
 }
 . "$PSScriptRoot/rpi5-profile.ps1"
 if ($Console -eq 'header' -and $Target -ne 'rpi5') { throw '-Console header requires -Target rpi5' }
+if ($DebugMemory -and ($Target -notin @('virt','handoff-test') -or $Compiler -ne 'Gcc')) {
+    throw '-DebugMemory requires the GCC QEMU virt or handoff-test target.'
+}
 Push-Location $ProjectRoot
 try {
     $common = @('-std=c11','-O2','-g','-Wall','-Wextra','-Werror','-Wstrict-prototypes',
@@ -87,6 +91,10 @@ try {
             $common+='-DOUROS_RPI5_HEADER_UART=1'
         }
         if ($Compiler -eq 'Clang') { $out=$out.Replace('build/','build/clang/') }
+        if ($DebugMemory) {
+            $out=$out.Replace('build/','build/debug-memory/')
+            $common+='-DOUROS_DEBUG_MEMORY'
+        }
         New-Item -ItemType Directory -Force -Path $out | Out-Null
         $sources = @($entrySource,'arch/aarch64/interrupts/vectors.S','arch/aarch64/interrupts/test_context.S','arch/aarch64/interrupts/test_irq_context.S','arch/aarch64/interrupts/irq.c','kernel/interrupts/exception.c','kernel/interrupts/tick.c','kernel/interrupts/irq_work.c','drivers/irq/gic.c','drivers/irq/gic_dt.c','drivers/irq/irq_probe.c','arch/aarch64/mmu/control.S','arch/aarch64/mmu/runtime.c','kernel/memory/mmu_tables.c',
             $boardSource,'drivers/uart/pl011.c','drivers/timer/arch_timer.c','arch/aarch64/context/switch.S','arch/aarch64/context/fpsimd.S','arch/aarch64/context/test_switch.S','kernel/scheduler/policy.c','kernel/scheduler/tasks.c','kernel/scheduler/smp_lock.c','kernel/scheduler/deadline_queue.c','kernel/scheduler/run_queue.c','kernel/scheduler/edf.c','kernel/scheduler/futex_queue.c',
@@ -102,7 +110,8 @@ try {
             'drivers/storage/brcm_firmware.c','drivers/storage/brcm_start.c','drivers/storage/brcm_control.c','drivers/storage/brcm_prepare.c','drivers/storage/brcm_scan.c','drivers/storage/brcm_auth.c','drivers/storage/brcm_auth_probe.c','drivers/storage/brcm_join_probe.c','drivers/storage/brcm_sae_probe.c','drivers/storage/brcm_assoc.c','drivers/storage/brcm_keys.c','drivers/storage/wifi_target.c','lib/sha256.c','lib/crypto.c','lib/trust_time.c','lib/aes.c','lib/aes_selftest.c','lib/wpa_rsn.c','lib/wpa_keys.c','lib/wpa_probe.c','lib/wpa_group_rekey.c','network/dhcp.c','network/netprobe.c','network/udp.c','network/tcp.c','network/local_socket.c','network/dns.c','network/dns_selftest.c','network/session.c','network/netprobe_selftest.c','network/dhcp_selftest.c','lib/wpa_retry_selftest.c','lib/wpa_kde.c','lib/wpa_kde_selftest.c','lib/wpa_keys_selftest.c','lib/p256.c','lib/p256_selftest.c','lib/sae_h2e.c','lib/sae_hunt.c','lib/sae_h2e_selftest.c','lib/sae_session.c','lib/sae_session_selftest.c','drivers/random/rng200.c','drivers/random/pi5_rng200.c','kernel/core/wifi_files.c')
         $sources+=@('kernel/core/package.c','lib/ecdsa.c','network/sntp.c','network/ip_route.c','kernel/core/sntp_command.c','kernel/core/crash.c',
             'kernel/core/accounts.c','lib/password.c')
-        $sources+=@('arch/aarch64/mmu/heap_vm.c','kernel/process/user_vm.c')
+        $sources+=@('arch/aarch64/mmu/heap_vm.c','kernel/process/user_vm.c','kernel/memory/page_swap.c')
+        if ($DebugMemory) { $sources+='kernel/memory/hardening.c' }
         if ($Target -eq 'rpi5') { $sources+=@('drivers/storage/sdhci.c','drivers/storage/sdio.c','drivers/storage/brcm_sdio.c','drivers/storage/brcm_chip.c','drivers/storage/pi5_sd.c','drivers/storage/pi5_sd_probe.c','drivers/storage/pi5_wifi_probe.c','drivers/storage/pi5_wifi_power.c','drivers/usb/pi5_dma.c','drivers/usb/pi5_xhci_test.c') }
         else { $sources+=@('drivers/storage/virtio_blk.c','drivers/net/virtio_net.c','network/ethernet_ipv4.c','network/ipv6.c',
             'drivers/usb/qemu_xhci_test.c','drivers/display/qemu_ramfb.c','drivers/platform/qemu_pci.c','drivers/storage/qemu_nvme.c',
@@ -162,6 +171,14 @@ try {
             }
             if ($Target -ne 'rpi5' -and $source -eq 'kernel/core/console_input.c') {
                 $optimize=@($optimize)+@('-DOUROS_QEMU_INPUT')
+            }
+            if ($DebugMemory -and $source.EndsWith('.c') -and $source -ne 'kernel/memory/hardening.c') {
+                $optimize=@($optimize)+@('-fstack-protector-strong','-mstack-protector-guard=sysreg',
+                    '-mstack-protector-guard-reg=tpidrro_el0','-mstack-protector-guard-offset=0')
+                if ($source -notin @('kernel/memory/heap.c','lib/memory.c')) {
+                    $optimize+=@('-fsanitize=kernel-address','--param=asan-instrumentation-with-call-threshold=0',
+                        '--param=asan-stack=0','--param=asan-globals=0')
+                }
             }
             # Keep shared CPU paths on the Armv8.0 baseline for the A53 and A76 profiles.
             $sourceCpu=if ($source -in @('arch/aarch64/boot/cpu_commands.c','arch/aarch64/boot/smp.c',
