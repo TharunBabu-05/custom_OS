@@ -38,6 +38,7 @@
 #include "crypto.h"
 #include "fpsimd.h"
 #include "accounts.h"
+#include "crash.h"
 #ifndef OUROS_PI5
 #include "virtio_net.h"
 #endif
@@ -98,7 +99,7 @@ struct process {
     struct uos_memory_pressure pressure;
     struct exception_frame context;
     uint64_t sp,stack_low,stack_top,thread_pointer,thread_stack,owner,calls,dispatches,esr,far,pc;
-    uint64_t user_ticks,ready_ticks,user_tick_remainder,ready_tick_remainder;
+    uint64_t user_ticks,ready_ticks,user_tick_remainder,ready_tick_remainder,symbol_bias;
     unsigned slot,last_cpu,page_charge;
     unsigned quantum_ticks,slice_left,permissions;
     unsigned file_mask,uid,gid;
@@ -913,6 +914,7 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
     /* A new image never inherits FP/SIMD contents from an earlier occupant. */
     p->fp_used=false;zero(&p->fp,sizeof(p->fp));
     p->stack_low=p->stack_top-USER_STACK_INITIAL_PAGES*PAGE_SIZE;p->sp=p->stack_top;p->status=READY;
+    p->symbol_bias=plan.bias;
     p->quantum_ticks=UOS_SCHED_NORMAL;p->permissions=UOS_POLICY_ALL;
     p->numbered[0].kind=FD_INPUT;p->numbered[1].kind=FD_OUTPUT;p->numbered[2].kind=FD_CONSOLE;
     size_t i=0;do { p->path[i]=absolute[i]; } while (absolute[i++]);
@@ -5388,6 +5390,7 @@ static int64_t fork_process(struct process *p,const struct exception_frame *f)
     child->uid=p->uid;child->gid=p->gid;
     child->args=p->args;child->environment=p->environment;
     copy(child->cwd,p->cwd,length(p->cwd)+1);copy(child->path,p->path,length(p->path)+1);
+    child->symbol_bias=p->symbol_bias;
     child->parent=current;child->wait_child=SERVICE_SLOT_BASE;child->vt=p->vt;child->tty_flags_xor=p->tty_flags_xor;
     child->deadline=p->deadline ? p->deadline : wait_until(30000);
     child->sp=p->sp;child->stack_low=p->stack_low;child->stack_top=p->stack_top;child->thread_pointer=p->thread_pointer;
@@ -5647,6 +5650,16 @@ static unsigned syscall_permission(const struct process *p,const struct exceptio
     default:return 0;
     }
 }
+static bool crash_read_user(void *context,uint64_t address,void *out,size_t bytes)
+{
+    const struct process *space=context;
+    struct user_translation translation;
+    if (bytes>PAGE_SIZE-(address&(PAGE_SIZE-1)) ||
+        !user_mmu_lookup(&space->tables,address,&translation)) { return false; }
+    copy(out,(const void *)(uintptr_t)translation.physical,bytes);
+    return true;
+}
+
 static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bool irq_ok)
 {
     struct process *p=task_at(current);
@@ -5898,6 +5911,12 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
         if (vm_demand_at(space,f->far) && user_range(p,f->far,1,(f->esr&0x40)!=0)) { return true; }
     }
     p->has_exception=true;p->esr=f->esr;p->far=f->far;p->pc=f->elr;
+    if (crash_enabled()) {
+        save_user_registers(p);
+        uint64_t low=p->thread_stack ? p->thread_stack+PAGE_SIZE : p->stack_low;
+        uint64_t top=p->thread_stack ? p->thread_stack+THREAD_STACK_BYTES : p->stack_top;
+        crash_user(f,p->sp,low,top,space->path,space->symbol_bias,process_pid(p),crash_read_user,space);
+    }
     stop_process(p,FAULTED,125,0);
     close_process_files(p->owner);return schedule(f,false);
 }

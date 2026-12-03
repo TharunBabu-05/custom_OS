@@ -10,6 +10,7 @@ static uint64_t workspace[(PMM_BITMAP_BYTES+TEST_RAM_PAGES*PMM_LINK_BYTES)/8];
 #define INIT(map) pages_init((map),workspace,sizeof(workspace))
 
 void *ouros_memcpy(void *destination, const void *source, size_t count);
+void *ouros_memmove(void *destination, const void *source, size_t count);
 void *ouros_memset(void *destination, int value, size_t count);
 
 static void memory_helpers(void)
@@ -30,6 +31,11 @@ static void memory_helpers(void)
                 memcpy(expected + dst, source + src, length);
                 assert(ouros_memcpy(target + dst, source + src, length) == target + dst);
                 assert(!memcmp(target, expected, sizeof(target)));
+                memcpy(target,source,sizeof(target));
+                memcpy(expected,source,sizeof(expected));
+                memmove(expected+dst,expected+src,length);
+                assert(ouros_memmove(target+dst,target+src,length)==target+dst);
+                assert(!memcmp(target,expected,sizeof(target)));
             }
         }
     }

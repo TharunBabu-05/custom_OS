@@ -1,6 +1,5 @@
-/* Bounded reader for the QEMU virt v17 DTB subset, not a general DT library.
- * Supports direct-root PL011, fixed clocks and one contiguous memory bank;
- * deliberately rejects nested bus translations and multiple UARTs/banks. */
+/* Read direct-root PL011 nodes, fixed clocks and a contiguous memory bank.
+ * The QEMU virt auxiliary UART is reserved for the debugger. */
 #include "board.h"
 enum { BEGIN_NODE=1, END_NODE=2, PROP=3, NOP=4, END=9, MAX_DEPTH=32 };
 struct node {
@@ -76,7 +75,7 @@ bool fdt_read_board(const void *blob, size_t available, struct board_info *out)
                     if (!n->reg || address_cells != 2 || size_cells != 2 ||
                         !n->size || n->address > UINT64_MAX-n->size) { return false; }
                 }
-                if (n->uart) {
+                if (n->uart && n->address!=0x09040000) {
                     if (++uart_count > 1 || n->size < 0x1000) { return false; }
                     result.uart_base=(uintptr_t)n->address; uart_clock=n->clock;
                 }

@@ -26,6 +26,7 @@ SECTIONS
         . = ALIGN(8);
         __bss_end = .;
     } :data
+    .crash_retained (NOLOAD) : { *(.crash_retained) } :data
     .stack_guard (NOLOAD) : {
         . = ALIGN(4096); __stack_guard = .; . += 4096;
     } :data

@@ -1,17 +1,23 @@
 # Original freestanding sample executables. Outputs are regular project files.
 [CmdletBinding()]
-param([string]$OutputDirectory='build/apps',[string]$Only)
+param([string]$OutputDirectory,[string]$Only,[ValidateSet('Gcc','Clang')][string]$Compiler='Gcc',
+      [string]$ClangDirectory,[switch]$Symbols)
 . "$PSScriptRoot/windows-tools.ps1"
+. "$PSScriptRoot/compact-symbols.ps1"
 Push-Location $ProjectRoot
 try {
-    $out=$OutputDirectory
+    $out=if ($OutputDirectory) { $OutputDirectory } elseif ($Compiler -eq 'Clang') { 'build/clang/apps' } else { 'build/apps' }
     New-Item -ItemType Directory -Force -Path $out | Out-Null
     $flags=@('-std=c11','-Os','-Wall','-Wextra','-Werror','-Wstrict-prototypes',
         '-ffreestanding','-fno-builtin','-fno-stack-protector','-fno-pic','-fno-pie',
         '-fno-unwind-tables','-fno-asynchronous-unwind-tables','-mgeneral-regs-only',
         '-mstrict-align','-mno-outline-atomics','-mabi=lp64','-mlittle-endian',
         '-fno-tree-loop-distribute-patterns','-ffunction-sections','-fdata-sections',
-        '-mcpu=cortex-a53','-Iinclude','-Iuser/runtime','-Iuser/runtime/posix')
+        '-mcpu=cortex-a53','-Iinclude','-Iuser/runtime','-Iuser/runtime/posix','-fno-omit-frame-pointer','-fno-optimize-sibling-calls')
+    function Write-AppSymbols([string]$Name) {
+        if (!$Symbols) { return }
+        Write-CompactSymbols "$out/$Name.ELF" "$out/$Name.SYM"
+    }
     Invoke-Tool gcc @('-mcpu=cortex-a53','-c','user/runtime/start.S','-o',"$out/start.o")
     # Keep the shared helpers inside the existing v4-compatible shell bound.
     Invoke-Tool gcc ($flags+@('-fno-tree-loop-optimize','-c','lib/memory.c','-o',"$out/memory.o"))
@@ -61,13 +67,15 @@ try {
     } finally {
         if (Test-Path -LiteralPath $temporaryArchive) { Remove-Item -LiteralPath $temporaryArchive }
     }
-    if (!$Only -or $Only -eq 'dynchk') {
+    if (!$Only -or $Only -in 'dynchk','piechk') {
         $pic=@($flags+@('-fPIC'))
         $picFp=@($fpFlags+@('-fPIC'))
         Invoke-Tool gcc ($picFp+@('-c','user/runtime/libc.c','-o',"$out/libc-pic.o"))
         Invoke-Tool gcc ($pic+@('-c','user/runtime/allocator.c','-o',"$out/allocator-pic.o"))
         Invoke-Tool gcc ($pic+@('-c','user/runtime/allocator_svc.c','-o',"$out/allocator-svc-pic.o"))
         Invoke-Tool gcc ($pic+@('-fno-tree-loop-optimize','-c','lib/memory.c','-o',"$out/memory-pic.o"))
+    }
+    if (!$Only -or $Only -eq 'dynchk') {
         foreach ($source in @('scan','time','math','regex')) {
             $runtimeFlags=if ($source -in @('scan','math')) { $picFp } else { $pic }
             Invoke-Tool gcc ($runtimeFlags+@('-c',"user/runtime/$source.c",'-o',"$out/$source-pic.o"))
@@ -91,7 +99,7 @@ try {
     $fpApps=@('fpchk','forkchk','libcchk','thrchk')
     # Segmented RX/RO/RW applications with writable globals.
     $segmentedApps=@('elfchk','forkchk','libcchk','thrchk')
-    foreach ($app in @('hello','counter','fault','badptr','files','leak','spin','busy','kern','text','xstack','echo','pwd','cat','ls','sleep','sleeper','dozer','toolchk','shell','ttychk','ttydeny','mutate','copychk','spawnchk','childchk','orphan','capchk','ttypar','iochk','ioraw','stream','hash','pipechk','datacap','datagen','mvchk','dirchk','replchk','exec','execchk','env','envchk','envrace','profchk','memchk','memdemo','heapchk','heapdemo','ps','v4chk','bigapp','df','udpchk','tcpchk','utccheck','certchk','tlschk','tlsecho','pkgget','grep','wc','head','find','du','cmp','hexdump','wavinfo','wavtone','wavedit','tail','cut','sort','uniq','tr','tar','fdchk','fddup','fdnum','corechk','pkg32','treechk','schedchk','mapcat','vmchk','mmapchk','oomchk','wordchk','thrchk','localchk','largechk','piechk','dynchk','posixchk','pagechk','ports','ipcecho','chanchk','eventchk','limchk','sysstat','procevt','tmrchk','netstat','elfchk','stackchk','fpchk','forkchk','libcchk','tcpsrv','tty','more','edit','compress','fschk','top','login','httpget','forth')) {
+    foreach ($app in @('hello','counter','fault','badptr','files','leak','spin','busy','kern','text','xstack','echo','pwd','cat','ls','sleep','sleeper','dozer','toolchk','shell','ttychk','ttydeny','mutate','copychk','spawnchk','childchk','orphan','capchk','ttypar','iochk','ioraw','stream','hash','pipechk','datacap','datagen','mvchk','dirchk','replchk','exec','execchk','env','envchk','envrace','profchk','memchk','memdemo','heapchk','heapdemo','ps','v4chk','bigapp','df','udpchk','tcpchk','utccheck','certchk','tlschk','tlsecho','pkgget','grep','wc','head','find','du','cmp','hexdump','wavinfo','wavtone','wavedit','tail','cut','sort','uniq','tr','tar','fdchk','fddup','fdnum','corechk','pkg32','treechk','schedchk','mapcat','vmchk','mmapchk','oomchk','wordchk','thrchk','localchk','largechk','piechk','dynchk','posixchk','pagechk','ports','ipcecho','chanchk','eventchk','limchk','sysstat','procevt','tmrchk','netstat','elfchk','stackchk','fpchk','forkchk','libcchk','tcpsrv','tty','more','edit','compress','fschk','top','login','httpget','forth','svcfuzz')) {
         if ($Only -and $app -ne $Only) { continue }
         $name=$app.ToUpperInvariant()
         $appFlags=if ($app -eq 'shell') { $flags+@('-Oz','-fomit-frame-pointer','-flto') } else { $flags }
@@ -113,6 +121,7 @@ try {
             if ($report -notmatch 'Requesting program interpreter: /boot/LD-OUROS.SO' -or
                 $report -notmatch 'Shared library: \[LIBC.SO\]' -or $report -notmatch 'R_AARCH64_JUMP_SL' -or
                 $report -notmatch 'R_AARCH64_GLOB_DA') { throw 'Dynamic ELF validation failed' }
+            Write-AppSymbols $name
             Invoke-Tool strip @('--strip-all',"$out/$name.ELF","$out/LIBC.SO","$out/LD-OUROS.SO")
             Write-Output "PASS: $name.ELF uses the OurOS interpreter and shared libc."
             ++$built
@@ -120,13 +129,16 @@ try {
         }
         if ($app -eq 'piechk') {
             Invoke-Tool gcc ($appFlags+@('-fPIE','-c',"user/applications/$app.c",'-o',"$out/$app.o"))
+            Invoke-Tool gcc ($pic+@('-c','kernel/process/app_args.c','-o',"$out/app_args-pic.o"))
             Invoke-Tool ld @('-pie','--no-dynamic-linker','--hash-style=sysv','--build-id=none','-z','now','-z','max-page-size=4096',
-                '--gc-sections','-T','user/runtime/user-pie.ld','-o',"$out/$name.ELF","$out/start.o","$out/$app.o",$archive)
+                '--gc-sections','-T','user/runtime/user-pie.ld','-o',"$out/$name.ELF","$out/start.o","$out/$app.o",
+                "$out/libc-pic.o","$out/allocator-pic.o","$out/allocator-svc-pic.o","$out/memory-pic.o","$out/app_args-pic.o")
             $headers=Invoke-Tool readelf @('-h','-l','-d','-r',"$out/$name.ELF")
             $headers | Set-Content -Encoding ASCII "$out/$name.readelf.txt"
             if (($headers -join "\`n") -notmatch 'Type:\s+DYN' -or ($headers -join "\`n") -notmatch 'R_AARCH64_RELATIV') {
                 throw "$name did not produce an AArch64 relative relocation"
             }
+            Write-AppSymbols $name
             Invoke-Tool strip @('--strip-all',"$out/$name.ELF")
             Write-Output "PASS: $name.ELF position-independent executable."
             ++$built
@@ -178,6 +190,7 @@ try {
             } else { break }
         }
         $undefined=Invoke-Tool nm @('-u',"$out/$name.ELF")
+        Write-AppSymbols $name
         Invoke-Tool strip @('--strip-all',"$out/$name.ELF")
         if ($app -eq 'shell') {
             Invoke-Tool objdump @('-d',"$out/$name.ELF") | Set-Content -Encoding ASCII "$out/$name.disassembly.txt"

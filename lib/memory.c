@@ -60,6 +60,20 @@ void *memcpy(void *destination, const void *source, size_t count)
     return destination;
 }
 
+void *memmove(void *destination,const void *source,size_t count)
+{
+    unsigned char *out=destination;
+    const unsigned char *in=source;
+    if (out==in || !count) { return destination; }
+    uintptr_t a=(uintptr_t)out,b=(uintptr_t)in;
+    if (a>b && a-b<count) {
+        while (count) { --count;out[count]=in[count]; }
+    } else {
+        while (count) { *out++=*in++;--count; }
+    }
+    return destination;
+}
+
 void *memset(void *destination, int value, size_t count)
 {
     unsigned char *out = destination;

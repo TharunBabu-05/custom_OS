@@ -708,7 +708,7 @@ static enum fs_result write_contents(struct data_extents *v,const struct extent_
             uint32_t first=at>edit->offset ? at : edit->offset;
             uint32_t last=at+n,patch_end=edit->offset+(uint32_t)edit->count;
             if (last>patch_end) { last=patch_end; }
-            if (last>first) { memcpy(block+first-at,(const unsigned char *)edit->bytes+first-edit->offset,last-first); }
+            if (last>first) { memcpy(block+(first-at),(const unsigned char *)edit->bytes+(first-edit->offset),last-first); }
             sha256_update(&hash,block,n);
             enum fs_result r=write_sectors(v,(u64(run)+b)*SECTORS_PER_BLOCK,block,SECTORS_PER_BLOCK);
             if (r!=FS_OK) { return r; }

@@ -8,7 +8,7 @@
 enum { SINGLE_PAGES=224, RUN_PAGES=1024, RUN_BYTES=RUN_PAGES*PAGE_SIZE,
        HOST_PAGES=SINGLE_PAGES+2*RUN_PAGES, ARENA_PAGES=2*SINGLE_PAGES+2*(RUN_PAGES+1) };
 static unsigned char *arena;static bool occupied[HOST_PAGES],pmm_ready,release_fail,duplicate,unaligned;
-static unsigned live,acquires,releases;static int budget=-1;
+static unsigned live,acquires;static int budget=-1;
 static unsigned char *page_at(unsigned i)
 {
     if (i<SINGLE_PAGES) { return arena+(size_t)i*2*PAGE_SIZE; }
@@ -33,7 +33,7 @@ bool page_alloc_run(unsigned count,uint64_t *out)
 }
 bool page_free_run(uint64_t physical,unsigned count)
 {
-    ++releases;if (release_fail || !count || count>HOST_PAGES) { return false; }
+    if (release_fail || !count || count>HOST_PAGES) { return false; }
     for (unsigned i=0;i<=HOST_PAGES-count;++i) {
         if ((uintptr_t)page_at(i)!=physical || page_at(i+count-1)!=page_at(i)+(count-1)*PAGE_SIZE) { continue; }
         for (unsigned j=0;j<count;++j) { assert(occupied[i+j]); }

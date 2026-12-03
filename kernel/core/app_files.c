@@ -186,7 +186,7 @@ static void print_app(const char *name,const struct app_record *record)
 }
 static enum fs_result deploy(const char *name,const char *version,const char *source,bool upgrade,enum app_elf_result *error)
 {
-    struct app_record record={.magic="OUROSAP1"};
+    struct app_record record={.magic={'O','U','R','O','S','A','P','1'}};
     enum fs_result result=load_record(name,&record);
     if (upgrade) {
         if (result!=FS_OK) { return result; }

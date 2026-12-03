@@ -17,7 +17,7 @@ static unsigned char *fifo_address(struct model *m,unsigned function,unsigned ad
     uint32_t target=window+(address&0x7fff)+position;
     if (function==2) { assert(address>=0x8000 && address<0x8800 && window==0x18000000 && position<512);unsigned at=(m->reg[8/4]>>31 ? address-0x8000 : 0)+position;assert(at<2048);return m->function2+at; }
     if (function==1 && address>=0x8000 && address<0x10000 && window>=0x198000 && window<0x260000) {
-        assert(target>=0x198000 && target<0x260000);return m->ram+target-0x198000;
+        assert(target>=0x198000 && target<0x260000);return m->ram+(target-0x198000);
     }
     assert(address+position<0x20000);return (function ? m->function1 : m->function0)+address+position;
 }

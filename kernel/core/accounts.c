@@ -39,7 +39,7 @@ static bool load(struct database *db,bool allow_empty)
     if (result==FS_OK) { result=vfs_file_size(path,&file_bytes); }
     vfs_account_edit(false);
     if (result==FS_NOT_FOUND && allow_empty) {
-        *db=(struct database){.magic="OUROSAC1"};return true;
+        *db=(struct database){.magic={'O','U','R','O','S','A','C','1'}};return true;
     }
     if (result!=FS_OK || file_bytes!=sizeof(*db) || bytes!=sizeof(*db) || !crypto_equal(db->magic,"OUROSAC1",8)) { return false; }
     for (unsigned i=0;i<ACCOUNT_LIMIT;++i) {

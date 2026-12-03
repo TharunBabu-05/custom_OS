@@ -4,6 +4,9 @@
 #include "console.h"
 #include "process.h"
 #include "smp.h"
+#ifndef OUROS_PI5
+#include "debug_rsp.h"
+#endif
 static bool dispatching,testing,observed;
 static uint64_t sync_count,irq_count;
 extern unsigned char exception_test_trap[],exception_test_resume[];
@@ -23,6 +26,9 @@ void exception_dispatch(struct exception_frame *f)
     if (worker) { smp_worker_exception(worker,f);return; }
     if (!f || dispatching) { if (f) { exception_frame_fatal(f); }for (;;) { __asm__ volatile("wfi"); } }
     dispatching=true;
+#ifndef OUROS_PI5
+    if (debug_rsp_exception(f)) { dispatching=false;return; }
+#endif
     if (f->vector==9) {
         ++irq_count;unsigned events;bool good=irq_dispatch(&events);
         if (process_exception(f,events,good)) { dispatching=false;return; }

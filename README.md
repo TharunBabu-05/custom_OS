@@ -32,7 +32,7 @@ timer. Run `df` in the shell to inspect the mounts, `exit` to reach the kernel
 monitor, or `startup` at the monitor to reopen the shell.
 [Boot and update guide](docs/boot-updates-tharun_verified.md)
 
-The current build produces **119 userland ELF programs**. The OurOS syscall ABI
+The current build produces **120 userland ELF programs**. The OurOS syscall ABI
 defines **129 syscall IDs (0–128)**, including fork, process credentials, IPv6 sockets, demand-paged reservations
 and a microsecond clock.
 The default capacity is **8 foreground process slots and 3 supervised service
@@ -300,6 +300,7 @@ QEMU virt tests shared code and does not emulate the Pi 5's RP1 hardware.
 - [First kernel implementation](docs/first-kernel.md)
 - [Pi board and firmware integration](docs/boards.md)
 - [Hardware verification](docs/pi5-hardware-verification.md)
+- [QEMU debugging and reliability tests](docs/debugging.md)
 - [Memory subsystem and commands](docs/memory.md)
 - [FP/SIMD, CPU feature flags and the C library](docs/fpsimd-libc.md)
 - [Cache profiles and DMA pools](docs/cache-profile.md)

@@ -5,14 +5,6 @@
 #include <limits.h>
 
 /* ---- string.h ---- */
-void *memmove(void *destination,const void *source,size_t count)
-{
-    unsigned char *d=destination;const unsigned char *s=source;
-    if (d==s || !count) { return destination; }
-    if (d<s || d>=s+count) { while (count--) { *d++=*s++; } }
-    else { d+=count;s+=count;while (count--) { *--d=*--s; } }
-    return destination;
-}
 int memcmp(const void *a,const void *b,size_t count)
 {
     const unsigned char *x=a,*y=b;

@@ -3,7 +3,12 @@
 #include "user.h"
 #include "app_args.h"
 /* Keep repeated console setup out of the command dispatcher. */
-static __attribute__((noinline,noclone)) void print(const char *text) { (void)uos_puts(text); }
+#if __has_attribute(noclone)
+#define SHELL_NOINLINE __attribute__((noinline,noclone))
+#else
+#define SHELL_NOINLINE __attribute__((noinline))
+#endif
+static SHELL_NOINLINE void print(const char *text) { (void)uos_puts(text); }
 static int same(const char *a,const char *b) { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
 static bool monitor_command(const char *line,const char *names)
 {
@@ -97,7 +102,7 @@ static void job_result(int64_t code,int piping,uint64_t *last_status)
     if (code<0) { print("shell: launch/wait failed\n"); }
     else { print(piping ? "pipeline exit=" : "child exit=");number(*last_status);print("\n"); }
 }
-static __attribute__((noinline,noclone)) unsigned terminal_tool(const char *path)
+static SHELL_NOINLINE unsigned terminal_tool(const char *path)
 {
     char lower[15];size_t n=uos_length(path);
     if (n>=sizeof(lower)) { return 0; }
@@ -1086,7 +1091,7 @@ static bool execute_line(struct shell_state *state,char *line)
         }
         else if ((kind==CMD_LS) && args.count<=2) { result=list(p); }
         else if ((kind==CMD_CAT) && args.count==2) { result=cat(p); }
-        else if ((kind==CMD_ECHO)) {
+        else if (kind==CMD_ECHO) {
             for (unsigned i=1;i<args.count;++i) { if (i>1) { print(" "); }print(args.bytes+args.offset[i]); }print("\n");
         } else if ((kind==CMD_WRITE) && args.count==3) {
             const char *data=args.bytes+args.offset[2];size_t bytes=uos_length(data);result=uos_replace(p,data,bytes)!=(int64_t)bytes;

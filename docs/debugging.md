@@ -1,0 +1,55 @@
+# QEMU debugging and reliability
+
+Build the firmware-handoff kernel and a disposable boot image with EL0 symbols.
+Run the automated QEMU check with Python 3.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Target handoff-test -KeepBuildFiles
+$result = @(powershell -NoProfile -ExecutionPolicy Bypass -File scripts/image-rpi5.ps1 -Console header -BuildOnly -DataVersion 5 -CrashSymbols)
+$result | Write-Output
+$image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
+if (!$image) { throw 'Missing test image' }
+python scripts/test-qemu-diagnostics.py $image
+```
+
+The test copies the disk image before booting. It uses the regular console on
+UART0 and connects GDB to UART1 over a loopback TCP socket. The GDB stub is
+opt-in through `ouros.debug=on` and starts at the `debugbreak` monitor command.
+It exposes the boot CPU's integer registers, mapped Normal memory, two hardware
+breakpoints, and architectural single-stepping in EL1 and EL0. Use it with
+secondary CPUs parked and keep the debugger connection local. Use `detach`
+to release the debugger and continue.
+
+With `ouros.crash=on` or the monitor command `crash on`, the next EL0 fault
+records registers, up to sixteen frame addresses and one resident stack page.
+An adjacent `.SYM` generated from the matching ELF supplies names. EL1
+exceptions print a bounded frame-pointer trace from symbols embedded in the
+kernel. The fatal path records the crash in reserved RAM. A warm reset that
+preserves RAM allows the monitor to write it to disk after mounting `/data`.
+The monitor writes `/data/user.core` or `/data/kernel.core`, replacing the
+previous file of the same kind. `crashsave` retries a pending write. Core
+files contain registers and stack contents and should be treated as private.
+
+`SVCFUZZ.ELF` exercises the syscall dispatcher with a fixed seed, invalid
+handles, unaligned futex addresses, and pointer ranges that cross a mapping
+boundary. Its thread checks use a shared futex word. Each of the four QEMU
+instances has a separate address space and cleans up its worker thread. This
+coverage is scoped to the chosen selectors and operands for each syscall.
+
+The host block model runs 5,000 seeded cuts per filesystem. It models rejected
+writes, reordered persistence within a flush interval, and partial sectors.
+The v6 test requires a byte-for-byte old or new checkpoint and an unchanged
+second file. The FAT32 test preserves the volume and an unrelated file, and
+reports detected metadata failures separately from successful reads.
+
+For an alternate cross-build, set `$clang` to the directory containing
+`clang.exe` and `ld.lld.exe`. The build keeps the Arm GNU headers and uses the
+Arm GNU inspection tools. Clang build outputs go under `build/clang`.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Target handoff-test -Compiler Clang -ClangDirectory $clang
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-apps.ps1 -Compiler Clang -ClangDirectory $clang
+$env:OUROS_CLANG = Join-Path $clang 'clang.exe'
+$env:PATH = "$clang;$env:PATH"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-host.ps1 -Image $image -HostCompiler (Resolve-Path scripts/clang-sanitize.cmd).Path
+```

@@ -36,9 +36,11 @@
 #include "xhci_test.h"
 #include "platform_health.h"
 #include "pi5_pcie.h"
+#include "crash.h"
 #ifndef OUROS_PI5
 #include "virtio_net.h"
 #include "qemu_peripherals.h"
+#include "debug_rsp.h"
 #endif
 static struct board_info board;
 static bool console_ready;
@@ -78,6 +80,7 @@ void exception_frame_fatal(const struct exception_frame *frame)
         console_write("\nException class: ");unsigned kind=(unsigned)frame->vector&3;
         console_write(kind==0 ? exception_class(frame->esr) : kind==1 ? "IRQ" : kind==2 ? "FIQ" : "SError");console_write(" SPSR=");console_hex(frame->spsr);console_write(" SP=");console_hex((uintptr_t)frame+sizeof(*frame));console_write("\n");
         for (unsigned i=0;i<31;++i) { console_write("x");console_u64(i);console_write("=");console_hex(frame->x[i]);console_write(i%4==3 ? "\n" : " "); }console_write("\n");
+        crash_kernel(frame);
     }
     exception_fatal(frame->vector,frame->esr,frame->elr,frame->far);
 }
@@ -189,6 +192,7 @@ static void startup(bool record,bool report)
 }
 static void command(const char *line)
 {
+    if (crash_command(line)) { return; }
     if (equal(line,"resinfo")) { resource_report(); return; }
     if (equal(line,"pcieinfo") || equal(line,"pcieinfo rp1")) {
         pi5_pcie_command((const void *)firmware_dtb,line[8] ? PI5_PCIE_RP1 : PI5_PCIE_EXTERNAL,false);
@@ -222,6 +226,7 @@ static void command(const char *line)
         rp1_ethernet_command(firmware_dtb,board.uart_base,line[3]=='l' ? ETH_LOOP : ETH_ARP); return;
     }
 #ifndef OUROS_PI5
+    if (debug_rsp_command(line)) { return; }
     if (qemu_network_command(line)) { return; }
     if (qemu_nvme_command(line,firmware_dtb)) { return; }
     if (qemu_audio_command(line,firmware_dtb)) { return; }
@@ -252,6 +257,7 @@ static void command(const char *line)
     if (equal(line,"rngtest")) { platform_rng_test(firmware_dtb);return; }
     if (equal(line,"help")) {
         console_write("help info uartinfo cpuinfo meminfo uptime echo <text> clear reboot poweroff halt fault\n");
+        console_write("crash on | crash off | crashsave (ELF core diagnostics)\n");
         console_write("uartirq on | off | status | cpu 0xAFFINITY (direct PL011 receive route)\n");
         console_write("cpulist cpustate cacheinfo atomictest\n");
         console_write("smpstart|smppark|smpfault [0xAFFINITY]  smpinfo smptest smpstop\n");
@@ -269,6 +275,7 @@ static void command(const char *line)
         console_write("rp1info ethprobe [reset] ethup ethdown ethrecover ethstatus ethstats ethloop etharp ethping ethaddr [ip|IPv4/prefix] ethudpup ethtcpup\n");
         console_write("ethdhcp [up|wait|renew|cancel] | ethlease (wired DHCP)\n");
 #if !defined(OUROS_PI5)
+        console_write("debugbreak (GDB on QEMU UART1 with ouros.debug=on)\n");
         console_write("qnet [up|down|ping IPv4|dns NAME [SERVER [PORT]]] (QEMU virtio networking)\n");
         console_write("desktop [on|off] | audiotest | nvmetest [write] (QEMU devices)\n");
 #endif
@@ -445,6 +452,9 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     memory_boot_init(dtb,cache_text || boot_requested(dtb,"ouros.cache=","wb"),cache_user);
     mmu_setup(board.name,dtb,cache_text);
     irq_setup(board.name,dtb);
+#ifndef OUROS_PI5
+    debug_rsp_init(dtb,boot_requested(dtb,"ouros.debug=","on"));
+#endif
     bool pages_ready=pages_stats().ready;
     boot_mark("page-allocator",pages_ready);
     console_write(pages_ready ? "Physical page allocator ready; type meminfo or memmap.\n" :
@@ -467,6 +477,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     }
     namespace_init(board.name);
     storage_setup(board.name,dtb);
+    crash_enable(boot_requested(dtb,"ouros.crash=","on"));
     usb_setup(board.name,dtb,board.uart_base);
     boot_mark("device-setup",true);
     bool report=boot_requested(dtb,"ouros.bootstats=","on");
@@ -487,6 +498,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     (void)terminal_begin(&line,TERMINAL_BYTES);
     for (;;) {
         irq_run_deferred();
+        crash_service();
         network_worker_service();
         int input=console_getc();
         if (input==CONSOLE_NO_INPUT) { process_service_step(); }

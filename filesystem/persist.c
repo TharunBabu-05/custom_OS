@@ -661,7 +661,7 @@ enum fs_result persist_patch(struct persist_volume *v,const char *path,uint32_t 
             }
             unsigned first=offset>at ? offset : at;
             unsigned end=offset+(unsigned)length<at+used ? offset+(unsigned)length : at+used;
-            if (first<end) { copy(sector+first-at,(const unsigned char *)buffer+first-offset,end-first); }
+            if (first<end) { copy(sector+(first-at),(const unsigned char *)buffer+(first-offset),end-first); }
             sha256_update(&digest,sector,used);
             v->write_phase="file-write";
             ok=extent_stage(v,destination+at/512,sector);

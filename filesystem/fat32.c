@@ -625,13 +625,13 @@ static enum fs_result new_contents(struct fat32_volume *v,const struct fat32_ent
             unsigned char bytes[512]={0};
             if (at<old->size) {
                 r=sector(v,cluster_lba(v,source)+s,bytes);if (r!=FS_OK) { return r; }
-                if (old->size-at<512) { memset(bytes+old->size-at,0,512-(old->size-at)); }
+                if (old->size-at<512) { memset(bytes+(old->size-at),0,512-(old->size-at)); }
             }
             uint32_t end=at+(size-at<512 ? size-at : 512);
             uint32_t first=at>offset ? at : offset;
             uint32_t last=end<offset+length ? end : offset+(uint32_t)length;
-            if (first<last) { memcpy(bytes+first-at,input+first-offset,last-first); }
-            if (end-at<512) { memset(bytes+end-at,0,512-(end-at)); }
+            if (first<last) { memcpy(bytes+(first-at),input+(first-offset),last-first); }
+            if (end-at<512) { memset(bytes+(end-at),0,512-(end-at)); }
             r=write_sector(v,cluster_lba(v,cluster)+s,bytes);if (r!=FS_OK) { return r; }
             at=end;
         }

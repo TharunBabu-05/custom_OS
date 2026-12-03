@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "block_fault_model.h"
 
 enum { SECTOR=512, BLOCK=4096, MEDIA_BYTES=12*1024*1024, START=2048, SECTORS=4194304 };
 enum fault { DROP, TEAR, COMPLETED };
@@ -260,6 +261,39 @@ static void mutation_tests(void)
     puts("PASS: v6 nested mutations, multi-block replacement, positioned patch, zero-filled growth, atomic rename, deletion, sync and ring wrap.");
 }
 
+static void torture(void)
+{
+    static struct fault_media media={.random=0xb32fa4a7};
+    static unsigned char replacement[7701];
+    for (unsigned i=0;i<sizeof(replacement);++i) { replacement[i]=(unsigned char)(i*71+31); }
+    reset();
+    struct block_device model=fault_device(&media,disk);
+    unsigned events=0,old_count=0,new_count=0;
+    for (unsigned trial=0;trial<=FAULT_TRIALS;++trial) {
+        struct data_extents v={0};
+        fault_trial(&media,trial);
+        assert(data_extents_mount(&v,&model)==FS_OK);
+        assert(data_extents_enable_writes(&v)==FS_OK);
+        media.events=0;
+        if (trial) { media.cut=1+fault_next(&media)%events; }
+        enum fs_result result=data_extents_write(&v,"/cut32.txt",replacement,sizeof(replacement),false);
+        if (!trial) { assert(result==FS_OK);events=media.events; }
+        else { assert(result==FS_IO && media.stopped); }
+        for (unsigned i=0;i<media.used;++i) {
+            assert(media.sector[i].lba>=START+2*BLOCK/SECTOR && media.sector[i].lba<START+SECTORS);
+        }
+        release(&v);
+        assert(data_extents_mount(&v,&model)==FS_OK);
+        if (v.generation==1) { equals(&v,"/cut32.txt",old,sizeof(old)-1);++old_count; }
+        else { assert(v.generation==2);equals(&v,"/cut32.txt",replacement,sizeof(replacement));++new_count; }
+        equals(&v,"/keep","unchanged",9);
+        release(&v);
+    }
+    assert(old_count && new_count && old_count+new_count==FAULT_TRIALS+1);
+    printf("PASS: %u randomized v6 cuts preserved a complete checkpoint (old=%u new=%u).\n",
+        FAULT_TRIALS,old_count,new_count-1);
+}
+
 int main(int argc,char **argv)
 {
     assert(argc==2);
@@ -270,6 +304,7 @@ int main(int argc,char **argv)
     put32(mbr+454,START);put32(mbr+458,SECTORS);
     mutation_tests();
     fault_tests();
+    torture();
     static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char backing[BLOCK_CACHE_BACKING_PAGES*BLOCK_CACHE_PAGE_BYTES];
     assert(block_cache_init(backing,sizeof(backing)));
     disk.write_batch=write_batch;

@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param([ValidateSet('debug','header')][string]$Console = 'debug',[ValidateSet(1,2,3,4,5,6)][int]$DataVersion=4,[string]$DataBackup,
       [string[]]$Repository,[switch]$SpareRecoveryTest,[switch]$WriteBack,[switch]$Uncached,[switch]$KeepBuildFiles,[switch]$BuildOnly,
-      [ValidateRange(2,64)][int]$DataSizeGiB=2,[switch]$CompressBootAssets,[string[]]$TestBootFile)
+      [ValidateRange(2,64)][int]$DataSizeGiB=2,[switch]$CompressBootAssets,[string[]]$TestBootFile,
+      [switch]$CrashSymbols)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/rpi5-profile.ps1"
 . "$PSScriptRoot/disk-image-backups.ps1"
@@ -56,8 +57,10 @@ if ($DataVersion -eq 5) {
     for ($i=0;$i -lt $extent.Length;$i++) { $extent[$i]=[byte](($i*13+5)%256) }
     [IO.File]::WriteAllBytes((Join-Path $files 'EXTENT.BIN'),$extent)
 }
-& "$PSScriptRoot/build-apps.ps1"
-Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'build/apps') -Filter '*.ELF' -File | ForEach-Object {
+& "$PSScriptRoot/build-apps.ps1" -Symbols:$CrashSymbols
+Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'build/apps') -File | Where-Object {
+    $_.Extension -eq '.ELF' -or ($CrashSymbols -and $_.Extension -eq '.SYM')
+} | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $files $_.Name)
 }
 foreach ($library in @('LIBC.SO','LD-OUROS.SO')) {
@@ -158,7 +161,7 @@ See PROVENANCE.md in the source repository for details.
 $entries=@(Get-ChildItem -LiteralPath $files -File | Sort-Object Name)
 # One volume label and one explicit end marker in addition to each file.
 $rootClusters=[int][Math]::Ceiling(($entries.Count+2)/16.0)
-if ($rootClusters -lt 1 -or $rootClusters -gt 16) { throw 'Root directory capacity exceeded' }
+if ($rootClusters -lt 1 -or $rootClusters -gt 32) { throw 'Root directory capacity exceeded' }
 
 # The boot partition has the same geometry on all data formats.
 $sector=512; $start=2048; $dataStart=260096; $total=$dataStart-$start

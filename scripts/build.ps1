@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param([ValidateSet('check','virt','rpi5','handoff-test')][string]$Target = 'check',
-      [ValidateSet('debug','header')][string]$Console = 'debug',[switch]$KeepBuildFiles,[switch]$Rebuild)
+      [ValidateSet('debug','header')][string]$Console = 'debug',[switch]$KeepBuildFiles,[switch]$Rebuild,
+      [ValidateSet('Gcc','Clang')][string]$Compiler='Gcc',[string]$ClangDirectory)
 . "$PSScriptRoot/windows-tools.ps1"
+. "$PSScriptRoot/compact-symbols.ps1"
 # Incremental compilation: an object is current when its recorded command
 # line matches and it is newer than its source and every header that GCC
 # listed in the dependency file. Any doubt recompiles. -Rebuild forces all.
@@ -61,7 +63,7 @@ try {
         Invoke-Tool gdb @('--version') | Set-Content -Encoding ASCII 'build/toolchain/gdb.txt'
         Write-Output 'Compiler checks only: probe binaries are NOT bootable kernels.'
     } else {
-        $common+=@('-ffunction-sections','-fdata-sections')
+        $common+=@('-ffunction-sections','-fdata-sections','-fno-omit-frame-pointer','-fno-optimize-sibling-calls')
         $boardSource='boards/qemu_virt/board.c'
         $entrySource='arch/aarch64/boot/start.S'
         $linker='linker/qemu_virt.ld'
@@ -84,6 +86,7 @@ try {
             $out='build/rpi5-header'
             $common+='-DOUROS_RPI5_HEADER_UART=1'
         }
+        if ($Compiler -eq 'Clang') { $out=$out.Replace('build/','build/clang/') }
         New-Item -ItemType Directory -Force -Path $out | Out-Null
         $sources = @($entrySource,'arch/aarch64/interrupts/vectors.S','arch/aarch64/interrupts/test_context.S','arch/aarch64/interrupts/test_irq_context.S','arch/aarch64/interrupts/irq.c','kernel/interrupts/exception.c','kernel/interrupts/tick.c','kernel/interrupts/irq_work.c','drivers/irq/gic.c','drivers/irq/gic_dt.c','drivers/irq/irq_probe.c','arch/aarch64/mmu/control.S','arch/aarch64/mmu/runtime.c','kernel/memory/mmu_tables.c',
             $boardSource,'drivers/uart/pl011.c','drivers/timer/arch_timer.c','arch/aarch64/context/switch.S','arch/aarch64/context/fpsimd.S','arch/aarch64/context/test_switch.S','kernel/scheduler/policy.c','kernel/scheduler/tasks.c','kernel/scheduler/smp_lock.c','kernel/scheduler/deadline_queue.c','kernel/scheduler/run_queue.c','kernel/scheduler/futex_queue.c',
@@ -97,14 +100,15 @@ try {
             'kernel/core/usb_commands.c','drivers/usb/xhci_test.c','drivers/usb/xhci_test_report.c',
             'drivers/usb/xhci_enumerate.c','drivers/usb/usb_descriptors.c','drivers/storage/usb_bot.c',
             'drivers/storage/brcm_firmware.c','drivers/storage/brcm_start.c','drivers/storage/brcm_control.c','drivers/storage/brcm_prepare.c','drivers/storage/brcm_scan.c','drivers/storage/brcm_auth.c','drivers/storage/brcm_auth_probe.c','drivers/storage/brcm_join_probe.c','drivers/storage/brcm_sae_probe.c','drivers/storage/brcm_assoc.c','drivers/storage/brcm_keys.c','drivers/storage/wifi_target.c','lib/sha256.c','lib/crypto.c','lib/trust_time.c','lib/aes.c','lib/aes_selftest.c','lib/wpa_rsn.c','lib/wpa_keys.c','lib/wpa_probe.c','lib/wpa_group_rekey.c','network/dhcp.c','network/netprobe.c','network/udp.c','network/tcp.c','network/local_socket.c','network/dns.c','network/dns_selftest.c','network/session.c','network/netprobe_selftest.c','network/dhcp_selftest.c','lib/wpa_retry_selftest.c','lib/wpa_kde.c','lib/wpa_kde_selftest.c','lib/wpa_keys_selftest.c','lib/p256.c','lib/p256_selftest.c','lib/sae_h2e.c','lib/sae_hunt.c','lib/sae_h2e_selftest.c','lib/sae_session.c','lib/sae_session_selftest.c','drivers/random/rng200.c','drivers/random/pi5_rng200.c','kernel/core/wifi_files.c')
-        $sources+=@('kernel/core/package.c','lib/ecdsa.c','network/sntp.c','network/ip_route.c','kernel/core/sntp_command.c',
+        $sources+=@('kernel/core/package.c','lib/ecdsa.c','network/sntp.c','network/ip_route.c','kernel/core/sntp_command.c','kernel/core/crash.c',
             'kernel/core/accounts.c','lib/password.c')
         $sources+=@('arch/aarch64/mmu/heap_vm.c','kernel/process/user_vm.c')
         if ($Target -eq 'rpi5') { $sources+=@('drivers/storage/sdhci.c','drivers/storage/sdio.c','drivers/storage/brcm_sdio.c','drivers/storage/brcm_chip.c','drivers/storage/pi5_sd.c','drivers/storage/pi5_sd_probe.c','drivers/storage/pi5_wifi_probe.c','drivers/storage/pi5_wifi_power.c','drivers/usb/pi5_dma.c','drivers/usb/pi5_xhci_test.c') }
         else { $sources+=@('drivers/storage/virtio_blk.c','drivers/net/virtio_net.c','network/ethernet_ipv4.c','network/ipv6.c',
             'drivers/usb/qemu_xhci_test.c','drivers/display/qemu_ramfb.c','drivers/platform/qemu_pci.c','drivers/storage/qemu_nvme.c',
             'drivers/input/virtio_input.c','drivers/display/qemu_desktop.c','drivers/audio/qemu_hda.c',
-            'user/runtime/wave_mix.c','tests/udp_worker.c') }
+            'user/runtime/wave_mix.c','drivers/uart/qemu_debug_rsp.c','arch/aarch64/interrupts/debug_memory.c',
+            'tests/udp_worker.c') }
         $sources+=@('drivers/display/simple_framebuffer.c','drivers/display/framebuffer_terminal.c','kernel/core/framebuffer_commands.c')
         $sources+=@('drivers/platform/pi5_health.c','drivers/platform/pi5_mailbox.c','kernel/core/platform_health_commands.c')
         $sources+=@('kernel/core/dt_resources.c','kernel/core/device_inventory.c')
@@ -172,7 +176,22 @@ try {
             $objects += $object
         }
         Write-Output "Compiled $compiled of $($sources.Count) sources; the rest were current."
-        Invoke-Tool ld ($linkOptions + @('--build-id=none','--no-undefined','--gc-sections','-T',$linker,"-Map=$out/kernel.map",'-o',"$out/kernel.elf") + $objects)
+        $definition=@(
+            '.section .rodata.crash_symbols,"a"',
+            '.balign 8',
+            '.global __crash_symbols,__crash_symbols_end',
+            '__crash_symbols:',
+            ".incbin ""$out/kernel.symbin""",
+            '__crash_symbols_end:'
+        )
+        Set-Content -Encoding ASCII -LiteralPath "$out/crash-symbols.S" -Value $definition
+        [IO.File]::WriteAllBytes((Join-Path $ProjectRoot "$out/kernel.symbin"),[byte[]]::new(8))
+        $command=$linkOptions + @('--build-id=none','--no-undefined','--gc-sections','-T',$linker,"-Map=$out/kernel.map",'-o',"$out/kernel.elf") + $objects + @("$out/crash-symbols.o")
+        Invoke-Tool gcc @('-c',"$out/crash-symbols.S",'-o',"$out/crash-symbols.o")
+        Invoke-Tool ld $command
+        Write-CompactSymbols "$out/kernel.elf" "$out/kernel.symbin"
+        Invoke-Tool gcc @('-c',"$out/crash-symbols.S",'-o',"$out/crash-symbols.o")
+        Invoke-Tool ld $command
         Verify-Elf $out 'kernel'
         if ($Target -ne 'virt') {
             $bytes=[IO.File]::ReadAllBytes((Join-Path $ProjectRoot "$out/kernel.bin"))
@@ -185,7 +204,7 @@ try {
             Copy-Item -LiteralPath "$out/kernel.bin" -Destination "$out/ouros-rpi5.img"
             $span=[BitConverter]::ToUInt64($bytes,16)
             Write-Output "Pi 5 kernel span: $span bytes. Space before firmware DTB: $($dtbAddress-0x80000-$span) bytes."
-            if (!$KeepBuildFiles) { & "$PSScriptRoot/clean-build.ps1" }
+            if (!$KeepBuildFiles -and $Compiler -eq 'Gcc') { & "$PSScriptRoot/clean-build.ps1" }
             Write-Output "Built Pi 5 candidate at $out/ouros-rpi5.img. $($profile.HardwareEvidence)"
         } else { Write-Output "Built $out/kernel.elf for QEMU only." }
     }

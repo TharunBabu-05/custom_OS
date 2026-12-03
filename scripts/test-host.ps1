@@ -2,13 +2,17 @@
 # Emulator suites (test-*-qemu, test-qemu, test-gdb) and image checks are
 # separate because they need a built kernel or disk image.
 [CmdletBinding()]
-param([string]$HostCompiler='C:/msys64/mingw64/bin/gcc.exe',[string[]]$Skip=@())
+param([string]$HostCompiler='C:/msys64/mingw64/bin/gcc.exe',[string[]]$Skip=@(),[string]$Image)
 . "$PSScriptRoot/windows-tools.ps1"
-$suites=@('app-args','app-env','app-profile','brcm-auth','byte-pipe','data-backup','data-v6-extents','data-v6-journal','data-v6-writes','device-inventory',
+$suites=@('app-args','app-env','app-profile','brcm-auth','byte-pipe','compress','data-backup','data-v6-extents','data-v6-journal','data-v6-writes','device-inventory',
     'dhcp','dns','heap','memory','mmu','netprobe','network-session','p256','persist-v4','persist-v5',
     'pi5-health','process-state','ramfs','resources','rp1','sae-h2e','sae-hunt','sae-session',
     'tasks','terminal','tick','trust-time','usb','user-allocator','user-heap','user-mmu','ustar',
-    'wifi','wpa-keys')
+    'wifi','wpa-keys','net-protocols','native-media')
+if ($Image) {
+    $Image=(Resolve-Path -LiteralPath $Image).Path
+    $suites+=@('elf-app','fdt','files','framebuffer','gic','reboot','storage','tls-live','tls13-stream')
+}
 # The compiler's own DLLs must be found when the test executables run.
 $compilerDirectory=Split-Path -Parent $HostCompiler
 if ($compilerDirectory -and (Test-Path -LiteralPath $compilerDirectory)) { $env:PATH="$compilerDirectory;$env:PATH" }
@@ -20,11 +24,13 @@ foreach ($suite in $suites) {
     # A separate process per suite: some suites leave session state behind
     # that changes how later native test executables receive arguments.
     $ErrorActionPreference='Continue'
+    $arguments=@()
+    if ($suite -in 'files','framebuffer','storage') { $arguments+=@('-Image',$Image) }
     # Windows Smart App Control can refuse a freshly linked test executable
     # before it runs. That is a host policy result, not a test failure:
     # rebuild and retry up to twice before reporting it.
     for ($attempt=1;$attempt -le 3;++$attempt) {
-        $log=& powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/test-$suite.ps1" -HostCompiler $HostCompiler 2>&1
+        $log=& powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/test-$suite.ps1" -HostCompiler $HostCompiler @arguments 2>&1
         $code=$LASTEXITCODE
         if (!$code -or !(($log | Out-String) -match 'blocked this file')) { break }
         if ($attempt -eq 3) { $log=@($log)+'Blocked three times by Windows Application Control; run this suite again or allow the build directory.' }

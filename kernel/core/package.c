@@ -145,7 +145,7 @@ static bool dependencies(const struct registry *state)
 }
 static enum fs_result load_registry(struct registry *state)
 {
-    *state=(struct registry){.magic="OUROSPK1"};
+    *state=(struct registry){.magic={'O','U','R','O','S','P','K','1'}};
     uint32_t size;enum fs_result result=vfs_file_size(index_path,&size);
     if (result==FS_NOT_FOUND) { return FS_OK; }
     if (result!=FS_OK) { return result; }

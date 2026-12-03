@@ -12,6 +12,7 @@
 #include "heap.h"
 #include "dt_property.h"
 #include "host_assert.h"
+#include "block_fault_model.h"
 static unsigned char *image; static size_t image_size;
 static int64_t fail_lba=-1; static uint64_t reads;
 static enum block_result disk_read(void *context,uint64_t lba,unsigned char *sector)
@@ -198,6 +199,51 @@ static void fat_write_tests(void)
     assert(fat32_lookup(&v,"/SHORT.TXT",&info)==FS_OK && info.size==3);
     assert(fat32_read(&v,&info,0,back,sizeof(back),&n)==FS_OK && n==3 && !memcmp(back,"abc",3));
     puts("PASS: FAT32 short/LFN records, alias lookup, mirrored allocation, patch/grow/shrink, unlink and write-error fencing");
+}
+
+static void fat_torture(void)
+{
+    static struct fault_media media={.random=0x36ad4f0b};
+    const char *target="/SHORT.TXT";
+    unsigned char payload[1700],data[1700];
+    for (unsigned i=0;i<sizeof(payload);++i) { payload[i]=(unsigned char)(i*11+23); }
+    unsigned events=0,old_count=0,new_count=0,detected=0,torn_count=0;
+    struct block_device model=fault_device(&media,disk);
+    struct fat32_volume reference;
+    struct fat32_entry config;
+    unsigned char expected[1700];
+    size_t expected_bytes;
+    assert(fat32_mount(&reference,&disk)==FS_OK && fat32_lookup(&reference,"/CONFIG.TXT",&config)==FS_OK);
+    assert(fat32_read(&reference,&config,0,expected,sizeof(expected),&expected_bytes)==FS_OK && expected_bytes>0);
+    for (unsigned trial=0;trial<=FAULT_TRIALS;++trial) {
+        struct fat32_volume v;
+        fault_trial(&media,trial);
+        assert(fat32_mount(&v,&model)==FS_OK && fat32_enable_writes(&v)==FS_OK);
+        media.events=0;
+        if (trial) { media.cut=1+fault_next(&media)%events; }
+        enum fs_result result=fat32_replace(&v,target,sizeof(payload),0,payload,sizeof(payload),false);
+        if (!trial) { assert(result==FS_OK);events=media.events; }
+        else { assert(result==FS_IO && media.stopped); }
+        for (unsigned i=0;i<media.used;++i) {
+            assert(media.sector[i].lba>=v.start && media.sector[i].lba<(uint64_t)v.start+v.sectors);
+        }
+        assert(fat32_mount(&v,&model)==FS_OK);
+        struct fat32_entry entry;
+        size_t n;
+        assert(fat32_lookup(&v,"/CONFIG.TXT",&entry)==FS_OK);
+        assert(fat32_read(&v,&entry,0,data,sizeof(data),&n)==FS_OK &&
+            n==expected_bytes && !memcmp(data,expected,n));
+        result=fat32_lookup(&v,target,&entry);
+        if (result==FS_OK) { result=fat32_read(&v,&entry,0,data,sizeof(data),&n); }
+        if (result==FS_OK && entry.size==3 && n==3 && !memcmp(data,"abc",3)) { ++old_count; }
+        else if (result==FS_OK && entry.size==sizeof(payload) && n==sizeof(payload) &&
+            !memcmp(data,payload,n)) { ++new_count; }
+        else if (result==FS_CORRUPT) { assert(trial && media.mode!=FAULT_DROP_PENDING);++detected; }
+        else { assert(trial && media.mode==FAULT_TEAR_SECTOR);++torn_count; }
+    }
+    assert(old_count && new_count && old_count+new_count+detected+torn_count==FAULT_TRIALS+1);
+    printf("PASS: %u randomized FAT32 cuts preserved mount and unrelated file (old=%u new=%u detected=%u torn target=%u).\n",
+        FAULT_TRIALS,old_count,new_count-1,detected,torn_count);
 }
 struct mock {
     uint32_t regs[256],data[128]; unsigned position,commands,writes;
@@ -522,5 +568,5 @@ int main(int argc,char **argv)
     image=malloc(image_size); assert(image && fread(image,1,image_size,f)==image_size); fclose(f);
     disk=(struct block_device){.name="host-image",.sectors=image_size/512,.capacity_known=true,.read=disk_read};
     assert(block_cache_init(arena,sizeof(arena)));
-    fat_tests(); fat_write_tests(); sdhci_tests(); cold_tests(); property_tests(); free(image); return 0;
+    fat_tests(); fat_write_tests(); fat_torture(); sdhci_tests(); cold_tests(); property_tests(); free(image); return 0;
 }
