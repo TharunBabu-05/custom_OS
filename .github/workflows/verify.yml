@@ -64,5 +64,10 @@ jobs:
           & scripts/test-shell-qemu.ps1 -Image $image -OomRecovery
           & scripts/test-shell-qemu.ps1 -Image $image -WordWaits
           & scripts/test-shell-qemu.ps1 -Image $image -Threads
+          & scripts/test-shell-qemu.ps1 -Image $image -DynamicTasks
+          & scripts/test-shell-qemu.ps1 -Image $image -FutexMutex
+          & scripts/test-shell-qemu.ps1 -Image $image -LocalSockets
+          & scripts/test-shell-qemu.ps1 -Image $image -UnifiedPoll
+          & scripts/test-shell-qemu.ps1 -Image $image -NumberedDescriptors
           & scripts/test-usb-qemu.ps1 -Handoff -Storage -ConsoleKeyboard -StorageImage $image
           & scripts/test-framebuffer.ps1 -HostCompiler $env:OUROS_HOST_CC

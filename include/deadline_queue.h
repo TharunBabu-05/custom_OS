@@ -7,10 +7,10 @@
 struct deadline_entry {
     uint64_t at,order;
     struct deadline_queue *queue;
-    unsigned position;
+    struct deadline_entry *previous,*next;
 };
 struct deadline_queue {
-    struct deadline_entry **items;
+    struct deadline_entry *first,*last;
     unsigned capacity,count;
 };
 
@@ -19,5 +19,5 @@ struct deadline_queue {
 bool deadline_insert(struct deadline_queue *,struct deadline_entry *,uint64_t at,uint64_t order);
 void deadline_remove(struct deadline_entry *);
 static inline struct deadline_entry *deadline_first(const struct deadline_queue *q)
-{ return q->count ? q->items[0] : NULL; }
+{ return q->first; }
 #endif

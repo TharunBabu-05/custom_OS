@@ -31,6 +31,7 @@
 #include "network_worker.h"
 #include "udp.h"
 #include "tcp.h"
+#include "local_socket.h"
 #include "trust_time.h"
 #include "rng200.h"
 #include "crypto.h"
@@ -42,15 +43,29 @@ static union {
 } process_io __attribute__((section(".bss.cpu_only")));
 static unsigned char profile_bytes[APP_PROFILE_BYTES];
 enum status { UNUSED,READY,SLEEPING,INPUT_WAIT,CHILD_WAIT,PIPE_READ_WAIT,PIPE_WRITE_WAIT,UDP_WAIT,
-              IPC_SEND_WAIT,IPC_RECV_WAIT,IPC_ACCEPT_WAIT,SIGNAL_WAIT,EVENT_WAIT,WORD_WAIT,THREAD_JOIN,
+              IPC_SEND_WAIT,IPC_RECV_WAIT,IPC_ACCEPT_WAIT,SIGNAL_WAIT,EVENT_WAIT,POLL_WAIT,WORD_WAIT,THREAD_JOIN,
               EXITED,FAULTED,TIMED_OUT,CANCELLED,OOM_KILLED };
 struct ipc_entry { struct uos_message message;uint64_t link; };
 enum descriptor_kind {
     FD_CLOSED,FD_FILE,FD_INPUT,FD_OUTPUT,FD_CONSOLE,FD_UDP,FD_TCP,FD_TCP_LISTENER,FD_TIMER,
-    FD_IPC_LISTENER,FD_IPC_CHANNEL,FD_KIND_COUNT
+    FD_IPC_LISTENER,FD_IPC_CHANNEL,FD_LOCAL,FD_KIND_COUNT
 };
 struct numbered_fd { uint64_t token;uint8_t kind,flags; };
 struct process;
+enum { POLL_READY_BITS=6 };
+struct poll_watch {
+    struct numbered_fd fd;
+    uint64_t rising[POLL_READY_BITS];
+    unsigned ready;
+    bool active;
+};
+struct poll_table {
+    struct poll_table *next;
+    struct process *owner;
+    uint64_t sequence;
+    struct poll_watch watches[UOS_NUMBERED_FD_MAX];
+};
+static struct poll_table *poll_tables;
 struct descriptor_ops {
     int64_t (*transfer)(struct process *p,struct numbered_fd fd,uint64_t address,size_t bytes,
                         bool reading,bool legacy);
@@ -59,6 +74,9 @@ struct descriptor_ops {
 };
 static const struct descriptor_ops fd_ops[FD_KIND_COUNT];
 struct process {
+    struct process *next;
+    struct run_link ready_link;
+    struct futex_link futex_link;
     struct user_tables tables;
     struct user_vm_space vm;
     struct user_mapping maps[USER_MAPPING_LIMIT];unsigned map_count;
@@ -81,6 +99,8 @@ struct process {
     bool terminal_idle;
     uint64_t stdin_handle,stdout_handle;bool io_failed;
     struct numbered_fd numbered[UOS_NUMBERED_FD_MAX];
+    struct poll_table *poll_table;
+    struct uos_poll_fd *poll_items;
     uint64_t pipe_address;size_t pipe_bytes;unsigned char pipe_buffer[512];unsigned pipe_stage;
     bool pipe_legacy;
     uint64_t udp_handle,udp_address;size_t udp_capacity;
@@ -88,7 +108,6 @@ struct process {
     union {
         struct uos_message outgoing;
         struct uos_event events[UOS_EVENT_MAX];
-        struct shared_word word;
     } wait_data;
     uint64_t ipc_peer,wait_address,ipc_image,ipc_wait_link;
     unsigned inbox_count,event_count,stop_signal;
@@ -99,18 +118,16 @@ struct process {
     bool fp_used;
     struct fp_state fp;
 };
-static struct process **tasks;
+static struct process *tasks;
 static struct process *task_at(unsigned slot);
 /* A nonzero thread_stack denotes a joinable thread record. Its parent slot
  * keeps the shared root and all mappings until its threads are collected. */
 #define THREAD_STACK_BYTES ((UOS_THREAD_STACK_PAGES+1)*PAGE_SIZE)
 static struct process *address_space(struct process *p)
 { return p->thread_stack ? task_at(p->parent) : p; }
-static unsigned task_capacity,foreground_limit=PROCESS_LIMIT,service_limit=SERVICE_LIMIT;
+static unsigned foreground_limit=PROCESS_LIMIT,service_limit=SERVICE_LIMIT;
 /* Services also run from the monitor and keep their waits across sessions. */
-static struct deadline_entry *foreground_wakes[PROCESS_SLOT_MAX],*service_wakes[SERVICE_SLOT_MAX];
-static struct deadline_queue foreground_waits={.items=foreground_wakes,.capacity=PROCESS_SLOT_MAX};
-static struct deadline_queue service_waits={.items=service_wakes,.capacity=SERVICE_SLOT_MAX};
+static struct deadline_queue foreground_waits,service_waits;
 void process_wait_info(void)
 {
     console_write("Timed waits: foreground=");console_u64(foreground_waits.count);
@@ -126,13 +143,15 @@ static struct process_report {
     uint64_t heap_allocations,heap_frees;
     bool has_exception;
     struct uos_fault_info fault;
-} reports[PROCESS_SLOT_MAX];
+} reports[PROCESS_LIMIT],*full_reports;
 struct ipc_listener { uint64_t token,owner;char name[UOS_PORT_NAME_MAX+1]; };
 struct ipc_link { uint64_t token,listener,client;bool accepted; };
 static struct ipc_listener listeners[UOS_PORT_MAX];
 static struct ipc_link links[UOS_CHANNEL_MAX];
 static uint64_t ipc_sequence;
 struct supervised_service {
+    struct supervised_service *next;
+    unsigned slot;
     struct process *task;
     struct app_args args;
     char cwd[RAMFS_PATH_MAX],name[SERVICE_NAME_MAX+1],dependency[SERVICE_NAME_MAX+1];
@@ -141,21 +160,23 @@ struct supervised_service {
     unsigned retries_left,permissions;
     bool enabled,cleanup_failed;
 };
-static struct supervised_service *services[SERVICE_SLOT_MAX];
+static struct supervised_service *services;
+static unsigned service_extent;
 static uint64_t service_tick=UINT64_MAX;
 static unsigned service_cursor;
 static bool service_slice;
-enum { SCHEDULE_LIMIT=PROCESS_SLOT_MAX+SERVICE_SLOT_MAX, ASID_LIMIT=SCHEDULE_LIMIT+1,
+enum { ASID_LIMIT=UINT8_MAX,
        PROCESS_CONTEXT_PAGES=(sizeof(struct process)+PAGE_SIZE-1)/PAGE_SIZE,
        SERVICE_RECORD_PAGES=(sizeof(struct supervised_service)+PAGE_SIZE-1)/PAGE_SIZE };
-_Static_assert(ASID_LIMIT<64,"ASID pool must fit the bitmap");
-_Static_assert((int)SCHEDULE_LIMIT<=(int)RUN_QUEUE_SLOTS,"process slots must fit the run queues");
+#define SERVICE_SLOT_BASE (UINT32_C(1)<<31)
+#define NO_TASK UINT32_MAX
 _Static_assert(RUN_QUEUE_CPUS==SMP_WORKER_LIMIT+1,"run queue lanes must match SMP lanes");
 static struct run_queue runnable;
+static struct futex_queue futex_waits;
 static struct page_budget foreground_budget,service_budget;
 
 static struct page_budget *process_budget(const struct process *p)
-{ return p->slot<PROCESS_SLOT_MAX ? &foreground_budget : &service_budget; }
+{ return p->slot<SERVICE_SLOT_BASE ? &foreground_budget : &service_budget; }
 
 /* Charge every resident mapping, including shared and COW aliases. */
 static unsigned image_charge(unsigned pages,const struct user_tables *tables,const struct user_vm_space *vm)
@@ -173,14 +194,32 @@ static unsigned available_budget(const struct process *p)
     return budget->used<budget->limit ? budget->limit-budget->used : 0;
 }
 
+static void poll_close(struct process *p)
+{
+    struct poll_table *table=p->poll_table;
+    if (!table) { return; }
+    struct poll_table **link=&poll_tables;
+    while (*link!=table) { link=&(*link)->next; }
+    *link=table->next;
+    p->poll_table=NULL;
+    (void)kfree(table);
+}
+
 static void set_status(struct process *p,enum status status)
 {
+    if (p->status==WORD_WAIT && status!=WORD_WAIT) { futex_remove(&futex_waits,&p->futex_link); }
+    if (p->status==POLL_WAIT && status!=POLL_WAIT) {
+        (void)kfree(p->poll_items);
+        p->poll_items=NULL;
+    }
     p->status=status;
-    if (status==READY) { run_queue_push(&runnable,p->slot,p->last_cpu); }
-    else { run_queue_remove(&runnable,p->slot); }
+    if (status==READY) { run_queue_push(&runnable,&p->ready_link,p->slot,p->last_cpu); }
+    else { run_queue_remove(&runnable,&p->ready_link); }
 }
 /* Tag 0 belongs to the kernel. One extra tag permits transactional exec. */
-static uint64_t active_asids,used_asids;
+static struct process *asid_owners[ASID_LIMIT+1];
+static bool asid_used[ASID_LIMIT+1],asid_pinned[ASID_LIMIT+1];
+static unsigned asid_victim,asid_evictions;
 static uint64_t asid_assignments,asid_reuses,asid_updates,asid_retirements;
 /* The boot CPU changes these references with EL0 workers quiesced. Entries
  * name live immutable /boot pages or COW templates and hold no extra ref. */
@@ -523,23 +562,34 @@ static bool vm_release(struct vm_region *region,uint64_t owner)
     return good;
 }
 static unsigned asid_budget(void)
-{ return foreground_limit+service_limit+1; }
-static uint8_t allocate_asid(void)
 {
-    for (unsigned asid=1;asid<=asid_budget();++asid) {
-        uint64_t bit=1ULL<<asid;
-        if (active_asids&bit) { continue; }
-        active_asids|=bit;
-        ++asid_assignments;
-        if (used_asids&bit) { ++asid_reuses; }
-        used_asids|=bit;
-        return (uint8_t)asid;
+    uint64_t requested=(uint64_t)foreground_limit+service_limit+1;
+    return !foreground_limit || !service_limit || requested>ASID_LIMIT ? ASID_LIMIT : (unsigned)requested;
+}
+static void allocate_asid(struct process *space)
+{
+    unsigned limit=asid_budget(),tag=1;
+    while (tag<=limit && asid_owners[tag]) { ++tag; }
+    if (tag>limit) {
+        /* Admission and dispatch run between user slices. Earlier picks
+         * keep their tags until the next round has been assembled. */
+        do { asid_victim=asid_victim<limit ? asid_victim+1 : 1; } while (asid_pinned[asid_victim]);
+        tag=asid_victim;
+        mmu_invalidate_asid((uint8_t)tag);
+        asid_owners[tag]->asid=0;
+        ++asid_evictions;
+        ++asid_retirements;
     }
-    return 0;
+    ++asid_assignments;
+    if (asid_used[tag]) { ++asid_reuses; }
+    asid_used[tag]=true;
+    asid_owners[tag]=space;
+    space->asid=(uint8_t)tag;
 }
 static uint64_t process_ttbr0(struct process *p)
 {
     struct process *space=address_space(p);
+    if (!space->asid) { allocate_asid(space); }
     return mmu_tagged_root(space->tables.root.physical,space->asid);
 }
 
@@ -550,7 +600,9 @@ void process_asid_info(void)
     console_write(" assignments=");console_u64(asid_assignments);
     console_write(" reuses=");console_u64(asid_reuses);
     console_write(" mapping_invalidations=");console_u64(asid_updates);
-    console_write(" retirements=");console_u64(asid_retirements);console_write("\n");
+    console_write(" retirements=");console_u64(asid_retirements);
+    if (asid_evictions) { console_write(" evictions=");console_u64(asid_evictions); }
+    console_write("\n");
 }
 
 static bool release_memory(struct process *p)
@@ -560,7 +612,7 @@ static bool release_memory(struct process *p)
         /* The boot CPU owns this tag, and the scheduler has returned every
          * slice to the kernel root. Reuse only after the broadcast completes. */
         mmu_invalidate_asid(p->asid);
-        active_asids&=~(1ULL<<p->asid);
+        asid_owners[p->asid]=NULL;
         p->asid=0;
         ++asid_retirements;
     }
@@ -587,10 +639,19 @@ static bool release_vm(struct process *p)
 static void ipc_discard(struct process *p);
 static int64_t ipc_close(struct process *p,uint64_t token);
 static void word_unmapped(const struct process *space,uint64_t start,uint64_t bytes);
+static void numbered_close(struct process *p,unsigned slot);
+static void close_local_descriptors(struct process *p)
+{
+    for (unsigned slot=0;slot<UOS_NUMBERED_FD_MAX;++slot) {
+        if (p->numbered[slot].kind==FD_LOCAL) { numbered_close(p,slot); }
+    }
+}
 static bool release(struct process *p)
 {
-    run_queue_remove(&runnable,p->slot);
+    run_queue_remove(&runnable,&p->ready_link);
     deadline_remove(&p->wake);
+    futex_remove(&futex_waits,&p->futex_link);
+    poll_close(p);
     if (p->thread_stack) {
         struct process *space=address_space(p);
         if (space && space->tables.ready) {
@@ -601,6 +662,7 @@ static bool release(struct process *p)
         }
         return page_budget_resize(process_budget(p),&p->page_charge,0);
     }
+    close_local_descriptors(p);
     close_sockets(p->owner);ipc_discard(p);close_process_files(p->owner);
     bool good=release_memory(p);
     if (!release_vm(p) || !good) { return false; }
@@ -610,7 +672,7 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
 {
     /* Keep process owners clear of the reserved kernel file-owner IDs. */
     if (!owner && pid_sequence>=(1ULL<<60)-1) { return false; }
-    p->owner=owner ? owner : (1ULL<<63)|++pid_sequence;p->status=UNUSED;p->parent=p->wait_child=PROCESS_SLOT_MAX;
+    p->owner=owner ? owner : (1ULL<<63)|++pid_sequence;p->status=UNUSED;p->parent=p->wait_child=SERVICE_SLOT_BASE;
     uint64_t h=0;uint32_t bytes=0;size_t n=0;
     char absolute[RAMFS_PATH_MAX];bool directory;
     enum fs_result r=vfs_resolve(cwd,path,absolute,&directory);
@@ -644,8 +706,7 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
         p->maps,p->map_count,page_pool_range(PAGE_POOL_USER),&table_ops);
     if (ur==USER_MMU_RELEASE) { child_cleanup_failed=true; }
     if (ur!=USER_MMU_OK) { console_write("User mapping failed: ");console_write(user_mmu_result_text(ur));console_write("\n");return false; }
-    p->asid=allocate_asid();
-    if (!p->asid) { console_write("App load failed: no free EL0 ASID.\n");return false; }
+    allocate_asid(p);
     p->context=(struct exception_frame){.elr=plan.entry,.spsr=0x340};
     /* A new image never inherits FP/SIMD contents from an earlier occupant. */
     p->fp_used=false;zero(&p->fp,sizeof(p->fp));
@@ -713,57 +774,64 @@ static void fp_forget(struct process *p)
     if (fp_hw==p) { fp_hw=NULL;fp_hw_owner=0;fp_access(false); }
     p->fp_used=false;zero(&p->fp,sizeof(p->fp));
 }
+static struct supervised_service **service_link(unsigned slot)
+{
+    struct supervised_service **link=&services;
+    while (*link && (*link)->slot<slot) { link=&(*link)->next; }
+    return link;
+}
+static struct process **task_link(unsigned slot)
+{
+    struct process **link=&tasks;
+    while (*link && (*link)->slot<slot) { link=&(*link)->next; }
+    return link;
+}
 static struct process *task_at(unsigned slot)
 {
-    if (slot<PROCESS_SLOT_MAX) { return slot<task_capacity ? tasks[slot] : NULL; }
-    const struct supervised_service *s=slot<SCHEDULE_LIMIT ? services[slot-PROCESS_SLOT_MAX] : NULL;
-    return s ? s->task : NULL;
-}
-static bool reserve_tasks(unsigned count)
-{
-    if (count<=task_capacity) { return true; }
-    if (count>foreground_limit) { return false; }
-    unsigned capacity=task_capacity ? 2*task_capacity : 4;
-    if (capacity<count) { capacity=count; }
-    if (capacity>foreground_limit) { capacity=foreground_limit; }
-    struct process **grown=krealloc(tasks,capacity*sizeof(*tasks));
-    if (!grown) { return false; }
-    zero(grown+task_capacity,(capacity-task_capacity)*sizeof(*tasks));
-    tasks=grown;
-    task_capacity=capacity;
-    return true;
+    if (slot<SERVICE_SLOT_BASE) {
+        struct process *p=*task_link(slot);
+        return p && p->slot==slot ? p : NULL;
+    }
+    unsigned index=slot-SERVICE_SLOT_BASE;
+    const struct supervised_service *s=*service_link(index);
+    return s && s->slot==index ? s->task : NULL;
 }
 static struct process *allocate_task(unsigned slot)
 {
-    if (!reserve_tasks(slot+1)) { return NULL; }
+    if (slot>=SERVICE_SLOT_BASE || (foreground_limit && slot>=foreground_limit)) { return NULL; }
+    struct process **link=task_link(slot);
+    if (*link && (*link)->slot==slot) { return NULL; }
     struct process *p=kmalloc(sizeof(*p));
-    if (p) { p->slot=slot;p->last_cpu=RUN_QUEUE_CPUS;tasks[slot]=p; }
+    if (p) { p->slot=slot;p->last_cpu=RUN_QUEUE_CPUS;p->next=*link;*link=p; }
     return p;
 }
 static bool free_task(unsigned slot)
 {
-    if (slot>=task_capacity) { return false; }
-    struct process *p=task_at(slot);
+    struct process **link=task_link(slot);
+    struct process *p=*link;
+    if (!p || p->slot!=slot) { return false; }
     if (fp_hw==p) { fp_release(); }
-    tasks[slot]=NULL;
+    *link=p->next;
     return kfree(p);
 }
 static unsigned foreground_slot(const struct process *p)
 {
-    return p && p->slot<task_capacity && tasks[p->slot]==p ? p->slot : PROCESS_SLOT_MAX;
+    return p && p->slot<SERVICE_SLOT_BASE ? p->slot : SERVICE_SLOT_BASE;
 }
 static unsigned free_foreground_slot(void)
 {
     unsigned slot=0;
-    while (slot<foreground_limit && task_at(slot)) { ++slot; }
-    return slot;
+    for (const struct process *p=tasks;p && p->slot==slot;p=p->next) { ++slot; }
+    return slot<SERVICE_SLOT_BASE && (!foreground_limit || slot<foreground_limit) ? slot : NO_TASK;
 }
 static unsigned scheduled_slots(void)
+{ return total+service_extent; }
+static unsigned scheduled_slot(unsigned ordinal)
+{ return ordinal<total ? ordinal : SERVICE_SLOT_BASE+(ordinal-total); }
+static unsigned scheduled_ordinal(unsigned slot)
 {
-    for (unsigned i=service_limit;i>0;--i) {
-        if (services[i-1] && services[i-1]->task) { return PROCESS_SLOT_MAX+i; }
-    }
-    return total;
+    if (slot==NO_TASK) { return 0; }
+    return slot<SERVICE_SLOT_BASE ? slot : total+(slot-SERVICE_SLOT_BASE);
 }
 void process_capacity(unsigned *foreground,unsigned *service_slots)
 {
@@ -772,13 +840,11 @@ void process_capacity(unsigned *foreground,unsigned *service_slots)
 }
 bool process_set_capacity(unsigned foreground,unsigned service_slots)
 {
-    if (running || !foreground || foreground>PROCESS_SLOT_MAX || !service_slots || service_slots>SERVICE_SLOT_MAX) {
-        return false;
-    }
-    for (unsigned i=service_slots;i<service_limit;++i) { if (services[i]) { return false; } }
+    if (running || foreground>=SERVICE_SLOT_BASE || service_slots>=SERVICE_SLOT_BASE ||
+        (service_slots && service_slots<service_extent)) { return false; }
     foreground_limit=foreground;
     service_limit=service_slots;
-    service_cursor%=service_limit;
+    service_cursor=0;
     return true;
 }
 bool process_set_page_budgets(unsigned foreground,unsigned services_limit)
@@ -839,9 +905,9 @@ static int64_t system_stats(struct process *caller,uint64_t output,uint64_t byte
     snapshot.foreground_limit=foreground_limit;
     snapshot.service_limit=service_limit;
     for (unsigned i=0;i<scheduled_slots();++i) {
-        const struct process *task=task_at(i);
+        const struct process *task=task_at(scheduled_slot(i));
         if (!live(task)) { continue; }
-        if (i<PROCESS_SLOT_MAX) { ++snapshot.foreground; }
+        if (task->slot<SERVICE_SLOT_BASE) { ++snapshot.foreground; }
         else { ++snapshot.services; }
         switch (task->status) {
         case READY: ++snapshot.runnable; break;
@@ -881,7 +947,7 @@ static unsigned public_state(const struct process *p)
     case CHILD_WAIT:return UOS_PROCESS_WAIT_CHILD;case PIPE_READ_WAIT:return UOS_PROCESS_PIPE_READ;
     case PIPE_WRITE_WAIT:return UOS_PROCESS_PIPE_WRITE;case UDP_WAIT:return UOS_PROCESS_UDP_WAIT;case EXITED:return UOS_PROCESS_EXITED;
     case IPC_SEND_WAIT:return UOS_PROCESS_IPC_SEND;
-    case IPC_RECV_WAIT:case IPC_ACCEPT_WAIT:case EVENT_WAIT:return UOS_PROCESS_IPC_RECV;
+    case IPC_RECV_WAIT:case IPC_ACCEPT_WAIT:case EVENT_WAIT:case POLL_WAIT:return UOS_PROCESS_IPC_RECV;
     case SIGNAL_WAIT:return UOS_PROCESS_SIGNAL_WAIT;
     case WORD_WAIT:return UOS_PROCESS_WORD_WAIT;
     case THREAD_JOIN:return UOS_PROCESS_THREAD_JOIN;
@@ -891,12 +957,12 @@ static unsigned public_state(const struct process *p)
 }
 static bool is_child(unsigned parent,const struct process *child)
 {
-    return parent<PROCESS_SLOT_MAX && child && child->status!=UNUSED && child->parent==parent;
+    return parent<SERVICE_SLOT_BASE && child && child->status!=UNUSED && child->parent==parent;
 }
 static struct process *child_of(const struct process *p,uint64_t pid)
 {
     unsigned parent=foreground_slot(p);
-    if (parent==PROCESS_SLOT_MAX || (channel.active && parent==channel.parent)) { return NULL; }
+    if (parent==SERVICE_SLOT_BASE || (channel.active && parent==channel.parent)) { return NULL; }
     for (unsigned i=0;i<total;++i) {
         struct process *child=task_at(i);
         if (is_child(parent,child) && !child->thread_stack && process_pid(child)==pid) { return child; }
@@ -952,7 +1018,7 @@ static struct uos_fault_info stop_info(const struct process *p)
 }
 static struct uos_process_event describe_event(const struct process *p,unsigned event)
 {
-    bool service=foreground_slot(p)==PROCESS_SLOT_MAX;
+    bool service=foreground_slot(p)==SERVICE_SLOT_BASE;
     uint64_t parent=p->parent<total ? process_pid(task_at(p->parent)) : 0;
     unsigned role=service ? UOS_PROCESS_ROLE_SERVICE : p->thread_stack ? UOS_PROCESS_ROLE_THREAD :
                   p->pipe_stage ? UOS_PROCESS_ROLE_PIPE :
@@ -1036,8 +1102,8 @@ void process_oom_info(void)
 }
 static bool move_service_page(uint64_t source,uint64_t destination)
 {
-    for (unsigned i=0;i<service_limit;++i) {
-        struct process *p=task_at(PROCESS_SLOT_MAX+i);
+    for (const struct supervised_service *s=services;s;s=s->next) {
+        struct process *p=s->task;
         if (live(p) && user_vm_move_page(&p->vm,p->asid,source,destination)) { return true; }
     }
     return false;
@@ -1102,7 +1168,7 @@ static int64_t events_call(struct process *p,uint64_t output,uint64_t bytes,uint
     struct uos_process_events events;
     if (bytes!=sizeof(events)) { return UOS_ERROR; }
     if (!user_range(p,output,sizeof(events),true)) { return UOS_EFAULT; }
-    process_events_read(after,current<PROCESS_SLOT_MAX ? epoch : 0,process_pid(p),&events);
+    process_events_read(after,current<SERVICE_SLOT_BASE ? epoch : 0,process_pid(p),&events);
     if (after>events.latest) { return UOS_ERROR; }
     user_copy(p,output,&events,sizeof(events),true);
     return 0;
@@ -1118,7 +1184,7 @@ static void process_snapshot_row(unsigned slot,const struct process *source,stru
     if (!live(source)) { entry->exit_code=source->code; }
     entry->flags=(slot==current ? UOS_PROCESS_SELF : 0) |
         (source==owned_child(entry->pid) ? UOS_PROCESS_CHILD : 0) |
-        (extended && slot>=PROCESS_SLOT_MAX ? UOS_PROCESS_SERVICE : 0) |
+        (extended && slot>=SERVICE_SLOT_BASE ? UOS_PROCESS_SERVICE : 0) |
         (extended && source->thread_stack ? UOS_PROCESS_THREAD : 0);
     size_t n=0;
     while (n+1<sizeof(entry->path) && source->path[n]) { entry->path[n]=source->path[n];++n; }
@@ -1132,17 +1198,18 @@ static void process_snapshot_extended(unsigned slot,const struct process *source
 }
 static int64_t process_snapshot_page(struct process *p,uint64_t address,uint64_t cursor)
 {
-    if (cursor>SCHEDULE_LIMIT) { return UOS_ERROR; }
+    if (cursor>UINT32_MAX) { return UOS_ERROR; }
     struct uos_process_page page={.version=UOS_PROCESS_VERSION_PAGE,.caller_pid=process_pid(p)};
     if (!user_range(p,address,sizeof(page),true)) { return UOS_EFAULT; }
-    bool service=current>=PROCESS_SLOT_MAX;
-    unsigned first=service ? current : 0,end=service ? current+1 : scheduled_slots();
+    bool service=current>=SERVICE_SLOT_BASE;
+    unsigned first=service ? scheduled_ordinal(current) : 0,end=service ? first+1 : scheduled_slots();
     if (cursor>first) { first=(unsigned)cursor; }
     for (unsigned i=first;i<end;++i) {
-        const struct process *source=task_at(i);
+        unsigned slot=scheduled_slot(i);
+        const struct process *source=task_at(slot);
         if (!source || source->status==UNUSED) { continue; }
         if (page.count==UOS_PROCESS_PAGE_MAX) { page.next_cursor=i;break; }
-        process_snapshot_extended(i,source,&page.entries[page.count++]);
+        process_snapshot_extended(slot,source,&page.entries[page.count++]);
     }
     user_copy(p,address,&page,sizeof(page),true);
     return 0;
@@ -1158,17 +1225,18 @@ static int64_t process_snapshot(struct process *p,uint64_t address,uint64_t byte
         struct uos_process_table_v2 v2;
         struct uos_process_table_v4 v4;
     } table={.v4={0}};
-    unsigned first=current>=PROCESS_SLOT_MAX ? current : 0;
-    unsigned end=current>=PROCESS_SLOT_MAX ? current+1 : extended ? scheduled_slots() : total;
+    unsigned first=current>=SERVICE_SLOT_BASE ? scheduled_ordinal(current) : 0;
+    unsigned end=current>=SERVICE_SLOT_BASE ? first+1 : extended ? scheduled_slots() : total;
     unsigned count=0;
     for (unsigned i=first;i<end && count<limit;++i) {
-        const struct process *source=task_at(i);if (!source || source->status==UNUSED) { continue; }
+        unsigned slot=scheduled_slot(i);
+        const struct process *source=task_at(slot);if (!source || source->status==UNUSED) { continue; }
         /* The caller must fit even when an older table truncates the batch. */
-        if (i<current && count==limit-1) { continue; }
+        if (slot<current && count==limit-1) { continue; }
         if (extended) {
-            process_snapshot_extended(i,source,&table.v4.entries[count]);
+            process_snapshot_extended(slot,source,&table.v4.entries[count]);
         } else {
-            process_snapshot_row(i,source,&table.v2.entries[count],false);
+            process_snapshot_row(slot,source,&table.v2.entries[count],false);
         }
         ++count;
     }
@@ -1220,7 +1288,7 @@ static void input_clear(void)
 }
 static unsigned terminal_owner(void)
 {
-    if (!interactive || !live(task_at(0))) { return PROCESS_SLOT_MAX; }
+    if (!interactive || !live(task_at(0))) { return SERVICE_SLOT_BASE; }
     unsigned owner=0;
     while (owner<total && task_at(owner) && task_at(owner)->status==CHILD_WAIT &&
            task_at(owner)->numbered[0].kind==FD_INPUT && !task_at(owner)->stdin_handle) {
@@ -1387,20 +1455,31 @@ static void pipeline_refresh(void)
     if (live(parent)) { parent->context.x[0]=(uint64_t)result;set_status(parent,READY); }
     zero(&channel,sizeof(channel));input_clear();
 }
-static int collect_child(struct process *child)
+static int collect_record(struct process *child)
 {
     if (active(child)) { stop_process(child,CANCELLED,130,UOS_SIGINT); }
     unsigned slot=foreground_slot(child);
-    /* Reclaim descendants before releasing their parent's slot. Spawn only
-     * links unused slots, so this tree is acyclic and bounded by the table. */
-    for (unsigned i=0;i<total;++i) {
-        struct process *descendant=task_at(i);
-        if (is_child(slot,descendant)) { (void)collect_child(descendant); }
-    }
     int code=child->code;
     if (!reap_process(child)) { child_cleanup_failed=true;code=126; }
     if (!free_task(slot)) { child_cleanup_failed=true;code=126; }
     ++children_reaped;child_last_code=code;return code;
+}
+static int collect_child(struct process *root)
+{
+    if (active(root)) { stop_process(root,CANCELLED,130,UOS_SIGINT); }
+    /* Drain leaves while their parents still hold the address spaces.
+     * The depth of the process tree does not consume kernel stack. */
+    for (;;) {
+        struct process *leaf=root;
+        for (;;) {
+            struct process *next=tasks;
+            while (next && !is_child(leaf->slot,next)) { next=next->next; }
+            if (!next) { break; }
+            leaf=next;
+        }
+        if (leaf==root) { return collect_record(leaf); }
+        (void)collect_record(leaf);
+    }
 }
 /* Called only with the kernel root active. Never clear/free active user tables. */
 static void children_refresh(void)
@@ -1417,7 +1496,7 @@ static void children_refresh(void)
                    p->wait_child==i && !live(child)) {
             bool owned_terminal=terminal_owner()==i;
             p->context.x[0]=(uint64_t)collect_child(child);
-            p->wait_child=PROCESS_SLOT_MAX;set_status(p,READY);
+            p->wait_child=SERVICE_SLOT_BASE;set_status(p,READY);
             if (owned_terminal) { input_clear(); }
         }
     }
@@ -1627,7 +1706,7 @@ static void udp_wait_ready(struct process *p)
 static struct process *ipc_peer(const struct process *p,uint64_t pid)
 {
     unsigned slot=foreground_slot(p);
-    if (slot==PROCESS_SLOT_MAX) { return NULL; }
+    if (slot==SERVICE_SLOT_BASE) { return NULL; }
     for (unsigned i=0;i<total;++i) {
         struct process *peer=task_at(i);
         if (live(peer) && !peer->thread_stack && process_pid(peer)==pid &&
@@ -1638,7 +1717,7 @@ static struct process *ipc_peer(const struct process *p,uint64_t pid)
 static struct process *ipc_owner(uint64_t owner)
 {
     for (unsigned i=0;i<scheduled_slots();++i) {
-        struct process *p=task_at(i);
+        struct process *p=task_at(scheduled_slot(i));
         if (live(p) && p->owner==owner) { return p; }
     }
     return NULL;
@@ -1673,7 +1752,7 @@ static void ipc_drop_entry(struct process *p,unsigned index)
 static void ipc_close_link(struct ipc_link *link)
 {
     for (unsigned i=0;i<scheduled_slots();++i) {
-        struct process *p=task_at(i);
+        struct process *p=task_at(scheduled_slot(i));
         if (!p) { continue; }
         unsigned j=0;
         while (j<p->inbox_count) {
@@ -1895,7 +1974,7 @@ static uint64_t wait_until(uint64_t ms)
 { return timer_ticks()+(timer_frequency()*ms+999)/1000; }
 static bool wait_arm(struct process *p,enum status status,uint64_t when)
 {
-    struct deadline_queue *queue=p->slot<PROCESS_SLOT_MAX ? &foreground_waits : &service_waits;
+    struct deadline_queue *queue=p->slot<SERVICE_SLOT_BASE ? &foreground_waits : &service_waits;
     if (!deadline_insert(queue,&p->wake,when,p->owner)) { return false; }
     set_status(p,status);
     return true;
@@ -2025,10 +2104,24 @@ static unsigned stream_fd_ready(struct process *p,struct numbered_fd fd,uint64_t
         return (status.flags&KFILE_READ ? UOS_EVENT_READ : 0) |
             ((status.flags&KFILE_WRITE) && (p->permissions&UOS_ALLOW_FILE_WRITE) ? UOS_EVENT_WRITE : 0);
     }
-    if (fd.kind!=FD_INPUT) { return foreground_slot(p)<PROCESS_SLOT_MAX ? UOS_EVENT_WRITE : UOS_EVENT_HANGUP; }
+    if (fd.kind!=FD_INPUT) { return foreground_slot(p)<SERVICE_SLOT_BASE ? UOS_EVENT_WRITE : UOS_EVENT_HANGUP; }
     return terminal_access(p) ? (terminal_owner()==foreground_slot(p) && input_count ? UOS_EVENT_READ : 0) :
         UOS_EVENT_HANGUP;
 }
+static unsigned numbered_ready(struct process *space,unsigned slot,uint64_t now)
+{
+    if (slot>=UOS_NUMBERED_FD_MAX) { return UOS_EVENT_ERROR; }
+    struct numbered_fd fd=space->numbered[slot];
+    const struct descriptor_ops *ops=&fd_ops[fd.kind];
+    return ops->ready ? ops->ready(space,fd,now) : UOS_EVENT_ERROR;
+}
+
+static unsigned readiness_mask(unsigned events)
+{
+    return events|UOS_EVENT_HANGUP|UOS_EVENT_ERROR|
+        ((events&UOS_EVENT_WRITE) ? UOS_EVENT_WRITE_CLOSED : 0);
+}
+
 static unsigned event_ready(struct process *p,const struct uos_event *event,uint64_t now)
 {
     uint64_t object=event->object;
@@ -2051,12 +2144,8 @@ static unsigned event_ready(struct process *p,const struct uos_event *event,uint
     }
     case UOS_EVENT_UDP:return numbered_socket_token(p,object,true) ? UOS_EVENT_HANGUP : udp_ready(p->owner,object);
     case UOS_EVENT_TCP:return numbered_socket_token(p,object,false) ? UOS_EVENT_HANGUP : tcp_ready(p->owner,object);
-    case UOS_EVENT_FD: {
-        if (object>=UOS_NUMBERED_FD_MAX) { return UOS_EVENT_ERROR; }
-        struct numbered_fd fd=p->numbered[object];
-        const struct descriptor_ops *ops=&fd_ops[fd.kind];
-        return ops->ready ? ops->ready(p,fd,now) : UOS_EVENT_ERROR;
-    }
+    case UOS_EVENT_FD:return object<UOS_NUMBERED_FD_MAX ?
+        numbered_ready(address_space(p),(unsigned)object,now) : UOS_EVENT_ERROR;
     default:return 0;
     }
 }
@@ -2067,28 +2156,156 @@ static int64_t event_probe(struct process *p,struct uos_event *events,unsigned c
     for (unsigned i=0;i<count;++i) {
         struct uos_event *event=&events[i];
         watches_signal|=event->source==UOS_EVENT_SIGNAL;
-        unsigned mask=event->events|UOS_EVENT_HANGUP|UOS_EVENT_ERROR;
-        if (event->events&UOS_EVENT_WRITE) { mask|=UOS_EVENT_WRITE_CLOSED; }
+        unsigned mask=readiness_mask(event->events);
         event->revents=(uint16_t)(event_ready(p,event,now)&mask);
         ready+=event->revents!=0;
     }
     return p->pending_signals && !watches_signal ? UOS_EINTR : (int64_t)ready;
 }
+
+/* Sample on the boot CPU while user workers are quiesced. Keep rising
+ * generations per bit so independent callers can watch the same slot. */
+static void poll_observe(struct poll_table *table,unsigned slot,uint64_t now)
+{
+    struct poll_watch *watch=&table->watches[slot];
+    struct numbered_fd fd=table->owner->numbered[slot];
+    if (watch->fd.kind!=fd.kind || watch->fd.token!=fd.token) {
+        *watch=(struct poll_watch){.fd=fd,.active=true};
+    }
+    unsigned ready=numbered_ready(table->owner,slot,now),rising=ready&~watch->ready;
+    if (rising) {
+        uint64_t sequence=++table->sequence;
+        for (unsigned bit=0;bit<POLL_READY_BITS;++bit) {
+            if (rising&(1u<<bit)) { watch->rising[bit]=sequence; }
+        }
+    }
+    watch->ready=ready;
+}
+
+static void poll_observe_all(uint64_t now)
+{
+    for (struct poll_table *table=poll_tables;table;table=table->next) {
+        for (unsigned slot=0;slot<UOS_NUMBERED_FD_MAX;++slot) {
+            if (table->watches[slot].active) { poll_observe(table,slot,now); }
+        }
+    }
+}
+
+static int64_t poll_probe(struct process *p,struct uos_poll_fd *items,unsigned count,uint64_t now)
+{
+    struct process *space=address_space(p);
+    if (p->pending_signals || !live(space)) { return UOS_EINTR; }
+    unsigned hits=0;
+    for (unsigned i=0;i<count;++i) {
+        struct uos_poll_fd *item=&items[i];
+        unsigned ready=0;
+        if (item->fd>=0) {
+            unsigned slot=(unsigned)item->fd;
+            if ((item->flags&UOS_POLL_EDGE) && slot<UOS_NUMBERED_FD_MAX) {
+                struct poll_table *table=space->poll_table;
+                poll_observe(table,slot,now);
+                const struct poll_watch *watch=&table->watches[slot];
+                if (!item->cursor) { ready=watch->ready; }
+                else {
+                    for (unsigned bit=0;bit<POLL_READY_BITS;++bit) {
+                        if (watch->rising[bit]>item->cursor) { ready|=1u<<bit; }
+                    }
+                }
+            } else { ready=numbered_ready(space,slot,now); }
+        }
+        item->revents=(uint16_t)(ready&readiness_mask(item->events));
+        hits+=item->revents!=0;
+    }
+    return hits;
+}
+
+static void poll_publish(struct process *p,uint64_t address,struct uos_poll_fd *items,unsigned count)
+{
+    const struct poll_table *table=address_space(p)->poll_table;
+    for (unsigned i=0;i<count;++i) {
+        struct uos_poll_fd *item=&items[i];
+        if (table && (item->flags&UOS_POLL_EDGE) && item->fd>=0 && item->fd<UOS_NUMBERED_FD_MAX) {
+            item->cursor=table->sequence;
+        }
+    }
+    if (count) { user_copy(p,address,items,(size_t)count*sizeof(*items),true); }
+}
+
+static int64_t poll_call(struct process *p,const struct exception_frame *f)
+{
+    uint64_t address=f->x[0],count=f->x[1],ms=f->x[2];
+    if (count>UINT32_MAX || count>SIZE_MAX/sizeof(struct uos_poll_fd) || ms>UOS_WAIT_MAX_MS) { return UOS_ERROR; }
+    size_t bytes=(size_t)count*sizeof(struct uos_poll_fd);
+    if (bytes && !user_range(p,address,bytes,true)) { return UOS_EFAULT; }
+    struct uos_poll_fd *items=bytes ? kmalloc(bytes) : NULL;
+    if (bytes && !items) { return UOS_ENOMEM; }
+    if (bytes) { user_copy(p,address,items,bytes,false); }
+    struct process *space=address_space(p);
+    int64_t result=UOS_ERROR;
+    bool edge=false;
+    for (unsigned i=0;i<count;++i) {
+        const struct uos_poll_fd *item=&items[i];
+        if (item->reserved || (item->flags&~UOS_POLL_EDGE) ||
+            (item->events&~(UOS_EVENT_READ|UOS_EVENT_WRITE|UOS_EVENT_FIN_ACK))) { goto done; }
+        edge|=(item->flags&UOS_POLL_EDGE) && item->fd>=0 && item->fd<UOS_NUMBERED_FD_MAX;
+    }
+    if (edge && !space->poll_table) {
+        struct poll_table *table=kmalloc(sizeof(*table));
+        if (!table) { result=UOS_ENOMEM;goto done; }
+        *table=(struct poll_table){.next=poll_tables,.owner=space,.sequence=1};
+        poll_tables=space->poll_table=table;
+    }
+    if (edge) {
+        for (unsigned i=0;i<count;++i) {
+            const struct uos_poll_fd *item=&items[i];
+            if ((item->flags&UOS_POLL_EDGE) && item->fd>=0 && item->fd<UOS_NUMBERED_FD_MAX) {
+                space->poll_table->watches[item->fd].active=true;
+            }
+        }
+    }
+    result=poll_probe(p,items,(unsigned)count,timer_ticks());
+    if (!result && ms) {
+        if (!wait_arm(p,POLL_WAIT,wait_until(ms))) { result=UOS_ERROR;goto done; }
+        p->poll_items=items;p->wait_address=address;p->event_count=(unsigned)count;
+        ++p->sleeps;return 0;
+    }
+    if (result>=0) { poll_publish(p,address,items,(unsigned)count); }
+done:
+    if (items) { (void)kfree(items); }
+    return result;
+}
+
+static void poll_refresh(struct process *p,uint64_t now,bool expired)
+{
+    int64_t result=poll_probe(p,p->poll_items,p->event_count,now);
+    if (!result && !expired) { return; }
+    size_t bytes=(size_t)p->event_count*sizeof(*p->poll_items);
+    if (result>=0 && bytes) {
+        if (user_range(p,p->wait_address,bytes,true)) {
+            poll_publish(p,p->wait_address,p->poll_items,p->event_count);
+        } else { result=UOS_EFAULT; }
+    }
+    wait_complete(p,result);
+}
+
 static int64_t event_call(struct process *p,const struct exception_frame *f)
 {
+    if (f->x[3]==UOS_EVENT_POLL) { return poll_call(p,f); }
     uint64_t address=f->x[0],count=f->x[1],ms=f->x[2];
     if (!count || count>UOS_EVENT_MAX || ms>UOS_WAIT_MAX_MS) { return UOS_ERROR; }
     struct uos_event events[UOS_EVENT_MAX];
     size_t bytes=(size_t)count*sizeof(events[0]);
     if (!user_range(p,address,bytes,true)) { return UOS_EFAULT; }
     user_copy(p,address,events,bytes,false);
+    const struct process *space=address_space(p);
     for (unsigned i=0;i<count;++i) {
         const struct uos_event *event=&events[i];
+        if (p->thread_stack && event->source!=UOS_EVENT_FD) { return UOS_EACCES; }
         bool network=event->source==UOS_EVENT_UDP || event->source==UOS_EVENT_TCP;
         unsigned allowed=UOS_EVENT_READ|((network || event->source==UOS_EVENT_CHANNEL ||
                                          event->source==UOS_EVENT_FD) ? UOS_EVENT_WRITE : 0);
         if (event->source==UOS_EVENT_TCP || (event->source==UOS_EVENT_FD &&
-            event->object<UOS_NUMBERED_FD_MAX && p->numbered[event->object].kind==FD_TCP)) { allowed|=UOS_EVENT_FIN_ACK; }
+            event->object<UOS_NUMBERED_FD_MAX && space->numbered[event->object].kind==FD_TCP)) { allowed|=UOS_EVENT_FIN_ACK; }
         if (event->source<UOS_EVENT_LISTENER || event->source>UOS_EVENT_FD ||
             !event->events || (event->events&~allowed) ||
             (event->source==UOS_EVENT_SIGNAL && event->object)) { return UOS_ERROR; }
@@ -2121,7 +2338,7 @@ static void post_signal(struct process *p,unsigned signal)
     p->pending_signals|=1u<<signal;
     /* An event wait samples pending signals together with its sources. */
     if (p->status==IPC_SEND_WAIT || p->status==IPC_RECV_WAIT || p->status==IPC_ACCEPT_WAIT || p->status==UDP_WAIT ||
-        p->status==SLEEPING || p->status==INPUT_WAIT || p->status==WORD_WAIT) {
+        p->status==SLEEPING || p->status==INPUT_WAIT || p->status==WORD_WAIT || p->status==POLL_WAIT) {
         if (p->status==INPUT_WAIT && foreground_slot(p)==terminal_owner()) { input_clear(); }
         wait_complete(p,UOS_EINTR);
     }
@@ -2171,6 +2388,9 @@ static void ipc_refresh(struct process *p,uint64_t now)
     } else if (p->status==EVENT_WAIT) {
         event_refresh(p,now,false);
         return;
+    } else if (p->status==POLL_WAIT) {
+        poll_refresh(p,now,false);
+        return;
     } else {
         return;
     }
@@ -2178,9 +2398,7 @@ static void ipc_refresh(struct process *p,uint64_t now)
 }
 static struct supervised_service *service_find(const char *name)
 {
-    for (unsigned i=0;i<service_limit;++i) {
-        struct supervised_service *s=services[i];
-        if (!s) { continue; }
+    for (struct supervised_service *s=services;s;s=s->next) {
         const char *a=s->name,*b=name;
         while (*a && *a==*b) { ++a;++b; }
         if (*a==*b) { return s; }
@@ -2210,9 +2428,6 @@ static void service_release(struct supervised_service *s,bool published)
 }
 static bool service_load(struct supervised_service *s)
 {
-    unsigned slot=0;
-    while (slot<service_limit && services[slot]!=s) { ++slot; }
-    if (slot==service_limit) { goto failed; }
     uint64_t physical;
     if (!page_alloc_run(PROCESS_CONTEXT_PAGES,&physical)) { goto failed; }
     if (!mmu_dma_buffer(physical,PROCESS_CONTEXT_PAGES*PAGE_SIZE)) {
@@ -2221,7 +2436,7 @@ static bool service_load(struct supervised_service *s)
     }
     s->task=(struct process *)(uintptr_t)physical;
     zero(s->task,PROCESS_CONTEXT_PAGES*PAGE_SIZE);
-    s->task->slot=PROCESS_SLOT_MAX+slot;
+    s->task->slot=SERVICE_SLOT_BASE+s->slot;
     s->task->last_cpu=RUN_QUEUE_CPUS;
     bool loaded=load(s->task,s->args.bytes,s->cwd,&s->args,NULL)==0;
     zero(process_io.elf,sizeof(process_io.elf));
@@ -2246,10 +2461,16 @@ static void service_collect(struct supervised_service *s)
 static void service_disable(struct supervised_service *s);
 static void service_stop_dependents(const struct supervised_service *s)
 {
-    for (unsigned i=0;i<service_limit;++i) {
-        struct supervised_service *next=services[i];
-        if (next && next->enabled && next->dependency[0] && service_find(next->dependency)==s) {
-            service_disable(next);
+    for (struct supervised_service *next=services;next;next=next->next) {
+        if (!next->enabled || next==s) { continue; }
+        const struct supervised_service *parent=next;
+        for (unsigned depth=0;depth<service_extent && parent && parent->dependency[0];++depth) {
+            parent=service_find(parent->dependency);
+            if (parent!=s) { continue; }
+            next->enabled=false;
+            if (live(next->task)) { stop_process(next->task,CANCELLED,143,UOS_SIGTERM); }
+            if (next->task) { service_collect(next); }
+            break;
         }
     }
 }
@@ -2266,9 +2487,8 @@ static void service_disable(struct supervised_service *s)
 }
 static void service_refresh(uint64_t now)
 {
-    for (unsigned i=0;i<service_limit;++i) {
-        struct supervised_service *s=services[i];
-        if (!s || !s->enabled) { continue; }
+    for (struct supervised_service *s=services;s;s=s->next) {
+        if (!s->enabled) { continue; }
         if (!irq_timer_running()) {
             if (live(s->task)) { stop_process(s->task,FAULTED,126,0); }
             if (s->task) { service_collect(s); }
@@ -2306,6 +2526,7 @@ static void expire_waits(struct deadline_queue *queue,uint64_t now)
             break;
         case UDP_WAIT:udp_complete(p,UOS_ETIMEDOUT);break;
         case EVENT_WAIT:event_refresh(p,now,true);break;
+        case POLL_WAIT:poll_refresh(p,now,true);break;
         case IPC_SEND_WAIT:case IPC_RECV_WAIT:case IPC_ACCEPT_WAIT:case SIGNAL_WAIT:case WORD_WAIT:
             wait_complete(p,UOS_ETIMEDOUT);break;
         default:child_cleanup_failed=true;break;
@@ -2317,11 +2538,11 @@ static void refresh(void)
     uint64_t now=timer_ticks();bool expired=budget_seconds && now-started>=timer_frequency()*budget_seconds;
     user_timers_expire(ticks_us(now,timer_frequency()),timer_signal);
     if (!service_slice) { terminal_deadlines(now); }
-    unsigned first=service_slice ? PROCESS_SLOT_MAX : 0,slots=scheduled_slots();
+    unsigned first=service_slice ? total : 0,slots=scheduled_slots();
     for (unsigned i=first;i<slots;++i) {
-        struct process *p=task_at(i);if (!live(p)) { continue; }
+        struct process *p=task_at(scheduled_slot(i));if (!live(p)) { continue; }
         if (!irq_timer_running()) { stop_process(p,FAULTED,126,0); }
-        else if ((i<PROCESS_SLOT_MAX && expired) ||
+        else if ((p->slot<SERVICE_SLOT_BASE && expired) ||
                  (p->deadline && !p->terminal_idle_since && (int64_t)(now-p->deadline)>=0)) {
             stop_process(p,TIMED_OUT,124,0);
         }
@@ -2332,10 +2553,13 @@ static void refresh(void)
         pipeline_refresh();
         children_refresh();
     }
+    if (poll_tables) { poll_observe_all(now); }
     for (unsigned i=first;i<slots;++i) {
-        struct process *p=task_at(i);
+        struct process *p=task_at(scheduled_slot(i));
         if (live(p)) { ipc_refresh(p,now); }
-        else if (p && p->status!=UNUSED) { close_sockets(p->owner);ipc_discard(p); }
+        else if (p && p->status!=UNUSED) {
+            close_local_descriptors(p);close_sockets(p->owner);ipc_discard(p);
+        }
     }
     if (!service_slice) { expire_waits(&foreground_waits,now); }
     expire_waits(&service_waits,now);
@@ -2365,13 +2589,12 @@ static uint64_t next_process_deadline(void)
     if (service) { deadline=earlier_deadline(deadline,service->at); }
     unsigned slots=scheduled_slots();
     for (unsigned i=0;i<slots;++i) {
-        const struct process *p=task_at(i);
+        const struct process *p=task_at(scheduled_slot(i));
         if (!live(p)) { continue; }
         if (!p->terminal_idle_since) { deadline=earlier_deadline(deadline,p->deadline); }
     }
-    for (unsigned i=0;i<service_limit;++i) {
-        const struct supervised_service *s=services[i];
-        if (s && s->enabled && !s->task) { deadline=earlier_deadline(deadline,s->retry_at); }
+    for (const struct supervised_service *s=services;s;s=s->next) {
+        if (s->enabled && !s->task) { deadline=earlier_deadline(deadline,s->retry_at); }
     }
     return deadline;
 }
@@ -2388,12 +2611,15 @@ static bool foreground_live(void)
 }
 static unsigned next_ready(unsigned first,unsigned base,unsigned count)
 {
+    if (!count) { return NO_TASK; }
+    unsigned ordinal=first%count;
     for (unsigned step=0;step<count;++step) {
-        unsigned slot=base+(first+step)%count;
+        unsigned slot=scheduled_slot(base+ordinal);
         struct process *p=task_at(slot);
         if (live(p) && p->status==READY) { return slot; }
+        if (++ordinal==count) { ordinal=0; }
     }
-    return base+count;
+    return NO_TASK;
 }
 static void dispatch(unsigned next,bool timer)
 {
@@ -2409,8 +2635,8 @@ static void account_tick(struct process *p)
     ++p->user_ticks;
     if (p->slice_left) { --p->slice_left; }
     for (unsigned i=0;i<scheduled_slots();++i) {
-        struct process *peer=task_at(i);
-        if (i!=current && live(peer) && peer->status==READY) { ++peer->ready_ticks; }
+        struct process *peer=task_at(scheduled_slot(i));
+        if (peer!=p && live(peer) && peer->status==READY) { ++peer->ready_ticks; }
     }
 }
 static bool reschedule(struct exception_frame *frame,bool timer,bool deadline)
@@ -2429,9 +2655,9 @@ static bool reschedule(struct exception_frame *frame,bool timer,bool deadline)
     unsigned slots=scheduled_slots();
     bool keep=timer && live(resume) && resume->owner==owner && resume->status==READY && resume->slice_left;
     if (keep && !deadline) { return true; }
-    unsigned next=next_ready(current+1,0,slots);
+    unsigned next=next_ready(scheduled_ordinal(current)+1,0,slots);
     if (keep && next==current) { return true; }
-    if (next!=slots) {
+    if (next!=NO_TASK) {
         dispatch(next,timer);
         struct process *p=task_at(next);
         restore_user_registers(p->sp,p->thread_pointer);*frame=p->context;return true;
@@ -2748,6 +2974,12 @@ static int64_t numbered_object_open(struct process *p,uint64_t operation,uint64_
     unsigned slot=numbered_free(p);
     if (slot==UOS_NUMBERED_FD_MAX) { return UOS_ENOSPC; }
     switch (operation) {
+    case UOS_NFD_SOCKET:
+        if (arg!=UOS_AF_UNIX || bytes>UINT32_MAX || (pid && pid!=UOS_CLOEXEC)) { return UOS_ERROR; }
+        return numbered_install(p,slot,FD_LOCAL,local_socket_open(p->owner,(unsigned)bytes),(unsigned)pid);
+    case UOS_NFD_ACCEPT:
+        if (arg>=UOS_NUMBERED_FD_MAX || p->numbered[arg].kind!=FD_LOCAL) { return UOS_EBADF; }
+        return numbered_install(p,slot,FD_LOCAL,local_socket_accept(p->numbered[arg].token),0);
     case UOS_NFD_UDP_OPEN: {
         struct uos_udp_peer peer;
         if (!user_range(p,arg,sizeof(peer),false)) { return UOS_EFAULT; }
@@ -2778,17 +3010,89 @@ static int64_t numbered_object_open(struct process *p,uint64_t operation,uint64_
     default:return UOS_ERROR;
     }
 }
+static int64_t local_name_call(struct process *p,uint64_t token,uint64_t address,uint64_t bytes,bool bind)
+{
+    char name[UOS_LOCAL_NAME_MAX+1];
+    if (!bytes || bytes>UOS_LOCAL_NAME_MAX) { return UOS_ERROR; }
+    if (!user_range(p,address,(size_t)bytes,false)) { return UOS_EFAULT; }
+    user_copy(p,address,name,(size_t)bytes,false);
+    for (unsigned i=0;i<bytes;++i) { if (!name[i]) { return UOS_ERROR; } }
+    name[bytes]=0;
+    return bind ? local_socket_bind(token,name) : local_socket_connect(token,name);
+}
+static int64_t local_sendmsg(struct process *p,uint64_t token,const struct uos_local_message *msg)
+{
+    if (msg->flags || msg->fd < -1 || msg->name[UOS_LOCAL_NAME_MAX]) { return UOS_ERROR; }
+    if (msg->bytes>UOS_LOCAL_MSG_MAX) { return UOS_EMSGSIZE; }
+    if (!user_range(p,msg->data,msg->bytes,false)) { return UOS_EFAULT; }
+    unsigned char bytes[UOS_LOCAL_MSG_MAX];
+    user_copy(p,msg->data,bytes,msg->bytes,false);
+    struct local_packet packet={.data=bytes,.name=msg->name,.bytes=msg->bytes};
+    if (msg->fd>=0) {
+        if ((unsigned)msg->fd>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
+        uint64_t owner,file=descriptor_file(p,p->numbered[msg->fd],&owner);
+        struct kfile_status status;
+        if (!file || kfile_stat(owner,file,&status)!=FS_OK) { return UOS_EBADF; }
+        unsigned permitted=status.flags&(KFILE_READ|KFILE_WRITE);
+        packet.rights=msg->rights ? msg->rights : permitted;
+        if (!packet.rights || (packet.rights&~permitted) || !can_pass_file(p,packet.rights)) { return UOS_EACCES; }
+        enum fs_result r=kfile_dup_to(owner,file,LOCAL_FILE_ESCROW,packet.rights,0,&packet.file);
+        if (r!=FS_OK) { return numbered_error(r); }
+    } else if (msg->rights) { return UOS_ERROR; }
+    int64_t result=local_socket_send(token,&packet);
+    if (result<0 && packet.file) { (void)kfile_close(LOCAL_FILE_ESCROW,packet.file); }
+    return result;
+}
+static int64_t local_recvmsg(struct process *p,uint64_t token,uint64_t address,struct uos_local_message *msg)
+{
+    if (msg->flags || msg->bytes>UOS_LOCAL_MSG_MAX) { return UOS_ERROR; }
+    struct local_packet packet;
+    int64_t result=local_socket_peek(token,&packet);
+    if (result<=0) { return result; }
+    unsigned bytes=msg->bytes<packet.bytes ? msg->bytes : packet.bytes;
+    if (!bytes && packet.bytes && !packet.datagram) { return UOS_EMSGSIZE; }
+    if (!user_range(p,msg->data,bytes,true)) { return UOS_EFAULT; }
+    unsigned slot=UOS_NUMBERED_FD_MAX;
+    if (packet.file) {
+        slot=numbered_free(p);
+        if (slot==UOS_NUMBERED_FD_MAX) { return UOS_ENOSPC; }
+        if (kfile_receive(LOCAL_FILE_ESCROW,packet.file,numbered_owner(p->owner))!=FS_OK) { return UOS_EBADF; }
+        (void)numbered_install(p,slot,FD_FILE,(int64_t)packet.file,UOS_CLOEXEC);
+    }
+    msg->fd=packet.file ? (int32_t)slot : -1;
+    msg->rights=packet.rights;
+    msg->bytes=bytes;
+    msg->flags=packet.datagram && bytes<packet.bytes ? UOS_MSG_TRUNC : 0;
+    copy(msg->name,packet.name,sizeof(msg->name));
+    user_copy(p,msg->data,(void *)packet.data,bytes,true);
+    user_copy(p,address,msg,sizeof(*msg),true);
+    local_socket_consume(token,bytes,packet.file!=0);
+    return bytes;
+}
 static int64_t numbered_control(struct process *p,const struct exception_frame *f)
 {
     uint64_t operation=f->x[0],slot=f->x[1],arg=f->x[2],flags=f->x[3];
     if (operation==UOS_NFD_OPEN) { return numbered_open(p,slot,arg,flags); }
     if ((operation>=UOS_NFD_UDP_OPEN && operation<=UOS_NFD_TCP_ACCEPT) || operation==UOS_NFD_TIMER_OPEN ||
-        (operation>=UOS_NFD_PORT_LISTEN && operation<=UOS_NFD_PORT_ACCEPT)) {
+        (operation>=UOS_NFD_PORT_LISTEN && operation<=UOS_NFD_PORT_ACCEPT) ||
+        operation==UOS_NFD_SOCKET || operation==UOS_NFD_ACCEPT) {
         return numbered_object_open(p,operation,slot,arg,flags);
     }
     if (slot>=UOS_NUMBERED_FD_MAX || !p->numbered[slot].kind) { return UOS_EBADF; }
     struct numbered_fd fd=p->numbered[slot];
     switch (operation) {
+    case UOS_NFD_BIND:case UOS_NFD_CONNECT:
+        return fd.kind==FD_LOCAL ? local_name_call(p,fd.token,arg,flags,operation==UOS_NFD_BIND) : UOS_EBADF;
+    case UOS_NFD_LISTEN:
+        return fd.kind==FD_LOCAL && arg<=UINT32_MAX ? local_socket_listen(fd.token,(unsigned)arg) : UOS_EBADF;
+    case UOS_NFD_SENDMSG:case UOS_NFD_RECVMSG: {
+        if (fd.kind!=FD_LOCAL) { return UOS_EBADF; }
+        bool receive=operation==UOS_NFD_RECVMSG;
+        struct uos_local_message message;
+        if (!user_range(p,arg,sizeof(message),receive)) { return UOS_EFAULT; }
+        user_copy(p,arg,&message,sizeof(message),false);
+        return receive ? local_recvmsg(p,fd.token,arg,&message) : local_sendmsg(p,fd.token,&message);
+    }
     case UOS_NFD_CHANNEL_SEND:case UOS_NFD_CHANNEL_RECV:
         if (fd.kind!=FD_IPC_CHANNEL) { return UOS_EBADF; }
         return ipc_message_call(p,operation==UOS_NFD_CHANNEL_SEND,fd.token,0,arg,flags);
@@ -2826,7 +3130,7 @@ static int64_t numbered_control(struct process *p,const struct exception_frame *
 static int64_t ipc_fd_transfer(struct process *p,struct numbered_fd fd,uint64_t address,size_t bytes,
                                bool reading,bool legacy)
 {
-    if (legacy && foreground_slot(p)>=PROCESS_SLOT_MAX && !reading) { return UOS_ENOTTY; }
+    if (legacy && foreground_slot(p)>=SERVICE_SLOT_BASE && !reading) { return UOS_ENOTTY; }
     if (!bytes) { return 0; }
     uint64_t token=fd.token;
     struct process *peer;
@@ -2852,7 +3156,7 @@ static int64_t socket_fd_transfer(struct process *p,struct numbered_fd fd,uint64
                                   bool reading,bool legacy)
 {
     if (!(p->permissions&UOS_ALLOW_NETWORK)) { return UOS_EACCES; }
-    if (legacy && foreground_slot(p)>=PROCESS_SLOT_MAX && !reading) { return UOS_ENOTTY; }
+    if (legacy && foreground_slot(p)>=SERVICE_SLOT_BASE && !reading) { return UOS_ENOTTY; }
     if (fd.kind==FD_TCP_LISTENER) { return UOS_EBADF; }
     if (fd.kind==FD_UDP && bytes>UOS_UDP_MAX_BYTES) { return UOS_EMSGSIZE; }
     unsigned char buffer[512];
@@ -2913,7 +3217,7 @@ static int64_t stream_fd_transfer(struct process *p,struct numbered_fd fd,uint64
         return (int64_t)count;
     }
     if (!reading) {
-        if (foreground_slot(p)>=PROCESS_SLOT_MAX) { return UOS_ENOTTY; }
+        if (foreground_slot(p)>=SERVICE_SLOT_BASE) { return UOS_ENOTTY; }
         user_copy(p,address,buffer,(size_t)bytes,false);
         for (size_t i=0;i<bytes;++i) {
             unsigned char ch=buffer[i];
@@ -2931,6 +3235,28 @@ static int64_t stream_fd_transfer(struct process *p,struct numbered_fd fd,uint64
     }
     user_copy(p,address,buffer,count,true);return (int64_t)count;
 }
+static unsigned local_fd_ready(struct process *p,struct numbered_fd fd,uint64_t now)
+{ (void)p;(void)now;return local_socket_ready(fd.token); }
+static void local_fd_close(struct process *p,struct numbered_fd fd)
+{ (void)p;local_socket_close(fd.token); }
+static int64_t local_fd_transfer(struct process *p,struct numbered_fd fd,uint64_t address,size_t bytes,
+                                 bool reading,bool legacy)
+{
+    (void)legacy;
+    if (!bytes) { return 0; }
+    if (reading) {
+        struct local_packet packet;
+        int64_t result=local_socket_peek(fd.token,&packet);
+        if (result<=0) { return result; }
+        unsigned copied=bytes<packet.bytes ? (unsigned)bytes : packet.bytes;
+        user_copy(p,address,(void *)packet.data,copied,true);
+        local_socket_consume(fd.token,copied,false);
+        return copied;
+    }
+    unsigned char buffer[UOS_LOCAL_MSG_MAX];
+    user_copy(p,address,buffer,bytes,false);
+    return local_socket_send(fd.token,&(struct local_packet){.data=buffer,.bytes=(unsigned)bytes});
+}
 static const struct descriptor_ops fd_ops[FD_KIND_COUNT]={
     [FD_FILE]={stream_fd_transfer,stream_fd_ready,stream_fd_close},
     [FD_INPUT]={stream_fd_transfer,stream_fd_ready,stream_fd_close},
@@ -2941,7 +3267,8 @@ static const struct descriptor_ops fd_ops[FD_KIND_COUNT]={
     [FD_TCP_LISTENER]={socket_fd_transfer,socket_fd_ready,socket_fd_close},
     [FD_TIMER]={timer_fd_transfer,timer_fd_ready,timer_fd_close},
     [FD_IPC_LISTENER]={NULL,ipc_fd_ready,ipc_fd_close},
-    [FD_IPC_CHANNEL]={ipc_fd_transfer,ipc_fd_ready,ipc_fd_close}
+    [FD_IPC_CHANNEL]={ipc_fd_transfer,ipc_fd_ready,ipc_fd_close},
+    [FD_LOCAL]={local_fd_transfer,local_fd_ready,local_fd_close}
 };
 static int64_t descriptor_transfer(struct process *p,uint64_t slot,uint64_t address,uint64_t bytes,
                                    bool reading,bool legacy)
@@ -3234,7 +3561,8 @@ bool process_slice_syscall(struct smp_user_slice *slice,struct exception_frame *
     if (!kind) {
         unsigned local=slice_local_syscall(slice,f);
         if (!local && slice->process && f->vector==8 && (f->esr>>26)==0x15 && !(f->esr&0xffff)) {
-            local=slice_pipe_syscall(slice,f);
+            /* Keep both sides of a watched pipe visible to the observer. */
+            if (!poll_tables) { local=slice_pipe_syscall(slice,f); }
             if (!local) { local=slice_file_syscall(slice,f); }
         }
         if (!local) { return false; }
@@ -3313,7 +3641,7 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
             if (r==FS_OK && c) {
                 if (ancestor(absolute,filesystem_cwd())) { return UOS_ERROR; }
                 for (unsigned i=0;i<scheduled_slots();++i) {
-                    const struct process *peer=task_at(i);
+                    const struct process *peer=task_at(scheduled_slot(i));
                     if (live(peer) && ancestor(absolute,peer->cwd)) { return UOS_ERROR; }
                 }
             }
@@ -3516,7 +3844,16 @@ static bool shared_word_at(struct process *p,uint64_t address,bool write,struct 
         *word=(struct shared_word){space,address};
         return true;
     }
-    if (!user_vm_address(address)) { return false; }
+    if (!user_vm_address(address)) {
+        struct user_translation mapping;
+        if (!(p->thread_stack || thread_count(space)) || !process_translation(p,address,&mapping) ||
+            mapping.kind==USER_PAGE_RX) { return false; }
+        mapping.physical&=~(PAGE_SIZE-1);
+        if (write && mapping.kind!=USER_PAGE_RW &&
+            !cow_present(space,address&~(PAGE_SIZE-1),&mapping)) { return false; }
+        *word=(struct shared_word){space,address};
+        return true;
+    }
     const struct vm_region *region=&regions[(address-USER_VM_BASE)/(USER_VM_REGION_PAGES*PAGE_SIZE)];
     uint64_t offset=address-region_address(region);
     if (!region->token || region->file_backed || region->demand ||
@@ -3533,10 +3870,11 @@ static int64_t word_wake(const struct shared_word *word,unsigned count)
     uint64_t now=timer_ticks();
     /* Publish stores preceding this syscall before making the waiters ready. */
     __atomic_thread_fence(__ATOMIC_ACQ_REL);
-    for (unsigned i=0;i<scheduled_slots() && woken<count;++i) {
-        struct process *peer=task_at(i);
-        if (!live(peer) || peer->status!=WORD_WAIT || peer->wait_data.word.object!=word->object ||
-            peer->wait_data.word.offset!=word->offset) { continue; }
+    struct futex_link *link=futex_first(&futex_waits,*word);
+    while (link && woken<count) {
+        struct process *peer=(struct process *)((char *)link - offsetof(struct process,futex_link));
+        link=futex_next(link,*word);
+        if (!live(peer)) { continue; }
         if (peer->wake.at<=now) { wait_complete(peer,UOS_ETIMEDOUT);continue; }
         wait_complete(peer,0);
         ++woken;
@@ -3564,7 +3902,7 @@ static int64_t word_call(struct process *p,const struct exception_frame *f)
     if (p->pending_signals) { return UOS_EINTR; }
     if (!timeout) { return UOS_ETIMEDOUT; }
     if (!wait_arm(p,WORD_WAIT,wait_until(timeout))) { return UOS_ERROR; }
-    p->wait_data.word=word;
+    futex_enqueue(&futex_waits,&p->futex_link,word);
     p->wait_address=address;
     ++p->sleeps;
     return 0;
@@ -3572,9 +3910,17 @@ static int64_t word_call(struct process *p,const struct exception_frame *f)
 static void word_unmapped(const struct process *space,uint64_t start,uint64_t bytes)
 {
     for (unsigned i=0;i<scheduled_slots();++i) {
-        struct process *p=task_at(i);
+        struct process *p=task_at(scheduled_slot(i));
         if (live(p) && p->status==WORD_WAIT && address_space(p)==space &&
             p->wait_address>=start && p->wait_address-start<bytes) { wait_complete(p,UOS_EFAULT); }
+    }
+}
+static void word_heap_trimmed(struct process *space)
+{
+    for (struct process *p=tasks;p;p=p->next) {
+        if (p->status!=WORD_WAIT || p->futex_link.word.object!=space) { continue; }
+        struct user_translation translation;
+        if (!process_translation(p,p->wait_address,&translation)) { wait_complete(p,UOS_EFAULT); }
     }
 }
 static const struct vm_region *vm_demand_at(const struct process *p,uint64_t address)
@@ -3941,6 +4287,7 @@ static int64_t memory_call(struct process *p,struct exception_frame *f)
         ++p->pressure.mapping_failures;break;
     default:break;
     }
+    if (r==USER_HEAP_OK && f->x[8]!=UOS_SYS_ALLOC_PAGES) { word_heap_trimmed(p); }
     return r==USER_HEAP_OK ? (int64_t)address : UOS_ERROR;
 }
 static int64_t replace_image(struct process *p,uint64_t address,struct exception_frame *f)
@@ -3964,6 +4311,8 @@ static int64_t replace_image(struct process *p,uint64_t address,struct exception
     staged->page_charge=p->page_charge;
     staged->parent=p->parent;staged->deadline=p->deadline;staged->permissions=p->permissions;
     staged->slot=p->slot;staged->last_cpu=p->last_cpu;
+    staged->next=p->next;
+    staged->ready_link=p->ready_link;
     staged->terminal_idle=p->terminal_idle;
     if (!budget_seconds && p==task_at(0) && !p->execs) {
         staged->deadline=timer_ticks()+timer_frequency()*30;
@@ -3985,12 +4334,14 @@ static int64_t replace_image(struct process *p,uint64_t address,struct exception
         (void)release_memory(staged);zero(staged,sizeof(*staged));return UOS_ERROR;
     }
     deadline_remove(&p->wake);
+    poll_close(p);
     close_sockets(p->owner);
     ipc_discard(p);
     if (!release_vm(p)) { child_cleanup_failed=true; }
     for (unsigned i=0;i<UOS_NUMBERED_FD_MAX;++i) {
         struct numbered_fd fd=p->numbered[i];
-        if ((fd.flags&UOS_CLOEXEC) || numbered_socket(fd.kind) || fd.kind==FD_TIMER || numbered_ipc(fd.kind)) {
+        if ((fd.flags&UOS_CLOEXEC) || numbered_socket(fd.kind) || fd.kind==FD_TIMER ||
+            fd.kind==FD_LOCAL || numbered_ipc(fd.kind)) {
             numbered_close(p,i);
         }
     }
@@ -4000,13 +4351,14 @@ static int64_t replace_image(struct process *p,uint64_t address,struct exception
     user_timers_close_owner(p->owner);
     fp_forget(p);
     copy(p,staged,sizeof(*p));zero(staged,sizeof(*staged));
+    if (p->asid) { asid_owners[p->asid]=p; }
     record_event(p,UOS_PROCESS_EVENT_EXEC,0);
     mmu_publish_user_code();
     restore_user_registers(p->sp,p->thread_pointer);*f=p->context;return 0;
 }
 static int64_t fork_process(struct process *p,const struct exception_frame *f)
 {
-    if (current>=PROCESS_SLOT_MAX) { return UOS_EACCES; }
+    if (current>=SERVICE_SLOT_BASE) { return UOS_EACCES; }
     if (p->pipe_stage || p->heap.failed || thread_count(p)) { return UOS_EBUSY; }
     for (unsigned i=0;i<USER_VM_REGIONS;++i) {
         const struct vm_region *r=&regions[i];
@@ -4015,7 +4367,7 @@ static int64_t fork_process(struct process *p,const struct exception_frame *f)
     unsigned children=0;
     for (unsigned i=0;i<total;++i) { children+=is_child(current,task_at(i)); }
     unsigned slot=free_foreground_slot();
-    if (children>=UOS_JOB_MAX || slot==foreground_limit || pid_sequence>=(1ULL<<60)-1) { return UOS_ENOSPC; }
+    if (children>=UOS_JOB_MAX || slot==NO_TASK || pid_sequence>=(1ULL<<60)-1) { return UOS_ENOSPC; }
     struct process *child=allocate_task(slot);
     if (!child) { return UOS_ENOMEM; }
     child->owner=(1ULL<<63)|++pid_sequence;
@@ -4030,8 +4382,7 @@ static int64_t fork_process(struct process *p,const struct exception_frame *f)
         if (map.kind==USER_PAGE_RW) { protect_parent=true;map.kind=USER_PAGE_COW; }
         child->maps[child->map_count++]=map;
     }
-    child->asid=allocate_asid();
-    if (!child->asid) { goto fail; }
+    allocate_asid(child);
     enum user_mmu_result built=user_mmu_build(&child->tables,(const uint64_t *)(uintptr_t)kernel_root,
         child->maps,child->map_count,p->tables.writeback,&table_ops);
     if (built==USER_MMU_RELEASE) { child_cleanup_failed=true; }
@@ -4054,7 +4405,7 @@ static int64_t fork_process(struct process *p,const struct exception_frame *f)
     child->heap=p->heap;child->permissions=p->permissions;child->quantum_ticks=p->quantum_ticks;
     child->args=p->args;child->environment=p->environment;
     copy(child->cwd,p->cwd,length(p->cwd)+1);copy(child->path,p->path,length(p->path)+1);
-    child->parent=current;child->wait_child=PROCESS_SLOT_MAX;
+    child->parent=current;child->wait_child=SERVICE_SLOT_BASE;
     child->deadline=p->deadline ? p->deadline : wait_until(30000);
     child->sp=p->sp;child->stack_low=p->stack_low;child->thread_pointer=p->thread_pointer;
     child->context=*f;child->context.x[0]=0;
@@ -4101,7 +4452,7 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
     bool redirected=extended ? streams!=0 : call!=UOS_SYS_SPAWN;
     bool append=call==UOS_SYS_SPAWN_APPEND || (extended && f->x[3]==UOS_SPAWN_STDOUT_APPEND);
     unsigned limit=call==UOS_SYS_SPAWN_EX && !redirected ? UOS_SPAWN_TIMEOUT_MAX : 30;
-    if (current>=PROCESS_SLOT_MAX || p->pipe_stage || !seconds || seconds>limit) { return UOS_ERROR; }
+    if (current>=SERVICE_SLOT_BASE || p->pipe_stage || !seconds || seconds>limit) { return UOS_ERROR; }
     unsigned children=0;
     for (unsigned i=0;i<total;++i) {
         const struct process *child=task_at(i);
@@ -4109,7 +4460,7 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
     }
     if (children>=(extended ? UOS_JOB_MAX : 2)) { return UOS_ERROR; }
     unsigned slot=free_foreground_slot();
-    if (slot==foreground_limit) { return UOS_ERROR; }
+    if (slot==NO_TASK) { return UOS_ERROR; }
     if (!user_range(p,address,sizeof(struct app_args),false)) { return UOS_EFAULT; }
     struct app_args args;user_copy(p,address,&args,sizeof(args),false);if (!args_valid(&args)) { return UOS_ERROR; }
     struct uos_stdio io={0};char output[RAMFS_PATH_MAX];
@@ -4141,7 +4492,7 @@ static int64_t pipeline_start(struct process *p,struct exception_frame *f)
     bool chain=f->x[8]==UOS_SYS_PIPE_CHAIN;
     uint64_t count=chain ? f->x[1] : 2;
     if (count<2 || count>UOS_PIPE_STAGES || (chain && f->x[4]>UOS_PIPE_APPEND) ||
-        channel.active || current>=PROCESS_SLOT_MAX || p->parent!=PROCESS_SLOT_MAX || has_children() || !f->x[2] || f->x[2]>30) { return UOS_ERROR; }
+        channel.active || current>=SERVICE_SLOT_BASE || p->parent!=SERVICE_SLOT_BASE || has_children() || !f->x[2] || f->x[2]>30) { return UOS_ERROR; }
     bool append=chain ? f->x[4]==UOS_PIPE_APPEND : f->x[8]==UOS_SYS_PIPE_APPEND;
     if (append && !f->x[3]) { return UOS_ERROR; }
     struct app_args args[UOS_PIPE_STAGES];
@@ -4162,7 +4513,9 @@ static int64_t pipeline_start(struct process *p,struct exception_frame *f)
     }
     unsigned flags=KFILE_WRITE|KFILE_CREATE|(append ? KFILE_APPEND : KFILE_EXCL);
     unsigned slots[UOS_PIPE_STAGES],found=0;
-    for (unsigned i=0;i<foreground_limit && found<count;++i) { if (!task_at(i)) { slots[found++]=i; } }
+    for (unsigned i=0;i<SERVICE_SLOT_BASE && (!foreground_limit || i<foreground_limit) && found<count;++i) {
+        if (!task_at(i)) { slots[found++]=i; }
+    }
     if (found!=count) { return UOS_ERROR; }
     unsigned prepared=0;
     int64_t error=UOS_ERROR;
@@ -4204,11 +4557,14 @@ static bool thread_pc(const struct process *p,uint64_t address)
 }
 static int64_t thread_create(struct process *p,const struct exception_frame *f)
 {
-    if (p->slot>=PROCESS_SLOT_MAX || p->pipe_stage) { return UOS_EACCES; }
+    if (p->slot>=SERVICE_SLOT_BASE || p->pipe_stage) { return UOS_EACCES; }
+    if (f->x[8]==UOS_SYS_CLONE && (f->x[4]!=(UOS_CLONE_VM|UOS_CLONE_FILES|UOS_CLONE_THREAD) || f->x[5])) {
+        return UOS_ERROR;
+    }
     uint64_t entry=f->x[0],return_pc=f->x[3];
     if (!thread_pc(p,entry) || !thread_pc(p,return_pc)) { return UOS_EFAULT; }
     unsigned slot=free_foreground_slot();
-    if (slot==foreground_limit || thread_count(p)>=UOS_THREADS_MAX || pid_sequence>=(1ULL<<60)-1) {
+    if (slot==NO_TASK || thread_count(p)>=UOS_THREADS_MAX || pid_sequence>=(1ULL<<60)-1) {
         return UOS_ENOSPC;
     }
     struct process *thread=allocate_task(slot);
@@ -4258,10 +4614,11 @@ static int64_t thread_join(struct process *p,uint64_t tid)
 }
 static bool thread_syscall(uint64_t call)
 {
-    /* Scalar reads are handled separately. The leader owns process I/O
-     * objects, terminal input, and VM management at this stage. */
+    /* Scalar reads are handled separately. Process-wide configuration
+     * remains with the leader. Numbered descriptors are group-owned. */
     return call==UOS_SYS_EXIT || call==UOS_SYS_YIELD || call==UOS_SYS_SLEEP_MS || call==UOS_SYS_SLEEP_US ||
-           call==UOS_SYS_WORD_WAIT || call==UOS_SYS_WORD_WAKE;
+           call==UOS_SYS_WORD_WAIT || call==UOS_SYS_WORD_WAKE ||
+           call==UOS_SYS_NUMBERED_FD || call==UOS_SYS_EVENT_WAIT;
 }
 static unsigned syscall_permission(const struct process *p,const struct exception_frame *f)
 {
@@ -4273,7 +4630,7 @@ static unsigned syscall_permission(const struct process *p,const struct exceptio
     switch (call) {
     case UOS_SYS_NET_STATS:case UOS_SYS_SOCKET_INFO:return UOS_ALLOW_NETWORK;
     case UOS_SYS_SPAWN:case UOS_SYS_SPAWN_IO:case UOS_SYS_SPAWN_APPEND:
-    case UOS_SYS_SPAWN_EX:case UOS_SYS_SPAWN_LIMITED:case UOS_SYS_THREAD_CREATE:
+    case UOS_SYS_SPAWN_EX:case UOS_SYS_SPAWN_LIMITED:case UOS_SYS_THREAD_CREATE:case UOS_SYS_CLONE:
     case UOS_SYS_PIPE_RUN:case UOS_SYS_PIPE_APPEND:case UOS_SYS_PIPE_CHAIN:
         return UOS_ALLOW_SPAWN;
     case UOS_SYS_MKDIR:case UOS_SYS_REMOVE:case UOS_SYS_REPLACE:case UOS_SYS_COPY:
@@ -4297,7 +4654,7 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
     if (f->vector==9) {
         if (!irq_ok) {
             for (unsigned i=0;i<scheduled_slots();++i) {
-                struct process *peer=task_at(i);
+                struct process *peer=task_at(scheduled_slot(i));
                 if (live(peer)) { stop_process(peer,FAULTED,126,0); }
             }
             return schedule(f,false);
@@ -4342,8 +4699,8 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
             f->x[0]=(uint64_t)word_call(p,f);
             return p->status==READY || schedule(f,false);
         }
-        if (f->x[8]==UOS_SYS_THREAD_CREATE || f->x[8]==UOS_SYS_THREAD_JOIN) {
-            f->x[0]=(uint64_t)(f->x[8]==UOS_SYS_THREAD_CREATE ? thread_create(p,f) : thread_join(p,f->x[0]));
+        if (f->x[8]==UOS_SYS_THREAD_CREATE || f->x[8]==UOS_SYS_THREAD_JOIN || f->x[8]==UOS_SYS_CLONE) {
+            f->x[0]=(uint64_t)(f->x[8]==UOS_SYS_THREAD_JOIN ? thread_join(p,f->x[0]) : thread_create(p,f));
             return p->status==READY || schedule(f,false);
         }
         if (f->x[8]==UOS_SYS_EXEC) {
@@ -4394,8 +4751,13 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
         }
         if (f->x[8]==UOS_SYS_NUMBERED_FD) {
             uint64_t operation=f->x[0];
+            if (p->thread_stack && (operation==UOS_NFD_CHANNEL_SEND || operation==UOS_NFD_CHANNEL_RECV) && f->x[3]) {
+                /* A worker blocks with its own FD wait, independent of the
+                 * leader's legacy channel wait and inbox. */
+                f->x[0]=(uint64_t)UOS_EACCES;return true;
+            }
             f->x[0]=(uint64_t)(operation==UOS_NFD_READ || operation==UOS_NFD_WRITE ?
-                descriptor_transfer(p,f->x[1],f->x[2],f->x[3],operation==UOS_NFD_READ,false) : numbered_control(p,f));
+                descriptor_transfer(space,f->x[1],f->x[2],f->x[3],operation==UOS_NFD_READ,false) : numbered_control(space,f));
             return p->status==READY || schedule(f,false);
         }
         if (f->x[8]==UOS_SYS_SPAWN || f->x[8]==UOS_SYS_SPAWN_IO || f->x[8]==UOS_SYS_SPAWN_APPEND ||
@@ -4509,7 +4871,7 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
 }
 bool process_exception(struct exception_frame *f,unsigned events,bool irq_ok)
 {
-    if (!running || current>=scheduled_slots() || !task_at(current) || (f->spsr&15)!=0 ||
+    if (!running || !task_at(current) || (f->spsr&15)!=0 ||
         (f->vector!=8 && f->vector!=9)) { return false; }
     if (boot_slice) {
         if (process_slice_syscall(boot_slice,f)) { return true; }
@@ -4530,6 +4892,7 @@ bool process_exception(struct exception_frame *f,unsigned events,bool irq_ok)
      * makes allocator/DMA policy checks valid and keeps active user tables
      * out of the child teardown path. User copies walk explicit private maps. */
     mmu_switch_context(kernel_root);bool handled=dispatch_exception(f,events,irq_ok);
+    if (poll_tables) { poll_observe_all(timer_ticks()); }
     /* Resuming EL0 hands the FP/SIMD file to the scheduled process; a return
      * to the kernel loop saves the live owner and traps EL0 access again. */
     if (handled && !(f->spsr&15)) {
@@ -4559,17 +4922,18 @@ bool process_service_start(const struct app_args *args,const char *name,const ch
     }
     struct supervised_service *s=service_find(name);
     if (s && (s->enabled || s->cleanup_failed)) { return false; }
-    unsigned vacant=service_limit;
+    bool existing=s!=NULL;
+    unsigned vacant=0;
     if (!s) {
-        for (unsigned i=0;i<service_limit;++i) {
-            struct supervised_service *slot=services[i];
-            if (!slot) { vacant=i;break; }
-            if (!s && !slot->enabled && !slot->cleanup_failed) { s=slot; }
+        for (struct supervised_service *slot=services;slot && slot->slot==vacant;slot=slot->next) {
+            if (!s && !slot->enabled && !slot->cleanup_failed && !slot->task) { s=slot; }
+            ++vacant;
         }
     }
+    bool create=!existing && vacant<SERVICE_SLOT_BASE-1 && (!service_limit || vacant<service_limit);
     uint64_t flags;
-    if ((!s && vacant==service_limit) || !service_lock(&flags)) { return false; }
-    if (vacant<service_limit) {
+    if ((!s && !create) || !service_lock(&flags)) { return false; }
+    if (create) {
         unsigned charge=0;
         if (!page_budget_resize(&service_budget,&charge,SERVICE_RECORD_PAGES)) {
             console_write("Service configuration refused: page budget exhausted.\n");
@@ -4580,9 +4944,16 @@ bool process_service_start(const struct app_args *args,const char *name,const ch
             (void)page_budget_resize(&service_budget,&charge,0);
             irq_restore(flags);return false;
         }
-        services[vacant]=s;
+        struct supervised_service **link=service_link(vacant);
+        s->next=*link;
+        s->slot=vacant;
+        *link=s;
+        if (vacant>=service_extent) { service_extent=vacant+1; }
     }
+    struct supervised_service *next=s->next;
+    unsigned slot=s->slot;
     zero(s,sizeof(*s));
+    s->next=next;s->slot=slot;
     s->args=*args;
     const char *cwd=filesystem_cwd();
     copy(s->cwd,cwd,length(cwd)+1);
@@ -4623,17 +4994,17 @@ bool process_service_forget(const char *name)
 {
     struct supervised_service *s=service_find(name ? name : "default");
     if (running || !s || s->enabled || s->task || s->cleanup_failed) { return false; }
-    for (unsigned i=0;i<service_limit;++i) {
-        if (services[i]!=s) { continue; }
-        uint64_t flags=irq_save();
-        services[i]=NULL;
-        bool clean=kfree(s);
-        unsigned charge=SERVICE_RECORD_PAGES;
-        if (clean) { clean=page_budget_resize(&service_budget,&charge,0); }
-        irq_restore(flags);
-        return clean;
+    uint64_t flags=irq_save();
+    *service_link(s->slot)=s->next;
+    if (s->slot+1==service_extent) {
+        service_extent=0;
+        for (const struct supervised_service *row=services;row;row=row->next) { service_extent=row->slot+1; }
     }
-    return false;
+    bool clean=kfree(s);
+    unsigned charge=SERVICE_RECORD_PAGES;
+    if (clean) { clean=page_budget_resize(&service_budget,&charge,0); }
+    irq_restore(flags);
+    return clean;
 }
 static void service_print(const struct supervised_service *s,bool named)
 {
@@ -4673,16 +5044,13 @@ void process_service_info(const char *name)
 }
 void process_service_list(void)
 {
-    unsigned count=0;
-    for (unsigned i=0;i<service_limit;++i) {
-        if (services[i]) { service_print(services[i],true);++count; }
-    }
-    if (!count) { console_write("No configured services.\n"); }
+    for (const struct supervised_service *s=services;s;s=s->next) { service_print(s,true); }
+    if (!services) { console_write("No configured services.\n"); }
 }
 void process_service_step(void)
 {
     bool enabled=false;
-    for (unsigned i=0;i<service_limit;++i) { enabled|=services[i] && services[i]->enabled; }
+    for (const struct supervised_service *s=services;s;s=s->next) { enabled|=s->enabled; }
     if (!enabled) { return; }
     uint64_t now=timer_ticks();
     if (now==service_tick && irq_timer_running()) { return; }
@@ -4690,12 +5058,12 @@ void process_service_step(void)
     uint64_t flags=irq_save();
     service_slice=true;
     refresh();
-    unsigned next=next_ready(service_cursor,PROCESS_SLOT_MAX,service_limit);
-    if (!(flags&0x80) && next<PROCESS_SLOT_MAX+service_limit) {
+    unsigned next=next_ready(service_cursor,total,service_extent);
+    if (!(flags&0x80) && next!=NO_TASK) {
         struct process *p=task_at(next);
         unsigned foreground=current;
         current=next;running=true;
-        service_cursor=(next-PROCESS_SLOT_MAX+1)%service_limit;
+        service_cursor=(next-SERVICE_SLOT_BASE+1)%service_extent;
         p->last_cpu=0;
         p->slice_left=p->quantum_ticks;
         ++p->dispatches;
@@ -4711,16 +5079,12 @@ struct background_resources { unsigned pages,handles;bool cleanup_failed; };
 static struct background_resources background_usage(void)
 {
     struct background_resources usage={.pages=network_worker_dma_pages()+vfs_data_owned_pages()};
-    const struct user_vm_space *spaces[SERVICE_SLOT_MAX];
-    unsigned space_count=0;
     uint32_t shared=0;
-    for (unsigned i=0;i<service_limit;++i) {
-        const struct supervised_service *s=services[i];
-        if (!s) { continue; }
+    for (const struct supervised_service *s=services;s;s=s->next) {
         const struct process *p=s->task;
         usage.cleanup_failed|=s->cleanup_failed;
         if (!p) { continue; }
-        if (p->vm.resident) { spaces[space_count++]=&p->vm; }
+        usage.pages+=user_vm_mark_owned(&p->vm,true);
         usage.pages+=PROCESS_CONTEXT_PAGES+2+p->tables.count;
         for (unsigned j=0;j<p->map_count;++j) {
             unsigned slot=shared_elf_slot(&p->maps[j]);
@@ -4729,20 +5093,25 @@ static struct background_resources background_usage(void)
             shared|=bit;
         }
         usage.handles+=kfile_owner_count(p->owner)+kfile_owner_count(numbered_owner(p->owner))+
+            local_socket_pending_files(p->owner)+
             kfile_owner_count(ipc_escrow(p))+kfile_owner_count(vm_file_owner(p->owner))+
             kfile_owner_count(vm_file_owner(numbered_owner(p->owner)));
     }
-    usage.pages+=user_vm_owned_pages(spaces,space_count);
+    for (const struct supervised_service *s=services;s;s=s->next) {
+        if (s->task) { (void)user_vm_mark_owned(&s->task->vm,false); }
+    }
     return usage;
 }
 static void save_report(unsigned slot,const struct process *p)
 {
-    struct process_report *report=&reports[slot];
+    if (slot>=PROCESS_LIMIT && !full_reports) { return; }
+    struct process_report *report=full_reports ? &full_reports[slot] : &reports[slot];
     *report=(struct process_report){.status=p->status,.code=p->code,.calls=p->calls,
         .dispatches=p->dispatches,.sleeps=p->sleeps,.wakes=p->wakes,.lines=p->lines,.execs=p->execs,
         .heap_live=p->heap.live,.heap_peak=p->heap.peak,.heap_allocations=p->heap.allocations,
         .heap_frees=p->heap.free_calls,.has_exception=p->has_exception,.fault=stop_info(p)};
     copy(report->path,p->path,length(p->path)+1);
+    if (full_reports && slot<PROCESS_LIMIT) { reports[slot]=*report; }
 }
 void process_info(void)
 {
@@ -4761,8 +5130,9 @@ void process_info(void)
     console_write(" left_exit=");console_u64((unsigned)pipe_left_code);console_write(" right_exit=");console_u64((unsigned)pipe_right_code);console_write("\n");
     console_write("FP/SIMD: boot_cpu_first_use=");console_u64(fp_traps);console_write(" saves=");console_u64(fp_saves);
     console_write(" loads=");console_u64(fp_loads);console_write(" (worker slices save per slice)\n");
-    for (unsigned i=0;i<total;++i) {
-        const struct process_report *p=&reports[i];if (p->status==UNUSED) { continue; }console_write("process=");console_u64(i);console_write(" path=");console_write(p->path);
+    unsigned rows=full_reports || total<PROCESS_LIMIT ? total : PROCESS_LIMIT;
+    for (unsigned i=0;i<rows;++i) {
+        const struct process_report *p=full_reports ? &full_reports[i] : &reports[i];if (p->status==UNUSED) { continue; }console_write("process=");console_u64(i);console_write(" path=");console_write(p->path);
         console_write(" state=");console_write(p->status==EXITED ? "exited" : p->status==FAULTED ? "faulted" : p->status==TIMED_OUT ? "timeout" : p->status==CANCELLED ? "cancelled" : p->status==OOM_KILLED ? "oom" : "not-run");
         console_write(" code=");console_u64((unsigned)p->code);console_write(" syscalls=");console_u64(p->calls);console_write(" dispatches=");console_u64(p->dispatches);
         console_write(" sleeps=");console_u64(p->sleeps);console_write(" wakes=");console_u64(p->wakes);
@@ -4798,9 +5168,9 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
 {
     const unsigned online=(worker_mask<<1)|1;
     runnable=(struct run_queue){.online=online};
-    for (unsigned slot=0,limit=scheduled_slots();slot<limit;++slot) {
-        struct process *p=task_at(slot);
-        if (live(p) && p->status==READY) { run_queue_push(&runnable,slot,p->last_cpu); }
+    for (unsigned i=0,limit=scheduled_slots();i<limit;++i) {
+        struct process *p=task_at(scheduled_slot(i));
+        if (live(p) && p->status==READY) { run_queue_push(&runnable,&p->ready_link,p->slot,p->last_cpu); }
     }
     unsigned peak=0,overlaps=0,measured_peak=0,worker_kinds=0,local_mask=0;
     uint64_t rounds=0,worker_syscalls=0,local_calls=0,local_brokered=0,hz=timer_frequency();
@@ -4831,8 +5201,10 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
             frames[count]=p->context;
             memory[count]=memory_snapshot(p);
             pressure[count]=pressure_snapshot(p);
-            const struct process *space=address_space(p);
-            slices[count]=(struct smp_user_slice){.frame=&frames[count],.ttbr0=process_ttbr0(p),.stack=p->sp,
+            struct process *space=address_space(p);
+            uint64_t ttbr0=process_ttbr0(p);
+            asid_pinned[space->asid]=true;
+            slices[count]=(struct smp_user_slice){.frame=&frames[count],.ttbr0=ttbr0,.stack=p->sp,
                 .thread_pointer=p->thread_pointer,.quantum=(hz*p->quantum_ticks+99)/100,.deadline=deadline,
                 .pid=process_pid(p),.caller_pid=process_pid(space),.counter_hz=hz,
                 .argc=space->args.count,.permissions=space->permissions,
@@ -4840,6 +5212,7 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
                 .memory=&memory[count],.pressure=&pressure[count],.process=p->thread_stack ? NULL : p};
             slots[count++]=slot;
         }
+        zero(asid_pinned,sizeof(asid_pinned));
         if (count) {
             if (boot_count) { current=slots[0]; }
             else { ++worker_only; }
@@ -4883,11 +5256,13 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
                     if (last>first && last-first>=hz/1000) { ++overlaps; }
                 }
             }
-            for (uint32_t ready=runnable.ready;ready;ready&=ready-1) {
-                struct process *p=task_at((unsigned)__builtin_ctz(ready));
-                uint64_t ticks=longest*100+p->ready_tick_remainder;
-                p->ready_ticks+=ticks/hz;
-                p->ready_tick_remainder=ticks%hz;
+            for (unsigned cpu=0;cpu<RUN_QUEUE_CPUS;++cpu) {
+                for (const struct run_link *link=runnable.cpu[cpu].head;link;link=link->next) {
+                    struct process *p=task_at(link->slot);
+                    uint64_t ticks=longest*100+p->ready_tick_remainder;
+                    p->ready_ticks+=ticks/hz;
+                    p->ready_tick_remainder=ticks%hz;
+                }
             }
             remote_dispatch=true;
             for (unsigned i=0;i<count;++i) {
@@ -4901,10 +5276,11 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
                 if (frames[i].vector==9) { ++preemptions; }
                 restore_user_registers(slices[i].stack,slices[i].thread_pointer);
                 (void)dispatch_exception(&frames[i],false,true);
+                if (poll_tables) { poll_observe_all(timer_ticks()); }
                 if (live(p)) {
                     p->context=frames[i];save_user_registers(p);
                     p->context.spsr=(p->context.spsr&0xf0000000ULL)|0x340;
-                    if (p->status==READY) { run_queue_push(&runnable,p->slot,p->last_cpu); }
+                    if (p->status==READY) { run_queue_push(&runnable,&p->ready_link,p->slot,p->last_cpu); }
                 }
             }
             remote_dispatch=false;
@@ -4912,7 +5288,13 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
             idle_wait(flags);
         }
     }
-    if (runnable.ready&((1u<<PROCESS_SLOT_MAX)-1)) { child_cleanup_failed=true; }
+    for (unsigned cpu=0;cpu<RUN_QUEUE_CPUS;++cpu) {
+        while (runnable.cpu[cpu].head) {
+            struct run_link *link=runnable.cpu[cpu].head;
+            if (link->slot<SERVICE_SLOT_BASE) { child_cleanup_failed=true; }
+            run_queue_remove(&runnable,link);
+        }
+    }
     runnable=(struct run_queue){0};
     console_write("Multicore EL0 workers=");console_u64(workers);
     console_write(" peak=");console_u64(peak);console_write(" rounds=");console_u64(rounds);
@@ -4937,9 +5319,11 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
     }
 }
 
-static int run(const char *const *paths,unsigned count,const struct app_args *args,bool terminal,unsigned seconds,bool multicore)
+static int run(const char *const *paths,unsigned count,unsigned repeat,const struct app_args *args,bool terminal,unsigned seconds,bool multicore)
 {
-    if (!paths || !count || count>foreground_limit || (terminal && count!=1) || running || !mmu_enabled() || !mmu_dma_compatible() || !irq_timer_running() || epoch>=(1ULL<<60)-2) {
+    uint64_t requested=(uint64_t)count+repeat-1;
+    if (!paths || !count || !repeat || requested>=SERVICE_SLOT_BASE || (foreground_limit && requested>foreground_limit) ||
+        (terminal && requested!=1) || running || !mmu_enabled() || !mmu_dma_compatible() || !irq_timer_running() || epoch>=(1ULL<<60)-2) {
         console_write("App run refused: require mmuinit, irqinit, timerstart and 1..");
         console_u64(foreground_limit);console_write(" valid paths.\n");return 2;
     }
@@ -4951,20 +5335,22 @@ static int run(const char *const *paths,unsigned count,const struct app_args *ar
     struct page_stats before=pages_stats();struct heap_stats heap=heap_get_stats();unsigned handles=kfile_count();
     struct background_resources original_background=background_usage();
     __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(kernel_root));
-    zero(reports,sizeof(reports));++epoch;total=count;current=0;switches=preemptions=yields=idles=0;last_clean=false;bool loaded=true,clean=true;
+    zero(reports,sizeof(reports));++epoch;total=0;current=0;switches=preemptions=yields=idles=0;last_clean=false;bool loaded=true,clean=true;
     children_spawned=children_reaped=0;child_last_code=0;child_cleanup_failed=false;
     zero(&channel,sizeof(channel));pipe_runs=pipe_completions=pipe_written=pipe_read=pipe_read_waits=pipe_write_waits=0;pipe_left_code=pipe_right_code=0;
     interactive=terminal;budget_seconds=seconds;
     input_clear();
-    for (unsigned i=0;i<count;++i) {
-        if (!paths[i]) { loaded=false;break; }
+    for (unsigned i=0;i<requested;++i) {
+        const char *path=paths[i<repeat ? 0 : i-repeat+1];
+        if (!path) { loaded=false;break; }
         struct process *p=allocate_task(i);
         if (!p) { console_write("App load failed: process allocation exhausted.\n");loaded=false;break; }
-        if (load(p,paths[i],filesystem_cwd(),args,NULL)) { loaded=false;break; }
+        total=i+1;
+        if (load(p,path,filesystem_cwd(),args,NULL)) { loaded=false;break; }
     }
     zero(process_io.elf,sizeof(process_io.elf));
     if (loaded) {
-        for (unsigned i=0;i<count;++i) { record_event(task_at(i),UOS_PROCESS_EVENT_START,0); }
+        for (struct process *p=tasks;p;p=p->next) { record_event(p,UOS_PROCESS_EVENT_START,0); }
         if (interactive && !budget_seconds) {
             console_write("Terminal assigned to EL0; shell stays open until exit.\n");
         } else if (interactive) {
@@ -4983,8 +5369,8 @@ static int run(const char *const *paths,unsigned count,const struct app_args *ar
             unsigned slots=scheduled_slots();
             const struct process *old=task_at(current);
             bool resume=checkpoint && live(old) && old->status==READY && old->slice_left;
-            unsigned next=resume ? current : next_ready(first ? 0 : current+1,0,slots);
-            if (next==slots) {
+            unsigned next=resume ? current : next_ready(first ? 0 : scheduled_ordinal(current)+1,0,slots);
+            if (next==NO_TASK) {
                 idle_wait(flags);continue;
             }
             if (!resume) { dispatch(next,checkpoint); }
@@ -4998,16 +5384,15 @@ static int run(const char *const *paths,unsigned count,const struct app_args *ar
     }
     input_clear();
     bool success=loaded;
-    for (unsigned i=0;i<total;++i) {
-        struct process *p=task_at(i);
-        if (!p) { continue; }
+    if (total>PROCESS_LIMIT) { full_reports=kcalloc(total,sizeof(*full_reports)); }
+    while (tasks) {
+        struct process *p=tasks;
+        unsigned i=p->slot;
         if (p->status!=UNUSED && (p->status!=EXITED || p->code)) { success=false; }
         if (!(loaded && p->status!=UNUSED ? reap_process(p) : release(p))) { clean=false; }
         if (p->status!=UNUSED) { save_report(i,p); }
         if (!free_task(i)) { clean=false; }
     }
-    if (!kfree(tasks)) { clean=false; }
-    tasks=NULL;task_capacity=0;
     struct page_stats after=pages_stats();struct heap_stats final=heap_get_stats();
     /* Charge heap, service, network and storage pages to their own lifetimes. All
      * foreground process pages and private descriptors must be released. */
@@ -5019,16 +5404,24 @@ static int run(const char *const *paths,unsigned count,const struct app_args *ar
         before.free_pages+before_heap+original_background.pages==after.free_pages+after_heap+final_background.pages &&
         handles+final_background.handles==kfile_count()+original_background.handles && heap_check() && mmu_dma_compatible();
     irq_restore(flags);process_info();
+    if (!kfree(full_reports)) { last_clean=false; }
+    full_reports=NULL;
     console_write(last_clean ? "App resources restored; monitor ready.\n" : "FAIL: application resource restoration.\n");
     if (vfs_data_failed()) { vfs_data_info();platform_storage_info(); }
     return !loaded ? 2 : success && last_clean ? 0 : 1;
 }
-int process_run(const char *const *paths,unsigned count) { return run(paths,count,NULL,false,PROCESS_BATCH_SECONDS,false); }
+int process_run(const char *const *paths,unsigned count) { return run(paths,count,1,NULL,false,PROCESS_BATCH_SECONDS,false); }
 int process_run_multi(const char *const *paths,unsigned count,unsigned seconds)
-{ return count>=2 && seconds && seconds<=PROCESS_MULTI_MAX_SECONDS ? run(paths,count,NULL,false,seconds,true) : 2; }
+{ return process_run_repeated(paths,count,1,seconds,true); }
+int process_run_repeated(const char *const *paths,unsigned count,unsigned repeat,unsigned seconds,bool multicore)
+{
+    if (multicore && (!seconds || seconds>PROCESS_MULTI_MAX_SECONDS ||
+        ((uint64_t)count+repeat<=2))) { return 2; }
+    return run(paths,count,repeat,NULL,false,seconds,multicore);
+}
 static int exec_args(const struct app_args *args,bool terminal,unsigned seconds)
 {
-    if (!args_valid(args)) { return 2; }const char *paths[]={args->bytes};return run(paths,1,args,terminal,seconds,false);
+    if (!args_valid(args)) { return 2; }const char *paths[]={args->bytes};return run(paths,1,1,args,terminal,seconds,false);
 }
 int process_exec(const struct app_args *args) { return exec_args(args,false,2); }
 int process_terminal(const struct app_args *args,unsigned seconds) { return seconds && seconds<=300 ? exec_args(args,true,seconds) : 2; }
@@ -5037,7 +5430,7 @@ static int shell(bool multicore)
     struct app_args args;
     if (!app_args_parse("/boot/SHELL.ELF",&args)) { return 2; }
     const char *paths[]={args.bytes};
-    return run(paths,1,&args,true,0,multicore);
+    return run(paths,1,1,&args,true,0,multicore);
 }
 int process_shell(void) { return shell(false); }
 int process_shell_multi(void) { return shell(true); }

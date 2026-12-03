@@ -48,9 +48,10 @@ hardware discovery, driver ownership and extra devices for physical tests.
 
 ## Process and service capacity
 
-The kernel allocates foreground process records and grows their directory as
-slots are used. Batch teardown releases the directory and saves the latest
-monitor report. Supervised service records are allocated when configured.
+The kernel keeps heap-backed foreground process and supervised service lists.
+Run queues and deadlines attach directly to task records. Batch teardown
+prints the available per-task reports and keeps the first eight for later
+monitor queries.
 `svc stop NAME` keeps the restart configuration and stop report.
 `svc forget NAME` releases a stopped service's record.
 
@@ -58,8 +59,10 @@ Use `proclimits` in the monitor to see the current limits. For example,
 `proclimits 24 8` admits up to 24 foreground processes and 8 supervised
 services for the current boot. Allocation still depends on available memory.
 Stop and forget services in higher slots before lowering the service limit.
-The ASID allocator permits a tag per admitted process and a spare tag for
-exec. `apprun -n COUNT ELF [more paths]` repeats the first ELF in a batch.
+Use a limit of zero to admit tasks as backing resources allow. ASIDs can
+be reassigned after a broadcast invalidation when the 8-bit tag space
+fills. Process admission can exceed the number of translation tags.
+`apprun -n COUNT ELF [more paths]` repeats the first ELF in a batch.
 
 `procbudget` shows the current charge, limit, peak, and refusal count for
 foreground applications and services. `procbudget FOREGROUND_PAGES

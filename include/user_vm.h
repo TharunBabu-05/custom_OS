@@ -1,6 +1,7 @@
 #ifndef OUROS_USER_VM_H
 #define OUROS_USER_VM_H
 #include "user_mmu.h"
+#include "futex_queue.h"
 
 #define USER_MMAP_BASE (USER_VA_BASE+(1ULL<<30))
 #define USER_MMAP_SIZE (1ULL<<30)
@@ -17,7 +18,6 @@ struct user_vm_space {
 bool user_vm_install(const struct user_vm_space *,uint64_t root[512]);
 bool user_vm_access(const struct user_vm_space *,uint64_t address,bool write);
 bool user_vm_lookup(const struct user_vm_space *,uint64_t address,struct user_translation *);
-struct shared_word { const void *object;uint64_t offset; };
 bool user_vm_shared_word(const struct user_vm_space *,uint64_t address,bool write,
                          struct shared_word *);
 bool user_vm_private_word(const struct user_vm_space *,uint64_t address,bool write);
@@ -40,6 +40,8 @@ bool user_vm_restrict(struct user_vm_space *,uint8_t asid);
 bool user_vm_clone(struct user_vm_space *,uint64_t *root,const struct user_vm_space *source);
 void user_vm_cow_parent(struct user_vm_space *,uint8_t asid);
 unsigned user_vm_owned_pages(const struct user_vm_space *const *,unsigned count);
+/* Mark every space in the accounting group, then clear the marks. */
+unsigned user_vm_mark_owned(const struct user_vm_space *,bool mark);
 
 static inline bool user_mmap_address(uint64_t va) { return va>=USER_MMAP_BASE && va-USER_MMAP_BASE<USER_MMAP_SIZE; }
 #endif

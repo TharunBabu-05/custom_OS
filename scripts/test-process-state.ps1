@@ -17,6 +17,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Run queue test compilation failed' }
     & ./build/app-tests/test-run-queue.exe
     if ($LASTEXITCODE -ne 0) { throw 'Run queue tests failed' }
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/futex_queue_host.c kernel/scheduler/futex_queue.c -o build/app-tests/test-futex-queue.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Futex queue test compilation failed' }
+    & ./build/app-tests/test-futex-queue.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Futex queue tests failed' }
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/local_socket_host.c network/local_socket.c -o build/app-tests/test-local-socket.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Local socket test compilation failed' }
+    & ./build/app-tests/test-local-socket.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Local socket tests failed' }
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/page_budget_host.c kernel/process/page_budget.c -o build/app-tests/test-page-budget.exe
     if ($LASTEXITCODE -ne 0) { throw 'Page budget test compilation failed' }
     & ./build/app-tests/test-page-budget.exe

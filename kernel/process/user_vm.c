@@ -589,23 +589,23 @@ void user_vm_cow_parent(struct user_vm_space *vm,uint8_t asid)
     }
 }
 
+unsigned user_vm_mark_owned(const struct user_vm_space *space,bool mark)
+{
+    unsigned pages=mark ? space->table_pages : 0;
+    for (const struct user_vm_leaf *leaf=space->leaves;leaf;leaf=leaf->next) {
+        for (unsigned i=0;i<LEAF_PAGES;++i) {
+            struct vm_page *page=leaf->pages[i];
+            if (!page) { continue; }
+            if (mark && !page->counted) { ++pages; }
+            page->counted=mark;
+        }
+    }
+    return pages;
+}
 unsigned user_vm_owned_pages(const struct user_vm_space *const *spaces,unsigned count)
 {
     unsigned pages=0;
-    /* Count aliases only once for resource snapshots. The boot CPU owns
-     * this metadata, so a second pass can clear the temporary marks. */
-    for (unsigned pass=0;pass<2;++pass) {
-        for (unsigned s=0;s<count;++s) {
-            if (!pass) { pages+=spaces[s]->table_pages; }
-            for (const struct user_vm_leaf *leaf=spaces[s]->leaves;leaf;leaf=leaf->next) {
-                for (unsigned i=0;i<LEAF_PAGES;++i) {
-                    struct vm_page *page=leaf->pages[i];
-                    if (!page) { continue; }
-                    if (!pass && !page->counted) { ++pages; }
-                    page->counted=!pass;
-                }
-            }
-        }
-    }
+    for (unsigned i=0;i<count;++i) { pages+=user_vm_mark_owned(spaces[i],true); }
+    for (unsigned i=0;i<count;++i) { (void)user_vm_mark_owned(spaces[i],false); }
     return pages;
 }

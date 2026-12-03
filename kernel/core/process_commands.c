@@ -5,6 +5,7 @@
 #include "package.h"
 #include "vfs.h"
 #include "console.h"
+#include "heap.h"
 #include "user_abi.h"
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
 static void space(const char **p) { while (**p==' ') { ++*p; } }
@@ -97,13 +98,13 @@ static void capacity_command(const char *arguments)
     unsigned foreground,services;
     space(&p);
     if (*p) {
-        char fg[4],svc[4];
+        char fg[11],svc[11];
         if (word(&p,fg,sizeof(fg))!=1 || word(&p,svc,sizeof(svc))!=1 ||
-            !app_args_uint(fg,PROCESS_SLOT_MAX,&foreground) || !app_args_uint(svc,SERVICE_SLOT_MAX,&services)) {
+            !app_args_uint(fg,UINT32_MAX,&foreground) || !app_args_uint(svc,UINT32_MAX,&services)) {
             goto usage;
         }
         space(&p);
-        if (*p || !foreground || !services) { goto usage; }
+        if (*p) { goto usage; }
         if (!process_set_capacity(foreground,services)) {
             console_write("Process capacity change refused. Stop and forget services above the new limit.\n");
             return;
@@ -112,11 +113,10 @@ static void capacity_command(const char *arguments)
     process_capacity(&foreground,&services);
     console_write("Process capacity: foreground=");console_u64(foreground);
     console_write(" services=");console_u64(services);
-    console_write(" maximum=");console_u64(PROCESS_SLOT_MAX);
-    console_write("/");console_u64(SERVICE_SLOT_MAX);console_write("\n");
+    console_write(" (0 uses available resources)\n");
     return;
 usage:
-    console_write("Usage: proclimits [FOREGROUND SERVICES]\n");
+    console_write("Usage: proclimits [FOREGROUND SERVICES] (0 uses available resources)\n");
 }
 static void page_budget_command(const char *p)
 {
@@ -227,26 +227,36 @@ term_usage:console_write("Usage: appterm <1..300 seconds> <ELF> [arguments]\n");
         char number[3];
         if (word(&p,number,sizeof(number))!=1 || !app_args_uint(number,PROCESS_MULTI_MAX_SECONDS,&seconds) || !seconds) { goto usage; }
     }
-    unsigned limit,service_slots;
-    process_capacity(&limit,&service_slots);
     unsigned repeat=1;
     if (take_option(&p,'n')) {
-        char number[4];
-        if (word(&p,number,sizeof(number))!=1 || !app_args_uint(number,limit,&repeat) || !repeat) { goto usage; }
+        char number[11];
+        if (word(&p,number,sizeof(number))!=1 || !app_args_uint(number,UINT32_MAX,&repeat) || !repeat) { goto usage; }
     }
-    char paths[PROCESS_SLOT_MAX][RAMFS_PATH_MAX];const char *arguments[PROCESS_SLOT_MAX];unsigned count=0;
-    for (;;) {
-        space(&p);if (!*p) { break; }if (count==limit) { goto usage; }
-        char requested[RAMFS_PATH_MAX];if (word(&p,requested,sizeof(requested))!=1) { goto usage; }
-        bool directory;enum fs_result r=vfs_resolve(filesystem_cwd(),requested,paths[count],&directory);
-        if (r!=FS_OK || directory) { failure(r==FS_OK ? FS_IS_DIR : r);return true; }
-        const char *path=paths[count];
-        for (unsigned i=0;i<repeat;++i) { arguments[count++]=path; }
-        repeat=1;
+    unsigned count=0;
+    char requested[RAMFS_PATH_MAX];
+    const char *scan=p;
+    int found;
+    while ((found=word(&scan,requested,sizeof(requested)))>0) { ++count; }
+    unsigned limit,service_slots;
+    process_capacity(&limit,&service_slots);
+    if (found<0 || !count || (limit && (uint64_t)count+repeat-1>limit) ||
+        (multi && (uint64_t)count+repeat<=2)) { goto usage; }
+    const char **arguments=kcalloc(count,sizeof(*arguments));
+    char (*paths)[RAMFS_PATH_MAX]=kcalloc(count,sizeof(*paths));
+    if (!arguments || !paths) { console_write("App path allocation exhausted.\n"); }
+    else {
+        unsigned i=0;
+        for (;i<count;++i) {
+            (void)word(&p,requested,sizeof(requested));
+            bool directory;
+            enum fs_result r=vfs_resolve(filesystem_cwd(),requested,paths[i],&directory);
+            if (r!=FS_OK || directory) { failure(r==FS_OK ? FS_IS_DIR : r);break; }
+            arguments[i]=paths[i];
+        }
+        if (i==count) { (void)process_run_repeated(arguments,count,repeat,seconds,multi); }
     }
-    if (!count || (multi && count<2)) { goto usage; }
-    if (multi) { (void)process_run_multi(arguments,count,seconds); }
-    else { (void)process_run(arguments,count); }
+    (void)kfree(paths);
+    (void)kfree(arguments);
     return true;
 usage:
     console_write(multi ? "Usage: appmulti [-t 1..30] [-n COUNT] ELF [more paths]\n" :

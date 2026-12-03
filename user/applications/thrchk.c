@@ -1,4 +1,5 @@
 #include "user.h"
+#include "uos_mutex.h"
 
 enum { PAGE=4096, RW=UOS_READ|UOS_WRITE, ANON=UOS_MAP_PRIVATE|UOS_MAP_ANON };
 static volatile uint32_t global=7;
@@ -69,6 +70,44 @@ static int revoked(void *arg)
 {
     return uos_word_wait(arg,0,3000)==UOS_EFAULT ? 23 : 94;
 }
+struct files { unsigned file,timer,opened; };
+static int descriptor_worker(void *argument)
+{
+    struct files *files=argument;
+    struct uos_poll_fd event={.fd=(int32_t)files->timer,.events=UOS_EVENT_READ,.flags=UOS_POLL_EDGE};
+    uint64_t expiries=0;
+    char byte;
+    if (uos_poll(&event,1,4000)!=1 || event.revents!=UOS_EVENT_READ ||
+        uos_nfd_read(files->timer,&expiries,sizeof(expiries))!=(int64_t)sizeof(expiries) ||
+        expiries!=1 || uos_nfd_close(files->timer) ||
+        uos_nfd_read(files->file,&byte,1)!=1 || byte!='A') { return 95; }
+    int64_t fd=uos_nfd_open("/boot/HELLO.ELF",UOS_READ);
+    if (fd<0) { return 96; }
+    files->opened=(unsigned)fd;
+    return 19;
+}
+
+static int descriptors(void)
+{
+    static const char path[]="/tmp/clone-table";
+    int64_t file=uos_nfd_open(path,RW|UOS_CREATE|UOS_EXCL);
+    CHECK(file>=0 && uos_nfd_write((unsigned)file,"AB",2)==2 &&
+          !uos_nfd_seek((unsigned)file,0,UOS_SEEK_SET));
+    int64_t timer=uos_nfd_timer_open();
+    CHECK(timer>=0 && !uos_nfd_timer_arm_us((unsigned)timer,50000,0));
+    struct files files={.file=(unsigned)file,.timer=(unsigned)timer};
+    CHECK(uos_call(UOS_SYS_CLONE,(uintptr_t)descriptor_worker,(uintptr_t)&files,0,
+                   (uintptr_t)uos_thread_return,UOS_CLONE_VM,0)==UOS_ERROR);
+    int64_t tid=uos_clone(descriptor_worker,&files,0);
+    CHECK(tid>0 && uos_thread_join((uint64_t)tid)==19);
+    char byte;
+    CHECK(uos_nfd_read(files.file,&byte,1)==1 && byte=='B');
+    /* Closing the timer made its slot available for the worker's file. */
+    CHECK(files.opened==files.timer && uos_nfd_read(files.opened,&byte,1)==1 && byte==0x7f);
+    CHECK(!uos_nfd_close(files.opened) && !uos_nfd_close(files.file) && !uos_remove(path,0));
+    uos_puts("PASS: clone shares descriptor allocation, close, file offsets and readiness.\n");
+    return 0;
+}
 
 static bool blocked(uint64_t tid)
 {
@@ -89,10 +128,45 @@ static bool blocked(uint64_t tid)
     }
     return false;
 }
+struct mutex_data { struct uos_mutex lock;uint32_t count; };
+static int acquire(void *argument)
+{
+    struct mutex_data *data=argument;
+    if (uos_mutex_lock(&data->lock)) { return 97; }
+    uint32_t next=data->count+1;
+    if (uos_sleep_ms(10)) { return 98; }
+    data->count=next;
+    return uos_mutex_unlock(&data->lock) ? 99 : 0;
+}
+
+static int mutexes(void)
+{
+    int64_t address=uos_alloc_pages(1);
+    CHECK(address>0);
+    struct mutex_data *data=(void *)(uintptr_t)address;
+    CHECK(!uos_mutex_lock(&data->lock));
+    int64_t first=uos_clone(acquire,data,0),second=uos_clone(acquire,data,0);
+    CHECK(first>0 && second>0 && blocked((uint64_t)first) && blocked((uint64_t)second));
+    CHECK(!data->count);
+    data->count=40;
+    CHECK(!uos_mutex_unlock(&data->lock));
+    CHECK(!uos_thread_join((uint64_t)first) && !uos_thread_join((uint64_t)second) && data->count==42);
+    int64_t last=uos_clone(revoked,&data->lock.word,0);
+    CHECK(last>0 && blocked((uint64_t)last));
+    CHECK(!uos_free_pages(data) && uos_thread_join((uint64_t)last)==23);
+    uos_puts("PASS: contended mutex sleeps and wakes, excludes peers, and handles heap release.\n");
+    return 0;
+}
+
 
 int app_main(void)
 {
     CHECK(thread_pointer()==0 && uos_gettid()==uos_getpid());
+    char mode[16];
+    if (uos_argc()>1 && uos_arg(1,mode,sizeof(mode))>0) {
+        if (mode[0]=='d') { return descriptors(); }
+        if (mode[0]=='m') { return mutexes(); }
+    }
     int64_t map=uos_mmap(0,PAGE,RW,ANON,0,0);
     CHECK(map>0);
     struct worker *data=(void *)(uintptr_t)map;

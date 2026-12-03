@@ -29,6 +29,34 @@ On the Pi, `UDPCHK.ELF` matched the reply twice over the direct cable.
 Windows confirmed the nine-byte reply and the Pi exited with code zero.
 [Phase 51 wired UDP capture](../proofs/pi5-socket-readiness-udp-2026-11-26.txt)
 
+## Local sockets and mixed descriptor waits
+
+`uos_socket(UOS_AF_UNIX, type, flags)` creates a numbered local socket.
+Bind a name in the local socket namespace. For streams, use `uos_listen`,
+`uos_connect` and `uos_accept`. A listener queues up to eight connections.
+For datagrams, use `uos_connect` to select a default destination or supply
+the destination in `uos_sendmsg`. A receive reports the sender's bound name
+and `UOS_MSG_TRUNC` when the supplied buffer is shorter than the datagram.
+Both types report receive readiness and backpressure using numbered events.
+
+`uos_sendmsg` can attach one open file descriptor. Set `fd` to `-1` for a
+message without a descriptor. A sender can reduce the file's rights. The
+receiver gets a close-on-exec descriptor through `uos_recvmsg`. An ordinary
+numbered read consumes the data and discards the attachment. Socket names live
+in the kernel namespace, and ancillary transfer currently covers open files.
+
+`uos_poll` waits on an array of `struct uos_poll_fd` entries. The array can
+mix files, pipes, TCP or UDP sockets, local sockets, timers, numbered IPC
+endpoints and terminal descriptors. Enter zero for `flags` to get current
+level readiness. For `UOS_POLL_EDGE`, start with `cursor` zero and keep the
+returned cursor in each row across calls. The kernel records new readiness
+at syscall and scheduler boundaries. Another thread can consume the data
+before an edge becomes visible to a waiter, so operations may return
+`UOS_EAGAIN`. Reset the cursor when changing a row's descriptor or interests.
+Negative descriptors are ignored. Closed descriptors return `UOS_EVENT_ERROR`.
+The older `uos_event_wait` API still handles legacy handles, child exits,
+signals and mailboxes.
+
 ## Pi 5 acceptance
 
 Power off the Pi and connect its boot pendrive. Run from the project

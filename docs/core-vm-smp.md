@@ -418,8 +418,13 @@ threads before the process slot is reused. Process and thread IDs occupy
 the same namespace and use their own wait calls.
 
 Workers can yield, sleep, read scalar process information, and wait or
-wake on [shared words](user-memory.md#shared-word-waits). The leader
-manages descriptors, terminal access and VM operations. Stack ranges
+wake on [shared words](user-memory.md#shared-word-waits). The group shares
+its numbered descriptor table and file offsets. A worker can open or
+close entries through the numbered API and block on descriptor readiness
+with its own wait state. Timed legacy channel calls and terminal control
+remain leader operations. The leader manages VM operations. Stack ranges
 stay reserved through join. Fork and exec require joining all threads.
+The `uos_clone` runtime wrapper selects the shared address space,
+descriptor table and thread group explicitly.
 The `Threads` QEMU suite exercises shared mappings, thread identities,
 FP/SIMD contexts, stack guards, joined faults and owner teardown.

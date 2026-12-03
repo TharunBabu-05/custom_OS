@@ -11,20 +11,28 @@ static void check_queue(const struct deadline_queue *queue,const struct deadline
     for (unsigned i=0;i<SLOTS;++i) {
         const struct deadline_entry *entry=&nodes[i];
         if (entry->queue!=queue) { continue; }
-        assert(entry->position<queue->count && queue->items[entry->position]==entry);
         ++count;
         if (!first || entry->at<first->at || (entry->at==first->at && entry->order<first->order)) {
             first=entry;
         }
     }
     assert(queue->count==count && deadline_first(queue)==first);
+    const struct deadline_entry *previous=NULL;
+    unsigned linked=0;
+    for (const struct deadline_entry *entry=queue->first;entry;entry=entry->next) {
+        assert(entry->queue==queue && entry->previous==previous);
+        assert(!previous || previous->at<entry->at ||
+               (previous->at==entry->at && previous->order<=entry->order));
+        previous=entry;
+        ++linked;
+    }
+    assert(linked==count && previous==queue->last);
 }
 
 int main(void)
 {
     struct deadline_entry nodes[SLOTS]={0};
-    struct deadline_entry *foreground[SLOTS]={0},*services[2]={0};
-    struct deadline_queue a={.items=foreground,.capacity=SLOTS},b={.items=services,.capacity=2};
+    struct deadline_queue a={0},b={.capacity=2};
     assert(!deadline_first(&a) && !deadline_first(&b));
     for (unsigned i=SLOTS;i>0;--i) { assert(deadline_insert(&a,&nodes[i-1],100,i)); }
     assert(!deadline_insert(&b,&nodes[0],1,0));
@@ -49,7 +57,7 @@ int main(void)
         deadline_remove(&nodes[slot]);
         if (random&128) {
             struct deadline_queue *queue=random&256 ? &a : &b;
-            bool room=queue->count<queue->capacity;
+            bool room=!queue->capacity || queue->count<queue->capacity;
             assert(deadline_insert(queue,&nodes[slot],(random>>16)%64,slot)==room);
         }
         check_queue(&a,nodes);

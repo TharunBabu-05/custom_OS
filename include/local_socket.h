@@ -1,0 +1,29 @@
+#ifndef OUROS_LOCAL_SOCKET_H
+#define OUROS_LOCAL_SOCKET_H
+#include "user_abi.h"
+#include <stdbool.h>
+
+#define LOCAL_FILE_ESCROW (UINT64_MAX-8)
+struct local_packet {
+    const unsigned char *data;
+    const char *name;
+    uint64_t file;
+    unsigned bytes,rights;
+    bool datagram;
+};
+
+/* Only the boot CPU modifies endpoints. Tokens are validated by the
+ * caller's numbered descriptor table before reaching this layer. */
+int64_t local_socket_open(uint64_t owner,unsigned type);
+void local_socket_close(uint64_t token);
+int64_t local_socket_bind(uint64_t token,const char *name);
+int64_t local_socket_listen(uint64_t token,unsigned backlog);
+int64_t local_socket_connect(uint64_t token,const char *name);
+int64_t local_socket_accept(uint64_t token);
+int64_t local_socket_send(uint64_t token,const struct local_packet *);
+/* One queued message or stream segment, zero on EOF, negative on error. */
+int64_t local_socket_peek(uint64_t token,struct local_packet *);
+void local_socket_consume(uint64_t token,unsigned bytes,bool keep_file);
+unsigned local_socket_ready(uint64_t token);
+unsigned local_socket_pending_files(uint64_t owner);
+#endif

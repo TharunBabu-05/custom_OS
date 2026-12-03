@@ -48,6 +48,11 @@ static inline int64_t uos_thread_create(int (*entry)(void *),void *argument,uint
     return uos_call4(UOS_SYS_THREAD_CREATE,(uintptr_t)entry,(uintptr_t)argument,thread_pointer,
                      (uintptr_t)uos_thread_return);
 }
+static inline int64_t uos_clone(int (*entry)(void *),void *argument,uintptr_t thread_pointer)
+{
+    return uos_call(UOS_SYS_CLONE,(uintptr_t)entry,(uintptr_t)argument,thread_pointer,
+                    (uintptr_t)uos_thread_return,UOS_CLONE_VM|UOS_CLONE_FILES|UOS_CLONE_THREAD,0);
+}
 static inline int64_t uos_thread_join(uint64_t tid) { return uos_call2(UOS_SYS_THREAD_JOIN,tid,0); }
 static inline int64_t uos_gettid(void) { return uos_call2(UOS_SYS_GETTID,0,0); }
 static inline int64_t uos_system_stats(struct uos_system_stats *out)
@@ -126,6 +131,20 @@ static inline int64_t uos_nfd_channel_send(unsigned fd,const struct uos_message 
 { return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_CHANNEL_SEND,fd,(uintptr_t)message,ms); }
 static inline int64_t uos_nfd_channel_recv(unsigned fd,struct uos_message *message,uint64_t ms)
 { return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_CHANNEL_RECV,fd,(uintptr_t)message,ms); }
+static inline int64_t uos_socket(unsigned family,unsigned type,unsigned flags)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SOCKET,family,type,flags); }
+static inline int64_t uos_bind(unsigned fd,const char *name)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_BIND,fd,(uintptr_t)name,uos_length(name)); }
+static inline int64_t uos_listen(unsigned fd,unsigned backlog)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_LISTEN,fd,backlog,0); }
+static inline int64_t uos_connect(unsigned fd,const char *name)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_CONNECT,fd,(uintptr_t)name,uos_length(name)); }
+static inline int64_t uos_accept(unsigned fd)
+{ return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_ACCEPT,fd); }
+static inline int64_t uos_sendmsg(unsigned fd,const struct uos_local_message *msg)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SENDMSG,fd,(uintptr_t)msg,0); }
+static inline int64_t uos_recvmsg(unsigned fd,struct uos_local_message *msg)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_RECVMSG,fd,(uintptr_t)msg,0); }
 static inline int64_t uos_argc(void) { return uos_call2(UOS_SYS_ARGC,0,0); }
 static inline int64_t uos_arg(unsigned i,char *p,size_t n) { return uos_call4(UOS_SYS_ARG,i,(uintptr_t)p,n,0); }
 static inline int64_t uos_getcwd(char *p,size_t n) { return uos_call2(UOS_SYS_GETCWD,(uintptr_t)p,n); }
@@ -168,6 +187,8 @@ static inline int64_t uos_channel_recv(uint64_t token,struct uos_message *messag
  * Returned readiness is a snapshot. Read, write or accept separately. */
 static inline int64_t uos_event_wait(struct uos_event *entries,unsigned count,unsigned wait_ms)
 { return uos_call4(UOS_SYS_EVENT_WAIT,(uintptr_t)entries,count,wait_ms,0); }
+static inline int64_t uos_poll(struct uos_poll_fd *entries,size_t count,unsigned wait_ms)
+{ return uos_call4(UOS_SYS_EVENT_WAIT,(uintptr_t)entries,count,wait_ms,UOS_EVENT_POLL); }
 /* Wait for one socket and return its event flags, zero on timeout, or an error.
  * The socket operation still supplies the detailed transport result. */
 static inline int64_t uos_socket_wait(unsigned source,uint64_t handle,unsigned events,unsigned wait_ms)
@@ -204,10 +225,14 @@ static inline int64_t uos_signal_send(uint64_t child,unsigned signal)
 static inline int64_t uos_signal_wait(unsigned wait_ms)
 { return uos_call2(UOS_SYS_SIGNAL_WAIT,wait_ms,0); }
 /* Wait on an aligned 32-bit shared word, or wake up to count of its waiters. */
+static inline int64_t uos_futex_wait(const volatile uint32_t *word,uint32_t expected,unsigned timeout_ms)
+{ return uos_call4(UOS_SYS_FUTEX_WAIT,(uintptr_t)word,expected,timeout_ms,0); }
+static inline int64_t uos_futex_wake(volatile uint32_t *word,unsigned count)
+{ return uos_call2(UOS_SYS_FUTEX_WAKE,(uintptr_t)word,count); }
 static inline int64_t uos_word_wait(const volatile uint32_t *word,uint32_t expected,unsigned timeout_ms)
-{ return uos_call4(UOS_SYS_WORD_WAIT,(uintptr_t)word,expected,timeout_ms,0); }
+{ return uos_futex_wait(word,expected,timeout_ms); }
 static inline int64_t uos_word_wake(volatile uint32_t *word,unsigned count)
-{ return uos_call2(UOS_SYS_WORD_WAKE,(uintptr_t)word,count); }
+{ return uos_futex_wake(word,count); }
 static inline int64_t uos_child_fault(uint64_t child,struct uos_fault_info *out)
 { return uos_call2(UOS_SYS_CHILD_FAULT,child,(uintptr_t)out); }
 /* Query self with PID zero, or query a direct child until it is collected. */

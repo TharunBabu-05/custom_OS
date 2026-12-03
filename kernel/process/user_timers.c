@@ -11,8 +11,7 @@ struct timer_slot {
     bool notify;
 };
 static struct timer_slot timers[UOS_TIMER_MAX];
-static struct deadline_entry *timer_deadlines[UOS_TIMER_MAX];
-static struct deadline_queue deadlines={.items=timer_deadlines,.capacity=UOS_TIMER_MAX};
+static struct deadline_queue deadlines={.capacity=UOS_TIMER_MAX};
 static uint64_t sequence,notify_pending;
 
 static void disarm(struct timer_slot *slot)

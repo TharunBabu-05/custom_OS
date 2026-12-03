@@ -251,8 +251,8 @@ static int cancellation_checks(void)
 }
 static bool fd_ready(unsigned fd,unsigned interest,unsigned expected,unsigned ms)
 {
-    struct uos_event event={.object=fd,.source=UOS_EVENT_FD,.events=interest};
-    return uos_event_wait(&event,1,ms)==(expected!=0) && event.revents==expected;
+    struct uos_poll_fd event={.fd=(int32_t)fd,.events=interest};
+    return uos_poll(&event,1,ms)==(expected!=0) && event.revents==expected;
 }
 static int numbered_client(uint64_t parent)
 {

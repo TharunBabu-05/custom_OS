@@ -5,8 +5,8 @@ static const char scratch[]="/tmp/fd-numbered";
 
 static bool ready(unsigned fd,unsigned interests,unsigned expected,unsigned ms)
 {
-    struct uos_event event={.object=fd,.source=UOS_EVENT_FD,.events=(uint16_t)interests};
-    return uos_event_wait(&event,1,ms)==(expected!=0) && event.revents==expected;
+    struct uos_poll_fd event={.fd=(int32_t)fd,.events=(uint16_t)interests};
+    return uos_poll(&event,1,ms)==(expected!=0) && event.revents==expected;
 }
 static int files(void)
 {
@@ -69,8 +69,8 @@ static int consume(void)
     unsigned total=0;
     char bytes[333];
     for (;;) {
-        struct uos_event event={.object=4,.source=UOS_EVENT_FD,.events=UOS_EVENT_READ};
-        if (uos_event_wait(&event,1,1000)!=1 || !(event.revents&UOS_EVENT_READ)) { return 17; }
+        struct uos_poll_fd event={.fd=4,.events=UOS_EVENT_READ};
+        if (uos_poll(&event,1,1000)!=1 || !(event.revents&UOS_EVENT_READ)) { return 17; }
         int64_t n=uos_nfd_read(4,bytes,sizeof(bytes));
         if (!n) {
             if (!(event.revents&UOS_EVENT_HANGUP)) { return 18; }
@@ -130,11 +130,11 @@ static int udp(void)
         uos_nfd_dup2(3,4,0)!=4 || uos_nfd_close(3) ||
         uos_nfd_udp_open(&peer)!=UOS_EBUSY || uos_nfd_timer_open()!=3 ||
         uos_nfd_timer_arm_us(3,1500000,0)) { return 31; }
-    struct uos_event events[]={
-        {.object=4,.source=UOS_EVENT_FD,.events=UOS_EVENT_READ},
-        {.object=3,.source=UOS_EVENT_FD,.events=UOS_EVENT_READ}
+    struct uos_poll_fd events[]={
+        {.fd=4,.events=UOS_EVENT_READ},
+        {.fd=3,.events=UOS_EVENT_READ}
     };
-    if (uos_nfd_write(4,"hello",5)!=5 || uos_event_wait(events,2,2000)!=1 ||
+    if (uos_nfd_write(4,"hello",5)!=5 || uos_poll(events,2,2000)!=1 ||
         events[0].revents!=UOS_EVENT_READ || events[1].revents || uos_nfd_read(4,data,sizeof(data))!=5 ||
         data[0]!='h' || data[4]!='o' || uos_nfd_close(4) || uos_nfd_udp_open(&peer)!=4) { return 32; }
     if (uos_policy_restrict(UOS_POLICY_ALL&~UOS_ALLOW_NETWORK) ||

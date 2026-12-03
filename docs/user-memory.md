@@ -419,6 +419,10 @@ it leaves the original mappings in place. Release the reserved run with
 
 ## Shared word waits
 
+`uos_futex_wait` and `uos_futex_wake` are the runtime names for the
+same ABI as `uos_word_wait` and `uos_word_wake`. The kernel queues
+waiters in arrival order under the word's backing identity and offset.
+
 `uos_word_wait(word, expected, timeout_ms)` compares an aligned 32-bit
 word and sleeps when it matches. The compare and enqueue are serialized
 with wake and revocation. A changed value returns `UOS_EAGAIN`. A matching
@@ -438,10 +442,15 @@ file-backed `UOS_MAP_SHARED` mappings. Waiting requires a readable
 mapping and waking requires a writable mapping. File aliases match by
 file object and byte offset, so they can use different virtual addresses.
 The word must fit within the file's data. A process with joinable threads
-can also use its private `mmap` ranges for word waits within the group.
+can also wait on private writable mappings and read-only data within its
+address space. Private wait keys use the address space and virtual address.
 Removing read access or unmapping a range wakes affected waiters with
 `UOS_EFAULT`. Inaccessible and misaligned words return the same error.
 
 `ps` reports blocked callers as `word-wait`. Cancellation and process
 exit remove their deadlines. `WORDCHK.ELF` checks alias matching, wake
 limits, timeouts, signals, revocation and cleanup.
+
+`uos_mutex.h` provides a mutex that acquires an uncontended lock in EL0
+and parks contending threads with futex waits. Use storage that supports
+atomic read-modify-write, such as an EL0 heap page under `wb-user`.

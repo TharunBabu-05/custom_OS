@@ -39,9 +39,12 @@ enum uos_syscall {
     UOS_SYS_TIME_US=104,UOS_SYS_SLEEP_US=105,UOS_SYS_READLINE_EDIT=106,UOS_SYS_VM_BOOT_FILE=107,
     UOS_SYS_READKEY=108,UOS_SYS_TERMINAL=109,UOS_SYS_NUMBERED_FD=110,UOS_SYS_FORK=111,
     UOS_SYS_MMAP=112,UOS_SYS_MUNMAP=113,UOS_SYS_MPROTECT=114,UOS_SYS_MSYNC=115,
-    UOS_SYS_WORD_WAIT=116,UOS_SYS_WORD_WAKE=117,
-    UOS_SYS_THREAD_CREATE=118,UOS_SYS_THREAD_JOIN=119,UOS_SYS_GETTID=120
+    UOS_SYS_FUTEX_WAIT=116,UOS_SYS_FUTEX_WAKE=117,
+    UOS_SYS_THREAD_CREATE=118,UOS_SYS_THREAD_JOIN=119,UOS_SYS_GETTID=120,
+    UOS_SYS_CLONE=121
 };
+#define UOS_SYS_WORD_WAIT UOS_SYS_FUTEX_WAIT
+#define UOS_SYS_WORD_WAKE UOS_SYS_FUTEX_WAKE
 enum { UOS_KEY_UP=128,UOS_KEY_DOWN,UOS_KEY_RIGHT,UOS_KEY_LEFT,UOS_KEY_HOME,UOS_KEY_END,UOS_KEY_DELETE };
 enum { UOS_KEY_TIMEOUT_MAX_MS=30000 };
 enum { UOS_TERMINAL_INFO=0,UOS_TERMINAL_CLEAR=1 };
@@ -116,6 +119,7 @@ enum uos_process_state {
     UOS_PROCESS_WORD_WAIT,UOS_PROCESS_THREAD_JOIN
 };
 enum { UOS_THREADS_MAX=3,UOS_THREAD_STACK_PAGES=4 };
+enum { UOS_CLONE_VM=1,UOS_CLONE_FILES=2,UOS_CLONE_THREAD=4 };
 struct uos_process_entry {
     uint64_t pid,parent_pid,syscalls,dispatches,heap_pages;
     uint32_t state,flags;int32_t exit_code;uint32_t reserved;
@@ -194,6 +198,17 @@ enum {
  * Mailbox object zero watches any direct message. Signal uses zero. */
 struct uos_event { uint64_t object;uint32_t source;uint16_t events,revents; };
 _Static_assert(sizeof(struct uos_event)==16,"event wait ABI size");
+/* Pass UOS_EVENT_POLL as argument four to UOS_SYS_EVENT_WAIT. The same
+ * readiness bits apply. Negative descriptors are ignored. Start edge
+ * subscriptions with cursor zero, then keep the returned cursor per row. */
+enum { UOS_EVENT_POLL=0x504f4c4c,UOS_POLL_EDGE=1 };
+struct uos_poll_fd {
+    int32_t fd;
+    uint16_t events,revents;
+    uint32_t flags,reserved;
+    uint64_t cursor;
+};
+_Static_assert(sizeof(struct uos_poll_fd)==24,"poll descriptor ABI size");
 enum { UOS_NET_STATS_VERSION=1,UOS_SOCKET_INFO_VERSION=1 };
 /* Session counters reset on a successful start and remain readable after
  * shutdown. Address and slot counts describe the current state. */
@@ -300,8 +315,23 @@ enum uos_numbered_fd_op {
     UOS_NFD_UDP_OPEN,UOS_NFD_TCP_OPEN,UOS_NFD_TCP_LISTEN,UOS_NFD_TCP_ACCEPT,
     UOS_NFD_TCP_SHUTDOWN,UOS_NFD_TIMER_OPEN,UOS_NFD_TIMER_ARM_US,UOS_NFD_TIMER_DISARM,
     UOS_NFD_PORT_LISTEN,UOS_NFD_PORT_CONNECT,UOS_NFD_PORT_ACCEPT,
-    UOS_NFD_CHANNEL_SEND,UOS_NFD_CHANNEL_RECV
+    UOS_NFD_CHANNEL_SEND,UOS_NFD_CHANNEL_RECV,
+    UOS_NFD_SOCKET,UOS_NFD_BIND,UOS_NFD_LISTEN,UOS_NFD_CONNECT,UOS_NFD_ACCEPT,
+    UOS_NFD_SENDMSG,UOS_NFD_RECVMSG
 };
+enum { UOS_AF_UNIX=1,UOS_SOCK_STREAM=1,UOS_SOCK_DGRAM=2 };
+enum { UOS_LOCAL_NAME_MAX=47,UOS_LOCAL_MSG_MAX=512,UOS_LOCAL_BACKLOG_MAX=8 };
+enum { UOS_MSG_TRUNC=1 };
+/* Name is a destination on send and the source on receive. fd=-1 omits
+ * ancillary data on send. Received files get a numbered CLOEXEC slot. */
+struct uos_local_message {
+    uint64_t data;
+    uint32_t bytes,flags;
+    int32_t fd;
+    uint32_t rights;
+    char name[UOS_LOCAL_NAME_MAX+1];
+};
+_Static_assert(sizeof(struct uos_local_message)==72,"local socket message ABI");
 /* Timer reads return one uint64_t expiry count. Socket and timer I/O can
  * return UOS_EAGAIN; wait on UOS_EVENT_FD before retrying. */
 struct uos_fd_entry { uint64_t token;uint32_t bytes,offset,flags,descriptor_flags; };

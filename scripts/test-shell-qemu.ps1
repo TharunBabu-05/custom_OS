@@ -5,7 +5,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
       [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
-      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets,[switch]$PageMagazines,[switch]$KernelHeapVM,[switch]$GeneralMappings,[switch]$OomRecovery,[switch]$WordWaits,[switch]$Threads)
+      [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets,[switch]$PageMagazines,[switch]$KernelHeapVM,[switch]$GeneralMappings,[switch]$OomRecovery,[switch]$WordWaits,[switch]$Threads,[switch]$DynamicTasks,[switch]$FutexMutex,[switch]$LocalSockets,[switch]$UnifiedPoll)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
@@ -1497,6 +1497,66 @@ if ($ProcessCapacity) {
     if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Delivery changed' }
     return
 }
+if ($DynamicTasks) {
+    $name='dynamic-tasks'
+    $actions=@('storageinit','mmuinit','irqinit','timerstart','meminfo','proclimits 0 0','smpstart','smpirq on')
+    for ($i=1;$i -le 12;++$i) { $actions+="svc start -n sleeper$i /boot/DOZER.ELF" }
+    $actions+=@('svc list',@{Text='appmulti -t 5 -n 64 /boot/DOZER.ELF /boot/PS.ELF';Delay=7000})
+    for ($i=1;$i -le 12;++$i) { $actions+=@("svc stop sleeper$i","svc forget sleeper$i") }
+    $actions+=@('svc list','smpirq off','smpstop',@{Text='apprun -n 260 /boot/DOZER.ELF';Delay=6500},
+        'asidinfo','proclimits 8 3','meminfo','procbudget','fileinfo','pwd','halt')
+    Session $source $name 'cortex-a76' 'on' $actions @('Process capacity: foreground=0 services=0',
+        'process=64 path=/boot/PS.ELF state=exited code=0','process=259 path=/boot/DOZER.ELF state=timeout code=124',
+        'No configured services.','Foreground pages used=0','Services pages used=0','Open files: 0/16',
+        'EL0 ASIDs bits=8 kernel=0 in_use=0 limit=255') 2 'ouros.cache=nc' $false $true $false 4
+    $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+    $table=[regex]::Match($log,'(?m)^PID PPID STATE PAGES PATH\r?\n((?:\d+ [^\r\n]+\r?\n)+)')
+    $inventory=[regex]::Matches($table.Groups[1].Value,'(?m)^\d+ ')
+    $pages=[regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
+    if ($inventory.Count -ne 77 -or [regex]::Matches($log,'(?m)^Service forgotten\.\r?$').Count -ne 12 -or
+        ![regex]::IsMatch($log,'(?m)^EL0 ASIDs .* evictions=[1-9]\d*\r?$') -or
+        ![regex]::IsMatch($log,'(?m)^process=0 path=/boot/DOZER.ELF .* dispatches=[1-9]\d* ') -or
+        $pages.Count -ne 2 -or $pages[0].Value -cne $pages[1].Value) { throw "$name scaling or reclamation differs" }
+    if ((Get-FileHash -LiteralPath $source).Hash -cne $original) { throw 'Delivery changed' }
+    return
+}
+if ($LocalSockets -or $UnifiedPoll) {
+    foreach ($case in @(@('nc','cortex-a53','off',$false),@('wb-user','cortex-a76','on',$true))) {
+        $profile,$cpu,$virt,$multi=$case
+        $name=if ($UnifiedPoll) { "unified-poll-$profile" } else { "local-sockets-$profile" }
+        $actions=@('storageinit','mmuinit','irqinit','timerstart','meminfo')
+        if ($multi) { $actions+=@('smpstart','smpirq on','appsmpshell') } else { $actions+='appshell' }
+        $expected=@('child exit=0','Open files: 0/16')
+        if ($UnifiedPoll) {
+            $actions+=@(@{Text='run -t 15 /boot/LOCALCHK.ELF poll';Delay=2000},
+                'bg 1 /boot/LOCALCHK.ELF poll-hold',@{Text='waitall';Delay=1500})
+            $expected+=@('PASS: mixed poll array, repeated edges, level readiness, deadlines and closed descriptors.',
+                'exit=124','Timer objects: 0/64','Timed waits: foreground=0 services=0')
+        } else {
+            $actions+=@{Text='run -t 15 /boot/LOCALCHK.ELF';Delay=2100}
+            $expected+='PASS: local stream backlog, stream EOF, datagrams and numbered file passing.'
+        }
+        $actions+='exit'
+        if ($multi) { $actions+=@('smpirq off','smpstop') }
+        $actions+=@('meminfo','fileinfo','timerobjects','waitinfo','pwd','halt')
+        Session $source $name $cpu $virt $actions $expected 1 "ouros.cache=$profile" $false $true $false 4
+        $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+        $pages=[regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
+        if ($pages.Count -ne 2 -or $pages[0].Value -cne $pages[1].Value) { throw "$name held pages" }
+    }
+    return
+}
+if ($FutexMutex) {
+    $name='futex-mutex'
+    Session $source $name 'cortex-a76' 'on' @('storageinit','irqinit','timerstart','meminfo','smpstart','smpirq on',
+        'appsmpshell',@{Text='run -t 15 /boot/THRCHK.ELF mutex';Delay=2000},'exit','smpirq off','smpstop',
+        'meminfo','fileinfo','pwd','halt') @('PASS: contended mutex sleeps and wakes, excludes peers, and handles heap release.',
+        'Multicore EL0 workers=3','child exit=0','Open files: 0/16') 1 'ouros.cache=wb-user' $false $true $false 4
+    $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
+    $pages=[regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
+    if ($pages.Count -ne 2 -or $pages[0].Value -cne $pages[1].Value) { throw "$name held pages" }
+    return
+}
 if ($Threads) {
     foreach ($case in @(@('nc','cortex-a53','off',$false),@('wb-user','cortex-a76','on',$true))) {
         $profile,$cpu,$virt,$multi=$case
@@ -1506,21 +1566,23 @@ if ($Threads) {
         else { $commands+='appshell' }
         $commands+=@(@{Text='run -t 15 /boot/THRCHK.ELF';Delay=1600},
             @{Text='run -t 15 /boot/THRCHK.ELF abandon';Delay=1600},
+            @{Text='run -t 15 /boot/THRCHK.ELF descriptors';Delay=1600},
             @{Text='run -t 15 /boot/THRCHK.ELF';Delay=1600},'exit')
         if ($multi) { $commands+=@('smpirq off','smpstop') }
         $commands+=@('meminfo','asidinfo','procbudget','fileinfo','proclog','pwd','halt')
         $expected=@('PASS: shared threads, guarded stacks, per-thread registers, join and mapping revocation.',
-            'PASS: owner exited with a blocked thread.','children_started=12 children_reaped=12',
+            'PASS: owner exited with a blocked thread.','children_started=14 children_reaped=14',
+            'PASS: clone shares descriptor allocation, close, file offsets and readiness.',
             'Foreground pages used=0','Open files: 0/16')
         if ($multi) { $expected+=@('Secondary CPUs online=3','Multicore EL0 workers=3','Secondary CPU stacks released.') }
         Session $source $name $cpu $virt $commands $expected 1 "ouros.cache=$profile" $false $true $false 4
         $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
         $pages=[regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
         if ($pages.Count -ne 2 -or $pages[0].Value -cne $pages[1].Value -or
-            [regex]::Matches($log,'(?m)^child exit=0\r?$').Count -ne 3 -or
-            [regex]::Matches($log,'(?m)^child exit=').Count -ne 3 -or
+            [regex]::Matches($log,'(?m)^child exit=0\r?$').Count -ne 4 -or
+            [regex]::Matches($log,'(?m)^child exit=').Count -ne 4 -or
             [regex]::Matches($log,'(?m)^EL0 ASIDs .* in_use=0 ').Count -ne 2 -or
-            ![regex]::IsMatch($log,'(?m)^EL0 ASIDs .* in_use=0 .* assignments=4 .* retirements=4\r?$') -or
+            ![regex]::IsMatch($log,'(?m)^EL0 ASIDs .* in_use=0 .* assignments=5 .* retirements=5\r?$') -or
             ![regex]::IsMatch($log,'(?m) reap thread .* reason=fault code=125 .* cleanup=ok') -or
             ![regex]::IsMatch($log,'(?m) reap thread .* reason=signal code=130 .* cleanup=ok') -or
             [regex]::Matches($log,'(?m)^PASS: shared threads,').Count -ne 2) {
@@ -1947,7 +2009,7 @@ if ($ElasticProcesses) {
     Copy-Item -LiteralPath $source -Destination $disk
     try {
         $serviceNames=1..8 | ForEach-Object { 'growth'+$_ }
-        $actions=@('exit','meminfo','proclimits','proclimits 25 8','proclimits 24 8',
+        $actions=@('exit','meminfo','proclimits','proclimits -1 8','proclimits 24 8',
             'apprun -n 25 /boot/HELLO.ELF')
         $actions+=@($serviceNames | ForEach-Object { "svc start -n $_ /boot/DOZER.ELF" })
         $actions+=@('svc start -n overflow /boot/DOZER.ELF','svc forget growth8','proclimits 8 3',
@@ -1955,8 +2017,8 @@ if ($ElasticProcesses) {
         $actions+=@($serviceNames | ForEach-Object { "svc stop $_";"svc forget $_" })
         $actions+=@('svc list','proclimits 8 3','asidinfo','meminfo','fileinfo','datacheck','pwd','halt')
         Session $disk $name 'cortex-a76' 'on' $actions @(
-            'Process capacity: foreground=8 services=3 maximum=24/8',
-            'Process capacity: foreground=24 services=8 maximum=24/8',
+            'Process capacity: foreground=8 services=3 (0 uses available resources)',
+            'Process capacity: foreground=24 services=8 (0 uses available resources)',
             'Usage: proclimits [FOREGROUND SERVICES]','Usage: apprun [-n COUNT] ELF',
             'Service start refused.','Service forget refused.','Process capacity change refused.',
             'EL0 ASIDs bits=8 kernel=0 in_use=8 limit=33',

@@ -32,12 +32,12 @@ timer. Run `df` in the shell to inspect the mounts, `exit` to reach the kernel
 monitor, or `startup` at the monitor to reopen the shell.
 [Boot and update guide](docs/boot-updates-tharun_verified.md)
 
-The current build produces **108 userland ELF programs**. The OurOS syscall ABI
-defines **121 syscall IDs (0–120)**, including fork, demand-paged reservations
+The current build produces **109 userland ELF programs**. The OurOS syscall ABI
+defines **122 syscall IDs (0–121)**, including fork, demand-paged reservations
 and a microsecond clock.
 The default capacity is **8 foreground process slots and 3 supervised service
-slots**. The monitor can raise the limits to 24 foreground and 8 service
-slots for the current boot. The kernel also supports nested process trees,
+slots**. Set either limit to zero with `proclimits` to admit tasks as
+resources allow. The kernel also supports nested process trees,
 named IPC, and pipelines of up to 7 stages.
 [Application build list](scripts/build-apps.ps1) · [Syscall ABI](include/user_abi.h) ·
 [Process limits](include/process.h)
@@ -126,7 +126,7 @@ four-process batch overlapped on all four CPUs on the Pi.
 | Boot and interrupts | AArch64 EL1/EL2 entry, device-tree discovery, GICv2, architectural timer, peripheral SPI dispatch, and SGIs |
 | Memory and isolation | 4 KiB physical pages, dynamic slab metadata and multi-megabyte virtual kernel buffers, protected kernel and user mappings, private ELF address spaces, file-backed snapshots, shared mappings, demand-zero pages, broadcast TLB invalidation, and write-back caching with the instruction cache on by default (`ouros.cache=nc` turns it off) |
 | Processes and IPC | ELF loading and exec, nested process trees, weighted EL0 scheduling, named IPC, descriptor passing, signals, fault records, timed waits, and per-process FP/SIMD state. Applications link against `libuos.a`, a static library with formatting, strings, parsing, sorting, and allocation routines. |
-| Shell and services | Interactive serial shell, redirected I/O, seven-stage pipelines, four shell jobs, three supervised service slots, and checked file and socket descriptors |
+| Shell and services | Interactive serial shell, redirected I/O, seven-stage pipelines, four shell jobs, three supervised services by default, and mixed readiness waits for numbered descriptors |
 | Filesystems and storage | Writable RAMFS at `/`, read-only FAT32 at `/boot`, and USB-backed v5 extents at `/data` with up to 32 nodes and 32 KiB per file. The kernel also supports older data formats and explicit v4 archive import into v5. A 64-sector cache serves repeated `/boot` reads. |
 | Networking | WPA3/SAE station sessions, RP1 Ethernet, DHCP, ARP, IPv4, ICMP and DNS, UDP sockets, and bounded TCP with listen/accept, a 4 KiB sliding send window, half-close and a DHCP-provided default route. User applications exercise pinned P-256 TLS 1.3 and HTTPS downloads. |
 | Packages | Managed ELF versions with rollback, and a signed multi-file repository with dependency validation and installer commands |
@@ -147,7 +147,7 @@ four-process batch overlapped on all four CPUs on the Pi.
 | [`kernel/process/`](kernel/process/) and [`kernel/scheduler/`](kernel/scheduler/) | ELF loader, process and syscall handling, user memory, scheduling policy, kernel tasks, and network worker |
 | [`include/`](include/) | Kernel interfaces and the OurOS user syscall ABI |
 | [`lib/`](lib/) | Freestanding memory and crypto, WPA3/SAE primitives, TLS 1.3, and HTTP download parsing |
-| [`network/`](network/) | Ethernet/IPv4 data paths, ARP/ICMP, DHCP, DNS, and UDP and TCP socket engines |
+| [`network/`](network/) | Ethernet/IPv4 data paths, ARP/ICMP, DHCP, DNS, UDP, TCP, and named local sockets |
 | [`user/applications/`](user/applications/) | EL0 shell, commands, utilities, demos, and acceptance programs |
 | [`user/runtime/`](user/runtime/) | ELF entry and linker layout, syscall wrappers, allocation, and reusable file, stream, and network helpers |
 | [`linker/`](linker/) | Kernel image and memory layouts |
