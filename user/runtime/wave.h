@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "pcm_mix.h"
 
 enum { WAVE_BUFFER_BYTES=512, WAVE_HEADER_BYTES=44, WAVE_MAX_RIFF_BYTES=16*1024*1024 };
 

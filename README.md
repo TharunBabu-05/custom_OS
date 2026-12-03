@@ -32,7 +32,7 @@ timer. Run `df` in the shell to inspect the mounts, `exit` to reach the kernel
 monitor, or `startup` at the monitor to reopen the shell.
 [Boot and update guide](docs/boot-updates-tharun_verified.md)
 
-The current build produces **118 userland ELF programs**. The OurOS syscall ABI
+The current build produces **119 userland ELF programs**. The OurOS syscall ABI
 defines **129 syscall IDs (0–128)**, including fork, process credentials, IPv6 sockets, demand-paged reservations
 and a microsecond clock.
 The default capacity is **8 foreground process slots and 3 supervised service
@@ -49,6 +49,11 @@ SLAAC, and TCP and UDP sockets. The monitor provides `qnet`, `ntpdate`, and
 The TLS chain profile uses explicitly trusted P-256/SHA-256 roots. Account
 sessions apply a UID, GID, and capability mask, with an administrator at the
 kernel monitor provisioning accounts.
+
+QEMU also supports a 1280×800 ramfb terminal, a four-terminal desktop with
+virtio keyboard and pointer input, Intel HDA playback, and an NVMe diagnostic
+with opt-in writes to a marked scratch disk. The `forth` shell command compiles
+and runs integer Forth words interactively or from a source file.
 
 ## The hardware receipts
 

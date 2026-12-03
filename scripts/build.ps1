@@ -102,7 +102,9 @@ try {
         $sources+=@('arch/aarch64/mmu/heap_vm.c','kernel/process/user_vm.c')
         if ($Target -eq 'rpi5') { $sources+=@('drivers/storage/sdhci.c','drivers/storage/sdio.c','drivers/storage/brcm_sdio.c','drivers/storage/brcm_chip.c','drivers/storage/pi5_sd.c','drivers/storage/pi5_sd_probe.c','drivers/storage/pi5_wifi_probe.c','drivers/storage/pi5_wifi_power.c','drivers/usb/pi5_dma.c','drivers/usb/pi5_xhci_test.c') }
         else { $sources+=@('drivers/storage/virtio_blk.c','drivers/net/virtio_net.c','network/ethernet_ipv4.c','network/ipv6.c',
-            'drivers/usb/qemu_xhci_test.c','tests/udp_worker.c') }
+            'drivers/usb/qemu_xhci_test.c','drivers/display/qemu_ramfb.c','drivers/platform/qemu_pci.c','drivers/storage/qemu_nvme.c',
+            'drivers/input/virtio_input.c','drivers/display/qemu_desktop.c','drivers/audio/qemu_hda.c',
+            'user/runtime/wave_mix.c','tests/udp_worker.c') }
         $sources+=@('drivers/display/simple_framebuffer.c','drivers/display/framebuffer_terminal.c','kernel/core/framebuffer_commands.c')
         $sources+=@('drivers/platform/pi5_health.c','drivers/platform/pi5_mailbox.c','kernel/core/platform_health_commands.c')
         $sources+=@('kernel/core/dt_resources.c','kernel/core/device_inventory.c')
@@ -153,6 +155,9 @@ try {
             if ($source -eq 'lib/memory.c') { $optimize=@('-DOUROS_MEMORY_PAIRS','-fno-tree-loop-optimize') }
             if ($Target -ne 'rpi5' -and $source -eq 'drivers/random/pi5_rng200.c') {
                 $optimize=@($optimize)+@('-DOUROS_VIRTIO_RNG')
+            }
+            if ($Target -ne 'rpi5' -and $source -eq 'kernel/core/console_input.c') {
+                $optimize=@($optimize)+@('-DOUROS_QEMU_INPUT')
             }
             # Keep shared CPU paths on the Armv8.0 baseline for the A53 and A76 profiles.
             $sourceCpu=if ($source -in @('arch/aarch64/boot/cpu_commands.c','arch/aarch64/boot/smp.c',

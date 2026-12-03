@@ -45,4 +45,7 @@ bool framebuffer_console_size(unsigned *columns,unsigned *rows);
 void framebuffer_console_clear_outputs(void);
 bool framebuffer_console_start(void);
 bool framebuffer_device_mode(struct fb_mode *);
+bool qemu_ramfb_init(const void *,size_t,struct memory_map *,struct fb_mode *);
+bool framebuffer_qemu_ramfb(void);
+void framebuffer_console_refresh(void);
 #endif

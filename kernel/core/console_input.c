@@ -1,16 +1,31 @@
 #include "console.h"
 #include "crypto.h"
 #include "xhci_test.h"
+#if defined(OUROS_QEMU_INPUT)
+#include "qemu_peripherals.h"
+#endif
 static bool previous_cr,damaged_line;
 int console_getc(void)
 {
+#if defined(OUROS_QEMU_INPUT)
+    qemu_desktop_service();
+#endif
     int c=uart_getc();
     if (c==CONSOLE_RX_ERROR) {
         damaged_line=true;
         previous_cr=false;
         return CONSOLE_NO_INPUT;
     }
-    if (c==CONSOLE_NO_INPUT) { return damaged_line ? c : xhci_keyboard_getc(); }
+    if (c==CONSOLE_NO_INPUT) {
+        if (damaged_line) { return c; }
+#if defined(OUROS_QEMU_INPUT)
+        int key=qemu_input_getc();
+        if (key!=CONSOLE_NO_INPUT) { return key; }
+        int focus=qemu_desktop_focus_key();
+        if (focus!=CONSOLE_NO_INPUT) { return focus; }
+#endif
+        return xhci_keyboard_getc();
+    }
     if (c=='\n' && previous_cr) { previous_cr=false;return CONSOLE_NO_INPUT; }
     previous_cr=c=='\r';
     if (damaged_line) {

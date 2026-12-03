@@ -1,6 +1,9 @@
 #include "framebuffer.h"
 #include "console.h"
 #include "mmu.h"
+#ifndef OUROS_PI5
+#include "qemu_peripherals.h"
+#endif
 
 static struct fb_mode mode;
 static struct fb_terminal terminals[4];
@@ -8,6 +11,7 @@ static unsigned focused;
 #define terminal (terminals[focused])
 static enum fb_result status;
 static bool mirrored;
+static bool ramfb;
 static unsigned shadow_pages;
 bool framebuffer_device_mode(struct fb_mode *out)
 {
@@ -24,22 +28,52 @@ void framebuffer_boot_init(const void *dtb,size_t bytes,struct memory_map *map)
 #endif
     status=fb_discover(dtb,bytes,&mode);
     if (status==FB_READY && !fb_claim(&mode,map,pi5)) { status=FB_MEMORY; }
+#ifndef OUROS_PI5
+    if (status==FB_ABSENT && qemu_ramfb_init(dtb,bytes,map,&mode)) { ramfb=true;status=FB_READY; }
+#endif
 }
+bool framebuffer_qemu_ramfb(void) { return ramfb; }
 
 void framebuffer_console_putc(char c)
-{ if (mirrored) { fb_terminal_putc(&terminal,c); } }
+{
+#ifndef OUROS_PI5
+    if (qemu_desktop_active()) { qemu_desktop_output(4,c);return; }
+#endif
+    if (mirrored) { fb_terminal_putc(&terminal,c); }
+}
 
 void framebuffer_console_vt_putc(unsigned vt,char c)
-{ if (mirrored && vt<4 && terminals[vt].cells) { fb_terminal_putc(&terminals[vt],c); } }
+{
+#ifndef OUROS_PI5
+    if (qemu_desktop_active()) { qemu_desktop_output(vt,c);return; }
+#endif
+    if (mirrored && vt<4 && terminals[vt].cells) { fb_terminal_putc(&terminals[vt],c); }
+}
 
 void framebuffer_console_vt_clear(unsigned vt)
-{ if (mirrored && vt<4 && terminals[vt].cells) { fb_terminal_clear(&terminals[vt]); } }
+{
+#ifndef OUROS_PI5
+    if (qemu_desktop_active()) { qemu_desktop_clear(vt);return; }
+#endif
+    if (mirrored && vt<4 && terminals[vt].cells) { fb_terminal_clear(&terminals[vt]); }
+}
 
 void framebuffer_console_clear(void)
-{ if (mirrored) { fb_terminal_clear(&terminal); } }
+{
+#ifndef OUROS_PI5
+    if (qemu_desktop_active()) { qemu_desktop_clear(4);return; }
+#endif
+    if (mirrored) { fb_terminal_clear(&terminal); }
+}
+
+void framebuffer_console_refresh(void)
+{ if (mirrored) { fb_terminal_repaint(&terminal); } }
 
 bool framebuffer_console_size(unsigned *columns,unsigned *rows)
 {
+#ifndef OUROS_PI5
+    if (qemu_desktop_active()) { return qemu_desktop_size(columns,rows); }
+#endif
     if (!mirrored) { return false; }
     *columns=terminal.columns;
     *rows=terminal.rows;
@@ -100,6 +134,9 @@ static bool release_shadow(struct fb_terminal *target)
 
 void framebuffer_console_vts_select(unsigned vt)
 {
+#ifndef OUROS_PI5
+    if (qemu_desktop_active()) { qemu_desktop_focus(vt);return; }
+#endif
     if (!mirrored || vt>=4 || vt==focused || !terminals[vt].cells) { return; }
     terminal.pixels=NULL;
     focused=vt;terminal.pixels=(void *)(uintptr_t)mode.base;
@@ -108,12 +145,18 @@ void framebuffer_console_vts_select(unsigned vt)
 
 void framebuffer_console_vts_stop(void)
 {
+#ifndef OUROS_PI5
+    if (qemu_desktop_active()) { return; }
+#endif
     framebuffer_console_vts_select(0);
     for (unsigned i=1;i<4;++i) { (void)release_shadow(&terminals[i]); }
 }
 
 bool framebuffer_console_vts_start(void)
 {
+#ifndef OUROS_PI5
+    if (qemu_desktop_active()) { return true; }
+#endif
     if (!mirrored) { return true; }
     for (unsigned i=1;i<4;++i) {
         if (!attach_shadow(&terminals[i],false)) { framebuffer_console_vts_stop();return false; }
@@ -140,7 +183,7 @@ static void information(void)
     case FB_MEMORY:console_write("Framebuffer: unsafe or conflicting memory range.\n");return;
     case FB_READY:break;
     }
-    console_write("Framebuffer: firmware ");console_u64(mode.width);console_putc('x');console_u64(mode.height);
+    console_write(ramfb ? "Framebuffer: QEMU ramfb " : "Framebuffer: firmware ");console_u64(mode.width);console_putc('x');console_u64(mode.height);
     console_putc(' ');console_write(fb_format_name(mode.format));
     console_write(" stride=");console_u64(mode.stride);
     console_write(" base=");console_hex(mode.base);console_write(" bytes=");console_u64(mode.size);

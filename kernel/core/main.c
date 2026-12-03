@@ -38,6 +38,7 @@
 #include "pi5_pcie.h"
 #ifndef OUROS_PI5
 #include "virtio_net.h"
+#include "qemu_peripherals.h"
 #endif
 static struct board_info board;
 static bool console_ready;
@@ -222,6 +223,9 @@ static void command(const char *line)
     }
 #ifndef OUROS_PI5
     if (qemu_network_command(line)) { return; }
+    if (qemu_nvme_command(line,firmware_dtb)) { return; }
+    if (qemu_audio_command(line,firmware_dtb)) { return; }
+    if (qemu_desktop_command(line)) { return; }
 #endif
     if (rp1_command(line,firmware_dtb,board.uart_base)) { return; }
     if (rp1_gpio_command(line,firmware_dtb,board.uart_base)) { return; }
@@ -266,6 +270,7 @@ static void command(const char *line)
         console_write("ethdhcp [up|wait|renew|cancel] | ethlease (wired DHCP)\n");
 #if !defined(OUROS_PI5)
         console_write("qnet [up|down|ping IPv4|dns NAME [SERVER [PORT]]] (QEMU virtio networking)\n");
+        console_write("desktop [on|off] | audiotest | nvmetest [write] (QEMU devices)\n");
 #endif
         console_write("rp1msiinfo [bus|window|vector] (Pi 5 MSI-X inventory and probes)\n");
         console_write("rp1dmatest [cached] (Pi 5 DMA scratch copy)\n");
@@ -454,6 +459,12 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     boot_mark("ramfs",fs==FS_OK);
     if (fs==FS_OK) { console_write("Root filesystem ready: RAMFS at / (volatile).\n"); }
     else { console_write("Root filesystem unavailable: "); console_write(ramfs_error(fs)); console_write("\n"); }
+    if (framebuffer_qemu_ramfb() && mmu_ensure_enabled() && framebuffer_console_start()) {
+        console_write("QEMU ramfb console ready at 1280x800.\n");
+#ifndef OUROS_PI5
+        if (qemu_input_start()) { console_write("QEMU virtio input ready.\n"); }
+#endif
+    }
     namespace_init(board.name);
     storage_setup(board.name,dtb);
     usb_setup(board.name,dtb,board.uart_base);
