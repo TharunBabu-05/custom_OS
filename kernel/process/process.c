@@ -39,6 +39,9 @@
 #include "fpsimd.h"
 #include "accounts.h"
 #include "crash.h"
+#include "edf.h"
+#include "rcu.h"
+#include "task.h"
 #ifndef OUROS_PI5
 #include "virtio_net.h"
 #endif
@@ -49,7 +52,7 @@ static union {
 } process_io __attribute__((section(".bss.cpu_only")));
 static unsigned char profile_bytes[APP_PROFILE_BYTES];
 enum status { UNUSED,READY,SLEEPING,INPUT_WAIT,CHILD_WAIT,PIPE_READ_WAIT,PIPE_WRITE_WAIT,UDP_WAIT,
-              IPC_SEND_WAIT,IPC_RECV_WAIT,IPC_ACCEPT_WAIT,SIGNAL_WAIT,EVENT_WAIT,POLL_WAIT,WORD_WAIT,THREAD_JOIN,
+              IPC_SEND_WAIT,IPC_RECV_WAIT,IPC_ACCEPT_WAIT,SIGNAL_WAIT,EVENT_WAIT,POLL_WAIT,WORD_WAIT,THREAD_JOIN,HASH_WAIT,
               EXITED,FAULTED,TIMED_OUT,CANCELLED,OOM_KILLED };
 struct ipc_entry { struct uos_message message;uint64_t link; };
 enum descriptor_kind {
@@ -60,6 +63,7 @@ enum { NUMBERED_NO_READ=1,NUMBERED_NO_WRITE=2,NUMBERED_PIPE=4,NUMBERED_INHERIT=8
 struct fd_reference { uint64_t owner,token;unsigned kind,refs; };
 struct numbered_fd { uint64_t token;struct fd_reference *object;uint8_t kind,flags; };
 struct process;
+struct process_pi_mutex;
 enum { POLL_READY_BITS=6 };
 struct poll_watch {
     struct numbered_fd fd;
@@ -88,6 +92,13 @@ struct signal_delivery {
     bool fp_used;
 };
 static const struct descriptor_ops fd_ops[FD_KIND_COUNT];
+struct file_hash_job {
+    struct sha256 hash;
+    uint64_t handle,output;
+    uint32_t remaining;
+    size_t buffered;
+    unsigned char chunk[512];
+};
 struct process {
     struct process *next;
     struct run_link ready_link;
@@ -101,7 +112,11 @@ struct process {
     uint64_t sp,stack_low,stack_top,thread_pointer,thread_stack,owner,calls,dispatches,esr,far,pc;
     uint64_t user_ticks,ready_ticks,user_tick_remainder,ready_tick_remainder,symbol_bias;
     unsigned slot,last_cpu,page_charge;
-    unsigned quantum_ticks,slice_left,permissions;
+    unsigned quantum_ticks,slice_left,permissions,affinity,cpuset,boost,inherited,visited;
+    struct edf_task edf;
+    uint64_t edf_rejoin;
+    struct process_pi_mutex *pi_wait;
+    struct file_hash_job *file_hash;
     unsigned file_mask,uid,gid;
     unsigned tty_flags_xor,vt;
     bool tty_stream;
@@ -141,6 +156,9 @@ struct process {
     struct fp_state fp;
 };
 static struct process *tasks;
+static struct rcu_domain proc_inventory_rcu;
+static struct proc_inventory { size_t count;uint64_t pids[]; } *proc_inventory[RCU_SLOTS];
+static bool proc_inventory_dirty=true;
 static struct process *task_at(unsigned slot);
 /* A nonzero thread_stack denotes a joinable thread record. Its parent slot
  * keeps the shared root and all mappings until its threads are collected. */
@@ -195,7 +213,47 @@ enum { ASID_LIMIT=UINT8_MAX,
 _Static_assert(RUN_QUEUE_CPUS==SMP_WORKER_LIMIT+1,"run queue lanes must match SMP lanes");
 static struct run_queue runnable;
 static struct futex_queue futex_waits;
+static struct futex_queue pi_waits;
+enum { PI_MUTEX_LIMIT=32 };
+static struct process_pi_mutex {
+    struct shared_word word;
+    struct process *owner;
+} pi_mutexes[PI_MUTEX_LIMIT];
+static void pi_priorities(void);
+static void pi_cleanup(struct process *);
+static void pi_revoke(const struct process *,uint64_t start,uint64_t bytes);
 static struct page_budget foreground_budget,service_budget;
+static unsigned hashes_pending;
+static struct file_hash_job *hash_computing;
+
+enum { ALL_CPUS=(1u<<RUN_QUEUE_CPUS)-1 };
+static unsigned process_cpuset(const struct process *p) { return p->cpuset ? p->cpuset : ALL_CPUS; }
+static unsigned process_affinity(const struct process *p)
+{ return p->affinity ? p->affinity : process_cpuset(p); }
+static unsigned effective_quantum(const struct process *p)
+{ return p->boost>p->quantum_ticks ? p->boost : p->quantum_ticks; }
+static bool runnable_edf(const struct process *p)
+{ return !p->edf.period || (!p->edf.closed && p->edf.remaining); }
+
+static void enqueue_ready(struct process *p)
+{
+    if (!runnable_edf(p)) { return; }
+    unsigned affinity=p->edf.period ? 1u<<p->edf.cpu : process_affinity(p);
+    run_queue_push_policy(&runnable,&p->ready_link,p->slot,p->last_cpu,affinity,effective_quantum(p),
+        p->boost>p->quantum_ticks,
+        p->edf.period ? p->edf.deadline : 0);
+}
+
+static void refresh_ready(struct process *p)
+{
+    run_queue_remove(&runnable,&p->ready_link);
+    if (p->status==READY && !p->suspended_at) { enqueue_ready(p); }
+}
+
+static void inherit_cpu_policy(struct process *child,const struct process *parent)
+{
+    child->cpuset=parent->cpuset;child->affinity=parent->affinity;
+}
 
 static struct page_budget *process_budget(const struct process *p)
 { return p->slot<SERVICE_SLOT_BASE ? &foreground_budget : &service_budget; }
@@ -227,16 +285,33 @@ static void poll_close(struct process *p)
     (void)kfree(table);
 }
 
+static void clear_file_hash(struct process *p)
+{
+    struct file_hash_job *job=p->file_hash;
+    if (!job) { return; }
+    if (job==hash_computing) { task_compute_cancel(job);hash_computing=NULL; }
+    p->file_hash=NULL;--hashes_pending;
+    (void)kfile_close(p->owner,job->handle);
+    (void)kfree(job);
+}
+
 static void set_status(struct process *p,enum status status)
 {
-    if (p->status==WORD_WAIT && status!=WORD_WAIT) { futex_remove(&futex_waits,&p->futex_link); }
+    if (p->status==HASH_WAIT && status!=HASH_WAIT) { clear_file_hash(p); }
+    bool withdrew=false;
+    if (p->status==WORD_WAIT && status!=WORD_WAIT) {
+        withdrew=p->pi_wait!=NULL;
+        futex_remove(withdrew ? &pi_waits : &futex_waits,&p->futex_link);
+        p->pi_wait=NULL;
+    }
     if (p->status==POLL_WAIT && status!=POLL_WAIT) {
         (void)kfree(p->poll_items);
         p->poll_items=NULL;
     }
     p->status=status;
-    if (status==READY && !p->suspended_at) { run_queue_push(&runnable,&p->ready_link,p->slot,p->last_cpu); }
+    if (status==READY && !p->suspended_at) { enqueue_ready(p); }
     else { run_queue_remove(&runnable,&p->ready_link); }
+    if (withdrew) { pi_priorities(); }
 }
 /* Tag 0 belongs to the kernel. One extra tag permits transactional exec. */
 static struct process *asid_owners[ASID_LIMIT+1];
@@ -681,6 +756,8 @@ static void close_shared_descriptors(struct process *p)
 }
 static bool release(struct process *p)
 {
+    clear_file_hash(p);
+    pi_cleanup(p);
     run_queue_remove(&runnable,&p->ready_link);
     deadline_remove(&p->wake);
     futex_remove(&futex_waits,&p->futex_link);
@@ -1016,6 +1093,7 @@ static bool free_task(unsigned slot)
     if (!p || p->slot!=slot) { return false; }
     if (fp_hw==p) { fp_release(); }
     *link=p->next;
+    proc_inventory_dirty=true;
     return kfree(p);
 }
 static unsigned foreground_slot(const struct process *p)
@@ -1148,7 +1226,7 @@ static unsigned public_state(const struct process *p)
     if (p->suspended_at && live(p)) { return UOS_PROCESS_STOPPED; }
     switch (p->status) {
     case READY:return p==task_at(current) ? UOS_PROCESS_RUNNING : UOS_PROCESS_READY;
-    case SLEEPING:return UOS_PROCESS_SLEEPING;case INPUT_WAIT:return UOS_PROCESS_INPUT;
+    case SLEEPING:case HASH_WAIT:return UOS_PROCESS_SLEEPING;case INPUT_WAIT:return UOS_PROCESS_INPUT;
     case CHILD_WAIT:return UOS_PROCESS_WAIT_CHILD;case PIPE_READ_WAIT:return UOS_PROCESS_PIPE_READ;
     case PIPE_WRITE_WAIT:return UOS_PROCESS_PIPE_WRITE;case UDP_WAIT:return UOS_PROCESS_UDP_WAIT;case EXITED:return UOS_PROCESS_EXITED;
     case IPC_SEND_WAIT:return UOS_PROCESS_IPC_SEND;
@@ -1192,6 +1270,8 @@ static int64_t scheduling_call(struct process *p,struct exception_frame *f)
         if (arg!=UOS_SCHED_LOW && arg!=UOS_SCHED_NORMAL && arg!=UOS_SCHED_HIGH) { return UOS_ERROR; }
         child->quantum_ticks=(unsigned)arg;
         child->slice_left=0;
+        pi_priorities();
+        refresh_ready(child);
         return 0;
     }
     const struct process *target=pid ? owned_child(pid) : p;
@@ -1200,6 +1280,109 @@ static int64_t scheduling_call(struct process *p,struct exception_frame *f)
     struct uos_sched_info info={.pid=process_pid(target),.user_ticks=target->user_ticks,
         .ready_ticks=target->ready_ticks,.quantum_ticks=target->quantum_ticks};
     user_copy(p,arg,&info,sizeof(info),true);
+    return 0;
+}
+
+static bool within_cpu_subtree(const struct process *task,const struct process *root)
+{
+    for (;task;task=task->parent<SERVICE_SLOT_BASE ? task_at(task->parent) : NULL) {
+        if (task==root) { return true; }
+    }
+    return false;
+}
+
+static struct process *cpu_schedule_target(struct process *p,uint64_t pid)
+{
+    if (!pid || pid==process_pid(p)) { return p; }
+    for (struct process *child=tasks;child;child=child->next) {
+        if (child->parent==p->slot && process_pid(child)==pid && live(child)) { return child; }
+    }
+    return NULL;
+}
+
+static uint64_t cpu_snapshot(uint64_t pid,unsigned cpu,bool published);
+
+static int64_t cpu_sched_control(struct process *p,const struct exception_frame *f)
+{
+    uint64_t action=f->x[0],argument=f->x[2];
+    if (action>UOS_SCHED_SNAPSHOT) { return UOS_ERROR; }
+    if (action==UOS_SCHED_SNAPSHOT) {
+        namespace_publish_mounts();
+        return (int64_t)cpu_snapshot(process_pid(p),0,false);
+    }
+    struct process *target=cpu_schedule_target(p,f->x[1]);
+    if (!target) { return UOS_ECHILD; }
+    unsigned online=runnable.online ? runnable.online : 1;
+    if (action==UOS_SCHED_CPU_GET) {
+        struct uos_cpu_schedule info={
+            .affinity=process_affinity(target),.cpuset=process_cpuset(target),.online=online,.cpu=target->last_cpu,
+            .base_priority=target->quantum_ticks,.effective_priority=effective_quantum(target),
+            .deadline_cpu=target->edf.period ? target->edf.cpu : RUN_QUEUE_CPUS,
+            .releases=target->edf.releases,.throttles=target->edf.throttles,.misses=target->edf.misses,
+            .visited=target->visited
+        };
+        if (!user_range(p,argument,sizeof(info),true)) { return UOS_EFAULT; }
+        user_copy(p,argument,&info,sizeof(info),true);
+        return 0;
+    }
+    if (target->slot>=SERVICE_SLOT_BASE) { return UOS_EACCES; }
+    if (action==UOS_SCHED_WEIGHTED) {
+        if (argument && argument!=UOS_SCHED_LOW && argument!=UOS_SCHED_NORMAL && argument!=UOS_SCHED_HIGH) {
+            return UOS_ERROR;
+        }
+        if (target->edf.period) { target->edf_rejoin=target->edf.release; }
+        target->edf=(struct edf_task){0};
+        if (argument) { target->quantum_ticks=(unsigned)argument;target->slice_left=0; }
+        pi_priorities();
+        refresh_ready(target);
+        return 0;
+    }
+    if (action==UOS_SCHED_DEADLINE) {
+        if (!runnable.online) { return UOS_EACCES; }
+        uint64_t now=timer_ticks();
+        if (target->edf.period || now<target->edf_rejoin) { return UOS_EBUSY; }
+        struct uos_deadline_schedule request;
+        if (!user_range(p,argument,sizeof(request),false)) { return UOS_EFAULT; }
+        user_copy(p,argument,&request,sizeof(request),false);
+        struct edf_task candidate;
+        if (request.reserved || !edf_prepare(&candidate,now,timer_frequency(),
+            request.runtime_us,request.deadline_us,request.period_us)) { return UOS_ERROR; }
+        uint64_t used[RUN_QUEUE_CPUS]={0};
+        for (const struct process *peer=tasks;peer;peer=peer->next) {
+            if (peer!=target && live(peer) && peer->edf.period) { used[peer->edf.cpu]+=peer->edf.density; }
+        }
+        unsigned mask=online&process_affinity(target),cpu=RUN_QUEUE_CPUS;
+        for (unsigned i=0;i<RUN_QUEUE_CPUS;++i) {
+            if ((mask&(1u<<i)) && used[i]+candidate.density<=EDF_BANDWIDTH_LIMIT &&
+                (cpu==RUN_QUEUE_CPUS || used[i]<used[cpu])) { cpu=i; }
+        }
+        if (cpu==RUN_QUEUE_CPUS) { return UOS_EBUSY; }
+        candidate.cpu=cpu;target->edf=candidate;
+        refresh_ready(target);
+        return 0;
+    }
+    if (!argument || argument>ALL_CPUS || !(argument&online)) { return UOS_ERROR; }
+    unsigned mask=(unsigned)argument,allowed=process_cpuset(target);
+    if (mask&~allowed) { return UOS_EACCES; }
+    if (action==UOS_SCHED_AFFINITY) {
+        if (target->edf.period && !(mask&(1u<<target->edf.cpu))) { return UOS_EBUSY; }
+        target->affinity=mask;target->visited=0;
+        refresh_ready(target);
+        return 0;
+    }
+    /* Validate the whole subtree before publishing the narrower cpuset. */
+    for (struct process *peer=tasks;peer;peer=peer->next) {
+        if (!live(peer) || !within_cpu_subtree(peer,target)) { continue; }
+        if (!(process_affinity(peer)&mask&online) ||
+            (peer->edf.period && !(mask&(1u<<peer->edf.cpu)))) { return UOS_EBUSY; }
+    }
+    for (struct process *peer=tasks;peer;peer=peer->next) {
+        if (!live(peer) || !within_cpu_subtree(peer,target)) { continue; }
+        peer->affinity=process_affinity(peer)&mask;
+        peer->cpuset=process_cpuset(peer)&mask;
+        peer->visited=0;
+        refresh_ready(peer);
+    }
     return 0;
 }
 static struct uos_fault_info stop_info(const struct process *p)
@@ -1242,11 +1425,13 @@ static void record_event(const struct process *p,unsigned kind,unsigned flags)
     struct uos_process_event event=describe_event(p,kind);
     event.flags=flags;
     process_event_append(event.role==UOS_PROCESS_ROLE_SERVICE ? 0 : epoch,event);
+    proc_inventory_dirty=true;
 }
 static void stop_process(struct process *p,enum status status,int code,unsigned signal)
 {
     deadline_remove(&p->wake);
     set_status(p,status);
+    pi_cleanup(p);
     p->code=code;
     p->stop_signal=signal;
     user_timers_close_owner(p->owner);
@@ -1558,12 +1743,69 @@ bool process_proc_maps_access(uint64_t owner,uint64_t pid)
     const struct process *caller=proc_task(owner,true),*target=proc_task(pid,false);
     return !owner || (caller && target && (caller==target || task_at(target->parent)==caller));
 }
+static void publish_proc_inventory(void)
+{
+    if (!proc_inventory_dirty) { return; }
+    unsigned slot;
+    if (!rcu_write_slot(&proc_inventory_rcu,&slot)) { return; }
+    size_t count=0;
+    for (const struct process *p=tasks;p;p=p->next) { count+=p->status!=UNUSED; }
+    if (count>(SIZE_MAX-sizeof(struct proc_inventory))/sizeof(uint64_t)) { return; }
+    struct proc_inventory *list=kmalloc(sizeof(*list)+count*sizeof(uint64_t));
+    if (!list) { return; }
+    list->count=0;
+    for (const struct process *p=tasks;p;p=p->next) {
+        if (p->status!=UNUSED) { list->pids[list->count++]=process_pid(p); }
+    }
+    (void)kfree(proc_inventory[slot]);proc_inventory[slot]=list;
+    rcu_publish(&proc_inventory_rcu);proc_inventory_dirty=false;
+}
+
+static void clear_proc_inventory(void)
+{
+    /* All worker slices are quiescent when the session returns. */
+    for (unsigned i=0;i<RCU_SLOTS;++i) { (void)kfree(proc_inventory[i]);proc_inventory[i]=NULL; }
+    proc_inventory_dirty=true;
+}
+
+static uint64_t cpu_snapshot(uint64_t pid,unsigned cpu,bool published)
+{
+    uint64_t status=(uint64_t)cpu<<UOS_SNAPSHOT_CPU_SHIFT;
+    status|=(uint64_t)namespace_mount_mask(cpu)<<1;
+#ifndef OUROS_PI5
+    if (qemu_loopback_route(cpu)) { status|=UOS_SNAPSHOT_LOOPBACK; }
+#endif
+    if (published) {
+        unsigned slot=rcu_read_lock(&proc_inventory_rcu,cpu);
+        const struct proc_inventory *list=proc_inventory[slot];
+        for (size_t i=0;list && i<list->count;++i) {
+            if (list->pids[i]==pid) { status|=UOS_SNAPSHOT_PROCESS;break; }
+        }
+        rcu_read_unlock(&proc_inventory_rcu,cpu);
+    } else if (proc_task(pid,false)) { status|=UOS_SNAPSHOT_PROCESS; }
+    return status;
+}
+
+static void emit_pid(ramfs_emit emit,void *context,uint64_t pid)
+{
+    char digits[24]={0};struct proc_output out={.data=digits,.capacity=sizeof(digits)-1};
+    proc_number(&out,pid,10,0);emit(digits,true,0,context);
+}
+
 void process_proc_list(ramfs_emit emit,void *context)
 {
+    if (runnable.online) {
+        publish_proc_inventory();
+        unsigned slot=rcu_read_lock(&proc_inventory_rcu,0);
+        const struct proc_inventory *list=proc_inventory[slot];
+        if (!proc_inventory_dirty && list) {
+            for (size_t i=0;i<list->count;++i) { emit_pid(emit,context,list->pids[i]); }
+            rcu_read_unlock(&proc_inventory_rcu,0);return;
+        }
+        rcu_read_unlock(&proc_inventory_rcu,0);
+    }
     for (struct process *p=tasks;p;p=p->next) {
-        if (p->status==UNUSED) { continue; }
-        char digits[24]={0};struct proc_output out={.data=digits,.capacity=sizeof(digits)-1};
-        proc_number(&out,process_pid(p),10,0);emit(digits,true,0,context);
+        if (p->status!=UNUSED) { emit_pid(emit,context,process_pid(p)); }
     }
 }
 static const char *proc_state(unsigned state)
@@ -2011,7 +2253,7 @@ static void job_signal(struct process *root,bool stop)
         } else if (!stop && p->suspended_at) {
             if (p->deadline && now>=p->suspended_at) { p->deadline+=now-p->suspended_at; }
             p->suspended_at=0;
-            if (p->status==READY) { run_queue_push(&runnable,&p->ready_link,p->slot,p->last_cpu); }
+            if (p->status==READY) { enqueue_ready(p); }
         }
     }
 }
@@ -2610,6 +2852,46 @@ static void wait_complete(struct process *p,int64_t result)
     p->udp_handle=p->udp_address=p->udp_capacity=0;
     ++p->wakes;
 }
+
+static void hash_compute(void *argument)
+{
+    struct file_hash_job *job=argument;
+    sha256_update(&job->hash,job->chunk,job->buffered);
+}
+
+static void service_file_hashes(uint64_t flags)
+{
+    if (!hashes_pending) { return; }
+    for (struct process *p=tasks;p;p=p->next) {
+        struct file_hash_job *job=p->file_hash;
+        if (!job || (hash_computing && job!=hash_computing) || (p->suspended_at && !job->buffered)) { continue; }
+        uint64_t tick=irq_timer_delivered();
+        for (unsigned blocks=0;blocks<8 && job->remaining;++blocks) {
+            if (!job->buffered) {
+                if (p->suspended_at) { break; }
+                size_t want=job->remaining<sizeof(job->chunk) ? job->remaining : sizeof(job->chunk);
+                fs_identity(p->uid,p->gid);
+                enum fs_result read=kfile_read(p->owner,job->handle,job->chunk,want,&job->buffered);
+                fs_identity(0,0);
+                if (read!=FS_OK || job->buffered!=want) { wait_complete(p,UOS_ERROR);break; }
+            }
+            if (!task_compute_step(hash_compute,job,flags)) { hash_computing=job;return; }
+            hash_computing=NULL;
+            job->remaining-=(uint32_t)job->buffered;job->buffered=0;
+            if (irq_timer_delivered()!=tick) { break; }
+        }
+        if (!p->file_hash || job->remaining || p->suspended_at) { continue; }
+        unsigned char digest[32];
+        uint64_t output=job->output;
+        sha256_final(&job->hash,digest);
+        fs_identity(p->uid,p->gid);
+        bool valid=user_range(p,output,sizeof(digest),true);
+        fs_identity(0,0);
+        if (!p->file_hash) { continue; }
+        if (valid) { user_copy(p,output,digest,sizeof(digest),true); }
+        wait_complete(p,valid ? 0 : UOS_EFAULT);
+    }
+}
 static int64_t ipc_message_call(struct process *p,bool sending,uint64_t link,uint64_t peer_pid,
                                 uint64_t address,uint64_t ms)
 {
@@ -2958,7 +3240,8 @@ static void post_signal(struct process *p,unsigned signal)
     p->pending_signals|=1u<<signal;
     /* An event wait samples pending signals together with its sources. */
     if (p->status==IPC_SEND_WAIT || p->status==IPC_RECV_WAIT || p->status==IPC_ACCEPT_WAIT || p->status==UDP_WAIT ||
-        p->status==SLEEPING || p->status==INPUT_WAIT || p->status==WORD_WAIT || p->status==POLL_WAIT) {
+        p->status==SLEEPING || p->status==INPUT_WAIT || p->status==WORD_WAIT || p->status==POLL_WAIT ||
+        p->status==HASH_WAIT) {
         if (p->status==INPUT_WAIT && foreground_slot(p)==terminal_owner_on(p->vt)) { input_clear_on(p->vt); }
         wait_complete(p,UOS_EINTR);
     }
@@ -3290,6 +3573,10 @@ static uint64_t next_process_deadline(void)
         const struct process *p=task_at(scheduled_slot(i));
         if (!live(p)) { continue; }
         if (!p->terminal_idle_since && !p->suspended_at) { deadline=earlier_deadline(deadline,p->deadline); }
+        if (p->edf.period && !p->suspended_at) {
+            deadline=earlier_deadline(deadline,p->edf.release);
+            if (!p->edf.closed && p->edf.remaining) { deadline=earlier_deadline(deadline,p->edf.deadline); }
+        }
     }
     for (const struct supervised_service *s=services;s;s=s->next) {
         if (s->enabled && !s->task) { deadline=earlier_deadline(deadline,s->retry_at); }
@@ -3298,6 +3585,12 @@ static uint64_t next_process_deadline(void)
 }
 static void idle_wait(uint64_t flags)
 {
+    if (hashes_pending && !service_slice) {
+        if (hash_computing) { return; }
+        for (const struct process *p=tasks;p;p=p->next) {
+            if (p->file_hash && !p->suspended_at) { return; }
+        }
+    }
     ++idles;
     irq_idle_wait(flags,next_process_deadline(),interactive || network_worker_active());
 }
@@ -3310,14 +3603,20 @@ static bool foreground_live(void)
 static unsigned next_ready(unsigned first,unsigned base,unsigned count)
 {
     if (!count) { return NO_TASK; }
-    unsigned ordinal=first%count;
+    unsigned ordinal=first%count,best=NO_TASK,start=NO_TASK,priority=0;
+    bool inherited=false;
     for (unsigned step=0;step<count;++step) {
         unsigned slot=scheduled_slot(base+ordinal);
         struct process *p=task_at(slot);
-        if (live(p) && p->status==READY && !p->suspended_at) { return slot; }
+        if (live(p) && p->status==READY && !p->suspended_at) {
+            if (start==NO_TASK) { start=slot; }
+            unsigned effective=effective_quantum(p);
+            if (best==NO_TASK || effective>priority) { best=slot;priority=effective; }
+            inherited|=p->boost>p->quantum_ticks;
+        }
         if (++ordinal==count) { ordinal=0; }
     }
-    return NO_TASK;
+    return inherited ? best : start;
 }
 static void dispatch(unsigned next,bool timer)
 {
@@ -3325,7 +3624,8 @@ static void dispatch(unsigned next,bool timer)
     current=next;
     struct process *p=task_at(next);
     if (!runnable.online) { p->last_cpu=0; }
-    p->slice_left=p->quantum_ticks;
+    p->visited|=1u<<p->last_cpu;
+    p->slice_left=effective_quantum(p);
     ++p->dispatches;
 }
 static void account_tick(struct process *p)
@@ -3346,6 +3646,7 @@ static bool reschedule(struct exception_frame *frame,bool timer,bool deadline)
     old->context=*frame;old->context.spsr=(frame->spsr&0xf0000000ULL)|0x340;save_user_registers(old);
     refresh();
     if (service_slice || !foreground_live()) { goto kernel; }
+    if (hashes_pending && timer) { goto kernel; }
     if (timer && network_worker_due()) {
         network_checkpoint=true;
         goto kernel;
@@ -3420,6 +3721,13 @@ static int64_t file_operation(struct process *p,struct exception_frame *f)
     if (resolved_result==FS_NOT_FOUND) { return UOS_ENOENT; }
     if (resolved_result!=FS_OK || dir || vfs_file_size(resolved,&bytes)!=FS_OK || bytes>(copying ? VFS_FILE_MAX : 65536u)) { return UOS_ERROR; }
     if (kfile_open(p->owner,"/",resolved,KFILE_READ,&h)!=FS_OK) { return UOS_ERROR; }
+    if (!copying && bytes>4096 && !service_slice) {
+        struct file_hash_job *job=kmalloc(sizeof(*job));
+        if (!job) { (void)kfile_close(p->owner,h);return UOS_ENOMEM; }
+        job->handle=h;job->output=c;job->remaining=bytes;job->buffered=0;sha256_init(&job->hash);
+        p->file_hash=job;++hashes_pending;set_status(p,HASH_WAIT);
+        return 0;
+    }
     struct sha256 hash;sha256_init(&hash);
     for (uint32_t at=0;at<bytes;) {
         size_t wanted=bytes-at;if (wanted>sizeof(buffer)) { wanted=sizeof(buffer); }
@@ -4172,7 +4480,7 @@ static int64_t timer_call(struct process *p,const struct exception_frame *f)
     }
 }
 
-enum scalar_kind { SCALAR_TIME=1,SCALAR_PID=2,SCALAR_ARGC=4,SCALAR_POLICY=8 };
+enum scalar_kind { SCALAR_TIME=1,SCALAR_PID=2,SCALAR_ARGC=4,SCALAR_POLICY=8,SCALAR_RCU=128 };
 
 /* Only unconditional scalar reads belong here. Process mutations, user
  * pointers and child lookups go through the boot CPU after quiescence. */
@@ -4407,6 +4715,11 @@ bool process_slice_syscall(struct smp_user_slice *slice,struct exception_frame *
         return true;
     }
     unsigned kind=scalar_syscall(f,slice->caller_pid,slice->pid,slice->argc,slice->permissions,slice->counter_hz);
+    if (!kind && f->vector==8 && f->esr==UINT64_C(0x56000000) &&
+        f->x[8]==UOS_SYS_SCHED_CONTROL && f->x[0]==UOS_SCHED_SNAPSHOT && !proc_inventory_dirty) {
+        unsigned cpu=smp_current_worker() ? smp_current_slot()+1 : 0;
+        f->x[0]=cpu_snapshot(slice->pid,cpu,true);kind=SCALAR_RCU;
+    }
     if (!kind && !slice->process) { return false; }
     if (!kind) { kind=slice_string_syscall(slice,f); }
     if (!kind) {
@@ -4512,6 +4825,7 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
     case UOS_SYS_PROCESSES:case UOS_SYS_CHILD_POLL:case UOS_SYS_CHILD_CANCEL:
     case UOS_SYS_CHILD_FAULT:return process_control(p,f);
     case UOS_SYS_SCHED_GET:case UOS_SYS_SCHED_SET:return scheduling_call(p,f);
+    case UOS_SYS_SCHED_CONTROL:return cpu_sched_control(p,f);
     case UOS_SYS_POLICY_GET: {
         const struct process *target=owned_child(a);
         return target ? (int64_t)target->permissions : UOS_ECHILD;
@@ -4820,10 +5134,113 @@ static int64_t word_wake(const struct shared_word *word,unsigned count)
     }
     return woken;
 }
+static struct process *futex_waiter(struct futex_link *link)
+{ return (struct process *)((char *)link - offsetof(struct process,futex_link)); }
+
+static void pi_priorities(void)
+{
+    for (struct process *p=tasks;p;p=p->next) { p->inherited=0; }
+    /* Cycle checks at lock acquisition bound the dependency graph. */
+    for (unsigned pass=0;pass<PI_MUTEX_LIMIT;++pass) {
+        bool changed=false;
+        for (struct process *p=tasks;p;p=p->next) {
+            if (!p->pi_wait) { continue; }
+            struct process *owner=p->pi_wait->owner;
+            unsigned priority=p->inherited>p->quantum_ticks ? p->inherited : p->quantum_ticks;
+            if (owner && owner->inherited<priority) { owner->inherited=priority;changed=true; }
+        }
+        if (!changed) { break; }
+    }
+    for (struct process *p=tasks;p;p=p->next) {
+        if (p->boost==p->inherited) { continue; }
+        p->boost=p->inherited;
+        p->slice_left=0;
+        refresh_ready(p);
+    }
+}
+
+static void pi_handoff(struct process_pi_mutex *lock,bool died)
+{
+    uint64_t now=timer_ticks();
+    struct process *best=NULL;
+    for (struct futex_link *link=futex_first(&pi_waits,lock->word);link;) {
+        struct process *p=futex_waiter(link);
+        link=futex_next(link,lock->word);
+        if (p->wake.at<=now) { wait_complete(p,UOS_ETIMEDOUT); }
+        else if (!best || effective_quantum(p)>effective_quantum(best)) { best=p; }
+    }
+    lock->owner=best;
+    if (best) { wait_complete(best,died ? UOS_EOWNERDEAD : 0); }
+    else { lock->word=(struct shared_word){0};pi_priorities(); }
+}
+
+static void pi_revoke(const struct process *space,uint64_t start,uint64_t bytes)
+{
+    for (unsigned i=0;i<PI_MUTEX_LIMIT;++i) {
+        struct process_pi_mutex *lock=&pi_mutexes[i];
+        if (lock->word.object!=space || lock->word.offset<start || lock->word.offset-start>=bytes) { continue; }
+        lock->owner=NULL;
+        struct futex_link *link;
+        while ((link=futex_first(&pi_waits,lock->word))) { wait_complete(futex_waiter(link),UOS_EFAULT); }
+        lock->word=(struct shared_word){0};
+    }
+}
+
+static void pi_cleanup(struct process *p)
+{
+    if (p->pi_wait) {
+        futex_remove(&pi_waits,&p->futex_link);p->pi_wait=NULL;
+        pi_priorities();
+    }
+    if (!p->thread_stack) { pi_revoke(p,0,UINT64_MAX);return; }
+    for (unsigned i=0;i<PI_MUTEX_LIMIT;++i) {
+        if (pi_mutexes[i].owner==p) { pi_handoff(&pi_mutexes[i],true); }
+    }
+}
+
+static int64_t pi_call(struct process *p,uint64_t address,uint64_t timeout,bool unlock)
+{
+    if (p->slot>=SERVICE_SLOT_BASE) { return UOS_EACCES; }
+    if (address%sizeof(uint32_t) || !user_range(p,address,sizeof(uint32_t),true)) { return UOS_EFAULT; }
+    const struct process *space=address_space(p);
+    if (user_mmap_address(address) && !user_vm_private_word(&space->vm,address,true)) { return UOS_EFAULT; }
+    struct shared_word word={space,address};
+    struct process_pi_mutex *lock=NULL,*free=NULL;
+    for (unsigned i=0;i<PI_MUTEX_LIMIT;++i) {
+        struct process_pi_mutex *entry=&pi_mutexes[i];
+        if (entry->word.object==space && entry->word.offset==address) { lock=entry;break; }
+        if (!entry->owner && !free) { free=entry; }
+    }
+    if (unlock) {
+        if (!lock || lock->owner!=p) { return UOS_EACCES; }
+        __atomic_thread_fence(__ATOMIC_ACQ_REL);
+        pi_handoff(lock,false);
+        return 0;
+    }
+    if (timeout>UOS_WAIT_MAX_MS) { return UOS_ERROR; }
+    if (!lock) {
+        if (!free) { return UOS_ENOSPC; }
+        *free=(struct process_pi_mutex){word,p};
+        return 0;
+    }
+    for (const struct process *owner=lock->owner;owner;owner=owner->pi_wait ? owner->pi_wait->owner : NULL) {
+        if (owner==p) { return UOS_EDEADLK; }
+    }
+    if (p->pending_signals) { return UOS_EINTR; }
+    if (!timeout) { return UOS_ETIMEDOUT; }
+    if (!wait_arm(p,WORD_WAIT,wait_until(timeout))) { return UOS_ERROR; }
+    p->pi_wait=lock;p->wait_address=address;
+    futex_enqueue(&pi_waits,&p->futex_link,word);
+    ++p->sleeps;
+    pi_priorities();
+    return 0;
+}
+
 static int64_t word_call(struct process *p,const struct exception_frame *f)
 {
     uint64_t address=f->x[0],value=f->x[1],timeout=f->x[2];
     bool wake=f->x[8]==UOS_SYS_WORD_WAKE;
+    if (value==UOS_FUTEX_PI) { return pi_call(p,address,timeout,wake); }
     if (value>UINT32_MAX || (!wake && timeout>UOS_WAIT_MAX_MS)) { return UOS_ERROR; }
     struct shared_word word;
     if (!shared_word_at(p,address,wake,&word)) { return UOS_EFAULT; }
@@ -4848,6 +5265,7 @@ static int64_t word_call(struct process *p,const struct exception_frame *f)
 }
 static void word_unmapped(const struct process *space,uint64_t start,uint64_t bytes)
 {
+    pi_revoke(space,start,bytes);
     for (unsigned i=0;i<scheduled_slots();++i) {
         struct process *p=task_at(scheduled_slot(i));
         if (live(p) && p->status==WORD_WAIT && address_space(p)==space &&
@@ -4856,6 +5274,13 @@ static void word_unmapped(const struct process *space,uint64_t start,uint64_t by
 }
 static void word_heap_trimmed(struct process *space)
 {
+    for (unsigned i=0;i<PI_MUTEX_LIMIT;++i) {
+        struct process_pi_mutex *lock=&pi_mutexes[i];
+        struct user_translation translation;
+        if (lock->word.object==space && !process_translation(space,lock->word.offset,&translation)) {
+            pi_revoke(space,lock->word.offset,sizeof(uint32_t));
+        }
+    }
     for (struct process *p=tasks;p;p=p->next) {
         if (p->status!=WORD_WAIT || p->futex_link.word.object!=space) { continue; }
         struct user_translation translation;
@@ -5173,6 +5598,7 @@ static int64_t general_vm_call(struct process *p,const struct exception_frame *f
     case UOS_SYS_MPROTECT: {
         int64_t result=user_vm_protect(&p->vm,p->asid,address,bytes,f->x[2]);
         if (!result && !f->x[2]) { word_unmapped(p,address,length); }
+        else if (!result && !(f->x[2]&UOS_WRITE)) { pi_revoke(p,address,length); }
         return result;
     }
     case UOS_SYS_MSYNC:return user_vm_sync(&p->vm,address,bytes);
@@ -5291,6 +5717,7 @@ static int64_t replace_image(struct process *p,uint64_t address,uint64_t path_ad
     staged->pipe_stage=p->pipe_stage;
     staged->calls=p->calls;staged->dispatches=p->dispatches;
     staged->quantum_ticks=p->quantum_ticks;staged->slice_left=p->slice_left;
+    inherit_cpu_policy(staged,p);staged->edf=p->edf;staged->edf_rejoin=p->edf_rejoin;staged->visited=p->visited;
     staged->user_ticks=p->user_ticks;staged->ready_ticks=p->ready_ticks;
     staged->user_tick_remainder=p->user_tick_remainder;staged->ready_tick_remainder=p->ready_tick_remainder;
     staged->sleeps=p->sleeps;staged->wakes=p->wakes;staged->lines=p->lines;staged->execs=p->execs+1;
@@ -5298,6 +5725,7 @@ static int64_t replace_image(struct process *p,uint64_t address,uint64_t path_ad
     staged->pressure=p->pressure;
     /* No fallible load operation remains. An allocator corruption during
      * teardown is contained as a process fault, never a return to freed code. */
+    pi_revoke(p,0,UINT64_MAX);
     if (!release_memory(p)) {
         (void)page_budget_resize(process_budget(p),&p->page_charge,old_charge);
         child_cleanup_failed=true;stop_process(p,FAULTED,126,0);
@@ -5387,6 +5815,7 @@ static int64_t fork_process(struct process *p,const struct exception_frame *f)
     }
     child->stdin_handle=p->stdin_handle;child->stdout_handle=p->stdout_handle;
     child->heap=p->heap;child->permissions=p->permissions;child->quantum_ticks=p->quantum_ticks;child->file_mask=p->file_mask;
+    inherit_cpu_policy(child,p);
     child->uid=p->uid;child->gid=p->gid;
     child->args=p->args;child->environment=p->environment;
     copy(child->cwd,p->cwd,length(p->cwd)+1);copy(child->path,p->path,length(p->path)+1);
@@ -5478,6 +5907,7 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
     child->uid=p->uid;child->gid=p->gid;
     child->terminal_idle=terminal_idle;
     child->quantum_ticks=p->quantum_ticks;child->permissions=(unsigned)permissions;child->file_mask=p->file_mask;
+    inherit_cpu_policy(child,p);
     set_status(child,READY);
     if (slot>=total) { total=slot+1; }++children_spawned;
     record_event(child,UOS_PROCESS_EVENT_START,0);
@@ -5534,6 +5964,7 @@ static int64_t pipeline_start(struct process *p,struct exception_frame *f)
         struct process *stage=task_at(slots[i]);
         stage->parent=current;stage->deadline=deadline;stage->pipe_stage=i+1;stage->vt=p->vt;channel.slots[i]=slots[i];
         stage->quantum_ticks=p->quantum_ticks;stage->permissions=p->permissions;stage->file_mask=p->file_mask;
+        inherit_cpu_policy(stage,p);
         stage->uid=p->uid;stage->gid=p->gid;
         set_status(stage,READY);
         record_event(stage,UOS_PROCESS_EVENT_START,0);
@@ -5589,6 +6020,7 @@ static int64_t thread_create(struct process *p,const struct exception_frame *f)
     thread->sp=base+THREAD_STACK_BYTES;thread->thread_pointer=f->x[2];
     thread->deadline=p->deadline;
     thread->quantum_ticks=p->quantum_ticks;
+    inherit_cpu_policy(thread,p);
     thread->context=(struct exception_frame){.elr=entry,.spsr=0x340};
     thread->context.x[0]=f->x[1];thread->context.x[30]=return_pc;
     copy(thread->path,p->path,sizeof(thread->path));
@@ -5620,7 +6052,7 @@ static bool thread_syscall(uint64_t call)
      * remains with the leader. Numbered descriptors are group-owned. */
     return call==UOS_SYS_EXIT || call==UOS_SYS_YIELD || call==UOS_SYS_SLEEP_MS || call==UOS_SYS_SLEEP_US ||
            call==UOS_SYS_WORD_WAIT || call==UOS_SYS_WORD_WAKE ||
-           call==UOS_SYS_NUMBERED_FD || call==UOS_SYS_EVENT_WAIT;
+           call==UOS_SYS_NUMBERED_FD || call==UOS_SYS_EVENT_WAIT || call==UOS_SYS_SCHED_CONTROL;
 }
 static unsigned syscall_permission(const struct process *p,const struct exception_frame *f)
 {
@@ -5714,6 +6146,9 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
         if (f->x[8]==UOS_SYS_THREAD_CREATE || f->x[8]==UOS_SYS_THREAD_JOIN || f->x[8]==UOS_SYS_CLONE) {
             f->x[0]=(uint64_t)(f->x[8]==UOS_SYS_THREAD_JOIN ? thread_join(p,f->x[0]) : thread_create(p,f));
             return p->status==READY || schedule(f,false);
+        }
+        if (f->x[8]==UOS_SYS_SCHED_CONTROL && p->thread_stack) {
+            f->x[0]=(uint64_t)cpu_sched_control(p,f);return true;
         }
         if (f->x[8]==UOS_SYS_EXEC || f->x[8]==UOS_SYS_EXECVE) {
             bool posix=f->x[8]==UOS_SYS_EXECVE;
@@ -5881,7 +6316,7 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
         }
         file_defaults(address_space(p)->file_mask);
         f->x[0]=(uint64_t)syscall(p,f);
-        file_defaults(0);return true;
+        file_defaults(0);return p->status!=HASH_WAIT || schedule(f,false);
     }
     /* A lower-EL data store with a valid FAR and a level-3 permission fault
      * can retry only if it targets a copy-on-write mapping. */
@@ -6221,7 +6656,7 @@ static void run_boot_slice(void *context)
     boot_slice=slice;
     mmu_switch_context(slice->ttbr0);
     slice->begin=timer_ticks();
-    irq_process_deadline(slice->deadline);
+    irq_process_deadline(slice->precise ? smp_slice_deadline(slice,slice->begin) : slice->deadline);
     process_slice_fp_enter(slice);
     process_arch_enter(slice->frame,slice->stack,slice->thread_pointer);
     process_slice_fp_exit(slice);
@@ -6236,7 +6671,7 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
     runnable=(struct run_queue){.online=online};
     for (unsigned i=0,limit=scheduled_slots();i<limit;++i) {
         struct process *p=task_at(scheduled_slot(i));
-        if (live(p) && p->status==READY && !p->suspended_at) { run_queue_push(&runnable,&p->ready_link,p->slot,p->last_cpu); }
+        if (live(p) && p->status==READY && !p->suspended_at) { enqueue_ready(p); }
     }
     unsigned peak=0,overlaps=0,measured_peak=0,worker_kinds=0,local_mask=0;
     uint64_t rounds=0,worker_syscalls=0,local_calls=0,local_brokered=0,hz=timer_frequency();
@@ -6247,6 +6682,17 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
         network_worker_service();
         refresh();
         if (!foreground_live()) { break; }
+        service_file_hashes(flags);
+        publish_proc_inventory();
+        namespace_publish_mounts();
+        uint64_t now=timer_ticks();
+        for (struct process *p=tasks;p;p=p->next) {
+            if (!live(p) || !p->edf.period) { continue; }
+            uint64_t release=p->edf.release;
+            bool eligible=runnable_edf(p);
+            edf_refresh(&p->edf,now,p->status==READY && !p->suspended_at);
+            if (release!=p->edf.release || eligible!=runnable_edf(p)) { refresh_ready(p); }
+        }
         struct exception_frame frames[RUN_QUEUE_CPUS];
         struct smp_user_slice slices[RUN_QUEUE_CPUS];
         struct uos_memory_info memory[RUN_QUEUE_CPUS];
@@ -6277,7 +6723,8 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
             uint64_t ttbr0=process_ttbr0(p);
             asid_pinned[space->asid]=true;
             slices[count]=(struct smp_user_slice){.frame=&frames[count],.ttbr0=ttbr0,.stack=p->sp,
-                .thread_pointer=p->thread_pointer,.quantum=(hz*p->quantum_ticks+99)/100,.deadline=deadline,
+                .thread_pointer=p->thread_pointer,.quantum=p->edf.period ? p->edf.remaining : (hz*effective_quantum(p)+99)/100,
+                .deadline=deadline,.precise=p->edf.period!=0,
                 .pid=process_pid(p),.caller_pid=process_pid(space),.counter_hz=hz,
                 .argc=space->args.count,.permissions=space->permissions,
                 .fp=&p->fp,.fp_used=p->fp_used,.args=&p->args,.cwd=p->cwd,.environment=&p->environment,
@@ -6298,6 +6745,7 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
                 uint64_t elapsed=slices[i].end-slices[i].begin;
                 if (elapsed>longest) { longest=elapsed; }
                 struct process *p=task_at(slots[i]);
+                edf_charge(&p->edf,elapsed);
                 cpu_user_time[p->last_cpu]+=elapsed;
                 p->calls+=slices[i].scalar_calls;
                 pipe_read+=slices[i].pipe_bytes_read;
@@ -6353,7 +6801,7 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
                 if (live(p)) {
                     p->context=frames[i];save_user_registers(p);
                     p->context.spsr=(p->context.spsr&0xf0000000ULL)|0x340;
-                    if (p->status==READY && !p->suspended_at) { run_queue_push(&runnable,&p->ready_link,p->slot,p->last_cpu); }
+                    if (p->status==READY && !p->suspended_at) { enqueue_ready(p); }
                 }
             }
             remote_dispatch=false;
@@ -6369,6 +6817,7 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
         }
     }
     runnable=(struct run_queue){0};
+    clear_proc_inventory();
     console_write("Multicore EL0 workers=");console_u64(workers);
     console_write(" peak=");console_u64(peak);console_write(" rounds=");console_u64(rounds);
     console_write(" overlapping_pairs=");console_u64(overlaps);
@@ -6442,6 +6891,7 @@ static int run(const char *const *paths,unsigned count,unsigned repeat,const str
             network_worker_service();
             refresh();
             if (!foreground_live()) { break; }
+            service_file_hashes(flags);
             bool checkpoint=network_checkpoint;
             network_checkpoint=false;
             unsigned slots=scheduled_slots();

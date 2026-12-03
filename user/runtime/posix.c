@@ -2,6 +2,7 @@
 #include "libc.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -36,6 +37,28 @@ static int64_t result(int64_t value)
     }
     return -1;
 }
+
+int sched_getaffinity(pid_t pid,size_t bytes,cpu_set_t *set)
+{
+    if (pid<0 || bytes<sizeof(*set)) { errno=EINVAL;return -1; }
+    if (!set) { errno=EFAULT;return -1; }
+    struct uos_cpu_schedule info;
+    int64_t status=uos_sched_control(UOS_SCHED_CPU_GET,(uint64_t)pid,(uintptr_t)&info);
+    if (status==UOS_ECHILD) { errno=ESRCH;return -1; }
+    if (status<0) { return (int)result(status); }
+    set->bits=info.affinity&info.online;
+    return 0;
+}
+
+int sched_setaffinity(pid_t pid,size_t bytes,const cpu_set_t *set)
+{
+    if (pid<0 || bytes<sizeof(*set)) { errno=EINVAL;return -1; }
+    if (!set) { errno=EFAULT;return -1; }
+    int64_t status=uos_sched_control(UOS_SCHED_AFFINITY,(uint64_t)pid,(uintptr_t)set->bits);
+    if (status==UOS_ECHILD) { errno=ESRCH;return -1; }
+    return (int)result(status);
+}
+
 int open(const char *path,int flags,...)
 {
     if (!path) { errno=EFAULT;return -1; }

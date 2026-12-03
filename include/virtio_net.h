@@ -7,4 +7,5 @@ bool qemu_network_command(const char *);
 bool virtio_rng_ready(void);
 enum block_result virtio_rng_read(void *,size_t);
 int64_t qemu_ipv6_socket(uint64_t owner,unsigned,const struct uos_ipv6_peer *);
+bool qemu_loopback_route(unsigned cpu);
 #endif

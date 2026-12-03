@@ -8,6 +8,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <windows.h>
+#undef interface
 
 struct byte_stream { const char *input;char output[128];size_t used; };
 
@@ -57,15 +59,68 @@ static void route_tests(void)
     assert(ip_route_set(&table,&route));
     route.interface=3;route.metric=50;route.expires=100;
     assert(ip_route_set(&table,&route));
-    assert(ip_route_lookup(&table,IP_ROUTE_V4,address,50)->interface==3);
-    assert(ip_route_lookup(&table,IP_ROUTE_V4,address,100)->interface==2);
-    ip_route_remove_interface(&table,2);
-    assert(ip_route_lookup(&table,IP_ROUTE_V4,address,100)->interface==1);
+    struct ip_route_entry result;
+    assert(ip_route_lookup(&table,IP_ROUTE_V4,address,50,0,&result) && result.interface==3);
+    assert(ip_route_lookup(&table,IP_ROUTE_V4,address,100,1,&result) && result.interface==2);
+    assert(ip_route_remove_interface(&table,2));
+    assert(ip_route_lookup(&table,IP_ROUTE_V4,address,100,2,&result) && result.interface==1);
     uint8_t ip[16];
     assert(ipv6_parse("2001:db8::1234",ip) && ip[0]==0x20 && ip[1]==1 && ip[14]==0x12 && ip[15]==0x34);
     assert(ipv6_parse("::1",ip) && ip[0]==0 && ip[15]==1);
     assert(!ipv6_parse("::1::2",ip) && !ipv6_parse("1:2:3:4:5:6:7:8::",ip));
     assert(!ipv6_parse("2001:db8:Q::1",ip) && !ipv6_parse(":1",ip));
+}
+
+static const uint8_t rcu_address[]={127,0,0,7};
+static struct ip_route_table concurrent_routes;
+static unsigned rcu_started,rcu_stop;
+
+static DWORD WINAPI route_reader(void *context)
+{
+    unsigned cpu=(unsigned)(uintptr_t)context;
+    __atomic_add_fetch(&rcu_started,1,__ATOMIC_RELEASE);
+    unsigned observations=0;
+    do {
+        struct ip_route_entry entry;
+        if (!ip_route_lookup(&concurrent_routes,IP_ROUTE_V4,rcu_address,0,cpu,&entry) ||
+            entry.prefix!=8 || entry.interface!=1 || entry.gateway[0]!=(uint8_t)entry.metric ||
+            entry.gateway[1]!=(uint8_t)(entry.metric>>8)) { return 1; }
+        ++observations;
+    } while (!__atomic_load_n(&rcu_stop,__ATOMIC_ACQUIRE));
+    return observations ? 0 : 1;
+}
+
+static void route_rcu_tests(void)
+{
+    struct ip_route_entry route={.family=IP_ROUTE_V4,.network={127},.prefix=8,.interface=1};
+    assert(ip_route_set(&concurrent_routes,&route));
+    unsigned held=rcu_read_lock(&concurrent_routes.rcu,0);
+    route.metric=1;route.gateway[0]=1;
+    assert(ip_route_set(&concurrent_routes,&route));
+    assert(ip_route_set(&concurrent_routes,&route));
+    assert(!ip_route_set(&concurrent_routes,&route));
+    assert(concurrent_routes.entries[held][0].metric==0);
+    rcu_read_unlock(&concurrent_routes.rcu,0);
+    assert(ip_route_set(&concurrent_routes,&route));
+
+    HANDLE readers[RCU_CPUS];
+    for (unsigned cpu=0;cpu<RCU_CPUS;++cpu) {
+        readers[cpu]=CreateThread(NULL,0,route_reader,(void *)(uintptr_t)cpu,0,NULL);
+        assert(readers[cpu]);
+    }
+    while (__atomic_load_n(&rcu_started,__ATOMIC_ACQUIRE)!=RCU_CPUS) { SwitchToThread(); }
+    for (unsigned i=2;i<15000;++i) {
+        route.metric=(uint16_t)i;route.gateway[0]=(uint8_t)i;route.gateway[1]=(uint8_t)(i>>8);
+        while (!ip_route_set(&concurrent_routes,&route)) { SwitchToThread(); }
+    }
+    __atomic_store_n(&rcu_stop,1,__ATOMIC_RELEASE);
+    assert(WaitForMultipleObjects(RCU_CPUS,readers,TRUE,10000)==WAIT_OBJECT_0);
+    for (unsigned cpu=0;cpu<RCU_CPUS;++cpu) {
+        DWORD status;
+        assert(GetExitCodeThread(readers[cpu],&status) && status==0);
+        assert(CloseHandle(readers[cpu]));
+    }
+    puts("PASS: retired routes survive a held grace period and four concurrent readers see complete publications.");
 }
 
 static void time_tests(void)
@@ -120,7 +175,7 @@ static void loopback_tests(bool v6)
 
 int main(void)
 {
-    http_tests();route_tests();time_tests();loopback_tests(false);loopback_tests(true);
+    http_tests();route_tests();route_rcu_tests();time_tests();loopback_tests(false);loopback_tests(true);
     static const unsigned char salt[16]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
     static const unsigned char expected[32]={0x67,0x68,0xe2,0x24,0x04,0x0c,0x6e,0xf0,0x1f,0x03,0x9f,0xa9,0x07,0xee,0x74,0x95,
         0x6f,0xfe,0x12,0xc3,0xc3,0xd0,0x50,0xcd,0x57,0x47,0x9a,0xc5,0xb1,0x77,0x7c,0x89};

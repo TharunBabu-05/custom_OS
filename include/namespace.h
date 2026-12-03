@@ -6,6 +6,8 @@ void proc_text(struct proc_output *,const char *);
 void proc_number(struct proc_output *,uint64_t,unsigned base,unsigned width);
 void namespace_init(const char *board);
 void namespace_virtio(const struct block_device *);
+void namespace_publish_mounts(void);
+unsigned namespace_mount_mask(unsigned cpu);
 bool process_proc_access(uint64_t owner,unsigned permission);
 bool process_proc_pid(uint64_t pid);
 bool process_proc_maps_access(uint64_t owner,uint64_t pid);

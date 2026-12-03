@@ -6,6 +6,7 @@
 #include "heap.h"
 #include "kfile.h"
 #include "memory.h"
+#include "rcu.h"
 #include "smp.h"
 #include "tcp.h"
 #include "user_abi.h"
@@ -13,6 +14,11 @@
 
 static const char *board_name;
 static struct block_device virtio;
+static struct rcu_domain mount_rcu;
+static struct mount_view { struct vfs_volume_info volume[3];unsigned mask; } mounts[RCU_SLOTS];
+static const char *const mount_paths[]={"/","/boot","/data"};
+static const char *const mount_sources[]={"ramfs","boot","data"};
+static const char *const mount_types[]={"ramfs","vfat","ouros"};
 static const char *const devices[]={"null","zero","random","tty","console","fb0","vda"};
 enum { NULL_DEVICE,ZERO_DEVICE,RANDOM_DEVICE,TTY_DEVICE,CONSOLE_DEVICE,FB_DEVICE,VDA_DEVICE };
 static const char *const proc_files[]={"uptime","meminfo","cpuinfo","mounts","processes","processes-long","net"};
@@ -113,11 +119,26 @@ static void omit_newlines(struct proc_output *out,const char *name)
 {
     for (;*name;++name) { char c=*name;write_text(out,c>=32 && c<127 ? &c : "?",1); }
 }
-static void mount_line(struct proc_output *out,const char *path,const char *source,const char *type)
+void namespace_publish_mounts(void)
 {
-    struct vfs_volume_info info;
-    if (vfs_volume_info(path,&info)!=FS_OK) { return; }
-    proc_text(out,source);proc_text(out," ");proc_text(out,path);proc_text(out," ");proc_text(out,type);
+    struct mount_view view={0};
+    unsigned available=1|(vfs_boot_mounted() ? 2 : 0)|(vfs_data_mounted() ? 4 : 0);
+    for (unsigned i=0;i<3;++i) {
+        if ((available&(1u<<i)) && vfs_volume_info(mount_paths[i],&view.volume[i])==FS_OK) { view.mask|=1u<<i; }
+    }
+    unsigned slot;
+    if (rcu_write_slot(&mount_rcu,&slot)) { mounts[slot]=view;rcu_publish(&mount_rcu); }
+}
+unsigned namespace_mount_mask(unsigned cpu)
+{
+    unsigned slot=rcu_read_lock(&mount_rcu,cpu);
+    unsigned mask=mounts[slot].mask;
+    rcu_read_unlock(&mount_rcu,cpu);
+    return mask;
+}
+static void mount_line(struct proc_output *out,struct vfs_volume_info info,unsigned i)
+{
+    proc_text(out,mount_sources[i]);proc_text(out," ");proc_text(out,mount_paths[i]);proc_text(out," ");proc_text(out,mount_types[i]);
     proc_text(out,info.flags&VFS_READONLY ? " ro" : " rw");
     proc_text(out,",version=");proc_number(out,info.version,10,0);
     proc_text(out,",max_file_bytes=");proc_number(out,info.max_write_bytes,10,0);
@@ -161,11 +182,14 @@ static enum fs_result generate(const char *path,struct proc_output *out)
         metric(out,"online CPUs\t: ",1+workers.ready,"\n");
         break;
     }
-    case MOUNTS:
-        mount_line(out,"/","ramfs","ramfs");
-        if (vfs_boot_mounted()) { mount_line(out,"/boot","boot","vfat"); }
-        if (vfs_data_mounted()) { mount_line(out,"/data","data","ouros"); }
+    case MOUNTS: {
+        namespace_publish_mounts();
+        unsigned slot=rcu_read_lock(&mount_rcu,0);
+        struct mount_view view=mounts[slot];
+        rcu_read_unlock(&mount_rcu,0);
+        for (unsigned i=0;i<3;++i) { if (view.mask&(1u<<i)) { mount_line(out,view.volume[i],i); } }
         proc_text(out,"proc /proc proc ro 0 0\ndev /dev devfs rw 0 0\n");break;
+    }
     case PROCESSES: process_proc_table(false,out);break;
     case PROCESSES_LONG: process_proc_table(true,out);break;
     case TCP: {

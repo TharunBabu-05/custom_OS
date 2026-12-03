@@ -81,6 +81,8 @@ jobs:
           & scripts/test-framebuffer.ps1 -HostCompiler $env:OUROS_HOST_CC -Image $image
           python scripts/test-qemu-diagnostics.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-qemu-scheduler.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   clang-sanitizers:
     runs-on: windows-latest

@@ -32,8 +32,8 @@ timer. Run `df` in the shell to inspect the mounts, `exit` to reach the kernel
 monitor, or `startup` at the monitor to reopen the shell.
 [Boot and update guide](docs/boot-updates-tharun_verified.md)
 
-The current build produces **120 userland ELF programs**. The OurOS syscall ABI
-defines **129 syscall IDs (0–128)**, including fork, process credentials, IPv6 sockets, demand-paged reservations
+The current build produces **121 userland ELF programs**. The OurOS syscall ABI
+defines **130 syscall IDs (0–129)**, including fork, process credentials, IPv6 sockets, demand-paged reservations
 and a microsecond clock.
 The default capacity is **8 foreground process slots and 3 supervised service
 slots**. Set either limit to zero with `proclimits` to admit tasks as
@@ -129,10 +129,11 @@ OurOS uses a modular monolithic kernel. After `smpstart` and `smpirq on`,
 ordinary ELF launches and the shell can schedule EL0 slices on the boot
 CPU and up to three secondary CPUs. Each CPU can serve selected scalar
 syscalls and use the shared page allocator. The boot CPU serializes process
-mutations and drivers. Kernel tasks use cooperative EL1 scheduling. A
-four-process batch overlapped on all four CPUs on the Pi.
+mutations and drivers. QEMU exercises EL1 timer preemption on guarded task
+stacks, and EL0 priority inheritance, CPU affinity, and deadline scheduling.
+A four-process batch overlapped on all four CPUs on the Pi.
 [Multicore scheduling and memory](docs/core-vm-smp.md) ·
-[Kernel tasks](docs/kernel-tasks.md)
+[Kernel tasks](docs/kernel-tasks.md) · [Scheduler verification](docs/realtime-scheduler.md)
 
 | Subsystem | Implementation |
 | :--- | :--- |

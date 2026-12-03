@@ -42,8 +42,10 @@ enum uos_syscall {
     UOS_SYS_FUTEX_WAIT=116,UOS_SYS_FUTEX_WAKE=117,
     UOS_SYS_THREAD_CREATE=118,UOS_SYS_THREAD_JOIN=119,UOS_SYS_GETTID=120,
     UOS_SYS_CLONE=121,UOS_SYS_SIGACTION=122,UOS_SYS_SIGRETURN=123,
-    UOS_SYS_EXECVE=124,UOS_SYS_WAITPID=125,UOS_SYS_VFS_CONTROL=126,UOS_SYS_CREDENTIALS=127,UOS_SYS_IPV6_SOCKET=128
+    UOS_SYS_EXECVE=124,UOS_SYS_WAITPID=125,UOS_SYS_VFS_CONTROL=126,UOS_SYS_CREDENTIALS=127,UOS_SYS_IPV6_SOCKET=128,
+    UOS_SYS_SCHED_CONTROL=129
 };
+#define UOS_SYS_LAST UOS_SYS_SCHED_CONTROL
 enum { UOS_IPV6_TCP_OPEN=0,UOS_IPV6_TCP_LISTEN=1,UOS_IPV6_UDP_OPEN=2 };
 struct uos_ipv6_peer { uint8_t address[16];uint16_t port,local_port; };
 enum { UOS_CREDENTIAL_INFO=0,UOS_CREDENTIAL_LOGIN=1,UOS_ACCOUNT_NAME=24,UOS_PASSWORD_MAX=96 };
@@ -54,6 +56,7 @@ enum { UOS_VFS_STAT=1,UOS_VFS_LSTAT,UOS_VFS_CHMOD,UOS_VFS_LINK,UOS_VFS_SYMLINK,U
 struct uos_file_metadata { uint64_t inode,bytes,created,modified;uint32_t mode,links; };
 #define UOS_SYS_WORD_WAIT UOS_SYS_FUTEX_WAIT
 #define UOS_SYS_WORD_WAKE UOS_SYS_FUTEX_WAKE
+#define UOS_FUTEX_PI UINT64_C(0x100000000)
 enum { UOS_KEY_UP=128,UOS_KEY_DOWN,UOS_KEY_RIGHT,UOS_KEY_LEFT,UOS_KEY_HOME,UOS_KEY_END,UOS_KEY_DELETE,
     UOS_KEY_PAGE_UP,UOS_KEY_PAGE_DOWN };
 enum { UOS_KEY_TIMEOUT_MAX_MS=30000 };
@@ -182,6 +185,16 @@ struct uos_sched_info {
     uint32_t quantum_ticks,reserved;
 };
 _Static_assert(sizeof(struct uos_sched_info)==32,"scheduler info ABI size");
+enum { UOS_SCHED_CPU_GET=0,UOS_SCHED_AFFINITY=1,UOS_SCHED_CPUSET=2,
+       UOS_SCHED_DEADLINE=3,UOS_SCHED_WEIGHTED=4,UOS_SCHED_SNAPSHOT=5 };
+enum { UOS_SNAPSHOT_PROCESS=1,UOS_SNAPSHOT_ROOT=2,UOS_SNAPSHOT_BOOT=4,UOS_SNAPSHOT_DATA=8,
+       UOS_SNAPSHOT_LOOPBACK=16,UOS_SNAPSHOT_CPU_SHIFT=8 };
+struct uos_cpu_schedule {
+    uint32_t affinity,cpuset,online,cpu;
+    uint32_t base_priority,effective_priority,deadline_cpu,reserved;
+    uint64_t releases,throttles,misses,visited;
+};
+struct uos_deadline_schedule { uint32_t runtime_us,deadline_us,period_us,reserved; };
 enum { UOS_IPC_BYTES=96,UOS_IPC_DEPTH=4,UOS_WAIT_MAX_MS=10000 };
 /* Direct IPC send uses peer as the destination PID. Channel send requires
  * peer=0. Receive returns the sender PID. A transferred handle arrives CLOEXEC. */
@@ -407,4 +420,6 @@ _Static_assert(sizeof(struct uos_utc_time)==16,"UTC time ABI size");
 #define UOS_EINTR (-25LL)
 #define UOS_EACCES (-26LL)
 #define UOS_ELOOP (-27LL)
+#define UOS_EDEADLK (-28LL)
+#define UOS_EOWNERDEAD (-29LL)
 #endif

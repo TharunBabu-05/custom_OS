@@ -58,7 +58,7 @@ struct smp_user_slice {
     unsigned local_mask;
     uint64_t local_calls,local_brokered;
     uint64_t pipe_bytes_read,pipe_bytes_written;
-    bool irq_ok,deadline_hit;
+    bool irq_ok,deadline_hit,precise;
 };
 static inline uint64_t smp_slice_deadline(const struct smp_user_slice *slice,uint64_t begin)
 {

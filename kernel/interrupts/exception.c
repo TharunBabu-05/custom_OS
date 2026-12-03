@@ -4,6 +4,7 @@
 #include "console.h"
 #include "process.h"
 #include "smp.h"
+#include "task.h"
 #ifndef OUROS_PI5
 #include "debug_rsp.h"
 #endif
@@ -34,7 +35,14 @@ void exception_dispatch(struct exception_frame *f)
         if (process_exception(f,events,good)) { dispatching=false;return; }
     }
     if (f->vector==8) { ++sync_count;if (process_exception(f,false,true)) { dispatching=false;return; } }
-    if (f->vector==5) { ++irq_count;if (!irq_dispatch(0)) { f->spsr|=0x80; }dispatching=false;return; }
+    if (f->vector==5) {
+        unsigned events=0;
+        ++irq_count;bool good=irq_dispatch(&events);
+        if (!good) { f->spsr|=0x80; }
+        dispatching=false;
+        if (good && (events&IRQ_PERIODIC_TICK)) { task_timer_preempt(); }
+        return;
+    }
     if (f->vector==4) {
         ++sync_count;
         if (testing && f->elr==(uintptr_t)exception_test_trap && f->esr==0xf2000043ULL) { observed=true;testing=false;f->elr=(uintptr_t)exception_test_resume;dispatching=false;return; }

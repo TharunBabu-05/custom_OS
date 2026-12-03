@@ -250,6 +250,8 @@ static inline int64_t uos_sched_get(uint64_t pid,struct uos_sched_info *out)
 { return uos_call2(UOS_SYS_SCHED_GET,pid,(uintptr_t)out); }
 static inline int64_t uos_sched_set(uint64_t child,unsigned quantum_ticks)
 { return uos_call2(UOS_SYS_SCHED_SET,child,quantum_ticks); }
+static inline int64_t uos_sched_control(unsigned action,uint64_t pid,uintptr_t argument)
+{ return uos_call4(UOS_SYS_SCHED_CONTROL,action,pid,argument,0); }
 static inline int64_t uos_vm_create(uint64_t peer,unsigned pages,unsigned rights,uint64_t *token)
 { return uos_call4(UOS_SYS_VM_CREATE,peer,pages,rights,(uintptr_t)token); }
 static inline int64_t uos_vm_map(uint64_t token) { return uos_call2(UOS_SYS_VM_MAP,token,0); }

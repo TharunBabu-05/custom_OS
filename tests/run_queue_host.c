@@ -1,8 +1,44 @@
 #include "host_assert.h"
 #include "run_queue.h"
+#include "edf.h"
 #include <stdio.h>
 
 enum { TEST_SLOTS=96 };
+
+static void affinity_edf(void)
+{
+    struct run_queue queue={.online=15};
+    struct run_link pinned[5]={0};
+    unsigned picks[RUN_QUEUE_CPUS],stolen;
+    run_queue_push_policy(&queue,&pinned[0],0,0,4,0,false,200);
+    run_queue_push_policy(&queue,&pinned[1],1,0,4,0,false,120);
+    run_queue_push_policy(&queue,&pinned[2],2,2,4,4,true,0);
+    run_queue_push_policy(&queue,&pinned[3],3,2,4,0,false,0);
+    assert(run_queue_select(&queue,picks,&stolen)==4 && !stolen && picks[2]==1);
+    assert(run_queue_select(&queue,picks,&stolen)==4 && !stolen && picks[2]==0);
+    assert(run_queue_select(&queue,picks,&stolen)==4 && !stolen && picks[2]==2);
+    assert(run_queue_select(&queue,picks,&stolen)==4 && !stolen && picks[2]==3);
+    run_queue_push_policy(&queue,&pinned[4],4,3,1,0,false,0);
+    assert(run_queue_select(&queue,picks,&stolen)==1 && !stolen && picks[0]==4);
+    run_queue_push_policy(&queue,&pinned[0],0,0,1,2,true,0);
+    run_queue_push_policy(&queue,&pinned[1],1,0,1,4,false,0);
+    assert(run_queue_select(&queue,picks,&stolen)==1 && picks[0]==1);
+    assert(run_queue_select(&queue,picks,&stolen)==1 && picks[0]==0);
+
+    struct edf_task task;
+    assert(!edf_prepare(&task,10,54000000,900,1000,1000));
+    assert(!edf_prepare(&task,10,54000000,500,1000,999));
+    assert(edf_prepare(&task,10,54000000,500,1000,2000));
+    assert(task.deadline==54010 && task.release==108010 && task.density==500000);
+    edf_charge(&task,26999);assert(task.remaining==1 && !task.throttles);
+    edf_charge(&task,1);assert(!task.remaining && task.throttles==1);
+    edf_refresh(&task,54010,true);assert(task.closed && !task.misses);
+    edf_refresh(&task,108009,true);assert(task.releases==1);
+    edf_refresh(&task,108010,true);assert(task.releases==2 && task.remaining==27000 && !task.closed);
+    edf_refresh(&task,162010,true);assert(task.closed && task.misses==1);
+    edf_refresh(&task,540010,true);assert(task.releases==6 && task.deadline==594010);
+    puts("PASS: CPU masks, pinned EDF order, inherited priority and exact counter-tick replenishment.");
+}
 
 int main(void)
 {
@@ -48,5 +84,6 @@ int main(void)
     assert(run_queue_select(&q,picks,&stolen)==1 && picks[0]==0x80000000u);
     assert(!q.ready);
     puts("PASS: per-CPU FIFO, sparse topology, cancellation, slot reuse and oldest-task stealing.");
+    affinity_edf();
     return 0;
 }

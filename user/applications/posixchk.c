@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <sys/socket.h>
@@ -49,6 +50,10 @@ int main(int argc,char **argv)
             read(fd,&byte,1)!=1 || byte!='B' || read(fd,&byte,1)!=0 || close(fd)) { return 31; }
         return 7;
     }
+    cpu_set_t cpus;
+    if (sched_getaffinity(0,sizeof(cpus),&cpus) || !CPU_ISSET(0,&cpus)) { return 10; }
+    CPU_ZERO(&cpus);CPU_SET(0,&cpus);
+    if (sched_setaffinity(0,sizeof(cpus),&cpus) || sched_getaffinity(0,sizeof(cpus),&cpus) || cpus.bits!=1) { return 11; }
     struct sigaction action={.sa_handler=handler};
     if (sigaction(SIGUSR1,&action,NULL) || raise(SIGUSR1) || handled!=1 ||
         raise(SIGUSR1) || handled!=2) { return 2; }

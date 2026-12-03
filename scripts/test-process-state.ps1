@@ -13,7 +13,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Deadline queue test compilation failed' }
     & ./build/app-tests/test-deadline-queue.exe
     if ($LASTEXITCODE -ne 0) { throw 'Deadline queue tests failed' }
-    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/run_queue_host.c kernel/scheduler/run_queue.c -o build/app-tests/test-run-queue.exe
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/run_queue_host.c kernel/scheduler/run_queue.c kernel/scheduler/edf.c -o build/app-tests/test-run-queue.exe
     if ($LASTEXITCODE -ne 0) { throw 'Run queue test compilation failed' }
     & ./build/app-tests/test-run-queue.exe
     if ($LASTEXITCODE -ne 0) { throw 'Run queue tests failed' }

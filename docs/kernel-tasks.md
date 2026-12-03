@@ -1,5 +1,8 @@
 # Cooperative kernel tasks
 
+[Scheduler verification](realtime-scheduler.md) covers the later
+timer-preempted EL1 tasks and resumable computation in QEMU.
+
 Task-owned file I/O now has [Pi hardware evidence](../proofs/pi5-file-task-io-verified-2026-11-13.txt).
 The new [EL0 application phase](user-applications.md) adds separate user
 contexts and timer preemption at lower-EL exception returns; kernel drivers

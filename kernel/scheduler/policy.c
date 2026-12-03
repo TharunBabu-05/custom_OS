@@ -12,10 +12,17 @@ int task_pick(struct task_queue *q,uint64_t now)
 {
     if (!valid(q) || q->current!=-1 || q->switches==UINT64_MAX) { return -1; }
     for (unsigned i=0;i<TASK_LIMIT;++i) { struct task_record *t=&q->tasks[i];if (t->status==TASK_SLEEPING && now>=t->deadline) { t->status=TASK_READY;++t->wakes; } }
+    int best=-1;
     for (unsigned n=1;n<=TASK_LIMIT;++n) {
         unsigned id=(q->cursor+n)%TASK_LIMIT;struct task_record *t=&q->tasks[id];
-        if (t->status==TASK_READY && t->dispatches<UINT64_MAX) { t->status=TASK_RUNNING;++t->dispatches;q->current=(int)id;q->cursor=id;++q->switches;return (int)id; }
-    }return -1;
+        if (t->status==TASK_READY && t->dispatches<UINT64_MAX &&
+            (best<0 || t->effective>q->tasks[best].effective)) { best=(int)id; }
+    }
+    if (best>=0) {
+        struct task_record *t=&q->tasks[best];
+        t->status=TASK_RUNNING;++t->dispatches;q->current=best;q->cursor=(unsigned)best;++q->switches;
+    }
+    return best;
 }
 static struct task_record *current(struct task_queue *q)
 { return valid(q) && q->current>=0 && q->tasks[q->current].status==TASK_RUNNING ? &q->tasks[q->current] : NULL; }
@@ -32,12 +39,12 @@ enum task_result task_exit_policy(struct task_queue *q,int code)
 bool task_queue_done(const struct task_queue *q)
 {
     if (!valid(q) || q->current!=-1) { return false; }
-    for (unsigned i=0;i<TASK_LIMIT;++i) { enum task_status s=q->tasks[i].status;if (s==TASK_READY || s==TASK_RUNNING || s==TASK_SLEEPING) { return false; } }return true;
+    for (unsigned i=0;i<TASK_LIMIT;++i) { enum task_status s=q->tasks[i].status;if (s==TASK_READY || s==TASK_RUNNING || s==TASK_SLEEPING || s==TASK_MUTEX_WAIT) { return false; } }return true;
 }
 void task_cancel_all(struct task_queue *q)
 {
     if (!valid(q) || q->current!=-1) { return; }
-    for (unsigned i=0;i<TASK_LIMIT;++i) { struct task_record *t=&q->tasks[i];if (t->status==TASK_READY || t->status==TASK_SLEEPING) { t->status=TASK_CANCELLED;t->exit_code=-1; } }
+    for (unsigned i=0;i<TASK_LIMIT;++i) { struct task_record *t=&q->tasks[i];if (t->status==TASK_READY || t->status==TASK_SLEEPING || t->status==TASK_MUTEX_WAIT) { t->status=TASK_CANCELLED;t->exit_code=-1; } }
 }
 const char *task_status_text(enum task_status s)
-{ switch (s) { case TASK_UNUSED:return "unused";case TASK_READY:return "ready";case TASK_RUNNING:return "running";case TASK_SLEEPING:return "sleeping";case TASK_EXITED:return "exited";case TASK_CANCELLED:return "cancelled"; }return "invalid"; }
+{ switch (s) { case TASK_UNUSED:return "unused";case TASK_READY:return "ready";case TASK_RUNNING:return "running";case TASK_SLEEPING:return "sleeping";case TASK_MUTEX_WAIT:return "mutex-wait";case TASK_EXITED:return "exited";case TASK_CANCELLED:return "cancelled"; }return "invalid"; }

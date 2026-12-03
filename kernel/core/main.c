@@ -299,6 +299,7 @@ static void command(const char *line)
         console_write("procbudget [FOREGROUND_PAGES SERVICE_PAGES] (show or set EL0 page budgets)\n");
         console_write("oominfo compacttest compactrun <0x physical address> <1..64 pages>\n");
         console_write("appmulti [-t 1..30] [-n COUNT] <ELF> [more paths] (requires smpstart and smpirq on)\n");
+        console_write("preempttest (EL1 timer preemption and priority-inheritance mutexes)\n");
         console_write("proclog (recent process lifecycle events)\n");
         console_write("timerobjects (process timer usage)  waitinfo (queued waits)  deadlineinfo (timer IRQs)\n");
         console_write("svc | svc list | svc status|stop|restart [NAME]\n");

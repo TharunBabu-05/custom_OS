@@ -1,22 +1,53 @@
 #include "run_queue.h"
 
-void run_queue_push(struct run_queue *q,struct run_link *link,unsigned slot,unsigned preferred_cpu)
+static bool precedes(const struct run_link *a,const struct run_link *b)
 {
-    if (!q->online || link->queued) { return; }
+    return a->deadline && (!b->deadline || a->deadline<b->deadline);
+}
+
+void run_queue_push_policy(struct run_queue *q,struct run_link *link,unsigned slot,unsigned preferred_cpu,
+    unsigned affinity,unsigned priority,bool inherited,uint64_t deadline)
+{
+    unsigned available=q->online&affinity;
+    if (!available || link->queued) { return; }
     unsigned cpu=preferred_cpu;
-    if (cpu>=RUN_QUEUE_CPUS || !(q->online&(1u<<cpu))) {
-        cpu=(unsigned)__builtin_ctz(q->online);
+    if (cpu>=RUN_QUEUE_CPUS || !(available&(1u<<cpu))) {
+        cpu=(unsigned)__builtin_ctz(available);
         for (unsigned i=cpu+1;i<RUN_QUEUE_CPUS;++i) {
-            if ((q->online&(1u<<i)) && q->cpu[i].count<q->cpu[cpu].count) { cpu=i; }
+            if ((available&(1u<<i)) && q->cpu[i].count<q->cpu[cpu].count) { cpu=i; }
         }
     }
-    struct run_link *tail=q->cpu[cpu].tail;
-    *link=(struct run_link){.previous=tail,.slot=slot,.cpu=cpu,.queued=true};
-    if (tail) { tail->next=link; }
+    *link=(struct run_link){.slot=slot,.cpu=cpu,.affinity=affinity,.priority=priority,
+        .inherited=inherited,.deadline=deadline,.queued=true};
+    struct run_link *previous=q->cpu[cpu].tail,*next=0;
+    while (previous && precedes(link,previous)) { next=previous;previous=previous->previous; }
+    link->previous=previous;link->next=next;
+    if (previous) { previous->next=link; }
     else { q->cpu[cpu].head=link; }
-    q->cpu[cpu].tail=link;
+    if (next) { next->previous=link; }
+    else { q->cpu[cpu].tail=link; }
     ++q->cpu[cpu].count;
     ++q->ready;
+    q->inherited+=link->inherited;
+}
+
+void run_queue_push(struct run_queue *q,struct run_link *link,unsigned slot,unsigned preferred_cpu)
+{
+    run_queue_push_policy(q,link,slot,preferred_cpu,q->online,0,false,0);
+}
+
+static struct run_link *eligible_head(struct run_link *head,unsigned cpu,bool check_priority)
+{
+    struct run_link *first=0,*best=0;
+    bool inherited=false;
+    for (struct run_link *p=head;p;p=p->next) {
+        if (!(p->affinity&(1u<<cpu))) { continue; }
+        if (p->deadline || !check_priority) { return p; }
+        if (!first) { first=p; }
+        if (!best || p->priority>best->priority) { best=p; }
+        inherited|=p->inherited;
+    }
+    return inherited ? best : first;
 }
 
 void run_queue_remove(struct run_queue *q,struct run_link *link)
@@ -30,6 +61,7 @@ void run_queue_remove(struct run_queue *q,struct run_link *link)
     else { q->cpu[cpu].tail=previous; }
     --q->cpu[cpu].count;
     --q->ready;
+    q->inherited-=link->inherited;
     *link=(struct run_link){0};
 }
 
@@ -39,18 +71,20 @@ unsigned run_queue_select(struct run_queue *q,unsigned slots[RUN_QUEUE_CPUS],uns
     *stolen=0;
     for (unsigned cpu=0;cpu<RUN_QUEUE_CPUS;++cpu) {
         if (!(q->online&(1u<<cpu)) || !q->cpu[cpu].head) { continue; }
-        struct run_link *link=q->cpu[cpu].head;
+        struct run_link *link=eligible_head(q->cpu[cpu].head,cpu,q->inherited!=0);
         slots[cpu]=link->slot;
         run_queue_remove(q,link);
         assigned|=1u<<cpu;
     }
     for (unsigned cpu=0;cpu<RUN_QUEUE_CPUS && q->ready;++cpu) {
         if (!(q->online&(1u<<cpu)) || (assigned&(1u<<cpu))) { continue; }
-        unsigned donor=0;
-        for (unsigned i=1;i<RUN_QUEUE_CPUS;++i) {
-            if (q->cpu[i].count>q->cpu[donor].count) { donor=i; }
+        struct run_link *link=0;
+        for (unsigned i=0;i<RUN_QUEUE_CPUS;++i) {
+            if (link && q->cpu[i].count<=q->cpu[link->cpu].count) { continue; }
+            struct run_link *candidate=eligible_head(q->cpu[i].head,cpu,q->inherited!=0);
+            if (candidate) { link=candidate; }
         }
-        struct run_link *link=q->cpu[donor].head;
+        if (!link) { continue; }
         slots[cpu]=link->slot;
         run_queue_remove(q,link);
         assigned|=1u<<cpu;

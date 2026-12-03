@@ -27,4 +27,17 @@ static inline int64_t uos_mutex_unlock(struct uos_mutex *mutex)
     }
     return 0;
 }
+
+/* Store in writable memory shared by threads of the same process. The
+ * kernel manages ownership and transfers it to a waiter on owner death.
+ * EOWNERDEAD delivers the lock with the protected data potentially incomplete. */
+struct uos_pi_mutex { uint32_t word; };
+static inline int64_t uos_pi_mutex_lock(struct uos_pi_mutex *mutex,unsigned timeout_ms)
+{
+    return uos_call4(UOS_SYS_FUTEX_WAIT,(uintptr_t)&mutex->word,UOS_FUTEX_PI,timeout_ms,0);
+}
+static inline int64_t uos_pi_mutex_unlock(struct uos_pi_mutex *mutex)
+{
+    return uos_call2(UOS_SYS_FUTEX_WAKE,(uintptr_t)&mutex->word,UOS_FUTEX_PI);
+}
 #endif

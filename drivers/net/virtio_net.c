@@ -293,11 +293,17 @@ int64_t qemu_ipv6_socket(uint64_t owner,unsigned operation,const struct uos_ipv6
     if (operation==UOS_IPV6_TCP_LISTEN) { return tcp_listen6(owner,peer->port); }
     unsigned char source[16],hop[16];
     uint64_t now=milliseconds(NULL);
-    const struct ip_route_entry *route=ip_route_lookup(&routes,IP_ROUTE_V6,peer->address,now);
-    if (route && route->interface==LOCAL_IFACE) {
+    struct ip_route_entry route;
+    if (ip_route_lookup(&routes,IP_ROUTE_V6,peer->address,now,0,&route) && route.interface==LOCAL_IFACE) {
         memcpy(source,peer->address,16);memcpy(hop,peer->address,16);
     } else if (!ipv6_route(&ipv6,peer->address,now,source,hop)) { return UOS_EHOSTUNREACH; }
     return operation==UOS_IPV6_TCP_OPEN ? tcp_open6(owner,peer,source,hop,now) : udp_open6(owner,peer,source,hop);
+}
+bool qemu_loopback_route(unsigned cpu)
+{
+    const uint8_t address[16]={[15]=1};
+    struct ip_route_entry route;
+    return ip_route_lookup(&routes,IP_ROUTE_V6,address,0,cpu,&route) && route.interface==LOCAL_IFACE;
 }
 static void ipv4_routes(const struct dhcp_lease *lease)
 {

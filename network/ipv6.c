@@ -139,12 +139,13 @@ static void learn(struct ipv6_link *link,const uint8_t *ip,const uint8_t *mac,ui
 }
 bool ipv6_route(const struct ipv6_link *link,const uint8_t *target,uint64_t now,uint8_t source[16],uint8_t hop[16])
 {
-    const struct ip_route_entry *route=ip_route_lookup(link->routes,IP_ROUTE_V6,target,now);
-    if (!route || route->interface!=link->interface || zero_address(target) || target[0]==0xff) { return false; }
+    struct ip_route_entry route;
+    if (!ip_route_lookup(link->routes,IP_ROUTE_V6,target,now,0,&route) ||
+        route.interface!=link->interface || zero_address(target) || target[0]==0xff) { return false; }
     const struct ipv6_address *from=link_local(target) ? &link->local : &link->global;
     if (!own(from,now) || (from->preferred && from->preferred<=now) || net_equal(from->bytes,target,16)) { return false; }
     memcpy(source,from->bytes,16);
-    memcpy(hop,zero_address(route->gateway) ? target : route->gateway,16);return true;
+    memcpy(hop,zero_address(route.gateway) ? target : route.gateway,16);return true;
 }
 static bool options_valid(const uint8_t *option,size_t bytes)
 {

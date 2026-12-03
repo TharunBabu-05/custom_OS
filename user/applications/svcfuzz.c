@@ -22,7 +22,7 @@ static int run_cases(void *argument)
     int64_t allocation=uos_alloc_pages(1);
     if (allocation<0) { return failure(UOS_SYS_ALLOC_PAGES,0); }
     uintptr_t page=(uintptr_t)allocation;
-    for (unsigned call=1;call<=UOS_SYS_IPV6_SOCKET;++call) {
+    for (unsigned call=1;call<=UOS_SYS_LAST;++call) {
         for (unsigned round=0;round<ROUNDS;++round) {
             uintptr_t bad[]={0,1,invalid,page+PAGE-1};
             uint64_t address=bad[random_word(&seed)%4];
@@ -105,6 +105,6 @@ int app_main(void)
     /* Fork is operand-free. Enter the denied path before the syscall sweep. */
     if (uos_policy_restrict(UOS_POLICY_ALL&~UOS_ALLOW_SPAWN) || run_cases((void *)&seed)) { return 1; }
     printf("PASS: SVCFUZZ covered %u syscall IDs with seed %08x and thread cleanup.\n",
-        UOS_SYS_IPV6_SOCKET+1,seed);
+        UOS_SYS_LAST+1,seed);
     return 0; /* The runtime exercises EXIT. */
 }
