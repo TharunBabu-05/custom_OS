@@ -1,5 +1,21 @@
 #include "text_io.h"
 
+static int raw_check(void)
+{
+    int64_t mode=uos_terminal_mode();
+    if (mode<0) { return 1; }
+    for (unsigned i=0;uos_terminal_set_mode(0);++i) {
+        if (i==20 || uos_sleep_ms(10)) { return 1; }
+    }
+    char line[8];
+    bool good=uos_terminal_mode()==0 && uos_readline(line,sizeof(line))==UOS_ENOTTY;
+    uos_puts("Send Ctrl+C, then Left.\n");
+    good=good && uos_readkey(3000)==3 && uos_readkey(3000)==UOS_KEY_LEFT;
+    good=uos_terminal_set_mode((unsigned)mode)==0 && good;
+    if (good) { uos_puts("PASS: raw control key, ANSI navigation and terminal mode restoration.\n"); }
+    return good ? 0 : 1;
+}
+
 int app_main(void)
 {
     struct uos_terminal_info info;
@@ -12,6 +28,7 @@ int app_main(void)
         return 0;
     }
     if (uos_arg(1,action,sizeof(action))>0) {
+        if (argc==2 && text_equal(action,"raw-check")) { return raw_check(); }
         if (argc==2 && text_equal(action,"clear")) {
             if (!(info.flags&UOS_TERMINAL_OUTPUT_FILE)) {
                 /* A freshly spawned child can run before its parent waits. */
@@ -39,6 +56,6 @@ int app_main(void)
             return 0;
         }
     }
-    uos_puts("Usage: tty | tty clear | tty key [MILLISECONDS]\n");
+    uos_puts("Usage: tty | tty clear | tty key [MILLISECONDS] | tty raw-check\n");
     return 2;
 }

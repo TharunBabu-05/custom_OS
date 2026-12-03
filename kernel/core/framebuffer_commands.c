@@ -3,7 +3,9 @@
 #include "mmu.h"
 
 static struct fb_mode mode;
-static struct fb_terminal terminal;
+static struct fb_terminal terminals[4];
+static unsigned focused;
+#define terminal (terminals[focused])
 static enum fb_result status;
 static bool mirrored;
 static unsigned shadow_pages;
@@ -27,6 +29,12 @@ void framebuffer_boot_init(const void *dtb,size_t bytes,struct memory_map *map)
 void framebuffer_console_putc(char c)
 { if (mirrored) { fb_terminal_putc(&terminal,c); } }
 
+void framebuffer_console_vt_putc(unsigned vt,char c)
+{ if (mirrored && vt<4 && terminals[vt].cells) { fb_terminal_putc(&terminals[vt],c); } }
+
+void framebuffer_console_vt_clear(unsigned vt)
+{ if (mirrored && vt<4 && terminals[vt].cells) { fb_terminal_clear(&terminals[vt]); } }
+
 void framebuffer_console_clear(void)
 { if (mirrored) { fb_terminal_clear(&terminal); } }
 
@@ -45,10 +53,8 @@ void framebuffer_console_clear_outputs(void)
     framebuffer_console_clear();
 }
 
-bool framebuffer_console_start(void)
+static bool attach_shadow(struct fb_terminal *target,bool visible)
 {
-    if (mirrored) { return true; }
-    if (shadow_pages || status!=FB_READY || !mmu_dma_buffer(mode.base,(size_t)mode.size) || !mmu_enabled()) { return false; }
     size_t cells=fb_terminal_cells(&mode);
     unsigned pages=(unsigned)((cells*sizeof(uint16_t)+PAGE_SIZE-1)/PAGE_SIZE);
     uint64_t backing=0;
@@ -61,28 +67,65 @@ bool framebuffer_console_start(void)
         console_write("HDMI console unavailable: could not allocate the text shadow.\n");
         return false;
     }
-    if (!fb_terminal_attach(&terminal,&mode,(void *)(uintptr_t)mode.base,(void *)(uintptr_t)backing,cells)) {
+    if (!fb_terminal_attach(target,&mode,(void *)(uintptr_t)mode.base,(void *)(uintptr_t)backing,cells)) {
         (void)page_free_run(backing,pages);
         return false;
     }
     shadow_pages=pages;
-    fb_terminal_clear(&terminal);
+    if (!visible) { target->pixels=NULL; }
+    fb_terminal_clear(target);
+    return true;
+}
+
+bool framebuffer_console_start(void)
+{
+    if (mirrored) { return true; }
+    if (shadow_pages || status!=FB_READY || !mmu_dma_buffer(mode.base,(size_t)mode.size) || !mmu_enabled() ||
+        !attach_shadow(&terminal,true)) { return false; }
     mirrored=true;
+    return true;
+}
+
+static bool release_shadow(struct fb_terminal *target)
+{
+    if (!target->cells) { return true; }
+    uint64_t backing=(uintptr_t)target->cells;
+    for (unsigned i=0;i<shadow_pages;++i) { (void)page_zero(backing+i*PAGE_SIZE); }
+    if (!page_free_run(backing,shadow_pages)) {
+        console_write("HDMI console shadow release failed.\n");
+        return false;
+    }
+    *target=(struct fb_terminal){0};return true;
+}
+
+void framebuffer_console_vts_select(unsigned vt)
+{
+    if (!mirrored || vt>=4 || vt==focused || !terminals[vt].cells) { return; }
+    terminal.pixels=NULL;
+    focused=vt;terminal.pixels=(void *)(uintptr_t)mode.base;
+    fb_terminal_repaint(&terminal);
+}
+
+void framebuffer_console_vts_stop(void)
+{
+    framebuffer_console_vts_select(0);
+    for (unsigned i=1;i<4;++i) { (void)release_shadow(&terminals[i]); }
+}
+
+bool framebuffer_console_vts_start(void)
+{
+    if (!mirrored) { return true; }
+    for (unsigned i=1;i<4;++i) {
+        if (!attach_shadow(&terminals[i],false)) { framebuffer_console_vts_stop();return false; }
+    }
     return true;
 }
 
 static void stop_mirror(void)
 {
+    framebuffer_console_vts_stop();
     mirrored=false;
-    if (!shadow_pages) { return; }
-    uint64_t backing=(uintptr_t)terminal.cells;
-    for (unsigned i=0;i<shadow_pages;++i) { (void)page_zero(backing+i*PAGE_SIZE); }
-    if (!page_free_run(backing,shadow_pages)) {
-        console_write("HDMI console shadow release failed.\n");
-        return;
-    }
-    shadow_pages=0;
-    terminal=(struct fb_terminal){0};
+    if (release_shadow(&terminal)) { shadow_pages=0; }
 }
 
 static bool same(const char *a,const char *b)

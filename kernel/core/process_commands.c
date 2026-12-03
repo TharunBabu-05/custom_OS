@@ -192,6 +192,10 @@ bool process_command(const char *line)
         same(verb,"runlim") || same(verb,"policy")) {
         console_write("Shell command: use appshell and wait for user:/$ (timerstart first if stopped).\n");return true;
     }
+    if (same(verb,"appvts")) {
+        space(&p);if (*p) { console_write("Usage: appvts\n");return true; }
+        (void)process_shell_vts();return true;
+    }
     if (same(verb,"appshell") || same(verb,"appsmpshell")) {
         space(&p);if (*p) { console_write("Usage: appshell | appsmpshell\n");return true; }
         if (same(verb,"appsmpshell")) { (void)process_shell_multi(); }

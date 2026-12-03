@@ -13,4 +13,6 @@ bool app_args_uint(const char *text,unsigned limit,unsigned *out);
  * empty value. Single quotes suppress expansion. Failure clears out. */
 typedef bool (*app_args_lookup)(const char *,char *,size_t,void *);
 bool app_args_expand(const char *,app_args_lookup,void *,struct app_args *);
+/* One mask byte per output byte. Marks wildcard characters outside quotes. */
+bool app_args_patterns(const char *,app_args_lookup,void *,struct app_args *,unsigned char [APP_ARG_BYTES]);
 #endif

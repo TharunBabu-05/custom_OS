@@ -275,11 +275,7 @@ static enum fs_result write_node(const char *path,uint64_t owner,uint64_t offset
     case NULL_DEVICE:case ZERO_DEVICE:break;
     case FB_DEVICE:return framebuffer_io(offset,(void *)data,bytes,count,true);
     case TTY_DEVICE:case CONSOLE_DEVICE:
-        if (!process_tty_write(owner)) { return FS_NOT_TTY; }
-        for (size_t i=0;i<bytes;++i) {
-            unsigned char c=((const unsigned char *)data)[i];
-            console_putc((c>=32 && c<127) || c=='\r' || c=='\n' || c=='\t' ? (char)c : '.');
-        }
+        if (!process_tty_output(owner,data,bytes)) { return FS_NOT_TTY; }
         break;
     default:return FS_READ_ONLY;
     }

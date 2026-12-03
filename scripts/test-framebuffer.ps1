@@ -78,20 +78,31 @@ try {
             if ($Draw) {
                 $commands+=@('meminfo','fbon','meminfo','fbinfo','fbansi','clear','echo HDMI mirror proof','fboff','meminfo')
             }
-            if ($deviceTest) { $commands+=@('storageinit','irqinit','timerstart','appexec /boot/FSCHK.ELF fb') }
+            if ($deviceTest) {
+                $switchKey=[string][char]30
+                $commands+=@('storageinit','irqinit','timerstart','appexec /boot/FSCHK.ELF fb',
+                    'fbon','appvts','echo first-console',
+                    @{Text=$switchKey+'2'},'echo second-console',
+                    @{Text=$switchKey+'1';Shot='vt1-restored'},@{Text=$switchKey+'2'},'exit',
+                    @{Text=$switchKey+'3'},'exit',@{Text=$switchKey+'4'},'exit','exit','fboff')
+            }
             $commands+=@('echo UART still works','heaptest','halt')
             $shots=@{}
             foreach ($command in $commands) {
-                foreach ($c in ($command+"`r`n").ToCharArray()) {
+                $text=if ($command -is [hashtable]) { $command.Text } else { $command+"`r`n" }
+                foreach ($c in $text.ToCharArray()) {
                     $p.StandardInput.Write($c)
                     $p.StandardInput.Flush()
                     Start-Sleep -Milliseconds 5
                 }
                 Start-Sleep -Milliseconds 220
-                $shot=if ($Draw -and $command -eq 'fbtest') { 'bars' }
+                $shot=if ($command -is [hashtable]) { $command.Shot }
+                    elseif ($Draw -and $command -eq 'fbtest') { 'bars' }
                     elseif ($Draw -and $command -eq 'fbansi') { 'ansi' }
                     elseif ($Draw -and $command -eq 'echo HDMI mirror proof') { 'text' }
                     elseif ($Draw -and $command -eq 'fboff') { 'off' }
+                    elseif ($command -eq 'echo first-console') { 'vt1' }
+                    elseif ($command -eq 'echo second-console') { 'vt2' }
                     elseif ($Draw -and $command -eq 'echo UART still works') { 'serial' }
                 if ($shot) {
                     $file=Join-Path $out "$Name-$shot.bin"
@@ -111,8 +122,16 @@ try {
             }
             if ($log.Contains('FATAL') -or $log.Contains('FAIL:') -or
                 ($Draw -ne $log.Contains('Framebuffer test drawn.'))) { throw "$Name unexpected drawing or guest failure" }
-            if ($deviceTest -and !$log.Contains('PASS: framebuffer device geometry, positioned pixel I/O and restore.')) {
-                throw "$Name framebuffer descriptor check failed"
+            if ($deviceTest) {
+                if (!$log.Contains('PASS: framebuffer device geometry, positioned pixel I/O and restore.') -or
+                    !$log.Contains('[OurOS VT 4]') -or !$log.Contains('App resources restored; monitor ready.')) {
+                    throw "$Name framebuffer device or console checks failed"
+                }
+                $first=[Convert]::ToBase64String($shots['vt1'])
+                if ($first -ceq [Convert]::ToBase64String($shots['vt2']) -or
+                    $first -cne [Convert]::ToBase64String($shots['vt1-restored'])) {
+                    throw "$Name virtual console scanout was not independent and restored"
+                }
             }
             if ($Draw) {
                 foreach ($fragment in @('OurOS HDMI console mirror on.','HDMI console mirror off.',

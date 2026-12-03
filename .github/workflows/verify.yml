@@ -55,6 +55,7 @@ jobs:
           & scripts/test-shell-qemu.ps1 -Image $image -Startup
           & scripts/test-shell-qemu.ps1 -Image $image -InteractiveEdits
           & scripts/test-shell-qemu.ps1 -Image $image -TerminalTools
+          & scripts/test-shell-qemu.ps1 -Image $image -TerminalShell
           & scripts/test-shell-qemu.ps1 -Image $image -SegmentedElf -StackGrowth
           & scripts/test-shell-qemu.ps1 -Image $image -LargeElf
           & scripts/test-shell-qemu.ps1 -Image $image -PieElf

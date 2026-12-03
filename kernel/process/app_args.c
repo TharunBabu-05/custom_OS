@@ -35,7 +35,7 @@ static bool expand(const char *line,size_t length,size_t *i,app_args_lookup look
     if (n==sizeof(value) || out->used>APP_ARG_BYTES-1 || n>APP_ARG_BYTES-1-out->used) { return false; }
     for (size_t j=0;j<n;++j) { out->bytes[out->used++]=value[j]; }return true;
 }
-static bool parse(const char *line,struct app_args *out,app_args_lookup lookup,void *context)
+static bool parse(const char *line,struct app_args *out,app_args_lookup lookup,void *context,unsigned char *patterns)
 {
     if (!out) { return false; }clear(out);if (!line) { return false; }
     size_t length=0;while (length<APP_ARG_BYTES && line[length]) { ++length; }
@@ -47,15 +47,22 @@ static bool parse(const char *line,struct app_args *out,app_args_lookup lookup,v
         out->offset[out->count++]=out->used;char quote=0;
         while (i<length) {
             char c=line[i++];
+            bool pattern=!quote && (c=='*' || c=='?');
             if (!quote && (c==' ' || c=='\t')) { break; }
             if (c=='\\') { if (i==length) { goto bad; }c=line[i++]; }
             else if (c=='\'' || c=='"') {
                 if (!quote) { quote=c;continue; }if (c==quote) { quote=0;continue; }
             }
             else if (c=='$' && lookup && quote!='\'') {
-                if (!expand(line,length,&i,lookup,context,out)) { goto bad; }continue;
+                unsigned start=out->used;
+                if (!expand(line,length,&i,lookup,context,out)) { goto bad; }
+                if (patterns && !quote) {
+                    for (unsigned j=start;j<out->used;++j) { patterns[j]=out->bytes[j]=='*' || out->bytes[j]=='?'; }
+                }
+                continue;
             }
             if ((unsigned char)c<32 || (unsigned char)c>126 || out->used>=APP_ARG_BYTES-1) { goto bad; }
+            if (patterns) { patterns[out->used]=(unsigned char)pattern; }
             out->bytes[out->used++]=c;
         }
         if (quote || out->used==APP_ARG_BYTES) { goto bad; }out->bytes[out->used++]=0;
@@ -64,6 +71,11 @@ static bool parse(const char *line,struct app_args *out,app_args_lookup lookup,v
 bad:clear(out);return false;
 }
 bool app_args_parse(const char *line,struct app_args *out)
-{ return parse(line,out,NULL,NULL); }
+{ return parse(line,out,NULL,NULL,NULL); }
 bool app_args_expand(const char *line,app_args_lookup lookup,void *context,struct app_args *out)
-{ if (!lookup) { if (out) { clear(out); }return false; }return parse(line,out,lookup,context); }
+{ if (!lookup) { if (out) { clear(out); }return false; }return parse(line,out,lookup,context,NULL); }
+bool app_args_patterns(const char *line,app_args_lookup lookup,void *context,struct app_args *out,unsigned char patterns[APP_ARG_BYTES])
+{
+    for (unsigned i=0;i<APP_ARG_BYTES;++i) { patterns[i]=0; }
+    return parse(line,out,lookup,context,patterns);
+}

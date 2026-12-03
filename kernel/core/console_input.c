@@ -19,7 +19,7 @@ int console_getc(void)
         return CONSOLE_RX_ERROR;
     }
     /* These codes are generated only by the USB keyboard path. */
-    return c>=CONSOLE_KEY_UP && c<=CONSOLE_KEY_DELETE ? 0 : c;
+    return c>=CONSOLE_KEY_UP && c<=CONSOLE_KEY_VT4 ? 0 : c;
 }
 bool console_read_secret(unsigned char *out,size_t capacity,size_t *actual)
 {
@@ -29,7 +29,7 @@ bool console_read_secret(unsigned char *out,size_t capacity,size_t *actual)
     for (;;) {
         int c=console_getc();
         if (c==CONSOLE_RX_ERROR) { crypto_wipe(out,capacity);return false; }
-        if (c==CONSOLE_NO_INPUT || (c>=CONSOLE_KEY_UP && c<=CONSOLE_KEY_DELETE)) { continue; }
+        if (c==CONSOLE_NO_INPUT || (c>=CONSOLE_KEY_UP && c<=CONSOLE_KEY_VT4)) { continue; }
         if (c=='\r' || c=='\n') {
             if (!bad && n) { *actual=n;return true; }
             crypto_wipe(out,capacity);return false;

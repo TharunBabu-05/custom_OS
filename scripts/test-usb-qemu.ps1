@@ -105,6 +105,9 @@ try {
     if ($ConsoleKeyboard) {
         $commands=$commands[0..6]+@('qmp-add','startup',
             'qmp-edit echo keyboard-readyx','qmp-remove','qmp-add','qmp-type echo keyboard-back','qmp-type exit',
+            'appvts','qmp-vt-2','qmp-type echo keyboard-vt2','qmp-type exit',
+            'qmp-vt-3','qmp-type exit','qmp-vt-4','qmp-vt-1','qmp-type echo keyboard-vt1',
+            'qmp-type exit','qmp-type exit',
             'fbinfo','usbkbd','usbkbd off')+$commands[7..($commands.Count-1)]
     }
     if ($WifiFiles) { $commands=@('usbdevices','storageinit','cryptotest','keytest','nettest','p256test','h2etest','saetest','rngtest','wififiles','wifiload','wifistart','wificontrol','wificaps','wifiprepare IN','wifiscan',"wifitarget Jack's","wifiauthprep Jack's","wifijoinprobe Jack's","wifisaeprobe Jack's","wifisaeauth Jack's","wifiassoc Jack's","wifidhcp Jack's","wifiping Jack's","wificonnect Jack's",'netinfo')+$commands[1..($commands.Count-1)] }
@@ -114,6 +117,12 @@ try {
         if ($line -eq 'qmp-add') { Invoke-Qmp @{execute='device_add';arguments=@{driver='usb-kbd';bus='xhci.0';port='2';id='test-keyboard'}}; Start-Sleep -Milliseconds 500; continue }
         if ($line -eq 'qmp-mouse') { Invoke-Qmp @{execute='device_add';arguments=@{driver='usb-mouse';bus='xhci.0';port='2';id='test-keyboard'}}; continue }
         if ($line -eq 'keyboard-timeout') { Start-Sleep -Seconds 9; continue }
+        if ($line -like 'qmp-vt-*') {
+            Invoke-Qmp @{execute='send-key';arguments=@{keys=@(
+                @{type='qcode';data='alt'},@{type='qcode';data=('f'+$line[-1])});'hold-time'=100}}
+            Start-Sleep -Milliseconds 750
+            continue
+        }
         if ($line -eq 'qmp-key-a' -or $line -eq 'qmp-key-b') {
             Invoke-Qmp @{execute='send-key';arguments=@{keys=@(@{type='qcode';data=$line[-1].ToString()});'hold-time'=150}}
             Start-Sleep -Milliseconds 900
@@ -279,11 +288,13 @@ try {
         }
         if ($ConsoleKeyboard) {
             $expectedLines=@('USB keyboard console=active port=2','USB keyboard console=off',
-                'Framebuffer: firmware 320x192','mirror=on','App resources restored; monitor ready.')
+                'Framebuffer: firmware 320x192','mirror=on','App resources restored; monitor ready.',
+                '[OurOS VT 2]','[OurOS VT 3]','[OurOS VT 4]')
             foreach ($fragment in $expectedLines) { if (!$text.Contains($fragment)) { throw "$name missing '$fragment'" } }
             if ([regex]::Matches($text,'(?m)^keyboard-ready\r?$').Count -ne 2 -or $text -notmatch '(?m)^keyboard-back\r?$' -or
+                $text -notmatch '(?m)^keyboard-vt2\r?$' -or $text -notmatch '(?m)^keyboard-vt1\r?$' -or
                 $text -notmatch '(?m)^user:/\$ exit\r?$') { throw "$name did not deliver the shell commands through HID" }
-            Write-Output 'PASS: USB keyboard cursor editing and history on the local console. Input and storage worked after reconnect.'
+            Write-Output 'PASS: USB keyboard cursor editing, history, virtual console hotkeys and reconnect.'
         }
         if ($BootWithKeyboard) {
             if ($text -notmatch 'USB root port=2 protocol=2 present=yes enabled=yes [^\r\n]+owner=usb-bot' -or

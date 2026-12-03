@@ -15,5 +15,6 @@ void process_proc_table(bool detailed,struct proc_output *);
 enum fs_result process_tty_read(uint64_t owner,void *,size_t,size_t *);
 unsigned process_tty_ready(uint64_t owner);
 bool process_tty_write(uint64_t owner);
+bool process_tty_output(uint64_t owner,const void *,size_t);
 bool process_random(void *,size_t);
 #endif

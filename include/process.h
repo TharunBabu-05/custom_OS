@@ -12,6 +12,7 @@ int process_run_multi(const char *const *paths,unsigned count,unsigned seconds);
 int process_run_repeated(const char *const *paths,unsigned count,unsigned repeat,unsigned seconds,bool multicore);
 int process_exec(const struct app_args *args);
 int process_terminal(const struct app_args *args,unsigned seconds);
+int process_shell_vts(void);
 /* Dedicated boot shell session. An image replacing the shell gets a deadline. */
 int process_shell(void);
 int process_shell_multi(void);

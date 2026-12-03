@@ -15,6 +15,7 @@ static const char *state(unsigned s)
     switch (s) {
     case UOS_PROCESS_RUNNING:return "running";case UOS_PROCESS_READY:return "ready";case UOS_PROCESS_SLEEPING:return "sleeping";
     case UOS_PROCESS_INPUT:return "input";case UOS_PROCESS_WAIT_CHILD:return "wait-child";case UOS_PROCESS_PIPE_READ:return "pipe-read";
+    case UOS_PROCESS_STOPPED:return "stopped";
     case UOS_PROCESS_PIPE_WRITE:return "pipe-write";case UOS_PROCESS_EXITED:return "exited";case UOS_PROCESS_FAULTED:return "faulted";
     case UOS_PROCESS_UDP_WAIT:return "udp-wait";
     case UOS_PROCESS_IPC_SEND:return "ipc-send";case UOS_PROCESS_IPC_RECV:return "ipc-recv";

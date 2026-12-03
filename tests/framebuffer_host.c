@@ -132,6 +132,20 @@ static void ansi(void)
     assert((cells[6]&127)==' ' && terminal.x==0 && terminal.y==2);
     puts_terminal(&terminal,"\033[HAA\033[2J");
     for (unsigned i=0;i<9;++i) { assert((cells[i]&127)==' '); }
+    unsigned char saved[sizeof(pixels)];
+    memcpy(saved,pixels,sizeof(saved));
+    struct fb_terminal inactive;
+    uint16_t second[9];
+    assert(fb_terminal_attach(&inactive,&mode,pixels,second,9));
+    inactive.pixels=NULL;
+    fb_terminal_clear(&inactive);
+    puts_terminal(&inactive,"\033[2;1H\033[92mA");
+    assert(!memcmp(saved,pixels,sizeof(saved)) && (second[3]&127)=='A');
+    inactive.pixels=pixels;
+    fb_terminal_repaint(&inactive);
+    assert(pixel_at(pixels,mode.stride,2,16,4)==0xff55ff55);
+    fb_terminal_repaint(&terminal);
+    assert(!memcmp(saved,pixels,sizeof(saved)));
 }
 
 int main(int argc,char **argv)

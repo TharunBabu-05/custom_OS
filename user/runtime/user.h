@@ -284,6 +284,10 @@ static inline int64_t uos_readkey(uint64_t milliseconds) { return uos_call2(UOS_
 static inline int64_t uos_terminal_info(struct uos_terminal_info *info)
 { return uos_call2(UOS_SYS_TERMINAL,UOS_TERMINAL_INFO,(uintptr_t)info); }
 static inline int64_t uos_terminal_clear(void) { return uos_call2(UOS_SYS_TERMINAL,UOS_TERMINAL_CLEAR,0); }
+static inline int64_t uos_terminal_mode(void) { return uos_call2(UOS_SYS_TERMINAL,UOS_TERMINAL_GET_MODE,0); }
+static inline int64_t uos_terminal_set_mode(unsigned mode) { return uos_call2(UOS_SYS_TERMINAL,UOS_TERMINAL_SET_MODE,mode); }
+static inline int64_t uos_cpu_time(struct uos_cpu_time *out)
+{ return uos_call2(UOS_SYS_TERMINAL,UOS_TERMINAL_CPU_TIME,(uintptr_t)out); }
 static inline int64_t uos_readline_edit(char *p,size_t n,const struct uos_line_options *options)
 { return uos_call4(UOS_SYS_READLINE_EDIT,(uintptr_t)p,n,(uintptr_t)options,0); }
 static inline int64_t uos_mkdir(const char *p) { return uos_call2(UOS_SYS_MKDIR,(uintptr_t)p,uos_length(p)); }

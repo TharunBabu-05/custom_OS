@@ -32,7 +32,7 @@ timer. Run `df` in the shell to inspect the mounts, `exit` to reach the kernel
 monitor, or `startup` at the monitor to reopen the shell.
 [Boot and update guide](docs/boot-updates-tharun_verified.md)
 
-The current build produces **115 userland ELF programs**. The OurOS syscall ABI
+The current build produces **116 userland ELF programs**. The OurOS syscall ABI
 defines **127 syscall IDs (0–126)**, including fork, demand-paged reservations
 and a microsecond clock.
 The default capacity is **8 foreground process slots and 3 supervised service
@@ -126,7 +126,7 @@ four-process batch overlapped on all four CPUs on the Pi.
 | Boot and interrupts | AArch64 EL1/EL2 entry, device-tree discovery, GICv2, architectural timer, peripheral SPI dispatch, and SGIs |
 | Memory and isolation | 4 KiB physical pages, dynamic slab metadata and multi-megabyte virtual kernel buffers, protected kernel and user mappings, private ELF address spaces, file-backed snapshots, shared mappings, demand-zero pages, broadcast TLB invalidation, and write-back caching with the instruction cache on by default (`ouros.cache=nc` turns it off) |
 | Processes and IPC | ELF loading and exec, nested process trees, weighted EL0 scheduling, named IPC, descriptor passing, signals, fault records, timed waits, and per-process FP/SIMD state. Applications link against `libuos.a`, a static library with formatting, strings, parsing, sorting, and allocation routines. |
-| Shell and services | Interactive serial shell, redirected I/O, seven-stage pipelines, four shell jobs, three supervised services by default, and mixed readiness waits for numbered descriptors |
+| Shell and services | Interactive shell with completion, globbing, subshells and heredocs, redirected I/O, seven-stage pipelines, job suspension, four virtual consoles, and three supervised services by default |
 | Filesystems and storage | Writable RAMFS, FAT32 with opt-in file writes, and persistent v4–v6 data volumes. Live `/proc` reports, `/dev` nodes, RAMFS and v6 links and permissions, and gzip/LZ4 tooling are described in [Filesystem namespaces](docs/filesystem-namespaces.md). |
 | Networking | WPA3/SAE station sessions, RP1 Ethernet, DHCP, ARP, IPv4, ICMP and DNS, UDP sockets, and bounded TCP with listen/accept, a 4 KiB sliding send window, half-close and a DHCP-provided default route. User applications exercise pinned P-256 TLS 1.3 and HTTPS downloads. |
 | Packages | Managed ELF versions with rollback, and a signed multi-file repository with dependency validation and installer commands |
@@ -155,6 +155,21 @@ four-process batch overlapped on all four CPUs on the Pi.
 | [`proofs/`](proofs/) and [`docs/`](docs/) | Pi captures, architecture, driver status, and developer guides |
 
 ## Boot it yourself
+
+Run `edit /tmp/note` for full-screen editing. Use Ctrl+S to save, Ctrl+F to find,
+Ctrl+R to replace, Ctrl+Q to quit, and Ctrl+X to discard. `edit -l PATH` opens
+the line editor. Text size is limited by the writable volume and the process memory
+budget. The visual editor saves ASCII text with LF line endings.
+
+Use Ctrl+Z to suspend a foreground job, `jobs` to list it, and `bg` or `fg` to
+resume it. `top` refreshes per-CPU EL0 usage, memory, and process stats.
+At the monitor, `appvts` starts four shells. Use Alt+F1 through Alt+F4 with a USB
+keyboard or Ctrl+^ followed by 1 through 4 on serial. A framebuffer mirror
+restores the selected screen. Serial shows the focus change in its transcript.
+
+Shell expansion supports `*` and `?` in the final path component, remains
+within the existing eight-argument ABI, and reads literal heredoc bodies.
+The enlarged `SHELL.ELF` runs from `/boot` and fits in v5 and v6 `/data`.
 
 The primary workflow runs on **native Windows PowerShell**. WSL is optional.
 The setup script downloads and verifies the pinned portable GNU AArch64 tools,

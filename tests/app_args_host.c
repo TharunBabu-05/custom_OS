@@ -28,7 +28,11 @@ static void expanded(void)
         memset(&a,0xa5,sizeof(a));CHECK(!app_args_expand(bad[i],lookup,NULL,&a));
         for (size_t j=0;j<sizeof(a);++j) { CHECK(!((unsigned char *)&a)[j]); }
     }
-    puts("PASS: shell expansion quotes/escapes/braces/status, unset/empty words, non-recursive literal values, unchanged raw parser and exact 512-byte expansion bounds; failed output cleared.");
+    unsigned char pattern[APP_ARG_BYTES];
+    CHECK(app_args_patterns("echo test?.txt '*' \\* \"*.ELF\" ?*",lookup,NULL,&a,pattern));
+    CHECK(pattern[a.offset[1]+4] && !pattern[a.offset[2]] && !pattern[a.offset[3]] &&
+        !pattern[a.offset[4]] && pattern[a.offset[5]] && pattern[a.offset[5]+1]);
+    puts("PASS: shell expansion, quote-aware wildcard marks and exact 512-byte expansion bounds.");
 }
 int main(void)
 {

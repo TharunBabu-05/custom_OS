@@ -184,6 +184,9 @@ static struct {
 static int key_character(unsigned usage,unsigned modifiers)
 {
     bool shift=(modifiers&0x22)!=0,ctrl=(modifiers&0x11)!=0;
+    if ((modifiers&0x44) && !(modifiers&0xbb) && usage>=58 && usage<=61) {
+        return CONSOLE_KEY_VT1+(int)usage-58;
+    }
     if (modifiers&0xcc) { return -1; }
     if (usage>=4 && usage<=29) {
         if (ctrl) { return (int)usage-3; }
@@ -198,8 +201,10 @@ static int key_character(unsigned usage,unsigned modifiers)
     }
     switch (usage) {
     case 74: return CONSOLE_KEY_HOME;
+    case 75: return CONSOLE_KEY_PAGE_UP;
     case 76: return CONSOLE_KEY_DELETE;
     case 77: return CONSOLE_KEY_END;
+    case 78: return CONSOLE_KEY_PAGE_DOWN;
     case 79: return CONSOLE_KEY_RIGHT;
     case 80: return CONSOLE_KEY_LEFT;
     case 81: return CONSOLE_KEY_DOWN;

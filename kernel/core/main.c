@@ -281,6 +281,7 @@ static void command(const char *line)
         console_write("pkgtrust pkginstall pkglist pkgstart pkgpath pkgremove\n");
         console_write("appexec <ELF> [arguments] tooltest (EL0 utilities and sleeping processes)\n");
         console_write("appshell | appsmpshell | appterm <1..300 seconds> <ELF> [arguments] (interactive EL0 serial session)\n");
+        console_write("appvts (four independent shell consoles)\n");
         console_write("appinstall <source ELF> </data/new-file> (validated ELF, no overwrite)\n");
         console_write("appupdate <source ELF> </data/existing-file> (validated atomic update)\n");
         console_write("appadd | appupgrade <name> <version> <ELF>; applist; appstart <name> [arguments]\n");

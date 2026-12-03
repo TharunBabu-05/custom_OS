@@ -3,7 +3,7 @@
 param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]$Smoke,[switch]$Stdio,[switch]$Pipes,[switch]$Data2,[switch]$Data4,[switch]$Backup,[switch]$Rename,[switch]$Directories,[switch]$TreeRestore,[switch]$Replace,[switch]$Exec,[switch]$Environment,[switch]$Profiles,[switch]$UserMemory,[switch]$UserAllocator,[switch]$ProcessControl,[switch]$ShellJobs,
       [switch]$Data4Backup,[switch]$Startup,[switch]$DataRecovery,[switch]$DataHistory,[switch]$StorageApps,[string]$RepositoryPin,[switch]$LongShell,[switch]$MemoryPressure,[switch]$PeripheralIrq,[switch]$Reboot,[switch]$TwoJobs,[switch]$CommandLists,[switch]$Extents,[switch]$AppLifecycle,[switch]$NetworkWorker,[switch]$UdpSockets,[switch]$TcpSockets,[switch]$TrustTime,[switch]$PinnedCert,[switch]$TlsTranscript,[switch]$PackageDownload,[string]$ExpectedTreeBackup,
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
-      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$SerialIrq,
+      [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$TerminalShell,[switch]$SerialIrq,
       [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
       [switch]$FilesystemNamespaces,[switch]$ExtentLinks,
       [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets,[switch]$PageMagazines,[switch]$KernelHeapVM,[switch]$GeneralMappings,[switch]$OomRecovery,[switch]$WordWaits,[switch]$Threads,[switch]$DynamicTasks,[switch]$FutexMutex,[switch]$LocalSockets,[switch]$UnifiedPoll,[switch]$LargeElf,[switch]$PieElf,[switch]$DynamicElf,[switch]$LibcRuntime,[switch]$PosixRuntime)
@@ -327,7 +327,7 @@ if ($InteractiveEdits) {
             "`ncursor-ok`r`n","`nrecalled`r`n","`ndraft-ok`r`n","`necho-completed`r`n",
             'Hello from an OurOS EL0 application.','run -t SECONDS PROGRAM (1..300s)','child exit=124',
             'type=directory bytes=0 path=/data',
-            'Edit  ^S Save  ^Q Quit  ^X Discard','Unsaved changes  ^S Save  ^X Discard',
+            '^S Save ^F Find ^R Replace ^Q Quit ^X Discard','Unsaved changes  ^S Save  ^X Discard',
             "`nlong-budget-ok`r`n",'shell: timeout must be 1..30s',
             'PASS: monotonic microsecond clock and sleep deadline.','PASS: microsecond sleeps completed while another EL0 process ran.',
             'PASS: libc file streams.','PASS: demand-backed boot reads, padding, permissions, descriptor lifetime and exec cleanup.',
@@ -352,6 +352,68 @@ if ($InteractiveEdits) {
     } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     return
 }
+if ($TerminalShell) {
+    $disk=Join-Path $ProjectRoot "build/usb-tests/terminal-shell-$([guid]::NewGuid().ToString('N')).img"
+    Copy-Item -LiteralPath $source -Destination $disk
+    $esc=[string][char]27
+    $switchKey=[string][char]30
+    try {
+        $actions=@('storageinit','datainit','mmuinit','irqinit','timerstart','appshell',
+            'mkdir /tmp/glob','write /tmp/glob/test2.txt beta','write /tmp/glob/test1.txt alpha',
+            'echo /tmp/glob/test?.txt','echo "/tmp/glob/test?.txt"',
+            'alias say="echo alias-ok"; say','export TEST=exported',
+            'echo "outer:$(echo $TEST | cat)"',
+            '( cd /tmp; export TEST=inner; pwd; echo $TEST ); pwd; echo $TEST',
+            '( echo grouped-output ) > /tmp/group-out','cat /tmp/group-out',
+            'cat <<EOF','literal body $TEST','EOF','cat <<END | wc','a b','END',
+            @{Text='echo /tmp/glob/test1'+[char]9;Delay=550},
+            @{Text='echo /tmp/glob/test2 end'+("$esc[D"*4)+[char]9;Delay=550},
+            'edit /tmp/visual-new',@{Text='new-editor-file';Raw=$true;Delay=300},
+            @{Text=([string][char]19)+([char]17);Raw=$true;Delay=650},'cat /tmp/visual-new',
+            'echo needle > /tmp/visual','edit /tmp/visual',
+            @{Text=([string][char]18)+'needle';Raw=$true;Delay=350},
+            @{Text="`n";Raw=$true;Delay=350},@{Text='changed'+"`n";Raw=$true;Delay=350},
+            @{Text=([string][char]19)+([char]17);Raw=$true;Delay=650},'cat /tmp/visual',
+            'cat <<BIG > /tmp/visual-large')+(@(('x'*100))*7)+@(
+            'BIG','edit /tmp/visual-large',
+            @{Text="$esc[6~$esc[5~$esc[F@";Raw=$true;Delay=600},
+            @{Text=([string][char]19)+([char]17);Raw=$true;Delay=650},'stat /tmp/visual-large',
+            'tty raw-check',@{Text=([string][char]3)+"$esc[D";Raw=$true;Delay=650},
+            @{Text='top';Delay=1250},@{Text='q';Raw=$true;Delay=600},
+            'run -t 30 /boot/SPIN.ELF',@{Text=[string][char]26;Raw=$true;Delay=600},
+            'jobs','bg','fg',@{Text=[string][char]3;Raw=$true;Delay=600},'jobs',
+            'spin | cat',@{Text=[string][char]26;Raw=$true;Delay=600},'jobs',
+            'echo pipeline-paused','bg','fg',@{Text=[string][char]3;Raw=$true;Delay=600},'jobs',
+            @{Text='sleep 1000 | cat';Delay=250},@{Text=[string][char]26;Raw=$true;Delay=850},
+            @{Text='bg';Delay=1300},'jobs','fg','exit','appvts',
+            'cd /tmp','export VT=first',@{Text='echo saved-';Raw=$true;Delay=400},
+            @{Text=$switchKey+'2';Raw=$true;Delay=600},'pwd','export VT=second','exit',
+            'draft','getenv VT',@{Text=$switchKey+'3';Raw=$true;Delay=600},
+            'echo third-console','exit',@{Text=$switchKey+'4';Raw=$true;Delay=600},'echo fourth-console','exit',
+            'pwd','exit','pwd','fileinfo','halt')
+        Session $disk 'terminal-shell' 'cortex-a76' 'on' $actions @(
+            "`n/tmp/glob/test1.txt /tmp/glob/test2.txt`r`n","`n/tmp/glob/test?.txt`r`n","`nalias-ok`r`n",
+            "`nouter:exported`r`n","`n/tmp`r`ninner`r`n/`r`nexported`r`n","`ngrouped-output`r`n",
+            "`nliteral body `$TEST`r`n",'1 2 4',"`n/tmp/glob/test2.txt end`r`n",
+            "$esc[H","`nchanged`r`n","`nnew-editor-file`r`n",'type=file bytes=708',
+            'PASS: raw control key, ANSI navigation and terminal mode restoration.',
+            'OurOS top','CPU 0','Memory ',' stopped','child exit=148','child exit=130','pipeline exit=148','pipeline-paused',
+            ' done code=0',
+            '[OurOS VT 2]',"`nsaved-draft`r`n","`nfirst`r`n",'[OurOS VT 3]',"`nthird-console`r`n",
+            '[OurOS VT 4]',"`nfourth-console`r`n",'Open files: 0/16'
+        ) 2
+        Session $disk 'terminal-top-smp' 'cortex-a76' 'on' @(
+            'storageinit','mmuinit','irqinit','timerstart',@{Text='smpstart';Delay=1200},'smpirq on',
+            'appsmpshell','bg 30 /boot/SPIN.ELF',@{Text='top';Delay=3400},
+            @{Text='q';Raw=$true;Delay=600},'stop','exit','smpirq off','smpstop','pwd','fileinfo','halt'
+        ) @('Secondary CPUs online=3','OurOS top','CPU 0','CPU 1','CPU 2','CPU 3','Memory ',
+            'child exit=130','Secondary CPU stacks released.','Open files: 0/16') 1 '' $false $false $false 4
+        $sample=Get-Content -Raw -LiteralPath (Join-Path $out 'terminal-top-smp.log')
+        if ([regex]::Matches($sample,'OurOS top').Count -lt 2) { throw 'top did not refresh' }
+        if ((Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw 'Terminal test changed the disk' }
+    } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
+    return
+}
 if ($TerminalTools) {
     $disk=Join-Path $ProjectRoot "build/usb-tests/terminal-tools-$([guid]::NewGuid().ToString('N')).img"
     Copy-Item -LiteralPath $source -Destination $disk
@@ -361,10 +423,10 @@ if ($TerminalTools) {
             'tty','tty key 0','tty key 120','tty key 3000',@{Text="$esc[D";Raw=$true;Delay=650},
             'tty key 3000',@{Text="`r`n";Raw=$true;Delay=650},
             'runio /etc/hostname - /boot/TTY.ELF','tty clear',
-            'echo start-text > /tmp/term-edit','edit /tmp/term-edit',
+            'echo start-text > /tmp/term-edit','edit -l /tmp/term-edit',
             @{Text='set 1 alpha';Delay=11300},'add beta','insert 2 marker','find arker','undo','redo',
             'del 2','list','quit','save','undo','status','redo','status','quit','cat /tmp/term-edit',
-            'edit /tmp/term-edit','set 2 unsaved','discard','cat /tmp/term-edit',
+            'edit -l /tmp/term-edit','set 2 unsaved','discard','cat /tmp/term-edit',
             @{Text='more -n 1 /tmp/term-edit';Delay=11300},@{Text='q';Raw=$true;Delay=650},
             'more -n 1 /tmp/term-edit',@{Text=' ';Raw=$true;Delay=650},
             'more -n 1 /tmp/term-edit',@{Text=[string][char]3;Raw=$true;Delay=650},
@@ -2162,7 +2224,7 @@ if ($NumberedDescriptors) {
         Session $disk 'numbered-descriptors' 'cortex-a76' 'on' @(
             'run /boot/FDNUM.ELF','runlim 0 /boot/FDNUM.ELF limited',
             '/boot/FDNUM.ELF produce | /boot/FDNUM.ELF consume',
-            @{Text='run /boot/FDNUM.ELF tty';Delay=1200},@{Text='K';Raw=$true;Delay=1100},
+            @{Text='run /boot/FDNUM.ELF tty';Delay=1200},@{Text='K';Delay=1100},
             'run /boot/FDNUM.ELF timer',@{Text='run /boot/CHANCHK.ELF num';Delay=3500},
             'ports','source -e /boot/DUPCHK.OSH','exit',
             @{Text='fdmodeltest';Delay=6000},'timerobjects','fileinfo','datacheck','pwd','halt'
@@ -2736,7 +2798,7 @@ if ($StreamSyntax) {
                 'echo "no overwrite" > /tmp/syntax-in || echo exists-status=$?',
                 'cat < /tmp/nonexistent > /tmp/failed || echo input-status=$?',
                 'stat /tmp/failed || echo no-partial-output',
-                'echo must-not-run; cat | wc | head | cat | cat',
+                'echo must-not-run; cat | wc | head | cat | cat | cat | cat | cat',
                 'echo "blocked" >>> /tmp/append',
                 'cat > /tmp/wrong-side | wc', 'echo text | cat < /tmp/syntax-in',
                 'cd /tmp > /tmp/bad-builtin || echo builtin-status=$?',

@@ -14,7 +14,7 @@ static enum terminal_action delete_at(struct terminal_line *l)
 }
 int terminal_key(struct terminal_keys *keys,int ch)
 {
-    if (ch>=CONSOLE_KEY_UP && ch<=CONSOLE_KEY_DELETE) { keys->escape=0;return ch; }
+    if (ch>=CONSOLE_KEY_UP && ch<=CONSOLE_KEY_VT4) { keys->escape=0;return ch; }
     if (ch==27) { keys->escape=1;keys->parameter=0;return CONSOLE_NO_INPUT; }
     if (keys->escape==1) {
         keys->escape=0;
@@ -31,6 +31,8 @@ int terminal_key(struct terminal_keys *keys,int ch)
             if ((!keys->parameter && ch=='H') || (ch=='~' && (keys->parameter=='1' || keys->parameter=='7'))) { return CONSOLE_KEY_HOME; }
             if ((!keys->parameter && ch=='F') || (ch=='~' && (keys->parameter=='4' || keys->parameter=='8'))) { return CONSOLE_KEY_END; }
             if (ch=='~' && keys->parameter=='3') { return CONSOLE_KEY_DELETE; }
+            if (ch=='~' && keys->parameter=='5') { return CONSOLE_KEY_PAGE_UP; }
+            if (ch=='~' && keys->parameter=='6') { return CONSOLE_KEY_PAGE_DOWN; }
             return CONSOLE_NO_INPUT;
         }
     }

@@ -19,6 +19,7 @@ static uint32_t pixel_color(const struct fb_terminal *terminal,uint32_t rgb)
 
 static void fill(struct fb_terminal *terminal,unsigned first_x,unsigned first_y,unsigned width,unsigned height,uint32_t rgb)
 {
+    if (!terminal->pixels) { return; }
     unsigned bytes=pixel_bytes(terminal);
     uint32_t color=pixel_color(terminal,rgb);
     for (unsigned y=0;y<height;++y) {
@@ -73,6 +74,7 @@ static uint16_t *line_at(const struct fb_terminal *terminal,unsigned row)
 
 static void draw_cell(struct fb_terminal *terminal,unsigned x,unsigned y,uint16_t value)
 {
+    if (!terminal->pixels) { return; }
     static const uint32_t palette[]={0x000000,0xaa0000,0x00aa00,0xaa5500,0x0000aa,0xaa00aa,0x00aaaa,0xaaaaaa,
                                     0x555555,0xff5555,0x55ff55,0xffff55,0x5555ff,0xff55ff,0x55ffff,0xffffff};
     const unsigned char *glyph=font[(value&127)-32];
@@ -88,6 +90,15 @@ static void draw_cell(struct fb_terminal *terminal,unsigned x,unsigned y,uint16_
             volatile uint32_t *pixels=(volatile uint32_t *)row;
             for (unsigned px=0;px<GLYPH_WIDTH;++px) { pixels[px]=(bits>>px)&1 ? fg : bg; }
         }
+    }
+}
+
+void fb_terminal_repaint(struct fb_terminal *terminal)
+{
+    fill(terminal,0,0,terminal->mode.width,terminal->mode.height,0);
+    for (unsigned y=0;y<terminal->rows;++y) {
+        const uint16_t *line=line_at(terminal,y);
+        for (unsigned x=0;x<terminal->columns;++x) { draw_cell(terminal,x,y,line[x]); }
     }
 }
 

@@ -48,9 +48,13 @@ enum { UOS_VFS_STAT=1,UOS_VFS_LSTAT,UOS_VFS_CHMOD,UOS_VFS_LINK,UOS_VFS_SYMLINK,U
 struct uos_file_metadata { uint64_t inode,bytes,created,modified;uint32_t mode,links; };
 #define UOS_SYS_WORD_WAIT UOS_SYS_FUTEX_WAIT
 #define UOS_SYS_WORD_WAKE UOS_SYS_FUTEX_WAKE
-enum { UOS_KEY_UP=128,UOS_KEY_DOWN,UOS_KEY_RIGHT,UOS_KEY_LEFT,UOS_KEY_HOME,UOS_KEY_END,UOS_KEY_DELETE };
+enum { UOS_KEY_UP=128,UOS_KEY_DOWN,UOS_KEY_RIGHT,UOS_KEY_LEFT,UOS_KEY_HOME,UOS_KEY_END,UOS_KEY_DELETE,
+    UOS_KEY_PAGE_UP,UOS_KEY_PAGE_DOWN };
 enum { UOS_KEY_TIMEOUT_MAX_MS=30000 };
-enum { UOS_TERMINAL_INFO=0,UOS_TERMINAL_CLEAR=1 };
+enum { UOS_TERMINAL_INFO=0,UOS_TERMINAL_CLEAR=1,UOS_TERMINAL_GET_MODE=2,UOS_TERMINAL_SET_MODE=3,
+    UOS_TERMINAL_CPU_TIME=4,UOS_TERMINAL_PIPE_JOB=5 };
+enum { UOS_TTY_ECHO=1,UOS_TTY_ICANON=2,UOS_TTY_ISIG=4,UOS_TTY_OPOST=8,UOS_TTY_DEFAULT=15 };
+struct uos_cpu_time { uint64_t elapsed,user[4];uint32_t online,reserved; };
 enum { UOS_TERMINAL_FRAMEBUFFER=1,UOS_TERMINAL_OUTPUT_FILE=2 };
 struct uos_terminal_info { uint32_t columns,rows,flags,reserved; };
 _Static_assert(sizeof(struct uos_terminal_info)==16,"terminal information ABI size");
@@ -94,7 +98,7 @@ enum { UOS_DIRECTORY_ENTRIES=4096 };
  * existing files are refused. Paths are relative to the spawning process. */
 struct uos_stdio { char input[256],output[256]; };
 _Static_assert(sizeof(struct uos_stdio)==512,"standard stream ABI size");
-enum { UOS_JOB_MAX=4,UOS_SPAWN_STDOUT_APPEND=1,UOS_SPAWN_TERMINAL_IDLE=2,UOS_SPAWN_TIMEOUT_MAX=300 };
+enum { UOS_JOB_MAX=4,UOS_SPAWN_STDOUT_APPEND=1,UOS_SPAWN_TERMINAL_IDLE=2,UOS_SPAWN_INHERIT_STREAMS=4,UOS_SPAWN_TIMEOUT_MAX=300 };
 enum { UOS_FILE=1,UOS_DIRECTORY=2 };
 _Static_assert(sizeof(struct uos_entry)==48,"directory ABI size");
 /* Private dynamic page arena, separate from the executable and stack. */
@@ -113,13 +117,13 @@ enum { UOS_PROCESS_MAX_V2=5,UOS_PROCESS_VERSION_V2=2 };
 enum { UOS_PROCESS_MAX_V3=9,UOS_PROCESS_VERSION_V3=3,UOS_PROCESS_SERVICE=4,UOS_PROCESS_THREAD=8 };
 enum { UOS_PROCESS_MAX_V4=11,UOS_PROCESS_VERSION_V4=4 };
 enum { UOS_PROCESS_PAGE_MAX=8,UOS_PROCESS_VERSION_PAGE=5 };
-enum { UOS_PIPE_STAGES=7,UOS_PIPE_APPEND=1 };
+enum { UOS_PIPE_STAGES=7,UOS_PIPE_APPEND=1,UOS_PIPE_INHERIT_STREAMS=2 };
 enum uos_process_state {
     UOS_PROCESS_RUNNING=1,UOS_PROCESS_READY,UOS_PROCESS_SLEEPING,UOS_PROCESS_INPUT,
     UOS_PROCESS_WAIT_CHILD,UOS_PROCESS_PIPE_READ,UOS_PROCESS_PIPE_WRITE,
     UOS_PROCESS_EXITED,UOS_PROCESS_FAULTED,UOS_PROCESS_TIMEOUT,UOS_PROCESS_CANCELLED,
     UOS_PROCESS_UDP_WAIT,UOS_PROCESS_IPC_SEND,UOS_PROCESS_IPC_RECV,UOS_PROCESS_SIGNAL_WAIT,
-    UOS_PROCESS_WORD_WAIT,UOS_PROCESS_THREAD_JOIN
+    UOS_PROCESS_WORD_WAIT,UOS_PROCESS_THREAD_JOIN,UOS_PROCESS_STOPPED
 };
 enum { UOS_THREADS_MAX=3,UOS_THREAD_STACK_PAGES=4 };
 enum { UOS_CLONE_VM=1,UOS_CLONE_FILES=2,UOS_CLONE_THREAD=4 };
@@ -261,7 +265,8 @@ _Static_assert(sizeof(struct uos_timer_info)==24,"timer object ABI size");
 /* The same timer can also be queried in the UOS_SYS_TIME_US clock domain. */
 struct uos_timer_info_us { uint64_t deadline_us,interval_us,pending; };
 _Static_assert(sizeof(struct uos_timer_info_us)==24,"microsecond timer object ABI size");
-enum { UOS_SIGINT=2,UOS_SIGUSR1=10,UOS_SIGALRM=14,UOS_SIGTERM=15 };
+enum { UOS_SIGINT=2,UOS_SIGUSR1=10,UOS_SIGALRM=14,UOS_SIGTERM=15,UOS_SIGCONT=18,UOS_SIGTSTP=20 };
+#define UOS_ESTOPPED (-28LL)
 struct uos_sigaction { uint64_t handler,restorer; };
 struct uos_signal_frame { uint64_t cookie,signal; };
 enum { UOS_WNOHANG=1 };

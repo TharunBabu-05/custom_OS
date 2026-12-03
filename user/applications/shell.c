@@ -29,8 +29,8 @@ static bool monitor_hint(const char *line)
     print(network ? " EL0: networktest el0 (lowercase L).\n" : "\n");
     return true;
 }
-enum shell_command { CMD_OTHER=0,CMD_JOBS,CMD_STOP,CMD_STATUS,CMD_EXIT,CMD_HELP,CMD_FG,CMD_PATH,CMD_GETENV,CMD_ENV,CMD_SETENV,CMD_UNSETENV,CMD_PROFILE,CMD_EXEC,CMD_RUN,CMD_RUNIO,CMD_PIPE,CMD_PIPEIO,CMD_BG,CMD_BGIO,CMD_CP,CMD_MV,CMD_REPLACE,CMD_STAT,CMD_SYNC,CMD_SHA256,CMD_PWD,CMD_CD,CMD_LS,CMD_CAT,CMD_ECHO,CMD_WRITE,CMD_MKDIR,CMD_RM,CMD_RMDIR,CMD_SOURCE,CMD_HISTORY,CMD_SCHED,CMD_WAITALL,CMD_STOPALL,CMD_VMSTAT,CMD_POLICY,CMD_RUNLIM };
-static const char command_names[]="jobs\0""stop\0""status\0""exit\0""help\0""fg\0""path\0""getenv\0""env\0""setenv\0""unsetenv\0""profile\0""exec\0""run\0""runio\0""pipe\0""pipeio\0""bg\0""bgio\0""cp\0""mv\0""replace\0""stat\0""sync\0""sha256\0""pwd\0""cd\0""ls\0""cat\0""echo\0""write\0""mkdir\0""rm\0""rmdir\0""source\0""history\0""sched\0""waitall\0""stopall\0""vmstat\0""policy\0""runlim\0";
+enum shell_command { CMD_OTHER=0,CMD_JOBS,CMD_STOP,CMD_STATUS,CMD_EXIT,CMD_HELP,CMD_FG,CMD_PATH,CMD_GETENV,CMD_ENV,CMD_SETENV,CMD_UNSETENV,CMD_PROFILE,CMD_EXEC,CMD_RUN,CMD_RUNIO,CMD_PIPE,CMD_PIPEIO,CMD_BG,CMD_BGIO,CMD_CP,CMD_MV,CMD_REPLACE,CMD_STAT,CMD_SYNC,CMD_SHA256,CMD_PWD,CMD_CD,CMD_LS,CMD_CAT,CMD_ECHO,CMD_WRITE,CMD_MKDIR,CMD_RM,CMD_RMDIR,CMD_SOURCE,CMD_HISTORY,CMD_SCHED,CMD_WAITALL,CMD_STOPALL,CMD_VMSTAT,CMD_POLICY,CMD_RUNLIM,CMD_EXPORT,CMD_ALIAS,CMD_UNALIAS };
+static const char command_names[]="jobs\0""stop\0""status\0""exit\0""help\0""fg\0""path\0""getenv\0""env\0""setenv\0""unsetenv\0""profile\0""exec\0""run\0""runio\0""pipe\0""pipeio\0""bg\0""bgio\0""cp\0""mv\0""replace\0""stat\0""sync\0""sha256\0""pwd\0""cd\0""ls\0""cat\0""echo\0""write\0""mkdir\0""rm\0""rmdir\0""source\0""history\0""sched\0""waitall\0""stopall\0""vmstat\0""policy\0""runlim\0""export\0""alias\0""unalias\0";
 static unsigned command_kind(const char *cmd)
 {
     const char *name=command_names;unsigned kind=1;
@@ -84,21 +84,26 @@ static int64_t program(struct app_args *args)
     } }
     return UOS_ENOENT;
 }
+static bool command_mode(void)
+{
+    char option[3];
+    return uos_argc()==3 && uos_arg(1,option,sizeof(option))>=0 && same(option,"-c");
+}
 static void job_result(int64_t code,int piping,uint64_t *last_status)
 {
-    if (code<0) { *last_status=127;print("shell: launch/wait failed\n"); }
-    else { *last_status=(uint64_t)code;print(piping ? "pipeline exit=" : "child exit=");number(*last_status);print("\n"); }
+    *last_status=code<0 ? 127 : (uint64_t)code;
+    if (command_mode()) { return; }
+    if (code<0) { print("shell: launch/wait failed\n"); }
+    else { print(piping ? "pipeline exit=" : "child exit=");number(*last_status);print("\n"); }
 }
 static __attribute__((noinline,noclone)) unsigned terminal_tool(const char *path)
 {
-    char lower[15];
-    for (unsigned i=0;i<14;++i) {
-        if (!path[i]) { return 0; }
-        lower[i]=(char)(path[i]|32);
-    }
-    if (path[14]) { return 0; }
-    lower[14]=0;
-    return same(lower,"/boot/edit.elf") || same(lower,"/boot/more.elf") ? UOS_SPAWN_TERMINAL_IDLE : 0;
+    char lower[15];size_t n=uos_length(path);
+    if (n>=sizeof(lower)) { return 0; }
+    for (size_t i=0;i<n;++i) { lower[i]=(char)(path[i]|32); }
+    lower[n]=0;
+    return same(lower,"/boot/edit.elf") || same(lower,"/boot/more.elf") || same(lower,"/boot/top.elf") ?
+        UOS_SPAWN_TERMINAL_IDLE : 0;
 }
 static unsigned timeout(const char *s)
 {
@@ -117,6 +122,26 @@ static unsigned job_slot(const uint64_t jobs[JOB_LIMIT],uint64_t pid)
     unsigned slot=0;
     while (slot<JOB_LIMIT && jobs[slot]!=pid) { ++slot; }
     return slot;
+}
+static int64_t record_stopped(int64_t pid,uint64_t jobs[JOB_LIMIT])
+{
+    if (pid<0) { return pid; }
+    unsigned slot=job_slot(jobs,0);
+    if (slot==JOB_LIMIT) { (void)uos_child_cancel((uint64_t)pid);return uos_wait((uint64_t)pid); }
+    jobs[slot]=(uint64_t)pid;
+    print("job pid=");number((uint64_t)pid);print(" stopped\n");
+    return 148;
+}
+static int64_t foreground_wait(int64_t pid,uint64_t jobs[JOB_LIMIT])
+{
+    if (pid<0) { return pid; }
+    int64_t code=uos_wait((uint64_t)pid);
+    return code==UOS_ESTOPPED ? record_stopped(pid,jobs) : code;
+}
+static int64_t pipeline_result(int64_t code,uint64_t jobs[JOB_LIMIT])
+{
+    if (code!=UOS_ESTOPPED) { return code; }
+    return record_stopped(uos_call2(UOS_SYS_TERMINAL,UOS_TERMINAL_PIPE_JOB,0),jobs);
 }
 static uint64_t job_pid(const char *text)
 {
@@ -227,7 +252,8 @@ static void job_command(unsigned kind,uint64_t jobs[JOB_LIMIT],const char *selec
         for (unsigned i=0;i<JOB_LIMIT;++i) {
             if (!jobs[i]) { continue; }
             struct uos_child_info info;if (uos_child_poll(jobs[i],&info)) { *status=1;print("shell: job error\n");return; }
-            print("job pid=");number(jobs[i]);print(info.finished ? " done code=" : " pending");
+            print("job pid=");number(jobs[i]);print(info.finished ? " done code=" :
+                info.state==UOS_PROCESS_STOPPED ? " stopped" : " pending");
             if (info.finished) { number((unsigned)info.exit_code); }print("\n");
         }
         return;
@@ -245,7 +271,17 @@ static void job_command(unsigned kind,uint64_t jobs[JOB_LIMIT],const char *selec
     if (kind==CMD_STOP && uos_child_cancel(*pid)) {
         *status=1;print("shell: job error\n");return;
     }
-    job_result(collect_job(pid),0,status);
+    if (kind==CMD_FG || kind==CMD_BG) {
+        struct uos_child_info info;
+        if (uos_child_poll(*pid,&info) ||
+            (info.state==UOS_PROCESS_STOPPED && uos_signal_send(*pid,UOS_SIGCONT))) {
+            *status=1;print("shell: cannot resume job\n");return;
+        }
+        if (kind==CMD_BG) { return; }
+    }
+    int64_t result=collect_job(pid);
+    if (result==UOS_ESTOPPED) { print("job pid=");number(*pid);print(" stopped\n");result=148; }
+    job_result(result,0,status);
 }
 static int list(const char *path)
 {
@@ -277,7 +313,8 @@ static int environment(const char *key)
         print(entry.name);print("=");print(entry.value);print("\n");
     }return 0;
 }
-enum { SHELL_LINE_BYTES=128, COMMAND_LIMIT=8, SCRIPT_BYTES=4096, SCRIPT_LINES=32, HISTORY_LIMIT=16 };
+enum { SHELL_LINE_BYTES=128, COMMAND_LIMIT=8, SCRIPT_BYTES=4096, SCRIPT_LINES=32, HISTORY_LIMIT=16,
+    ALIAS_LIMIT=8, ALIAS_BYTES=64 };
 _Static_assert(HISTORY_LIMIT*SHELL_LINE_BYTES<=4096,"history must fit in one private page");
 enum list_operator { LIST_ALWAYS,LIST_AND,LIST_OR };
 struct command_list {
@@ -293,11 +330,257 @@ struct shell_state {
     uint64_t status,jobs[JOB_LIMIT];
     bool exiting,sourcing,history_used;
     struct shell_history history;
+    struct { char name[APP_ENV_NAME_BYTES],value[ALIAS_BYTES]; } aliases[ALIAS_LIMIT];
+    char **script;
+    unsigned script_count,script_next;
 };
 
 static void copy_line(char *out,const char *text)
 {
     while ((*out++=*text++)) { }
+}
+
+static const char *group_end(const char *open)
+{
+    unsigned depth=1;
+    char quotes[COMMAND_LIMIT]={0};
+    for (const char *p=open+1;*p;++p) {
+        char c=*p;
+        char *quote=&quotes[depth-1];
+        if (c=='\\' && p[1]) { ++p;continue; }
+        if (c==*quote) { *quote=0;continue; }
+        if (!*quote && (c=='\'' || c=='"')) { *quote=c;continue; }
+        if ((c=='$' && *quote!='\'' && p[1]=='(') || (!*quote && c=='(')) {
+            if (depth==COMMAND_LIMIT) { return 0; }
+            if (c=='$') { ++p; }
+            quotes[depth++]=0;
+        } else if (!*quote && c==')' && !--depth) {
+            return p;
+        }
+    }
+    return 0;
+}
+
+static bool add_word(struct app_args *args,const char *word)
+{
+    size_t bytes=uos_length(word)+1;
+    if (args->count==APP_ARG_LIMIT || bytes>sizeof(args->bytes)-args->used) { return false; }
+    args->offset[args->count++]=args->used;
+    while (bytes--) { args->bytes[args->used++]=*word++; }
+    return true;
+}
+
+static bool scratch_path(char *path,char type)
+{
+    int64_t pid=uos_getpid();
+    if (pid<=0) { return false; }
+    copy_line(path,"/tmp/.sh");
+    path[8]=type;
+    for (unsigned i=0;i<16;++i) { path[9+i]="0123456789abcdef"[((uint64_t)pid>>(60-i*4))&15]; }
+    path[25]=0;
+    int64_t fd=uos_open(path,UOS_WRITE|UOS_CREATE|UOS_EXCL);
+    if (fd<0) { return false; }
+    if (uos_close((uint64_t)fd)) { (void)uos_remove(path,0);return false; }
+    return true;
+}
+
+static bool group_arguments(const char *start,const char *end,struct app_args *args)
+{
+    char command[SHELL_LINE_BYTES];
+    size_t bytes=(size_t)(end-start);
+    if (!bytes || bytes>=sizeof(command)) { return false; }
+    for (size_t i=0;i<bytes;++i) { command[i]=start[i]; }
+    command[bytes]=0;
+    *args=(struct app_args){0};
+    return add_word(args,"/boot/SHELL.ELF") && add_word(args,"-c") && add_word(args,command);
+}
+static int64_t launch_group(const char *start,const char *end,const struct uos_stdio *io)
+{
+    struct app_args args={0};
+    if (!group_arguments(start,end,&args)) { return UOS_ERROR; }
+    int64_t pid=uos_spawn_ex(&args,30,io,UOS_SPAWN_INHERIT_STREAMS|
+        (io && io->output[0] ? UOS_SPAWN_STDOUT_APPEND : 0));
+    if (pid<0) { return pid; }
+    int64_t code=uos_wait((uint64_t)pid);
+    if (code==UOS_ESTOPPED) { (void)uos_child_cancel((uint64_t)pid);return uos_wait((uint64_t)pid); }
+    return code;
+}
+
+static int64_t capture(const char *start,const char *end,char *out,size_t capacity)
+{
+    struct uos_stdio io={0};
+    copy_line(io.input,"/dev/null");
+    if (!scratch_path(io.output,'c')) { return UOS_ERROR; }
+    int64_t result=UOS_ERROR;
+    if (!launch_group(start,end,&io)) {
+        int64_t fd=uos_open(io.output,UOS_READ);
+        if (fd>=0) {
+            result=uos_read((uint64_t)fd,out,capacity);
+            if (uos_close((uint64_t)fd) || result==(int64_t)capacity) { result=UOS_ERROR; }
+        }
+    }
+    if (uos_remove(io.output,0)) { return UOS_ERROR; }
+    return result;
+}
+
+static bool substitution(const char *line,char out[APP_ARG_BYTES])
+{
+    size_t used=0;
+    char quote=0;
+    for (const char *p=line;*p;++p) {
+        char c=*p;
+        if (used>=APP_ARG_BYTES-2) { return false; }
+        if (c=='\\' && p[1]) { out[used++]=*p++;out[used++]=*p;continue; }
+        if (c=='\'' || c=='"') {
+            if (!quote || quote==c) { quote=quote ? 0 : c; }
+        } else if (c=='$' && quote!='\'' && p[1]=='(') {
+            char data[APP_ARG_BYTES];
+            const char *end=group_end(p+1);
+            int64_t n=end ? capture(p+2,end,data,sizeof(data)) : UOS_ERROR;
+            if (n<0) { return false; }
+            while (n>0 && (data[n-1]=='\n' || data[n-1]=='\r')) { --n; }
+            for (int64_t i=0;i<n;++i) {
+                c=data[i];
+                if (c=='\r' || c=='\n' || c=='\t') { c=' '; }
+                if ((unsigned char)c<32 || (unsigned char)c>126 || used>=APP_ARG_BYTES-2) { return false; }
+                if (quote || c!=' ') { out[used++]='\\'; }
+                out[used++]=c;
+            }
+            p=end;continue;
+        }
+        out[used++]=c;
+    }
+    out[used]=0;return true;
+}
+
+static bool glob_match(const char *pattern,const unsigned char *magic,const char *name)
+{
+    if (*name=='.' && *pattern!='.') { return false; }
+    size_t p=0,n=0,star=SIZE_MAX,retry=0;
+    while (name[n]) {
+        if (magic[p] && pattern[p]=='*') { star=p++;retry=n; }
+        else if ((magic[p] && pattern[p]=='?') || pattern[p]==name[n]) { ++p;++n; }
+        else if (star!=SIZE_MAX) { p=star+1;n=++retry; }
+        else { return false; }
+    }
+    while (magic[p] && pattern[p]=='*') { ++p; }
+    return !pattern[p];
+}
+
+static int name_order(const char *a,const char *b)
+{
+    while (*a && *a==*b) { ++a;++b; }
+    return (unsigned char)*a-(unsigned char)*b;
+}
+
+static bool glob_word(struct app_args *out,const char *word,const unsigned char *magic)
+{
+    size_t prefix=0,first=SIZE_MAX;
+    for (size_t i=0;word[i];++i) {
+        if (word[i]=='/') { prefix=i+1; }
+        if (magic[i] && first==SIZE_MAX) { first=i; }
+    }
+    if (first==SIZE_MAX || first<prefix || prefix>=sizeof(((struct uos_stdio *)0)->input)) { return add_word(out,word); }
+    char path[sizeof(((struct uos_stdio *)0)->input)],names[APP_ARG_LIMIT][sizeof(((struct uos_entry *)0)->name)];
+    if (prefix) {
+        for (size_t i=0;i<prefix;++i) { path[i]=word[i]; }
+        path[prefix]=0;
+    } else { copy_line(path,"."); }
+    unsigned count=0;
+    struct uos_entry entry;
+    for (unsigned i=0;i<UOS_DIRECTORY_ENTRIES && uos_readdir(path,i,&entry)>0;++i) {
+        if (!glob_match(word+prefix,magic+prefix,entry.name)) { continue; }
+        if (count==APP_ARG_LIMIT-out->count) { return false; }
+        unsigned slot=count++;
+        while (slot && name_order(entry.name,names[slot-1])<0) {
+            copy_line(names[slot],names[slot-1]);--slot;
+        }
+        copy_line(names[slot],entry.name);
+    }
+    if (!count) { return add_word(out,word); }
+    for (size_t i=0;i<prefix;++i) { path[i]=word[i]; }
+    for (unsigned i=0;i<count;++i) {
+        if (prefix+uos_length(names[i])>=sizeof(path)) { return false; }
+        copy_line(path+prefix,names[i]);
+        if (!add_word(out,path)) { return false; }
+    }
+    return true;
+}
+
+static bool expand_words(struct shell_state *state,const char *text,struct app_args *out,bool aliasable)
+{
+    char expanded[APP_ARG_BYTES],alias[APP_ARG_BYTES];
+    struct app_args args;
+    unsigned char magic[APP_ARG_BYTES];
+    while (*text==' ' || *text=='\t') { ++text; }
+    for (unsigned i=0;aliasable && i<ALIAS_LIMIT;++i) {
+        const char *name=state->aliases[i].name,*p=text;
+        if (!*name) { continue; }
+        while (*name && *name==*p) { ++name;++p; }
+        if (*name || (*p && *p!=' ' && *p!='\t')) { continue; }
+        size_t n=uos_length(state->aliases[i].value);
+        if (n+uos_length(p)>=sizeof(alias)) { return false; }
+        copy_line(alias,state->aliases[i].value);copy_line(alias+n,p);
+        text=alias;break;
+    }
+    if (!substitution(text,expanded) || !app_args_patterns(expanded,expand_value,&state->status,&args,magic)) { return false; }
+    *out=(struct app_args){0};
+    for (unsigned i=0;i<args.count;++i) {
+        if (!glob_word(out,args.bytes+args.offset[i],magic+args.offset[i])) { return false; }
+    }
+    return true;
+}
+
+static bool shell_name(const char *name)
+{
+    size_t length=0;
+    for (;*name;++name,++length) {
+        char c=*name;
+        if (!((c>='a' && c<='z') || (c>='A' && c<='Z') || c=='_' ||
+            (length && c>='0' && c<='9'))) { return false; }
+    }
+    return length && length<APP_ENV_NAME_BYTES;
+}
+
+static unsigned bindings(struct shell_state *state,struct app_args *args,unsigned kind)
+{
+    if (args->count==1) {
+        if (kind==CMD_EXPORT) { return (unsigned)environment(0); }
+        if (kind==CMD_UNALIAS) { return 2; }
+        for (unsigned i=0;i<ALIAS_LIMIT;++i) {
+            if (!state->aliases[i].name[0]) { continue; }
+            print(state->aliases[i].name);print("=");print(state->aliases[i].value);print("\n");
+        }
+        return 0;
+    }
+    for (unsigned a=1;a<args->count;++a) {
+        char *name=args->bytes+args->offset[a],*value=name;
+        while (*value && *value!='=') { ++value; }
+        if (*value=='=') { *value++=0; }
+        else { value=0; }
+        if (!shell_name(name)) { return 2; }
+        if (kind==CMD_EXPORT) {
+            char inherited[APP_ENV_VALUE_BYTES];
+            if (!value && uos_getenv(name,inherited,sizeof(inherited))<0) { return 1; }
+            if (uos_setenv(name,value ? value : inherited)) { return 1; }
+        } else {
+            if (kind==CMD_ALIAS ? !value || !*value || uos_length(value)>=ALIAS_BYTES : value!=0) { return 2; }
+            unsigned slot=ALIAS_LIMIT,empty=ALIAS_LIMIT;
+            for (unsigned i=0;i<ALIAS_LIMIT;++i) {
+                if (same(state->aliases[i].name,name)) { slot=i;break; }
+                if (!state->aliases[i].name[0] && empty==ALIAS_LIMIT) { empty=i; }
+            }
+            if (kind==CMD_UNALIAS) {
+                if (slot==ALIAS_LIMIT) { return 1; }
+                state->aliases[slot].name[0]=0;
+            } else {
+                if (slot==ALIAS_LIMIT) { slot=empty; }
+                if (slot==ALIAS_LIMIT) { return 1; }
+                copy_line(state->aliases[slot].name,name);copy_line(state->aliases[slot].value,value);
+            }
+        }
+    }
+    return 0;
 }
 
 static unsigned history_slot(uint64_t id)
@@ -362,7 +645,7 @@ struct stream_command {
     char stages[UOS_PIPE_STAGES][SHELL_LINE_BYTES];
     char input[SHELL_LINE_BYTES],output[SHELL_LINE_BYTES];
     unsigned count;
-    bool append;
+    bool append,heredoc;
 };
 
 /* Operators are recognized only in the original text. Leave quote removal
@@ -373,6 +656,11 @@ static const char *stream_word_end(const char *p)
     for (;*p;++p) {
         char c=*p;
         if (c=='\\' && p[1]) { ++p;continue; }
+        bool substitution=c=='$' && quote!='\'' && p[1]=='(';
+        if (substitution || (!quote && c=='(')) {
+            const char *end=group_end(p+(unsigned)substitution);
+            if (end) { p=end;continue; }
+        }
         if (c=='\'' || c=='"') {
             if (!quote || quote==c) { quote=quote ? 0 : c; }
         } else if (!quote && (c==' ' || c=='\t' || c=='|' || c=='<' || c=='>')) { break; }
@@ -400,6 +688,7 @@ static enum stream_syntax parse_stream(const char *p,struct stream_command *comm
                 destination=c=='<' ? command->input : command->output;
                 if (*destination || (c=='<' && stage)) { return STREAM_INVALID; }
                 if (c=='>' && p[1]=='>') { command->append=true;++p; }
+                if (c=='<' && p[1]=='<') { command->heredoc=true;++p; }
             }
             ++p;
             continue;
@@ -425,11 +714,11 @@ static enum stream_syntax parse_stream(const char *p,struct stream_command *comm
     return destination || !used[command->count-1] ? STREAM_INVALID : STREAM_VALID;
 }
 
-static bool stream_path(const char *text,char *path,size_t capacity,uint64_t *status)
+static bool stream_path(struct shell_state *state,const char *text,char *path,size_t capacity)
 {
     if (!*text) { return true; }
     struct app_args arg;
-    if (!app_args_expand(text,expand_value,status,&arg) || arg.count!=1 || arg.used>capacity) { return false; }
+    if (!expand_words(state,text,&arg,false) || arg.count!=1 || arg.used>capacity) { return false; }
     for (unsigned i=0;i<arg.used;++i) { path[i]=arg.bytes[i]; }
     return true;
 }
@@ -440,36 +729,82 @@ static bool stream_program(const struct app_args *args)
     return kind==CMD_OTHER || kind==CMD_ECHO || kind==CMD_CAT || kind==CMD_LS || kind==CMD_PWD;
 }
 
+static bool read_heredoc(struct shell_state *state,const char *delimiter,char *path)
+{
+    struct app_args marker;
+    if (!app_args_parse(delimiter,&marker) || marker.count!=1) { return false; }
+    char body[SCRIPT_BYTES];
+    bool completed=false,good=true;
+    size_t bytes=0;
+    for (;;) {
+        char line[SHELL_LINE_BYTES];
+        const char *text=line;
+        if (state->sourcing) {
+            if (state->script_next==state->script_count) { break; }
+            text=state->script[state->script_next++];
+        } else {
+            print("heredoc> ");
+            if (uos_readline(line,sizeof(line))<0) { break; }
+        }
+        if (same(text,marker.bytes)) { completed=true;break; }
+        if (good && path) {
+            size_t size=uos_length(text);
+            if (size+1>sizeof(body)-bytes) { good=false;continue; }
+            while (size--) { body[bytes++]=*text++; }
+            body[bytes++]='\n';
+        }
+    }
+    if (!good || !completed) { return false; }
+    if (!path) { return true; }
+    if (!scratch_path(path,'h')) { return false; }
+    if (uos_replace(path,body,bytes)==(int64_t)bytes) { return true; }
+    (void)uos_remove(path,0);path[0]=0;return false;
+}
+
 static void execute_stream(struct shell_state *state,const struct stream_command *command)
 {
     struct app_args args[UOS_PIPE_STAGES];
     struct uos_stdio io={0};
     bool piping=command->count>1;
+    if (command->heredoc && !read_heredoc(state,command->input,io.input)) {
+        state->status=2;print("shell: incomplete or oversized heredoc\n");return;
+    }
     unsigned jobs=job_count(state->jobs);
     if ((piping && jobs) || jobs==JOB_LIMIT) {
-        state->status=1;print("shell: use fg or stop first\n");return;
+        state->status=1;print("shell: use fg or stop first\n");goto cleanup;
     }
-    if (!stream_path(command->input,io.input,sizeof(io.input),&state->status) ||
-        !stream_path(command->output,io.output,sizeof(io.output),&state->status)) {
-        state->status=2;print("shell: invalid arguments or redirection path\n");return;
+    if ((!command->heredoc && !stream_path(state,command->input,io.input,sizeof(io.input))) ||
+        !stream_path(state,command->output,io.output,sizeof(io.output))) {
+        state->status=2;print("shell: invalid arguments or redirection path\n");goto cleanup;
     }
     for (unsigned i=0;i<command->count;++i) {
-        if (!app_args_expand(command->stages[i],expand_value,&state->status,&args[i])) {
-            state->status=2;print("shell: invalid arguments or redirection path\n");return;
+        const char *text=command->stages[i];
+        const char *end=*text=='(' ? group_end(text) : NULL;
+        bool valid=end && !end[1] ? group_arguments(text+1,end,&args[i]) :
+            expand_words(state,text,&args[i],true);
+        if (!valid) {
+            state->status=2;print("shell: invalid arguments or redirection path\n");goto cleanup;
         }
         if (!stream_program(&args[i])) {
-            state->status=2;print("shell: use runnable programs with | < > >>\n");return;
+            state->status=2;print("shell: use runnable programs with | < > >>\n");goto cleanup;
         }
-        if (program(&args[i])) { state->status=127;print("shell: program not found\n");return; }
+        if (program(&args[i])) { state->status=127;print("shell: program not found\n");goto cleanup; }
     }
     int64_t code;
     if (piping) {
-        code=uos_pipe_chain(args,command->count,30,&io,command->append ? UOS_PIPE_APPEND : 0);
+        code=pipeline_result(uos_pipe_chain(args,command->count,30,&io,(command->append ? UOS_PIPE_APPEND : 0)|
+            (command_mode() ? UOS_PIPE_INHERIT_STREAMS : 0)),state->jobs);
     } else {
-        int64_t pid=uos_spawn_ex(args,30,&io,command->append ? UOS_SPAWN_STDOUT_APPEND : 0);
-        code=pid<0 ? pid : uos_wait((uint64_t)pid);
+        int64_t pid=uos_spawn_ex(args,30,&io,(command->append ? UOS_SPAWN_STDOUT_APPEND : 0)|
+            (command_mode() ? UOS_SPAWN_INHERIT_STREAMS : 0));
+        code=foreground_wait(pid,state->jobs);
     }
     job_result(code,piping,&state->status);
+cleanup:
+    if (command->heredoc && uos_remove(io.input,0)) {
+        if (!state->status) { state->status=74; }
+        print("shell: heredoc cleanup failed\n");
+    }
 }
 
 /* Split before expanding so a variable's value cannot introduce operators.
@@ -487,6 +822,12 @@ static bool split_commands(char *line,struct command_list *list)
         if (c=='\\') {
             if (!p[1]) { return false; }
             word=true;++p;continue;
+        }
+        bool substitution=c=='$' && quote!='\'' && p[1]=='(';
+        if (substitution || (!quote && c=='(')) {
+            const char *end=group_end(p+(unsigned)substitution);
+            if (!end) { return false; }
+            p=line+(end-line);word=true;continue;
         }
         if (c=='\'' || c=='"') {
             if (!quote || quote==c) { quote=quote ? 0 : c; }
@@ -531,8 +872,9 @@ static void source_file(struct shell_state *state,const char *path,bool stop_on_
         }
         text[last]=0;lines[count++]=text+start;start=end+1;
     }
-    state->sourcing=true;
-    for (unsigned i=0;i<count && !state->exiting;++i) {
+    state->sourcing=true;state->script=lines;state->script_count=count;state->script_next=0;
+    while (state->script_next<count && !state->exiting) {
+        unsigned i=state->script_next++;
         bool valid=execute_line(state,lines[i]);
         if (stop_on_error && state->status) {
             print("source: stopped at line ");number(i+1);print(" status=");number(state->status);print("\n");
@@ -540,7 +882,7 @@ static void source_file(struct shell_state *state,const char *path,bool stop_on_
         }
         if (!valid) { break; }
     }
-    state->sourcing=false;
+    state->sourcing=false;state->script=0;
     return;
 invalid:
     state->status=2;print("shell: invalid script text or size limits\n");
@@ -564,14 +906,29 @@ static bool execute_line(struct shell_state *state,char *line)
     }
     for (unsigned step=0;step<commands.count && !state->exiting;++step) {
         enum list_operator op=commands.entries[step].op;
-        if ((op==LIST_AND && state->status) || (op==LIST_OR && !state->status)) { continue; }
+        bool skip=(op==LIST_AND && state->status) || (op==LIST_OR && !state->status);
         if (streams[step]) {
             (void)parse_stream(commands.entries[step].text,&stream);
-            execute_stream(state,&stream);
+            if (!skip) { execute_stream(state,&stream); }
+            else if (stream.heredoc && !read_heredoc(state,stream.input,0)) {
+                state->status=2;print("shell: missing heredoc delimiter\n");return false;
+            }
+            continue;
+        }
+        if (skip) { continue; }
+        const char *text=commands.entries[step].text;
+        while (*text==' ' || *text=='\t') { ++text; }
+        if (*text=='(') {
+            const char *end=group_end(text);
+            const char *suffix=end ? end+1 : text;
+            while (*suffix==' ' || *suffix=='\t') { ++suffix; }
+            if (*suffix) { state->status=2;print("shell: invalid subshell syntax\n");return false; }
+            int64_t code=launch_group(text+1,end,0);
+            state->status=code<0 ? 127 : (uint64_t)code;
             continue;
         }
         struct app_args args;
-        if (!app_args_expand(commands.entries[step].text,expand_value,&state->status,&args)) {
+        if (!expand_words(state,text,&args,true)) {
             state->status=2;print("shell: invalid quoting, expansion or argument bounds\n");return false;
         }
         const char *p=args.count>1 ? args.bytes+args.offset[1] : ".";unsigned kind=command_kind(args.bytes);int result=0;
@@ -581,13 +938,14 @@ static bool execute_line(struct shell_state *state,char *line)
             print("pwd cd ls stat cat echo write mkdir rm rmdir cp mv replace sync status path exit\n"
                 "run [-i|-t SECONDS] PROGRAM\nexec PROGRAM\n"
                 "runio IN OUT PROGRAM | pipe PROGRAM -- PROGRAM\n"
-                "pipeio | bg SECONDS PROGRAM | bgio\n"
-                "jobs fg stop waitall stopall\n"
-                "env getenv setenv unsetenv | profile save|load\n"
-                "source [-e] PATH | ; && ||\n"
+                "pipeio | bg SECONDS PROGRAM [args] | bgio\n"
+                "jobs fg [PID] bg [PID] stop waitall stopall | Ctrl+Z suspends\n"
+                "env getenv setenv unsetenv export NAME=VALUE | profile save|load\n"
+                "alias NAME=WORDS | unalias NAME | * ? | $(COMMAND) | ( COMMAND )\n");
+            print("source [-e] PATH | ; && ||\n"
                 "sha256 PATH [hex]\n$NAME ${NAME} $?\n"
-                "< IN > OUT >> OUT | PROGRAM\n"
-                "history [-c] | !! | !N | Up/Down\n"
+                "< IN <<EOF > OUT >> OUT | PROGRAM\n"
+                "history [-c] | !! | !N | Up/Down | Tab completes paths\n"
                 "sched | vmstat | policy [PID] | runlim MASK PROGRAM\n");
         } else if ((kind==CMD_STATUS) && args.count==1) { number(state->status);print("\n"); }
         else if (kind==CMD_HISTORY) { history_command(state,&args); }
@@ -595,6 +953,10 @@ static bool execute_line(struct shell_state *state,char *line)
         else if (kind==CMD_VMSTAT) { state->status=vmstat_command(&args); }
         else if (kind==CMD_POLICY) { state->status=policy_command(&args); }
         else if (kind==CMD_RUNLIM) { run_limited(&args,&state->status); }
+        else if (kind==CMD_EXPORT || kind==CMD_ALIAS || kind==CMD_UNALIAS) {
+            state->status=bindings(state,&args,kind);
+            if (state->status) { print("shell: invalid or unavailable binding\n"); }
+        }
         else if (kind==CMD_SOURCE) {
             bool stop_on_error=args.count==3 && same(p,"-e");
             if (state->sourcing) { state->status=2;print("shell: nested source refused\n"); }
@@ -603,7 +965,7 @@ static bool execute_line(struct shell_state *state,char *line)
             } else { state->status=2;print("Usage: source [-e] PATH\n"); }
         }
         else if (((kind==CMD_JOBS || kind==CMD_WAITALL || kind==CMD_STOPALL) && args.count==1) ||
-                 ((kind==CMD_FG || kind==CMD_STOP) && args.count<=2)) {
+                 ((kind==CMD_FG || kind==CMD_STOP || kind==CMD_BG) && args.count<=2)) {
             job_command(kind,state->jobs,args.count==2 ? p : 0,&state->status);
         }
         else if (((kind==CMD_PATH) && args.count==1) || ((kind==CMD_GETENV) && args.count==2) || ((kind==CMD_ENV) && args.count==1)) {
@@ -664,13 +1026,14 @@ static bool execute_line(struct shell_state *state,char *line)
             if (piping) {
                 words(&right,&args,split+1,args.count);
                 if (program(&right)) { state->status=127;print("shell: program not found\n");continue; }
-                code=uos_pipeline(&child,&right,seconds,redirected ? &io : 0);
+                code=pipeline_result(uos_pipeline(&child,&right,seconds,redirected ? &io : 0),state->jobs);
             }
             else {
                 if (kind==CMD_RUN && first==1) { launch_flags=terminal_tool(child.bytes); }
+                if (command_mode()) { launch_flags=UOS_SPAWN_INHERIT_STREAMS; }
                 int64_t pid=uos_spawn_ex(&child,seconds,redirected ? &io : 0,launch_flags);
                 if (background && pid>=0) { state->jobs[slot]=(uint64_t)pid;print("job pid=");number((uint64_t)pid);print("\n");continue; }
-                code=pid<0 ? UOS_ERROR : uos_wait((uint64_t)pid);
+                code=foreground_wait(pid,state->jobs);
             }
             job_result(code,piping,&state->status);
         }
@@ -733,7 +1096,8 @@ static bool execute_line(struct shell_state *state,char *line)
         else {
             if (job_count(state->jobs)==JOB_LIMIT) { state->status=1;print("shell: use fg or stop first\n");continue; }
             if (program(&args)) { state->status=127;print("shell: unknown command or arguments; type help\n");continue; }
-            int64_t pid=uos_spawn_ex(&args,10,0,terminal_tool(args.bytes));job_result(pid<0 ? UOS_ERROR : uos_wait((uint64_t)pid),0,&state->status);
+            unsigned flags=command_mode() ? UOS_SPAWN_INHERIT_STREAMS : terminal_tool(args.bytes);
+            int64_t pid=uos_spawn_ex(&args,10,0,flags);job_result(foreground_wait(pid,state->jobs),0,&state->status);
         }
         if (result) { state->status=1;print("shell: operation failed\n"); }
     }
@@ -762,10 +1126,15 @@ static void submit_line(struct shell_state *state,char *line)
 int app_main(void)
 {
     char line[SHELL_LINE_BYTES],cwd[256];struct shell_state state={0};
-    print("OurOS EL0 shell. Type help; exit returns to monitor.\n");
     if (uos_argc()>1) {
-        char option[16];if (uos_argc()!=2 || uos_arg(1,option,sizeof(option))<0 || !same(option,"--noprofile")) {
-            print("Usage: SHELL.ELF [--noprofile]\n");return 2;
+        char option[16];
+        if (uos_arg(1,option,sizeof(option))<0) { return 2; }
+        if (uos_argc()==3 && same(option,"-c")) {
+            if (uos_arg(2,line,sizeof(line))<0) { return 2; }
+            (void)execute_line(&state,line);return (int)state.status;
+        }
+        if (uos_argc()!=2 || !same(option,"--noprofile")) {
+            print("Usage: SHELL.ELF [--noprofile | -c COMMAND]\n");return 2;
         }
     }else {
         struct uos_entry entry;if (!uos_stat("/data/session.env",&entry)) {
@@ -773,6 +1142,7 @@ int app_main(void)
             else { print("shell: profile loaded /data/session.env\n"); }
         }
     }
+    print("OurOS EL0 shell. Type help; exit returns to monitor.\n");
     /* Leave the fixed user stack available for nested source/launch frames. */
     int64_t page=uos_alloc_pages(1);
     if (page>0) { state.history.lines=(void *)(uintptr_t)page; }
