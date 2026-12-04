@@ -19,6 +19,9 @@ for itself and its direct children. TCP details require network permission.
 
 ## Process containers
 
+See [resource groups, syscall filters, and host shares](isolation-runtime.md)
+for additional controls and QEMU commands.
+
 `uos_clone_namespace` uses `UOS_SYS_CLONE` with `UOS_CLONE_NEWPID`,
 `UOS_CLONE_NEWNS`, or `UOS_CLONE_NEWNET`. It returns zero in the child and
 the child's PID in the caller's namespace in the parent. With `NEWPID`, the

@@ -56,10 +56,11 @@ struct smp_user_slice {
     const struct uos_memory_info *memory;
     const struct uos_memory_pressure *pressure;
     const struct process *process;
+    const uint8_t *syscall_filter;
     unsigned local_mask;
     uint64_t local_calls,local_brokered;
     uint64_t pipe_bytes_read,pipe_bytes_written;
-    bool irq_ok,deadline_hit,precise,isolated;
+    bool irq_ok,deadline_hit,precise,isolated,budgeted;
 };
 static inline uint64_t smp_slice_deadline(const struct smp_user_slice *slice,uint64_t begin)
 {

@@ -38,6 +38,9 @@ firmware_entry:
     mrs x1, sctlr_el2
     tbnz x1, #0, .Lpark
     tbnz x1, #2, .Lpark
+#ifndef OUROS_PI5
+    bl ourhv_install
+#endif
     prepare_el1 x1
     ldr x1, =__stack_top
     msr sp_el1, x1

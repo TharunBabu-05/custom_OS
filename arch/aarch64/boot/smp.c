@@ -823,7 +823,7 @@ void smp_user_kick(void)
         if (acquire(&w->reply)==user_request) { continue; }
         const struct smp_user_slice *s=user_jobs[i].slice;
         uint64_t begin=acquire(&s->begin);
-        uint64_t grace=acquire(&w->timer_local) ? user_timer_grace : 0;
+        uint64_t grace=!s->budgeted && acquire(&w->timer_local) ? user_timer_grace : 0;
         if (!begin || (int64_t)(now-smp_slice_deadline(s,begin))<(int64_t)grace) { continue; }
         if (acquire(&user_jobs[i].interrupt)!=user_request || (int64_t)(now-user_retry)>=0) {
             publish(&user_jobs[i].interrupt,user_request);

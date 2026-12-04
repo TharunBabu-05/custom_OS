@@ -57,6 +57,8 @@ unsigned hardening_canary_probe(void)
 #include "virtio_net.h"
 #include "qemu_peripherals.h"
 #include "debug_rsp.h"
+#include "ourhv.h"
+#include "virtio_9p.h"
 #endif
 static struct board_info board;
 static bool console_ready;
@@ -253,6 +255,8 @@ static void command(const char *line)
     if (qemu_nvme_command(line,firmware_dtb)) { return; }
     if (qemu_audio_command(line,firmware_dtb)) { return; }
     if (qemu_desktop_command(line)) { return; }
+    if (ourhv_command(line)) { return; }
+    if (virtio_9p_command(line,firmware_dtb)) { return; }
 #endif
 #ifdef OUROS_DEBUG_MEMORY
     if (hardening_command(line)) { return; }
@@ -305,6 +309,7 @@ static void command(const char *line)
         console_write("debugbreak (GDB on QEMU UART1 with ouros.debug=on)\n");
         console_write("qnet [up|down|ping IPv4|dns NAME [SERVER [PORT]]] (QEMU virtio networking)\n");
         console_write("desktop [on|off|wallpaper PATH|off] | audio on|off|info | audiotest | nvmetest [write]\n");
+        console_write("hvtest | 9pmount TAG (QEMU)\n");
 #endif
         console_write("rp1msiinfo [bus|window|vector] (Pi 5 MSI-X inventory and probes)\n");
         console_write("rp1dmatest [cached] (Pi 5 DMA scratch copy)\n");
@@ -451,6 +456,9 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
 {
     boot_entry_ticks=timer_ticks();
     entry_el=boot_el;
+#ifndef OUROS_PI5
+    ourhv_init(boot_el);
+#endif
     firmware_dtb=dtb;
     process_setup(dtb);
     if (!board_init(&board,dtb)) { cpu_halt(); }

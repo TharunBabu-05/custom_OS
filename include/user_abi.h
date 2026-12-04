@@ -43,9 +43,18 @@ enum uos_syscall {
     UOS_SYS_THREAD_CREATE=118,UOS_SYS_THREAD_JOIN=119,UOS_SYS_GETTID=120,
     UOS_SYS_CLONE=121,UOS_SYS_SIGACTION=122,UOS_SYS_SIGRETURN=123,
     UOS_SYS_EXECVE=124,UOS_SYS_WAITPID=125,UOS_SYS_VFS_CONTROL=126,UOS_SYS_CREDENTIALS=127,UOS_SYS_IPV6_SOCKET=128,
-    UOS_SYS_SCHED_CONTROL=129,UOS_SYS_FIREWALL=130
+    UOS_SYS_SCHED_CONTROL=129,UOS_SYS_FIREWALL=130,UOS_SYS_CGROUP=131
 };
-#define UOS_SYS_LAST UOS_SYS_FIREWALL
+#define UOS_SYS_LAST UOS_SYS_CGROUP
+enum { UOS_POLICY_FILTER=256,UOS_FILTER_ALLOW=0,UOS_FILTER_KILL=255,UOS_FILTER_ERRNO_MAX=127 };
+struct uos_syscall_filter { uint8_t rule[UOS_SYS_LAST+1]; };
+enum { UOS_CGROUP_CREATE=1,UOS_CGROUP_INFO=2 };
+struct uos_cgroup_limits { uint32_t pages,quota_us,period_us,reserved; };
+struct uos_cgroup_info {
+    struct uos_cgroup_limits limits;
+    uint32_t pages,peak_pages,depth,reserved;
+    uint64_t cpu_us,period_cpu_us,throttled_periods,memory_refusals;
+};
 enum { UOS_FW_ADD=1,UOS_FW_REMOVE,UOS_FW_CLEAR,UOS_FW_POLICY,UOS_FW_INFO,UOS_FW_GET };
 enum { UOS_FW_IN=1,UOS_FW_OUT=2,UOS_FW_NEW=1,UOS_FW_ESTABLISHED=2,UOS_FW_MAX=24 };
 struct uos_firewall_rule {
@@ -293,7 +302,7 @@ _Static_assert(sizeof(struct uos_timer_info)==24,"timer object ABI size");
 /* The same timer can also be queried in the UOS_SYS_TIME_US clock domain. */
 struct uos_timer_info_us { uint64_t deadline_us,interval_us,pending; };
 _Static_assert(sizeof(struct uos_timer_info_us)==24,"microsecond timer object ABI size");
-enum { UOS_SIGINT=2,UOS_SIGUSR1=10,UOS_SIGALRM=14,UOS_SIGTERM=15,UOS_SIGCONT=18,UOS_SIGTSTP=20,UOS_SIGWINCH=28 };
+enum { UOS_SIGINT=2,UOS_SIGUSR1=10,UOS_SIGALRM=14,UOS_SIGTERM=15,UOS_SIGCONT=18,UOS_SIGTSTP=20,UOS_SIGWINCH=28,UOS_SIGSYS=31 };
 #define UOS_ESTOPPED (-28LL)
 struct uos_sigaction { uint64_t handler,restorer; };
 struct uos_signal_frame { uint64_t cookie,signal; };
@@ -341,7 +350,7 @@ struct uos_vm_info {
 _Static_assert(sizeof(struct uos_vm_entry)==48,"VM entry ABI size");
 _Static_assert(sizeof(struct uos_vm_info)==216,"VM inventory ABI size");
 /* Query an existing path's mount; zero write limit means read-only. */
-enum { UOS_FS_RAM=1,UOS_FS_FAT=2,UOS_FS_SNAPSHOT=3,UOS_FS_PROC=4,UOS_FS_DEV=5,
+enum { UOS_FS_RAM=1,UOS_FS_FAT=2,UOS_FS_SNAPSHOT=3,UOS_FS_PROC=4,UOS_FS_DEV=5,UOS_FS_9P=6,
        UOS_FS_READONLY=1,UOS_FS_VOLATILE=2 };
 struct uos_fs_info { uint64_t max_write_bytes;uint32_t type,version,node_limit,used_nodes;uint64_t flags; };
 _Static_assert(sizeof(struct uos_fs_info)==32,"filesystem info ABI size");

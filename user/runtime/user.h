@@ -186,6 +186,12 @@ static inline int64_t uos_policy_get(uint64_t pid) { return uos_call2(UOS_SYS_PO
 /* Remove permissions from this process. Exec and new children inherit them. */
 static inline int64_t uos_policy_restrict(unsigned permissions)
 { return uos_call2(UOS_SYS_POLICY_RESTRICT,permissions,0); }
+static inline int64_t uos_filter_restrict(const struct uos_syscall_filter *filter)
+{ return uos_call4(UOS_SYS_POLICY_RESTRICT,UOS_POLICY_FILTER,(uintptr_t)filter,sizeof(*filter),0); }
+static inline int64_t uos_cgroup_create(const struct uos_cgroup_limits *limits)
+{ return uos_call4(UOS_SYS_CGROUP,UOS_CGROUP_CREATE,(uintptr_t)limits,sizeof(*limits),0); }
+static inline int64_t uos_cgroup_info(struct uos_cgroup_info *info)
+{ return uos_call4(UOS_SYS_CGROUP,UOS_CGROUP_INFO,(uintptr_t)info,sizeof(*info),0); }
 static inline int64_t uos_ipc_send(const struct uos_message *message,unsigned wait_ms)
 { return uos_call2(UOS_SYS_IPC_SEND,(uintptr_t)message,wait_ms); }
 static inline int64_t uos_ipc_recv(uint64_t peer,struct uos_message *message,unsigned wait_ms)

@@ -5,7 +5,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$TerminalShell,[switch]$SerialIrq,
       [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
-      [switch]$FilesystemNamespaces,[switch]$ExtentLinks,[switch]$Containers,
+      [switch]$FilesystemNamespaces,[switch]$ExtentLinks,[switch]$Containers,[switch]$Governance,
       [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets,[switch]$PageMagazines,[switch]$KernelHeapVM,[switch]$GeneralMappings,[switch]$OomRecovery,[switch]$WordWaits,[switch]$Threads,[switch]$DynamicTasks,[switch]$FutexMutex,[switch]$LocalSockets,[switch]$UnifiedPoll,[switch]$LargeElf,[switch]$PieElf,[switch]$DynamicElf,[switch]$LibcRuntime,[switch]$PosixRuntime)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
@@ -2147,6 +2147,35 @@ if ($WorkerKernel) {
             throw "$name IRQ affinity, worker syscall or resource results differ"
         }
     } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
+    return
+}
+if ($Governance) {
+    foreach ($profile in @(
+        @{Name='governance-nc';Cpu='cortex-a53';Virt='off';Cache='nc';Cpus=1},
+        @{Name='governance-smp';Cpu='cortex-a76';Virt='on';Cache='wb-user';Cpus=4}
+    )) {
+        $disk=Join-Path $out ("$($profile.Name)-"+[guid]::NewGuid().ToString('N')+'.img')
+        Copy-Item -LiteralPath $source -Destination $disk
+        try {
+            $actions=@('exit','hvtest','hvtest')
+            $expected=@('PASS: aggregate memory and CPU quotas, nested groups and reap cleanup',
+                'PASS: irreversible syscall filters, errno, SIGSYS and fork/exec inheritance.','Open files: 0/16')
+            if ($profile.Cpus -gt 1) {
+                $expected+=@('PASS: OurHV guest boot, stage-2 RAM, HVC, trapped MMIO and unmapped IPA.',
+                    'Secondary CPUs online=3','Multicore EL0 workers=3 peak=','Secondary CPU stacks released.')
+                $actions+=@(@{Text='smpstart';Delay=1100},'smpirq on')
+            } else { $expected+=@('OurHV requires QEMU virtualization=on and an EL2 boot.') }
+            $actions+=@('appshell',@{Text='run /boot/GOVCHK.ELF groups';Delay=2400},
+                @{Text='run /boot/GOVCHK.ELF filter';Delay=1800},'exit','fileinfo')
+            if ($profile.Cpus -gt 1) { $actions+=@('smpirq off','smpstop') }
+            $actions+=@('pwd','halt')
+            Session $disk $profile.Name $profile.Cpu $profile.Virt $actions $expected 2 "ouros.startup=shell ouros.cache=$($profile.Cache)" $false $false $false $profile.Cpus
+            $log=Get-Content -Raw -LiteralPath (Join-Path $out "$($profile.Name).log")
+            if ([regex]::Matches($log,'(?m)^child exit=0\s*$').Count -ne 2 -or
+                ($profile.Cpus -gt 1 -and [regex]::Matches($log,'PASS: OurHV guest boot').Count -ne 2) -or
+                (Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw "$($profile.Name) results or disk readback differ" }
+        } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
+    }
     return
 }
 if ($Containers) {

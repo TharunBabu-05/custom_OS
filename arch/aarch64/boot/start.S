@@ -1,5 +1,6 @@
-/* QEMU virt ELF boot contract: one CPU, EL1, MMU and caches initially off.
+/* QEMU virt ELF boot contract: one CPU, EL1 or EL2, MMU and caches initially off.
  * This entry is not yet a Raspberry Pi firmware entry implementation. */
+#include "el2.inc"
 .section .text.boot, "ax"
 .global _start
 .type _start, %function
@@ -8,9 +9,13 @@ _start:
     mrs x1, mpidr_el1
     and x1, x1, #0xffffff
     cbnz x1, .Lpark
-    mrs x1, CurrentEL
-    cmp x1, #4
+    mrs x21,CurrentEL
+    lsr x21,x21,#2
+    cmp x21,#2
+    b.eq .Lel2
+    cmp x21,#1
     b.ne .Lpark
+.Lel1:
     msr spsel, #1
     ldr x1, =__stack_top
     mov sp, x1
@@ -36,10 +41,22 @@ _start:
     bl hardening_bootstrap
 #endif
     ldr x0, =0x40000000
-    mov x1, #1
+    mov x1,x21
     bl kernel_main
 .Lpark:
     wfi
     b .Lpark
+.Lel2:
+    mrs x1,sctlr_el2
+    tbnz x1,#0,.Lpark
+    tbnz x1,#2,.Lpark
+    bl ourhv_install
+    prepare_el1 x1
+    adr x1,.Lel1
+    msr elr_el2,x1
+    mov x1,#0x3c5
+    msr spsr_el2,x1
+    isb
+    eret
 .size _start, . - _start
 .section .note.GNU-stack, "", %progbits

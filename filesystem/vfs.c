@@ -35,9 +35,19 @@ static unsigned pending_count;
 static bool deferred_writes;
 static const char *boot_path(const char *path);
 static const struct vfs_virtual_ops *virtual_ops;
+static const struct vfs_virtual_ops *host_ops;
+static const char *path_suffix(const char *root,const char *path);
 void vfs_register_virtual(const struct vfs_virtual_ops *ops) { virtual_ops=ops; }
+enum fs_result vfs_mount_host_share(const struct vfs_virtual_ops *ops)
+{
+    if (host_ops || !ops) { return FS_BUSY; }
+    enum fs_result r=ramfs_mkdir(0,"/mnt/host");
+    if (r==FS_OK) { host_ops=ops; }
+    return r;
+}
 const struct vfs_virtual_ops *vfs_virtual(const char *path)
 {
+    if (host_ops && path && path_suffix("/mnt/host",path)) { return host_ops; }
     if (!virtual_ops || !path) { return NULL; }
     for (unsigned i=0;i<2;++i) {
         const char *prefix=i ? "/dev" : "/proc";
@@ -656,7 +666,7 @@ enum fs_result vfs_metadata(const char *path,struct fs_metadata *info)
     if (ops) {
         struct vfs_virtual_node node;enum fs_result r=ops->lookup(path,&node);
         if (r!=FS_OK) { return r; }
-        unsigned type=node.kind==VFS_DIRECTORY ? FS_MODE_DIR : node.kind==VFS_SNAPSHOT_FILE ?
+        unsigned type=node.kind==VFS_DIRECTORY ? FS_MODE_DIR : (node.kind==VFS_SNAPSHOT_FILE || node.kind==VFS_REMOTE_FILE) ?
             FS_MODE_FILE : node.block ? FS_MODE_BLOCK : FS_MODE_CHAR;
         unsigned mode=node.kind==VFS_DIRECTORY ? 0555 : node.readonly ? 0444 : 0666;
         *info=(struct fs_metadata){.bytes=node.bytes,.mode=type|mode,.links=1};
@@ -1205,8 +1215,8 @@ enum fs_result vfs_volume_info(const char *path,struct vfs_volume_info *out)
     if (!path || !out) { return FS_BAD_ARGUMENT; }bool dir;enum fs_result r=stat_path(path,&dir);if (r!=FS_OK) { return r; }
     struct vfs_volume_info info={0};
     if (vfs_virtual(path)) {
-        info.type=path[1]=='d' ? VFS_DEV : VFS_PROC;
-        info.flags=VFS_VOLATILE|(info.type==VFS_PROC ? VFS_READONLY : 0);
+        info.type=path[1]=='m' ? VFS_9P : path[1]=='d' ? VFS_DEV : VFS_PROC;
+        info.flags=VFS_VOLATILE|(info.type!=VFS_DEV ? VFS_READONLY : 0);
     } else if (vfs_on_extents(path)) {
         info.type=VFS_SNAPSHOT;info.version=6;info.nodes=DATA_EXTENT_NODES;info.used=extents.nodes;
         if (extents.writable) { info.max_write_bytes=DATA_EXTENT_WRITE_MAX; }

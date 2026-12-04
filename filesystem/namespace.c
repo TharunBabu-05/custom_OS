@@ -19,10 +19,10 @@
 static const char *board_name;
 static struct block_device virtio;
 static struct rcu_domain mount_rcu;
-static struct mount_view { struct vfs_volume_info volume[3];unsigned mask; } mounts[RCU_SLOTS];
-static const char *const mount_paths[]={"/","/boot","/data"};
-static const char *const mount_sources[]={"ramfs","boot","data"};
-static const char *const mount_types[]={"ramfs","vfat","ouros"};
+static struct mount_view { struct vfs_volume_info volume[4];unsigned mask; } mounts[RCU_SLOTS];
+static const char *const mount_paths[]={"/","/boot","/data","/mnt/host"};
+static const char *const mount_sources[]={"ramfs","boot","data","hostshare"};
+static const char *const mount_types[]={"ramfs","vfat","ouros","9p"};
 static const char *const devices[]={"null","zero","random","tty","console","fb0","vda","ptmx"
 #ifndef OUROS_PI5
     ,"audio"
@@ -139,6 +139,10 @@ void namespace_publish_mounts(void)
     for (unsigned i=0;i<3;++i) {
         if ((available&(1u<<i)) && vfs_volume_info(mount_paths[i],&view.volume[i])==FS_OK) { view.mask|=1u<<i; }
     }
+    if (vfs_virtual(mount_paths[3])) {
+        view.mask|=8;
+        view.volume[3]=(struct vfs_volume_info){.type=VFS_9P,.flags=VFS_READONLY|VFS_VOLATILE};
+    }
     unsigned slot;
     if (rcu_write_slot(&mount_rcu,&slot)) { mounts[slot]=view;rcu_publish(&mount_rcu); }
 }
@@ -147,7 +151,7 @@ unsigned namespace_mount_mask(unsigned cpu)
     unsigned slot=rcu_read_lock(&mount_rcu,cpu);
     unsigned mask=mounts[slot].mask;
     rcu_read_unlock(&mount_rcu,cpu);
-    return mask;
+    return mask&7;  /* Preserve the CPU snapshot's original three mount bits. */
 }
 static void mount_line(struct proc_output *out,struct vfs_volume_info info,unsigned i)
 {
@@ -200,7 +204,9 @@ static enum fs_result generate(const char *path,struct proc_output *out)
         unsigned slot=rcu_read_lock(&mount_rcu,0);
         struct mount_view view=mounts[slot];
         rcu_read_unlock(&mount_rcu,0);
-        for (unsigned i=0;i<3;++i) { if (view.mask&(1u<<i)) { mount_line(out,view.volume[i],i); } }
+        for (unsigned i=0;i<sizeof(view.volume)/sizeof(view.volume[0]);++i) {
+            if (view.mask&(1u<<i)) { mount_line(out,view.volume[i],i); }
+        }
         if (vfs_overlay_mounted()) { proc_text(out,"boot-overlay /overlay overlay rw 0 0\n"); }
         proc_text(out,"proc /proc proc ro 0 0\ndev /dev devfs rw 0 0\n");break;
     }

@@ -282,7 +282,10 @@ enum fs_result kfile_open_in(uint64_t owner,const char *root,const char *cwd,con
     if (ops) {
         if (virtual_node.kind==VFS_SNAPSHOT_FILE) {
             r=ops->snapshot(absolute,&snapshot,&bytes);if (r!=FS_OK) { goto out; }
-        } else { bytes=(uint32_t)virtual_node.bytes; }
+        } else {
+            if (virtual_node.bytes>UINT32_MAX) { r=FS_FILE_TOO_LARGE;goto out; }
+            bytes=(uint32_t)virtual_node.bytes;
+        }
     } else if (!missing) { r=vfs_file_size(absolute,&bytes);if (r!=FS_OK) { goto out; } }
     uint32_t read_limit=vfs_on_boot(absolute) ? VFS_BOOT_FILE_MAX : 65536;
     if (!ops && ((bytes>read_limit && !vfs_on_extents(absolute)) || ((flags&KFILE_WRITE) && bytes>vfs_write_limit(absolute)))) {
@@ -317,11 +320,17 @@ static enum fs_result read_at(uint64_t owner,uint64_t handle,void *buffer,size_t
     if (!(fd->flags&KFILE_READ)) { return FS_ACCESS; }
     struct description *f=fd->file;
     if (!positioned) { offset=f->offset; }
-    if (f->kind==VFS_STREAM_DEVICE || f->kind==VFS_SEEK_DEVICE) {
+    if (f->kind==VFS_STREAM_DEVICE || f->kind==VFS_SEEK_DEVICE || f->kind==VFS_REMOTE_FILE) {
         if (positioned && f->kind==VFS_STREAM_DEVICE) { return FS_UNSUPPORTED; }
+        if (f->kind==VFS_REMOTE_FILE) {
+            if (offset>=f->length) { return FS_OK; }
+            if (capacity>f->length-offset) { capacity=f->length-(size_t)offset; }
+        }
         if (!capacity) { return FS_OK; }
+        operating=true;
         enum fs_result r=vfs_virtual(f->path)->read(f->path,owner,offset,buffer,capacity,count);
-        if (r==FS_OK && !positioned && f->kind==VFS_SEEK_DEVICE) { f->offset+=(uint32_t)*count; }
+        operating=false;
+        if (r==FS_OK && !positioned && f->kind!=VFS_STREAM_DEVICE) { f->offset+=(uint32_t)*count; }
         return r;
     }
     if (!capacity || offset>=f->length) { return FS_OK; }
