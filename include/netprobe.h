@@ -14,6 +14,7 @@ struct netprobe {
     unsigned char target[4];uint64_t ping_started,ping_next,arp_window;unsigned ping_finished,arp_window_replies;
     enum block_result ping_result;
     struct dns_query dns;uint64_t dns_started,dns_next;unsigned dns_finished,dns_polls;
+    struct dns_cache dns_cache;
     uint64_t lease_origin,start,echo_started[3],latency_ms[3];
     unsigned probes,announcements,resolutions,echoes,arp_replies,reply_queued,reply_dropped;
     unsigned issued_mask,written_mask,seen_mask,received_mask,received,ignored,malformed,arp_rx,ipv4_rx,deferrals,polls;

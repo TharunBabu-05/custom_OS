@@ -3,10 +3,9 @@
 An EL0 application can connect to a unicast IPv4 peer on the same subnet
 as the active background Wi-Fi session. The worker resolves the peer
 with ARP, performs the TCP handshake, and moves bytes between the socket
-and the radio. Connections are outbound. The send queue holds up to
-512 bytes, and the receive window holds up to 1024 bytes. A process can
-own two connections. There are three slots total, including sockets whose
-close is still in progress. [TCP specification](https://www.rfc-editor.org/rfc/rfc9293.html)
+and the radio. The current stack also supports listening, on-link routing
+through a DHCP gateway, IPv6 on QEMU, and 4 KiB send and receive queues
+per connection. [TCP specification](https://www.rfc-editor.org/rfc/rfc9293.html)
 
 ## Application API
 
@@ -23,20 +22,12 @@ sequence numbers with the board RNG when a background session starts.
 | `uos_tcp_read(handle, data, capacity)` | Number of stream bytes copied, `UOS_EAGAIN` while empty, or 0 at EOF with a nonempty buffer |
 | `uos_tcp_close(handle)` | Releases the handle and queues orderly shutdown of an established connection |
 
-Reads and writes transfer at most 512 bytes per call. Applications can
-sleep briefly before retrying `UOS_EAGAIN` and set their own deadlines.
-Once connected, there is one data segment in flight. Acknowledged bytes
-leave the send queue. Retransmission uses exponential backoff, and the
-receiver acknowledges the first missing byte when later data arrives.
-Closing connections and completed connections in TIME_WAIT retain their
-slots for bounded intervals. An owner exit or successful `exec` releases
-its handles. Link loss clears every connection.
-
-This first increment is LAN-only and uses fixed bounds. It handles peer
-FIN and RST, the advertised MSS and receive window, partial acknowledgements,
-and sequence wraparound. Listening sockets, out-of-order buffering, RTT
-estimation, TCP window scaling and Internet routing are later work.
-[Retransmission timer specification](https://www.rfc-editor.org/rfc/rfc6298.html)
+Reads and writes transfer up to 512 bytes per call. Use socket readiness
+and an application deadline when a call returns `UOS_EAGAIN`. Acknowledged
+bytes leave the send queue, and several segments can be in flight within
+both the advertised receive window and the congestion window. Closing
+connections and TIME_WAIT retain their slots for bounded intervals.
+Process exit, successful `exec`, and link teardown release owned handles.
 
 ## Raspberry Pi and Windows test
 
@@ -129,7 +120,7 @@ real router is still untested.
 | Feature | Behavior |
 | --- | --- |
 | Listen and accept | `uos_tcp_listen(port)` (syscall 102) opens one of two listening ports. A SYN for that port starts a passive open with a hashed initial sequence number; a repeated SYN resends a lost SYN-ACK. The handshake ACK may carry data. `uos_tcp_accept(listener)` (syscall 103) returns a connected handle or `UOS_EAGAIN`, and the listener reports `UOS_EVENT_READ` through event waits while a connection is ready. Each listener holds at most two connections that have not been accepted. Closing it closes those, and connections that were already accepted stay open. `uos_socket_info` reports `UOS_SOCKET_LISTENING`. |
-| Send window | Each connection queues up to 4 KiB and sends MSS-sized segments (512 bytes) up to the peer's advertised window, so several segments can be in flight. One retransmission timer covers the oldest unacknowledged byte. On expiry the sender rewinds to that byte and resends (go-back-N) with exponential backoff, and a partial ACK restarts the timer. Writes stay all-or-nothing, so a successful write queued every byte. The receive window is now 4 KiB. |
+| Send window | Each connection queues up to 4 KiB. Its send budget follows the smaller of the advertised receive window and congestion window. One timer covers the oldest outstanding segment. Three duplicate acknowledgements trigger fast retransmission, and a timeout reduces the congestion window to one MSS. |
 | Default route | `tcp_set_gateway` and `udp_set_gateway` accept an on-link IPv4 router. Off-link peers resolve the router's MAC with ARP and keep their own IP address in each packet. Wired and Wi-Fi DHCP sessions install the leased router automatically. Without a router, off-link peers still return `UOS_EHOSTUNREACH`. |
 
 Capacity: four connections in total, three per process, and two listeners.
@@ -165,3 +156,64 @@ Windows prints `PASS: TCP echo matched.` and the Pi prints
 on the same port right away. Afterward, `NETSTAT.ELF` should show no
 established connections, and closed ones may stay in `time_wait` for up to
 60 seconds.
+
+## Network services in QEMU
+
+Start the guest Ethernet session with `qnet up` at the monitor. Use
+`tcpcc newreno` or `tcpcc cubic` before opening sockets to choose their
+congestion controller. NewReno is the boot default. Both modes negotiate
+SACK and window scaling and use the same bounded loss-recovery path.
+[NewReno](https://www.rfc-editor.org/rfc/rfc6582) · [CUBIC](https://www.rfc-editor.org/rfc/rfc9438) · [SACK](https://www.rfc-editor.org/rfc/rfc2018) · [Window scaling](https://www.rfc-editor.org/rfc/rfc7323)
+
+The firewall has 24 ordered rules and 64 expiring TCP/UDP flow entries.
+The first matching rule wins. Both directions start with an allow policy.
+Rules affect IP frames at the Ethernet and Wi-Fi boundaries. ARP remains
+available for address resolution. The EL0 utility requires UID 0 and network
+permission. A source or destination of `any` matches all addresses, and a
+port of `0` matches all ports. `fw clear` resets both policies and flow state.
+
+```text
+fw add in allow tcp4 any any 0,0,established
+fw add in allow tcp4 10.0.2.0/24 any 0,2222,new
+fw policy in drop
+fw list
+```
+
+The DNS client caches positive A responses until their minimum answer and
+CNAME TTL expires. The UDP cache is scoped to the active resolver. `doh`
+requires an IPv4 resolver address, its certificate hostname, a trusted DER
+root, and kernel UTC. It POSTs a DNS message to `/dns-query` and subtracts the
+HTTP `Age` from the DNS TTL before caching within the invocation.
+[DNS over HTTPS](https://www.rfc-editor.org/rfc/rfc8484)
+
+```text
+doh 10.0.2.2 RESOLVER_PORT fixture.test fixture.test /boot/QTESTRCA.DER 2
+```
+
+`webstat 8080 120` serves a dashboard at `/` and streams the `/proc`
+snapshots over `/stats`. To reach it from the host, append
+`,hostfwd=tcp:127.0.0.1:8080-:8080` to the QEMU user netdev and open
+`http://127.0.0.1:8080/`. The dashboard allows browser upgrades from
+the same origin and serves one active telemetry stream at a time.
+[WebSocket](https://www.rfc-editor.org/rfc/rfc6455)
+
+`ssh serve` uses a P-256 host private scalar and a single authorized P-256
+client public point. It accepts one session channel and runs the requested
+command or opens a PTY-backed shell with the invoking process's credentials.
+The client uses a pinned host public point and a client private scalar to
+run a command. Public point files are 64 bytes of big-endian X and Y. Private
+scalar files are 32 bytes. Use private key paths readable only by their
+owner for regular use. The fixture generator creates disposable keys for
+the QEMU test image.
+[SSH transport](https://www.rfc-editor.org/rfc/rfc4253) · [ECDH and ECDSA](https://www.rfc-editor.org/rfc/rfc5656) · [AES-GCM framing](https://www.rfc-editor.org/rfc/rfc5647)
+
+```text
+ssh serve 2222 fixture /boot/QTESTSHK.BIN /boot/QTESTSHA.BIN
+ssh 127.0.0.1 2222 fixture /boot/QTESTSHP.BIN /boot/QTESTSCK.BIN 'echo ssh-ok'
+```
+
+`scripts/test-virtio-net-qemu.ps1` supports loopback-only Windows OpenSSH
+and browser tests with `-SshDirectory` and `-TlsDirectory`. The
+`-TcpImpairment` switch uses a QEMU frame redirector to drop the first TCP
+payload and delay every fifth payload for the fixture's echo connection.
+`-Congestion cubic` runs that test with CUBIC selected.

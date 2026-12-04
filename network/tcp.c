@@ -1,8 +1,5 @@
-/* Bounded TCP for IPv4 and IPv6. RFC 9293.
- * Active open to on-link peers or through an optional default gateway,
- * passive open on listening ports, and a sliding send window: several
- * segments of at most one MSS can be in flight up to the peer's advertised
- * window, with go-back-N retransmission from the oldest unacknowledged byte. */
+/* Bounded TCP with NewReno recovery, optional CUBIC growth, window scaling
+ * and selective ACKs. */
 #include "tcp.h"
 #include "udp.h"
 #include "net_wire.h"
@@ -20,16 +17,27 @@ static struct connection {
     struct uos_tcp_peer peer;
     unsigned char mac[6],hop[4];
     unsigned char target6[16],source6[16],hop6[16];
-    uint16_t port,window,mss;
+    uint16_t port,mss;
+    unsigned window,congestion,threshold,credit,duplicates;
+    uint8_t peer_shift,sack_count;
+    bool scaled,sack_permitted,recovery,fast;
+    uint32_t recover;
+    uint64_t cubic_epoch,rtt_start;
+    uint32_t rtt_end;
+    unsigned cubic_peak,cubic_k,cubic_tcp,cubic_credit,cubic_acked,rtt;
+    bool cubic,rtt_sample;
+    struct tcp_sack sacks[TCP_SACK_MAX];
     /* una: oldest unacknowledged; next: next new sequence number to send;
      * high: one past the highest sequence number ever sent (retransmit test). */
     uint32_t una,next,high,expect,window_seq,window_ack;
-    unsigned tries,tx_bytes,rx_head,rx_bytes;
+    unsigned tries,tx_bytes,rx_head,rx_bytes,pending_bytes;
+    uint32_t newest;
     bool ack,peer_fin,peer_closed_first,write_closed,fin_sent,fin_acked,accepted;
     /* Started by a listener. Stays set through closing and TIME-WAIT, so a
      * new listener can reuse the port; segments still match by 4-tuple. */
     bool passive,v6;
     unsigned char tx[TX_BYTES],rx[RX_BYTES];
+    unsigned char pending[RX_BYTES/8];
 } sockets[SLOT_COUNT];
 static struct listener { uint64_t owner,handle;uint16_t port;bool v6; } listeners[LISTEN_LIMIT];
 static struct {
@@ -40,10 +48,14 @@ static struct {
 } link;
 static struct uos_tcp_stats counters;
 static uint64_t generation,isn_sequence;
+static uint64_t service_time;
+static bool default_cubic;
 static uint16_t local_port=49152;
 static const unsigned char loop4[4]={127,0,0,1},loop6[16]={[15]=1};
 
 void tcp_enable_loopback(void) { link.loopback=link.online; }
+bool tcp_cubic_default(void) { return default_cubic; }
+void tcp_set_cubic_default(bool enabled) { default_cubic=enabled; }
 
 void tcp_visit(tcp_emit_socket emit,void *context)
 {
@@ -78,18 +90,36 @@ static bool local_peer(const unsigned char *ip)
 }
 static bool before(uint32_t a,uint32_t b) { return (int32_t)(a-b)<0; }
 static unsigned min(unsigned a,unsigned b) { return a<b ? a : b; }
+static unsigned max(unsigned a,unsigned b) { return a>b ? a : b; }
+
+static unsigned header_size(const struct tcp_packet *s)
+{
+    unsigned options=s->flags&TCP_SYN ? 4u+2*s->sack_permitted+3*s->window_scaled :
+        s->sack_count ? 2u+8*s->sack_count : 0u;
+    return 20+((options+3)&~3u);
+}
 
 size_t tcp_segment_encode(const struct tcp_packet *s,void *buf,size_t capacity)
 {
-    unsigned header=s->flags&TCP_SYN ? 24 : 20;
+    unsigned header=header_size(s);
     if (!s->local_port || !s->peer_port || !s->flags || (s->flags&~31u) || capacity<header ||
         s->bytes>UOS_TCP_MAX_BYTES || s->bytes>capacity-header || (s->bytes && !s->payload) ||
-        ((s->flags&(TCP_SYN|TCP_RST)) && s->bytes)) { return 0; }
+        ((s->flags&(TCP_SYN|TCP_RST)) && s->bytes) || s->sack_count>TCP_SACK_MAX || s->window_shift>14) { return 0; }
     unsigned char *t=buf;
     memset(t,0,header);
     net_put16(t,s->local_port);net_put16(t+2,s->peer_port);net_put32(t+4,s->seq);net_put32(t+8,s->ack);
     t[12]=(unsigned char)(header<<2);t[13]=(unsigned char)s->flags;net_put16(t+14,s->window);
-    if (header==24) { t[20]=2;t[21]=4;net_put16(t+22,UOS_TCP_MAX_BYTES); }
+    unsigned at=20;
+    if (s->flags&TCP_SYN) {
+        t[at++]=2;t[at++]=4;net_put16(t+at,UOS_TCP_MAX_BYTES);at+=2;
+        if (s->sack_permitted) { t[at++]=4;t[at++]=2; }
+        if (s->window_scaled) { t[at++]=3;t[at++]=3;t[at++]=s->window_shift; }
+    } else if (s->sack_count) {
+        t[at++]=5;t[at++]=(unsigned char)(2+8*s->sack_count);
+        for (unsigned i=0;i<s->sack_count;++i) {
+            net_put32(t+at,s->sack[i].left);net_put32(t+at+4,s->sack[i].right);at+=8;
+        }
+    }
     if (s->bytes) { memcpy(t+header,s->payload,s->bytes); }
     return header+s->bytes;
 }
@@ -104,7 +134,8 @@ bool tcp_encode(const struct tcp_packet *s,void *out,size_t capacity,size_t *act
         return udp_encode(&arp,out,capacity,actual);
     }
     if (!mac_valid(s->peer_mac)) { return false; }
-    unsigned header=s->flags&TCP_SYN ? 24 : 20;
+    if (s->sack_count>TCP_SACK_MAX) { return false; }
+    unsigned header=header_size(s);
     unsigned length=header+(unsigned)s->bytes,frame=34+length;
     if (frame<60) { frame=60; }if (capacity<frame) { return false; }
     unsigned char *p=out,*v=p+14,*t=p+34;
@@ -435,20 +466,110 @@ static void receive_arp(const unsigned char *p)
         }
     }
 }
-static unsigned peer_mss(const unsigned char *t,unsigned header)
+struct syn_options { unsigned mss,shift;bool scaled,sack; };
+static bool read_syn(const unsigned char *t,unsigned header,struct syn_options *out)
 {
-    unsigned mss=UOS_TCP_MAX_BYTES;
+    *out=(struct syn_options){.mss=UOS_TCP_MAX_BYTES};
     for (unsigned at=20;at<header;) {
         unsigned kind=t[at++];
         if (!kind) { break; }if (kind==1) { continue; }
-        if (at==header || t[at]<2 || t[at]>header-at+1) { return 0; }
+        if (at==header || t[at]<2 || t[at]>header-at+1) { return false; }
         if (kind==2) {
-            if (t[at]!=4 || !net_be16(t+at+1)) { return 0; }
-            mss=min(mss,net_be16(t+at+1));
+            if (t[at]!=4 || !net_be16(t+at+1)) { return false; }
+            out->mss=min(out->mss,net_be16(t+at+1));
+        } else if (kind==3) {
+            if (t[at]!=3 || out->scaled) { return false; }
+            out->scaled=true;out->shift=min(14,t[at+1]);
+        } else if (kind==4) {
+            if (t[at]!=2 || out->sack) { return false; }
+            out->sack=true;
         }
         at+=t[at]-1;
     }
-    return mss;
+    return true;
+}
+static void setup_congestion(struct connection *s,const struct syn_options *options)
+{
+    s->mss=(uint16_t)options->mss;
+    s->scaled=options->scaled;s->peer_shift=(uint8_t)options->shift;s->sack_permitted=options->sack;
+    s->congestion=min(10u*s->mss,max(2u*s->mss,14600));s->threshold=65535;
+    s->cubic=default_cubic;
+}
+static unsigned congestion_loss(struct connection *s)
+{
+    unsigned flight=s->high-s->una;
+    if (!s->cubic) { return max(flight/2,2u*s->mss); }
+    unsigned window=min(s->congestion,flight);
+    /* RFC 9438 fast convergence and multiplicative decrease (beta=0.7). */
+    s->cubic_peak=window<s->cubic_peak ? window*85/100 : window;
+    s->cubic_epoch=s->cubic_credit=s->cubic_acked=0;
+    return max(window*7/10,2u*s->mss);
+}
+static void cubic_grow(struct connection *s,unsigned count)
+{
+    uint64_t now=service_time ? service_time : 1;
+    if (!s->cubic_epoch) {
+        s->cubic_epoch=now;s->cubic_tcp=s->congestion;
+        unsigned above=s->cubic_peak-min(s->cubic_peak,s->congestion);
+        uint64_t cube=(uint64_t)above*2500000000ULL/s->mss;
+        unsigned low=0,high=12000;
+        while (low<high) {
+            unsigned mid=(low+high+1)/2;
+            if ((uint64_t)mid*mid*mid<=cube) { low=mid; }
+            else { high=mid-1; }
+        }
+        s->cubic_k=low;
+        s->cubic_peak=max(s->cubic_peak,s->congestion);
+    }
+    uint64_t elapsed=now-s->cubic_epoch+max(s->rtt,1);
+    int64_t t=(int64_t)(elapsed<12000 ? elapsed : 12000)-s->cubic_k;
+    int64_t target=(int64_t)s->cubic_peak+t*t*t*(2u*s->mss)/5000000000LL;
+    unsigned limit=TX_BYTES+3u*s->mss;
+    unsigned window=target<(int64_t)s->congestion ? s->congestion : (unsigned)target;
+    /* Reno-friendly estimate uses alpha=3*(1-beta)/(1+beta)=9/17. */
+    s->cubic_acked+=count;
+    if (s->cubic_acked>=s->cubic_tcp) {
+        s->cubic_acked-=s->cubic_tcp;
+        s->cubic_tcp=min(s->cubic_tcp+max(1,9u*s->mss/17),limit);
+    }
+    window=min(max(window,s->cubic_tcp),min(limit,s->congestion+max(s->mss,s->congestion/2)));
+    if (window>s->congestion) {
+        s->cubic_credit+=(window-s->congestion)*count;
+        unsigned increase=s->cubic_credit/s->congestion;
+        s->cubic_credit%=s->congestion;s->congestion+=increase;
+    }
+}
+static void receive_sacks(struct connection *s,const unsigned char *t,unsigned header,uint32_t ack)
+{
+    if (!s->sack_permitted) { return; }
+    for (unsigned at=20;at<header;) {
+        unsigned kind=t[at++];
+        if (!kind) { return; }
+        if (kind==1) { continue; }
+        if (at==header || t[at]<2 || t[at]>header-at+1) { return; }
+        unsigned length=t[at];
+        if (kind==5 && length>=10 && length<=34 && (length-2)%8==0) {
+            s->sack_count=0;
+            for (unsigned j=at+1;j<at+length-1;j+=8) {
+                uint32_t left=net_be32(t+j),right=net_be32(t+j+4);
+                if (before(ack,left) && before(left,right) && !before(s->high,right)) {
+                    s->sacks[s->sack_count++]=(struct tcp_sack){left,right};
+                }
+            }
+            return;
+        }
+        at+=length-1;
+    }
+}
+static void duplicate_ack(struct connection *s)
+{
+    if (++s->duplicates==3 && !s->recovery) {
+        s->threshold=congestion_loss(s);
+        s->congestion=s->threshold+3u*s->mss;
+        s->recovery=s->fast=true;s->recover=s->high;
+    } else if (s->recovery) {
+        s->congestion=min(s->congestion+s->mss,TX_BYTES+3u*s->mss);
+    }
 }
 static void acknowledge(struct connection *s,uint32_t ack)
 {
@@ -456,11 +577,79 @@ static void acknowledge(struct connection *s,uint32_t ack)
     s->una=ack;s->tries=0;s->due=0;
     if (s->fin_sent) { s->fin_acked=true;++counters.fin_acked;return; }
     if (count>s->tx_bytes) { count=s->tx_bytes; }
+    if (s->rtt_sample && !before(ack,s->rtt_end)) {
+        uint64_t delta=service_time-s->rtt_start;
+        unsigned sample=delta>RTO_MS ? RTO_MS : max(1,(unsigned)delta);
+        s->rtt=s->rtt ? (7*s->rtt+sample)/8 : sample;
+        s->rtt_sample=false;
+    }
+    s->duplicates=0;
+    if (s->recovery) {
+        if (before(ack,s->recover)) {
+            s->congestion=max(s->congestion-min(s->congestion,count),s->mss);
+            if (count>=s->mss) { s->congestion+=s->mss; }
+            s->fast=true;
+        } else {
+            s->congestion=min(s->threshold,max(s->high-ack,s->mss)+s->mss);
+            s->fast=s->recovery=false;
+        }
+    } else if (s->congestion<s->threshold) { s->congestion+=min(count,s->mss); }
+    else if (s->cubic) { cubic_grow(s,count); }
+    else {
+        s->credit+=count;
+        if (s->credit>=s->congestion) { s->credit-=s->congestion;s->congestion+=s->mss; }
+    }
+    s->congestion=min(s->congestion,TX_BYTES+3u*s->mss);
     /* Shift the unacknowledged bytes down; a forward copy is safe here. */
     for (unsigned i=count;i<s->tx_bytes;++i) { s->tx[i-count]=s->tx[i]; }
     memset(s->tx+s->tx_bytes-count,0,count);s->tx_bytes-=count;
     /* After a go-back-N rewind, never resend data the peer now holds. */
     if (before(s->next,s->una)) { s->next=s->una; }
+}
+static bool pending_byte(const struct connection *s,uint32_t seq)
+{
+    unsigned i=seq%RX_BYTES;
+    return (s->pending[i/8]&(1u<<(i%8)))!=0;
+}
+
+static void receive_payload(struct connection *s,const unsigned char *payload,uint32_t seq,unsigned bytes,unsigned flags)
+{
+    s->ack=true;
+    if (s->peer_fin) { return; }
+    unsigned skip=before(seq,s->expect) ? s->expect-seq : 0;
+    if (skip>bytes) { return; }
+    seq+=skip;payload+=skip;bytes-=skip;
+    unsigned offset=seq-s->expect,room=RX_BYTES-s->rx_bytes;
+    if (offset>=room) { return; }
+    unsigned accepted=min(bytes,room-offset);
+    if (offset) {
+        if (!s->owner || !s->sack_permitted || !accepted) { return; }
+        for (unsigned i=0;i<accepted;++i) {
+            unsigned index=(seq+i)%RX_BYTES;
+            if (pending_byte(s,seq+i)) { continue; }
+            s->pending[index/8]|=(unsigned char)(1u<<(index%8));++s->pending_bytes;
+            s->rx[(s->rx_head+s->rx_bytes+offset+i)%RX_BYTES]=payload[i];
+        }
+        s->newest=seq;return;
+    }
+    unsigned contiguous=accepted;
+    if (s->owner) {
+        for (unsigned i=0;i<accepted;++i) {
+            if (!pending_byte(s,seq+i)) { s->rx[(s->rx_head+s->rx_bytes+i)%RX_BYTES]=payload[i]; }
+        }
+        while (contiguous<room && pending_byte(s,seq+contiguous)) { ++contiguous; }
+        for (unsigned i=0;i<contiguous && s->pending_bytes;++i) {
+            unsigned index=(seq+i)%RX_BYTES;
+            if (pending_byte(s,seq+i)) {
+                s->pending[index/8]&=(unsigned char)~(1u<<(index%8));--s->pending_bytes;
+            }
+        }
+        s->rx_bytes+=contiguous;counters.bytes_rx+=contiguous;
+    }
+    s->expect+=contiguous;
+    if ((flags&TCP_FIN) && contiguous==bytes && s->rx_bytes<RX_BYTES) {
+        ++s->expect;s->peer_fin=true;s->peer_closed_first=!s->fin_sent;
+    }
 }
 static void receive_segment(struct connection *s,const unsigned char *t,unsigned header,unsigned bytes)
 {
@@ -468,9 +657,10 @@ static void receive_segment(struct connection *s,const unsigned char *t,unsigned
     if (s->phase==SYN) {
         if (s->una==s->next || !(flags&TCP_ACK) || ack!=s->next) { return; }
         if (flags&TCP_RST) { fail(s,UOS_ECONNRESET);return; }
-        unsigned mss=peer_mss(t,header);
-        if (!(flags&TCP_SYN) || (flags&TCP_FIN) || bytes || !mss) { return; }
-        s->phase=OPEN;s->una=s->high=ack;s->next=ack;s->expect=seq+1;s->tries=0;s->due=0;s->mss=(uint16_t)mss;
+        struct syn_options options;
+        if (!(flags&TCP_SYN) || (flags&TCP_FIN) || bytes || !read_syn(t,header,&options)) { return; }
+        setup_congestion(s,&options);
+        s->phase=OPEN;s->una=s->high=ack;s->next=ack;s->expect=seq+1;s->tries=0;s->due=0;
         s->window=(uint16_t)net_be16(t+14);s->window_seq=seq;s->window_ack=ack;s->ack=true;return;
     }
     if (s->phase==SYN_RCVD) {
@@ -482,7 +672,7 @@ static void receive_segment(struct connection *s,const unsigned char *t,unsigned
         }
         if (!(flags&TCP_ACK) || ack!=s->next || seq!=s->expect || s->una==s->next) { return; }
         s->phase=OPEN;s->una=s->high=ack;s->tries=0;s->due=0;
-        s->window=(uint16_t)net_be16(t+14);s->window_seq=seq;s->window_ack=ack;
+        s->window=net_be16(t+14)<<s->peer_shift;s->window_seq=seq;s->window_ack=ack;
         /* The handshake ACK may also carry data; continue below. */
     }
     if (s->phase==TIME_WAIT || (s->fin_acked && s->peer_fin)) {
@@ -495,29 +685,20 @@ static void receive_segment(struct connection *s,const unsigned char *t,unsigned
         else if (!before(seq,s->expect) && seq-s->expect<RX_BYTES-s->rx_bytes) { s->ack=true; }
         return;
     }
-    if ((flags&TCP_SYN) || before(s->expect,seq) || before(s->high,ack)) { s->ack=true;return; }
+    if ((flags&TCP_SYN) || before(s->high,ack) ||
+        (before(s->expect,seq) && seq-s->expect>=RX_BYTES-s->rx_bytes)) { s->ack=true;return; }
     if (!(flags&TCP_ACK)) { return; }
     uint32_t end=seq+bytes+(unsigned)((flags&TCP_FIN)!=0);
     if (before(end,s->expect) || (end==s->expect && seq!=s->expect)) { s->ack=true;return; }
+    unsigned window=net_be16(t+14)<<s->peer_shift;
+    if (!before(ack,s->una)) { receive_sacks(s,t,header,ack); }
     if (before(s->una,ack)) { acknowledge(s,ack); }
+    else if (ack==s->una && s->high!=ack && !s->fin_sent && !bytes && !(flags&TCP_FIN) &&
+             seq==s->expect && window==s->window) { duplicate_ack(s); }
     if (!before(ack,s->una) && (before(s->window_seq,seq) || (s->window_seq==seq && !before(ack,s->window_ack)))) {
-        s->window=(uint16_t)net_be16(t+14);s->window_seq=seq;s->window_ack=ack;
+        s->window=window;s->window_seq=seq;s->window_ack=ack;
     }
-    if (!bytes && !(flags&TCP_FIN)) { return; }
-    s->ack=true;
-    if (s->peer_fin) { return; }
-    unsigned skip=s->expect-seq;
-    if (skip>bytes) { return; }
-    unsigned accepted=min(bytes-skip,RX_BYTES-s->rx_bytes);
-    if (s->owner) {
-        for (unsigned i=0;i<accepted;++i) { s->rx[(s->rx_head+s->rx_bytes+i)%RX_BYTES]=t[header+skip+i]; }
-        s->rx_bytes+=accepted;
-        counters.bytes_rx+=accepted;
-    }
-    s->expect+=accepted;
-    if ((flags&TCP_FIN) && accepted==bytes-skip && s->rx_bytes<RX_BYTES) {
-        ++s->expect;s->peer_fin=true;s->peer_closed_first=!s->fin_sent;
-    }
+    if (bytes || (flags&TCP_FIN)) { receive_payload(s,t+header,seq,bytes,flags); }
 }
 /* A SYN for a listening port with a free slot starts a passive open. */
 static void receive_syn(const unsigned char *mac,const unsigned char *from,const unsigned char *to,
@@ -536,15 +717,16 @@ static void receive_syn(const unsigned char *mac,const unsigned char *from,const
         if (sockets[i].listener==l->handle && !sockets[i].accepted) { ++pending; }
         if (!slot && sockets[i].phase==FREE) { slot=&sockets[i]; }
     }
-    unsigned mss=peer_mss(t,header);
+    struct syn_options options;
     uint32_t isn;
-    if (!slot || pending>=PENDING_LIMIT || !mss || !initial_sequence(&isn)) { return; }
+    if (!slot || pending>=PENDING_LIMIT || !read_syn(t,header,&options) || !initial_sequence(&isn)) { return; }
     memset(slot,0,sizeof(*slot));
     slot->phase=SYN_RCVD;slot->owner=l->owner;slot->listener=l->handle;slot->port=port;slot->passive=true;
     slot->v6=v6;slot->peer.port=peer_port;memcpy(slot->mac,mac,6);
     if (v6) { memcpy(slot->target6,from,16);memcpy(slot->source6,to,16); }
     else { memcpy(slot->peer.ipv4,from,4);memcpy(slot->hop,from,4); }
-    slot->una=slot->next=slot->high=isn;slot->expect=net_be32(t+4)+1;slot->mss=(uint16_t)mss;
+    slot->una=slot->next=slot->high=isn;slot->expect=net_be32(t+4)+1;
+    setup_congestion(slot,&options);
     slot->window=(uint16_t)net_be16(t+14);slot->window_seq=net_be32(t+4);
 }
 void tcp_receive(const void *frame,size_t n)
@@ -598,6 +780,29 @@ void tcp_neighbor6(const uint8_t *ip,const uint8_t *mac)
 
 static void retry(struct connection *s,uint64_t now)
 { s->due=now+((uint64_t)RTO_MS<<s->tries);++s->tries; }
+
+static void advertise_sacks(const struct connection *s,struct tcp_packet *packet)
+{
+    unsigned room=RX_BYTES-s->rx_bytes,left=0,remaining=s->pending_bytes;
+    while (left<room && remaining) {
+        while (left<room && !pending_byte(s,s->expect+left)) { ++left; }
+        unsigned right=left;
+        while (right<room && pending_byte(s,s->expect+right)) { ++right; }
+        if (right==left) { break; }
+        struct tcp_sack range={s->expect+left,s->expect+right};
+        bool first=!before(s->newest,range.left) && before(s->newest,range.right);
+        unsigned count=packet->sack_count;
+        if (first) {
+            for (unsigned i=min(count,TCP_SACK_MAX-1);i>0;--i) { packet->sack[i]=packet->sack[i-1]; }
+            packet->sack[0]=range;
+        } else if (count<TCP_SACK_MAX) { packet->sack[count]=range; }
+        packet->sack_count=(uint8_t)min(count+1,TCP_SACK_MAX);
+        remaining-=right-left;left=right;
+    }
+}
+static unsigned advertised_window(const struct connection *s)
+{ return (RX_BYTES-s->rx_bytes)>>(s->scaled ? 1 : 0); }
+
 static bool plan(struct connection *s,struct tcp_packet *packet,uint64_t now)
 {
     if (s->phase==FREE || s->phase==FAILED) { return false; }
@@ -612,12 +817,14 @@ static bool plan(struct connection *s,struct tcp_packet *packet,uint64_t now)
         if (now<s->due) { return false; }
         if (s->tries==(s->phase==ARP ? 3u : 4u)) { fail(s,s->phase==ARP ? UOS_EHOSTUNREACH : UOS_ETIMEDOUT);return false; }
         if (s->phase==ARP) { packet->peer_mac=NULL;packet->peer_ip=s->v6 ? s->hop6 : s->hop; }
-        packet->flags=TCP_SYN;packet->seq=s->una;return true;
+        packet->flags=TCP_SYN;packet->seq=s->una;
+        packet->window_scaled=true;packet->window_shift=1;packet->sack_permitted=true;return true;
     }
     if (s->phase==SYN_RCVD) {
         if (now<s->due) { return false; }
         if (s->tries==RETRY_LIMIT) { memset(s,0,sizeof(*s));return false; }
-        packet->flags=TCP_SYN|TCP_ACK;packet->seq=s->una;return true;
+        packet->flags=TCP_SYN|TCP_ACK;packet->seq=s->una;
+        packet->window_scaled=s->scaled;packet->window_shift=1;packet->sack_permitted=s->sack_permitted;return true;
     }
     if (s->phase==OPEN && !s->owner && s->fin_acked && s->peer_fin &&
         (s->peer_closed_first || !s->ack)) {
@@ -627,7 +834,9 @@ static bool plan(struct connection *s,struct tcp_packet *packet,uint64_t now)
         else { s->phase=TIME_WAIT;s->close_by=now+TIME_WAIT_MS; }
         return false;
     }
+    packet->window=(uint16_t)advertised_window(s);
     if (s->phase!=OPEN) { return s->ack; }
+    if (s->pending_bytes) { advertise_sacks(s,packet); }
     unsigned flight=s->fin_sent ? 0 : s->next-s->una;
     /* An ACK clears the timer; restart it while data remains in flight. */
     if (flight && !s->due) { s->due=now+((uint64_t)RTO_MS<<s->tries); }
@@ -638,10 +847,22 @@ static bool plan(struct connection *s,struct tcp_packet *packet,uint64_t now)
     if (flight && s->due && now>=s->due) {
         /* Retransmission timeout: rewind and resend from the oldest byte. */
         if (s->tries>=RETRY_LIMIT) { fail(s,UOS_ETIMEDOUT);return false; }
+        if (!s->tries) { s->threshold=congestion_loss(s); }
+        s->congestion=s->mss;s->credit=s->duplicates=s->sack_count=0;s->recovery=s->fast=false;
+        s->recover=s->high;
         s->next=s->una;flight=0;s->due=0;++s->tries;
     }
+    if (s->fast && !s->fin_sent && s->una!=s->high) {
+        unsigned length=min(s->mss,s->high-s->una);
+        for (unsigned i=0;i<s->sack_count;++i) {
+            if (before(s->una,s->sacks[i].left)) { length=min(length,s->sacks[i].left-s->una); }
+        }
+        packet->seq=s->una;packet->payload=s->tx;packet->bytes=length;packet->flags|=TCP_PSH;
+        return true;
+    }
     if (!s->fin_sent && s->tx_bytes>flight) {
-        unsigned room=s->window>flight ? s->window-flight : 0;
+        unsigned budget=min(s->window,s->congestion);
+        unsigned room=budget>flight ? budget-flight : 0;
         /* Zero-window probe: one byte when nothing is in flight and the
          * probe timer has expired. */
         if (!room && !flight && now>=s->due) { room=1; }
@@ -651,6 +872,7 @@ static bool plan(struct connection *s,struct tcp_packet *packet,uint64_t now)
             packet->flags|=TCP_PSH;return true;
         }
     }
+    if (!flight && !s->tx_bytes && s->cubic) { s->cubic_epoch=0;s->cubic_credit=s->cubic_acked=0; }
     if (!s->fin_sent && s->write_closed && !s->tx_bytes && now>=s->due) {
         if (s->window) { packet->seq=s->una;packet->flags|=TCP_FIN;return true; }
         retry(s,now);
@@ -659,7 +881,7 @@ static bool plan(struct connection *s,struct tcp_packet *packet,uint64_t now)
 }
 static void receive_loop(const struct tcp_packet *packet,bool v6)
 {
-    unsigned char segment[24+UOS_TCP_MAX_BYTES];
+    unsigned char segment[TCP_HEADER_MAX+UOS_TCP_MAX_BYTES];
     size_t bytes=tcp_segment_encode(packet,segment,sizeof(segment));
     if (!bytes) { return; }
     if (v6) { tcp_receive6(link.mac,loop6,loop6,segment,bytes);return; }
@@ -678,6 +900,7 @@ static void receive_loop(const struct tcp_packet *packet,bool v6)
 static enum block_result service_family(tcp_transmit tx,void *context,uint64_t now,bool v6)
 {
     if (!link.online || !tx) { return BLOCK_NOT_READY; }
+    service_time=now;
     for (unsigned i=0;i<SLOT_COUNT;++i) {
         unsigned index=(link.next+i)%SLOT_COUNT;struct connection *s=&sockets[index];
         struct tcp_packet packet;
@@ -702,12 +925,19 @@ static enum block_result service_family(tcp_transmit tx,void *context,uint64_t n
             retry(s,now);
         } else if (s->phase==OPEN && packet.bytes) {
             uint32_t end=packet.seq+(uint32_t)packet.bytes;
-            s->next=end;
+            if (s->cubic) {
+                if (before(packet.seq,s->high)) { s->rtt_sample=false; }
+                else if (!s->rtt_sample) { s->rtt_sample=true;s->rtt_start=now;s->rtt_end=end; }
+            }
+            if (s->fast) {
+                s->fast=false;
+                if (before(s->next,end)) { s->next=end; }
+            } else { s->next=end; }
             if (before(s->high,end)) { s->high=end; }
             /* One timer covers the oldest outstanding segment. */
             if (!s->due || packet.seq==s->una) { s->due=now+((uint64_t)RTO_MS<<s->tries); }
         }
-        if ((packet.flags&TCP_ACK) && packet.ack==s->expect && packet.window==RX_BYTES-s->rx_bytes) { s->ack=false; }
+        if ((packet.flags&TCP_ACK) && packet.ack==s->expect && packet.window==advertised_window(s)) { s->ack=false; }
         if (local) { receive_loop(&packet,v6); }
         return BLOCK_OK;
     }

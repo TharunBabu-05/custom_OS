@@ -7,6 +7,24 @@ static bool same(const char *a,const char *b)
     while (*a && lower((unsigned char)*a)==lower((unsigned char)*b)) { ++a;++b; }
     return !*a && !*b;
 }
+static bool token(const char *s,const char *wanted)
+{
+    size_t n=length(wanted);
+    while (*s) {
+        while (*s==' ' || *s=='\t') { ++s; }
+        const char *end=s;
+        while (*end && *end!=',') { ++end; }
+        const char *trim=end;
+        while (trim>s && (trim[-1]==' ' || trim[-1]=='\t')) { --trim; }
+        if ((size_t)(trim-s)==n) {
+            size_t i=0;
+            while (i<n && lower((unsigned char)s[i])==lower((unsigned char)wanted[i])) { ++i; }
+            if (i==n) { return true; }
+        }
+        s=*end ? end+1 : end;
+    }
+    return false;
+}
 static bool starts(const char *a,const char *b)
 { while (*b) { if (*a++!=*b++) { return false; } }return true; }
 static int fill(struct http1_io *io)
@@ -32,7 +50,7 @@ static int line(struct http1_io *io,char *out,size_t cap)
 }
 static bool valid_path(const char *path)
 {
-    if (*path!='/' || !path[1] || length(path)>=HTTP1_PATH_MAX) { return false; }
+    if (*path!='/' || length(path)>=HTTP1_PATH_MAX) { return false; }
     for (const char *p=path;*p;++p) {
         char c=*p;
         if (!(c=='/' || c=='.' || c=='_' || c=='-' || (c>='a' && c<='z') ||
@@ -97,13 +115,20 @@ int http1_headers(struct http1_io *io,struct http1_message *out,bool request)
             out->status=10*out->status+(unsigned)(text[i]-'0');
         }
     }
-    bool host=false,connection=false;
+    bool connection=false,upgrade=false,version=false,wants_upgrade=false,content_type=false,age=false;
+    char host[256]={0},origin[264]={0};
     for (unsigned i=0;i<32;++i) {
         n=line(io,text,sizeof(text));
         if (n<0) { return -1; }
         if (!n) {
             if (out->chunked && out->has_length) { return -1; }
-            if (request ? !host || out->chunked || out->length : !out->chunked && !out->has_length) { return -1; }
+            if (request ? !host[0] || out->chunked || out->length : !out->chunked && !out->has_length) { return -1; }
+            if (request && (out->websocket_key[0] || wants_upgrade || upgrade || version)) {
+                if (!out->websocket_key[0] || !wants_upgrade || !upgrade || !version || out->close) { return -1; }
+                const char *authority=starts(origin,"http://") ? origin+7 : starts(origin,"https://") ? origin+8 : "";
+                if (origin[0] && !same(authority,host)) { return -1; }
+                out->websocket=true;
+            }
             return 1;
         }
         char *value;
@@ -115,11 +140,34 @@ int http1_headers(struct http1_io *io,struct http1_message *out,bool request)
             if (out->chunked || !same(value,"chunked")) { return -1; }
             out->chunked=true;
         } else if (same(text,"Connection")) {
-            if (connection || (!same(value,"close") && !same(value,"keep-alive"))) { return -1; }
-            connection=true;out->close=same(value,"close");
+            if (connection || !*value) { return -1; }
+            connection=true;out->close=token(value,"close");wants_upgrade=token(value,"upgrade");
         } else if (same(text,"Host")) {
-            if (host || !valid_host(value)) { return -1; }
-            host=true;
+            if (host[0] || !valid_host(value)) { return -1; }
+            for (size_t j=0;value[j];++j) { host[j]=value[j]; }
+        } else if (same(text,"Content-Type")) {
+            if (content_type) { return -1; }
+            content_type=true;out->dns_message=same(value,"application/dns-message");
+        } else if (!request && same(text,"Age")) {
+            if (age || !*value) { return -1; }
+            age=true;
+            for (;*value;++value) {
+                if (*value<'0' || *value>'9') { return -1; }
+                unsigned digit=(unsigned)(*value-'0');
+                out->age=out->age>(UINT32_MAX-digit)/10 ? UINT32_MAX : out->age*10+digit;
+            }
+        } else if (request && same(text,"Upgrade")) {
+            if (upgrade || !same(value,"websocket")) { return -1; }
+            upgrade=true;
+        } else if (request && same(text,"Sec-WebSocket-Version")) {
+            if (version || !same(value,"13")) { return -1; }
+            version=true;
+        } else if (request && same(text,"Sec-WebSocket-Key")) {
+            if (out->websocket_key[0] || length(value)!=24) { return -1; }
+            for (unsigned j=0;j<24;++j) { out->websocket_key[j]=value[j]; }
+        } else if (request && same(text,"Origin")) {
+            if (origin[0] || !*value || length(value)>=sizeof(origin)) { return -1; }
+            for (size_t j=0;value[j];++j) { origin[j]=value[j]; }
         }
     }
     return -1;
@@ -161,6 +209,16 @@ bool http1_body(struct http1_io *io,const struct http1_message *msg,bool (*emit)
     return false;
 }
 static bool write_text(struct http1_io *io,const char *text) { return io->write(io->context,text,length(text)); }
+bool http1_read_exact(struct http1_io *io,void *buffer,size_t bytes)
+{
+    unsigned char *p=buffer;
+    while (bytes--) {
+        int c=next(io);
+        if (c<0) { return false; }
+        *p++=(unsigned char)c;
+    }
+    return true;
+}
 bool http1_chunk(struct http1_io *io,const void *data,size_t bytes)
 {
     if (!bytes) { return write_text(io,"0\r\n\r\n"); }
@@ -175,4 +233,17 @@ bool http1_get(struct http1_io *io,const char *host,const char *path,bool close)
     return valid_host(host) && valid_path(path) && write_text(io,"GET ") && write_text(io,path) &&
         write_text(io," HTTP/1.1\r\nHost: ") && write_text(io,host) &&
         write_text(io,close ? "\r\nConnection: close\r\n\r\n" : "\r\nConnection: keep-alive\r\n\r\n");
+}
+bool http1_dns_post(struct http1_io *io,const char *host,const char *path,const void *data,size_t bytes,bool close)
+{
+    if (!valid_host(host) || !valid_path(path) || !data || !bytes || bytes>65535) { return false; }
+    char size[6];
+    size_t pos=sizeof(size)-1;
+    size[pos]=0;
+    for (size_t n=bytes;n;n/=10) { size[--pos]=(char)('0'+n%10); }
+    return write_text(io,"POST ") && write_text(io,path) && write_text(io," HTTP/1.1\r\nHost: ") &&
+        write_text(io,host) && write_text(io,"\r\nContent-Type: application/dns-message\r\n"
+        "Accept: application/dns-message\r\nContent-Length: ") && write_text(io,size+pos) &&
+        write_text(io,close ? "\r\nConnection: close\r\n\r\n" : "\r\nConnection: keep-alive\r\n\r\n") &&
+        io->write(io->context,data,bytes);
 }

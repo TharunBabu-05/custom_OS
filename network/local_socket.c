@@ -14,7 +14,8 @@ struct endpoint {
     uint64_t token,destination,owner;
     char name[UOS_LOCAL_NAME_MAX+1];
     unsigned type,backlog,head,count,roots;
-    bool connected,reachable;
+    struct uos_tty_size terminal_size;
+    bool connected,reachable,tty,master,write_closed;
     struct packet packets[PACKET_LIMIT];
 };
 static struct endpoint *endpoints;
@@ -205,6 +206,29 @@ int64_t local_socket_pair(uint64_t owner,uint64_t ends[2])
     ends[0]=(uint64_t)first;ends[1]=(uint64_t)second;
     return 0;
 }
+int64_t local_socket_pty(uint64_t owner,uint64_t ends[2])
+{
+    int64_t result=local_socket_pair(owner,ends);
+    if (result) { return result; }
+    struct endpoint *master=lookup(ends[0]),*slave=lookup(ends[1]);
+    master->tty=slave->tty=master->master=true;
+    master->terminal_size=slave->terminal_size=(struct uos_tty_size){80,24};
+    return 0;
+}
+
+int64_t local_socket_pty_ioctl(uint64_t token,unsigned request,struct uos_tty_size *size)
+{
+    struct endpoint *tty=lookup(token);
+    if (!tty || !tty->tty) { return UOS_ENOTTY; }
+    if (request==UOS_IOCTL_TTY_SIZE && size) { *size=tty->terminal_size;return 0; }
+    if (!tty->master) { return UOS_EACCES; }
+    if (request==UOS_IOCTL_PTY_EOF) { tty->write_closed=true;return 0; }
+    if (request!=UOS_IOCTL_PTY_RESIZE || !size || !size->columns || !size->rows ||
+        size->columns>1024 || size->rows>1024) { return UOS_ERROR; }
+    tty->terminal_size=*size;
+    if (tty->peer) { tty->peer->terminal_size=*size; }
+    return 0;
+}
 
 int64_t local_socket_send(uint64_t token,const struct local_packet *packet)
 {
@@ -214,6 +238,7 @@ int64_t local_socket_send(uint64_t token,const struct local_packet *packet)
     struct endpoint *peer;
     if (socket->type==UOS_SOCK_STREAM) {
         if (!socket->connected || (packet->name && *packet->name)) { return UOS_ERROR; }
+        if (socket->write_closed) { return UOS_EPIPE; }
         if (!packet->bytes) { return packet->control ? UOS_ERROR : 0; }
         peer=socket->peer;
     } else if (packet->name && *packet->name) {
@@ -240,7 +265,8 @@ int64_t local_socket_peek(uint64_t token,struct local_packet *packet)
     const struct endpoint *socket=lookup(token);
     if (!socket || socket->backlog) { return UOS_EBADF; }
     if (!socket->count) {
-        return socket->type==UOS_SOCK_STREAM && socket->connected && !socket->peer ? 0 : UOS_EAGAIN;
+        return socket->type==UOS_SOCK_STREAM && socket->connected &&
+            (!socket->peer || socket->peer->write_closed) ? 0 : UOS_EAGAIN;
     }
     const struct packet *row=&socket->packets[socket->head];
     *packet=(struct local_packet){.data=row->data+row->offset,.name=row->from,.control=row->control,
@@ -273,7 +299,9 @@ unsigned local_socket_ready(uint64_t token)
     unsigned ready=socket->count ? UOS_EVENT_READ : 0;
     if (socket->type==UOS_SOCK_STREAM) {
         if (socket->connected && !socket->peer) { return ready|UOS_EVENT_READ|UOS_EVENT_HANGUP; }
-        if (socket->peer && socket->peer->count<PACKET_LIMIT) { ready|=UOS_EVENT_WRITE; }
+        if (socket->peer && socket->peer->write_closed) { ready|=UOS_EVENT_READ; }
+        if (socket->write_closed) { ready|=UOS_EVENT_WRITE_CLOSED; }
+        else if (socket->peer && socket->peer->count<PACKET_LIMIT) { ready|=UOS_EVENT_WRITE; }
     } else {
         const struct endpoint *peer=lookup(socket->destination);
         if (!socket->destination || (peer && peer->count<PACKET_LIMIT)) { ready|=UOS_EVENT_WRITE; }

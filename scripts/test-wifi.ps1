@@ -4,7 +4,7 @@ param([string]$HostCompiler='C:/msys64/mingw64/bin/gcc.exe')
 Push-Location $ProjectRoot
 try {
     New-Item -ItemType Directory -Force build/wifi-tests | Out-Null
-    $controlSources=@('drivers/storage/brcm_control.c','network/dhcp.c','network/netprobe.c','network/dns.c','network/udp.c','network/tcp.c','lib/crypto.c','lib/sha256.c')
+    $controlSources=@('drivers/storage/brcm_control.c','network/dhcp.c','network/netprobe.c','network/dns.c','network/firewall.c','network/udp.c','network/tcp.c','lib/crypto.c','lib/sha256.c')
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/udp_host.c network/udp.c -o build/wifi-tests/test-udp.exe
     if ($LASTEXITCODE -ne 0) { throw 'UDP socket test compilation failed' }
     & ./build/wifi-tests/test-udp.exe

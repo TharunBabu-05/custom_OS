@@ -21,6 +21,8 @@ struct local_packet {
  * caller's numbered descriptor table before reaching this layer. */
 int64_t local_socket_open(uint64_t owner,unsigned type);
 int64_t local_socket_pair(uint64_t owner,uint64_t ends[2]);
+int64_t local_socket_pty(uint64_t owner,uint64_t ends[2]);
+int64_t local_socket_pty_ioctl(uint64_t token,unsigned request,struct uos_tty_size *);
 bool local_socket_retain(uint64_t token);
 void local_socket_close(uint64_t token);
 int64_t local_socket_bind(uint64_t token,const char *name);

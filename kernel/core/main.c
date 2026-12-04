@@ -44,6 +44,7 @@ unsigned hardening_canary_probe(void)
 #include "rng200.h"
 #include "wpa_keys.h"
 #include "network_worker.h"
+#include "tcp.h"
 #include "trust_time.h"
 #include "sntp.h"
 #include "accounts.h"
@@ -207,6 +208,12 @@ static void startup(bool record,bool report)
 }
 static void command(const char *line)
 {
+    if (equal(line,"tcpcc") || equal(line,"tcpcc newreno") || equal(line,"tcpcc cubic")) {
+        if (line[5]) { tcp_set_cubic_default(line[6]=='c'); }
+        console_write(tcp_cubic_default() ? "TCP congestion control for new sockets=CUBIC\n" :
+                                           "TCP congestion control for new sockets=NewReno\n");
+        return;
+    }
     if (crash_command(line)) { return; }
     if (equal(line,"resinfo")) { resource_report(); return; }
     if (equal(line,"pcieinfo") || equal(line,"pcieinfo rp1")) {
@@ -292,6 +299,7 @@ static void command(const char *line)
         console_write("resinfo (active hardware resource claims)\n");
         console_write("pcieinfo [rp1] | pciewin [rp1] (Pi 5 device tree)\n");
         console_write("rp1info ethprobe [reset] ethup ethdown ethrecover ethstatus ethstats ethloop etharp ethping ethaddr [ip|IPv4/prefix] ethudpup ethtcpup\n");
+        console_write("tcpcc [newreno|cubic]\n");
         console_write("ethdhcp [up|wait|renew|cancel] | ethlease (wired DHCP)\n");
 #if !defined(OUROS_PI5)
         console_write("debugbreak (GDB on QEMU UART1 with ouros.debug=on)\n");

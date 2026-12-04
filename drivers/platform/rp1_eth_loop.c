@@ -1,4 +1,5 @@
 #include "rp1_eth_loop.h"
+#include "firewall.h"
 #include "rp1_probe.h"
 #include "net_wire.h"
 #include <stddef.h>
@@ -345,6 +346,7 @@ enum rp1_eth_loop_result rp1_eth_dma_open(struct rp1_eth_dma *s,const struct rp1
 
 static enum block_result send_frame(struct rp1_eth_dma *s,size_t bytes)
 {
+    if (!firewall_frame(UOS_FW_OUT,s->memory->frame,bytes,s->submitted)) { return BLOCK_OK; }
     const struct rp1_dma_io *io=s->io;
     io->barrier(io->context);
     /* The other descriptor remains USED while GEM owns this slot. */
@@ -383,7 +385,7 @@ static enum block_result reply_to_control(struct rp1_eth_dma *s,const uint8_t *f
     unsigned kind=net_be16(frame+12)==0x800;
     if (now_ms<s->reply_due[kind]) { return BLOCK_OK; }
     uint8_t *out=s->memory->frame;
-    size_t length=ethernet_ipv4_reply(&s->ipv4,rp1_eth_mac,frame,bytes,out,sizeof(s->memory->frame));
+    size_t length=ethernet_ipv4_reply(&s->ipv4,rp1_eth_mac,frame,bytes,out,54+UOS_TCP_MAX_BYTES);
     if (!length) { return BLOCK_OK; }
     /* Bound control traffic on the TX descriptor shared with UDP and TCP. */
     s->reply_due[kind]=now_ms+100;
@@ -433,16 +435,18 @@ static enum block_result poll_dma(struct rp1_eth_dma *s,struct dhcp_client *dhcp
         if ((status&RX_WHOLE)==RX_WHOLE && bytes<=GEM_RX_BYTES) {
             ++s->stats->rx_frames;
             const uint8_t *frame=s->memory->received[slot];
-            if (s->claim && bytes>=14 && net_be16(frame+12)==0x806) { netprobe_receive(s->claim,frame,bytes); }
-            if (dhcp && dhcp->armed && dhcp_reply_candidate(frame,bytes)) {
-                dhcp_receive(dhcp,frame,bytes);
-            } else if (s->ipv4.prefix && !(s->claim && s->claim->conflict)) {
-                if (!dhcp || !dhcp->request_written || !dhcp->nak_seen) {
-                    udp_receive(frame,bytes,now_ms);
-                    if (s->tcp_enabled) { tcp_receive(frame,bytes); }
-                    if (reply_to_control(s,frame,bytes,now_ms)!=BLOCK_OK) { return BLOCK_IO; }
-                }
-            } else if (dhcp && dhcp->armed && !s->ipv4.prefix) { ++s->dhcp_other; }
+            if (firewall_frame(UOS_FW_IN,frame,bytes,now_ms)) {
+                if (s->claim && bytes>=14 && net_be16(frame+12)==0x806) { netprobe_receive(s->claim,frame,bytes); }
+                if (dhcp && dhcp->armed && dhcp_reply_candidate(frame,bytes)) {
+                    dhcp_receive(dhcp,frame,bytes);
+                } else if (s->ipv4.prefix && !(s->claim && s->claim->conflict)) {
+                    if (!dhcp || !dhcp->request_written || !dhcp->nak_seen) {
+                        udp_receive(frame,bytes,now_ms);
+                        if (s->tcp_enabled) { tcp_receive(frame,bytes); }
+                        if (reply_to_control(s,frame,bytes,now_ms)!=BLOCK_OK) { return BLOCK_IO; }
+                    }
+                } else if (dhcp && dhcp->armed && !s->ipv4.prefix) { ++s->dhcp_other; }
+            }
         } else { ++s->stats->rx_discarded; }
         descriptor->status=0;
         io->barrier(ctx);

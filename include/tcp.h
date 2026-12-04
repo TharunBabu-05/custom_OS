@@ -3,13 +3,18 @@
 #include "block.h"
 #include "user_abi.h"
 
-enum { TCP_FIN=1,TCP_SYN=2,TCP_RST=4,TCP_PSH=8,TCP_ACK=16,TCP_FRAME_MAX=54+UOS_TCP_MAX_BYTES };
+enum { TCP_FIN=1,TCP_SYN=2,TCP_RST=4,TCP_PSH=8,TCP_ACK=16,TCP_HEADER_MAX=60,TCP_SACK_MAX=4,
+       TCP_FRAME_MAX=34+TCP_HEADER_MAX+UOS_TCP_MAX_BYTES };
+struct tcp_sack { uint32_t left,right; };
 struct tcp_packet {
     const unsigned char *local_mac,*local_ip,*peer_mac,*peer_ip;
     uint32_t seq,ack;
     uint16_t local_port,peer_port,window;
     unsigned flags;
     const void *payload;size_t bytes;
+    bool sack_permitted,window_scaled;
+    uint8_t window_shift,sack_count;
+    struct tcp_sack sack[TCP_SACK_MAX];
 };
 bool tcp_encode(const struct tcp_packet *,void *,size_t,size_t *);
 bool tcp_packet_pending(const struct tcp_packet *);
@@ -19,6 +24,8 @@ typedef enum block_result (*tcp_transmit)(void *,const struct tcp_packet *);
 bool tcp_link_up(const unsigned char mac[6],const unsigned char ip[4],const unsigned char mask[4],const unsigned char secret[32]);
 void tcp_link_down(void);
 void tcp_enable_loopback(void);
+bool tcp_cubic_default(void);
+void tcp_set_cubic_default(bool);
 void tcp_receive(const void *,size_t);
 enum block_result tcp_service(tcp_transmit,void *,uint64_t now);
 int64_t tcp_open(uint64_t owner,const struct uos_tcp_peer *,uint64_t now);

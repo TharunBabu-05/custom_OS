@@ -89,7 +89,8 @@ int main(void)
     udp.peer_mac=NULL;seed();
     assert(brcm_control_udp(&io,&s,&udp,permitted,&m)==BLOCK_OK && m.bytes==76 && m.sent[28]==8 && m.sent[29]==6);
     unsigned char stream[UOS_TCP_MAX_BYTES]={0x12,0x34};
-    const struct tcp_packet tcp={mac,lease.address,np.gateway_mac,lease.router,3,5,55003,4041,1024,TCP_ACK|TCP_PSH,stream,sizeof(stream)};
+    const struct tcp_packet tcp={.local_mac=mac,.local_ip=lease.address,.peer_mac=np.gateway_mac,.peer_ip=lease.router,
+        .seq=3,.ack=5,.local_port=55003,.peer_port=4041,.window=1024,.flags=TCP_ACK|TCP_PSH,.payload=stream,.bytes=sizeof(stream)};
     seed();assert(brcm_control_tcp(&io,&s,&tcp,permitted,&m)==BLOCK_OK && m.bytes==584 && m.writes==1);
     assert(brcm_sdpcm_header(m.sent,m.bytes,&h)==BLOCK_OK && h.length==582 && m.sent[39]==6 &&
         !memcmp(m.sent+70,stream,sizeof(stream)) && !m.sent[582] && !m.sent[583]);

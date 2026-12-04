@@ -4,6 +4,7 @@
 #include "netprobe.h"
 #include "network_session.h"
 #include "network_worker.h"
+#include "firewall.h"
 #include "ethernet_ipv4.h"
 #include "net_wire.h"
 #include "tcp.h"
@@ -44,6 +45,8 @@ static unsigned char mac[6];
 static struct dhcp_client dhcp;
 static struct netprobe probe;
 static struct dns_query dns;
+static struct dns_cache dns_cache;
+static uint64_t dns_scope;
 static uint64_t dns_socket,dns_retry,dns_deadline;
 static struct ethernet_ipv4 ipv4;
 static struct ip_route_table routes;
@@ -181,6 +184,7 @@ enum block_result virtio_rng_read(void *out,size_t bytes)
     }
     rng_busy=false;return BLOCK_OK;
 }
+static uint64_t milliseconds(void *ctx);
 static enum block_result frame_send(void *ctx,const void *frame,size_t bytes)
 {
     (void)ctx;
@@ -190,7 +194,9 @@ static enum block_result frame_send(void *ctx,const void *frame,size_t bytes)
         unsigned length;int id=pop(q,&tx_index,&length);
         if (id==-1) { return BLOCK_NOT_READY; }
         if (id!=0 || length) { return BLOCK_IO; }
+        tx_pending=false;
     }
+    if (!firewall_frame(UOS_FW_OUT,frame,bytes,milliseconds(NULL))) { return BLOCK_OK; }
     unsigned char *buffer=q->buffers[0];
     crypto_wipe(buffer,NET_HEADER);
     for (size_t i=0;i<bytes;++i) { buffer[NET_HEADER+i]=((const unsigned char *)frame)[i]; }
@@ -216,7 +222,8 @@ static enum block_result poll(void *ctx)
         if (id==-1) { break; }
         if (id<0 || size>BUF_SIZE) { return BLOCK_IO; }
         const unsigned char *p=nic.queues->buffers[id]+NET_HEADER;
-        if (size>=NET_HEADER+14 && !p[-12] && !p[-11]) {
+        if (size>=NET_HEADER+14 && !p[-12] && !p[-11] &&
+            firewall_frame(UOS_FW_IN,p,size-NET_HEADER,milliseconds(NULL))) {
             size_t bytes=size-NET_HEADER;
             ++received;
             if (net_be16(p+12)==0x86dd) {
@@ -279,7 +286,7 @@ static enum block_result udp_send6_frame(void *ctx,const struct udp_packet *p)
 static enum block_result tcp_send6_frame(void *ctx,const struct tcp_packet *p)
 {
     if (!p->peer_mac) { return ipv6_discover(&ipv6,p->local_ip,p->peer_ip,frame_send,ctx); }
-    unsigned char frame[IPV6_ETH_HEADER+24+UOS_TCP_MAX_BYTES],*segment=frame+IPV6_ETH_HEADER;
+    unsigned char frame[IPV6_ETH_HEADER+TCP_HEADER_MAX+UOS_TCP_MAX_BYTES],*segment=frame+IPV6_ETH_HEADER;
     size_t size=tcp_segment_encode(p,segment,sizeof(frame)-IPV6_ETH_HEADER);
     if (!size) { return BLOCK_ARGUMENT; }
     size_t bytes=ipv6_header(frame,sizeof(frame),p->local_mac,p->peer_mac,p->local_ip,p->peer_ip,6,64,size);
@@ -319,6 +326,7 @@ static void finish_dns(enum dns_status status)
 {
     if (dns_socket) { (void)udp_close(DNS_OWNER,dns_socket);dns_socket=0; }
     dns.status=status;
+    dns_cache_put(&dns_cache,dns_scope,&dns,milliseconds(NULL));
 }
 static void service_dns(uint64_t now)
 {
@@ -349,6 +357,8 @@ static bool start_dns(const char *text)
     else { return false; }
     if (args.count==3 && (!app_args_uint(args.bytes+args.offset[2],65535,&port) || !port)) { return false; }
     peer.port=(uint16_t)port;
+    dns_scope=((uint64_t)net_be16(peer.ipv4)<<32)|((uint64_t)net_be16(peer.ipv4+2)<<16)|port;
+    if (dns_cache_get(&dns_cache,dns_scope,args.bytes,milliseconds(NULL),&dns)) { return true; }
     unsigned char entropy[32];
     struct dns_query next={0};
     bool ok=virtio_rng_read(entropy,sizeof(entropy))==BLOCK_OK && dns_begin(&next,args.bytes,entropy)==BLOCK_OK;
@@ -424,7 +434,7 @@ static bool start(void)
     for (unsigned i=0;i<6;++i) { mac[i]=*(volatile uint8_t *)(nic.base+CONFIG+i); }
     if (read_reg(nic.base,CONFIG_GENERATION)!=generation || (mac[0]&1)) { (void)release(&nic);return false; }
     rx_index=0;tx_index=0;received=sent=0;tx_pending=false;
-    dhcp=(struct dhcp_client){0};probe=(struct netprobe){0};dns=(struct dns_query){0};
+    dhcp=(struct dhcp_client){0};probe=(struct netprobe){0};dns=(struct dns_query){0};dns_cache=(struct dns_cache){0};
     ipv6_init(&ipv6,&routes,VIRTIO_IFACE,mac);
     for (unsigned i=0;i<QUEUE_SIZE;++i) { submit(&nic,0,i,BUF_SIZE,true); }
     write_reg(nic.base,NOTIFY,0);
@@ -471,7 +481,8 @@ bool qemu_network_command(const char *line)
         console_write(" rx=");console_u64(received);console_write(" tx=");console_u64(sent);
         console_write(" echoes=");console_u64(probe.received_mask);
         console_write(" dns=");console_write(dns_status_text(dns.status));
-        console_write(" answer=");print_ip(dns.address);console_write("\n");
+        console_write(" answer=");print_ip(dns.address);
+        console_write(" dns_sent=");console_u64(dns.sent);console_write(" ttl=");console_u64(dns.ttl);console_write("\n");
         if (ready) {
             console_write("IPv6 link-local=");print_ip6(ipv6.local.bytes);
             console_write(" global=");print_ip6(ipv6.global.bytes);

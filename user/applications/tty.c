@@ -24,7 +24,8 @@ int app_main(void)
     int64_t argc=uos_argc();
     if (argc==1) {
         uos_puts("Terminal ");text_unsigned(info.columns);uos_puts("x");text_unsigned(info.rows);
-        uos_puts(info.flags&UOS_TERMINAL_FRAMEBUFFER ? " framebuffer and UART\n" : " UART defaults\n");
+        uos_puts(info.flags&UOS_TERMINAL_PTY ? " pseudo-terminal\n" :
+            info.flags&UOS_TERMINAL_FRAMEBUFFER ? " framebuffer and UART\n" : " UART defaults\n");
         return 0;
     }
     if (uos_arg(1,action,sizeof(action))>0) {

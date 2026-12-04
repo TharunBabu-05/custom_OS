@@ -32,8 +32,8 @@ timer. Run `df` in the shell to inspect the mounts, `exit` to reach the kernel
 monitor, or `startup` at the monitor to reopen the shell.
 [Boot and update guide](docs/boot-updates-tharun_verified.md)
 
-The current build produces **121 userland ELF programs**. The OurOS syscall ABI
-defines **130 syscall IDs (0–129)**, including fork, process credentials, IPv6 sockets, demand-paged reservations
+The current build produces **125 userland ELF programs**. The OurOS syscall ABI
+defines **131 syscall IDs (0–130)**, including fork, process credentials, IPv6 sockets, demand-paged reservations
 and a microsecond clock.
 The default capacity is **8 foreground process slots and 3 supervised service
 slots**. Set either limit to zero with `proclimits` to admit tasks as
@@ -45,7 +45,11 @@ named IPC, and pipelines of up to 7 stages.
 The QEMU target has a virtio-mmio Ethernet driver and uses the same IPv4 UDP
 and TCP stack as the Pi. The virtual link also supports IPv6 router discovery,
 SLAAC, and TCP and UDP sockets. The monitor provides `qnet`, `ntpdate`, and
-`accountadd`. EL0 adds `httpget`, HTTP and TLS modes in `tcpsrv`, and `login`.
+`accountadd`. EL0 includes `httpget`, HTTP and TLS modes in `tcpsrv`, and `login`.
+It also provides `fw` packet filtering, `doh` for authenticated DNS, `ssh`
+for key-authenticated remote sessions, and `webstat` for live browser telemetry.
+TCP supports NewReno and CUBIC, selectable with the monitor's `tcpcc` command.
+[Network services and QEMU tests](docs/tcp-sockets.md#network-services-in-qemu)
 The TLS chain profile uses explicitly trusted P-256/SHA-256 roots. Account
 sessions apply a UID, GID, and capability mask, with an administrator at the
 kernel monitor provisioning accounts.

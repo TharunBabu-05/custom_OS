@@ -160,6 +160,8 @@ enum block_result netprobe_dns_start(struct netprobe *s,const char *name,const u
     if (!s || !name || !e) { return BLOCK_ARGUMENT; }
     if (!s->live || !s->active || !s->gateway_known || !netprobe_can_tx(s,now) || s->phase!=NP_READY) { return BLOCK_NOT_READY; }
     if (!s->lease.have_dns || !route_supported(s,s->lease.dns)) { return BLOCK_UNSUPPORTED; }
+    uint64_t scope=be16(s->lease.dns)*65536u+be16(s->lease.dns+2);
+    if (dns_cache_get(&s->dns_cache,scope,name,now,&s->dns)) { ++s->dns_finished;return BLOCK_OK; }
     enum block_result r=dns_begin(&s->dns,name,e);if (r==BLOCK_OK) { s->dns_started=s->dns_next=now;s->dns_polls=0;s->phase=NP_DNS; }return r;
 }
 enum block_result netprobe_ping_start(struct netprobe *s,const unsigned char target[4],const unsigned char e[32],uint64_t now)
@@ -183,7 +185,11 @@ enum block_result netprobe_service(const struct netprobe_io *io,struct netprobe 
         ++s->dns_polls;
         if (s->dns.seen && s->dns.written) { s->dns.status=s->dns.observed_status; }
         else if (now-s->dns_started>=10000 || s->dns_polls>=1001 || (s->dns.sent==3 && now>=s->dns_next)) { s->dns.status=DNS_TIMEOUT; }
-        if (s->dns.status!=DNS_PENDING) { ++s->dns_finished;s->phase=NP_READY; }
+        if (s->dns.status!=DNS_PENDING) {
+            uint64_t scope=be16(s->lease.dns)*65536u+be16(s->lease.dns+2);
+            dns_cache_put(&s->dns_cache,scope,&s->dns,now);
+            ++s->dns_finished;s->phase=NP_READY;
+        }
     }
     if (s->phase==NP_PING) {
         for (unsigned j=0;j<3;++j) { unsigned bit=1u<<j;if ((s->seen_mask&s->written_mask&bit) && !(s->received_mask&bit)) { s->received_mask|=bit;s->latency_ms[j]=now-s->echo_started[j]; } }

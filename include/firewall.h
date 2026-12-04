@@ -1,0 +1,19 @@
+#ifndef OUROS_FIREWALL_H
+#define OUROS_FIREWALL_H
+#include "user_abi.h"
+#include <stdbool.h>
+#include <stddef.h>
+struct firewall_packet {
+    const uint8_t *source,*target;
+    uint8_t family,protocol,flags;
+    uint16_t source_port,target_port;
+};
+bool firewall_add(const struct uos_firewall_rule *);
+bool firewall_remove(unsigned);
+bool firewall_get(unsigned,struct uos_firewall_rule *);
+bool firewall_policy(unsigned direction,bool allow);
+void firewall_clear(void);
+void firewall_info(struct uos_firewall_info *);
+bool firewall_check(unsigned direction,const struct firewall_packet *,uint64_t now,bool record);
+bool firewall_frame(unsigned direction,const void *,size_t,uint64_t now);
+#endif

@@ -1,17 +1,20 @@
 #include "accounts.h"
+#include "dns.h"
+#include "firewall.h"
 #include "http1.h"
 #include "ipv6.h"
 #include "net_wire.h"
 #include "sntp.h"
 #include "tcp.h"
 #include "udp.h"
+#include "websocket.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 #include <windows.h>
 #undef interface
 
-struct byte_stream { const char *input;char output[128];size_t used; };
+struct byte_stream { const char *input;char output[256];size_t used; };
 
 static int64_t transfer_in(void *ctx,void *out,size_t bytes)
 {
@@ -47,6 +50,61 @@ static void http_tests(void)
     assert(http1_headers(&io,&message,false)==1 && !http1_body(&io,&message,transfer_out,&s));
     s.used=0;
     assert(http1_chunk(&io,"xyz",3) && http1_chunk(&io,NULL,0) && !strcmp(s.output,"3\r\nxyz\r\n0\r\n\r\n"));
+    s=(struct byte_stream){.input="GET /stats HTTP/1.1\r\nHost: localhost:8080\r\n"
+        "Connection: keep-alive, Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+        "Origin: http://localhost:8080\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"};
+    io.first=io.last=0;
+    assert(http1_headers(&io,&message,true)==1 && message.websocket && websocket_upgrade(&io,&message));
+    assert(strstr(s.output,"Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"));
+    char accept[29];
+    assert(!websocket_accept_key("dGhlIHNhbXBsZSBub25jZR==",accept));
+    s.input="GET /stats HTTP/1.1\r\nHost: localhost:8080\r\n"
+        "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+        "Origin: https://other.test\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    io.first=io.last=0;
+    assert(http1_headers(&io,&message,true)==-1);
+    s=(struct byte_stream){.input="\x89\x81\x12\x34\x56\x78\x53"};
+    io.first=io.last=0;
+    assert(websocket_control(&io)==1 && s.used==3 && !memcmp(s.output,"\x8a\x01" "A",3));
+}
+
+static void cache_tests(void)
+{
+    struct dns_cache cache={0};
+    struct dns_query answer={.status=DNS_SUCCESS,.ttl=5,.name="fixture.test",.address={192,0,2,9}},lookup;
+    dns_cache_put(&cache,5,&answer,1000);
+    assert(dns_cache_get(&cache,5,"FIXTURE.TEST.",1000,&lookup) && lookup.ttl==5 && !lookup.sent);
+    assert(!memcmp(lookup.address,answer.address,4));
+    assert(!dns_cache_get(&cache,6,"fixture.test",1000,&lookup));
+    assert(dns_cache_get(&cache,5,"fixture.test",5999,&lookup) && !lookup.ttl);
+    assert(!dns_cache_get(&cache,5,"fixture.test",6000,&lookup));
+    answer.ttl=0;
+    dns_cache_put(&cache,5,&answer,6000);
+    assert(!dns_cache_get(&cache,5,"fixture.test",6000,&lookup));
+}
+
+static void firewall_tests(void)
+{
+    const uint8_t client[16]={0x20,1,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,1};
+    const uint8_t server[16]={0x20,1,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,2};
+    struct firewall_packet out={client,server,6,6,TCP_SYN,50000,443};
+    struct firewall_packet in={server,client,6,6,TCP_ACK|TCP_SYN,443,50000};
+    struct uos_firewall_rule rule={.direction=UOS_FW_IN,.allow=1,.family=6,.protocol=6,
+                                  .source_prefix=64,.source_port=443,.state=UOS_FW_ESTABLISHED};
+    firewall_clear();assert(firewall_policy(UOS_FW_IN,false));
+    memcpy(rule.source,server,sizeof(rule.source));assert(firewall_add(&rule));
+    assert(!firewall_check(UOS_FW_IN,&in,1,true));
+    assert(firewall_check(UOS_FW_OUT,&out,2,true));
+    in.flags=TCP_ACK;assert(!firewall_check(UOS_FW_IN,&in,3,true));
+    in.flags=TCP_SYN|TCP_ACK;assert(firewall_check(UOS_FW_IN,&in,4,true));
+    out.flags=TCP_ACK;assert(firewall_check(UOS_FW_OUT,&out,5,true));
+    in.flags=TCP_ACK;assert(firewall_check(UOS_FW_IN,&in,6,true));
+    assert(!firewall_check(UOS_FW_IN,&in,300006,true));
+    struct uos_firewall_info info;
+    firewall_info(&info);
+    assert(info.rules==1 && info.flows==0 && info.allowed[0]==2 && info.dropped[0]==3);
+    assert(firewall_remove(1));
+    firewall_clear();
 }
 
 static void route_tests(void)
@@ -175,7 +233,7 @@ static void loopback_tests(bool v6)
 
 int main(void)
 {
-    http_tests();route_tests();route_rcu_tests();time_tests();loopback_tests(false);loopback_tests(true);
+    http_tests();cache_tests();firewall_tests();route_tests();route_rcu_tests();time_tests();loopback_tests(false);loopback_tests(true);
     static const unsigned char salt[16]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
     static const unsigned char expected[32]={0x67,0x68,0xe2,0x24,0x04,0x0c,0x6e,0xf0,0x1f,0x03,0x9f,0xa9,0x07,0xee,0x74,0x95,
         0x6f,0xfe,0x12,0xc3,0xc3,0xd0,0x50,0xcd,0x57,0x47,0x9a,0xc5,0xb1,0x77,0x7c,0x89};
@@ -183,5 +241,6 @@ int main(void)
     assert(account_password_hash("fixture password",16,salt,digest) && !memcmp(digest,expected,sizeof(digest)));
     assert(account_password_hash("wrong password",14,salt,digest) && memcmp(digest,expected,sizeof(digest)));
     puts("PASS: route preference and expiry, dual-stack TCP/UDP loopback, HTTP framing, SNTP checks and PBKDF2-SHA256.");
+    puts("PASS: TTL expiry and resolver isolation, IPv6 firewall state and timeout, and WebSocket upgrade, origin and ping.");
     return 0;
 }

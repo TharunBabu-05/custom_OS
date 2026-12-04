@@ -5,7 +5,7 @@ Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
     New-Item -ItemType Directory -Force build/net-protocols | Out-Null
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/net_protocols_host.c `
-        lib/http1.c network/ip_route.c network/ipv6.c network/sntp.c network/tcp.c network/udp.c `
+        lib/http1.c lib/websocket.c network/dns.c network/firewall.c network/ip_route.c network/ipv6.c network/sntp.c network/tcp.c network/udp.c `
         lib/password.c lib/crypto.c lib/sha256.c `
         -o build/net-protocols/test.exe
     if ($LASTEXITCODE) { throw 'Network protocol tests failed to compile' }

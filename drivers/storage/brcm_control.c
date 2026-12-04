@@ -1,6 +1,7 @@
 /* Original polling SDPCM/BCDC control bring-up. Register/packet definitions:
  * brcmfmac sdio.c, bcmsdh.c, bcdc.c and fwil.h (see docs/wifi-control.md). */
 #include "brcm_control.h"
+#include "firewall.h"
 #include "udp.h"
 #include "tcp.h"
 #include "brcm_keys.h"
@@ -262,6 +263,7 @@ static enum block_result data_write(const struct brcm_control_io *io,struct brcm
     if (!s->ready || !s->f2_ready || s->waiting || s->error!=BLOCK_OK) { return BLOCK_NOT_READY; }
     enum block_result r=wait_for(io,s,false);if (r==BLOCK_OK) {
         if (!guard(ctx)) { return BLOCK_NOT_READY; }
+        if (!firewall_frame(UOS_FW_OUT,frame+16,n,0)) { return BLOCK_OK; }
         unsigned length=16+(unsigned)n;put32(frame,((uint32_t)(uint16_t)~length<<16)|length);frame[4]=s->tx_seq;frame[5]=2;frame[7]=12;frame[12]=0x20;
         r=packet(io,s,true,frame,(length+3u)&~3u);if (r==BLOCK_OK) { ++s->tx_seq;++s->tx_frames; }
     }

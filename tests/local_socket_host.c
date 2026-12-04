@@ -62,5 +62,23 @@ int main(void)
     local_socket_close(server);
     assert(!allocated && discarded==6);
     puts("PASS: local ancillary reachability and collection of cycles.");
+    uint64_t terminal[2];
+    assert(!local_socket_pty(1,terminal));
+    struct uos_tty_size size={100,40};
+    assert(local_socket_pty_ioctl(terminal[1],UOS_IOCTL_PTY_RESIZE,&size)==UOS_EACCES);
+    assert(!local_socket_pty_ioctl(terminal[0],UOS_IOCTL_PTY_RESIZE,&size));
+    size=(struct uos_tty_size){0};
+    assert(!local_socket_pty_ioctl(terminal[1],UOS_IOCTL_TTY_SIZE,&size) && size.columns==100 && size.rows==40);
+    const struct local_packet key={.data=(const unsigned char *)"x",.bytes=1};
+    assert(local_socket_send(terminal[0],&key)==1);
+    assert(!local_socket_pty_ioctl(terminal[0],UOS_IOCTL_PTY_EOF,NULL));
+    assert(local_socket_send(terminal[0],&key)==UOS_EPIPE);
+    assert(local_socket_peek(terminal[1],&view)==1 && view.bytes==1 && *view.data=='x');
+    local_socket_consume(terminal[1],1);
+    assert(local_socket_peek(terminal[1],&view)==0 && local_socket_send(terminal[1],&key)==1);
+    assert(local_socket_peek(terminal[0],&view)==1 && view.bytes==1);
+    local_socket_close(terminal[1]);local_socket_close(terminal[0]);
+    assert(!allocated);
+    puts("PASS: pseudo-terminal geometry, master write EOF, slave output and cleanup.");
     return 0;
 }

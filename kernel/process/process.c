@@ -1,6 +1,7 @@
 /* The boot CPU owns process and driver state. Optional SMP batches run
  * lower-EL slices on workers and broker their exceptions on the boot CPU. */
 #include "process.h"
+#include "firewall.h"
 #include "process_events.h"
 #include "user_timers.h"
 #include "deadline_queue.h"
@@ -60,7 +61,7 @@ enum descriptor_kind {
     FD_CLOSED,FD_FILE,FD_INPUT,FD_OUTPUT,FD_CONSOLE,FD_UDP,FD_TCP,FD_TCP_LISTENER,FD_TIMER,
     FD_IPC_LISTENER,FD_IPC_CHANNEL,FD_LOCAL,FD_WATCH,FD_KIND_COUNT
 };
-enum { NUMBERED_NO_READ=1,NUMBERED_NO_WRITE=2,NUMBERED_PIPE=4,NUMBERED_INHERIT=8 };
+enum { NUMBERED_NO_READ=1,NUMBERED_NO_WRITE=2,NUMBERED_PIPE=4,NUMBERED_INHERIT=8,NUMBERED_PTY=16 };
 struct fd_reference { uint64_t owner,token;unsigned kind,refs; };
 struct numbered_fd { uint64_t token;struct fd_reference *object;uint8_t kind,flags; };
 struct process;
@@ -136,6 +137,8 @@ struct process {
     struct numbered_fd numbered[UOS_NUMBERED_FD_MAX];
     struct poll_table *poll_table;
     struct uos_poll_fd *poll_items;
+    size_t local_stdio_bytes;
+    bool local_stdio_read;
     uint64_t pipe_address;size_t pipe_bytes;unsigned char pipe_buffer[512];unsigned pipe_stage;
     bool pipe_legacy;
     uint64_t udp_handle,udp_address;size_t udp_capacity;
@@ -309,7 +312,7 @@ static void set_status(struct process *p,enum status status)
     }
     if (p->status==POLL_WAIT && status!=POLL_WAIT) {
         (void)kfree(p->poll_items);
-        p->poll_items=NULL;
+        p->poll_items=NULL;p->local_stdio_bytes=0;
     }
     p->status=status;
     if (status==READY && !p->suspended_at) { enqueue_ready(p); }
@@ -2006,6 +2009,14 @@ static int64_t terminal_control(struct process *p,uint64_t action,uint64_t out)
         if (!user_range(p,out,sizeof(sample),true)) { return UOS_EFAULT; }
         user_copy(p,out,&sample,sizeof(sample),true);return 0;
     }
+    if (action==UOS_TERMINAL_INFO && p->numbered[0].kind==FD_LOCAL) {
+        struct uos_tty_size size;
+        if (!local_socket_pty_ioctl(p->numbered[0].token,UOS_IOCTL_TTY_SIZE,&size)) {
+            struct uos_terminal_info info={size.columns,size.rows,UOS_TERMINAL_PTY,0};
+            if (!user_range(p,out,sizeof(info),true)) { return UOS_EFAULT; }
+            user_copy(p,out,&info,sizeof(info),true);return 0;
+        }
+    }
     if (!terminal_can_read(p)) { return UOS_ENOTTY; }
     if (action==UOS_TERMINAL_GET_MODE) { return out ? UOS_ERROR : (int64_t)tty_mode(p); }
     if (action==UOS_TERMINAL_SET_MODE) {
@@ -3214,8 +3225,15 @@ done:
     return result;
 }
 
+static int64_t descriptor_transfer(struct process *,uint64_t,uint64_t,uint64_t,bool,bool);
 static void poll_refresh(struct process *p,uint64_t now,bool expired)
 {
+    if (p->local_stdio_bytes) {
+        bool reading=p->local_stdio_read;
+        int64_t result=descriptor_transfer(p,reading ? 0 : 1,p->wait_address,p->local_stdio_bytes,reading,true);
+        if (result!=UOS_EAGAIN || expired) { wait_complete(p,result==UOS_EAGAIN ? UOS_ETIMEDOUT : result); }
+        return;
+    }
     int64_t result=poll_probe(p,p->poll_items,p->event_count,now);
     if (!result && !expired) { return; }
     size_t bytes=(size_t)p->event_count*sizeof(*p->poll_items);
@@ -3922,6 +3940,30 @@ static int64_t net_stats(struct process *p,uint64_t output,uint64_t bytes)
     user_copy(p,output,&snapshot,sizeof(snapshot),true);
     return 0;
 }
+static int64_t firewall_call(struct process *p,uint64_t op,uint64_t a,uint64_t b)
+{
+    if (p->uid || !(p->permissions&UOS_ALLOW_NETWORK)) { return UOS_EACCES; }
+    struct uos_firewall_rule rule;
+    switch (op) {
+    case UOS_FW_ADD:
+        if (!user_range(p,a,sizeof(rule),false)) { return UOS_EFAULT; }
+        user_copy(p,a,&rule,sizeof(rule),false);
+        return firewall_add(&rule) ? 0 : UOS_ERROR;
+    case UOS_FW_REMOVE:return a<=UOS_FW_MAX && firewall_remove((unsigned)a) ? 0 : UOS_ENOENT;
+    case UOS_FW_POLICY:return a<=UOS_FW_OUT && b<=1 && firewall_policy((unsigned)a,b!=0) ? 0 : UOS_ERROR;
+    case UOS_FW_CLEAR:firewall_clear();return 0;
+    case UOS_FW_INFO: {
+        struct uos_firewall_info info;
+        if (!user_range(p,a,sizeof(info),true)) { return UOS_EFAULT; }
+        firewall_info(&info);user_copy(p,a,&info,sizeof(info),true);return 0;
+    }
+    case UOS_FW_GET:
+        if (a>UOS_FW_MAX || !firewall_get((unsigned)a,&rule)) { return UOS_ENOENT; }
+        if (!user_range(p,b,sizeof(rule),true)) { return UOS_EFAULT; }
+        user_copy(p,b,&rule,sizeof(rule),true);return 0;
+    default:return UOS_ERROR;
+    }
+}
 static int64_t socket_info(struct process *p,uint64_t source,uint64_t handle,uint64_t output,uint64_t bytes)
 {
     struct uos_socket_info snapshot;
@@ -4010,7 +4052,7 @@ static int64_t numbered_install_object(struct process *p,unsigned slot,unsigned 
     p->numbered[slot].object=object;
     return slot;
 }
-static int64_t numbered_pipe(struct process *p,uint64_t output,uint64_t flags)
+static int64_t numbered_pair(struct process *p,uint64_t output,uint64_t flags,bool terminal)
 {
     if (flags && flags!=UOS_CLOEXEC) { return UOS_ERROR; }
     if (!user_range(p,output,2*sizeof(int),true)) { return UOS_EFAULT; }
@@ -4020,11 +4062,11 @@ static int64_t numbered_pipe(struct process *p,uint64_t output,uint64_t flags)
     }
     if (count<2) { return UOS_ENOSPC; }
     uint64_t tokens[2];
-    int64_t result=local_socket_pair(p->owner,tokens);
+    int64_t result=terminal ? local_socket_pty(p->owner,tokens) : local_socket_pair(p->owner,tokens);
     if (result) { return result; }
     for (unsigned i=0;i<2;++i) {
         (void)numbered_install(p,(unsigned)slots[i],FD_LOCAL,(int64_t)tokens[i],(unsigned)flags);
-        p->numbered[slots[i]].flags|=NUMBERED_PIPE|(i ? NUMBERED_NO_READ : NUMBERED_NO_WRITE);
+        p->numbered[slots[i]].flags|=terminal ? NUMBERED_PTY : NUMBERED_PIPE|(i ? NUMBERED_NO_READ : NUMBERED_NO_WRITE);
     }
     user_copy(p,output,slots,sizeof(slots),true);return 0;
 }
@@ -4261,7 +4303,7 @@ static int64_t numbered_control(struct process *p,const struct exception_frame *
         return result;
     }
     if (operation==UOS_NFD_OPEN || operation==UOS_NFD_OPEN_MODE) { return numbered_open(p,slot,arg,flags); }
-    if (operation==UOS_NFD_PIPE) { return numbered_pipe(p,slot,arg); }
+    if (operation==UOS_NFD_PIPE || operation==UOS_NFD_PTY) { return numbered_pair(p,slot,arg,operation==UOS_NFD_PTY); }
     if ((operation>=UOS_NFD_UDP_OPEN && operation<=UOS_NFD_TCP_ACCEPT) || operation==UOS_NFD_TIMER_OPEN ||
         (operation>=UOS_NFD_PORT_LISTEN && operation<=UOS_NFD_PORT_ACCEPT) ||
         operation==UOS_NFD_SOCKET || operation==UOS_NFD_ACCEPT) {
@@ -4283,6 +4325,17 @@ static int64_t numbered_control(struct process *p,const struct exception_frame *
         return 0;
     }
     if (operation==UOS_NFD_IOCTL) {
+        if (fd.kind==FD_LOCAL) {
+            struct uos_tty_size size;
+            if (arg==UOS_IOCTL_PTY_EOF && !f->x[4]) { return local_socket_pty_ioctl(fd.token,(unsigned)arg,NULL); }
+            if ((arg!=UOS_IOCTL_TTY_SIZE && arg!=UOS_IOCTL_PTY_RESIZE) || f->x[4]!=sizeof(size)) { return UOS_ENOTTY; }
+            bool read=arg==UOS_IOCTL_TTY_SIZE;
+            if (!user_range(p,flags,sizeof(size),read)) { return UOS_EFAULT; }
+            if (!read) { user_copy(p,flags,&size,sizeof(size),false); }
+            int64_t result=local_socket_pty_ioctl(fd.token,(unsigned)arg,&size);
+            if (read && !result) { user_copy(p,flags,&size,sizeof(size),true); }
+            return result;
+        }
         if (fd.kind!=FD_FILE || arg>UINT32_MAX || f->x[4]>sizeof(struct uos_fb_mode)) { return UOS_ENOTTY; }
         size_t bytes=(size_t)f->x[4];
         if (!user_range(p,flags,bytes,true)) { return UOS_EFAULT; }
@@ -4962,6 +5015,7 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
     case UOS_SYS_SYSTEM_STATS:return system_stats(p,a,b);
     case UOS_SYS_VFS_CONTROL:return vfs_control(p,f);
     case UOS_SYS_NET_STATS:return net_stats(p,a,b);
+    case UOS_SYS_FIREWALL:return firewall_call(p,a,b,f->x[2]);
     case UOS_SYS_SOCKET_INFO:return socket_info(p,a,b,c,f->x[3]);
     case UOS_SYS_PROCESS_EVENTS:return events_call(p,a,b,c);
     case UOS_SYS_TIMER:return timer_call(p,f);
@@ -5828,7 +5882,7 @@ static int64_t replace_image(struct process *p,uint64_t address,uint64_t path_ad
     for (unsigned i=0;i<UOS_NUMBERED_FD_MAX;++i) {
         struct numbered_fd fd=p->numbered[i];
         if ((fd.flags&UOS_CLOEXEC) || numbered_ipc(fd.kind) ||
-            (!(fd.flags&(NUMBERED_PIPE|NUMBERED_INHERIT)) &&
+            (!(fd.flags&(NUMBERED_PIPE|NUMBERED_INHERIT|NUMBERED_PTY)) &&
              (numbered_socket(fd.kind) || fd.kind==FD_TIMER || fd.kind==FD_LOCAL))) {
             numbered_close(p,i);
         }
@@ -5940,8 +5994,14 @@ static int64_t streams_copy(struct process *p,uint64_t address,struct uos_stdio 
 }
 static bool inherit_stream(struct process *from,struct process *to,bool input)
 {
+    unsigned slot=input ? 0 : 1;
     uint64_t handle=input ? from->stdin_handle : from->stdout_handle;
     uint64_t *target=input ? &to->stdin_handle : &to->stdout_handle;
+    struct numbered_fd fd=from->numbered[slot];
+    if (!*target && fd.kind==FD_LOCAL) {
+        if (!local_socket_retain(fd.token)) { return false; }
+        to->numbered[slot]=fd;return true;
+    }
     return !handle || *target || kfile_dup_to(from->owner,handle,to->owner,input ? KFILE_READ : KFILE_WRITE,0,target)==FS_OK;
 }
 static int64_t spawn(struct process *p,const struct exception_frame *f)
@@ -6288,8 +6348,15 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
         if (f->x[8]==UOS_SYS_WRITE || f->x[8]==UOS_SYS_STDIN) {
             bool reading=f->x[8]==UOS_SYS_STDIN;
             if (!reading) { file_defaults(space->file_mask); }
-            f->x[0]=(uint64_t)descriptor_transfer(p,reading ? 0 : 1,f->x[0],f->x[1],reading,true);
+            unsigned slot=reading ? 0 : 1;
+            int64_t result=descriptor_transfer(p,slot,f->x[0],f->x[1],reading,true);
             if (!reading) { file_defaults(0); }
+            if (result==UOS_EAGAIN && !p->thread_stack && p->numbered[slot].kind==FD_LOCAL &&
+                wait_arm(p,POLL_WAIT,wait_until(UOS_WAIT_MAX_MS))) {
+                p->local_stdio_bytes=(size_t)f->x[1];p->local_stdio_read=reading;p->wait_address=f->x[0];++p->sleeps;
+                result=0;
+            }
+            f->x[0]=(uint64_t)result;
             return p->status==READY || schedule(f,false);
         }
         if (f->x[8]==UOS_SYS_NUMBERED_FD) {

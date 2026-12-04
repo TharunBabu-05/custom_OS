@@ -1,6 +1,7 @@
 /* Original narrow association handoff. Wire definitions: brcmfmac
  * cfg80211.c/fwil_types.h and hostap common EAPOL-Key definitions. */
 #include "brcm_assoc.h"
+#include "firewall.h"
 #include "crypto.h"
 #include "wpa_group_rekey.h"
 /* Broadcom firmware BCME_NOTASSOCIATED (-17). */
@@ -97,6 +98,7 @@ void brcm_assoc_data(void *ctx,const void *payload,size_t n)
     size_t offset=4u+(size_t)p[3]*4;if (offset>n || n-offset<14) { ++s->data_bad;return; }
     p+=offset;n-=offset;
     if (s->dhcp_probe && s->m4_written && s->keys.installed && be16(p+12)!=0x888e) {
+        if (!firewall_frame(UOS_FW_IN,p,n,s->udp_now)) { return; }
         if (s->renewal.exchange.armed && n>=42 && be16(p+12)==0x0800 &&
             p[14]==0x45 && p[23]==17 && be16(p+34)==67 && be16(p+36)==68) {
             dhcp_receive(&s->renewal.exchange,p,n);return;

@@ -1,6 +1,7 @@
 /* Original bounded DNS A stub resolver. Wire definitions: RFC 1035;
  * transaction/question/endpoint matching: RFC 5452. No DNSSEC or TCP. */
 #include "dns.h"
+#include <string.h>
 static unsigned be16(const unsigned char *p) { return (unsigned)p[0]<<8|p[1]; }
 static uint32_t be32(const unsigned char *p) { return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3]; }
 static void put16(unsigned char *p,unsigned v) { p[0]=(unsigned char)(v>>8);p[1]=(unsigned char)v; }
@@ -125,4 +126,31 @@ const char *dns_status_text(enum dns_status s)
     case DNS_NODATA:return "no usable A answer/complete CNAME chain";case DNS_SERVER_ERROR:return "DNS server error";case DNS_TRUNCATED:return "truncated response; TCP fallback unavailable";
     case DNS_UNSUPPORTED:return "CNAME hop limit exceeded";case DNS_TIMEOUT:return "reply deadline expired";case DNS_CANCELLED:return "cancelled";
     }return "invalid status";
+}
+bool dns_cache_get(const struct dns_cache *cache,uint64_t scope,const char *input,uint64_t now,struct dns_query *out)
+{
+    char name[DNS_NAME_MAX+1];
+    if (!dns_name_normalize(input,name)) { return false; }
+    for (unsigned i=0;i<DNS_CACHE_LIMIT;++i) {
+        const struct dns_cache_entry *e=&cache->entries[i];
+        if (e->expires<=now || e->scope!=scope || !equal(e->name,name)) { continue; }
+        *out=(struct dns_query){.status=DNS_SUCCESS,.ttl=(uint32_t)((e->expires-now)/1000)};
+        memcpy(out->name,e->name,sizeof(out->name));memcpy(out->address,e->address,4);
+        return true;
+    }
+    return false;
+}
+
+void dns_cache_put(struct dns_cache *cache,uint64_t scope,const struct dns_query *result,uint64_t now)
+{
+    if (result->status!=DNS_SUCCESS || !result->ttl) { return; }
+    struct dns_cache_entry *slot=&cache->entries[0];
+    for (unsigned i=0;i<DNS_CACHE_LIMIT;++i) {
+        struct dns_cache_entry *e=&cache->entries[i];
+        if (e->expires && e->scope==scope && equal(e->name,result->name)) { slot=e;break; }
+        if (e->expires<slot->expires) { slot=e; }
+    }
+    uint64_t lifetime=(uint64_t)result->ttl*1000;
+    *slot=(struct dns_cache_entry){.scope=scope,.expires=now>UINT64_MAX-lifetime ? UINT64_MAX : now+lifetime};
+    memcpy(slot->name,result->name,sizeof(slot->name));memcpy(slot->address,result->address,4);
 }

@@ -43,9 +43,17 @@ enum uos_syscall {
     UOS_SYS_THREAD_CREATE=118,UOS_SYS_THREAD_JOIN=119,UOS_SYS_GETTID=120,
     UOS_SYS_CLONE=121,UOS_SYS_SIGACTION=122,UOS_SYS_SIGRETURN=123,
     UOS_SYS_EXECVE=124,UOS_SYS_WAITPID=125,UOS_SYS_VFS_CONTROL=126,UOS_SYS_CREDENTIALS=127,UOS_SYS_IPV6_SOCKET=128,
-    UOS_SYS_SCHED_CONTROL=129
+    UOS_SYS_SCHED_CONTROL=129,UOS_SYS_FIREWALL=130
 };
-#define UOS_SYS_LAST UOS_SYS_SCHED_CONTROL
+#define UOS_SYS_LAST UOS_SYS_FIREWALL
+enum { UOS_FW_ADD=1,UOS_FW_REMOVE,UOS_FW_CLEAR,UOS_FW_POLICY,UOS_FW_INFO,UOS_FW_GET };
+enum { UOS_FW_IN=1,UOS_FW_OUT=2,UOS_FW_NEW=1,UOS_FW_ESTABLISHED=2,UOS_FW_MAX=24 };
+struct uos_firewall_rule {
+    uint8_t direction,allow,family,protocol,source_prefix,target_prefix,state,reserved;
+    uint16_t source_port,target_port;
+    uint8_t source[16],target[16];
+};
+struct uos_firewall_info { uint64_t allowed[2],dropped[2];uint32_t rules,flows,default_allow[2]; };
 enum { UOS_IPV6_TCP_OPEN=0,UOS_IPV6_TCP_LISTEN=1,UOS_IPV6_UDP_OPEN=2 };
 struct uos_ipv6_peer { uint8_t address[16];uint16_t port,local_port; };
 enum { UOS_CREDENTIAL_INFO=0,UOS_CREDENTIAL_LOGIN=1,UOS_ACCOUNT_NAME=24,UOS_PASSWORD_MAX=96 };
@@ -64,7 +72,7 @@ enum { UOS_TERMINAL_INFO=0,UOS_TERMINAL_CLEAR=1,UOS_TERMINAL_GET_MODE=2,UOS_TERM
     UOS_TERMINAL_CPU_TIME=4,UOS_TERMINAL_PIPE_JOB=5 };
 enum { UOS_TTY_ECHO=1,UOS_TTY_ICANON=2,UOS_TTY_ISIG=4,UOS_TTY_OPOST=8,UOS_TTY_DEFAULT=15 };
 struct uos_cpu_time { uint64_t elapsed,user[4];uint32_t online,reserved; };
-enum { UOS_TERMINAL_FRAMEBUFFER=1,UOS_TERMINAL_OUTPUT_FILE=2 };
+enum { UOS_TERMINAL_FRAMEBUFFER=1,UOS_TERMINAL_OUTPUT_FILE=2,UOS_TERMINAL_PTY=4 };
 struct uos_terminal_info { uint32_t columns,rows,flags,reserved; };
 _Static_assert(sizeof(struct uos_terminal_info)==16,"terminal information ABI size");
 /* Optional shell-owned history and NUL-separated builtin names for the
@@ -350,13 +358,13 @@ enum uos_numbered_fd_op {
     UOS_NFD_CHANNEL_SEND,UOS_NFD_CHANNEL_RECV,
     UOS_NFD_SOCKET,UOS_NFD_BIND,UOS_NFD_LISTEN,UOS_NFD_CONNECT,UOS_NFD_ACCEPT,
     UOS_NFD_SENDMSG,UOS_NFD_RECVMSG,UOS_NFD_PIPE,UOS_NFD_IOCTL,UOS_NFD_OPEN_MODE,
-    UOS_NFD_WATCH,UOS_NFD_LOCK
+    UOS_NFD_WATCH,UOS_NFD_LOCK,UOS_NFD_PTY
 };
 enum { UOS_FS_CREATE=1,UOS_FS_MODIFY=2,UOS_FS_DELETE=4,UOS_FS_RENAME=8,UOS_FS_OVERFLOW=16 };
 struct uos_fs_event { uint32_t kind,reserved;char path[256],target[256]; };
 enum { UOS_LOCK_UNLOCK=0,UOS_LOCK_SHARED=1,UOS_LOCK_EXCLUSIVE=2,UOS_LOCK_WHOLE=4 };
 struct uos_file_lock { uint64_t first,length;uint32_t mode,timeout_ms; };
-enum { UOS_IOCTL_TTY_SIZE=1,UOS_IOCTL_FB_MODE=2,UOS_IOCTL_BLOCK_BYTES=3 };
+enum { UOS_IOCTL_TTY_SIZE=1,UOS_IOCTL_FB_MODE=2,UOS_IOCTL_BLOCK_BYTES=3,UOS_IOCTL_PTY_RESIZE=4,UOS_IOCTL_PTY_EOF=5 };
 struct uos_fb_mode { uint32_t width,height,stride,format;uint64_t bytes; };
 struct uos_tty_size { uint32_t columns,rows; };
 enum { UOS_AF_UNIX=1,UOS_SOCK_STREAM=1,UOS_SOCK_DGRAM=2 };

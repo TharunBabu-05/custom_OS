@@ -93,8 +93,10 @@ static int64_t program(struct app_args *args)
 }
 static bool command_mode(void)
 {
-    char option[3];
-    return uos_argc()==3 && uos_arg(1,option,sizeof(option))>=0 && same(option,"-c");
+    char option[16];
+    int64_t count=uos_argc();
+    return (count==2 || count==3) && uos_arg(1,option,sizeof(option))>=0 &&
+        (count==2 ? same(option,"--stream") : same(option,"-c"));
 }
 static void job_result(int64_t code,int piping,uint64_t *last_status)
 {
@@ -1140,6 +1142,39 @@ int app_main(void)
         if (uos_argc()==3 && same(option,"-c")) {
             if (uos_arg(2,line,sizeof(line))<0) { return 2; }
             (void)execute_line(&state,line);return (int)state.status;
+        }
+        if (uos_argc()==2 && same(option,"--stream")) {
+            unsigned used=0;
+            bool overlong=false,cr=false;
+            print("OurOS shell\r\n$ ");
+            while (!state.exiting) {
+                char key;
+                int64_t n=uos_nfd_read(0,&key,1);
+                if (n==UOS_EAGAIN) {
+                    struct uos_poll_fd input={.fd=0,.events=UOS_EVENT_READ};
+                    if (uos_poll(&input,1,1000)>=0) { continue; }
+                }
+                if (n<=0) {
+                    if (!n && used && !overlong) { line[used]=0;(void)execute_line(&state,line); }
+                    break;
+                }
+                if (key=='\n' && cr) { cr=false;continue; }
+                cr=key=='\r';
+                if (key=='\r' || key=='\n') {
+                    print("\r\n");
+                    if (overlong) { print("shell: line too long\r\n");state.status=2; }
+                    else if (used) { line[used]=0;(void)execute_line(&state,line); }
+                    used=0;overlong=false;
+                    if (!state.exiting) { print("$ "); }
+                } else if (key==3) { used=0;overlong=false;print("^C\r\n$ "); }
+                else if (key==4 && !used) { break; }
+                else if ((key==8 || key==127) && used && !overlong) { --used;print("\b \b"); }
+                else if (key>=' ' && key<127 && !overlong) {
+                    if (used+1==sizeof(line)) { overlong=true; }
+                    else { line[used++]=key;(void)uos_write(&key,1); }
+                }
+            }
+            return (int)state.status;
         }
         if (uos_argc()!=2 || !same(option,"--noprofile")) {
             print("Usage: SHELL.ELF [--noprofile | -c COMMAND]\n");return 2;
