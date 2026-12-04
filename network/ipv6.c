@@ -91,6 +91,23 @@ enum block_result ipv6_discover(const struct ipv6_link *link,const uint8_t *sour
 }
 static bool own(const struct ipv6_address *a,uint64_t now)
 { return a->active && !a->duplicate && (!a->valid || now<a->valid); }
+const uint8_t *ipv6_global(const struct ipv6_link *link,uint64_t now)
+{
+    if (own(&link->leased,now) && (!link->leased.preferred || link->leased.preferred>now)) { return link->leased.bytes; }
+    return own(&link->global,now) && (!link->global.preferred || link->global.preferred>now) ? link->global.bytes : NULL;
+}
+bool ipv6_router(struct ipv6_link *link,const uint8_t prefix[16],uint64_t now)
+{
+    if (!prefix || (prefix[0]&0xfe)!=0xfc || !net_equal(prefix+8,unspecified,8)) { return false; }
+    struct ip_route_entry route={.family=6,.prefix=64,.interface=(uint16_t)link->interface};
+    memcpy(route.network,prefix,16);
+    if (!ip_route_set(link->routes,&route)) { return false; }
+    memcpy(link->prefix,prefix,16);
+    link->global=(struct ipv6_address){0};
+    memcpy(link->global.bytes,prefix,8);link->global.bytes[15]=1;
+    link->router=true;link->advertise_at=now;
+    return true;
+}
 static void service_address(struct ipv6_link *link,struct ipv6_address *a,uint64_t now,ipv6_tx send,void *ctx)
 {
     if (a->duplicate || a->active || zero_address(a->bytes) || (a->valid && a->valid<=now)) { return; }
@@ -111,7 +128,14 @@ void ipv6_service(struct ipv6_link *link,uint64_t now,ipv6_tx send,void *ctx)
 {
     service_address(link,&link->local,now,send,ctx);
     service_address(link,&link->global,now,send,ctx);
-    if (own(&link->local,now) && link->solicitations<3 && now>=link->solicit_at) {
+    service_address(link,&link->leased,now,send,ctx);
+    if (link->router && own(&link->local,now) && own(&link->global,now) && now>=link->advertise_at) {
+        uint8_t ra[56]={134,0,[4]=64,[16]=1,[17]=1,[24]=3,[25]=4,[26]=64,[27]=0xc0};
+        net_put16(ra+6,180);memcpy(ra+18,link->mac,6);
+        net_put32(ra+28,3600);net_put32(ra+32,1800);memcpy(ra+40,link->prefix,16);
+        if (control(link,link->local.bytes,all_nodes,NULL,ra,sizeof(ra),send,ctx)==BLOCK_OK) { link->advertise_at=now+30000; }
+    }
+    if (!link->router && own(&link->local,now) && link->solicitations<3 && now>=link->solicit_at) {
         uint8_t request[16]={133,0,[8]=1,[9]=1};
         memcpy(request+10,link->mac,6);
         if (control(link,link->local.bytes,all_routers,NULL,request,sizeof(request),send,ctx)==BLOCK_OK) {
@@ -142,9 +166,9 @@ bool ipv6_route(const struct ipv6_link *link,const uint8_t *target,uint64_t now,
     struct ip_route_entry route;
     if (!ip_route_lookup(link->routes,IP_ROUTE_V6,target,now,0,&route) ||
         route.interface!=link->interface || zero_address(target) || target[0]==0xff) { return false; }
-    const struct ipv6_address *from=link_local(target) ? &link->local : &link->global;
-    if (!own(from,now) || (from->preferred && from->preferred<=now) || net_equal(from->bytes,target,16)) { return false; }
-    memcpy(source,from->bytes,16);
+    const uint8_t *from=link_local(target) ? (own(&link->local,now) ? link->local.bytes : NULL) : ipv6_global(link,now);
+    if (!from || net_equal(from,target,16)) { return false; }
+    memcpy(source,from,16);
     memcpy(hop,zero_address(route.gateway) ? target : route.gateway,16);return true;
 }
 static bool options_valid(const uint8_t *option,size_t bytes)
@@ -184,6 +208,7 @@ static void router_advertisement(struct ipv6_link *link,const uint8_t *ip,const 
     for (size_t at=16;at<bytes;at+=8u*message[at+1]) {
         if (message[at]==1 && (message[at+1]!=1 || !net_equal(message+at+2,mac,6))) { return; }
     }
+    link->managed=(message[5]&0x80)!=0;
     struct ip_route_entry router={.family=IP_ROUTE_V6,.interface=(uint16_t)link->interface,
         .metric=100,.expires=now+1000ULL*net_be16(message+6)};
     if (!router.expires) { router.expires=1; }
@@ -196,17 +221,21 @@ static void router_advertisement(struct ipv6_link *link,const uint8_t *ip,const 
 static struct ipv6_address *local_target(struct ipv6_link *link,const uint8_t *target)
 {
     if (net_equal(target,link->local.bytes,16)) { return &link->local; }
+    if (!zero_address(target) && net_equal(target,link->leased.bytes,16)) { return &link->leased; }
     return !zero_address(target) && net_equal(target,link->global.bytes,16) ? &link->global : NULL;
 }
 static bool accepted(const struct ipv6_link *link,const uint8_t *to)
 {
-    if (net_equal(to,all_nodes,16) || net_equal(to,link->local.bytes,16) ||
-        (!zero_address(link->global.bytes) && net_equal(to,link->global.bytes,16))) { return true; }
+    if (net_equal(to,all_nodes,16) || (link->router && net_equal(to,all_routers,16)) ||
+        net_equal(to,link->local.bytes,16) || (!zero_address(to) &&
+        (net_equal(to,link->global.bytes,16) || net_equal(to,link->leased.bytes,16)))) { return true; }
     uint8_t group[16];
     solicited(link->local.bytes,group);
     if (net_equal(to,group,16)) { return true; }
     solicited(link->global.bytes,group);
-    return !zero_address(link->global.bytes) && net_equal(to,group,16);
+    if (!zero_address(link->global.bytes) && net_equal(to,group,16)) { return true; }
+    solicited(link->leased.bytes,group);
+    return !zero_address(link->leased.bytes) && net_equal(to,group,16);
 }
 void ipv6_receive(struct ipv6_link *link,const void *frame,size_t length,uint64_t now,ipv6_tx send,ipv6_rx receive,void *ctx)
 {
@@ -234,7 +263,11 @@ void ipv6_receive(struct ipv6_link *link,const void *frame,size_t length,uint64_
         return;
     }
     if (ip[7]!=255) { return; }
-    if (type==134) { router_advertisement(link,from,p+6,message,bytes,now);return; }
+    if (type==134) { if (!link->router) { router_advertisement(link,from,p+6,message,bytes,now); }return; }
+    if (type==133 && link->router && bytes>=8 && (zero_address(from) || link_local(from)) &&
+        options_valid(message+8,bytes-8) && link->advertise_at>now+29000) { return; }
+    if (type==133 && link->router && bytes>=8 && (zero_address(from) || link_local(from)) &&
+        options_valid(message+8,bytes-8)) { link->advertise_at=now;return; }
     if ((type!=135 && type!=136) || bytes<24 || message[8]==0xff || zero_address(message+8) ||
         !options_valid(message+24,bytes-24)) { return; }
     struct ipv6_address *a=local_target(link,message+8);

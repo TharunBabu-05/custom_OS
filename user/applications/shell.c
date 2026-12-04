@@ -1018,7 +1018,9 @@ static bool execute_line(struct shell_state *state,char *line)
                 }
                 first=3;
             }
-            if (background && (!(seconds=timeout(p)) || seconds>30)) { state->status=2;print("shell: timeout must be 1..30s\n");continue; }
+            if (background && (!(seconds=timeout(p)) || (redirected && seconds>30))) {
+                state->status=2;print(redirected ? "bgio: timeout must be 1..30s\n" : "bg: timeout must be 1..300s\n");continue;
+            }
             if (redirected) {
                 for (unsigned i=0;i<2;++i) {
                     const char *path=args.bytes+args.offset[i+1+(background ? 1u : 0u)];char *target=i ? io.output : io.input;

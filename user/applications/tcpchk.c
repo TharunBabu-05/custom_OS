@@ -79,7 +79,7 @@ static int64_t receive_after_finish(uint64_t socket,int64_t limit)
     return 0;
 }
 
-static int64_t echo_file(uint64_t socket,uint64_t file,bool half_close,int64_t limit)
+static int64_t echo_file(uint64_t socket,uint64_t file,bool half_close,bool echo_close,int64_t limit)
 {
     struct sha256 hash;sha256_init(&hash);
     unsigned char part[UOS_TCP_MAX_BYTES],reply[UOS_TCP_MAX_BYTES],digest[32];
@@ -100,6 +100,10 @@ static int64_t echo_file(uint64_t socket,uint64_t file,bool half_close,int64_t l
     }
     if (half_close) {
         int64_t result=receive_after_finish(socket,limit);
+        if (result) { return result; }
+    }
+    if (echo_close) {
+        int64_t result=finish_send(socket);
         if (result) { return result; }
     }
     int64_t end=tcp_read_until(socket,reply,1,step_deadline(limit,ECHO_STEP_MS));
@@ -153,10 +157,11 @@ int app_main(void)
     struct uos_tcp_peer peer={0};
     struct uos_ipv6_peer peer6={0};
     bool v6=argc>=2 && uos_arg(1,address,sizeof(address))>0 && ipv6_parse(address,peer6.address);
-    bool half_close=argc==4 && uos_arg(3,mode,sizeof(mode))>0 && same(mode,"half");
-    if ((argc!=3 && !half_close) || (!v6 && (uos_arg(1,address,sizeof(address))<=0 || !parse_ip(address,peer.ipv4))) ||
+    bool has_mode=argc==4 && uos_arg(3,mode,sizeof(mode))>0;
+    bool half_close=has_mode && same(mode,"half"),echo_close=has_mode && same(mode,"echo");
+    if ((argc!=3 && !half_close && !echo_close) || (!v6 && (uos_arg(1,address,sizeof(address))<=0 || !parse_ip(address,peer.ipv4))) ||
         uos_arg(2,port,sizeof(port))<=0) {
-        uos_puts("Usage: TCPCHK <IPv4 or IPv6> <TCP port> [half]\n");return 2;
+        uos_puts("Usage: TCPCHK <IPv4 or IPv6> <TCP port> [half|echo]\n");return 2;
     }
     const char *p=port;unsigned value=number(&p,65535);
     if (!value || value>65535 || *p) { return error(UOS_ERROR); }peer.port=peer6.port=(uint16_t)value;
@@ -167,7 +172,7 @@ int app_main(void)
     if (h>0) {
         int64_t limit=uos_time_ms()+ECHO_TIMEOUT_MS;
         r=tcp_wait_connected((uint64_t)h,step_deadline(limit,CONNECT_MS));
-        if (!r) { r=echo_file((uint64_t)h,(uint64_t)file,half_close,limit); }
+        if (!r) { r=echo_file((uint64_t)h,(uint64_t)file,half_close,echo_close,limit); }
         (void)uos_tcp_close((uint64_t)h);
     }
     (void)uos_close((uint64_t)file);return r ? error(r) : 0;

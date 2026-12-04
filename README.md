@@ -32,7 +32,7 @@ timer. Run `df` in the shell to inspect the mounts, `exit` to reach the kernel
 monitor, or `startup` at the monitor to reopen the shell.
 [Boot and update guide](docs/boot-updates-tharun_verified.md)
 
-The current build produces **146 userland ELF programs**. The OurOS syscall ABI
+The current build produces **149 userland ELF programs**. The OurOS syscall ABI
 defines **133 syscall IDs (0–132)**, including fork, process credentials, IPv6 sockets, demand-paged reservations
 and a microsecond clock.
 The default capacity is **8 foreground process slots and 3 supervised service
@@ -50,6 +50,8 @@ It also provides `fw` packet filtering, `doh` for authenticated DNS, `ssh`
 for key-authenticated remote sessions, and `webstat` for live browser telemetry.
 TCP supports NewReno and CUBIC, selectable with the monitor's `tcpcc` command.
 [Network services and QEMU tests](docs/tcp-sockets.md#network-services-in-qemu)
+
+[QEMU tunnels, discovery, Raft, and HTTPS](docs/distributed-networking.md)
 The TLS chain profile uses explicitly trusted P-256/SHA-256 roots. Account
 sessions apply a UID, GID, and capability mask, with an administrator at the
 kernel monitor provisioning accounts.

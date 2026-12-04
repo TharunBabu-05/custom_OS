@@ -15,6 +15,7 @@
 #include "qemu_peripherals.h"
 #include "ourhv.h"
 #include "desktop_canvas.h"
+#include "tunnel.h"
 #endif
 #include <string.h>
 
@@ -27,10 +28,10 @@ static const char *const mount_sources[]={"ramfs","boot","data","hostshare"};
 static const char *const mount_types[]={"ramfs","vfat","ouros","9p"};
 static const char *const devices[]={"null","zero","random","tty","console","fb0","vda","ptmx"
 #ifndef OUROS_PI5
-    ,"audio","ourhv","canvas"
+    ,"audio","ourhv","canvas","tun0"
 #endif
 };
-enum { NULL_DEVICE,ZERO_DEVICE,RANDOM_DEVICE,TTY_DEVICE,CONSOLE_DEVICE,FB_DEVICE,VDA_DEVICE,PTMX_DEVICE,AUDIO_DEVICE,HV_DEVICE,CANVAS_DEVICE };
+enum { NULL_DEVICE,ZERO_DEVICE,RANDOM_DEVICE,TTY_DEVICE,CONSOLE_DEVICE,FB_DEVICE,VDA_DEVICE,PTMX_DEVICE,AUDIO_DEVICE,HV_DEVICE,CANVAS_DEVICE,TUN_DEVICE };
 static const char *const proc_files[]={"uptime","meminfo","cpuinfo","mounts","processes","processes-long","net"};
 enum { UPTIME,MEMINFO,CPUINFO,MOUNTS,PROCESSES,PROCESSES_LONG,NET,TCP,PID_DIR,STATUS,MAPS };
 
@@ -260,6 +261,9 @@ static enum fs_result open_node(const char *path,uint64_t owner,unsigned access)
             if (!process_proc_access(owner,UOS_POLICY_ALL)) { return FS_ACCESS; }
         }
 #ifndef OUROS_PI5
+        if (index==TUN_DEVICE && (!process_hv_access(owner) || (access&(KFILE_READ|KFILE_WRITE))!=(KFILE_READ|KFILE_WRITE))) {
+            return FS_ACCESS;
+        }
         if (index==HV_DEVICE) {
             if (!ourhv_available()) { return FS_NOT_READY; }
             if (!process_hv_access(owner) || (access&(KFILE_READ|KFILE_WRITE))!=(KFILE_READ|KFILE_WRITE)) { return FS_ACCESS; }
@@ -322,6 +326,9 @@ static enum fs_result read_node(const char *path,uint64_t owner,uint64_t offset,
     case TTY_DEVICE:return process_tty_read(owner,buffer,capacity,count);
     case FB_DEVICE:return framebuffer_io(offset,buffer,capacity,count,false);
     case VDA_DEVICE:return block_read_bytes(offset,buffer,capacity,count);
+#ifndef OUROS_PI5
+    case TUN_DEVICE:return tunnel_read(owner,buffer,capacity,count);
+#endif
     default:return FS_NOT_TTY;
     }
     *count=capacity;return FS_OK;
@@ -333,6 +340,7 @@ static enum fs_result write_node(const char *path,uint64_t owner,uint64_t offset
     switch (find(path+5,devices,sizeof(devices)/sizeof(*devices))) {
     case NULL_DEVICE:case ZERO_DEVICE:break;
 #ifndef OUROS_PI5
+    case TUN_DEVICE:return tunnel_write(owner,data,bytes,count);
     case CANVAS_DEVICE:return qemu_desktop_canvas_write(owner,offset,data,bytes,count);
     case AUDIO_DEVICE:
         if (!qemu_audio_streaming()) { return FS_NOT_READY; }
@@ -353,6 +361,18 @@ static enum fs_result ioctl_node(const char *path,uint64_t owner,unsigned reques
     if (!dev_path(path)) { return FS_NOT_TTY; }
     int index=find(path+5,devices,sizeof(devices)/sizeof(*devices));
 #ifndef OUROS_PI5
+    if (index==TUN_DEVICE) {
+        if (!process_hv_access(owner)) { return FS_ACCESS; }
+        if (request==UOS_IOCTL_TUN_READ || request==UOS_IOCTL_TUN_WRITE) {
+            if (bytes!=sizeof(struct uos_tun_io)) { return FS_BAD_ARGUMENT; }
+            struct uos_tun_io *io=data;size_t count=0;
+            enum fs_result result=request==UOS_IOCTL_TUN_READ ?
+                tunnel_read(owner,io->packet,sizeof(io->packet),&count) :
+                tunnel_write(owner,io->packet,io->bytes,&count);
+            io->bytes=(uint32_t)count;return result;
+        }
+        return tunnel_control(owner,request,data,bytes);
+    }
     if (index==HV_DEVICE) { return ourhv_ioctl(owner,request,data,bytes); }
     if (index==CANVAS_DEVICE) { return qemu_desktop_canvas_ioctl(owner,request,bytes); }
 #endif
@@ -377,6 +397,7 @@ static unsigned ready(const char *path,uint64_t owner,unsigned access)
     unsigned rights=(access&KFILE_READ ? UOS_EVENT_READ : 0)|(access&KFILE_WRITE ? UOS_EVENT_WRITE : 0);
     if (same(path,"/dev/tty")) { return rights&process_tty_ready(owner); }
 #ifndef OUROS_PI5
+    if (same(path,"/dev/tun0")) { return rights&tunnel_ready(owner); }
     if (same(path,"/dev/audio")) {
         return qemu_audio_streaming() ? (qemu_audio_room()>=512 ? rights&UOS_EVENT_WRITE : 0) : UOS_EVENT_HANGUP;
     }

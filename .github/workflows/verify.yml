@@ -44,7 +44,9 @@ jobs:
           & scripts/test-host.ps1 -HostCompiler $env:OUROS_HOST_CC
           python scripts/test-toolchain-qemu.py --fixtures build/handoff-test/toolchain-fixtures
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $fixtures = @(Get-ChildItem build/handoff-test/toolchain-fixtures -File -Filter 'QTEST*.BIN' | ForEach-Object FullName)
+          python scripts/test-distributed-qemu.py --fixtures build/handoff-test/distributed-fixtures
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $fixtures = @(Get-ChildItem build/handoff-test/toolchain-fixtures,build/handoff-test/distributed-fixtures -File -Filter 'QTEST*' | ForEach-Object FullName)
           $result = @(& scripts/image-rpi5.ps1 -Console header -DataVersion 5 -KeepBuildFiles -BuildOnly -CompressBootAssets -CrashSymbols -OurHVGuest -TestBootFile $fixtures)
           $result | Write-Output
           $image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
@@ -91,6 +93,8 @@ jobs:
           python scripts/test-qemu-devices.py --only desktop --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-toolchain-qemu.py --image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-distributed-qemu.py --image $image --fixtures build/handoff-test/distributed-fixtures
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   traces-performance-reproducibility:

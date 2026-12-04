@@ -56,6 +56,7 @@
 #endif
 #ifndef OUROS_PI5
 #include "virtio_net.h"
+#include "tunnel.h"
 #endif
 /* The boot CPU serializes ELF loads and bulk file syscalls. */
 static union {
@@ -542,6 +543,8 @@ static void close_process_files(uint64_t owner)
 {
 #ifndef OUROS_PI5
     ourhv_close_owner(numbered_owner(owner));
+    tunnel_release(owner);
+    tunnel_release(numbered_owner(owner));
     qemu_desktop_canvas_release(owner);
     qemu_desktop_canvas_release(numbered_owner(owner));
 #endif
@@ -4783,6 +4786,18 @@ static int64_t numbered_control(struct process *p,const struct exception_frame *
         }
         if (fd.kind!=FD_FILE || arg>UINT32_MAX) { return UOS_ENOTTY; }
 #ifndef OUROS_PI5
+        if (arg>=UOS_IOCTL_TUN_ATTACH && arg<=UOS_IOCTL_TUN_WRITE) {
+            union { struct uos_tun_io packet;struct uos_tun_config config; } data;
+            size_t bytes=arg==UOS_IOCTL_TUN_ATTACH ? sizeof(data.config) :
+                arg==UOS_IOCTL_TUN_DETACH ? 0 : sizeof(data.packet);
+            if (f->x[4]!=bytes || (bytes && !user_range(p,flags,bytes,arg==UOS_IOCTL_TUN_READ))) { return UOS_EFAULT; }
+            zero(&data,sizeof(data));
+            if (bytes && arg!=UOS_IOCTL_TUN_READ) { user_copy(p,flags,&data,bytes,false); }
+            enum fs_result r=kfile_ioctl(numbered_owner(p->owner),fd.token,(unsigned)arg,&data,bytes);
+            if (r!=FS_OK) { return numbered_error(r); }
+            if (arg==UOS_IOCTL_TUN_READ) { user_copy(p,flags,&data,bytes,true); }
+            return 0;
+        }
         if (arg==UOS_IOCTL_HV) {
             struct uos_hv_call io;
             if (f->x[4]!=sizeof(io) || !user_range(p,flags,sizeof(io),true)) { return UOS_EFAULT; }

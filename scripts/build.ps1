@@ -116,6 +116,7 @@ try {
         if ($DebugMemory) { $sources+='kernel/memory/hardening.c' }
         if ($Target -eq 'rpi5') { $sources+=@('drivers/storage/sdhci.c','drivers/storage/sdio.c','drivers/storage/brcm_sdio.c','drivers/storage/brcm_chip.c','drivers/storage/pi5_sd.c','drivers/storage/pi5_sd_probe.c','drivers/storage/pi5_wifi_probe.c','drivers/storage/pi5_wifi_power.c','drivers/usb/pi5_dma.c','drivers/usb/pi5_xhci_test.c') }
         else { $sources+=@('drivers/storage/virtio_blk.c','drivers/net/virtio_net.c','network/ethernet_ipv4.c','network/ipv6.c',
+            'network/link_udp.c','network/mdns.c','network/dhcp6.c','network/tunnel.c',
             'arch/aarch64/boot/ourhv.S','kernel/core/ourhv.c','kernel/core/ourhv_memory.c','kernel/core/ourhv_devices.c',
             'drivers/storage/virtio_9p.c','filesystem/ninep.c',
             'drivers/usb/qemu_xhci_test.c','drivers/display/qemu_ramfb.c','drivers/platform/qemu_pci.c','drivers/storage/qemu_nvme.c',

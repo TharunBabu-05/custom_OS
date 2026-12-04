@@ -98,7 +98,7 @@ def fixtures(directory):
 
 
 class Guest:
-    def __init__(self, qemu, kernel, disk, port, log):
+    def __init__(self, qemu, kernel, disk, port, log, *, netdev=None, mac=None):
         self.log = log
         self.output = queue.Queue()
         self.lines = []
@@ -109,8 +109,8 @@ class Guest:
             "-display", "none", "-monitor", "none", "-serial", "stdio",
             "-kernel", str(kernel), "-append", "ouros.startup=monitor",
             "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device",
-            "-device", "virtio-net-device,netdev=lan",
-            "-netdev", f"user,id=lan,hostfwd=tcp:127.0.0.1:{port}-:7018",
+            "-device", "virtio-net-device,netdev=lan" + (f",mac={mac}" if mac else ""),
+            "-netdev", netdev or f"user,id=lan,hostfwd=tcp:127.0.0.1:{port}-:7018",
             "-device", "qemu-xhci,id=xhci,p3=0",
             "-drive", f"file={disk},if=none,format=raw,id=disk",
             "-device", "usb-storage,bus=xhci.0,drive=disk",

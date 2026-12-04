@@ -5,6 +5,10 @@
 #include "console.h"
 #include "heap.h"
 #include "user_abi.h"
+#ifndef OUROS_PI5
+#include "tunnel.h"
+#include "net_wire.h"
+#endif
 struct description {
     uint32_t offset,length;
     unsigned flags,refs,mappings;
@@ -81,6 +85,9 @@ static void close_descriptor(struct descriptor *fd)
     release_range_locks(fd);
     if (fd->mapping) { --fd->file->mappings; }
     if (!--fd->file->refs) {
+#ifndef OUROS_PI5
+        if (net_equal((const uint8_t *)fd->file->path,(const uint8_t *)"/dev/tun0",sizeof("/dev/tun0"))) { tunnel_release(fd->owner); }
+#endif
         for (unsigned i=0;i<LOCK_LIMIT;++i) {
             if (locks[i].file==fd->file) { locks[i]=(struct file_lock){0}; }
         }

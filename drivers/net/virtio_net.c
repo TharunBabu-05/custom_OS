@@ -16,6 +16,9 @@
 #include "mmu.h"
 #include "resources.h"
 #include "ipv6.h"
+#include "dhcp6.h"
+#include "mdns.h"
+#include "tunnel.h"
 #include <string.h>
 
 enum {
@@ -51,6 +54,10 @@ static uint64_t dns_socket,dns_retry,dns_deadline;
 static struct ethernet_ipv4 ipv4;
 static struct ip_route_table routes;
 static struct ipv6_link ipv6;
+static struct dhcp6 dhcp6;
+static struct mdns mdns;
+static uint8_t static_ip[4];
+static unsigned static_prefix;
 enum { LOCAL_IFACE=1,VIRTIO_IFACE=2,DNS_OWNER=2 };
 static enum block_result outcome;
 static uint64_t lease_origin,received,sent;
@@ -189,6 +196,14 @@ static enum block_result frame_send(void *ctx,const void *frame,size_t bytes)
 {
     (void)ctx;
     if (!nic.base || bytes<14 || bytes>BUF_SIZE-NET_HEADER) { return BLOCK_ARGUMENT; }
+    const uint8_t *p=frame;
+    unsigned type=net_be16(p+12);
+    size_t ip_bytes=type==0x86dd && bytes>=54 ? 40+net_be16(p+18) :
+                    type==0x0800 && bytes>=34 ? net_be16(p+16) : 0;
+    if (ip_bytes && tunnel_route(p+14,bytes-14)) {
+        if (ip_bytes>bytes-14 || !firewall_frame(UOS_FW_OUT,frame,bytes,milliseconds(NULL))) { return BLOCK_OK; }
+        return tunnel_output(p+14,ip_bytes)==FS_AGAIN ? BLOCK_NOT_READY : BLOCK_OK;
+    }
     struct queue *q=&nic.queues[1];
     if (tx_pending) {
         unsigned length;int id=pop(q,&tx_index,&length);
@@ -214,6 +229,69 @@ static void receive_transport6(void *ctx,unsigned protocol,const uint8_t *mac_ad
     if (protocol==6) { tcp_receive6(mac_address,from,to,packet,bytes); }
     else { udp_receive6(mac_address,from,to,packet,bytes,milliseconds(NULL)); }
 }
+static const uint8_t tunnel_mac[6]={2,0,0,0,0,1};
+static uint8_t tunnel_mac4[6];
+static uint64_t forward_deadline,forward_retry,forwarded_to_tunnel,forwarded_from_tunnel;
+static void tunnel_consumed(void)
+{ tunnel_input_done();forward_deadline=forward_retry=0; }
+static void tunnel_ingress(uint64_t now)
+{
+    size_t bytes;
+    const uint8_t *ip=tunnel_input(&bytes);
+    if (!ip) { return; }
+    uint8_t frame[14+UOS_TUN_MTU];
+    memcpy(frame,mac,6);memcpy(frame+6,tunnel_mac,6);memcpy(frame+14,ip,bytes);
+    bool v6=ip[0]!=0x45;
+    if (!v6 && tunnel_mac4[0]) { memcpy(frame+6,tunnel_mac4,6); }
+    net_put16(frame+12,v6 ? 0x86dd : 0x0800);
+    if (!firewall_frame(UOS_FW_IN,frame,bytes+14,now)) { tunnel_consumed();return; }
+    if (v6) {
+        const uint8_t *target=ip+24;
+        if (net_equal(target,ipv6.local.bytes,16) || net_equal(target,ipv6.global.bytes,16) ||
+            net_equal(target,ipv6.leased.bytes,16)) {
+            ipv6_receive(&ipv6,frame,bytes+14,now,frame_send,receive_transport6,NULL);
+        } else if (tunnel_forwarding() && ip[7]>1 && !(target[0]==0xfe && (target[1]&0xc0)==0x80) &&
+                   !(ip[8]==0xfe && (ip[9]&0xc0)==0x80) && !tunnel_peer6(target)) {
+            struct ip_route_entry route;
+            if (ip_route_lookup(&routes,6,target,now,0,&route) && route.interface==VIRTIO_IFACE) {
+                static const uint8_t zero[16]={0};
+                const uint8_t *next=net_equal(route.gateway,zero,16) ? target : route.gateway;
+                const uint8_t *neighbor=ipv6_neighbor(&ipv6,next,now);
+                if (neighbor) {
+                    memcpy(frame,neighbor,6);memcpy(frame+6,mac,6);--frame[21];
+                    enum block_result sent=frame_send(NULL,frame,bytes+14);
+                    if (sent==BLOCK_NOT_READY) { return; }
+                    if (sent==BLOCK_OK) { ++forwarded_from_tunnel; }
+                } else if (ipv6.local.active) {
+                    if (!forward_deadline) { forward_deadline=now+1000; }
+                    if (now<forward_deadline) {
+                        if (now>=forward_retry &&
+                            ipv6_discover(&ipv6,ipv6.local.bytes,next,frame_send,NULL)==BLOCK_OK) { forward_retry=now+250; }
+                        return;
+                    }
+                }
+            }
+        }
+    } else if (net_equal(ip+16,ipv4.address,4)) {
+        udp_receive(frame,bytes+14,now);tcp_receive(frame,bytes+14);
+        uint8_t reply[14+UOS_TUN_MTU];
+        size_t n=ethernet_ipv4_reply(&ipv4,mac,frame,bytes+14,reply,sizeof(reply));
+        if (n) { (void)frame_send(NULL,reply,n); }
+    }
+    tunnel_consumed();
+}
+static bool virtual_forward(const uint8_t *frame,size_t bytes)
+{
+    if (!tunnel_forwarding() || bytes<54 || net_be16(frame+12)!=0x86dd || !net_equal(frame,mac,6)) { return false; }
+    const uint8_t *ip=frame+14;size_t length=40+net_be16(ip+4);
+    if (!tunnel_route(ip,bytes-14)) { return false; }
+    if (length<=bytes-14 && length<=UOS_TUN_MTU && ip[7]>1 &&
+        !(ip[8]==0xfe && (ip[9]&0xc0)==0x80) && !(ip[24]==0xfe && (ip[25]&0xc0)==0x80)) {
+        uint8_t copy[UOS_TUN_MTU];memcpy(copy,ip,length);--copy[7];
+        if (tunnel_output(copy,length)==FS_OK) { ++forwarded_to_tunnel; }
+    }
+    return true;
+}
 static enum block_result poll(void *ctx)
 {
     (void)ctx;
@@ -226,8 +304,21 @@ static enum block_result poll(void *ctx)
             firewall_frame(UOS_FW_IN,p,size-NET_HEADER,milliseconds(NULL))) {
             size_t bytes=size-NET_HEADER;
             ++received;
+            uint64_t now=milliseconds(NULL);
+            struct link_datagram datagram;
+            if (sockets && !net_equal(p+6,mac,6) && link_udp_read(p,bytes,&datagram)) {
+                if (datagram.family==4 && tunnel_peer4(datagram.source) && !(p[6]&1)) { memcpy(tunnel_mac4,p+6,6); }
+                const uint8_t *global=ipv6_global(&ipv6,now);
+                mdns_receive(&mdns,&datagram,ipv4.address,global ? global : ipv6.local.active ? ipv6.local.bytes : NULL,now);
+                if (ipv6.local.active && dhcp6_receive(&dhcp6,&datagram,ipv6.local.bytes,now)) {
+                    if (!net_equal(ipv6.leased.bytes,dhcp6.address,16)) { ipv6.leased=(struct ipv6_address){0}; }
+                    memcpy(ipv6.leased.bytes,dhcp6.address,16);ipv6.leased.valid=dhcp6.expires;ipv6.leased.preferred=dhcp6.preferred;
+                }
+            }
             if (net_be16(p+12)==0x86dd) {
-                ipv6_receive(&ipv6,p,bytes,milliseconds(NULL),frame_send,receive_transport6,NULL);
+                if (!virtual_forward(p,bytes)) {
+                    ipv6_receive(&ipv6,p,bytes,now,frame_send,receive_transport6,NULL);
+                }
                 submit(&nic,0,(unsigned)id,BUF_SIZE,true);
                 write_reg(nic.base,NOTIFY,0);
                 continue;
@@ -272,10 +363,12 @@ static enum block_result tcp_send_frame(void *ctx,const struct tcp_packet *packe
 }
 static enum block_result udp_send6_frame(void *ctx,const struct udp_packet *p)
 {
-    if (!p->peer_mac) { return ipv6_discover(&ipv6,p->local_ip,p->peer_ip,frame_send,ctx); }
+    const uint8_t *neighbor=p->peer_mac;
+    if (!neighbor && tunnel_peer6(p->peer_ip)) { neighbor=tunnel_mac; }
+    if (!neighbor) { return ipv6_discover(&ipv6,p->local_ip,p->peer_ip,frame_send,ctx); }
     unsigned char frame[IPV6_ETH_HEADER+8+UOS_UDP_MAX_BYTES];
     size_t size=p->bytes+8;
-    size_t bytes=ipv6_header(frame,sizeof(frame),p->local_mac,p->peer_mac,p->local_ip,p->peer_ip,17,64,size);
+    size_t bytes=ipv6_header(frame,sizeof(frame),p->local_mac,neighbor,p->local_ip,p->peer_ip,17,64,size);
     if (!bytes || !p->local_port || !p->peer_port) { return BLOCK_ARGUMENT; }
     unsigned char *u=frame+IPV6_ETH_HEADER;
     net_put16(u,p->local_port);net_put16(u+2,p->peer_port);net_put16(u+4,(unsigned)size);net_put16(u+6,0);
@@ -285,11 +378,13 @@ static enum block_result udp_send6_frame(void *ctx,const struct udp_packet *p)
 }
 static enum block_result tcp_send6_frame(void *ctx,const struct tcp_packet *p)
 {
-    if (!p->peer_mac) { return ipv6_discover(&ipv6,p->local_ip,p->peer_ip,frame_send,ctx); }
+    const uint8_t *neighbor=p->peer_mac;
+    if (!neighbor && tunnel_peer6(p->peer_ip)) { neighbor=tunnel_mac; }
+    if (!neighbor) { return ipv6_discover(&ipv6,p->local_ip,p->peer_ip,frame_send,ctx); }
     unsigned char frame[IPV6_ETH_HEADER+TCP_HEADER_MAX+UOS_TCP_MAX_BYTES],*segment=frame+IPV6_ETH_HEADER;
     size_t size=tcp_segment_encode(p,segment,sizeof(frame)-IPV6_ETH_HEADER);
     if (!size) { return BLOCK_ARGUMENT; }
-    size_t bytes=ipv6_header(frame,sizeof(frame),p->local_mac,p->peer_mac,p->local_ip,p->peer_ip,6,64,size);
+    size_t bytes=ipv6_header(frame,sizeof(frame),p->local_mac,neighbor,p->local_ip,p->peer_ip,6,64,size);
     if (!bytes) { return BLOCK_ARGUMENT; }
     net_put16(segment+16,ipv6_checksum(p->local_ip,p->peer_ip,6,segment,size));
     return frame_send(ctx,frame,bytes);
@@ -303,6 +398,10 @@ int64_t qemu_ipv6_socket(uint64_t owner,unsigned operation,const struct uos_ipv6
     struct ip_route_entry route;
     if (ip_route_lookup(&routes,IP_ROUTE_V6,peer->address,now,0,&route) && route.interface==LOCAL_IFACE) {
         memcpy(source,peer->address,16);memcpy(hop,peer->address,16);
+    } else if (tunnel_peer6(peer->address)) {
+        const uint8_t *local=peer->address[0]==0xfe && (peer->address[1]&0xc0)==0x80 ? ipv6.local.bytes : ipv6_global(&ipv6,now);
+        if (!local) { return UOS_EHOSTUNREACH; }
+        memcpy(source,local,16);memcpy(hop,peer->address,16);
     } else if (!ipv6_route(&ipv6,peer->address,now,source,hop)) { return UOS_EHOSTUNREACH; }
     return operation==UOS_IPV6_TCP_OPEN ? tcp_open6(owner,peer,source,hop,now) : udp_open6(owner,peer,source,hop);
 }
@@ -377,7 +476,12 @@ static void run(void *ctx)
     outcome=BLOCK_NOT_READY;
     if (virtio_rng_read(entropy,sizeof(entropy))!=BLOCK_OK) { goto done; }
     const struct dhcp_io io={NULL,frame_send,poll,pause_us,milliseconds,link_ready};
-    outcome=dhcp_probe_run(&io,mac,entropy,&dhcp);
+    if (static_prefix) {
+        memcpy(dhcp.lease.address,static_ip,4);
+        net_put32(dhcp.lease.mask,UINT32_MAX<<(32-static_prefix));
+        dhcp.lease.have_mask=true;dhcp.lease.seconds=UINT32_MAX;
+        outcome=BLOCK_OK;
+    } else { outcome=dhcp_probe_run(&io,mac,entropy,&dhcp); }
     if (outcome!=BLOCK_OK) { goto done; }
     lease_origin=milliseconds(NULL);
     const struct dhcp_lease *lease=&dhcp.lease;
@@ -398,20 +502,30 @@ static void run(void *ctx)
     (void)ip_route_set(&routes,&loop4);(void)ip_route_set(&routes,&loop6);
     tcp_enable_loopback();udp_enable_loopback();
     ipv4_routes(lease);
+    if (!mdns.query[0]) { (void)mdns_lookup(&mdns,"_ouros._tcp.local",milliseconds(NULL)); }
+    uint32_t dhcp6_seed=net_be32(entropy+6);
     while (network_worker_pause()) {
         uint64_t now=milliseconds(NULL);
         if (!link_ready(NULL) || now-lease_origin>=(uint64_t)lease->seconds*1000) { outcome=BLOCK_NOT_READY;break; }
         outcome=netprobe_service(&probe_io,&probe);
         if (outcome!=BLOCK_OK) { break; }
         service_dns(now);
+        tunnel_ingress(now);
         outcome=udp_service(udp_send_frame,NULL,now);
         if (outcome!=BLOCK_OK && outcome!=BLOCK_NOT_READY) { break; }
         outcome=tcp_service(tcp_send_frame,NULL,now);
         if (outcome!=BLOCK_OK && outcome!=BLOCK_NOT_READY) { break; }
         ipv6_service(&ipv6,now,frame_send,NULL);
+        if (ipv6.managed && !dhcp6.state) { dhcp6_start(&dhcp6,mac,dhcp6_seed,now); }
+        dhcp6_service(&dhcp6,mac,ipv6.local.active ? ipv6.local.bytes : NULL,now,frame_send,NULL);
+        mdns_service(&mdns,mac,ipv4.address,ipv6.local.active ? ipv6.local.bytes : NULL,now,frame_send,NULL);
         for (unsigned i=0;i<IPV6_NEIGHBORS;++i) {
             const struct ipv6_neighbor *n=&ipv6.neighbors[i];
             if (n->expires>now) { tcp_neighbor6(n->address,n->mac);udp_neighbor6(n->address,n->mac,now); }
+        }
+        uint8_t peer[16];
+        if (tunnel_get_peer6(peer) && !net_equal(peer,ipv6.local.bytes,16)) {
+            tcp_neighbor6(peer,tunnel_mac);udp_neighbor6(peer,tunnel_mac,now);
         }
         outcome=udp_service6(udp_send6_frame,NULL,now);
         if (outcome!=BLOCK_OK && outcome!=BLOCK_NOT_READY) { break; }
@@ -435,6 +549,9 @@ static bool start(void)
     if (read_reg(nic.base,CONFIG_GENERATION)!=generation || (mac[0]&1)) { (void)release(&nic);return false; }
     rx_index=0;tx_index=0;received=sent=0;tx_pending=false;
     dhcp=(struct dhcp_client){0};probe=(struct netprobe){0};dns=(struct dns_query){0};dns_cache=(struct dns_cache){0};
+    dhcp6=(struct dhcp6){0};mdns=(struct mdns){0};(void)mdns_configure(&mdns,"ouros.local",0);
+    memset(tunnel_mac4,0,sizeof(tunnel_mac4));
+    forward_deadline=forward_retry=forwarded_to_tunnel=forwarded_from_tunnel=0;
     ipv6_init(&ipv6,&routes,VIRTIO_IFACE,mac);
     for (unsigned i=0;i<QUEUE_SIZE;++i) { submit(&nic,0,i,BUF_SIZE,true); }
     write_reg(nic.base,NOTIFY,0);
@@ -462,7 +579,12 @@ bool qemu_network_command(const char *line)
 {
     if (!command(line,"qnet")) { return false; }
     if (command(line,"qnet up") && !line[7]) {
+        if (!network_worker_active()) { static_prefix=0; }
         console_write(start() ? "virtio-net DHCP started.\n" : "virtio-net unavailable. Check timer, device and virtio-rng.\n");
+    } else if (command(line,"qnet static") && line[11]==' ') {
+        bool ok=!network_worker_active() && network_parse_ipv4(line+12,static_ip);
+        if (ok) { static_prefix=24;ok=start(); }
+        console_write(ok ? "virtio-net static /24 started.\n" : "virtio-net static address unavailable.\n");
     } else if (command(line,"qnet down") && !line[9]) {
         bool stopped=!nic.base || network_worker_stop();
         if (stopped && nic.base) { stopped=release(&nic); }
@@ -473,7 +595,43 @@ bool qemu_network_command(const char *line)
             netprobe_ping_start(&probe,ip,entropy,milliseconds(NULL))==BLOCK_OK;
         crypto_wipe(entropy,sizeof(entropy));console_write(ok ? "virtio-net ping queued.\n" : "virtio-net ping unavailable.\n");
     } else if (command(line,"qnet dns") && line[8]==' ') {
-        console_write(start_dns(line+9) ? "virtio-net DNS queued.\n" : "virtio-net DNS unavailable.\n");
+        if (ready && mdns_lookup(&mdns,line+9,milliseconds(NULL))) { console_write("mDNS query queued. Use qnet mdns.\n"); }
+        else { console_write(start_dns(line+9) ? "virtio-net DNS queued.\n" : "virtio-net DNS unavailable.\n"); }
+    } else if (command(line,"qnet mdns host") && line[14]==' ') {
+        struct app_args args;const char *name=0,*port=0;unsigned number=0;
+        if (app_args_parse(line+15,&args) && args.count==2) {
+            name=args.bytes+args.offset[0];port=args.bytes+args.offset[1];
+            for (;*port && number<=65535;++port) {
+                if (*port<'0' || *port>'9') { number=65536;break; }
+                number=10*number+(unsigned)(*port-'0');
+            }
+        }
+        console_write(ready && name && mdns_configure(&mdns,name,number) ? "mDNS host configured.\n" : "mDNS host rejected.\n");
+    } else if (command(line,"qnet mdns resolve") && line[17]==' ') {
+        console_write(ready && mdns_lookup(&mdns,line+18,milliseconds(NULL)) ? "mDNS query queued.\n" : "mDNS query rejected.\n");
+    } else if (command(line,"qnet mdns browse") && !line[16]) {
+        console_write(ready && mdns_lookup(&mdns,"_ouros._tcp.local",milliseconds(NULL)) ? "mDNS browse queued.\n" : "mDNS unavailable.\n");
+    } else if (command(line,"qnet mdns") && !line[9]) {
+        console_write("mDNS host=");console_write(mdns.host);console_write(" query=");console_write(mdns.query);
+        bool valid=mdns.expires>milliseconds(NULL);
+        console_write(" status=");console_write(valid ? "resolved" : "pending");
+        if (valid) {
+            console_write(" instance=");console_write(mdns.instance);console_write(" address=");print_ip(mdns.answer4);
+            console_write(" ipv6=");print_ip6(mdns.answer6);console_write(" port=");console_u64(mdns.answer_port);
+        }
+        console_write(" conflicts=");console_u64(mdns.conflicts);console_write("\n");
+    } else if (command(line,"qnet radvd") && line[10]==' ') {
+        uint8_t prefix[16];
+        console_write(ready && ipv6_parse(line+11,prefix) && ipv6_router(&ipv6,prefix,milliseconds(NULL)) ?
+            "IPv6 router advertisements enabled.\n" : "IPv6 router prefix rejected.\n");
+    } else if (command(line,"qnet dhcp6 up") && !line[13]) {
+        uint32_t entropy;
+        bool ok=ready && virtio_rng_read(&entropy,sizeof(entropy))==BLOCK_OK;
+        if (ok) { dhcp6_start(&dhcp6,mac,entropy,milliseconds(NULL)); }
+        console_write(ok ? "DHCPv6 solicitation queued.\n" : "DHCPv6 unavailable.\n");
+    } else if (command(line,"qnet dhcp6") && !line[10]) {
+        console_write("DHCPv6 state=");console_u64(dhcp6.state);console_write(" address=");
+        print_ip6(ipv6.leased.bytes);console_write(ipv6.leased.active ? " active=yes\n" : " active=no\n");
     } else if (!line[4]) {
         console_write(ready ? "virtio-net ready address=" : "virtio-net down address=");
         print_ip(dhcp.lease.address);console_write(" gateway=");print_ip(dhcp.lease.router);
@@ -488,7 +646,10 @@ bool qemu_network_command(const char *line)
             console_write(" global=");print_ip6(ipv6.global.bytes);
             console_write(" global_active=");console_write(ipv6.global.active ? "yes" : "no");
             console_write(" router_advertisements=");console_u64(ipv6.advertisements);console_write("\n");
+            console_write("IPv6 forwarding to_tun=");console_u64(forwarded_to_tunnel);
+            console_write(" from_tun=");console_u64(forwarded_from_tunnel);
+            console_write(" echoes=");console_u64(ipv6.echos);console_write("\n");
         }
-    } else { console_write("Usage: qnet [up|down|ping ADDRESS|dns NAME [SERVER [PORT]]]\n"); }
+    } else { console_write("Usage: qnet up|static ADDRESS|down|ping ADDRESS|dns NAME [SERVER [PORT]]|mdns|radvd PREFIX|dhcp6\n"); }
     return true;
 }

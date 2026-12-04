@@ -380,7 +380,11 @@ struct uos_fs_event { uint32_t kind,reserved;char path[256],target[256]; };
 enum { UOS_LOCK_UNLOCK=0,UOS_LOCK_SHARED=1,UOS_LOCK_EXCLUSIVE=2,UOS_LOCK_WHOLE=4 };
 struct uos_file_lock { uint64_t first,length;uint32_t mode,timeout_ms; };
 enum { UOS_IOCTL_TTY_SIZE=1,UOS_IOCTL_FB_MODE=2,UOS_IOCTL_BLOCK_BYTES=3,UOS_IOCTL_PTY_RESIZE=4,
-       UOS_IOCTL_PTY_EOF=5,UOS_IOCTL_PTY_PEER=6,UOS_IOCTL_TTY_MODE=7,UOS_IOCTL_TTY_SET_MODE=8 };
+       UOS_IOCTL_PTY_EOF=5,UOS_IOCTL_PTY_PEER=6,UOS_IOCTL_TTY_MODE=7,UOS_IOCTL_TTY_SET_MODE=8,
+       UOS_IOCTL_TUN_ATTACH=9,UOS_IOCTL_TUN_DETACH=10,UOS_IOCTL_TUN_READ=11,UOS_IOCTL_TUN_WRITE=12 };
+enum { UOS_TUN_MTU=1280,UOS_TUN_FORWARD=1 };
+struct uos_tun_config { uint8_t peer4[4],peer6[16];uint32_t flags;uint16_t carrier,reserved; };
+struct uos_tun_io { uint32_t bytes;uint8_t packet[UOS_TUN_MTU]; };
 struct uos_fb_mode { uint32_t width,height,stride,format;uint64_t bytes; };
 struct uos_tty_size { uint32_t columns,rows; };
 enum { UOS_AF_UNIX=1,UOS_SOCK_STREAM=1,UOS_SOCK_DGRAM=2 };

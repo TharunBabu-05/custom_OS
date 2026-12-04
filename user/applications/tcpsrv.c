@@ -7,7 +7,6 @@
 #include "tcp_io.h"
 #include "http_net.h"
 #include "text_io.h"
-#include "ecdsa.h"
 #include "crypto.h"
 
 static void number(uint64_t n)
@@ -64,37 +63,6 @@ static bool serve_http(struct http_net *net,bool data_root)
     }
     return true;
 }
-static bool server_sign(void *key,const unsigned char hash[32],unsigned char der[72],size_t *n)
-{
-    unsigned char nonce[32];
-    size_t bytes=0;
-    for (unsigned i=0;i<4 && !bytes;++i) {
-        if (uos_random(nonce,sizeof(nonce))) { break; }
-        bytes=ecdsa_p256_sign(key,nonce,hash,der);
-    }
-    crypto_wipe(nonce,sizeof(nonce));
-    *n=bytes;return bytes!=0;
-}
-static size_t certificate_chain(const unsigned char *data,size_t bytes,struct tls13_certificate *chain)
-{
-    size_t count=0;
-    while (bytes) {
-        if (bytes<2 || data[0]!=0x30 || count==TLS13_CERT_CHAIN_MAX) { return 0; }
-        size_t header=2,body=data[1];
-        if (body>=128) {
-            size_t length_bytes=body&127;
-            if (!length_bytes || length_bytes>2 || length_bytes>bytes-header || !data[2]) { return 0; }
-            body=0;
-            for (size_t i=0;i<length_bytes;++i) { body=(body<<8)|data[header++]; }
-            if (body<128) { return 0; }
-        }
-        if (body>bytes-header || header+body>PINNED_CERT_MAX) { return 0; }
-        size_t size=header+body;
-        chain[count++]=(struct tls13_certificate){data,size};
-        data+=size;bytes-=size;
-    }
-    return count;
-}
 static bool serve(uint64_t client,int64_t limit,bool http,bool secure,bool data_root,unsigned cert_arg)
 {
     struct tls_net tcp={.socket=client,.deadline=limit};
@@ -102,21 +70,16 @@ static bool serve(uint64_t client,int64_t limit,bool http,bool secure,bool data_
     struct http_net net={&tcp,secure ? &channel : NULL};
     if (secure) {
         char cert_path[256],key_path[256];
-        unsigned char certificate[TLS13_TRANSCRIPT_MAX],key[32]={0};
-        struct tls13_certificate chain[TLS13_CERT_CHAIN_MAX];
-        size_t cert_bytes,key_bytes,count=0;
+        struct tls_net_server server;
         bool good=uos_arg(cert_arg,cert_path,sizeof(cert_path))>0 && uos_arg(cert_arg+1,key_path,sizeof(key_path))>0 &&
-            tls_file(cert_path,certificate,sizeof(certificate),&cert_bytes) &&
-            (count=certificate_chain(certificate,cert_bytes,chain))!=0 &&
-            tls_file(key_path,key,sizeof(key),&key_bytes) && key_bytes==sizeof(key);
+            tls_net_identity_load(&server,cert_path,key_path);
         if (good) {
-            struct tls13_identity identity={chain,count,server_sign,key};
             struct tls13_io io=tls_net_io(&tcp);
-            enum tls13_client_result result=tls13_accept(&channel,&io,&identity);
+            enum tls13_client_result result=tls13_accept(&channel,&io,&server.identity);
             good=result==TLS13_CLIENT_OK;
             if (!good) { uos_puts("TLS handshake result=");number((unsigned)result);uos_puts("\n"); }
         }
-        crypto_wipe(key,sizeof(key));
+        crypto_wipe(server.key,sizeof(server.key));
         if (!good) { return false; }
     }
     bool ok;
@@ -136,6 +99,7 @@ int app_main(void)
     if (uos_argc()>1 && uos_arg(1,text,sizeof(text))<0) { return 2; }
     bool http=text_equal(text,"http") || text_equal(text,"https");
     bool secure=text_equal(text,"tls") || text_equal(text,"https");
+    bool ipv6=text_equal(text,"echo6");
     bool data_root=false;
     unsigned cert_arg=http ? 4 : 3;
     unsigned seconds=30;
@@ -149,14 +113,16 @@ int app_main(void)
         }
         data_root=http && text_equal(root,"/data");seconds=75;
     }
+    if (ipv6 && (uos_argc()!=4 || uos_arg(2,text,sizeof(text))<=0)) { return 2; }
     unsigned port=parse(text,7000,65535);
     if (!http && !secure) {
         text[0]=0;
-        if (uos_argc()>2 && uos_arg(2,text,sizeof(text))<0) { return 2; }
+        if (uos_argc()>2 && uos_arg(ipv6 ? 3 : 2,text,sizeof(text))<0) { return 2; }
         seconds=parse(text,30,300);
     }
     if (!port || !seconds) { uos_puts("Usage: tcpsrv [port 1..65535] [seconds 1..300]\n");return 2; }
-    int64_t listener=uos_tcp_listen((uint16_t)port);
+    struct uos_ipv6_peer endpoint={.port=(uint16_t)port};
+    int64_t listener=ipv6 ? uos_ipv6_socket(UOS_IPV6_TCP_LISTEN,&endpoint) : uos_tcp_listen((uint16_t)port);
     if (listener<0) { return failed("listen",listener); }
     uos_puts("tcpsrv: listening on port ");number(port);uos_puts("\n");
     int64_t limit=uos_time_ms()+(int64_t)seconds*1000;

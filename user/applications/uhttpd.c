@@ -1,0 +1,226 @@
+
+#include "crypto.h"
+#include "native_dev.h"
+#include "text_io.h"
+#include "tls_net.h"
+#include "websocket.h"
+
+struct connection { unsigned fd;int64_t deadline;struct tls13_channel *tls; };
+struct server { char cgi[DEV_PATH];bool data_root,secure;int64_t deadline;struct tls_net_server credentials; };
+static struct server server;
+
+static int64_t until(struct connection *c,unsigned event)
+{
+    int64_t ms=c->deadline-uos_time_ms();
+    return ms>0 ? uos_socket_wait(UOS_EVENT_FD,c->fd,event,(unsigned)(ms>1000 ? 1000 : ms)) : UOS_ETIMEDOUT;
+}
+static int64_t raw_read(void *context,void *out,size_t bytes)
+{
+    struct connection *c=context;
+    if (bytes>512) { bytes=512; }
+    for (;;) {
+        int64_t n=uos_nfd_read(c->fd,out,bytes);
+        if (n!=UOS_EAGAIN) { return n; }
+        int64_t ready=until(c,UOS_EVENT_READ);
+        if (ready<0) { return ready; }
+        if (ready&UOS_EVENT_ERROR) { return UOS_ECONNRESET; }
+    }
+}
+static bool raw_write(void *context,const void *data,size_t bytes)
+{
+    struct connection *c=context;
+    const uint8_t *p=data;
+    while (bytes && uos_time_ms()<c->deadline) {
+        int64_t n=uos_nfd_write(c->fd,p,bytes>512 ? 512 : bytes);
+        if (n==UOS_EAGAIN) {
+            int64_t ready=until(c,UOS_EVENT_WRITE);
+            if (ready<0 || (ready&(UOS_EVENT_HANGUP|UOS_EVENT_ERROR))) { return false; }
+        } else if (n<=0) { return false; }
+        else { p+=n;bytes-=(size_t)n; }
+    }
+    return !bytes;
+}
+static bool exact(void *context,void *out,size_t bytes)
+{
+    uint8_t *p=out;
+    while (bytes) {
+        int64_t n=raw_read(context,p,bytes);
+        if (n<=0) { return false; }
+        p+=n;bytes-=(size_t)n;
+    }
+    return true;
+}
+static bool entropy(void *context,void *out,size_t bytes)
+{ (void)context;return bytes<=UOS_RANDOM_MAX && !uos_random(out,bytes); }
+static int64_t read_stream(void *context,void *out,size_t bytes)
+{
+    struct connection *c=context;
+    return c->tls ? tls13_read(c->tls,out,bytes) : raw_read(c,out,bytes);
+}
+static bool write_stream(void *context,const void *out,size_t bytes)
+{
+    struct connection *c=context;
+    return c->tls ? tls13_write(c->tls,out,bytes) : raw_write(c,out,bytes);
+}
+static bool header(struct http1_io *io,const char *status,const char *type,size_t bytes,bool close)
+{
+    char line[244];
+    int n=snprintf(line,sizeof(line),"HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %llu\r\n"
+        "X-Content-Type-Options: nosniff\r\nConnection: %s\r\n\r\n",
+        status,type,(unsigned long long)bytes,close ? "close" : "keep-alive");
+    return n>0 && (size_t)n<sizeof(line) && io->write(io->context,line,(size_t)n);
+}
+static const char *mime(const char *path)
+{
+    const char *extension=strrchr(path,'.');
+    if (!extension) { return "application/octet-stream"; }
+    if (!strcmp(extension,".html")) { return "text/html; charset=utf-8"; }
+    if (!strcmp(extension,".txt")) { return "text/plain; charset=utf-8"; }
+    if (!strcmp(extension,".css")) { return "text/css; charset=utf-8"; }
+    if (!strcmp(extension,".png")) { return "image/png"; }
+    return "application/octet-stream";
+}
+static bool static_file(struct http1_io *io,const char *path,bool close)
+{
+    if (!strcmp(path,"/")) { path="/index.html"; }
+    int64_t file=uos_call(UOS_SYS_VFS_CONTROL,UOS_VFS_OPEN_BENEATH,(uintptr_t)path,strlen(path),server.data_root,0,0);
+    struct uos_file_info info;
+    bool present=file>=0 && !uos_fstat((uint64_t)file,&info) && info.bytes<=HTTP1_BODY_MAX;
+    bool ok=header(io,present ? "200 OK" : "404 Not Found",mime(path),present ? (size_t)info.bytes : 0,close);
+    if (ok && present) {
+        uint8_t buffer[512];
+        for (uint64_t left=info.bytes;ok && left;) {
+            size_t size=left<sizeof(buffer) ? (size_t)left : sizeof(buffer);
+            ok=uos_read((uint64_t)file,buffer,size)==(int64_t)size && io->write(io->context,buffer,size);
+            left-=size;
+        }
+    }
+    if (file>=0) { (void)uos_close((uint64_t)file); }
+    return ok;
+}
+static int cgi_exec(int pipe_write)
+{
+    if (uos_nfd_dup2((unsigned)pipe_write,1,0)<0) { return 125; }
+    for (unsigned fd=0;fd<UOS_NUMBERED_FD_MAX;++fd) { if (fd!=1) { (void)uos_nfd_close(fd); } }
+    const struct uos_cgroup_limits limits={.pages=192,.quota_us=8000,.period_us=40000};
+    struct app_args args={0};
+    if (!dev_args_add(&args,server.cgi) || uos_cgroup_create(&limits) || uos_policy_restrict(0)) { return 125; }
+    struct uos_syscall_filter filter;
+    memset(&filter,(uint8_t)-UOS_EACCES,sizeof(filter));
+    filter.rule[UOS_SYS_EXIT]=filter.rule[UOS_SYS_WRITE]=filter.rule[UOS_SYS_ARGC]=0;
+    filter.rule[UOS_SYS_ARG]=filter.rule[UOS_SYS_EXEC]=filter.rule[UOS_SYS_TIME_MS]=0;
+    if (!uos_filter_restrict(&filter)) { (void)uos_exec(&args); }
+    return 125;
+}
+static bool cgi(struct http1_io *io,bool close)
+{
+    int pipe[2];
+    if (uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_PIPE,(uintptr_t)pipe,0,0)) {
+        return header(io,"503 Service Unavailable","text/plain",0,close);
+    }
+    int64_t child=uos_fork();
+    if (!child) {
+        (void)uos_call2(UOS_SYS_EXIT,(uint64_t)cgi_exec(pipe[1]),0);
+        for (;;) { }
+    }
+    (void)uos_nfd_close((unsigned)pipe[1]);
+    char body[4096];size_t used=0;
+    bool ok=child>0;
+    int64_t deadline=uos_time_ms()+1500;
+    while (ok) {
+        if (used==sizeof(body) || uos_time_ms()>=deadline) { ok=false;break; }
+        size_t cap=sizeof(body)-used;
+        int64_t n=uos_nfd_read((unsigned)pipe[0],body+used,cap>512 ? 512 : cap);
+        if (!n) { break; }
+        if (n>0) { used+=(size_t)n; }
+        else if (n!=UOS_EAGAIN || uos_socket_wait(UOS_EVENT_FD,(unsigned)pipe[0],UOS_EVENT_READ,50)<0) { ok=false; }
+    }
+    (void)uos_nfd_close((unsigned)pipe[0]);
+    if (child>0) {
+        int64_t wait=deadline-uos_time_ms();
+        if (ok && (wait<=0 || uos_socket_wait(UOS_EVENT_CHILD,(uint64_t)child,UOS_EVENT_READ,(unsigned)wait)<=0)) {
+            ok=false;
+        }
+        if (!ok) { (void)uos_child_cancel((uint64_t)child); }
+        ok=uos_wait((uint64_t)child)==0 && ok;
+    }
+    return header(io,ok ? "200 OK" : "502 Bad Gateway","text/plain; charset=utf-8",ok ? used : 0,close) &&
+        (!ok || !used || io->write(io->context,body,used));
+}
+static void serve(unsigned fd)
+{
+    struct connection c={.fd=fd,.deadline=uos_time_ms()+4000};
+    struct tls13_channel channel;
+    if (server.secure) {
+        const struct tls13_io transport={&c,exact,raw_write,entropy};
+        if (tls13_accept(&channel,&transport,&server.credentials.identity)!=TLS13_CLIENT_OK) { return; }
+        c.tls=&channel;
+    }
+    struct http1_io io={.context=&c,.read=read_stream,.write=write_stream};
+    for (unsigned i=0;i<8 && uos_time_ms()<server.deadline;++i) {
+        c.deadline=uos_time_ms()+3000;
+        struct http1_message request;
+        if (http1_headers(&io,&request,true)!=1) { break; }
+        bool close=request.close || i==7;
+        if (request.websocket) {
+            if (!strcmp(request.path,"/ws") && websocket_upgrade(&io,&request) &&
+                websocket_send(&io,1,"OurOS",5)) {
+                for (unsigned frames=0;frames<16 && websocket_control(&io)>0;++frames) { }
+            } else if (strcmp(request.path,"/ws")) { (void)header(&io,"404 Not Found","text/plain",0,true); }
+            break;
+        }
+        bool ok=!strcmp(request.path,"/cgi") && server.cgi[0] ? cgi(&io,close) : static_file(&io,request.path,close);
+        if (!ok || close) { break; }
+    }
+    if (c.tls) { (void)tls13_close(c.tls); }
+}
+static int worker(unsigned listener)
+{
+    while (uos_time_ms()<server.deadline) {
+        int64_t ready=uos_socket_wait(UOS_EVENT_FD,listener,UOS_EVENT_READ,300);
+        if (ready<0 || (ready&(UOS_EVENT_HANGUP|UOS_EVENT_ERROR))) { break; }
+        if (!(ready&UOS_EVENT_READ)) { continue; }
+        int64_t accepted=uos_nfd_tcp_accept(listener);
+        if (accepted<0) { continue; }
+        serve((unsigned)accepted);
+        (void)uos_nfd_tcp_shutdown_write((unsigned)accepted);
+        (void)uos_socket_wait(UOS_EVENT_FD,(unsigned)accepted,UOS_EVENT_FIN_ACK,500);
+        (void)uos_nfd_close((unsigned)accepted);
+    }
+    (void)uos_nfd_close(listener);return 0;
+}
+int app_main(void)
+{
+    char mode[12],port[12],duration[12],root[12],identity[DEV_PATH];
+    unsigned argc=uos_argc(),number,seconds;
+    bool parsed=argc>=5 && uos_arg(1,mode,sizeof(mode))>0 &&
+        (!strcmp(mode,"http") || !strcmp(mode,"https")) &&
+        uos_arg(2,port,sizeof(port))>0 && text_count(port,65535,&number) && number>=1024 &&
+        uos_arg(3,root,sizeof(root))>0 && (!strcmp(root,"/boot") || !strcmp(root,"/data")) &&
+        uos_arg(4,duration,sizeof(duration))>0 && text_count(duration,240,&seconds) && seconds;
+    if (!parsed) { goto usage; }
+    server.secure=!strcmp(mode,"https");server.data_root=!strcmp(root,"/data");
+    unsigned expected=server.secure ? 6 : 5;
+    if (argc!=expected && argc!=expected+1) { goto usage; }
+    if (argc==expected+1 &&
+        (uos_arg(expected,server.cgi,sizeof(server.cgi))<=0 || strncmp(server.cgi,"/boot/",6) ||
+         !server.cgi[6] || strchr(server.cgi+6,'/'))) { goto usage; }
+    if (server.secure && (uos_arg(5,identity,sizeof(identity))<=0 ||
+        strncmp(identity,server.data_root ? "/boot/" : "/data/",6) || strchr(identity+6,'/') ||
+        !tls_net_identity_bundle(&server.credentials,identity))) {
+        uos_puts("uhttpd: invalid TLS identity or key within document root\n");return 1;
+    }
+    int64_t listener=uos_nfd_tcp_listen(number);
+    if (listener<0) { uos_puts("uhttpd: cannot listen\n");return 1; }
+    server.deadline=uos_time_ms()+seconds*1000;
+    int64_t pid=uos_fork();
+    if (pid<0) { (void)uos_nfd_close((unsigned)listener);return 1; }
+    if (pid>0) { printf("uhttpd: %s port=%u workers=2\n",mode,number); }
+    int rc=worker((unsigned)listener);
+    if (pid>0 && uos_wait((uint64_t)pid)) { rc=1; }
+    crypto_wipe(server.credentials.key,sizeof(server.credentials.key));return rc;
+usage:
+    uos_puts("Usage: uhttpd http PORT /boot|/data SECONDS [CGI-ELF]\n"
+             "       uhttpd https PORT /boot|/data SECONDS IDENTITY [CGI-ELF]\n");
+    return 2;
+}

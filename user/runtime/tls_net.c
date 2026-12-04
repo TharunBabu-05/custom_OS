@@ -1,5 +1,8 @@
 #include "tls_net.h"
 #include "tcp_io.h"
+#include "ecdsa.h"
+#include "crypto.h"
+#include <string.h>
 
 static unsigned decimal(const char **at,unsigned limit)
 {
@@ -111,4 +114,63 @@ int tls_net_failure(enum tls13_client_result result,enum tls13_auth_result auth,
     else if (network==UOS_EINTR) { uos_puts("TLS TCP exchange interrupted.\n"); }
     else { uos_puts("TLS TCP exchange ended early.\n"); }
     return 1;
+}
+
+static bool server_sign(void *key,const unsigned char hash[32],unsigned char der[72],size_t *n)
+{
+    unsigned char nonce[32];
+    size_t bytes=0;
+    for (unsigned i=0;i<4 && !bytes;++i) {
+        if (uos_random(nonce,sizeof(nonce))) { break; }
+        bytes=ecdsa_p256_sign(key,nonce,hash,der);
+    }
+    crypto_wipe(nonce,sizeof(nonce));
+    *n=bytes;return bytes!=0;
+}
+static size_t certificate_chain(const unsigned char *data,size_t bytes,struct tls13_certificate *chain)
+{
+    size_t count=0;
+    while (bytes) {
+        if (bytes<2 || data[0]!=0x30 || count==TLS13_CERT_CHAIN_MAX) { return 0; }
+        size_t header=2,body=data[1];
+        if (body>=128) {
+            size_t length_bytes=body&127;
+            if (!length_bytes || length_bytes>2 || length_bytes>bytes-header || !data[2]) { return 0; }
+            body=0;
+            for (size_t i=0;i<length_bytes;++i) { body=(body<<8)|data[header++]; }
+            if (body<128) { return 0; }
+        }
+        if (body>bytes-header || header+body>PINNED_CERT_MAX) { return 0; }
+        size_t size=header+body;
+        chain[count++]=(struct tls13_certificate){data,size};
+        data+=size;bytes-=size;
+    }
+    return count;
+}
+bool tls_net_identity_load(struct tls_net_server *server,const char *certificate,const char *private_key)
+{
+    size_t chain_bytes,key_bytes,count;
+    if (!tls_file(certificate,server->der,sizeof(server->der),&chain_bytes) ||
+        !(count=certificate_chain(server->der,chain_bytes,server->chain)) ||
+        !tls_file(private_key,server->key,sizeof(server->key),&key_bytes) || key_bytes!=sizeof(server->key)) {
+        crypto_wipe(server->key,sizeof(server->key));
+        return false;
+    }
+    server->identity=(struct tls13_identity){server->chain,count,server_sign,server->key};
+    return true;
+}
+bool tls_net_identity_bundle(struct tls_net_server *server,const char *file)
+{
+    uint8_t material[TLS13_TRANSCRIPT_MAX+32];
+    size_t length=0,count=0;
+    if (tls_file(file,material,sizeof(material),&length) && length>sizeof(server->key)) {
+        length-=sizeof(server->key);
+        memcpy(server->der,material,length);
+        count=certificate_chain(server->der,length,server->chain);
+        if (count) { memcpy(server->key,material+length,sizeof(server->key)); }
+    }
+    crypto_wipe(material,sizeof(material));
+    if (!count) { return false; }
+    server->identity=(struct tls13_identity){server->chain,count,server_sign,server->key};
+    return true;
 }

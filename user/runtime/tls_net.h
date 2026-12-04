@@ -4,6 +4,13 @@
 #include "tls13_client.h"
 
 struct tls_net { uint64_t socket;int64_t deadline,error; };
+struct tls_net_server {
+    unsigned char der[TLS13_TRANSCRIPT_MAX],key[32];
+    struct tls13_certificate chain[TLS13_CERT_CHAIN_MAX];
+    struct tls13_identity identity;
+};
+bool tls_net_identity_load(struct tls_net_server *,const char *certificate,const char *key);
+bool tls_net_identity_bundle(struct tls_net_server *,const char *file);
 bool tls_net_peer(const char *address,const char *port,struct uos_tcp_peer *);
 bool tls_net_open(struct tls_net *,const struct uos_tcp_peer *);
 struct tls13_io tls_net_io(struct tls_net *);

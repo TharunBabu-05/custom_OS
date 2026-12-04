@@ -11,4 +11,9 @@ try {
     if ($LASTEXITCODE) { throw 'Network protocol tests failed to compile' }
     & ./build/net-protocols/test.exe
     if ($LASTEXITCODE) { throw 'Network protocol tests failed' }
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/chacha_aead_host.c `
+        lib/chacha_aead.c lib/crypto.c lib/sha256.c -o build/net-protocols/chacha.exe
+    if ($LASTEXITCODE) { throw 'ChaCha20-Poly1305 vector failed to compile' }
+    & ./build/net-protocols/chacha.exe
+    if ($LASTEXITCODE) { throw 'ChaCha20-Poly1305 vector failed' }
 } finally { Pop-Location }

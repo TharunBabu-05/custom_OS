@@ -308,7 +308,7 @@ static void command(const char *line)
         console_write("ethdhcp [up|wait|renew|cancel] | ethlease (wired DHCP)\n");
 #if !defined(OUROS_PI5)
         console_write("debugbreak (GDB on QEMU UART1 with ouros.debug=on)\n");
-        console_write("qnet [up|down|ping IPv4|dns NAME [SERVER [PORT]]] (QEMU virtio networking)\n");
+        console_write("qnet up|static IPv4|down|ping IPv4|dns NAME [SERVER [PORT]]|mdns|radvd PREFIX|dhcp6\n");
         console_write("desktop [on|off|wallpaper PATH|off] | audio on|off|info | audiotest | nvmetest [write]\n");
         console_write("hvtest | hvinfo | 9pmount TAG (QEMU)\n");
 #endif
