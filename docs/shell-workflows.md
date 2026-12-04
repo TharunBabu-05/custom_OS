@@ -1,5 +1,50 @@
 # Phase 4 process and shell workflows
 
+## Native development tools
+
+`uasm SOURCE -o /data/PROGRAM.ELF` assembles AArch64 source with labels,
+branches, arithmetic, load and store instructions, and OurOS `svc` calls.
+It accepts `.text`, `.rodata`, `.data`, and `.bss`, alongside alignment,
+integer, zero-fill, and string directives. The entry label defaults to
+`_start` and can be selected with `.entry`. The segmented executable follows
+the [Arm ELF ABI](https://github.com/ARM-software/abi-aa/blob/main/aaelf64/aaelf64.rst).
+
+`ucc SOURCE -o /data/PROGRAM.ELF` compiles an integer C subset with
+`int main(void)`, integer functions with up to four arguments, local
+variables, arithmetic, comparisons, short-circuit logic, `if`, `while`,
+and `return`. `puts` takes a string literal, and `putchar` takes an integer.
+The subset uses fixed-width 32-bit integer operations and has no preprocessor.
+Both tools accept up to 32 KiB of source and validate the ELF before publication.
+
+```text
+ucc /data/hello.c -o /data/hello.elf
+run /data/hello.elf
+umake -f /data/Makefile -j 2
+diff /data/old.txt /data/new.txt > /data/change.diff
+patch /data/old.txt /data/change.diff
+```
+
+`umake` accepts single-target rules, whitespace-separated prerequisites,
+`.PHONY`, and tab-indented shell recipes. It runs up to three independent
+recipes concurrently. It uses timestamps and a `<Makefile>.umake` content
+and recipe fingerprint file to recognize changes on volumes with unset or
+coarse timestamps. Recipes can use `write` or `replace` to publish existing
+targets. The build input directory must be writable to store fingerprint state.
+
+`diff` returns 1 for unequal inputs and emits one unified hunk with up to
+three lines of surrounding context. `patch` accepts multiple unified hunks
+with exact positions and context. Both handle a missing final newline and
+limit text files to 32 KiB and 4,096 lines. [Unified diff format](https://www.gnu.org/software/diffutils/manual/html_node/Detailed-Unified.html)
+
+`ukv /data/reference.kv` opens a database shell. Use `begin`, `put KEY VALUE`,
+`del KEY`, `get KEY`, `list`, `commit`, `rollback`, and `quit`. A standalone
+`ukv /data/reference.kv put KEY VALUE` commits one update. The file holds up
+to 256 entries with 23-byte keys and 71-byte values. An exclusive writer
+lease serializes transactions. A commit bulk-builds a checksummed B+Tree,
+publishes the entire image with the filesystem's atomic replacement, and
+synchronizes storage before reporting success. Exiting discards an open
+transaction. The `.kvlock` sidecar is used for writer coordination.
+
 ## Binary comparison and inspection
 
 `cmp FIRST SECOND` compares the bytes in two files and reports the first

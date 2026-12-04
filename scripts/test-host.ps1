@@ -4,7 +4,7 @@
 [CmdletBinding()]
 param([string]$HostCompiler='C:/msys64/mingw64/bin/gcc.exe',[string[]]$Skip=@(),[string]$Image)
 . "$PSScriptRoot/windows-tools.ps1"
-$suites=@('app-args','app-env','app-profile','brcm-auth','byte-pipe','compress','data-backup','data-v6-extents','data-v6-journal','data-v6-writes','device-inventory',
+$suites=@('app-args','app-env','app-profile','brcm-auth','btree','byte-pipe','compress','data-backup','data-v6-extents','data-v6-journal','data-v6-writes','device-inventory',
     'dhcp','dns','heap','memory','mmu','netprobe','network-session','p256','persist-v4','persist-v5',
     'pi5-health','process-state','ramfs','resources','rp1','sae-h2e','sae-hunt','sae-session',
     'tasks','terminal','tick','trust-time','usb','user-allocator','user-heap','user-mmu','ustar',

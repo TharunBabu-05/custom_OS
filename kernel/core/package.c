@@ -1,16 +1,21 @@
 #include "package.h"
 #include "console.h"
 #include "crypto.h"
+#include "compress.h"
 #include "ecdsa.h"
 #include "elf_app.h"
+#include "heap.h"
 #include "memory.h"
 #include "mmu.h"
+#include "package_format.h"
 #include "process.h"
 #include "sha256.h"
 #include "trust_time.h"
 #include "vfs.h"
 
-enum { NAMES=17, VERSIONS=16, PATHS=24, FILES=4, DEPS=3, ACTIVE=4, CATALOG=8, MAX_REPOSITORY=65536 };
+enum { NAMES=PACKAGE_NAME_BYTES, VERSIONS=PACKAGE_VERSION_BYTES, PATHS=PACKAGE_PATH_BYTES,
+       FILES=PACKAGE_FILES, DEPS=PACKAGE_DEPS, ACTIVE=4, CATALOG=PACKAGE_RELEASES,
+       MAX_REPOSITORY=PACKAGE_CATALOG_MAX };
 struct identity { char name[NAMES],version[VERSIONS]; };
 struct member { char name[PATHS];uint32_t bytes;unsigned char digest[32]; };
 struct release {
@@ -89,13 +94,15 @@ static uint32_t little32(const unsigned char *p)
 { return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
 static bool verified_catalog(const unsigned char *raw,size_t bytes,struct catalog *repo)
 {
-    if (bytes<144 || !crypto_equal(raw,"OUROSRP1",8) || !raw[8] || raw[8]>CATALOG) { return false; }
+    if (bytes<PACKAGE_HEADER_BYTES+PACKAGE_SIGNATURE_BYTES || !crypto_equal(raw,PACKAGE_MAGIC,8) ||
+        !raw[8] || raw[8]>CATALOG) { return false; }
     for (unsigned i=9;i<16;++i) { if (raw[i]) { return false; } }
     unsigned char hash[32];digest(raw+16,64,hash);
     if (!crypto_equal(anchor,hash,32)) { return false; }
-    digest(raw,bytes-64,hash);
-    if (!ecdsa_p256_verify(raw+16,hash,raw+bytes-64,raw+bytes-32)) { return false; }
-    struct cursor c={raw+80,bytes-144};
+    size_t signed_bytes=bytes-PACKAGE_SIGNATURE_BYTES;
+    digest(raw,signed_bytes,hash);
+    if (!ecdsa_p256_verify(raw+16,hash,raw+signed_bytes,raw+bytes-32)) { return false; }
+    struct cursor c={raw+PACKAGE_HEADER_BYTES,signed_bytes-PACKAGE_HEADER_BYTES};
     repo->count=raw[8];
     for (unsigned i=0;i<repo->count;++i) {
         struct bundle *b=&repo->bundles[i];struct release *r=&b->release;
@@ -320,7 +327,7 @@ static enum fs_result install(const char *source,const struct identity *requeste
     if (!have_anchor) { return FS_ACCESS; }
     uint32_t bytes;enum fs_result result=vfs_file_size(source,&bytes);
     if (result!=FS_OK) { return result; }
-    if (bytes<144 || bytes>MAX_REPOSITORY) { return FS_FILE_TOO_LARGE; }
+    if (bytes<18 || bytes>MAX_REPOSITORY) { return FS_FILE_TOO_LARGE; }
     uint64_t physical;unsigned pages=(bytes+4095)/4096;
     if (!page_alloc_run(pages,&physical)) { return FS_NO_MEMORY; }
     if (!mmu_dma_buffer(physical,(size_t)pages*4096)) { result=FS_NO_MEMORY;goto release; }
@@ -329,13 +336,23 @@ static enum fs_result install(const char *source,const struct identity *requeste
     result=vfs_read(source,0,raw,bytes,&read);
     if (result==FS_OK) {
         struct catalog repo={0};
+        unsigned char *decoded=NULL;
+        size_t catalog_bytes=bytes;
+        const unsigned char *catalog=raw;
         if (read!=bytes) { result=FS_IO; }
-        else if (!verified_catalog(raw,bytes,&repo)) { result=FS_CORRUPT; }
-        else {
+        if (result==FS_OK && raw[0]==0x1f && raw[1]==0x8b) {
+            decoded=kmalloc(MAX_REPOSITORY);
+            if (!decoded) { result=FS_NO_MEMORY; }
+            else if (!gzip_unpack(raw,bytes,decoded,MAX_REPOSITORY,&catalog_bytes)) { result=FS_CORRUPT; }
+            else { catalog=decoded; }
+        }
+        if (result==FS_OK && !verified_catalog(catalog,catalog_bytes,&repo)) { result=FS_CORRUPT; }
+        if (result==FS_OK) {
             vfs_package_edit(true);
             result=install_catalog(&repo,requested);
             vfs_package_edit(false);
         }
+        if (!kfree(decoded)) { result=FS_IO; }
     }
     crypto_wipe(raw,bytes);
 release:

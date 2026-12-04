@@ -1,0 +1,329 @@
+"""Exercise the native development tools on a copied QEMU disk image."""
+
+import argparse
+from contextlib import closing
+import gzip
+import hashlib
+import http.client
+from pathlib import Path
+import queue
+import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / "build/handoff-test"
+
+FIXTURES = {
+    "QTESTASM.BIN": r"""
+.text
+.global _start
+_start:
+ adr x2, data_value
+ ldr w3, [x2]
+ cmp w3, #7
+ b.ne fail
+ adr x2, scratch
+ ldr w4, [x2]
+ cbnz w4, fail
+ str w3, [x2]
+ adr x0, message
+ mov x1, #12
+ mov x8, #1
+ svc #0
+ mov x0, #0
+ b done
+fail:
+ mov x0, #2
+done:
+ mov x8, #0
+ svc #0
+.rodata
+message: .ascii "assembly-ok\n"
+.data
+data_value: .word 7
+.bss
+.balign 16
+scratch: .zero 4
+""".lstrip(),
+    "QTESTUCC.BIN": """
+int main(void) {
+    int n = 0;
+    int total = 0;
+    while (n < 8) {
+        total = total + square(n);
+        n = n + 1;
+    }
+    if (total == 140 && (11 % 4) == 3 && square(2 + 1) == 9 && (1 || stop())) {
+        if (putchar(88) != 88) { return 3; }
+        putchar(10);
+        puts("compiler-ok");
+        return 0;
+    }
+    return 2;
+}
+int square(int value) { return value * value; }
+int stop(void) { puts("short-circuit-broken"); return 0; }
+""".lstrip(),
+    "QTESTMK.BIN": (
+        ".PHONY: all\n"
+        "all: /data/make-a /data/make-b\n"
+        "/data/make-a: /data/make-src\n"
+        "\twrite /data/make-a make-a\n"
+        "/data/make-b: /data/make-src\n"
+        "\twrite /data/make-b make-b\n"
+    ),
+    "QTESTPKG.BIN": (
+        "package devkit 1\n"
+        "requires devlib 1\n"
+        "file main.elf /data/compiled.elf\n"
+        "file note.txt /data/make-src\n"
+        "package devlib 1\n"
+        "file library.txt /data/make-a\n"
+    ),
+    "QTESTOLD.BIN": "first\nmiddle\nold last",
+    "QTESTNEW.BIN": "first\nmiddle\nnew last\n",
+}
+
+
+def fixtures(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, data in FIXTURES.items():
+        (directory / name).write_bytes(data.encode("ascii"))
+
+
+class Guest:
+    def __init__(self, qemu, kernel, disk, port, log):
+        self.log = log
+        self.output = queue.Queue()
+        self.lines = []
+        self.stderr = log.with_suffix(".stderr.log").open("wb")
+        command = [
+            str(qemu), "-machine", "virt-9.2,virtualization=on,secure=off",
+            "-cpu", "cortex-a76", "-accel", "tcg", "-m", "128", "-smp", "1",
+            "-display", "none", "-monitor", "none", "-serial", "stdio",
+            "-kernel", str(kernel), "-append", "ouros.startup=monitor",
+            "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device",
+            "-device", "virtio-net-device,netdev=lan",
+            "-netdev", f"user,id=lan,hostfwd=tcp:127.0.0.1:{port}-:7018",
+            "-device", "qemu-xhci,id=xhci,p3=0",
+            "-drive", f"file={disk},if=none,format=raw,id=disk",
+            "-device", "usb-storage,bus=xhci.0,drive=disk",
+        ]
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr)
+        self.capture_thread = threading.Thread(target=self.capture, daemon=True)
+        self.capture_thread.start()
+
+    def capture(self):
+        for line in self.process.stdout:
+            self.output.put(line.decode("utf-8", errors="replace").rstrip("\r\n"))
+        self.output.put(None)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait(timeout=10)
+        self.capture_thread.join(timeout=3)
+        while not self.output.empty():
+            line = self.output.get_nowait()
+            if line is not None:
+                self.lines.append(line)
+        self.log.write_text("\n".join(self.lines) + "\n", encoding="utf-8")
+        self.stderr.close()
+        self.process.stdin.close()
+        self.process.stdout.close()
+
+    def wait(self, pattern, timeout=18):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                line = self.output.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty:
+                break
+            if line is None:
+                break
+            self.lines.append(line)
+            match = re.search(pattern, line)
+            if match:
+                return match
+        raise RuntimeError(f"Missing {pattern!r}. See {self.log}\n" + "\n".join(self.lines[-12:]))
+
+    def send(self, line):
+        for byte in (line + "\r\n").encode("ascii"):
+            self.process.stdin.write(bytes([byte]))
+            self.process.stdin.flush()
+            time.sleep(0.008)
+
+    def expect(self, command, pattern, timeout=18):
+        self.send(command)
+        return self.wait(pattern, timeout)
+
+    def app(self, command, pattern=None, status=0, timeout=18):
+        self.send(command)
+        result = self.wait(pattern, timeout) if pattern else None
+        self.wait(rf"^child exit={status}$", timeout)
+        return result
+
+    def boot(self, net=False):
+        self.wait("Kernel monitor ready", 40)
+        time.sleep(0.5)
+        self.expect("storageinit", "/boot: FAT32", 30)
+        self.expect("datainit", "/data: OurOS")
+        self.expect("irqinit", "GICv2 initialization: ok")
+        self.expect("timerstart", "Periodic physical timer started")
+        if net:
+            self.expect("qnet up", "virtio-net DHCP started")
+            for _ in range(30):
+                state = self.expect("qnet", r"virtio-net (ready|down) address=([0-9.]+)")
+                if state.groups() == ("ready", "10.0.2.15"):
+                    break
+                time.sleep(1)
+            else:
+                raise RuntimeError("QEMU networking did not acquire its lease")
+
+    def shell(self):
+        self.expect("appshell", "OurOS EL0 shell")
+
+    def monitor(self):
+        self.expect("exit", "App resources restored")
+
+
+def check_compilers(guest):
+    guest.app("uasm /boot/QTESTASM.BIN -o /data/assembled.elf")
+    guest.app("run /data/assembled.elf", r"^assembly-ok$")
+    guest.app("ucc /boot/QTESTUCC.BIN -o /data/compiled.elf")
+    guest.app("run /data/compiled.elf", r"^compiler-ok$")
+    guest.app("ucc /boot/QTESTASM.BIN -o /data/compiled.elf", r"ucc: line", status=1)
+    guest.app("run /data/compiled.elf", r"^compiler-ok$")
+    if "short-circuit-broken" in guest.lines:
+        raise RuntimeError("The generated C program evaluated the right-hand side of ||")
+    print("PASS: native assembly and compilation, segmented data/BSS, control flow, calls, and failed-output preservation.", flush=True)
+
+
+def check_build_tools(guest):
+    guest.send("cp /boot/QTESTMK.BIN /data/Makefile")
+    guest.send("echo initial-input > /data/make-src")
+    guest.wait(r"^child exit=0$")
+    build = "umake -f /data/Makefile -j 2"
+    guest.app(build, r"umake: complete, peak jobs=2")
+    guest.app(build, r"umake: complete, peak jobs=0")
+    guest.app("echo changed-input >> /data/make-src")
+    guest.app(build, r"umake: complete, peak jobs=2")
+    guest.send("cp /boot/QTESTOLD.BIN /data/before.txt")
+    guest.app("diff /data/before.txt /boot/QTESTNEW.BIN > /data/edit.diff", status=1)
+    guest.app("patch /data/before.txt /data/edit.diff")
+    guest.app("cmp /data/before.txt /boot/QTESTNEW.BIN")
+    guest.app("patch /data/before.txt /data/edit.diff", "malformed diff or context mismatch", status=1)
+    guest.app("cmp /data/before.txt /boot/QTESTNEW.BIN")
+    print("PASS: parallel recipes, incremental builds and rebuilds, unified diff, and atomic patch rejection.", flush=True)
+
+
+def check_database(guest):
+    guest.expect("ukv /data/check.kv", "ukv: transaction shell")
+    guest.expect("begin", r"ukv> begin")
+    for i in range(11):
+        guest.send(f"put key{i:02} value-{i}")
+    guest.expect("commit", "ukv: committed generation 1")
+    guest.send("begin")
+    guest.send("put key00 discarded")
+    guest.send("rollback")
+    guest.expect("get key00", r"^value-0$")
+    guest.expect("quit", r"^child exit=0$")
+    guest.app("ukv /data/check.kv get key10", r"^value-10$")
+
+
+def check_package(guest, port):
+    guest.app("pkgbuild keygen /tmp/sign")
+    guest.app("pkgbuild keygen /tmp/sign", "pkgbuild: keygen failed", status=1)
+    guest.send("run -t 90 /boot/PKGBUILD.ELF build /boot/QTESTPKG.BIN /tmp/sign /data/devkit.opkg")
+    pin = guest.wait(r"^pkgtrust ([0-9a-f]{64})$", 90).group(1)
+    expected = guest.wait(r"^SHA-256 ([0-9a-f]{64})$").group(1)
+    guest.wait(r"pkgbuild: signed 2 release\(s\)")
+    guest.wait(r"^child exit=0$")
+    guest.expect("bg 30 /boot/PKGBUILD.ELF serve 7018 /data/devkit.opkg", "pkgbuild: serving /devkit.opkg", 60)
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=10)) as client:
+        client.request("GET", "/devkit.opkg")
+        response = client.getresponse()
+        body = response.read()
+        if response.status != 200 or hashlib.sha256(body).hexdigest() != expected:
+            raise RuntimeError("The served package did not match the signed build output")
+    raw = gzip.decompress(body)
+    if raw[:9] != b"OUROSRP1\x02" or hashlib.sha256(raw[16:80]).hexdigest() != pin:
+        raise RuntimeError("The served archive did not contain the expected repository identity")
+    guest.expect("waitall", r"job pid=\d+ exit=0")
+    guest.monitor()
+    guest.expect("pkgtrust " + "0" * 64, "Package signing key pinned")
+    install = "pkginstall /data/devkit.opkg devkit 1"
+    guest.expect(install, "Package operation failed")
+    guest.expect("pkgtrust " + pin, "Package signing key pinned")
+    guest.expect(install, "Package ready devkit 1", 60)
+    guest.expect("pkgstart devkit", r"^compiler-ok$")
+    guest.expect("pkglist", r"^devlib 1$")
+    print("PASS: on-device signing, compressed package HTTP download, wrong-key rejection, dependency install, and installed ELF execution.", flush=True)
+
+
+def first_boot(guest, port):
+    guest.boot(net=True)
+    guest.shell()
+    check_compilers(guest)
+    check_build_tools(guest)
+    check_database(guest)
+    check_package(guest, port)
+    guest.shell()
+    guest.expect("ukv /data/check.kv", "ukv: transaction shell")
+    guest.expect("begin", r"ukv> begin")
+    guest.send("del key00")
+    guest.expect("get key00", "ukv: key not found")
+    # Leave the transaction active and terminate the VM without a guest shutdown.
+
+
+def run(qemu, kernel, image):
+    BUILD.mkdir(parents=True, exist_ok=True)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    with image.open("rb") as source:
+        before = hashlib.file_digest(source, "sha256").digest()
+    with tempfile.TemporaryDirectory(prefix="native-tools-", dir=BUILD) as temp:
+        scratch = Path(temp) / "scratch.img"
+        shutil.copyfile(image, scratch)
+        with Guest(qemu, kernel, scratch, port, BUILD / "native-tools.log") as guest:
+            first_boot(guest, port)
+        with Guest(qemu, kernel, scratch, port, BUILD / "native-tools-reopen.log") as guest:
+            guest.boot()
+            guest.shell()
+            guest.app("ukv /data/check.kv get key00", r"^value-0$")
+            guest.app("ukv /data/check.kv get key10", r"^value-10$")
+            guest.app("ukv /data/check.kv del key00", "ukv: committed generation 2")
+            guest.app("ukv /data/check.kv get key00", "ukv: key not found", status=1)
+            guest.monitor()
+            guest.expect("fileinfo", "Open files: 0/16")
+            guest.expect("poweroff", "Poweroff: storage synchronized and idle")
+            if guest.process.wait(timeout=10):
+                raise RuntimeError("QEMU did not exit cleanly")
+    with image.open("rb") as source:
+        if hashlib.file_digest(source, "sha256").digest() != before:
+            raise RuntimeError("The source disk image changed")
+    print("PASS: multileaf database commit, rollback, restart with an open transaction, and cleanup.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--fixtures", type=Path, help="Write the boot fixtures to a staging directory")
+    mode.add_argument("--image", type=Path, help="Test a writable v5 image built with the boot fixtures")
+    parser.add_argument("--kernel", type=Path, default=BUILD / "kernel.bin")
+    parser.add_argument("--qemu", type=Path, default=ROOT / ".dist/qemu/qemu-system-aarch64.exe")
+    args = parser.parse_args()
+    if args.fixtures:
+        fixtures(args.fixtures)
+    else:
+        run(args.qemu.resolve(strict=True), args.kernel.resolve(strict=True), args.image.resolve(strict=True))

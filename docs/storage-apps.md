@@ -1,5 +1,44 @@
 # Phase 32 Storage and apps
 
+## Build and serve signed packages in OurOS
+
+`pkgbuild build MANIFEST KEY /data/NAME.opkg` builds a gzip-compressed,
+P-256-signed repository. Each release lists up to four files and three
+dependencies. A catalog holds up to eight releases, with up to 32 KiB per
+member and 64 KiB for the uncompressed catalog. The output also has to fit
+the mounted volume's file limit. The builder validates any `main.elf` with
+the same ELF parser used by the kernel.
+
+The manifest is line-based. Quoted paths may contain spaces.
+
+```text
+package demo 1
+requires support 1
+file main.elf /data/demo.elf
+file guide.txt /data/guide.txt
+package support 1
+file assets.txt /data/assets.txt
+```
+
+```text
+pkgbuild keygen /tmp/demo-signing.key
+run -t 90 /boot/PKGBUILD.ELF build /data/demo.manifest /tmp/demo-signing.key /data/demo.opkg
+bg 30 /boot/PKGBUILD.ELF serve 7080 /data/demo.opkg
+```
+
+`keygen` creates a new private file on a filesystem that enforces file modes.
+The key in `/tmp` lasts for the current boot. `serve` opens a single HTTP
+connection and serves only `/demo.opkg`. It requires an active TCP session.
+The package's ECDSA signature is checked by the recipient against a trusted
+public-key fingerprint. The builder prints that fingerprint and the SHA-256
+of the compressed download. HTTPS `pkgget` also accepts `.opkg` downloads
+and checks the supplied SHA-256 before saving them.
+
+At the monitor, `pkgtrust FINGERPRINT` pins the signing key and
+`pkginstall /data/demo.opkg demo 1` installs the release and its dependencies
+on `/data` v5. `pkgstart demo` starts the installed ELF. Existing `.OPR`
+repositories use the same trust and installation commands.
+
 ## Host v6 extent images
 
 `scripts/data-v6-extents.ps1` creates a sparse `.v6extents` file under
