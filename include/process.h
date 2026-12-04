@@ -42,6 +42,8 @@ void process_service_info(const char *name);
 void process_service_list(void);
 void process_service_step(void);
 bool process_test(void);
+bool process_hv_access(uint64_t owner);
+unsigned process_merge_anonymous(uint64_t first,uint64_t second);
 bool process_command(const char *line);
 bool app_file_command(const char *verb,const char *arguments);
 /* Called only for lower-AArch64 sync/IRQ frames after IRQ acknowledgement. */

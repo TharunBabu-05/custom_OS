@@ -36,12 +36,44 @@ run /boot/GOVCHK.ELF filter
 
 ## OurHV
 
-On QEMU `virt` with `virtualization=on`, the boot CPU retains the OurHV monitor
-at EL2. The `hvtest` monitor command boots a built-in single-CPU EL1 guest
-with separate stage-2 code and data pages. The guest initializes its stack,
-uses an emulated board register, and reports progress with HVC. An unmapped IPA
-ends the probe and returns control to the original kernel. The guest image is a
-freestanding diagnostic with its own entry point and memory. [Arm stage-2 translation](https://support.arm.com/documentation/102142/0100/Stage-2-translation)
+On QEMU `virt` with `virtualization=on`, OurHV keeps up to four one-vCPU guests
+on the boot CPU. An EL2 timer bounds each slice, and the VMM can run one guest
+or visit its guests in round-robin order. Each guest has its own stage-2 tables,
+register context, and emulated GICv2 distributor and CPU interface. The interrupt
+model covers the virtual timer and the two virtual devices. FP/SIMD, hardware
+debug, and PMU are outside the guest profile. `hvtest` runs the original built-in
+guest probe, and `hvinfo` reports active VMs and pages. [Arm stage-2 translation](https://support.arm.com/documentation/102142/0100/Stage-2-translation) · [Arm monitor and debug controls](https://support.arm.com/documentation/ddi0595/2021-09/AArch64-Registers/MDCR-EL2--Monitor-Debug-Configuration-Register--EL2-?lang=en)
+
+Privileged EL0 runners use `/dev/ourhv` and `UOS_IOCTL_HV` to allocate guest RAM
+slots, read or write memory, get or set core registers, and dequeue VM exits.
+Each VM has a 16-entry exit ring that reports overwritten records. The API allows
+up to 12 RAM slots and 1,024 pages per guest, subject to available memory.
+One modern virtio-mmio block device uses a disk image held open on `/data`.
+One virtio-mmio console connects to a PTY. Guest device DMA uses checked
+stage-2 RAM accesses. [Virtio specification](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html)
+
+`ourvm boot` loads a flat, freestanding guest image. `HVGUEST.BIN` is the nested
+OurOS test profile with its own command loop and guest virtio drivers. It runs
+`read`, `inc`, `irq`, `save`, and `quit`. `ourvm load` restores a saved guest.
+Checkpoints hold core registers, the virtual clock and interrupt state, device
+queue state, memory-slot metadata, and modified pages. Restore opens a fresh
+PTY. The backing disk must still match its saved digest. Checkpoint size is
+subject to the `/data` file-size limit.
+
+The VMM can request page deduplication for two of its guests or for two eligible
+EL0 address spaces. These scans match pages by SHA-256 and byte comparison.
+A write gives the writer a private copy. Scans run on demand on the boot CPU.
+
+The QEMU regression script creates a temporary copy-on-write disk, verifies
+these interfaces, and reopens a saved guest after an outer-VM restart.
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass -Force
+& scripts/build.ps1 -Target handoff-test -KeepBuildFiles
+$result = @(& scripts/image-rpi5.ps1 -Console header -DataVersion 5 -BuildOnly -KeepBuildFiles -OurHVGuest)
+$image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1).Substring(7)
+python scripts/test-ourhv-qemu.py $image
+```
 
 ## Virtio-9P
 

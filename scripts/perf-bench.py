@@ -29,9 +29,10 @@ METRICS = {
 
 
 @contextmanager
-def guest_machine(qemu, kernel, image, disk, cpus=1):
-    qemu_img = qemu.with_name("qemu-img.exe" if qemu.suffix == ".exe" else "qemu-img")
-    subprocess.run([qemu_img, "create", "-q", "-f", "qcow2", "-F", "raw", "-b", str(image), disk], check=True)
+def guest_machine(qemu, kernel, image, disk, cpus=1, reuse=False):
+    if not reuse:
+        qemu_img = qemu.with_name("qemu-img.exe" if qemu.suffix == ".exe" else "qemu-img")
+        subprocess.run([qemu_img, "create", "-q", "-f", "qcow2", "-F", "raw", "-b", str(image), disk], check=True)
     arguments = [
         qemu, "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "cortex-a76", "-accel", "tcg",
         "-smp", str(cpus), "-m", "256", "-display", "none", "-monitor", "none", "-serial", "stdio",

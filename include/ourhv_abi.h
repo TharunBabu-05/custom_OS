@@ -1,0 +1,22 @@
+#ifndef OUROS_OURHV_ABI_H
+#define OUROS_OURHV_ABI_H
+#include <stdint.h>
+
+enum { UOS_IOCTL_HV=32, UOS_HV_TRANSFER=384, UOS_HV_PAGE=4096 };
+enum uos_hv_operation {
+    HV_CREATE=1,HV_DESTROY,HV_MAP,HV_READ,HV_WRITE,HV_GET_REGS,HV_SET_REGS,
+    HV_RUN,HV_ROUND,HV_EVENT,HV_DISK,HV_CONSOLE_IN,HV_CONSOLE_OUT,HV_SAVE,HV_LOAD,HV_MERGE,HV_MERGE_PROCESSES
+};
+enum { HV_RAM_READ=1,HV_RAM_WRITE=2,HV_RAM_EXEC=4 };
+enum { HV_EXIT_BUDGET=1,HV_EXIT_HVC,HV_EXIT_WAIT,HV_EXIT_MMIO,HV_EXIT_FAULT,HV_EXIT_HALT };
+enum { HV_GICD=0x08000000,HV_GICC=0x08010000,HV_BLK=0x0a000000,HV_CONSOLE=0x0a000200,
+       HV_IRQ_TIMER=27,HV_IRQ_BLOCK=48,HV_IRQ_CONSOLE=49 };
+
+struct uos_hv_regs { uint64_t x[31],pc,pstate,sp0,sp1; };
+struct uos_hv_event { uint64_t reason,pc,esr,ipa,value; };
+struct uos_hv_call {
+    uint64_t op,handle,a,b,c;
+    union { unsigned char raw[UOS_HV_TRANSFER];struct uos_hv_regs regs;struct uos_hv_event event; } data;
+};
+_Static_assert(sizeof(struct uos_hv_call)==424,"OurHV ioctl ABI");
+#endif

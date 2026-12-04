@@ -13,6 +13,7 @@
 #include "user_abi.h"
 #ifndef OUROS_PI5
 #include "qemu_peripherals.h"
+#include "ourhv.h"
 #endif
 #include <string.h>
 
@@ -25,10 +26,10 @@ static const char *const mount_sources[]={"ramfs","boot","data","hostshare"};
 static const char *const mount_types[]={"ramfs","vfat","ouros","9p"};
 static const char *const devices[]={"null","zero","random","tty","console","fb0","vda","ptmx"
 #ifndef OUROS_PI5
-    ,"audio"
+    ,"audio","ourhv"
 #endif
 };
-enum { NULL_DEVICE,ZERO_DEVICE,RANDOM_DEVICE,TTY_DEVICE,CONSOLE_DEVICE,FB_DEVICE,VDA_DEVICE,PTMX_DEVICE,AUDIO_DEVICE };
+enum { NULL_DEVICE,ZERO_DEVICE,RANDOM_DEVICE,TTY_DEVICE,CONSOLE_DEVICE,FB_DEVICE,VDA_DEVICE,PTMX_DEVICE,AUDIO_DEVICE,HV_DEVICE };
 static const char *const proc_files[]={"uptime","meminfo","cpuinfo","mounts","processes","processes-long","net"};
 enum { UPTIME,MEMINFO,CPUINFO,MOUNTS,PROCESSES,PROCESSES_LONG,NET,TCP,PID_DIR,STATUS,MAPS };
 
@@ -254,6 +255,12 @@ static enum fs_result open_node(const char *path,uint64_t owner,unsigned access)
             if (!virtio.read) { return FS_NOT_READY; }
             if (!process_proc_access(owner,UOS_POLICY_ALL)) { return FS_ACCESS; }
         }
+#ifndef OUROS_PI5
+        if (index==HV_DEVICE) {
+            if (!ourhv_available()) { return FS_NOT_READY; }
+            if (!process_hv_access(owner) || (access&(KFILE_READ|KFILE_WRITE))!=(KFILE_READ|KFILE_WRITE)) { return FS_ACCESS; }
+        }
+#endif
     } else {
         uint64_t pid=0;
         int index=proc_path(path+6,&pid);
@@ -336,6 +343,9 @@ static enum fs_result ioctl_node(const char *path,uint64_t owner,unsigned reques
 {
     if (!dev_path(path)) { return FS_NOT_TTY; }
     int index=find(path+5,devices,sizeof(devices)/sizeof(*devices));
+#ifndef OUROS_PI5
+    if (index==HV_DEVICE) { return ourhv_ioctl(owner,request,data,bytes); }
+#endif
     if ((index==TTY_DEVICE || index==CONSOLE_DEVICE) && request==UOS_IOCTL_TTY_SIZE && bytes==sizeof(struct uos_tty_size)) {
         if (!process_tty_write(owner)) { return FS_NOT_TTY; }
         unsigned columns=80,rows=24;

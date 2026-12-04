@@ -3,7 +3,7 @@
 param([ValidateSet('debug','header')][string]$Console = 'debug',[ValidateSet(1,2,3,4,5,6)][int]$DataVersion=4,[string]$DataBackup,
       [string[]]$Repository,[switch]$SpareRecoveryTest,[switch]$WriteBack,[switch]$Uncached,[switch]$KeepBuildFiles,[switch]$BuildOnly,
       [ValidateRange(2,64)][int]$DataSizeGiB=2,[switch]$CompressBootAssets,[string[]]$TestBootFile,
-      [switch]$CrashSymbols)
+      [switch]$CrashSymbols,[switch]$OurHVGuest)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/rpi5-profile.ps1"
 . "$PSScriptRoot/disk-image-backups.ps1"
@@ -59,6 +59,10 @@ if ($DataVersion -eq 5) {
     [IO.File]::WriteAllBytes((Join-Path $files 'EXTENT.BIN'),$extent)
 }
 & "$PSScriptRoot/build-apps.ps1" -Symbols:$CrashSymbols
+if ($OurHVGuest) {
+    & "$PSScriptRoot/build-ourhv-guest.ps1"
+    Copy-Item -LiteralPath (Join-Path $ProjectRoot 'build/ourhv/HVGUEST.BIN') -Destination $files
+}
 Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'build/apps') -File | Where-Object {
     $_.Extension -eq '.ELF' -or ($CrashSymbols -and $_.Extension -eq '.SYM')
 } | ForEach-Object {

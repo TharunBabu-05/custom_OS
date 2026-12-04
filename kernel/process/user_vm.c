@@ -4,6 +4,8 @@
 #include "kfile.h"
 #include "mmu.h"
 #include "page_swap.h"
+#include "sha256.h"
+#include "crypto.h"
 #include <string.h>
 
 enum { ROOT_SLOT=USER_MMAP_BASE>>30, LEAF_PAGES=512,VM_EXEC=4 };
@@ -903,4 +905,64 @@ unsigned user_vm_owned_pages(const struct user_vm_space *const *spaces,unsigned 
     for (unsigned i=0;i<count;++i) { pages+=user_vm_mark_owned(spaces[i],true); }
     for (unsigned i=0;i<count;++i) { (void)user_vm_mark_owned(spaces[i],false); }
     return pages;
+}
+
+/* Called by the boot CPU with every affected address space quiesced. The
+ * ordinary private anonymous write-fault path splits the retained page. */
+struct anon_candidate {
+    struct vm_page *page;
+    uint64_t *entry;
+    unsigned char hash[32];
+};
+
+static bool anon_candidate(const struct user_vm_space *vm,const struct user_vm_leaf *leaf,unsigned slot)
+{
+    const struct vm_page *page=leaf->pages[slot];
+    const struct user_vma *area=area_at(vm,leaf_base(leaf)+slot*PAGE_SIZE);
+    return area && area->protection==(UOS_READ|UOS_WRITE) && !area->file && !area->elf && !area->huge &&
+        !area->shared && page && leaf->entries[slot] && page->physical && !page->identity && !page->swap &&
+        !page->image && page->refs==1;
+}
+
+static struct anon_candidate *anon_bucket(struct anon_candidate buckets[128],const struct vm_page *page,
+                                           unsigned char hash[32])
+{
+    struct sha256 sum;
+    sha256_init(&sum);sha256_update(&sum,(void *)(uintptr_t)page->physical,PAGE_SIZE);sha256_final(&sum,hash);
+    return &buckets[hash[0]&127];
+}
+
+unsigned user_vm_merge(struct user_vm_space *a,uint8_t asid_a,struct user_vm_space *b,uint8_t asid_b)
+{
+    struct anon_candidate *buckets=kcalloc(128,sizeof(*buckets));
+    if (!buckets) { return 0; }
+    for (struct user_vm_leaf *leaf=a->leaves;leaf;leaf=leaf->next) {
+        for (unsigned i=0;i<LEAF_PAGES;++i) {
+            if (!anon_candidate(a,leaf,i)) { continue; }
+            unsigned char hash[32];
+            struct anon_candidate *target=anon_bucket(buckets,leaf->pages[i],hash);
+            target->page=leaf->pages[i];target->entry=&leaf->entries[i];
+            memcpy(target->hash,hash,sizeof(hash));
+        }
+    }
+    unsigned merged=0;
+    for (struct user_vm_leaf *leaf=b->leaves;leaf && merged<128;leaf=leaf->next) {
+        for (unsigned i=0;i<LEAF_PAGES && merged<128;++i) {
+            if (!anon_candidate(b,leaf,i)) { continue; }
+            struct vm_page *old=leaf->pages[i];
+            unsigned char hash[32];
+            struct anon_candidate *match=anon_bucket(buckets,old,hash);
+            if (!match->page || !crypto_equal(hash,match->hash,32) ||
+                !crypto_equal((void *)(uintptr_t)old->physical,(void *)(uintptr_t)match->page->physical,PAGE_SIZE)) { continue; }
+            ++match->page->refs;
+            *match->entry=0;leaf->entries[i]=0;
+            mmu_invalidate_asid(asid_a);mmu_invalidate_asid(asid_b);
+            *match->entry=descriptor(match->page,UOS_READ);
+            leaf->entries[i]=*match->entry;
+            leaf->pages[i]=match->page;
+            if (put_page(old)) { ++merged; }
+        }
+    }
+    (void)kfree(buckets);
+    return merged;
 }

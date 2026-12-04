@@ -1,0 +1,309 @@
+#include "ourhv_internal.h"
+#include "kfile.h"
+#include "local_socket.h"
+#include "vfs.h"
+#include <string.h>
+
+#define AVAILABLE_IRQS ((1ULL<<HV_IRQ_TIMER)|(1ULL<<HV_IRQ_BLOCK)|(1ULL<<HV_IRQ_CONSOLE))
+
+bool hv_mmio_reserved(uint64_t first,uint64_t end)
+{
+    return (first<HV_GICC+4096 && end>HV_GICD) || (first<HV_BLK+4096 && end>HV_BLK);
+}
+
+unsigned hv_gic_irq(const struct hv_gic *g)
+{
+    if (!g->distributor || !g->interface || g->active) { return 1023; }
+    uint64_t bits=g->pending&g->enabled&AVAILABLE_IRQS;
+    unsigned best=1023,priority=g->priority_mask;
+    while (bits) {
+        unsigned id=(unsigned)__builtin_ctzll(bits);
+        bits&=bits-1;
+        if (g->priority[id]<priority) { priority=g->priority[id];best=id; }
+    }
+    return best;
+}
+
+static uint32_t load32(const uint8_t *b)
+{ return (uint32_t)b[0]|(uint32_t)b[1]<<8|(uint32_t)b[2]<<16|(uint32_t)b[3]<<24; }
+static void store32(uint8_t *b,uint32_t n)
+{ for (unsigned i=0;i<4;++i) { b[i]=(uint8_t)(n>>(i*8)); } }
+static uint64_t load64(const uint8_t *b)
+{ return load32(b)|(uint64_t)load32(b+4)<<32; }
+static unsigned load16(const uint8_t *b) { return b[0]|(unsigned)b[1]<<8; }
+
+bool hv_gic_mmio(struct hv_gic *g,uint64_t ipa,bool write,uint32_t *v)
+{
+    if (ipa>=HV_GICC && ipa<HV_GICC+4096) {
+        switch (ipa-HV_GICC) {
+        case 0:if (write) { g->interface=*v&1; } else { *v=g->interface; }return true;
+        case 4:if (write) { g->priority_mask=*v&255; } else { *v=g->priority_mask; }return true;
+        case 8:if (!write) { *v=0; }return true;
+        case 12:
+            if (write) { return false; }
+            *v=hv_gic_irq(g);
+            if (*v<64) { g->active=1ULL<<*v; }
+            return true;
+        case 16:
+            if (write && *v<64 && g->active==(1ULL<<*v)) { g->active=0; }
+            return write;
+        case 24:if (!write) { *v=hv_gic_irq(g);return true; }return false;
+        default:return false;
+        }
+    }
+    if (ipa<HV_GICD || ipa>=HV_GICD+4096) { return false; }
+    unsigned at=(unsigned)(ipa-HV_GICD);
+    if (at==0) { if (write) { g->distributor=*v&1; } else { *v=g->distributor; }return true; }
+    if (at==4 || at==8 || at==0xfe8) { if (!write) { *v=at==4 ? 1 : at==0xfe8 ? 0x20 : 0; }return true; }
+    if (at>=0x400 && at<0x440) {
+        if (write) { store32(g->priority+at-0x400,*v); }
+        else { *v=load32(g->priority+at-0x400); }
+        return true;
+    }
+    if (at>=0x800 && at<0x840) { if (!write) { *v=0x01010101; }return true; }
+    if (at>=0xc00 && at<0xc10) { if (!write) { *v=0; }return true; }
+    unsigned bank=(at&4)*8;
+    uint64_t bits=(uint64_t)*v<<bank&AVAILABLE_IRQS;
+    switch (at&~4u) {
+    case 0x100:if (write) { g->enabled|=bits; } else { *v=(uint32_t)(g->enabled>>bank); }return true;
+    case 0x180:if (write) { g->enabled&=~bits; } else { *v=(uint32_t)(g->enabled>>bank); }return true;
+    case 0x200:if (write) { g->pending|=bits; } else { *v=(uint32_t)(g->pending>>bank); }return true;
+    case 0x280:if (write) { g->pending&=~bits; } else { *v=(uint32_t)(g->pending>>bank); }return true;
+    case 0x300:if (!write) { *v=(uint32_t)(g->active>>bank);return true; }return false;
+    default:return false;
+    }
+}
+
+bool hv_attach_disk(struct hv_vm *vm,const char *path)
+{
+    if (vm->disk || !hv_data_path(path)) { return false; }
+    char absolute[RAMFS_PATH_MAX];bool directory;
+    uint64_t handle,owner=hv_domain_owner(vm);
+    if (vfs_resolve("/",path,absolute,&directory)!=FS_OK || directory || !hv_data_path(absolute) ||
+        kfile_open(owner,"/",absolute,KFILE_READ|KFILE_WRITE,&handle)!=FS_OK) { return false; }
+    struct kfile_status info;
+    if (kfile_stat(owner,handle,&info)!=FS_OK || !info.bytes || info.bytes%512) {
+        (void)kfile_close(owner,handle);return false;
+    }
+    vm->disk=handle;vm->disk_bytes=info.bytes;
+    unsigned i=0;
+    do { vm->disk_path[i]=absolute[i]; } while (absolute[i++]);
+    return true;
+}
+
+void hv_detach_disk(struct hv_vm *vm)
+{
+    if (vm->disk) { (void)kfile_close(hv_domain_owner(vm),vm->disk); }
+    vm->disk=0;
+}
+
+bool hv_console_open(struct hv_vm *vm)
+{
+    if (local_socket_pty(hv_domain_owner(vm),vm->pty)) { return false; }
+    if (local_socket_pty_mode(vm->pty[0],0,true)) { hv_console_close(vm);return false; }
+    return true;
+}
+
+void hv_console_close(struct hv_vm *vm)
+{
+    for (unsigned i=0;i<2;++i) { if (vm->pty[i]) { local_socket_close(vm->pty[i]);vm->pty[i]=0; } }
+}
+
+int64_t hv_console_in(struct hv_vm *vm,const void *data,unsigned size)
+{
+    struct local_packet packet={.data=data,.bytes=size};
+    return local_socket_send(vm->pty[0],&packet);
+}
+
+int64_t hv_console_out(struct hv_vm *vm,void *data,unsigned size)
+{ return local_socket_pty_read(vm->pty[0],data,size); }
+
+enum { VQ_NEXT=1,VQ_WRITE=2,VIRTIO_BLOCK=0,VIRTIO_TERMINAL=1,
+       COMPLETED_IRQ=1,CONFIG_IRQ=2,DRIVER_READY=15,NEEDS_RESET=64,DRIVER_FAILED=128 };
+struct buffer { uint64_t address;unsigned bytes,flags; };
+
+static bool chain(struct hv_vm *vm,const struct hv_queue *q,unsigned head,struct buffer entries[HV_QUEUE_MAX],unsigned *count)
+{
+    uint32_t visited=0;
+    for (unsigned i=0;i<q->count;++i) {
+        uint8_t raw[16];
+        if (head>=q->count || (visited&(1u<<head)) ||
+            !hv_memory_copy(&vm->mem,q->desc+16*head,raw,sizeof(raw),false,false)) { return false; }
+        visited|=1u<<head;
+        struct buffer buffer={load64(raw),load32(raw+8),load16(raw+12)};
+        if (buffer.flags&~(VQ_NEXT|VQ_WRITE) || buffer.bytes>8192 ||
+            !hv_guest_range(&vm->mem,buffer.address,buffer.bytes,(buffer.flags&VQ_WRITE)!=0)) { return false; }
+        entries[i]=buffer;
+        if (!(buffer.flags&VQ_NEXT)) { *count=i+1;return true; }
+        head=load16(raw+14);
+    }
+    return false;
+}
+
+static bool disk_io(struct hv_vm *vm,const struct buffer *entry,unsigned n,unsigned *written)
+{
+    if (n<2 || (entry[0].flags&VQ_WRITE) || entry[0].bytes!=16 ||
+        !(entry[n-1].flags&VQ_WRITE) || !entry[n-1].bytes) { return false; }
+    uint8_t header[16],status=0,bounce[512];
+    if (!hv_memory_copy(&vm->mem,entry[0].address,header,sizeof(header),false,false)) { return false; }
+    unsigned type=load32(header);
+    uint64_t sector=load64(header+8),owner=hv_domain_owner(vm);
+    if (type==4 && n==2) {
+        if (vfs_data_sync()!=FS_OK) { status=1; }
+    } else if (type>1) { status=2; }
+    else {
+        uint64_t total=0;
+        for (unsigned i=1;i+1<n;++i) {
+            if (!!(entry[i].flags&VQ_WRITE)!=(type==0) || entry[i].bytes%512) { return false; }
+            total+=entry[i].bytes;
+        }
+        if (!vm->disk || sector>=vm->disk_bytes/512 || total>vm->disk_bytes-sector*512 || total>8192) { status=1; }
+        for (unsigned i=1;!status && i+1<n;++i) {
+            for (unsigned off=0;!status && off<entry[i].bytes;off+=512,++sector) {
+                uint64_t address=entry[i].address+off;
+                size_t done=0;
+                if (type==0) {
+                    if (kfile_pread(owner,vm->disk,bounce,sizeof(bounce),sector*512,&done)!=FS_OK || done!=512 ||
+                        !hv_memory_copy(&vm->mem,address,bounce,512,true,false)) { status=1; }
+                    else { *written+=512; }
+                } else if (!hv_memory_copy(&vm->mem,address,bounce,512,false,false) ||
+                    kfile_pwrite(owner,vm->disk,bounce,512,sector*512,&done)!=FS_OK || done!=512) { status=1; }
+            }
+        }
+    }
+    ++*written;
+    return hv_memory_copy(&vm->mem,entry[n-1].address,&status,1,true,false);
+}
+
+static int console_io(struct hv_vm *vm,unsigned queue,const struct buffer *entry,unsigned count,unsigned *written)
+{
+    if (count!=1 || !entry->bytes || !!(entry->flags&VQ_WRITE)!=(queue==0) ||
+        entry->bytes>UOS_LOCAL_MSG_MAX) { return -1; }
+    uint8_t data[UOS_LOCAL_MSG_MAX];
+    if (queue) {
+        if (!hv_memory_copy(&vm->mem,entry->address,data,entry->bytes,false,false)) { return -1; }
+        struct local_packet packet={.data=data,.bytes=entry->bytes};
+        int64_t n=local_socket_send(vm->pty[1],&packet);
+        return n==UOS_EAGAIN ? 0 : n!=(int64_t)entry->bytes ? -1 : 1;
+    }
+    int64_t n=local_socket_pty_read(vm->pty[1],data,entry->bytes);
+    if (n==UOS_EAGAIN || !n) { return 0; }
+    if (n<0 || !hv_memory_copy(&vm->mem,entry->address,data,(size_t)n,true,false)) { return -1; }
+    *written=(unsigned)n;
+    return 1;
+}
+
+static bool queue_span(struct hv_vm *vm,const struct hv_queue *q)
+{
+    unsigned n=q->count;
+    return n && n<=HV_QUEUE_MAX && !(n&(n-1)) && !(q->desc&15) && !(q->avail&1) && !(q->used&3) &&
+        hv_guest_range(&vm->mem,q->desc,16*n,false) && hv_guest_range(&vm->mem,q->avail,4+2*n,false) &&
+        hv_guest_range(&vm->mem,q->used,4+8*n,true);
+}
+
+static bool drain(struct hv_vm *vm,unsigned device,unsigned id)
+{
+    struct hv_virtio *dev=&vm->dev[device];
+    struct hv_queue *q=&dev->queue[id];
+    if (!q->ready || (dev->status&DRIVER_READY)!=DRIVER_READY || (dev->status&(NEEDS_RESET|DRIVER_FAILED))) { return true; }
+    uint8_t state[4];
+    if (!queue_span(vm,q) || !hv_memory_copy(&vm->mem,q->avail,state,sizeof(state),false,false)) { return false; }
+    unsigned tail=load16(state+2);
+    if ((uint16_t)(tail-q->available)>q->count) { return false; }
+    while (q->available!=tail) {
+        uint8_t slot[2],used[8],index[2];
+        if (!hv_memory_copy(&vm->mem,q->avail+4+2*(q->available%q->count),slot,2,false,false)) { return false; }
+        unsigned head=load16(slot),length=0,written=0;
+        struct buffer entries[HV_QUEUE_MAX];
+        if (!chain(vm,q,head,entries,&length)) { return false; }
+        int status=device==VIRTIO_BLOCK ? (disk_io(vm,entries,length,&written) ? 1 : -1) :
+            console_io(vm,id,entries,length,&written);
+        if (status<=0) { return status==0; }
+        store32(used,head);store32(used+4,written);
+        if (!hv_memory_copy(&vm->mem,q->used+4+8*(q->completed%q->count),used,8,true,false)) { return false; }
+        ++q->completed;++q->available;
+        index[0]=(uint8_t)q->completed;index[1]=(uint8_t)(q->completed>>8);
+        if (!hv_memory_copy(&vm->mem,q->used+2,index,2,true,false)) { return false; }
+        if (!(load16(state)&1)) { dev->interrupt|=COMPLETED_IRQ; }
+    }
+    return true;
+}
+
+void hv_devices_poll(struct hv_vm *vm)
+{
+    for (unsigned i=0;i<2;++i) {
+        if (!drain(vm,VIRTIO_TERMINAL,i)) {
+            vm->dev[VIRTIO_TERMINAL].status|=NEEDS_RESET;
+            vm->dev[VIRTIO_TERMINAL].interrupt|=CONFIG_IRQ;
+        }
+    }
+    uint64_t mask=(1ULL<<HV_IRQ_BLOCK)|(1ULL<<HV_IRQ_CONSOLE);
+    vm->gic.pending=(vm->gic.pending&~mask)|
+        (vm->dev[VIRTIO_BLOCK].interrupt ? 1ULL<<HV_IRQ_BLOCK : 0)|
+        (vm->dev[VIRTIO_TERMINAL].interrupt ? 1ULL<<HV_IRQ_CONSOLE : 0);
+}
+
+static void address_part(uint64_t *address,unsigned offset,uint32_t value)
+{
+    if (offset&4) { *address=(*address&UINT32_MAX)|(uint64_t)value<<32; }
+    else { *address=(*address&~(uint64_t)UINT32_MAX)|value; }
+}
+
+bool hv_device_mmio(struct hv_vm *vm,uint64_t ipa,bool write,uint32_t *value)
+{
+    if (ipa<HV_BLK || ipa>=HV_CONSOLE+0x200) { return false; }
+    unsigned id=ipa>=HV_CONSOLE,at=(unsigned)(ipa&0x1ff);
+    struct hv_virtio *v=&vm->dev[id];
+    unsigned queues=id==VIRTIO_BLOCK ? 1 : 2;
+    struct hv_queue *q=v->selector<queues ? &v->queue[v->selector] : NULL;
+    uint32_t low=id==VIRTIO_BLOCK ? 1u<<9 : 0;
+    if (!write) {
+        switch (at) {
+        case 0:*value=0x74726976;break;
+        case 4:*value=2;break;
+        case 8:*value=id==VIRTIO_BLOCK ? (vm->disk ? 2 : 0) : 3;break;
+        case 12:*value=0x4f55524f;break;
+        case 0x10:*value=v->dev_select==0 ? low : v->dev_select==1 ? 1 : 0;break;
+        case 0x34:*value=q ? HV_QUEUE_MAX : 0;break;
+        case 0x44:*value=q && q->ready;break;
+        case 0x60:*value=v->interrupt;break;
+        case 0x70:*value=v->status;break;
+        case 0x100:*value=id==VIRTIO_BLOCK ? (uint32_t)(vm->disk_bytes/512) : 0;break;
+        case 0x104:*value=id==VIRTIO_BLOCK ? (uint32_t)((vm->disk_bytes/512)>>32) : 0;break;
+        default:*value=0;break;
+        }
+        return true;
+    }
+    uint32_t data=*value;
+    switch (at) {
+    case 0x14:v->dev_select=data;return true;
+    case 0x24:v->drv_select=data;return true;
+    case 0x20:
+        if (v->status&8) { return false; }
+        if (v->drv_select<2) { v->driver_features[v->drv_select]=data; }return true;
+    case 0x30:v->selector=data;return true;
+    case 0x38:
+        if (!q || q->ready || data>HV_QUEUE_MAX) { return false; }
+        q->count=(uint16_t)data;return true;
+    case 0x44:
+        if (!q || q->ready || data!=1 || !queue_span(vm,q)) { return false; }
+        q->ready=true;return true;
+    case 0x50:
+        if (data>=queues || !drain(vm,id,data)) {
+            v->status|=NEEDS_RESET;
+            v->interrupt|=CONFIG_IRQ;
+        }
+        hv_devices_poll(vm);return true;
+    case 0x64:v->interrupt&=~data;hv_devices_poll(vm);return true;
+    case 0x70:
+        if (!data) { memset(v,0,sizeof(*v));hv_devices_poll(vm);return true; }
+        v->status=(v->status&NEEDS_RESET)|(data&(DRIVER_READY|DRIVER_FAILED));
+        if ((data&8) && (v->driver_features[1]!=1 || (v->driver_features[0]&~low))) { v->status&=~8u; }
+        return true;
+    case 0x80:case 0x84:case 0x90:case 0x94:case 0xa0:case 0xa4:
+        if (!q || q->ready) { return false; }
+        address_part(at<0x90 ? &q->desc : at<0xa0 ? &q->avail : &q->used,at,data);
+        return true;
+    default:return false;
+    }
+}

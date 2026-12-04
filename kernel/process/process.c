@@ -2,6 +2,10 @@
  * lower-EL slices on workers and broker their exceptions on the boot CPU. */
 #include "process.h"
 #include "flight.h"
+#ifndef OUROS_PI5
+#include "ourhv.h"
+#include "ourhv_abi.h"
+#endif
 #include "firewall.h"
 #include "process_events.h"
 #include "user_timers.h"
@@ -533,6 +537,9 @@ static bool numbered_ipc_token(const struct process *p,uint64_t token)
 }
 static void close_process_files(uint64_t owner)
 {
+#ifndef OUROS_PI5
+    ourhv_close_owner(numbered_owner(owner));
+#endif
     (void)kfile_close_owner(owner);
     (void)kfile_close_owner(numbered_owner(owner));
 }
@@ -1942,6 +1949,20 @@ bool process_proc_access(uint64_t owner,unsigned permission)
 {
     struct process *p=proc_task(owner,true);
     return !owner || (p && (p->permissions&permission)==permission);
+}
+bool process_hv_access(uint64_t owner)
+{
+    struct process *p=proc_task(owner,true);
+    return p && !p->uid && p->permissions==UOS_POLICY_ALL && !p->namespaces.mount &&
+        !p->namespaces.network && !pid_namespace(p) && !p->thread_stack && !remote_dispatch && !service_slice;
+}
+unsigned process_merge_anonymous(uint64_t first,uint64_t second)
+{
+    struct process *a=proc_task(first,false),*b=proc_task(second,false);
+    if (!a || !b || a==b || !live(a) || !live(b) || a->thread_stack || b->thread_stack || a->uid!=b->uid ||
+        remote_dispatch || service_slice || a->namespaces.mount!=b->namespaces.mount ||
+        pid_namespace(a)!=pid_namespace(b)) { return 0; }
+    return user_vm_merge(&a->vm,a->asid,&b->vm,b->asid);
 }
 static const struct process *proc_viewer(void)
 { return proc_view_owner ? proc_task(proc_view_owner,true) : NULL; }
@@ -4719,7 +4740,18 @@ static int64_t numbered_control(struct process *p,const struct exception_frame *
             if (!read && !result) { pty_notify(fd.token); }
             return result;
         }
-        if (fd.kind!=FD_FILE || arg>UINT32_MAX || f->x[4]>sizeof(struct uos_fb_mode)) { return UOS_ENOTTY; }
+        if (fd.kind!=FD_FILE || arg>UINT32_MAX) { return UOS_ENOTTY; }
+#ifndef OUROS_PI5
+        if (arg==UOS_IOCTL_HV) {
+            struct uos_hv_call io;
+            if (f->x[4]!=sizeof(io) || !user_range(p,flags,sizeof(io),true)) { return UOS_EFAULT; }
+            user_copy(p,flags,&io,sizeof(io),false);
+            enum fs_result r=kfile_ioctl(numbered_owner(p->owner),fd.token,(unsigned)arg,&io,sizeof(io));
+            if (r!=FS_OK) { return numbered_error(r); }
+            user_copy(p,flags,&io,sizeof(io),true);return 0;
+        }
+#endif
+        if (f->x[4]>sizeof(struct uos_fb_mode)) { return UOS_ENOTTY; }
         size_t bytes=(size_t)f->x[4];
         if (!user_range(p,flags,bytes,true)) { return UOS_EFAULT; }
         uint64_t data[sizeof(struct uos_fb_mode)/sizeof(uint64_t)]={0};

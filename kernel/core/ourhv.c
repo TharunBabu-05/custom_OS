@@ -1,14 +1,50 @@
 #include "ourhv.h"
+#include "ourhv_internal.h"
 #include "console.h"
+#include "cpu.h"
+#include "heap.h"
 #include "irq.h"
+#include "kfile.h"
+#include "memory.h"
+#include "process.h"
+#include "sha256.h"
+#include "crypto.h"
+#include "smp.h"
+#include "vfs.h"
+#include <string.h>
 
 extern int ourhv_run(void);
 static bool available;
+static struct hv_vm guests[HV_VMS];
+static uint64_t serial;
+extern int ourhv_enter(struct hv_context *,uint64_t deadline,bool interrupt,uint64_t root);
 
 void ourhv_init(unsigned long boot_el) { available=boot_el==2; }
+bool ourhv_available(void) { return available; }
+static bool hv_same(const char *a,const char *b)
+{ while (*a && *a==*b) { ++a;++b; }return *a==*b; }
+bool hv_data_path(const char *path)
+{
+    const char *prefix="/data/";
+    while (*prefix && *prefix==*path) { ++prefix;++path; }
+    return !*prefix && *path;
+}
+static bool terminated(const char *text,size_t size)
+{
+    for (size_t i=0;i<size;++i) { if (!text[i]) { return true; } }
+    return false;
+}
 
 bool ourhv_command(const char *line)
 {
+    if (hv_same(line,"hvinfo")) {
+        unsigned live=0,pages=0;
+        for (unsigned i=0;i<HV_VMS;++i) {
+            if (guests[i].token) { ++live;pages+=guests[i].mem.used; }
+        }
+        console_write("OurHV v2 VMs=");console_u64(live);console_write(" pages=");console_u64(pages);
+        console_write(available ? " EL2 ready\n" : " EL2 unavailable\n");return true;
+    }
     const char *name="hvtest";
     while (*name && *line==*name) { ++line;++name; }
     if (*line || *name) { return false; }
@@ -22,4 +58,359 @@ bool ourhv_command(const char *line)
     console_write(result==1 ? "PASS: OurHV guest boot, stage-2 RAM, HVC, trapped MMIO and unmapped IPA.\n" :
                              "FAIL: OurHV guest stopped before completing its probe.\n");
     return true;
+}
+
+uint64_t hv_domain_owner(const struct hv_vm *vm)
+{ return UINT64_MAX-64-(uint64_t)(vm-guests); }
+
+static struct hv_vm *lookup(uint64_t owner,uint64_t token)
+{
+    unsigned at=token&255;
+    if (!at || at>HV_VMS) { return NULL; }
+    struct hv_vm *vm=&guests[at-1];
+    return vm->token==token && vm->owner==owner && !vm->running ? vm : NULL;
+}
+
+static void destroy(struct hv_vm *vm)
+{
+    hv_console_close(vm);
+    hv_detach_disk(vm);
+    hv_memory_destroy(&vm->mem);
+    memset(vm,0,sizeof(*vm));
+}
+
+static struct hv_vm *create(uint64_t owner)
+{
+    for (unsigned i=0;i<HV_VMS;++i) {
+        struct hv_vm *vm=&guests[i];
+        if (vm->token) { continue; }
+        if (serial==UINT64_MAX>>8) { return NULL; }
+        vm->token=(++serial<<8)|(i+1);
+        vm->owner=owner;
+        if (!hv_memory_init(&vm->mem) || !hv_console_open(vm)) { destroy(vm);return NULL; }
+        vm->regs.sctlr=0x30d00800;
+        vm->regs.pstate=0x3c5;
+        vm->clock_base=timer_ticks();
+        return vm;
+    }
+    return NULL;
+}
+
+void ourhv_close_owner(uint64_t owner)
+{
+    for (unsigned i=0;i<HV_VMS;++i) {
+        if (guests[i].token && guests[i].owner==owner && !guests[i].running) { destroy(&guests[i]); }
+    }
+}
+
+static void record(struct hv_vm *vm,unsigned reason,uint64_t ipa,uint64_t value)
+{
+    if (vm->event_count==HV_EVENTS) {
+        vm->event_at=(vm->event_at+1)%HV_EVENTS;
+        --vm->event_count;
+        ++vm->lost;
+    }
+    unsigned at=(vm->event_at+vm->event_count++)%HV_EVENTS;
+    vm->events[at]=(struct uos_hv_event){reason,vm->regs.pc,vm->regs.esr,ipa,value};
+}
+
+static bool valid_pstate(uint64_t pstate)
+{
+    uint64_t mode=pstate&15;
+    return !(pstate&~UINT64_C(0xf00003cf)) && (mode==5 || mode==4 || mode==0);
+}
+
+static bool valid_entry(struct hv_vm *vm,uint64_t pc)
+{
+    unsigned rights;
+    return !(pc&3) && hv_page_at(&vm->mem,pc,&rights) && (rights&HV_RAM_EXEC);
+}
+
+static unsigned emulate(struct hv_vm *vm)
+{
+    struct hv_context *r=&vm->regs;
+    if (r->exit_kind==2) { record(vm,HV_EXIT_BUDGET,0,0);return HV_EXIT_BUDGET; }
+    if (r->exit_kind!=1) {
+        vm->halted=true;
+        record(vm,HV_EXIT_FAULT,0,0);
+        return HV_EXIT_FAULT;
+    }
+    unsigned ec=(r->esr>>26)&63u;
+    if (ec==0x16) {
+        unsigned call=r->esr&65535u;
+        unsigned reason=call==0x82 ? HV_EXIT_HALT : HV_EXIT_HVC;
+        if (reason==HV_EXIT_HALT) { vm->halted=true; }
+        record(vm,reason,call,r->x[0]);
+        return reason;
+    }
+    if (ec==1) {
+        record(vm,HV_EXIT_WAIT,0,0);r->pc+=4;return HV_EXIT_WAIT;
+    }
+    uint64_t ipa=(r->sctlr&1) ? ((r->hpfar&UINT64_C(0xfffffffff0))<<8)|(r->far&4095) : r->far;
+    if ((ec==0x24 || ec==0x25) && !(r->esr&((1u<<10)|(1u<<7)))) {
+        bool write=(r->esr&(1u<<6))!=0;
+        unsigned dfsc=r->esr&63u;
+        if (write && (dfsc>=13 && dfsc<=15) && hv_write_fault(&vm->mem,ipa)) { return 0; }
+        if (dfsc>=4 && dfsc<=7 && !(ipa&3) && (r->esr&(1u<<24)) && ((r->esr>>22)&3)==2 &&
+            !(r->esr&(1u<<21))) {
+            unsigned reg=(r->esr>>16)&31u;
+            uint32_t value=reg<31 ? (uint32_t)r->x[reg] : 0;
+            if (hv_gic_mmio(&vm->gic,ipa,write,&value) || hv_device_mmio(vm,ipa,write,&value)) {
+                if (!write && reg<31) { r->x[reg]=value; }
+                record(vm,HV_EXIT_MMIO,ipa,value);r->pc+=4;return 0;
+            }
+        }
+    }
+    vm->halted=true;
+    record(vm,HV_EXIT_FAULT,ipa,r->far);
+    return HV_EXIT_FAULT;
+}
+
+static unsigned run(struct hv_vm *vm,unsigned usec)
+{
+    if (vm->halted || (!vm->started && !valid_entry(vm,vm->regs.pc))) { return 0; }
+    uint64_t budget=(timer_frequency()*usec+999999)/1000000;
+    uint64_t end=timer_ticks()+budget;
+    vm->running=vm->started=true;
+    unsigned reason=0;
+    for (unsigned i=0;i<128 && !reason;++i) {
+        hv_devices_poll(vm);
+        uint64_t now=timer_ticks();
+        if ((int64_t)(now-end)>=0) { reason=HV_EXIT_BUDGET;break; }
+        uint64_t timer=1ULL<<HV_IRQ_TIMER;
+        if ((vm->regs.cntv_ctl&3u)==1 && (int64_t)(now-vm->clock_base-vm->regs.cntv_cval)>=0) {
+            vm->gic.pending|=timer;
+        } else { vm->gic.pending&=~timer; }
+        vm->regs.cnt_offset=vm->clock_base;
+        uint64_t flags=irq_save();
+        int ok=ourhv_enter(&vm->regs,end,hv_gic_irq(&vm->gic)<64,vm->mem.tables[0]|
+            ((uint64_t)(vm-guests+2)<<48));
+        irq_restore(flags);
+        if (ok) { vm->halted=true;reason=HV_EXIT_FAULT; }
+        else { reason=emulate(vm); }
+    }
+    vm->running=false;
+    return reason ? reason : HV_EXIT_BUDGET;
+}
+
+#define SNAPSHOT_VERSION 1u
+struct snapshot {
+    uint8_t tag[8],digest[32],disk_digest[32];
+    uint64_t version,clock,slot_count,dirty,flags;
+    struct hv_context regs;
+    struct hv_gic gic;
+    struct hv_virtio devices[2];
+    char disk[RAMFS_PATH_MAX];
+    struct hv_slot slots[HV_SLOTS];
+};
+static const unsigned char tag[8]={'O','U','R','H','V','C','P',0};
+
+static bool hash_disk(struct hv_vm *vm,unsigned char out[32])
+{
+    struct sha256 sum;sha256_init(&sum);
+    uint8_t data[512];
+    for (uint64_t off=0;off<vm->disk_bytes;off+=512) {
+        size_t done=0;
+        if (kfile_pread(hv_domain_owner(vm),vm->disk,data,512,off,&done)!=FS_OK || done!=512) { return false; }
+        sha256_update(&sum,data,512);
+    }
+    sha256_final(&sum,out);
+    return true;
+}
+
+static void hash_snapshot(const void *bytes,size_t length,unsigned char out[32])
+{
+    struct sha256 sum;sha256_init(&sum);
+    size_t at=offsetof(struct snapshot,disk_digest);
+    sha256_update(&sum,(const uint8_t *)bytes+at,length-at);sha256_final(&sum,out);
+}
+
+static enum fs_result save(struct hv_vm *vm,const char *path)
+{
+    unsigned dirty=0;
+    for (unsigned i=0;i<vm->mem.used;++i) { dirty+=vm->mem.pages[i].dirty; }
+    size_t bytes=sizeof(struct snapshot)+dirty*(sizeof(uint64_t)+PAGE_SIZE);
+    if (bytes>vfs_write_limit(path)) { return FS_FILE_TOO_LARGE; }
+    struct snapshot *header=kvmalloc(bytes);
+    if (!header) { return FS_NO_MEMORY; }
+    memset(header,0,sizeof(*header));
+    memcpy(header->tag,tag,sizeof(tag));
+    header->version=SNAPSHOT_VERSION;
+    header->clock=timer_ticks()-vm->clock_base;
+    header->slot_count=vm->mem.slot_count;header->dirty=dirty;
+    header->flags=vm->started|(vm->halted<<1);
+    header->regs=vm->regs;header->gic=vm->gic;
+    memcpy(header->devices,vm->dev,sizeof(vm->dev));
+    memcpy(header->disk,vm->disk_path,sizeof(header->disk));
+    memcpy(header->slots,vm->mem.slots,sizeof(header->slots));
+    enum fs_result result=FS_IO;
+    if (hash_disk(vm,header->disk_digest)) {
+        uint8_t *raw=(uint8_t *)(header+1);
+        for (unsigned i=0;i<vm->mem.used;++i) {
+            struct hv_page *p=&vm->mem.pages[i];
+            if (!p->dirty) { continue; }
+            uint64_t index=i;
+            memcpy(raw,&index,sizeof(index));
+            memcpy(raw+sizeof(index),(void *)(uintptr_t)p->physical,PAGE_SIZE);
+            raw+=sizeof(index)+PAGE_SIZE;
+        }
+        hash_snapshot(header,bytes,header->digest);
+        result=vfs_write(path,header,bytes);
+        if (result==FS_OK) { result=vfs_data_sync(); }
+    }
+    (void)kfree(header);
+    return result;
+}
+
+static bool restore_pages(struct hv_vm *vm,const struct snapshot *header)
+{
+    for (unsigned i=0;i<header->slot_count;++i) {
+        const struct hv_slot *s=&header->slots[i];
+        if (s->first!=vm->mem.used || !hv_map(&vm->mem,s->ipa,s->count,s->rights)) { return false; }
+    }
+    const uint8_t *raw=(const uint8_t *)(header+1);
+    uint64_t next=0;
+    for (unsigned i=0;i<header->dirty;++i) {
+        uint64_t page;
+        memcpy(&page,raw,sizeof(page));
+        if (page<next || page>=vm->mem.used) { return false; }
+        unsigned slot=0;
+        while (slot+1<vm->mem.slot_count && vm->mem.slots[slot+1].first<=page) { ++slot; }
+        const struct hv_slot *s=&vm->mem.slots[slot];
+        if (!hv_memory_copy(&vm->mem,s->ipa+(page-s->first)*PAGE_SIZE,(void *)(raw+sizeof(page)),PAGE_SIZE,true,true)) {
+            return false;
+        }
+        next=page+1;raw+=sizeof(page)+PAGE_SIZE;
+    }
+    return true;
+}
+
+static bool restore_state(struct hv_vm *vm,const struct snapshot *header)
+{
+    if (!valid_pstate(header->regs.pstate) || header->flags>3 ||
+        (header->regs.cntv_ctl&~7ULL) || (header->regs.sctlr&(1ULL<<25)) ||
+        !terminated(header->disk,sizeof(header->disk))) { return false; }
+    if (!restore_pages(vm,header)) { return false; }
+    if (*header->disk && !hv_attach_disk(vm,header->disk)) { return false; }
+    uint8_t disk_digest[32];
+    if (!hash_disk(vm,disk_digest) || !crypto_equal(disk_digest,header->disk_digest,sizeof(disk_digest))) {
+        return false;
+    }
+    vm->regs=header->regs;
+    vm->clock_base=timer_ticks()-header->clock;
+    vm->gic=header->gic;
+    memcpy(vm->dev,header->devices,sizeof(vm->dev));
+    vm->started=(header->flags&1)!=0;
+    vm->halted=(header->flags&2)!=0;
+    return true;
+}
+
+static enum fs_result load(uint64_t owner,const char *path,uint64_t *handle)
+{
+    uint32_t bytes;
+    enum fs_result result=vfs_file_size(path,&bytes);
+    if (result!=FS_OK) { return result; }
+    if (bytes<sizeof(struct snapshot) || bytes>sizeof(struct snapshot)+HV_PAGES*(sizeof(uint64_t)+PAGE_SIZE)) {
+        return FS_CORRUPT;
+    }
+    struct snapshot *header=kvmalloc(bytes);
+    if (!header) { return FS_NO_MEMORY; }
+    size_t count;
+    uint8_t hash[32];
+    result=vfs_read(path,0,header,bytes,&count);
+    if (result==FS_OK && count==bytes) {
+        hash_snapshot(header,bytes,hash);
+        if (crypto_equal(header->tag,tag,sizeof(tag)) && header->version==SNAPSHOT_VERSION &&
+            crypto_equal(hash,header->digest,32) && header->slot_count<=HV_SLOTS && header->dirty<=HV_PAGES &&
+            sizeof(*header)+header->dirty*(sizeof(uint64_t)+PAGE_SIZE)==bytes) {
+            struct hv_vm *vm=create(owner);
+            if (!vm) { result=FS_NO_MEMORY; }
+            else if (restore_state(vm,header)) { *handle=vm->token;result=FS_OK; }
+            else { destroy(vm);result=FS_CORRUPT; }
+        } else { result=FS_CORRUPT; }
+    } else if (result==FS_OK) { result=FS_IO; }
+    (void)kfree(header);
+    return result;
+}
+
+static bool path_of(const struct uos_hv_call *io,char path[RAMFS_PATH_MAX],bool create_path)
+{
+    const char *raw=(const char *)io->data.raw;
+    if (!hv_data_path(raw) || !terminated(raw,RAMFS_PATH_MAX)) { return false; }
+    bool directory;
+    enum fs_result r=create_path ? vfs_prepare_write("/",raw,path) : vfs_resolve("/",raw,path,&directory);
+    return r==FS_OK && (create_path || !directory) && hv_data_path(path);
+}
+
+static enum fs_result command(uint64_t owner,struct uos_hv_call *io)
+{
+    if (io->op==HV_MERGE_PROCESSES) {
+        io->c=process_merge_anonymous(io->a,io->b);
+        return FS_OK;
+    }
+    if (io->op==HV_CREATE) {
+        struct hv_vm *vm=create(owner);
+        if (!vm) { return FS_NO_MEMORY; }
+        io->handle=vm->token;return FS_OK;
+    }
+    if (io->op==HV_ROUND) {
+        if (!io->a || io->a>5000) { return FS_BAD_ARGUMENT; }
+        io->b=0;
+        for (unsigned i=0;i<HV_VMS;++i) {
+            struct hv_vm *vm=&guests[i];
+            if (vm->token && vm->owner==owner && !vm->running && run(vm,(unsigned)io->a)) { ++io->b; }
+        }
+        return FS_OK;
+    }
+    char path[RAMFS_PATH_MAX];
+    if (io->op==HV_LOAD) {
+        return path_of(io,path,false) ? load(owner,path,&io->handle) : FS_INVALID_PATH;
+    }
+    struct hv_vm *vm=lookup(owner,io->handle);
+    if (!vm) { return FS_BAD_HANDLE; }
+    int64_t n;
+    switch (io->op) {
+    case HV_DESTROY:destroy(vm);return FS_OK;
+    case HV_MAP:return io->b<=HV_PAGES && io->c<=7 && hv_map(&vm->mem,io->a,(unsigned)io->b,(unsigned)io->c) ?
+        FS_OK : FS_BAD_ARGUMENT;
+    case HV_READ:case HV_WRITE:
+        return io->b<=UOS_HV_TRANSFER && hv_memory_copy(&vm->mem,io->a,io->data.raw,(size_t)io->b,
+            io->op==HV_WRITE,true) ? FS_OK : FS_BAD_ARGUMENT;
+    case HV_GET_REGS:
+        memcpy(&io->data.regs,&vm->regs,sizeof(io->data.regs));return FS_OK;
+    case HV_SET_REGS:
+        if (!valid_pstate(io->data.regs.pstate) || (io->data.regs.pc&3) ||
+            (!vm->started && !valid_entry(vm,io->data.regs.pc))) { return FS_BAD_ARGUMENT; }
+        memcpy(&vm->regs,&io->data.regs,sizeof(io->data.regs));return FS_OK;
+    case HV_RUN:
+        if (!io->a || io->a>5000) { return FS_BAD_ARGUMENT; }
+        io->b=run(vm,(unsigned)io->a);return io->b ? FS_OK : FS_NOT_READY;
+    case HV_EVENT:
+        if (!vm->event_count) { return FS_AGAIN; }
+        io->data.event=vm->events[vm->event_at];io->a=vm->lost;
+        vm->event_at=(vm->event_at+1)%HV_EVENTS;--vm->event_count;return FS_OK;
+    case HV_DISK:return path_of(io,path,false) && hv_attach_disk(vm,path) ? FS_OK : FS_INVALID_PATH;
+    case HV_CONSOLE_IN:case HV_CONSOLE_OUT:
+        if (!io->b || io->b>UOS_HV_TRANSFER) { return FS_BAD_ARGUMENT; }
+        n=io->op==HV_CONSOLE_IN ? hv_console_in(vm,io->data.raw,(unsigned)io->b) :
+            hv_console_out(vm,io->data.raw,(unsigned)io->b);
+        if (n<0) { return FS_AGAIN; }
+        io->b=(uint64_t)n;return FS_OK;
+    case HV_SAVE:return path_of(io,path,true) ? save(vm,path) : FS_INVALID_PATH;
+    case HV_MERGE: {
+        struct hv_vm *other=lookup(owner,io->a);
+        if (!other || other==vm) { return FS_BAD_HANDLE; }
+        io->b=hv_merge_memory(&vm->mem,&other->mem,128);
+        return FS_OK;
+    }
+    default:return FS_BAD_ARGUMENT;
+    }
+}
+
+enum fs_result ourhv_ioctl(uint64_t owner,unsigned request,void *data,size_t bytes)
+{
+    if (!available || smp_current_worker()) { return FS_NOT_READY; }
+    if (request!=UOS_IOCTL_HV || bytes!=sizeof(struct uos_hv_call)) { return FS_BAD_ARGUMENT; }
+    if (!process_hv_access(owner)) { return FS_ACCESS; }
+    return command(owner,data);
 }

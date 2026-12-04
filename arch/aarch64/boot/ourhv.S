@@ -1,5 +1,6 @@
-/* The boot CPU retains an EL2 host monitor. The only runnable guest is the
- * built-in, position-independent OurOS probe. All backing stays reserved. */
+#include "ourhv_context.h"
+/* EL2 runs with untranslated host addresses. Guest state is copied only
+ * through the host-selected context pointer, never through a guest register. */
 .section .text.ourhv,"ax"
 .balign 4
 .global ourhv_install
@@ -18,6 +19,11 @@ ourhv_run:
     hvc #0x70
     ret
 
+.global ourhv_enter
+ourhv_enter:
+    hvc #0x73
+    ret
+
 .balign 2048
 hv_vectors:
 .rept 8
@@ -26,17 +32,27 @@ hv_vectors:
 .endr
     b hv_lower_sync
     .balign 128
-.rept 7
-    b hv_park
+    b hv_lower_irq
+    .balign 128
+.rept 6
+    b hv_lower_unsupported
     .balign 128
 .endr
 
 hv_lower_sync:
+    stp x16,x17,[sp,#-16]!
+    adrp x16,hv_v2_context
+    ldr x16,[x16,:lo12:hv_v2_context]
+    cbnz x16,hv_v2_sync
+    ldp x16,x17,[sp],#16
     adrp x15,hv_active
     add x15,x15,:lo12:hv_active
     ldr x16,[x15]
     cbnz x16,hv_guest_trap
     mrs x16,esr_el2
+    ldr x17,=0x5a000073
+    cmp x16,x17
+    b.eq hv_v2_enter
     ldr x17,=0x5a000070
     cmp x16,x17
     b.ne hv_unknown
@@ -197,6 +213,8 @@ hv_park:
     wfi
     b hv_park
 
+#include "ourhv_switch.inc"
+
 /* This guest boots at IPA 0, initializes its own stack, and uses an
  * emulated board-ID register. The final unmapped access exits the VM. */
 ourhv_guest_start:
@@ -223,6 +241,10 @@ hv_l3: .skip 4096
 hv_guest_code: .skip 4096
 hv_guest_data: .skip 4096
 hv_active: .skip 8
+.balign 8
+hv_v2_context: .skip 8
+hv_host_context: .skip HV_CONTEXT_SIZE
+hv_host_controls: .skip 80
 .balign 16
 hv_stack: .skip 4096
 hv_stack_top:

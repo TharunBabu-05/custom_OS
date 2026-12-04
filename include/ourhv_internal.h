@@ -1,0 +1,63 @@
+#ifndef OUROS_OURHV_INTERNAL_H
+#define OUROS_OURHV_INTERNAL_H
+#include "ourhv_abi.h"
+#include "ourhv_context.h"
+#include "ramfs.h"
+
+enum { HV_VMS=4,HV_SLOTS=12,HV_PAGES=1024,HV_TABLES=48,HV_EVENTS=16,HV_QUEUE_MAX=32 };
+struct hv_page { uint64_t physical,*descriptor;bool dirty; };
+struct hv_slot { uint64_t ipa;unsigned first,count,rights; };
+struct hv_memory {
+    struct hv_slot slots[HV_SLOTS];
+    struct hv_page pages[HV_PAGES];
+    uint64_t tables[HV_TABLES];
+    unsigned used,slot_count,table_count;
+};
+
+struct hv_gic {
+    uint64_t enabled,pending,active;
+    uint32_t distributor,interface,priority_mask;
+    uint8_t priority[64];
+};
+struct hv_queue {
+    uint64_t desc,avail,used;
+    uint16_t count,available,completed;
+    uint8_t ready;
+};
+struct hv_virtio {
+    struct hv_queue queue[2];
+    uint32_t driver_features[2],dev_select,drv_select,selector,status,interrupt;
+};
+struct hv_vm {
+    uint64_t token,owner,clock_base,disk,disk_bytes,pty[2],lost;
+    struct hv_context regs;
+    struct hv_memory mem;
+    struct hv_gic gic;
+    struct hv_virtio dev[2];
+    struct uos_hv_event events[HV_EVENTS];
+    unsigned event_at,event_count;
+    bool running,started,halted;
+    char disk_path[RAMFS_PATH_MAX];
+};
+bool hv_memory_init(struct hv_memory *);
+void hv_memory_destroy(struct hv_memory *);
+bool hv_map(struct hv_memory *,uint64_t ipa,unsigned pages,unsigned rights);
+struct hv_page *hv_page_at(struct hv_memory *,uint64_t ipa,unsigned *rights);
+bool hv_guest_range(struct hv_memory *,uint64_t ipa,size_t bytes,bool write);
+bool hv_memory_copy(struct hv_memory *,uint64_t ipa,void *,size_t,bool write,bool privileged);
+bool hv_write_fault(struct hv_memory *,uint64_t ipa);
+unsigned hv_merge_memory(struct hv_memory *a,struct hv_memory *b,unsigned limit);
+bool hv_mmio_reserved(uint64_t first,uint64_t end);
+bool hv_data_path(const char *path);
+unsigned hv_gic_irq(const struct hv_gic *);
+bool hv_gic_mmio(struct hv_gic *,uint64_t ipa,bool write,uint32_t *value);
+void hv_devices_poll(struct hv_vm *);
+bool hv_device_mmio(struct hv_vm *,uint64_t ipa,bool write,uint32_t *value);
+bool hv_attach_disk(struct hv_vm *,const char *path);
+void hv_detach_disk(struct hv_vm *);
+bool hv_console_open(struct hv_vm *);
+void hv_console_close(struct hv_vm *);
+int64_t hv_console_in(struct hv_vm *,const void *,unsigned);
+int64_t hv_console_out(struct hv_vm *,void *,unsigned);
+uint64_t hv_domain_owner(const struct hv_vm *);
+#endif
