@@ -55,6 +55,13 @@ Output goes straight to the process stdout, so output is complete when
 `app_main` returns. `printf` formats up to 511 bytes on the stack and
 uses the heap for longer output.
 
+Set `UOS_MALLOC_TRACE=1` in the shell environment before launching a libc
+application. Tracing records up to three allocation PCs using frame pointers,
+checks allocation guards at free, realloc, and normal exit, and reports recent
+double frees and still-live allocations. Reports run when `app_main` returns
+or calls libc `exit`. Launch a test with `run /boot/LIBCCHK.ELF trace` and use
+`unsetenv UOS_MALLOC_TRACE` to stop tracing subsequent launches.
+
 The default linker supports the library's writable globals. Compile callers
 that pass floating-point values with FP/SIMD enabled. Use the headers in
 `user/runtime/posix` for programs that link `libposix.a`. Those programs

@@ -42,7 +42,10 @@ jobs:
           # Every native suite, including crypto, Wi-Fi, DHCP/DNS, storage
           # formats and process state. Node generates independent vectors.
           & scripts/test-host.ps1 -HostCompiler $env:OUROS_HOST_CC
-          $result = @(& scripts/image-rpi5.ps1 -Console header -DataVersion 5 -KeepBuildFiles -BuildOnly -CompressBootAssets -CrashSymbols -OurHVGuest)
+          python scripts/test-toolchain-qemu.py --fixtures build/handoff-test/toolchain-fixtures
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $fixtures = @(Get-ChildItem build/handoff-test/toolchain-fixtures -File -Filter 'QTEST*.BIN' | ForEach-Object FullName)
+          $result = @(& scripts/image-rpi5.ps1 -Console header -DataVersion 5 -KeepBuildFiles -BuildOnly -CompressBootAssets -CrashSymbols -OurHVGuest -TestBootFile $fixtures)
           $result | Write-Output
           $image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
           if (!$image) { throw 'Missing verified test image' }
@@ -86,6 +89,8 @@ jobs:
           python scripts/test-ourhv-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-devices.py --only desktop --image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-toolchain-qemu.py --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   traces-performance-reproducibility:

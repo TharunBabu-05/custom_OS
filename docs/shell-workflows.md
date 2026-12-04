@@ -16,6 +16,28 @@ and `return`. `puts` takes a string literal, and `putchar` takes an integer.
 The subset uses fixed-width 32-bit integer operations and has no preprocessor.
 Both tools accept up to 32 KiB of source and validate the ELF before publication.
 
+`uasm -c` and `ucc -c` write AArch64 ELF relocatable objects. Declare assembly
+exports with `.global` and external names with `.extern`. The compiler accepts
+function prototypes for calls resolved when linking. Supply a startup object
+that defines `_start` and exits through the OurOS syscall ABI. `uld -e SYMBOL`
+selects a different entry. The linker can read compatible non-PIC Arm GNU
+objects, resolves local and global symbols, and loads archive members on demand.
+`uar -t` lists archive members.
+
+```text
+uasm -c /data/start.s -o /data/start.o
+ucc -c /data/main.c -o /data/main.o
+uasm -c /data/helper.s -o /data/helper.o
+uar -c /data/helpers.a /data/helper.o
+uld -o /data/app.elf /data/start.o /data/main.o /data/helpers.a
+run /data/app.elf
+```
+
+The compiler folds constants, removes unreachable code and dead expression
+values, and assigns registers by scanning expression live ranges. `-O0` uses the
+stack-based expression emitter for a comparison. `perf ucc PLAIN.ELF OPT.ELF`
+runs each version five times and prints the average elapsed time.
+
 ```text
 ucc /data/hello.c -o /data/hello.elf
 run /data/hello.elf
@@ -44,6 +66,21 @@ lease serializes transactions. A commit bulk-builds a checksummed B+Tree,
 publishes the entire image with the filesystem's atomic replacement, and
 synchronizes storage before reporting success. Exiting discards an open
 transaction. The `.kvlock` sidecar is used for writer coordination.
+
+### WebAssembly
+
+`uwasm -v MODULE` validates a WebAssembly MVP module. `uwasm MODULE` runs
+the start section and a zero-argument `_start` or `main` export when present.
+The interpreter supports typed integer and floating-point instructions,
+structured control flow, a function table, and one growable linear memory
+with a 1 MiB limit. Each run has bounded instructions and call depth.
+
+`uwasm MODULE INPUT NEW-OUTPUT` supplies file descriptors to the module.
+The module can read the chosen input, write stdout/stderr, write the explicitly
+created `/data` output file, close those descriptors, or exit through the
+supported WASI imports. Other host functions and filesystem paths are
+unavailable to the module. Use `-` for empty input and omit the output path
+to display stdout on the shell.
 
 ## Binary comparison and inspection
 

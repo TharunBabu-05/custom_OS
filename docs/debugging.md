@@ -22,6 +22,21 @@ within one aligned eight-byte word. Use the stub with
 secondary CPUs parked and keep the debugger connection local. Use `detach`
 to release the debugger and continue.
 
+## On-device EL0 debugger
+
+`uasm -g MAP SOURCE -o PROGRAM` and `ucc -g MAP SOURCE -o PROGRAM` emit native
+source-line maps for standalone executables. In the shell, run
+`udbg PROGRAM [MAP SOURCE]` to launch an owned child stopped at its entry point.
+`regs`, `dis`, and `peek ADDRESS` inspect the current state. `break ADDRESS`
+and `delete ADDRESS` manage instruction breakpoints. Use `line NUMBER` for a
+mapped source breakpoint, `step` for one instruction, `next` for one source line,
+and `cont` to resume. `skip` advances past an explicit BRK and `quit` reaps a
+live debuggee.
+
+Tracing is available for explicitly launched standalone children on the boot CPU.
+Breakpoints modify a private copy of executable text through the kernel. The
+target can read and execute its text while the debugger is attached.
+
 `scripts/build.ps1 -Target handoff-test -DebugMemory -KeepBuildFiles`
 builds an opt-in GCC debug kernel in `build/debug-memory/handoff-test`.
 Compiler checks use heap shadow state to detect reads and writes into

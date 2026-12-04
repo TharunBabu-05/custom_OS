@@ -154,3 +154,14 @@ bool native_mov(struct native_image *image,unsigned reg,bool wide,uint64_t value
     }
     return true;
 }
+
+bool native_debug_map(const struct native_image *image,const uint16_t *lines,const char *path)
+{
+    if (!dev_data_path(path)) { return false; }
+    static unsigned char map[16+NATIVE_SECTION_MAX/2];
+    size_t count=image->size[NATIVE_TEXT]/4,bytes=16+count*2;
+    memcpy(map,"UOSLINE\1",8);
+    dev_le(map+8,native_address(image,NATIVE_TEXT,0),8);
+    for (size_t i=0;i<count;++i) { dev_le(map+16+i*2,lines[i],2); }
+    return uos_replace(path,map,bytes)==(int64_t)bytes;
+}

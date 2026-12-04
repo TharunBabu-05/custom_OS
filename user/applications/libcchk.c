@@ -102,6 +102,20 @@ static bool check_runtime(void)
 
 int app_main(void)
 {
+    char mode[16];
+    if (uos_argc()==2 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"trace")) {
+        const char *flag=getenv("UOS_MALLOC_TRACE");
+        if (!flag || strcmp(flag,"1")) { return 2; }
+        unsigned char *guarded=malloc(17),*leaked=malloc(43);
+        if (!guarded || !leaked) { return 1; }
+        volatile unsigned char *test=guarded;
+        test[17]=0x22;
+        free(guarded);
+        free(guarded);
+        leaked[42]=7;
+        volatile unsigned char observed=leaked[42];
+        return observed==7 ? 0 : 1;
+    }
     char out[96];
     expect(initialized==7 && !checks && !failures,"initialized and zeroed globals");
     initialized+=1;

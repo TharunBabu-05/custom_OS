@@ -57,13 +57,13 @@ try {
     foreach ($source in @('crypto','p256','ecdsa','trust_time','pinned_cert','tls13_auth','tls13_keys','aes','aes_gcm','tls13_client','http_download','http1','websocket','ssh2','compress','image_decode','audio_stream','btree','gfx3d')) {
         Invoke-Tool gcc ($flags+@('-c',"lib/$source.c",'-o',"$out/$source.o"))
     }
-    foreach ($source in @('native_dev','unified_diff')) {
+    foreach ($source in @('native_dev','native_object','unified_diff')) {
         Invoke-Tool gcc ($flags+@('-c',"user/runtime/$source.c",'-o',"$out/$source.o"))
     }
     $runtimeObjects=@('memory','allocator','allocator-svc','libc','scan','time','math','regex','setjmp','app_args','sha256','tls_net',
         'tcp_io','udp_io','ipv6','dns','dir_walk','wave','wave_mix','text_io','ustar','elf_app',
         'crypto','p256','ecdsa','trust_time','pinned_cert','tls13_auth','tls13_keys','aes','aes_gcm',
-        'tls13_client','http_download','http_net','http1','websocket','ssh2','compress','image_decode','audio_stream','btree','gfx3d','native_dev','unified_diff')
+        'tls13_client','http_download','http_net','http1','websocket','ssh2','compress','image_decode','audio_stream','btree','gfx3d','native_dev','native_object','unified_diff')
     $archive="$out/libuos.a"
     $temporaryArchive="$out/libuos-$([guid]::NewGuid().ToString('N')).a"
     try {
@@ -101,10 +101,10 @@ try {
     }
     $imageLimit=16777216
     $built=0
-    $fpApps=@('fpchk','forkchk','libcchk','thrchk')
+    $fpApps=@('fpchk','forkchk','libcchk','thrchk','uwasm')
     # Segmented RX/RO/RW applications with writable globals.
-    $segmentedApps=@('elfchk','forkchk','libcchk','thrchk','uasm','ucc','umake','diff','patch','ukv','pkgbuild','perf','ourvm')
-    foreach ($app in @('hello','counter','fault','badptr','files','leak','spin','busy','kern','text','xstack','echo','pwd','cat','ls','sleep','sleeper','dozer','toolchk','shell','ttychk','ttydeny','mutate','copychk','spawnchk','childchk','orphan','capchk','ttypar','iochk','ioraw','stream','hash','pipechk','datacap','datagen','mvchk','dirchk','replchk','exec','execchk','env','envchk','envrace','profchk','memchk','memdemo','heapchk','heapdemo','ps','v4chk','bigapp','df','udpchk','tcpchk','utccheck','certchk','tlschk','tlsecho','pkgget','grep','wc','head','find','du','cmp','hexdump','wavinfo','wavtone','wavedit','tail','cut','sort','uniq','tr','tar','fdchk','fddup','fdnum','corechk','pkg32','treechk','schedchk','mapcat','vmchk','mmapchk','oomchk','wordchk','thrchk','localchk','largechk','piechk','dynchk','posixchk','pagechk','ports','ipcecho','chanchk','eventchk','limchk','sysstat','procevt','tmrchk','netstat','elfchk','stackchk','fpchk','forkchk','libcchk','tcpsrv','tty','more','edit','compress','fschk','top','login','httpget','forth','svcfuzz','rtchk','fw','doh','webstat','ssh','imgview','audiod','ptychk','contain','nschk','govchk','uasm','ucc','umake','diff','patch','ukv','pkgbuild','perf','ourvm','cube3d','clipd')) {
+    $segmentedApps=@('elfchk','forkchk','libcchk','thrchk','uasm','ucc','umake','diff','patch','ukv','pkgbuild','perf','ourvm','uld','uar','udbg','uwasm')
+    foreach ($app in @('hello','counter','fault','badptr','files','leak','spin','busy','kern','text','xstack','echo','pwd','cat','ls','sleep','sleeper','dozer','toolchk','shell','ttychk','ttydeny','mutate','copychk','spawnchk','childchk','orphan','capchk','ttypar','iochk','ioraw','stream','hash','pipechk','datacap','datagen','mvchk','dirchk','replchk','exec','execchk','env','envchk','envrace','profchk','memchk','memdemo','heapchk','heapdemo','ps','v4chk','bigapp','df','udpchk','tcpchk','utccheck','certchk','tlschk','tlsecho','pkgget','grep','wc','head','find','du','cmp','hexdump','wavinfo','wavtone','wavedit','tail','cut','sort','uniq','tr','tar','fdchk','fddup','fdnum','corechk','pkg32','treechk','schedchk','mapcat','vmchk','mmapchk','oomchk','wordchk','thrchk','localchk','largechk','piechk','dynchk','posixchk','pagechk','ports','ipcecho','chanchk','eventchk','limchk','sysstat','procevt','tmrchk','netstat','elfchk','stackchk','fpchk','forkchk','libcchk','tcpsrv','tty','more','edit','compress','fschk','top','login','httpget','forth','svcfuzz','rtchk','fw','doh','webstat','ssh','imgview','audiod','ptychk','contain','nschk','govchk','uasm','ucc','umake','diff','patch','ukv','pkgbuild','perf','ourvm','cube3d','clipd','uld','uar','udbg','uwasm')) {
         if ($Only -and $app -ne $Only) { continue }
         $name=$app.ToUpperInvariant()
         $appFlags=if ($app -eq 'shell') { $flags+@('-Oz','-fomit-frame-pointer','-flto') } else { $flags }
@@ -112,6 +112,7 @@ try {
         # FP/SIMD applications: the kernel saves V0-V31, FPSR and FPCR per process.
         if ($app -in $fpApps) { $appFlags=@($appFlags | Where-Object { $_ -ne '-mgeneral-regs-only' }) }
         if ($app -eq 'dynchk') {
+            Invoke-Tool gcc @('-mcpu=cortex-a53','-DOUROS_DYNAMIC_START','-c','user/runtime/start.S','-o',"$out/start-dynamic.o")
             $template=Get-Content -Raw -LiteralPath 'user/runtime/user-pie.ld'
             $dynamicLinker="$out/user-dynamic.ld"
             $template=$template.Replace('    dynamic PT_DYNAMIC FLAGS(6);',"    dynamic PT_DYNAMIC FLAGS(6);`n    interpreter PT_INTERP FLAGS(4);")
@@ -120,7 +121,7 @@ try {
             Invoke-Tool gcc ($appFlags+@('-fPIC','-c',"user/applications/$app.c",'-o',"$out/$app.o"))
             Invoke-Tool ld @('-pie','-dynamic-linker','/boot/LD-OUROS.SO','--hash-style=sysv','--build-id=none','-z','now',
                 '-z','max-page-size=4096','--gc-sections','-T',$dynamicLinker,'-o',"$out/$name.ELF",
-                "$out/start.o","$out/$app.o","$out/LIBC.SO")
+                "$out/start-dynamic.o","$out/$app.o","$out/LIBC.SO")
             $headers=Invoke-Tool readelf @('-h','-l','-d','-r',"$out/$name.ELF")
             $headers | Set-Content -Encoding ASCII "$out/$name.readelf.txt"
             $report=$headers -join "`n"
@@ -155,6 +156,10 @@ try {
         if ($app -eq 'posixchk') { $extra+=@("$out/libposix.a") }
         if ($app -eq 'shell') { $extra+=@("$out/app_args-shell.o") }
         if ($app -eq 'libcchk') { $extra+=@("$out/memory-neon-dispatch.o","$out/memory-neon.o") }
+        if ($app -eq 'uwasm') {
+            Invoke-Tool gcc ($appFlags+@('-c','user/runtime/wasm_numeric.c','-o',"$out/wasm-numeric.o"))
+            $extra+=@("$out/wasm-numeric.o")
+        }
         $segmented=$app -in $segmentedApps
         $linker=if ($segmented) { 'user/runtime/user-segmented.ld' } else { 'user/runtime/user.ld' }
         $base=0x2000000000L

@@ -20,4 +20,5 @@ bool native_elf(const struct native_image *image,size_t entry,const char *path);
 bool native_relative(int64_t distance,unsigned bits,unsigned shift,uint32_t *field);
 bool native_mov(struct native_image *image,unsigned reg,bool wide,uint64_t value);
 bool native_insn(struct native_image *image,uint32_t word);
+bool native_debug_map(const struct native_image *,const uint16_t *,const char *);
 #endif

@@ -181,6 +181,8 @@ static inline int64_t uos_sleep_ms(unsigned ms) { return uos_call2(UOS_SYS_SLEEP
 static inline int64_t uos_time_us(void) { return uos_call2(UOS_SYS_TIME_US,0,0); }
 static inline int64_t uos_sleep_us(unsigned us) { return uos_call2(UOS_SYS_SLEEP_US,us,0); }
 static inline int64_t uos_getpid(void) { return uos_call2(UOS_SYS_GETPID,0,0); }
+static inline int64_t uos_ptrace(unsigned op,uint64_t pid,uint64_t at,uint64_t value)
+{ return uos_call4(UOS_SYS_PTRACE,op,pid,at,value); }
 /* Query self with PID zero, or query a direct child before reaping it. */
 static inline int64_t uos_policy_get(uint64_t pid) { return uos_call2(UOS_SYS_POLICY_GET,pid,0); }
 /* Remove permissions from this process. Exec and new children inherit them. */

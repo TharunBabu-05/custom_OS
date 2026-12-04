@@ -1,9 +1,12 @@
-#include "native_dev.h"
+#include "native_object.h"
 
 enum { LABEL_MAX=256, LABEL_BYTES=40 };
 struct label { char name[LABEL_BYTES];unsigned section;size_t offset; };
 struct assembler {
     struct native_image image;
+    struct obj_output object;
+    uint16_t lines[NATIVE_SECTION_MAX/4];
+    bool relocatable;
     struct label labels[LABEL_MAX];
     size_t count,data_size;
     unsigned pass,section,line;
@@ -42,6 +45,27 @@ static const struct label *lookup(const struct assembler *a,const char *name)
         if (!strcmp(a->labels[i].name,name)) { return &a->labels[i]; }
     }
     return NULL;
+}
+
+static int symbol(struct assembler *a,const char *name)
+{
+    for (unsigned i=0;i<a->object.symbols;++i) { if (!strcmp(a->object.symbol[i].name,name)) { return (int)i; } }
+    if (a->object.symbols==OBJ_SYMBOLS) { return -1; }
+    unsigned i=a->object.symbols++;
+    strcpy(a->object.symbol[i].name,name);a->object.symbol[i].section=OBJ_UNDEF;
+    return (int)i;
+}
+
+static bool relocate(struct assembler *a,const char *name,unsigned type)
+{
+    if (a->pass==1) { return true; }
+    int index=symbol(a,name);
+    if (index<0 || a->object.relocs==OBJ_RELOCS) { return false; }
+    struct obj_symbol *s=&a->object.symbol[index];
+    if (s->section==OBJ_UNDEF && !s->global) { return false; }
+    a->object.reloc[a->object.relocs++]=(struct obj_reloc){(uint32_t)a->image.size[NATIVE_TEXT],
+        (uint16_t)index,(uint16_t)type,NATIVE_TEXT,0};
+    return true;
 }
 
 static bool number(struct assembler *a,uint64_t *value)
@@ -115,10 +139,15 @@ static bool directive(struct assembler *a,const char *op)
         if (!strcmp(op,sections[i])) { a->section=i;return true; }
     }
     if (section) { return false; }
-    if (!strcmp(op,".global") || !strcmp(op,".globl") || !strcmp(op,".entry")) {
+    if (!strcmp(op,".global") || !strcmp(op,".globl") || !strcmp(op,".entry") || !strcmp(op,".extern")) {
         char name[LABEL_BYTES];
         if (!word(a,name)) { return false; }
         if (!strcmp(op,".entry")) { strcpy(a->entry,name); }
+        else if (a->relocatable && a->pass==1) {
+            int i=symbol(a,name);
+            if (i<0) { return false; }
+            a->object.symbol[i].global=true;
+        }
         return true;
     }
     if (!strcmp(op,".ascii") || !strcmp(op,".asciz")) { return quoted(a,!strcmp(op,".asciz")); }
@@ -134,7 +163,9 @@ static bool directive(struct assembler *a,const char *op)
         }
         if (!value || value>4096 || (value&(value-1))) { return false; }
         size_t at=a->image.size[a->section];
-        if (a->section==NATIVE_TEXT) { at+=NATIVE_HEADER; }
+        if (a->relocatable) {
+            if (a->object.align[a->section]<value) { a->object.align[a->section]=(unsigned)value; }
+        } else if (a->section==NATIVE_TEXT) { at+=NATIVE_HEADER; }
         return native_emit(&a->image,a->section,NULL,(size_t)((0-at)&(value-1)));
     }
     unsigned width=!strcmp(op,".byte") ? 1 : !strcmp(op,".hword") ? 2 :
@@ -151,11 +182,12 @@ static bool directive(struct assembler *a,const char *op)
     }
 }
 
-static bool target(struct assembler *a,unsigned bits,unsigned shift,uint32_t *field)
+static bool target(struct assembler *a,unsigned bits,unsigned shift,unsigned type,uint32_t *field)
 {
     char name[LABEL_BYTES];
     if (!word(a,name)) { return false; }
     *field=0;
+    if (a->relocatable) { return relocate(a,name,type); }
     if (a->pass==1) { return true; }
     const struct label *label=lookup(a,name);
     if (!label || (shift && label->section!=NATIVE_TEXT)) { return false; }
@@ -179,6 +211,13 @@ static bool arithmetic(struct assembler *a,const char *op,struct reg d,uint32_t 
     uint32_t common=(d.wide ? 0x80000000U : 0)|(sub ? 0x40000000U : 0)|
         (flags ? 0x20000000U : 0)|n.n<<5|d.n;
     const char *saved=a->p;
+    if (!sub && !flags && d.wide && a->relocatable && take(a,':')) {
+        char modifier[LABEL_BYTES],name[LABEL_BYTES];
+        if (!word(a,modifier) || strcmp(modifier,"lo12") || !take(a,':') || !word(a,name) ||
+            !relocate(a,name,OBJ_ADD_LO12)) { return false; }
+        *code=0x11000000U|common;
+        return true;
+    }
     if (number(a,&value)) {
         if (value>4095 || (n.n==31 && !n.sp) ||
             (d.n==31 && d.sp==flags)) { return false; }
@@ -221,16 +260,16 @@ static bool instruction(struct assembler *a,const char *op)
             if (!read_reg(a,&d) || !d.wide || d.n==31) { return false; }
         }
         code=(!strcmp(op,"ret") ? 0xd65f0000U : !strcmp(op,"br") ? 0xd61f0000U : 0xd63f0000U)|d.n<<5;
-    } else if (!strcmp(op,"svc")) {
+    } else if (!strcmp(op,"svc") || !strcmp(op,"brk")) {
         if (!number(a,&value) || value>65535) { return false; }
-        code=0xd4000001U|(uint32_t)value<<5;
+        code=(!strcmp(op,"brk") ? 0xd4200000U : 0xd4000001U)|(uint32_t)value<<5;
     } else if (!strcmp(op,"b") || !strcmp(op,"bl")) {
-        if (!target(a,26,2,&field)) { return false; }
+        if (!target(a,26,2,!strcmp(op,"bl") ? OBJ_CALL : OBJ_JUMP,&field)) { return false; }
         code=(!strcmp(op,"b") ? 0x14000000U : 0x94000000U)|field;
     } else if (!strncmp(op,"b.",2)) {
         unsigned cc=0;
         while (cc<sizeof(conditions)/sizeof(*conditions) && strcmp(op+2,conditions[cc])) { ++cc; }
-        if (cc==sizeof(conditions)/sizeof(*conditions) || !target(a,19,2,&field)) { return false; }
+        if (cc==sizeof(conditions)/sizeof(*conditions) || !target(a,19,2,OBJ_CONDBR,&field)) { return false; }
         code=0x54000000U|field<<5|cc;
     } else {
         if (!read_reg(a,&d) || !take(a,',')) { return false; }
@@ -248,10 +287,14 @@ static bool instruction(struct assembler *a,const char *op)
                 code=0x11000000U|sf|m.n<<5|d.n;
             } else { code=0x2a0003e0U|sf|m.n<<16|d.n; }
         } else if (!strcmp(op,"adr")) {
-            if (!d.wide || d.sp || !target(a,21,0,&field)) { return false; }
+            if (!d.wide || d.sp || !target(a,21,0,OBJ_ADR,&field)) { return false; }
             code=0x10000000U|(field&3U)<<29|(field>>2)<<5|d.n;
+        } else if (!strcmp(op,"adrp")) {
+            char name[LABEL_BYTES];
+            if (!a->relocatable || !d.wide || d.sp || !word(a,name) || !relocate(a,name,OBJ_ADRP)) { return false; }
+            code=0x90000000U|d.n;
         } else if (!strcmp(op,"cbz") || !strcmp(op,"cbnz")) {
-            if (d.sp || !target(a,19,2,&field)) { return false; }
+            if (d.sp || !target(a,19,2,OBJ_CONDBR,&field)) { return false; }
             code=0x34000000U|sf|(!strcmp(op,"cbnz") ? 0x01000000U : 0)|field<<5|d.n;
         } else if (!strcmp(op,"add") || !strcmp(op,"adds") || !strcmp(op,"sub") ||
                    !strcmp(op,"subs") || !strcmp(op,"cmp")) {
@@ -280,6 +323,12 @@ static bool assemble_line(struct assembler *a)
             strcpy(label->name,name);
             label->section=a->section;
             label->offset=a->image.size[a->section];
+            if (a->relocatable) {
+                int i=symbol(a,name);
+                if (i<0) { return false; }
+                struct obj_symbol *s=&a->object.symbol[i];
+                s->section=(uint16_t)label->section;s->value=label->offset;
+            }
         }
         space(a);
     }
@@ -297,7 +346,11 @@ static bool assemble(struct assembler *a,char *source)
             char *next=strchr(line,'\n');
             if (next) { *next=0; }
             a->p=line;
+            size_t first=a->image.size[NATIVE_TEXT];
             bool ok=assemble_line(a);
+            if (a->pass==2) {
+                for (size_t i=first/4;i<a->image.size[NATIVE_TEXT]/4;++i) { a->lines[i]=(uint16_t)a->line; }
+            }
             if (next) { *next='\n'; }
             if (!ok) { return false; }
             if (!next) { break; }
@@ -311,11 +364,16 @@ static bool assemble(struct assembler *a,char *source)
 
 int app_main(void)
 {
-    char input[DEV_PATH],output[DEV_PATH];
-    if (uos_argc()!=4 || uos_arg(1,input,sizeof(input))<=0 ||
-        uos_arg(2,output,sizeof(output))<=0 || strcmp(output,"-o") ||
-        uos_arg(3,output,sizeof(output))<=0 || !dev_data_path(output)) {
-        uos_puts("Usage: uasm SOURCE -o /data/PROGRAM.ELF\n");
+    char input[DEV_PATH],output[DEV_PATH],option[8],map[DEV_PATH]={0};
+    bool object=uos_argc()==5 && uos_arg(1,option,sizeof(option))==2 && !strcmp(option,"-c");
+    bool debug=uos_argc()==6 && uos_arg(1,option,sizeof(option))==2 && !strcmp(option,"-g") &&
+        uos_arg(2,map,sizeof(map))>0 && dev_data_path(map);
+    unsigned first=object ? 2 : debug ? 3 : 1;
+    if (uos_argc()!=first+3 || uos_arg(first,input,sizeof(input))<=0 ||
+        uos_arg(first+1,output,sizeof(output))<=0 || strcmp(output,"-o") ||
+        uos_arg(first+2,output,sizeof(output))<=0 || !dev_data_path(output) ||
+        (debug && (!strcmp(map,output) || !strcmp(map,input)))) {
+        uos_puts("Usage: uasm [-c | -g /data/MAP] SOURCE -o /data/OUTPUT\n");
         return 2;
     }
     size_t bytes;
@@ -324,11 +382,14 @@ int app_main(void)
     struct assembler *a=&workspace;
     if (!source) { uos_puts("uasm: cannot read source\n");return 1; }
     strcpy(a->entry,"_start");
+    a->relocatable=object;
     bool ok=assemble(a,source);
     const struct label *entry=lookup(a,a->entry);
     if (!ok) { printf("uasm: invalid statement or reference on line %u\n",a->line); }
+    else if (object) { ok=native_object(&a->image,&a->object,output); }
     else if (!entry || entry->section!=NATIVE_TEXT) { uos_puts("uasm: missing text entry label\n");ok=false; }
     else if (!native_elf(&a->image,entry->offset,output)) { uos_puts("uasm: cannot publish ELF\n");ok=false; }
+    else if (debug && !native_debug_map(&a->image,a->lines,map)) { uos_puts("uasm: cannot publish line map\n");ok=false; }
     free(source);
     return ok ? 0 : 1;
 }

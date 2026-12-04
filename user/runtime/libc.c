@@ -87,10 +87,151 @@ static bool heap_start(void)
     if (!heap_ready) { heap_ready=uos_allocator_init(&heap); }
     return heap_ready;
 }
-void *malloc(size_t bytes) { return heap_start() ? uos_malloc(&heap,bytes) : NULL; }
-void *calloc(size_t count,size_t bytes) { return heap_start() ? uos_calloc(&heap,count,bytes) : NULL; }
-void *realloc(void *pointer,size_t bytes) { return heap_start() ? uos_realloc(&heap,pointer,bytes) : NULL; }
-void free(void *pointer) { if (pointer && heap_ready) { (void)uos_free(&heap,pointer); } }
+enum { TRACE_GUARD=16,TRACE_FRAMES=3,TRACE_FREED=32 };
+struct traced_block { void *pointer;size_t bytes;uintptr_t pc[TRACE_FRAMES]; };
+struct heap_trace {
+    struct traced_block live[UOS_ALLOC_BLOCKS];
+    uintptr_t freed[TRACE_FREED];
+    unsigned cursor,invalid,bounds;
+};
+_Static_assert(sizeof(struct heap_trace)<=4096,"heap trace fits one page");
+static struct heap_trace *trace;
+static bool trace_checked,trace_reported;
+
+static void trace_init(void)
+{
+    if (trace_checked) { return; }
+    trace_checked=true;
+    char value[4];
+    if (uos_getenv("UOS_MALLOC_TRACE",value,sizeof(value))!=1 || value[0]!='1') { return; }
+    int64_t base=uos_mmap(NULL,4096,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON,0,0);
+    if (base<0) { (void)uos_puts("malloc trace: metadata unavailable\n"); }
+    else { trace=(void *)(uintptr_t)base; }
+}
+
+static struct traced_block *trace_find(const void *pointer)
+{
+    for (unsigned i=0;i<UOS_ALLOC_BLOCKS;++i) {
+        if (trace->live[i].pointer==pointer) { return &trace->live[i]; }
+    }
+    return NULL;
+}
+
+static void trace_bounds(const struct traced_block *block)
+{
+    const unsigned char *raw=(const unsigned char *)block->pointer-TRACE_GUARD;
+    for (unsigned i=0;i<TRACE_GUARD;++i) {
+        if (raw[i]!=0xa7 || raw[TRACE_GUARD+block->bytes+i]!=0x7a) {
+            ++trace->bounds;
+            printf("malloc trace: bounds error ptr=%p bytes=%llu\n",block->pointer,(unsigned long long)block->bytes);
+            return;
+        }
+    }
+}
+
+static void trace_invalid(const void *pointer)
+{
+    bool repeated=false;
+    for (unsigned i=0;i<TRACE_FREED;++i) { repeated|=trace->freed[i]==(uintptr_t)pointer; }
+    ++trace->invalid;
+    printf("malloc trace: %s ptr=%p\n",repeated ? "double free" : "invalid pointer",pointer);
+}
+
+static void trace_stack(struct traced_block *block,const uintptr_t *frame,uintptr_t pc)
+{
+    block->pc[0]=pc;
+    uintptr_t end=((uintptr_t)frame&~4095ULL)+4096;
+    for (unsigned i=1;i<TRACE_FRAMES;++i) {
+        uintptr_t next=frame[0];
+        if ((next&15) || next<=(uintptr_t)frame || next>end-2*sizeof(uintptr_t)) { break; }
+        frame=(const uintptr_t *)next;
+        block->pc[i]=frame[1];
+    }
+}
+
+static void trace_guards(unsigned char *raw,size_t bytes)
+{
+    memset(raw,0xa7,TRACE_GUARD);
+    memset(raw+TRACE_GUARD+bytes,0x7a,TRACE_GUARD);
+}
+
+static void *allocate(size_t bytes,const uintptr_t *frame,uintptr_t pc)
+{
+    if (!heap_start()) { return NULL; }
+    trace_init();
+    if (!trace) { return uos_malloc(&heap,bytes); }
+    if (!bytes || bytes>UOS_ALLOC_MAX-2*TRACE_GUARD) { return NULL; }
+    struct traced_block *block=trace_find(NULL);
+    if (!block) { return NULL; }
+    unsigned char *raw=uos_malloc(&heap,bytes+2*TRACE_GUARD);
+    if (!raw) { return NULL; }
+    trace_guards(raw,bytes);
+    *block=(struct traced_block){.pointer=raw+TRACE_GUARD,.bytes=bytes};
+    trace_stack(block,frame,pc);
+    return block->pointer;
+}
+
+void *malloc(size_t bytes)
+{ return allocate(bytes,__builtin_frame_address(0),(uintptr_t)__builtin_return_address(0)); }
+
+void *calloc(size_t count,size_t bytes)
+{
+    if (count && bytes>SIZE_MAX/count) { return NULL; }
+    return allocate(count*bytes,__builtin_frame_address(0),(uintptr_t)__builtin_return_address(0));
+}
+
+void free(void *pointer)
+{
+    if (!pointer || !heap_ready) { return; }
+    if (!trace) { (void)uos_free(&heap,pointer);return; }
+    struct traced_block *block=trace_find(pointer);
+    if (!block) { trace_invalid(pointer);return; }
+    trace_bounds(block);
+    if (uos_free(&heap,(unsigned char *)pointer-TRACE_GUARD)) {
+        trace->freed[trace->cursor++%TRACE_FREED]=(uintptr_t)pointer;
+        *block=(struct traced_block){0};
+    }
+}
+
+void *realloc(void *pointer,size_t bytes)
+{
+    const uintptr_t *frame=__builtin_frame_address(0);
+    uintptr_t pc=(uintptr_t)__builtin_return_address(0);
+    if (!pointer) { return allocate(bytes,frame,pc); }
+    if (!heap_start()) { return NULL; }
+    if (!trace) { return uos_realloc(&heap,pointer,bytes); }
+    struct traced_block *block=trace_find(pointer);
+    if (!block) { trace_invalid(pointer);return NULL; }
+    if (!bytes) { free(pointer);return NULL; }
+    if (bytes>UOS_ALLOC_MAX-2*TRACE_GUARD) { return NULL; }
+    trace_bounds(block);
+    unsigned char *raw=uos_realloc(&heap,(unsigned char *)pointer-TRACE_GUARD,bytes+2*TRACE_GUARD);
+    if (!raw) { return NULL; }
+    if (bytes>block->bytes) { memset(raw+TRACE_GUARD+block->bytes,0,bytes-block->bytes); }
+    trace_guards(raw,bytes);
+    if (raw+TRACE_GUARD!=pointer) { trace->freed[trace->cursor++%TRACE_FREED]=(uintptr_t)pointer; }
+    *block=(struct traced_block){.pointer=raw+TRACE_GUARD,.bytes=bytes};
+    trace_stack(block,frame,pc);
+    return block->pointer;
+}
+
+void uos_malloc_report(void)
+{
+    if (!trace || trace_reported) { return; }
+    trace_reported=true;
+    unsigned count=0;size_t bytes=0;
+    for (unsigned i=0;i<UOS_ALLOC_BLOCKS;++i) {
+        const struct traced_block *block=&trace->live[i];
+        if (!block->pointer) { continue; }
+        trace_bounds(block);
+        ++count;bytes+=block->bytes;
+        printf("malloc trace: leak ptr=%p bytes=%llu stack=0x%llx 0x%llx 0x%llx\n",block->pointer,
+            (unsigned long long)block->bytes,(unsigned long long)block->pc[0],
+            (unsigned long long)block->pc[1],(unsigned long long)block->pc[2]);
+    }
+    printf("malloc trace: leaks=%u bytes=%llu invalid=%u bounds=%u\n",count,(unsigned long long)bytes,
+        trace->invalid,trace->bounds);
+}
 
 static int digit_value(int c)
 {
@@ -175,6 +316,7 @@ char *getenv(const char *name)
 void exit(int code)
 {
     if (fflush(NULL) && !code) { code=1; }
+    uos_malloc_report();
     (void)uos_call2(UOS_SYS_EXIT,(uint64_t)(unsigned)code,0);
     for (;;) { }
 }

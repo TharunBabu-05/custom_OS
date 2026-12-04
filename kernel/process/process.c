@@ -149,6 +149,8 @@ struct process {
     unsigned tty_flags_xor,vt;
     bool tty_stream;
     uint64_t suspended_at;
+    bool debug_child,debug_step,debug_pending;
+    unsigned debug_stop;
     uint8_t asid;
     enum status status;int code;
     char path[RAMFS_PATH_MAX];
@@ -1125,8 +1127,8 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
     if (er!=APP_ELF_OK) { console_write("ELF rejected: ");console_write(app_elf_error(er));console_write("\n"); }
     struct app_elf_dynamic dynamic;
     uint64_t entry=er==APP_ELF_OK ? plan.entry : 0;
-    bool loaded=er==APP_ELF_OK && app_elf_dynamic(image,&plan,&dynamic) &&
-        load_segments(p,&plan,image,ancestor("/boot",absolute));
+    bool loaded=er==APP_ELF_OK && (!p->debug_child || !plan.interpreter_bytes) &&
+        app_elf_dynamic(image,&plan,&dynamic) && load_segments(p,&plan,image,!p->debug_child && ancestor("/boot",absolute));
     if (loaded) {
         loaded=plan.interpreter_bytes ? dynamic_link(p,image,&plan,&dynamic,&entry) :
             !dynamic.needed_count && app_elf_relocate(image,&plan,&dynamic,NULL,relocation_store,p);
@@ -2549,7 +2551,7 @@ static void job_signal(struct process *root,bool stop)
         if (stop && !p->suspended_at) {
             p->suspended_at=now ? now : 1;
             run_queue_remove(&runnable,&p->ready_link);
-        } else if (!stop && p->suspended_at) {
+        } else if (!stop && p->suspended_at && !p->debug_stop) {
             if (p->deadline && now>=p->suspended_at) { p->deadline+=now-p->suspended_at; }
             p->suspended_at=0;
             if (p->status==READY) { enqueue_ready(p); }
@@ -3134,10 +3136,11 @@ static int64_t restrict_policy(struct process *p,uint64_t permissions)
 }
 static int64_t restrict_syscalls(struct process *p,uint64_t address,uint64_t bytes)
 {
-    struct uos_syscall_filter update;
-    if (bytes!=sizeof(update)) { return UOS_ERROR; }
-    if (!user_range(p,address,sizeof(update),false)) { return UOS_EFAULT; }
-    user_copy(p,address,&update,sizeof(update),false);
+    struct uos_syscall_filter update={0};
+    /* Preserve the filter size used by applications built before ptrace. */
+    if (bytes!=UOS_SYS_CGROUP+1 && bytes!=sizeof(update)) { return UOS_ERROR; }
+    if (!user_range(p,address,bytes,false)) { return UOS_EFAULT; }
+    user_copy(p,address,&update,bytes,false);
     for (unsigned i=0;i<sizeof(update.rule);++i) {
         unsigned previous=p->syscall_filter.rule[i],rule=update.rule[i];
         if (rule && rule!=UOS_FILTER_KILL) {
@@ -6606,7 +6609,10 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
     if (permissions&~(uint64_t)p->permissions) { return UOS_EACCES; }
     uint64_t flags_arg=extended ? f->x[3] : 0;
     bool inherit=(flags_arg&UOS_SPAWN_INHERIT_STREAMS)!=0;
-    flags_arg&=~(uint64_t)UOS_SPAWN_INHERIT_STREAMS;
+    bool debug=(flags_arg&UOS_SPAWN_DEBUG)!=0;
+    if (debug && (!extended || limited || remote_dispatch || service_slice || p->debug_child ||
+        p->thread_stack || p->permissions!=UOS_POLICY_ALL || streams)) { return UOS_EACCES; }
+    flags_arg&=~(uint64_t)(UOS_SPAWN_INHERIT_STREAMS|UOS_SPAWN_DEBUG);
     bool terminal_idle=flags_arg==UOS_SPAWN_TERMINAL_IDLE;
     if (terminal_idle) {
         if (limited || streams || !terminal_can_read(p) || current!=terminal_owner_on(p->vt)) { return UOS_ENOTTY; }
@@ -6633,6 +6639,7 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
     struct process *child=allocate_task(slot);
     if (!child) { return UOS_ENOMEM; }
     child->namespaces=p->namespaces;
+    child->debug_child=debug;
     child->syscall_filter=p->syscall_filter;
     inherit_group(child,p);
     int64_t result=load(child,args.bytes,p->cwd,&args,&p->environment);
@@ -6649,6 +6656,10 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
     child->uid=p->uid;child->gid=p->gid;
     child->terminal_idle=terminal_idle;
     child->quantum_ticks=p->quantum_ticks;child->permissions=(unsigned)permissions;child->file_mask=p->file_mask;
+    if (debug) {
+        child->permissions&=~(unsigned)UOS_ALLOW_SPAWN;
+        child->suspended_at=timer_ticks();child->debug_stop=UOS_DEBUG_ENTRY;
+    }
     inherit_cpu_policy(child,p);
     assign_namespace_pids(child,false);
     set_status(child,READY);
@@ -6842,9 +6853,85 @@ static bool crash_read_user(void *context,uint64_t address,void *out,size_t byte
     return true;
 }
 
+enum { STEP_PSTATE=1u<<21,DEBUG_MASK=1u<<9 };
+static bool stepping;
+static uint64_t step_debug_control;
+
+static void debug_hw(bool enable)
+{
+    if (enable==stepping) { return; }
+    uint64_t control=step_debug_control;
+    if (enable) {
+        __asm__ volatile("mrs %0, mdscr_el1" : "=r"(step_debug_control));
+        control=(step_debug_control&~(1ULL<<13))|(1ULL<<15)|1;
+    }
+    __asm__ volatile("msr mdscr_el1, %0; isb" :: "r"(control) : "memory");
+    stepping=enable;
+}
+
+static void debug_prepare(struct process *p,struct exception_frame *frame)
+{
+    debug_hw(p->debug_step);
+    if (!p->debug_child) { return; }
+    frame->spsr&=~(uint64_t)STEP_PSTATE;
+    if (p->debug_step) {
+        frame->spsr&=~(uint64_t)DEBUG_MASK;
+        if (!p->debug_pending) { frame->spsr|=STEP_PSTATE; }
+    } else { frame->spsr|=DEBUG_MASK; }
+}
+
+static bool debug_text(const struct process *p,uint64_t address,struct user_translation *row)
+{ return !(address&3) && process_translation(p,address,row) && row->kind==USER_PAGE_RX; }
+
+static int64_t ptrace_call(struct process *p,const struct exception_frame *frame)
+{
+    unsigned op=(unsigned)frame->x[0];
+    uint64_t arg=frame->x[2],value=frame->x[3];
+    if (frame->x[0]>UOS_PTRACE_STATUS || remote_dispatch || service_slice || p->thread_stack ||
+        p->permissions!=UOS_POLICY_ALL) { return UOS_EACCES; }
+    struct process *child=child_of(p,frame->x[1]);
+    if (!child || !child->debug_child || child->uid!=p->uid) { return UOS_ECHILD; }
+    if (op==UOS_PTRACE_STATUS) { return live(child) ? child->debug_stop : UOS_EOF; }
+    if (!live(child) || !child->debug_stop || !child->suspended_at) { return UOS_EBUSY; }
+    if (op==UOS_PTRACE_GETREGS) {
+        if (!user_range(p,arg,sizeof(struct uos_debug_regs),true)) { return UOS_EFAULT; }
+        struct uos_debug_regs out={.pc=child->context.elr,.sp=child->sp,.pstate=child->context.spsr,.reason=child->debug_stop};
+        copy(out.x,child->context.x,sizeof(out.x));user_copy(p,arg,&out,sizeof(out),true);
+        return 0;
+    }
+    if (op==UOS_PTRACE_CONT || op==UOS_PTRACE_STEP) {
+        if (arg || value) { return UOS_ERROR; }
+        if (child->deadline) { child->deadline+=timer_ticks()-child->suspended_at; }
+        child->suspended_at=0;child->debug_stop=0;child->debug_pending=false;
+        child->debug_step=op==UOS_PTRACE_STEP;
+        enqueue_ready(child);
+        return 0;
+    }
+    struct user_translation row;
+    if (!debug_text(child,arg,&row)) { return UOS_EFAULT; }
+    if (op==UOS_PTRACE_SETPC) { child->context.elr=arg;return 0; }
+    if (op==UOS_PTRACE_PEEKTEXT) {
+        uint32_t word;
+        copy(&word,(const void *)(uintptr_t)row.physical,sizeof(word));
+        return word;
+    }
+    if (op!=UOS_PTRACE_POKETEXT || value>UINT32_MAX) { return UOS_ERROR; }
+    uint32_t word=(uint32_t)value;
+    copy((void *)(uintptr_t)row.physical,&word,sizeof(word));
+    mmu_clean_user_code(row.physical&~(PAGE_SIZE-1));mmu_publish_user_code();
+    return 0;
+}
+
 static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bool irq_ok)
 {
     struct process *p=task_at(current);
+    unsigned ec=(unsigned)(f->esr>>26)&63;
+    if (p->debug_child && f->vector==8 && (ec==0x3c || (ec==0x32 && p->debug_step))) {
+        p->debug_stop=ec==0x3c ? UOS_DEBUG_BREAK : UOS_DEBUG_STEP;
+        p->debug_step=p->debug_pending=false;
+        p->suspended_at=timer_ticks();run_queue_remove(&runnable,&p->ready_link);
+        return schedule(f,false);
+    }
     if (f->vector==9) {
         if (!irq_ok) {
             for (unsigned i=0;i<scheduled_slots();++i) {
@@ -6882,6 +6969,9 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
     if (scalar_syscall(f,visible_pid(space,space),visible_pid(space,p),space->args.count,space->permissions,0)) { return true; }
     save_user_registers(p);
     if ((f->esr>>26)==0x15 && !(f->esr&0xffff)) {
+        if (p->debug_child && (f->x[8]==UOS_SYS_EXEC || f->x[8]==UOS_SYS_EXECVE ||
+            f->x[8]==UOS_SYS_CREDENTIALS)) { f->x[0]=(uint64_t)UOS_EACCES;return true; }
+        if (f->x[8]==UOS_SYS_PTRACE) { f->x[0]=ptrace_call(p,f);return true; }
         if (p->thread_stack && !thread_syscall(f->x[8])) {
             f->x[0]=(uint64_t)UOS_EACCES;return true;
         }
@@ -7170,6 +7260,9 @@ bool process_exception(struct exception_frame *f,unsigned events,bool irq_ok)
         mmu_switch_context(kernel_root);f->elr=(uintptr_t)process_arch_return;f->spsr=0x3c5;
         return true;
     }
+    struct process *incoming=task_at(current);
+    if (incoming->debug_step) { incoming->debug_pending=!(f->spsr&STEP_PSTATE); }
+    debug_hw(false);
     /* All lower-EL kernel work uses the verified identity root. This also
      * makes allocator/DMA policy checks valid and keeps active user tables
      * out of the child teardown path. User copies walk explicit private maps. */
@@ -7190,6 +7283,7 @@ bool process_exception(struct exception_frame *f,unsigned events,bool irq_ok)
     /* Resuming EL0 hands the FP/SIMD file to the scheduled process; a return
      * to the kernel loop saves the live owner and traps EL0 access again. */
     if (handled && !(f->spsr&15)) {
+        debug_prepare(task_at(current),f);
         mmu_switch_context(process_ttbr0(task_at(current)));
         fp_switch_to(task_at(current));
         if (!service_slice) { group_enter(task_at(current)); }
@@ -7741,6 +7835,7 @@ static int run(const char *const *paths,unsigned count,unsigned repeat,const str
             first=false;
             struct process *p=task_at(next);
             mmu_switch_context(process_ttbr0(p));fp_switch_to(p);group_enter(p);
+            if (p->debug_child) { debug_prepare(p,&p->context); }
             process_arch_enter(&p->context,p->sp,p->thread_pointer);
         }
         fp_release();

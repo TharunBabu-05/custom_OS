@@ -143,9 +143,38 @@ static bool sync_bench(const char *path)
     return ok && total;
 }
 
+static bool ucc_bench(const char *plain,const char *optimized)
+{
+    struct app_args sample[2]={0};
+    const char *paths[]={plain,optimized};
+    uint64_t elapsed[2]={0};
+    for (unsigned i=0;i<2;++i) {
+        size_t n=strlen(paths[i])+1;
+        if (n>sizeof(sample[i].bytes)) { return false; }
+        sample[i].count=1;sample[i].used=(unsigned)n;
+        memcpy(sample[i].bytes,paths[i],n);
+    }
+    enum { REPEATS=5 };
+    for (unsigned pass=0;pass<REPEATS;++pass) {
+        for (unsigned j=0;j<2;++j) {
+            unsigned i=(pass+j)&1;
+            int64_t start=uos_time_us();
+            int64_t pid=uos_spawn_ex(&sample[i],8,NULL,0);
+            if (pid<0 || uos_wait((uint64_t)pid)!=0) { return false; }
+            int64_t amount=uos_time_us()-start;
+            if (amount<=0) { return false; }
+            elapsed[i]+=(uint64_t)amount;
+        }
+    }
+    printf("PERF ucc baseline_us=%llu optimized_us=%llu samples=%u ratio=%llu%%\n",
+           (unsigned long long)(elapsed[0]/REPEATS),(unsigned long long)(elapsed[1]/REPEATS),REPEATS,
+           (unsigned long long)(elapsed[1]*100/elapsed[0]));
+    return true;
+}
+
 int app_main(void)
 {
-    char mode[16],first[128],second[8];
+    char mode[16],first[128],second[128];
     unsigned argc=uos_argc();
     for (size_t i=0;i<sizeof(block);++i) { block[i]=(unsigned char)(i*17+9); }
     bool ok;
@@ -154,7 +183,9 @@ int app_main(void)
              uos_arg(2,first,sizeof(first))>0) { ok=sync_bench(first); }
     else if (argc==4 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"tcp") &&
              uos_arg(2,first,sizeof(first))>0 && uos_arg(3,second,sizeof(second))>0) { ok=tcp_bench(first,second); }
-    else { uos_puts("Usage: perf [sync /data/NEWFILE | tcp ADDRESS PORT]\n");return 2; }
+    else if (argc==4 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"ucc") &&
+             uos_arg(2,first,sizeof(first))>0 && uos_arg(3,second,sizeof(second))>0) { ok=ucc_bench(first,second); }
+    else { uos_puts("Usage: perf [sync /data/NEWFILE | tcp ADDRESS PORT | ucc BASELINE OPTIMIZED]\n");return 2; }
     if (!ok) { uos_puts("perf: measurement or data verification failed\n"); }
     return ok ? 0 : 1;
 }

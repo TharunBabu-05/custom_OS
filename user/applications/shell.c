@@ -112,7 +112,7 @@ static SHELL_NOINLINE unsigned terminal_tool(const char *path)
     for (size_t i=0;i<n;++i) { lower[i]=(char)(path[i]|32); }
     lower[n]=0;
     return same(lower,"/boot/edit.elf") || same(lower,"/boot/more.elf") || same(lower,"/boot/top.elf") ||
-        same(lower,"/boot/ukv.elf") || same(lower,"/boot/ourvm.elf") ?
+        same(lower,"/boot/ukv.elf") || same(lower,"/boot/ourvm.elf") || same(lower,"/boot/udbg.elf") ?
         UOS_SPAWN_TERMINAL_IDLE : 0;
 }
 static unsigned timeout(const char *s)

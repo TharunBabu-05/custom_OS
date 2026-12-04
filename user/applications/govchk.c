@@ -71,6 +71,8 @@ static int filter_check(void)
 {
     struct uos_syscall_filter filter={0};
     filter.rule[UOS_SYS_GETPID]=(uint8_t)-UOS_EACCES;
+    CHECK(!uos_call4(UOS_SYS_POLICY_RESTRICT,UOS_POLICY_FILTER,(uintptr_t)&filter,UOS_SYS_CGROUP+1,0));
+    CHECK(uos_getpid()==UOS_EACCES);
     filter.rule[UOS_SYS_GETCWD]=UOS_FILTER_KILL;
     CHECK(!uos_filter_restrict(&filter) && uos_getpid()==UOS_EACCES);
     filter.rule[UOS_SYS_GETPID]=(uint8_t)-UOS_ENOMEM;
