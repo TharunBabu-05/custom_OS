@@ -1,0 +1,189 @@
+
+#include "desktop_control.h"
+#include "desktop_clipboard.h"
+#include "console.h"
+#include "vfs.h"
+#include "vector_path.h"
+#include <string.h>
+
+enum { TASKS,HEX,SETTINGS, CONTENT_ROWS=13,HEX_ROWS=12,HEX_COLUMNS=16 };
+static const struct ui_rect panel={258,134,662,392};
+static const struct ui_rect menu={276,174,626,27};
+static const struct ui_rect path_box={276,216,490,26};
+static const struct ui_rect scrollbar={885,263,16,222};
+static const char *const tabs[]={"Task Manager","Hex Viewer","System Settings"};
+static struct {
+    char path[RAMFS_PATH_MAX],opened[RAMFS_PATH_MAX];
+    struct ui_textbox field;
+    char tasks[4096];
+    unsigned index[128],total,first,tab;
+    uint32_t offset,length;
+    unsigned char hex[HEX_ROWS*HEX_COLUMNS];
+    size_t hex_bytes;
+    bool typing,hex_ok,hex_error;
+} control;
+
+struct ui_rect desktop_control_bounds(void) { return panel; }
+
+void desktop_control_reset(void)
+{
+    memset(&control,0,sizeof(control));
+    static const char initial[]="/etc/hostname";
+    memcpy(control.path,initial,sizeof(initial));
+    control.field=(struct ui_textbox){control.path,sizeof(control.path),sizeof(initial)-1,0};
+}
+
+static void hex_read(void)
+{
+    control.hex_bytes=0;
+    control.hex_error=vfs_read(control.opened,control.offset,control.hex,sizeof(control.hex),&control.hex_bytes)!=FS_OK;
+}
+
+static bool hex_open(void)
+{
+    control.offset=0;
+    char resolved[RAMFS_PATH_MAX];bool folder;
+    control.hex_ok=vfs_resolve("/",control.path,resolved,&folder)==FS_OK && !folder &&
+                   vfs_file_size(resolved,&control.length)==FS_OK && !vfs_virtual(resolved);
+    if (control.hex_ok) {
+        unsigned n=0;
+        while (resolved[n]) { ++n; }
+        memcpy(control.path,resolved,n+1);control.field.caret=n;control.field.view=0;
+        memcpy(control.opened,resolved,n+1);
+        hex_read();
+    }
+    return control.hex_ok;
+}
+
+static const char *digits="0123456789ABCDEF";
+static void hex_address(char *out,uint32_t value)
+{
+    for (unsigned i=0;i<8;++i) { out[i]=digits[(value>>(28-i*4))&15]; }
+}
+
+static void draw_hex(const struct ui *ui)
+{
+    ui_textbox_draw(ui,path_box,&control.field,control.typing);
+    (void)ui_button(ui,(struct ui_rect){776,216,68,26},"Open",false,-1,-1);
+    (void)ui_button(ui,(struct ui_rect){851,216,51,26},"Next",false,-1,-1);
+    if (!control.hex_ok) {
+        ui_label(ui,276,263,"Enter the path of a regular file.",76);return;
+    }
+    if (control.hex_error) {
+        ui_label(ui,276,263,"File read failed.",76);return;
+    }
+    for (unsigned at=0;at<control.hex_bytes;at+=HEX_COLUMNS) {
+        char text[76];
+        memset(text,' ',sizeof(text));text[75]=0;
+        hex_address(text,control.offset+at);
+        for (unsigned i=0;i<HEX_COLUMNS && at+i<control.hex_bytes;++i) {
+            unsigned ch=control.hex[at+i];
+            text[10+i*3]=digits[ch>>4];text[11+i*3]=digits[ch&15];
+            text[59+i]=(char)(ch>=32 && ch<127 ? ch : '.');
+        }
+        ui_label(ui,276,265+(int)(at/HEX_COLUMNS)*17,text,75);
+    }
+    const char *help=control.length ? "Page Up / Page Down to move through the file" : "Empty file";
+    ui_label(ui,276,494,help,76);
+}
+
+bool desktop_control_refresh(void)
+{
+    if (control.tab!=TASKS) { return false; }
+    size_t bytes=0;
+    if (vfs_read("/proc/processes-long",0,control.tasks,sizeof(control.tasks)-1,&bytes)!=FS_OK) { bytes=0; }
+    control.tasks[bytes]=0;control.total=0;
+    unsigned at=0;
+    while (at<bytes && control.total<sizeof(control.index)/sizeof(control.index[0])) {
+        control.index[control.total++]=at;
+        while (at<bytes && control.tasks[at]!='\n') { ++at; }
+        if (at<bytes) { control.tasks[at++]=0; }
+    }
+    unsigned max=control.total>CONTENT_ROWS ? control.total-CONTENT_ROWS : 0;
+    if (control.first>max) { control.first=max; }
+    return true;
+}
+
+void desktop_control_draw(const struct ui *ui,const struct desktop_settings *settings)
+{
+    if (settings->shadows) { ui_box(ui,(struct ui_rect){panel.x+7,panel.y+7,panel.w,panel.h},0x03050c,155); }
+    ui_box(ui,panel,0x1c2d42,255);
+    ui_box(ui,(struct ui_rect){panel.x,panel.y,panel.w,28},0x26548a,255);
+    vector_icon(ui,(struct ui_rect){panel.x+9,panel.y+6,16,16},DESKTOP_SETTINGS,0xd2e8fc);
+    ui_label(ui,panel.x+32,panel.y+10,"Control Center",24);
+    (void)ui_button(ui,(struct ui_rect){panel.x+panel.w-31,panel.y+3,26,22},"X",false,-1,-1);
+    (void)ui_menu(ui,menu,tabs,3,control.tab,-1,-1);
+    if (control.tab==HEX) { draw_hex(ui);return; }
+    if (control.tab==SETTINGS) {
+        ui_label(ui,276,226,"Window shadows",24);
+        (void)ui_button(ui,(struct ui_rect){460,216,78,27},settings->shadows ? "On" : "Off",settings->shadows,-1,-1);
+        ui_label(ui,276,273,"Refresh limit",24);
+        (void)ui_button(ui,(struct ui_rect){460,263,78,27},"15 Hz",settings->refresh_hz==15,-1,-1);
+        (void)ui_button(ui,(struct ui_rect){546,263,78,27},"30 Hz",settings->refresh_hz==30,-1,-1);
+        (void)ui_button(ui,(struct ui_rect){632,263,78,27},"60 Hz",settings->refresh_hz==60,-1,-1);
+        return;
+    }
+    ui_label(ui,276,224,"Live process inventory",42);
+    for (unsigned i=0;i<CONTENT_ROWS && control.first+i<control.total;++i) {
+        ui_label(ui,276,260+(int)i*17,control.tasks+control.index[control.first+i],75);
+    }
+    if (!control.total) { ui_label(ui,276,263,"No running processes",48); }
+    ui_scrollbar(ui,scrollbar,control.first,control.total,CONTENT_ROWS);
+}
+
+static void hex_page(bool previous)
+{
+    unsigned size=HEX_ROWS*HEX_COLUMNS;
+    if (!control.hex_ok) { return; }
+    if (previous) { control.offset=control.offset>=size ? control.offset-size : 0; }
+    else if (control.offset<control.length && control.length-control.offset>size) { control.offset+=size; }
+    hex_read();
+}
+
+bool desktop_control_click(int x,int y,struct desktop_settings *settings,bool *open)
+{
+    if (!ui_contains(panel,x,y)) { return false; }
+    if (y<panel.y+28 && x>=panel.x+panel.w-34) { *open=false;return true; }
+    unsigned tab=ui_menu(NULL,menu,tabs,3,control.tab,x,y);
+    if (tab<3) {
+        control.tab=tab;control.typing=false;
+        if (tab==TASKS) { (void)desktop_control_refresh(); }
+        if (tab==HEX && !control.hex_ok) { (void)hex_open(); }
+    } else if (control.tab==SETTINGS) {
+        if (ui_contains((struct ui_rect){460,216,78,27},x,y)) { settings->shadows=!settings->shadows; }
+        for (unsigned i=0;i<3;++i) {
+            if (ui_contains((struct ui_rect){460+86*(int)i,263,78,27},x,y)) { settings->refresh_hz=15u<<i; }
+        }
+    } else if (control.tab==HEX) {
+        control.typing=ui_contains(path_box,x,y);
+        if (control.typing) { (void)ui_textbox_key(&control.field,UI_END); }
+        if (ui_contains((struct ui_rect){776,216,68,26},x,y)) { (void)hex_open(); }
+        if (ui_contains((struct ui_rect){851,216,51,26},x,y)) { hex_page(false); }
+    } else if (ui_contains(scrollbar,x,y)) {
+        control.first=ui_scroll_to(scrollbar,y,control.total,CONTENT_ROWS);
+    }
+    return true;
+}
+
+bool desktop_control_key(int key)
+{
+    if (control.tab==TASKS && (key==CONSOLE_KEY_PAGE_UP || key==CONSOLE_KEY_PAGE_DOWN)) {
+        unsigned max=control.total>CONTENT_ROWS ? control.total-CONTENT_ROWS : 0;
+        if (key==CONSOLE_KEY_PAGE_UP) { control.first=control.first>CONTENT_ROWS ? control.first-CONTENT_ROWS : 0; }
+        else { control.first=max-control.first<CONTENT_ROWS ? max : control.first+CONTENT_ROWS; }
+        return true;
+    }
+    if (control.tab!=HEX) { return false; }
+    if (key==CONSOLE_KEY_PAGE_DOWN || key==CONSOLE_KEY_PAGE_UP) {
+        hex_page(key==CONSOLE_KEY_PAGE_UP);return true;
+    }
+    if (!control.typing) { return false; }
+    if (key=='\n' || key=='\r') { control.typing=false;(void)hex_open();return true; }
+    if (key==CONSOLE_KEY_LEFT) { key=UI_LEFT; }
+    else if (key==CONSOLE_KEY_RIGHT) { key=UI_RIGHT; }
+    else if (key==CONSOLE_KEY_HOME) { key=UI_HOME; }
+    else if (key==CONSOLE_KEY_END) { key=UI_END; }
+    else if (key==CONSOLE_KEY_DELETE) { key=UI_DELETE; }
+    else if (key==127) { key=UI_BACKSPACE; }
+    return ui_textbox_key(&control.field,key);
+}

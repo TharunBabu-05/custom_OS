@@ -15,6 +15,10 @@ int process_terminal(const struct app_args *args,unsigned seconds);
 int process_shell_vts(void);
 int process_shell_desktop(void);
 void process_desktop_size(unsigned vt,unsigned columns,unsigned rows);
+unsigned process_desktop_paste(unsigned vt,const void *,unsigned);
+bool process_desktop_client(uint64_t owner);
+struct local_packet;
+int64_t process_send_file(uint64_t socket,struct local_packet *reply,uint64_t owner,uint64_t file);
 bool process_pty_size(uint64_t owner,unsigned *columns,unsigned *rows);
 /* Dedicated boot shell session. An image replacing the shell gets a deadline. */
 int process_shell(void);

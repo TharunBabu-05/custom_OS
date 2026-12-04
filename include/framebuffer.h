@@ -24,6 +24,8 @@ struct fb_terminal {
     enum { FB_TEXT,FB_ESC,FB_CSI } escape;
     unsigned arguments[8],argument;
     bool ignore_csi;
+    void (*damage)(void *,unsigned,unsigned,unsigned,unsigned);
+    void *damage_context;
 };
 
 bool fb_mode_valid(const struct fb_mode *);
@@ -37,6 +39,7 @@ void fb_terminal_pattern(struct fb_terminal *);
 void fb_terminal_clear(struct fb_terminal *);
 void fb_terminal_repaint(struct fb_terminal *);
 void fb_terminal_putc(struct fb_terminal *,char);
+uint32_t fb_terminal_codepoint(const struct fb_terminal *,unsigned x,unsigned y);
 void framebuffer_boot_init(const void *dtb,size_t bytes,struct memory_map *);
 bool framebuffer_command(const char *);
 void framebuffer_console_putc(char);

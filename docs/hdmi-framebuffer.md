@@ -113,9 +113,32 @@ and integrated console verification are pending.
 At the monitor, use `fbfont 1` for 8×16 cells or `fbfont 2` for 16×32 cells
 in the console. `desktop` starts four independent EL0 shells in a ramfb
 window. Drag a title bar to move a window and drag its lower-right corner
-to resize it. Open **Files** on the taskbar to browse directories and preview
+to resize it. Resize updates the PTY dimensions and delivers `SIGWINCH`.
+Use `Alt+Tab` or `Alt+Shift+Tab` to move focus between terminals. The compositor
+repaints dirty rectangles for text, pointer motion, window changes, and new app
+frames. `desktop stats` reports the frame and pixel totals in monitor preview mode.
+Open **Files** on the taskbar to browse directories and preview
 ASCII text, PNG, and BMP. `desktop wallpaper PATH` loads a wallpaper and
 `desktop wallpaper off` restores the default background.
+
+Run `cube3d` in one of the desktop terminals. The app uses integer transforms,
+a depth buffer, Gouraud shading, and perspective-correct texture mapping. It
+publishes complete frames to a dedicated window through `/dev/canvas`. Run
+`cube3d 1` to draw a single frame. The **Control Center** taskbar button opens
+the live process list, read-only hex viewer, and session settings for window
+shadows and compositor refresh limits. Taskbar and file icons use antialiased
+paths. The SVG path subset accepts absolute move, line, quadratic Bézier,
+cubic Bézier, and close verbs with integral coordinates in a 256-unit viewbox.
+[SVG path commands](https://www.w3.org/TR/SVG2/paths.html)
+
+Drag across text in a terminal or the full-screen editor, then press
+`Ctrl+Shift+C` to copy and `Ctrl+Shift+V` to paste. In **Files**, copy the
+current directory or the previewed file's path, and paste a path to open it.
+`clipd set TEXT`, `clipd get`, and `clipd clear` use the same desktop clipboard
+over a local socket. `get` maps an immutable read-only snapshot passed by
+descriptor. The clipboard holds up to 511 bytes and is cleared when the
+desktop closes. Terminal paste converts tabs and newlines to spaces to keep
+pasted text from submitting commands.
 
 At the shell, `imgview PATH` fits a PNG or uncompressed 24-bit or 32-bit BMP
 to the framebuffer. `imgview -cover PATH` fills the screen and crops as needed.

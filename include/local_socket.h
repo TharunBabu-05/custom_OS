@@ -15,6 +15,8 @@ struct local_packet {
     struct local_control *control;
     unsigned bytes;
     bool datagram;
+    bool desktop_clipboard;
+    uint64_t sender,reply_to;
 };
 
 /* Only the boot CPU modifies endpoints. Tokens are validated by the

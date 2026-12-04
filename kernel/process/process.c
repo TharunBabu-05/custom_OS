@@ -52,6 +52,7 @@
 #include "net_wire.h"
 #ifndef OUROS_PI5
 #include "qemu_peripherals.h"
+#include "desktop_clipboard.h"
 #endif
 #ifndef OUROS_PI5
 #include "virtio_net.h"
@@ -539,6 +540,8 @@ static void close_process_files(uint64_t owner)
 {
 #ifndef OUROS_PI5
     ourhv_close_owner(numbered_owner(owner));
+    qemu_desktop_canvas_release(owner);
+    qemu_desktop_canvas_release(numbered_owner(owner));
 #endif
     (void)kfile_close_owner(owner);
     (void)kfile_close_owner(numbered_owner(owner));
@@ -2842,6 +2845,21 @@ void process_desktop_size(unsigned vt,unsigned columns,unsigned rows)
         if (!local_socket_pty_ioctl(master,UOS_IOCTL_PTY_RESIZE,&size)) { pty_notify(master); }
     }
 }
+unsigned process_desktop_paste(unsigned vt,const void *text,unsigned bytes)
+{
+    if (!desktop_session || vt>=VT_COUNT || !desktop_masters[vt] || !bytes) { return 0; }
+    uint64_t master=desktop_masters[vt];
+    struct local_packet packet={.data=text,.bytes=bytes};
+    int64_t written=local_socket_send(master,&packet);
+    pty_notify(master);
+    return written>0 ? (unsigned)written : 0;
+}
+bool process_desktop_client(uint64_t owner)
+{
+    const struct process *p=proc_task(owner,true);
+    return desktop_session && foreground_slot(p)<SERVICE_SLOT_BASE && p->vt<VT_COUNT && !p->namespaces.ipc &&
+           !p->namespaces.mount && p->permissions==UOS_POLICY_ALL;
+}
 static int64_t pty_read_key(struct process *p)
 {
     for (unsigned i=0;i<16;++i) {
@@ -4553,6 +4571,25 @@ static void discard_control(struct local_control *local)
     (void)kfree(control);
 }
 
+int64_t process_send_file(uint64_t socket,struct local_packet *reply,uint64_t owner,uint64_t file)
+{
+    struct descriptor_control *control=kcalloc(1,sizeof(*control));
+    if (!control) { return UOS_ENOMEM; }
+    control->local.dispose=discard_control;
+    uint64_t token;
+    enum fs_result result=kfile_dup_to(owner,file,LOCAL_FILE_ESCROW,KFILE_READ,0,&token);
+    if (result!=FS_OK) { discard_control(&control->local);return numbered_error(result); }
+    control->count=1;
+    control->local.files=1;
+    control->entries[0].fd=(struct numbered_fd){.kind=FD_FILE,.flags=UOS_CLOEXEC,.token=token};
+    control->entries[0].rights=UOS_READ;
+    struct local_packet packet=*reply;
+    packet.control=&control->local;
+    int64_t sent=local_socket_send(socket,&packet);
+    if (sent<0) { discard_control(&control->local); }
+    return sent;
+}
+
 static int64_t export_descriptor(struct process *p,struct descriptor_control *control,struct uos_local_right input)
 {
     if (input.fd<0 || input.fd>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
@@ -4590,7 +4627,8 @@ static int64_t local_sendmsg(struct process *p,uint64_t token,const struct uos_l
     if (!user_range(p,msg->data,msg->bytes,false)) { return UOS_EFAULT; }
     unsigned char bytes[UOS_LOCAL_MSG_MAX];
     user_copy(p,msg->data,bytes,msg->bytes,false);
-    struct local_packet packet={.data=bytes,.name=msg->name,.bytes=msg->bytes};
+    struct local_packet packet={.data=bytes,.name=msg->name,.bytes=msg->bytes,
+        .desktop_clipboard=desktop_session && process_desktop_client(p->owner)};
     if (vec->count) {
         struct descriptor_control *control=kcalloc(1,sizeof(*control));
         if (!control) { return UOS_ENOMEM; }
@@ -6400,6 +6438,10 @@ static int64_t replace_image(struct process *p,uint64_t address,uint64_t path_ad
     copy(staged->numbered,p->numbered,sizeof(p->numbered));
     staged->stdin_handle=p->stdin_handle;staged->stdout_handle=p->stdout_handle;
     (void)kfile_close_on_exec(p->owner);
+#ifndef OUROS_PI5
+    qemu_desktop_canvas_release(p->owner);
+    qemu_desktop_canvas_release(numbered_owner(p->owner));
+#endif
     user_timers_close_owner(p->owner);
     fp_forget(p);
     copy(p,staged,sizeof(*p));zero(staged,sizeof(*staged));
@@ -7718,6 +7760,9 @@ static int run(const char *const *paths,unsigned count,unsigned repeat,const str
     for (unsigned i=0;i<VT_COUNT;++i) {
         if (desktop_masters[i]) { local_socket_close(desktop_masters[i]);desktop_masters[i]=0; }
     }
+#ifndef OUROS_PI5
+    if (desktop_session) { (void)desktop_clip_set(NULL,0); }
+#endif
     struct page_stats after=pages_stats();struct heap_stats final=heap_get_stats();
     /* Charge heap, service, network and storage pages to their own lifetimes. All
      * foreground process pages and private descriptors must be released. */
@@ -7772,6 +7817,9 @@ int process_shell_desktop(void)
     const char *paths[VT_COUNT]={"/boot/SHELL.ELF","/boot/SHELL.ELF","/boot/SHELL.ELF","/boot/SHELL.ELF"};
     struct app_args args;
     if (!app_args_parse("/boot/SHELL.ELF --stream",&args)) { return 2; }
+#ifndef OUROS_PI5
+    (void)desktop_clip_set(NULL,0);
+#endif
     desktop_session=true;
     int result=run(paths,VT_COUNT,1,&args,true,0,false);
     desktop_session=false;return result;

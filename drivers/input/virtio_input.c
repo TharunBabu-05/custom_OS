@@ -115,6 +115,13 @@ static int key(struct input *d,struct event event)
     if (!event.value) { return CONSOLE_NO_INPUT; }
     if (code==58 && event.value==1) { d->caps=!d->caps;return CONSOLE_NO_INPUT; }
     if (code>=59 && code<=62 && (d->modifiers&48)) { return CONSOLE_KEY_VT1+(int)(code-59); }
+    if (code==15 && (d->modifiers&48) && qemu_desktop_active()) {
+        return event.value==1 ? qemu_desktop_cycle((d->modifiers&3)!=0) : CONSOLE_NO_INPUT;
+    }
+    if (qemu_desktop_active() && (d->modifiers&12) && (d->modifiers&3)) {
+        if (code==46) { return DESKTOP_COPY; }
+        if (code==47) { return DESKTOP_PASTE; }
+    }
     switch (code) {
     case 1:return 27;
     case 102:return CONSOLE_KEY_HOME;

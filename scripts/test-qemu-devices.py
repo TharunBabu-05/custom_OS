@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 import queue
+import re
 import socket
 import struct
 import subprocess
@@ -26,6 +27,7 @@ class Guest:
         self.qmp = sock.makefile("rwb", buffering=0)
         self.stdout = queue.Queue()
         self.log = []
+        self.character_delay = 0.012
         threading.Thread(target=self.capture, daemon=True).start()
         self.qmp.readline()
         self.rpc("qmp_capabilities")
@@ -54,7 +56,7 @@ class Guest:
         for byte in (line + "\r\n").encode("ascii"):
             self.process.stdin.write(bytes([byte]))
             self.process.stdin.flush()
-            time.sleep(0.012)
+            time.sleep(self.character_delay)
 
     def rpc(self, name, **arguments):
         self.qmp.write(json.dumps({"execute": name, "arguments": arguments}).encode() + b"\n")
@@ -76,6 +78,15 @@ class Guest:
             raise RuntimeError("Unexpected ramfb screenshot geometry")
         return pixels
 
+    def await_screen(self, name, good, error):
+        until=time.monotonic()+4
+        while time.monotonic()<until:
+            view=self.screenshot(name)
+            if good(view):
+                return view
+            time.sleep(0.10)
+        raise RuntimeError(error)
+
     @staticmethod
     def key_event(key, down):
         return {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": key}}}
@@ -84,6 +95,11 @@ class Guest:
         for key in keys:
             self.rpc("input-send-event", events=[self.key_event(key, True), self.key_event(key, False)])
             time.sleep(0.035)
+
+    def chord(self, *keys):
+        self.rpc("input-send-event", events=[self.key_event(key, True) for key in keys] +
+                 [self.key_event(key, False) for key in reversed(keys)])
+        time.sleep(0.2)
 
     def pointer(self, x, y, down=None):
         events = [
@@ -254,6 +270,151 @@ def media(guest):
     print("PASS: Unicode terminal, PTY resize, EL0 shell and editor, file browser, wallpapers, and BMP/PNG viewer.")
 
 
+def desktop_v2(guest):
+    guest.character_delay=0.035
+    guest.send("desktop on")
+    guest.wait("QEMU desktop active")
+    def icon_visible(screen):
+        icon=region(screen,550,773,570,793)
+        return len({icon[i:i+3] for i in range(0,len(icon),3)})>=5
+    guest.await_screen("desktop-vector-icons",icon_visible,"Taskbar vector icon lacks anti-aliased pixels")
+    guest.send("desktop stats")
+    before=guest.wait("Desktop frames=")
+    guest.pointer(1100,620)
+    guest.send("desktop stats")
+    after=guest.wait("Desktop frames=")
+    def painted(line):
+        return int(re.search(r"\bpixels=(\d+)",line).group(1))
+    if not 0<painted(after)-painted(before)<1280*800//2:
+        raise RuntimeError(f"Cursor motion repainted too much: {before!r} to {after!r}")
+    guest.send("desktop off")
+    guest.send("storageinit")
+    guest.wait("/boot: FAT32")
+    guest.send("irqinit")
+    guest.wait("GICv2 initialization: ok")
+    guest.send("timerstart")
+    guest.wait("Periodic physical timer started")
+    guest.send("desktop")
+    guest.wait("OurOS EL0 shell")
+    guest.send("cd /tmp")
+    guest.chord("alt","tab")
+    guest.wait("[OurOS VT 2]")
+    guest.send("pwd")
+    guest.wait("/",exact=True)
+    guest.chord("alt","shift","tab")
+    guest.wait("[OurOS VT 1]")
+    guest.send("pwd")
+    guest.wait("/tmp",exact=True)
+
+    guest.send("cube3d 1")
+    guest.wait("cube3d: presented 1 frames")
+    time.sleep(0.2)
+    first=region(guest.screenshot("desktop-cube"),874,408,1130,600)
+    guest.send("cube3d 12")
+    guest.wait("cube3d: presented 12 frames")
+    time.sleep(0.2)
+    second=region(guest.screenshot("desktop-cube-rotated"),874,408,1130,600)
+    if first==second or len({second[i:i+3] for i in range(0,len(second),3)})<30:
+        raise RuntimeError("Canvas frames lack rotation or interpolated shading")
+    guest.pointer(675,782,True)
+    guest.pointer(675,782,False)
+
+    guest.send("write /tmp/paste.txt seed-")
+    guest.send("clipd set clipboard-bridge && echo clip-set")
+    guest.wait("clip-set",exact=True)
+    guest.send("clipd get && echo :clip-end")
+    guest.wait("clipboard-bridge:clip-end",exact=True)
+    guest.send("edit /tmp/paste.txt")
+    guest.wait("seed-\x1b[0m")
+    guest.keyboard(["end"])
+    guest.chord("ctrl","shift","v")
+    guest.wait("seed-clipboard-bridge\x1b[0m")
+    guest.chord("ctrl","s")
+    guest.pointer(50,72,True)
+    guest.pointer(75,72)
+    guest.pointer(75,72,False)
+    guest.chord("ctrl","shift","c")
+    guest.screenshot("desktop-editor-selection")
+    guest.chord("ctrl","x")
+    guest.await_screen("desktop-editor-return",lambda view: not any(region(view,86,66,219,82)),
+                       "Editor did not return to the desktop shell")
+    guest.send("clipd get && echo :clip-end")
+    guest.wait("seed:clip-end",exact=True)
+    guest.send("cat /tmp/paste.txt")
+    guest.wait("seed-clipboard-bridge")
+    guest.send("clipd set /tmp/paste.txt && echo clip-path-set")
+    guest.wait("clip-path-set",exact=True)
+    guest.send("clipd get && echo :clip-end")
+    guest.wait("/tmp/paste.txt:clip-end",exact=True)
+    guest.pointer(570,780,True)
+    guest.pointer(570,780,False)
+    guest.chord("ctrl","shift","v")
+    guest.await_screen("desktop-clipboard-file",lambda view: pixel(view,460,140)==bytes((24,39,58)),
+                       "File browser did not open the pasted path")
+    guest.send("clipd clear && echo clip-cleared")
+    guest.wait("clip-cleared",exact=True)
+    guest.chord("ctrl","shift","c")
+    guest.pointer(570,780,True)
+    guest.pointer(570,780,False)
+    guest.await_screen("desktop-file-browser-closed",lambda view: pixel(view,460,79)!=bytes((38,84,138)),
+                       "File browser did not close")
+    guest.send("clipd get && echo :clip-end")
+    guest.wait("/tmp/paste.txt:clip-end",exact=True)
+    print("PASS: clipboard descriptor/mmap, editor selection and paste, and file browser path exchange.")
+
+    guest.pointer(825,780,True)
+    guest.pointer(825,780,False)
+    def selected(x):
+        return lambda view: pixel(view,x,196)==bytes((50,102,162))
+    tasks=guest.await_screen("desktop-task-manager",selected(288),"Task Manager did not open")
+    guest.pointer(574,188,True)
+    guest.pointer(574,188,False)
+    hex_view=guest.await_screen("desktop-hex-viewer",selected(500),"Hex Viewer tab did not open")
+    guest.pointer(347,228,True)
+    guest.pointer(347,228,False)
+    guest.chord("ctrl","u")
+    guest.chord("ctrl","shift","v")
+    guest.keyboard(["ret"])
+    rows=region(hex_view,275,260,882,482)
+    guest.await_screen("desktop-hex-path",lambda view: rows!=region(view,275,260,882,482),
+                       "Hex Viewer did not load the pasted file")
+    guest.pointer(798,188,True)
+    guest.pointer(798,188,False)
+    settings=guest.await_screen("desktop-settings",selected(740),"System Settings tab did not open")
+    guest.pointer(670,275,True)
+    guest.pointer(670,275,False)
+    changed=guest.await_screen("desktop-settings-changed",lambda view: pixel(view,634,280)==bytes((50,102,162)),
+                              "Refresh setting did not change")
+    for image in (tasks,hex_view,settings,changed):
+        if pixel(image,400,140)!=bytes((38,84,138)):
+            raise RuntimeError("Control Center panel is missing")
+    if (region(tasks,275,215,902,505)==region(hex_view,275,215,902,505) or
+            region(hex_view,275,215,902,505)==region(settings,275,215,902,505) or
+            pixel(changed,634,280)==pixel(settings,634,280)):
+        raise RuntimeError("Control Center tab or settings control failed")
+    guest.keyboard(["esc"])
+    guest.send("tty")
+    guest.wait("Terminal 84x24 pseudo-terminal")
+    guest.pointer(714,445,True)
+    guest.pointer(505,358)
+    guest.pointer(505,358,False)
+    guest.send("tty")
+    if "84x24" in guest.wait("pseudo-terminal"):
+        raise RuntimeError("Desktop resize did not update the PTY")
+    for index in range(4):
+        guest.terminal_tab(index)
+        guest.send("exit")
+        time.sleep(0.3)
+    guest.wait("App resources restored")
+    guest.send("fileinfo")
+    guest.wait("Open files: 0/16")
+    print("PASS: clipped damage, Alt+Tab, rotating textured cube, scalable icons, and Control Center tabs.")
+
+
+def region(screen,x1,y1,x2,y2):
+    return b"".join(screen[(y*1280+x1)*3:(y*1280+x2)*3] for y in range(y1,y2))
+
+
 def run(image, focus):
     OUT.mkdir(parents=True, exist_ok=True)
     disk = OUT / "nvme-scratch.img"
@@ -326,6 +487,8 @@ def run(image, focus):
                     guest.wait("PASS: HDA played a stereo mix", 10)
                 if focus == "media":
                     media(guest)
+                if focus == "desktop":
+                    desktop_v2(guest)
                 if image and focus in ("all", "forth"):
                     guest.send("storageinit")
                     guest.wait("/boot: FAT32")
@@ -397,9 +560,9 @@ def run(image, focus):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--only", choices=("all", "display", "audio", "nvme", "forth", "media"), default="all")
+    parser.add_argument("--only", choices=("all", "display", "audio", "nvme", "forth", "media", "desktop"), default="all")
     options = parser.parse_args()
-    if options.only in ("all", "forth", "media") and not options.image:
+    if options.only in ("all", "forth", "media", "desktop") and not options.image:
         parser.error("--image is required for the selected checks")
     OUT /= options.only
     run(options.image, options.only)

@@ -1,4 +1,5 @@
 #include "host_assert.h"
+#include "desktop_clipboard.h"
 #include "local_socket.h"
 #include "heap.h"
 #include <stdio.h>
@@ -62,6 +63,22 @@ int main(void)
     local_socket_close(server);
     assert(!allocated && discarded==6);
     puts("PASS: local ancillary reachability and collection of cycles.");
+    client=local_socket_open(1,UOS_SOCK_DGRAM);
+    server=local_socket_open(CLIP_OWNER,UOS_SOCK_DGRAM);
+    assert(client>0 && server>0 && local_socket_bind(client,CLIP_NAME)==UOS_EACCES);
+    assert(!local_socket_bind(server,CLIP_NAME) && !local_socket_bind(client,"clip-test"));
+    struct local_packet request={.name=CLIP_NAME,.data=(const unsigned char *)"r",.bytes=1};
+    assert(local_socket_send(client,&request)==UOS_EACCES);
+    request.desktop_clipboard=true;
+    assert(local_socket_send(client,&request)==1 && local_socket_peek(server,&view)==1 && view.sender==(uint64_t)client);
+    struct local_packet reply={.name="clip-test",.data=(const unsigned char *)"a",.bytes=1,.reply_to=view.sender};
+    assert(local_socket_send(server,&reply)==1);
+    local_socket_close(client);
+    client=local_socket_open(1,UOS_SOCK_DGRAM);
+    assert(client>0 && !local_socket_bind(client,"clip-test") && local_socket_send(server,&reply)==UOS_EPIPE);
+    local_socket_close(client);local_socket_close(server);
+    assert(!allocated);
+    puts("PASS: desktop socket access and stale reply rejection.");
     uint64_t terminal[2];
     assert(!local_socket_pty(1,terminal));
     struct uos_tty_size size={100,40};

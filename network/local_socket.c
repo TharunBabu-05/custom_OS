@@ -1,10 +1,12 @@
 #include "local_socket.h"
 #include "heap.h"
+#include "desktop_clipboard.h"
 #include <string.h>
 
 enum { ENDPOINT_LIMIT=64, PACKET_LIMIT=4 };
 struct packet {
     struct local_control *control;
+    uint64_t sender;
     unsigned bytes,offset;
     char from[UOS_LOCAL_NAME_MAX+1];
     unsigned char data[UOS_LOCAL_MSG_MAX];
@@ -138,6 +140,11 @@ int64_t local_socket_bind(uint64_t token,const char *name)
     if (!socket) { return UOS_EBADF; }
     unsigned bytes=name_bytes(name);
     if (!bytes || socket->name[0] || socket->connected) { return UOS_ERROR; }
+    if (!socket->domain && socket->owner!=CLIP_OWNER && bytes==sizeof(CLIP_NAME)-1) {
+        const char *reserved=CLIP_NAME,*part=name;
+        while (*reserved && *reserved==*part) { ++reserved;++part; }
+        if (!*reserved) { return UOS_EACCES; }
+    }
     if (named(name,socket->domain)) { return UOS_EEXIST; }
     memcpy(socket->name,name,bytes+1);
     return 0;
@@ -399,13 +406,15 @@ int64_t local_socket_send(uint64_t token,const struct local_packet *packet)
     } else {
         peer=lookup(socket->destination);
     }
-    if (!peer) { return UOS_EPIPE; }
+    if (!peer || (packet->reply_to && peer->token!=packet->reply_to)) { return UOS_EPIPE; }
+    if (peer->owner==CLIP_OWNER && !packet->desktop_clipboard) { return UOS_EACCES; }
     if (socket->tty) { return tty_send(socket,packet); }
     if (peer->count==PACKET_LIMIT) { return UOS_EAGAIN; }
     struct packet *row=&peer->packets[(peer->head+peer->count)%PACKET_LIMIT];
     row->bytes=packet->bytes;
     row->offset=0;
     row->control=packet->control;
+    row->sender=socket->token;
     memcpy(row->from,socket->name,sizeof(row->from));
     if (row->bytes) { memcpy(row->data,packet->data,row->bytes); }
     ++peer->count;
@@ -423,7 +432,7 @@ int64_t local_socket_peek(uint64_t token,struct local_packet *packet)
     }
     const struct packet *row=&socket->packets[socket->head];
     *packet=(struct local_packet){.data=row->data+row->offset,.name=row->from,.control=row->control,
-        .bytes=row->bytes-row->offset,.datagram=socket->type==UOS_SOCK_DGRAM};
+        .bytes=row->bytes-row->offset,.datagram=socket->type==UOS_SOCK_DGRAM,.sender=row->sender};
     return 1;
 }
 

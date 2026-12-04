@@ -1,0 +1,104 @@
+
+#include "gfx3d.h"
+#include "ui.h"
+#include "vector_path.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+enum { WIDTH=64,HEIGHT=64,STRIDE=70 };
+static uint32_t pixels[HEIGHT*STRIDE],depth[HEIGHT*STRIDE],previous[HEIGHT*STRIDE];
+
+static void fill(struct ui_rect r,uint32_t rgb,unsigned alpha)
+{
+    assert(r.x>=0 && r.y>=0 && r.x+r.w<=WIDTH && r.y+r.h<=HEIGHT);
+    for (int y=r.y;y<r.y+r.h;++y) {
+        for (int x=r.x;x<r.x+r.w;++x) {
+            unsigned at=(unsigned)y*STRIDE+(unsigned)x;
+            pixels[at]=ui_over(pixels[at],rgb,alpha);
+        }
+    }
+}
+
+static void graphics(void)
+{
+    const struct gfx3d_surface s={pixels,depth,WIDTH,HEIGHT,STRIDE};
+    memset(pixels,0xa5,sizeof(pixels));
+    gfx3d_clear(&s,0xff000000);
+    uint32_t tiles[]={0xffee3010,0xffee9040,0xffee5020,0xffeeeeee};
+    struct gfx3d_texture rgba={tiles,2,2};
+    struct gfx3d_vertex a={-4*256,-4*256,128,0,0,255},b={56*256,3*256,128,65535,0,90},
+        c={8*256,55*256,128,0,65535,218};
+    gfx3d_triangle(&s,a,b,c,&rgba);
+    assert(pixels[12*STRIDE+12]!=pixels[12*STRIDE+30] && depth[12*STRIDE+12]==128u*65536);
+    memcpy(previous,pixels,sizeof(previous));
+    a.depth=b.depth=c.depth=64;
+    tiles[0]=tiles[1]=tiles[2]=tiles[3]=0xff00ff00;
+    gfx3d_triangle(&s,a,c,b,&rgba);
+    assert(!memcmp(previous,pixels,sizeof(previous)));
+    a.depth=b.depth=c.depth=300;
+    gfx3d_triangle(&s,a,b,c,&rgba);
+    assert((pixels[12*STRIDE+12]&0x00ff00)>0 && !(pixels[12*STRIDE+12]&0xff00ff));
+    gfx3d_clear(&s,0xff000000);
+    tiles[0]=0xff0000ff;tiles[1]=0xffff0000;
+    rgba.height=1;
+    a=(struct gfx3d_vertex){0,0,100,0,0,255};
+    b=(struct gfx3d_vertex){16*256,0,400,65535,0,255};
+    c=(struct gfx3d_vertex){0,16*256,100,0,0,255};
+    gfx3d_triangle(&s,a,b,c,&rgba);
+    /* Affine U at this sample is below one half. Perspective U crosses it. */
+    assert(pixels[3*STRIDE+5]==tiles[1]);
+    gfx3d_cube(&s,72);
+    memcpy(previous,pixels,sizeof(previous));
+    gfx3d_cube(&s,189);
+    assert(memcmp(previous,pixels,sizeof(previous)));
+    for (unsigned y=0;y<HEIGHT;++y) {
+        for (unsigned x=WIDTH;x<STRIDE;++x) { assert(pixels[y*STRIDE+x]==0xa5a5a5a5); }
+    }
+}
+
+static void vectors(void)
+{
+    memset(pixels,0,sizeof(pixels));
+    struct ui ui={{8,8,48,48},fill,NULL};
+    assert(vector_svg_path(&ui,(struct ui_rect){0,0,64,64},
+        "M24,118 Q32,14 124,13 C189,1 247,65 246,130 Q242,247 127,246 Q11,240 24,118 Z "
+        "M79,79 L177,79 177,177 79,177 Z",0xffffff));
+    unsigned partial=0,covered=0;
+    for (unsigned y=0;y<HEIGHT;++y) {
+        for (unsigned x=0;x<WIDTH;++x) {
+            uint32_t p=pixels[y*STRIDE+x]&0xffffff;
+            if (!ui_contains(ui.clip,(int)x,(int)y)) { assert(!p); }
+            partial+=p && p!=0xffffff;
+            covered+=p==0xffffff;
+        }
+    }
+    assert(partial>10 && covered>150 && !pixels[32*STRIDE+32]);
+    assert(!vector_svg_path(&ui,(struct ui_rect){2,2,60,60},"M20,21 C100,30 20",0xcccccc));
+    assert(!vector_svg_path(&ui,(struct ui_rect){2,2,60,60},"M99999999999999,0 20,20",0xcccccc));
+    assert(ui_over(0xff000000,0xff0000,128)==0xff800000);
+}
+
+static void widgets(void)
+{
+    struct ui_damage dirty={0};
+    struct ui_rect bounds={0,0,64,64};
+    ui_damage_add(&dirty,bounds,(struct ui_rect){-12,-10,24,24});
+    ui_damage_add(&dirty,bounds,(struct ui_rect){8,8,12,19});
+    ui_damage_add(&dirty,bounds,(struct ui_rect){36,36,5,5});
+    assert(dirty.count==2 && dirty.area[0].x==0 && dirty.area[0].h==27 && dirty.area[0].w==20);
+    char data[12]="raster";
+    struct ui_textbox box={data,sizeof(data),6,0};
+    assert(ui_textbox_key(&box,UI_HOME) && ui_textbox_key(&box,'X') && ui_textbox_key(&box,UI_DELETE));
+    assert(!strcmp(data,"Xaster") && box.caret==1);
+    assert(ui_textbox_key(&box,UI_BACKSPACE) && !strcmp(data,"aster"));
+    assert(ui_scroll_to((struct ui_rect){0,0,12,200},100,50,10)==20);
+    static const char *const labels[]={"A","B","C"};
+    assert(ui_menu(NULL,(struct ui_rect){0,0,60,15},labels,3,0,29,10)==1);
+}
+
+int main(void)
+{
+    graphics();vectors();widgets();
+    puts("PASS: depth order, perspective texture interpolation, shading, clipped vector coverage and widgets.");
+}

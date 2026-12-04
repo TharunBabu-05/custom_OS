@@ -33,6 +33,7 @@ static void fill(struct fb_terminal *terminal,unsigned first_x,unsigned first_y,
             for (unsigned x=0;x<width;++x) { p[x]=color; }
         }
     }
+    if (terminal->damage) { terminal->damage(terminal->damage_context,first_x,first_y,width,height); }
 }
 
 static unsigned glyph_height(const struct fb_mode *mode)
@@ -81,6 +82,9 @@ static fb_cell cell(const struct fb_terminal *terminal,uint32_t ch)
 
 static fb_cell *line_at(const struct fb_terminal *terminal,unsigned row)
 { return terminal->cells+((terminal->top+row)%terminal->rows)*terminal->columns; }
+
+uint32_t fb_terminal_codepoint(const struct fb_terminal *terminal,unsigned x,unsigned y)
+{ return x<terminal->columns && y<terminal->rows ? line_at(terminal,y)[x]&FB_CELL_CODEPOINT : 0; }
 
 static bool stroke(unsigned at,unsigned center,unsigned scale,unsigned weight)
 {
@@ -148,6 +152,7 @@ static void draw_cell(struct fb_terminal *terminal,unsigned x,unsigned y,fb_cell
             else { ((volatile uint32_t *)row)[px]=color; }
         }
     }
+    if (terminal->damage) { terminal->damage(terminal->damage_context,x*width,y*height,width,height); }
 }
 
 void fb_terminal_repaint(struct fb_terminal *terminal)

@@ -119,7 +119,8 @@ try {
             'arch/aarch64/boot/ourhv.S','kernel/core/ourhv.c','kernel/core/ourhv_memory.c','kernel/core/ourhv_devices.c',
             'drivers/storage/virtio_9p.c','filesystem/ninep.c',
             'drivers/usb/qemu_xhci_test.c','drivers/display/qemu_ramfb.c','drivers/platform/qemu_pci.c','drivers/storage/qemu_nvme.c',
-            'drivers/input/virtio_input.c','drivers/display/qemu_desktop.c','lib/image_decode.c','drivers/audio/qemu_hda.c',
+            'drivers/input/virtio_input.c','drivers/display/qemu_desktop.c','drivers/display/desktop_control.c',
+            'drivers/display/desktop_clipboard.c','lib/image_decode.c','lib/ui.c','lib/vector_path.c','drivers/audio/qemu_hda.c',
             'user/runtime/wave_mix.c','drivers/uart/qemu_debug_rsp.c','arch/aarch64/interrupts/debug_memory.c',
             'tests/udp_worker.c') }
         $sources+=@('drivers/display/simple_framebuffer.c','drivers/display/framebuffer_terminal.c','kernel/core/framebuffer_commands.c')

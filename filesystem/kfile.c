@@ -303,6 +303,24 @@ out:
 }
 enum fs_result kfile_open(uint64_t owner,const char *cwd,const char *path,unsigned flags,uint64_t *handle)
 { return kfile_open_in(owner,NULL,cwd,path,flags,handle); }
+enum fs_result kfile_snapshot(uint64_t owner,const void *data,uint32_t bytes,uint64_t *handle)
+{
+    if (!owner || !data || !bytes || !handle) { return FS_BAD_ARGUMENT; }
+    if (operating) { return FS_BUSY; }
+    unsigned slot=free_slot();
+    if (slot==KFILE_LIMIT || !generation) { return FS_NO_HANDLES; }
+    for (unsigned i=0;i<KFILE_LIMIT;++i) {
+        struct description *file=&files[i];
+        if (file->refs) { continue; }
+        void *snapshot=kmalloc(bytes);
+        if (!snapshot) { return FS_NO_MEMORY; }
+        copy(snapshot,data,bytes);
+        *file=(struct description){.length=bytes,.flags=KFILE_READ,.snapshot=snapshot,.kind=VFS_SNAPSHOT_FILE};
+        *handle=install(slot,owner,file,KFILE_READ|KFILE_CLOEXEC);
+        return FS_OK;
+    }
+    return FS_NO_HANDLES;
+}
 static void index_boot_file(struct description *f)
 {
     if (f->plan_attempted || !vfs_on_boot(f->path)) { return; }

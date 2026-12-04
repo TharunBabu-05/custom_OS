@@ -17,6 +17,7 @@ struct kfile_entry { uint64_t token;struct kfile_status status;unsigned descript
  * [0,length]; no sparse files. Deferred v6 descriptor writes commit at sync
  * or cache pressure. Close releases the handle without additional I/O. */
 enum fs_result kfile_open(uint64_t owner,const char *cwd,const char *path,unsigned flags,uint64_t *handle);
+enum fs_result kfile_snapshot(uint64_t owner,const void *data,uint32_t bytes,uint64_t *handle);
 enum fs_result kfile_open_in(uint64_t owner,const char *root,const char *cwd,const char *path,unsigned flags,uint64_t *handle);
 enum fs_result kfile_read(uint64_t owner,uint64_t handle,void *buffer,size_t capacity,size_t *count);
 enum fs_result kfile_write(uint64_t owner,uint64_t handle,const void *buffer,size_t length,size_t *count);

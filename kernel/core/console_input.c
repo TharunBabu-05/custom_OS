@@ -21,7 +21,7 @@ int console_getc(void)
         if (damaged_line) { return c; }
 #if defined(OUROS_QEMU_INPUT)
         int key=qemu_input_getc();
-        if (key!=CONSOLE_NO_INPUT) { return key; }
+        if (key!=CONSOLE_NO_INPUT && !qemu_desktop_key(key)) { return key; }
         int focus=qemu_desktop_focus_key();
         if (focus!=CONSOLE_NO_INPUT) { return focus; }
 #endif
