@@ -90,7 +90,7 @@ void framebuffer_console_clear_outputs(void)
 static bool attach_shadow(struct fb_terminal *target,bool visible)
 {
     size_t cells=fb_terminal_cells(&mode);
-    unsigned pages=(unsigned)((cells*sizeof(uint16_t)+PAGE_SIZE-1)/PAGE_SIZE);
+    unsigned pages=(unsigned)((cells*sizeof(fb_cell)+PAGE_SIZE-1)/PAGE_SIZE);
     uint64_t backing=0;
     /* Use write-back RAM when the cache profile provides it. The NC
      * profile can still keep the shadow in general RAM. */
@@ -198,6 +198,19 @@ static void information(void)
 bool framebuffer_command(const char *line)
 {
     if (same(line,"fbinfo")) { information();return true; }
+    if (same(line,"fbfont 1") || same(line,"fbfont 2")) {
+        if (!mirrored || !fb_terminal_font(&terminal,(unsigned)(line[7]-'0'),
+                                           (size_t)shadow_pages*PAGE_SIZE/sizeof(fb_cell))) {
+            console_write("Framebuffer font unavailable.\n");
+        } else { information(); }
+        return true;
+    }
+    if (same(line,"fbutf")) {
+        console_write("\033[2J\033[H\xe2\x94\x8c\xe2\x94\x80\xe2\x94\x90\n"
+                      "\xe2\x94\x82" "A\xe2\x94\x82\n"
+                      "\xe2\x94\x94\xe2\x94\x80\xe2\x94\x98\n");
+        return true;
+    }
     if (same(line,"fbansi")) {
         if (!mirrored) { console_write("Enable the HDMI console with fbon first.\n");return true; }
         console_write("\033[2J\033[H\033[91mRED\033[0m\033[2;1H\033[92mGREEN\033[0m\033[K\n");

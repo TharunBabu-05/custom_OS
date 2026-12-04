@@ -130,7 +130,8 @@ static void close_pipe(int descriptors[2])
 static int64_t start_shell(const char *command,bool interactive,struct channel *c,int *master_in,int *master_out)
 {
     int input[2]={-1,-1},output[2]={-1,-1};
-    if (c->terminal ? uos_pty(input,0) || uos_ioctl((unsigned)input[0],UOS_IOCTL_PTY_RESIZE,&c->size,sizeof(c->size)) :
+    if (c->terminal ? uos_pty(input,0) || uos_ioctl((unsigned)input[0],UOS_IOCTL_PTY_RESIZE,&c->size,sizeof(c->size)) ||
+                      uos_ioctl((unsigned)input[0],UOS_IOCTL_TTY_SET_MODE,NULL,0) :
                       uos_pipe(input,0) || uos_pipe(output,0)) {
         close_pipe(input);close_pipe(output);return UOS_ERROR;
     }

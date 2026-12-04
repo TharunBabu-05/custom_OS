@@ -1146,7 +1146,7 @@ int app_main(void)
         if (uos_argc()==2 && same(option,"--stream")) {
             unsigned used=0;
             bool overlong=false,cr=false;
-            print("OurOS shell\r\n$ ");
+            print("OurOS EL0 shell. Type help; exit closes this terminal.\r\n$ ");
             while (!state.exiting) {
                 char key;
                 int64_t n=uos_nfd_read(0,&key,1);

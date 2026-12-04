@@ -47,7 +47,7 @@ class Guest:
             self.log.append(line)
             matched = line == marker if exact else marker in line
             if matched:
-                return
+                return line
         raise RuntimeError(f"Missing {marker!r}. Recent guest output:\n" + "\n".join(self.log[-15:]))
 
     def send(self, line):
@@ -112,7 +112,7 @@ class Guest:
         (OUT / "serial.log").write_text("\n".join(self.log) + "\n", encoding="utf-8")
 
 
-def check_audio(path):
+def read_audio(path):
     raw = path.read_bytes()
     # Some QEMU builds leave the WAV length placeholders at zero on exit.
     # Preserve the captured PCM and publish a normal, playable RIFF file.
@@ -127,7 +127,11 @@ def check_audio(path):
         if (stream.getnchannels(), stream.getsampwidth(), stream.getframerate()) != (2, 2, 48000):
             raise RuntimeError("Unexpected HDA capture format")
         data = stream.readframes(stream.getnframes())
-    samples = list(struct.iter_unpack("<hh", data))
+    return list(struct.iter_unpack("<hh", data))
+
+
+def check_audio(path):
+    samples = read_audio(path)
     active = sum(abs(left) > 700 and abs(right) > 700 for left, right in samples)
     stereo = sum(abs(left - right) for left, right in samples)
     if active < 8000 or stereo < 20000000:
@@ -139,6 +143,115 @@ def check_audio(path):
         cosine = sum(frame[index] * math.cos(i * angle) for i, frame in enumerate(core))
         if math.hypot(sine, cosine) / len(core) < 900:
             raise RuntimeError(f"HDA capture lacks the {frequency} Hz voice")
+
+def check_audio_stream(path):
+    stereo = read_audio(path)
+    for start in range(0, len(stereo)-6000, 3000):
+        core = stereo[start:start+6000]
+        peaks = []
+        for frequency in (523, 733):
+            angle = 2 * math.pi * frequency / 48000
+            sine = sum(frame[0] * math.sin(i * angle) for i, frame in enumerate(core))
+            cosine = sum(frame[0] * math.cos(i * angle) for i, frame in enumerate(core))
+            peaks.append(math.hypot(sine, cosine) / len(core))
+        if min(peaks) > 900:
+            print("PASS: HDA capture contains both simultaneous resampled clients.")
+            return
+    raise RuntimeError("The HDA capture did not contain both client voices together")
+
+def pixel(data, x, y):
+    start = (y * 1280 + x) * 3
+    return data[start:start + 3]
+
+def media(guest):
+    guest.send("storageinit")
+    guest.wait("/boot: FAT32")
+    guest.send("irqinit")
+    guest.wait("GICv2 initialization: ok")
+    guest.send("timerstart")
+    guest.wait("Periodic physical timer started")
+    guest.send("fbfont 2")
+    guest.wait("HDMI text columns=80 rows=25")
+    guest.send("fbutf")
+    time.sleep(0.3)
+    guest.screenshot("terminal-utf8")
+    guest.send("fbfont 1")
+    guest.wait("HDMI text columns=160 rows=50")
+    guest.send("audio on")
+    guest.wait("HDA stream ready")
+    guest.send("appshell")
+    guest.wait("OurOS EL0 shell")
+    guest.send("run /boot/PTYCHK.ELF")
+    guest.wait("PASS: ptmx, canonical input, raw bytes, echo, and SIGWINCH.")
+    guest.wait("child exit=0")
+    for path in ("/boot/QTESTIMG.BIN", "/boot/QTESTBMP.BIN"):
+        guest.send("imgview " + path)
+        guest.wait("imgview: image displayed")
+        guest.wait("child exit=0")
+        view=guest.screenshot("viewer-" + Path(path).stem)
+        if pixel(view,350,400)!=bytes((230,55,65)) or pixel(view,850,400)!=bytes((50,210,120)):
+            raise RuntimeError("Framebuffer image pixels do not match the decoded fixture")
+    guest.send("bg 10 /boot/AUDIOD.ELF serve 5")
+    guest.wait("audiod: ready")
+    guest.send("bg 5 /boot/AUDIOD.ELF tone 523 24000 1600 45")
+    guest.send("bg 5 /boot/AUDIOD.ELF tone 733 32000 1400 35")
+    guest.send("waitall")
+    guest.wait("audiod: stream drained", timeout=12)
+    guest.wait("audiod: stream drained", timeout=12)
+    guest.wait("audiod: clients=2 peak=2", timeout=12)
+    guest.send("exit")
+    guest.wait("App resources restored")
+    guest.send("audio off")
+    guest.wait("HDA stream stopped")
+    guest.send("desktop wallpaper /boot/QTESTIMG.BIN")
+    guest.wait("Desktop wallpaper loaded")
+    guest.send("desktop")
+    guest.wait("OurOS EL0 shell")
+    guest.send("tty")
+    guest.wait("Terminal 84x24 pseudo-terminal")
+    guest.pointer(714,445,True)
+    guest.pointer(505,358)
+    guest.pointer(505,358,False)
+    guest.send("tty")
+    changed=guest.wait("pseudo-terminal")
+    if "84x24" in changed:
+        raise RuntimeError("Desktop resize did not change the PTY dimensions")
+    guest.send("run /boot/HELLO.ELF")
+    guest.wait("Hello from an OurOS EL0 application.")
+    guest.send("write /tmp/desktop.txt pane-proof")
+    guest.send("edit /tmp/desktop.txt")
+    time.sleep(0.4)
+    guest.screenshot("desktop-editor")
+    guest.rpc("input-send-event", events=[
+        guest.key_event("ctrl", True), guest.key_event("x", True),
+        guest.key_event("x", False), guest.key_event("ctrl", False)
+    ])
+    time.sleep(0.4)
+    guest.send("echo tui-returned")
+    guest.wait("tui-returned", exact=True)
+    guest.pointer(565,780,True)
+    guest.pointer(565,780,False)
+    browser=guest.screenshot("desktop-files")
+    if pixel(browser,250,79)!=bytes((38,84,138)) or pixel(browser,15,15)!=bytes((230,55,65)):
+        raise RuntimeError("File browser or wallpaper was not composed")
+    guest.pointer(370,187,True)
+    guest.pointer(370,187,False)
+    listing=guest.screenshot("desktop-files-tmp")
+    guest.pointer(370,140,True)
+    guest.pointer(370,140,False)
+    preview=guest.screenshot("desktop-file-preview")
+    if pixel(listing,232,140)!=bytes((32,53,75)) or pixel(preview,232,140)!=bytes((24,39,58)):
+        raise RuntimeError("File browser did not navigate to /tmp and open the text preview")
+    guest.pointer(565,780,True)
+    guest.pointer(565,780,False)
+    guest.screenshot("desktop-resized")
+    for index in range(4):
+        guest.terminal_tab(index)
+        guest.send("exit")
+        time.sleep(0.4)
+    guest.wait("App resources restored")
+    guest.send("desktop wallpaper off")
+    print("PASS: Unicode terminal, PTY resize, EL0 shell and editor, file browser, wallpapers, and BMP/PNG viewer.")
 
 
 def run(image, focus):
@@ -196,9 +309,6 @@ def run(image, focus):
                     guest.pointer(250, 154)
                     guest.pointer(250, 154, False)
                     after = guest.screenshot("desktop-drag")
-                    def pixel(data, x, y):
-                        start = (y * 1280 + x) * 3
-                        return data[start:start + 3]
                     if pixel(before, 51, 43) != b"\x26\x54\x8a" or pixel(after, 236, 148) != b"\x26\x54\x8a":
                         raise RuntimeError("Window title did not move with the virtio tablet")
                     guest.keyboard(["e", "c", "h", "o", "spc", "k", "b", "d", "ret"])
@@ -214,6 +324,8 @@ def run(image, focus):
                 if focus in ("all", "audio"):
                     guest.send("audiotest")
                     guest.wait("PASS: HDA played a stereo mix", 10)
+                if focus == "media":
+                    media(guest)
                 if image and focus in ("all", "forth"):
                     guest.send("storageinit")
                     guest.wait("/boot: FAT32")
@@ -233,6 +345,7 @@ def run(image, focus):
                     guest.wait("child exit=1")
                     guest.send("forth")
                     guest.wait("OurOS Forth.")
+                    time.sleep(0.3)
                     guest.send(": triple 3 * ;")
                     guest.send("7 triple . cr")
                     guest.wait("21 ")
@@ -277,14 +390,16 @@ def run(image, focus):
     if focus in ("all", "audio"):
         check_audio(audio)
         print("PASS: QEMU HDA DMA produced a non-silent stereo WAV capture.")
+    if focus == "media":
+        check_audio_stream(audio)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--only", choices=("all", "display", "audio", "nvme", "forth"), default="all")
+    parser.add_argument("--only", choices=("all", "display", "audio", "nvme", "forth", "media"), default="all")
     options = parser.parse_args()
-    if options.only in ("all", "forth") and not options.image:
-        parser.error("--image is required for the Forth checks")
+    if options.only in ("all", "forth", "media") and not options.image:
+        parser.error("--image is required for the selected checks")
     OUT /= options.only
     run(options.image, options.only)

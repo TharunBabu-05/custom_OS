@@ -7,8 +7,9 @@ static uint32_t get32(const unsigned char *p)
 { return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
 static void put32(unsigned char *p,uint32_t n)
 { for (unsigned i=0;i<4;++i) { p[i]=(unsigned char)(n>>(8*i)); } }
-static uint32_t crc32(const unsigned char *p,size_t n)
+uint32_t compression_crc32(const void *data,size_t n)
 {
+    const unsigned char *p=data;
     uint32_t crc=UINT32_MAX;
     while (n--) {
         crc^=*p++;
@@ -277,7 +278,7 @@ bool gzip_pack(const void *input,size_t size,void *output,size_t cap,size_t *act
     if (!valid(input,size,output,cap,actual) || cap<sizeof(header)+8) { return false; }
     struct writer w={.bytes={output,0,cap-8}};
     if (!append_data(&w.bytes,header,sizeof(header)) || !deflate(&w,input,size)) { return false; }
-    put32(w.bytes.out+w.bytes.size,crc32(input,size));
+    put32(w.bytes.out+w.bytes.size,compression_crc32(input,size));
     put32(w.bytes.out+w.bytes.size+4,(uint32_t)size);
     *actual=w.bytes.size+8;return true;
 }
@@ -298,7 +299,7 @@ static bool gzip_header(const unsigned char *in,size_t size,size_t *at)
         ++i;
     }
     if (flags&2) {
-        if (size-i<2 || (crc32(in,i)&65535)!=(in[i]|(unsigned)in[i+1]<<8)) { return false; }
+        if (size-i<2 || (compression_crc32(in,i)&65535)!=(in[i]|(unsigned)in[i+1]<<8)) { return false; }
         i+=2;
     }
     *at=i;return true;
@@ -312,9 +313,24 @@ bool gzip_unpack(const void *input,size_t size,void *output,size_t cap,size_t *a
         size_t at,start=out.size;
         if (!gzip_header(in,size,&at)) { return false; }
         struct reader r={.in=in,.size=size-8,.at=at};
-        if (at>r.size || !inflate(&r,&out) || get32(in+r.at)!=crc32(out.out+start,out.size-start) ||
+        if (at>r.size || !inflate(&r,&out) || get32(in+r.at)!=compression_crc32(out.out+start,out.size-start) ||
             get32(in+r.at+4)!=out.size-start) { return false; }
         size-=r.at+8;in+=r.at+8;
     }
+    *actual=out.size;return true;
+}
+
+bool zlib_unpack(const void *input,size_t size,void *output,size_t cap,size_t *actual)
+{
+    if (!valid(input,size,output,cap,actual) || size<8) { return false; }
+    const unsigned char *in=input;
+    if ((in[0]&15)!=8 || (in[0]>>4)>7 || ((unsigned)in[0]*256+in[1])%31 || (in[1]&32)) { return false; }
+    struct reader r={.in=in,.size=size-4,.at=2};
+    struct bytes out={output,0,cap};
+    if (!inflate(&r,&out) || r.at!=r.size) { return false; }
+    uint32_t a=1,b=0;
+    for (size_t i=0;i<out.size;++i) { a=(a+out.out[i])%65521;b=(b+a)%65521; }
+    const unsigned char *tail=in+size-4;
+    if ((b<<16|a)!=((uint32_t)tail[0]<<24|(uint32_t)tail[1]<<16|(uint32_t)tail[2]<<8|tail[3])) { return false; }
     *actual=out.size;return true;
 }

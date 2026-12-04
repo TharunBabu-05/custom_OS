@@ -292,7 +292,7 @@ _Static_assert(sizeof(struct uos_timer_info)==24,"timer object ABI size");
 /* The same timer can also be queried in the UOS_SYS_TIME_US clock domain. */
 struct uos_timer_info_us { uint64_t deadline_us,interval_us,pending; };
 _Static_assert(sizeof(struct uos_timer_info_us)==24,"microsecond timer object ABI size");
-enum { UOS_SIGINT=2,UOS_SIGUSR1=10,UOS_SIGALRM=14,UOS_SIGTERM=15,UOS_SIGCONT=18,UOS_SIGTSTP=20 };
+enum { UOS_SIGINT=2,UOS_SIGUSR1=10,UOS_SIGALRM=14,UOS_SIGTERM=15,UOS_SIGCONT=18,UOS_SIGTSTP=20,UOS_SIGWINCH=28 };
 #define UOS_ESTOPPED (-28LL)
 struct uos_sigaction { uint64_t handler,restorer; };
 struct uos_signal_frame { uint64_t cookie,signal; };
@@ -364,7 +364,8 @@ enum { UOS_FS_CREATE=1,UOS_FS_MODIFY=2,UOS_FS_DELETE=4,UOS_FS_RENAME=8,UOS_FS_OV
 struct uos_fs_event { uint32_t kind,reserved;char path[256],target[256]; };
 enum { UOS_LOCK_UNLOCK=0,UOS_LOCK_SHARED=1,UOS_LOCK_EXCLUSIVE=2,UOS_LOCK_WHOLE=4 };
 struct uos_file_lock { uint64_t first,length;uint32_t mode,timeout_ms; };
-enum { UOS_IOCTL_TTY_SIZE=1,UOS_IOCTL_FB_MODE=2,UOS_IOCTL_BLOCK_BYTES=3,UOS_IOCTL_PTY_RESIZE=4,UOS_IOCTL_PTY_EOF=5 };
+enum { UOS_IOCTL_TTY_SIZE=1,UOS_IOCTL_FB_MODE=2,UOS_IOCTL_BLOCK_BYTES=3,UOS_IOCTL_PTY_RESIZE=4,
+       UOS_IOCTL_PTY_EOF=5,UOS_IOCTL_PTY_PEER=6,UOS_IOCTL_TTY_MODE=7,UOS_IOCTL_TTY_SET_MODE=8 };
 struct uos_fb_mode { uint32_t width,height,stride,format;uint64_t bytes; };
 struct uos_tty_size { uint32_t columns,rows; };
 enum { UOS_AF_UNIX=1,UOS_SOCK_STREAM=1,UOS_SOCK_DGRAM=2 };

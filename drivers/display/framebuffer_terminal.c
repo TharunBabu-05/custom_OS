@@ -1,5 +1,6 @@
 #include "framebuffer.h"
 #include "font8x8.h"
+#include "box_glyphs.h"
 
 enum { GLYPH_WIDTH=8, GLYPH_HEIGHT=16, DEFAULT_FG=15, DEFAULT_BG=0 };
 
@@ -41,15 +42,24 @@ size_t fb_terminal_cells(const struct fb_mode *mode)
 { return fb_mode_valid(mode) ? (mode->width/GLYPH_WIDTH)*(mode->height/glyph_height(mode)) : 0; }
 
 bool fb_terminal_attach(struct fb_terminal *terminal,const struct fb_mode *mode,volatile void *pixels,
-                        uint16_t *cells,size_t capacity)
+                        fb_cell *cells,size_t capacity)
 {
     size_t count=fb_terminal_cells(mode);
     if (!terminal || !count || !pixels || ((uintptr_t)pixels&3) || !cells || capacity<count ||
         mode->size-1>UINTPTR_MAX-(uintptr_t)pixels) { return false; }
     struct fb_mode geometry=*mode;
-    *terminal=(struct fb_terminal){.mode=geometry,.pixels=pixels,.cells=cells,.glyph_height=glyph_height(&geometry),
+    *terminal=(struct fb_terminal){.mode=geometry,.pixels=pixels,.cells=cells,.glyph_width=GLYPH_WIDTH,.glyph_height=glyph_height(&geometry),
         .columns=geometry.width/GLYPH_WIDTH,.rows=geometry.height/glyph_height(&geometry),.foreground=DEFAULT_FG};
     return true;
+}
+bool fb_terminal_font(struct fb_terminal *terminal,unsigned scale,size_t capacity)
+{
+    if (scale!=1 && scale!=2) { return false; }
+    unsigned width=GLYPH_WIDTH*scale,height=glyph_height(&terminal->mode)*scale;
+    unsigned columns=terminal->mode.width/width,rows=terminal->mode.height/height;
+    if (!columns || !rows || (size_t)columns*rows>capacity) { return false; }
+    terminal->glyph_width=width;terminal->glyph_height=height;terminal->columns=columns;terminal->rows=rows;
+    fb_terminal_clear(terminal);return true;
 }
 
 void fb_terminal_pattern(struct fb_terminal *terminal)
@@ -61,34 +71,81 @@ void fb_terminal_pattern(struct fb_terminal *terminal)
     }
 }
 
-static uint16_t cell(const struct fb_terminal *terminal,unsigned char ch)
+static fb_cell cell(const struct fb_terminal *terminal,uint32_t ch)
 {
     unsigned fg=terminal->foreground,bg=terminal->background;
     if (terminal->bright && fg<8) { fg+=8; }
     if (terminal->reverse) { unsigned temp=fg;fg=bg;bg=temp; }
-    return (uint16_t)(ch|(fg<<7)|(bg<<11));
+    return (fb_cell)(ch|(fg<<21)|(bg<<25));
 }
 
-static uint16_t *line_at(const struct fb_terminal *terminal,unsigned row)
+static fb_cell *line_at(const struct fb_terminal *terminal,unsigned row)
 { return terminal->cells+((terminal->top+row)%terminal->rows)*terminal->columns; }
 
-static void draw_cell(struct fb_terminal *terminal,unsigned x,unsigned y,uint16_t value)
+static bool stroke(unsigned at,unsigned center,unsigned scale,unsigned weight)
+{
+    unsigned distance=at>center ? at-center : center-at;
+    if (weight==3) { return distance>=scale && distance<3*scale; }
+    return weight!=0 && distance<weight*scale;
+}
+static unsigned box_coverage(uint32_t cp,unsigned x,unsigned y,unsigned w,unsigned h)
+{
+    unsigned value=box_glyphs[cp-0x2500],coverage=0;
+    for (unsigned dy=0;dy<4;++dy) {
+        for (unsigned dx=0;dx<4;++dx) {
+            unsigned px=4*x+dx,py=4*y+dy;
+            unsigned horizontal=px<2*w ? value&3 : value>>2&3;
+            unsigned vertical=py<2*h ? value>>4&3 : value>>6;
+            if (cp>=0x2571 && cp<=0x2573) {
+                unsigned lhs=px*h,rhs=py*w,anti=(4*h-1-py)*w;
+                if ((cp!=0x2571 && (lhs>rhs ? lhs-rhs : rhs-lhs)<2*h) ||
+                    (cp!=0x2572 && (lhs>anti ? lhs-anti : anti-lhs)<2*h)) { ++coverage; }
+            } else if (stroke(py,2*h,h/8,horizontal) || stroke(px,2*w,w/4,vertical)) { ++coverage; }
+        }
+    }
+    return coverage;
+}
+static unsigned glyph_coverage(uint32_t cp,unsigned x,unsigned y,unsigned w,unsigned h)
+{
+    if (cp>=0x2500 && cp<=0x257f) { return box_coverage(cp,x,y,w,h); }
+    if (cp==0x2588) { return 16; }
+    if (cp>=0x2591 && cp<=0x2593) { return 4*(cp-0x2590); }
+    if (cp==0xa0) { cp=' '; }
+    if (cp==0x2212) { cp='-'; }
+    unsigned gx=x*8/w,gy=y*8/h;
+    if (cp<32 || cp>126) {
+        return gx==1 || gx==6 || gy==0 || gy==7 ? 16 : gx==gy && gx>1 && gx<6 ? 8 : 0;
+    }
+    const unsigned char *glyph=font[cp-32];
+    unsigned bit=1u<<gx,line=glyph[gy];
+    if (line&bit) { return 16; }
+    /* Soften diagonal corners between neighboring strokes. */
+    unsigned neighbors=bit>>1|bit<<1;
+    if (!(line&neighbors)) { return 0; }
+    if ((gy && (glyph[gy-1]&bit)) || (gy<7 && (glyph[gy+1]&bit))) { return 4; }
+    return 0;
+}
+static uint32_t blend(uint32_t fg,uint32_t bg,unsigned coverage)
+{
+    unsigned rest=16-coverage;
+    unsigned rb=(((fg&0xff00ff)*coverage+(bg&0xff00ff)*rest)>>4)&0xff00ff;
+    unsigned g=(((fg&0xff00)*coverage+(bg&0xff00)*rest)>>4)&0xff00;
+    return rb|g;
+}
+static void draw_cell(struct fb_terminal *terminal,unsigned x,unsigned y,fb_cell value)
 {
     if (!terminal->pixels) { return; }
     static const uint32_t palette[]={0x000000,0xaa0000,0x00aa00,0xaa5500,0x0000aa,0xaa00aa,0x00aaaa,0xaaaaaa,
                                     0x555555,0xff5555,0x55ff55,0xffff55,0x5555ff,0xff55ff,0x55ffff,0xffffff};
-    const unsigned char *glyph=font[(value&127)-32];
-    uint32_t fg=pixel_color(terminal,palette[(value>>7)&15]),bg=pixel_color(terminal,palette[value>>11]);
-    unsigned bytes=pixel_bytes(terminal),height=terminal->glyph_height;
+    uint32_t cp=value&FB_CELL_CODEPOINT,fg=palette[(value>>21)&15],bg=palette[(value>>25)&15];
+    unsigned bytes=pixel_bytes(terminal),height=terminal->glyph_height,width=terminal->glyph_width;
     for (unsigned py=0;py<height;++py) {
-        unsigned bits=glyph[py*GLYPH_WIDTH/height];
-        volatile unsigned char *row=terminal->pixels+((size_t)y*height+py)*terminal->mode.stride+x*GLYPH_WIDTH*bytes;
-        if (bytes==2) {
-            volatile uint16_t *pixels=(volatile uint16_t *)row;
-            for (unsigned px=0;px<GLYPH_WIDTH;++px) { pixels[px]=(uint16_t)((bits>>px)&1 ? fg : bg); }
-        } else {
-            volatile uint32_t *pixels=(volatile uint32_t *)row;
-            for (unsigned px=0;px<GLYPH_WIDTH;++px) { pixels[px]=(bits>>px)&1 ? fg : bg; }
+        volatile unsigned char *row=terminal->pixels+((size_t)y*height+py)*terminal->mode.stride+x*width*bytes;
+        for (unsigned px=0;px<width;++px) {
+            unsigned cover=glyph_coverage(cp,px,py,width,height);
+            uint32_t color=pixel_color(terminal,blend(fg,bg,cover));
+            if (bytes==2) { ((volatile uint16_t *)row)[px]=(uint16_t)color; }
+            else { ((volatile uint32_t *)row)[px]=color; }
         }
     }
 }
@@ -97,12 +154,12 @@ void fb_terminal_repaint(struct fb_terminal *terminal)
 {
     fill(terminal,0,0,terminal->mode.width,terminal->mode.height,0);
     for (unsigned y=0;y<terminal->rows;++y) {
-        const uint16_t *line=line_at(terminal,y);
+        const fb_cell *line=line_at(terminal,y);
         for (unsigned x=0;x<terminal->columns;++x) { draw_cell(terminal,x,y,line[x]); }
     }
 }
 
-static void write_cell(struct fb_terminal *terminal,uint16_t *line,unsigned x,unsigned y,uint16_t value)
+static void write_cell(struct fb_terminal *terminal,fb_cell *line,unsigned x,unsigned y,fb_cell value)
 {
     if (line[x]==value) { return; }
     line[x]=value;
@@ -123,8 +180,9 @@ void fb_terminal_clear(struct fb_terminal *terminal)
     terminal->x=terminal->y=terminal->top=terminal->saved_x=terminal->saved_y=0;
     terminal->wrap=false;
     terminal->escape=FB_TEXT;
+    terminal->utf8_left=0;
     reset_style(terminal);
-    uint16_t blank=cell(terminal,' ');
+    fb_cell blank=cell(terminal,' ');
     for (size_t i=0;i<(size_t)terminal->rows*terminal->columns;++i) { terminal->cells[i]=blank; }
 }
 
@@ -136,13 +194,13 @@ static void newline(struct fb_terminal *terminal)
     /* The text rows rotate in RAM. Compare the tiles before rotation and
      * update only places where the glyph or style changes. */
     for (unsigned y=0;y+1<terminal->rows;++y) {
-        const uint16_t *old=line_at(terminal,y),*next=line_at(terminal,y+1);
+        const fb_cell *old=line_at(terminal,y),*next=line_at(terminal,y+1);
         for (unsigned x=0;x<terminal->columns;++x) {
             if (old[x]!=next[x]) { draw_cell(terminal,x,y,next[x]); }
         }
     }
-    uint16_t *old_bottom=line_at(terminal,terminal->rows-1),*new_bottom=line_at(terminal,0);
-    uint16_t blank=cell(terminal,' ');
+    fb_cell *old_bottom=line_at(terminal,terminal->rows-1),*new_bottom=line_at(terminal,0);
+    fb_cell blank=cell(terminal,' ');
     for (unsigned x=0;x<terminal->columns;++x) {
         if (old_bottom[x]!=blank) { draw_cell(terminal,x,terminal->rows-1,blank); }
         new_bottom[x]=blank;
@@ -150,7 +208,7 @@ static void newline(struct fb_terminal *terminal)
     terminal->top=(terminal->top+1)%terminal->rows;
 }
 
-static void print(struct fb_terminal *terminal,unsigned char ch)
+static void print(struct fb_terminal *terminal,uint32_t ch)
 {
     if (terminal->wrap) { newline(terminal); }
     write_cell(terminal,line_at(terminal,terminal->y),terminal->x,terminal->y,cell(terminal,ch));
@@ -160,7 +218,7 @@ static void print(struct fb_terminal *terminal,unsigned char ch)
 
 static void erase_line(struct fb_terminal *terminal,unsigned y,unsigned first,unsigned end)
 {
-    uint16_t *line=line_at(terminal,y),blank=cell(terminal,' ');
+    fb_cell *line=line_at(terminal,y),blank=cell(terminal,' ');
     for (unsigned x=first;x<end;++x) { write_cell(terminal,line,x,y,blank); }
 }
 
@@ -224,7 +282,7 @@ static void csi(struct fb_terminal *terminal,char final)
     terminal->wrap=false;
 }
 
-void fb_terminal_putc(struct fb_terminal *terminal,char ch)
+static void ascii(struct fb_terminal *terminal,unsigned char ch)
 {
     if (ch=='\033') { terminal->escape=FB_ESC;return; }
     if (terminal->escape==FB_ESC) {
@@ -258,4 +316,28 @@ void fb_terminal_putc(struct fb_terminal *terminal,char ch)
         unsigned spaces=4-(terminal->x&3);
         while (spaces--) { print(terminal,' '); }
     } else if (ch>=32 && ch<=126) { print(terminal,(unsigned char)ch); }
+}
+
+void fb_terminal_putc(struct fb_terminal *terminal,char byte)
+{
+    unsigned ch=(unsigned char)byte;
+    if (terminal->utf8_left) {
+        unsigned low=0x80,high=0xbf,lead=terminal->codepoint;
+        if (terminal->utf8_left==3 && lead==0) { low=0x90; }
+        if (terminal->utf8_left==3 && lead==4) { high=0x8f; }
+        if (terminal->utf8_left==2 && lead==0) { low=0xa0; }
+        if (terminal->utf8_left==2 && lead==13) { high=0x9f; }
+        if (ch>=low && ch<=high) {
+            terminal->codepoint=(lead<<6)|(ch&63);
+            if (!--terminal->utf8_left) { print(terminal,terminal->codepoint); }
+            return;
+        }
+        terminal->utf8_left=0;print(terminal,0xfffd);
+    }
+    if (ch<128) { ascii(terminal,(unsigned char)ch);return; }
+    terminal->escape=FB_TEXT;
+    if (ch>=0xc2 && ch<=0xdf) { terminal->codepoint=ch&31;terminal->utf8_left=1; }
+    else if (ch>=0xe0 && ch<=0xef) { terminal->codepoint=ch&15;terminal->utf8_left=2; }
+    else if (ch>=0xf0 && ch<=0xf4) { terminal->codepoint=ch&7;terminal->utf8_left=3; }
+    else { print(terminal,0xfffd); }
 }

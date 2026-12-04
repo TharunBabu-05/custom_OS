@@ -44,6 +44,10 @@
 #include "edf.h"
 #include "rcu.h"
 #include "task.h"
+#include "net_wire.h"
+#ifndef OUROS_PI5
+#include "qemu_peripherals.h"
+#endif
 #ifndef OUROS_PI5
 #include "virtio_net.h"
 #endif
@@ -87,7 +91,7 @@ struct descriptor_ops {
     void (*close)(struct process *p,struct numbered_fd fd);
 };
 struct signal_delivery {
-    struct uos_sigaction actions[UOS_SIGTERM+1];
+    struct uos_sigaction actions[UOS_SIGWINCH+1];
     struct exception_frame interrupted;
     struct fp_state fp;
     uint64_t frame,sp,thread_pointer,cookie;
@@ -139,6 +143,7 @@ struct process {
     struct uos_poll_fd *poll_items;
     size_t local_stdio_bytes;
     bool local_stdio_read;
+    struct terminal_keys pty_keys;
     uint64_t pipe_address;size_t pipe_bytes;unsigned char pipe_buffer[512];unsigned pipe_stage;
     bool pipe_legacy;
     uint64_t udp_handle,udp_address;size_t udp_capacity;
@@ -358,6 +363,9 @@ static unsigned virtual_count,virtual_focus;
 static uint64_t epoch,kernel_root,started,switches,preemptions,yields,idles;
 static uint64_t pid_sequence,children_spawned,children_reaped;static int child_last_code;
 enum { VT_COUNT=4 };
+static uint64_t desktop_masters[VT_COUNT];
+static bool desktop_session;
+static void pty_notify(uint64_t);
 static bool interactive,vt_prefix;
 static unsigned budget_seconds;
 static struct {
@@ -1913,10 +1921,23 @@ bool process_proc_write(uint64_t pid,bool maps,struct proc_output *out)
     }
     return true;
 }
+static uint64_t process_pty(const struct process *p)
+{
+    if (!p || p->numbered[0].kind!=FD_LOCAL) { return 0; }
+    uint64_t token=p->numbered[0].token;
+    return local_socket_pty_slave(token) ? token : 0;
+}
 bool process_tty_write(uint64_t owner)
 {
     struct process *p=proc_task(owner,true);
-    return !owner || (p && interactive && foreground_slot(p)<SERVICE_SLOT_BASE);
+    return !owner || process_pty(p) || (p && interactive && foreground_slot(p)<SERVICE_SLOT_BASE);
+}
+bool process_pty_size(uint64_t owner,unsigned *columns,unsigned *rows)
+{
+    uint64_t token=process_pty(proc_task(owner,true));
+    struct uos_tty_size size;
+    if (!token || local_socket_pty_ioctl(token,UOS_IOCTL_TTY_SIZE,&size)) { return false; }
+    *columns=size.columns;*rows=size.rows;return true;
 }
 static void tty_output(const struct process *p,const unsigned char *data,size_t bytes)
 {
@@ -1924,7 +1945,7 @@ static void tty_output(const struct process *p,const unsigned char *data,size_t 
     bool raw=interactive && !(flags&UOS_TTY_ICANON);
     for (size_t i=0;i<bytes;++i) {
         unsigned char ch=data[i];
-        char c=(ch>=32 && ch<127) || ch=='\n' || ch=='\r' || ch=='\t' ||
+        char c=(ch>=32 && ch!=127) || ch=='\n' || ch=='\r' || ch=='\t' ||
             (raw && (ch==27 || ch==8 || ch==7)) ? (char)ch : '.';
         if (!p || p->vt==virtual_focus) { console_terminal_putc(c,(flags&UOS_TTY_OPOST)!=0); }
         else { framebuffer_console_vt_putc(p->vt,c); }
@@ -1933,6 +1954,11 @@ static void tty_output(const struct process *p,const unsigned char *data,size_t 
 bool process_tty_output(uint64_t owner,const void *data,size_t bytes)
 {
     struct process *p=proc_task(owner,true);
+    uint64_t token=process_pty(p);
+    if (token) {
+        if (bytes>UOS_LOCAL_MSG_MAX) { return false; }
+        return local_socket_send(token,&(struct local_packet){.data=data,.bytes=(unsigned)bytes})==(int64_t)bytes;
+    }
     if (owner && (!p || !interactive || foreground_slot(p)>=SERVICE_SLOT_BASE)) { return false; }
     tty_output(p,data,bytes);return true;
 }
@@ -1959,12 +1985,20 @@ static size_t tty_dequeue(struct process *p,unsigned char *data,size_t bytes)
 unsigned process_tty_ready(uint64_t owner)
 {
     struct process *p=proc_task(owner,true);
+    uint64_t token=process_pty(p);
+    if (token) { return local_socket_ready(token); }
     if (!p || !terminal_access(p)) { return process_tty_write(owner) ? UOS_EVENT_WRITE : UOS_EVENT_ERROR; }
     return UOS_EVENT_WRITE|(tty_available(p) ? UOS_EVENT_READ : 0);
 }
 enum fs_result process_tty_read(uint64_t owner,void *data,size_t bytes,size_t *count)
 {
     struct process *p=proc_task(owner,true);
+    uint64_t token=process_pty(p);
+    if (token) {
+        int64_t n=local_socket_pty_read(token,data,bytes);
+        if (n<0) { return n==UOS_EAGAIN ? FS_AGAIN : FS_NOT_TTY; }
+        *count=(size_t)n;return FS_OK;
+    }
     if (!p || !terminal_access(p)) { return FS_NOT_TTY; }
     p->tty_stream=true;
     *count=tty_dequeue(p,data,bytes);
@@ -2009,9 +2043,22 @@ static int64_t terminal_control(struct process *p,uint64_t action,uint64_t out)
         if (!user_range(p,out,sizeof(sample),true)) { return UOS_EFAULT; }
         user_copy(p,out,&sample,sizeof(sample),true);return 0;
     }
-    if (action==UOS_TERMINAL_INFO && p->numbered[0].kind==FD_LOCAL) {
+    if (p->numbered[0].kind==FD_LOCAL && local_socket_pty_slave(p->numbered[0].token)) {
+        uint64_t token=p->numbered[0].token;
+        if (action==UOS_TERMINAL_GET_MODE) { return out ? UOS_ERROR : local_socket_pty_mode(token,0,false); }
+        if (action==UOS_TERMINAL_SET_MODE) {
+            if (out>UOS_TTY_DEFAULT) { return UOS_ERROR; }
+            p->pty_keys=(struct terminal_keys){0};
+            return local_socket_pty_mode(token,(unsigned)out,true);
+        }
+        if (action==UOS_TERMINAL_CLEAR) {
+            if (out || p->numbered[1].token!=token || p->numbered[1].kind!=FD_LOCAL) { return UOS_ENOTTY; }
+            static const uint8_t clear[]="\033[2J\033[H";
+            int64_t n=local_socket_send(token,&(struct local_packet){.data=clear,.bytes=sizeof(clear)-1});
+            return n==(int64_t)sizeof(clear)-1 ? 0 : n;
+        }
         struct uos_tty_size size;
-        if (!local_socket_pty_ioctl(p->numbered[0].token,UOS_IOCTL_TTY_SIZE,&size)) {
+        if (action==UOS_TERMINAL_INFO && !local_socket_pty_ioctl(token,UOS_IOCTL_TTY_SIZE,&size)) {
             struct uos_terminal_info info={size.columns,size.rows,UOS_TERMINAL_PTY,0};
             if (!user_range(p,out,sizeof(info),true)) { return UOS_EFAULT; }
             user_copy(p,out,&info,sizeof(info),true);return 0;
@@ -2524,6 +2571,30 @@ static void terminal_poll(void)
     if (virtual_count>1 && !live(task_at(virtual_focus))) {
         for (unsigned vt=0;vt<virtual_count;++vt) { if (live(task_at(vt))) { vt_select(vt);break; } }
     }
+    if (desktop_session) {
+        for (unsigned vt=0;vt<VT_COUNT;++vt) {
+            if (!desktop_masters[vt]) { continue; }
+            uint8_t bytes[256];
+            int64_t n=local_socket_pty_read(desktop_masters[vt],bytes,sizeof(bytes));
+            for (int64_t i=0;i<n;++i) {
+                framebuffer_console_vt_putc(vt,(char)bytes[i]);
+                if (vt==virtual_focus) { uart_putc((char)bytes[i]); }
+            }
+        }
+        static const char *const keys[]={"\033[A","\033[B","\033[C","\033[D","\033[H","\033[F","\033[3~","\033[5~","\033[6~"};
+        for (unsigned i=0;i<32;++i) {
+            int key=vt_key();
+            if (key<0) { break; }
+            uint8_t ch=(uint8_t)key;
+            struct local_packet packet={.data=&ch,.bytes=1};
+            if (key>=CONSOLE_KEY_UP && key<=CONSOLE_KEY_PAGE_DOWN) {
+                packet.data=(const uint8_t *)keys[key-CONSOLE_KEY_UP];packet.bytes=(unsigned)length((const char *)packet.data);
+            }
+            uint64_t master=desktop_masters[virtual_focus];
+            if (master) { (void)local_socket_send(master,&packet);pty_notify(master); }
+        }
+        return;
+    }
     if (channel.active && channel.attached && task_at(channel.parent)->vt==virtual_focus) {
         if (!interactive || !live(task_at(channel.parent))) { return; }
         for (unsigned i=0;i<32;++i) {
@@ -2562,6 +2633,38 @@ static void terminal_poll(void)
             if (ch=='\r' || ch=='\n') { terminal_cancel(p,75); }
         }
     }
+}
+void process_desktop_size(unsigned vt,unsigned columns,unsigned rows)
+{
+    if (desktop_session && vt<VT_COUNT && desktop_masters[vt]) {
+        uint64_t master=desktop_masters[vt];
+        struct uos_tty_size size={columns,rows};
+        if (!local_socket_pty_ioctl(master,UOS_IOCTL_PTY_RESIZE,&size)) { pty_notify(master); }
+    }
+}
+static int64_t pty_read_key(struct process *p)
+{
+    for (unsigned i=0;i<16;++i) {
+        unsigned char ch;
+        int64_t n=local_socket_pty_read(p->numbered[0].token,&ch,1);
+        if (n<=0) { return n ? n : UOS_EOF; }
+        int key=terminal_key(&p->pty_keys,ch);
+        if (key!=CONSOLE_NO_INPUT && key) { return key=='\r' ? '\n' : key; }
+    }
+    return UOS_EAGAIN;
+}
+static int64_t pty_read_line(struct process *p,uint64_t address,unsigned capacity)
+{
+    unsigned char line[UOS_LOCAL_MSG_MAX+1];
+    uint64_t token=process_pty(p);
+    if (!token || !(local_socket_pty_mode(token,0,false)&UOS_TTY_ICANON)) { return UOS_ENOTTY; }
+    if (!user_range(p,address,capacity,true)) { return UOS_EFAULT; }
+    int64_t n=local_socket_pty_read(token,line,sizeof(line)-1);
+    if (n<=0) { return n ? n : UOS_EOF; }
+    if (line[n-1]=='\n') { --n; }
+    if (n>=capacity) { return UOS_EMSGSIZE; }
+    line[n]=0;user_copy(p,address,line,(size_t)n+1,true);
+    return n;
 }
 static int64_t udp_read_to_user(struct process *p,uint64_t handle,uint64_t address,size_t capacity)
 {
@@ -3303,7 +3406,26 @@ static void post_signal(struct process *p,unsigned signal)
     }
 }
 static bool process_signal(unsigned signal)
-{ return signal==UOS_SIGINT || signal==UOS_SIGTERM || signal==UOS_SIGUSR1 || signal==UOS_SIGALRM; }
+{ return signal==UOS_SIGINT || signal==UOS_SIGTERM || signal==UOS_SIGUSR1 || signal==UOS_SIGALRM || signal==UOS_SIGWINCH; }
+static void pty_notify(uint64_t master)
+{
+    unsigned signals=local_socket_pty_events(master);
+    if (!signals) { return; }
+    int64_t slave=local_socket_pty_peer(master,false);
+    if (slave<0) { return; }
+    for (struct process *p=tasks;p;p=p->next) {
+        if (!live(p) || p->numbered[0].kind!=FD_LOCAL || p->numbered[0].token!=(uint64_t)slave) { continue; }
+        if ((signals&(1u<<UOS_SIGWINCH)) && ((p->signals && p->signals->actions[UOS_SIGWINCH].handler>1) ||
+            p->status==SIGNAL_WAIT)) { post_signal(p,UOS_SIGWINCH); }
+        if ((signals&(1u<<UOS_SIGINT)) && p->status!=CHILD_WAIT) {
+            if (p->signals && p->signals->actions[UOS_SIGINT].handler) { post_signal(p,UOS_SIGINT); }
+            else { stop_process(p,CANCELLED,130,UOS_SIGINT); }
+        }
+        if ((signals&(1u<<UOS_SIGTSTP)) && p->status!=CHILD_WAIT && p->parent<SERVICE_SLOT_BASE) {
+            job_signal(p,true);
+        }
+    }
+}
 static bool signal_code(struct process *p,uint64_t address)
 {
     struct user_translation mapping;
@@ -3574,6 +3696,9 @@ static void expire_waits(struct deadline_queue *queue,uint64_t now)
 }
 static void refresh(void)
 {
+#ifndef OUROS_PI5
+    qemu_audio_service();
+#endif
     uint64_t now=timer_ticks();bool expired=budget_seconds && now-started>=timer_frequency()*budget_seconds;
     user_timers_expire(ticks_us(now,timer_frequency()),timer_signal);
     if (!service_slice) { terminal_deadlines(now); }
@@ -3586,6 +3711,10 @@ static void refresh(void)
             stop_process(p,TIMED_OUT,124,0);
         }
         else if (p->status==UDP_WAIT) { udp_wait_ready(p); }
+        else if (p->status==INPUT_WAIT && process_pty(p)) {
+            int64_t result=p->input_capacity ? pty_read_line(p,p->input_address,p->input_capacity) : pty_read_key(p);
+            if (result!=UOS_EAGAIN) { wait_complete(p,result); }
+        }
     }
     if (!service_slice) {
         terminal_poll();
@@ -4075,7 +4204,6 @@ static int64_t numbered_open(struct process *p,uint64_t address,uint64_t bytes,u
     if (!bytes || bytes>=RAMFS_PATH_MAX || flags>(UOS_READ|UOS_WRITE|UOS_CREATE|UOS_TRUNC|UOS_EXCL|UOS_APPEND|UOS_CLOEXEC)) {
         return UOS_ERROR;
     }
-    if ((flags&UOS_WRITE) && !(p->permissions&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
     if (!user_range(p,address,(size_t)bytes,false)) { return UOS_EFAULT; }
     char path[RAMFS_PATH_MAX];
     user_copy(p,address,path,(size_t)bytes,false);
@@ -4084,6 +4212,16 @@ static int64_t numbered_open(struct process *p,uint64_t address,uint64_t bytes,u
     unsigned slot=numbered_free(p);
     if (slot==UOS_NUMBERED_FD_MAX) { return UOS_ENOSPC; }
     uint64_t owner=numbered_owner(p->owner);
+    char resolved[RAMFS_PATH_MAX];
+    bool directory;
+    if (vfs_resolve(p->cwd,path,resolved,&directory)==FS_OK && !directory &&
+        net_equal((const uint8_t *)resolved,(const uint8_t *)"/dev/ptmx",sizeof("/dev/ptmx"))) {
+        if ((flags&~UOS_CLOEXEC)!=(UOS_READ|UOS_WRITE)) { return UOS_EACCES; }
+        int64_t result=numbered_install(p,slot,FD_LOCAL,local_socket_ptmx(owner),(unsigned)flags);
+        if (result>=0) { p->numbered[slot].flags|=NUMBERED_PTY; }
+        return result;
+    }
+    if ((flags&UOS_WRITE) && !(p->permissions&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
     uint64_t token;
     enum fs_result r=kfile_open(owner,p->cwd,path,(unsigned)flags&~UOS_CLOEXEC,&token);
     if (r!=FS_OK) { return numbered_error(r); }
@@ -4327,6 +4465,17 @@ static int64_t numbered_control(struct process *p,const struct exception_frame *
     if (operation==UOS_NFD_IOCTL) {
         if (fd.kind==FD_LOCAL) {
             struct uos_tty_size size;
+            if (arg==UOS_IOCTL_PTY_PEER && !f->x[4]) {
+                unsigned peer=numbered_free(p);
+                if (peer==UOS_NUMBERED_FD_MAX) { return UOS_ENOSPC; }
+                int64_t result=numbered_install(p,peer,FD_LOCAL,local_socket_pty_peer(fd.token,true),UOS_CLOEXEC);
+                if (result>=0) { p->numbered[peer].flags|=NUMBERED_PTY; }
+                return result;
+            }
+            if (arg==UOS_IOCTL_TTY_MODE && !flags && !f->x[4]) { return local_socket_pty_mode(fd.token,0,false); }
+            if (arg==UOS_IOCTL_TTY_SET_MODE && flags<=UOS_TTY_DEFAULT && !f->x[4]) {
+                return local_socket_pty_mode(fd.token,(unsigned)flags,true);
+            }
             if (arg==UOS_IOCTL_PTY_EOF && !f->x[4]) { return local_socket_pty_ioctl(fd.token,(unsigned)arg,NULL); }
             if ((arg!=UOS_IOCTL_TTY_SIZE && arg!=UOS_IOCTL_PTY_RESIZE) || f->x[4]!=sizeof(size)) { return UOS_ENOTTY; }
             bool read=arg==UOS_IOCTL_TTY_SIZE;
@@ -4334,6 +4483,7 @@ static int64_t numbered_control(struct process *p,const struct exception_frame *
             if (!read) { user_copy(p,flags,&size,sizeof(size),false); }
             int64_t result=local_socket_pty_ioctl(fd.token,(unsigned)arg,&size);
             if (read && !result) { user_copy(p,flags,&size,sizeof(size),true); }
+            if (!read && !result) { pty_notify(fd.token); }
             return result;
         }
         if (fd.kind!=FD_FILE || arg>UINT32_MAX || f->x[4]>sizeof(struct uos_fb_mode)) { return UOS_ENOTTY; }
@@ -4535,7 +4685,9 @@ static int64_t local_fd_transfer(struct process *p,struct numbered_fd fd,uint64_
     }
     unsigned char buffer[UOS_LOCAL_MSG_MAX];
     user_copy(p,address,buffer,bytes,false);
-    return local_socket_send(fd.token,&(struct local_packet){.data=buffer,.bytes=(unsigned)bytes});
+    int64_t result=local_socket_send(fd.token,&(struct local_packet){.data=buffer,.bytes=(unsigned)bytes});
+    if (result>0 && (fd.flags&NUMBERED_PTY)) { pty_notify(fd.token); }
+    return result;
 }
 static unsigned watch_fd_ready(struct process *p,struct numbered_fd fd,uint64_t now)
 {
@@ -6421,8 +6573,13 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
         }
         if (f->x[8]==UOS_SYS_READKEY) {
             uint64_t timeout=f->x[0];
-            if (!terminal_can_read(p)) { f->x[0]=(uint64_t)UOS_ENOTTY;return true; }
+            bool pty=p->numbered[0].kind==FD_LOCAL && local_socket_pty_slave(p->numbered[0].token);
+            if (!pty && !terminal_can_read(p)) { f->x[0]=(uint64_t)UOS_ENOTTY;return true; }
             if (timeout>UOS_KEY_TIMEOUT_MAX_MS) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
+            if (pty) {
+                int64_t key=pty_read_key(p);
+                if (key!=UOS_EAGAIN || !timeout) { f->x[0]=(uint64_t)key;return true; }
+            }
             f->x[0]=(uint64_t)(timeout ? UOS_ETIMEDOUT : UOS_EAGAIN);
             if (!timeout && current!=terminal_owner()) { return true; }
             if (!wait_arm(p,INPUT_WAIT,wait_until(timeout))) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
@@ -6433,6 +6590,13 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
         if (f->x[8]==UOS_SYS_READLINE || f->x[8]==UOS_SYS_READLINE_EDIT) {
             uint64_t address=f->x[0],capacity=f->x[1];
             bool edit=f->x[8]==UOS_SYS_READLINE_EDIT;
+            if (process_pty(p)) {
+                if (capacity<2 || capacity>TERMINAL_BYTES) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
+                int64_t result=pty_read_line(p,address,(unsigned)capacity);
+                if (result!=UOS_EAGAIN) { f->x[0]=(uint64_t)result;return true; }
+                p->input_address=address;p->input_capacity=(unsigned)capacity;
+                set_status(p,INPUT_WAIT);f->x[0]=0;return schedule(f,false);
+            }
             /* A child may run between spawn and wait. Validate and block its
              * read now, but do not consume input until its parent hands over
              * the terminal. Each waiter retains its own buffer/capacity. */
@@ -7030,6 +7194,20 @@ static int run(const char *const *paths,unsigned count,unsigned repeat,const str
         total=i+1;
         if (load(p,path,filesystem_cwd(),args,NULL)) { loaded=false;break; }
         p->vt=terminal ? i : 0;
+        if (desktop_session) {
+            uint64_t pair[2];
+            if (local_socket_pty(p->owner,pair)) { loaded=false;break; }
+            desktop_masters[i]=pair[0];
+            (void)local_socket_pty_mode(pair[0],0,true);
+            for (unsigned fd=0;fd<3;++fd) {
+                if (fd && !local_socket_retain(pair[1])) { loaded=false;break; }
+                p->numbered[fd]=(struct numbered_fd){.token=pair[1],.kind=FD_LOCAL,.flags=NUMBERED_PTY};
+            }
+            unsigned columns=80,rows=24;
+            (void)framebuffer_console_size(&columns,&rows);
+            process_desktop_size(i,columns,rows);
+            if (!loaded) { break; }
+        }
     }
     zero(process_io.elf,sizeof(process_io.elf));
     if (loaded) {
@@ -7076,6 +7254,9 @@ static int run(const char *const *paths,unsigned count,unsigned repeat,const str
         if (!(loaded && p->status!=UNUSED ? reap_process(p) : release(p))) { clean=false; }
         if (p->status!=UNUSED) { save_report(i,p); }
         if (!free_task(i)) { clean=false; }
+    }
+    for (unsigned i=0;i<VT_COUNT;++i) {
+        if (desktop_masters[i]) { local_socket_close(desktop_masters[i]);desktop_masters[i]=0; }
     }
     struct page_stats after=pages_stats();struct heap_stats final=heap_get_stats();
     /* Charge heap, service, network and storage pages to their own lifetimes. All
@@ -7125,6 +7306,15 @@ int process_shell_vts(void)
     console_write("Virtual consoles: Alt+F1..F4 on USB keyboard, Ctrl+^ then 1..4 over serial.\n");
     int result=run(paths,VT_COUNT,1,NULL,true,0,false);
     framebuffer_console_vts_stop();return result;
+}
+int process_shell_desktop(void)
+{
+    const char *paths[VT_COUNT]={"/boot/SHELL.ELF","/boot/SHELL.ELF","/boot/SHELL.ELF","/boot/SHELL.ELF"};
+    struct app_args args;
+    if (!app_args_parse("/boot/SHELL.ELF --stream",&args)) { return 2; }
+    desktop_session=true;
+    int result=run(paths,VT_COUNT,1,&args,true,0,false);
+    desktop_session=false;return result;
 }
 bool process_test(void)
 {

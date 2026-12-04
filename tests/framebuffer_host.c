@@ -68,7 +68,7 @@ static void render(enum fb_format format,uint32_t red,uint32_t green,uint32_t bl
     const unsigned stride=24*bytes+8;
     struct fb_mode mode={0x46000000,stride*32,24,32,stride,format};
     struct fb_terminal terminal;
-    uint16_t cells[6];
+    fb_cell cells[6];
     assert(fb_terminal_cells(&mode)==6);
     assert(!fb_terminal_attach(&terminal,&mode,pixels+1,cells,6));
     assert(!fb_terminal_attach(&terminal,&mode,pixels,cells,5));
@@ -117,35 +117,55 @@ static void ansi(void)
     static _Alignas(4) unsigned char pixels[24*4*48];
     struct fb_mode mode={0x46000000,sizeof(pixels),24,48,24*4,FB_XRGB8888};
     struct fb_terminal terminal;
-    uint16_t cells[9];
+    fb_cell cells[9];
     assert(fb_terminal_attach(&terminal,&mode,pixels,cells,9));
     fb_terminal_clear(&terminal);
     puts_terminal(&terminal,"\033[2;2H\033[1;31;44mA\033[s\033[3;1H\033[0mB\033[uC");
-    assert((cells[4]&127)=='A' && (cells[5]&127)=='C' && (cells[6]&127)=='B');
+    assert((cells[4]&FB_CELL_CODEPOINT)=='A' && (cells[5]&FB_CELL_CODEPOINT)=='C' && (cells[6]&FB_CELL_CODEPOINT)=='B');
     assert(pixel_at(pixels,mode.stride,10,16,4)==0xffff5555 && pixel_at(pixels,mode.stride,8,16,4)==0xff0000aa);
     puts_terminal(&terminal,"\033[2K");
-    for (unsigned i=3;i<6;++i) { assert((cells[i]&127)==' '); }
-    assert((cells[6]&127)=='B' && terminal.x==2 && terminal.y==1 && !terminal.wrap);
+    for (unsigned i=3;i<6;++i) { assert((cells[i]&FB_CELL_CODEPOINT)==' '); }
+    assert((cells[6]&FB_CELL_CODEPOINT)=='B' && terminal.x==2 && terminal.y==1 && !terminal.wrap);
     puts_terminal(&terminal,"\033[999999999;1H\033[?25l\033[0;1;2;3;4;5;6;7;8m\033[38;2;255;0;0mA");
-    assert((cells[6]&127)=='A' && (cells[6]>>7)==15);
+    assert((cells[6]&FB_CELL_CODEPOINT)=='A' && (cells[6]>>21)==15);
     puts_terminal(&terminal,"\033[1D\033[0J");
-    assert((cells[6]&127)==' ' && terminal.x==0 && terminal.y==2);
+    assert((cells[6]&FB_CELL_CODEPOINT)==' ' && terminal.x==0 && terminal.y==2);
     puts_terminal(&terminal,"\033[HAA\033[2J");
-    for (unsigned i=0;i<9;++i) { assert((cells[i]&127)==' '); }
+    for (unsigned i=0;i<9;++i) { assert((cells[i]&FB_CELL_CODEPOINT)==' '); }
     unsigned char saved[sizeof(pixels)];
     memcpy(saved,pixels,sizeof(saved));
     struct fb_terminal inactive;
-    uint16_t second[9];
+    fb_cell second[9];
     assert(fb_terminal_attach(&inactive,&mode,pixels,second,9));
     inactive.pixels=NULL;
     fb_terminal_clear(&inactive);
     puts_terminal(&inactive,"\033[2;1H\033[92mA");
-    assert(!memcmp(saved,pixels,sizeof(saved)) && (second[3]&127)=='A');
+    assert(!memcmp(saved,pixels,sizeof(saved)) && (second[3]&FB_CELL_CODEPOINT)=='A');
     inactive.pixels=pixels;
     fb_terminal_repaint(&inactive);
     assert(pixel_at(pixels,mode.stride,2,16,4)==0xff55ff55);
     fb_terminal_repaint(&terminal);
     assert(!memcmp(saved,pixels,sizeof(saved)));
+}
+
+static void unicode(void)
+{
+    static _Alignas(4) unsigned char pixels[32*4*64];
+    struct fb_mode mode={0x46000000,sizeof(pixels),32,64,32*4,FB_XRGB8888};
+    struct fb_terminal terminal;
+    fb_cell cells[16];
+    assert(fb_terminal_attach(&terminal,&mode,pixels,cells,16));
+    fb_terminal_clear(&terminal);
+    puts_terminal(&terminal,"\xe2\x94\x8c\xe2\x94\x80\xe2\x94\x90\xf0\x9f\x8c\x8d");
+    assert((cells[0]&FB_CELL_CODEPOINT)==0x250c && (cells[1]&FB_CELL_CODEPOINT)==0x2500 &&
+           (cells[2]&FB_CELL_CODEPOINT)==0x2510 && (cells[3]&FB_CELL_CODEPOINT)==0x1f30d);
+    assert(pixel_at(pixels,mode.stride,12,8,4)==0xff7f7f7f);
+    puts_terminal(&terminal,"\n\xed\xa0\x80" "A");
+    assert((cells[4]&FB_CELL_CODEPOINT)==0xfffd && (cells[7]&FB_CELL_CODEPOINT)=='A');
+    assert(fb_terminal_font(&terminal,2,16) && terminal.columns==2 && terminal.rows==2);
+    puts_terminal(&terminal,"\xe2\x94\x80" "A");
+    assert((cells[0]&FB_CELL_CODEPOINT)==0x2500 && (cells[1]&FB_CELL_CODEPOINT)=='A');
+    assert(pixel_at(pixels,mode.stride,12,16,4)==0xffffffff);
 }
 
 int main(int argc,char **argv)
@@ -159,6 +179,7 @@ int main(int argc,char **argv)
     render(FB_ARGB8888,0xffff0000,0xff00ff00,0xff0000ff,0xffffffff);
     render(FB_XBGR8888,0xff0000ff,0xff00ff00,0xffff0000,0xffffffff);
     ansi();
+    unicode();
     puts("PASS: framebuffer geometry, guarded rendering, shadow scroll, ANSI cursor, color and erase.");
     return 0;
 }

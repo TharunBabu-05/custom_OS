@@ -9,9 +9,10 @@ the Pi 5 case where firmware places scanout in the gap at the top
 of the first GiB. The HDMI commands require the verified MMU
 mapping. [Simple framebuffer binding](https://www.kernel.org/doc/Documentation/devicetree/bindings/display/simple-framebuffer.yaml) · [Pi 5 firmware notes](https://github.com/raspberrypi/rpi-eeprom/blob/master/firmware-2712/release-notes.md)
 
-The driver renders RGB565 and common 32-bit RGB/BGR modes. The console uses
-8×16 cells at normal display sizes by doubling the rows of the public-domain
-Basic Latin bitmap. It uses the full firmware-provided mode, so a 1920×1080
+The driver renders RGB565 and common 32-bit RGB/BGR modes. The console
+renders Basic Latin, Unicode box drawing, and block elements in 8×16 or
+16×32 cells. Unsupported characters use a replacement glyph. It uses the
+full firmware-provided mode, so a 1920×1080
 framebuffer reports 240 columns and 67 rows. A RAM text shadow stores glyphs
 and colors. The driver redraws changed cells when scrolling and avoids
 reading scanout pixels. It uses write-back memory for the shadow when the
@@ -21,8 +22,7 @@ cache profile provides it. `fboff` returns the shadow pages to the allocator.
 The HDMI text mirror supports ANSI cursor positioning, relative movement,
 save and restore, line and screen erasure, and 16 foreground and background
 colors. `fbansi` draws a red label and a green label on separate rows through
-the ordinary console output path. Scrollback and a full-screen editor remain
-future work. [ECMA-48 control functions](https://ecma-international.org/publications-and-standards/standards/ecma-48/)
+the ordinary console output path. [ECMA-48 control functions](https://ecma-international.org/publications-and-standards/standards/ecma-48/)
 
 On a Pi 5 USB boot with a usable firmware framebuffer and
 `ouros.startup=shell`, startup enables the framebuffer and scans the
@@ -107,3 +107,28 @@ regressions passed on both QEMU profiles. The updater passed preview,
 apply and rollback on scratch files. QEMU also verified shell input and
 keyboard reconnect with a live USB boot drive. Raspberry Pi HDMI scanout
 and integrated console verification are pending.
+
+## QEMU desktop and audio
+
+At the monitor, use `fbfont 1` for 8×16 cells or `fbfont 2` for 16×32 cells
+in the console. `desktop` starts four independent EL0 shells in a ramfb
+window. Drag a title bar to move a window and drag its lower-right corner
+to resize it. Open **Files** on the taskbar to browse directories and preview
+ASCII text, PNG, and BMP. `desktop wallpaper PATH` loads a wallpaper and
+`desktop wallpaper off` restores the default background.
+
+At the shell, `imgview PATH` fits a PNG or uncompressed 24-bit or 32-bit BMP
+to the framebuffer. `imgview -cover PATH` fills the screen and crops as needed.
+The decoder checks PNG chunk CRCs and handles Adam7 interlacing.
+
+Open `/dev/ptmx` with `uos_nfd_open` and obtain the slave with
+`UOS_IOCTL_PTY_PEER`. Attach the slave to a program's standard descriptors.
+The master supports `UOS_IOCTL_PTY_RESIZE`, and the slave receives `SIGWINCH`
+when its dimensions change. The PTY also supports canonical input, echo,
+signal keys and output processing through the terminal mode flags.
+
+With QEMU Intel HDA attached, run `audio on` at the monitor, then `appshell`.
+Start `audiod serve` as a background job or a supervised service and use
+`audiod play FILE [VOLUME]` from another process. The daemon accepts up to four
+mono or stereo PCM clients and resamples them to 48 kHz stereo. Use `audio info`
+for stream counters and `audio off` to stop hardware playback.

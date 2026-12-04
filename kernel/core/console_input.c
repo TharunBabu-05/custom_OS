@@ -9,6 +9,7 @@ int console_getc(void)
 {
 #if defined(OUROS_QEMU_INPUT)
     qemu_desktop_service();
+    qemu_audio_service();
 #endif
     int c=uart_getc();
     if (c==CONSOLE_RX_ERROR) {

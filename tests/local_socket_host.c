@@ -69,6 +69,10 @@ int main(void)
     assert(!local_socket_pty_ioctl(terminal[0],UOS_IOCTL_PTY_RESIZE,&size));
     size=(struct uos_tty_size){0};
     assert(!local_socket_pty_ioctl(terminal[1],UOS_IOCTL_TTY_SIZE,&size) && size.columns==100 && size.rows==40);
+    assert(local_socket_pty_events(terminal[0])==(1u<<UOS_SIGWINCH));
+    assert(!local_socket_pty_events(terminal[0]));
+    assert(local_socket_pty_mode(terminal[1],0,false)==UOS_TTY_DEFAULT);
+    assert(!local_socket_pty_mode(terminal[1],0,true));
     const struct local_packet key={.data=(const unsigned char *)"x",.bytes=1};
     assert(local_socket_send(terminal[0],&key)==1);
     assert(!local_socket_pty_ioctl(terminal[0],UOS_IOCTL_PTY_EOF,NULL));

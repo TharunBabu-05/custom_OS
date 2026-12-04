@@ -13,6 +13,9 @@ int process_run_repeated(const char *const *paths,unsigned count,unsigned repeat
 int process_exec(const struct app_args *args);
 int process_terminal(const struct app_args *args,unsigned seconds);
 int process_shell_vts(void);
+int process_shell_desktop(void);
+void process_desktop_size(unsigned vt,unsigned columns,unsigned rows);
+bool process_pty_size(uint64_t owner,unsigned *columns,unsigned *rows);
 /* Dedicated boot shell session. An image replacing the shell gets a deadline. */
 int process_shell(void);
 int process_shell_multi(void);

@@ -10,6 +10,7 @@ struct sigaction { void (*sa_handler)(int);sigset_t sa_mask;int sa_flags; };
 #define SIGUSR1 10
 #define SIGALRM 14
 #define SIGTERM 15
+#define SIGWINCH 28
 int sigemptyset(sigset_t *);
 int sigaddset(sigset_t *,int);
 int sigaction(int,const struct sigaction *,struct sigaction *);

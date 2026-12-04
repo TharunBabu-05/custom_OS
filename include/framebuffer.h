@@ -9,11 +9,15 @@ struct fb_mode {
     uint32_t width,height,stride;
     enum fb_format format;
 };
+typedef uint32_t fb_cell;
+#define FB_CELL_CODEPOINT 0x1fffffu
 struct fb_terminal {
     struct fb_mode mode;
     volatile unsigned char *pixels;
-    uint16_t *cells;
-    unsigned columns,rows,x,y,top,glyph_height,saved_x,saved_y;
+    fb_cell *cells;
+    unsigned columns,rows,x,y,top,glyph_width,glyph_height,saved_x,saved_y;
+    uint32_t codepoint;
+    unsigned utf8_left;
     unsigned foreground,background;
     bool bright,reverse;
     bool wrap;
@@ -27,7 +31,8 @@ const char *fb_format_name(enum fb_format);
 enum fb_result fb_discover(const void *dtb,size_t bytes,struct fb_mode *);
 bool fb_claim(const struct fb_mode *,struct memory_map *,bool pi5);
 size_t fb_terminal_cells(const struct fb_mode *);
-bool fb_terminal_attach(struct fb_terminal *,const struct fb_mode *,volatile void *pixels,uint16_t *cells,size_t capacity);
+bool fb_terminal_attach(struct fb_terminal *,const struct fb_mode *,volatile void *pixels,fb_cell *cells,size_t capacity);
+bool fb_terminal_font(struct fb_terminal *,unsigned scale,size_t capacity);
 void fb_terminal_pattern(struct fb_terminal *);
 void fb_terminal_clear(struct fb_terminal *);
 void fb_terminal_repaint(struct fb_terminal *);

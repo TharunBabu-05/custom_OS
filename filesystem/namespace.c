@@ -6,10 +6,14 @@
 #include "heap.h"
 #include "kfile.h"
 #include "memory.h"
+#include "process.h"
 #include "rcu.h"
 #include "smp.h"
 #include "tcp.h"
 #include "user_abi.h"
+#ifndef OUROS_PI5
+#include "qemu_peripherals.h"
+#endif
 #include <string.h>
 
 static const char *board_name;
@@ -19,8 +23,12 @@ static struct mount_view { struct vfs_volume_info volume[3];unsigned mask; } mou
 static const char *const mount_paths[]={"/","/boot","/data"};
 static const char *const mount_sources[]={"ramfs","boot","data"};
 static const char *const mount_types[]={"ramfs","vfat","ouros"};
-static const char *const devices[]={"null","zero","random","tty","console","fb0","vda"};
-enum { NULL_DEVICE,ZERO_DEVICE,RANDOM_DEVICE,TTY_DEVICE,CONSOLE_DEVICE,FB_DEVICE,VDA_DEVICE };
+static const char *const devices[]={"null","zero","random","tty","console","fb0","vda","ptmx"
+#ifndef OUROS_PI5
+    ,"audio"
+#endif
+};
+enum { NULL_DEVICE,ZERO_DEVICE,RANDOM_DEVICE,TTY_DEVICE,CONSOLE_DEVICE,FB_DEVICE,VDA_DEVICE,PTMX_DEVICE,AUDIO_DEVICE };
 static const char *const proc_files[]={"uptime","meminfo","cpuinfo","mounts","processes","processes-long","net"};
 enum { UPTIME,MEMINFO,CPUINFO,MOUNTS,PROCESSES,PROCESSES_LONG,NET,TCP,PID_DIR,STATUS,MAPS };
 
@@ -65,7 +73,7 @@ static enum fs_result lookup(const char *path,struct vfs_virtual_node *node)
     }
     int index=find(name,devices,sizeof(devices)/sizeof(*devices));
     if (index<0) { return FS_NOT_FOUND; }
-    node->kind=index>=FB_DEVICE ? VFS_SEEK_DEVICE : VFS_STREAM_DEVICE;
+    node->kind=index==FB_DEVICE || index==VDA_DEVICE ? VFS_SEEK_DEVICE : VFS_STREAM_DEVICE;
     node->readonly=index==RANDOM_DEVICE || index==VDA_DEVICE;
     node->block=index==VDA_DEVICE;
     if (index==FB_DEVICE) {
@@ -298,6 +306,13 @@ static enum fs_result write_node(const char *path,uint64_t owner,uint64_t offset
     if (!dev_path(path)) { return FS_READ_ONLY; }
     switch (find(path+5,devices,sizeof(devices)/sizeof(*devices))) {
     case NULL_DEVICE:case ZERO_DEVICE:break;
+#ifndef OUROS_PI5
+    case AUDIO_DEVICE:
+        if (!qemu_audio_streaming()) { return FS_NOT_READY; }
+        if (bytes%4) { return FS_BAD_ARGUMENT; }
+        if (!qemu_audio_write(data,bytes)) { return FS_AGAIN; }
+        break;
+#endif
     case FB_DEVICE:return framebuffer_io(offset,(void *)data,bytes,count,true);
     case TTY_DEVICE:case CONSOLE_DEVICE:
         if (!process_tty_output(owner,data,bytes)) { return FS_NOT_TTY; }
@@ -312,7 +327,8 @@ static enum fs_result ioctl_node(const char *path,uint64_t owner,unsigned reques
     int index=find(path+5,devices,sizeof(devices)/sizeof(*devices));
     if ((index==TTY_DEVICE || index==CONSOLE_DEVICE) && request==UOS_IOCTL_TTY_SIZE && bytes==sizeof(struct uos_tty_size)) {
         if (!process_tty_write(owner)) { return FS_NOT_TTY; }
-        unsigned columns=80,rows=24;(void)framebuffer_console_size(&columns,&rows);
+        unsigned columns=80,rows=24;
+        if (index!=TTY_DEVICE || !process_pty_size(owner,&columns,&rows)) { (void)framebuffer_console_size(&columns,&rows); }
         *(struct uos_tty_size *)data=(struct uos_tty_size){columns,rows};return FS_OK;
     }
     if (index==FB_DEVICE && request==UOS_IOCTL_FB_MODE && bytes==sizeof(struct uos_fb_mode)) {
@@ -329,6 +345,11 @@ static unsigned ready(const char *path,uint64_t owner,unsigned access)
 {
     unsigned rights=(access&KFILE_READ ? UOS_EVENT_READ : 0)|(access&KFILE_WRITE ? UOS_EVENT_WRITE : 0);
     if (same(path,"/dev/tty")) { return rights&process_tty_ready(owner); }
+#ifndef OUROS_PI5
+    if (same(path,"/dev/audio")) {
+        return qemu_audio_streaming() ? (qemu_audio_room()>=512 ? rights&UOS_EVENT_WRITE : 0) : UOS_EVENT_HANGUP;
+    }
+#endif
     return rights;
 }
 void namespace_virtio(const struct block_device *device) { if (device) { virtio=*device; } }
