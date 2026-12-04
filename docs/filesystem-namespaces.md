@@ -17,6 +17,37 @@ separate reads on the same handle see consistent bytes. An app can open maps
 for itself and its direct children. TCP details require network permission.
 `ps`, `df` without arguments, and `netstat -t` read the virtual files.
 
+## Process containers
+
+`uos_clone_namespace` uses `UOS_SYS_CLONE` with `UOS_CLONE_NEWPID`,
+`UOS_CLONE_NEWNS`, or `UOS_CLONE_NEWNET`. It returns zero in the child and
+the child's PID in the caller's namespace in the parent. With `NEWPID`, the
+child is PID 1 and its descendants get local PIDs. An ancestor can still wait
+for or signal its owned child using the PID it received from clone. When PID
+1 exits, the kernel stops the remaining members of that PID namespace.
+
+`NEWNS` selects an existing directory as the child's filesystem root. Absolute
+paths and absolute symlink targets start at that root. `..` stops at the root,
+and `/proc` exposes the process view without global mount or network reports.
+The namespace shares the backing filesystem. `uos_pivot_root` narrows an
+unshared mount namespace to a subdirectory, resets the working directory, and
+closes the old file descriptors. Active shared or file-backed mappings block
+the change. The kernel requires filesystem executables and libraries to be
+present inside the selected root.
+
+`NEWNET` gives the child private local socket and IPC names with IP networking
+disabled. Namespace creation starts with fresh file descriptors and rejects
+active shared or file-backed mappings. Ordinary fork, spawn, and exec preserve
+the namespace memberships.
+
+Run these commands at the EL0 shell prompt to exercise the launcher and the
+isolation checks.
+
+```text
+run /boot/CONTAIN.ELF /boot /HELLO.ELF
+run /boot/NSCHK.ELF
+```
+
 | Device | Operations |
 | --- | --- |
 | `/dev/null` and `/dev/zero` | EOF and zero-filled reads, respectively. Both discard writes. |

@@ -53,6 +53,12 @@ static inline int64_t uos_clone(int (*entry)(void *),void *argument,uintptr_t th
     return uos_call(UOS_SYS_CLONE,(uintptr_t)entry,(uintptr_t)argument,thread_pointer,
                     (uintptr_t)uos_thread_return,UOS_CLONE_VM|UOS_CLONE_FILES|UOS_CLONE_THREAD,0);
 }
+static inline int64_t uos_clone_namespace(unsigned flags,const char *root)
+{
+    return uos_call(UOS_SYS_CLONE,(uintptr_t)root,root ? uos_length(root) : 0,0,0,flags,0);
+}
+static inline int64_t uos_pivot_root(const char *root)
+{ return uos_call(UOS_SYS_VFS_CONTROL,UOS_VFS_PIVOT_ROOT,(uintptr_t)root,uos_length(root),0,0,0); }
 static inline int64_t uos_thread_join(uint64_t tid) { return uos_call2(UOS_SYS_THREAD_JOIN,tid,0); }
 static inline int64_t uos_gettid(void) { return uos_call2(UOS_SYS_GETTID,0,0); }
 static inline int64_t uos_system_stats(struct uos_system_stats *out)

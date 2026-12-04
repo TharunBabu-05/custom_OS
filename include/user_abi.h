@@ -60,7 +60,7 @@ enum { UOS_CREDENTIAL_INFO=0,UOS_CREDENTIAL_LOGIN=1,UOS_ACCOUNT_NAME=24,UOS_PASS
 struct uos_credentials { uint32_t uid,gid,capabilities,reserved; };
 struct uos_login { char name[UOS_ACCOUNT_NAME];uint32_t bytes;unsigned char password[UOS_PASSWORD_MAX]; };
 enum { UOS_VFS_STAT=1,UOS_VFS_LSTAT,UOS_VFS_CHMOD,UOS_VFS_LINK,UOS_VFS_SYMLINK,UOS_VFS_READLINK,UOS_VFS_UMASK,
-    UOS_VFS_OPEN_BENEATH,UOS_VFS_REFLINK };
+    UOS_VFS_OPEN_BENEATH,UOS_VFS_REFLINK,UOS_VFS_PIVOT_ROOT };
 struct uos_file_metadata { uint64_t inode,bytes,created,modified;uint32_t mode,links; };
 #define UOS_SYS_WORD_WAIT UOS_SYS_FUTEX_WAIT
 #define UOS_SYS_WORD_WAKE UOS_SYS_FUTEX_WAKE
@@ -143,7 +143,8 @@ enum uos_process_state {
     UOS_PROCESS_WORD_WAIT,UOS_PROCESS_THREAD_JOIN,UOS_PROCESS_STOPPED,UOS_PROCESS_FILE_LOCK_WAIT
 };
 enum { UOS_THREADS_MAX=3,UOS_THREAD_STACK_PAGES=4 };
-enum { UOS_CLONE_VM=1,UOS_CLONE_FILES=2,UOS_CLONE_THREAD=4 };
+enum { UOS_CLONE_VM=1,UOS_CLONE_FILES=2,UOS_CLONE_THREAD=4,
+       UOS_CLONE_NEWPID=8,UOS_CLONE_NEWNS=16,UOS_CLONE_NEWNET=32 };
 struct uos_process_entry {
     uint64_t pid,parent_pid,syscalls,dispatches,heap_pages;
     uint32_t state,flags;int32_t exit_code;uint32_t reserved;

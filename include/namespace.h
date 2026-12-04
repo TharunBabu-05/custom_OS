@@ -10,6 +10,7 @@ void namespace_publish_mounts(void);
 unsigned namespace_mount_mask(unsigned cpu);
 bool process_proc_access(uint64_t owner,unsigned permission);
 bool process_proc_pid(uint64_t pid);
+bool process_proc_restricted(void);
 bool process_proc_maps_access(uint64_t owner,uint64_t pid);
 void process_proc_list(ramfs_emit,void *);
 bool process_proc_write(uint64_t pid,bool maps,struct proc_output *);

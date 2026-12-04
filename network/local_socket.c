@@ -11,7 +11,7 @@ struct packet {
 };
 struct endpoint {
     struct endpoint *next,*peer,*listener;
-    uint64_t token,destination,owner;
+    uint64_t token,destination,owner,domain;
     char name[UOS_LOCAL_NAME_MAX+1];
     unsigned type,backlog,head,count,roots;
     struct uos_tty_size terminal_size;
@@ -43,17 +43,17 @@ static unsigned name_bytes(const char *name)
     return 0;
 }
 
-static struct endpoint *named(const char *name)
+static struct endpoint *named(const char *name,uint64_t domain)
 {
     for (struct endpoint *socket=endpoints;socket;socket=socket->next) {
         const char *a=socket->name,*b=name;
         while (*a && *a==*b) { ++a;++b; }
-        if (*a==*b) { return socket; }
+        if (*a==*b && socket->domain==domain) { return socket; }
     }
     return NULL;
 }
 
-int64_t local_socket_open(uint64_t owner,unsigned type)
+int64_t local_socket_open_in(uint64_t owner,unsigned type,uint64_t domain)
 {
     if (type!=UOS_SOCK_STREAM && type!=UOS_SOCK_DGRAM) { return UOS_ERROR; }
     if (endpoint_count>=ENDPOINT_LIMIT || sequence>=INT64_MAX) { return UOS_ENOSPC; }
@@ -62,12 +62,15 @@ int64_t local_socket_open(uint64_t owner,unsigned type)
     socket->type=type;
     socket->roots=1;
     socket->owner=owner;
+    socket->domain=domain;
     socket->token=++sequence;
     socket->next=endpoints;
     endpoints=socket;
     ++endpoint_count;
     return (int64_t)socket->token;
 }
+int64_t local_socket_open(uint64_t owner,unsigned type)
+{ return local_socket_open_in(owner,type,0); }
 
 static void discard(struct endpoint *socket)
 {
@@ -135,7 +138,7 @@ int64_t local_socket_bind(uint64_t token,const char *name)
     if (!socket) { return UOS_EBADF; }
     unsigned bytes=name_bytes(name);
     if (!bytes || socket->name[0] || socket->connected) { return UOS_ERROR; }
-    if (named(name)) { return UOS_EEXIST; }
+    if (named(name,socket->domain)) { return UOS_EEXIST; }
     memcpy(socket->name,name,bytes+1);
     return 0;
 }
@@ -167,14 +170,14 @@ int64_t local_socket_connect(uint64_t token,const char *name)
     struct endpoint *socket=lookup(token);
     if (!socket) { return UOS_EBADF; }
     if (!name_bytes(name) || socket->connected || socket->backlog) { return UOS_ERROR; }
-    struct endpoint *target=named(name);
+    struct endpoint *target=named(name,socket->domain);
     if (!target || target->type!=socket->type) { return UOS_ENOENT; }
     if (socket->type==UOS_SOCK_DGRAM) { socket->destination=target->token;return 0; }
     if (!target->backlog) { return UOS_ENOENT; }
     unsigned count;
     (void)pending(target,&count);
     if (count>=target->backlog) { return UOS_EAGAIN; }
-    int64_t peer=local_socket_open(target->owner,UOS_SOCK_STREAM);
+    int64_t peer=local_socket_open_in(target->owner,UOS_SOCK_STREAM,target->domain);
     if (peer<0) { return peer; }
     struct endpoint *accepted=endpoints;
     accepted->listener=target;
@@ -391,7 +394,7 @@ int64_t local_socket_send(uint64_t token,const struct local_packet *packet)
         peer=socket->peer;
     } else if (packet->name && *packet->name) {
         if (!name_bytes(packet->name)) { return UOS_ERROR; }
-        peer=named(packet->name);
+        peer=named(packet->name,socket->domain);
         if (!peer || peer->type!=UOS_SOCK_DGRAM) { return UOS_ENOENT; }
     } else {
         peer=lookup(socket->destination);

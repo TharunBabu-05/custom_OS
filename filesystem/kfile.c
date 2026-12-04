@@ -233,7 +233,7 @@ bool kfile_path_busy(const char *path,bool directory)
         }
     }return false;
 }
-enum fs_result kfile_open(uint64_t owner,const char *cwd,const char *path,unsigned flags,uint64_t *handle)
+enum fs_result kfile_open_in(uint64_t owner,const char *root,const char *cwd,const char *path,unsigned flags,uint64_t *handle)
 {
     if (handle) { *handle=0; }
     if (!owner || !cwd || !path || !handle || !(flags&(KFILE_READ|KFILE_WRITE)) ||
@@ -248,16 +248,16 @@ enum fs_result kfile_open(uint64_t owner,const char *cwd,const char *path,unsign
     if (!f) { goto out; }
     char absolute[RAMFS_PATH_MAX];bool directory=false,missing=false;
     if (flags&KFILE_EXCL) {
-        r=vfs_lresolve(cwd,path,absolute,&directory);
+        r=vfs_resolve_in(root,cwd,path,absolute,&directory,false);
         if (r==FS_OK) { r=FS_EXISTS;goto out; }
         if (r!=FS_NOT_FOUND) { goto out; }
     }
-    r=vfs_resolve(cwd,path,absolute,&directory);
+    r=vfs_resolve_in(root,cwd,path,absolute,&directory,true);
     if (r==FS_NOT_FOUND && (flags&KFILE_CREATE)) {
         size_t n=0;while (n<RAMFS_PATH_MAX && path[n]) { ++n; }
         if (!n || n==RAMFS_PATH_MAX) { r=FS_INVALID_PATH;goto out; }
         if (path[n-1]=='/') { r=FS_NOT_DIR;goto out; }
-        r=vfs_prepare_write(cwd,path,absolute);missing=r==FS_OK;
+        r=vfs_prepare_in(root,cwd,path,absolute);missing=r==FS_OK;
     }
     if (r!=FS_OK) { goto out; }
     if (!missing && (flags&KFILE_EXCL)) { r=FS_EXISTS;goto out; }
@@ -298,6 +298,8 @@ enum fs_result kfile_open(uint64_t owner,const char *cwd,const char *path,unsign
 out:
     operating=false;return r;
 }
+enum fs_result kfile_open(uint64_t owner,const char *cwd,const char *path,unsigned flags,uint64_t *handle)
+{ return kfile_open_in(owner,NULL,cwd,path,flags,handle); }
 static void index_boot_file(struct description *f)
 {
     if (f->plan_attempted || !vfs_on_boot(f->path)) { return; }

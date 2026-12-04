@@ -20,6 +20,7 @@ struct local_packet {
 /* Only the boot CPU modifies endpoints. Tokens are validated by the
  * caller's numbered descriptor table before reaching this layer. */
 int64_t local_socket_open(uint64_t owner,unsigned type);
+int64_t local_socket_open_in(uint64_t owner,unsigned type,uint64_t domain);
 int64_t local_socket_pair(uint64_t owner,uint64_t ends[2]);
 int64_t local_socket_pty(uint64_t owner,uint64_t ends[2]);
 int64_t local_socket_ptmx(uint64_t owner);

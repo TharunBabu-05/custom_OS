@@ -49,6 +49,7 @@ int64_t user_vm_sync(const struct user_vm_space *,uint64_t address,uint64_t byte
 bool user_vm_destroy(struct user_vm_space *,bool writeback);
 bool user_vm_restrict(struct user_vm_space *,uint8_t asid);
 bool user_vm_clone(struct user_vm_space *,uint64_t *root,const struct user_vm_space *source);
+bool user_vm_external(const struct user_vm_space *);
 void user_vm_cow_parent(struct user_vm_space *,uint8_t asid);
 unsigned user_vm_owned_pages(const struct user_vm_space *const *,unsigned count);
 /* Mark every space in the accounting group, then clear the marks. */

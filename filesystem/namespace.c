@@ -41,8 +41,10 @@ static int find(const char *name,const char *const *options,unsigned count)
 }
 static int proc_path(const char *path,uint64_t *pid)
 {
-    if (same(path,"net/tcp")) { return TCP; }
+    bool restricted=process_proc_restricted();
+    if (same(path,"net/tcp")) { return restricted ? -1 : TCP; }
     int index=find(path,proc_files,sizeof(proc_files)/sizeof(*proc_files));
+    if (restricted && (index==MEMINFO || index==CPUINFO || index==NET || index==MOUNTS)) { return -1; }
     if (index>=0) { return index; }
     if (*path<'1' || *path>'9') { return -1; }
     uint64_t id=0;
@@ -96,7 +98,10 @@ static enum fs_result list(const char *path,ramfs_emit emit,void *context)
     } else if (dev_path(path)) {
         for (unsigned i=0;i<sizeof(devices)/sizeof(*devices);++i) { emit(devices[i],false,0,context); }
     } else if (!path[5]) {
-        for (unsigned i=0;i<sizeof(proc_files)/sizeof(*proc_files);++i) { emit(proc_files[i],i==NET,0,context); }
+        for (unsigned i=0;i<sizeof(proc_files)/sizeof(*proc_files);++i) {
+            uint64_t ignored;
+            if (proc_path(proc_files[i],&ignored)>=0) { emit(proc_files[i],i==NET,0,context); }
+        }
         process_proc_list(emit,context);
     } else if (same(path+6,"net")) { emit("tcp",false,0,context); }
     else { emit("status",false,0,context);emit("maps",false,0,context); }

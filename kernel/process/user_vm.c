@@ -824,6 +824,14 @@ bool user_vm_restrict(struct user_vm_space *vm,uint8_t asid)
     return true;
 }
 
+bool user_vm_external(const struct user_vm_space *space)
+{
+    for (const struct user_vma *area=space->areas;area;area=area->next) {
+        if (area->file || area->shared) { return true; }
+    }
+    return false;
+}
+
 bool user_vm_clone(struct user_vm_space *target,uint64_t *root,const struct user_vm_space *source)
 {
     struct user_vma **link=&target->areas;

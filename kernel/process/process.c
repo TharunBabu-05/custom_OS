@@ -105,6 +105,14 @@ struct file_hash_job {
     size_t buffered;
     unsigned char chunk[512];
 };
+enum { PID_NAMESPACE_DEPTH=4 };
+struct pid_binding { uint64_t namespace_id,pid; };
+struct process_namespaces {
+    struct pid_binding pids[PID_NAMESPACE_DEPTH];
+    unsigned depth;
+    uint64_t mount,network,ipc;
+    char root[RAMFS_PATH_MAX];
+};
 struct process {
     struct process *next;
     struct run_link ready_link;
@@ -131,6 +139,8 @@ struct process {
     enum status status;int code;
     char path[RAMFS_PATH_MAX];
     char cwd[RAMFS_PATH_MAX];struct app_args args;
+    struct process_namespaces namespaces;
+    uint64_t next_namespace_pid;
     struct app_environment environment;
     struct deadline_entry wake;
     uint64_t sleeps,wakes,execs;
@@ -165,6 +175,7 @@ struct process {
     struct fp_state fp;
 };
 static struct process *tasks;
+static uint64_t proc_view_owner;
 static struct rcu_domain proc_inventory_rcu;
 static struct proc_inventory { size_t count;uint64_t pids[]; } *proc_inventory[RCU_SLOTS];
 static bool proc_inventory_dirty=true;
@@ -174,6 +185,20 @@ static struct process *task_at(unsigned slot);
 #define THREAD_STACK_BYTES ((UOS_THREAD_STACK_PAGES+1)*PAGE_SIZE)
 static struct process *address_space(struct process *p)
 { return p->thread_stack ? task_at(p->parent) : p; }
+static const char *process_root(const struct process *p)
+{ return p->namespaces.root[0] ? p->namespaces.root : NULL; }
+static const char *visible_path(const struct process *p,const char *path)
+{
+    const char *root=process_root(p);
+    if (!root) { return path; }
+    while (*root && *root==*path) { ++root;++path; }
+    return !*root && *path=='/' ? path : !*root && !*path ? "/" : "";
+}
+static const char *visible_cwd(const struct process *p)
+{
+    return net_equal((const uint8_t *)p->cwd,(const uint8_t *)"/proc",5) &&
+        (!p->cwd[5] || p->cwd[5]=='/') ? p->cwd : visible_path(p,p->cwd);
+}
 static unsigned foreground_limit=PROCESS_LIMIT,service_limit=SERVICE_LIMIT;
 /* Services also run from the monitor and keep their waits across sessions. */
 static struct deadline_queue foreground_waits,service_waits;
@@ -887,8 +912,10 @@ static bool object_name(const char *name)
 }
 static bool open_link_object(struct process *p,struct link_object *module,const char *name,uint64_t bias,bool library)
 {
-    char path[RAMFS_PATH_MAX]="/boot/";
-    copy(path+6,name,length(name)+1);
+    char requested[RAMFS_PATH_MAX]="/boot/",path[RAMFS_PATH_MAX];
+    copy(requested+6,name,length(name)+1);
+    bool directory;
+    if (vfs_resolve_in(process_root(p),"/",requested,path,&directory,true)!=FS_OK || directory) { return false; }
     uint64_t handle;
     enum fs_result result=kfile_open(UINT64_MAX-1,"/",path,KFILE_READ,&handle);
     if (result!=FS_OK) { return false; }
@@ -964,7 +991,7 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
     uint64_t h=0;uint32_t bytes=0;size_t n=0;
     unsigned char *image=process_io.elf;
     char absolute[RAMFS_PATH_MAX];bool directory;
-    enum fs_result r=vfs_resolve(cwd,path,absolute,&directory);
+    enum fs_result r=vfs_resolve_in(process_root(p),cwd,path,absolute,&directory,true);
     if (r==FS_OK && directory) { r=FS_IS_DIR; }
     if (r==FS_OK) { r=kfile_open(UINT64_MAX-1,"/",absolute,KFILE_READ,&h); }
     if (r==FS_OK) { r=vfs_file_size(absolute,&bytes); }
@@ -1244,6 +1271,34 @@ _Static_assert(PROCESS_LIMIT+1==UOS_PROCESS_MAX_V3,"v3 snapshot default capacity
 _Static_assert(PROCESS_LIMIT+SERVICE_LIMIT==UOS_PROCESS_MAX_V4,"v4 snapshot default capacity");
 _Static_assert(PROCESS_LIMIT==UOS_PIPE_STAGES+1,"default pipeline and parent capacity");
 static uint64_t process_pid(const struct process *p) { return p && p->owner ? (p->owner&~(1ULL<<63))+1 : 0; }
+static uint64_t pid_namespace(const struct process *p)
+{
+    unsigned depth=p ? p->namespaces.depth : 0;
+    return depth ? p->namespaces.pids[depth-1].namespace_id : 0;
+}
+static uint64_t visible_pid(const struct process *viewer,const struct process *target)
+{
+    uint64_t id=pid_namespace(viewer);
+    if (!id) { return process_pid(target); }
+    for (unsigned i=0;target && i<target->namespaces.depth;++i) {
+        if (target->namespaces.pids[i].namespace_id==id) { return target->namespaces.pids[i].pid; }
+    }
+    return 0;
+}
+static void assign_namespace_pids(struct process *child,bool new_namespace)
+{
+    struct process_namespaces *ns=&child->namespaces;
+    for (unsigned i=0;i<ns->depth;++i) {
+        struct pid_binding *binding=&ns->pids[i];
+        for (struct process *init=tasks;init;init=init->next) {
+            if (init->owner==binding->namespace_id) { binding->pid=++init->next_namespace_pid;break; }
+        }
+    }
+    if (new_namespace) {
+        ns->pids[ns->depth++]=(struct pid_binding){child->owner,1};
+        child->next_namespace_pid=1;
+    }
+}
 static unsigned public_state(const struct process *p)
 {
     if (p->suspended_at && live(p)) { return UOS_PROCESS_STOPPED; }
@@ -1275,7 +1330,7 @@ static struct process *child_of(const struct process *p,uint64_t pid)
     for (unsigned i=0;i<total;++i) {
         struct process *child=task_at(i);
         if (is_child(parent,child) && !child->thread_stack && (!child->pipe_stage || pipeline_job(child)) &&
-            process_pid(child)==pid) { return child; }
+            visible_pid(p,child)==pid) { return child; }
     }
     return NULL;
 }
@@ -1301,7 +1356,7 @@ static int64_t scheduling_call(struct process *p,struct exception_frame *f)
     const struct process *target=pid ? owned_child(pid) : p;
     if (!target) { return UOS_ECHILD; }
     if (!user_range(p,arg,sizeof(struct uos_sched_info),true)) { return UOS_EFAULT; }
-    struct uos_sched_info info={.pid=process_pid(target),.user_ticks=target->user_ticks,
+    struct uos_sched_info info={.pid=visible_pid(p,target),.user_ticks=target->user_ticks,
         .ready_ticks=target->ready_ticks,.quantum_ticks=target->quantum_ticks};
     user_copy(p,arg,&info,sizeof(info),true);
     return 0;
@@ -1317,9 +1372,9 @@ static bool within_cpu_subtree(const struct process *task,const struct process *
 
 static struct process *cpu_schedule_target(struct process *p,uint64_t pid)
 {
-    if (!pid || pid==process_pid(p)) { return p; }
+    if (!pid || pid==visible_pid(p,p)) { return p; }
     for (struct process *child=tasks;child;child=child->next) {
-        if (child->parent==p->slot && process_pid(child)==pid && live(child)) { return child; }
+        if (child->parent==p->slot && visible_pid(p,child)==pid && live(child)) { return child; }
     }
     return NULL;
 }
@@ -1331,6 +1386,7 @@ static int64_t cpu_sched_control(struct process *p,const struct exception_frame 
     uint64_t action=f->x[0],argument=f->x[2];
     if (action>UOS_SCHED_SNAPSHOT) { return UOS_ERROR; }
     if (action==UOS_SCHED_SNAPSHOT) {
+        if (p->namespaces.ipc) { return UOS_EACCES; }
         namespace_publish_mounts();
         return (int64_t)cpu_snapshot(process_pid(p),0,false);
     }
@@ -1460,6 +1516,13 @@ static void stop_process(struct process *p,enum status status,int code,unsigned 
     p->stop_signal=signal;
     user_timers_close_owner(p->owner);
     record_event(p,UOS_PROCESS_EVENT_STOP,0);
+    if (p->owner && pid_namespace(p)==p->owner) {
+        for (struct process *child=tasks;child;child=child->next) {
+            if (child!=p && live(child) && visible_pid(p,child)) {
+                stop_process(child,CANCELLED,143,UOS_SIGTERM);
+            }
+        }
+    }
 }
 static bool reap_process(struct process *p)
 {
@@ -1614,10 +1677,11 @@ static int64_t events_call(struct process *p,uint64_t output,uint64_t bytes,uint
     user_copy(p,output,&events,sizeof(events),true);
     return 0;
 }
-static void process_snapshot_row(unsigned slot,const struct process *source,struct uos_process_entry *entry,bool extended)
+static void process_snapshot_row(const struct process *viewer,unsigned slot,const struct process *source,
+                                 struct uos_process_entry *entry,bool extended)
 {
-    entry->pid=process_pid(source);
-    if (source->parent<total) { entry->parent_pid=process_pid(task_at(source->parent)); }
+    entry->pid=visible_pid(viewer,source);
+    if (source->parent<total) { entry->parent_pid=visible_pid(viewer,task_at(source->parent)); }
     entry->state=public_state(source);
     entry->syscalls=source->calls;
     entry->dispatches=source->dispatches;
@@ -1627,20 +1691,22 @@ static void process_snapshot_row(unsigned slot,const struct process *source,stru
         (source==owned_child(entry->pid) ? UOS_PROCESS_CHILD : 0) |
         (extended && slot>=SERVICE_SLOT_BASE ? UOS_PROCESS_SERVICE : 0) |
         (extended && source->thread_stack ? UOS_PROCESS_THREAD : 0);
+    const char *path=visible_path(viewer,source->path);
     size_t n=0;
-    while (n+1<sizeof(entry->path) && source->path[n]) { entry->path[n]=source->path[n];++n; }
+    while (n+1<sizeof(entry->path) && path[n]) { entry->path[n]=path[n];++n; }
 }
-static void process_snapshot_extended(unsigned slot,const struct process *source,struct uos_process_entry_v3 *row)
+static void process_snapshot_extended(const struct process *viewer,unsigned slot,const struct process *source,
+                                      struct uos_process_entry_v3 *row)
 {
     row->quantum_ticks=source->quantum_ticks;
     row->user_ticks=source->user_ticks;
     row->ready_ticks=source->ready_ticks;
-    process_snapshot_row(slot,source,&row->process,true);
+    process_snapshot_row(viewer,slot,source,&row->process,true);
 }
 static int64_t process_snapshot_page(struct process *p,uint64_t address,uint64_t cursor)
 {
     if (cursor>UINT32_MAX) { return UOS_ERROR; }
-    struct uos_process_page page={.version=UOS_PROCESS_VERSION_PAGE,.caller_pid=process_pid(p)};
+    struct uos_process_page page={.version=UOS_PROCESS_VERSION_PAGE,.caller_pid=visible_pid(p,p)};
     if (!user_range(p,address,sizeof(page),true)) { return UOS_EFAULT; }
     bool service=current>=SERVICE_SLOT_BASE;
     unsigned first=service ? scheduled_ordinal(current) : 0,end=service ? first+1 : scheduled_slots();
@@ -1648,9 +1714,9 @@ static int64_t process_snapshot_page(struct process *p,uint64_t address,uint64_t
     for (unsigned i=first;i<end;++i) {
         unsigned slot=scheduled_slot(i);
         const struct process *source=task_at(slot);
-        if (!source || source->status==UNUSED) { continue; }
+        if (!source || source->status==UNUSED || !visible_pid(p,source)) { continue; }
         if (page.count==UOS_PROCESS_PAGE_MAX) { page.next_cursor=i;break; }
-        process_snapshot_extended(slot,source,&page.entries[page.count++]);
+        process_snapshot_extended(p,slot,source,&page.entries[page.count++]);
     }
     user_copy(p,address,&page,sizeof(page),true);
     return 0;
@@ -1671,22 +1737,23 @@ static int64_t process_snapshot(struct process *p,uint64_t address,uint64_t byte
     unsigned count=0;
     for (unsigned i=first;i<end && count<limit;++i) {
         unsigned slot=scheduled_slot(i);
-        const struct process *source=task_at(slot);if (!source || source->status==UNUSED) { continue; }
+        const struct process *source=task_at(slot);
+        if (!source || source->status==UNUSED || !visible_pid(p,source)) { continue; }
         /* The caller must fit even when an older table truncates the batch. */
         if (slot<current && count==limit-1) { continue; }
         if (extended) {
-            process_snapshot_extended(slot,source,&table.v4.entries[count]);
+            process_snapshot_extended(p,slot,source,&table.v4.entries[count]);
         } else {
-            process_snapshot_row(slot,source,&table.v2.entries[count],false);
+            process_snapshot_row(p,slot,source,&table.v2.entries[count],false);
         }
         ++count;
     }
     if (extended) {
         table.v4.version=all ? UOS_PROCESS_VERSION_V4 : UOS_PROCESS_VERSION_V3;
-        table.v4.count=count;table.v4.caller_pid=process_pid(p);
+        table.v4.count=count;table.v4.caller_pid=visible_pid(p,p);
     } else {
         table.v2.version=legacy ? UOS_PROCESS_VERSION : UOS_PROCESS_VERSION_V2;
-        table.v2.count=count;table.v2.caller_pid=process_pid(p);
+        table.v2.count=count;table.v2.caller_pid=visible_pid(p,p);
     }
     user_copy(p,address,&table,(size_t)bytes,true);return 0;
 }
@@ -1701,6 +1768,7 @@ static int64_t process_control(struct process *p,struct exception_frame *f)
         if (!user_range(p,f->x[1],sizeof(struct uos_fault_info),true)) { return UOS_EFAULT; }
         if (live(child) || pipeline_job(child)) { return UOS_EAGAIN; }
         struct uos_fault_info out=stop_info(child);
+        out.pid=visible_pid(p,child);
         user_copy(p,f->x[1],&out,sizeof(out),true);
         return 0;
     }
@@ -1712,7 +1780,7 @@ static int64_t process_control(struct process *p,struct exception_frame *f)
         return 0;
     }
     if (!user_range(p,f->x[1],sizeof(struct uos_child_info),true)) { return UOS_EFAULT; }
-    struct uos_child_info result={0};result.pid=process_pid(child);result.state=public_state(child);result.finished=!live(child);
+    struct uos_child_info result={0};result.pid=visible_pid(p,child);result.state=public_state(child);result.finished=!live(child);
     if (pipeline_job(child)) { result.finished=0;result.state=channel.stopped ? UOS_PROCESS_STOPPED : UOS_PROCESS_READY; }
     if (result.finished) { result.exit_code=child->code; }user_copy(p,f->x[1],&result,sizeof(result),true);return 0;
 }
@@ -1785,10 +1853,26 @@ bool process_proc_access(uint64_t owner,unsigned permission)
     struct process *p=proc_task(owner,true);
     return !owner || (p && (p->permissions&permission)==permission);
 }
-bool process_proc_pid(uint64_t pid) { return proc_task(pid,false)!=NULL; }
+static const struct process *proc_viewer(void)
+{ return proc_view_owner ? proc_task(proc_view_owner,true) : NULL; }
+static struct process *proc_visible_task(uint64_t pid)
+{
+    const struct process *viewer=proc_viewer();
+    if (!pid_namespace(viewer)) { return proc_task(pid,false); }
+    for (struct process *task=tasks;task;task=task->next) {
+        if (task->status!=UNUSED && visible_pid(viewer,task)==pid) { return task; }
+    }
+    return NULL;
+}
+bool process_proc_restricted(void)
+{
+    const struct process *viewer=proc_viewer();
+    return viewer && (viewer->namespaces.mount || viewer->namespaces.network || pid_namespace(viewer));
+}
+bool process_proc_pid(uint64_t pid) { return proc_visible_task(pid)!=NULL; }
 bool process_proc_maps_access(uint64_t owner,uint64_t pid)
 {
-    const struct process *caller=proc_task(owner,true),*target=proc_task(pid,false);
+    const struct process *caller=proc_task(owner,true),*target=proc_visible_task(pid);
     return !owner || (caller && target && (caller==target || task_at(target->parent)==caller));
 }
 static void publish_proc_inventory(void)
@@ -1842,7 +1926,8 @@ static void emit_pid(ramfs_emit emit,void *context,uint64_t pid)
 
 void process_proc_list(ramfs_emit emit,void *context)
 {
-    if (runnable.online) {
+    const struct process *viewer=proc_viewer();
+    if (runnable.online && !pid_namespace(viewer)) {
         publish_proc_inventory();
         unsigned slot=rcu_read_lock(&proc_inventory_rcu,0);
         const struct proc_inventory *list=proc_inventory[slot];
@@ -1853,7 +1938,8 @@ void process_proc_list(ramfs_emit emit,void *context)
         rcu_read_unlock(&proc_inventory_rcu,0);
     }
     for (struct process *p=tasks;p;p=p->next) {
-        if (p->status!=UNUSED) { emit_pid(emit,context,process_pid(p)); }
+        uint64_t pid=visible_pid(viewer,p);
+        if (p->status!=UNUSED && pid) { emit_pid(emit,context,pid); }
     }
 }
 static const char *proc_state(unsigned state)
@@ -1871,17 +1957,19 @@ static void proc_path_text(struct proc_output *out,const char *path)
         proc_text(out,text);
     }
 }
-static uint64_t proc_parent(const struct process *p)
-{ return p->parent<total ? process_pid(task_at(p->parent)) : 0; }
+static uint64_t proc_parent(const struct process *viewer,const struct process *p)
+{ return p->parent<total ? visible_pid(viewer,task_at(p->parent)) : 0; }
 void process_proc_table(bool detailed,struct proc_output *out)
 {
+    const struct process *viewer=proc_viewer();
     proc_text(out,detailed ? "PID PPID STATE PAGES QUANTUM USER_TICKS READY_TICKS ROLE PATH\n" : "PID PPID STATE PAGES PATH\n");
     for (unsigned i=0;i<scheduled_slots();++i) {
         unsigned slot=scheduled_slot(i);
         const struct process *p=task_at(slot);
-        if (!p || p->status==UNUSED) { continue; }
-        proc_number(out,process_pid(p),10,0);proc_text(out," ");
-        proc_number(out,proc_parent(p),10,0);proc_text(out," ");
+        uint64_t pid=visible_pid(viewer,p);
+        if (!p || p->status==UNUSED || !pid) { continue; }
+        proc_number(out,pid,10,0);proc_text(out," ");
+        proc_number(out,proc_parent(viewer,p),10,0);proc_text(out," ");
         proc_text(out,proc_state(public_state(p)));proc_text(out," ");
         proc_number(out,p->heap.live,10,0);proc_text(out," ");
         if (detailed) {
@@ -1890,7 +1978,7 @@ void process_proc_table(bool detailed,struct proc_output *out)
             proc_number(out,p->ready_ticks,10,0);
             proc_text(out,slot>=SERVICE_SLOT_BASE ? " service " : p->thread_stack ? " thread " : " app ");
         }
-        proc_path_text(out,p->path);proc_text(out,"\n");
+        proc_path_text(out,viewer ? visible_path(viewer,p->path) : p->path);proc_text(out,"\n");
     }
 }
 static void proc_map(uint64_t first,uint64_t end,unsigned protection,bool shared,void *context)
@@ -1902,13 +1990,14 @@ static void proc_map(uint64_t first,uint64_t end,unsigned protection,bool shared
 }
 bool process_proc_write(uint64_t pid,bool maps,struct proc_output *out)
 {
-    struct process *p=proc_task(pid,false);
+    struct process *p=proc_visible_task(pid);
     if (!p) { return false; }
     if (!maps) {
-        proc_text(out,"Name:\t");proc_path_text(out,p->path);
+        const struct process *viewer=proc_viewer();
+        proc_text(out,"Name:\t");proc_path_text(out,viewer ? visible_path(viewer,p->path) : p->path);
         proc_text(out,"\nState:\t");proc_text(out,proc_state(public_state(p)));
         proc_text(out,"\nPid:\t");proc_number(out,pid,10,0);
-        proc_text(out,"\nPPid:\t");proc_number(out,proc_parent(p),10,0);
+        proc_text(out,"\nPPid:\t");proc_number(out,proc_parent(viewer,p),10,0);
         proc_text(out,"\nVmRSS:\t");proc_number(out,(uint64_t)p->page_charge*4,10,0);proc_text(out," kB\n");
     } else if (live(p)) {
         struct process *space=address_space(p);
@@ -2035,7 +2124,7 @@ static int64_t terminal_control(struct process *p,uint64_t action,uint64_t out)
 {
     if (action==UOS_TERMINAL_PIPE_JOB) {
         if (out || !channel.active || !channel.managed || channel.parent!=p->slot) { return UOS_ECHILD; }
-        return (int64_t)process_pid(task_at(channel.slots[0]));
+        return (int64_t)visible_pid(p,task_at(channel.slots[0]));
     }
     if (action==UOS_TERMINAL_CPU_TIME) {
         struct uos_cpu_time sample={.elapsed=cpu_uptime_ticks(),.online=cpu_online};
@@ -2255,7 +2344,7 @@ static int collect_child(struct process *root)
 static int64_t collect_waitpid(struct process *p,struct process *child,uint64_t address)
 {
     if (address && !user_range(p,address,sizeof(int),true)) { return UOS_EFAULT; }
-    uint64_t pid=process_pid(child);
+    uint64_t pid=visible_pid(p,child);
     unsigned signal=child->stop_signal;
     if (child->status==FAULTED) { signal=11; }
     int code=collect_child(child);
@@ -2447,7 +2536,7 @@ static void terminal_complete(struct process *p)
     } else {
         char folder[TERMINAL_BYTES]=".",absolute[RAMFS_PATH_MAX];bool directory;
         if (base>start) { copy(folder,line->bytes+start,base-start);folder[base-start]=0; }
-        if (vfs_resolve(p->cwd,folder,absolute,&directory)!=FS_OK || !directory ||
+        if (vfs_resolve_in(process_root(p),p->cwd,folder,absolute,&directory,true)!=FS_OK || !directory ||
             vfs_list(absolute,completion_match,&c)!=FS_OK) { return; }
     }
     if (c.seen>256 || c.length<=cursor-base) { return; }
@@ -2692,7 +2781,7 @@ static struct process *ipc_peer(const struct process *p,uint64_t pid)
     if (slot==SERVICE_SLOT_BASE) { return NULL; }
     for (unsigned i=0;i<total;++i) {
         struct process *peer=task_at(i);
-        if (live(peer) && !peer->thread_stack && process_pid(peer)==pid &&
+        if (live(peer) && !peer->thread_stack && peer->namespaces.ipc==p->namespaces.ipc && visible_pid(p,peer)==pid &&
             (p->parent==i || peer->parent==slot)) { return peer; }
     }
     return NULL;
@@ -2804,6 +2893,8 @@ static int64_t ipc_open(struct process *p,uint64_t address,uint64_t bytes,uint64
     for (unsigned i=0;i<UOS_PORT_MAX;++i) {
         struct ipc_listener *row=&listeners[i];
         if (!row->token) { if (!free_port) { free_port=row; }continue; }
+        const struct process *owner=ipc_owner(row->owner);
+        if (!owner || owner->namespaces.ipc!=p->namespaces.ipc) { continue; }
         unsigned n=0;
         while (n<bytes && row->name[n]==name[n]) { ++n; }
         if (n==bytes && !row->name[n]) { port=row;break; }
@@ -2818,7 +2909,7 @@ static int64_t ipc_open(struct process *p,uint64_t address,uint64_t bytes,uint64
         return (int64_t)free_port->token;
     }
     const struct process *server=port ? ipc_owner(port->owner) : NULL;
-    if (!server || (pid && pid!=process_pid(server))) { return UOS_ENOENT; }
+    if (!server || (pid && pid!=visible_pid(p,server))) { return UOS_ENOENT; }
     if (server==p) { return UOS_EACCES; }
     for (unsigned i=0;i<UOS_CHANNEL_MAX;++i) {
         if (links[i].token) { continue; }
@@ -2863,9 +2954,9 @@ static int64_t ipc_list(struct process *p,uint64_t address)
     for (unsigned i=0;i<UOS_PORT_MAX;++i) {
         const struct ipc_listener *port=&listeners[i];
         const struct process *owner=port->token ? ipc_owner(port->owner) : NULL;
-        if (!owner) { continue; }
+        if (!owner || owner->namespaces.ipc!=p->namespaces.ipc) { continue; }
         struct uos_port_entry *entry=&table.entries[table.count++];
-        entry->pid=process_pid(owner);
+        entry->pid=visible_pid(p,owner);
         copy(entry->name,port->name,sizeof(entry->name));
         for (unsigned j=0;j<UOS_CHANNEL_MAX;++j) {
             if (links[j].listener!=port->token || !ipc_owner(links[j].client)) { continue; }
@@ -2921,6 +3012,7 @@ static int64_t credential_call(struct process *p,uint64_t action,uint64_t addres
         user_copy(p,address,&info,sizeof(info),true);return 0;
     }
     if (action!=UOS_CREDENTIAL_LOGIN || !user_range(p,address,sizeof(struct uos_login),false)) { return UOS_EFAULT; }
+    if (p->namespaces.ipc) { return UOS_EACCES; }
     if (p!=space || current!=terminal_owner_on(p->vt) || !terminal_can_read(p) ||
         p->stdin_handle || p->stdout_handle || p->pipe_stage || has_children()) { return UOS_EACCES; }
     struct uos_login request;
@@ -2947,7 +3039,7 @@ static int64_t ipc_enqueue(struct process *p,struct process *peer,const struct u
 {
     if (message->handle && (!can_pass_file(p,message->rights) || !can_pass_file(peer,message->rights))) { return UOS_EACCES; }
     if (peer->inbox_count==UOS_IPC_DEPTH) { return UOS_EAGAIN; }
-    struct uos_message entry={.peer=process_pid(p),.bytes=message->bytes,.rights=message->rights};
+    struct uos_message entry={.peer=visible_pid(peer,p),.bytes=message->bytes,.rights=message->rights};
     if (message->handle) {
         enum fs_result r=kfile_dup_to(p->owner,message->handle,ipc_escrow(peer),message->rights,
                                      KFILE_CLOEXEC,&entry.handle);
@@ -3513,7 +3605,7 @@ static int64_t signal_call(struct process *p,struct exception_frame *f)
     }
     unsigned signal=(unsigned)f->x[1];
     if ((uint64_t)signal!=f->x[1] || (!process_signal(signal) && signal!=UOS_SIGTSTP && signal!=UOS_SIGCONT)) { return UOS_ERROR; }
-    struct process *child=process_pid(p)==f->x[0] ? p : owned_child(f->x[0]);
+    struct process *child=visible_pid(p,p)==f->x[0] ? p : owned_child(f->x[0]);
     if (pipeline_job(child)) {
         if (signal==UOS_SIGTSTP || signal==UOS_SIGCONT) { pipeline_stop(signal==UOS_SIGTSTP);return 0; }
         if (signal==UOS_SIGINT || signal==UOS_SIGTERM) { channel.cancelled=true;pipeline_cancel();return 0; }
@@ -3868,6 +3960,12 @@ static void directory_entry(const char *name,bool dir,size_t bytes,void *context
     size_t n=length(name);if (n>=sizeof(q->entry.name)) { q->bad=true;return; }
     q->found=true;q->entry.bytes=bytes;q->entry.type=dir ? UOS_DIRECTORY : UOS_FILE;copy(q->entry.name,name,n+1);
 }
+static void rooted_directory_entry(const char *name,bool dir,size_t bytes,void *context)
+{
+    if (length(name)!=4 || !net_equal((const uint8_t *)name,(const uint8_t *)"proc",4)) {
+        directory_entry(name,dir,bytes,context);
+    }
+}
 static int64_t path_call(struct process *p,struct exception_frame *f)
 {
     uint64_t a=f->x[0],b=f->x[1],out=f->x[8]==UOS_SYS_READDIR ? f->x[3] : f->x[2];
@@ -3876,7 +3974,8 @@ static int64_t path_call(struct process *p,struct exception_frame *f)
     if (f->x[8]!=UOS_SYS_CHDIR && !user_range(p,out,sizeof(struct uos_entry),true)) { return UOS_EFAULT; }
     char requested[RAMFS_PATH_MAX],absolute[RAMFS_PATH_MAX];bool dir;
     user_copy(p,a,requested,(size_t)b,false);for (size_t i=0;i<b;++i) { if (!requested[i]) { return UOS_ERROR; } }requested[b]=0;
-    if (vfs_resolve(p->cwd,requested,absolute,&dir)!=FS_OK) { return UOS_ERROR; }
+    const char *root=process_root(p);
+    if (vfs_resolve_in(root,p->cwd,requested,absolute,&dir,true)!=FS_OK) { return UOS_ERROR; }
     if (f->x[8]==UOS_SYS_CHDIR) { if (!dir) { return UOS_ERROR; }copy(p->cwd,absolute,length(absolute)+1);return 0; }
     struct directory_query q={0};
     if (f->x[8]==UOS_SYS_STAT) {
@@ -3886,7 +3985,9 @@ static int64_t path_call(struct process *p,struct exception_frame *f)
         _Static_assert((int)UOS_DIRECTORY_ENTRIES==(int)DATA_EXTENT_NODES,"extent directory bound");
         if (!dir || f->x[2]>(vfs_on_extents(absolute) ? UOS_DIRECTORY_ENTRIES : 1023)) { return UOS_ERROR; }
         q.wanted=f->x[2];
-        if (vfs_list(absolute,directory_entry,&q)!=FS_OK || q.bad) { return UOS_ERROR; }
+        bool root_listing=root && length(root)==length(absolute) && ancestor(root,absolute);
+        if (root_listing) { directory_entry("proc",true,0,&q); }
+        if (vfs_list(absolute,root_listing ? rooted_directory_entry : directory_entry,&q)!=FS_OK || q.bad) { return UOS_ERROR; }
         if (!q.found) { return 0; }
     }
     user_copy(p,out,&q.entry,sizeof(q.entry),true);return f->x[8]==UOS_SYS_STAT ? 0 : 1;
@@ -3900,11 +4001,12 @@ static int64_t file_operation(struct process *p,struct exception_frame *f)
     user_copy(p,a,source,(size_t)b,false);for (size_t i=0;i<b;++i) { if (!source[i]) { return UOS_ERROR; } }source[b]=0;
     if (copying) {
         user_copy(p,c,target,(size_t)d,false);for (size_t i=0;i<d;++i) { if (!target[i]) { return UOS_ERROR; } }target[d]=0;
-        if (target[d-1]=='/' || vfs_resolve(p->cwd,target,absolute,&dir)!=FS_NOT_FOUND || vfs_prepare_write(p->cwd,target,absolute)!=FS_OK) { return UOS_ERROR; }
+        if (target[d-1]=='/' || vfs_resolve_in(process_root(p),p->cwd,target,absolute,&dir,true)!=FS_NOT_FOUND ||
+            vfs_prepare_in(process_root(p),p->cwd,target,absolute)!=FS_OK) { return UOS_ERROR; }
     }
     uint64_t h=0,verify=0;uint32_t bytes=0;unsigned char buffer[512],digest[32];size_t n;int64_t result=UOS_ERROR;
     char resolved[RAMFS_PATH_MAX];
-    enum fs_result resolved_result=vfs_resolve(p->cwd,source,resolved,&dir);
+    enum fs_result resolved_result=vfs_resolve_in(process_root(p),p->cwd,source,resolved,&dir,true);
     if (resolved_result==FS_NOT_FOUND) { return UOS_ENOENT; }
     if (resolved_result!=FS_OK || dir || vfs_file_size(resolved,&bytes)!=FS_OK || bytes>(copying ? VFS_FILE_MAX : 65536u)) { return UOS_ERROR; }
     if (kfile_open(p->owner,"/",resolved,KFILE_READ,&h)!=FS_OK) { return UOS_ERROR; }
@@ -3975,7 +4077,8 @@ static int64_t profile_call(struct process *p,struct exception_frame *f)
     bool directory;uint32_t size=0;uint64_t handle=0;size_t actual=0;struct app_environment next={0};
     enum fs_result r;int64_t result=UOS_ERROR;zero(profile_bytes,sizeof(profile_bytes));
     if (action==UOS_PROFILE_LOAD) {
-        r=vfs_resolve(p->cwd,requested,path,&directory);if (r!=FS_OK) { goto done; }if (directory) { r=FS_IS_DIR;goto done; }
+        r=vfs_resolve_in(process_root(p),p->cwd,requested,path,&directory,true);
+        if (r!=FS_OK) { goto done; }if (directory) { r=FS_IS_DIR;goto done; }
         r=vfs_file_size(path,&size);if (r!=FS_OK) { goto done; }if (!size || size>sizeof(profile_bytes)) { r=FS_CORRUPT;goto done; }
         r=kfile_open(p->owner,"/",path,KFILE_READ,&handle);if (r!=FS_OK) { goto done; }
         r=kfile_read(p->owner,handle,profile_bytes,size,&actual);
@@ -3983,7 +4086,7 @@ static int64_t profile_call(struct process *p,struct exception_frame *f)
         if (r!=FS_OK) { goto done; }if (actual!=size || !app_profile_decode(profile_bytes,size,&next)) { r=FS_CORRUPT;goto done; }
         p->environment=next;result=0;goto done;
     }
-    r=vfs_prepare_write(p->cwd,requested,path);if (r!=FS_OK) { goto done; }
+    r=vfs_prepare_in(process_root(p),p->cwd,requested,path);if (r!=FS_OK) { goto done; }
     const char *prefix="/data/";unsigned i=0;while (prefix[i] && prefix[i]==path[i]) { ++i; }
     if (prefix[i] || !path[i]) { r=FS_CROSS_DEVICE;goto done; }
     if (!app_profile_encode(&p->environment,profile_bytes,sizeof(profile_bytes),&actual)) { r=FS_CORRUPT;goto done; }
@@ -4214,7 +4317,7 @@ static int64_t numbered_open(struct process *p,uint64_t address,uint64_t bytes,u
     uint64_t owner=numbered_owner(p->owner);
     char resolved[RAMFS_PATH_MAX];
     bool directory;
-    if (vfs_resolve(p->cwd,path,resolved,&directory)==FS_OK && !directory &&
+    if (vfs_resolve_in(process_root(p),p->cwd,path,resolved,&directory,true)==FS_OK && !directory &&
         net_equal((const uint8_t *)resolved,(const uint8_t *)"/dev/ptmx",sizeof("/dev/ptmx"))) {
         if ((flags&~UOS_CLOEXEC)!=(UOS_READ|UOS_WRITE)) { return UOS_EACCES; }
         int64_t result=numbered_install(p,slot,FD_LOCAL,local_socket_ptmx(owner),(unsigned)flags);
@@ -4223,7 +4326,7 @@ static int64_t numbered_open(struct process *p,uint64_t address,uint64_t bytes,u
     }
     if ((flags&UOS_WRITE) && !(p->permissions&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
     uint64_t token;
-    enum fs_result r=kfile_open(owner,p->cwd,path,(unsigned)flags&~UOS_CLOEXEC,&token);
+    enum fs_result r=kfile_open_in(owner,process_root(p),p->cwd,path,(unsigned)flags&~UOS_CLOEXEC,&token);
     if (r!=FS_OK) { return numbered_error(r); }
     return numbered_install(p,slot,FD_FILE,(int64_t)token,(unsigned)flags);
 }
@@ -4237,7 +4340,7 @@ static int64_t numbered_object_open(struct process *p,uint64_t operation,uint64_
     switch (operation) {
     case UOS_NFD_SOCKET:
         if (arg!=UOS_AF_UNIX || bytes>UINT32_MAX || (pid && pid!=UOS_CLOEXEC)) { return UOS_ERROR; }
-        return numbered_install(p,slot,FD_LOCAL,local_socket_open(p->owner,(unsigned)bytes),(unsigned)pid);
+        return numbered_install(p,slot,FD_LOCAL,local_socket_open_in(p->owner,(unsigned)bytes,p->namespaces.ipc),(unsigned)pid);
     case UOS_NFD_ACCEPT:
         if (arg>=UOS_NUMBERED_FD_MAX || p->numbered[arg].kind!=FD_LOCAL) { return UOS_EBADF; }
         return numbered_install(p,slot,FD_LOCAL,local_socket_accept(p->numbered[arg].token),0);
@@ -4434,7 +4537,7 @@ static int64_t numbered_control(struct process *p,const struct exception_frame *
         user_copy(p,slot,path,(size_t)arg,false);path[arg]=0;
         if (length(path)!=arg) { return UOS_ERROR; }
         struct fs_watch *watch;
-        enum fs_result r=vfs_watch_open(p->cwd,path,(unsigned)flags,&watch);
+        enum fs_result r=vfs_watch_open_in(process_root(p),p->cwd,path,(unsigned)flags,&watch);
         if (r!=FS_OK) { return numbered_error(r); }
         int64_t result=numbered_install_object(p,fd,FD_WATCH,(intptr_t)watch,p->owner);
         if (result>=0) { p->numbered[fd].flags=UOS_CLOEXEC; }
@@ -4702,6 +4805,15 @@ static int64_t watch_fd_read(struct process *p,struct numbered_fd fd,uint64_t ad
     if (bytes<sizeof(struct uos_fs_event)) { return UOS_EMSGSIZE; }
     struct uos_fs_event event;
     if (!vfs_watch_read((void *)(uintptr_t)fd.token,&event)) { return UOS_EAGAIN; }
+    if (process_root(p)) {
+        char *paths[]={event.path,event.target};
+        for (unsigned i=0;i<sizeof(paths)/sizeof(paths[0]);++i) {
+            const char *view=visible_path(p,paths[i]);
+            size_t n=length(view);
+            copy(paths[i],view,n);
+            zero(paths[i]+n,sizeof(event.path)-n);
+        }
+    }
     user_copy(p,address,&event,sizeof(event),true);
     return sizeof(event);
 }
@@ -5005,9 +5117,9 @@ bool process_slice_syscall(struct smp_user_slice *slice,struct exception_frame *
         slice->fp_used=slice->fp_live=true;
         return true;
     }
-    unsigned kind=scalar_syscall(f,slice->caller_pid,slice->pid,slice->argc,slice->permissions,slice->counter_hz);
+    unsigned kind=scalar_syscall(f,slice->caller_pid,slice->tid,slice->argc,slice->permissions,slice->counter_hz);
     if (!kind && f->vector==8 && f->esr==UINT64_C(0x56000000) &&
-        f->x[8]==UOS_SYS_SCHED_CONTROL && f->x[0]==UOS_SCHED_SNAPSHOT && !proc_inventory_dirty) {
+        f->x[8]==UOS_SYS_SCHED_CONTROL && f->x[0]==UOS_SCHED_SNAPSHOT && !slice->isolated && !proc_inventory_dirty) {
         unsigned cpu=smp_current_worker() ? smp_current_slot()+1 : 0;
         f->x[0]=cpu_snapshot(slice->pid,cpu,true);kind=SCALAR_RCU;
     }
@@ -5034,6 +5146,46 @@ static void file_defaults(unsigned mask)
     struct utc_sample at;
     vfs_file_defaults(mask,system_utc(&at)==UTC_OK ? at.seconds : 0);
 }
+static enum fs_result namespace_root(const struct process *p,const char *requested,char *root)
+{
+    bool directory;
+    enum fs_result result=vfs_resolve_in(process_root(p),p->cwd,requested,root,&directory,true);
+    if (result!=FS_OK) { return result; }
+    if (!directory) { return FS_NOT_DIR; }
+    return !root[1] || vfs_virtual(root) ? FS_ACCESS : FS_OK;
+}
+bool process_namespace_directory_busy(const char *path)
+{
+    for (const struct process *p=tasks;p;p=p->next) {
+        const char *root=process_root(p);
+        if (live(p) && root && (ancestor(path,root) || ancestor(path,p->cwd))) { return true; }
+    }
+    return false;
+}
+static int64_t pivot_root(struct process *p,const char *requested)
+{
+    if (!p->namespaces.mount) { return UOS_EACCES; }
+    if (has_children() || user_vm_external(&p->vm)) { return UOS_EBUSY; }
+    for (unsigned i=0;i<USER_VM_REGIONS;++i) {
+        if (regions[i].creator==p->owner || regions[i].peer==p->owner) { return UOS_EBUSY; }
+    }
+    for (const struct process *peer=tasks;peer;peer=peer->next) {
+        if (peer!=p && live(peer) && peer->namespaces.mount==p->namespaces.mount) { return UOS_EBUSY; }
+    }
+    char root[RAMFS_PATH_MAX];
+    enum fs_result result=namespace_root(p,requested,root);
+    if (result!=FS_OK) { return numbered_error(result); }
+    for (unsigned i=0;i<UOS_NUMBERED_FD_MAX;++i) { numbered_close(p,i); }
+    close_process_files(p->owner);close_sockets(p->owner);ipc_discard(p);
+    p->stdin_handle=p->stdout_handle=0;
+    p->numbered[0]=(struct numbered_fd){.kind=FD_INPUT};
+    p->numbered[1]=(struct numbered_fd){.kind=FD_OUTPUT};
+    p->numbered[2]=(struct numbered_fd){.kind=FD_CONSOLE};
+    p->namespaces.ipc=p->owner;
+    copy(p->namespaces.root,root,length(root)+1);
+    copy(p->cwd,root,length(root)+1);
+    return 0;
+}
 static int64_t vfs_control(struct process *p,const struct exception_frame *f)
 {
     uint64_t op=f->x[0],size=f->x[2],arg=f->x[3],bytes=f->x[4];
@@ -5046,7 +5198,9 @@ static int64_t vfs_control(struct process *p,const struct exception_frame *f)
     char source[RAMFS_PATH_MAX],absolute[RAMFS_PATH_MAX];
     user_copy(p,f->x[1],source,(size_t)size,false);source[size]=0;
     for (size_t i=0;i<size;++i) { if (!source[i]) { return UOS_ERROR; } }
+    if (op==UOS_VFS_PIVOT_ROOT) { return arg || bytes ? UOS_ERROR : pivot_root(p,source); }
     if (op==UOS_VFS_OPEN_BENEATH) {
+        if (process_root(p)) { return UOS_EACCES; }
         if (arg>1 || bytes || source[0]!='/') { return UOS_ERROR; }
         const char *root=arg ? "/data" : "/boot";
         size_t prefix=length(root);
@@ -5070,12 +5224,12 @@ static int64_t vfs_control(struct process *p,const struct exception_frame *f)
         char target[RAMFS_PATH_MAX];
         user_copy(p,arg,target,(size_t)bytes,false);target[bytes]=0;
         for (size_t i=0;i<bytes;++i) { if (!target[i]) { return UOS_ERROR; } }
-        if (op==UOS_VFS_REFLINK) { r=vfs_clone(p->cwd,source,target); }
-        else { r=op==UOS_VFS_LINK ? vfs_link(p->cwd,source,target) : vfs_symlink(p->cwd,source,target); }
+        const char *root=process_root(p);
+        if (op==UOS_VFS_REFLINK) { r=vfs_clone_in(root,p->cwd,source,target); }
+        else { r=op==UOS_VFS_LINK ? vfs_link_in(root,p->cwd,source,target) : vfs_symlink_in(root,p->cwd,source,target); }
     } else {
         bool dir;
-        r=op==UOS_VFS_STAT || op==UOS_VFS_CHMOD ? vfs_resolve(p->cwd,source,absolute,&dir) :
-            vfs_lresolve(p->cwd,source,absolute,&dir);
+        r=vfs_resolve_in(process_root(p),p->cwd,source,absolute,&dir,op==UOS_VFS_STAT || op==UOS_VFS_CHMOD);
         if (r!=FS_OK) { return numbered_error(r); }
         if (op==UOS_VFS_CHMOD) {
             if (arg>0777) { return UOS_ERROR; }
@@ -5109,7 +5263,8 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
         if (!user_range(p,c,sizeof(struct uos_fs_info),true) || !user_range(p,a,(size_t)b,false)) { return UOS_EFAULT; }
         char path[RAMFS_PATH_MAX],absolute[RAMFS_PATH_MAX];user_copy(p,a,path,(size_t)b,false);
         for (size_t i=0;i<b;++i) { if (!path[i]) { return UOS_ERROR; } }path[b]=0;bool dir;
-        r=vfs_resolve(p->cwd,path,absolute,&dir);if (r!=FS_OK) { return r==FS_NOT_FOUND ? UOS_ENOENT : UOS_ERROR; }
+        r=vfs_resolve_in(process_root(p),p->cwd,path,absolute,&dir,true);
+        if (r!=FS_OK) { return r==FS_NOT_FOUND ? UOS_ENOENT : UOS_ERROR; }
         struct vfs_volume_info info;r=vfs_volume_info(absolute,&info);if (r!=FS_OK) { return UOS_ERROR; }
         struct uos_fs_info out={info.max_write_bytes,info.type,info.version,info.nodes,info.used,info.flags};
         user_copy(p,c,&out,sizeof(out),true);return 0;
@@ -5143,7 +5298,7 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
         if (!user_range(p,a,(size_t)b,false) || !user_range(p,c,(size_t)d,false)) { return UOS_EFAULT; }
         char from[RAMFS_PATH_MAX],to[RAMFS_PATH_MAX];user_copy(p,a,from,(size_t)b,false);user_copy(p,c,to,(size_t)d,false);
         for (size_t i=0;i<b;++i) { if (!from[i]) { return UOS_ERROR; } }for (size_t i=0;i<d;++i) { if (!to[i]) { return UOS_ERROR; } }
-        from[b]=0;to[d]=0;r=f->x[8]==UOS_SYS_PUBLISH ? vfs_publish(p->cwd,from,to) : vfs_rename(p->cwd,from,to);
+        from[b]=0;to[d]=0;r=vfs_move_in(process_root(p),p->cwd,from,to,f->x[8]==UOS_SYS_PUBLISH);
         switch (r) {
         case FS_OK:return 0;case FS_NOT_FOUND:return UOS_ENOENT;case FS_EXISTS:return UOS_EEXIST;
         case FS_BUSY:return UOS_EBUSY;case FS_CROSS_DEVICE:return UOS_EXDEV;case FS_READ_ONLY:return UOS_EROFS;case FS_IS_DIR:return UOS_EISDIR;
@@ -5153,8 +5308,9 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
     case UOS_SYS_COPY:case UOS_SYS_FILEHASH:return file_operation(p,f);
     case UOS_SYS_SYNC:return vfs_data_sync()==FS_OK ? 0 : UOS_ERROR;
     case UOS_SYS_ARG:if (a>=p->args.count) { return UOS_ERROR; }return string_out(p,b,c,p->args.bytes+p->args.offset[a]);
-    case UOS_SYS_GETCWD:return string_out(p,a,b,p->cwd);
+    case UOS_SYS_GETCWD:return string_out(p,a,b,visible_cwd(p));
     case UOS_SYS_PACKAGE_PATH: {
+        if (process_root(p)) { return UOS_EACCES; }
         char name[17],path[RAMFS_PATH_MAX];
         if (!b || b>=sizeof(name)) { return UOS_ERROR; }
         if (!user_range(p,a,(size_t)b,false)) { return UOS_EFAULT; }
@@ -5167,9 +5323,9 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
     case UOS_SYS_SYSTEM_STATS:return system_stats(p,a,b);
     case UOS_SYS_VFS_CONTROL:return vfs_control(p,f);
     case UOS_SYS_NET_STATS:return net_stats(p,a,b);
-    case UOS_SYS_FIREWALL:return firewall_call(p,a,b,f->x[2]);
+    case UOS_SYS_FIREWALL:return p->namespaces.network ? UOS_EACCES : firewall_call(p,a,b,f->x[2]);
     case UOS_SYS_SOCKET_INFO:return socket_info(p,a,b,c,f->x[3]);
-    case UOS_SYS_PROCESS_EVENTS:return events_call(p,a,b,c);
+    case UOS_SYS_PROCESS_EVENTS:return pid_namespace(p) ? UOS_EACCES : events_call(p,a,b,c);
     case UOS_SYS_TIMER:return timer_call(p,f);
     case UOS_SYS_STAT:case UOS_SYS_READDIR:case UOS_SYS_CHDIR:return path_call(p,f);
     case UOS_SYS_MKDIR:case UOS_SYS_REMOVE:case UOS_SYS_REPLACE: {
@@ -5179,7 +5335,7 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
         char requested[RAMFS_PATH_MAX],absolute[RAMFS_PATH_MAX];bool dir;
         user_copy(p,a,requested,(size_t)b,false);for (size_t i=0;i<b;++i) { if (!requested[i]) { return UOS_ERROR; } }requested[b]=0;
         if (f->x[8]==UOS_SYS_REMOVE) {
-            r=vfs_lresolve(p->cwd,requested,absolute,&dir);
+            r=vfs_resolve_in(process_root(p),p->cwd,requested,absolute,&dir,false);
             if (r==FS_OK && c) {
                 if (ancestor(absolute,filesystem_cwd())) { return UOS_ERROR; }
                 for (unsigned i=0;i<scheduled_slots();++i) {
@@ -5189,7 +5345,7 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
             }
             if (r==FS_OK) { r=vfs_remove(absolute,c!=0); }return r==FS_OK ? 0 : UOS_ERROR;
         }
-        r=vfs_prepare_write(p->cwd,requested,absolute);if (r!=FS_OK) { return UOS_ERROR; }
+        r=vfs_prepare_in(process_root(p),p->cwd,requested,absolute);if (r!=FS_OK) { return UOS_ERROR; }
         if (f->x[8]==UOS_SYS_MKDIR) { return vfs_mkdir(absolute)==FS_OK ? 0 : UOS_ERROR; }
         size_t bytes=(size_t)f->x[3];
         if (bytes>vfs_write_limit(absolute)) { return UOS_ERROR; }
@@ -5234,7 +5390,7 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
         if (!b || b>=RAMFS_PATH_MAX || c>(UOS_READ|UOS_WRITE|UOS_CREATE|UOS_TRUNC|UOS_EXCL|UOS_APPEND|UOS_CLOEXEC)) { return UOS_ERROR; }
         if (!user_range(p,a,(size_t)b,false)) { return UOS_EFAULT; }
         user_copy(p,a,buffer,(size_t)b,false);for (size_t i=0;i<b;++i) { if (!buffer[i]) { return UOS_ERROR; } }buffer[b]=0;
-        { uint64_t handle;r=kfile_open(p->owner,p->cwd,(const char *)buffer,(unsigned)c,&handle);
+        { uint64_t handle;r=kfile_open_in(p->owner,process_root(p),p->cwd,(const char *)buffer,(unsigned)c,&handle);
           if (r!=FS_OK) { return r==FS_EXISTS && (c&UOS_EXCL) ? UOS_EEXIST : UOS_ERROR; }
           if (handle>INT64_MAX) { (void)kfile_close(p->owner,handle);return UOS_ERROR; }return (int64_t)handle; }
     case UOS_SYS_FSTAT: {
@@ -5697,6 +5853,7 @@ static int64_t vm_create(struct process *p,const struct exception_frame *f)
     if (!user_range(p,out,sizeof(uint64_t),true)) { return UOS_EFAULT; }
     struct process *peer=peer_pid ? owned_child(peer_pid) : NULL;
     if (peer_pid && (!peer || !live(peer))) { return UOS_ECHILD; }
+    if (peer && peer->namespaces.ipc!=p->namespaces.ipc) { return UOS_EACCES; }
     struct vm_region *region=vm_reserve(p,(unsigned)pages,(unsigned)pages*4096,UOS_READ|UOS_WRITE);
     if (!region) { return UOS_ENOSPC; }
     region->peer=peer ? peer->owner : 0;
@@ -5797,7 +5954,7 @@ static int64_t vm_info(struct process *p,uint64_t pid,uint64_t out)
     const struct process *target=pid ? owned_child(pid) : p;
     if (!target) { return UOS_ECHILD; }
     if (!user_range(p,out,sizeof(struct uos_vm_info),true)) { return UOS_EFAULT; }
-    struct uos_vm_info info={.pid=process_pid(target),.page_limit=USER_VM_MAPPED_PAGES};
+    struct uos_vm_info info={.pid=visible_pid(p,target),.page_limit=USER_VM_MAPPED_PAGES};
     for (unsigned i=0;i<USER_VM_REGIONS;++i) {
         const struct vm_region *r=&regions[i];
         bool owner=r->creator==target->owner;
@@ -5831,7 +5988,7 @@ static int64_t vm_call(struct process *p,struct exception_frame *f)
     if (!region) { return UOS_ENOENT; }
     bool creator=region->creator==p->owner,peer=region->peer==p->owner;
     if (f->x[8]==UOS_SYS_VM_MAP) {
-        if (!peer || region->peer_mapped || !ipc_peer(p,(region->creator&~(1ULL<<63))+1)) { return UOS_ENOENT; }
+        if (!peer || region->peer_mapped || !ipc_peer(p,visible_pid(p,ipc_owner(region->creator)))) { return UOS_ENOENT; }
         int64_t address=vm_attach(p,region,vm_page_kind(region->peer_rights));
         if (address>0) { region->peer_mapped=true; }
         return address;
@@ -5966,7 +6123,7 @@ static int64_t replace_image(struct process *p,uint64_t address,uint64_t path_ad
         while (count<sizeof(requested) && requested[count]) { ++count; }
         if (!count || count==sizeof(requested)) { return UOS_ERROR; }
         char canonical[RAMFS_PATH_MAX];bool directory;
-        enum fs_result access=vfs_resolve(p->cwd,requested,canonical,&directory);
+        enum fs_result access=vfs_resolve_in(process_root(p),p->cwd,requested,canonical,&directory,true);
         if (access!=FS_OK) { return numbered_error(access); }
         struct fs_metadata mode;
         if (directory || vfs_metadata(canonical,&mode)!=FS_OK || !(mode.mode&0100)) { return UOS_EACCES; }
@@ -5986,6 +6143,8 @@ static int64_t replace_image(struct process *p,uint64_t address,uint64_t path_ad
     }
     struct process *staged=&process_staging;
     zero(staged,sizeof(*staged));
+    staged->namespaces=p->namespaces;
+    staged->next_namespace_pid=p->next_namespace_pid;
     /* The kernel root is active. Old pages, handles and frame remain intact
      * until every ELF byte, allocation and new table has been prepared. */
     bool loaded=load_at(staged,path,p->cwd,&args,environment,p->owner);
@@ -6050,10 +6209,10 @@ static int64_t replace_image(struct process *p,uint64_t address,uint64_t path_ad
     mmu_publish_user_code();
     restore_user_registers(p->sp,p->thread_pointer);*f=p->context;return 0;
 }
-static int64_t fork_process(struct process *p,const struct exception_frame *f)
+static int64_t fork_process(struct process *p,const struct exception_frame *f,unsigned ns_flags,const char *root)
 {
     if (current>=SERVICE_SLOT_BASE || !(p->permissions&UOS_ALLOW_SPAWN)) { return UOS_EACCES; }
-    if (p->pipe_stage || p->heap.failed || thread_count(p)) { return UOS_EBUSY; }
+    if (p->pipe_stage || p->heap.failed || thread_count(p) || (ns_flags && user_vm_external(&p->vm))) { return UOS_EBUSY; }
     for (unsigned i=0;i<USER_VM_REGIONS;++i) {
         const struct vm_region *r=&regions[i];
         if (r->creator==p->owner || (r->peer==p->owner && r->peer_mapped)) { return UOS_EBUSY; }
@@ -6065,8 +6224,12 @@ static int64_t fork_process(struct process *p,const struct exception_frame *f)
     struct process *child=allocate_task(slot);
     if (!child) { return UOS_ENOMEM; }
     child->owner=(1ULL<<63)|++pid_sequence;
-    enum fs_result fs=kfile_clone_owner(p->owner,child->owner);
-    if (fs==FS_OK) { fs=kfile_clone_owner(numbered_owner(p->owner),numbered_owner(child->owner)); }
+    child->namespaces=p->namespaces;
+    enum fs_result fs=FS_OK;
+    if (!ns_flags) {
+        fs=kfile_clone_owner(p->owner,child->owner);
+        if (fs==FS_OK) { fs=kfile_clone_owner(numbered_owner(p->owner),numbered_owner(child->owner)); }
+    }
     int64_t error=fs==FS_OK ? UOS_ENOMEM : numbered_error(fs);
     if (fs!=FS_OK) { goto fail; }
     if (p->signals) {
@@ -6094,7 +6257,7 @@ static int64_t fork_process(struct process *p,const struct exception_frame *f)
         copy(p->maps,child->maps,child->map_count*sizeof(child->maps[0]));
     }
     /* Only the parent owns its pending events, ports and network objects. */
-    for (unsigned i=0;i<UOS_NUMBERED_FD_MAX;++i) {
+    for (unsigned i=0;!ns_flags && i<UOS_NUMBERED_FD_MAX;++i) {
         struct numbered_fd fd=p->numbered[i];
         if (fd.kind==FD_LOCAL) {
             if (!local_socket_retain(fd.token)) { goto fail; }
@@ -6106,12 +6269,25 @@ static int64_t fork_process(struct process *p,const struct exception_frame *f)
             child->numbered[i]=fd;
         }
     }
-    child->stdin_handle=p->stdin_handle;child->stdout_handle=p->stdout_handle;
     child->heap=p->heap;child->permissions=p->permissions;child->quantum_ticks=p->quantum_ticks;child->file_mask=p->file_mask;
     inherit_cpu_policy(child,p);
     child->uid=p->uid;child->gid=p->gid;
     child->args=p->args;child->environment=p->environment;
     copy(child->cwd,p->cwd,length(p->cwd)+1);copy(child->path,p->path,length(p->path)+1);
+    if (!ns_flags) {
+        child->stdin_handle=p->stdin_handle;child->stdout_handle=p->stdout_handle;
+    } else {
+        child->numbered[0].kind=FD_INPUT;child->numbered[1].kind=FD_OUTPUT;child->numbered[2].kind=FD_CONSOLE;
+        child->namespaces.ipc=child->owner;
+        if (ns_flags&UOS_CLONE_NEWNS) {
+            child->namespaces.mount=child->owner;
+            copy(child->namespaces.root,root,length(root)+1);copy(child->cwd,root,length(root)+1);
+        }
+        if (ns_flags&UOS_CLONE_NEWNET) {
+            child->namespaces.network=child->owner;
+            child->permissions&=~UOS_ALLOW_NETWORK;
+        }
+    }
     child->symbol_bias=p->symbol_bias;
     child->parent=current;child->wait_child=SERVICE_SLOT_BASE;child->vt=p->vt;child->tty_flags_xor=p->tty_flags_xor;
     child->deadline=p->deadline ? p->deadline : wait_until(30000);
@@ -6121,16 +6297,35 @@ static int64_t fork_process(struct process *p,const struct exception_frame *f)
     child->fp_used=p->fp_used;
     if (p->fp_used) { child->fp=p->fp; }
     user_vm_cow_parent(&p->vm,p->asid);
+    assign_namespace_pids(child,(ns_flags&UOS_CLONE_NEWPID)!=0);
     set_status(child,READY);
     if (slot>=total) { total=slot+1; }
     ++children_spawned;++forks;
     record_event(child,UOS_PROCESS_EVENT_START,0);
-    return (int64_t)process_pid(child);
+    return (int64_t)visible_pid(p,child);
 fail:
     if (!user_vm_destroy(&child->vm,false)) { child_cleanup_failed=true; }
     if (!release(child)) { child_cleanup_failed=true; }
     if (!free_task(slot)) { child_cleanup_failed=true; }
     return error;
+}
+static int64_t clone_namespaces(struct process *p,const struct exception_frame *f)
+{
+    const unsigned supported=UOS_CLONE_NEWPID|UOS_CLONE_NEWNS|UOS_CLONE_NEWNET;
+    uint64_t flags=f->x[4],bytes=f->x[1];
+    if (!flags || (flags&~(uint64_t)supported) || f->x[2] || f->x[3] || f->x[5]) { return UOS_ERROR; }
+    if ((flags&UOS_CLONE_NEWPID) && p->namespaces.depth==PID_NAMESPACE_DEPTH) { return UOS_ENOSPC; }
+    char root[RAMFS_PATH_MAX];
+    if (flags&UOS_CLONE_NEWNS) {
+        if (!bytes || bytes>=RAMFS_PATH_MAX) { return UOS_ERROR; }
+        if (!user_range(p,f->x[0],(size_t)bytes,false)) { return UOS_EFAULT; }
+        char requested[RAMFS_PATH_MAX];
+        user_copy(p,f->x[0],requested,(size_t)bytes,false);requested[bytes]=0;
+        if (length(requested)!=bytes) { return UOS_ERROR; }
+        enum fs_result result=namespace_root(p,requested,root);
+        if (result!=FS_OK) { return numbered_error(result); }
+    } else if (bytes || f->x[0]) { return UOS_ERROR; }
+    return fork_process(p,f,(unsigned)flags,root);
 }
 static int64_t streams_copy(struct process *p,uint64_t address,struct uos_stdio *io,char *output,bool append,unsigned permissions)
 {
@@ -6140,8 +6335,10 @@ static int64_t streams_copy(struct process *p,uint64_t address,struct uos_stdio 
     if (in==sizeof(io->input) || out==sizeof(io->output) || (append && !out)) { return UOS_ERROR; }
     if (out && !(permissions&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
     bool dir;
-    if (out && (io->output[out-1]=='/' || (!append && vfs_resolve(p->cwd,io->output,output,&dir)!=FS_NOT_FOUND) ||
-        vfs_prepare_write(p->cwd,io->output,output)!=FS_OK)) { return UOS_ERROR; }
+    const char *root=process_root(p);
+    if (out && (io->output[out-1]=='/' ||
+        (!append && vfs_resolve_in(root,p->cwd,io->output,output,&dir,true)!=FS_NOT_FOUND) ||
+        vfs_prepare_in(root,p->cwd,io->output,output)!=FS_OK)) { return UOS_ERROR; }
     return 0;
 }
 static bool inherit_stream(struct process *from,struct process *to,bool input)
@@ -6192,9 +6389,10 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
     unsigned flags=KFILE_WRITE|KFILE_CREATE|(append ? KFILE_APPEND : KFILE_EXCL);
     struct process *child=allocate_task(slot);
     if (!child) { return UOS_ENOMEM; }
+    child->namespaces=p->namespaces;
     int64_t result=load(child,args.bytes,p->cwd,&args,&p->environment);
     if (result ||
-        (io.input[0] && kfile_open(child->owner,p->cwd,io.input,KFILE_READ,&child->stdin_handle)!=FS_OK) ||
+        (io.input[0] && kfile_open_in(child->owner,process_root(p),p->cwd,io.input,KFILE_READ,&child->stdin_handle)!=FS_OK) ||
         (io.output[0] && kfile_open(child->owner,"/",output,flags,&child->stdout_handle)!=FS_OK) ||
         (inherit && (!inherit_stream(p,child,true) || !inherit_stream(p,child,false)))) {
         if (!release(child)) { child_cleanup_failed=true; }
@@ -6207,11 +6405,12 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
     child->terminal_idle=terminal_idle;
     child->quantum_ticks=p->quantum_ticks;child->permissions=(unsigned)permissions;child->file_mask=p->file_mask;
     inherit_cpu_policy(child,p);
+    assign_namespace_pids(child,false);
     set_status(child,READY);
     if (slot>=total) { total=slot+1; }++children_spawned;
     record_event(child,UOS_PROCESS_EVENT_START,0);
     mmu_publish_user_code();
-    return (int64_t)(child->owner&~(1ULL<<63))+1;
+    return (int64_t)visible_pid(p,child);
 }
 static int64_t pipeline_start(struct process *p,struct exception_frame *f)
 {
@@ -6250,12 +6449,13 @@ static int64_t pipeline_start(struct process *p,struct exception_frame *f)
     for (unsigned i=0;i<count;++i) {
         struct process *stage=allocate_task(slots[i]);
         if (!stage) { error=UOS_ENOMEM;goto fail; }
+        stage->namespaces=p->namespaces;
         ++prepared;
         int64_t result=load(stage,args[i].bytes,p->cwd,&args[i],&p->environment);
         if (result) { error=result;goto fail; }
     }
     struct process *first=task_at(slots[0]),*last=task_at(slots[count-1]);
-    if ((io.input[0] && kfile_open(first->owner,p->cwd,io.input,KFILE_READ,&first->stdin_handle)!=FS_OK) ||
+    if ((io.input[0] && kfile_open_in(first->owner,process_root(p),p->cwd,io.input,KFILE_READ,&first->stdin_handle)!=FS_OK) ||
         (io.output[0] && kfile_open(last->owner,"/",output,flags,&last->stdout_handle)!=FS_OK) ||
         (inherit && (!inherit_stream(p,first,true) || !inherit_stream(p,last,false)))) { goto fail; }
     uint64_t deadline=timer_ticks()+timer_frequency()*f->x[2];
@@ -6265,6 +6465,7 @@ static int64_t pipeline_start(struct process *p,struct exception_frame *f)
         stage->quantum_ticks=p->quantum_ticks;stage->permissions=p->permissions;stage->file_mask=p->file_mask;
         inherit_cpu_policy(stage,p);
         stage->uid=p->uid;stage->gid=p->gid;
+        assign_namespace_pids(stage,false);
         set_status(stage,READY);
         record_event(stage,UOS_PROCESS_EVENT_START,0);
         if (i+1<count) { byte_pipe_init(&channel.rings[i]); }
@@ -6316,6 +6517,8 @@ static int64_t thread_create(struct process *p,const struct exception_frame *f)
     }
     thread->thread_stack=base;thread->parent=p->slot;thread->vt=p->vt;
     thread->owner=(1ULL<<63)|++pid_sequence;
+    thread->namespaces=p->namespaces;
+    assign_namespace_pids(thread,false);
     thread->sp=base+THREAD_STACK_BYTES;thread->thread_pointer=f->x[2];
     thread->deadline=p->deadline;
     thread->quantum_ticks=p->quantum_ticks;
@@ -6327,7 +6530,7 @@ static int64_t thread_create(struct process *p,const struct exception_frame *f)
     set_status(thread,READY);
     ++children_spawned;
     record_event(thread,UOS_PROCESS_EVENT_START,0);
-    return (int64_t)process_pid(thread);
+    return (int64_t)visible_pid(p,thread);
 fail:
     if (!page_budget_resize(process_budget(thread),&thread->page_charge,0)) { child_cleanup_failed=true; }
     if (!free_task(slot)) { child_cleanup_failed=true; }
@@ -6337,7 +6540,7 @@ static int64_t thread_join(struct process *p,uint64_t tid)
 {
     for (unsigned i=0;i<total;++i) {
         struct process *thread=task_at(i);
-        if (!thread || !thread->thread_stack || thread->parent!=p->slot || process_pid(thread)!=tid) { continue; }
+        if (!thread || !thread->thread_stack || thread->parent!=p->slot || visible_pid(p,thread)!=tid) { continue; }
         if (!live(thread)) { return collect_child(thread); }
         p->wait_child=i;
         set_status(p,THREAD_JOIN);
@@ -6417,7 +6620,7 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
     }
     ++p->calls;
     struct process *space=address_space(p);
-    if (scalar_syscall(f,process_pid(space),process_pid(p),space->args.count,space->permissions,0)) { return true; }
+    if (scalar_syscall(f,visible_pid(space,space),visible_pid(space,p),space->args.count,space->permissions,0)) { return true; }
     save_user_registers(p);
     if ((f->esr>>26)==0x15 && !(f->esr&0xffff)) {
         if (p->thread_stack && !thread_syscall(f->x[8])) {
@@ -6443,7 +6646,11 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
             return p->status==READY || schedule(f,false);
         }
         if (f->x[8]==UOS_SYS_THREAD_CREATE || f->x[8]==UOS_SYS_THREAD_JOIN || f->x[8]==UOS_SYS_CLONE) {
-            f->x[0]=(uint64_t)(f->x[8]==UOS_SYS_THREAD_JOIN ? thread_join(p,f->x[0]) : thread_create(p,f));
+            if (f->x[8]==UOS_SYS_CLONE && f->x[4]!=(UOS_CLONE_VM|UOS_CLONE_FILES|UOS_CLONE_THREAD)) {
+                f->x[0]=(uint64_t)clone_namespaces(p,f);
+            } else {
+                f->x[0]=(uint64_t)(f->x[8]==UOS_SYS_THREAD_JOIN ? thread_join(p,f->x[0]) : thread_create(p,f));
+            }
             return p->status==READY || schedule(f,false);
         }
         if (f->x[8]==UOS_SYS_SCHED_CONTROL && p->thread_stack) {
@@ -6457,7 +6664,7 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
             if (result) { f->x[0]=(uint64_t)result; }return true;
         }
         if (f->x[8]==UOS_SYS_FORK) {
-            int64_t result=fork_process(p,f);
+            int64_t result=fork_process(p,f,0,NULL);
             if (result<0) { ++fork_failures; }
             f->x[0]=(uint64_t)result;
             return true;
@@ -6678,9 +6885,11 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
 static bool dispatch_exception(struct exception_frame *f,unsigned events,bool irq_ok)
 {
     const struct process *space=address_space(task_at(current));
+    proc_view_owner=space->owner;
     fs_identity(space->uid,space->gid);
     bool handled=dispatch_user_exception(f,events,irq_ok);
     fs_identity(0,0);
+    proc_view_owner=0;
     return handled;
 }
 bool process_exception(struct exception_frame *f,unsigned events,bool irq_ok)
@@ -7045,9 +7254,10 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
             slices[count]=(struct smp_user_slice){.frame=&frames[count],.ttbr0=ttbr0,.stack=p->sp,
                 .thread_pointer=p->thread_pointer,.quantum=p->edf.period ? p->edf.remaining : (hz*effective_quantum(p)+99)/100,
                 .deadline=deadline,.precise=p->edf.period!=0,
-                .pid=process_pid(p),.caller_pid=process_pid(space),.counter_hz=hz,
+                .pid=process_pid(p),.caller_pid=visible_pid(space,space),.tid=visible_pid(space,p),.counter_hz=hz,
                 .argc=space->args.count,.permissions=space->permissions,
-                .fp=&p->fp,.fp_used=p->fp_used,.args=&p->args,.cwd=p->cwd,.environment=&p->environment,
+                .fp=&p->fp,.fp_used=p->fp_used,.args=&p->args,.cwd=visible_cwd(space),.environment=&p->environment,
+                .isolated=space->namespaces.ipc!=0,
                 .memory=&memory[count],.pressure=&pressure[count],.process=p->thread_stack ? NULL : p};
             slots[count++]=slot;
         }

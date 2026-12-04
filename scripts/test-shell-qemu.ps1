@@ -5,7 +5,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$TerminalShell,[switch]$SerialIrq,
       [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
-      [switch]$FilesystemNamespaces,[switch]$ExtentLinks,
+      [switch]$FilesystemNamespaces,[switch]$ExtentLinks,[switch]$Containers,
       [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets,[switch]$PageMagazines,[switch]$KernelHeapVM,[switch]$GeneralMappings,[switch]$OomRecovery,[switch]$WordWaits,[switch]$Threads,[switch]$DynamicTasks,[switch]$FutexMutex,[switch]$LocalSockets,[switch]$UnifiedPoll,[switch]$LargeElf,[switch]$PieElf,[switch]$DynamicElf,[switch]$LibcRuntime,[switch]$PosixRuntime)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
@@ -2147,6 +2147,33 @@ if ($WorkerKernel) {
             throw "$name IRQ affinity, worker syscall or resource results differ"
         }
     } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
+    return
+}
+if ($Containers) {
+    foreach ($profile in @(
+        @{Name='container-nc';Cpu='cortex-a53';Virt='off';Cache='nc';Cpus=1},
+        @{Name='container-smp';Cpu='cortex-a76';Virt='on';Cache='wb-user';Cpus=4}
+    )) {
+        $disk=Join-Path $out ("$($profile.Name)-"+[guid]::NewGuid().ToString('N')+'.img')
+        Copy-Item -LiteralPath $source -Destination $disk
+        try {
+            $actions=@('exit')
+            $expected=@('PASS: namespace PIDs, rooted paths, private sockets, pivot, exec and cleanup.',
+                        'Hello from an OurOS EL0 application.','Open files: 0/16')
+            if ($profile.Cpus -gt 1) {
+                $actions+=@(@{Text='smpstart';Delay=1100},'smpirq on')
+                $expected+=@('Secondary CPUs online=3','Multicore EL0 workers=3 peak=','Secondary CPU stacks released.')
+            }
+            $actions+=@('appshell',@{Text='run /boot/NSCHK.ELF';Delay=4300},
+                        @{Text='run /boot/CONTAIN.ELF /boot /HELLO.ELF';Delay=2200},'exit','fileinfo')
+            if ($profile.Cpus -gt 1) { $actions+=@('smpirq off','smpstop') }
+            $actions+=@('pwd','halt')
+            Session $disk $profile.Name $profile.Cpu $profile.Virt $actions $expected 2 "ouros.startup=shell ouros.cache=$($profile.Cache)" $false $false $false $profile.Cpus
+            $log=Get-Content -Raw -LiteralPath (Join-Path $out "$($profile.Name).log")
+            if ([regex]::Matches($log,'(?m)^child exit=0\s*$').Count -ne 2 -or
+                (Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw "$($profile.Name) results or disk readback differ" }
+        } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
+    }
     return
 }
 if ($Fork) {
