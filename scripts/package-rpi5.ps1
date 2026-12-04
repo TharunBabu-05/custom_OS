@@ -3,6 +3,7 @@
 param([ValidateSet('debug','header')][string]$Console = 'debug',[switch]$KeepBuildFiles)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/rpi5-profile.ps1"
+. "$PSScriptRoot/reproducible.ps1"
 $piProfile=Get-Rpi5Profile $Console
 $assets=Get-Content -Raw (Join-Path $ProjectRoot 'boot/rpi5/assets.json') | ConvertFrom-Json
 $cache=Join-Path $ProjectRoot '.dist/rpi5-firmware'
@@ -32,7 +33,7 @@ Copy-Item -LiteralPath (Join-Path $ProjectRoot $piProfile.Config) -Destination (
 Copy-Item -LiteralPath (Join-Path $ProjectRoot $piProfile.Readme) -Destination (Join-Path $stage 'README.txt')
 Copy-Item -LiteralPath (Join-Path $ProjectRoot 'LICENSE') -Destination (Join-Path $stage 'OUROSLIC.TXT')
 foreach ($asset in $assets.files) { Copy-Item -LiteralPath (Join-Path $cache $asset.name) -Destination $stage }
-$records=@(Get-ChildItem -LiteralPath $stage -File | Sort-Object Name | ForEach-Object {
+$records=@(Get-OurOSOrderedFiles $stage | ForEach-Object {
     [ordered]@{name=$_.Name; bytes=$_.Length; sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}
 })
 $manifest=[ordered]@{
@@ -48,7 +49,7 @@ $records | ForEach-Object { "$($_.sha256.ToLowerInvariant())  $($_.name)" } |
     Set-Content -Encoding ASCII (Join-Path $stage 'SHA256SUMS')
 & "$PSScriptRoot/verify-rpi5-package.ps1" -Directory $stage
 $zip=Join-Path $out 'ouros-rpi5-boot-files.zip'
-Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
+Write-OurOSZip $zip @(Get-OurOSOrderedFiles $stage)
 # Verify the actual archive after extracting it into a new project-local directory.
 $roundtrip=Join-Path $out ('archive-check-'+[guid]::NewGuid().ToString('N'))
 Expand-Archive -LiteralPath $zip -DestinationPath $roundtrip

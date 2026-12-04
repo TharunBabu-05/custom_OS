@@ -9,6 +9,7 @@
 #include "mmu.h"
 #include "process.h"
 #include "smp.h"
+#include "flight.h"
 #include "smp_lock.h"
 #include "smp_memory.h"
 
@@ -144,6 +145,7 @@ static bool worker_irq_take(const struct smp_worker *w,uint32_t *token,bool *exp
     *peripheral=false;
     if (!gic_worker_ack(ipi_controller,token)) { return false; }
     unsigned id=*token&1023u;
+    if (id<1020 && flight_active()) { flight_record(FLIGHT_IRQ,timer_ticks(),id,0,0); }
     struct worker_spi *spi=&worker_spis[w-smp_workers];
     if (id>=32 && id==acquire(&spi->intid)) {
         *peripheral=true;
@@ -264,6 +266,7 @@ static void execute_user(struct smp_worker *w,uint64_t request)
     publish(&user_jobs[slot].request,request);
     mmu_switch_context(slice->ttbr0);
     uint64_t begin=timer_ticks();
+    if (flight_active()) { flight_record(FLIGHT_SWITCH,begin,0,slice->pid,0); }
     if (acquire(&w->timer_local)) {
         timer_local_deadline(smp_slice_deadline(slice,begin));
         timer_local_control(1);

@@ -4,6 +4,7 @@ param([string]$OutputDirectory,[string]$Only,[ValidateSet('Gcc','Clang')][string
       [string]$ClangDirectory,[switch]$Symbols)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/compact-symbols.ps1"
+. "$PSScriptRoot/reproducible.ps1"
 Push-Location $ProjectRoot
 try {
     $out=if ($OutputDirectory) { $OutputDirectory } elseif ($Compiler -eq 'Clang') { 'build/clang/apps' } else { 'build/apps' }
@@ -13,7 +14,7 @@ try {
         '-fno-unwind-tables','-fno-asynchronous-unwind-tables','-mgeneral-regs-only',
         '-mstrict-align','-mno-outline-atomics','-mabi=lp64','-mlittle-endian',
         '-fno-tree-loop-distribute-patterns','-ffunction-sections','-fdata-sections',
-        '-mcpu=cortex-a53','-Iinclude','-Iuser/runtime','-Iuser/runtime/posix','-fno-omit-frame-pointer','-fno-optimize-sibling-calls')
+        '-mcpu=cortex-a53','-Iinclude','-Iuser/runtime','-Iuser/runtime/posix','-fno-omit-frame-pointer','-fno-optimize-sibling-calls') + @(Get-OurOSBuildFlags $ProjectRoot)
     function Write-AppSymbols([string]$Name) {
         if (!$Symbols) { return }
         Write-CompactSymbols "$out/$Name.ELF" "$out/$Name.SYM"
@@ -66,7 +67,7 @@ try {
     $archive="$out/libuos.a"
     $temporaryArchive="$out/libuos-$([guid]::NewGuid().ToString('N')).a"
     try {
-        Invoke-Tool ar (@('rcs',$temporaryArchive)+@($runtimeObjects | ForEach-Object { "$out/$_.o" }))
+        Invoke-Tool ar (@('rcsD',$temporaryArchive)+@($runtimeObjects | ForEach-Object { "$out/$_.o" }))
         Move-Item -LiteralPath $temporaryArchive -Destination $archive -Force
     } finally {
         if (Test-Path -LiteralPath $temporaryArchive) { Remove-Item -LiteralPath $temporaryArchive }
@@ -96,17 +97,18 @@ try {
         Invoke-Tool gcc ($flags+@('-c','user/runtime/posix.c','-o',"$out/posix.o"))
         Invoke-Tool gcc ($flags+@('-c','user/runtime/posix_main.c','-o',"$out/posix_main.o"))
         Invoke-Tool gcc @('-mcpu=cortex-a53','-c','user/runtime/sigreturn.S','-o',"$out/sigreturn.o")
-        Invoke-Tool ar @('rcs',"$out/libposix.a","$out/posix.o","$out/posix_main.o","$out/sigreturn.o")
+        Invoke-Tool ar @('rcsD',"$out/libposix.a","$out/posix.o","$out/posix_main.o","$out/sigreturn.o")
     }
     $imageLimit=16777216
     $built=0
     $fpApps=@('fpchk','forkchk','libcchk','thrchk')
     # Segmented RX/RO/RW applications with writable globals.
-    $segmentedApps=@('elfchk','forkchk','libcchk','thrchk','uasm','ucc','umake','diff','patch','ukv','pkgbuild')
-    foreach ($app in @('hello','counter','fault','badptr','files','leak','spin','busy','kern','text','xstack','echo','pwd','cat','ls','sleep','sleeper','dozer','toolchk','shell','ttychk','ttydeny','mutate','copychk','spawnchk','childchk','orphan','capchk','ttypar','iochk','ioraw','stream','hash','pipechk','datacap','datagen','mvchk','dirchk','replchk','exec','execchk','env','envchk','envrace','profchk','memchk','memdemo','heapchk','heapdemo','ps','v4chk','bigapp','df','udpchk','tcpchk','utccheck','certchk','tlschk','tlsecho','pkgget','grep','wc','head','find','du','cmp','hexdump','wavinfo','wavtone','wavedit','tail','cut','sort','uniq','tr','tar','fdchk','fddup','fdnum','corechk','pkg32','treechk','schedchk','mapcat','vmchk','mmapchk','oomchk','wordchk','thrchk','localchk','largechk','piechk','dynchk','posixchk','pagechk','ports','ipcecho','chanchk','eventchk','limchk','sysstat','procevt','tmrchk','netstat','elfchk','stackchk','fpchk','forkchk','libcchk','tcpsrv','tty','more','edit','compress','fschk','top','login','httpget','forth','svcfuzz','rtchk','fw','doh','webstat','ssh','imgview','audiod','ptychk','contain','nschk','govchk','uasm','ucc','umake','diff','patch','ukv','pkgbuild')) {
+    $segmentedApps=@('elfchk','forkchk','libcchk','thrchk','uasm','ucc','umake','diff','patch','ukv','pkgbuild','perf')
+    foreach ($app in @('hello','counter','fault','badptr','files','leak','spin','busy','kern','text','xstack','echo','pwd','cat','ls','sleep','sleeper','dozer','toolchk','shell','ttychk','ttydeny','mutate','copychk','spawnchk','childchk','orphan','capchk','ttypar','iochk','ioraw','stream','hash','pipechk','datacap','datagen','mvchk','dirchk','replchk','exec','execchk','env','envchk','envrace','profchk','memchk','memdemo','heapchk','heapdemo','ps','v4chk','bigapp','df','udpchk','tcpchk','utccheck','certchk','tlschk','tlsecho','pkgget','grep','wc','head','find','du','cmp','hexdump','wavinfo','wavtone','wavedit','tail','cut','sort','uniq','tr','tar','fdchk','fddup','fdnum','corechk','pkg32','treechk','schedchk','mapcat','vmchk','mmapchk','oomchk','wordchk','thrchk','localchk','largechk','piechk','dynchk','posixchk','pagechk','ports','ipcecho','chanchk','eventchk','limchk','sysstat','procevt','tmrchk','netstat','elfchk','stackchk','fpchk','forkchk','libcchk','tcpsrv','tty','more','edit','compress','fschk','top','login','httpget','forth','svcfuzz','rtchk','fw','doh','webstat','ssh','imgview','audiod','ptychk','contain','nschk','govchk','uasm','ucc','umake','diff','patch','ukv','pkgbuild','perf')) {
         if ($Only -and $app -ne $Only) { continue }
         $name=$app.ToUpperInvariant()
         $appFlags=if ($app -eq 'shell') { $flags+@('-Oz','-fomit-frame-pointer','-flto') } else { $flags }
+        if ($Compiler -eq 'Gcc') { $appFlags+=@("-frandom-seed=user/applications/$app.c") }
         # FP/SIMD applications: the kernel saves V0-V31, FPSR and FPCR per process.
         if ($app -in $fpApps) { $appFlags=@($appFlags | Where-Object { $_ -ne '-mgeneral-regs-only' }) }
         if ($app -eq 'dynchk') {
@@ -160,7 +162,7 @@ try {
         for ($attempt=0; $attempt -lt 3; ++$attempt) {
             $define="--defsym=__app_base=$base"
             if ($app -eq 'shell') {
-                Invoke-Tool gcc (@('-flto','-Oz','-fomit-frame-pointer','-nostdlib','-fno-pie','-Wl,--build-id=none','-Wl,--no-undefined','-Wl,--gc-sections',
+                Invoke-Tool gcc (@('-flto','-frandom-seed=user/applications/shell.c','-Oz','-fomit-frame-pointer','-nostdlib','-fno-pie','-Wl,--build-id=none','-Wl,--no-undefined','-Wl,--gc-sections',
                     '-Wl,-z,max-page-size=4096',"-Wl,$define",'-T',$linker,
                     "-Wl,-Map=$out/$name.map",'-o',"$out/$name.ELF","$out/start.o","$out/$app.o")+$extra+@($archive))
             } else {

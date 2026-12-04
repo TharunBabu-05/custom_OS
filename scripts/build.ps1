@@ -5,6 +5,7 @@ param([ValidateSet('check','virt','rpi5','handoff-test')][string]$Target = 'chec
       [switch]$DebugMemory)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/compact-symbols.ps1"
+. "$PSScriptRoot/reproducible.ps1"
 # Incremental compilation: an object is current when its recorded command
 # line matches and it is newer than its source and every header that GCC
 # listed in the dependency file. Any doubt recompiles. -Rebuild forces all.
@@ -36,7 +37,7 @@ try {
         '-ffreestanding','-fno-builtin','-fno-stack-protector','-fno-pic','-fno-pie',
         '-fno-unwind-tables','-fno-asynchronous-unwind-tables','-mgeneral-regs-only',
         '-mstrict-align','-mno-outline-atomics','-mabi=lp64','-mlittle-endian',
-        '-fno-tree-loop-distribute-patterns','-Iinclude')
+        '-fno-tree-loop-distribute-patterns','-Iinclude') + @(Get-OurOSBuildFlags $ProjectRoot)
     function Verify-Elf([string]$Directory, [string]$Stem) {
         $elf = "$Directory/$Stem.elf"
         $headers = Invoke-Tool readelf @('-h','-l','-d',$elf)
@@ -109,7 +110,7 @@ try {
             'drivers/usb/xhci_enumerate.c','drivers/usb/usb_descriptors.c','drivers/storage/usb_bot.c',
             'drivers/storage/brcm_firmware.c','drivers/storage/brcm_start.c','drivers/storage/brcm_control.c','drivers/storage/brcm_prepare.c','drivers/storage/brcm_scan.c','drivers/storage/brcm_auth.c','drivers/storage/brcm_auth_probe.c','drivers/storage/brcm_join_probe.c','drivers/storage/brcm_sae_probe.c','drivers/storage/brcm_assoc.c','drivers/storage/brcm_keys.c','drivers/storage/wifi_target.c','lib/sha256.c','lib/crypto.c','lib/trust_time.c','lib/aes.c','lib/aes_selftest.c','lib/wpa_rsn.c','lib/wpa_keys.c','lib/wpa_probe.c','lib/wpa_group_rekey.c','network/dhcp.c','network/netprobe.c','network/udp.c','network/tcp.c','network/local_socket.c','network/firewall.c','network/dns.c','network/dns_selftest.c','network/session.c','network/netprobe_selftest.c','network/dhcp_selftest.c','lib/wpa_retry_selftest.c','lib/wpa_kde.c','lib/wpa_kde_selftest.c','lib/wpa_keys_selftest.c','lib/p256.c','lib/p256_selftest.c','lib/sae_h2e.c','lib/sae_hunt.c','lib/sae_h2e_selftest.c','lib/sae_session.c','lib/sae_session_selftest.c','drivers/random/rng200.c','drivers/random/pi5_rng200.c','kernel/core/wifi_files.c')
         $sources+=@('kernel/core/package.c','lib/ecdsa.c','network/sntp.c','network/ip_route.c','kernel/core/sntp_command.c','kernel/core/crash.c',
-            'kernel/core/accounts.c','lib/password.c')
+            'kernel/core/accounts.c','lib/password.c','kernel/core/flight.c','lib/probe_vm.c')
         $sources+=@('arch/aarch64/mmu/heap_vm.c','kernel/process/user_vm.c','kernel/memory/page_swap.c',
             'drivers/storage/storage_crypt.c')
         if ($DebugMemory) { $sources+='kernel/memory/hardening.c' }
@@ -169,6 +170,7 @@ try {
                 $optimize=@($optimize)+@('-fno-tree-switch-conversion')
             }
             if ($source -eq 'lib/memory.c') { $optimize=@('-DOUROS_MEMORY_PAIRS','-fno-tree-loop-optimize') }
+            if ($source -eq 'network/firewall.c') { $optimize=@($optimize)+@('-DOUROS_KERNEL_TRACE') }
             if ($Target -ne 'rpi5' -and $source -eq 'drivers/random/pi5_rng200.c') {
                 $optimize=@($optimize)+@('-DOUROS_VIRTIO_RNG')
             }
@@ -187,7 +189,8 @@ try {
             $sourceCpu=if ($source -in @('arch/aarch64/boot/cpu_commands.c','arch/aarch64/boot/smp.c',
                 'arch/aarch64/mmu/runtime.c','kernel/scheduler/smp_lock.c','kernel/memory/heap.c',
                 'kernel/memory/pages.c','kernel/memory/smp_memory.c','drivers/uart/pl011.c')) { 'cortex-a53' } else { $cpu }
-            $arguments=$common + $optimize + @("-mcpu=$sourceCpu",'-c',$source,'-o',$object)
+            $seed=if ($Compiler -eq 'Gcc') { @("-frandom-seed=$source") } else { @() }
+            $arguments=$common + $optimize + $seed + @("-mcpu=$sourceCpu",'-c',$source,'-o',$object)
             if ($Rebuild -or !(Test-ObjectCurrent $object ($arguments -join ' '))) {
                 Invoke-Tool gcc ($arguments + @('-MMD','-MF',"$object.d"))
                 Set-Content -Encoding ASCII -NoNewline -LiteralPath "$object.cmd" -Value ($arguments -join ' ')

@@ -1,4 +1,5 @@
 #include "irq.h"
+#include "flight.h"
 #include "gic.h"
 #include "irq_probe.h"
 #include "irq_work.h"
@@ -266,6 +267,7 @@ bool irq_dispatch(unsigned *timer_events)
     for (unsigned n=0;n<16;++n) {
         uint32_t raw;if (gic_ack(&controller,&raw)!=GIC_OK) { break; }unsigned id=raw&1023;
         if (id>=1020) { ++spurious;return !failed; }
+        if (flight_active()) { flight_record(FLIGHT_IRQ,timer_ticks(),id,0,0); }
         bool good=false;
         if (id==controller.description.timer_irq && running) {
             good=timer_interrupt(timer_events);

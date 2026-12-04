@@ -1,6 +1,7 @@
 /* The boot CPU owns process and driver state. Optional SMP batches run
  * lower-EL slices on workers and broker their exceptions on the boot CPU. */
 #include "process.h"
+#include "flight.h"
 #include "firewall.h"
 #include "process_events.h"
 #include "user_timers.h"
@@ -4015,7 +4016,10 @@ static unsigned next_ready(unsigned first,unsigned base,unsigned count)
 }
 static void dispatch(unsigned next,bool timer)
 {
-    if (next!=current) { ++switches;if (timer) { ++preemptions; } }
+    if (next!=current) {
+        if (flight_active()) { flight_record(FLIGHT_SWITCH,timer_ticks(),process_pid(task_at(current)),process_pid(task_at(next)),0); }
+        ++switches;if (timer) { ++preemptions; }
+    }
     current=next;
     struct process *p=task_at(next);
     if (!runnable.online) { p->last_cpu=0; }
@@ -7371,6 +7375,7 @@ static void run_boot_slice(void *context)
     boot_slice=slice;
     mmu_switch_context(slice->ttbr0);
     slice->begin=timer_ticks();
+    if (flight_active()) { flight_record(FLIGHT_SWITCH,slice->begin,0,slice->pid,0); }
     irq_process_deadline(slice->precise ? smp_slice_deadline(slice,slice->begin) : slice->deadline);
     process_slice_fp_enter(slice);
     process_arch_enter(slice->frame,slice->stack,slice->thread_pointer);

@@ -7,6 +7,7 @@
 #include "rp1_probe.h"
 #include "rp1_dma_test.h"
 #include "cpu.h"
+#include "flight.h"
 #include "arm_platform.h"
 #include "memory.h"
 #include "page_swap.h"
@@ -216,7 +217,7 @@ static void command(const char *line)
                                            "TCP congestion control for new sockets=NewReno\n");
         return;
     }
-    if (crash_command(line)) { return; }
+    if (crash_command(line) || flight_command(line)) { return; }
     if (equal(line,"resinfo")) { resource_report(); return; }
     if (equal(line,"pcieinfo") || equal(line,"pcieinfo rp1")) {
         pi5_pcie_command((const void *)firmware_dtb,line[8] ? PI5_PCIE_RP1 : PI5_PCIE_EXTERNAL,false);
@@ -326,6 +327,7 @@ static void command(const char *line)
         console_write("excinfo exctest irqinit irqinfo irqtest timerstart timerinfo timertest timerstop\n");
         console_write("smpirqtest e|l 0xAFFINITY (secondary edge or level SPI probe)\n");
         console_write("taskinfo schedtest (three cooperative kernel tasks; requires MMU and timer IRQs)\n");
+        console_write("trace start|stop|dump  probe syscall|rx [default|load /PATH|off]\n");
         console_write("appinfo elfshare forkinfo apptest apprun [-n COUNT] <ELF> [more paths] (EL0; requires MMU/timer)\n");
         console_write("proclimits [FOREGROUND SERVICES] (show or set EL0 slot limits)\n");
         console_write("procbudget [FOREGROUND_PAGES SERVICE_PAGES] (show or set EL0 page budgets)\n");

@@ -7,6 +7,7 @@ param([ValidateSet('debug','header')][string]$Console = 'debug',[ValidateSet(1,2
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/rpi5-profile.ps1"
 . "$PSScriptRoot/disk-image-backups.ps1"
+. "$PSScriptRoot/reproducible.ps1"
 $extentVolume=$DataVersion -eq 6
 $bootLabel=if ($extentVolume -and $SpareRecoveryTest) { 'OUROSV6CUT' } else { 'OUROSBOOT' }
 if ($SpareRecoveryTest -and $DataVersion -notin 5,6) { throw 'SpareRecoveryTest requires v5 or v6' }
@@ -158,7 +159,10 @@ The upstream DTB retains its original notices and corresponding-source terms.
 See PROVENANCE.md in the source repository for details.
 "@
 [IO.File]::WriteAllText((Join-Path $files 'SOURCE.TXT'),$source,[Text.Encoding]::ASCII)
-$entries=@(Get-ChildItem -LiteralPath $files -File | Sort-Object Name)
+$entries=@(Get-OurOSOrderedFiles $files)
+$stamp=Get-OurOSDosTime
+$fatDate=(($stamp.Year-1980) -shl 9) -bor ($stamp.Month -shl 5) -bor $stamp.Day
+$fatTime=($stamp.Hour -shl 11) -bor ($stamp.Minute -shl 5) -bor ($stamp.Second -shr 1)
 # One volume label and one explicit end marker in addition to each file.
 $rootClusters=[int][Math]::Ceiling(($entries.Count+2)/16.0)
 if ($rootClusters -lt 1 -or $rootClusters -gt 32) { throw 'Root directory capacity exceeded' }
@@ -242,9 +246,9 @@ try {
         $offset=$slot*32; $parts=$entry.Name.Split('.')
         PutText $directory $offset ($parts[0].PadRight(8)+$parts[1].PadRight(3))
         $directory[$offset+11]=0x20
-        # Deterministic FAT date: 2026-11-08, 00:00. No host-time dependency.
-        Put16 $directory ($offset+16) 23912; Put16 $directory ($offset+18) 23912
-        Put16 $directory ($offset+24) 23912
+        Put16 $directory ($offset+14) $fatTime; Put16 $directory ($offset+16) $fatDate
+        Put16 $directory ($offset+18) $fatDate
+        Put16 $directory ($offset+22) $fatTime; Put16 $directory ($offset+24) $fatDate
         Put16 $directory ($offset+20) ([uint16]($nextCluster -shr 16))
         Put16 $directory ($offset+26) ([uint16]($nextCluster -band 65535))
         Put32 $directory ($offset+28) $contents.Length
@@ -306,7 +310,7 @@ if ($BuildOnly) { Write-Output "IMAGE: $temporary";return }
 if ($Console -eq 'header') {
     $update=Join-Path $work 'OurOS-startup-boot-update.zip'
     $bootFiles=@((Join-Path $files 'OUROS.IMG'),(Join-Path $files 'CMDLINE.TXT'))
-    Compress-Archive -LiteralPath $bootFiles -DestinationPath $update
+    Write-OurOSZip $update @($bootFiles | ForEach-Object { Get-Item -LiteralPath $_ })
     $roundtrip=Join-Path $work 'update-check'
     Expand-Archive -LiteralPath $update -DestinationPath $roundtrip
     if (@(Get-ChildItem -LiteralPath $roundtrip).Count -ne 2) { throw 'Unexpected startup update contents' }

@@ -5,6 +5,8 @@
 #include "process.h"
 #include "smp.h"
 #include "task.h"
+#include "flight.h"
+#include "cpu.h"
 #ifndef OUROS_PI5
 #include "debug_rsp.h"
 #endif
@@ -21,7 +23,7 @@ const char *exception_class(uint64_t esr)
     case 0x22:return "PC alignment";case 0x26:return "SP alignment";case 0x3c:return "AArch64 BRK";default:return "unhandled exception class";
     }
 }
-void exception_dispatch(struct exception_frame *f)
+static void dispatch(struct exception_frame *f)
 {
     struct smp_worker *worker=smp_current_worker();
     if (worker) { smp_worker_exception(worker,f);return; }
@@ -54,6 +56,22 @@ void exception_dispatch(struct exception_frame *f)
         if (resume) { f->elr=resume;dispatching=false;return; }
     }
     irq_fatal_stop();exception_frame_fatal(f);
+}
+void exception_dispatch(struct exception_frame *f)
+{
+    if (f && f->vector==8 && ((f->esr>>26)&63)==0x15 && (flight_active() || flight_hook_active(PROBE_SYSCALL))) {
+        uint64_t begin=timer_ticks(),call=f->x[8];
+        dispatch(f);
+        flight_syscall(call,begin);
+        return;
+    }
+    if (f && (f->vector==4 || f->vector==8) && flight_active()) {
+        unsigned ec=(f->esr>>26)&63;
+        if (ec==0x24 || ec==0x25 || ec==0x20 || ec==0x21) {
+            flight_record(FLIGHT_FAULT,timer_ticks(),f->esr,f->far,0);
+        }
+    }
+    dispatch(f);
 }
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
 bool exception_command(const char *line)

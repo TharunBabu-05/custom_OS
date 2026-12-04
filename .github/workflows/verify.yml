@@ -84,6 +84,49 @@ jobs:
           python scripts/test-qemu-scheduler.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+  traces-performance-reproducibility:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Bootstrap target tools
+        run: |
+          Set-ExecutionPolicy -Scope Process Bypass -Force
+          & scripts/setup-windows.ps1
+      - name: Verify independent build hashes
+        run: |
+          Set-ExecutionPolicy -Scope Process Bypass -Force
+          & scripts/test-reproducible.ps1
+      - name: Capture traces and benchmark a scratch v6 image
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-ExecutionPolicy -Scope Process Bypass -Force
+          & scripts/build.ps1 -Target handoff-test -KeepBuildFiles
+          python scripts/test-flight-qemu.py --fixtures build/handoff-test/flight-fixtures
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $fixtures = @(Get-ChildItem build/handoff-test/flight-fixtures -File | ForEach-Object FullName)
+          $build = @(& scripts/image-rpi5.ps1 -Console header -DataVersion 6 -BuildOnly -KeepBuildFiles -TestBootFile $fixtures)
+          $line = $build | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1
+          if (!$line) { throw 'Missing verified benchmark image' }
+          $image = $line.Substring(7)
+          python scripts/test-flight-qemu.py --image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/perf-bench.py $image --repeat 2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verification-${{ github.sha }}
+          path: |
+            build/reproducible-sha256.txt
+            build/handoff-test/flight-trace*.json
+            build/handoff-test/perf-bench.json
+          if-no-files-found: error
+
   clang-sanitizers:
     runs-on: windows-latest
     timeout-minutes: 30

@@ -10,9 +10,19 @@
 #include "vfs.h"
 #include "smp.h"
 #include "hardening.h"
+#include "flight.h"
 _Alignas(4096) unsigned char task_stacks[TASK_LIMIT][TASK_STACK_STRIDE];
 static struct task_queue queue={.current=-1};
 static struct task_context contexts[TASK_LIMIT],monitor;
+static inline void switch_context(struct task_context *from,struct task_context *to)
+{
+    if (flight_active()) {
+        uint64_t previous=from==&monitor ? 0 : (uint64_t)(from-contexts)+1;
+        uint64_t next=to==&monitor ? 0 : (uint64_t)(to-contexts)+1;
+        flight_record(FLIGHT_KERNEL_SWITCH,timer_ticks(),previous,next,0);
+    }
+    task_context_switch(from,to);
+}
 #ifdef OUROS_DEBUG_MEMORY
 void task_seed_guard(struct task_context *context)
 {
@@ -62,7 +72,7 @@ void task_timer_preempt(void)
     if (compute_running) {
         if (smp_current_worker() || !stack_ok(0,false)) { broken(); }
         ++compute_preemptions;
-        task_context_switch(&contexts[0],&monitor);
+        switch_context(&contexts[0],&monitor);
         return;
     }
     if (!active || !preempting || queue.current<0 || smp_current_worker()) { return; }
@@ -79,7 +89,7 @@ void task_timer_preempt(void)
     ++task_preemptions;
     /* The IRQ frame stays on this task's stack. Return through the vector
      * epilogue only when the monitor dispatches this same task again. */
-    task_context_switch(&contexts[id],&monitor);
+    switch_context(&contexts[id],&monitor);
     if (queue.current!=(int)id) { broken(); }
 }
 
@@ -89,7 +99,7 @@ static void compute_entry(void)
     compute_run(compute_argument);
     (void)irq_save();
     compute_run=NULL;compute_argument=NULL;
-    task_context_switch(&contexts[0],&monitor);
+    switch_context(&contexts[0],&monitor);
     broken();
 }
 
@@ -107,7 +117,7 @@ bool task_compute_step(void (*run)(void *),void *argument,uint64_t flags)
         compute_flags=flags;compute_run=run;compute_argument=argument;
     } else if (compute_run!=run || compute_argument!=argument) { broken(); }
     compute_running=true;
-    task_context_switch(&monitor,&contexts[0]);
+    switch_context(&monitor,&contexts[0]);
     compute_running=false;
     if (!stack_ok(0,true)) { broken(); }
     return !compute_run;
@@ -139,7 +149,7 @@ static bool suspend(enum task_result r,int id,uint64_t flags)
 {
     if (r!=TASK_OK) { irq_restore(flags);return false; }
     if (!stack_ok((unsigned)id,false)) { broken(); }
-    task_context_switch(&contexts[id],&monitor);
+    switch_context(&contexts[id],&monitor);
     /* Resumed on the same task's stack; flags is part of that stack frame. */
     if (queue.current!=id || queue.tasks[id].status!=TASK_RUNNING) { broken(); }
     irq_restore(flags);return true;
@@ -232,7 +242,7 @@ void task_exit(int code)
     }
     auto_closed+=kfile_close_owner(owner_for((unsigned)id));
     if (task_exit_policy(&queue,code)!=TASK_OK) { broken(); }
-    task_context_switch(&contexts[id],&monitor);broken();
+    switch_context(&contexts[id],&monitor);broken();
 }
 static void worker(unsigned id)
 {
@@ -390,7 +400,7 @@ static void run_test(bool files,bool preempt)
         int id=task_pick(&queue,now);
         if (id<0) { bool done=task_queue_done(&queue);irq_restore(flags);if (done) { break; }continue; }
         if (!stack_ok((unsigned)id,true)) { broken(); }
-        task_context_switch(&monitor,&contexts[id]);
+        switch_context(&monitor,&contexts[id]);
         if (queue.current!=-1 || !stack_ok((unsigned)id,true)) { broken(); }
         irq_restore(flags);
     }

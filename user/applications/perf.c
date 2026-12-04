@@ -1,0 +1,160 @@
+#include "libc.h"
+#include "tcp_io.h"
+#include "tls_net.h"
+
+enum { PAGE=4096,COPY_BYTES=512*1024,COPIES=64,FAULT_PAGES=256,FORKS=24,
+       IO_BYTES=256*1024,PACKET_BYTES=512,FSYNC_SAMPLES=12 };
+static unsigned char block[4096],check[4096];
+
+static bool result(const char *name,uint64_t amount,uint64_t start)
+{
+    int64_t elapsed=uos_time_us()-(int64_t)start;
+    if (elapsed<=0) { return false; }
+    printf("PERF {\"name\":\"%s\",\"amount\":%llu,\"us\":%llu}\n",name,
+        (unsigned long long)amount,(unsigned long long)elapsed);
+    return true;
+}
+
+static bool fork_bench(void)
+{
+    uint64_t total=0;
+    for (unsigned i=0;i<FORKS;++i) {
+        int64_t begin=uos_time_us();
+        int64_t pid=uos_fork();
+        if (!pid) { exit(0); }
+        uint64_t elapsed=(uint64_t)(uos_time_us()-begin);
+        if (pid<0 || uos_wait((uint64_t)pid)) { return false; }
+        total+=elapsed;
+    }
+    printf("PERF {\"name\":\"fork\",\"amount\":%u,\"us\":%llu}\n",FORKS,(unsigned long long)total);
+    return total!=0;
+}
+
+static unsigned char *arena(size_t bytes)
+{
+    int64_t base=uos_mmap(NULL,bytes,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON,0,0);
+    return base<0 ? NULL : (void *)(uintptr_t)base;
+}
+
+static bool memory_bench(void)
+{
+    size_t bytes=FAULT_PAGES*PAGE;
+    unsigned char *area=arena(bytes);
+    if (!area) { return false; }
+    volatile unsigned char *touch=area;
+    uint64_t start=(uint64_t)uos_time_us();
+    for (size_t at=0;at<bytes;at+=PAGE) { touch[at]=(unsigned char)(at/PAGE); }
+    bool ok=result("page-fault",FAULT_PAGES,start);
+    for (size_t at=0;ok && at<bytes;at+=PAGE) { ok=touch[at]==(unsigned char)(at/PAGE); }
+    if (uos_munmap(area,bytes) || !ok) { return false; }
+    area=arena(2*COPY_BYTES);
+    if (!area) { return false; }
+    unsigned char *dest=area+COPY_BYTES;
+    memset(area,0x53,COPY_BYTES);
+    memset(dest,0,COPY_BYTES);
+    start=(uint64_t)uos_time_us();
+    for (unsigned i=0;i<COPIES;++i) { memcpy(dest,area,COPY_BYTES); }
+    ok=result("memcpy",COPY_BYTES*COPIES,start) && !memcmp(area,dest,COPY_BYTES);
+    return !uos_munmap(area,2*COPY_BYTES) && ok;
+}
+
+static bool transfer(unsigned fd,bool reading,size_t count)
+{
+    size_t at=0;
+    while (at<count) {
+        size_t chunk=count-at<PACKET_BYTES ? count-at : PACKET_BYTES;
+        int64_t n=reading ? uos_nfd_read(fd,check+at,chunk) : uos_nfd_write(fd,block+at,chunk);
+        if (n==UOS_EAGAIN) {
+            struct uos_poll_fd ready={.fd=fd,.events=reading ? UOS_EVENT_READ : UOS_EVENT_WRITE};
+            if (uos_poll(&ready,1,5000)<=0) { return false; }
+            continue;
+        }
+        if (n<=0 || n>(int64_t)chunk) { return false; }
+        at+=(size_t)n;
+    }
+    return true;
+}
+
+static bool pipe_bench(void)
+{
+    int fd[2];
+    if (uos_pipe(fd,0)) { return false; }
+    int64_t child=uos_fork();
+    if (!child) {
+        bool ok=uos_nfd_close(fd[0])==0;
+        for (size_t sent=0;ok && sent<IO_BYTES;sent+=sizeof(block)) { ok=transfer(fd[1],false,sizeof(block)); }
+        exit(ok && !uos_nfd_close(fd[1]) ? 0 : 1);
+    }
+    bool ok=!uos_nfd_close(fd[1]) && child>0;
+    uint64_t start=(uint64_t)uos_time_us();
+    for (size_t received=0;ok && received<IO_BYTES;received+=sizeof(block)) {
+        ok=transfer(fd[0],true,sizeof(check)) && !memcmp(block,check,sizeof(block));
+    }
+    bool measured=ok && result("pipe",IO_BYTES,start);
+    bool closed=uos_nfd_close(fd[0])==0;
+    bool reaped=child>0 && uos_wait((uint64_t)child)==0;
+    return measured && closed && reaped;
+}
+
+static bool tcp_bench(const char *address,const char *port)
+{
+    struct uos_tcp_peer peer;
+    if (!tls_net_peer(address,port,&peer)) { return false; }
+    int64_t fd=uos_tcp_open(&peer);
+    if (fd<0) { return false; }
+    int64_t deadline=uos_time_ms()+60000;
+    bool ok=tcp_wait_connected((uint64_t)fd,deadline)==0;
+    uint64_t start=(uint64_t)uos_time_us();
+    for (size_t sent=0;ok && sent<IO_BYTES;sent+=sizeof(block)) {
+        ok=!tcp_write_all(fd,block,sizeof(block),deadline) &&
+            !tcp_read_exact(fd,check,sizeof(check),deadline) && !memcmp(block,check,sizeof(block));
+    }
+    bool measured=ok && result("tcp",IO_BYTES,start);
+    if (measured) {
+        (void)uos_tcp_shutdown_write(fd);
+        (void)uos_socket_wait(UOS_EVENT_TCP,fd,UOS_EVENT_FIN_ACK,1000);
+    }
+    return !uos_tcp_close(fd) && measured;
+}
+
+static bool sync_bench(const char *path)
+{
+    if (strncmp(path,"/data/",6) || !path[6]) { return false; }
+    int64_t fd=uos_open(path,UOS_READ|UOS_WRITE|UOS_CREATE|UOS_EXCL);
+    if (fd<0) { return false; }
+    uint64_t total=0;
+    bool ok=true;
+    for (unsigned i=0;ok && i<FSYNC_SAMPLES;++i) {
+        block[0]=(unsigned char)i;
+        ok=uos_pwrite(fd,block,PACKET_BYTES,(i%8)*PACKET_BYTES)==PACKET_BYTES;
+        int64_t start=uos_time_us();
+        ok=ok && !uos_sync();
+        total+=(uint64_t)(uos_time_us()-start);
+    }
+    if (ok) {
+        ok=uos_pread(fd,check,PACKET_BYTES,((FSYNC_SAMPLES-1)%8)*PACKET_BYTES)==PACKET_BYTES &&
+            !memcmp(block,check,PACKET_BYTES);
+    }
+    if (uos_close(fd)) { ok=false; }
+    if (uos_remove(path,0) || uos_sync()) { ok=false; }
+    if (ok && total) {
+        printf("PERF {\"name\":\"extent-sync\",\"amount\":%u,\"us\":%llu}\n",FSYNC_SAMPLES,(unsigned long long)total);
+    }
+    return ok && total;
+}
+
+int app_main(void)
+{
+    char mode[16],first[128],second[8];
+    unsigned argc=uos_argc();
+    for (size_t i=0;i<sizeof(block);++i) { block[i]=(unsigned char)(i*17+9); }
+    bool ok;
+    if (argc==1) { ok=fork_bench() && memory_bench() && pipe_bench(); }
+    else if (argc==3 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"sync") &&
+             uos_arg(2,first,sizeof(first))>0) { ok=sync_bench(first); }
+    else if (argc==4 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"tcp") &&
+             uos_arg(2,first,sizeof(first))>0 && uos_arg(3,second,sizeof(second))>0) { ok=tcp_bench(first,second); }
+    else { uos_puts("Usage: perf [sync /data/NEWFILE | tcp ADDRESS PORT]\n");return 2; }
+    if (!ok) { uos_puts("perf: measurement or data verification failed\n"); }
+    return ok ? 0 : 1;
+}

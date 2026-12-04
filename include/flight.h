@@ -1,0 +1,15 @@
+#ifndef OUROS_FLIGHT_H
+#define OUROS_FLIGHT_H
+#include "probe_vm.h"
+enum flight_kind { FLIGHT_SYSCALL,FLIGHT_IRQ,FLIGHT_SWITCH,FLIGHT_FAULT,FLIGHT_RX,FLIGHT_KERNEL_SWITCH };
+extern unsigned flight_recording,flight_probes;
+static inline bool flight_active(void)
+{ return __atomic_load_n(&flight_recording,__ATOMIC_RELAXED)!=0; }
+static inline bool flight_hook_active(unsigned hook)
+{ return (__atomic_load_n(&flight_probes,__ATOMIC_RELAXED)&(1u<<hook))!=0; }
+void flight_record(unsigned kind,uint64_t tick,uint64_t code,uint64_t value,uint64_t elapsed);
+void flight_sample(unsigned hook,uint64_t code,uint64_t value);
+void flight_syscall(uint64_t code,uint64_t begin);
+void flight_rx(unsigned type,size_t bytes);
+bool flight_command(const char *line);
+#endif

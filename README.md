@@ -32,7 +32,7 @@ timer. Run `df` in the shell to inspect the mounts, `exit` to reach the kernel
 monitor, or `startup` at the monitor to reopen the shell.
 [Boot and update guide](docs/boot-updates-tharun_verified.md)
 
-The current build produces **138 userland ELF programs**. The OurOS syscall ABI
+The current build produces **139 userland ELF programs**. The OurOS syscall ABI
 defines **132 syscall IDs (0–131)**, including fork, process credentials, IPv6 sockets, demand-paged reservations
 and a microsecond clock.
 The default capacity is **8 foreground process slots and 3 supervised service
@@ -152,6 +152,7 @@ A four-process batch overlapped on all four CPUs on the Pi.
 | Networking | WPA3/SAE station sessions, RP1 Ethernet, DHCP, ARP, IPv4, ICMP and DNS, UDP sockets, and bounded TCP with listen/accept, a 4 KiB sliding send window, half-close and a DHCP-provided default route. User applications exercise pinned P-256 TLS 1.3 and HTTPS downloads. |
 | Packages | Managed ELF versions with rollback, and signed multi-file repositories with dependency validation, on-device builds, and installer commands. [Storage and apps](docs/storage-apps.md) |
 | Native development | AArch64 assembler, integer C compiler, parallel dependency builder, unified diff and patch, and persistent B+Tree database. [Shell workflows](docs/shell-workflows.md#native-development-tools) |
+| Tracing and verification | Per-CPU flight recorder, verified syscall and network probes, bounded concurrency model, QEMU benchmarks, and reproducible image checks. [Tracing and verification](docs/tracing-verification.md) |
 | Platform drivers | PL011, timer and GICv2, USB xHCI/BOT, microSD reads, GPIO, PCIe and RP1 diagnostics. The local console combines the firmware framebuffer and USB boot-keyboard input. |
 
 ### Source map

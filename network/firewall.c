@@ -1,6 +1,9 @@
 #include "firewall.h"
 #include "net_wire.h"
 #include <string.h>
+#ifdef OUROS_KERNEL_TRACE
+#include "flight.h"
+#endif
 
 enum { FLOW_LIMIT=64, FIN=1, SYN=2, RST=4, ACK=16, FLOW_SYN=1,FLOW_REPLY,FLOW_OPEN };
 struct flow {
@@ -133,6 +136,9 @@ bool firewall_frame(unsigned direction,const void *frame,size_t bytes,uint64_t n
     const uint8_t *wire=frame;
     if (!wire || bytes<14 || direction<UOS_FW_IN || direction>UOS_FW_OUT) { return false; }
     unsigned type=net_be16(wire+12);
+#ifdef OUROS_KERNEL_TRACE
+    if (direction==UOS_FW_IN) { flight_rx(type,bytes); }
+#endif
     if (type!=0x0800 && type!=0x86dd) { return true; }
     /* Leave validation of unrelated traffic to the receiving protocol when
      * the administrator has not enabled filtering for this direction. */
