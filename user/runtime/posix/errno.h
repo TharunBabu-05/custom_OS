@@ -1,6 +1,7 @@
 #ifndef OUROS_ERRNO_H
 #define OUROS_ERRNO_H
-extern int errno;
+int *__uos_errno_location(void);
+#define errno (*__uos_errno_location())
 #define EPERM 1
 #define ENOENT 2
 #define ESRCH 3

@@ -9,6 +9,74 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "user.h"
+
+struct libc_worker { FILE *stream;int value; };
+static int exercise_libc(void *argument)
+{
+    const struct libc_worker *job=argument;
+    errno=job->value;
+    for (unsigned i=0;i<32;++i) {
+        char *p=malloc(32+i);
+        if (!p) { return 1; }
+        memset(p,job->value,32+i);
+        char *q=realloc(p,64+i);
+        if (!q || q[31]!=job->value) { return 2; }
+        free(q);
+        if (fprintf(job->stream,"%c\n",job->value)!=2 || errno!=job->value) { return 3; }
+        (void)uos_yield();
+    }
+    return printf("libc worker %c complete\n",job->value)<0 ? 4 : 0;
+}
+
+static int thread_libc(void)
+{
+    FILE *stream=fopen("/tmp/thread-libc","w+");
+    if (!stream) { return 21; }
+    struct libc_worker jobs[2]={{stream,'A'},{stream,'B'}};
+    errno=7;
+    int64_t first=uos_thread_create(exercise_libc,&jobs[0],0);
+    int64_t second=uos_thread_create(exercise_libc,&jobs[1],(uintptr_t)&jobs[1]);
+    int64_t a_status=first>0 ? uos_thread_join((uint64_t)first) : first;
+    int64_t b_status=second>0 ? uos_thread_join((uint64_t)second) : second;
+    if (a_status || b_status || errno!=7 || fflush(stream) || fseek(stream,0,SEEK_SET)) {
+        printf("FAIL: libc worker results %lld/%lld, main errno %d\n",(long long)a_status,(long long)b_status,errno);
+        return 22;
+    }
+    char bytes[128];
+    unsigned a=0,b=0;
+    if (fread(bytes,1,sizeof(bytes),stream)!=sizeof(bytes)) { return 23; }
+    for (unsigned i=0;i<sizeof(bytes);i+=2) {
+        a+=bytes[i]=='A';b+=bytes[i]=='B';
+        if (bytes[i+1]!='\n') { return 24; }
+    }
+    if (a!=32 || b!=32 || fclose(stream) || uos_remove("/tmp/thread-libc",0)) { return 25; }
+    puts("PASS: concurrent malloc, realloc, printf and buffered stream writes with thread-local errno.");
+    return 0;
+}
+
+static int extent_owner(bool owner)
+{
+    struct uos_login login={.bytes=10,.password="track-test"};
+    strcpy(login.name,owner ? "extentowner" : "extentpeer");
+    if (uos_call2(UOS_SYS_CREDENTIALS,UOS_CREDENTIAL_LOGIN,(uintptr_t)&login)) { return 40; }
+    const char *dir="/data/owned-check",*original="/data/owned-check/private",*renamed="/data/owned-check/renamed";
+    if (owner) {
+        if (uos_mkdir(dir) || uos_vfs_control(UOS_VFS_CHMOD,dir,0750,0)) { return 41; }
+        int fd=open(original,O_CREAT|O_EXCL|O_WRONLY,0600);
+        if (fd<0 || write(fd,"data",4)!=4 || close(fd) || uos_rename(original,renamed)) { return 42; }
+        struct stat info;
+        if (stat(renamed,&info) || info.st_uid!=70001 || info.st_gid!=80001 || (info.st_mode&0777)!=0600) {
+            return 44;
+        }
+        puts("PASS: authenticated owner created and renamed a private v6 file.");
+    } else {
+        if (open(renamed,O_RDONLY)!=-1 || errno!=EACCES || uos_remove(renamed,0)!=UOS_EACCES ||
+            uos_rename(renamed,"/data/stolen")!=UOS_EACCES) { return 43; }
+        puts("PASS: non-owner denied v6 open, unlink and rename.");
+    }
+    return 0;
+}
 
 static volatile sig_atomic_t handled;
 static void handler(int signal) { if (signal==SIGUSR1) { ++handled; } }
@@ -43,6 +111,9 @@ static bool check_rights(void)
 int main(int argc,char **argv)
 {
     if (argc==2) {
+        if (!strcmp(argv[1],"threads")) { return thread_libc(); }
+        if (!strcmp(argv[1],"owner")) { return extent_owner(true); }
+        if (!strcmp(argv[1],"peer")) { return extent_owner(false); }
         struct sigaction action;
         char byte;
         int fd=atoi(argv[1]);

@@ -5,7 +5,7 @@ param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img',[switch]
       [switch]$TextTools,[switch]$PipelineTools,[switch]$ArchiveTools,[switch]$ExtendedFiles,[switch]$Descriptors,[switch]$PipeChain,[switch]$CoreMilestones,[switch]$ProcessTrees,[switch]$Scheduling,[switch]$ProcessCapacity,[switch]$FileMappings,[switch]$NamedIpc,[switch]$EventWait,[switch]$Services,[switch]$ProcessPolicy,[switch]$StreamSyntax,[switch]$ShellHistory,[switch]$DirectoryTools,[switch]$BinaryTools,[switch]$MediaTools,[switch]$SerialBatch,[switch]$PlatformHealth,[switch]$CpuPlatform,[switch]$SecondaryCores,[switch]$SecondaryIrq,[switch]$SecondaryMap,[switch]$SecondaryQueue,[switch]$SecondaryMemory,[switch]$PagePlacement,[switch]$SystemStats,[switch]$ProcessEvents,[switch]$UserTimers,[string]$Kernel,[string]$RestoreFile='/boot/DEMO.BAK',
       [string]$LegacyImage='image_files/OurOS-Pi5-header-data-v1-before-capacity.img',[switch]$CoreVmSmp,[switch]$Asids,[switch]$CacheProfile,[switch]$CachedText,[switch]$CachedUser,[switch]$SegmentedElf,[switch]$StackGrowth,[switch]$FpSimd,[switch]$InteractiveEdits,[switch]$TerminalTools,[switch]$TerminalShell,[switch]$SerialIrq,
       [switch]$ExtentsV6,[switch]$ExtentsV6Write,[switch]$ExtentsV6Cut,[switch]$ExtentsV6Deferred,[switch]$NumberedDescriptors,
-      [switch]$FilesystemNamespaces,[switch]$ExtentLinks,[switch]$Containers,[switch]$Governance,
+      [switch]$FilesystemNamespaces,[switch]$ExtentLinks,[switch]$ExtentOwnership,[switch]$Containers,[switch]$Governance,[switch]$ForkRegions,[switch]$ThreadLibc,
       [switch]$ElasticProcesses,[switch]$Fork,[switch]$WorkerKernel,[switch]$WorkerSerial,[switch]$WorkerBootReads,[switch]$WorkerPipes,[switch]$WaitQueues,[switch]$RunQueues,[switch]$ProcessBudgets,[switch]$PageMagazines,[switch]$KernelHeapVM,[switch]$GeneralMappings,[switch]$OomRecovery,[switch]$WordWaits,[switch]$Threads,[switch]$DynamicTasks,[switch]$FutexMutex,[switch]$LocalSockets,[switch]$UnifiedPoll,[switch]$LargeElf,[switch]$PieElf,[switch]$DynamicElf,[switch]$LibcRuntime,[switch]$PosixRuntime)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
@@ -44,6 +44,7 @@ function Session([string]$Disk,[string]$Name,[string]$Cpu,[string]$Virt,[object[
         $si.Arguments+=" -device qemu-xhci,id=xhci,p3=0 -drive file=`"$Disk`",if=none,format=raw,readonly=off,id=shelldisk -device usb-storage,bus=xhci.0,drive=shelldisk"
     }
     if ($BootArgs) { $si.Arguments+=" -append `"$BootArgs`"" }
+    if ($ExtentOwnership) { $si.Arguments+=' -global virtio-mmio.force-legacy=false -device virtio-rng-device' }
     if ($FastClock) { $si.Arguments+=' -icount shift=10,sleep=off' }
     $si.UseShellExecute=$false;$si.CreateNoWindow=$true;$si.RedirectStandardInput=$true;$si.RedirectStandardOutput=$true;$si.RedirectStandardError=$true
     $p=New-Object Diagnostics.Process;$p.StartInfo=$si;$started=$false
@@ -178,12 +179,31 @@ if ($FilesystemNamespaces) {
     if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Source image changed' }
     return
 }
-if ($ExtentsV6 -or $ExtentsV6Write -or $ExtentsV6Deferred -or $ExtentLinks) {
+if ($ExtentsV6 -or $ExtentsV6Write -or $ExtentsV6Deferred -or $ExtentLinks -or $ExtentOwnership) {
     . "$PSScriptRoot/test-data-v6-qemu-fixture.ps1"
     $work=Get-ArtifactPath (Join-Path $ProjectRoot ('build/v6-qemu-'+[guid]::NewGuid().ToString('N'))) (Join-Path $ProjectRoot 'build')
     $null=New-Item -ItemType Directory -Path $work
     try {
         $fixture=New-ExtentDiskFixture $source $work
+        if ($ExtentOwnership) {
+            $actions=@('storageinit','irqinit','timerstart',@{Text='datainit';Delay=1800},'datawrite on',
+                @{Text='accountadd extentowner 70001 80001 15';Until='New account password: '},
+                @{Text='track-test';Until='Repeat password: '},@{Text='track-test';Until='Account added.'},
+                @{Text='accountadd extentpeer 70002 80001 15';Until='New account password: '},
+                @{Text='track-test';Until='Repeat password: '},@{Text='track-test';Until='Account added.'},
+                @{Text='appterm 15 /boot/POSIXCHK.ELF owner';Until='PASS: authenticated owner';Delay=1300},
+                @{Text='appterm 15 /boot/POSIXCHK.ELF peer';Until='PASS: non-owner denied'},
+                'datacheck','fileinfo','pwd','poweroff')
+            Session $fixture.Disk 'v6-ownership' 'cortex-a76' 'on' $actions @(
+                'PASS: authenticated owner','PASS: non-owner denied','matches_mounted=yes','Open files: 0/16'
+            ) 2 '' $false $false $true
+            $state=& "$PSScriptRoot/data-v6-extents.ps1" -Image $fixture.Disk -Disk
+            $entry=@($state.Entries | Where-Object Path -CEQ 'owned-check/renamed')
+            if ($entry.Count -ne 1 -or $entry[0].Uid -ne 70001 -or $entry[0].Gid -ne 80001 -or
+                $entry[0].Mode -ne 384) { throw 'V6 on-disk owner, group or mode differs' }
+            Write-Output 'PASS: host verified ownership metadata after QEMU shutdown.'
+            return
+        }
         if ($ExtentLinks) {
             $disk=$fixture.Disk
             $actions=@('storageinit',@{Text='datainit';Delay=2000},'datawrite on','irqinit','timerstart',
@@ -512,6 +532,22 @@ if ($FpSimd) {
         }
     } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $original) { throw 'Delivery image changed' }
+    return
+}
+if ($ForkRegions -or $ThreadLibc) {
+    $command=if ($ForkRegions) { 'run /boot/FORKCHK.ELF regions' } else { 'run /boot/POSIXCHK.ELF threads' }
+    $marker=if ($ForkRegions) {
+        'PASS: fork inherits shared and private mappings, pipes and local sockets with clean closure.'
+    } else {
+        'PASS: concurrent malloc, realloc, printf and buffered stream writes with thread-local errno.'
+    }
+    $suite=if ($ForkRegions) { 'fork-regions' } else { 'libc-threads' }
+    Session $source $suite 'cortex-a76' 'on' @('storageinit','mmuinit','irqinit','timerstart','meminfo',
+        'appshell',@{Text=$command;Until=$marker;Delay=300},'exit','meminfo','fileinfo','pwd','halt') @(
+        $marker,'child exit=0','Open files: 0/16') 1 'ouros.cache=wb-user' $false $true
+    $log=Get-Content -Raw -LiteralPath (Join-Path $out "$suite.log")
+    $pages=[regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
+    if ($pages.Count -ne 2 -or $pages[0].Value -cne $pages[1].Value) { throw "$suite held pages" }
     return
 }
 if ($LargeElf) {

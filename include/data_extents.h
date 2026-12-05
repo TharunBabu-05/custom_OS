@@ -44,6 +44,7 @@ enum fs_result data_extents_mkdir(struct data_extents *,const char *);
 enum fs_result data_extents_remove(struct data_extents *,const char *,bool);
 enum fs_result data_extents_move(struct data_extents *,const char *,const char *,bool);
 void data_extents_file_defaults(unsigned mask,uint64_t timestamp);
+void data_extents_identity(unsigned uid,unsigned gid);
 enum fs_result data_extents_metadata(const struct data_extents *,const char *,struct fs_metadata *);
 enum fs_result data_extents_chmod(struct data_extents *,const char *,unsigned);
 enum fs_result data_extents_link(struct data_extents *,const char *,const char *);

@@ -1,7 +1,7 @@
 #ifndef OUROS_SYS_STAT_H
 #define OUROS_SYS_STAT_H
 #include <sys/types.h>
-struct stat { mode_t st_mode;off_t st_size;uint64_t st_ino,st_nlink,st_ctime,st_mtime; };
+struct stat { mode_t st_mode;off_t st_size;uint64_t st_ino,st_nlink,st_ctime,st_mtime;uint32_t st_uid,st_gid; };
 #define S_IFMT 0170000
 #define S_IFREG 0100000
 #define S_IFDIR 0040000

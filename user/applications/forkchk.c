@@ -151,11 +151,48 @@ static int budget_checks(void)
     return fail(__LINE__);
 }
 
+static int region_checks(void)
+{
+    int pipe[2];
+    int64_t receiver=uos_socket(UOS_AF_UNIX,UOS_SOCK_DGRAM,0);
+    int64_t sender=uos_socket(UOS_AF_UNIX,UOS_SOCK_DGRAM,0);
+    CHECK(receiver>=0 && sender>=0 && !uos_bind((unsigned)receiver,"/tmp/fork-check-socket") &&
+          !uos_connect((unsigned)sender,"/tmp/fork-check-socket") && !uos_pipe(pipe,0));
+    int64_t backing=uos_open("/tmp/fork-shared",UOS_READ|UOS_WRITE|UOS_CREATE|UOS_EXCL);
+    CHECK(backing>0 && uos_write_file((uint64_t)backing,"s",1)==1);
+    int64_t shared=uos_mmap(NULL,1,UOS_READ|UOS_WRITE,UOS_MAP_SHARED,(uint64_t)backing,0);
+    int64_t private=uos_mmap(NULL,8192,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON,0,0);
+    CHECK(shared>0 && private>0 && !uos_close((uint64_t)backing));
+    volatile char *a=(void *)(uintptr_t)shared,*b=(void *)(uintptr_t)private;
+    a[0]='s';b[0]='p';
+    int64_t pid=uos_fork();
+    CHECK(pid>=0);
+    if (!pid) {
+        CHECK(!uos_nfd_close((unsigned)pipe[0]) && !uos_nfd_close((unsigned)receiver));
+        CHECK(a[0]=='s' && b[0]=='p' && !b[4096]);
+        a[0]='S';b[0]='P';b[4096]='T';
+        CHECK(uos_nfd_write((unsigned)pipe[1],"P",1)==1 && uos_nfd_write((unsigned)sender,"S",1)==1);
+        child_exit(0);
+    }
+    CHECK(!uos_nfd_close((unsigned)pipe[1]) && !uos_nfd_close((unsigned)sender));
+    CHECK(uos_wait((uint64_t)pid)==0 && a[0]=='S' && b[0]=='p' && !b[4096]);
+    char byte;
+    CHECK(uos_nfd_read((unsigned)pipe[0],&byte,1)==1 && byte=='P');
+    CHECK(uos_nfd_read((unsigned)pipe[0],&byte,1)==0 && !uos_nfd_close((unsigned)pipe[0]));
+    CHECK(uos_nfd_read((unsigned)receiver,&byte,1)==1 && byte=='S' && !uos_nfd_close((unsigned)receiver));
+    CHECK(!uos_munmap((void *)a,4096) && !uos_munmap((void *)b,8192) && !uos_remove("/tmp/fork-shared",0));
+    uos_puts("PASS: fork inherits shared and private mappings, pipes and local sockets with clean closure.\n");
+    return 0;
+}
+
 int app_main(void)
 {
     if (uos_argc()==2) {
         char mode[16];
-        if (uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"budget")) { return budget_checks(); }
+        if (uos_arg(1,mode,sizeof(mode))>0) {
+            if (!strcmp(mode,"budget")) { return budget_checks(); }
+            if (!strcmp(mode,"regions")) { return region_checks(); }
+        }
         struct uos_memory_info memory;
         unsigned char byte;
         CHECK(uos_nfd_read(11,&byte,1)==UOS_EBADF && !uos_memory_info(&memory) && !memory.live_pages);

@@ -33,11 +33,15 @@ static bool valid_name(const char *s)
 static bool load(struct database *db,bool allow_empty)
 {
     size_t bytes=0;
+    unsigned uid,gid;
+    fs_get_identity(&uid,&gid);
+    vfs_identity(0,0);
     vfs_account_edit(true);
     enum fs_result result=vfs_read(path,0,db,sizeof(*db),&bytes);
     uint32_t file_bytes=0;
     if (result==FS_OK) { result=vfs_file_size(path,&file_bytes); }
     vfs_account_edit(false);
+    vfs_identity(uid,gid);
     if (result==FS_NOT_FOUND && allow_empty) {
         *db=(struct database){.magic={'O','U','R','O','S','A','C','1'}};return true;
     }

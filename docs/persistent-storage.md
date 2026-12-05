@@ -220,6 +220,15 @@ evidence for the implementation, not proof against every flash-controller or
 power-loss failure. SHA256 detects accidental corruption; it is not encryption
 or authenticated access. Old file contents may remain in the other snapshot.
 
+## Extent ownership
+
+V6 inode records can carry a 32-bit UID and GID alongside the existing
+mode bits. Older records decode as owned by UID and GID zero. A rename
+preserves the inode metadata. Open checks the file mode for the caller's
+UID and primary GID. Unlink and rename require write and search permission
+on the containing directories. Builds predating the ownership extension
+cannot read checkpoints containing the extended records.
+
 ## Extent clones
 
 On writable v6 volumes, `reflink SOURCE TARGET` creates a new file inode

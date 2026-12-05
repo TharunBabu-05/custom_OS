@@ -2,6 +2,7 @@
 #include "libc.h"
 #include "user.h"
 #include "allocator.h"
+#include "uos_mutex.h"
 #include <limits.h>
 
 /* ---- string.h ---- */
@@ -82,6 +83,30 @@ int tolower(int c) { return isupper(c) ? c+32 : c; }
 /* ---- stdlib.h ---- */
 static struct uos_allocator heap;
 static bool heap_ready;
+static struct uos_pi_mutex heap_lock,stdio_lock;
+
+static struct uos_pi_mutex *lock_runtime(struct uos_pi_mutex *mutex)
+{
+    int64_t result;
+    do {
+        result=uos_pi_mutex_lock(mutex,UOS_WAIT_MAX_MS);
+    } while (result==UOS_ETIMEDOUT);
+    if (result==UOS_EOWNERDEAD) {
+        /* A departed allocator or stdio owner may have left partial state. */
+        mutex->word=1;
+        result=0;
+    }
+    if (result) { return NULL; }
+    if (!mutex->word) { return mutex; }
+    (void)uos_pi_mutex_unlock(mutex);
+    return NULL;
+}
+static void unlock_runtime(struct uos_pi_mutex **mutex)
+{
+    if (*mutex) { (void)uos_pi_mutex_unlock(*mutex); }
+}
+#define LOCK_RUNTIME(name,lock) \
+    struct uos_pi_mutex *name __attribute__((cleanup(unlock_runtime)))=lock_runtime(&(lock))
 static bool heap_start(void)
 {
     if (!heap_ready) { heap_ready=uos_allocator_init(&heap); }
@@ -172,15 +197,19 @@ static void *allocate(size_t bytes,const uintptr_t *frame,uintptr_t pc)
 }
 
 void *malloc(size_t bytes)
-{ return allocate(bytes,__builtin_frame_address(0),(uintptr_t)__builtin_return_address(0)); }
+{
+    LOCK_RUNTIME(lock,heap_lock);
+    return lock ? allocate(bytes,__builtin_frame_address(0),(uintptr_t)__builtin_return_address(0)) : NULL;
+}
 
 void *calloc(size_t count,size_t bytes)
 {
     if (count && bytes>SIZE_MAX/count) { return NULL; }
-    return allocate(count*bytes,__builtin_frame_address(0),(uintptr_t)__builtin_return_address(0));
+    LOCK_RUNTIME(lock,heap_lock);
+    return lock ? allocate(count*bytes,__builtin_frame_address(0),(uintptr_t)__builtin_return_address(0)) : NULL;
 }
 
-void free(void *pointer)
+static void free_unlocked(void *pointer)
 {
     if (!pointer || !heap_ready) { return; }
     if (!trace) { (void)uos_free(&heap,pointer);return; }
@@ -193,8 +222,17 @@ void free(void *pointer)
     }
 }
 
+void free(void *pointer)
+{
+    if (!pointer) { return; }
+    LOCK_RUNTIME(lock,heap_lock);
+    if (lock) { free_unlocked(pointer); }
+}
+
 void *realloc(void *pointer,size_t bytes)
 {
+    LOCK_RUNTIME(lock,heap_lock);
+    if (!lock) { return NULL; }
     const uintptr_t *frame=__builtin_frame_address(0);
     uintptr_t pc=(uintptr_t)__builtin_return_address(0);
     if (!pointer) { return allocate(bytes,frame,pc); }
@@ -202,7 +240,7 @@ void *realloc(void *pointer,size_t bytes)
     if (!trace) { return uos_realloc(&heap,pointer,bytes); }
     struct traced_block *block=trace_find(pointer);
     if (!block) { trace_invalid(pointer);return NULL; }
-    if (!bytes) { free(pointer);return NULL; }
+    if (!bytes) { free_unlocked(pointer);return NULL; }
     if (bytes>UOS_ALLOC_MAX-2*TRACE_GUARD) { return NULL; }
     trace_bounds(block);
     unsigned char *raw=uos_realloc(&heap,(unsigned char *)pointer-TRACE_GUARD,bytes+2*TRACE_GUARD);
@@ -217,6 +255,8 @@ void *realloc(void *pointer,size_t bytes)
 
 void uos_malloc_report(void)
 {
+    LOCK_RUNTIME(lock,heap_lock);
+    if (!lock) { return; }
     if (!trace || trace_reported) { return; }
     trace_reported=true;
     unsigned count=0;size_t bytes=0;
@@ -466,6 +506,21 @@ int snprintf(char *buffer,size_t capacity,const char *format_text,...)
     int n=vsnprintf(buffer,capacity,format_text,args);
     va_end(args);return n;
 }
+static int print_unlocked(const char *data,size_t bytes)
+{
+    for (size_t at=0;at<bytes;) {
+        size_t chunk=bytes-at>512 ? 512 : bytes-at;
+        int64_t written=uos_write(data+at,chunk);
+        if (written<=0 || (uint64_t)written>chunk) { return -1; }
+        at+=(size_t)written;
+    }
+    return (int)bytes;
+}
+static int print_bytes(const char *data,size_t bytes)
+{
+    LOCK_RUNTIME(lock,stdio_lock);
+    return lock ? print_unlocked(data,bytes) : -1;
+}
 int vprintf(const char *format_text,va_list args)
 {
     char text[512];
@@ -473,18 +528,13 @@ int vprintf(const char *format_text,va_list args)
     int n=vsnprintf(text,sizeof(text),format_text,copy);
     va_end(copy);
     if (n<0) { return n; }
-    if ((size_t)n<sizeof(text)) { return uos_write(text,(size_t)n)<0 ? -1 : n; }
+    if ((size_t)n<sizeof(text)) { return print_bytes(text,(size_t)n); }
     /* Longer output: format into a heap buffer when one is available. */
     char *large=malloc((size_t)n+1);
-    if (!large) { return uos_write(text,sizeof(text)-1)<0 ? -1 : (int)sizeof(text)-1; }
+    if (!large) { return print_bytes(text,sizeof(text)-1); }
     (void)vsnprintf(large,(size_t)n+1,format_text,args);
-    int written=0;
-    while (written<n) {
-        size_t chunk=(size_t)(n-written)>512 ? 512 : (size_t)(n-written);
-        if (uos_write(large+written,chunk)<0) { free(large);return -1; }
-        written+=(int)chunk;
-    }
-    free(large);return n;
+    int written=print_bytes(large,(size_t)n);
+    free(large);return written;
 }
 int printf(const char *format_text,...)
 {
@@ -494,26 +544,21 @@ int printf(const char *format_text,...)
 }
 int puts(const char *s)
 {
-    size_t n=strlen(s);
-    while (n) {
-        size_t chunk=n>512 ? 512 : n;
-        if (uos_write(s,chunk)<0) { return -1; }
-        s+=chunk;n-=chunk;
-    }
-    return uos_write("\n",1)<0 ? -1 : 0;
+    LOCK_RUNTIME(lock,stdio_lock);
+    return lock && print_unlocked(s,strlen(s))>=0 && print_unlocked("\n",1)==1 ? 0 : -1;
 }
-int putchar(int c) { char ch=(char)c;return uos_write(&ch,1)<0 ? -1 : (unsigned char)ch; }
+int putchar(int c) { char ch=(char)c;return print_bytes(&ch,1)<0 ? -1 : (unsigned char)ch; }
 
 struct uos_file {
     struct uos_file *next;
-    uint64_t handle;
+    unsigned handle;
     unsigned at,end;
-    bool readable,writable,output,numbered,eof,error;
+    bool readable,writable,output,standard,eof,error;
     unsigned char buffer[512];
 };
-static FILE regular_input={.readable=true,.numbered=true};
-static FILE regular_output={.handle=1,.writable=true,.numbered=true};
-static FILE regular_error={.handle=2,.writable=true,.numbered=true};
+static FILE regular_input={.readable=true,.standard=true};
+static FILE regular_output={.handle=1,.writable=true,.standard=true};
+static FILE regular_error={.handle=2,.writable=true,.standard=true};
 FILE *const stdin=&regular_input,*const stdout=&regular_output,*const stderr=&regular_error;
 static FILE *open_streams;
 FILE *fopen(const char *path,const char *mode)
@@ -534,34 +579,36 @@ FILE *fopen(const char *path,const char *mode)
     }
     FILE *file=calloc(1,sizeof(*file));
     if (!file) { return NULL; }
-    int64_t handle=uos_open(path,flags|UOS_CLOEXEC);
+    int64_t handle=uos_nfd_open(path,flags|UOS_CLOEXEC);
     if (handle<0) { free(file);return NULL; }
-    file->handle=(uint64_t)handle;
+    file->handle=(unsigned)handle;
     file->readable=(flags&UOS_READ)!=0;file->writable=(flags&UOS_WRITE)!=0;
-    if ((flags&UOS_APPEND) && !update && uos_seek(file->handle,0,UOS_SEEK_END)<0) {
-        (void)uos_close(file->handle);free(file);return NULL;
+    if ((flags&UOS_APPEND) && !update && uos_nfd_seek(file->handle,0,UOS_SEEK_END)<0) {
+        (void)uos_nfd_close(file->handle);free(file);return NULL;
     }
+    struct uos_pi_mutex *lock=lock_runtime(&stdio_lock);
+    if (!lock) { (void)uos_nfd_close(file->handle);free(file);return NULL; }
     file->next=open_streams;open_streams=file;
+    unlock_runtime(&lock);
     return file;
 }
 static int64_t stream_seek(FILE *file,int64_t offset,unsigned whence)
 {
-    return file->numbered ? uos_nfd_seek((unsigned)file->handle,offset,whence) :
-        uos_seek(file->handle,offset,whence);
+    return uos_nfd_seek(file->handle,offset,whence);
 }
-int fflush(FILE *file)
+static int flush_unlocked(FILE *file)
 {
     if (!file) {
         int result=0;
         for (FILE *row=open_streams;row;row=row->next) {
-            if (row->output && fflush(row)) { result=EOF; }
+            if (row->output && flush_unlocked(row)) { result=EOF; }
         }
         return result;
     }
     if (file->output) {
         while (file->at<file->end) {
             size_t bytes=file->end-file->at;
-            int64_t n=uos_write_file(file->handle,file->buffer+file->at,bytes);
+            int64_t n=uos_nfd_write(file->handle,file->buffer+file->at,bytes);
             if (n<=0) { file->error=true;return EOF; }
             file->at+=(unsigned)n;
         }
@@ -570,10 +617,17 @@ int fflush(FILE *file)
     }
     file->at=file->end=0;return 0;
 }
+int fflush(FILE *file)
+{
+    LOCK_RUNTIME(lock,stdio_lock);
+    return lock ? flush_unlocked(file) : EOF;
+}
 int fseek(FILE *file,long offset,int whence)
 {
+    LOCK_RUNTIME(lock,stdio_lock);
+    if (!lock) { return EOF; }
     if (whence<SEEK_SET || whence>SEEK_END) { return EOF; }
-    if (file->output && fflush(file)) { return EOF; }
+    if (file->output && flush_unlocked(file)) { return EOF; }
     if (!file->output && whence==SEEK_CUR) {
         unsigned pending=file->end-file->at;
         if (offset<LONG_MIN+(long)pending) { return EOF; }
@@ -584,6 +638,8 @@ int fseek(FILE *file,long offset,int whence)
 }
 long ftell(FILE *file)
 {
+    LOCK_RUNTIME(lock,stdio_lock);
+    if (!lock) { return -1; }
     int64_t physical=stream_seek(file,0,SEEK_CUR);
     if (physical<0) { file->error=true;return -1; }
     long pending=(long)(file->end-file->at);
@@ -591,30 +647,35 @@ long ftell(FILE *file)
 }
 int fclose(FILE *file)
 {
-    int result=file->output ? fflush(file) : 0;
-    int64_t close=file->numbered ? uos_nfd_close((unsigned)file->handle) : uos_close(file->handle);
-    if (!file->numbered) {
+    struct uos_pi_mutex *lock=lock_runtime(&stdio_lock);
+    if (!lock) { return EOF; }
+    int result=file->output ? flush_unlocked(file) : 0;
+    int64_t close=uos_nfd_close(file->handle);
+    if (!file->standard) {
         FILE **link=&open_streams;
         while (*link!=file) { link=&(*link)->next; }
-        *link=file->next;free(file);
+        *link=file->next;
     }
+    unlock_runtime(&lock);
+    if (!file->standard) { free(file); }
     return result || close ? EOF : 0;
 }
 static bool stream_ready(FILE *file)
 {
     if (!file->readable) { file->error=true;return false; }
-    if (file->output && fflush(file)) { return false; }
+    if (file->output && flush_unlocked(file)) { return false; }
     file->output=false;
     if (file->at<file->end) { return true; }
     if (file->eof) { return false; }
-    int64_t n=file->numbered ? uos_nfd_read((unsigned)file->handle,file->buffer,sizeof(file->buffer)) :
-        uos_read(file->handle,file->buffer,sizeof(file->buffer));
+    int64_t n=uos_nfd_read(file->handle,file->buffer,sizeof(file->buffer));
     if (n<0) { file->error=true;return false; }
     if (!n) { file->eof=true;return false; }
     file->at=0;file->end=(unsigned)n;return true;
 }
 size_t fread(void *buffer,size_t size,size_t count,FILE *file)
 {
+    LOCK_RUNTIME(lock,stdio_lock);
+    if (!lock) { return 0; }
     if (!size || !count) { return 0; }
     if (count>SIZE_MAX/size) { file->error=true;return 0; }
     size_t wanted=size*count,done=0;
@@ -628,16 +689,18 @@ size_t fread(void *buffer,size_t size,size_t count,FILE *file)
 }
 size_t fwrite(const void *buffer,size_t size,size_t count,FILE *file)
 {
+    LOCK_RUNTIME(lock,stdio_lock);
+    if (!lock) { return 0; }
     if (!size || !count) { return 0; }
     if (!file->writable || count>SIZE_MAX/size) { file->error=true;return 0; }
-    if (!file->numbered && !file->output && fflush(file)) { return 0; }
-    file->output=!file->numbered;
+    if (!file->standard && !file->output && flush_unlocked(file)) { return 0; }
+    file->output=!file->standard;
     size_t wanted=size*count,done=0;
     while (done<wanted) {
         size_t n=wanted-done;
-        if (file->numbered) {
+        if (file->standard) {
             if (n>sizeof(file->buffer)) { n=sizeof(file->buffer); }
-            int64_t written=uos_nfd_write((unsigned)file->handle,(const unsigned char *)buffer+done,n);
+            int64_t written=uos_nfd_write(file->handle,(const unsigned char *)buffer+done,n);
             if (written<=0) { file->error=true;break; }
             done+=(size_t)written;
         } else {
@@ -645,7 +708,7 @@ size_t fwrite(const void *buffer,size_t size,size_t count,FILE *file)
             if (n>room) { n=room; }
             memcpy(file->buffer+file->end,(const unsigned char *)buffer+done,n);
             file->end+=(unsigned)n;done+=n;
-            if (file->end==sizeof(file->buffer) && fflush(file)) { break; }
+            if (file->end==sizeof(file->buffer) && flush_unlocked(file)) { break; }
         }
     }
     return done/size;
@@ -676,6 +739,8 @@ int fprintf(FILE *file,const char *format_text,...)
 }
 char *fgets(char *buffer,int capacity,FILE *file)
 {
+    LOCK_RUNTIME(lock,stdio_lock);
+    if (!lock) { return NULL; }
     if (capacity<=0) { return NULL; }
     int n=0;
     while (n<capacity-1 && stream_ready(file)) {
@@ -690,6 +755,6 @@ int fputs(const char *text,FILE *file)
     size_t bytes=strlen(text);
     return fwrite(text,1,bytes,file)==bytes ? 0 : -1;
 }
-int feof(FILE *file) { return file->eof; }
-int ferror(FILE *file) { return file->error; }
-void clearerr(FILE *file) { file->error=file->eof=false; }
+int feof(FILE *file) { LOCK_RUNTIME(lock,stdio_lock);return lock && file->eof; }
+int ferror(FILE *file) { LOCK_RUNTIME(lock,stdio_lock);return !lock || file->error; }
+void clearerr(FILE *file) { LOCK_RUNTIME(lock,stdio_lock);if (lock) { file->error=file->eof=false; } }

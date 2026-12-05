@@ -81,10 +81,10 @@ unsigned page_swap_store(const void *page)
         size_t written;
         memcpy(buffer,page,PAGE_SIZE);crypt_page(++nonce);
         unsigned uid,gid;
-        fs_get_identity(&uid,&gid);fs_identity(0,0);
+        fs_get_identity(&uid,&gid);vfs_identity(0,0);
         enum fs_result result=kfile_pwrite(owner,handle,buffer,PAGE_SIZE,i*PAGE_SIZE,&written);
         if (result==FS_OK && written==PAGE_SIZE) { result=vfs_data_sync(); }
-        fs_identity(uid,gid);
+        vfs_identity(uid,gid);
         crypto_wipe(buffer,sizeof(buffer));
         if (result!=FS_OK || written!=PAGE_SIZE) { ++errors;return 0; }
         digest(page,PAGE_SIZE,disk[i].digest);
@@ -106,10 +106,10 @@ bool page_swap_load(unsigned slot,void *page)
     } else {
         i-=RAM_SLOTS;
         unsigned uid,gid;
-        fs_get_identity(&uid,&gid);fs_identity(0,0);
+        fs_get_identity(&uid,&gid);vfs_identity(0,0);
         valid=handle && disk[i].nonce &&
               kfile_pread(owner,handle,buffer,PAGE_SIZE,i*PAGE_SIZE,&actual)==FS_OK && actual==PAGE_SIZE;
-        fs_identity(uid,gid);
+        vfs_identity(uid,gid);
         if (valid) {
             unsigned char hash[32];
             crypt_page(disk[i].nonce);digest(buffer,PAGE_SIZE,hash);

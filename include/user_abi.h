@@ -98,7 +98,7 @@ struct uos_credentials { uint32_t uid,gid,capabilities,reserved; };
 struct uos_login { char name[UOS_ACCOUNT_NAME];uint32_t bytes;unsigned char password[UOS_PASSWORD_MAX]; };
 enum { UOS_VFS_STAT=1,UOS_VFS_LSTAT,UOS_VFS_CHMOD,UOS_VFS_LINK,UOS_VFS_SYMLINK,UOS_VFS_READLINK,UOS_VFS_UMASK,
     UOS_VFS_OPEN_BENEATH,UOS_VFS_REFLINK,UOS_VFS_PIVOT_ROOT };
-struct uos_file_metadata { uint64_t inode,bytes,created,modified;uint32_t mode,links; };
+struct uos_file_metadata { uint64_t inode,bytes,created,modified;uint32_t mode,links,uid,gid; };
 #define UOS_SYS_WORD_WAIT UOS_SYS_FUTEX_WAIT
 #define UOS_SYS_WORD_WAKE UOS_SYS_FUTEX_WAKE
 #define UOS_FUTEX_PI UINT64_C(0x100000000)
@@ -483,4 +483,5 @@ _Static_assert(sizeof(struct uos_utc_time)==16,"UTC time ABI size");
 #define UOS_ELOOP (-27LL)
 #define UOS_EDEADLK (-28LL)
 #define UOS_EOWNERDEAD (-29LL)
+#define UOS_TID_ERRNO_SLOT 1
 #endif

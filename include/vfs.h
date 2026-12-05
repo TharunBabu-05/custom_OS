@@ -1,5 +1,6 @@
 #ifndef OS_VFS_H
 #define OS_VFS_H
+void vfs_identity(unsigned uid,unsigned gid);
 #include "fat32.h"
 #include "persist.h"
 #include "data_extents.h"

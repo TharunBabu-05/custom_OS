@@ -15,9 +15,16 @@ struct mapped_file {
     const void *identity;
     unsigned bytes,refs;
 };
+struct elf_backing {
+    unsigned refs;
+    size_t bytes;
+    bool share;
+    unsigned char data[];
+};
 struct user_vma {
     struct user_vma *next;
     struct mapped_file *file;
+    struct elf_backing *image;
     uint64_t first,end,offset;
     unsigned protection,ceiling;
     bool shared,huge,elf;
@@ -41,6 +48,7 @@ struct user_vm_block {
     unsigned index;
 };
 static struct vm_page *file_pages,*image_pages;
+static struct vm_page *share_image_page(struct vm_page *);
 
 void user_vm_ranges(const struct user_vm_space *vm,user_vm_emit_range emit,void *context)
 {
@@ -383,6 +391,17 @@ enum user_vm_fault_result user_vm_fault(struct user_vm_space *vm,uint64_t *root,
     if (!leaf && !(leaf=fresh=new_leaf(index,&result))) { goto fail; }
     struct vm_page *page=old ? old : read_page(area,address,&result);
     if (!page) { goto fail; }
+    uint64_t start=address&~(PAGE_SIZE-1);
+    uint64_t offset=area->offset+start-area->first;
+    if (!old && area->image && offset<area->image->bytes) {
+        size_t bytes=area->image->bytes-offset;
+        if (bytes>PAGE_SIZE) { bytes=PAGE_SIZE; }
+        memcpy((void *)(uintptr_t)page->physical,area->image->data+offset,bytes);
+    }
+    if (!old && area->image && area->image->share && !(area->protection&UOS_WRITE)) {
+        page=share_image_page(page);
+    }
+    if (!old && (area->protection&VM_EXEC)) { mmu_clean_user_code(page->physical); }
     bool from_swap=page->swap!=0;
     if (from_swap) {
         page=new_page(&result);
@@ -416,6 +435,7 @@ enum user_vm_fault_result user_vm_fault(struct user_vm_space *vm,uint64_t *root,
         ++vm->table_pages;
     }
     if (asid) { mmu_invalidate_asid(asid); }
+    if (!old && (area->protection&VM_EXEC)) { mmu_publish_user_code(); }
     return !old || old==page || put_page(old) ? USER_VM_FAULT_OK : USER_VM_FAULT_DENIED;
 fail:
     if (fresh) { (void)free_leaf(fresh); }
@@ -508,20 +528,16 @@ static bool same_image_page(uint64_t a,uint64_t b)
     }
     return true;
 }
-static void share_image_page(struct user_vm_space *vm,uint64_t address,unsigned protection)
+static struct vm_page *share_image_page(struct vm_page *page)
 {
-    struct user_vm_leaf *leaf=leaf_at(vm,leaf_slot(address));
-    unsigned slot=page_slot(address);
-    struct vm_page *page=leaf->pages[slot];
     for (struct vm_page *candidate=image_pages;candidate;candidate=candidate->next) {
         if (!same_image_page(page->physical,candidate->physical)) { continue; }
-        ++candidate->refs;leaf->pages[slot]=candidate;
-        leaf->entries[slot]=descriptor(candidate,protection);
-        if (protection&VM_EXEC) { mmu_clean_user_code(candidate->physical); }
+        ++candidate->refs;
         (void)put_page(page);
-        return;
+        return candidate;
     }
     page->image=true;page->next=image_pages;image_pages=page;
+    return page;
 }
 unsigned user_vm_image_shared(unsigned *references)
 {
@@ -539,17 +555,18 @@ bool user_vm_load_segment(struct user_vm_space *vm,uint64_t *root,const struct a
     struct user_vma *area=area_at(vm,segment->vaddr);
     area->elf=true;
     area->ceiling=area->protection=protection|(execute ? VM_EXEC : 0);
-    for (uint64_t at=0;at<segment->filesz;at+=PAGE_SIZE) {
-        uint64_t va=segment->vaddr+at;
-        if (user_vm_fault(vm,root,0,va,write,UINT32_MAX)!=USER_VM_FAULT_OK) { return false; }
-        struct user_translation mapping;
-        if (!user_vm_lookup(vm,va,&mapping)) { return false; }
-        size_t bytes=segment->filesz-at<PAGE_SIZE ? (size_t)(segment->filesz-at) : PAGE_SIZE;
-        memcpy((void *)(uintptr_t)mapping.physical,file+segment->offset+at,bytes);
-        if (execute) { mmu_clean_user_code(mapping.physical); }
-        if (share && !write) { share_image_page(vm,va,area->protection); }
-    }
+    if (!segment->filesz) { return true; }
+    struct elf_backing *backing=kvmalloc(sizeof(*backing)+segment->filesz);
+    if (!backing) { return false; }
+    backing->refs=1;backing->bytes=segment->filesz;backing->share=share;
+    memcpy(backing->data,file+segment->offset,segment->filesz);
+    area->image=backing;
     return true;
+}
+bool user_vm_executable(const struct user_vm_space *vm,uint64_t address)
+{
+    const struct user_vma *area=area_at(vm,address);
+    return area && (area->protection&VM_EXEC);
 }
 bool user_vm_discardable(const struct user_vm_space *vm)
 {
@@ -645,6 +662,7 @@ static void split_area(struct user_vma *area,uint64_t cut,struct user_vma *right
     right->first=cut;right->offset+=cut-area->first;
     area->end=cut;area->next=right;
     if (area->file) { ++area->file->refs; }
+    if (area->image) { ++area->image->refs; }
 }
 
 static bool split_range(struct user_vm_space *vm,uint64_t first,uint64_t end)
@@ -724,6 +742,7 @@ static bool free_area(struct user_vma *area)
         clean=kfile_close(file->owner,file->pin)==FS_OK;
         clean=kfree(file) && clean;
     }
+    if (area->image && !--area->image->refs) { clean=kfree(area->image) && clean; }
     return kfree(area) && clean;
 }
 
@@ -842,6 +861,7 @@ bool user_vm_clone(struct user_vm_space *target,uint64_t *root,const struct user
         if (!copy) { goto fail; }
         *copy=*area;copy->next=NULL;
         if (copy->file) { ++copy->file->refs; }
+        if (copy->image) { ++copy->image->refs; }
         *link=copy;link=&copy->next;
     }
     if (source->middle && !(target->middle=table_page())) { goto fail; }

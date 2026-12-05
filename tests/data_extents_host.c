@@ -286,6 +286,31 @@ static void clone_tests(void)
     equals(&v,"/clone-copy","origCLON",8);release(&v);
     puts("PASS: reflink shares allocation, preserves independent identity, copies on write and survives remount.");
 }
+static void ownership_tests(void)
+{
+    struct data_extents v={0};
+    reset();open_device(&v,true);
+    data_extents_identity(70001,80001);
+    data_extents_file_defaults(0027,11);
+    assert(data_extents_mkdir(&v,"/owned")==FS_OK);
+    assert(data_extents_write(&v,"/owned/item","abc",3,false)==FS_OK);
+    assert(data_extents_chmod(&v,"/owned/item",0640)==FS_OK);
+    data_extents_identity(70002,80001);
+    assert(data_extents_chmod(&v,"/owned/item",0777)==FS_ACCESS);
+    assert(data_extents_remove(&v,"/owned/item",false)==FS_ACCESS);
+    assert(data_extents_move(&v,"/owned/item","/moved",false)==FS_ACCESS);
+    assert(data_extents_move(&v,"/keep","/owned/keep",false)==FS_ACCESS);
+    data_extents_identity(70001,80001);
+    assert(data_extents_move(&v,"/owned/item","/owned/moved",false)==FS_OK);
+    release(&v);restart();open_device(&v,true);
+    struct fs_metadata info;
+    assert(data_extents_metadata(&v,"/owned/moved",&info)==FS_OK);
+    assert(info.uid==70001 && info.gid==80001 && (info.mode&0777)==0640);
+    data_extents_identity(0,0);
+    data_extents_file_defaults(0,0);
+    release(&v);
+    puts("PASS: v6 ownership and mode survive rename and remount, with both parent permissions enforced.");
+}
 static void torture(void)
 {
     static struct fault_media media={.random=0xb32fa4a7};
@@ -329,6 +354,7 @@ int main(int argc,char **argv)
     put32(mbr+454,START);put32(mbr+458,SECTORS);
     mutation_tests();
     clone_tests();
+    ownership_tests();
     fault_tests();
     torture();
     static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char backing[BLOCK_CACHE_BACKING_PAGES*BLOCK_CACHE_PAGE_BYTES];

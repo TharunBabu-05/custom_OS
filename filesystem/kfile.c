@@ -290,7 +290,7 @@ enum fs_result kfile_open_in(uint64_t owner,const char *root,const char *cwd,con
         struct fs_metadata info;
         r=vfs_metadata(absolute,&info);if (r!=FS_OK) { goto out; }
         unsigned access=(flags&KFILE_READ ? 0400 : 0)|(flags&KFILE_WRITE ? 0200 : 0);
-        if ((info.mode&access)!=access) { r=FS_ACCESS;goto out; }
+        if (!fs_mode_allows(&info,access)) { r=FS_ACCESS;goto out; }
     }
     if (!ops && conflict(absolute,(flags&KFILE_WRITE)!=0)) { r=FS_BUSY;goto out; }
     uint32_t bytes=0;

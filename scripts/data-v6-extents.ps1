@@ -168,9 +168,12 @@ function Read-Index([IO.Stream]$Stream,[byte[]]$Bytes,[uint32]$Nodes,[uint64]$Us
         $length=[BitConverter]::ToUInt64($Bytes,$at+8)
         $digest=[byte[]]$Bytes[($at+16)..($at+47)]
         $at+=48
-        $inode=0L;$created=0L;$modified=0L;$mode=if ($kind -eq 2) { 511 } else { 438 }
+        $inode=0L;$created=0L;$modified=0L;$uid=0;$gid=0
+        $owned=$kind -band 0x4000
+        Check (!$owned -or ($kind -band 0x8000)) 'Ownership requires inode metadata'
+        $mode=if ($kind -eq 2) { 511 } else { 438 }
         if ($kind -band 0x8000) {
-            $kind=$kind -band 0x7fff
+            $kind=$kind -band 0x3fff
             Check ($Bytes.Length-$at -ge 28) 'Short inode metadata'
             $inode=[BitConverter]::ToUInt64($Bytes,$at)
             $created=[BitConverter]::ToUInt64($Bytes,$at+8)
@@ -179,6 +182,12 @@ function Read-Index([IO.Stream]$Stream,[byte[]]$Bytes,[uint32]$Nodes,[uint64]$Us
             Check ($inode -gt 0 -and $inode -le $Generation -and $mode -le 511 -and
                    [BitConverter]::ToUInt16($Bytes,$at+26) -eq 0) 'Invalid inode metadata'
             $at+=28
+        }
+        if ($owned) {
+            Check ($Bytes.Length-$at -ge 8) 'Short inode ownership'
+            $uid=[BitConverter]::ToUInt32($Bytes,$at)
+            $gid=[BitConverter]::ToUInt32($Bytes,$at+4)
+            $at+=8
         }
         Check ($nameBytes -gt 0 -and $nameBytes -le 249 -and $kind -in 1,2,3 -and
                ($kind -ne 3 -or ($inode -and $length -gt 0 -and $length -lt 256)) -and
@@ -207,12 +216,12 @@ function Read-Index([IO.Stream]$Stream,[byte[]]$Bytes,[uint32]$Nodes,[uint64]$Us
             Check (!$length -and !$count -and (Equal-Bytes $digest $zero[0..31])) 'Directory has file data'
         }
         $entry=[pscustomobject]@{Path=$name;Directory=($kind -eq 2);SymbolicLink=($kind -eq 3);
-            Bytes=[long]$length;Digest=$digest;Extents=$runs;Inode=$inode;Mode=$mode;Created=$created;Modified=$modified}
+            Bytes=[long]$length;Digest=$digest;Extents=$runs;Inode=$inode;Mode=$mode;Created=$created;Modified=$modified;Uid=$uid;Gid=$gid}
         if ($inode -and $inodes.ContainsKey($inode)) {
             $first=$inodes[$inode]
             Check ($kind -ne 2 -and !$first.Directory -and $entry.SymbolicLink -eq $first.SymbolicLink -and
                 $entry.Bytes -eq $first.Bytes -and $mode -eq $first.Mode -and $created -eq $first.Created -and
-                $modified -eq $first.Modified -and (Equal-Bytes $digest $first.Digest) -and
+                $modified -eq $first.Modified -and $uid -eq $first.Uid -and $gid -eq $first.Gid -and (Equal-Bytes $digest $first.Digest) -and
                 $runs.Count -eq $first.Extents.Count) 'Conflicting hard links'
             for ($i=0;$i -lt $runs.Count;++$i) {
                 Check ($runs[$i].Start -eq $first.Extents[$i].Start -and $runs[$i].Count -eq $first.Extents[$i].Count) 'Conflicting hard link extents'
@@ -456,7 +465,7 @@ try {
         PartitionOffset=$partitionOffset;PopulatedBytes=$endBlock*$blockBytes;Superblocks=$latest.Superblocks
         UsedBlocks=$latest.UsedBlocks;Entries=@($latest.Entries | ForEach-Object {
             [pscustomobject]@{Path=$_.Path;Directory=$_.Directory;Bytes=$_.Bytes;Extents=$_.Extents.Count;
-                SymbolicLink=$_.SymbolicLink;Inode=$_.Inode;Mode=$_.Mode;Created=$_.Created;Modified=$_.Modified;
+                SymbolicLink=$_.SymbolicLink;Inode=$_.Inode;Mode=$_.Mode;Uid=$_.Uid;Gid=$_.Gid;Created=$_.Created;Modified=$_.Modified;
                 SHA256=$(if (!$_.Directory) { [BitConverter]::ToString($_.Digest).Replace('-','').ToLowerInvariant() })}
         })
     }

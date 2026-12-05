@@ -86,6 +86,13 @@ struct fd_reference { uint64_t owner,token;unsigned kind,refs; };
 struct numbered_fd { uint64_t token;struct fd_reference *object;uint8_t kind,flags; };
 struct process;
 struct process_pi_mutex;
+struct legacy_elf {
+    struct legacy_elf *next;
+    struct app_segment segment;
+    unsigned refs;
+    bool share;
+    unsigned char data[];
+};
 enum { POLL_READY_BITS=6 };
 struct poll_watch {
     struct numbered_fd fd;
@@ -138,6 +145,7 @@ struct resource_group {
     bool exhausted;
 };
 struct process {
+    struct legacy_elf *lazy_elf;
     struct process *next;
     struct run_link ready_link;
     struct futex_link futex_link;
@@ -586,6 +594,19 @@ static bool process_translation(const struct process *p,uint64_t va,struct user_
 
 static bool oom_reap(struct process *requester);
 static bool reclaim_page(struct process *requester,uint64_t address);
+static bool legacy_elf_fault(struct process *,uint64_t,bool);
+static const struct legacy_elf *legacy_elf_at(const struct process *p,uint64_t page)
+{
+    for (const struct legacy_elf *s=p->lazy_elf;s;s=s->next) {
+        if (page>=s->segment.vaddr && page-s->segment.vaddr<s->segment.memsz) { return s; }
+    }
+    return NULL;
+}
+static bool image_executable(const struct process *p,uint64_t address)
+{
+    const struct legacy_elf *s=legacy_elf_at(p,address&~(PAGE_SIZE-1));
+    return (s && (s->segment.flags&APP_PF_X)) || user_vm_executable(&p->vm,address);
+}
 static enum user_vm_fault_result general_fault(struct process *p,uint64_t va,bool write,bool reclaim)
 {
     struct process *space=address_space(p);
@@ -633,6 +654,11 @@ static bool user_range(struct process *p,uint64_t address,size_t bytes,bool writ
         } else if (stack_pending(p,va==first ? address : va,0)) {
             if (!stack_page) { stack_page=va; }
         } else {
+            const struct legacy_elf *segment=legacy_elf_at(space,va);
+            if (segment) {
+                if (write && !(segment->segment.flags&APP_PF_W)) { return false; }
+                continue;
+            }
             const struct vm_region *region=vm_demand_at(space,va);
             if (!region || (write && !(region->live_rights&UOS_WRITE))) { return false; }
             missing=true;
@@ -640,6 +666,10 @@ static bool user_range(struct process *p,uint64_t address,size_t bytes,bool writ
     }
     if (stack_page && !stack_grow(p,stack_page)) { return false; }
     if (missing && !vm_fault_in(space,first,last)) { return false; }
+    for (uint64_t va=first;space->lazy_elf && va<=last;va+=PAGE_SIZE) {
+        if (legacy_elf_at(space,va) && !user_mmu_lookup(&space->tables,va,&(struct user_translation){0}) &&
+            !legacy_elf_fault(space,va,write)) { return false; }
+    }
     for (uint64_t va=first;general && va<=last;va+=PAGE_SIZE) {
         if (!user_mmap_address(va)) { continue; }
         struct user_translation t;
@@ -883,6 +913,11 @@ void process_asid_info(void)
 static bool release_memory(struct process *p)
 {
     bool good=true;
+    while (p->lazy_elf) {
+        struct legacy_elf *segment=p->lazy_elf;
+        p->lazy_elf=segment->next;
+        if (!--segment->refs && !kfree(segment)) { good=false; }
+    }
     if (p->asid) {
         /* The boot CPU owns this tag, and the scheduler has returned every
          * slice to the kernel root. Reuse only after the broadcast completes. */
@@ -954,6 +989,14 @@ static bool load_segments(struct process *p,const struct app_image_plan *plan,
     for (unsigned i=0;i<plan->count;++i) {
         const struct app_segment *s=&plan->segments[i];
         if (user_mmap_address(s->vaddr)) { continue; }
+        if (!p->debug_child) {
+            struct legacy_elf *backing=kvmalloc(sizeof(*backing)+s->filesz);
+            if (!backing) { return false; }
+            *backing=(struct legacy_elf){.next=p->lazy_elf,.segment=*s,.refs=1,.share=share};
+            copy(backing->data,image+s->offset,s->filesz);
+            p->lazy_elf=backing;
+            continue;
+        }
         enum user_page_kind kind=s->flags&APP_PF_X ? USER_PAGE_RX : s->flags&APP_PF_W ? USER_PAGE_RW : USER_PAGE_RO;
         for (uint64_t at=0;at<s->memsz;at+=PAGE_SIZE) {
             unsigned bytes_here=at<s->filesz ? (unsigned)(s->filesz-at) : 0;
@@ -1184,7 +1227,7 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
     if (plan.interpreter_bytes) { p->context.x[0]=plan.entry; }
     /* A new image never inherits FP/SIMD contents from an earlier occupant. */
     p->fp_used=false;zero(&p->fp,sizeof(p->fp));
-    p->stack_low=p->stack_top-USER_STACK_INITIAL_PAGES*PAGE_SIZE;p->sp=p->stack_top;p->status=READY;
+    p->stack_low=p->stack_top-USER_STACK_INITIAL_PAGES*PAGE_SIZE;p->sp=p->stack_top-16;p->status=READY;
     p->symbol_bias=plan.bias;
     p->quantum_ticks=UOS_SCHED_NORMAL;p->permissions=UOS_POLICY_ALL;
     p->numbered[0].kind=FD_INPUT;p->numbered[1].kind=FD_OUTPUT;p->numbered[2].kind=FD_CONSOLE;
@@ -3309,9 +3352,9 @@ static void service_file_hashes(uint64_t flags)
             if (!job->buffered) {
                 if (p->suspended_at) { break; }
                 size_t want=job->remaining<sizeof(job->chunk) ? job->remaining : sizeof(job->chunk);
-                fs_identity(p->uid,p->gid);
+                vfs_identity(p->uid,p->gid);
                 enum fs_result read=kfile_read(p->owner,job->handle,job->chunk,want,&job->buffered);
-                fs_identity(0,0);
+                vfs_identity(0,0);
                 if (read!=FS_OK || job->buffered!=want) { wait_complete(p,UOS_ERROR);break; }
             }
             if (!task_compute_step(hash_compute,job,flags)) { hash_computing=job;return; }
@@ -3323,9 +3366,9 @@ static void service_file_hashes(uint64_t flags)
         unsigned char digest[32];
         uint64_t output=job->output;
         sha256_final(&job->hash,digest);
-        fs_identity(p->uid,p->gid);
+        vfs_identity(p->uid,p->gid);
         bool valid=user_range(p,output,sizeof(digest),true);
-        fs_identity(0,0);
+        vfs_identity(0,0);
         if (!p->file_hash) { continue; }
         if (valid) { user_copy(p,output,digest,sizeof(digest),true); }
         wait_complete(p,valid ? 0 : UOS_EFAULT);
@@ -3716,7 +3759,8 @@ static void pty_notify(uint64_t master)
 static bool signal_code(struct process *p,uint64_t address)
 {
     struct user_translation mapping;
-    return !(address&3) && process_translation(p,address,&mapping) && mapping.kind==USER_PAGE_RX;
+    return !(address&3) && (image_executable(p,address) ||
+        (process_translation(p,address,&mapping) && mapping.kind==USER_PAGE_RX));
 }
 static int64_t configure_signal(struct process *p,const struct exception_frame *f)
 {
@@ -4153,7 +4197,7 @@ static void account_tick(struct process *p)
 static bool reschedule(struct exception_frame *frame,bool timer,bool deadline)
 {
     if (remote_dispatch) { return true; }
-    fs_identity(0,0);
+    vfs_identity(0,0);
     struct process *old=task_at(current);uint64_t owner=old->owner;
     old->context=*frame;old->context.spsr=(frame->spsr&0xf0000000ULL)|0x340;save_user_registers(old);
     refresh();
@@ -4572,7 +4616,7 @@ static int64_t numbered_open(struct process *p,uint64_t address,uint64_t bytes,u
     if ((flags&UOS_WRITE) && !(p->permissions&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
     uint64_t token;
     enum fs_result r=kfile_open_in(owner,process_root(p),p->cwd,path,(unsigned)flags&~UOS_CLOEXEC,&token);
-    if (r!=FS_OK) { return numbered_error(r); }
+    if (r!=FS_OK) { return r==FS_ACCESS ? UOS_EACCES : numbered_error(r); }
     return numbered_install(p,slot,FD_FILE,(int64_t)token,(unsigned)flags);
 }
 static int64_t numbered_object_open(struct process *p,uint64_t operation,uint64_t arg,uint64_t bytes,uint64_t pid)
@@ -5203,7 +5247,9 @@ static unsigned scalar_syscall(struct exception_frame *f,uint64_t pid,uint64_t t
     }
     case UOS_SYS_CRYPTO_FEATURES:f->x[0]=crypto_ce_features();return SCALAR_POLICY;
     case UOS_SYS_GETPID:f->x[0]=pid;return SCALAR_PID;
-    case UOS_SYS_GETTID:f->x[0]=tid;return SCALAR_PID;
+    case UOS_SYS_GETTID:
+        if (f->x[0]) { return 0; }
+        f->x[0]=tid;return SCALAR_PID;
     case UOS_SYS_ARGC:f->x[0]=argc;return SCALAR_ARGC;
     case UOS_SYS_POLICY_GET:
         if (f->x[0]) { return 0; }
@@ -5614,11 +5660,14 @@ static int64_t vfs_control(struct process *p,const struct exception_frame *f)
             if (r==FS_OK) { user_copy(p,arg,source,actual,true);return (int64_t)actual; }
         } else if (op==UOS_VFS_STAT || op==UOS_VFS_LSTAT) {
             struct fs_metadata info;
-            if (!user_range(p,arg,sizeof(struct uos_file_metadata),true)) { return UOS_EFAULT; }
+            size_t result_bytes=bytes>=sizeof(struct uos_file_metadata) ?
+                sizeof(struct uos_file_metadata) : offsetof(struct uos_file_metadata,uid);
+            if (!user_range(p,arg,result_bytes,true)) { return UOS_EFAULT; }
             r=vfs_metadata(absolute,&info);
             if (r==FS_OK) {
-                struct uos_file_metadata result={info.inode,info.bytes,info.created,info.modified,info.mode,info.links};
-                user_copy(p,arg,&result,sizeof(result),true);
+                struct uos_file_metadata result={info.inode,info.bytes,info.created,info.modified,
+                    info.mode,info.links,info.uid,info.gid};
+                user_copy(p,arg,&result,result_bytes,true);
             }
         } else { return UOS_ERROR; }
     }
@@ -5878,6 +5927,7 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
         switch (r) {
         case FS_OK:return 0;case FS_NOT_FOUND:return UOS_ENOENT;case FS_EXISTS:return UOS_EEXIST;
         case FS_BUSY:return UOS_EBUSY;case FS_CROSS_DEVICE:return UOS_EXDEV;case FS_READ_ONLY:return UOS_EROFS;case FS_IS_DIR:return UOS_EISDIR;
+        case FS_ACCESS:return UOS_EACCES;
         default:return UOS_ERROR;
         }
     }
@@ -5919,7 +5969,8 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
                     if (live(peer) && ancestor(absolute,peer->cwd)) { return UOS_ERROR; }
                 }
             }
-            if (r==FS_OK) { r=vfs_remove(absolute,c!=0); }return r==FS_OK ? 0 : UOS_ERROR;
+            if (r==FS_OK) { r=vfs_remove(absolute,c!=0); }
+            return r==FS_OK ? 0 : r==FS_ACCESS ? UOS_EACCES : UOS_ERROR;
         }
         r=vfs_prepare_in(process_root(p),p->cwd,requested,absolute);if (r!=FS_OK) { return UOS_ERROR; }
         if (f->x[8]==UOS_SYS_MKDIR) { return vfs_mkdir(absolute)==FS_OK ? 0 : UOS_ERROR; }
@@ -5967,6 +6018,7 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
         if (!user_range(p,a,(size_t)b,false)) { return UOS_EFAULT; }
         user_copy(p,a,buffer,(size_t)b,false);for (size_t i=0;i<b;++i) { if (!buffer[i]) { return UOS_ERROR; } }buffer[b]=0;
         { uint64_t handle;r=kfile_open_in(p->owner,process_root(p),p->cwd,(const char *)buffer,(unsigned)c,&handle);
+          if (r==FS_ACCESS) { return UOS_EACCES; }
           if (r!=FS_OK) { return r==FS_EXISTS && (c&UOS_EXCL) ? UOS_EEXIST : UOS_ERROR; }
           if (handle>INT64_MAX) { (void)kfile_close(p->owner,handle);return UOS_ERROR; }return (int64_t)handle; }
     case UOS_SYS_FSTAT: {
@@ -6038,6 +6090,25 @@ static bool heap_publish(void *context,const struct user_mapping *maps,unsigned 
     struct user_tables old=p->tables;
     p->tables=next;
     if (!user_mmu_release(&old,&table_ops)) { child_cleanup_failed=true; }
+    return true;
+}
+static bool legacy_elf_fault(struct process *p,uint64_t address,bool write)
+{
+    const struct legacy_elf *backing=legacy_elf_at(p,address);
+    if (!backing || (write && !(backing->segment.flags&APP_PF_W))) { return false; }
+    const struct app_segment *s=&backing->segment;
+    enum user_page_kind kind=s->flags&APP_PF_X ? USER_PAGE_RX : s->flags&APP_PF_W ? USER_PAGE_RW : USER_PAGE_RO;
+    uint64_t offset=address-s->vaddr;
+    unsigned bytes=offset<s->filesz ? (unsigned)(s->filesz-offset) : 0;
+    if (bytes>PAGE_SIZE) { bytes=PAGE_SIZE; }
+    if (!load_elf_page(p,address,kind,backing->data+(bytes ? offset : 0),bytes,backing->share && !write)) {
+        return false;
+    }
+    if (!heap_publish(p,p->maps,p->map_count)) {
+        if (!release_mapping(&p->maps[--p->map_count])) { child_cleanup_failed=true; }
+        return false;
+    }
+    if (kind==USER_PAGE_RX) { mmu_publish_user_code(); }
     return true;
 }
 static bool cow_write(struct process *p,uint64_t first,uint64_t last)
@@ -6225,7 +6296,6 @@ static void pi_cleanup(struct process *p)
 
 static int64_t pi_call(struct process *p,uint64_t address,uint64_t timeout,bool unlock)
 {
-    if (p->slot>=SERVICE_SLOT_BASE) { return UOS_EACCES; }
     if (address%sizeof(uint32_t) || !user_range(p,address,sizeof(uint32_t),true)) { return UOS_EFAULT; }
     const struct process *space=address_space(p);
     if (user_mmap_address(address) && !user_vm_private_word(&space->vm,address,true)) { return UOS_EFAULT; }
@@ -6248,6 +6318,7 @@ static int64_t pi_call(struct process *p,uint64_t address,uint64_t timeout,bool 
         *free=(struct process_pi_mutex){word,p};
         return 0;
     }
+    if (p->slot>=SERVICE_SLOT_BASE) { return UOS_EBUSY; }
     for (const struct process *owner=lock->owner;owner;owner=owner->pi_wait ? owner->pi_wait->owner : NULL) {
         if (owner==p) { return UOS_EDEADLK; }
     }
@@ -6805,6 +6876,8 @@ static int64_t fork_process(struct process *p,const struct exception_frame *f,un
     struct process *child=allocate_task(slot);
     if (!child) { return UOS_ENOMEM; }
     child->owner=(1ULL<<63)|++pid_sequence;
+    child->lazy_elf=p->lazy_elf;
+    for (struct legacy_elf *s=child->lazy_elf;s;s=s->next) { ++s->refs; }
     inherit_group(child,p);
     child->namespaces=p->namespaces;
     child->syscall_filter=p->syscall_filter;
@@ -6835,10 +6908,6 @@ static int64_t fork_process(struct process *p,const struct exception_frame *f,un
     unsigned charge=image_charge(child->map_count,&child->tables,&p->vm);
     if (!resize_charge(child,charge) ||
         !user_vm_clone(&child->vm,child->tables.root.entries,&p->vm)) { goto fail; }
-    if (protect_parent) {
-        if (!heap_publish(p,child->maps,child->map_count)) { goto fail; }
-        copy(p->maps,child->maps,child->map_count*sizeof(child->maps[0]));
-    }
     /* Only the parent owns its pending events, ports and network objects. */
     for (unsigned i=0;!ns_flags && i<UOS_NUMBERED_FD_MAX;++i) {
         struct numbered_fd fd=p->numbered[i];
@@ -6851,6 +6920,11 @@ static int64_t fork_process(struct process *p,const struct exception_frame *f,un
         } else if (fd.kind==FD_FILE || fd.kind==FD_INPUT || fd.kind==FD_OUTPUT || fd.kind==FD_CONSOLE) {
             child->numbered[i]=fd;
         }
+    }
+    /* All child references are retained before write-protecting the parent. */
+    if (protect_parent) {
+        if (!heap_publish(p,child->maps,child->map_count)) { goto fail; }
+        copy(p->maps,child->maps,child->map_count*sizeof(child->maps[0]));
     }
     child->heap=p->heap;child->permissions=p->permissions;child->quantum_ticks=p->quantum_ticks;child->file_mask=p->file_mask;
     inherit_cpu_policy(child,p);
@@ -7081,7 +7155,8 @@ fail:
 static bool thread_pc(const struct process *p,uint64_t address)
 {
     struct user_translation translation;
-    return !(address&3) && process_translation(p,address,&translation) && translation.kind==USER_PAGE_RX;
+    return !(address&3) && (image_executable(p,address) ||
+        (process_translation(p,address,&translation) && translation.kind==USER_PAGE_RX));
 }
 static int64_t thread_create(struct process *p,const struct exception_frame *f)
 {
@@ -7115,7 +7190,7 @@ static int64_t thread_create(struct process *p,const struct exception_frame *f)
     thread->owner=(1ULL<<63)|++pid_sequence;
     thread->namespaces=p->namespaces;
     assign_namespace_pids(thread,false);
-    thread->sp=base+THREAD_STACK_BYTES;thread->thread_pointer=f->x[2];
+    thread->sp=base+THREAD_STACK_BYTES-16;thread->thread_pointer=f->x[2];
     thread->deadline=p->deadline;
     thread->quantum_ticks=p->quantum_ticks;
     inherit_cpu_policy(thread,p);
@@ -7165,7 +7240,9 @@ static bool thread_syscall(uint64_t call)
      * remains with the leader. Numbered descriptors are group-owned. */
     return call==UOS_SYS_EXIT || call==UOS_SYS_YIELD || call==UOS_SYS_SLEEP_MS || call==UOS_SYS_SLEEP_US ||
            call==UOS_SYS_WORD_WAIT || call==UOS_SYS_WORD_WAKE ||
-           call==UOS_SYS_NUMBERED_FD || call==UOS_SYS_EVENT_WAIT || call==UOS_SYS_SCHED_CONTROL;
+           call==UOS_SYS_NUMBERED_FD || call==UOS_SYS_EVENT_WAIT || call==UOS_SYS_SCHED_CONTROL ||
+           call==UOS_SYS_ALLOC_PAGES || call==UOS_SYS_FREE_PAGES || call==UOS_SYS_RESIZE_PAGES ||
+           call==UOS_SYS_WRITE;
 }
 static unsigned syscall_permission(const struct process *p,const struct exception_frame *f)
 {
@@ -7343,13 +7420,18 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
     if (scalar_syscall(f,visible_pid(space,space),visible_pid(space,p),space->args.count,space->permissions,0)) { return true; }
     save_user_registers(p);
     if ((f->esr>>26)==0x15 && !(f->esr&0xffff)) {
+        if (f->x[8]==UOS_SYS_GETTID && f->x[0]==UOS_TID_ERRNO_SLOT) {
+            uint64_t top=p->thread_stack ? p->thread_stack+THREAD_STACK_BYTES : p->stack_top;
+            f->x[0]=top-16;
+            return true;
+        }
         if (p->debug_child && (f->x[8]==UOS_SYS_EXEC || f->x[8]==UOS_SYS_EXECVE ||
             f->x[8]==UOS_SYS_CREDENTIALS)) { f->x[0]=(uint64_t)UOS_EACCES;return true; }
         if (f->x[8]==UOS_SYS_PTRACE) { f->x[0]=ptrace_call(p,f);return true; }
         if (p->thread_stack && !thread_syscall(f->x[8])) {
             f->x[0]=(uint64_t)UOS_EACCES;return true;
         }
-        unsigned denied=syscall_permission(p,f)&~p->permissions;
+        unsigned denied=syscall_permission(space,f)&~space->permissions;
         if (denied) {
             audit_record(UOS_AUDIT_CAPABILITY,process_pid(space),space->uid,f->x[8] | (uint64_t)denied<<32);
             f->x[0]=(uint64_t)UOS_EACCES;
@@ -7357,7 +7439,7 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
         }
         if (f->x[8]==UOS_SYS_ALLOC_PAGES || f->x[8]==UOS_SYS_FREE_PAGES || f->x[8]==UOS_SYS_MEMORY_INFO ||
             f->x[8]==UOS_SYS_RESIZE_PAGES || f->x[8]==UOS_SYS_MEMORY_PRESSURE) {
-            f->x[0]=(uint64_t)memory_call(p,f);if (!live(p)) { return schedule(f,false); }return true;
+            f->x[0]=(uint64_t)memory_call(space,f);if (!live(space)) { return schedule(f,false); }return true;
         }
         if ((f->x[8]>=UOS_SYS_VM_CREATE && f->x[8]<=UOS_SYS_VM_UNMAP) ||
             (f->x[8]>=UOS_SYS_VM_FILE && f->x[8]<=UOS_SYS_VM_INFO) || f->x[8]==UOS_SYS_VM_RESERVE || f->x[8]==UOS_SYS_VM_BOOT_FILE) {
@@ -7433,7 +7515,7 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
             bool reading=f->x[8]==UOS_SYS_STDIN;
             if (!reading) { file_defaults(space->file_mask); }
             unsigned slot=reading ? 0 : 1;
-            int64_t result=descriptor_transfer(p,slot,f->x[0],f->x[1],reading,true);
+            int64_t result=descriptor_transfer(space,slot,f->x[0],f->x[1],reading,true);
             if (!reading) { file_defaults(0); }
             if (result==UOS_EAGAIN && !p->thread_stack && p->numbered[slot].kind==FD_LOCAL &&
                 wait_arm(p,POLL_WAIT,wait_until(UOS_WAIT_MAX_MS))) {
@@ -7590,10 +7672,15 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
         cow_present(space,page,&existing) && cow_write(space,page,page)) { return true; }
     /* Lazy file pages, demand-zero and stack growth handle translation faults. */
     unsigned translation=f->esr&0x5bf;
-    if (data_abort && user_mmap_address(f->far) &&
+    bool translation_fault=!(f->esr&(1u<<10)) && (f->esr&63)>=5 && (f->esr&63)<=7;
+    if (translation_fault && (data_abort || (ec==0x20 && image_executable(space,f->far))) &&
+        legacy_elf_at(space,page) && !user_mmu_lookup(&space->tables,page,&existing) &&
+        legacy_elf_fault(space,page,data_abort && (f->esr&0x40))) { return true; }
+    bool missing_code=ec==0x20 && translation_fault && user_vm_executable(&space->vm,f->far);
+    if (missing_code || (data_abort && user_mmap_address(f->far) &&
         ((translation>=5 && translation<=7) || translation==11 ||
-         (f->esr&0x7ff)==0x4e || (f->esr&0x7ff)==0x4f)) {
-        enum user_vm_fault_result result=general_fault(p,page,(f->esr&0x40)!=0,true);
+         (f->esr&0x7ff)==0x4e || (f->esr&0x7ff)==0x4f))) {
+        enum user_vm_fault_result result=general_fault(p,page,data_abort && (f->esr&0x40)!=0,true);
         if (result==USER_VM_FAULT_OK) { return true; }
         if (result==USER_VM_FAULT_NO_PAGES) {
             if (p->thread_stack) { stop_process(p,OOM_KILLED,137,0); }
@@ -7623,9 +7710,9 @@ static bool dispatch_exception(struct exception_frame *f,unsigned events,bool ir
 {
     const struct process *space=address_space(task_at(current));
     proc_view_owner=space->owner;
-    fs_identity(space->uid,space->gid);
+    vfs_identity(space->uid,space->gid);
     bool handled=dispatch_user_exception(f,events,irq_ok);
-    fs_identity(0,0);
+    vfs_identity(0,0);
     proc_view_owner=0;
     return handled;
 }

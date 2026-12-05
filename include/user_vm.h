@@ -20,6 +20,7 @@ struct user_vm_space {
  * with a replacement root only during publication of that process's tables. */
 bool user_vm_install(const struct user_vm_space *,uint64_t root[512]);
 bool user_vm_access(const struct user_vm_space *,uint64_t address,bool write);
+bool user_vm_executable(const struct user_vm_space *,uint64_t address);
 bool user_vm_lookup(const struct user_vm_space *,uint64_t address,struct user_translation *);
 typedef void (*user_vm_emit_range)(uint64_t first,uint64_t end,unsigned protection,bool shared,void *);
 void user_vm_ranges(const struct user_vm_space *,user_vm_emit_range,void *);

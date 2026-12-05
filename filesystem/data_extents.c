@@ -8,12 +8,14 @@
 enum {
     SECTOR_BYTES=512, EXTENT_BLOCK=4096, SECTORS_PER_BLOCK=8, SECTORS_PER_GIB=2097152,
     INDEX_LIMIT=2*1024*1024, RECORD_BYTES=48, RUN_BYTES=12, PATH_LIMIT=RAMFS_PATH_MAX-7,
-    META_FLAG=0x8000,META_BYTES=28,KIND_FILE=1,KIND_DIR=2,KIND_LINK=3
+    META_FLAG=0x8000,OWNER_FLAG=0x4000,META_BYTES=28,OWNER_BYTES=8,KIND_FILE=1,KIND_DIR=2,KIND_LINK=3
 };
-static unsigned create_mask;
+static unsigned create_mask,current_uid,current_gid;
 static uint64_t edit_time;
 void data_extents_file_defaults(unsigned mask,uint64_t timestamp)
 { create_mask=mask&0777;edit_time=timestamp; }
+void data_extents_identity(unsigned uid,unsigned gid)
+{ current_uid=uid;current_gid=gid; }
 struct checkpoint {
     struct data_extent_slot status;
     uint64_t used;
@@ -117,14 +119,25 @@ static enum fs_result read_checkpoint(const struct data_extents *v,unsigned slot
     return FS_OK;
 }
 
-static unsigned entry_kind(const unsigned char *p) { return u16(p+2)&~META_FLAG; }
+static unsigned entry_kind(const unsigned char *p) { return u16(p+2)&~(META_FLAG|OWNER_FLAG); }
 static bool directory(const unsigned char *p) { return entry_kind(p)==KIND_DIR; }
 static unsigned header_bytes(const unsigned char *p)
-{ return RECORD_BYTES+(u16(p+2)&META_FLAG ? META_BYTES : 0); }
+{
+    unsigned flags=u16(p+2);
+    return RECORD_BYTES+(flags&META_FLAG ? META_BYTES : 0)+(flags&OWNER_FLAG ? OWNER_BYTES : 0);
+}
 static uint64_t inode_number(const unsigned char *p)
 { return p && (u16(p+2)&META_FLAG) ? u64(p+48) : 0; }
 static unsigned entry_mode(const unsigned char *p)
 { return header_bytes(p)>RECORD_BYTES ? u16(p+72) : directory(p) ? 0777 : 0666; }
+static unsigned entry_uid(const unsigned char *p) { return u16(p+2)&OWNER_FLAG ? u32(p+76) : 0; }
+static unsigned entry_gid(const unsigned char *p) { return u16(p+2)&OWNER_FLAG ? u32(p+80) : 0; }
+static bool entry_allows(const unsigned char *p,unsigned bits)
+{
+    unsigned shift=!current_uid || current_uid==entry_uid(p) ? 0 : current_gid==entry_gid(p) ? 3 : 6;
+    unsigned mask=bits>>shift;
+    return (entry_mode(p)&mask)==mask;
+}
 static const unsigned char *entry_path(const unsigned char *p) { return p+header_bytes(p); }
 static const unsigned char *entry_runs(const unsigned char *p) { return entry_path(p)+u16(p); }
 static uint32_t record_bytes(const unsigned char *entry)
@@ -137,10 +150,12 @@ static const unsigned char *find_inode(const unsigned char *index,const unsigned
     }
     return NULL;
 }
-static void put_metadata(unsigned char *p,uint64_t inode,uint64_t created,uint64_t modified,unsigned mode)
+static void put_metadata(unsigned char *p,uint64_t inode,uint64_t created,uint64_t modified,
+                         unsigned mode,unsigned uid,unsigned gid)
 {
-    put16(p+2,entry_kind(p)|META_FLAG);put64(p+48,inode);
+    put16(p+2,entry_kind(p)|META_FLAG|((uid || gid) ? OWNER_FLAG : 0));put64(p+48,inode);
     put64(p+56,created);put64(p+64,modified);put16(p+72,mode);put16(p+74,0);
+    if (uid || gid) { put32(p+76,uid);put32(p+80,gid); }
 }
 static unsigned parent_length(const unsigned char *path,unsigned length)
 {
@@ -219,7 +234,7 @@ static bool valid_index(const struct data_extents *v,const struct checkpoint *c,
         uint64_t inode=inode_number(p);
         if (head!=RECORD_BYTES && (!inode || inode>c->status.generation || entry_mode(p)>0777 || u16(p+74))) { return false; }
         const unsigned char *previous=find_inode(index,p,inode);
-        if (previous && (kind==KIND_DIR || !equal(previous+2,p+2,head-2) ||
+        if (previous && (kind==KIND_DIR || header_bytes(previous)!=head || !equal(previous+2,p+2,head-2) ||
                          !equal(entry_runs(previous),entry_runs(p),runs*RUN_BYTES))) { return false; }
         bool shared=previous || shared_payload(index,p);
         const unsigned char *run=entry_runs(p);
@@ -410,7 +425,7 @@ enum fs_result data_extents_metadata(const struct data_extents *v,const char *pa
     }
     unsigned type=kind==KIND_DIR ? FS_MODE_DIR : kind==KIND_LINK ? FS_MODE_LINK : FS_MODE_FILE;
     *out=(struct fs_metadata){inode,u64(entry+8),inode ? u64(entry+56) : 0,
-        inode ? u64(entry+64) : 0,type|entry_mode(entry),links,0,0};
+        inode ? u64(entry+64) : 0,type|entry_mode(entry),links,entry_uid(entry),entry_gid(entry)};
     return FS_OK;
 }
 enum fs_result data_extents_readlink(const struct data_extents *v,const char *path,char *buffer,size_t limit,size_t *count)
@@ -624,20 +639,23 @@ static enum fs_result plan_edit(const struct data_extents *v,const struct extent
         const unsigned char *source=edit->reuse;
         unsigned length=0;while (edit->path[1+length]) { ++length; }
         unsigned runs=source ? u32(source+4) : 0;
-        if ((size_t)(end-at)<RECORD_BYTES+META_BYTES+length+RUN_BYTES*runs) { return FS_NO_SPACE; }
+        const unsigned char *metadata=source ? source : edit->old;
+        unsigned uid=metadata && !edit->clone ? entry_uid(metadata) : current_uid;
+        unsigned gid=metadata && !edit->clone ? entry_gid(metadata) : current_gid;
+        unsigned header=RECORD_BYTES+META_BYTES+((uid || gid) ? OWNER_BYTES : 0);
+        if ((size_t)(end-at)<header+length+RUN_BYTES*runs) { return FS_NO_SPACE; }
         if (source) { memcpy(at,source,RECORD_BYTES); }
         else {
             memset(at,0,RECORD_BYTES);
             put16(at+2,edit->directory ? KIND_DIR : edit->symlink ? KIND_LINK : KIND_FILE);
             put64(at+8,edit->size);
         }
-        const unsigned char *metadata=source ? source : edit->old;
         uint64_t inode=edit->clone ? 0 : inode_number(metadata);
         uint64_t created_at=inode ? u64(metadata+56) : edit_time;
         uint64_t modified=source && !edit->touch ? (inode ? u64(metadata+64) : 0) : edit_time;
         unsigned mode=edit->change_mode ? edit->mode : metadata ? entry_mode(metadata) :
             edit->symlink ? 0777 : (edit->directory ? 0777 : 0666)&~create_mask;
-        put_metadata(at,inode ? inode : v->generation+1,created_at,modified,mode);
+        put_metadata(at,inode ? inode : v->generation+1,created_at,modified,mode,uid,gid);
         put16(at,length);memcpy((void *)entry_path(at),edit->path+1,length);
         if (source) { memcpy((void *)entry_runs(at),entry_runs(source),RUN_BYTES*runs); }
         else if (!edit->directory) {
@@ -828,7 +846,7 @@ static enum fs_result mutation_parent(const struct data_extents *v,const unsigne
     if (!found) { return FS_NOT_FOUND; }
     const unsigned char *entry=v->index+v->entries[i];
     if (!directory(entry)) { return FS_NOT_DIR; }
-    return (entry_mode(entry)&0300)==0300 ? FS_OK : FS_ACCESS;
+    return entry_allows(entry,0300) ? FS_OK : FS_ACCESS;
 }
 static enum fs_result target_entry(const struct data_extents *v,const char *path,const unsigned char **entry)
 {
@@ -850,7 +868,7 @@ static enum fs_result change_file(struct data_extents *v,struct extent_edit *edi
     r=target_entry(v,edit->path,&edit->old);
     if (r!=FS_OK) { return r; }
     if (edit->old && directory(edit->old)) { return FS_IS_DIR; }
-    if (edit->old && (entry_kind(edit->old)!=KIND_FILE || !(entry_mode(edit->old)&0200))) { return FS_ACCESS; }
+    if (edit->old && (entry_kind(edit->old)!=KIND_FILE || !entry_allows(edit->old,0200))) { return FS_ACCESS; }
     if (edit->preserve && !edit->old) { return FS_NOT_FOUND; }
     if (edit->preserve && edit->size) {
         if (u64(edit->old+8)>DATA_EXTENT_WRITE_MAX) { return FS_FILE_TOO_LARGE; }
@@ -934,6 +952,7 @@ enum fs_result data_extents_chmod(struct data_extents *v,const char *path,unsign
     if (mode&~0777u) { return FS_BAD_ARGUMENT; }
     const unsigned char *entry;r=lookup(v,path,&entry);if (r!=FS_OK) { return r; }
     if (!entry || entry_kind(entry)==KIND_LINK) { return FS_UNSUPPORTED; }
+    if (current_uid && current_uid!=entry_uid(entry)) { return FS_ACCESS; }
     return commit_edit(v,&(struct extent_edit){.path=path,.old=entry,.reuse=entry,.mode=mode,.change_mode=true});
 }
 enum fs_result data_extents_link(struct data_extents *v,const char *from,const char *to)

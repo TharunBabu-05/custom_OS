@@ -216,6 +216,12 @@ static enum fs_result pending_flush(unsigned i)
     return r;
 }
 
+void vfs_identity(unsigned uid,unsigned gid)
+{
+    fs_identity(uid,gid);
+    data_extents_identity(uid,gid);
+}
+
 static enum fs_result pending_patch(const char *path,uint32_t size,uint32_t offset,const void *bytes,size_t length)
 {
     if (extents.failed) { return FS_IO; }
@@ -1018,7 +1024,11 @@ static enum fs_result patch_open(const char *absolute,uint32_t size,uint32_t off
             struct fs_metadata info;
             enum fs_result r=data_extents_metadata(&extents,path,&info);
             if (r!=FS_OK) { return r; }
-            if (info.links==1) { return pending_patch(absolute,size,offset,bytes,length); }
+            unsigned uid,gid;
+            fs_get_identity(&uid,&gid);
+            if (info.links==1 && !uid && !info.uid && !info.gid) {
+                return pending_patch(absolute,size,offset,bytes,length);
+            }
         }
         enum fs_result r=pending_flush(pending_find(absolute));
         return r==FS_OK ? data_extents_patch(&extents,path,size,offset,bytes,length) : r;

@@ -12,7 +12,17 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-int errno;
+int *__uos_errno_location(void)
+{
+    uintptr_t current;
+    __asm__ volatile("mrs %0,tpidr_el0" : "=r"(current));
+    uintptr_t slot=(uintptr_t)uos_call2(UOS_SYS_GETTID,UOS_TID_ERRNO_SLOT,0);
+    if (!current) {
+        __asm__ volatile("msr tpidr_el0,%0" :: "r"(slot) : "memory");
+        current=slot;
+    }
+    return (int *)(current==slot ? current : slot);
+}
 extern void uos_signal_restorer(void);
 
 static int64_t result(int64_t value)
@@ -163,8 +173,8 @@ static int stat_file(const char *path,struct stat *out,unsigned op)
 {
     if (!path || !out) { errno=EFAULT;return -1; }
     struct uos_file_metadata info;
-    if (result(uos_vfs_control(op,path,(uintptr_t)&info,0))<0) { return -1; }
-    *out=(struct stat){info.mode,(off_t)info.bytes,info.inode,info.links,info.created,info.modified};
+    if (result(uos_vfs_control(op,path,(uintptr_t)&info,sizeof(info)))<0) { return -1; }
+    *out=(struct stat){info.mode,(off_t)info.bytes,info.inode,info.links,info.created,info.modified,info.uid,info.gid};
     return 0;
 }
 int stat(const char *path,struct stat *out) { return stat_file(path,out,UOS_VFS_STAT); }
