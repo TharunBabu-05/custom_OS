@@ -537,3 +537,31 @@ no redirection descriptor. A timed key read keeps its own timeout.
   room histories through the B+Tree storage used by ukv. Join shows the
   latest eight messages and can post, switch rooms or refresh. Each action
   opens a short request. Display names are labels supplied by clients.
+
+## Mini-Script and the file manager
+
+`run /boot/ULUA.ELF /data/example.ul` evaluates an OurOS Mini-Script file.
+The language uses parenthesized expressions and semicolon line comments.
+An example creates a closure and uses it to print `42`.
+
+```text
+(let make (fn (x) (fn (y) (add x y)))
+  (let plus40 (make 40)
+    (print (plus40 (get (list 2) 0)))))
+```
+
+`let` takes a name, initializer, and body. Functions take one parameter and
+capture lexical bindings. `begin` evaluates expressions in sequence, and
+`if` treats zero and `nil` as false. Lists use zero-based indexes. Dictionaries
+take alternating string keys and values, such as `(dict "port" 7000)`.
+`(read PATH)` and `(write PATH TEXT)` work with text files. `(tcp IP PORT TEXT)`
+sends a text request to a numeric IPv4 peer, closes the send side, and reads
+the reply to EOF. File reads and TCP replies are limited to 4 KiB each.
+
+`run -i /boot/UFM.ELF /boot /data` opens two directory panes in an ANSI
+terminal. Use Tab to switch panes, Up and Down to select an entry, and Left
+to go to the parent. Enter or Right opens directories or launches an ELF.
+`c`, `m`, and `r` copy, move, and clone into the other pane. Reflink requires
+a writable v6 extent volume, and move requires a compatible source and
+destination. `a` archives a directory as `.tar.gz`, `z` compresses
+a file as `.gz`, `h` previews the first 256 bytes in hex, and `q` exits.

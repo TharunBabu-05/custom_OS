@@ -59,7 +59,7 @@
     hv_load HV_SCTLR,sctlr_el1
 .endm
 
-/* x0=context, x1=physical deadline, x2=virtual IRQ, x3=tagged root.
+/* x0=context, x1=physical deadline, x2=virtual IRQ, x3=tagged root, x4=affinity.
  * EL2 owns the boot CPU's PPI 26 only while a guest slice is active.
  * Other physical IRQs are returned to the host without acknowledging them. */
 hv_v2_enter:
@@ -89,6 +89,8 @@ hv_v2_enter:
     hv_save 48,cnthp_ctl_el2
     hv_save 56,cnthp_cval_el2
     hv_save 72,mdcr_el2
+    orr x4,x4,#0x80000000
+    msr vmpidr_el2,x4
 
     mov x4,#0x08000000
     ldr w5,[x4,#0x100]
@@ -100,8 +102,6 @@ hv_v2_enter:
     mov x4,#1
     msr cnthp_ctl_el2,x4
     msr cnthctl_el2,xzr
-    mov x4,#0x80000000
-    msr vmpidr_el2,x4
     mov x4,#0x37ff
     msr cptr_el2,x4
     /* The guest profile leaves PMU and hardware debug owned by the host. */

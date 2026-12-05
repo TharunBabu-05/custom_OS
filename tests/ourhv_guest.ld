@@ -6,5 +6,5 @@ SECTIONS {
     .bss (NOLOAD) : { *(.bss .bss.*) *(COMMON) }
     /DISCARD/ : { *(.comment*) *(.note*) *(.eh_frame*) }
     ASSERT(SIZEOF(.text)<0x10000,"guest text exceeds its slot")
-    ASSERT(.<0x17000,"guest BSS overlaps its stack")
+    ASSERT(.<0x16000,"guest BSS overlaps the secondary stack")
 }

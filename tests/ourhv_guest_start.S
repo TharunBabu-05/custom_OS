@@ -9,6 +9,16 @@ _start:
 1:  wfi
     b 1b
 
+.global guest_secondary_start
+guest_secondary_start:
+    mov x1,#0x10000
+    add x1,x1,#7,lsl #12
+    mov sp,x1
+    adr x1,guest_vectors
+    msr vbar_el1,x1
+    isb
+    b guest_secondary
+
 .balign 2048
 guest_vectors:
 .rept 5

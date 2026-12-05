@@ -57,7 +57,7 @@ try {
     Invoke-Tool gcc ($flags+@('-c','kernel/process/elf_app.c','-o',"$out/elf_app.o"))
     Invoke-Tool gcc ($flags+@('-c','lib/crypto_ce.c','-o',"$out/crypto-ce.o"))
     Invoke-Tool gcc @('-c','arch/aarch64/crypto/ce.S','-o',"$out/crypto-ce-asm.o")
-    foreach ($source in @('crypto','p256','ecdsa','trust_time','pinned_cert','tls13_auth','tls13_keys','aes','aes_gcm','tls13_client','http_download','http1','websocket','ssh2','compress','image_decode','audio_stream','synth','btree','gfx3d','chacha_aead','json')) {
+    foreach ($source in @('crypto','p256','ecdsa','trust_time','pinned_cert','tls13_auth','tls13_keys','aes','aes_gcm','tls13_client','http_download','http1','websocket','ssh2','compress','image_decode','audio_stream','synth','btree','gfx3d','ui','chacha_aead','json')) {
         $accel=if ($source -in @('aes','aes_gcm')) { @('-DOUROS_CRYPTO_ACCEL') } else { @() }
         Invoke-Tool gcc ($flags+@($accel)+@('-c',"lib/$source.c",'-o',"$out/$source.o"))
     }
@@ -67,7 +67,7 @@ try {
     $runtimeObjects=@('memory','allocator','allocator-svc','libc','scan','time','math','regex','setjmp','app_args','sha256','crypto-ce','crypto-ce-asm','tls_net',
         'tcp_io','udp_io','ipv6','dns','dir_walk','wave','wave_mix','text_io','ustar','elf_app','audio_client',
         'crypto','p256','ecdsa','trust_time','pinned_cert','tls13_auth','tls13_keys','aes','aes_gcm',
-        'tls13_client','http_download','http_net','http1','websocket','ssh2','compress','image_decode','audio_stream','synth','btree','gfx3d','chacha_aead','json','native_dev','native_object','unified_diff','ucc_preprocess')
+        'tls13_client','http_download','http_net','http1','websocket','ssh2','compress','image_decode','audio_stream','synth','btree','gfx3d','ui','chacha_aead','json','native_dev','native_object','unified_diff','ucc_preprocess')
     $archive="$out/libuos.a"
     $temporaryArchive="$out/libuos-$([guid]::NewGuid().ToString('N')).a"
     try {
@@ -107,8 +107,8 @@ try {
     $built=0
     $fpApps=@('fpchk','forkchk','libcchk','thrchk','uwasm')
     # Segmented RX/RO/RW applications with writable globals.
-    $segmentedApps=@('edit','elfchk','forkchk','libcchk','thrchk','uasm','ucc','umake','ugit','diff','patch','ukv','pkgbuild','perf','ourvm','uld','uar','udbg','uwasm','utun','uraft','uhttpd','ubrowse','ujq','uchat')
-    foreach ($app in @('hello','counter','fault','badptr','files','leak','spin','busy','kern','text','xstack','echo','pwd','cat','ls','sleep','sleeper','dozer','toolchk','shell','ttychk','ttydeny','mutate','copychk','spawnchk','childchk','orphan','capchk','ttypar','iochk','ioraw','stream','hash','pipechk','datacap','datagen','mvchk','dirchk','replchk','exec','execchk','env','envchk','envrace','profchk','memchk','memdemo','heapchk','heapdemo','ps','v4chk','bigapp','df','udpchk','tcpchk','utccheck','certchk','tlschk','tlsecho','pkgget','grep','wc','head','find','du','cmp','hexdump','wavinfo','wavtone','wavedit','tail','cut','sort','uniq','tr','tar','fdchk','fddup','fdnum','corechk','pkg32','treechk','schedchk','mapcat','vmchk','mmapchk','oomchk','wordchk','thrchk','localchk','largechk','piechk','dynchk','posixchk','pagechk','ports','ipcecho','chanchk','eventchk','limchk','sysstat','procevt','tmrchk','netstat','elfchk','stackchk','fpchk','forkchk','libcchk','tcpsrv','tty','more','edit','compress','fschk','top','login','httpget','forth','svcfuzz','rtchk','fw','doh','webstat','ssh','imgview','audiod','ptychk','contain','nschk','govchk','uasm','ucc','umake','ugit','diff','patch','ukv','pkgbuild','perf','ourvm','cube3d','clipd','uld','uar','udbg','uwasm','utun','uraft','uhttpd','ubrowse','ujq','uchat','usynth','ufuse','ubackup','auditd','secchk','umux','ucrash','ustrace','upcap')) {
+    $segmentedApps=@('edit','elfchk','forkchk','libcchk','thrchk','uasm','ucc','umake','ugit','diff','patch','ukv','pkgbuild','perf','ourvm','uld','uar','udbg','uwasm','utun','uraft','uhttpd','ubrowse','ujq','uchat','ulua','ufm')
+    foreach ($app in @('hello','counter','fault','badptr','files','leak','spin','busy','kern','text','xstack','echo','pwd','cat','ls','sleep','sleeper','dozer','toolchk','shell','ttychk','ttydeny','mutate','copychk','spawnchk','childchk','orphan','capchk','ttypar','iochk','ioraw','stream','hash','pipechk','datacap','datagen','mvchk','dirchk','replchk','exec','execchk','env','envchk','envrace','profchk','memchk','memdemo','heapchk','heapdemo','ps','v4chk','bigapp','df','udpchk','tcpchk','utccheck','certchk','tlschk','tlsecho','pkgget','grep','wc','head','find','du','cmp','hexdump','wavinfo','wavtone','wavedit','tail','cut','sort','uniq','tr','tar','fdchk','fddup','fdnum','corechk','pkg32','treechk','schedchk','mapcat','vmchk','mmapchk','oomchk','wordchk','thrchk','localchk','largechk','piechk','dynchk','posixchk','pagechk','ports','ipcecho','chanchk','eventchk','limchk','sysstat','procevt','tmrchk','netstat','elfchk','stackchk','fpchk','forkchk','libcchk','tcpsrv','tty','more','edit','compress','fschk','top','login','httpget','forth','svcfuzz','rtchk','fw','doh','webstat','ssh','imgview','audiod','ptychk','contain','nschk','govchk','uasm','ucc','umake','ugit','diff','patch','ukv','pkgbuild','perf','ourvm','cube3d','clipd','uld','uar','udbg','uwasm','utun','uraft','uhttpd','ubrowse','ujq','uchat','ulua','ufm','usynth','ufuse','ubackup','auditd','secchk','umux','ucrash','ustrace','upcap')) {
         if ($Only -and $app -ne $Only) { continue }
         $name=$app.ToUpperInvariant()
         $appFlags=if ($app -eq 'shell') { $flags+@('-Oz','-fomit-frame-pointer','-flto') } else { $flags }

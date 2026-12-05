@@ -1,5 +1,11 @@
 # Real Raspberry Pi 5 proof
 
+Run `& scripts/verify-proof.ps1 -Update` from the repository root to regenerate
+the capture matrix below. Pass `-Capture` with a list of transcript paths to
+audit other runs. The verifier records the assertions printed by the Pi,
+checks available cleanup and storage diagnostics, and reports transcript
+errors with line numbers.
+
 The Pi ran `TCPSRV.ELF` on port 7000 over the direct cable at
 `192.0.2.2/30`. A Windows client connected, sent 18 bytes, received the
 same bytes back and the server closed cleanly. The run exposed a port-reuse
@@ -559,3 +565,55 @@ The timestamp labels come from the filenames; they are not independently
 verified measurement timestamps. The GIF in `docs/assets/` is a separately
 labelled illustration. See [the verification record](../docs/pi5-hardware-verification.md)
 for the tested setup and remaining limits.
+
+<!-- verify-proof:begin -->
+## Capture verification matrix
+
+Counts describe diagnostics present in the supplied transcripts. Zero means the capture has no matching sample.
+
+| Capture | PASS | Cleanup | File handles | Claims | PMM | EL0 pools | Data checkpoints |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| pi5-hardware-acceptance-2026-12-05.txt | 37 | 1 | 0 | 0 | 0 | 0 | 2 |
+
+### pi5-hardware-acceptance-2026-12-05.txt
+
+SHA-256 `ce43c3c6860d9580394a7f11c0ad79f5fa1563805b3a61cf956546ced349e5a5`
+
+- periodic timer IRQs delivered; asynchronous GPR/SP/NZCV sentinels preserved and foreground responsive.
+- timer preemption preserved EL1 registers and stacks, nested guards deferred preemption, and a mutex donated priority.
+- dynamic slabs, multi-megabyte kernel VM, EL0 denial, realloc and complete PMM cleanup.
+- compaction moved private mappings and reserved a contiguous run.
+- SMP IPI replies=3
+- SMP remap, EL1 read-only and EL0 denial, roots and pages restored.
+- SMP queue verified jobs=16 workers=3
+- SMP memory workers=3 rounds=4
+- page magazine rejected a duplicate free and released backing for an exact window.
+- peripheral IRQ acknowledged, deferred outside IRQ, timer still running.
+- cached RP1 DMA copied 64 bytes, guards, cache state and claims restored.
+- core IPC, descriptor transfer, blocking, signals, fault reports and virtual memory.
+- shared threads, guarded stacks, per-thread registers, join and mapping revocation.
+- contended mutex sleeps and wakes, excludes peers, and handles heap release.
+- local stream backlog, stream EOF, datagrams and numbered file passing.
+- ancillary vectors preserve files, timers and local sockets after sender exit.
+- mixed poll array, repeated edges, level readiness, deadlines and closed descriptors.
+- sparse arena, 1280 resident pages, permissions, partial unmap and exact reuse.
+- shared file aliases, sync, private CoW, fork, descriptor lifetime and writeback on unmap.
+- EL0 huge-page faults, full-block protection, fork isolation and release.
+- multi-megabyte ELF data, demand-zero BSS and private fork writes.
+- PIE relative relocation, writable globals and exec reset.
+- dynamic interpreter, libc symbols and PLT calls.
+- POSIX signal return, descriptor I/O, pipe, fork, execve and waitpid.
+- irreversible syscall filters, errno, SIGSYS and fork/exec inheritance.
+- namespace PIDs, rooted paths, private sockets, pivot, exec and cleanup.
+- ptmx, canonical input, raw bytes, echo, and SIGWINCH.
+- VFS watch events woke a blocked EL0 descriptor reader in order.
+- inherited descriptors, byte-range waits, cycle rejection and close release.
+- overlay copy-up, rename whiteout and unchanged boot bytes.
+- audit chain and requested checkpoint verified.
+- security attest.
+- security ce.
+- security keyring.
+- security audit.
+- tcpsrv echoed 18 bytes and closed.
+- read-only storage sectors=512 fnv1a32=0x00000000e4d803dc
+<!-- verify-proof:end -->

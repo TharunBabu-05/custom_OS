@@ -24,7 +24,7 @@ def run(image, kernel, emulator):
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=OUT, prefix="ourhv-") as directory:
         disk = Path(directory) / "guest-test.qcow2"
-        with qemu["guest_machine"](emulator, kernel, image, disk) as (guest, mount):
+        with qemu["guest_machine"](emulator, kernel, image, disk, cpus=2) as (guest, mount):
             if "extents v6" in mount:
                 guest.check("datawrite on", "extents v6 writable")
             guest.check("hvtest", "PASS: OurHV guest boot")
@@ -42,9 +42,11 @@ def run(image, kernel, emulator):
             guest.check("irq", "virtual timer IRQ delivered")
             guest.check("save", "ourvm: checkpoint committed")
             guest.wait("guest resumed")
+            guest.check("smp", "PASS: guest CPU_ON, distinct affinity, and targeted SGI.")
+            print("PASS: nested guest CPU_ON, distinct affinity, and targeted SGI.")
             guest.check("quit", "child exit=0")
             stop(guest)
-        with qemu["guest_machine"](emulator, kernel, image, disk, reuse=True) as (guest, mount):
+        with qemu["guest_machine"](emulator, kernel, image, disk, cpus=2, reuse=True) as (guest, mount):
             if "extents v6" in mount:
                 guest.check("datawrite on", "extents v6 writable")
             guest.check("appshell", "OurOS EL0 shell")

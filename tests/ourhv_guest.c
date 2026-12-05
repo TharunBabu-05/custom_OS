@@ -16,6 +16,8 @@ static unsigned char sector[512],input[64],output[256];
 static volatile uint8_t status;
 static struct { uint32_t op,reserved;uint64_t sector; } request;
 static volatile unsigned timer_seen;
+static volatile unsigned secondary_ready,sgi_seen;
+extern void guest_secondary_start(void);
 static uint32_t read_reg(uint64_t base,unsigned offset)
 { return *(volatile uint32_t *)(uintptr_t)(base+offset); }
 static void write_reg(uint64_t base,unsigned offset,uint32_t value)
@@ -105,7 +107,47 @@ void guest_irq(void)
         __asm__ volatile("msr cntv_ctl_el0,xzr" ::: "memory");
         ++timer_seen;
     }
-    if (id<64) { write_reg(HV_GICC,16,id); }
+    if (id==7) { ++sgi_seen; }
+    if ((id&1023)<64) { write_reg(HV_GICC,16,id); }
+}
+
+static int64_t psci(uint64_t fn,uint64_t affinity,uint64_t entry,uint64_t context)
+{
+    register uint64_t x0 __asm__("x0")=fn;
+    register uint64_t x1 __asm__("x1")=affinity;
+    register uint64_t x2 __asm__("x2")=entry;
+    register uint64_t x3 __asm__("x3")=context;
+    __asm__ volatile("hvc #0" : "+r"(x0) : "r"(x1),"r"(x2),"r"(x3) : "memory");
+    return (int64_t)x0;
+}
+
+void guest_secondary(uint64_t context)
+{
+    uint64_t mpidr;
+    __asm__ volatile("mrs %0,mpidr_el1" : "=r"(mpidr));
+    write_reg(HV_GICC,4,0xff);
+    write_reg(HV_GICC,0,1);
+    secondary_ready=(mpidr&255)==1 && context==0x1234 ? 1 : 2;
+    __asm__ volatile("msr daifclr,#2" ::: "memory");
+    while (!sgi_seen) { wait(); }
+    (void)psci(0x84000002,0,0,0);
+    for (;;) { wait(); }
+}
+
+static void smp_probe(void)
+{
+    secondary_ready=sgi_seen=0;
+    write_reg(HV_GICD,0,1);
+    uint64_t entry=(uintptr_t)guest_secondary_start;
+    if (psci(0xc4000003,2,entry,0)!=-2 || psci(0xc4000003,1,entry,0x1234)!=0) {
+        text("FAIL: guest PSCI CPU_ON\n");return;
+    }
+    while (!secondary_ready) { wait(); }
+    bool duplicate_denied=psci(0xc4000003,1,entry,0)==-4;
+    write_reg(HV_GICD,0xf00,2u<<16|7);
+    while (psci(0x84000004,1,0,0)==0) { wait(); }
+    text(secondary_ready==1 && sgi_seen==1 && duplicate_denied ?
+         "PASS: guest CPU_ON, distinct affinity, and targeted SGI.\n" : "FAIL: guest secondary state\n");
 }
 static void timer(void)
 {
@@ -126,6 +168,7 @@ static bool instruction(const char *line,bool disk)
 {
     if (same(line,"quit")) { return false; }
     if (same(line,"irq")) { timer();return true; }
+    if (same(line,"smp")) { smp_probe();return true; }
     if (same(line,"save")) {
         text("guest checkpoint ready\n");
         checkpoint(0x4350);
@@ -140,7 +183,7 @@ static bool instruction(const char *line,bool disk)
             if (!blk(1) || !blk(4)) { text("disk write failed\n");return true; }
         }
         counter();
-    } else { text("read | inc | irq | save | quit\n"); }
+    } else { text("read | inc | irq | smp | save | quit\n"); }
     return true;
 }
 uint64_t guest_main(uint64_t mode)

@@ -36,13 +36,14 @@ run /boot/GOVCHK.ELF filter
 
 ## OurHV
 
-On QEMU `virt` with `virtualization=on`, OurHV keeps up to four one-vCPU guests
-on the boot CPU. An EL2 timer bounds each slice, and the VMM can run one guest
-or visit its guests in round-robin order. Each guest has its own stage-2 tables,
-register context, and emulated GICv2 distributor and CPU interface. The interrupt
-model covers the virtual timer and the two virtual devices. FP/SIMD, hardware
+On QEMU `virt` with `virtualization=on`, OurHV keeps up to four guests with two
+virtual CPUs each. They take turns on the host boot CPU. The secondary starts
+through PSCI `CPU_ON` over HVC and has its own MPIDR, register context, timer,
+and banked GIC CPU interface. The two vCPUs share stage-2 tables and can send
+targeted GICv2 software interrupts. VirtIO device interrupts target vCPU 0.
+An EL2 timer bounds each vCPU slice. FP/SIMD, hardware
 debug, and PMU are outside the guest profile. `hvtest` runs the original built-in
-guest probe, and `hvinfo` reports active VMs and pages. [Arm stage-2 translation](https://support.arm.com/documentation/102142/0100/Stage-2-translation) · [Arm monitor and debug controls](https://support.arm.com/documentation/ddi0595/2021-09/AArch64-Registers/MDCR-EL2--Monitor-Debug-Configuration-Register--EL2-?lang=en)
+guest probe, and `hvinfo` reports active VMs and pages. [Arm PSCI specification](https://documentation-service.arm.com/static/6703a8b8d7e4b739d817e10d) · [Arm stage-2 translation](https://support.arm.com/documentation/102142/0100/Stage-2-translation) · [Arm monitor and debug controls](https://support.arm.com/documentation/ddi0595/2021-09/AArch64-Registers/MDCR-EL2--Monitor-Debug-Configuration-Register--EL2-?lang=en)
 
 Privileged EL0 runners use `/dev/ourhv` and `UOS_IOCTL_HV` to allocate guest RAM
 slots, read or write memory, get or set core registers, and dequeue VM exits.
@@ -54,7 +55,10 @@ stage-2 RAM accesses. [Virtio specification](https://docs.oasis-open.org/virtio/
 
 `ourvm boot` loads a flat, freestanding guest image. `HVGUEST.BIN` is the nested
 OurOS test profile with its own command loop and guest virtio drivers. It runs
-`read`, `inc`, `irq`, `save`, and `quit`. `ourvm load` restores a saved guest.
+`read`, `inc`, `irq`, `smp`, `save`, and `quit`. `smp` starts the second vCPU,
+checks affinity and SGI delivery, and powers it off. `ourvm load` restores a saved guest.
+The existing checkpoint format requires the secondary vCPU to be off and
+the primary's SGIs to be drained.
 Checkpoints hold core registers, the virtual clock and interrupt state, device
 queue state, memory-slot metadata, and modified pages. Restore opens a fresh
 PTY. The backing disk must still match its saved digest. Checkpoint size is

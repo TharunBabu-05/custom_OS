@@ -31,12 +31,16 @@ struct hv_virtio {
 struct hv_vm {
     uint64_t token,owner,clock_base,disk,disk_bytes,pty[2],lost;
     struct hv_context regs;
+    struct hv_context secondary_regs;
     struct hv_memory mem;
     struct hv_gic gic;
+    struct hv_gic secondary_gic;
     struct hv_virtio dev[2];
     struct uos_hv_event events[HV_EVENTS];
     unsigned event_at,event_count;
-    bool running,started,halted;
+    bool running,started,halted,secondary_online;
+    unsigned next_cpu;
+    uint8_t sgi_sources[2][16];
     char disk_path[RAMFS_PATH_MAX];
 };
 bool hv_memory_init(struct hv_memory *);

@@ -4,7 +4,7 @@
 #include "vfs.h"
 #include <string.h>
 
-#define AVAILABLE_IRQS ((1ULL<<HV_IRQ_TIMER)|(1ULL<<HV_IRQ_BLOCK)|(1ULL<<HV_IRQ_CONSOLE))
+#define AVAILABLE_IRQS (0xffffULL|(1ULL<<HV_IRQ_TIMER)|(1ULL<<HV_IRQ_BLOCK)|(1ULL<<HV_IRQ_CONSOLE))
 
 bool hv_mmio_reserved(uint64_t first,uint64_t end)
 {
@@ -45,7 +45,7 @@ bool hv_gic_mmio(struct hv_gic *g,uint64_t ipa,bool write,uint32_t *v)
             if (*v<64) { g->active=1ULL<<*v; }
             return true;
         case 16:
-            if (write && *v<64 && g->active==(1ULL<<*v)) { g->active=0; }
+            if (write && (*v&1023)<64 && g->active==(1ULL<<(*v&1023))) { g->active=0; }
             return write;
         case 24:if (!write) { *v=hv_gic_irq(g);return true; }return false;
         default:return false;
