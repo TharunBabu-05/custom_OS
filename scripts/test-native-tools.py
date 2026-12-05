@@ -285,6 +285,78 @@ def first_boot(guest, port):
     # Leave the transaction active and terminate the VM without a guest shutdown.
 
 
+def self_hosting(guest):
+    guest.boot()
+    guest.shell()
+    guest.expect("ls /boot/sdk", r"LIBUOS\.A")
+    guest.send("cp /boot/sdk/makefile.txt /data/sdk.mk")
+    guest.app("umake -f /data/sdk.mk -j 2", "umake: complete", timeout=60)
+    guest.app("run /data/sdk.elf", r"^Native SDK build OK$")
+    guest.app("umake -f /data/sdk.mk -j 2", "peak jobs=0")
+    print("PASS: on-device compilation, assembly, archive linking, and incremental rebuild.", flush=True)
+
+    guest.send("mkdir /data/repo")
+    guest.send("cd /data/repo")
+    guest.app("ugit init", "Repository initialized")
+    guest.app("echo first > main.c")
+    guest.app("ugit add main.c", "staged main.c")
+    first = guest.app('ugit commit -m "first snapshot"', r"^commit ([0-9a-f]{64}) first snapshot$").group(1)
+    guest.send("rm main.c")
+    guest.app("echo second > main.c")
+    guest.app("ugit diff main.c", r"^\+second$")
+    guest.app("ugit add main.c", "staged main.c")
+    guest.app("ugit diff", r"^\+second$")
+    guest.app('ugit commit -m "second snapshot"', r"^commit [0-9a-f]{64} second snapshot$")
+    guest.app("ugit log", rf"^commit {first} first snapshot$")
+    guest.app(f"ugit checkout {first[:8]} main.c", "restored main.c")
+    guest.expect("cat main.c", r"^first$")
+    guest.app("ugit checkout HEAD", "restored main.c")
+    guest.expect("cat main.c", r"^second$")
+    guest.send("rm main.c")
+    guest.app("echo unstaged > main.c")
+    guest.app("ugit checkout HEAD", "checkout would overwrite local changes", status=1)
+    guest.app("ugit add -d main.c", "staged main.c")
+    guest.app("ugit diff", r"^-second$")
+    guest.app('ugit commit -m "remove file"', r"^commit [0-9a-f]{64} remove file$")
+    guest.app("ugit checkout HEAD main.c", "file does not exist in that revision", status=1)
+    print("PASS: version-control index, checksummed history, diff, restore, and dirty-file refusal.", flush=True)
+
+    guest.app("echo int > /tmp/first.c")
+    guest.app("echo ret > /tmp/second.s")
+    guest.send("edit /tmp/first.c /tmp/second.s")
+    guest.wait(r"\[35mint")
+
+    def keys(data):
+        for key in data:
+            guest.process.stdin.write(bytes([key]))
+            guest.process.stdin.flush()
+            time.sleep(0.08)
+
+    keys(b"\x0e")
+    guest.wait(r"\[35mret")
+    keys(b"X\x1a\x13\x10")
+    guest.wait(r"\[35mint")
+    keys(b"\x12int\nlong\n\x1a\x19\x13\x11")
+    guest.wait(r"child exit=0$")
+    guest.expect("cat /tmp/first.c", r"^long$")
+    guest.expect("cat /tmp/second.s", r"^ret$")
+    guest.monitor()
+    guest.expect("fileinfo", "Open files: 0/")
+    print("PASS: editor tab switching, syntax colors, undo/redo, incremental replace, and save.", flush=True)
+
+
+def run_self_hosting(qemu, kernel, image):
+    BUILD.mkdir(parents=True, exist_ok=True)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    with tempfile.TemporaryDirectory(prefix="self-hosting-", dir=BUILD) as temp:
+        scratch = Path(temp) / "scratch.img"
+        shutil.copyfile(image, scratch)
+        with Guest(qemu, kernel, scratch, port, BUILD / "self-hosting.log") as guest:
+            self_hosting(guest)
+
+
 def run(qemu, kernel, image):
     BUILD.mkdir(parents=True, exist_ok=True)
     with socket.socket() as listener:
@@ -320,10 +392,12 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--fixtures", type=Path, help="Write the boot fixtures to a staging directory")
     mode.add_argument("--image", type=Path, help="Test a writable v5 image built with the boot fixtures")
+    parser.add_argument("--self-hosting", action="store_true", help="Test the SDK, ugit and full-screen editor")
     parser.add_argument("--kernel", type=Path, default=BUILD / "kernel.bin")
     parser.add_argument("--qemu", type=Path, default=ROOT / ".dist/qemu/qemu-system-aarch64.exe")
     args = parser.parse_args()
     if args.fixtures:
         fixtures(args.fixtures)
     else:
-        run(args.qemu.resolve(strict=True), args.kernel.resolve(strict=True), args.image.resolve(strict=True))
+        verify = run_self_hosting if args.self_hosting else run
+        verify(args.qemu.resolve(strict=True), args.kernel.resolve(strict=True), args.image.resolve(strict=True))

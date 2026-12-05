@@ -58,18 +58,9 @@ static bool write_lines(char prefix,const struct text_file *file,unsigned first,
     return true;
 }
 
-int unified_diff_main(void)
+static int diff_indexed(const char *old,const char *new)
 {
-    char old[DEV_PATH],new[DEV_PATH],header[2*DEV_PATH+80];
-    if (uos_argc()!=3 || uos_arg(1,old,sizeof(old))<=0 || uos_arg(2,new,sizeof(new))<=0 ||
-        strcspn(old,"\r\n\t")!=strlen(old) || strcspn(new,"\r\n\t")!=strlen(new)) {
-        uos_puts("Usage: diff OLD NEW\n");return 2;
-    }
-    size_t before,after;
-    if (!dev_read(old,original.bytes,sizeof(original.bytes),&before) || !index_text(&original,before) ||
-        !dev_read(new,changed.bytes,sizeof(changed.bytes),&after) || !index_text(&changed,after)) {
-        uos_puts("diff: cannot read text inputs\n");return 2;
-    }
+    char header[2*DEV_PATH+80];
     unsigned old_count=original.count,new_count=changed.count,prefix=0,suffix=0;
     while (prefix<old_count && prefix<new_count && same_line(&original,prefix,&changed,prefix)) { ++prefix; }
     if (prefix==old_count && prefix==new_count) { return 0; }
@@ -84,6 +75,31 @@ int unified_diff_main(void)
         !write_lines(' ',&original,first,prefix) || !write_lines('-',&original,prefix,a_end) ||
         !write_lines('+',&changed,prefix,b_end) || !write_lines(' ',&original,a_end,a_end+context)) { return 2; }
     return 1;
+}
+
+int unified_diff_buffers(const char *old,const void *before,size_t before_bytes,
+                         const char *new,const void *after,size_t after_bytes)
+{
+    if (before_bytes>TEXT_LIMIT || after_bytes>TEXT_LIMIT) { return 2; }
+    if (before_bytes) { memcpy(original.bytes,before,before_bytes); }
+    if (after_bytes) { memcpy(changed.bytes,after,after_bytes); }
+    return index_text(&original,before_bytes) && index_text(&changed,after_bytes) ?
+        diff_indexed(old,new) : 2;
+}
+
+int unified_diff_main(void)
+{
+    char old[DEV_PATH],new[DEV_PATH];
+    if (uos_argc()!=3 || uos_arg(1,old,sizeof(old))<=0 || uos_arg(2,new,sizeof(new))<=0 ||
+        strcspn(old,"\r\n\t")!=strlen(old) || strcspn(new,"\r\n\t")!=strlen(new)) {
+        uos_puts("Usage: diff OLD NEW\n");return 2;
+    }
+    size_t before,after;
+    if (!dev_read(old,original.bytes,sizeof(original.bytes),&before) || !index_text(&original,before) ||
+        !dev_read(new,changed.bytes,sizeof(changed.bytes),&after) || !index_text(&changed,after)) {
+        uos_puts("diff: cannot read text inputs\n");return 2;
+    }
+    return diff_indexed(old,new);
 }
 
 struct patch_state { const char *p,*end;unsigned old_line,new_line;size_t bytes; };

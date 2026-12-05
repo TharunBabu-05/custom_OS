@@ -120,7 +120,10 @@ try {
         Require ($link -ge 2 -and $link -lt $clusters+2) 'Invalid root FAT link'
         $cluster=$link
     }
-    $expectedRoots=[int][Math]::Ceiling(($expected.files.Count+2)/16.0)
+    $hasSdk=[bool]$expected.PSObject.Properties['sdk_directory']
+    if ($hasSdk) { Require ($expected.sdk_directory -ceq 'SDK') 'Unexpected SDK directory path' }
+    $rootFiles=@($expected.files | Where-Object { $_.name -notlike 'SDK/*' }).Count
+    $expectedRoots=[int][Math]::Ceiling(($rootFiles+2+[int]$hasSdk)/16.0)
     Require ($expectedRoots -ge 1 -and $expectedRoots -le 32 -and $rootChain.Count -eq $expectedRoots) 'Root directory chain length mismatch'
     $directory=New-Object byte[] ($rootChain.Count*512)
     for ($i=0;$i -lt $rootChain.Count;$i++) {
@@ -131,39 +134,65 @@ try {
         (U16 $directory 20) -eq 0 -and (U16 $directory 26) -eq 0 -and (U32 $directory 28) -eq 0) 'Invalid root volume label'
     $manifestFiles=@{}
     foreach ($record in $expected.files) {
-        Require ($record.name -cmatch '^[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$' -and !$manifestFiles.ContainsKey($record.name) -and
+        Require ($record.name -cmatch '^(?:SDK/)?[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$' -and !$manifestFiles.ContainsKey($record.name) -and
             $record.bytes -gt 0 -and $record.bytes -le [long]$total*512) 'Invalid/duplicate file manifest record'
         $manifestFiles[$record.name]=$record
     }
     $found=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
-    $ended=$false
-    for ($at=32;$at -lt $directory.Length;$at+=32) {
-        if (!$directory[$at]) {
-            $ended=$true
-            for ($j=$at;$j -lt $directory.Length;$j++) { Require ($directory[$j] -eq 0) 'Nonzero root bytes after end marker' }
-            break
+    $directories=@(@{ Bytes=$directory; Prefix=''; First=32 })
+    if ($hasSdk) {
+        Require ([Text.Encoding]::ASCII.GetString($directory,32,11) -ceq 'SDK'.PadRight(11) -and
+            $directory[43] -eq 0x10 -and (U16 $directory 52) -eq 0 -and (U32 $directory 60) -eq 0) 'Invalid SDK directory entry'
+        $sdkCluster=U16 $directory 58
+        Require ($sdkCluster -ge 2 -and $sdkCluster -lt $clusters+2 -and $owned.Add([uint32]$sdkCluster)) 'Invalid SDK cluster'
+        $link=U32 $fat ($sdkCluster*4)
+        Require ($link -ge 0x0ffffff8 -and $link -le 0x0fffffff) 'SDK directory chain length mismatch'
+        $sdkDirectory=ReadAt (([long]$dataLba+$sdkCluster-2)*512) 512
+        for ($dot=0;$dot -lt 2;$dot++) {
+            $at=$dot*32
+            $dotName=('.'*($dot+1)).PadRight(11)
+            $parent=if ($dot) { 0 } else { $sdkCluster }
+            Require ([Text.Encoding]::ASCII.GetString($sdkDirectory,$at,11) -ceq $dotName -and
+                $sdkDirectory[$at+11] -eq 0x10 -and (U16 $sdkDirectory ($at+20)) -eq 0 -and
+                (U16 $sdkDirectory ($at+26)) -eq $parent -and (U32 $sdkDirectory ($at+28)) -eq 0) 'Invalid SDK dot entry'
         }
-        Require ($directory[$at+11] -eq 0x20) 'Unexpected root directory attributes'
-        $base=[Text.Encoding]::ASCII.GetString($directory,$at,8).TrimEnd(' ')
-        $extension=[Text.Encoding]::ASCII.GetString($directory,$at+8,3).TrimEnd(' ')
-        $name=$base+'.'+$extension
-        Require ($name -cmatch '^[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$' -and
-            [Text.Encoding]::ASCII.GetString($directory,$at,11) -ceq ($base.PadRight(8)+$extension.PadRight(3)) -and
-            $found.Add($name) -and $manifestFiles.ContainsKey($name)) 'Invalid/duplicate/unexpected root file'
-        $bytes=U32 $directory ($at+28)
-        Require ($bytes -eq $manifestFiles[$name].bytes) 'Root file size mismatch'
-        $cluster=[uint32](([uint64](U16 $directory ($at+20))*65536)+(U16 $directory ($at+26)))
-        $count=[int][Math]::Ceiling($bytes/512.0)
-        for ($i=0;$i -lt $count;$i++) {
-            Require ($cluster -ge 2 -and $cluster -lt $clusters+2) 'File cluster outside FAT data bounds'
-            Require ($owned.Add($cluster)) 'Cross-linked or cyclic file/root cluster'
-            $link=U32 $fat ($cluster*4)
-            if ($i -eq $count-1) { Require ($link -ge 0x0ffffff8 -and $link -le 0x0fffffff) 'File chain length mismatch' }
-            else { Require ($link -ge 2 -and $link -lt $clusters+2) 'Truncated/invalid file chain' }
-            $cluster=$link
-        }
+        $directories[0].First=64
+        $directories+=@{ Bytes=$sdkDirectory; Prefix='SDK/'; First=64 }
     }
-    Require ($ended -and $found.Count -eq $manifestFiles.Count) 'Root file count or end marker mismatch'
+    foreach ($entry in $directories) {
+        $directory=$entry.Bytes
+        $prefix=$entry.Prefix
+        $first=$entry.First
+        $ended=$false
+        for ($at=$first;$at -lt $directory.Length;$at+=32) {
+            if (!$directory[$at]) {
+                $ended=$true
+                for ($j=$at;$j -lt $directory.Length;$j++) { Require ($directory[$j] -eq 0) 'Nonzero root bytes after end marker' }
+                break
+            }
+            Require ($directory[$at+11] -eq 0x20) 'Unexpected root directory attributes'
+            $base=[Text.Encoding]::ASCII.GetString($directory,$at,8).TrimEnd(' ')
+            $extension=[Text.Encoding]::ASCII.GetString($directory,$at+8,3).TrimEnd(' ')
+            $name=$prefix+$base+'.'+$extension
+            Require ($name -cmatch '^(?:SDK/)?[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$' -and
+                [Text.Encoding]::ASCII.GetString($directory,$at,11) -ceq ($base.PadRight(8)+$extension.PadRight(3)) -and
+                $found.Add($name) -and $manifestFiles.ContainsKey($name)) 'Invalid/duplicate/unexpected root file'
+            $bytes=U32 $directory ($at+28)
+            Require ($bytes -eq $manifestFiles[$name].bytes) 'Root file size mismatch'
+            $cluster=[uint32](([uint64](U16 $directory ($at+20))*65536)+(U16 $directory ($at+26)))
+            $count=[int][Math]::Ceiling($bytes/512.0)
+            for ($i=0;$i -lt $count;$i++) {
+                Require ($cluster -ge 2 -and $cluster -lt $clusters+2) 'File cluster outside FAT data bounds'
+                Require ($owned.Add($cluster)) 'Cross-linked or cyclic file/root cluster'
+                $link=U32 $fat ($cluster*4)
+                if ($i -eq $count-1) { Require ($link -ge 0x0ffffff8 -and $link -le 0x0fffffff) 'File chain length mismatch' }
+                else { Require ($link -ge 2 -and $link -lt $clusters+2) 'Truncated/invalid file chain' }
+                $cluster=$link
+            }
+        }
+        Require $ended 'Missing directory end marker'
+    }
+    Require ($found.Count -eq $manifestFiles.Count) 'Boot file count mismatch'
     Require ($owned.Count -eq $clusters-$free) 'Unowned allocated FAT clusters'
 } finally { $stream.Dispose() }
 
@@ -197,10 +226,10 @@ if ($hasData -and !$extentVolume) {
 } elseif (!$extentVolume) { $fatPath=$path }
 & $seven x $fatPath "-o$work/files" -y | Set-Content (Join-Path $work 'fat-extract.log')
 if ($LASTEXITCODE -ne 0) { throw 'Independent FAT extraction failed' }
-$actual=@(Get-ChildItem -LiteralPath (Join-Path $work 'files') -File)
+$actual=@(Get-ChildItem -LiteralPath (Join-Path $work 'files') -File -Recurse)
 Require ($actual.Count -eq $expected.files.Count) 'Unexpected FAT file count'
 foreach ($file in $expected.files) {
-    Require ($file.name -cmatch '^[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$') 'Invalid manifest name'
+    Require ($file.name -cmatch '^(?:SDK/)?[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$') 'Invalid manifest name'
     $entry=Join-Path $work "files/$($file.name)"
     Require ((Get-Item -LiteralPath $entry).Length -eq $file.bytes -and
         (Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash -eq $file.sha256) "File mismatch: $($file.name)"

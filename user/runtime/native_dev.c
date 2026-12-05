@@ -1,30 +1,41 @@
 #include "native_dev.h"
 #include "elf_app.h"
 
+static bool read_bytes(int64_t fd,void *buffer,size_t size)
+{
+    for (size_t used=0;used<size;) {
+        size_t amount=size-used;
+        if (amount>512) { amount=512; }
+        int64_t actual=uos_read(fd,(unsigned char *)buffer+used,amount);
+        if (actual!=(int64_t)amount) { return false; }
+        used+=amount;
+    }
+    return true;
+}
+
 bool dev_read(const char *path,void *buffer,size_t capacity,size_t *size)
 {
     int64_t fd=uos_open(path,UOS_READ);
     if (fd<0) { return false; }
     struct uos_file_info info;
-    bool ok=uos_fstat(fd,&info)==0 && info.bytes<=capacity;
-    size_t used=0;
-    while (ok && used<info.bytes) {
-        size_t amount=info.bytes-used;
-        if (amount>512) { amount=512; }
-        int64_t actual=uos_read(fd,(unsigned char *)buffer+used,amount);
-        ok=actual==(int64_t)amount;
-        used+=amount;
-    }
+    bool ok=uos_fstat(fd,&info)==0 && info.bytes<=capacity && read_bytes(fd,buffer,(size_t)info.bytes);
     if (uos_close(fd)!=0) { ok=false; }
-    if (ok) { *size=used; }
+    if (ok) { *size=(size_t)info.bytes; }
     return ok;
 }
 
 char *dev_source(const char *path,size_t limit,size_t *size)
 {
-    char *source=malloc(limit+1);
-    if (!source) { return NULL; }
-    if (!dev_read(path,source,limit,size) || memchr(source,0,*size)) { free(source);return NULL; }
+    int64_t fd=uos_open(path,UOS_READ);
+    if (fd<0) { return NULL; }
+    struct uos_file_info info;
+    char *source=NULL;
+    if (!uos_fstat(fd,&info) && info.bytes<=limit && info.bytes<SIZE_MAX) {
+        source=malloc((size_t)info.bytes+1);
+    }
+    bool ok=source && read_bytes(fd,source,(size_t)info.bytes) && !memchr(source,0,(size_t)info.bytes);
+    if (uos_close(fd) || !ok) { free(source);return NULL; }
+    *size=(size_t)info.bytes;
     source[*size]=0;
     return source;
 }

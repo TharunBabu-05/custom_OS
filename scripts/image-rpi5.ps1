@@ -181,12 +181,22 @@ The upstream DTB retains its original notices and corresponding-source terms.
 See PROVENANCE.md in the source repository for details.
 "@
 [IO.File]::WriteAllText((Join-Path $files 'SOURCE.TXT'),$source,[Text.Encoding]::ASCII)
+$sdk=Join-Path $files 'SDK'
+New-Item -ItemType Directory -Path $sdk | Out-Null
+foreach ($name in @('USER.H','LIBC.H','START.S','EXAMPLE.C','HELPER.C','MAKEFILE.TXT')) {
+    Copy-Item -LiteralPath (Join-Path $ProjectRoot "user/sdk/$name") -Destination $sdk
+}
+$sdkObject=Join-Path $work 'libuos.o'
+Invoke-Tool gcc @('-mcpu=cortex-a53','-c',(Join-Path $ProjectRoot 'user/sdk/libuos.S'),'-o',$sdkObject)
+Invoke-Tool ar @('rcsD',(Join-Path $sdk 'LIBUOS.A'),$sdkObject)
+$sdkEntries=@(Get-OurOSOrderedFiles $sdk)
+if ($sdkEntries.Count -gt 13) { throw 'The SDK directory exceeds one FAT sector' }
 $entries=@(Get-OurOSOrderedFiles $files)
 $stamp=Get-OurOSDosTime
 $fatDate=(($stamp.Year-1980) -shl 9) -bor ($stamp.Month -shl 5) -bor $stamp.Day
 $fatTime=($stamp.Hour -shl 11) -bor ($stamp.Minute -shl 5) -bor ($stamp.Second -shr 1)
 # One volume label and one explicit end marker in addition to each file.
-$rootClusters=[int][Math]::Ceiling(($entries.Count+2)/16.0)
+$rootClusters=[int][Math]::Ceiling(($entries.Count+3)/16.0)
 if ($rootClusters -lt 1 -or $rootClusters -gt 32) { throw 'Root directory capacity exceeded' }
 
 # The boot partition has the same geometry on all data formats.
@@ -253,30 +263,46 @@ try {
     }
     $directory=New-Object byte[] ($rootClusters*512)
     PutText $directory 0 ($bootLabel.PadRight(11)); $directory[11]=8
-    $nextCluster=2+$rootClusters; $slot=1
+    $sdkCluster=2+$rootClusters
+    Put32 $fat ($sdkCluster*4) 0x0fffffff
+    PutText $directory 32 ('SDK'.PadRight(11)); $directory[43]=0x10
+    Put16 $directory 58 $sdkCluster
+    $sdkDirectory=New-Object byte[] 512
+    PutText $sdkDirectory 0 ('.'.PadRight(11)); $sdkDirectory[11]=0x10
+    Put16 $sdkDirectory 26 $sdkCluster
+    PutText $sdkDirectory 32 ('..'.PadRight(11)); $sdkDirectory[43]=0x10
+    $nextCluster=$sdkCluster+1
     $records=@()
-    foreach ($entry in $entries) {
-        if ($entry.Name -cnotmatch '^[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$' -or $entry.Length -eq 0) { throw "Unsupported file: $($entry.Name)" }
-        $contents=[IO.File]::ReadAllBytes($entry.FullName)
-        $count=[int][Math]::Ceiling($contents.Length/512.0)
-        if ($nextCluster+$count -gt $clusters+2) { throw 'Image full' }
-        for ($i=0;$i -lt $count;$i++) {
-            $value=if ($i -eq $count-1) { 0x0fffffff } else { $nextCluster+$i+1 }
-            Put32 $fat (($nextCluster+$i)*4) $value
+    foreach ($group in @(
+        @{ Entries=$entries; Bytes=$directory; Prefix='' },
+        @{ Entries=$sdkEntries; Bytes=$sdkDirectory; Prefix='SDK/' }
+    )) {
+        $slot=2
+        $table=$group.Bytes
+        foreach ($entry in $group.Entries) {
+            if ($entry.Name -cnotmatch '^[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$' -or $entry.Length -eq 0) { throw "Unsupported file: $($entry.Name)" }
+            $contents=[IO.File]::ReadAllBytes($entry.FullName)
+            $count=[int][Math]::Ceiling($contents.Length/512.0)
+            if ($nextCluster+$count -gt $clusters+2) { throw 'Image full' }
+            for ($i=0;$i -lt $count;$i++) {
+                $value=if ($i -eq $count-1) { 0x0fffffff } else { $nextCluster+$i+1 }
+                Put32 $fat (($nextCluster+$i)*4) $value
+            }
+            WriteAt (([long]$dataLba+$nextCluster-2)*$sector) $contents
+            $offset=$slot*32; $parts=$entry.Name.Split('.')
+            PutText $table $offset ($parts[0].PadRight(8)+$parts[1].PadRight(3))
+            $table[$offset+11]=0x20
+            Put16 $table ($offset+14) $fatTime; Put16 $table ($offset+16) $fatDate
+            Put16 $table ($offset+18) $fatDate
+            Put16 $table ($offset+22) $fatTime; Put16 $table ($offset+24) $fatDate
+            Put16 $table ($offset+20) ([uint16]($nextCluster -shr 16))
+            Put16 $table ($offset+26) ([uint16]($nextCluster -band 65535))
+            Put32 $table ($offset+28) $contents.Length
+            $records+=[ordered]@{name=($group.Prefix+$entry.Name);bytes=$contents.Length;sha256=(Get-FileHash $entry.FullName -Algorithm SHA256).Hash}
+            $nextCluster+=$count; $slot++
         }
-        WriteAt (([long]$dataLba+$nextCluster-2)*$sector) $contents
-        $offset=$slot*32; $parts=$entry.Name.Split('.')
-        PutText $directory $offset ($parts[0].PadRight(8)+$parts[1].PadRight(3))
-        $directory[$offset+11]=0x20
-        Put16 $directory ($offset+14) $fatTime; Put16 $directory ($offset+16) $fatDate
-        Put16 $directory ($offset+18) $fatDate
-        Put16 $directory ($offset+22) $fatTime; Put16 $directory ($offset+24) $fatDate
-        Put16 $directory ($offset+20) ([uint16]($nextCluster -shr 16))
-        Put16 $directory ($offset+26) ([uint16]($nextCluster -band 65535))
-        Put32 $directory ($offset+28) $contents.Length
-        $records+=[ordered]@{name=$entry.Name;bytes=$contents.Length;sha256=(Get-FileHash $entry.FullName -Algorithm SHA256).Hash}
-        $nextCluster+=$count; $slot++
     }
+    WriteAt (([long]$dataLba+$sdkCluster-2)*$sector) $sdkDirectory
     WriteAt ([long]$dataLba*$sector) $directory
     WriteAt (($start+$reserved)*$sector) $fat
     WriteAt (($start+$reserved+$fatSectors)*$sector) $fat
@@ -305,7 +331,7 @@ try {
 $manifest=[ordered]@{board='Raspberry Pi 5 Model B';status='EXPERIMENTAL';
     hardware_status='ARTIFACT-UNVERIFIED';profile_hardware_status=$piProfile.HardwareProfile;
     bytes=[long]$diskSectors*$sector;partition_lba=$start;partition_sectors=$total;fat='FAT32';
-    asset_revision=$assets.revision;wifi_revision=$WifiAssets.revision;console=$Console;files=$records;
+    asset_revision=$assets.revision;wifi_revision=$WifiAssets.revision;console=$Console;files=$records;sdk_directory='SDK';
     data_format=$DataVersion;data_lba=$dataStart;data_sectors=$dataSectors}
 if ($extentVolume) {
     $manifest.data_entries=@()

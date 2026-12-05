@@ -1,4 +1,5 @@
 #include "text_io.h"
+#include "libc.h"
 #include <string.h>
 
 enum { EDIT_BYTES=512, COMMAND_BYTES=128 };
@@ -123,12 +124,28 @@ static void history(struct editor *edit,bool redo)
 }
 
 enum { SCREEN_COLS=80,SCREEN_ROWS=24,DOC_PAGE=4096 };
+struct screen_change {
+    struct screen_change *next;
+    size_t at,removed,added,before,after;
+    uint64_t previous,revision;
+    unsigned char bytes[];
+};
+struct history_page {
+    struct history_page *next;
+    size_t size,used;
+    unsigned char data[];
+};
 struct screen_doc {
+    struct screen_doc *next;
+    struct screen_change *undo,*redo;
+    struct history_page *history;
+    uint64_t revision,saved,sequence;
+    char path[256];
+    char syntax;
     unsigned char *text;
     size_t used,limit,cursor,top,column;
     size_t capacity;
     unsigned width,height;
-    bool dirty;
     const char *status;
 };
 
@@ -186,31 +203,69 @@ static size_t screen_line_end(const struct screen_doc *doc,size_t at)
     while (at<doc->used && doc->text[at]!='\n') { ++at; }
     return at;
 }
-static bool screen_row(const struct screen_doc *doc,size_t start)
+static bool screen_keyword(char syntax,const unsigned char *word,size_t length)
 {
-    size_t end=screen_line_end(doc,start),shown=0,used=0;
+    static const char *const c_words[]={"break","case","char","const","continue","default","do","else",
+        "enum","extern","for","if","int","long","return","short","sizeof","static","struct","switch",
+        "typedef","union","unsigned","void","volatile","while"};
+    static const char *const asm_words[]={"add","adr","adrp","and","b","bl","br","cbnz","cbz","cmp",
+        "eor","ldp","ldr","mov","movk","movz","orr","ret","sp","stp","str","sub","svc"};
+    if (syntax=='s' && (word[0]=='.' || ((word[0]=='x' || word[0]=='w' || word[0]=='v') &&
+        length>1 && isdigit(word[1])))) { return true; }
+    const char *const *words=syntax=='c' ? c_words : asm_words;
+    size_t count=syntax=='c' ? sizeof(c_words)/sizeof(*c_words) : sizeof(asm_words)/sizeof(*asm_words);
+    for (size_t i=0;i<count;++i) {
+        if (strlen(words[i])==length && !memcmp(words[i],word,length)) { return true; }
+    }
+    return false;
+}
+
+static bool screen_word(unsigned char c)
+{
+    return isalnum(c) || c=='_' || c=='.';
+}
+
+static bool screen_row(const struct screen_doc *doc,size_t start,bool *block_comment,bool output)
+{
+    size_t end=screen_line_end(doc,start),shown=0,used=0,keyword_end=0,comment_end=0;
     char line[SCREEN_COLS*6+16];
     unsigned previous=0;
     unsigned char quote=0;
     bool comment=false,escaped=false;
-    for (size_t at=start;at<end && shown<doc->width;++at) {
+    for (size_t at=start;at<end;++at) {
         unsigned char c=doc->text[at];
-        if (!quote && (c=='#' || (c=='/' && at+1<end && doc->text[at+1]=='/'))) { comment=true; }
-        unsigned color=comment ? 2 : quote || c=='"' || c=='\'' ? 3 : c>='0' && c<='9' ? 6 : 0;
-        if (!comment) {
+        unsigned char next=at+1<end ? doc->text[at+1] : 0;
+        if (*block_comment) {
+            if (c=='*' && next=='/' && at>=comment_end) {
+                *block_comment=false;comment_end=at+2;
+            }
+        } else if (doc->syntax && !quote && !comment && at>=comment_end) {
+            comment=(doc->syntax=='c' && c=='#') || (doc->syntax=='s' && c==';') || (c=='/' && next=='/');
+            if (doc->syntax=='c' && c=='/' && next=='*') { *block_comment=true;comment_end=at+2; }
+            if (at>=keyword_end && screen_word(c) && (at==start || !screen_word(doc->text[at-1]))) {
+                size_t last=at+1;
+                while (last<end && screen_word(doc->text[last])) { ++last; }
+                if (screen_keyword(doc->syntax,doc->text+at,last-at)) { keyword_end=last; }
+            }
+        }
+        bool commented=comment || *block_comment || at<comment_end;
+        unsigned color=!doc->syntax ? 0 : commented ? 2 : quote || c=='"' || c=='\'' ? 3 :
+            at<keyword_end ? 5 : isdigit(c) ? 6 : 0;
+        if (!commented) {
             if (!quote && (c=='"' || c=='\'')) { quote=c; }
             else if (quote && !escaped && c==quote) { quote=0; }
             escaped=quote && !escaped && c=='\\';
         }
-        if (at-start<doc->column) { continue; }
+        if (!output || at-start<doc->column || shown==doc->width) { continue; }
         if (color!=previous) {
-            const char *ansi=color==2 ? "\033[32m" : color==3 ? "\033[33m" : color==6 ? "\033[36m" : "\033[0m";
+            const char *ansi=color==2 ? "\033[32m" : color==3 ? "\033[33m" :
+                color==5 ? "\033[35m" : color==6 ? "\033[36m" : "\033[0m";
             while (*ansi) { line[used++]=*ansi++; }
             previous=color;
         }
         line[used++]=(char)(c=='\t' ? ' ' : c);++shown;
     }
-    return text_write(line,used) && uos_puts("\033[0m\033[K\r\n")==9;
+    return !output || (text_write(line,used) && uos_puts("\033[0m\033[K\r\n")==9);
 }
 
 static bool screen_draw(struct screen_doc *doc)
@@ -224,15 +279,27 @@ static bool screen_draw(struct screen_doc *doc)
     if (column-doc->column>=doc->width) { doc->column=column-doc->width+1; }
     size_t next=doc->top;
     if (uos_puts("\033[H")!=3) { return false; }
+    bool block_comment=false;
+    if (doc->syntax=='c') {
+        for (size_t at=0;at<next;at=screen_line_end(doc,at)+1) {
+            (void)screen_row(doc,at,&block_comment,false);
+        }
+    }
     for (unsigned i=0;i<doc->height;++i) {
         size_t end=screen_line_end(doc,next);
-        if (!screen_row(doc,next)) { return false; }
+        if (!screen_row(doc,next,&block_comment,true)) { return false; }
         next=end+(end<doc->used);
     }
-    const char *status=doc->status ? doc->status : doc->dirty ? "* ^S Save ^F Find ^R Replace ^Q Quit ^X Discard" :
+    const char *status=doc->status ? doc->status : doc->revision!=doc->saved ? "* ^S Save ^F Find ^R Replace ^Q Quit ^X Discard" :
                                                               "  ^S Save ^F Find ^R Replace ^Q Quit ^X Discard";
     size_t n=uos_length(status);
-    return text_write(status,n<doc->width ? n : doc->width) && uos_puts("\033[K")==3 &&
+    if (!text_write(status,n<doc->width ? n : doc->width)) { return false; }
+    if (!doc->status && n+1<doc->width) {
+        size_t room=doc->width-n-1,length=strlen(doc->path);
+        if (uos_puts(" ")!=1 || !text_write(doc->path+(length>room ? length-room : 0),
+            length<room ? length : room)) { return false; }
+    }
+    return uos_puts("\033[K")==3 &&
            uos_puts("\033[")==2 && text_unsigned(row) && uos_puts(";")==1 &&
            text_unsigned((unsigned)(column-doc->column)+1) && uos_puts("H")==1;
 }
@@ -250,42 +317,120 @@ static void screen_vertical(struct screen_doc *doc,bool up,unsigned rows)
     size_t width=screen_line_end(doc,target)-target;
     doc->cursor=target+(column<width ? column : width);
 }
-static bool screen_prompt(struct screen_doc *doc,const char *label,char answer[80])
+static struct screen_change *screen_allocate_change(struct screen_doc *doc,size_t bytes)
 {
-    size_t used=0;
+    const size_t align=_Alignof(struct screen_change);
+    struct history_page *page=doc->history;
+    size_t at=page ? (page->used+align-1)&~(align-1) : 0;
+    if (!page || bytes>page->size-sizeof(*page)-at) {
+        size_t size=page ? 4*DOC_PAGE : DOC_PAGE;
+        while (size<sizeof(*page)+bytes) { size*=2; }
+        int64_t address=uos_mmap(NULL,size,UOS_READ|UOS_WRITE,UOS_MAP_ANON|UOS_MAP_PRIVATE,0,0);
+        if (address<=0) { return NULL; }
+        struct history_page *fresh=(void *)(uintptr_t)address;
+        *fresh=(struct history_page){.next=page,.size=size};
+        doc->history=page=fresh;
+        at=0;
+    }
+    page->used=at+bytes;
+    return (void *)(page->data+at);
+}
+
+static void screen_apply(struct screen_doc *doc,size_t at,size_t removed,const unsigned char *text,size_t added)
+{
+    memmove(doc->text+at+added,doc->text+at+removed,doc->used-at-removed);
+    if (added) { memcpy(doc->text+at,text,added); }
+    doc->used=doc->used-removed+added;
+}
+
+static bool screen_splice(struct screen_doc *doc,size_t at,size_t removed,const void *text,size_t added)
+{
+    if (!screen_reserve(doc,doc->used-removed+added)) { return false; }
+    struct screen_change *entry=screen_allocate_change(doc,sizeof(*entry)+removed+added);
+    if (!entry) { return false; }
+    *entry=(struct screen_change){.next=doc->undo,.at=at,.removed=removed,.added=added,
+        .before=doc->cursor,.after=at+added,.previous=doc->revision,.revision=++doc->sequence};
+    if (removed) { memcpy(entry->bytes,doc->text+at,removed); }
+    if (added) { memcpy(entry->bytes+removed,text,added); }
+    screen_apply(doc,at,removed,entry->bytes+removed,added);
+    doc->cursor=entry->after;
+    doc->revision=entry->revision;
+    doc->undo=entry;
+    doc->redo=NULL;
+    return true;
+}
+
+static void screen_history(struct screen_doc *doc,bool redo)
+{
+    struct screen_change **from=redo ? &doc->redo : &doc->undo;
+    struct screen_change **to=redo ? &doc->undo : &doc->redo;
+    struct screen_change *entry=*from;
+    if (!entry) { doc->status=redo ? "Nothing to redo" : "Nothing to undo";return; }
+    if (redo) {
+        screen_apply(doc,entry->at,entry->removed,entry->bytes+entry->removed,entry->added);
+        doc->cursor=entry->after;doc->revision=entry->revision;
+    } else {
+        screen_apply(doc,entry->at,entry->added,entry->bytes,entry->removed);
+        doc->cursor=entry->before;doc->revision=entry->previous;
+    }
+    *from=entry->next;entry->next=*to;*to=entry;
+}
+
+static bool screen_match(struct screen_doc *doc,size_t anchor,const char *query,size_t length)
+{
+    if (!length || length>doc->used) { return false; }
+    size_t at=anchor%doc->used;
+    for (size_t i=0;i<doc->used;++i) {
+        if (length<=doc->used-at && !memcmp(doc->text+at,query,length)) {
+            doc->cursor=at;return true;
+        }
+        if (++at==doc->used) { at=0; }
+    }
+    return false;
+}
+
+static bool screen_prompt(struct screen_doc *doc,const char *label,char answer[80],bool search)
+{
+    size_t used=0,anchor=doc->cursor,origin=anchor;
+    bool match=false;
     for (;;) {
+        if (search && !screen_draw(doc)) { break; }
         if (uos_puts("\033[")<0 || !text_unsigned(doc->height+1) || uos_puts(";1H\033[K")<0 ||
-            uos_puts(label)<0 || !text_write(answer,used)) { return false; }
+            uos_puts(label)<0 || !text_write(answer,used) ||
+            (search && used && !match && used+uos_length(label)+11<=doc->width && uos_puts(" [no match]")<0)) { break; }
         int64_t key=uos_readkey(UOS_KEY_TIMEOUT_MAX_MS);
         if (key==UOS_ETIMEDOUT) { continue; }
-        if (key<0 || key==3 || key==24) { return false; }
-        if (key=='\n') { answer[used]=0;return true; }
-        if ((key==8 || key==127) && used) { --used; }
-        else if (key>=32 && key<127 && used<79 && used+uos_length(label)<doc->width) { answer[used++]=(char)key; }
+        if (key<0 || key==3 || key==24) { break; }
+        if (key=='\n') {
+            answer[used]=0;
+            if (!search || match) { return true; }
+            if (used) { doc->status="No match"; }
+            break;
+        }
+        if (search && key==6 && match) { anchor=doc->cursor+1; }
+        else if ((key==8 || key==127) && used) { --used;anchor=origin; }
+        else if (key>=32 && key<127 && used<79 && used+uos_length(label)<doc->width) {
+            answer[used++]=(char)key;anchor=origin;
+        } else { continue; }
+        if (search) {
+            match=screen_match(doc,anchor,answer,used);
+            if (!match) { doc->cursor=origin; }
+        }
     }
+    if (search) { doc->cursor=origin; }
+    return false;
 }
+
 static void screen_search(struct screen_doc *doc,bool replace)
 {
     char query[80],replacement[80];
-    if (!screen_prompt(doc,replace ? "Replace: " : "Find: ",query) || !*query) { return; }
-    size_t n=uos_length(query),at=doc->cursor;
-    bool found=false;
-    if (n<=doc->used) {
-        for (size_t i=0;i<doc->used;++i) {
-            at=(at+1)%doc->used;
-            if (n<=doc->used-at && !memcmp(doc->text+at,query,n)) { found=true;break; }
-        }
-    }
-    if (!found) { doc->status="No match";return; }
-    doc->cursor=at;
+    if (!screen_prompt(doc,replace ? "Replace: " : "Find: ",query,true)) { return; }
     if (!replace) { doc->status="Match";return; }
-    if (!screen_prompt(doc,"With: ",replacement)) { return; }
-    size_t length=uos_length(replacement),size=doc->used-n+length;
-    if (!screen_reserve(doc,size)) { doc->status="File or memory limit reached";return; }
-    memmove(doc->text+at+length,doc->text+at+n,doc->used-at-n);
-    memcpy(doc->text+at,replacement,length);
-    doc->used=size;doc->dirty=true;doc->status="Replaced";
+    if (!screen_prompt(doc,"With: ",replacement,false)) { return; }
+    doc->status=screen_splice(doc,doc->cursor,uos_length(query),replacement,uos_length(replacement)) ?
+        "Replaced" : "File or memory limit reached";
 }
+
 static void screen_key(struct screen_doc *doc,int64_t key)
 {
     size_t pos=doc->cursor;
@@ -298,65 +443,143 @@ static void screen_key(struct screen_doc *doc,int64_t key)
     } else if (key==UOS_KEY_DELETE || key==8 || key==127) {
         if (key==UOS_KEY_DELETE ? pos==doc->used : pos==0) { return; }
         if (key!=UOS_KEY_DELETE) { --pos; }
-        --doc->used;
-        for (size_t i=pos;i<doc->used;++i) { doc->text[i]=doc->text[i+1]; }
-        doc->cursor=pos;doc->dirty=true;
+        if (!screen_splice(doc,pos,1,NULL,0)) { doc->status="Undo memory exhausted"; }
     } else if (key=='\n' || key=='\t' || (key>=' ' && key<='~')) {
-        if (!screen_reserve(doc,doc->used+1)) { doc->status="File or memory limit reached";return; }
-        for (size_t i=doc->used;i>pos;--i) { doc->text[i]=doc->text[i-1]; }
-        doc->text[pos]=(unsigned char)key;++doc->used;++doc->cursor;doc->dirty=true;
+        unsigned char byte=(unsigned char)key;
+        if (!screen_splice(doc,pos,0,&byte,1)) { doc->status="File or memory limit reached"; }
     }
 }
 
-static int screen_edit(const char *path,const struct uos_terminal_info *terminal)
+static void screen_release(struct screen_doc *doc)
+{
+    if (doc->text) { (void)uos_munmap(doc->text,doc->capacity); }
+    while (doc->history) {
+        struct history_page *page=doc->history;
+        doc->history=page->next;
+        (void)uos_munmap(page,page->size);
+    }
+    free(doc);
+}
+
+static void screen_close_all(struct screen_doc *doc)
+{
+    while (doc) {
+        struct screen_doc *next=doc->next;
+        screen_release(doc);
+        doc=next;
+    }
+}
+
+static struct screen_doc *screen_open(const char *path,unsigned width,unsigned height)
 {
     struct uos_fs_info volume;
-    int64_t stat=uos_statfs(path,&volume);
-    bool new_file=stat==UOS_ENOENT;
-    if (new_file) {
-        char parent[256];
-        size_t slash=0;
-        for (size_t i=0;path[i];++i) { if (path[i]=='/') { slash=i+1; } }
-        if (slash) {
-            memcpy(parent,path,slash);parent[slash]=0;
-        } else { memcpy(parent,".",2); }
-        stat=path[slash] ? uos_statfs(parent,&volume) : UOS_ENOENT;
+    struct uos_file_metadata info;
+    int64_t file=uos_vfs_control(UOS_VFS_STAT,path,(uintptr_t)&info,0);
+    bool new_file=file==UOS_ENOENT;
+    char parent[256];
+    size_t slash=0;
+    for (size_t i=0;path[i];++i) { if (path[i]=='/') { slash=i+1; } }
+    if (slash) { memcpy(parent,path,slash);parent[slash]=0; }
+    else { memcpy(parent,".",2); }
+    if (file && !new_file) { return NULL; }
+    if (!path[slash] || uos_statfs(new_file ? parent : path,&volume) || !volume.max_write_bytes ||
+        (volume.flags&UOS_FS_READONLY)) { return NULL; }
+    struct screen_doc *doc=malloc(sizeof(*doc));
+    if (!doc) { return NULL; }
+    *doc=(struct screen_doc){.width=width,.height=height,.limit=(size_t)volume.max_write_bytes};
+    const char *ext=strrchr(path,'.');
+    if (ext && (strcmp(ext,".asm")==0 || strcmp(ext,".ASM")==0)) { doc->syntax='s'; }
+    else if (ext && ext[1] && !ext[2]) {
+        int ch=tolower((unsigned char)ext[1]);
+        if (ch=='c' || ch=='h') { doc->syntax='c'; }
+        else if (ch=='s') { doc->syntax='s'; }
     }
-    if (terminal->columns<8 || terminal->rows<3 || stat || !volume.max_write_bytes ||
-        (volume.flags&UOS_FS_READONLY)) {
-        uos_puts("edit: writable volume or terminal unavailable\n");return 1;
+    strcpy(doc->path,path);
+    if (!(new_file ? screen_reserve(doc,0) : screen_load(doc,path))) {
+        screen_release(doc);return NULL;
     }
-    struct screen_doc doc={.limit=(size_t)volume.max_write_bytes,
-        .width=(terminal->columns<SCREEN_COLS ? terminal->columns : SCREEN_COLS)-1,
-        .height=(terminal->rows<SCREEN_ROWS ? terminal->rows : SCREEN_ROWS)-1};
+    return doc;
+}
+
+static bool screen_unsaved(const struct screen_doc *doc)
+{
+    for (;doc;doc=doc->next) {
+        if (doc->saved!=doc->revision) { return true; }
+    }
+    return false;
+}
+
+static struct screen_doc *screen_previous(struct screen_doc *first,struct screen_doc *active)
+{
+    struct screen_doc *doc=first;
+    while (doc->next && doc->next!=active) { doc=doc->next; }
+    return doc;
+}
+
+static int screen_edit(unsigned first_arg,unsigned argc,const struct uos_terminal_info *terminal)
+{
+    if (terminal->columns<8 || terminal->rows<3) { return 1; }
+    unsigned width=(terminal->columns<SCREEN_COLS ? terminal->columns : SCREEN_COLS)-1;
+    unsigned height=(terminal->rows<SCREEN_ROWS ? terminal->rows : SCREEN_ROWS)-1;
+    char path[256];
+    struct screen_doc *first=NULL,**tail=&first;
+    for (unsigned i=first_arg;i<argc;++i) {
+        if (uos_arg(i,path,sizeof(path))<=0 || !(*tail=screen_open(path,width,height))) {
+            uos_puts("edit: cannot open writable ASCII text\n");
+            screen_close_all(first);return 1;
+        }
+        tail=&(*tail)->next;
+    }
+    struct screen_doc *doc=first;
     int result=1;
-    if (!(new_file ? screen_reserve(&doc,0) : screen_load(&doc,path))) {
-        uos_puts("edit: cannot open writable ASCII text\n");goto done;
-    }
     int64_t mode=uos_terminal_mode();
     if (mode<0) { goto done; }
     for (unsigned i=0;uos_terminal_set_mode(0);++i) {
         if (i==20 || uos_sleep_ms(10)) { goto done; }
     }
     uos_puts("\033[2J");
-    while (screen_draw(&doc)) {
+    while (screen_draw(doc)) {
         int64_t key;
         do { key=uos_readkey(UOS_KEY_TIMEOUT_MAX_MS); } while (key==UOS_ETIMEDOUT);
-        doc.status=NULL;
+        doc->status=NULL;
         if (key<0) { break; }
-        if (key==24 || key==3 || (key==17 && !doc.dirty)) { result=key==3 ? 130 : 0;break; }
-        if (key==17) { doc.status="Unsaved changes  ^S Save  ^X Discard"; }
+        if (key==24 || key==3 || (key==17 && !screen_unsaved(first))) { result=key==3 ? 130 : 0;break; }
+        if (key==17) { doc->status="Unsaved changes  ^S Save  ^X Discard"; }
         else if (key==19) {
-            if (uos_replace(path,doc.text,doc.used)==(int64_t)doc.used) {
-                doc.dirty=false;doc.status="Saved";
-            } else { doc.status="Save failed"; }
-        } else if (key==6 || key==18) { screen_search(&doc,key==18); }
-        else { screen_key(&doc,key); }
+            if (uos_replace(doc->path,doc->text,doc->used)==(int64_t)doc->used) {
+                doc->saved=doc->revision;doc->status="Saved";
+            } else { doc->status="Save failed"; }
+        } else if (key==6 || key==18) { screen_search(doc,key==18); }
+        else if (key==26 || key==25) { screen_history(doc,key==25); }
+        else if (key==14 || key==16) {
+            doc=key==14 ? (doc->next ? doc->next : first) : screen_previous(first,doc);
+            doc->status=doc->path;
+        } else if (key==15) {
+            char name[80];
+            if (!screen_prompt(doc,"Open: ",name,false) || !*name) { continue; }
+            struct screen_doc *tab=first;
+            while (tab && strcmp(tab->path,name)) { tab=tab->next; }
+            if (!tab) {
+                tab=screen_open(name,width,height);
+                if (!tab) { doc->status="Cannot open file";continue; }
+                *tail=tab;tail=&tab->next;
+            }
+            doc=tab;doc->status=doc->path;
+        } else if (key==23) {
+            if (doc->saved!=doc->revision) { doc->status="Save this tab before closing";continue; }
+            if (doc==first && !doc->next) { result=0;break; }
+            struct screen_doc **link=&first;
+            while (*link!=doc) { link=&(*link)->next; }
+            *link=doc->next;
+            if (!*link) { tail=link; }
+            screen_release(doc);
+            doc=*link ? *link : first;
+        } else { screen_key(doc,key); }
     }
     uos_puts("\033[2J\033[H");
     if (uos_terminal_set_mode((unsigned)mode)) { result=1; }
 done:
-    if (doc.text && uos_munmap(doc.text,doc.capacity)) { return 1; }
+    screen_close_all(first);
     return result;
 }
 
@@ -365,16 +588,20 @@ int app_main(void)
     char path[256],line[COMMAND_BYTES],option[8]={0};
     struct uos_terminal_info terminal;
     int64_t argc=uos_argc();
+    unsigned first=1;
     bool screen=true;
-    if (argc==3 && uos_arg(1,option,sizeof(option))>0 && text_equal(option,"-l")) { screen=false; }
-    else if (argc!=2 && !(argc==3 && text_equal(option,"-v"))) {
-        uos_puts("Usage: edit [-v|-l] PATH\n");return 2;
+    if (argc>=2 && uos_arg(1,option,sizeof(option))>0) {
+        if (text_equal(option,"-l")) { screen=false;first=2; }
+        else if (text_equal(option,"-v")) { first=2; }
     }
-    if (uos_arg(argc==3 ? 2 : 1,path,sizeof(path))<=0) { return 2; }
+    if (argc<=first || (!screen && argc!=3)) {
+        uos_puts("Usage: edit [-v] PATH [PATH ...] | edit -l PATH\n");return 2;
+    }
     if (uos_terminal_info(&terminal) || (terminal.flags&UOS_TERMINAL_OUTPUT_FILE)) {
         uos_puts("edit: requires an interactive terminal\n");return 1;
     }
-    if (screen) { return screen_edit(path,&terminal); }
+    if (screen) { return screen_edit(first,(unsigned)argc,&terminal); }
+    if (uos_arg(first,path,sizeof(path))<=0) { return 2; }
     struct uos_fs_info volume;
     struct editor edit={0};
     if (uos_statfs(path,&volume) || (volume.flags&UOS_FS_READONLY) || !load(path,&edit.doc)) {

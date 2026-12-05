@@ -452,24 +452,50 @@ or Down advances one row, and `q` quits. `more -n 4 PATH` sets a
 four-row page. The pager wraps long lines and displays unsupported
 bytes as dots.
 
-`edit PATH` opens an existing writable ASCII text file up to 512 bytes
-with LF line endings.
-Use `list` to see line numbers and `find TEXT` to show all lines that
-contain the literal text. Use `add TEXT` to append a line, `insert LINE TEXT`
-to insert before a line, `set LINE TEXT` to replace one, and `del LINE`
-to remove one. `undo` and `redo` apply to the most recent change.
-`status` compares the buffer with the last saved contents.
-`save` replaces the file in one filesystem operation, `quit` checks for
-unsaved changes, and `discard` exits without saving. Concurrent editor
-sessions use the last successful save.
+`edit PATH [PATH ...]` opens the full-screen editor. It accepts writable
+ASCII text and starts an empty buffer for a new file. The editor highlights
+C and AArch64 assembly tokens. Each tab keeps its own cursor, edits, undo
+history, and last saved revision.
 
-`edit -v PATH` opens a full-screen editor for an existing writable ASCII
-file with LF line endings. Arrows move the cursor, Home and End move to
-the line boundaries, and Backspace and Delete remove text. Ctrl+S saves,
-Ctrl+Q quits when clean, and Ctrl+X exits and discards unsaved changes.
-The buffer grows in private pages up to the smaller of the available
-heap and the filesystem file limit. Saves use the same atomic replacement
-operation as the line editor.
+| Keys | Action |
+| --- | --- |
+| Ctrl+O, Ctrl+W | Open or close a tab. Closing requires the tab to be saved. |
+| Ctrl+N, Ctrl+P | Move to the next or previous tab. |
+| Ctrl+F, Ctrl+R | Find as you type or find and replace one match. Ctrl+F in the prompt advances to the next match. |
+| Ctrl+Z, Ctrl+Y | Undo or redo. History grows with available memory. |
+| Ctrl+S, Ctrl+Q, Ctrl+X | Save the active tab, quit when all tabs are saved, or discard and quit. |
+
+The filesystem determines the maximum writable file size. Saves replace the
+file in a single filesystem operation. Concurrent editor sessions use the
+last successful save. `edit -l PATH` opens the original line editor for
+an existing ASCII file up to 512 bytes.
+
+## On-device SDK and version control
+
+Pi disk images include `/boot/sdk/` with `user.h`, `libc.h`, `libuos.a`,
+a startup file, and a two-source example. Copy the makefile to a writable
+directory before building so `umake` can record its dependency state. The
+archive exposes the small freestanding API declared by those headers.
+`ucc` accepts tagged structs, local fixed-size arrays, pointers, and switch
+blocks. Its preprocessor supports object-style macros, basic conditionals,
+and includes from the source directory, the optional `-I` directory, and
+`/boot/sdk`. The compiler remains a C subset with a 4 KiB local frame limit
+for typed functions.
+
+`ugit` uses a repository in the current `/data` directory. Its commands
+initialize the repository, stage files or deletions, commit the index,
+show the commit log, compare changes, and restore paths from a revision.
+`diff` with no path compares the index to HEAD. `diff FILE` compares the
+working file with the index. Revision names accept HEAD or an unambiguous
+commit hash prefix of at least four characters.
+
+The repository stores SHA-256 addressed blobs, applies LZ4 compression
+when it saves space, and updates its pack via atomic file replacement.
+A pack can use up to 32 KiB, subject to the mounted filesystem limit,
+and tracks up to 24 files per revision. Checkout restores files in place.
+It leaves HEAD, the index, and paths absent from the chosen revision alone.
+Checkout refuses to overwrite local changes and untracked files. A whole-tree
+checkout publishes each file separately.
 
 At the shell prompt, Tab completes a command word or an unquoted path
 argument. Relative names use the current directory. Completion also works
