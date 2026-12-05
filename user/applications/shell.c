@@ -112,7 +112,8 @@ static SHELL_NOINLINE unsigned terminal_tool(const char *path)
     for (size_t i=0;i<n;++i) { lower[i]=(char)(path[i]|32); }
     lower[n]=0;
     return same(lower,"/boot/edit.elf") || same(lower,"/boot/more.elf") || same(lower,"/boot/top.elf") ||
-        same(lower,"/boot/ukv.elf") || same(lower,"/boot/ourvm.elf") || same(lower,"/boot/udbg.elf") ?
+        same(lower,"/boot/ukv.elf") || same(lower,"/boot/ourvm.elf") || same(lower,"/boot/udbg.elf") ||
+        same(lower,"/boot/umux.elf") ?
         UOS_SPAWN_TERMINAL_IDLE : 0;
 }
 static unsigned timeout(const char *s)
@@ -1155,7 +1156,8 @@ int app_main(void)
                 int64_t n=uos_nfd_read(0,&key,1);
                 if (n==UOS_EAGAIN) {
                     struct uos_poll_fd input={.fd=0,.events=UOS_EVENT_READ};
-                    if (uos_poll(&input,1,1000)>=0) { continue; }
+                    int64_t ready=uos_poll(&input,1,1000);
+                    if (ready>=0 || (ready==UOS_EINTR && uos_signal_wait(0)==UOS_SIGWINCH)) { continue; }
                 }
                 if (n<=0) {
                     if (!n && used && !overlong) { line[used]=0;(void)execute_line(&state,line); }

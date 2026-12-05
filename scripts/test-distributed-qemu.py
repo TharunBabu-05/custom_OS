@@ -337,21 +337,47 @@ def links(image, directory):
         print("PASS: the peer forwarded the received tunnel packet onto virtio-net after neighbor discovery.",flush=True)
 
 
-def get_leader(guests, exclude=0, timeout=18):
-    end=time.monotonic()+timeout
-    while time.monotonic()<end:
-        for i,g in enumerate(guests,1):
+def get_leader(guests, *, after=None, exclude=0):
+    positions = after or [0] * len(guests)
+    end = time.monotonic() + 18
+    while time.monotonic() < end:
+        leaders = []
+        for node, guest in enumerate(guests, 1):
+            if node == exclude:
+                continue
             while True:
                 try:
-                    line=g.output.get_nowait()
+                    line = guest.output.get_nowait()
                 except queue.Empty:
                     break
-                if line is not None:
-                    g.lines.append(line)
-                    if i!=exclude and re.search(rf"uraft: leader node={i} term=",line):
-                        return i
-        time.sleep(0.03)
+                if line is None:
+                    raise RuntimeError(f"Raft guest stopped. See {guest.log}")
+                guest.lines.append(line)
+            for line in guest.lines[positions[node-1]:]:
+                match = re.search(r"uraft: leader node=(\d+) term=(\d+)", line)
+                if match and int(match.group(1)) == node:
+                    leaders.append((int(match.group(2)), node))
+        if leaders:
+            return max(leaders)[1]
+        time.sleep(0.05)
     raise RuntimeError("No quorum elected a leader")
+
+
+def await_replication(guest, index, value):
+    # Inspect the durable local checkpoint. Status probes over TCP would
+    # exhaust the guest's small socket table with TIME-WAIT connections.
+    end = time.monotonic() + 16
+    while time.monotonic() < end:
+        start = len(guest.lines)
+        guest.send("ukv /data/state list")
+        guest.wait(r"^child exit=[01]$")
+        rows = "\n".join(guest.lines[start:])
+        state = re.search(r"^state\t\d+ \d+ \d+ (\d+)$", rows, re.M)
+        entry = re.search(rf"^log{index-1:02d}\t\d+:color:{re.escape(value)}$", rows, re.M)
+        if state and int(state.group(1)) >= index and entry:
+            return int(state.group(1))
+        time.sleep(0.25)
+    raise RuntimeError(f"Raft guest did not commit {value!r} at index {index}. See {guest.log}")
 
 
 def raft(image,directory):
@@ -367,20 +393,24 @@ def raft(image,directory):
             g.wait(rf"uraft: node={node} port={PORT} restored=0",18)
         first=get_leader(guests)
         clients=[i for i in range(1,4) if i!=first]
-        guests[clients[0]-1].app(f"uraft ctl {ip(first)} {PORT} {KEY} put color blue",r"ok=1",timeout=15)
-        guests[clients[1]-1].app(f"uraft ctl {ip(clients[0])} {PORT} {KEY} get color",r"ok=1 value=blue",timeout=15)
+        blue=guests[clients[0]-1].app(f"uraft ctl {ip(first)} {PORT} {KEY} put color blue",
+            r"commit=(\d+) leader=\d+ ok=1",timeout=15)
+        for client in clients:
+            await_replication(guests[client-1],int(blue.group(1)),"blue")
+        positions=[len(g.lines) for g in guests]
         with hub.lock:
             hub.blocked=bytes.fromhex(mac(first).replace(":",""))
-        second=get_leader(guests,exclude=first)
+        second=get_leader(guests,after=positions,exclude=first)
+        third=next(i for i in clients if i!=second)
+        green=guests[third-1].app(f"uraft ctl {ip(second)} {PORT} {KEY} put color green",
+            r"commit=(\d+) leader=\d+ ok=1",timeout=15)
+        index=int(green.group(1))
+        await_replication(guests[third-1],index,"green")
         with hub.lock:
             hub.blocked=None
         if first==second or not hub.dropped:
             raise RuntimeError("The test did not isolate the first leader")
-        third=next(i for i in range(1,4) if i not in (first,second))
-        guests[third-1].app(f"uraft ctl {ip(second)} {PORT} {KEY} put color green",r"ok=1",timeout=15)
-        time.sleep(1)
-        persisted=guests[second-1].app(f"uraft ctl {ip(first)} {PORT} {KEY} get color",
-            r"commit=(\d+) leader=\d+ ok=1 value=green",timeout=15)
+        persisted=await_replication(guests[first-1],index,"green")
         print(f"PASS: three Raft guests replicated writes, replaced leader {first} with {second} under packet drops, and repaired the former leader.",flush=True)
         retired=guests[first-1]
         retired.send("stopall")
@@ -396,7 +426,7 @@ def raft(image,directory):
         restarted.shell()
         peers=",".join(f"{ip(i)}:{PORT}" for i in range(1,4) if i!=first)
         restarted.send(f"bg 30 uraft {first} {PORT} {peers} /data/state {KEY}")
-        restarted.wait(rf"uraft: node={first} port={PORT} restored={persisted.group(1)}\b")
+        restarted.wait(rf"uraft: node={first} port={PORT} restored={persisted}\b")
         print("PASS: the former leader restored its committed B+Tree checkpoint after a QEMU poweroff.",flush=True)
 
 

@@ -3,6 +3,7 @@
 #include <string.h>
 #ifdef OUROS_KERNEL_TRACE
 #include "flight.h"
+#include "packet_capture.h"
 #include "security_audit.h"
 #endif
 
@@ -145,6 +146,7 @@ bool firewall_frame(unsigned direction,const void *frame,size_t bytes,uint64_t n
     if (!wire || bytes<14 || direction<UOS_FW_IN || direction>UOS_FW_OUT) { return false; }
     unsigned type=net_be16(wire+12);
 #ifdef OUROS_KERNEL_TRACE
+    packet_capture_frame(direction,type,frame,bytes);
     if (direction==UOS_FW_IN) { flight_rx(type,bytes); }
 #endif
     if (type!=0x0800 && type!=0x86dd) { return true; }

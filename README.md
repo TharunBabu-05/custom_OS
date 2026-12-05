@@ -13,8 +13,8 @@ where you can try it without a board.
 
 ## What works today
 
-The build produces **154 userland ELF programs**. The kernel exposes
-**137 syscall IDs (0–136)** and defaults to **8 foreground process slots and 3 supervised service slots**.
+The build produces **158 userland ELF programs**. The kernel exposes
+**138 syscall IDs (0–137)** and defaults to **8 foreground process slots and 3 supervised service slots**.
 Process and service limits are configurable within available memory. [Application build](scripts/build-apps.ps1) · [Syscall ABI](include/user_abi.h) · [Process limits](include/process.h)
 
 | Area | What OurOS includes |
@@ -32,6 +32,11 @@ entry code, the kernel runs at EL1, and applications run with user privileges
 at EL0. Secondary CPUs can execute user code and handle selected syscalls
 when enabled. The boot CPU still coordinates shared kernel state and most
 drivers. [Architecture](docs/architecture.md) · [Boot source](arch/aarch64/boot/firmware.S) · [ELF loader](kernel/process/elf_app.c)
+
+Developer tools include PTY sessions with split panes, an offline AArch64 core
+analyzer, syscall tracing, and Ethernet capture that Wireshark can read.
+The CI cluster runner checks the tools and network services on socket-linked
+QEMU guests. [Developer tools](docs/developer-observability.md)
 
 ## Try it in QEMU
 

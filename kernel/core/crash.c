@@ -174,6 +174,15 @@ static size_t build_core(void)
     p64(details+16,pending.frame.vector);p64(details+24,pending.bias);
     for (unsigned i=0;i<pending.count;++i) { p64(details+32+8*i,pending.pcs[i]); }
     size_t end=(size_t)(details-core)+32+8*pending.count;
+    if (pending.user) {
+        size_t bytes=1;
+        while (pending.path[bytes-1]) { ++bytes; }
+        note=core+end;
+        p32(note,6);p32(note+4,(uint32_t)bytes);p32(note+8,0x4f530002);
+        memcpy(note+12,"OurOS",6);
+        memcpy(note+20,pending.path,bytes);
+        end+=20+((bytes+3)&~(size_t)3);
+    }
     p64(core+96,end-NOTE_OFFSET);p64(core+112,4);
     if (!pending.stack_bytes) { return end; }
     unsigned char *load=core+120;

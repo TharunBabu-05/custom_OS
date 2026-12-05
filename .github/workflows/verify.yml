@@ -41,8 +41,7 @@ jobs:
           & scripts/test-qemu.ps1 -Handoff
           python scripts/test-toolchain-qemu.py --fixtures build/handoff-test/toolchain-fixtures
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-distributed-qemu.py --fixtures build/handoff-test/distributed-fixtures
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & scripts/test-cluster.ps1 -Prepare -Fixtures build/handoff-test/distributed-fixtures
           $fixtures = @(Get-ChildItem build/handoff-test/toolchain-fixtures,build/handoff-test/distributed-fixtures -File -Filter 'QTEST*' | ForEach-Object FullName)
           $result = @(& scripts/image-rpi5.ps1 -Console header -DataVersion 5 -KeepBuildFiles -BuildOnly -CompressBootAssets -CrashSymbols -OurHVGuest -TestBootFile $fixtures)
           $result | Write-Output
@@ -93,8 +92,16 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-toolchain-qemu.py --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-distributed-qemu.py --image $image --fixtures build/handoff-test/distributed-fixtures
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & scripts/test-cluster.ps1 -Image $image -Fixtures build/handoff-test/distributed-fixtures
+      - name: Upload QEMU cluster results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: qemu-cluster
+          path: |
+            build/handoff-test/distributed-*.log
+            build/handoff-test/cluster-ssh.pcap
+          if-no-files-found: ignore
 
   traces-performance-reproducibility:
     runs-on: windows-latest

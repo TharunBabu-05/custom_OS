@@ -2,6 +2,7 @@
  * lower-EL slices on workers and broker their exceptions on the boot CPU. */
 #include "process.h"
 #include "flight.h"
+#include "packet_capture.h"
 #ifndef OUROS_PI5
 #include "ourhv.h"
 #include "ourhv_abi.h"
@@ -157,7 +158,9 @@ struct process {
     bool tty_stream;
     uint64_t suspended_at;
     bool debug_child,debug_step,debug_pending;
-    unsigned debug_stop;
+    unsigned debug_stop,syscall_trace;
+    uint64_t trace_begin;
+    struct uos_trace_event trace_event;
     uint8_t asid;
     enum status status;int code;
     char path[RAMFS_PATH_MAX];
@@ -516,7 +519,10 @@ static uint64_t ticks_ms(uint64_t ticks,uint64_t hz)
 static uint64_t ticks_us(uint64_t ticks,uint64_t hz)
 { return hz ? (ticks/hz)*1000000+(ticks%hz)*1000000/hz : 0; }
 static void close_sockets(uint64_t owner)
-{ udp_close_owner(owner);tcp_close_owner(owner,ticks_ms(timer_ticks(),timer_frequency())); }
+{
+    (void)packet_capture_stop(owner);
+    udp_close_owner(owner);tcp_close_owner(owner,ticks_ms(timer_ticks(),timer_frequency()));
+}
 static uint64_t numbered_owner(uint64_t owner) { return owner|(1ULL<<60); }
 static bool numbered_socket(unsigned kind)
 { return kind==FD_UDP || kind==FD_TCP || kind==FD_TCP_LISTENER; }
@@ -4071,6 +4077,26 @@ static bool foreground_live(void)
     for (unsigned i=0;i<total;++i) { if (live(task_at(i))) { return true; } }
     return false;
 }
+enum { TRACE_OFF,TRACE_ARMED,TRACE_RESUME,TRACE_RUNNING };
+
+static void debug_suspend(struct process *p,unsigned reason)
+{
+    p->debug_stop=reason;
+    p->debug_step=p->debug_pending=false;
+    p->suspended_at=timer_ticks();
+    run_queue_remove(&runnable,&p->ready_link);
+}
+
+static bool trace_return(struct process *p,const struct exception_frame *frame)
+{
+    if (p->syscall_trace!=TRACE_RUNNING || p->status!=READY || p->suspended_at) { return false; }
+    p->trace_event.result=(int64_t)frame->x[0];
+    p->trace_event.elapsed_us=ticks_us(timer_ticks()-p->trace_begin,timer_frequency());
+    p->syscall_trace=TRACE_ARMED;
+    debug_suspend(p,UOS_DEBUG_SYSCALL_OUT);
+    return true;
+}
+
 static unsigned next_ready(unsigned first,unsigned base,unsigned count)
 {
     if (!count) { return NO_TASK; }
@@ -4079,7 +4105,8 @@ static unsigned next_ready(unsigned first,unsigned base,unsigned count)
     for (unsigned step=0;step<count;++step) {
         unsigned slot=scheduled_slot(base+ordinal);
         struct process *p=task_at(slot);
-        if (live(p) && p->status==READY && !p->suspended_at && (!p->group || group_remaining(p->group,timer_ticks()))) {
+        if (live(p) && p->status==READY && !p->suspended_at && !trace_return(p,&p->context) &&
+            (!p->group || group_remaining(p->group,timer_ticks()))) {
             if (start==NO_TASK) { start=slot; }
             unsigned effective=effective_quantum(p);
             if (best==NO_TASK || effective>priority) { best=slot;priority=effective; }
@@ -5643,6 +5670,25 @@ static int64_t audit_call(struct process *p,uint64_t op,uint64_t argument,uint64
     }
 }
 
+static int64_t capture_call(struct process *p,uint64_t op,uint64_t address,uint64_t bytes)
+{
+    if (p->uid || p->thread_stack || !(p->permissions&UOS_ALLOW_NETWORK)) { return UOS_EACCES; }
+    if (op==UOS_CAPTURE_START) {
+        unsigned char code[PROBE_INSNS*8];
+        if (bytes>sizeof(code)) { return UOS_ERROR; }
+        if (bytes && !user_range(p,address,(size_t)bytes,false)) { return UOS_EFAULT; }
+        if (bytes) { user_copy(p,address,code,(size_t)bytes,false); }
+        return packet_capture_start(p->owner,code,(size_t)bytes);
+    }
+    if (op==UOS_CAPTURE_STOP && !address && !bytes) { return packet_capture_stop(p->owner); }
+    if (op!=UOS_CAPTURE_READ || bytes!=sizeof(struct uos_capture_record)) { return UOS_ERROR; }
+    if (!user_range(p,address,(size_t)bytes,true)) { return UOS_EFAULT; }
+    struct uos_capture_record record;
+    int64_t result=packet_capture_read(p->owner,&record);
+    if (!result) { user_copy(p,address,&record,sizeof(record),true); }
+    return result;
+}
+
 static int64_t syscall(struct process *p,struct exception_frame *f)
 {
     uint64_t a=f->x[0],b=f->x[1],c=f->x[2];unsigned char buffer[512];size_t count=0;enum fs_result r;
@@ -5672,6 +5718,7 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
     case UOS_SYS_ATTEST:return attest_call(p,a,b,c);
     case UOS_SYS_KEYCTL:return keyctl_call(p,f);
     case UOS_SYS_AUDIT:return audit_call(p,a,b,c);
+    case UOS_SYS_CAPTURE:return capture_call(p,a,b,c);
     case UOS_SYS_IPV6_SOCKET: {
         struct uos_ipv6_peer peer;
         if (a>UOS_IPV6_UDP_OPEN) { return UOS_ERROR; }
@@ -7058,7 +7105,7 @@ static int64_t ptrace_call(struct process *p,const struct exception_frame *frame
 {
     unsigned op=(unsigned)frame->x[0];
     uint64_t arg=frame->x[2],value=frame->x[3];
-    if (frame->x[0]>UOS_PTRACE_STATUS || remote_dispatch || service_slice || p->thread_stack ||
+    if (frame->x[0]>UOS_PTRACE_EVENT || remote_dispatch || service_slice || p->thread_stack ||
         p->permissions!=UOS_POLICY_ALL) { return UOS_EACCES; }
     struct process *child=child_of(p,frame->x[1]);
     if (!child || !child->debug_child || child->uid!=p->uid) { return UOS_ECHILD; }
@@ -7070,8 +7117,18 @@ static int64_t ptrace_call(struct process *p,const struct exception_frame *frame
         copy(out.x,child->context.x,sizeof(out.x));user_copy(p,arg,&out,sizeof(out),true);
         return 0;
     }
-    if (op==UOS_PTRACE_CONT || op==UOS_PTRACE_STEP) {
+    if (op==UOS_PTRACE_EVENT) {
+        if (child->debug_stop!=UOS_DEBUG_SYSCALL_IN && child->debug_stop!=UOS_DEBUG_SYSCALL_OUT) { return UOS_EBUSY; }
+        if (value || !user_range(p,arg,sizeof(child->trace_event),true)) { return UOS_EFAULT; }
+        user_copy(p,arg,&child->trace_event,sizeof(child->trace_event),true);
+        return 0;
+    }
+    if (op==UOS_PTRACE_CONT || op==UOS_PTRACE_STEP || op==UOS_PTRACE_SYSCALL) {
         if (arg || value) { return UOS_ERROR; }
+        bool entry=child->debug_stop==UOS_DEBUG_SYSCALL_IN;
+        child->syscall_trace=op!=UOS_PTRACE_SYSCALL ? TRACE_OFF : entry ? TRACE_RESUME : TRACE_ARMED;
+        /* The entry stop saved the architectural return PC before the call ran. */
+        if (entry) { child->context.elr-=4; }
         if (child->deadline) { child->deadline+=timer_ticks()-child->suspended_at; }
         child->suspended_at=0;child->debug_stop=0;child->debug_pending=false;
         child->debug_step=op==UOS_PTRACE_STEP;
@@ -7099,9 +7156,7 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
     struct process *p=task_at(current);
     unsigned ec=(unsigned)(f->esr>>26)&63;
     if (p->debug_child && f->vector==8 && (ec==0x3c || (ec==0x32 && p->debug_step))) {
-        p->debug_stop=ec==0x3c ? UOS_DEBUG_BREAK : UOS_DEBUG_STEP;
-        p->debug_step=p->debug_pending=false;
-        p->suspended_at=timer_ticks();run_queue_remove(&runnable,&p->ready_link);
+        debug_suspend(p,ec==0x3c ? UOS_DEBUG_BREAK : UOS_DEBUG_STEP);
         return schedule(f,false);
     }
     if (f->vector==9) {
@@ -7124,6 +7179,18 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
             if (!p->fp_used) { p->fp_used=true;zero(&p->fp,sizeof(p->fp)); }
         } else { fp_first_use(p); }
         return true;
+    }
+    if (p->syscall_trace && ec==0x15 && !(f->esr&0xffff)) {
+        if (p->syscall_trace==TRACE_ARMED) {
+            p->trace_event=(struct uos_trace_event){.call=f->x[8]};
+            copy(p->trace_event.args,f->x,sizeof(p->trace_event.args));
+            debug_suspend(p,UOS_DEBUG_SYSCALL_IN);
+            return schedule(f,false);
+        }
+        if (p->syscall_trace==TRACE_RESUME) {
+            p->trace_begin=timer_ticks();
+            p->syscall_trace=TRACE_RUNNING;
+        }
     }
     ++p->calls;
     struct process *space=address_space(p);
@@ -7461,6 +7528,7 @@ bool process_exception(struct exception_frame *f,unsigned events,bool irq_ok)
     if (poll_tables) { poll_observe_all(timer_ticks()); }
     while (handled && !(f->spsr&15)) {
         struct process *p=task_at(current);
+        if (trace_return(p,f)) { handled=schedule(f,false);continue; }
         if (p->group && !group_remaining(p->group,timer_ticks())) { handled=schedule(f,false);continue; }
         save_user_registers(p);
         if (deliver_signal(p,f)) { restore_user_registers(p->sp,p->thread_pointer);break; }

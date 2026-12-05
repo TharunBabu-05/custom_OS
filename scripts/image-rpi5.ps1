@@ -66,6 +66,9 @@ if ($DataVersion -eq 5) {
     [IO.File]::WriteAllBytes((Join-Path $files 'EXTENT.BIN'),$extent)
 }
 & "$PSScriptRoot/build-apps.ps1" -Symbols:$CrashSymbols
+if ($CrashSymbols) {
+    Copy-Item -LiteralPath (Join-Path $out 'kernel.symbin') -Destination (Join-Path $files 'KERNEL.SYM')
+}
 if ($OurHVGuest) {
     & "$PSScriptRoot/build-ourhv-guest.ps1"
     Copy-Item -LiteralPath (Join-Path $ProjectRoot 'build/ourhv/HVGUEST.BIN') -Destination $files
