@@ -10,7 +10,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Memory helper test compilation failed' }
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/memory_host.c kernel/memory/fdt_memory.c kernel/memory/map.c kernel/memory/pages.c build/memory-tests/memory-helpers.o -o build/memory-tests/test-memory.exe
     if ($LASTEXITCODE -ne 0) { throw 'Memory host test compilation failed' }
-    $dtbs=@('.dist/rpi5-firmware/bcm2712-rpi-5-b.dtb','build/qemu_virt/virt.dtb') | Where-Object { Test-Path -LiteralPath $_ }
+    # A clean runner may only have the Pi DTB. Keep a single path as one argument.
+    $dtbs=@(
+        '.dist/rpi5-firmware/bcm2712-rpi-5-b.dtb','build/qemu_virt/virt.dtb' |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+    )
     & ./build/memory-tests/test-memory.exe @dtbs
     if ($LASTEXITCODE -ne 0) { throw 'Memory host tests failed' }
     & "$PSScriptRoot/test-heap.ps1" -HostCompiler $HostCompiler

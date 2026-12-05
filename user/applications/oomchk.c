@@ -63,9 +63,11 @@ static int hold(uint64_t parent,unsigned bytes)
         return fail("holder setup");
     }
     struct uos_message message={.peer=parent,.bytes=1,.data={'R'}};
-    if (uos_ipc_send(&message,5000)<0 || uos_ipc_recv(parent,&message,UOS_WAIT_MAX_MS)<0) {
-        return fail("holder IPC");
-    }
+    if (uos_ipc_send(&message,5000)<0) { return fail("holder ready"); }
+    /* The parent may take more than one IPC timeout to fault in its pages. */
+    int64_t received;
+    do { received=uos_ipc_recv(parent,&message,UOS_WAIT_MAX_MS); } while (received==UOS_ETIMEDOUT);
+    if (received<0) { return fail("holder IPC"); }
     return message.bytes==1 && message.data[0]=='Q' ? 0 : fail("holder reply");
 }
 

@@ -31,7 +31,13 @@ function Session([string]$Disk,[string]$Name,[string]$Cpu,[string]$Virt,[object[
     $si=New-Object Diagnostics.ProcessStartInfo
     $si.FileName=$QemuExe
     $serial=if ($SerialBreak) { 'mon:stdio' } else { 'stdio' }
-    $si.Arguments="-machine virt-9.2,virtualization=$Virt,secure=off -cpu $Cpu -accel tcg -smp $Smp -m $MemoryMiB -display none -monitor none -serial $serial -net none -kernel `"$kernel`""
+    $serialOptions="-serial $serial"
+    $liveSerial=$null
+    if ($Actions | Where-Object { $_ -is [hashtable] -and $_.Until }) {
+        $liveSerial=Join-Path $out "$Name.live.log"
+        $serialOptions="-chardev `"stdio,id=testserial,logfile=$liveSerial,logappend=off`" -serial chardev:testserial"
+    }
+    $si.Arguments="-machine virt-9.2,virtualization=$Virt,secure=off -cpu $Cpu -accel tcg -smp $Smp -m $MemoryMiB -display none -monitor none $serialOptions -net none -kernel `"$kernel`""
     if ($ReadOnlyVirtio) {
         $si.Arguments+=" -global virtio-mmio.force-legacy=false -drive file=`"$Disk`",if=none,format=raw,readonly=on,id=shelldisk -device virtio-blk-device,drive=shelldisk"
     } else {
@@ -45,10 +51,27 @@ function Session([string]$Disk,[string]$Name,[string]$Cpu,[string]$Virt,[object[
         if (!$p.Start()) { throw 'Cannot start QEMU' };$started=$true
         $stdout=$p.StandardOutput.ReadToEndAsync();$stderr=$p.StandardError.ReadToEndAsync();Start-Sleep -Milliseconds 1000
         foreach ($action in $Actions) {
-            $delay=550;$raw=$false;$text=$action
-            if ($action -is [hashtable]) { $text=$action.Text;$delay=$action.Delay;$raw=$action.Raw }
+            $delay=550;$raw=$false;$until=$null;$text=$action
+            if ($action -is [hashtable]) {
+                $text=$action.Text;$raw=$action.Raw;$until=$action.Until
+                if ($action.ContainsKey('Delay')) { $delay=$action.Delay }
+            }
+            if ($until) { $start=(Get-Item -LiteralPath $liveSerial).Length }
             if (!$raw) { $text+="`r`n" }
             foreach ($c in $text.ToCharArray()) { $p.StandardInput.Write($c);$p.StandardInput.Flush();Start-Sleep -Milliseconds $CharacterDelayMs }
+            if ($until) {
+                $timer=[Diagnostics.Stopwatch]::StartNew()
+                do {
+                    $reader=[IO.StreamReader]::new([IO.File]::Open($liveSerial,'Open','Read','ReadWrite'))
+                    try { $reader.BaseStream.Position=$start;$received=$reader.ReadToEnd() }
+                    finally { $reader.Dispose() }
+                    if ($received.Contains($until)) { break }
+                    if ($p.HasExited -or $timer.Elapsed.TotalSeconds -ge 45) {
+                        throw "$Name missing '$until'; see $liveSerial"
+                    }
+                    Start-Sleep -Milliseconds 50
+                } while ($true)
+            }
             Start-Sleep -Milliseconds $delay
         }
         $offOk=!$Poweroff -or ($p.WaitForExit(5000) -and $p.ExitCode -eq 0)
@@ -1818,8 +1841,8 @@ if ($OomRecovery) {
             'compactrun 0x42e00000 1','pagefree 0')
         if ($multi) { $commands+=@('smpstart','smpirq on','appsmpshell') }
         else { $commands+='appshell' }
-        $commands+=@(@{Text='run -t 25 /boot/OOMCHK.ELF';Delay=8500},
-            @{Text='run -t 25 /boot/OOMCHK.ELF alone';Delay=8500},'run /boot/HELLO.ELF','exit')
+        $commands+=@(@{Text='run -t 25 /boot/OOMCHK.ELF';Until='child exit=0'},
+            @{Text='run -t 25 /boot/OOMCHK.ELF alone';Until='child exit=137'},'run /boot/HELLO.ELF','exit')
         if ($multi) { $commands+=@('smpirq off','smpstop') }
         $commands+=@('meminfo','oominfo','procbudget','timerobjects','fileinfo','storagetest','pwd','halt')
         $expected=@(
