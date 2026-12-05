@@ -7,6 +7,8 @@
 #include "rp1_probe.h"
 #include "rp1_dma_test.h"
 #include "cpu.h"
+#include "cpu_idle.h"
+#include "virtio_balloon.h"
 #include "flight.h"
 #include "arm_platform.h"
 #include "memory.h"
@@ -58,6 +60,9 @@ unsigned hardening_canary_probe(void)
 #ifndef OUROS_PI5
 #include "virtio_net.h"
 #include "qemu_peripherals.h"
+#include "qemu_pci.h"
+#include "smmuv3.h"
+#include "virtio_rng.h"
 #include "debug_rsp.h"
 #include "ourhv.h"
 #include "virtio_9p.h"
@@ -253,7 +258,17 @@ static void command(const char *line)
     }
 #ifndef OUROS_PI5
     if (debug_rsp_command(line)) { return; }
-    if (qemu_network_command(line)) { return; }
+    if (equal(line,"acpiinfo")) {
+        const unsigned char *p;
+        uint32_t bytes;
+        if (dt_property((const void *)firmware_dtb,0x200000,"/chosen","ouros,acpi-handoff",&p,&bytes) && bytes==4) {
+            console_write("ACPI firmware handoff: MADT CPUs=");console_u64(p[3]);
+            console_write(" FADT PSCI, MCFG ECAM, GICv2.\n");
+        } else { console_write("Firmware handoff: device tree.\n"); }
+        return;
+    }
+    if (qemu_network_command(line) || balloon_command(line) || smmu_command(line,firmware_dtb) ||
+        qemu_pci_command(line,firmware_dtb) || virtio_pci_rng_command(line,firmware_dtb)) { return; }
     if (qemu_md_command(line,firmware_dtb)) { return; }
     if (qemu_nvme_command(line,firmware_dtb)) { return; }
     if (qemu_audio_command(line,firmware_dtb)) { return; }
@@ -265,6 +280,7 @@ static void command(const char *line)
     if (hardening_command(line)) { return; }
 #endif
     if (iso_command(line,firmware_dtb)) { return; }
+    if (cpu_idle_command(line)) { return; }
     if (page_swap_command(line,firmware_dtb)) { return; }
     if (rp1_command(line,firmware_dtb,board.uart_base)) { return; }
     if (rp1_gpio_command(line,firmware_dtb,board.uart_base)) { return; }
@@ -293,7 +309,7 @@ static void command(const char *line)
         console_write("help info uartinfo cpuinfo meminfo uptime echo <text> clear reboot poweroff halt fault\n");
         console_write("crash on | crash off | crashsave (ELF core diagnostics)\n");
         console_write("uartirq on | off | status | cpu 0xAFFINITY (direct PL011 receive route)\n");
-        console_write("cpulist cpustate cacheinfo atomictest\n");
+        console_write("cpulist cpustate cpuidle cacheinfo atomictest\n");
         console_write("smpstart|smppark|smpfault [0xAFFINITY]  smpinfo smptest smpstop\n");
         console_write("smpsubmit [rounds]  smpwait smpcancel\n");
         console_write("smpirq on|off  smpipi [0xAFFINITY]  smptlb [map]  smptimer\n");
@@ -311,6 +327,7 @@ static void command(const char *line)
         console_write("ethdhcp [up|wait|renew|cancel] | ethlease (wired DHCP)\n");
 #if !defined(OUROS_PI5)
         console_write("debugbreak (GDB on QEMU UART1 with ouros.debug=on)\n");
+        console_write("balloon on|info | rngpcitest | pciscan | smmu on|info | acpiinfo\n");
         console_write("qnet up|static IPv4|down|ping IPv4|dns NAME [SERVER [PORT]]|mdns|radvd PREFIX|dhcp6\n");
         console_write("desktop [on|off|wallpaper PATH|off] | audio on|off|info | audiotest | nvmetest [write]\n");
         console_write("md mirror|stripe|status|rebuild N|stop (QEMU NVMe)\n");
@@ -462,6 +479,7 @@ static void command(const char *line)
 void kernel_main(uintptr_t dtb, unsigned long boot_el)
 {
     boot_entry_ticks=timer_ticks();
+    cpu_idle_start(0);
     entry_el=boot_el;
 #ifndef OUROS_PI5
     ourhv_init(boot_el);
@@ -551,6 +569,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     for (;;) {
         irq_run_deferred();
         crash_service();
+        balloon_service();
         network_worker_service();
         int input=console_getc();
         if (input==CONSOLE_NO_INPUT) { process_service_step(); }

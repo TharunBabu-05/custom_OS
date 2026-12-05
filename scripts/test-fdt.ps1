@@ -10,4 +10,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Host test build failed' }
     & .\build\qemu_virt\test-fdt.exe build/qemu_virt/virt.dtb
     if ($LASTEXITCODE -ne 0) { throw 'DTB tests failed' }
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/acpi_host.c kernel/memory/acpi.c -o build/qemu_virt/test-acpi.exe
+    if ($LASTEXITCODE -ne 0) { throw 'ACPI host test build failed' }
+    & .\build\qemu_virt\test-acpi.exe
+    if ($LASTEXITCODE -ne 0) { throw 'ACPI tests failed' }
 } finally { Pop-Location }

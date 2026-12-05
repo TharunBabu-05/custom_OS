@@ -40,6 +40,26 @@ static void affinity_edf(void)
     puts("PASS: CPU masks, pinned EDF order, inherited priority and exact counter-tick replenishment.");
 }
 
+static void weighted_balance(void)
+{
+    struct run_queue q={.online=15};
+    struct run_link load[4]={0};
+    for (unsigned i=0;i<8;++i) { run_queue_sample(&q,0,100,100); }
+    assert(q.cpu[0].load>150 && !q.cpu[1].load);
+    run_queue_push_policy(&q,&load[0],0,0,15,2,false,0);
+    assert(load[0].cpu==1 && q.balanced==1);
+    run_queue_push_policy(&q,&load[1],1,0,1,2,false,0);
+    run_queue_push_policy(&q,&load[2],2,0,15,2,true,0);
+    run_queue_push_policy(&q,&load[3],3,0,15,2,false,400);
+    assert(load[1].cpu==0 && load[2].cpu==0 && load[3].cpu==0 && q.balanced==1);
+    for (unsigned i=0;i<8;++i) { run_queue_sample(&q,0,0,100); }
+    assert(q.cpu[0].load<75);
+    assert(q.cpu[0].weight==9 && q.cpu[1].weight==3);
+    for (unsigned i=0;i<4;++i) { run_queue_remove(&q,&load[i]); }
+    assert(!q.ready && !q.cpu[0].weight && !q.cpu[1].weight);
+    puts("PASS: exponential CPU load moves eligible work while preserving pinning, EDF and PI.");
+}
+
 int main(void)
 {
     unsigned picks[RUN_QUEUE_CPUS],stolen;
@@ -85,5 +105,6 @@ int main(void)
     assert(!q.ready);
     puts("PASS: per-CPU FIFO, sparse topology, cancellation, slot reuse and oldest-task stealing.");
     affinity_edf();
+    weighted_balance();
     return 0;
 }

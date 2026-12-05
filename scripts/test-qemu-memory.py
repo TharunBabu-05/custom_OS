@@ -16,12 +16,12 @@ Console, QEMU = helpers["Console"], helpers["QEMU"]
 
 
 @contextmanager
-def session(kernel, extra=(), ram=128, boot="ouros.startup=monitor"):
+def session(kernel, extra=(), ram=128, boot="ouros.startup=monitor", stderr=None):
     args = [QEMU, "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "cortex-a76",
             "-smp", "4", "-m", str(ram), "-display", "none", "-monitor", "none",
             "-net", "none", "-serial", "stdio", "-kernel", kernel.with_suffix(".bin"),
             "-append", boot, *extra]
-    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
         try:
             console = Console(process)

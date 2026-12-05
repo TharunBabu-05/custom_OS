@@ -11,6 +11,7 @@
 #include "user_timers.h"
 #include "deadline_queue.h"
 #include "run_queue.h"
+#include "virtio_balloon.h"
 #include "page_budget.h"
 #include "page_swap.h"
 #include "package.h"
@@ -4035,7 +4036,7 @@ static void idle_wait(uint64_t flags)
         }
     }
     ++idles;
-    irq_idle_wait(flags,next_process_deadline(),interactive || network_worker_active());
+    irq_idle_wait(flags,next_process_deadline(),interactive || network_worker_active() || balloon_poll_needed());
 }
 
 static bool foreground_live(void)
@@ -7621,6 +7622,7 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
     uint64_t deadline_preemptions=0,worker_deadline_preemptions=0;
     uint64_t steals=0,migrations=0,worker_only=0,lane_dispatches[RUN_QUEUE_CPUS]={0};
     while (foreground_live()) {
+        balloon_service();
         network_worker_service();
         refresh();
         if (!foreground_live()) { break; }
@@ -7702,12 +7704,13 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
         if (count) {
             if (boot_count) { current=slots[0]; }
             else { ++worker_only; }
+            uint64_t round_start=timer_ticks();
             irq_restore(flags);
             smp_user_round(slices+boot_count,lanes>>1,kernel_root,boot_count ? run_boot_slice : NULL,slices);
             (void)irq_save();
             ++rounds;
             if (count>peak) { peak=count; }
-            uint64_t longest=0;
+            uint64_t longest=0,cpu_busy[RUN_QUEUE_CPUS]={0};
             for (unsigned i=0;i<count;++i) {
                 uint64_t elapsed=slices[i].end-slices[i].begin;
                 if (elapsed>longest) { longest=elapsed; }
@@ -7715,7 +7718,7 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
                 for (struct resource_group *g=p->group;g;g=g->parent) { g->reserved-=reserved[i]; }
                 group_account(p->group,slices[i].begin,slices[i].end);
                 edf_charge(&p->edf,elapsed);
-                cpu_user_time[p->last_cpu]+=elapsed;
+                cpu_user_time[p->last_cpu]+=elapsed;cpu_busy[p->last_cpu]=elapsed;
                 p->calls+=slices[i].scalar_calls;
                 pipe_read+=slices[i].pipe_bytes_read;
                 pipe_written+=slices[i].pipe_bytes_written;
@@ -7746,7 +7749,9 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
                     if (last>first && last-first>=hz/1000) { ++overlaps; }
                 }
             }
+            uint64_t duration=timer_ticks()-round_start;
             for (unsigned cpu=0;cpu<RUN_QUEUE_CPUS;++cpu) {
+                run_queue_sample(&runnable,cpu,cpu_busy[cpu],duration);
                 for (const struct run_link *link=runnable.cpu[cpu].head;link;link=link->next) {
                     struct process *p=task_at(link->slot);
                     uint64_t ticks=longest*100+p->ready_tick_remainder;
@@ -7785,6 +7790,7 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
             run_queue_remove(&runnable,link);
         }
     }
+    unsigned balances=runnable.balanced;
     runnable=(struct run_queue){0};
     clear_proc_inventory();
     console_write("Multicore EL0 workers=");console_u64(workers);
@@ -7804,6 +7810,7 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
     console_write(" steals=");console_u64(steals);
     console_write(" migrations=");console_u64(migrations);
     console_write(" worker_only_rounds=");console_u64(worker_only);
+    console_write(" weighted_moves=");console_u64(balances);
     console_write(" dispatches=");
     for (unsigned cpu=0;cpu<RUN_QUEUE_CPUS;++cpu) {
         console_u64(lane_dispatches[cpu]);console_write(cpu+1==RUN_QUEUE_CPUS ? "\n" : "/");
@@ -7871,6 +7878,7 @@ static int run(const char *const *paths,unsigned count,unsigned repeat,const str
         bool first=true;
         if (workers) { fp_release();run_remote(worker_mask,workers,flags); }
         else for (;;) {
+            balloon_service();
             network_worker_service();
             refresh();
             if (!foreground_live()) { break; }

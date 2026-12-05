@@ -6,6 +6,7 @@
 #include "gic.h"
 #include "heap.h"
 #include "irq.h"
+#include "cpu_idle.h"
 #include "mmu.h"
 #include "process.h"
 #include "smp.h"
@@ -95,8 +96,16 @@ static uint64_t acquire(const uint64_t *value)
 { return __atomic_load_n(value,__ATOMIC_ACQUIRE); }
 static void publish(uint64_t *value,uint64_t next)
 { __atomic_store_n(value,next,__ATOMIC_RELEASE); }
+static unsigned sleeping_targets[SMP_WORKER_LIMIT];
 static void wake_workers(void)
-{ __asm__ volatile("dsb sy; sev" ::: "memory"); }
+{
+    __asm__ volatile("dsb sy; sev" ::: "memory");
+    unsigned targets=0;
+    for (unsigned i=0;i<SMP_WORKER_LIMIT;++i) {
+        targets|=__atomic_load_n(&sleeping_targets[i],__ATOMIC_ACQUIRE);
+    }
+    if (targets && ipi_controller) { (void)gic_sgi_send(ipi_controller,(uint8_t)targets); }
+}
 
 static bool target_mask(uint64_t state) { return state && state<IRQ_RESTORE_FAILED; }
 
@@ -200,6 +209,7 @@ static uint64_t checksum(uint64_t input)
 static _Noreturn CPU_LIFECYCLE_CODE void worker_poweroff(struct smp_worker *w,enum worker_phase phase)
 {
     publish(&w->phase,phase);
+    cpu_idle_stop((unsigned)(w-smp_workers)+1);
     if (w->route.saved || w->timer_route.saved) { (void)worker_irq_off(w); }
     __asm__ volatile("dsb sy" ::: "memory");
     w->off_status=psci_call(conduit,PSCI_CPU_OFF,0);
@@ -334,10 +344,28 @@ _Noreturn CPU_LIFECYCLE_CODE void smp_worker_main(struct smp_worker *w,uint64_t 
     w->entry_el=entry_el;
     if (!mmu_enable_secondary()) { worker_poweroff(w,BAD_MMU); }
     publish(&w->phase,READY);
+    unsigned slot=(unsigned)(w-smp_workers);
+    cpu_idle_start(slot+1);
     uint64_t seen=0;
     for (;;) {
         uint64_t request=acquire(&w->request);
-        if (request==seen) { __asm__ volatile("wfe" ::: "memory");continue; }
+        if (request==seen) {
+            uint64_t flags=irq_save(),route=acquire(&w->irq_state);
+            bool deep=target_mask(route) && !(flags&0x80);
+            if (deep) {
+                __atomic_store_n(&sleeping_targets[slot],(unsigned)route,__ATOMIC_RELEASE);
+                __asm__ volatile("dmb sy" ::: "memory");
+            }
+            if (acquire(&w->request)==seen) {
+                cpu_idle_enter(slot+1,deep);
+                if (deep) { __asm__ volatile("dsb sy; wfi" ::: "memory"); }
+                else { __asm__ volatile("wfe" ::: "memory"); }
+                cpu_idle_leave(slot+1);
+            }
+            if (deep) { __atomic_store_n(&sleeping_targets[slot],0,__ATOMIC_RELEASE); }
+            irq_restore(flags);
+            continue;
+        }
         seen=request;
         if (request==STOP_REQUEST) { worker_poweroff(w,STOPPING); }
         if (request==FAULT_REQUEST) {

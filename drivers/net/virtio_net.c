@@ -1,5 +1,7 @@
 /* Modern virtio-mmio split queues. Polled ownership on the boot CPU. */
 #include "virtio_net.h"
+#include "virtio_rng.h"
+#include "virtio_mmio.h"
 #include "app_args.h"
 #include "netprobe.h"
 #include "network_session.h"
@@ -21,28 +23,9 @@
 #include "tunnel.h"
 #include <string.h>
 
-enum {
-    QUEUE_SIZE=8,BUF_SIZE=1536,NET_HEADER=12,
-    MAGIC=0,VERSION=4,DEVICE=8,FEATURES=0x10,FEATURE_SEL=0x14,
-    DRIVER_FEATURES=0x20,DRIVER_FEATURE_SEL=0x24,QUEUE_SEL=0x30,QUEUE_MAX=0x34,
-    QUEUE_NUM=0x38,QUEUE_READY=0x44,NOTIFY=0x50,IRQ_STATUS=0x60,IRQ_ACK=0x64,
-    STATUS=0x70,DESC_ADDR=0x80,AVAIL_ADDR=0x90,USED_ADDR=0xa0,
-    CONFIG_GENERATION=0xfc,CONFIG=0x100
-};
-struct descriptor { uint64_t address;uint32_t length;uint16_t flags,next; };
-struct queue {
-    struct descriptor descriptors[QUEUE_SIZE] __attribute__((aligned(16)));
-    struct { uint16_t flags,index,ring[QUEUE_SIZE],event; } available;
-    volatile struct { uint16_t flags,index;struct { uint32_t id,length; } ring[QUEUE_SIZE]; } used;
-    unsigned char buffers[QUEUE_SIZE][BUF_SIZE] __attribute__((aligned(16)));
-};
-struct transport {
-    uintptr_t base;
-    struct queue *queues;
-    unsigned pages,ticket;
-};
-static struct transport nic,rng;
-static uint16_t rx_index,tx_index,rng_index;
+enum { NET_HEADER=12 };
+static struct virtio_mmio nic;
+static uint16_t rx_index,tx_index;
 static bool tx_pending,ready,sockets;
 static unsigned char mac[6];
 static struct dhcp_client dhcp;
@@ -62,140 +45,11 @@ enum { LOCAL_IFACE=1,VIRTIO_IFACE=2,DNS_OWNER=2 };
 static enum block_result outcome;
 static uint64_t lease_origin,received,sent;
 
-static void fence(void) { __asm__ volatile("dmb sy" ::: "memory"); }
-static uint32_t read_reg(uintptr_t base,unsigned off)
-{
-    uint32_t result=*(volatile uint32_t *)(base+off);fence();return result;
-}
-static void write_reg(uintptr_t base,unsigned off,uint32_t value)
-{ fence();*(volatile uint32_t *)(base+off)=value; }
-static void store_address(uintptr_t base,unsigned off,const void *address)
-{
-    uintptr_t a=(uintptr_t)address;
-    write_reg(base,off,(uint32_t)a);write_reg(base,off+4,(uint32_t)(a>>32));
-}
-static void ack(uintptr_t base)
-{
-    uint32_t irq=read_reg(base,IRQ_STATUS);
-    if (irq) { write_reg(base,IRQ_ACK,irq); }
-}
-static bool reset(uintptr_t base)
-{
-    write_reg(base,STATUS,0);
-    uint64_t start=timer_ticks(),limit=timer_frequency()/5;
-    do {
-        if (!read_reg(base,STATUS)) { return true; }
-    } while (timer_ticks()-start<limit);
-    return false;
-}
-static bool release(struct transport *t)
-{
-    if (!t->base) { return true; }
-    if (!reset(t->base)) { return false; }
-    if (!resource_release(t->ticket) || !page_free_run((uintptr_t)t->queues,t->pages)) { return false; }
-    *t=(struct transport){0};return true;
-}
-static bool queue_start(uintptr_t base,unsigned port,struct queue *q)
-{
-    write_reg(base,QUEUE_SEL,port);
-    if (read_reg(base,QUEUE_READY) || read_reg(base,QUEUE_MAX)<QUEUE_SIZE) { return false; }
-    q->available.flags=1;
-    write_reg(base,QUEUE_NUM,QUEUE_SIZE);
-    store_address(base,DESC_ADDR,q->descriptors);
-    store_address(base,AVAIL_ADDR,&q->available);
-    store_address(base,USED_ADDR,(const void *)&q->used);
-    write_reg(base,QUEUE_READY,1);
-    return read_reg(base,QUEUE_READY)==1;
-}
-static bool attach(struct transport *t,unsigned device,unsigned queues,uint32_t features,const char *owner)
-{
-    if (t->base || !mmu_enabled() || !timer_frequency()) { return false; }
-    uintptr_t base=0;
-    for (unsigned i=0;i<32;++i) {
-        uintptr_t candidate=0x0a000000UL+i*0x200;
-        if (read_reg(candidate,MAGIC)==0x74726976 && read_reg(candidate,VERSION)==2 &&
-            read_reg(candidate,DEVICE)==device) { base=candidate;break; }
-    }
-    if (!base) { return false; }
-    unsigned pages=(unsigned)((queues*sizeof(struct queue)+PAGE_SIZE-1)/PAGE_SIZE);
-    uint64_t physical;
-    if (!page_pool_alloc(PAGE_POOL_DMA,pages,(struct memory_range){0,PMM_ADDRESS_LIMIT},&physical)) {
-        if (page_pool_range(PAGE_POOL_DMA).size || !page_alloc_run(pages,&physical)) { return false; }
-    }
-    const struct resource_range ranges[]={{RESOURCE_MMIO,0,base,0x200},{RESOURCE_DMA_MEMORY,0,physical,pages*PAGE_SIZE}};
-    unsigned ticket=mmu_dma_buffer(physical,pages*PAGE_SIZE) ? resource_acquire(owner,ranges,2) : 0;
-    if (!ticket) { (void)page_free_run(physical,pages);return false; }
-    *t=(struct transport){base,(void *)(uintptr_t)physical,pages,ticket};
-    crypto_wipe(t->queues,pages*PAGE_SIZE);
-    if (!reset(base)) { return false; }
-    write_reg(base,STATUS,3);
-    write_reg(base,FEATURE_SEL,1);bool modern=(read_reg(base,FEATURES)&1)!=0;
-    write_reg(base,FEATURE_SEL,0);
-    if (!modern || (read_reg(base,FEATURES)&features)!=features) { goto fail; }
-    write_reg(base,DRIVER_FEATURE_SEL,0);write_reg(base,DRIVER_FEATURES,features);
-    write_reg(base,DRIVER_FEATURE_SEL,1);write_reg(base,DRIVER_FEATURES,1);
-    write_reg(base,STATUS,11);
-    if (!(read_reg(base,STATUS)&8)) { goto fail; }
-    for (unsigned i=0;i<queues;++i) { if (!queue_start(base,i,&t->queues[i])) { goto fail; } }
-    write_reg(base,STATUS,15);
-    return true;
-fail:
-    (void)release(t);return false;
-}
-static void submit(struct transport *t,unsigned port,unsigned id,unsigned length,bool input)
-{
-    struct queue *q=&t->queues[port];
-    q->descriptors[id]=(struct descriptor){(uintptr_t)q->buffers[id],length,input ? 2 : 0,0};
-    uint16_t index=q->available.index;
-    q->available.ring[index%QUEUE_SIZE]=(uint16_t)id;
-    fence();q->available.index=(uint16_t)(index+1);
-}
-static int pop(struct queue *q,uint16_t *index,unsigned *length)
-{
-    uint16_t delta=(uint16_t)(q->used.index-*index);
-    if (!delta) { return -1; }
-    fence();
-    unsigned slot=(*index)++%QUEUE_SIZE;
-    uint32_t id=q->used.ring[slot].id;
-    *length=q->used.ring[slot].length;
-    return delta<=QUEUE_SIZE && id<QUEUE_SIZE ? (int)id : -2;
-}
-static bool rng_online,rng_busy,rng_scanned;
-bool virtio_rng_ready(void)
-{
-    if (!rng_scanned && mmu_enabled()) {
-        rng_scanned=true;rng_online=attach(&rng,4,1,0,"virtio-rng");rng_index=0;
-    }
-    return rng_online;
-}
-enum block_result virtio_rng_read(void *out,size_t bytes)
-{
-    if (!out || !bytes || bytes>256) { return BLOCK_ARGUMENT; }
-    crypto_wipe(out,bytes);
-    if (rng_busy || !virtio_rng_ready()) { return BLOCK_NOT_READY; }
-    rng_busy=true;
-    size_t at=0;
-    while (at<bytes) {
-        submit(&rng,0,0,(unsigned)(bytes-at),true);
-        write_reg(rng.base,NOTIFY,0);
-        uint64_t start=timer_ticks(),limit=timer_frequency()/2;
-        int id;unsigned length;
-        do { id=pop(rng.queues,&rng_index,&length); } while (id==-1 && timer_ticks()-start<limit);
-        if (id!=0 || !length || length>bytes-at) {
-            crypto_wipe(out,bytes);
-            rng_online=false;rng_busy=false;return id==-1 ? BLOCK_TIMEOUT : BLOCK_IO;
-        }
-        for (unsigned i=0;i<length;++i) { ((unsigned char *)out)[at+i]=rng.queues->buffers[0][i]; }
-        crypto_wipe(rng.queues->buffers[0],length);
-        at+=length;ack(rng.base);
-    }
-    rng_busy=false;return BLOCK_OK;
-}
 static uint64_t milliseconds(void *ctx);
 static enum block_result frame_send(void *ctx,const void *frame,size_t bytes)
 {
     (void)ctx;
-    if (!nic.base || bytes<14 || bytes>BUF_SIZE-NET_HEADER) { return BLOCK_ARGUMENT; }
+    if (!nic.base || bytes<14 || bytes>VIRTIO_BUFFER_SIZE-NET_HEADER) { return BLOCK_ARGUMENT; }
     const uint8_t *p=frame;
     unsigned type=net_be16(p+12);
     size_t ip_bytes=type==0x86dd && bytes>=54 ? 40+net_be16(p+18) :
@@ -204,9 +58,9 @@ static enum block_result frame_send(void *ctx,const void *frame,size_t bytes)
         if (ip_bytes>bytes-14 || !firewall_frame(UOS_FW_OUT,frame,bytes,milliseconds(NULL))) { return BLOCK_OK; }
         return tunnel_output(p+14,ip_bytes)==FS_AGAIN ? BLOCK_NOT_READY : BLOCK_OK;
     }
-    struct queue *q=&nic.queues[1];
+    struct virtio_queue *q=&nic.queues[1];
     if (tx_pending) {
-        unsigned length;int id=pop(q,&tx_index,&length);
+        unsigned length;int id=virtio_queue_pop(q,&tx_index,&length);
         if (id==-1) { return BLOCK_NOT_READY; }
         if (id!=0 || length) { return BLOCK_IO; }
         tx_pending=false;
@@ -215,8 +69,8 @@ static enum block_result frame_send(void *ctx,const void *frame,size_t bytes)
     unsigned char *buffer=q->buffers[0];
     crypto_wipe(buffer,NET_HEADER);
     for (size_t i=0;i<bytes;++i) { buffer[NET_HEADER+i]=((const unsigned char *)frame)[i]; }
-    submit(&nic,1,0,(unsigned)bytes+NET_HEADER,false);
-    write_reg(nic.base,NOTIFY,1);tx_pending=true;++sent;
+    virtio_mmio_submit(&nic,1,0,(unsigned)bytes+NET_HEADER,false);
+    virtio_mmio_write(nic.base,VMMIO_NOTIFY,1);tx_pending=true;++sent;
     return BLOCK_OK;
 }
 static uint64_t milliseconds(void *ctx)
@@ -295,10 +149,10 @@ static bool virtual_forward(const uint8_t *frame,size_t bytes)
 static enum block_result poll(void *ctx)
 {
     (void)ctx;
-    for (unsigned i=0;i<QUEUE_SIZE;++i) {
-        unsigned size;int id=pop(nic.queues,&rx_index,&size);
+    for (unsigned i=0;i<VIRTIO_QUEUE_SIZE;++i) {
+        unsigned size;int id=virtio_queue_pop(nic.queues,&rx_index,&size);
         if (id==-1) { break; }
-        if (id<0 || size>BUF_SIZE) { return BLOCK_IO; }
+        if (id<0 || size>VIRTIO_BUFFER_SIZE) { return BLOCK_IO; }
         const unsigned char *p=nic.queues->buffers[id]+NET_HEADER;
         if (size>=NET_HEADER+14 && !p[-12] && !p[-11] &&
             firewall_frame(UOS_FW_IN,p,size-NET_HEADER,milliseconds(NULL))) {
@@ -319,26 +173,26 @@ static enum block_result poll(void *ctx)
                 if (!virtual_forward(p,bytes)) {
                     ipv6_receive(&ipv6,p,bytes,now,frame_send,receive_transport6,NULL);
                 }
-                submit(&nic,0,(unsigned)id,BUF_SIZE,true);
-                write_reg(nic.base,NOTIFY,0);
+                virtio_mmio_submit(&nic,0,(unsigned)id,VIRTIO_BUFFER_SIZE,true);
+                virtio_mmio_write(nic.base,VMMIO_NOTIFY,0);
                 continue;
             }
             dhcp_receive(&dhcp,p,bytes);
             netprobe_receive(&probe,p,bytes);
             if (sockets) {
                 udp_receive(p,bytes,milliseconds(NULL));tcp_receive(p,bytes);
-                unsigned char reply[BUF_SIZE];
+                unsigned char reply[VIRTIO_BUFFER_SIZE];
                 size_t n=ethernet_ipv4_reply(&ipv4,mac,p,bytes,reply,sizeof(reply));
                 if (n && (net_be16(p+12)!=0x806 || probe.claim_only) && frame_send(NULL,reply,n)==BLOCK_IO) { return BLOCK_IO; }
             }
         }
-        submit(&nic,0,(unsigned)id,BUF_SIZE,true);
-        write_reg(nic.base,NOTIFY,0);
+        virtio_mmio_submit(&nic,0,(unsigned)id,VIRTIO_BUFFER_SIZE,true);
+        virtio_mmio_write(nic.base,VMMIO_NOTIFY,0);
     }
-    ack(nic.base);return BLOCK_OK;
+    virtio_mmio_ack(nic.base);return BLOCK_OK;
 }
 static bool link_ready(void *ctx)
-{ (void)ctx;return nic.base && (read_reg(nic.base,STATUS)&0xcf)==15; }
+{ (void)ctx;return nic.base && (virtio_mmio_read(nic.base,VMMIO_STATUS)&0xcf)==15; }
 static enum block_result pause_us(void *ctx,unsigned delay)
 {
     (void)ctx;
@@ -539,24 +393,24 @@ done:
     netprobe_close(&probe);
     ip_route_remove_interface(&routes,LOCAL_IFACE);
     ip_route_remove_interface(&routes,VIRTIO_IFACE);
-    if (!release(&nic)) { outcome=BLOCK_IO; }
+    if (!virtio_mmio_release(&nic)) { outcome=BLOCK_IO; }
 }
 static bool start(void)
 {
-    if (network_worker_active() || !virtio_rng_ready() || !attach(&nic,1,2,1u<<5,"virtio-net")) { return false; }
-    uint32_t generation=read_reg(nic.base,CONFIG_GENERATION);
-    for (unsigned i=0;i<6;++i) { mac[i]=*(volatile uint8_t *)(nic.base+CONFIG+i); }
-    if (read_reg(nic.base,CONFIG_GENERATION)!=generation || (mac[0]&1)) { (void)release(&nic);return false; }
+    if (network_worker_active() || !virtio_rng_ready() || !virtio_mmio_attach(&nic,1,2,1u<<5,0,"virtio-net")) { return false; }
+    uint32_t generation=virtio_mmio_read(nic.base,VMMIO_CONFIG_GENERATION);
+    for (unsigned i=0;i<6;++i) { mac[i]=*(volatile uint8_t *)(nic.base+VMMIO_CONFIG+i); }
+    if (virtio_mmio_read(nic.base,VMMIO_CONFIG_GENERATION)!=generation || (mac[0]&1)) { (void)virtio_mmio_release(&nic);return false; }
     rx_index=0;tx_index=0;received=sent=0;tx_pending=false;
     dhcp=(struct dhcp_client){0};probe=(struct netprobe){0};dns=(struct dns_query){0};dns_cache=(struct dns_cache){0};
     dhcp6=(struct dhcp6){0};mdns=(struct mdns){0};(void)mdns_configure(&mdns,"ouros.local",0);
     memset(tunnel_mac4,0,sizeof(tunnel_mac4));
     forward_deadline=forward_retry=forwarded_to_tunnel=forwarded_from_tunnel=0;
     ipv6_init(&ipv6,&routes,VIRTIO_IFACE,mac);
-    for (unsigned i=0;i<QUEUE_SIZE;++i) { submit(&nic,0,i,BUF_SIZE,true); }
-    write_reg(nic.base,NOTIFY,0);
+    for (unsigned i=0;i<VIRTIO_QUEUE_SIZE;++i) { virtio_mmio_submit(&nic,0,i,VIRTIO_BUFFER_SIZE,true); }
+    virtio_mmio_write(nic.base,VMMIO_NOTIFY,0);
     if (network_worker_start(run,NULL)) { return true; }
-    (void)release(&nic);return false;
+    (void)virtio_mmio_release(&nic);return false;
 }
 static void print_ip(const unsigned char ip[4])
 {
@@ -587,7 +441,7 @@ bool qemu_network_command(const char *line)
         console_write(ok ? "virtio-net static /24 started.\n" : "virtio-net static address unavailable.\n");
     } else if (command(line,"qnet down") && !line[9]) {
         bool stopped=!nic.base || network_worker_stop();
-        if (stopped && nic.base) { stopped=release(&nic); }
+        if (stopped && nic.base) { stopped=virtio_mmio_release(&nic); }
         console_write(stopped ? "virtio-net stopped.\n" : "virtio-net teardown failed.\n");
     } else if (command(line,"qnet ping") && line[9]==' ') {
         unsigned char ip[4],entropy[32];

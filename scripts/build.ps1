@@ -98,7 +98,7 @@ try {
         }
         New-Item -ItemType Directory -Force -Path $out | Out-Null
         $sources = @($entrySource,'arch/aarch64/interrupts/vectors.S','arch/aarch64/interrupts/test_context.S','arch/aarch64/interrupts/test_irq_context.S','arch/aarch64/interrupts/irq.c','kernel/interrupts/exception.c','kernel/interrupts/tick.c','kernel/interrupts/irq_work.c','drivers/irq/gic.c','drivers/irq/gic_dt.c','drivers/irq/irq_probe.c','arch/aarch64/mmu/control.S','arch/aarch64/mmu/runtime.c','kernel/memory/mmu_tables.c',
-            $boardSource,'drivers/uart/pl011.c','drivers/timer/arch_timer.c','arch/aarch64/context/switch.S','arch/aarch64/context/fpsimd.S','arch/aarch64/context/test_switch.S','kernel/scheduler/policy.c','kernel/scheduler/tasks.c','kernel/scheduler/smp_lock.c','kernel/scheduler/deadline_queue.c','kernel/scheduler/run_queue.c','kernel/scheduler/edf.c','kernel/scheduler/futex_queue.c',
+            $boardSource,'drivers/uart/pl011.c','drivers/timer/arch_timer.c','arch/aarch64/context/switch.S','arch/aarch64/context/fpsimd.S','arch/aarch64/context/test_switch.S','kernel/scheduler/policy.c','kernel/scheduler/tasks.c','kernel/scheduler/smp_lock.c','kernel/scheduler/deadline_queue.c','kernel/scheduler/run_queue.c','kernel/scheduler/cpu_idle.c','kernel/scheduler/edf.c','kernel/scheduler/futex_queue.c',
             'kernel/core/console.c','kernel/core/terminal.c','kernel/core/console_input.c','kernel/core/main.c','kernel/core/trust_time_commands.c','kernel/core/reboot.c','kernel/scheduler/network_worker.c','arch/aarch64/boot/reset.c','drivers/reset/reset_dt.c','lib/memory.c',
             'arch/aarch64/boot/cpu_commands.c','kernel/core/cpu_topology.c','arch/aarch64/boot/secondary.S','arch/aarch64/boot/smp.c','kernel/memory/smp_memory.c',
             'kernel/memory/map.c','kernel/memory/fdt_memory.c','kernel/memory/pages.c',
@@ -115,11 +115,11 @@ try {
             'drivers/storage/storage_crypt.c')
         if ($DebugMemory) { $sources+='kernel/memory/hardening.c' }
         if ($Target -eq 'rpi5') { $sources+=@('drivers/storage/sdhci.c','drivers/storage/sdio.c','drivers/storage/brcm_sdio.c','drivers/storage/brcm_chip.c','drivers/storage/pi5_sd.c','drivers/storage/pi5_sd_probe.c','drivers/storage/pi5_wifi_probe.c','drivers/storage/pi5_wifi_power.c','drivers/usb/pi5_dma.c','drivers/usb/pi5_xhci_test.c') }
-        else { $sources+=@('drivers/storage/virtio_blk.c','drivers/net/virtio_net.c','network/ethernet_ipv4.c','network/ipv6.c',
+        else { $sources+=@('drivers/storage/virtio_blk.c','drivers/net/virtio_net.c','drivers/virtio/virtio_mmio.c','drivers/virtio/virtio_balloon.c','drivers/random/virtio_rng.c','drivers/random/virtio_pci_rng.c','network/ethernet_ipv4.c','network/ipv6.c',
             'network/link_udp.c','network/mdns.c','network/dhcp6.c','network/tunnel.c',
             'arch/aarch64/boot/ourhv.S','kernel/core/ourhv.c','kernel/core/ourhv_memory.c','kernel/core/ourhv_devices.c',
             'drivers/storage/virtio_9p.c','filesystem/ninep.c',
-            'drivers/usb/qemu_xhci_test.c','drivers/display/qemu_ramfb.c','drivers/platform/qemu_pci.c','drivers/storage/qemu_nvme.c','drivers/storage/md_block.c','drivers/storage/qemu_md.c',
+            'drivers/usb/qemu_xhci_test.c','drivers/display/qemu_ramfb.c','drivers/platform/qemu_pci.c','drivers/pci/ecam.c','drivers/iommu/smmuv3.c','drivers/storage/qemu_nvme.c','drivers/storage/md_block.c','drivers/storage/qemu_md.c',
             'drivers/input/virtio_input.c','drivers/display/qemu_desktop.c','drivers/display/desktop_control.c',
             'drivers/display/desktop_clipboard.c','lib/image_decode.c','lib/ui.c','lib/vector_path.c','drivers/audio/qemu_hda.c',
             'user/runtime/wave_mix.c','drivers/uart/qemu_debug_rsp.c','arch/aarch64/interrupts/debug_memory.c',

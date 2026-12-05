@@ -7,12 +7,16 @@
 #include "memory.h"
 #include "mmu.h"
 #include "resources.h"
+#include "smmuv3.h"
+#include "smp.h"
 #include <string.h>
 
-enum { DEPTH=16,DMA_PAGES=5,BAR=0x10010000,APERTURE=0x4000 };
+enum { DEPTH=16,DMA_PAGES=5,APERTURE=0x4000 };
 struct queue { uint32_t *submission;volatile uint32_t *completion;unsigned tail,head,phase; };
 struct nvme {
     struct qemu_pci pci;
+    struct smmu_domain domain;
+    struct pci_msix msix;
     struct queue queues[2];
     uint64_t physical,sectors;
     uint32_t namespace_id;
@@ -74,19 +78,23 @@ static bool shutdown(struct nvme *nv)
     nv->ready=false;
     if (nv->pci.mmio) {
         write_reg(nv,0x14,0);
-        if (!ready(nv,false) || !qemu_pci_close(&nv->pci)) { return false; }
+        if (!ready(nv,false) || !qemu_pci_msix_close(&nv->msix,true) || !smmu_unbind(&nv->domain) ||
+            !qemu_pci_close(&nv->pci)) { return false; }
     }
     if (nv->ticket && !resource_release(nv->ticket)) { return false; }
     if (nv->physical && !page_free_run(nv->physical,DMA_PAGES)) { return false; }
     *nv=(struct nvme){0};return true;
 }
 
-static bool start(struct nvme *nv,uintptr_t dtb,unsigned index)
+static bool signal_ack(void *context) { (void)context;return true; }
+static bool start(struct nvme *nv,uintptr_t dtb,unsigned index,const char *irq_cpu)
 {
     uintptr_t config;
     if (!mmu_enabled() || !timer_frequency() || nv->pci.ticket ||
         !qemu_pci_find_nth(dtb,0x010802,index,&config) ||
-        !qemu_pci_open(&nv->pci,"qemu-nvme",config,BAR+index*APERTURE,APERTURE)) { return false; }
+        !qemu_pci_open(&nv->pci,"qemu-nvme",config,0,APERTURE)) {
+        console_write("NVMe ECAM or BAR unavailable.\n");return false;
+    }
     uint32_t cap=read_reg(nv,0),high=read_reg(nv,4);
     nv->timeout_ms=((cap>>24)+1)*500;
     if (nv->timeout_ms>5000) { nv->timeout_ms=5000; }
@@ -98,6 +106,8 @@ static bool start(struct nvme *nv,uintptr_t dtb,unsigned index)
     const struct resource_range range={RESOURCE_DMA_MEMORY,0,base,DMA_PAGES*PAGE_SIZE};
     nv->ticket=resource_acquire("qemu-nvme-dma",&range,1);
     if (!nv->ticket || !mmu_dma_buffer(base,DMA_PAGES*PAGE_SIZE)) { goto fail; }
+    if (!smmu_bind(&nv->domain,qemu_pci_requester(config),base,DMA_PAGES*PAGE_SIZE) ||
+        (irq_cpu && (smmu_enabled() || !qemu_pci_msix_open(&nv->msix,&nv->pci,0,irq_cpu,signal_ack,nv)))) { goto fail; }
     memset((void *)(uintptr_t)base,0,DMA_PAGES*PAGE_SIZE);
     for (unsigned i=0;i<2;++i) {
         nv->queues[i]=(struct queue){(void *)(uintptr_t)(base+2*i*PAGE_SIZE),
@@ -106,7 +116,10 @@ static bool start(struct nvme *nv,uintptr_t dtb,unsigned index)
     write_reg(nv,0x24,(DEPTH-1)<<16|(DEPTH-1));
     write_address(nv,0x28,base);write_address(nv,0x30,base+PAGE_SIZE);
     write_reg(nv,0x14,1|(6u<<16)|(4u<<20));
-    if (!ready(nv,true) || submit(nv,0,6,0,buffer(nv),1,0,0)!=BLOCK_OK) { goto fail; }
+    if (!ready(nv,true) || submit(nv,0,6,0,buffer(nv),1,0,0)!=BLOCK_OK) {
+        console_write("NVMe controller enable or Identify failed, CSTS=");console_hex(read_reg(nv,0x1c));console_write("\n");
+        goto fail;
+    }
     const unsigned char *data=(const void *)(uintptr_t)buffer(nv);
     if (!data[0] && !data[1]) { goto fail; }
     if (submit(nv,0,6,0,buffer(nv),2,0,0)!=BLOCK_OK) { goto fail; }
@@ -116,7 +129,7 @@ static bool start(struct nvme *nv,uintptr_t dtb,unsigned index)
     unsigned format=data[26]&15;
     const unsigned char *lba=data+128+4*format;
     if (!nv->sectors || format>data[25] || (data[26]&0x70) || lba[0] || lba[1] || lba[2]!=9) { goto fail; }
-    if (submit(nv,0,5,0,base+3*PAGE_SIZE,(DEPTH-1)<<16|1,1,0)!=BLOCK_OK ||
+    if (submit(nv,0,5,0,base+3*PAGE_SIZE,(DEPTH-1)<<16|1,1u|(nv->msix.irq ? 2u : 0u),0)!=BLOCK_OK ||
         submit(nv,0,1,0,base+2*PAGE_SIZE,(DEPTH-1)<<16|1,(1u<<16)|1,0)!=BLOCK_OK) { goto fail; }
     nv->ready=true;return true;
 fail:
@@ -154,7 +167,7 @@ static enum block_result device_flush(void *context)
 }
 bool qemu_nvme_attach(uintptr_t dtb,unsigned index,struct block_device *device)
 {
-    if (index>=2 || !device || !start(&controller[index],dtb,index)) { return false; }
+    if (index>=2 || !device || !start(&controller[index],dtb,index,NULL)) { return false; }
     *device=(struct block_device){.name="nvme",.sectors=controller[index].sectors,.capacity_known=true,
         .context=&controller[index],.read=device_read,.write=device_write,.flush=device_flush};
     return true;
@@ -179,10 +192,14 @@ static bool write_fixture(struct nvme *nv)
 
 bool qemu_nvme_command(const char *line,uintptr_t dtb)
 {
-    bool write=qemu_command_is(line,"nvmetest write");
-    if (!write && !qemu_command_is(line,"nvmetest")) { return false; }
+    bool write=qemu_command_is(line,"nvmetest write"),isolation=qemu_command_is(line,"nvmetest smmu");
+    bool msix=true;
+    const char prefix[]="nvmetest msix ";
+    for (unsigned i=0;prefix[i];++i) { if (line[i]!=prefix[i]) { msix=false;break; } }
+    if (!write && !isolation && !msix && !qemu_command_is(line,"nvmetest")) { return false; }
+    if (isolation && !smmu_enabled()) { console_write("Run smmu on first.\n");return true; }
     struct nvme *nv=&controller[0];
-    if (!start(nv,dtb,0)) { console_write("NVMe initialization failed.\n");return true; }
+    if (!start(nv,dtb,0,msix ? line+sizeof(prefix)-1 : NULL)) { console_write("NVMe initialization failed.\n");return true; }
     console_write("NVMe namespace=");console_u64(nv->namespace_id);
     console_write(" sectors=");console_u64(nv->sectors);console_write("\n");
     unsigned char first[512],again[512];
@@ -191,8 +208,40 @@ bool qemu_nvme_command(const char *line,uintptr_t dtb)
         good=io(nv,0,again,false)==BLOCK_OK && crypto_equal(first,again,sizeof(first));
     }
     good=good && io(nv,nv->sectors,again,false)==BLOCK_RANGE && (!write || write_fixture(nv));
+    if (msix) {
+        uint64_t start_ticks=timer_ticks();
+        struct smp_spi_result result;
+        do { result=smp_spi_read(nv->msix.route.worker); }
+        while (!result.received && timer_ticks()-start_ticks<timer_frequency()/4);
+        good=good && result.received && !result.errors;
+        console_write("MSI-X SPI=");console_u64(nv->msix.irq);
+        console_write(" delivered=");console_u64(result.received);console_write("\n");
+    }
+    if (isolation) {
+        uint64_t guard=0;
+        good=good && page_pool_alloc(PAGE_POOL_DMA,1,(struct memory_range){0,PMM_ADDRESS_LIMIT},&guard);
+        if (guard) {
+            unsigned char *bytes=(void *)(uintptr_t)guard;
+            memset(bytes,0x5a,PAGE_SIZE);
+            unsigned sid=nv->domain.sid;
+            enum block_result r=submit(nv,1,2,nv->namespace_id,guard,0,0,0);
+            bool fault=smmu_write_fault(sid,guard);
+            console_write("NVMe DMA denied event=");console_u64(fault);
+            console_write(" completion=");console_u64(r);console_write("\n");
+            /* The controller can complete the command even when the
+             * interconnect discarded the memory write. Verify both outcomes
+             * at the SMMU and in the destination page. */
+            good=fault && good;
+            for (unsigned i=0;i<PAGE_SIZE;++i) { if (bytes[i]!=0x5a) { good=false;break; } }
+        }
+        bool stopped=shutdown(nv);
+        if (guard && stopped) { stopped=page_free(guard); }
+        console_write(good && stopped ? "PASS: mapped NVMe DMA worked; SMMUv3 blocked an unmapped DMA write.\n" :
+            "FAIL: SMMUv3 DMA test or cleanup.\n");
+        return true;
+    }
     bool restored=shutdown(nv);
     console_write(good && restored ? (write ? "PASS: NVMe write, flush, readback, restore and queue wrap.\n" :
-        "PASS: NVMe namespace reads, bounds and queue wrap.\n") : "NVMe test failed or scratch marker missing.\n");
+        msix ? "PASS: NVMe MSI-X routed and restored.\n" : "PASS: NVMe namespace reads, bounds and queue wrap.\n") : "NVMe test failed or scratch marker missing.\n");
     return true;
 }

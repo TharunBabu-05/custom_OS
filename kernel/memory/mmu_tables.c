@@ -93,7 +93,7 @@ enum mmu_result mmu_plan_make(const struct memory_map *map,enum mmu_profile prof
          !mmu_plan_range(&p,dma.base,(size_t)dma.size,MMU_RW) ||
          (fb.size && !mmu_plan_range(&p,fb.base,(size_t)fb.size,MMU_RW))))) { return MMU_ARGUMENT; }
     const struct mmu_region pi[]={{0x1000000000ULL,0x80000000ULL,MMU_DEVICE},{0x1c00000000ULL,0x400000,MMU_DEVICE}};
-    const struct mmu_region qemu[]={{0x08000000,0x04000000,MMU_DEVICE},{0x10000000,0x40000,MMU_DEVICE},{0x4010000000ULL,0x10000000,MMU_DEVICE}};
+    const struct mmu_region qemu[]={{0x08000000,0x04000000,MMU_DEVICE},{0x10000000,0x2eff0000,MMU_DEVICE},{0x4010000000ULL,0x10000000,MMU_DEVICE}};
     const struct mmu_region *devices=profile==MMU_PI5 ? pi : qemu;unsigned count=profile==MMU_PI5 ? 2 : 3;
     for (unsigned i=0;i<count;++i) { enum mmu_result r=add(&p,devices[i].base,devices[i].size,MMU_DEVICE);if (r!=MMU_OK) { return r; } }
     for (unsigned i=1;i<p.count;++i) { struct mmu_region r=p.regions[i];unsigned j=i;while (j && p.regions[j-1].base>r.base) { p.regions[j]=p.regions[j-1];--j; }p.regions[j]=r; }

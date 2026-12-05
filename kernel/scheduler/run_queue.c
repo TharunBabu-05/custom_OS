@@ -1,5 +1,18 @@
 #include "run_queue.h"
 
+static unsigned weight(unsigned priority) { return priority<64 ? priority+1 : 64; }
+
+static unsigned pressure(const struct run_queue *q,unsigned cpu)
+{ return q->cpu[cpu].weight*64+q->cpu[cpu].load; }
+
+void run_queue_sample(struct run_queue *q,unsigned cpu,uint64_t busy,uint64_t total)
+{
+    if (cpu>=RUN_QUEUE_CPUS || !total) { return; }
+    q->weighted=true;
+    unsigned sample=busy>=total ? 256 : (unsigned)(busy*256/total);
+    q->cpu[cpu].load=(7*q->cpu[cpu].load+sample+4)/8;
+}
+
 static bool precedes(const struct run_link *a,const struct run_link *b)
 {
     return a->deadline && (!b->deadline || a->deadline<b->deadline);
@@ -17,6 +30,13 @@ void run_queue_push_policy(struct run_queue *q,struct run_link *link,unsigned sl
             if ((available&(1u<<i)) && q->cpu[i].count<q->cpu[cpu].count) { cpu=i; }
         }
     }
+    if (q->weighted && !deadline && !inherited) {
+        unsigned preferred=cpu;
+        for (unsigned i=0;i<RUN_QUEUE_CPUS;++i) {
+            if ((available&(1u<<i)) && pressure(q,i)+64<pressure(q,cpu)) { cpu=i; }
+        }
+        if (cpu!=preferred) { ++q->balanced; }
+    }
     *link=(struct run_link){.slot=slot,.cpu=cpu,.affinity=affinity,.priority=priority,
         .inherited=inherited,.deadline=deadline,.queued=true};
     struct run_link *previous=q->cpu[cpu].tail,*next=0;
@@ -26,7 +46,7 @@ void run_queue_push_policy(struct run_queue *q,struct run_link *link,unsigned sl
     else { q->cpu[cpu].head=link; }
     if (next) { next->previous=link; }
     else { q->cpu[cpu].tail=link; }
-    ++q->cpu[cpu].count;
+    ++q->cpu[cpu].count;q->cpu[cpu].weight+=weight(priority);
     ++q->ready;
     q->inherited+=link->inherited;
 }
@@ -59,7 +79,7 @@ void run_queue_remove(struct run_queue *q,struct run_link *link)
     else { q->cpu[cpu].head=next; }
     if (next) { next->previous=previous; }
     else { q->cpu[cpu].tail=previous; }
-    --q->cpu[cpu].count;
+    --q->cpu[cpu].count;q->cpu[cpu].weight-=weight(link->priority);
     --q->ready;
     q->inherited-=link->inherited;
     *link=(struct run_link){0};
@@ -80,9 +100,11 @@ unsigned run_queue_select(struct run_queue *q,unsigned slots[RUN_QUEUE_CPUS],uns
         if (!(q->online&(1u<<cpu)) || (assigned&(1u<<cpu))) { continue; }
         struct run_link *link=0;
         for (unsigned i=0;i<RUN_QUEUE_CPUS;++i) {
-            if (link && q->cpu[i].count<=q->cpu[link->cpu].count) { continue; }
             struct run_link *candidate=eligible_head(q->cpu[i].head,cpu,q->inherited!=0);
-            if (candidate) { link=candidate; }
+            if (!candidate) { continue; }
+            if (!link || precedes(candidate,link) ||
+                (!precedes(link,candidate) && (q->weighted ? pressure(q,i)>pressure(q,link->cpu) :
+                 q->cpu[i].count>q->cpu[link->cpu].count))) { link=candidate; }
         }
         if (!link) { continue; }
         slots[cpu]=link->slot;

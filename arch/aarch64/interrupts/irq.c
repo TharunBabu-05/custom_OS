@@ -7,6 +7,7 @@
 #include "mmu.h"
 #include "console.h"
 #include "cpu.h"
+#include "cpu_idle.h"
 #include "resources.h"
 #include "smp.h"
 #ifdef OUROS_PI5
@@ -199,7 +200,9 @@ void irq_idle_wait(uint64_t saved,uint64_t deadline,bool poll)
     }
     /* A pending IRQ wakes WFI with DAIF.I set. Unmask after WFI so the
      * handler cannot consume the only wakeup before the CPU goes to sleep. */
+    cpu_idle_enter(0,true);
     __asm__ volatile("dsb sy; wfi" ::: "memory");
+    cpu_idle_leave(0);
     irq_restore(saved);
     (void)irq_save();
     if (idle_compare) {

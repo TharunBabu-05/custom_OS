@@ -77,6 +77,13 @@ positioned writes to existing files on the local-directory provider.
 `usynth` streams mono/stereo IMA ADPCM and up to eight FM or wavetable voices
 through `audiod`.
 
+QEMU `virt` also supports a UEFI boot path that reads ACPI tables for CPU,
+PSCI, GICv2, timer and PCIe discovery. `pciscan bars` reports bridge topology
+and endpoint BARs. NVMe can route MSI-X to an SMP worker or run in an
+SMMUv3 DMA domain. VirtIO supplies entropy and handles host balloon requests.
+`cpuidle` reports each CPU's active, WFI and WFE time in microseconds.
+[QEMU platform checks](docs/qemu-platform.md)
+
 ## The hardware receipts
 
 | Verified on Raspberry Pi 5 | Recorded result |

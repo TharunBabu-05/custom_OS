@@ -63,7 +63,7 @@ void platform_rng_test(uintptr_t dtb)
     console_write("No random bytes printed. Engineering health checks are not entropy certification; RNG testing alone does not authenticate Wi-Fi.\n");
 }
 #elif defined(OUROS_VIRTIO_RNG)
-#include "virtio_net.h"
+#include "virtio_rng.h"
 bool platform_rng_prepare(uintptr_t dtb) { (void)dtb;return virtio_rng_ready(); }
 enum block_result platform_random_bytes(void *out,size_t n) { return virtio_rng_read(out,n); }
 void platform_rng_test(uintptr_t dtb)
