@@ -22,10 +22,12 @@ enum fs_result kfile_open_in(uint64_t owner,const char *root,const char *cwd,con
 enum fs_result kfile_read(uint64_t owner,uint64_t handle,void *buffer,size_t capacity,size_t *count);
 enum fs_result kfile_write(uint64_t owner,uint64_t handle,const void *buffer,size_t length,size_t *count);
 enum fs_result kfile_pread(uint64_t owner,uint64_t handle,void *buffer,size_t capacity,uint64_t offset,size_t *count);
+bool kfile_regular(uint64_t owner,uint64_t handle);
 /* Only during a quiescent EL0 round. A miss leaves the cursor unchanged.
  * Buffer is staging storage and is published to users only on success. */
 bool kfile_cached_read(uint64_t owner,uint64_t handle,void *buffer,size_t capacity,
                        uint64_t offset,bool positioned,size_t *count);
+bool kfile_slice_stat(uint64_t owner,uint64_t handle,struct kfile_status *status);
 enum fs_result kfile_pwrite(uint64_t owner,uint64_t handle,const void *buffer,size_t length,uint64_t offset,size_t *count);
 enum fs_result kfile_stat(uint64_t owner,uint64_t handle,struct kfile_status *status);
 enum fs_result kfile_ioctl(uint64_t owner,uint64_t handle,unsigned request,void *data,size_t bytes);

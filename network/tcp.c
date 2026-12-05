@@ -322,6 +322,23 @@ int64_t tcp_write(uint64_t owner,uint64_t handle,const void *data,size_t n)
     if (n>TX_BYTES-s->tx_bytes) { return UOS_EAGAIN; }
     memcpy(s->tx+s->tx_bytes,data,n);s->tx_bytes+=(unsigned)n;return (int64_t)n;
 }
+int64_t tcp_write_from(uint64_t owner,uint64_t handle,size_t bytes,tcp_fill fill,void *context)
+{
+    if (!link.online) { return UOS_ENETDOWN; }
+    struct connection *s=lookup(owner,handle);
+    if (!s) { return UOS_EBADF; }
+    int64_t status=result(s);
+    if (status) { return status; }
+    if (s->write_closed) { return UOS_EPIPE; }
+    if (!bytes) { return 0; }
+    size_t room=TX_BYTES-s->tx_bytes;
+    if (!room) { return UOS_EAGAIN; }
+    if (bytes>room) { bytes=room; }
+    int64_t written=fill(context,s->tx+s->tx_bytes,bytes);
+    if (written>(int64_t)bytes) { return UOS_ERROR; }
+    if (written>0) { s->tx_bytes+=(unsigned)written; }
+    return written;
+}
 int64_t tcp_read(uint64_t owner,uint64_t handle,void *data,size_t n)
 {
     if (!link.online) { return UOS_ENETDOWN; }

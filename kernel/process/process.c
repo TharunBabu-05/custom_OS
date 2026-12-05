@@ -3178,7 +3178,7 @@ static int64_t restrict_syscalls(struct process *p,uint64_t address,uint64_t byt
 {
     struct uos_syscall_filter update={0};
     /* Preserve both earlier fixed-size filter ABIs. */
-    if (bytes!=UOS_SYS_CGROUP+1 && bytes!=UOS_SYS_PTRACE+1 && bytes!=sizeof(update)) { return UOS_ERROR; }
+    if (bytes!=UOS_SYS_CGROUP+1 && bytes!=UOS_SYS_PTRACE+1 && bytes!=UOS_SYS_CAPTURE+1 && bytes!=sizeof(update)) { return UOS_ERROR; }
     if (!user_range(p,address,bytes,false)) { return UOS_EFAULT; }
     user_copy(p,address,&update,bytes,false);
     for (unsigned i=0;i<sizeof(update.rule);++i) {
@@ -5255,7 +5255,7 @@ static bool slice_string_out(struct exception_frame *f,uint64_t address,uint64_t
 enum { SCALAR_ARG=16,SCALAR_CWD=32,SCALAR_ENV_ENTRY=64 };
 enum { LOCAL_ENV_GET=1,LOCAL_MEMORY=2,LOCAL_PRESSURE=4,LOCAL_READ=8,LOCAL_PREAD=16,
        LOCAL_NUMBERED_READ=32,LOCAL_STDIN=64,LOCAL_FSTAT=128,
-       LOCAL_PIPE_STDIN=256,LOCAL_PIPE_STDOUT=512,LOCAL_PIPE_READ=1024,LOCAL_PIPE_WRITE=2048 };
+       LOCAL_PIPE_STDIN=256,LOCAL_PIPE_STDOUT=512,LOCAL_PIPE_READ=1024,LOCAL_PIPE_WRITE=2048,LOCAL_TCP=4096,LOCAL_UDP=8192 };
 static bool slice_env_get(const struct app_environment *env,struct exception_frame *f)
 {
     uint64_t a=f->x[0],n=f->x[1],out=f->x[2],capacity=f->x[3];
@@ -5350,16 +5350,53 @@ brokered:
     ++slice->local_brokered;
     return 0;
 }
+/* Descriptor installation and socket packet processing run at the round
+ * boundary. Within a round, aliases serialize on the same socket token. */
+static unsigned slice_socket_syscall(struct smp_user_slice *slice,struct exception_frame *f)
+{
+    static struct smp_lock locks[16];
+    const struct process *p=slice->descriptor_process;
+    uint64_t slot=f->x[1],address=f->x[2],bytes=f->x[3];
+    bool reading=f->x[0]==UOS_NFD_READ;
+    if (!p || poll_tables || f->x[8]!=UOS_SYS_NUMBERED_FD || slot>=UOS_NUMBERED_FD_MAX ||
+        (!reading && f->x[0]!=UOS_NFD_WRITE) || !(slice->permissions&UOS_ALLOW_NETWORK)) { return 0; }
+    struct numbered_fd fd=p->numbered[slot];
+    bool udp=fd.kind==FD_UDP;
+    if ((!udp && fd.kind!=FD_TCP) || bytes>(udp ? UOS_UDP_MAX_BYTES : UOS_TCP_MAX_BYTES) ||
+        (fd.flags&(reading ? NUMBERED_NO_READ : NUMBERED_NO_WRITE)) ||
+        !slice_user_access(address,(size_t)bytes,reading)) { return 0; }
+    unsigned char buffer[(unsigned)UOS_TCP_MAX_BYTES>(unsigned)UOS_UDP_MAX_BYTES ? UOS_TCP_MAX_BYTES : UOS_UDP_MAX_BYTES];
+    if (!reading) { copy(buffer,(const void *)(uintptr_t)address,(size_t)bytes); }
+    unsigned cpu=smp_current_slot();
+    struct smp_lock *lock=&locks[fd.token%(sizeof(locks)/sizeof(*locks))];
+    if (!smp_lock_acquire(lock,cpu,timer_ticks(),slice->counter_hz/10000)) { return 0; }
+    uint64_t owner=fd_owner(p,fd);
+    int64_t result;
+    if (udp) {
+        result=reading ? udp_recv(owner,fd.token,buffer,(size_t)bytes) :
+            udp_send(owner,fd.token,buffer,(size_t)bytes,ticks_ms(timer_ticks(),slice->counter_hz));
+    } else {
+        result=reading ? tcp_read(owner,fd.token,buffer,(size_t)bytes) :
+            tcp_write(owner,fd.token,buffer,(size_t)bytes);
+    }
+    smp_lock_release(lock,cpu);
+    if (reading && result>0) { copy((void *)(uintptr_t)address,buffer,(size_t)result); }
+    f->x[0]=(uint64_t)result;
+    return udp ? LOCAL_UDP : LOCAL_TCP;
+}
+
 static unsigned slice_file_syscall(struct smp_user_slice *slice,struct exception_frame *f)
 {
-    const struct process *p=slice->process;
-    uint64_t call=f->x[8],owner=p->owner,token=f->x[0],address=f->x[1],bytes=f->x[2];
+    uint64_t call=f->x[8];
+    const struct process *p=call==UOS_SYS_NUMBERED_FD ? slice->descriptor_process : slice->process;
+    if (!p) { return 0; }
+    uint64_t owner=p->owner,token=f->x[0],address=f->x[1],bytes=f->x[2];
     bool positioned=call==UOS_SYS_PREAD;
     unsigned kind=positioned ? LOCAL_PREAD : LOCAL_READ;
     if (call==UOS_SYS_FSTAT) {
         struct kfile_status stat;
         struct uos_file_info out;
-        if (!slice_user_access(address,sizeof(out),true) || kfile_stat(owner,token,&stat)!=FS_OK) { goto brokered; }
+        if (!slice_user_access(address,sizeof(out),true) || !kfile_slice_stat(owner,token,&stat)) { goto brokered; }
         out=(struct uos_file_info){.bytes=stat.bytes,.offset=stat.offset,.flags=stat.flags};
         copy((void *)(uintptr_t)address,&out,sizeof(out));
         f->x[0]=0;
@@ -5425,13 +5462,13 @@ bool process_slice_syscall(struct smp_user_slice *slice,struct exception_frame *
         unsigned cpu=smp_current_worker() ? smp_current_slot()+1 : 0;
         f->x[0]=cpu_snapshot(slice->pid,cpu,true);kind=SCALAR_RCU;
     }
-    if (!kind && !slice->process) { return false; }
-    if (!kind) { kind=slice_string_syscall(slice,f); }
+    if (!kind && slice->process) { kind=slice_string_syscall(slice,f); }
     if (!kind) {
-        unsigned local=slice_local_syscall(slice,f);
-        if (!local && slice->process && f->vector==8 && (f->esr>>26)==0x15 && !(f->esr&0xffff)) {
+        unsigned local=slice->process ? slice_local_syscall(slice,f) : 0;
+        if (!local && f->vector==8 && f->esr==UINT64_C(0x56000000)) {
             /* Keep both sides of a watched pipe visible to the observer. */
-            if (!poll_tables) { local=slice_pipe_syscall(slice,f); }
+            if (slice->process && !poll_tables) { local=slice_pipe_syscall(slice,f); }
+            if (!local) { local=slice_socket_syscall(slice,f); }
             if (!local) { local=slice_file_syscall(slice,f); }
         }
         if (!local) { return false; }
@@ -5702,6 +5739,90 @@ static int64_t capture_call(struct process *p,uint64_t op,uint64_t address,uint6
     return result;
 }
 
+struct sendfile_input { uint64_t owner,handle,offset; };
+
+static int64_t sendfile_read(void *context,void *output,size_t capacity)
+{
+    const struct sendfile_input *file=context;
+    size_t count=0;
+    enum fs_result result=kfile_pread(file->owner,file->handle,output,capacity,file->offset,&count);
+    return result==FS_OK ? (int64_t)count : file_error(result,true);
+}
+
+static int64_t sendfile_call(struct process *p,uint64_t socket,uint64_t file,uint64_t offset,uint64_t bytes)
+{
+    const uint8_t *rules=address_space(p)->syscall_filter.rule;
+    if (!(p->permissions&UOS_ALLOW_NETWORK) || rules[UOS_SYS_PREAD] ||
+        rules[UOS_SYS_READ] || rules[UOS_SYS_NUMBERED_FD]) { return UOS_EACCES; }
+    if (socket>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
+    struct numbered_fd fd=p->numbered[socket];
+    if (fd.kind!=FD_TCP || (fd.flags&NUMBERED_NO_WRITE) || !kfile_regular(p->owner,file)) { return UOS_EBADF; }
+    struct sendfile_input input={p->owner,file,offset};
+    return tcp_write_from(fd_owner(p,fd),fd.token,(size_t)bytes,sendfile_read,&input);
+}
+
+static int64_t ring_operation(struct process *p,const struct uos_io_submission *op,uint64_t ring)
+{
+    unsigned call;
+    switch (op->operation) {
+    case UOS_IO_PREAD:call=UOS_SYS_PREAD;break;
+    case UOS_IO_PWRITE:call=UOS_SYS_PWRITE;break;
+    case UOS_IO_RECV:case UOS_IO_SEND:call=UOS_SYS_NUMBERED_FD;break;
+    case UOS_IO_SENDFILE:call=UOS_SYS_SENDFILE;break;
+    default:return UOS_ERROR;
+    }
+    struct process *space=address_space(p);
+    unsigned rule=space->syscall_filter.rule[call];
+    if (rule) { return rule==UOS_FILTER_KILL ? UOS_EACCES : -(int64_t)rule; }
+    if (call==UOS_SYS_SENDFILE) { return sendfile_call(p,op->handle,op->file,op->offset,op->bytes); }
+    if (op->bytes>512) { return UOS_EMSGSIZE; }
+    bool reading=call==UOS_SYS_PREAD || op->operation==UOS_IO_RECV;
+    if (op->bytes && (op->address>UINT64_MAX-op->bytes ||
+        (op->address<ring+sizeof(struct uos_ioring) && ring<op->address+op->bytes))) { return UOS_EFAULT; }
+    if (!user_range(p,op->address,op->bytes,reading)) { return UOS_EFAULT; }
+    if (call==UOS_SYS_NUMBERED_FD) {
+        if (op->handle>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
+        struct numbered_fd fd=p->numbered[op->handle];
+        if ((fd.kind!=FD_TCP && fd.kind!=FD_UDP) ||
+            (fd.flags&(reading ? NUMBERED_NO_READ : NUMBERED_NO_WRITE))) { return UOS_EBADF; }
+        return socket_fd_transfer(p,fd,op->address,op->bytes,reading,false);
+    }
+    if (!reading && !(p->permissions&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
+    if (!kfile_regular(p->owner,op->handle)) { return UOS_EBADF; }
+    unsigned char buffer[512];
+    size_t count;
+    if (!reading) { user_copy(p,op->address,buffer,op->bytes,false); }
+    enum fs_result result=reading ? kfile_pread(p->owner,op->handle,buffer,op->bytes,op->offset,&count) :
+        kfile_pwrite(p->owner,op->handle,buffer,op->bytes,op->offset,&count);
+    if (result!=FS_OK) { return file_error(result,true); }
+    if (reading) { user_copy(p,op->address,buffer,count,true); }
+    return (int64_t)count;
+}
+
+static int64_t ioring_call(struct process *p,uint64_t address,bool setup)
+{
+    struct uos_ioring ring;
+    if (!user_range(p,address,sizeof(ring),true)) { return UOS_EFAULT; }
+    if (setup) {
+        zero(&ring,sizeof(ring));
+        user_copy(p,address,&ring,sizeof(ring),true);
+        return UOS_IORING_ENTRIES;
+    }
+    user_copy(p,address,&ring,sizeof(ring),false);
+    uint32_t pending=ring.sq_tail-ring.sq_head,ready=ring.cq_tail-ring.cq_head;
+    if (pending>UOS_IORING_ENTRIES || ready>UOS_IORING_ENTRIES) { return UOS_ERROR; }
+    unsigned count=pending<UOS_IORING_ENTRIES-ready ? pending : UOS_IORING_ENTRIES-ready;
+    for (unsigned i=0;i<count;++i) {
+        const struct uos_io_submission *op=&ring.submission[ring.sq_head++%UOS_IORING_ENTRIES];
+        struct uos_io_completion done={op->tag,ring_operation(p,op,address)};
+        unsigned index=ring.cq_tail++%UOS_IORING_ENTRIES;
+        user_copy(p,address+offsetof(struct uos_ioring,completion)+index*sizeof(done),&done,sizeof(done),true);
+    }
+    user_copy(p,address+offsetof(struct uos_ioring,sq_head),&ring.sq_head,sizeof(ring.sq_head),true);
+    user_copy(p,address+offsetof(struct uos_ioring,cq_tail),&ring.cq_tail,sizeof(ring.cq_tail),true);
+    return count;
+}
+
 static int64_t syscall(struct process *p,struct exception_frame *f)
 {
     uint64_t a=f->x[0],b=f->x[1],c=f->x[2];unsigned char buffer[512];size_t count=0;enum fs_result r;
@@ -5732,6 +5853,8 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
     case UOS_SYS_KEYCTL:return keyctl_call(p,f);
     case UOS_SYS_AUDIT:return audit_call(p,a,b,c);
     case UOS_SYS_CAPTURE:return capture_call(p,a,b,c);
+    case UOS_SYS_SENDFILE:return sendfile_call(p,a,b,c,f->x[3]);
+    case UOS_SYS_IORING_SETUP:case UOS_SYS_IORING_ENTER:return ioring_call(p,a,f->x[8]==UOS_SYS_IORING_SETUP);
     case UOS_SYS_IPV6_SOCKET: {
         struct uos_ipv6_peer peer;
         if (a>UOS_IPV6_UDP_OPEN) { return UOS_ERROR; }
@@ -7908,7 +8031,7 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
                 .fp=&p->fp,.fp_used=p->fp_used,.args=&p->args,.cwd=visible_cwd(space),.environment=&p->environment,
                 .isolated=space->namespaces.ipc!=0,
                 .syscall_filter=space->syscall_filter.rule,
-                .memory=&memory[count],.pressure=&pressure[count],.process=p->thread_stack ? NULL : p};
+                .memory=&memory[count],.pressure=&pressure[count],.process=p->thread_stack ? NULL : p,.descriptor_process=space};
             slots[count++]=slot;
         }
         for (unsigned i=0;i<count;++i) { slices[i].deadline=earlier_deadline(slices[i].deadline,quota_deadline); }

@@ -7,6 +7,11 @@
 #include "user_abi.h"
 #include "fuse.h"
 #include "net_wire.h"
+#if defined(__aarch64__) && !__STDC_HOSTED__
+#include "smp_lock.h"
+#include "cpu.h"
+#include "smp.h"
+#endif
 #ifndef OUROS_PI5
 #include "tunnel.h"
 #endif
@@ -384,6 +389,39 @@ enum fs_result kfile_read(uint64_t owner,uint64_t handle,void *buffer,size_t cap
 { return read_at(owner,handle,buffer,capacity,0,false,count); }
 enum fs_result kfile_pread(uint64_t owner,uint64_t handle,void *buffer,size_t capacity,uint64_t offset,size_t *count)
 { return read_at(owner,handle,buffer,capacity,offset,true,count); }
+bool kfile_regular(uint64_t owner,uint64_t handle)
+{
+    const struct descriptor *fd=lookup(owner,handle);
+    return fd && fd->file->kind==VFS_REGULAR;
+}
+#if defined(__aarch64__) && !__STDC_HOSTED__
+static struct smp_lock cursor_locks[KFILE_LIMIT];
+#endif
+static bool cursor_enter(const struct description *file)
+{
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    return smp_lock_acquire(&cursor_locks[file-files],smp_current_slot(),timer_ticks(),timer_frequency()/10000);
+#else
+    (void)file;
+    return true;
+#endif
+}
+static void cursor_leave(const struct description *file)
+{
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    smp_lock_release(&cursor_locks[file-files],smp_current_slot());
+#else
+    (void)file;
+#endif
+}
+bool kfile_slice_stat(uint64_t owner,uint64_t handle,struct kfile_status *status)
+{
+    const struct descriptor *fd=lookup(owner,handle);
+    if (!fd || !cursor_enter(fd->file)) { return false; }
+    bool ok=kfile_stat(owner,handle,status)==FS_OK;
+    cursor_leave(fd->file);
+    return ok;
+}
 bool kfile_cached_read(uint64_t owner,uint64_t handle,void *buffer,size_t capacity,
                        uint64_t offset,bool positioned,size_t *count)
 {
@@ -393,12 +431,15 @@ bool kfile_cached_read(uint64_t owner,uint64_t handle,void *buffer,size_t capaci
     const struct descriptor *fd=lookup(owner,handle);
     if (!fd || !(fd->flags&KFILE_READ)) { return false; }
     struct description *file=fd->file;
-    if (!file->plan || (!positioned && file->refs!=1)) { return false; }
+    if (!file->plan || (!positioned && !cursor_enter(file))) { return false; }
     if (!positioned) { offset=file->offset; }
-    if (offset>=file->length || !capacity) { return true; }
-    if (fat32_plan_read(file->plan,(uint32_t)offset,buffer,capacity,count,true)!=FS_OK) { return false; }
-    if (!positioned) { file->offset+=(uint32_t)*count; }
-    return true;
+    bool ok=offset>=file->length || !capacity ||
+        fat32_plan_read(file->plan,(uint32_t)offset,buffer,capacity,count,true)==FS_OK;
+    if (!positioned) {
+        if (ok) { file->offset+=(uint32_t)*count; }
+        cursor_leave(file);
+    }
+    return ok;
 }
 
 /* The caller holds the write lease and has checked the final length. Only

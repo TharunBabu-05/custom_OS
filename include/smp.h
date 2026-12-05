@@ -56,6 +56,7 @@ struct smp_user_slice {
     const struct uos_memory_info *memory;
     const struct uos_memory_pressure *pressure;
     const struct process *process;
+    const struct process *descriptor_process;
     const uint8_t *syscall_filter;
     unsigned local_mask;
     uint64_t local_calls,local_brokered;

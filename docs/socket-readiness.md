@@ -663,3 +663,21 @@ then bound `192.0.2.2/30` with three ARP probes and two announcements.
 Windows ACKed three distinct renewal requests 25 seconds apart. Capture
 `ethlease` after T1 to record the Pi's completed renewal count. Physical
 rebind, NAK, and expiry tests remain open. [Pi and Windows capture](../proofs/pi5-wired-dhcp-bound-2026-11-27.txt)
+
+## Direct file transfer and I/O batches
+
+The sendfile syscall copies bytes from a regular file into the TCP transmit
+queue without staging them in user space. It takes a numbered TCP socket,
+an owned file handle, a 64-bit file offset, and a byte count. A positive
+return advances the caller's explicit offset by that many bytes. Zero means
+EOF (or a zero-length request). A full queue returns EAGAIN. The file cursor
+stays unchanged. TLS responses still pass through the TLS record layer.
+
+The submission and completion ring has 16 slots and a single producer
+and consumer. Setup initializes the caller-owned structure. Enter snapshots
+requests and executes up to the free completion capacity. Each completion
+preserves the request tag, with EAGAIN for a network operation that needs
+a retry. The supported operations are positioned file reads and writes,
+connected numbered TCP/UDP transfers, and sendfile. Performance measures
+compare direct positioned reads with batches of 16. Enter completes the
+batch inline. There is no autonomous disk or network completion worker.

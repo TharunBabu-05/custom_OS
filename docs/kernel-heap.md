@@ -234,3 +234,11 @@ all DMA ring wraps, repeated mounts and heap tests pass
 Generated object files, known temporary directories and test disk copies are
 cleaned afterward; current images, dated backups, ELF/maps and diagnostic
 logs are retained. No physical device was written and no commit/push was made.
+
+## Per-CPU magazines
+
+With SMP and write-back memory active, each CPU has eight pre-reserved object
+slots per class from 16 to 256 bytes. Allocation from a local slot and return
+from any CPU use atomic ownership bits. Free wipes the object before publishing
+the slot for reuse. Exhaustion falls back to the shared heap. Debug-memory and
+uncached configurations continue through the shared allocator.

@@ -42,6 +42,9 @@ int64_t tcp_listen(uint64_t owner,uint16_t port);
 int64_t tcp_accept(uint64_t owner,uint64_t listener);
 int64_t tcp_status(uint64_t owner,uint64_t handle);
 int64_t tcp_write(uint64_t owner,uint64_t handle,const void *,size_t);
+/* Fill the queue directly. A failed source read leaves the queue unchanged. */
+typedef int64_t (*tcp_fill)(void *context,void *output,size_t bytes);
+int64_t tcp_write_from(uint64_t owner,uint64_t handle,size_t bytes,tcp_fill,void *context);
 int64_t tcp_read(uint64_t owner,uint64_t handle,void *,size_t);
 int64_t tcp_shutdown_write(uint64_t owner,uint64_t handle);
 unsigned tcp_ready(uint64_t owner,uint64_t handle);

@@ -143,6 +143,92 @@ static bool sync_bench(const char *path)
     return ok && total;
 }
 
+static bool sendfile_bench(const char *path,const char *host,const char *port)
+{
+    struct uos_file_info info;
+    struct uos_tcp_peer peer;
+    if (!tls_net_peer(host,port,&peer)) { return false; }
+    int64_t file=uos_open(path,UOS_READ);
+    if (file<0) { return false; }
+    bool ok=!uos_fstat(file,&info) && info.bytes>0;
+    int64_t socket=ok ? uos_nfd_tcp_open(&peer) : UOS_EBADF;
+    int64_t start=uos_time_us();
+    uint64_t offset=0;
+    while (socket>=0 && ok && offset<info.bytes) {
+        size_t bytes=info.bytes-offset<PACKET_BYTES ? (size_t)(info.bytes-offset) : PACKET_BYTES;
+        int64_t sent=uos_sendfile((unsigned)socket,file,offset,bytes);
+        if (sent==UOS_EAGAIN) {
+            int64_t ready=uos_socket_wait(UOS_EVENT_FD,socket,UOS_EVENT_WRITE,1500);
+            ok=ready>0 && (ready&UOS_EVENT_WRITE);
+            continue;
+        }
+        if (sent<=0 || sent>(int64_t)bytes ||
+            uos_pread(file,block,(size_t)sent,offset)!=sent) { ok=false;break; }
+        for (size_t got=0;ok && got<(size_t)sent;) {
+            size_t left=(size_t)sent-got;
+            int64_t n=uos_nfd_read((unsigned)socket,check+got,left>512 ? 512 : left);
+            if (n==UOS_EAGAIN) {
+                int64_t ready=uos_socket_wait(UOS_EVENT_FD,socket,UOS_EVENT_READ,1500);
+                ok=ready>0 && (ready&UOS_EVENT_READ);
+            }
+            else if (n<=0) { ok=false; }
+            else { got+=(size_t)n; }
+        }
+        ok=ok && !memcmp(block,check,(size_t)sent);
+        offset+=(uint64_t)sent;
+    }
+    if (socket>=0 && uos_nfd_close((unsigned)socket)) { ok=false; }
+    if (uos_close(file)) { ok=false; }
+    return ok && socket>=0 && result("sendfile-echo",offset,(uint64_t)start);
+}
+
+static bool ring_bench(const char *path)
+{
+    enum { PASSES=32,BYTES=32 };
+    struct uos_ioring ring;
+    unsigned char sample[UOS_IORING_ENTRIES][BYTES];
+    int64_t file=uos_open(path,UOS_READ);
+    if (file<0) { return false; }
+    bool ok=uos_pread(file,check,BYTES,0)==BYTES && uos_ioring_setup(&ring)==UOS_IORING_ENTRIES;
+    uint64_t start=(uint64_t)uos_time_us();
+    for (unsigned i=0;ok && i<PASSES*UOS_IORING_ENTRIES;++i) {
+        ok=uos_pread(file,sample[0],BYTES,0)==BYTES && !memcmp(sample[0],check,BYTES);
+    }
+    if (ok) { ok=result("pread",PASSES*UOS_IORING_ENTRIES,start); }
+    /* Exercise both ring indices crossing UINT32_MAX in the first batch. */
+    ring.sq_head=ring.sq_tail=ring.cq_head=ring.cq_tail=UINT32_MAX-7;
+    start=(uint64_t)uos_time_us();
+    for (unsigned pass=0;ok && pass<PASSES;++pass) {
+        for (unsigned i=0;i<UOS_IORING_ENTRIES;++i) {
+            unsigned index=ring.sq_tail++%UOS_IORING_ENTRIES;
+            ring.submission[index]=(struct uos_io_submission){
+                .tag=(uint64_t)pass*UOS_IORING_ENTRIES+i,.address=(uintptr_t)sample[i],
+                .handle=(uint64_t)file,.bytes=BYTES,.operation=UOS_IO_PREAD};
+        }
+        ok=uos_ioring_enter(&ring)==UOS_IORING_ENTRIES && ring.sq_head==ring.sq_tail;
+        for (unsigned i=0;ok && i<UOS_IORING_ENTRIES;++i) {
+            const struct uos_io_completion *entry=&ring.completion[ring.cq_head++%UOS_IORING_ENTRIES];
+            ok=entry->tag==(uint64_t)pass*UOS_IORING_ENTRIES+i &&
+                entry->result==BYTES && !memcmp(sample[i],check,BYTES);
+        }
+        ok=ok && ring.cq_head==ring.cq_tail;
+    }
+    if (ok) { ok=result("ioring-pread",PASSES*UOS_IORING_ENTRIES,start); }
+    if (ok) {
+        ring.submission[ring.sq_tail++%UOS_IORING_ENTRIES]=(struct uos_io_submission){
+            .tag=99,.operation=UOS_IO_PREAD,.handle=(uint64_t)file,.address=(uintptr_t)&ring,.bytes=1};
+        ring.cq_head=ring.cq_tail-UOS_IORING_ENTRIES;
+        ok=uos_ioring_enter(&ring)==0 && ring.sq_tail-ring.sq_head==1;
+        ring.cq_head=ring.cq_tail;
+        ok=ok && uos_ioring_enter(&ring)==1 &&
+            ring.completion[ring.cq_head%UOS_IORING_ENTRIES].tag==99 &&
+            ring.completion[ring.cq_head%UOS_IORING_ENTRIES].result==UOS_EFAULT;
+    }
+    if (uos_close(file)) { ok=false; }
+    if (ok) { uos_puts("PASS: ring completions, wraparound, full queue and buffer validation.\n"); }
+    return ok;
+}
+
 static bool ucc_bench(const char *plain,const char *optimized)
 {
     struct app_args sample[2]={0};
@@ -174,18 +260,23 @@ static bool ucc_bench(const char *plain,const char *optimized)
 
 int app_main(void)
 {
-    char mode[16],first[128],second[128];
+    char mode[16],first[128],second[128],third[16];
     unsigned argc=uos_argc();
     for (size_t i=0;i<sizeof(block);++i) { block[i]=(unsigned char)(i*17+9); }
     bool ok;
     if (argc==1) { ok=fork_bench() && memory_bench() && pipe_bench(); }
     else if (argc==3 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"sync") &&
              uos_arg(2,first,sizeof(first))>0) { ok=sync_bench(first); }
+    else if (argc==3 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"ring") &&
+             uos_arg(2,first,sizeof(first))>0) { ok=ring_bench(first); }
+    else if (argc==5 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"sendfile") &&
+             uos_arg(2,first,sizeof(first))>0 && uos_arg(3,second,sizeof(second))>0 &&
+             uos_arg(4,third,sizeof(third))>0) { ok=sendfile_bench(first,second,third); }
     else if (argc==4 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"tcp") &&
              uos_arg(2,first,sizeof(first))>0 && uos_arg(3,second,sizeof(second))>0) { ok=tcp_bench(first,second); }
     else if (argc==4 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"ucc") &&
              uos_arg(2,first,sizeof(first))>0 && uos_arg(3,second,sizeof(second))>0) { ok=ucc_bench(first,second); }
-    else { uos_puts("Usage: perf [sync /data/NEWFILE | tcp ADDRESS PORT | ucc BASELINE OPTIMIZED]\n");return 2; }
+    else { uos_puts("Usage: perf [sync /data/NEWFILE | ring FILE | sendfile FILE ADDRESS PORT | tcp ADDRESS PORT | ucc BASELINE OPTIMIZED]\n");return 2; }
     if (!ok) { uos_puts("perf: measurement or data verification failed\n"); }
     return ok ? 0 : 1;
 }

@@ -82,6 +82,12 @@ static inline int64_t uos_read(uint64_t h,void *p,size_t n)
 { return uos_call4(UOS_SYS_READ,h,(uintptr_t)p,n,0); }
 static inline int64_t uos_write_file(uint64_t h,const void *p,size_t n)
 { return uos_call4(UOS_SYS_WRITE_FILE,h,(uintptr_t)p,n,0); }
+static inline int64_t uos_sendfile(unsigned socket,uint64_t file,uint64_t offset,size_t bytes)
+{ return uos_call4(UOS_SYS_SENDFILE,socket,file,offset,bytes); }
+static inline int64_t uos_ioring_setup(struct uos_ioring *ring)
+{ return uos_call2(UOS_SYS_IORING_SETUP,(uintptr_t)ring,0); }
+static inline int64_t uos_ioring_enter(struct uos_ioring *ring)
+{ return uos_call2(UOS_SYS_IORING_ENTER,(uintptr_t)ring,0); }
 static inline int64_t uos_fstat(uint64_t h,struct uos_file_info *out)
 { return uos_call2(UOS_SYS_FSTAT,h,(uintptr_t)out); }
 static inline int64_t uos_fd_dup(uint64_t h,unsigned access,unsigned flags)

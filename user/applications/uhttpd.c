@@ -87,7 +87,18 @@ static bool static_file(struct http1_io *io,const char *path,bool close)
     struct uos_file_info info;
     bool present=file>=0 && !uos_fstat((uint64_t)file,&info) && info.bytes<=HTTP1_BODY_MAX;
     bool ok=header(io,present ? "200 OK" : "404 Not Found",mime(path),present ? (size_t)info.bytes : 0,close);
-    if (ok && present) {
+    struct connection *connection=io->context;
+    if (ok && present && !connection->tls) {
+        uint64_t offset=0;
+        while (ok && offset<info.bytes) {
+            int64_t count=uos_sendfile(connection->fd,(uint64_t)file,offset,(size_t)(info.bytes-offset));
+            if (count==UOS_EAGAIN) {
+                int64_t ready=until(connection,UOS_EVENT_WRITE);
+                ok=ready>=0 && !(ready&(UOS_EVENT_HANGUP|UOS_EVENT_ERROR));
+            } else if (count<=0) { ok=false; }
+            else { offset+=(uint64_t)count; }
+        }
+    } else if (ok && present) {
         uint8_t buffer[512];
         for (uint64_t left=info.bytes;ok && left;) {
             size_t size=left<sizeof(buffer) ? (size_t)left : sizeof(buffer);

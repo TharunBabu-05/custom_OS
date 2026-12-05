@@ -12,8 +12,26 @@ static struct smp_lock heap_lock;
 static bool heap_shared;
 struct heap_guard { uint64_t flags;unsigned slot; };
 
+#ifndef OUROS_DEBUG_MEMORY
+enum { FAST_CLASSES=5,FAST_SLOTS=8,FAST_BYTES=FAST_SLOTS*16*((1<<FAST_CLASSES)-1) };
+struct heap_magazine {
+    uint32_t live[FAST_CLASSES],claimed[FAST_CLASSES];
+    uint64_t allocations,frees;
+    _Alignas(16) unsigned char storage[FAST_BYTES];
+} __attribute__((aligned(128)));
+static struct heap_magazine heap_magazines[SMP_LOCK_SLOTS] __attribute__((section(".bss.cpu_only")));
+static bool magazines_enabled;
+#endif
+
 void heap_enable_smp(void)
-{ __atomic_store_n(&heap_shared,true,__ATOMIC_RELEASE); }
+{
+#ifndef OUROS_DEBUG_MEMORY
+    if (!__atomic_load_n(&heap_shared,__ATOMIC_ACQUIRE)) {
+        magazines_enabled=mmu_writeback_buffer((uintptr_t)heap_magazines,sizeof(heap_magazines));
+    }
+#endif
+    __atomic_store_n(&heap_shared,true,__ATOMIC_RELEASE);
+}
 
 static struct heap_guard heap_enter(void)
 {
@@ -249,8 +267,64 @@ static void *malloc_locked(size_t bytes,bool prefer_virtual)
     stats.capacity_bytes+=size;++stats.allocations;
     if (stats.objects>stats.peak_objects) { stats.peak_objects=stats.objects; }return out;
 }
+#if defined(__aarch64__) && !__STDC_HOSTED__ && !defined(OUROS_DEBUG_MEMORY)
+static bool magazine_active(void)
+{ return __atomic_load_n(&heap_shared,__ATOMIC_ACQUIRE) && magazines_enabled; }
+
+static void *magazine_alloc(size_t bytes)
+{
+    if (!bytes || bytes>(16u<<(FAST_CLASSES-1)) || !magazine_active()) { return NULL; }
+    size_t size=allocation_size(bytes);
+    unsigned cls=class_index(size);
+    struct heap_magazine *local=&heap_magazines[smp_current_slot()];
+    uint32_t current=__atomic_load_n(&local->claimed[cls],__ATOMIC_RELAXED);
+    for (;;) {
+        uint32_t available=((1u<<FAST_SLOTS)-1)&~current;
+        if (!available) { return NULL; }
+        uint32_t bit=available&(0u-available);
+        if (__atomic_compare_exchange_n(&local->claimed[cls],&current,current|bit,true,
+                                       __ATOMIC_ACQUIRE,__ATOMIC_RELAXED)) {
+            unsigned slot=(unsigned)__builtin_ctz(bit);
+            unsigned char *object=local->storage+FAST_SLOTS*(size-16)+slot*size;
+            wipe(object,size);
+            __atomic_fetch_or(&local->live[cls],bit,__ATOMIC_RELEASE);
+            __atomic_fetch_add(&local->allocations,1,__ATOMIC_RELAXED);
+            return object;
+        }
+    }
+}
+
+static struct heap_magazine *magazine_lookup(const void *p,unsigned *cls,uint32_t *bit)
+{
+    if (!magazine_active()) { return NULL; }
+    for (unsigned cpu=0;cpu<SMP_LOCK_SLOTS;++cpu) {
+        struct heap_magazine *cache=&heap_magazines[cpu];
+        uintptr_t delta=(uintptr_t)p-(uintptr_t)cache->storage;
+        if (delta>=sizeof(cache->storage)) { continue; }
+        unsigned size=16;
+        for (*cls=0;delta>=size*FAST_SLOTS;++*cls,size*=2) { delta-=size*FAST_SLOTS; }
+        *bit=delta%size ? 0 : 1u<<(delta/size);
+        return cache;
+    }
+    return NULL;
+}
+
+static bool magazine_release(struct heap_magazine *cache,unsigned cls,uint32_t bit,void *p)
+{
+    if (!bit || !(__atomic_fetch_and(&cache->live[cls],~bit,__ATOMIC_ACQ_REL)&bit)) { return false; }
+    wipe(p,16u<<cls);
+    __atomic_fetch_add(&cache->frees,1,__ATOMIC_RELAXED);
+    __atomic_fetch_and(&cache->claimed[cls],~bit,__ATOMIC_RELEASE);
+    return true;
+}
+#endif
+
 void *kmalloc(size_t bytes)
 {
+#if defined(__aarch64__) && !__STDC_HOSTED__ && !defined(OUROS_DEBUG_MEMORY)
+    void *fast=magazine_alloc(bytes);
+    if (fast) { return fast; }
+#endif
     struct heap_guard guard=heap_enter();
     void *result=malloc_locked(bytes,false);
     heap_leave(guard);
@@ -273,6 +347,12 @@ void *kcalloc(size_t count,size_t bytes)
 }
 size_t heap_usable_size(const void *p)
 {
+#if defined(__aarch64__) && !__STDC_HOSTED__ && !defined(OUROS_DEBUG_MEMORY)
+    unsigned cls;
+    uint32_t bit;
+    struct heap_magazine *cache=magazine_lookup(p,&cls,&bit);
+    if (cache) { return __atomic_load_n(&cache->live[cls],__ATOMIC_ACQUIRE)&bit ? 16u<<cls : 0; }
+#endif
     struct heap_guard guard=heap_enter();
     unsigned slot;struct heap_page *page=owner(p,&slot);
 #ifdef OUROS_DEBUG_MEMORY
@@ -319,6 +399,12 @@ static bool free_locked(void *p)
 }
 bool kfree(void *p)
 {
+#if defined(__aarch64__) && !__STDC_HOSTED__ && !defined(OUROS_DEBUG_MEMORY)
+    unsigned cls;
+    uint32_t bit;
+    struct heap_magazine *cache=magazine_lookup(p,&cls,&bit);
+    if (cache && magazine_release(cache,cls,bit,p)) { return true; }
+#endif
     struct heap_guard guard=heap_enter();
     bool result=free_locked(p);
     heap_leave(guard);
@@ -349,6 +435,21 @@ static void *realloc_locked(void *p,size_t bytes)
 }
 void *krealloc(void *p,size_t bytes)
 {
+#if defined(__aarch64__) && !__STDC_HOSTED__ && !defined(OUROS_DEBUG_MEMORY)
+    unsigned cls;
+    uint32_t bit;
+    struct heap_magazine *cache=magazine_lookup(p,&cls,&bit);
+    if (cache && (__atomic_load_n(&cache->live[cls],__ATOMIC_ACQUIRE)&bit)) {
+        if (!bytes) { (void)kfree(p);return NULL; }
+        size_t old=16u<<cls;
+        if (bytes<=old) { return p; }
+        void *out=kmalloc(bytes);
+        if (!out) { return NULL; }
+        memcpy(out,p,old);
+        if (!kfree(p)) { (void)kfree(out);return NULL; }
+        return out;
+    }
+#endif
     struct heap_guard guard=heap_enter();
     void *result=realloc_locked(p,bytes);
     heap_leave(guard);
@@ -358,6 +459,24 @@ struct heap_stats heap_get_stats(void)
 {
     struct heap_guard guard=heap_enter();
     struct heap_stats result=stats;
+#if defined(__aarch64__) && !__STDC_HOSTED__ && !defined(OUROS_DEBUG_MEMORY)
+    if (magazine_active()) {
+        for (unsigned cpu=0;cpu<SMP_LOCK_SLOTS;++cpu) {
+            const struct heap_magazine *cache=&heap_magazines[cpu];
+            result.allocations+=__atomic_load_n(&cache->allocations,__ATOMIC_RELAXED);
+            result.frees+=__atomic_load_n(&cache->frees,__ATOMIC_RELAXED);
+            for (unsigned cls=0;cls<FAST_CLASSES;++cls) {
+                uint32_t bits=__atomic_load_n(&cache->live[cls],__ATOMIC_ACQUIRE);
+                unsigned live=0;
+                for (;bits;bits&=bits-1) { ++live; }
+                result.classes[cls].objects+=live;
+                result.objects+=live;
+                result.capacity_bytes+=(size_t)live*(16u<<cls);
+            }
+        }
+        if (result.peak_objects<result.objects) { result.peak_objects=result.objects; }
+    }
+#endif
 #if defined(__aarch64__) && !__STDC_HOSTED__
     result.virtual_table_pages=mmu_heap_table_pages();
 #endif
