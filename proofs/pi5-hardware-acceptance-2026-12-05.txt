@@ -1,0 +1,149 @@
+OurOS on Raspberry Pi 5, December 5, 2026
+
+Selected lines from the header UART capture, the COM3 retests, and the
+operator's keyboard transcript. The boot volume used the v5 image payload
+from commit b6d669b, with test fixtures added to FAT32. The separately
+rebuilt release ZIP matched the checked-in ZIP byte for byte.
+
+Boot and kernel
+
+OurOS: AArch64 kernel booted
+Board=rpi5-header entered EL2 running EL1
+Firmware DTB pointer=0x0000000002000000
+PASS: periodic timer IRQs delivered; asynchronous GPR/SP/NZCV sentinels preserved and foreground responsive.
+PASS: timer preemption preserved EL1 registers and stacks, nested guards deferred preemption, and a mutex donated priority.
+PASS: dynamic slabs, multi-megabyte kernel VM, EL0 denial, realloc and complete PMM cleanup.
+PASS: compaction moved private mappings and reserved a contiguous run.
+Secondary CPUs online=3
+PASS: SMP IPI replies=3
+SMP map CPUs A/unmapped/B/revoked/restored=4/4/4/4/4
+PASS: SMP remap, EL1 read-only and EL0 denial, roots and pages restored.
+PASS: SMP queue verified jobs=16 workers=3
+PASS: SMP memory workers=3 rounds=4
+Multicore EL0 workers=3 peak=4 rounds=68 overlapping_pairs=402 measured_peak=4 worker_syscalls=0 worker_svc_mask=0x0000000000000000 worker_local_mask=0x0000000000000000 worker_local_calls=0 worker_local_brokered=0 worker_pipe_read=0 worker_pipe_written=0 deadline_preemptions=4 worker_deadline_preemptions=3
+PASS: page magazine rejected a duplicate free and released backing for an exact window.
+PASS: peripheral IRQ acknowledged, deferred outside IRQ, timer still running.
+PASS: cached RP1 DMA copied 64 bytes, guards, cache state and claims restored.
+
+Processes, executable runtime, and filesystems
+
+PASS: core IPC, descriptor transfer, blocking, signals, fault reports and virtual memory.
+PASS: shared threads, guarded stacks, per-thread registers, join and mapping revocation.
+PASS: contended mutex sleeps and wakes, excludes peers, and handles heap release.
+PASS: local stream backlog, stream EOF, datagrams and numbered file passing.
+PASS: ancillary vectors preserve files, timers and local sockets after sender exit.
+PASS: mixed poll array, repeated edges, level readiness, deadlines and closed descriptors.
+PASS: sparse arena, 1280 resident pages, permissions, partial unmap and exact reuse.
+PASS: shared file aliases, sync, private CoW, fork, descriptor lifetime and writeback on unmap.
+PASS: EL0 huge-page faults, full-block protection, fork isolation and release.
+PASS: multi-megabyte ELF data, demand-zero BSS and private fork writes.
+PASS: PIE relative relocation, writable globals and exec reset.
+PASS: dynamic interpreter, libc symbols and PLT calls.
+PASS: POSIX signal return, descriptor I/O, pipe, fork, execve and waitpid.
+PASS: irreversible syscall filters, errno, SIGSYS and fork/exec inheritance.
+PASS: namespace PIDs, rooted paths, private sockets, pivot, exec and cleanup.
+PASS: ptmx, canonical input, raw bytes, echo, and SIGWINCH.
+PASS: VFS watch events woke a blocked EL0 descriptor reader in order.
+PASS: inherited descriptors, byte-range waits, cycle rejection and close release.
+PASS: overlay copy-up, rename whiteout and unchanged boot bytes.
+ISO mounted read-only at /mnt/iso.
+enterprise-storage-fixture
+ISO unmounted.
+ubackup: complete
+user:/$ ufuse: mounted at /mnt/fuse
+cat /mnt/fuse/nested/item
+enterprise-storage-fixture
+
+Cold-boot persistence and package verification
+
+Poweroff: storage synchronized and idle. Halt via BCM2712 watchdog.
+user:/$ ukv /data/pib6/check.kv get board
+pi5
+child exit=0
+user:/$ auditd verify
+PASS: audit chain and requested checkpoint verified.
+child exit=0
+Mounted /data bank=1 generation=40
+bank=1 status=valid generation=40 matches_mounted=yes
+
+PASS: security attest.
+PASS: security ce.
+PASS: security keyring.
+PASS: security audit.
+mixed-link-ok
+wasm-ok
+pkgbuild: signed 2 release(s), 882 bytes on disk
+203c380f778aa5e81acae8ce4e3edd75e22d9ed08d22336da18abf2ee05c9318  /data/pib6/pi-retest.opkg
+
+The first keyring run failed and three retests passed. The first audit
+invocation timed out at the 10-second default and passed when rerun with a
+60-second budget. The package build passed after supplying the manifest's
+input files.
+
+Developer tools
+
+ELF core saved to /data/user.core
+ESR_EL1=0x92000007 EC=0x24 (data abort) FAR_EL1=0x0 vector=8
+#0 0x2000000110 app_main+0x18
+Recorded memory mappings
+sleep_ms(0x19, 0x0, 0x0, 0x5, 0x0, 0x0) = 0 <25030 us>
+ustrace: child exit=0
+Trace stopped.
+TRACE JSON BEGIN
+[trace records omitted]
+TRACE JSON END
+umux: detached
+umux: stop requested
+
+The host parsed the exported trace and observed both IRQ and syscall events.
+The serial retest exercised both pane orientations, found a scrollback match,
+and observed the same pane contents after reattachment.
+
+Ethernet and Wi-Fi
+
+Ethernet link Mbps=100
+PASS: tcpsrv echoed 18 bytes and closed.
+user:/$ upcap: saved 11 packets, queue drops=0
+
+The host decoded all 11 PCAP records and saw TCP traffic in both directions.
+The Wi-Fi excerpt omits local network identifiers.
+
+Board preparation: ok
+SDIO initialization: ok
+Wi-Fi firmware staging: ok phase=6 upload/readback=verified
+Wi-Fi firmware startup: ok phase=7 shared_memory=ready
+Wi-Fi control channel: ok phase=8 queries=verified
+Wi-Fi regulatory preparation: ok phase=6 CLM/country=verified
+Wi-Fi passive scan: ok phase=8 scan=complete
+Controlled port: ok phase=4 AUTHORIZE_SET=acknowledged readback=verified firmware_status=0x0000000000000000 deferrals=0
+DISCOVER_writes=1 REQUEST_writes=1 OFFER=observed ACK=verified for transaction/server NAK=not-seen
+ICMP target [gateway] sent=3 reply_mask=0x0000000000000007
+Session active=yes ended=no reason=0 pings_started=1 completed=1 timed_out=0
+Background polls=1829 ping=ok association=online
+
+USB keyboard input and final storage check
+
+> usbkbd
+USB keyboard console=active port=2
+> appshell
+Terminal assigned to EL0; shell stays open until exit.
+OurOS EL0 shell. Type help; exit returns to monitor.
+user:/$ echo Keyboard-ok
+Keyboard-ok
+user:/$ echo keyboard-reconnected
+keyboard-reconnected
+user:/$ exit
+App resources restored; monitor ready.
+
+The operator confirmed that both lines were typed on the keyboard connected
+to the Pi, with a disconnect and reconnect between them. The later status
+showed the driver waiting for a keyboard. Storage still passed.
+
+> usbkbd
+USB keyboard console=waiting on storage controller USB2 root port
+> storagetest
+PASS: read-only storage sectors=512 fnv1a32=0x00000000e4d803dc
+> datacheck
+Mounted /data bank=0 generation=61
+bank=0 status=valid generation=61 matches_mounted=yes
+bank=1 status=valid generation=60

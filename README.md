@@ -4,8 +4,10 @@
 
 OurOS is an operating system written in C and AArch64 assembly. It has its
 own kernel, device drivers, network stack, filesystems, shell, and application
-runtime. It boots on a Raspberry Pi 5 and also runs on QEMU,
-where you can try it without a board.
+runtime. On a Raspberry Pi 5 it boots from USB into a shell with persistent
+storage and supports Ethernet, WPA3 Wi-Fi, and a directly connected USB
+keyboard. QEMU also provides a graphical desktop and virtual hardware for
+testing without a board.
 
 [Try it in QEMU](#try-it-in-qemu) · [Boot on Raspberry Pi 5](#boot-on-raspberry-pi-5) · [What works today](#what-works-today) · [Verification](#verification) · [Source map](#source-map)
 
@@ -19,24 +21,23 @@ Process and service limits are configurable within available memory. [Applicatio
 
 | Area | What OurOS includes |
 | --- | --- |
-| **Processes and memory** | Protected applications, threads, inter-process communication with descriptor passing, signals, blocking I/O, and timers. The kernel supports four-CPU user scheduling, copy-on-write, demand paging, and swap. [Core and multicore memory](docs/core-vm-smp.md) · [Scheduler](docs/realtime-scheduler.md) · [User memory](docs/user-memory.md) |
-| **Shell and development** | Interactive job control, seven-stage pipelines, scripting, four virtual consoles, and a full-screen editor. On-device tools include an AArch64 assembler, an integer C-subset compiler, a linker and archiver, a debugger, and a WebAssembly interpreter. [Shell and native tools](docs/shell-workflows.md) |
-| **Storage and software distribution** | RAMFS, FAT32, and persistent OurFS volumes. Additional paths include v6 extent storage, encrypted `/data`, file watching, reflinks, NVMe RAID, read-only ISO-9660, userspace mounts, and content-addressed backups. Apps can be installed, upgraded, or rolled back using signed packages. [Filesystems](docs/filesystem-namespaces.md) · [Storage and apps](docs/storage-apps.md) · [Storage tests](scripts/test-enterprise-qemu.py) |
-| **Networking** | RP1 Ethernet and Wi-Fi support on the Pi, and VirtIO Ethernet in QEMU. The stack includes IPv4 and IPv6, TCP and UDP, wired DHCP, DNS, TLS 1.3, HTTPS, SSH, and a stateful firewall. QEMU also exercises encrypted tunnels, service discovery, and a small Raft prototype. [TCP and QEMU networking](docs/tcp-sockets.md) · [Distributed services](docs/distributed-networking.md) |
-| **Desktop and sound** | A QEMU desktop with movable terminal windows, a file browser, clipboard, image viewer, and software 3D. Intel HDA playback uses a multi-client mixer, with a synthesizer and IMA ADPCM support. [Desktop and audio](docs/hdmi-framebuffer.md#qemu-desktop-and-audio) |
-| **Isolation and virtualization** | PID and mount namespaces, local network isolation, CPU and memory quotas, and syscall filters. The OurHV prototype runs multiple guests in QEMU with virtual disks, consoles, and checkpoints. [Isolation and OurHV](docs/isolation-runtime.md) |
-| **Platform and integrity** | QEMU supports direct device-tree and UEFI/ACPI boot, PCIe and MSI-X, SMMUv3 DMA isolation, and VirtIO entropy and ballooning. OurOS also includes measured boot, opt-in signature enforcement for executables and libraries, a kernel keyring, a persistent audit log, and ARM crypto acceleration. [QEMU platform](docs/qemu-platform.md) · [Boot integrity](docs/integrity.md) |
+| **Processes and scheduling** | Protected EL0 processes, nested process trees, supervised services, copy-on-write fork, and threads with independent stacks, TLS, and FP/SIMD state. Four-core scheduling includes affinity, CPU sets, load balancing, guarded EL1 preemption, priority inheritance, and an EDF class. [Core and multicore](docs/core-vm-smp.md) · [Scheduling](docs/realtime-scheduler.md) |
+| **IPC and timers** | Named IPC, Unix stream and datagram sockets, descriptor passing, shared memory, futex-style waits, and a common descriptor polling interface. Blocking I/O, signals and signal handlers, PTYs, and timer objects with microsecond deadlines. [Process control](docs/process-control.md) · [Readiness](docs/socket-readiness.md) · [Timers](docs/user-timers.md) |
+| **Memory** | Buddy allocation, per-CPU page magazines, dynamic slab and virtually contiguous kernel allocation. Demand-zero pages, stack growth, file-backed mappings, `mmap`/`munmap`/`mprotect`, shared ELF pages, ASIDs, TLB invalidation, and 2 MiB mappings. Reclaim includes compaction, compressed RAM swap, disk swap, and an OOM reaper. Debug builds add shadow poisoning, stack canaries, and guarded frees. [User memory](docs/user-memory.md) · [Kernel heap](docs/kernel-heap.md) · [Memory tests](scripts/test-qemu-memory.py) |
+| **Shell and terminal** | Seven-stage pipelines, redirection, job control, history and completion, shell expansion, four virtual consoles, and a full-screen editor. USB keyboard input can drive the Pi shell while UART shows its output. `umux` provides two detachable PTY panes with scrollback search. [Shell workflows](docs/shell-workflows.md) · [Terminal multiplexer](docs/developer-observability.md#split-terminal-sessions) |
+| **Executable runtime and native tools** | Multi-segment ELF64, PIE and ASLR, dynamic linking and shared libc, with buffered stdio, time, math, regex, and a POSIX compatibility layer. On-device assembler, C-subset compiler, static linker, archiver, parallel build runner, diff and patch, B+Tree database, Forth, WebAssembly interpreter, and debugger. [Runtime](docs/fpsimd-libc.md) · [Native tools](docs/shell-workflows.md) · [Toolchain tests](scripts/test-toolchain-qemu.py) |
+| **Filesystems and apps** | RAMFS, FAT32 with opt-in writes, live `/proc` and `/dev`, links and permissions, boot overlays, file watches, and advisory locks. OurFS v5 persists files on Pi USB media. Experimental v6 adds larger extent volumes, checkpointed writes, reflinks and optional AES-XTS encryption. ISO-9660/Rock Ridge, FUSE-style mounts, gzip and LZ4, incremental deduplicated backups, and signed multi-file package building and installation are available. [Filesystems](docs/filesystem-namespaces.md) · [Storage and apps](docs/storage-apps.md) · [Storage tests](scripts/test-enterprise-qemu.py) |
+| **Networking and services** | Pi RP1 Ethernet and BCM43455 Wi-Fi with WPA3-Personal, plus QEMU VirtIO networking. ARP, ICMP, DHCP, TLS 1.3, SSH, DNS with TTL caching and DoH, SNTP, and a stateful firewall. TCP supports NewReno, optional CUBIC, SACK, and window scaling. QEMU exercises IPv6/NDP/SLAAC and DHCPv6, mDNS, encrypted tunnels, a three-node Raft prototype, and HTTP/HTTPS with WebSockets and sandboxed CGI. [TCP](docs/tcp-sockets.md) · [Wi-Fi](docs/background-networking.md) · [Distributed services](docs/distributed-networking.md) |
+| **Display and audio** | Pi firmware framebuffer support and UTF-8 terminal rendering. In QEMU, a ramfb desktop provides resizable PTY windows, a file browser, clipboard, system widgets, a BMP/PNG viewer, and software 3D. Emulated Intel HDA playback supports a shared PCM mixer, IMA ADPCM, and polyphonic synthesis. [Display and audio](docs/hdmi-framebuffer.md) |
+| **Isolation and virtualization** | UID/GID credentials, capabilities, PID and mount namespaces, local network isolation, hierarchical CPU and memory limits, and inherited syscall filters. OurHV on QEMU provides multiple bounded guests, a virtual GIC and timer, virtual disks and consoles, checkpoints, and page deduplication. Read-only VirtIO 9P shares and NVMe RAID are also available in QEMU. [Isolation and OurHV](docs/isolation-runtime.md) · [RAID tests](scripts/test-enterprise-qemu.py) |
+| **Platforms and integrity** | Pi firmware and RP1 drivers cover USB, GPIO diagnostics, UART, Ethernet, SDHCI, and RTC. QEMU provides FDT and UEFI/ACPI boot, PCIe/MSI-X, SMMUv3 isolation, and VirtIO RNG and ballooning. The kernel includes measured boot, opt-in signed executable and library enforcement, a scoped keyring, a hash-chained audit log, and ARM crypto acceleration. [Pi drivers](docs/platform-driver-plan.md) · [QEMU platform](docs/qemu-platform.md) · [Boot integrity](docs/integrity.md) |
+| **Diagnostics and testing** | On-device `udbg`, `ucrash`, `ustrace`, and `upcap` provide debugging, core inspection, syscall tracing, and PCAP capture. The kernel has a Perfetto-compatible flight recorder and verified probe programs. The repository includes QEMU GDB, syscall and storage fault tests, concurrency models, performance benchmarks, and independent build hash checks. [Developer tools](docs/developer-observability.md) · [Tracing and tests](docs/tracing-verification.md) |
 
 The kernel is modular and monolithic. Firmware hands control to the AArch64
 entry code, the kernel runs at EL1, and applications run with user privileges
 at EL0. Secondary CPUs can execute user code and handle selected syscalls
 when enabled. The boot CPU still coordinates shared kernel state and most
 drivers. [Architecture](docs/architecture.md) · [Boot source](arch/aarch64/boot/firmware.S) · [ELF loader](kernel/process/elf_app.c)
-
-Developer tools include PTY sessions with split panes, an offline AArch64 core
-analyzer, syscall tracing, and Ethernet capture that Wireshark can read.
-The CI cluster runner checks the tools and network services on socket-linked
-QEMU guests. [Developer tools](docs/developer-observability.md)
 
 ## Try it in QEMU
 
@@ -89,8 +90,9 @@ exit
 The [Pi 5 header-console image ZIP](image_files/OurOS-Pi5-header-experimental-sd-extents-v5.zip)
 contains a complete disk image with a FAT32 boot partition and a v5
 `/data` partition. Extract the `.img` and flash it to a spare USB drive.
-Flashing replaces the selected drive’s contents. For an existing OurOS
-installation, the boot update workflow preserves `/data`. [Disk image guide](docs/disk-image.md) · [Boot update and rollback](docs/boot-updates-tharun_verified.md)
+Flashing replaces the selected drive’s contents. Compatible boot-file
+updates preserve `/data`. The standard updater still needs expanded bundle
+support for the full current set of apps and symbol files. [Disk image guide](docs/disk-image.md) · [Boot update and rollback](docs/boot-updates-tharun_verified.md)
 
 Connect a **3.3 V UART adapter** to the Pi header. Connect adapter RXD to
 physical pin **8**, adapter TXD to pin **10**, and ground to pin **6**.
@@ -99,10 +101,22 @@ Leave the adapter power wires disconnected. The serial settings are
 the boot drive connected. Expect `user:/$`. Run `df` to inspect the
 mounts, or `exit` to return to the kernel monitor. [Header UART and wiring](docs/rpi5-header-uart.md)
 
-Build the same image profile locally with PowerShell.
+On Windows, open the serial console with this command. Substitute the adapter’s
+actual COM port when needed.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/image-rpi5.ps1 -Console header -DataVersion 5 -KeepBuildFiles
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/serial-console.ps1 -Port COM3 -Baud 115200
+```
+
+To use a USB keyboard without HDMI, plug it directly into a spare USB2 port on
+the same RP1 host as the boot drive. From the monitor, run `usbports`,
+`usbkbd auto`, then `usbkbd`. When it reports an active port, run `appshell`
+and type on the Pi keyboard while watching the serial terminal.
+
+Build the release image profile locally with PowerShell.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/image-rpi5.ps1 -Console header -DataVersion 5 -CrashSymbols -CompressBootAssets -KeepBuildFiles
 ```
 
 The raw image is `build/rpi5-header/OurOS-Pi5-header-experimental-sd-extents-v5.img`.
@@ -112,12 +126,29 @@ The image builder also writes and verifies the ZIP in `image_files/`.
 
 ### Raspberry Pi 5 hardware
 
-| Physical test | Recorded result |
+The December 5, 2026 session exercised the v5 header-console release from
+commit `b6d669b` on a physical Pi 5 with a 32 GB SanDisk USB pendrive. The
+published disk image is 128 MiB, including a 1 MiB v5 `/data` partition. Local
+checks verified the bundled boot files and reproduced the release ZIP
+byte for byte. [Latest Pi captures](proofs/pi5-hardware-acceptance-2026-12-05.txt)
+
+| Physical test | December 5 result |
 | --- | --- |
-| Boot and user programs | The Pi entered at EL2, ran the kernel at EL1, and passed user-mode IPC, shared memory, and fault-cleanup checks. [Core OS capture](proofs/pi5-core-os-2026-11-24.txt) · [Boot capture index](proofs/README.md) |
-| Multicore and DMA | All four CPUs ran EL0 code concurrently. Separate checks passed TLB invalidation, demand paging, and cache-maintained RP1 DMA. [Four-CPU capture](proofs/pi5-four-cpu-el0-2026-11-28.txt) · [Memory and DMA](proofs/pi5-core-smp-vm-dma-2026-11-27.txt) |
-| Persistent data and apps | A spare drive imported v4 data into v5, recovered the last committed state after a power cut, and accepted a new write. [Power-cut capture](proofs/pi5-storage-migration-power-cut-2026-11-27.txt) · [Application lifecycle](proofs/pi5-storage-apps-2026-11-24.txt) |
-| Networking | Direct-cable DHCP and Ethernet TCP/UDP passed on the tested **100 Mbps** link. Wi-Fi captures record DNS, hotspot reconnection, and an HTTPS package download. [Wired DHCP](proofs/pi5-wired-dhcp-bound-2026-11-27.txt) · [TCP/UDP](proofs/pi5-gem-tx-ring-2026-11-27.txt) · [Wi-Fi reconnect](proofs/pi5-hotspot-reconnect-2026-11-22.txt) · [HTTPS download](proofs/pi5-package-download-2026-11-22.txt) |
+| Boot, kernel and multicore | Firmware loaded the relocated DTB, the kernel entered EL1, and the shell opened. Four EL0 programs ran concurrently with `measured_peak=4`. SGIs, SMP remapping, page magazines, heap and compaction tests, guarded EL1 preemption, timer and peripheral IRQs, and cached RP1 DMA passed. |
+| Processes and runtime | Tests passed for threads and mutexes, fork, local sockets and descriptor passing, unified polling, sparse and shared file mappings, huge pages, larger ELF images, PIE, shared libc, POSIX signals, resource quotas, syscall filters, and namespaces. |
+| USB, filesystems and persistence | USB ring reuse and batched reads passed. A cold boot retained the database value and the audit chain. ISO reading, ZIP-backed FUSE, overlay copy-up, file watches and locks, and backup and restore passed. The final USB read check matched the earlier checksum and both v5 banks were valid. |
+| Terminal and developer tools | The physical USB keyboard typed into the EL0 shell and worked after reconnecting, with the output visible on UART. The editor, PTYs, `umux` splits and reattachment, scrollback search, `ustrace` sleep timing, saved-core analysis, and flight trace export passed. A later keyboard status check showed `waiting`. |
+| Integrity and native tools | Measured boot replay, ARM crypto checks, keyring, audit verification, native assembly and C linking, and Wasm passed. The Pi built and signed a two-release package, and its on-disk hash matched the builder output. |
+| Wired Ethernet and Wi-Fi | The Pi echoed 18 bytes over a direct **100 Mbps** link. The host decoded all 11 Ethernet packets captured by the Pi with zero queue drops. Wi-Fi firmware readback, WPA3 association, DHCP, and **3/3** gateway echo replies passed. |
+
+Earlier physical captures cover [v4-to-v5 import and interrupted-write recovery](proofs/pi5-storage-migration-power-cut-2026-11-27.txt),
+[application install, upgrade, rollback, and uninstall](proofs/pi5-storage-apps-2026-11-24.txt),
+[wired DHCP](proofs/pi5-wired-dhcp-bound-2026-11-27.txt),
+[Wi-Fi DNS and disconnect](proofs/pi5-dns-hostname-ping-clean-disconnect-2026-11-12.txt),
+[hotspot reconnect](proofs/pi5-hotspot-reconnect-2026-11-22.txt),
+[HTTPS package download](proofs/pi5-package-download-2026-11-22.txt),
+and [read-only microSD access](proofs/pi5-microsd-tail-2026-11-24.txt).
+The [capture index](proofs/README.md) lists the earlier sessions.
 
 <details>
 <summary>View the recorded serial boot</summary>
@@ -131,11 +162,16 @@ is available in the [first boot screenshot](proofs/Screenshot%202026-11-08%20154
 
 ### QEMU and host tests
 
-Automated checks cover UEFI/ACPI boot, PCIe interrupt routing, DMA isolation, balloon
-inflation and deflation, signed ELF loading, keyring-backed SSH and TLS,
-ARM crypto vectors, and audit verification after reboot. Other suites cover
-scheduling, experimental v6 storage, the desktop, and native tools.
-[Platform suite](scripts/test-qemu-platform.py) · [Security suite](scripts/test-qemu-security.py) · [CI workflow](.github/workflows/verify.yml)
+| Test area | Coverage |
+| --- | --- |
+| **Platform and guests** | UEFI/ACPI boot, PCIe/MSI-X, SMMUv3 DMA isolation, RNG and ballooning, OurHV guest devices and restore, and QEMU desktop and audio. [Platform](scripts/test-qemu-platform.py) · [OurHV](scripts/test-ourhv-qemu.py) · [Devices](scripts/test-qemu-devices.py) |
+| **Storage and kernel** | v6 legacy import, sparse multi-GiB images, checkpoint and interruption recovery, deferred writes, RAID failover, OOM recovery in a memory-limited guest, and real-time scheduling. [v6 writes](scripts/test-data-v6-writes.ps1) · [Storage and media](scripts/test-enterprise-qemu.py) · [Scheduling](scripts/test-qemu-scheduler.py) |
+| **Security and cluster** | Signed ELF acceptance and rejection checks, audit verification, SSH/HTTP/TLS, packet capture, IPv6, encrypted tunnel recovery after packet loss, and three-node Raft failover and checkpoint restore. [Security](scripts/test-qemu-security.py) · [Cluster](scripts/test-cluster.ps1) |
+| **Build and diagnostics** | GCC and Clang/LLD builds, Clang host sanitizers, deterministic syscall and concurrency checks, trace exports, performance benchmarks, and independent image, ELF, and kernel build hashes. [Host tests](scripts/test-host.ps1) · [Diagnostics](scripts/test-qemu-diagnostics.py) · [Reproducibility](scripts/test-reproducible.ps1) |
+
+The GitHub Actions workflow runs selected Windows, QEMU, reproducibility, and
+sanitizer checks and publishes cluster logs, a sample PCAP, traces and benchmark
+results. The badge at the top reports hosted CI status. [Workflow](.github/workflows/verify.yml)
 
 Run the basic boot and platform checks from the repository root after setup.
 The platform suite uses Python.
@@ -148,13 +184,13 @@ python scripts/test-qemu-platform.py
 
 ## Current limits
 
-OurOS is an experimental system. The current packaged build has passed image
-verification. Physical Pi captures apply to the features and builds recorded
-in those captures. The QEMU desktop, OurHV, and virtual PCIe/IOMMU paths have
-emulator coverage. The Pi Zero 2 W target is currently a toolchain probe.
-Further hardware work includes physical validation of newer features,
-broader driver concurrency, and interrupted-write testing of v6 storage.
-The software attestation interface depends on trust in the running kernel.
+OurOS is an experimental system. Hardware results apply to the board, media,
+and builds recorded in the captures. The December session used UART and a
+USB keyboard. HDMI and microSD were unavailable for that session. The physical
+v6 interrupted-write test still needs a dedicated spare drive. The QEMU
+desktop, OurHV, and virtual PCIe/IOMMU paths have emulator coverage. The Pi
+Zero 2 W target remains a toolchain probe. Software attestation depends on
+trust in the running kernel.
 [Detailed status](docs/os-status.md) · [Roadmap](docs/remaining-os-roadmap.md) · [Driver plan](docs/platform-driver-plan.md)
 
 ## Source map
