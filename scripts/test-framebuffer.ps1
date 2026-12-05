@@ -9,12 +9,15 @@ try {
     $plain=Join-Path $out 'plain.dtb'
     $valid=Join-Path $out 'valid.dtb'
     $bad=Join-Path $out 'bad-stride.dtb'
+    $desktop=Join-Path $out 'desktop-bgr.dtb'
     & $QemuExe -machine "virt-9.2,virtualization=off,secure=off,dumpdtb=$plain" -cpu cortex-a53 -m 128 -display none -monitor none -serial null -net none
     if ($LASTEXITCODE) { throw 'DTB generation failed' }
     & node tests/framebuffer_dtb.mjs $plain $valid valid
     if ($LASTEXITCODE) { throw 'Framebuffer fixture generation failed' }
     & node tests/framebuffer_dtb.mjs $plain $bad bad-stride
     if ($LASTEXITCODE) { throw 'Bad-stride fixture generation failed' }
+    & node tests/framebuffer_dtb.mjs $plain $desktop desktop
+    if ($LASTEXITCODE) { throw 'Desktop fixture generation failed' }
     $fixture=Join-Path $out 'framebuffer-host.exe'
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/framebuffer_host.c drivers/display/simple_framebuffer.c drivers/display/framebuffer_terminal.c kernel/core/dt_property.c kernel/memory/fdt_memory.c kernel/memory/map.c kernel/memory/mmu_tables.c -o $fixture
     if ($LASTEXITCODE) { throw 'Framebuffer native test build failed' }
@@ -35,7 +38,7 @@ try {
         if ($reply.error) { throw $reply.error.desc }
     }
 
-    function Run-Framebuffer([string]$Name,[string]$Cpu,[string]$Virt,[string]$Dtb,[bool]$Draw,[string]$Expected) {
+    function Run-Framebuffer([string]$Name,[string]$Cpu,[string]$Virt,[string]$Dtb,[bool]$Draw,[string]$Expected,[bool]$DesktopTest=$false) {
         $probe=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
         $probe.Start()
         try { $port=$probe.LocalEndpoint.Port } finally { $probe.Stop() }
@@ -75,6 +78,7 @@ try {
             if (!$hello.QMP) { throw 'Unexpected QMP greeting' }
             Send-Qmp $reader $writer @{execute='qmp_capabilities'}
             $commands=@('fbinfo','fbtest')
+            if ($DesktopTest) { $commands=@('fbinfo','meminfo','desktop on','desktop stats','desktop off','meminfo') }
             if ($Draw) {
                 $commands+=@('meminfo','fbon','meminfo','fbinfo','fbansi','clear','echo HDMI mirror proof','fboff','meminfo')
             }
@@ -97,6 +101,7 @@ try {
                 }
                 Start-Sleep -Milliseconds 220
                 $shot=if ($command -is [hashtable]) { $command.Shot }
+                    elseif ($DesktopTest -and $command -eq 'desktop stats') { 'desktop' }
                     elseif ($Draw -and $command -eq 'fbtest') { 'bars' }
                     elseif ($Draw -and $command -eq 'fbansi') { 'ansi' }
                     elseif ($Draw -and $command -eq 'echo HDMI mirror proof') { 'text' }
@@ -106,8 +111,9 @@ try {
                     elseif ($Draw -and $command -eq 'echo UART still works') { 'serial' }
                 if ($shot) {
                     $file=Join-Path $out "$Name-$shot.bin"
+                    $scanRows=if ($DesktopTest) { 256 } else { $height }
                     Send-Qmp $reader $writer @{execute='pmemsave';arguments=@{
-                        val=0x46000000-$guard;size=$stride*$height+2*$guard;filename=$file
+                        val=0x46000000-$guard;size=$stride*$scanRows+2*$guard;filename=$file
                     }}
                     $shots[$shot]=[IO.File]::ReadAllBytes($file)
                 }
@@ -122,6 +128,18 @@ try {
             }
             if ($log.Contains('FATAL') -or $log.Contains('FAIL:') -or
                 ($Draw -ne $log.Contains('Framebuffer test drawn.'))) { throw "$Name unexpected drawing or guest failure" }
+            if ($DesktopTest) {
+                $bytes=$shots['desktop']
+                if (!$log.Contains('Framebuffer desktop active.') -or $log -notmatch 'Desktop frames=[1-9]' -or
+                    [BitConverter]::ToUInt32($bytes,$guard+38*$stride+43*4) -ne 0xff8a5426L) {
+                    throw "$Name failed desktop start or BGR color conversion"
+                }
+                $counts=[regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
+                if ($counts.Count -ne 2 -or $counts[0].Value -ne $counts[1].Value) { throw "$Name desktop leaked pages" }
+                for ($y=0;$y -lt 256;++$y) {
+                    if ([BitConverter]::ToUInt64($bytes,$guard+$y*$stride+$width*4)) { throw "$Name changed row padding" }
+                }
+            }
             if ($deviceTest) {
                 if (!$log.Contains('PASS: framebuffer device geometry, positioned pixel I/O and restore.') -or
                     !$log.Contains('[OurOS VT 4]') -or !$log.Contains('App resources restored; monitor ready.')) {
@@ -192,4 +210,5 @@ try {
     Run-Framebuffer 'framebuffer-a76' 'cortex-a76' 'on' $valid $true 'Framebuffer: firmware 320x192 x8r8g8b8 stride=1288'
     Run-Framebuffer 'framebuffer-bad-stride' 'cortex-a53' 'off' $bad $false 'Framebuffer: unsupported format or unsafe geometry.'
     Run-Framebuffer 'framebuffer-headless' 'cortex-a76' 'on' '' $false 'Framebuffer: no enabled firmware simple-framebuffer.'
+    Run-Framebuffer 'framebuffer-desktop-bgr' 'cortex-a76' 'on' $desktop $false 'Framebuffer: firmware 320x256 x8b8g8r8 stride=1288' $true
 } finally { Pop-Location }

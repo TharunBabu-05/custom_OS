@@ -126,7 +126,7 @@ device and process namespaces remain open work.
 | Audio | Firmware media inventory and WAV edits passed on the Pi. QEMU Intel HDA played simultaneous shared-memory PCM streams through `audiod`, verified in a host WAV recording. [Pi capture](../proofs/pi5-serial-batch-pass-2026-11-24.txt) · [QEMU audio](hdmi-framebuffer.md#qemu-desktop-and-audio) |
 | I2C/SPI/PWM/general GPIO | Add for attached peripherals as needed; not general-purpose drivers yet |
 | RTC/watchdog/power/reboot | Pi RTC write/readback, UTC sync, throttle flags, and storage remount after a firmware halt request were observed. The updated alarm query returned the disabled state on the Pi. [Phase 20 plan](platform-driver-plan.md#phase-20-rtc-and-power) · [Alarm capture](../proofs/pi5-media-pass-2026-11-24.txt) |
-| Thermal/fan management | Firmware may manage hardware during boot; no OurOS management policy/driver |
+| Thermal/fan management | AVS temperature and firmware power-state monitoring, with opt-in PWM duty control on a firmware-configured Pi 5 fan channel. Host tests cover the temperature curve and hysteresis. PWM control still needs a run on a Pi with a fan attached. |
 | Camera, touch, other sensors | Optional board/device-specific work after core services |
 | NVMe/SATA/other storage | Optional extra transports, not covered by the USB BOT or SD handoff driver |
 

@@ -108,11 +108,13 @@ apply and rollback on scratch files. QEMU also verified shell input and
 keyboard reconnect with a live USB boot drive. Raspberry Pi HDMI scanout
 and integrated console verification are pending.
 
-## QEMU desktop and audio
+## Desktop and audio
 
 At the monitor, use `fbfont 1` for 8×16 cells or `fbfont 2` for 16×32 cells
-in the console. `desktop` starts four independent EL0 shells in a ramfb
-window. Drag a title bar to move a window and drag its lower-right corner
+in the console. `desktop` starts four independent EL0 shells on a mapped firmware
+framebuffer or QEMU ramfb. `desktop on` previews the compositor from the monitor
+and `desktop off` returns to the text mirror. The framebuffer must be at least
+320 by 240 pixels. Drag a title bar to move a window and drag its lower-right corner
 to resize it. Resize updates the PTY dimensions and delivers `SIGWINCH`.
 Use `Alt+Tab` or `Alt+Shift+Tab` to move focus between terminals. The compositor
 repaints dirty rectangles for text, pointer motion, window changes, and new app
@@ -120,6 +122,15 @@ frames. `desktop stats` reports the frame and pixel totals in monitor preview mo
 Open **Files** on the taskbar to browse directories and preview
 ASCII text, PNG, and BMP. `desktop wallpaper PATH` loads a wallpaper and
 `desktop wallpaper off` restores the default background.
+
+`usbmouse`, `usbmouse auto`, `usbmouse <port>`, and `usbmouse off` control the
+boot-protocol pointer. On a USB boot, connect it directly to a spare USB2 root
+port on the controller that owns the boot drive. The Pi has one such spare port
+when the drive occupies the other, so use serial input while testing a mouse on
+that controller. Boot-protocol buttons select panes in `umux` when attached in a
+desktop window. QEMU verifies the firmware framebuffer path, mouse reconnect,
+and mouse-driven pane selection. Pi HDMI and pointer operation still need a
+hardware run with this build.
 
 Run `cube3d` in one of the desktop terminals. The app uses integer transforms,
 a depth buffer, Gouraud shading, and perspective-correct texture mapping. It

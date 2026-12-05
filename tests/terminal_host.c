@@ -1,9 +1,16 @@
 #include "terminal.h"
 #include "console.h"
+#include "user_abi.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"terminal check failed at %d\n",__LINE__);exit(1); } } while (0)
+static int sequence(struct terminal_keys *keys,const char *text)
+{
+    int final=CONSOLE_NO_INPUT;
+    while (*text) { final=terminal_key(keys,(unsigned char)*text++); }
+    return final;
+}
 int main(void)
 {
     struct terminal_keys keys={0};
@@ -22,6 +29,11 @@ int main(void)
     CHECK(terminal_key(&keys,'5')==CONSOLE_NO_INPUT);
     CHECK(terminal_key(&keys,'D')==CONSOLE_NO_INPUT);
     CHECK(terminal_key(&keys,'a')=='a');
+    CHECK(sequence(&keys,"\033[<0;41;7M")== (UOS_KEY_POINTER|(7<<UOS_POINTER_ROW_SHIFT)|41));
+    CHECK(sequence(&keys,"\033[<2;3;4m")== (UOS_KEY_POINTER|UOS_POINTER_RELEASE|
+          (2<<UOS_POINTER_BUTTON_SHIFT)|(4<<UOS_POINTER_ROW_SHIFT)|3));
+    CHECK(sequence(&keys,"\033[<0;200000;1M")==CONSOLE_NO_INPUT);
+    CHECK(sequence(&keys,"\033[<0;0;1M")==CONSOLE_NO_INPUT);
     struct terminal_line l;
     CHECK(!terminal_begin(NULL,4));CHECK(!terminal_begin(&l,1));CHECK(terminal_feed(&l,'x')==TERM_NONE);CHECK(!terminal_begin(&l,129));
     CHECK(terminal_begin(&l,4));CHECK(terminal_feed(&l,'a')==TERM_ECHO);CHECK(terminal_feed(&l,'b')==TERM_ECHO);

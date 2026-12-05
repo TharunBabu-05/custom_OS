@@ -181,6 +181,17 @@ static void descriptor_tests(void)
     assert(key.interface==0 && key.endpoint==0x81 && key.packet==8 && key.interval==10);
     assert(!usb_find_boot_keyboard(keyboard,sizeof(keyboard)-1,&key) && key.endpoint==0x81);
     assert(!usb_find_boot_keyboard(config,32,&key));
+    unsigned char mouse[sizeof(keyboard)];
+    memcpy(mouse,keyboard,sizeof(mouse));
+    mouse[16]=2;mouse[31]=4;
+    assert(usb_find_boot_mouse(mouse,sizeof(mouse),&key) && key.endpoint==0x81 && key.packet==4);
+    assert(!usb_find_boot_keyboard(mouse,sizeof(mouse),&key));
+    mouse[31]=2;
+    assert(!usb_find_boot_mouse(mouse,sizeof(mouse),&key));
+    const unsigned char report[]={5,0x80,0x7f,0};
+    struct usb_pointer_event pointer;
+    assert(!usb_decode_boot_mouse(report,2,&pointer));
+    assert(usb_decode_boot_mouse(report,3,&pointer) && pointer.dx==-128 && pointer.dy==127 && pointer.buttons==5);
     uint32_t random=0x51913;
     for (unsigned i=0;i<2000;++i) {
         random=random*1664525u+1013904223u; unsigned at=random%32; unsigned char old=config[at];

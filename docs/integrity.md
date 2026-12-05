@@ -24,7 +24,7 @@ The enforcing profile ships as a full disk image. The image builder embeds only 
 
 Use `keyload NAME` at the kernel monitor to enter a P-256 private scalar as hidden hex, or `keyload NAME PATH` to import a raw 32-byte scalar from trusted media. Pass `@NAME` where `TCPSRV` expects a TLS private key, where `SSH` expects a host or client private key, or use `CERT:@NAME` for the HTTPS identity in `UHTTPD`. An imported source file remains an independent copy of the material.
 
-`/data/.audit` is writable only through the kernel's append path. It records failed authentication, syscall-filter actions, permission denials, firewall drops and signature refusals. The kernel batches writes with the filesystem's synchronous checkpoint path. Records have a sequence number and SHA-256 chain value. Overflow and media failures are exposed in audit status. On the EL0 shell, use `auditd flush`, `auditd dump`, and `auditd verify [TIP-SHA256]`. Preserve the tip separately if you need to detect disk rollback or a full chain rewrite.
+`/data/.audit` is writable only through the kernel's append path. It records failed authentication, syscall-filter actions, permission denials, firewall drops and signature refusals. The kernel queues records and checkpoints a batch at an idle console. `auditd flush` and orderly poweroff also checkpoint pending records. Pending events are held in RAM until the checkpoint succeeds. Records carry a sequence number and a SHA-256 chain value. Overflow and media failures appear in audit status. On the EL0 shell, use `auditd flush`, `auditd dump`, and `auditd verify [TIP-SHA256]`. Preserve the tip separately if you need to detect disk rollback or a full chain rewrite.
 
 ## Validation
 

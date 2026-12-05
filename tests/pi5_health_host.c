@@ -230,7 +230,20 @@ int main(int argc,char **argv)
     fclose(file);
 
     struct pi5_health result=pi5_health_discover(dtb,bytes);
-    assert(result.thermal==0x107d542200ULL && result.mailbox==0x107c013880ULL && result.rtc);
+    assert(result.thermal==0x107d542200ULL && result.mailbox==0x107c013880ULL && result.rtc && !result.fan_pwm);
+    /* Firmware enables these nodes at boot. Hide the disabled status properties
+     * without shifting the rest of the pinned fixture. Missing status means enabled. */
+    const unsigned char *fan_status,*pwm_status,*pwms;
+    uint32_t fan_bytes;
+    const char *pwm="/axi/pcie@1000120000/rp1/pwm@9c000";
+    assert(dt_property(dtb,bytes,"/cooling_fan","status",&fan_status,&fan_bytes) && fan_bytes==9);
+    assert(dt_property(dtb,bytes,pwm,"status",&pwm_status,&fan_bytes) && fan_bytes==9);
+    dtb[fan_status-dtb-1]^=1;dtb[pwm_status-dtb-1]^=1;
+    assert(pi5_health_discover(dtb,bytes).fan_pwm==0x1c0009c000ULL);
+    assert(dt_property(dtb,bytes,"/cooling_fan","pwms",&pwms,&fan_bytes) && fan_bytes==16);
+    dtb[pwms-dtb+7]^=1;
+    assert(!pi5_health_discover(dtb,bytes).fan_pwm);
+    dtb[pwms-dtb+7]^=1;dtb[fan_status-dtb-1]^=1;dtb[pwm_status-dtb-1]^=1;
     result=pi5_health_discover(dtb,bytes-1);
     assert(!result.thermal && !result.mailbox && !result.rtc);
     const unsigned char *p;
@@ -254,10 +267,18 @@ int main(int argc,char **argv)
     assert(!pi5_temperature(720,&temperature) && !temperature);
     assert(pi5_temperature((1u<<16)|721,&temperature) && temperature==53450);
     assert(pi5_temperature((1u<<10)|840,&temperature) && temperature==-12000);
+    assert(pi5_fan_level(0,true,49999)==0 && pi5_fan_level(0,true,50000)==1);
+    assert(pi5_fan_level(1,true,67499)==2 && pi5_fan_level(2,true,67500)==3);
+    assert(pi5_fan_level(3,true,75000)==4 && pi5_fan_level(4,true,70000)==4);
+    assert(pi5_fan_level(4,true,69999)==3 && pi5_fan_level(1,true,45000)==1);
+    assert(pi5_fan_level(1,true,44999)==0 && pi5_fan_level(0,false,0)==4);
+    assert(pi5_fan_percent(0)==0 && pi5_fan_percent(1)==30 && pi5_fan_percent(2)==50 &&
+           pi5_fan_percent(3)==70 && pi5_fan_percent(4)==100);
     mailbox_test();
     clock_test();
     alarm_test();
     puts("PASS: Pi 5 health DT wiring, thermal conversion, mailbox reply validation and bounded recovery.");
+    puts("PASS: fan thresholds, falling hysteresis, duty curve and full cooling on an invalid sample.");
     puts("PASS: RTC SET readback, short alarm replies, date/enable validation, stale reads and timeout retention.");
     puts("PASS: relative alarm with unset UTC, absolute guard, pending readback, disable and failure recovery.");
     puts("PASS: empty and short RTC SET responses, rejection of wrong selectors, and independent register readback.");

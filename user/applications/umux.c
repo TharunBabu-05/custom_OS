@@ -289,7 +289,7 @@ static int attach(const char *token)
     struct view v;
     uint32_t seen=UINT32_MAX;
     bool detach=false,stop=false;
-    uos_puts("\033[?25l");
+    uos_puts("\033[?25l\033[?1000;1006h");
     for (;;) {
         if (!transfer(fd,&r,sizeof(r),true)) { break; }
         if (r.op==STOP) { stop=true;break; }
@@ -299,6 +299,18 @@ static int attach(const char *token)
         int64_t key=uos_readkey(100);
         if (key==UOS_EAGAIN || key==UOS_ETIMEDOUT) { continue; }
         if (key<0) { break; }
+        if (key&UOS_KEY_POINTER) {
+            if (v.panes==2 && !(key&UOS_POINTER_RELEASE) && !((key>>UOS_POINTER_BUTTON_SHIFT)&3)) {
+                unsigned x=(unsigned)key&UOS_POINTER_COORD_MASK;
+                unsigned y=(unsigned)(key>>UOS_POINTER_ROW_SHIFT)&UOS_POINTER_COORD_MASK;
+                unsigned width=(cols-1)/2;
+                if (width>WIDTH) { width=WIDTH; }
+                if (y<=(v.vertical ? VIEW+1 : VIEW+2)) {
+                    r.op=FOCUS;r.value=(uint8_t)(v.vertical ? x>width+1 : y>=VIEW/2+2);
+                }
+            }
+            continue;
+        }
         if (key!=2) { r.op=INPUT;r.value=(uint8_t)key;continue; }
         switch (uos_readkey(1000)) {
         case 'd':detach=true;break;
@@ -316,7 +328,7 @@ static int attach(const char *token)
     }
     (void)uos_terminal_set_mode((unsigned)mode);
     (void)uos_nfd_close((unsigned)fd);
-    uos_puts("\033[2J\033[H\033[?25h");
+    uos_puts("\033[?1000;1006l\033[2J\033[H\033[?25h");
     uos_puts(stop ? "umux: stop requested\n" : detach ? "umux: detached\n" : "umux: connection ended\n");
     return stop || detach ? 0 : 1;
 }

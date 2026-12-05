@@ -5,11 +5,13 @@
 #include <stdint.h>
 
 struct pi5_health {
-    uintptr_t thermal, mailbox;
+    uintptr_t thermal, mailbox, fan_pwm;
     bool rtc;
 };
 struct pi5_health pi5_health_discover(const void *dtb, size_t bytes);
 bool pi5_temperature(uint32_t status, int32_t *millicelsius);
+unsigned pi5_fan_level(unsigned previous,bool sample_valid,int32_t millicelsius);
+unsigned pi5_fan_percent(unsigned level);
 
 enum pi5_property { PI5_THROTTLED, PI5_RTC_TIME, PI5_RTC_ALARM, PI5_RTC_ALARM_PENDING, PI5_RTC_ALARM_ENABLE };
 enum pi5_reply {
@@ -44,6 +46,8 @@ enum pi5_reply pi5_rtc_arm_alarm(struct pi5_mailbox *, const struct pi5_mailbox_
 enum pi5_reply pi5_rtc_disable_alarm(struct pi5_mailbox *, const struct pi5_mailbox_io *,
                                     uintptr_t base, uint64_t timeout_ticks);
 bool platform_health_command(const char *line, const void *dtb, bool pi5);
+void platform_health_init(const void *dtb);
+void platform_health_service(bool power_poll);
 uintptr_t platform_rtc_wake_arm(const void *dtb,uint32_t seconds);
 bool platform_rtc_wake_cancel(uintptr_t base);
 #endif

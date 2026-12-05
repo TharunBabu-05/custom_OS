@@ -24,6 +24,9 @@ struct xhci_test_memory {
     _Alignas(64) unsigned char key_report[64];
     _Alignas(4096) struct xhci_trb bulk_in[XHCI_RING_TRBS],bulk_out[XHCI_RING_TRBS];
     _Alignas(64) unsigned char cbw[64],csw[64];
+    _Alignas(64) struct xhci_trb mouse_control[XHCI_KEY_TRBS],mouse_interrupt[XHCI_KEY_TRBS];
+    _Alignas(64) unsigned char mouse_report[64];
+    _Alignas(64) volatile unsigned char mouse_output[2048];
 };
 struct xhci_test_io {
     struct xhci_observer observer;
@@ -86,11 +89,18 @@ void xhci_accessory_active(const struct xhci_accessory *);
 void xhci_keyboard_enable(bool enabled,unsigned port);
 void xhci_keyboard_info(void);
 int xhci_keyboard_getc(void);
+void xhci_pointer_enable(bool enabled,unsigned port);
+void xhci_desktop_input(void);
+void xhci_pointer_info(void);
+struct usb_pointer_event { int dx,dy; unsigned buttons; };
+bool xhci_pointer_get(struct usb_pointer_event *);
 #ifdef OUROS_PI5
 void pi5_usb_accessory(uintptr_t dtb,uintptr_t uart,unsigned host,const struct xhci_accessory *);
 #endif
 struct usb_boot_keyboard { uint8_t interface,endpoint,interval; uint16_t packet; };
 bool usb_find_boot_keyboard(const unsigned char *,size_t,struct usb_boot_keyboard *);
+bool usb_find_boot_mouse(const unsigned char *,size_t,struct usb_boot_keyboard *);
+bool usb_decode_boot_mouse(const unsigned char *,size_t,struct usb_pointer_event *);
 bool xhci_storage_check(void);
 #ifndef OUROS_PI5
 bool xhci_storage_irq_prepare(uintptr_t controller);

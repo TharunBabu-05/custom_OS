@@ -1,3 +1,4 @@
+#include "fb_desktop.h"
 #include "board.h"
 #include "attest.h"
 #include "keyring.h"
@@ -275,10 +276,10 @@ static void command(const char *line)
     if (qemu_md_command(line,firmware_dtb)) { return; }
     if (qemu_nvme_command(line,firmware_dtb)) { return; }
     if (qemu_audio_command(line,firmware_dtb)) { return; }
-    if (qemu_desktop_command(line)) { return; }
     if (ourhv_command(line)) { return; }
     if (virtio_9p_command(line,firmware_dtb)) { return; }
 #endif
+    if (fb_desktop_command(line)) { return; }
 #ifdef OUROS_DEBUG_MEMORY
     if (hardening_command(line)) { return; }
 #endif
@@ -320,6 +321,7 @@ static void command(const char *line)
         console_write("smpqueue [jobs]  smplock\n");
         console_write("smpmem [rounds]  smpmeminfo\n");
         console_write("platforminfo therminfo powerinfo rtcinfo rtcset <UTC> rtcsync\n");
+        console_write("faninfo | fanauto on|off (Pi 5) | desktop [on|off|stats|wallpaper PATH|off]\n");
         console_write("rtcalarm [off | wait [SECONDS] | +SECONDS | set <UTC>]\n");
         console_write("poweroff wake <SECONDS> (Pi 5 RTC wake)\n");
         console_write("devlist [DT path|alias] | devinfo <DT path|alias> (device tree)\n");
@@ -333,7 +335,7 @@ static void command(const char *line)
         console_write("debugbreak (GDB on QEMU UART1 with ouros.debug=on)\n");
         console_write("balloon on|info | rngpcitest | pciscan | smmu on|info | acpiinfo\n");
         console_write("qnet up|static IPv4|down|ping IPv4|dns NAME [SERVER [PORT]]|mdns|radvd PREFIX|dhcp6\n");
-        console_write("desktop [on|off|wallpaper PATH|off] | audio on|off|info | audiotest | nvmetest [write]\n");
+        console_write("audio on|off|info | audiotest | nvmetest [write]\n");
         console_write("md mirror|stripe|status|rebuild N|stop (QEMU NVMe)\n");
         console_write("hvtest | hvinfo | 9pmount TAG (QEMU)\n");
 #endif
@@ -409,7 +411,7 @@ static void command(const char *line)
         console_write("wifiassoc <SSID> (hidden password, verified SAE/M3, key-install/live-M4 test; then DOWN/delete)\n");
         console_write("usbinfo usbprobe (discovery diagnostics)\n");
         console_write("usbdevices (cached descriptors) usbports (live USB ports)\n");
-        console_write("usbidentify | usbkeytest [usb0|usb1] <USB2 port> | usbkbd [auto|off|USB2 port]\n");
+        console_write("usbidentify | usbkeytest [usb0|usb1] <USB2 port> | usbkbd/usbmouse [auto|off|USB2 port]\n");
         console_write("usbcheck (after storageinit; read-only ring reuse and disk check)\n");
 #ifndef OUROS_PI5
         console_write("usbcheck worker 0xAFFINITY (QEMU MSI-X storage validation)\n");
@@ -492,6 +494,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
 #endif
     firmware_dtb=dtb;
     process_setup(dtb);
+    platform_health_init((const void *)dtb);
     if (!board_init(&board,dtb)) { cpu_halt(); }
     bool header=equal(board.name,"rpi5-header");
     const struct resource_range uart[]={
@@ -576,6 +579,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
         irq_run_deferred();
         crash_service();
         audit_service();
+        platform_health_service(true);
         balloon_service();
         network_worker_service();
         int input=console_getc();

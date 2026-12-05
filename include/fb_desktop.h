@@ -1,0 +1,22 @@
+#ifndef OS_FB_DESKTOP_H
+#define OS_FB_DESKTOP_H
+#include "ramfs.h"
+
+void fb_desktop_pointer(int x,int y,bool absolute,unsigned buttons);
+bool fb_desktop_key(int key);
+int fb_desktop_cycle(bool reverse);
+enum { DESKTOP_COPY=256,DESKTOP_PASTE };
+enum fs_result fb_desktop_canvas_write(uint64_t owner,uint64_t offset,const void *,size_t,size_t *);
+enum fs_result fb_desktop_canvas_ioctl(uint64_t owner,unsigned request,size_t bytes);
+void fb_desktop_canvas_release(uint64_t owner);
+bool fb_desktop_active(void);
+bool fb_desktop_start(void);
+void fb_desktop_stop(void);
+void fb_desktop_service(void);
+void fb_desktop_focus(unsigned);
+void fb_desktop_output(unsigned,char);
+void fb_desktop_clear(unsigned);
+bool fb_desktop_size(unsigned *,unsigned *);
+int fb_desktop_focus_key(void);
+bool fb_desktop_command(const char *);
+#endif

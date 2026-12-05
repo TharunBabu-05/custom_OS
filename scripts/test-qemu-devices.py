@@ -415,6 +415,87 @@ def region(screen,x1,y1,x2,y2):
     return b"".join(screen[(y*1280+x1)*3:(y*1280+x2)*3] for y in range(y1,y2))
 
 
+def usb_pointer(guest):
+    guest.character_delay = 0.030
+
+    def serial_keys(data):
+        for byte in data:
+            guest.process.stdin.write(bytes([byte]))
+            guest.process.stdin.flush()
+            time.sleep(0.08)
+    def move(dx, dy):
+        while dx or dy:
+            x, y = max(-100, min(100, dx)), max(-100, min(100, dy))
+            guest.rpc("input-send-event", events=[{"type": "rel", "data": {"axis": axis, "value": value}}
+                                                   for axis, value in (("x", x), ("y", y)) if value])
+            dx, dy = dx-x, dy-y
+            time.sleep(0.06)
+
+    def button(down):
+        guest.rpc("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
+        time.sleep(0.1)
+
+    def active(command, label, port):
+        for _ in range(8):
+            guest.send(command)
+            if f"active port={port}" in guest.wait(label):
+                return
+            time.sleep(0.25)
+        raise RuntimeError(f"{label} did not attach to USB port {port}")
+
+    guest.send("storageinit")
+    guest.wait("/boot: FAT32")
+    guest.send("irqinit")
+    guest.wait("GICv2 initialization: ok")
+    guest.send("timerstart")
+    guest.wait("Periodic physical timer started")
+    guest.send("desktop on")
+    guest.wait("QEMU desktop active")
+    active("usbkbd", "USB keyboard console=", 2)
+    active("usbmouse", "USB mouse=", 3)
+    for key in ("e", "c", "h", "o", "spc", "h", "i", "ret"):
+        guest.rpc("send-key", keys=[{"type": "qcode", "data": key}], **{"hold-time": 65})
+        time.sleep(0.12)
+    guest.wait("hi", exact=True)
+    before = guest.screenshot("usb-mouse-before")
+    move(90,-120)
+    guest.await_screen("usb-mouse-moved", lambda view: pixel(view,730,280)==b"\xff\xff\xff" and
+                       pixel(before,730,280)!=b"\xff\xff\xff", "USB mouse did not move the desktop cursor")
+    button(True)
+    guest.rpc("device_del", id="desktop-mouse")
+    guest.send("usbmouse")
+    guest.wait("USB mouse=")
+    time.sleep(0.7)
+    guest.rpc("device_add", driver="usb-mouse", bus="xhci.0", port="3", id="replacement-mouse")
+    active("usbmouse", "USB mouse=", 3)
+    guest.send("storagetest")
+    guest.wait("PASS: read-only storage sectors=512")
+
+    guest.send("desktop off")
+    guest.send("desktop")
+    guest.wait("OurOS EL0 shell")
+    guest.send("echo usb-desktop-shell")
+    guest.wait("usb-desktop-shell", exact=True)
+    guest.send("bg 120 umux serve")
+    token = guest.wait("umux: attach with umux attach ").split()[-1]
+    guest.send(f"umux attach {token}")
+    guest.wait("umux  Ctrl+B")
+    serial_keys(b"\x02%")
+    guest.wait("pane 2")
+    move(-140,-310)
+    button(True)
+    button(False)
+    guest.wait("* pane 2")
+    serial_keys(b"\x02q")
+    guest.wait("umux: stop requested")
+    for vt in range(4):
+        guest.send("exit")
+        if vt<3:
+            guest.wait(f"[OurOS VT {vt+2}]")
+    guest.wait("App resources restored")
+    print("PASS: simultaneous USB storage, boot keyboard and mouse, pointer reconnect, and mouse-driven umux pane focus.")
+
+
 def run(image, focus):
     OUT.mkdir(parents=True, exist_ok=True)
     disk = OUT / "nvme-scratch.img"
@@ -432,11 +513,19 @@ def run(image, focus):
                  "-smp", "1", "-m", "128", "-display", "none", "-serial", "stdio", "-monitor", "none",
                  "-net", "none", "-qmp", f"tcp:127.0.0.1:{port},server=on,wait=on", "-kernel", str(KERNEL),
                  "-append", "ouros.startup=monitor", "-global", "virtio-mmio.force-legacy=false",
-                 "-device", "ramfb", "-device", "virtio-keyboard-device", "-device", "virtio-tablet-device",
+                 "-device", "ramfb",
                  "-drive", f"file={disk},if=none,format=raw,id=nvme-test", "-device", "nvme,drive=nvme-test,serial=OUROS",
                  "-audiodev", f"wav,id=hda,path={audio},out.frequency=48000", "-device", "intel-hda",
                  "-device", "hda-output,audiodev=hda"]
-    if image:
+    if focus == "usb-pointer":
+        arguments.extend(["-device", "virtio-rng-device",
+                          "-device", "qemu-xhci,id=xhci,p2=3,p3=0", "-device", "usb-kbd,bus=xhci.0,port=2",
+                          "-device", "usb-mouse,bus=xhci.0,port=3,id=desktop-mouse",
+                          "-drive", f"file={image},if=none,format=raw,readonly=on,id=boot",
+                          "-device", "usb-storage,bus=xhci.0,port=1,drive=boot"])
+    else:
+        arguments.extend(["-device", "virtio-keyboard-device", "-device", "virtio-tablet-device"])
+    if image and focus != "usb-pointer":
         arguments.extend(["-drive", f"file={image},if=none,format=raw,readonly=on,id=boot",
                           "-device", "virtio-blk-device,drive=boot"])
     with (OUT / "qemu.stderr.log").open("wb") as errors, subprocess.Popen(
@@ -455,12 +544,15 @@ def run(image, focus):
             with sock:
                 guest = Guest(process, sock)
                 guest.wait("QEMU ramfb console ready")
-                guest.wait("QEMU virtio input ready")
+                if focus != "usb-pointer":
+                    guest.wait("QEMU virtio input ready")
                 guest.wait("Kernel monitor ready")
                 time.sleep(0.3)
                 screen = guest.screenshot("console")
                 if len(set(zip(screen[::3], screen[1::3], screen[2::3]))) < 2:
                     raise RuntimeError("ramfb console has no rendered glyphs")
+                if focus == "usb-pointer":
+                    usb_pointer(guest)
                 if focus in ("all", "display"):
                     guest.send("desktop on")
                     guest.wait("QEMU desktop active")
@@ -560,9 +652,9 @@ def run(image, focus):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--only", choices=("all", "display", "audio", "nvme", "forth", "media", "desktop"), default="all")
+    parser.add_argument("--only", choices=("all", "display", "audio", "nvme", "forth", "media", "desktop", "usb-pointer"), default="all")
     options = parser.parse_args()
-    if options.only in ("all", "forth", "media", "desktop") and not options.image:
+    if options.only in ("all", "forth", "media", "desktop", "usb-pointer") and not options.image:
         parser.error("--image is required for the selected checks")
     OUT /= options.only
     run(options.image, options.only)

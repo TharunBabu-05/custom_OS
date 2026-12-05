@@ -1,4 +1,4 @@
-#include "qemu_peripherals.h"
+#include "fb_desktop.h"
 #include "console.h"
 #include "cpu.h"
 #include "font8x8.h"
@@ -7,6 +7,7 @@
 #include "vfs.h"
 #include "heap.h"
 #include "image_decode.h"
+#include "xhci_test.h"
 #include "desktop_canvas.h"
 #include "desktop_clipboard.h"
 #include "desktop_control.h"
@@ -25,8 +26,9 @@ struct window {
 static struct {
     struct fb_mode mode;
     uint64_t composition;
+    unsigned composition_pages;
     struct window windows[WINDOWS];
-    unsigned order[WINDOWS],focus;
+    unsigned order[WINDOWS],focus,buttons;
     int x,y,drag_x,drag_y,pending;
     uint64_t redraw_at,refresh_at,painted_pixels,frames;
     struct ui_damage damage;
@@ -62,9 +64,11 @@ static size_t text_length(const char *s)
 { size_t n=0;while (s[n]) { ++n; }return n; }
 static bool starts(const char *text,const char *prefix)
 { while (*prefix) { if (*text++!=*prefix++) { return false; } }return true; }
+static bool equal(const char *text,const char *value)
+{ return starts(text,value) && !text[text_length(value)]; }
 
 static volatile uint32_t *row(int y)
-{ return (volatile uint32_t *)(uintptr_t)(desktop.composition+(uint64_t)y*desktop.mode.stride); }
+{ return (volatile uint32_t *)(uintptr_t)desktop.composition+(size_t)y*desktop.mode.width; }
 
 static struct ui_rect screen(void)
 { return (struct ui_rect){0,0,(int)desktop.mode.width,(int)desktop.mode.height}; }
@@ -357,26 +361,30 @@ static void draw(void)
     }
 }
 
-bool qemu_desktop_active(void) { return desktop.active; }
+bool fb_desktop_active(void) { return desktop.active; }
 
-bool qemu_desktop_start(void)
+bool fb_desktop_start(void)
 {
     if (desktop.active) { return true; }
-    if (!framebuffer_qemu_ramfb() || !framebuffer_device_mode(&desktop.mode) ||
-        desktop.mode.width<WIDTH+160 || desktop.mode.height<HEIGHT+TITLE+BAR+160) { return false; }
-    unsigned pages=(unsigned)((desktop.mode.size+PAGE_SIZE-1)/PAGE_SIZE);
+    if (!framebuffer_device_mode(&desktop.mode) || desktop.mode.width<320 || desktop.mode.height<240) { return false; }
+    size_t bytes=(size_t)desktop.mode.width*desktop.mode.height*4;
+    unsigned pages=(unsigned)((bytes+PAGE_SIZE-1)/PAGE_SIZE);
     if (!page_alloc_run(pages,&desktop.composition)) { return false; }
-    if (!desktop_clip_start()) { qemu_desktop_stop();return false; }
+    desktop.composition_pages=pages;
+    if (!desktop_clip_start()) { fb_desktop_stop();return false; }
     for (unsigned i=0;i<WINDOWS;++i) {
         struct window *window=&desktop.windows[i];
-        if (!page_alloc_run(PAGES,&window->physical)) { qemu_desktop_stop();return false; }
-        struct fb_mode mode={window->physical,SURFACE_BYTES,WIDTH,HEIGHT,WIDTH*4,FB_XRGB8888};
+        if (!page_alloc_run(PAGES,&window->physical)) { fb_desktop_stop();return false; }
+        int screen_width=(int)desktop.mode.width,screen_height=(int)desktop.mode.height;
+        window->width=clamp(screen_width-32,240,WIDTH)&~7;
+        window->height=clamp(screen_height-TITLE-BAR-32,128,HEIGHT)&~15;
+        struct fb_mode mode={window->physical,SURFACE_BYTES,(uint32_t)window->width,(uint32_t)window->height,WIDTH*4,FB_XRGB8888};
         if (!fb_terminal_attach(&window->terminal,&mode,(void *)(uintptr_t)mode.base,window->cells,COLS*ROWS)) {
-            qemu_desktop_stop();return false;
+            fb_desktop_stop();return false;
         }
         fb_terminal_clear(&window->terminal);
-        window->width=WIDTH;window->height=HEIGHT;
-        window->x=46+115*(int)i;window->y=40+68*(int)i;
+        window->x=clamp(46+115*(int)i,0,screen_width-window->width);
+        window->y=clamp(40+68*(int)i,0,screen_height-window->height-TITLE-BAR);
         window->terminal.damage=terminal_damage;
         window->terminal.damage_context=window;
         desktop.order[i]=(i+1)%WINDOWS;
@@ -390,15 +398,14 @@ bool qemu_desktop_start(void)
     return true;
 }
 
-void qemu_desktop_stop(void)
+void fb_desktop_stop(void)
 {
     desktop.active=false;
     for (unsigned i=0;i<WINDOWS;++i) {
         if (desktop.windows[i].physical) { (void)page_free_run(desktop.windows[i].physical,PAGES); }
     }
     if (desktop.composition) {
-        unsigned pages=(unsigned)((desktop.mode.size+PAGE_SIZE-1)/PAGE_SIZE);
-        (void)page_free_run(desktop.composition,pages);
+        (void)page_free_run(desktop.composition,desktop.composition_pages);
     }
     memset(&desktop,0,sizeof(desktop));
     (void)kfree(browser.image.pixels);memset(&browser,0,sizeof(browser));
@@ -406,7 +413,7 @@ void qemu_desktop_stop(void)
     desktop_clip_stop();
 }
 
-void qemu_desktop_service(void)
+void fb_desktop_service(void)
 {
     if (!desktop.active) { return; }
     desktop_clip_poll();
@@ -426,8 +433,17 @@ void qemu_desktop_service(void)
         desktop.clip=r;
         draw();
         for (int y=r.y;y<r.y+r.h;++y) {
-            uint64_t at=(uint64_t)y*desktop.mode.stride+(unsigned)r.x*4;
-            memcpy((void *)(uintptr_t)(desktop.mode.base+at),(const void *)(uintptr_t)(desktop.composition+at),(size_t)r.w*4);
+            const volatile uint32_t *source=row(y)+r.x;
+            uintptr_t target=(uintptr_t)(desktop.mode.base+(uint64_t)y*desktop.mode.stride);
+            if (desktop.mode.format==FB_RGB565) {
+                volatile uint16_t *out=(volatile uint16_t *)target+r.x;
+                for (int x=0;x<r.w;++x) { out[x]=(uint16_t)fb_pixel_color(FB_RGB565,source[x]); }
+            } else if (desktop.mode.format==FB_XBGR8888 || desktop.mode.format==FB_ABGR8888) {
+                volatile uint32_t *out=(volatile uint32_t *)target+r.x;
+                for (int x=0;x<r.w;++x) { out[x]=fb_pixel_color(desktop.mode.format,source[x]); }
+            } else {
+                memcpy((void *)(target+(size_t)r.x*4),(const void *)source,(size_t)r.w*4);
+            }
         }
         desktop.painted_pixels+=(uint64_t)r.w*(unsigned)r.h;
     }
@@ -436,7 +452,7 @@ void qemu_desktop_service(void)
     desktop.redraw_at=timer_ticks()+timer_frequency()/desktop.settings.refresh_hz;
 }
 
-void qemu_desktop_focus(unsigned focus)
+void fb_desktop_focus(unsigned focus)
 {
     if (!desktop.active || focus>=WINDOWS || desktop.focus==focus) { return; }
     damage(window_rect(&desktop.windows[desktop.focus]));
@@ -453,17 +469,17 @@ void qemu_desktop_focus(unsigned focus)
 static void select(unsigned slot)
 {
     if (slot==desktop.focus) { return; }
-    qemu_desktop_focus(slot);
+    fb_desktop_focus(slot);
     desktop.pending=CONSOLE_KEY_VT1+(int)slot;
 }
 
-int qemu_desktop_cycle(bool reverse)
+int fb_desktop_cycle(bool reverse)
 {
     if (!desktop.active) { return CONSOLE_NO_INPUT; }
     if (browser.open) { browser.open=false;damage(padded(files_rect)); }
     if (desktop.control) { desktop.control=false;damage(padded(desktop_control_bounds())); }
     unsigned next=(desktop.focus+(reverse ? WINDOWS-1 : 1))%WINDOWS;
-    qemu_desktop_focus(next);
+    fb_desktop_focus(next);
     return CONSOLE_KEY_VT1+(int)next;
 }
 
@@ -501,6 +517,43 @@ static unsigned cell_at(const struct window *w,int x,int y)
     unsigned col=(unsigned)clamp((x-w->x)/8,0,(int)t->columns-1);
     unsigned row_number=(unsigned)clamp((y-w->y-TITLE)/16,0,(int)t->rows-1);
     return row_number*t->columns+col;
+}
+
+static char *pointer_coordinate(char *out,unsigned value)
+{
+    if (value>=100) { *out++=(char)('0'+value/100); }
+    if (value>=10) { *out++=(char)('0'+value/10%10); }
+    *out++=(char)('0'+value%10);
+    return out;
+}
+
+static bool terminal_pointer(int x,int y,unsigned buttons,unsigned changed)
+{
+    if (desktop.control || browser.open || y>=(int)desktop.mode.height-BAR ||
+        desktop.dragging || desktop.resizing || desktop.selecting) { return false; }
+    for (unsigned i=WINDOWS;i>0;--i) {
+        unsigned slot=desktop.order[i-1];
+        const struct window *window=&desktop.windows[slot];
+        if (x<window->x || x>=window->x+window->width || y<window->y || y>=window->y+TITLE+window->height) { continue; }
+        const struct fb_terminal *term=&window->terminal;
+        if (!term->mouse_click || !term->mouse_sgr || y<window->y+TITLE ||
+            (x>=window->x+window->width-10 && y>=window->y+TITLE+window->height-10)) { return false; }
+        unsigned cell=cell_at(window,x,y);
+        const unsigned codes[]={0,2,1}; /* USB left/right/middle to SGR button numbers. */
+        for (unsigned b=0;b<3;++b) {
+            unsigned mask=1u<<b;
+            if (!(changed&mask)) { continue; }
+            char sequence[16]={'\033','[','<',(char)('0'+codes[b]),';'};
+            char *end=pointer_coordinate(sequence+5,cell%term->columns+1);
+            *end++=';';
+            end=pointer_coordinate(end,cell/term->columns+1);
+            *end++=(buttons&mask) ? 'M' : 'm';
+            (void)process_desktop_paste(slot,sequence,(unsigned)(end-sequence));
+            if (buttons&mask) { select(slot); }
+        }
+        return true;
+    }
+    return false;
 }
 
 static bool panel_pointer(int x,int y)
@@ -573,7 +626,7 @@ static void copy_selection(void)
     (void)desktop_clip_set(text,n);
 }
 
-bool qemu_desktop_key(int key)
+bool fb_desktop_key(int key)
 {
     if (!desktop.active) { return false; }
     if (key>=CONSOLE_KEY_VT1 && key<=CONSOLE_KEY_VT4) { return false; }
@@ -600,7 +653,7 @@ bool qemu_desktop_key(int key)
     damage(padded(desktop_control_bounds()));return true;
 }
 
-void qemu_desktop_pointer(int x,int y,bool absolute,bool down)
+void fb_desktop_pointer(int x,int y,bool absolute,unsigned buttons)
 {
     if (!desktop.active) { return; }
     int w=(int)desktop.mode.width,h=(int)desktop.mode.height;
@@ -609,6 +662,10 @@ void qemu_desktop_pointer(int x,int y,bool absolute,bool down)
     desktop.y=clamp(absolute ? y*(h-1)/32767 : desktop.y+y,0,h-1);
     x=desktop.x;y=desktop.y;
     if (x!=old_cursor.x || y!=old_cursor.y) { damage(old_cursor);damage(cursor()); }
+    unsigned changed=desktop.buttons^buttons;
+    desktop.buttons=buttons;
+    bool down=(buttons&1)!=0;
+    if (changed && terminal_pointer(x,y,buttons,changed)) { desktop.pressed=down;return; }
     if (down && !desktop.pressed) {
         if (desktop.selection) { damage(window_rect(&desktop.windows[desktop.selection_vt]));desktop.selection=false; }
         if (panel_pointer(x,y)) { desktop.dragging=desktop.resizing=desktop.selecting=false; }
@@ -650,30 +707,30 @@ void qemu_desktop_pointer(int x,int y,bool absolute,bool down)
     desktop.pressed=down;
 }
 
-int qemu_desktop_focus_key(void)
+int fb_desktop_focus_key(void)
 {
     if (!desktop.active) { return CONSOLE_NO_INPUT; }
     int key=desktop.pending;desktop.pending=CONSOLE_NO_INPUT;return key;
 }
 
-void qemu_desktop_output(unsigned vt,char c)
+void fb_desktop_output(unsigned vt,char c)
 {
     if (vt==WINDOWS) { vt=desktop.focus; }
     if (vt<WINDOWS) { fb_terminal_putc(&desktop.windows[vt].terminal,c); }
 }
-void qemu_desktop_clear(unsigned vt)
+void fb_desktop_clear(unsigned vt)
 {
     if (vt==WINDOWS) { vt=desktop.focus; }
     if (vt<WINDOWS) { fb_terminal_clear(&desktop.windows[vt].terminal); }
 }
-bool qemu_desktop_size(unsigned *columns,unsigned *rows)
+bool fb_desktop_size(unsigned *columns,unsigned *rows)
 {
     *columns=desktop.windows[desktop.focus].terminal.columns;
     *rows=desktop.windows[desktop.focus].terminal.rows;
     return true;
 }
 
-enum fs_result qemu_desktop_canvas_write(uint64_t owner,uint64_t offset,const void *data,size_t bytes,size_t *written)
+enum fs_result fb_desktop_canvas_write(uint64_t owner,uint64_t offset,const void *data,size_t bytes,size_t *written)
 {
     if (!desktop.active || !canvas.owner) { return FS_NOT_READY; }
     if (canvas.owner!=owner) { return FS_ACCESS; }
@@ -684,7 +741,7 @@ enum fs_result qemu_desktop_canvas_write(uint64_t owner,uint64_t offset,const vo
     return FS_OK;
 }
 
-enum fs_result qemu_desktop_canvas_ioctl(uint64_t owner,unsigned request,size_t bytes)
+enum fs_result fb_desktop_canvas_ioctl(uint64_t owner,unsigned request,size_t bytes)
 {
     if (bytes) { return FS_BAD_ARGUMENT; }
     if (!desktop.active) { return FS_NOT_READY; }
@@ -709,17 +766,17 @@ enum fs_result qemu_desktop_canvas_ioctl(uint64_t owner,unsigned request,size_t 
     return FS_OK;
 }
 
-void qemu_desktop_canvas_release(uint64_t owner)
+void fb_desktop_canvas_release(uint64_t owner)
 {
     if (canvas.owner==owner) { canvas.owner=0;canvas.staged=0; }
 }
 
-bool qemu_desktop_command(const char *line)
+bool fb_desktop_command(const char *line)
 {
     static const char command[]="desktop wallpaper ";
     if (starts(line,command)) {
         const char *path=line+sizeof(command)-1;
-        if (qemu_command_is(path,"off")) {
+        if (equal(path,"off")) {
             (void)kfree(wallpaper.pixels);wallpaper=(struct preview){0};damage(screen());
         } else {
             char resolved[RAMFS_PATH_MAX];bool folder;
@@ -729,18 +786,23 @@ bool qemu_desktop_command(const char *line)
         }
         return true;
     }
-    if (qemu_command_is(line,"desktop stats")) {
+    if (equal(line,"desktop stats")) {
         console_write("Desktop frames=");console_u64(desktop.frames);
         console_write(" pixels=");console_u64(desktop.painted_pixels);
         console_write(" refresh_hz=");console_u64(desktop.settings.refresh_hz);console_write("\n");return true;
     }
-    if (qemu_command_is(line,"desktop off")) {
-        qemu_desktop_stop();framebuffer_console_refresh();return true;
+    if (equal(line,"desktop off")) {
+        fb_desktop_stop();framebuffer_console_refresh();return true;
     }
-    bool preview=qemu_command_is(line,"desktop on");
-    if (!preview && !qemu_command_is(line,"desktop")) { return false; }
-    if (!qemu_desktop_start()) { console_write("Desktop requires QEMU ramfb and sufficient RAM.\n");return true; }
-    if (preview) { qemu_desktop_service();console_write("QEMU desktop active.\n");return true; }
+    bool preview=equal(line,"desktop on");
+    if (!preview && !equal(line,"desktop")) { return false; }
+    if (!fb_desktop_start()) { console_write("Desktop requires a mapped framebuffer of at least 320x240 and sufficient RAM.\n");return true; }
+    xhci_desktop_input();
+    if (preview) {
+        fb_desktop_service();
+        console_write(framebuffer_qemu_ramfb() ? "QEMU desktop active.\n" : "Framebuffer desktop active.\n");
+        return true;
+    }
     (void)process_shell_desktop();
-    qemu_desktop_stop();framebuffer_console_refresh();return true;
+    fb_desktop_stop();framebuffer_console_refresh();return true;
 }

@@ -6,6 +6,11 @@
 #include "platform_health.h"
 #include "process.h"
 #include "trust_time.h"
+#ifdef OUROS_PI5
+#include "exception.h"
+#include "resources.h"
+#include "rp1_probe.h"
+#endif
 
 static _Alignas(16) volatile uint32_t message[PI5_MESSAGE_WORDS];
 static struct pi5_mailbox mailbox={.message=message};
@@ -29,6 +34,17 @@ static void write_register(uintptr_t base, unsigned offset, uint32_t value)
 static void sync_io(void)
 {
     __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static const struct pi5_mailbox_io mailbox_io={read_register,write_register,timer_ticks,sync_io};
+
+static bool prepare_mailbox(void)
+{
+    uintptr_t address=(uintptr_t)message;
+    if (address>0x40000000-sizeof(message) || !mmu_dma_buffer(address,sizeof(message))) { return false; }
+    /* Raspberry Pi firmware's uncached VideoCore alias for low RAM. */
+    mailbox.bus_address=(uint32_t)address|0xc0000000;
+    return true;
 }
 
 static void show_source(const char *name, uintptr_t address)
@@ -64,22 +80,18 @@ static bool firmware_property(uintptr_t base,enum pi5_property property,enum rtc
                               uint32_t seconds,uint32_t *value)
 {
     if (!base) { console_write("Firmware query: unavailable (device-tree resource absent).\n"); return false; }
-    uintptr_t address=(uintptr_t)message;
-    if (address>0x40000000-sizeof(message) || !mmu_dma_buffer(address,sizeof(message))) {
+    if (!prepare_mailbox()) {
         console_write("Firmware query: DMA buffer unavailable.\n");
         return false;
     }
-    /* Raspberry Pi firmware's uncached VideoCore alias for low RAM. */
-    mailbox.bus_address=(uint32_t)address|0xc0000000;
-    static const struct pi5_mailbox_io io={read_register,write_register,timer_ticks,sync_io};
     uint64_t timeout=timer_frequency()/2;
     enum pi5_reply reply;
     switch (operation) {
-    case RTC_SET_CLOCK: reply=pi5_rtc_set_time(&mailbox,&io,base,timeout,seconds,value); break;
+    case RTC_SET_CLOCK: reply=pi5_rtc_set_time(&mailbox,&mailbox_io,base,timeout,seconds,value); break;
     case RTC_ARM: case RTC_ARM_REL:
-        reply=pi5_rtc_arm_alarm(&mailbox,&io,base,timeout,seconds,operation==RTC_ARM_REL,value); break;
-    case RTC_DISABLE: reply=pi5_rtc_disable_alarm(&mailbox,&io,base,timeout); break;
-    default: reply=pi5_property_read(&mailbox,&io,base,timeout,property,value); break;
+        reply=pi5_rtc_arm_alarm(&mailbox,&mailbox_io,base,timeout,seconds,operation==RTC_ARM_REL,value); break;
+    case RTC_DISABLE: reply=pi5_rtc_disable_alarm(&mailbox,&mailbox_io,base,timeout); break;
+    default: reply=pi5_property_read(&mailbox,&mailbox_io,base,timeout,property,value); break;
     }
     if (reply!=PI5_REPLY_OK) {
         static const char *const failure[]={
@@ -124,6 +136,119 @@ static void show_power(uint32_t flags)
         console_write(names[i]); console_write(flags&(1u<<(i+16)) ? "_seen=yes" : "_seen=no");
     }
     console_write("\n");
+}
+
+#ifdef OUROS_PI5
+enum { FAN_GPIO=45,FAN_GPIO_CTRL=0xd8000+(FAN_GPIO-34)*8+4,
+       PWM_GLOBAL=0,PWM_CONTROL=0x44,PWM_RANGE=0x48,PWM_DUTY=0x50 };
+static struct pi5_health health;
+static struct {
+    uint64_t temperature_at,power_at;
+    unsigned ticket,level;
+    uint32_t range,original_duty,last_duty,power_flags;
+    bool valid_temperature,thermal_warning,faulted;
+    int32_t temperature;
+} governor;
+
+static bool bridge_read(void *context,uint32_t offset,uint32_t *value)
+{ return exception_mmio_read32((uintptr_t)context+offset,value); }
+
+static bool fan_registers(uint32_t *range,uint32_t *duty)
+{
+    if (!health.fan_pwm || !mmu_enabled()) { return false; }
+    struct xhci_observer bridge={.context=(void *)(uintptr_t)RP1_PCIE_BASE,.span=0x10000,.read32=bridge_read};
+    uint32_t gpio,global,control;
+    return rp1_reachable(&bridge,FAN_GPIO_CTRL+3)==RP1_SNAPSHOT_OK &&
+        exception_mmio_read32(RP1_LIVE_BASE+FAN_GPIO_CTRL,&gpio) && !(gpio&0x3f01f) &&
+        exception_mmio_read32(health.fan_pwm+PWM_GLOBAL,&global) && (global&(1u<<3)) &&
+        exception_mmio_read32(health.fan_pwm+PWM_CONTROL,&control) && (control&0x7f)==9 &&
+        exception_mmio_read32(health.fan_pwm+PWM_RANGE,range) && *range && *range<=0x10000 &&
+        exception_mmio_read32(health.fan_pwm+PWM_DUTY,duty) && *duty<=*range;
+}
+
+static bool fan_write(uint32_t duty)
+{
+    uint32_t range,current,actual;
+    if (!fan_registers(&range,&current) || range!=governor.range || current!=governor.last_duty) { return false; }
+    if (current==duty) { return true; }
+    bool ok=exception_mmio_write32(health.fan_pwm+PWM_DUTY,duty);
+    sync_io();
+    if (!ok || !exception_mmio_read32(health.fan_pwm+PWM_DUTY,&actual) || actual!=duty) { return false; }
+    governor.last_duty=duty;
+    return true;
+}
+
+static void fan_command(const char *line)
+{
+    if (equal(line,"fanauto on") && !governor.ticket) {
+        const struct resource_range claims[]={
+            {RESOURCE_MMIO,0,health.fan_pwm,0x100},{RESOURCE_GPIO,RP1_GPIO_BASE,FAN_GPIO,1}
+        };
+        uint32_t range,duty;
+        if (!fan_registers(&range,&duty) || !(governor.ticket=resource_acquire("pi5-fan",claims,2))) {
+            console_write("Fan control requires an enabled fan node, a live firmware PWM channel and free claims.\n");return;
+        }
+        governor.range=range;governor.original_duty=governor.last_duty=duty;
+        governor.faulted=false;governor.level=0;governor.temperature_at=0;
+        platform_health_service(false);
+    } else if (equal(line,"fanauto off") && governor.ticket) {
+        if (!fan_write(governor.original_duty) || !resource_release(governor.ticket)) {
+            governor.faulted=true;console_write("Fan duty restoration unverified; claims retained.\n");return;
+        }
+        governor.ticket=0;governor.faulted=false;
+    }
+    console_write("Fan auto=");console_write(governor.faulted ? "fault" : governor.ticket ? "on" : "off");
+    if (governor.ticket && !governor.faulted) {
+        console_write(" duty_percent=");console_u64(pi5_fan_percent(governor.level));
+    }
+    console_write(health.fan_pwm ? " device-tree=enabled\n" : " device-tree=unavailable\n");
+}
+#endif
+
+void platform_health_init(const void *dtb)
+{
+#ifdef OUROS_PI5
+    health=pi5_health_discover(dtb,0x200000);
+#else
+    (void)dtb;
+#endif
+}
+
+void platform_health_service(bool power_poll)
+{
+#ifdef OUROS_PI5
+    if (!mmu_enabled()) { return; }
+    uint64_t now=timer_ticks(),hz=timer_frequency();
+    if (health.thermal && now>=governor.temperature_at) {
+        governor.temperature_at=now+hz;
+        uint32_t raw;
+        governor.valid_temperature=exception_mmio_read32(health.thermal,&raw) && pi5_temperature(raw,&governor.temperature) &&
+            governor.temperature>=-40000 && governor.temperature<=125000;
+        unsigned level=pi5_fan_level(governor.level,governor.valid_temperature,governor.temperature);
+        if (governor.valid_temperature && governor.temperature>=75000 && !governor.thermal_warning) {
+            governor.thermal_warning=true;
+            console_write("Thermal warning: SoC at or above 75 C.\n");
+        } else if (governor.valid_temperature && governor.temperature<70000) { governor.thermal_warning=false; }
+        if (governor.ticket && !governor.faulted &&
+            !fan_write((governor.range*pi5_fan_percent(level)+50)/100)) {
+            governor.faulted=true;
+            console_write("Fan PWM readback failed; automatic control suspended.\n");
+        }
+        governor.level=level;
+    }
+    /* Firmware mailbox requests can block. Sample power only at an idle console. */
+    if (power_poll && health.mailbox && now>=governor.power_at && !mailbox.blocked && prepare_mailbox()) {
+        governor.power_at=now+5*hz;
+        uint32_t flags;
+        if (pi5_property_read(&mailbox,&mailbox_io,health.mailbox,hz/10,PI5_THROTTLED,&flags)==PI5_REPLY_OK &&
+            (flags&15u)!=governor.power_flags) {
+            governor.power_flags=flags&15u;
+            show_power(flags);
+        }
+    }
+#else
+    (void)power_poll;
+#endif
 }
 
 static void show_rtc(const char *label,uint32_t value)
@@ -248,16 +373,21 @@ bool platform_health_command(const char *line, const void *dtb, bool pi5)
     bool inventory=equal(line,"platforminfo");
     bool thermal=equal(line,"therminfo");
     bool power=equal(line,"powerinfo");
+    bool fan=equal(line,"faninfo") || equal(line,"fanauto on") || equal(line,"fanauto off");
     bool rtc=equal(line,"rtcinfo"),sync=equal(line,"rtcsync");
     bool alarm=equal(line,"rtcalarm") || prefix(line,"rtcalarm ");
     bool set=equal(line,"rtcset") || prefix(line,"rtcset ");
-    if (!inventory && !thermal && !power && !rtc && !sync && !alarm && !set) { return false; }
+    if (!inventory && !thermal && !power && !fan && !rtc && !sync && !alarm && !set) { return false; }
     if (!pi5) { console_write("Platform health: requires Raspberry Pi 5.\n"); return true; }
+#ifdef OUROS_PI5
+    if (fan) { fan_command(line);return true; }
+#endif
 
     struct pi5_health resources=pi5_health_discover(dtb,0x200000);
     if (inventory) {
         show_source("Pi 5 AVS thermal register: ",resources.thermal);
         show_source("Pi 5 firmware mailbox: ",resources.mailbox);
+        show_source("Pi 5 fan PWM: ",resources.fan_pwm);
         console_write(resources.rtc ? "Pi 5 RTC: described by device tree.\n" : "Pi 5 RTC: unavailable.\n");
     } else if (thermal) {
         show_temperature(resources.thermal);

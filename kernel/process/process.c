@@ -1,6 +1,8 @@
+#include "fb_desktop.h"
 /* The boot CPU owns process and driver state. Optional SMP batches run
  * lower-EL slices on workers and broker their exceptions on the boot CPU. */
 #include "process.h"
+#include "platform_health.h"
 #include "flight.h"
 #include "packet_capture.h"
 #ifndef OUROS_PI5
@@ -57,9 +59,9 @@
 #include "rcu.h"
 #include "task.h"
 #include "net_wire.h"
+#include "desktop_clipboard.h"
 #ifndef OUROS_PI5
 #include "qemu_peripherals.h"
-#include "desktop_clipboard.h"
 #endif
 #ifndef OUROS_PI5
 #include "virtio_net.h"
@@ -558,9 +560,9 @@ static void close_process_files(uint64_t owner)
     ourhv_close_owner(numbered_owner(owner));
     tunnel_release(owner);
     tunnel_release(numbered_owner(owner));
-    qemu_desktop_canvas_release(owner);
-    qemu_desktop_canvas_release(numbered_owner(owner));
 #endif
+    fb_desktop_canvas_release(owner);
+    fb_desktop_canvas_release(numbered_owner(owner));
     (void)kfile_close_owner(owner);
     (void)kfile_close_owner(numbered_owner(owner));
 }
@@ -4068,6 +4070,15 @@ static void idle_wait(uint64_t flags)
             if (p->file_hash && !p->suspended_at) { return; }
         }
     }
+    /* A synchronous USB checkpoint can outlast a child's shell budget.
+     * Commit automatically between commands, when only root shells remain. */
+    if (interactive && !budget_seconds) {
+        bool shell_idle=true;
+        for (const struct process *p=tasks;p;p=p->next) {
+            if (live(p) && (p->parent!=SERVICE_SLOT_BASE || p->deadline)) { shell_idle=false;break; }
+        }
+        if (shell_idle) { audit_service();platform_health_service(true); }
+    }
     ++idles;
     irq_idle_wait(flags,next_process_deadline(),interactive || network_worker_active() || balloon_poll_needed());
 }
@@ -5607,6 +5618,7 @@ static int64_t keyctl_call(struct process *p,const struct exception_frame *f)
         struct uos_key_spec spec;
         if (!user_range(p,id,sizeof(spec),false)) { return UOS_EFAULT; }
         user_copy(p,id,&spec,sizeof(spec),false);
+        if (op==UOS_KEY_GENERATE && entropy_dtb) { (void)platform_rng_prepare(entropy_dtb); }
         int64_t result=keyring_add(who,&spec,op==UOS_KEY_GENERATE);
         crypto_wipe(&spec,sizeof(spec));return result;
     }
@@ -5629,6 +5641,7 @@ static int64_t keyctl_call(struct process *p,const struct exception_frame *f)
         unsigned char hash[32];
         if (!user_range(p,input,sizeof(hash),false) || !user_range(p,output,sizeof(reply),true)) { return UOS_EFAULT; }
         user_copy(p,input,hash,sizeof(hash),false);
+        if (entropy_dtb) { (void)platform_rng_prepare(entropy_dtb); }
         result=keyring_sign(who,id,hash,reply);
         if (result>0) { user_copy(p,output,reply,(size_t)result,true); }
     } else if (op==UOS_KEY_MAC) {
@@ -6643,10 +6656,8 @@ static int64_t replace_image(struct process *p,uint64_t address,uint64_t path_ad
     staged->stdin_handle=p->stdin_handle;staged->stdout_handle=p->stdout_handle;
     (void)kfile_close_on_exec(p->owner);
     fuse_cancel(numbered_owner(p->owner));
-#ifndef OUROS_PI5
-    qemu_desktop_canvas_release(p->owner);
-    qemu_desktop_canvas_release(numbered_owner(p->owner));
-#endif
+    fb_desktop_canvas_release(p->owner);
+    fb_desktop_canvas_release(numbered_owner(p->owner));
     user_timers_close_owner(p->owner);
     keyring_drop(p->owner);
     fp_forget(p);
@@ -7823,7 +7834,7 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
     uint64_t steals=0,migrations=0,worker_only=0,lane_dispatches[RUN_QUEUE_CPUS]={0};
     while (foreground_live()) {
         balloon_service();
-        audit_service();
+        platform_health_service(false);
         network_worker_service();
         refresh();
         if (!foreground_live()) { break; }
@@ -8080,7 +8091,7 @@ static int run(const char *const *paths,unsigned count,unsigned repeat,const str
         if (workers) { fp_release();run_remote(worker_mask,workers,flags); }
         else for (;;) {
             balloon_service();
-            audit_service();
+            platform_health_service(false);
             network_worker_service();
             refresh();
             if (!foreground_live()) { break; }
@@ -8119,9 +8130,7 @@ static int run(const char *const *paths,unsigned count,unsigned repeat,const str
     for (unsigned i=0;i<VT_COUNT;++i) {
         if (desktop_masters[i]) { local_socket_close(desktop_masters[i]);desktop_masters[i]=0; }
     }
-#ifndef OUROS_PI5
     if (desktop_session) { (void)desktop_clip_set(NULL,0); }
-#endif
     struct page_stats after=pages_stats();struct heap_stats final=heap_get_stats();
     /* Charge heap, service, network and storage pages to their own lifetimes. All
      * foreground process pages and private descriptors must be released. */
@@ -8176,9 +8185,7 @@ int process_shell_desktop(void)
     const char *paths[VT_COUNT]={"/boot/SHELL.ELF","/boot/SHELL.ELF","/boot/SHELL.ELF","/boot/SHELL.ELF"};
     struct app_args args;
     if (!app_args_parse("/boot/SHELL.ELF --stream",&args)) { return 2; }
-#ifndef OUROS_PI5
     (void)desktop_clip_set(NULL,0);
-#endif
     desktop_session=true;
     int result=run(paths,VT_COUNT,1,&args,true,0,false);
     desktop_session=false;return result;

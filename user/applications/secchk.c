@@ -67,35 +67,44 @@ static bool attest(void)
     return elf && dtb && config && crypto_equal(digest,quote.tip,32);
 }
 
-static bool keyring(void)
+static bool check_keys(const struct uos_key_spec *process,const struct uos_key_spec *user,
+                       int64_t private,int64_t shared)
 {
-    const struct uos_key_spec process={.name="private",.type=UOS_KEY_HMAC,.scope=UOS_KEY_PROCESS,
-        .secret={0x4b,0x65,0x79}};
-    const struct uos_key_spec user={.name="shared",.type=UOS_KEY_P256,.scope=UOS_KEY_UID};
-    int64_t private=uos_call2(UOS_SYS_KEYCTL,UOS_KEY_IMPORT,(uintptr_t)&process);
-    int64_t shared=uos_call2(UOS_SYS_KEYCTL,UOS_KEY_GENERATE,(uintptr_t)&user);
-    if (private<=0 || shared<=0 || uos_key_find(process.name)!=private || uos_key_find(user.name)!=shared ||
-        uos_call2(UOS_SYS_KEYCTL,UOS_KEY_IMPORT,(uintptr_t)&process)!=UOS_EEXIST) { return false; }
+    if (uos_key_find(process->name)!=private || uos_key_find(user->name)!=shared ||
+        uos_call2(UOS_SYS_KEYCTL,UOS_KEY_IMPORT,(uintptr_t)process)!=UOS_EEXIST) { return false; }
     unsigned char proof[72],public[64],r[32],s[32],expected[32],digest[32]={42};
     struct crypto_span span={"fixture",7};
     if (uos_call(UOS_SYS_KEYCTL,UOS_KEY_MAC,(uint64_t)private,(uintptr_t)span.data,(uintptr_t)proof,span.length,0) ||
-        !hmac_sha256(process.secret,32,&span,1,expected) || !crypto_equal(proof,expected,32) ||
+        !hmac_sha256(process->secret,32,&span,1,expected) || !crypto_equal(proof,expected,32) ||
         uos_key_public((uint64_t)shared,public)) { return false; }
     int64_t bytes=uos_key_sign((uint64_t)shared,digest,proof);
     if (bytes<0 || !ecdsa_p256_decode_der(proof,(size_t)bytes,r,s) || !ecdsa_p256_verify(public,digest,r,s)) { return false; }
     int64_t child=uos_fork();
     if (child<0) { return false; }
     if (!child) {
-        bool ok=uos_key_find(process.name)==UOS_ENOENT && uos_key_find(user.name)==shared &&
-            !uos_policy_restrict(0) && uos_key_find(user.name)==UOS_ENOENT &&
+        bool ok=uos_key_find(process->name)==UOS_ENOENT && uos_key_find(user->name)==shared &&
+            !uos_policy_restrict(0) && uos_key_find(user->name)==UOS_ENOENT &&
             uos_key_public((uint64_t)shared,public)==UOS_ENOENT;
         (void)uos_call2(UOS_SYS_EXIT,ok?0:10,0);
         return false;
     }
-    bool ok=!uos_wait((uint64_t)child);
-    return !uos_call2(UOS_SYS_KEYCTL,UOS_KEY_REVOKE,(uint64_t)shared) &&
-           !uos_call2(UOS_SYS_KEYCTL,UOS_KEY_REVOKE,(uint64_t)private) &&
-           uos_key_find(user.name)==UOS_ENOENT && ok;
+    return !uos_wait((uint64_t)child);
+}
+
+static bool keyring(void)
+{
+    const struct uos_key_spec process={.name="private",.type=UOS_KEY_HMAC,.scope=UOS_KEY_PROCESS,
+        .secret={0x4b,0x65,0x79}};
+    struct uos_key_spec user={.type=UOS_KEY_P256,.scope=UOS_KEY_UID};
+    snprintf(user.name,sizeof(user.name),"secchk-%llx",(unsigned long long)uos_getpid());
+    int64_t private=uos_call2(UOS_SYS_KEYCTL,UOS_KEY_IMPORT,(uintptr_t)&process);
+    if (private<=0) { printf("Key import failed (%lld).\n",(long long)private);return false; }
+    int64_t shared=uos_call2(UOS_SYS_KEYCTL,UOS_KEY_GENERATE,(uintptr_t)&user);
+    if (shared<=0) { printf("Key generation failed (%lld).\n",(long long)shared); }
+    bool ok=shared>0 && check_keys(&process,&user,private,shared);
+    if (shared>0 && uos_call2(UOS_SYS_KEYCTL,UOS_KEY_REVOKE,(uint64_t)shared)) { ok=false; }
+    if (uos_call2(UOS_SYS_KEYCTL,UOS_KEY_REVOKE,(uint64_t)private)) { ok=false; }
+    return ok && uos_key_find(user.name)==UOS_ENOENT;
 }
 
 static bool denials(void)

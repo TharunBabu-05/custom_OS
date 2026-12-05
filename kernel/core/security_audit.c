@@ -7,7 +7,7 @@
 #include "vfs.h"
 #include <string.h>
 
-enum { QUEUE=64,BATCH=16 };
+enum { QUEUE=64,BATCH=QUEUE+1,SCAN_BATCH=16 };
 static const char path[]="/data/.audit";
 static struct smp_lock lock;
 static struct uos_audit_record events[QUEUE];
@@ -67,12 +67,21 @@ static unsigned scan(unsigned char digest[32],uint64_t *count)
         (metadata.mode&0170000)!=0100000 || metadata.bytes>UINT32_MAX)) { return UOS_AUDIT_INVALID; }
     *count=result==FS_OK?metadata.bytes/sizeof(struct uos_audit_record):0;
     memset(digest,0,32);
-    for (uint64_t i=1;i<=*count;++i) {
-        struct uos_audit_record record;
-        if (!read_record(i,&record) || record.sequence!=i || !record.count ||
-            record.kind<UOS_AUDIT_LOGIN || record.kind>UOS_AUDIT_BOOT) { return UOS_AUDIT_INVALID; }
-        chain(digest,&record,digest);
-        if (!crypto_equal(digest,record.chain,32)) { return UOS_AUDIT_INVALID; }
+    struct uos_audit_record batch[SCAN_BATCH];
+    for (uint64_t first=0;first<*count;) {
+        size_t n=*count-first<SCAN_BATCH ? (size_t)(*count-first) : SCAN_BATCH;
+        size_t got,bytes=n*sizeof(*batch);
+        if (vfs_read_audit((uint32_t)(first*sizeof(*batch)),batch,bytes,&got)!=FS_OK || got!=bytes) {
+            return UOS_AUDIT_MEDIA_ERROR;
+        }
+        for (size_t i=0;i<n;++i) {
+            const struct uos_audit_record *record=&batch[i];
+            if (record->sequence!=first+i+1 || !record->count ||
+                record->kind<UOS_AUDIT_LOGIN || record->kind>UOS_AUDIT_BOOT) { return UOS_AUDIT_INVALID; }
+            chain(digest,record,digest);
+            if (!crypto_equal(digest,record->chain,32)) { return UOS_AUDIT_INVALID; }
+        }
+        first+=n;
     }
     return UOS_AUDIT_ACTIVE;
 }
@@ -84,18 +93,16 @@ static bool commit(void)
     if (!vfs_audit_writable()) { return false; }
     if (state==UOS_AUDIT_WAITING) { state=scan(tip,&records); }
     if (state!=UOS_AUDIT_ACTIVE) { return false; }
-    struct uos_audit_record batch[BATCH];
+    static struct uos_audit_record batch[BATCH];
     uint64_t new_lost[SMP_LOCK_SLOTS],dropped=0;
     uint64_t flags=irq_save(),now=timer_ticks();
     if (!smp_lock_acquire(&lock,SMP_LOCK_BOOT,now,timer_frequency()/1000+1)) {
         irq_restore(flags);return false;
     }
-    unsigned from_queue=used>BATCH?BATCH:used,n=from_queue;
-    if (n<BATCH) {
-        for (unsigned i=0;i<SMP_LOCK_SLOTS;++i) {
-            new_lost[i]=__atomic_load_n(&lost[i],__ATOMIC_RELAXED);
-            dropped+=new_lost[i]-lost_seen[i];
-        }
+    unsigned from_queue=used,n=from_queue;
+    for (unsigned i=0;i<SMP_LOCK_SLOTS;++i) {
+        new_lost[i]=__atomic_load_n(&lost[i],__ATOMIC_RELAXED);
+        dropped+=new_lost[i]-lost_seen[i];
     }
     if (dropped) {
         batch[n++]=(struct uos_audit_record){.ticks=now,.kind=UOS_AUDIT_LOST,.count=dropped};

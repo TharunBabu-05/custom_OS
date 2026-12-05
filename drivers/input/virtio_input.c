@@ -1,3 +1,4 @@
+#include "fb_desktop.h"
 /* Modern virtio-mmio input event queues, consumed by the terminal reader. */
 #include "qemu_peripherals.h"
 #include "console.h"
@@ -115,10 +116,10 @@ static int key(struct input *d,struct event event)
     if (!event.value) { return CONSOLE_NO_INPUT; }
     if (code==58 && event.value==1) { d->caps=!d->caps;return CONSOLE_NO_INPUT; }
     if (code>=59 && code<=62 && (d->modifiers&48)) { return CONSOLE_KEY_VT1+(int)(code-59); }
-    if (code==15 && (d->modifiers&48) && qemu_desktop_active()) {
-        return event.value==1 ? qemu_desktop_cycle((d->modifiers&3)!=0) : CONSOLE_NO_INPUT;
+    if (code==15 && (d->modifiers&48) && fb_desktop_active()) {
+        return event.value==1 ? fb_desktop_cycle((d->modifiers&3)!=0) : CONSOLE_NO_INPUT;
     }
-    if (qemu_desktop_active() && (d->modifiers&12) && (d->modifiers&3)) {
+    if (fb_desktop_active() && (d->modifiers&12) && (d->modifiers&3)) {
         if (code==46) { return DESKTOP_COPY; }
         if (code==47) { return DESKTOP_PASTE; }
     }
@@ -153,7 +154,7 @@ static int handle(struct input *d,struct event e)
         if (e.code) { d->y=e.value; } else { d->x=e.value; }
         d->changed=true;
     } else if (!e.type && !e.code && d->changed) {
-        qemu_desktop_pointer(d->x,d->y,d->absolute,d->button);
+        fb_desktop_pointer(d->x,d->y,d->absolute,d->button);
         if (!d->absolute) { d->x=d->y=0; }
         d->changed=false;
     }

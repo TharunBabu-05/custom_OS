@@ -51,7 +51,8 @@ bool usb_parse_configuration(const unsigned char *p,size_t n,struct usb_device_i
     *out=parsed; return true;
 }
 
-bool usb_find_boot_keyboard(const unsigned char *p,size_t n,struct usb_boot_keyboard *out)
+static bool find_boot_hid(const unsigned char *p,size_t n,unsigned protocol,unsigned minimum,
+                          struct usb_boot_keyboard *out)
 {
     struct usb_device_info validated={0};
     if (!out || !usb_parse_configuration(p,n,&validated)) { return false; }
@@ -60,15 +61,29 @@ bool usb_find_boot_keyboard(const unsigned char *p,size_t n,struct usb_boot_keyb
     for (size_t i=9;i<n;i+=p[i]) {
         const unsigned char *d=p+i;
         if (d[1]==4) {
-            boot=!d[3] && d[5]==3 && d[6]==1 && d[7]==1;
+            boot=!d[3] && d[5]==3 && d[6]==1 && d[7]==protocol;
             interface=d[2];
         } else if (boot && d[1]==5 && (d[2]&0x80) && (d[3]&3)==3 && d[6]) {
             uint16_t packet=le16(d+4);
-            if (packet>=8 && packet<=64) {
+            if (packet>=minimum && packet<=64) {
                 *out=(struct usb_boot_keyboard){interface,d[2],d[6],packet};
                 return true;
             }
         }
     }
     return false;
+}
+
+bool usb_find_boot_keyboard(const unsigned char *p,size_t n,struct usb_boot_keyboard *out)
+{ return find_boot_hid(p,n,1,8,out); }
+
+bool usb_find_boot_mouse(const unsigned char *p,size_t n,struct usb_boot_keyboard *out)
+{ return find_boot_hid(p,n,2,3,out); }
+
+bool usb_decode_boot_mouse(const unsigned char *report,size_t bytes,struct usb_pointer_event *out)
+{
+    if (!report || bytes<3 || !out) { return false; }
+    *out=(struct usb_pointer_event){.dx=report[1]<128 ? report[1] : (int)report[1]-256,
+        .dy=report[2]<128 ? report[2] : (int)report[2]-256,.buttons=report[0]&7};
+    return true;
 }

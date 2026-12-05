@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const [, , input, output, profile] = process.argv;
-assert(['valid', 'bad-stride'].includes(profile));
+assert(['valid', 'bad-stride', 'desktop'].includes(profile));
 const data = readFileSync(input);
 assert.equal(data.readUInt32BE(0), 0xd00dfeed);
 const structureOffset = data.readUInt32BE(8);
@@ -48,7 +48,7 @@ const prop = (name, bytes) => {
 const node = (name, ...body) => Buffer.concat([words(1), padded(string(name)), ...body, words(2)]);
 const base = 0x46000000;
 const width = 320;
-const height = 192;
+const height = profile === 'desktop' ? 256 : 192;
 const stride = 1288;
 const inserted = Buffer.concat([
     node('framebuffer@45000000',
@@ -58,7 +58,7 @@ const inserted = Buffer.concat([
         prop('reg', words(0, base, 0, stride * height)),
         prop('width', words(width)), prop('height', words(height)),
         prop('stride', words(profile === 'bad-stride' ? stride - 16 : stride)),
-        prop('format', string('x8r8g8b8')))
+        prop('format', string(profile === 'desktop' ? 'x8b8g8r8' : 'x8r8g8b8')))
 ]);
 const prefix = Buffer.from(data.subarray(0, structureOffset));
 const body = Buffer.concat([structure.subarray(0, chosenEnd), inserted, structure.subarray(chosenEnd)]);

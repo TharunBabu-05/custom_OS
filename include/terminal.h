@@ -4,7 +4,7 @@
 enum { TERMINAL_BYTES=128 };
 enum terminal_action { TERM_NONE,TERM_ECHO,TERM_ERASE,TERM_CLEAR,TERM_LINE,TERM_REJECT,TERM_CANCEL,TERM_EOF,TERM_RX_REJECT,
     TERM_REDRAW,TERM_UP,TERM_DOWN,TERM_COMPLETE };
-struct terminal_keys { unsigned char escape,parameter; };
+struct terminal_keys { unsigned char escape,parameter; unsigned mouse[3]; };
 struct terminal_line {
     char bytes[TERMINAL_BYTES];
     unsigned length,capacity,cursor;

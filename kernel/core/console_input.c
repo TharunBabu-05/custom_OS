@@ -1,3 +1,4 @@
+#include "fb_desktop.h"
 #include "console.h"
 #include "crypto.h"
 #include "xhci_test.h"
@@ -7,8 +8,8 @@
 static bool previous_cr,damaged_line;
 int console_getc(void)
 {
+    fb_desktop_service();
 #if defined(OUROS_QEMU_INPUT)
-    qemu_desktop_service();
     qemu_audio_service();
 #endif
     int c=uart_getc();
@@ -21,11 +22,15 @@ int console_getc(void)
         if (damaged_line) { return c; }
 #if defined(OUROS_QEMU_INPUT)
         int key=qemu_input_getc();
-        if (key!=CONSOLE_NO_INPUT && !qemu_desktop_key(key)) { return key; }
-        int focus=qemu_desktop_focus_key();
-        if (focus!=CONSOLE_NO_INPUT) { return focus; }
+        if (key!=CONSOLE_NO_INPUT && !fb_desktop_key(key)) { return key; }
 #endif
-        return xhci_keyboard_getc();
+        int focus=fb_desktop_focus_key();
+        if (focus!=CONSOLE_NO_INPUT) { return focus; }
+        int usb=xhci_keyboard_getc();
+        struct usb_pointer_event pointer;
+        while (xhci_pointer_get(&pointer)) { fb_desktop_pointer(pointer.dx,pointer.dy,false,pointer.buttons); }
+        if (usb!=CONSOLE_NO_INPUT && !fb_desktop_key(usb)) { return usb; }
+        return fb_desktop_focus_key();
     }
     if (c=='\n' && previous_cr) { previous_cr=false;return CONSOLE_NO_INPUT; }
     previous_cr=c=='\r';

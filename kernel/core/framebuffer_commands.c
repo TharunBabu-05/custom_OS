@@ -1,9 +1,7 @@
 #include "framebuffer.h"
 #include "console.h"
 #include "mmu.h"
-#ifndef OUROS_PI5
-#include "qemu_peripherals.h"
-#endif
+#include "fb_desktop.h"
 
 static struct fb_mode mode;
 static struct fb_terminal terminals[4];
@@ -36,33 +34,25 @@ bool framebuffer_qemu_ramfb(void) { return ramfb; }
 
 void framebuffer_console_putc(char c)
 {
-#ifndef OUROS_PI5
-    if (qemu_desktop_active()) { qemu_desktop_output(4,c);return; }
-#endif
+    if (fb_desktop_active()) { fb_desktop_output(4,c);return; }
     if (mirrored) { fb_terminal_putc(&terminal,c); }
 }
 
 void framebuffer_console_vt_putc(unsigned vt,char c)
 {
-#ifndef OUROS_PI5
-    if (qemu_desktop_active()) { qemu_desktop_output(vt,c);return; }
-#endif
+    if (fb_desktop_active()) { fb_desktop_output(vt,c);return; }
     if (mirrored && vt<4 && terminals[vt].cells) { fb_terminal_putc(&terminals[vt],c); }
 }
 
 void framebuffer_console_vt_clear(unsigned vt)
 {
-#ifndef OUROS_PI5
-    if (qemu_desktop_active()) { qemu_desktop_clear(vt);return; }
-#endif
+    if (fb_desktop_active()) { fb_desktop_clear(vt);return; }
     if (mirrored && vt<4 && terminals[vt].cells) { fb_terminal_clear(&terminals[vt]); }
 }
 
 void framebuffer_console_clear(void)
 {
-#ifndef OUROS_PI5
-    if (qemu_desktop_active()) { qemu_desktop_clear(4);return; }
-#endif
+    if (fb_desktop_active()) { fb_desktop_clear(4);return; }
     if (mirrored) { fb_terminal_clear(&terminal); }
 }
 
@@ -71,9 +61,7 @@ void framebuffer_console_refresh(void)
 
 bool framebuffer_console_size(unsigned *columns,unsigned *rows)
 {
-#ifndef OUROS_PI5
-    if (qemu_desktop_active()) { return qemu_desktop_size(columns,rows); }
-#endif
+    if (fb_desktop_active()) { return fb_desktop_size(columns,rows); }
     if (!mirrored) { return false; }
     *columns=terminal.columns;
     *rows=terminal.rows;
@@ -134,9 +122,7 @@ static bool release_shadow(struct fb_terminal *target)
 
 void framebuffer_console_vts_select(unsigned vt)
 {
-#ifndef OUROS_PI5
-    if (qemu_desktop_active()) { qemu_desktop_focus(vt);return; }
-#endif
+    if (fb_desktop_active()) { fb_desktop_focus(vt);return; }
     if (!mirrored || vt>=4 || vt==focused || !terminals[vt].cells) { return; }
     terminal.pixels=NULL;
     focused=vt;terminal.pixels=(void *)(uintptr_t)mode.base;
@@ -145,18 +131,14 @@ void framebuffer_console_vts_select(unsigned vt)
 
 void framebuffer_console_vts_stop(void)
 {
-#ifndef OUROS_PI5
-    if (qemu_desktop_active()) { return; }
-#endif
+    if (fb_desktop_active()) { return; }
     framebuffer_console_vts_select(0);
     for (unsigned i=1;i<4;++i) { (void)release_shadow(&terminals[i]); }
 }
 
 bool framebuffer_console_vts_start(void)
 {
-#ifndef OUROS_PI5
-    if (qemu_desktop_active()) { return true; }
-#endif
+    if (fb_desktop_active()) { return true; }
     if (!mirrored) { return true; }
     for (unsigned i=1;i<4;++i) {
         if (!attach_shadow(&terminals[i],false)) { framebuffer_console_vts_stop();return false; }

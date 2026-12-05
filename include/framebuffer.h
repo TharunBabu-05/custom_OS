@@ -3,6 +3,14 @@
 #include "memory.h"
 
 enum fb_format { FB_RGB565,FB_XRGB8888,FB_ARGB8888,FB_XBGR8888,FB_ABGR8888 };
+static inline uint32_t fb_pixel_color(enum fb_format format,uint32_t rgb)
+{
+    if (format==FB_RGB565) { return ((rgb>>8)&0xf800)|((rgb>>5)&0x07e0)|((rgb>>3)&0x001f); }
+    if (format==FB_XBGR8888 || format==FB_ABGR8888) {
+        rgb=((rgb&0xff)<<16)|(rgb&0xff00)|((rgb>>16)&0xff);
+    }
+    return 0xff000000|rgb;
+}
 enum fb_result { FB_ABSENT,FB_HANDOFF,FB_GEOMETRY,FB_MEMORY,FB_READY };
 struct fb_mode {
     uint64_t base,size;
@@ -23,7 +31,7 @@ struct fb_terminal {
     bool wrap;
     enum { FB_TEXT,FB_ESC,FB_CSI } escape;
     unsigned arguments[8],argument;
-    bool ignore_csi;
+    bool ignore_csi,private_csi,mouse_click,mouse_sgr;
     void (*damage)(void *,unsigned,unsigned,unsigned,unsigned);
     void *damage_context;
 };

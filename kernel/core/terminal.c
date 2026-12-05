@@ -1,4 +1,5 @@
 #include "terminal.h"
+#include "user_abi.h"
 #include "console.h"
 bool terminal_begin(struct terminal_line *l,unsigned capacity)
 {
@@ -16,10 +17,31 @@ int terminal_key(struct terminal_keys *keys,int ch)
 {
     if (ch>=CONSOLE_KEY_UP && ch<=CONSOLE_KEY_VT4) { keys->escape=0;return ch; }
     if (ch==27) { keys->escape=1;keys->parameter=0;return CONSOLE_NO_INPUT; }
+    if (keys->escape==4) {
+        if (ch>='0' && ch<='9') {
+            unsigned *value=&keys->mouse[keys->parameter];
+            *value=*value<=UOS_POINTER_COORD_MASK ? *value*10+(unsigned)(ch-'0') : 1024;
+            return CONSOLE_NO_INPUT;
+        }
+        if (ch==';' && keys->parameter<2) { ++keys->parameter;return CONSOLE_NO_INPUT; }
+        keys->escape=0;
+        if ((ch=='M' || ch=='m') && keys->parameter==2 && keys->mouse[0]<=2 &&
+            keys->mouse[1] && keys->mouse[1]<=UOS_POINTER_COORD_MASK &&
+            keys->mouse[2] && keys->mouse[2]<=UOS_POINTER_COORD_MASK) {
+            return (int)(UOS_KEY_POINTER|(ch=='m' ? UOS_POINTER_RELEASE : 0)|
+                         keys->mouse[0]<<UOS_POINTER_BUTTON_SHIFT|keys->mouse[2]<<UOS_POINTER_ROW_SHIFT|keys->mouse[1]);
+        }
+        return CONSOLE_NO_INPUT;
+    }
     if (keys->escape==1) {
         keys->escape=0;
         if (ch=='[' || ch=='O') { keys->escape=2;return CONSOLE_NO_INPUT; }
     } else if (keys->escape) {
+        if (keys->escape==2 && ch=='<') {
+            keys->escape=4;keys->parameter=0;
+            for (unsigned i=0;i<3;++i) { keys->mouse[i]=0; }
+            return CONSOLE_NO_INPUT;
+        }
         if (ch>=' ' && ch<'@') {
             keys->parameter=keys->escape==2 ? (unsigned char)ch : 255;
             keys->escape=3;
@@ -66,7 +88,7 @@ enum terminal_action terminal_feed(struct terminal_line *l,int ch)
     }
     if (l->overflow) { return TERM_NONE; }
     int key=terminal_key(&l->keys,ch);
-    if (key==CONSOLE_NO_INPUT) { return TERM_NONE; }
+    if (key==CONSOLE_NO_INPUT || key>=UOS_KEY_POINTER) { return TERM_NONE; }
     if (key>=CONSOLE_KEY_UP && key<=CONSOLE_KEY_DELETE) { return cursor_key(l,key); }
     if (ch==1 || ch==5) { return cursor_key(l,ch==1 ? CONSOLE_KEY_HOME : CONSOLE_KEY_END); }
     if (ch==11) {

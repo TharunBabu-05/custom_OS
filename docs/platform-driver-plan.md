@@ -57,7 +57,19 @@ It checks the channel and address of each reply before using message
 contents. A missing or unexpected completion after submission disables
 further mailbox queries for the boot so a late reply cannot match a new
 request. The thermal sample remains available through its own register.
-The PMIC, fan, charging and RTC alarm controls are Phase 20 work.
+The PMIC and charging controls remain outside the health driver. `therminfo`
+reads the AVS sensor and `powerinfo` reports current and historical firmware
+throttle flags. The monitor prints changes to active under-voltage, frequency
+cap, throttling, and soft-limit flags at idle.
+
+On a Pi 5 with an enabled cooling-fan device-tree node and a live firmware
+PWM channel, `fanauto on` takes an explicit resource claim for duty updates.
+`faninfo` reports the claim and requested duty. The policy samples once a
+second and uses 50, 60, 67.5, and 75 °C trip points, with 5 °C falling
+hysteresis. An invalid temperature sample requests full duty. `fanauto off`
+restores the saved duty and verifies the readback before releasing its claims.
+The driver uses the firmware's clock, pin routing, and PWM period.
+[Raspberry Pi fan curve](https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/computers/raspberry-pi/frequency-management.adoc) · [RP1 PWM registers](https://pip-assets.raspberrypi.com/categories/892-raspberry-pi-5/documents/RP-008370-DS-1-rp1-peripherals.pdf#page=39)
 [Pi 5 device tree](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/arch/arm64/boot/dts/broadcom/bcm2712.dtsi)
 · [Mailbox property protocol](https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface)
 · [Bare-metal mailbox buffer addressing](https://github.com/rsta2/circle/blob/master/lib/bcmpropertytags.cpp)

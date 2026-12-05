@@ -7,22 +7,11 @@ enum { GLYPH_WIDTH=8, GLYPH_HEIGHT=16, DEFAULT_FG=15, DEFAULT_BG=0 };
 static unsigned pixel_bytes(const struct fb_terminal *terminal)
 { return terminal->mode.format==FB_RGB565 ? 2 : 4; }
 
-static uint32_t pixel_color(const struct fb_terminal *terminal,uint32_t rgb)
-{
-    if (terminal->mode.format==FB_RGB565) {
-        return ((rgb>>8)&0xf800)|((rgb>>5)&0x07e0)|((rgb>>3)&0x001f);
-    }
-    if (terminal->mode.format==FB_XBGR8888 || terminal->mode.format==FB_ABGR8888) {
-        rgb=((rgb&0xff)<<16)|(rgb&0xff00)|((rgb>>16)&0xff);
-    }
-    return 0xff000000|rgb;
-}
-
 static void fill(struct fb_terminal *terminal,unsigned first_x,unsigned first_y,unsigned width,unsigned height,uint32_t rgb)
 {
     if (!terminal->pixels) { return; }
     unsigned bytes=pixel_bytes(terminal);
-    uint32_t color=pixel_color(terminal,rgb);
+    uint32_t color=fb_pixel_color(terminal->mode.format,rgb);
     for (unsigned y=0;y<height;++y) {
         volatile unsigned char *row=terminal->pixels+(size_t)(first_y+y)*terminal->mode.stride+first_x*bytes;
         if (bytes==2) {
@@ -147,7 +136,7 @@ static void draw_cell(struct fb_terminal *terminal,unsigned x,unsigned y,fb_cell
         volatile unsigned char *row=terminal->pixels+((size_t)y*height+py)*terminal->mode.stride+x*width*bytes;
         for (unsigned px=0;px<width;++px) {
             unsigned cover=glyph_coverage(cp,px,py,width,height);
-            uint32_t color=pixel_color(terminal,blend(fg,bg,cover));
+            uint32_t color=fb_pixel_color(terminal->mode.format,blend(fg,bg,cover));
             if (bytes==2) { ((volatile uint16_t *)row)[px]=(uint16_t)color; }
             else { ((volatile uint32_t *)row)[px]=color; }
         }
@@ -245,6 +234,15 @@ static void style(struct fb_terminal *terminal,unsigned code)
 static void csi(struct fb_terminal *terminal,char final)
 {
     unsigned a=terminal->arguments[0],step=a ? a : 1;
+    if (terminal->private_csi) {
+        if (final=='h' || final=='l') {
+            for (unsigned i=0;i<=terminal->argument;++i) {
+                if (terminal->arguments[i]==1000) { terminal->mouse_click=final=='h'; }
+                if (terminal->arguments[i]==1006) { terminal->mouse_sgr=final=='h'; }
+            }
+        }
+        return;
+    }
     if (final=='m') {
         for (unsigned i=0;i<=terminal->argument;++i) {
             unsigned code=terminal->arguments[i];
@@ -293,7 +291,7 @@ static void ascii(struct fb_terminal *terminal,unsigned char ch)
     if (terminal->escape==FB_ESC) {
         terminal->escape=ch=='[' ? FB_CSI : FB_TEXT;
         terminal->argument=0;
-        terminal->ignore_csi=false;
+        terminal->ignore_csi=terminal->private_csi=false;
         for (unsigned i=0;i<sizeof(terminal->arguments)/sizeof(terminal->arguments[0]);++i) { terminal->arguments[i]=0; }
         return;
     }
@@ -307,6 +305,8 @@ static void ascii(struct fb_terminal *terminal,unsigned char ch)
         } else if (ch==';') {
             if (terminal->argument+1<sizeof(terminal->arguments)/sizeof(terminal->arguments[0])) { ++terminal->argument; }
             else { terminal->ignore_csi=true; }
+        } else if (ch=='?' && !terminal->argument && !terminal->arguments[0] && !terminal->private_csi) {
+            terminal->private_csi=true;
         } else if (ch<32) { terminal->escape=FB_TEXT; }
         else { terminal->ignore_csi=true; }
         if (ch>=32) { return; }

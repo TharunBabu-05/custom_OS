@@ -68,16 +68,26 @@ static void print_snapshot(const struct xhci_snapshot *s)
 #endif
 bool usb_command(const char *line)
 {
-    if (same(line,"usbkbd")) { xhci_keyboard_info();return true; }
-    if (same(line,"usbkbd off")) { xhci_keyboard_enable(false,0);xhci_keyboard_info();return true; }
-    if (same(line,"usbkbd auto")) { xhci_keyboard_enable(true,0);xhci_keyboard_info();return true; }
-    const char *port_text=line,*command="usbkbd ";
-    while (*command && *port_text==*command) { ++command;++port_text; }
-    if (!*command) {
-        unsigned port=0;
-        while (*port_text>='0' && *port_text<='9' && port<=USB_MAX_PORTS) { port=port*10+(unsigned)(*port_text++-'0'); }
-        if (*port_text || !port || port>USB_MAX_PORTS) { console_write("Usage: usbkbd [auto|off|USB2 root port]\n");return true; }
-        xhci_keyboard_enable(true,port);xhci_keyboard_info();return true;
+    static const struct {
+        const char *command,*usage;
+        void (*enable)(bool,unsigned);
+        void (*info)(void);
+    } controls[]={
+        {"usbkbd","Usage: usbkbd [auto|off|USB2 root port]\n",xhci_keyboard_enable,xhci_keyboard_info},
+        {"usbmouse","Usage: usbmouse [auto|off|USB2 root port]\n",xhci_pointer_enable,xhci_pointer_info}
+    };
+    for (unsigned i=0;i<sizeof(controls)/sizeof(*controls);++i) {
+        const char *arg=line,*name=controls[i].command;
+        while (*name && *arg==*name) { ++name;++arg; }
+        if (*name || (*arg && *arg!=' ')) { continue; }
+        if (*arg && !same(arg+1,"off") && !same(arg+1,"auto")) {
+            unsigned port=0;
+            ++arg;
+            while (*arg>='0' && *arg<='9' && port<=USB_MAX_PORTS) { port=port*10+(unsigned)(*arg++-'0'); }
+            if (*arg || !port || port>USB_MAX_PORTS) { console_write(controls[i].usage);return true; }
+            controls[i].enable(true,port);
+        } else if (*arg) { controls[i].enable(same(arg+1,"auto"),0); }
+        controls[i].info();return true;
     }
     if (same(line,"usbdevices")) { xhci_device_inventory(); return true; }
     if (same(line,"usbports")) {

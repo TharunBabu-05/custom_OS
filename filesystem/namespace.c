@@ -1,3 +1,4 @@
+#include "fb_desktop.h"
 #include "namespace.h"
 #include "arm_platform.h"
 #include "console.h"
@@ -12,10 +13,10 @@
 #include "smp.h"
 #include "tcp.h"
 #include "user_abi.h"
+#include "desktop_canvas.h"
 #ifndef OUROS_PI5
 #include "qemu_peripherals.h"
 #include "ourhv.h"
-#include "desktop_canvas.h"
 #include "tunnel.h"
 #endif
 #include <string.h>
@@ -27,13 +28,14 @@ static struct mount_view { struct vfs_volume_info volume[6];unsigned mask; } mou
 static const char *const mount_paths[]={"/","/boot","/data","/mnt/host","/mnt/iso","/mnt/fuse"};
 static const char *const mount_sources[]={"ramfs","boot","data","hostshare","iso","userspace"};
 static const char *const mount_types[]={"ramfs","vfat","ouros","9p","iso9660","fuse"};
-static const char *const devices[]={"null","zero","random","tty","console","fb0","vda","ptmx"
+static const char *const devices[]={"null","zero","random","tty","console","fb0","vda","ptmx","canvas"
 #ifndef OUROS_PI5
-    ,"audio","ourhv","canvas","tun0","md0"
+    ,"audio","ourhv","tun0","md0"
 #endif
     ,"fuse"
 };
-enum { NULL_DEVICE,ZERO_DEVICE,RANDOM_DEVICE,TTY_DEVICE,CONSOLE_DEVICE,FB_DEVICE,VDA_DEVICE,PTMX_DEVICE,AUDIO_DEVICE,HV_DEVICE,CANVAS_DEVICE,TUN_DEVICE,MD_DEVICE };
+enum { NULL_DEVICE,ZERO_DEVICE,RANDOM_DEVICE,TTY_DEVICE,CONSOLE_DEVICE,FB_DEVICE,VDA_DEVICE,PTMX_DEVICE,CANVAS_DEVICE,
+       AUDIO_DEVICE,HV_DEVICE,TUN_DEVICE,MD_DEVICE };
 #define FUSE_DEVICE (sizeof(devices)/sizeof(*devices)-1)
 static const char *const proc_files[]={"uptime","meminfo","cpuinfo","mounts","processes","processes-long","net"};
 enum { UPTIME,MEMINFO,CPUINFO,MOUNTS,PROCESSES,PROCESSES_LONG,NET,TCP,PID_DIR,STATUS,MAPS };
@@ -84,8 +86,8 @@ static enum fs_result lookup(const char *path,struct vfs_virtual_node *node)
     node->kind=index==FB_DEVICE || index==VDA_DEVICE || index==CANVAS_DEVICE ? VFS_SEEK_DEVICE : VFS_STREAM_DEVICE;
     node->readonly=index==RANDOM_DEVICE || index==VDA_DEVICE;
     node->block=index==VDA_DEVICE;
-#ifndef OUROS_PI5
     if (index==CANVAS_DEVICE) { node->bytes=CANVAS_BYTES; }
+#ifndef OUROS_PI5
     if (index==MD_DEVICE) {
         const struct block_device *device=qemu_md_device();
         node->kind=VFS_SEEK_DEVICE;node->block=true;
@@ -284,11 +286,11 @@ static enum fs_result open_node(const char *path,uint64_t owner,unsigned access)
             if (!ourhv_available()) { return FS_NOT_READY; }
             if (!process_hv_access(owner) || (access&(KFILE_READ|KFILE_WRITE))!=(KFILE_READ|KFILE_WRITE)) { return FS_ACCESS; }
         }
+#endif
         if (index==CANVAS_DEVICE) {
-            if (!qemu_desktop_active()) { return FS_NOT_READY; }
+            if (!fb_desktop_active()) { return FS_NOT_READY; }
             if (access!=KFILE_WRITE || !process_desktop_client(owner)) { return FS_ACCESS; }
         }
-#endif
     } else {
         uint64_t pid=0;
         int index=proc_path(path+6,&pid);
@@ -370,13 +372,13 @@ static enum fs_result write_node(const char *path,uint64_t owner,uint64_t offset
         break;
     }
     case TUN_DEVICE:return tunnel_write(owner,data,bytes,count);
-    case CANVAS_DEVICE:return qemu_desktop_canvas_write(owner,offset,data,bytes,count);
     case AUDIO_DEVICE:
         if (!qemu_audio_streaming()) { return FS_NOT_READY; }
         if (bytes%4) { return FS_BAD_ARGUMENT; }
         if (!qemu_audio_write(data,bytes)) { return FS_AGAIN; }
         break;
 #endif
+    case CANVAS_DEVICE:return fb_desktop_canvas_write(owner,offset,data,bytes,count);
     case FB_DEVICE:return framebuffer_io(offset,(void *)data,bytes,count,true);
     case TTY_DEVICE:case CONSOLE_DEVICE:
         if (!process_tty_output(owner,data,bytes)) { return FS_NOT_TTY; }
@@ -406,8 +408,8 @@ static enum fs_result ioctl_node(const char *path,uint64_t owner,unsigned reques
         return tunnel_control(owner,request,data,bytes);
     }
     if (index==HV_DEVICE) { return ourhv_ioctl(owner,request,data,bytes); }
-    if (index==CANVAS_DEVICE) { return qemu_desktop_canvas_ioctl(owner,request,bytes); }
 #endif
+    if (index==CANVAS_DEVICE) { return fb_desktop_canvas_ioctl(owner,request,bytes); }
     if ((index==TTY_DEVICE || index==CONSOLE_DEVICE) && request==UOS_IOCTL_TTY_SIZE && bytes==sizeof(struct uos_tty_size)) {
         if (!process_tty_write(owner)) { return FS_NOT_TTY; }
         unsigned columns=80,rows=24;

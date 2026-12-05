@@ -50,7 +50,12 @@ def app(guest, args, marker=None, seconds=35):
 
 
 def test_audit(guest):
-    assert "code=0 " in app(guest, "SECCHK.ELF audit", "PASS: security audit.")
+    guest.check("appshell", "OurOS EL0 shell")
+    started = time.monotonic()
+    guest.check("run /boot/SECCHK.ELF audit", "PASS: security audit.", timeout=12)
+    guest.wait("child exit=0")
+    print(f"PASS: security audit within the default shell budget ({time.monotonic()-started:.2f} s including input).")
+    guest.check("exit", "App resources restored")
     guest.check("qnet up", "virtio-net DHCP started")
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
@@ -85,9 +90,9 @@ def baseline(image):
         shutil.copyfile(image, disk)
         with session(KERNEL, devices(disk, net=True), cpu="max") as guest:
             boot_media(guest)
+            assert "code=0 " in app(guest, "SECCHK.ELF keyring", "PASS: security keyring.")
             assert "code=0 " in app(guest, "SECCHK.ELF ce", "PASS: security ce.")
             assert "code=0 " in app(guest, "SECCHK.ELF attest", "PASS: security attest.")
-            assert "code=0 " in app(guest, "SECCHK.ELF keyring", "PASS: security keyring.")
             assert "code=0 " in app(guest, "SECCHK.ELF keyring", "PASS: security keyring.")
             print("PASS: ARM crypto vectors, measured-boot replay and keyring lifecycle.")
             tip = test_audit(guest)

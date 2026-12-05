@@ -90,6 +90,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-devices.py --only desktop --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-qemu-devices.py --only usb-pointer --image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-qemu-security.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-toolchain-qemu.py --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-cluster.ps1 -Image $image -Fixtures build/handoff-test/distributed-fixtures
