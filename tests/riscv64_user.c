@@ -1,0 +1,31 @@
+#include "../arch/riscv64/virt.h"
+#include "user_abi.h"
+
+static const char hello[] __attribute__((section(".user.rodata")))="RV64 user ecall write\n";
+
+static inline __attribute__((always_inline)) int64_t call(unsigned id,uintptr_t first,size_t length)
+{
+    register uintptr_t a0 __asm__("a0")=first;
+    register size_t a1 __asm__("a1")=length;
+    register unsigned a7 __asm__("a7")=id;
+    __asm__ volatile("ecall" : "+r"(a0) : "r"(a1),"r"(a7) : "memory");
+    return (int64_t)a0;
+}
+
+void __attribute__((section(".user.text"))) rv_user_fixture(unsigned slot)
+{
+    if (slot==2) {
+        (void)*(volatile unsigned char *)(uintptr_t)RV_KERNEL;
+        (void)call(UOS_SYS_EXIT,1,0);
+        for (;;) { }
+    }
+    volatile unsigned char *stack=(void *)(uintptr_t)RV_USER_STACK;
+    stack[0]=(unsigned char)('0'+slot);
+    stack[1]='\n';
+    bool ok=call(UOS_SYS_WRITE,RV_KERNEL,1)==UOS_EFAULT &&
+        call(UOS_SYS_WRITE,RV_USER_STACK+RV_PAGE-1,2)==UOS_EFAULT &&
+        call(UOS_SYS_WRITE,(uintptr_t)hello,sizeof(hello)-1)==sizeof(hello)-1 &&
+        call(UOS_SYS_WRITE,RV_USER_STACK,2)==2;
+    (void)call(UOS_SYS_EXIT,ok ? 42+slot : 1,0);
+    for (;;) { }
+}

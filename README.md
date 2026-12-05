@@ -13,9 +13,11 @@ testing without a board.
 
 <img src="docs/assets/hero.svg" width="100%" alt="OurOS AArch64 project banner with a Raspberry Pi 5 boot console" />
 
-The QEMU RV64 prototype boots through OpenSBI, enables Sv39 and runs the
-shared C scheduler queue. Its current scope is boot, UART and timer
-interrupts. [RV64 build](scripts/build-riscv64.ps1)
+The QEMU RV64 prototype boots through OpenSBI, handles PLIC UART receive
+and supervisor timer interrupts, and uses the shared C scheduler queue
+to dispatch user tasks to two harts. Each task has a private Sv39 root and
+can invoke the write and exit syscalls. CI exercises both the ELF and flat
+QEMU kernel image. [RV64 build](scripts/build-riscv64.ps1)
 
 ## What works today
 

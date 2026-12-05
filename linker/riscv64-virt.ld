@@ -4,6 +4,12 @@ PHDRS { text PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); }
 SECTIONS {
     . = 0x80200000;
     .text : { *(.text.boot) *(.text .text.*) *(.rodata .rodata.*) } :text
+    .user ALIGN(4096) : {
+        __user_start = .;
+        KEEP(*(.user.text .user.rodata))
+        __user_end = .;
+    } :text
+    ASSERT(SIZEOF(.user) <= 4096, "RV64 user fixture exceeds one page")
     . = ALIGN(4096);
     __text_end = .;
     .data : { PROVIDE(__global_pointer$ = . + 0x800); *(.data .data.* .sdata .sdata.*) } :data

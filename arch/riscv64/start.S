@@ -1,13 +1,18 @@
 .section .text.boot,"ax"
-.globl _start
-_start:
+.macro kernel_gp
     .option push
     .option norelax
-    la gp, __global_pointer$
+    la gp,__global_pointer$
     .option pop
-    la sp, stack_top
-    la t0, __bss_start
-    la t1, __bss_end
+.endm
+
+.globl _start
+_start:
+    kernel_gp
+    mv tp,a0
+    la sp,stack_top
+    la t0,__bss_start
+    la t1,__bss_end
 1:  bgeu t0,t1,2f
     sd zero,0(t0)
     addi t0,t0,8
@@ -16,48 +21,197 @@ _start:
 3:  wfi
     j 3b
 
+.globl rv_secondary_start
+rv_secondary_start:
+    kernel_gp
+    mv tp,a0
+    la sp,secondary_top
+    call rv_secondary
+    j 3b
+
 .balign 4
 .globl rv_vector
 rv_vector:
+    /* S mode keeps sscratch zero. U mode keeps the supervisor stack there. */
+    csrrw sp,sscratch,sp
+    bnez sp,1f
+    csrrw sp,sscratch,sp
+1:  addi sp,sp,-256
+    sd ra,8(sp)
+    sd gp,24(sp)
+    sd tp,32(sp)
+    sd t0,40(sp)
+    sd t1,48(sp)
+    sd t2,56(sp)
+    sd s0,64(sp)
+    sd s1,72(sp)
+    sd a0,80(sp)
+    sd a1,88(sp)
+    sd a2,96(sp)
+    sd a3,104(sp)
+    sd a4,112(sp)
+    sd a5,120(sp)
+    sd a6,128(sp)
+    sd a7,136(sp)
+    sd s2,144(sp)
+    sd s3,152(sp)
+    sd s4,160(sp)
+    sd s5,168(sp)
+    sd s6,176(sp)
+    sd s7,184(sp)
+    sd s8,192(sp)
+    sd s9,200(sp)
+    sd s10,208(sp)
+    sd s11,216(sp)
+    sd t3,224(sp)
+    sd t4,232(sp)
+    sd t5,240(sp)
+    sd t6,248(sp)
+    csrr t0,sstatus
+    andi t0,t0,0x100
+    bnez t0,2f
+    csrr t1,sscratch
+    csrw sscratch,zero
+    sd t1,16(sp)
+    ld gp,264(sp)
+    ld tp,272(sp)
+    j 4f
+2:  addi t1,sp,256
+    sd t1,16(sp)
+4:  mv a0,sp
+    csrr a1,scause
+    call rv_trap
+    bnez a0,rv_return_to_supervisor
+    csrr t0,sstatus
+    andi t0,t0,0x100
+    bnez t0,5f
+    addi t0,sp,256
+    csrw sscratch,t0
+5:
+    ld ra,8(sp)
+    ld gp,24(sp)
+    ld tp,32(sp)
+    ld t0,40(sp)
+    ld t1,48(sp)
+    ld t2,56(sp)
+    ld s0,64(sp)
+    ld s1,72(sp)
+    ld a0,80(sp)
+    ld a1,88(sp)
+    ld a2,96(sp)
+    ld a3,104(sp)
+    ld a4,112(sp)
+    ld a5,120(sp)
+    ld a6,128(sp)
+    ld a7,136(sp)
+    ld s2,144(sp)
+    ld s3,152(sp)
+    ld s4,160(sp)
+    ld s5,168(sp)
+    ld s6,176(sp)
+    ld s7,184(sp)
+    ld s8,192(sp)
+    ld s9,200(sp)
+    ld s10,208(sp)
+    ld s11,216(sp)
+    ld t3,224(sp)
+    ld t4,232(sp)
+    ld t5,240(sp)
+    ld t6,248(sp)
+    ld sp,16(sp)
+    sret
+
+rv_return_to_supervisor:
+    addi sp,sp,256
+    la t0,rv_user_return
+    csrw sepc,t0
+    li t0,0x100
+    csrs sstatus,t0
+    sret
+
+.globl rv_enter
+rv_enter:
+    csrci sstatus,2
     addi sp,sp,-128
     sd ra,0(sp)
-    sd t0,8(sp)
-    sd t1,16(sp)
-    sd t2,24(sp)
-    sd t3,32(sp)
-    sd t4,40(sp)
-    sd t5,48(sp)
-    sd t6,56(sp)
-    sd a0,64(sp)
-    sd a1,72(sp)
-    sd a2,80(sp)
-    sd a3,88(sp)
-    sd a4,96(sp)
-    sd a5,104(sp)
-    sd a6,112(sp)
-    sd a7,120(sp)
-    csrr a0,scause
-    call rv_trap
-    ld ra,0(sp)
-    ld t0,8(sp)
-    ld t1,16(sp)
-    ld t2,24(sp)
-    ld t3,32(sp)
-    ld t4,40(sp)
-    ld t5,48(sp)
-    ld t6,56(sp)
-    ld a0,64(sp)
-    ld a1,72(sp)
-    ld a2,80(sp)
-    ld a3,88(sp)
-    ld a4,96(sp)
-    ld a5,104(sp)
-    ld a6,112(sp)
-    ld a7,120(sp)
-    addi sp,sp,128
+    sd gp,8(sp)
+    sd tp,16(sp)
+    sd s0,24(sp)
+    sd s1,32(sp)
+    sd s2,40(sp)
+    sd s3,48(sp)
+    sd s4,56(sp)
+    sd s5,64(sp)
+    sd s6,72(sp)
+    sd s7,80(sp)
+    sd s8,88(sp)
+    sd s9,96(sp)
+    sd s10,104(sp)
+    sd s11,112(sp)
+    csrw sscratch,sp
+    csrw sepc,a0
+    li t0,0x100
+    csrc sstatus,t0
+    li t0,0x20
+    csrs sstatus,t0
+    csrw satp,a2
+    sfence.vma
+    fence.i
+    mv sp,a1
+    mv a0,a3
+    mv ra,zero
+    mv gp,zero
+    mv tp,zero
+    mv t0,zero
+    mv t1,zero
+    mv t2,zero
+    mv s0,zero
+    mv s1,zero
+    mv a1,zero
+    mv a2,zero
+    mv a3,zero
+    mv a4,zero
+    mv a5,zero
+    mv a6,zero
+    mv a7,zero
+    mv s2,zero
+    mv s3,zero
+    mv s4,zero
+    mv s5,zero
+    mv s6,zero
+    mv s7,zero
+    mv s8,zero
+    mv s9,zero
+    mv s10,zero
+    mv s11,zero
+    mv t3,zero
+    mv t4,zero
+    mv t5,zero
+    mv t6,zero
     sret
+
+rv_user_return:
+    ld ra,0(sp)
+    ld gp,8(sp)
+    ld tp,16(sp)
+    ld s0,24(sp)
+    ld s1,32(sp)
+    ld s2,40(sp)
+    ld s3,48(sp)
+    ld s4,56(sp)
+    ld s5,64(sp)
+    ld s6,72(sp)
+    ld s7,80(sp)
+    ld s8,88(sp)
+    ld s9,96(sp)
+    ld s10,104(sp)
+    ld s11,112(sp)
+    addi sp,sp,128
+    ret
 
 .section .bss.stack,"aw",@nobits
 .balign 16
 .space 8192
 stack_top:
+.space 8192
+secondary_top:

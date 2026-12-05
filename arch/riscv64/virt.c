@@ -1,42 +1,70 @@
-#include "run_queue.h"
-#include <stdint.h>
+#include "virt.h"
 
 extern void rv_vector(void);
 extern char __text_end[],__bss_end[];
-static _Alignas(4096) uint64_t root[512],ram[512],devices[512],kernel_pages[512],uart_pages[512];
-static volatile unsigned ticks;
-static volatile unsigned char *const uart=(void *)0x10000000UL;
+static _Alignas(RV_PAGE) uint64_t root[512],ram[512],devices[512],kernel_pages[512],uart_pages[512];
+static unsigned ticks,uart_lock;
+static volatile uint8_t *const uart=(void *)RV_UART;
+uint64_t rv_kernel_satp;
 
-static void print(const char *text)
+void rv_write(const char *text,size_t bytes)
 {
-    while (*text) {
+    unsigned long status;
+    __asm__ volatile("csrrci %0,sstatus,2" : "=r"(status) :: "memory");
+    while (__atomic_exchange_n(&uart_lock,1,__ATOMIC_ACQUIRE)) { }
+    while (bytes--) {
         while (!(uart[5]&32)) { }
-        *uart=(unsigned char)*text++;
+        uart[0]=(unsigned char)*text++;
     }
+    __atomic_store_n(&uart_lock,0,__ATOMIC_RELEASE);
+    if (status&2) { __asm__ volatile("csrsi sstatus,2" ::: "memory"); }
 }
 
-static long sbi(unsigned long extension,unsigned long function,unsigned long arg)
+void rv_print(const char *text)
 {
-    register unsigned long a0 __asm__("a0")=arg;
-    register unsigned long a1 __asm__("a1")=0;
-    register unsigned long a6 __asm__("a6")=function;
-    register unsigned long a7 __asm__("a7")=extension;
-    __asm__ volatile("ecall" : "+r"(a0),"+r"(a1) : "r"(a6),"r"(a7) : "memory");
-    return (long)a0;
+    size_t bytes=0;
+    while (text[bytes]) { ++bytes; }
+    rv_write(text,bytes);
 }
 
-static void arm_timer(void)
+_Noreturn void rv_fail(const char *reason)
 {
-    uint64_t now;
-    __asm__ volatile("rdtime %0" : "=r"(now));
-    if (sbi(0x54494d45,0,now+100000)) { print("FAIL: SBI TIME\n");for (;;) { } }
+    rv_print("FAIL: ");
+    rv_print(reason);
+    rv_print("\n");
+    (void)rv_sbi(0x53525354,0,0,1,0);
+    for (;;) { __asm__ volatile("wfi"); }
 }
 
-void rv_trap(uint64_t cause)
+void rv_init_hart(unsigned long interrupts)
 {
-    if (cause!=(UINT64_C(1)<<63|5)) { print("FAIL: supervisor exception\n");for (;;) { } }
-    ++ticks;
-    arm_timer();
+    __asm__ volatile("csrw sscratch,zero; csrw stvec,%0" :: "r"(rv_vector) : "memory");
+    rv_satp(rv_kernel_satp);
+    __asm__ volatile("csrw sie,%0; csrsi sstatus,2" :: "r"(interrupts) : "memory");
+}
+
+static void arm_timer(uint64_t deadline)
+{
+    if (rv_sbi(0x54494d45,0,deadline,0,0)) { rv_fail("SBI TIME"); }
+}
+
+unsigned rv_trap(uint64_t *regs,uint64_t cause)
+{
+    if (cause>>63) {
+        switch ((unsigned)cause) {
+        case 1:rv_ipi(rv_hart());return 0;
+        case 5:
+            arm_timer(__atomic_add_fetch(&ticks,1,__ATOMIC_RELAXED)<3 ?
+                      rv_time()+100000 : UINT64_MAX);
+            return 0;
+        case 9:rv_plic_irq(rv_hart());return 0;
+        default:rv_fail("unexpected supervisor interrupt");
+        }
+    }
+    unsigned long status;
+    __asm__ volatile("csrr %0,sstatus" : "=r"(status));
+    if (status&0x100) { rv_fail("supervisor exception"); }
+    return rv_user_trap(regs,cause);
 }
 
 static uint64_t table(const uint64_t *address)
@@ -47,34 +75,41 @@ static uint64_t leaf(uint64_t address,unsigned permissions)
 
 void rv_boot(unsigned long hart,const void *dtb)
 {
-    (void)hart;(void)dtb;
-    print("OurOS: RV64 supervisor entered via SBI\n");
+    (void)dtb;
+    if (hart>=RV_HARTS) { rv_fail("unexpected boot hart"); }
+    rv_print("OurOS: RV64 supervisor entered via SBI\n");
     root[0]=table(devices);
     root[2]=table(ram);
-    devices[0x10000000UL>>21]=table(uart_pages);
-    uart_pages[0]=leaf(0x10000000,6);
+    devices[RV_PLIC>>21]=leaf(RV_PLIC,6);
+    devices[(RV_PLIC>>21)+1]=leaf(RV_PLIC+(1UL<<21),6);
+    devices[RV_UART>>21]=table(uart_pages);
+    uart_pages[0]=leaf(RV_UART,6);
     ram[1]=table(kernel_pages);
-    for (uintptr_t address=0x80200000;address<(uintptr_t)__bss_end;address+=4096) {
-        kernel_pages[(address-0x80200000)/4096]=leaf(address,address<(uintptr_t)__text_end ? 10 : 6);
+    for (uintptr_t address=RV_KERNEL;address<(uintptr_t)__bss_end;address+=RV_PAGE) {
+        kernel_pages[(address-RV_KERNEL)/RV_PAGE]=leaf(address,address<(uintptr_t)__text_end ? 10 : 6);
     }
-    uint64_t satp=(UINT64_C(8)<<60)|((uintptr_t)root>>12);
-    __asm__ volatile("csrw stvec,%0; sfence.vma; csrw satp,%1; sfence.vma" ::
-                     "r"(rv_vector),"r"(satp) : "memory");
-    print("PASS: Sv39 enabled, UART accessible\n");
-    static struct run_queue queue={.online=1};
-    static struct run_link later,earlier;
-    unsigned slots[RUN_QUEUE_CPUS],stolen;
-    run_queue_push_policy(&queue,&later,2,0,1,0,false,200);
-    run_queue_push_policy(&queue,&earlier,1,0,1,0,false,100);
-    if (run_queue_select(&queue,slots,&stolen)!=1 || slots[0]!=1) {
-        print("FAIL: shared scheduler\n");for (;;) { }
+    rv_kernel_satp=UINT64_C(8)<<60|((uintptr_t)root>>12);
+    rv_init_hart(RV_SIP_SOFT|RV_SIP_TIMER|RV_SIP_EXTERNAL);
+    rv_print("PASS: Sv39 enabled, UART accessible\n");
+    rv_plic_uart_init((unsigned)hart);
+    arm_timer(rv_time()+100000);
+    rv_print("RV64 UART ready\n");
+    static const unsigned char expected[]="rx64";
+    uint64_t deadline=rv_time()+100000000;
+    for (unsigned i=0;i<sizeof(expected)-1;++i) {
+        unsigned char key;
+        while (!rv_uart_input(&key)) {
+            if (rv_time()>=deadline) { rv_fail("UART IRQ input timeout"); }
+        }
+        if (key!=expected[i]) { rv_fail("UART IRQ input mismatch"); }
     }
-    print("PASS: shared C run queue chose earliest deadline\n");
-    arm_timer();
-    __asm__ volatile("csrsi sstatus,2; csrs sie,%0" :: "r"(32UL) : "memory");
-    while (ticks<3) { __asm__ volatile("wfi"); }
-    __asm__ volatile("csrci sstatus,2");
-    print("PASS: three SBI supervisor timer interrupts\n");
-    (void)sbi(0x53525354,0,0);
+    while (__atomic_load_n(&ticks,__ATOMIC_RELAXED)<3) {
+        if (rv_time()>=deadline) { rv_fail("timer IRQ timeout"); }
+    }
+    rv_print("PASS: PLIC claimed and completed UART receive interrupts\n");
+    rv_print("PASS: three SBI supervisor timer interrupts\n");
+    rv_user_init(root);
+    rv_smp_run((unsigned)hart);
+    (void)rv_sbi(0x53525354,0,0,0,0);
     for (;;) { __asm__ volatile("wfi"); }
 }
