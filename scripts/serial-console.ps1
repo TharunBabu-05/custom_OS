@@ -47,8 +47,8 @@ try {
             continue
         }
         if ($key.Key -eq [ConsoleKey]::Enter) { $character=13 }
-        # Ctrl+Q, Ctrl+S and Ctrl+X are editor keys. The serial port uses no flow control.
-        if ($character -in 1,3,4,5,8,9,11,13,17,19,21,23,24,127 -or ($character -ge 32 -and $character -le 126)) {
+        # Preserve the multiplexer prefix, shell job control and editor shortcuts.
+        if ($character -in 1,2,3,4,5,8,9,11,13,17,19,21,23,24,26,30,127 -or ($character -ge 32 -and $character -le 126)) {
             $byte[0]=[byte]$character
             $serial.Write($byte,0,1)
             [Threading.Thread]::Sleep($CharacterDelayMs)
