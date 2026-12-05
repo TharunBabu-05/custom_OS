@@ -521,3 +521,19 @@ ownership and redirection rules as line reads.
 terminal budget without changing the syscall number or argument layout.
 Only the current terminal owner can request it, and the launch takes
 no redirection descriptor. A timed key read keeps its own timeout.
+
+## Text web, JSON and chat
+
+- ubrowse streams HTTP and authenticated HTTPS into the terminal. It renders
+  headings, paragraphs and preformatted blocks, and assigns numbers to
+  same-origin links. The prompt accepts a link number, back, reload or quit.
+  HTTPS takes a DER root certificate and uses kernel UTC for validation.
+  The viewer renders a limited ASCII HTML subset without script execution.
+- ujq streams one JSON value from a file or stdin. Paths use .field and
+  [index] selectors. Dot by itself emits the complete compact JSON value.
+  The parser bounds nesting to 32 and individual tokens to 4 KiB. Results
+  can begin streaming before a later syntax error is reported.
+- uchat uses authenticated TLS and text WebSocket frames. The daemon writes
+  room histories through the B+Tree storage used by ukv. Join shows the
+  latest eight messages and can post, switch rooms or refresh. Each action
+  opens a short request. Display names are labels supplied by clients.

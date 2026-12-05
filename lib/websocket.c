@@ -115,3 +115,55 @@ int websocket_control(struct http1_io *io)
     }
     return op==10 || websocket_send(io,10,data,b) ? 1 : -1;
 }
+static void websocket_client_key(const unsigned char nonce[16],char out[25])
+{
+    unsigned at=0;
+    for (unsigned i=0;i<16;i+=3) {
+        unsigned a=nonce[i],b=i+1<16 ? nonce[i+1] : 0,c=i+2<16 ? nonce[i+2] : 0;
+        out[at++]=base64[a>>2];out[at++]=base64[(a&3)*16+(b>>4)];
+        out[at++]=i+1<16 ? base64[(b&15)*4+(c>>6)] : '=';
+        out[at++]=i+2<16 ? base64[c&63] : '=';
+    }
+    out[at]=0;
+}
+
+bool websocket_client_connect(struct http1_io *io,const char *host,const char *path,const unsigned char nonce[16])
+{
+    char key[25],expected[29];
+    websocket_client_key(nonce,key);
+    struct http1_message reply;
+    return websocket_accept_key(key,expected) && http1_websocket_request(io,host,path,key) &&
+        http1_headers(io,&reply,false)==1 && reply.websocket && !memcmp(reply.websocket_key,expected,sizeof(expected));
+}
+
+bool websocket_send_masked(struct http1_io *io,unsigned opcode,const void *data,size_t bytes,
+                           const unsigned char mask[4])
+{
+    if ((opcode!=1 && opcode!=8 && opcode!=10) || bytes>125 || (bytes && !data)) { return false; }
+    unsigned char packet[131]={(unsigned char)(128|opcode),(unsigned char)(128|bytes)};
+    memcpy(packet+2,mask,4);
+    const unsigned char *text=data;
+    for (size_t i=0;i<bytes;++i) { packet[6+i]=text[i]^mask[i%4]; }
+    return io->write(io->context,packet,6+bytes);
+}
+
+int websocket_frame(struct http1_io *io,bool masked,unsigned *opcode,void *buffer,size_t capacity,size_t *bytes)
+{
+    unsigned char header[2],mask[4]={0},length[2];
+    if (!http1_read_exact(io,header,sizeof(header))) { return 0; }
+    unsigned op=header[0]&15;
+    size_t count=header[1]&127;
+    if ((header[0]&0xf0)!=128 || !!(header[1]&128)!=masked ||
+        (op!=1 && op!=8 && op!=9 && op!=10) || (op>=8 && count>125) || count==127) { return -1; }
+    if (count==126) {
+        if (!http1_read_exact(io,length,sizeof(length))) { return -1; }
+        count=(size_t)length[0]*256+length[1];
+        if (count<126) { return -1; }
+    }
+    if (count>capacity || (masked && !http1_read_exact(io,mask,sizeof(mask))) ||
+        !http1_read_exact(io,buffer,count)) { return -1; }
+    unsigned char *payload=buffer;
+    if (masked) { for (size_t i=0;i<count;++i) { payload[i]^=mask[i%4]; } }
+    if (op==1 && !utf8(payload,count)) { return -1; }
+    *opcode=op;*bytes=count;return 1;
+}

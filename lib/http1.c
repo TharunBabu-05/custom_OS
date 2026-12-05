@@ -58,6 +58,15 @@ static bool valid_path(const char *path)
     }
     return true;
 }
+static bool valid_target(const char *path)
+{
+    if (*path!='/' || length(path)>=HTTP1_PATH_MAX) { return false; }
+    for (;*path;++path) {
+        unsigned char c=(unsigned char)*path;
+        if (c<=32 || c>=127 || c=='\\' || c=='#') { return false; }
+    }
+    return true;
+}
 static bool digits(const char *s,unsigned radix,size_t *value)
 {
     if (!*s) { return false; }
@@ -122,6 +131,11 @@ int http1_headers(struct http1_io *io,struct http1_message *out,bool request)
         if (n<0) { return -1; }
         if (!n) {
             if (out->chunked && out->has_length) { return -1; }
+            if (!request && out->status==101) {
+                if (!upgrade || !wants_upgrade || out->close || !out->websocket_key[0] ||
+                    out->has_length || out->chunked) { return -1; }
+                out->websocket=true;return 1;
+            }
             if (request ? !host[0] || out->chunked || out->length : !out->chunked && !out->has_length) { return -1; }
             if (request && (out->websocket_key[0] || wants_upgrade || upgrade || version)) {
                 if (!out->websocket_key[0] || !wants_upgrade || !upgrade || !version || out->close) { return -1; }
@@ -156,7 +170,7 @@ int http1_headers(struct http1_io *io,struct http1_message *out,bool request)
                 unsigned digit=(unsigned)(*value-'0');
                 out->age=out->age>(UINT32_MAX-digit)/10 ? UINT32_MAX : out->age*10+digit;
             }
-        } else if (request && same(text,"Upgrade")) {
+        } else if ((request || out->status==101) && same(text,"Upgrade")) {
             if (upgrade || !same(value,"websocket")) { return -1; }
             upgrade=true;
         } else if (request && same(text,"Sec-WebSocket-Version")) {
@@ -165,6 +179,9 @@ int http1_headers(struct http1_io *io,struct http1_message *out,bool request)
         } else if (request && same(text,"Sec-WebSocket-Key")) {
             if (out->websocket_key[0] || length(value)!=24) { return -1; }
             for (unsigned j=0;j<24;++j) { out->websocket_key[j]=value[j]; }
+        } else if (!request && out->status==101 && same(text,"Sec-WebSocket-Accept")) {
+            if (out->websocket_key[0] || length(value)!=28) { return -1; }
+            for (unsigned j=0;j<28;++j) { out->websocket_key[j]=value[j]; }
         } else if (request && same(text,"Origin")) {
             if (origin[0] || !*value || length(value)>=sizeof(origin)) { return -1; }
             for (size_t j=0;value[j];++j) { origin[j]=value[j]; }
@@ -228,9 +245,21 @@ bool http1_chunk(struct http1_io *io,const void *data,size_t bytes)
     do { hex[--pos]="0123456789abcdef"[n&15];n>>=4; } while (n);
     return io->write(io->context,hex+pos,sizeof(hex)-pos) && io->write(io->context,data,bytes) && write_text(io,"\r\n");
 }
+bool http1_websocket_request(struct http1_io *io,const char *host,const char *path,const char *key)
+{
+    if (!valid_host(host) || !valid_path(path) || length(key)!=24) { return false; }
+    for (const char *p=key;*p;++p) {
+        if ((unsigned char)*p<=32 || (unsigned char)*p>=127) { return false; }
+    }
+    return write_text(io,"GET ") && write_text(io,path) && write_text(io," HTTP/1.1\r\nHost: ") &&
+        write_text(io,host) && write_text(io,"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ") && write_text(io,key) &&
+        write_text(io,"\r\n\r\n");
+}
+
 bool http1_get(struct http1_io *io,const char *host,const char *path,bool close)
 {
-    return valid_host(host) && valid_path(path) && write_text(io,"GET ") && write_text(io,path) &&
+    return valid_host(host) && valid_target(path) && write_text(io,"GET ") && write_text(io,path) &&
         write_text(io," HTTP/1.1\r\nHost: ") && write_text(io,host) &&
         write_text(io,close ? "\r\nConnection: close\r\n\r\n" : "\r\nConnection: keep-alive\r\n\r\n");
 }

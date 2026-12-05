@@ -60,6 +60,19 @@ bool text_write(const void *data,size_t length)
     return true;
 }
 
+int64_t text_ansi_begin(void)
+{
+    struct uos_terminal_info terminal;
+    if (uos_terminal_info(&terminal) || (terminal.flags&UOS_TERMINAL_OUTPUT_FILE)) { return -1; }
+    int64_t mode=uos_terminal_mode();
+    if (mode<0) { return -1; }
+    for (unsigned i=0;i<12;++i) {
+        if (!uos_terminal_set_mode((unsigned)mode&~UOS_TTY_ICANON)) { return mode; }
+        if (uos_sleep_ms(5)) { break; }
+    }
+    return -1;
+}
+
 int text_compare(const unsigned char *left,size_t left_bytes,const unsigned char *right,size_t right_bytes)
 {
     size_t common=left_bytes<right_bytes ? left_bytes : right_bytes;

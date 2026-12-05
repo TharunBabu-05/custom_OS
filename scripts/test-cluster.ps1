@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory,ParameterSetName='Fixtures')][switch]$Prepare,
     [Parameter(Mandatory,ParameterSetName='Run')][string]$Image,
     [Parameter(Mandatory)][string]$Fixtures,
-    [Parameter(ParameterSetName='Run')][ValidateSet('all','developer','ssh','links','raft','web')][string]$Only='all'
+    [Parameter(ParameterSetName='Run')][ValidateSet('all','developer','ssh','links','raft','web','apps')][string]$Only='all'
 )
 $ErrorActionPreference='Stop'
 $argsForTest=@('--fixtures',$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Fixtures))

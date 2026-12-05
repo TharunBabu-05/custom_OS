@@ -1,0 +1,18 @@
+OUTPUT_ARCH(riscv)
+ENTRY(_start)
+PHDRS { text PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); }
+SECTIONS {
+    . = 0x80200000;
+    .text : { *(.text.boot) *(.text .text.*) *(.rodata .rodata.*) } :text
+    . = ALIGN(4096);
+    __text_end = .;
+    .data : { PROVIDE(__global_pointer$ = . + 0x800); *(.data .data.* .sdata .sdata.*) } :data
+    .bss (NOLOAD) : {
+        __bss_start = .;
+        *(.bss .bss.* .sbss .sbss.* COMMON)
+        . = ALIGN(8);
+        __bss_end = .;
+    } :data
+    /DISCARD/ : { *(.comment .eh_frame .riscv.attributes) }
+    ASSERT(. <= 0x80400000, "RV64 prototype exceeds its mapped kernel region")
+}

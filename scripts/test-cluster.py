@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import ExitStack
+from datetime import datetime, timezone
 from pathlib import Path
 import re
 import runpy
@@ -17,7 +18,21 @@ OUT = distributed["OUT"]
 
 
 def prepare(path):
-    distributed["fixtures"](path, r"C:/Program Files/Git/usr/bin/openssl.exe")
+    openssl = r"C:/Program Files/Git/usr/bin/openssl.exe"
+    distributed["fixtures"](path, openssl)
+    certificate_fixtures = runpy.run_path(str(HERE / "test-enterprise-qemu.py"))["certificates"]
+    with tempfile.TemporaryDirectory(dir=path) as work:
+        root, bundle = certificate_fixtures(Path(work), openssl)
+        (path / "QTESTRCA.DER").write_bytes(root.read_bytes())
+        (path / "QTESTCH.BIN").write_bytes(bundle.read_bytes())
+    (path / "QTESTUB.BIN").write_text(
+        '<h1>OurOS Browser</h1><p>Streaming &amp; safe.</p><pre>line one\n'
+        '  line two</pre><a href="QTESTNX.BIN">Next page</a>'
+        '<script>HIDDEN CONTENT</script>', encoding="ascii")
+    (path / "QTESTNX.BIN").write_text("<h2>Followed link</h2>", encoding="ascii")
+    (path / "QTESTJS.BIN").write_text(
+        '{"traceEvents":[{"name":"boot","time":3},{"name":"tick","time":42}],"ok":true}', encoding="ascii")
+    (path / "QTESTJE.BIN").write_text('{"a":[42,]}', encoding="ascii")
     subprocess.run(["node", "-e", """
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 for (const [secret, publicKey] of [['QTESTSHK.BIN','QTESTSHP.BIN'], ['QTESTSCK.BIN','QTESTSHA.BIN']]) {
@@ -135,11 +150,74 @@ def ssh(image, directory):
         print("PASS: a socket-linked guest fetched an HTTP file from its peer.", flush=True)
 
 
+def network_apps(image, directory):
+    with ExitStack() as stack:
+        hub = stack.enter_context(distributed["Hub"]())
+        launch, static = distributed["guest"], distributed["static"]
+        a = launch(stack, image, directory, "apps-a", 0, hub=hub, node=1)
+        b = launch(stack, image, directory, "apps-b", 0, hub=hub, node=2)
+        c = launch(stack, image, directory, "apps-c", 0, hub=hub, node=3)
+        utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for node, guest in enumerate((a, b, c), 1):
+            static(guest, node)
+            guest.expect(f"utc set {utc}", "UTC")
+            guest.shell()
+        a.app("ujq .traceEvents[1].time /boot/QTESTJS.BIN", r"^42$")
+        a.expect("cat /boot/QTESTJS.BIN | ujq .traceEvents[0]", r'^\{"name":"boot","time":3\}$')
+        a.wait(r"^pipeline exit=0$")
+        a.app("ujq .bad /boot/QTESTJE.BIN", "invalid or oversized JSON", status=1)
+        print("PASS: JSON file and pipeline filters, subtree serialization and malformed input.", flush=True)
+
+        b.send("cp /boot/QTESTUB.BIN /data/QTESTUB.BIN")
+        b.send("cp /boot/QTESTNX.BIN /data/QTESTNX.BIN")
+        b.expect("bg 25 uhttpd http 7018 /data 20", "uhttpd: http port=7018")
+        begin = len(a.lines)
+        a.expect("ubrowse 192.0.2.12 7018 fixture.test /QTESTUB.BIN", r"\[1\] Next page")
+        assert any("\x1b[1mOurOS Browser\x1b[0m" in row for row in a.lines[begin:])
+        assert any("Streaming & safe." in row for row in a.lines[begin:])
+        assert any("  line two" in row for row in a.lines[begin:])
+        assert not any("HIDDEN CONTENT" in row for row in a.lines[begin:])
+        a.expect("1", "Followed link")
+        a.send("q")
+        a.wait(r"^child exit=0$")
+        b.expect("stopall", r"job pid=\d+ exit=")
+        b.send("cp /boot/QTESTUB.BIN /data/page.html")
+        b.expect("bg 25 uhttpd https 7018 /data 20 /boot/QTESTCH.BIN", "uhttpd: https port=7018")
+        a.app("ubrowse -1 192.0.2.12 7018 fixture.test /page.html /boot/QTESTRCA.DER",
+              "Streaming & safe.", timeout=20)
+        b.expect("stopall", r"job pid=\d+ exit=")
+        print("PASS: browser HTTP rendering, numbered navigation and authenticated HTTPS.", flush=True)
+
+        for node, guest in enumerate((a, b, c), 1):
+            guest.monitor()
+            guest.send("qnet down")
+            guest.expect(f"qnet static {distributed['ip'](node)}", "static /24 started")
+            distributed["poll"](guest, "qnet", rf"virtio-net ready address={re.escape(distributed['ip'](node))}")
+            guest.shell()
+        server = "bg 48 uchat serve 7020 /boot/QTESTCH.BIN /data/chat.db 40"
+        b.expect(server, "uchat: TLS listening on port 7020")
+        args = "192.0.2.12 7020 fixture.test /boot/QTESTRCA.DER"
+        a.app(f"uchat send {args} general 'alice: hello'", r"^alice: hello$", timeout=20)
+        c.app(f"uchat list {args} general", r"^alice: hello$", timeout=20)
+        begin = len(c.lines)
+        c.app(f"uchat list {args} other", timeout=20)
+        assert not any("alice: hello" in row for row in c.lines[begin:])
+        a.expect(f"uchat join {args} other alice", r"\x1b\[1;36m#other\x1b\[0m")
+        a.send("/join general")
+        a.wait(r"^alice: hello$")
+        a.send("/quit")
+        a.wait(r"child exit=0$")
+        b.expect("stopall", r"job pid=\d+ exit=")
+        b.expect(server, "uchat: TLS listening on port 7020")
+        c.app(f"uchat list {args} general", r"^alice: hello$", timeout=20)
+        print("PASS: TLS WebSocket chat across three QEMU nodes, room isolation and persistence.", flush=True)
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--image", type=Path)
     cli.add_argument("--fixtures", required=True, type=Path)
-    cli.add_argument("--only", choices=("all", "developer", "ssh", "links", "raft", "web"), default="all")
+    cli.add_argument("--only", choices=("all", "developer", "ssh", "links", "raft", "web", "apps"), default="all")
     args = cli.parse_args()
     if not args.image:
         prepare(args.fixtures.resolve())
@@ -147,7 +225,7 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     image = args.image.resolve(strict=True)
     cases = {"developer": developer, "ssh": ssh, "links": distributed["links"],
-             "raft": distributed["raft"],
+             "raft": distributed["raft"], "apps": network_apps,
              "web": lambda disk, directory: distributed["web"](disk, directory, args.fixtures.resolve(strict=True))}
     for name, run in cases.items():
         if args.only in ("all", name):

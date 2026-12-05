@@ -14,7 +14,7 @@ struct http1_io {
 };
 struct http1_message {
     char path[HTTP1_PATH_MAX];
-    char websocket_key[25];
+    char websocket_key[29];
     size_t length;
     unsigned status;
     uint32_t age;
@@ -23,6 +23,7 @@ struct http1_message {
 int http1_headers(struct http1_io *,struct http1_message *,bool request);
 bool http1_body(struct http1_io *,const struct http1_message *,bool (*)(void *,const void *,size_t),void *);
 bool http1_chunk(struct http1_io *,const void *,size_t);
+bool http1_websocket_request(struct http1_io *,const char *host,const char *path,const char *key);
 bool http1_get(struct http1_io *,const char *host,const char *path,bool close);
 bool http1_dns_post(struct http1_io *,const char *host,const char *path,const void *,size_t,bool close);
 bool http1_read_exact(struct http1_io *,void *,size_t);
