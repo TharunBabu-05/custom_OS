@@ -4,8 +4,8 @@
 #include "persist.h"
 #include "data_extents.h"
 enum { VFS_FILE_MAX=DATA_V5_FILE_BYTES, VFS_BOOT_FILE_MAX=16*1024*1024 };
-enum { VFS_RAM=1,VFS_FAT=2,VFS_SNAPSHOT=3,VFS_PROC=4,VFS_DEV=5,VFS_9P=6,VFS_READONLY=1,VFS_VOLATILE=2 };
-enum { VFS_REGULAR,VFS_DIRECTORY,VFS_SNAPSHOT_FILE,VFS_STREAM_DEVICE,VFS_SEEK_DEVICE,VFS_REMOTE_FILE };
+enum { VFS_RAM=1,VFS_FAT=2,VFS_SNAPSHOT=3,VFS_PROC=4,VFS_DEV=5,VFS_9P=6,VFS_ISO=7,VFS_FUSE=8,VFS_READONLY=1,VFS_VOLATILE=2 };
+enum { VFS_REGULAR,VFS_DIRECTORY,VFS_SNAPSHOT_FILE,VFS_STREAM_DEVICE,VFS_SEEK_DEVICE,VFS_REMOTE_FILE,VFS_SYMLINK };
 struct vfs_virtual_node { unsigned kind;uint64_t bytes;bool readonly,block; };
 struct vfs_virtual_ops {
     enum fs_result (*lookup)(const char *,struct vfs_virtual_node *);
@@ -16,6 +16,7 @@ struct vfs_virtual_ops {
     enum fs_result (*write)(const char *,uint64_t owner,uint64_t offset,const void *,size_t,size_t *);
     enum fs_result (*ioctl)(const char *,uint64_t owner,unsigned,void *,size_t);
     unsigned (*ready)(const char *,uint64_t owner,unsigned access);
+    enum fs_result (*readlink)(const char *,char *,size_t,size_t *);
 };
 struct fs_watch;
 struct uos_fs_event;
@@ -28,6 +29,9 @@ enum fs_result vfs_overlay_mount(void);
 bool vfs_overlay_mounted(void);
 void vfs_register_virtual(const struct vfs_virtual_ops *);
 enum fs_result vfs_mount_host_share(const struct vfs_virtual_ops *);
+enum fs_result vfs_mount_aux(unsigned type,const struct vfs_virtual_ops *);
+enum fs_result vfs_unmount_aux(unsigned type);
+bool vfs_mounted_aux(unsigned type);
 const struct vfs_virtual_ops *vfs_virtual(const char *);
 struct vfs_volume_info { uint64_t max_write_bytes;uint32_t type,version,nodes,used;uint64_t flags; };
 enum fs_result vfs_volume_info(const char *canonical,struct vfs_volume_info *);

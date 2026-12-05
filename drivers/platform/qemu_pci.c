@@ -21,7 +21,7 @@ static void command(uintptr_t address,uint16_t value)
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
-static bool find(uintptr_t dtb,uint32_t key,bool by_id,uintptr_t *config)
+static bool find(uintptr_t dtb,uint32_t key,bool by_id,unsigned index,uintptr_t *config)
 {
     const unsigned char *p;
     uint32_t bytes;
@@ -35,16 +35,18 @@ static bool find(uintptr_t dtb,uint32_t key,bool by_id,uintptr_t *config)
             uintptr_t candidate=device+((uintptr_t)function<<12);
             uint32_t id=get(candidate,0);
             if ((id&0xffff)!=0xffff && (by_id ? id : get(candidate,8)>>8)==key) {
-                *config=candidate;return true;
+                if (!index--) { *config=candidate;return true; }
             }
         }
     }
     return false;
 }
 bool qemu_pci_find(uintptr_t dtb,uint32_t class_code,uintptr_t *config)
-{ return find(dtb,class_code,false,config); }
+{ return find(dtb,class_code,false,0,config); }
+bool qemu_pci_find_nth(uintptr_t dtb,uint32_t class_code,unsigned index,uintptr_t *config)
+{ return find(dtb,class_code,false,index,config); }
 bool qemu_pci_find_id(uintptr_t dtb,uint32_t id,uintptr_t *config)
-{ return find(dtb,id,true,config); }
+{ return find(dtb,id,true,0,config); }
 
 bool qemu_pci_open_bar(struct qemu_pci *pci,const char *owner,uintptr_t config,uintptr_t mmio,size_t aperture,unsigned index)
 {

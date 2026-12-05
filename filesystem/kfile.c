@@ -5,9 +5,10 @@
 #include "console.h"
 #include "heap.h"
 #include "user_abi.h"
+#include "fuse.h"
+#include "net_wire.h"
 #ifndef OUROS_PI5
 #include "tunnel.h"
-#include "net_wire.h"
 #endif
 struct description {
     uint32_t offset,length;
@@ -85,6 +86,9 @@ static void close_descriptor(struct descriptor *fd)
     release_range_locks(fd);
     if (fd->mapping) { --fd->file->mappings; }
     if (!--fd->file->refs) {
+        if (net_equal((const uint8_t *)fd->file->path,(const uint8_t *)"/dev/fuse",sizeof("/dev/fuse"))) {
+            fuse_cancel(fd->owner);
+        }
 #ifndef OUROS_PI5
         if (net_equal((const uint8_t *)fd->file->path,(const uint8_t *)"/dev/tun0",sizeof("/dev/tun0"))) { tunnel_release(fd->owner); }
 #endif
@@ -432,11 +436,16 @@ static enum fs_result write_at(uint64_t owner,uint64_t handle,const void *buffer
     struct description *f=fd->file;
     if (fd->mapping!=mapping || (!mapping && f->mappings)) { return FS_BUSY; }
     if (!positioned) { offset=(f->flags&KFILE_APPEND) ? f->length : f->offset; }
-    if (f->kind==VFS_STREAM_DEVICE || f->kind==VFS_SEEK_DEVICE) {
+    if (f->kind==VFS_STREAM_DEVICE || f->kind==VFS_SEEK_DEVICE || f->kind==VFS_REMOTE_FILE) {
         if (positioned && f->kind==VFS_STREAM_DEVICE) { return FS_UNSUPPORTED; }
         if (!length) { return FS_OK; }
-        enum fs_result r=vfs_virtual(f->path)->write(f->path,owner,offset,buffer,length,count);
-        if (r==FS_OK && !positioned && f->kind==VFS_SEEK_DEVICE) { f->offset+=(uint32_t)*count; }
+        const struct vfs_virtual_ops *ops=vfs_virtual(f->path);
+        if (!ops || !ops->write) { return FS_READ_ONLY; }
+        enum fs_result r=ops->write(f->path,owner,offset,buffer,length,count);
+        if (r==FS_OK && f->kind!=VFS_STREAM_DEVICE) {
+            if (!positioned) { f->offset=(uint32_t)(offset+*count); }
+            if (f->kind==VFS_REMOTE_FILE && offset+*count>f->length) { f->length=(uint32_t)(offset+*count); }
+        }
         return r;
     }
     if (offset>f->length) { return FS_BAD_ARGUMENT; }
@@ -484,14 +493,14 @@ enum fs_result kfile_ioctl(uint64_t owner,uint64_t handle,unsigned request,void 
     struct descriptor *fd=lookup(owner,handle);
     if (!fd) { return FS_BAD_HANDLE; }
     const struct vfs_virtual_ops *ops=vfs_virtual(fd->file->path);
-    return ops ? ops->ioctl(fd->file->path,owner,request,data,bytes) : FS_NOT_TTY;
+    return ops && ops->ioctl ? ops->ioctl(fd->file->path,owner,request,data,bytes) : FS_NOT_TTY;
 }
 unsigned kfile_ready(uint64_t owner,uint64_t handle)
 {
     const struct descriptor *fd=lookup(owner,handle);
     if (!fd) { return UOS_EVENT_ERROR; }
     const struct vfs_virtual_ops *ops=vfs_virtual(fd->file->path);
-    if (ops) { return ops->ready(fd->file->path,owner,fd->flags&ACCESS); }
+    if (ops && ops->ready) { return ops->ready(fd->file->path,owner,fd->flags&ACCESS); }
     return (fd->flags&KFILE_READ ? UOS_EVENT_READ : 0)|(fd->flags&KFILE_WRITE ? UOS_EVENT_WRITE : 0);
 }
 
@@ -516,6 +525,7 @@ enum fs_result kfile_seek(uint64_t owner,uint64_t handle,int64_t delta,enum kfil
     if (operating) { return FS_BUSY; }struct descriptor *fd=lookup(owner,handle);if (!fd) { return FS_BAD_HANDLE; }
     struct description *f=fd->file;
     if (f->kind==VFS_STREAM_DEVICE) { return FS_UNSUPPORTED; }
+    if (fuse_io_busy(f->path)) { return FS_BUSY; }
     uint64_t base=whence==KFILE_SET ? 0 : whence==KFILE_CUR ? f->offset : f->length,next;
     if (delta<0) {
         uint64_t magnitude=(uint64_t)(-(delta+1))+1;if (magnitude>base) { return FS_BAD_ARGUMENT; }next=base-magnitude;

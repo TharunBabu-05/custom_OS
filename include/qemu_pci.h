@@ -11,6 +11,7 @@ struct qemu_pci {
     bool wide;
 };
 bool qemu_pci_find(uintptr_t dtb,uint32_t class_code,uintptr_t *config);
+bool qemu_pci_find_nth(uintptr_t dtb,uint32_t class_code,unsigned index,uintptr_t *config);
 bool qemu_pci_find_id(uintptr_t dtb,uint32_t id,uintptr_t *config);
 bool qemu_pci_open(struct qemu_pci *,const char *owner,uintptr_t config,uintptr_t mmio,size_t aperture);
 bool qemu_pci_open_bar(struct qemu_pci *,const char *owner,uintptr_t config,uintptr_t mmio,size_t aperture,unsigned bar);

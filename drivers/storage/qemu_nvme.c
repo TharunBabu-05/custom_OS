@@ -17,135 +17,163 @@ struct nvme {
     uint64_t physical,sectors;
     uint32_t namespace_id;
     unsigned ticket,step,commands,timeout_ms;
-    bool ready;
+    bool ready,fail_next_read;
 };
-static struct nvme controller;
+static struct nvme controller[2];
 
-static uint32_t read_reg(unsigned offset) { return *(volatile uint32_t *)(uintptr_t)(BAR+offset); }
-static void write_reg(unsigned offset,uint32_t value)
+static uint32_t read_reg(struct nvme *nv,unsigned offset) { return *(volatile uint32_t *)(uintptr_t)(nv->pci.mmio+offset); }
+static void write_reg(struct nvme *nv,unsigned offset,uint32_t value)
 {
     __asm__ volatile("dsb sy" ::: "memory");
-    *(volatile uint32_t *)(uintptr_t)(BAR+offset)=value;
+    *(volatile uint32_t *)(uintptr_t)(nv->pci.mmio+offset)=value;
 }
-static void write_address(unsigned offset,uint64_t value)
-{ write_reg(offset,(uint32_t)value);write_reg(offset+4,(uint32_t)(value>>32)); }
+static void write_address(struct nvme *nv,unsigned offset,uint64_t value)
+{ write_reg(nv,offset,(uint32_t)value);write_reg(nv,offset+4,(uint32_t)(value>>32)); }
 
-static bool ready(bool want)
+static bool ready(struct nvme *nv,bool want)
 {
-    uint64_t start=timer_ticks(),limit=timer_frequency()/1000*controller.timeout_ms;
+    uint64_t start=timer_ticks(),limit=timer_frequency()/1000*nv->timeout_ms;
     do {
-        uint32_t status=read_reg(0x1c);
+        uint32_t status=read_reg(nv,0x1c);
         if ((bool)(status&1)==want) { return !want || !(status&2); }
         if (want && (status&2)) { return false; }
     } while (timer_ticks()-start<limit);
     return false;
 }
 
-static enum block_result submit(unsigned id,unsigned opcode,uint32_t ns,uint64_t prp,uint32_t a,uint32_t b,uint32_t c)
+static enum block_result submit(struct nvme *nv,unsigned id,unsigned opcode,uint32_t ns,uint64_t prp,uint32_t a,uint32_t b,uint32_t c)
 {
-    struct queue *q=&controller.queues[id];
-    unsigned cid=(++controller.commands)&0xffffu;
+    struct queue *q=&nv->queues[id];
+    unsigned cid=(++nv->commands)&0xffffu;
     uint32_t *sq=q->submission+16*q->tail;
     memset(sq,0,64);sq[0]=opcode|(cid<<16);sq[1]=ns;
     sq[6]=(uint32_t)prp;sq[7]=(uint32_t)(prp>>32);sq[10]=a;sq[11]=b;sq[12]=c;
     q->tail=(q->tail+1)%DEPTH;
-    write_reg(0x1000+2*id*controller.step,q->tail);
+    write_reg(nv,0x1000+2*id*nv->step,q->tail);
     volatile uint32_t *cq=q->completion+4*q->head;
-    uint64_t start=timer_ticks(),limit=timer_frequency()/1000*controller.timeout_ms;
+    uint64_t start=timer_ticks(),limit=timer_frequency()/1000*nv->timeout_ms;
     while (((cq[3]>>16)&1)!=q->phase) {
-        if (read_reg(0x1c)&2) { controller.ready=false;return BLOCK_IO; }
-        if (timer_ticks()-start>=limit) { controller.ready=false;return BLOCK_TIMEOUT; }
+        if (read_reg(nv,0x1c)&2) { nv->ready=false;return BLOCK_IO; }
+        if (timer_ticks()-start>=limit) { nv->ready=false;return BLOCK_TIMEOUT; }
     }
     __asm__ volatile("dmb sy" ::: "memory");
     uint32_t status=cq[3],info=cq[2];
     q->head=(q->head+1)%DEPTH;
     if (!q->head) { q->phase^=1; }
-    write_reg(0x1000+(2*id+1)*controller.step,q->head);
+    write_reg(nv,0x1000+(2*id+1)*nv->step,q->head);
     if ((status&0xffff)!=cid || (info>>16)!=id || (info&0xffff)!=q->tail) {
-        controller.ready=false;return BLOCK_IO;
+        nv->ready=false;return BLOCK_IO;
     }
     return (status&0x0ffe0000u) ? BLOCK_IO : BLOCK_OK;
 }
 
-static uint64_t buffer(void) { return controller.physical+4*PAGE_SIZE; }
+static uint64_t buffer(struct nvme *nv) { return nv->physical+4*PAGE_SIZE; }
 
-static bool shutdown(void)
+static bool shutdown(struct nvme *nv)
 {
-    controller.ready=false;
-    if (controller.pci.mmio) {
-        write_reg(0x14,0);
-        if (!ready(false) || !qemu_pci_close(&controller.pci)) { return false; }
+    nv->ready=false;
+    if (nv->pci.mmio) {
+        write_reg(nv,0x14,0);
+        if (!ready(nv,false) || !qemu_pci_close(&nv->pci)) { return false; }
     }
-    if (controller.ticket && !resource_release(controller.ticket)) { return false; }
-    if (controller.physical && !page_free_run(controller.physical,DMA_PAGES)) { return false; }
-    controller=(struct nvme){0};return true;
+    if (nv->ticket && !resource_release(nv->ticket)) { return false; }
+    if (nv->physical && !page_free_run(nv->physical,DMA_PAGES)) { return false; }
+    *nv=(struct nvme){0};return true;
 }
 
-static bool start(uintptr_t dtb)
+static bool start(struct nvme *nv,uintptr_t dtb,unsigned index)
 {
     uintptr_t config;
-    if (!mmu_enabled() || !timer_frequency() || controller.pci.ticket ||
-        !qemu_pci_find(dtb,0x010802,&config) ||
-        !qemu_pci_open(&controller.pci,"qemu-nvme",config,BAR,APERTURE)) { return false; }
-    uint32_t cap=read_reg(0),high=read_reg(4);
-    controller.timeout_ms=((cap>>24)+1)*500;
-    if (controller.timeout_ms>5000) { controller.timeout_ms=5000; }
-    controller.step=4u<<(high&15u);
-    if ((read_reg(0x14)&1) || !ready(false)) { (void)qemu_pci_close(&controller.pci);return false; }
-    if ((cap&65535)<DEPTH-1 || !(high&32) || (high&0xf0000) || controller.step>1024 ||
-        !page_pool_alloc(PAGE_POOL_DMA,DMA_PAGES,(struct memory_range){0,PMM_ADDRESS_LIMIT},&controller.physical)) { goto fail; }
-    uint64_t base=controller.physical;
+    if (!mmu_enabled() || !timer_frequency() || nv->pci.ticket ||
+        !qemu_pci_find_nth(dtb,0x010802,index,&config) ||
+        !qemu_pci_open(&nv->pci,"qemu-nvme",config,BAR+index*APERTURE,APERTURE)) { return false; }
+    uint32_t cap=read_reg(nv,0),high=read_reg(nv,4);
+    nv->timeout_ms=((cap>>24)+1)*500;
+    if (nv->timeout_ms>5000) { nv->timeout_ms=5000; }
+    nv->step=4u<<(high&15u);
+    if ((read_reg(nv,0x14)&1) || !ready(nv,false)) { (void)qemu_pci_close(&nv->pci);return false; }
+    if ((cap&65535)<DEPTH-1 || !(high&32) || (high&0xf0000) || nv->step>1024 ||
+        !page_pool_alloc(PAGE_POOL_DMA,DMA_PAGES,(struct memory_range){0,PMM_ADDRESS_LIMIT},&nv->physical)) { goto fail; }
+    uint64_t base=nv->physical;
     const struct resource_range range={RESOURCE_DMA_MEMORY,0,base,DMA_PAGES*PAGE_SIZE};
-    controller.ticket=resource_acquire("qemu-nvme-dma",&range,1);
-    if (!controller.ticket || !mmu_dma_buffer(base,DMA_PAGES*PAGE_SIZE)) { goto fail; }
+    nv->ticket=resource_acquire("qemu-nvme-dma",&range,1);
+    if (!nv->ticket || !mmu_dma_buffer(base,DMA_PAGES*PAGE_SIZE)) { goto fail; }
     memset((void *)(uintptr_t)base,0,DMA_PAGES*PAGE_SIZE);
     for (unsigned i=0;i<2;++i) {
-        controller.queues[i]=(struct queue){(void *)(uintptr_t)(base+2*i*PAGE_SIZE),
+        nv->queues[i]=(struct queue){(void *)(uintptr_t)(base+2*i*PAGE_SIZE),
             (void *)(uintptr_t)(base+(2*i+1)*PAGE_SIZE),0,0,1};
     }
-    write_reg(0x24,(DEPTH-1)<<16|(DEPTH-1));
-    write_address(0x28,base);write_address(0x30,base+PAGE_SIZE);
-    write_reg(0x14,1|(6u<<16)|(4u<<20));
-    if (!ready(true) || submit(0,6,0,buffer(),1,0,0)!=BLOCK_OK) { goto fail; }
-    const unsigned char *data=(const void *)(uintptr_t)buffer();
+    write_reg(nv,0x24,(DEPTH-1)<<16|(DEPTH-1));
+    write_address(nv,0x28,base);write_address(nv,0x30,base+PAGE_SIZE);
+    write_reg(nv,0x14,1|(6u<<16)|(4u<<20));
+    if (!ready(nv,true) || submit(nv,0,6,0,buffer(nv),1,0,0)!=BLOCK_OK) { goto fail; }
+    const unsigned char *data=(const void *)(uintptr_t)buffer(nv);
     if (!data[0] && !data[1]) { goto fail; }
-    if (submit(0,6,0,buffer(),2,0,0)!=BLOCK_OK) { goto fail; }
-    memcpy(&controller.namespace_id,data,sizeof(controller.namespace_id));
-    if (!controller.namespace_id || submit(0,6,controller.namespace_id,buffer(),0,0,0)!=BLOCK_OK) { goto fail; }
-    memcpy(&controller.sectors,data,sizeof(controller.sectors));
+    if (submit(nv,0,6,0,buffer(nv),2,0,0)!=BLOCK_OK) { goto fail; }
+    memcpy(&nv->namespace_id,data,sizeof(nv->namespace_id));
+    if (!nv->namespace_id || submit(nv,0,6,nv->namespace_id,buffer(nv),0,0,0)!=BLOCK_OK) { goto fail; }
+    memcpy(&nv->sectors,data,sizeof(nv->sectors));
     unsigned format=data[26]&15;
     const unsigned char *lba=data+128+4*format;
-    if (!controller.sectors || format>data[25] || (data[26]&0x70) || lba[0] || lba[1] || lba[2]!=9) { goto fail; }
-    if (submit(0,5,0,base+3*PAGE_SIZE,(DEPTH-1)<<16|1,1,0)!=BLOCK_OK ||
-        submit(0,1,0,base+2*PAGE_SIZE,(DEPTH-1)<<16|1,(1u<<16)|1,0)!=BLOCK_OK) { goto fail; }
-    controller.ready=true;return true;
+    if (!nv->sectors || format>data[25] || (data[26]&0x70) || lba[0] || lba[1] || lba[2]!=9) { goto fail; }
+    if (submit(nv,0,5,0,base+3*PAGE_SIZE,(DEPTH-1)<<16|1,1,0)!=BLOCK_OK ||
+        submit(nv,0,1,0,base+2*PAGE_SIZE,(DEPTH-1)<<16|1,(1u<<16)|1,0)!=BLOCK_OK) { goto fail; }
+    nv->ready=true;return true;
 fail:
-    (void)shutdown();return false;
+    (void)shutdown(nv);return false;
 }
 
-static enum block_result io(uint64_t sector,void *data,bool write)
+static enum block_result io(struct nvme *nv,uint64_t sector,void *data,bool write)
 {
-    if (!controller.ready) { return BLOCK_NOT_READY; }
-    if (sector>=controller.sectors) { return BLOCK_RANGE; }
-    void *bounce=(void *)(uintptr_t)buffer();
+    if (!nv->ready) { return BLOCK_NOT_READY; }
+    if (sector>=nv->sectors) { return BLOCK_RANGE; }
+    void *bounce=(void *)(uintptr_t)buffer(nv);
     if (write) { memcpy(bounce,data,512); }
-    enum block_result status=submit(1,write ? 1 : 2,controller.namespace_id,buffer(),(uint32_t)sector,(uint32_t)(sector>>32),0);
+    enum block_result status=submit(nv,1,write ? 1 : 2,nv->namespace_id,buffer(nv),(uint32_t)sector,(uint32_t)(sector>>32),0);
     if (!write && status==BLOCK_OK) { memcpy(data,bounce,512); }
     return status;
 }
 
-static bool write_fixture(void)
+static enum block_result device_read(void *context,uint64_t lba,unsigned char *data)
+{
+    struct nvme *nv=context;
+    if (nv->fail_next_read) { nv->fail_next_read=false;return BLOCK_IO; }
+    return io(nv,lba,data,false);
+}
+bool qemu_nvme_fault(unsigned index)
+{
+    if (index>=2 || !controller[index].ready) { return false; }
+    controller[index].fail_next_read=true;return true;
+}
+static enum block_result device_write(void *context,uint64_t lba,const unsigned char *data)
+{ return io(context,lba,(void *)data,true); }
+static enum block_result device_flush(void *context)
+{
+    struct nvme *nv=context;
+    return nv->ready ? submit(nv,1,0,nv->namespace_id,0,0,0,0) : BLOCK_NOT_READY;
+}
+bool qemu_nvme_attach(uintptr_t dtb,unsigned index,struct block_device *device)
+{
+    if (index>=2 || !device || !start(&controller[index],dtb,index)) { return false; }
+    *device=(struct block_device){.name="nvme",.sectors=controller[index].sectors,.capacity_known=true,
+        .context=&controller[index],.read=device_read,.write=device_write,.flush=device_flush};
+    return true;
+}
+bool qemu_nvme_detach(unsigned index)
+{ return index<2 && shutdown(&controller[index]); }
+
+static bool write_fixture(struct nvme *nv)
 {
     unsigned char original[512],test[512],observed[512];
     static const char marker[]="OUROS NVME SCRATCH";
-    if (controller.sectors<2 || io(0,original,false)!=BLOCK_OK || !crypto_equal(original,marker,sizeof(marker)-1)) { return false; }
-    uint64_t last=controller.sectors-1;
-    if (io(last,original,false)!=BLOCK_OK) { return false; }
+    if (nv->sectors<2 || io(nv,0,original,false)!=BLOCK_OK || !crypto_equal(original,marker,sizeof(marker)-1)) { return false; }
+    uint64_t last=nv->sectors-1;
+    if (io(nv,last,original,false)!=BLOCK_OK) { return false; }
     for (unsigned i=0;i<sizeof(test);++i) { test[i]=(unsigned char)(i*53+17); }
-    bool good=io(last,test,true)==BLOCK_OK && submit(1,0,controller.namespace_id,0,0,0,0)==BLOCK_OK &&
-        io(last,observed,false)==BLOCK_OK && crypto_equal(test,observed,sizeof(test));
-    bool restored=io(last,original,true)==BLOCK_OK && submit(1,0,controller.namespace_id,0,0,0,0)==BLOCK_OK &&
-        io(last,observed,false)==BLOCK_OK && crypto_equal(original,observed,sizeof(original));
+    bool good=io(nv,last,test,true)==BLOCK_OK && submit(nv,1,0,nv->namespace_id,0,0,0,0)==BLOCK_OK &&
+        io(nv,last,observed,false)==BLOCK_OK && crypto_equal(test,observed,sizeof(test));
+    bool restored=io(nv,last,original,true)==BLOCK_OK && submit(nv,1,0,nv->namespace_id,0,0,0,0)==BLOCK_OK &&
+        io(nv,last,observed,false)==BLOCK_OK && crypto_equal(original,observed,sizeof(original));
     return good && restored;
 }
 
@@ -153,16 +181,17 @@ bool qemu_nvme_command(const char *line,uintptr_t dtb)
 {
     bool write=qemu_command_is(line,"nvmetest write");
     if (!write && !qemu_command_is(line,"nvmetest")) { return false; }
-    if (!start(dtb)) { console_write("NVMe initialization failed.\n");return true; }
-    console_write("NVMe namespace=");console_u64(controller.namespace_id);
-    console_write(" sectors=");console_u64(controller.sectors);console_write("\n");
+    struct nvme *nv=&controller[0];
+    if (!start(nv,dtb,0)) { console_write("NVMe initialization failed.\n");return true; }
+    console_write("NVMe namespace=");console_u64(nv->namespace_id);
+    console_write(" sectors=");console_u64(nv->sectors);console_write("\n");
     unsigned char first[512],again[512];
-    bool good=io(0,first,false)==BLOCK_OK;
+    bool good=io(nv,0,first,false)==BLOCK_OK;
     for (unsigned i=0;good && i<2*DEPTH;++i) {
-        good=io(0,again,false)==BLOCK_OK && crypto_equal(first,again,sizeof(first));
+        good=io(nv,0,again,false)==BLOCK_OK && crypto_equal(first,again,sizeof(first));
     }
-    good=good && io(controller.sectors,again,false)==BLOCK_RANGE && (!write || write_fixture());
-    bool restored=shutdown();
+    good=good && io(nv,nv->sectors,again,false)==BLOCK_RANGE && (!write || write_fixture(nv));
+    bool restored=shutdown(nv);
     console_write(good && restored ? (write ? "PASS: NVMe write, flush, readback, restore and queue wrap.\n" :
         "PASS: NVMe namespace reads, bounds and queue wrap.\n") : "NVMe test failed or scratch marker missing.\n");
     return true;

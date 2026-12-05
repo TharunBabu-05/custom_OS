@@ -320,6 +320,15 @@ bool gzip_unpack(const void *input,size_t size,void *output,size_t cap,size_t *a
     *actual=out.size;return true;
 }
 
+bool deflate_unpack(const void *input,size_t size,void *output,size_t cap,size_t *actual)
+{
+    if (!valid(input,size,output,cap,actual) || !size) { return false; }
+    struct reader r={.in=input,.size=size};
+    struct bytes out={output,0,cap};
+    if (!inflate(&r,&out) || r.at!=r.size) { return false; }
+    *actual=out.size;return true;
+}
+
 bool zlib_unpack(const void *input,size_t size,void *output,size_t cap,size_t *actual)
 {
     if (!valid(input,size,output,cap,actual) || size<8) { return false; }

@@ -6,9 +6,9 @@ Push-Location $ProjectRoot
 try {
     New-Item -ItemType Directory -Force build/file-tests | Out-Null
     $before=(Get-FileHash -LiteralPath $Image -Algorithm SHA256).Hash
-    $sources=@('tests/kfile_host.c','filesystem/kfile.c','filesystem/vfs.c','filesystem/ramfs.c',
+    $sources=@('tests/kfile_host.c','filesystem/kfile.c','filesystem/vfs.c','filesystem/fuse.c','filesystem/ramfs.c',
         'filesystem/fat32.c','filesystem/persist.c','filesystem/data_extents.c','drivers/storage/block.c','lib/sha256.c','kernel/memory/heap.c')
-    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Wmissing-prototypes -Iinclude @sources -o build/file-tests/test-files.exe
+    & $HostCompiler -DOUROS_PI5 -std=c11 -O2 -Wall -Wextra -Werror -Wmissing-prototypes -Iinclude @sources -o build/file-tests/test-files.exe
     if ($LASTEXITCODE -ne 0) { throw 'Owned file handle test compilation failed' }
     & ./build/file-tests/test-files.exe $Image
     if ($LASTEXITCODE -ne 0) { throw 'Owned file handle tests failed' }

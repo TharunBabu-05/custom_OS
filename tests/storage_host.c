@@ -8,6 +8,7 @@
 #include "vfs.h"
 #include "sdhci.h"
 #include "console.h"
+#include "cpu.h"
 #include "memory.h"
 #include "heap.h"
 #include "dt_property.h"
@@ -34,6 +35,9 @@ static enum block_result disk_write(void *context,uint64_t lba,const unsigned ch
 static enum block_result disk_flush(void *context) { (void)context;return BLOCK_OK; }
 static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char arena[BLOCK_CACHE_BACKING_PAGES*BLOCK_CACHE_PAGE_BYTES];
 _Alignas(4096) static unsigned char pages[32][4096]; static bool allocated[32];
+/* These fixtures exercise local filesystems without a scheduled FUSE daemon. */
+uint64_t timer_ticks(void) { return 0; }
+uint64_t timer_frequency(void) { return 0; }
 struct page_stats pages_stats(void) { return (struct page_stats){.ready=true}; }
 bool page_alloc(uint64_t *physical)
 {

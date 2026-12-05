@@ -355,7 +355,7 @@ struct uos_vm_info {
 _Static_assert(sizeof(struct uos_vm_entry)==48,"VM entry ABI size");
 _Static_assert(sizeof(struct uos_vm_info)==216,"VM inventory ABI size");
 /* Query an existing path's mount; zero write limit means read-only. */
-enum { UOS_FS_RAM=1,UOS_FS_FAT=2,UOS_FS_SNAPSHOT=3,UOS_FS_PROC=4,UOS_FS_DEV=5,UOS_FS_9P=6,
+enum { UOS_FS_RAM=1,UOS_FS_FAT=2,UOS_FS_SNAPSHOT=3,UOS_FS_PROC=4,UOS_FS_DEV=5,UOS_FS_9P=6,UOS_FS_ISO=7,UOS_FS_FUSE=8,
        UOS_FS_READONLY=1,UOS_FS_VOLATILE=2 };
 struct uos_fs_info { uint64_t max_write_bytes;uint32_t type,version,node_limit,used_nodes;uint64_t flags; };
 _Static_assert(sizeof(struct uos_fs_info)==32,"filesystem info ABI size");

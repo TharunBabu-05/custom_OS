@@ -1,0 +1,125 @@
+#include "iso9660.h"
+#include "console.h"
+#include "kfile.h"
+#include "user_abi.h"
+#include "qemu_peripherals.h"
+#include <string.h>
+
+#define ISO_PATH "/mnt/iso"
+#define ISO_OWNER (UINT64_MAX-8)
+static struct iso_volume volume;
+static char source[RAMFS_PATH_MAX];
+static uint64_t handle;
+#ifndef OUROS_PI5
+static struct block_device nvme;
+#endif
+static bool prefix(const char *s,const char *p)
+{ while (*p) { if (*s++!=*p++) { return false; } }return true; }
+static bool command_is(const char *s,const char *p)
+{ while (*p && *s==*p) { ++s;++p; }return !*s && !*p; }
+
+static enum fs_result file_read(void *context,uint64_t at,void *out,size_t bytes)
+{
+    size_t count=0;
+    enum fs_result r=vfs_read(context,(uint32_t)at,out,bytes,&count);
+    return r==FS_OK && count!=bytes ? FS_IO : r;
+}
+#ifndef OUROS_PI5
+static enum fs_result device_read(void *context,uint64_t at,void *out,size_t bytes)
+{
+    const struct block_device *device=context;
+    unsigned char sector[512];
+    while (bytes) {
+        size_t within=(size_t)(at%512),n=512-within;
+        if (n>bytes) { n=bytes; }
+        if (block_read(device,at/512,sector)!=BLOCK_OK) { return FS_IO; }
+        memcpy(out,sector+within,n);
+        out=(unsigned char *)out+n;bytes-=n;at+=n;
+    }
+    return FS_OK;
+}
+#endif
+static enum fs_result lookup(const char *path,struct vfs_virtual_node *out)
+{
+    struct iso_node node;
+    enum fs_result r=iso_lookup(&volume,path+sizeof(ISO_PATH)-1,&node);
+    if (r==FS_OK) {
+        *out=(struct vfs_virtual_node){.kind=node.directory ? VFS_DIRECTORY :
+            node.link[0] ? VFS_SYMLINK : VFS_REMOTE_FILE,.bytes=node.directory ? 0 : node.bytes,.readonly=true};
+    }
+    return r;
+}
+static enum fs_result list(const char *path,ramfs_emit emit,void *context)
+{ return iso_list(&volume,path+sizeof(ISO_PATH)-1,emit,context); }
+static enum fs_result open_file(const char *path,uint64_t owner,unsigned access)
+{ (void)path;(void)owner;return access&KFILE_WRITE ? FS_READ_ONLY : FS_OK; }
+static enum fs_result read_file(const char *path,uint64_t owner,uint64_t off,void *out,size_t cap,size_t *actual)
+{
+    (void)owner;
+    struct iso_node node;
+    enum fs_result r=iso_lookup(&volume,path+sizeof(ISO_PATH)-1,&node);
+    return r==FS_OK ? iso_read(&volume,&node,off,out,cap,actual) : r;
+}
+static enum fs_result read_link(const char *path,char *out,size_t cap,size_t *actual)
+{
+    struct iso_node node;
+    enum fs_result r=iso_lookup(&volume,path+sizeof(ISO_PATH)-1,&node);
+    if (r!=FS_OK) { return r; }
+    size_t n=0;while (node.link[n]) { ++n; }
+    if (!n) { return FS_UNSUPPORTED; }
+    if (n>cap) { return FS_PATH_TOO_LONG; }
+    memcpy(out,node.link,n);*actual=n;return FS_OK;
+}
+static unsigned ready(const char *path,uint64_t owner,unsigned access)
+{ (void)path;(void)owner;return access&KFILE_READ ? UOS_EVENT_READ : 0; }
+
+bool iso_command(const char *line,uintptr_t dtb)
+{
+    (void)dtb;
+    if (command_is(line,"isounmount")) {
+        enum fs_result r=vfs_unmount_aux(VFS_ISO);
+        if (r==FS_OK) {
+            if (handle) { (void)kfile_close(ISO_OWNER,handle);handle=0; }
+            volume=(struct iso_volume){0};
+#ifndef OUROS_PI5
+            if (nvme.read && qemu_nvme_detach(0)) { nvme=(struct block_device){0}; }
+#endif
+        }
+        console_write(r==FS_OK ? "ISO unmounted.\n" : "ISO is busy or unavailable.\n");return true;
+    }
+    if (!prefix(line,"isomount") || (line[8] && line[8]!=' ')) { return false; }
+    if (!line[8]) { console_write("Usage: isomount IMAGE|md0|nvme0\n");return true; }
+    if (volume.read) { console_write("ISO already mounted.\n");return true; }
+    const char *arg=line+9;
+    const struct block_device *md=NULL;
+#ifndef OUROS_PI5
+    if (command_is(arg,"md0")) { md=qemu_md_device(); }
+    if (command_is(arg,"nvme0") && !nvme.read && qemu_nvme_attach(dtb,0,&nvme)) { md=&nvme; }
+#endif
+    enum fs_result r=FS_NOT_READY;
+    if (md) {
+#ifndef OUROS_PI5
+        if (md->sectors<=UINT64_MAX/512) { r=iso_mount(&volume,md->sectors*512,device_read,(void *)md); }
+#endif
+    } else if (!command_is(arg,"md0") && !command_is(arg,"nvme0")) {
+        bool directory;
+        r=vfs_resolve("/",arg,source,&directory);
+        if (r==FS_OK && (directory || vfs_virtual(source))) { r=FS_INVALID_PATH; }
+        if (r==FS_OK) { r=kfile_open(ISO_OWNER,"/",source,KFILE_READ,&handle); }
+        uint64_t bytes;
+        if (r==FS_OK) { r=vfs_file_bytes(source,&bytes); }
+        if (r==FS_OK && bytes>UINT32_MAX) { r=FS_FILE_TOO_LARGE; }
+        if (r==FS_OK) { r=iso_mount(&volume,bytes,file_read,source); }
+    }
+    static const struct vfs_virtual_ops ops={.lookup=lookup,.list=list,.open=open_file,
+        .read=read_file,.ready=ready,.readlink=read_link};
+    if (r==FS_OK) { r=vfs_mount_aux(VFS_ISO,&ops); }
+    if (r!=FS_OK) {
+        if (handle) { (void)kfile_close(ISO_OWNER,handle);handle=0; }
+#ifndef OUROS_PI5
+        if (nvme.read && qemu_nvme_detach(0)) { nvme=(struct block_device){0}; }
+#endif
+        volume=(struct iso_volume){0};console_write("ISO mount failed: ");console_write(ramfs_error(r));console_write("\n");
+    } else { console_write("ISO mounted read-only at /mnt/iso.\n"); }
+    return true;
+}

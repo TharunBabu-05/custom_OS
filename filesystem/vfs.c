@@ -45,8 +45,42 @@ enum fs_result vfs_mount_host_share(const struct vfs_virtual_ops *ops)
     if (r==FS_OK) { host_ops=ops; }
     return r;
 }
+static struct aux_mount {
+    const char *path;
+    const struct vfs_virtual_ops *ops;
+} aux_mounts[]={{"/mnt/iso",NULL},{"/mnt/fuse",NULL}};
+static struct aux_mount *aux_mount(unsigned type)
+{ return type==VFS_ISO || type==VFS_FUSE ? &aux_mounts[type-VFS_ISO] : NULL; }
+bool vfs_mounted_aux(unsigned type)
+{
+    const struct aux_mount *mount=aux_mount(type);
+    return mount && mount->ops;
+}
+enum fs_result vfs_mount_aux(unsigned type,const struct vfs_virtual_ops *ops)
+{
+    struct aux_mount *mount=aux_mount(type);
+    if (!mount || !ops) { return FS_BAD_ARGUMENT; }
+    if (mount->ops || kfile_path_busy(mount->path,true)) { return FS_BUSY; }
+    enum fs_result r=ramfs_mkdir(0,mount->path);
+    if (r==FS_OK) { mount->ops=ops; }
+    return r;
+}
+enum fs_result vfs_unmount_aux(unsigned type)
+{
+    struct aux_mount *mount=aux_mount(type);
+    if (!mount || !mount->ops) { return FS_NOT_FOUND; }
+    if (kfile_path_busy(mount->path,true)) { return FS_BUSY; }
+    enum fs_result r=ramfs_remove(0,mount->path,true);
+    if (r==FS_OK) { mount->ops=NULL; }
+    return r;
+}
 const struct vfs_virtual_ops *vfs_virtual(const char *path)
 {
+    if (path) {
+        for (unsigned i=0;i<sizeof(aux_mounts)/sizeof(*aux_mounts);++i) {
+            if (aux_mounts[i].ops && path_suffix(aux_mounts[i].path,path)) { return aux_mounts[i].ops; }
+        }
+    }
     if (host_ops && path && path_suffix("/mnt/host",path)) { return host_ops; }
     if (!virtual_ops || !path) { return NULL; }
     for (unsigned i=0;i<2;++i) {
@@ -666,7 +700,7 @@ enum fs_result vfs_metadata(const char *path,struct fs_metadata *info)
     if (ops) {
         struct vfs_virtual_node node;enum fs_result r=ops->lookup(path,&node);
         if (r!=FS_OK) { return r; }
-        unsigned type=node.kind==VFS_DIRECTORY ? FS_MODE_DIR : (node.kind==VFS_SNAPSHOT_FILE || node.kind==VFS_REMOTE_FILE) ?
+        unsigned type=node.kind==VFS_DIRECTORY ? FS_MODE_DIR : node.kind==VFS_SYMLINK ? FS_MODE_LINK : (node.kind==VFS_SNAPSHOT_FILE || node.kind==VFS_REMOTE_FILE) ?
             FS_MODE_FILE : node.block ? FS_MODE_BLOCK : FS_MODE_CHAR;
         unsigned mode=node.kind==VFS_DIRECTORY ? 0555 : node.readonly ? 0444 : 0666;
         *info=(struct fs_metadata){.bytes=node.bytes,.mode=type|mode,.links=1};
@@ -692,7 +726,9 @@ bool vfs_same_file(const char *a,const char *b)
 enum fs_result vfs_readlink(const char *path,char *buffer,size_t bytes,size_t *count)
 {
     if (vfs_on_extents(path)) { return data_extents_readlink(&extents,data_path(path),buffer,bytes,count); }
-    if (data_path(path) || boot_path(path) || vfs_virtual(path)) { return FS_UNSUPPORTED; }
+    const struct vfs_virtual_ops *ops=vfs_virtual(path);
+    if (ops) { return ops->readlink ? ops->readlink(path,buffer,bytes,count) : FS_UNSUPPORTED; }
+    if (data_path(path) || boot_path(path)) { return FS_UNSUPPORTED; }
     return ramfs_readlink(path,buffer,bytes,count);
 }
 enum fs_result vfs_chmod(const char *path,unsigned mode)
@@ -1215,8 +1251,9 @@ enum fs_result vfs_volume_info(const char *path,struct vfs_volume_info *out)
     if (!path || !out) { return FS_BAD_ARGUMENT; }bool dir;enum fs_result r=stat_path(path,&dir);if (r!=FS_OK) { return r; }
     struct vfs_volume_info info={0};
     if (vfs_virtual(path)) {
-        info.type=path[1]=='m' ? VFS_9P : path[1]=='d' ? VFS_DEV : VFS_PROC;
-        info.flags=VFS_VOLATILE|(info.type!=VFS_DEV ? VFS_READONLY : 0);
+        info.type=path_suffix("/mnt/iso",path) ? VFS_ISO : path_suffix("/mnt/fuse",path) ? VFS_FUSE :
+            path[1]=='m' ? VFS_9P : path[1]=='d' ? VFS_DEV : VFS_PROC;
+        info.flags=VFS_VOLATILE|(info.type!=VFS_DEV && info.type!=VFS_FUSE ? VFS_READONLY : 0);
     } else if (vfs_on_extents(path)) {
         info.type=VFS_SNAPSHOT;info.version=6;info.nodes=DATA_EXTENT_NODES;info.used=extents.nodes;
         if (extents.writable) { info.max_write_bytes=DATA_EXTENT_WRITE_MAX; }

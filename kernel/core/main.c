@@ -54,6 +54,7 @@ unsigned hardening_canary_probe(void)
 #include "platform_health.h"
 #include "pi5_pcie.h"
 #include "crash.h"
+#include "iso9660.h"
 #ifndef OUROS_PI5
 #include "virtio_net.h"
 #include "qemu_peripherals.h"
@@ -253,6 +254,7 @@ static void command(const char *line)
 #ifndef OUROS_PI5
     if (debug_rsp_command(line)) { return; }
     if (qemu_network_command(line)) { return; }
+    if (qemu_md_command(line,firmware_dtb)) { return; }
     if (qemu_nvme_command(line,firmware_dtb)) { return; }
     if (qemu_audio_command(line,firmware_dtb)) { return; }
     if (qemu_desktop_command(line)) { return; }
@@ -262,6 +264,7 @@ static void command(const char *line)
 #ifdef OUROS_DEBUG_MEMORY
     if (hardening_command(line)) { return; }
 #endif
+    if (iso_command(line,firmware_dtb)) { return; }
     if (page_swap_command(line,firmware_dtb)) { return; }
     if (rp1_command(line,firmware_dtb,board.uart_base)) { return; }
     if (rp1_gpio_command(line,firmware_dtb,board.uart_base)) { return; }
@@ -310,8 +313,10 @@ static void command(const char *line)
         console_write("debugbreak (GDB on QEMU UART1 with ouros.debug=on)\n");
         console_write("qnet up|static IPv4|down|ping IPv4|dns NAME [SERVER [PORT]]|mdns|radvd PREFIX|dhcp6\n");
         console_write("desktop [on|off|wallpaper PATH|off] | audio on|off|info | audiotest | nvmetest [write]\n");
+        console_write("md mirror|stripe|status|rebuild N|stop (QEMU NVMe)\n");
         console_write("hvtest | hvinfo | 9pmount TAG (QEMU)\n");
 #endif
+        console_write("isomount IMAGE|md0|nvme0 | isounmount\n");
         console_write("rp1msiinfo [bus|window|vector] (Pi 5 MSI-X inventory and probes)\n");
         console_write("rp1dmatest [cached] (Pi 5 DMA scratch copy)\n");
         console_write("rp1irqtest (GIC edge dispatch on test INTID)\n");

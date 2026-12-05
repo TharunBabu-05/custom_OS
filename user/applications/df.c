@@ -7,6 +7,7 @@ static int show(const char *path)
     uos_puts(path);
     uos_puts(s.type==UOS_FS_SNAPSHOT ? (s.version>=5 ? " extents v" : " snapshot v") :
         s.type==UOS_FS_PROC ? " proc v" : s.type==UOS_FS_DEV ? " devfs v" : s.type==UOS_FS_9P ? " 9p v" :
+        s.type==UOS_FS_ISO ? " iso9660 v" : s.type==UOS_FS_FUSE ? " fuse v" :
         s.type==UOS_FS_RAM ? " ramfs v" : " fat32 v");
     number(s.version);
     uos_puts(" max_file_bytes=");number(s.max_write_bytes);uos_puts(" nodes=");number(s.used_nodes);uos_puts("/");number(s.node_limit);

@@ -204,10 +204,23 @@ static int reflink_case(bool reopen)
     uos_puts("PASS: reflink created a distinct inode and copy-on-write preserved the source.\n");return 0;
 }
 
+static int fuse_case(void)
+{
+    int64_t fd=uos_nfd_open("/mnt/fuse/write",UOS_READ|UOS_WRITE);
+    if (fd<0) { return 80; }
+    unsigned char data[5];
+    if (uos_nfd_read((unsigned)fd,data,5)!=5 || memcmp(data,"seed\n",5) ||
+        uos_nfd_seek((unsigned)fd,0,UOS_SEEK_SET) || uos_nfd_write((unsigned)fd,"live\n",5)!=5 ||
+        uos_nfd_seek((unsigned)fd,0,UOS_SEEK_SET) || uos_nfd_read((unsigned)fd,data,5)!=5 ||
+        memcmp(data,"live\n",5) || uos_nfd_close((unsigned)fd)) { return 81; }
+    uos_puts("PASS: FUSE read and write\n");return 0;
+}
+
 int app_main(void)
 {
     char mode[24];
     if (uos_argc()!=2 || uos_arg(1,mode,sizeof(mode))<=0) { return 2; }
+    if (!strcmp(mode,"fuse")) { return fuse_case(); }
     if (!strcmp(mode,"fat")) { return fat(); }
     if (!strcmp(mode,"ram")) { return links("/tmp/linkcheck",false); }
     if (!strcmp(mode,"data")) { return links("/data/linkcheck",false); }

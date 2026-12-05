@@ -32,7 +32,7 @@ timer. Run `df` in the shell to inspect the mounts, `exit` to reach the kernel
 monitor, or `startup` at the monitor to reopen the shell.
 [Boot and update guide](docs/boot-updates-tharun_verified.md)
 
-The current build produces **149 userland ELF programs**. The OurOS syscall ABI
+The current build produces **152 userland ELF programs**. The OurOS syscall ABI
 defines **133 syscall IDs (0–132)**, including fork, process credentials, IPv6 sockets, demand-paged reservations
 and a microsecond clock.
 The default capacity is **8 foreground process slots and 3 supervised service
@@ -63,6 +63,19 @@ The framebuffer terminal decodes UTF-8 and renders box drawing at 8×16 or 16×3
 NVMe diagnostic with opt-in writes to a marked scratch disk. The `forth` shell
 command compiles and runs integer Forth words interactively or from a source file.
 [Display and audio commands](docs/hdmi-framebuffer.md#qemu-desktop-and-audio)
+
+QEMU can assemble two NVMe disks as RAID-1 or RAID-0, expose the array at
+`/dev/md0`, and mount a read-only ISO-9660 volume at `/mnt/iso`. The mirror
+starts with member zero as the authoritative copy. `md rebuild 1` populates
+the second member. The array configuration is held in memory.
+
+`ubackup` stores SHA-256-addressed 4 KiB chunks with LZ4 compression, verifies
+Merkle manifests, and sends incremental differences over TCP or TLS 1.3.
+`ufuse` serves TAR, ZIP, HTTP, and local-directory providers at `/mnt/fuse`
+through `/dev/fuse`. The bridge supports one administrator-owned mount and
+positioned writes to existing files on the local-directory provider.
+`usynth` streams mono/stereo IMA ADPCM and up to eight FM or wavetable voices
+through `audiod`.
 
 ## The hardware receipts
 

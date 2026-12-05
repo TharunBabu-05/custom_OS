@@ -12,12 +12,16 @@
 #include "heap.h"
 #include "memory.h"
 #include "console.h"
+#include "cpu.h"
 
 _Alignas(4096) static unsigned char page_memory[32][4096];
 static bool used_pages[32];
 static int allocation_budget=-1;
 static unsigned live_pages;
 static unsigned data_min_sectors=DATA_MIN_SECTORS;
+/* These fixtures exercise local filesystems without a scheduled FUSE daemon. */
+uint64_t timer_ticks(void) { return 0; }
+uint64_t timer_frequency(void) { return 0; }
 struct page_stats pages_stats(void)
 { return (struct page_stats){.ready=true,.allocated_pages=live_pages,.free_pages=32-live_pages}; }
 bool page_alloc(uint64_t *physical)

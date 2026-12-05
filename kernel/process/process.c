@@ -21,6 +21,7 @@
 #include "memory.h"
 #include "mmu.h"
 #include "kfile.h"
+#include "fuse.h"
 #include "vfs.h"
 #include "namespace.h"
 #include "heap.h"
@@ -541,6 +542,7 @@ static bool numbered_ipc_token(const struct process *p,uint64_t token)
 }
 static void close_process_files(uint64_t owner)
 {
+    fuse_cancel(numbered_owner(owner));
 #ifndef OUROS_PI5
     ourhv_close_owner(numbered_owner(owner));
     tunnel_release(owner);
@@ -4162,7 +4164,9 @@ static int64_t path_call(struct process *p,struct exception_frame *f)
         q.wanted=f->x[2];
         bool root_listing=root && length(root)==length(absolute) && ancestor(root,absolute);
         if (root_listing) { directory_entry("proc",true,0,&q); }
-        if (vfs_list(absolute,root_listing ? rooted_directory_entry : directory_entry,&q)!=FS_OK || q.bad) { return UOS_ERROR; }
+        if (fuse_path(absolute)) {
+            if (fuse_readdir(absolute,q.wanted,&q.entry,&q.found)!=FS_OK) { return UOS_ERROR; }
+        } else if (vfs_list(absolute,root_listing ? rooted_directory_entry : directory_entry,&q)!=FS_OK || q.bad) { return UOS_ERROR; }
         if (!q.found) { return 0; }
     }
     user_copy(p,out,&q.entry,sizeof(q.entry),true);return f->x[8]==UOS_SYS_STAT ? 0 : 1;
@@ -4807,6 +4811,17 @@ static int64_t numbered_control(struct process *p,const struct exception_frame *
             user_copy(p,flags,&io,sizeof(io),true);return 0;
         }
 #endif
+        if (arg>=UOS_IOCTL_FUSE_MOUNT && arg<=UOS_IOCTL_FUSE_UNMOUNT) {
+            struct uos_fuse_message message;
+            bool fetch=arg==UOS_IOCTL_FUSE_NEXT,reply=arg==UOS_IOCTL_FUSE_REPLY;
+            size_t bytes=fetch || reply ? sizeof(message) : 0;
+            if (f->x[4]!=bytes || (bytes && !user_range(p,flags,bytes,fetch))) { return UOS_EFAULT; }
+            if (reply) { user_copy(p,flags,&message,bytes,false); }
+            enum fs_result r=kfile_ioctl(numbered_owner(p->owner),fd.token,(unsigned)arg,&message,bytes);
+            if (r!=FS_OK) { return numbered_error(r); }
+            if (fetch) { user_copy(p,flags,&message,bytes,true); }
+            return 0;
+        }
         if (f->x[4]>sizeof(struct uos_fb_mode)) { return UOS_ENOTTY; }
         size_t bytes=(size_t)f->x[4];
         if (!user_range(p,flags,bytes,true)) { return UOS_EFAULT; }
@@ -6456,6 +6471,7 @@ static int64_t replace_image(struct process *p,uint64_t address,uint64_t path_ad
     copy(staged->numbered,p->numbered,sizeof(p->numbered));
     staged->stdin_handle=p->stdin_handle;staged->stdout_handle=p->stdout_handle;
     (void)kfile_close_on_exec(p->owner);
+    fuse_cancel(numbered_owner(p->owner));
 #ifndef OUROS_PI5
     qemu_desktop_canvas_release(p->owner);
     qemu_desktop_canvas_release(numbered_owner(p->owner));
@@ -6822,6 +6838,21 @@ static int64_t thread_join(struct process *p,uint64_t tid)
     }
     return UOS_ECHILD;
 }
+/* Retry only operations that have not committed a result when the provider
+ * queues a request. A sleep lets the provider run on the same core. */
+static bool fuse_file_call(uint64_t syscall)
+{
+    return syscall==UOS_SYS_OPEN || syscall==UOS_SYS_READ || syscall==UOS_SYS_WRITE_FILE ||
+        syscall==UOS_SYS_PREAD || syscall==UOS_SYS_PWRITE || syscall==UOS_SYS_STAT ||
+        syscall==UOS_SYS_READDIR || syscall==UOS_SYS_CHDIR;
+}
+static void fuse_syscall_result(struct process *p,struct exception_frame *f,uint64_t original)
+{
+    if (!fuse_end()) { return; }
+    if (!wait_arm(p,SLEEPING,wait_until(2))) { f->x[0]=(uint64_t)UOS_ERROR;return; }
+    f->x[0]=original;f->elr-=4;
+}
+
 static bool thread_syscall(uint64_t call)
 {
     /* Scalar reads are handled separately. Process-wide configuration
@@ -7096,8 +7127,12 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
                 mask|=0777&~(unsigned)f->x[4];
             }
             file_defaults(mask);
+            bool use_fuse=!p->thread_stack && vfs_mounted_aux(VFS_FUSE) &&
+                (operation==UOS_NFD_OPEN || operation==UOS_NFD_READ || operation==UOS_NFD_WRITE);
+            if (use_fuse) { fuse_begin(numbered_owner(p->owner),f->elr); }
             f->x[0]=(uint64_t)(operation==UOS_NFD_READ || operation==UOS_NFD_WRITE ?
                 descriptor_transfer(space,f->x[1],f->x[2],f->x[3],operation==UOS_NFD_READ,false) : numbered_control(space,f));
+            if (use_fuse) { fuse_syscall_result(p,f,operation); }
             file_defaults(0);
             return p->status==READY || schedule(f,false);
         }
@@ -7204,9 +7239,13 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
             if (!wait_arm(p,SLEEPING,timer_ticks()+(hz*duration+units-1)/units)) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
             ++p->sleeps;return schedule(f,false);
         }
+        bool use_fuse=!p->thread_stack && vfs_mounted_aux(VFS_FUSE) && fuse_file_call(f->x[8]);
+        uint64_t original=f->x[0];
+        if (use_fuse) { fuse_begin(numbered_owner(p->owner),f->elr); }
         file_defaults(address_space(p)->file_mask);
         f->x[0]=(uint64_t)syscall(p,f);
-        file_defaults(0);return p->status!=HASH_WAIT || schedule(f,false);
+        if (use_fuse) { fuse_syscall_result(p,f,original); }
+        file_defaults(0);return (p->status!=HASH_WAIT && p->status!=SLEEPING) || schedule(f,false);
     }
     /* A lower-EL data store with a valid FAR and a level-3 permission fault
      * can retry only if it targets a copy-on-write mapping. */

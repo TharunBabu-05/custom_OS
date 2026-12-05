@@ -1,3 +1,4 @@
+#include "audio_client.h"
 #include "audio_stream.h"
 #include "libc.h"
 #include "text_io.h"
@@ -103,47 +104,6 @@ static int serve(unsigned seconds)
     printf("audiod: clients=%u peak=%u blocks=%u\n",accepted,peak,blocks);
     return ok ? 0 : 1;
 }
-static int64_t client_open(const struct audio_format *format,struct audio_ring **ring)
-{
-    int64_t fd=uos_socket(UOS_AF_UNIX,UOS_SOCK_STREAM,0);
-    if (fd<0) { return fd; }
-    bool ok=!uos_connect((unsigned)fd,AUDIO_SOCKET) &&
-        uos_nfd_write((unsigned)fd,format,sizeof(*format))==sizeof(*format);
-    int64_t address=UOS_ERROR;
-    if (ok) {
-        struct uos_poll_fd poll={.fd=(int)fd,.events=UOS_EVENT_READ};
-        unsigned char ack;
-        struct uos_local_message reply={.data=(uintptr_t)&ack,.bytes=1,.fd=-1};
-        if (uos_poll(&poll,1,3000)>0 && uos_recvmsg((unsigned)fd,&reply)==1 && reply.fd>=0) {
-            if (ack==1 && reply.rights==(UOS_READ|UOS_WRITE)) {
-                address=uos_mmap_fd(NULL,AUDIO_SHARED_BYTES,UOS_READ|UOS_WRITE,UOS_MAP_SHARED,(unsigned)reply.fd,0);
-            }
-            (void)uos_nfd_close((unsigned)reply.fd);
-        }
-    }
-    if (address<0) { (void)uos_nfd_close((unsigned)fd);return address; }
-    *ring=(struct audio_ring *)(uintptr_t)address;return fd;
-}
-static bool produce(struct audio_ring *ring,unsigned channels,const int16_t *samples,unsigned frames,int64_t limit)
-{
-    unsigned at=0;
-    while (at<frames && uos_time_ms()<limit) {
-        unsigned read=__atomic_load_n(&ring->consumed,__ATOMIC_ACQUIRE);
-        unsigned write=__atomic_load_n(&ring->produced,__ATOMIC_RELAXED),used=write-read;
-        if (used>AUDIO_RING_FRAMES) { return false; }
-        unsigned count=AUDIO_RING_FRAMES-used;
-        if (count>frames-at) { count=frames-at; }
-        if (!count) { if (uos_sleep_ms(5)<0) { return false; }continue; }
-        for (unsigned i=0;i<count;++i) {
-            for (unsigned ch=0;ch<channels;++ch) {
-                ring->samples[((write+i)%AUDIO_RING_FRAMES)*channels+ch]=samples[(at+i)*channels+ch];
-            }
-        }
-        __atomic_store_n(&ring->produced,write+count,__ATOMIC_RELEASE);
-        at+=count;
-    }
-    return at==frames;
-}
 static int play(uint32_t hz,uint32_t milliseconds,struct audio_format format,const char *path)
 {
     int64_t file=path ? uos_open(path,UOS_READ) : UOS_ERROR;
@@ -156,10 +116,8 @@ static int play(uint32_t hz,uint32_t milliseconds,struct audio_format format,con
         }
         format.rate=wave.rate;format.channels=wave.channels;frames=wave.frames;
     } else { frames=(uint32_t)((uint64_t)format.rate*milliseconds/1000); }
-    struct audio_ring *ring=NULL;
-    int64_t fd=audio_format_valid(&format) ? client_open(&format,&ring) : UOS_ERROR;
-    bool ok=fd>=0;
-    int64_t deadline=uos_time_ms()+2000+(int64_t)frames*1000/(format.rate ? format.rate : 1);
+    struct audio_client client;
+    bool ok=audio_client_open(&client,&format,frames);
     uint32_t phase=0,step=format.rate ? (uint32_t)(((uint64_t)hz<<32)/format.rate) : 0;
     for (uint32_t at=0;ok && at<frames;) {
         int16_t block[AUDIO_CHUNK*2];
@@ -177,17 +135,10 @@ static int play(uint32_t hz,uint32_t milliseconds,struct audio_format format,con
                 block[i]=(int16_t)(2*(int)(sample<32768 ? sample : 65535-sample)-32768);
             }
         }
-        if (ok) { ok=produce(ring,format.channels,block,n,deadline); }
+        if (ok) { ok=audio_client_write(&client,block,n); }
         at+=n;
     }
-    if (ring) {
-        while (ok && !finished(&(struct audio_source){.ring=ring}) && uos_time_ms()<deadline) {
-            if (uos_sleep_ms(5)<0) { ok=false; }
-        }
-        ok=ok && finished(&(struct audio_source){.ring=ring});
-        (void)uos_munmap(ring,AUDIO_SHARED_BYTES);
-    }
-    if (fd>=0) { (void)uos_nfd_close((unsigned)fd); }
+    ok=audio_client_close(&client,ok) && ok;
     if (file>=0) { (void)uos_close((uint64_t)file); }
     uos_puts(ok ? "audiod: stream drained\n" : "audiod: stream failed\n");
     return ok ? 0 : 1;

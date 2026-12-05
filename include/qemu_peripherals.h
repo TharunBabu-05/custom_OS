@@ -7,6 +7,12 @@ static inline bool qemu_command_is(const char *line,const char *name)
     while (*name && *name==*line) { ++name;++line; }
     return !*name && !*line;
 }
+struct block_device;
+bool qemu_nvme_attach(uintptr_t,unsigned,struct block_device *);
+bool qemu_nvme_detach(unsigned);
+bool qemu_nvme_fault(unsigned);
+const struct block_device *qemu_md_device(void);
+bool qemu_md_command(const char *,uintptr_t);
 bool qemu_nvme_command(const char *,uintptr_t dtb);
 bool qemu_audio_command(const char *,uintptr_t dtb);
 bool qemu_audio_streaming(void);
