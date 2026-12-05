@@ -2630,11 +2630,12 @@ struct completion { const char *prefix;char match[TERMINAL_BYTES];unsigned lengt
 static void completion_match(const char *name,bool directory,size_t bytes,void *context)
 {
     (void)bytes;struct completion *c=context;
-    if (c->seen++>=256) { return; }
+    if (c->seen>256) { return; }
     unsigned i=0,valid=0;
     while (c->prefix[i]) { if (c->prefix[i]!=name[i]) { return; }++i; }
     while (name[valid] && completion_char(name[valid])) { ++valid; }
     if (name[valid] || valid+2>sizeof(c->match)) { return; }
+    if (++c->seen>256) { return; }
     unsigned size=valid+(unsigned)directory;
     if (!c->length) {
         copy(c->match,name,valid);if (directory) { c->match[valid]='/'; }c->length=size;

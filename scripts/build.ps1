@@ -79,8 +79,8 @@ try {
             $out="build/$Target"
             $entrySource='arch/aarch64/boot/firmware.S'
             $linker='linker/rpi5.ld'
-            $cpu='cortex-a76'
             if ($Target -eq 'rpi5') {
+                $cpu='cortex-a76'
                 $boardSource='boards/rpi5/board.c'
                 # Keep instruction padding small on the Pi image.
                 $common+=@('-DOUROS_PI5=1','-fno-align-functions','-fno-align-jumps','-fno-align-labels','-fno-align-loops')

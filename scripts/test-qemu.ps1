@@ -107,7 +107,7 @@ $expected=@('OurOS: AArch64 kernel booted','clock_hz=24000000','board=qemu_virt 
     'PASS: SAE H2E group-19 mapping, password token and MAC-bound password element.',
     'PASS: SAE commit/confirm, key derivation, bad-confirm rejection and gated key export.',
     "Cached self-test result from this boot; append ' force' to rerun.",
-    'No Pi RNG200 source on QEMU virt; randomness unavailable.',
+    'virtio-rng unavailable.',
     'help info uartinfo cpuinfo meminfo uptime','timer_hz=',"`r`nnative-windows-ok`r`n", "`r`nbackspace`r`n",'uptime_seconds=',
     'Unknown command. Type help.','Input too long; command discarded.',"`r`nrecovered`r`n",'CPU halted.',
     'Memory: ready','reason=kernel/BSS/stack','reason=DTB','reason=physical page allocator','PMM arena=',

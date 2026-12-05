@@ -221,6 +221,7 @@ def debug(guest):
     guest.send("udbg /data/debug.elf /data/debug.map /boot/QTESTDBG.BIN")
     entry=guest.wait(r"entry pc=0x([0-9a-f]+)").group(1)
     guest.wait(r"^4  .*mov w0, #41$")
+    guest.wait(r"^regs \| dis \[ADDRESS\]")
     guest.send("dis")
     guest.wait(r"^0x[0-9a-f]+ .*movz$")
     guest.send("peek 0")

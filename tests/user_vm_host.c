@@ -1,6 +1,7 @@
 #include "host_assert.h"
 #include <stdlib.h>
 #include <string.h>
+#include "heap.h"
 #include "kfile.h"
 #include "mmu.h"
 #include "user_vm.h"
@@ -21,6 +22,11 @@ void *kmalloc(size_t bytes)
     void *p=calloc(1,bytes);
     if (p) { ++objects; }
     return p;
+}
+void *kcalloc(size_t count,size_t bytes)
+{
+    if (!count || !bytes || count>SIZE_MAX/bytes) { return NULL; }
+    return kmalloc(count*bytes);
 }
 bool kfree(void *p) { if (p) { free(p);--objects; }return true; }
 bool page_alloc(uint64_t *physical)

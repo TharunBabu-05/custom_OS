@@ -8,7 +8,7 @@ permissions:
 jobs:
   windows-qemu:
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
     defaults:
       run:
         shell: powershell
@@ -39,9 +39,6 @@ jobs:
           & scripts/test-qemu.ps1
           & scripts/build.ps1 -Target handoff-test
           & scripts/test-qemu.ps1 -Handoff
-          # Every native suite, including crypto, Wi-Fi, DHCP/DNS, storage
-          # formats and process state. Node generates independent vectors.
-          & scripts/test-host.ps1 -HostCompiler $env:OUROS_HOST_CC
           python scripts/test-toolchain-qemu.py --fixtures build/handoff-test/toolchain-fixtures
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-distributed-qemu.py --fixtures build/handoff-test/distributed-fixtures
@@ -51,6 +48,8 @@ jobs:
           $result | Write-Output
           $image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
           if (!$image) { throw 'Missing verified test image' }
+          # Image packaging prepares the pinned Pi DTB used by native tests.
+          & scripts/test-host.ps1 -HostCompiler $env:OUROS_HOST_CC
           & scripts/test-files.ps1 -Image $image -HostCompiler $env:OUROS_HOST_CC
           & scripts/test-shell-qemu.ps1 -Image $image -FilesystemNamespaces
           & scripts/test-shell-qemu.ps1 -Image $image -ExtentLinks

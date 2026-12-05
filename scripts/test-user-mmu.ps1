@@ -8,7 +8,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'User MMU host compilation failed' }
     & ./build/user-tests/test-user-mmu.exe
     if ($LASTEXITCODE -ne 0) { throw 'User MMU tests failed' }
-    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/user_vm_host.c kernel/process/user_vm.c kernel/memory/mmu_tables.c -o build/user-tests/test-user-vm.exe
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/user_vm_host.c kernel/process/user_vm.c kernel/memory/mmu_tables.c lib/sha256.c lib/crypto.c -o build/user-tests/test-user-vm.exe
     if ($LASTEXITCODE -ne 0) { throw 'User VM test compilation failed' }
     & ./build/user-tests/test-user-vm.exe
     if ($LASTEXITCODE -ne 0) { throw 'User VM host tests failed' }

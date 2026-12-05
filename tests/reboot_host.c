@@ -8,13 +8,14 @@
 #include "network_worker.h"
 #include "platform_health.h"
 #include "reboot.h"
+#include "security_audit.h"
 #include "smp.h"
 #include "vfs.h"
 
 static char calls[16],message[256];
 static unsigned count;
 static bool mounted,requested_poweroff;
-static bool network_ok=true,workers_ok=true,arm_ok=true,cancel_ok=true;
+static bool network_ok=true,workers_ok=true,arm_ok=true,cancel_ok=true,audit_ok=true;
 static enum fs_result flush_result;
 static enum block_result stop_result;
 static struct reset_target requested;
@@ -24,6 +25,7 @@ static void record(char step)
     assert(count+1<sizeof(calls));calls[count++]=step;calls[count]='\0';
 }
 bool vfs_data_mounted(void) { record('m');return mounted; }
+bool audit_flush(void) { record('l');return audit_ok; }
 enum fs_result vfs_data_sync(void) { record('f');return flush_result; }
 enum block_result platform_storage_quiesce(void) { record('q');return stop_result; }
 bool smp_shutdown(void) { record('s');return workers_ok; }
@@ -70,19 +72,19 @@ static void wake_cases(const char *board,const void *dtb,enum reset_method metho
     network_ok=false;
     run(board,dtb,wake,true,FS_OK,BLOCK_OK,"n","network worker active");
     network_ok=true;
-    run(board,dtb,wake,true,FS_IO,BLOCK_OK,"nmf","/data flush failed");
+    run(board,dtb,wake,true,FS_IO,BLOCK_OK,"nmlf","/data flush failed");
     workers_ok=false;
-    run(board,dtb,wake,true,FS_OK,BLOCK_OK,"nmfs","secondary CPU shutdown unverified");
+    run(board,dtb,wake,true,FS_OK,BLOCK_OK,"nmlfs","secondary CPU shutdown unverified");
     workers_ok=true;
     arm_ok=false;
-    run(board,dtb,wake,true,FS_OK,BLOCK_OK,"nmfsa","RTC wake alarm unverified");
+    run(board,dtb,wake,true,FS_OK,BLOCK_OK,"nmlfsa","RTC wake alarm unverified");
     arm_ok=true;
-    run(board,dtb,wake,true,FS_OK,BLOCK_TIMEOUT,"nmfsaqc","RTC wake cancelled.");
+    run(board,dtb,wake,true,FS_OK,BLOCK_TIMEOUT,"nmlfsaqc","RTC wake cancelled.");
     assert(strstr(message,"storage quiesce failed"));
     cancel_ok=false;
-    run(board,dtb,wake,true,FS_OK,BLOCK_TIMEOUT,"nmfsaqc","RTC wake cancellation unverified.");
+    run(board,dtb,wake,true,FS_OK,BLOCK_TIMEOUT,"nmlfsaqc","RTC wake cancellation unverified.");
     cancel_ok=true;
-    run(board,dtb,wake,true,FS_OK,BLOCK_OK,"nmfsaqdiruc","Halt via BCM2712 watchdog.");
+    run(board,dtb,wake,true,FS_OK,BLOCK_OK,"nmlfsaqdiruc","Halt via BCM2712 watchdog.");
     assert(requested_poweroff && requested.method==RESET_BCM2712 && strstr(message,"RTC wake cancelled."));
 }
 static unsigned char *load(const char *path,size_t *length)
@@ -102,14 +104,17 @@ static void target(const char *file,const char *board,enum reset_method method)
     assert(!reset_discover(board,dtb,32,&found));
     for (unsigned off=0;off<2;++off) {
         const char *command=off ? "poweroff" : "reboot";
-        run(board,dtb,command,true,FS_OK,BLOCK_OK,"nmfqsdiru",off ? "Halt via " : "Reset via ");
+        run(board,dtb,command,true,FS_OK,BLOCK_OK,"nmlfqsdiru",off ? "Halt via " : "Reset via ");
         assert(requested.method==method && requested.registers==found.registers && requested_poweroff==(bool)off);
         run(board,dtb,command,false,FS_IO,BLOCK_OK,"nmqsdiru","reset request returned");
-        run(board,dtb,command,true,FS_IO,BLOCK_OK,"nmf","/data flush failed: I/O error");
-        run(board,dtb,command,true,FS_BUSY,BLOCK_OK,"nmf","/data flush failed: busy");
-        run(board,dtb,command,true,FS_OK,BLOCK_TIMEOUT,"nmfq","storage quiesce failed: timeout");
+        run(board,dtb,command,true,FS_IO,BLOCK_OK,"nmlf","/data flush failed: I/O error");
+        run(board,dtb,command,true,FS_BUSY,BLOCK_OK,"nmlf","/data flush failed: busy");
+        run(board,dtb,command,true,FS_OK,BLOCK_TIMEOUT,"nmlfq","storage quiesce failed: timeout");
         run("unsupported",dtb,command,true,FS_OK,BLOCK_OK,"","no supported reset method");
     }
+    audit_ok=false;
+    run(board,dtb,"reboot",true,FS_OK,BLOCK_OK,"nmlfqsdiru","Audit log pending or unavailable.");
+    audit_ok=true;
     wake_cases(board,dtb,method);
     const unsigned char *property;uint32_t size;
     const char *node=method==RESET_BCM2712 ? "/soc@107c000000/watchdog@7d200000" : "/psci";

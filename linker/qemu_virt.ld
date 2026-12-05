@@ -15,7 +15,12 @@ SECTIONS
     .rodata : { *(.rodata .rodata.*) . = ALIGN(4096); } :code
     __rodata_end = .;
     . = ALIGN(4096);
-    .data : { __data_start = .; *(.data .data.*) __data_end = .; } :data
+    .data : {
+        __data_start = .;
+        *(.data .data.*)
+        *(.got .got.*)
+        __data_end = .;
+    } :data
     .bss (NOLOAD) : {
         . = ALIGN(8);
         __bss_start = .;

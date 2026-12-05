@@ -308,7 +308,7 @@ if ($InteractiveEdits) {
     try {
         Session $disk 'interactive-edits' 'cortex-a76' 'on' @(
             "echo cursor-okX$esc[D$esc[3~", 'echo recalled', "$esc[A", "echo draft-ok$esc[A$esc[B",
-            "ec`t echo-completed", "run /boot/HEL`t",
+            "ec`t echo-completed", "run /boot/HELLO.E`t",
             'mkdir /tmp/complete','echo relative-path-ok > /tmp/complete/relative-file','cd /tmp/complete',
             ('cat rela'+[char]9),('echo "quoted argument"; cat ./'+[char]9),('stat /da'+[char]9),'cd /',
             'cp /boot/TEXTCHK.OSH /tmp/editor-view','edit -v /tmp/editor-view',
@@ -317,7 +317,7 @@ if ($InteractiveEdits) {
             'edit -v /tmp/editor-view',@{Text="Z"+[char]17+[char]24;Raw=$true;Delay=1100},
             'head -n 1 /tmp/editor-view',
             'run -t 0 /boot/SPIN.ELF',@{Text='run -t 1 /boot/SPIN.ELF';Delay=2000},
-            'run -t 120 /boot/ECHO.ELF long-budget-ok','bg 31 /boot/SPIN.ELF',
+            'run -t 120 /boot/ECHO.ELF long-budget-ok','bg 301 /boot/SPIN.ELF','bgio 31 - - /boot/SPIN.ELF',
             'run /boot/TMRCHK.ELF clock','run /boot/TMRCHK.ELF active','run /boot/LIBCCHK.ELF',
             'run /boot/VMCHK.ELF lazy','echo stream-ok >> /tmp/test-output','cat /tmp/test-output',
             'exit','deadlineinfo',@{Text='storagebench';Delay=2500},'storageinfo','datacheck',
@@ -328,7 +328,7 @@ if ($InteractiveEdits) {
             'Hello from an OurOS EL0 application.','run -t SECONDS PROGRAM (1..300s)','child exit=124',
             'type=directory bytes=0 path=/data',
             '^S Save ^F Find ^R Replace ^Q Quit ^X Discard','Unsaved changes  ^S Save  ^X Discard',
-            "`nlong-budget-ok`r`n",'shell: timeout must be 1..30s',
+            "`nlong-budget-ok`r`n",'bg: timeout must be 1..300s','bgio: timeout must be 1..30s',
             'PASS: monotonic microsecond clock and sleep deadline.','PASS: microsecond sleeps completed while another EL0 process ran.',
             'PASS: libc file streams.','PASS: demand-backed boot reads, padding, permissions, descriptor lifetime and exec cleanup.',
             "`nstream-ok`r`n",'Storage read benchmark counter_hz=','PASS: read-only storage sectors=512','status=valid',
@@ -763,6 +763,9 @@ if ($Asids) {
 }
 if ($CoreVmSmp) {
     $scalarBatch='appmulti /boot/EXECCHK.ELF /boot/LIMCHK.ELF /boot/TMRCHK.ELF /boot/TMRCHK.ELF'
+    # Permission denials create an audit log on the writable scratch disk.
+    $bootBytes=260097L*512
+    $bootHash=Range-Hash $source 0 $bootBytes
     foreach ($cpu in @(@('cortex-a53','off'),@('cortex-a76','on'))) {
         $name="core-vm-smp-$($cpu[0])"
         $disk=Join-Path $ProjectRoot "build/usb-tests/$name-$([guid]::NewGuid().ToString('N')).img"
@@ -779,7 +782,8 @@ if ($CoreVmSmp) {
                 @{Text=$scalarBatch;Delay=2800},
                 'appshell',@{Text='run /boot/PAGECHK.ELF';Delay=1700},
                 @{Text='source -e /boot/PROCS35.OSH';Delay=9000},'exit',
-                'smptimer','smpirq off','smptimer','smpstop','fileinfo','storagetest','datacheck','pwd','halt'
+                'smptimer','smpirq off','smptimer','smpstop','fileinfo','storagetest','datacheck',
+                'auditinfo','appterm 5 /boot/AUDITD.ELF verify','pwd','halt'
             ) @('Multicore EL0 requires two routed workers',
                 'SMP map CPUs A/unmapped/B/revoked/restored=4/4/4/4/4',
                 'PASS: demand-zero pages, syscall fault-in, quota, protection and cleanup.',
@@ -787,8 +791,9 @@ if ($CoreVmSmp) {
                 'PASS: exec retained PID/cwd/handle cursor and arguments;',
                 'PASS: seven-stage binary pipeline, process inventory and four-job control.',
                 'a1f259d4365ed4320c377ce26f5c8c56dcdc9a89e7b641bfd8eabfbbeac86654',
-                'Multicore EL0 workers=3 peak=4', 'measured_peak=4', 'Open files: 0/16', 'PASS: read-only storage', 'matches_mounted=yes'
-            ) 5 '' $false $false $false 4 $false 12
+                'Multicore EL0 workers=3 peak=4', 'measured_peak=4', 'Open files: 0/16', 'PASS: read-only storage', 'matches_mounted=yes',
+                'PASS: audit chain and requested checkpoint verified.'
+            ) 6 '' $false $false $false 4 $false 12
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
             $timers=@([regex]::Matches($log,'Secondary CPU (\w+) timer=(local|off) arms=(\d+) expiries=(\d+) cancels=(\d+) watchdogs=(\d+)'))
             if ($timers.Count -ne 6) { throw "$name missing worker timer routes" }
@@ -804,7 +809,8 @@ if ($CoreVmSmp) {
                 }
             }
             $scalarLog=[regex]::Match($log,'(?s)> '+[regex]::Escape($scalarBatch)+'\r?\n(.*?)App resources restored; monitor ready\.').Groups[1].Value
-            if ($scalarLog -notmatch 'worker_syscalls=[1-9]\d* worker_svc_mask=0x0+[0-3]?f' -or
+            $workerMask=[regex]::Match($scalarLog,'worker_syscalls=[1-9]\d* worker_svc_mask=0x([0-9a-f]+)')
+            if (!$workerMask.Success -or ([Convert]::ToUInt64($workerMask.Groups[1].Value,16) -band 0xf) -ne 0xf -or
                 [regex]::Matches($scalarLog,'path=/boot/(EXECCHK|LIMCHK|TMRCHK)\.ELF state=exited code=0 syscalls=[1-9]\d+').Count -ne 4 -or
                 [regex]::Matches($scalarLog,'PASS: user timers, event waits, ownership and exec cleanup\.').Count -ne 2 -or
                 [regex]::Matches($log,'PASS: demand-zero pages').Count -ne 2 -or
@@ -812,9 +818,12 @@ if ($CoreVmSmp) {
                 [regex]::Matches($log,'path=/boot/SPIN\.ELF state=timeout code=124').Count -ne 4 -or
                 $log -notmatch 'path=/boot/FAULT\.ELF state=faulted code=125' -or
                 $log -notmatch 'preemptions=[1-9][0-9]*' -or $log -notmatch 'overlapping_pairs=[1-9][0-9]*' -or
-                (Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw "$name concurrency, fault isolation or disk differs" }
+                $log -notmatch 'Audit records=[1-9]\d*' -or (Range-Hash $disk 0 $bootBytes) -ne $bootHash) {
+                throw "$name concurrency, fault isolation, audit records or boot region differs"
+            }
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     }
+    if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Source image changed' }
     return
 }
 if ($ProcessBudgets) {

@@ -181,7 +181,7 @@ static int signals_and_faults(void)
 {
     int64_t pid=spawn(app,"signal",8);
     CHECK(pid>0 && await_state((uint64_t)pid,UOS_PROCESS_IPC_RECV));
-    CHECK(uos_signal_send((uint64_t)uos_getpid(),UOS_SIGUSR1)==UOS_ECHILD);
+    CHECK(!uos_signal_send((uint64_t)uos_getpid(),UOS_SIGUSR1) && uos_signal_wait(0)==UOS_SIGUSR1);
     CHECK(uos_child_fault((uint64_t)pid,(void *)1)==UOS_EFAULT);
     struct uos_fault_info info;
     CHECK(uos_child_fault((uint64_t)pid,&info)==UOS_EAGAIN);

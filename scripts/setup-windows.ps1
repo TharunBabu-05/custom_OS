@@ -22,7 +22,8 @@ function Check-Hash([string]$Name, [string]$Checksum, [string]$Algorithm, [int]$
     if ($actual -ne $match.Value) { throw "Checksum mismatch: $Name. Move the bad download aside and retry." }
 }
 $arm = 'https://developer.arm.com/-/media/Files/downloads/gnu/13.3.rel1/binrel/arm-gnu-toolchain-13.3.rel1-mingw-w64-i686-aarch64-none-elf.zip'
-$qemu = 'https://qemu.weilnetz.de/w64/qemu-w64-setup-20260811'
+# The distributor moves older installers from the landing page to yearly archives.
+$qemu = 'https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20260811'
 Fetch $arm 'arm-gnu.zip'
 Fetch "$arm.sha256asc" 'arm-gnu.sha256asc'
 Check-Hash 'arm-gnu.zip' 'arm-gnu.sha256asc' 'SHA256' 64
