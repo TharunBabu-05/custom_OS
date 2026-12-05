@@ -102,4 +102,9 @@ enum fs_result vfs_patch_open(const char *canonical,uint32_t size,uint32_t offse
  * It must clear access before returning or entering EL0. */
 void vfs_package_edit(bool);
 void vfs_account_edit(bool);
+/* Kernel-only append. No EL0 descriptor can open this file for mutation. */
+enum fs_result vfs_append_audit(uint32_t offset,const void *,size_t);
+enum fs_result vfs_audit_metadata(struct fs_metadata *);
+enum fs_result vfs_read_audit(uint32_t offset,void *,size_t,size_t *);
+bool vfs_audit_writable(void);
 #endif

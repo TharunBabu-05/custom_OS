@@ -1,5 +1,9 @@
 /* SHA-256, FIPS 180-4. Firmware integrity and HMAC/HKDF building block. */
 #include "sha256.h"
+#ifdef OUROS_CRYPTO_ACCEL
+#include "crypto_ce.h"
+#include "user_abi.h"
+#endif
 static uint32_t rotate(uint32_t x,unsigned n) { return (x>>n)|(x<<(32-n)); }
 static void transform(struct sha256 *s)
 {
@@ -18,6 +22,9 @@ static void transform(struct sha256 *s)
         uint32_t a=w[i-15],b=w[i-2];
         w[i]=w[i-16]+(rotate(a,7)^rotate(a,18)^(a>>3))+w[i-7]+(rotate(b,17)^rotate(b,19)^(b>>10));
     }
+#ifdef OUROS_CRYPTO_ACCEL
+    if (s->features&UOS_SYSTEM_SHA2) { crypto_sha256_ce(s->h,w,k);goto wipe; }
+#endif
     uint32_t a=s->h[0],b=s->h[1],c=s->h[2],d=s->h[3],e=s->h[4],f=s->h[5],g=s->h[6],h=s->h[7];
     for (unsigned i=0;i<64;++i) {
         uint32_t t=h+(rotate(e,6)^rotate(e,11)^rotate(e,25))+((e&f)^(~e&g))+k[i]+w[i];
@@ -25,10 +32,18 @@ static void transform(struct sha256 *s)
         h=g;g=f;f=e;e=d+t;d=c;c=b;b=a;a=t+u;
     }
     s->h[0]+=a;s->h[1]+=b;s->h[2]+=c;s->h[3]+=d;s->h[4]+=e;s->h[5]+=f;s->h[6]+=g;s->h[7]+=h;
+#ifdef OUROS_CRYPTO_ACCEL
+wipe:;
+#endif
     volatile uint32_t *erase=w;for (unsigned i=0;i<64;++i) { erase[i]=0; }
 }
 void sha256_init(struct sha256 *s)
-{ *s=(struct sha256){.h={0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19}}; }
+{
+    *s=(struct sha256){.h={0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19}};
+#ifdef OUROS_CRYPTO_ACCEL
+    s->features=crypto_ce_features();
+#endif
+}
 void sha256_update(struct sha256 *s,const void *data,size_t n)
 {
     const unsigned char *p=data; s->bytes+=n;

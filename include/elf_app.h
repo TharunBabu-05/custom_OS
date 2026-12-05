@@ -9,6 +9,8 @@
 enum { APP_PAGE_BYTES=4096,APP_LEGACY_IMAGE_PAGES=16,APP_STACK_PAGES=4,
        APP_IMAGE_BYTES=16*1024*1024,APP_ELF_MAX_BYTES=APP_IMAGE_BYTES,APP_ELF_MAX_SEGMENTS=8 };
 enum { APP_PF_X=1,APP_PF_W=2,APP_PF_R=4 };
+enum { APP_ELF_SIGNATURE_BYTES=104 };
+bool app_elf_authenticate(const void *,size_t,size_t *,unsigned char digest[32],bool *signed_image);
 struct app_segment { uint64_t vaddr,offset,filesz,memsz;uint32_t flags; };
 struct app_image_plan {
     uint64_t entry,end,bias,dynamic,interpreter;

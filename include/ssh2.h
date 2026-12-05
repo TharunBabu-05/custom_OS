@@ -19,6 +19,11 @@ struct ssh_peer {
 };
 struct ssh_fields { const uint8_t *p;size_t n;bool bad; };
 struct ssh_message { uint8_t *p;size_t n,cap;bool bad; };
+struct ssh_signer {
+    void *context;
+    const uint8_t *public_key;
+    size_t (*sign)(void *,const uint8_t digest[32],uint8_t der[72]);
+};
 
 uint8_t ssh_byte(struct ssh_fields *);
 uint32_t ssh_uint(struct ssh_fields *);
@@ -33,5 +38,7 @@ void ssh_push_text(struct ssh_message *,const char *);
 bool ssh_send(struct ssh_peer *,const struct ssh_message *);
 bool ssh_receive(struct ssh_peer *,struct ssh_fields *);
 bool ssh_handshake(struct ssh_peer *,bool server,const uint8_t identity[]);
+bool ssh_handshake_signer(struct ssh_peer *,const struct ssh_signer *);
 bool ssh_authenticate(struct ssh_peer *,bool server,const char *username,const uint8_t credential[]);
+bool ssh_authenticate_signer(struct ssh_peer *,const char *username,const struct ssh_signer *);
 #endif

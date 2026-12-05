@@ -7,6 +7,7 @@ enum { STORAGE_CRYPT_HEADER_LBA=1 };
 struct storage_crypt {
     struct block_device raw;
     struct aes256_xts keys;
+    const struct aes256_xts *kernel_keys;
     uint32_t start,sectors;
 };
 bool storage_crypt_present(const unsigned char header[512]);

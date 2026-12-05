@@ -127,6 +127,12 @@ static bool server_sign(void *key,const unsigned char hash[32],unsigned char der
     crypto_wipe(nonce,sizeof(nonce));
     *n=bytes;return bytes!=0;
 }
+static bool keyring_sign_tls(void *handle,const unsigned char hash[32],unsigned char der[72],size_t *n)
+{
+    int64_t result=uos_key_sign(*(const uint64_t *)handle,hash,der);
+    *n=result>0?(size_t)result:0;
+    return *n!=0;
+}
 static size_t certificate_chain(const unsigned char *data,size_t bytes,struct tls13_certificate *chain)
 {
     size_t count=0;
@@ -151,8 +157,16 @@ bool tls_net_identity_load(struct tls_net_server *server,const char *certificate
 {
     size_t chain_bytes,key_bytes,count;
     if (!tls_file(certificate,server->der,sizeof(server->der),&chain_bytes) ||
-        !(count=certificate_chain(server->der,chain_bytes,server->chain)) ||
-        !tls_file(private_key,server->key,sizeof(server->key),&key_bytes) || key_bytes!=sizeof(server->key)) {
+        !(count=certificate_chain(server->der,chain_bytes,server->chain))) { return false; }
+    if (*private_key=='@') {
+        unsigned char public[64];
+        int64_t key=uos_key_find(private_key+1);
+        if (key<=0 || uos_key_public((uint64_t)key,public)) { return false; }
+        server->key_handle=(uint64_t)key;
+        server->identity=(struct tls13_identity){server->chain,count,keyring_sign_tls,&server->key_handle};
+        return true;
+    }
+    if (!tls_file(private_key,server->key,sizeof(server->key),&key_bytes) || key_bytes!=sizeof(server->key)) {
         crypto_wipe(server->key,sizeof(server->key));
         return false;
     }

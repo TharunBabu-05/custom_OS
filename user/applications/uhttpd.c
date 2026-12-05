@@ -205,10 +205,17 @@ int app_main(void)
     if (argc==expected+1 &&
         (uos_arg(expected,server.cgi,sizeof(server.cgi))<=0 || strncmp(server.cgi,"/boot/",6) ||
          !server.cgi[6] || strchr(server.cgi+6,'/'))) { goto usage; }
-    if (server.secure && (uos_arg(5,identity,sizeof(identity))<=0 ||
-        strncmp(identity,server.data_root ? "/boot/" : "/data/",6) || strchr(identity+6,'/') ||
-        !tls_net_identity_bundle(&server.credentials,identity))) {
-        uos_puts("uhttpd: invalid TLS identity or key within document root\n");return 1;
+    if (server.secure) {
+        bool identity_ok=uos_arg(5,identity,sizeof(identity))>0;
+        char *separator=identity_ok ? strchr(identity,':') : NULL;
+        if (separator && separator[1]=='@') {
+            *separator=0;
+            identity_ok=tls_net_identity_load(&server.credentials,identity,separator+1);
+        } else {
+            identity_ok=identity_ok && !strncmp(identity,server.data_root ? "/boot/" : "/data/",6) &&
+                !strchr(identity+6,'/') && tls_net_identity_bundle(&server.credentials,identity);
+        }
+        if (!identity_ok) { uos_puts("uhttpd: invalid TLS identity or key within document root\n");return 1; }
     }
     int64_t listener=uos_nfd_tcp_listen(number);
     if (listener<0) { uos_puts("uhttpd: cannot listen\n");return 1; }
@@ -221,6 +228,6 @@ int app_main(void)
     crypto_wipe(server.credentials.key,sizeof(server.credentials.key));return rc;
 usage:
     uos_puts("Usage: uhttpd http PORT /boot|/data SECONDS [CGI-ELF]\n"
-             "       uhttpd https PORT /boot|/data SECONDS IDENTITY [CGI-ELF]\n");
+             "       uhttpd https PORT /boot|/data SECONDS IDENTITY|CERT:@KEY [CGI-ELF]\n");
     return 2;
 }

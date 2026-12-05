@@ -16,8 +16,8 @@ Console, QEMU = helpers["Console"], helpers["QEMU"]
 
 
 @contextmanager
-def session(kernel, extra=(), ram=128, boot="ouros.startup=monitor", stderr=None):
-    args = [QEMU, "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "cortex-a76",
+def session(kernel, extra=(), ram=128, boot="ouros.startup=monitor", stderr=None, cpu="cortex-a76"):
+    args = [QEMU, "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", cpu,
             "-smp", "4", "-m", str(ram), "-display", "none", "-monitor", "none",
             "-net", "none", "-serial", "stdio", "-kernel", kernel.with_suffix(".bin"),
             "-append", boot, *extra]

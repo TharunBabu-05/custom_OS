@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Image,[switch]$Https,[string]$TlsDirectory,[string]$SshDirectory,
-      [string]$SshClient='ssh.exe',[switch]$TcpImpairment,
+      [string]$SshClient='ssh.exe',[switch]$TcpImpairment,[switch]$Keyring,
       [ValidateSet('newreno','cubic')][string]$Congestion='newreno')
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
@@ -10,6 +10,7 @@ $kernel=Join-Path $out 'kernel.bin'
 $scratch=Join-Path $out ('qnet-'+[guid]::NewGuid().ToString('N')+'.img')
 Copy-Item -LiteralPath $source -Destination $scratch
 $serviceForward=''
+if ($Keyring -and !$Https -and !$SshDirectory) { throw 'Keyring requires Https or SshDirectory.' }
 function Get-LoopbackPort {
     $reservation=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
     try {
@@ -97,6 +98,22 @@ try {
     Wait-Guest '/boot: FAT32'
     Enter-Guest 'datainit'
     Wait-Guest '/data: OurOS'
+    $httpsKey='/boot/QTESTKEY.BIN'
+    $sshHost='/boot/QTESTSHK.BIN'
+    $sshUser='/boot/QTESTSCK.BIN'
+    if ($Keyring -and $Https) {
+        Enter-Guest "keyload tls-fixture $httpsKey"
+        Wait-Guest 'P-256 key loaded for UID 0'
+        $httpsKey='@tls-fixture'
+    }
+    if ($Keyring -and $SshDirectory) {
+        Enter-Guest "keyload ssh-host $sshHost"
+        Wait-Guest 'P-256 key loaded for UID 0'
+        Enter-Guest "keyload ssh-user $sshUser"
+        Wait-Guest 'P-256 key loaded for UID 0'
+        $sshHost='@ssh-host'
+        $sshUser='@ssh-user'
+    }
     Enter-Guest 'qnet up' 22500
     Enter-Guest 'qnet'
     Wait-Guest 'virtio-net ready address=10.0.2.15 gateway=10.0.2.2'
@@ -144,7 +161,7 @@ try {
     if ($Https) {
         Enter-Guest 'echo https-data-ok > /data/https-check'
         Wait-Guest '^child exit=0$'
-        Enter-Guest 'bg 30 /boot/TCPSRV.ELF https 7002 /data /boot/QTESTCHN.DER /boot/QTESTKEY.BIN'
+        Enter-Guest "bg 30 /boot/TCPSRV.ELF https 7002 /data /boot/QTESTCHN.DER $httpsKey"
         Wait-Guest 'tcpsrv: listening on port 7002'
         Enter-Guest 'httpget 127.0.0.1 7002 fixture.test /https-check 2 /boot/QTESTRCA.DER'
         Wait-Guest '^child exit=0$' 40
@@ -189,20 +206,20 @@ try {
         $sshArgs=@('-F','none','-T','-o','BatchMode=yes','-o','IdentitiesOnly=yes','-o','StrictHostKeyChecking=yes',
             '-o',"UserKnownHostsFile=$known",'-o','ConnectTimeout=10',
             '-p',$sshPort,'-i',(Join-Path $SshDirectory 'user.pem'),'fixture@127.0.0.1')
-        Enter-Guest 'bg 30 /boot/SSH.ELF serve 2222 fixture /boot/QTESTSHK.BIN /boot/QTESTSHA.BIN'
+        Enter-Guest "bg 30 /boot/SSH.ELF serve 2222 fixture $sshHost /boot/QTESTSHA.BIN"
         Wait-Guest 'sshd: listening on port 2222'
         $reply=& $SshClient @sshArgs 'echo fixture-ssh-ok'
         if ($LASTEXITCODE -or ($reply -join "`n") -notmatch '(?m)^fixture-ssh-ok$') { throw "OpenSSH command failed: $reply" }
         Enter-Guest 'waitall'
         Wait-Guest 'job pid=[0-9]+ exit=0'
-        Enter-Guest 'bg 30 /boot/SSH.ELF serve 2222 fixture /boot/QTESTSHK.BIN /boot/QTESTSHA.BIN'
+        Enter-Guest "bg 30 /boot/SSH.ELF serve 2222 fixture $sshHost /boot/QTESTSHA.BIN"
         Wait-Guest 'sshd: listening on port 2222'
-        Enter-Guest "ssh 127.0.0.1 2222 fixture /boot/QTESTSHP.BIN /boot/QTESTSCK.BIN 'echo fixture-guest-ssh-ok'"
+        Enter-Guest "ssh 127.0.0.1 2222 fixture /boot/QTESTSHP.BIN $sshUser 'echo fixture-guest-ssh-ok'"
         Wait-Guest '^fixture-guest-ssh-ok$'
         Wait-Guest '^child exit=0$'
         Enter-Guest 'waitall'
         Wait-Guest 'job pid=[0-9]+ exit=0'
-        Enter-Guest 'bg 30 /boot/SSH.ELF serve 2222 fixture /boot/QTESTSHK.BIN /boot/QTESTSHA.BIN'
+        Enter-Guest "bg 30 /boot/SSH.ELF serve 2222 fixture $sshHost /boot/QTESTSHA.BIN"
         Wait-Guest 'sshd: listening on port 2222'
         $terminalArgs=@($sshArgs | ForEach-Object { if ($_ -eq '-T') { '-tt' } else { $_ } })
         $terminal=@('tty','run /boot/HELLO.ELF','echo fixture-terminal-ok','exit') | & $SshClient @terminalArgs

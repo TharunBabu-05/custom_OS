@@ -2,7 +2,7 @@
 param([ValidateSet('check','virt','rpi5','handoff-test')][string]$Target = 'check',
       [ValidateSet('debug','header')][string]$Console = 'debug',[switch]$KeepBuildFiles,[switch]$Rebuild,
       [ValidateSet('Gcc','Clang')][string]$Compiler='Gcc',[string]$ClangDirectory,
-      [switch]$DebugMemory)
+      [switch]$DebugMemory,[string[]]$ExecPublicKey)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/compact-symbols.ps1"
 . "$PSScriptRoot/reproducible.ps1"
@@ -97,6 +97,23 @@ try {
             $common+='-DOUROS_DEBUG_MEMORY'
         }
         New-Item -ItemType Directory -Force -Path $out | Out-Null
+        $keyFlags=@('-DOUROS_KERNEL_EXEC_VERIFY')
+        if ($ExecPublicKey) {
+            if ($ExecPublicKey.Count -gt 8) { throw 'At most eight execution keys are supported' }
+            $rows=@(foreach ($path in $ExecPublicKey) {
+                [byte[]]$key=[IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $path).Path)
+                if ($key.Length -eq 65 -and $key[0] -eq 4) { $key=[byte[]]$key[1..64] }
+                if ($key.Length -ne 64) { throw 'Expected a raw P-256 X||Y or uncompressed SEC1 public key' }
+                '{'+(($key | ForEach-Object { '0x{0:x2}' -f $_ }) -join ',')+'}'
+            })
+            if (@($rows | Sort-Object -Unique).Count -ne $rows.Count) { throw 'Duplicate execution key' }
+            $header="static const unsigned char exec_keys[][64]={"+($rows -join ',')+"};`nenum { EXEC_KEYS="+$rows.Count+" };`n"
+            $headerPath="$out/execution-keys.h"
+            if (!(Test-Path -LiteralPath $headerPath) -or [IO.File]::ReadAllText((Resolve-Path -LiteralPath $headerPath).Path) -cne $header) {
+                [IO.File]::WriteAllText((Join-Path $ProjectRoot $headerPath),$header,[Text.Encoding]::ASCII)
+            }
+            $keyFlags+=@('-DOUROS_EXEC_KEY_HEADER',"-I$out")
+        }
         $sources = @($entrySource,'arch/aarch64/interrupts/vectors.S','arch/aarch64/interrupts/test_context.S','arch/aarch64/interrupts/test_irq_context.S','arch/aarch64/interrupts/irq.c','kernel/interrupts/exception.c','kernel/interrupts/tick.c','kernel/interrupts/irq_work.c','drivers/irq/gic.c','drivers/irq/gic_dt.c','drivers/irq/irq_probe.c','arch/aarch64/mmu/control.S','arch/aarch64/mmu/runtime.c','kernel/memory/mmu_tables.c',
             $boardSource,'drivers/uart/pl011.c','drivers/timer/arch_timer.c','arch/aarch64/context/switch.S','arch/aarch64/context/fpsimd.S','arch/aarch64/context/test_switch.S','kernel/scheduler/policy.c','kernel/scheduler/tasks.c','kernel/scheduler/smp_lock.c','kernel/scheduler/deadline_queue.c','kernel/scheduler/run_queue.c','kernel/scheduler/cpu_idle.c','kernel/scheduler/edf.c','kernel/scheduler/futex_queue.c',
             'kernel/core/console.c','kernel/core/terminal.c','kernel/core/console_input.c','kernel/core/main.c','kernel/core/trust_time_commands.c','kernel/core/reboot.c','kernel/scheduler/network_worker.c','arch/aarch64/boot/reset.c','drivers/reset/reset_dt.c','lib/memory.c',
@@ -110,7 +127,7 @@ try {
             'drivers/usb/xhci_enumerate.c','drivers/usb/usb_descriptors.c','drivers/storage/usb_bot.c',
             'drivers/storage/brcm_firmware.c','drivers/storage/brcm_start.c','drivers/storage/brcm_control.c','drivers/storage/brcm_prepare.c','drivers/storage/brcm_scan.c','drivers/storage/brcm_auth.c','drivers/storage/brcm_auth_probe.c','drivers/storage/brcm_join_probe.c','drivers/storage/brcm_sae_probe.c','drivers/storage/brcm_assoc.c','drivers/storage/brcm_keys.c','drivers/storage/wifi_target.c','lib/sha256.c','lib/crypto.c','lib/trust_time.c','lib/aes.c','lib/aes_selftest.c','lib/wpa_rsn.c','lib/wpa_keys.c','lib/wpa_probe.c','lib/wpa_group_rekey.c','network/dhcp.c','network/netprobe.c','network/udp.c','network/tcp.c','network/local_socket.c','network/firewall.c','network/dns.c','network/dns_selftest.c','network/session.c','network/netprobe_selftest.c','network/dhcp_selftest.c','lib/wpa_retry_selftest.c','lib/wpa_kde.c','lib/wpa_kde_selftest.c','lib/wpa_keys_selftest.c','lib/p256.c','lib/p256_selftest.c','lib/sae_h2e.c','lib/sae_hunt.c','lib/sae_h2e_selftest.c','lib/sae_session.c','lib/sae_session_selftest.c','drivers/random/rng200.c','drivers/random/pi5_rng200.c','kernel/core/wifi_files.c')
         $sources+=@('kernel/core/package.c','lib/ecdsa.c','network/sntp.c','network/ip_route.c','kernel/core/sntp_command.c','kernel/core/crash.c',
-            'kernel/core/accounts.c','lib/password.c','kernel/core/flight.c','lib/probe_vm.c')
+            'kernel/core/accounts.c','kernel/core/attest.c','kernel/core/keyring.c','kernel/core/security_audit.c','lib/crypto_ce.c','arch/aarch64/crypto/ce.S','lib/password.c','kernel/core/flight.c','lib/probe_vm.c')
         $sources+=@('arch/aarch64/mmu/heap_vm.c','kernel/process/user_vm.c','kernel/memory/page_swap.c',
             'drivers/storage/storage_crypt.c')
         if ($DebugMemory) { $sources+='kernel/memory/hardening.c' }
@@ -171,6 +188,10 @@ try {
             if ($Target -eq 'rpi5' -and $source -eq 'kernel/interrupts/exception.c') {
                 $optimize=@($optimize)+@('-fno-tree-switch-conversion')
             }
+            if ($source -in @('lib/sha256.c','lib/aes.c','lib/crypto_ce.c','arch/aarch64/crypto/ce.S')) {
+                $optimize=@($optimize)+@('-DOUROS_CRYPTO_ACCEL','-DOUROS_KERNEL_CRYPTO')
+            }
+            if ($source -eq 'kernel/process/elf_app.c') { $optimize=@($optimize)+$keyFlags }
             if ($source -eq 'lib/memory.c') { $optimize=@('-DOUROS_MEMORY_PAIRS','-fno-tree-loop-optimize') }
             if ($source -eq 'network/firewall.c') { $optimize=@($optimize)+@('-DOUROS_KERNEL_TRACE') }
             if ($Target -ne 'rpi5' -and $source -eq 'drivers/random/pi5_rng200.c') {

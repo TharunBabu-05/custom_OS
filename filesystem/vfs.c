@@ -12,7 +12,7 @@ static struct persist_volume data_volume;
 static struct data_extents extents;
 static bool data_attempted;
 static enum fs_result data_mount_result;
-static bool package_edit,account_edit;
+static bool package_edit,account_edit,audit_edit;
 enum { WATCH_LIMIT=8,WATCH_QUEUE=8 };
 struct fs_watch {
     struct uos_fs_event events[WATCH_QUEUE];
@@ -120,7 +120,8 @@ static bool watch_matches(const struct fs_watch *watch,const char *path)
 
 static void watch_emit(unsigned kind,const char *path,const char *target)
 {
-    if (same(path,"/data/.passwd") || (target && same(target,"/data/.passwd"))) { return; }
+    if (same(path,"/data/.passwd") || same(path,"/data/.audit") ||
+        (target && (same(target,"/data/.passwd") || same(target,"/data/.audit")))) { return; }
     for (unsigned i=0;i<WATCH_LIMIT;++i) {
         struct fs_watch *watch=watches[i];
         if (!watch || !(watch->mask&kind) || watch->overflow ||
@@ -171,7 +172,11 @@ bool vfs_watch_read(struct fs_watch *watch,struct uos_fs_event *event)
     }
     return true;
 }
-static bool account_locked(const char *path) { return !account_edit && path && same(path,"/data/.passwd"); }
+static bool security_locked(const char *path)
+{
+    return path && ((!account_edit && same(path,"/data/.passwd")) ||
+                    (!audit_edit && same(path,"/data/.audit")));
+}
 void vfs_account_edit(bool enable) { account_edit=enable; }
 void vfs_file_defaults(unsigned mask,uint64_t timestamp)
 { ramfs_set_file_defaults(mask,timestamp);data_extents_file_defaults(mask,timestamp); }
@@ -533,7 +538,7 @@ bool vfs_read_only(const char *path)
         return ops->lookup(path,&node)!=FS_OK || node.readonly;
     }
     return path && ((boot_path(path) && (!boot.writable || boot.failed)) ||
-                    (vfs_on_extents(path) && !extents.writable) || package_locked(path) || account_locked(path));
+                    (vfs_on_extents(path) && !extents.writable) || package_locked(path) || security_locked(path));
 }
 void vfs_boot_info(void)
 {
@@ -556,7 +561,7 @@ void vfs_boot_info(void)
 }
 static enum fs_result stat_path(const char *path,bool *directory)
 {
-    if (account_locked(path) || path_suffix(upper_root,path)) { return FS_ACCESS; }
+    if (security_locked(path) || path_suffix(upper_root,path)) { return FS_ACCESS; }
     if (union_path(path)) {
         struct fs_metadata info;
         enum fs_result r=union_metadata(path,&info);
@@ -839,7 +844,7 @@ enum fs_result vfs_list(const char *absolute,ramfs_emit emit,void *context)
 }
 enum fs_result vfs_read(const char *absolute,uint32_t offset,void *buffer,size_t capacity,size_t *count)
 {
-    if (account_locked(absolute)) { return FS_ACCESS; }
+    if (security_locked(absolute)) { return FS_ACCESS; }
     if (!absolute || !buffer || !count) { return FS_BAD_ARGUMENT; }
     if (path_suffix(upper_root,absolute)) { return FS_ACCESS; }
     char upper[RAMFS_PATH_MAX];
@@ -1009,7 +1014,7 @@ static enum fs_result patch_open(const char *absolute,uint32_t size,uint32_t off
     }
     const char *path=data_path(absolute);
     if (path && extents.generation) {
-        if (deferred_writes && !package_edit) {
+        if (deferred_writes && !package_edit && !audit_edit) {
             struct fs_metadata info;
             enum fs_result r=data_extents_metadata(&extents,path,&info);
             if (r!=FS_OK) { return r; }
@@ -1025,6 +1030,63 @@ enum fs_result vfs_patch_open(const char *absolute,uint32_t size,uint32_t offset
     enum fs_result r=patch_open(absolute,size,offset,bytes,length);
     if (r==FS_OK) { watch_emit(UOS_FS_MODIFY,absolute,NULL); }
     return r;
+}
+enum fs_result vfs_append_audit(uint32_t offset,const void *bytes,size_t length)
+{
+    static const char path[]="/data/.audit";
+    if (audit_edit || !length || length>UINT32_MAX-offset) { return FS_BAD_ARGUMENT; }
+    uint32_t current=0;
+    audit_edit=true;
+    enum fs_result result=vfs_file_size(path,&current);
+    bool create=result==FS_NOT_FOUND && !offset;
+    if (create) {
+        vfs_file_defaults(077,0);
+        result=vfs_write(path,bytes,length);
+        vfs_file_defaults(0,0);
+    }
+    else if (result==FS_OK && current==offset) {
+        if (extents.generation || data_volume.version>=5) {
+            result=vfs_patch_open(path,offset+(uint32_t)length,offset,bytes,length);
+        } else if (offset+length<=data_volume.file_bytes) {
+            unsigned char *contents=kvmalloc(offset+length);
+            if (!contents) { result=FS_NO_MEMORY; }
+            else {
+                size_t got;
+                result=vfs_read(path,0,contents,offset,&got);
+                if (result==FS_OK) {
+                    if (got==offset) {
+                        memcpy(contents+offset,bytes,length);
+                        result=vfs_write(path,contents,offset+length);
+                    } else { result=FS_IO; }
+                }
+                (void)kfree(contents);
+            }
+        } else { result=FS_FILE_TOO_LARGE; }
+    } else { result=FS_IO; }
+    audit_edit=false;
+    return result;
+}
+enum fs_result vfs_audit_metadata(struct fs_metadata *metadata)
+{
+    audit_edit=true;
+    enum fs_result result=vfs_metadata("/data/.audit",metadata);
+    audit_edit=false;
+    return result;
+}
+enum fs_result vfs_read_audit(uint32_t offset,void *data,size_t length,size_t *got)
+{
+    audit_edit=true;
+    enum fs_result result=vfs_read("/data/.audit",offset,data,length,got);
+    audit_edit=false;
+    return result;
+}
+bool vfs_audit_writable(void)
+{
+    if (!vfs_data_mounted()) { return false; }
+    audit_edit=true;
+    bool writable=!vfs_read_only("/data/.audit");
+    audit_edit=false;
+    return writable;
 }
 static enum fs_result touch(const char *path)
 {
@@ -1215,7 +1277,7 @@ static void size_entry(const char *name,bool directory,size_t bytes,void *contex
 }
 enum fs_result vfs_file_bytes(const char *path,uint64_t *bytes)
 {
-    if (account_locked(path)) { return FS_ACCESS; }
+    if (security_locked(path)) { return FS_ACCESS; }
     if (!path || !bytes) { return FS_BAD_ARGUMENT; }*bytes=0;bool directory;
     const struct vfs_virtual_ops *ops=vfs_virtual(path);
     if (ops) {

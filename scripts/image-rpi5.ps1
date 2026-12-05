@@ -3,7 +3,7 @@
 param([ValidateSet('debug','header')][string]$Console = 'debug',[ValidateSet(1,2,3,4,5,6)][int]$DataVersion=4,[string]$DataBackup,
       [string[]]$Repository,[switch]$SpareRecoveryTest,[switch]$WriteBack,[switch]$Uncached,[switch]$KeepBuildFiles,[switch]$BuildOnly,
       [ValidateRange(2,64)][int]$DataSizeGiB=2,[switch]$CompressBootAssets,[string[]]$TestBootFile,
-      [switch]$CrashSymbols,[switch]$OurHVGuest)
+      [switch]$CrashSymbols,[switch]$OurHVGuest,[string]$ExecSigningKey)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/rpi5-profile.ps1"
 . "$PSScriptRoot/disk-image-backups.ps1"
@@ -14,10 +14,17 @@ if ($SpareRecoveryTest -and $DataVersion -notin 5,6) { throw 'SpareRecoveryTest 
 if ($PSBoundParameters.ContainsKey('DataSizeGiB') -and !$extentVolume) { throw 'DataSizeGiB requires v6' }
 if ($extentVolume -and $SpareRecoveryTest -and $DataBackup) { throw 'The v6 spare recovery fixture uses its own v4 archive' }
 $piProfile=Get-Rpi5Profile $Console
-& "$PSScriptRoot/package-rpi5.ps1" -Console $Console -KeepBuildFiles:$KeepBuildFiles
 $out=Join-Path $ProjectRoot $piProfile.Output
 $work=Join-Path $out ('disk-stage-'+[guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $work | Out-Null
+New-Item -ItemType Directory -Force -Path $work | Out-Null
+$executionKey=@()
+if ($ExecSigningKey) {
+    $ExecSigningKey=(Resolve-Path -LiteralPath $ExecSigningKey).Path
+    $executionKey=@((Join-Path $work 'exec-public.bin'))
+    & python "$PSScriptRoot/sign-elf.py" public $ExecSigningKey $executionKey[0]
+    if ($LASTEXITCODE) { throw 'Could not export the execution verification key' }
+}
+& "$PSScriptRoot/package-rpi5.ps1" -Console $Console -KeepBuildFiles:$KeepBuildFiles -ExecPublicKey $executionKey
 $bundle=Join-Path $work 'bundle'
 Expand-Archive -LiteralPath (Join-Path $out 'ouros-rpi5-boot-files.zip') -DestinationPath $bundle
 & "$PSScriptRoot/verify-rpi5-package.ps1" -Directory $bundle
@@ -71,6 +78,10 @@ Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'build/apps') -File | Where-O
 foreach ($library in @('LIBC.SO','LD-OUROS.SO')) {
     Copy-Item -LiteralPath (Join-Path $ProjectRoot "build/apps/$library") -Destination $files
 }
+if ($ExecSigningKey) {
+    & python "$PSScriptRoot/sign-elf.py" directory $ExecSigningKey $files
+    if ($LASTEXITCODE) { throw 'ELF signing failed' }
+}
 Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'user/shell') -File -Filter '*.OSH' |
     Copy-Item -Destination $files
 foreach ($file in $TestBootFile) {
@@ -114,6 +125,7 @@ if ($Console -eq 'header') {
     # The default is write-back kernel text, heap and EL0 backing.
     if ($WriteBack -and $Uncached) { throw 'Choose -WriteBack or -Uncached, not both' }
     $bootArgs=if ($WriteBack) { 'ouros.startup=shell ouros.cache=wb' } elseif ($Uncached) { 'ouros.startup=shell ouros.cache=nc' } else { 'ouros.startup=shell' }
+    if ($ExecSigningKey) { $bootArgs+=' ouros.enforce_sig=1' }
     [IO.File]::WriteAllText((Join-Path $files 'CMDLINE.TXT'),$bootArgs+[char]10,[Text.Encoding]::ASCII)
     $quickStart=@'
 Connect Pi pins 8 TX -> adapter RXD, 10 RX <- adapter TXD, and 6 GND.
@@ -123,6 +135,9 @@ Use exit to reach the monitor, then startup to relaunch the shell.
 HDMI text and supported USB boot keyboards are available when detected.
 '@
 } else {
+    if ($ExecSigningKey) {
+        [IO.File]::WriteAllText((Join-Path $files 'CMDLINE.TXT'),"ouros.enforce_sig=1`n",[Text.Encoding]::ASCII)
+    }
     $quickStart=@'
 Use the dedicated 3-pin debug connector between the HDMI ports.
 Use help at the kernel monitor to inspect the available commands.
@@ -311,7 +326,8 @@ if ($extentVolume) {
     return
 }
 if ($BuildOnly) { Write-Output "IMAGE: $temporary";return }
-if ($Console -eq 'header') {
+# The two-file startup update cannot carry the signed EL0 binaries.
+if ($Console -eq 'header' -and !$ExecSigningKey) {
     $update=Join-Path $work 'OurOS-startup-boot-update.zip'
     $bootFiles=@((Join-Path $files 'OUROS.IMG'),(Join-Path $files 'CMDLINE.TXT'))
     Write-OurOSZip $update @($bootFiles | ForEach-Object { Get-Item -LiteralPath $_ })

@@ -6,6 +6,7 @@
 struct tls_net { uint64_t socket;int64_t deadline,error; };
 struct tls_net_server {
     unsigned char der[TLS13_TRANSCRIPT_MAX],key[32];
+    uint64_t key_handle;
     struct tls13_certificate chain[TLS13_CERT_CHAIN_MAX];
     struct tls13_identity identity;
 };

@@ -16,6 +16,10 @@
 #include "page_swap.h"
 #include "package.h"
 #include "elf_app.h"
+#include "attest.h"
+#include "keyring.h"
+#include "security_audit.h"
+#include "crypto_ce.h"
 #include "user_mmu.h"
 #include "user_vm.h"
 #include "user_abi.h"
@@ -929,6 +933,7 @@ static bool release(struct process *p)
         }
         return resize_charge(p,0);
     }
+    keyring_drop(p->owner);
     close_shared_descriptors(p);
     close_sockets(p->owner);ipc_discard(p);close_process_files(p->owner);
     bool good=release_memory(p);
@@ -991,7 +996,8 @@ enum { LINK_OBJECTS=5 };
 struct link_object {
     struct app_image_plan plan;
     struct app_elf_dynamic dynamic;
-    unsigned char *image;
+    unsigned char *image,digest[32];
+    bool verified;
     char name[13];
 };
 struct link_job { struct process *process;struct link_object module[LINK_OBJECTS];unsigned count; };
@@ -1028,10 +1034,17 @@ static bool open_link_object(struct process *p,struct link_object *module,const 
     if (result!=FS_OK) { return false; }
     uint32_t bytes=0;size_t got=0;
     result=vfs_file_size(path,&bytes);
-    if (result==FS_OK && bytes>=64 && bytes<=APP_ELF_MAX_BYTES) { module->image=kvmalloc(bytes); }
+    if (result==FS_OK && bytes>=64 && bytes<=APP_ELF_MAX_BYTES+APP_ELF_SIGNATURE_BYTES) { module->image=kvmalloc(bytes); }
     bool read=module->image && kfile_read(UINT64_MAX-1,handle,module->image,bytes,&got)==FS_OK && got==bytes;
     (void)kfile_close(UINT64_MAX-1,handle);
-    if (!read || app_elf_plan_at(module->image,bytes,bias,library,&module->plan)!=APP_ELF_OK ||
+    size_t payload;
+    if (!read) { return false; }
+    if (!app_elf_authenticate(module->image,bytes,&payload,module->digest,&module->verified)) {
+        audit_record(UOS_AUDIT_SIGNATURE,0,p->uid,(uint64_t)library);
+        console_write("ELF dependency signature refused: ");console_write(name);console_write("\n");
+        return false;
+    }
+    if (app_elf_plan_at(module->image,payload,bias,library,&module->plan)!=APP_ELF_OK ||
         !module->plan.bias || module->plan.interpreter_bytes ||
         !app_elf_dynamic(module->image,&module->plan,&module->dynamic)) { return false; }
     for (unsigned i=0;i<module->plan.count;++i) {
@@ -1084,6 +1097,11 @@ static bool dynamic_link(struct process *p,const unsigned char *image,const stru
     }
     if (!app_elf_relocate(image,plan,dynamic,link_symbol,link_store,&job) ||
         !app_elf_relocate(loader.image,&loader.plan,&loader.dynamic,link_symbol,link_store,&job)) { goto done; }
+    for (unsigned i=0;i<job.count;++i) {
+        const struct link_object *module=&job.module[i];
+        attest_elf(module->name,module->digest,module->verified);
+    }
+    attest_elf(loader.name,loader.digest,loader.verified);
     *entry=loader.plan.entry;good=true;
 done:
     for (unsigned i=0;i<job.count;++i) { (void)kfree(job.module[i].image); }
@@ -1102,7 +1120,7 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
     if (r==FS_OK && directory) { r=FS_IS_DIR; }
     if (r==FS_OK) { r=kfile_open(UINT64_MAX-1,"/",absolute,KFILE_READ,&h); }
     if (r==FS_OK) { r=vfs_file_size(absolute,&bytes); }
-    if (r==FS_OK && bytes>APP_ELF_MAX_BYTES) { r=FS_FILE_TOO_LARGE; }
+    if (r==FS_OK && bytes>APP_ELF_MAX_BYTES+APP_ELF_SIGNATURE_BYTES) { r=FS_FILE_TOO_LARGE; }
     if (r==FS_OK && bytes>sizeof(process_io.elf)) {
         image=kvmalloc(bytes);
         if (!image) { r=FS_NO_MEMORY; }
@@ -1115,6 +1133,16 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
         for (const unsigned char *s=(const unsigned char *)path;*s;++s) { console_putc(*s>=32 && *s<127 ? (char)*s : '.'); }
         console_write("\n");return false;
     }
+    size_t payload;
+    unsigned char digest[32];
+    bool verified;
+    if (!app_elf_authenticate(image,bytes,&payload,digest,&verified)) {
+        audit_record(UOS_AUDIT_SIGNATURE,0,p->uid,0);
+        console_write("ELF signature refused.\n");
+        if (image!=process_io.elf) { (void)kfree(image); }
+        return false;
+    }
+    bytes=(uint32_t)payload;
     struct app_image_plan plan;
     uint64_t bias=0;
     p->stack_top=USER_STACK_TOP;
@@ -1142,6 +1170,7 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
     }
     if (image!=process_io.elf) { (void)kfree(image); }
     if (!loaded) { return false; }
+    attest_elf(absolute,digest,verified);
     allocate_asid(p);
     p->context=(struct exception_frame){.elr=entry,.spsr=0x340};
     if (plan.interpreter_bytes) { p->context.x[0]=plan.entry; }
@@ -1366,12 +1395,7 @@ static int64_t system_stats(struct process *caller,uint64_t output,uint64_t byte
     if (vfs_boot_mounted()) { snapshot.flags|=UOS_SYSTEM_BOOT; }
     if (vfs_data_mounted()) { snapshot.flags|=UOS_SYSTEM_DATA; }
     if (vfs_data_failed()) { snapshot.flags|=UOS_SYSTEM_DATA_FAILED; }
-    uint64_t pfr0,isar0;
-    __asm__ volatile("mrs %0, id_aa64pfr0_el1; mrs %1, id_aa64isar0_el1" : "=r"(pfr0),"=r"(isar0));
-    /* PFR0.FP and AdvSIMD are 0xf when absent. ISAR0.AES>=1, SHA2>=1. */
-    if (((pfr0>>16)&15)!=15 && ((pfr0>>20)&15)!=15) { snapshot.flags|=UOS_SYSTEM_FPSIMD; }
-    if ((isar0>>4)&15) { snapshot.flags|=UOS_SYSTEM_AES; }
-    if ((isar0>>12)&15) { snapshot.flags|=UOS_SYSTEM_SHA2; }
+    snapshot.flags|=crypto_ce_features();
     user_copy(caller,output,&snapshot,sizeof(snapshot),true);
     return 0;
 }
@@ -1622,6 +1646,7 @@ static void stop_process(struct process *p,enum status status,int code,unsigned 
     pi_cleanup(p);
     p->code=code;
     p->stop_signal=signal;
+    keyring_drop(p->owner);
     user_timers_close_owner(p->owner);
     record_event(p,UOS_PROCESS_EVENT_STOP,0);
     if (p->owner && pid_namespace(p)==p->owner) {
@@ -3143,8 +3168,8 @@ static int64_t restrict_policy(struct process *p,uint64_t permissions)
 static int64_t restrict_syscalls(struct process *p,uint64_t address,uint64_t bytes)
 {
     struct uos_syscall_filter update={0};
-    /* Preserve the filter size used by applications built before ptrace. */
-    if (bytes!=UOS_SYS_CGROUP+1 && bytes!=sizeof(update)) { return UOS_ERROR; }
+    /* Preserve both earlier fixed-size filter ABIs. */
+    if (bytes!=UOS_SYS_CGROUP+1 && bytes!=UOS_SYS_PTRACE+1 && bytes!=sizeof(update)) { return UOS_ERROR; }
     if (!user_range(p,address,bytes,false)) { return UOS_EFAULT; }
     user_copy(p,address,&update,bytes,false);
     for (unsigned i=0;i<sizeof(update.rule);++i) {
@@ -3181,7 +3206,7 @@ static int64_t credential_call(struct process *p,uint64_t action,uint64_t addres
     bool ok=request.bytes && request.bytes<=sizeof(request.password) &&
         accounts_authenticate(request.name,request.password,request.bytes,&result);
     crypto_wipe(&request,sizeof(request));
-    if (!ok) { return UOS_EACCES; }
+    if (!ok) { audit_record(UOS_AUDIT_LOGIN,process_pid(p),p->uid,0);return UOS_EACCES; }
     if (!user_vm_restrict(&p->vm,p->asid)) { return UOS_EBUSY; }
     int64_t changed=restrict_policy(p,p->permissions&result.capabilities);
     if (changed) { return changed; }
@@ -3190,6 +3215,7 @@ static int64_t credential_call(struct process *p,uint64_t action,uint64_t addres
     p->numbered[0]=(struct numbered_fd){.kind=FD_INPUT};
     p->numbered[1]=(struct numbered_fd){.kind=FD_OUTPUT};
     p->numbered[2]=(struct numbered_fd){.kind=FD_CONSOLE};
+    keyring_drop(p->owner);
     p->uid=result.uid;p->gid=result.gid;p->file_mask=077;
     copy(p->cwd,"/",2);
     app_env_init(&p->environment);
@@ -5136,6 +5162,7 @@ static unsigned scalar_syscall(struct exception_frame *f,uint64_t pid,uint64_t t
         }
         return SCALAR_TIME;
     }
+    case UOS_SYS_CRYPTO_FEATURES:f->x[0]=crypto_ce_features();return SCALAR_POLICY;
     case UOS_SYS_GETPID:f->x[0]=pid;return SCALAR_PID;
     case UOS_SYS_GETTID:f->x[0]=tid;return SCALAR_PID;
     case UOS_SYS_ARGC:f->x[0]=argc;return SCALAR_ARGC;
@@ -5523,6 +5550,98 @@ static int64_t vfs_control(struct process *p,const struct exception_frame *f)
     if (r==FS_CROSS_DEVICE) { return UOS_EXDEV; }
     return r==FS_OK ? 0 : numbered_error(r);
 }
+static int64_t attest_call(struct process *p,uint64_t op,uint64_t argument,uint64_t output)
+{
+    if (p->namespaces.mount || pid_namespace(p)) { return UOS_EACCES; }
+    if (op==UOS_ATTEST_QUOTE) {
+        unsigned char nonce[32];
+        struct uos_attestation reply;
+        if (!user_range(p,argument,sizeof(nonce),false) || !user_range(p,output,sizeof(reply),true)) { return UOS_EFAULT; }
+        user_copy(p,argument,nonce,sizeof(nonce),false);
+        attest_quote(nonce,&reply);
+        user_copy(p,output,&reply,sizeof(reply),true);return 0;
+    }
+    if (op==UOS_ATTEST_EVENT) {
+        struct uos_measurement event;
+        if (!user_range(p,output,sizeof(event),true)) { return UOS_EFAULT; }
+        if (!attest_event(argument,&event)) { return UOS_ENOENT; }
+        user_copy(p,output,&event,sizeof(event),true);return 0;
+    }
+    return UOS_ERROR;
+}
+
+static int64_t keyctl_call(struct process *p,const struct exception_frame *f)
+{
+    struct key_identity who={.owner=p->owner,.uid=p->uid,.private_only=
+        p->permissions!=UOS_POLICY_ALL || p->namespaces.ipc || p->namespaces.mount};
+    uint64_t op=f->x[0],id=f->x[1],input=f->x[2],output=f->x[3];
+    if (op==UOS_KEY_IMPORT || op==UOS_KEY_GENERATE) {
+        struct uos_key_spec spec;
+        if (!user_range(p,id,sizeof(spec),false)) { return UOS_EFAULT; }
+        user_copy(p,id,&spec,sizeof(spec),false);
+        int64_t result=keyring_add(who,&spec,op==UOS_KEY_GENERATE);
+        crypto_wipe(&spec,sizeof(spec));return result;
+    }
+    if (op==UOS_KEY_FIND) {
+        char name[UOS_KEY_NAME];
+        if (!input || input>=sizeof(name)) { return UOS_ERROR; }
+        if (!user_range(p,id,input,false)) { return UOS_EFAULT; }
+        user_copy(p,id,name,input,false);
+        for (unsigned i=0;i<input;++i) { if (!name[i]) { return UOS_ERROR; } }
+        name[input]=0;return keyring_find(who,name);
+    }
+    if (op==UOS_KEY_REVOKE) { return keyring_revoke(who,id); }
+    unsigned char reply[72];
+    int64_t result;
+    if (op==UOS_KEY_PUBLIC) {
+        if (!user_range(p,input,64,true)) { return UOS_EFAULT; }
+        result=keyring_public(who,id,reply);
+        if (!result) { user_copy(p,input,reply,64,true); }
+    } else if (op==UOS_KEY_SIGN) {
+        unsigned char hash[32];
+        if (!user_range(p,input,sizeof(hash),false) || !user_range(p,output,sizeof(reply),true)) { return UOS_EFAULT; }
+        user_copy(p,input,hash,sizeof(hash),false);
+        result=keyring_sign(who,id,hash,reply);
+        if (result>0) { user_copy(p,output,reply,(size_t)result,true); }
+    } else if (op==UOS_KEY_MAC) {
+        unsigned char message[UOS_KEY_MESSAGE_MAX];
+        uint64_t length=f->x[4];
+        if (length>sizeof(message)) { return UOS_ERROR; }
+        if ((length && !user_range(p,input,length,false)) || !user_range(p,output,32,true)) { return UOS_EFAULT; }
+        if (length) { user_copy(p,input,message,length,false); }
+        result=keyring_mac(who,id,message,length,reply);
+        crypto_wipe(message,length);
+        if (!result) { user_copy(p,output,reply,32,true); }
+    } else { return UOS_ERROR; }
+    crypto_wipe(reply,sizeof(reply));return result;
+}
+
+static int64_t audit_call(struct process *p,uint64_t op,uint64_t argument,uint64_t output)
+{
+    if (p->uid || p->permissions!=UOS_POLICY_ALL || p->namespaces.mount || pid_namespace(p)) { return UOS_EACCES; }
+    switch (op) {
+    case UOS_AUDIT_STATUS: {
+        struct uos_audit_status status;
+        if (!user_range(p,argument,sizeof(status),true)) { return UOS_EFAULT; }
+        audit_status(&status);user_copy(p,argument,&status,sizeof(status),true);return 0;
+    }
+    case UOS_AUDIT_VERIFY: {
+        unsigned char expected[32];
+        if (argument && !user_range(p,argument,sizeof(expected),false)) { return UOS_EFAULT; }
+        if (argument) { user_copy(p,argument,expected,sizeof(expected),false); }
+        return audit_verify(argument ? expected : NULL) ? 0 : UOS_ERROR;
+    }
+    case UOS_AUDIT_READ: {
+        struct uos_audit_record record;
+        if (!user_range(p,output,sizeof(record),true)) { return UOS_EFAULT; }
+        if (!audit_read(argument,&record)) { return UOS_ENOENT; }
+        user_copy(p,output,&record,sizeof(record),true);return 0;
+    }
+    case UOS_AUDIT_FLUSH:return audit_flush() ? 0 : UOS_ERROR;
+    default:return UOS_ERROR;
+    }
+}
+
 static int64_t syscall(struct process *p,struct exception_frame *f)
 {
     uint64_t a=f->x[0],b=f->x[1],c=f->x[2];unsigned char buffer[512];size_t count=0;enum fs_result r;
@@ -5549,6 +5668,9 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
     case UOS_SYS_POLICY_RESTRICT:return a==UOS_POLICY_FILTER ? restrict_syscalls(p,b,c) : restrict_policy(p,a);
     case UOS_SYS_CGROUP:return group_call(p,a,b,c);
     case UOS_SYS_CREDENTIALS:return credential_call(p,a,b);
+    case UOS_SYS_ATTEST:return attest_call(p,a,b,c);
+    case UOS_SYS_KEYCTL:return keyctl_call(p,f);
+    case UOS_SYS_AUDIT:return audit_call(p,a,b,c);
     case UOS_SYS_IPV6_SOCKET: {
         struct uos_ipv6_peer peer;
         if (a>UOS_IPV6_UDP_OPEN) { return UOS_ERROR; }
@@ -6478,6 +6600,7 @@ static int64_t replace_image(struct process *p,uint64_t address,uint64_t path_ad
     qemu_desktop_canvas_release(numbered_owner(p->owner));
 #endif
     user_timers_close_owner(p->owner);
+    keyring_drop(p->owner);
     fp_forget(p);
     copy(p,staged,sizeof(*p));zero(staged,sizeof(*staged));
     if (p->asid) { asid_owners[p->asid]=p; }
@@ -6963,6 +7086,7 @@ static int64_t ptrace_call(struct process *p,const struct exception_frame *frame
         return word;
     }
     if (op!=UOS_PTRACE_POKETEXT || value>UINT32_MAX) { return UOS_ERROR; }
+    if (exec_signature_required()) { return UOS_EACCES; }
     uint32_t word=(uint32_t)value;
     copy((void *)(uintptr_t)row.physical,&word,sizeof(word));
     mmu_clean_user_code(row.physical&~(PAGE_SIZE-1));mmu_publish_user_code();
@@ -7003,6 +7127,7 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
     ++p->calls;
     struct process *space=address_space(p);
     unsigned rule=syscall_rule(space->syscall_filter.rule,f);
+    if (rule) { audit_record(UOS_AUDIT_FILTER,process_pid(space),space->uid,f->x[8] | (uint64_t)rule<<32); }
     if (rule==UOS_FILTER_KILL) {
         stop_process(space,CANCELLED,128+UOS_SIGSYS,UOS_SIGSYS);
         for (struct process *thread=tasks;thread;thread=thread->next) {
@@ -7022,7 +7147,9 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
         if (p->thread_stack && !thread_syscall(f->x[8])) {
             f->x[0]=(uint64_t)UOS_EACCES;return true;
         }
-        if (p->permissions!=UOS_POLICY_ALL && (syscall_permission(p,f)&~p->permissions)) {
+        unsigned denied=syscall_permission(p,f)&~p->permissions;
+        if (denied) {
+            audit_record(UOS_AUDIT_CAPABILITY,process_pid(space),space->uid,f->x[8] | (uint64_t)denied<<32);
             f->x[0]=(uint64_t)UOS_EACCES;
             return true;
         }
@@ -7244,7 +7371,11 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
         uint64_t original=f->x[0];
         if (use_fuse) { fuse_begin(numbered_owner(p->owner),f->elr); }
         file_defaults(address_space(p)->file_mask);
+        uint64_t call=f->x[8];
         f->x[0]=(uint64_t)syscall(p,f);
+        if ((int64_t)f->x[0]==UOS_EACCES && call!=UOS_SYS_CREDENTIALS) {
+            audit_record(UOS_AUDIT_CAPABILITY,process_pid(space),space->uid,call);
+        }
         if (use_fuse) { fuse_syscall_result(p,f,original); }
         file_defaults(0);return (p->status!=HASH_WAIT && p->status!=SLEEPING) || schedule(f,false);
     }
@@ -7623,6 +7754,7 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
     uint64_t steals=0,migrations=0,worker_only=0,lane_dispatches[RUN_QUEUE_CPUS]={0};
     while (foreground_live()) {
         balloon_service();
+        audit_service();
         network_worker_service();
         refresh();
         if (!foreground_live()) { break; }
@@ -7879,6 +8011,7 @@ static int run(const char *const *paths,unsigned count,unsigned repeat,const str
         if (workers) { fp_release();run_remote(worker_mask,workers,flags); }
         else for (;;) {
             balloon_service();
+            audit_service();
             network_worker_service();
             refresh();
             if (!foreground_live()) { break; }

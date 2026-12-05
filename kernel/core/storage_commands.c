@@ -14,6 +14,8 @@
 #include "memory.h"
 #include "namespace.h"
 #include "storage_crypt.h"
+#include "attest.h"
+#include "keyring.h"
 #include "crypto.h"
 #include "user_abi.h"
 static struct block_device disk;
@@ -80,6 +82,7 @@ bool storage_mount_boot(void)
         if (r!=FS_OK) { console_write("FAT mount failed: "); console_write(ramfs_error(r)); console_write("\n"); }
     }
     vfs_boot_info();
+    attest_boot_config();
     return vfs_boot_mounted();
 }
 bool storage_mount_data(void)
@@ -101,14 +104,14 @@ bool storage_mount_data(void)
             }
             console_write("OurFS-Crypt password (input hidden):\n");
             bool ok=console_read_secret(password,sizeof(password),&length) &&
-                storage_crypt_unlock(header,password,length,encrypted.start,encrypted.sectors,&encrypted.keys);
+                storage_crypt_unlock(header,password,length,encrypted.start,encrypted.sectors,keyring_disk_buffer());
             crypto_wipe(password,sizeof(password));
-            if (!ok) { console_write("OurFS-Crypt unlock failed.\n");return false; }
-            encrypted.raw=disk;encrypted.raw.cached=false;selected=storage_crypt_device(&encrypted);
+            if (!ok) { keyring_disk_clear();console_write("OurFS-Crypt unlock failed.\n");return false; }
+            encrypted.kernel_keys=keyring_disk_buffer();encrypted.raw=disk;encrypted.raw.cached=false;selected=storage_crypt_device(&encrypted);
         }
         enum fs_result r=vfs_mount_data(&selected);
         if (r!=FS_OK) {
-            if (crypt) { crypto_wipe(&encrypted,sizeof(encrypted)); }
+            if (crypt) { keyring_disk_clear();crypto_wipe(&encrypted,sizeof(encrypted)); }
             console_write("Data mount failed: ");console_write(ramfs_error(r));console_write(". No formatting attempted.\n");
             vfs_data_info();platform_storage_info();return false;
         }

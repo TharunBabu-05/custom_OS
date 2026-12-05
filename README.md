@@ -32,8 +32,8 @@ timer. Run `df` in the shell to inspect the mounts, `exit` to reach the kernel
 monitor, or `startup` at the monitor to reopen the shell.
 [Boot and update guide](docs/boot-updates-tharun_verified.md)
 
-The current build produces **152 userland ELF programs**. The OurOS syscall ABI
-defines **133 syscall IDs (0–132)**, including fork, process credentials, IPv6 sockets, demand-paged reservations
+The current build produces **154 userland ELF programs**. The OurOS syscall ABI
+defines **137 syscall IDs (0–136)**, including fork, process credentials, IPv6 sockets, demand-paged reservations
 and a microsecond clock.
 The default capacity is **8 foreground process slots and 3 supervised service
 slots**. Set either limit to zero with `proclimits` to admit tasks as
@@ -83,6 +83,11 @@ and endpoint BARs. NVMe can route MSI-X to an SMP worker or run in an
 SMMUv3 DMA domain. VirtIO supplies entropy and handles host balloon requests.
 `cpuidle` reports each CPU's active, WFI and WFE time in microseconds.
 [QEMU platform checks](docs/qemu-platform.md)
+
+The security ABI exposes boot measurements, kernel-isolated keys and a
+tamper-evident audit log. An opt-in image profile enforces signatures on EL0
+applications and their libraries. AES, SHA-256 and GCM use ARM Crypto
+Extensions when the CPU provides them. [Boot integrity and cryptographic services](docs/integrity.md)
 
 ## The hardware receipts
 

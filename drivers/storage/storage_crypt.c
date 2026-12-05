@@ -58,7 +58,7 @@ static enum block_result read_sector(void *context,uint64_t lba,unsigned char *d
     struct storage_crypt *state=context;
     if (lba && !contains(state,lba)) { return BLOCK_RANGE; }
     enum block_result r=block_read(&state->raw,lba,data);
-    if (r==BLOCK_OK && lba) { aes256_xts_sector(&state->keys,lba-state->start,data,true); }
+    if (r==BLOCK_OK && lba) { aes256_xts_sector(state->kernel_keys ? state->kernel_keys : &state->keys,lba-state->start,data,true); }
     return r;
 }
 static enum block_result write_sector(void *context,uint64_t lba,const unsigned char *data)
@@ -67,7 +67,7 @@ static enum block_result write_sector(void *context,uint64_t lba,const unsigned 
     if (!contains(state,lba)) { return BLOCK_RANGE; }
     unsigned char encrypted[512];
     memcpy(encrypted,data,sizeof(encrypted));
-    aes256_xts_sector(&state->keys,lba-state->start,encrypted,false);
+    aes256_xts_sector(state->kernel_keys ? state->kernel_keys : &state->keys,lba-state->start,encrypted,false);
     enum block_result r=block_write(&state->raw,lba,encrypted);
     crypto_wipe(encrypted,sizeof(encrypted));
     return r;

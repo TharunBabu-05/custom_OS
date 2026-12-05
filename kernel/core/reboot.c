@@ -4,6 +4,7 @@
 #include "network_worker.h"
 #include "platform_health.h"
 #include "reboot.h"
+#include "security_audit.h"
 #include "smp.h"
 #include "vfs.h"
 
@@ -34,6 +35,7 @@ static void system_power_transition(const char *board,uintptr_t dtb,bool powerof
     /* The monitor owns the foreground. Filesystem and block operations finish
      * synchronously, and neither the timer nor the probe starts storage I/O. */
     if (vfs_data_mounted()) {
+        if (!audit_flush()) { console_write("Audit log pending or unavailable.\n"); }
         enum fs_result sync=vfs_data_sync();
         if (sync!=FS_OK) {
             console_write(name); console_write(" refused: /data flush failed: ");

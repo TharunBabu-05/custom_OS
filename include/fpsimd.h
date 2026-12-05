@@ -7,9 +7,8 @@
 struct fp_state { _Alignas(16) uint64_t v[64];uint32_t fpsr,fpcr;uint64_t reserved; };
 _Static_assert(sizeof(struct fp_state)==528,"FP state layout");
 _Static_assert(offsetof(struct fp_state,fpsr)==512,"FP status offset");
-/* Assembly helpers. The kernel never uses FP/SIMD itself; these move the
- * EL0 register file and select whether EL0 accesses trap (EC 0x07). EL1
- * accesses never trap once fp_access has run on a CPU. */
+/* Move the EL0 register file and select whether EL0 accesses trap (EC 0x07).
+ * Kernel crypto routines preserve their scratch vectors and access state. */
 void fp_save(struct fp_state *);
 void fp_load(const struct fp_state *);
 void fp_zero(void);

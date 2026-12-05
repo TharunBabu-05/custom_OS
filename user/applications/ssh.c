@@ -299,6 +299,12 @@ static int64_t accept_one(unsigned port,int64_t deadline)
     (void)uos_tcp_close((uint64_t)listener);
     return client;
 }
+static size_t keyring_sign_ssh(void *context,const uint8_t digest[32],uint8_t der[72])
+{
+    int64_t bytes=uos_key_sign(*(const uint64_t *)context,digest,der);
+    return bytes>0?(size_t)bytes:0;
+}
+
 int app_main(void)
 {
     char mode[16],port_text[8],username[64],path[256],command[COMMAND_BYTES]={0};
@@ -309,16 +315,32 @@ int app_main(void)
         !text_count(port_text,65535,&port) || !port || uos_arg(3,username,sizeof(username))<=0 ||
         (server && argc==7 && (uos_arg(6,mode,sizeof(mode))<=0 || !text_count(mode,300,&seconds) || !seconds)) ||
         (!server && uos_arg(6,command,sizeof(command))<=0)) {
-        uos_puts("Usage: ssh serve PORT USER HOST-KEY.BIN AUTH-PUBLIC.BIN [SECONDS]\n"
-                 "       ssh ADDRESS PORT USER HOST-PUBLIC.BIN CLIENT-KEY.BIN COMMAND\n");
+        uos_puts("Usage: ssh serve PORT USER HOST-KEY.BIN|@KEY AUTH-PUBLIC.BIN [SECONDS]\n"
+                 "       ssh ADDRESS PORT USER HOST-PUBLIC.BIN CLIENT-KEY.BIN|@KEY COMMAND\n");
         return 2;
     }
     uint8_t identity[64]={0},credential[64]={0};
     size_t size=0;
-    bool keys=uos_arg(4,path,sizeof(path))>0 && tls_file(path,identity,sizeof(identity),&size) &&
-        size==(server ? 32u : 64u) && (server ? p256_scalar_valid(identity) : p256_point_valid(identity)) &&
-        uos_arg(5,path,sizeof(path))>0 && tls_file(path,credential,sizeof(credential),&size) &&
-        size==(server ? 64u : 32u) && (server ? p256_point_valid(credential) : p256_scalar_valid(credential));
+    uint64_t handle=0;
+    bool have_identity=uos_arg(4,path,sizeof(path))>0;
+    if (have_identity && server && path[0]=='@') {
+        int64_t key=uos_key_find(path+1);
+        have_identity=key>0 && !uos_key_public((uint64_t)key,identity);
+        if (have_identity) { handle=(uint64_t)key; }
+    } else {
+        have_identity=have_identity && tls_file(path,identity,sizeof(identity),&size) &&
+            size==(server ? 32u : 64u) && (server ? p256_scalar_valid(identity) : p256_point_valid(identity));
+    }
+    uint64_t client_key=0;
+    bool keys=have_identity && uos_arg(5,path,sizeof(path))>0;
+    if (keys && !server && path[0]=='@') {
+        int64_t key=uos_key_find(path+1);
+        keys=key>0 && !uos_key_public((uint64_t)key,credential);
+        if (keys) { client_key=(uint64_t)key; }
+    } else {
+        keys=keys && tls_file(path,credential,sizeof(credential),&size) &&
+            size==(server ? 64u : 32u) && (server ? p256_point_valid(credential) : p256_scalar_valid(credential));
+    }
     struct ssh_peer *ssh=keys ? calloc(1,sizeof(*ssh)) : NULL;
     int status=1;
     if (ssh) {
@@ -332,9 +354,12 @@ int app_main(void)
             tcp.socket=(uint64_t)client;
             ssh->io=(struct ssh_io){&tcp,read_tcp,write_tcp,random_bytes};
             struct channel c={0};
-            bool ok=ssh_handshake(ssh,server,identity);
+            struct ssh_signer signer={&handle,identity,keyring_sign_ssh};
+            bool ok=handle ? ssh_handshake_signer(ssh,&signer) : ssh_handshake(ssh,server,identity);
             if (!ok) { uos_puts("ssh: key exchange failed\n"); }
-            else if (!ssh_authenticate(ssh,server,username,credential)) { uos_puts("ssh: authentication failed\n"); }
+            else if (!(client_key ? ssh_authenticate_signer(ssh,username,
+                           &(struct ssh_signer){&client_key,credential,keyring_sign_ssh}) :
+                           ssh_authenticate(ssh,server,username,credential))) { uos_puts("ssh: authentication failed\n"); }
             else if (!open_channel(ssh,server,&c)) { uos_puts("ssh: session channel rejected\n"); }
             else {
                 crypto_wipe(identity,sizeof(identity));crypto_wipe(credential,sizeof(credential));

@@ -142,11 +142,19 @@ static void hash_string(struct sha256 *h,struct ssh_fields field)
     uint8_t len[4];net_put32(len,(uint32_t)field.n);
     sha256_update(h,len,sizeof(len));sha256_update(h,field.p,field.n);
 }
-static bool signature(struct ssh_peer *peer,struct ssh_message *out,const uint8_t scalar[32],const uint8_t digest[32])
+static bool signature(struct ssh_peer *peer,struct ssh_message *out,const uint8_t scalar[32],
+                      const uint8_t digest[32],const struct ssh_signer *signer)
 {
-    uint8_t nonce[32],der[72],r[32],s[32],encoded[74],blob[108];
-    size_t n=random_scalar(peer,nonce) ? ecdsa_p256_sign(scalar,nonce,digest,der) : 0;
-    crypto_wipe(nonce,sizeof(nonce));
+    uint8_t der[72],r[32],s[32],encoded[74],blob[108];
+    size_t n;
+    if (signer) {
+        n=signer->sign(signer->context,digest,der);
+    } else {
+        uint8_t nonce[32];
+        n=random_scalar(peer,nonce) ? ecdsa_p256_sign(scalar,nonce,digest,der) : 0;
+        crypto_wipe(nonce,sizeof(nonce));
+    }
+    if (n>sizeof(der)) { return false; }
     if (!n || !ecdsa_p256_decode_der(der,n,r,s)) { return false; }
     struct ssh_message integers={.p=encoded,.cap=sizeof(encoded)},sig={.p=blob,.cap=sizeof(blob)};
     mpint(&integers,r);mpint(&integers,s);
@@ -228,7 +236,7 @@ static void exchange_hash(struct ssh_peer *p,bool server,const struct sha256 *pr
     sha256_update(&h,secret->p,secret->n);sha256_final(&h,p->session);
 }
 static bool key_exchange(struct ssh_peer *p,bool server,const uint8_t identity[],const struct sha256 *prefix,
-                         const uint8_t scalar[32],const uint8_t public[65],struct ssh_message *secret)
+                         const uint8_t scalar[32],const uint8_t public[65],struct ssh_message *secret,const struct ssh_signer *signer)
 {
     uint8_t packet[384],shared[64],digest[32],keybuf[128],host[65];
     struct ssh_message out={.p=packet,.cap=sizeof(packet)};
@@ -241,7 +249,9 @@ static bool key_exchange(struct ssh_peer *p,bool server,const uint8_t identity[]
     if (!ssh_receive(p,&message) || ssh_byte(&message)!=(server ? 30 : 31)) { return false; }
     struct ssh_message blob={.p=keybuf,.cap=sizeof(keybuf)};
     if (server) {
-        if (!public_key(identity,host)) { return false; }
+        if (signer) {
+            host[0]=4;memcpy(host+1,signer->public_key,64);
+        } else if (!public_key(identity,host)) { return false; }
         key_blob(&blob,host);key=(struct ssh_fields){blob.p,blob.n,blob.bad};
     } else {
         key=ssh_string(&message);
@@ -258,11 +268,11 @@ static bool key_exchange(struct ssh_peer *p,bool server,const uint8_t identity[]
     hash(p->session,sizeof(p->session),digest);
     if (server) {
         ssh_push_byte(&out,31);ssh_push_string(&out,key.p,key.n);ssh_push_string(&out,public,65);
-        return signature(p,&out,identity,digest) && ssh_send(p,&out);
+        return signature(p,&out,identity,digest,signer) && ssh_send(p,&out);
     }
     return verify(sig,identity,digest);
 }
-bool ssh_handshake(struct ssh_peer *p,bool server,const uint8_t identity[])
+static bool handshake(struct ssh_peer *p,bool server,const uint8_t identity[],const struct ssh_signer *signer)
 {
     uint8_t line[255],buffer[384],cookie[16],scalar[32],public[65],shared[37];
     size_t n;
@@ -279,11 +289,18 @@ bool ssh_handshake(struct ssh_peer *p,bool server,const uint8_t identity[])
     sha256_init(&prefix);hash_string(&prefix,server ? theirs : ours);hash_string(&prefix,server ? ours : theirs);
     hash_string(&prefix,server ? remote : here);hash_string(&prefix,server ? here : remote);
     struct ssh_message secret={.p=shared,.cap=sizeof(shared)};
-    bool ok=random_scalar(p,scalar) && public_key(scalar,public) && key_exchange(p,server,identity,&prefix,scalar,public,&secret);
+    bool ok=random_scalar(p,scalar) && public_key(scalar,public) && key_exchange(p,server,identity,&prefix,scalar,public,&secret,signer);
     crypto_wipe(scalar,sizeof(scalar));
     if (ok) { ok=setup_keys(p,server,&secret); }
     crypto_wipe(shared,sizeof(shared));
     return ok;
+}
+
+bool ssh_handshake(struct ssh_peer *p,bool server,const uint8_t identity[])
+{ return handshake(p,server,identity,NULL); }
+bool ssh_handshake_signer(struct ssh_peer *p,const struct ssh_signer *signer)
+{
+    return signer && signer->public_key && signer->sign && handshake(p,true,NULL,signer);
 }
 
 static void auth_digest(const struct ssh_peer *p,const uint8_t *request,size_t bytes,uint8_t out[32])
@@ -329,7 +346,8 @@ static bool server_auth(struct ssh_peer *p,const char *username,const uint8_t *c
     }
     return false;
 }
-bool ssh_authenticate(struct ssh_peer *p,bool server,const char *username,const uint8_t credential[])
+static bool authenticate(struct ssh_peer *p,bool server,const char *username,const uint8_t credential[],
+                         const struct ssh_signer *signer)
 {
     uint8_t bytes[512];
     struct ssh_message out={.p=bytes,.cap=sizeof(bytes)};
@@ -340,18 +358,27 @@ bool ssh_authenticate(struct ssh_peer *p,bool server,const char *username,const 
     if (server) { return server_auth(p,username,credential); }
     if (!ssh_receive(p,&r) || ssh_byte(&r)!=6 || !ssh_equal(ssh_string(&r),"ssh-userauth") || !ssh_end(&r)) { return false; }
     uint8_t point[65],key[128],digest[32];
-    if (!public_key(credential,point)) { return false; }
+    if (signer) {
+        point[0]=4;memcpy(point+1,signer->public_key,64);
+    } else if (!public_key(credential,point)) { return false; }
     struct ssh_message blob={.p=key,.cap=sizeof(key)};
     key_blob(&blob,point);out.n=0;
     ssh_push_byte(&out,50);ssh_push_text(&out,username);ssh_push_text(&out,"ssh-connection");
     ssh_push_text(&out,"publickey");ssh_push_byte(&out,1);ssh_push_text(&out,key_name);
     ssh_push_string(&out,blob.p,blob.n);
     auth_digest(p,out.p,out.n,digest);
-    if (blob.bad || out.bad || !signature(p,&out,credential,digest) || !ssh_send(p,&out)) { return false; }
+    if (blob.bad || out.bad || !signature(p,&out,credential,digest,signer) || !ssh_send(p,&out)) { return false; }
     for (unsigned i=0;i<8;++i) {
         if (!ssh_receive(p,&r)) { return false; }
         uint8_t type=ssh_byte(&r);
         if (type!=53) { return type==52 && ssh_end(&r); }
     }
     return false;
+}
+
+bool ssh_authenticate(struct ssh_peer *p,bool server,const char *username,const uint8_t credential[])
+{ return authenticate(p,server,username,credential,NULL); }
+bool ssh_authenticate_signer(struct ssh_peer *p,const char *username,const struct ssh_signer *signer)
+{
+    return signer && signer->public_key && signer->sign && authenticate(p,false,username,NULL,signer);
 }

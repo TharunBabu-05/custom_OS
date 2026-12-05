@@ -4,6 +4,48 @@
  * host structs, host alignment assumptions or untrusted pointer arithmetic. */
 #include "elf_app.h"
 #include <stdbool.h>
+#ifdef OUROS_KERNEL_EXEC_VERIFY
+#include "attest.h"
+#include "crypto.h"
+#include "ecdsa.h"
+#ifdef OUROS_EXEC_KEY_HEADER
+#include "execution-keys.h"
+#else
+static const unsigned char exec_keys[1][64]={{0}};
+enum { EXEC_KEYS=0 };
+#endif
+
+unsigned exec_key_count(void) { return EXEC_KEYS; }
+
+bool app_elf_authenticate(const void *image,size_t bytes,size_t *payload,unsigned char digest[32],bool *verified)
+{
+    static const char magic[]="OUROSSG1",tag[]="OurOS signed ELF v1";
+    const unsigned char *p=image,*trailer=NULL;
+    *verified=false;
+    if (bytes>=64+APP_ELF_SIGNATURE_BYTES &&
+        crypto_equal(p+bytes-APP_ELF_SIGNATURE_BYTES,magic,sizeof(magic)-1)) {
+        bytes-=APP_ELF_SIGNATURE_BYTES;
+        trailer=p+bytes;
+    }
+    if (bytes<64 || bytes>APP_ELF_MAX_BYTES || (!trailer && exec_signature_required())) { return false; }
+    struct sha256 hash;
+    sha256_init(&hash);sha256_update(&hash,p,bytes);sha256_final(&hash,digest);
+    if (trailer) {
+        unsigned char signed_hash[32],id[32];
+        sha256_init(&hash);sha256_update(&hash,tag,sizeof(tag)-1);
+        sha256_update(&hash,digest,32);sha256_final(&hash,signed_hash);
+        for (unsigned i=0;i<exec_key_count();++i) {
+            sha256_init(&hash);sha256_update(&hash,exec_keys[i],64);sha256_final(&hash,id);
+            if (crypto_equal(id,trailer+8,32) &&
+                ecdsa_p256_verify(exec_keys[i],signed_hash,trailer+40,trailer+72)) {
+                *verified=true;break;
+            }
+        }
+        if (!*verified) { return false; }
+    }
+    *payload=bytes;return true;
+}
+#endif
 static uint16_t u16(const unsigned char *p) { return (uint16_t)p[0]|(uint16_t)p[1]<<8; }
 static uint32_t u32(const unsigned char *p) { return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
 static uint64_t u64(const unsigned char *p) { return u32(p)|(uint64_t)u32(p+4)<<32; }

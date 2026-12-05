@@ -1,4 +1,7 @@
 #include "board.h"
+#include "attest.h"
+#include "keyring.h"
+#include "security_audit.h"
 #include "console.h"
 #include "terminal.h"
 #include "dt_property.h"
@@ -280,7 +283,7 @@ static void command(const char *line)
     if (hardening_command(line)) { return; }
 #endif
     if (iso_command(line,firmware_dtb)) { return; }
-    if (cpu_idle_command(line)) { return; }
+    if (cpu_idle_command(line) || attest_command(line) || keyring_command(line) || audit_command(line)) { return; }
     if (page_swap_command(line,firmware_dtb)) { return; }
     if (rp1_command(line,firmware_dtb,board.uart_base)) { return; }
     if (rp1_gpio_command(line,firmware_dtb,board.uart_base)) { return; }
@@ -310,6 +313,7 @@ static void command(const char *line)
         console_write("crash on | crash off | crashsave (ELF core diagnostics)\n");
         console_write("uartirq on | off | status | cpu 0xAFFINITY (direct PL011 receive route)\n");
         console_write("cpulist cpustate cpuidle cacheinfo atomictest\n");
+        console_write("attestinfo | auditinfo | keyload NAME [PATH]\n");
         console_write("smpstart|smppark|smpfault [0xAFFINITY]  smpinfo smptest smpstop\n");
         console_write("smpsubmit [rounds]  smpwait smpcancel\n");
         console_write("smpirq on|off  smpipi [0xAFFINITY]  smptlb [map]  smptimer\n");
@@ -479,6 +483,8 @@ static void command(const char *line)
 void kernel_main(uintptr_t dtb, unsigned long boot_el)
 {
     boot_entry_ticks=timer_ticks();
+    attest_boot(dtb,boot_requested(dtb,"ouros.enforce_sig=",NULL) &&
+                     !boot_requested(dtb,"ouros.enforce_sig=","0"));
     cpu_idle_start(0);
     entry_el=boot_el;
 #ifndef OUROS_PI5
@@ -516,7 +522,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     mmu_setup(board.name,dtb,cache_text);
     irq_setup(board.name,dtb);
 #ifndef OUROS_PI5
-    debug_rsp_init(dtb,boot_requested(dtb,"ouros.debug=","on"));
+    debug_rsp_init(dtb,!exec_signature_required() && boot_requested(dtb,"ouros.debug=","on"));
 #endif
     bool pages_ready=pages_stats().ready;
     boot_mark("page-allocator",pages_ready);
@@ -569,6 +575,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     for (;;) {
         irq_run_deferred();
         crash_service();
+        audit_service();
         balloon_service();
         network_worker_service();
         int input=console_getc();

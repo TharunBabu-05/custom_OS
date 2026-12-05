@@ -3,6 +3,7 @@
 #include <string.h>
 #ifdef OUROS_KERNEL_TRACE
 #include "flight.h"
+#include "security_audit.h"
 #endif
 
 enum { FLOW_LIMIT=64, FIN=1, SYN=2, RST=4, ACK=16, FLOW_SYN=1,FLOW_REPLY,FLOW_OPEN };
@@ -126,7 +127,14 @@ bool firewall_check(unsigned direction,const struct firewall_packet *p,uint64_t 
         if (allow) {
             ++counters.allowed[direction-1];
             if (transport) { track(flow,p,direction,reverse); }
-        } else { ++counters.dropped[direction-1]; }
+        } else {
+            ++counters.dropped[direction-1];
+#ifdef OUROS_KERNEL_TRACE
+            uint64_t fields=(uint64_t)direction<<48|(uint64_t)p->family<<40|(uint64_t)p->protocol<<32|
+                            (uint32_t)p->source_port<<16|p->target_port;
+            audit_record(UOS_AUDIT_FIREWALL,0,0,fields);
+#endif
+        }
     }
     return allow;
 }

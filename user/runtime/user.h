@@ -1,6 +1,7 @@
 #ifndef OUR_OS_USER_RUNTIME_H
 #define OUR_OS_USER_RUNTIME_H
 #include "user_abi.h"
+#include "user_security.h"
 #include "app_args.h"
 static inline int64_t uos_call(unsigned number,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e,uint64_t f)
 {
@@ -171,6 +172,12 @@ static inline int64_t uos_pty(int descriptors[2],unsigned flags)
 { return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_PTY,(uintptr_t)descriptors,flags,0); }
 static inline int64_t uos_argc(void) { return uos_call2(UOS_SYS_ARGC,0,0); }
 static inline int64_t uos_arg(unsigned i,char *p,size_t n) { return uos_call4(UOS_SYS_ARG,i,(uintptr_t)p,n,0); }
+static inline int64_t uos_key_find(const char *name)
+{ return uos_call4(UOS_SYS_KEYCTL,UOS_KEY_FIND,(uintptr_t)name,uos_length(name),0); }
+static inline int64_t uos_key_public(uint64_t key,unsigned char out[64])
+{ return uos_call4(UOS_SYS_KEYCTL,UOS_KEY_PUBLIC,key,(uintptr_t)out,0); }
+static inline int64_t uos_key_sign(uint64_t key,const unsigned char hash[32],unsigned char der[72])
+{ return uos_call4(UOS_SYS_KEYCTL,UOS_KEY_SIGN,key,(uintptr_t)hash,(uintptr_t)der); }
 static inline int64_t uos_getcwd(char *p,size_t n) { return uos_call2(UOS_SYS_GETCWD,(uintptr_t)p,n); }
 static inline int64_t uos_package_path(const char *name,char *out,size_t capacity)
 { return uos_call4(UOS_SYS_PACKAGE_PATH,(uintptr_t)name,uos_length(name),(uintptr_t)out,capacity); }
