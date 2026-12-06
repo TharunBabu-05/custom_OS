@@ -21,5 +21,9 @@ bool pi5_pcie_describe(const void *,size_t,enum pi5_pcie_port,struct pi5_pcie_br
 /* Return the verified count. A zero result means no valid window table. */
 unsigned pi5_pcie_windows(const void *,size_t,const struct pi5_pcie_bridge *,bool inbound,
                           struct pi5_pcie_window out[PI5_PCIE_MAX_WINDOWS]);
+/* Translate a complete BAR or DMA buffer through one verified window. */
+bool pi5_pcie_translate(const struct pi5_pcie_window *,unsigned count,bool inbound,
+                        uint64_t address,uint64_t bytes,uint64_t *translated);
+void pi5_pcie_link_command(const void *dtb);
 void pi5_pcie_command(const void *dtb,enum pi5_pcie_port,bool windows);
 #endif

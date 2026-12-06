@@ -21,7 +21,12 @@ address spaces on two harts. [RV64 boot and status](docs/riscv64.md)
 
 ## What works today
 
-The build produces **164 userland ELF programs**. The kernel exposes
+The experimental OurGUI compositor manages EL0 windows over local sockets.
+Its clients share RGB565 surfaces and use a compositor clipboard.
+QEMU can display a PTY terminal, a file browser, and an image viewer.
+The native C compiler supports basic unions and up to 32 KiB stack frames.
+
+The build produces **166 userland ELF programs**. The kernel exposes
 **141 syscall IDs (0–140)** and defaults to **8 foreground process slots and 3 supervised service slots**.
 Process and service limits are configurable within available memory. [Application build](scripts/build-apps.ps1) · [Syscall ABI](include/user_abi.h) · [Process limits](include/process.h)
 
@@ -127,6 +132,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/image-rpi5.ps1 -Cons
 
 The raw image is `build/rpi5-header/OurOS-Pi5-header-experimental-sd-extents-v5.img`.
 The image builder also writes and verifies the ZIP in `image_files/`.
+
+The [experimental A/B image](image_files/OurOS-Pi5-header-AB.zip) adds
+`OUROSA` for the normal boot, `OUROSB` for the firmware trial boot and
+recovery monitor, and a separate FAT32 `/exchange` partition. Both boot
+slots use the same `/data` partition. The archive and mount layout have
+host verification. Pi firmware selection and watchdog recovery await a
+hardware run.
 
 ## Verification
 

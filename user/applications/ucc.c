@@ -3,12 +3,12 @@
 
 enum { WORD=256,INTEGER,STRING,EQ,NE,LE,GE,AND,OR,SHL,SHR,ARROW,
        FUNCTIONS=64,CALLS=512,LOCALS=48,MAX_DEPTH=48,NAME=32,LOCAL_REGS=6,TEMP_REGS=4,
-       SAVED_REGS=LOCAL_REGS+TEMP_REGS,STRUCTS=32,FIELDS=16,PARAMS=4,TYPED_FRAME=4096,
+       SAVED_REGS=LOCAL_REGS+TEMP_REGS,STRUCTS=32,FIELDS=16,PARAMS=4,TYPED_FRAME=32768,
        ENUM_TAGS=32,ENUM_VALUES=128 };
 enum { TYPE_INT,TYPE_CHAR,TYPE_VOID,TYPE_LONG,TYPE_STRUCT };
 struct type { unsigned short base,array;unsigned char pointer; };
 struct member { char name[NAME];struct type type;unsigned offset; };
-struct record { char name[NAME];struct member member[FIELDS];unsigned count,size,alignment; };
+struct record { char name[NAME];struct member member[FIELDS];unsigned count,size,alignment;bool union_type; };
 struct token { const char *text;size_t size;uint32_t value;int kind;unsigned line; };
 struct function {
     char name[NAME];size_t at;unsigned argc;bool defined,signature;
@@ -34,6 +34,8 @@ struct compiler {
     uint32_t known_value;
     unsigned line,error_line,function_count,call_count,local_count,scope,depth,live_temps;
     unsigned record_count,frame_used,enum_count,enum_tag_count;
+    unsigned frame_peak;
+    uint32_t return_head;
     bool relocatable,optimize,known,returns,extended,lvalue;
 };
 
@@ -137,7 +139,7 @@ static bool name_token(struct compiler *c,char name[NAME])
 {
     if (c->token.kind!=WORD || c->token.size>=NAME || keyword(c,"int") || keyword(c,"void") ||
         keyword(c,"return") || keyword(c,"if") || keyword(c,"else") || keyword(c,"while") ||
-        keyword(c,"char") || keyword(c,"long") || keyword(c,"struct") || keyword(c,"switch") ||
+        keyword(c,"char") || keyword(c,"long") || keyword(c,"struct") || keyword(c,"union") || keyword(c,"switch") ||
         keyword(c,"case") || keyword(c,"default") || keyword(c,"break")) {
         return fail(c,"expected identifier");
     }
@@ -635,7 +637,8 @@ static unsigned type_size(const struct compiler *c,struct type t)
 }
 
 static bool type_start(const struct compiler *c)
-{ return keyword(c,"int") || keyword(c,"char") || keyword(c,"long") || keyword(c,"void") || keyword(c,"struct") || keyword(c,"enum"); }
+{ return keyword(c,"int") || keyword(c,"char") || keyword(c,"long") || keyword(c,"void") ||
+    keyword(c,"struct") || keyword(c,"union") || keyword(c,"enum"); }
 
 static bool enum_type(struct compiler *c)
 {
@@ -671,15 +674,16 @@ static bool base_type(struct compiler *c,struct type *t)
 {
     *t=(struct type){0};
     if (keyword(c,"enum")) { return enum_type(c); }
-    if (keyword(c,"struct")) {
+    bool union_type=keyword(c,"union");
+    if (union_type || keyword(c,"struct")) {
         char name[NAME];next(c);
         if (!name_token(c,name)) { return false; }
         unsigned n=0;
         while (n<c->record_count && strcmp(c->records[n].name,name)) { ++n; }
         if (n==c->record_count) {
-            if (n==STRUCTS) { return fail(c,"too many struct tags"); }
-            strcpy(c->records[n].name,name);++c->record_count;
-        }
+            if (n==STRUCTS) { return fail(c,"too many record tags"); }
+            strcpy(c->records[n].name,name);c->records[n].union_type=union_type;++c->record_count;
+        } else if (c->records[n].union_type!=union_type) { return fail(c,"mismatched record tag"); }
         t->base=(unsigned short)(TYPE_STRUCT+n);
         return true;
     }
@@ -715,8 +719,10 @@ static bool record_definition(struct compiler *c,struct type type)
             if (!strcmp(r->member[i].name,m->name)) { return fail(c,"duplicate member"); }
         }
         unsigned size=type_size(c,m->type),align=type_alignment(c,m->type);
-        if (!size || size>TYPED_FRAME-used) { return fail(c,"invalid or too large struct member"); }
-        used=(used+align-1)&~(align-1);m->offset=used;used+=size;
+        unsigned offset=r->union_type ? 0 : (used+align-1)&~(align-1);
+        if (!size || offset>TYPED_FRAME || size>TYPED_FRAME-offset) { return fail(c,"invalid or too large record member"); }
+        m->offset=offset;
+        if (offset+size>used) { used=offset+size; }
         if (align>alignment) { alignment=align; }
         ++r->count;
     }
@@ -730,9 +736,10 @@ static bool typed_local(struct compiler *c,const char *name,struct type type)
     unsigned bytes=type_size(c,type),align=type_alignment(c,type);
     if (!bytes) { return fail(c,"incomplete local type"); }
     unsigned offset=(c->frame_used+align-1)&~(align-1);
-    if (offset>=TYPED_FRAME || bytes>TYPED_FRAME-offset) { return fail(c,"local stack storage exceeds 4 KiB"); }
+    if (offset>=TYPED_FRAME || bytes>TYPED_FRAME-offset) { return fail(c,"local stack storage exceeds 32 KiB"); }
     if (!add_local(c,name)) { return false; }
     c->frame_used=offset+bytes;
+    if (c->frame_used>c->frame_peak) { c->frame_peak=c->frame_used; }
     c->locals[c->local_count-1].type=type;c->locals[c->local_count-1].offset=offset;
     return true;
 }
@@ -740,7 +747,10 @@ static bool typed_local(struct compiler *c,const char *name,struct type type)
 static bool push_wide(struct compiler *c) { return emit(c,0xf81f0fe0U); }
 static bool pop_wide(struct compiler *c,unsigned reg) { return emit(c,0xf84107e0U|reg); }
 static bool frame_address(struct compiler *c,unsigned reg,unsigned offset)
-{ return emit(c,0x910003a0U|offset<<10|reg); }
+{
+    if (!emit(c,0x910003a0U|(offset&4095)<<10|reg)) { return false; }
+    return offset<4096 || emit(c,0x91400000U|(offset>>12)<<10|reg<<5|reg);
+}
 
 static bool memory_access(struct compiler *c,struct type type,unsigned address,unsigned value,bool load)
 {
@@ -1009,7 +1019,11 @@ static bool typed_expression(struct compiler *c,unsigned min)
 
 static bool restore_return(struct compiler *c)
 {
-    if (c->extended) { return emit(c,0x914007ffU) && emit(c,0xa8c17bfdU) && emit(c,0xd65f03c0U); }
+    if (c->extended) {
+        size_t at=here(c);
+        if (!emit(c,c->return_head)) { return false; }
+        c->return_head=(uint32_t)at;return true;
+    }
     if (c->optimize) {
         for (unsigned i=0;i<SAVED_REGS;++i) {
             if (!emit(c,0xf94003a0u|((LOCALS*4/8+i)<<10)|(19+i))) { return false; }
@@ -1062,7 +1076,7 @@ static bool initialize(struct compiler *c,struct type type,unsigned offset,unsig
     }
     if (!need(c,'{')) { return false; }
     const struct record *record=type.array ? NULL : &c->records[type.base-TYPE_STRUCT];
-    unsigned entries=type.array ? type.array : record->count;
+    unsigned entries=type.array ? type.array : record->union_type ? 1 : record->count;
     type.array=0;
     for (unsigned i=0;!take(c,'}');++i) {
         if (i>=entries) { return fail(c,"too many initializers"); }
@@ -1321,14 +1335,22 @@ static bool typed_function(struct compiler *c)
     if (take(c,';')) { return true; }
     if (f->defined || !need(c,'{')) { return fail(c,"duplicate function definition"); }
     f->defined=true;f->at=here(c);
-    c->local_count=c->frame_used=0;c->scope=1;c->return_type=result;
-    if (!emit(c,0xa9bf7bfdU) || !emit(c,0xd14007ffU) || !emit(c,0x910003fdU)) { return false; }
+    c->local_count=c->frame_used=c->frame_peak=0;c->scope=1;c->return_type=result;c->return_head=UINT32_MAX;
+    if (!emit(c,0xa9bf7bfdU)) { return false; }
+    size_t allocation=here(c);
+    if (!emit(c,0) || !emit(c,0) || !emit(c,0x910003fdU)) { return false; }
     for (unsigned i=0;i<count;++i) {
         if (!names[i][0] || !typed_local(c,names[i],parameters[i]) || !frame_address(c,9,c->locals[i].offset) ||
             !memory_access(c,parameters[i],9,i,false)) { return fail(c,"invalid function parameter"); }
     }
     c->scope=0;
-    return block(c) && (c->returns || (literal(c,0,false,0) && restore_return(c)));
+    if (!block(c) || (!c->returns && !literal(c,0,false,0))) { return false; }
+    unsigned frame=(c->frame_peak+15)&~15u,high=frame>>12,low=frame&4095;
+    dev_le(c->image.data[NATIVE_TEXT]+allocation,0xd14003ffU|high<<10,4);
+    dev_le(c->image.data[NATIVE_TEXT]+allocation+4,0xd10003ffU|low<<10,4);
+    struct break_scope returns={.head=c->return_head};
+    return close_breaks(c,&returns,here(c)) && emit(c,0x910003ffU|low<<10) &&
+        emit(c,0x914003ffU|high<<10) && emit(c,0xa8c17bfdU) && emit(c,0xd65f03c0U);
 }
 
 static bool typed_source(struct compiler *lex,const char *source)
@@ -1338,7 +1360,7 @@ static bool typed_source(struct compiler *lex,const char *source)
     lex->p=source;lex->line=1;lex->error=NULL;
     bool after_int=false;
     for (next(lex);lex->token.kind && !lex->error;next(lex)) {
-        if (keyword(lex,"char") || keyword(lex,"long") || keyword(lex,"struct") || keyword(lex,"enum") || keyword(lex,"switch") ||
+        if (keyword(lex,"char") || keyword(lex,"long") || keyword(lex,"struct") || keyword(lex,"union") || keyword(lex,"enum") || keyword(lex,"switch") ||
             lex->token.kind=='[' || lex->token.kind=='.' || lex->token.kind==ARROW || lex->token.kind=='&' ||
             (after_int && lex->token.kind=='*')) { return true; }
         after_int=keyword(lex,"int") || keyword(lex,"void");

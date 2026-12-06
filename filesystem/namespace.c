@@ -409,7 +409,7 @@ static enum fs_result ioctl_node(const char *path,uint64_t owner,unsigned reques
     }
     if (index==HV_DEVICE) { return ourhv_ioctl(owner,request,data,bytes); }
 #endif
-    if (index==CANVAS_DEVICE) { return fb_desktop_canvas_ioctl(owner,request,bytes); }
+    if (index==CANVAS_DEVICE) { return fb_desktop_canvas_ioctl(owner,request,data,bytes); }
     if ((index==TTY_DEVICE || index==CONSOLE_DEVICE) && request==UOS_IOCTL_TTY_SIZE && bytes==sizeof(struct uos_tty_size)) {
         if (!process_tty_write(owner)) { return FS_NOT_TTY; }
         unsigned columns=80,rows=24;

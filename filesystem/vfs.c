@@ -528,12 +528,14 @@ static enum fs_result union_copy_up(const char *path,char upper[RAMFS_PATH_MAX])
     return r;
 }
 enum fs_result vfs_mount_boot(const struct block_device *device)
+{ return vfs_mount_boot_slot(device,0); }
+enum fs_result vfs_mount_boot_slot(const struct block_device *device,unsigned partition)
 {
     if (boot.ready) { return FS_BUSY; }
     if (!device) { return FS_BAD_ARGUMENT; }
     struct block_device cached=*device;cached.cached=true;
     block_cache_reset();
-    return fat32_mount(&boot,&cached);
+    return fat32_mount_boot_slot(&boot,&cached,partition);
 }
 bool vfs_boot_mounted(void) { return boot.ready; }
 enum fs_result vfs_exchange_enable_writes(void)

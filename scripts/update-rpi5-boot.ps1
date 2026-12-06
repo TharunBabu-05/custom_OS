@@ -5,6 +5,7 @@ param(
     [Parameter(ParameterSetName='Update')][string]$Package,
     [Parameter(ParameterSetName='Update')][switch]$UpgradeDtbProfile,
     [Parameter(Mandatory=$true,ParameterSetName='Restore')][string]$RestoreFrom,
+    [switch]$TrialSlot,
     [switch]$Apply
 )
 $ErrorActionPreference='Stop'
@@ -13,6 +14,13 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot/rpi5-profile.ps1"
 $project=Split-Path $PSScriptRoot -Parent
 $boot=(Get-Item -LiteralPath $BootDirectory).FullName
+if ($TrialSlot) {
+    $root=[IO.Path]::GetPathRoot($boot)
+    if ($root.TrimEnd('\','/') -ne $boot.TrimEnd('\','/') -or
+        ([IO.DriveInfo]::new($root)).VolumeLabel -cne 'OUROSB') {
+        throw '-TrialSlot requires the root of the OUROSB FAT volume'
+    }
+}
 $bootPrefix=$boot.TrimEnd('\','/')+'\'
 if (!$Package) { $Package=Join-Path $project 'build/rpi5-header/OurOS-Pi5-header-boot-update.zip' }
 

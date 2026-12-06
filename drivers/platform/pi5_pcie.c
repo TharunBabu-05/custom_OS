@@ -85,3 +85,22 @@ unsigned pi5_pcie_windows(const void *dtb,size_t bytes,const struct pi5_pcie_bri
     }
     return count;
 }
+
+bool pi5_pcie_translate(const struct pi5_pcie_window *windows,unsigned count,bool inbound,
+                        uint64_t address,uint64_t bytes,uint64_t *translated)
+{
+    if (!windows || !translated || count>PI5_PCIE_MAX_WINDOWS || !bytes ||
+        bytes-1>UINT64_MAX-address) { return false; }
+    for (unsigned i=0;i<count;++i) {
+        const struct pi5_pcie_window *window=&windows[i];
+        uint64_t source=inbound ? window->cpu : window->pci;
+        uint64_t destination=inbound ? window->pci : window->cpu;
+        if (address<source) { continue; }
+        uint64_t offset=address-source;
+        if (offset>=window->bytes || bytes>window->bytes-offset ||
+            offset>UINT64_MAX-destination || bytes-1>UINT64_MAX-destination-offset) { continue; }
+        *translated=destination+offset;
+        return true;
+    }
+    return false;
+}

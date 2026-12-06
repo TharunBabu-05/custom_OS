@@ -1,3 +1,4 @@
+#include "gui_client.h"
 #include "user.h"
 #include "libc.h"
 #include "ui.h"
@@ -131,11 +132,98 @@ static int64_t launch(const char *program,const char *option,const char *path,co
     return result;
 }
 
+static int gui_browser(struct pane *pane,bool check)
+{
+    struct gui_client window;
+    if (!gui_open(&window,"Files")) { return 1; }
+    bool ok=true,shown=false,pressed=false;
+    int64_t viewer=0;
+    if (check) {
+        char sample[GUI_CLIPBOARD_BYTES];
+        ok=gui_clipboard(&window,sample,false) && !strcmp(sample,"ourgui-shared-clipboard");
+    }
+    int64_t end=check ? uos_time_ms()+2800 : INT64_MAX;
+    while (ok && uos_time_ms()<end) {
+        memset(window.pixels,0,GUI_BYTES);
+        gui_text(window.pixels,0,0,pane->path,0x07ff);
+        for (unsigned row=0;row<3;++row) {
+            struct uos_entry entry;
+            unsigned index=pane->top+row;
+            if (uos_readdir(pane->path,index,&entry)<=0) { break; }
+            unsigned y=(row+1)*8;
+            if (index==pane->row) {
+                for (unsigned i=y*GUI_WIDTH;i<(y+8)*GUI_WIDTH;++i) { window.pixels[i]=0x21ab; }
+            }
+            char label[9];
+            snprintf(label,sizeof(label),"%c%.7s",entry.type==UOS_DIRECTORY ? '/' : ' ',entry.name);
+            gui_text(window.pixels,0,y,label,0xffff);
+        }
+        ok=gui_present(&window,(struct ui_rect){0,0,GUI_WIDTH,GUI_HEIGHT});
+        if (!ok) { break; }
+        if (!shown) { uos_puts("ufm: window displayed\n");shown=true; }
+        struct canvas_input event;
+        while (!gui_next(&window,&event,200) && uos_time_ms()<end) {
+            struct uos_child_info info;
+            if (viewer && !uos_child_poll((uint64_t)viewer,&info) && info.finished) {
+                (void)uos_wait((uint64_t)viewer);viewer=0;
+            }
+        }
+        if (uos_time_ms()>=end) { break; }
+        struct uos_entry entry;
+        if (event.kind==CANVAS_POINTER) {
+            bool down=(event.buttons&1)!=0;
+            if (down && !pressed && event.y>=8 && event.y<GUI_HEIGHT) {
+                unsigned selected=pane->top+(unsigned)event.y/8-1;
+                if (uos_readdir(pane->path,selected,&entry)>0) { pane->row=selected; }
+            }
+            pressed=down;
+            continue;
+        }
+        if (event.kind!=CANVAS_KEY) { continue; }
+        if (event.key=='q') { break; }
+        if (event.key==UOS_KEY_LEFT) { parent(pane);continue; }
+        if ((event.key=='k' || event.key==UOS_KEY_UP) && pane->row) { --pane->row; }
+        if ((event.key=='j' || event.key==UOS_KEY_DOWN) &&
+            uos_readdir(pane->path,pane->row+1,&entry)>0) { ++pane->row; }
+        if (pane->row<pane->top) { pane->top=pane->row; }
+        if (pane->row>=pane->top+3) { pane->top=pane->row-2; }
+        if (event.key=='c' || event.key==CANVAS_COPY || event.key=='\n' ||
+            event.key=='\r' || event.key==UOS_KEY_RIGHT) {
+            char target[256];
+            if (uos_readdir(pane->path,pane->row,&entry)<=0 || !join(target,pane->path,entry.name,"")) { continue; }
+            if (event.key=='c' || event.key==CANVAS_COPY) {
+                char text[GUI_CLIPBOARD_BYTES];
+                snprintf(text,sizeof(text),"%s",target);
+                (void)gui_clipboard(&window,text,true);
+            } else if (entry.type==UOS_DIRECTORY) {
+                (void)directory(pane,target);
+            } else if (!viewer) {
+                const char *ext=strrchr(target,'.');
+                if (ext && (!strcmp(ext,".png") || !strcmp(ext,".bmp") ||
+                            !strcmp(ext,".PNG") || !strcmp(ext,".BMP"))) {
+                    struct app_args args={0};
+                    if (argument(&args,"/boot/IMGVIEW.ELF") && argument(&args,"--gui") && argument(&args,target)) {
+                        int64_t pid=uos_spawn_ex(&args,60,NULL,0);
+                        if (pid>0) { viewer=pid; }
+                    }
+                }
+            }
+        }
+    }
+    gui_close(&window);
+    return ok ? 0 : 1;
+}
 int app_main(void)
 {
     struct pane panes[2]={0};
     char cwd[256],other[256]="/tmp";
     int64_t argc=uos_argc();
+    char option[16];
+    if (argc>=2 && uos_arg(1,option,sizeof(option))>0 && (!strcmp(option,"--gui") || !strcmp(option,"--gui-check"))) {
+        if (argc>3 || uos_getcwd(cwd,sizeof(cwd))<0 ||
+            (argc==3 && uos_arg(2,cwd,sizeof(cwd))<=0) || !directory(&panes[0],cwd)) { return 2; }
+        return gui_browser(&panes[0],!strcmp(option,"--gui-check"));
+    }
     if (argc>3 || uos_getcwd(cwd,sizeof(cwd))<0 ||
         (argc>=2 && uos_arg(1,cwd,sizeof(cwd))<=0) ||
         (argc==3 && uos_arg(2,other,sizeof(other))<=0) ||

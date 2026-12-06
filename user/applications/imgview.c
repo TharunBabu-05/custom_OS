@@ -1,4 +1,5 @@
 #include "image_decode.h"
+#include "gui_client.h"
 #include "text_io.h"
 
 static void *reserve(size_t bytes)
@@ -47,13 +48,42 @@ static bool paint(unsigned fd,const struct uos_fb_mode *mode,const struct image_
     }
     return true;
 }
+static bool window_image(const struct image_info *image,const uint32_t *data,bool check)
+{
+    struct gui_client window;
+    if (!gui_open(&window,"Image Viewer")) { return false; }
+    for (unsigned y=0;y<GUI_HEIGHT;++y) {
+        for (unsigned x=0;x<GUI_WIDTH;++x) {
+            unsigned sx=x*image->width/GUI_WIDTH,sy=y*image->height/GUI_HEIGHT;
+            window.pixels[y*GUI_WIDTH+x]=(uint16_t)to_pixel(data[(size_t)sy*image->width+sx],0);
+        }
+    }
+    bool ok=gui_present(&window,(struct ui_rect){0,0,GUI_WIDTH,GUI_HEIGHT});
+    if (ok && check) {
+        char sample[GUI_CLIPBOARD_BYTES]="ourgui-shared-clipboard";
+        ok=gui_clipboard(&window,sample,true);
+    }
+    if (ok) {
+        uos_puts("imgview: window displayed\n");
+        struct canvas_input event;
+        int64_t end=check ? uos_time_ms()+2800 : INT64_MAX;
+        while (uos_time_ms()<end) {
+            if (gui_next(&window,&event,200) && event.kind==CANVAS_KEY && event.key=='q') { break; }
+        }
+    }
+    gui_close(&window);
+    return ok;
+}
 int app_main(void)
 {
-    char path[256],option[12];
+    char path[256],option[16];
     int64_t argc=uos_argc();
-    bool cover=argc==3 && uos_arg(1,option,sizeof(option))>0 && text_equal(option,"-cover");
-    if ((!cover && argc!=2) || uos_arg(cover ? 2 : 1,path,sizeof(path))<=0) {
-        uos_puts("Usage: imgview [-cover] FILE\n");return 2;
+    bool has_option=argc==3 && uos_arg(1,option,sizeof(option))>0;
+    bool cover=has_option && text_equal(option,"-cover");
+    bool check=has_option && text_equal(option,"--gui-check");
+    bool gui=check || (has_option && text_equal(option,"--gui"));
+    if ((!cover && !gui && argc!=2) || uos_arg(cover || gui ? 2 : 1,path,sizeof(path))<=0) {
+        uos_puts("Usage: imgview [-cover | --gui] FILE\n");return 2;
     }
     int64_t file=uos_open(path,UOS_READ),fd=UOS_ERROR;
     struct uos_file_info stat;
@@ -75,9 +105,12 @@ int app_main(void)
             data=reserve(pixels*sizeof(*data));work=reserve(image.scratch);
             struct uos_fb_mode mode;
             if (data && (!image.scratch || work) && image_decode(memory,size,data,pixels,work,image.scratch)) {
-                fd=uos_nfd_open("/dev/fb0",UOS_WRITE);
+                if (gui) { ok=window_image(&image,data,check); }
+                else {
+                    fd=uos_nfd_open("/dev/fb0",UOS_WRITE);
                 ok=fd>=0 && !uos_ioctl((unsigned)fd,UOS_IOCTL_FB_MODE,&mode,sizeof(mode)) &&
                     paint((unsigned)fd,&mode,&image,data,cover);
+                }
             }
         }
     }

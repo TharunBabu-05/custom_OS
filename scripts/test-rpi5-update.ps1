@@ -34,6 +34,11 @@ try {
     Write-Fixture 'SHELL.ELF' 'previous shell'
     Write-Fixture 'MYFILE.TXT' 'local boot volume file'
     $original=Get-Inventory
+    $trialError=try {
+        & "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -Package $packagePath -TrialSlot
+    } catch { $_.Exception.Message }
+    Assert ($trialError -like '*requires the root of the OUROSB FAT volume*') 'Trial mode accepted a regular folder'
+    Assert ((Get-Inventory) -ceq $original) 'Rejected trial update changed the boot directory'
 
     $preview=& "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -Package $packagePath
     Assert ($preview -contains 'Replace OUROS.IMG' -and $preview -contains 'Add CMDLINE.TXT') 'Update preview differs'

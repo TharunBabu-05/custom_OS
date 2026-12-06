@@ -18,9 +18,9 @@ struct nvme {
     struct smmu_domain domain;
     struct pci_msix msix;
     struct queue queues[2];
-    uint64_t physical,sectors;
+    uint64_t physical,dma,sectors;
     uint32_t namespace_id;
-    unsigned ticket,step,commands,timeout_ms;
+    unsigned ticket,step,commands,timeout_ms,sectors_per_lba;
     bool ready,fail_next_read;
 };
 static struct nvme controller[2];
@@ -71,7 +71,8 @@ static enum block_result submit(struct nvme *nv,unsigned id,unsigned opcode,uint
     return (status&0x0ffe0000u) ? BLOCK_IO : BLOCK_OK;
 }
 
-static uint64_t buffer(struct nvme *nv) { return nv->physical+4*PAGE_SIZE; }
+static void *buffer(struct nvme *nv) { return (void *)(uintptr_t)(nv->physical+4*PAGE_SIZE); }
+static uint64_t buffer_dma(struct nvme *nv) { return nv->dma+4*PAGE_SIZE; }
 
 static bool shutdown(struct nvme *nv)
 {
@@ -103,6 +104,7 @@ static bool start(struct nvme *nv,uintptr_t dtb,unsigned index,const char *irq_c
     if ((cap&65535)<DEPTH-1 || !(high&32) || (high&0xf0000) || nv->step>1024 ||
         !page_pool_alloc(PAGE_POOL_DMA,DMA_PAGES,(struct memory_range){0,PMM_ADDRESS_LIMIT},&nv->physical)) { goto fail; }
     uint64_t base=nv->physical;
+    nv->dma=base;
     const struct resource_range range={RESOURCE_DMA_MEMORY,0,base,DMA_PAGES*PAGE_SIZE};
     nv->ticket=resource_acquire("qemu-nvme-dma",&range,1);
     if (!nv->ticket || !mmu_dma_buffer(base,DMA_PAGES*PAGE_SIZE)) { goto fail; }
@@ -114,23 +116,27 @@ static bool start(struct nvme *nv,uintptr_t dtb,unsigned index,const char *irq_c
             (void *)(uintptr_t)(base+(2*i+1)*PAGE_SIZE),0,0,1};
     }
     write_reg(nv,0x24,(DEPTH-1)<<16|(DEPTH-1));
-    write_address(nv,0x28,base);write_address(nv,0x30,base+PAGE_SIZE);
+    write_address(nv,0x28,nv->dma);write_address(nv,0x30,nv->dma+PAGE_SIZE);
     write_reg(nv,0x14,1|(6u<<16)|(4u<<20));
-    if (!ready(nv,true) || submit(nv,0,6,0,buffer(nv),1,0,0)!=BLOCK_OK) {
+    if (!ready(nv,true) || submit(nv,0,6,0,buffer_dma(nv),1,0,0)!=BLOCK_OK) {
         console_write("NVMe controller enable or Identify failed, CSTS=");console_hex(read_reg(nv,0x1c));console_write("\n");
         goto fail;
     }
-    const unsigned char *data=(const void *)(uintptr_t)buffer(nv);
+    const unsigned char *data=buffer(nv);
     if (!data[0] && !data[1]) { goto fail; }
-    if (submit(nv,0,6,0,buffer(nv),2,0,0)!=BLOCK_OK) { goto fail; }
+    if (submit(nv,0,6,0,buffer_dma(nv),2,0,0)!=BLOCK_OK) { goto fail; }
     memcpy(&nv->namespace_id,data,sizeof(nv->namespace_id));
-    if (!nv->namespace_id || submit(nv,0,6,nv->namespace_id,buffer(nv),0,0,0)!=BLOCK_OK) { goto fail; }
+    if (!nv->namespace_id || submit(nv,0,6,nv->namespace_id,buffer_dma(nv),0,0,0)!=BLOCK_OK) { goto fail; }
     memcpy(&nv->sectors,data,sizeof(nv->sectors));
     unsigned format=data[26]&15;
     const unsigned char *lba=data+128+4*format;
-    if (!nv->sectors || format>data[25] || (data[26]&0x70) || lba[0] || lba[1] || lba[2]!=9) { goto fail; }
-    if (submit(nv,0,5,0,base+3*PAGE_SIZE,(DEPTH-1)<<16|1,1u|(nv->msix.irq ? 2u : 0u),0)!=BLOCK_OK ||
-        submit(nv,0,1,0,base+2*PAGE_SIZE,(DEPTH-1)<<16|1,(1u<<16)|1,0)!=BLOCK_OK) { goto fail; }
+    if (!nv->sectors || format>data[25] || (data[26]&0x70) || lba[0] || lba[1] ||
+        lba[2]<9 || lba[2]>12) { goto fail; }
+    nv->sectors_per_lba=1u<<(lba[2]-9);
+    if (nv->sectors>UINT64_MAX/nv->sectors_per_lba) { goto fail; }
+    nv->sectors*=nv->sectors_per_lba;
+    if (submit(nv,0,5,0,nv->dma+3*PAGE_SIZE,(DEPTH-1)<<16|1,1u|(nv->msix.irq ? 2u : 0u),0)!=BLOCK_OK ||
+        submit(nv,0,1,0,nv->dma+2*PAGE_SIZE,(DEPTH-1)<<16|1,(1u<<16)|1,0)!=BLOCK_OK) { goto fail; }
     nv->ready=true;return true;
 fail:
     (void)shutdown(nv);return false;
@@ -140,11 +146,20 @@ static enum block_result io(struct nvme *nv,uint64_t sector,void *data,bool writ
 {
     if (!nv->ready) { return BLOCK_NOT_READY; }
     if (sector>=nv->sectors) { return BLOCK_RANGE; }
-    void *bounce=(void *)(uintptr_t)buffer(nv);
-    if (write) { memcpy(bounce,data,512); }
-    enum block_result status=submit(nv,1,write ? 1 : 2,nv->namespace_id,buffer(nv),(uint32_t)sector,(uint32_t)(sector>>32),0);
-    if (!write && status==BLOCK_OK) { memcpy(data,bounce,512); }
-    return status;
+    uint64_t lba=sector/nv->sectors_per_lba;
+    unsigned offset=(unsigned)(sector%nv->sectors_per_lba)*512;
+    unsigned char *bounce=buffer(nv);
+    enum block_result status=BLOCK_OK;
+    if (!write || nv->sectors_per_lba>1) {
+        status=submit(nv,1,2,nv->namespace_id,buffer_dma(nv),(uint32_t)lba,(uint32_t)(lba>>32),0);
+    }
+    if (status!=BLOCK_OK) { return status; }
+    if (!write) {
+        memcpy(data,bounce+offset,512);
+        return BLOCK_OK;
+    }
+    memcpy(bounce+offset,data,512);
+    return submit(nv,1,1,nv->namespace_id,buffer_dma(nv),(uint32_t)lba,(uint32_t)(lba>>32),0);
 }
 
 static enum block_result device_read(void *context,uint64_t lba,unsigned char *data)
@@ -177,14 +192,15 @@ bool qemu_nvme_detach(unsigned index)
 
 static bool write_fixture(struct nvme *nv)
 {
-    unsigned char original[512],test[512],observed[512];
+    unsigned char original[512],test[512],observed[512],neighbor[512];
     static const char marker[]="OUROS NVME SCRATCH";
     if (nv->sectors<2 || io(nv,0,original,false)!=BLOCK_OK || !crypto_equal(original,marker,sizeof(marker)-1)) { return false; }
     uint64_t last=nv->sectors-1;
-    if (io(nv,last,original,false)!=BLOCK_OK) { return false; }
+    if (io(nv,last,original,false)!=BLOCK_OK || io(nv,last-1,neighbor,false)!=BLOCK_OK) { return false; }
     for (unsigned i=0;i<sizeof(test);++i) { test[i]=(unsigned char)(i*53+17); }
     bool good=io(nv,last,test,true)==BLOCK_OK && submit(nv,1,0,nv->namespace_id,0,0,0,0)==BLOCK_OK &&
-        io(nv,last,observed,false)==BLOCK_OK && crypto_equal(test,observed,sizeof(test));
+        io(nv,last,observed,false)==BLOCK_OK && crypto_equal(test,observed,sizeof(test)) &&
+        io(nv,last-1,observed,false)==BLOCK_OK && crypto_equal(neighbor,observed,sizeof(neighbor));
     bool restored=io(nv,last,original,true)==BLOCK_OK && submit(nv,1,0,nv->namespace_id,0,0,0,0)==BLOCK_OK &&
         io(nv,last,observed,false)==BLOCK_OK && crypto_equal(original,observed,sizeof(original));
     return good && restored;

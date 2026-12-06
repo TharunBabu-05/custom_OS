@@ -633,7 +633,14 @@ static void test_pcie(unsigned char *dtb,size_t bytes)
            windows[0].bytes==0x80000000 && !windows[0].wide && !windows[0].prefetch);
     assert(windows[1].pci==0x400000000ULL && windows[1].cpu==0x1800000000ULL &&
            windows[1].bytes==0x380000000ULL && windows[1].wide && windows[1].prefetch);
+    uint64_t translation=0;
+    assert(pi5_pcie_translate(windows,2,false,0x80001000,0x4000,&translation) &&
+           translation==0x1b80001000ULL);
+    assert(!pi5_pcie_translate(windows,2,false,0xfffff000,0x2000,&translation));
     assert(pi5_pcie_windows(dtb,bytes,&external,true,windows)==2);
+    assert(pi5_pcie_translate(windows,2,true,0x40100000,0x5000,&translation) &&
+           translation==0x1040100000ULL);
+    assert(!pi5_pcie_translate(windows,2,true,UINT64_MAX-1,4,&translation));
     assert(windows[0].pci==0x1000000000ULL && !windows[0].cpu && windows[0].bytes==0x1000000000ULL);
     assert(windows[1].pci==0xfffffff000ULL && windows[1].cpu==0x1000131000ULL && windows[1].bytes==4096);
     assert(pi5_pcie_windows(dtb,bytes,&rp1,false,windows)==2);

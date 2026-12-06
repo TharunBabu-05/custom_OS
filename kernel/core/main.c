@@ -229,6 +229,7 @@ static void command(const char *line)
     }
     if (crash_command(line) || flight_command(line)) { return; }
     if (equal(line,"resinfo")) { resource_report(); return; }
+    if (equal(line,"pcielink")) { pi5_pcie_link_command((const void *)firmware_dtb);return; }
     if (equal(line,"pcieinfo") || equal(line,"pcieinfo rp1")) {
         pi5_pcie_command((const void *)firmware_dtb,line[8] ? PI5_PCIE_RP1 : PI5_PCIE_EXTERNAL,false);
         return;
@@ -327,7 +328,7 @@ static void command(const char *line)
         console_write("devlist [DT path|alias] | devinfo <DT path|alias> (device tree)\n");
         console_write("mediainfo (device-tree media controllers)\n");
         console_write("resinfo (active hardware resource claims)\n");
-        console_write("pcieinfo [rp1] | pciewin [rp1] (Pi 5 device tree)\n");
+        console_write("pcieinfo [rp1] | pciewin [rp1] | pcielink (Pi 5 PCIe)\n");
         console_write("rp1info ethprobe [reset] ethup ethdown ethrecover ethstatus ethstats ethloop etharp ethping ethaddr [ip|IPv4/prefix] ethudpup ethtcpup\n");
         console_write("tcpcc [newreno|cubic]\n");
         console_write("ethdhcp [up|wait|renew|cancel] | ethlease (wired DHCP)\n");
@@ -563,6 +564,9 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     if (boot_requested(dtb,"ouros.startup=","shell")) {
         startup(true,report);
     } else {
+        if (boot_requested(dtb,"ouros.startup=","resc")) {
+            console_write("OurOS recovery monitor. Use storageinit, datainit, datacheck or help for package commands.\n");
+        }
         console_write("Storage is opt-in: storageinit attempts read-only FAT32 at /boot.\n");
 #ifdef OUROS_PI5
         console_write("Pi storageinit: SD handoff, or experimental read-only USB2 pendrive.\n");

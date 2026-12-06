@@ -45,7 +45,9 @@ static struct {
     uint32_t *front,*back;
     uint64_t owner;
     size_t staged;
-    bool open,valid;
+    bool open,valid,input,focus;
+    unsigned head,count;
+    struct canvas_input events[32];
 } canvas;
 static fb_cell resize_cells[COLS*ROWS];
 struct preview { uint32_t *pixels;struct image_info info; };
@@ -626,10 +628,25 @@ static void copy_selection(void)
     (void)desktop_clip_set(text,n);
 }
 
+static void canvas_event(struct canvas_input event)
+{
+    const unsigned capacity=sizeof(canvas.events)/sizeof(*canvas.events);
+    if (canvas.count) {
+        struct canvas_input *last=&canvas.events[(canvas.head+canvas.count-1)%capacity];
+        if (event.kind==CANVAS_POINTER && last->kind==CANVAS_POINTER && last->buttons==event.buttons) {
+            *last=event;return;
+        }
+    }
+    if (canvas.count==capacity) { canvas.head=(canvas.head+1)%capacity;--canvas.count; }
+    canvas.events[(canvas.head+canvas.count++)%capacity]=event;
+}
 bool fb_desktop_key(int key)
 {
     if (!desktop.active) { return false; }
     if (key>=CONSOLE_KEY_VT1 && key<=CONSOLE_KEY_VT4) { return false; }
+    if (canvas.open && canvas.focus && canvas.input) {
+        canvas_event((struct canvas_input){.kind=CANVAS_KEY,.key=key});return true;
+    }
     if (key==DESKTOP_COPY) { copy_selection();return true; }
     if (key==DESKTOP_PASTE) {
         unsigned char text[CLIP_CAPACITY+1];
@@ -665,6 +682,16 @@ void fb_desktop_pointer(int x,int y,bool absolute,unsigned buttons)
     unsigned changed=desktop.buttons^buttons;
     desktop.buttons=buttons;
     bool down=(buttons&1)!=0;
+    if (canvas.open && canvas.input) {
+        int cx=x-canvas_rect.x-8,cy=y-canvas_rect.y-TITLE-8;
+        bool inside=cx>=0 && cx<CANVAS_WIDTH && cy>=0 && cy<CANVAS_HEIGHT;
+        if (down && (changed&1)) { canvas.focus=inside; }
+        if (canvas.focus && (inside || desktop.pressed)) {
+            canvas_event((struct canvas_input){.kind=CANVAS_POINTER,.buttons=buttons,
+                .x=clamp(cx,0,CANVAS_WIDTH-1),.y=clamp(cy,0,CANVAS_HEIGHT-1)});
+            desktop.pressed=down;return;
+        }
+    }
     if (changed && terminal_pointer(x,y,buttons,changed)) { desktop.pressed=down;return; }
     if (down && !desktop.pressed) {
         if (desktop.selection) { damage(window_rect(&desktop.windows[desktop.selection_vt]));desktop.selection=false; }
@@ -741,11 +768,21 @@ enum fs_result fb_desktop_canvas_write(uint64_t owner,uint64_t offset,const void
     return FS_OK;
 }
 
-enum fs_result fb_desktop_canvas_ioctl(uint64_t owner,unsigned request,size_t bytes)
+enum fs_result fb_desktop_canvas_ioctl(uint64_t owner,unsigned request,void *data,size_t bytes)
 {
-    if (bytes) { return FS_BAD_ARGUMENT; }
     if (!desktop.active) { return FS_NOT_READY; }
     if (!process_desktop_client(owner)) { return FS_ACCESS; }
+    if (request==UOS_IOCTL_CANVAS_INPUT) {
+        if (bytes!=sizeof(struct canvas_input) || !data) { return FS_BAD_ARGUMENT; }
+        if (canvas.owner!=owner) { return FS_ACCESS; }
+        canvas.input=true;
+        if (!canvas.count) { return FS_AGAIN; }
+        *(struct canvas_input *)data=canvas.events[canvas.head];
+        canvas.head=(canvas.head+1)%(sizeof(canvas.events)/sizeof(*canvas.events));
+        --canvas.count;
+        return FS_OK;
+    }
+    if (bytes) { return FS_BAD_ARGUMENT; }
     if (request==UOS_IOCTL_CANVAS_BEGIN) {
         if (canvas.owner && canvas.owner!=owner) { return FS_BUSY; }
         if (!canvas.front) {
@@ -768,7 +805,9 @@ enum fs_result fb_desktop_canvas_ioctl(uint64_t owner,unsigned request,size_t by
 
 void fb_desktop_canvas_release(uint64_t owner)
 {
-    if (canvas.owner==owner) { canvas.owner=0;canvas.staged=0; }
+    if (canvas.owner==owner) {
+        canvas.owner=0;canvas.staged=0;canvas.head=canvas.count=0;canvas.input=canvas.focus=false;
+    }
 }
 
 bool fb_desktop_command(const char *line)

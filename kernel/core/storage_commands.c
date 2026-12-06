@@ -78,7 +78,12 @@ bool storage_mount_boot(void)
                 (void)page_free_run(physical,BLOCK_CACHE_BACKING_PAGES);
             }
         }
-        enum fs_result r=vfs_mount_boot(&disk);
+        unsigned partition=0;
+        const unsigned char *cell;
+        uint32_t size;
+        if (firmware_dtb && dt_property((const void *)firmware_dtb,0x200000,"/chosen/bootloader",
+            "partition",&cell,&size) && size==4 && dt_cell(cell)==4) { partition=4; }
+        enum fs_result r=vfs_mount_boot_slot(&disk,partition);
         if (r!=FS_OK) { console_write("FAT mount failed: "); console_write(ramfs_error(r)); console_write("\n"); }
     }
     vfs_boot_info();

@@ -100,6 +100,16 @@ int stop(void) { puts("short-circuit-broken"); return 0; }
 enum Size { BASE = (1 << 1), WIDTH = PLUS(BASE, 1), NEXT, MASK = (1 << NEXT) | WIDTH };
 struct Point { int x; int y; };
 struct Shape { struct Point corner[BASE]; int tail; char code; };
+union Storage { long wide; int low; };
+int frame(int seed) {
+    int buffer[1536];
+    union Storage value = { 5 };
+    buffer[0] = seed;
+    buffer[1535] = 41;
+    value.low = buffer[0] + buffer[1535];
+    if (value.wide == 42) { return buffer[1535]; }
+    return 0;
+}
 int main(void) {
     struct Shape shape = { { { SCALE(PLUS(1, 2)), NEXT }, { WIDTH } }, MASK };
     enum Size size = NEXT;
@@ -109,7 +119,7 @@ int main(void) {
     case WIDTH + 1:
         if (shape.corner[0].x == 8 && shape.corner[0].y == 4 && shape.corner[1].x == 3 &&
             shape.corner[1].y == 0 && shape.tail == 19 && shape.code == ZERO() &&
-            values[0] == 5 && values[3] == 0 && *label == 'x') {
+            values[0] == 5 && values[3] == 0 && *label == 'x' && frame(1) == 41) {
             puts("typed-compiler-ok");
             return 0;
         }
@@ -132,6 +142,10 @@ def fixtures(directory):
     directory.mkdir(parents=True, exist_ok=True)
     for name, data in FIXTURES.items():
         (directory / name).write_bytes(data.encode("ascii"))
+    bmp = (struct.pack("<2sIHHI", b"BM", 58, 0, 0, 54)
+           + struct.pack("<IiiHHIIiiII", 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0)
+           + b"\x00\x60\xff\x00")
+    (directory / "QTESTGUI.BIN").write_bytes(bmp)
     assembler = next((ROOT / ".dist").glob("arm-gnu-toolchain-*/bin/aarch64-none-elf-as.exe"))
     linker=assembler.with_name("aarch64-none-elf-ld.exe")
     strip=assembler.with_name("aarch64-none-elf-strip.exe")
@@ -304,6 +318,15 @@ def check_compilers(guest):
     if "short-circuit-broken" in guest.lines:
         raise RuntimeError("The generated C program evaluated the right-hand side of ||")
     print("PASS: native assembly and compilation, segmented data/BSS, control flow, calls, and failed-output preservation.", flush=True)
+
+
+def check_gui(guest):
+    guest.expect("bg 12 /boot/GUICOMP.ELF check", "guicomp: ready")
+    guest.expect("bg 10 /boot/IMGVIEW.ELF --gui-check /boot/QTESTGUI.BIN", "imgview: window displayed")
+    guest.expect("bg 10 /boot/UFM.ELF --gui-check /boot", "ufm: window displayed")
+    guest.expect("waitall", "PASS: two GUI clients shared surfaces and closed cleanly.")
+    guest.wait(r"job pid=\d+ exit=0")
+    print("PASS: concurrent EL0 image and file-browser clients with shared GUI surfaces and clipboard.", flush=True)
 
 
 def check_shared_libraries(guest):
@@ -488,6 +511,7 @@ def first_boot(guest, port):
     guest.boot(net=True)
     guest.shell()
     check_compilers(guest)
+    check_gui(guest)
     check_shared_libraries(guest)
     check_build_tools(guest)
     check_database(guest)

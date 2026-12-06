@@ -270,6 +270,62 @@ def media(guest):
     print("PASS: Unicode terminal, PTY resize, EL0 shell and editor, file browser, wallpapers, and BMP/PNG viewer.")
 
 
+def ourgui(guest):
+    guest.send("storageinit")
+    guest.wait("/boot: FAT32")
+    guest.send("irqinit")
+    guest.wait("GICv2 initialization: ok")
+    guest.send("timerstart")
+    guest.wait("Periodic physical timer started")
+    guest.send("desktop")
+    guest.wait("OurOS EL0 shell")
+    guest.send("bg 30 /boot/GUICOMP.ELF")
+    guest.wait("guicomp: ready")
+    guest.send("bg 20 /boot/UFM.ELF --gui /boot")
+    guest.wait("ufm: window displayed")
+    files=guest.await_screen("ourgui-file-window",
+                       lambda screen: pixel(screen, 886, 420) == bytes((40, 86, 154)),
+                       "EL0 window title did not appear in the canvas")
+    guest.pointer(955, 465, True)
+    guest.pointer(955, 465, False)
+    guest.keyboard(["left"])
+    guest.await_screen("ourgui-parent-directory",
+                       lambda screen: region(screen,887,429,984,444)!=region(files,887,429,984,444),
+                       "The file browser did not traverse to the parent directory")
+    guest.terminal_tab(0)
+    guest.send("bg 20 /boot/UTERM.ELF")
+    guest.await_screen("ourgui-terminal-window",
+                       lambda screen: pixel(screen, 920, 444) == bytes((40, 86, 154)),
+                       "Second EL0 window did not appear")
+    guest.pointer(899, 421, True)
+    guest.pointer(954, 427)
+    guest.pointer(954, 427, False)
+    moved=guest.await_screen("ourgui-window-moved",
+                       lambda screen: pixel(screen, 940, 425) == bytes((40, 86, 154)),
+                       "The window did not move on a routed pointer drag")
+    guest.pointer(1053, 495, True)
+    guest.pointer(1097, 520)
+    guest.pointer(1097, 520, False)
+    guest.await_screen("ourgui-window-resized",
+                       lambda screen: region(screen,1070,447,1082,480)!=region(moved,1070,447,1082,480),
+                       "The window did not expand when its resize corner was dragged")
+    guest.keyboard(["q"])
+    guest.await_screen("ourgui-window-closed",
+                       lambda screen: pixel(screen, 940, 425) != bytes((40, 86, 154)),
+                       "The focused window did not receive the close key")
+    guest.terminal_tab(0)
+    guest.send("stopall")
+    guest.send("waitall")
+    for index in range(4):
+        guest.terminal_tab(index)
+        guest.send("exit")
+        time.sleep(0.3)
+    guest.wait("App resources restored")
+    guest.send("fileinfo")
+    guest.wait("Open files: 0/16")
+    print("PASS: live EL0 compositor drew independent file and PTY windows, moved and resized a window, and routed keyboard input.")
+
+
 def desktop_v2(guest):
     guest.character_delay=0.035
     guest.send("desktop on")
@@ -505,18 +561,22 @@ def run(image, focus):
     label = b"OUROS NVME SCRATCH"
     contents[:len(label)] = label
     contents[-512:] = bytes(range(256)) * 2
+    contents[-1024:-512] = bytes(reversed(range(256))) * 2
     disk.write_bytes(contents)
     original = hashlib.sha256(contents).digest()
     audio = OUT / "mix.wav"
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         port = reserved.getsockname()[1]
+    nvme = "nvme,drive=nvme-test,serial=OUROS"
+    if focus == "nvme-4k":
+        nvme += ",logical_block_size=4096,physical_block_size=4096"
     arguments = [str(QEMU), "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "cortex-a76",
                  "-smp", "1", "-m", "128", "-display", "none", "-serial", "stdio", "-monitor", "none",
                  "-net", "none", "-qmp", f"tcp:127.0.0.1:{port},server=on,wait=on", "-kernel", str(KERNEL),
                  "-append", "ouros.startup=monitor", "-global", "virtio-mmio.force-legacy=false",
                  "-device", "ramfb",
-                 "-drive", f"file={disk},if=none,format=raw,id=nvme-test", "-device", "nvme,drive=nvme-test,serial=OUROS",
+                 "-drive", f"file={disk},if=none,format=raw,id=nvme-test", "-device", nvme,
                  "-audiodev", f"wav,id=hda,path={audio},out.frequency=48000", "-device", "intel-hda",
                  "-device", "hda-output,audiodev=hda"]
     if usb_input:
@@ -560,6 +620,8 @@ def run(image, focus):
                     raise RuntimeError("ramfb console has no rendered glyphs")
                 if usb_input:
                     usb_pointer(guest,behind_hub)
+                if focus == "ourgui":
+                    ourgui(guest)
                 if focus in ("all", "display"):
                     guest.send("desktop on")
                     guest.wait("QEMU desktop active")
@@ -575,7 +637,7 @@ def run(image, focus):
                     guest.wait("kbd", exact=True)
                     guest.send("desktop off")
                     print("PASS: ramfb screenshot, virtio keyboard and pointer-driven window drag.")
-                if focus in ("all", "nvme"):
+                if focus in ("all", "nvme", "nvme-4k"):
                     guest.send("nvmetest")
                     guest.wait("PASS: NVMe namespace reads")
                     guest.send("nvmetest write")
@@ -659,9 +721,9 @@ def run(image, focus):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--only", choices=("all", "display", "audio", "nvme", "forth", "media", "desktop", "usb-pointer", "usb-hub"), default="all")
+    parser.add_argument("--only", choices=("all", "display", "audio", "nvme", "nvme-4k", "forth", "media", "desktop", "ourgui", "usb-pointer", "usb-hub"), default="all")
     options = parser.parse_args()
-    if options.only in ("all", "forth", "media", "desktop", "usb-pointer", "usb-hub") and not options.image:
+    if options.only in ("all", "forth", "media", "desktop", "ourgui", "usb-pointer", "usb-hub") and not options.image:
         parser.error("--image is required for the selected checks")
     OUT /= options.only
     run(options.image, options.only)

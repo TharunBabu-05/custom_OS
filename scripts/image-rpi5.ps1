@@ -3,12 +3,15 @@
 param([ValidateSet('debug','header')][string]$Console = 'debug',[ValidateSet(1,2,3,4,5,6)][int]$DataVersion=4,[string]$DataBackup,
       [string[]]$Repository,[switch]$SpareRecoveryTest,[switch]$WriteBack,[switch]$Uncached,[switch]$KeepBuildFiles,[switch]$BuildOnly,
       [ValidateRange(2,64)][int]$DataSizeGiB=2,[switch]$CompressBootAssets,[string[]]$TestBootFile,
-      [switch]$CrashSymbols,[switch]$OurHVGuest,[string]$ExecSigningKey)
+      [switch]$CrashSymbols,[switch]$OurHVGuest,[string]$ExecSigningKey,[switch]$AB)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/rpi5-profile.ps1"
 . "$PSScriptRoot/disk-image-backups.ps1"
 . "$PSScriptRoot/reproducible.ps1"
 $extentVolume=$DataVersion -eq 6
+if ($AB -and ($extentVolume -or $SpareRecoveryTest -or $TestBootFile -or $BuildOnly)) {
+    throw 'A/B distribution requires a standard v1-v5 image with no test fixtures'
+}
 $bootLabel=if ($extentVolume -and $SpareRecoveryTest) { 'OUROSV6CUT' } else { 'OUROSBOOT' }
 if ($SpareRecoveryTest -and $DataVersion -notin 5,6) { throw 'SpareRecoveryTest requires v5 or v6' }
 if ($PSBoundParameters.ContainsKey('DataSizeGiB') -and !$extentVolume) { throw 'DataSizeGiB requires v6' }
@@ -360,6 +363,14 @@ if ($extentVolume) {
     [IO.File]::Move($temporary,$verifiedImage)
     Write-Output "IMAGE: $verifiedImage"
     Write-Output "MANIFEST: $manifestPath"
+    return
+}
+if ($AB) {
+    $archive=Join-Path $ProjectRoot "image_files/OurOS-Pi5-$Console-AB.zip"
+    & python "$PSScriptRoot/image-rpi5-ab.py" $temporary $archive
+    if ($LASTEXITCODE) { throw 'A/B image packaging failed' }
+    $verifiedSource=Get-ArtifactPath $temporary $work
+    Remove-Item -LiteralPath $verifiedSource
     return
 }
 if ($BuildOnly) { Write-Output "IMAGE: $temporary";return }
