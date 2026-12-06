@@ -1,4 +1,18 @@
 #include "app_args.h"
+
+bool app_args_valid(const struct app_args *args)
+{
+    if (!args || !args->count || args->count>APP_ARG_LIMIT || !args->used ||
+        args->used>APP_ARG_BYTES || args->offset[0] || !args->bytes[0]) { return false; }
+    unsigned end=0;
+    for (unsigned i=0;i<args->count;++i) {
+        if (args->offset[i]!=end) { return false; }
+        while (end<args->used && args->bytes[end]) { ++end; }
+        if (end==args->used) { return false; }
+        ++end;
+    }
+    return end==args->used;
+}
 #include "app_env.h"
 bool app_args_uint(const char *text,unsigned limit,unsigned *out)
 {

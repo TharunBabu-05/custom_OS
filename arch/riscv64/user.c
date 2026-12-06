@@ -3,7 +3,6 @@
 
 extern char __user_start[],__user_end[];
 extern void rv_user_fixture(unsigned);
-extern void rv_enter(uintptr_t entry,uintptr_t stack,uint64_t satp,unsigned argument);
 
 struct task {
     _Alignas(RV_PAGE) uint64_t root[512],level1[512],level0[512];
@@ -37,7 +36,7 @@ static void enter(unsigned slot,unsigned argument)
     p->exited=false;
     current[p->hart]=p;
     uintptr_t entry=RV_USER_CODE+((uintptr_t)rv_user_fixture-(uintptr_t)__user_start);
-    rv_enter(entry,RV_USER_STACK+RV_PAGE,UINT64_C(8)<<60|((uintptr_t)p->root>>12),argument);
+    rv_enter(entry,RV_USER_STACK+RV_PAGE,UINT64_C(8)<<60|((uintptr_t)p->root>>12),argument,NULL);
     current[p->hart]=NULL;
 }
 
@@ -61,14 +60,13 @@ unsigned rv_user_trap(uint64_t *regs,uint64_t cause)
         if (p->fault_test && cause==13 && address==RV_KERNEL) { p->faulted=true; }
         return finish(p);
     }
-    enum { A0=10,A1=11,A7=17 };
-    if (regs[A7]==UOS_SYS_EXIT) {
-        p->status=(int64_t)regs[A0];
+    if (regs[RV_A7]==UOS_SYS_EXIT) {
+        p->status=(int64_t)regs[RV_A0];
         return finish(p);
     }
-    if (regs[A7]==UOS_SYS_WRITE) {
+    if (regs[RV_A7]==UOS_SYS_WRITE) {
         const char *data=NULL;
-        uint64_t address=regs[A0],length=regs[A1];
+        uint64_t address=regs[RV_A0],length=regs[RV_A1];
         uint64_t code_size=(uintptr_t)__user_end-(uintptr_t)__user_start;
         if (length<=128 && address>=RV_USER_CODE && address-RV_USER_CODE<code_size &&
             length<=code_size-(address-RV_USER_CODE)) {
@@ -78,11 +76,9 @@ unsigned rv_user_trap(uint64_t *regs,uint64_t cause)
             data=(const char *)p->stack+(address-RV_USER_STACK);
         }
         if (data) { rv_write(data,(size_t)length); }
-        regs[A0]=data ? length : (uint64_t)UOS_EFAULT;
-    } else { regs[A0]=(uint64_t)UOS_ERROR; }
-    unsigned long pc;
-    __asm__ volatile("csrr %0,sepc" : "=r"(pc));
-    __asm__ volatile("csrw sepc,%0" :: "r"(pc+4) : "memory");
+        regs[RV_A0]=data ? length : (uint64_t)UOS_EFAULT;
+    } else { regs[RV_A0]=(uint64_t)UOS_ERROR; }
+    regs[RV_SEPC]+=4;
     return 0;
 }
 

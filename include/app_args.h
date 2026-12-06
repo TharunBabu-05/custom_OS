@@ -7,6 +7,8 @@ struct app_args { unsigned count,used;unsigned offset[APP_ARG_LIMIT];char bytes[
 /* Whitespace-separated words, single/double quotes and backslash escapes.
  * Includes executable as argument zero. No expansions. Failure clears out. */
 bool app_args_parse(const char *line,struct app_args *out);
+/* Validate a complete packed argument block supplied by a process. */
+bool app_args_valid(const struct app_args *args);
 bool app_args_uint(const char *text,unsigned limit,unsigned *out);
 /* Original shell expansion, without field splitting or recursive parsing.
  * Callback writes a terminated printable value; missing variables become an

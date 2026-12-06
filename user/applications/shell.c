@@ -1190,7 +1190,11 @@ int app_main(void)
             else { print("shell: profile loaded /data/session.env\n"); }
         }
     }
+#if defined(__riscv) && __riscv_xlen == 64
+    print("OurOS EL0 shell. Type help; exit powers off the RV64 guest.\n");
+#else
     print("OurOS EL0 shell. Type help; exit returns to monitor.\n");
+#endif
     /* Leave the fixed user stack available for nested source/launch frames. */
     int64_t page=uos_alloc_pages(1);
     if (page>0) { state.history.lines=(void *)(uintptr_t)page; }

@@ -2,7 +2,7 @@
 
 [![Verification workflow](https://github.com/TharunBabu-05/custom_OS/actions/workflows/verify.yml/badge.svg)](https://github.com/TharunBabu-05/custom_OS/actions/workflows/verify.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-OurOS is an operating system written in C and AArch64 assembly. It has its
+OurOS is an operating system written in C with AArch64 and RV64 assembly. It has its
 own kernel, device drivers, network stack, filesystems, shell, and application
 runtime. On a Raspberry Pi 5 it boots from USB into a shell with persistent
 storage and supports Ethernet, WPA3 Wi-Fi, and a directly connected USB
@@ -13,11 +13,11 @@ testing without a board.
 
 <img src="docs/assets/hero.svg" width="100%" alt="OurOS AArch64 project banner with a Raspberry Pi 5 boot console" />
 
-The QEMU RV64 prototype boots through OpenSBI, handles PLIC UART receive
-and supervisor timer interrupts, and uses the shared C scheduler queue
-to dispatch user tasks to two harts. Each task has a private Sv39 root and
-can invoke the write and exit syscalls. CI exercises both the ELF and flat
-QEMU kernel image. [RV64 build](scripts/build-riscv64.ps1)
+The QEMU RV64 target boots through OpenSBI and loads the native OurOS
+shell from a VirtIO FAT32 disk. It uses the shared buddy allocator, slab
+heap, RAMFS, FAT32 driver, and ELF parser. The interactive runtime runs on
+the boot hart, and the opt-in boot tests also exercise separate Sv39
+address spaces on two harts. [RV64 boot and status](docs/riscv64.md)
 
 ## What works today
 

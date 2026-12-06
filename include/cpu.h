@@ -3,9 +3,13 @@
 #include <stdint.h>
 static inline unsigned long cpu_el(void)
 {
+#if defined(__riscv)
+    return 1; /* This kernel runs in supervisor mode. */
+#else
     unsigned long value;
     __asm__ volatile ("mrs %0, CurrentEL" : "=r"(value));
     return value >> 2;
+#endif
 }
 static inline void cpu_halt(void)
 {

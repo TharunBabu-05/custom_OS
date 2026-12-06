@@ -5,11 +5,15 @@
 #include <stddef.h>
 
 enum { RV_HARTS=2, RV_PAGE=4096 };
+enum { RV_A0=10,RV_A1,RV_A2,RV_A3,RV_A7=17,RV_SEPC=32,RV_SSTATUS=33 };
+#define RV_SSTATUS_SPP 0x100
 #define RV_UART UINT64_C(0x10000000)
 #define RV_PLIC UINT64_C(0x0c000000)
 #define RV_USER_CODE UINT64_C(0x40000000)
 #define RV_USER_STACK (RV_USER_CODE+RV_PAGE)
 #define RV_KERNEL UINT64_C(0x80200000)
+#define RV_ARENA UINT64_C(0x80400000)
+#define RV_ARENA_BYTES (32UL*1024*1024)
 #define RV_SIP_SOFT (1UL<<1)
 #define RV_SIP_TIMER (1UL<<5)
 #define RV_SIP_EXTERNAL (1UL<<9)
@@ -45,6 +49,7 @@ static inline void rv_satp(uint64_t root)
 void rv_init_hart(unsigned long interrupts);
 void rv_print(const char *);
 void rv_write(const char *,size_t);
+bool rv_console_poll(unsigned char *);
 _Noreturn void rv_fail(const char *);
 void rv_plic_uart_init(unsigned hart);
 void rv_plic_irq(unsigned hart);
@@ -52,6 +57,10 @@ bool rv_uart_input(unsigned char *);
 void rv_smp_run(unsigned boot);
 void rv_ipi(unsigned hart);
 void rv_user_init(const uint64_t *kernel_root);
+void rv_enter(uintptr_t entry,uintptr_t stack,uint64_t satp,unsigned argument,const uint64_t *registers);
+void rv_runtime_boot(const uint64_t *kernel_root,uintptr_t dtb);
+bool rv_runtime_active(void);
+unsigned rv_runtime_trap(uint64_t *regs,uint64_t cause);
 void rv_user_run(unsigned slot);
 bool rv_user_check(void);
 unsigned rv_user_trap(uint64_t *regs,uint64_t cause);

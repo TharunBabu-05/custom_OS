@@ -6208,16 +6208,6 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
     default:return UOS_ERROR;
     }
 }
-static bool args_valid(const struct app_args *args)
-{
-    if (!args || !args->count || args->count>APP_ARG_LIMIT || !args->used || args->used>APP_ARG_BYTES || args->offset[0] || !args->bytes[0]) { return false; }
-    unsigned end=0;
-    for (unsigned i=0;i<args->count;++i) {
-        if (args->offset[i]!=end) { return false; }
-        while (end<args->used && args->bytes[end]) { ++end; }if (end==args->used) { return false; }++end;
-    }
-    return end==args->used;
-}
 static bool heap_allocate_page(void *context,uint64_t *physical)
 { return allocate_backing(context,physical); }
 static bool heap_release_page(void *context,uint64_t physical)
@@ -6913,7 +6903,7 @@ static int64_t replace_image(struct process *p,uint64_t address,uint64_t path_ad
     if (has_children()) { return UOS_EBUSY; }
     if (!user_range(p,address,sizeof(struct app_args),false)) { return UOS_EFAULT; }
     struct app_args args;user_copy(p,address,&args,sizeof(args),false);
-    if (!args_valid(&args) || p->execs==UINT64_MAX) { return UOS_ERROR; }
+    if (!app_args_valid(&args) || p->execs==UINT64_MAX) { return UOS_ERROR; }
     const char *path=args.bytes;
     const struct app_environment *environment=&p->environment;
     char requested[RAMFS_PATH_MAX];
@@ -7196,7 +7186,7 @@ static int64_t spawn(struct process *p,const struct exception_frame *f)
     unsigned slot=free_foreground_slot();
     if (slot==NO_TASK) { return UOS_ERROR; }
     if (!user_range(p,address,sizeof(struct app_args),false)) { return UOS_EFAULT; }
-    struct app_args args;user_copy(p,address,&args,sizeof(args),false);if (!args_valid(&args)) { return UOS_ERROR; }
+    struct app_args args;user_copy(p,address,&args,sizeof(args),false);if (!app_args_valid(&args)) { return UOS_ERROR; }
     struct uos_stdio io={0};char output[RAMFS_PATH_MAX];
     if (redirected) {
         int64_t result=streams_copy(p,streams,&io,output,append,(unsigned)permissions);if (result) { return result; }
@@ -7255,7 +7245,7 @@ static int64_t pipeline_start(struct process *p,struct exception_frame *f)
             user_copy(p,f->x[i],&args[i],sizeof(args[i]),false);
         }
     }
-    for (unsigned i=0;i<count;++i) { if (!args_valid(&args[i])) { return UOS_ERROR; } }
+    for (unsigned i=0;i<count;++i) { if (!app_args_valid(&args[i])) { return UOS_ERROR; } }
     struct uos_stdio io={0};char output[RAMFS_PATH_MAX];
     if (f->x[3]) {
         int64_t result=streams_copy(p,f->x[3],&io,output,append,p->permissions);if (result) { return result; }
@@ -7933,7 +7923,7 @@ bool process_service_start(const struct app_args *args,const char *name,const ch
 {
     if (!name) { name="default"; }
     size_t bytes=length(name);
-    if (!args_valid(args) || !bytes || bytes>SERVICE_NAME_MAX || permissions>UOS_POLICY_ALL ||
+    if (!app_args_valid(args) || !bytes || bytes>SERVICE_NAME_MAX || permissions>UOS_POLICY_ALL ||
         !service_dependency_live(dependency)) { return false; }
     for (size_t i=0;i<bytes;++i) {
         char c=name[i];
@@ -8527,7 +8517,7 @@ int process_run_repeated(const char *const *paths,unsigned count,unsigned repeat
 }
 static int exec_args(const struct app_args *args,bool terminal,unsigned seconds)
 {
-    if (!args_valid(args)) { return 2; }const char *paths[]={args->bytes};return run(paths,1,1,args,terminal,seconds,false);
+    if (!app_args_valid(args)) { return 2; }const char *paths[]={args->bytes};return run(paths,1,1,args,terminal,seconds,false);
 }
 int process_exec(const struct app_args *args) { return exec_args(args,false,2); }
 int process_terminal(const struct app_args *args,unsigned seconds) { return seconds && seconds<=300 ? exec_args(args,true,seconds) : 2; }

@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Test)
+param([switch]$Test,[switch]$Archive)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 Push-Location $ProjectRoot
@@ -11,24 +11,60 @@ try {
     $out='build/riscv64-virt'
     New-Item -ItemType Directory -Force -Path $out | Out-Null
     $elf="$out/kernel.elf"
-    & $clang --target=riscv64-none-elf -march=rv64gc -mabi=lp64 -mcmodel=medany `
-        -mno-relax -msmall-data-limit=0 -ffreestanding -fno-stack-protector -O2 -Wall -Wextra -Werror `
-        -nostdlib -fuse-ld=lld "-B$(Split-Path -Parent $clang)" -Iinclude '-Wl,-T,linker/riscv64-virt.ld' `
+    $flags=@('--target=riscv64-none-elf','-march=rv64gc','-mabi=lp64','-mcmodel=medany',
+        '-mno-relax','-msmall-data-limit=0','-ffreestanding','-fno-builtin','-fno-stack-protector',
+        '-ffunction-sections','-fdata-sections','-O2','-Wall','-Wextra','-Werror',
+        '-Iinclude','-Iuser/runtime/freestanding')
+    $link=@('-nostdlib','-fuse-ld=lld',"-B$(Split-Path -Parent $clang)",'-Wl,--gc-sections,--build-id=none')
+    & $clang @flags @link '-Wl,-T,linker/riscv64-virt.ld' `
         arch/riscv64/start.S arch/riscv64/virt.c arch/riscv64/plic.c arch/riscv64/smp.c arch/riscv64/user.c `
-        tests/riscv64_user.c kernel/scheduler/run_queue.c -o $elf
+        arch/riscv64/runtime.c tests/riscv64_user.c kernel/scheduler/run_queue.c kernel/core/dt_property.c `
+        kernel/memory/pages.c kernel/memory/map.c kernel/memory/fdt_memory.c kernel/memory/heap.c `
+        filesystem/ramfs.c filesystem/fat32.c drivers/storage/block.c drivers/storage/virtio_blk.c `
+        lib/memory.c kernel/process/app_args.c kernel/process/elf_app.c -o $elf
     if ($LASTEXITCODE) { throw 'RV64 build failed' }
     $objcopy=Join-Path (Split-Path -Parent $clang) 'llvm-objcopy.exe'
     if (!(Test-Path -LiteralPath $objcopy)) { $objcopy=(Get-Command llvm-objcopy -ErrorAction Stop).Source }
     $image="$out/OurOS-QEMU-RV64.img"
     & $objcopy -O binary $elf $image
     if ($LASTEXITCODE) { throw 'RV64 flat image build failed' }
+    $ar=Join-Path (Split-Path -Parent $clang) 'llvm-ar.exe'
+    if (!(Test-Path -LiteralPath $ar)) { $ar=(Get-Command llvm-ar -ErrorAction Stop).Source }
+    $objects=@()
+    foreach ($source in @('user/runtime/start-riscv64.S','lib/memory.c','kernel/process/app_args.c')) {
+        $object=Join-Path $out (([IO.Path]::GetFileNameWithoutExtension($source))+'.o')
+        & $clang @flags -c $source -o $object
+        if ($LASTEXITCODE) { throw "RV64 runtime build failed for $source" }
+        $objects+=$object
+    }
+    $runtime="$out/libuos.a"
+    & $ar rcsD $runtime @objects
+    if ($LASTEXITCODE) { throw 'RV64 libuos archive failed' }
+    $applications=@()
+    foreach ($app in @('shell','hello','forkchk','spin')) {
+        $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')
+        & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' "user/applications/$app.c" $runtime -o $exe
+        if ($LASTEXITCODE) { throw "RV64 $app build failed" }
+        $applications+=$exe
+    }
+    $disk="$out/OurOS-QEMU-RV64-root.img"
+    python scripts/image-riscv64.py $disk @applications
+    if ($LASTEXITCODE) { throw 'RV64 FAT32 boot disk build failed' }
     if ($Test) {
         $qemu=Join-Path (Split-Path -Parent $QemuExe) 'qemu-system-riscv64.exe'
-        python scripts/test-riscv64.py $qemu $elf
+        python scripts/test-riscv64.py $qemu $elf $disk
         if ($LASTEXITCODE) { throw 'RV64 ELF guest checks failed' }
-        python scripts/test-riscv64.py $qemu $image
+        python scripts/test-riscv64.py $qemu $image $disk
         if ($LASTEXITCODE) { throw 'RV64 flat image guest checks failed' }
     }
     Write-Output "Built $elf"
-    Write-Output "Built $image"
+    if ($Archive) {
+        $zip='image_files/OurOS-QEMU-RV64.zip'
+        python scripts/image-riscv64.py --archive $zip $elf $image $disk
+        if ($LASTEXITCODE) { throw 'RV64 boot ZIP verification failed' }
+        Remove-Item -LiteralPath $image,$disk
+    } else {
+        Write-Output "Built $image"
+        Write-Output "Built $disk"
+    }
 } finally { Pop-Location }

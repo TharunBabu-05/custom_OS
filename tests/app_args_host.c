@@ -41,6 +41,10 @@ int main(void)
     CHECK(a.count==6);CHECK(!strcmp(a.bytes+a.offset[1],"hello world"));CHECK(!strcmp(a.bytes+a.offset[2],"Jack's"));
     CHECK(!strcmp(a.bytes+a.offset[3],""));CHECK(!strcmp(a.bytes+a.offset[4],"one two"));CHECK(!strcmp(a.bytes+a.offset[5],"xy"));
     CHECK(app_args_parse("a b c d e f g h",&a) && a.count==8);
+    CHECK(app_args_valid(&a));
+    ++a.offset[1];CHECK(!app_args_valid(&a));--a.offset[1];
+    --a.used;CHECK(!app_args_valid(&a));++a.used;
+    ++a.used;CHECK(!app_args_valid(&a));
     const char *bad[]={"", "  ","''", "a b c d e f g h i", "a \\","a 'b", "a \"b", "a\n",NULL};
     for (unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);++i) {
         memset(&a,0xa5,sizeof(a));CHECK(!app_args_parse(bad[i],&a));

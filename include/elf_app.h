@@ -4,8 +4,13 @@
 #include <stddef.h>
 #include <stdbool.h>
 
+#if defined(__riscv) && __riscv_xlen == 64
+#define APP_VA_BASE 0x40000000ULL
+#define APP_LARGE_BASE APP_VA_BASE
+#else
 #define APP_VA_BASE 0x2000000000ULL
 #define APP_LARGE_BASE 0x2070000000ULL
+#endif
 enum { APP_PAGE_BYTES=4096,APP_LEGACY_IMAGE_PAGES=16,APP_STACK_PAGES=4,
        APP_IMAGE_BYTES=16*1024*1024,APP_ELF_MAX_BYTES=APP_IMAGE_BYTES,APP_ELF_MAX_SEGMENTS=8 };
 enum { APP_PF_X=1,APP_PF_W=2,APP_PF_R=4 };

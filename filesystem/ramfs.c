@@ -104,10 +104,10 @@ enum fs_result ramfs_lookup(int cwd,const char *path,int *node)
     }
     *node=current; return FS_OK;
 }
-enum fs_result ramfs_pwd(int node,char *buffer,size_t capacity)
+enum fs_result ramfs_node_path(int node,char *buffer,size_t capacity)
 {
     if (!ready) { return FS_NOT_READY; }
-    if (!buffer || !capacity || !valid_node(node) || !directory(node)) { return FS_BAD_ARGUMENT; }
+    if (!buffer || !capacity || !valid_node(node)) { return FS_BAD_ARGUMENT; }
     char reverse[RAMFS_PATH_MAX]; size_t used=0; unsigned depth=0;
     while (node) {
         if (++depth>=RAMFS_NODES || !valid_node(node)) { return FS_BAD_ARGUMENT; }
@@ -120,6 +120,12 @@ enum fs_result ramfs_pwd(int node,char *buffer,size_t capacity)
     if (capacity<=used) { return FS_PATH_TOO_LONG; }
     for (size_t i=0;i<used;++i) { buffer[i]=reverse[used-i-1]; }
     buffer[used]='\0'; return FS_OK;
+}
+enum fs_result ramfs_pwd(int node,char *buffer,size_t capacity)
+{
+    if (!ready) { return FS_NOT_READY; }
+    if (!valid_node(node) || !directory(node)) { return FS_BAD_ARGUMENT; }
+    return ramfs_node_path(node,buffer,capacity);
 }
 static enum fs_result parent_path(int cwd,const char *path,bool is_directory,int *parent,char *name)
 {

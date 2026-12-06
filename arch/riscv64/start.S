@@ -36,7 +36,7 @@ rv_vector:
     csrrw sp,sscratch,sp
     bnez sp,1f
     csrrw sp,sscratch,sp
-1:  addi sp,sp,-256
+1:  addi sp,sp,-272
     sd ra,8(sp)
     sd gp,24(sp)
     sd tp,32(sp)
@@ -68,26 +68,33 @@ rv_vector:
     sd t5,240(sp)
     sd t6,248(sp)
     csrr t0,sstatus
+    sd t0,264(sp)
+    csrr t1,sepc
+    sd t1,256(sp)
     andi t0,t0,0x100
     bnez t0,2f
     csrr t1,sscratch
     csrw sscratch,zero
     sd t1,16(sp)
-    ld gp,264(sp)
-    ld tp,272(sp)
+    ld gp,280(sp)
+    ld tp,288(sp)
     j 4f
-2:  addi t1,sp,256
+2:  addi t1,sp,272
     sd t1,16(sp)
 4:  mv a0,sp
     csrr a1,scause
     call rv_trap
     bnez a0,rv_return_to_supervisor
-    csrr t0,sstatus
+    ld t0,256(sp)
+    csrw sepc,t0
+    ld t0,264(sp)
+    csrw sstatus,t0
     andi t0,t0,0x100
     bnez t0,5f
-    addi t0,sp,256
+    addi t0,sp,272
     csrw sscratch,t0
 5:
+.Lrestore_regs:
     ld ra,8(sp)
     ld gp,24(sp)
     ld tp,32(sp)
@@ -122,7 +129,7 @@ rv_vector:
     sret
 
 rv_return_to_supervisor:
-    addi sp,sp,256
+    addi sp,sp,272
     la t0,rv_user_return
     csrw sepc,t0
     li t0,0x100
@@ -131,7 +138,7 @@ rv_return_to_supervisor:
 
 .globl rv_enter
 rv_enter:
-    csrci sstatus,2
+    csrrci t0,sstatus,2
     addi sp,sp,-128
     sd ra,0(sp)
     sd gp,8(sp)
@@ -148,6 +155,7 @@ rv_enter:
     sd s9,96(sp)
     sd s10,104(sp)
     sd s11,112(sp)
+    sd t0,120(sp)
     csrw sscratch,sp
     csrw sepc,a0
     li t0,0x100
@@ -157,6 +165,19 @@ rv_enter:
     csrw satp,a2
     sfence.vma
     fence.i
+    beqz a4,.Lnew_task
+    addi sp,sp,-272
+    mv t0,sp
+    li t1,32
+.Lcopy_regs:
+    ld t2,0(a4)
+    sd t2,0(t0)
+    addi a4,a4,8
+    addi t0,t0,8
+    addi t1,t1,-1
+    bnez t1,.Lcopy_regs
+    j .Lrestore_regs
+.Lnew_task:
     mv sp,a1
     mv a0,a3
     mv ra,zero
@@ -191,6 +212,7 @@ rv_enter:
     sret
 
 rv_user_return:
+    csrci sstatus,2
     ld ra,0(sp)
     ld gp,8(sp)
     ld tp,16(sp)
@@ -206,12 +228,15 @@ rv_user_return:
     ld s9,96(sp)
     ld s10,104(sp)
     ld s11,112(sp)
+    ld t0,120(sp)
     addi sp,sp,128
+    andi t0,t0,2
+    csrs sstatus,t0
     ret
 
 .section .bss.stack,"aw",@nobits
 .balign 16
-.space 8192
+.space 65536
 stack_top:
 .space 8192
 secondary_top:

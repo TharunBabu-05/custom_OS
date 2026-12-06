@@ -1,4 +1,12 @@
 #include "memory.h"
+#if defined(__riscv) && !__STDC_HOSTED__
+#include <string.h>
+unsigned page_zero(uint64_t physical)
+{
+    memset((void *)(uintptr_t)physical,0,PAGE_SIZE);
+    return 0;
+}
+#endif
 #if defined(__aarch64__) && !__STDC_HOSTED__
 #include "cpu.h"
 #include "irq.h"

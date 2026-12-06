@@ -3,6 +3,13 @@
 #include "user_abi.h"
 #include "user_security.h"
 #include "app_args.h"
+#if defined(__riscv) && __riscv_xlen == 64
+int64_t uos_call(unsigned number,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e,uint64_t f);
+static inline int64_t uos_call4(unsigned n,uint64_t a,uint64_t b,uint64_t c,uint64_t d)
+{ return uos_call(n,a,b,c,d,0,0); }
+static inline int64_t uos_call2(unsigned n,uint64_t a,uint64_t b)
+{ return uos_call(n,a,b,0,0,0,0); }
+#else
 static inline int64_t uos_call(unsigned number,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e,uint64_t f)
 {
     register uint64_t x0 __asm__("x0")=a;
@@ -36,6 +43,7 @@ static inline int64_t uos_call2(unsigned number,uint64_t a,uint64_t b)
     __asm__ volatile("svc #0" : "+r"(x0) : "r"(x1),"r"(x8) : "memory","cc");
     return (int64_t)x0;
 }
+#endif
 static inline int64_t uos_write(const void *p,size_t n)
 { return uos_call2(UOS_SYS_WRITE,(uintptr_t)p,n); }
 static inline size_t uos_length(const char *p) { size_t n=0;while (p[n]) { ++n; }return n; }

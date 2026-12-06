@@ -60,9 +60,16 @@ enum app_elf_result app_elf_plan_at(const void *image,size_t bytes,uint64_t bias
     if (bytes<64 || bytes>APP_ELF_MAX_BYTES) { return APP_ELF_BOUNDS; }
     const unsigned char *p=image;
     bool pie=app_elf_pie(image,bytes);
+#if defined(__riscv) && __riscv_xlen == 64
+    if (pie || library || (u32(p+48)&~1u)) { return APP_ELF_UNSUPPORTED; }
+    const unsigned machine=243,entry_align=2;
+#else
+    if (u32(p+48)) { return APP_ELF_FORMAT; }
+    const unsigned machine=183,entry_align=4;
+#endif
     if (p[0]!=0x7f || p[1]!='E' || p[2]!='L' || p[3]!='F' || p[4]!=2 || p[5]!=1 || p[6]!=1 ||
-        p[7] || p[8] || (!pie && u16(p+16)!=2) || u16(p+18)!=183 || u32(p+20)!=1 ||
-        u32(p+48) || u16(p+52)!=64 || u16(p+54)!=56) { return APP_ELF_FORMAT; }
+        p[7] || p[8] || (!pie && u16(p+16)!=2) || u16(p+18)!=machine || u32(p+20)!=1 ||
+        u16(p+52)!=64 || u16(p+54)!=56) { return APP_ELF_FORMAT; }
     for (unsigned i=9;i<16;++i) { if (p[i]) { return APP_ELF_FORMAT; } }
     uint64_t at=u64(p+32);unsigned count=u16(p+56);
     if (!count || count>32 || at<64 || !file_range(at,(uint64_t)count*56,bytes)) { return APP_ELF_BOUNDS; }
@@ -72,7 +79,7 @@ enum app_elf_result app_elf_plan_at(const void *image,size_t bytes,uint64_t bias
         bias%APP_PAGE_BYTES || entry>=APP_IMAGE_BYTES)) || (library && !pie)) { return APP_ELF_BOUNDS; }
     struct app_image_plan plan={.entry=entry+bias,.end=pie ? bias : APP_VA_BASE,.bias=bias};
     bool executable_entry=false;
-    if (plan.entry&3) { return APP_ELF_ENTRY; }
+    if (plan.entry&(entry_align-1)) { return APP_ELF_ENTRY; }
     for (unsigned i=0;i<count;++i) {
         const unsigned char *h=p+(size_t)at+i*56;uint32_t type=u32(h),flags=u32(h+4);
         uint64_t offset=u64(h+8),va=u64(h+16),filesz=u64(h+32),memsz=u64(h+40),align=u64(h+48);

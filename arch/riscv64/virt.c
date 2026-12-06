@@ -1,4 +1,7 @@
 #include "virt.h"
+#include "cpu.h"
+#include "dt_property.h"
+#include "memory.h"
 
 extern void rv_vector(void);
 extern char __text_end[],__bss_end[];
@@ -6,6 +9,15 @@ static _Alignas(RV_PAGE) uint64_t root[512],ram[512],devices[512],kernel_pages[5
 static unsigned ticks,uart_lock;
 static volatile uint8_t *const uart=(void *)RV_UART;
 uint64_t rv_kernel_satp;
+uint64_t timer_ticks(void) { return rv_time(); }
+uint64_t timer_frequency(void) { return 10000000; } /* QEMU virt timebase */
+
+bool rv_console_poll(unsigned char *key)
+{
+    if (rv_uart_input(key)) { return true; }
+    if (!(uart[5]&1)) { return false; }
+    *key=uart[0];return true;
+}
 
 void rv_write(const char *text,size_t bytes)
 {
@@ -54,6 +66,11 @@ unsigned rv_trap(uint64_t *regs,uint64_t cause)
         switch ((unsigned)cause) {
         case 1:rv_ipi(rv_hart());return 0;
         case 5:
+            if (rv_runtime_active()) {
+                arm_timer(UINT64_MAX);
+                if (regs[RV_SSTATUS]&RV_SSTATUS_SPP) { rv_fail("RV64 user timer interrupted supervisor"); }
+                return rv_runtime_trap(regs,cause);
+            }
             arm_timer(__atomic_add_fetch(&ticks,1,__ATOMIC_RELAXED)<3 ?
                       rv_time()+100000 : UINT64_MAX);
             return 0;
@@ -61,9 +78,8 @@ unsigned rv_trap(uint64_t *regs,uint64_t cause)
         default:rv_fail("unexpected supervisor interrupt");
         }
     }
-    unsigned long status;
-    __asm__ volatile("csrr %0,sstatus" : "=r"(status));
-    if (status&0x100) { rv_fail("supervisor exception"); }
+    if (regs[RV_SSTATUS]&RV_SSTATUS_SPP) { rv_fail("supervisor exception"); }
+    if (rv_runtime_active()) { return rv_runtime_trap(regs,cause); }
     return rv_user_trap(regs,cause);
 }
 
@@ -73,25 +89,8 @@ static uint64_t table(const uint64_t *address)
 static uint64_t leaf(uint64_t address,unsigned permissions)
 { return (address>>12)<<10|permissions|0xc1; }
 
-void rv_boot(unsigned long hart,const void *dtb)
+static void boot_selftest(unsigned hart)
 {
-    (void)dtb;
-    if (hart>=RV_HARTS) { rv_fail("unexpected boot hart"); }
-    rv_print("OurOS: RV64 supervisor entered via SBI\n");
-    root[0]=table(devices);
-    root[2]=table(ram);
-    devices[RV_PLIC>>21]=leaf(RV_PLIC,6);
-    devices[(RV_PLIC>>21)+1]=leaf(RV_PLIC+(1UL<<21),6);
-    devices[RV_UART>>21]=table(uart_pages);
-    uart_pages[0]=leaf(RV_UART,6);
-    ram[1]=table(kernel_pages);
-    for (uintptr_t address=RV_KERNEL;address<(uintptr_t)__bss_end;address+=RV_PAGE) {
-        kernel_pages[(address-RV_KERNEL)/RV_PAGE]=leaf(address,address<(uintptr_t)__text_end ? 10 : 6);
-    }
-    rv_kernel_satp=UINT64_C(8)<<60|((uintptr_t)root>>12);
-    rv_init_hart(RV_SIP_SOFT|RV_SIP_TIMER|RV_SIP_EXTERNAL);
-    rv_print("PASS: Sv39 enabled, UART accessible\n");
-    rv_plic_uart_init((unsigned)hart);
     arm_timer(rv_time()+100000);
     rv_print("RV64 UART ready\n");
     static const unsigned char expected[]="rx64";
@@ -109,7 +108,53 @@ void rv_boot(unsigned long hart,const void *dtb)
     rv_print("PASS: PLIC claimed and completed UART receive interrupts\n");
     rv_print("PASS: three SBI supervisor timer interrupts\n");
     rv_user_init(root);
-    rv_smp_run((unsigned)hart);
+    rv_smp_run(hart);
+}
+
+void rv_boot(unsigned long hart,const void *dtb)
+{
+    if (hart>=RV_HARTS) { rv_fail("unexpected boot hart"); }
+    rv_print("OurOS: RV64 supervisor entered via SBI\n");
+    static const char test_args[]="ouros.rv64.selftest=1";
+    const unsigned char *args;
+    uint32_t size;
+    bool selftest=dt_property(dtb,0x200000,"/chosen","bootargs",&args,&size) && size==sizeof(test_args);
+    for (unsigned i=0;selftest && i<size;++i) { selftest=args[i]==(unsigned char)test_args[i]; }
+    struct memory_map map;
+    if (!fdt_read_memory(dtb,0x200000,&map)) { rv_fail("RV64 firmware memory map"); }
+    bool arena_present=false;
+    for (unsigned i=0;i<map.ram_count;++i) {
+        struct memory_range range=map.ram[i];
+        arena_present|=range.base<=RV_ARENA && range.size>=RV_ARENA+RV_ARENA_BYTES-range.base;
+    }
+    if (!arena_present) { rv_fail("RV64 runtime requires its 32 MiB RAM arena"); }
+    for (unsigned i=0;i<map.reserved_count;++i) {
+        struct memory_range range=map.reserved[i].range;
+        if (range.base<RV_ARENA+RV_ARENA_BYTES && range.base+range.size>RV_ARENA) { rv_fail("RV64 reserved runtime RAM"); }
+    }
+    if ((uintptr_t)dtb<RV_ARENA+RV_ARENA_BYTES && (uintptr_t)dtb+map.dtb_size>RV_ARENA) {
+        rv_fail("RV64 firmware tree overlaps runtime RAM");
+    }
+    root[0]=table(devices);
+    root[2]=table(ram);
+    devices[RV_PLIC>>21]=leaf(RV_PLIC,6);
+    devices[(RV_PLIC>>21)+1]=leaf(RV_PLIC+(1UL<<21),6);
+    devices[RV_UART>>21]=table(uart_pages);
+    uart_pages[0]=leaf(RV_UART,6);
+    ram[1]=table(kernel_pages);
+    for (unsigned i=1;i<=8;++i) { uart_pages[i]=leaf(RV_UART+i*RV_PAGE,6); }
+    for (uintptr_t address=RV_KERNEL;address<(uintptr_t)__bss_end;address+=RV_PAGE) {
+        kernel_pages[(address-RV_KERNEL)/RV_PAGE]=leaf(address,address<(uintptr_t)__text_end ? 10 : 6);
+    }
+    for (uint64_t address=RV_ARENA;address<RV_ARENA+RV_ARENA_BYTES;address+=1UL<<21) {
+        ram[(address>>21)&511]=leaf(address,6);
+    }
+    rv_kernel_satp=UINT64_C(8)<<60|((uintptr_t)root>>12);
+    rv_init_hart(RV_SIP_SOFT|RV_SIP_TIMER|RV_SIP_EXTERNAL);
+    rv_print("PASS: Sv39 enabled, UART accessible\n");
+    rv_plic_uart_init((unsigned)hart);
+    if (selftest) { boot_selftest((unsigned)hart); }
+    rv_runtime_boot(root,(uintptr_t)dtb);
     (void)rv_sbi(0x53525354,0,0,0,0);
     for (;;) { __asm__ volatile("wfi"); }
 }

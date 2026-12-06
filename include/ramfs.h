@@ -24,6 +24,7 @@ bool fs_mode_allows(const struct fs_metadata *,unsigned owner_bits);
 enum fs_result ramfs_init(const char *board);
 enum fs_result ramfs_lookup(int cwd, const char *path, int *node);
 enum fs_result ramfs_pwd(int node, char *buffer, size_t capacity);
+enum fs_result ramfs_node_path(int node,char *buffer,size_t capacity);
 enum fs_result ramfs_list(int cwd, const char *path, ramfs_emit emit, void *context);
 enum fs_result ramfs_chdir(int cwd, const char *path, int *directory);
 enum fs_result ramfs_read(int cwd, const char *path, const char **data, size_t *length);
