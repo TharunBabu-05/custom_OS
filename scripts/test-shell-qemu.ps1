@@ -1903,15 +1903,20 @@ if ($GeneralMappings) {
     foreach ($case in @(@('wb-user','cortex-a76','on'),@('nc','cortex-a53','off'))) {
         $profile,$cpu,$virt=$case
         $name="general-mappings-$profile"
-        $commands=@('storageinit','mmuinit','irqinit','timerstart','meminfo','heapinfo','appshell',
+        $commands=@('storageinit','datainit','mmuinit','irqinit','timerstart','meminfo','heapinfo','appshell',
             @{Text='run -t 25 /boot/MMAPCHK.ELF';Delay=4800},
             'run /boot/MMAPCHK.ELF read-only','run /boot/MMAPCHK.ELF none','run /boot/MMAPCHK.ELF exec','exit',
             'meminfo','heapinfo','fileinfo','storagetest','pwd','halt')
-        Session $source $name $cpu $virt $commands @(
-            'PASS: sparse arena, 1280 resident pages, permissions, partial unmap and exact reuse.',
-            'PASS: shared file aliases, sync, private CoW, fork, descriptor lifetime and writeback on unmap.',
-            'PASS: exec cleared the old mappings and wrote back the shared page.',
-            'Open files: 0/16','PASS: read-only storage') 1 "ouros.cache=$profile" $false $true $false 4
+        $disk=Join-Path $ProjectRoot ('build/usb-tests/'+$name+'-'+[guid]::NewGuid().ToString('N')+'.img')
+        Copy-Item -LiteralPath $source -Destination $disk
+        try {
+            Session $disk $name $cpu $virt $commands @('/data: OurOS',
+                'PASS: sparse arena, 1280 resident pages, permissions, partial unmap and exact reuse.',
+                'PASS: shared file aliases, sync, private CoW, fork, descriptor lifetime and writeback on unmap.',
+                'PASS: exec cleared the old mappings and wrote back the shared page.',
+                'Open files: 0/16','PASS: read-only storage') 1 "ouros.cache=$profile" $false $false $false 4
+            if ((Get-FileHash -LiteralPath $disk).Hash -cne $original) { throw "$name changed the scratch disk" }
+        } finally { Remove-Item -LiteralPath $disk }
         $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
         if ([regex]::Matches($log,'(?m)^child exit=125\r?$').Count -ne 2 -or
             [regex]::Matches($log,'(?m)^child exit=0\r?$').Count -ne 2) { throw "$name incorrect process exits" }

@@ -51,6 +51,7 @@ jobs:
           if (!$image) { throw 'Missing verified test image' }
           # Image packaging prepares the pinned Pi DTB used by native tests.
           & scripts/test-host.ps1 -HostCompiler $env:OUROS_HOST_CC
+          & scripts/test-ourfs-v7.ps1 -HostCompiler $env:OUROS_HOST_CC
           & scripts/test-files.ps1 -Image $image -HostCompiler $env:OUROS_HOST_CC
           & scripts/test-shell-qemu.ps1 -Image $image -FilesystemNamespaces
           python scripts/test-exchange-qemu.py $image
@@ -76,6 +77,7 @@ jobs:
           & scripts/test-shell-qemu.ps1 -Image $image -ForkRegions
           & scripts/test-shell-qemu.ps1 -Image $image -PosixRuntime
           & scripts/test-shell-qemu.ps1 -Image $image -CoreVmSmp
+          & scripts/test-shell-qemu.ps1 -Image $image -GeneralMappings
           & scripts/test-shell-qemu.ps1 -Image $image -WorkerBootReads
           & scripts/test-concurrency-model.ps1 -HostCompiler $env:OUROS_HOST_CC
           python scripts/test-qemu-platform.py pci

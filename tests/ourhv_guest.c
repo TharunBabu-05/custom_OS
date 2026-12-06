@@ -134,19 +134,22 @@ void guest_secondary(uint64_t context)
     for (;;) { wait(); }
 }
 
-static void smp_probe(void)
+static bool start_secondary(void)
 {
     secondary_ready=sgi_seen=0;
     write_reg(HV_GICD,0,1);
     uint64_t entry=(uintptr_t)guest_secondary_start;
     if (psci(0xc4000003,2,entry,0)!=-2 || psci(0xc4000003,1,entry,0x1234)!=0) {
-        text("FAIL: guest PSCI CPU_ON\n");return;
+        text("FAIL: guest PSCI CPU_ON\n");return false;
     }
     while (!secondary_ready) { wait(); }
-    bool duplicate_denied=psci(0xc4000003,1,entry,0)==-4;
+    return psci(0xc4000003,1,entry,0)==-4 && secondary_ready==1;
+}
+static void release_secondary(void)
+{
     write_reg(HV_GICD,0xf00,2u<<16|7);
     while (psci(0x84000004,1,0,0)==0) { wait(); }
-    text(secondary_ready==1 && sgi_seen==1 && duplicate_denied ?
+    text(secondary_ready==1 && sgi_seen==1 ?
          "PASS: guest CPU_ON, distinct affinity, and targeted SGI.\n" : "FAIL: guest secondary state\n");
 }
 static void timer(void)
@@ -155,7 +158,9 @@ static void timer(void)
     __asm__ volatile("mrs %0,cntfrq_el0; mrs %1,cntvct_el0" : "=r"(hz),"=r"(now));
     write_reg(HV_GICD,0,1);
     write_reg(HV_GICD,0x100,1u<<HV_IRQ_TIMER);
-    write_reg(HV_GICD,0x418,0x80808080);
+    volatile uint8_t *priority=(void *)(uintptr_t)(HV_GICD+0x400+HV_IRQ_TIMER);
+    *priority=0x80;
+    if (*priority!=0x80) { text("FAIL: guest GIC byte priority\n");return; }
     write_reg(HV_GICC,4,0xf0);
     write_reg(HV_GICC,0,1);
     timer_seen=0;
@@ -166,9 +171,14 @@ static void timer(void)
 }
 static bool instruction(const char *line,bool disk)
 {
-    if (same(line,"quit")) { return false; }
+    if (same(line,"quit")) { (void)psci(0x84000008,0,0,0);return false; }
     if (same(line,"irq")) { timer();return true; }
-    if (same(line,"smp")) { smp_probe();return true; }
+    if (same(line,"smp")) { if (start_secondary()) { release_secondary(); }return true; }
+    if (same(line,"hold")) {
+        if (start_secondary()) { text("guest secondary online\n"); }
+        return true;
+    }
+    if (same(line,"release")) { release_secondary();return true; }
     if (same(line,"save")) {
         text("guest checkpoint ready\n");
         checkpoint(0x4350);
@@ -183,7 +193,7 @@ static bool instruction(const char *line,bool disk)
             if (!blk(1) || !blk(4)) { text("disk write failed\n");return true; }
         }
         counter();
-    } else { text("read | inc | irq | smp | save | quit\n"); }
+    } else { text("read | inc | irq | smp | hold | release | save | quit\n"); }
     return true;
 }
 uint64_t guest_main(uint64_t mode)

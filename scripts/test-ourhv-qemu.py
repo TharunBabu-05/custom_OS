@@ -40,8 +40,10 @@ def run(image, kernel, emulator):
             guest.wait("OurOS guest shell", 15)
             guest.check("inc", "sector=01")
             guest.check("irq", "virtual timer IRQ delivered")
+            guest.check("hold", "guest secondary online")
             guest.check("save", "ourvm: checkpoint committed")
             guest.wait("guest resumed")
+            guest.check("release", "PASS: guest CPU_ON, distinct affinity, and targeted SGI.")
             guest.check("smp", "PASS: guest CPU_ON, distinct affinity, and targeted SGI.")
             print("PASS: nested guest CPU_ON, distinct affinity, and targeted SGI.")
             guest.check("quit", "child exit=0")
@@ -51,6 +53,7 @@ def run(image, kernel, emulator):
                 guest.check("datawrite on", "extents v6 writable")
             guest.check("appshell", "OurOS EL0 shell")
             guest.check("ourvm load /data/hv-live.cp", "guest resumed")
+            guest.check("release", "PASS: guest CPU_ON, distinct affinity, and targeted SGI.")
             guest.check("read", "sector=01")
             guest.check("irq", "virtual timer IRQ delivered")
             guest.check("inc", "sector=02")
@@ -59,7 +62,7 @@ def run(image, kernel, emulator):
             guest.wait("child exit=1")
             stop(guest)
     print("PASS: nested OurOS console and disk persisted across the outer QEMU restart.")
-    print("PASS: restored vCPU/device state, rejected a stale disk checkpoint, and released every VM and file.")
+    print("PASS: restored both vCPUs and device state, rejected a stale disk checkpoint, and released all resources.")
 
 
 if __name__ == "__main__":

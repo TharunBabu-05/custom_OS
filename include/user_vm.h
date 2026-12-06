@@ -45,6 +45,7 @@ bool user_vm_move_page(struct user_vm_space *,uint8_t asid,uint64_t source,uint6
 int64_t user_vm_protect(struct user_vm_space *,uint8_t asid,uint64_t address,uint64_t bytes,uint64_t protection);
 int64_t user_vm_unmap(struct user_vm_space *,uint64_t *root,uint8_t asid,uint64_t address,uint64_t bytes);
 int64_t user_vm_sync(const struct user_vm_space *,uint64_t address,uint64_t bytes);
+bool user_vm_sync_files(const struct user_vm_space *);
 /* Call after retiring the ASID. A staged space that has never run can
  * drop its references without writing back pages owned by the parent. */
 bool user_vm_destroy(struct user_vm_space *,bool writeback);

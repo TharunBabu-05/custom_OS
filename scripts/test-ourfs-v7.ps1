@@ -1,0 +1,12 @@
+[CmdletBinding()]
+param([string]$HostCompiler='C:/msys64/mingw64/bin/gcc.exe')
+. "$PSScriptRoot/windows-tools.ps1"
+Push-Location $ProjectRoot
+try {
+    $exe='build/journal-tests/ourfs-v7.exe'
+    New-Item -ItemType Directory -Force (Split-Path $exe -Parent) | Out-Null
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Wmissing-prototypes -Iinclude tests/ourfs_v7_host.c filesystem/ourfs_v7.c drivers/storage/block.c lib/sha256.c -o $exe
+    if ($LASTEXITCODE) { throw 'OurFS v7 journal test compilation failed' }
+    & (Resolve-Path -LiteralPath $exe).Path
+    if ($LASTEXITCODE) { throw 'OurFS v7 journal tests failed' }
+} finally { Pop-Location }

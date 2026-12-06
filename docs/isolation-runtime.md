@@ -41,7 +41,9 @@ virtual CPUs each. They take turns on the host boot CPU. The secondary starts
 through PSCI `CPU_ON` over HVC and has its own MPIDR, register context, timer,
 and banked GIC CPU interface. The two vCPUs share stage-2 tables and can send
 targeted GICv2 software interrupts. VirtIO device interrupts target vCPU 0.
-An EL2 timer bounds each vCPU slice. FP/SIMD, hardware
+An EL2 timer bounds each vCPU slice and can return control at a known guest
+virtual timer deadline. The guest can shut down the VM through PSCI
+`SYSTEM_OFF`. FP/SIMD, hardware
 debug, and PMU are outside the guest profile. `hvtest` runs the original built-in
 guest probe, and `hvinfo` reports active VMs and pages. [Arm PSCI specification](https://documentation-service.arm.com/static/6703a8b8d7e4b739d817e10d) · [Arm stage-2 translation](https://support.arm.com/documentation/102142/0100/Stage-2-translation) · [Arm monitor and debug controls](https://support.arm.com/documentation/ddi0595/2021-09/AArch64-Registers/MDCR-EL2--Monitor-Debug-Configuration-Register--EL2-?lang=en)
 
@@ -56,13 +58,15 @@ stage-2 RAM accesses. [Virtio specification](https://docs.oasis-open.org/virtio/
 `ourvm boot` loads a flat, freestanding guest image. `HVGUEST.BIN` is the nested
 OurOS test profile with its own command loop and guest virtio drivers. It runs
 `read`, `inc`, `irq`, `smp`, `save`, and `quit`. `smp` starts the second vCPU,
-checks affinity and SGI delivery, and powers it off. `ourvm load` restores a saved guest.
-The existing checkpoint format requires the secondary vCPU to be off and
-the primary's SGIs to be drained.
-Checkpoints hold core registers, the virtual clock and interrupt state, device
+checks affinity and SGI delivery, and powers it off. `hold` leaves that vCPU
+waiting for an SGI, and `release` sends it. `ourvm load` restores a saved
+guest. Version 2 checkpoints can preserve both vCPUs while the secondary is
+online. Restore also accepts version 1 checkpoints.
+Checkpoints hold core registers, the virtual clock and banked interrupt state, device
 queue state, memory-slot metadata, and modified pages. Restore opens a fresh
 PTY. The backing disk must still match its saved digest. Checkpoint size is
-subject to the `/data` file-size limit.
+subject to the `/data` file-size limit. The test guest uses VirtIO block and
+console. An unmodified kernel boot and VirtIO networking remain open.
 
 The VMM can request page deduplication for two of its guests or for two eligible
 EL0 address spaces. These scans match pages by SHA-256 and byte comparison.

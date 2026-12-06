@@ -21,13 +21,16 @@ Use `UOS_MAP_PRIVATE | UOS_MAP_ANON` for demand-zero memory. File mappings
 take a readable file handle and a page-aligned file offset within the
 existing file. Use `uos_mmap_fd` for numbered descriptors.
 `UOS_MAP_PRIVATE` copies on the first write and never
-writes back. `UOS_MAP_SHARED` aliases from the same open file description
+writes back. `UOS_MAP_SHARED` aliases of the same file
 see each other's changes. Writable shared views require a writable handle
 and file-write permission. Use `uos_msync` to publish changes to the file.
 Unmap also writes changes back and leaves the mapping live if that fails.
-The pinned description survives close, and direct descriptor writes and
-truncate return busy while a mapping pins it. Writeback preserves the
-descriptor cursor and ends at the file length.
+The pinned description survives close. Buffered descriptor reads, including
+the reads used by sendfile and io_ring, see resident mapped bytes. In-place
+buffered writes update those pages after the filesystem accepts the write.
+Growth and truncate remain blocked while a mapping pins the file. A shell
+process's sync syscall flushes its own writable mappings before flushing the
+volume. Writeback preserves the descriptor cursor and ends at the file length.
 
 The QEMU `-GeneralMappings` suite exercises a 64 MiB reservation, 1,280
 resident pages, partial protection and unmap, fork, shared and private file

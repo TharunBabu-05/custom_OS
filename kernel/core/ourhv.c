@@ -157,10 +157,11 @@ static bool psci(struct hv_vm *vm,struct hv_context *r,unsigned cpu)
     case 0xc4000004:
         result=r->x[1]>1 || r->x[2] ? -2 : r->x[1] && !vm->secondary_online;
         break;
+    case 0x84000008:vm->halted=true;break;
     case 0x8400000a:
         switch (r->x[1]) {
         case 0x84000000:case 0x84000002:case 0x84000003:case 0xc4000003:
-        case 0x84000004:case 0xc4000004:case 0x8400000a:break;
+        case 0x84000004:case 0xc4000004:case 0x84000008:case 0x8400000a:break;
         default:result=-1;break;
         }
         break;
@@ -216,7 +217,10 @@ static unsigned emulate(struct hv_vm *vm,struct hv_context *r,unsigned cpu)
     unsigned ec=(r->esr>>26)&63u;
     if (ec==0x16) {
         unsigned call=r->esr&65535u;
-        if (!call && psci(vm,r,cpu)) { return 0; }
+        if (!call && psci(vm,r,cpu)) {
+            if (!vm->halted) { return 0; }
+            record(vm,r,HV_EXIT_HALT,0,0);return HV_EXIT_HALT;
+        }
         unsigned reason=call==0x82 ? HV_EXIT_HALT : HV_EXIT_HVC;
         if (reason==HV_EXIT_HALT) { vm->halted=true; }
         record(vm,r,reason,call,r->x[0]);
@@ -230,11 +234,24 @@ static unsigned emulate(struct hv_vm *vm,struct hv_context *r,unsigned cpu)
         bool write=(r->esr&(1u<<6))!=0;
         unsigned dfsc=r->esr&63u;
         if (write && (dfsc>=13 && dfsc<=15) && hv_write_fault(&vm->mem,ipa)) { return 0; }
-        if (dfsc>=4 && dfsc<=7 && !(ipa&3) && (r->esr&(1u<<24)) && ((r->esr>>22)&3)==2 &&
-            !(r->esr&(1u<<21))) {
+        unsigned access=(r->esr>>22)&3u;
+        bool narrow=access<2 && ipa>=HV_GICD+0x400 && ipa<HV_GICD+0x440;
+        if (dfsc>=4 && dfsc<=7 && (r->esr&(1u<<24)) && !(r->esr&(1u<<21)) &&
+            (narrow || access==2) && !(ipa&((1u<<access)-1))) {
             unsigned reg=(r->esr>>16)&31u;
             uint32_t value=reg<31 ? (uint32_t)r->x[reg] : 0;
-            if (guest_gic(vm,cpu,ipa,write,&value) || hv_device_mmio(vm,ipa,write,&value)) {
+            bool handled;
+            if (narrow) {
+                uint32_t word=0;
+                uint64_t aligned=ipa&~UINT64_C(3);
+                unsigned shift=(ipa&3)*8,mask=access ? 0xffffu : 0xffu;
+                handled=guest_gic(vm,cpu,aligned,false,&word);
+                if (handled && write) {
+                    word=(word&~(mask<<shift))|((value&mask)<<shift);
+                    handled=guest_gic(vm,cpu,aligned,true,&word);
+                } else { value=(word>>shift)&mask; }
+            } else { handled=guest_gic(vm,cpu,ipa,write,&value) || hv_device_mmio(vm,ipa,write,&value); }
+            if (handled) {
                 if (!write && reg<31) { r->x[reg]=value; }
                 record(vm,r,HV_EXIT_MMIO,ipa,value);r->pc+=4;return 0;
             }
@@ -260,25 +277,31 @@ static unsigned run(struct hv_vm *vm,unsigned usec)
         hv_devices_poll(vm);
         uint64_t now=timer_ticks();
         if ((int64_t)(now-end)>=0) { reason=HV_EXIT_BUDGET;break; }
-        uint64_t timer=1ULL<<HV_IRQ_TIMER;
-        if ((regs->cntv_ctl&3u)==1 && (int64_t)(now-vm->clock_base-regs->cntv_cval)>=0) {
+        uint64_t timer=1ULL<<HV_IRQ_TIMER,deadline=end;
+        int64_t remaining=(int64_t)(regs->cntv_cval-(now-vm->clock_base));
+        if ((regs->cntv_ctl&3u)==1 && remaining<=0) {
             gic->pending|=timer;
         } else { gic->pending&=~timer; }
+        if ((regs->cntv_ctl&3u)==1 && remaining>0 && (uint64_t)remaining<end-now) {
+            deadline=now+(uint64_t)remaining;
+        }
         gic->distributor=vm->gic.distributor;
         regs->cnt_offset=vm->clock_base;
         uint64_t flags=irq_save();
-        int ok=ourhv_enter(regs,end,hv_gic_irq(gic)<64,vm->mem.tables[0]|
+        int ok=ourhv_enter(regs,deadline,hv_gic_irq(gic)<64,vm->mem.tables[0]|
             ((uint64_t)(vm-guests+2)<<48),cpu);
         irq_restore(flags);
         if (ok) { vm->halted=true;reason=HV_EXIT_FAULT; }
-        else { reason=emulate(vm,regs,cpu); }
+        else if (!(regs->exit_kind==2 && deadline!=end && (int64_t)(timer_ticks()-deadline)>=0)) {
+            reason=emulate(vm,regs,cpu);
+        }
         if (cpu && !vm->secondary_online && !reason) { reason=HV_EXIT_WAIT; }
     }
     vm->running=false;
     return reason ? reason : HV_EXIT_BUDGET;
 }
 
-#define SNAPSHOT_VERSION 1u
+#define SNAPSHOT_VERSION 2u
 struct snapshot {
     uint8_t tag[8],digest[32],disk_digest[32];
     uint64_t version,clock,slot_count,dirty,flags;
@@ -287,6 +310,12 @@ struct snapshot {
     struct hv_virtio devices[2];
     char disk[RAMFS_PATH_MAX];
     struct hv_slot slots[HV_SLOTS];
+};
+struct snapshot_cpus {
+    struct hv_context secondary;
+    struct hv_gic gic;
+    uint64_t online,next;
+    uint8_t sources[2][16];
 };
 static const unsigned char tag[8]={'O','U','R','H','V','C','P',0};
 
@@ -312,10 +341,9 @@ static void hash_snapshot(const void *bytes,size_t length,unsigned char out[32])
 
 static enum fs_result save(struct hv_vm *vm,const char *path)
 {
-    if (vm->secondary_online || ((vm->gic.pending|vm->gic.active)&0xffff)) { return FS_BUSY; }
     unsigned dirty=0;
     for (unsigned i=0;i<vm->mem.used;++i) { dirty+=vm->mem.pages[i].dirty; }
-    size_t bytes=sizeof(struct snapshot)+dirty*(sizeof(uint64_t)+PAGE_SIZE);
+    size_t bytes=sizeof(struct snapshot)+sizeof(struct snapshot_cpus)+dirty*(sizeof(uint64_t)+PAGE_SIZE);
     if (bytes>vfs_write_limit(path)) { return FS_FILE_TOO_LARGE; }
     struct snapshot *header=kvmalloc(bytes);
     if (!header) { return FS_NO_MEMORY; }
@@ -329,9 +357,14 @@ static enum fs_result save(struct hv_vm *vm,const char *path)
     memcpy(header->devices,vm->dev,sizeof(vm->dev));
     memcpy(header->disk,vm->disk_path,sizeof(header->disk));
     memcpy(header->slots,vm->mem.slots,sizeof(header->slots));
+    struct snapshot_cpus *cpus=(void *)(header+1);
+    memset(cpus,0,sizeof(*cpus));
+    cpus->secondary=vm->secondary_regs;cpus->gic=vm->secondary_gic;
+    cpus->online=vm->secondary_online;cpus->next=vm->next_cpu;
+    memcpy(cpus->sources,vm->sgi_sources,sizeof(cpus->sources));
     enum fs_result result=FS_IO;
     if (hash_disk(vm,header->disk_digest)) {
-        uint8_t *raw=(uint8_t *)(header+1);
+        uint8_t *raw=(uint8_t *)(cpus+1);
         for (unsigned i=0;i<vm->mem.used;++i) {
             struct hv_page *p=&vm->mem.pages[i];
             if (!p->dirty) { continue; }
@@ -355,6 +388,7 @@ static bool restore_pages(struct hv_vm *vm,const struct snapshot *header)
         if (s->first!=vm->mem.used || !hv_map(&vm->mem,s->ipa,s->count,s->rights)) { return false; }
     }
     const uint8_t *raw=(const uint8_t *)(header+1);
+    if (header->version==SNAPSHOT_VERSION) { raw+=sizeof(struct snapshot_cpus); }
     uint64_t next=0;
     for (unsigned i=0;i<header->dirty;++i) {
         uint64_t page;
@@ -388,6 +422,17 @@ static bool restore_state(struct hv_vm *vm,const struct snapshot *header)
     memcpy(vm->dev,header->devices,sizeof(vm->dev));
     vm->started=(header->flags&1)!=0;
     vm->halted=(header->flags&2)!=0;
+    if (header->version==SNAPSHOT_VERSION) {
+        const struct snapshot_cpus *cpus=(const void *)(header+1);
+        if (cpus->online>1 || cpus->next>1 || (cpus->online && (!valid_pstate(cpus->secondary.pstate) ||
+            (cpus->secondary.cntv_ctl&~7ULL) || (cpus->secondary.sctlr&(1ULL<<25))))) { return false; }
+        for (unsigned cpu=0;cpu<2;++cpu) {
+            for (unsigned id=0;id<16;++id) { if (cpus->sources[cpu][id]&~3u) { return false; } }
+        }
+        vm->secondary_regs=cpus->secondary;vm->secondary_gic=cpus->gic;
+        vm->secondary_online=cpus->online!=0;vm->next_cpu=(unsigned)cpus->next;
+        memcpy(vm->sgi_sources,cpus->sources,sizeof(vm->sgi_sources));
+    }
     return true;
 }
 
@@ -396,7 +441,8 @@ static enum fs_result load(uint64_t owner,const char *path,uint64_t *handle)
     uint32_t bytes;
     enum fs_result result=vfs_file_size(path,&bytes);
     if (result!=FS_OK) { return result; }
-    if (bytes<sizeof(struct snapshot) || bytes>sizeof(struct snapshot)+HV_PAGES*(sizeof(uint64_t)+PAGE_SIZE)) {
+    if (bytes<sizeof(struct snapshot) ||
+        bytes>sizeof(struct snapshot)+sizeof(struct snapshot_cpus)+HV_PAGES*(sizeof(uint64_t)+PAGE_SIZE)) {
         return FS_CORRUPT;
     }
     struct snapshot *header=kvmalloc(bytes);
@@ -406,9 +452,10 @@ static enum fs_result load(uint64_t owner,const char *path,uint64_t *handle)
     result=vfs_read(path,0,header,bytes,&count);
     if (result==FS_OK && count==bytes) {
         hash_snapshot(header,bytes,hash);
-        if (crypto_equal(header->tag,tag,sizeof(tag)) && header->version==SNAPSHOT_VERSION &&
+        size_t extra=header->version==SNAPSHOT_VERSION ? sizeof(struct snapshot_cpus) : 0;
+        if (crypto_equal(header->tag,tag,sizeof(tag)) && (header->version==1 || header->version==SNAPSHOT_VERSION) &&
             crypto_equal(hash,header->digest,32) && header->slot_count<=HV_SLOTS && header->dirty<=HV_PAGES &&
-            sizeof(*header)+header->dirty*(sizeof(uint64_t)+PAGE_SIZE)==bytes) {
+            sizeof(*header)+extra+header->dirty*(sizeof(uint64_t)+PAGE_SIZE)==bytes) {
             struct hv_vm *vm=create(owner);
             if (!vm) { result=FS_NO_MEMORY; }
             else if (restore_state(vm,header)) { *handle=vm->token;result=FS_OK; }

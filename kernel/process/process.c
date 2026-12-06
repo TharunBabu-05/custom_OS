@@ -6087,7 +6087,7 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
         }
     }
     case UOS_SYS_COPY:case UOS_SYS_FILEHASH:return file_operation(p,f);
-    case UOS_SYS_SYNC:return vfs_data_sync()==FS_OK ? 0 : UOS_ERROR;
+    case UOS_SYS_SYNC:return user_vm_sync_files(&p->vm) && vfs_data_sync()==FS_OK ? 0 : UOS_ERROR;
     case UOS_SYS_ARG:if (a>=p->args.count) { return UOS_ERROR; }return string_out(p,b,c,p->args.bytes+p->args.offset[a]);
     case UOS_SYS_GETCWD:return string_out(p,a,b,visible_cwd(p));
     case UOS_SYS_PACKAGE_PATH: {

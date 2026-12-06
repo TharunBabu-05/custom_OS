@@ -49,6 +49,16 @@ struct user_vm_block {
     unsigned index;
 };
 static struct vm_page *file_pages,*image_pages;
+static void *lookup_file_page(const void *identity,uint64_t offset,bool *dirty)
+{
+    for (struct vm_page *page=file_pages;page;page=page->next) {
+        if (page->identity==identity && page->offset==offset) {
+            *dirty=page->dirty;
+            return (void *)(uintptr_t)page->physical;
+        }
+    }
+    return NULL;
+}
 static struct elf_backing *image_backings;
 static struct vm_page *share_image_page(struct vm_page *);
 
@@ -218,6 +228,7 @@ int64_t user_vm_map(struct user_vm_space *vm,uint64_t *root,uint64_t address,uin
         result=kfile_pin_mapping(owner,handle,backing->owner,access,
                                  &backing->pin,&backing->identity);
         if (result!=FS_OK) { (void)kfree(backing);(void)kfree(area);return file_error(result); }
+        kfile_set_page_lookup(lookup_file_page);
     }
     *area=(struct user_vma){
         .next=*link,.file=backing,.first=address,.end=end,.offset=offset,
@@ -648,7 +659,7 @@ static bool leaf_range(const struct user_vm_leaf *leaf,uint64_t first,uint64_t e
 static enum fs_result sync_area(const struct user_vm_space *vm,const struct user_vma *area,uint64_t first,uint64_t end)
 {
     const struct mapped_file *file=area->file;
-    if (!area->shared || !(area->ceiling&UOS_WRITE)) { return FS_OK; }
+    if (!file || !area->shared || !(area->ceiling&UOS_WRITE)) { return FS_OK; }
     bool wrote=false;
     for (const struct user_vm_leaf *leaf=vm->leaves;leaf;leaf=leaf->next) {
         unsigned low,high;
@@ -678,6 +689,14 @@ int64_t user_vm_sync(const struct user_vm_space *vm,uint64_t first,uint64_t byte
         first=area->end;
     }
     return 0;
+}
+
+bool user_vm_sync_files(const struct user_vm_space *vm)
+{
+    for (const struct user_vma *area=vm->areas;area;area=area->next) {
+        if (area->file && sync_area(vm,area,area->first,area->end)!=FS_OK) { return false; }
+    }
+    return true;
 }
 
 static void split_area(struct user_vma *area,uint64_t cut,struct user_vma *right)

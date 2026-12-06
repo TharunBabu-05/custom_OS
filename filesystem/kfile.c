@@ -4,6 +4,7 @@
 #include "vfs.h"
 #include "console.h"
 #include "heap.h"
+#include "memory.h"
 #include "user_abi.h"
 #include "fuse.h"
 #include "net_wire.h"
@@ -44,6 +45,19 @@ static struct lock_wait lock_waits[KFILE_LIMIT];
 static uint64_t generation=1;
 static bool operating;
 static unsigned char scratch[VFS_FILE_MAX];
+static void *(*resident_page)(const void *,uint64_t,bool *);
+void kfile_set_page_lookup(void *(*lookup_page)(const void *,uint64_t,bool *))
+{ resident_page=lookup_page; }
+
+static struct description *mapping_file(struct description *file)
+{
+    if (file->mappings) { return file; }
+    if (file->kind!=VFS_REGULAR) { return NULL; }
+    for (unsigned i=0;i<KFILE_LIMIT;++i) {
+        if (files[i].mappings && vfs_same_file(file->path,files[i].path)) { return &files[i]; }
+    }
+    return NULL;
+}
 static void wipe(void *p,size_t n) { volatile unsigned char *out=p;while (n--) { *out++=0; } }
 static void copy(void *d,const void *s,size_t n) { unsigned char *out=d;const unsigned char *in=s;while (n--) { *out++=*in++; } }
 static struct descriptor *lookup(uint64_t owner,uint64_t token)
@@ -374,10 +388,25 @@ static enum fs_result read_at(uint64_t owner,uint64_t handle,void *buffer,size_t
         if (!positioned) { f->offset+=(uint32_t)n; }
         *count=n;return FS_OK;
     }
+    struct description *mapped=resident_page ? mapping_file(f) : NULL;
     operating=true;
     index_boot_file(f);
-    enum fs_result r=f->plan ? fat32_plan_read(f->plan,(uint32_t)offset,buffer,n,&actual,false) :
-        vfs_read(f->path,(uint32_t)offset,buffer,n,&actual);
+    enum fs_result r=FS_OK;
+    while (actual<n) {
+        uint64_t at=offset+actual,base=at&~(PAGE_SIZE-1);
+        bool dirty;
+        const unsigned char *cached=mapped ? resident_page(mapped,base,&dirty) : NULL;
+        size_t part=n-actual,got;
+        if (mapped && part>PAGE_SIZE-(at-base)) { part=(size_t)(PAGE_SIZE-(at-base)); }
+        unsigned char *out=(unsigned char *)buffer+actual;
+        if (cached) { copy(out,cached+(at-base),part);got=part; }
+        else {
+            r=f->plan ? fat32_plan_read(f->plan,(uint32_t)at,out,part,&got,false) :
+                vfs_read(f->path,(uint32_t)at,out,part,&got);
+            if (r!=FS_OK || got!=part) { break; }
+        }
+        actual+=got;
+    }
     operating=false;
     /* Pinned length and backend contracts require an exact read before EOF.
      * Unexpected shortening must not silently advance the application's cursor. */
@@ -431,6 +460,9 @@ bool kfile_cached_read(uint64_t owner,uint64_t handle,void *buffer,size_t capaci
     const struct descriptor *fd=lookup(owner,handle);
     if (!fd || !(fd->flags&KFILE_READ)) { return false; }
     struct description *file=fd->file;
+    if (resident_page) {
+        for (unsigned i=0;i<KFILE_LIMIT;++i) { if (files[i].mappings) { return false; } }
+    }
     bool ramfs=ramfs_allowed && file->kind==VFS_REGULAR && vfs_slice_ramfs(file->path,false);
     if ((!file->plan && !file->snapshot && !ramfs) || !cursor_enter(file)) { return false; }
     if (!positioned) { offset=file->offset; }
@@ -509,7 +541,7 @@ static enum fs_result write_at(uint64_t owner,uint64_t handle,const void *buffer
     if (operating) { return FS_BUSY; }struct descriptor *fd=lookup(owner,handle);if (!fd) { return FS_BAD_HANDLE; }
     if (!(fd->flags&KFILE_WRITE)) { return FS_ACCESS; }
     struct description *f=fd->file;
-    if (fd->mapping!=mapping || (!mapping && f->mappings)) { return FS_BUSY; }
+    if (fd->mapping!=mapping || (!mapping && f->mappings && !resident_page)) { return FS_BUSY; }
     if (!positioned) { offset=(f->flags&KFILE_APPEND) ? f->length : f->offset; }
     if (f->kind==VFS_STREAM_DEVICE || f->kind==VFS_SEEK_DEVICE || f->kind==VFS_REMOTE_FILE) {
         if (positioned && f->kind==VFS_STREAM_DEVICE) { return FS_UNSUPPORTED; }
@@ -528,9 +560,21 @@ static enum fs_result write_at(uint64_t owner,uint64_t handle,const void *buffer
     size_t maximum=vfs_write_limit(f->path);
     if (length>maximum || offset>maximum-length) { return FS_FILE_TOO_LARGE; }
     uint32_t end=(uint32_t)(offset+length);
+    if (!mapping && f->mappings && (end>f->length || !resident_page)) { return FS_BUSY; }
     uint32_t total=end>f->length ? end : f->length;
     enum fs_result r=replace_bytes(f,total,(uint32_t)offset,buffer,length);
     if (r==FS_OK) {
+        if (!mapping && f->mappings) {
+            const unsigned char *source=buffer;
+            for (uint64_t at=offset;at<end;) {
+                uint64_t base=at&~(PAGE_SIZE-1),part=PAGE_SIZE-(at-base);
+                if (part>end-at) { part=end-at; }
+                bool dirty;
+                unsigned char *cached=resident_page(f,base,&dirty);
+                if (cached) { copy(cached+(at-base),source+(at-offset),(size_t)part); }
+                at+=part;
+            }
+        }
         if (!positioned) { f->offset=end; }
         *count=length;
     }
@@ -633,13 +677,19 @@ enum fs_result kfile_dup(uint64_t owner,uint64_t handle,unsigned access,unsigned
 enum fs_result kfile_pin_mapping(uint64_t owner,uint64_t handle,uint64_t recipient,unsigned access,
                                 uint64_t *pin,const void **identity)
 {
-    if (!identity || !(access&KFILE_READ)) { return FS_BAD_ARGUMENT; }
-    enum fs_result result=kfile_dup_to(owner,handle,recipient,access,0,pin);
-    if (result!=FS_OK) { return result; }
-    struct descriptor *fd=lookup(recipient,*pin);
-    fd->mapping=true;
-    ++fd->file->mappings;
-    *identity=fd->file;
+    if (!identity || !pin || !recipient || !(access&KFILE_READ)) { return FS_BAD_ARGUMENT; }
+    if (operating) { return FS_BUSY; }
+    const struct descriptor *source=lookup(owner,handle);
+    if (!source) { return FS_BAD_HANDLE; }
+    if (access&~(source->flags&ACCESS)) { return FS_ACCESS; }
+    unsigned slot=free_slot();
+    if (slot==KFILE_LIMIT || !generation) { return FS_NO_HANDLES; }
+    struct description *file=mapping_file(source->file);
+    if (!file) { file=source->file; }
+    *pin=install(slot,recipient,file,access);
+    handles[slot].mapping=true;
+    ++file->mappings;
+    *identity=file;
     return FS_OK;
 }
 enum fs_result kfile_clone_owner(uint64_t owner,uint64_t recipient)

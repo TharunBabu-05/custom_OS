@@ -49,14 +49,17 @@ static int files(void)
     int64_t b=uos_mmap(0,8,UOS_READ,UOS_MAP_SHARED,(uint64_t)h,0);
     int64_t c=uos_mmap(0,8,RW,UOS_MAP_PRIVATE,(uint64_t)h,0);
     CHECK(a>0 && b>0 && c>0 && a!=b && b!=c);
-    CHECK(uos_pwrite((uint64_t)h,"z",1,0)==UOS_EBUSY && uos_ftruncate((uint64_t)h,4)==UOS_EBUSY);
+    CHECK(uos_pwrite((uint64_t)h,"z",1,8)==UOS_EBUSY && uos_ftruncate((uint64_t)h,4)==UOS_EBUSY);
     volatile char *shared=(void *)(uintptr_t)a;
     volatile char *alias=(void *)(uintptr_t)b;
     volatile char *private=(void *)(uintptr_t)c;
     CHECK(shared[0]=='o' && alias[0]=='o' && private[0]=='o' && !shared[8]);
     private[0]='P';shared[0]='S';CHECK(alias[0]=='S' && private[0]=='P');
-    CHECK(!uos_msync((void *)c,8) && !uos_msync((void *)a,8));
     char byte;
+    CHECK(uos_pread((uint64_t)h,&byte,1,0)==1 && byte=='S');
+    CHECK(uos_pwrite((uint64_t)h,"Z",1,1)==1 && alias[1]=='Z' && private[1]=='r');
+    CHECK(!uos_sync());
+    CHECK(!uos_msync((void *)c,8) && !uos_msync((void *)a,8));
     CHECK(uos_pread((uint64_t)h,&byte,1,0)==1 && byte=='S' && uos_seek((uint64_t)h,0,UOS_SEEK_CUR)==8);
     int64_t pid=uos_fork();
     CHECK(pid>=0);
@@ -65,6 +68,16 @@ static int files(void)
         return (private[0]=='C' && alias[1]=='H') ? 0 : 1;
     }
     CHECK(!uos_wait((uint64_t)pid) && private[0]=='P' && shared[1]=='H');
+    struct uos_ioring ring;
+    char ring_read=0,ring_write='Q';
+    CHECK(uos_ioring_setup(&ring)==UOS_IORING_ENTRIES);
+    ring.submission[0]=(struct uos_io_submission){
+        .operation=UOS_IO_PREAD,.handle=(uint64_t)h,.offset=1,.address=(uintptr_t)&ring_read,.bytes=1};
+    ring.submission[1]=(struct uos_io_submission){
+        .operation=UOS_IO_PWRITE,.handle=(uint64_t)h,.offset=3,.address=(uintptr_t)&ring_write,.bytes=1};
+    ring.sq_tail=2;
+    CHECK(uos_ioring_wait(&ring,2,1000)==2 && ring.completion[0].result==1 &&
+          ring.completion[1].result==1 && ring_read=='H' && alias[3]=='Q');
     CHECK(!uos_close((uint64_t)h));
     shared[2]='X';
     CHECK(!uos_munmap((void *)a,3*PAGE));
