@@ -7,6 +7,7 @@ void vfs_identity(unsigned uid,unsigned gid);
 enum { VFS_FILE_MAX=DATA_V5_FILE_BYTES, VFS_BOOT_FILE_MAX=16*1024*1024 };
 enum { VFS_RAM=1,VFS_FAT=2,VFS_SNAPSHOT=3,VFS_PROC=4,VFS_DEV=5,VFS_9P=6,VFS_ISO=7,VFS_FUSE=8,VFS_READONLY=1,VFS_VOLATILE=2 };
 enum { VFS_REGULAR,VFS_DIRECTORY,VFS_SNAPSHOT_FILE,VFS_STREAM_DEVICE,VFS_SEEK_DEVICE,VFS_REMOTE_FILE,VFS_SYMLINK };
+bool vfs_slice_ramfs(const char *path,bool writing);
 struct vfs_virtual_node { unsigned kind;uint64_t bytes;bool readonly,block; };
 struct vfs_virtual_ops {
     enum fs_result (*lookup)(const char *,struct vfs_virtual_node *);

@@ -215,7 +215,8 @@ bool qemu_nvme_command(const char *line,uintptr_t dtb)
         while (!result.received && timer_ticks()-start_ticks<timer_frequency()/4);
         good=good && result.received && !result.errors;
         console_write("MSI-X SPI=");console_u64(nv->msix.irq);
-        console_write(" delivered=");console_u64(result.received);console_write("\n");
+        console_write(" delivered=");console_u64(result.received);
+        console_write(" cpu=");console_u64(nv->msix.route.worker+1);console_write("\n");
     }
     if (isolation) {
         uint64_t guard=0;

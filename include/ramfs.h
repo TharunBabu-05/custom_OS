@@ -27,6 +27,8 @@ enum fs_result ramfs_pwd(int node, char *buffer, size_t capacity);
 enum fs_result ramfs_list(int cwd, const char *path, ramfs_emit emit, void *context);
 enum fs_result ramfs_chdir(int cwd, const char *path, int *directory);
 enum fs_result ramfs_read(int cwd, const char *path, const char **data, size_t *length);
+bool ramfs_slice_patch(const char *path, uint32_t size, uint32_t offset,
+                       const void *data, size_t length, uint64_t timestamp);
 enum fs_result ramfs_mkdir(int cwd, const char *path);
 enum fs_result ramfs_touch(int cwd, const char *path);
 enum fs_result ramfs_write(int cwd, const char *path, const char *data, size_t length);

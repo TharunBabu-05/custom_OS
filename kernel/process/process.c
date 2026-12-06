@@ -5335,7 +5335,8 @@ static bool slice_string_out(struct exception_frame *f,uint64_t address,uint64_t
 enum { SCALAR_ARG=16,SCALAR_CWD=32,SCALAR_ENV_ENTRY=64 };
 enum { LOCAL_ENV_GET=1,LOCAL_MEMORY=2,LOCAL_PRESSURE=4,LOCAL_READ=8,LOCAL_PREAD=16,
        LOCAL_NUMBERED_READ=32,LOCAL_STDIN=64,LOCAL_FSTAT=128,
-       LOCAL_PIPE_STDIN=256,LOCAL_PIPE_STDOUT=512,LOCAL_PIPE_READ=1024,LOCAL_PIPE_WRITE=2048,LOCAL_TCP=4096,LOCAL_UDP=8192 };
+       LOCAL_PIPE_STDIN=256,LOCAL_PIPE_STDOUT=512,LOCAL_PIPE_READ=1024,LOCAL_PIPE_WRITE=2048,LOCAL_TCP=4096,LOCAL_UDP=8192,
+       LOCAL_FILE_SEEK=16384,LOCAL_FILE_WRITE=32768 };
 static bool slice_env_get(const struct app_environment *env,struct exception_frame *f)
 {
     uint64_t a=f->x[0],n=f->x[1],out=f->x[2],capacity=f->x[3];
@@ -5471,8 +5472,29 @@ static unsigned slice_file_syscall(struct smp_user_slice *slice,struct exception
     const struct process *p=call==UOS_SYS_NUMBERED_FD ? slice->descriptor_process : slice->process;
     if (!p) { return 0; }
     uint64_t owner=p->owner,token=f->x[0],address=f->x[1],bytes=f->x[2];
+    bool ramfs_allowed=slice->descriptor_process && !slice->descriptor_process->uid;
     bool positioned=call==UOS_SYS_PREAD;
     unsigned kind=positioned ? LOCAL_PREAD : LOCAL_READ;
+    if (call==UOS_SYS_SEEK) {
+        uint32_t offset;
+        enum fs_result result;
+        if (bytes>2 || !kfile_slice_seek(owner,token,(int64_t)address,(enum kfile_whence)bytes,
+                                        &offset,&result)) { goto brokered; }
+        f->x[0]=result==FS_OK ? offset : (uint64_t)UOS_ERROR;
+        return LOCAL_FILE_SEEK;
+    }
+    if (call==UOS_SYS_WRITE_FILE || call==UOS_SYS_PWRITE) {
+        unsigned char buffer[512];
+        if (!ramfs_allowed || !(slice->permissions&UOS_ALLOW_FILE_WRITE) ||
+            bytes>sizeof(buffer) || !slice_user_access(address,(size_t)bytes,false)) {
+            goto brokered;
+        }
+        copy(buffer,(const void *)(uintptr_t)address,(size_t)bytes);
+        if (!kfile_slice_write(owner,token,buffer,(size_t)bytes,f->x[3],call==UOS_SYS_PWRITE,
+                               slice->file_timestamp)) { goto brokered; }
+        f->x[0]=bytes;
+        return LOCAL_FILE_WRITE;
+    }
     if (call==UOS_SYS_FSTAT) {
         struct kfile_status stat;
         struct uos_file_info out;
@@ -5498,7 +5520,7 @@ static unsigned slice_file_syscall(struct smp_user_slice *slice,struct exception
     unsigned char buffer[512];
     size_t actual;
     if (bytes>sizeof(buffer) || !token || !slice_user_access(address,(size_t)bytes,true) ||
-        !kfile_cached_read(owner,token,buffer,(size_t)bytes,f->x[3],positioned,&actual)) { goto brokered; }
+        !kfile_cached_read(owner,token,buffer,(size_t)bytes,f->x[3],positioned,ramfs_allowed,&actual)) { goto brokered; }
     copy((void *)(uintptr_t)address,buffer,actual);
     f->x[0]=actual;
     return kind;
@@ -8204,6 +8226,8 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
         uint64_t reserved[RUN_QUEUE_CPUS]={0};
         unsigned picks[RUN_QUEUE_CPUS],slots[RUN_QUEUE_CPUS],count=0,stolen;
         unsigned lanes=run_queue_select(&runnable,picks,&stolen);
+        struct utc_sample file_time;
+        uint64_t file_timestamp=lanes && system_utc(&file_time)==UTC_OK ? file_time.seconds : 0;
         steals+=stolen;
         unsigned boot_count=lanes&1;
         uint64_t deadline=lanes ? next_process_deadline() : 0;
@@ -8247,6 +8271,7 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
                 .deadline=deadline,.precise=p->edf.period!=0 || p->group!=NULL,
                 .budgeted=p->group!=NULL,
                 .pid=process_pid(p),.caller_pid=visible_pid(space,space),.tid=visible_pid(space,p),.counter_hz=hz,
+                .file_timestamp=file_timestamp,
                 .argc=space->args.count,.permissions=space->permissions,
                 .fp=&p->fp,.fp_used=p->fp_used,.args=&p->args,.cwd=visible_cwd(space),.environment=&p->environment,
                 .isolated=space->namespaces.ipc!=0,

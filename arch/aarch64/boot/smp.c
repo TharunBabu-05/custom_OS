@@ -59,6 +59,7 @@ unsigned smp_current_slot(void)
 }
 
 static unsigned worker_count;
+static unsigned spi_next_worker;
 static enum psci_conduit conduit;
 static uint64_t sequence;
 static unsigned batch_mask;
@@ -810,6 +811,7 @@ bool smp_spi_bind(unsigned worker,unsigned intid,bool recurring,bool (*ack)(void
     publish(&spi->errors,0);
     publish(&spi->received,0);
     publish(&spi->intid,intid);
+    spi_next_worker=(worker+1)%SMP_WORKER_LIMIT;
     return true;
 }
 struct smp_spi_result smp_spi_read(unsigned worker)
@@ -1207,10 +1209,19 @@ static unsigned select_workers(const char *arg)
 }
 int smp_spi_select(const char *affinity,uint8_t *target)
 {
-    unsigned mask=*affinity ? select_workers(affinity) : 0;
-    if (!target || !mask || (mask&(mask-1)) || batch_mask || user_pending || ipi_blocked || !ipi_controller) {
+    if (!affinity || !target || batch_mask || user_pending || ipi_blocked || !ipi_controller) { return -1; }
+    if (affinity[0]=='a' && affinity[1]=='u' && affinity[2]=='t' && affinity[3]=='o' && !affinity[4]) {
+        for (unsigned offset=0;offset<SMP_WORKER_LIMIT;++offset) {
+            unsigned worker=(spi_next_worker+offset)%SMP_WORKER_LIMIT;
+            if (worker>=worker_count || !online(&smp_workers[worker]) ||
+                acquire(&worker_spis[worker].intid)) { continue; }
+            uint8_t destination=ipi_targets(1u<<worker);
+            if (destination) { *target=destination;return (int)worker; }
+        }
         return -1;
     }
+    unsigned mask=*affinity ? select_workers(affinity) : 0;
+    if (!mask || (mask&(mask-1))) { return -1; }
     uint8_t destination=ipi_targets(mask);
     unsigned worker=(unsigned)__builtin_ctz(mask);
     if (!destination || !online(&smp_workers[worker])) { return -1; }

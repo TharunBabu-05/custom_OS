@@ -110,7 +110,8 @@ def terminal(state):
     assert not (state.ready or state.waiters) and state.advertised == (-1, -1), "queue or reader leak"
 
 
-def check(reduced, mutant=None):
+def check(reduced, mutant=None, *, initial=State(), enabled_fn=enabled,
+          step_fn=step, terminal_fn=terminal, actor_names=NAMES):
     outcomes = set()
     visited = set()
     steps = 0
@@ -118,11 +119,11 @@ def check(reduced, mutant=None):
 
     @cache
     def moves(state):
-        return enabled(state, mutant)
+        return enabled_fn(state, mutant)
 
     @cache
     def transition(state, action):
-        return step(state, action, mutant)
+        return step_fn(state, action, mutant)
 
     def independent(state, a, b, left):
         if a[0] == b[0]:
@@ -141,7 +142,7 @@ def check(reduced, mutant=None):
         visited.add((state, sleep))
         actions = moves(state)
         if not actions:
-            terminal(state)
+            terminal_fn(state)
             outcomes.add(state.result)
             return
         local = set(sleep)
@@ -158,11 +159,74 @@ def check(reduced, mutant=None):
                 local.add(action)
 
     try:
-        explore(State(), frozenset())
+        explore(initial, frozenset())
     except AssertionError as error:
-        witness = " ".join(f"{NAMES[cpu]}:{op}" for cpu, op in path)
+        witness = " ".join(f"{actor_names[cpu]}:{op}" for cpu, op in path)
         raise AssertionError(f"{error}; schedule {witness}") from None
     return outcomes, steps, len(visited)
+
+
+@dataclass(frozen=True, slots=True)
+class IoState:
+    file_pc: tuple = (0, 0)
+    lock: int = -1
+    cursor: int = 0
+    seen: tuple = (-1, -1)
+    result: tuple = (-1, -1)
+    irq: int = 0
+    route: int = 0
+
+
+def io_moves(s, mutant):
+    moves = [(cpu, pc) for cpu, pc in enumerate(s.file_pc)
+             if pc != 3 and (pc != 0 or s.lock == -1 or mutant == "unlocked cursor")]
+    if s.irq == 0 and s.route == 0:
+        moves.append((2, 0))
+    if s.irq == 1:
+        moves.append((2, 1))
+    if s.route == 0 or (s.route == 1 and (s.irq != 1 or mutant == "skip IRQ drain")):
+        moves.append((3, s.route))
+    return tuple(moves)
+
+
+def io_step(s, action, mutant):
+    cpu, pc = action
+    if cpu == 2:
+        if pc == 1:
+            assert s.route != 2, "IRQ published through released route"
+        return replace(s, irq=pc+1)
+    if cpu == 3:
+        return replace(s, route=pc+1)
+    next_pc = put(s.file_pc, cpu, pc+1)
+    if pc == 0:
+        return replace(s, file_pc=next_pc, seen=put(s.seen, cpu, s.cursor),
+                       lock=cpu if mutant != "unlocked cursor" else -1)
+    if pc == 1:
+        assert s.seen[cpu] == s.cursor, "shared cursor update was lost"
+        return replace(s, file_pc=next_pc, cursor=s.cursor+1,
+                       result=put(s.result, cpu, s.cursor))
+    return replace(s, file_pc=next_pc, lock=-1)
+
+
+def io_terminal(s):
+    assert s.file_pc == (3, 3) and s.cursor == 2 and s.lock == -1, "descriptor leak"
+    assert s.route == 2 and s.irq != 1, "IRQ teardown left an acknowledgement in progress"
+
+
+def check_io():
+    model = dict(initial=IoState(), enabled_fn=io_moves, step_fn=io_step,
+                 terminal_fn=io_terminal, actor_names=("writer0", "writer1", "irq", "teardown"))
+    full, _, _ = check(False, **model)
+    reduced, _, _ = check(True, **model)
+    assert reduced == full == {(0, 1), (1, 0)}
+    for mutant, diagnostic in (("unlocked cursor", "shared cursor"), ("skip IRQ drain", "released route")):
+        try:
+            check(True, mutant, **model)
+        except AssertionError as error:
+            assert diagnostic in str(error), error
+        else:
+            raise AssertionError(f"Undetected mutation: {mutant}")
+    print("PASS: descriptor cursor serialization and IRQ teardown match exhaustive outcomes.")
 
 
 def main():
@@ -181,6 +245,7 @@ def main():
             raise AssertionError(f"Undetected mutation: {bug}")
     print(f"PASS: {len(reduced)} terminal RCU outcomes agree across the DPOR and exhaustive runs.")
     print(f"Explored transitions {reduced_steps}/{full_steps}, stored states {reduced_states}/{full_states}.")
+    check_io()
 
 
 if __name__ == "__main__":

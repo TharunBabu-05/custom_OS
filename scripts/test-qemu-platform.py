@@ -78,10 +78,11 @@ def pci(isolate):
                 line = guest.wait(f"CPU {cpu} online")
                 if cpu:
                     assert re.search(r"wfi_us=[1-9][0-9]* ", line), line
-            guest.send("nvmetest msix 0x1")
-            line = guest.wait("MSI-X SPI=")
-            assert re.search(r"delivered=[1-9][0-9]*", line), line
-            guest.wait("PASS: NVMe MSI-X")
+            for cpu in range(1, 4):
+                guest.send("nvmetest msix auto")
+                line = guest.wait("MSI-X SPI=")
+                assert re.search(rf"delivered=[1-9][0-9]* cpu={cpu}$", line), line
+                guest.wait("PASS: NVMe MSI-X")
             guest.check("smpirq off", "Secondary SGI routes released")
             guest.check("smpstop", "Secondary CPU stacks released")
             print("PASS: PCIe bridges, BAR sizing, NVMe MSI-X and secondary WFI accounting.")

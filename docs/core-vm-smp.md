@@ -358,6 +358,12 @@ fallback.
 
 ### Worker-local boot file reads
 
+During an EL0 round, a worker can also seek an eligible open file, read an
+immutable descriptor snapshot, or read and overwrite bytes inside an existing
+RAMFS file as UID 0. Aliases share the open file's cursor lock. Growing a file,
+changing its mapping or namespace, and writes with active filesystem watchers
+go through the boot CPU between rounds.
+
 The boot CPU validates the FAT32 chain on the first nonempty read and keeps
 the resulting sector index with the open file description. During an EL0
 round the boot cache is stable. A worker can copy resident sectors without

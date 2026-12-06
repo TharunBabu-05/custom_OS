@@ -221,6 +221,25 @@ static int boot_reads(void)
     uos_puts("PASS: warm boot reads, descriptor cursors and cross-page buffers.\n");
     return 0;
 }
+static int ramfs_io(const char *path)
+{
+    int64_t token=uos_open(path,UOS_READ|UOS_WRITE|UOS_CREATE|UOS_EXCL);
+    if (token<0 || uos_write_file((uint64_t)token,"abcd",4)!=4) { return 41; }
+    int64_t alias=uos_fd_dup((uint64_t)token,0,0);
+    if (alias<0) { return 42; }
+    char data[4];
+    for (unsigned i=0;i<16;++i) {
+        if (uos_seek((uint64_t)alias,0,0) || uos_write_file((uint64_t)token,"AB",2)!=2 ||
+            uos_pwrite((uint64_t)alias,"CD",2,2)!=2 || uos_read((uint64_t)token,data,2)!=2 ||
+            !bytes_equal((const unsigned char *)data,(const unsigned char *)"CD",2) ||
+            uos_pread((uint64_t)alias,data,sizeof(data),0)!=sizeof(data) ||
+            !bytes_equal((const unsigned char *)data,(const unsigned char *)"ABCD",4) ||
+            uos_sleep_ms(10)) { return 43; }
+    }
+    if (uos_close((uint64_t)alias) || uos_close((uint64_t)token)) { return 44; }
+    uos_puts("PASS: RAMFS writes, positioned reads and shared descriptor cursors.\n");
+    return 0;
+}
 int app_main(void)
 {
     if (uos_argc()==1) { return files(); }
@@ -237,6 +256,10 @@ int app_main(void)
     if (match(mode,"tcp")) { return tcp(); }
     if (match(mode,"tcp-server")) { return tcp_server(); }
     if (match(mode,"bootio")) { return boot_reads(); }
+    if (match(mode,"ramio")) {
+        char path[64];
+        return uos_arg(2,path,sizeof(path))>0 ? ramfs_io(path) : 41;
+    }
     uos_puts(program);
     return 26;
 }

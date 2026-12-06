@@ -69,13 +69,7 @@ static bool stack_ok(unsigned id,bool saved)
 
 void task_timer_preempt(void)
 {
-    if (compute_running) {
-        if (smp_current_worker() || !stack_ok(0,false)) { broken(); }
-        ++compute_preemptions;flight_preempt(true);
-        switch_context(&contexts[0],&monitor);
-        return;
-    }
-    if (!active || !preempting || queue.current<0 || smp_current_worker()) { return; }
+    if (smp_current_worker() || (!compute_running && (!active || !preempting || queue.current<0))) { return; }
     unsigned cpu=smp_current_slot();
     if (preempt_cpu[cpu].count) {
         preempt_cpu[cpu].pending=true;
@@ -83,6 +77,12 @@ void task_timer_preempt(void)
         return;
     }
     preempt_cpu[cpu].pending=false;
+    if (compute_running) {
+        if (!stack_ok(0,false)) { broken(); }
+        ++compute_preemptions;flight_preempt(true);
+        switch_context(&contexts[0],&monitor);
+        return;
+    }
     unsigned id=(unsigned)queue.current;
     if (!stack_ok(id,false)) { broken(); }
     queue.tasks[id].status=TASK_READY;queue.current=-1;
@@ -349,7 +349,13 @@ static void information(void)
 static void test_compute(void *argument)
 {
     uint64_t *register_errors=argument;
+    unsigned cpu=smp_current_slot();
+    task_preempt_disable();
+    uint64_t before=compute_preemptions;
     *register_errors=irq_test_registers(timer_frequency()/32);
+    if (compute_preemptions!=before || !preempt_cpu[cpu].pending) { ++*register_errors; }
+    task_preempt_enable();
+    if (compute_preemptions==before || preempt_cpu[cpu].pending) { ++*register_errors; }
 }
 
 static void run_test(bool files,bool preempt)

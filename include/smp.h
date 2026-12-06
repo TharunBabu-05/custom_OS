@@ -32,7 +32,8 @@ bool smp_shutdown(void);
 struct smp_worker_counts { unsigned ready,parked,faulted,transitioning; };
 struct smp_worker_counts smp_count_workers(void);
 /* SPI handoff. Boot CPU owns distributor programming. The
- * worker acknowledges the device with IRQs masked and publishes after EOI. */
+ * worker acknowledges the device with IRQs masked and publishes after EOI.
+ * "auto" selects a vacant routed worker in round-robin order. */
 int smp_spi_select(const char *affinity,uint8_t *target);
 bool smp_spi_bind(unsigned worker,unsigned intid,bool recurring,bool (*ack)(void *),void *context);
 struct smp_spi_result { uint64_t received,errors; };
@@ -43,7 +44,7 @@ bool smp_spi_unbind(unsigned worker);
 struct smp_user_slice {
     struct exception_frame *frame;
     uint64_t ttbr0,stack,thread_pointer,quantum,deadline,begin,end;
-    uint64_t pid,caller_pid,tid,counter_hz,scalar_calls;
+    uint64_t pid,caller_pid,tid,counter_hz,scalar_calls,file_timestamp;
     unsigned argc,permissions,scalar_kinds;
     /* The process FP/SIMD context. fp_used means it holds live state to
      * restore; fp_live means this CPU enabled EL0 access during the slice. */

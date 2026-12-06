@@ -423,7 +423,7 @@ bool kfile_slice_stat(uint64_t owner,uint64_t handle,struct kfile_status *status
     return ok;
 }
 bool kfile_cached_read(uint64_t owner,uint64_t handle,void *buffer,size_t capacity,
-                       uint64_t offset,bool positioned,size_t *count)
+                       uint64_t offset,bool positioned,bool ramfs_allowed,size_t *count)
 {
     if (!count || (!buffer && capacity)) { return false; }
     *count=0;
@@ -431,14 +431,48 @@ bool kfile_cached_read(uint64_t owner,uint64_t handle,void *buffer,size_t capaci
     const struct descriptor *fd=lookup(owner,handle);
     if (!fd || !(fd->flags&KFILE_READ)) { return false; }
     struct description *file=fd->file;
-    if (!file->plan || (!positioned && !cursor_enter(file))) { return false; }
+    bool ramfs=ramfs_allowed && file->kind==VFS_REGULAR && vfs_slice_ramfs(file->path,false);
+    if ((!file->plan && !file->snapshot && !ramfs) || !cursor_enter(file)) { return false; }
     if (!positioned) { offset=file->offset; }
-    bool ok=offset>=file->length || !capacity ||
-        fat32_plan_read(file->plan,(uint32_t)offset,buffer,capacity,count,true)==FS_OK;
-    if (!positioned) {
-        if (ok) { file->offset+=(uint32_t)*count; }
-        cursor_leave(file);
+    bool ok=true;
+    if (offset<file->length && capacity) {
+        size_t available=file->length-(uint32_t)offset;
+        if (capacity>available) { capacity=available; }
+        if (file->snapshot) {
+            copy(buffer,(const unsigned char *)file->snapshot+offset,capacity);*count=capacity;
+        } else if (ramfs) {
+            ok=vfs_read(file->path,(uint32_t)offset,buffer,capacity,count)==FS_OK && *count==capacity;
+        }
+        else { ok=fat32_plan_read(file->plan,(uint32_t)offset,buffer,capacity,count,true)==FS_OK; }
     }
+    if (ok && !positioned) { file->offset+=(uint32_t)*count; }
+    cursor_leave(file);
+    return ok;
+}
+bool kfile_slice_seek(uint64_t owner,uint64_t handle,int64_t delta,enum kfile_whence whence,
+                      uint32_t *position,enum fs_result *result)
+{
+    const struct descriptor *fd=lookup(owner,handle);
+    if (!fd || (!fd->file->plan && !fd->file->snapshot &&
+        !(fd->file->kind==VFS_REGULAR && vfs_slice_ramfs(fd->file->path,false))) ||
+        !cursor_enter(fd->file)) { return false; }
+    *result=kfile_seek(owner,handle,delta,whence,position);
+    cursor_leave(fd->file);
+    return true;
+}
+bool kfile_slice_write(uint64_t owner,uint64_t handle,const void *buffer,size_t length,
+                       uint64_t offset,bool positioned,uint64_t timestamp)
+{
+    const struct descriptor *fd=lookup(owner,handle);
+    if (operating || !fd || !(fd->flags&KFILE_WRITE) || fd->mapping || fd->file->mappings ||
+        fd->file->kind!=VFS_REGULAR || !vfs_slice_ramfs(fd->file->path,true) ||
+        vfs_read_only(fd->file->path) || !cursor_enter(fd->file)) { return false; }
+    struct description *file=fd->file;
+    if (!positioned) { offset=(file->flags&KFILE_APPEND) ? file->length : file->offset; }
+    bool ok=offset<=file->length && length<=file->length-offset &&
+        ramfs_slice_patch(file->path,file->length,(uint32_t)offset,buffer,length,timestamp);
+    if (ok && !positioned) { file->offset=(uint32_t)(offset+length); }
+    cursor_leave(file);
     return ok;
 }
 

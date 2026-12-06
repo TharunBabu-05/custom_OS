@@ -170,21 +170,21 @@ static void boot_and_data(void)
     uint64_t h;unsigned char bytes[64];size_t n;uint32_t offset;
     assert(kfile_open(30,"/","/boot/CONFIG.TXT",KFILE_READ,&h)==FS_OK);
     uint64_t cold=reads;
-    assert(!kfile_cached_read(30,h,bytes,7,0,false,&n) && !n && reads==cold && !position(30,h));
+    assert(!kfile_cached_read(30,h,bytes,7,0,false,false,&n) && !n && reads==cold && !position(30,h));
     assert(kfile_read(30,h,bytes,7,&n)==FS_OK && n==7 && !memcmp(bytes,"# OurOS",7));
     uint64_t warm=reads,duplicate;
-    assert(kfile_cached_read(30,h,bytes,7,0,true,&n) && n==7 && !memcmp(bytes,"# OurOS",7) &&
+    assert(kfile_cached_read(30,h,bytes,7,0,true,false,&n) && n==7 && !memcmp(bytes,"# OurOS",7) &&
            reads==warm && position(30,h)==7);
     assert(kfile_dup_to(30,h,32,KFILE_READ,0,&duplicate)==FS_OK);
-    assert(kfile_cached_read(32,duplicate,bytes,7,0,false,&n) && n==7 && reads==warm &&
+    assert(kfile_cached_read(32,duplicate,bytes,7,0,false,false,&n) && n==7 && reads==warm &&
            position(30,h)==14 && position(32,duplicate)==14);
-    assert(kfile_cached_read(32,duplicate,bytes,7,0,true,&n) && n==7 && reads==warm &&
+    assert(kfile_cached_read(32,duplicate,bytes,7,0,true,false,&n) && n==7 && reads==warm &&
            position(30,h)==14 && kfile_close(32,duplicate)==FS_OK);
     /* /boot reads go through the sector cache: a cached sector is still
      * served while the device fails, and the error surfaces once dropped. */
     fail_read=true;assert(kfile_read(30,h,bytes,7,&n)==FS_OK && n==7);
     block_cache_reset();
-    assert(!kfile_cached_read(30,h,bytes,7,0,false,&n) && !n && reads==warm && position(30,h)==21);
+    assert(!kfile_cached_read(30,h,bytes,7,0,false,false,&n) && !n && reads==warm && position(30,h)==21);
     assert(kfile_read(30,h,bytes,7,&n)==FS_IO && !n);fail_read=false;
     struct block_cache_stats cache=block_cache_stats();
     assert(cache.hits>=1 && cache.misses>=1 && !cache.valid);

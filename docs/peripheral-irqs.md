@@ -239,6 +239,12 @@ successful capture begins at the running shell after the power cycle.
 
 ## Host checks
 
+On QEMU, `nvmetest msix auto` assigns the new MSI-X route to the next
+available secondary CPU with SGIs enabled. Repeating the test after each
+route closes distributes acknowledgements across all three workers. A route
+keeps its target until close and drops the binding only after the source is
+masked and a worker acknowledgement barrier has completed.
+
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-gic.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Target handoff-test -KeepBuildFiles

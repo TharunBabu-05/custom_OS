@@ -2159,19 +2159,23 @@ if ($WorkerBootReads) {
         try {
             $job='bgio 8 /boot/FORKCHK.ELF - /boot/FDNUM.ELF bootio'
             $pass='PASS: warm boot reads, descriptor cursors and cross-page buffers.'
+            $ramPass='PASS: RAMFS writes, positioned reads and shared descriptor cursors.'
             Session $disk $name 'cortex-a76' 'on' @(
                 'exit',@{Text='smpstart';Delay=1200},'smpirq on','appshell',
-                "$job; $job",$job,@{Text='waitall';Delay=4300},'exit',
+                "$job; $job",$job,@{Text='waitall';Delay=4300},
+                'bg 8 /boot/FDNUM.ELF ramio /tmp/ram1; bg 8 /boot/FDNUM.ELF ramio /tmp/ram2; bg 8 /boot/FDNUM.ELF ramio /tmp/ram3',
+                @{Text='waitall';Delay=1500},'exit',
                 'smpirq off','smpstop','fileinfo','storagetest','datacheck','pwd','halt'
             ) @('Secondary SGI routes ready.','Secondary CPU stacks released.',
-                $pass,'Open files: 0/16','PASS: read-only storage','matches_mounted=yes'
+                $pass,$ramPass,'Open files: 0/16','PASS: read-only storage','matches_mounted=yes'
             ) 2 "ouros.startup=shell ouros.cache=$cache" $false $false $false 4 $false 10
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
             $worker=[regex]::Match($log,'worker_local_mask=0x([0-9a-f]+) worker_local_calls=(\d+) worker_local_brokered=(\d+)')
-            if (!$worker.Success -or ([Convert]::ToUInt32($worker.Groups[1].Value,16) -band 0xf8) -ne 0xf8 -or
+            if (!$worker.Success -or ([Convert]::ToUInt32($worker.Groups[1].Value,16) -band 0xc0f8) -ne 0xc0f8 -or
                 [int]$worker.Groups[2].Value -lt 5 -or ![int]$worker.Groups[3].Value -or
                 [regex]::Matches($log,[regex]::Escape($pass)).Count -ne 3 -or
-                [regex]::Matches($log,'(?m)^job pid=\d+ exit=0\r?$').Count -ne 3 -or
+                [regex]::Matches($log,[regex]::Escape($ramPass)).Count -ne 3 -or
+                [regex]::Matches($log,'(?m)^job pid=\d+ exit=0\r?$').Count -ne 6 -or
                 (Get-FileHash -LiteralPath $disk).Hash -ne $original) {
                 throw "$name cache hit, fallback, cursor or disk results differ"
             }

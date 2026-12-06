@@ -930,6 +930,15 @@ enum fs_result vfs_read(const char *absolute,uint32_t offset,void *buffer,size_t
     size_t n=length-offset; if (n>capacity) { n=capacity; }
     for (size_t i=0;i<n;++i) { ((char *)buffer)[i]=data[offset+i]; } *count=n; return FS_OK;
 }
+bool vfs_slice_ramfs(const char *path,bool writing)
+{
+    if (data_path(path) || on_fat(path) || union_path(path) || vfs_virtual(path) ||
+        path_suffix(upper_root,path)) { return false; }
+    if (writing) {
+        for (unsigned i=0;i<WATCH_LIMIT;++i) { if (watches[i]) { return false; } }
+    }
+    return true;
+}
 static enum fs_result prepare(const char *root,const char *cwd,const char *path,char *absolute,bool follow)
 {
     if (!cwd || !path || !absolute) { return FS_BAD_ARGUMENT; }

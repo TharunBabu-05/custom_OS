@@ -76,6 +76,10 @@ jobs:
           & scripts/test-shell-qemu.ps1 -Image $image -ForkRegions
           & scripts/test-shell-qemu.ps1 -Image $image -PosixRuntime
           & scripts/test-shell-qemu.ps1 -Image $image -CoreVmSmp
+          & scripts/test-shell-qemu.ps1 -Image $image -WorkerBootReads
+          & scripts/test-concurrency-model.ps1 -HostCompiler $env:OUROS_HOST_CC
+          python scripts/test-qemu-platform.py pci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-shell-qemu.ps1 -Image $image -FpSimd
           & scripts/test-shell-qemu.ps1 -Image $image -Asids
           & scripts/test-shell-qemu.ps1 -Image $image -CacheProfile

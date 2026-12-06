@@ -193,6 +193,23 @@ enum fs_result ramfs_mkdir(int cwd,const char *path)
     int node=free_node(); if (node<0) { return FS_NO_NODES; }
     make_node(node,parent,name,FS_MODE_DIR); return FS_OK;
 }
+/* The open file's cursor lock serializes write aliases. A write lease
+ * excludes other descriptions, and the round pins the namespace. */
+bool ramfs_slice_patch(const char *path,uint32_t size,uint32_t offset,
+                       const void *data,size_t length,uint64_t timestamp)
+{
+    int node;
+    if (ramfs_lookup(0,path,&node)!=FS_OK) { return false; }
+    struct inode *inode=inode_for(node);
+    if ((inode->info.mode&FS_MODE_TYPE)!=FS_MODE_FILE || !fs_mode_allows(&inode->info,0200) ||
+        inode->info.bytes!=size || offset>size || length>size-offset) { return false; }
+    if (length) {
+        const char *bytes=data;
+        for (size_t i=0;i<length;++i) { inode->data[offset+i]=bytes[i]; }
+        inode->info.modified=timestamp;
+    }
+    return true;
+}
 enum fs_result ramfs_write(int cwd,const char *path,const char *data,size_t length)
 {
     if (!ready) { return FS_NOT_READY; }
