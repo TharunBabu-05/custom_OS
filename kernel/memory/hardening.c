@@ -9,6 +9,7 @@
 #include "smp.h"
 #include <string.h>
 
+uint64_t __stack_chk_guard;
 uint64_t boot_stack_guard;
 uint64_t worker_stack_guards[SMP_WORKER_LIMIT];
 /* Page-aligned objects only have an accessible prefix. Its length encodes all
@@ -41,6 +42,7 @@ void hardening_bootstrap(uintptr_t dtb)
         memcpy(&random,entropy,sizeof(random));
         seed^=random;
     }
+    __stack_chk_guard=hardening_guard();
     boot_stack_guard=hardening_guard();
     for (unsigned i=0;i<SMP_WORKER_LIMIT;++i) { worker_stack_guards[i]=hardening_guard(); }
 }

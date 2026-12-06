@@ -93,6 +93,32 @@ static void newreno_and_sack(void)
     assert(tcp_read(1,h,data,sizeof(data))==6 && !memcmp(data,"abcdef",6));
     tcp_link_down();
 }
+static void large_window(void)
+{
+    tcp_set_large_default(true);
+    assert(tcp_link_up(local_mac,local_ip,mask,secret));
+    int64_t h=tcp_open(1,&ep,0);
+    assert(h>0);
+    tick(0);arp();tick(1);
+    assert(last.window==65535 && last.window_shift==2);
+    uint32_t local=last.seq+1,peer=9000;
+    negotiated_segment((struct tcp_packet){.flags=TCP_SYN|TCP_ACK,.seq=peer-1,.ack=local,.window=65535,
+        .window_scaled=true,.window_shift=2,.sack_permitted=true});
+    tick(2);assert(last.window==32768);
+    char data[512]={0x23};
+    for (unsigned i=0;i<192;++i) {
+        assert(tcp_write(1,h,data,sizeof(data))==sizeof(data));
+        segment(TCP_ACK,peer+i*sizeof(data),local,65535,data,sizeof(data),false);
+    }
+    tick(3);assert(last.ack==peer+192*sizeof(data));
+    for (unsigned i=0;i<192;++i) {
+        char out[512];
+        assert(tcp_read(1,h,out,sizeof(out))==sizeof(out) && !memcmp(out,data,sizeof(out)));
+    }
+    tcp_link_down();
+    tcp_set_large_default(false);
+}
+
 static void half_close(void)
 {
     assert(tcp_shutdown_write(1,1)==UOS_ENETDOWN);
@@ -374,6 +400,7 @@ int main(void)
     half_close();
     windowed(false);
     windowed(true);
+    large_window();
     newreno_and_sack();
     passive();
     passive_peer_first_close();

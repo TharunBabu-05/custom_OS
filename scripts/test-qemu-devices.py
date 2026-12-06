@@ -270,6 +270,40 @@ def media(guest):
     print("PASS: Unicode terminal, PTY resize, EL0 shell and editor, file browser, wallpapers, and BMP/PNG viewer.")
 
 
+def hardening(guest):
+    guest.send("pantest")
+    guest.wait("PASS: PAN blocks EL1 reads and writes")
+    guest.send("tcpwindow large")
+    guest.wait("TCP new sockets: 128 KiB queues")
+    guest.send("storageinit")
+    guest.wait("/boot: FAT32")
+    guest.send("irqinit")
+    guest.wait("GICv2 initialization: ok")
+    guest.send("timerstart")
+    guest.wait("Periodic physical timer started")
+    guest.send("appshell")
+    guest.wait("OurOS EL0 shell")
+    guest.send("contain --limit 256 80000 /boot /NSCHK.ELF limited")
+    guest.wait("PASS: container quotas and inherited syscall filter.")
+    guest.wait("child exit=0")
+    guest.send("udbg /boot/QTESTWAT.BIN")
+    guest.wait("entry pc=")
+    guest.send("bt")
+    guest.wait("_start+0x0 aarch64_watchpoint.S:5")
+    guest.send("watch 0x2000002000")
+    guest.wait("watchpoint armed")
+    guest.send("cont")
+    guest.wait("watchpoint pc=")
+    guest.send("cont")
+    guest.wait("debuggee exit=0")
+    guest.wait("child exit=0")
+    guest.send("exit")
+    guest.wait("App resources restored")
+    guest.send("fileinfo")
+    guest.wait("Open files: 0/16")
+    print("PASS: PAN, quota sandbox, ELF symbolization, and one-shot hardware write watchpoint.")
+
+
 def ourgui(guest):
     guest.send("storageinit")
     guest.wait("/boot: FAT32")
@@ -571,7 +605,7 @@ def run(image, focus):
     nvme = "nvme,drive=nvme-test,serial=OUROS"
     if focus == "nvme-4k":
         nvme += ",logical_block_size=4096,physical_block_size=4096"
-    arguments = [str(QEMU), "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "cortex-a76",
+    arguments = [str(QEMU), "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "max" if focus == "hardening" else "cortex-a76",
                  "-smp", "1", "-m", "128", "-display", "none", "-serial", "stdio", "-monitor", "none",
                  "-net", "none", "-qmp", f"tcp:127.0.0.1:{port},server=on,wait=on", "-kernel", str(KERNEL),
                  "-append", "ouros.startup=monitor", "-global", "virtio-mmio.force-legacy=false",
@@ -620,6 +654,8 @@ def run(image, focus):
                     raise RuntimeError("ramfb console has no rendered glyphs")
                 if usb_input:
                     usb_pointer(guest,behind_hub)
+                if focus == "hardening":
+                    hardening(guest)
                 if focus == "ourgui":
                     ourgui(guest)
                 if focus in ("all", "display"):
@@ -721,9 +757,9 @@ def run(image, focus):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--only", choices=("all", "display", "audio", "nvme", "nvme-4k", "forth", "media", "desktop", "ourgui", "usb-pointer", "usb-hub"), default="all")
+    parser.add_argument("--only", choices=("all", "display", "audio", "nvme", "nvme-4k", "forth", "media", "desktop", "ourgui", "hardening", "usb-pointer", "usb-hub"), default="all")
     options = parser.parse_args()
-    if options.only in ("all", "forth", "media", "desktop", "ourgui", "usb-pointer", "usb-hub") and not options.image:
+    if options.only in ("all", "forth", "media", "desktop", "ourgui", "hardening", "usb-pointer", "usb-hub") and not options.image:
         parser.error("--image is required for the selected checks")
     OUT /= options.only
     run(options.image, options.only)

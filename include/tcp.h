@@ -25,6 +25,8 @@ bool tcp_link_up(const unsigned char mac[6],const unsigned char ip[4],const unsi
 void tcp_link_down(void);
 void tcp_enable_loopback(void);
 bool tcp_cubic_default(void);
+bool tcp_large_default(void);
+void tcp_set_large_default(bool enabled);
 void tcp_set_cubic_default(bool);
 void tcp_receive(const void *,size_t);
 enum block_result tcp_service(tcp_transmit,void *,uint64_t now);

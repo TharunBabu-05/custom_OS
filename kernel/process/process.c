@@ -169,6 +169,7 @@ struct process {
     bool tty_stream;
     uint64_t suspended_at;
     bool debug_child,debug_step,debug_pending;
+    uint64_t debug_watch;
     unsigned debug_stop,syscall_trace;
     uint64_t trace_begin;
     struct uos_trace_event trace_event;
@@ -4172,6 +4173,7 @@ static void debug_suspend(struct process *p,unsigned reason)
 {
     p->debug_stop=reason;
     p->debug_step=p->debug_pending=false;
+    p->debug_watch=0;
     p->suspended_at=timer_ticks();
     run_queue_remove(&runnable,&p->ready_link);
 }
@@ -7429,31 +7431,45 @@ static bool crash_read_user(void *context,uint64_t address,void *out,size_t byte
 
 enum { STEP_PSTATE=1u<<21,DEBUG_MASK=1u<<9 };
 static bool stepping;
-static uint64_t step_debug_control;
+static uint64_t step_debug_control,active_watch;
 
-static void debug_hw(bool enable)
+static bool watch_available(void)
 {
-    if (enable==stepping) { return; }
-    uint64_t control=step_debug_control;
-    if (enable) {
-        __asm__ volatile("mrs %0, mdscr_el1" : "=r"(step_debug_control));
-        control=(step_debug_control&~(1ULL<<13))|(1ULL<<15)|1;
+    uint64_t features;
+    __asm__ volatile("mrs %0,id_aa64dfr0_el1" : "=r"(features));
+    unsigned version=(unsigned)features&15u;
+    return version>=6 && version!=15;
+}
+static void debug_hw(bool step,uint64_t watch)
+{
+    if (step==stepping && watch==active_watch) { return; }
+    if (!stepping && !active_watch) {
+        __asm__ volatile("mrs %0,mdscr_el1" : "=r"(step_debug_control));
     }
-    __asm__ volatile("msr mdscr_el1, %0; isb" :: "r"(control) : "memory");
-    stepping=enable;
+    if (watch!=active_watch) {
+        __asm__ volatile("msr dbgwcr0_el1,xzr; isb" ::: "memory");
+        if (watch) {
+            /* Match all bytes of one aligned word, store only, from EL0. */
+            uint64_t control=(0xffu<<5)|(2u<<3)|(2u<<1)|1u;
+            __asm__ volatile("msr dbgwvr0_el1,%0; msr dbgwcr0_el1,%1" :: "r"(watch),"r"(control) : "memory");
+        }
+    }
+    uint64_t control=step || watch ? (step_debug_control&~((1ULL<<13)|1u))|(1ULL<<15)|step :
+        step_debug_control;
+    __asm__ volatile("msr mdscr_el1,%0; isb" :: "r"(control) : "memory");
+    stepping=step;active_watch=watch;
 }
 
 static void debug_prepare(struct process *p,struct exception_frame *frame)
 {
-    debug_hw(p->debug_step);
+    debug_hw(p->debug_step,p->debug_watch);
     if (!p->debug_child) { return; }
     frame->spsr&=~(uint64_t)STEP_PSTATE;
-    if (p->debug_step) {
+    if (p->debug_step || p->debug_watch) {
         frame->spsr&=~(uint64_t)DEBUG_MASK;
-        if (!p->debug_pending) { frame->spsr|=STEP_PSTATE; }
+        if (p->debug_step && !p->debug_pending) { frame->spsr|=STEP_PSTATE; }
     } else { frame->spsr|=DEBUG_MASK; }
 }
-
 static bool debug_text(const struct process *p,uint64_t address,struct user_translation *row)
 { return !(address&3) && process_translation(p,address,row) && row->kind==USER_PAGE_RX; }
 
@@ -7461,7 +7477,7 @@ static int64_t ptrace_call(struct process *p,const struct exception_frame *frame
 {
     unsigned op=(unsigned)frame->x[0];
     uint64_t arg=frame->x[2],value=frame->x[3];
-    if (frame->x[0]>UOS_PTRACE_EVENT || remote_dispatch || service_slice || p->thread_stack ||
+    if (frame->x[0]>UOS_PTRACE_PEEKDATA || remote_dispatch || service_slice || p->thread_stack ||
         p->permissions!=UOS_POLICY_ALL) { return UOS_EACCES; }
     struct process *child=child_of(p,frame->x[1]);
     if (!child || !child->debug_child || child->uid!=p->uid) { return UOS_ECHILD; }
@@ -7471,6 +7487,21 @@ static int64_t ptrace_call(struct process *p,const struct exception_frame *frame
         if (!user_range(p,arg,sizeof(struct uos_debug_regs),true)) { return UOS_EFAULT; }
         struct uos_debug_regs out={.pc=child->context.elr,.sp=child->sp,.pstate=child->context.spsr,.reason=child->debug_stop};
         copy(out.x,child->context.x,sizeof(out.x));user_copy(p,arg,&out,sizeof(out),true);
+        return 0;
+    }
+    if (op==UOS_PTRACE_WATCH || op==UOS_PTRACE_PEEKDATA) {
+        struct user_translation row;
+        if (op==UOS_PTRACE_WATCH && !watch_available()) { return UOS_ERROR; }
+        if (op==UOS_PTRACE_WATCH && !arg && !value) { child->debug_watch=0;return 0; }
+        if ((arg&7) || !process_translation(child,arg,&row)) { return UOS_EFAULT; }
+        if (op==UOS_PTRACE_WATCH) {
+            if (value || row.kind!=USER_PAGE_RW) { return UOS_EFAULT; }
+            child->debug_watch=arg;return 0;
+        }
+        if (!user_range(p,value,8,true)) { return UOS_EFAULT; }
+        uint64_t word;
+        copy(&word,(const void *)(uintptr_t)row.physical,sizeof(word));
+        user_copy(p,value,&word,sizeof(word),true);
         return 0;
     }
     if (op==UOS_PTRACE_EVENT) {
@@ -7511,6 +7542,12 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
 {
     struct process *p=task_at(current);
     unsigned ec=(unsigned)(f->esr>>26)&63;
+    if (p->debug_child && f->vector==8 && ec==0x34 && p->debug_watch) {
+        p->debug_watch=0;
+        debug_hw(false,0);
+        debug_suspend(p,UOS_DEBUG_WATCH);
+        return schedule(f,false);
+    }
     if (p->debug_child && f->vector==8 && (ec==0x3c || (ec==0x32 && p->debug_step))) {
         debug_suspend(p,ec==0x3c ? UOS_DEBUG_BREAK : UOS_DEBUG_STEP);
         return schedule(f,false);
@@ -7882,7 +7919,7 @@ bool process_exception(struct exception_frame *f,unsigned events,bool irq_ok)
     }
     struct process *incoming=task_at(current);
     if (incoming->debug_step) { incoming->debug_pending=!(f->spsr&STEP_PSTATE); }
-    debug_hw(false);
+    debug_hw(false,0);
     /* All lower-EL kernel work uses the verified identity root. This also
      * makes allocator/DMA policy checks valid and keeps active user tables
      * out of the child teardown path. User copies walk explicit private maps. */

@@ -151,6 +151,12 @@ int main(void) {
     assembler = next((ROOT/".dist").glob("arm-gnu-toolchain-*/bin/aarch64-none-elf-as.exe"))
     subprocess.run([assembler,"-o",directory/"QTESTGAS.BIN",asm],check=True)
     asm.unlink()
+    watch_object=directory/"watchpoint.o"
+    subprocess.run([assembler,"--gdwarf-4","-o",watch_object,ROOT/"tests/aarch64_watchpoint.S"],check=True)
+    linker=assembler.with_name("aarch64-none-elf-ld.exe")
+    subprocess.run([linker,"-z","max-page-size=4096","-T",ROOT/"tests/aarch64_watchpoint.ld",
+                    "-o",directory/"QTESTWAT.BIN",watch_object],check=True)
+    watch_object.unlink()
 
     # Write an iovec to stdout, return the WASI errno.
     vector = struct.pack("<II",32,8)

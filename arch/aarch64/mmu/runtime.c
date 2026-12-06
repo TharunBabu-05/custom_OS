@@ -32,6 +32,18 @@ static bool same(const char *a,const char *b) { if (!a || !b) { return false; }w
 static uint64_t sctlr(void) { uint64_t x;__asm__ volatile("mrs %0, sctlr_el1" : "=r"(x));return x; }
 static uint64_t current_root(void) { uint64_t x;__asm__ volatile("mrs %0, ttbr0_el1" : "=r"(x));return x; }
 bool mmu_enabled(void) { return !!(sctlr()&1); }
+static bool pan_supported(void)
+{
+    uint64_t features;
+    __asm__ volatile("mrs %0,id_aa64mmfr1_el1" : "=r"(features));
+    return ((features>>20)&15u)!=0;
+}
+static void enable_pan(void)
+{
+    if (!pan_supported()) { return; }
+    uint64_t control=sctlr()&~(1ULL<<23); /* SPAN=0 also sets PAN on exception entry. */
+    __asm__ volatile("msr sctlr_el1,%0; isb; .inst 0xd500419f" :: "r"(control) : "memory");
+}
 static uint64_t cache_mask(void)
 { return (state.writeback ? 4 : 0)|(state.cache_text ? 0x1000 : 0); }
 static bool readback(void)
@@ -200,6 +212,7 @@ static void initialize(void)
         state.writeback ? "Enabling EL1 MMU: write-back heap, non-cacheable DMA, D-cache on, I-cache off.\n" :
         "Enabling EL1 MMU: identity mappings, RAM Normal-NC, devices nGnRnE; I/D caches stay off.\n");
     mmu_arch_enable(tables.physical,state.tcr,MMU_MAIR,cache_mask());state.active=readback();
+    enable_pan();
     if (!state.active) { console_write("FATAL: MMU control readback differs from prepared policy.\n");cpu_halt(); }
     console_write("MMU enabled: kernel code RO executable; constants/DTB/tables RO XN; data RW XN; null/stack guard unmapped.\n");return;
 failed:console_write("MMU activation refused before register changes: ");console_write(mmu_result_text(state.result));console_write(". Existing monitor remains available.\n");
@@ -213,6 +226,7 @@ bool mmu_enable_secondary(void)
 {
     if (!state.active) { return false; }
     mmu_arch_enable(tables.physical,state.tcr,MMU_MAIR,cache_mask());
+    enable_pan();
     return readback();
 }
 
@@ -309,6 +323,36 @@ static bool probe(uintptr_t address,bool write,bool execute,bool translation)
         .resume=execute ? (uintptr_t)mmu_probe_exec_resume : write ? (uintptr_t)mmu_probe_write_resume : (uintptr_t)mmu_probe_read_resume,.armed=true};
     __asm__ volatile("dsb sy" ::: "memory");unsigned fault=execute ? mmu_probe_exec(address) : write ? mmu_probe_write(address) : mmu_probe_read(address);
     expected.armed=false;console_write("probe=");console_write(execute ? "data execute" : write ? "read-only write" : "unmapped read");console_write(" address=");console_hex(address);console_write(" ESR=");console_hex(state.observed ? state.last_esr : 0);console_write(fault && state.observed ? " caught\n" : " NOT PROTECTED\n");return fault && state.observed;
+}
+static void pan_test(void)
+{
+    if (!pan_supported()) { console_write("PAN unavailable on this CPU.\n");return; }
+    if (!mmu_ensure_enabled() || tables.entries[0][DEVICE_ROOT_SLOT]) {
+        console_write("PAN test requires an available kernel root.\n");return;
+    }
+    const unsigned pages=4;
+    uint64_t flags=irq_save(),root=0,par=1;
+    if (!page_alloc_run(pages,&root) || !mmu_dma_buffer(root,pages*PAGE_SIZE)) {
+        if (root) { (void)page_free_run(root,pages); }
+        irq_restore(flags);console_write("PAN scratch allocation failed.\n");return;
+    }
+    const size_t words=PAGE_SIZE/sizeof(uint64_t);
+    uint64_t *scratch=(void *)(uintptr_t)root;
+    for (size_t i=0;i<pages*words;++i) { scratch[i]=i<words ? tables.entries[0][i] : 0; }
+    scratch[DEVICE_ROOT_SLOT]=(root+PAGE_SIZE)|3u;
+    scratch[words]=(root+2*PAGE_SIZE)|3u;
+    scratch[2*words]=mmu_page_descriptor(root+3*PAGE_SIZE,MMU_RW)|(1ULL<<6)|(1ULL<<11);
+    scratch[3*words]=0x1234;
+    mmu_switch_root(root);
+    __asm__ volatile("at s1e0r,%1; isb; mrs %0,par_el1" : "=r"(par) : "r"(DEVICE_ALIAS_VA) : "memory");
+    bool denied=!(par&1) && probe(DEVICE_ALIAS_VA,false,false,false) &&
+        probe(DEVICE_ALIAS_VA,true,false,false) && scratch[3*words]==0x1234;
+    mmu_switch_root(tables.physical);
+    if (!readback()) { console_write("FATAL: PAN test could not restore kernel root.\n");cpu_halt(); }
+    bool freed=page_free_run(root,pages);
+    irq_restore(flags);
+    console_write(denied && freed ? "PASS: PAN blocks EL1 reads and writes to an EL0-accessible alias.\n" :
+        "FAIL: PAN fault or scratch cleanup.\n");
 }
 static void probe_device_alias(uintptr_t alias,void *context)
 {
@@ -415,5 +459,6 @@ bool mmu_command(const char *line)
 {
     if (same(line,"cacheinfo")) { cache_info();return true; }
     if (same(line,"asidbench")) { asid_bench();return true; }
+    if (same(line,"pantest")) { pan_test();return true; }
     if (same(line,"mmuinit")) { initialize();return true; }if (same(line,"mmuinfo")) { information();return true; }if (same(line,"mmutest")) { test();return true; }return false;
 }

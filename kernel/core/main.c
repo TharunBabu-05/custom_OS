@@ -221,6 +221,12 @@ static void startup(bool record,bool report)
 }
 static void command(const char *line)
 {
+    if (equal(line,"tcpwindow") || equal(line,"tcpwindow large") || equal(line,"tcpwindow small")) {
+        if (line[9]) { tcp_set_large_default(line[10]=='l'); }
+        console_write(tcp_large_default() ? "TCP new sockets: 128 KiB queues; scale=2.\n" :
+                                            "TCP new sockets: 4 KiB queues; scale=1.\n");
+        return;
+    }
     if (equal(line,"tcpcc") || equal(line,"tcpcc newreno") || equal(line,"tcpcc cubic")) {
         if (line[5]) { tcp_set_cubic_default(line[6]=='c'); }
         console_write(tcp_cubic_default() ? "TCP congestion control for new sockets=CUBIC\n" :
@@ -330,7 +336,7 @@ static void command(const char *line)
         console_write("resinfo (active hardware resource claims)\n");
         console_write("pcieinfo [rp1] | pciewin [rp1] | pcielink (Pi 5 PCIe)\n");
         console_write("rp1info ethprobe [reset] ethup ethdown ethrecover ethstatus ethstats ethloop etharp ethping ethaddr [ip|IPv4/prefix] ethudpup ethtcpup\n");
-        console_write("tcpcc [newreno|cubic]\n");
+        console_write("tcpcc [newreno|cubic] | tcpwindow [small|large] | pantest\n");
         console_write("ethdhcp [up|wait|renew|cancel] | ethlease (wired DHCP)\n");
 #if !defined(OUROS_PI5)
         console_write("debugbreak (GDB on QEMU UART1 with ouros.debug=on)\n");

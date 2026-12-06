@@ -126,9 +126,9 @@ firmware_entry:
     add x1, x1, :lo12:boot_stack_guard
     msr tpidrro_el0, x1
     isb
+#endif
     mov x0, x20
     bl hardening_bootstrap
-#endif
     mov x0, x20
     mov x1, x21
     bl kernel_main

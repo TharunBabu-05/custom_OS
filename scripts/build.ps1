@@ -130,7 +130,7 @@ try {
             'kernel/core/accounts.c','kernel/core/attest.c','kernel/core/keyring.c','kernel/core/security_audit.c','lib/crypto_ce.c','arch/aarch64/crypto/ce.S','lib/password.c','kernel/core/flight.c','lib/probe_vm.c','network/packet_capture.c')
         $sources+=@('arch/aarch64/mmu/heap_vm.c','kernel/process/user_vm.c','kernel/memory/page_swap.c',
             'drivers/storage/storage_crypt.c')
-        if ($DebugMemory) { $sources+='kernel/memory/hardening.c' }
+        $sources+='kernel/memory/hardening.c'
         if ($Target -eq 'rpi5') { $sources+=@('drivers/storage/sdhci.c','drivers/storage/sdio.c','drivers/storage/brcm_sdio.c','drivers/storage/brcm_chip.c','drivers/storage/pi5_sd.c','drivers/storage/pi5_sd_probe.c','drivers/storage/pi5_wifi_probe.c','drivers/storage/pi5_wifi_power.c','drivers/usb/pi5_dma.c','drivers/usb/pi5_xhci_test.c') }
         else { $sources+=@('drivers/storage/virtio_blk.c','drivers/net/virtio_net.c','drivers/virtio/virtio_mmio.c','drivers/virtio/virtio_balloon.c','drivers/random/virtio_rng.c','drivers/random/virtio_pci_rng.c','network/ethernet_ipv4.c','network/ipv6.c',
             'network/link_udp.c','network/mdns.c','network/dhcp6.c','network/tunnel.c',
@@ -200,6 +200,9 @@ try {
             }
             if ($Target -ne 'rpi5' -and $source -eq 'kernel/core/console_input.c') {
                 $optimize=@($optimize)+@('-DOUROS_QEMU_INPUT')
+            }
+            if (!$DebugMemory -and $source.EndsWith('.c') -and $source -ne 'kernel/memory/hardening.c') {
+                $optimize=@($optimize)+@('-fstack-protector-strong')
             }
             if ($DebugMemory -and $source.EndsWith('.c') -and $source -ne 'kernel/memory/hardening.c') {
                 $optimize=@($optimize)+@('-fstack-protector-strong','-mstack-protector-guard=sysreg',

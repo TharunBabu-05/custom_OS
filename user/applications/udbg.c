@@ -1,5 +1,6 @@
 
 #include "native_object.h"
+#include "dwarf_line.h"
 
 enum { BREAK_WORD=0xd4200000U, BREAKS=8 };
 struct breakpoint { uint64_t at;uint32_t instruction; };
@@ -8,6 +9,7 @@ static unsigned char map[16+NATIVE_SECTION_MAX/2];
 static size_t map_bytes;
 static char *source;
 static uint64_t pid;
+static struct blob symbols;
 
 static int64_t call(unsigned op,uint64_t arg,uint64_t value) { return uos_ptrace(op,pid,arg,value); }
 
@@ -40,7 +42,7 @@ static bool regs(struct uos_debug_regs *r)
 static void report(const struct uos_debug_regs *r)
 {
     printf("%s pc=0x%llx sp=0x%llx x0=0x%llx\n",r->reason==UOS_DEBUG_STEP ? "step" :
-        r->reason==UOS_DEBUG_BREAK ? "breakpoint" : "entry",(unsigned long long)r->pc,
+        r->reason==UOS_DEBUG_BREAK ? "breakpoint" : r->reason==UOS_DEBUG_WATCH ? "watchpoint" : "entry",(unsigned long long)r->pc,
         (unsigned long long)r->sp,(unsigned long long)r->x[0]);
     show_source(line_for(r->pc));
 }
@@ -116,6 +118,37 @@ static void instructions(uint64_t at)
     }
 }
 
+static void frames(const struct uos_debug_regs *r)
+{
+    uint64_t pc=r->pc,frame=r->x[29];
+    for (unsigned i=0;i<16;++i) {
+        struct symbol match=find_symbol(symbols,pc);
+        printf("#%u 0x%llx",i,(unsigned long long)pc);
+        if (match.name) { printf(" %s+0x%llx",match.name,(unsigned long long)match.delta); }
+        struct dwarf_location location=dwarf_line(symbols,pc);
+        if (location.file) { printf(" %s:%u",location.file,(unsigned)location.line); }
+        uos_puts("\n");
+        if (frame<r->sp || frame&15 || frame>UINT64_MAX-16) { break; }
+        uint64_t previous,link;
+        if (call(UOS_PTRACE_PEEKDATA,frame,(uintptr_t)&previous) ||
+            call(UOS_PTRACE_PEEKDATA,frame+8,(uintptr_t)&link) || link<4) { break; }
+        pc=link-4;
+        if (previous<=frame) { frame=0; }
+        else { frame=previous; }
+    }
+}
+static void load_symbols(const char *program)
+{
+    struct uos_entry entry;
+    if (uos_stat(program,&entry) || entry.bytes<64 || entry.bytes>8*1024*1024) { return; }
+    unsigned char *data=malloc((size_t)entry.bytes);
+    size_t bytes;
+    if (data && dev_read(program,data,(size_t)entry.bytes,&bytes) && bytes>=64 &&
+        !memcmp(data,"\177ELF\2\1\1",7) && le(data+16,2)==2) {
+        symbols=(struct blob){data,bytes};
+    } else { free(data); }
+}
+
 int app_main(void)
 {
     char program[DEV_PATH],path[DEV_PATH],line[128];
@@ -135,11 +168,12 @@ int app_main(void)
     if (!dev_args_add(&args,program)) { free(source);return 1; }
     int64_t child=uos_spawn_ex(&args,60,NULL,UOS_SPAWN_DEBUG|UOS_SPAWN_INHERIT_STREAMS);
     if (child<0) { printf("udbg: cannot start traced child (%lld)\n",(long long)child);free(source);return 1; }
+    load_symbols(program);
     pid=(uint64_t)child;
     struct uos_debug_regs state;
     if (regs(&state)) { report(&state); }
     unsigned result=0;
-    uos_puts("regs | dis [ADDRESS] | peek ADDRESS | break ADDRESS | line N | delete ADDRESS | step | next | cont | skip | quit\n");
+    uos_puts("regs | bt | watch ADDRESS | unwatch | dis [ADDRESS] | peek ADDRESS | break ADDRESS | line N | delete ADDRESS | step | next | cont | skip | quit\n");
     for (;;) {
         uos_puts("udbg> ");
         int64_t length=uos_readline(line,sizeof(line));
@@ -156,6 +190,11 @@ int app_main(void)
         if (!strcmp(line,"regs")) {
             report(&state);
             for (unsigned i=0;i<31;++i) { printf("x%u=0x%llx%s",i,(unsigned long long)state.x[i],i%4==3 || i==30 ? "\n" : " "); }
+        } else if (!strcmp(line,"bt")) { frames(&state); }
+        else if ((!strcmp(line,"watch") && arg) || (!strcmp(line,"unwatch") && !arg)) {
+            bool set=!strcmp(line,"watch");
+            if ((set && !value) || call(UOS_PTRACE_WATCH,value,0)) { uos_puts("udbg: watchpoint rejected\n"); }
+            else { uos_puts(set ? "watchpoint armed\n" : "watchpoint cleared\n"); }
         } else if (!strcmp(line,"dis")) { instructions(arg ? value : state.pc); }
         else if (!strcmp(line,"peek") && arg) {
             int64_t word=call(UOS_PTRACE_PEEKTEXT,value,0);
@@ -186,6 +225,7 @@ int app_main(void)
         } else { uos_puts("udbg: unknown command\n"); }
     }
     if (pid) { (void)uos_child_cancel(pid);(void)uos_wait(pid); }
+    free((void *)symbols.data);
     free(source);
     return (int)result;
 }

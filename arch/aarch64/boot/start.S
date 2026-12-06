@@ -37,9 +37,9 @@ _start:
     add x1, x1, :lo12:boot_stack_guard
     msr tpidrro_el0, x1
     isb
+#endif
     ldr x0, =0x40000000
     bl hardening_bootstrap
-#endif
     ldr x0, =0x40000000
     mov x1,x21
     bl kernel_main

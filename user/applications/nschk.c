@@ -70,6 +70,15 @@ static int inside(uint64_t outside_pid,uint64_t outside_fd)
 int app_main(void)
 {
     if (uos_argc()==2) {
+        char mode[12];
+        if (uos_arg(1,mode,sizeof(mode))>0 && !memcmp(mode,"limited",8)) {
+            struct uos_cgroup_info group;
+            if (uos_getpid()==1 && cwd_is("/") && !uos_cgroup_info(&group) && group.depth &&
+                uos_key_find("container-test")==UOS_EACCES) {
+                uos_puts("PASS: container quotas and inherited syscall filter.\n");return 0;
+            }
+            return 22;
+        }
         return uos_getpid()==1 && cwd_is("/") && text_file("/proc/1/status","\nPid:\t1\nPPid:\t0\n") ? 0 : 20;
     }
     if (uos_mkdir("/tmp/ns-check") || uos_mkdir("/tmp/ns-check/sub") ||
