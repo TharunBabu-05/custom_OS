@@ -476,12 +476,26 @@ static bool on_fat(const char *path)
     return fat_path(path,&volume)!=NULL;
 }
 static const char union_root[]="/overlay",upper_root[]="/.ouros-overlay";
-static bool union_ready;
-bool vfs_overlay_mounted(void) { return union_ready; }
+enum { OVERLAY_LIMIT=4,OVERLAY_NAME_MAX=12 };
+struct overlay_mount { char path[sizeof("/ovl-")+OVERLAY_NAME_MAX],upper[sizeof(upper_root)+OVERLAY_NAME_MAX+1]; };
+static struct overlay_mount overlays[OVERLAY_LIMIT];
+static unsigned overlay_count;
 static char whiteouts[RAMFS_NODES][RAMFS_PATH_MAX];
 
+static const struct overlay_mount *overlay_for(const char *path)
+{
+    for (unsigned i=0;i<overlay_count;++i) {
+        if (path_suffix(overlays[i].path,path)) { return &overlays[i]; }
+    }
+    return NULL;
+}
+bool vfs_overlay_mounted(void) { return overlay_for(union_root)!=NULL; }
+
 static const char *union_path(const char *path)
-{ return union_ready && path ? path_suffix(union_root,path) : NULL; }
+{
+    const struct overlay_mount *mount=path ? overlay_for(path) : NULL;
+    return mount ? path_suffix(mount->path,path) : NULL;
+}
 
 static bool joined(char out[RAMFS_PATH_MAX],const char *prefix,const char *suffix)
 {
@@ -492,16 +506,47 @@ static bool joined(char out[RAMFS_PATH_MAX],const char *prefix,const char *suffi
     out[at]=0;return true;
 }
 
-enum fs_result vfs_overlay_mount(void)
+static bool union_upper(char out[RAMFS_PATH_MAX],const char *path)
+{
+    const struct overlay_mount *mount=path ? overlay_for(path) : NULL;
+    return mount && joined(out,mount->upper,path_suffix(mount->path,path));
+}
+
+enum fs_result vfs_overlay_mount_named(const char *name)
 {
     if (!boot.ready) { return FS_NOT_READY; }
-    if (union_ready || boot.writable) { return FS_BUSY; }
-    enum fs_result r=ramfs_mkdir(0,upper_root);
-    if (r!=FS_OK) { return r; }
-    r=ramfs_mkdir(0,union_root);
-    if (r!=FS_OK) { (void)ramfs_remove(0,upper_root,true);return r; }
-    union_ready=true;return FS_OK;
+    if (boot.writable || overlay_count==OVERLAY_LIMIT) { return FS_BUSY; }
+    size_t bytes=0;
+    if (name) {
+        for (;name[bytes];++bytes) {
+            char c=name[bytes];
+            if (bytes==OVERLAY_NAME_MAX || !((c>='a' && c<='z') || (c>='0' && c<='9') || c=='-')) { return FS_BAD_ARGUMENT; }
+        }
+        if (!bytes || same(name,"default")) { return FS_BAD_ARGUMENT; }
+    }
+    char path[RAMFS_PATH_MAX],upper[RAMFS_PATH_MAX];
+    (void)joined(path,name ? "/ovl-" : union_root,name ? name : "");
+    if (overlay_for(path)) { return FS_BUSY; }
+    (void)joined(upper,"/.ouros-overlay/",name ? name : "default");
+    if (!overlay_count) {
+        enum fs_result root=ramfs_mkdir(0,upper_root);
+        if (root!=FS_OK) { return root; }
+    }
+    enum fs_result r=ramfs_mkdir(0,upper);
+    if (r==FS_OK) {
+        r=ramfs_mkdir(0,path);
+        if (r!=FS_OK) { (void)ramfs_remove(0,upper,true); }
+    }
+    if (r!=FS_OK) {
+        if (!overlay_count) { (void)ramfs_remove(0,upper_root,true); }
+        return r;
+    }
+    struct overlay_mount *mount=&overlays[overlay_count++];
+    memcpy(mount->path,path,name ? sizeof("/ovl-")+bytes : sizeof(union_root));
+    memcpy(mount->upper,upper,sizeof("/.ouros-overlay/")+(name ? bytes : sizeof("default")-1));
+    return FS_OK;
 }
+enum fs_result vfs_overlay_mount(void) { return vfs_overlay_mount_named(NULL); }
 
 static unsigned whiteout_slot(const char *path,bool allocate)
 {
@@ -524,7 +569,7 @@ static enum fs_result union_lower(const char *path,struct fat32_entry *entry)
 static enum fs_result union_metadata(const char *path,struct fs_metadata *info)
 {
     char upper[RAMFS_PATH_MAX];
-    if (!joined(upper,upper_root,union_path(path))) { return FS_PATH_TOO_LONG; }
+    if (!union_upper(upper,path)) { return FS_PATH_TOO_LONG; }
     enum fs_result r=ramfs_metadata(upper,info);
     if (r!=FS_NOT_FOUND) { return r; }
     struct fat32_entry lower;
@@ -537,7 +582,9 @@ static enum fs_result union_metadata(const char *path,struct fs_metadata *info)
 
 static enum fs_result union_parents(char upper[RAMFS_PATH_MAX])
 {
-    for (char *p=upper+sizeof(upper_root);*p;++p) {
+    char *p=upper+sizeof(upper_root);
+    while (*p && *p!='/') { ++p; }
+    for (;*p;++p) {
         if (*p!='/') { continue; }
         *p=0;
         struct fs_metadata info;
@@ -552,7 +599,7 @@ static enum fs_result union_parents(char upper[RAMFS_PATH_MAX])
 
 static enum fs_result union_copy_up(const char *path,char upper[RAMFS_PATH_MAX])
 {
-    if (!joined(upper,upper_root,union_path(path))) { return FS_PATH_TOO_LONG; }
+    if (!union_upper(upper,path)) { return FS_PATH_TOO_LONG; }
     struct fs_metadata info;
     enum fs_result r=ramfs_metadata(upper,&info);
     if (r!=FS_NOT_FOUND) { return r==FS_OK && (info.mode&FS_MODE_TYPE)==FS_MODE_DIR ? FS_IS_DIR : r; }
@@ -863,7 +910,7 @@ static bool union_list_lower(const struct fat32_entry *entry,void *context)
     size_t n=0;while (n<=RAMFS_NAME_MAX && entry->name[n]) { ++n; }
     const char *name=n<=RAMFS_NAME_MAX ? entry->name : entry->alias;
     if (!joined(parent,listing->path,"/") || !joined(child,parent,name) ||
-        !joined(upper,upper_root,union_path(child))) { return true; }
+        !union_upper(upper,child)) { return true; }
     struct fs_metadata info;
     if (whiteout_slot(child,false)==RAMFS_NODES && ramfs_metadata(upper,&info)==FS_NOT_FOUND) {
         listing->list.emit(name,entry->directory,entry->size,listing->list.context);
@@ -878,7 +925,7 @@ static enum fs_result union_list(const char *path,ramfs_emit emit,void *context)
     if (r!=FS_OK) { return r; }
     const char *suffix=union_path(path);
     char upper[RAMFS_PATH_MAX];
-    if (!joined(upper,upper_root,suffix)) { return FS_PATH_TOO_LONG; }
+    if (!union_upper(upper,path)) { return FS_PATH_TOO_LONG; }
     if ((info.mode&FS_MODE_TYPE)!=FS_MODE_DIR) {
         const char *leaf=path;
         while (*path) { if (*path++=='/') { leaf=path; } }
@@ -934,7 +981,7 @@ enum fs_result vfs_read(const char *absolute,uint32_t offset,void *buffer,size_t
     if (path_suffix(upper_root,absolute)) { return FS_ACCESS; }
     char upper[RAMFS_PATH_MAX];
     if (union_path(absolute)) {
-        if (!joined(upper,upper_root,union_path(absolute))) { return FS_PATH_TOO_LONG; }
+        if (!union_upper(upper,absolute)) { return FS_PATH_TOO_LONG; }
         struct fs_metadata info;
         enum fs_result r=ramfs_metadata(upper,&info);
         if (r==FS_NOT_FOUND) {
@@ -1073,7 +1120,7 @@ static enum fs_result replace_open(const char *absolute,const void *bytes,size_t
         if (r==FS_OK && (info.mode&FS_MODE_TYPE)==FS_MODE_DIR) { return FS_IS_DIR; }
         if (r!=FS_OK && r!=FS_NOT_FOUND) { return r; }
         char upper[RAMFS_PATH_MAX];
-        if (!joined(upper,upper_root,suffix)) { return FS_PATH_TOO_LONG; }
+        if (!union_upper(upper,absolute)) { return FS_PATH_TOO_LONG; }
         r=union_parents(upper);
         return r==FS_OK ? ramfs_write(0,upper,bytes,length) : r;
     }
@@ -1230,7 +1277,7 @@ static enum fs_result mkdir_path(const char *path)
         r=union_metadata(path,&info);
         if (r!=FS_NOT_FOUND) { return r==FS_OK ? FS_EXISTS : r; }
         char upper[RAMFS_PATH_MAX];
-        if (!joined(upper,upper_root,union_path(path))) { return FS_PATH_TOO_LONG; }
+        if (!union_upper(upper,path)) { return FS_PATH_TOO_LONG; }
         r=union_parents(upper);
         return r==FS_OK ? ramfs_mkdir(0,upper) : r;
     }
@@ -1264,7 +1311,7 @@ static enum fs_result union_remove(const char *path,bool directory)
     unsigned slot=hide ? whiteout_slot(path,true) : RAMFS_NODES;
     if (hide && slot==RAMFS_NODES) { return FS_NO_NODES; }
     char upper[RAMFS_PATH_MAX];
-    if (!joined(upper,upper_root,suffix)) { return FS_PATH_TOO_LONG; }
+    if (!union_upper(upper,path)) { return FS_PATH_TOO_LONG; }
     enum fs_result r=ramfs_remove(0,upper,directory);
     if (r!=FS_OK && r!=FS_NOT_FOUND) { return r; }
     if (hide) { (void)joined(whiteouts[slot],path,""); }
@@ -1311,7 +1358,7 @@ static enum fs_result union_move(const char *from,const char *to,bool replace)
     unsigned slot=hide ? whiteout_slot(from,true) : RAMFS_NODES;
     if (hide && slot==RAMFS_NODES) { return FS_NO_NODES; }
     char upper_from[RAMFS_PATH_MAX],upper_to[RAMFS_PATH_MAX];
-    if (!joined(upper_to,upper_root,union_path(to))) { return FS_PATH_TOO_LONG; }
+    if (!union_upper(upper_to,to)) { return FS_PATH_TOO_LONG; }
     r=union_parents(upper_to);if (r!=FS_OK) { return r; }
     r=union_copy_up(from,upper_from);if (r!=FS_OK) { return r; }
     r=replace ? ramfs_publish_file(0,upper_from,upper_to) : ramfs_rename_file(0,upper_from,upper_to);
@@ -1332,7 +1379,7 @@ static enum fs_result move_file(const char *from,const char *to,bool replace)
     bool identical=!from[i] && !to[i];
     if (!identical && (kfile_path_busy(from,false) || kfile_path_busy(to,false))) { return FS_BUSY; }
     if (union_path(from) || union_path(to)) {
-        if (!union_path(from) || !union_path(to)) { return FS_CROSS_DEVICE; }
+        if (overlay_for(from)!=overlay_for(to)) { return FS_CROSS_DEVICE; }
         return identical ? FS_OK : union_move(from,to,replace);
     }
     if (a && extents.generation) {

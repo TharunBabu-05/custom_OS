@@ -29,6 +29,7 @@ bool vfs_watch_ready(const struct fs_watch *);
 bool vfs_watch_read(struct fs_watch *,struct uos_fs_event *);
 enum fs_result vfs_overlay_mount(void);
 bool vfs_overlay_mounted(void);
+enum fs_result vfs_overlay_mount_named(const char *name);
 void vfs_register_virtual(const struct vfs_virtual_ops *);
 enum fs_result vfs_mount_host_share(const struct vfs_virtual_ops *);
 enum fs_result vfs_mount_aux(unsigned type,const struct vfs_virtual_ops *);

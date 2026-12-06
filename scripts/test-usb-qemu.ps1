@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param([switch]$Handoff,[switch]$Enumerate,[switch]$Keyboard,[switch]$Storage,[switch]$WifiFiles,[switch]$Hotplug,[switch]$BootWithKeyboard,[switch]$ConsoleKeyboard,
-      [switch]$WorkerIrq,[switch]$WorkerMsix,[switch]$WorkerDrain,[switch]$WorkerStorage,[switch]$Uncached,
+      [switch]$WorkerIrq,[switch]$WorkerMsix,[switch]$WorkerDrain,[switch]$WorkerStorage,[switch]$Uncached,[switch]$SuperSpeed,
       [string]$StorageImage='build/rpi5-header/OurOS-Pi5-header-experimental-sd.img')
 . "$PSScriptRoot/windows-tools.ps1"
 $out=Join-Path $ProjectRoot $(if ($Handoff) { 'build/handoff-test' } else { 'build/qemu_virt' })
@@ -12,6 +12,9 @@ $virt=if ($Handoff) { 'on' } else { 'off' }
 $storageOptions=''
 if (@($Enumerate,$Keyboard,$Storage,$WorkerIrq,$WorkerMsix,$WorkerDrain).Where({ $_ }).Count -gt 1) { throw 'Choose one USB mode' }
 $workerTest=$WorkerIrq -or $WorkerMsix -or $WorkerDrain
+if ($SuperSpeed -and (!$Storage -or $Hotplug -or $BootWithKeyboard -or $ConsoleKeyboard -or $WifiFiles -or $WorkerStorage)) {
+    throw '-SuperSpeed requires -Storage alone'
+}
 if ($WorkerStorage -and (!$Storage -or $Hotplug -or $BootWithKeyboard -or $ConsoleKeyboard -or $WifiFiles)) { throw '-WorkerStorage requires -Storage alone' }
 if ($WifiFiles -and !$Storage) { throw '-WifiFiles requires -Storage' }
 if ($Hotplug -and (!$Storage -or $WifiFiles)) { throw '-Hotplug requires -Storage alone' }
@@ -28,6 +31,7 @@ if ($BootWithKeyboard) {
     $storageOptions+=' -device usb-kbd,bus=xhci.0,port=1'
 }
 $xhciDevice=if ($Enumerate -or $Keyboard -or $Storage) { 'qemu-xhci,id=xhci,p3=0' } else { 'qemu-xhci,id=xhci' }
+if ($SuperSpeed) { $xhciDevice='qemu-xhci,id=xhci,p2=0,p3=1' }
 $cpus=if ($workerTest -or $WorkerStorage) { 4 } else { 1 }
 if ($workerTest -or $WorkerStorage) { $xhciDevice+=',addr=0x3' }
 if ($WorkerMsix -or $WorkerDrain -or $WorkerStorage) { $xhciDevice+=',msix=on' }
@@ -161,6 +165,7 @@ try {
     if ($Enumerate) { $name=$name.Replace('ring','enum') }
     if ($Keyboard) { $name=$name.Replace('ring','keyboard') }
     if ($Storage) { $name=$name.Replace('ring','storage') }
+    if ($SuperSpeed) { $name+='-superspeed' }
     if ($Hotplug) { $name=$name.Replace('storage','hotplug') }
     if ($BootWithKeyboard) { $name=$name.Replace('storage','storage-keyboard') }
     if ($ConsoleKeyboard) { $name=$name.Replace('storage','keyboard-console') }
@@ -248,6 +253,9 @@ try {
         return
     }
     if ($Storage) {
+        if ($SuperSpeed -and ($text -notmatch 'speed_id=4' -or $text -notmatch 'in_packet=1024 out_packet=1024')) {
+            throw "$name did not use 1024-byte SuperSpeed endpoints"
+        }
         $bytes=New-Object byte[] (512*512)
         $stream=[IO.File]::OpenRead($storagePath)
         try { if ($stream.Read($bytes,0,$bytes.Length) -ne $bytes.Length) { throw 'Test image too short' } } finally { $stream.Dispose() }

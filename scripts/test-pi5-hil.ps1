@@ -6,6 +6,7 @@ param(
     [string]$Capture,
     [string]$BootDirectory,
     [string]$Package,
+    [ValidateSet('A','B')][string]$ExpectedSlot,
     [switch]$ApplyBootUpdate,
     [switch]$UpdateMatrix
 )
@@ -65,6 +66,16 @@ try {
     $ready=Receive-Prompt 150 'OurOS: AArch64 kernel booted'
     if ($ready -match '(?m)^user:[^\r\n$]*\$ \z') { $null=Invoke-Pi 'exit' 'App resources restored' }
     $null=Invoke-Pi 'info' 'rpi5(?:-header)?'
+    if ($ExpectedSlot) {
+        $partition=if ($ExpectedSlot -eq 'A') { 1 } else { 4 }
+        $null=Invoke-Pi 'bootslot' "Firmware boot partition=$partition(?:\s|$)"
+    }
+    if ($ready -match 'OurOS recovery monitor') {
+        $null=Invoke-Pi 'storageinit' '/boot: FAT32' 40
+        $null=Invoke-Pi 'datainit' '/data: OurOS'
+        $null=Invoke-Pi 'irqinit' 'GICv2 initialization: ok'
+        $null=Invoke-Pi 'timerstart' 'Periodic physical timer started'
+    }
     $null=Invoke-Pi 'fileinfo' 'Open files: 0/'
     $null=Invoke-Pi 'datacheck' 'matches_mounted=yes'
     $null=Invoke-Pi 'storagetest' 'PASS: read-only storage' 40

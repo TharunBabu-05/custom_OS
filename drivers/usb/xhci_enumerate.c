@@ -534,9 +534,9 @@ static enum block_result flush_disk(void *context)
     (void)context;enum block_result r=usb_bot_flush(&disk.bot);
     if (r!=BLOCK_OK && disk.online) { stop_storage(); }return r;
 }
-static void endpoint_context(unsigned char *p,unsigned type,unsigned packet,uint64_t ring)
+static void endpoint_context(unsigned char *p,unsigned type,unsigned packet,unsigned burst,uint64_t ring)
 {
-    put32(p+4,(3u<<1)|(type<<3)|(packet<<16));
+    put32(p+4,(3u<<1)|(type<<3)|(burst<<8)|(packet<<16));
     put32(p+8,(uint32_t)ring|1); put32(p+12,(uint32_t)(ring>>32)); put32(p+16,512);
 }
 static enum xhci_test_result start_storage(struct session *source,struct usb_device_info *info,struct block_device *device)
@@ -544,6 +544,7 @@ static enum xhci_test_result start_storage(struct session *source,struct usb_dev
     if (!info->mass_storage || info->speed==2) { return XHCI_TEST_UNSUPPORTED; }
     unsigned in_packet=info->bulk_in_packet,out_packet=info->bulk_out_packet;
     if ((info->speed==3 && (in_packet!=512 || out_packet!=512)) ||
+        (info->speed==4 && (in_packet!=1024 || out_packet!=1024)) ||
         (info->speed==1 && ((in_packet!=8 && in_packet!=16 && in_packet!=32 && in_packet!=64) ||
                            (out_packet!=8 && out_packet!=16 && out_packet!=32 && out_packet!=64)))) { return XHCI_TEST_UNSUPPORTED; }
     disk.io=*source->io; disk.snapshot=*source->snapshot; disk.events=*source->event;
@@ -561,8 +562,8 @@ static enum xhci_test_result start_storage(struct session *source,struct usb_dev
     unsigned highest=disk.in.endpoint>disk.out.endpoint ? disk.in.endpoint : disk.out.endpoint;
     uint32_t slot=(uint32_t)t->m->input[cs]|(uint32_t)t->m->input[cs+1]<<8|(uint32_t)t->m->input[cs+2]<<16|(uint32_t)t->m->input[cs+3]<<24;
     put32(t->m->input+cs,(slot&~(31u<<27))|(highest<<27));
-    endpoint_context(t->m->input+(disk.in.endpoint+1)*cs,6,info->bulk_in_packet,disk.in.dma);
-    endpoint_context(t->m->input+(disk.out.endpoint+1)*cs,2,info->bulk_out_packet,disk.out.dma);
+    endpoint_context(t->m->input+(disk.in.endpoint+1)*cs,6,info->bulk_in_packet,info->bulk_in_burst,disk.in.dma);
+    endpoint_context(t->m->input+(disk.out.endpoint+1)*cs,2,info->bulk_out_packet,info->bulk_out_burst,disk.out.dma);
     disk.in.ring[255]=(struct xhci_trb){(uint32_t)disk.in.dma,(uint32_t)(disk.in.dma>>32),0,(6u<<10)|3};
     disk.out.ring[255]=(struct xhci_trb){(uint32_t)disk.out.dma,(uint32_t)(disk.out.dma>>32),0,(6u<<10)|3};
     t->s->phase=XHCI_STORAGE_CONFIG;
@@ -585,9 +586,9 @@ bool xhci_storage_check(void)
     for (unsigned i=0;i<300;++i) {
         if ((t->io->ticks(t->io->observer.context)-started)/t->io->hz>=30) { goto fail; }
         if (command(t,23,0,0,NULL)!=XHCI_TEST_OK || control(t,1,18)!=XHCI_TEST_OK) { goto fail; }
-        struct usb_device_info observed={0};
+        struct usb_device_info observed={.speed=disk.info.speed};
         if (!usb_parse_device(t->m->data,18,&observed) || observed.vendor!=disk.info.vendor || observed.product!=disk.info.product ||
-            observed.usb_version!=disk.info.usb_version || t->m->data[7]!=disk.info.max_packet) { goto fail; }
+            observed.usb_version!=disk.info.usb_version || observed.max_packet!=disk.info.max_packet) { goto fail; }
     }
     if (read_disk(NULL,0,after)!=BLOCK_OK) { goto fail; }
     for (unsigned i=0;i<512;++i) { if (before[i]!=after[i]) { goto fail; } }
@@ -630,20 +631,24 @@ static enum xhci_test_result enumerate_device(struct session *t,unsigned port,un
     info->port=(uint8_t)port;info->hub_port=(uint8_t)child;
     if (!child) {
     unsigned port_reg=t->op+0x400+(port-1)*16; uint32_t status;
-    if (!rd(t,port_reg,&status) || !wr(t,port_reg,(status&((1u<<9)|(7u<<25)))|(1u<<4))) { return XHCI_TEST_IO; }
-    uint64_t start=io->ticks(io->observer.context); bool reset=false;
-    for (unsigned spin=0;spin<20000000;++spin) {
+    if (!rd(t,port_reg,&status)) { return XHCI_TEST_IO; }
+    bool super=snapshot->port[port-1].protocol_major==3;
+    uint32_t reset_bit=super ? 1u<<31 : 1u<<4;
+    bool reset=super && (status&3)==3 && !(status&(15u<<5));
+    if (!reset && !wr(t,port_reg,(status&((1u<<9)|(7u<<25)))|reset_bit)) { return XHCI_TEST_IO; }
+    uint64_t start=io->ticks(io->observer.context);
+    for (unsigned spin=0;!reset && spin<20000000;++spin) {
         if (!rd(t,port_reg,&status)) { return XHCI_TEST_IO; }
         if (!(status&1)) { return XHCI_TEST_IO; }
-        if (!(status&(1u<<4)) && (status&2)) { reset=true; break; }
+        if (!(status&reset_bit) && (status&2) && (!super || !(status&(15u<<5)))) { reset=true; break; }
         if (io->ticks(io->observer.context)-start>=io->hz*2) { break; }
     }
     if (!reset) { return XHCI_TEST_TIMEOUT; }
     if (!wr(t,port_reg,(status&((1u<<9)|(7u<<25)))|(status&0xfe0000))) { return XHCI_TEST_IO; }
     speed=(status>>10)&15;
     }
-    if (speed<1 || speed>3) { return XHCI_TEST_UNSUPPORTED; } info->speed=(uint8_t)speed;
-    unsigned packet=speed==3 ? 64 : 8,cs=snapshot->context64 ? 64 : 32;
+    if (speed<1 || speed>4 || (child && speed==4)) { return XHCI_TEST_UNSUPPORTED; } info->speed=(uint8_t)speed;
+    unsigned packet=speed==4 ? 512 : speed==3 ? 64 : 8,cs=snapshot->context64 ? 64 : 32;
     s->phase=XHCI_SLOT; uint32_t result;
     enum xhci_test_result r=command(t,9,0,0,&result); if (r!=XHCI_TEST_OK) { return r; }
     unsigned slot=result>>24;
@@ -661,8 +666,10 @@ static enum xhci_test_result enumerate_device(struct session *t,unsigned port,un
     r=command(t,11,t->input,(uint32_t)t->slot<<24,NULL); if (r!=XHCI_TEST_OK) { return r; }
     s->phase=XHCI_DESCRIPTOR;
     r=control(t,1,8); if (r!=XHCI_TEST_OK) { return r; }
-    unsigned mps=m->data[7];
-    if (m->data[0]!=18 || m->data[1]!=1 || (mps!=8 && mps!=16 && mps!=32 && mps!=64) ||
+    unsigned encoded=m->data[7];
+    unsigned mps=speed==4 && encoded==9 ? 512 : encoded;
+    if (m->data[0]!=18 || m->data[1]!=1 ||
+        (speed==4 ? encoded!=9 : (mps!=8 && mps!=16 && mps!=32 && mps!=64)) ||
         (speed==3 && mps!=64) || (speed==2 && mps!=8)) { return XHCI_TEST_UNSUPPORTED; }
     if (mps!=packet) {
         clear_input(t); put32(m->input+4,2);
@@ -672,7 +679,7 @@ static enum xhci_test_result enumerate_device(struct session *t,unsigned port,un
     }
     info->max_packet=(uint16_t)mps;
     r=control(t,1,18); if (r!=XHCI_TEST_OK) { return r; }
-    if (m->data[7]!=mps || !usb_parse_device(m->data,18,info)) { return XHCI_TEST_UNSUPPORTED; }
+    if (m->data[7]!=encoded || !usb_parse_device(m->data,18,info)) { return XHCI_TEST_UNSUPPORTED; }
     s->phase=XHCI_CONFIG; r=control(t,2,9); if (r!=XHCI_TEST_OK) { return r; }
     if (m->data[0]!=9 || m->data[1]!=2) { return XHCI_TEST_UNSUPPORTED; }
     unsigned length=m->data[2]|(unsigned)m->data[3]<<8;
@@ -767,7 +774,7 @@ static enum xhci_test_result hub_configure(struct session *t,const struct usb_de
     put32(t->m->input+cs+4,((unsigned)hub.descriptor.ports<<24)|((unsigned)info->port<<16));
     if (info->speed==3) { put32(t->m->input+cs+8,(unsigned)hub.descriptor.tt_think<<16); }
     unsigned char *context=t->m->input+(ep+1)*cs;
-    endpoint_context(context,7,endpoint.packet,ring);
+    endpoint_context(context,7,endpoint.packet,0,ring);
     put32(context,interval<<16);
     put32(context+16,endpoint.packet|((unsigned)endpoint.packet<<16));
     result=command(t,12,t->input,(uint32_t)t->slot<<24,NULL);
@@ -819,7 +826,7 @@ enum xhci_test_result xhci_enumerate(const struct xhci_test_io *io,struct xhci_t
         *info=(struct usb_device_info){0};
         enum xhci_test_result r=enumerate_port(&t,i+1,0,info,&length);
         if (r!=XHCI_TEST_OK && r!=XHCI_TEST_UNSUPPORTED) { return r; }
-        if (storage && r==XHCI_TEST_OK && info->device_class==9) {
+        if (storage && r==XHCI_TEST_OK && info->device_class==9 && info->speed<=3) {
             if (!release_slot(&t) || !enumeration_buffers(&t,m->hub_control,XHCI_KEY_TRBS,m->hub_output)) {
                 return XHCI_TEST_EVENT;
             }
@@ -914,7 +921,7 @@ static enum xhci_test_result hid_configure(struct session *t,const struct usb_de
     for (unsigned i=0;i<cs;++i) { slot[i]=t->output_context[i]; }
     slot[3]=(slot[3]&7)|(unsigned char)(ep<<3);
     unsigned char *context=t->m->input+(ep+1)*cs;
-    endpoint_context(context,7,key->packet,hid->ring_dma);
+    endpoint_context(context,7,key->packet,0,hid->ring_dma);
     put32(context,interval<<16);
     put32(context+16,hid->transfer_bytes|((unsigned)key->packet<<16));
     enum xhci_test_result r=command(t,12,t->input,(uint32_t)t->slot<<24,NULL);

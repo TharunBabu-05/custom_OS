@@ -196,3 +196,20 @@ the profile's previous boot evidence separately from verification of the
 current build. The header UART profile has physical boot evidence, and the
 dedicated UART10 profile awaits its first recorded boot. An HDMI monitor is
 optional for this UART check. [Pi hardware results](../proofs/README.md)
+
+## Signed slot B staging
+
+The host script `image-rpi5-ab.py stage` builds a separate disk image
+from a standard OurOS A/B image and a release candidate. It verifies a
+detached signature using the specified release public key, checks the
+candidate SHA-256, and byte-compares slot B after staging. It also checks
+that bytes outside B match the input. The A/B selector keeps A as the
+default. The transport accepts local files or a direct HTTPS image URL
+with sibling `.json` and `.sig` files. The JSON fields are `format`
+(`ouros-pi5-stage-b`), `bytes` (134217728), and `sha256` (lowercase hex).
+Sign the exact JSON bytes with `openssl dgst -sha256 -sign`.
+
+The Pi monitor's `bootslot` displays the firmware partition and tryboot
+state when the firmware supplies them. `test-pi5-hil.ps1 -ExpectedSlot A`
+and `-ExpectedSlot B` check the reported partition in the UART capture.
+Live device updates and watchdog fallback acceptance remain open.

@@ -68,11 +68,19 @@ def encrypted_and_namespace(kernel, image, temp):
         unlock(guest, b"incorrect-pass", "OurFS-Crypt unlock failed.")
         unlock(guest, PASSWORD, "OurFS-Crypt unlocked.")
         guest.check("overlaymount", "Writable boot overlay mounted at /overlay.")
+        guest.check("overlaymount alpha", "Writable boot overlay mounted at /ovl-alpha.")
+        guest.check("overlaymount beta", "Writable boot overlay mounted at /ovl-beta.")
         shell(guest)
         run_app(guest, "overlay", "PASS: overlay copy-up")
         run_app(guest, "watch", "PASS: VFS watch events")
         run_app(guest, "lock", "PASS: inherited descriptors")
         guest.check("run /boot/POSIXCHK.ELF", "PASS: POSIX flock and fcntl advisory locking.")
+        guest.wait("child exit=0")
+        guest.check("echo alpha-root > /ovl-alpha/tenant.txt", "child exit=0")
+        guest.check("echo beta-root > /ovl-beta/tenant.txt", "child exit=0")
+        guest.check("contain /ovl-alpha /CAT.ELF /tenant.txt", "alpha-root")
+        guest.wait("child exit=0")
+        guest.check("contain /ovl-beta /CAT.ELF /tenant.txt", "beta-root")
         guest.wait("child exit=0")
         guest.check("exit", "App resources restored")
         guest.send("write /data/crypt-check ciphertext-marker")
@@ -86,7 +94,7 @@ def encrypted_and_namespace(kernel, image, temp):
         guest.check("cat /data/crypt-check", "ciphertext-marker")
         guest.check("datacheck", "matches_mounted=yes")
         guest.check("storagetest", "PASS: read-only storage")
-    print("PASS: wrong-password rejection, encrypted boot-volume separation, write and cold remount")
+    print("PASS: encrypted remount, and separate writable overlays used as container roots.")
 
 
 def reflink(kernel, image, temp, encrypted):

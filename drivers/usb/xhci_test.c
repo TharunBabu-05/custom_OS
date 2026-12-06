@@ -104,7 +104,7 @@ static enum xhci_test_result wait_storage_port(const struct xhci_test_io *io,str
     for (unsigned poll=0;poll<20000000;++poll) {
         for (unsigned i=0;i<snapshot->ports;++i) {
             struct usb_port_snapshot *port=&snapshot->port[i];
-            if (port->protocol_major!=2) { continue; }
+            if (port->protocol_major!=2 && port->protocol_major!=3) { continue; }
             if (!rd(io,snapshot->cap_length+0x400+i*16,&port->status)) { return XHCI_TEST_IO; }
             if (xhci_storage_candidate(port)) { return XHCI_TEST_OK; }
         }
@@ -295,8 +295,8 @@ const char *xhci_test_error(enum xhci_test_result r)
     case XHCI_TEST_USED: return "test already attempted; reboot before another attempt";
     case XHCI_TEST_UNSUPPORTED: return "unsupported USB device, speed, descriptor or topology";
     case XHCI_TEST_STALL: return "USB endpoint stalled";
-    case XHCI_TEST_NO_BOT: return "no supported USB2 BOT storage";
-    case XHCI_TEST_NO_PORT: return "no connected full/high-speed USB2 root port";
+    case XHCI_TEST_NO_BOT: return "no supported USB BOT storage";
+    case XHCI_TEST_NO_PORT: return "no connected full/high-speed USB2 or SuperSpeed USB3 root port";
     case XHCI_TEST_IRQ: return "xHCI worker interrupt missing or unacknowledged";
     default: return "BIOS ownership present; no takeover attempted";
     }

@@ -1,5 +1,10 @@
 # Resource control, virtualization, and host shares
 
+The monitor can create separate writable boot overlays with
+`overlaymount NAME`. Each `/ovl-NAME` has its own RAMFS upper and whiteouts.
+Use that path as the root argument to `contain`. Lower files come from
+the read-only boot partition.
+
 ## Resource groups
 
 `uos_cgroup_create` puts the caller in a new resource group. The group inherits

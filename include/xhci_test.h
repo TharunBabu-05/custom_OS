@@ -53,13 +53,16 @@ struct usb_device_info {
     uint16_t vendor,product,usb_version,max_packet;
     uint8_t device_class,configurations,configuration,port,hub_port,slot,speed,interface_number,bulk_in,bulk_out;
     uint16_t bulk_in_packet,bulk_out_packet;
+    uint8_t bulk_in_burst,bulk_out_burst;
     bool identified,mass_storage,configured;
 };
 struct xhci_accessory { unsigned port; bool keyboard; };
 static inline bool xhci_storage_candidate(const struct usb_port_snapshot *port)
 {
     /* A low-speed device cannot have bulk endpoints. Speed can be zero before reset. */
-    return port->protocol_major==2 && (port->status&1) && ((port->status>>10)&15)!=2;
+    unsigned speed=(port->status>>10)&15;
+    return (port->status&1) && ((port->protocol_major==2 && speed<=3 && speed!=2) ||
+        (port->protocol_major==3 && (speed==0 || speed==4)));
 }
 /* One shot. Caller reserves memory for the entire boot, including failures. */
 enum xhci_test_result xhci_ring_test(const struct xhci_test_io *io,struct xhci_test_memory *memory,struct xhci_test_state *state);

@@ -39,8 +39,12 @@ static bool finished(struct audio_source *source)
     return __atomic_load_n(&source->ring->consumed,__ATOMIC_ACQUIRE)==
            __atomic_load_n(&source->ring->produced,__ATOMIC_ACQUIRE);
 }
-static int serve(unsigned seconds)
+static int serve(unsigned seconds,bool realtime)
 {
+    const struct uos_deadline_schedule schedule={.runtime_us=1500,.deadline_us=2500,.period_us=2667};
+    if (realtime && uos_sched_control(UOS_SCHED_DEADLINE,0,(uintptr_t)&schedule)) {
+        uos_puts("audiod: EDF admission refused\n");return 1;
+    }
     int64_t out=uos_nfd_open("/dev/audio",UOS_WRITE);
     int64_t listener=uos_socket(UOS_AF_UNIX,UOS_SOCK_STREAM,0);
     if (out<0 || listener<0 || uos_bind((unsigned)listener,AUDIO_SOCKET) || uos_listen((unsigned)listener,AUDIO_STREAMS)) {
@@ -52,13 +56,13 @@ static int serve(unsigned seconds)
     struct audio_source sources[AUDIO_STREAMS]={0};
     for (unsigned i=0;i<AUDIO_STREAMS;++i) { clients[i]=(struct client){.fd=-1}; }
     unsigned accepted=0,peak=0;
-    unsigned blocks=0;
+    uint64_t blocks=0,late=0,backpressure=0;
     bool pending=false,ok=true;
     int64_t start=0;
-    unsigned generated=0;
+    uint64_t generated=0;
     int16_t mix[AUDIO_BLOCK_FRAMES*2];
     int64_t deadline=seconds ? uos_time_ms()+(int64_t)seconds*1000 : INT64_MAX;
-    uos_puts("audiod: ready\n");
+    uos_puts(realtime ? "audiod: ready EDF\n" : "audiod: ready\n");
     while (uos_time_ms()<deadline && ok) {
         unsigned live=0;
         for (unsigned i=0;i<AUDIO_STREAMS;++i) {
@@ -89,19 +93,25 @@ static int serve(unsigned seconds)
         else if (!start) { start=now+12000; }
         for (unsigned i=0;i<4 && (live || pending);++i) {
             if (!pending) {
-                if (now<start+(int64_t)generated*AUDIO_BLOCK_FRAMES*1000000/PCM_RATE) { break; }
+                int64_t due=start+(int64_t)(generated*AUDIO_BLOCK_FRAMES*1000000/PCM_RATE);
+                if (now<due) { break; }
+                if (now-due>(int64_t)AUDIO_BLOCK_FRAMES*1000000/PCM_RATE) { ++late; }
                 audio_mix_block(sources,mix,AUDIO_BLOCK_FRAMES);pending=true;++generated;
             }
             int64_t n=uos_nfd_write((unsigned)out,mix,sizeof(mix));
-            if (n==UOS_EAGAIN) { break; }
+            if (n==UOS_EAGAIN) { ++backpressure;break; }
             if (n!=sizeof(mix)) { ok=false;break; }
             pending=false;++blocks;
         }
-        if (uos_sleep_ms(2)<0) { ok=false; }
+        if (!live && !pending) {
+            struct uos_poll_fd watch={.fd=(int32_t)listener,.events=UOS_EVENT_READ};
+            if (uos_poll(&watch,1,2)<0) { ok=false; }
+        } else if (uos_sleep_us(realtime ? 500 : 2000)<0) { ok=false; }
     }
     for (unsigned i=0;i<AUDIO_STREAMS;++i) { drop(&clients[i],&sources[i]); }
     (void)uos_nfd_close((unsigned)out);(void)uos_nfd_close((unsigned)listener);
-    printf("audiod: clients=%u peak=%u blocks=%u\n",accepted,peak,blocks);
+    printf("audiod: clients=%u peak=%u blocks=%llu late=%llu backpressure=%llu\n",
+        accepted,peak,(unsigned long long)blocks,(unsigned long long)late,(unsigned long long)backpressure);
     return ok ? 0 : 1;
 }
 static int play(uint32_t hz,uint32_t milliseconds,struct audio_format format,const char *path)
@@ -154,8 +164,10 @@ int app_main(void)
     unsigned seconds=0,volume=70,hz,rate,duration;
     int64_t argc=uos_argc();
     if (argc>=2 && uos_arg(1,action,sizeof(action))>0) {
-        if (text_equal(action,"serve") && (argc==2 || (argc==3 && number(2,300,&seconds) && seconds))) {
-            return serve(seconds);
+        bool realtime=text_equal(action,"serve-rt");
+        if ((realtime || text_equal(action,"serve")) &&
+            (argc==2 || (argc==3 && number(2,300,&seconds) && seconds))) {
+            return serve(seconds,realtime);
         }
         if (text_equal(action,"play") && (argc==3 || (argc==4 && number(3,100,&volume))) &&
             uos_arg(2,path,sizeof(path))>0) { return play(0,0,(struct audio_format){0,0,volume},path); }
@@ -163,5 +175,5 @@ int app_main(void)
             number(2,20000,&hz) && hz && number(3,96000,&rate) && rate>=8000 && hz<rate/2 &&
             number(4,10000,&duration) && duration) { return play(hz,duration,(struct audio_format){rate,1,volume},NULL); }
     }
-    uos_puts("Usage: audiod serve [SECONDS] | play FILE [VOLUME] | tone HZ RATE MS [VOLUME]\n");return 2;
+    uos_puts("Usage: audiod serve|serve-rt [SECONDS] | play FILE [VOLUME] | tone HZ RATE MS [VOLUME]\n");return 2;
 }

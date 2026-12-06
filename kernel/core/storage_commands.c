@@ -226,6 +226,19 @@ static bool data_word(const char **line,char out[RAMFS_PATH_MAX])
 }
 bool storage_command(const char *line)
 {
+    if (same(line,"bootslot")) {
+        const unsigned char *cell;
+        uint32_t size;
+        const void *tree=(const void *)firmware_dtb;
+        if (!tree || !dt_property(tree,0x200000,"/chosen/bootloader","partition",&cell,&size) || size!=4) {
+            console_write("Firmware boot partition unavailable.\n");return true;
+        }
+        console_write("Firmware boot partition=");console_u64(dt_cell(cell));
+        if (dt_property(tree,0x200000,"/chosen/bootloader","tryboot",&cell,&size) && size==4) {
+            console_write(" tryboot=");console_u64(dt_cell(cell));
+        }
+        console_write("\n");return true;
+    }
     if (same(line,"exchange on") || same(line,"fatwrite on")) {
         enum fs_result r=vfs_exchange_enable_writes();
         console_write(r==FS_OK ? "/exchange: FAT32 file writes enabled for this boot.\n" : ramfs_error(r));
@@ -287,10 +300,12 @@ bool storage_command(const char *line)
         if (vfs_data_failed()) { vfs_data_info();platform_storage_info(); }return true;
     }
     if (same(line,"datainit")) { (void)storage_mount_data();return true; }
-    if (same(line,"overlaymount")) {
-        enum fs_result r=vfs_overlay_mount();
-        console_write(r==FS_OK ? "Writable boot overlay mounted at /overlay.\n" : ramfs_error(r));
-        if (r!=FS_OK) { console_write("\n"); }
+    if (same(line,"overlaymount") || begins(line,"overlaymount ")) {
+        const char *name=same(line,"overlaymount") ? NULL : line+13;
+        enum fs_result r=name ? vfs_overlay_mount_named(name) : vfs_overlay_mount();
+        if (r==FS_OK && name) {
+            console_write("Writable boot overlay mounted at /ovl-");console_write(name);console_write(".\n");
+        } else { console_write(r==FS_OK ? "Writable boot overlay mounted at /overlay." : ramfs_error(r));console_write("\n"); }
         return true;
     }
     bool deferred=same(line,"datawrite deferred");

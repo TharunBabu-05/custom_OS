@@ -236,6 +236,7 @@ static void command(const char *line)
     if (crash_command(line) || flight_command(line)) { return; }
     if (equal(line,"resinfo")) { resource_report(); return; }
     if (equal(line,"pcielink")) { pi5_pcie_link_command((const void *)firmware_dtb);return; }
+    if (equal(line,"pcienvme")) { pi5_pcie_nvme_command((const void *)firmware_dtb);return; }
     if (equal(line,"pcieinfo") || equal(line,"pcieinfo rp1")) {
         pi5_pcie_command((const void *)firmware_dtb,line[8] ? PI5_PCIE_RP1 : PI5_PCIE_EXTERNAL,false);
         return;
@@ -334,7 +335,7 @@ static void command(const char *line)
         console_write("devlist [DT path|alias] | devinfo <DT path|alias> (device tree)\n");
         console_write("mediainfo (device-tree media controllers)\n");
         console_write("resinfo (active hardware resource claims)\n");
-        console_write("pcieinfo [rp1] | pciewin [rp1] | pcielink (Pi 5 PCIe)\n");
+        console_write("pcieinfo [rp1] | pciewin [rp1] | pcielink | pcienvme (Pi 5 PCIe)\n");
         console_write("rp1info ethprobe [reset] ethup ethdown ethrecover ethstatus ethstats ethloop etharp ethping ethaddr [ip|IPv4/prefix] ethudpup ethtcpup\n");
         console_write("tcpcc [newreno|cubic] | tcpwindow [small|large] | pantest\n");
         console_write("ethdhcp [up|wait|renew|cancel] | ethlease (wired DHCP)\n");
@@ -388,6 +389,7 @@ static void command(const char *line)
         console_write("datainit datainfo sync (persistent /data on the preformatted data partition)\n");
         console_write("exchange on (mount the opt-in FAT32 exchange volume)\n");
         console_write("datacheck (verify on-disk data generations)\n");
+        console_write("bootslot (firmware boot observation) | overlaymount [NAME]\n");
         console_write("datawrite on | datawrite deferred (enable writes on mounted v6 storage)\n");
         console_write("overlaymount | reflink <source> <target>\n");
         console_write("datahistory /data/PATH | datarecover /data/OLD /data/NEW (v5)\n");

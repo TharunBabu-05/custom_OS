@@ -1,15 +1,21 @@
 """Create and verify a Pi 5 dual-slot image from a verified two-partition image."""
 import argparse
 import hashlib
+import json
+import os
 import shutil
 import struct
+import subprocess
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, build_opener
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 SECTOR = 512
 END = 0x0FFFFFFF
 AUTOBOOT = b"[all]\ntryboot_a_b=1\nboot_partition=1\n[tryboot]\nboot_partition=4\n"
+STAGE_BYTES = 128 * 1024 * 1024
 
 
 def read(file, lba, sectors=1):
@@ -203,6 +209,127 @@ def digest(stream):
     return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def image_partitions(file, required):
+    mbr = read(file, 0)
+    if mbr[-2:] != b"\x55\xaa" or file.seek(0, 2) % SECTOR:
+        raise ValueError("expected a sector-aligned MBR image")
+    end = file.tell() // SECTOR
+    rows = [partition(mbr, i) for i in range(4)]
+    for (kind, start, length), types in zip(rows, required):
+        if kind not in types or (kind and (not start or not length or start + length > end)):
+            raise ValueError("partition type or bounds do not match the update layout")
+        if not kind and (start or length):
+            raise ValueError("unexpected unused partition data")
+    spans = sorted((start, start + length) for kind, start, length in rows if kind)
+    if any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
+        raise ValueError("overlapping image partitions")
+    return rows
+
+
+def copy_slot(src, dst, source_start, target_start, length):
+    for offset in range(0, length, 2048):
+        write(dst, target_start + offset, read(src, source_start + offset, min(length - offset, 2048)))
+
+
+def stage_b(current, candidate, destination):
+    """Create a copy with a new B slot. Firmware still defaults to slot A."""
+    with current.open("rb") as base, candidate.open("rb") as source:
+        a, _, exchange, b = image_partitions(base, ((11, 12), (0xda,), (11, 12), (11, 12)))
+        slot, *_ = image_partitions(source, ((11, 12), (0xda,), (0,), (0,)))
+        if b[2] != slot[2] or base.tell() != (b[1]+b[2])*SECTOR:
+            raise ValueError("inactive slot size or placement differs")
+        for row, label in ((a,b"OUROSA     "), (b,b"OUROSB     "), (exchange,b"OUROSEXCHNG")):
+            volume = Fat(base,*row[1:])
+            if volume.bpb[71:82] != label:
+                raise ValueError("target volume label mismatch")
+        if Fat(base,*a[1:]).contents(b"AUTOBOOTTXT") != AUTOBOOT:
+            raise ValueError("expected A to be the default boot slot")
+        candidate_boot = Fat(source,*slot[1:])
+        kernel = candidate_boot.contents(b"OUROS   IMG")
+        if (len(kernel)<64 or kernel[56:60]!=b"ARM\x64" or candidate_boot.find(b"AUTOBOOTTXT") or
+                b"kernel=ouros.img" not in candidate_boot.contents(b"CONFIG  TXT").lower().splitlines()):
+            raise ValueError("candidate does not contain a standalone OurOS AArch64 boot slot")
+        base.seek(0)
+        with destination.open("x+b") as out:
+            shutil.copyfileobj(base,out,1024*1024)
+            copy_slot(source,out,slot[1],b[1],b[2])
+            replacement = Fat(out,*b[1:])
+            replacement.identify(b"OUROSB     ")
+            out.flush()
+            os.fsync(out.fileno())
+            for offset in range(0,b[2],2048):
+                count=min(b[2]-offset,2048)
+                expected=read(source,slot[1]+offset,count)
+                for sector in (0,6):
+                    if offset<=sector<offset+count:
+                        at=(sector-offset)*SECTOR
+                        struct.pack_into("<I",expected,at+28,b[1])
+                        expected[at+71:at+82]=b"OUROSB     "
+                root=candidate_boot.first-slot[1]
+                if offset<=root<offset+count:
+                    at=(root-offset)*SECTOR
+                    expected[at:at+12]=b"OUROSB     \x08"
+                if read(out,b[1]+offset,count)!=expected:
+                    raise ValueError("slot B readback failed")
+            for start in range(0,b[1],2048):
+                count=min(2048,b[1]-start)
+                if read(out,start,count) != read(base,start,count):
+                    raise ValueError("staging changed bytes outside slot B")
+
+
+def verify_candidate(candidate, manifest, signature, key, openssl):
+    if manifest.stat().st_size > 4096 or signature.stat().st_size > 256:
+        raise ValueError("signed release metadata exceeds limits")
+    subprocess.run([openssl,"dgst","-sha256","-verify",str(key),"-signature",str(signature),str(manifest)],
+                   check=True)
+    with candidate.open("rb") as data:
+        expected = {"format":"ouros-pi5-stage-b","bytes":STAGE_BYTES,"sha256":digest(data)}
+    if candidate.stat().st_size != STAGE_BYTES or json.loads(manifest.read_bytes()) != expected:
+        raise ValueError("candidate length, type or SHA-256 differs from the signed manifest")
+
+
+class RejectRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError("release URLs must address the HTTPS files directly")
+
+
+def fetch(url, path, limit):
+    parts=urlsplit(url)
+    if parts.scheme!="https" or not parts.hostname or parts.username or parts.password:
+        raise ValueError("release files require an HTTPS URL without embedded credentials")
+    with build_opener(RejectRedirect()).open(url,timeout=30) as response, path.open("xb") as out:
+        total=0
+        while data:=response.read(65536):
+            total+=len(data)
+            if total>limit:
+                raise ValueError("release response exceeds its size limit")
+            out.write(data)
+
+
+def stage_release(args):
+    if not args.current.is_file() or args.output.exists() or not args.public_key.is_file():
+        raise ValueError("use a regular source image, trusted public key, and new output path")
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as directory:
+        work=Path(directory)
+        if args.url:
+            parts=urlsplit(args.url)
+            if parts.query or parts.fragment:
+                raise ValueError("release URL must be a direct image path without a query or fragment")
+            candidate, manifest, signature = (work/name for name in ("candidate.img","release.json","release.sig"))
+            fetch(args.url+".json",manifest,4096)
+            fetch(args.url+".sig",signature,256)
+            fetch(args.url,candidate,STAGE_BYTES)
+        else:
+            candidate, manifest, signature = args.candidate
+            if not all(path.is_file() for path in (candidate,manifest,signature)):
+                raise ValueError("use regular candidate, manifest and signature files")
+        verify_candidate(candidate,manifest,signature,args.public_key,args.openssl)
+        result=work/"staged.img"
+        stage_b(args.current,candidate,result)
+        os.link(result,args.output)
+    print("PASS: signature and SHA-256 verified, slot B staged, and all bytes outside B preserved.")
+
+
 def package(source, destination):
     destination.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
@@ -226,6 +353,18 @@ def package(source, destination):
 
 
 if __name__ == "__main__":
+    import sys
+    if sys.argv[1:2]==["stage"]:
+        parser=argparse.ArgumentParser(description="Stage a signed Pi 5 release in slot B on a separate regular image.")
+        parser.add_argument("current",type=Path)
+        parser.add_argument("output",type=Path)
+        parser.add_argument("--public-key",required=True,type=Path)
+        parser.add_argument("--openssl",default="openssl")
+        inputs=parser.add_mutually_exclusive_group(required=True)
+        inputs.add_argument("--url")
+        inputs.add_argument("--candidate",nargs=3,type=Path,metavar=("IMAGE","MANIFEST","SIGNATURE"))
+        stage_release(parser.parse_args(sys.argv[2:]))
+        sys.exit()
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source",type=Path)
     parser.add_argument("archive",type=Path)

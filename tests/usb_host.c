@@ -166,6 +166,15 @@ static void descriptor_tests(void)
     assert(usb_parse_device(device,sizeof(device),&info) && info.vendor==0x1234 && info.product==0x5678);
     assert(usb_parse_configuration(config,32,&info) && info.mass_storage && info.bulk_in==0x81 && info.bulk_out==2);
     assert(info.bulk_in_packet==512 && info.bulk_out_packet==512 && info.configuration==1);
+    const unsigned char super_device[]={18,1,0,3,0,0,0,9,0x34,0x12,0x78,0x56,0,1,0,0,0,1};
+    unsigned char super_config[]={9,2,44,0,1,1,0,0x80,50,9,4,0,0,2,8,6,0x50,0,
+        7,5,2,2,0,4,0,6,48,15,0,0,0,7,5,0x81,2,0,4,0,6,48,3,0,0,0};
+    struct usb_device_info super={.speed=4};
+    assert(usb_parse_device(super_device,sizeof(super_device),&super) && super.max_packet==512);
+    assert(usb_parse_configuration(super_config,sizeof(super_config),&super) &&
+           super.mass_storage && super.bulk_in_burst==3 && super.bulk_out_burst==15);
+    super_config[27]=16;
+    assert(!usb_parse_configuration(super_config,sizeof(super_config),&super));
     for (unsigned i=0;i<32;++i) { assert(!usb_parse_configuration(config,i,&info)); }
     config[9]=0; assert(!usb_parse_configuration(config,32,&info)); config[9]=9;
     config[27]=0x82; assert(usb_parse_configuration(config,32,&info));

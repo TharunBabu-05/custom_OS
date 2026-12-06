@@ -50,17 +50,19 @@ The checksum depends on the flashed image. It is a transport check, not a
 cryptographic image signature. A subsequent `cat` verifies reads remain usable.
 Capture all output on failure, including `storageinfo` and `usbprobe`.
 
-Storage discovery checks USB2 root ports for up to 250 ms before taking
+Storage discovery checks USB2 and USB3 root ports for up to 250 ms before taking
 over a host and again after xHCI reset. A Pi diagnostic names each host
 that had no eligible port and distinguishes that from an enumerated host
 without a supported BOT interface. It tries the next host only when the
 first was untouched or verified halted.
 [Intel xHCI specification](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf)
 
-The driver supports one directly connected USB2 BOT/SCSI disk, LUN 0, 512-byte
-logical sectors and READ CAPACITY(10) capacity below 2 TiB. No hub, USB3, UAS,
-hotplug, concurrent I/O or stall/reset recovery is provided. Use the same
-pendrive and USB port that passed enumeration. Unsupported/error states stop
+The driver supports USB2 BOT disks directly or behind one supported hub, and
+directly connected SuperSpeed BOT disks. SuperSpeed uses 512-byte control
+packets, 1024-byte bulk endpoints and validated companion descriptors.
+The QEMU SuperSpeed regression verifies the host-matched sector checksum
+and ring wrap on unchanged media. Physical SuperSpeed, UASP, and USB Ethernet
+remain open. Unsupported/error states stop
 attachment; a failed active transport is disabled and a controller halt is
 attempted. DMA buffers remain reserved for the whole boot even if halt fails.
 

@@ -7,11 +7,13 @@ import math
 from pathlib import Path
 import queue
 import re
+import runpy
 import socket
 import struct
 import subprocess
 import threading
 import time
+import tempfile
 import wave
 
 
@@ -764,12 +766,49 @@ def run(image, focus):
         check_audio_stream(audio)
 
 
+def audio_edf(image):
+    helpers = runpy.run_path(str(ROOT / "scripts/test-qemu-memory.py"))
+    OUT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=OUT) as directory:
+        audio = Path(directory) / "capture.wav"
+        hardware = ["-device", "qemu-xhci,id=xhci,p3=0",
+                    "-drive", f"file={image},if=none,format=raw,id=boot,readonly=on",
+                    "-device", "usb-storage,bus=xhci.0,drive=boot",
+                    "-audiodev", f"wav,id=hda,path={audio},out.frequency=48000",
+                    "-device", "intel-hda", "-device", "hda-output,audiodev=hda"]
+        with helpers["session"](KERNEL, hardware, ram=256) as guest:
+            guest.check("storageinit", "/boot: FAT32")
+            helpers["timer"](guest)
+            guest.check("audio on", "HDA stream ready")
+            guest.check("smpstart", "Secondary CPUs online=3")
+            guest.check("smpirq on", "Secondary SGI routes ready.")
+            guest.check("appsmpshell", "OurOS EL0 shell")
+            guest.check("bg 15 audiod serve-rt 7", "audiod: ready EDF")
+            guest.send("bg 9 audiod tone 523 24000 380 45; bg 9 audiod tone 733 32000 340 35")
+            guest.wait("audiod: stream drained", 12)
+            guest.wait("audiod: stream drained", 12)
+            print(guest.wait("audiod: clients=2 peak=2", 12))
+            guest.check("exit", "App resources restored")
+            guest.check("smpirq off", "Secondary SGI routes released.")
+            guest.check("smpstop", "Secondary CPU stacks released.")
+            guest.check("audio off", "HDA stream stopped")
+            guest.send("poweroff")
+            if guest.process.wait(timeout=15):
+                raise RuntimeError("EDF test VM did not shut down cleanly")
+        if sum(left!=0 for left,_ in read_audio(audio))<=1000:
+            raise RuntimeError("EDF audio did not produce a non-silent HDA capture")
+    print("PASS: EDF admitted two resampled streams, drained them, and produced non-silent HDA PCM.")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--only", choices=("all", "display", "audio", "nvme", "nvme-4k", "forth", "media", "desktop", "ourgui", "hardening", "usb-pointer", "usb-hub"), default="all")
+    parser.add_argument("--only", choices=("all", "display", "audio", "audio-edf", "nvme", "nvme-4k", "forth", "media", "desktop", "ourgui", "hardening", "usb-pointer", "usb-hub"), default="all")
     options = parser.parse_args()
-    if options.only in ("all", "forth", "media", "desktop", "ourgui", "hardening", "usb-pointer", "usb-hub") and not options.image:
+    if options.only in ("all", "audio-edf", "forth", "media", "desktop", "ourgui", "hardening", "usb-pointer", "usb-hub") and not options.image:
         parser.error("--image is required for the selected checks")
     OUT /= options.only
-    run(options.image, options.only)
+    if options.only == "audio-edf":
+        audio_edf(options.image)
+    else:
+        run(options.image, options.only)

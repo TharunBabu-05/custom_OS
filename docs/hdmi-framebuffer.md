@@ -173,3 +173,8 @@ Start `audiod serve` as a background job or a supervised service and use
 `audiod play FILE [VOLUME]` from another process. The daemon accepts up to four
 mono or stereo PCM clients and resamples them to 48 kHz stereo. Use `audio info`
 for stream counters and `audio off` to stop hardware playback.
+
+In an `appsmpshell` session with secondary SGIs enabled, `audiod serve-rt`
+requests an EDF reservation. It reports late blocks and HDA backpressure
+at exit. The QEMU test covers two short streams and checks the resulting
+PCM. Long-run deadline guarantees and Pi audio backends remain open.
