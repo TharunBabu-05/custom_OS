@@ -215,9 +215,9 @@ static bool data_word(const char **line,char out[RAMFS_PATH_MAX])
 }
 bool storage_command(const char *line)
 {
-    if (same(line,"fatwrite on")) {
-        enum fs_result r=vfs_boot_enable_writes();
-        console_write(r==FS_OK ? "FAT32 file writes enabled for this boot.\n" : ramfs_error(r));
+    if (same(line,"exchange on") || same(line,"fatwrite on")) {
+        enum fs_result r=vfs_exchange_enable_writes();
+        console_write(r==FS_OK ? "/exchange: FAT32 file writes enabled for this boot.\n" : ramfs_error(r));
         if (r!=FS_OK) { console_write("\n"); }
         return true;
     }

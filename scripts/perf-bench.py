@@ -69,7 +69,7 @@ def network(guest):
 
 
 @contextmanager
-def tcp_echo():
+def tcp_echo(expected=256 * 1024):
     """One local fixture receives exactly one benchmark connection."""
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -96,7 +96,7 @@ def tcp_echo():
         thread.join(timeout=10)
         if errors:
             raise errors[0]
-        if totals != [256 * 1024]:
+        if totals != [expected]:
             raise RuntimeError(f"TCP echo byte count differs: {totals}")
 
 
@@ -120,6 +120,14 @@ def digest(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
+def ring_check(guest):
+    guest.check("run -t 30 /boot/PERF.ELF ring /boot/ELFCHK.ELF", "PASS: blocking ring timeout")
+    guest.wait("child exit=0")
+    with tcp_echo(expected=1) as port:
+        guest.check(f"run /boot/PERF.ELF splice 10.0.2.2 {port}", "PASS: blocking batch spliced")
+        guest.wait("child exit=0")
+
+
 def run(image, kernel, qemu, output, repeat, baseline):
     OUT.mkdir(parents=True, exist_ok=True)
     batches = []
@@ -131,6 +139,7 @@ def run(image, kernel, qemu, output, repeat, baseline):
             guest.check("datawrite deferred", "extents v6 writable")
             network(guest)
             guest.check("appshell", "OurOS EL0 shell")
+            ring_check(guest)
             for sample in range(repeat):
                 reply = read_measurements(guest, "run -t 90 /boot/PERF.ELF",
                                           {"fork", "page-fault", "memcpy", "pipe"})
@@ -174,8 +183,19 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, default=OUT / "perf-bench.json")
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--ring-only", action="store_true")
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be positive")
-    run(args.image.resolve(strict=True), args.kernel.resolve(strict=True), args.qemu.resolve(strict=True),
-        args.output.resolve(), args.repeat, args.baseline)
+    image, kernel, qemu = (p.resolve(strict=True) for p in (args.image, args.kernel, args.qemu))
+    if args.ring_only:
+        with tempfile.TemporaryDirectory(prefix="ring-", dir=OUT) as staging:
+            with guest_machine(qemu, kernel, image, Path(staging) / "ring.qcow2") as (guest, _):
+                network(guest)
+                guest.check("appshell", "OurOS EL0 shell")
+                ring_check(guest)
+                guest.check("exit", "App resources restored")
+                guest.check("fileinfo", "Open files: 0/16")
+        print("PASS: blocking I/O ring with file and TCP splice in QEMU.")
+    else:
+        run(image, kernel, qemu, args.output.resolve(), args.repeat, args.baseline)

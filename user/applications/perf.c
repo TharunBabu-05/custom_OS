@@ -182,6 +182,40 @@ static bool sendfile_bench(const char *path,const char *host,const char *port)
     return ok && socket>=0 && result("sendfile-echo",offset,(uint64_t)start);
 }
 
+static bool ring_pipe_check(void)
+{
+    struct uos_ioring ring;
+    int pipefd[2];
+    char reply[4];
+    const char *path="/tmp/perf-splice";
+    if (uos_ioring_setup(&ring)<0 || uos_pipe(pipefd,0)<0) { return false; }
+    ring.submission[ring.sq_tail++]=(struct uos_io_submission){
+        .operation=UOS_IO_RECV,.handle=(unsigned)pipefd[0],.address=(uintptr_t)reply,.bytes=sizeof(reply)};
+    if (uos_ioring_wait(&ring,1,5)!=UOS_ETIMEDOUT || ring.sq_head || ring.cq_tail) { return false; }
+    int64_t child=uos_fork();
+    if (child<0) { return false; }
+    if (!child) {
+        (void)uos_sleep_ms(40);
+        (void)uos_call2(UOS_SYS_EXIT,uos_nfd_write((unsigned)pipefd[1],"ring",4)==4 ? 0 : 1,0);
+        return false;
+    }
+    if (uos_ioring_wait(&ring,1,1000)!=1 || ring.completion[ring.cq_head++].result!=4 ||
+        memcmp(reply,"ring",4) || uos_wait((uint64_t)child)) { return false; }
+    int64_t file=uos_nfd_open(path,UOS_READ|UOS_WRITE|UOS_CREATE|UOS_EXCL);
+    if (file<0 || uos_nfd_write((unsigned)file,"file",4)!=4) { return false; }
+    ring.submission[ring.sq_tail++]=(struct uos_io_submission){
+        .operation=UOS_IO_SPLICE,.handle=(uint64_t)file,.file=(unsigned)pipefd[1],.bytes=4};
+    ring.submission[ring.sq_tail++]=(struct uos_io_submission){
+        .operation=UOS_IO_SPLICE,.handle=(unsigned)pipefd[0],.file=(uint64_t)file,.offset=4,.bytes=4};
+    if (uos_ioring_wait(&ring,2,1000)!=2 || ring.completion[ring.cq_head++].result!=4 ||
+        ring.completion[ring.cq_head++].result!=4 || uos_nfd_seek((unsigned)file,4,0)!=4 ||
+        uos_nfd_read((unsigned)file,reply,4)!=4 || memcmp(reply,"file",4) ||
+        uos_nfd_close((unsigned)file) || uos_nfd_close((unsigned)pipefd[0]) ||
+        uos_nfd_close((unsigned)pipefd[1]) || uos_remove(path,0)) { return false; }
+    uos_puts("PASS: blocking ring timeout, delayed pipe readiness and bidirectional file splice.\n");
+    return true;
+}
+
 static bool ring_bench(const char *path)
 {
     enum { PASSES=32,BYTES=32 };
@@ -205,7 +239,8 @@ static bool ring_bench(const char *path)
                 .tag=(uint64_t)pass*UOS_IORING_ENTRIES+i,.address=(uintptr_t)sample[i],
                 .handle=(uint64_t)file,.bytes=BYTES,.operation=UOS_IO_PREAD};
         }
-        ok=uos_ioring_enter(&ring)==UOS_IORING_ENTRIES && ring.sq_head==ring.sq_tail;
+        ok=uos_ioring_wait(&ring,UOS_IORING_ENTRIES,1000)==UOS_IORING_ENTRIES &&
+            ring.sq_head==ring.sq_tail;
         for (unsigned i=0;ok && i<UOS_IORING_ENTRIES;++i) {
             const struct uos_io_completion *entry=&ring.completion[ring.cq_head++%UOS_IORING_ENTRIES];
             ok=entry->tag==(uint64_t)pass*UOS_IORING_ENTRIES+i &&
@@ -226,7 +261,31 @@ static bool ring_bench(const char *path)
     }
     if (uos_close(file)) { ok=false; }
     if (ok) { uos_puts("PASS: ring completions, wraparound, full queue and buffer validation.\n"); }
-    return ok;
+    return ok && ring_pipe_check();
+}
+
+static bool splice_echo(const char *address,const char *port)
+{
+    struct uos_tcp_peer peer;
+    struct uos_ioring ring;
+    int tx[2],rx[2];
+    char echoed;
+    if (!tls_net_peer(address,port,&peer) || uos_pipe(tx,0)<0 || uos_pipe(rx,0)<0 ||
+        uos_ioring_setup(&ring)<0 || uos_nfd_write((unsigned)tx[1],"E",1)!=1) { return false; }
+    int64_t socket=uos_nfd_tcp_open(&peer);
+    if (socket<0) { return false; }
+    ring.submission[ring.sq_tail++]=(struct uos_io_submission){
+        .operation=UOS_IO_SPLICE,.handle=(unsigned)tx[0],.file=(uint64_t)socket,.bytes=1};
+    ring.submission[ring.sq_tail++]=(struct uos_io_submission){
+        .operation=UOS_IO_SPLICE,.handle=(uint64_t)socket,.file=(unsigned)rx[1],.bytes=1};
+    if (uos_ioring_wait(&ring,2,5000)!=2 || ring.completion[0].result!=1 ||
+        ring.completion[1].result!=1 || uos_nfd_read((unsigned)rx[0],&echoed,1)!=1 ||
+        echoed!='E' || uos_nfd_close((unsigned)socket)) { return false; }
+    for (unsigned i=0;i<2;++i) {
+        if (uos_nfd_close((unsigned)tx[i]) || uos_nfd_close((unsigned)rx[i])) { return false; }
+    }
+    uos_puts("PASS: blocking batch spliced a pipe to TCP and the echo back into a pipe.\n");
+    return true;
 }
 
 static bool ucc_bench(const char *plain,const char *optimized)
@@ -274,9 +333,11 @@ int app_main(void)
              uos_arg(4,third,sizeof(third))>0) { ok=sendfile_bench(first,second,third); }
     else if (argc==4 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"tcp") &&
              uos_arg(2,first,sizeof(first))>0 && uos_arg(3,second,sizeof(second))>0) { ok=tcp_bench(first,second); }
+    else if (argc==4 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"splice") &&
+             uos_arg(2,first,sizeof(first))>0 && uos_arg(3,second,sizeof(second))>0) { ok=splice_echo(first,second); }
     else if (argc==4 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"ucc") &&
              uos_arg(2,first,sizeof(first))>0 && uos_arg(3,second,sizeof(second))>0) { ok=ucc_bench(first,second); }
-    else { uos_puts("Usage: perf [sync /data/NEWFILE | ring FILE | sendfile FILE ADDRESS PORT | tcp ADDRESS PORT | ucc BASELINE OPTIMIZED]\n");return 2; }
+    else { uos_puts("Usage: perf [sync /data/NEWFILE | ring FILE | sendfile FILE ADDRESS PORT | tcp ADDRESS PORT | splice ADDRESS PORT | ucc BASELINE OPTIMIZED]\n");return 2; }
     if (!ok) { uos_puts("perf: measurement or data verification failed\n"); }
     return ok ? 0 : 1;
 }

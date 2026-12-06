@@ -57,14 +57,27 @@ def vm(kernel, image):
             guest.check("run /boot/VMCHK.ELF Huge", "PASS: EL0 huge-page faults")
             guest.wait("child exit=0")
             print("PASS: EL0 2 MiB mapping, protection, fork isolation and cleanup.")
-            guest.check("run -t 30 /boot/OOMCHK.ELF swap", "PASS: memory pressure paged anonymous data", timeout=40)
+            guest.check("run -t 30 /boot/OOMCHK.ELF swapthreads",
+                        "PASS: shared VM thread recovered swapped pages.", timeout=40)
             guest.wait("child exit=0")
             guest.check("run -t 30 /boot/OOMCHK.ELF", "PASS: physical pressure reaped", timeout=40)
             guest.wait("child exit=0")
             guest.check("exit", "App resources restored")
             line = guest.check("swapinfo", "Swap RAM used=")
             assert re.search(r"RAM used=0 disk_enabled=1 disk_used=0 compressed_out=[1-9]\d* "
-                             r"disk_out=[1-9]\d* compressed_in=[1-9]\d* disk_in=[1-9]\d* errors=0", line), line
+                             r"disk_out=[1-9]\d* compressed_in=[1-9]\d* disk_in=[1-9]\d* errors=0 ram_encrypted=1", line), line
+            # The first pass warms the boot-sector cache. Verify the same
+            # physical-page baseline before and after a second pressure run.
+            baseline = guest.check("meminfo", "allocated_pages=")
+            guest.check("appshell", "OurOS EL0 shell")
+            guest.check("run -t 30 /boot/OOMCHK.ELF swapthreads",
+                        "PASS: shared VM thread recovered swapped pages.", timeout=40)
+            guest.wait("child exit=0")
+            guest.check("run -t 30 /boot/OOMCHK.ELF", "PASS: physical pressure reaped", timeout=40)
+            guest.wait("child exit=0")
+            guest.check("exit", "App resources restored")
+            recovered = guest.check("meminfo", "allocated_pages=")
+            assert baseline == recovered, (baseline, recovered)
             guest.check("svc start -n swapcheck /boot/OOMCHK.ELF swapwait", "Service started.")
             deadline = time.monotonic() + 25
             while time.monotonic() < deadline:
@@ -85,6 +98,11 @@ def vm(kernel, image):
             else:
                 raise RuntimeError("Swap test service did not finish")
             guest.check("datacheck", "matches_mounted=yes")
+            before = guest.check("meminfo", "allocated_pages=")
+            guest.check("compacttest", "PASS: compaction moved private mappings and reserved a contiguous run.")
+            after = guest.check("meminfo", "allocated_pages=")
+            assert before == after, (before, after)
+            guest.check("fileinfo", "Open files: 0/16")
             print(f"PASS: RAM and disk reclaim, page-in, OOM fallback, and draining live disk slots. {line}")
 
 

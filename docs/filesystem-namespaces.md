@@ -1,8 +1,13 @@
 # Filesystem namespaces
 
-The initial FAT32 mount at `/boot` is read-only. On a writable transport with
-flush support, the monitor command `fatwrite on` enables regular-file
-creation, positioned writes, truncation, and unlink for this boot. The driver
+The FAT32 mount at `/boot` is read-only. A writable transport with flush
+support can mount a separate FAT32 volume at `/exchange` using the monitor
+command `exchange on`. Prepare the third primary MBR partition as FAT32
+(type 0x0b or 0x0c) with two mirrored FATs and a BPB volume label of
+`OUROSEXCHNG`. The first primary partition contains `/boot`. The exchange
+partition must be disjoint from every other populated primary partition.
+The mount enables regular-file creation, positioned writes, truncation, and
+unlink for this boot. The driver
 writes mirrored FAT entries, short aliases and checksummed VFAT long names.
 It stages a new cluster chain before replacing the directory entry and frees
 the old chain after publication. FAT32 has no journal. An interrupted

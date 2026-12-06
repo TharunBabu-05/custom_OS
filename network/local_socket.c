@@ -421,6 +421,25 @@ int64_t local_socket_send(uint64_t token,const struct local_packet *packet)
     return packet->bytes;
 }
 
+int64_t local_pipe_write_from(uint64_t token,size_t bytes,local_pipe_fill fill,void *context)
+{
+    struct endpoint *socket=lookup(token);
+    if (!socket || socket->tty || !socket->connected || socket->type!=UOS_SOCK_STREAM) { return UOS_EBADF; }
+    if (!socket->peer || socket->write_closed) { return UOS_EPIPE; }
+    struct endpoint *peer=socket->peer;
+    if (peer->count==PACKET_LIMIT) { return UOS_EAGAIN; }
+    struct packet *row=&peer->packets[(peer->head+peer->count)%PACKET_LIMIT];
+    if (bytes>sizeof(row->data)) { bytes=sizeof(row->data); }
+    int64_t result=fill(context,row->data,bytes);
+    if (result>(int64_t)bytes) { return UOS_ERROR; }
+    if (result>0) {
+        row->bytes=(unsigned)result;row->offset=0;row->control=NULL;row->sender=socket->token;
+        row->from[0]=0;
+        ++peer->count;
+    }
+    return result;
+}
+
 int64_t local_socket_peek(uint64_t token,struct local_packet *packet)
 {
     struct endpoint *socket=lookup(token);

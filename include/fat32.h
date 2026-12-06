@@ -26,6 +26,7 @@ struct fat32_read_plan {
 };
 typedef bool (*fat32_emit)(const struct fat32_entry *entry,void *context);
 enum fs_result fat32_mount(struct fat32_volume *volume,const struct block_device *device);
+enum fs_result fat32_mount_exchange(struct fat32_volume *,const struct block_device *);
 enum fs_result fat32_lookup(struct fat32_volume *volume,const char *path,struct fat32_entry *entry);
 enum fs_result fat32_list(struct fat32_volume *volume,const char *path,fat32_emit emit,void *context);
 enum fs_result fat32_read(struct fat32_volume *volume,const struct fat32_entry *entry,uint32_t offset,

@@ -676,8 +676,16 @@ stays unchanged. TLS responses still pass through the TLS record layer.
 The submission and completion ring has 16 slots and a single producer
 and consumer. Setup initializes the caller-owned structure. Enter snapshots
 requests and executes up to the free completion capacity. Each completion
-preserves the request tag, with EAGAIN for a network operation that needs
-a retry. The supported operations are positioned file reads and writes,
-connected numbered TCP/UDP transfers, and sendfile. Performance measures
-compare direct positioned reads with batches of 16. Enter completes the
-batch inline. There is no autonomous disk or network completion worker.
+preserves the request tag. Nonblocking enter publishes EAGAIN for requests
+that need a retry. Blocking enter waits until the requested number of
+unread completions is available, resuming pending operations from the
+scheduler's descriptor readiness checks. A timeout or interruption leaves
+pending submissions and previously published completions available to the
+caller. Regular file operations execute synchronously in the kernel.
+
+The ring supports positioned file reads and writes, connected numbered
+TCP/UDP transfers, sendfile, and splice between a numbered pipe and a
+regular file or TCP socket. Splice transfers one buffer segment per
+completion directly between the existing kernel buffers. A file endpoint
+uses the supplied offset and keeps its descriptor position. The performance
+fixture checks batches, timeout and readiness, and splice in both directions.

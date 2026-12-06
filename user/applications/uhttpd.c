@@ -89,21 +89,37 @@ static bool static_file(struct http1_io *io,const char *path,bool close)
     bool ok=header(io,present ? "200 OK" : "404 Not Found",mime(path),present ? (size_t)info.bytes : 0,close);
     struct connection *connection=io->context;
     if (ok && present && !connection->tls) {
+        struct uos_ioring ring;
+        ok=uos_ioring_setup(&ring)==UOS_IORING_ENTRIES;
         uint64_t offset=0;
         while (ok && offset<info.bytes) {
-            int64_t count=uos_sendfile(connection->fd,(uint64_t)file,offset,(size_t)(info.bytes-offset));
-            if (count==UOS_EAGAIN) {
-                int64_t ready=until(connection,UOS_EVENT_WRITE);
-                ok=ready>=0 && !(ready&(UOS_EVENT_HANGUP|UOS_EVENT_ERROR));
-            } else if (count<=0) { ok=false; }
-            else { offset+=(uint64_t)count; }
+            ring.submission[ring.sq_tail++%UOS_IORING_ENTRIES]=(struct uos_io_submission){
+                .operation=UOS_IO_SENDFILE,.handle=connection->fd,.file=(uint64_t)file,
+                .offset=offset,.bytes=(uint32_t)(info.bytes-offset)};
+            int64_t remaining=connection->deadline-uos_time_ms();
+            if (remaining<=0 || uos_ioring_wait(&ring,1,(unsigned)remaining)!=1) { ok=false;break; }
+            int64_t count=ring.completion[ring.cq_head++%UOS_IORING_ENTRIES].result;
+            if (count<=0) { ok=false; } else { offset+=(uint64_t)count; }
         }
     } else if (ok && present) {
-        uint8_t buffer[512];
-        for (uint64_t left=info.bytes;ok && left;) {
-            size_t size=left<sizeof(buffer) ? (size_t)left : sizeof(buffer);
-            ok=uos_read((uint64_t)file,buffer,size)==(int64_t)size && io->write(io->context,buffer,size);
-            left-=size;
+        enum { BATCH=4 };
+        uint8_t buffer[BATCH][512];
+        struct uos_ioring ring;
+        ok=uos_ioring_setup(&ring)==UOS_IORING_ENTRIES;
+        for (uint64_t offset=0;ok && offset<info.bytes;) {
+            unsigned count=0;
+            while (count<BATCH && offset<info.bytes) {
+                uint32_t bytes=info.bytes-offset<512 ? (uint32_t)(info.bytes-offset) : 512;
+                ring.submission[ring.sq_tail++%UOS_IORING_ENTRIES]=(struct uos_io_submission){
+                    .operation=UOS_IO_PREAD,.handle=(uint64_t)file,.offset=offset,
+                    .address=(uintptr_t)buffer[count],.tag=bytes,.bytes=bytes};
+                offset+=bytes;++count;
+            }
+            ok=uos_ioring_wait(&ring,count,5000)==count;
+            for (unsigned i=0;ok && i<count;++i) {
+                struct uos_io_completion done=ring.completion[ring.cq_head++%UOS_IORING_ENTRIES];
+                ok=done.result==(int64_t)done.tag && io->write(io->context,buffer[i],(size_t)done.tag);
+            }
         }
     }
     if (file>=0) { (void)uos_close((uint64_t)file); }

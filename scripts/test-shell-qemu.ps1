@@ -159,7 +159,7 @@ if ($FilesystemNamespaces) {
     ) 1 '' $false $true
     $actions=$init+@('datainit','utc set 2026-12-03T00:00:00Z',@{Text='wififiles';Delay=6500},
         'appterm 20 /boot/FSCHK.ELF live','appterm 20 /boot/FSCHK.ELF ram',
-        'fatwrite on','appterm 20 /boot/FSCHK.ELF fat','appshell','ps -l','df','netstat -t',
+        'appshell','ps -l','df','netstat -t',
         'mkdir /tmp/gztest','echo compressed-example > /tmp/gztest/note',
         'tar create-gz /tmp/gztest > /tmp/archive.gz','tar verify /tmp/archive.gz',
         'tar extract /tmp/archive.gz note','/boot/COMPRESS.ELF lz4 /tmp/gztest/note > /tmp/note.lz4',
@@ -167,15 +167,13 @@ if ($FilesystemNamespaces) {
         'exit','pwd','fileinfo','poweroff')
     Session $work 'filesystem-usb' 'max' 'on' $actions @(
         $pass,'SHA256 pins verified','PASS: link traversal, ELOOP',
-        'PASS: writable FAT32 LFN and descriptor truncation.','PID PPID STATE PAGES QUANTUM',
+        'PID PPID STATE PAGES QUANTUM',
         'proc /proc proc ro 0 0',' sl local_address rem_address st','tar: valid ustar archive',
         'PASS: verified gzip package extraction and archive publication.', 'Open files: 0/16',
         'Poweroff: storage synchronized and idle.'
-    ) 4 '' $false $false $true
+    ) 3 '' $false $false $true
     $capture=Get-Content -Raw -LiteralPath (Join-Path $out 'filesystem-usb.log')
     if ([regex]::Matches($capture,'(?m)^compressed-example\r?$').Count -ne 2) { throw 'Compressed archive and block did not reproduce the input' }
-    Session $work 'fat32-reopen' 'cortex-a76' 'on' ($init+@('appshell','run /boot/CAT.ELF "/boot/OurOS FAT32 sample.txt"',
-        'exit','pwd','halt')) @('FAT write','child exit=0') 1 '' $false $true
     if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Source image changed' }
     return
 }

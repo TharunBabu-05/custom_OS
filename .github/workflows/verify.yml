@@ -51,6 +51,12 @@ jobs:
           & scripts/test-host.ps1 -HostCompiler $env:OUROS_HOST_CC
           & scripts/test-files.ps1 -Image $image -HostCompiler $env:OUROS_HOST_CC
           & scripts/test-shell-qemu.ps1 -Image $image -FilesystemNamespaces
+          python scripts/test-exchange-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/perf-bench.py $image --ring-only
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-qemu-memory.py --only vm --image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-shell-qemu.ps1 -Image $image -ExtentLinks
           & scripts/test-shell-qemu.ps1 -Image $image -ExtentOwnership
           & scripts/test-elf-app.ps1 -HostCompiler $env:OUROS_HOST_CC -Images build/apps/HELLO.ELF,build/apps/ELFCHK.ELF

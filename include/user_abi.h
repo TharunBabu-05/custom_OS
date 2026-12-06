@@ -49,14 +49,18 @@ enum uos_syscall {
 };
 #define UOS_SYS_LAST UOS_SYS_IORING_ENTER
 enum { UOS_IORING_ENTRIES=16 };
-enum { UOS_IO_PREAD=1,UOS_IO_PWRITE,UOS_IO_RECV,UOS_IO_SEND,UOS_IO_SENDFILE };
+enum { UOS_IO_PREAD=1,UOS_IO_PWRITE,UOS_IO_RECV,UOS_IO_SEND,UOS_IO_SENDFILE,UOS_IO_SPLICE };
 struct uos_io_submission {
     uint64_t tag,address,offset,handle,file;
     uint32_t operation,bytes;
 };
 struct uos_io_completion { uint64_t tag;int64_t result; };
 /* Single producer/consumer. Users publish sq_tail and consume cq_head.
- * Kernel advances sq_head and cq_tail on enter. Counters wrap modulo 2^32. */
+ * Enter takes (ring, min_complete, timeout_ms). Blocking enter preserves the
+ * head on EAGAIN and waits in FIFO order. Minimum counts unread CQEs.
+ * Timeout and interruption retain published CQEs and unconsumed submissions.
+ * SPLICE uses numbered source handle and destination file, with a file offset
+ * applied to the file endpoint. Counters wrap modulo 2^32. */
 struct uos_ioring {
     uint32_t sq_head,sq_tail,cq_head,cq_tail;
     struct uos_io_submission submission[UOS_IORING_ENTRIES];

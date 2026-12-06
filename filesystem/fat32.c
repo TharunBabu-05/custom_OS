@@ -30,22 +30,41 @@ static unsigned read_window(size_t capacity,unsigned offset)
     size_t sectors=(capacity+offset%512+511)/512;
     return sectors>BLOCK_BATCH_SECTORS ? BLOCK_BATCH_SECTORS : (unsigned)sectors;
 }
-enum fs_result fat32_mount(struct fat32_volume *v,const struct block_device *device)
+static enum fs_result mount_fat(struct fat32_volume *v,const struct block_device *device,bool exchange)
 {
     if (!v || !device) { return FS_BAD_ARGUMENT; }
     *v=(struct fat32_volume){0};
     unsigned char mbr[512],b[512];
     if (block_read(device,0,mbr)!=BLOCK_OK) { return FS_IO; }
     if (mbr[510]!=0x55 || mbr[511]!=0xaa) { return FS_UNSUPPORTED; }
-    unsigned matches=0; uint32_t start=0,total=0;
+    unsigned matches=0,slot=4; uint32_t start=0,total=0;
     for (unsigned i=0;i<4;++i) {
+        if (exchange && i!=2) { continue; }
+        if (!exchange && i==2 && (mbr[450]==0x0b || mbr[450]==0x0c)) { continue; }
         const unsigned char *p=mbr+446+i*16;
-        if (p[4]==0x0b || p[4]==0x0c) { ++matches; start=u32(p+8); total=u32(p+12); }
+        if (p[4]==0x0b || p[4]==0x0c) { ++matches;slot=i;start=u32(p+8);total=u32(p+12); }
     }
     if (matches!=1) { return FS_UNSUPPORTED; }
     if (!start || !total || (uint64_t)start+total>device->sectors || (uint64_t)start+total>UINT32_MAX) { return FS_CORRUPT; }
+    if (exchange) {
+        if (mbr[450]!=0x0b && mbr[450]!=0x0c) { return FS_UNSUPPORTED; }
+        for (unsigned i=0;i<4;++i) {
+            if (i==slot) { continue; }
+            const unsigned char *entry=mbr+446+i*16;
+            uint64_t first=u32(entry+8),last=first+u32(entry+12);
+            if (entry[4] && (first==last || !first || last>device->sectors ||
+                (first<(uint64_t)start+total && start<last))) { return FS_CORRUPT; }
+        }
+    }
     if (block_read(device,start,b)!=BLOCK_OK) { return FS_IO; }
     unsigned spc=b[13],fats=b[16]; uint32_t reserved=u16(b+14),fat=u32(b+36),sectors=u32(b+32);
+    if (exchange) {
+        if (fats!=2) { return FS_UNSUPPORTED; }
+        const char label[]="OUROSEXCHNG";
+        for (unsigned i=0;i<sizeof(label)-1;++i) {
+            if (b[71+i]!=(unsigned char)label[i]) { return FS_UNSUPPORTED; }
+        }
+    }
     uint64_t overhead=(uint64_t)reserved+(uint64_t)fats*fat;
     if (b[510]!=0x55 || b[511]!=0xaa || u16(b+11)!=512 || !spc || spc>128 || (spc&(spc-1)) ||
         !reserved || (fats!=1 && fats!=2) || !fat || !sectors || sectors>total || overhead>=sectors ||
@@ -58,6 +77,10 @@ enum fs_result fat32_mount(struct fat32_volume *v,const struct block_device *dev
         .next_free=2,.fsinfo=u16(b+48),.backup=u16(b+50),.ready=true};
     return FS_OK;
 }
+enum fs_result fat32_mount(struct fat32_volume *v,const struct block_device *device)
+{ return mount_fat(v,device,false); }
+enum fs_result fat32_mount_exchange(struct fat32_volume *v,const struct block_device *device)
+{ return mount_fat(v,device,true); }
 static enum fs_result fat_value(struct fat32_volume *v,uint32_t current,uint32_t *next)
 {
     if (!valid_cluster(v,current)) { return FS_CORRUPT; }

@@ -13,6 +13,7 @@
 enum { RAM_SLOTS=64,RAM_SLOT_BYTES=1024,DISK_SLOTS=8 };
 static const uint64_t owner=UINT64_MAX-8;
 static struct {
+    uint64_t nonce;
     unsigned length;
     unsigned char bytes[RAM_SLOT_BYTES];
 } compressed[RAM_SLOTS];
@@ -20,8 +21,9 @@ static struct {
     uint64_t nonce;
     unsigned char digest[32];
 } disk[DISK_SLOTS];
-static unsigned char key[32],buffer[PAGE_SIZE];
-static uint64_t handle,nonce,ram_out,disk_out,ram_in,disk_in,errors;
+static unsigned char key[32],ram_key[32],buffer[PAGE_SIZE];
+static bool ram_encrypted;
+static uint64_t handle,nonce,ram_nonce,ram_out,disk_out,ram_in,disk_in,errors;
 static char path[RAMFS_PATH_MAX];
 
 static const char *after(const char *text,const char *prefix)
@@ -44,14 +46,15 @@ static void digest(const void *data,size_t bytes,unsigned char out[32])
 
 /* A boot-local key and a distinct nonce per write keep abandoned swap files
  * from retaining plaintext after a reset. Integrity tags stay in RAM. */
-static void crypt_page(uint64_t generation)
+static void crypt_bytes(const unsigned char secret[32],unsigned char *data,size_t bytes,uint64_t generation)
 {
     uint64_t input[]={generation,0};
     const struct crypto_span counter={input,sizeof(input)};
-    for (unsigned offset=0;offset<PAGE_SIZE;offset+=32) {
+    for (size_t offset=0;offset<bytes;offset+=32) {
         unsigned char stream[32];
-        (void)hmac_sha256(key,sizeof(key),&counter,1,stream);
-        for (unsigned i=0;i<sizeof(stream);++i) { buffer[offset+i]^=stream[i]; }
+        (void)hmac_sha256(secret,32,&counter,1,stream);
+        size_t count=bytes-offset<sizeof(stream) ? bytes-offset : sizeof(stream);
+        for (size_t i=0;i<count;++i) { data[offset+i]^=stream[i]; }
         crypto_wipe(stream,sizeof(stream));
         ++input[1];
     }
@@ -71,15 +74,20 @@ unsigned page_swap_store(const void *page)
 {
     for (unsigned i=0;i<RAM_SLOTS;++i) {
         if (compressed[i].length) { continue; }
+        if (ram_encrypted && ram_nonce==UINT64_MAX) { break; }
         size_t bytes;
         if (!lz4_pack(page,PAGE_SIZE,compressed[i].bytes,RAM_SLOT_BYTES,&bytes)) { break; }
+        if (ram_encrypted) {
+            compressed[i].nonce=++ram_nonce;
+            crypt_bytes(ram_key,compressed[i].bytes,bytes,ram_nonce);
+        }
         compressed[i].length=(unsigned)bytes;++ram_out;
         return i+1;
     }
     for (unsigned i=0;handle && nonce<UINT64_MAX && i<DISK_SLOTS;++i) {
         if (disk[i].nonce) { continue; }
         size_t written;
-        memcpy(buffer,page,PAGE_SIZE);crypt_page(++nonce);
+        memcpy(buffer,page,PAGE_SIZE);crypt_bytes(key,buffer,PAGE_SIZE,++nonce);
         unsigned uid,gid;
         fs_get_identity(&uid,&gid);vfs_identity(0,0);
         enum fs_result result=kfile_pwrite(owner,handle,buffer,PAGE_SIZE,i*PAGE_SIZE,&written);
@@ -101,8 +109,15 @@ bool page_swap_load(unsigned slot,void *page)
     size_t actual=0;
     bool valid;
     if (i<RAM_SLOTS) {
-        valid=compressed[i].length &&
-              lz4_unpack(compressed[i].bytes,compressed[i].length,page,PAGE_SIZE,&actual) && actual==PAGE_SIZE;
+        const unsigned char *source=compressed[i].bytes;
+        size_t length=compressed[i].length;
+        if (compressed[i].nonce) {
+            memcpy(buffer,source,length);
+            crypt_bytes(ram_key,buffer,length,compressed[i].nonce);
+            source=buffer;
+        }
+        valid=length && lz4_unpack(source,length,page,PAGE_SIZE,&actual) && actual==PAGE_SIZE;
+        if (source==buffer) { crypto_wipe(buffer,length); }
     } else {
         i-=RAM_SLOTS;
         unsigned uid,gid;
@@ -112,7 +127,7 @@ bool page_swap_load(unsigned slot,void *page)
         vfs_identity(uid,gid);
         if (valid) {
             unsigned char hash[32];
-            crypt_page(disk[i].nonce);digest(buffer,PAGE_SIZE,hash);
+            crypt_bytes(key,buffer,PAGE_SIZE,disk[i].nonce);digest(buffer,PAGE_SIZE,hash);
             valid=crypto_equal(hash,disk[i].digest,sizeof(hash));
             if (valid) { memcpy(page,buffer,PAGE_SIZE); }
         }
@@ -142,7 +157,8 @@ static void swap_info(void)
     console_write(" disk_out=");console_u64(disk_out);
     console_write(" compressed_in=");console_u64(ram_in);
     console_write(" disk_in=");console_u64(disk_in);
-    console_write(" errors=");console_u64(errors);console_write("\n");
+    console_write(" errors=");console_u64(errors);
+    console_write(" ram_encrypted=");console_u64(ram_encrypted);console_write("\n");
 }
 
 static void swap_on(const char *name,uintptr_t dtb)
@@ -156,6 +172,18 @@ static void swap_on(const char *name,uintptr_t dtb)
     }
     if (!platform_rng_prepare(dtb) || platform_random_bytes(key,sizeof(key))!=BLOCK_OK) {
         console_write("swapon needs a working platform RNG.\n");return;
+    }
+    if (!ram_encrypted) {
+        if (platform_random_bytes(ram_key,sizeof(ram_key))!=BLOCK_OK) {
+            crypto_wipe(key,sizeof(key));crypto_wipe(ram_key,sizeof(ram_key));
+            console_write("swapon could not seed RAM swap encryption.\n");return;
+        }
+        for (unsigned i=0;i<RAM_SLOTS;++i) {
+            if (!compressed[i].length) { continue; }
+            compressed[i].nonce=++ram_nonce;
+            crypt_bytes(ram_key,compressed[i].bytes,compressed[i].length,ram_nonce);
+        }
+        ram_encrypted=true;
     }
     vfs_file_defaults(077,0);
     enum fs_result result=kfile_open(owner,"/",name,KFILE_READ|KFILE_WRITE|KFILE_CREATE|KFILE_EXCL,&handle);

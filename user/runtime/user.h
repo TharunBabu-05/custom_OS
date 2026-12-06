@@ -88,6 +88,8 @@ static inline int64_t uos_ioring_setup(struct uos_ioring *ring)
 { return uos_call2(UOS_SYS_IORING_SETUP,(uintptr_t)ring,0); }
 static inline int64_t uos_ioring_enter(struct uos_ioring *ring)
 { return uos_call2(UOS_SYS_IORING_ENTER,(uintptr_t)ring,0); }
+static inline int64_t uos_ioring_wait(struct uos_ioring *ring,unsigned minimum,unsigned timeout_ms)
+{ return uos_call4(UOS_SYS_IORING_ENTER,(uintptr_t)ring,minimum,timeout_ms,0); }
 static inline int64_t uos_fstat(uint64_t h,struct uos_file_info *out)
 { return uos_call2(UOS_SYS_FSTAT,h,(uintptr_t)out); }
 static inline int64_t uos_fd_dup(uint64_t h,unsigned access,unsigned flags)

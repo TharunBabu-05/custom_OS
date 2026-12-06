@@ -41,7 +41,7 @@ size_t vfs_write_limit(const char *canonical);
 /* Mount routes: volatile RAM root, read-only /boot FAT and snapshot /data. */
 enum fs_result vfs_mount_boot(const struct block_device *device);
 bool vfs_boot_mounted(void);
-enum fs_result vfs_boot_enable_writes(void);
+enum fs_result vfs_exchange_enable_writes(void);
 /* Classify a previously resolved regular-file path without disk I/O. */
 bool vfs_on_boot(const char *canonical);
 bool vfs_on_extents(const char *canonical);

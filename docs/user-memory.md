@@ -425,9 +425,10 @@ ELF segments, legacy heap and stack mappings, shared/COW and file-backed
 pages, and huge blocks are outside this reclaim pool.
 
 `swapon /data/<new-file>` exclusively creates and reserves a 32 KiB
-swap file on writable storage. It needs platform entropy for a boot-local
-key. The kernel syncs encrypted disk slots before releasing their RAM pages
-and verifies restored bytes against a RAM-held digest. `swapoff` restores
+swap file on writable storage. It needs platform entropy for boot-local
+keys. The kernel encrypts compressed RAM slots with a separate key once
+disk swap is enabled, syncs encrypted disk slots before releasing their RAM
+pages, and verifies restored disk bytes against a RAM-held digest. `swapoff` restores
 live disk-backed pages before removing the file. It stays enabled if
 restoration fails. Swap is transient across reboot. `swapinfo` reports
 slot use, successful page-outs and page-ins for each backend, and errors.

@@ -24,7 +24,32 @@ static int fail(const char *reason)
     uos_puts("FAIL: OOMCHK ");uos_puts(reason);uos_puts("\n");return 1;
 }
 
-static int swap_roundtrip(bool pause)
+struct swap_check {
+    volatile unsigned char *data;
+    unsigned bytes;
+};
+
+static int swap_peer(void *argument)
+{
+    struct swap_check *test=argument;
+    for (unsigned offset=PAGE;offset<test->bytes;offset+=2*PAGE) {
+        if (test->data[offset]!=(unsigned char)(offset/PAGE+17)) { return 1; }
+        if (offset%(128*PAGE)==PAGE) { (void)uos_sleep_ms(1); }
+    }
+    return 0;
+}
+
+static int oom_peer(void *argument)
+{
+    volatile unsigned *marker=argument;
+    for (unsigned i=0;i<8;++i) {
+        if (*marker!=12345) { return 1; }
+        (void)uos_sleep_ms(2);
+    }
+    return 0;
+}
+
+static int swap_roundtrip(bool pause,bool threaded)
 {
     const unsigned limit=56*MIB,block=(unsigned)UOS_HUGE_PAGE_SIZE;
     unsigned flags=UOS_MAP_ANON|UOS_MAP_PRIVATE,rw=UOS_READ|UOS_WRITE;
@@ -50,10 +75,15 @@ static int swap_roundtrip(bool pause)
         uos_puts("Swap test waiting with live evictions.\n");
         for (unsigned i=0;i<5;++i) { (void)uos_sleep_ms(1000); }
     }
-    if (!intact(data,kept) || uos_munmap((void *)(uintptr_t)mapping,limit)) {
+    struct swap_check test={data,kept};
+    int64_t peer=threaded ? uos_thread_create(swap_peer,&test,0) : 0;
+    if ((threaded && peer<=0) || !intact(data,kept) ||
+        (peer>0 && uos_thread_join((uint64_t)peer)) ||
+        uos_munmap((void *)(uintptr_t)mapping,limit)) {
         return fail("swap page-in or release");
     }
     uos_puts("PASS: memory pressure paged anonymous data out and back in byte-for-byte.\n");
+    if (threaded) { uos_puts("PASS: shared VM thread recovered swapped pages.\n"); }
     return 0;
 }
 
@@ -76,7 +106,7 @@ int app_main(void)
     if (uos_argc()==2) {
         char mode[16];
         int64_t length=uos_arg(1,mode,sizeof(mode));
-        if (length>0 && mode[0]=='s') { return swap_roundtrip(length>4 && mode[4]=='w'); }
+        if (length>0 && mode[0]=='s') { return swap_roundtrip(length>4 && mode[4]=='w',length>4 && mode[4]=='t'); }
         (void)populate(54*MIB);
         return fail("expected physical exhaustion");
     }
@@ -91,6 +121,9 @@ int app_main(void)
     if (!small) { return hold(self,128*1024); }
     if (uos_ipc_recv((uint64_t)small,&message,10000)<0 || message.data[0]!='R') { return fail("small ready"); }
 
+    unsigned marker=12345;
+    int64_t peer=uos_thread_create(oom_peer,&marker,0);
+    if (peer<=0) { return fail("pressure thread"); }
     const unsigned bytes=36*MIB;
     volatile unsigned char *data=populate(bytes);
     if (!data || !intact(data,bytes)) { return fail("requester data"); }
@@ -100,7 +133,7 @@ int app_main(void)
         stop.code!=137 || stop.esr || uos_wait((uint64_t)large)!=137) { return fail("victim status"); }
     if (uos_child_poll((uint64_t)small,&child) || child.finished) { return fail("small child survived"); }
     message=(struct uos_message){.peer=(uint64_t)small,.bytes=1,.data={'Q'}};
-    if (uos_ipc_send(&message,5000)<0 || uos_wait((uint64_t)small) ||
+    if (uos_ipc_send(&message,5000)<0 || uos_wait((uint64_t)small) || uos_thread_join((uint64_t)peer) ||
         uos_munmap((void *)data,bytes)) { return fail("recovery cleanup"); }
     uos_puts("PASS: physical pressure reaped the largest child, retried the fault and preserved the smaller child.\n");
     return 0;

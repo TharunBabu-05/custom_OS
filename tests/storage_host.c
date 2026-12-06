@@ -163,6 +163,11 @@ static void fat_tests(void)
     image[510]^=1; assert(fat32_mount(&v,&disk)==FS_UNSUPPORTED); image[510]^=1;
     unsigned char second_partition[16];memcpy(second_partition,image+462,16);
     memcpy(image+462,image+446,16); assert(fat32_mount(&v,&disk)==FS_UNSUPPORTED); memcpy(image+462,second_partition,16);
+    unsigned char exchange_partition[16];memcpy(exchange_partition,image+478,16);
+    memcpy(image+478,image+446,16);
+    assert(fat32_mount_exchange(&v,&disk)==FS_CORRUPT && !v.ready);
+    assert(fat32_mount(&v,&disk)==FS_OK && v.start==2048 && !v.writable);
+    memcpy(image+478,exchange_partition,16);
     fail_lba=0; assert(fat32_mount(&v,&disk)==FS_IO); fail_lba=-1;
     puts("PASS: real-image MBR/FAT32/files, nested fragmented chains, corruption, read failures and VFS mount boundaries");
 }

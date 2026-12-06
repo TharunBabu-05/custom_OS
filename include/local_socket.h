@@ -39,6 +39,8 @@ int64_t local_socket_listen(uint64_t token,unsigned backlog);
 int64_t local_socket_connect(uint64_t token,const char *name);
 int64_t local_socket_accept(uint64_t token);
 int64_t local_socket_send(uint64_t token,const struct local_packet *);
+typedef int64_t (*local_pipe_fill)(void *,void *,size_t);
+int64_t local_pipe_write_from(uint64_t token,size_t bytes,local_pipe_fill,void *);
 /* One queued message or stream segment, zero on EOF, negative on error. */
 int64_t local_socket_peek(uint64_t token,struct local_packet *);
 void local_socket_consume(uint64_t token,unsigned bytes);

@@ -79,7 +79,8 @@ static int links(const char *directory,bool reopen)
 }
 static int fat(void)
 {
-    const char *path="/boot/OurOS FAT32 sample.txt";
+    const char *path="/exchange/OurOS FAT32 sample.txt";
+    if (uos_open("/boot/FSCHK-FORBIDDEN.TXT",UOS_WRITE|UOS_CREATE|UOS_EXCL)>=0) { return 19; }
     int64_t fd=uos_open(path,UOS_READ|UOS_WRITE|UOS_CREATE|UOS_EXCL);
     if (fd<0) { return 20; }
     if (uos_write_file((uint64_t)fd,"FAT write",9)!=9 || uos_ftruncate((uint64_t)fd,1030)) { return 21; }
