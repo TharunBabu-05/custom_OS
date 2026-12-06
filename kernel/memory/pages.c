@@ -1,5 +1,5 @@
 #include "memory.h"
-#if defined(__riscv) && !__STDC_HOSTED__
+#if (defined(__riscv) || defined(__x86_64__)) && !__STDC_HOSTED__
 #include <string.h>
 unsigned page_zero(uint64_t physical)
 {

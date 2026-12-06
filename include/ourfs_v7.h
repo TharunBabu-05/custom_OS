@@ -23,11 +23,13 @@ enum fs_result ourfs_v7_check(const struct ourfs_v7_journal *,bool *committed);
 enum fs_result ourfs_v7_replay(const struct ourfs_v7_journal *);
 /* Prototype volume layout. A superblock defines 4 KiB allocation units,
  * contiguous inode and bitmap areas, and the beginning of metadata/data space. */
-enum { OURFS_V7_BLOCK_SECTORS=8,OURFS_V7_INODES=4096 };
+enum { OURFS_V7_BLOCK_SECTORS=8,OURFS_V7_INODES=4096,OURFS_V7_CHECKED=1,
+       OURFS_V7_WRITE_BLOCKS=8,OURFS_V7_WRITE_MAX=32768,OURFS_V7_MUTATION_EDITS=20 };
 struct ourfs_v7_volume {
     const struct block_device *device;
     uint64_t first,blocks,inodes,bitmap,data;
     unsigned inode_count,bitmap_blocks;
+    unsigned features;
     struct ourfs_v7_journal journal;
 };
 enum fs_result ourfs_v7_volume_open(struct ourfs_v7_volume *,const struct block_device *,uint64_t first);
@@ -36,4 +38,16 @@ enum fs_result ourfs_v7_validate(const struct ourfs_v7_volume *,void *workspace,
 enum fs_result ourfs_v7_stat(const struct ourfs_v7_volume *,const char *,bool *directory,uint64_t *bytes);
 enum fs_result ourfs_v7_list(const struct ourfs_v7_volume *,const char *,ramfs_emit,void *);
 enum fs_result ourfs_v7_read(const struct ourfs_v7_volume *,const char *,uint64_t offset,void *,size_t,size_t *);
+struct ourfs_v7_mutation {
+    struct ourfs_v7_edit edits[OURFS_V7_MUTATION_EDITS];
+    unsigned count;
+    unsigned char block[OURFS_V7_WRITE_MAX/OURFS_V7_WRITE_BLOCKS];
+};
+enum fs_result ourfs_v7_replace(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,
+    uint64_t size,uint64_t offset,const void *,size_t,bool preserve);
+enum fs_result ourfs_v7_mkdir(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *);
+enum fs_result ourfs_v7_unlink(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,bool directory);
+enum fs_result ourfs_v7_rename(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,const char *,bool replace);
+enum fs_result ourfs_v7_reflink(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,const char *);
+enum fs_result ourfs_v7_snapshot(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,const char *);
 #endif

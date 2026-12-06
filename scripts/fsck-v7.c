@@ -83,6 +83,7 @@ int main(int argc,char **argv)
             fclose(image);return 1;
         }
         puts("Volume inode reachability, extent ownership and allocation bitmap verified.");
+        if (volume.features&OURFS_V7_CHECKED) { puts("Shared extent leaves and data-block SHA-256 verified."); }
     }
     int closed=fclose(image);
     if (result!=FS_OK || closed) {

@@ -63,6 +63,9 @@ enum app_elf_result app_elf_plan_at(const void *image,size_t bytes,uint64_t bias
 #if defined(__riscv) && __riscv_xlen == 64
     if (pie || library || (u32(p+48)&~1u)) { return APP_ELF_UNSUPPORTED; }
     const unsigned machine=243,entry_align=2;
+#elif defined(__x86_64__) && !__STDC_HOSTED__
+    if (pie || library || u32(p+48)) { return APP_ELF_UNSUPPORTED; }
+    const unsigned machine=62,entry_align=1;
 #else
     if (u32(p+48)) { return APP_ELF_FORMAT; }
     const unsigned machine=183,entry_align=4;

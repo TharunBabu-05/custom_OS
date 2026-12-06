@@ -2,7 +2,7 @@
 
 [![Verification workflow](https://github.com/TharunBabu-05/custom_OS/actions/workflows/verify.yml/badge.svg)](https://github.com/TharunBabu-05/custom_OS/actions/workflows/verify.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-OurOS is an operating system written in C with AArch64 and RV64 assembly. It has its
+OurOS is an operating system written in C and assembly. It has its
 own kernel, device drivers, network stack, filesystems, shell, and application
 runtime. On a Raspberry Pi 5 it boots from USB into a shell with persistent
 storage and supports Ethernet, WPA3 Wi-Fi, and a directly connected USB
@@ -20,11 +20,17 @@ the boot hart. QEMU tests cover persistent v5 `/data`, VirtIO Ethernet
 ARP and ICMP, and separate Sv39 address spaces on two harts.
 [RV64 boot and status](docs/riscv64.md)
 
+The QEMU x86_64 prototype starts four CPUs, handles APIC and UART interrupts,
+and boots the native Ring 3 shell from VirtIO FAT32 storage. QEMU also verifies
+VirtIO Ethernet ARP and ICMP echo.
+[x86_64 boot and status](docs/x86_64.md)
+
 ## What works today
 
-Experimental OurFS v7 mounts read-only on AArch64 and can replay a
-committed journal on a writable transport. QEMU verifies recovery and
-reopening the volume. The Pi image still ships with v5.
+Experimental OurFS v7 supports opt-in writes on checked volumes, including
+file reflinks, bounded directory snapshots, journal replay, and SHA-256
+verification of data blocks. QEMU verifies clone and snapshot isolation after
+reboot. The Pi image ships with v5 `/data`.
 [OurFS v7 format and recovery](docs/ourfs-v7.md)
 
 The experimental OurGUI compositor manages EL0 windows over local sockets.
@@ -228,6 +234,7 @@ trust in the running kernel.
 | Start here | What you’ll find |
 | --- | --- |
 | [`arch/aarch64/`](arch/aarch64/), [`boards/`](boards/), [`boot/rpi5/`](boot/rpi5/) | AArch64 boot and exception entry, board setup, and Pi firmware configuration |
+| [`arch/riscv64/`](arch/riscv64/), [`arch/x86_64/`](arch/x86_64/) | QEMU boot, CPU and interrupt bring-up, and user-mode runtimes for RV64 and x86_64 |
 | [`kernel/core/`](kernel/core/), [`kernel/memory/`](kernel/memory/), [`kernel/process/`](kernel/process/), [`kernel/scheduler/`](kernel/scheduler/) | Kernel monitor, allocation, virtual memory, ELF loading, syscalls, and scheduling |
 | [`drivers/`](drivers/) and [`drivers/platform/`](drivers/platform/) | Interrupts, buses, display, storage, Ethernet, the RP1 peripheral hub, and firmware interfaces |
 | [`filesystem/`](filesystem/) and [`network/`](network/) | Virtual filesystem, disk formats, packet processing, transports, and local sockets |

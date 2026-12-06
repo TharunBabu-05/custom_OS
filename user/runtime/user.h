@@ -3,7 +3,7 @@
 #include "user_abi.h"
 #include "user_security.h"
 #include "app_args.h"
-#if defined(__riscv) && __riscv_xlen == 64
+#if (defined(__riscv) && __riscv_xlen == 64) || defined(__x86_64__)
 int64_t uos_call(unsigned number,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e,uint64_t f);
 static inline int64_t uos_call4(unsigned n,uint64_t a,uint64_t b,uint64_t c,uint64_t d)
 { return uos_call(n,a,b,c,d,0,0); }

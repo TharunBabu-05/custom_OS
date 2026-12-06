@@ -192,6 +192,7 @@ jobs:
           install: >-
             mingw-w64-clang-x86_64-clang
             mingw-w64-clang-x86_64-lld
+            mingw-w64-clang-x86_64-llvm-tools
             mingw-w64-clang-x86_64-compiler-rt
       - name: Locate Clang
         shell: msys2 {0}
@@ -206,6 +207,11 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Set-ExecutionPolicy -Scope Process Bypass -Force
           & scripts/build-riscv64.ps1 -Test
+      - name: Verify x86_64 SMP, VirtIO and Ring 3 shell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-ExecutionPolicy -Scope Process Bypass -Force
+          & scripts/build-x86_64.ps1 -Test
       - name: Cross-build with Clang and run sanitized host suites
         env:
           ASAN_OPTIONS: halt_on_error=1

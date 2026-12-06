@@ -1,0 +1,46 @@
+[CmdletBinding()]
+param([switch]$Test,[switch]$Archive)
+$ErrorActionPreference='Stop'
+. "$PSScriptRoot/windows-tools.ps1"
+Push-Location $ProjectRoot
+try {
+    $clang=if ($env:OUROS_CLANG) { $env:OUROS_CLANG } else { '.dist/msys-clang/clang64/bin/clang.exe' }
+    $clang=(Resolve-Path -LiteralPath $clang).Path
+    $bin=Split-Path -Parent $clang
+    $copy=Join-Path $bin 'llvm-objcopy.exe'
+    $ar=Join-Path $bin 'llvm-ar.exe'
+    $out='build/x86_64-virt'
+    New-Item -ItemType Directory -Force -Path $out | Out-Null
+    $flags=@('--target=x86_64-none-elf','-ffreestanding','-fno-builtin','-fno-pic','-fno-pie','-ffunction-sections','-fdata-sections',
+        '-fno-stack-protector','-mno-red-zone','-mgeneral-regs-only','-O2','-Iinclude','-Iuser/runtime',
+        '-Iuser/runtime/freestanding','-Wall','-Wextra','-Werror')
+    $link=@('-nostdlib','-fuse-ld=lld',"-B$bin",'-Wl,--build-id=none,--gc-sections')
+    function Native([string]$Tool,[string[]]$Arguments) {
+        & $Tool @Arguments
+        if ($LASTEXITCODE) { throw "$Tool failed with exit code $LASTEXITCODE" }
+    }
+    Native $clang ($flags+@('-c','user/runtime/start-x86_64.S','-o',"$out/start.o"))
+    Native $clang ($flags+@('-mcmodel=large','-c','lib/memory.c','-o',"$out/memory.o"))
+    Native $clang ($flags+@('-mcmodel=large','-c','kernel/process/app_args.c','-o',"$out/app_args.o"))
+    Native $ar @('rcsD',"$out/libuos.a","$out/start.o","$out/memory.o","$out/app_args.o")
+    $applications=@()
+    foreach ($app in @('hello','shell','forkchk')) {
+        $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')
+        Native $clang ($flags+$link+@('-mcmodel=large','-Wl,-T,linker/x86_64-user.ld,-z,max-page-size=4096',
+            "user/applications/$app.c","$out/libuos.a",'-o',$exe))
+        $applications+=$exe
+    }
+    Native $clang ($flags+$link+@('-Wl,-T,linker/x86_64-virt.ld','arch/x86_64/boot.S','arch/x86_64/virt.c',
+        'kernel/memory/pages.c','kernel/memory/map.c','kernel/memory/heap.c','filesystem/ramfs.c',
+        'lib/memory.c','kernel/process/elf_app.c','filesystem/fat32.c','drivers/storage/block.c','arch/x86_64/virtio_pci.c',
+        'network/ethernet_ipv4.c',
+        '-o',"$out/kernel.elf"))
+    Native $copy @('-O','binary',"$out/kernel.elf","$out/OurOS-QEMU-x86_64.img")
+    . "$PSScriptRoot/data-format.ps1"
+    $data="$out/data-v5.bin"
+    [IO.File]::WriteAllBytes((Join-Path $ProjectRoot $data),(New-OurOSDataPartition -Version 5))
+    $parameters=@("$out/OurOS-QEMU-x86_64.img",$data)+$applications
+    if ($Test) { $parameters+='--test' }
+    if ($Archive) { $parameters+=@('--archive','image_files/OurOS-QEMU-x86_64.zip') }
+    Native python (@('scripts/test-x86_64.py')+$parameters)
+} finally { Pop-Location }

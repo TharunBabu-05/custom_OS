@@ -149,6 +149,91 @@ static void volume_test(void)
     puts("PASS: expanded WAL replay, inode reachability, sparse reads past 4 GiB, duplicate ownership and bitmap verification.");
 }
 
+static void checked_volume_test(void)
+{
+    static struct ourfs_v7_mutation work;
+    static unsigned char baseline[sizeof(volume_disk)];
+    struct block_device device={.sectors=VOL_SECTORS,.capacity_known=true,
+        .read=volume_read,.write=volume_write,.flush=volume_flush};
+    memset(volume_disk,0,sizeof(volume_disk));
+    unsigned char *super=volume_disk[VOL_START];
+    memcpy(super,"OUROSFV7",8);
+    const uint64_t fields[]={24,5,11,12,6,8,25,OURFS_V7_CHECKED};
+    for (unsigned i=0;i<sizeof(fields)/sizeof(*fields);++i) { field(super,(i+1)*8,fields[i]); }
+    field(volume_disk[104],0,2);field(volume_disk[104],8,1);
+    volume_disk[152][0]=255;volume_disk[152][1]=15;
+    struct ourfs_v7_volume v;
+    unsigned char validation[64],data[8];size_t got;
+    assert(ourfs_v7_volume_open(&v,&device,VOL_START)==FS_OK);
+    assert(ourfs_v7_mkdir(&v,&work,"/parent")==FS_OK);
+    assert(ourfs_v7_replace(&v,&work,"/parent/file",4100,4094,"before",6,false)==FS_OK);
+    assert(ourfs_v7_reflink(&v,&work,"/parent/file","/clone")==FS_OK);
+    assert(ourfs_v7_validate(&v,validation,sizeof(validation))==FS_OK);
+    assert(volume_disk[152][1]==127);
+    memcpy(baseline,volume_disk,sizeof(baseline));
+    unsigned scenarios=0;
+    for (unsigned cut=0;cut<32;++cut) {
+        memcpy(volume_disk,baseline,sizeof(baseline));
+        cut_enabled=true;writes_until_cut=cut;
+        enum fs_result result=ourfs_v7_replace(&v,&work,"/parent/file",4102,4094,"after!",6,true);
+        cut_enabled=false;
+        assert(result==FS_OK || result==FS_IO);
+        bool pending;
+        assert(ourfs_v7_check(&v.journal,&pending)==FS_OK);
+        if (pending) {
+            cut_enabled=true;writes_until_cut=1;
+            assert(ourfs_v7_replay(&v.journal)==FS_IO);
+            cut_enabled=false;
+            ++scenarios;
+        }
+        assert(ourfs_v7_replay(&v.journal)==FS_OK);
+        assert(ourfs_v7_validate(&v,validation,sizeof(validation))==FS_OK);
+        assert(ourfs_v7_read(&v,"/clone",4094,data,sizeof(data),&got)==FS_OK);
+        assert(got==6 && !memcmp(data,"before",6));
+        assert(ourfs_v7_read(&v,"/parent/file",4094,data,sizeof(data),&got)==FS_OK);
+        assert((got==6 && !memcmp(data,"before",6)) || (got==8 && !memcmp(data,"after!\0\0",8)));
+        ++scenarios;
+    }
+    assert(scenarios>32);
+    assert(ourfs_v7_rename(&v,&work,"/parent/file","/parent/new",false)==FS_OK);
+    assert(ourfs_v7_unlink(&v,&work,"/parent",true)==FS_NOT_EMPTY);
+    assert(ourfs_v7_replace(&v,&work,"/parent/new",3,0,"end",3,true)==FS_OK);
+    assert(ourfs_v7_unlink(&v,&work,"/parent/new",false)==FS_OK);
+    assert(ourfs_v7_unlink(&v,&work,"/parent",true)==FS_OK);
+    assert(ourfs_v7_validate(&v,validation,sizeof(validation))==FS_OK);
+    volume_disk[168][100]^=1; /* Block 13 belongs to the surviving clone. */
+    assert(ourfs_v7_read(&v,"/clone",0,data,1,&got)==FS_CORRUPT);
+    assert(ourfs_v7_validate(&v,validation,sizeof(validation))==FS_CORRUPT);
+    volume_disk[168][100]^=1;
+    assert(ourfs_v7_unlink(&v,&work,"/clone",false)==FS_OK);
+    assert(ourfs_v7_validate(&v,validation,sizeof(validation))==FS_OK);
+    assert(volume_disk[152][1]==15);
+    printf("PASS: checked v7 mutations, reflink CoW, block SHA-256 and %u commit/replay interruption outcomes.\n",scenarios);
+
+    memcpy(volume_disk,baseline,sizeof(volume_disk));
+    for (unsigned cut=0;cut<7;++cut) {
+        memcpy(volume_disk,baseline,sizeof(volume_disk));
+        cut_enabled=true;writes_until_cut=cut;
+        enum fs_result result=ourfs_v7_snapshot(&v,&work,"/parent","/snapshot");
+        cut_enabled=false;
+        assert(result==FS_OK || result==FS_IO);
+        assert(ourfs_v7_replay(&v.journal)==FS_OK);
+        assert(ourfs_v7_validate(&v,validation,sizeof(validation))==FS_OK);
+        bool directory;uint64_t bytes;
+        result=ourfs_v7_stat(&v,"/snapshot",&directory,&bytes);
+        if (result==FS_OK) {
+            assert(directory);
+            assert(ourfs_v7_read(&v,"/snapshot/file",4094,data,sizeof(data),&got)==FS_OK);
+            assert(got==6 && !memcmp(data,"before",6));
+        } else { assert(result==FS_NOT_FOUND); }
+        assert(volume_disk[152][1]==127);
+    }
+    assert(ourfs_v7_replace(&v,&work,"/parent/file",3,0,"end",3,false)==FS_OK);
+    assert(ourfs_v7_read(&v,"/snapshot/file",4094,data,sizeof(data),&got)==FS_OK);
+    assert(got==6 && !memcmp(data,"before",6));
+    puts("PASS: v7 snapshot publication is atomic across seven interruption points and shares the original extent leaf.");
+}
+
 int main(void)
 {
     static struct media disk;
@@ -207,4 +292,5 @@ int main(void)
     printf("PASS: v7 journal preserved atomic updates across %u commit/replay interruptions above 4 GiB.\n",scenarios);
     puts("PASS: read-only check, corruption refusal, journal reuse, and destination validation.");
     volume_test();
+    checked_volume_test();
 }

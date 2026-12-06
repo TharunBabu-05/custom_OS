@@ -1192,6 +1192,8 @@ int app_main(void)
     }
 #if defined(__riscv) && __riscv_xlen == 64
     print("OurOS EL0 shell. Type help; exit powers off the RV64 guest.\n");
+#elif defined(__x86_64__)
+    print("OurOS EL0 shell. Type help; exit powers off the x86_64 guest.\n");
 #else
     print("OurOS EL0 shell. Type help; exit returns to monitor.\n");
 #endif

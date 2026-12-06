@@ -7,6 +7,9 @@
 #if defined(__riscv) && __riscv_xlen == 64
 #define APP_VA_BASE 0x40000000ULL
 #define APP_LARGE_BASE APP_VA_BASE
+#elif defined(__x86_64__) && !__STDC_HOSTED__
+#define APP_VA_BASE 0x100000000ULL
+#define APP_LARGE_BASE APP_VA_BASE
 #else
 #define APP_VA_BASE 0x2000000000ULL
 #define APP_LARGE_BASE 0x2070000000ULL
@@ -26,7 +29,7 @@ struct app_image_plan {
 enum app_elf_result { APP_ELF_OK,APP_ELF_ARGUMENT,APP_ELF_FORMAT,
     APP_ELF_BOUNDS,APP_ELF_SEGMENT,APP_ELF_ENTRY,APP_ELF_UNSUPPORTED };
 /* Pure bounded parser; no allocation, copies, mappings or code execution.
- * ELF64LE AArch64. Program headers describe all loading;
+ * ELF64 little-endian for the build architecture. Program headers describe loading;
  * section/debug metadata is deliberately ignored. Failure preserves *out.
  * Each PT_LOAD starts on a page and owns disjoint whole pages, with R,
  * R|X or R|W permissions. Writable executable pages are never accepted. */

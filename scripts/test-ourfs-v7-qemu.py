@@ -12,7 +12,7 @@ SECTOR, BLOCK = 512, 8
 PAYLOAD = b"v7-replayed-payload\n"
 
 
-def fixture(source, destination):
+def fixture(source, destination, checked=False):
     shutil.copyfile(source, destination)
     with destination.open("r+b") as disk:
         disk.seek(470)
@@ -27,15 +27,19 @@ def fixture(source, destination):
         disk.write(bytes(sectors*SECTOR))
         # Blocks 10-13 hold inodes, block 14 is the bitmap, and block 15
         # is the first extent leaf. The reserved journal is at sectors 8-40.
-        write(0, struct.pack("<8s7Q", b"OUROSFV7", sectors//BLOCK, 10, 14, 15, 4, 8, 33))
+        inodes = 8 if checked else 4
+        bitmap, leaf = 10 + inodes, 11 + inodes
+        payload_block = leaf + 1
+        write(0, struct.pack("<8s8Q", b"OUROSFV7", sectors//BLOCK, 10, bitmap, leaf, inodes, 8, 33, int(checked)))
         write(10*BLOCK, struct.pack("<4Q", 2, 1, 0, 0))
         write(11*BLOCK, struct.pack("<4Q", 2, 1, 0, 0) + b"docs")
-        write(12*BLOCK, struct.pack("<4Q", 1, 2, len(PAYLOAD), 15) + b"replay.txt")
-        write(14*BLOCK, b"\xff\xff\x01")
-        write(15*BLOCK, struct.pack("<5Q", 0, 1, 0, 16, 1))
-        write(16*BLOCK, b"old")
+        write(12*BLOCK, struct.pack("<4Q", 1, 2, len(PAYLOAD), leaf) + b"replay.txt")
+        write(bitmap*BLOCK, ((1 << (payload_block+1))-1).to_bytes(3,"little"))
+        digest = hashlib.sha256(PAYLOAD.ljust(SECTOR*BLOCK, b"\0")).digest() if checked else b""
+        write(leaf*BLOCK, struct.pack("<5Q", 0, 1, 0, payload_block, 1)+digest)
+        write(payload_block*BLOCK, b"old")
         payload = PAYLOAD.ljust(SECTOR, b"\0")
-        header = struct.pack("<8sQQ", b"OURWAL7\1", 1, first+16*BLOCK).ljust(480, b"\0")
+        header = struct.pack("<8sQQ", b"OURWAL7\1", 1, first+payload_block*BLOCK).ljust(480, b"\0")
         write(9, payload)
         write(8, header+hashlib.sha256(header+payload).digest())
 
@@ -58,6 +62,33 @@ def run(source, kernel, qemu):
                 if guest.process.wait(timeout=10):
                     raise RuntimeError("v7 QEMU shutdown failed")
         print("PASS: mounted v7, replayed a durable commit, read through VFS, rejected writes, and reopened.")
+        image, overlay = Path(work)/"checked.img", Path(work)/"checked.qcow2"
+        fixture(source,image,checked=True)
+        for reuse in (False, True):
+            with bench["guest_machine"](
+                qemu, kernel, image, overlay, reuse=reuse, mount_expected="/data: OurFS v7 read-only"
+            ) as (guest, _):
+                guest.check("datawrite on", "/data: OurFS v7 writable")
+                if not reuse:
+                    guest.check("cat /data/docs/replay.txt", PAYLOAD.decode().strip())
+                    guest.send("write /data/docs/replay.txt original")
+                    guest.check("stat /data/docs/replay.txt", "type=file bytes=8")
+                    guest.send("reflink /data/docs/replay.txt /data/clone")
+                    guest.check("stat /data/clone", "type=file bytes=8")
+                    guest.send("snapshot /data/docs /data/checkpoint")
+                    guest.check("stat /data/checkpoint/replay.txt", "type=file bytes=8")
+                    guest.send("write /data/docs/replay.txt changed")
+                    guest.send("mv /data/docs/replay.txt /data/current")
+                    guest.send("rmdir /data/docs")
+                    guest.check("stat /data/docs", "fs: path not found")
+                guest.check("cat /data/clone", "original")
+                guest.check("cat /data/checkpoint/replay.txt", "original")
+                guest.check("cat /data/current", "changed")
+                guest.check("datacheck", "PASS: OurFS v7 inode reachability")
+                guest.check("poweroff", "Poweroff: storage synchronized")
+                if guest.process.wait(timeout=10):
+                    raise RuntimeError("checked v7 QEMU shutdown failed")
+        print("PASS: checked v7 VFS writes, snapshots, reflink isolation, rename, removal, and reboot retention.")
 
 
 if __name__=="__main__":

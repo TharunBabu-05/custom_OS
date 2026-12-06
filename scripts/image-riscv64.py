@@ -16,7 +16,7 @@ DATA = START + RESERVED + 2 * FAT_SECTORS
 EOC = 0x0FFFFFFF
 
 
-def write_disk(destination, data_partition, applications):
+def write_disk(destination, data_partition, applications, label=b"OUROSRV64  "):
     if len(applications) > 15:
         raise ValueError("The RV64 boot directory has one cluster")
     mbr = bytearray(SECTOR)
@@ -37,12 +37,14 @@ def write_disk(destination, data_partition, applications):
     struct.pack_into("<IHH", boot, 44, 2, 1, 6)
     boot[64] = 0x80
     boot[66] = 0x29
-    boot[71:90] = b"OUROSRV64  FAT32   "
+    if len(label) != 11:
+        raise ValueError("expected an 11-byte FAT32 volume label")
+    boot[71:90] = label + b"FAT32   "
     boot[510:512] = b"\x55\xaa"
     fat = bytearray(FAT_SECTORS * SECTOR)
     struct.pack_into("<III", fat, 0, 0x0FFFFFF8, EOC, EOC)
     directory = bytearray(SECTOR)
-    directory[:11] = b"OUROSRV64  "
+    directory[:11] = label
     directory[11] = 8
     nxt = 3
     names = set()
@@ -104,7 +106,7 @@ def archive_image(destination, files):
                     if hashlib.file_digest(member, "sha256").digest() != expected:
                         raise ValueError(f"Bad archived SHA-256 for {name}")
         archive.replace(destination)
-    print(f"PASS: RV64 boot ZIP payloads verified at {destination}")
+    print(f"PASS: boot ZIP payloads verified at {destination}")
 
 
 if __name__ == "__main__":

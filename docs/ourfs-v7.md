@@ -14,15 +14,41 @@ bitmap, and linked extent leaves. File sizes and logical block numbers are
 reachability, directory cycles, duplicate names, cross-linked blocks, and
 agreement between referenced blocks and the bitmap.
 
-The AArch64 VFS mounts a validated v7 partition at `/data` for reads. A
-pending committed journal requires a writable transport with durable flush.
-The monitor's `datacheck` runs the metadata validator against the mount.
+The AArch64 VFS initially mounts a validated v7 partition at `/data` for reads.
+A pending committed journal requires a writable transport with durable flush.
+The monitor's `datacheck` checks the mounted volume. `datawrite on` enables
+synchronous root-only mutations on checked volumes with a writable transport.
+An I/O or integrity failure during mutation fences the mount until reboot and
+journal recovery.
+
+In the checked layout, the 64-bit feature field at superblock offset 64 is
+`1`, and the journal reserves at least 21 sectors. Zero selects the legacy
+read-only layout. Each checked extent leaf contains up to eight 56-byte rows
+with a logical block, a physical block, a run length of one, and a SHA-256
+digest of the full 4 KiB data block. Reads verify that digest even when the
+request covers only part of a block.
+
+Create, replace, truncate, unlink and rename publish inode and allocation
+changes through the redo journal. A reflink publishes a second inode pointing
+to the same immutable extent leaf. Updating either file allocates fresh
+blocks before committing the replacement. The last inode to release a leaf
+returns its blocks to the free-space bitmap. Writable files are limited to
+32 KiB and inode allocation reuses entries in the formatted inode table.
+
+The monitor command `snapshot /data/source /data/checkpoint` copies a
+directory tree in one metadata transaction with no data-block copies. It
+publishes up to 20 entries including the new directory, provided that many
+free inode slots exist. Snapshot files share immutable leaves and diverge on
+write. A snapshot of `/data` itself requires that the volume fit the same
+transaction limit and contain no reserved credential, audit, or package paths.
 
 `scripts/fsck-v7.ps1` checks a regular image using the supplied journal and
 home-range geometry. Supply `-VolumeLba` to check inode and allocation
 metadata, and `-Replay` to apply the committed transaction before validation.
 Host tests interrupt commit and replay at LBAs above 4 GiB and verify whole
-old or new contents. A QEMU fixture exercises the mount and recovery path.
+old or new contents. A checked-volume fixture also interrupts mutation and
+then interrupts replay, verifies clone retention, and checks corruption
+rejection. QEMU exercises live VFS mutations and retention across reboot.
 
-Live v7 mutation, an inode allocator, indexed extent trees, and reflinks
-remain open.
+Indexed multi-level extent trees, dynamic inode table growth, and snapshots
+larger than one journal transaction remain open.

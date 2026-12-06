@@ -17,7 +17,7 @@ def checksum(data):
     return (~total) & 65535
 
 
-def net_check(connection):
+def net_check(connection, target="RV64"):
     host = bytes.fromhex("525400334455")
     guest = bytes.fromhex("525400123456")
     src, dst = bytes((192, 0, 2, 1)), bytes((192, 0, 2, 2))
@@ -27,24 +27,24 @@ def net_check(connection):
         with connection.makefile("rb", buffering=0) as incoming:
             prefix = incoming.read(4)
             if len(prefix) != 4:
-                raise RuntimeError("short RV64 Ethernet frame header")
+                raise RuntimeError(f"short {target} Ethernet frame header")
             size = struct.unpack(">I", prefix)[0]
             if not 60 <= size <= 1514:
-                raise RuntimeError("invalid RV64 Ethernet frame size")
+                raise RuntimeError(f"invalid {target} Ethernet frame size")
             data = bytearray()
             while len(data)<size:
                 part=incoming.read(size-len(data))
                 if not part:
-                    raise RuntimeError("short RV64 Ethernet reply")
+                    raise RuntimeError(f"short {target} Ethernet reply")
                 data+=part
         if data[:12] != host + guest:
-            raise RuntimeError("incorrect RV64 Ethernet reply addresses")
+            raise RuntimeError(f"incorrect {target} Ethernet reply addresses")
         return data
 
     arp = bytes.fromhex("0001080006040001") + host + src + bytes(6) + dst
     answered = frame(bytes([255]*6)+host+b"\x08\x06"+arp+bytes(18))
     if answered[12:22] != bytes.fromhex("08060001080006040002") or answered[22:42] != guest+dst+host+src:
-        raise RuntimeError("RV64 ARP response did not match request")
+        raise RuntimeError(f"{target} ARP response did not match request")
     echo = bytearray.fromhex("0800000012340001") + b"ouros-rv"
     struct.pack_into(">H", echo, 2, checksum(echo))
     ip = bytearray.fromhex("450000000001400040010000") + src + dst
@@ -54,8 +54,8 @@ def net_check(connection):
     if (answered[12:14] != b"\x08\x00" or answered[26:34] != dst+src or
             answered[34:36] != b"\0\0" or checksum(answered[14:34]) or
             checksum(answered[34:50]) or answered[38:50] != echo[4:]):
-        raise RuntimeError("RV64 ICMP echo response did not match")
-    print("PASS: RV64 VirtIO-net ARP and ICMP echo over the QEMU socket backend.")
+        raise RuntimeError(f"{target} ICMP echo response did not match")
+    print(f"PASS: {target} VirtIO-net ARP and ICMP echo over the QEMU socket backend.")
 
 
 def main(qemu, kernel, disk, storage="readonly"):

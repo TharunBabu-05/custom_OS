@@ -1,12 +1,17 @@
 #include "user.h"
-#if defined(__riscv) && __riscv_xlen == 64
+#if (defined(__riscv) && __riscv_xlen == 64) || defined(__x86_64__)
 static volatile unsigned initialized=17;
 static volatile unsigned zeroed;
 int app_main(void)
 {
     volatile unsigned stack=23;
-    if (uos_write((const void *)(uintptr_t)0x80200000,1)!=UOS_EFAULT ||
-        uos_getcwd((void *)(uintptr_t)0x40000000,2)!=UOS_EFAULT) { return 3; }
+#if defined(__x86_64__)
+    const uintptr_t kernel_address=0x100000,user_text=0x100000000ULL;
+#else
+    const uintptr_t kernel_address=0x80200000,user_text=0x40000000;
+#endif
+    if (uos_write((const void *)kernel_address,1)!=UOS_EFAULT ||
+        uos_getcwd((void *)user_text,2)!=UOS_EFAULT) { return 3; }
     int64_t pid=uos_fork();
     if (!pid) {
         if (stack!=23 || initialized!=17 || zeroed) { return 1; }
@@ -14,7 +19,11 @@ int app_main(void)
         return stack==42 && initialized==31 && zeroed==1 ? 42 : 1;
     }
     if (pid<0 || uos_wait((uint64_t)pid)!=42 || stack!=23 || initialized!=17 || zeroed) { return 2; }
+#if defined(__x86_64__)
+    uos_puts("PASS: x86_64 fork resumed a child with private stack and writable ELF data.\n");
+#else
     uos_puts("PASS: RV64 fork resumed a child with private stack and writable ELF data.\n");
+#endif
     return 0;
 }
 #else
