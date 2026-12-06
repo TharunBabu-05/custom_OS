@@ -428,7 +428,10 @@ def raft(image,directory):
         restarted.shell()
         peers=",".join(f"{ip(i)}:{PORT}" for i in range(1,4) if i!=first)
         restarted.send(f"bg 30 uraft {first} {PORT} {peers} /data/state {KEY}")
-        restarted.wait(rf"uraft: node={first} port={PORT} restored={persisted}\b")
+        restored=restarted.wait(rf"uraft: node={first} port={PORT} restored=(\d+)\b")
+        if int(restored.group(1))<persisted:
+            raise RuntimeError("Raft commit index regressed across restart")
+        await_replication(restarted,index,"green")
         print("PASS: the former leader restored its committed B+Tree checkpoint after a QEMU poweroff.",flush=True)
 
 

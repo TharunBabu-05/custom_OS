@@ -97,6 +97,17 @@ int stop(void) { puts("short-circuit-broken"); return 0; }
 #define SCALE(x) PLUS((x), PLUS(2, 3))
 #define ZERO() 0
 #define KEEP(x) "x"
+#define FEATURE_OFF 0x0
+#define FEATURE FEATURE_OFF
+#if FEATURE
+#error disabled alias expanded as true
+#elif !defined(MISSING_FEATURE)
+#define TEST_SEED 1
+#elif defined(FEATURE)
+#error elif evaluated after a matching branch
+#else
+#error else selected after a matching branch
+#endif
 enum Size { BASE = (1 << 1), WIDTH = PLUS(BASE, 1), NEXT, MASK = (1 << NEXT) | WIDTH };
 struct Point { int x; int y; };
 struct Shape { struct Point corner[BASE]; int tail; char code; };
@@ -110,6 +121,9 @@ int frame(int seed) {
     if (value.wide == 42) { return buffer[1535]; }
     return 0;
 }
+int arguments(int a, int b, int c, int d, long e, int f, int g, int h) {
+    return a + b + c + d + e + f + g + h == 36;
+}
 int main(void) {
     struct Shape shape = { { { SCALE(PLUS(1, 2)), NEXT }, { WIDTH } }, MASK };
     enum Size size = NEXT;
@@ -119,7 +133,8 @@ int main(void) {
     case WIDTH + 1:
         if (shape.corner[0].x == 8 && shape.corner[0].y == 4 && shape.corner[1].x == 3 &&
             shape.corner[1].y == 0 && shape.tail == 19 && shape.code == ZERO() &&
-            values[0] == 5 && values[3] == 0 && *label == 'x' && frame(1) == 41) {
+            values[0] == 5 && values[3] == 0 && *label == 'x' && frame(TEST_SEED) == 41 &&
+            arguments(1, 2, 3, 4, 5, 6, 7, 8)) {
             puts("typed-compiler-ok");
             return 0;
         }
@@ -311,6 +326,9 @@ def check_compilers(guest):
     guest.app("run /data/compiled.elf", r"^compiler-ok$")
     guest.app("ucc /boot/QTESTMCR.BIN -o /data/typed.elf")
     guest.app("run /data/typed.elf", r"^typed-compiler-ok$")
+    guest.app("ucc /boot/QTESTMCR.BIN -o /data/typed-copy.elf")
+    guest.app("cmp /data/typed.elf /data/typed-copy.elf")
+    guest.send("rm /data/typed-copy.elf")
     guest.app("ucc /boot/QTESTMB.BIN -o /data/typed.elf", r"macro argument count", status=1)
     guest.app("run /data/typed.elf", r"^typed-compiler-ok$")
     guest.app("ucc /boot/QTESTASM.BIN -o /data/compiled.elf", r"ucc: line", status=1)
@@ -597,6 +615,29 @@ def run_self_hosting(qemu, kernel, image):
             self_hosting(guest)
 
 
+def run_zlib(qemu, kernel, image):
+    BUILD.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="zlib-port-", dir=BUILD) as temp:
+        scratch = Path(temp) / "scratch.img"
+        shutil.copyfile(image, scratch)
+        for first in (True, False):
+            with Guest(qemu, kernel, scratch, 0, BUILD / f"zlib-port-{first}.log") as guest:
+                guest.boot()
+                guest.shell()
+                if first:
+                    guest.app("run -t 30 /boot/ZEXAMPLE.ELF /data/zexample.gz", r"^zlib version 1\.4 ", timeout=40)
+                guest.app("hexdump -n 3 /data/zexample.gz", r"1f 8b 08")
+                if not first:
+                    guest.app("/boot/COMPRESS.ELF gunzip /data/zexample.gz > /tmp/zexample.txt")
+                    guest.expect("cat /tmp/zexample.txt", r"^hello, hello!")
+                guest.monitor()
+                guest.expect("fileinfo", "Open files: 0/16")
+                guest.expect("poweroff", "Poweroff: storage synchronized and idle")
+                if guest.process.wait(timeout=10):
+                    raise RuntimeError("zlib test guest did not shut down cleanly")
+    print("PASS: upstream zlib example with dynamic libc; native gunzip read its output after a QEMU restart.")
+
+
 def run(qemu, kernel, image):
     BUILD.mkdir(parents=True, exist_ok=True)
     with socket.socket() as listener:
@@ -632,12 +673,14 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--fixtures", type=Path, help="Write the boot fixtures to a staging directory")
     mode.add_argument("--image", type=Path, help="Test a writable v5 image built with the boot fixtures")
-    parser.add_argument("--self-hosting", action="store_true", help="Test the SDK, ugit and full-screen editor")
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--self-hosting", action="store_true", help="Test the SDK, ugit and full-screen editor")
+    suite.add_argument("--zlib", action="store_true", help="Test the upstream zlib example on a -ZlibPort image")
     parser.add_argument("--kernel", type=Path, default=BUILD / "kernel.bin")
     parser.add_argument("--qemu", type=Path, default=ROOT / ".dist/qemu/qemu-system-aarch64.exe")
     args = parser.parse_args()
     if args.fixtures:
         fixtures(args.fixtures)
     else:
-        verify = run_self_hosting if args.self_hosting else run
+        verify = run_zlib if args.zlib else run_self_hosting if args.self_hosting else run
         verify(args.qemu.resolve(strict=True), args.kernel.resolve(strict=True), args.image.resolve(strict=True))

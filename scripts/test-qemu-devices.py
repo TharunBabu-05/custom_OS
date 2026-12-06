@@ -320,6 +320,16 @@ def ourgui(guest):
     files=guest.await_screen("ourgui-file-window",
                        lambda screen: pixel(screen, 886, 420) == bytes((40, 86, 154)),
                        "EL0 window title did not appear in the canvas")
+    guest.pointer(986, 423, True)
+    guest.pointer(986, 423, False)
+    guest.await_screen("ourgui-minimized",
+                       lambda screen: pixel(screen, 886, 420) == bytes((20, 32, 44)),
+                       "The file window did not minimize")
+    guest.pointer(900, 590, True)
+    guest.pointer(900, 590, False)
+    guest.await_screen("ourgui-restored",
+                       lambda screen: pixel(screen, 886, 420) == bytes((40, 86, 154)),
+                       "The taskbar did not restore the file window")
     guest.pointer(955, 465, True)
     guest.pointer(955, 465, False)
     guest.keyboard(["left"])

@@ -68,7 +68,8 @@ static bool window_image(const struct image_info *image,const uint32_t *data,boo
         struct canvas_input event;
         int64_t end=check ? uos_time_ms()+2800 : INT64_MAX;
         while (uos_time_ms()<end) {
-            if (gui_next(&window,&event,200) && event.kind==CANVAS_KEY && event.key=='q') { break; }
+            if (gui_next(&window,&event,200) && event.kind==CANVAS_KEY &&
+                (event.key=='q' || event.key==CANVAS_CLOSE)) { break; }
         }
     }
     gui_close(&window);

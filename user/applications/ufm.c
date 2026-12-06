@@ -145,12 +145,12 @@ static int gui_browser(struct pane *pane,bool check)
     int64_t end=check ? uos_time_ms()+2800 : INT64_MAX;
     while (ok && uos_time_ms()<end) {
         memset(window.pixels,0,GUI_BYTES);
-        gui_text(window.pixels,0,0,pane->path,0x07ff);
-        for (unsigned row=0;row<3;++row) {
+        gui_text_scaled(window.pixels,0,0,pane->path,0x07ff,16);
+        for (unsigned row=0;row<2;++row) {
             struct uos_entry entry;
             unsigned index=pane->top+row;
             if (uos_readdir(pane->path,index,&entry)<=0) { break; }
-            unsigned y=(row+1)*8;
+            unsigned y=16+row*8;
             if (index==pane->row) {
                 for (unsigned i=y*GUI_WIDTH;i<(y+8)*GUI_WIDTH;++i) { window.pixels[i]=0x21ab; }
             }
@@ -172,21 +172,21 @@ static int gui_browser(struct pane *pane,bool check)
         struct uos_entry entry;
         if (event.kind==CANVAS_POINTER) {
             bool down=(event.buttons&1)!=0;
-            if (down && !pressed && event.y>=8 && event.y<GUI_HEIGHT) {
-                unsigned selected=pane->top+(unsigned)event.y/8-1;
+            if (down && !pressed && event.y>=16 && event.y<GUI_HEIGHT) {
+                unsigned selected=pane->top+((unsigned)event.y-16)/8;
                 if (uos_readdir(pane->path,selected,&entry)>0) { pane->row=selected; }
             }
             pressed=down;
             continue;
         }
         if (event.kind!=CANVAS_KEY) { continue; }
-        if (event.key=='q') { break; }
+        if (event.key=='q' || event.key==CANVAS_CLOSE) { break; }
         if (event.key==UOS_KEY_LEFT) { parent(pane);continue; }
         if ((event.key=='k' || event.key==UOS_KEY_UP) && pane->row) { --pane->row; }
         if ((event.key=='j' || event.key==UOS_KEY_DOWN) &&
             uos_readdir(pane->path,pane->row+1,&entry)>0) { ++pane->row; }
         if (pane->row<pane->top) { pane->top=pane->row; }
-        if (pane->row>=pane->top+3) { pane->top=pane->row-2; }
+        if (pane->row>=pane->top+2) { pane->top=pane->row-1; }
         if (event.key=='c' || event.key==CANVAS_COPY || event.key=='\n' ||
             event.key=='\r' || event.key==UOS_KEY_RIGHT) {
             char target[256];

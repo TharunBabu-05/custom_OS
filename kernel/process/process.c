@@ -4976,6 +4976,13 @@ static int64_t numbered_control(struct process *p,const struct exception_frame *
             if (fetch) { user_copy(p,flags,&message,bytes,true); }
             return 0;
         }
+        if (arg==UOS_IOCTL_CANVAS_REGION) {
+            struct canvas_region region;
+            if (f->x[4]!=sizeof(region) || !user_range(p,flags,sizeof(region),false)) { return UOS_EFAULT; }
+            user_copy(p,flags,&region,sizeof(region),false);
+            enum fs_result result=kfile_ioctl(numbered_owner(p->owner),fd.token,(unsigned)arg,&region,sizeof(region));
+            return result==FS_OK ? 0 : numbered_error(result);
+        }
         if (f->x[4]>sizeof(struct uos_fb_mode)) { return UOS_ENOTTY; }
         size_t bytes=(size_t)f->x[4];
         if (!user_range(p,flags,bytes,true)) { return UOS_EFAULT; }

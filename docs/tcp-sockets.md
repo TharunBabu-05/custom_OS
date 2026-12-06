@@ -205,6 +205,10 @@ run a command. Public point files are 64 bytes of big-endian X and Y. Private
 scalar files are 32 bytes. Use private key paths readable only by their
 owner for regular use. The fixture generator creates disposable keys for
 the QEMU test image.
+
+`ssh listen` keeps one listener for successive authenticated sessions
+within its time limit. Launch it as a shell background job when you need
+the local prompt during a remote session.
 [SSH transport](https://www.rfc-editor.org/rfc/rfc4253) · [ECDH and ECDSA](https://www.rfc-editor.org/rfc/rfc5656) · [AES-GCM framing](https://www.rfc-editor.org/rfc/rfc5647)
 
 ```text

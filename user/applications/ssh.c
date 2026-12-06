@@ -285,18 +285,14 @@ static int client_command(struct ssh_peer *ssh,struct channel *c,const char *com
         else if (type!=96 && type!=99) { return 1; }
     }
 }
-static int64_t accept_one(unsigned port,int64_t deadline)
+static int64_t accept_client(uint64_t listener,int64_t deadline)
 {
-    int64_t listener=uos_tcp_listen((uint16_t)port);
-    if (listener<0) { return listener; }
-    printf("sshd: listening on port %u\n",port);
     int64_t client=UOS_EAGAIN;
     while (client==UOS_EAGAIN && uos_time_ms()<deadline) {
         int64_t ready=uos_socket_wait(UOS_EVENT_TCP,(uint64_t)listener,UOS_EVENT_READ,1000);
         if (ready<0) { client=ready;break; }
         client=uos_tcp_accept((uint64_t)listener);
     }
-    (void)uos_tcp_close((uint64_t)listener);
     return client;
 }
 static size_t keyring_sign_ssh(void *context,const uint8_t digest[32],uint8_t der[72])
@@ -310,12 +306,14 @@ int app_main(void)
     char mode[16],port_text[8],username[64],path[256],command[COMMAND_BYTES]={0};
     int64_t argc=uos_argc();
     unsigned port,seconds=90;
-    bool server=argc>=2 && uos_arg(1,mode,sizeof(mode))>0 && text_equal(mode,"serve");
-    if ((server ? argc<6 || argc>7 : argc!=7) || uos_arg(2,port_text,sizeof(port_text))<=0 ||
+    bool have_mode=argc>=2 && uos_arg(1,mode,sizeof(mode))>0;
+    bool repeat=have_mode && text_equal(mode,"listen");
+    bool server=repeat || (have_mode && text_equal(mode,"serve"));
+    if (!have_mode || (server ? argc<6 || argc>7 : argc!=7) || uos_arg(2,port_text,sizeof(port_text))<=0 ||
         !text_count(port_text,65535,&port) || !port || uos_arg(3,username,sizeof(username))<=0 ||
         (server && argc==7 && (uos_arg(6,mode,sizeof(mode))<=0 || !text_count(mode,300,&seconds) || !seconds)) ||
         (!server && uos_arg(6,command,sizeof(command))<=0)) {
-        uos_puts("Usage: ssh serve PORT USER HOST-KEY.BIN|@KEY AUTH-PUBLIC.BIN [SECONDS]\n"
+        uos_puts("Usage: ssh serve|listen PORT USER HOST-KEY.BIN|@KEY AUTH-PUBLIC.BIN [SECONDS]\n"
                  "       ssh ADDRESS PORT USER HOST-PUBLIC.BIN CLIENT-KEY.BIN|@KEY COMMAND\n");
         return 2;
     }
@@ -343,14 +341,25 @@ int app_main(void)
     }
     struct ssh_peer *ssh=keys ? calloc(1,sizeof(*ssh)) : NULL;
     int status=1;
-    if (ssh) {
+    int64_t listener=ssh && server ? uos_tcp_listen((uint16_t)port) : UOS_ERROR;
+    if (listener>=0) { printf("sshd: listening on port %u\n",port); }
+    int64_t end=uos_time_ms()+(int64_t)seconds*1000;
+    while (ssh && (!server || listener>=0)) {
         struct tls_net tcp={.deadline=uos_time_ms()+(int64_t)seconds*1000};
-        int64_t client=server ? accept_one(port,tcp.deadline) : UOS_ERROR;
+        int64_t client=server ? accept_client((uint64_t)listener,end) : UOS_ERROR;
+        if (server && client<0) {
+            status=repeat && client==UOS_EAGAIN ? 0 : 1;
+            break;
+        }
+        if (server && !repeat) {
+            (void)uos_tcp_close((uint64_t)listener);listener=UOS_ERROR;
+        }
         if (!server) {
             struct uos_tcp_peer peer;
             if (tls_net_peer(mode,port_text,&peer) && tls_net_open(&tcp,&peer)) { client=(int64_t)tcp.socket; }
         }
         if (client>=0) {
+            status=1;
             tcp.socket=(uint64_t)client;
             ssh->io=(struct ssh_io){&tcp,read_tcp,write_tcp,random_bytes};
             struct channel c={0};
@@ -362,15 +371,22 @@ int app_main(void)
                            ssh_authenticate(ssh,server,username,credential))) { uos_puts("ssh: authentication failed\n"); }
             else if (!open_channel(ssh,server,&c)) { uos_puts("ssh: session channel rejected\n"); }
             else {
-                crypto_wipe(identity,sizeof(identity));crypto_wipe(credential,sizeof(credential));
+                if (!repeat) {
+                    crypto_wipe(identity,sizeof(identity));crypto_wipe(credential,sizeof(credential));
+                }
                 status=server ? !serve_channel(ssh,&tcp,&c) : client_command(ssh,&c,command);
             }
             (void)uos_tcp_shutdown_write(tcp.socket);
             (void)uos_socket_wait(UOS_EVENT_TCP,tcp.socket,UOS_EVENT_FIN_ACK,1000);
             tls_net_close(&tcp);
         }
-        crypto_wipe(ssh,sizeof(*ssh));free(ssh);
+        crypto_wipe(ssh,sizeof(*ssh));
+        if (!repeat) { break; }
+        if (status) { uos_puts("sshd: session failed\n"); }
+        status=0;
     }
+    if (listener>=0) { (void)uos_tcp_close((uint64_t)listener); }
+    free(ssh);
     crypto_wipe(identity,sizeof(identity));crypto_wipe(credential,sizeof(credential));
     if (status && server) { uos_puts("sshd: session failed\n"); }
     return status;

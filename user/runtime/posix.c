@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
+#include <string.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -22,6 +23,37 @@ int *__uos_errno_location(void)
         current=slot;
     }
     return (int *)(current==slot ? current : slot);
+}
+
+char *strerror(int error)
+{
+    switch (error) {
+    case 0:return "No error";
+    case EPERM:return "Operation not permitted";
+    case ENOENT:return "No such file or directory";
+    case ESRCH:return "No such process";
+    case EINTR:return "Interrupted operation";
+    case EIO:return "Input/output error";
+    case E2BIG:return "Argument list too long";
+    case EBADF:return "Bad file descriptor";
+    case ECHILD:return "No child process";
+    case EAGAIN:return "Resource temporarily unavailable";
+    case ENOMEM:return "Out of memory";
+    case EACCES:return "Permission denied";
+    case EFAULT:return "Bad address";
+    case EBUSY:return "Resource busy";
+    case EEXIST:return "File exists";
+    case EINVAL:return "Invalid argument";
+    case EMFILE:return "Too many open files";
+    case ENOTTY:return "Inappropriate device operation";
+    case ENOSPC:return "No space left on device";
+    case EROFS:return "Read-only filesystem";
+    case EPIPE:return "Broken pipe";
+    case EDEADLK:return "Resource deadlock";
+    case ELOOP:return "Too many symbolic links";
+    case ETIMEDOUT:return "Operation timed out";
+    default:return "Unknown error";
+    }
 }
 extern void uos_signal_restorer(void);
 

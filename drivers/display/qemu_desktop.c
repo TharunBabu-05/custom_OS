@@ -166,6 +166,7 @@ enum { FILE_X=220,FILE_Y=75,FILE_W=620,FILE_H=454,FILES_BUTTON=12+131*WINDOWS,
        CUBE_BUTTON=FILES_BUTTON+110,CONTROL_BUTTON=CUBE_BUTTON+110 };
 static const struct ui_rect files_rect={FILE_X,FILE_Y,FILE_W,FILE_H};
 static const struct ui_rect canvas_rect={866,374,CANVAS_WIDTH+16,CANVAS_HEIGHT+TITLE+16};
+static struct canvas_region canvas_region;
 static struct ui_rect bar(void)
 { return (struct ui_rect){0,(int)desktop.mode.height-BAR,(int)desktop.mode.width,BAR}; }
 
@@ -761,7 +762,8 @@ enum fs_result fb_desktop_canvas_write(uint64_t owner,uint64_t offset,const void
 {
     if (!desktop.active || !canvas.owner) { return FS_NOT_READY; }
     if (canvas.owner!=owner) { return FS_ACCESS; }
-    if (offset!=canvas.staged || bytes>CANVAS_BYTES-canvas.staged) { return FS_BAD_ARGUMENT; }
+    size_t expected=canvas_region.width ? canvas_region.width*canvas_region.height*sizeof(uint32_t) : CANVAS_BYTES;
+    if (offset!=canvas.staged || bytes>expected-canvas.staged) { return FS_BAD_ARGUMENT; }
     memcpy((unsigned char *)canvas.back+canvas.staged,data,bytes);
     canvas.staged+=bytes;
     *written=bytes;
@@ -782,6 +784,16 @@ enum fs_result fb_desktop_canvas_ioctl(uint64_t owner,unsigned request,void *dat
         --canvas.count;
         return FS_OK;
     }
+    if (request==UOS_IOCTL_CANVAS_REGION) {
+        if (canvas.owner!=owner) { return FS_ACCESS; }
+        if (!canvas.valid || bytes!=sizeof(struct canvas_region) || !data) { return FS_BAD_ARGUMENT; }
+        const struct canvas_region *region=data;
+        if (region->x>=CANVAS_WIDTH || region->y>=CANVAS_HEIGHT ||
+            !region->width || region->width>CANVAS_WIDTH-region->x ||
+            !region->height || region->height>CANVAS_HEIGHT-region->y) { return FS_BAD_ARGUMENT; }
+        canvas_region=*region;canvas.staged=0;
+        return FS_OK;
+    }
     if (bytes) { return FS_BAD_ARGUMENT; }
     if (request==UOS_IOCTL_CANVAS_BEGIN) {
         if (canvas.owner && canvas.owner!=owner) { return FS_BUSY; }
@@ -790,12 +802,23 @@ enum fs_result fb_desktop_canvas_ioctl(uint64_t owner,unsigned request,void *dat
             if (!front || !back) { (void)kfree(front);(void)kfree(back);return FS_NO_MEMORY; }
             canvas.front=front;canvas.back=back;
         }
-        canvas.owner=owner;canvas.staged=0;
+        canvas.owner=owner;canvas.staged=0;canvas_region=(struct canvas_region){0};
         if (!canvas.open) { canvas.open=true;damage(padded(canvas_rect));damage(bar()); }
         return FS_OK;
     }
-    if (request!=UOS_IOCTL_CANVAS_PRESENT || canvas.staged!=CANVAS_BYTES) { return FS_BAD_ARGUMENT; }
+    if (request!=UOS_IOCTL_CANVAS_PRESENT) { return FS_BAD_ARGUMENT; }
     if (canvas.owner!=owner) { return FS_ACCESS; }
+    if (canvas_region.width) {
+        unsigned x=canvas_region.x,y=canvas_region.y,w=canvas_region.width,h=canvas_region.height;
+        if (canvas.staged!=w*h*sizeof(uint32_t)) { return FS_BAD_ARGUMENT; }
+        for (unsigned row=0;row<h;++row) {
+            memcpy(canvas.front+(y+row)*CANVAS_WIDTH+x,canvas.back+row*w,w*sizeof(uint32_t));
+        }
+        if (canvas.open) { damage((struct ui_rect){canvas_rect.x+8+x,canvas_rect.y+TITLE+8+y,w,h}); }
+        canvas_region=(struct canvas_region){0};canvas.staged=0;
+        return FS_OK;
+    }
+    if (canvas.staged!=CANVAS_BYTES) { return FS_BAD_ARGUMENT; }
     uint32_t *old=canvas.front;
     canvas.front=canvas.back;canvas.back=old;
     canvas.valid=true;canvas.staged=0;
@@ -807,6 +830,7 @@ void fb_desktop_canvas_release(uint64_t owner)
 {
     if (canvas.owner==owner) {
         canvas.owner=0;canvas.staged=0;canvas.head=canvas.count=0;canvas.input=canvas.focus=false;
+        canvas_region=(struct canvas_region){0};
     }
 }
 

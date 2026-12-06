@@ -125,6 +125,45 @@ static struct macro *find(struct preprocessor *pp,const char *p,size_t n)
     return NULL;
 }
 
+/* A bounded subset of preprocessing expressions, including macro aliases. */
+static bool condition_value(struct preprocessor *pp,const char *text,bool *value,unsigned depth)
+{
+    if (depth>INCLUDE_DEPTH) { return false; }
+    const char *p=horizontal(text);
+    bool inverse=false;
+    while (*p=='!') { inverse=!inverse;p=horizontal(p+1); }
+    bool result;
+    if (isdigit((unsigned char)*p)) {
+        char *end;
+        result=strtoul(p,&end,0)!=0;
+        if (*horizontal(end)) { return false; }
+    } else {
+        const char *end=p;
+        while (ident((unsigned char)*end)) { ++end; }
+        if (end==p) { return false; }
+        bool defined=end-p==7 && !memcmp(p,"defined",7);
+        if (defined) {
+            p=horizontal(end);
+            bool bracket=*p=='(';
+            if (bracket) { p=horizontal(p+1); }
+            if (!isalpha((unsigned char)*p) && *p!='_') { return false; }
+            end=p;
+            while (ident((unsigned char)*end)) { ++end; }
+            result=find(pp,p,(size_t)(end-p))!=NULL;
+            end=horizontal(end);
+            if (bracket && *end++!=')') { return false; }
+            if (*horizontal(end)) { return false; }
+        } else {
+            if (*horizontal(end)) { return false; }
+            struct macro *m=find(pp,p,(size_t)(end-p));
+            result=false;
+            if (m && !m->function && !condition_value(pp,m->value,&result,depth+1)) { return false; }
+        }
+    }
+    *value=result!=inverse;
+    return true;
+}
+
 /* Comments and quoted literals are copied without expanding their contents. */
 static bool expand(struct preprocessor *pp,const char *p,const char *end,bool *comment,unsigned depth)
 {
@@ -244,15 +283,25 @@ static bool process(struct preprocessor *pp,const char *path,const char *p,unsig
             arg=horizontal(arg);
 #define IS(s) (command==sizeof(s)-1 && !memcmp(op,s,sizeof(s)-1))
             if (IS("ifdef") || IS("ifndef") || IS("if")) {
-                const char *tail=arg;
-                while (ident((unsigned char)*tail)) { ++tail; }
-                if (levels==CONDITIONS || tail==arg || *horizontal(tail)) { goto fail; }
-                struct macro *m=find(pp,arg,(size_t)(tail-arg));
-                bool present=m && m->name[0];
-                bool test=IS("if") ? (present ? strcmp(m->value,"0")!=0 : !strcmp(arg,"1")) :
-                    (IS("ifdef") ? present : !present);
+                if (levels==CONDITIONS) { goto fail; }
+                bool test=false;
+                if (enabled && IS("if") && !condition_value(pp,arg,&test,0)) { goto fail; }
+                if (!IS("if")) {
+                    const char *tail=arg;
+                    if (!isalpha((unsigned char)*tail) && *tail!='_') { goto fail; }
+                    while (ident((unsigned char)*tail)) { ++tail; }
+                    if (*horizontal(tail)) { goto fail; }
+                    test=(find(pp,arg,(size_t)(tail-arg))!=NULL)==IS("ifdef");
+                }
                 condition[levels].parent=enabled;condition[levels].condition=test;condition[levels++].alternate=false;
                 enabled=enabled && test;
+            } else if (IS("elif")) {
+                if (!levels || !*arg || condition[levels-1].alternate) { goto fail; }
+                bool test=false;
+                if (condition[levels-1].parent && !condition[levels-1].condition &&
+                    !condition_value(pp,arg,&test,0)) { goto fail; }
+                enabled=condition[levels-1].parent && test;
+                condition[levels-1].condition|=test;
             } else if (IS("else")) {
                 if (!levels || *arg || condition[levels-1].alternate) { goto fail; }
                 condition[levels-1].alternate=true;

@@ -5,6 +5,8 @@
 enum { CANVAS_WIDTH=256, CANVAS_HEIGHT=192, CANVAS_BYTES=CANVAS_WIDTH*CANVAS_HEIGHT*4 };
 enum { UOS_IOCTL_CANVAS_BEGIN=33, UOS_IOCTL_CANVAS_PRESENT=34 };
 enum { UOS_IOCTL_CANVAS_INPUT=35,CANVAS_KEY=1,CANVAS_POINTER=2 };
-enum { CANVAS_COPY=256,CANVAS_PASTE };
+enum { UOS_IOCTL_CANVAS_REGION=36 };
+struct canvas_region { uint32_t x,y,width,height; };
+enum { CANVAS_COPY=256,CANVAS_PASTE,CANVAS_CLOSE };
 struct canvas_input { int32_t x,y,key;uint32_t kind,buttons; };
 #endif

@@ -2,14 +2,14 @@
 #include "libc.h"
 #include "../../drivers/display/font8x8.h"
 
-enum { TITLE=10 };
+enum { TITLE=10,TASKBAR=16,WORK_HEIGHT=CANVAS_HEIGHT-TASKBAR,TAB_WIDTH=CANVAS_WIDTH/GUI_WINDOWS };
 struct window {
     char peer[UOS_LOCAL_NAME_MAX+1],title[24];
     const uint16_t *pixels;
     struct ui_rect rect;
     uint64_t order;
     int64_t activity;
-    bool live;
+    bool live,minimized;
 };
 static struct {
     struct window windows[GUI_WINDOWS];
@@ -46,7 +46,8 @@ static int top(void)
 {
     int position=-1;
     for (unsigned i=0;i<GUI_WINDOWS;++i) {
-        if (desktop.windows[i].live && (position<0 || desktop.windows[i].order>desktop.windows[position].order)) {
+        if (desktop.windows[i].live && !desktop.windows[i].minimized &&
+            (position<0 || desktop.windows[i].order>desktop.windows[position].order)) {
             position=(int)i;
         }
     }
@@ -55,19 +56,27 @@ static int top(void)
 static bool render(int canvas,struct ui_rect damage)
 {
     struct ui_rect clip=ui_intersect(screen,damage);
+    if (clip.w<=0 || clip.h<=0) { return true; }
     for (int y=clip.y;y<clip.y+clip.h;++y) {
         for (int x=clip.x;x<clip.x+clip.w;++x) {
             const struct window *front=NULL;
             for (unsigned i=0;i<GUI_WINDOWS;++i) {
                 const struct window *win=&desktop.windows[i];
-                if (win->live && ui_contains(win->rect,x,y) && (!front || win->order>front->order)) { front=win; }
+                if (win->live && !win->minimized && ui_contains(win->rect,x,y) &&
+                    (!front || win->order>front->order)) { front=win; }
             }
             uint32_t pixel=0xff14202c;
             if (front) {
                 int lx=x-front->rect.x,ly=y-front->rect.y;
                 if (ly<TITLE) {
                     pixel=desktop.focus>=0 && front==&desktop.windows[desktop.focus] ? 0xff28569a : 0xff243044;
-                    if (lx>=3 && ly>=1 && ly<=8 && (size_t)(lx-3)/8<strlen(front->title)) {
+                    if (lx>=front->rect.w-20 && lx<front->rect.w-1 && ly>=1 && ly<=8) {
+                        bool close=lx>=front->rect.w-10;
+                        unsigned column=(unsigned)(lx-front->rect.w+20)%10;
+                        unsigned row=(unsigned)ly-1;
+                        pixel=close ? 0xff973743 : 0xff426889;
+                        if (font[(close ? 'x' : '-')-32][row]&(1u<<column)) { pixel=0xffffffff; }
+                    } else if (lx>=3 && ly>=1 && ly<=8 && (size_t)(lx-3)/8<strlen(front->title)) {
                         unsigned ch=(unsigned char)front->title[(lx-3)/8];
                         if (ch>=32 && ch<=126 && (font[ch-32][ly-1]&(1u<<((lx-3)%8)))) { pixel=0xffffffff; }
                     }
@@ -80,14 +89,34 @@ static bool render(int canvas,struct ui_rect damage)
                     pixel=0xff000000u|((uint32_t)(sample&0xf800)<<8)|((uint32_t)(sample&0x7e0)<<5)|((sample&31u)<<3);
                 }
             }
+            if (y>=WORK_HEIGHT) {
+                unsigned slot=(unsigned)x/TAB_WIDTH, column=(unsigned)x%TAB_WIDTH;
+                const struct window *tab=&desktop.windows[slot];
+                pixel=tab->live && column<TAB_WIDTH-2 ?
+                    (tab->minimized ? 0xff354557 : slot==(unsigned)desktop.focus ? 0xff28569a : 0xff243044) :
+                    0xff101923;
+                if (tab->live && column>=3 && column<TAB_WIDTH-3 && y>=WORK_HEIGHT+4 && y<WORK_HEIGHT+12) {
+                    unsigned index=(column-3)/8,ch=(unsigned char)tab->title[index];
+                    if (index<strlen(tab->title) && ch>=32 && ch<=126 &&
+                        (font[ch-32][y-WORK_HEIGHT-4]&(1u<<((column-3)%8)))) { pixel=0xffffffff; }
+                }
+            }
             desktop.pixels[(unsigned)y*CANVAS_WIDTH+(unsigned)x]=pixel;
         }
     }
     if (canvas<0) { return true; }
     if (uos_nfd_seek((unsigned)canvas,0,UOS_SEEK_SET)) { return false; }
-    const char *pixels=(const char *)desktop.pixels;
-    for (unsigned offset=0;offset<CANVAS_BYTES;offset+=512) {
-        if (uos_nfd_write((unsigned)canvas,pixels+offset,512)!=512) { return false; }
+    if (clip.w!=CANVAS_WIDTH || clip.h!=CANVAS_HEIGHT) {
+        struct canvas_region region={(unsigned)clip.x,(unsigned)clip.y,(unsigned)clip.w,(unsigned)clip.h};
+        if (uos_ioctl((unsigned)canvas,UOS_IOCTL_CANVAS_REGION,&region,sizeof(region))) { return false; }
+    }
+    for (int y=clip.y;y<clip.y+clip.h;++y) {
+        const unsigned char *row=(const unsigned char *)(desktop.pixels+y*CANVAS_WIDTH+clip.x);
+        unsigned bytes=(unsigned)clip.w*sizeof(uint32_t);
+        for (unsigned offset=0;offset<bytes;offset+=512) {
+            unsigned length=bytes-offset>512 ? 512 : bytes-offset;
+            if (uos_nfd_write((unsigned)canvas,row+offset,length)!=length) { return false; }
+        }
     }
     return !uos_ioctl((unsigned)canvas,UOS_IOCTL_CANVAS_PRESENT,NULL,0);
 }
@@ -153,7 +182,7 @@ static bool receive(unsigned socket,int canvas)
             } else if (request.op==GUI_PRESENT && request.x>=0 && request.x<GUI_WIDTH &&
                        request.y>=0 && request.y<GUI_HEIGHT && request.w>0 && request.w<=GUI_WIDTH-request.x &&
                        request.h>0 && request.h<=GUI_HEIGHT-request.y) {
-                healthy=good=render(canvas,damage_rect(&desktop.windows[slot],&request));
+                healthy=good=desktop.windows[slot].minimized || render(canvas,damage_rect(&desktop.windows[slot],&request));
             }
         }
         result.status=!good;
@@ -168,16 +197,31 @@ static bool input(unsigned socket,int canvas,struct canvas_input event)
     if (event.kind==CANVAS_POINTER) {
         bool pressed=(event.buttons&1)!=0;
         if (pressed && !(desktop.buttons&1)) {
+            if (event.y>=WORK_HEIGHT && event.x>=0 && event.x<CANVAS_WIDTH) {
+                unsigned slot=(unsigned)event.x/TAB_WIDTH;
+                struct window *win=&desktop.windows[slot];
+                if (win->live) { win->minimized=false;win->order=++desktop.sequence;desktop.focus=(int)slot; }
+                desktop.buttons=event.buttons;
+                return render(canvas,screen);
+            }
             int slot=-1;
             for (unsigned i=0;i<GUI_WINDOWS;++i) {
                 struct window *win=&desktop.windows[i];
-                if (win->live && ui_contains(win->rect,event.x,event.y) &&
+                if (win->live && !win->minimized && ui_contains(win->rect,event.x,event.y) &&
                     (slot<0 || win->order>desktop.windows[slot].order)) { slot=(int)i; }
             }
             desktop.focus=slot;
             if (slot>=0) {
                 struct window *win=&desktop.windows[slot];
                 win->order=++desktop.sequence;
+                if (event.y<win->rect.y+TITLE && event.x>=win->rect.x+win->rect.w-20) {
+                    if (event.x>=win->rect.x+win->rect.w-10) {
+                        struct gui_message close={.version=GUI_VERSION,.op=GUI_INPUT,.event={.kind=CANVAS_KEY,.key=CANVAS_CLOSE}};
+                        reply(socket,win->peer,&close);
+                    } else { win->minimized=true;desktop.focus=top(); }
+                    desktop.buttons=event.buttons;
+                    return render(canvas,screen);
+                }
                 desktop.resize=event.x>=win->rect.x+win->rect.w-8 && event.y>=win->rect.y+win->rect.h-8;
                 if (desktop.resize || event.y<win->rect.y+TITLE) {
                     desktop.drag=slot;desktop.x=event.x-win->rect.x;desktop.y=event.y-win->rect.y;
@@ -189,10 +233,10 @@ static bool input(unsigned socket,int canvas,struct canvas_input event)
             struct ui_rect *win=&desktop.windows[desktop.drag].rect;
             if (desktop.resize) {
                 win->w=clamp(event.x-win->x+1,48,CANVAS_WIDTH-win->x);
-                win->h=clamp(event.y-win->y+1,32,CANVAS_HEIGHT-win->y);
+                win->h=clamp(event.y-win->y+1,32,WORK_HEIGHT-win->y);
             } else {
                 win->x=clamp(event.x-desktop.x,0,CANVAS_WIDTH-win->w);
-                win->y=clamp(event.y-desktop.y,0,CANVAS_HEIGHT-win->h);
+                win->y=clamp(event.y-desktop.y,0,WORK_HEIGHT-win->h);
             }
             repaint=true;
         }

@@ -19,11 +19,14 @@ struct gui_client {
     uint16_t *pixels;
     char path[48];
     int64_t next_ping;
+    struct canvas_input events[8];
+    unsigned event_head,event_count;
 };
 bool gui_open(struct gui_client *,const char *title);
-bool gui_present(const struct gui_client *,struct ui_rect damage);
+bool gui_present(struct gui_client *,struct ui_rect damage);
 bool gui_next(struct gui_client *,struct canvas_input *,unsigned timeout_ms);
-bool gui_clipboard(const struct gui_client *,char text[GUI_CLIPBOARD_BYTES],bool copy);
+bool gui_clipboard(struct gui_client *,char text[GUI_CLIPBOARD_BYTES],bool copy);
 void gui_close(struct gui_client *);
 void gui_text(uint16_t *pixels,unsigned x,unsigned y,const char *text,uint16_t ink);
+void gui_text_scaled(uint16_t *pixels,unsigned x,unsigned y,const char *text,uint16_t ink,unsigned height);
 #endif

@@ -26,6 +26,7 @@ struct connection {
     size_t received;
     struct message input;
     unsigned pending;
+    uint32_t pending_term;
     int64_t started;
     bool outgoing;
 };
@@ -228,7 +229,7 @@ static bool client(struct connection *c,const struct message *req,int64_t now)
             struct entry entry=req->entry;entry.term=disk.term;
             disk.log[disk.count++]=entry;
             if (!durable()) { return false; }
-            c->pending=disk.count;heartbeat=0;return true;
+            c->pending=disk.count;c->pending_term=entry.term;heartbeat=0;return true;
         }
         result.ok=0;
     } else { return false; }
@@ -293,8 +294,9 @@ static void io(struct connection *c,int64_t now)
         if (!send_message(c->handle,&hello)) { disconnect(c);return; }
         c->outgoing=false;
     }
-    if (c->pending && (disk.commit>=c->pending || role!=LEADER)) {
-        struct message reply={.kind=RESULT,.ok=disk.commit>=c->pending,.term=disk.term,.index=disk.commit,.commit=leader};
+    if (c->pending && (disk.commit>=c->pending || role!=LEADER || c->pending_term!=disk.term)) {
+        bool committed=disk.commit>=c->pending && term_at(c->pending)==c->pending_term;
+        struct message reply={.kind=RESULT,.ok=committed,.term=disk.term,.index=disk.commit,.commit=leader};
         c->pending=0;
         if (!send_message(c->handle,&reply)) { disconnect(c);return; }
     }

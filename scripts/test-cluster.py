@@ -135,14 +135,16 @@ def ssh(image, directory):
         b.shell()
         b.app("runlim 0 upcap /tmp/denied.pcap 1", "capture unavailable", status=1)
         b.expect("bg 25 upcap /data/ssh.pcap 12 ip", "upcap: capturing Ethernet")
-        b.expect("bg 30 ssh serve 2222 fixture /boot/QTESTSHK.BIN /boot/QTESTSHA.BIN",
+        b.expect("bg 55 ssh listen 2222 fixture /boot/QTESTSHK.BIN /boot/QTESTSHA.BIN",
                  "sshd: listening on port 2222")
         a.app("ssh 192.0.2.12 2222 fixture /boot/QTESTSHP.BIN /boot/QTESTSCK.BIN 'echo ssh-cluster-ok'",
               r"^ssh-cluster-ok$", timeout=24)
         saved = b.wait(r"upcap: saved ([1-9]\d*) packets, queue drops=0", 24)
-        b.expect("waitall", r"job pid=\d+ exit=0")
+        a.app("ssh 192.0.2.12 2222 fixture /boot/QTESTSHP.BIN /boot/QTESTSCK.BIN 'echo ssh-second-session'",
+              r"^ssh-second-session$", timeout=24)
+        b.expect("stopall", r"job pid=\d+ exit=")
         pcap(b, int(saved.group(1)))
-        print("PASS: authenticated SSH across two socket-linked guests and filtered Ethernet PCAP readback.", flush=True)
+        print("PASS: two authenticated SSH sessions on one listener and filtered Ethernet PCAP readback.", flush=True)
         b.app("echo cluster-http-ok > /data/index.txt")
         b.expect("bg 25 uhttpd http 7018 /data 20", "uhttpd: http port=7018 workers=2")
         a.app("httpget 192.0.2.12 7018 fixture.test /index.txt", r"^cluster-http-ok$")

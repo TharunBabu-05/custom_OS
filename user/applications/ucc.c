@@ -3,7 +3,7 @@
 
 enum { WORD=256,INTEGER,STRING,EQ,NE,LE,GE,AND,OR,SHL,SHR,ARROW,
        FUNCTIONS=64,CALLS=512,LOCALS=48,MAX_DEPTH=48,NAME=32,LOCAL_REGS=6,TEMP_REGS=4,
-       SAVED_REGS=LOCAL_REGS+TEMP_REGS,STRUCTS=32,FIELDS=16,PARAMS=4,TYPED_FRAME=32768,
+       SAVED_REGS=LOCAL_REGS+TEMP_REGS,STRUCTS=32,FIELDS=16,PARAMS=8,TYPED_FRAME=32768,
        ENUM_TAGS=32,ENUM_VALUES=128 };
 enum { TYPE_INT,TYPE_CHAR,TYPE_VOID,TYPE_LONG,TYPE_STRUCT };
 struct type { unsigned short base,array;unsigned char pointer; };
@@ -302,7 +302,7 @@ static bool primary(struct compiler *c)
     unsigned argc=0;
     if (!take(c,')')) {
         do {
-            if (argc++==4 || !expression(c,1) || !push(c)) { return fail(c,"invalid call arguments"); }
+            if (argc++==PARAMS || !expression(c,1) || !push(c)) { return fail(c,"invalid call arguments"); }
         } while (take(c,','));
         if (!need(c,')')) { return false; }
     }
@@ -1270,7 +1270,7 @@ static bool function(struct compiler *c)
     if (keyword(c,"void")) { next(c);if (!need(c,')')) { return false; } }
     else if (!take(c,')')) {
         do {
-            if (c->local_count==4 || !keyword(c,"int")) { return fail(c,"expected up to four int parameters"); }
+            if (c->local_count==PARAMS || !keyword(c,"int")) { return fail(c,"expected up to eight int parameters"); }
             next(c);
             char parameter[NAME];
             if (!name_token(c,parameter) || !add_local(c,parameter)) { return false; }
@@ -1315,7 +1315,7 @@ static bool typed_function(struct compiler *c)
     unsigned count=0;
     if (!take(c,')')) {
         do {
-            if (count==PARAMS || !base_type(c,&parameters[count])) { return fail(c,"expected up to four parameters"); }
+            if (count==PARAMS || !base_type(c,&parameters[count])) { return fail(c,"expected up to eight parameters"); }
             if (!count && parameters[0].base==TYPE_VOID && c->token.kind==')') { break; }
             if (!declarator(c,&parameters[count],names[count],true)) { return false; }
             if (parameters[count].array) { parameters[count].array=0;++parameters[count].pointer; }

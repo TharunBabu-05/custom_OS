@@ -10,12 +10,14 @@ integer, zero-fill, and string directives. The entry label defaults to
 the [Arm ELF ABI](https://github.com/ARM-software/abi-aa/blob/main/aaelf64/aaelf64.rst).
 
 `ucc SOURCE -o /data/PROGRAM.ELF` compiles an integer C subset with
-`int main(void)`, integer functions with up to four arguments, local
+`int main(void)`, integer functions with up to eight arguments, local
 variables, arithmetic, comparisons, short-circuit logic, `if`, `while`,
 and `return`. `puts` takes a string literal, and `putchar` takes an integer.
 The basic integer path uses fixed-width 32-bit operations. The typed
 path adds pointers, arrays, structs and enums. Both paths accept preprocessed source.
 Both tools accept up to 32 KiB of source and validate the ELF before publication.
+The preprocessor accepts `#elif` with integer literals, macro aliases,
+`defined`, and unary negation.
 
 `uasm -c` and `ucc -c` write AArch64 ELF relocatable objects. Declare assembly
 exports with `.global` and external names with `.extern`. The compiler accepts

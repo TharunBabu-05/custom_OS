@@ -13,6 +13,7 @@ materials. [License](LICENSE) · [Source map](README.md#source-map)
 | `bcm2712-rpi-5-b.dtb`, packaged as `PI5.DTB` | Firmware-loaded Raspberry Pi board description. Preserve `COPYING.linux` and satisfy applicable corresponding-source requirements when distributing the DTB. The download manifest pins its upstream revision and hash. [Boot assets](boot/rpi5/assets.json) |
 | `FW43455.BIN` and companion radio assets | Radio firmware and configuration loaded into the Broadcom device. Keep the applicable upstream notices, including `LICENCE.broadcom`. [Wi-Fi assets](docs/wifi-firmware.md) |
 | `drivers/display/font8x8.h` | Public-domain Basic Latin bitmap font with attribution retained in the file. [Font notice](drivers/display/font8x8.h) |
+| zlib 1.4 | The opt-in `-ZlibPort` image builds the upstream compression engine and its original `test/example.c` into `ZEXAMPLE.ELF` with the OurOS POSIX shim and shared libc. The build pins the source hash and ships the original notice as `ZLIBLIC.TXT`. [Build](scripts/build-zlib-port.ps1) · [License](https://www.zlib.net/zlib_license.html) |
 | GNU tools, QEMU, and OpenSSL | Host build tools, emulator, and TLS or package test fixtures. [Build](scripts/build.ps1) · [TLS tests](docs/tls-live.md) |
 
 ## Why the entry header and registers look familiar

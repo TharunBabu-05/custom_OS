@@ -55,7 +55,7 @@ int app_main(void)
             }
             struct canvas_input event;
             if (gui_next(&gui,&event,20) && event.kind==CANVAS_KEY) {
-                if (event.key==29) { break; }
+                if (event.key==29 || event.key==CANVAS_CLOSE) { break; }
                 if (event.key==CANVAS_PASTE || event.key==CANVAS_COPY) {
                     char text[GUI_CLIPBOARD_BYTES]={0};
                     bool copy=event.key==CANVAS_COPY;
