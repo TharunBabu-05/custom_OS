@@ -523,6 +523,13 @@ adapter. The worker retains statistics across cable recovery and after
 `ethdown`. A new `ethudpup` or `ethtcpup` run starts a fresh report.
 [GEM counter register definitions](https://raw.githubusercontent.com/torvalds/linux/master/drivers/net/ethernet/cadence/macb.h)
 
+Live Pi Ethernet sessions program GEM multicast hashes for the IPv6
+all-nodes and solicited-node groups. `ethstats` shows link-local and SLAAC
+activation, router advertisements received, and ICMPv6 echoes answered.
+The host GEM fixture checks filter programming, DAD, a multicast neighbor
+solicitation, and restoration of the original register values.
+[GEM multicast hash definition](https://ww1.microchip.com/downloads/en/DeviceDoc/SAM_D5xE5x_Family_Data_Sheet_DS60001507F.pdf#page=447)
+
 The Windows batch listener prints distinct requests, repeats and total
 echoes. Compare those counts with `netstat` and `ethstats` around an
 otherwise idle three-probe run. The Phase 57 Pi retest matched all three

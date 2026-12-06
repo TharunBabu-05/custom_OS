@@ -295,7 +295,7 @@ const char *xhci_test_error(enum xhci_test_result r)
     case XHCI_TEST_USED: return "test already attempted; reboot before another attempt";
     case XHCI_TEST_UNSUPPORTED: return "unsupported USB device, speed, descriptor or topology";
     case XHCI_TEST_STALL: return "USB endpoint stalled";
-    case XHCI_TEST_NO_BOT: return "no supported direct USB2 BOT storage";
+    case XHCI_TEST_NO_BOT: return "no supported USB2 BOT storage";
     case XHCI_TEST_NO_PORT: return "no connected full/high-speed USB2 root port";
     case XHCI_TEST_IRQ: return "xHCI worker interrupt missing or unacknowledged";
     default: return "BIOS ownership present; no takeover attempted";

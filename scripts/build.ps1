@@ -147,7 +147,7 @@ try {
         $sources+=@('kernel/core/dt_resources.c','kernel/core/device_inventory.c')
         $sources+=@('kernel/core/resources.c','kernel/core/resource_report.c')
         $sources+=@('kernel/core/rp1_commands.c','kernel/core/rp1_dma_command.c','kernel/core/pcie_commands.c')
-        if ($Target -eq 'rpi5') { $sources+=@('drivers/platform/rp1_probe.c','drivers/platform/rp1_dma_test.c','drivers/platform/rp1_msix.c','drivers/platform/rp1_eth.c','drivers/platform/rp1_eth_loop.c','network/ethernet_ipv4.c','drivers/platform/pi5_pcie.c') }
+        if ($Target -eq 'rpi5') { $sources+=@('drivers/platform/rp1_probe.c','drivers/platform/rp1_dma_test.c','drivers/platform/rp1_msix.c','drivers/platform/rp1_eth.c','drivers/platform/rp1_eth_loop.c','network/ethernet_ipv4.c','network/ipv6.c','drivers/platform/pi5_pcie.c') }
         if ($Target -ne 'rpi5') { $sources+='kernel/core/fdt.c' }
         $objects = @()
         $compiled = 0

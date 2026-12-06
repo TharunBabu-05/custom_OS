@@ -192,6 +192,15 @@ static void descriptor_tests(void)
     struct usb_pointer_event pointer;
     assert(!usb_decode_boot_mouse(report,2,&pointer));
     assert(usb_decode_boot_mouse(report,3,&pointer) && pointer.dx==-128 && pointer.dy==127 && pointer.buttons==5);
+    unsigned char hub_desc[]={11,0x29,8,0x21,0,10,0,0,0,0xff,0xff};
+    struct usb2_hub hub;
+    assert(usb_parse_hub(hub_desc,sizeof(hub_desc),&hub) && hub.ports==8 &&
+           hub.power_ms_units==10 && hub.tt_think==1);
+    assert(!usb_parse_hub(hub_desc,sizeof(hub_desc)-1,&hub));
+    hub_desc[2]=16;assert(!usb_parse_hub(hub_desc,sizeof(hub_desc),&hub));
+    const unsigned char hub_config[]={9,2,25,0,1,1,0,0x80,50,9,4,0,0,1,9,0,0,0,7,5,0x81,3,2,0,20};
+    assert(usb_hub_endpoint(hub_config,sizeof(hub_config),&key) && key.endpoint==0x81 && key.packet==2);
+    assert(!usb_hub_endpoint(keyboard,sizeof(keyboard),&key));
     uint32_t random=0x51913;
     for (unsigned i=0;i<2000;++i) {
         random=random*1664525u+1013904223u; unsigned at=random%32; unsigned char old=config[at];

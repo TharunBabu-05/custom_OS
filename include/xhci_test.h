@@ -27,6 +27,8 @@ struct xhci_test_memory {
     _Alignas(64) struct xhci_trb mouse_control[XHCI_KEY_TRBS],mouse_interrupt[XHCI_KEY_TRBS];
     _Alignas(64) unsigned char mouse_report[64];
     _Alignas(64) volatile unsigned char mouse_output[2048];
+    _Alignas(64) struct xhci_trb hub_control[XHCI_KEY_TRBS],hub_status[XHCI_KEY_TRBS];
+    _Alignas(64) volatile unsigned char hub_output[2048];
 };
 struct xhci_test_io {
     struct xhci_observer observer;
@@ -49,7 +51,7 @@ struct xhci_test_state {
 };
 struct usb_device_info {
     uint16_t vendor,product,usb_version,max_packet;
-    uint8_t device_class,configurations,configuration,port,slot,speed,interface_number,bulk_in,bulk_out;
+    uint8_t device_class,configurations,configuration,port,hub_port,slot,speed,interface_number,bulk_in,bulk_out;
     uint16_t bulk_in_packet,bulk_out_packet;
     bool identified,mass_storage,configured;
 };
@@ -98,6 +100,9 @@ bool xhci_pointer_get(struct usb_pointer_event *);
 void pi5_usb_accessory(uintptr_t dtb,uintptr_t uart,unsigned host,const struct xhci_accessory *);
 #endif
 struct usb_boot_keyboard { uint8_t interface,endpoint,interval; uint16_t packet; };
+struct usb2_hub { uint8_t ports,power_ms_units,tt_think;uint16_t characteristics; };
+bool usb_parse_hub(const unsigned char *,size_t,struct usb2_hub *);
+bool usb_hub_endpoint(const unsigned char *,size_t,struct usb_boot_keyboard *);
 bool usb_find_boot_keyboard(const unsigned char *,size_t,struct usb_boot_keyboard *);
 bool usb_find_boot_mouse(const unsigned char *,size_t,struct usb_boot_keyboard *);
 bool usb_decode_boot_mouse(const unsigned char *,size_t,struct usb_pointer_event *);

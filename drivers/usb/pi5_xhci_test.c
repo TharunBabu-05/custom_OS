@@ -144,7 +144,9 @@ static bool run(uintptr_t dtb,uintptr_t uart_base,bool enumerate,struct block_de
         }
         if (storage && r==XHCI_TEST_OK) {
             console_write("storageinit selected usb"); console_u64(chosen);
-            console_write(" port="); console_u64(info.port); console_write(" (USB2 BOT).\n");
+            console_write(" port="); console_u64(info.port);
+            if (info.hub_port) { console_write(".");console_u64(info.hub_port); }
+            console_write(" (USB2 BOT).\n");
         }
         if (!storage || r!=XHCI_TEST_OK) { xhci_test_report(r,&state); }
         if (enumerate && r==XHCI_TEST_OK) { usb_device_report(&info); }
@@ -153,7 +155,7 @@ static bool run(uintptr_t dtb,uintptr_t uart_base,bool enumerate,struct block_de
         return r==XHCI_TEST_OK;
     }
     if (physical) { (void)page_free_run(physical,XHCI_MEMORY_PAGES); }
-    console_write("No supported direct USB2 BOT storage on either RP1 host.\n");
+    console_write("No supported USB2 BOT storage on either RP1 host.\n");
     return false;
 }
 void platform_usb_test(uintptr_t dtb,uintptr_t uart_base) { (void)run(dtb,uart_base,false,NULL); }

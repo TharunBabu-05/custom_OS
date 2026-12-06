@@ -74,6 +74,36 @@ static bool find_boot_hid(const unsigned char *p,size_t n,unsigned protocol,unsi
     return false;
 }
 
+bool usb_parse_hub(const unsigned char *p,size_t bytes,struct usb2_hub *out)
+{
+    if (!p || !out || bytes<9 || p[1]!=0x29 || !p[2] || p[2]>15) { return false; }
+    unsigned length=7+2*((p[2]+8)/8);
+    /* Some full-speed hubs omit the reserved high byte of the power mask
+     * when the port count is divisible by eight. The driver uses neither mask. */
+    if ((p[0]!=length && (p[2]%8 || p[0]+1u!=length)) || bytes<p[0]) { return false; }
+    uint16_t flags=le16(p+3);
+    *out=(struct usb2_hub){.ports=p[2],.power_ms_units=p[5],.tt_think=(flags>>5)&3,.characteristics=flags};
+    return true;
+}
+
+bool usb_hub_endpoint(const unsigned char *p,size_t n,struct usb_boot_keyboard *out)
+{
+    struct usb_device_info info={0};
+    if (!out || !usb_parse_configuration(p,n,&info)) { return false; }
+    bool hub=false;
+    unsigned interface=0;
+    for (size_t i=9;i<n;i+=p[i]) {
+        const unsigned char *d=p+i;
+        if (d[1]==4) { hub=!d[3] && d[5]==9;interface=d[2]; }
+        else if (hub && d[1]==5 && (d[2]&0x80) && (d[3]&3)==3 && d[6] &&
+                 le16(d+4)>0 && le16(d+4)<=64) {
+            *out=(struct usb_boot_keyboard){interface,d[2],d[6],le16(d+4)};
+            return true;
+        }
+    }
+    return false;
+}
+
 bool usb_find_boot_keyboard(const unsigned char *p,size_t n,struct usb_boot_keyboard *out)
 { return find_boot_hid(p,n,1,8,out); }
 

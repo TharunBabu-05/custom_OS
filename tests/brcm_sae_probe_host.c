@@ -977,7 +977,13 @@ int main(void)
             assert(r!=BLOCK_OK && assoc.session.reason==NS_LEASE_REJECTED && assoc.renewal.rejected &&
                    !assoc.renewal.completed && assoc.renewal.requests==1);
         }
-        assert(brcm_assoc_reconnect_allowed(&assoc,false)==lost);
+        assert(brcm_assoc_reconnect_allowed(&assoc,false)==(lost || mode==15));
+        if (mode==15) {
+            struct brcm_assoc_probe stale=assoc;
+            stale.renewal.queued=true;assert(!brcm_assoc_reconnect_allowed(&stale,false));
+            stale=assoc;stale.udp_live=true;assert(!brcm_assoc_reconnect_allowed(&stale,false));
+            stale=assoc;stale.session.reason=NS_LEASE;assert(brcm_assoc_reconnect_allowed(&stale,false));
+        }
         assert(brcm_assoc_background_restart_allowed(&assoc));
         if (lost) {
             struct brcm_assoc_probe unsafe=assoc;

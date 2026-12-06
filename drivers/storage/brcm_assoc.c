@@ -651,14 +651,21 @@ enum block_result brcm_assoc_run(const struct brcm_assoc_io *io,const struct brc
 bool brcm_assoc_background_restart_allowed(const struct brcm_assoc_probe *s)
 {
     return s && s->attempted && s->background_mode && !s->armed && !s->private_exchange && !s->session.active &&
-           !s->network.active && !s->renewal.exchange.armed && s->sae.join.down && s->sae.join.policy.restored &&
+           !s->network.live && !s->network.active && !s->renewal.exchange.armed && !s->renewal.queued &&
+           !s->udp_live && !s->tcp_live && s->sae.join.down && s->sae.join.policy.restored &&
            s->ie_restored && s->sae.erased && (!s->port_issued || s->port_closed) &&
            (!s->keys.issued_mask || (s->keys.cleared && s->keys_erased));
 }
 bool brcm_assoc_reconnect_allowed(const struct brcm_assoc_probe *s,bool retrying)
 {
     if (!brcm_assoc_background_restart_allowed(s)) { return false; }
-    if (s->session.ended) { return s->session.background && s->peer_lost && s->session.reason==NS_LINK; }
+    if (s->session.ended) {
+        return s->session.background && ((s->peer_lost && s->session.reason==NS_LINK) ||
+               s->session.reason==NS_LEASE || s->session.reason==NS_LEASE_REJECTED);
+    }
+    if (retrying && s->dhcp.attempted && !s->dhcp.ack_seen && s->dhcp.error==BLOCK_TIMEOUT) {
+        return s->error==BLOCK_TIMEOUT && s->event_error==BLOCK_OK && s->sae.event_error==BLOCK_OK;
+    }
     return retrying && s->error==BLOCK_TIMEOUT && !s->status_issued &&
            s->event_error==BLOCK_OK && s->sae.event_error==BLOCK_OK;
 }

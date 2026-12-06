@@ -264,7 +264,7 @@ def poll(guest, command, pattern, seconds=15):
     raise RuntimeError(f"Missing {pattern!r}. See {guest.log}")
 
 
-def links(image, directory):
+def links(image, directory, multicast_only=False):
     with ExitStack() as stack:
         hub = stack.enter_context(Hub())
         a = guest(stack,image,directory,"link-a",0,hub=hub,node=1)
@@ -290,6 +290,8 @@ def links(image, directory):
         if not {1,3,5}.issubset(hub.dhcp):
             raise RuntimeError(f"DHCPv6 fixtures did not see SOLICIT, REQUEST and RENEW: {hub.dhcp}")
         print("PASS: peer router advertisement, SLAAC/DAD and DHCPv6 address assignment and renewal.",flush=True)
+        if multicast_only:
+            return
         a.shell()
         b.shell()
         a6="fd42:b::1"
@@ -505,7 +507,7 @@ if __name__=="__main__":
     cli.add_argument("--image",type=Path)
     cli.add_argument("--fixtures",required=True,type=Path)
     cli.add_argument("--openssl",default=r"C:/Program Files/Git/usr/bin/openssl.exe")
-    cli.add_argument("--only",choices=("links","raft","web"))
+    cli.add_argument("--only",choices=("links","multicast","raft","web"))
     args=cli.parse_args()
     if not args.image:
         fixtures(args.fixtures.resolve(),args.openssl)
@@ -513,8 +515,8 @@ if __name__=="__main__":
         with tempfile.TemporaryDirectory(dir=OUT,prefix="distributed-") as work:
             path=Path(work)
             image=args.image.resolve(strict=True)
-            if args.only in (None,"links"):
-                links(image,path)
+            if args.only in (None,"links","multicast"):
+                links(image,path,args.only=="multicast")
             if args.only in (None,"raft"):
                 raft(image,path)
             if args.only in (None,"web"):

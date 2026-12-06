@@ -558,6 +558,54 @@ static void test_tcp(const struct rp1_dma_io *io,struct fixture *f,const uint32_
     puts("PASS: GEM reopened at a different speed with new transport generations and invalid old handles.");
 }
 
+static void test_ipv6(const struct rp1_dma_io *io,struct fixture *f,const uint32_t *initial)
+{
+    enum { HASH_LOW=0x80,HASH_HIGH=0x84 };
+    memcpy(f->regs,initial,sizeof(f->regs));
+    f->regs[HASH_LOW/4]=0x12345678;f->regs[HASH_HIGH/4]=0x87654321;
+    uint32_t saved[sizeof(f->regs)/sizeof(*f->regs)];
+    memcpy(saved,f->regs,sizeof(saved));
+    struct rp1_eth_dma session={0};
+    struct rp1_eth_dma_stats stats={0};
+    assert(rp1_eth_dma_open(&session,io,&f->memory,BUS,100,&rp1_eth_default_ipv4,false,&stats)==GEM_LOOP_OK);
+    assert(rp1_eth_dma_ipv6_enable(&session) && (f->regs[NCFGR/4]&(1<<6)));
+    assert(!f->regs[HASH_LOW/4] && f->regs[HASH_HIGH/4]==0x00041000u);
+    assert(udp_link_up(rp1_eth_mac,rp1_eth_default_ipv4.address,rp1_eth_default_ipv4.mask));
+    assert(rp1_eth_dma_service(&session,1)==BLOCK_OK && f->memory.frame[54]==135);
+    complete(f);
+    assert(rp1_eth_dma_service(&session,1001)==BLOCK_OK && f->memory.frame[54]==133);
+    complete(f);
+    const uint8_t router[16]={0xfe,0x80,[15]=1}, all_nodes[16]={0xff,2,[15]=1};
+    const uint8_t group[]={0x33,0x33,0,0,0,1};
+    uint8_t *frame=f->memory.received[session.head];
+    size_t length=ipv6_header(frame,GEM_RX_BYTES,peer_mac,group,router,all_nodes,58,255,48);
+    assert(length);
+    uint8_t advertisement[48]={134,0,[4]=64,[7]=30,[16]=3,[17]=4,[18]=64,[19]=0xc0,[24]=30,[32]=0xfd,[33]=0x55};
+    net_put32(advertisement+20,60);net_put32(advertisement+24,30);
+    net_put16(advertisement+2,ipv6_checksum(router,all_nodes,58,advertisement,sizeof(advertisement)));
+    memcpy(frame+54,advertisement,sizeof(advertisement));
+    receive(f,session.head,length);
+    assert(rp1_eth_dma_service(&session,1002)==BLOCK_OK && session.ipv6.advertisements==1 &&
+           f->memory.frame[54]==135);
+    complete(f);
+    assert(rp1_eth_dma_service(&session,2002)==BLOCK_OK && session.ipv6.global.active);
+    const uint8_t solicited[16]={0xff,2,[11]=1,[12]=0xff,[14]=0x18,[15]=2};
+    const uint8_t solicited_mac[]={0x33,0x33,0xff,0,0x18,2};
+    frame=f->memory.received[session.head];
+    length=ipv6_header(frame,GEM_RX_BYTES,peer_mac,solicited_mac,router,solicited,58,255,32);
+    uint8_t solicitation[32]={135,0,[24]=1,[25]=1};
+    memcpy(solicitation+8,session.ipv6.global.bytes,16);memcpy(solicitation+26,peer_mac,6);
+    net_put16(solicitation+2,ipv6_checksum(router,solicited,58,solicitation,sizeof(solicitation)));
+    memcpy(frame+54,solicitation,sizeof(solicitation));
+    receive(f,session.head,length);
+    assert(rp1_eth_dma_service(&session,2003)==BLOCK_OK && f->memory.frame[54]==136);
+    complete(f);
+    assert(rp1_eth_dma_lan_poll(&session,NULL,2004)==BLOCK_OK);
+    udp_link_down();
+    assert(rp1_eth_dma_close(&session) && !memcmp(saved,f->regs,sizeof(saved)));
+    puts("PASS: GEM multicast hash, router solicitation, SLAAC DAD, multicast NDP reply and restored registers.");
+}
+
 int main(void)
 {
     struct fixture f={0};
@@ -633,4 +681,5 @@ int main(void)
     puts("PASS: GEM TX ring rotation, idle-slot guards, DMA and MAC counters, and retained stats across reopen.");
     test_dhcp(&io,&f,original);
     test_renewals(&io,&f,original);
+    test_ipv6(&io,&f,original);
 }

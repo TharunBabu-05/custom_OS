@@ -7,7 +7,8 @@
 /* Cadence GEM_GXL queue zero registers and legacy descriptor bits. */
 enum {
     NCR=0, NCFGR=4, DMACFG=0x10, TSR=0x14, RBQP=0x18, TBQP=0x1c, RSR=0x20,
-    IMR=0x30, SA1_LOW=0x88, SA1_HIGH=0x8c, MID=0xfc, TX_FRAMES=0x108, RX_FRAMES=0x158, DCFG6=0x294,
+    IMR=0x30, HASH_LOW=0x80, HASH_HIGH=0x84, MULTICAST_HASH=1<<6,
+    SA1_LOW=0x88, SA1_HIGH=0x8c, MID=0xfc, TX_FRAMES=0x108, RX_FRAMES=0x158, DCFG6=0x294,
     LOOPBACK=2, RX_ENABLE=4, TX_ENABLE=8, TX_START=1<<9,
     TX_ACTIVE=1<<3, TX_DONE=1<<5, TX_W1C=0x1f7, RX_W1C=0xf, RX_OVERRUN=1<<2, RX_BUS_ERROR=1<<3,
     DMA_IRQS=0xcf6,
@@ -326,6 +327,7 @@ enum rp1_eth_loop_result rp1_eth_dma_open(struct rp1_eth_dma *s,const struct rp1
     s->head=0;
     s->tx_head=0;
     s->pending=false;
+    s->ipv6_filter_saved=s->ipv6_enabled=false;
     s->tcp_enabled=tcp_enabled;
     s->tcp_first=false;
     s->ipv4=ipv4 ? *ipv4 : (struct ethernet_ipv4){0};
@@ -356,6 +358,33 @@ static enum block_result send_frame(struct rp1_eth_dma *s,size_t bytes)
     if (!io->write(io->context,NCR,RP1_GEM_RX_TX|RP1_GEM_MPE|TX_START)) { return BLOCK_IO; }
     ++s->stats->tx_submitted;
     return BLOCK_OK;
+}
+
+bool rp1_eth_dma_ipv6_enable(struct rp1_eth_dma *s)
+{
+    if (s->ipv6_enabled) { return true; }
+    const struct rp1_dma_io *io=s->io;
+    uint32_t config;
+    if (!io->read(io->context,NCFGR,&config) || !io->read(io->context,HASH_LOW,&s->hash_low) ||
+        !io->read(io->context,HASH_HIGH,&s->hash_high)) { return false; }
+    s->ipv6_filter_saved=true;
+    s->routes6=(struct ip_route_table){0};
+    ipv6_init(&s->ipv6,&s->routes6,1,rp1_eth_mac);
+    /* Link-local and SLAAC addresses share the MAC-derived interface ID. */
+    uint64_t hash=rp1_eth_ipv6_hash(s->ipv6.local.bytes);
+    s->ipv6_enabled=set(io,NULL,HASH_LOW,(uint32_t)hash) &&
+        set(io,NULL,HASH_HIGH,(uint32_t)(hash>>32)) && set(io,NULL,NCFGR,config|MULTICAST_HASH);
+    return s->ipv6_enabled;
+}
+
+static enum block_result send_ipv6(void *context,const void *frame,size_t bytes)
+{
+    struct rp1_eth_dma *s=context;
+    if (s->pending) { return BLOCK_NOT_READY; }
+    if (bytes>sizeof(s->memory->frame)) { return BLOCK_ARGUMENT; }
+    const uint8_t *data=frame;
+    for (size_t i=0;i<bytes;++i) { s->memory->frame[i]=data[i]; }
+    return send_frame(s,bytes);
 }
 
 static enum block_result send_udp(void *context,const struct udp_packet *packet)
@@ -436,6 +465,10 @@ static enum block_result poll_dma(struct rp1_eth_dma *s,struct dhcp_client *dhcp
             ++s->stats->rx_frames;
             const uint8_t *frame=s->memory->received[slot];
             if (firewall_frame(UOS_FW_IN,frame,bytes,now_ms)) {
+                if (s->ipv6_enabled && bytes>=14 && net_be16(frame+12)==0x86dd) {
+                    if (!s->pending) { s->submitted=now_ms; }
+                    ipv6_receive(&s->ipv6,frame,bytes,now_ms,send_ipv6,NULL,s);
+                }
                 if (s->claim && bytes>=14 && net_be16(frame+12)==0x806) { netprobe_receive(s->claim,frame,bytes); }
                 if (dhcp && dhcp->armed && dhcp_reply_candidate(frame,bytes)) {
                     dhcp_receive(dhcp,frame,bytes);
@@ -519,6 +552,7 @@ enum block_result rp1_eth_dma_lan_send(struct rp1_eth_dma *s,uint64_t now_ms)
 {
     if (!s->ipv4.prefix || (s->claim && s->claim->conflict)) { return BLOCK_NOT_READY; }
     if (!s->pending) { s->submitted=now_ms; }
+    if (s->ipv6_enabled) { ipv6_service(&s->ipv6,now_ms,send_ipv6,s); }
     /* Give the other protocol first use of the shared TX slot next time. */
     bool tcp_first=s->tcp_enabled && s->tcp_first;
     enum block_result result=tcp_first ? tcp_service(send_tcp,s,now_ms) : BLOCK_OK;
@@ -543,7 +577,10 @@ bool rp1_eth_dma_close(struct rp1_eth_dma *s)
         tx==UINT32_MAX || rx==UINT32_MAX || (tx&TX_ACTIVE)) { return false; }
     io->barrier(ctx);
     rp1_eth_dma_sample(s);
-    if (!tx_idle(s) || !ack_status(io,&s->saved,tx,rx) || !restore_gem(io,&s->saved,NULL,true)) { return false; }
+    if (!tx_idle(s) || !ack_status(io,&s->saved,tx,rx) ||
+        (s->ipv6_filter_saved && (!set(io,NULL,HASH_LOW,s->hash_low) || !set(io,NULL,HASH_HIGH,s->hash_high))) ||
+        !restore_gem(io,&s->saved,NULL,true)) { return false; }
+    s->ipv6_filter_saved=s->ipv6_enabled=false;
     if (s->pending && (tx&(TX_DONE|TX_ERRORS))==TX_DONE && !(s->memory->tx[s->tx_head].status&(7u<<27))) {
         ++s->stats->tx_completed;
     }

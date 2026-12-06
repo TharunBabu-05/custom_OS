@@ -585,7 +585,7 @@ static bool wired_open(struct rp1_eth_dma *session,unsigned speed)
     const struct ethernet_ipv4 *ipv4=ethernet_config();
     wired.result=wired.random_failed ? GEM_LOOP_SETUP :
                  rp1_eth_dma_open(session,&eth_dma_io,memory,(uint32_t)wired.page.bus,speed,ipv4,wired.tcp,&wired.stats);
-    bool opened=wired.result==GEM_LOOP_OK && wired_sockets(ipv4,secret);
+    bool opened=wired.result==GEM_LOOP_OK && rp1_eth_dma_ipv6_enable(session) && wired_sockets(ipv4,secret);
     crypto_wipe(secret,sizeof(secret));
     if (wired.result!=GEM_LOOP_OK) { return false; }
     if (!opened) {
@@ -781,6 +781,7 @@ static enum block_result wired_claim(struct wired_dhcp_context *d,const unsigned
     if (result!=BLOCK_OK) { return result; }
     wired.session.ipv4=ipv4;
     wired.session.tcp_enabled=true;
+    if (!rp1_eth_dma_ipv6_enable(&wired.session)) { return BLOCK_IO; }
     if (!wired_sockets(&ipv4,secret)) { return BLOCK_IO; }
     /* The leased router becomes the default route for off-link peers. */
     if (lease->have_router) { (void)udp_set_gateway(lease->router);if (wired.tcp) { (void)tcp_set_gateway(lease->router); } }
@@ -936,6 +937,13 @@ void rp1_ethernet_stats(void)
     console_write("\nEthernet mac_tx=");console_u64(s->mac_tx);
     console_write(" mac_rx=");console_u64(s->mac_rx);
     console_write(wired.session.io && !s->mac_unavailable ? " mac_stats=ok\n" : " mac_stats=unavailable\n");
+    if (wired.session.ipv6_enabled) {
+        const struct ipv6_link *v6=&wired.session.ipv6;
+        console_write("Ethernet IPv6 local_active=");console_write(v6->local.active ? "yes" : "no");
+        console_write(" global_active=");console_write(v6->global.active ? "yes" : "no");
+        console_write(" router_advertisements=");console_u64(v6->advertisements);
+        console_write(" echoes=");console_u64(v6->echos);console_write("\n");
+    }
 #else
     console_write("Ethernet statistics require a Raspberry Pi 5.\n");
 #endif

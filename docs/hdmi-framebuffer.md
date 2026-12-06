@@ -124,13 +124,13 @@ ASCII text, PNG, and BMP. `desktop wallpaper PATH` loads a wallpaper and
 `desktop wallpaper off` restores the default background.
 
 `usbmouse`, `usbmouse auto`, `usbmouse <port>`, and `usbmouse off` control the
-boot-protocol pointer. On a USB boot, connect it directly to a spare USB2 root
-port on the controller that owns the boot drive. The Pi has one such spare port
-when the drive occupies the other, so use serial input while testing a mouse on
-that controller. Boot-protocol buttons select panes in `umux` when attached in a
-desktop window. QEMU verifies the firmware framebuffer path, mouse reconnect,
-and mouse-driven pane selection. Pi HDMI and pointer operation still need a
-hardware run with this build.
+boot-protocol pointer. Connect the mouse to a spare root port on the boot
+controller or put the boot drive, keyboard, and mouse behind one USB2 hub.
+With a hub, `usbmouse` and `usbkbd` report the root and downstream ports
+(for example, `1.3`). Boot-protocol buttons select panes in `umux` inside
+a desktop window. QEMU verifies simultaneous input and storage, pointer
+reconnect, and pane selection on its full-speed hub. Pi HDMI and high-speed
+hub transaction translation still need a hardware run.
 
 Run `cube3d` in one of the desktop terminals. The app uses integer transforms,
 a depth buffer, Gouraud shading, and perspective-correct texture mapping. It

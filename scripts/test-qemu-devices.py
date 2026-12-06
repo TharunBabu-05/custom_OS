@@ -50,7 +50,7 @@ class Guest:
             matched = line == marker if exact else marker in line
             if matched:
                 return line
-        raise RuntimeError(f"Missing {marker!r}. Recent guest output:\n" + "\n".join(self.log[-15:]))
+        raise RuntimeError(f"Missing {marker!r}. Recent guest output:\n" + "\n".join(self.log[-35:]))
 
     def send(self, line):
         for byte in (line + "\r\n").encode("ascii"):
@@ -415,7 +415,7 @@ def region(screen,x1,y1,x2,y2):
     return b"".join(screen[(y*1280+x1)*3:(y*1280+x2)*3] for y in range(y1,y2))
 
 
-def usb_pointer(guest):
+def usb_pointer(guest, behind_hub=False):
     guest.character_delay = 0.030
 
     def serial_keys(data):
@@ -451,8 +451,9 @@ def usb_pointer(guest):
     guest.wait("Periodic physical timer started")
     guest.send("desktop on")
     guest.wait("QEMU desktop active")
-    active("usbkbd", "USB keyboard console=", 2)
-    active("usbmouse", "USB mouse=", 3)
+    key_port,mouse_port=("1.2","1.3") if behind_hub else ("2","3")
+    active("usbkbd", "USB keyboard console=", key_port)
+    active("usbmouse", "USB mouse=", mouse_port)
     for key in ("e", "c", "h", "o", "spc", "h", "i", "ret"):
         guest.rpc("send-key", keys=[{"type": "qcode", "data": key}], **{"hold-time": 65})
         time.sleep(0.12)
@@ -466,8 +467,8 @@ def usb_pointer(guest):
     guest.send("usbmouse")
     guest.wait("USB mouse=")
     time.sleep(0.7)
-    guest.rpc("device_add", driver="usb-mouse", bus="xhci.0", port="3", id="replacement-mouse")
-    active("usbmouse", "USB mouse=", 3)
+    guest.rpc("device_add", driver="usb-mouse", bus="xhci.0", port=mouse_port, id="replacement-mouse")
+    active("usbmouse", "USB mouse=", mouse_port)
     guest.send("storagetest")
     guest.wait("PASS: read-only storage sectors=512")
 
@@ -497,6 +498,7 @@ def usb_pointer(guest):
 
 
 def run(image, focus):
+    usb_input=focus in ("usb-pointer","usb-hub")
     OUT.mkdir(parents=True, exist_ok=True)
     disk = OUT / "nvme-scratch.img"
     contents = bytearray(8 * 1024 * 1024)
@@ -517,15 +519,20 @@ def run(image, focus):
                  "-drive", f"file={disk},if=none,format=raw,id=nvme-test", "-device", "nvme,drive=nvme-test,serial=OUROS",
                  "-audiodev", f"wav,id=hda,path={audio},out.frequency=48000", "-device", "intel-hda",
                  "-device", "hda-output,audiodev=hda"]
-    if focus == "usb-pointer":
+    if usb_input:
+        behind_hub=focus=="usb-hub"
+        disk_port,key_port,mouse_port=("1.1","1.2","1.3") if behind_hub else ("1","2","3")
         arguments.extend(["-device", "virtio-rng-device",
-                          "-device", "qemu-xhci,id=xhci,p2=3,p3=0", "-device", "usb-kbd,bus=xhci.0,port=2",
-                          "-device", "usb-mouse,bus=xhci.0,port=3,id=desktop-mouse",
+                          "-device", "qemu-xhci,id=xhci,p2=3,p3=0"])
+        if behind_hub:
+            arguments.extend(["-device","usb-hub,bus=xhci.0,port=1,id=desktop-hub,ports=4,port-power=on"])
+        arguments.extend(["-device", f"usb-kbd,bus=xhci.0,port={key_port}",
+                          "-device", f"usb-mouse,bus=xhci.0,port={mouse_port},id=desktop-mouse",
                           "-drive", f"file={image},if=none,format=raw,readonly=on,id=boot",
-                          "-device", "usb-storage,bus=xhci.0,port=1,drive=boot"])
+                          "-device", f"usb-storage,bus=xhci.0,port={disk_port},drive=boot"])
     else:
         arguments.extend(["-device", "virtio-keyboard-device", "-device", "virtio-tablet-device"])
-    if image and focus != "usb-pointer":
+    if image and not usb_input:
         arguments.extend(["-drive", f"file={image},if=none,format=raw,readonly=on,id=boot",
                           "-device", "virtio-blk-device,drive=boot"])
     with (OUT / "qemu.stderr.log").open("wb") as errors, subprocess.Popen(
@@ -544,15 +551,15 @@ def run(image, focus):
             with sock:
                 guest = Guest(process, sock)
                 guest.wait("QEMU ramfb console ready")
-                if focus != "usb-pointer":
+                if not usb_input:
                     guest.wait("QEMU virtio input ready")
                 guest.wait("Kernel monitor ready")
                 time.sleep(0.3)
                 screen = guest.screenshot("console")
                 if len(set(zip(screen[::3], screen[1::3], screen[2::3]))) < 2:
                     raise RuntimeError("ramfb console has no rendered glyphs")
-                if focus == "usb-pointer":
-                    usb_pointer(guest)
+                if usb_input:
+                    usb_pointer(guest,behind_hub)
                 if focus in ("all", "display"):
                     guest.send("desktop on")
                     guest.wait("QEMU desktop active")
@@ -652,9 +659,9 @@ def run(image, focus):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--only", choices=("all", "display", "audio", "nvme", "forth", "media", "desktop", "usb-pointer"), default="all")
+    parser.add_argument("--only", choices=("all", "display", "audio", "nvme", "forth", "media", "desktop", "usb-pointer", "usb-hub"), default="all")
     options = parser.parse_args()
-    if options.only in ("all", "forth", "media", "desktop", "usb-pointer") and not options.image:
+    if options.only in ("all", "forth", "media", "desktop", "usb-pointer", "usb-hub") and not options.image:
         parser.error("--image is required for the selected checks")
     OUT /= options.only
     run(options.image, options.only)

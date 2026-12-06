@@ -1,11 +1,19 @@
 #include <stdio.h>
 #include <string.h>
 #include "console.h"
+#include "fb_desktop.h"
+#include "xhci_test.h"
 #include "host_assert.h"
 static const unsigned char *input;
 static size_t at,bytes;
 static unsigned reads;
 int xhci_keyboard_getc(void) { return CONSOLE_NO_INPUT; }
+bool xhci_pointer_get(struct usb_pointer_event *event) { (void)event;return false; }
+void fb_desktop_service(void) {}
+int fb_desktop_focus_key(void) { return CONSOLE_NO_INPUT; }
+void fb_desktop_pointer(int x,int y,bool absolute,unsigned buttons)
+{ (void)x;(void)y;(void)absolute;(void)buttons; }
+bool fb_desktop_key(int key) { (void)key;return false; }
 int uart_getc(void)
 {
     assert(++reads<10000); /* A missing terminator must fail instead of hang. */

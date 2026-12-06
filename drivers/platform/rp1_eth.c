@@ -1,5 +1,20 @@
 /* Cadence GEM Clause 22 management transactions for the onboard RP1 PHY. */
 #include "rp1_probe.h"
+#include "rp1_eth_loop.h"
+
+static unsigned hash_index(const uint8_t mac[6])
+{
+    unsigned hash=0;
+    for (unsigned bit=0;bit<48;++bit) { hash^=((mac[bit/8]>>(bit%8))&1u)<<(bit%6); }
+    return hash;
+}
+
+uint64_t rp1_eth_ipv6_hash(const uint8_t address[16])
+{
+    const uint8_t all_nodes[]={0x33,0x33,0,0,0,1};
+    const uint8_t solicited[]={0x33,0x33,0xff,address[13],address[14],address[15]};
+    return (1ULL<<hash_index(all_nodes))|(1ULL<<hash_index(solicited));
+}
 
 enum { NET_CONTROL=0, NET_CONFIG=4, NET_STATUS=8, PHY_MAINTENANCE=0x34, MAC_ID=0xfc };
 enum { MDIO_IDLE=1u<<2 };

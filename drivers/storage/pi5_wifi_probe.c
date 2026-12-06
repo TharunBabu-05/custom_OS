@@ -48,7 +48,7 @@ enum { RECONNECT_LIMIT=3 };
 struct saved_password { size_t length;unsigned char text[128]; };
 static struct {
     enum reconnect_phase phase;
-    unsigned attempted,restored,scans;
+    unsigned attempted,restored,scans,lease_recoveries;
     enum block_result scan_result;
     enum wifi_target_result target_result;
     bool target_checked,loss_seen;
@@ -886,6 +886,7 @@ void platform_network_info(void)
         console_write("Reconnect state=");console_write(names[reconnect.phase]);
         console_write(" attempts=");console_u64(reconnect.attempted);
         console_write(" restored=");console_u64(reconnect.restored);
+        console_write(" lease_recoveries=");console_u64(reconnect.lease_recoveries);
         console_write(" peer_loss=");console_write(s->peer_lost || reconnect.loss_seen ? "confirmed" : "not-observed");
         console_write("\n");
         if (reconnect.scans) {
@@ -1003,6 +1004,8 @@ static void reconnect_peer(const struct brcm_auth_peer *original,struct sae_sess
     while (attempts<RECONNECT_LIMIT && next_assoc_cookie && control.ready && control.error==BLOCK_OK && card.selected &&
            brcm_assoc_reconnect_allowed(&association_probe,attempts!=0)) {
         reconnect.loss_seen|=association_probe.peer_lost;
+        if (!attempts && (association_probe.session.reason==NS_LEASE ||
+                          association_probe.session.reason==NS_LEASE_REJECTED)) { ++reconnect.lease_recoveries; }
         reconnect.phase=RECONNECT_WAIT;
         if (!reconnect_wait(5000u<<attempts)) { break; }
         ++attempts;

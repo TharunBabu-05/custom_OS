@@ -149,8 +149,10 @@ the advertised 2.4 GHz channel. The uppercase mode requires a single
 matching SSID and the original WPA3 SAE method and supported security profile.
 Plain `netup` connects once.
 
-After confirmed link loss the worker retries up to three times, with 5, 10,
-and 20 seconds of backoff. A successful reconnect resets that budget for
+After confirmed link loss, lease expiration, or a DHCP renewal NAK, the
+worker retries up to three times, with 5, 10, and 20 seconds of backoff.
+A DHCP timeout during a reconnect can use another attempt in that budget.
+A successful reconnect resets the budget for
 the next outage. It requires acknowledged radio DOWN, verified key deletion
 and restored policy before scanning. A join uses fresh SAE randomness, a
 distinct firmware transaction range, and new DHCP acquisition.
