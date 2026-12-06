@@ -76,6 +76,79 @@ static void verify_blocks(struct media *disk,const struct ourfs_v7_edit *changes
         assert(!memcmp(newer ? changes[i].bytes : want,disk->durable[slot(HOME+i)],sizeof(want)));
     }
 }
+enum { VOL_SECTORS=256,VOL_START=64,VOL_HOME=72 };
+static unsigned char volume_disk[VOL_SECTORS][512];
+static unsigned writes_until_cut;
+static bool cut_enabled;
+static enum block_result volume_read(void *unused,uint64_t lba,unsigned char *data)
+{
+    (void)unused;assert(lba<VOL_SECTORS);memcpy(data,volume_disk[lba],512);return BLOCK_OK;
+}
+static enum block_result volume_write(void *unused,uint64_t lba,const unsigned char *data)
+{
+    (void)unused;
+    if (cut_enabled && !writes_until_cut--) { return BLOCK_IO; }
+    assert(lba<VOL_SECTORS);memcpy(volume_disk[lba],data,512);return BLOCK_OK;
+}
+static enum block_result volume_flush(void *unused) { (void)unused;return BLOCK_OK; }
+static void field(unsigned char *sector,unsigned offset,uint64_t value)
+{
+    for (unsigned i=0;i<8;++i) { sector[offset+i]=(unsigned char)(value>>(i*8)); }
+}
+static void volume_test(void)
+{
+    struct block_device device={.sectors=VOL_SECTORS,.capacity_known=true,.read=volume_read,
+        .write=volume_write,.flush=volume_flush};
+    struct ourfs_v7_volume volume;
+    struct ourfs_v7_journal log={.device=&device,.home_first=VOL_HOME,
+                                .home_count=VOL_SECTORS-VOL_HOME,.log_sectors=33};
+    unsigned char *super=volume_disk[VOL_START];
+    memcpy(super,"OUROSFV7",8);
+    field(super,8,24);field(super,16,1);field(super,24,5);field(super,32,6);field(super,40,4);
+    field(volume_disk[72],0,2);field(volume_disk[72],8,1);
+    unsigned char *bitmap=volume_disk[104];
+    bitmap[0]=0x3f;
+    unsigned char scratch[64];
+    assert(ourfs_v7_volume_open(&volume,&device,VOL_START)==FS_OK);
+    assert(ourfs_v7_validate(&volume,scratch,sizeof(scratch))==FS_OK);
+    struct ourfs_v7_edit edits[16]={0};
+    for (unsigned i=0;i<16;++i) { edits[i].lba=140+i; }
+    edits[0].lba=104;
+    edits[0].bytes[0]=0xff;edits[0].bytes[1]=0x03;
+    edits[1].lba=80;field(edits[1].bytes,0,1);field(edits[1].bytes,8,1);
+    field(edits[1].bytes,16,8192);field(edits[1].bytes,24,6);memcpy(edits[1].bytes+32,"work",5);
+    edits[2].lba=112;field(edits[2].bytes,0,7);field(edits[2].bytes,8,1);
+    field(edits[2].bytes,24,8);field(edits[2].bytes,32,1);
+    edits[3].lba=120;field(edits[3].bytes,8,1);field(edits[3].bytes,16,1);
+    field(edits[3].bytes,24,9);field(edits[3].bytes,32,1);
+    cut_enabled=true;writes_until_cut=20;
+    assert(ourfs_v7_commit(&log,edits,16)==FS_IO);
+    cut_enabled=false;
+    assert(ourfs_v7_replay(&log)==FS_OK);
+    assert(ourfs_v7_validate(&volume,scratch,sizeof(scratch))==FS_OK);
+    uint64_t high_block=UINT64_C(1)<<20;
+    field(volume_disk[80],16,(high_block+1)*4096);
+    field(volume_disk[120],16,high_block);
+    memcpy(volume_disk[136],"high",4);
+    assert(ourfs_v7_validate(&volume,scratch,sizeof(scratch))==FS_OK);
+    char payload[4];size_t got=0;
+    assert(ourfs_v7_read(&volume,"/work",high_block*4096,payload,sizeof(payload),&got)==FS_OK);
+    assert(got==sizeof(payload) && !memcmp(payload,"high",4));
+    assert(ourfs_v7_read(&volume,"/work",high_block*4096-4,payload,sizeof(payload),&got)==FS_OK);
+    assert(got==sizeof(payload) && !memcmp(payload,"\0\0\0\0",4));
+    field(volume_disk[80],16,8192);
+    field(volume_disk[120],16,1);
+    bitmap[1]^=4;
+    assert(ourfs_v7_validate(&volume,scratch,sizeof(scratch))==FS_CORRUPT);
+    bitmap[1]^=4;
+    field(volume_disk[120],24,8);
+    assert(ourfs_v7_validate(&volume,scratch,sizeof(scratch))==FS_CORRUPT);
+    field(volume_disk[120],24,9);
+    field(volume_disk[80],8,3);
+    assert(ourfs_v7_validate(&volume,scratch,sizeof(scratch))==FS_CORRUPT);
+    puts("PASS: expanded WAL replay, inode reachability, sparse reads past 4 GiB, duplicate ownership and bitmap verification.");
+}
+
 int main(void)
 {
     static struct media disk;
@@ -133,4 +206,5 @@ int main(void)
     verify_blocks(&disk,changes,true);
     printf("PASS: v7 journal preserved atomic updates across %u commit/replay interruptions above 4 GiB.\n",scenarios);
     puts("PASS: read-only check, corruption refusal, journal reuse, and destination validation.");
+    volume_test();
 }

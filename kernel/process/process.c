@@ -3358,7 +3358,15 @@ static void wait_complete(struct process *p,int64_t result)
 static void hash_compute(void *argument)
 {
     struct file_hash_job *job=argument;
-    sha256_update(&job->hash,job->chunk,job->buffered);
+    for (size_t at=0;at<job->buffered;) {
+        size_t bytes=job->buffered-at;
+        if (bytes>512) { bytes=512; }
+        /* Publish a complete hash-state update before honoring a deferred timer. */
+        task_preempt_disable();
+        sha256_update(&job->hash,job->chunk+at,bytes);
+        at+=bytes;
+        task_preempt_enable();
+    }
 }
 
 static void service_file_hashes(uint64_t flags)
@@ -5325,13 +5333,41 @@ static bool slice_user_access(uint64_t address,size_t bytes,bool write)
     }
     return true;
 }
+/* The translation checks above precede these copies. Unprivileged accesses
+ * retain EL0 permissions even when the exception handler runs with PAN set. */
+static void slice_usercopy(uint64_t address,void *buffer,size_t bytes,bool write)
+{
+    unsigned char *p=buffer;
+    while (bytes>=8 && !(address&7)) {
+        uint64_t word;
+        if (write) {
+            copy(&word,p,8);
+            __asm__ volatile("sttr %0,[%1]" :: "r"(word),"r"(address) : "memory");
+        } else {
+            __asm__ volatile("ldtr %0,[%1]" : "=r"(word) : "r"(address) : "memory");
+            copy(p,&word,8);
+        }
+        address+=8;p+=8;bytes-=8;
+    }
+    while (bytes--) {
+        uint32_t byte;
+        if (write) {
+            byte=*p;
+            __asm__ volatile("sttrb %w0,[%1]" :: "r"(byte),"r"(address) : "memory");
+        } else {
+            __asm__ volatile("ldtrb %w0,[%1]" : "=r"(byte) : "r"(address) : "memory");
+            *p=(unsigned char)byte;
+        }
+        ++p;++address;
+    }
+}
 /* Same contract as string_out on the boot CPU; false means "broker it". */
 static bool slice_string_out(struct exception_frame *f,uint64_t address,uint64_t capacity,const char *text)
 {
     size_t n=length(text);
     if (capacity>512 || capacity<=n) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
     if (!slice_user_access(address,n+1,true)) { return false; }
-    copy((void *)(uintptr_t)address,text,n+1);
+    slice_usercopy(address,(void *)text,n+1,true);
     f->x[0]=n;return true;
 }
 enum { SCALAR_ARG=16,SCALAR_CWD=32,SCALAR_ENV_ENTRY=64 };
@@ -5347,13 +5383,13 @@ static bool slice_env_get(const struct app_environment *env,struct exception_fra
     }
     if (!slice_user_access(a,(size_t)n,false) || !slice_user_access(out,(size_t)capacity,true)) { return false; }
     char name[APP_ENV_NAME_BYTES],value[APP_ENV_VALUE_BYTES];size_t bytes=0;
-    copy(name,(const void *)(uintptr_t)a,(size_t)n);
+    slice_usercopy(a,name,(size_t)n,false);
     for (unsigned i=0;i<n;++i) {
         if (!name[i]) { f->x[0]=(uint64_t)UOS_ERROR;return true; }
     }
     name[n]=0;
     enum app_env_result result=app_env_get(env,name,value,(size_t)capacity,&bytes);
-    if (result==APP_ENV_OK) { copy((void *)(uintptr_t)out,value,bytes+1); }
+    if (result==APP_ENV_OK) { slice_usercopy(out,value,bytes+1,true); }
     zero(value,sizeof(value));
     f->x[0]=result==APP_ENV_OK ? bytes : result==APP_ENV_MISSING ? (uint64_t)UOS_ENOENT : (uint64_t)UOS_ERROR;
     return true;
@@ -5379,7 +5415,7 @@ static unsigned slice_local_syscall(struct smp_user_slice *slice,struct exceptio
         ++slice->local_brokered;
         return 0;
     }
-    copy((void *)(uintptr_t)f->x[0],snapshot,bytes);
+    slice_usercopy(f->x[0],(void *)snapshot,bytes,true);
     f->x[0]=0;
     return kind;
 }
@@ -5410,7 +5446,7 @@ static unsigned slice_pipe_syscall(struct smp_user_slice *slice,struct exception
 
     unsigned char buffer[512];
     if (bytes>sizeof(buffer) || !slice_user_access(address,(size_t)bytes,reading)) { goto brokered; }
-    if (!reading) { copy(buffer,(const void *)(uintptr_t)address,(size_t)bytes); }
+    if (!reading) { slice_usercopy(address,buffer,(size_t)bytes,false); }
     /* Both lanes use the same per-ring bakery lock, usable on Normal-NC.
      * The scheduler touches rings only after every lane returns. Yield the
      * slice if the ring is busy or the operation needs to wait. */
@@ -5424,7 +5460,7 @@ static unsigned slice_pipe_syscall(struct smp_user_slice *slice,struct exception
     if (result!=BYTE_PIPE_OK) { goto brokered; }
 
     if (reading) {
-        copy((void *)(uintptr_t)address,buffer,actual);
+        slice_usercopy(address,buffer,actual,true);
         slice->pipe_bytes_read+=actual;
     } else { slice->pipe_bytes_written+=actual; }
     f->x[0]=actual;
@@ -5449,7 +5485,7 @@ static unsigned slice_socket_syscall(struct smp_user_slice *slice,struct excepti
         (fd.flags&(reading ? NUMBERED_NO_READ : NUMBERED_NO_WRITE)) ||
         !slice_user_access(address,(size_t)bytes,reading)) { return 0; }
     unsigned char buffer[(unsigned)UOS_TCP_MAX_BYTES>(unsigned)UOS_UDP_MAX_BYTES ? UOS_TCP_MAX_BYTES : UOS_UDP_MAX_BYTES];
-    if (!reading) { copy(buffer,(const void *)(uintptr_t)address,(size_t)bytes); }
+    if (!reading) { slice_usercopy(address,buffer,(size_t)bytes,false); }
     unsigned cpu=smp_current_slot();
     struct smp_lock *lock=&locks[fd.token%(sizeof(locks)/sizeof(*locks))];
     if (!smp_lock_acquire(lock,cpu,timer_ticks(),slice->counter_hz/10000)) { return 0; }
@@ -5463,7 +5499,7 @@ static unsigned slice_socket_syscall(struct smp_user_slice *slice,struct excepti
             tcp_write(owner,fd.token,buffer,(size_t)bytes);
     }
     smp_lock_release(lock,cpu);
-    if (reading && result>0) { copy((void *)(uintptr_t)address,buffer,(size_t)result); }
+    if (reading && result>0) { slice_usercopy(address,buffer,(size_t)result,true); }
     f->x[0]=(uint64_t)result;
     return udp ? LOCAL_UDP : LOCAL_TCP;
 }
@@ -5485,13 +5521,21 @@ static unsigned slice_file_syscall(struct smp_user_slice *slice,struct exception
         f->x[0]=result==FS_OK ? offset : (uint64_t)UOS_ERROR;
         return LOCAL_FILE_SEEK;
     }
-    if (call==UOS_SYS_WRITE_FILE || call==UOS_SYS_PWRITE) {
+    bool numbered_write=call==UOS_SYS_NUMBERED_FD && f->x[0]==UOS_NFD_WRITE;
+    if (numbered_write) {
+        uint64_t slot=f->x[1];
+        if (slot>=UOS_NUMBERED_FD_MAX || p->numbered[slot].kind!=FD_FILE ||
+            (p->numbered[slot].flags&NUMBERED_NO_WRITE)) { return 0; }
+        token=descriptor_file(p,p->numbered[slot],&owner);
+        address=f->x[2];bytes=f->x[3];
+    }
+    if (numbered_write || call==UOS_SYS_WRITE_FILE || call==UOS_SYS_PWRITE) {
         unsigned char buffer[512];
         if (!ramfs_allowed || !(slice->permissions&UOS_ALLOW_FILE_WRITE) ||
             bytes>sizeof(buffer) || !slice_user_access(address,(size_t)bytes,false)) {
             goto brokered;
         }
-        copy(buffer,(const void *)(uintptr_t)address,(size_t)bytes);
+        slice_usercopy(address,buffer,(size_t)bytes,false);
         if (!kfile_slice_write(owner,token,buffer,(size_t)bytes,f->x[3],call==UOS_SYS_PWRITE,
                                slice->file_timestamp)) { goto brokered; }
         f->x[0]=bytes;
@@ -5502,7 +5546,7 @@ static unsigned slice_file_syscall(struct smp_user_slice *slice,struct exception
         struct uos_file_info out;
         if (!slice_user_access(address,sizeof(out),true) || !kfile_slice_stat(owner,token,&stat)) { goto brokered; }
         out=(struct uos_file_info){.bytes=stat.bytes,.offset=stat.offset,.flags=stat.flags};
-        copy((void *)(uintptr_t)address,&out,sizeof(out));
+        slice_usercopy(address,&out,sizeof(out),true);
         f->x[0]=0;
         return LOCAL_FSTAT;
     }
@@ -5523,7 +5567,7 @@ static unsigned slice_file_syscall(struct smp_user_slice *slice,struct exception
     size_t actual;
     if (bytes>sizeof(buffer) || !token || !slice_user_access(address,(size_t)bytes,true) ||
         !kfile_cached_read(owner,token,buffer,(size_t)bytes,f->x[3],positioned,ramfs_allowed,&actual)) { goto brokered; }
-    copy((void *)(uintptr_t)address,buffer,actual);
+    slice_usercopy(address,buffer,actual,true);
     f->x[0]=actual;
     return kind;
 brokered:
@@ -5544,7 +5588,7 @@ static unsigned slice_string_syscall(struct smp_user_slice *slice,struct excepti
         if (!slice_user_access(address,sizeof(struct app_env_entry),true)) { return 0; }
         f->x[0]=0;
         if (i<slice->environment->count) {
-            copy((void *)(uintptr_t)address,&slice->environment->entries[i],sizeof(struct app_env_entry));f->x[0]=1;
+            slice_usercopy(address,(void *)&slice->environment->entries[i],sizeof(struct app_env_entry),true);f->x[0]=1;
         }
         return SCALAR_ENV_ENTRY;
     }

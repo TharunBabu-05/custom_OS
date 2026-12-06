@@ -5,18 +5,19 @@
 #include "fat32.h"
 #include "heap.h"
 #include "memory.h"
+#include "persist.h"
 #include "user_abi.h"
 #include <string.h>
 
 enum { IMAGE_PAGES=64,STACK_PAGES=16,STACK_FIRST=IMAGE_PAGES+1,USER_PAGES=STACK_FIRST+STACK_PAGES+1,
-       DEPTH=4, HANDLES=8, USER_R=2,USER_W=4,USER_X=8,BOOT_CWD=-1 };
+       DEPTH=4, HANDLES=8, USER_R=2,USER_W=4,USER_X=8,BOOT_CWD=-1,DATA_CWD=-2 };
 #define USER_TOP (RV_USER_CODE+(STACK_FIRST+STACK_PAGES)*RV_PAGE)
 
 struct file {
     struct fat32_entry entry;
     char path[RAMFS_PATH_MAX];
     size_t size,offset;
-    bool fat,live;
+    bool fat,data,live;
 };
 struct app {
     _Alignas(RV_PAGE) uint64_t root[512],middle[512],leaf[512];
@@ -24,12 +25,14 @@ struct app {
     struct app_args args;
     struct file files[HANDLES];
     int cwd,status,child_status;
+    char data_cwd[RAMFS_PATH_MAX];
     bool heap;
 };
 
 static struct app apps[DEPTH];
 static struct app *running;
 static struct fat32_volume boot;
+static struct persist_volume data_volume;
 static const uint64_t *shared_root;
 static uint64_t next_pid=1;
 static unsigned owner_hart;
@@ -76,6 +79,58 @@ static const char *boot_path(const struct app *app,const char *path)
     if (!prefix[i] && (!path[i] || path[i]=='/')) { return path[i] ? path+i : "/"; }
     return app->cwd==BOOT_CWD && path[0]!='/' ? path : NULL;
 }
+static size_t text_length(const char *text)
+{
+    size_t n=0;
+    while (text[n]) { ++n; }
+    return n;
+}
+static bool data_route(const struct app *app,const char *path)
+{
+    const char prefix[]="/data";
+    unsigned i=0;
+    while (prefix[i] && path[i]==prefix[i]) { ++i; }
+    return (!prefix[i] && (!path[i] || path[i]=='/')) || (app->cwd==DATA_CWD && path[0]!='/');
+}
+static const char *data_path(const struct app *app,const char *path,char result[RAMFS_PATH_MAX])
+{
+    unsigned length=0;
+    if (path[0]=='/') { path+=5; }
+    else {
+        length=(unsigned)text_length(app->data_cwd);
+        if (length==1) { length=0; }
+        memcpy(result,app->data_cwd,length);
+    }
+    while (*path) {
+        while (*path=='/') { ++path; }
+        if (!*path) { break; }
+        const char *part=path;
+        unsigned n=0;
+        while (*path && *path!='/') { ++path;++n; }
+        if (n==1 && part[0]=='.') { continue; }
+        if (n==2 && part[0]=='.' && part[1]=='.') {
+            while (length && result[--length]!='/') {}
+            continue;
+        }
+        if (n>31 || length+n+1>=RAMFS_PATH_MAX) { return NULL; }
+        result[length++]='/';
+        memcpy(result+length,part,n);length+=n;
+    }
+    if (!length) { result[length++]='/'; }
+    result[length]=0;
+    return result;
+}
+
+static int64_t data_error(enum fs_result r)
+{
+    if (r==FS_OK) { return 0; }
+    if (r==FS_NOT_FOUND) { return UOS_ENOENT; }
+    if (r==FS_READ_ONLY || r==FS_ACCESS) { return UOS_EACCES; }
+    if (r==FS_NO_NODES || r==FS_NO_SPACE) { return UOS_ENOSPC; }
+    if (r==FS_EXISTS) { return UOS_EEXIST; }
+    return UOS_ERROR;
+}
+
 static bool prepare(struct app *p)
 {
     if (!page_alloc_run(USER_PAGES,&p->backing)) { return false; }
@@ -152,6 +207,7 @@ static int64_t read_line(struct app *app, char *line,size_t capacity)
     size_t length=0;
     bool overflow=false;
     for (;;) {
+        rv_net_poll();
         if (rv_time()>=app->deadline) { return UOS_EINTR; }
         unsigned char key;
         if (!rv_console_poll(&key)) { continue; }
@@ -194,7 +250,13 @@ static int64_t stat_file(struct app *p,const char *path,struct uos_entry *out)
 {
     const char *fat=boot_path(p,path);
     struct listing list={0};
-    if (fat) {
+    if (data_route(p,path)) {
+        char relative[RAMFS_PATH_MAX];
+        bool directory;
+        if (!data_path(p,path,relative) || persist_stat(&data_volume,relative,&directory)!=FS_OK) { return UOS_ENOENT; }
+        if (directory) { list_ram("",true,0,&list); }
+        else if (persist_list(&data_volume,relative,list_ram,&list)!=FS_OK) { return UOS_ENOENT; }
+    } else if (fat) {
         if (equals(fat,"/") || equals(fat,".")) { list_ram("boot",true,0,&list); }
         else {
             struct fat32_entry entry;
@@ -220,7 +282,14 @@ static int64_t open_file(struct app *app,const char *path)
         struct file *file=&app->files[i];
         if (file->live) { continue; }
         const char *fat=boot_path(app,path),*bytes;
-        if (fat) {
+        file->data=data_route(app,path);file->fat=false;
+        if (file->data) {
+            struct listing list={0};
+            bool directory;
+            if (!data_path(app,path,file->path) || persist_stat(&data_volume,file->path,&directory)!=FS_OK ||
+                directory || persist_list(&data_volume,file->path,list_ram,&list)!=FS_OK) { return UOS_ENOENT; }
+            file->size=(size_t)list.entry.bytes;
+        } else if (fat) {
             if (fat32_lookup(&boot,fat,&file->entry)!=FS_OK || file->entry.directory) { return UOS_ENOENT; }
             file->size=file->entry.size;file->fat=true;
         } else {
@@ -243,6 +312,7 @@ static int64_t spawn(struct app *p,const struct app_args *args,uint64_t seconds,
         !seconds || seconds>UOS_SPAWN_TIMEOUT_MAX || p->child || p==&apps[DEPTH-1]) { return UOS_ERROR; }
     struct app *child=p+1;
     child->cwd=p->cwd;
+    memcpy(child->data_cwd,p->data_cwd,sizeof(child->data_cwd));
     if (!load(child,args)) { release(child);return UOS_ENOENT; }
     uint64_t deadline=rv_time()+seconds*timer_frequency();
     execute(child,deadline<p->deadline ? deadline : p->deadline,NULL);
@@ -261,6 +331,7 @@ static int64_t fork_app(struct app *p,uint64_t *regs)
         if (p->leaf[i]&1) { map_page(child,i,(unsigned)(p->leaf[i]&(USER_R|USER_W|USER_X))); }
     }
     child->args=p->args;child->cwd=p->cwd;child->heap=p->heap;
+    memcpy(child->data_cwd,p->data_cwd,sizeof(child->data_cwd));
     memcpy(child->files,p->files,sizeof(child->files));
     uint64_t copy[32];
     memcpy(copy,regs,sizeof(copy));copy[RV_A0]=0;
@@ -295,6 +366,10 @@ static int64_t syscall(struct app *p,uint64_t *regs)
     }
     case UOS_SYS_GETCWD: {
         if (p->cwd==BOOT_CWD) { memcpy(path,"/boot",6); }
+        else if (p->cwd==DATA_CWD) {
+            memcpy(path,"/data",6);
+            if (!equals(p->data_cwd,"/")) { memcpy(path+5,p->data_cwd,text_length(p->data_cwd)+1); }
+        }
         else if (ramfs_pwd(p->cwd,path,sizeof(path))!=FS_OK) { return UOS_ERROR; }
         size_t length=0;
         while (path[length]) { ++length; }
@@ -333,7 +408,11 @@ static int64_t syscall(struct app *p,uint64_t *regs)
         if (c>=UOS_DIRECTORY_ENTRIES) { return UOS_ERROR; }
         struct listing list={.remaining=(unsigned)c};
         const char *fat=boot_path(p,path);
-        enum fs_result r=fat ? fat32_list(&boot,fat,list_boot,&list) :
+        char relative[RAMFS_PATH_MAX];
+        bool data=data_route(p,path);
+        if (data && !data_path(p,path,relative)) { return UOS_ERROR; }
+        enum fs_result r=data ? persist_list(&data_volume,relative,list_ram,&list) :
+            fat ? fat32_list(&boot,fat,list_boot,&list) :
             ramfs_list(p->cwd<0 ? 0 : p->cwd,path,list_ram,&list);
         if (r!=FS_OK) { return UOS_ENOENT; }
         if (list.found) { *entry=list.entry; }
@@ -342,7 +421,17 @@ static int64_t syscall(struct app *p,uint64_t *regs)
     case UOS_SYS_CHDIR:
         if (!path_copy(p,a,b,path)) { return UOS_EFAULT; }
         if (equals(path,"/boot") || equals(path,"/boot/")) { p->cwd=BOOT_CWD;return 0; }
-        if (p->cwd==BOOT_CWD && equals(path,"..")) { p->cwd=0;return 0; }
+        if ((p->cwd==BOOT_CWD || (p->cwd==DATA_CWD && equals(p->data_cwd,"/"))) && equals(path,"..")) {
+            p->cwd=0;return 0;
+        }
+        if (data_route(p,path)) {
+            bool directory;
+            char relative[RAMFS_PATH_MAX];
+            if (!data_path(p,path,relative) || text_length(relative)>=sizeof(path)-5 ||
+                persist_stat(&data_volume,relative,&directory)!=FS_OK || !directory) { return UOS_ENOENT; }
+            memcpy(p->data_cwd,relative,text_length(relative)+1);p->cwd=DATA_CWD;
+            return 0;
+        }
         return ramfs_chdir(p->cwd<0 ? 0 : p->cwd,path,&p->cwd)==FS_OK ? 0 : UOS_ENOENT;
     case UOS_SYS_OPEN:
         if (c!=UOS_READ) { return UOS_EACCES; }
@@ -357,7 +446,9 @@ static int64_t syscall(struct app *p,uint64_t *regs)
         if (!out) { return UOS_EFAULT; }
         size_t size=file->size-file->offset,count=0;
         if (size>c) { size=(size_t)c; }
-        if (file->fat) {
+        if (file->data) {
+            if (persist_read(&data_volume,file->path,(uint32_t)file->offset,out,size,&count)!=FS_OK) { return UOS_ERROR; }
+        } else if (file->fat) {
             if (fat32_read(&boot,&file->entry,(uint32_t)file->offset,out,size,&count)!=FS_OK) { return UOS_ERROR; }
         } else {
             const char *data;
@@ -367,6 +458,26 @@ static int64_t syscall(struct app *p,uint64_t *regs)
             memcpy(out,data+file->offset,size);count=size;
         }
         file->offset+=count;return (int64_t)count;
+    }
+    case UOS_SYS_SYNC:return data_volume.ready ? data_error(persist_sync(&data_volume)) : 0;
+    case UOS_SYS_REPLACE:case UOS_SYS_MKDIR:case UOS_SYS_REMOVE:case UOS_SYS_RENAME: {
+        if (!path_copy(p,a,b,path)) { return UOS_EFAULT; }
+        if (!data_route(p,path) || !data_volume.device.write) { return UOS_EACCES; }
+        char relative[RAMFS_PATH_MAX];
+        if (!data_path(p,path,relative)) { return UOS_ERROR; }
+        if (call==UOS_SYS_MKDIR) { return data_error(persist_mkdir(&data_volume,relative)); }
+        if (call==UOS_SYS_REMOVE) { return data_error(persist_remove(&data_volume,relative,c!=0)); }
+        if (call==UOS_SYS_RENAME) {
+            char other[RAMFS_PATH_MAX],target[RAMFS_PATH_MAX];
+            if (!path_copy(p,c,d,other)) { return UOS_EFAULT; }
+            if (!data_route(p,other)) { return UOS_EXDEV; }
+            if (!data_path(p,other,target)) { return UOS_ERROR; }
+            return data_error(persist_rename(&data_volume,relative,target));
+        }
+        const char *bytes=d<=DATA_V5_FILE_BYTES ? user_buffer(p,c,(size_t)d,USER_R) : NULL;
+        if (!bytes && d) { return UOS_EFAULT; }
+        enum fs_result r=persist_write(&data_volume,relative,bytes,(size_t)d,false);
+        return r==FS_OK ? (int64_t)d : data_error(r);
     }
     default:return UOS_ERROR;
     }
@@ -394,6 +505,11 @@ void rv_runtime_boot(const uint64_t *kernel_root,uintptr_t dtb)
         !pages_init(&map,(void *)(uintptr_t)work,memory_pmm_workspace_bytes(&map)) ||
         !heap_init() || ramfs_init("qemu-rv64")!=FS_OK) { rv_fail("RV64 shared PMM, heap or RAMFS"); }
     rv_print("PASS: RV64 shared buddy PMM, slab heap and RAMFS initialized\n");
+    enum fs_result mounted=persist_mount(&data_volume,&device);
+    if (mounted==FS_OK) {
+        rv_print("RV64 persistent /data: writable\n");
+    } else if (mounted!=FS_UNSUPPORTED) { rv_print("RV64 persistent /data unavailable\n"); }
+    (void)rv_net_start();
     struct page_stats before=pages_stats();
     struct heap_stats heap_before=heap_get_stats();
     struct app_args args;
@@ -404,6 +520,8 @@ void rv_runtime_boot(const uint64_t *kernel_root,uintptr_t dtb)
     release(apps);
     if (result || pages_stats().free_pages!=before.free_pages ||
         heap_get_stats().objects!=heap_before.objects || !heap_check() ||
+        (data_volume.ready && device.write && persist_sync(&data_volume)!=FS_OK) ||
         platform_storage_quiesce()!=BLOCK_OK) { rv_fail("RV64 shell exit or resource cleanup"); }
+    if (!rv_net_stop()) { rv_fail("RV64 network shutdown"); }
     rv_print("PASS: RV64 native shell exited and restored allocator baseline\n");
 }

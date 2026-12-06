@@ -175,8 +175,23 @@ static int check_process_merge(void)
     return 0;
 }
 
+static int check_large_guest(void)
+{
+    const uint64_t base=0x40000000,tail=base+1099*UOS_HV_PAGE;
+    uint64_t vm=new_guest();
+    CHECK(vm && !simple(HV_MAP,vm,base,1100,HV_RAM_READ|HV_RAM_WRITE));
+    struct uos_hv_call fdt={.op=HV_FDT,.handle=vm,.a=tail,.b=base,.c=1100*UOS_HV_PAGE};
+    unsigned char data[8],want[8]={0xd0,0x0d,0xfe,0xed,0,0,0,0};
+    CHECK(!invoke(&fdt) && fdt.b>512 && transfer(HV_READ,vm,tail,data,sizeof(data)));
+    CHECK(!memcmp(data,want,4));
+    CHECK(!simple(HV_DESTROY,vm,0,0,0));
+    uos_puts("PASS: OurHV mapped more than 1024 pages and generated its guest FDT.\n");
+    return 0;
+}
+
 static int check(const char *image)
 {
+    CHECK(!check_large_guest());
     const char *disk="/data/hvtest.img",*snap="/data/hvtest.cp";
     unsigned char zero[512]={0};
     int64_t file=uos_open(disk,UOS_WRITE|UOS_CREATE|UOS_EXCL);

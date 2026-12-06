@@ -506,6 +506,14 @@ static enum fs_result command(uint64_t owner,struct uos_hv_call *io)
     case HV_DESTROY:destroy(vm);return FS_OK;
     case HV_MAP:return io->b<=HV_PAGES && io->c<=7 && hv_map(&vm->mem,io->a,(unsigned)io->b,(unsigned)io->c) ?
         FS_OK : FS_BAD_ARGUMENT;
+    case HV_FDT: {
+        unsigned char fdt[2048];
+        if (vm->started || (io->a&7) || !io->c || io->c>(uint64_t)HV_PAGES*UOS_HV_PAGE ||
+            !hv_guest_range(&vm->mem,io->b,(size_t)io->c,false)) { return FS_BAD_ARGUMENT; }
+        size_t bytes=hv_build_fdt(fdt,sizeof(fdt),io->b,io->c);
+        if (!bytes || !hv_memory_copy(&vm->mem,io->a,fdt,bytes,true,false)) { return FS_BAD_ARGUMENT; }
+        io->b=bytes;return FS_OK;
+    }
     case HV_READ:case HV_WRITE:
         return io->b<=UOS_HV_TRANSFER && hv_memory_copy(&vm->mem,io->a,io->data.raw,(size_t)io->b,
             io->op==HV_WRITE,true) ? FS_OK : FS_BAD_ARGUMENT;

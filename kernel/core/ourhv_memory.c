@@ -1,5 +1,6 @@
 #include "ourhv_internal.h"
 #include "memory.h"
+#include "heap.h"
 #include "mmu.h"
 #include "sha256.h"
 #include "crypto.h"
@@ -20,14 +21,22 @@ static uint64_t physical_table(void)
     page_zero(at);
     return at;
 }
-static uint64_t backing_page(void)
+static void release_backing(uint64_t at)
+{
+    if (mmu_user_page(at)) { (void)page_release_user(at); }
+    else { (void)page_free(at); }
+}
+static uint64_t backing_page(unsigned rights)
 {
     uint64_t at;
-    if (!page_pool_alloc(PAGE_POOL_USER,1,(struct memory_range){0,PMM_ADDRESS_LIMIT},&at)) { return 0; }
+    if (!page_pool_alloc(PAGE_POOL_USER,1,(struct memory_range){0,PMM_ADDRESS_LIMIT},&at)) {
+        /* Executable pages require the existing instruction-cache handoff. */
+        if ((rights&HV_RAM_EXEC) || !page_alloc(&at)) { return 0; }
+        if (!mmu_dma_buffer(at,PAGE_SIZE)) { (void)page_free(at);return 0; }
+    }
     page_zero(at);
     return at;
 }
-
 bool hv_memory_init(struct hv_memory *mem)
 {
     uint64_t root=physical_table();
@@ -38,17 +47,18 @@ bool hv_memory_init(struct hv_memory *mem)
 
 void hv_memory_destroy(struct hv_memory *mem)
 {
-    for (unsigned i=0;i<mem->used;++i) { (void)page_release_user(mem->pages[i].physical); }
+    for (unsigned i=0;i<mem->used;++i) { release_backing(mem->pages[i].physical); }
     for (unsigned i=0;i<mem->table_count;++i) { (void)page_free(mem->tables[i]); }
+    (void)kfree(mem->pages);
 }
 
-static uint64_t *walk(struct hv_memory *mem,uint64_t ipa,struct undo_table undo[8],unsigned *count)
+static uint64_t *walk(struct hv_memory *mem,uint64_t ipa,struct undo_table undo[HV_TABLES],unsigned *count)
 {
     uint64_t *table=(uint64_t *)(uintptr_t)mem->tables[0];
     for (unsigned shift=30;shift>12;shift-=9) {
         uint64_t *entry=&table[(ipa>>shift)&511];
         if (!*entry) {
-            if (mem->table_count==HV_TABLES || *count==8) { return NULL; }
+            if (mem->table_count==HV_TABLES || *count==HV_TABLES) { return NULL; }
             uint64_t page=physical_table();
             if (!page) { return NULL; }
             undo[(*count)++]=(struct undo_table){entry,page};
@@ -62,7 +72,7 @@ static uint64_t *walk(struct hv_memory *mem,uint64_t ipa,struct undo_table undo[
 
 static void describe(struct hv_page *page,unsigned rights,bool writable)
 {
-    uint64_t attributes=page_pool_range(PAGE_POOL_USER).size ? LEAF_WB : LEAF_NC;
+    uint64_t attributes=mmu_writeback_buffer(page->physical,PAGE_SIZE) ? LEAF_WB : LEAF_NC;
     *page->descriptor=page->physical|attributes|(writable ? LEAF_RW : 0)|
         (rights&HV_RAM_EXEC ? 0 : LEAF_XN);
 }
@@ -78,11 +88,18 @@ bool hv_map(struct hv_memory *mem,uint64_t ipa,unsigned pages,unsigned rights)
         const struct hv_slot *slot=&mem->slots[i];
         if (ipa<slot->ipa+(uint64_t)slot->count*PAGE_SIZE && ipa+span>slot->ipa) { return false; }
     }
-    struct undo_table undo[8];
+    if (mem->used+pages>mem->capacity) {
+        unsigned capacity=mem->capacity ? mem->capacity : 16;
+        while (capacity<mem->used+pages) { capacity*=2; }
+        struct hv_page *metadata=krealloc(mem->pages,capacity*sizeof(*metadata));
+        if (!metadata) { return false; }
+        mem->pages=metadata;mem->capacity=capacity;
+    }
+    struct undo_table undo[HV_TABLES];
     unsigned count=0,first=mem->used;
     for (unsigned i=0;i<pages;++i) {
         uint64_t *entry=walk(mem,ipa+i*PAGE_SIZE,undo,&count);
-        uint64_t physical=entry ? backing_page() : 0;
+        uint64_t physical=entry ? backing_page(rights) : 0;
         if (!physical) { goto fail; }
         struct hv_page *page=&mem->pages[mem->used++];
         *page=(struct hv_page){.physical=physical,.descriptor=entry};
@@ -94,7 +111,7 @@ fail:
     while (mem->used>first) {
         struct hv_page *page=&mem->pages[--mem->used];
         *page->descriptor=0;
-        (void)page_free(page->physical);
+        release_backing(page->physical);
     }
     while (count) {
         const struct undo_table *item=&undo[--count];
@@ -120,7 +137,7 @@ struct hv_page *hv_page_at(struct hv_memory *mem,uint64_t ipa,unsigned *rights)
 static bool private_page(struct hv_page *p,unsigned rights)
 {
     if (page_references(p->physical)>1) {
-        uint64_t next=backing_page();
+        uint64_t next=backing_page(rights);
         if (!next) { return false; }
         uint64_t old=p->physical;
         memcpy((void *)(uintptr_t)next,(void *)(uintptr_t)old,PAGE_SIZE);
@@ -193,6 +210,7 @@ unsigned hv_merge_memory(struct hv_memory *a,struct hv_memory *b,unsigned limit)
         for (unsigned j=0;j<slot->count;++j) {
             struct hv_page *page=&a->pages[slot->first+j];
             unsigned char hash[32];
+            if (!mmu_user_page(page->physical)) { continue; }
             hash_frame(page->physical,hash);
             struct digest_bucket *bucket=&buckets[hash[0]];
             bucket->physical=page->physical;
@@ -207,6 +225,7 @@ unsigned hv_merge_memory(struct hv_memory *a,struct hv_memory *b,unsigned limit)
         for (unsigned j=0;j<slot->count && total<limit;++j) {
             struct hv_page *page=&b->pages[slot->first+j];
             unsigned char hash[32];
+            if (!mmu_user_page(page->physical)) { continue; }
             hash_frame(page->physical,hash);
             const struct digest_bucket *match=&buckets[hash[0]];
             if (!match->physical || page->physical==match->physical || !crypto_equal(hash,match->hash,sizeof(hash)) ||

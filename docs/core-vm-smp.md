@@ -402,6 +402,12 @@ secondary CPUs. The `WorkerPipes` QEMU suite covers both cache profiles,
 checking a seven-stage binary pipeline, numbered aliases, failure paths and
 reuse after cancellation.
 
+Worker-local syscall copies validate the user mapping and use unprivileged
+AArch64 loads and stores, with PAN active. Eligible numbered RAMFS writes
+can overwrite existing bytes on a worker using the file cursor lock.
+Monitor SHA-256 work checks for EL1 preemption between bounded chunks.
+Blocking file mutations and descriptor waits still use the boot CPU.
+
 ## Shared-address-space threads
 
 An ordinary foreground process can create up to three joinable threads

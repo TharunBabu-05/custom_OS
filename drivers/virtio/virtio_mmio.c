@@ -5,7 +5,15 @@
 #include "mmu.h"
 #include "resources.h"
 
+#if defined(__riscv)
+#define VIRTIO_MMIO_BASE 0x10001000UL
+enum { MMIO_STRIDE=4096,MMIO_SLOTS=8 };
+void virtio_barrier(void) { __asm__ volatile("fence iorw,iorw" ::: "memory"); }
+#else
+#define VIRTIO_MMIO_BASE 0x0a000000UL
+enum { MMIO_STRIDE=512,MMIO_SLOTS=32 };
 void virtio_barrier(void) { __asm__ volatile("dmb sy" ::: "memory"); }
+#endif
 uint32_t virtio_mmio_read(uintptr_t base,unsigned off)
 {
     uint32_t result=*(volatile uint32_t *)(base+off);virtio_barrier();return result;
@@ -35,7 +43,10 @@ bool virtio_mmio_release(struct virtio_mmio *t)
 {
     if (!t->base) { return true; }
     if (!reset(t->base)) { return false; }
-    if (!resource_release(t->ticket) || !page_free_run((uintptr_t)t->queues,t->pages)) { return false; }
+#if !defined(__riscv)
+    if (!resource_release(t->ticket)) { return false; }
+#endif
+    if (!page_free_run((uintptr_t)t->queues,t->pages)) { return false; }
     *t=(struct virtio_mmio){0};return true;
 }
 static bool queue_start(uintptr_t base,unsigned port,struct virtio_queue *q)
@@ -52,22 +63,31 @@ static bool queue_start(uintptr_t base,unsigned port,struct virtio_queue *q)
 }
 bool virtio_mmio_attach(struct virtio_mmio *t,unsigned device,unsigned queues,uint32_t required,uint32_t optional,const char *owner)
 {
-    if (!queues || queues>2 || t->base || !mmu_enabled() || !timer_frequency()) { return false; }
+    if (!queues || queues>2 || t->base || !timer_frequency()) { return false; }
+#if !defined(__riscv)
+    if (!mmu_enabled()) { return false; }
+#endif
     uintptr_t base=0;
-    for (unsigned i=0;i<32;++i) {
-        uintptr_t candidate=0x0a000000UL+i*0x200;
+    for (unsigned i=0;i<MMIO_SLOTS;++i) {
+        uintptr_t candidate=VIRTIO_MMIO_BASE+i*MMIO_STRIDE;
         if (virtio_mmio_read(candidate,VMMIO_MAGIC)==0x74726976 && virtio_mmio_read(candidate,VMMIO_VERSION)==2 &&
             virtio_mmio_read(candidate,VMMIO_DEVICE)==device) { base=candidate;break; }
     }
     if (!base) { return false; }
     unsigned pages=(unsigned)((queues*sizeof(struct virtio_queue)+PAGE_SIZE-1)/PAGE_SIZE);
     uint64_t physical;
+#if defined(__riscv)
+    (void)owner;
+    if (!page_alloc_run(pages,&physical)) { return false; }
+    unsigned ticket=0; /* The RV64 board binds a single owner per MMIO device. */
+#else
     if (!page_pool_alloc(PAGE_POOL_DMA,pages,(struct memory_range){0,PMM_ADDRESS_LIMIT},&physical)) {
         if (page_pool_range(PAGE_POOL_DMA).size || !page_alloc_run(pages,&physical)) { return false; }
     }
     const struct resource_range ranges[]={{RESOURCE_MMIO,0,base,0x200},{RESOURCE_DMA_MEMORY,0,physical,pages*PAGE_SIZE}};
     unsigned ticket=mmu_dma_buffer(physical,pages*PAGE_SIZE) ? resource_acquire(owner,ranges,2) : 0;
     if (!ticket) { (void)page_free_run(physical,pages);return false; }
+#endif
     *t=(struct virtio_mmio){.base=base,.queues=(void *)(uintptr_t)physical,.pages=pages,.ticket=ticket};
     crypto_wipe(t->queues,pages*PAGE_SIZE);
     if (!reset(base)) { return false; }

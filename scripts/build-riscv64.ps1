@@ -18,10 +18,10 @@ try {
     $link=@('-nostdlib','-fuse-ld=lld',"-B$(Split-Path -Parent $clang)",'-Wl,--gc-sections,--build-id=none')
     & $clang @flags @link '-Wl,-T,linker/riscv64-virt.ld' `
         arch/riscv64/start.S arch/riscv64/virt.c arch/riscv64/plic.c arch/riscv64/smp.c arch/riscv64/user.c `
-        arch/riscv64/runtime.c tests/riscv64_user.c kernel/scheduler/run_queue.c kernel/core/dt_property.c `
+        arch/riscv64/runtime.c arch/riscv64/net.c tests/riscv64_user.c kernel/scheduler/run_queue.c kernel/core/dt_property.c `
         kernel/memory/pages.c kernel/memory/map.c kernel/memory/fdt_memory.c kernel/memory/heap.c `
-        filesystem/ramfs.c filesystem/fat32.c drivers/storage/block.c drivers/storage/virtio_blk.c `
-        lib/memory.c kernel/process/app_args.c kernel/process/elf_app.c -o $elf
+        filesystem/ramfs.c filesystem/fat32.c filesystem/persist.c lib/sha256.c drivers/storage/block.c drivers/storage/virtio_blk.c `
+        drivers/virtio/virtio_mmio.c network/ethernet_ipv4.c lib/crypto.c lib/memory.c kernel/process/app_args.c kernel/process/elf_app.c -o $elf
     if ($LASTEXITCODE) { throw 'RV64 build failed' }
     $objcopy=Join-Path (Split-Path -Parent $clang) 'llvm-objcopy.exe'
     if (!(Test-Path -LiteralPath $objcopy)) { $objcopy=(Get-Command llvm-objcopy -ErrorAction Stop).Source }
@@ -48,14 +48,22 @@ try {
         $applications+=$exe
     }
     $disk="$out/OurOS-QEMU-RV64-root.img"
-    python scripts/image-riscv64.py $disk @applications
+    . "$PSScriptRoot/data-format.ps1"
+    $data="$out/data-v5.bin"
+    [IO.File]::WriteAllBytes((Join-Path $ProjectRoot $data),(New-OurOSDataPartition -Version 5))
+    python scripts/image-riscv64.py $disk $data @applications
     if ($LASTEXITCODE) { throw 'RV64 FAT32 boot disk build failed' }
     if ($Test) {
         $qemu=Join-Path (Split-Path -Parent $QemuExe) 'qemu-system-riscv64.exe'
-        python scripts/test-riscv64.py $qemu $elf $disk
-        if ($LASTEXITCODE) { throw 'RV64 ELF guest checks failed' }
-        python scripts/test-riscv64.py $qemu $image $disk
-        if ($LASTEXITCODE) { throw 'RV64 flat image guest checks failed' }
+        $testDisk="$out/rv64-persistence-test.img"
+        Copy-Item -LiteralPath $disk -Destination $testDisk -Force
+        try {
+            python scripts/test-riscv64.py $qemu $elf $testDisk write
+            if ($LASTEXITCODE) { throw 'RV64 ELF guest checks failed' }
+            python scripts/test-riscv64.py $qemu $image $testDisk reopen
+            if ($LASTEXITCODE) { throw 'RV64 flat image guest checks failed' }
+        } finally { Remove-Item -LiteralPath $testDisk -ErrorAction SilentlyContinue }
+
     }
     Write-Output "Built $elf"
     if ($Archive) {

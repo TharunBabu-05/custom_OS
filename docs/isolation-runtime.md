@@ -50,7 +50,9 @@ guest probe, and `hvinfo` reports active VMs and pages. [Arm PSCI specification]
 Privileged EL0 runners use `/dev/ourhv` and `UOS_IOCTL_HV` to allocate guest RAM
 slots, read or write memory, get or set core registers, and dequeue VM exits.
 Each VM has a 16-entry exit ring that reports overwritten records. The API allows
-up to 12 RAM slots and 1,024 pages per guest, subject to available memory.
+up to 12 RAM slots and 16,384 pages per guest, subject to available memory.
+The VMM can request a guest FDT in writable guest RAM with memory, CPU,
+PSCI, GICv2, timer, and VirtIO block and console nodes.
 One modern virtio-mmio block device uses a disk image held open on `/data`.
 One virtio-mmio console connects to a PTY. Guest device DMA uses checked
 stage-2 RAM accesses. [Virtio specification](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html)

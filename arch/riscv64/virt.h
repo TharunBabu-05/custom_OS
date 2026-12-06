@@ -64,4 +64,10 @@ unsigned rv_runtime_trap(uint64_t *regs,uint64_t cause);
 void rv_user_run(unsigned slot);
 bool rv_user_check(void);
 unsigned rv_user_trap(uint64_t *regs,uint64_t cause);
+bool rv_plic_net_enable(unsigned hart,unsigned irq);
+void rv_plic_net_disable(unsigned hart,unsigned irq);
+bool rv_net_start(void);
+void rv_net_poll(void);
+bool rv_net_irq(unsigned source);
+bool rv_net_stop(void);
 #endif

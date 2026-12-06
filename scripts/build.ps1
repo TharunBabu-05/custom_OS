@@ -120,7 +120,7 @@ try {
             'arch/aarch64/boot/cpu_commands.c','kernel/core/cpu_topology.c','arch/aarch64/boot/secondary.S','arch/aarch64/boot/smp.c','kernel/memory/smp_memory.c',
             'kernel/memory/map.c','kernel/memory/fdt_memory.c','kernel/memory/pages.c',
             'kernel/memory/boot_memory.c','kernel/memory/heap.c','kernel/memory/page_commands.c','kernel/memory/heap_commands.c','filesystem/ramfs.c','kernel/core/fs_commands.c',
-            'drivers/storage/block.c','filesystem/fat32.c','filesystem/iso9660.c','kernel/core/iso_commands.c','filesystem/persist.c','filesystem/data_extents.c','filesystem/vfs.c','filesystem/fuse.c','filesystem/namespace.c','filesystem/kfile.c','kernel/core/file_commands.c','kernel/core/storage_commands.c','lib/compress.c',
+            'drivers/storage/block.c','filesystem/fat32.c','filesystem/iso9660.c','kernel/core/iso_commands.c','filesystem/persist.c','filesystem/data_extents.c','filesystem/ourfs_v7.c','filesystem/vfs.c','filesystem/fuse.c','filesystem/namespace.c','filesystem/kfile.c','kernel/core/file_commands.c','kernel/core/storage_commands.c','lib/compress.c',
             'kernel/process/app_args.c','kernel/process/app_env.c','kernel/process/app_profile.c','kernel/process/elf_app.c','kernel/process/user_mmu.c','kernel/process/user_heap.c','kernel/process/byte_pipe.c','kernel/process/process_events.c','kernel/process/user_timers.c','kernel/process/page_budget.c','kernel/process/process.c','kernel/core/process_commands.c','kernel/core/app_files.c','arch/aarch64/context/user.S',
             'kernel/core/dt_property.c','drivers/usb/xhci_observe.c','drivers/usb/pi5_usb_dt.c',
             'kernel/core/usb_commands.c','drivers/usb/xhci_test.c','drivers/usb/xhci_test_report.c',
@@ -134,7 +134,7 @@ try {
         if ($Target -eq 'rpi5') { $sources+=@('drivers/storage/sdhci.c','drivers/storage/sdio.c','drivers/storage/brcm_sdio.c','drivers/storage/brcm_chip.c','drivers/storage/pi5_sd.c','drivers/storage/pi5_sd_probe.c','drivers/storage/pi5_wifi_probe.c','drivers/storage/pi5_wifi_power.c','drivers/usb/pi5_dma.c','drivers/usb/pi5_xhci_test.c') }
         else { $sources+=@('drivers/storage/virtio_blk.c','drivers/net/virtio_net.c','drivers/virtio/virtio_mmio.c','drivers/virtio/virtio_balloon.c','drivers/random/virtio_rng.c','drivers/random/virtio_pci_rng.c','network/ethernet_ipv4.c','network/ipv6.c',
             'network/link_udp.c','network/mdns.c','network/dhcp6.c','network/tunnel.c',
-            'arch/aarch64/boot/ourhv.S','kernel/core/ourhv.c','kernel/core/ourhv_memory.c','kernel/core/ourhv_devices.c',
+            'arch/aarch64/boot/ourhv.S','kernel/core/ourhv.c','kernel/core/ourhv_memory.c','kernel/core/ourhv_devices.c','kernel/core/ourhv_fdt.c',
             'drivers/storage/virtio_9p.c','filesystem/ninep.c',
             'drivers/usb/qemu_xhci_test.c','drivers/display/qemu_ramfb.c','drivers/platform/qemu_pci.c','drivers/pci/ecam.c','drivers/iommu/smmuv3.c','drivers/storage/qemu_nvme.c','drivers/storage/md_block.c','drivers/storage/qemu_md.c',
             'drivers/input/virtio_input.c','drivers/audio/qemu_hda.c',

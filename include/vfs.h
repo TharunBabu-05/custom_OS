@@ -75,6 +75,8 @@ enum fs_result vfs_data_enable_writes(bool deferred);
 void vfs_data_info(void);
 bool vfs_data_failed(void);
 bool vfs_data_mounted(void);
+bool vfs_data_v7(void);
+enum fs_result vfs_data_v7_check(void);
 /* Data pages owned directly by the PMM, excluding kernel-heap objects. */
 unsigned vfs_data_owned_pages(void);
 enum fs_result vfs_data_check(struct persist_report *);

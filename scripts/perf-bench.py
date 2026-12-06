@@ -29,7 +29,7 @@ METRICS = {
 
 
 @contextmanager
-def guest_machine(qemu, kernel, image, disk, cpus=1, reuse=False):
+def guest_machine(qemu, kernel, image, disk, cpus=1, reuse=False, mount_expected="/data: OurOS"):
     if not reuse:
         qemu_img = qemu.with_name("qemu-img.exe" if qemu.suffix == ".exe" else "qemu-img")
         subprocess.run([qemu_img, "create", "-q", "-f", "qcow2", "-F", "raw", "-b", str(image), disk], check=True)
@@ -51,7 +51,7 @@ def guest_machine(qemu, kernel, image, disk, cpus=1, reuse=False):
             guest.check("irqinit", "GICv2 initialization: ok")
             guest.check("timerstart", "Periodic physical timer started")
             guest.check("storageinit", "/boot: FAT32")
-            mount = guest.check("datainit", "/data: OurOS")
+            mount = guest.check("datainit", mount_expected)
             yield guest, mount
         finally:
             if process.poll() is None:

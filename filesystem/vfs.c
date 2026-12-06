@@ -1,6 +1,7 @@
 #include "vfs.h"
 #include "console.h"
 #include "persist.h"
+#include "ourfs_v7.h"
 #include "kfile.h"
 #include "data_extents.h"
 #include "memory.h"
@@ -10,6 +11,8 @@
 static struct fat32_volume boot,exchange;
 static struct persist_volume data_volume;
 static struct data_extents extents;
+static struct ourfs_v7_volume v7;
+static struct block_device v7_device;
 static bool data_attempted;
 static enum fs_result data_mount_result;
 static bool package_edit,account_edit,audit_edit;
@@ -285,18 +288,55 @@ size_t vfs_write_limit(const char *path)
     return path && data_path(path) ? data_volume.ready ? data_volume.file_bytes : 0 : RAMFS_FILE_MAX;
 }
 bool vfs_on_extents(const char *path) { return extents.generation && data_path(path); }
+static enum fs_result validate_v7(const struct ourfs_v7_volume *volume)
+{
+    size_t needed=ourfs_v7_workspace(volume);
+    void *workspace=needed ? kmalloc(needed) : NULL;
+    if (!workspace) { return FS_NO_MEMORY; }
+    enum fs_result r=ourfs_v7_validate(volume,workspace,needed);
+    (void)kfree(workspace);
+    return r;
+}
+
+static enum fs_result mount_v7(const struct block_device *device)
+{
+    if (!device || !device->capacity_known) { return FS_UNSUPPORTED; }
+    unsigned char mbr[512];
+    if (block_read(device,0,mbr)!=BLOCK_OK) { return FS_IO; }
+    uint32_t first,sectors;
+    if (persist_data_partition(mbr,device->sectors,&first,&sectors)!=FS_OK) { return FS_UNSUPPORTED; }
+    struct ourfs_v7_volume volume;
+    v7_device=*device;
+    v7_device.sectors=(uint64_t)first+sectors;
+    v7_device.cached=false;
+    enum fs_result r=ourfs_v7_volume_open(&volume,&v7_device,first);
+    if (r!=FS_OK) { return r; }
+    if (!volume.journal.log_sectors) { return FS_CORRUPT; }
+    bool pending;
+    r=ourfs_v7_check(&volume.journal,&pending);
+    if (r==FS_OK && pending) { r=ourfs_v7_replay(&volume.journal); }
+    if (r==FS_OK) { r=validate_v7(&volume); }
+    if (r==FS_OK) { v7=volume; }
+    return r;
+}
+
+bool vfs_data_v7(void) { return v7.inode_count!=0; }
+enum fs_result vfs_data_v7_check(void) { return vfs_data_v7() ? validate_v7(&v7) : FS_NOT_READY; }
+
 enum fs_result vfs_mount_data(const struct block_device *device)
 {
     if (vfs_data_mounted()) { return FS_BUSY; }
     if (!data_attempted) {
         data_attempted=true;
-        data_mount_result=data_extents_mount(&extents,device);
+        data_mount_result=mount_v7(device);
+        if (data_mount_result==FS_UNSUPPORTED) { data_mount_result=data_extents_mount(&extents,device); }
         if (data_mount_result==FS_UNSUPPORTED) { data_mount_result=persist_mount(&data_volume,device); }
     }
     return data_mount_result;
 }
 enum fs_result vfs_data_sync(void)
 {
+    if (vfs_data_v7()) { return FS_OK; }
     if (!extents.generation) { return persist_sync(&data_volume); }
     while (pending_count) {
         enum fs_result r=pending_flush(0);
@@ -313,7 +353,7 @@ enum fs_result vfs_data_enable_writes(bool deferred)
     return r;
 }
 bool vfs_data_failed(void) { return data_volume.failed || extents.failed; }
-bool vfs_data_mounted(void) { return data_volume.ready || extents.generation; }
+bool vfs_data_mounted(void) { return data_volume.ready || extents.generation || vfs_data_v7(); }
 enum fs_result vfs_data_check(struct persist_report *out) { return persist_check(&data_volume,out); }
 enum fs_result vfs_data_extent_check(struct data_extent_report *out) { return data_extents_check(&extents,out); }
 enum fs_result vfs_data_history(const char *path,struct persist_path_history *out)
@@ -372,6 +412,10 @@ enum fs_result vfs_data_restore(const char *path)
 }
 void vfs_data_info(void)
 {
+    if (vfs_data_v7()) {
+        console_write("/data: OurFS v7 read-only; allocation blocks=");console_u64(v7.blocks);
+        console_write(" inodes=");console_u64(v7.inode_count);console_write("\n");return;
+    }
     if (extents.generation) {
         console_write(extents.writable ? "/data: OurOS extents v6 writable; nodes=" : "/data: OurOS extents v6 read-only; nodes=");
         console_u64(extents.nodes);
@@ -574,7 +618,7 @@ bool vfs_read_only(const char *path)
     }
     struct fat32_volume *volume;
     return path && ((fat_path(path,&volume) && (!volume->writable || volume->failed)) ||
-                    (vfs_on_extents(path) && !extents.writable) || package_locked(path) || security_locked(path));
+                    (vfs_on_extents(path) && !extents.writable) || (vfs_data_v7() && data_path(path)) || package_locked(path) || security_locked(path));
 }
 void vfs_boot_info(void)
 {
@@ -613,6 +657,7 @@ static enum fs_result stat_path(const char *path,bool *directory)
     const char *dp=data_path(path);
     if (dp) {
         uint64_t size;
+        if (vfs_data_v7()) { return ourfs_v7_stat(&v7,dp,directory,&size); }
         return extents.generation ? data_extents_stat(&extents,dp,directory,&size) : persist_stat(&data_volume,dp,directory);
     }
     struct fat32_volume *volume;
@@ -865,6 +910,7 @@ enum fs_result vfs_list(const char *absolute,ramfs_emit emit,void *context)
     if (ops) { return ops->list(absolute,emit,context); }
     const char *dp=data_path(absolute);
     if (dp) {
+        if (vfs_data_v7()) { return ourfs_v7_list(&v7,dp,emit,context); }
         if (!extents.generation) { return persist_list(&data_volume,dp,emit,context); }
         struct fs_metadata info;
         enum fs_result r=data_extents_metadata(&extents,dp,&info);
@@ -903,6 +949,7 @@ enum fs_result vfs_read(const char *absolute,uint32_t offset,void *buffer,size_t
     if (ops) { return ops->read(absolute,0,offset,buffer,capacity,count); }
     const char *dp=data_path(absolute);
     if (dp) {
+        if (vfs_data_v7()) { return ourfs_v7_read(&v7,dp,offset,buffer,capacity,count); }
         if (extents.generation) {
             struct fs_metadata info;
             enum fs_result r=data_extents_metadata(&extents,dp,&info);
@@ -1377,6 +1424,8 @@ enum fs_result vfs_volume_info(const char *path,struct vfs_volume_info *out)
         info.type=VFS_SNAPSHOT;info.version=6;info.nodes=DATA_EXTENT_NODES;info.used=extents.nodes;
         if (extents.writable) { info.max_write_bytes=DATA_EXTENT_WRITE_MAX; }
         else { info.flags=VFS_READONLY; }
+    } else if (vfs_data_v7() && data_path(path)) {
+        info.type=VFS_SNAPSHOT;info.version=7;info.nodes=v7.inode_count;info.flags=VFS_READONLY;
     } else if (data_path(path)) {
         info.type=VFS_SNAPSHOT;info.version=data_volume.version;info.max_write_bytes=data_volume.file_bytes;info.nodes=data_volume.files;
         for (unsigned i=0;i<data_volume.files;++i) { if (data_volume.live[i*64]) { ++info.used; } }

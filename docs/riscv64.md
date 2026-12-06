@@ -1,8 +1,8 @@
 # OurOS on QEMU RV64
 
 The QEMU `virt` target boots in supervisor mode through OpenSBI. It uses
-Sv39, SBI timers, NS16550 UART, PLIC, and a read-only VirtIO-MMIO block
-device. The guest runs the same shell and hello application sources as
+Sv39, SBI timers, NS16550 UART, PLIC, and a VirtIO-MMIO block device.
+The guest runs the same shell and hello application sources as
 AArch64, linked as static RISC-V ELF64 executables. Its `libuos.a` contains
 RV64 startup, the ecall stub, memory routines, and argument parsing.
 
@@ -13,10 +13,12 @@ application allocation, time-limited child execution, and a bounded
 eager-copy fork. `FORKCHK.ELF` checks the fork return context, independent
 writable data and stack, and syscall buffer permissions on RV64.
 
-The interactive runtime runs on the boot hart. Its process and namespace
-support covers the tested shell workflow. The full kernel monitor, general
-VFS and process manager, persistent `/data`, and concurrent scheduling of
-shell-launched processes remain part of the RV64 port. The optional boot
+The interactive runtime runs on the boot hart. The disk exposes read-only
+`/boot` and persistent v5 `/data` with create, rename, delete, and sync when
+the device offers writes and flush. The VirtIO-MMIO Ethernet driver handles
+PLIC receive interrupts and answers ARP and ICMP echo at `192.0.2.2/24`.
+The full monitor, pipes and namespaces, concurrent user processes across
+harts, and TCP/HTTP userland remain part of the RV64 port. The optional boot
 self-tests exercise PLIC receive, SBI timer delivery, and a two-hart slice
 using the shared scheduler queue before starting the shell.
 
@@ -27,13 +29,14 @@ using the shared scheduler queue before starting the shell.
 $rv = 'build/riscv64-virt'
 & .dist/qemu/qemu-system-riscv64.exe -machine virt -smp 2 -m 128M -nographic `
     -kernel "$rv/OurOS-QEMU-RV64.img" -global virtio-mmio.force-legacy=false `
-    -drive "if=none,id=boot,file=$rv/OurOS-QEMU-RV64-root.img,format=raw,readonly=on" `
+    -drive "if=none,id=boot,file=$rv/OurOS-QEMU-RV64-root.img,format=raw" `
     -device virtio-blk-device,drive=boot
 ```
 
 The QEMU tests boot both the kernel ELF and flat image, exercise the disk
-shell and child processes, check a timer-driven timeout, and check allocator
-cleanup. Add `-Archive` to the build command to produce
+shell and child processes, check a timer-driven timeout and allocator
+cleanup, and verify persistent data across boots. They also check ARP and
+ICMP over a local QEMU socket backend. Add `-Archive` to the build command to produce
 `image_files/OurOS-QEMU-RV64.zip`. It contains both kernel formats and the
 boot disk. The build verifies the archived payloads before removing the
 generated raw images.

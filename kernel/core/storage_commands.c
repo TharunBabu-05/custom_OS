@@ -136,6 +136,12 @@ static const char *bank_state(enum persist_bank_state state)
 }
 static void data_check(void)
 {
+    if (vfs_data_v7()) {
+        enum fs_result r=vfs_data_v7_check();
+        console_write(r==FS_OK ? "PASS: OurFS v7 inode reachability, extent ownership and allocation bitmap.\n" :
+                                "Data check failed for OurFS v7.\n");
+        return;
+    }
     if (vfs_on_extents("/data")) {
         struct data_extent_report checked;
         enum fs_result r=vfs_data_extent_check(&checked);

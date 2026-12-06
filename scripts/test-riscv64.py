@@ -2,12 +2,63 @@
 
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import sys
 import time
 
 
-def main(qemu, kernel, disk):
+def checksum(data):
+    if len(data) % 2:
+        data += b"\0"
+    total = sum(struct.unpack(f">{len(data)//2}H", data))
+    while total >> 16:
+        total = (total & 65535) + (total >> 16)
+    return (~total) & 65535
+
+
+def net_check(connection):
+    host = bytes.fromhex("525400334455")
+    guest = bytes.fromhex("525400123456")
+    src, dst = bytes((192, 0, 2, 1)), bytes((192, 0, 2, 2))
+
+    def frame(packet):
+        connection.sendall(struct.pack(">I", len(packet)) + packet)
+        with connection.makefile("rb", buffering=0) as incoming:
+            prefix = incoming.read(4)
+            if len(prefix) != 4:
+                raise RuntimeError("short RV64 Ethernet frame header")
+            size = struct.unpack(">I", prefix)[0]
+            if not 60 <= size <= 1514:
+                raise RuntimeError("invalid RV64 Ethernet frame size")
+            data = bytearray()
+            while len(data)<size:
+                part=incoming.read(size-len(data))
+                if not part:
+                    raise RuntimeError("short RV64 Ethernet reply")
+                data+=part
+        if data[:12] != host + guest:
+            raise RuntimeError("incorrect RV64 Ethernet reply addresses")
+        return data
+
+    arp = bytes.fromhex("0001080006040001") + host + src + bytes(6) + dst
+    answered = frame(bytes([255]*6)+host+b"\x08\x06"+arp+bytes(18))
+    if answered[12:22] != bytes.fromhex("08060001080006040002") or answered[22:42] != guest+dst+host+src:
+        raise RuntimeError("RV64 ARP response did not match request")
+    echo = bytearray.fromhex("0800000012340001") + b"ouros-rv"
+    struct.pack_into(">H", echo, 2, checksum(echo))
+    ip = bytearray.fromhex("450000000001400040010000") + src + dst
+    struct.pack_into(">H", ip, 2, len(ip)+len(echo))
+    struct.pack_into(">H", ip, 10, checksum(ip))
+    answered = frame(guest+host+b"\x08\x00"+ip+echo+bytes(10))
+    if (answered[12:14] != b"\x08\x00" or answered[26:34] != dst+src or
+            answered[34:36] != b"\0\0" or checksum(answered[14:34]) or
+            checksum(answered[34:50]) or answered[38:50] != echo[4:]):
+        raise RuntimeError("RV64 ICMP echo response did not match")
+    print("PASS: RV64 VirtIO-net ARP and ICMP echo over the QEMU socket backend.")
+
+
+def main(qemu, kernel, disk, storage="readonly"):
     label = "boot-image" if kernel.suffix == ".img" else "boot"
     capture = kernel.with_name(f"{label}.log")
     errors = kernel.with_name(f"{label}.stderr.log")
@@ -34,7 +85,20 @@ def main(qemu, kernel, disk):
          "PASS: RV64 fork resumed a child with private stack and writable ELF data."),
         ("run -t 1 /boot/SPIN.ELF", r"user:/$ run -t 1 /boot/SPIN.ELF", "child exit=124"),
     ]
-    with socket.socket() as listener, errors.open("wb") as stderr, capture.open("w", encoding="utf-8") as log:
+    if storage != "readonly":
+        expected.add("RV64 persistent /data: writable")
+        if storage == "write":
+            interaction += [
+                ("mkdir /data/rv64", "user:/$ mkdir /data/rv64", ""),
+                ("write /data/rv64/original persistent-rv64", "user:/$ write /data/rv64/original persistent-rv64", ""),
+                ("mv /data/rv64/original /data/rv64/saved", "user:/$ mv /data/rv64/original /data/rv64/saved", ""),
+                ("sync", "user:/$ sync", ""),
+            ]
+        interaction += [
+            ("cd /data/rv64", "user:/$ cd /data/rv64", ""),
+            ("cat saved", "user:/data/rv64$ cat saved", "persistent-rv64"),
+        ]
+    with socket.socket() as listener, socket.socket() as network, errors.open("wb") as stderr, capture.open("w", encoding="utf-8") as log:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
         listener.settimeout(10)
@@ -42,8 +106,16 @@ def main(qemu, kernel, disk):
         command = [qemu, "-machine", "virt", "-smp", "2", "-m", "128M", "-display", "none",
                    "-monitor", "none", "-serial", f"tcp:127.0.0.1:{port}", "-kernel", kernel,
                    "-global", "virtio-mmio.force-legacy=false",
-                   "-drive", f"if=none,id=boot,file={disk},format=raw,readonly=on",
+                   "-drive", f"if=none,id=boot,file={disk},format=raw" + (",readonly=on" if storage=="readonly" else ""),
                    "-device", "virtio-blk-device,drive=boot"]
+        if storage == "write":
+            network.bind(("127.0.0.1", 0))
+            network.listen(1)
+            network.settimeout(10)
+            endpoint=network.getsockname()[1]
+            command += ["-netdev",f"socket,id=lan,connect=127.0.0.1:{endpoint}",
+                        "-device","virtio-net-device,netdev=lan,mac=52:54:00:12:34:56"]
+            expected.add("PASS: RV64 VirtIO-net PLIC interrupt acknowledged")
         if selftest:
             command += ["-append", "ouros.rv64.selftest=1"]
         with subprocess.Popen(command, stdout=stderr, stderr=stderr) as guest:
@@ -83,11 +155,17 @@ def main(qemu, kernel, disk):
                         if line == "RV64 user ecall write":
                             writes += 1
                         if line.startswith("OurOS EL0 shell."):
+                            if storage == "write":
+                                peer,_=network.accept()
+                                with peer:
+                                    peer.settimeout(8)
+                                    net_check(peer)
                             enter(interaction[0][0])
                         if step < len(interaction):
                             _, echo, marker = interaction[step]
                             confirmed |= line == echo
-                            if confirmed and (line == marker or (step == 1 and line.endswith(marker))):
+                            if confirmed and (not marker or line == marker or (step == 1 and line.endswith(marker)) or
+                                              (marker == "persistent-rv64" and line.startswith(marker))):
                                 step += 1
                                 confirmed = False
                                 enter(interaction[step][0] if step < len(interaction) else "exit")
@@ -106,4 +184,4 @@ def main(qemu, kernel, disk):
 
 
 if __name__ == "__main__":
-    main(*(Path(arg).resolve(strict=True) for arg in sys.argv[1:]))
+    main(*(Path(arg).resolve(strict=True) for arg in sys.argv[1:4]), *sys.argv[4:])

@@ -24,12 +24,34 @@ void rv_plic_uart_init(unsigned hart)
     uart[1]=1;
 }
 
+bool rv_plic_net_enable(unsigned hart,unsigned irq)
+{
+    if (!irq || irq>8) { return false; }
+    *reg(4*irq)=1;
+    unsigned control=0x2000+0x80*context(hart);
+    *reg(control)|=1u<<irq;
+    __asm__ volatile("fence iorw,iorw" ::: "memory");
+    return true;
+}
+void rv_plic_net_disable(unsigned hart,unsigned irq)
+{
+    if (irq && irq<=8) {
+        *reg(0x2000+0x80*context(hart))&=~(1u<<irq);
+        __asm__ volatile("fence iorw,iorw" ::: "memory");
+    }
+}
 void rv_plic_irq(unsigned hart)
 {
     volatile uint32_t *claim=reg(0x200004+0x1000*context(hart));
     uint32_t id=*claim;
     if (!id) { return; }
-    if (id!=UART_IRQ) { *claim=id;rv_fail("unexpected PLIC source"); }
+    if (id!=UART_IRQ) {
+        bool handled=rv_net_irq(id);
+        __asm__ volatile("fence iorw,iorw" ::: "memory");
+        *claim=id;
+        if (!handled) { rv_fail("unexpected PLIC source"); }
+        return;
+    }
     for (unsigned i=0;i<RX_CAPACITY;++i) {
         unsigned status=uart[5];
         if (status&0x1e) { __atomic_store_n(&input_error,true,__ATOMIC_RELAXED); }

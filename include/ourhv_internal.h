@@ -4,12 +4,13 @@
 #include "ourhv_context.h"
 #include "ramfs.h"
 
-enum { HV_VMS=4,HV_SLOTS=12,HV_PAGES=1024,HV_TABLES=48,HV_EVENTS=16,HV_QUEUE_MAX=32 };
+enum { HV_VMS=4,HV_SLOTS=12,HV_PAGES=16384,HV_TABLES=128,HV_EVENTS=16,HV_QUEUE_MAX=32 };
 struct hv_page { uint64_t physical,*descriptor;bool dirty; };
 struct hv_slot { uint64_t ipa;unsigned first,count,rights; };
 struct hv_memory {
     struct hv_slot slots[HV_SLOTS];
-    struct hv_page pages[HV_PAGES];
+    struct hv_page *pages;
+    unsigned capacity;
     uint64_t tables[HV_TABLES];
     unsigned used,slot_count,table_count;
 };
@@ -43,6 +44,7 @@ struct hv_vm {
     uint8_t sgi_sources[2][16];
     char disk_path[RAMFS_PATH_MAX];
 };
+size_t hv_build_fdt(void *,size_t,uint64_t memory,uint64_t bytes);
 bool hv_memory_init(struct hv_memory *);
 void hv_memory_destroy(struct hv_memory *);
 bool hv_map(struct hv_memory *,uint64_t ipa,unsigned pages,unsigned rights);

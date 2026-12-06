@@ -1,4 +1,4 @@
-/* Modern virtio-mmio split queue, one outstanding read, no IRQs or writes.
+/* Modern virtio-mmio split queue, one outstanding request, interrupts suppressed.
  * Queue/bounce buffers stay in reserved kernel BSS, even after a timeout. */
 #include "block.h"
 #include "console.h"
@@ -33,29 +33,43 @@ static bool usb_backend;
 static uint32_t rd(unsigned offset) { uint32_t value=*(volatile uint32_t *)(base+offset); io_barrier(); return value; }
 static void wr(unsigned offset,uint32_t value) { io_barrier(); *(volatile uint32_t *)(base+offset)=value; }
 static void address(unsigned offset,uintptr_t value) { wr(offset,(uint32_t)value); wr(offset+4,(uint32_t)(value>>32)); }
-static enum block_result read_sector(void *context,uint64_t lba,unsigned char *data)
+enum { BLK_IN=0,BLK_OUT=1,BLK_FLUSH=4,FEAT_RO=1u<<5,FEAT_FLUSH=1u<<9 };
+
+static enum block_result transfer_sector(unsigned type,uint64_t lba,const unsigned char *input,unsigned char *output)
 {
-    (void)context;
     if (!ready) { return BLOCK_NOT_READY; }
-    request.type=0; request.reserved=0; request.sector=lba; completion=0xff;
-    descriptors[0]=(struct descriptor){(uintptr_t)&request,sizeof(request),1,1};
-    descriptors[1]=(struct descriptor){(uintptr_t)bounce,512,3,2};
+    request.type=type;request.reserved=0;request.sector=lba;completion=0xff;
+    if (input) { for (unsigned i=0;i<512;++i) { bounce[i]=input[i]; } }
+    descriptors[0]=(struct descriptor){(uintptr_t)&request,sizeof(request),1,type==BLK_FLUSH ? 2 : 1};
+    descriptors[1]=(struct descriptor){(uintptr_t)bounce,512,type==BLK_IN ? 3 : 1,2};
     descriptors[2]=(struct descriptor){(uintptr_t)&completion,1,2,0};
     uint16_t previous=used.index,index=avail.index;
     avail.ring[index%8]=0;
-    io_barrier(); avail.index=(uint16_t)(index+1);
-    io_barrier(); wr(0x50,0);
+    io_barrier();avail.index=(uint16_t)(index+1);
+    io_barrier();wr(0x50,0);
     uint64_t start=timer_ticks(),hz=timer_frequency();
     while (used.index==previous) {
-        if (timer_ticks()-start>=hz*2) { ready=false; wr(0x70,rd(0x70)|128); return BLOCK_TIMEOUT; }
+        if (timer_ticks()-start>=hz*2) { ready=false;wr(0x70,rd(0x70)|128);return BLOCK_TIMEOUT; }
     }
     io_barrier();
+    uint32_t irq=rd(0x60);if (irq) { wr(0x64,irq); }
+    uint32_t expected=type==BLK_IN && !completion ? 513 : 1;
     if (used.index!=(uint16_t)(previous+1) || used.ring[previous%8].id!=0 ||
-        used.ring[previous%8].length<513 || completion!=0) { ready=false; return BLOCK_IO; }
-    for (unsigned i=0;i<512;++i) { data[i]=bounce[i]; }
-    uint32_t irq=rd(0x60); if (irq) { wr(0x64,irq); }
+        used.ring[previous%8].length<expected || completion>2) { ready=false;return BLOCK_IO; }
+    if (completion) { return completion==2 ? BLOCK_UNSUPPORTED : BLOCK_IO; }
+    if (output) { for (unsigned i=0;i<512;++i) { output[i]=bounce[i]; } }
     return BLOCK_OK;
 }
+
+static enum block_result read_sector(void *context,uint64_t lba,unsigned char *data)
+{ (void)context;return transfer_sector(BLK_IN,lba,NULL,data); }
+
+#if defined(__riscv)
+static enum block_result write_sector(void *context,uint64_t lba,const unsigned char *data)
+{ (void)context;return transfer_sector(BLK_OUT,lba,data,NULL); }
+static enum block_result flush_sectors(void *context)
+{ (void)context;return transfer_sector(BLK_FLUSH,0,NULL,NULL); }
+#endif
 bool platform_storage_attach(struct block_device *device,uintptr_t dtb)
 {
     (void)dtb;
@@ -75,7 +89,12 @@ bool platform_storage_attach(struct block_device *device,uintptr_t dtb)
     wr(0x70,1); wr(0x70,3);
     wr(0x14,1); if (!(rd(0x10)&1)) { return false; }
     wr(0x14,0); uint32_t low=rd(0x10);
-    wr(0x24,0); wr(0x20,low&(1u<<5)); /* Read-only feature; all writes absent. */
+    uint32_t features=low&FEAT_RO;
+#if defined(__riscv)
+    bool writable=!(low&FEAT_RO) && (low&FEAT_FLUSH);
+    if (writable) { features|=FEAT_FLUSH; }
+#endif
+    wr(0x24,0);wr(0x20,features);
     wr(0x24,1); wr(0x20,1); wr(0x70,11);
     if (!(rd(0x70)&8)) { return false; }
     wr(0x30,0); if (rd(0x34)<8 || rd(0x44)) { return false; }
@@ -88,7 +107,11 @@ bool platform_storage_attach(struct block_device *device,uintptr_t dtb)
         if (rd(0xfc)==generation) { capacity=(uint64_t)hi<<32|lo; stable=true; break; }
     }
     if (!stable || !capacity || capacity>UINT64_MAX/512) { return false; }
-    ready=true; *device=(struct block_device){.name="qemu-virtio-blk",.sectors=capacity,.capacity_known=true,.read=read_sector}; return true;
+    *device=(struct block_device){.name="qemu-virtio-blk",.sectors=capacity,.capacity_known=true,.read=read_sector};
+#if defined(__riscv)
+    if (writable) { device->write=write_sector;device->flush=flush_sectors; }
+#endif
+    ready=true;return true;
 }
 enum block_result platform_storage_quiesce(void)
 {

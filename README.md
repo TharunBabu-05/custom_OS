@@ -16,10 +16,16 @@ testing without a board.
 The QEMU RV64 target boots through OpenSBI and loads the native OurOS
 shell from a VirtIO FAT32 disk. It uses the shared buddy allocator, slab
 heap, RAMFS, FAT32 driver, and ELF parser. The interactive runtime runs on
-the boot hart, and the opt-in boot tests also exercise separate Sv39
-address spaces on two harts. [RV64 boot and status](docs/riscv64.md)
+the boot hart. QEMU tests cover persistent v5 `/data`, VirtIO Ethernet
+ARP and ICMP, and separate Sv39 address spaces on two harts.
+[RV64 boot and status](docs/riscv64.md)
 
 ## What works today
+
+Experimental OurFS v7 mounts read-only on AArch64 and can replay a
+committed journal on a writable transport. QEMU verifies recovery and
+reopening the volume. The Pi image still ships with v5.
+[OurFS v7 format and recovery](docs/ourfs-v7.md)
 
 The experimental OurGUI compositor manages EL0 windows over local sockets.
 Its clients share RGB565 surfaces and use a compositor clipboard.

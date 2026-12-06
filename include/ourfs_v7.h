@@ -3,11 +3,12 @@
 #include "block.h"
 #include "ramfs.h"
 
-enum { OURFS_V7_SECTOR=512, OURFS_V7_TX_MAX=8, OURFS_V7_LOG_SECTORS=OURFS_V7_TX_MAX+1 };
+enum { OURFS_V7_SECTOR=512, OURFS_V7_TX_MAX=56, OURFS_V7_LOG_SECTORS=9 };
 
 struct ourfs_v7_journal {
     const struct block_device *device;
     uint64_t start,home_first,home_count;
+    unsigned log_sectors; /* Zero selects the legacy nine-sector reservation. */
 };
 struct ourfs_v7_edit {
     uint64_t lba;
@@ -20,4 +21,19 @@ struct ourfs_v7_edit {
 enum fs_result ourfs_v7_commit(const struct ourfs_v7_journal *,const struct ourfs_v7_edit *,unsigned);
 enum fs_result ourfs_v7_check(const struct ourfs_v7_journal *,bool *committed);
 enum fs_result ourfs_v7_replay(const struct ourfs_v7_journal *);
+/* Prototype volume layout. A superblock defines 4 KiB allocation units,
+ * contiguous inode and bitmap areas, and the beginning of metadata/data space. */
+enum { OURFS_V7_BLOCK_SECTORS=8,OURFS_V7_INODES=4096 };
+struct ourfs_v7_volume {
+    const struct block_device *device;
+    uint64_t first,blocks,inodes,bitmap,data;
+    unsigned inode_count,bitmap_blocks;
+    struct ourfs_v7_journal journal;
+};
+enum fs_result ourfs_v7_volume_open(struct ourfs_v7_volume *,const struct block_device *,uint64_t first);
+size_t ourfs_v7_workspace(const struct ourfs_v7_volume *);
+enum fs_result ourfs_v7_validate(const struct ourfs_v7_volume *,void *workspace,size_t);
+enum fs_result ourfs_v7_stat(const struct ourfs_v7_volume *,const char *,bool *directory,uint64_t *bytes);
+enum fs_result ourfs_v7_list(const struct ourfs_v7_volume *,const char *,ramfs_emit,void *);
+enum fs_result ourfs_v7_read(const struct ourfs_v7_volume *,const char *,uint64_t offset,void *,size_t,size_t *);
 #endif

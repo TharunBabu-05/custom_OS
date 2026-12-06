@@ -16,12 +16,18 @@ DATA = START + RESERVED + 2 * FAT_SECTORS
 EOC = 0x0FFFFFFF
 
 
-def write_disk(destination, applications):
+def write_disk(destination, data_partition, applications):
     if len(applications) > 15:
         raise ValueError("The RV64 boot directory has one cluster")
     mbr = bytearray(SECTOR)
     mbr[450] = 0x0C
     struct.pack_into("<II", mbr, 454, START, TOTAL)
+    persistent = data_partition.read_bytes()
+    if len(persistent) != 2048 * SECTOR or persistent[:8] != b"OUROSDAT":
+        raise ValueError("expected the standard OurOS data partition")
+    data_start = START + TOTAL
+    mbr[466] = 0xDA
+    struct.pack_into("<II", mbr, 470, data_start, len(persistent) // SECTOR)
     mbr[510:512] = b"\x55\xaa"
     boot = bytearray(SECTOR)
     boot[:11] = b"\xeb\x58\x90OUROS   "
@@ -45,7 +51,7 @@ def write_disk(destination, applications):
             disk.seek(lba * SECTOR)
             disk.write(data)
 
-        disk.truncate((START + TOTAL) * SECTOR)
+        write(data_start, persistent)
         for slot, application in enumerate(applications, 1):
             stem, suffix = application.name.upper().split(".")
             name = f"{stem:8s}{suffix:3s}".encode("ascii")
@@ -105,4 +111,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "--archive":
         archive_image(Path(sys.argv[2]), list(map(Path, sys.argv[3:])))
     else:
-        write_disk(Path(sys.argv[1]), list(map(Path, sys.argv[2:])))
+        write_disk(Path(sys.argv[1]), Path(sys.argv[2]), list(map(Path, sys.argv[3:])))

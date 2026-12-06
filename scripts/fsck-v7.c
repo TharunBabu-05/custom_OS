@@ -26,12 +26,20 @@ static enum block_result sync_file(void *file)
 
 int main(int argc,char **argv)
 {
-    bool replay=argc==6 && !strcmp(argv[5],"--replay");
+    bool replay=false,volume_selected=false;
+    uint64_t first=0;
     struct ourfs_v7_journal log={0};
-    if ((argc!=5 && !replay) || !number(argv[2],&log.start) ||
-        !number(argv[3],&log.home_first) || !number(argv[4],&log.home_count)) {
-        fputs("Usage: fsck-v7 IMAGE JOURNAL_LBA HOME_FIRST_LBA HOME_SECTORS [--replay]\n",stderr);
-        return 2;
+    if (argc<5 || !number(argv[2],&log.start) ||
+        !number(argv[3],&log.home_first) || !number(argv[4],&log.home_count)) { goto usage; }
+    for (int i=5;i<argc;++i) {
+        uint64_t value;
+        if (!strcmp(argv[i],"--replay") && !replay) { replay=true; }
+        else if (!strcmp(argv[i],"--journal-sectors") && !log.log_sectors && i+1<argc &&
+                 number(argv[++i],&value) && value>=2 && value<=OURFS_V7_TX_MAX+1) {
+            log.log_sectors=(unsigned)value;
+        } else if (!strcmp(argv[i],"--volume") && !volume_selected && i+1<argc && number(argv[++i],&first)) {
+            volume_selected=true;
+        } else { goto usage; }
     }
     struct _stat64 info;
     if (_stat64(argv[1],&info) || (info.st_mode&_S_IFMT)!=_S_IFREG ||
@@ -50,9 +58,32 @@ int main(int argc,char **argv)
         .read=read_sector,.write=replay ? write_sector : NULL,.flush=replay ? sync_file : NULL
     };
     log.device=&device;
+    struct ourfs_v7_volume volume;
+    if (volume_selected && (ourfs_v7_volume_open(&volume,&device,first)!=FS_OK ||
+        volume.journal.start!=log.start || volume.journal.home_first!=log.home_first ||
+        volume.journal.home_count!=log.home_count ||
+        volume.journal.log_sectors!=(log.log_sectors ? log.log_sectors : OURFS_V7_LOG_SECTORS))) {
+        fputs("fsck-v7: journal geometry does not match the volume superblock\n",stderr);
+        fclose(image);return 1;
+    }
     bool committed=false;
     enum fs_result result=ourfs_v7_check(&log,&committed);
     if (result==FS_OK && committed && replay) { result=ourfs_v7_replay(&log); }
+    if (result==FS_OK && volume_selected) {
+        if (committed && !replay) {
+            fputs("fsck-v7: volume check requires the committed journal to be replayed first\n",stderr);
+            fclose(image);return 1;
+        }
+        size_t required=ourfs_v7_workspace(&volume);
+        void *workspace=required && required<=256*1024*1024 ? malloc(required) : NULL;
+        result=workspace ? ourfs_v7_validate(&volume,workspace,required) : FS_NO_SPACE;
+        free(workspace);
+        if (result!=FS_OK) {
+            fprintf(stderr,"fsck-v7: volume validation failed (%d)\n",result);
+            fclose(image);return 1;
+        }
+        puts("Volume inode reachability, extent ownership and allocation bitmap verified.");
+    }
     int closed=fclose(image);
     if (result!=FS_OK || closed) {
         fprintf(stderr,"fsck-v7: %s\n",result==FS_CORRUPT ? "corrupt redo record" : "journal geometry or I/O failure");
@@ -60,4 +91,7 @@ int main(int argc,char **argv)
     }
     puts(committed ? (replay ? "Journal replayed and cleared." : "Valid committed redo record.") : "Journal empty.");
     return 0;
+usage:
+    fputs("Usage: fsck-v7 IMAGE JOURNAL_LBA HOME_FIRST_LBA HOME_SECTORS [--journal-sectors N] [--volume LBA] [--replay]\n",stderr);
+    return 2;
 }

@@ -33,6 +33,7 @@ def run(image, kernel, emulator):
             guest.wait("ourvm: EL2 device unavailable or access denied")
             guest.wait("child exit=1")
             guest.send("run -t 45 /boot/OURVM.ELF check")
+            print(guest.wait("PASS: OurHV mapped more than 1024 pages", 55))
             print(guest.wait("PASS: OurHV round robin", 55))
             guest.wait("child exit=0")
             guest.check("datagen > /data/hv-live.img", "child exit=0")
