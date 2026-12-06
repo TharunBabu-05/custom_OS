@@ -71,7 +71,7 @@ void task_timer_preempt(void)
 {
     if (compute_running) {
         if (smp_current_worker() || !stack_ok(0,false)) { broken(); }
-        ++compute_preemptions;
+        ++compute_preemptions;flight_preempt(true);
         switch_context(&contexts[0],&monitor);
         return;
     }
@@ -86,7 +86,7 @@ void task_timer_preempt(void)
     unsigned id=(unsigned)queue.current;
     if (!stack_ok(id,false)) { broken(); }
     queue.tasks[id].status=TASK_READY;queue.current=-1;
-    ++task_preemptions;
+    ++task_preemptions;flight_preempt(true);
     /* The IRQ frame stays on this task's stack. Return through the vector
      * epilogue only when the monitor dispatches this same task again. */
     switch_context(&contexts[id],&monitor);

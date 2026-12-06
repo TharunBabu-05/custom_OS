@@ -355,7 +355,7 @@ static void command(const char *line)
         console_write("excinfo exctest irqinit irqinfo irqtest timerstart timerinfo timertest timerstop\n");
         console_write("smpirqtest e|l 0xAFFINITY (secondary edge or level SPI probe)\n");
         console_write("taskinfo schedtest (three cooperative kernel tasks; requires MMU and timer IRQs)\n");
-        console_write("trace start|stop|dump  probe syscall|rx [default|load /PATH|off]\n");
+        console_write("trace start|stop|dump  flightview  probe syscall|rx [default|load /PATH|off]\n");
         console_write("appinfo elfshare forkinfo apptest apprun [-n COUNT] <ELF> [more paths] (EL0; requires MMU/timer)\n");
         console_write("proclimits [FOREGROUND SERVICES] (show or set EL0 slot limits)\n");
         console_write("procbudget [FOREGROUND_PAGES SERVICE_PAGES] (show or set EL0 page budgets)\n");

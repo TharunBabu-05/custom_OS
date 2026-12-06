@@ -30,8 +30,9 @@ struct cursor { const unsigned char *p;size_t remaining; };
 struct selection { const struct release *release;const struct bundle *bundle;bool ready; };
 struct plan { struct selection selected[ACTIVE];unsigned count; };
 static const char root[]="/data/.pkg", index_path[]="/data/.pkg/index";
-static unsigned char anchor[32];
-static bool have_anchor;
+enum { TRUST_PINS=4 };
+static unsigned char anchors[TRUST_PINS][32];
+static unsigned anchor_count;
 
 static size_t length(const char *s) { size_t n=0;while (s[n]) { ++n; }return n; }
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
@@ -92,16 +93,47 @@ static const unsigned char *take(struct cursor *c,size_t n)
 }
 static uint32_t little32(const unsigned char *p)
 { return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
+static unsigned anchor_index(const unsigned char pin[32])
+{
+    for (unsigned i=0;i<anchor_count;++i) { if (crypto_equal(anchors[i],pin,32)) { return i; } }
+    return anchor_count;
+}
+static bool trusted_signature(const unsigned char *key,const unsigned char *body,size_t bytes,
+                              const unsigned char *signature)
+{
+    unsigned char hash[32];
+    digest(key,64,hash);
+    if (anchor_index(hash)==anchor_count) { return false; }
+    digest(body,bytes,hash);
+    return ecdsa_p256_verify(key,hash,signature,signature+32);
+}
+static enum fs_result verify_index(const char *path,const unsigned char *body,uint32_t bytes)
+{
+    unsigned char index[PACKAGE_INDEX_BYTES],hash[32];
+    uint32_t size;
+    size_t read;
+    enum fs_result result=vfs_file_size(path,&size);
+    if (result!=FS_OK) { return result; }
+    if (size!=sizeof(index)) { return FS_CORRUPT; }
+    result=vfs_read(path,0,index,sizeof(index),&read);
+    if (result!=FS_OK) { return result; }
+    if (read!=sizeof(index) || !crypto_equal(index,PACKAGE_INDEX_MAGIC,8) ||
+        little32(index+PACKAGE_INDEX_LENGTH)!=bytes || little32(index+PACKAGE_INDEX_LENGTH+4)) { return FS_CORRUPT; }
+    digest(body,bytes,hash);
+    if (!crypto_equal(hash,index+PACKAGE_INDEX_DIGEST,32) ||
+        !trusted_signature(index+PACKAGE_INDEX_KEY,index,PACKAGE_INDEX_HEADER,index+PACKAGE_INDEX_HEADER)) {
+        return FS_CORRUPT;
+    }
+    return FS_OK;
+}
 static bool verified_catalog(const unsigned char *raw,size_t bytes,struct catalog *repo)
 {
     if (bytes<PACKAGE_HEADER_BYTES+PACKAGE_SIGNATURE_BYTES || !crypto_equal(raw,PACKAGE_MAGIC,8) ||
         !raw[8] || raw[8]>CATALOG) { return false; }
     for (unsigned i=9;i<16;++i) { if (raw[i]) { return false; } }
-    unsigned char hash[32];digest(raw+16,64,hash);
-    if (!crypto_equal(anchor,hash,32)) { return false; }
+    unsigned char hash[32];
     size_t signed_bytes=bytes-PACKAGE_SIGNATURE_BYTES;
-    digest(raw,signed_bytes,hash);
-    if (!ecdsa_p256_verify(raw+16,hash,raw+signed_bytes,raw+bytes-32)) { return false; }
+    if (!trusted_signature(raw+16,raw,signed_bytes,raw+signed_bytes)) { return false; }
     struct cursor c={raw+PACKAGE_HEADER_BYTES,signed_bytes-PACKAGE_HEADER_BYTES};
     repo->count=raw[8];
     for (unsigned i=0;i<repo->count;++i) {
@@ -322,9 +354,9 @@ static enum fs_result install_catalog(const struct catalog *repo,const struct id
     /* This single commit publishes the entire set of staged dependencies. */
     return vfs_write(index_path,&next,sizeof(next));
 }
-static enum fs_result install(const char *source,const struct identity *requested)
+static enum fs_result install(const char *source,const char *index,const struct identity *requested)
 {
-    if (!have_anchor) { return FS_ACCESS; }
+    if (!anchor_count) { return FS_ACCESS; }
     uint32_t bytes;enum fs_result result=vfs_file_size(source,&bytes);
     if (result!=FS_OK) { return result; }
     if (bytes<18 || bytes>MAX_REPOSITORY) { return FS_FILE_TOO_LARGE; }
@@ -340,6 +372,7 @@ static enum fs_result install(const char *source,const struct identity *requeste
         size_t catalog_bytes=bytes;
         const unsigned char *catalog=raw;
         if (read!=bytes) { result=FS_IO; }
+        if (result==FS_OK && index) { result=verify_index(index,raw,bytes); }
         if (result==FS_OK && raw[0]==0x1f && raw[1]==0x8b) {
             decoded=kmalloc(MAX_REPOSITORY);
             if (!decoded) { result=FS_NO_MEMORY; }
@@ -358,6 +391,47 @@ static enum fs_result install(const char *source,const struct identity *requeste
 release:
     for (unsigned i=0;i<pages;++i) { if (!page_free(physical+(uint64_t)i*4096)) { result=FS_IO; } }
     return result;
+}
+
+static bool package_trust(const struct app_args *args)
+{
+    const char *verb=args->bytes,*text=verb;
+    if (!args->count || (args->count==1 && same(verb,"list"))) {
+        static const char hex[]="0123456789abcdef";
+        if (!anchor_count) { console_write("No package signing keys pinned.\n"); }
+        for (unsigned i=0;i<anchor_count;++i) {
+            for (unsigned j=0;j<32;++j) {
+                console_putc(hex[anchors[i][j]>>4]);console_putc(hex[anchors[i][j]&15]);
+            }
+            console_write("\n");
+        }
+        return true;
+    }
+    if (args->count==1 && same(verb,"clear")) {
+        crypto_wipe(anchors,sizeof(anchors));anchor_count=0;
+        console_write("Package key pin cleared.\n");return true;
+    }
+    bool add=args->count==2 && same(verb,"add"),drop=args->count==2 && same(verb,"drop");
+    if (add || drop) { text=args->bytes+args->offset[1]; }
+    else if (args->count!=1) { return false; }
+    unsigned char pin[32];
+    if (!trust_parse_digest(text,pin)) { return false; }
+    unsigned at=anchor_index(pin);
+    if (drop) {
+        if (at==anchor_count) { console_write("Package signing key was not pinned.\n");return true; }
+        --anchor_count;
+        if (at!=anchor_count) { copy(anchors[at],anchors[anchor_count],32); }
+        crypto_wipe(anchors[anchor_count],32);
+        console_write("Package signing key removed.\n");
+    } else {
+        if (!add) { crypto_wipe(anchors,sizeof(anchors));anchor_count=at=0; }
+        if (at==anchor_count) {
+            if (anchor_count==TRUST_PINS) { console_write("Package trust store is full.\n");return true; }
+            copy(anchors[anchor_count++],pin,32);
+        }
+        console_write("Package signing key pinned.\n");
+    }
+    return true;
 }
 static enum fs_result remove_package(const char *name)
 {
@@ -401,15 +475,8 @@ bool package_command(const char *verb,const char *arguments)
     struct app_args args={0};
     if (*arguments && !app_args_parse(arguments,&args)) { goto usage; }
     if (trust) {
-        if (args.count!=1) { goto usage; }
-        if (same(args.bytes,"clear")) { crypto_wipe(anchor,sizeof(anchor));have_anchor=false; }
-        else {
-            unsigned char key[32];
-            if (!trust_parse_digest(args.bytes,key)) { goto usage; }
-            copy(anchor,key,sizeof(anchor));have_anchor=true;
-        }
-        console_write(have_anchor ? "Package signing key pinned.\n" : "Package key pin cleared.\n");
-        return true;
+        if (package_trust(&args)) { return true; }
+        goto usage;
     }
     struct vfs_volume_info volume;
     enum fs_result result=vfs_volume_info("/data",&volume);
@@ -418,13 +485,19 @@ bool package_command(const char *verb,const char *arguments)
     }
     const char *name=args.bytes;
     if (apply) {
-        if (args.count!=3) { goto usage; }
+        if (args.count!=3 && args.count!=4) { goto usage; }
         name=args.bytes+args.offset[1];const char *version=args.bytes+args.offset[2];
         if (!label(name,NAMES,false) || !label(version,VERSIONS,true) || !name[0] || args.bytes[0]!='/') { goto usage; }
         struct identity id={0};append(id.name,name);append(id.version,version);
-        char source[RAMFS_PATH_MAX];bool dir;
+        char source[RAMFS_PATH_MAX],index[RAMFS_PATH_MAX];bool dir=false;
+        const char *index_path_arg=args.count==4 ? args.bytes+args.offset[3] : NULL;
         result=vfs_resolve("/",args.bytes,source,&dir);
-        if (result==FS_OK) { result=dir ? FS_IS_DIR : install(source,&id); }
+        if (result==FS_OK && dir) { result=FS_IS_DIR; }
+        if (result==FS_OK && index_path_arg) {
+            result=vfs_resolve("/",index_path_arg,index,&dir);
+            if (result==FS_OK && dir) { result=FS_IS_DIR; }
+        }
+        if (result==FS_OK) { result=install(source,index_path_arg ? index : NULL,&id); }
         if (result==FS_OK) { console_write("Package ready ");console_write(name);console_write(" ");console_write(version);console_write("\n"); }
     } else if (list) {
         if (args.count) { goto usage; }
@@ -454,7 +527,7 @@ bool package_command(const char *verb,const char *arguments)
     }
     return true;
 usage:
-    console_write("pkgtrust <SHA-256|clear> | pkginstall <repository> <name> <version>\n");
+    console_write("pkgtrust [list|clear|[add|drop] SHA-256] | pkginstall <repository> <name> <version> [INDEX.SIG]\n");
     console_write("pkglist | pkgpath <name> | pkgstart <name> | pkgremove <name>\n");
     return true;
 }

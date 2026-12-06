@@ -297,9 +297,13 @@ reclaims that slot before staging.
 
 | Monitor command | Effect |
 | --- | --- |
-| `pkgtrust <SHA-256>` | Pin the public-key digest from the repository publisher |
-| `pkgtrust clear` | Clear the pin |
+| `pkgtrust <SHA-256>` | Replace the current trust set with one publisher pin |
+| `pkgtrust add <SHA-256>` | Add a publisher while retaining the existing pins, up to four |
+| `pkgtrust drop <SHA-256>` | Remove a retired publisher pin |
+| `pkgtrust list` | Display the active pins |
+| `pkgtrust clear` | Clear all boot-local pins |
 | `pkginstall /boot/REPO.OPR pkgdemo 1` | Install version 1 with its dependencies |
+| `pkginstall /data/REPO.OPR pkgdemo 1 /data/INDEX.SIG` | Require both the catalog signature and a trusted index signature |
 | `pkglist` | Print the active versions |
 | `pkgstart pkgdemo` | Verify the installed files and run the executable |
 | `pkgpath pkgbase` | Print the active directory of a dependency |
@@ -312,6 +316,15 @@ A package upgrade can change several dependency selections in one
 commit when they remain compatible with the rest of the active set.
 Named ELF applications retain their existing `appadd`, `appupgrade`,
 `approllback`, and `appuninstall` commands.
+
+`pkgbuild index FILE.opkg PRIVATE-KEY /data/INDEX.SIG` signs the complete
+catalog artifact's length and SHA-256 digest. The index and catalog can use
+different pinned keys. `pkgget ADDRESS PORT SHA256 INDEX.SIG` fetches the
+index over the pinned HTTPS connection. The installer verifies both
+signatures and the index's binding to the exact downloaded catalog bytes
+before staging any files. During rotation, add the new pin, verify the new
+release, then drop the retired pin. A rejected signature leaves the
+previous active release available.
 
 The same signed archive can be copied to `/boot` or fetched to
 `/data`. The existing pinned TLS test server accepts `-Package`

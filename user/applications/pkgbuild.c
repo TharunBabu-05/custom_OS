@@ -146,6 +146,21 @@ static bool parse(struct catalog *cat,char *source)
     return current && current->file_count;
 }
 
+static bool sign_payload(const unsigned char key[32],const unsigned char public_key[64],
+                         unsigned char *body,size_t bytes)
+{
+    unsigned char hash[32],der[72],nonce[32];
+    digest(body,bytes,hash);
+    size_t signature=0;
+    for (unsigned i=0;i<8 && !signature;++i) {
+        if (!random_scalar(nonce)) { break; }
+        signature=ecdsa_p256_sign(key,nonce,hash,der);
+    }
+    crypto_wipe(nonce,sizeof(nonce));
+    return signature && ecdsa_p256_decode_der(der,signature,body+bytes,body+bytes+32) &&
+        ecdsa_p256_verify(public_key,hash,body+bytes,body+bytes+32);
+}
+
 static bool encode(const struct catalog *cat,const unsigned char key[32],size_t *size)
 {
     memcpy(raw,PACKAGE_MAGIC,8);
@@ -187,18 +202,8 @@ static bool encode(const struct catalog *cat,const unsigned char key[32],size_t 
             used+=header+bytes;
         }
     }
-    unsigned char hash[32],der[72],nonce[32];
-    digest(raw,used,hash);
-    size_t signature=0;
-    for (unsigned i=0;i<8 && !signature;++i) {
-        if (!random_scalar(nonce)) { break; }
-        signature=ecdsa_p256_sign(key,nonce,hash,der);
-    }
-    crypto_wipe(nonce,sizeof(nonce));
-    bool ok=signature && ecdsa_p256_decode_der(der,signature,raw+used,raw+used+32) &&
-        ecdsa_p256_verify(raw+16,hash,raw+used,raw+used+32);
     *size=used+PACKAGE_SIGNATURE_BYTES;
-    return ok;
+    return sign_payload(key,raw+16,raw,used);
 }
 
 static bool package_path(const char *path)
@@ -238,6 +243,29 @@ static bool verified_package(const char *path,size_t *bytes)
     unsigned char hash[32];
     digest(raw,decoded-PACKAGE_SIGNATURE_BYTES,hash);
     return ecdsa_p256_verify(raw+16,hash,raw+decoded-PACKAGE_SIGNATURE_BYTES,raw+decoded-32);
+}
+
+static bool build_index(const char *catalog,const char *keypath,const char *output)
+{
+    size_t bytes,key_bytes;
+    unsigned char secret[32]={0},index[PACKAGE_INDEX_BYTES]={0};
+    bool ok=strcmp(catalog,output) && strcmp(keypath,output) && verified_package(catalog,&bytes) &&
+        private_mode(keypath) && dev_read(keypath,secret,sizeof(secret),&key_bytes) &&
+        key_bytes==sizeof(secret) && p256_scalar_valid(secret);
+    if (ok) {
+        memcpy(index,PACKAGE_INDEX_MAGIC,8);
+        dev_le(index+PACKAGE_INDEX_LENGTH,bytes,8);
+        digest(packed,bytes,index+PACKAGE_INDEX_DIGEST);
+        p256_generator(index+PACKAGE_INDEX_KEY);
+        ok=p256_multiply(secret,index+PACKAGE_INDEX_KEY,index+PACKAGE_INDEX_KEY) &&
+            sign_payload(secret,index+PACKAGE_INDEX_KEY,index,PACKAGE_INDEX_HEADER);
+    }
+    crypto_wipe(secret,sizeof(secret));
+    if (!ok || uos_replace(output,index,sizeof(index))!=sizeof(index)) { return false; }
+    unsigned char hash[32];
+    digest(index+PACKAGE_INDEX_KEY,64,hash);print_digest("pkgtrust ",hash);
+    digest(index,sizeof(index),hash);print_digest("INDEX.SIG SHA-256 ",hash);
+    return true;
 }
 
 static int64_t accept_client(uint64_t listener,int64_t deadline)
@@ -293,6 +321,9 @@ int app_main(void)
         else if (argc==5 && !strcmp(cmd,"build") && uos_arg(3,second,sizeof(second))>0 &&
                  uos_arg(4,third,sizeof(third))>0 && package_path(third)) {
             ok=build_package(first,second,third);
+        } else if (argc==5 && !strcmp(cmd,"index") && uos_arg(3,second,sizeof(second))>0 &&
+                   uos_arg(4,third,sizeof(third))>0 && dev_data_path(third)) {
+            ok=build_index(first,second,third);
         } else if (argc==4 && !strcmp(cmd,"serve") && app_args_uint(first,65535,&port) && port &&
                    uos_arg(3,second,sizeof(second))>0 && package_path(second)) {
             ok=serve_package(port,second);
@@ -301,6 +332,7 @@ int app_main(void)
         return ok ? 0 : 1;
     }
 usage:
-    uos_puts("Usage: pkgbuild keygen PRIVATE-KEY | build MANIFEST PRIVATE-KEY /data/FILE.opkg | serve PORT /data/FILE.opkg\n");
+    uos_puts("Usage: pkgbuild keygen PRIVATE-KEY | build MANIFEST PRIVATE-KEY /data/FILE.opkg\n"
+             "       pkgbuild index FILE.opkg PRIVATE-KEY /data/INDEX.SIG | serve PORT /data/FILE.opkg\n");
     return 2;
 }

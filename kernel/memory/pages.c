@@ -315,6 +315,7 @@ static bool account_allocation(uint32_t first,unsigned count,uint64_t *physical)
     change_usage(first,first+count,true);
     stats.free_pages-=count;
     stats.allocated_pages+=count;
+    stats.buddy_pages_allocated+=count;
     if (stats.allocated_pages>stats.peak_allocated_pages) { stats.peak_allocated_pages=stats.allocated_pages; }
     *physical=(uint64_t)first*PAGE_SIZE;
     return true;
@@ -341,6 +342,7 @@ static void buddy_release(const struct memory_range *range,uint64_t physical,uns
                    (uint32_t)((range->base+range->size)/PAGE_SIZE));
     stats.free_pages+=count;
     stats.allocated_pages-=count;
+    stats.buddy_pages_released+=count;
 }
 
 #if defined(__aarch64__) && !__STDC_HOSTED__

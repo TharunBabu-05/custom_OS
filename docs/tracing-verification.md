@@ -6,6 +6,7 @@ The kernel monitor starts and exports a flight recording with these commands.
 
 ```text
 trace start
+flightview
 trace stop
 trace dump
 ```
@@ -16,6 +17,12 @@ per CPU and reports the count overwritten during the capture. It records IRQ
 IDs, EL0 and EL1 switches, instruction and data aborts, received Ethernet
 frame metadata, and time spent handling EL0 syscall exceptions. Handler
 duration excludes time spent waiting for a blocked syscall to resume.
+
+`flightview` can summarize a live or stopped capture. It prints mean and
+maximum syscall handler latency by syscall ID, timer preemption totals,
+switch samples, and heap/slab and physical allocator churn since recording
+started. Buddy-page traffic and per-CPU page magazine hits are listed
+separately. The overwrite count tells how many samples fell out of the ring.
 
 The architectural counter supplies timestamps. The export includes its
 frequency and uses microseconds with three decimal places for trace event

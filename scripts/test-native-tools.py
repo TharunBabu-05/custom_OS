@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import closing
+from datetime import datetime, timezone
 import gzip
 import hashlib
 import http.client
@@ -10,10 +11,13 @@ import queue
 import re
 import shutil
 import socket
+import ssl
+import struct
 import subprocess
 import tempfile
 import threading
 import time
+import runpy
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,6 +92,39 @@ int stop(void) { puts("short-circuit-broken"); return 0; }
     ),
     "QTESTOLD.BIN": "first\nmiddle\nold last",
     "QTESTNEW.BIN": "first\nmiddle\nnew last\n",
+    "QTESTMCR.BIN": """
+#define PLUS(x, y) ((x) + (y))
+#define SCALE(x) PLUS((x), PLUS(2, 3))
+#define ZERO() 0
+#define KEEP(x) "x"
+enum Size { BASE = (1 << 1), WIDTH = PLUS(BASE, 1), NEXT, MASK = (1 << NEXT) | WIDTH };
+struct Point { int x; int y; };
+struct Shape { struct Point corner[BASE]; int tail; char code; };
+int main(void) {
+    struct Shape shape = { { { SCALE(PLUS(1, 2)), NEXT }, { WIDTH } }, MASK };
+    enum Size size = NEXT;
+    char *label = KEEP(ignored);
+    int values[PLUS(WIDTH, 1)] = { PLUS(2, 3), 9 };
+    switch (size) {
+    case WIDTH + 1:
+        if (shape.corner[0].x == 8 && shape.corner[0].y == 4 && shape.corner[1].x == 3 &&
+            shape.corner[1].y == 0 && shape.tail == 19 && shape.code == ZERO() &&
+            values[0] == 5 && values[3] == 0 && *label == 'x') {
+            puts("typed-compiler-ok");
+            return 0;
+        }
+    }
+    return 2;
+}
+""".lstrip(),
+    "QTESTMB.BIN": "#define PLUS(x,y) ((x)+(y))\nint main(void) { return PLUS(2); }\n",
+    "QTESTP2.BIN": (
+        "package devkit 2\n"
+        "requires devlib 1\n"
+        "file main.elf /data/typed.elf\n"
+        "package devlib 1\n"
+        "file library.txt /data/make-a\n"
+    ),
 }
 
 
@@ -95,6 +132,63 @@ def fixtures(directory):
     directory.mkdir(parents=True, exist_ok=True)
     for name, data in FIXTURES.items():
         (directory / name).write_bytes(data.encode("ascii"))
+    assembler = next((ROOT / ".dist").glob("arm-gnu-toolchain-*/bin/aarch64-none-elf-as.exe"))
+    linker=assembler.with_name("aarch64-none-elf-ld.exe")
+    strip=assembler.with_name("aarch64-none-elf-strip.exe")
+    with tempfile.TemporaryDirectory(dir=directory) as temporary:
+        work=Path(temporary)
+        lib=work/"library.o"
+        app=work/"application.o"
+        asm=work/"fixture.s"
+        asm.write_text(".text\n.global answer\n.type answer,%function\nanswer: mov w0,#42\nret\n")
+        subprocess.run([assembler,"-o",lib,asm],check=True)
+        asm.write_text(r"""
+.section .text.start,"ax"
+.global _start
+_start:
+ bl answer
+ cmp w0,#42
+ b.ne fail
+ adr x0, success
+ mov x1,#17
+ mov x8,#1
+ svc #0
+ mov x8,#9
+ svc #0
+ cmp x0,#1
+ b.ls done
+ hold:
+ mov x0,#1000
+ mov x8,#15
+ svc #0
+ cbnz x0,fail
+ b hold
+done:
+ mov w0,#0
+ b finish
+fail:
+ mov w0,#1
+finish:
+ mov x8,#0
+ svc #0
+.section .rodata
+success: .ascii "data-library-ok!\n"
+""")
+        subprocess.run([assembler,"-o",app,asm],check=True)
+        common=["--hash-style=sysv","--build-id=none","-z","now","-z","max-page-size=4096"]
+        pie_linker=ROOT/"user/runtime/user-pie.ld"
+        dynamic_linker=work/"user-dynamic.ld"
+        dynamic_linker.write_text(pie_linker.read_text().replace(
+            "    dynamic PT_DYNAMIC FLAGS(6);",
+            "    dynamic PT_DYNAMIC FLAGS(6);\n    interpreter PT_INTERP FLAGS(4);").replace(
+            "    .hash :", "    .interp : { *(.interp) } :ro :interpreter\n    .hash :"))
+        library=directory/"QTESTDSO.BIN"
+        executable=directory/"QTESTDYN.BIN"
+        subprocess.run([linker,"-shared","-soname","TEST.SO","-e","0",*common,"-T",pie_linker,
+                        "-o",library,lib],check=True)
+        subprocess.run([linker,"-pie","-dynamic-linker","/boot/LD-OUROS.SO",*common,"-T",dynamic_linker,
+                        "-o",executable,app,library],check=True)
+        subprocess.run([strip,"--strip-all",library,executable],check=True)
 
 
 class Guest:
@@ -201,11 +295,37 @@ def check_compilers(guest):
     guest.app("run /data/assembled.elf", r"^assembly-ok$")
     guest.app("ucc /boot/QTESTUCC.BIN -o /data/compiled.elf")
     guest.app("run /data/compiled.elf", r"^compiler-ok$")
+    guest.app("ucc /boot/QTESTMCR.BIN -o /data/typed.elf")
+    guest.app("run /data/typed.elf", r"^typed-compiler-ok$")
+    guest.app("ucc /boot/QTESTMB.BIN -o /data/typed.elf", r"macro argument count", status=1)
+    guest.app("run /data/typed.elf", r"^typed-compiler-ok$")
     guest.app("ucc /boot/QTESTASM.BIN -o /data/compiled.elf", r"ucc: line", status=1)
     guest.app("run /data/compiled.elf", r"^compiler-ok$")
     if "short-circuit-broken" in guest.lines:
         raise RuntimeError("The generated C program evaluated the right-hand side of ||")
     print("PASS: native assembly and compilation, segmented data/BSS, control flow, calls, and failed-output preservation.", flush=True)
+
+
+def check_shared_libraries(guest):
+    guest.app("run /boot/DYNCHK.ELF", "PASS: dynamic interpreter")
+    guest.send("cp /boot/QTESTDYN.BIN /data/dynapp.elf")
+    guest.expect("run /data/dynapp.elf", "ELF rejected: dynamic linking failed")
+    guest.send("mkdir /data/lib")
+    guest.send("cp /boot/QTESTDSO.BIN /data/lib/TEST.SO")
+    guest.app("run /data/dynapp.elf", r"^data-library-ok!$")
+    guest.monitor()
+    guest.expect("svc start -n dynone /data/dynapp.elf hold", "Service started")
+    guest.expect("svc start -n dyntwo /data/dynapp.elf hold", "Service started")
+    guest.expect("svc status dynone", "active=yes")
+    guest.expect("svc status dyntwo", "active=yes")
+    guest.send("elfshare")
+    shared = guest.wait(r"ELF shared object pages=(\d+) refs=(\d+)")
+    assert int(shared.group(2)) > int(shared.group(1)) > 0, shared.string
+    guest.expect("svc stop dynone", "cleanup=ok")
+    guest.expect("svc stop dyntwo", "cleanup=ok")
+    guest.expect("elfshare", "ELF shared object pages=0 refs=0")
+    print("PASS: /boot/lib and /data/lib resolution, physical library page sharing and cleanup.", flush=True)
+    guest.shell()
 
 
 def check_build_tools(guest):
@@ -228,6 +348,8 @@ def check_build_tools(guest):
 
 def check_database(guest):
     guest.expect("ukv /data/check.kv", "ukv: transaction shell")
+    # The banner precedes the child's first readline and terminal handoff.
+    time.sleep(0.25)
     guest.expect("begin", r"ukv> begin")
     for i in range(11):
         guest.send(f"put key{i:02} value-{i}")
@@ -238,6 +360,73 @@ def check_database(guest):
     guest.expect("get key00", r"^value-0$")
     guest.expect("quit", r"^child exit=0$")
     guest.app("ukv /data/check.kv get key10", r"^value-10$")
+
+def download_index(guest, catalog):
+    signer=runpy.run_path(str(ROOT / "scripts/sign-elf.py"))
+    openssl=signer["find_openssl"]()
+    with tempfile.TemporaryDirectory(dir=BUILD) as temporary:
+        folder=Path(temporary)
+        key,cert,config=(folder / name for name in ("key.pem","cert.pem","cert.cnf"))
+        config.write_text(
+            "[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=server\n"
+            "[dn]\nCN=demo.ouros.test\n[server]\n"
+            "subjectKeyIdentifier=none\nauthorityKeyIdentifier=none\n"
+            "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+            "extendedKeyUsage=serverAuth\nsubjectAltName=DNS:demo.ouros.test\n",
+            encoding="ascii",
+        )
+        subprocess.run([openssl,"req","-new","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1",
+                        "-nodes","-days","2","-config",config,"-keyout",key,"-out",cert],
+                       check=True,capture_output=True)
+        public=signer["public_key"](openssl,key)
+        message=b"OUROSIX1"+struct.pack("<Q",len(catalog))+hashlib.sha256(catalog).digest()+public
+        der=signer["openssl"](openssl,"dgst","-sha256","-sign",str(key),data=message)
+        index=message+signer["signature_octets"](der)
+        certificate=ssl.PEM_cert_to_DER_cert(cert.read_text(encoding="ascii"))
+        context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version=context.maximum_version=ssl.TLSVersion.TLSv1_3
+        context.num_tickets=0
+        context.load_cert_chain(cert,key)
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1",0))
+            listener.settimeout(40)
+            listener.listen(1)
+            port=listener.getsockname()[1]
+            errors=[]
+
+            def serve():
+                try:
+                    stream,_=listener.accept()
+                    with stream:
+                        stream.settimeout(25)
+                        with context.wrap_socket(stream,server_side=True) as tls:
+                            request=b""
+                            while b"\r\n\r\n" not in request and len(request)<2048:
+                                block=tls.recv(2048)
+                                if not block:
+                                    break
+                                request+=block
+                            assert request.startswith(b"GET /INDEX.SIG HTTP/1.1\r\n"), request
+                            tls.sendall(f"HTTP/1.1 200 OK\r\nContent-Length: {len(index)}\r\n\r\n".encode()+index)
+                            try:
+                                tls.unwrap()
+                            except (ssl.SSLEOFError,ConnectionResetError):
+                                pass
+                except (OSError, AssertionError) as error:
+                    errors.append(error)
+
+            guest.monitor()
+            utc=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            guest.expect(f"utc set {utc}", "UTC")
+            guest.expect("trustadd "+hashlib.sha256(certificate).hexdigest(), "Anchor enrolled")
+            guest.shell()
+            worker=threading.Thread(target=serve,daemon=True)
+            worker.start()
+            guest.app(f"pkgget 10.0.2.2 {port} {hashlib.sha256(index).hexdigest()} INDEX.SIG",
+                      "PASS: HTTPS package index downloaded",timeout=40)
+            worker.join(10)
+            assert not worker.is_alive() and not errors, errors
+        return hashlib.sha256(public).hexdigest()
 
 
 def check_package(guest, port):
@@ -259,26 +448,53 @@ def check_package(guest, port):
     if raw[:9] != b"OUROSRP1\x02" or hashlib.sha256(raw[16:80]).hexdigest() != pin:
         raise RuntimeError("The served archive did not contain the expected repository identity")
     guest.expect("waitall", r"job pid=\d+ exit=0")
+    index_pin=download_index(guest,body)
+    guest.app("pkgbuild keygen /tmp/sign2")
+    guest.send("run -t 90 /boot/PKGBUILD.ELF build /boot/QTESTP2.BIN /tmp/sign2 /data/devkit2.opkg")
+    replacement = guest.wait(r"^pkgtrust ([0-9a-f]{64})$", 90).group(1)
+    guest.wait(r"^child exit=0$")
+    guest.app("pkgbuild index /data/devkit2.opkg /tmp/sign2 /data/INDEX2.SIG")
+    guest.send("cp /data/INDEX2.SIG /data/BAD.SIG")
     guest.monitor()
     guest.expect("pkgtrust " + "0" * 64, "Package signing key pinned")
-    install = "pkginstall /data/devkit.opkg devkit 1"
+    install = "pkginstall /data/devkit.opkg devkit 1 /data/INDEX.SIG"
     guest.expect(install, "Package operation failed")
     guest.expect("pkgtrust " + pin, "Package signing key pinned")
+    guest.expect(install, "Package operation failed")
+    guest.expect("pkgtrust add " + index_pin, "Package signing key pinned")
     guest.expect(install, "Package ready devkit 1", 60)
-    guest.expect("pkgstart devkit", r"^compiler-ok$")
+    upgrade = "pkginstall /data/devkit2.opkg devkit 2 /data/INDEX2.SIG"
+    guest.expect(upgrade, "Package operation failed")
+    guest.expect("pkglist", r"^devkit 1$")
+    guest.expect("pkgtrust add " + replacement, "Package signing key pinned")
+    guest.expect("pkginstall /data/devkit2.opkg devkit 2 /data/INDEX.SIG", "Package operation failed")
+    guest.expect("pkglist", r"^devkit 1$")
+    handle=guest.expect("fopen /data/BAD.SIG rw",r"Opened handle=(\d+)").group(1)
+    guest.expect(f"fseek {handle} 112 set","File offset=112")
+    guest.expect(f"fwrite {handle} " + "!" * 32,"Written bytes=32")
+    guest.expect(f"fclose {handle}","File closed")
+    guest.expect("pkginstall /data/devkit2.opkg devkit 2 /data/BAD.SIG", "Package operation failed")
+    guest.expect("pkglist", r"^devkit 1$")
+    guest.send("rm /data/BAD.SIG")
+    guest.expect(upgrade, "Package ready devkit 2", 60)
+    guest.expect("pkgtrust drop " + pin, "Package signing key removed")
+    guest.expect(install, "Package operation failed")
+    guest.expect("pkgstart devkit", r"^typed-compiler-ok$")
     guest.expect("pkglist", r"^devlib 1$")
-    print("PASS: on-device signing, compressed package HTTP download, wrong-key rejection, dependency install, and installed ELF execution.", flush=True)
+    print("PASS: signed index binding, old/new signing pins, failure rollback, and installed upgrade.", flush=True)
 
 
 def first_boot(guest, port):
     guest.boot(net=True)
     guest.shell()
     check_compilers(guest)
+    check_shared_libraries(guest)
     check_build_tools(guest)
     check_database(guest)
     check_package(guest, port)
     guest.shell()
     guest.expect("ukv /data/check.kv", "ukv: transaction shell")
+    time.sleep(0.25)
     guest.expect("begin", r"ukv> begin")
     guest.send("del key00")
     guest.expect("get key00", "ukv: key not found")

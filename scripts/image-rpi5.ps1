@@ -78,12 +78,15 @@ Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'build/apps') -File | Where-O
 } | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $files $_.Name)
 }
-foreach ($library in @('LIBC.SO','LD-OUROS.SO')) {
-    Copy-Item -LiteralPath (Join-Path $ProjectRoot "build/apps/$library") -Destination $files
-}
+$libraries=Join-Path $files 'LIB'
+New-Item -ItemType Directory -Path $libraries | Out-Null
+Copy-Item -LiteralPath (Join-Path $ProjectRoot 'build/apps/LIBC.SO') -Destination $libraries
+Copy-Item -LiteralPath (Join-Path $ProjectRoot 'build/apps/LD-OUROS.SO') -Destination $files
 if ($ExecSigningKey) {
     & python "$PSScriptRoot/sign-elf.py" directory $ExecSigningKey $files
     if ($LASTEXITCODE) { throw 'ELF signing failed' }
+    & python "$PSScriptRoot/sign-elf.py" directory $ExecSigningKey $libraries
+    if ($LASTEXITCODE) { throw 'Library signing failed' }
 }
 Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'user/shell') -File -Filter '*.OSH' |
     Copy-Item -Destination $files
@@ -190,13 +193,14 @@ $sdkObject=Join-Path $work 'libuos.o'
 Invoke-Tool gcc @('-mcpu=cortex-a53','-c',(Join-Path $ProjectRoot 'user/sdk/libuos.S'),'-o',$sdkObject)
 Invoke-Tool ar @('rcsD',(Join-Path $sdk 'LIBUOS.A'),$sdkObject)
 $sdkEntries=@(Get-OurOSOrderedFiles $sdk)
-if ($sdkEntries.Count -gt 13) { throw 'The SDK directory exceeds one FAT sector' }
+$libEntries=@(Get-OurOSOrderedFiles $libraries)
+if ($sdkEntries.Count -gt 13 -or $libEntries.Count -gt 13) { throw 'A boot subdirectory exceeds one FAT sector' }
 $entries=@(Get-OurOSOrderedFiles $files)
 $stamp=Get-OurOSDosTime
 $fatDate=(($stamp.Year-1980) -shl 9) -bor ($stamp.Month -shl 5) -bor $stamp.Day
 $fatTime=($stamp.Hour -shl 11) -bor ($stamp.Minute -shl 5) -bor ($stamp.Second -shr 1)
-# One volume label and one explicit end marker in addition to each file.
-$rootClusters=[int][Math]::Ceiling(($entries.Count+3)/16.0)
+# Volume label, two directories, files and the explicit end marker.
+$rootClusters=[int][Math]::Ceiling(($entries.Count+4)/16.0)
 if ($rootClusters -lt 1 -or $rootClusters -gt 32) { throw 'Root directory capacity exceeded' }
 
 # The boot partition has the same geometry on all data formats.
@@ -263,21 +267,25 @@ try {
     }
     $directory=New-Object byte[] ($rootClusters*512)
     PutText $directory 0 ($bootLabel.PadRight(11)); $directory[11]=8
-    $sdkCluster=2+$rootClusters
-    Put32 $fat ($sdkCluster*4) 0x0fffffff
-    PutText $directory 32 ('SDK'.PadRight(11)); $directory[43]=0x10
-    Put16 $directory 58 $sdkCluster
-    $sdkDirectory=New-Object byte[] 512
-    PutText $sdkDirectory 0 ('.'.PadRight(11)); $sdkDirectory[11]=0x10
-    Put16 $sdkDirectory 26 $sdkCluster
-    PutText $sdkDirectory 32 ('..'.PadRight(11)); $sdkDirectory[43]=0x10
-    $nextCluster=$sdkCluster+1
+    $groups=@(@{ Entries=$entries; Bytes=$directory; Prefix=''; First=3 })
+    $nextCluster=2+$rootClusters
+    foreach ($subdirectory in @(@{ Name='SDK'; Entries=$sdkEntries },@{ Name='LIB'; Entries=$libEntries })) {
+        $cluster=$nextCluster++
+        $at=($groups.Count)*32
+        PutText $directory $at ($subdirectory.Name.PadRight(11))
+        $directory[$at+11]=0x10
+        Put16 $directory ($at+26) $cluster
+        Put32 $fat ($cluster*4) 0x0fffffff
+        $table=New-Object byte[] 512
+        PutText $table 0 ('.'.PadRight(11))
+        Put16 $table 26 $cluster
+        PutText $table 32 ('..'.PadRight(11))
+        $table[11]=$table[43]=0x10
+        $groups+=@{ Entries=$subdirectory.Entries; Bytes=$table; Prefix=($subdirectory.Name+'/'); First=2; Cluster=$cluster }
+    }
     $records=@()
-    foreach ($group in @(
-        @{ Entries=$entries; Bytes=$directory; Prefix='' },
-        @{ Entries=$sdkEntries; Bytes=$sdkDirectory; Prefix='SDK/' }
-    )) {
-        $slot=2
+    foreach ($group in $groups) {
+        $slot=$group.First
         $table=$group.Bytes
         foreach ($entry in $group.Entries) {
             if ($entry.Name -cnotmatch '^[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$' -or $entry.Length -eq 0) { throw "Unsupported file: $($entry.Name)" }
@@ -301,8 +309,8 @@ try {
             $records+=[ordered]@{name=($group.Prefix+$entry.Name);bytes=$contents.Length;sha256=(Get-FileHash $entry.FullName -Algorithm SHA256).Hash}
             $nextCluster+=$count; $slot++
         }
+        if ($group.Cluster) { WriteAt (([long]$dataLba+$group.Cluster-2)*$sector) $table }
     }
-    WriteAt (([long]$dataLba+$sdkCluster-2)*$sector) $sdkDirectory
     WriteAt ([long]$dataLba*$sector) $directory
     WriteAt (($start+$reserved)*$sector) $fat
     WriteAt (($start+$reserved+$fatSectors)*$sector) $fat
@@ -331,7 +339,7 @@ try {
 $manifest=[ordered]@{board='Raspberry Pi 5 Model B';status='EXPERIMENTAL';
     hardware_status='ARTIFACT-UNVERIFIED';profile_hardware_status=$piProfile.HardwareProfile;
     bytes=[long]$diskSectors*$sector;partition_lba=$start;partition_sectors=$total;fat='FAT32';
-    asset_revision=$assets.revision;wifi_revision=$WifiAssets.revision;console=$Console;files=$records;sdk_directory='SDK';
+    asset_revision=$assets.revision;wifi_revision=$WifiAssets.revision;console=$Console;files=$records;sdk_directory='SDK';library_directory='LIB';
     data_format=$DataVersion;data_lba=$dataStart;data_sectors=$dataSectors}
 if ($extentVolume) {
     $manifest.data_entries=@()

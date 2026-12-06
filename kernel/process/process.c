@@ -1052,7 +1052,7 @@ struct link_object {
     struct app_elf_dynamic dynamic;
     unsigned char *image,digest[32];
     bool verified;
-    char name[13];
+    char name[RAMFS_NAME_MAX+1];
 };
 struct link_job { struct process *process;struct link_object module[LINK_OBJECTS];unsigned count; };
 
@@ -1069,7 +1069,7 @@ static bool link_store(void *context,uint64_t address,uint64_t value)
 { return relocation_store(((struct link_job *)context)->process,address,value); }
 static bool object_name(const char *name)
 {
-    if (!name || !*name || *name=='.' || length(name)>12) { return false; }
+    if (!name || !*name || *name=='.' || length(name)>RAMFS_NAME_MAX) { return false; }
     for (const char *s=name;*s;++s) {
         char ch=*s;
         if ((ch<'a' || ch>'z') && (ch<'A' || ch>'Z') &&
@@ -1077,12 +1077,28 @@ static bool object_name(const char *name)
     }
     return true;
 }
-static bool open_link_object(struct process *p,struct link_object *module,const char *name,uint64_t bias,bool library)
+static bool link_path(const struct process *p,const char *name,bool library,bool installed,char path[RAMFS_PATH_MAX])
 {
-    char requested[RAMFS_PATH_MAX]="/boot/",path[RAMFS_PATH_MAX];
-    copy(requested+6,name,length(name)+1);
-    bool directory;
-    if (vfs_resolve_in(process_root(p),"/",requested,path,&directory,true)!=FS_OK || directory) { return false; }
+    const char *const roots[]={"/boot/lib/","/boot/","/data/lib/"};
+    for (unsigned i=library ? 0 : 1;i<(library && installed ? 3u : 2u);++i) {
+        char requested[RAMFS_PATH_MAX];
+        size_t prefix=length(roots[i]);
+        copy(requested,roots[i],prefix);
+        copy(requested+prefix,name,length(name)+1);
+        bool directory;
+        enum fs_result result=vfs_resolve_in(process_root(p),"/",requested,path,&directory,true);
+        if (result==FS_NOT_FOUND) { continue; }
+        /* A namespace or symlink must not redirect executable dependencies
+         * out of the volume selected by the search. */
+        return result==FS_OK && !directory && ancestor(i==2 ? "/data/lib" : "/boot",path);
+    }
+    return false;
+}
+static bool open_link_object(struct process *p,struct link_object *module,const char *name,uint64_t bias,
+                             bool library,bool installed)
+{
+    char path[RAMFS_PATH_MAX];
+    if (!link_path(p,name,library,installed,path)) { return false; }
     uint64_t handle;
     enum fs_result result=kfile_open(UINT64_MAX-1,"/",path,KFILE_READ,&handle);
     if (result!=FS_OK) { return false; }
@@ -1110,7 +1126,7 @@ static bool open_link_object(struct process *p,struct link_object *module,const 
     return true;
 }
 static bool dynamic_link(struct process *p,const unsigned char *image,const struct app_image_plan *plan,
-                         const struct app_elf_dynamic *dynamic,uint64_t *entry)
+                         const struct app_elf_dynamic *dynamic,bool installed,uint64_t *entry)
 {
     static const char interpreter[]="/boot/LD-OUROS.SO";
     if (plan->interpreter_bytes!=sizeof(interpreter)) { return false; }
@@ -1137,14 +1153,14 @@ static bool dynamic_link(struct process *p,const unsigned char *image,const stru
             if (seen) { continue; }
             if (job.count==LINK_OBJECTS) { goto done; }
             struct link_object *module=&job.module[job.count++];
-            if (!open_link_object(p,module,name,high,true)) { goto done; }
+            if (!open_link_object(p,module,name,high,true,installed)) { goto done; }
             high=module->plan.end;
         }
         if (parent>=job.count) { break; }
         const struct link_object *source=&job.module[parent];
         request_image=source->image;request_plan=&source->plan;needed=source->dynamic;
     }
-    if (!open_link_object(p,&loader,interpreter+6,high,false) || loader.dynamic.needed_count) { goto done; }
+    if (!open_link_object(p,&loader,interpreter+6,high,false,false) || loader.dynamic.needed_count) { goto done; }
     for (unsigned i=0;i<job.count;++i) {
         const struct link_object *m=&job.module[i];
         if (!app_elf_relocate(m->image,&m->plan,&m->dynamic,link_symbol,link_store,&job)) { goto done; }
@@ -1218,7 +1234,7 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
     bool loaded=er==APP_ELF_OK && (!p->debug_child || !plan.interpreter_bytes) &&
         app_elf_dynamic(image,&plan,&dynamic) && load_segments(p,&plan,image,!p->debug_child && ancestor("/boot",absolute));
     if (loaded) {
-        loaded=plan.interpreter_bytes ? dynamic_link(p,image,&plan,&dynamic,&entry) :
+        loaded=plan.interpreter_bytes ? dynamic_link(p,image,&plan,&dynamic,ancestor("/data",absolute),&entry) :
             !dynamic.needed_count && app_elf_relocate(image,&plan,&dynamic,NULL,relocation_store,p);
         if (!loaded) { console_write("ELF rejected: dynamic linking failed.\n"); }
     }
@@ -4193,7 +4209,7 @@ static void dispatch(unsigned next,bool timer)
 {
     if (next!=current) {
         if (flight_active()) { flight_record(FLIGHT_SWITCH,timer_ticks(),process_pid(task_at(current)),process_pid(task_at(next)),0); }
-        ++switches;if (timer) { ++preemptions; }
+        ++switches;if (timer) { ++preemptions;flight_preempt(false); }
     }
     current=next;
     struct process *p=task_at(next);
@@ -8307,7 +8323,7 @@ static void run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
                     stop_process(p,FAULTED,126,0);
                     continue;
                 }
-                if (frames[i].vector==9) { ++preemptions; }
+                if (frames[i].vector==9) { ++preemptions;flight_preempt(false); }
                 restore_user_registers(slices[i].stack,slices[i].thread_pointer);
                 (void)dispatch_exception(&frames[i],false,true);
                 if (poll_tables) { poll_observe_all(timer_ticks()); }

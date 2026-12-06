@@ -57,6 +57,13 @@ def run(image, kernel, qemu, output):
             guest.check("appmulti -t 1 -n 4 /boot/SPIN.ELF", "App resources restored", 20)
             guest.check("appterm 2 /boot/FAULT.ELF", "App resources restored")
             guest.check("qnet ping 10.0.2.2", "virtio-net ping queued")
+            summary = guest.check("flightview", "Flight live calls=")
+            values = dict(field.split("=") for field in summary.split() if "=" in field)
+            assert int(values["calls"]) > 0 and int(values["EL0_preemptions"]) > 0, summary
+            alloc = guest.wait("Heap/slab alloc=")
+            assert int(alloc.split("alloc=")[1].split()[0]) > 0
+            assert int(alloc.split("PMM buddy pages alloc=")[1].split()[0]) > 0
+            guest.wait("SYSCALL COUNT MEAN_US MAX_US")
             assert sum(counters(guest, "syscall")) > 0
             rx = counters(guest, "rx")
             assert rx[0] > 0 and rx[1] >= 14 * rx[0], rx
@@ -72,6 +79,7 @@ def run(image, kernel, qemu, output):
             guest.check("preempttest", "PASS: timer preemption preserved EL1 registers", 35)
             kernel_trace = export(guest, output.with_stem(output.stem + "-kernel"))
             assert any(row["name"] == "kernel-switch" for row in kernel_trace["traceEvents"])
+            assert "EL1_preemptions=0" not in guest.check("flightview", "Flight stopped calls=")
             guest.check("probe syscall load /boot/QTESTVM.BIN", "Probe attached")
             guest.check("probe syscall load /boot/QTESTBAD.BIN", "Probe rejected. Active program retained")
             guest.check("trace start", "Trace recording")

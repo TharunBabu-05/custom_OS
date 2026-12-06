@@ -122,8 +122,13 @@ try {
     }
     $hasSdk=[bool]$expected.PSObject.Properties['sdk_directory']
     if ($hasSdk) { Require ($expected.sdk_directory -ceq 'SDK') 'Unexpected SDK directory path' }
-    $rootFiles=@($expected.files | Where-Object { $_.name -notlike 'SDK/*' }).Count
-    $expectedRoots=[int][Math]::Ceiling(($rootFiles+2+[int]$hasSdk)/16.0)
+    $hasLib=[bool]$expected.PSObject.Properties['library_directory']
+    if ($hasLib) { Require ($expected.library_directory -ceq 'LIB') 'Unexpected library directory path' }
+    $subdirectories=@()
+    if ($hasSdk) { $subdirectories+='SDK' }
+    if ($hasLib) { $subdirectories+='LIB' }
+    $rootFiles=@($expected.files | Where-Object { $_.name -notmatch '/' }).Count
+    $expectedRoots=[int][Math]::Ceiling(($rootFiles+2+$subdirectories.Count)/16.0)
     Require ($expectedRoots -ge 1 -and $expectedRoots -le 32 -and $rootChain.Count -eq $expectedRoots) 'Root directory chain length mismatch'
     $directory=New-Object byte[] ($rootChain.Count*512)
     for ($i=0;$i -lt $rootChain.Count;$i++) {
@@ -134,30 +139,31 @@ try {
         (U16 $directory 20) -eq 0 -and (U16 $directory 26) -eq 0 -and (U32 $directory 28) -eq 0) 'Invalid root volume label'
     $manifestFiles=@{}
     foreach ($record in $expected.files) {
-        Require ($record.name -cmatch '^(?:SDK/)?[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$' -and !$manifestFiles.ContainsKey($record.name) -and
+        Require ($record.name -cmatch '^(?:(?:SDK|LIB)/)?[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$' -and !$manifestFiles.ContainsKey($record.name) -and
             $record.bytes -gt 0 -and $record.bytes -le [long]$total*512) 'Invalid/duplicate file manifest record'
         $manifestFiles[$record.name]=$record
     }
     $found=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
-    $directories=@(@{ Bytes=$directory; Prefix=''; First=32 })
-    if ($hasSdk) {
-        Require ([Text.Encoding]::ASCII.GetString($directory,32,11) -ceq 'SDK'.PadRight(11) -and
-            $directory[43] -eq 0x10 -and (U16 $directory 52) -eq 0 -and (U32 $directory 60) -eq 0) 'Invalid SDK directory entry'
-        $sdkCluster=U16 $directory 58
-        Require ($sdkCluster -ge 2 -and $sdkCluster -lt $clusters+2 -and $owned.Add([uint32]$sdkCluster)) 'Invalid SDK cluster'
-        $link=U32 $fat ($sdkCluster*4)
-        Require ($link -ge 0x0ffffff8 -and $link -le 0x0fffffff) 'SDK directory chain length mismatch'
-        $sdkDirectory=ReadAt (([long]$dataLba+$sdkCluster-2)*512) 512
+    $directories=@(@{ Bytes=$directory; Prefix=''; First=(32*(1+$subdirectories.Count)) })
+    foreach ($name in $subdirectories) {
+        $at=$directories.Count*32
+        Require ([Text.Encoding]::ASCII.GetString($directory,$at,11) -ceq $name.PadRight(11) -and
+            $directory[$at+11] -eq 0x10 -and (U16 $directory ($at+20)) -eq 0 -and
+            (U32 $directory ($at+28)) -eq 0) "Invalid $name directory entry"
+        $cluster=U16 $directory ($at+26)
+        Require ($cluster -ge 2 -and $cluster -lt $clusters+2 -and $owned.Add([uint32]$cluster)) "Invalid $name cluster"
+        $link=U32 $fat ($cluster*4)
+        Require ($link -ge 0x0ffffff8 -and $link -le 0x0fffffff) "$name directory chain length mismatch"
+        $subdirectory=ReadAt (([long]$dataLba+$cluster-2)*512) 512
         for ($dot=0;$dot -lt 2;$dot++) {
             $at=$dot*32
             $dotName=('.'*($dot+1)).PadRight(11)
-            $parent=if ($dot) { 0 } else { $sdkCluster }
-            Require ([Text.Encoding]::ASCII.GetString($sdkDirectory,$at,11) -ceq $dotName -and
-                $sdkDirectory[$at+11] -eq 0x10 -and (U16 $sdkDirectory ($at+20)) -eq 0 -and
-                (U16 $sdkDirectory ($at+26)) -eq $parent -and (U32 $sdkDirectory ($at+28)) -eq 0) 'Invalid SDK dot entry'
+            $parent=if ($dot) { 0 } else { $cluster }
+            Require ([Text.Encoding]::ASCII.GetString($subdirectory,$at,11) -ceq $dotName -and
+                $subdirectory[$at+11] -eq 0x10 -and (U16 $subdirectory ($at+20)) -eq 0 -and
+                (U16 $subdirectory ($at+26)) -eq $parent -and (U32 $subdirectory ($at+28)) -eq 0) "Invalid $name dot entry"
         }
-        $directories[0].First=64
-        $directories+=@{ Bytes=$sdkDirectory; Prefix='SDK/'; First=64 }
+        $directories+=@{ Bytes=$subdirectory; Prefix=($name+'/'); First=64 }
     }
     foreach ($entry in $directories) {
         $directory=$entry.Bytes
@@ -174,7 +180,7 @@ try {
             $base=[Text.Encoding]::ASCII.GetString($directory,$at,8).TrimEnd(' ')
             $extension=[Text.Encoding]::ASCII.GetString($directory,$at+8,3).TrimEnd(' ')
             $name=$prefix+$base+'.'+$extension
-            Require ($name -cmatch '^(?:SDK/)?[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$' -and
+            Require ($name -cmatch '^(?:(?:SDK|LIB)/)?[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$' -and
                 [Text.Encoding]::ASCII.GetString($directory,$at,11) -ceq ($base.PadRight(8)+$extension.PadRight(3)) -and
                 $found.Add($name) -and $manifestFiles.ContainsKey($name)) 'Invalid/duplicate/unexpected root file'
             $bytes=U32 $directory ($at+28)
@@ -229,7 +235,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Independent FAT extraction failed' }
 $actual=@(Get-ChildItem -LiteralPath (Join-Path $work 'files') -File -Recurse)
 Require ($actual.Count -eq $expected.files.Count) 'Unexpected FAT file count'
 foreach ($file in $expected.files) {
-    Require ($file.name -cmatch '^(?:SDK/)?[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$') 'Invalid manifest name'
+    Require ($file.name -cmatch '^(?:(?:SDK|LIB)/)?[A-Z0-9_-]{1,8}\.[A-Z0-9_]{1,3}$') 'Invalid manifest name'
     $entry=Join-Path $work "files/$($file.name)"
     Require ((Get-Item -LiteralPath $entry).Length -eq $file.bytes -and
         (Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash -eq $file.sha256) "File mismatch: $($file.name)"

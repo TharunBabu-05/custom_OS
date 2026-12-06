@@ -16,6 +16,7 @@ struct mapped_file {
     unsigned bytes,refs;
 };
 struct elf_backing {
+    struct elf_backing *next;
     unsigned refs;
     size_t bytes;
     bool share;
@@ -48,6 +49,7 @@ struct user_vm_block {
     unsigned index;
 };
 static struct vm_page *file_pages,*image_pages;
+static struct elf_backing *image_backings;
 static struct vm_page *share_image_page(struct vm_page *);
 
 void user_vm_ranges(const struct user_vm_space *vm,user_vm_emit_range emit,void *context)
@@ -545,6 +547,17 @@ unsigned user_vm_image_shared(unsigned *references)
     for (const struct vm_page *page=image_pages;page;page=page->next) { ++pages;*references+=page->refs; }
     return pages;
 }
+static bool release_image_backing(struct elf_backing *image)
+{
+    if (!image || --image->refs) { return true; }
+    if (image->share) {
+        struct elf_backing **link=&image_backings;
+        while (*link && *link!=image) { link=&(*link)->next; }
+        if (*link!=image) { return false; }
+        *link=image->next;
+    }
+    return kfree(image);
+}
 bool user_vm_load_segment(struct user_vm_space *vm,uint64_t *root,const struct app_segment *segment,
                           const unsigned char *file,bool share)
 {
@@ -556,10 +569,21 @@ bool user_vm_load_segment(struct user_vm_space *vm,uint64_t *root,const struct a
     area->elf=true;
     area->ceiling=area->protection=protection|(execute ? VM_EXEC : 0);
     if (!segment->filesz) { return true; }
+    share=share && !write;
+    const unsigned char *data=file+segment->offset;
+    if (share) {
+        for (struct elf_backing *cached=image_backings;cached;cached=cached->next) {
+            if (cached->bytes==segment->filesz && crypto_equal(cached->data,data,cached->bytes)) {
+                ++cached->refs;area->image=cached;return true;
+            }
+        }
+    }
     struct elf_backing *backing=kvmalloc(sizeof(*backing)+segment->filesz);
     if (!backing) { return false; }
     backing->refs=1;backing->bytes=segment->filesz;backing->share=share;
-    memcpy(backing->data,file+segment->offset,segment->filesz);
+    backing->next=NULL;
+    memcpy(backing->data,data,segment->filesz);
+    if (share) { backing->next=image_backings;image_backings=backing; }
     area->image=backing;
     return true;
 }
@@ -742,7 +766,7 @@ static bool free_area(struct user_vma *area)
         clean=kfile_close(file->owner,file->pin)==FS_OK;
         clean=kfree(file) && clean;
     }
-    if (area->image && !--area->image->refs) { clean=kfree(area->image) && clean; }
+    clean=release_image_backing(area->image) && clean;
     return kfree(area) && clean;
 }
 

@@ -184,10 +184,13 @@ writable segments.
 PIE executables use separate randomized image, stack and heap addresses on
 spawn and exec. The loader uses the platform RNG or the Arm RNDR instruction
 and resolves relative relocations before entering EL0. Programs with
-`PT_INTERP` use `/boot/LD-OUROS.SO`. The kernel resolves `DT_NEEDED`
-dependencies in `/boot`, applies GOT and PLT relocations eagerly, and lets
-concurrent processes share immutable library pages. Writable pages belong to
-the process that loaded them.
+`PT_INTERP` use `/boot/LD-OUROS.SO`. Dependency search checks `/boot/lib`
+first and the legacy `/boot` location second. Executables loaded from
+`/data` can also resolve dependencies in `/data/lib`. The loader validates the
+first file it finds under the same signature policy as the executable. It
+applies GOT and PLT relocations eagerly and shares byte-identical immutable
+segment backing and resident pages across processes. Writable sections and
+relocations remain private to each process.
 
 All user pointers, including dynamic buffers crossing page boundaries, still
 pass the existing checked user walker. A failed range check happens before

@@ -27,6 +27,7 @@ static bool archive_name(const char *name)
 static bool destination(const char *name,char path[38])
 {
     size_t bytes=uos_length(name);
+    if (!strcmp(name,"INDEX.SIG")) { memcpy(path,"/data/INDEX.SIG",16);return true; }
     bool archive=archive_name(name),signed_package=signed_package_name(name);
     if (bytes<5 || bytes>31 || (!archive && !signed_package && !repository_name(name) && !crypto_equal(name+bytes-4,".ELF",4) &&
         !crypto_equal(name+bytes-4,".elf",4))) { return false; }
@@ -106,6 +107,14 @@ static int verify_and_publish(const char *path,const unsigned char *body,size_t 
     tls13_hash(body,bytes,digest);
     if (!crypto_equal(digest,expected,sizeof(digest))) {
         uos_puts("Package SHA-256 mismatch.\n");return 1;
+    }
+    if (!strcmp(path,"/data/INDEX.SIG")) {
+        if (bytes!=PACKAGE_INDEX_BYTES || !crypto_equal(body,PACKAGE_INDEX_MAGIC,8)) {
+            uos_puts("Package index header rejected.\n");return 1;
+        }
+        if (publish(path,body,bytes,digest,nonce)!=STORE_OK) { return 1; }
+        uos_puts("PASS: HTTPS package index downloaded. Verify its signature with pkginstall.\n");
+        return 0;
     }
     if (signed_package_name(path)) {
         int64_t address=uos_mmap(NULL,PACKAGE_CATALOG_MAX,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON,0,0);
@@ -207,7 +216,7 @@ int app_main(void)
     if (uos_argc()!=5 || uos_arg(1,address,sizeof(address))<=0 || uos_arg(2,port,sizeof(port))<=0 ||
         uos_arg(3,hash,sizeof(hash))!=64 || uos_arg(4,name,sizeof(name))<=0 ||
         !tls_net_peer(address,port,&peer) || !destination(name,path) || !trust_parse_digest(hash,expected)) {
-        uos_puts("Usage: PKGGET <LAN IPv4> <TCP port> <SHA-256> <new-name.ELF|new-name.OPR|new-name.opkg|new-name.tar.gz>\n");
+        uos_puts("Usage: PKGGET <LAN IPv4> <TCP port> <SHA-256> <INDEX.SIG|new-name.ELF|new-name.OPR|new-name.opkg|new-name.tar.gz>\n");
         return 2;
     }
     struct uos_fs_info fs;
@@ -229,9 +238,11 @@ int app_main(void)
     enum tls13_client_result result=TLS13_CLIENT_IO;
     int64_t policy=0;
     if (tls_net_open(&net,&peer)) {
-        static const char request[]=PACKAGE_HTTP_REQUEST;
+        static const char catalog_request[]=PACKAGE_HTTP_REQUEST;
+        static const char index_request[]="GET /INDEX.SIG HTTP/1.1\r\nHost: " PACKAGE_TLS_NAME "\r\nConnection: close\r\n\r\n";
+        const char *request=!strcmp(name,"INDEX.SIG") ? index_request : catalog_request;
         struct tls13_io io=tls_net_io(&net);
-        result=tls13_request(&io,PACKAGE_TLS_NAME,tls_net_check_pin,&policy,request,sizeof(request)-1,
+        result=tls13_request(&io,PACKAGE_TLS_NAME,tls_net_check_pin,&policy,request,strlen(request),
             http_download_receive,&download,&auth);
     }
     tls_net_close(&net);

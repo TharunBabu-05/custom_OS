@@ -119,22 +119,27 @@ def tamper_library(image):
         fat = start + size * reserved
         data = fat + size * sectors * fats
         cluster_size = size * stride
-        cluster = struct.unpack_from("<I", boot, 44)[0]
-        visited = set()
-        while 2 <= cluster < 0x0ffffff8 and cluster not in visited:
-            visited.add(cluster)
-            contents = read(data + (cluster - 2) * cluster_size, cluster_size)
-            for at in range(0, cluster_size, 32):
-                row = contents[at:at+32]
-                if row[:11] == b"LIBC    SO ":
-                    first = struct.unpack_from("<H", row, 20)[0] << 16 | struct.unpack_from("<H", row, 26)[0]
-                    offset = data + (first - 2) * cluster_size + 100
-                    value = read(offset, 1)[0]
-                    stream.seek(offset)
-                    stream.write(bytes((value ^ 1,)))
-                    return
-            cluster = struct.unpack("<I", read(fat + 4 * cluster, 4))[0] & 0x0fffffff
-        raise RuntimeError("Signed fixture has no LIBC.SO")
+        def lookup(cluster, name):
+            visited = set()
+            while 2 <= cluster < 0x0ffffff8 and cluster not in visited:
+                visited.add(cluster)
+                contents = read(data + (cluster - 2) * cluster_size, cluster_size)
+                for at in range(0, cluster_size, 32):
+                    row = contents[at:at+32]
+                    if row[:11] == name:
+                        return struct.unpack_from("<H", row, 20)[0] << 16 | struct.unpack_from("<H", row, 26)[0]
+                cluster = struct.unpack("<I", read(fat + 4 * cluster, 4))[0] & 0x0fffffff
+            return None
+
+        root = struct.unpack_from("<I", boot, 44)[0]
+        folder = lookup(root, b"LIB        ")
+        first = lookup(folder if folder is not None else root, b"LIBC    SO ")
+        if first is None:
+            raise RuntimeError("Signed fixture has no LIBC.SO")
+        offset = data + (first - 2) * cluster_size + 100
+        value = read(offset, 1)[0]
+        stream.seek(offset)
+        stream.write(bytes((value ^ 1,)))
 
 
 def signed_prepare(path):

@@ -25,6 +25,7 @@ struct memory_map {
 struct page_stats {
     uint64_t ram_bytes, managed_pages, free_pages, allocated_pages;
     uint64_t peak_allocated_pages, exhausted_allocations;
+    uint64_t buddy_pages_allocated,buddy_pages_released;
     unsigned usable_ranges,cached_pages;
     bool ready;
 };

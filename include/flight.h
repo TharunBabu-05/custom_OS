@@ -10,6 +10,7 @@ static inline bool flight_hook_active(unsigned hook)
 void flight_record(unsigned kind,uint64_t tick,uint64_t code,uint64_t value,uint64_t elapsed);
 void flight_sample(unsigned hook,uint64_t code,uint64_t value);
 void flight_syscall(uint64_t code,uint64_t begin);
+void flight_preempt(bool kernel);
 void flight_rx(unsigned type,size_t bytes);
 bool flight_command(const char *line);
 #endif

@@ -3,7 +3,8 @@
 
 enum { WORD=256,INTEGER,STRING,EQ,NE,LE,GE,AND,OR,SHL,SHR,ARROW,
        FUNCTIONS=64,CALLS=512,LOCALS=48,MAX_DEPTH=48,NAME=32,LOCAL_REGS=6,TEMP_REGS=4,
-       SAVED_REGS=LOCAL_REGS+TEMP_REGS,STRUCTS=32,FIELDS=16,PARAMS=4,TYPED_FRAME=4096 };
+       SAVED_REGS=LOCAL_REGS+TEMP_REGS,STRUCTS=32,FIELDS=16,PARAMS=4,TYPED_FRAME=4096,
+       ENUM_TAGS=32,ENUM_VALUES=128 };
 enum { TYPE_INT,TYPE_CHAR,TYPE_VOID,TYPE_LONG,TYPE_STRUCT };
 struct type { unsigned short base,array;unsigned char pointer; };
 struct member { char name[NAME];struct type type;unsigned offset; };
@@ -24,13 +25,15 @@ struct compiler {
     struct call calls[CALLS];
     struct local locals[LOCALS];
     struct record records[STRUCTS];
+    char enum_tags[ENUM_TAGS][NAME];
+    struct { char name[NAME];uint32_t value; } enums[ENUM_VALUES];
     struct type type,return_type;
     struct break_scope *breaks;
     struct token token;
     const char *p,*error;
     uint32_t known_value;
     unsigned line,error_line,function_count,call_count,local_count,scope,depth,live_temps;
-    unsigned record_count,frame_used;
+    unsigned record_count,frame_used,enum_count,enum_tag_count;
     bool relocatable,optimize,known,returns,extended,lvalue;
 };
 
@@ -388,6 +391,48 @@ static uint32_t fold(int op,uint32_t a,uint32_t b)
     }
 }
 
+static int enum_index(const struct compiler *c,const char *name)
+{
+    for (unsigned i=0;i<c->enum_count;++i) {
+        if (!strcmp(c->enums[i].name,name)) { return (int)i; }
+    }
+    return -1;
+}
+
+static bool constant(struct compiler *c,unsigned min,unsigned depth,uint32_t *value)
+{
+    if (depth>MAX_DEPTH) { return fail(c,"constant expression nesting is too deep"); }
+    int op=c->token.kind;
+    if (op=='+' || op=='-' || op=='~' || op=='!') {
+        next(c);
+        if (!constant(c,11,depth+1,value)) { return false; }
+        if (op=='-') { *value=0u-*value; }
+        else if (op=='~') { *value=~*value; }
+        else if (op=='!') { *value=!*value; }
+    } else if (take(c,'(')) {
+        if (!constant(c,1,depth+1,value) || !need(c,')')) { return false; }
+    } else if (op==INTEGER) { *value=c->token.value;next(c); }
+    else {
+        char name[NAME];
+        if (op!=WORD || !name_token(c,name)) { return fail(c,"expected a constant expression"); }
+        int found=enum_index(c,name);
+        if (found<0) { return fail(c,"unknown enumerator"); }
+        *value=c->enums[found].value;
+    }
+    while (priority(c->token.kind)>=min) {
+        op=c->token.kind;
+        unsigned rank=priority(op);
+        uint32_t rhs;
+        next(c);
+        if (!constant(c,rank+1,depth+1,&rhs)) { return false; }
+        if (((op=='/' || op=='%') && !rhs) || ((op==SHL || op==SHR) && rhs>=32)) {
+            return fail(c,"invalid arithmetic in constant expression");
+        }
+        *value=op==AND ? *value && rhs : op==OR ? *value || rhs : fold(op,*value,rhs);
+    }
+    return true;
+}
+
 /* Single-assignment values for side-effect-free integer expressions. Calls
  * and short-circuit expressions use the control-flow emitter below. */
 enum { IR_LIMIT=128,IR_CONST=500,IR_LOCAL,IR_NEG,IR_NOT,IR_INV,IR_REGS=7 };
@@ -590,11 +635,42 @@ static unsigned type_size(const struct compiler *c,struct type t)
 }
 
 static bool type_start(const struct compiler *c)
-{ return keyword(c,"int") || keyword(c,"char") || keyword(c,"long") || keyword(c,"void") || keyword(c,"struct"); }
+{ return keyword(c,"int") || keyword(c,"char") || keyword(c,"long") || keyword(c,"void") || keyword(c,"struct") || keyword(c,"enum"); }
+
+static bool enum_type(struct compiler *c)
+{
+    char tag[NAME]={0};
+    next(c);
+    if (c->token.kind==WORD && !name_token(c,tag)) { return false; }
+    unsigned prior=0;
+    while (*tag && prior<c->enum_tag_count && strcmp(c->enum_tags[prior],tag)) { ++prior; }
+    if (!take(c,'{')) {
+        return (*tag && prior<c->enum_tag_count) || fail(c,"unknown enum tag");
+    }
+    if (*tag && (prior<c->enum_tag_count || c->enum_tag_count==ENUM_TAGS)) {
+        return fail(c,"duplicate or too many enum tags");
+    }
+    uint32_t value=0;
+    for (;;) {
+        char name[NAME];
+        if (!name_token(c,name) || enum_index(c,name)>=0 || c->enum_count==ENUM_VALUES) {
+            return fail(c,"duplicate or too many enumerators");
+        }
+        if (take(c,'=') && !constant(c,1,0,&value)) { return false; }
+        strcpy(c->enums[c->enum_count].name,name);
+        c->enums[c->enum_count++].value=value++;
+        if (take(c,'}')) { break; }
+        if (!need(c,',')) { return false; }
+        if (take(c,'}')) { break; }
+    }
+    if (*tag) { strcpy(c->enum_tags[c->enum_tag_count++],tag); }
+    return true;
+}
 
 static bool base_type(struct compiler *c,struct type *t)
 {
     *t=(struct type){0};
+    if (keyword(c,"enum")) { return enum_type(c); }
     if (keyword(c,"struct")) {
         char name[NAME];next(c);
         if (!name_token(c,name)) { return false; }
@@ -618,8 +694,9 @@ static bool declarator(struct compiler *c,struct type *t,char name[NAME],bool op
     if (optional && (c->token.kind==')' || c->token.kind==',')) { name[0]=0; }
     else if (!name_token(c,name)) { return false; }
     if (take(c,'[')) {
-        if (c->token.kind!=INTEGER || !c->token.value || c->token.value>4096) { return fail(c,"invalid array bound"); }
-        t->array=(unsigned short)c->token.value;next(c);
+        uint32_t value;
+        if (!constant(c,1,0,&value) || !value || value>4096) { return fail(c,"invalid array bound"); }
+        t->array=(unsigned short)value;
         return need(c,']');
     }
     return true;
@@ -765,6 +842,8 @@ static bool typed_primary(struct compiler *c)
         c->type=c->locals[slot].type;c->lvalue=true;
         return frame_address(c,0,c->locals[slot].offset);
     }
+    int value=enum_index(c,name);
+    if (value>=0 && c->token.kind!='(') { return known_literal(c,c->enums[value].value); }
     return take(c,'(') ? typed_call(c,name) : fail(c,"unknown local variable");
 }
 
@@ -969,19 +1048,58 @@ static bool declaration(struct compiler *c)
     return need(c,';') && add_local(c,name) && local_store(c,c->local_count-1,0);
 }
 
+static bool initialize(struct compiler *c,struct type type,unsigned offset,unsigned depth)
+{
+    if (depth>MAX_DEPTH) { return fail(c,"initializer nesting is too deep"); }
+    if (scalar_type(type)) {
+        bool braces=take(c,'{');
+        if (!typed_expression(c,1) || !rvalue(c) || !convert(c,type)) { return false; }
+        if (braces) {
+            (void)take(c,',');
+            if (!need(c,'}')) { return false; }
+        }
+        return frame_address(c,1,offset) && memory_access(c,type,1,0,false);
+    }
+    if (!need(c,'{')) { return false; }
+    const struct record *record=type.array ? NULL : &c->records[type.base-TYPE_STRUCT];
+    unsigned entries=type.array ? type.array : record->count;
+    type.array=0;
+    for (unsigned i=0;!take(c,'}');++i) {
+        if (i>=entries) { return fail(c,"too many initializers"); }
+        struct type member=record ? record->member[i].type : type;
+        unsigned at=record ? record->member[i].offset : i*type_size(c,type);
+        if (!initialize(c,member,offset+at,depth+1)) { return false; }
+        if (c->token.kind!='}' && !need(c,',')) { return false; }
+    }
+    return true;
+}
+
+static bool zero_local(struct compiler *c,unsigned offset,unsigned bytes)
+{
+    if (!frame_address(c,1,offset) || !literal(c,2,false,bytes)) { return false; }
+    size_t loop=here(c);
+    /* strb wzr,[x1],#1; subs w2,w2,#1; b.ne loop */
+    if (!emit(c,0x3800143fU) || !emit(c,0x71000442U)) { return false; }
+    size_t back=here(c);
+    return emit(c,0) && branch(c,back,loop,0x54000001U,19,5);
+}
 
 static bool typed_declaration(struct compiler *c)
 {
     struct type type;
     char name[NAME];
-    if (!base_type(c,&type) || !declarator(c,&type,name,false) || !typed_local(c,name,type)) { return false; }
+    bool enumeration=keyword(c,"enum");
+    if (!base_type(c,&type)) { return false; }
+    if (enumeration && take(c,';')) { return true; }
+    if (!declarator(c,&type,name,false) || !typed_local(c,name,type)) { return false; }
     unsigned offset=c->locals[c->local_count-1].offset;
     if (scalar_type(type)) {
         if (take(c,'=')) {
-            if (!typed_expression(c,1) || !rvalue(c) || !convert(c,type)) { return false; }
-        } else if (!literal(c,0,true,0)) { return false; }
-        return need(c,';') && frame_address(c,1,offset) && memory_access(c,type,1,0,false);
+            return initialize(c,type,offset,0) && need(c,';');
+        }
+        return literal(c,0,true,0) && need(c,';') && frame_address(c,1,offset) && memory_access(c,type,1,0,false);
     }
+    if (take(c,'=') && (!zero_local(c,offset,type_size(c,type)) || !initialize(c,type,offset,0))) { return false; }
     return need(c,';');
 }
 
@@ -1013,12 +1131,10 @@ static bool switch_body(struct compiler *c)
     while (ok && !take(c,'}')) {
         if (keyword(c,"case")) {
             next(c);
-            struct expression_ir ir={.count=0};
-            int value=ir_parse(c,&ir,1,0);
-            if (value<0 || ir.values[value].op!=IR_CONST || count==CASES || !need(c,':')) {
+            uint32_t key;
+            if (!constant(c,1,0,&key) || count==CASES || !need(c,':')) {
                 ok=fail(c,"invalid case constant or too many cases");break;
             }
-            uint32_t key=ir.values[value].literal;
             for (unsigned i=0;i<count;++i) { if (labels[i].value==key) { ok=fail(c,"duplicate case");break; } }
             labels[count].value=key;labels[count++].offset=here(c);
         } else if (keyword(c,"default")) {
@@ -1168,7 +1284,9 @@ static bool typed_function(struct compiler *c)
 {
     struct type result;
     char name[NAME];
+    bool enumeration=keyword(c,"enum");
     if (!base_type(c,&result)) { return false; }
+    if (enumeration && take(c,';')) { return true; }
     if (result.base>=TYPE_STRUCT) {
         if (take(c,'{')) { return record_definition(c,result); }
         if (take(c,';')) { return true; }
@@ -1220,7 +1338,7 @@ static bool typed_source(struct compiler *lex,const char *source)
     lex->p=source;lex->line=1;lex->error=NULL;
     bool after_int=false;
     for (next(lex);lex->token.kind && !lex->error;next(lex)) {
-        if (keyword(lex,"char") || keyword(lex,"long") || keyword(lex,"struct") || keyword(lex,"switch") ||
+        if (keyword(lex,"char") || keyword(lex,"long") || keyword(lex,"struct") || keyword(lex,"enum") || keyword(lex,"switch") ||
             lex->token.kind=='[' || lex->token.kind=='.' || lex->token.kind==ARROW || lex->token.kind=='&' ||
             (after_int && lex->token.kind=='*')) { return true; }
         after_int=keyword(lex,"int") || keyword(lex,"void");

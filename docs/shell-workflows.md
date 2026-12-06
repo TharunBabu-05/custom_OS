@@ -13,7 +13,8 @@ the [Arm ELF ABI](https://github.com/ARM-software/abi-aa/blob/main/aaelf64/aaelf
 `int main(void)`, integer functions with up to four arguments, local
 variables, arithmetic, comparisons, short-circuit logic, `if`, `while`,
 and `return`. `puts` takes a string literal, and `putchar` takes an integer.
-The subset uses fixed-width 32-bit integer operations and has no preprocessor.
+The basic integer path uses fixed-width 32-bit operations. The typed
+path adds pointers, arrays, structs and enums. Both paths accept preprocessed source.
 Both tools accept up to 32 KiB of source and validate the ELF before publication.
 
 `uasm -c` and `ucc -c` write AArch64 ELF relocatable objects. Declare assembly
@@ -476,8 +477,9 @@ Pi disk images include `/boot/sdk/` with `user.h`, `libc.h`, `libuos.a`,
 a startup file, and a two-source example. Copy the makefile to a writable
 directory before building so `umake` can record its dependency state. The
 archive exposes the small freestanding API declared by those headers.
-`ucc` accepts tagged structs, local fixed-size arrays, pointers, and switch
-blocks. Its preprocessor supports object-style macros, basic conditionals,
+`ucc` accepts tagged structs, nested brace initializers, enum constant
+expressions, local fixed-size arrays, pointers, and switch blocks. Its
+preprocessor supports object and function-like macros, basic conditionals,
 and includes from the source directory, the optional `-I` directory, and
 `/boot/sdk`. The compiler remains a C subset with a 4 KiB local frame limit
 for typed functions.

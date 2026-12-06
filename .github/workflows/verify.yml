@@ -41,8 +41,10 @@ jobs:
           & scripts/test-qemu.ps1 -Handoff
           python scripts/test-toolchain-qemu.py --fixtures build/handoff-test/toolchain-fixtures
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-native-tools.py --fixtures build/handoff-test/native-fixtures
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-cluster.ps1 -Prepare -Fixtures build/handoff-test/distributed-fixtures
-          $fixtures = @(Get-ChildItem build/handoff-test/toolchain-fixtures,build/handoff-test/distributed-fixtures -File -Filter 'QTEST*' | ForEach-Object FullName)
+          $fixtures = @(Get-ChildItem build/handoff-test/toolchain-fixtures,build/handoff-test/distributed-fixtures,build/handoff-test/native-fixtures -File -Filter 'QTEST*' | ForEach-Object FullName)
           $result = @(& scripts/image-rpi5.ps1 -Console header -DataVersion 5 -KeepBuildFiles -BuildOnly -CompressBootAssets -CrashSymbols -OurHVGuest -TestBootFile $fixtures)
           $result | Write-Output
           $image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
@@ -108,6 +110,8 @@ jobs:
           python scripts/test-qemu-security.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-toolchain-qemu.py --image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-native-tools.py --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-cluster.ps1 -Image $image -Fixtures build/handoff-test/distributed-fixtures
       - name: Upload QEMU cluster results
