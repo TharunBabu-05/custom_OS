@@ -37,7 +37,7 @@ struct hv_network {
     bool enabled;
 };
 struct hv_vm {
-    uint64_t token,owner,clock_base,disk,disk_bytes,pty[2],lost;
+    uint64_t token,owner,clock_base,disk,disk_bytes,pty[2],lost,network_peer;
     struct hv_context regs;
     struct hv_context secondary_regs;
     struct fp_state fp[2];
@@ -73,6 +73,7 @@ bool hv_gic_mmio(struct hv_gic *,uint64_t ipa,bool write,uint32_t *value);
 void hv_devices_poll(struct hv_vm *);
 bool hv_device_mmio(struct hv_vm *,uint64_t ipa,bool write,uint32_t *value);
 enum fs_result hv_network_call(struct hv_vm *,struct uos_hv_call *);
+bool hv_network_valid(struct hv_vm *);
 bool hv_attach_disk(struct hv_vm *,const char *path);
 void hv_detach_disk(struct hv_vm *);
 bool hv_console_open(struct hv_vm *);

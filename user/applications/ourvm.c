@@ -257,8 +257,19 @@ static int check_large_guest(void)
     return 0;
 }
 
-static bool check_network(const char *image)
+static bool reopen_checkpoint(uint64_t *vm,const char *checkpoint)
 {
+    if (!path_call(HV_SAVE,*vm,checkpoint,NULL) || simple(HV_DESTROY,*vm,0,0,0)) { return false; }
+    *vm=0;
+    return path_call(HV_LOAD,0,checkpoint,vm);
+}
+
+static bool check_network(const char *image,const char *checkpoint)
+{
+    if (checkpoint) {
+        int64_t file=uos_open(checkpoint,UOS_WRITE|UOS_CREATE|UOS_EXCL);
+        if (file<0 || uos_close((uint64_t)file)) { return false; }
+    }
     uint64_t vm=new_guest();
     bool ok=vm && !simple(HV_NET_ENABLE,vm,1,0,0) && launch(vm,image,0) &&
         wait_text(vm,"OurOS guest shell") && send_text(vm,"net\n") && wait_text(vm,"guest net ready");
@@ -267,7 +278,9 @@ static bool check_network(const char *image)
         unsigned bytes=length-off<UOS_HV_TRANSFER ? length-off : UOS_HV_TRANSFER;
         struct uos_hv_call io={.op=HV_NET_PUSH,.handle=vm,.a=length,.b=off,.c=bytes};
         for (unsigned i=0;i<bytes;++i) { io.data.raw[i]=(unsigned char)((off+i)*31u+7); }
-        ok=!invoke(&io);off+=bytes;
+        ok=!invoke(&io);
+        if (ok && !off && checkpoint) { ok=reopen_checkpoint(&vm,checkpoint); }
+        off+=bytes;
     }
     if (ok) { ok=wait_text(vm,"PASS: guest VirtIO-net chains and IRQ."); }
     for (unsigned off=0;ok && off<length;) {
@@ -278,21 +291,60 @@ static bool check_network(const char *image)
             if (!off && !i) { want^=0x42; }
             if (io.data.raw[i]!=want) { ok=false;break; }
         }
+        if (ok && !off && checkpoint) { ok=reopen_checkpoint(&vm,checkpoint); }
         off+=(unsigned)io.b;
     }
     if (ok) { ok=send_text(vm,"quit\n") && halt(vm); }
     if (vm && simple(HV_DESTROY,vm,0,0,0)) { ok=false; }
+    if (checkpoint && (uos_remove(checkpoint,0) || uos_sync())) { ok=false; }
+    return ok;
+}
+
+static bool check_link(const char *image)
+{
+    uint64_t vm[2]={new_guest(),new_guest()};
+    bool ok=vm[0] && vm[1];
+    for (unsigned i=0;ok && i<2;++i) {
+        ok=!simple(HV_NET_ENABLE,vm[i],1,0,0) && launch(vm[i],image,0) &&
+            wait_text(vm[i],"OurOS guest shell");
+    }
+    if (ok) {
+        ok=!simple(HV_NET_LINK,vm[0],vm[1],0,0) &&
+            send_text(vm[0],"netpeer\n") && send_text(vm[1],"net\n");
+    }
+    char output[2][256]={{0}};
+    size_t used[2]={0};
+    unsigned complete=0;
+    for (unsigned round=0;ok && complete!=3 && round<500;++round) {
+        ok=!simple(HV_ROUND,0,2000,0,0);
+        for (unsigned i=0;ok && i<2;++i) {
+            if (complete&(1u<<i)) { continue; }
+            used[i]+=receive(vm[i],output[i]+used[i],sizeof(output[i])-1-used[i]);
+            output[i][used[i]]=0;
+            if (strstr(output[i],"FAIL:") || used[i]==sizeof(output[i])-1) { ok=false; }
+            else if (strstr(output[i],"PASS: guest VirtIO-net chains and IRQ.")) { complete|=1u<<i; }
+        }
+    }
+    for (unsigned i=0;i<2;++i) {
+        if (vm[i] && simple(HV_DESTROY,vm[i],0,0,0)) { ok=false; }
+    }
+    return ok && complete==3;
+}
+
+static bool load_kernel_file(uint64_t vm,const char *image)
+{
+    int64_t file=uos_nfd_open(image,UOS_READ);
+    if (file<0) { return false; }
+    bool ok=load_nested(vm,(unsigned)file);
+    if (uos_nfd_close((unsigned)file)) { ok=false; }
+    uos_puts(ok ? "ourvm: nested kernel ELF mapped\n" : "ourvm: failed to map the nested kernel ELF\n");
     return ok;
 }
 
 static bool check_kernel(const char *image)
 {
-    int64_t file=uos_nfd_open(image,UOS_READ);
-    if (file<0) { return false; }
     uint64_t vm=new_guest();
-    bool ok=vm && load_nested(vm,(unsigned)file);
-    if (uos_nfd_close((unsigned)file)) { ok=false; }
-    uos_puts(ok ? "ourvm: nested kernel ELF mapped\n" : "ourvm: failed to map the nested kernel ELF\n");
+    bool ok=vm && load_kernel_file(vm,image);
     bool reached=false;
     char output[UOS_HV_TRANSFER+1],line[256];unsigned used=0;
     for (unsigned i=0;ok && i<5000 && !reached;++i) {
@@ -314,6 +366,9 @@ static bool check_kernel(const char *image)
             }
             ok=false;
         }
+    }
+    if (ok && reached) {
+        ok=send_text(vm,"echo ourhv-pty-ok\r") && wait_text(vm,"\nourhv-pty-ok");
     }
     if (vm && simple(HV_DESTROY,vm,0,0,0)) { ok=false; }
     return ok && reached;
@@ -386,13 +441,14 @@ static int interact(uint64_t vm,const char *checkpoint)
 {
     int64_t mode=uos_terminal_mode();
     if (mode<0) { uos_puts("ourvm: console needs a foreground terminal\n");return 1; }
-    for (unsigned attempt=0;uos_terminal_set_mode((unsigned)mode&~UOS_TTY_ICANON);++attempt) {
+    /* The guest console owns echo while the host forwards raw keystrokes. */
+    for (unsigned attempt=0;uos_terminal_set_mode((unsigned)mode&~(UOS_TTY_ICANON|UOS_TTY_ECHO));++attempt) {
         if (attempt==20 || uos_sleep_ms(10)) {
             uos_puts("ourvm: could not acquire the foreground terminal\n");return 1;
         }
     }
     int status=0;
-    uos_puts("Guest console attached. Enter quit to stop the guest.\n");
+    uos_puts("Guest console attached. Ctrl+X closes the VM.\n");
     for (;;) {
         unsigned reason=step(vm);
         char data[UOS_HV_TRANSFER];
@@ -409,6 +465,7 @@ static int interact(uint64_t vm,const char *checkpoint)
             }
         }
         int64_t key=uos_readkey(1);
+        if (key==24) { break; }
         if (key>=0 && key<128) {
             char c=(char)key;
             (void)transfer(HV_CONSOLE_IN,vm,0,&c,1);
@@ -429,14 +486,26 @@ int app_main(void)
     int status=1;
     uint64_t vm=0;
     if (argc==2 && !strcmp(mode,"check")) { status=check("/boot/HVGUEST.BIN"); }
-    else if (argc==2 && !strcmp(mode,"netcheck")) {
-        status=check_network("/boot/HVGUEST.BIN") ? 0 : 1;
-        if (!status) { uos_puts("PASS: OurHV VirtIO-net framed RX, TX and vGIC completion.\n"); }
+    else if (argc==2 && !strcmp(mode,"linkcheck")) {
+        status=check_link("/boot/HVGUEST.BIN") ? 0 : 1;
+        if (!status) { uos_puts("PASS: OurHV switched Ethernet frames between two guests.\n"); }
+    }
+    else if ((argc==2 || argc==3) && !strcmp(mode,"netcheck")) {
+        bool testing_checkpoint=argc==3 && uos_arg(2,path,sizeof(path))>0;
+        status=(argc==2 || testing_checkpoint) &&
+            check_network("/boot/HVGUEST.BIN",testing_checkpoint ? path : NULL) ? 0 : 1;
+        if (!status) {
+            uos_puts("PASS: OurHV VirtIO-net framed RX, TX and vGIC completion.\n");
+            if (testing_checkpoint) { uos_puts("PASS: OurHV restored partially transferred RX and TX frames.\n"); }
+        }
     }
     else if (argc>=3 && uos_arg(2,path,sizeof(path))>0) {
         if (!strcmp(mode,"kernelcheck") && argc==3) {
             status=check_kernel(path) ? 0 : 1;
-            if (!status) { uos_puts("PASS: OurHV booted the unmodified OurOS kernel ELF to its monitor.\n"); }
+            if (!status) { uos_puts("PASS: OurHV booted the unmodified OurOS kernel ELF and executed an interactive monitor command.\n"); }
+        } else if (!strcmp(mode,"kernel") && argc==3) {
+            vm=new_guest();
+            if (vm && load_kernel_file(vm,path)) { status=interact(vm,NULL); }
         } else if (!strcmp(mode,"load") && argc==3) {
             if (path_call(HV_LOAD,0,path,&vm)) { status=interact(vm,NULL); }
         } else if (!strcmp(mode,"boot")) {
@@ -452,6 +521,6 @@ int app_main(void)
     (void)uos_nfd_close(controller);
     return status;
 usage:
-    uos_puts("Usage: ourvm check | netcheck | kernelcheck KERNEL.ELF | boot GUEST.BIN [/data/DISK.IMG [/data/CHECKPOINT]] | load /data/CHECKPOINT\n");
+    uos_puts("Usage: ourvm check | linkcheck | netcheck [/data/CHECKPOINT] | kernelcheck KERNEL.ELF | kernel KERNEL.ELF | boot GUEST.BIN [/data/DISK.IMG [/data/CHECKPOINT]] | load /data/CHECKPOINT\n");
     return 2;
 }

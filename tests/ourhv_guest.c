@@ -20,6 +20,7 @@ static volatile unsigned timer_seen;
 static volatile unsigned network_seen;
 static volatile unsigned secondary_ready,sgi_seen;
 extern void guest_secondary_start(void);
+extern bool guest_fp_checkpoint(void);
 static uint32_t read_reg(uint64_t base,unsigned offset)
 { return *(volatile uint32_t *)(uintptr_t)(base+offset); }
 static void write_reg(uint64_t base,unsigned offset,uint32_t value)
@@ -176,7 +177,7 @@ static void timer(void)
     text("virtual timer IRQ delivered\n");
 }
 
-static bool network_test(void)
+static bool network_test(bool initiate)
 {
     static uint8_t buffer[12+600];
     if (!begin(HV_NET,1) || !queue(HV_NET,0,&net_rx) || !queue(HV_NET,1,&net_tx)) { return false; }
@@ -185,16 +186,26 @@ static bool network_test(void)
     write_reg(HV_GICD,0,1);write_reg(HV_GICD,0x104,1u<<(HV_IRQ_NET-32));
     write_reg(HV_GICC,4,0xf0);write_reg(HV_GICC,0,1);
     __asm__ volatile("msr daifclr,#2" ::: "memory");
+    net_tx.desc[0]=(struct item){(uintptr_t)buffer,12,NEXT,1};
+    net_tx.desc[1]=(struct item){(uintptr_t)(buffer+12),600,0,0};
+    if (initiate) {
+        for (unsigned i=0;i<600;++i) { buffer[12+i]=(uint8_t)(i*31u+7); }
+        submit(HV_NET,1,&net_tx);complete(&net_tx);
+    }
     net_rx.desc[0]=(struct item){(uintptr_t)buffer,sizeof(buffer),WRITE|NEXT,1};
     net_rx.desc[0].bytes=28;
     net_rx.desc[1]=(struct item){(uintptr_t)(buffer+28),sizeof(buffer)-28,WRITE,0};
     submit(HV_NET,0,&net_rx);complete(&net_rx);
     if (net_rx.used.items[0].bytes!=sizeof(buffer)) { return false; }
-    for (unsigned i=0;i<600;++i) { if (buffer[12+i]!=(uint8_t)(i*31u+7)) { return false; } }
-    buffer[12]^=0x42;
-    net_tx.desc[0]=(struct item){(uintptr_t)buffer,12,NEXT,1};
-    net_tx.desc[1]=(struct item){(uintptr_t)(buffer+12),600,0,0};
-    submit(HV_NET,1,&net_tx);complete(&net_tx);
+    for (unsigned i=0;i<600;++i) {
+        uint8_t expected=(uint8_t)(i*31u+7);
+        if (initiate && !i) { expected^=0x42; }
+        if (buffer[12+i]!=expected) { return false; }
+    }
+    if (!initiate) {
+        buffer[12]^=0x42;
+        submit(HV_NET,1,&net_tx);complete(&net_tx);
+    }
     while (!network_seen) { wait(); }
     return true;
 }
@@ -202,8 +213,9 @@ static bool instruction(const char *line,bool disk)
 {
     if (same(line,"quit")) { (void)psci(0x84000008,0,0,0);return false; }
     if (same(line,"irq")) { timer();return true; }
-    if (same(line,"net")) {
-        text(network_test() ? "PASS: guest VirtIO-net chains and IRQ.\n" : "FAIL: guest VirtIO-net.\n");
+    bool peer=same(line,"netpeer");
+    if (peer || same(line,"net")) {
+        text(network_test(peer) ? "PASS: guest VirtIO-net chains and IRQ.\n" : "FAIL: guest VirtIO-net.\n");
         return true;
     }
     if (same(line,"smp")) { if (start_secondary()) { release_secondary(); }return true; }
@@ -214,7 +226,11 @@ static bool instruction(const char *line,bool disk)
     if (same(line,"release")) { release_secondary();return true; }
     if (same(line,"save")) {
         text("guest checkpoint ready\n");
-        checkpoint(0x4350);
+        if (!guest_fp_checkpoint()) {
+            text("FAIL: guest FP/SIMD checkpoint state.\n");
+            return true;
+        }
+        text("PASS: guest FP/SIMD checkpoint state.\n");
         text("guest resumed\n");
         return true;
     }

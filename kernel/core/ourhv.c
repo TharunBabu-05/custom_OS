@@ -71,8 +71,49 @@ static struct hv_vm *lookup(uint64_t owner,uint64_t token)
     return vm->token==token && vm->owner==owner && !vm->running ? vm : NULL;
 }
 
+static void network_deliver(struct hv_vm *from,struct hv_vm *to)
+{
+    struct hv_network *src=&from->network,*dst=&to->network;
+    if (!src->tx_size || src->tx_copied || dst->rx_size) { return; }
+    memcpy(dst->rx,src->tx,src->tx_size);
+    dst->rx_copied=dst->rx_size=src->tx_size;
+    src->tx_size=0;
+    hv_devices_poll(to);
+}
+
+static void network_forward(struct hv_vm *vm)
+{
+    if (!vm->network_peer) { return; }
+    struct hv_vm *peer=lookup(vm->owner,vm->network_peer);
+    if (peer && peer->network_peer==vm->token) {
+        network_deliver(vm,peer);
+        network_deliver(peer,vm);
+    }
+}
+
+static enum fs_result network_link(struct hv_vm *vm,uint64_t token)
+{
+    if (!token) {
+        struct hv_vm *peer=lookup(vm->owner,vm->network_peer);
+        if (peer) { peer->network_peer=0; }
+        vm->network_peer=0;
+        return FS_OK;
+    }
+    struct hv_vm *peer=lookup(vm->owner,token);
+    if (!peer || peer==vm) { return FS_BAD_HANDLE; }
+    if (!vm->network.enabled || !peer->network.enabled) { return FS_NOT_READY; }
+    if (vm->network_peer || peer->network_peer || vm->network.tx_copied || peer->network.tx_copied) {
+        return FS_BUSY;
+    }
+    vm->network_peer=peer->token;
+    peer->network_peer=vm->token;
+    network_forward(vm);
+    return FS_OK;
+}
+
 static void destroy(struct hv_vm *vm)
 {
+    (void)network_link(vm,0);
     hv_console_close(vm);
     hv_detach_disk(vm);
     hv_memory_destroy(&vm->mem);
@@ -337,7 +378,7 @@ static unsigned run(struct hv_vm *vm,unsigned usec)
     return reason ? reason : HV_EXIT_BUDGET;
 }
 
-#define SNAPSHOT_VERSION 2u
+#define SNAPSHOT_VERSION 3u
 struct snapshot {
     uint8_t tag[8],digest[32],disk_digest[32];
     uint64_t version,clock,slot_count,dirty,flags;
@@ -353,6 +394,22 @@ struct snapshot_cpus {
     uint64_t online,next;
     uint8_t sources[2][16];
 };
+struct snapshot_runtime {
+    uint32_t fp_mask,network;
+    uint32_t rx_size,rx_copied,tx_size,tx_copied;
+    struct hv_virtio net_device;
+    unsigned char fp[2][sizeof(struct fp_state)];
+    uint8_t rx[HV_FRAME_MAX],tx[HV_FRAME_MAX];
+};
+
+static size_t snapshot_extra(uint64_t version)
+{
+    switch (version) {
+    case 2: return sizeof(struct snapshot_cpus);
+    case SNAPSHOT_VERSION: return sizeof(struct snapshot_cpus)+sizeof(struct snapshot_runtime);
+    default: return 0;
+    }
+}
 static const unsigned char tag[8]={'O','U','R','H','V','C','P',0};
 
 static bool hash_disk(struct hv_vm *vm,unsigned char out[32])
@@ -377,16 +434,17 @@ static void hash_snapshot(const void *bytes,size_t length,unsigned char out[32])
 
 static enum fs_result save(struct hv_vm *vm,const char *path)
 {
-    if (vm->network.enabled || vm->fp_used[0] || vm->fp_used[1]) { return FS_UNSUPPORTED; }
+    if (!hv_network_valid(vm)) { return FS_CORRUPT; }
+    unsigned version=vm->network.enabled || vm->fp_used[0] || vm->fp_used[1] ? SNAPSHOT_VERSION : 2;
     unsigned dirty=0;
     for (unsigned i=0;i<vm->mem.used;++i) { dirty+=vm->mem.pages[i].dirty; }
-    size_t bytes=sizeof(struct snapshot)+sizeof(struct snapshot_cpus)+dirty*(sizeof(uint64_t)+PAGE_SIZE);
+    size_t bytes=sizeof(struct snapshot)+snapshot_extra(version)+dirty*(sizeof(uint64_t)+PAGE_SIZE);
     if (bytes>vfs_write_limit(path)) { return FS_FILE_TOO_LARGE; }
     struct snapshot *header=kvmalloc(bytes);
     if (!header) { return FS_NO_MEMORY; }
     memset(header,0,sizeof(*header));
     memcpy(header->tag,tag,sizeof(tag));
-    header->version=SNAPSHOT_VERSION;
+    header->version=version;
     header->clock=timer_ticks()-vm->clock_base;
     header->slot_count=vm->mem.slot_count;header->dirty=dirty;
     header->flags=vm->started|(vm->halted<<1);
@@ -399,9 +457,26 @@ static enum fs_result save(struct hv_vm *vm,const char *path)
     cpus->secondary=vm->secondary_regs;cpus->gic=vm->secondary_gic;
     cpus->online=vm->secondary_online;cpus->next=vm->next_cpu;
     memcpy(cpus->sources,vm->sgi_sources,sizeof(cpus->sources));
+    if (version==SNAPSHOT_VERSION) {
+        struct snapshot_runtime *runtime=(void *)(cpus+1);
+        memset(runtime,0,sizeof(*runtime));
+        for (unsigned cpu=0;cpu<2;++cpu) {
+            if (!vm->fp_used[cpu]) { continue; }
+            runtime->fp_mask|=1u<<cpu;
+            memcpy(runtime->fp[cpu],&vm->fp[cpu],sizeof(vm->fp[cpu]));
+        }
+        if (vm->network.enabled) {
+            runtime->network=1;
+            runtime->net_device=vm->network.device;
+            runtime->rx_size=vm->network.rx_size;runtime->rx_copied=vm->network.rx_copied;
+            runtime->tx_size=vm->network.tx_size;runtime->tx_copied=vm->network.tx_copied;
+            memcpy(runtime->rx,vm->network.rx,runtime->rx_copied);
+            memcpy(runtime->tx,vm->network.tx,runtime->tx_size);
+        }
+    }
     enum fs_result result=FS_IO;
     if (hash_disk(vm,header->disk_digest)) {
-        uint8_t *raw=(uint8_t *)(cpus+1);
+        uint8_t *raw=(uint8_t *)(header+1)+snapshot_extra(version);
         for (unsigned i=0;i<vm->mem.used;++i) {
             struct hv_page *p=&vm->mem.pages[i];
             if (!p->dirty) { continue; }
@@ -425,7 +500,7 @@ static bool restore_pages(struct hv_vm *vm,const struct snapshot *header)
         if (s->first!=vm->mem.used || !hv_map(&vm->mem,s->ipa,s->count,s->rights)) { return false; }
     }
     const uint8_t *raw=(const uint8_t *)(header+1);
-    if (header->version==SNAPSHOT_VERSION) { raw+=sizeof(struct snapshot_cpus); }
+    raw+=snapshot_extra(header->version);
     uint64_t next=0;
     for (unsigned i=0;i<header->dirty;++i) {
         uint64_t page;
@@ -459,7 +534,7 @@ static bool restore_state(struct hv_vm *vm,const struct snapshot *header)
     memcpy(vm->dev,header->devices,sizeof(vm->dev));
     vm->started=(header->flags&1)!=0;
     vm->halted=(header->flags&2)!=0;
-    if (header->version==SNAPSHOT_VERSION) {
+    if (header->version>=2) {
         const struct snapshot_cpus *cpus=(const void *)(header+1);
         if (cpus->online>1 || cpus->next>1 || (cpus->online && (!valid_pstate(cpus->secondary.pstate) ||
             (cpus->secondary.cntv_ctl&~7ULL) || (cpus->secondary.sctlr&(1ULL<<25))))) { return false; }
@@ -469,6 +544,24 @@ static bool restore_state(struct hv_vm *vm,const struct snapshot *header)
         vm->secondary_regs=cpus->secondary;vm->secondary_gic=cpus->gic;
         vm->secondary_online=cpus->online!=0;vm->next_cpu=(unsigned)cpus->next;
         memcpy(vm->sgi_sources,cpus->sources,sizeof(vm->sgi_sources));
+        if (header->version==SNAPSHOT_VERSION) {
+            const struct snapshot_runtime *runtime=(const void *)(cpus+1);
+            if (runtime->network>1 || (runtime->fp_mask&~3u)) { return false; }
+            for (unsigned cpu=0;cpu<2;++cpu) {
+                if (!(runtime->fp_mask&(1u<<cpu))) { continue; }
+                vm->fp_used[cpu]=true;
+                memcpy(&vm->fp[cpu],runtime->fp[cpu],sizeof(vm->fp[cpu]));
+            }
+            if (runtime->network) {
+                vm->network.enabled=true;
+                vm->network.device=runtime->net_device;
+                vm->network.rx_size=runtime->rx_size;vm->network.rx_copied=runtime->rx_copied;
+                vm->network.tx_size=runtime->tx_size;vm->network.tx_copied=runtime->tx_copied;
+                if (!hv_network_valid(vm)) { return false; }
+                memcpy(vm->network.rx,runtime->rx,runtime->rx_copied);
+                memcpy(vm->network.tx,runtime->tx,runtime->tx_size);
+            }
+        }
     }
     return true;
 }
@@ -479,7 +572,7 @@ static enum fs_result load(uint64_t owner,const char *path,uint64_t *handle)
     enum fs_result result=vfs_file_size(path,&bytes);
     if (result!=FS_OK) { return result; }
     if (bytes<sizeof(struct snapshot) ||
-        bytes>sizeof(struct snapshot)+sizeof(struct snapshot_cpus)+HV_PAGES*(sizeof(uint64_t)+PAGE_SIZE)) {
+        bytes>sizeof(struct snapshot)+snapshot_extra(SNAPSHOT_VERSION)+HV_PAGES*(sizeof(uint64_t)+PAGE_SIZE)) {
         return FS_CORRUPT;
     }
     struct snapshot *header=kvmalloc(bytes);
@@ -489,8 +582,8 @@ static enum fs_result load(uint64_t owner,const char *path,uint64_t *handle)
     result=vfs_read(path,0,header,bytes,&count);
     if (result==FS_OK && count==bytes) {
         hash_snapshot(header,bytes,hash);
-        size_t extra=header->version==SNAPSHOT_VERSION ? sizeof(struct snapshot_cpus) : 0;
-        if (crypto_equal(header->tag,tag,sizeof(tag)) && (header->version==1 || header->version==SNAPSHOT_VERSION) &&
+        size_t extra=snapshot_extra(header->version);
+        if (crypto_equal(header->tag,tag,sizeof(tag)) && header->version>=1 && header->version<=SNAPSHOT_VERSION &&
             crypto_equal(hash,header->digest,32) && header->slot_count<=HV_SLOTS && header->dirty<=HV_PAGES &&
             sizeof(*header)+extra+header->dirty*(sizeof(uint64_t)+PAGE_SIZE)==bytes) {
             struct hv_vm *vm=create(owner);
@@ -552,7 +645,9 @@ static enum fs_result command(uint64_t owner,struct uos_hv_call *io)
         io->b=0;
         for (unsigned i=0;i<HV_VMS;++i) {
             struct hv_vm *vm=&guests[i];
-            if (vm->token && vm->owner==owner && !vm->running && run(vm,(unsigned)io->a)) { ++io->b; }
+            if (vm->token && vm->owner==owner && !vm->running && run(vm,(unsigned)io->a)) {
+                ++io->b;network_forward(vm);
+            }
         }
         return FS_OK;
     }
@@ -586,7 +681,9 @@ static enum fs_result command(uint64_t owner,struct uos_hv_call *io)
         memcpy(&vm->regs,&io->data.regs,sizeof(io->data.regs));return FS_OK;
     case HV_RUN:
         if (!io->a || io->a>5000) { return FS_BAD_ARGUMENT; }
-        io->b=run(vm,(unsigned)io->a);return io->b ? FS_OK : FS_NOT_READY;
+        io->b=run(vm,(unsigned)io->a);
+        network_forward(vm);
+        return io->b ? FS_OK : FS_NOT_READY;
     case HV_EVENT:
         if (!vm->event_count) { return FS_AGAIN; }
         io->data.event=vm->events[vm->event_at];io->a=vm->lost;
@@ -599,7 +696,9 @@ static enum fs_result command(uint64_t owner,struct uos_hv_call *io)
         if (n<0) { return FS_AGAIN; }
         io->b=(uint64_t)n;return FS_OK;
     case HV_SAVE:return path_of(io,path,true) ? save(vm,path) : FS_INVALID_PATH;
-    case HV_NET_ENABLE:case HV_NET_PUSH:case HV_NET_POP:return hv_network_call(vm,io);
+    case HV_NET_LINK:return network_link(vm,io->a);
+    case HV_NET_ENABLE:case HV_NET_PUSH:case HV_NET_POP:
+        return vm->network_peer ? FS_BUSY : hv_network_call(vm,io);
     case HV_LOAD_SEGMENT:return load_segment(vm,owner,io);
     case HV_MERGE: {
         struct hv_vm *other=lookup(owner,io->a);

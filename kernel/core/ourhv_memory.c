@@ -26,14 +26,18 @@ static void release_backing(uint64_t at)
     if (mmu_user_page(at)) { (void)page_release_user(at); }
     else { (void)page_free(at); }
 }
-static uint64_t backing_page(unsigned rights)
+static uint64_t backing_page(unsigned rights,bool prefer_writeback)
 {
     uint64_t at;
-    if (!page_pool_alloc(PAGE_POOL_USER,1,(struct memory_range){0,PMM_ADDRESS_LIMIT},&at)) {
-        /* Executable pages require the existing instruction-cache handoff. */
-        if ((rights&HV_RAM_EXEC) || !page_alloc(&at)) { return 0; }
-        if (!mmu_dma_buffer(at,PAGE_SIZE)) { (void)page_free(at);return 0; }
+    if (((rights&HV_RAM_EXEC) || prefer_writeback) &&
+        page_pool_alloc(PAGE_POOL_USER,1,(struct memory_range){0,PMM_ADDRESS_LIMIT},&at)) {
+        page_zero(at);
+        return at;
     }
+    /* Executable backing needs the cache handoff. Large writable guest
+     * slots use general RAM, leaving the EL0 pool available to the VMM. */
+    if ((rights&HV_RAM_EXEC) || !page_alloc(&at)) { return 0; }
+    if (!mmu_dma_buffer(at,PAGE_SIZE)) { (void)page_free(at);return 0; }
     page_zero(at);
     return at;
 }
@@ -97,9 +101,11 @@ bool hv_map(struct hv_memory *mem,uint64_t ipa,unsigned pages,unsigned rights)
     }
     struct undo_table undo[HV_TABLES];
     unsigned count=0,first=mem->used;
+    /* Small writable slots remain eligible for the PMM's CoW references. */
+    bool prefer_writeback=pages<=16;
     for (unsigned i=0;i<pages;++i) {
         uint64_t *entry=walk(mem,ipa+i*PAGE_SIZE,undo,&count);
-        uint64_t physical=entry ? backing_page(rights) : 0;
+        uint64_t physical=entry ? backing_page(rights,prefer_writeback) : 0;
         if (!physical) { goto fail; }
         struct hv_page *page=&mem->pages[mem->used++];
         *page=(struct hv_page){.physical=physical,.descriptor=entry};
@@ -137,7 +143,7 @@ struct hv_page *hv_page_at(struct hv_memory *mem,uint64_t ipa,unsigned *rights)
 static bool private_page(struct hv_page *p,unsigned rights)
 {
     if (page_references(p->physical)>1) {
-        uint64_t next=backing_page(rights);
+        uint64_t next=backing_page(rights,mmu_user_page(p->physical));
         if (!next) { return false; }
         uint64_t old=p->physical;
         memcpy((void *)(uintptr_t)next,(void *)(uintptr_t)old,PAGE_SIZE);

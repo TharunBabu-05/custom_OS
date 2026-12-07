@@ -266,6 +266,24 @@ static bool queue_span(struct hv_vm *vm,const struct hv_queue *q)
         hv_guest_range(&vm->mem,q->used,4+8*n,true);
 }
 
+bool hv_network_valid(struct hv_vm *vm)
+{
+    const struct hv_network *net=&vm->network;
+    if (!net->enabled) { return true; }
+    if (net->rx_size>HV_FRAME_MAX || (net->rx_size && net->rx_size<14) ||
+        net->rx_copied>net->rx_size || (net->rx_size && !net->rx_copied) ||
+        net->tx_size>HV_FRAME_MAX || (net->tx_size && net->tx_size<14) ||
+        net->tx_copied>net->tx_size || (net->tx_size && net->tx_copied==net->tx_size)) { return false; }
+    const struct hv_virtio *device=&net->device;
+    if ((device->status&~(DRIVER_READY|NEEDS_RESET|DRIVER_FAILED)) ||
+        (device->interrupt&~(COMPLETED_IRQ|CONFIG_IRQ))) { return false; }
+    for (unsigned i=0;i<2;++i) {
+        const struct hv_queue *q=&device->queue[i];
+        if (q->ready>1 || q->count>HV_QUEUE_MAX || (q->ready && !queue_span(vm,q))) { return false; }
+    }
+    return true;
+}
+
 static bool drain(struct hv_vm *vm,unsigned device,unsigned id)
 {
     struct hv_virtio *dev=device_at(vm,device);

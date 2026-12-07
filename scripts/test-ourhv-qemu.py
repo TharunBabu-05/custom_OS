@@ -36,7 +36,10 @@ def run(image, kernel, emulator, stock=None):
             print(guest.wait("PASS: OurHV mapped more than 1024 pages", 55))
             print(guest.wait("PASS: OurHV round robin", 55))
             guest.wait("child exit=0")
-            print(guest.check("ourvm netcheck", "PASS: OurHV VirtIO-net framed RX, TX and vGIC completion."))
+            print(guest.check("run -t 45 /boot/OURVM.ELF netcheck /data/hv-net.cp",
+                              "PASS: OurHV restored partially transferred RX and TX frames."))
+            guest.wait("child exit=0")
+            print(guest.check("ourvm linkcheck", "PASS: OurHV switched Ethernet frames between two guests."))
             guest.wait("child exit=0")
             guest.check("datagen > /data/hv-live.img", "child exit=0")
             guest.send("ourvm boot /boot/HVGUEST.BIN /data/hv-live.img /data/hv-live.cp")
@@ -45,6 +48,7 @@ def run(image, kernel, emulator, stock=None):
             guest.check("irq", "virtual timer IRQ delivered")
             guest.check("hold", "guest secondary online")
             guest.check("save", "ourvm: checkpoint committed")
+            print(guest.wait("PASS: guest FP/SIMD checkpoint state."))
             guest.wait("guest resumed")
             guest.check("release", "PASS: guest CPU_ON, distinct affinity, and targeted SGI.")
             guest.check("smp", "PASS: guest CPU_ON, distinct affinity, and targeted SGI.")
@@ -55,7 +59,8 @@ def run(image, kernel, emulator, stock=None):
             if "extents v6" in mount:
                 guest.check("datawrite on", "extents v6 writable")
             guest.check("appshell", "OurOS EL0 shell")
-            guest.check("ourvm load /data/hv-live.cp", "guest resumed")
+            print(guest.check("ourvm load /data/hv-live.cp", "PASS: guest FP/SIMD checkpoint state."))
+            guest.wait("guest resumed")
             guest.check("release", "PASS: guest CPU_ON, distinct affinity, and targeted SGI.")
             guest.check("read", "sector=01")
             guest.check("irq", "virtual timer IRQ delivered")
@@ -69,10 +74,23 @@ def run(image, kernel, emulator, stock=None):
             with qemu["guest_machine"](emulator, kernel, image, stock_disk, cpus=2) as (guest, _):
                 guest.check("appshell", "OurOS EL0 shell")
                 status = guest.check(f"run -t 180 /boot/OURVM.ELF kernelcheck {stock}", "child exit=", 200)
-                proof = "PASS: OurHV booted the unmodified OurOS kernel ELF to its monitor."
-                if status != "child exit=0" or proof not in guest.recent:
+                proof = "PASS: OurHV booted the unmodified OurOS kernel ELF and executed an interactive monitor command."
+                if not status.endswith("child exit=0") or not any(proof in line for line in guest.recent):
                     raise RuntimeError("\n".join(guest.recent))
                 print(proof)
+                guest.send(f"run -t 300 /boot/OURVM.ELF kernel {stock}")
+                guest.wait("Kernel monitor ready.", 240)
+                guest.send("echo ourhv-interactive-ok")
+                for _ in range(4):
+                    if guest.wait("ourhv-interactive-ok") == "ourhv-interactive-ok":
+                        break
+                else:
+                    raise RuntimeError("Missing nested monitor reply")
+                guest.process.stdin.write(b"\x18")
+                guest.process.stdin.flush()
+                if not guest.wait("child exit=").endswith("child exit=0"):
+                    raise RuntimeError("Closing the interactive VM failed:\n" + "\n".join(guest.recent))
+                print("PASS: interactive nested OurOS monitor and Ctrl+X close.")
                 stop(guest)
     print("PASS: nested OurOS console and disk persisted across the outer QEMU restart.")
     print("PASS: restored both vCPUs and device state, rejected a stale disk checkpoint, and released all resources.")

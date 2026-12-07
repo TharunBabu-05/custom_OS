@@ -48,8 +48,8 @@ and banked GIC CPU interface. The two vCPUs share stage-2 tables and can send
 targeted GICv2 software interrupts. VirtIO device interrupts target vCPU 0.
 An EL2 timer bounds each vCPU slice and can return control at a known guest
 virtual timer deadline. The guest can shut down the VM through PSCI
-`SYSTEM_OFF`. FP/SIMD, hardware
-debug, and PMU are outside the guest profile. `hvtest` runs the original built-in
+`SYSTEM_OFF`. Each guest vCPU has its own FP/SIMD state. Hardware debug
+and PMU stay under host control. `hvtest` runs the original built-in
 guest probe, and `hvinfo` reports active VMs and pages. [Arm PSCI specification](https://documentation-service.arm.com/static/6703a8b8d7e4b739d817e10d) · [Arm stage-2 translation](https://support.arm.com/documentation/102142/0100/Stage-2-translation) · [Arm monitor and debug controls](https://support.arm.com/documentation/ddi0595/2021-09/AArch64-Registers/MDCR-EL2--Monitor-Debug-Configuration-Register--EL2-?lang=en)
 
 Privileged EL0 runners use `/dev/ourhv` and `UOS_IOCTL_HV` to allocate guest RAM
@@ -67,22 +67,27 @@ OurOS test profile with its own command loop and guest virtio drivers. It runs
 `read`, `inc`, `irq`, `smp`, `save`, and `quit`. `smp` starts the second vCPU,
 checks affinity and SGI delivery, and powers it off. `hold` leaves that vCPU
 waiting for an SGI, and `release` sends it. `ourvm load` restores a saved
-guest. Version 2 checkpoints can preserve both vCPUs while the secondary is
-online. Restore also accepts version 1 checkpoints.
+guest. Version 3 checkpoints preserve both vCPUs while the secondary is
+online. Restore also accepts version 1 and 2 checkpoints.
 Checkpoints hold core registers, the virtual clock and banked interrupt state, device
-queue state, memory-slot metadata, and modified pages. Restore opens a fresh
+queue state, memory-slot metadata, and modified pages. Version 3 also saves
+live FPCR, FPSR and Q0–Q31 on each vCPU that used FP/SIMD, along with the
+VirtIO-net queues and in-flight RX and TX frames. Restore opens a fresh
 PTY. The backing disk must still match its saved digest. Checkpoint size is
-subject to the `/data` file-size limit. The test guest uses VirtIO block and
-console. An opt-in VirtIO network device now exchanges complete Ethernet
-frames with the guest's EL0 VMM and raises a virtual GIC interrupt on queue
-completion. Frames stop at the VMM interface. Routing to the host network
-and checkpointing guests using networking or FP/SIMD are outside this
-implementation. The guest vCPUs still take turns on the boot CPU.
+subject to the `/data` file-size limit.
+
+The VMM can exchange Ethernet frames with the guest or link two guests it
+owns through an isolated two-port virtual link. VirtIO queue completion raises
+a virtual GIC interrupt. When a receiver is busy, the pending frame remains
+in the sender's TX buffer. Restore leaves external links detached. The VMM
+can reconnect a restored guest to a peer. Host uplink routing and NAT remain
+open, and the guest vCPUs take turns on the boot CPU.
 
 `ourvm kernelcheck /boot/KERNEL.ELF` also boots the standard AArch64 QEMU
-`virt` ELF to its monitor. It uses a generated FDT and polling PL011 over the
-VMM's PTY. The test covers early virtual counter reads, guest FP/SIMD state
-switching, and the boot console. This profile stops after the monitor banner.
+`virt` ELF and issues a monitor command through the polling PL011 and VMM's
+PTY. Use `ourvm kernel /boot/KERNEL.ELF` for an interactive monitor. Ctrl+X
+closes the guest. The stock kernel profile reaches the monitor with the
+generated FDT. Nested boot media for the stock EL0 shell remains open.
 
 The VMM can request page deduplication for two of its guests or for two eligible
 EL0 address spaces. These scans match pages by SHA-256 and byte comparison.
