@@ -28,7 +28,7 @@ void audit_record(unsigned kind,uint64_t pid,uint32_t uid,uint64_t argument)
     unsigned cpu=smp_current_slot();
     if (cpu>=SMP_LOCK_SLOTS) { return; }
     uint64_t flags=irq_save(),now=timer_ticks(),hz=timer_frequency();
-    if (!smp_lock_acquire(&lock,cpu,now,hz/1000+1)) {
+    if (!smp_lock_acquire(&lock,cpu,now,hz/10+1)) {
         lost_one(cpu);irq_restore(flags);return;
     }
     struct uos_audit_record *last=&events[(head+used+QUEUE-1)%QUEUE];
@@ -96,7 +96,7 @@ static bool commit(void)
     static struct uos_audit_record batch[BATCH];
     uint64_t new_lost[SMP_LOCK_SLOTS],dropped=0;
     uint64_t flags=irq_save(),now=timer_ticks();
-    if (!smp_lock_acquire(&lock,SMP_LOCK_BOOT,now,timer_frequency()/1000+1)) {
+    if (!smp_lock_acquire(&lock,SMP_LOCK_BOOT,now,timer_frequency()/10+1)) {
         irq_restore(flags);return false;
     }
     unsigned from_queue=used,n=from_queue;
@@ -130,7 +130,7 @@ static bool commit(void)
 static unsigned pending(void)
 {
     uint64_t flags=irq_save();
-    if (!smp_lock_acquire(&lock,SMP_LOCK_BOOT,timer_ticks(),timer_frequency()/1000+1)) {
+    if (!smp_lock_acquire(&lock,SMP_LOCK_BOOT,timer_ticks(),timer_frequency()/10+1)) {
         irq_restore(flags);return QUEUE;
     }
     unsigned n=used;

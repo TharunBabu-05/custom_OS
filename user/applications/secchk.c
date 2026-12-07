@@ -109,6 +109,8 @@ static bool keyring(void)
 
 static bool denials(void)
 {
+    /* Wait briefly so a parent shell reaches CHILD_WAIT before login audit checks. */
+    (void)uos_sleep_ms(10);
     const struct uos_login login={.name="invalid",.password={'x'},.bytes=1};
     if (uos_call2(UOS_SYS_CREDENTIALS,UOS_CREDENTIAL_LOGIN,(uintptr_t)&login)!=UOS_EACCES) { return false; }
     struct uos_syscall_filter filter={0};

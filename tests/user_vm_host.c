@@ -28,6 +28,7 @@ void *kcalloc(size_t count,size_t bytes)
     if (!count || !bytes || count>SIZE_MAX/bytes) { return NULL; }
     return kmalloc(count*bytes);
 }
+void *kvmalloc(size_t bytes) { return kmalloc(bytes); }
 bool kfree(void *p) { if (p) { free(p);--objects; }return true; }
 bool page_alloc(uint64_t *physical)
 {
@@ -83,6 +84,7 @@ bool page_swap_load(unsigned slot,void *page)
 void page_swap_release(unsigned slot) { assert(slot==1 && saved);saved=false; }
 void mmu_invalidate_asid(uint8_t tag) { assert(tag);++invalidations; }
 void mmu_clean_user_code(uint64_t physical) { assert(physical); }
+void mmu_publish_user_code(void) { }
 enum fs_result kfile_stat(uint64_t owner,uint64_t handle,struct kfile_status *info)
 {
     if (owner!=1 || handle!=1) { return FS_BAD_HANDLE; }
@@ -110,6 +112,8 @@ enum fs_result kfile_write_mapping(uint64_t owner,uint64_t pin,const void *buffe
 }
 enum fs_result kfile_sync_mapping(uint64_t owner,uint64_t pin)
 { assert(owner && pin==2 && pins);return FS_OK; }
+void kfile_set_page_lookup(void *(*lookup)(const void *identity,uint64_t offset,bool *dirty))
+{ (void)lookup; }
 
 static void sparse(void)
 {
