@@ -72,9 +72,45 @@ def module(instructions, memory=True, imports=(), data=b""):
     return HEADER + b"".join(parts)
 
 
+def jit_benchmark():
+    rounds, additions, delta = 1800, 160, 12345
+    constant = lambda n: b"\x41" + signed_leb(n)
+    helper = b"\x00\x20\x00" + (constant(delta) + b"\x6a") * additions + b"\x0b"
+    main = (b"\x01\x02\x7f\x03\x40\x20\x01\x10\x00\x21\x01\x20\x00" + constant(1) +
+            b"\x6a\x22\x00" + constant(rounds) + b"\x49\x0d\x00\x0b\x20\x01" +
+            constant((rounds*additions*delta + 2**31) % 2**32 - 2**31) + b"\x47\x0b")
+    return HEADER + b"".join((section(1,b"\x02"+signature(1,1)+signature(0,1)),section(3,b"\x02\x00\x01"),
+                             section(7,b"\x01"+field(b"main")+b"\x00\x01"),
+                             section(10,b"\x02"+field(helper)+field(main))))
+
+
 def fixtures(directory):
     directory.mkdir(parents=True, exist_ok=True)
     files = {
+        "QTESTLU.BIN": """
+local values = {7, 19, 1}
+table.sort(values)
+local co = coroutine.create(function(x) return x + 0.25 end)
+local ok, value = coroutine.resume(co, values[2])
+assert(ok and value == 7.25)
+store_text('/data/lua-state', 'lua-5.4-persistent')
+print('PASS: upstream Lua tables, coroutine, floating point and durable store')
+""",
+        "QTESTLR.BIN": "assert(load_text('/data/lua-state') == 'lua-5.4-persistent')\nprint('PASS: Lua restored file after reboot')\n",
+        "QTESTCB.BIN": """
+int increment(int value);
+int apply(int (*callback)(int), int value) { return callback(value); }
+int main(void) {
+    int (*callback)(int) = increment;
+    if (apply(callback, 40) != 41) { return 1; }
+    return 0;
+}
+""",
+        "QTESTCI.BIN": "int increment(int value) { return value + 1; }\n",
+        "QTESTCX.BIN": """
+int increment(int value) { return value + 1; }
+int main(void) { int (*callback)(int) = increment; if (callback(9) != 10) { return 1; } return 0; }
+""",
         "QTESTSTA.BIN": """
 .text
 .global _start
@@ -134,7 +170,7 @@ int main(void) {
     int n=0;
     int sum=0;
     while (n<1800000) {
-        sum=sum+((3*5+7) * (n & 7));
+        sum=sum+((3*5+7) * (n % 8));
         n=n+1;
     }
     if (sum==138600000) { return 0; }
@@ -198,6 +234,7 @@ int main(void) {
     bad_conversion = b"\x00" + float_constant(float("nan"),64) + bytes.fromhex("aa 0b")
     (directory/"QTESTWNF.BIN").write_bytes(module(bad_conversion,False))
     (directory/"QTESTWMV.BIN").write_bytes(HEADER)
+    (directory/"QTESTJIT.BIN").write_bytes(jit_benchmark())
 
 
 def compile_and_link(guest):
@@ -227,7 +264,7 @@ def debug(guest):
     guest.send("udbg /data/debug.elf /data/debug.map /boot/QTESTDBG.BIN")
     entry=guest.wait(r"entry pc=0x([0-9a-f]+)").group(1)
     guest.wait(r"^4  .*mov w0, #41$")
-    guest.wait(r"^regs \| dis \[ADDRESS\]")
+    guest.wait(r"^regs \| .*dis \[ADDRESS\]")
     guest.send("dis")
     guest.wait(r"^0x[0-9a-f]+ .*movz$")
     guest.send("peek 0")
@@ -272,10 +309,58 @@ def trace_and_wasm(guest):
     guest.app("uwasm /boot/QTESTWNF.BIN",r"execution trap or resource limit",status=1)
     guest.app("uwasm /boot/QTESTWOB.BIN",r"execution trap or resource limit",status=1)
     guest.app("uwasm /boot/QTESTWFL.BIN",r"execution trap or resource limit",status=1,timeout=25)
+    benchmark_jit(guest)
     print("PASS: heap diagnostics, Wasm file/stdout I/O, typed integer/FP execution, control flow, validation and traps.",flush=True)
 
 
-def run(image):
+def benchmark_jit(guest):
+    guest.app("run /boot/VMCHK.ELF jit",r"^PASS: one-way JIT W\^X")
+    pattern=r"uwasm: elapsed_us=(\d+) native_calls=(\d+) interpreted_calls=(\d+)"
+    timings=[]
+    for mode, calls in (("--profile",0),("--jit",1800)):
+        guest.app(f"uwasm {mode} /boot/QTESTJIT.BIN",pattern)
+        elapsed,native,interpreted=map(int,next(re.search(pattern,line) for line in reversed(guest.lines)
+                                                 if re.search(pattern,line)).groups())
+        if native!=calls or interpreted!=1801-calls or elapsed<=0:
+            raise RuntimeError(f"Incorrect Wasm backend accounting for {mode}")
+        timings.append(elapsed)
+    if timings[0]<=timings[1]*2:
+        raise RuntimeError(f"Expected a 2x Wasm JIT speedup, observed {timings}")
+    print(f"PASS: Wasm JIT result and dispatch accounting matched; {timings[0]} us interpreted, {timings[1]} us JIT.")
+    guest.app("uwasm --jit /boot/QTESTWOB.BIN",r"execution trap or resource limit",status=1)
+
+
+def check_callbacks(guest):
+    guest.app("ucc /boot/QTESTCX.BIN -o /data/callback.elf")
+    guest.app("run /data/callback.elf")
+    guest.app("uasm -c /boot/QTESTSTA.BIN -o /data/cbstart.o")
+    guest.app("ucc -c /boot/QTESTCB.BIN -o /data/cbcall.o")
+    guest.app("ucc -c /boot/QTESTCI.BIN -o /data/cbimpl.o")
+    guest.app("uld -o /data/cblink.elf /data/cbstart.o /data/cbcall.o /data/cbimpl.o")
+    guest.app("run /data/cblink.elf")
+    print("PASS: generated native indirect calls and linked a function address across ELF objects.")
+
+
+def check_lua(image):
+    qemu=runpy.run_path(str(ROOT/"scripts/perf-bench.py"))
+    with tempfile.TemporaryDirectory(dir=OUT,prefix="lua-") as directory:
+        disk=Path(directory)/"lua.qcow2"
+        phases=(("QTESTLU.BIN","PASS: upstream Lua tables, coroutine, floating point and durable store"),
+                ("QTESTLR.BIN","PASS: Lua restored file after reboot"))
+        for index,(fixture,marker) in enumerate(phases):
+            with qemu["guest_machine"](qemu["QEMU"],OUT/"kernel.bin",image,disk,reuse=bool(index)) as (guest,_):
+                guest.check("appshell","OurOS EL0 shell")
+                guest.check(f"run -t 20 /boot/LUA54.ELF /boot/{fixture}",marker,25)
+                guest.wait("child exit=0")
+                guest.check("exit","App resources restored")
+                guest.check("fileinfo","Open files: 0/16")
+                guest.check("poweroff","Poweroff: storage synchronized and idle")
+                if guest.process.wait(timeout=10):
+                    raise RuntimeError("QEMU exited unsuccessfully")
+                print(marker)
+
+
+def run(image, wasm_only=False):
     qemu=ROOT/".dist/qemu/qemu-system-aarch64.exe"
     with socket.socket() as sock:
         sock.bind(("127.0.0.1",0))
@@ -286,10 +371,14 @@ def run(image):
         with Guest(qemu,OUT/"kernel.bin",scratch,port,OUT/"toolchain-qemu.log") as guest:
             guest.boot()
             guest.shell()
-            compile_and_link(guest)
-            debug(guest)
-            trace_and_wasm(guest)
-            guest.app("run /boot/GOVCHK.ELF filter",r"^PASS: irreversible syscall filters")
+            if wasm_only:
+                benchmark_jit(guest)
+            else:
+                check_callbacks(guest)
+                compile_and_link(guest)
+                debug(guest)
+                trace_and_wasm(guest)
+                guest.app("run /boot/GOVCHK.ELF filter",r"^PASS: irreversible syscall filters")
             guest.monitor()
             guest.expect("fileinfo","Open files: 0/16")
             guest.expect("poweroff","Poweroff: storage synchronized and idle")
@@ -302,8 +391,13 @@ if __name__=="__main__":
     args=cli.add_mutually_exclusive_group(required=True)
     args.add_argument("--fixtures",type=Path)
     args.add_argument("--image",type=Path)
+    suite=cli.add_mutually_exclusive_group()
+    suite.add_argument("--wasm-only",action="store_true")
+    suite.add_argument("--lua-only",action="store_true")
     options=cli.parse_args()
     if options.fixtures:
         fixtures(options.fixtures)
+    elif options.lua_only:
+        check_lua(options.image.resolve(strict=True))
     else:
-        run(options.image.resolve(strict=True))
+        run(options.image.resolve(strict=True), options.wasm_only)

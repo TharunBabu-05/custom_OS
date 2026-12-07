@@ -8,7 +8,7 @@
 #include "crypto.h"
 #include <string.h>
 
-enum { ROOT_SLOT=USER_MMAP_BASE>>30, LEAF_PAGES=512,VM_EXEC=4 };
+enum { ROOT_SLOT=USER_MMAP_BASE>>30, LEAF_PAGES=512,VM_EXEC=UOS_PROT_EXEC,JIT_MAX_PAGES=16 };
 #define ACCESS_FLAG (1ULL<<10)
 struct mapped_file {
     uint64_t owner,pin;
@@ -28,7 +28,7 @@ struct user_vma {
     struct elf_backing *image;
     uint64_t first,end,offset;
     unsigned protection,ceiling;
-    bool shared,huge,elf;
+    bool shared,huge,elf,jit;
 };
 struct vm_page {
     struct vm_page *next;
@@ -190,9 +190,11 @@ int64_t user_vm_map(struct user_vm_space *vm,uint64_t *root,uint64_t address,uin
     const uint64_t limit=USER_MMAP_BASE+USER_MMAP_SIZE;
     uint64_t length,end;
     bool anon=(flags&UOS_MAP_ANON)!=0,shared=(flags&UOS_MAP_SHARED)!=0,huge=(flags&UOS_MAP_HUGETLB)!=0;
+    bool jit=(flags&UOS_MAP_JIT)!=0;
     uint64_t alignment=huge ? UOS_HUGE_PAGE_SIZE : PAGE_SIZE;
     if (!rights(protection) || !rounded(bytes,&length) ||
-        (flags&~(uint64_t)(UOS_MAP_ANON|UOS_MAP_HUGETLB))!=(shared ? UOS_MAP_SHARED : UOS_MAP_PRIVATE) ||
+        (flags&~(uint64_t)(UOS_MAP_ANON|UOS_MAP_HUGETLB|UOS_MAP_JIT))!=(shared ? UOS_MAP_SHARED : UOS_MAP_PRIVATE) ||
+        (jit && (!anon || shared || huge || protection!=(UOS_READ|UOS_WRITE) || length>JIT_MAX_PAGES*PAGE_SIZE)) ||
         (huge && (!anon || bytes%alignment || address%alignment)) ||
         (anon ? handle || offset || shared : !handle || offset%PAGE_SIZE) ||
         (root[ROOT_SLOT]!= (vm->middle ? ((uintptr_t)vm->middle|3) : 0))) { return UOS_ERROR; }
@@ -232,7 +234,7 @@ int64_t user_vm_map(struct user_vm_space *vm,uint64_t *root,uint64_t address,uin
     }
     *area=(struct user_vma){
         .next=*link,.file=backing,.first=address,.end=end,.offset=offset,
-        .protection=(unsigned)protection,.ceiling=ceiling,.shared=shared,.huge=huge
+        .protection=(unsigned)protection,.ceiling=ceiling,.shared=shared,.huge=huge,.jit=jit
     };
     *link=area;
     return (int64_t)address;
@@ -481,7 +483,7 @@ bool user_vm_reclaim(struct user_vm_space *vm,uint8_t asid,uint64_t skip,bool ag
             if (!page || page->swap || page->refs!=1 || page->identity || page->image) { continue; }
             uint64_t address=leaf_base(leaf)+i*PAGE_SIZE;
             const struct user_vma *area=area_at(vm,address);
-            if (address==skip || area->file || area->elf) { continue; }
+            if (address==skip || area->file || area->elf || area->jit) { continue; }
             uint64_t *entry=&leaf->entries[i];
             if (*entry&ACCESS_FLAG) {
                 if (age) { *entry&=~ACCESS_FLAG;aged=true; }
@@ -620,6 +622,8 @@ bool user_vm_move_page(struct user_vm_space *vm,uint8_t asid,uint64_t source,uin
             struct vm_page *page=leaf->pages[i];
             if (!page || page->swap || page->physical!=source || page->refs!=1 || page->identity || page->image ||
                 (leaf->entries[i] && !(leaf->entries[i]&(1ULL<<54)))) { continue; }
+            const struct user_vma *area=area_at(vm,leaf_base(leaf)+i*PAGE_SIZE);
+            if (area && area->jit) { continue; }
             if (destination) {
                 uint64_t entry=leaf->entries[i];
                 leaf->entries[i]=0;
@@ -757,16 +761,40 @@ static void protect_pages(struct user_vm_space *vm,uint8_t asid,uint64_t first,u
         unsigned low,high;
         if (!leaf_range(leaf,first,end,&low,&high)) { continue; }
         for (unsigned i=low;i<high;++i) {
-            if (leaf->pages[i]) { leaf->entries[i]=descriptor(leaf->pages[i],UOS_READ);changed=true; }
+            if (leaf->pages[i]) { leaf->entries[i]=descriptor(leaf->pages[i],UOS_READ|(protection&VM_EXEC));changed=true; }
         }
     }
     if (changed) { mmu_invalidate_asid(asid); }
 }
 
+static int64_t seal_jit(struct user_vm_space *vm,uint8_t asid,uint64_t first,uint64_t end)
+{
+    struct user_vma *area=area_at(vm,first);
+    if (!area || !area->jit || area->first!=first || area->end!=end || area->protection!=(UOS_READ|UOS_WRITE)) {
+        return UOS_EACCES;
+    }
+    uint64_t physical[JIT_MAX_PAGES];
+    unsigned count=0;
+    for (uint64_t address=first;address<end;address+=PAGE_SIZE) {
+        struct user_vm_leaf *leaf=leaf_at(vm,leaf_slot(address));
+        struct vm_page *page=leaf ? leaf->pages[page_slot(address)] : NULL;
+        if (!page || page->refs!=1 || page->swap || count==JIT_MAX_PAGES) { return UOS_EFAULT; }
+        physical[count++]=page->physical;
+    }
+    area->protection=area->ceiling=UOS_READ|VM_EXEC;
+    protect_pages(vm,asid,first,end,0);
+    for (unsigned i=0;i<count;++i) { mmu_clean_user_code(physical[i]); }
+    mmu_publish_user_code();
+    protect_pages(vm,asid,first,end,area->protection);
+    return 0;
+}
+
 int64_t user_vm_protect(struct user_vm_space *vm,uint8_t asid,uint64_t address,uint64_t bytes,uint64_t protection)
 {
     uint64_t end;
-    if (!extent(address,bytes,&end) || !rights(protection) || !block_boundaries(vm,address,end)) { return UOS_ERROR; }
+    if (!extent(address,bytes,&end) || !block_boundaries(vm,address,end)) { return UOS_ERROR; }
+    if (protection==(UOS_READ|VM_EXEC)) { return seal_jit(vm,asid,address,end); }
+    if (!rights(protection)) { return UOS_ERROR; }
     if (!covered(vm,address,end,0)) { return UOS_ENOENT; }
     if (!covered(vm,address,end,(unsigned)protection)) { return UOS_EACCES; }
     if (!split_range(vm,address,end)) { return UOS_ENOMEM; }
@@ -900,6 +928,7 @@ bool user_vm_clone(struct user_vm_space *target,uint64_t *root,const struct user
 {
     struct user_vma **link=&target->areas;
     for (const struct user_vma *area=source->areas;area;area=area->next) {
+        if (area->jit) { goto fail; }
         struct user_vma *copy=kmalloc(sizeof(*copy));
         if (!copy) { goto fail; }
         *copy=*area;copy->next=NULL;
@@ -982,7 +1011,7 @@ static bool anon_candidate(const struct user_vm_space *vm,const struct user_vm_l
 {
     const struct vm_page *page=leaf->pages[slot];
     const struct user_vma *area=area_at(vm,leaf_base(leaf)+slot*PAGE_SIZE);
-    return area && area->protection==(UOS_READ|UOS_WRITE) && !area->file && !area->elf && !area->huge &&
+    return area && area->protection==(UOS_READ|UOS_WRITE) && !area->file && !area->elf && !area->huge && !area->jit &&
         !area->shared && page && leaf->entries[slot] && page->physical && !page->identity && !page->swap &&
         !page->image && page->refs==1;
 }

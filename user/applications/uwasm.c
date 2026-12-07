@@ -31,6 +31,92 @@ static unsigned char module[MAX_MODULE];
 static int64_t files[2]={-1,-1};
 static bool closed[3];
 
+enum { JIT_LOCALS=8,JIT_STACK=8,JIT_WORDS=1024,JIT_FUNCTIONS=16 };
+typedef uint32_t (*jit_entry)(const uint64_t *);
+static jit_entry native[FUNCS];
+static unsigned native_count,native_calls,interpreted_calls;
+static uint32_t machine[JIT_WORDS];
+
+static uint32_t move_w(unsigned dst,unsigned src)
+{ return 0x2a0003e0u|(src<<16)|dst; }
+
+/* Each Wasm value lives in a caller-saved W register. x0 retains the
+ * checked interpreter argument array until it is replaced by the result. */
+static unsigned compile_i32(const struct function *fn)
+{
+    const struct type *type=&types[fn->type];
+    if (fn->import || type->result!=I32 || fn->locals>JIT_LOCALS) { return 0; }
+    for (unsigned i=0;i<type->parameters;++i) { if (type->param[i]!=I32) { return 0; } }
+    unsigned words=0,depth=0;
+    for (unsigned i=0;i<fn->locals;++i) {
+        machine[words++]=i<type->parameters ? 0xb9400000u|((2*i)<<10)|(i+2) : move_w(i+2,31);
+    }
+    for (unsigned pc=fn->first;pc<fn->end;++pc) {
+        if (words>JIT_WORDS-3) { return 0; }
+        const struct code *in=&program[pc];
+        unsigned top=10+depth;
+        switch (in->op) {
+        case W_END:
+            if (pc+1!=fn->end || depth!=1) { return 0; }
+            machine[words++]=move_w(0,10);
+            machine[words++]=0xd65f03c0u;
+            return words;
+        case W_CONST:
+        case W_LOCAL_GET:
+            if (depth==JIT_STACK) { return 0; }
+            if (in->op==W_CONST) {
+                machine[words++]=0x52800000u|((in->a&0xffff)<<5)|top;
+                if (in->a>>16) { machine[words++]=0x72a00000u|((in->a>>16)<<5)|top; }
+            } else { machine[words++]=move_w(top,in->a+2); }
+            ++depth;break;
+        case W_LOCAL_SET:case W_LOCAL_TEE:case W_DROP:
+            if (!depth) { return 0; }
+            if (in->op!=W_DROP) { machine[words++]=move_w(in->a+2,top-1); }
+            if (in->op!=W_LOCAL_TEE) { --depth; }
+            break;
+        case W_NOP:break;
+        default: {
+            static const uint32_t operations[]={
+                [0x6a]=0x0b000000,[0x6b]=0x4b000000,[0x6c]=0x1b007c00,
+                [0x71]=0x0a000000,[0x72]=0x2a000000,[0x73]=0x4a000000,
+                [0x74]=0x1ac02000,[0x75]=0x1ac02800,[0x76]=0x1ac02400,
+                [0x78]=0x1ac02c00
+            };
+            if (depth<2 || in->op>=sizeof(operations)/sizeof(*operations) || !operations[in->op]) { return 0; }
+            unsigned left=top-2,right=top-1;
+            machine[words++]=operations[in->op]|(right<<16)|(left<<5)|left;
+            --depth;
+            break;
+        }
+        }
+    }
+    return 0;
+}
+
+static void prepare_jit(void)
+{
+    for (unsigned i=0;i<function_count && native_count<JIT_FUNCTIONS;++i) {
+        unsigned words=compile_i32(&funcs[i]);
+        if (!words) { continue; }
+        int64_t address=uos_mmap(NULL,sizeof(machine),UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON|UOS_MAP_JIT,0,0);
+        if (address<0) { return; }
+        void *code=(void *)(uintptr_t)address;
+        memcpy(code,machine,words*sizeof(*machine));
+        if (uos_mprotect(code,sizeof(machine),UOS_READ|UOS_PROT_EXEC)) {
+            (void)uos_munmap(code,sizeof(machine));return;
+        }
+        native[i]=(jit_entry)(uintptr_t)code;
+        ++native_count;
+    }
+}
+
+static void profile_counter(const char *label,uint64_t value)
+{
+    char digits[22];unsigned at=sizeof(digits)-1;digits[at]=0;
+    do { digits[--at]=(char)('0'+value%10);value/=10; } while (value);
+    uos_puts(label);uos_puts(digits+at);
+}
+
 static uint8_t byte(struct cursor *c)
 {
     if (c->p==c->end) { c->bad=true;return 0; }
@@ -609,6 +695,14 @@ static bool execute(unsigned fn,const uint64_t *args,uint64_t *out,unsigned dept
     if (depth==FRAMES) { return false; }
     const struct function *function=&funcs[fn];
     if (function->import) { return host(function->import,args,out); }
+    if (native[fn]) {
+        unsigned cost=function->end-function->first;
+        if (fuel<cost) { return false; }
+        fuel-=cost;++native_calls;
+        *out=native[fn](args);
+        return true;
+    }
+    ++interpreted_calls;
     uint64_t *local=frame[depth].locals,*values=frame[depth].values;
     struct control *labels=frame[depth].labels;
     memset(local,0,function->locals*sizeof(*local));
@@ -706,11 +800,15 @@ int app_main(void)
 {
     unsigned argc=uos_argc();
     char input[DEV_PATH];
-    if (argc<2 || argc>4 || uos_arg(1,input,sizeof(input))<=0) {
-        uos_puts("Usage: uwasm MODULE [INPUT-FILE|- [NEW-OUTPUT-FILE]] | uwasm -v MODULE\n");return 2;
+    unsigned arg=1;
+    if (argc<2 || argc>5 || uos_arg(arg,input,sizeof(input))<=0) {
+        uos_puts("Usage: uwasm [--jit|--profile] MODULE [INPUT-FILE|- [NEW-OUTPUT-FILE]] | uwasm -v MODULE\n");return 2;
     }
     bool verify=!strcmp(input,"-v");
-    if (verify && (argc!=3 || uos_arg(2,input,sizeof(input))<=0)) { return 2; }
+    bool jit=!strcmp(input,"--jit"),profile=jit || !strcmp(input,"--profile");
+    if (verify && argc!=3) { return 2; }
+    if ((verify || profile) && uos_arg(++arg,input,sizeof(input))<=0) { return 2; }
+    if (argc>arg+3) { return 2; }
     size_t bytes;
     if (!dev_read(input,module,sizeof(module),&bytes) || !parse(bytes)) {
         uos_puts("uwasm: invalid or unsupported module\n");return 1;
@@ -723,17 +821,25 @@ int app_main(void)
         (entry!=UINT32_MAX && types[funcs[entry].type].parameters)) {
         uos_puts("uwasm: no zero-argument entry point\n");return 1;
     }
-    if (argc>=3 && (uos_arg(2,input,sizeof(input))<=0 ||
+    if (argc>arg+1 && (uos_arg(arg+1,input,sizeof(input))<=0 ||
         (strcmp(input,"-") && (files[0]=uos_open(input,UOS_READ))<0))) {
         uos_puts("uwasm: cannot open input file\n");return 1;
     }
-    if (argc==4 && (uos_arg(3,input,sizeof(input))<=0 || !dev_data_path(input) ||
+    if (argc>arg+2 && (uos_arg(arg+2,input,sizeof(input))<=0 || !dev_data_path(input) ||
         (files[1]=uos_open(input,UOS_WRITE|UOS_CREATE|UOS_EXCL))<0)) {
         uos_puts("uwasm: cannot create output file\n");return 1;
     }
+    if (jit) { prepare_jit(); }
+    uint64_t before=profile ? uos_time_us() : 0;
     uint64_t value=0;
     bool ok=start==UINT32_MAX || execute(start,NULL,&value,0);
     if (ok && !terminated && entry!=UINT32_MAX && entry!=start) { ok=execute(entry,NULL,&value,0); }
+    if (profile) {
+        profile_counter("uwasm: elapsed_us=",uos_time_us()-before);
+        profile_counter(" native_calls=",native_calls);
+        profile_counter(" interpreted_calls=",interpreted_calls);
+        uos_puts("\n");
+    }
     for (unsigned i=0;i<2;++i) { if (files[i]>=0 && uos_close((uint64_t)files[i])) { ok=false; } }
     if (!ok) { uos_puts("uwasm: execution trap or resource limit\n");return 1; }
     if (terminated) { return (int)exit_code; }

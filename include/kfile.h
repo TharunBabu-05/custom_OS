@@ -59,6 +59,7 @@ enum fs_result kfile_pin_mapping(uint64_t owner,uint64_t handle,uint64_t recipie
                                 uint64_t *pin,const void **identity);
 enum fs_result kfile_write_mapping(uint64_t owner,uint64_t pin,const void *buffer,size_t bytes,uint64_t offset);
 enum fs_result kfile_sync_mapping(uint64_t owner,uint64_t pin);
+enum fs_result kfile_sync(uint64_t owner,uint64_t handle);
 /* Resident file-backed VM pages, queried only between EL0 rounds. */
 void kfile_set_page_lookup(void *(*lookup)(const void *identity,uint64_t offset,bool *dirty));
 enum fs_result kfile_receive(uint64_t escrow,uint64_t handle,uint64_t recipient);

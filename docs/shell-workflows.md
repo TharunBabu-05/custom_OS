@@ -78,6 +78,20 @@ The interpreter supports typed integer and floating-point instructions,
 structured control flow, a function table, and one growable linear memory
 with a 1 MiB limit. Each run has bounded instructions and call depth.
 
+`uwasm --jit MODULE` compiles a subset of validated straight-line i32
+functions to AArch64 instructions. It uses registers for locals and the
+operand stack. Functions that access linear memory or use unsupported
+instructions still run in the bounds-checking interpreter. The kernel
+publishes the code cache through a one-way RW-to-RX transition and
+disallows JIT mappings when signed-execution enforcement is active.
+`uwasm --profile MODULE` reports interpreter timings for comparison.
+
+The optional `-LuaPort` image flag includes an upstream Lua script runner
+with table and coroutine libraries and explicit `store_text` and
+`load_text` bindings for `/data`. It uses the Windows cross-compiler and
+links the OurOS runtime statically with Newlib numeric routines. The image
+ships the Lua and Newlib notices. [Lua source releases](https://www.lua.org/ftp/)
+
 `uwasm MODULE INPUT NEW-OUTPUT` supplies file descriptors to the module.
 The module can read the chosen input, write stdout/stderr, write the explicitly
 created `/data` output file, close those descriptors, or exit through the
@@ -480,7 +494,9 @@ a startup file, and a two-source example. Copy the makefile to a writable
 directory before building so `umake` can record its dependency state. The
 archive exposes the small freestanding API declared by those headers.
 `ucc` accepts tagged structs, nested brace initializers, enum constant
-expressions, local fixed-size arrays, pointers, and switch blocks. Its
+expressions, local fixed-size arrays, pointers, and switch blocks. It also
+accepts fixed-signature function pointers with supported scalar argument
+and return types, including function addresses resolved by `uld`. Its
 preprocessor supports object and function-like macros, basic conditionals,
 and includes from the source directory, the optional `-I` directory, and
 `/boot/sdk`. The compiler remains a C subset with a 4 KiB local frame limit

@@ -73,7 +73,16 @@ Checkpoints hold core registers, the virtual clock and banked interrupt state, d
 queue state, memory-slot metadata, and modified pages. Restore opens a fresh
 PTY. The backing disk must still match its saved digest. Checkpoint size is
 subject to the `/data` file-size limit. The test guest uses VirtIO block and
-console. An unmodified kernel boot and VirtIO networking remain open.
+console. An opt-in VirtIO network device now exchanges complete Ethernet
+frames with the guest's EL0 VMM and raises a virtual GIC interrupt on queue
+completion. Frames stop at the VMM interface. Routing to the host network
+and checkpointing guests using networking or FP/SIMD are outside this
+implementation. The guest vCPUs still take turns on the boot CPU.
+
+`ourvm kernelcheck /boot/KERNEL.ELF` also boots the standard AArch64 QEMU
+`virt` ELF to its monitor. It uses a generated FDT and polling PL011 over the
+VMM's PTY. The test covers early virtual counter reads, guest FP/SIMD state
+switching, and the boot console. This profile stops after the monitor banner.
 
 The VMM can request page deduplication for two of its guests or for two eligible
 EL0 address spaces. These scans match pages by SHA-256 and byte comparison.

@@ -185,6 +185,8 @@ ssize_t read(int fd,void *buffer,size_t bytes) { return transfer(fd,buffer,bytes
 ssize_t write(int fd,const void *buffer,size_t bytes) { return transfer(fd,(void *)buffer,bytes,false); }
 off_t lseek(int fd,off_t offset,int base) { return result(uos_nfd_seek((unsigned)fd,offset,(unsigned)base)); }
 int close(int fd) { return (int)result(uos_nfd_close((unsigned)fd)); }
+int fsync(int fd) { return (int)result(uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SYNC,(unsigned)fd,0,0)); }
+int fdatasync(int fd) { return fsync(fd); }
 int dup2(int fd,int to) { return (int)result(uos_nfd_dup2((unsigned)fd,(unsigned)to,0)); }
 int pipe(int descriptors[2]) { return (int)result(uos_pipe(descriptors,0)); }
 int ioctl(int fd,unsigned long request,...)

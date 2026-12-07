@@ -20,7 +20,7 @@ def stop(guest):
         raise RuntimeError("The outer guest did not shut down cleanly")
 
 
-def run(image, kernel, emulator):
+def run(image, kernel, emulator, stock=None):
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=OUT, prefix="ourhv-") as directory:
         disk = Path(directory) / "guest-test.qcow2"
@@ -35,6 +35,8 @@ def run(image, kernel, emulator):
             guest.send("run -t 45 /boot/OURVM.ELF check")
             print(guest.wait("PASS: OurHV mapped more than 1024 pages", 55))
             print(guest.wait("PASS: OurHV round robin", 55))
+            guest.wait("child exit=0")
+            print(guest.check("ourvm netcheck", "PASS: OurHV VirtIO-net framed RX, TX and vGIC completion."))
             guest.wait("child exit=0")
             guest.check("datagen > /data/hv-live.img", "child exit=0")
             guest.send("ourvm boot /boot/HVGUEST.BIN /data/hv-live.img /data/hv-live.cp")
@@ -62,6 +64,16 @@ def run(image, kernel, emulator):
             guest.check("ourvm load /data/hv-live.cp", "ourvm: restore failed")
             guest.wait("child exit=1")
             stop(guest)
+        if stock:
+            stock_disk = Path(directory) / "stock-test.qcow2"
+            with qemu["guest_machine"](emulator, kernel, image, stock_disk, cpus=2) as (guest, _):
+                guest.check("appshell", "OurOS EL0 shell")
+                status = guest.check(f"run -t 180 /boot/OURVM.ELF kernelcheck {stock}", "child exit=", 200)
+                proof = "PASS: OurHV booted the unmodified OurOS kernel ELF to its monitor."
+                if status != "child exit=0" or proof not in guest.recent:
+                    raise RuntimeError("\n".join(guest.recent))
+                print(proof)
+                stop(guest)
     print("PASS: nested OurOS console and disk persisted across the outer QEMU restart.")
     print("PASS: restored both vCPUs and device state, rejected a stale disk checkpoint, and released all resources.")
 
@@ -71,5 +83,6 @@ if __name__ == "__main__":
     parser.add_argument("image", type=Path)
     parser.add_argument("--kernel", type=Path, default=OUT / "kernel.bin")
     parser.add_argument("--qemu", type=Path, default=qemu["QEMU"])
+    parser.add_argument("--stock", help="Guest path to the unmodified QEMU virt kernel ELF")
     args = parser.parse_args()
-    run(args.image.resolve(strict=True), args.kernel.resolve(strict=True), args.qemu.resolve(strict=True))
+    run(args.image.resolve(strict=True), args.kernel.resolve(strict=True), args.qemu.resolve(strict=True), args.stock)

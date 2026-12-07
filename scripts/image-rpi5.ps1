@@ -3,7 +3,7 @@
 param([ValidateSet('debug','header')][string]$Console = 'debug',[ValidateSet(1,2,3,4,5,6)][int]$DataVersion=4,[string]$DataBackup,
       [string[]]$Repository,[switch]$SpareRecoveryTest,[switch]$WriteBack,[switch]$Uncached,[switch]$KeepBuildFiles,[switch]$BuildOnly,
       [ValidateRange(2,64)][int]$DataSizeGiB=2,[switch]$CompressBootAssets,[string[]]$TestBootFile,
-      [switch]$CrashSymbols,[switch]$OurHVGuest,[switch]$ZlibPort,[string]$ExecSigningKey,[switch]$AB)
+      [switch]$CrashSymbols,[switch]$OurHVGuest,[switch]$ZlibPort,[switch]$LuaPort,[string]$ExecSigningKey,[switch]$AB)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/rpi5-profile.ps1"
 . "$PSScriptRoot/disk-image-backups.ps1"
@@ -73,6 +73,12 @@ if ($ZlibPort) {
     & "$PSScriptRoot/build-zlib-port.ps1"
     Copy-Item -LiteralPath (Join-Path $ProjectRoot 'build/zlib-port/ZEXAMPLE.ELF'),
         (Join-Path $ProjectRoot 'build/zlib-port/ZLIBLIC.TXT') -Destination $files
+}
+if ($LuaPort) {
+    & "$PSScriptRoot/build-lua-port.ps1"
+    foreach ($name in @('LUA54.ELF','LUALIC.HTM','NEWLIB.TXT')) {
+        Copy-Item -LiteralPath (Join-Path $ProjectRoot "build/lua-port/$name") -Destination $files
+    }
 }
 if ($CrashSymbols) {
     Copy-Item -LiteralPath (Join-Path $out 'kernel.symbin') -Destination (Join-Path $files 'KERNEL.SYM')

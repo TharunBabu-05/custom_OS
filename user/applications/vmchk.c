@@ -295,6 +295,29 @@ static int huge_checks(void)
     return 0;
 }
 
+static int jit_checks(void)
+{
+    const unsigned anon=UOS_MAP_PRIVATE|UOS_MAP_ANON,rx=UOS_READ|UOS_PROT_EXEC;
+    int64_t ordinary=uos_mmap(0,PAGE,READ_WRITE,anon,0,0);
+    CHECK(ordinary>0 && uos_mprotect((void *)(uintptr_t)ordinary,PAGE,rx)==UOS_EACCES);
+    CHECK(!uos_munmap((void *)(uintptr_t)ordinary,PAGE));
+    CHECK(uos_mmap(0,PAGE,rx,anon|UOS_MAP_JIT,0,0)<0);
+    int64_t address=uos_mmap(0,2*PAGE,READ_WRITE,anon|UOS_MAP_JIT,0,0);
+    CHECK(address>0);
+    volatile uint32_t *code=(void *)(uintptr_t)address;
+    code[0]=0x52800540; /* mov w0, #42 */
+    code[1]=0xd65f03c0; /* ret */
+    CHECK(uos_mprotect((void *)(uintptr_t)address,2*PAGE,rx)==UOS_EFAULT);
+    code[PAGE/sizeof(*code)]=0xd65f03c0;
+    CHECK(uos_mprotect((void *)(uintptr_t)address,2*PAGE,rx|UOS_WRITE)<0);
+    CHECK(!uos_mprotect((void *)(uintptr_t)address,2*PAGE,rx));
+    CHECK(uos_mprotect((void *)(uintptr_t)address,2*PAGE,READ_WRITE)==UOS_EACCES);
+    unsigned (*entry)(void)=(unsigned (*)(void))(uintptr_t)address;
+    CHECK(entry()==42 && !uos_munmap((void *)(uintptr_t)address,2*PAGE));
+    uos_puts("PASS: one-way JIT W^X protects complete resident anonymous regions.\n");
+    return 0;
+}
+
 int app_main(void)
 {
     if (uos_argc()>1) {
@@ -302,6 +325,7 @@ int app_main(void)
         CHECK(uos_arg(1,mode,sizeof(mode))>0);
         if (mode[0]=='l') { return lazy_checks(); }
         if (mode[0]=='H') { return huge_checks(); }
+        if (mode[0]=='j') { return jit_checks(); }
         if (mode[0]=='w' || mode[0]=='n' || mode[0]=='z') { return lazy_lifecycle(mode[0]); }
         if (mode[0]=='p' || mode[0]=='r' || mode[0]=='b') { return peer_check(mode[0]); }
         return lifecycle(mode[0]);

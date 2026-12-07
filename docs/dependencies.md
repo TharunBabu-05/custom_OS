@@ -17,7 +17,10 @@ test it on the relevant target before claiming support.
 | QEMU | Host emulator for the separate `qemu_virt` board | Our kernel needs a QEMU board port; QEMU is not linked into it | GPLv2 with component-specific licenses; [license](https://www.qemu.org/docs/master/about/license.html). Physical testing complements emulation; writing an emulator is outside scope. |
 
 Host compilers, debuggers, and OpenSSL fixtures are development tools. The
-kernel and bundled EL0 applications use the in-tree freestanding runtime.
+kernel and standard EL0 applications use the in-tree freestanding runtime.
+The optional Lua image port builds upstream Lua and links selected Newlib
+numeric routines alongside `libuos.a`. Its image includes the upstream Lua
+and Newlib notices. [Lua releases](https://www.lua.org/ftp/) · [Newlib notices](https://raw.githubusercontent.com/mirror/newlib-cygwin/1ed15161362b2eb5649b049b7ab0aaf8097bd43a/COPYING.NEWLIB)
 Original OurOS source uses the MIT License. The Pi device tree, radio firmware,
 and other external assets retain their upstream terms.
 [License](../LICENSE) · [Provenance](../PROVENANCE.md)

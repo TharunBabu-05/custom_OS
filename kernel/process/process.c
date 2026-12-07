@@ -4905,6 +4905,13 @@ static int64_t numbered_control(struct process *p,const struct exception_frame *
     }
     if (slot>=UOS_NUMBERED_FD_MAX || !p->numbered[slot].kind) { return UOS_EBADF; }
     struct numbered_fd fd=p->numbered[slot];
+    if (operation==UOS_NFD_SYNC) {
+        if (arg || flags) { return UOS_ERROR; }
+        uint64_t owner,handle=descriptor_file(p,fd,&owner);
+        if (!handle) { return UOS_EBADF; }
+        enum fs_result result=kfile_sync(owner,handle);
+        return result==FS_OK ? 0 : numbered_error(result);
+    }
     if (operation==UOS_NFD_LOCK) {
         if (fd.kind!=FD_FILE) { return UOS_EBADF; }
         struct uos_file_lock lock;
@@ -4960,8 +4967,14 @@ static int64_t numbered_control(struct process *p,const struct exception_frame *
             struct uos_hv_call io;
             if (f->x[4]!=sizeof(io) || !user_range(p,flags,sizeof(io),true)) { return UOS_EFAULT; }
             user_copy(p,flags,&io,sizeof(io),false);
+            uint64_t source_slot=io.a;
+            if (io.op==HV_LOAD_SEGMENT) {
+                if (source_slot>=UOS_NUMBERED_FD_MAX || p->numbered[source_slot].kind!=FD_FILE) { return UOS_EBADF; }
+                io.a=p->numbered[source_slot].token;
+            }
             enum fs_result r=kfile_ioctl(numbered_owner(p->owner),fd.token,(unsigned)arg,&io,sizeof(io));
             if (r!=FS_OK) { return numbered_error(r); }
+            if (io.op==HV_LOAD_SEGMENT) { io.a=source_slot; }
             user_copy(p,flags,&io,sizeof(io),true);return 0;
         }
 #endif
@@ -5381,7 +5394,7 @@ enum { SCALAR_ARG=16,SCALAR_CWD=32,SCALAR_ENV_ENTRY=64 };
 enum { LOCAL_ENV_GET=1,LOCAL_MEMORY=2,LOCAL_PRESSURE=4,LOCAL_READ=8,LOCAL_PREAD=16,
        LOCAL_NUMBERED_READ=32,LOCAL_STDIN=64,LOCAL_FSTAT=128,
        LOCAL_PIPE_STDIN=256,LOCAL_PIPE_STDOUT=512,LOCAL_PIPE_READ=1024,LOCAL_PIPE_WRITE=2048,LOCAL_TCP=4096,LOCAL_UDP=8192,
-       LOCAL_FILE_SEEK=16384,LOCAL_FILE_WRITE=32768 };
+       LOCAL_FILE_SEEK=16384,LOCAL_FILE_WRITE=32768,LOCAL_STREAM=65536 };
 static bool slice_env_get(const struct app_environment *env,struct exception_frame *f)
 {
     uint64_t a=f->x[0],n=f->x[1],out=f->x[2],capacity=f->x[3];
@@ -5485,8 +5498,20 @@ static unsigned slice_socket_syscall(struct smp_user_slice *slice,struct excepti
     uint64_t slot=f->x[1],address=f->x[2],bytes=f->x[3];
     bool reading=f->x[0]==UOS_NFD_READ;
     if (!p || poll_tables || f->x[8]!=UOS_SYS_NUMBERED_FD || slot>=UOS_NUMBERED_FD_MAX ||
-        (!reading && f->x[0]!=UOS_NFD_WRITE) || !(slice->permissions&UOS_ALLOW_NETWORK)) { return 0; }
+        (!reading && f->x[0]!=UOS_NFD_WRITE)) { return 0; }
     struct numbered_fd fd=p->numbered[slot];
+    if (fd.kind==FD_LOCAL) {
+        unsigned char data[UOS_LOCAL_MSG_MAX];
+        if (network_worker_active() || bytes>sizeof(data) ||
+            (fd.flags&(NUMBERED_PTY|(reading ? NUMBERED_NO_READ : NUMBERED_NO_WRITE))) ||
+            !slice_user_access(address,(size_t)bytes,reading)) { return 0; }
+        if (!reading) { slice_usercopy(address,data,(size_t)bytes,false); }
+        int64_t result;
+        if (!local_socket_slice_io(fd.token,data,(size_t)bytes,reading,&result)) { return 0; }
+        if (reading && result>0) { slice_usercopy(address,data,(size_t)result,true); }
+        f->x[0]=(uint64_t)result;return LOCAL_STREAM;
+    }
+    if (!(slice->permissions&UOS_ALLOW_NETWORK)) { return 0; }
     bool udp=fd.kind==FD_UDP;
     if ((!udp && fd.kind!=FD_TCP) || bytes>(udp ? UOS_UDP_MAX_BYTES : UOS_TCP_MAX_BYTES) ||
         (fd.flags&(reading ? NUMBERED_NO_READ : NUMBERED_NO_WRITE)) ||
@@ -6880,6 +6905,7 @@ static int64_t general_vm_call(struct process *p,const struct exception_frame *f
     switch (f->x[8]) {
     case UOS_SYS_MMAP: {
         uint64_t flags=f->x[3],owner=p->owner,handle=f->x[4];
+        if ((flags&UOS_MAP_JIT) && exec_signature_required()) { return UOS_EACCES; }
         if (flags&UOS_MAP_NUMBERED) {
             if (flags&UOS_MAP_ANON) { return UOS_ERROR; }
             if (handle>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
@@ -6891,6 +6917,7 @@ static int64_t general_vm_call(struct process *p,const struct exception_frame *f
                            (p->permissions&UOS_ALLOW_FILE_WRITE)!=0);
     }
     case UOS_SYS_MPROTECT: {
+        if ((f->x[2]&UOS_PROT_EXEC) && exec_signature_required()) { return UOS_EACCES; }
         int64_t result=user_vm_protect(&p->vm,p->asid,address,bytes,f->x[2]);
         if (!result && !f->x[2]) { word_unmapped(p,address,length); }
         else if (!result && !(f->x[2]&UOS_WRITE)) { pi_revoke(p,address,length); }
@@ -7521,8 +7548,15 @@ static void debug_prepare(struct process *p,struct exception_frame *frame)
         if (p->debug_step && !p->debug_pending) { frame->spsr|=STEP_PSTATE; }
     } else { frame->spsr|=DEBUG_MASK; }
 }
-static bool debug_text(const struct process *p,uint64_t address,struct user_translation *row)
-{ return !(address&3) && process_translation(p,address,row) && row->kind==USER_PAGE_RX; }
+static bool debug_text(struct process *p,uint64_t address,struct user_translation *row)
+{
+    if (address&3) { return false; }
+    if (!process_translation(p,address,row)) {
+        if (!user_vm_executable(&p->vm,address) || general_fault(p,address,false,false)!=USER_VM_FAULT_OK ||
+            !process_translation(p,address,row)) { return false; }
+    }
+    return row->kind==USER_PAGE_RX;
+}
 
 static int64_t ptrace_call(struct process *p,const struct exception_frame *frame)
 {

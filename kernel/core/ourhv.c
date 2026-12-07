@@ -17,7 +17,7 @@ extern int ourhv_run(void);
 static bool available;
 static struct hv_vm guests[HV_VMS];
 static uint64_t serial;
-extern int ourhv_enter(struct hv_context *,uint64_t deadline,bool interrupt,uint64_t root,unsigned cpu);
+extern int ourhv_enter(struct hv_context *,uint64_t deadline,bool interrupt,uint64_t root,unsigned cpu,struct fp_state *);
 
 void ourhv_init(unsigned long boot_el) { available=boot_el==2; }
 bool ourhv_available(void) { return available; }
@@ -148,6 +148,8 @@ static bool psci(struct hv_vm *vm,struct hv_context *r,unsigned cpu)
         uint64_t entry=r->x[0]==0x84000003 ? (uint32_t)r->x[2] : r->x[2];
         if (!valid_entry(vm,entry)) { result=-9;break; }
         vm->secondary_regs=(struct hv_context){.pc=entry,.pstate=0x3c5,.sctlr=0x30d00800};
+        memset(&vm->fp[1],0,sizeof(vm->fp[1]));
+        vm->fp_used[1]=false;
         vm->secondary_regs.x[0]=r->x[0]==0x84000003 ? (uint32_t)r->x[3] : r->x[3];
         vm->secondary_gic=(struct hv_gic){.enabled=0xffff};
         memset(vm->sgi_sources[1],0,sizeof(vm->sgi_sources[1]));
@@ -206,6 +208,31 @@ static bool guest_gic(struct hv_vm *vm,unsigned cpu,uint64_t ipa,bool write,uint
     return true;
 }
 
+/* Hardware omits ISV for writeback addressing. Decode the single-register
+ * word forms for a flat guest and publish writeback only after MMIO succeeds. */
+static bool writeback_mmio(struct hv_vm *vm,struct hv_context *r,unsigned cpu,uint64_t ipa,bool write)
+{
+    unsigned rights;
+    uint8_t bytes[4];
+    if ((r->sctlr&1) || (r->pc&3) || !hv_page_at(&vm->mem,r->pc,&rights) || !(rights&HV_RAM_EXEC) ||
+        !hv_memory_copy(&vm->mem,r->pc,bytes,sizeof(bytes),false,false)) { return false; }
+    uint32_t insn=(uint32_t)bytes[0]|(uint32_t)bytes[1]<<8|(uint32_t)bytes[2]<<16|(uint32_t)bytes[3]<<24;
+    unsigned mode=(insn>>10)&3u;
+    if ((insn&0xffe00000u)!=(write ? 0xb8000000u : 0xb8400000u) || (mode!=1 && mode!=3)) { return false; }
+    unsigned reg=insn&31u,base=(insn>>5)&31u;
+    if (reg==base && base!=31) { return false; }
+    uint64_t *address=base==31 ? ((r->pstate&1) ? &r->sp1 : &r->sp0) : &r->x[base];
+    unsigned immediate=(insn>>12)&511u;
+    uint64_t next=*address+(uint64_t)(immediate>=256 ? (int)immediate-512 : (int)immediate);
+    if ((mode==3 ? next : *address)!=ipa || (ipa&3)) { return false; }
+    uint32_t value=reg<31 ? (uint32_t)r->x[reg] : 0;
+    if (!guest_gic(vm,cpu,ipa,write,&value) && !hv_device_mmio(vm,ipa,write,&value)) { return false; }
+    *address=next;
+    if (!write && reg<31) { r->x[reg]=value; }
+    record(vm,r,HV_EXIT_MMIO,ipa,value);r->pc+=4;
+    return true;
+}
+
 static unsigned emulate(struct hv_vm *vm,struct hv_context *r,unsigned cpu)
 {
     if (r->exit_kind==2) { record(vm,r,HV_EXIT_BUDGET,0,0);return HV_EXIT_BUDGET; }
@@ -215,6 +242,7 @@ static unsigned emulate(struct hv_vm *vm,struct hv_context *r,unsigned cpu)
         return HV_EXIT_FAULT;
     }
     unsigned ec=(r->esr>>26)&63u;
+    if (ec==7 && !vm->fp_used[cpu]) { vm->fp_used[cpu]=true;return 0; }
     if (ec==0x16) {
         unsigned call=r->esr&65535u;
         if (!call && psci(vm,r,cpu)) {
@@ -229,11 +257,19 @@ static unsigned emulate(struct hv_vm *vm,struct hv_context *r,unsigned cpu)
     if (ec==1) {
         record(vm,r,HV_EXIT_WAIT,0,0);r->pc+=4;return HV_EXIT_WAIT;
     }
+    /* Preserve the guest counter epoch without exposing the host counter. */
+    if (ec==0x18 && (r->esr&UINT64_C(0x1fffc1f))==UINT64_C(0x32f801)) {
+        unsigned reg=(r->esr>>5)&31u;
+        if (reg<31) { r->x[reg]=timer_ticks()-vm->clock_base; }
+        r->pc+=4;
+        return 0;
+    }
     uint64_t ipa=(r->sctlr&1) ? ((r->hpfar&UINT64_C(0xfffffffff0))<<8)|(r->far&4095) : r->far;
     if ((ec==0x24 || ec==0x25) && !(r->esr&((1u<<10)|(1u<<7)))) {
         bool write=(r->esr&(1u<<6))!=0;
         unsigned dfsc=r->esr&63u;
         if (write && (dfsc>=13 && dfsc<=15) && hv_write_fault(&vm->mem,ipa)) { return 0; }
+        if (dfsc>=4 && dfsc<=7 && !(r->esr&(1u<<24)) && writeback_mmio(vm,r,cpu,ipa,write)) { return 0; }
         unsigned access=(r->esr>>22)&3u;
         bool narrow=access<2 && ipa>=HV_GICD+0x400 && ipa<HV_GICD+0x440;
         if (dfsc>=4 && dfsc<=7 && (r->esr&(1u<<24)) && !(r->esr&(1u<<21)) &&
@@ -289,7 +325,7 @@ static unsigned run(struct hv_vm *vm,unsigned usec)
         regs->cnt_offset=vm->clock_base;
         uint64_t flags=irq_save();
         int ok=ourhv_enter(regs,deadline,hv_gic_irq(gic)<64,vm->mem.tables[0]|
-            ((uint64_t)(vm-guests+2)<<48),cpu);
+            ((uint64_t)(vm-guests+2)<<48),cpu,vm->fp_used[cpu] ? &vm->fp[cpu] : NULL);
         irq_restore(flags);
         if (ok) { vm->halted=true;reason=HV_EXIT_FAULT; }
         else if (!(regs->exit_kind==2 && deadline!=end && (int64_t)(timer_ticks()-deadline)>=0)) {
@@ -341,6 +377,7 @@ static void hash_snapshot(const void *bytes,size_t length,unsigned char out[32])
 
 static enum fs_result save(struct hv_vm *vm,const char *path)
 {
+    if (vm->network.enabled || vm->fp_used[0] || vm->fp_used[1]) { return FS_UNSUPPORTED; }
     unsigned dirty=0;
     for (unsigned i=0;i<vm->mem.used;++i) { dirty+=vm->mem.pages[i].dirty; }
     size_t bytes=sizeof(struct snapshot)+sizeof(struct snapshot_cpus)+dirty*(sizeof(uint64_t)+PAGE_SIZE);
@@ -475,6 +512,30 @@ static bool path_of(const struct uos_hv_call *io,char path[RAMFS_PATH_MAX],bool 
     return r==FS_OK && (create_path || !directory) && hv_data_path(path);
 }
 
+static enum fs_result load_segment(struct hv_vm *vm,uint64_t owner,const struct uos_hv_call *io)
+{
+    uint64_t address;
+    memcpy(&address,io->data.raw,sizeof(address));
+    struct kfile_status status;
+    if (vm->started || !io->c || io->c>2*1024*1024 || !kfile_regular(owner,io->a) ||
+        kfile_stat(owner,io->a,&status)!=FS_OK || io->b>status.bytes || io->c>status.bytes-io->b ||
+        !hv_guest_range(&vm->mem,address,(size_t)io->c,false)) { return FS_BAD_ARGUMENT; }
+    unsigned char *data=kmalloc(PAGE_SIZE);
+    if (!data) { return FS_NO_MEMORY; }
+    enum fs_result result=FS_OK;
+    for (uint64_t at=0;at<io->c;) {
+        size_t bytes=io->c-at>PAGE_SIZE ? PAGE_SIZE : (size_t)(io->c-at),done;
+        result=kfile_pread(owner,io->a,data,bytes,io->b+at,&done);
+        if (result!=FS_OK || done!=bytes || !hv_memory_copy(&vm->mem,address+at,data,bytes,true,true)) {
+            if (result==FS_OK) { result=FS_IO; }
+            break;
+        }
+        at+=bytes;
+    }
+    (void)kfree(data);
+    return result;
+}
+
 static enum fs_result command(uint64_t owner,struct uos_hv_call *io)
 {
     if (io->op==HV_MERGE_PROCESSES) {
@@ -538,6 +599,8 @@ static enum fs_result command(uint64_t owner,struct uos_hv_call *io)
         if (n<0) { return FS_AGAIN; }
         io->b=(uint64_t)n;return FS_OK;
     case HV_SAVE:return path_of(io,path,true) ? save(vm,path) : FS_INVALID_PATH;
+    case HV_NET_ENABLE:case HV_NET_PUSH:case HV_NET_POP:return hv_network_call(vm,io);
+    case HV_LOAD_SEGMENT:return load_segment(vm,owner,io);
     case HV_MERGE: {
         struct hv_vm *other=lookup(owner,io->a);
         if (!other || other==vm) { return FS_BAD_HANDLE; }

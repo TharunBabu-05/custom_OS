@@ -9,7 +9,7 @@ struct writer {
 };
 static const char names[]="#address-cells\0#size-cells\0compatible\0model\0device_type\0reg\0"
     "enable-method\0method\0interrupt-controller\0#interrupt-cells\0phandle\0interrupt-parent\0"
-    "interrupts\0interrupt-names\0";
+    "interrupts\0interrupt-names\0bootargs\0stdout-path\0clocks\0#clock-cells\0clock-frequency\0";
 
 static size_t length(const char *s)
 {
@@ -74,6 +74,14 @@ size_t hv_build_fdt(void *buffer,size_t capacity,uint64_t memory,uint64_t bytes)
     cells(&w,"#address-cells",(const uint32_t[]){2},1);
     cells(&w,"#size-cells",(const uint32_t[]){2},1);
     cells(&w,"interrupt-parent",(const uint32_t[]){1},1);
+    node(&w,"chosen");text(&w,"bootargs","ouros.startup=monitor ouros.cache=nc");
+    text(&w,"stdout-path","/pl011@9000000");cell(&w,FDT_END_NODE);
+    node(&w,"clock");text(&w,"compatible","fixed-clock");
+    cells(&w,"phandle",(const uint32_t[]){2},1);cells(&w,"#clock-cells",(const uint32_t[]){0},1);
+    cells(&w,"clock-frequency",(const uint32_t[]){24000000},1);cell(&w,FDT_END_NODE);
+    node(&w,"pl011@9000000");text(&w,"compatible","arm,pl011");
+    cells(&w,"reg",(const uint32_t[]){0,HV_UART,0,0x1000},4);
+    cells(&w,"clocks",(const uint32_t[]){2},1);cell(&w,FDT_END_NODE);
     node(&w,"memory");text(&w,"device_type","memory");
     cells(&w,"reg",(const uint32_t[]){(uint32_t)(memory>>32),(uint32_t)memory,
                             (uint32_t)(bytes>>32),(uint32_t)bytes},4);cell(&w,FDT_END_NODE);
@@ -94,6 +102,7 @@ size_t hv_build_fdt(void *buffer,size_t capacity,uint64_t memory,uint64_t bytes)
     text(&w,"interrupt-names","virt");cell(&w,FDT_END_NODE);
     mmio(&w,"virtio_mmio@a000000",HV_BLK,HV_IRQ_BLOCK);
     mmio(&w,"virtio_mmio@a000200",HV_CONSOLE,HV_IRQ_CONSOLE);
+    mmio(&w,"virtio_mmio@a000400",HV_NET,HV_IRQ_NET);
     cell(&w,FDT_END_NODE);cell(&w,FDT_END);
     size_t strings=w.at;
     raw(&w,names,sizeof(names));

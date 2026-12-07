@@ -405,8 +405,15 @@ reuse after cancellation.
 Worker-local syscall copies validate the user mapping and use unprivileged
 AArch64 loads and stores, with PAN active. Eligible numbered RAMFS writes
 can overwrite existing bytes on a worker using the file cursor lock.
+Workers can also transfer numbered Unix stream data under a lock shared
+by aliases of the receiving endpoint. The boot CPU still owns connection
+setup, descriptor passing, wakeups, and empty or full queue retries.
+This worker path requires the endpoint table to stay stable for the round.
+The multicore summary reports this path in `worker_local_mask` at bit `0x10000`.
 Monitor SHA-256 work checks for EL1 preemption between bounded chunks.
-Blocking file mutations and descriptor waits still use the boot CPU.
+Blocking file mutations, descriptor waits, fork and exec still use the boot
+CPU. RCU protects the published mount and process views. General path lookup
+through a mutable filesystem continues to depend on its existing synchronization.
 
 ## Shared-address-space threads
 

@@ -301,7 +301,8 @@ static inline int64_t uos_vm_create(uint64_t peer,unsigned pages,unsigned rights
 { return uos_call4(UOS_SYS_VM_CREATE,peer,pages,rights,(uintptr_t)token); }
 static inline int64_t uos_vm_map(uint64_t token) { return uos_call2(UOS_SYS_VM_MAP,token,0); }
 /* Zero selects an address. A nonzero address requests an exact vacant
- * range. Use READ, READ|WRITE or 0 (no access). File offsets are page-aligned. */
+ * range. Use READ, READ|WRITE or 0 (no access). File offsets are page-aligned.
+ * Anonymous private JIT mappings start RW and can be sealed once as RX. */
 static inline int64_t uos_mmap(void *base,size_t bytes,unsigned protection,unsigned flags,uint64_t file,uint64_t offset)
 { return uos_call(UOS_SYS_MMAP,(uintptr_t)base,bytes,protection,flags,file,offset); }
 static inline int64_t uos_mmap_fd(void *base,size_t bytes,unsigned protection,unsigned flags,unsigned fd,uint64_t offset)

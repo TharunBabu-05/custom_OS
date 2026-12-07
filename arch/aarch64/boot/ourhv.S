@@ -244,7 +244,9 @@ hv_active: .skip 8
 .balign 8
 hv_v2_context: .skip 8
 hv_host_context: .skip HV_CONTEXT_SIZE
-hv_host_controls: .skip 80
+hv_host_controls: .skip 88
+.balign 16
+hv_host_fp: .skip 528
 .balign 16
 hv_stack: .skip 4096
 hv_stack_top:

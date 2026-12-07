@@ -59,7 +59,8 @@
     hv_load HV_SCTLR,sctlr_el1
 .endm
 
-/* x0=context, x1=physical deadline, x2=virtual IRQ, x3=tagged root, x4=affinity.
+/* x0=context, x1=physical deadline, x2=virtual IRQ, x3=tagged root, x4=affinity,
+ * x5=guest FP state or NULL to trap on first use.
  * EL2 owns the boot CPU's PPI 26 only while a guest slice is active.
  * Other physical IRQs are returned to the host without acknowledging them. */
 hv_v2_enter:
@@ -89,6 +90,7 @@ hv_v2_enter:
     hv_save 48,cnthp_ctl_el2
     hv_save 56,cnthp_cval_el2
     hv_save 72,mdcr_el2
+    str x5,[x16,#80]
     orr x4,x4,#0x80000000
     msr vmpidr_el2,x4
 
@@ -103,6 +105,10 @@ hv_v2_enter:
     msr cnthp_ctl_el2,x4
     msr cnthctl_el2,xzr
     mov x4,#0x37ff
+    ldr x5,[x16,#80]
+    cbz x5,3f
+    bic x4,x4,#0x400
+3:
     msr cptr_el2,x4
     /* The guest profile leaves PMU and hardware debug owned by the host. */
     mov x4,#0x0f60
@@ -121,7 +127,17 @@ hv_v2_enter:
     ic iallu
     dsb ish
     isb
-    mov x16,x0
+    adrp x16,hv_host_controls
+    ldr x19,[x16,:lo12:hv_host_controls+80]
+    cbz x19,4f
+    adrp x0,hv_host_fp
+    add x0,x0,:lo12:hv_host_fp
+    bl fp_save
+    mov x0,x19
+    bl fp_load
+4:
+    adrp x16,hv_v2_context
+    ldr x16,[x16,:lo12:hv_v2_context]
     hv_load_el1
     isb
     ldp x0,x1,[x16]
@@ -182,6 +198,14 @@ hv_v2_exit:
     hv_save HV_HPFAR,hpfar_el2
     hv_save_el1
 
+    adrp x16,hv_host_controls
+    ldr x0,[x16,:lo12:hv_host_controls+80]
+    cbz x0,5f
+    bl fp_save
+    adrp x0,hv_host_fp
+    add x0,x0,:lo12:hv_host_fp
+    bl fp_load
+5:
     msr cnthp_ctl_el2,xzr
     dsb ish
     tlbi vmalls12e1is

@@ -4,9 +4,10 @@
 enum { WORD=256,INTEGER,STRING,EQ,NE,LE,GE,AND,OR,SHL,SHR,ARROW,
        FUNCTIONS=64,CALLS=512,LOCALS=48,MAX_DEPTH=48,NAME=32,LOCAL_REGS=6,TEMP_REGS=4,
        SAVED_REGS=LOCAL_REGS+TEMP_REGS,STRUCTS=32,FIELDS=16,PARAMS=8,TYPED_FRAME=32768,
-       ENUM_TAGS=32,ENUM_VALUES=128 };
+       ENUM_TAGS=32,ENUM_VALUES=128,CALLABLES=32 };
 enum { TYPE_INT,TYPE_CHAR,TYPE_VOID,TYPE_LONG,TYPE_STRUCT };
-struct type { unsigned short base,array;unsigned char pointer; };
+struct type { unsigned short base,array;unsigned char pointer,callable; };
+struct callable { struct type result,parameters[PARAMS];unsigned count; };
 struct member { char name[NAME];struct type type;unsigned offset; };
 struct record { char name[NAME];struct member member[FIELDS];unsigned count,size,alignment;bool union_type; };
 struct token { const char *text;size_t size;uint32_t value;int kind;unsigned line; };
@@ -14,7 +15,7 @@ struct function {
     char name[NAME];size_t at;unsigned argc;bool defined,signature;
     struct type result,parameter[PARAMS];
 };
-struct call { size_t at;unsigned fn,argc,line; };
+struct call { size_t at;unsigned fn,argc,line;bool address; };
 struct local { char name[NAME];unsigned depth,offset;struct type type; };
 struct break_scope { struct break_scope *outer;uint32_t head; };
 struct compiler {
@@ -25,6 +26,7 @@ struct compiler {
     struct call calls[CALLS];
     struct local locals[LOCALS];
     struct record records[STRUCTS];
+    struct callable callables[CALLABLES];
     char enum_tags[ENUM_TAGS][NAME];
     struct { char name[NAME];uint32_t value; } enums[ENUM_VALUES];
     struct type type,return_type;
@@ -33,7 +35,7 @@ struct compiler {
     const char *p,*error;
     uint32_t known_value;
     unsigned line,error_line,function_count,call_count,local_count,scope,depth,live_temps;
-    unsigned record_count,frame_used,enum_count,enum_tag_count;
+    unsigned record_count,frame_used,enum_count,enum_tag_count,callable_count;
     unsigned frame_peak;
     uint32_t return_head;
     bool relocatable,optimize,known,returns,extended,lvalue;
@@ -236,7 +238,7 @@ static bool call_fn(struct compiler *c,const char *name,unsigned argc)
 {
     int fn=fn_index(c,name);
     if (fn<0 || c->call_count==CALLS) { return fail(c,"too many function calls"); }
-    c->calls[c->call_count++]=(struct call){here(c),(unsigned)fn,argc,c->token.line};
+    c->calls[c->call_count++]=(struct call){here(c),(unsigned)fn,argc,c->token.line,false};
     return emit(c,0);
 }
 
@@ -615,7 +617,23 @@ static bool expression(struct compiler *c,unsigned min)
 
 
 static bool type_equal(struct type a,struct type b)
-{ return a.base==b.base && a.pointer==b.pointer && a.array==b.array; }
+{ return a.base==b.base && a.pointer==b.pointer && a.array==b.array && a.callable==b.callable; }
+
+static unsigned intern_callable(struct compiler *c,struct type result,const struct type *parameters,unsigned count)
+{
+    for (unsigned i=0;i<c->callable_count;++i) {
+        const struct callable *sig=&c->callables[i];
+        if (sig->count!=count || !type_equal(sig->result,result)) { continue; }
+        unsigned j=0;
+        while (j<count && type_equal(sig->parameters[j],parameters[j])) { ++j; }
+        if (j==count) { return i+1; }
+    }
+    if (c->callable_count==CALLABLES) { fail(c,"too many function pointer types");return 0; }
+    struct callable *sig=&c->callables[c->callable_count++];
+    sig->count=count;sig->result=result;
+    memcpy(sig->parameters,parameters,count*sizeof(*parameters));
+    return c->callable_count;
+}
 
 static bool integer_type(struct type t)
 { return !t.pointer && !t.array && (t.base==TYPE_INT || t.base==TYPE_CHAR || t.base==TYPE_LONG); }
@@ -695,6 +713,32 @@ static bool base_type(struct compiler *c,struct type *t)
 static bool declarator(struct compiler *c,struct type *t,char name[NAME],bool optional)
 {
     while (take(c,'*')) { if (++t->pointer>8) { return fail(c,"pointer nesting is too deep"); } }
+    if (take(c,'(')) {
+        if (++c->depth>MAX_DEPTH) { return fail(c,"function pointer nesting is too deep"); }
+        if (!need(c,'*')) { return false; }
+        if (optional && c->token.kind==')') { name[0]=0; }
+        else if (!name_token(c,name)) { return false; }
+        if (!need(c,')') || !need(c,'(')) { return false; }
+        struct type parameters[PARAMS];unsigned count=0;
+        if (!take(c,')')) {
+            do {
+                char unused[NAME];
+                if (count==PARAMS || !base_type(c,&parameters[count])) { return fail(c,"invalid callback parameter"); }
+                if (!count && parameters[0].base==TYPE_VOID && c->token.kind==')') { break; }
+                if (!declarator(c,&parameters[count],unused,true) || !scalar_type(parameters[count])) {
+                    return fail(c,"callback parameter must be scalar");
+                }
+                ++count;
+            } while (take(c,','));
+            if (!need(c,')')) { return false; }
+        }
+        if (!scalar_type(*t) && t->base!=TYPE_VOID) { return fail(c,"callback result must be scalar or void"); }
+        unsigned id=intern_callable(c,*t,parameters,count);
+        if (!id) { return false; }
+        *t=(struct type){.base=TYPE_VOID,.pointer=1,.callable=(unsigned char)id};
+        --c->depth;
+        return true;
+    }
     if (optional && (c->token.kind==')' || c->token.kind==',')) { name[0]=0; }
     else if (!name_token(c,name)) { return false; }
     if (take(c,'[')) {
@@ -773,7 +817,7 @@ static bool wide_type(struct type t) { return t.pointer || t.base==TYPE_LONG; }
 static bool convert(struct compiler *c,struct type to)
 {
     if (type_equal(to,c->type)) { return true; }
-    if (to.pointer && (c->type.pointer && (to.base==TYPE_VOID || c->type.base==TYPE_VOID) &&
+    if (to.pointer && !to.callable && !c->type.callable && (c->type.pointer && (to.base==TYPE_VOID || c->type.base==TYPE_VOID) &&
         to.pointer==c->type.pointer)) { return true; }
     if (to.pointer && integer_type(c->type) && c->known && !c->known_value) { return true; }
     if (!integer_type(to) || !integer_type(c->type)) { return fail(c,"incompatible scalar types"); }
@@ -784,6 +828,24 @@ static bool convert(struct compiler *c,struct type to)
 }
 
 static bool typed_expression(struct compiler *,unsigned);
+
+static bool typed_arguments(struct compiler *c,const struct type *params,unsigned expected,unsigned *count)
+{
+    *count=0;
+    if (!take(c,')')) {
+        do {
+            if (*count==PARAMS || !typed_expression(c,1) || !rvalue(c) || !scalar_type(c->type) ||
+                (params && (*count>=expected || !convert(c,params[*count]))) || !push_wide(c)) {
+                return fail(c,"invalid call arguments");
+            }
+            ++*count;
+        } while (take(c,','));
+        if (!need(c,')')) { return false; }
+    }
+    if (params && *count!=expected) { return fail(c,"wrong argument count"); }
+    for (unsigned i=*count;i>0;--i) { if (!pop_wide(c,i-1)) { return false; } }
+    return true;
+}
 
 static bool string_value(struct compiler *c)
 {
@@ -822,19 +884,8 @@ static bool typed_call(struct compiler *c,const char *name)
             emit(c,0xd4000001U) && emit(c,0xf100041fU) && pop(c,0) && emit(c,0x53001c00U) && emit(c,0x5a9f0000U);
         c->type=(struct type){0};c->lvalue=c->known=false;return ok;
     }
-    unsigned count=0;
-    if (!take(c,')')) {
-        do {
-            if (count==PARAMS || !typed_expression(c,1) || !rvalue(c) || !scalar_type(c->type) ||
-                (f->signature && (count>=f->argc || !convert(c,f->parameter[count]))) || !push_wide(c)) {
-                return fail(c,"invalid call arguments");
-            }
-            ++count;
-        } while (take(c,','));
-        if (!need(c,')')) { return false; }
-    }
-    if (f->signature && count!=f->argc) { return fail(c,"wrong argument count"); }
-    for (unsigned i=count;i>0;--i) { if (!pop_wide(c,i-1)) { return false; } }
+    unsigned count;
+    if (!typed_arguments(c,f->signature ? f->parameter : NULL,f->argc,&count)) { return false; }
     c->type=f->result;c->known=c->lvalue=false;
     return call_fn(c,name,count);
 }
@@ -854,7 +905,17 @@ static bool typed_primary(struct compiler *c)
     }
     int value=enum_index(c,name);
     if (value>=0 && c->token.kind!='(') { return known_literal(c,c->enums[value].value); }
-    return take(c,'(') ? typed_call(c,name) : fail(c,"unknown local variable");
+    if (take(c,'(')) { return typed_call(c,name); }
+    for (unsigned i=0;i<c->function_count;++i) {
+        const struct function *fn=&c->functions[i];
+        if (!fn->signature || strcmp(fn->name,name)) { continue; }
+        unsigned id=intern_callable(c,fn->result,fn->parameter,fn->argc);
+        if (!id || c->call_count==CALLS) { return fail(c,"too many function references"); }
+        c->calls[c->call_count++]=(struct call){here(c),i,fn->argc,c->token.line,true};
+        c->type=(struct type){.base=TYPE_VOID,.pointer=1,.callable=(unsigned char)id};
+        return emit(c,0x10000000U);
+    }
+    return fail(c,"unknown local variable");
 }
 
 static bool element_offset(struct compiler *c,unsigned reg,struct type item,struct type index)
@@ -869,7 +930,17 @@ static bool typed_postfix(struct compiler *c)
 {
     if (!typed_primary(c)) { return false; }
     for (;;) {
-        if (take(c,'[')) {
+        if (take(c,'(')) {
+            if (c->type.pointer!=1 || !c->type.callable || !rvalue(c) || !push_wide(c)) {
+                return fail(c,"call requires a function pointer");
+            }
+            const struct callable *sig=&c->callables[c->type.callable-1];
+            unsigned count;
+            if (!typed_arguments(c,sig->parameters,sig->count,&count) || !pop_wide(c,9) || !emit(c,0xd63f0120u)) {
+                return false;
+            }
+            c->type=sig->result;c->known=c->lvalue=false;
+        } else if (take(c,'[')) {
             if (!rvalue(c) || !c->type.pointer) { return fail(c,"index needs a pointer"); }
             struct type item=c->type;--item.pointer;
             if (!push_wide(c) || !typed_expression(c,1) || !rvalue(c) || !need(c,']') ||
@@ -1358,12 +1429,13 @@ static bool typed_source(struct compiler *lex,const char *source)
     /* Preserve the integer optimizer on its existing subset. The typed path
      * gives every local a stable address and uses the full AArch64 registers. */
     lex->p=source;lex->line=1;lex->error=NULL;
-    bool after_int=false;
+    bool after_int=false,after_parenthesis=false;
     for (next(lex);lex->token.kind && !lex->error;next(lex)) {
         if (keyword(lex,"char") || keyword(lex,"long") || keyword(lex,"struct") || keyword(lex,"union") || keyword(lex,"enum") || keyword(lex,"switch") ||
             lex->token.kind=='[' || lex->token.kind=='.' || lex->token.kind==ARROW || lex->token.kind=='&' ||
-            (after_int && lex->token.kind=='*')) { return true; }
+            ((after_int || after_parenthesis) && lex->token.kind=='*')) { return true; }
         after_int=keyword(lex,"int") || keyword(lex,"void");
+        after_parenthesis=lex->token.kind=='(';
     }
     return false;
 }
@@ -1397,8 +1469,9 @@ static bool compile(struct compiler *c,const char *source)
             const struct function *f=&c->functions[call->fn];
             if (f->defined && f->argc!=call->argc) { return fail(c,"wrong argument count"); }
             if (c->object.relocs==OBJ_RELOCS) { return fail(c,"too many relocations"); }
-            c->object.reloc[c->object.relocs++]=(struct obj_reloc){(uint32_t)call->at,(uint16_t)index[call->fn],OBJ_CALL,NATIVE_TEXT,0};
-            dev_le(c->image.data[NATIVE_TEXT]+call->at,0x94000000U,4);
+            c->object.reloc[c->object.relocs++]=(struct obj_reloc){(uint32_t)call->at,(uint16_t)index[call->fn],
+                call->address ? OBJ_ADR : OBJ_CALL,NATIVE_TEXT,0};
+            if (!call->address) { dev_le(c->image.data[NATIVE_TEXT]+call->at,0x94000000U,4); }
         }
         return !c->error;
     }
@@ -1409,7 +1482,9 @@ static bool compile(struct compiler *c,const char *source)
             c->token.line=call->line;
             return fail(c,"undefined function or wrong argument count");
         }
-        if (!branch(c,call->at,f->at,0x94000000U,26,0)) { return false; }
+        if (call->address) {
+            if (!obj_patch(c->image.data[NATIVE_TEXT]+call->at,OBJ_ADR,f->at,0,call->at)) { return false; }
+        } else if (!branch(c,call->at,f->at,0x94000000U,26,0)) { return false; }
     }
     return !c->error;
 }

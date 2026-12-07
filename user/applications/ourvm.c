@@ -1,5 +1,5 @@
 #include "ourhv_abi.h"
-#include "native_dev.h"
+#include "native_object.h"
 
 enum { DATA=0x10000,STACK=0x17ff0,COW_WORD=0x16000 };
 static unsigned controller;
@@ -62,6 +62,74 @@ static bool launch(uint64_t vm,const char *image,unsigned mode)
     struct uos_hv_call io={.op=HV_SET_REGS,.handle=vm,
         .data.regs={.x={mode},.pc=0,.pstate=0x3c5,.sp1=STACK}};
     return ok && !invoke(&io);
+}
+
+enum { NESTED_RAM=32*1024*1024 };
+#define NESTED_BASE UINT64_C(0x40000000)
+struct guest_segment { uint64_t address,offset,file,memory;unsigned rights; };
+
+static bool nested_segment(const unsigned char *header,uint64_t total,struct guest_segment *s)
+{
+    unsigned flags=(unsigned)obj_get(header+4,4);
+    *s=(struct guest_segment){.offset=obj_get(header+8,8),.address=obj_get(header+24,8),
+        .file=obj_get(header+32,8),.memory=obj_get(header+40,8),
+        .rights=flags==5 ? HV_RAM_READ|HV_RAM_EXEC : HV_RAM_READ|HV_RAM_WRITE};
+    return obj_get(header,4)==1 && (flags==5 || flags==6) && s->address==obj_get(header+16,8) &&
+        s->address>=NESTED_BASE+UOS_HV_PAGE && s->address<NESTED_BASE+NESTED_RAM &&
+        !(s->address%UOS_HV_PAGE) && s->memory && s->memory<=NESTED_BASE+NESTED_RAM-s->address &&
+        s->file<=s->memory && s->offset<=total && s->file<=total-s->offset;
+}
+
+static bool map_span(uint64_t vm,uint64_t first,uint64_t end,unsigned rights)
+{
+    if (first==end) { return true; }
+    int64_t error=simple(HV_MAP,vm,first,(end-first)/UOS_HV_PAGE,rights);
+    if (error) { printf("ourvm: map at %llx failed (%lld)\n",(unsigned long long)first,(long long)error); }
+    return !error;
+}
+
+static bool read_at(unsigned file,void *buffer,size_t bytes,uint64_t offset)
+{
+    return uos_nfd_seek(file,(int64_t)offset,UOS_SEEK_SET)==(int64_t)offset &&
+        uos_nfd_read(file,buffer,bytes)==(int64_t)bytes;
+}
+
+static bool load_nested(uint64_t vm,unsigned file)
+{
+    unsigned char header[64],phdr[112];
+    int64_t length=uos_nfd_seek(file,0,UOS_SEEK_END);
+    if (length<(int64_t)sizeof(header) || !read_at(file,header,sizeof(header),0) ||
+        obj_get(header,8)!=UINT64_C(0x00010102464c457f) || obj_get(header+16,4)!=0x00b70002 ||
+        obj_get(header+20,4)!=1 || obj_get(header+52,2)!=64 || obj_get(header+54,2)!=56 || obj_get(header+56,2)!=2) {
+        return false;
+    }
+    uint64_t at=obj_get(header+32,8),entry=obj_get(header+24,8),total=(uint64_t)length;
+    if (at<64 || at>total || sizeof(phdr)>total-at || !read_at(file,phdr,sizeof(phdr),at)) { return false; }
+    struct guest_segment segments[2];
+    if (!nested_segment(phdr,total,&segments[0]) || !nested_segment(phdr+56,total,&segments[1]) ||
+        segments[0].rights!=(HV_RAM_READ|HV_RAM_EXEC) || segments[1].rights!=(HV_RAM_READ|HV_RAM_WRITE) ||
+        (entry&3) || entry<segments[0].address || entry-segments[0].address>=segments[0].file) { return false; }
+    uint64_t cursor=NESTED_BASE;
+    for (unsigned i=0;i<2;++i) {
+        const struct guest_segment *s=&segments[i];
+        uint64_t end=(s->address+s->memory+UOS_HV_PAGE-1)&~(uint64_t)(UOS_HV_PAGE-1);
+        if (s->address<cursor || !map_span(vm,cursor,s->address,HV_RAM_READ|HV_RAM_WRITE) ||
+            !map_span(vm,s->address,end,s->rights)) { return false; }
+        cursor=end;
+        if (!s->file) { continue; }
+        struct uos_hv_call load={.op=HV_LOAD_SEGMENT,.handle=vm,.a=(uint64_t)file,.b=s->offset,.c=s->file};
+        memcpy(load.data.raw,&s->address,sizeof(s->address));
+        int64_t error=invoke(&load);
+        if (error) {
+            printf("ourvm: segment %u load failed (%lld)\n",i,(long long)error);
+            return false;
+        }
+    }
+    if (!map_span(vm,cursor,NESTED_BASE+NESTED_RAM,HV_RAM_READ|HV_RAM_WRITE) ||
+        simple(HV_FDT,vm,NESTED_BASE,NESTED_BASE,NESTED_RAM)) { return false; }
+    struct uos_hv_call regs={.op=HV_SET_REGS,.handle=vm,
+        .data.regs={.x={NESTED_BASE},.pc=entry,.pstate=0x3c5}};
+    return !invoke(&regs);
 }
 
 static unsigned step(uint64_t vm)
@@ -189,6 +257,68 @@ static int check_large_guest(void)
     return 0;
 }
 
+static bool check_network(const char *image)
+{
+    uint64_t vm=new_guest();
+    bool ok=vm && !simple(HV_NET_ENABLE,vm,1,0,0) && launch(vm,image,0) &&
+        wait_text(vm,"OurOS guest shell") && send_text(vm,"net\n") && wait_text(vm,"guest net ready");
+    const unsigned length=600;
+    for (unsigned off=0;ok && off<length;) {
+        unsigned bytes=length-off<UOS_HV_TRANSFER ? length-off : UOS_HV_TRANSFER;
+        struct uos_hv_call io={.op=HV_NET_PUSH,.handle=vm,.a=length,.b=off,.c=bytes};
+        for (unsigned i=0;i<bytes;++i) { io.data.raw[i]=(unsigned char)((off+i)*31u+7); }
+        ok=!invoke(&io);off+=bytes;
+    }
+    if (ok) { ok=wait_text(vm,"PASS: guest VirtIO-net chains and IRQ."); }
+    for (unsigned off=0;ok && off<length;) {
+        struct uos_hv_call io={.op=HV_NET_POP,.handle=vm,.a=off,.b=UOS_HV_TRANSFER};
+        if (invoke(&io) || !io.b || io.b>sizeof(io.data.raw) || io.c!=length || io.b>length-off) { ok=false;break; }
+        for (unsigned i=0;i<io.b;++i) {
+            unsigned char want=(unsigned char)((off+i)*31u+7);
+            if (!off && !i) { want^=0x42; }
+            if (io.data.raw[i]!=want) { ok=false;break; }
+        }
+        off+=(unsigned)io.b;
+    }
+    if (ok) { ok=send_text(vm,"quit\n") && halt(vm); }
+    if (vm && simple(HV_DESTROY,vm,0,0,0)) { ok=false; }
+    return ok;
+}
+
+static bool check_kernel(const char *image)
+{
+    int64_t file=uos_nfd_open(image,UOS_READ);
+    if (file<0) { return false; }
+    uint64_t vm=new_guest();
+    bool ok=vm && load_nested(vm,(unsigned)file);
+    if (uos_nfd_close((unsigned)file)) { ok=false; }
+    uos_puts(ok ? "ourvm: nested kernel ELF mapped\n" : "ourvm: failed to map the nested kernel ELF\n");
+    bool reached=false;
+    char output[UOS_HV_TRANSFER+1],line[256];unsigned used=0;
+    for (unsigned i=0;ok && i<5000 && !reached;++i) {
+        unsigned reason=step(vm);
+        size_t n=receive(vm,output,UOS_HV_TRANSFER);
+        if (n) { (void)uos_write(output,n); }
+        for (size_t j=0;j<n;++j) {
+            if (output[j]=='\r') { continue; }
+            if (output[j]=='\n') {
+                line[used]=0;used=0;
+                if (!strncmp(line,"Kernel monitor ready.",21)) { reached=true; }
+            } else if (used+1<sizeof(line)) { line[used++]=output[j]; }
+        }
+        if (!reason || reason==HV_EXIT_FAULT) {
+            struct uos_hv_event error;
+            while (event(vm,&error)) {
+                if (error.reason==HV_EXIT_FAULT) { printf("ourvm: nested fault pc=%llx esr=%llx ipa=%llx\n",
+                    (unsigned long long)error.pc,(unsigned long long)error.esr,(unsigned long long)error.ipa); }
+            }
+            ok=false;
+        }
+    }
+    if (vm && simple(HV_DESTROY,vm,0,0,0)) { ok=false; }
+    return ok && reached;
+}
+
 static int check(const char *image)
 {
     CHECK(!check_large_guest());
@@ -299,8 +429,15 @@ int app_main(void)
     int status=1;
     uint64_t vm=0;
     if (argc==2 && !strcmp(mode,"check")) { status=check("/boot/HVGUEST.BIN"); }
+    else if (argc==2 && !strcmp(mode,"netcheck")) {
+        status=check_network("/boot/HVGUEST.BIN") ? 0 : 1;
+        if (!status) { uos_puts("PASS: OurHV VirtIO-net framed RX, TX and vGIC completion.\n"); }
+    }
     else if (argc>=3 && uos_arg(2,path,sizeof(path))>0) {
-        if (!strcmp(mode,"load") && argc==3) {
+        if (!strcmp(mode,"kernelcheck") && argc==3) {
+            status=check_kernel(path) ? 0 : 1;
+            if (!status) { uos_puts("PASS: OurHV booted the unmodified OurOS kernel ELF to its monitor.\n"); }
+        } else if (!strcmp(mode,"load") && argc==3) {
             if (path_call(HV_LOAD,0,path,&vm)) { status=interact(vm,NULL); }
         } else if (!strcmp(mode,"boot")) {
             vm=new_guest();
@@ -315,6 +452,6 @@ int app_main(void)
     (void)uos_nfd_close(controller);
     return status;
 usage:
-    uos_puts("Usage: ourvm check | boot GUEST.BIN [/data/DISK.IMG [/data/CHECKPOINT]] | load /data/CHECKPOINT\n");
+    uos_puts("Usage: ourvm check | netcheck | kernelcheck KERNEL.ELF | boot GUEST.BIN [/data/DISK.IMG [/data/CHECKPOINT]] | load /data/CHECKPOINT\n");
     return 2;
 }

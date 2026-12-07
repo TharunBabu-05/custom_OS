@@ -64,7 +64,8 @@ static int extent_owner(bool owner)
     if (owner) {
         if (uos_mkdir(dir) || uos_vfs_control(UOS_VFS_CHMOD,dir,0750,0)) { return 41; }
         int fd=open(original,O_CREAT|O_EXCL|O_WRONLY,0600);
-        if (fd<0 || write(fd,"data",4)!=4 || close(fd) || uos_rename(original,renamed)) { return 42; }
+        if (fd<0 || write(fd,"data",4)!=4 || fsync(fd) || fdatasync(fd) || close(fd) || uos_rename(original,renamed)) { return 42; }
+        if (fsync(fd)!=-1 || errno!=EBADF) { return 42; }
         struct stat info;
         if (stat(renamed,&info) || info.st_uid!=70001 || info.st_gid!=80001 || (info.st_mode&0777)!=0600) {
             return 44;

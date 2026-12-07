@@ -590,13 +590,26 @@ enum fs_result kfile_write_mapping(uint64_t owner,uint64_t pin,const void *buffe
     enum fs_result result=write_at(owner,pin,buffer,bytes,offset,true,true,&count);
     return result==FS_OK && count!=bytes ? FS_IO : result;
 }
-enum fs_result kfile_sync_mapping(uint64_t owner,uint64_t pin)
+static enum fs_result sync_file(const struct descriptor *fd)
 {
-    const struct descriptor *fd=lookup(owner,pin);
-    if (!fd || !fd->mapping || !(fd->flags&KFILE_WRITE)) { return FS_BAD_HANDLE; }
     const char *p=fd->file->path,*prefix="/data/";
     while (*prefix && *p==*prefix) { ++p;++prefix; }
     return *prefix ? FS_OK : vfs_data_sync();
+}
+
+enum fs_result kfile_sync_mapping(uint64_t owner,uint64_t pin)
+{
+    const struct descriptor *fd=lookup(owner,pin);
+    return fd && fd->mapping && (fd->flags&KFILE_WRITE) ? sync_file(fd) : FS_BAD_HANDLE;
+}
+
+enum fs_result kfile_sync(uint64_t owner,uint64_t handle)
+{
+    if (operating) { return FS_BUSY; }
+    const struct descriptor *fd=lookup(owner,handle);
+    if (!fd || fd->mapping) { return FS_BAD_HANDLE; }
+    if (vfs_virtual(fd->file->path)) { return FS_UNSUPPORTED; }
+    return sync_file(fd);
 }
 
 enum fs_result kfile_stat(uint64_t owner,uint64_t handle,struct kfile_status *status)

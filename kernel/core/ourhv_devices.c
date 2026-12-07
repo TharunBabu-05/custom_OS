@@ -4,11 +4,12 @@
 #include "vfs.h"
 #include <string.h>
 
-#define AVAILABLE_IRQS (0xffffULL|(1ULL<<HV_IRQ_TIMER)|(1ULL<<HV_IRQ_BLOCK)|(1ULL<<HV_IRQ_CONSOLE))
+#define AVAILABLE_IRQS (0xffffULL|(1ULL<<HV_IRQ_TIMER)|(1ULL<<HV_IRQ_BLOCK)|(1ULL<<HV_IRQ_CONSOLE)|(1ULL<<HV_IRQ_NET))
 
 bool hv_mmio_reserved(uint64_t first,uint64_t end)
 {
-    return (first<HV_GICC+4096 && end>HV_GICD) || (first<HV_BLK+4096 && end>HV_BLK);
+    return (first<HV_GICC+4096 && end>HV_GICD) || (first<HV_UART+4096 && end>HV_UART) ||
+        (first<HV_BLK+4096 && end>HV_BLK);
 }
 
 unsigned hv_gic_irq(const struct hv_gic *g)
@@ -118,9 +119,43 @@ int64_t hv_console_in(struct hv_vm *vm,const void *data,unsigned size)
 int64_t hv_console_out(struct hv_vm *vm,void *data,unsigned size)
 { return local_socket_pty_read(vm->pty[0],data,size); }
 
-enum { VQ_NEXT=1,VQ_WRITE=2,VIRTIO_BLOCK=0,VIRTIO_TERMINAL=1,
+enum { VQ_NEXT=1,VQ_WRITE=2,VIRTIO_BLOCK=0,VIRTIO_TERMINAL=1,VIRTIO_NETWORK=2,NET_HEADER=12,
        COMPLETED_IRQ=1,CONFIG_IRQ=2,DRIVER_READY=15,NEEDS_RESET=64,DRIVER_FAILED=128 };
 struct buffer { uint64_t address;unsigned bytes,flags; };
+
+static struct hv_virtio *device_at(struct hv_vm *vm,unsigned device)
+{ return device==VIRTIO_NETWORK ? &vm->network.device : &vm->dev[device]; }
+
+enum fs_result hv_network_call(struct hv_vm *vm,struct uos_hv_call *io)
+{
+    struct hv_network *net=&vm->network;
+    if (io->op==HV_NET_ENABLE) {
+        if (vm->started || io->a!=1) { return FS_BAD_ARGUMENT; }
+        net->enabled=true;
+        return FS_OK;
+    }
+    if (!net->enabled) { return FS_NOT_READY; }
+    if (io->op==HV_NET_PUSH) {
+        if (io->a<14 || io->a>HV_FRAME_MAX || !io->c || io->c>sizeof(io->data.raw) ||
+            io->b>=io->a || io->c>io->a-io->b) { return FS_BAD_ARGUMENT; }
+        if (net->rx_size && net->rx_copied==net->rx_size) { return FS_AGAIN; }
+        if (io->b!=net->rx_copied || (io->b && io->a!=net->rx_size)) { return FS_BAD_ARGUMENT; }
+        net->rx_size=(unsigned)io->a;
+        memcpy(net->rx+net->rx_copied,io->data.raw,(size_t)io->c);
+        net->rx_copied+=(unsigned)io->c;
+    } else {
+        if (!net->tx_size) { return FS_AGAIN; }
+        if (io->a!=net->tx_copied || !io->b || io->b>sizeof(io->data.raw)) { return FS_BAD_ARGUMENT; }
+        unsigned bytes=net->tx_size-net->tx_copied;
+        if (bytes>io->b) { bytes=(unsigned)io->b; }
+        memcpy(io->data.raw,net->tx+net->tx_copied,bytes);
+        io->b=bytes;io->c=net->tx_size;
+        net->tx_copied+=bytes;
+        if (net->tx_copied==net->tx_size) { net->tx_size=net->tx_copied=0; }
+    }
+    hv_devices_poll(vm);
+    return FS_OK;
+}
 
 static bool chain(struct hv_vm *vm,const struct hv_queue *q,unsigned head,struct buffer entries[HV_QUEUE_MAX],unsigned *count)
 {
@@ -193,6 +228,36 @@ static int console_io(struct hv_vm *vm,unsigned queue,const struct buffer *entry
     return 1;
 }
 
+static int network_io(struct hv_vm *vm,unsigned queue,const struct buffer *entry,unsigned count,unsigned *written)
+{
+    struct hv_network *net=&vm->network;
+    if (!net->enabled) { return -1; }
+    bool receive=queue==0;
+    if (receive ? !net->rx_size || net->rx_copied!=net->rx_size : net->tx_size!=0) { return 0; }
+    unsigned capacity=0;
+    for (unsigned i=0;i<count;++i) {
+        if (!!(entry[i].flags&VQ_WRITE)!=receive) { return -1; }
+        capacity+=entry[i].bytes;
+    }
+    unsigned size=receive ? net->rx_size+NET_HEADER : capacity;
+    if (size<NET_HEADER+14 || size>NET_HEADER+HV_FRAME_MAX || capacity<size) { return -1; }
+    uint8_t packet[NET_HEADER+HV_FRAME_MAX]={0};
+    if (receive) { memcpy(packet+NET_HEADER,net->rx,net->rx_size); }
+    for (unsigned i=0,offset=0;i<count && offset<size;++i) {
+        unsigned bytes=entry[i].bytes;
+        if (bytes>size-offset) { bytes=size-offset; }
+        if (bytes && !hv_memory_copy(&vm->mem,entry[i].address,packet+offset,bytes,receive,false)) { return -1; }
+        offset+=bytes;
+    }
+    if (receive) { *written=size;net->rx_size=net->rx_copied=0; }
+    else {
+        if (packet[0] || packet[1]) { return -1; }
+        net->tx_size=size-NET_HEADER;
+        memcpy(net->tx,packet+NET_HEADER,net->tx_size);
+    }
+    return 1;
+}
+
 static bool queue_span(struct hv_vm *vm,const struct hv_queue *q)
 {
     unsigned n=q->count;
@@ -203,7 +268,7 @@ static bool queue_span(struct hv_vm *vm,const struct hv_queue *q)
 
 static bool drain(struct hv_vm *vm,unsigned device,unsigned id)
 {
-    struct hv_virtio *dev=&vm->dev[device];
+    struct hv_virtio *dev=device_at(vm,device);
     struct hv_queue *q=&dev->queue[id];
     if (!q->ready || (dev->status&DRIVER_READY)!=DRIVER_READY || (dev->status&(NEEDS_RESET|DRIVER_FAILED))) { return true; }
     uint8_t state[4];
@@ -217,7 +282,7 @@ static bool drain(struct hv_vm *vm,unsigned device,unsigned id)
         struct buffer entries[HV_QUEUE_MAX];
         if (!chain(vm,q,head,entries,&length)) { return false; }
         int status=device==VIRTIO_BLOCK ? (disk_io(vm,entries,length,&written) ? 1 : -1) :
-            console_io(vm,id,entries,length,&written);
+            device==VIRTIO_TERMINAL ? console_io(vm,id,entries,length,&written) : network_io(vm,id,entries,length,&written);
         if (status<=0) { return status==0; }
         store32(used,head);store32(used+4,written);
         if (!hv_memory_copy(&vm->mem,q->used+4+8*(q->completed%q->count),used,8,true,false)) { return false; }
@@ -231,16 +296,18 @@ static bool drain(struct hv_vm *vm,unsigned device,unsigned id)
 
 void hv_devices_poll(struct hv_vm *vm)
 {
-    for (unsigned i=0;i<2;++i) {
-        if (!drain(vm,VIRTIO_TERMINAL,i)) {
-            vm->dev[VIRTIO_TERMINAL].status|=NEEDS_RESET;
-            vm->dev[VIRTIO_TERMINAL].interrupt|=CONFIG_IRQ;
+    for (unsigned device=VIRTIO_TERMINAL;device<=VIRTIO_NETWORK;++device) {
+        for (unsigned i=0;i<2;++i) {
+            if (drain(vm,device,i)) { continue; }
+            struct hv_virtio *dev=device_at(vm,device);
+            dev->status|=NEEDS_RESET;dev->interrupt|=CONFIG_IRQ;
         }
     }
-    uint64_t mask=(1ULL<<HV_IRQ_BLOCK)|(1ULL<<HV_IRQ_CONSOLE);
+    uint64_t mask=(1ULL<<HV_IRQ_BLOCK)|(1ULL<<HV_IRQ_CONSOLE)|(1ULL<<HV_IRQ_NET);
     vm->gic.pending=(vm->gic.pending&~mask)|
         (vm->dev[VIRTIO_BLOCK].interrupt ? 1ULL<<HV_IRQ_BLOCK : 0)|
-        (vm->dev[VIRTIO_TERMINAL].interrupt ? 1ULL<<HV_IRQ_CONSOLE : 0);
+        (vm->dev[VIRTIO_TERMINAL].interrupt ? 1ULL<<HV_IRQ_CONSOLE : 0)|
+        (vm->network.device.interrupt ? 1ULL<<HV_IRQ_NET : 0);
 }
 
 static void address_part(uint64_t *address,unsigned offset,uint32_t value)
@@ -249,11 +316,43 @@ static void address_part(uint64_t *address,unsigned offset,uint32_t value)
     else { *address=(*address&~(uint64_t)UINT32_MAX)|value; }
 }
 
+static bool uart_mmio(struct hv_vm *vm,unsigned offset,bool write,uint32_t *value)
+{
+    uint32_t *reg;
+    switch (offset) {
+    case 0: {
+        if (write) {
+            uint8_t byte=(uint8_t)*value;
+            struct local_packet packet={.data=&byte,.bytes=1};
+            return local_socket_send(vm->pty[1],&packet)==1;
+        }
+        *value=vm->uart_pending ? vm->uart_input : 0;
+        vm->uart_pending=false;return true;
+    }
+    case 0x18:
+        if (write) { return false; }
+        if (!vm->uart_pending) { vm->uart_pending=local_socket_pty_read(vm->pty[1],&vm->uart_input,1)==1; }
+        *value=(1u<<7)|(vm->uart_pending ? 0u : 1u<<4);
+        return true;
+    case 0x24:reg=&vm->uart_integer;break;
+    case 0x28:reg=&vm->uart_fraction;break;
+    case 0x2c:reg=&vm->uart_format;break;
+    case 0x30:reg=&vm->uart_control;break;
+    case 0x38:reg=&vm->uart_mask;break;
+    case 4:case 0x34:case 0x3c:case 0x40:case 0x44:
+        if (!write) { *value=0; }return true;
+    default:return false;
+    }
+    if (write) { *reg=*value; } else { *value=*reg; }
+    return true;
+}
+
 bool hv_device_mmio(struct hv_vm *vm,uint64_t ipa,bool write,uint32_t *value)
 {
-    if (ipa<HV_BLK || ipa>=HV_CONSOLE+0x200) { return false; }
-    unsigned id=ipa>=HV_CONSOLE,at=(unsigned)(ipa&0x1ff);
-    struct hv_virtio *v=&vm->dev[id];
+    if (ipa>=HV_UART && ipa<HV_UART+4096) { return uart_mmio(vm,(unsigned)(ipa-HV_UART),write,value); }
+    if (ipa<HV_BLK || ipa>=HV_NET+0x200) { return false; }
+    unsigned id=(unsigned)((ipa-HV_BLK)/0x200),at=(unsigned)(ipa&0x1ff);
+    struct hv_virtio *v=device_at(vm,id);
     unsigned queues=id==VIRTIO_BLOCK ? 1 : 2;
     struct hv_queue *q=v->selector<queues ? &v->queue[v->selector] : NULL;
     uint32_t low=id==VIRTIO_BLOCK ? 1u<<9 : 0;
@@ -261,7 +360,8 @@ bool hv_device_mmio(struct hv_vm *vm,uint64_t ipa,bool write,uint32_t *value)
         switch (at) {
         case 0:*value=0x74726976;break;
         case 4:*value=2;break;
-        case 8:*value=id==VIRTIO_BLOCK ? (vm->disk ? 2 : 0) : 3;break;
+        case 8:*value=id==VIRTIO_BLOCK ? (vm->disk ? 2 : 0) :
+            id==VIRTIO_TERMINAL ? 3 : vm->network.enabled;break;
         case 12:*value=0x4f55524f;break;
         case 0x10:*value=v->dev_select==0 ? low : v->dev_select==1 ? 1 : 0;break;
         case 0x34:*value=q ? HV_QUEUE_MAX : 0;break;
@@ -296,7 +396,14 @@ bool hv_device_mmio(struct hv_vm *vm,uint64_t ipa,bool write,uint32_t *value)
         hv_devices_poll(vm);return true;
     case 0x64:v->interrupt&=~data;hv_devices_poll(vm);return true;
     case 0x70:
-        if (!data) { memset(v,0,sizeof(*v));hv_devices_poll(vm);return true; }
+        if (!data) {
+            memset(v,0,sizeof(*v));
+            if (id==VIRTIO_NETWORK) {
+                struct hv_network *net=&vm->network;
+                net->rx_size=net->rx_copied=net->tx_size=net->tx_copied=0;
+            }
+            hv_devices_poll(vm);return true;
+        }
         v->status=(v->status&NEEDS_RESET)|(data&(DRIVER_READY|DRIVER_FAILED));
         if ((data&8) && (v->driver_features[1]!=1 || (v->driver_features[0]&~low))) { v->status&=~8u; }
         return true;

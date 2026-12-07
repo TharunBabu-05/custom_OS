@@ -1,6 +1,11 @@
 #include "local_socket.h"
 #include "heap.h"
 #include "desktop_clipboard.h"
+#if defined(__aarch64__) && !__STDC_HOSTED__
+#include "cpu.h"
+#include "smp.h"
+#include "smp_lock.h"
+#endif
 #include <string.h>
 
 enum { ENDPOINT_LIMIT=64, PACKET_LIMIT=4 };
@@ -467,6 +472,40 @@ void local_socket_consume(uint64_t token,unsigned bytes)
         --socket->count;
     }
     if (control) { control->dispose(control);collect(); }
+}
+
+bool local_socket_slice_io(uint64_t token,void *data,size_t bytes,bool reading,int64_t *result)
+{
+    struct endpoint *socket=lookup(token);
+    if (!socket || !socket->connected || socket->backlog || socket->tty ||
+        socket->type!=UOS_SOCK_STREAM || !socket->peer || socket->peer->tty) { return false; }
+    if (!bytes) { *result=0;return true; }
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    static struct smp_lock locks[16];
+    uint64_t queue_owner=reading ? socket->token : socket->peer->token;
+    struct smp_lock *lock=&locks[queue_owner%(sizeof(locks)/sizeof(*locks))];
+    unsigned cpu=smp_current_slot();
+    if (!smp_lock_acquire(lock,cpu,timer_ticks(),timer_frequency()/10000)) { return false; }
+#endif
+    bool local=true;
+    if (reading) {
+        struct local_packet packet;
+        int64_t ready=local_socket_peek(token,&packet);
+        if (ready==UOS_EAGAIN || (ready>0 && packet.control)) { local=false; }
+        else if (ready<=0) { *result=ready; }
+        else {
+            unsigned count=bytes<packet.bytes ? (unsigned)bytes : packet.bytes;
+            memcpy(data,packet.data,count);local_socket_consume(token,count);
+            *result=count;
+        }
+    } else {
+        *result=local_socket_send(token,&(struct local_packet){.data=data,.bytes=(unsigned)bytes});
+        local=*result!=UOS_EAGAIN;
+    }
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    smp_lock_release(lock,cpu);
+#endif
+    return local;
 }
 
 unsigned local_socket_ready(uint64_t token)

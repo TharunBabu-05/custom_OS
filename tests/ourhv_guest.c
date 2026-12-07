@@ -12,10 +12,12 @@ struct queue {
 };
 
 static _Alignas(16) struct queue block,rx,tx;
+static _Alignas(16) struct queue net_rx,net_tx;
 static unsigned char sector[512],input[64],output[256];
 static volatile uint8_t status;
 static struct { uint32_t op,reserved;uint64_t sector; } request;
 static volatile unsigned timer_seen;
+static volatile unsigned network_seen;
 static volatile unsigned secondary_ready,sgi_seen;
 extern void guest_secondary_start(void);
 static uint32_t read_reg(uint64_t base,unsigned offset)
@@ -108,6 +110,10 @@ void guest_irq(void)
         ++timer_seen;
     }
     if (id==7) { ++sgi_seen; }
+    if (id==HV_IRQ_NET) {
+        write_reg(HV_NET,0x64,read_reg(HV_NET,0x60));
+        ++network_seen;
+    }
     if ((id&1023)<64) { write_reg(HV_GICC,16,id); }
 }
 
@@ -169,10 +175,37 @@ static void timer(void)
     while (!timer_seen) { wait(); }
     text("virtual timer IRQ delivered\n");
 }
+
+static bool network_test(void)
+{
+    static uint8_t buffer[12+600];
+    if (!begin(HV_NET,1) || !queue(HV_NET,0,&net_rx) || !queue(HV_NET,1,&net_tx)) { return false; }
+    write_reg(HV_NET,0x70,15);
+    text("guest net ready\n");
+    write_reg(HV_GICD,0,1);write_reg(HV_GICD,0x104,1u<<(HV_IRQ_NET-32));
+    write_reg(HV_GICC,4,0xf0);write_reg(HV_GICC,0,1);
+    __asm__ volatile("msr daifclr,#2" ::: "memory");
+    net_rx.desc[0]=(struct item){(uintptr_t)buffer,sizeof(buffer),WRITE|NEXT,1};
+    net_rx.desc[0].bytes=28;
+    net_rx.desc[1]=(struct item){(uintptr_t)(buffer+28),sizeof(buffer)-28,WRITE,0};
+    submit(HV_NET,0,&net_rx);complete(&net_rx);
+    if (net_rx.used.items[0].bytes!=sizeof(buffer)) { return false; }
+    for (unsigned i=0;i<600;++i) { if (buffer[12+i]!=(uint8_t)(i*31u+7)) { return false; } }
+    buffer[12]^=0x42;
+    net_tx.desc[0]=(struct item){(uintptr_t)buffer,12,NEXT,1};
+    net_tx.desc[1]=(struct item){(uintptr_t)(buffer+12),600,0,0};
+    submit(HV_NET,1,&net_tx);complete(&net_tx);
+    while (!network_seen) { wait(); }
+    return true;
+}
 static bool instruction(const char *line,bool disk)
 {
     if (same(line,"quit")) { (void)psci(0x84000008,0,0,0);return false; }
     if (same(line,"irq")) { timer();return true; }
+    if (same(line,"net")) {
+        text(network_test() ? "PASS: guest VirtIO-net chains and IRQ.\n" : "FAIL: guest VirtIO-net.\n");
+        return true;
+    }
     if (same(line,"smp")) { if (start_secondary()) { release_secondary(); }return true; }
     if (same(line,"hold")) {
         if (start_secondary()) { text("guest secondary online\n"); }

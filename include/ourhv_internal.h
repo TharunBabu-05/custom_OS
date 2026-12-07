@@ -2,6 +2,7 @@
 #define OUROS_OURHV_INTERNAL_H
 #include "ourhv_abi.h"
 #include "ourhv_context.h"
+#include "fpsimd.h"
 #include "ramfs.h"
 
 enum { HV_VMS=4,HV_SLOTS=12,HV_PAGES=16384,HV_TABLES=128,HV_EVENTS=16,HV_QUEUE_MAX=32 };
@@ -29,16 +30,28 @@ struct hv_virtio {
     struct hv_queue queue[2];
     uint32_t driver_features[2],dev_select,drv_select,selector,status,interrupt;
 };
+struct hv_network {
+    struct hv_virtio device;
+    uint8_t rx[HV_FRAME_MAX],tx[HV_FRAME_MAX];
+    unsigned rx_size,rx_copied,tx_size,tx_copied;
+    bool enabled;
+};
 struct hv_vm {
     uint64_t token,owner,clock_base,disk,disk_bytes,pty[2],lost;
     struct hv_context regs;
     struct hv_context secondary_regs;
+    struct fp_state fp[2];
+    bool fp_used[2];
     struct hv_memory mem;
     struct hv_gic gic;
     struct hv_gic secondary_gic;
     struct hv_virtio dev[2];
+    struct hv_network network;
     struct uos_hv_event events[HV_EVENTS];
     unsigned event_at,event_count;
+    uint32_t uart_control,uart_format,uart_mask,uart_integer,uart_fraction;
+    unsigned char uart_input;
+    bool uart_pending;
     bool running,started,halted,secondary_online;
     unsigned next_cpu;
     uint8_t sgi_sources[2][16];
@@ -59,6 +72,7 @@ unsigned hv_gic_irq(const struct hv_gic *);
 bool hv_gic_mmio(struct hv_gic *,uint64_t ipa,bool write,uint32_t *value);
 void hv_devices_poll(struct hv_vm *);
 bool hv_device_mmio(struct hv_vm *,uint64_t ipa,bool write,uint32_t *value);
+enum fs_result hv_network_call(struct hv_vm *,struct uos_hv_call *);
 bool hv_attach_disk(struct hv_vm *,const char *path);
 void hv_detach_disk(struct hv_vm *);
 bool hv_console_open(struct hv_vm *);
