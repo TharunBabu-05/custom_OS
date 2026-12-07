@@ -63,7 +63,7 @@ static _Alignas(16) unsigned char tss[104];
 static struct ap_worker {
     uint64_t gdt[7];
     unsigned char tss[104];
-    unsigned completed;
+    uint32_t completed;
     uint64_t result;
 } workers[AP_LIMIT];
 static uint64_t ap_online;
@@ -125,6 +125,26 @@ static void load_idt(void)
     __asm__ volatile("lidt %0"::"m"(descriptor):"memory");
 }
 
+/* Poll a 32-bit status counter across LAPIC timer slices so loaded TCG guests avoid spurious timeouts. */
+static bool wait_u32(const volatile uint32_t *value,uint32_t target,bool at_least,unsigned slices)
+{
+    for (unsigned slice=0;slice<slices;++slice) {
+        uint32_t current=__atomic_load_n(value,__ATOMIC_ACQUIRE);
+        if (at_least ? current>=target : current==target) { return true; }
+        local_apic[0x380/4]=1000000;
+        while (local_apic[0x390/4]) {
+            current=__atomic_load_n(value,__ATOMIC_ACQUIRE);
+            if (at_least ? current>=target : current==target) {
+                local_apic[0x380/4]=0;
+                return true;
+            }
+            __asm__ volatile("pause");
+        }
+    }
+    uint32_t current=__atomic_load_n(value,__ATOMIC_ACQUIRE);
+    return at_least ? current>=target : current==target;
+}
+
 static void interrupt_init(void)
 {
     install_tss(x86_gdt,tss,(uintptr_t)x86_syscall_top);
@@ -152,9 +172,8 @@ static void interrupt_init(void)
     io[0]=0x11+2*UART_IRQ;io[4]=local_apic[0x20/4]&0xff000000;
     io[0]=0x10+2*UART_IRQ;io[4]=UART_VECTOR;
     out8(COM+1,2);
-    local_apic[0x380/4]=1000000;
     __asm__ volatile("sti":::"memory");
-    while (!x86_uart_irqs && local_apic[0x390/4]) { __asm__ volatile("pause"); }
+    (void)wait_u32(&x86_uart_irqs,1,true,300);
     __asm__ volatile("cli":::"memory");
     io[0]=0x10+2*UART_IRQ;io[4]=1u<<16|UART_VECTOR;
     if (x86_uart_irqs!=1) { x86_fault(); }
@@ -214,8 +233,8 @@ static void verify_workers(void)
         for (unsigned cpu=0;cpu<AP_LIMIT;++cpu) {
             if (!(online&(UINT64_C(1)<<cpu))) { continue; }
             struct ap_worker *worker=&workers[cpu];
-            for (unsigned retry=0;retry<8 && __atomic_load_n(&worker->completed,__ATOMIC_ACQUIRE)!=epoch;++retry) {
-                ap_delay(1000000);
+            for (unsigned retry=0;retry<30 && !wait_u32(&worker->completed,epoch,false,10);++retry) {
+                ipi(0xc0000|WORKER_VECTOR);
             }
             if (__atomic_load_n(&worker->completed,__ATOMIC_ACQUIRE)!=epoch ||
                 worker->result!=worker_result(cpu,epoch)) { x86_fault(); }
@@ -237,8 +256,7 @@ static void start_secondary_cpus(void)
     ipi(0xcc500);ap_delay(1000000);
     ipi(0xc4608);ap_delay(100000);
     ipi(0xc4608);
-    for (unsigned i=0;i<8 && __atomic_load_n(&x86_aps,__ATOMIC_ACQUIRE)<logical-1;++i) { ap_delay(1000000); }
-    if (__atomic_load_n(&x86_aps,__ATOMIC_ACQUIRE)!=logical-1) { x86_fault(); }
+    if (!wait_u32(&x86_aps,logical-1,false,300)) { x86_fault(); }
     print("PASS: x86_64 INIT-SIPI-SIPI secondary CPUs entered long mode.\n");
     verify_workers();
 }
