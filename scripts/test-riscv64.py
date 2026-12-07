@@ -132,7 +132,7 @@ def main(qemu, kernel, disk, storage="readonly"):
          "PASS: RV64 fork resumed a child with private stack and writable ELF data."),
         ("run -t 1 /boot/SPIN.ELF", r"user:/$ run -t 1 /boot/SPIN.ELF", "child exit=124"),
         ("echo rv-pipeline | cat | cat", "user:/$ echo rv-pipeline | cat | cat", "pipeline exit=0"),
-        ("cat /boot/SHELL.ELF | cat", "user:/$ cat /boot/SHELL.ELF | cat", "shell: launch/wait failed"),
+        ("cat /boot/SHELL.ELF | cat | wc", "user:/$ cat /boot/SHELL.ELF | cat | wc", "pipeline exit=0"),
         ("echo rv-seven | cat | cat | cat | cat | cat | cat",
          "user:/$ echo rv-seven | cat | cat | cat | cat | cat | cat", "pipeline exit=0"),
     ]
@@ -143,6 +143,11 @@ def main(qemu, kernel, disk, storage="readonly"):
                 ("run /boot/RVUDP.ELF", "user:/$ run /boot/RVUDP.ELF",
                  "PASS: RV64 EL0 UDP payload and checksum verified."),
                 ("mkdir /data/rv64", "user:/$ mkdir /data/rv64", ""),
+                ("echo rv-redirection > /data/rv64/input", "user:/$ echo rv-redirection > /data/rv64/input", "child exit=0"),
+                ("cat < /data/rv64/input | cat > /data/rv64/output",
+                 "user:/$ cat < /data/rv64/input | cat > /data/rv64/output", "pipeline exit=0"),
+                ("echo appended | cat >> /data/rv64/output",
+                 "user:/$ echo appended | cat >> /data/rv64/output", "pipeline exit=0"),
                 ("write /data/rv64/original persistent-rv64", "user:/$ write /data/rv64/original persistent-rv64", ""),
                 ("mv /data/rv64/original /data/rv64/saved", "user:/$ mv /data/rv64/original /data/rv64/saved", ""),
                 ("sync", "user:/$ sync", ""),
@@ -150,7 +155,9 @@ def main(qemu, kernel, disk, storage="readonly"):
         interaction += [
             ("cd /data/rv64", "user:/$ cd /data/rv64", ""),
             ("cat saved", "user:/data/rv64$ cat saved", "persistent-rv64"),
+            ("cat output", "user:/data/rv64$ cat output", "appended"),
         ]
+        expected.add("rv-redirection")
     with socket.socket() as listener, socket.socket() as network, errors.open("wb") as stderr, capture.open("w", encoding="utf-8") as log:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
@@ -179,6 +186,7 @@ def main(qemu, kernel, disk, storage="readonly"):
             step = 0
             confirmed = False
             exits = 0
+            streamed = False
             try:
                 conn, _ = listener.accept()
                 with conn, conn.makefile("rb") as serial, ExitStack() as sockets:
@@ -228,9 +236,12 @@ def main(qemu, kernel, disk, storage="readonly"):
                                 enter(interaction[step][0] if step < len(interaction) else "exit")
                         if line == "child exit=0":
                             exits += 1
+                        fields = line.split()
+                        if len(fields) == 3 and all(field.isascii() and field.isdecimal() for field in fields):
+                            streamed |= int(fields[2])>32768
                         expected = {marker for marker in expected if not line.startswith(marker)}
                 if (guest.wait(timeout=2) or sent != selftest or expected or writes != 2*selftest
-                        or step != len(interaction) or exits != 2+(storage == "write")):
+                        or step != len(interaction) or exits != 2+2*(storage == "write") or not streamed):
                     raise RuntimeError(f"Missing RV64 checks {sorted(expected)}; step={step}, child exits={exits}")
             except TimeoutError as error:
                 raise RuntimeError(f"RV64 guest did not shut down. See {capture} and {errors}.") from error

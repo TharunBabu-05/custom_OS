@@ -6,7 +6,8 @@
 enum { PCI_ADDRESS=0xcf8,PCI_DATA=0xcfc,QUEUE_MAX=256,ITEM_BYTES=512,
        FEATURES=4,QUEUE_PFN=8,QUEUE_SIZE=12,QUEUE_SELECT=14,NOTIFY=16,STATUS=18,
        INTERRUPT_STATUS=19,CONFIG=20,DESC_NEXT=1,DESC_WRITE=2,
-       NET_HEADER=10,NET_FRAME=1514,NET_MAC=1u<<5 };
+       NET_HEADER=10,NET_FRAME=1514,NET_MAC=1u<<5,
+       BLOCK_READ=0,BLOCK_WRITE=1,BLOCK_FLUSH=4,FEATURE_RO=1u<<5,FEATURE_FLUSH=1u<<9 };
 struct descriptor { uint64_t address;uint32_t length;uint16_t flags,next; };
 struct used_item { uint32_t descriptor,length; };
 struct request { uint32_t type,priority;uint64_t sector; };
@@ -97,23 +98,28 @@ static bool take(struct queue *queue,struct used_item *item)
     return true;
 }
 
-static enum block_result read_sector(void *unused,uint64_t lba,unsigned char *out)
+static enum block_result block_request(unsigned kind,uint64_t lba,void *out,const void *in)
 {
-    (void)unused;
     if (!ready) { return BLOCK_NOT_READY; }
     struct descriptor *descriptors=storage.descriptors;
-    request=(struct request){.sector=lba};
+    request=(struct request){.type=kind,.sector=lba};
     completion=UINT8_MAX;
     descriptors[0]=(struct descriptor){(uintptr_t)&request,sizeof(request),DESC_NEXT,1};
-    descriptors[1]=(struct descriptor){(uintptr_t)bounce,sizeof(bounce),DESC_NEXT|DESC_WRITE,2};
-    descriptors[2]=(struct descriptor){(uintptr_t)&completion,1,DESC_WRITE,0};
+    unsigned status=1;
+    if (kind!=BLOCK_FLUSH) {
+        if (in) { memcpy(bounce,in,sizeof(bounce)); }
+        descriptors[1]=(struct descriptor){(uintptr_t)bounce,sizeof(bounce),DESC_NEXT|(out ? DESC_WRITE : 0),2};
+        status=2;
+    }
+    descriptors[status]=(struct descriptor){(uintptr_t)&completion,1,DESC_WRITE,0};
     submit(&storage,io,0);
     for (unsigned poll=0;poll<10000000;++poll) {
         struct used_item item;
         if (take(&storage,&item)) {
             (void)inb(io+INTERRUPT_STATUS);
-            if (completion || item.descriptor || item.length!=sizeof(bounce)+1) { return BLOCK_IO; }
-            memcpy(out,bounce,sizeof(bounce));
+            /* Legacy accepting devices have differed on used length reporting. */
+            if (completion!=0 || item.descriptor) { return BLOCK_IO; }
+            if (out) { memcpy(out,bounce,sizeof(bounce)); }
             return BLOCK_OK;
         }
         __asm__ volatile("pause");
@@ -123,13 +129,24 @@ static enum block_result read_sector(void *unused,uint64_t lba,unsigned char *ou
     return BLOCK_TIMEOUT;
 }
 
+static enum block_result read_sector(void *unused,uint64_t lba,unsigned char *out)
+{ (void)unused;return block_request(BLOCK_READ,lba,out,NULL); }
+
+static enum block_result write_sector(void *unused,uint64_t lba,const unsigned char *in)
+{ (void)unused;return block_request(BLOCK_WRITE,lba,NULL,in); }
+
+static enum block_result flush_block(void *unused)
+{ (void)unused;return block_request(BLOCK_FLUSH,0,NULL,NULL); }
+
 bool x86_virtio_blk_attach(struct block_device *device)
 {
     if (!device || ready || !(io=pci_io(0x1001))) { return false; }
     outb(io+STATUS,0);
     outb(io+STATUS,1);
     outb(io+STATUS,3);
-    outl(io+FEATURES,0);
+    unsigned offered=inl(io);
+    bool writable=!(offered&FEATURE_RO) && (offered&FEATURE_FLUSH);
+    outl(io+FEATURES,offered&(FEATURE_RO|FEATURE_FLUSH));
     if (!queue_setup(&storage,io,0)) {
         outb(io+STATUS,0x83);
         return false;
@@ -137,7 +154,8 @@ bool x86_virtio_blk_attach(struct block_device *device)
     uint64_t sectors=(uint64_t)inl(io+CONFIG+4)<<32|inl(io+CONFIG);
     if (!sectors) { outb(io+STATUS,0x83);return false; }
     outb(io+STATUS,7);
-    *device=(struct block_device){.name="VirtIO PCI block",.sectors=sectors,.capacity_known=true,.read=read_sector};
+    *device=(struct block_device){.name="VirtIO PCI block",.sectors=sectors,.capacity_known=true,.read=read_sector,
+        .write=writable ? write_sector : NULL,.flush=writable ? flush_block : NULL};
     ready=true;
     return true;
 }

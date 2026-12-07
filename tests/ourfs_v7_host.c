@@ -76,7 +76,7 @@ static void verify_blocks(struct media *disk,const struct ourfs_v7_edit *changes
         assert(!memcmp(newer ? changes[i].bytes : want,disk->durable[slot(HOME+i)],sizeof(want)));
     }
 }
-enum { VOL_SECTORS=256,VOL_START=64,VOL_HOME=72 };
+enum { VOL_SECTORS=16384,VOL_START=64,VOL_HOME=72 };
 static unsigned char volume_disk[VOL_SECTORS][512];
 static unsigned writes_until_cut;
 static bool cut_enabled;
@@ -234,6 +234,40 @@ static void checked_volume_test(void)
     puts("PASS: v7 snapshot publication is atomic across seven interruption points and shares the original extent leaf.");
 }
 
+static void chained_extents(void)
+{
+    static struct ourfs_v7_mutation work;
+    static unsigned char source[OURFS_V7_WRITE_MAX];
+    const struct block_device device={.sectors=VOL_SECTORS,.capacity_known=true,
+        .read=volume_read,.write=volume_write,.flush=volume_flush};
+    memset(volume_disk,0,sizeof(volume_disk));
+    unsigned char *super=volume_disk[VOL_START];
+    memcpy(super,"OUROSFV7",8);
+    const uint64_t fields[]={(VOL_SECTORS-VOL_START)/8,5,11,12,6,8,25,OURFS_V7_CHECKED};
+    for (unsigned i=0;i<sizeof(fields)/sizeof(*fields);++i) { field(super,(i+1)*8,fields[i]); }
+    field(volume_disk[104],0,2);field(volume_disk[104],8,1);
+    volume_disk[152][0]=255;volume_disk[152][1]=15;
+    struct ourfs_v7_volume v;
+    unsigned char validation[1024],chunk[4097];
+    size_t got;
+    for (size_t at=0;at<sizeof(source);++at) { source[at]=(unsigned char)(at%251); }
+    assert(ourfs_v7_volume_open(&v,&device,VOL_START)==FS_OK);
+    assert(ourfs_v7_replace(&v,&work,"/large",sizeof(source),0,source,sizeof(source),false)==FS_OK);
+    assert(ourfs_v7_validate(&v,validation,sizeof(validation))==FS_OK);
+    assert(ourfs_v7_reflink(&v,&work,"/large","/clone")==FS_OK);
+    assert(ourfs_v7_validate(&v,validation,sizeof(validation))==FS_OK);
+    assert(ourfs_v7_replace(&v,&work,"/large",1,0,"x",1,false)==FS_OK);
+    for (size_t at=0;at<sizeof(source);at+=got) {
+        assert(ourfs_v7_read(&v,"/clone",at,chunk,sizeof(chunk),&got)==FS_OK && got);
+        assert(!memcmp(chunk,source+at,got));
+    }
+    assert(ourfs_v7_unlink(&v,&work,"/clone",false)==FS_OK);
+    assert(ourfs_v7_unlink(&v,&work,"/large",false)==FS_OK);
+    assert(ourfs_v7_validate(&v,validation,sizeof(validation))==FS_OK);
+    assert(volume_disk[152][1]==15);
+    puts("PASS: checked v7 published a 2 MiB extent chain, retained its reflink, and reclaimed every block.");
+}
+
 int main(void)
 {
     static struct media disk;
@@ -293,4 +327,5 @@ int main(void)
     puts("PASS: read-only check, corruption refusal, journal reuse, and destination validation.");
     volume_test();
     checked_volume_test();
+    chained_extents();
 }

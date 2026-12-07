@@ -20,11 +20,14 @@ PLIC receive interrupts and provides ARP, ICMP echo, and connected EL0
 IPv4 UDP at `192.0.2.2/24`. UDP receive waits are bounded by the requested
 timeout and the process deadline.
 The shell resolves commands in `/boot` and runs pipelines of up to seven
-stages. On this RV64 runtime, stages execute in order on the boot hart with
-a 32 KiB buffer between stages and a shared deadline. A stage fails if its
-output exceeds the buffer. File redirection, streaming pipes, namespaces,
-the full monitor, and concurrent interactive execution across harts are
-still open. TCP/HTTP/TLS userland and dynamic ELF linking remain open.
+stages. A round-robin scheduler time-slices stages on the boot hart and
+resumes them when their 4 KiB pipe becomes readable or writable. All
+stages share a deadline. Input redirection reads a regular file and output
+redirection publishes to writable `/data` after a successful run. The v5
+file-size limit applies to redirected output. QEMU streams a binary larger
+than 32 KiB through the rings and checks `<`, `>` and `>>` across a reboot.
+Namespaces, the full monitor, concurrent interactive execution across
+harts, TCP/HTTP/TLS, and dynamic ELF linking remain open.
 The optional boot
 self-tests exercise PLIC receive, SBI timer delivery, and a two-hart slice
 using the shared scheduler queue before starting the shell.

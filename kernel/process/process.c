@@ -32,6 +32,7 @@
 #include "kfile.h"
 #include "fuse.h"
 #include "vfs.h"
+#include "ourfs_v7.h"
 #include "namespace.h"
 #include "heap.h"
 #include "irq.h"
@@ -4347,7 +4348,9 @@ static int64_t file_operation(struct process *p,struct exception_frame *f)
     char resolved[RAMFS_PATH_MAX];
     enum fs_result resolved_result=vfs_resolve_in(process_root(p),p->cwd,source,resolved,&dir,true);
     if (resolved_result==FS_NOT_FOUND) { return UOS_ENOENT; }
-    if (resolved_result!=FS_OK || dir || vfs_file_size(resolved,&bytes)!=FS_OK || bytes>(copying ? VFS_FILE_MAX : 65536u)) { return UOS_ERROR; }
+    size_t limit=copying ? vfs_write_limit(absolute) : 65536u;
+    if (copying && limit>OURFS_V7_WRITE_MAX) { limit=OURFS_V7_WRITE_MAX; }
+    if (resolved_result!=FS_OK || dir || vfs_file_size(resolved,&bytes)!=FS_OK || bytes>limit) { return UOS_ERROR; }
     if (kfile_open(p->owner,"/",resolved,KFILE_READ,&h)!=FS_OK) { return UOS_ERROR; }
     if (!copying && bytes>4096 && !service_slice) {
         struct file_hash_job *job=kmalloc(sizeof(*job));
@@ -4356,25 +4359,34 @@ static int64_t file_operation(struct process *p,struct exception_frame *f)
         p->file_hash=job;++hashes_pending;set_status(p,HASH_WAIT);
         return 0;
     }
+    unsigned char *contents=process_io.file;
+    if (copying && bytes>sizeof(process_io.file)) {
+        contents=kvmalloc(bytes);
+        if (!contents) { (void)kfile_close(p->owner,h);return UOS_ENOMEM; }
+    }
     struct sha256 hash;sha256_init(&hash);
     for (uint32_t at=0;at<bytes;) {
         size_t wanted=bytes-at;if (wanted>sizeof(buffer)) { wanted=sizeof(buffer); }
         if (kfile_read(p->owner,h,buffer,wanted,&n)!=FS_OK || n!=wanted) { goto done; }
-        if (copying) { copy(process_io.file+at,buffer,n); }else { sha256_update(&hash,buffer,n); }at+=(uint32_t)n;
+        if (copying) { copy(contents+at,buffer,n); }else { sha256_update(&hash,buffer,n); }at+=(uint32_t)n;
     }
     if (!copying) { sha256_final(&hash,digest);user_copy(p,c,digest,32,true);result=0;goto done; }
     /* Kernel calls are serialized with IRQs masked. Existence check, complete
      * source read and destination publication cannot race another process. */
-    if (vfs_write(absolute,process_io.file,bytes)!=FS_OK || kfile_open(p->owner,"/",absolute,KFILE_READ,&verify)!=FS_OK) { goto done; }
+    if (vfs_write(absolute,contents,bytes)!=FS_OK || kfile_open(p->owner,"/",absolute,KFILE_READ,&verify)!=FS_OK) { goto done; }
     for (uint32_t at=0;at<bytes;) {
         size_t wanted=bytes-at;if (wanted>sizeof(buffer)) { wanted=sizeof(buffer); }
         if (kfile_read(p->owner,verify,buffer,wanted,&n)!=FS_OK || n!=wanted) { goto done; }
-        for (size_t i=0;i<n;++i) { if (buffer[i]!=process_io.file[at+i]) { goto done; } }at+=(uint32_t)n;
+        for (size_t i=0;i<n;++i) { if (buffer[i]!=contents[at+i]) { goto done; } }at+=(uint32_t)n;
     }
     result=bytes;
 done:
     if (verify && kfile_close(p->owner,verify)!=FS_OK) { result=UOS_ERROR; }
     if (kfile_close(p->owner,h)!=FS_OK) { result=UOS_ERROR; }
+    if (contents!=process_io.file) {
+        zero(contents,bytes);
+        if (!kfree(contents)) { result=UOS_ERROR; }
+    }
     zero(process_io.file,sizeof(process_io.file));zero(buffer,sizeof(buffer));zero(digest,sizeof(digest));zero(&hash,sizeof(hash));return result;
 }
 static int64_t environment_call(struct process *p,struct exception_frame *f)

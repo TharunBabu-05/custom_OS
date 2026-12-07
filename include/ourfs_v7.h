@@ -24,7 +24,7 @@ enum fs_result ourfs_v7_replay(const struct ourfs_v7_journal *);
 /* Prototype volume layout. A superblock defines 4 KiB allocation units,
  * contiguous inode and bitmap areas, and the beginning of metadata/data space. */
 enum { OURFS_V7_BLOCK_SECTORS=8,OURFS_V7_INODES=4096,OURFS_V7_CHECKED=1,
-       OURFS_V7_WRITE_BLOCKS=8,OURFS_V7_WRITE_MAX=32768,OURFS_V7_MUTATION_EDITS=20 };
+       OURFS_V7_LEAF_ROWS=8,OURFS_V7_WRITE_MAX=2*1024*1024,OURFS_V7_MUTATION_EDITS=20 };
 struct ourfs_v7_volume {
     const struct block_device *device;
     uint64_t first,blocks,inodes,bitmap,data;
@@ -41,7 +41,7 @@ enum fs_result ourfs_v7_read(const struct ourfs_v7_volume *,const char *,uint64_
 struct ourfs_v7_mutation {
     struct ourfs_v7_edit edits[OURFS_V7_MUTATION_EDITS];
     unsigned count;
-    unsigned char block[OURFS_V7_WRITE_MAX/OURFS_V7_WRITE_BLOCKS];
+    unsigned char block[OURFS_V7_BLOCK_SECTORS*OURFS_V7_SECTOR];
 };
 enum fs_result ourfs_v7_replace(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,
     uint64_t size,uint64_t offset,const void *,size_t,bool preserve);

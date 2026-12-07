@@ -1,6 +1,7 @@
 """Mount a scratch v7 volume, replay a prepared commit, and reopen it."""
 import argparse
 import hashlib
+import re
 from pathlib import Path
 import runpy
 import shutil
@@ -81,6 +82,15 @@ def run(source, kernel, qemu):
                     guest.send("mv /data/docs/replay.txt /data/current")
                     guest.send("rmdir /data/docs")
                     guest.check("stat /data/docs", "fs: path not found")
+                guest.check("appshell","OurOS EL0 shell")
+                compare="cmp /boot/UHTTPD.ELF /data/large.elf"
+                if not reuse:
+                    compare="cp /boot/UHTTPD.ELF /data/large.elf && " + compare
+                guest.check(compare,"child exit=0")
+                guest.check("exit","App resources restored")
+                size=guest.check("stat /data/large.elf","type=file bytes=")
+                if int(re.search(r"bytes=(\d+)",size).group(1))<=32768:
+                    raise RuntimeError("v7 fixture did not use multiple extent leaves")
                 guest.check("cat /data/clone", "original")
                 guest.check("cat /data/checkpoint/replay.txt", "original")
                 guest.check("cat /data/current", "changed")
@@ -88,7 +98,7 @@ def run(source, kernel, qemu):
                 guest.check("poweroff", "Poweroff: storage synchronized")
                 if guest.process.wait(timeout=10):
                     raise RuntimeError("checked v7 QEMU shutdown failed")
-        print("PASS: checked v7 VFS writes, snapshots, reflink isolation, rename, removal, and reboot retention.")
+        print("PASS: checked v7 multi-leaf VFS writes, snapshots, reflink isolation, rename, removal, and reboot retention.")
 
 
 if __name__=="__main__":

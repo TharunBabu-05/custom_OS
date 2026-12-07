@@ -205,17 +205,17 @@ static enum fs_result file_extents(const struct ourfs_v7_volume *v,unsigned char
     unsigned char *leaves,uint64_t extent,uint64_t file_blocks)
 {
     uint64_t prior_end=0;
+    bool shared=extent && extent<v->blocks && leaves && has_bit(leaves,extent);
+    if (extent>=v->data && extent<v->blocks && leaves && !shared) { (void)set_bit(leaves,extent); }
     while (extent) {
         if (extent<v->data || extent>=v->blocks) { return FS_CORRUPT; }
-        bool shared=leaves && has_bit(leaves,extent);
         if (!shared && !set_bit(bitmap,extent)) { return FS_CORRUPT; }
-        if (leaves && !shared) { (void)set_bit(leaves,extent); }
         unsigned char sector[OURFS_V7_SECTOR];
         if (read_block(v,extent,sector)!=FS_OK) { return FS_IO; }
         uint64_t count=get64(sector+8);
         bool checked=v->features==OURFS_V7_CHECKED;
         unsigned step=checked ? V7_CHECKED_ROW : 24;
-        if (!count || count>(checked ? OURFS_V7_WRITE_BLOCKS : V7_EXTENTS) || (checked && get64(sector))) { return FS_CORRUPT; }
+        if (!count || count>(checked ? OURFS_V7_LEAF_ROWS : V7_EXTENTS)) { return FS_CORRUPT; }
         for (unsigned i=0;i<count;++i) {
             const unsigned char *row=sector+16+step*i;
             uint64_t logical=get64(row),physical=get64(row+8),blocks=get64(row+16);
@@ -389,7 +389,7 @@ enum fs_result ourfs_v7_read(const struct ourfs_v7_volume *v,const char *path,ui
         uint64_t entries=get64(leaf+8);
         bool checked=v->features==OURFS_V7_CHECKED;
         unsigned step=checked ? V7_CHECKED_ROW : 24;
-        if (!entries || entries>(checked ? OURFS_V7_WRITE_BLOCKS : V7_EXTENTS) || (checked && get64(leaf))) { return FS_CORRUPT; }
+        if (!entries || entries>(checked ? OURFS_V7_LEAF_ROWS : V7_EXTENTS)) { return FS_CORRUPT; }
         for (unsigned i=0;i<entries;++i) {
             const unsigned char *row=leaf+16+step*i;
             uint64_t logical=get64(row),physical=get64(row+8),span=get64(row+16);
@@ -508,16 +508,25 @@ static enum fs_result release_file(const struct ourfs_v7_volume *v,struct ourfs_
         if (r!=FS_OK) { return r; }
         if (get64(sector)==V7_REGULAR && get64(sector+24)==leaf) { return FS_OK; }
     }
-    if (read_block(v,leaf,sector)!=FS_OK) { return FS_IO; }
-    uint64_t count=get64(sector+8);
-    if (get64(sector) || !count || count>OURFS_V7_WRITE_BLOCKS) { return FS_CORRUPT; }
-    for (unsigned i=0;i<count;++i) {
-        const unsigned char *row=sector+16+i*V7_CHECKED_ROW;
-        if (get64(row+16)!=1) { return FS_CORRUPT; }
-        enum fs_result r=free_block(v,work,get64(row+8));
+    uint64_t logical=0;
+    while (leaf) {
+        if (leaf<v->data || leaf>=v->blocks) { return FS_CORRUPT; }
+        if (read_block(v,leaf,sector)!=FS_OK) { return FS_IO; }
+        uint64_t entries=get64(sector+8);
+        if (!entries || entries>OURFS_V7_LEAF_ROWS) { return FS_CORRUPT; }
+        for (unsigned i=0;i<entries;++i) {
+            const unsigned char *row=sector+16+i*V7_CHECKED_ROW;
+            uint64_t first=get64(row);
+            if (first<logical || first==UINT64_MAX || get64(row+16)!=1) { return FS_CORRUPT; }
+            logical=first+1;
+            enum fs_result r=free_block(v,work,get64(row+8));
+            if (r!=FS_OK) { return r; }
+        }
+        enum fs_result r=free_block(v,work,leaf);
         if (r!=FS_OK) { return r; }
+        leaf=get64(sector);
     }
-    return free_block(v,work,leaf);
+    return FS_OK;
 }
 
 static enum fs_result parent_and_name(const struct ourfs_v7_volume *v,const char *path,unsigned *parent,
@@ -575,45 +584,48 @@ enum fs_result ourfs_v7_replace(const struct ourfs_v7_volume *v,struct ourfs_v7_
     enum fs_result r=mutation_begin(v,work);
     if (r!=FS_OK) { return r; }
     unsigned id;
-    unsigned char inode[OURFS_V7_SECTOR],leaf[OURFS_V7_SECTOR]={0};
+    unsigned char inode[OURFS_V7_SECTOR];
     r=lookup(v,path,&id,inode);
     if (r==FS_NOT_FOUND && !preserve) { r=new_inode(v,path,V7_REGULAR,&id,inode); }
     if (r!=FS_OK) { return r; }
     if (get64(inode)!=V7_REGULAR) { return FS_IS_DIR; }
     unsigned count=(unsigned)((size+V7_BLOCK_BYTES-1)/V7_BLOCK_BYTES);
     uint64_t first=0;
-    if (count) {
-        r=allocate_block(v,work,&first);
+    /* Write leaves from the tail. The journal publishes their allocation
+     * and the new head only after the data and leaf writes are durable. */
+    for (unsigned end_row=count;end_row;) {
+        unsigned begin_row=((end_row-1)/OURFS_V7_LEAF_ROWS)*OURFS_V7_LEAF_ROWS;
+        unsigned char leaf[OURFS_V7_SECTOR]={0};
+        uint64_t next;
+        r=allocate_block(v,work,&next);
         if (r!=FS_OK) { return r; }
-    }
-    put64(leaf+8,count);
-    for (unsigned i=0;i<count;++i) {
-        uint64_t physical,at=(uint64_t)i*V7_BLOCK_BYTES,end=at+V7_BLOCK_BYTES;
-        r=allocate_block(v,work,&physical);
-        if (r!=FS_OK) { return r; }
-        memset(work->block,0,sizeof(work->block));
-        if (end>size) { end=size; }
-        if (preserve) {
-            size_t got;
-            r=ourfs_v7_read(v,path,at,work->block,(size_t)(end-at),&got);
+        put64(leaf,first);put64(leaf+8,end_row-begin_row);
+        for (unsigned i=begin_row;i<end_row;++i) {
+            uint64_t physical,at=(uint64_t)i*V7_BLOCK_BYTES,end=at+V7_BLOCK_BYTES;
+            r=allocate_block(v,work,&physical);
             if (r!=FS_OK) { return r; }
+            memset(work->block,0,sizeof(work->block));
+            if (end>size) { end=size; }
+            if (preserve) {
+                size_t got;
+                r=ourfs_v7_read(v,path,at,work->block,(size_t)(end-at),&got);
+                if (r!=FS_OK) { return r; }
+            }
+            uint64_t a=at>offset ? at : offset,b=end<offset+bytes ? end : offset+bytes;
+            if (b>a) { memcpy(work->block+(size_t)(a-at),(const unsigned char *)payload+(size_t)(a-offset),(size_t)(b-a)); }
+            unsigned char *row=leaf+16+(i-begin_row)*V7_CHECKED_ROW;
+            put64(row,i);put64(row+8,physical);put64(row+16,1);
+            struct sha256 hash;
+            sha256_init(&hash);sha256_update(&hash,work->block,sizeof(work->block));sha256_final(&hash,row+24);
+            for (unsigned s=0;s<OURFS_V7_BLOCK_SECTORS;++s) {
+                if (block_write(v->device,block_lba(v,physical)+s,work->block+s*OURFS_V7_SECTOR)!=BLOCK_OK) { return FS_IO; }
+            }
         }
-        uint64_t a=at>offset ? at : offset,b=end<offset+bytes ? end : offset+bytes;
-        if (b>a) { memcpy(work->block+(size_t)(a-at),(const unsigned char *)payload+(size_t)(a-offset),(size_t)(b-a)); }
-        unsigned char *row=leaf+16+i*V7_CHECKED_ROW;
-        put64(row,i);put64(row+8,physical);put64(row+16,1);
-        struct sha256 hash;
-        sha256_init(&hash);sha256_update(&hash,work->block,sizeof(work->block));sha256_final(&hash,row+24);
-        for (unsigned s=0;s<OURFS_V7_BLOCK_SECTORS;++s) {
-            if (block_write(v->device,block_lba(v,physical)+s,work->block+s*OURFS_V7_SECTOR)!=BLOCK_OK) { return FS_IO; }
-        }
+        if (block_write(v->device,block_lba(v,next),leaf)!=BLOCK_OK) { return FS_IO; }
+        first=next;end_row=begin_row;
     }
     r=release_file(v,work,id,get64(inode+24));
     if (r!=FS_OK) { return r; }
-    if (count) {
-        r=stage(work,block_lba(v,first),leaf);
-        if (r!=FS_OK) { return r; }
-    }
     put64(inode+16,size);put64(inode+24,first);
     return publish_inode(v,work,id,inode);
 }

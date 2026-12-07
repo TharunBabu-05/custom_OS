@@ -30,10 +30,14 @@ request covers only part of a block.
 
 Create, replace, truncate, unlink and rename publish inode and allocation
 changes through the redo journal. A reflink publishes a second inode pointing
-to the same immutable extent leaf. Updating either file allocates fresh
-blocks before committing the replacement. The last inode to release a leaf
-returns its blocks to the free-space bitmap. Writable files are limited to
-32 KiB and inode allocation reuses entries in the formatted inode table.
+to the same immutable extent chain. Updating either file allocates fresh
+blocks before committing the replacement. The last inode to release a chain
+returns its blocks to the free-space bitmap. Writes support files up to
+2 MiB, subject to free space and journal capacity for bitmap changes.
+The validator checks every linked leaf and allows sharing at a chain head.
+Older checked-v7 readers need the updated validator to mount a volume
+containing a multi-leaf checked file. Inode allocation reuses entries in
+the formatted inode table.
 
 The monitor command `snapshot /data/source /data/checkpoint` copies a
 directory tree in one metadata transaction with no data-block copies. It

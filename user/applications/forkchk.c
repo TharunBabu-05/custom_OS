@@ -7,6 +7,10 @@ int app_main(void)
     volatile unsigned stack=23;
 #if defined(__x86_64__)
     const uintptr_t kernel_address=0x100000,user_text=0x100000000ULL;
+    if (uos_argc()==2) {
+        char mode[16];
+        return uos_arg(1,mode,sizeof(mode))==6 && mode[0]=='r' && initialized==17 && !zeroed ? 71 : 3;
+    }
 #else
     const uintptr_t kernel_address=0x80200000,user_text=0x40000000;
 #endif
@@ -20,7 +24,20 @@ int app_main(void)
     }
     if (pid<0 || uos_wait((uint64_t)pid)!=42 || stack!=23 || initialized!=17 || zeroed) { return 2; }
 #if defined(__x86_64__)
+    struct app_args args;
+    if (!app_args_parse("/boot/FORKCHK.ELF reload",&args)) { return 4; }
+    pid=uos_fork();
+    if (!pid) {
+        initialized=29;zeroed=1;
+        struct app_args missing;
+        if (!app_args_parse("/boot/MISSING.ELF",&missing) || uos_exec(&missing)!=UOS_ENOENT ||
+            initialized!=29 || zeroed!=1) { return 5; }
+        (void)uos_exec(&args);
+        return 6;
+    }
+    if (pid<0 || uos_wait((uint64_t)pid)!=71 || initialized!=17 || zeroed) { return 7; }
     uos_puts("PASS: x86_64 fork resumed a child with private stack and writable ELF data.\n");
+    uos_puts("PASS: x86_64 exec replaced a child image and preserved the old image on failure.\n");
 #else
     uos_puts("PASS: RV64 fork resumed a child with private stack and writable ELF data.\n");
 #endif

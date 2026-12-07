@@ -113,7 +113,17 @@ x86_ap_end:
     mov %ax,%ds
     mov %ax,%es
     mov %ax,%ss
-    lock incl x86_aps(%rip)
+    mov $0xfee00020,%eax
+    mov (%rax),%edi
+    shr $24,%edi
+    cmp $64,%edi
+    jae .Lhalt
+    mov %edi,%eax
+    inc %eax
+    shl $13,%rax
+    lea x86_ap_stacks(%rip),%rsp
+    add %rax,%rsp
+    call x86_ap_main
     jmp .Lhalt
 
 .global x86_user
@@ -129,16 +139,71 @@ x86_user:
 x86_syscall_entry:
     mov %rsp,x86_saved_rsp(%rip)
     lea x86_syscall_top(%rip),%rsp
-    push %rcx
+    pushq x86_saved_rsp(%rip)
     push %r11
-    mov %rsi,%rdx
-    mov %rdi,%rsi
-    mov %rax,%rdi
+    push %rcx
+    push %rax
+    push %rdi
+    push %rsi
+    push %rdx
+    push %r10
+    push %r8
+    push %r9
+    push %rbx
+    push %rbp
+    push %r12
+    push %r13
+    push %r14
+    push %r15
+    mov %rsp,%rdi
     call x86_dispatch
-    pop %r11
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbp
+    pop %rbx
+    pop %r9
+    pop %r8
+    pop %r10
+    pop %rdx
+    pop %rsi
+    pop %rdi
+    pop %rax
     pop %rcx
-    mov x86_saved_rsp(%rip),%rsp
+    pop %r11
+    pop %rsp
     sysretq
+
+.global x86_page_fault_entry
+x86_page_fault_entry:
+    push %rax
+    push %rcx
+    push %rdx
+    push %rsi
+    push %rdi
+    push %r8
+    push %r9
+    push %r10
+    push %r11
+    push %r12
+    mov 80(%rsp),%rdi
+    mov %rsp,%r12
+    and $-16,%rsp
+    call x86_page_fault
+    mov %r12,%rsp
+    pop %r12
+    pop %r11
+    pop %r10
+    pop %r9
+    pop %r8
+    pop %rdi
+    pop %rsi
+    pop %rdx
+    pop %rcx
+    pop %rax
+    add $8,%rsp
+    iretq
 
 .global x86_timer_entry
 x86_timer_entry:
@@ -165,6 +230,14 @@ x86_uart_entry:
 
 .global x86_spurious_entry
 x86_spurious_entry:
+    iretq
+
+.global x86_worker_ipi
+x86_worker_ipi:
+    push %rax
+    mov $0xfee000b0,%eax
+    movl $0,(%rax)
+    pop %rax
     iretq
 
 .global x86_fault_entry
@@ -195,3 +268,5 @@ x86_syscall_stack: .skip 8192
 .global x86_syscall_top
 x86_syscall_top:
 x86_saved_rsp: .skip 8
+.balign 16
+x86_ap_stacks: .skip 64*8192
