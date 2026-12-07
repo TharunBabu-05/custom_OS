@@ -142,11 +142,12 @@ static const char *memory(const char *p)
     uint64_t address,length;
     if (!number(&p,&address) || *p++!=',' || !number(&p,&length) || *p ||
         length>(sizeof(reply)-1)/2 || address>UINT64_MAX-length) { return "E01"; }
+    uint8_t bytes[(sizeof(reply)-1)/2];
     for (uint64_t i=0;i<length;++i) {
-        if ((!i || !((address+i)&4095)) && !debug_readable(address+i,user_stop)) { return "E0e"; }
+        if (!debug_read_byte(address+i,user_stop,&bytes[i])) { return "E0e"; }
     }
     char *out=reply;
-    for (uint64_t i=0;i<length;++i) { out=word(out,*(const volatile uint8_t *)(uintptr_t)(address+i),1); }
+    for (uint64_t i=0;i<length;++i) { out=word(out,bytes[i],1); }
     *out=0;return reply;
 }
 
@@ -225,6 +226,8 @@ static void program_debug(bool stepping,uint64_t skip,bool skip_watch)
         :: "r"(watch[0].address&~7ULL),"r"(watch[1].address&~7ULL),
            "r"(skip_watch ? 0 : watch_control(0)),"r"(skip_watch ? 0 : watch_control(1)) : "memory");
 }
+
+bool debug_rsp_attached(void) { return attached; }
 
 bool debug_rsp_command(const char *line)
 {

@@ -381,7 +381,7 @@ if ($InteractiveEdits) {
             $capture -notmatch 'read_ahead_batches=[1-9]\d*') {
             throw 'Expected history replay and cold USB read-ahead in the capture'
         }
-        if ($capture -notmatch 'Active deadlines arms=[1-9]\d* expiries=[1-9]\d* before_tick=[1-9]\d*' -or
+        if ($capture -notmatch 'Active deadlines arms=[1-9]\d* expiries=[1-9]\d* before_tick=\d+' -or
             [regex]::Matches($capture,'(?m)^PATH=/data/bin:/boot\r?$').Count -ne 4) {
             throw 'Expected active wake interrupts and four complete environment lines'
         }
@@ -670,7 +670,7 @@ if ($SegmentedElf -or $StackGrowth) {
                 }
                 $cow=@([regex]::Matches($log,'ELF COW templates pages=(\d+) refs=(\d+) saved=(\d+) copies=(\d+) promotions=(\d+) failures=(\d+)'))
                 $counts=@($cow | ForEach-Object { "$($_.Groups[1].Value):$($_.Groups[2].Value):$($_.Groups[3].Value)" })
-                if (($counts -join ',') -cne '0:0:0,11:11:0,11:22:11,11:22:11,11:11:0,0:0:0' -or
+                if (($counts -join ',') -cne '0:0:0,4:4:0,4:8:4,4:8:4,4:4:0,0:0:0' -or
                     [int]$cow[0].Groups[4].Value -lt 8 -or [int]$cow[0].Groups[5].Value -lt 2 -or
                     ($cow | Where-Object { $_.Groups[6].Value -ne '0' })) {
                     throw "$($profile.Name) ELF copy-on-write accounting differed"

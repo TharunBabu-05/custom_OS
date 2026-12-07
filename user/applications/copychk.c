@@ -20,7 +20,9 @@ int app_main(void)
     if (uos_close((uint64_t)h) || uos_filehash(a,digest) || uos_filehash(b,other)) { return 13; }
     for (unsigned i=0;i<32;++i) { if (digest[i]!=other[i]) { return 14; } }
     if (uos_filehash(a,(unsigned char *)0x2000000000ULL)!=UOS_EFAULT || uos_call(UOS_SYS_COPY,0,3,(uintptr_t)b,uos_length(b),0,0)!=UOS_EFAULT) { return 15; }
-    if (uos_remove(b,0) || uos_copy("/boot/FW43455.BIN",b)!=UOS_ERROR || uos_stat(b,&e)!=UOS_ERROR || uos_copy(a,"/boot/new.bin")!=UOS_ERROR) { return 16; }
+    const char *oversized=!uos_stat("/boot/FW43455.BIN",&e) ? "/boot/FW43455.BIN" :
+        !uos_stat("/boot/FW43455.GZ",&e) ? "/boot/FW43455.GZ" : "/boot/OUROS.IMG";
+    if (uos_remove(b,0) || uos_copy(oversized,b)!=UOS_ERROR || uos_stat(b,&e)!=UOS_ERROR || uos_copy(a,"/boot/new.bin")!=UOS_ERROR) { return 16; }
     if (uos_remove(a,0)) { return 17; }
     uos_puts("PASS: binary copy, zero/4096-byte bounds, no overwrite, SHA256 vectors, leases and pointer checks.\n");return 0;
 }

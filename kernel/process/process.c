@@ -6,6 +6,7 @@
 #include "flight.h"
 #include "packet_capture.h"
 #ifndef OUROS_PI5
+#include "debug_rsp.h"
 #include "ourhv.h"
 #include "ourhv_abi.h"
 #endif
@@ -993,7 +994,12 @@ static bool load_segments(struct process *p,const struct app_image_plan *plan,
     for (unsigned i=0;i<plan->count;++i) {
         const struct app_segment *s=&plan->segments[i];
         if (user_mmap_address(s->vaddr)) { continue; }
-        if (!p->debug_child) {
+#ifndef OUROS_PI5
+        bool eager=p->debug_child || debug_rsp_attached();
+#else
+        bool eager=p->debug_child;
+#endif
+        if (!eager) {
             struct legacy_elf *backing=kvmalloc(sizeof(*backing)+s->filesz);
             if (!backing) { return false; }
             *backing=(struct legacy_elf){.next=p->lazy_elf,.segment=*s,.refs=1,.share=share};
