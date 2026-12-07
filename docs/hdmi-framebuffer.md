@@ -146,8 +146,10 @@ The EL0 OurGUI compositor reads client RGB565 surfaces through their
 shared mappings. It submits the affected rectangle to `/dev/canvas`,
 which publishes the region after all packed rows arrive. The compositor
 taskbar restores minimized windows. Title-bar close sends a close event
-to the client. The file browser uses proportional bitmap text for its
-path heading.
+to the client. The file browser uses retained pointer targets and
+anti-aliased proportional bitmap text for its path heading. The same
+renderer draws both columns of `ugit gui-diff FILE`.
+The current framebuffer backend paces software redraws by timer.
 
 Drag across text in a terminal or the full-screen editor, then press
 `Ctrl+Shift+C` to copy and `Ctrl+Shift+V` to paste. In **Files**, copy the

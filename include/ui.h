@@ -31,4 +31,26 @@ void ui_textbox_draw(const struct ui *,struct ui_rect,struct ui_textbox *,bool);
 bool ui_textbox_key(struct ui_textbox *,int);
 void ui_scrollbar(const struct ui *,struct ui_rect,unsigned,unsigned,unsigned);
 unsigned ui_scroll_to(struct ui_rect,int y,unsigned total,unsigned visible);
+
+enum ui_widget_kind { UI_WIDGET_BUTTON,UI_WIDGET_INPUT,UI_WIDGET_SCROLL,UI_WIDGET_MENU,UI_WIDGET_DOCK };
+struct ui_widget {
+    struct ui_rect bounds;
+    enum ui_widget_kind kind;
+    const char *label;
+    struct ui_textbox *input;
+    const char *const *items;
+    unsigned count,selected,total,visible;
+};
+struct ui_scene {
+    struct ui_widget *widgets;
+    unsigned count,focus,pressed;
+    bool pointer_down;
+};
+void ui_scene_init(struct ui_scene *,struct ui_widget *,unsigned);
+void ui_scene_draw(const struct ui_scene *,const struct ui *);
+/* Return the activated widget index, or count if the event only changed focus/state. */
+unsigned ui_scene_pointer(struct ui_scene *,int x,int y,bool down);
+bool ui_scene_key(struct ui_scene *,int key);
+void ui_text565(uint16_t *,unsigned width,unsigned height,unsigned stride,
+                unsigned x,unsigned y,const char *,uint16_t,unsigned size);
 #endif

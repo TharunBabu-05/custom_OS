@@ -129,24 +129,5 @@ void gui_text(uint16_t *pixels,unsigned x,unsigned y,const char *text,uint16_t i
 
 void gui_text_scaled(uint16_t *pixels,unsigned x,unsigned y,const char *text,uint16_t ink,unsigned height)
 {
-    if ((height!=16 && height!=32) || y>GUI_HEIGHT-height) { return; }
-    unsigned scale=height/16;
-    for (;*text && x<GUI_WIDTH;++text) {
-        unsigned ch=(unsigned char)*text;
-        if (ch<32 || ch>126) { ch='?'; }
-        const uint8_t *glyph=font[ch-32];
-        unsigned mask=0;
-        for (unsigned row=0;row<8;++row) { mask|=glyph[row]; }
-        if (!mask) { x+=4*scale;continue; }
-        unsigned left=0,right=7;
-        while (!(mask&(1u<<left))) { ++left; }
-        while (!(mask&(1u<<right))) { --right; }
-        unsigned width=(right-left+1)*scale;
-        for (unsigned row=0;row<height;++row) {
-            for (unsigned col=0;col<width && x+col<GUI_WIDTH;++col) {
-                if (glyph[row/(2*scale)]&(1u<<(left+col/scale))) { pixels[(y+row)*GUI_WIDTH+x+col]=ink; }
-            }
-        }
-        x+=width+scale;
-    }
+    ui_text565(pixels,GUI_WIDTH,GUI_HEIGHT,GUI_WIDTH,x,y,text,ink,height);
 }

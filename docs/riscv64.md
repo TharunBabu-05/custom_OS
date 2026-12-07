@@ -16,9 +16,16 @@ writable data and stack, and syscall buffer permissions on RV64.
 The interactive runtime runs on the boot hart. The disk exposes read-only
 `/boot` and persistent v5 `/data` with create, rename, delete, and sync when
 the device offers writes and flush. The VirtIO-MMIO Ethernet driver handles
-PLIC receive interrupts and answers ARP and ICMP echo at `192.0.2.2/24`.
-The full monitor, pipes and namespaces, concurrent user processes across
-harts, and TCP/HTTP userland remain part of the RV64 port. The optional boot
+PLIC receive interrupts and provides ARP, ICMP echo, and connected EL0
+IPv4 UDP at `192.0.2.2/24`. UDP receive waits are bounded by the requested
+timeout and the process deadline.
+The shell resolves commands in `/boot` and runs pipelines of up to seven
+stages. On this RV64 runtime, stages execute in order on the boot hart with
+a 32 KiB buffer between stages and a shared deadline. A stage fails if its
+output exceeds the buffer. File redirection, streaming pipes, namespaces,
+the full monitor, and concurrent interactive execution across harts are
+still open. TCP/HTTP/TLS userland and dynamic ELF linking remain open.
+The optional boot
 self-tests exercise PLIC receive, SBI timer delivery, and a two-hart slice
 using the shared scheduler queue before starting the shell.
 
@@ -35,8 +42,9 @@ $rv = 'build/riscv64-virt'
 
 The QEMU tests boot both the kernel ELF and flat image, exercise the disk
 shell and child processes, check a timer-driven timeout and allocator
-cleanup, and verify persistent data across boots. They also check ARP and
-ICMP over a local QEMU socket backend. Add `-Archive` to the build command to produce
+cleanup, and verify persistent data across boots. They also check ARP,
+ICMP and a checksum-verified UDP round trip over a local QEMU socket
+backend. Add `-Archive` to the build command to produce
 `image_files/OurOS-QEMU-RV64.zip`. It contains both kernel formats and the
 boot disk. The build verifies the archived payloads before removing the
 generated raw images.

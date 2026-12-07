@@ -6,11 +6,13 @@
 #include "heap.h"
 #include "memory.h"
 #include "persist.h"
+#include "udp.h"
 #include "user_abi.h"
 #include <string.h>
 
 enum { IMAGE_PAGES=64,STACK_PAGES=16,STACK_FIRST=IMAGE_PAGES+1,USER_PAGES=STACK_FIRST+STACK_PAGES+1,
-       DEPTH=4, HANDLES=8, USER_R=2,USER_W=4,USER_X=8,BOOT_CWD=-1,DATA_CWD=-2 };
+       DEPTH=4, HANDLES=8, USER_R=2,USER_W=4,USER_X=8,BOOT_CWD=-1,DATA_CWD=-2,
+       PIPE_BYTES=32768 };
 #define USER_TOP (RV_USER_CODE+(STACK_FIRST+STACK_PAGES)*RV_PAGE)
 
 struct file {
@@ -26,6 +28,10 @@ struct app {
     struct file files[HANDLES];
     int cwd,status,child_status;
     char data_cwd[RAMFS_PATH_MAX];
+    const char *input;
+    char *output;
+    size_t input_size,input_cursor,output_size;
+    bool output_full;
     bool heap;
 };
 
@@ -143,6 +149,7 @@ static bool prepare(struct app *p)
 }
 static void release(struct app *p)
 {
+    udp_close_owner((uintptr_t)p);
     if (p->backing && !page_free_run(p->backing,USER_PAGES)) { rv_fail("RV64 user pages leaked"); }
     memset(p,0,sizeof(*p));
 }
@@ -342,6 +349,65 @@ static int64_t fork_app(struct app *p,uint64_t *regs)
     return (int64_t)p->child;
 }
 
+static int64_t pipe_chain(struct app *parent,const struct app_args *stages,unsigned count,uint64_t seconds)
+{
+    if (!stages) { return UOS_EFAULT; }
+    if (parent==&apps[DEPTH-1] || parent->child || !seconds || seconds>UOS_SPAWN_TIMEOUT_MAX) { return UOS_ERROR; }
+    for (unsigned i=0;i<count;++i) { if (!app_args_valid(&stages[i])) { return UOS_ERROR; } }
+    char *buffers[2]={kmalloc(PIPE_BYTES),NULL};
+    if (count>2) { buffers[1]=kmalloc(PIPE_BYTES); }
+    int64_t status=UOS_ENOMEM;
+    if (buffers[0] && (count==2 || buffers[1])) {
+        uint64_t deadline=rv_time()+seconds*timer_frequency();
+        if (deadline>parent->deadline) { deadline=parent->deadline; }
+        struct app *child=parent+1;
+        size_t available=0;
+        status=0;
+        for (unsigned i=0;i<count;++i) {
+            if (rv_time()>=deadline) { status=124;break; }
+            child->cwd=parent->cwd;
+            memcpy(child->data_cwd,parent->data_cwd,sizeof(child->data_cwd));
+            if (!load(child,&stages[i])) {
+                status=UOS_ENOENT;release(child);break;
+            }
+            child->input=i ? buffers[(i-1)%2] : NULL;
+            child->input_size=available;
+            child->output=i+1<count ? buffers[i%2] : NULL;
+            execute(child,deadline,NULL);
+            available=child->output_size;
+            if (child->output_full) { status=UOS_ENOSPC; }
+            else if (child->status) { status=child->status; }
+            release(child);
+            if (status<0 || status==124 || status==125) { break; }
+        }
+    }
+    for (unsigned i=0;i<2;++i) {
+        if (buffers[i] && !kfree(buffers[i])) { rv_fail("RV64 pipeline buffer release"); }
+    }
+    return status;
+}
+
+static int64_t pipeline_syscall(struct app *p,const uint64_t *regs,bool chain)
+{
+    uint64_t first=regs[RV_A0],count=chain ? regs[RV_A1] : 2,io=regs[RV_A3];
+    if (count<2 || count>UOS_PIPE_STAGES || (chain && regs[RV_A3+1])) { return UOS_ERROR; }
+    if (io) {
+        const struct uos_stdio *paths=user_buffer(p,io,sizeof(*paths),USER_R);
+        if (!paths) { return UOS_EFAULT; }
+        if (paths->input[0] || paths->output[0]) { return UOS_EACCES; }
+    }
+    if (first%_Alignof(struct app_args)) { return UOS_EFAULT; }
+    if (chain) {
+        return pipe_chain(p,user_buffer(p,first,count*sizeof(struct app_args),USER_R),(unsigned)count,regs[RV_A2]);
+    }
+    uint64_t second=regs[RV_A1];
+    if (second%_Alignof(struct app_args)) { return UOS_EFAULT; }
+    const struct app_args *a=user_buffer(p,first,sizeof(*a),USER_R),*b=user_buffer(p,second,sizeof(*b),USER_R);
+    if (!a || !b) { return UOS_EFAULT; }
+    struct app_args stages[2]={*a,*b};
+    return pipe_chain(p,stages,2,regs[RV_A2]);
+}
+
 static int64_t syscall(struct app *p,uint64_t *regs)
 {
     uint64_t a=regs[RV_A0],b=regs[RV_A1],c=regs[RV_A2],d=regs[RV_A3],call=regs[RV_A7];
@@ -350,8 +416,54 @@ static int64_t syscall(struct app *p,uint64_t *regs)
     case UOS_SYS_WRITE: {
         const char *text=b<=4096 ? user_buffer(p,a,(size_t)b,USER_R) : NULL;
         if (!text) { return UOS_EFAULT; }
+        if (p->output) {
+            if (b>PIPE_BYTES-p->output_size) { p->output_full=true;return UOS_ENOSPC; }
+            memcpy(p->output+p->output_size,text,(size_t)b);
+            p->output_size+=(size_t)b;return (int64_t)b;
+        }
         rv_write(text,(size_t)b);return (int64_t)b;
     }
+    case UOS_SYS_STDIN: {
+        if (b>512) { return UOS_ERROR; }
+        if (!p->input || !b) { return 0; }
+        char *out=user_buffer(p,a,(size_t)b,USER_W);
+        if (!out) { return UOS_EFAULT; }
+        size_t bytes=p->input_size-p->input_cursor;
+        if (bytes>b) { bytes=(size_t)b; }
+        memcpy(out,p->input+p->input_cursor,bytes);
+        p->input_cursor+=bytes;return (int64_t)bytes;
+    }
+    case UOS_SYS_PIPE_RUN:return pipeline_syscall(p,regs,false);
+    case UOS_SYS_PIPE_CHAIN:return pipeline_syscall(p,regs,true);
+    case UOS_SYS_UDP_OPEN: {
+        const void *from=user_buffer(p,a,sizeof(struct uos_udp_peer),USER_R);
+        if (!from) { return UOS_EFAULT; }
+        struct uos_udp_peer peer;
+        memcpy(&peer,from,sizeof(peer));
+        return udp_open((uintptr_t)p,&peer);
+    }
+    case UOS_SYS_UDP_SEND: {
+        if (c>UOS_UDP_MAX_BYTES) { return UOS_EMSGSIZE; }
+        const void *data=c ? user_buffer(p,b,(size_t)c,USER_R) : NULL;
+        if (c && !data) { return UOS_EFAULT; }
+        int64_t bytes=udp_send((uintptr_t)p,a,data,(size_t)c,rv_time()/(timer_frequency()/1000));
+        if (bytes>=0) { rv_net_poll(); }
+        return bytes;
+    }
+    case UOS_SYS_UDP_RECV: {
+        if (c>UOS_UDP_MAX_BYTES || d>UOS_UDP_MAX_WAIT_MS) { return UOS_ERROR; }
+        void *data=c ? user_buffer(p,b,(size_t)c,USER_W) : NULL;
+        if (c && !data) { return UOS_EFAULT; }
+        uint64_t end=rv_time()+d*(timer_frequency()/1000);
+        if (end>p->deadline) { end=p->deadline; }
+        for (;;) {
+            rv_net_poll();
+            int64_t bytes=udp_recv((uintptr_t)p,a,data,(size_t)c);
+            if (bytes!=UOS_EAGAIN || !d) { return bytes; }
+            if (rv_time()>=end) { return UOS_ETIMEDOUT; }
+        }
+    }
+    case UOS_SYS_UDP_CLOSE:return udp_close((uintptr_t)p,a);
     case UOS_SYS_TIME_MS:return (int64_t)(rv_time()/(timer_frequency()/1000));
     case UOS_SYS_TIME_US:return (int64_t)(rv_time()/(timer_frequency()/1000000));
     case UOS_SYS_ARGC:return p->args.count;
@@ -397,7 +509,17 @@ static int64_t syscall(struct app *p,uint64_t *regs)
     case UOS_SYS_WAIT:
         if (!a || a!=p->child) { return UOS_ERROR; }
         p->child=0;return p->child_status;
-    case UOS_SYS_ENV_GET:return UOS_ENOENT;
+    case UOS_SYS_ENV_GET: {
+        if (b!=4) { return UOS_ENOENT; }
+        const char *name=user_buffer(p,a,4,USER_R);
+        if (!name) { return UOS_EFAULT; }
+        if (name[0]!='P' || name[1]!='A' || name[2]!='T' || name[3]!='H') { return UOS_ENOENT; }
+        static const char search[]="/boot";
+        if (d<sizeof(search)) { return UOS_ENOSPC; }
+        char *out=user_buffer(p,c,sizeof(search),USER_W);
+        if (!out) { return UOS_EFAULT; }
+        memcpy(out,search,sizeof(search));return sizeof(search)-1;
+    }
     case UOS_SYS_STAT:case UOS_SYS_READDIR: {
         bool stat=call==UOS_SYS_STAT;
         uint64_t address=stat ? c : d;
@@ -518,7 +640,7 @@ void rv_runtime_boot(const uint64_t *kernel_root,uintptr_t dtb)
     execute(apps,UINT64_MAX,NULL);
     int result=apps[0].status;
     release(apps);
-    if (result || pages_stats().free_pages!=before.free_pages ||
+    if (result || udp_open_count() || pages_stats().free_pages!=before.free_pages ||
         heap_get_stats().objects!=heap_before.objects || !heap_check() ||
         (data_volume.ready && device.write && persist_sync(&data_volume)!=FS_OK) ||
         platform_storage_quiesce()!=BLOCK_OK) { rv_fail("RV64 shell exit or resource cleanup"); }

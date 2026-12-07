@@ -1,6 +1,7 @@
 """Verify the RV64 boot stages and drive the disk-loaded shell over UART."""
 
 from pathlib import Path
+from contextlib import ExitStack
 import socket
 import struct
 import subprocess
@@ -58,6 +59,50 @@ def net_check(connection, target="RV64"):
     print(f"PASS: {target} VirtIO-net ARP and ICMP echo over the QEMU socket backend.")
 
 
+def udp_echo(connection):
+    host, guest = bytes.fromhex("525400334455"), bytes.fromhex("525400123456")
+    src, dst = bytes((192, 0, 2, 1)), bytes((192, 0, 2, 2))
+
+    def read(size):
+        data = bytearray()
+        while len(data) < size:
+            part = connection.recv(size-len(data))
+            if not part:
+                raise RuntimeError("short Ethernet frame")
+            data += part
+        return data
+
+    def receive():
+        size = struct.unpack(">I", read(4))[0]
+        if not 60 <= size <= 1514:
+            raise RuntimeError("invalid Ethernet frame length")
+        return read(size)
+
+    def send(frame):
+        frame += bytes(max(0,60-len(frame)))
+        connection.sendall(struct.pack(">I",len(frame))+frame)
+
+    packet = receive()
+    if packet[6:42] != guest+b"\x08\x06"+bytes.fromhex("0001080006040001")+guest+dst+bytes(6)+src:
+        raise RuntimeError("RV64 did not request the UDP peer's Ethernet address")
+    arp = bytes.fromhex("0001080006040002")+host+src+guest+dst
+    send(guest+host+b"\x08\x06"+arp)
+    packet = receive()
+    udp_length = struct.unpack_from(">H", packet, 38)[0]
+    udp = packet[34:34+udp_length]
+    payload = b"rv64-datagram\0"
+    if (packet[:14] != host+guest+b"\x08\x00" or packet[23] != 17 or packet[26:34] != dst+src or
+            udp[2:4] != struct.pack(">H",4040) or udp[8:] != payload or checksum(packet[14:34]) or
+            checksum(dst+src+struct.pack(">BBH",0,17,udp_length)+udp)):
+        raise RuntimeError("RV64 UDP payload or checksum mismatch")
+    reply = bytearray(udp[2:4]+udp[:2]+udp[4:6]+bytes(2)+payload)
+    struct.pack_into(">H",reply,6,checksum(src+dst+struct.pack(">BBH",0,17,len(reply))+reply) or 65535)
+    ip = bytearray.fromhex("450000000001400040110000")+src+dst
+    struct.pack_into(">H",ip,2,20+len(reply))
+    struct.pack_into(">H",ip,10,checksum(ip))
+    send(guest+host+b"\x08\x00"+ip+reply)
+
+
 def main(qemu, kernel, disk, storage="readonly"):
     label = "boot-image" if kernel.suffix == ".img" else "boot"
     capture = kernel.with_name(f"{label}.log")
@@ -75,6 +120,8 @@ def main(qemu, kernel, disk, storage="readonly"):
         "PASS: RV64 VirtIO block mounted read-only FAT32 /boot",
         "PASS: RV64 shared buddy PMM, slab heap and RAMFS initialized",
         "PASS: RV64 native shell exited and restored allocator baseline",
+        "rv-pipeline",
+        "rv-seven",
     })
     interaction = [
         ("pwd", r"user:/$ pwd", "/"),
@@ -84,11 +131,17 @@ def main(qemu, kernel, disk, storage="readonly"):
         ("run /boot/FORKCHK.ELF", r"user:/$ run /boot/FORKCHK.ELF",
          "PASS: RV64 fork resumed a child with private stack and writable ELF data."),
         ("run -t 1 /boot/SPIN.ELF", r"user:/$ run -t 1 /boot/SPIN.ELF", "child exit=124"),
+        ("echo rv-pipeline | cat | cat", "user:/$ echo rv-pipeline | cat | cat", "pipeline exit=0"),
+        ("cat /boot/SHELL.ELF | cat", "user:/$ cat /boot/SHELL.ELF | cat", "shell: launch/wait failed"),
+        ("echo rv-seven | cat | cat | cat | cat | cat | cat",
+         "user:/$ echo rv-seven | cat | cat | cat | cat | cat | cat", "pipeline exit=0"),
     ]
     if storage != "readonly":
         expected.add("RV64 persistent /data: writable")
         if storage == "write":
             interaction += [
+                ("run /boot/RVUDP.ELF", "user:/$ run /boot/RVUDP.ELF",
+                 "PASS: RV64 EL0 UDP payload and checksum verified."),
                 ("mkdir /data/rv64", "user:/$ mkdir /data/rv64", ""),
                 ("write /data/rv64/original persistent-rv64", "user:/$ write /data/rv64/original persistent-rv64", ""),
                 ("mv /data/rv64/original /data/rv64/saved", "user:/$ mv /data/rv64/original /data/rv64/saved", ""),
@@ -116,6 +169,7 @@ def main(qemu, kernel, disk, storage="readonly"):
             command += ["-netdev",f"socket,id=lan,connect=127.0.0.1:{endpoint}",
                         "-device","virtio-net-device,netdev=lan,mac=52:54:00:12:34:56"]
             expected.add("PASS: RV64 VirtIO-net PLIC interrupt acknowledged")
+            expected.add("PASS: RV64 EL0 UDP payload and checksum verified.")
         if selftest:
             command += ["-append", "ouros.rv64.selftest=1"]
         with subprocess.Popen(command, stdout=stderr, stderr=stderr) as guest:
@@ -127,11 +181,14 @@ def main(qemu, kernel, disk, storage="readonly"):
             exits = 0
             try:
                 conn, _ = listener.accept()
-                with conn, conn.makefile("rb") as serial:
+                with conn, conn.makefile("rb") as serial, ExitStack() as sockets:
+                    peer = None
                     def enter(text):
                         for byte in (text + "\r").encode("ascii"):
                             conn.sendall(bytes([byte]))
                             time.sleep(0.004)
+                        if text == "run /boot/RVUDP.ELF":
+                            udp_echo(peer)
 
                     while True:
                         remaining = deadline-time.monotonic()
@@ -157,9 +214,9 @@ def main(qemu, kernel, disk, storage="readonly"):
                         if line.startswith("OurOS EL0 shell."):
                             if storage == "write":
                                 peer,_=network.accept()
-                                with peer:
-                                    peer.settimeout(8)
-                                    net_check(peer)
+                                sockets.enter_context(peer)
+                                peer.settimeout(8)
+                                net_check(peer)
                             enter(interaction[0][0])
                         if step < len(interaction):
                             _, echo, marker = interaction[step]
@@ -173,7 +230,7 @@ def main(qemu, kernel, disk, storage="readonly"):
                             exits += 1
                         expected = {marker for marker in expected if not line.startswith(marker)}
                 if (guest.wait(timeout=2) or sent != selftest or expected or writes != 2*selftest
-                        or step != len(interaction) or exits != 2):
+                        or step != len(interaction) or exits != 2+(storage == "write")):
                     raise RuntimeError(f"Missing RV64 checks {sorted(expected)}; step={step}, child exits={exits}")
             except TimeoutError as error:
                 raise RuntimeError(f"RV64 guest did not shut down. See {capture} and {errors}.") from error

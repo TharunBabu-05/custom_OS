@@ -136,7 +136,13 @@ static int gui_browser(struct pane *pane,bool check)
 {
     struct gui_client window;
     if (!gui_open(&window,"Files")) { return 1; }
-    bool ok=true,shown=false,pressed=false;
+    bool ok=true,shown=false;
+    struct ui_widget rows[]={
+        {.bounds={0,16,GUI_WIDTH,8},.kind=UI_WIDGET_BUTTON},
+        {.bounds={0,24,GUI_WIDTH,8},.kind=UI_WIDGET_BUTTON},
+    };
+    struct ui_scene list;
+    ui_scene_init(&list,rows,2);
     int64_t viewer=0;
     if (check) {
         char sample[GUI_CLIPBOARD_BYTES];
@@ -171,12 +177,11 @@ static int gui_browser(struct pane *pane,bool check)
         if (uos_time_ms()>=end) { break; }
         struct uos_entry entry;
         if (event.kind==CANVAS_POINTER) {
-            bool down=(event.buttons&1)!=0;
-            if (down && !pressed && event.y>=16 && event.y<GUI_HEIGHT) {
-                unsigned selected=pane->top+((unsigned)event.y-16)/8;
+            unsigned row=ui_scene_pointer(&list,event.x,event.y,(event.buttons&1)!=0);
+            if (row<list.count) {
+                unsigned selected=pane->top+row;
                 if (uos_readdir(pane->path,selected,&entry)>0) { pane->row=selected; }
             }
-            pressed=down;
             continue;
         }
         if (event.kind!=CANVAS_KEY) { continue; }

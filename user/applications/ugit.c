@@ -2,6 +2,7 @@
 #include "compress.h"
 #include "sha256.h"
 #include "unified_diff.h"
+#include "gui_client.h"
 
 enum { PACK_BYTES=32768, TRACKED=24, BLOBS=96, COMMITS=48, MSG_BYTES=96, HASH=32 };
 enum { BLOB=1, STAGE, COMMIT, RECORD_HEADER=3, BLOB_HEADER=HASH+3 };
@@ -296,7 +297,71 @@ static const struct tree *revision(const char *name)
     return found;
 }
 
-static int diff(const char *path,bool index)
+static size_t line_end(const unsigned char *data,size_t bytes,size_t at)
+{
+    while (at<bytes && data[at]!='\n') { ++at; }
+    return at;
+}
+
+static size_t line_at(const unsigned char *data,size_t bytes,unsigned row)
+{
+    size_t at=0;
+    while (row-- && at<bytes) {
+        at=line_end(data,bytes,at);
+        if (at<bytes) { ++at; }
+    }
+    return at;
+}
+
+static void diff_column(uint16_t *pixels,unsigned y,const unsigned char *line,size_t bytes,unsigned offset,uint16_t ink)
+{
+    char text[9];
+    size_t n=0;
+    while (offset<bytes && n<sizeof(text)-1) {
+        unsigned ch=line[offset++];
+        text[n++]=(ch>=32 && ch<127) ? (char)ch : '.';
+    }
+    text[n]=0;
+    ui_text565(pixels,GUI_WIDTH/2,GUI_HEIGHT,GUI_WIDTH,0,y,text,ink,8);
+}
+
+static int gui_diff(size_t old_size,size_t new_size)
+{
+    struct gui_client window;
+    if (!gui_open(&window,"Version diff")) { return error("cannot connect to OurGUI"); }
+    unsigned row=0,column=0;
+    bool ok=true,shown=false;
+    while (ok) {
+        memset(window.pixels,0,GUI_BYTES);
+        gui_text_scaled(window.pixels,0,0,"Index",0x07ff,8);
+        gui_text_scaled(window.pixels,GUI_WIDTH/2,0,"Work",0x07ff,8);
+        for (unsigned i=0;i<3;++i) {
+            size_t a=line_at(previous,old_size,row+i),b=line_at(content,new_size,row+i);
+            size_t an=line_end(previous,old_size,a)-a,bn=line_end(content,new_size,b)-b;
+            bool same=an==bn && !memcmp(previous+a,content+b,an);
+            unsigned y=8+i*8;
+            diff_column(window.pixels,y,previous+a,an,column,same ? 0xffff : 0xfaaa);
+            diff_column(window.pixels+GUI_WIDTH/2,y,content+b,bn,column,same ? 0xffff : 0x7fe8);
+        }
+        ok=gui_present(&window,(struct ui_rect){0,0,GUI_WIDTH,GUI_HEIGHT});
+        if (!ok) { break; }
+        if (!shown) { uos_puts("ugit: diff window displayed\n");shown=true; }
+        struct canvas_input input;
+        while (!gui_next(&window,&input,200)) { }
+        if (input.kind!=CANVAS_KEY) { continue; }
+        if (input.key=='q' || input.key==CANVAS_CLOSE) { break; }
+        if (input.key==UOS_KEY_UP && row) { --row; }
+        if (input.key==UOS_KEY_LEFT && column) { --column; }
+        if (input.key==UOS_KEY_HOME) { row=column=0; }
+        if (input.key==UOS_KEY_RIGHT && column<PACK_BYTES-1) { ++column; }
+        if (input.key==UOS_KEY_DOWN &&
+            (line_at(previous,old_size,row+1)<old_size || line_at(content,new_size,row+1)<new_size)) { ++row; }
+    }
+    gui_close(&window);
+    return ok ? 0 : error("cannot present diff window");
+}
+
+static int diff(const char *path,bool index,bool graphical)
 {
     const struct tree *old=index ? tip() : &staged;
     unsigned a=file_blob(old,path),b=file_blob(&staged,path);
@@ -316,6 +381,7 @@ static int diff(const char *path,bool index)
             return error("cannot read working file");
         }
     }
+    if (graphical) { return gui_diff(old_size,new_size); }
     if (old_size==new_size && !memcmp(previous,content,old_size)) { return 0; }
     char before[DEV_PATH],after[DEV_PATH];
     if (snprintf(before,sizeof(before),"a/%s",path)>=(int)sizeof(before) ||
@@ -393,15 +459,18 @@ static int command(int64_t argc,const char *op,char *arg,char *extra)
         }
         return 0;
     }
+    if (!strcmp(op,"gui-diff") && argc==3) {
+        return path_valid(arg) ? diff(arg,false,true) : error("invalid diff path");
+    }
     if (!strcmp(op,"diff") && (argc==2 || argc==3)) {
-        if (argc==3) { return path_valid(arg) ? diff(arg,false) : error("invalid diff path"); }
+        if (argc==3) { return path_valid(arg) ? diff(arg,false,false) : error("invalid diff path"); }
         const struct tree *head=tip();
         for (unsigned i=0;i<staged.count;++i) {
-            if (diff(staged.item[i].path,true)) { return 1; }
+            if (diff(staged.item[i].path,true,false)) { return 1; }
         }
         for (unsigned i=0;head && i<head->count;++i) {
             const char *path=head->item[i].path;
-            if (!file_blob(&staged,path) && diff(path,true)) { return 1; }
+            if (!file_blob(&staged,path) && diff(path,true,false)) { return 1; }
         }
         return 0;
     }
@@ -409,7 +478,7 @@ static int command(int64_t argc,const char *op,char *arg,char *extra)
         const struct tree *tree=revision(arg);
         return tree ? checkout(tree,argc==4 ? extra : NULL) : error("unknown or ambiguous revision");
     }
-    uos_puts("Usage: ugit init | add [-d] FILE | commit -m MESSAGE | log | diff [FILE] | checkout REV [FILE]\n");
+    uos_puts("Usage: ugit init | add [-d] FILE | commit -m MESSAGE | log | diff [FILE] | gui-diff FILE | checkout REV [FILE]\n");
     return 2;
 }
 
@@ -427,7 +496,7 @@ int app_main(void)
         return error("start in a writable /data directory");
     }
     capacity=fs.max_write_bytes<PACK_BYTES ? (size_t)fs.max_write_bytes : PACK_BYTES;
-    if (!strcmp(op,"log") || !strcmp(op,"diff")) { return command(argc,op,arg,extra); }
+    if (!strcmp(op,"log") || !strcmp(op,"diff") || !strcmp(op,"gui-diff")) { return command(argc,op,arg,extra); }
     if (strcmp(op,"init") && path_status(repository)) { return error("repository missing or inaccessible"); }
     int64_t status=path_status(lock_path);
     if (status!=0 && status!=UOS_ENOENT) { return error("invalid repository lock"); }

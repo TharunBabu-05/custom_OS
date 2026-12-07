@@ -1,5 +1,6 @@
 
 #include "ui.h"
+#include "../drivers/display/font8x8.h"
 
 static int low(int a,int b) { return a<b ? a : b; }
 static int high(int a,int b) { return a>b ? a : b; }
@@ -168,4 +169,114 @@ unsigned ui_scroll_to(struct ui_rect r,int y,unsigned total,unsigned visible)
     int point=y-r.y-(int)size/2;
     unsigned offset=(unsigned)low(high(0,point),(int)travel);
     return (unsigned)(((uint64_t)offset*(total-visible)+travel/2)/travel);
+}
+
+void ui_scene_init(struct ui_scene *scene,struct ui_widget *widgets,unsigned count)
+{
+    *scene=(struct ui_scene){.widgets=widgets,.count=count,.focus=count,.pressed=count};
+}
+
+void ui_scene_draw(const struct ui_scene *scene,const struct ui *ui)
+{
+    for (unsigned i=0;i<scene->count;++i) {
+        struct ui_widget *w=&scene->widgets[i];
+        switch (w->kind) {
+        case UI_WIDGET_BUTTON:
+            (void)ui_button(ui,w->bounds,w->label,i==scene->focus,-1,-1);break;
+        case UI_WIDGET_INPUT:
+            if (w->input) { ui_textbox_draw(ui,w->bounds,w->input,i==scene->focus); }break;
+        case UI_WIDGET_MENU:case UI_WIDGET_DOCK:
+            (void)ui_menu(ui,w->bounds,w->items,w->count,w->selected,-1,-1);break;
+        case UI_WIDGET_SCROLL:
+            ui_scrollbar(ui,w->bounds,w->selected,w->total,w->visible);break;
+        }
+    }
+}
+
+unsigned ui_scene_pointer(struct ui_scene *scene,int x,int y,bool down)
+{
+    unsigned hit=scene->count;
+    for (unsigned i=scene->count;i;i--) {
+        if (ui_contains(scene->widgets[i-1].bounds,x,y)) { hit=i-1;break; }
+    }
+    bool was_down=scene->pointer_down;
+    scene->pointer_down=down;
+    if (down && !was_down) { scene->focus=scene->pressed=hit; }
+    unsigned picked=scene->pressed;
+    if (!down) { scene->pressed=scene->count; }
+    if (picked==scene->count) { return scene->count; }
+    struct ui_widget *w=&scene->widgets[picked];
+    if (w->kind==UI_WIDGET_SCROLL && down) {
+        w->selected=ui_scroll_to(w->bounds,y,w->total,w->visible);return picked;
+    }
+    if (down || !was_down || hit!=picked) { return scene->count; }
+    if (w->kind==UI_WIDGET_MENU || w->kind==UI_WIDGET_DOCK) {
+        unsigned item=ui_menu(NULL,w->bounds,w->items,w->count,w->selected,x,y);
+        if (item==w->count) { return scene->count; }
+        w->selected=item;
+    }
+    return picked;
+}
+
+bool ui_scene_key(struct ui_scene *scene,int key)
+{
+    if (key=='\t' && scene->count) {
+        scene->focus=scene->focus+1>=scene->count ? 0 : scene->focus+1;
+        return true;
+    }
+    if (scene->focus>=scene->count) { return false; }
+    struct ui_widget *w=&scene->widgets[scene->focus];
+    return w->kind==UI_WIDGET_INPUT && w->input && ui_textbox_key(w->input,key);
+}
+
+static uint16_t blend565(uint16_t base,uint16_t ink,unsigned coverage)
+{
+    unsigned background=4-coverage;
+    unsigned r=((base>>11)*background+(ink>>11)*coverage+2)/4;
+    unsigned g=(((base>>5)&63)*background+((ink>>5)&63)*coverage+2)/4;
+    unsigned b=((base&31)*background+(ink&31)*coverage+2)/4;
+    return (uint16_t)(r<<11|g<<5|b);
+}
+
+void ui_text565(uint16_t *pixels,unsigned width,unsigned height,unsigned stride,
+                unsigned x,unsigned y,const char *text,uint16_t ink,unsigned size)
+{
+    if (!pixels || !text || (size!=8 && size!=16 && size!=32) || stride<width || x>=width || y>=height ||
+        height>SIZE_MAX/stride) { return; }
+    unsigned dx=size==32 ? 2 : 1,dy=size/8;
+    for (;*text && x<width;++text) {
+        unsigned ch=(unsigned char)*text;
+        const uint8_t *glyph=font[(ch<32 || ch>126 ? '?' : ch)-32];
+        unsigned mask=0;
+        for (unsigned row=0;row<8;++row) { mask|=glyph[row]; }
+        unsigned left=0,right=0;
+        if (mask) {
+            while (!(mask&(1u<<left))) { ++left; }
+            right=7;
+            while (!(mask&(1u<<right))) { --right; }
+        }
+        unsigned advance=mask ? (right-left+2)*dx : 4*dx;
+        for (unsigned row=0;mask && row<size+1 && row<height-y;++row) {
+            for (unsigned col=0;col<advance && col<width-x;++col) {
+                unsigned coverage=0;
+                for (unsigned iy=0;iy<2;++iy) {
+                    unsigned sy=2*row+iy;
+                    if (!sy) { continue; }
+                    unsigned gy=(sy-1)/(2*dy);
+                    for (unsigned ix=0;ix<2;++ix) {
+                        unsigned sx=2*col+ix;
+                        if (!sx) { continue; }
+                        unsigned gx=(sx-1)/(2*dx)+left;
+                        if (gy<8 && gx<=right) { coverage+=(glyph[gy]>>gx)&1u; }
+                    }
+                }
+                if (coverage) {
+                    uint16_t *pixel=pixels+(size_t)(y+row)*stride+x+col;
+                    *pixel=blend565(*pixel,ink,coverage);
+                }
+            }
+        }
+        if (advance>=width-x) { break; }
+        x+=advance;
+    }
 }

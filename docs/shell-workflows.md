@@ -505,6 +505,9 @@ for typed functions.
 `ugit` uses a repository in the current `/data` directory. Its commands
 initialize the repository, stage files or deletions, commit the index,
 show the commit log, compare changes, and restore paths from a revision.
+`ugit gui-diff FILE` opens a scrollable, line-aligned view of the index and
+working copy in OurGUI. Arrow keys scroll, Home resets the view, and Q closes
+the window. The color marks show rows that differ at the same line number.
 `diff` with no path compares the index to HEAD. `diff FILE` compares the
 working file with the index. Revision names accept HEAD or an unambiguous
 commit hash prefix of at least four characters.

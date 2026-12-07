@@ -95,6 +95,33 @@ static void widgets(void)
     assert(ui_scroll_to((struct ui_rect){0,0,12,200},100,50,10)==20);
     static const char *const labels[]={"A","B","C"};
     assert(ui_menu(NULL,(struct ui_rect){0,0,60,15},labels,3,0,29,10)==1);
+    struct ui_widget controls[]={
+        {.bounds={0,0,60,15},.kind=UI_WIDGET_MENU,.items=labels,.count=3},
+        {.bounds={0,16,60,16},.kind=UI_WIDGET_INPUT,.input=&box},
+        {.bounds={60,0,4,64},.kind=UI_WIDGET_SCROLL,.total=100,.visible=20}
+    };
+    struct ui_scene scene;
+    ui_scene_init(&scene,controls,3);
+    assert(ui_scene_pointer(&scene,29,10,true)==3);
+    assert(ui_scene_pointer(&scene,29,10,false)==0 && controls[0].selected==1);
+    assert(ui_scene_pointer(&scene,2,22,true)==3);
+    assert(ui_scene_pointer(&scene,2,22,false)==1 && ui_scene_key(&scene,'X'));
+    assert(!strcmp(data,"Xaster") && ui_scene_key(&scene,'\t') && scene.focus==2);
+    assert(ui_scene_pointer(&scene,61,1,true)==2);
+    assert(ui_scene_pointer(&scene,63,63,true)==2 && controls[2].selected==80);
+    assert(ui_scene_pointer(&scene,0,63,false)==3);
+    uint16_t rgb[20][40]={0};
+    ui_text565(&rgb[0][0],32,20,40,1,1,"Ill W",0xffff,16);
+    ui_text565(&rgb[0][0],32,20,40,30,18,"W",0xffff,32);
+    unsigned partial=0,full=0;
+    for (unsigned y=0;y<20;++y) {
+        for (unsigned x=0;x<40;++x) {
+            if (x>=32 || !y || !x) { assert(!rgb[y][x]); }
+            full+=rgb[y][x]==0xffff;
+            partial+=rgb[y][x] && rgb[y][x]!=0xffff;
+        }
+    }
+    assert(partial>10 && full>10);
 }
 
 int main(void)
