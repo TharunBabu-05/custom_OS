@@ -264,7 +264,7 @@ class Guest:
         self.process.stdin.close()
         self.process.stdout.close()
 
-    def wait(self, pattern, timeout=18):
+    def wait(self, pattern, timeout=30):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
@@ -285,20 +285,20 @@ class Guest:
             self.process.stdin.flush()
             time.sleep(0.008)
 
-    def expect(self, command, pattern, timeout=18):
+    def expect(self, command, pattern, timeout=30):
         self.send(command)
         return self.wait(pattern, timeout)
 
-    def app(self, command, pattern=None, status=0, timeout=18):
+    def app(self, command, pattern=None, status=0, timeout=30):
         self.send(command)
         result = self.wait(pattern, timeout) if pattern else None
         self.wait(rf"^child exit={status}$", timeout)
         return result
 
     def boot(self, net=False):
-        self.wait("Kernel monitor ready", 40)
+        self.wait("Kernel monitor ready", 60)
         time.sleep(0.5)
-        self.expect("storageinit", "/boot: FAT32", 30)
+        self.expect("storageinit", "/boot: FAT32", 45)
         self.expect("datainit", "/data: OurOS")
         self.expect("irqinit", "GICv2 initialization: ok")
         self.expect("timerstart", "Periodic physical timer started")

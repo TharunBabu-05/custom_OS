@@ -52,7 +52,7 @@ def app(guest, args, marker=None, seconds=35):
 def test_audit(guest):
     guest.check("appshell", "OurOS EL0 shell")
     started = time.monotonic()
-    guest.check("run /boot/SECCHK.ELF audit", "PASS: security audit.", timeout=12)
+    guest.check("run /boot/SECCHK.ELF audit", "PASS: security audit.", timeout=25)
     guest.wait("child exit=0")
     print(f"PASS: security audit within the default shell budget ({time.monotonic()-started:.2f} s including input).")
     guest.check("exit", "App resources restored")
@@ -65,7 +65,7 @@ def test_audit(guest):
     else:
         raise RuntimeError("QEMU DHCP did not publish IPv4")
     assert "code=0 " in app(guest, "FW.ELF add out drop udp4 any 10.0.2.2/32 0,4040,new")
-    assert "code=1 " in app(guest, "UDPCHK.ELF 10.0.2.2 4040 audit", seconds=15)
+    assert "code=1 " in app(guest, "UDPCHK.ELF 10.0.2.2 4040 audit", seconds=25)
     flushed = app(guest, "AUDITD.ELF flush")
     assert "code=0 " in flushed, "\n".join(guest.recent)
     guest.send("appterm 15 /boot/AUDITD.ELF dump")

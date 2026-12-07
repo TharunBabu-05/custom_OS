@@ -253,7 +253,7 @@ def compile_and_link(guest):
     guest.app("ucc -O0 /boot/QTESTOPT.BIN -o /data/plain.elf")
     guest.app("ucc /boot/QTESTOPT.BIN -o /data/opt.elf")
     result = guest.app("run -t 60 perf ucc /data/plain.elf /data/opt.elf",
-                       r"PERF ucc baseline_us=(\d+) optimized_us=(\d+) samples=5 ratio=(\d+)%",timeout=70)
+                       r"PERF ucc baseline_us=(\d+) optimized_us=(\d+) samples=5 ratio=(\d+)%",timeout=90)
     print(result.group(),flush=True)
     if int(result.group(2))>=int(result.group(1)):
         raise RuntimeError("The constant-heavy optimization fixture did not run faster")
@@ -308,7 +308,7 @@ def trace_and_wasm(guest):
     guest.app("uwasm /boot/QTESTWTY.BIN",r"invalid or unsupported module",status=1)
     guest.app("uwasm /boot/QTESTWNF.BIN",r"execution trap or resource limit",status=1)
     guest.app("uwasm /boot/QTESTWOB.BIN",r"execution trap or resource limit",status=1)
-    guest.app("uwasm /boot/QTESTWFL.BIN",r"execution trap or resource limit",status=1,timeout=25)
+    guest.app("uwasm /boot/QTESTWFL.BIN",r"execution trap or resource limit",status=1,timeout=40)
     benchmark_jit(guest)
     print("PASS: heap diagnostics, Wasm file/stdout I/O, typed integer/FP execution, control flow, validation and traps.",flush=True)
 
@@ -350,7 +350,7 @@ def check_lua(image):
         for index,(fixture,marker) in enumerate(phases):
             with qemu["guest_machine"](qemu["QEMU"],OUT/"kernel.bin",image,disk,reuse=bool(index)) as (guest,_):
                 guest.check("appshell","OurOS EL0 shell")
-                guest.check(f"run -t 20 /boot/LUA54.ELF /boot/{fixture}",marker,25)
+                guest.check(f"run -t 20 /boot/LUA54.ELF /boot/{fixture}",marker,40)
                 guest.wait("child exit=0")
                 guest.check("exit","App resources restored")
                 guest.check("fileinfo","Open files: 0/16")

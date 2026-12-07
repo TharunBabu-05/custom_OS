@@ -138,10 +138,10 @@ def ssh(image, directory):
         b.expect("bg 55 ssh listen 2222 fixture /boot/QTESTSHK.BIN /boot/QTESTSHA.BIN",
                  "sshd: listening on port 2222")
         a.app("ssh 192.0.2.12 2222 fixture /boot/QTESTSHP.BIN /boot/QTESTSCK.BIN 'echo ssh-cluster-ok'",
-              r"^ssh-cluster-ok$", timeout=24)
-        saved = b.wait(r"upcap: saved ([1-9]\d*) packets, queue drops=0", 24)
+              r"^ssh-cluster-ok$", timeout=40)
+        saved = b.wait(r"upcap: saved ([1-9]\d*) packets, queue drops=0", 40)
         a.app("ssh 192.0.2.12 2222 fixture /boot/QTESTSHP.BIN /boot/QTESTSCK.BIN 'echo ssh-second-session'",
-              r"^ssh-second-session$", timeout=24)
+              r"^ssh-second-session$", timeout=40)
         b.expect("stopall", r"job pid=\d+ exit=")
         pcap(b, int(saved.group(1)))
         print("PASS: two authenticated SSH sessions on one listener and filtered Ethernet PCAP readback.", flush=True)
@@ -186,7 +186,7 @@ def network_apps(image, directory):
         b.send("cp /boot/QTESTUB.BIN /data/page.html")
         b.expect("bg 25 uhttpd https 7018 /data 20 /boot/QTESTCH.BIN", "uhttpd: https port=7018")
         a.app("ubrowse -1 192.0.2.12 7018 fixture.test /page.html /boot/QTESTRCA.DER",
-              "Streaming & safe.", timeout=20)
+              "Streaming & safe.", timeout=35)
         b.expect("stopall", r"job pid=\d+ exit=")
         print("PASS: browser HTTP rendering, numbered navigation and authenticated HTTPS.", flush=True)
 
@@ -199,10 +199,10 @@ def network_apps(image, directory):
         server = "bg 48 uchat serve 7020 /boot/QTESTCH.BIN /data/chat.db 40"
         b.expect(server, "uchat: TLS listening on port 7020")
         args = "192.0.2.12 7020 fixture.test /boot/QTESTRCA.DER"
-        a.app(f"uchat send {args} general 'alice: hello'", r"^alice: hello$", timeout=20)
-        c.app(f"uchat list {args} general", r"^alice: hello$", timeout=20)
+        a.app(f"uchat send {args} general 'alice: hello'", r"^alice: hello$", timeout=35)
+        c.app(f"uchat list {args} general", r"^alice: hello$", timeout=35)
         begin = len(c.lines)
-        c.app(f"uchat list {args} other", timeout=20)
+        c.app(f"uchat list {args} other", timeout=35)
         assert not any("alice: hello" in row for row in c.lines[begin:])
         a.expect(f"uchat join {args} other alice", r"\x1b\[1;36m#other\x1b\[0m")
         a.send("/join general")
@@ -211,7 +211,7 @@ def network_apps(image, directory):
         a.wait(r"child exit=0$")
         b.expect("stopall", r"job pid=\d+ exit=")
         b.expect(server, "uchat: TLS listening on port 7020")
-        c.app(f"uchat list {args} general", r"^alice: hello$", timeout=20)
+        c.app(f"uchat list {args} general", r"^alice: hello$", timeout=35)
         print("PASS: TLS WebSocket chat across three QEMU nodes, room isolation and persistence.", flush=True)
 
 

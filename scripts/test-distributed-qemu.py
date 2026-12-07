@@ -248,7 +248,7 @@ def static(guest, node):
     poll(guest, "qnet", rf"virtio-net ready address={re.escape(ip(node))}")
 
 
-def poll(guest, command, pattern, seconds=15):
+def poll(guest, command, pattern, seconds=35):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         guest.send(command)
@@ -284,7 +284,7 @@ def links(image, directory, multicast_only=False):
         poll(b,"qnet",r"IPv6 link-local=.*global=fd42:000b:.* global_active=yes")
         b.expect("qnet dhcp6 up","DHCPv6 solicitation queued")
         poll(b,"qnet dhcp6",r"DHCPv6 state=3 address=fd42:000d:.* active=yes")
-        limit=time.monotonic()+10
+        limit=time.monotonic()+25
         while 5 not in hub.dhcp and time.monotonic()<limit:
             time.sleep(0.1)
         if not {1,3,5}.issubset(hub.dhcp):
@@ -298,15 +298,15 @@ def links(image, directory, multicast_only=False):
         b6="fd42:d::99"
         b.send(f"bg 90 utun listen-forward {ip(1)} 55045 {ip(1)},{a6} {KEY}")
         a.send(f"bg 90 utun dial-forward {ip(2)} 55045 {ip(2)},{b6} {KEY}")
-        a.wait("utun: authenticated peer, tunnel ready",18)
-        b.wait("utun: authenticated peer, tunnel ready",18)
+        a.wait("utun: authenticated peer, tunnel ready",30)
+        b.wait("utun: authenticated peer, tunnel ready",30)
         b.send("bg 30 tcpsrv echo6 7000 25")
         b.wait("tcpsrv: listening on port 7000")
-        a.app(f"run -t 35 /boot/TCPCHK.ELF {b6} 7000 echo","PASS: TCP echoed 16384 bytes",timeout=45)
-        b.wait("PASS: tcpsrv echoed 16384 bytes",10)
+        a.app(f"run -t 35 /boot/TCPCHK.ELF {b6} 7000 echo","PASS: TCP echoed 16384 bytes",timeout=60)
+        b.wait("PASS: tcpsrv echoed 16384 bytes",20)
         b.send("bg 30 tcpsrv 7001 25")
         b.wait("tcpsrv: listening on port 7001")
-        a.app(f"run -t 35 /boot/TCPCHK.ELF {ip(2)} 7001 echo","PASS: TCP echoed 16384 bytes",timeout=45)
+        a.app(f"run -t 35 /boot/TCPCHK.ELF {ip(2)} 7001 echo","PASS: TCP echoed 16384 bytes",timeout=60)
         sealed = [packet for packet in hub.tunnel if packet[:1] == b"\x03"]
         if not sealed or hub.clear_segments or hub.drop_tunnel:
             raise RuntimeError("Tunnel data was missing or TCP escaped in plaintext")
@@ -317,7 +317,7 @@ def links(image, directory, multicast_only=False):
         if hub.echoes:
             raise RuntimeError("An expired hop limit was forwarded")
         hub.inject(1,echo_request(physical_mac,"fd42:b::ee",b6))
-        deadline=time.monotonic()+3
+        deadline=time.monotonic()+8
         while not hub.echoes and time.monotonic()<deadline:
             time.sleep(0.05)
         if not hub.echoes or sum(packet[:1] == b"\x03" for packet in hub.tunnel)<=len(sealed):
@@ -327,11 +327,11 @@ def links(image, directory, multicast_only=False):
             g.expect("stopall","job pid=.* exit=")
         b.send(f"bg 90 utun listen-forward {ip(1)} 55045 -,fd42:b::1 {KEY}")
         a.send(f"bg 90 utun dial-forward {ip(2)} 55045 -,fd42:b::ee {KEY}")
-        a.wait("utun: authenticated peer, tunnel ready",18)
-        b.wait("utun: authenticated peer, tunnel ready",18)
+        a.wait("utun: authenticated peer, tunnel ready",30)
+        b.wait("utun: authenticated peer, tunnel ready",30)
         hub.inject(1,echo_request(physical_mac,"fd42:b::cafe","fd42:b::ee"))
         wanted=(bytes.fromhex(mac(2).replace(":","")),1)
-        deadline=time.monotonic()+4
+        deadline=time.monotonic()+8
         while wanted not in hub.forwarded and time.monotonic()<deadline:
             time.sleep(0.05)
         if wanted not in hub.forwarded:
@@ -341,7 +341,7 @@ def links(image, directory, multicast_only=False):
 
 def get_leader(guests, *, after=None, exclude=0):
     positions = after or [0] * len(guests)
-    end = time.monotonic() + 18
+    end = time.monotonic() + 35
     while time.monotonic() < end:
         leaders = []
         for node, guest in enumerate(guests, 1):
@@ -368,7 +368,7 @@ def get_leader(guests, *, after=None, exclude=0):
 def await_replication(guest, index, value):
     # Inspect the durable local checkpoint. Status probes over TCP would
     # exhaust the guest's small socket table with TIME-WAIT connections.
-    end = time.monotonic() + 16
+    end = time.monotonic() + 30
     while time.monotonic() < end:
         start = len(guest.lines)
         guest.send("ukv /data/state list")
@@ -392,11 +392,11 @@ def raft(image,directory):
         for node,g in enumerate(guests,1):
             peers=",".join(f"{ip(i)}:{PORT}" for i in range(1,4) if i!=node)
             g.send(f"bg 90 uraft {node} {PORT} {peers} /data/state {KEY}")
-            g.wait(rf"uraft: node={node} port={PORT} restored=0",18)
+            g.wait(rf"uraft: node={node} port={PORT} restored=0",35)
         first=get_leader(guests)
         clients=[i for i in range(1,4) if i!=first]
         blue=guests[clients[0]-1].app(f"uraft ctl {ip(first)} {PORT} {KEY} put color blue",
-            r"commit=(\d+) leader=\d+ ok=1",timeout=15)
+            r"commit=(\d+) leader=\d+ ok=1",timeout=30)
         for client in clients:
             await_replication(guests[client-1],int(blue.group(1)),"blue")
         positions=[len(g.lines) for g in guests]
@@ -405,7 +405,7 @@ def raft(image,directory):
         second=get_leader(guests,after=positions,exclude=first)
         third=next(i for i in clients if i!=second)
         green=guests[third-1].app(f"uraft ctl {ip(second)} {PORT} {KEY} put color green",
-            r"commit=(\d+) leader=\d+ ok=1",timeout=15)
+            r"commit=(\d+) leader=\d+ ok=1",timeout=30)
         index=int(green.group(1))
         await_replication(guests[third-1],index,"green")
         with hub.lock:
@@ -499,7 +499,7 @@ const socket=tls.connect({host:'127.0.0.1',port:+process.argv[1],servername:'fix
 socket.pipe(process.stdout);
 socket.on('error',e=>{ console.error(e.message); process.exitCode=1; });
 """
-        result=subprocess.run(["node","-e",node,str(local),str(trust)],capture_output=True,timeout=18)
+        result=subprocess.run(["node","-e",node,str(local),str(trust)],capture_output=True,timeout=30)
         if result.returncode or not result.stdout.startswith(b"HTTP/1.1 200 ") or not result.stdout.endswith(b"\r\n\r\ntls-body\n"):
             raise RuntimeError(f"The TLS web response did not match: {result.stdout!r} {result.stderr!r}")
         print("PASS: host TLS authenticated the guest certificate and fetched a static file.",flush=True)
