@@ -91,7 +91,8 @@ static int serve(unsigned seconds,bool realtime)
         int64_t now=uos_time_us();
         if (!live && !pending) { start=0;generated=0; }
         else if (!start) { start=now+12000; }
-        for (unsigned i=0;i<4 && (live || pending);++i) {
+        /* Drain up to half of the HDA FIFO per wakeup so coarse timer sleeps stay real-time. */
+        for (unsigned i=0;i<32 && (live || pending);++i) {
             if (!pending) {
                 int64_t due=start+(int64_t)(generated*AUDIO_BLOCK_FRAMES*1000000/PCM_RATE);
                 if (now<due) { break; }
