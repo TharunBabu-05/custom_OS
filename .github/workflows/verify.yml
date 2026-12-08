@@ -44,7 +44,9 @@ jobs:
           python scripts/test-native-tools.py --fixtures build/handoff-test/native-fixtures
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-cluster.ps1 -Prepare -Fixtures build/handoff-test/distributed-fixtures
-          $fixtures = @(Get-ChildItem build/handoff-test/toolchain-fixtures,build/handoff-test/distributed-fixtures,build/handoff-test/native-fixtures -File -Filter 'QTEST*' | ForEach-Object FullName)
+          python scripts/test-media-host.py --host-compiler $env:OUROS_HOST_CC
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $fixtures = @(Get-ChildItem build/handoff-test/toolchain-fixtures,build/handoff-test/distributed-fixtures,build/handoff-test/native-fixtures,build/desktop-check -File -Filter 'QTEST*' | ForEach-Object FullName)
           $result = @(& scripts/image-rpi5.ps1 -Console header -DataVersion 5 -KeepBuildFiles -BuildOnly -CompressBootAssets -CrashSymbols -OurHVGuest -TestBootFile $fixtures)
           $result | Write-Output
           $image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
@@ -111,6 +113,12 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-devices.py --only desktop --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-qemu-devices.py --only ourgui --image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-qemu-devices.py --only media --image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-qemu-devices.py --only audio-edf --edf-seconds 3 --image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-devices.py --only usb-pointer --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-devices.py --only usb-hub --image $image
@@ -122,6 +130,8 @@ jobs:
           python scripts/test-toolchain-qemu.py --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-native-tools.py --image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-native-tools.py --image $image --self-hosting
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-cluster.ps1 -Image $image -Fixtures build/handoff-test/distributed-fixtures
       - name: Upload QEMU cluster results

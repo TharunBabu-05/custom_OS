@@ -118,6 +118,14 @@ class Guest:
         self.pointer(x, 780, True)
         self.pointer(x, 780, False)
 
+    def wheel(self, down=True):
+        button = "wheel-down" if down else "wheel-up"
+        self.rpc("input-send-event", events=[
+            {"type": "btn", "data": {"button": button, "down": True}},
+            {"type": "btn", "data": {"button": button, "down": False}},
+        ])
+        time.sleep(0.25)
+
     def close(self):
         self.qmp.close()
         while True:
@@ -478,6 +486,13 @@ def desktop_v2(guest):
     guest.send("clipd get && echo :clip-end")
     guest.wait("/tmp/paste.txt:clip-end",exact=True)
     print("PASS: clipboard descriptor/mmap, editor selection and paste, and file browser path exchange.")
+    check_files_wheel(
+        guest,
+        lambda x, y: (guest.pointer(x, y, True), guest.pointer(x, y, False)),
+        lambda x, y: guest.pointer(x, y),
+        "desktop",
+    )
+    print("PASS: VirtIO pointer wheel scrolling paged and restored /boot.")
 
     guest.pointer(825,780,True)
     guest.pointer(825,780,False)
@@ -530,6 +545,49 @@ def desktop_v2(guest):
 
 def region(screen,x1,y1,x2,y2):
     return b"".join(screen[(y*1280+x1)*3:(y*1280+x2)*3] for y in range(y1,y2))
+
+
+def check_files_wheel(guest, click, move, tag):
+    """Verify wheel-down/wheel-up paging in the desktop file browser over /boot."""
+    click(570, 780)
+    guest.await_screen(
+        f"{tag}-wheel-open",
+        lambda view: pixel(view, 250, 79) == bytes((38, 84, 138)),
+        "File browser did not open for wheel check",
+    )
+    empty_prev = bytes((24, 39, 58)) * (64 * 8)
+    label_color = bytes((241, 245, 255))
+    list_box = lambda view: region(view, 270, 132, 450, 440)
+    page0 = None
+    for row in (3, 2, 1, 0, 4, 5):
+        click(350, 142 + row * 23)
+        move(500, 300)
+        time.sleep(0.2)
+        view = guest.screenshot(f"{tag}-wheel-page0")
+        if label_color in region(view, 786, 505, 818, 513) and region(view, 232, 505, 296, 513) == empty_prev:
+            page0 = view
+            break
+        click(245, 112)
+    if page0 is None:
+        raise RuntimeError("File browser did not open page 0 of /boot")
+    guest.wheel(down=True)
+    guest.await_screen(
+        f"{tag}-wheel-page1",
+        lambda view: label_color in region(view, 232, 505, 296, 513) and list_box(view) != list_box(page0),
+        "Mouse wheel down did not advance the file browser page",
+    )
+    guest.wheel(down=False)
+    guest.await_screen(
+        f"{tag}-wheel-restored",
+        lambda view: region(view, 232, 505, 296, 513) == empty_prev and list_box(view) == list_box(page0),
+        "Mouse wheel up did not return the file browser to page 0",
+    )
+    click(570, 780)
+    guest.await_screen(
+        f"{tag}-wheel-closed",
+        lambda view: pixel(view, 460, 79) != bytes((38, 84, 138)),
+        "File browser did not close after wheel check",
+    )
 
 
 def usb_pointer(guest, behind_hub=False):
@@ -606,12 +664,26 @@ def usb_pointer(guest, behind_hub=False):
     guest.wait("* pane 2")
     serial_keys(b"\x02q")
     guest.wait("umux: stop requested")
+    pos = [500, 90]
+    def move_usb(x, y):
+        move(x - pos[0], y - pos[1])
+        pos[0], pos[1] = x, y
+    def click_usb(x, y):
+        move_usb(x, y)
+        button(True)
+        button(False)
+    check_files_wheel(
+        guest,
+        click_usb,
+        move_usb,
+        "usb-hub" if behind_hub else "usb-pointer",
+    )
     for vt in range(4):
         guest.send("exit")
         if vt<3:
             guest.wait(f"[OurOS VT {vt+2}]")
     guest.wait("App resources restored")
-    print("PASS: simultaneous USB storage, boot keyboard and mouse, pointer reconnect, and mouse-driven umux pane focus.")
+    print("PASS: simultaneous USB storage, boot keyboard and mouse, pointer reconnect, wheel scrolling, and mouse-driven umux pane focus.")
 
 
 def run(image, focus):
