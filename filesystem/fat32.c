@@ -59,7 +59,9 @@ static enum fs_result mount_fat(struct fat32_volume *v,const struct block_device
         if (ab && i!=(partition==4 ? 3u : 0u)) { continue; }
         if (!exchange && !ab && i==2 && fat_partition(first)) { continue; }
         const unsigned char *p=mbr+446+i*16;
-        if (fat_partition(p)) { ++matches;slot=i;start=u32(p+8);total=u32(p+12); }
+        if (fat_partition(p) || (!exchange && i==0 && p[4]==0xef)) {
+            ++matches;slot=i;start=u32(p+8);total=u32(p+12);
+        }
     }
     if (matches!=1) { return FS_UNSUPPORTED; }
     if (!start || !total || (uint64_t)start+total>device->sectors || (uint64_t)start+total>UINT32_MAX) { return FS_CORRUPT; }

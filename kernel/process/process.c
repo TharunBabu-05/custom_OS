@@ -5785,10 +5785,11 @@ static int64_t vfs_control(struct process *p,const struct exception_frame *f)
         result=kfile_open(p->owner,"/",absolute,KFILE_READ,&handle);
         return result==FS_OK ? (int64_t)handle : numbered_error(result);
     }
-    bool mutation=op==UOS_VFS_CHMOD || op==UOS_VFS_LINK || op==UOS_VFS_SYMLINK || op==UOS_VFS_REFLINK;
+    bool mutation=op==UOS_VFS_CHMOD || op==UOS_VFS_LINK || op==UOS_VFS_SYMLINK ||
+                  op==UOS_VFS_REFLINK || op==UOS_VFS_SNAPSHOT;
     if (mutation && !(p->permissions&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
     enum fs_result r;
-    if (op==UOS_VFS_LINK || op==UOS_VFS_SYMLINK || op==UOS_VFS_REFLINK) {
+    if (op==UOS_VFS_LINK || op==UOS_VFS_SYMLINK || op==UOS_VFS_REFLINK || op==UOS_VFS_SNAPSHOT) {
         if (!bytes || bytes>=RAMFS_PATH_MAX) { return UOS_ERROR; }
         if (!user_range(p,arg,(size_t)bytes,false)) { return UOS_EFAULT; }
         char target[RAMFS_PATH_MAX];
@@ -5796,6 +5797,7 @@ static int64_t vfs_control(struct process *p,const struct exception_frame *f)
         for (size_t i=0;i<bytes;++i) { if (!target[i]) { return UOS_ERROR; } }
         const char *root=process_root(p);
         if (op==UOS_VFS_REFLINK) { r=vfs_clone_in(root,p->cwd,source,target); }
+        else if (op==UOS_VFS_SNAPSHOT) { r=vfs_data_snapshot_in(root,p->cwd,source,target); }
         else { r=op==UOS_VFS_LINK ? vfs_link_in(root,p->cwd,source,target) : vfs_symlink_in(root,p->cwd,source,target); }
     } else {
         bool dir;

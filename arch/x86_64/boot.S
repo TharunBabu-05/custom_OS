@@ -72,11 +72,72 @@ x86_boot:
 .code64
 .Llong:
     mov %ebp,%edi
+    xor %esi,%esi
     call x86_main
 .Lhalt:
     cli
     hlt
     jmp .Lhalt
+
+.global x86_efi_entry
+x86_efi_entry:
+    cli
+    cld
+    mov %rcx,%rsi
+    lea x86_pd(%rip),%rdi
+    xor %ecx,%ecx
+.Lefi_map:
+    mov %ecx,%eax
+    shl $21,%eax
+    or $0x83,%eax
+    cmp $1536,%ecx
+    jb 2f
+    or $0x10,%eax
+2:  mov %rax,(%rdi,%rcx,8)
+    inc %ecx
+    cmp $2048,%ecx
+    jne .Lefi_map
+    lea x86_pdpt(%rip),%rdi
+    lea x86_pd+3(%rip),%rax
+    xor %ecx,%ecx
+.Lefi_parent:
+    mov %rax,(%rdi,%rcx,8)
+    add $4096,%rax
+    inc %ecx
+    cmp $4,%ecx
+    jne .Lefi_parent
+    lea x86_pdpt+7(%rip),%rax
+    mov %rax,x86_pml4(%rip)
+    mov %cr4,%rax
+    and $~0x20080,%rax
+    mov %rax,%cr4
+    lea x86_pml4(%rip),%rax
+    mov %rax,%cr3
+    lea x86_stack_top(%rip),%rsp
+    lgdt .Lefi_gdtr(%rip)
+    pushq $8
+    lea .Lefi_cs(%rip),%rax
+    pushq %rax
+    lretq
+.Lefi_cs:
+    mov $0x10,%ax
+    mov %ax,%ss
+    mov %ax,%ds
+    mov %ax,%es
+    mov $0xc0000080,%ecx
+    rdmsr
+    or $0x901,%eax
+    wrmsr
+    mov %cr0,%rax
+    or $0x10000,%rax
+    mov %rax,%cr0
+    mov $0x46494558,%edi
+    call x86_main
+    jmp .Lhalt
+.balign 8
+.Lefi_gdtr:
+    .word 55
+    .quad x86_gdt
 
 /* The BSP copies this stackless trampoline to the SIPI vector at 0x8000. */
 .balign 16

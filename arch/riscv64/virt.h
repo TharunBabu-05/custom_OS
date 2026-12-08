@@ -56,6 +56,7 @@ void rv_plic_irq(unsigned hart);
 bool rv_uart_input(unsigned char *);
 void rv_smp_run(unsigned boot);
 void rv_ipi(unsigned hart);
+bool rv_hv_check(void);
 void rv_user_init(const uint64_t *kernel_root);
 void rv_enter(uintptr_t entry,uintptr_t stack,uint64_t satp,unsigned argument,const uint64_t *registers);
 void rv_runtime_boot(const uint64_t *kernel_root,uintptr_t dtb);

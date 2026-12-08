@@ -101,7 +101,7 @@ enum { UOS_CREDENTIAL_INFO=0,UOS_CREDENTIAL_LOGIN=1,UOS_ACCOUNT_NAME=24,UOS_PASS
 struct uos_credentials { uint32_t uid,gid,capabilities,reserved; };
 struct uos_login { char name[UOS_ACCOUNT_NAME];uint32_t bytes;unsigned char password[UOS_PASSWORD_MAX]; };
 enum { UOS_VFS_STAT=1,UOS_VFS_LSTAT,UOS_VFS_CHMOD,UOS_VFS_LINK,UOS_VFS_SYMLINK,UOS_VFS_READLINK,UOS_VFS_UMASK,
-    UOS_VFS_OPEN_BENEATH,UOS_VFS_REFLINK,UOS_VFS_PIVOT_ROOT };
+    UOS_VFS_OPEN_BENEATH,UOS_VFS_REFLINK,UOS_VFS_PIVOT_ROOT,UOS_VFS_SNAPSHOT };
 struct uos_file_metadata { uint64_t inode,bytes,created,modified;uint32_t mode,links,uid,gid; };
 #define UOS_SYS_WORD_WAIT UOS_SYS_FUTEX_WAIT
 #define UOS_SYS_WORD_WAKE UOS_SYS_FUTEX_WAKE

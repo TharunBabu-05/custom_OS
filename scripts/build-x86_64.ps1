@@ -33,13 +33,26 @@ try {
     Native $clang ($flags+$link+@('-Wl,-T,linker/x86_64-virt.ld','arch/x86_64/boot.S','arch/x86_64/virt.c',
         'kernel/memory/pages.c','kernel/memory/map.c','kernel/memory/heap.c','filesystem/ramfs.c',
         'lib/memory.c','kernel/process/app_args.c','kernel/process/elf_app.c','filesystem/fat32.c','drivers/storage/block.c','arch/x86_64/virtio_pci.c',
-        'network/ethernet_ipv4.c','filesystem/persist.c','lib/sha256.c',
+        'network/ethernet_ipv4.c','filesystem/persist.c','filesystem/ourfs_v7.c','lib/sha256.c',
         '-o',"$out/kernel.elf"))
     Native $copy @('-O','binary',"$out/kernel.elf","$out/OurOS-QEMU-x86_64.img")
+    $symbols=& (Join-Path $bin 'llvm-nm.exe') "$out/kernel.elf"
+    if ($LASTEXITCODE) { throw 'Cannot read x86 kernel handoff symbols' }
+    $entry=[regex]::Match(($symbols -join "`n"),'(?m)^([0-9a-f]+) T x86_efi_entry\s*$').Groups[1].Value
+    $end=[regex]::Match(($symbols -join "`n"),'(?m)^([0-9a-f]+) B x86_memory_end\s*$').Groups[1].Value
+    if (!$entry -or !$end) { throw 'Missing x86 UEFI handoff symbols' }
+    $efiFlags=@('--target=x86_64-pc-windows-msvc','-ffreestanding','-fno-builtin','-fno-stack-protector',
+        '-mno-red-zone','-mgeneral-regs-only','-Os','-Wall','-Wextra','-Werror','-Iinclude')
+    Native $clang ($efiFlags+@("-DX86_EFI_ENTRY=0x$entry","-DX86_MEMORY_END=0x$end",
+        '-c','arch/x86_64/uefi.c','-o',"$out/uefi.obj"))
+    Native $clang ($efiFlags+@('-c','arch/x86_64/uefi_payload.S','-o',"$out/uefi_payload.obj"))
+    $efi="$out/BOOTX64.EFI"
+    Native (Join-Path $bin 'lld-link.exe') @('/nologo','/nodefaultlib','/machine:x64','/subsystem:efi_application','/timestamp:0',
+        '/entry:efi_main','/base:0x400000',"/out:$efi","$out/uefi.obj","$out/uefi_payload.obj")
     . "$PSScriptRoot/data-format.ps1"
     $data="$out/data-v5.bin"
     [IO.File]::WriteAllBytes((Join-Path $ProjectRoot $data),(New-OurOSDataPartition -Version 5))
-    $parameters=@("$out/OurOS-QEMU-x86_64.img",$data)+$applications
+    $parameters=@("$out/OurOS-QEMU-x86_64.img",$data)+$applications+@('--efi',$efi)
     if ($Test) { $parameters+='--test' }
     if ($Archive) { $parameters+=@('--archive','image_files/OurOS-QEMU-x86_64.zip') }
     Native python (@('scripts/test-x86_64.py')+$parameters)

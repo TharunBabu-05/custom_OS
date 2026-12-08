@@ -107,6 +107,8 @@ static void boot_selftest(unsigned hart)
     }
     rv_print("PASS: PLIC claimed and completed UART receive interrupts\n");
     rv_print("PASS: three SBI supervisor timer interrupts\n");
+    if (!rv_hv_check()) { rv_fail("RV64 H-extension stage 2"); }
+    rv_print("PASS: RV64 VS guest, Sv39x4 translation, ECALL and isolated guest faults\n");
     rv_user_init(root);
     rv_smp_run(hart);
 }

@@ -112,6 +112,7 @@ def main(qemu, kernel, disk, storage="readonly"):
         "PASS: Sv39 enabled",
         "PASS: PLIC claimed and completed UART receive interrupts",
         "PASS: three SBI supervisor timer interrupts",
+        "PASS: RV64 VS guest, Sv39x4 translation, ECALL and isolated guest faults",
         "PASS: shared C run queue chose earliest deadline and dispatched both harts",
         "PASS: two harts started via SBI HSM and exchanged IPIs",
         "PASS: RV64 U-mode write and exit on separate Sv39 roots",
@@ -177,6 +178,7 @@ def main(qemu, kernel, disk, storage="readonly"):
                         "-device","virtio-net-device,netdev=lan,mac=52:54:00:12:34:56"]
             expected.add("PASS: RV64 VirtIO-net PLIC interrupt acknowledged")
             expected.add("PASS: RV64 EL0 UDP payload and checksum verified.")
+        command += ["-cpu", "rv64,h=true" if selftest else "rv64,h=false"]
         if selftest:
             command += ["-append", "ouros.rv64.selftest=1"]
         with subprocess.Popen(command, stdout=stderr, stderr=stderr) as guest:

@@ -16,11 +16,12 @@ DATA = START + RESERVED + 2 * FAT_SECTORS
 EOC = 0x0FFFFFFF
 
 
-def write_disk(destination, data_partition, applications, label=b"OUROSRV64  "):
-    if len(applications) > 15:
-        raise ValueError("The RV64 boot directory has one cluster")
+def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", efi_app=None):
+    first_application = 2 if efi_app else 1
+    if len(applications) > 16 - first_application:
+        raise ValueError("The boot directory has one cluster")
     mbr = bytearray(SECTOR)
-    mbr[450] = 0x0C
+    mbr[450] = 0xEF if efi_app else 0x0C
     struct.pack_into("<II", mbr, 454, START, TOTAL)
     persistent = data_partition.read_bytes()
     if len(persistent) != 2048 * SECTOR or persistent[:8] != b"OUROSDAT":
@@ -46,33 +47,52 @@ def write_disk(destination, data_partition, applications, label=b"OUROSRV64  "):
     directory = bytearray(SECTOR)
     directory[:11] = label
     directory[11] = 8
-    nxt = 3
+    nxt = 5 if efi_app else 3
     names = set()
     with destination.open("wb") as disk:
         def write(lba, data):
             disk.seek(lba * SECTOR)
             disk.write(data)
 
-        write(data_start, persistent)
-        for slot, application in enumerate(applications, 1):
-            stem, suffix = application.name.upper().split(".")
-            name = f"{stem:8s}{suffix:3s}".encode("ascii")
+        def directory_entry(directory, offset, name, cluster, attributes, size=0):
+            directory[offset:offset + 11] = name
+            directory[offset + 11] = attributes
+            struct.pack_into("<H", directory, offset + 20, cluster >> 16)
+            struct.pack_into("<HI", directory, offset + 26, cluster & 0xFFFF, size)
+
+        def regular(directory, slot, application, name):
+            nonlocal nxt
             data = application.read_bytes()
-            if len(name) != 11 or name in names or not data:
+            if len(name) != 11 or not data:
                 raise ValueError(application)
-            names.add(name)
             count = (len(data) + SECTOR - 1) // SECTOR
             if nxt + count - 2 > TOTAL - (DATA - START):
-                raise ValueError("RV64 boot disk is full")
-            offset = slot * 32
-            directory[offset:offset + 11] = name
-            directory[offset + 11] = 0x20
-            struct.pack_into("<H", directory, offset + 20, nxt >> 16)
-            struct.pack_into("<HI", directory, offset + 26, nxt & 0xFFFF, len(data))
+                raise ValueError("Boot disk is full")
+            directory_entry(directory, slot*32, name, nxt, 0x20, len(data))
             write(DATA + nxt - 2, data)
             for cluster in range(nxt, nxt + count):
                 struct.pack_into("<I", fat, cluster * 4, EOC if cluster == nxt + count - 1 else cluster + 1)
             nxt += count
+
+        write(data_start, persistent)
+        if efi_app:
+            directory_entry(directory, 32, b"EFI        ", 3, 0x10)
+            efi_dir, boot_dir = bytearray(SECTOR), bytearray(SECTOR)
+            for parent, cluster, parent_cluster in ((efi_dir, 3, 0), (boot_dir, 4, 3)):
+                directory_entry(parent, 0, b".          ", cluster, 0x10)
+                directory_entry(parent, 32, b"..         ", parent_cluster, 0x10)
+                struct.pack_into("<I", fat, cluster*4, EOC)
+            directory_entry(efi_dir, 64, b"BOOT       ", 4, 0x10)
+            regular(boot_dir, 2, efi_app, b"BOOTX64 EFI")
+            write(DATA + 1, efi_dir)
+            write(DATA + 2, boot_dir)
+        for slot, application in enumerate(applications, first_application):
+            stem, suffix = application.name.upper().split(".")
+            name = f"{stem:8s}{suffix:3s}".encode("ascii")
+            if name in names:
+                raise ValueError(application)
+            names.add(name)
+            regular(directory, slot, application, name)
         info = bytearray(SECTOR)
         struct.pack_into("<II", info, 0, 0x41615252, 0)
         struct.pack_into("<III", info, 484, 0x61417272, TOTAL - (DATA - START) - (nxt - 2), nxt)

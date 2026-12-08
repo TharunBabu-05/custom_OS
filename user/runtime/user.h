@@ -138,6 +138,8 @@ static inline int64_t uos_vfs_control(unsigned op,const char *path,uint64_t arg,
 { return uos_call(UOS_SYS_VFS_CONTROL,op,(uintptr_t)path,uos_length(path),arg,bytes,0); }
 static inline int64_t uos_reflink(const char *source,const char *target)
 { return uos_vfs_control(UOS_VFS_REFLINK,source,(uintptr_t)target,uos_length(target)); }
+static inline int64_t uos_snapshot(const char *source,const char *target)
+{ return uos_vfs_control(UOS_VFS_SNAPSHOT,source,(uintptr_t)target,uos_length(target)); }
 static inline int64_t uos_nfd_udp_open(const struct uos_udp_peer *peer)
 { return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_UDP_OPEN,(uintptr_t)peer); }
 static inline int64_t uos_nfd_tcp_open(const struct uos_tcp_peer *peer)

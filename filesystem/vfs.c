@@ -352,14 +352,14 @@ static enum fs_result v7_mutate(enum v7_operation operation,const char *path,con
     return result;
 }
 
-enum fs_result vfs_data_snapshot(const char *cwd,const char *source,const char *target)
+enum fs_result vfs_data_snapshot_in(const char *root,const char *cwd,const char *source,const char *target)
 {
     if (!vfs_data_v7()) { return FS_UNSUPPORTED; }
     char from[RAMFS_PATH_MAX],to[RAMFS_PATH_MAX];bool directory;
-    enum fs_result result=vfs_resolve(cwd,source,from,&directory);
+    enum fs_result result=vfs_resolve_in(root,cwd,source,from,&directory,true);
     if (result!=FS_OK) { return result; }
     if (!directory) { return FS_NOT_DIR; }
-    result=vfs_prepare_write(cwd,target,to);
+    result=vfs_prepare_in(root,cwd,target,to);
     if (result!=FS_OK) { return result; }
     if (!data_path(from) || !data_path(to)) { return FS_CROSS_DEVICE; }
     if (same(from,"/data")) {
@@ -377,6 +377,9 @@ enum fs_result vfs_data_snapshot(const char *cwd,const char *source,const char *
     if (result==FS_OK) { watch_emit(UOS_FS_CREATE,to,NULL); }
     return result;
 }
+
+enum fs_result vfs_data_snapshot(const char *cwd,const char *source,const char *target)
+{ return vfs_data_snapshot_in("/",cwd,source,target); }
 
 enum fs_result vfs_mount_data(const struct block_device *device)
 {

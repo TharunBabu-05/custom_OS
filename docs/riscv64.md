@@ -30,7 +30,13 @@ Namespaces, the full monitor, concurrent interactive execution across
 harts, TCP/HTTP/TLS, and dynamic ELF linking remain open.
 The optional boot
 self-tests exercise PLIC receive, SBI timer delivery, and a two-hart slice
-using the shared scheduler queue before starting the shell.
+using the shared scheduler queue before starting the shell. The H-extension
+check sets `hgatp` to an Sv39x4 root, enters a built-in VS-mode guest, and
+checks an ECALL exit after a guest RAM write. It also verifies that a read
+from an unmapped page and a write to the guest's executable page trap to
+the host. It restores the host trap and translation state before userland
+starts. This is a single-hart guest test with a fixed memory layout.
+[RISC-V privileged architecture](https://docs.riscv.org/reference/isa/_attachments/riscv-privileged.pdf#page=177)
 
 ## Build and boot
 

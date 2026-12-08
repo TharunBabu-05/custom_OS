@@ -18,6 +18,7 @@ try {
     $link=@('-nostdlib','-fuse-ld=lld',"-B$(Split-Path -Parent $clang)",'-Wl,--gc-sections,--build-id=none')
     & $clang @flags @link '-Wl,-T,linker/riscv64-virt.ld' `
         arch/riscv64/start.S arch/riscv64/virt.c arch/riscv64/plic.c arch/riscv64/smp.c arch/riscv64/user.c `
+        arch/riscv64/hypervisor.c arch/riscv64/hypervisor_entry.S `
         arch/riscv64/runtime.c arch/riscv64/net.c tests/riscv64_user.c kernel/scheduler/run_queue.c kernel/core/dt_property.c `
         kernel/memory/pages.c kernel/memory/map.c kernel/memory/fdt_memory.c kernel/memory/heap.c `
         filesystem/ramfs.c filesystem/fat32.c filesystem/persist.c lib/sha256.c drivers/storage/block.c drivers/storage/virtio_blk.c `

@@ -8,12 +8,11 @@ import shutil
 import struct
 import tempfile
 
-bench = runpy.run_path(str(Path(__file__).with_name("perf-bench.py")))
 SECTOR, BLOCK = 512, 8
 PAYLOAD = b"v7-replayed-payload\n"
 
 
-def fixture(source, destination, checked=False):
+def fixture(source, destination, checked=False, pending=True):
     shutil.copyfile(source, destination)
     with destination.open("r+b") as disk:
         disk.seek(470)
@@ -26,19 +25,20 @@ def fixture(source, destination, checked=False):
 
         disk.seek(first*SECTOR)
         disk.write(bytes(sectors*SECTOR))
-        # Blocks 10-13 hold inodes, block 14 is the bitmap, and block 15
-        # is the first extent leaf. The reserved journal is at sectors 8-40.
-        inodes = 8 if checked else 4
+        # The inode table starts at block 10, after the journal in sectors 8–40.
+        inodes = 16 if checked else 4
         bitmap, leaf = 10 + inodes, 11 + inodes
         payload_block = leaf + 1
         write(0, struct.pack("<8s8Q", b"OUROSFV7", sectors//BLOCK, 10, bitmap, leaf, inodes, 8, 33, int(checked)))
         write(10*BLOCK, struct.pack("<4Q", 2, 1, 0, 0))
         write(11*BLOCK, struct.pack("<4Q", 2, 1, 0, 0) + b"docs")
         write(12*BLOCK, struct.pack("<4Q", 1, 2, len(PAYLOAD), leaf) + b"replay.txt")
-        write(bitmap*BLOCK, ((1 << (payload_block+1))-1).to_bytes(3,"little"))
+        write(bitmap*BLOCK, ((1 << (payload_block+1))-1).to_bytes((payload_block+8)//8,"little"))
         digest = hashlib.sha256(PAYLOAD.ljust(SECTOR*BLOCK, b"\0")).digest() if checked else b""
         write(leaf*BLOCK, struct.pack("<5Q", 0, 1, 0, payload_block, 1)+digest)
-        write(payload_block*BLOCK, b"old")
+        write(payload_block*BLOCK, b"old" if pending else PAYLOAD)
+        if not pending:
+            return
         payload = PAYLOAD.ljust(SECTOR, b"\0")
         header = struct.pack("<8sQQ", b"OURWAL7\1", 1, first+payload_block*BLOCK).ljust(480, b"\0")
         write(9, payload)
@@ -46,6 +46,7 @@ def fixture(source, destination, checked=False):
 
 
 def run(source, kernel, qemu):
+    bench = runpy.run_path(str(Path(__file__).with_name("perf-bench.py")))
     out=bench["OUT"]
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ourfs-v7-", dir=out) as work:
@@ -83,6 +84,9 @@ def run(source, kernel, qemu):
                     guest.send("rmdir /data/docs")
                     guest.check("stat /data/docs", "fs: path not found")
                 guest.check("appshell","OurOS EL0 shell")
+                if not reuse:
+                    guest.check("snapshot /data/checkpoint /data/secondary && "
+                                "cmp /data/checkpoint/replay.txt /data/secondary/replay.txt", "child exit=0")
                 compare="cmp /boot/UHTTPD.ELF /data/large.elf"
                 if not reuse:
                     compare="cp /boot/UHTTPD.ELF /data/large.elf && " + compare
@@ -93,6 +97,7 @@ def run(source, kernel, qemu):
                     raise RuntimeError("v7 fixture did not use multiple extent leaves")
                 guest.check("cat /data/clone", "original")
                 guest.check("cat /data/checkpoint/replay.txt", "original")
+                guest.check("cat /data/secondary/replay.txt", "original")
                 guest.check("cat /data/current", "changed")
                 guest.check("datacheck", "PASS: OurFS v7 inode reachability")
                 guest.check("poweroff", "Poweroff: storage synchronized")
@@ -102,6 +107,7 @@ def run(source, kernel, qemu):
 
 
 if __name__=="__main__":
+    bench = runpy.run_path(str(Path(__file__).with_name("perf-bench.py")))
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image",type=Path)
     parser.add_argument("--kernel",type=Path,default=bench["OUT"]/"kernel.bin")

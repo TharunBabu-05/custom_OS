@@ -7,14 +7,16 @@
 #include "fat32.h"
 #include "heap.h"
 #include "memory.h"
+#include "ourfs_v7.h"
 #include "persist.h"
 #include "ramfs.h"
 #include "user_abi.h"
 #include "virtio_pci.h"
+#include "x86_uefi.h"
 
 #define USER_BASE APP_VA_BASE
-#define ARENA_BASE UINT64_C(0x1000000)
-#define ARENA_BYTES UINT64_C(0x6000000)
+#define ARENA_BASE X86_ARENA_BASE
+#define ARENA_BYTES X86_ARENA_BYTES
 #define NOEXEC (UINT64_C(1)<<63)
 #define FRAME_ADDRESS UINT64_C(0x000ffffffffff000)
 enum { PRESENT=1,WRITABLE=2,USER=4,COW=1<<9,PROCESS_SLOTS=6,DATA_HANDLES=8 };
@@ -51,6 +53,9 @@ static uint64_t next_pid=1;
 static struct block_device boot_device;
 static struct fat32_volume boot_volume;
 static struct persist_volume data_volume;
+static struct block_device v7_device;
+static struct ourfs_v7_volume data_v7;
+static bool v7_failed;
 static bool shell_running;
 static uint64_t free_pages;
 static struct gate {
@@ -428,13 +433,90 @@ static int64_t data_result(enum fs_result result)
     case FS_NOT_FOUND:return UOS_ENOENT;
     case FS_EXISTS:return UOS_EEXIST;
     case FS_NO_SPACE:return UOS_ENOSPC;
+    case FS_READ_ONLY:return UOS_EROFS;
     default:return UOS_ERROR;
     }
+}
+
+static enum fs_result mount_data_v7(void)
+{
+    unsigned char mbr[OURFS_V7_SECTOR];
+    uint32_t first,sectors;
+    if (block_read(&boot_device,0,mbr)!=BLOCK_OK) { return FS_IO; }
+    enum fs_result result=persist_data_partition(mbr,boot_device.sectors,&first,&sectors);
+    if (result!=FS_OK) { return result; }
+    if (block_read(&boot_device,first,mbr)!=BLOCK_OK) { return FS_IO; }
+    const char signature[]="OUROSFV7";
+    for (unsigned i=0;i<sizeof(signature)-1;++i) {
+        if (mbr[i]!=signature[i]) { return FS_UNSUPPORTED; }
+    }
+    v7_device=boot_device;
+    v7_device.cached=false;
+    v7_device.sectors=(uint64_t)first+sectors;
+    struct ourfs_v7_volume volume;
+    result=ourfs_v7_volume_open(&volume,&v7_device,first);
+    if (result!=FS_OK || !volume.journal.log_sectors) { return FS_CORRUPT; }
+    bool pending;
+    result=ourfs_v7_check(&volume.journal,&pending);
+    if (result==FS_OK && pending) {
+        result=ourfs_v7_replay(&volume.journal);
+        if (result==FS_OK) { print("PASS: x86_64 replayed the OurFS v7 redo journal.\n"); }
+    }
+    if (result!=FS_OK) { return result; }
+    size_t needed=ourfs_v7_workspace(&volume);
+    void *workspace=needed ? kmalloc(needed) : NULL;
+    if (!workspace) { return FS_NO_MEMORY; }
+    result=ourfs_v7_validate(&volume,workspace,needed);
+    (void)kfree(workspace);
+    if (result==FS_OK) { data_v7=volume; }
+    return result;
+}
+
+static bool v7_writable(void)
+{ return data_v7.features==OURFS_V7_CHECKED && v7_device.write && v7_device.flush; }
+
+static enum fs_result data_sync(void)
+{
+    if (v7_failed) { return FS_IO; }
+    if (data_v7.inode_count) {
+        return !v7_writable() || block_flush(&v7_device)==BLOCK_OK ? FS_OK : FS_IO;
+    }
+    return data_volume.ready ? persist_sync(&data_volume) : FS_OK;
+}
+
+static enum fs_result v7_mutation(uint64_t call,uint64_t op,const char *path,const char *target,
+                                  uint64_t flags,const void *data,size_t bytes)
+{
+    const char *component=path;
+    while (*component=='/') { ++component; }
+    if (call==UOS_SYS_VFS_CONTROL && !*component && op==UOS_VFS_SNAPSHOT) {
+        const char *const reserved[]={"/.passwd","/.audit","/.pkg"};
+        for (unsigned i=0;i<sizeof(reserved)/sizeof(*reserved);++i) {
+            bool dir;uint64_t size;
+            enum fs_result present=ourfs_v7_stat(&data_v7,reserved[i],&dir,&size);
+            if (present!=FS_NOT_FOUND) { return present==FS_OK ? FS_ACCESS : present; }
+        }
+    }
+    struct ourfs_v7_mutation *work=kmalloc(sizeof(*work));
+    if (!work) { return FS_NO_MEMORY; }
+    enum fs_result result;
+    switch (call) {
+    case UOS_SYS_MKDIR:result=ourfs_v7_mkdir(&data_v7,work,path);break;
+    case UOS_SYS_REMOVE:result=ourfs_v7_unlink(&data_v7,work,path,flags!=0);break;
+    case UOS_SYS_RENAME:result=ourfs_v7_rename(&data_v7,work,path,target,true);break;
+    case UOS_SYS_REPLACE:result=ourfs_v7_replace(&data_v7,work,path,bytes,0,data,bytes,false);break;
+    default:result=op==UOS_VFS_REFLINK ? ourfs_v7_reflink(&data_v7,work,path,target) :
+                                        ourfs_v7_snapshot(&data_v7,work,path,target);break;
+    }
+    (void)kfree(work);
+    if (result==FS_IO || result==FS_CORRUPT) { v7_failed=true; }
+    return result;
 }
 
 static int64_t data_io(struct x86_frame *frame)
 {
     uint64_t a=frame->rdi,b=frame->rsi,c=frame->rdx,d=frame->r10;
+    bool v7=data_v7.inode_count!=0;
     if (frame->rax==UOS_SYS_READ || frame->rax==UOS_SYS_CLOSE) {
         if (!a || a>DATA_HANDLES || !active->files[a-1].path[0]) { return UOS_EBADF; }
         struct data_handle *file=&active->files[a-1];
@@ -442,18 +524,31 @@ static int64_t data_io(struct x86_frame *frame)
         if (c>PAGE || !user_range(b,c,true)) { return UOS_EFAULT; }
         if (!c) { return 0; }
         size_t got;
-        enum fs_result result=persist_read(&data_volume,file->path,file->cursor,(void *)(uintptr_t)b,(size_t)c,&got);
+        if (v7_failed) { return UOS_ERROR; }
+        enum fs_result result=v7 ? ourfs_v7_read(&data_v7,file->path,file->cursor,(void *)(uintptr_t)b,(size_t)c,&got) :
+            persist_read(&data_volume,file->path,file->cursor,(void *)(uintptr_t)b,(size_t)c,&got);
         if (result!=FS_OK) { return data_result(result); }
         file->cursor+=(uint32_t)got;return (int64_t)got;
     }
-    if (!data_volume.ready) { return UOS_ENOENT; }
-    if (frame->rax==UOS_SYS_SYNC) { return data_result(persist_sync(&data_volume)); }
-    char path[RAMFS_PATH_MAX];
+    if (!v7 && !data_volume.ready) { return UOS_ENOENT; }
+    if (v7_failed) { return UOS_ERROR; }
+    if (frame->rax==UOS_SYS_SYNC) { return data_result(data_sync()); }
+    char path[RAMFS_PATH_MAX]={0},target[RAMFS_PATH_MAX];
+    if (frame->rax==UOS_SYS_VFS_CONTROL) {
+        if (!v7 || (a!=UOS_VFS_REFLINK && a!=UOS_VFS_SNAPSHOT)) { return UOS_ERROR; }
+        if (!v7_writable()) { return UOS_EROFS; }
+        if (!data_path(b,c,path) || !data_path(d,frame->r8,target)) { return UOS_EXDEV; }
+        return data_result(v7_mutation(frame->rax,a,path,target,0,NULL,0));
+    }
     if (!data_path(a,b,path)) { return UOS_ENOENT; }
     if (frame->rax==UOS_SYS_OPEN) {
         if (c!=UOS_READ) { return UOS_EACCES; }
         bool directory;
-        if (persist_stat(&data_volume,path,&directory)!=FS_OK || directory) { return UOS_ENOENT; }
+        uint64_t size;
+        enum fs_result result=v7 ? ourfs_v7_stat(&data_v7,path,&directory,&size) :
+                                  persist_stat(&data_volume,path,&directory);
+        if (result!=FS_OK) { return data_result(result); }
+        if (directory || (v7 && size>UINT32_MAX)) { return UOS_ERROR; }
         for (unsigned i=0;i<DATA_HANDLES;++i) {
             if (!active->files[i].path[0]) {
                 memcpy(active->files[i].path,path,sizeof(path));active->files[i].cursor=0;
@@ -462,12 +557,18 @@ static int64_t data_io(struct x86_frame *frame)
         }
         return UOS_ENOSPC;
     }
-    if (!data_volume.device.write) { return UOS_EACCES; }
+    if (v7 ? !v7_writable() : !data_volume.device.write) { return UOS_EROFS; }
+    if (v7) {
+        if (frame->rax==UOS_SYS_RENAME && !data_path(c,d,target)) { return UOS_EXDEV; }
+        bool replace=frame->rax==UOS_SYS_REPLACE;
+        if (replace && (d>OURFS_V7_WRITE_MAX || !user_range(c,d,false))) { return UOS_EFAULT; }
+        enum fs_result result=v7_mutation(frame->rax,0,path,target,c,(const void *)(uintptr_t)c,replace ? (size_t)d : 0);
+        return result==FS_OK && replace ? (int64_t)d : data_result(result);
+    }
     switch (frame->rax) {
     case UOS_SYS_MKDIR:return data_result(persist_mkdir(&data_volume,path));
     case UOS_SYS_REMOVE:return data_result(persist_remove(&data_volume,path,c!=0));
     case UOS_SYS_RENAME: {
-        char target[RAMFS_PATH_MAX];
         return data_path(c,d,target) ? data_result(persist_rename(&data_volume,path,target)) : UOS_EXDEV;
     }
     case UOS_SYS_REPLACE: {
@@ -499,7 +600,7 @@ static int64_t syscall(struct x86_frame *frame)
         }
         user_clear(active);
         if (pages_stats().free_pages!=free_pages || !heap_check() ||
-            (data_volume.ready && persist_sync(&data_volume)!=FS_OK)) { x86_fault(); }
+            data_sync()!=FS_OK) { x86_fault(); }
         print("PASS: x86_64 interactive shell exited cleanly.\n");
         stop(0x10);
     }
@@ -527,7 +628,8 @@ static int64_t syscall(struct x86_frame *frame)
     }
     if (number==UOS_SYS_READLINE || number==UOS_SYS_READLINE_EDIT) { return readline(argument,bytes); }
     if (number==UOS_SYS_OPEN || number==UOS_SYS_READ || number==UOS_SYS_CLOSE || number==UOS_SYS_SYNC ||
-        number==UOS_SYS_REPLACE || number==UOS_SYS_MKDIR || number==UOS_SYS_REMOVE || number==UOS_SYS_RENAME) {
+        number==UOS_SYS_REPLACE || number==UOS_SYS_MKDIR || number==UOS_SYS_REMOVE || number==UOS_SYS_RENAME ||
+        number==UOS_SYS_VFS_CONTROL) {
         return data_io(frame);
     }
     if (number!=UOS_SYS_WRITE) { return UOS_ERROR; }
@@ -610,9 +712,9 @@ static _Noreturn void run_user(const char *name)
     switch_process(p);
     x86_user(frame.rip,frame.rsp);
 }
-static void shared_kernel_init(void)
+static void shared_kernel_init(uint64_t arena)
 {
-    struct memory_map map={.ram={{ARENA_BASE,ARENA_BYTES}},.ram_count=1};
+    struct memory_map map={.ram={{arena,ARENA_BYTES}},.ram_count=1};
     uint64_t workspace;
     if (!memory_claim_pmm(&map,&workspace) ||
         !pages_init(&map,(void *)(uintptr_t)workspace,memory_pmm_workspace_bytes(&map)) ||
@@ -625,19 +727,48 @@ static void shared_kernel_init(void)
     if (ramfs_remove(0,"/tmp/probe",false)!=FS_OK || !heap_check()) { x86_fault(); }
     print("PASS: x86_64 shared buddy PMM, slab heap, and RAMFS.\n");
 }
-void x86_main(uint32_t boot_magic)
+static bool efi_reserved(const struct x86_efi_handoff *boot,uint64_t address,uint64_t bytes)
 {
+    for (uint64_t at=0;at<boot->map_bytes;at+=boot->descriptor_bytes) {
+        struct x86_efi_descriptor descriptor;
+        memcpy(&descriptor,(const void *)(uintptr_t)(boot->map+at),sizeof(descriptor));
+        if (descriptor.type!=2 || address<descriptor.physical || descriptor.pages>UINT64_MAX/PAGE) { continue; }
+        uint64_t span=descriptor.pages*PAGE,offset=address-descriptor.physical;
+        if (offset<=span && bytes<=span-offset) { return true; }
+    }
+    return false;
+}
+
+void x86_main(uint32_t boot_magic,const struct x86_efi_handoff *boot)
+{
+    uint64_t arena=ARENA_BASE;
     uart_init();
     if (boot_magic==0x36d76289) { print("x86_64 Multiboot2 handoff.\n"); }
     else if (boot_magic==0x2badb002) { print("x86_64 Multiboot1 handoff.\n"); }
+    else if (boot_magic==X86_EFI_MAGIC) {
+        if (!boot || boot->descriptor_bytes<sizeof(struct x86_efi_descriptor) || !boot->map_bytes ||
+            boot->map_bytes%boot->descriptor_bytes || boot->map_bytes>65536 ||
+            !boot->arena || boot->arena%PAGE || boot->arena>UINT64_C(0xc0000000)-ARENA_BYTES ||
+            !efi_reserved(boot,boot->arena,ARENA_BYTES) || !efi_reserved(boot,0x8000,PAGE)) { x86_fault(); }
+        arena=boot->arena;
+        print("x86_64 UEFI handoff: ExitBootServices and memory map verified.\n");
+        if (boot->framebuffer && boot->framebuffer_bytes && boot->width && boot->height && boot->stride>=boot->width) {
+            print("x86_64 UEFI GOP framebuffer handed off.\n");
+        }
+    }
     else { x86_fault(); }
     print("OurOS: x86_64 kernel booted with four-level paging.\n");
     interrupt_init();
     start_secondary_cpus();
-    shared_kernel_init();
+    shared_kernel_init(arena);
     if (!x86_virtio_blk_attach(&boot_device) || fat32_mount(&boot_volume,&boot_device)!=FS_OK) { x86_fault(); }
     print("PASS: x86_64 VirtIO block and shared FAT32 mounted.\n");
-    if (persist_mount(&data_volume,&boot_device)==FS_OK) { print("x86_64 persistent /data: writable\n"); }
+    enum fs_result v7=mount_data_v7();
+    if (v7==FS_OK) { print(v7_writable() ? "x86_64 persistent /data: OurFS v7 writable\n" :
+                                          "x86_64 persistent /data: OurFS v7 read-only\n"); }
+    else if (v7==FS_UNSUPPORTED && persist_mount(&data_volume,&boot_device)==FS_OK) {
+        print("x86_64 persistent /data: writable\n");
+    }
     else { print("x86_64 persistent /data: unavailable\n"); }
     if (x86_virtio_net_start()) { print("x86_64 VirtIO-net ready at 192.0.2.2/24\n"); }
     free_pages=pages_stats().free_pages;

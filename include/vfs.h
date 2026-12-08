@@ -78,6 +78,7 @@ bool vfs_data_failed(void);
 bool vfs_data_mounted(void);
 bool vfs_data_v7(void);
 enum fs_result vfs_data_snapshot(const char *cwd,const char *source,const char *target);
+enum fs_result vfs_data_snapshot_in(const char *root,const char *cwd,const char *source,const char *target);
 enum fs_result vfs_data_v7_check(void);
 /* Data pages owned directly by the PMM, excluding kernel-heap objects. */
 unsigned vfs_data_owned_pages(void);
