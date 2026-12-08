@@ -105,6 +105,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-ourhv-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-ourhv-qemu.py $image --nested-kernel build/qemu_virt/kernel.elf
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-ourfs-v7-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-devices.py --only desktop --image $image

@@ -78,7 +78,7 @@ static void describe(struct hv_page *page,unsigned rights,bool writable)
 {
     uint64_t attributes=mmu_writeback_buffer(page->physical,PAGE_SIZE) ? LEAF_WB : LEAF_NC;
     *page->descriptor=page->physical|attributes|(writable ? LEAF_RW : 0)|
-        (rights&HV_RAM_EXEC ? 0 : LEAF_XN);
+        (rights&(HV_RAM_EXEC|HV_RAM_GUEST_MMU) ? 0 : LEAF_XN);
 }
 
 bool hv_map(struct hv_memory *mem,uint64_t ipa,unsigned pages,unsigned rights)
@@ -86,7 +86,8 @@ bool hv_map(struct hv_memory *mem,uint64_t ipa,unsigned pages,unsigned rights)
     uint64_t span=(uint64_t)pages*PAGE_SIZE;
     if (!pages || pages>HV_PAGES-mem->used || mem->slot_count==HV_SLOTS ||
         ipa%PAGE_SIZE || ipa>=IPA_LIMIT || span>IPA_LIMIT-ipa ||
-        (rights!=HV_RAM_READ && rights!=(HV_RAM_READ|HV_RAM_WRITE) && rights!=(HV_RAM_READ|HV_RAM_EXEC)) ||
+        (rights!=HV_RAM_READ && rights!=(HV_RAM_READ|HV_RAM_WRITE) &&
+         rights!=(HV_RAM_READ|HV_RAM_EXEC) && rights!=(HV_RAM_READ|HV_RAM_WRITE|HV_RAM_GUEST_MMU)) ||
         hv_mmio_reserved(ipa,ipa+span)) { return false; }
     for (unsigned i=0;i<mem->slot_count;++i) {
         const struct hv_slot *slot=&mem->slots[i];
@@ -193,7 +194,7 @@ bool hv_memory_copy(struct hv_memory *mem,uint64_t ipa,void *buffer,size_t bytes
             if (!private_page(page,rights)) { return false; }
             vm=(void *)(uintptr_t)(page->physical+off);
             memcpy(vm,data,part);
-            if (rights&HV_RAM_EXEC) { mmu_clean_user_code(page->physical); }
+            if (rights&(HV_RAM_EXEC|HV_RAM_GUEST_MMU)) { mmu_clean_user_code(page->physical); }
         } else { memcpy(data,vm,part); }
         data+=part;ipa+=part;bytes-=part;
     }
@@ -212,7 +213,7 @@ unsigned hv_merge_memory(struct hv_memory *a,struct hv_memory *b,unsigned limit)
     memset(buckets,0,sizeof(buckets));
     for (unsigned i=0;i<a->slot_count;++i) {
         const struct hv_slot *slot=&a->slots[i];
-        if (!(slot->rights&HV_RAM_WRITE)) { continue; }
+        if (!(slot->rights&HV_RAM_WRITE) || (slot->rights&HV_RAM_GUEST_MMU)) { continue; }
         for (unsigned j=0;j<slot->count;++j) {
             struct hv_page *page=&a->pages[slot->first+j];
             unsigned char hash[32];
@@ -227,7 +228,7 @@ unsigned hv_merge_memory(struct hv_memory *a,struct hv_memory *b,unsigned limit)
     unsigned total=0;
     for (unsigned i=0;i<b->slot_count && total<limit;++i) {
         const struct hv_slot *slot=&b->slots[i];
-        if (!(slot->rights&HV_RAM_WRITE)) { continue; }
+        if (!(slot->rights&HV_RAM_WRITE) || (slot->rights&HV_RAM_GUEST_MMU)) { continue; }
         for (unsigned j=0;j<slot->count && total<limit;++j) {
             struct hv_page *page=&b->pages[slot->first+j];
             unsigned char hash[32];

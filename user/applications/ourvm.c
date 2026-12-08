@@ -125,7 +125,8 @@ static bool load_nested(uint64_t vm,unsigned file)
             return false;
         }
     }
-    if (!map_span(vm,cursor,NESTED_BASE+NESTED_RAM,HV_RAM_READ|HV_RAM_WRITE) ||
+    /* The guest's stage-1 tables set execute permissions for its user pages. */
+    if (!map_span(vm,cursor,NESTED_BASE+NESTED_RAM,HV_RAM_READ|HV_RAM_WRITE|HV_RAM_GUEST_MMU) ||
         simple(HV_FDT,vm,NESTED_BASE,NESTED_BASE,NESTED_RAM)) { return false; }
     struct uos_hv_call regs={.op=HV_SET_REGS,.handle=vm,
         .data.regs={.x={NESTED_BASE},.pc=entry,.pstate=0x3c5}};
@@ -153,11 +154,11 @@ static size_t receive(uint64_t vm,char *buf,size_t capacity)
     return (size_t)io.b;
 }
 
-static bool wait_text(uint64_t vm,const char *expected)
+static bool wait_output(uint64_t vm,const char *expected,const char *prompt,unsigned timeout_ms)
 {
-    char output[768];
+    char output[4096];
     size_t got=0;
-    int64_t until=uos_time_ms()+3500;
+    int64_t until=uos_time_ms()+timeout_ms;
     while (uos_time_ms()<until && got<sizeof(output)-1) {
         unsigned reason=step(vm);
         if (reason==HV_EXIT_FAULT || !reason) {
@@ -174,14 +175,23 @@ static bool wait_text(uint64_t vm,const char *expected)
         if (cap>UOS_HV_TRANSFER) { cap=UOS_HV_TRANSFER; }
         got+=receive(vm,output+got,cap);
         output[got]=0;
-        if (strstr(output,expected)) { uos_puts(output);return true; }
+        const char *found=strstr(output,expected);
+        if (found && (!prompt || strstr(found+strlen(expected),prompt))) { uos_puts(output);return true; }
         if (reason==HV_EXIT_HALT) { return false; }
         (void)uos_sleep_ms(1);
     }
     output[got]=0;
-    printf("ourvm: missing guest output %s, received %s\n",expected,output);
+    printf("\nourvm: missing guest output %s, received %s\n",expected,output);
+    struct uos_hv_call state={.op=HV_GET_REGS,.handle=vm};
+    if (!invoke(&state)) {
+        printf("ourvm: guest pc=%llx pstate=%llx\n",(unsigned long long)state.data.regs.pc,
+               (unsigned long long)state.data.regs.pstate);
+    }
     return false;
 }
+
+static bool wait_text(uint64_t vm,const char *expected)
+{ return wait_output(vm,expected,NULL,3500); }
 
 static bool send_text(uint64_t vm,const char *text)
 { return transfer(HV_CONSOLE_IN,vm,0,(void *)text,strlen(text)); }
@@ -341,13 +351,16 @@ static bool load_kernel_file(uint64_t vm,const char *image)
     return ok;
 }
 
-static bool check_kernel(const char *image)
+static bool check_kernel(const char *image,const char *disk)
 {
     uint64_t vm=new_guest();
-    bool ok=vm && load_kernel_file(vm,image);
+    bool ok=vm && (!disk || path_call(HV_DISK,vm,disk,NULL)) && load_kernel_file(vm,image);
     bool reached=false;
     char output[UOS_HV_TRANSFER+1],line[256];unsigned used=0;
-    for (unsigned i=0;ok && i<5000 && !reached;++i) {
+    if (ok && disk) {
+        reached=wait_output(vm,"OurOS EL0 shell","user:/$ ",30000);
+    }
+    for (unsigned i=0;ok && !disk && i<5000 && !reached;++i) {
         unsigned reason=step(vm);
         size_t n=receive(vm,output,UOS_HV_TRANSFER);
         if (n) { (void)uos_write(output,n); }
@@ -367,8 +380,12 @@ static bool check_kernel(const char *image)
             ok=false;
         }
     }
-    if (ok && reached) {
+    if (ok && reached && !disk) {
         ok=send_text(vm,"echo ourhv-pty-ok\r") && wait_text(vm,"\nourhv-pty-ok");
+    }
+    if (ok && reached && disk) {
+        ok=send_text(vm,"run /boot/HELLO.ELF\r") && wait_output(vm,"Hello from an OurOS EL0 application.","user:/$ ",15000) &&
+            send_text(vm,"cat /data/docs/replay.txt\r") && wait_output(vm,"v7-replayed-payload","user:/$ ",15000);
     }
     if (vm && simple(HV_DESTROY,vm,0,0,0)) { ok=false; }
     return ok && reached;
@@ -500,12 +517,17 @@ int app_main(void)
         }
     }
     else if (argc>=3 && uos_arg(2,path,sizeof(path))>0) {
-        if (!strcmp(mode,"kernelcheck") && argc==3) {
-            status=check_kernel(path) ? 0 : 1;
-            if (!status) { uos_puts("PASS: OurHV booted the unmodified OurOS kernel ELF and executed an interactive monitor command.\n"); }
-        } else if (!strcmp(mode,"kernel") && argc==3) {
+        if (!strcmp(mode,"kernelcheck") && argc<=4) {
+            if (argc==4 && uos_arg(3,disk,sizeof(disk))<=0) { goto done; }
+            status=check_kernel(path,argc==4 ? disk : NULL) ? 0 : 1;
+            if (!status) {
+                if (argc==4) { uos_puts("PASS: OurHV nested EL0 ran HELLO.ELF and read its own /data.\n"); }
+                else { uos_puts("PASS: OurHV booted the unmodified OurOS kernel ELF and executed an interactive monitor command.\n"); }
+            }
+        } else if (!strcmp(mode,"kernel") && argc<=4) {
             vm=new_guest();
-            if (vm && load_kernel_file(vm,path)) { status=interact(vm,NULL); }
+            if (vm && (argc==3 || (uos_arg(3,disk,sizeof(disk))>0 && path_call(HV_DISK,vm,disk,NULL))) &&
+                load_kernel_file(vm,path)) { status=interact(vm,NULL); }
         } else if (!strcmp(mode,"load") && argc==3) {
             if (path_call(HV_LOAD,0,path,&vm)) { status=interact(vm,NULL); }
         } else if (!strcmp(mode,"boot")) {
@@ -517,10 +539,11 @@ int app_main(void)
             }
         }
     }
+done:
     if (vm) { (void)simple(HV_DESTROY,vm,0,0,0); }
     (void)uos_nfd_close(controller);
     return status;
 usage:
-    uos_puts("Usage: ourvm check | linkcheck | netcheck [/data/CHECKPOINT] | kernelcheck KERNEL.ELF | kernel KERNEL.ELF | boot GUEST.BIN [/data/DISK.IMG [/data/CHECKPOINT]] | load /data/CHECKPOINT\n");
+    uos_puts("Usage: ourvm check | linkcheck | netcheck [/data/CHECKPOINT] | kernelcheck KERNEL.ELF [DISK] | kernel KERNEL.ELF [DISK] | boot GUEST.BIN [/data/DISK.IMG [/data/CHECKPOINT]] | load /data/CHECKPOINT\n");
     return 2;
 }

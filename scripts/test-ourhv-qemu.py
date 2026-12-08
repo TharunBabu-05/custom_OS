@@ -3,6 +3,8 @@
 import argparse
 from pathlib import Path
 import runpy
+import shutil
+import struct
 import tempfile
 
 
@@ -96,11 +98,62 @@ def run(image, kernel, emulator, stock=None):
     print("PASS: restored both vCPUs and device state, rejected a stale disk checkpoint, and released all resources.")
 
 
+def nested_run(image, kernel, emulator, nested_kernel):
+    create_disk = runpy.run_path(str(ROOT / "scripts/image-riscv64.py"))["write_disk"]
+    fixture = runpy.run_path(str(ROOT / "scripts/test-ourfs-v7-qemu.py"))["fixture"]
+    OUT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=OUT, prefix="ourhv-nested-") as work:
+        directory = Path(work)
+        v5 = directory / "data-v5.bin"
+        with image.open("rb") as disk:
+            disk.seek(470)
+            first,sectors = struct.unpack("<II", disk.read(8))
+            if sectors != 2048:
+                raise RuntimeError("Nested test expects a standard v5 source image")
+            disk.seek(first*512)
+            v5.write_bytes(disk.read(sectors*512))
+        apps = ROOT / "build/apps"
+        nested_base = directory / "nested-base.img"
+        create_disk(nested_base,v5,[apps/"HELLO.ELF",apps/"SHELL.ELF"])
+        nested_disk = directory / "NESTED.IMG"
+        fixture(nested_base,nested_disk,checked=True,pending=False)
+        guest_elf = directory / "KERNEL.ELF"
+        shutil.copyfile(nested_kernel,guest_elf)
+        outer = directory / "outer.img"
+        create_disk(outer,v5,[apps/"SHELL.ELF",apps/"OURVM.ELF",guest_elf,nested_disk],
+                    label=b"OUROSHV    ",boot_sectors=165888)
+        with qemu["guest_machine"](emulator,kernel,outer,directory/"outer.qcow2",cpus=2) as (guest,_):
+            guest.check("appshell","OurOS EL0 shell")
+            guest.send("run -t 240 /boot/OURVM.ELF kernelcheck /boot/KERNEL.ELF /boot/NESTED.IMG")
+            proof = "PASS: OurHV nested EL0 ran HELLO.ELF and read its own /data."
+            guest.wait(proof,250)
+            if not guest.wait("child exit=",10).endswith("child exit=0"):
+                raise RuntimeError("\n".join(guest.recent))
+            print(proof)
+            guest.send("run -t 240 /boot/OURVM.ELF kernel /boot/KERNEL.ELF /boot/NESTED.IMG")
+            guest.wait("OurOS EL0 shell.",240)
+            guest.send("echo nested-pty-ok")
+            guest.wait("echo nested-pty-ok",30)
+            if guest.wait("nested-pty-ok",30).strip()!="nested-pty-ok":
+                raise RuntimeError("\n".join(guest.recent))
+            guest.process.stdin.write(b"\x18")
+            guest.process.stdin.flush()
+            if not guest.wait("child exit=0",30).endswith("child exit=0"):
+                raise RuntimeError("\n".join(guest.recent))
+            print("PASS: interactive nested EL0 shell on the PTY.")
+            stop(guest)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
     parser.add_argument("--kernel", type=Path, default=OUT / "kernel.bin")
     parser.add_argument("--qemu", type=Path, default=qemu["QEMU"])
     parser.add_argument("--stock", help="Guest path to the unmodified QEMU virt kernel ELF")
+    parser.add_argument("--nested-kernel", type=Path, help="Build scratch media and verify the nested EL0 shell")
     args = parser.parse_args()
-    run(args.image.resolve(strict=True), args.kernel.resolve(strict=True), args.qemu.resolve(strict=True), args.stock)
+    inputs = (args.image.resolve(strict=True), args.kernel.resolve(strict=True), args.qemu.resolve(strict=True))
+    if args.nested_kernel:
+        nested_run(*inputs,args.nested_kernel.resolve(strict=True))
+    else:
+        run(*inputs,args.stock)

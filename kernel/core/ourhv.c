@@ -417,8 +417,7 @@ static bool hash_disk(struct hv_vm *vm,unsigned char out[32])
     struct sha256 sum;sha256_init(&sum);
     uint8_t data[512];
     for (uint64_t off=0;off<vm->disk_bytes;off+=512) {
-        size_t done=0;
-        if (kfile_pread(hv_domain_owner(vm),vm->disk,data,512,off,&done)!=FS_OK || done!=512) { return false; }
+        if (!hv_disk_read(vm,off/512,data)) { return false; }
         sha256_update(&sum,data,512);
     }
     sha256_final(&sum,out);
@@ -660,13 +659,13 @@ static enum fs_result command(uint64_t owner,struct uos_hv_call *io)
     int64_t n;
     switch (io->op) {
     case HV_DESTROY:destroy(vm);return FS_OK;
-    case HV_MAP:return io->b<=HV_PAGES && io->c<=7 && hv_map(&vm->mem,io->a,(unsigned)io->b,(unsigned)io->c) ?
+    case HV_MAP:return io->b<=HV_PAGES && io->c<=15 && hv_map(&vm->mem,io->a,(unsigned)io->b,(unsigned)io->c) ?
         FS_OK : FS_BAD_ARGUMENT;
     case HV_FDT: {
         unsigned char fdt[2048];
         if (vm->started || (io->a&7) || !io->c || io->c>(uint64_t)HV_PAGES*UOS_HV_PAGE ||
             !hv_guest_range(&vm->mem,io->b,(size_t)io->c,false)) { return FS_BAD_ARGUMENT; }
-        size_t bytes=hv_build_fdt(fdt,sizeof(fdt),io->b,io->c);
+        size_t bytes=hv_build_fdt(fdt,sizeof(fdt),io->b,io->c,vm->disk_bytes!=0);
         if (!bytes || !hv_memory_copy(&vm->mem,io->a,fdt,bytes,true,false)) { return FS_BAD_ARGUMENT; }
         io->b=bytes;return FS_OK;
     }
@@ -688,7 +687,9 @@ static enum fs_result command(uint64_t owner,struct uos_hv_call *io)
         if (!vm->event_count) { return FS_AGAIN; }
         io->data.event=vm->events[vm->event_at];io->a=vm->lost;
         vm->event_at=(vm->event_at+1)%HV_EVENTS;--vm->event_count;return FS_OK;
-    case HV_DISK:return path_of(io,path,false) && hv_attach_disk(vm,path) ? FS_OK : FS_INVALID_PATH;
+    case HV_DISK:
+        return !vm->started && terminated((const char *)io->data.raw,RAMFS_PATH_MAX) &&
+            io->data.raw[0]=='/' && hv_attach_disk(vm,(const char *)io->data.raw) ? FS_OK : FS_INVALID_PATH;
     case HV_CONSOLE_IN:case HV_CONSOLE_OUT:
         if (!io->b || io->b>UOS_HV_TRANSFER) { return FS_BAD_ARGUMENT; }
         n=io->op==HV_CONSOLE_IN ? hv_console_in(vm,io->data.raw,(unsigned)io->b) :

@@ -92,6 +92,7 @@ static bool initialize(void)
     if (!resource_acquire("gic-timer",claims,3)) {
         console_write("IRQ init refused: resource claim unavailable.\n");return false;
     }
+    timer_local_select_virtual(description.timer_irq==27);
     timer_local_control(0);controller.description=description;
     const struct gic_io io={NULL,read32,write32};enum gic_result r=gic_initialize(&controller,&description,&io);
     console_write("GICv2 initialization: ");console_write(gic_error(r));console_write(" timer_INTID=");console_u64(description.timer_irq);console_write(". CPU IRQ stays masked until timerstart.\n");return r==GIC_OK;

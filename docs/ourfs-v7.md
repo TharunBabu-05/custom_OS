@@ -17,16 +17,26 @@ agreement between referenced blocks and the bitmap.
 The AArch64 VFS initially mounts a validated v7 partition at `/data` for reads.
 A pending committed journal requires a writable transport with durable flush.
 The monitor's `datacheck` checks the mounted volume. `datawrite on` enables
-synchronous root-only mutations on checked volumes with a writable transport.
+synchronous mutations on checked volumes with a writable transport. These
+mutations are root-only on checked volumes created without ownership support.
 An I/O or integrity failure during mutation fences the mount until reboot and
 journal recovery.
 
 In the checked layout, the 64-bit feature field at superblock offset 64 is
-`1`, and the journal reserves at least 21 sectors. Zero selects the legacy
+`1` or `3`, and the journal reserves at least 21 sectors. Zero selects the legacy
 read-only layout. Each checked extent leaf contains up to eight 56-byte rows
 with a logical block, a physical block, a run length of one, and a SHA-256
 digest of the full 4 KiB data block. Reads verify that digest even when the
 request covers only part of a block.
+
+Feature value `3` enables persistent Unix ownership and mode bits. Inodes
+store the mode and its presence bit at byte 96, UID at 104, and GID at 112,
+each in a 64-bit little-endian field. UID and GID values are limited to 32 bits.
+New entries inherit the caller's UID and GID and apply the caller's umask.
+Directory search and parent permissions govern path traversal and mutation.
+Rename and snapshots preserve inode credentials. Use `scripts/mkfs-v7.py`
+to create a new image with an empty ownership-enabled `/data` from an
+existing disk image. The source image is opened read-only.
 
 Create, replace, truncate, unlink and rename publish inode and allocation
 changes through the redo journal. A reflink publishes a second inode pointing

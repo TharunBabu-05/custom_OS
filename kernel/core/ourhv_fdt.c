@@ -66,7 +66,7 @@ static void mmio(struct writer *w,const char *name,uint32_t base,unsigned irq)
     cells(w,"interrupts",(const uint32_t[]){0,irq-32,4},3);
     cell(w,FDT_END_NODE);
 }
-size_t hv_build_fdt(void *buffer,size_t capacity,uint64_t memory,uint64_t bytes)
+size_t hv_build_fdt(void *buffer,size_t capacity,uint64_t memory,uint64_t bytes,bool shell)
 {
     if (!buffer || capacity<FDT_STRUCT || !bytes || bytes-1>UINT64_MAX-memory) { return 0; }
     struct writer w={buffer,FDT_STRUCT,capacity,false};
@@ -74,7 +74,8 @@ size_t hv_build_fdt(void *buffer,size_t capacity,uint64_t memory,uint64_t bytes)
     cells(&w,"#address-cells",(const uint32_t[]){2},1);
     cells(&w,"#size-cells",(const uint32_t[]){2},1);
     cells(&w,"interrupt-parent",(const uint32_t[]){1},1);
-    node(&w,"chosen");text(&w,"bootargs","ouros.startup=monitor ouros.cache=nc");
+    node(&w,"chosen");
+    text(&w,"bootargs",shell ? "ouros.startup=shell ouros.cache=nc" : "ouros.startup=monitor ouros.cache=nc");
     text(&w,"stdout-path","/pl011@9000000");cell(&w,FDT_END_NODE);
     node(&w,"clock");text(&w,"compatible","fixed-clock");
     cells(&w,"phandle",(const uint32_t[]){2},1);cells(&w,"#clock-cells",(const uint32_t[]){0},1);

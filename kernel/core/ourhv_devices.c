@@ -5,11 +5,12 @@
 #include <string.h>
 
 #define AVAILABLE_IRQS (0xffffULL|(1ULL<<HV_IRQ_TIMER)|(1ULL<<HV_IRQ_BLOCK)|(1ULL<<HV_IRQ_CONSOLE)|(1ULL<<HV_IRQ_NET))
+#define VIRTIO_MMIO_WINDOW (32u*0x200u)
 
 bool hv_mmio_reserved(uint64_t first,uint64_t end)
 {
     return (first<HV_GICC+4096 && end>HV_GICD) || (first<HV_UART+4096 && end>HV_UART) ||
-        (first<HV_BLK+4096 && end>HV_BLK);
+        (first<HV_BLK+VIRTIO_MMIO_WINDOW && end>HV_BLK);
 }
 
 unsigned hv_gic_irq(const struct hv_gic *g)
@@ -77,25 +78,40 @@ bool hv_gic_mmio(struct hv_gic *g,uint64_t ipa,bool write,uint32_t *v)
 
 bool hv_attach_disk(struct hv_vm *vm,const char *path)
 {
-    if (vm->disk || !hv_data_path(path)) { return false; }
+    if (vm->disk_bytes) { return false; }
     char absolute[RAMFS_PATH_MAX];bool directory;
     uint64_t handle,owner=hv_domain_owner(vm);
-    if (vfs_resolve("/",path,absolute,&directory)!=FS_OK || directory || !hv_data_path(absolute) ||
-        kfile_open(owner,"/",absolute,KFILE_READ|KFILE_WRITE,&handle)!=FS_OK) { return false; }
-    struct kfile_status info;
-    if (kfile_stat(owner,handle,&info)!=FS_OK || !info.bytes || info.bytes%512) {
-        (void)kfile_close(owner,handle);return false;
+    if (vfs_resolve("/",path,absolute,&directory)!=FS_OK || directory) { return false; }
+    bool readonly=vfs_on_boot(absolute);
+    if (readonly) {
+        if (vfs_boot_extent(absolute,&vm->disk_extent)!=FS_OK) { return false; }
+        vm->disk_bytes=(uint64_t)vm->disk_extent.sectors*512;
+    } else {
+        if (!hv_data_path(absolute) || kfile_open(owner,"/",absolute,KFILE_READ|KFILE_WRITE,&handle)!=FS_OK) { return false; }
+        struct kfile_status info;
+        if (kfile_stat(owner,handle,&info)!=FS_OK || !info.bytes || info.bytes%512) {
+            (void)kfile_close(owner,handle);return false;
+        }
+        vm->disk=handle;vm->disk_bytes=info.bytes;
     }
-    vm->disk=handle;vm->disk_bytes=info.bytes;
+    vm->disk_read_only=readonly;
     unsigned i=0;
     do { vm->disk_path[i]=absolute[i]; } while (absolute[i++]);
     return true;
 }
 
+bool hv_disk_read(struct hv_vm *vm,uint64_t sector,unsigned char *out)
+{
+    if (sector>=vm->disk_bytes/512) { return false; }
+    if (vm->disk_read_only) { return fat32_extent_read(&vm->disk_extent,(uint32_t)sector,out)==FS_OK; }
+    size_t done;
+    return kfile_pread(hv_domain_owner(vm),vm->disk,out,512,sector*512,&done)==FS_OK && done==512;
+}
+
 void hv_detach_disk(struct hv_vm *vm)
 {
     if (vm->disk) { (void)kfile_close(hv_domain_owner(vm),vm->disk); }
-    vm->disk=0;
+    vm->disk=vm->disk_bytes=0;
 }
 
 bool hv_console_open(struct hv_vm *vm)
@@ -184,7 +200,7 @@ static bool disk_io(struct hv_vm *vm,const struct buffer *entry,unsigned n,unsig
     unsigned type=load32(header);
     uint64_t sector=load64(header+8),owner=hv_domain_owner(vm);
     if (type==4 && n==2) {
-        if (vfs_data_sync()!=FS_OK) { status=1; }
+        if (!vm->disk_read_only && vfs_data_sync()!=FS_OK) { status=1; }
     } else if (type>1) { status=2; }
     else {
         uint64_t total=0;
@@ -192,13 +208,14 @@ static bool disk_io(struct hv_vm *vm,const struct buffer *entry,unsigned n,unsig
             if (!!(entry[i].flags&VQ_WRITE)!=(type==0) || entry[i].bytes%512) { return false; }
             total+=entry[i].bytes;
         }
-        if (!vm->disk || sector>=vm->disk_bytes/512 || total>vm->disk_bytes-sector*512 || total>8192) { status=1; }
+        if ((type==1 && vm->disk_read_only) || sector>=vm->disk_bytes/512 ||
+            total>vm->disk_bytes-sector*512 || total>8192) { status=1; }
         for (unsigned i=1;!status && i+1<n;++i) {
             for (unsigned off=0;!status && off<entry[i].bytes;off+=512,++sector) {
                 uint64_t address=entry[i].address+off;
                 size_t done=0;
                 if (type==0) {
-                    if (kfile_pread(owner,vm->disk,bounce,sizeof(bounce),sector*512,&done)!=FS_OK || done!=512 ||
+                    if (!hv_disk_read(vm,sector,bounce) ||
                         !hv_memory_copy(&vm->mem,address,bounce,512,true,false)) { status=1; }
                     else { *written+=512; }
                 } else if (!hv_memory_copy(&vm->mem,address,bounce,512,false,false) ||
@@ -368,17 +385,23 @@ static bool uart_mmio(struct hv_vm *vm,unsigned offset,bool write,uint32_t *valu
 bool hv_device_mmio(struct hv_vm *vm,uint64_t ipa,bool write,uint32_t *value)
 {
     if (ipa>=HV_UART && ipa<HV_UART+4096) { return uart_mmio(vm,(unsigned)(ipa-HV_UART),write,value); }
-    if (ipa<HV_BLK || ipa>=HV_NET+0x200) { return false; }
+    if (ipa<HV_BLK || ipa>=HV_BLK+VIRTIO_MMIO_WINDOW) { return false; }
+    /* The stock QEMU virt guest scans the bus for optional devices. */
+    if (ipa>=HV_NET+0x200) {
+        if (write) { return false; }
+        *value=0;
+        return true;
+    }
     unsigned id=(unsigned)((ipa-HV_BLK)/0x200),at=(unsigned)(ipa&0x1ff);
     struct hv_virtio *v=device_at(vm,id);
     unsigned queues=id==VIRTIO_BLOCK ? 1 : 2;
     struct hv_queue *q=v->selector<queues ? &v->queue[v->selector] : NULL;
-    uint32_t low=id==VIRTIO_BLOCK ? 1u<<9 : 0;
+    uint32_t low=id==VIRTIO_BLOCK ? (vm->disk_read_only ? 1u<<5 : 1u<<9) : 0;
     if (!write) {
         switch (at) {
         case 0:*value=0x74726976;break;
         case 4:*value=2;break;
-        case 8:*value=id==VIRTIO_BLOCK ? (vm->disk ? 2 : 0) :
+        case 8:*value=id==VIRTIO_BLOCK ? (vm->disk_bytes ? 2 : 0) :
             id==VIRTIO_TERMINAL ? 3 : vm->network.enabled;break;
         case 12:*value=0x4f55524f;break;
         case 0x10:*value=v->dev_select==0 ? low : v->dev_select==1 ? 1 : 0;break;

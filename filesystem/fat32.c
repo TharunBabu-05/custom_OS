@@ -279,6 +279,37 @@ enum fs_result fat32_open(struct fat32_volume *v,const char *path,struct fat32_f
     if (r!=FS_OK) { return r; }
     file->volume=v;file->ready=true;return FS_OK;
 }
+
+enum fs_result fat32_contiguous_extent(struct fat32_volume *v,const char *path,struct fat32_extent *out)
+{
+    if (!out || !v || !v->ready) { return FS_BAD_ARGUMENT; }
+    if (v->writable) { return FS_ACCESS; }
+    struct fat32_entry entry;
+    enum fs_result r=fat32_lookup(v,path,&entry);
+    if (r!=FS_OK) { return r; }
+    if (entry.directory || !entry.size || entry.size%512 || !valid_cluster(v,entry.cluster)) { return FS_BAD_ARGUMENT; }
+    if (entry.size>64u*1024*1024) { return FS_FILE_TOO_LARGE; }
+    uint32_t sectors=entry.size/512, clusters=(sectors+v->spc-1)/v->spc;
+    uint32_t current=entry.cluster;
+    for (unsigned i=0;i<clusters;++i) {
+        uint32_t next;
+        r=next_cluster(v,current,&next);
+        if (r!=FS_OK) { return r; }
+        if (i+1==clusters ? next<0x0ffffff8 : next!=current+1) { return FS_UNSUPPORTED; }
+        current=next;
+    }
+    uint64_t first=(uint64_t)v->data_lba+(uint64_t)(entry.cluster-2)*v->spc;
+    if (first>UINT32_MAX || first+sectors>(uint64_t)v->start+v->sectors) { return FS_CORRUPT; }
+    *out=(struct fat32_extent){v,(uint32_t)first,sectors};
+    return FS_OK;
+}
+
+enum fs_result fat32_extent_read(const struct fat32_extent *extent,uint32_t offset,unsigned char *bytes)
+{
+    if (!extent || !bytes || offset>=extent->sectors) { return FS_BAD_ARGUMENT; }
+    if (!extent->volume || !extent->volume->ready || extent->volume->writable) { return FS_NOT_READY; }
+    return sector_window(extent->volume,extent->first+offset,bytes,1);
+}
 enum fs_result fat32_plan_open(struct fat32_volume *v,const char *path,struct fat32_read_plan *plan)
 {
     if (!plan) { return FS_BAD_ARGUMENT; }

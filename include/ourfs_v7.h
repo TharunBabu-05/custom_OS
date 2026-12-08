@@ -23,19 +23,21 @@ enum fs_result ourfs_v7_check(const struct ourfs_v7_journal *,bool *committed);
 enum fs_result ourfs_v7_replay(const struct ourfs_v7_journal *);
 /* Prototype volume layout. A superblock defines 4 KiB allocation units,
  * contiguous inode and bitmap areas, and the beginning of metadata/data space. */
-enum { OURFS_V7_BLOCK_SECTORS=8,OURFS_V7_INODES=4096,OURFS_V7_CHECKED=1,
+enum { OURFS_V7_BLOCK_SECTORS=8,OURFS_V7_INODES=4096,OURFS_V7_CHECKED=1,OURFS_V7_OWNERS=2,
        OURFS_V7_LEAF_ROWS=8,OURFS_V7_WRITE_MAX=2*1024*1024,OURFS_V7_MUTATION_EDITS=20 };
 struct ourfs_v7_volume {
     const struct block_device *device;
     uint64_t first,blocks,inodes,bitmap,data;
     unsigned inode_count,bitmap_blocks;
     unsigned features;
+    unsigned uid,gid,umask; /* Request credentials. Newly opened volumes use UID 0. */
     struct ourfs_v7_journal journal;
 };
 enum fs_result ourfs_v7_volume_open(struct ourfs_v7_volume *,const struct block_device *,uint64_t first);
 size_t ourfs_v7_workspace(const struct ourfs_v7_volume *);
 enum fs_result ourfs_v7_validate(const struct ourfs_v7_volume *,void *workspace,size_t);
 enum fs_result ourfs_v7_stat(const struct ourfs_v7_volume *,const char *,bool *directory,uint64_t *bytes);
+enum fs_result ourfs_v7_metadata(const struct ourfs_v7_volume *,const char *,struct fs_metadata *);
 enum fs_result ourfs_v7_list(const struct ourfs_v7_volume *,const char *,ramfs_emit,void *);
 enum fs_result ourfs_v7_read(const struct ourfs_v7_volume *,const char *,uint64_t offset,void *,size_t,size_t *);
 struct ourfs_v7_mutation {
@@ -46,6 +48,7 @@ struct ourfs_v7_mutation {
 enum fs_result ourfs_v7_replace(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,
     uint64_t size,uint64_t offset,const void *,size_t,bool preserve);
 enum fs_result ourfs_v7_mkdir(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *);
+enum fs_result ourfs_v7_chmod(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,unsigned);
 enum fs_result ourfs_v7_unlink(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,bool directory);
 enum fs_result ourfs_v7_rename(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,const char *,bool replace);
 enum fs_result ourfs_v7_reflink(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,const char *);

@@ -268,6 +268,48 @@ static void chained_extents(void)
     puts("PASS: checked v7 published a 2 MiB extent chain, retained its reflink, and reclaimed every block.");
 }
 
+static void ownership(void)
+{
+    static struct ourfs_v7_mutation work;
+    struct block_device device={.sectors=VOL_SECTORS,.capacity_known=true,
+        .read=volume_read,.write=volume_write,.flush=volume_flush};
+    memset(volume_disk,0,sizeof(volume_disk));
+    unsigned char *super=volume_disk[VOL_START];
+    memcpy(super,"OUROSFV7",8);
+    const uint64_t fields[]={24,5,11,12,6,8,25,OURFS_V7_CHECKED|OURFS_V7_OWNERS};
+    for (unsigned i=0;i<sizeof(fields)/sizeof(*fields);++i) { field(super,(i+1)*8,fields[i]); }
+    field(volume_disk[104],0,2);field(volume_disk[104],8,1);
+    volume_disk[152][0]=255;volume_disk[152][1]=15;
+    struct ourfs_v7_volume v;
+    assert(ourfs_v7_volume_open(&v,&device,VOL_START)==FS_OK);
+    v.uid=70001;v.gid=80001;v.umask=0077;
+    assert(ourfs_v7_mkdir(&v,&work,"/private")==FS_OK);
+    assert(ourfs_v7_replace(&v,&work,"/private/item",4,0,"data",4,false)==FS_OK);
+    assert(ourfs_v7_chmod(&v,&work,"/private/item",0640)==FS_OK);
+    assert(ourfs_v7_rename(&v,&work,"/private/item","/private/renamed",false)==FS_OK);
+    v.uid=0;
+    assert(ourfs_v7_snapshot(&v,&work,"/private","/copy")==FS_OK);
+    assert(ourfs_v7_volume_open(&v,&device,VOL_START)==FS_OK);
+    unsigned char workspace[64],data[4];size_t got;
+    assert(ourfs_v7_validate(&v,workspace,sizeof(workspace))==FS_OK);
+    struct fs_metadata info;
+    assert(ourfs_v7_metadata(&v,"/copy/renamed",&info)==FS_OK);
+    assert(info.uid==70001 && info.gid==80001 && info.mode==(FS_MODE_FILE|0640));
+    v.uid=70002;v.gid=80001;
+    assert(ourfs_v7_read(&v,"/private/renamed",0,data,sizeof(data),&got)==FS_ACCESS);
+    assert(ourfs_v7_unlink(&v,&work,"/private/renamed",false)==FS_ACCESS);
+    assert(ourfs_v7_rename(&v,&work,"/private/renamed","/stolen",false)==FS_ACCESS);
+    v.uid=70001;
+    assert(ourfs_v7_chmod(&v,&work,"/private",0750)==FS_OK);
+    v.uid=70002;
+    assert(ourfs_v7_read(&v,"/private/renamed",0,data,sizeof(data),&got)==FS_OK && got==4);
+    assert(!memcmp(data,"data",4));
+    assert(ourfs_v7_replace(&v,&work,"/private/renamed",1,0,"x",1,false)==FS_ACCESS);
+    assert(ourfs_v7_chmod(&v,&work,"/private/renamed",0777)==FS_ACCESS);
+    assert(ourfs_v7_unlink(&v,&work,"/private/renamed",false)==FS_ACCESS);
+    puts("PASS: v7 ownership, mode, umask, snapshot inheritance, remount and credential denials.");
+}
+
 int main(void)
 {
     static struct media disk;
@@ -328,4 +370,5 @@ int main(void)
     volume_test();
     checked_volume_test();
     chained_extents();
+    ownership();
 }

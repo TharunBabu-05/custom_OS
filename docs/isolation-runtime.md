@@ -86,8 +86,12 @@ open, and the guest vCPUs take turns on the boot CPU.
 `ourvm kernelcheck /boot/KERNEL.ELF` also boots the standard AArch64 QEMU
 `virt` ELF and issues a monitor command through the polling PL011 and VMM's
 PTY. Use `ourvm kernel /boot/KERNEL.ELF` for an interactive monitor. Ctrl+X
-closes the guest. The stock kernel profile reaches the monitor with the
-generated FDT. Nested boot media for the stock EL0 shell remains open.
+closes the guest. Pass a disk image as the next argument to attach nested
+VirtIO block media and start the guest shell. A contiguous image file on the host's read-only `/boot`
+can supply the guest with a FAT32 boot partition and a data partition. The
+guest sees a read-only block device. The existing small writable images
+backed by host `/data` are also supported. The nested boot regression runs
+`HELLO.ELF` and reads the guest's own v7 `/data` from the nested EL0 shell.
 
 The VMM can request page deduplication for two of its guests or for two eligible
 EL0 address spaces. These scans match pages by SHA-256 and byte comparison.

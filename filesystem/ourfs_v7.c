@@ -157,7 +157,8 @@ enum fs_result ourfs_v7_volume_open(struct ourfs_v7_volume *out,const struct blo
         (v.inodes<v.bitmap+bitmap_blocks && v.bitmap<v.inodes+inodes)) { return FS_CORRUPT; }
     uint64_t journal=get64(super+48),used=get64(super+56);
     uint64_t features=get64(super+64);
-    if (features>OURFS_V7_CHECKED || (features && used<=OURFS_V7_MUTATION_EDITS)) { return FS_UNSUPPORTED; }
+    if ((features!=0 && features!=OURFS_V7_CHECKED && features!=(OURFS_V7_CHECKED|OURFS_V7_OWNERS)) ||
+        (features && used<=OURFS_V7_MUTATION_EDITS)) { return FS_UNSUPPORTED; }
     v.features=(unsigned)features;
     if (journal || used) {
         uint64_t end=(v.inodes<v.bitmap ? v.inodes : v.bitmap)*OURFS_V7_BLOCK_SECTORS;
@@ -172,7 +173,7 @@ enum fs_result ourfs_v7_volume_open(struct ourfs_v7_volume *out,const struct blo
 size_t ourfs_v7_workspace(const struct ourfs_v7_volume *v)
 {
     uint64_t bytes=(v->blocks-1)/8+1;
-    unsigned bitmaps=v->features==OURFS_V7_CHECKED ? 2 : 1;
+    unsigned bitmaps=v->features&OURFS_V7_CHECKED ? 2 : 1;
     if (!v->blocks || v->inode_count>OURFS_V7_INODES ||
         bytes>(SIZE_MAX-v->inode_count*2u)/bitmaps) { return 0; }
     return (size_t)bytes*bitmaps+v->inode_count*2u;
@@ -213,7 +214,7 @@ static enum fs_result file_extents(const struct ourfs_v7_volume *v,unsigned char
         unsigned char sector[OURFS_V7_SECTOR];
         if (read_block(v,extent,sector)!=FS_OK) { return FS_IO; }
         uint64_t count=get64(sector+8);
-        bool checked=v->features==OURFS_V7_CHECKED;
+        bool checked=(v->features&OURFS_V7_CHECKED)!=0;
         unsigned step=checked ? V7_CHECKED_ROW : 24;
         if (!count || count>(checked ? OURFS_V7_LEAF_ROWS : V7_EXTENTS)) { return FS_CORRUPT; }
         for (unsigned i=0;i<count;++i) {
@@ -246,6 +247,30 @@ static bool entry_name(const unsigned char *name)
 static unsigned parent_at(const unsigned char *parents,unsigned inode)
 { return (unsigned)parents[2*(inode-1)]|((unsigned)parents[2*(inode-1)+1]<<8); }
 
+enum { INODE_MODE=96,INODE_UID=104,INODE_GID=112,MODE_PRESENT=01000 };
+
+static bool owner_fields_valid(const struct ourfs_v7_volume *v,const unsigned char *inode)
+{
+    uint64_t mode=get64(inode+INODE_MODE),uid=get64(inode+INODE_UID),gid=get64(inode+INODE_GID);
+    if (!mode) { return !uid && !gid; }
+    return (v->features&OURFS_V7_OWNERS) && (mode&MODE_PRESENT) &&
+        !(mode&~(uint64_t)(MODE_PRESENT|0777)) && uid<=UINT32_MAX && gid<=UINT32_MAX;
+}
+
+static unsigned inode_mode(const unsigned char *inode)
+{
+    uint64_t stored=get64(inode+INODE_MODE);
+    return stored ? (unsigned)(stored&0777) : get64(inode)==V7_DIRECTORY ? 0777 : 0666;
+}
+
+static bool allows(const struct ourfs_v7_volume *v,const unsigned char *inode,unsigned bits)
+{
+    if (!v->uid || !(v->features&OURFS_V7_OWNERS)) { return true; }
+    unsigned shift=v->uid==get64(inode+INODE_UID) ? 0 : v->gid==get64(inode+INODE_GID) ? 3 : 6;
+    unsigned requested=bits>>shift;
+    return (inode_mode(inode)&requested)==requested;
+}
+
 enum fs_result ourfs_v7_validate(const struct ourfs_v7_volume *v,void *workspace,size_t capacity)
 {
     if (!v || !v->device || !workspace) { return FS_BAD_ARGUMENT; }
@@ -253,7 +278,7 @@ enum fs_result ourfs_v7_validate(const struct ourfs_v7_volume *v,void *workspace
     if (!required || capacity<required) { return FS_NO_SPACE; }
     unsigned char *bits=workspace;
     size_t bytes=(size_t)((v->blocks-1)/8+1);
-    unsigned char *leaves=v->features==OURFS_V7_CHECKED ? bits+bytes : NULL;
+    unsigned char *leaves=v->features&OURFS_V7_CHECKED ? bits+bytes : NULL;
     unsigned char *parents=bits+bytes*(leaves ? 2 : 1);
     memset(bits,0,required);
     for (uint64_t i=0;i<v->data;++i) { (void)set_bit(bits,i); }
@@ -265,7 +290,7 @@ enum fs_result ourfs_v7_validate(const struct ourfs_v7_volume *v,void *workspace
             if (!same(inode,empty,sizeof(inode))) { return FS_CORRUPT; }
             continue;
         }
-        if ((kind!=V7_REGULAR && kind!=V7_DIRECTORY) ||
+        if ((kind!=V7_REGULAR && kind!=V7_DIRECTORY) || !owner_fields_valid(v,inode) ||
             (n==1 ? kind!=V7_DIRECTORY || parent!=1 || inode[32] :
                     !parent || parent>v->inode_count || parent==n || !entry_name(inode+32)) ||
             (kind==V7_DIRECTORY && (length || extent))) { return FS_CORRUPT; }
@@ -318,6 +343,7 @@ static enum fs_result lookup(const struct ourfs_v7_volume *v,const char *path,un
         while (*path=='/') { ++path; }
         if (!*path) { break; }
         if (get64(inode)!=V7_DIRECTORY) { return FS_NOT_DIR; }
+        if (!allows(v,inode,0100)) { return FS_ACCESS; }
         const char *begin=path;
         unsigned bytes=0;
         while (*path && *path!='/') { ++path;++bytes; }
@@ -343,6 +369,20 @@ enum fs_result ourfs_v7_stat(const struct ourfs_v7_volume *v,const char *path,bo
     if (r==FS_OK) { *directory=get64(inode)==V7_DIRECTORY;*bytes=get64(inode+16); }
     return r;
 }
+
+enum fs_result ourfs_v7_metadata(const struct ourfs_v7_volume *v,const char *path,struct fs_metadata *info)
+{
+    if (!info) { return FS_BAD_ARGUMENT; }
+    unsigned id;
+    unsigned char inode[OURFS_V7_SECTOR];
+    enum fs_result r=lookup(v,path,&id,inode);
+    if (r!=FS_OK) { return r; }
+    *info=(struct fs_metadata){.inode=id,.bytes=get64(inode+16),.links=1,
+        .mode=inode_mode(inode)|(get64(inode)==V7_DIRECTORY ? FS_MODE_DIR : FS_MODE_FILE),
+        .uid=(uint32_t)get64(inode+INODE_UID),.gid=(uint32_t)get64(inode+INODE_GID)};
+    return FS_OK;
+}
+
 enum fs_result ourfs_v7_list(const struct ourfs_v7_volume *v,const char *path,ramfs_emit emit,void *context)
 {
     if (!emit) { return FS_BAD_ARGUMENT; }
@@ -354,6 +394,7 @@ enum fs_result ourfs_v7_list(const struct ourfs_v7_volume *v,const char *path,ra
         emit((const char *)inode+32,false,(size_t)get64(inode+16),context);
         return FS_OK;
     }
+    if (!allows(v,inode,0400)) { return FS_ACCESS; }
     for (unsigned number=2;number<=v->inode_count;++number) {
         r=inode_at(v,number,inode);
         if (r!=FS_OK) { return r; }
@@ -375,6 +416,7 @@ enum fs_result ourfs_v7_read(const struct ourfs_v7_volume *v,const char *path,ui
     enum fs_result r=lookup(v,path,&id,inode);
     if (r!=FS_OK) { return r; }
     if (get64(inode)==V7_DIRECTORY) { return FS_IS_DIR; }
+    if (!allows(v,inode,0400)) { return FS_ACCESS; }
     uint64_t length=get64(inode+16),extent=get64(inode+24);
     if (offset>=length || !capacity) { return FS_OK; }
     size_t bytes=length-offset<capacity ? (size_t)(length-offset) : capacity;
@@ -387,7 +429,7 @@ enum fs_result ourfs_v7_read(const struct ourfs_v7_volume *v,const char *path,ui
         if (extent<v->data || extent>=v->blocks || ++walked>v->blocks) { return FS_CORRUPT; }
         if (read_block(v,extent,leaf)!=FS_OK) { return FS_IO; }
         uint64_t entries=get64(leaf+8);
-        bool checked=v->features==OURFS_V7_CHECKED;
+        bool checked=(v->features&OURFS_V7_CHECKED)!=0;
         unsigned step=checked ? V7_CHECKED_ROW : 24;
         if (!entries || entries>(checked ? OURFS_V7_LEAF_ROWS : V7_EXTENTS)) { return FS_CORRUPT; }
         for (unsigned i=0;i<entries;++i) {
@@ -428,7 +470,7 @@ enum fs_result ourfs_v7_read(const struct ourfs_v7_volume *v,const char *path,ui
 static enum fs_result mutation_begin(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work)
 {
     if (!v || !work || !v->device) { return FS_BAD_ARGUMENT; }
-    if (v->features!=OURFS_V7_CHECKED || !v->device->write || !v->device->flush) { return FS_READ_ONLY; }
+    if (!(v->features&OURFS_V7_CHECKED) || !v->device->write || !v->device->flush) { return FS_READ_ONLY; }
     bool pending;
     enum fs_result r=ourfs_v7_check(&v->journal,&pending);
     if (r!=FS_OK) { return r; }
@@ -548,7 +590,9 @@ static enum fs_result parent_and_name(const struct ourfs_v7_volume *v,const char
     memcpy(directory,path,bytes);directory[bytes]=0;
     unsigned char inode[OURFS_V7_SECTOR];
     enum fs_result r=lookup(v,directory,parent,inode);
-    return r==FS_OK && get64(inode)!=V7_DIRECTORY ? FS_NOT_DIR : r;
+    if (r!=FS_OK) { return r; }
+    if (get64(inode)!=V7_DIRECTORY) { return FS_NOT_DIR; }
+    return allows(v,inode,0300) ? FS_OK : FS_ACCESS;
 }
 
 static enum fs_result new_inode(const struct ourfs_v7_volume *v,const char *path,unsigned kind,
@@ -563,6 +607,11 @@ static enum fs_result new_inode(const struct ourfs_v7_volume *v,const char *path
         if (r!=FS_OK) { return r; }
         if (same(inode,empty,OURFS_V7_SECTOR)) {
             put64(inode,kind);put64(inode+8,parent);memcpy(inode+32,name,sizeof(name));
+            if (v->features&OURFS_V7_OWNERS) {
+                unsigned mode=kind==V7_DIRECTORY ? 0777 : 0666;
+                put64(inode+INODE_MODE,MODE_PRESENT|(mode&~v->umask));
+                put64(inode+INODE_UID,v->uid);put64(inode+INODE_GID,v->gid);
+            }
             *id=number;return FS_OK;
         }
     }
@@ -586,9 +635,13 @@ enum fs_result ourfs_v7_replace(const struct ourfs_v7_volume *v,struct ourfs_v7_
     unsigned id;
     unsigned char inode[OURFS_V7_SECTOR];
     r=lookup(v,path,&id,inode);
-    if (r==FS_NOT_FOUND && !preserve) { r=new_inode(v,path,V7_REGULAR,&id,inode); }
+    bool creating=r==FS_NOT_FOUND && !preserve;
+    if (creating) { r=new_inode(v,path,V7_REGULAR,&id,inode); }
     if (r!=FS_OK) { return r; }
     if (get64(inode)!=V7_REGULAR) { return FS_IS_DIR; }
+    if (!creating && !allows(v,inode,0200)) { return FS_ACCESS; }
+    struct ourfs_v7_volume for_copy=*v;
+    for_copy.uid=0; /* Internal read preserves untouched bytes on a write-only descriptor. */
     unsigned count=(unsigned)((size+V7_BLOCK_BYTES-1)/V7_BLOCK_BYTES);
     uint64_t first=0;
     /* Write leaves from the tail. The journal publishes their allocation
@@ -608,7 +661,7 @@ enum fs_result ourfs_v7_replace(const struct ourfs_v7_volume *v,struct ourfs_v7_
             if (end>size) { end=size; }
             if (preserve) {
                 size_t got;
-                r=ourfs_v7_read(v,path,at,work->block,(size_t)(end-at),&got);
+                r=ourfs_v7_read(&for_copy,path,at,work->block,(size_t)(end-at),&got);
                 if (r!=FS_OK) { return r; }
             }
             uint64_t a=at>offset ? at : offset,b=end<offset+bytes ? end : offset+bytes;
@@ -642,6 +695,31 @@ enum fs_result ourfs_v7_mkdir(const struct ourfs_v7_volume *v,struct ourfs_v7_mu
     return r==FS_OK ? publish_inode(v,work,id,inode) : r;
 }
 
+enum fs_result ourfs_v7_chmod(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,
+                              const char *path,unsigned mode)
+{
+    if (!(v->features&OURFS_V7_OWNERS)) { return FS_UNSUPPORTED; }
+    if (mode>0777) { return FS_BAD_ARGUMENT; }
+    enum fs_result r=mutation_begin(v,work);
+    if (r!=FS_OK) { return r; }
+    unsigned id;
+    unsigned char inode[OURFS_V7_SECTOR];
+    r=lookup(v,path,&id,inode);
+    if (r!=FS_OK) { return r; }
+    if (v->uid && v->uid!=get64(inode+INODE_UID)) { return FS_ACCESS; }
+    put64(inode+INODE_MODE,MODE_PRESENT|mode);
+    return publish_inode(v,work,id,inode);
+}
+
+static enum fs_result may_remove(const struct ourfs_v7_volume *v,const unsigned char *inode)
+{
+    if (!v->uid) { return FS_OK; }
+    unsigned char parent[OURFS_V7_SECTOR];
+    enum fs_result r=inode_at(v,(unsigned)get64(inode+8),parent);
+    if (r!=FS_OK) { return r; }
+    return allows(v,parent,0300) ? FS_OK : FS_ACCESS;
+}
+
 enum fs_result ourfs_v7_unlink(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,const char *path,bool directory)
 {
     enum fs_result r=mutation_begin(v,work);
@@ -651,6 +729,8 @@ enum fs_result ourfs_v7_unlink(const struct ourfs_v7_volume *v,struct ourfs_v7_m
     r=lookup(v,path,&id,inode);
     if (r!=FS_OK) { return r; }
     if (id==1) { return FS_BUSY; }
+    r=may_remove(v,inode);
+    if (r!=FS_OK) { return r; }
     if (directory!=(get64(inode)==V7_DIRECTORY)) { return directory ? FS_NOT_DIR : FS_IS_DIR; }
     if (directory) {
         for (unsigned i=2;i<=v->inode_count;++i) {
@@ -675,6 +755,8 @@ enum fs_result ourfs_v7_rename(const struct ourfs_v7_volume *v,struct ourfs_v7_m
     r=lookup(v,from,&id,inode);
     if (r!=FS_OK) { return r; }
     if (id==1) { return FS_BUSY; }
+    r=may_remove(v,inode);
+    if (r!=FS_OK) { return r; }
     r=parent_and_name(v,to,&parent,name);
     if (r!=FS_OK) { return r; }
     r=lookup(v,to,&target,other);
@@ -709,6 +791,7 @@ enum fs_result ourfs_v7_reflink(const struct ourfs_v7_volume *v,struct ourfs_v7_
     r=lookup(v,from,&id,inode);
     if (r!=FS_OK) { return r; }
     if (get64(inode)!=V7_REGULAR) { return FS_IS_DIR; }
+    if (!allows(v,inode,0400)) { return FS_ACCESS; }
     uint64_t size=get64(inode+16),leaf=get64(inode+24);
     r=lookup(v,to,&id,inode);
     if (r!=FS_NOT_FOUND) { return r==FS_OK ? FS_EXISTS : r; }
@@ -721,6 +804,7 @@ enum fs_result ourfs_v7_reflink(const struct ourfs_v7_volume *v,struct ourfs_v7_
 enum fs_result ourfs_v7_snapshot(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,
                                   const char *from,const char *to)
 {
+    if (v->uid) { return FS_ACCESS; }
     enum fs_result r=mutation_begin(v,work);
     if (r!=FS_OK) { return r; }
     unsigned source,parent,ignored;

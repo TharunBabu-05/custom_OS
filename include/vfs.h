@@ -47,6 +47,7 @@ bool vfs_boot_mounted(void);
 enum fs_result vfs_exchange_enable_writes(void);
 /* Classify a previously resolved regular-file path without disk I/O. */
 bool vfs_on_boot(const char *canonical);
+enum fs_result vfs_boot_extent(const char *canonical,struct fat32_extent *);
 bool vfs_on_extents(const char *canonical);
 enum fs_result vfs_boot_open(const char *absolute,struct fat32_file *file);
 enum fs_result vfs_boot_plan(const char *absolute,struct fat32_read_plan *);

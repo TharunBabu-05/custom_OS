@@ -12,7 +12,7 @@ static bool read(const struct gic_state *s,bool cpu,unsigned at,uint32_t *v)
 static bool write(struct gic_state *s,bool cpu,unsigned at,uint32_t v)
 { s->changed=true;return s->io.write32(s->io.context,cpu,at,v); }
 static bool description(const struct gic_description *d)
-{ return d && d->distributor && d->cpu && !(d->distributor&0xfff) && !(d->cpu&0xfff) && d->distributor_span>=0x1000 && d->cpu_span>=0x1000 && d->timer_irq==30; }
+{ return d && d->distributor && d->cpu && !(d->distributor&0xfff) && !(d->cpu&0xfff) && d->distributor_span>=0x1000 && d->cpu_span>=0x1000 && (d->timer_irq==30 || d->timer_irq==27); }
 enum gic_result gic_initialize(struct gic_state *s,const struct gic_description *d,const struct gic_io *io)
 {
     if (!s || !description(d) || !io || !io->read32 || !io->write32) { return GIC_ARGUMENT; }

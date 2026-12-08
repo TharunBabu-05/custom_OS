@@ -12,21 +12,22 @@ START = 2048
 TOTAL = 67584
 RESERVED = 32
 FAT_SECTORS = 528
-DATA = START + RESERVED + 2 * FAT_SECTORS
 EOC = 0x0FFFFFFF
 
 
-def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", efi_app=None):
+def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", efi_app=None, boot_sectors=TOTAL):
     first_application = 2 if efi_app else 1
     if len(applications) > 16 - first_application:
         raise ValueError("The boot directory has one cluster")
     mbr = bytearray(SECTOR)
     mbr[450] = 0xEF if efi_app else 0x0C
-    struct.pack_into("<II", mbr, 454, START, TOTAL)
+    fat_sectors = FAT_SECTORS if boot_sectors == TOTAL else (boot_sectors * 4 + SECTOR - 1) // SECTOR
+    data_lba = START + RESERVED + 2 * fat_sectors
+    struct.pack_into("<II", mbr, 454, START, boot_sectors)
     persistent = data_partition.read_bytes()
     if len(persistent) != 2048 * SECTOR or persistent[:8] != b"OUROSDAT":
         raise ValueError("expected the standard OurOS data partition")
-    data_start = START + TOTAL
+    data_start = START + boot_sectors
     mbr[466] = 0xDA
     struct.pack_into("<II", mbr, 470, data_start, len(persistent) // SECTOR)
     mbr[510:512] = b"\x55\xaa"
@@ -34,7 +35,7 @@ def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", 
     boot[:11] = b"\xeb\x58\x90OUROS   "
     struct.pack_into("<HBHB", boot, 11, SECTOR, 1, RESERVED, 2)
     boot[21] = 0xF8
-    struct.pack_into("<IIII", boot, 28, START, TOTAL, FAT_SECTORS, 0)
+    struct.pack_into("<IIII", boot, 28, START, boot_sectors, fat_sectors, 0)
     struct.pack_into("<IHH", boot, 44, 2, 1, 6)
     boot[64] = 0x80
     boot[66] = 0x29
@@ -42,7 +43,7 @@ def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", 
         raise ValueError("expected an 11-byte FAT32 volume label")
     boot[71:90] = label + b"FAT32   "
     boot[510:512] = b"\x55\xaa"
-    fat = bytearray(FAT_SECTORS * SECTOR)
+    fat = bytearray(fat_sectors * SECTOR)
     struct.pack_into("<III", fat, 0, 0x0FFFFFF8, EOC, EOC)
     directory = bytearray(SECTOR)
     directory[:11] = label
@@ -66,10 +67,10 @@ def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", 
             if len(name) != 11 or not data:
                 raise ValueError(application)
             count = (len(data) + SECTOR - 1) // SECTOR
-            if nxt + count - 2 > TOTAL - (DATA - START):
+            if nxt + count - 2 > boot_sectors - (data_lba - START):
                 raise ValueError("Boot disk is full")
             directory_entry(directory, slot*32, name, nxt, 0x20, len(data))
-            write(DATA + nxt - 2, data)
+            write(data_lba + nxt - 2, data)
             for cluster in range(nxt, nxt + count):
                 struct.pack_into("<I", fat, cluster * 4, EOC if cluster == nxt + count - 1 else cluster + 1)
             nxt += count
@@ -84,8 +85,8 @@ def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", 
                 struct.pack_into("<I", fat, cluster*4, EOC)
             directory_entry(efi_dir, 64, b"BOOT       ", 4, 0x10)
             regular(boot_dir, 2, efi_app, b"BOOTX64 EFI")
-            write(DATA + 1, efi_dir)
-            write(DATA + 2, boot_dir)
+            write(data_lba + 1, efi_dir)
+            write(data_lba + 2, boot_dir)
         for slot, application in enumerate(applications, first_application):
             stem, suffix = application.name.upper().split(".")
             name = f"{stem:8s}{suffix:3s}".encode("ascii")
@@ -95,15 +96,15 @@ def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", 
             regular(directory, slot, application, name)
         info = bytearray(SECTOR)
         struct.pack_into("<II", info, 0, 0x41615252, 0)
-        struct.pack_into("<III", info, 484, 0x61417272, TOTAL - (DATA - START) - (nxt - 2), nxt)
+        struct.pack_into("<III", info, 484, 0x61417272, boot_sectors - (data_lba - START) - (nxt - 2), nxt)
         struct.pack_into("<I", info, 508, 0xAA550000)
         write(0, mbr)
         for offset in (0, 6):
             write(START + offset, boot)
             write(START + offset + 1, info)
         for index in range(2):
-            write(START + RESERVED + index * FAT_SECTORS, fat)
-        write(DATA, directory)
+            write(START + RESERVED + index * fat_sectors, fat)
+        write(data_lba, directory)
 
 
 def archive_image(destination, files):

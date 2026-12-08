@@ -3,6 +3,7 @@
 #include "ourhv_abi.h"
 #include "ourhv_context.h"
 #include "fpsimd.h"
+#include "fat32.h"
 #include "ramfs.h"
 
 enum { HV_VMS=4,HV_SLOTS=12,HV_PAGES=16384,HV_TABLES=128,HV_EVENTS=16,HV_QUEUE_MAX=32 };
@@ -47,17 +48,18 @@ struct hv_vm {
     struct hv_gic secondary_gic;
     struct hv_virtio dev[2];
     struct hv_network network;
+    struct fat32_extent disk_extent;
     struct uos_hv_event events[HV_EVENTS];
     unsigned event_at,event_count;
     uint32_t uart_control,uart_format,uart_mask,uart_integer,uart_fraction;
     unsigned char uart_input;
     bool uart_pending;
-    bool running,started,halted,secondary_online;
+    bool running,started,halted,secondary_online,disk_read_only;
     unsigned next_cpu;
     uint8_t sgi_sources[2][16];
     char disk_path[RAMFS_PATH_MAX];
 };
-size_t hv_build_fdt(void *,size_t,uint64_t memory,uint64_t bytes);
+size_t hv_build_fdt(void *,size_t,uint64_t memory,uint64_t bytes,bool shell);
 bool hv_memory_init(struct hv_memory *);
 void hv_memory_destroy(struct hv_memory *);
 bool hv_map(struct hv_memory *,uint64_t ipa,unsigned pages,unsigned rights);
@@ -75,6 +77,7 @@ bool hv_device_mmio(struct hv_vm *,uint64_t ipa,bool write,uint32_t *value);
 enum fs_result hv_network_call(struct hv_vm *,struct uos_hv_call *);
 bool hv_network_valid(struct hv_vm *);
 bool hv_attach_disk(struct hv_vm *,const char *path);
+bool hv_disk_read(struct hv_vm *,uint64_t sector,unsigned char *);
 void hv_detach_disk(struct hv_vm *);
 bool hv_console_open(struct hv_vm *);
 void hv_console_close(struct hv_vm *);

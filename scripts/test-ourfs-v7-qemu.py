@@ -12,7 +12,7 @@ SECTOR, BLOCK = 512, 8
 PAYLOAD = b"v7-replayed-payload\n"
 
 
-def fixture(source, destination, checked=False, pending=True):
+def fixture(source, destination, checked=False, pending=True, owners=False):
     shutil.copyfile(source, destination)
     with destination.open("r+b") as disk:
         disk.seek(470)
@@ -29,7 +29,8 @@ def fixture(source, destination, checked=False, pending=True):
         inodes = 16 if checked else 4
         bitmap, leaf = 10 + inodes, 11 + inodes
         payload_block = leaf + 1
-        write(0, struct.pack("<8s8Q", b"OUROSFV7", sectors//BLOCK, 10, bitmap, leaf, inodes, 8, 33, int(checked)))
+        features = int(checked) | (2 if checked and owners else 0)
+        write(0, struct.pack("<8s8Q", b"OUROSFV7", sectors//BLOCK, 10, bitmap, leaf, inodes, 8, 33, features))
         write(10*BLOCK, struct.pack("<4Q", 2, 1, 0, 0))
         write(11*BLOCK, struct.pack("<4Q", 2, 1, 0, 0) + b"docs")
         write(12*BLOCK, struct.pack("<4Q", 1, 2, len(PAYLOAD), leaf) + b"replay.txt")
@@ -65,7 +66,7 @@ def run(source, kernel, qemu):
                     raise RuntimeError("v7 QEMU shutdown failed")
         print("PASS: mounted v7, replayed a durable commit, read through VFS, rejected writes, and reopened.")
         image, overlay = Path(work)/"checked.img", Path(work)/"checked.qcow2"
-        fixture(source,image,checked=True)
+        fixture(source,image,checked=True,owners=True)
         for reuse in (False, True):
             with bench["guest_machine"](
                 qemu, kernel, image, overlay, reuse=reuse, mount_expected="/data: OurFS v7 read-only"
@@ -83,6 +84,12 @@ def run(source, kernel, qemu):
                     guest.send("mv /data/docs/replay.txt /data/current")
                     guest.send("rmdir /data/docs")
                     guest.check("stat /data/docs", "fs: path not found")
+                    for account,uid in (("extentowner",70001),("extentpeer",70002)):
+                        guest.send(f"accountadd {account} {uid} 80001 15")
+                        guest.send("track-test")
+                        guest.check("track-test","Account added.")
+                    guest.check("appterm 30 /boot/POSIXCHK.ELF owner","PASS: authenticated owner",40)
+                    guest.wait("cleanup=restored")
                 guest.check("appshell","OurOS EL0 shell")
                 if not reuse:
                     guest.check("snapshot /data/checkpoint /data/secondary && "
@@ -99,11 +106,13 @@ def run(source, kernel, qemu):
                 guest.check("cat /data/checkpoint/replay.txt", "original")
                 guest.check("cat /data/secondary/replay.txt", "original")
                 guest.check("cat /data/current", "changed")
+                guest.check("appterm 30 /boot/POSIXCHK.ELF peer","PASS: non-owner denied",40)
+                guest.wait("cleanup=restored")
                 guest.check("datacheck", "PASS: OurFS v7 inode reachability")
                 guest.check("poweroff", "Poweroff: storage synchronized")
                 if guest.process.wait(timeout=10):
                     raise RuntimeError("checked v7 QEMU shutdown failed")
-        print("PASS: checked v7 multi-leaf VFS writes, snapshots, reflink isolation, rename, removal, and reboot retention.")
+        print("PASS: checked v7 writes, snapshots, reflinks and authenticated ownership across reboot.")
 
 
 if __name__=="__main__":

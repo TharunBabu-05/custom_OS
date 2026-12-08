@@ -1,5 +1,6 @@
 #ifndef OS_CPU_H
 #define OS_CPU_H
+#include <stdbool.h>
 #include <stdint.h>
 static inline unsigned long cpu_el(void)
 {
@@ -18,6 +19,7 @@ static inline void cpu_halt(void)
 uint64_t timer_ticks(void);
 uint64_t timer_frequency(void);
 void timer_local_deadline(uint64_t ticks);
+void timer_local_select_virtual(bool enabled);
 void timer_local_control(uint64_t control);
 uint64_t timer_local_status(void);
 uint64_t cpu_uptime_ticks(void);

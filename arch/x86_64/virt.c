@@ -473,7 +473,7 @@ static enum fs_result mount_data_v7(void)
 }
 
 static bool v7_writable(void)
-{ return data_v7.features==OURFS_V7_CHECKED && v7_device.write && v7_device.flush; }
+{ return (data_v7.features&OURFS_V7_CHECKED) && v7_device.write && v7_device.flush; }
 
 static enum fs_result data_sync(void)
 {

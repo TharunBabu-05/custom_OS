@@ -14,6 +14,7 @@ static struct data_extents extents;
 static struct ourfs_v7_volume v7;
 static struct block_device v7_device;
 static bool v7_writable,v7_failed;
+static unsigned v7_umask;
 static bool data_attempted;
 static enum fs_result data_mount_result;
 static bool package_edit,account_edit,audit_edit;
@@ -184,7 +185,10 @@ static bool security_locked(const char *path)
 }
 void vfs_account_edit(bool enable) { account_edit=enable; }
 void vfs_file_defaults(unsigned mask,uint64_t timestamp)
-{ ramfs_set_file_defaults(mask,timestamp);data_extents_file_defaults(mask,timestamp); }
+{
+    ramfs_set_file_defaults(mask,timestamp);data_extents_file_defaults(mask,timestamp);
+    v7_umask=mask&0777;
+}
 void vfs_package_edit(bool enable) { package_edit=enable; }
 static bool package_locked(const char *path)
 {
@@ -326,13 +330,20 @@ bool vfs_data_v7(void) { return v7.inode_count!=0; }
 enum fs_result vfs_data_v7_check(void)
 { return v7_failed ? FS_IO : vfs_data_v7() ? validate_v7(&v7) : FS_NOT_READY; }
 
-enum v7_operation { V7_REPLACE,V7_PATCH,V7_MKDIR,V7_REMOVE,V7_RENAME,V7_CLONE,V7_SNAPSHOT };
+static struct ourfs_v7_volume v7_request(void)
+{
+    struct ourfs_v7_volume volume=v7;
+    fs_get_identity(&volume.uid,&volume.gid);
+    volume.umask=v7_umask;
+    return volume;
+}
+
+enum v7_operation { V7_REPLACE,V7_PATCH,V7_MKDIR,V7_REMOVE,V7_RENAME,V7_CLONE,V7_SNAPSHOT,V7_CHMOD };
 static enum fs_result v7_mutate(enum v7_operation operation,const char *path,const char *target,
                                 uint64_t size,uint64_t offset,const void *bytes,size_t length,bool option)
 {
-    unsigned uid,gid;
-    fs_get_identity(&uid,&gid);
-    if (uid) { return FS_ACCESS; }
+    struct ourfs_v7_volume volume=v7_request();
+    if (volume.uid && !(volume.features&OURFS_V7_OWNERS)) { return FS_ACCESS; }
     if (v7_failed) { return FS_IO; }
     if (!v7_writable) { return FS_READ_ONLY; }
     /* Persistent VFS mutations are serialized by the boot CPU. */
@@ -340,12 +351,13 @@ static enum fs_result v7_mutate(enum v7_operation operation,const char *path,con
     if (!work) { return FS_NO_SPACE; }
     enum fs_result result;
     switch (operation) {
-    case V7_MKDIR: result=ourfs_v7_mkdir(&v7,work,path);break;
-    case V7_REMOVE: result=ourfs_v7_unlink(&v7,work,path,option);break;
-    case V7_RENAME: result=ourfs_v7_rename(&v7,work,path,target,option);break;
-    case V7_CLONE: result=ourfs_v7_reflink(&v7,work,path,target);break;
-    case V7_SNAPSHOT: result=ourfs_v7_snapshot(&v7,work,path,target);break;
-    default: result=ourfs_v7_replace(&v7,work,path,size,offset,bytes,length,operation==V7_PATCH);break;
+    case V7_MKDIR: result=ourfs_v7_mkdir(&volume,work,path);break;
+    case V7_REMOVE: result=ourfs_v7_unlink(&volume,work,path,option);break;
+    case V7_RENAME: result=ourfs_v7_rename(&volume,work,path,target,option);break;
+    case V7_CLONE: result=ourfs_v7_reflink(&volume,work,path,target);break;
+    case V7_SNAPSHOT: result=ourfs_v7_snapshot(&volume,work,path,target);break;
+    case V7_CHMOD: result=ourfs_v7_chmod(&volume,work,path,(unsigned)size);break;
+    default: result=ourfs_v7_replace(&volume,work,path,size,offset,bytes,length,operation==V7_PATCH);break;
     }
     kfree(work);
     if (result==FS_IO || result==FS_CORRUPT) { v7_failed=true; }
@@ -711,6 +723,11 @@ enum fs_result vfs_exchange_enable_writes(void)
     return result;
 }
 bool vfs_on_boot(const char *canonical) { return canonical && boot.ready && boot_path(canonical); }
+enum fs_result vfs_boot_extent(const char *canonical,struct fat32_extent *extent)
+{
+    const char *path=canonical ? boot_path(canonical) : NULL;
+    return path ? fat32_contiguous_extent(&boot,path,extent) : FS_INVALID_PATH;
+}
 enum fs_result vfs_boot_open(const char *absolute,struct fat32_file *file)
 {
     if (file) { file->ready=false; }
@@ -774,7 +791,10 @@ static enum fs_result stat_path(const char *path,bool *directory)
     const char *dp=data_path(path);
     if (dp) {
         uint64_t size;
-        if (vfs_data_v7()) { return v7_failed ? FS_IO : ourfs_v7_stat(&v7,dp,directory,&size); }
+        if (vfs_data_v7()) {
+            struct ourfs_v7_volume volume=v7_request();
+            return v7_failed ? FS_IO : ourfs_v7_stat(&volume,dp,directory,&size);
+        }
         return extents.generation ? data_extents_stat(&extents,dp,directory,&size) : persist_stat(&data_volume,dp,directory);
     }
     struct fat32_volume *volume;
@@ -900,6 +920,11 @@ enum fs_result vfs_metadata(const char *path,struct fs_metadata *info)
     if (path_suffix(upper_root,path)) { return FS_ACCESS; }
     if (union_path(path)) { return union_metadata(path,info); }
     if (vfs_on_extents(path)) { return data_extents_metadata(&extents,data_path(path),info); }
+    const char *dp=data_path(path);
+    if (dp && (v7.features&OURFS_V7_OWNERS)) {
+        struct ourfs_v7_volume volume=v7_request();
+        return v7_failed ? FS_IO : ourfs_v7_metadata(&volume,dp,info);
+    }
     if (!data_path(path) && !on_fat(path) && !vfs_virtual(path)) { return ramfs_metadata(path,info); }
     const struct vfs_virtual_ops *ops=vfs_virtual(path);
     if (ops) {
@@ -943,6 +968,9 @@ enum fs_result vfs_chmod(const char *path,unsigned mode)
     if (vfs_on_extents(path)) {
         enum fs_result r=vfs_data_sync();
         return r==FS_OK ? data_extents_chmod(&extents,data_path(path),mode) : r;
+    }
+    if ((v7.features&OURFS_V7_OWNERS) && data_path(path)) {
+        return v7_mutate(V7_CHMOD,data_path(path),NULL,mode,0,NULL,0,false);
     }
     if (data_path(path) || on_fat(path)) { return FS_UNSUPPORTED; }
     return ramfs_chmod(path,mode);
@@ -1027,7 +1055,10 @@ enum fs_result vfs_list(const char *absolute,ramfs_emit emit,void *context)
     if (ops) { return ops->list(absolute,emit,context); }
     const char *dp=data_path(absolute);
     if (dp) {
-        if (vfs_data_v7()) { return v7_failed ? FS_IO : ourfs_v7_list(&v7,dp,emit,context); }
+        if (vfs_data_v7()) {
+            struct ourfs_v7_volume volume=v7_request();
+            return v7_failed ? FS_IO : ourfs_v7_list(&volume,dp,emit,context);
+        }
         if (!extents.generation) { return persist_list(&data_volume,dp,emit,context); }
         struct fs_metadata info;
         enum fs_result r=data_extents_metadata(&extents,dp,&info);
@@ -1066,7 +1097,10 @@ enum fs_result vfs_read(const char *absolute,uint32_t offset,void *buffer,size_t
     if (ops) { return ops->read(absolute,0,offset,buffer,capacity,count); }
     const char *dp=data_path(absolute);
     if (dp) {
-        if (vfs_data_v7()) { return v7_failed ? FS_IO : ourfs_v7_read(&v7,dp,offset,buffer,capacity,count); }
+        if (vfs_data_v7()) {
+            struct ourfs_v7_volume volume=v7_request();
+            return v7_failed ? FS_IO : ourfs_v7_read(&volume,dp,offset,buffer,capacity,count);
+        }
         if (extents.generation) {
             struct fs_metadata info;
             enum fs_result r=data_extents_metadata(&extents,dp,&info);
@@ -1333,7 +1367,8 @@ static enum fs_result touch(const char *path)
     }
     if (dp && vfs_data_v7()) {
         bool directory;uint64_t size;
-        r=ourfs_v7_stat(&v7,dp,&directory,&size);
+        struct ourfs_v7_volume volume=v7_request();
+        r=ourfs_v7_stat(&volume,dp,&directory,&size);
         return r==FS_NOT_FOUND ? replace_open(path,NULL,0) : r==FS_OK && directory ? FS_IS_DIR : r;
     }
     if (dp && extents.generation) { return data_extents_write(&extents,dp,NULL,0,true); }
@@ -1533,7 +1568,8 @@ enum fs_result vfs_file_bytes(const char *path,uint64_t *bytes)
     }
     if (vfs_data_v7() && data_path(path)) {
         if (v7_failed) { return FS_IO; }
-        enum fs_result result=ourfs_v7_stat(&v7,data_path(path),&directory,bytes);
+        struct ourfs_v7_volume volume=v7_request();
+        enum fs_result result=ourfs_v7_stat(&volume,data_path(path),&directory,bytes);
         return result==FS_OK && directory ? FS_IS_DIR : result;
     }
     enum fs_result r=stat_path(path,&directory);if (r!=FS_OK) { return r; }if (directory) { return FS_IS_DIR; }

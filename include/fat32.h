@@ -24,6 +24,9 @@ struct fat32_read_plan {
     const struct fat32_volume *volume;
     uint32_t bytes,lba[FAT32_PLAN_SECTORS];
 };
+struct fat32_extent { const struct fat32_volume *volume;uint32_t first,sectors; };
+enum fs_result fat32_contiguous_extent(struct fat32_volume *,const char *,struct fat32_extent *);
+enum fs_result fat32_extent_read(const struct fat32_extent *,uint32_t sector,unsigned char *);
 typedef bool (*fat32_emit)(const struct fat32_entry *entry,void *context);
 enum fs_result fat32_mount(struct fat32_volume *volume,const struct block_device *device);
 enum fs_result fat32_mount_boot_slot(struct fat32_volume *,const struct block_device *,unsigned partition);
