@@ -74,13 +74,12 @@ hv_v2_enter:
     stp x25,x26,[sp,#48]
     stp x27,x28,[sp,#64]
     stp x29,x30,[sp,#80]
-    adrp x16,hv_v2_context
-    str x0,[x16,:lo12:hv_v2_context]
-    adrp x16,hv_host_context
-    add x16,x16,:lo12:hv_host_context
+    mrs x18,tpidr_el2
+    cbz x18,hv_v2_abort
+    str x0,[x18,#HV_CPU_V2_CONTEXT]
+    add x16,x18,#HV_CPU_HOST_CONTEXT
     hv_save_el1
-    adrp x16,hv_host_controls
-    add x16,x16,:lo12:hv_host_controls
+    add x16,x18,#HV_CPU_HOST_CONTROLS
     hv_save 0,hcr_el2
     hv_save 8,vtcr_el2
     hv_save 16,vttbr_el2
@@ -127,17 +126,16 @@ hv_v2_enter:
     ic iallu
     dsb ish
     isb
-    adrp x16,hv_host_controls
-    ldr x19,[x16,:lo12:hv_host_controls+80]
+    mrs x18,tpidr_el2
+    ldr x19,[x18,#HV_CPU_HOST_CONTROLS+80]
     cbz x19,4f
-    adrp x0,hv_host_fp
-    add x0,x0,:lo12:hv_host_fp
+    add x0,x18,#HV_CPU_HOST_FP
     bl fp_save
     mov x0,x19
     bl fp_load
 4:
-    adrp x16,hv_v2_context
-    ldr x16,[x16,:lo12:hv_v2_context]
+    mrs x16,tpidr_el2
+    ldr x16,[x16,#HV_CPU_V2_CONTEXT]
     hv_load_el1
     isb
     ldp x0,x1,[x16]
@@ -158,17 +156,29 @@ hv_v2_enter:
     ldp x16,x17,[x16,#128]
     eret
 
+hv_v2_abort:
+    ldp x21,x22,[sp,#16]
+    ldp x23,x24,[sp,#32]
+    ldp x25,x26,[sp,#48]
+    ldp x27,x28,[sp,#64]
+    ldp x29,x30,[sp,#80]
+    ldp x19,x20,[sp],#96
+    mov x0,#-1
+    eret
+
 hv_lower_irq:
     stp x16,x17,[sp,#-16]!
-    adrp x16,hv_v2_context
-    ldr x16,[x16,:lo12:hv_v2_context]
+    mrs x16,tpidr_el2
+    cbz x16,hv_park
+    ldr x16,[x16,#HV_CPU_V2_CONTEXT]
     cbz x16,hv_park
     mov x17,#2
     b hv_v2_exit
 hv_lower_unsupported:
     stp x16,x17,[sp,#-16]!
-    adrp x16,hv_v2_context
-    ldr x16,[x16,:lo12:hv_v2_context]
+    mrs x16,tpidr_el2
+    cbz x16,hv_park
+    ldr x16,[x16,#HV_CPU_V2_CONTEXT]
     cbz x16,hv_park
     mov x17,#3
     b hv_v2_exit
@@ -198,20 +208,20 @@ hv_v2_exit:
     hv_save HV_HPFAR,hpfar_el2
     hv_save_el1
 
-    adrp x16,hv_host_controls
-    ldr x0,[x16,:lo12:hv_host_controls+80]
+    mrs x18,tpidr_el2
+    ldr x0,[x18,#HV_CPU_HOST_CONTROLS+80]
     cbz x0,5f
     bl fp_save
-    adrp x0,hv_host_fp
-    add x0,x0,:lo12:hv_host_fp
+    mrs x18,tpidr_el2
+    add x0,x18,#HV_CPU_HOST_FP
     bl fp_load
+    mrs x18,tpidr_el2
 5:
     msr cnthp_ctl_el2,xzr
     dsb ish
     tlbi vmalls12e1is
     dsb ish
-    adrp x16,hv_host_controls
-    add x16,x16,:lo12:hv_host_controls
+    add x16,x18,#HV_CPU_HOST_CONTROLS
     ldr x4,[x16,#64]
     tbnz x4,#26,2f
     mov x4,#0x08000000
@@ -229,11 +239,9 @@ hv_v2_exit:
     hv_load 48,cnthp_ctl_el2
     hv_load 72,mdcr_el2
     isb
-    adrp x16,hv_host_context
-    add x16,x16,:lo12:hv_host_context
+    add x16,x18,#HV_CPU_HOST_CONTEXT
     hv_load_el1
-    adrp x16,hv_v2_context
-    str xzr,[x16,:lo12:hv_v2_context]
+    str xzr,[x18,#HV_CPU_V2_CONTEXT]
     ldp x21,x22,[sp,#16]
     ldp x23,x24,[sp,#32]
     ldp x25,x26,[sp,#48]

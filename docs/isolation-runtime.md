@@ -42,7 +42,12 @@ run /boot/GOVCHK.ELF filter
 ## OurHV
 
 On QEMU `virt` with `virtualization=on`, OurHV keeps up to four guests with two
-virtual CPUs each. They take turns on the host boot CPU. The secondary starts
+virtual CPUs each. When secondary host cores are online in EL2 (`smpstart` and
+`smpirq on`), OurHV dispatches both vCPUs of a guest or multiple runnable
+guests concurrently onto secondary host cores (`HV_RUN` and `HV_ROUND`), while
+keeping host device I/O, VFS/file operations, and guest state updates synchronized
+on the boot CPU; when secondary EL2 workers are offline, guest vCPUs fall back
+to taking turns on the boot CPU. The secondary starts
 through PSCI `CPU_ON` over HVC and has its own MPIDR, register context, timer,
 and banked GIC CPU interface. The two vCPUs share stage-2 tables and can send
 targeted GICv2 software interrupts. VirtIO device interrupts target vCPU 0.
@@ -76,12 +81,20 @@ VirtIO-net queues and in-flight RX and TX frames. Restore opens a fresh
 PTY. The backing disk must still match its saved digest. Checkpoint size is
 subject to the `/data` file-size limit.
 
-The VMM can exchange Ethernet frames with the guest or link two guests it
-owns through an isolated two-port virtual link. VirtIO queue completion raises
-a virtual GIC interrupt. When a receiver is busy, the pending frame remains
-in the sender's TX buffer. Restore leaves external links detached. The VMM
-can reconnect a restored guest to a peer. Host uplink routing and NAT remain
-open, and the guest vCPUs take turns on the boot CPU.
+The VMM can exchange Ethernet frames with the guest, link two guests it owns
+through an isolated two-port virtual link, or attach guests to the host uplink
+NAT/router over `qnet` (`HV_NET_ENABLE` mode `2`, or `ourvm --nat`). On the
+NAT subnet (`10.77.0.10+slot/24`, gateway `10.77.0.1`), OurHV serves DHCPv4,
+gateway ARP/ICMP echo, guest-to-guest L3 forwarding, and ICMP/UDP/TCP NAPT
+over the active `virtio-net` uplink while preserving snapshot compatibility
+for uplink-attached guests. VirtIO queue completion raises a virtual GIC
+interrupt. When a receiver is busy or still initializing its VirtIO RX queue,
+the pending link frame remains in the sender's TX buffer. Restore leaves
+external links detached; the VMM can reconnect a restored guest to a peer or
+uplink. `hvinfo` reports cumulative `smp_rounds`, `pairs`, `worker_slices`,
+and active `nat_flows`. `scripts/test-ourhv-qemu.py` verifies true concurrent
+SMP execution (`ourvm smpcheck`), host uplink NAT (`ourvm natcheck`),
+guest-to-guest routing (`ourvm natpeercheck`), and EL2 teardown.
 
 `ourvm kernelcheck /boot/KERNEL.ELF` also boots the standard AArch64 QEMU
 `virt` ELF and issues a monitor command through the polling PL011 and VMM's

@@ -21,6 +21,7 @@
 #include "dhcp6.h"
 #include "mdns.h"
 #include "tunnel.h"
+#include "ourhv.h"
 #include <string.h>
 
 enum { NET_HEADER=12 };
@@ -180,6 +181,12 @@ static enum block_result poll(void *ctx)
             dhcp_receive(&dhcp,p,bytes);
             netprobe_receive(&probe,p,bytes);
             if (sockets) {
+                ourhv_nat_observe(p,bytes,now);
+                if (net_be16(p+12)==0x0800 && ourhv_nat_rx(p,bytes,now)) {
+                    virtio_mmio_submit(&nic,0,(unsigned)id,VIRTIO_BUFFER_SIZE,true);
+                    virtio_mmio_write(nic.base,VMMIO_NOTIFY,0);
+                    continue;
+                }
                 udp_receive(p,bytes,milliseconds(NULL));tcp_receive(p,bytes);
                 unsigned char reply[VIRTIO_BUFFER_SIZE];
                 size_t n=ethernet_ipv4_reply(&ipv4,mac,p,bytes,reply,sizeof(reply));
@@ -351,6 +358,9 @@ static void run(void *ctx)
         udp_link_down();outcome=BLOCK_IO;goto done;
     }
     sockets=ready=true;
+    ourhv_nat_uplink(true,mac,lease->address,lease->mask,
+                     lease->have_router ? lease->router : NULL,
+                     lease->have_dns ? lease->dns : NULL);
     const struct ip_route_entry loop4={.family=IP_ROUTE_V4,.prefix=8,.interface=LOCAL_IFACE,.network={127}};
     const struct ip_route_entry loop6={.family=IP_ROUTE_V6,.prefix=128,.interface=LOCAL_IFACE,.network={[15]=1}};
     (void)ip_route_set(&routes,&loop4);(void)ip_route_set(&routes,&loop6);
@@ -368,6 +378,12 @@ static void run(void *ctx)
         outcome=udp_service(udp_send_frame,NULL,now);
         if (outcome!=BLOCK_OK && outcome!=BLOCK_NOT_READY) { break; }
         outcome=tcp_service(tcp_send_frame,NULL,now);
+        if (outcome!=BLOCK_OK && outcome!=BLOCK_NOT_READY) { break; }
+        uint8_t nat_frame[VIRTIO_BUFFER_SIZE-NET_HEADER];
+        size_t nat_bytes=0;
+        while (ourhv_nat_tx_next(now,nat_frame,sizeof(nat_frame),&nat_bytes)) {
+            if (frame_send(NULL,nat_frame,nat_bytes)==BLOCK_IO) { outcome=BLOCK_IO;break; }
+        }
         if (outcome!=BLOCK_OK && outcome!=BLOCK_NOT_READY) { break; }
         ipv6_service(&ipv6,now,frame_send,NULL);
         if (ipv6.managed && !dhcp6.state) { dhcp6_start(&dhcp6,mac,dhcp6_seed,now); }
@@ -387,6 +403,7 @@ static void run(void *ctx)
         if (outcome!=BLOCK_OK && outcome!=BLOCK_NOT_READY) { break; }
     }
 done:
+    ourhv_nat_uplink(false,NULL,NULL,NULL,NULL,NULL);
     crypto_wipe(entropy,sizeof(entropy));ready=false;
     if (dns_socket) { finish_dns(DNS_CANCELLED); }
     if (sockets) { udp_link_down();tcp_link_down();sockets=false; }

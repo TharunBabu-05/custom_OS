@@ -177,15 +177,22 @@ static bool wait_output(uint64_t vm,const char *expected,const char *prompt,unsi
         output[got]=0;
         const char *found=strstr(output,expected);
         if (found && (!prompt || strstr(found+strlen(expected),prompt))) { uos_puts(output);return true; }
-        if (reason==HV_EXIT_HALT) { return false; }
+        if (strstr(output,"FAIL:") || reason==HV_EXIT_HALT) { break; }
         (void)uos_sleep_ms(1);
     }
     output[got]=0;
     printf("\nourvm: missing guest output %s, received %s\n",expected,output);
     struct uos_hv_call state={.op=HV_GET_REGS,.handle=vm};
     if (!invoke(&state)) {
-        printf("ourvm: guest pc=%llx pstate=%llx\n",(unsigned long long)state.data.regs.pc,
-               (unsigned long long)state.data.regs.pstate);
+        printf("ourvm: guest pc=%llx pstate=%llx x0=%llx\n",(unsigned long long)state.data.regs.pc,
+               (unsigned long long)state.data.regs.pstate,(unsigned long long)state.data.regs.x[0]);
+    }
+    struct uos_hv_call sec={.op=HV_GET_REGS,.handle=vm,.a=1};
+    if (!invoke(&sec)) {
+        printf("ourvm: sec pc=%llx pstate=%llx x0=%llx x1=%llx x2=%llx x3=%llx\n",
+               (unsigned long long)sec.data.regs.pc,(unsigned long long)sec.data.regs.pstate,
+               (unsigned long long)sec.data.regs.x[0],(unsigned long long)sec.data.regs.x[1],
+               (unsigned long long)sec.data.regs.x[2],(unsigned long long)sec.data.regs.x[3]);
     }
     return false;
 }
@@ -308,6 +315,66 @@ static bool check_network(const char *image,const char *checkpoint)
     if (vm && simple(HV_DESTROY,vm,0,0,0)) { ok=false; }
     if (checkpoint && (uos_remove(checkpoint,0) || uos_sync())) { ok=false; }
     return ok;
+}
+
+static bool check_smp(const char *image)
+{
+    uint64_t vm=new_guest();
+    bool ok=vm && launch(vm,image,0) && wait_text(vm,"OurOS guest shell") &&
+        send_text(vm,"cpusmp\n") && wait_output(vm,"PASS: guest true SMP ping-pong.",NULL,10000) &&
+        send_text(vm,"quit\n") && halt(vm);
+    if (vm && simple(HV_DESTROY,vm,0,0,0)) { ok=false; }
+    return ok;
+}
+
+static bool check_nat(const char *image,const char *ext_ip,const char *udp_port,const char *tcp_port)
+{
+    uint64_t vm=new_guest();
+    if (!vm || simple(HV_NET_ENABLE,vm,2,0,0)) {
+        if (vm) { (void)simple(HV_DESTROY,vm,0,0,0); }
+        return false;
+    }
+    bool ok=simple(HV_NET_PUSH,vm,64,0,14)<0 && simple(HV_NET_POP,vm,0,64,0)<0 &&
+        launch(vm,image,0) && wait_text(vm,"OurOS guest shell");
+    if (ok) {
+        char cmd[96];
+        snprintf(cmd,sizeof(cmd),"nat %s %s %s\n",ext_ip,udp_port,tcp_port);
+        ok=send_text(vm,cmd) && wait_output(vm,"PASS: guest NAT DHCP, ICMP, UDP and TCP.",NULL,15000) &&
+            send_text(vm,"quit\n") && halt(vm);
+    }
+    if (vm && simple(HV_DESTROY,vm,0,0,0)) { ok=false; }
+    return ok;
+}
+
+static bool check_nat_peer(const char *image)
+{
+    uint64_t vm[2]={new_guest(),new_guest()};
+    bool ok=vm[0] && vm[1];
+    for (unsigned i=0;ok && i<2;++i) {
+        ok=!simple(HV_NET_ENABLE,vm[i],2,0,0) && launch(vm[i],image,0) &&
+            wait_text(vm[i],"OurOS guest shell");
+    }
+    if (ok) {
+        ok=send_text(vm[1],"natpeer listen\n") && wait_text(vm[1],"guest natpeer ready") &&
+            send_text(vm[0],"natpeer 10.77.0.11\n");
+    }
+    char output[2][256]={{0}};
+    size_t used[2]={0};
+    unsigned complete=0;
+    for (unsigned round=0;ok && complete!=3 && round<500;++round) {
+        ok=!simple(HV_ROUND,0,2000,0,0);
+        for (unsigned i=0;ok && i<2;++i) {
+            if (complete&(1u<<i)) { continue; }
+            used[i]+=receive(vm[i],output[i]+used[i],sizeof(output[i])-1-used[i]);
+            output[i][used[i]]=0;
+            if (strstr(output[i],"FAIL:") || used[i]==sizeof(output[i])-1) { ok=false; }
+            else if (strstr(output[i],"PASS: guest NAT peer UDP.")) { complete|=1u<<i; }
+        }
+    }
+    for (unsigned i=0;i<2;++i) {
+        if (vm[i] && simple(HV_DESTROY,vm[i],0,0,0)) { ok=false; }
+    }
+    return ok && complete==3;
 }
 
 static bool check_link(const char *image)
@@ -494,48 +561,62 @@ static int interact(uint64_t vm,const char *checkpoint)
 
 int app_main(void)
 {
-    char mode[16],path[128],disk[128],checkpoint[128];
-    unsigned argc=uos_argc();
-    if (argc<2 || argc>5 || uos_arg(1,mode,sizeof(mode))<=0) { goto usage; }
+    char mode[20],path[128],disk[128],checkpoint[128];
+    unsigned argc=uos_argc(),argi=1;
+    bool nat=false;
+    if (argc>=2 && uos_arg(argi,mode,sizeof(mode))>0 && !strcmp(mode,"--nat")) { nat=true;++argi; }
+    unsigned rem=argc>=argi ? argc-argi : 0;
+    if (rem<1 || argc>6 || uos_arg(argi,mode,sizeof(mode))<=0) { goto usage; }
     int64_t fd=uos_nfd_open("/dev/ourhv",UOS_READ|UOS_WRITE|UOS_CLOEXEC);
     if (fd<0) { uos_puts("ourvm: EL2 device unavailable or access denied\n");return 1; }
     controller=(unsigned)fd;
     int status=1;
     uint64_t vm=0;
-    if (argc==2 && !strcmp(mode,"check")) { status=check("/boot/HVGUEST.BIN"); }
-    else if (argc==2 && !strcmp(mode,"linkcheck")) {
+    if (!nat && rem==1 && !strcmp(mode,"check")) { status=check("/boot/HVGUEST.BIN"); }
+    else if (!nat && rem==1 && !strcmp(mode,"smpcheck")) {
+        status=check_smp("/boot/HVGUEST.BIN") ? 0 : 1;
+        if (!status) { uos_puts("PASS: OurHV concurrent secondary core SMP execution.\n"); }
+    } else if (!nat && rem==1 && !strcmp(mode,"linkcheck")) {
         status=check_link("/boot/HVGUEST.BIN") ? 0 : 1;
         if (!status) { uos_puts("PASS: OurHV switched Ethernet frames between two guests.\n"); }
-    }
-    else if ((argc==2 || argc==3) && !strcmp(mode,"netcheck")) {
-        bool testing_checkpoint=argc==3 && uos_arg(2,path,sizeof(path))>0;
-        status=(argc==2 || testing_checkpoint) &&
+    } else if (!nat && rem==1 && !strcmp(mode,"natpeercheck")) {
+        status=check_nat_peer("/boot/HVGUEST.BIN") ? 0 : 1;
+        if (!status) { uos_puts("PASS: OurHV routed guest-to-guest NAT frames cleanly.\n"); }
+    } else if (!nat && (rem==1 || rem==2) && !strcmp(mode,"netcheck")) {
+        bool testing_checkpoint=rem==2 && uos_arg(argi+1,path,sizeof(path))>0;
+        status=(rem==1 || testing_checkpoint) &&
             check_network("/boot/HVGUEST.BIN",testing_checkpoint ? path : NULL) ? 0 : 1;
         if (!status) {
             uos_puts("PASS: OurHV VirtIO-net framed RX, TX and vGIC completion.\n");
             if (testing_checkpoint) { uos_puts("PASS: OurHV restored partially transferred RX and TX frames.\n"); }
         }
-    }
-    else if (argc>=3 && uos_arg(2,path,sizeof(path))>0) {
-        if (!strcmp(mode,"kernelcheck") && argc<=4) {
-            if (argc==4 && uos_arg(3,disk,sizeof(disk))<=0) { goto done; }
-            status=check_kernel(path,argc==4 ? disk : NULL) ? 0 : 1;
+    } else if (!nat && rem==4 && !strcmp(mode,"natcheck") &&
+        uos_arg(argi+1,path,sizeof(path))>0 && uos_arg(argi+2,disk,sizeof(disk))>0 &&
+        uos_arg(argi+3,checkpoint,sizeof(checkpoint))>0) {
+        status=check_nat("/boot/HVGUEST.BIN",path,disk,checkpoint) ? 0 : 1;
+        if (!status) { uos_puts("PASS: OurHV uplink NAT served guest DHCP, ICMP, UDP and TCP.\n"); }
+    } else if (rem>=2 && uos_arg(argi+1,path,sizeof(path))>0) {
+        if (!nat && !strcmp(mode,"kernelcheck") && rem<=3) {
+            if (rem==3 && uos_arg(argi+2,disk,sizeof(disk))<=0) { goto done; }
+            status=check_kernel(path,rem==3 ? disk : NULL) ? 0 : 1;
             if (!status) {
-                if (argc==4) { uos_puts("PASS: OurHV nested EL0 ran HELLO.ELF and read its own /data.\n"); }
+                if (rem==3) { uos_puts("PASS: OurHV nested EL0 ran HELLO.ELF and read its own /data.\n"); }
                 else { uos_puts("PASS: OurHV booted the unmodified OurOS kernel ELF and executed an interactive monitor command.\n"); }
             }
-        } else if (!strcmp(mode,"kernel") && argc<=4) {
+        } else if (!strcmp(mode,"kernel") && rem<=3) {
             vm=new_guest();
-            if (vm && (argc==3 || (uos_arg(3,disk,sizeof(disk))>0 && path_call(HV_DISK,vm,disk,NULL))) &&
+            if (vm && (!nat || !simple(HV_NET_ENABLE,vm,2,0,0)) &&
+                (rem==2 || (uos_arg(argi+2,disk,sizeof(disk))>0 && path_call(HV_DISK,vm,disk,NULL))) &&
                 load_kernel_file(vm,path)) { status=interact(vm,NULL); }
-        } else if (!strcmp(mode,"load") && argc==3) {
+        } else if (!nat && !strcmp(mode,"load") && rem==2) {
             if (path_call(HV_LOAD,0,path,&vm)) { status=interact(vm,NULL); }
-        } else if (!strcmp(mode,"boot")) {
+        } else if (!strcmp(mode,"boot") && rem<=4) {
             vm=new_guest();
-            if (vm && launch(vm,path,0) && (argc==3 ||
-                (uos_arg(3,disk,sizeof(disk))>0 && path_call(HV_DISK,vm,disk,NULL))) &&
-                (argc<5 || uos_arg(4,checkpoint,sizeof(checkpoint))>0)) {
-                status=interact(vm,argc==5 ? checkpoint : NULL);
+            if (vm && (!nat || !simple(HV_NET_ENABLE,vm,2,0,0)) &&
+                launch(vm,path,0) && (rem==2 ||
+                (uos_arg(argi+2,disk,sizeof(disk))>0 && path_call(HV_DISK,vm,disk,NULL))) &&
+                (rem<4 || uos_arg(argi+3,checkpoint,sizeof(checkpoint))>0)) {
+                status=interact(vm,rem==4 ? checkpoint : NULL);
             }
         }
     }
@@ -544,6 +625,6 @@ done:
     (void)uos_nfd_close(controller);
     return status;
 usage:
-    uos_puts("Usage: ourvm check | linkcheck | netcheck [/data/CHECKPOINT] | kernelcheck KERNEL.ELF [DISK] | kernel KERNEL.ELF [DISK] | boot GUEST.BIN [/data/DISK.IMG [/data/CHECKPOINT]] | load /data/CHECKPOINT\n");
+    uos_puts("Usage: ourvm [--nat] check | smpcheck | linkcheck | natpeercheck | netcheck [/data/CP] | natcheck IP UDP TCP | kernelcheck KERNEL.ELF [DISK] | kernel KERNEL.ELF [DISK] | boot GUEST.BIN [/data/DISK [/data/CP]] | load /data/CP\n");
     return 2;
 }

@@ -50,6 +50,7 @@ _start:
     mrs x1,sctlr_el2
     tbnz x1,#0,.Lpark
     tbnz x1,#2,.Lpark
+    mov x0,xzr
     bl ourhv_install
     prepare_el1 x1
     adr x1,.Lel1

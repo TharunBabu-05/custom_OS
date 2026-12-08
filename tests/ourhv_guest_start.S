@@ -19,6 +19,7 @@ guest_secondary_start:
     isb
     b guest_secondary
 
+.section .vectors,"ax"
 .balign 2048
 guest_vectors:
 .rept 5
@@ -32,6 +33,7 @@ guest_vectors:
     .balign 128
 .endr
 
+.section .text,"ax"
 error:
     mrs x0,esr_el1
     hvc #0x82

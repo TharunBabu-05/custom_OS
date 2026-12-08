@@ -1,11 +1,15 @@
 """Verify OurHV's nested guest, vCPU scheduling and restart on a scratch disk."""
 
 import argparse
+from contextlib import contextmanager
 from pathlib import Path
+import re
 import runpy
 import shutil
+import socket
 import struct
 import tempfile
+import threading
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,13 +17,76 @@ qemu = runpy.run_path(str(ROOT / "scripts/perf-bench.py"))
 OUT = qemu["OUT"]
 
 
-def stop(guest):
+def stop(guest, expect_smp=False):
     guest.check("exit", "App resources restored")
-    guest.check("hvinfo", "OurHV v2 VMs=0 pages=0")
+    info = guest.check("hvinfo", "OurHV v2 VMs=0 pages=0")
+    if expect_smp:
+        if not re.search(r"pairs=[1-9]\d*", info) or not re.search(r"worker_slices=[1-9]\d*", info):
+            raise RuntimeError(f"Expected active secondary core slices in hvinfo: {info}")
+        if "nat_flows=0" not in info:
+            raise RuntimeError(f"Expected NAT flows cleaned up in hvinfo: {info}")
+        guest.check("qnet down", "virtio-net stopped.")
+        guest.check("smpirq off", "Secondary SGI routes released.")
+        guest.check("smpstop", "Secondary CPU stacks released.")
     guest.check("fileinfo", "Open files: 0/16")
     guest.check("poweroff", "Poweroff: storage synchronized and idle")
     if guest.process.wait(timeout=10):
         raise RuntimeError("The outer guest did not shut down cleanly")
+
+
+@contextmanager
+def udp_echo():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.settimeout(30)
+        errors, payloads = [], []
+
+        def serve():
+            try:
+                data, addr = sock.recvfrom(2048)
+                payloads.append(data)
+                sock.sendto(data, addr)
+            except OSError as error:
+                errors.append(error)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        yield sock.getsockname()[1]
+        thread.join(timeout=10)
+        if errors:
+            raise errors[0]
+        if payloads != [b"ourhv-nat-udp"]:
+            raise RuntimeError(f"Unexpected NAT UDP payload: {payloads!r}")
+
+
+@contextmanager
+def tcp_echo_nat():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(30)
+        errors, seen = [], []
+
+        def serve():
+            try:
+                conn, _ = listener.accept()
+                with conn:
+                    conn.settimeout(15)
+                    data = conn.recv(1024)
+                    seen.append(data)
+                    if data:
+                        conn.sendall(data)
+            except OSError as error:
+                errors.append(error)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        yield listener.getsockname()[1]
+        thread.join(timeout=10)
+        if errors:
+            raise errors[0]
+        if seen != [b"ourhv-nat-tcp"]:
+            raise RuntimeError(f"Unexpected NAT TCP payload: {seen!r}")
 
 
 def run(image, kernel, emulator, stock=None):
@@ -30,6 +97,9 @@ def run(image, kernel, emulator, stock=None):
             if "extents v6" in mount:
                 guest.check("datawrite on", "extents v6 writable")
             guest.check("hvtest", "PASS: OurHV guest boot")
+            guest.check("smpstart", "Secondary CPUs online=1")
+            guest.check("smpirq on", "Secondary SGI routes ready.")
+            qemu["network"](guest)
             guest.check("appshell", "OurOS EL0 shell")
             guest.send("runlim 0 /boot/OURVM.ELF check")
             guest.wait("ourvm: EL2 device unavailable or access denied")
@@ -37,6 +107,16 @@ def run(image, kernel, emulator, stock=None):
             guest.send("run -t 45 /boot/OURVM.ELF check")
             print(guest.wait("PASS: OurHV mapped more than 1024 pages", 55))
             print(guest.wait("PASS: OurHV round robin", 55))
+            guest.wait("child exit=0")
+            print(guest.check("run -t 45 /boot/OURVM.ELF smpcheck",
+                              "PASS: OurHV concurrent secondary core SMP execution."))
+            guest.wait("child exit=0")
+            with udp_echo() as udp_port, tcp_echo_nat() as tcp_port:
+                print(guest.check(f"run -t 45 /boot/OURVM.ELF natcheck 10.0.2.2 {udp_port} {tcp_port}",
+                                  "PASS: OurHV uplink NAT served guest DHCP, ICMP, UDP and TCP.", 45))
+                guest.wait("child exit=0")
+            print(guest.check("run -t 45 /boot/OURVM.ELF natpeercheck",
+                              "PASS: OurHV routed guest-to-guest NAT frames cleanly.", 30))
             guest.wait("child exit=0")
             print(guest.check("run -t 45 /boot/OURVM.ELF netcheck /data/hv-net.cp",
                               "PASS: OurHV restored partially transferred RX and TX frames."))
@@ -56,7 +136,7 @@ def run(image, kernel, emulator, stock=None):
             guest.check("smp", "PASS: guest CPU_ON, distinct affinity, and targeted SGI.")
             print("PASS: nested guest CPU_ON, distinct affinity, and targeted SGI.")
             guest.check("quit", "child exit=0")
-            stop(guest)
+            stop(guest, expect_smp=True)
         with qemu["guest_machine"](emulator, kernel, image, disk, cpus=2, reuse=True) as (guest, mount):
             if "extents v6" in mount:
                 guest.check("datawrite on", "extents v6 writable")

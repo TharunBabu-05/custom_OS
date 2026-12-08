@@ -5,10 +5,21 @@
 .balign 4
 .global ourhv_install
 ourhv_install:
+    cmp x0,#HV_HOST_CPUS
+    b.hs hv_park
     msr spsel,#1
-    adrp x1,hv_stack_top
-    add x1,x1,:lo12:hv_stack_top
-    mov sp,x1
+    add x1,x0,#1
+    lsl x1,x1,#12
+    adrp x2,hv_stacks
+    add x2,x2,:lo12:hv_stacks
+    add sp,x2,x1
+    mov x1,#HV_CPU_SIZE
+    mul x1,x0,x1
+    adrp x2,hv_cpu_states
+    add x2,x2,:lo12:hv_cpu_states
+    add x1,x2,x1
+    str xzr,[x1,#HV_CPU_V2_CONTEXT]
+    msr tpidr_el2,x1
     adr x1,hv_vectors
     msr vbar_el2,x1
     isb
@@ -41,10 +52,11 @@ hv_vectors:
 
 hv_lower_sync:
     stp x16,x17,[sp,#-16]!
-    adrp x16,hv_v2_context
-    ldr x16,[x16,:lo12:hv_v2_context]
+    mrs x16,tpidr_el2
+    cbz x16,1f
+    ldr x16,[x16,#HV_CPU_V2_CONTEXT]
     cbnz x16,hv_v2_sync
-    ldp x16,x17,[sp],#16
+1:  ldp x16,x17,[sp],#16
     adrp x15,hv_active
     add x15,x15,:lo12:hv_active
     ldr x16,[x15]
@@ -241,13 +253,8 @@ hv_l3: .skip 4096
 hv_guest_code: .skip 4096
 hv_guest_data: .skip 4096
 hv_active: .skip 8
-.balign 8
-hv_v2_context: .skip 8
-hv_host_context: .skip HV_CONTEXT_SIZE
-hv_host_controls: .skip 88
 .balign 16
-hv_host_fp: .skip 528
+hv_cpu_states: .skip HV_CPU_SIZE * HV_HOST_CPUS
 .balign 16
-hv_stack: .skip 4096
-hv_stack_top:
+hv_stacks: .skip 4096 * HV_HOST_CPUS
 .section .note.GNU-stack,"",%progbits

@@ -5,8 +5,9 @@
 #include "fpsimd.h"
 #include "fat32.h"
 #include "ramfs.h"
+#include "smp_lock.h"
 
-enum { HV_VMS=4,HV_SLOTS=12,HV_PAGES=16384,HV_TABLES=128,HV_EVENTS=16,HV_QUEUE_MAX=32 };
+enum { HV_VMS=4,HV_SLOTS=12,HV_PAGES=16384,HV_TABLES=128,HV_EVENTS=16,HV_QUEUE_MAX=32,HV_NET_RX_FIFO=8 };
 struct hv_page { uint64_t physical,*descriptor;bool dirty; };
 struct hv_slot { uint64_t ipa;unsigned first,count,rights; };
 struct hv_memory {
@@ -34,8 +35,11 @@ struct hv_virtio {
 struct hv_network {
     struct hv_virtio device;
     uint8_t rx[HV_FRAME_MAX],tx[HV_FRAME_MAX];
+    uint8_t rx_fifo[HV_NET_RX_FIFO][HV_FRAME_MAX];
+    unsigned rx_fifo_sizes[HV_NET_RX_FIFO];
+    unsigned rx_fifo_head,rx_fifo_count;
     unsigned rx_size,rx_copied,tx_size,tx_copied;
-    bool enabled;
+    bool enabled,uplink;
 };
 struct hv_vm {
     uint64_t token,owner,clock_base,disk,disk_bytes,pty[2],lost,network_peer;
@@ -54,8 +58,11 @@ struct hv_vm {
     uint32_t uart_control,uart_format,uart_mask,uart_integer,uart_fraction;
     unsigned char uart_input;
     bool uart_pending;
+    struct smp_lock lock;
+    volatile bool stop_workers;
     bool running,started,halted,secondary_online,disk_read_only;
     unsigned next_cpu;
+    uint64_t smp_rounds,concurrent_pairs,worker_slices;
     uint8_t sgi_sources[2][16];
     char disk_path[RAMFS_PATH_MAX];
 };
@@ -84,4 +91,9 @@ void hv_console_close(struct hv_vm *);
 int64_t hv_console_in(struct hv_vm *,const void *,unsigned);
 int64_t hv_console_out(struct hv_vm *,void *,unsigned);
 uint64_t hv_domain_owner(const struct hv_vm *);
+struct hv_vm *hv_nat_guest_slot(unsigned vm_index);
+void hv_nat_service_vm(struct hv_vm *,unsigned vm_index);
+void hv_nat_release_vm(unsigned vm_index);
+void hv_nat_activate_vm(unsigned vm_index,bool active);
+unsigned hv_nat_stats_flows(void);
 #endif

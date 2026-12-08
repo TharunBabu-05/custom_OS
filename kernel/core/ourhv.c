@@ -17,6 +17,7 @@ extern int ourhv_run(void);
 static bool available;
 static struct hv_vm guests[HV_VMS];
 static uint64_t serial;
+static uint64_t total_smp_rounds,total_concurrent_pairs,total_worker_slices,last_worker_mask;
 extern int ourhv_enter(struct hv_context *,uint64_t deadline,bool interrupt,uint64_t root,unsigned cpu,struct fp_state *);
 
 void ourhv_init(unsigned long boot_el) { available=boot_el==2; }
@@ -40,9 +41,15 @@ bool ourhv_command(const char *line)
     if (hv_same(line,"hvinfo")) {
         unsigned live=0,pages=0;
         for (unsigned i=0;i<HV_VMS;++i) {
-            if (guests[i].token) { ++live;pages+=guests[i].mem.used; }
+            if (!guests[i].token) { continue; }
+            ++live;pages+=guests[i].mem.used;
         }
         console_write("OurHV v2 VMs=");console_u64(live);console_write(" pages=");console_u64(pages);
+        console_write(" smp_rounds=");console_u64(total_smp_rounds);
+        console_write(" pairs=");console_u64(total_concurrent_pairs);
+        console_write(" worker_slices=");console_u64(total_worker_slices);
+        console_write(" worker_mask=");console_hex(last_worker_mask);
+        console_write(" nat_flows=");console_u64(hv_nat_stats_flows());
         console_write(available ? " EL2 ready\n" : " EL2 unavailable\n");return true;
     }
     const char *name="hvtest";
@@ -63,6 +70,13 @@ bool ourhv_command(const char *line)
 uint64_t hv_domain_owner(const struct hv_vm *vm)
 { return UINT64_MAX-64-(uint64_t)(vm-guests); }
 
+struct hv_vm *hv_nat_guest_slot(unsigned vm_index)
+{
+    if (vm_index>=HV_VMS) { return NULL; }
+    struct hv_vm *vm=&guests[vm_index];
+    return vm->token && vm->network.enabled && vm->network.uplink ? vm : NULL;
+}
+
 static struct hv_vm *lookup(uint64_t owner,uint64_t token)
 {
     unsigned at=token&255;
@@ -74,7 +88,8 @@ static struct hv_vm *lookup(uint64_t owner,uint64_t token)
 static void network_deliver(struct hv_vm *from,struct hv_vm *to)
 {
     struct hv_network *src=&from->network,*dst=&to->network;
-    if (!src->tx_size || src->tx_copied || dst->rx_size) { return; }
+    if (!src->tx_size || src->tx_copied || dst->rx_size ||
+        (dst->device.status&15)!=15 || !dst->device.queue[0].ready) { return; }
     memcpy(dst->rx,src->tx,src->tx_size);
     dst->rx_copied=dst->rx_size=src->tx_size;
     src->tx_size=0;
@@ -101,6 +116,7 @@ static enum fs_result network_link(struct hv_vm *vm,uint64_t token)
     }
     struct hv_vm *peer=lookup(vm->owner,token);
     if (!peer || peer==vm) { return FS_BAD_HANDLE; }
+    if (vm->network.uplink || peer->network.uplink) { return FS_BUSY; }
     if (!vm->network.enabled || !peer->network.enabled) { return FS_NOT_READY; }
     if (vm->network_peer || peer->network_peer || vm->network.tx_copied || peer->network.tx_copied) {
         return FS_BUSY;
@@ -114,6 +130,7 @@ static enum fs_result network_link(struct hv_vm *vm,uint64_t token)
 static void destroy(struct hv_vm *vm)
 {
     (void)network_link(vm,0);
+    hv_nat_release_vm((unsigned)(vm-guests));
     hv_console_close(vm);
     hv_detach_disk(vm);
     hv_memory_destroy(&vm->mem);
@@ -214,7 +231,7 @@ static bool psci(struct hv_vm *vm,struct hv_context *r,unsigned cpu)
     return true;
 }
 
-static bool guest_gic(struct hv_vm *vm,unsigned cpu,uint64_t ipa,bool write,uint32_t *value)
+static bool guest_gic_inner(struct hv_vm *vm,unsigned cpu,uint64_t ipa,bool write,uint32_t *value,uint32_t *sgi_targets)
 {
     struct hv_gic *g=cpu_gic(vm,cpu);
     if (ipa==HV_GICD+0xf00 && write) {
@@ -226,6 +243,7 @@ static bool guest_gic(struct hv_vm *vm,unsigned cpu,uint64_t ipa,bool write,uint
             if (!(targets&(1u<<peer)) || (peer && !vm->secondary_online)) { continue; }
             vm->sgi_sources[peer][id]|=1u<<cpu;
             cpu_gic(vm,peer)->pending|=1ULL<<id;
+            if (sgi_targets) { *sgi_targets|=1u<<peer; }
         }
         return true;
     }
@@ -235,7 +253,7 @@ static bool guest_gic(struct hv_vm *vm,unsigned cpu,uint64_t ipa,bool write,uint
         return true;
     }
     if (!hv_gic_mmio(g,ipa,write,value)) { return false; }
-    if (ipa==HV_GICD && write) { vm->gic.distributor=g->distributor; }
+    if (ipa==HV_GICD && write) { __atomic_store_n(&vm->gic.distributor,g->distributor,__ATOMIC_RELEASE); }
     if (ipa==HV_GICC+12 && *value<16) {
         unsigned id=*value;
         uint8_t *sources=&vm->sgi_sources[cpu][id];
@@ -249,9 +267,51 @@ static bool guest_gic(struct hv_vm *vm,unsigned cpu,uint64_t ipa,bool write,uint
     return true;
 }
 
+static bool guest_gic(struct hv_vm *vm,unsigned cpu,uint64_t ipa,bool write,uint32_t *value,uint32_t *sgi_targets)
+{
+    unsigned slot=smp_current_slot();
+    if (!smp_lock_acquire(&vm->lock,slot,timer_ticks(),timer_frequency()/20+1)) { return false; }
+    bool ok=guest_gic_inner(vm,cpu,ipa,write,value,sgi_targets);
+    smp_lock_release(&vm->lock,slot);
+    return ok;
+}
+
+static int try_gic_mmio(struct hv_vm *vm,struct hv_context *r,unsigned cpu,uint64_t ipa,uint32_t *sgi_targets)
+{
+    if (ipa<HV_GICD || ipa>=HV_GICC+4096 || (r->esr&((1u<<10)|(1u<<7)))) { return -1; }
+    unsigned dfsc=r->esr&63u;
+    if (dfsc<4 || dfsc>7 || !(r->esr&(1u<<24)) || (r->esr&(1u<<21))) { return -1; }
+    unsigned access=(r->esr>>22)&3u;
+    bool write=(r->esr&(1u<<6))!=0;
+    bool narrow=access<2 && ipa>=HV_GICD+0x400 && ipa<HV_GICD+0x440;
+    if ((!narrow && access!=2) || (ipa&((1u<<access)-1))) { return -1; }
+    unsigned reg=(r->esr>>16)&31u;
+    uint32_t value=reg<31 ? (uint32_t)r->x[reg] : 0;
+    bool handled;
+    if (narrow) {
+        uint32_t word=0;
+        uint64_t aligned=ipa&~UINT64_C(3);
+        unsigned shift=(ipa&3)*8,mask=access ? 0xffffu : 0xffu;
+        unsigned slot=smp_current_slot();
+        if (!smp_lock_acquire(&vm->lock,slot,timer_ticks(),timer_frequency()/20+1)) { return -1; }
+        handled=guest_gic_inner(vm,cpu,aligned,false,&word,NULL);
+        if (handled && write) {
+            word=(word&~(mask<<shift))|((value&mask)<<shift);
+            handled=guest_gic_inner(vm,cpu,aligned,true,&word,sgi_targets);
+        } else { value=(word>>shift)&mask; }
+        smp_lock_release(&vm->lock,slot);
+    } else {
+        handled=guest_gic(vm,cpu,ipa,write,&value,sgi_targets);
+    }
+    if (!handled) { return -1; }
+    if (!write && reg<31) { r->x[reg]=value; }
+    r->pc+=4;
+    return 1;
+}
+
 /* Hardware omits ISV for writeback addressing. Decode the single-register
  * word forms for a flat guest and publish writeback only after MMIO succeeds. */
-static bool writeback_mmio(struct hv_vm *vm,struct hv_context *r,unsigned cpu,uint64_t ipa,bool write)
+static bool writeback_mmio(struct hv_vm *vm,struct hv_context *r,unsigned cpu,uint64_t ipa,bool write,uint32_t *sgi_targets)
 {
     unsigned rights;
     uint8_t bytes[4];
@@ -267,14 +327,14 @@ static bool writeback_mmio(struct hv_vm *vm,struct hv_context *r,unsigned cpu,ui
     uint64_t next=*address+(uint64_t)(immediate>=256 ? (int)immediate-512 : (int)immediate);
     if ((mode==3 ? next : *address)!=ipa || (ipa&3)) { return false; }
     uint32_t value=reg<31 ? (uint32_t)r->x[reg] : 0;
-    if (!guest_gic(vm,cpu,ipa,write,&value) && !hv_device_mmio(vm,ipa,write,&value)) { return false; }
+    if (!guest_gic(vm,cpu,ipa,write,&value,sgi_targets) && !hv_device_mmio(vm,ipa,write,&value)) { return false; }
     *address=next;
     if (!write && reg<31) { r->x[reg]=value; }
     record(vm,r,HV_EXIT_MMIO,ipa,value);r->pc+=4;
     return true;
 }
 
-static unsigned emulate(struct hv_vm *vm,struct hv_context *r,unsigned cpu)
+static unsigned emulate(struct hv_vm *vm,struct hv_context *r,unsigned cpu,unsigned peer_worker_mask,bool *secondary_started)
 {
     if (r->exit_kind==2) { record(vm,r,HV_EXIT_BUDGET,0,0);return HV_EXIT_BUDGET; }
     if (r->exit_kind!=1) {
@@ -286,7 +346,9 @@ static unsigned emulate(struct hv_vm *vm,struct hv_context *r,unsigned cpu)
     if (ec==7 && !vm->fp_used[cpu]) { vm->fp_used[cpu]=true;return 0; }
     if (ec==0x16) {
         unsigned call=r->esr&65535u;
+        bool was_online=vm->secondary_online;
         if (!call && psci(vm,r,cpu)) {
+            if (!was_online && vm->secondary_online && secondary_started) { *secondary_started=true; }
             if (!vm->halted) { return 0; }
             record(vm,r,HV_EXIT_HALT,0,0);return HV_EXIT_HALT;
         }
@@ -309,26 +371,25 @@ static unsigned emulate(struct hv_vm *vm,struct hv_context *r,unsigned cpu)
     if ((ec==0x24 || ec==0x25) && !(r->esr&((1u<<10)|(1u<<7)))) {
         bool write=(r->esr&(1u<<6))!=0;
         unsigned dfsc=r->esr&63u;
+        uint32_t sgi_targets=0;
         if (write && (dfsc>=13 && dfsc<=15) && hv_write_fault(&vm->mem,ipa)) { return 0; }
-        if (dfsc>=4 && dfsc<=7 && !(r->esr&(1u<<24)) && writeback_mmio(vm,r,cpu,ipa,write)) { return 0; }
+        if (dfsc>=4 && dfsc<=7 && !(r->esr&(1u<<24)) && writeback_mmio(vm,r,cpu,ipa,write,&sgi_targets)) {
+            if ((sgi_targets&2u) && peer_worker_mask) { smp_hv_kick(peer_worker_mask); }
+            return 0;
+        }
+        int gic_status=try_gic_mmio(vm,r,cpu,ipa,&sgi_targets);
+        if (gic_status>0) {
+            uint32_t value=(uint32_t)((r->esr>>16)&31u)<31 ? (uint32_t)r->x[(r->esr>>16)&31u] : 0;
+            record(vm,r,HV_EXIT_MMIO,ipa,value);
+            if ((sgi_targets&2u) && peer_worker_mask) { smp_hv_kick(peer_worker_mask); }
+            return 0;
+        }
         unsigned access=(r->esr>>22)&3u;
-        bool narrow=access<2 && ipa>=HV_GICD+0x400 && ipa<HV_GICD+0x440;
         if (dfsc>=4 && dfsc<=7 && (r->esr&(1u<<24)) && !(r->esr&(1u<<21)) &&
-            (narrow || access==2) && !(ipa&((1u<<access)-1))) {
+            access==2 && !(ipa&3)) {
             unsigned reg=(r->esr>>16)&31u;
             uint32_t value=reg<31 ? (uint32_t)r->x[reg] : 0;
-            bool handled;
-            if (narrow) {
-                uint32_t word=0;
-                uint64_t aligned=ipa&~UINT64_C(3);
-                unsigned shift=(ipa&3)*8,mask=access ? 0xffffu : 0xffu;
-                handled=guest_gic(vm,cpu,aligned,false,&word);
-                if (handled && write) {
-                    word=(word&~(mask<<shift))|((value&mask)<<shift);
-                    handled=guest_gic(vm,cpu,aligned,true,&word);
-                } else { value=(word>>shift)&mask; }
-            } else { handled=guest_gic(vm,cpu,ipa,write,&value) || hv_device_mmio(vm,ipa,write,&value); }
-            if (handled) {
+            if (hv_device_mmio(vm,ipa,write,&value)) {
                 if (!write && reg<31) { r->x[reg]=value; }
                 record(vm,r,HV_EXIT_MMIO,ipa,value);r->pc+=4;return 0;
             }
@@ -339,40 +400,170 @@ static unsigned emulate(struct hv_vm *vm,struct hv_context *r,unsigned cpu)
     return HV_EXIT_FAULT;
 }
 
+struct hv_lane_job {
+    struct hv_vm *vm;
+    struct hv_context *regs;
+    uint64_t end;
+    unsigned cpu,lock_slot,peer_worker_mask,reason;
+    bool worker_only,pending_emulate,faulted;
+};
+
+static bool worker_emulate(struct hv_lane_job *job)
+{
+    struct hv_vm *vm=job->vm;
+    struct hv_context *r=job->regs;
+    if (r->exit_kind!=1) {
+        job->pending_emulate=r->exit_kind!=2;
+        return r->exit_kind==2;
+    }
+    unsigned ec=(r->esr>>26)&63u;
+    if (ec==7 && !vm->fp_used[job->cpu]) { vm->fp_used[job->cpu]=true;return true; }
+    if (ec==0x18 && (r->esr&UINT64_C(0x1fffc1f))==UINT64_C(0x32f801)) {
+        unsigned reg=(r->esr>>5)&31u;
+        if (reg<31) { r->x[reg]=timer_ticks()-vm->clock_base; }
+        r->pc+=4;
+        return true;
+    }
+    if (ec==0x24 || ec==0x25) {
+        uint64_t ipa=(r->sctlr&1) ? ((r->hpfar&UINT64_C(0xfffffffff0))<<8)|(r->far&4095) : r->far;
+        if (try_gic_mmio(vm,r,job->cpu,ipa,NULL)>0) { return true; }
+    }
+    job->pending_emulate=true;
+    return false;
+}
+
+static void lane_loop(struct hv_lane_job *job)
+{
+    struct hv_vm *vm=job->vm;
+    struct hv_context *regs=job->regs;
+    unsigned cpu=job->cpu,slot=job->lock_slot;
+    struct hv_gic *gic=cpu_gic(vm,cpu);
+    uint64_t hz=timer_frequency(),kick_window=hz/2000+1;
+    for (unsigned i=0;i<128 && !job->reason;++i) {
+        if (job->worker_only && __atomic_load_n(&vm->stop_workers,__ATOMIC_ACQUIRE)) {
+            job->reason=HV_EXIT_BUDGET;break;
+        }
+        if (!job->worker_only) { hv_devices_poll(vm); }
+        uint64_t now=timer_ticks();
+        if ((int64_t)(now-job->end)>=0) { job->reason=HV_EXIT_BUDGET;break; }
+        if (!smp_lock_acquire(&vm->lock,slot,now,hz/20+1)) { job->reason=HV_EXIT_BUDGET;break; }
+        uint64_t timer=1ULL<<HV_IRQ_TIMER,deadline=job->end;
+        int64_t remaining=(int64_t)(regs->cntv_cval-(now-vm->clock_base));
+        if ((regs->cntv_ctl&3u)==1 && remaining<=0) { gic->pending|=timer; }
+        else { gic->pending&=~timer; }
+        if ((regs->cntv_ctl&3u)==1 && remaining>0 && (uint64_t)remaining<job->end-now) {
+            deadline=now+(uint64_t)remaining;
+        }
+        if (!job->worker_only && job->peer_worker_mask && deadline-now>kick_window) {
+            deadline=now+kick_window;
+        }
+        gic->distributor=__atomic_load_n(&vm->gic.distributor,__ATOMIC_ACQUIRE);
+        bool irq_pending=hv_gic_irq(gic)<64;
+        smp_lock_release(&vm->lock,slot);
+        regs->cnt_offset=vm->clock_base;
+        uint64_t flags=irq_save();
+        int ok=ourhv_enter(regs,deadline,irq_pending,vm->mem.tables[0]|
+            ((uint64_t)(vm-guests+2)<<48),cpu,vm->fp_used[cpu] ? &vm->fp[cpu] : NULL);
+        irq_restore(flags);
+        if (ok) { job->faulted=true;job->reason=HV_EXIT_FAULT;break; }
+        if (regs->exit_kind==2 && deadline!=job->end && (int64_t)(timer_ticks()-deadline)>=0) {
+            continue;
+        }
+        if (job->worker_only) {
+            if (!worker_emulate(job)) { break; }
+            continue;
+        }
+        bool started=false;
+        job->reason=emulate(vm,regs,cpu,job->peer_worker_mask,&started);
+        if (started && !job->reason && !job->peer_worker_mask) {
+            unsigned mask=0;
+            if (smp_hv_workers(&mask)>0) { break; }
+        }
+        if (cpu && !vm->secondary_online && !job->reason) { job->reason=HV_EXIT_WAIT; }
+    }
+    if (!job->worker_only && job->peer_worker_mask &&
+        (vm->halted || job->reason==HV_EXIT_FAULT || job->reason==HV_EXIT_HVC || job->reason==HV_EXIT_HALT)) {
+        __atomic_store_n(&vm->stop_workers,true,__ATOMIC_RELEASE);
+        smp_hv_kick(job->peer_worker_mask);
+    }
+}
+
+static void worker_lane_run(unsigned slot,void *context)
+{
+    struct hv_lane_job *job=context;
+    job->lock_slot=slot;
+    lane_loop(job);
+}
+
+static void boot_lane_run(void *context)
+{
+    struct hv_lane_job *job=context;
+    job->lock_slot=SMP_LOCK_BOOT;
+    lane_loop(job);
+}
+
+static unsigned finish_worker_job(struct hv_lane_job *job)
+{
+    struct hv_vm *vm=job->vm;
+    if (job->faulted) {
+        vm->halted=true;
+        record(vm,job->regs,HV_EXIT_FAULT,0,0);
+        return HV_EXIT_FAULT;
+    }
+    if (job->pending_emulate) {
+        return emulate(vm,job->regs,job->cpu,0,NULL);
+    }
+    return job->reason;
+}
+
 static unsigned run(struct hv_vm *vm,unsigned usec)
 {
     if (vm->halted || (!vm->started && !valid_entry(vm,vm->regs.pc))) { return 0; }
     uint64_t budget=(timer_frequency()*usec+999999)/1000000;
     uint64_t end=timer_ticks()+budget;
     vm->running=vm->started=true;
-    unsigned cpu=vm->secondary_online ? vm->next_cpu : 0;
-    vm->next_cpu=cpu^1;
-    struct hv_context *regs=cpu ? &vm->secondary_regs : &vm->regs;
-    struct hv_gic *gic=cpu_gic(vm,cpu);
     unsigned reason=0;
-    for (unsigned i=0;i<128 && !reason;++i) {
-        hv_devices_poll(vm);
+    for (unsigned round=0;round<16 && !reason;++round) {
         uint64_t now=timer_ticks();
         if ((int64_t)(now-end)>=0) { reason=HV_EXIT_BUDGET;break; }
-        uint64_t timer=1ULL<<HV_IRQ_TIMER,deadline=end;
-        int64_t remaining=(int64_t)(regs->cntv_cval-(now-vm->clock_base));
-        if ((regs->cntv_ctl&3u)==1 && remaining<=0) {
-            gic->pending|=timer;
-        } else { gic->pending&=~timer; }
-        if ((regs->cntv_ctl&3u)==1 && remaining>0 && (uint64_t)remaining<end-now) {
-            deadline=now+(uint64_t)remaining;
+        unsigned worker_mask=0;
+        unsigned workers=vm->secondary_online ? smp_hv_workers(&worker_mask) : 0;
+        if (vm->secondary_online && workers) {
+            unsigned slot_mask=1u<<__builtin_ctz(worker_mask);
+            __atomic_store_n(&vm->stop_workers,false,__ATOMIC_RELEASE);
+            struct hv_lane_job boot_job={.vm=vm,.regs=&vm->regs,.end=end,.cpu=0,.peer_worker_mask=slot_mask};
+            struct hv_lane_job worker_job={.vm=vm,.regs=&vm->secondary_regs,.end=end,.cpu=1,.worker_only=true};
+            const smp_hv_fn lanes[1]={worker_lane_run};
+            void *const contexts[1]={&worker_job};
+            hv_devices_poll(vm);
+            smp_hv_round(lanes,contexts,slot_mask,boot_lane_run,&boot_job);
+            ++vm->smp_rounds;++vm->concurrent_pairs;++vm->worker_slices;
+            ++total_smp_rounds;++total_concurrent_pairs;++total_worker_slices;
+            last_worker_mask=slot_mask;
+            unsigned wreason=finish_worker_job(&worker_job);
+            if (boot_job.faulted) {
+                vm->halted=true;record(vm,&vm->regs,HV_EXIT_FAULT,0,0);reason=HV_EXIT_FAULT;
+            } else if (wreason==HV_EXIT_FAULT || wreason==HV_EXIT_HALT || wreason==HV_EXIT_HVC) {
+                reason=wreason;
+            } else if (boot_job.reason==HV_EXIT_WAIT) {
+                reason=hv_gic_irq(&vm->gic)<64 ? 0 : HV_EXIT_WAIT;
+            } else if (boot_job.reason) {
+                reason=boot_job.reason;
+            } else if (wreason && !worker_job.pending_emulate) {
+                reason=wreason;
+            }
+            if (!worker_job.pending_emulate && reason==0 && (int64_t)(timer_ticks()-end)>=0) {
+                reason=HV_EXIT_BUDGET;
+            }
+        } else {
+            unsigned cpu=vm->secondary_online ? vm->next_cpu : 0;
+            vm->next_cpu=cpu^1;
+            struct hv_lane_job job={.vm=vm,.regs=cpu ? &vm->secondary_regs : &vm->regs,.end=end,.cpu=cpu};
+            boot_lane_run(&job);
+            if (job.faulted) { vm->halted=true;record(vm,job.regs,HV_EXIT_FAULT,0,0);reason=HV_EXIT_FAULT; }
+            else if (job.reason) { reason=job.reason; }
+            else if (!vm->secondary_online || !smp_hv_workers(&worker_mask)) { reason=HV_EXIT_BUDGET; }
         }
-        gic->distributor=vm->gic.distributor;
-        regs->cnt_offset=vm->clock_base;
-        uint64_t flags=irq_save();
-        int ok=ourhv_enter(regs,deadline,hv_gic_irq(gic)<64,vm->mem.tables[0]|
-            ((uint64_t)(vm-guests+2)<<48),cpu,vm->fp_used[cpu] ? &vm->fp[cpu] : NULL);
-        irq_restore(flags);
-        if (ok) { vm->halted=true;reason=HV_EXIT_FAULT; }
-        else if (!(regs->exit_kind==2 && deadline!=end && (int64_t)(timer_ticks()-deadline)>=0)) {
-            reason=emulate(vm,regs,cpu);
-        }
-        if (cpu && !vm->secondary_online && !reason) { reason=HV_EXIT_WAIT; }
     }
     vm->running=false;
     return reason ? reason : HV_EXIT_BUDGET;
@@ -465,7 +656,7 @@ static enum fs_result save(struct hv_vm *vm,const char *path)
             memcpy(runtime->fp[cpu],&vm->fp[cpu],sizeof(vm->fp[cpu]));
         }
         if (vm->network.enabled) {
-            runtime->network=1;
+            runtime->network=vm->network.uplink ? 2 : 1;
             runtime->net_device=vm->network.device;
             runtime->rx_size=vm->network.rx_size;runtime->rx_copied=vm->network.rx_copied;
             runtime->tx_size=vm->network.tx_size;runtime->tx_copied=vm->network.tx_copied;
@@ -545,7 +736,7 @@ static bool restore_state(struct hv_vm *vm,const struct snapshot *header)
         memcpy(vm->sgi_sources,cpus->sources,sizeof(vm->sgi_sources));
         if (header->version==SNAPSHOT_VERSION) {
             const struct snapshot_runtime *runtime=(const void *)(cpus+1);
-            if (runtime->network>1 || (runtime->fp_mask&~3u)) { return false; }
+            if (runtime->network>2 || (runtime->fp_mask&~3u)) { return false; }
             for (unsigned cpu=0;cpu<2;++cpu) {
                 if (!(runtime->fp_mask&(1u<<cpu))) { continue; }
                 vm->fp_used[cpu]=true;
@@ -553,12 +744,14 @@ static bool restore_state(struct hv_vm *vm,const struct snapshot *header)
             }
             if (runtime->network) {
                 vm->network.enabled=true;
+                vm->network.uplink=runtime->network==2;
                 vm->network.device=runtime->net_device;
                 vm->network.rx_size=runtime->rx_size;vm->network.rx_copied=runtime->rx_copied;
                 vm->network.tx_size=runtime->tx_size;vm->network.tx_copied=runtime->tx_copied;
                 if (!hv_network_valid(vm)) { return false; }
                 memcpy(vm->network.rx,runtime->rx,runtime->rx_copied);
                 memcpy(vm->network.tx,runtime->tx,runtime->tx_size);
+                if (vm->network.uplink) { hv_nat_activate_vm((unsigned)(vm-guests),true); }
             }
         }
     }
@@ -642,11 +835,59 @@ static enum fs_result command(uint64_t owner,struct uos_hv_call *io)
     if (io->op==HV_ROUND) {
         if (!io->a || io->a>5000) { return FS_BAD_ARGUMENT; }
         io->b=0;
+        struct hv_vm *batch[HV_VMS];
+        unsigned count=0;
         for (unsigned i=0;i<HV_VMS;++i) {
             struct hv_vm *vm=&guests[i];
-            if (vm->token && vm->owner==owner && !vm->running && run(vm,(unsigned)io->a)) {
+            if (vm->token && vm->owner==owner && !vm->running && !vm->halted &&
+                (vm->started || valid_entry(vm,vm->regs.pc))) {
+                batch[count++]=vm;
+            }
+        }
+        if (!count) { return FS_OK; }
+        unsigned worker_mask=0,wcount=count>1 ? smp_hv_workers(&worker_mask) : 0;
+        if (count>1 && wcount) {
+            uint64_t budget=(timer_frequency()*(unsigned)io->a+999999)/1000000;
+            uint64_t end=timer_ticks()+budget;
+            unsigned parallel=count-1<wcount ? count : wcount+1;
+            struct hv_lane_job jobs[HV_VMS]={0};
+            smp_hv_fn lanes[SMP_WORKER_LIMIT]={0};
+            void *contexts[SMP_WORKER_LIMIT]={0};
+            unsigned used_mask=0,slot=0;
+            for (unsigned i=0;i<parallel;++i) {
+                struct hv_vm *vm=batch[i];
+                unsigned cpu=vm->secondary_online ? vm->next_cpu : 0;
+                vm->next_cpu=cpu^1;
+                vm->running=vm->started=true;
+                __atomic_store_n(&vm->stop_workers,false,__ATOMIC_RELEASE);
+                hv_devices_poll(vm);
+                jobs[i]=(struct hv_lane_job){.vm=vm,.regs=cpu ? &vm->secondary_regs : &vm->regs,.end=end,
+                    .cpu=cpu,.worker_only=i>0};
+                if (i>0) {
+                    while (!(worker_mask&(1u<<slot))) { ++slot; }
+                    used_mask|=1u<<slot;
+                    lanes[i-1]=worker_lane_run;
+                    contexts[i-1]=&jobs[i];
+                    ++slot;
+                }
+            }
+            smp_hv_round(lanes,contexts,used_mask,boot_lane_run,&jobs[0]);
+            for (unsigned i=0;i<parallel;++i) {
+                struct hv_vm *vm=batch[i];
+                ++vm->smp_rounds;++total_smp_rounds;
+                if (i>0) { ++vm->worker_slices;++total_worker_slices;(void)finish_worker_job(&jobs[i]); }
+                else if (jobs[i].faulted) { vm->halted=true;record(vm,jobs[i].regs,HV_EXIT_FAULT,0,0); }
+                vm->running=false;
                 ++io->b;network_forward(vm);
             }
+            last_worker_mask=used_mask;
+            for (unsigned i=parallel;i<count;++i) {
+                if (run(batch[i],(unsigned)io->a)) { ++io->b;network_forward(batch[i]); }
+            }
+            return FS_OK;
+        }
+        for (unsigned i=0;i<count;++i) {
+            if (run(batch[i],(unsigned)io->a)) { ++io->b;network_forward(batch[i]); }
         }
         return FS_OK;
     }
@@ -673,7 +914,7 @@ static enum fs_result command(uint64_t owner,struct uos_hv_call *io)
         return io->b<=UOS_HV_TRANSFER && hv_memory_copy(&vm->mem,io->a,io->data.raw,(size_t)io->b,
             io->op==HV_WRITE,true) ? FS_OK : FS_BAD_ARGUMENT;
     case HV_GET_REGS:
-        memcpy(&io->data.regs,&vm->regs,sizeof(io->data.regs));return FS_OK;
+        memcpy(&io->data.regs,io->a==1 ? &vm->secondary_regs : &vm->regs,sizeof(io->data.regs));return FS_OK;
     case HV_SET_REGS:
         if (!valid_pstate(io->data.regs.pstate) || (io->data.regs.pc&3) ||
             (!vm->started && !valid_entry(vm,io->data.regs.pc))) { return FS_BAD_ARGUMENT; }

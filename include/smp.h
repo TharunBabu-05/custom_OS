@@ -75,5 +75,10 @@ unsigned smp_user_workers(unsigned *mask);
 void smp_user_round(struct smp_user_slice *,unsigned worker_mask,uint64_t kernel_root,
                     void (*run_boot)(void *),void *context);
 void smp_user_kick(void);
+typedef void (*smp_hv_fn)(unsigned slot,void *context);
+unsigned smp_hv_workers(unsigned *mask);
+void smp_hv_round(const smp_hv_fn *lanes,void *const *contexts,unsigned worker_mask,
+                  void (*run_boot)(void *),void *boot_context);
+void smp_hv_kick(unsigned worker_mask);
 #endif
 #endif

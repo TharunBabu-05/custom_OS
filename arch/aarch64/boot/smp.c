@@ -27,7 +27,8 @@ _Static_assert(IPI_MAP+MMU_SMP_RESTORE<(1u<<IPI_SHIFT),"IPI operation fits in re
 #define QUEUE_BIT (1ULL<<61)
 #define MEMORY_BIT (1ULL<<60)
 #define USER_BIT (1ULL<<59)
-#define MAX_SEQUENCE ((MEMORY_BIT>>1)-1)
+#define HV_BIT (1ULL<<58)
+#define MAX_SEQUENCE ((HV_BIT>>1)-1)
 #define STACK_CANARY 0x6f75726f73736d70ULL
 #define CPU_LIFECYCLE_CODE __attribute__((section(".text.cpu_lifecycle")))
 
@@ -81,6 +82,12 @@ static struct {
     struct smp_user_slice *slice;
     uint64_t kernel_root,request,interrupt;
 } user_jobs[SMP_WORKER_LIMIT];
+static uint64_t hv_sequence;
+static unsigned hv_pending;
+static struct {
+    smp_hv_fn fn;
+    void *context;
+} hv_jobs[SMP_WORKER_LIMIT];
 static struct worker_spi {
     uint64_t intid,received,errors;
     bool (*ack)(void *);
@@ -292,6 +299,15 @@ static void execute_user(struct smp_worker *w,uint64_t request)
     publish(&w->reply,request);
 }
 
+static void execute_hv(struct smp_worker *w,uint64_t request)
+{
+    unsigned slot=(unsigned)(w-smp_workers);
+    smp_hv_fn fn=hv_jobs[slot].fn;
+    void *context=hv_jobs[slot].context;
+    if (fn) { fn(slot,context); }
+    publish(&w->reply,request);
+}
+
 static void execute_checksum(struct smp_worker *w,uint64_t request)
 {
     uint64_t start=timer_ticks(),result=w->seed;
@@ -385,6 +401,7 @@ _Noreturn CPU_LIFECYCLE_CODE void smp_worker_main(struct smp_worker *w,uint64_t 
             publish(&w->reply,request);
         }
         else if (request&USER_BIT) { execute_user(w,request); }
+        else if (request&HV_BIT) { execute_hv(w,request); }
         else { execute_checksum(w,request); }
     }
 }
@@ -829,14 +846,15 @@ bool smp_spi_unbind(unsigned worker)
     return true;
 }
 
-unsigned smp_user_workers(unsigned *routed)
+static unsigned available_routed_workers(bool require_el2,unsigned *routed)
 {
     *routed=0;
-    if (batch_mask || ipi_blocked || !ipi_controller) { return 0; }
+    if (batch_mask || user_pending || hv_pending || ipi_blocked || !ipi_controller) { return 0; }
     unsigned mask=online_mask(),usable=0,count=0,replies;
     for (unsigned i=0;i<worker_count;++i) {
         struct smp_worker *w=&smp_workers[i];
-        if ((mask&(1u<<i)) && target_mask(acquire(&w->irq_state)) && stack_intact(w)) {
+        if ((mask&(1u<<i)) && target_mask(acquire(&w->irq_state)) && stack_intact(w) &&
+            (!require_el2 || acquire(&w->entry_el)==2)) {
             usable|=1u<<i;++count;
         }
     }
@@ -844,6 +862,12 @@ unsigned smp_user_workers(unsigned *routed)
     *routed=usable;
     return count;
 }
+
+unsigned smp_user_workers(unsigned *routed)
+{ return available_routed_workers(false,routed); }
+
+unsigned smp_hv_workers(unsigned *routed)
+{ return available_routed_workers(true,routed); }
 
 /* Called either by the boot CPU's lower-EL IRQ or its quiescence loop. */
 void smp_user_kick(void)
@@ -870,7 +894,7 @@ void smp_user_round(struct smp_user_slice *slices,unsigned worker_mask,uint64_t 
                     void (*run_boot)(void *),void *context)
 {
     unsigned index=0,pending=0;
-    uint64_t request=USER_BIT|(++user_sequence&(USER_BIT-1));
+    uint64_t request=USER_BIT|(++user_sequence&(HV_BIT-1));
     for (unsigned i=0;i<worker_count;++i) {
         if (!(worker_mask&(1u<<i))) { continue; }
         user_jobs[i].slice=&slices[index++];
@@ -901,6 +925,58 @@ void smp_user_round(struct smp_user_slice *slices,unsigned worker_mask,uint64_t 
         user_pending=pending;
         if (pending && timer_ticks()-start>=hz) {
             console_write("FATAL: secondary EL0 quiescence unverified. App mappings retained. Reboot.\n");
+            cpu_halt();
+        }
+        __asm__ volatile("yield");
+    }
+}
+
+void smp_hv_kick(unsigned worker_mask)
+{
+    unsigned active=worker_mask&__atomic_load_n(&hv_pending,__ATOMIC_ACQUIRE);
+    if (!ipi_controller || !active) { return; }
+    uint8_t targets=0;
+    for (unsigned i=0;i<worker_count;++i) {
+        if (!(active&(1u<<i))) { continue; }
+        const struct smp_worker *w=&smp_workers[i];
+        uint64_t irq=acquire(&w->irq_state);
+        if (target_mask(irq)) { targets|=(uint8_t)irq; }
+    }
+    if (targets) { (void)gic_sgi_send(ipi_controller,targets); }
+}
+
+void smp_hv_round(const smp_hv_fn *lanes,void *const *contexts,unsigned worker_mask,
+                  void (*run_boot)(void *),void *boot_context)
+{
+    unsigned index=0,pending=0;
+    uint64_t request=HV_BIT|(++hv_sequence&(HV_BIT-1));
+    for (unsigned i=0;i<worker_count;++i) {
+        if (!(worker_mask&(1u<<i))) { continue; }
+        hv_jobs[i].fn=lanes[index];
+        hv_jobs[i].context=contexts[index];
+        ++index;
+        pending|=1u<<i;
+    }
+    for (unsigned i=0;i<worker_count;++i) {
+        if (pending&(1u<<i)) { publish(&smp_workers[i].request,request); }
+    }
+    uint64_t start=timer_ticks(),hz=timer_frequency();
+    __atomic_store_n(&hv_pending,pending,__ATOMIC_RELEASE);
+    wake_workers();
+    if (run_boot) { run_boot(boot_context); }
+    while (pending) {
+        for (unsigned i=0;i<worker_count;++i) {
+            if (!(pending&(1u<<i))) { continue; }
+            struct smp_worker *w=&smp_workers[i];
+            if (acquire(&w->reply)==request) {
+                hv_jobs[i].fn=NULL;
+                hv_jobs[i].context=NULL;
+                pending&=~(1u<<i);
+            }
+        }
+        __atomic_store_n(&hv_pending,pending,__ATOMIC_RELEASE);
+        if (pending && timer_ticks()-start>=hz) {
+            console_write("FATAL: secondary EL2 quiescence unverified. Reboot.\n");
             cpu_halt();
         }
         __asm__ volatile("yield");

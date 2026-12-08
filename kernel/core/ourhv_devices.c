@@ -1,8 +1,49 @@
+#include "ourhv.h"
 #include "ourhv_internal.h"
+#include "hv_nat.h"
+#include "cpu.h"
 #include "kfile.h"
 #include "local_socket.h"
 #include "vfs.h"
 #include <string.h>
+
+static struct hv_nat nat_engine;
+static bool nat_initialized;
+
+static struct hv_nat *nat_state(void)
+{
+    if (!nat_initialized) { hv_nat_reset(&nat_engine);nat_initialized=true; }
+    return &nat_engine;
+}
+
+static uint64_t hv_now_ms(void)
+{
+    uint64_t hz=timer_frequency(),now=timer_ticks();
+    return hz ? (now/hz)*1000+((now%hz)*1000)/hz : 0;
+}
+
+static unsigned hv_vm_index(const struct hv_vm *vm)
+{ return (unsigned)(UINT64_MAX-64-hv_domain_owner(vm)); }
+
+static bool rx_fifo_push(struct hv_network *net,const uint8_t *frame,size_t bytes)
+{
+    if (!net->enabled || bytes<14 || bytes>HV_FRAME_MAX || net->rx_fifo_count>=HV_NET_RX_FIFO) { return false; }
+    unsigned tail=(net->rx_fifo_head+net->rx_fifo_count)%HV_NET_RX_FIFO;
+    memcpy(net->rx_fifo[tail],frame,bytes);
+    net->rx_fifo_sizes[tail]=(unsigned)bytes;
+    ++net->rx_fifo_count;
+    return true;
+}
+
+static void rx_fifo_pump(struct hv_network *net)
+{
+    if (net->rx_size || !net->rx_fifo_count) { return; }
+    unsigned head=net->rx_fifo_head,size=net->rx_fifo_sizes[head];
+    memcpy(net->rx,net->rx_fifo[head],size);
+    net->rx_copied=net->rx_size=size;
+    net->rx_fifo_head=(head+1)%HV_NET_RX_FIFO;
+    --net->rx_fifo_count;
+}
 
 #define AVAILABLE_IRQS (0xffffULL|(1ULL<<HV_IRQ_TIMER)|(1ULL<<HV_IRQ_BLOCK)|(1ULL<<HV_IRQ_CONSOLE)|(1ULL<<HV_IRQ_NET))
 #define VIRTIO_MMIO_WINDOW (32u*0x200u)
@@ -146,11 +187,14 @@ enum fs_result hv_network_call(struct hv_vm *vm,struct uos_hv_call *io)
 {
     struct hv_network *net=&vm->network;
     if (io->op==HV_NET_ENABLE) {
-        if (vm->started || io->a!=1) { return FS_BAD_ARGUMENT; }
+        if (vm->started || (io->a!=1 && io->a!=2)) { return FS_BAD_ARGUMENT; }
         net->enabled=true;
+        net->uplink=io->a==2;
+        if (net->uplink) { hv_nat_set_vm_active(nat_state(),hv_vm_index(vm),true); }
         return FS_OK;
     }
     if (!net->enabled) { return FS_NOT_READY; }
+    if (net->uplink) { return FS_BUSY; }
     if (io->op==HV_NET_PUSH) {
         if (io->a<14 || io->a>HV_FRAME_MAX || !io->c || io->c>sizeof(io->data.raw) ||
             io->b>=io->a || io->c>io->a-io->b) { return FS_BAD_ARGUMENT; }
@@ -329,8 +373,31 @@ static bool drain(struct hv_vm *vm,unsigned device,unsigned id)
     return true;
 }
 
+static void nat_process_tx(struct hv_vm *vm)
+{
+    struct hv_network *net=&vm->network;
+    if (!net->uplink || !net->tx_size || net->tx_copied) { return; }
+    uint8_t out[HV_FRAME_MAX];
+    size_t out_bytes=0;
+    unsigned peer_vm=0;
+    enum hv_nat_result res=hv_nat_from_guest(nat_state(),hv_vm_index(vm),net->tx,net->tx_size,
+                                             hv_now_ms(),out,sizeof(out),&out_bytes,&peer_vm);
+    net->tx_size=net->tx_copied=0;
+    if (res==HV_NAT_GUEST_REPLY) {
+        (void)rx_fifo_push(net,out,out_bytes);
+        rx_fifo_pump(net);
+    } else if (res==HV_NAT_PEER_FORWARD) {
+        struct hv_vm *peer=hv_nat_guest_slot(peer_vm);
+        if (peer) {
+            (void)rx_fifo_push(&peer->network,out,out_bytes);
+            rx_fifo_pump(&peer->network);
+        }
+    }
+}
+
 void hv_devices_poll(struct hv_vm *vm)
 {
+    if (vm->network.uplink) { rx_fifo_pump(&vm->network); }
     for (unsigned device=VIRTIO_TERMINAL;device<=VIRTIO_NETWORK;++device) {
         for (unsigned i=0;i<2;++i) {
             if (drain(vm,device,i)) { continue; }
@@ -338,12 +405,59 @@ void hv_devices_poll(struct hv_vm *vm)
             dev->status|=NEEDS_RESET;dev->interrupt|=CONFIG_IRQ;
         }
     }
+    if (vm->network.uplink) {
+        nat_process_tx(vm);
+        rx_fifo_pump(&vm->network);
+        if (vm->network.rx_size && !drain(vm,VIRTIO_NETWORK,0)) {
+            vm->network.device.status|=NEEDS_RESET;
+            vm->network.device.interrupt|=CONFIG_IRQ;
+        }
+    }
+    unsigned slot=smp_current_slot();
     uint64_t mask=(1ULL<<HV_IRQ_BLOCK)|(1ULL<<HV_IRQ_CONSOLE)|(1ULL<<HV_IRQ_NET);
+    bool locked=smp_lock_acquire(&vm->lock,slot,timer_ticks(),timer_frequency()/20+1);
     vm->gic.pending=(vm->gic.pending&~mask)|
         (vm->dev[VIRTIO_BLOCK].interrupt ? 1ULL<<HV_IRQ_BLOCK : 0)|
         (vm->dev[VIRTIO_TERMINAL].interrupt ? 1ULL<<HV_IRQ_CONSOLE : 0)|
         (vm->network.device.interrupt ? 1ULL<<HV_IRQ_NET : 0);
+    if (locked) { smp_lock_release(&vm->lock,slot); }
 }
+
+void hv_nat_activate_vm(unsigned vm_index,bool active)
+{ hv_nat_set_vm_active(nat_state(),vm_index,active); }
+
+void hv_nat_release_vm(unsigned vm_index)
+{ hv_nat_clear_vm(nat_state(),vm_index); }
+
+unsigned hv_nat_stats_flows(void)
+{ return hv_nat_active_flows(nat_state(),hv_now_ms()); }
+
+void ourhv_nat_uplink(bool active,const uint8_t mac[6],const uint8_t ip[4],const uint8_t mask[4],
+                      const uint8_t gateway[4],const uint8_t dns[4])
+{ hv_nat_set_uplink(nat_state(),active,mac,ip,mask,gateway,dns); }
+
+void ourhv_nat_observe(const uint8_t *frame,size_t bytes,uint64_t now_ms)
+{ hv_nat_observe_uplink(nat_state(),frame,bytes,now_ms); }
+
+bool ourhv_nat_rx(const uint8_t *frame,size_t bytes,uint64_t now_ms)
+{
+    uint8_t out[HV_FRAME_MAX];
+    size_t out_bytes=0;
+    unsigned vm_index=0;
+    if (!hv_nat_to_guest(nat_state(),frame,bytes,now_ms,&vm_index,out,sizeof(out),&out_bytes)) {
+        return false;
+    }
+    struct hv_vm *vm=hv_nat_guest_slot(vm_index);
+    if (!vm) { return false; }
+    if (rx_fifo_push(&vm->network,out,out_bytes)) {
+        rx_fifo_pump(&vm->network);
+        if (!vm->running) { hv_devices_poll(vm); }
+    }
+    return true;
+}
+
+bool ourhv_nat_tx_next(uint64_t now_ms,uint8_t *frame,size_t capacity,size_t *bytes)
+{ return hv_nat_next_uplink(nat_state(),now_ms,frame,capacity,bytes); }
 
 static void address_part(uint64_t *address,unsigned offset,uint32_t value)
 {
@@ -442,6 +556,7 @@ bool hv_device_mmio(struct hv_vm *vm,uint64_t ipa,bool write,uint32_t *value)
             if (id==VIRTIO_NETWORK) {
                 struct hv_network *net=&vm->network;
                 net->rx_size=net->rx_copied=net->tx_size=net->tx_copied=0;
+                net->rx_fifo_head=net->rx_fifo_count=0;
             }
             hv_devices_poll(vm);return true;
         }

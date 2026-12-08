@@ -1,6 +1,7 @@
 #include "ourhv_abi.h"
 #include <stdbool.h>
 #include <stddef.h>
+#define GV_SMALL __attribute__((noinline))
 
 enum { QUEUE=8, NEXT=1, WRITE=2 };
 struct item { uint64_t address;uint32_t bytes;uint16_t flags,next; };
@@ -19,6 +20,16 @@ static struct { uint32_t op,reserved;uint64_t sector; } request;
 static volatile unsigned timer_seen;
 static volatile unsigned network_seen;
 static volatile unsigned secondary_ready,sgi_seen;
+static volatile uint64_t smp_turn,smp_count;
+static uint16_t nat_rx_seen;
+
+/* Place NAT frame buffers in DATA at 0x12000..0x15fff so non-NAT checkpoints
+ * dirty only a single 4 KiB BSS page at 0x10000. */
+#define NAT_RX_BUFS ((uint8_t (*)[12+HV_FRAME_MAX])(uintptr_t)0x12000)
+#define NAT_TX_BUF ((uint8_t *)(uintptr_t)0x15080)
+#define NAT_SCRATCH_RX ((uint8_t *)(uintptr_t)0x15680)
+#define NAT_SCRATCH_PKT ((uint8_t *)(uintptr_t)0x15d00)
+enum { NAT_RX_SLOTS=4 };
 extern void guest_secondary_start(void);
 extern bool guest_fp_checkpoint(void);
 static uint32_t read_reg(uint64_t base,unsigned offset)
@@ -132,6 +143,16 @@ void guest_secondary(uint64_t context)
 {
     uint64_t mpidr;
     __asm__ volatile("mrs %0,mpidr_el1" : "=r"(mpidr));
+    if (context==0x534d5031ULL) {
+        if ((mpidr&255)==1) { __atomic_store_n(&secondary_ready,1,__ATOMIC_RELEASE); }
+        for (unsigned i=0;i<500;++i) {
+            while (__atomic_load_n(&smp_turn,__ATOMIC_ACQUIRE)!=1) {}
+            __atomic_store_n(&smp_count,__atomic_load_n(&smp_count,__ATOMIC_RELAXED)+1,__ATOMIC_RELAXED);
+            __atomic_store_n(&smp_turn,2,__ATOMIC_RELEASE);
+        }
+        (void)psci(0x84000002,0,0,0);
+        for (;;) { wait(); }
+    }
     write_reg(HV_GICC,4,0xff);
     write_reg(HV_GICC,0,1);
     secondary_ready=(mpidr&255)==1 && context==0x1234 ? 1 : 2;
@@ -209,6 +230,389 @@ static bool network_test(bool initiate)
     while (!network_seen) { wait(); }
     return true;
 }
+static GV_SMALL void cpusmp_test(void)
+{
+    secondary_ready=0;
+    __atomic_store_n(&smp_turn,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&smp_count,0,__ATOMIC_RELEASE);
+    uint64_t entry=(uintptr_t)guest_secondary_start;
+    if (psci(0xc4000003,1,entry,0x534d5031ULL)!=0) {
+        text("FAIL: guest true SMP ping-pong.\n");return;
+    }
+    while (!__atomic_load_n(&secondary_ready,__ATOMIC_ACQUIRE)) {}
+    uint64_t hz,t0,t1;
+    __asm__ volatile("mrs %0,cntfrq_el0; mrs %1,cntvct_el0" : "=r"(hz),"=r"(t0));
+    for (unsigned i=0;i<500;++i) {
+        __atomic_store_n(&smp_turn,1,__ATOMIC_RELEASE);
+        while (__atomic_load_n(&smp_turn,__ATOMIC_ACQUIRE)!=2) {}
+    }
+    __asm__ volatile("mrs %0,cntvct_el0" : "=r"(t1));
+    while (psci(0x84000004,1,0,0)==0) { wait(); }
+    uint64_t elapsed_ms=((t1-t0)*1000)/hz,done=__atomic_load_n(&smp_count,__ATOMIC_ACQUIRE);
+    const char *tmpl="smp ms=0000 n=0000\n";
+    char msg[20];
+    for (unsigned i=0;i<20;++i) { msg[i]=tmpl[i]; }
+    uint64_t v=elapsed_ms;
+    for (int i=3;i>=0;--i,v/=10) { msg[7+i]=(char)('0'+(v%10)); }
+    v=done;
+    for (int i=3;i>=0;--i,v/=10) { msg[14+i]=(char)('0'+(v%10)); }
+    text(msg);
+    bool ok=done==500 && elapsed_ms<500;
+    text(ok ? "PASS: guest true SMP ping-pong.\n" : "FAIL: guest true SMP ping-pong.\n");
+}
+
+static GV_SMALL void gv_memcpy(void *dst,const void *src,unsigned n)
+{
+    uint8_t *d=dst;const uint8_t *s=src;
+    for (unsigned i=0;i<n;++i) { d[i]=s[i]; }
+}
+static GV_SMALL void gv_memset(void *dst,uint8_t v,unsigned n)
+{
+    uint8_t *d=dst;
+    for (unsigned i=0;i<n;++i) { d[i]=v; }
+}
+static GV_SMALL bool gv_memeq(const void *a,const void *b,unsigned n)
+{
+    const uint8_t *x=a,*y=b;
+    for (unsigned i=0;i<n;++i) { if (x[i]!=y[i]) { return false; } }
+    return true;
+}
+static uint16_t gv_be16(const uint8_t *p) { return (uint16_t)(((uint16_t)p[0]<<8)|p[1]); }
+static uint32_t gv_be32(const uint8_t *p)
+{ return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3]; }
+static void gv_put16(uint8_t *p,uint16_t v) { p[0]=(uint8_t)(v>>8);p[1]=(uint8_t)v; }
+static void gv_put32(uint8_t *p,uint32_t v)
+{ p[0]=(uint8_t)(v>>24);p[1]=(uint8_t)(v>>16);p[2]=(uint8_t)(v>>8);p[3]=(uint8_t)v; }
+
+static GV_SMALL uint16_t gv_cksum(const uint8_t *data,unsigned len,uint32_t seed)
+{
+    uint32_t sum=seed;
+    unsigned i=0;
+    for (;i+1<len;i+=2) { sum+=gv_be16(data+i); }
+    if (i<len) { sum+=(uint32_t)data[i]<<8; }
+    while (sum>>16) { sum=(sum&0xffffu)+(sum>>16); }
+    return (uint16_t)(~sum&0xffffu);
+}
+
+static GV_SMALL uint16_t gv_l4_cksum(const uint8_t *ip,const uint8_t *l4,unsigned l4_len,uint8_t proto)
+{
+    uint32_t sum=gv_be16(ip+12)+gv_be16(ip+14)+gv_be16(ip+16)+gv_be16(ip+18)+proto+l4_len;
+    return gv_cksum(l4,l4_len,sum);
+}
+
+static bool parse_u16_arg(const char *s,uint16_t *out)
+{
+    if (!*s) { return false; }
+    unsigned v=0;
+    for (;*s && *s!=' ';++s) {
+        if (*s<'0' || *s>'9') { return false; }
+        v=v*10+(unsigned)(*s-'0');
+        if (v>65535) { return false; }
+    }
+    *out=(uint16_t)v;
+    return v!=0;
+}
+
+static bool parse_ipv4_arg(const char *s,uint8_t out[4])
+{
+    for (unsigned octet=0;octet<4;++octet) {
+        if (*s<'0' || *s>'9') { return false; }
+        unsigned v=0;
+        while (*s>='0' && *s<='9') {
+            v=v*10+(unsigned)(*s++-'0');
+            if (v>255) { return false; }
+        }
+        out[octet]=(uint8_t)v;
+        if (octet<3 && *s++!='.') { return false; }
+    }
+    return !*s || *s==' ';
+}
+
+static const char *next_arg(const char *s)
+{
+    while (*s && *s!=' ') { ++s; }
+    while (*s==' ') { ++s; }
+    return s;
+}
+
+static void nat_rx_post(unsigned desc_id)
+{
+    net_rx.desc[desc_id]=(struct item){(uintptr_t)NAT_RX_BUFS[desc_id],12+HV_FRAME_MAX,WRITE,0};
+    unsigned at=net_rx.avail.index;
+    net_rx.avail.items[at%QUEUE]=(uint16_t)desc_id;
+    barrier();
+    net_rx.avail.index=(uint16_t)(at+1);
+    barrier();
+    write_reg(HV_NET,0x50,0);
+}
+
+static bool nat_init_nic(void)
+{
+    gv_memset(&net_rx,0,sizeof(net_rx));
+    gv_memset(&net_tx,0,sizeof(net_tx));
+    nat_rx_seen=0;
+    if (!begin(HV_NET,1) || !queue(HV_NET,0,&net_rx) || !queue(HV_NET,1,&net_tx)) { return false; }
+    write_reg(HV_NET,0x70,15);
+    write_reg(HV_GICD,0,1);write_reg(HV_GICD,0x104,1u<<(HV_IRQ_NET-32));
+    write_reg(HV_GICC,4,0xf0);write_reg(HV_GICC,0,1);
+    __asm__ volatile("msr daifclr,#2" ::: "memory");
+    for (unsigned i=0;i<NAT_RX_SLOTS;++i) { nat_rx_post(i); }
+    return true;
+}
+
+static void nat_tx_send(const uint8_t *frame,unsigned len)
+{
+    gv_memset(NAT_TX_BUF,0,12);
+    gv_memcpy(NAT_TX_BUF+12,frame,len);
+    net_tx.desc[0]=(struct item){(uintptr_t)NAT_TX_BUF,12+len,0,0};
+    submit(HV_NET,1,&net_tx);
+    complete(&net_tx);
+}
+
+static bool nat_wait_rx(uint8_t *out,unsigned *out_len,unsigned timeout_ms)
+{
+    uint64_t hz,now;
+    __asm__ volatile("mrs %0,cntfrq_el0; mrs %1,cntvct_el0" : "=r"(hz),"=r"(now));
+    uint64_t limit=now+(hz*timeout_ms)/1000;
+    for (;;) {
+        barrier();
+        if (net_rx.used.index!=nat_rx_seen) {
+            uint16_t slot=nat_rx_seen%QUEUE;
+            unsigned id=net_rx.used.items[slot].id,len=net_rx.used.items[slot].bytes;
+            ++nat_rx_seen;
+            barrier();
+            if (id<NAT_RX_SLOTS && len>=12+14 && len<=12+HV_FRAME_MAX) {
+                unsigned copy=len-12;
+                gv_memcpy(out,NAT_RX_BUFS[id]+12,copy);
+                *out_len=copy;
+                nat_rx_post(id);
+                return true;
+            }
+            if (id<NAT_RX_SLOTS) { nat_rx_post(id); }
+        }
+        __asm__ volatile("mrs %0,cntvct_el0" : "=r"(now));
+        if ((int64_t)(now-limit)>=0) { return false; }
+        wait();
+    }
+}
+
+static void build_eth_ipv4(uint8_t *frame,const uint8_t dst_mac[6],const uint8_t src_mac[6],
+                           const uint8_t src_ip[4],const uint8_t dst_ip[4],uint8_t proto,unsigned l4_len)
+{
+    gv_memcpy(frame,dst_mac,6);gv_memcpy(frame+6,src_mac,6);gv_put16(frame+12,0x0800);
+    uint8_t *ip=frame+14;
+    gv_memset(ip,0,20);
+    ip[0]=0x45;gv_put16(ip+2,(uint16_t)(20+l4_len));ip[4]=0x12;ip[8]=64;ip[9]=proto;
+    gv_memcpy(ip+12,src_ip,4);gv_memcpy(ip+16,dst_ip,4);
+    gv_put16(ip+10,gv_cksum(ip,20,0));
+}
+
+static void nat_send_udp(const uint8_t dst_mac[6],const uint8_t src_mac[6],const uint8_t src_ip[4],
+                         const uint8_t dst_ip[4],uint16_t sport,uint16_t dport,const uint8_t *data,unsigned data_len)
+{
+    uint8_t *pkt=NAT_SCRATCH_PKT;
+    build_eth_ipv4(pkt,dst_mac,src_mac,src_ip,dst_ip,17,8+data_len);
+    uint8_t *udp=pkt+34;
+    gv_put16(udp,sport);gv_put16(udp+2,dport);gv_put16(udp+4,(uint16_t)(8+data_len));gv_put16(udp+6,0);
+    if (data_len && data!=udp+8) { gv_memcpy(udp+8,data,data_len); }
+    uint16_t sum=gv_l4_cksum(pkt+14,udp,8+data_len,17);
+    gv_put16(udp+6,sum ? sum : 0xffffu);
+    nat_tx_send(pkt,42+data_len);
+}
+
+static bool nat_wait_ip(uint8_t proto,const uint8_t *src_ip,uint16_t sport,uint16_t dport,
+                        unsigned min_len,unsigned *rx_len,unsigned tries,unsigned ms)
+{
+    uint8_t *rx=NAT_SCRATCH_RX;
+    for (unsigned t=0;t<tries;++t) {
+        if (!nat_wait_rx(rx,rx_len,ms)) { return false; }
+        if (*rx_len<min_len || gv_be16(rx+12)!=0x0800 || rx[23]!=proto) { continue; }
+        if (src_ip && !gv_memeq(rx+26,src_ip,4)) { continue; }
+        if (sport && gv_be16(rx+34)!=sport) { continue; }
+        if (dport && gv_be16(rx+36)!=dport) { continue; }
+        return true;
+    }
+    return false;
+}
+
+static bool nat_dhcp(const uint8_t my_mac[6],uint8_t my_ip[4],uint8_t gw_ip[4],uint8_t gw_mac[6])
+{
+    uint8_t *pkt=NAT_SCRATCH_PKT,*rx=NAT_SCRATCH_RX;
+    const uint8_t bcast[6]={255,255,255,255,255,255},zero[4]={0},all255[4]={255,255,255,255},srv[4]={10,77,0,1};
+    uint8_t req_ip[4]={0};
+    for (unsigned step=0;step<2;++step) {
+        gv_memset(pkt,0,300);
+        uint8_t *dhcp=pkt+42;
+        dhcp[0]=1;dhcp[1]=1;dhcp[2]=6;gv_put32(dhcp+4,0x11223344u);gv_put16(dhcp+10,0x8000u);
+        gv_memcpy(dhcp+28,my_mac,6);
+        dhcp[236]=99;dhcp[237]=130;dhcp[238]=83;dhcp[239]=99;
+        unsigned o=240;
+        dhcp[o++]=53;dhcp[o++]=1;dhcp[o++]=step ? 3 : 1;
+        if (step) {
+            dhcp[o++]=50;dhcp[o++]=4;gv_memcpy(dhcp+o,req_ip,4);o+=4;
+            dhcp[o++]=54;dhcp[o++]=4;gv_memcpy(dhcp+o,srv,4);o+=4;
+        }
+        dhcp[o]=255;
+        nat_send_udp(bcast,my_mac,zero,all255,68,67,dhcp,250);
+        unsigned rx_len=0;
+        bool got=false;
+        for (unsigned i=0;!got && i<16;++i) {
+            if (!nat_wait_ip(17,NULL,67,68,42+244,&rx_len,1,1000)) { break; }
+            if (gv_be32(rx+46)!=0x11223344u) { continue; }
+            const uint8_t *opts=rx+42+240;
+            for (unsigned p=0;42+240+p+2<rx_len && opts[p]!=255;) {
+                uint8_t c=opts[p],l=opts[p+1];
+                if (!c) { ++p;continue; }
+                if (42+240+p+2+l>rx_len) { break; }
+                if (c==53 && l==1 && opts[p+2]==(step ? 5 : 2)) {
+                    gv_memcpy(gw_mac,rx+6,6);gv_memcpy(req_ip,rx+42+16,4);got=true;break;
+                }
+                p+=2+l;
+            }
+        }
+        if (!got) { return false; }
+    }
+    gv_memcpy(my_ip,req_ip,4);gv_memcpy(gw_ip,srv,4);
+    return my_ip[0]==10 && my_ip[1]==77 && my_ip[2]==0 && my_ip[3]>=10;
+}
+
+static bool nat_arp_icmp_gw(const uint8_t my_mac[6],const uint8_t my_ip[4],const uint8_t gw_ip[4],const uint8_t gw_mac[6])
+{
+    uint8_t *pkt=NAT_SCRATCH_PKT,*rx=NAT_SCRATCH_RX;
+    const uint8_t bcast[6]={255,255,255,255,255,255};
+    gv_memset(pkt,0,42);
+    gv_memcpy(pkt,bcast,6);gv_memcpy(pkt+6,my_mac,6);gv_put16(pkt+12,0x0806);
+    gv_put16(pkt+14,1);gv_put16(pkt+16,0x0800);pkt[18]=6;pkt[19]=4;gv_put16(pkt+20,1);
+    gv_memcpy(pkt+22,my_mac,6);gv_memcpy(pkt+28,my_ip,4);gv_memcpy(pkt+38,gw_ip,4);
+    nat_tx_send(pkt,42);
+    bool arp_ok=false;
+    for (unsigned t=0;!arp_ok && t<8;++t) {
+        unsigned n=0;
+        if (!nat_wait_rx(rx,&n,1000)) { break; }
+        arp_ok=n>=42 && gv_be16(rx+12)==0x0806 && gv_be16(rx+20)==2 &&
+            gv_memeq(rx+28,gw_ip,4) && gv_memeq(rx+22,gw_mac,6);
+    }
+    if (!arp_ok) { return false; }
+    build_eth_ipv4(pkt,gw_mac,my_mac,my_ip,gw_ip,1,16);
+    uint8_t *icmp=pkt+34;gv_memset(icmp,0,16);
+    icmp[0]=8;gv_put16(icmp+4,0x4201u);gv_put16(icmp+6,1);gv_memcpy(icmp+8,"ourhv-gw",8);
+    gv_put16(icmp+2,gv_cksum(icmp,16,0));
+    nat_tx_send(pkt,50);
+    unsigned n=0;
+    return nat_wait_ip(1,gw_ip,0,0,50,&n,8,1000) && rx[34]==0 && gv_be16(rx+38)==0x4201u &&
+        gv_memeq(rx+42,"ourhv-gw",8);
+}
+
+static bool nat_udp_echo(const uint8_t my_mac[6],const uint8_t my_ip[4],const uint8_t gw_mac[6],
+                         const uint8_t ext_ip[4],uint16_t dport)
+{
+    uint8_t *rx=NAT_SCRATCH_RX;
+    const uint8_t payload[13]="ourhv-nat-udp";
+    for (unsigned attempt=0;attempt<3;++attempt) {
+        nat_send_udp(gw_mac,my_mac,my_ip,ext_ip,41000,dport,payload,sizeof(payload));
+        unsigned n=0;
+        for (unsigned t=0;t<8;++t) {
+            if (!nat_wait_ip(17,ext_ip,dport,41000,42+sizeof(payload),&n,1,1500)) { break; }
+            if (gv_be16(rx+40) && gv_l4_cksum(rx+14,rx+34,gv_be16(rx+38),17)) { return false; }
+            if (gv_be16(rx+38)==8+sizeof(payload) && gv_memeq(rx+42,payload,sizeof(payload))) { return true; }
+        }
+    }
+    return false;
+}
+
+static void nat_send_tcp(const uint8_t gw_mac[6],const uint8_t my_mac[6],const uint8_t my_ip[4],
+                         const uint8_t ext_ip[4],uint16_t dport,uint32_t seq,uint32_t ack,
+                         uint8_t flags,const uint8_t *data,unsigned data_len)
+{
+    uint8_t *pkt=NAT_SCRATCH_PKT;
+    build_eth_ipv4(pkt,gw_mac,my_mac,my_ip,ext_ip,6,20+data_len);
+    uint8_t *tcp=pkt+34;gv_memset(tcp,0,20);
+    gv_put16(tcp,42000);gv_put16(tcp+2,dport);gv_put32(tcp+4,seq);gv_put32(tcp+8,ack);
+    tcp[12]=5u<<4;tcp[13]=flags;gv_put16(tcp+14,4096);
+    if (data_len) { gv_memcpy(tcp+20,data,data_len); }
+    gv_put16(tcp+16,gv_l4_cksum(pkt+14,tcp,20+data_len,6));
+    nat_tx_send(pkt,54+data_len);
+}
+
+static bool nat_tcp_echo(const uint8_t my_mac[6],const uint8_t my_ip[4],const uint8_t gw_mac[6],
+                         const uint8_t ext_ip[4],uint16_t dport)
+{
+    uint8_t *rx=NAT_SCRATCH_RX;
+    const uint8_t payload[13]="ourhv-nat-tcp";
+    uint32_t my_seq=0x1000u,srv_seq=0;
+    bool syn_ack=false;
+    for (unsigned attempt=0;!syn_ack && attempt<2;++attempt) {
+        nat_send_tcp(gw_mac,my_mac,my_ip,ext_ip,dport,my_seq,0,0x02,NULL,0);
+        unsigned n=0;
+        for (unsigned t=0;!syn_ack && t<12;++t) {
+            if (!nat_wait_ip(6,ext_ip,dport,42000,54,&n,1,1500)) { break; }
+            unsigned ip_len=gv_be16(rx+16);
+            if (ip_len<40 || 14+ip_len>n || gv_l4_cksum(rx+14,rx+34,ip_len-20,6)) { continue; }
+            if ((rx[47]&0x12)==0x12 && gv_be32(rx+42)==my_seq+1) {
+                srv_seq=gv_be32(rx+38)+1;++my_seq;syn_ack=true;
+            }
+        }
+    }
+    if (!syn_ack) { return false; }
+    nat_send_tcp(gw_mac,my_mac,my_ip,ext_ip,dport,my_seq,srv_seq,0x18,payload,sizeof(payload));
+    my_seq+=sizeof(payload);
+    for (unsigned t=0;t<24;++t) {
+        unsigned n=0;
+        if (!nat_wait_ip(6,ext_ip,dport,42000,54,&n,1,1500)) { break; }
+        unsigned ip_len=gv_be16(rx+16),hdr=((rx[46]>>4)&15u)*4u;
+        if (ip_len<20+hdr || 14+ip_len>n || gv_l4_cksum(rx+14,rx+34,ip_len-20,6)) { continue; }
+        unsigned dlen=ip_len-20-hdr;
+        if (dlen==sizeof(payload) && gv_memeq(rx+34+hdr,payload,sizeof(payload))) {
+            nat_send_tcp(gw_mac,my_mac,my_ip,ext_ip,dport,my_seq,gv_be32(rx+38)+dlen,0x11,NULL,0);
+            return true;
+        }
+    }
+    return false;
+}
+
+static GV_SMALL void nat_test_cmd(const char *args)
+{
+    uint8_t ext_ip[4],my_ip[4],gw_ip[4],gw_mac[6];
+    uint16_t udp_port=0,tcp_port=0;
+    const uint8_t my_mac[6]={0x52,0x54,0x00,0x12,0x34,0x56};
+    const char *p=next_arg(args);
+    if (!parse_ipv4_arg(p,ext_ip) || !parse_u16_arg((p=next_arg(p)),&udp_port) ||
+        !parse_u16_arg(next_arg(p),&tcp_port) || !nat_init_nic()) { text("FAIL: nat args\n");return; }
+    bool ok=nat_dhcp(my_mac,my_ip,gw_ip,gw_mac) && nat_arp_icmp_gw(my_mac,my_ip,gw_ip,gw_mac) &&
+        nat_udp_echo(my_mac,my_ip,gw_mac,ext_ip,udp_port) && nat_tcp_echo(my_mac,my_ip,gw_mac,ext_ip,tcp_port);
+    text(ok ? "PASS: guest NAT DHCP, ICMP, UDP and TCP.\n" : "FAIL: guest NAT.\n");
+}
+
+static GV_SMALL void natpeer_cmd(const char *args)
+{
+    const char *p=next_arg(args);
+    bool listener=same(p,"listen");
+    uint8_t my_mac[6]={0x52,0x54,0x00,0x12,0x34,(uint8_t)(listener ? 0x61 : 0x60)};
+    uint8_t my_ip[4],gw_ip[4],gw_mac[6],peer_ip[4];
+    if ((!listener && !parse_ipv4_arg(p,peer_ip)) || !nat_init_nic() || !nat_dhcp(my_mac,my_ip,gw_ip,gw_mac)) {
+        text("FAIL: natpeer init\n");return;
+    }
+    text("guest natpeer ready\n");
+    uint8_t *rx=NAT_SCRATCH_RX;
+    unsigned n=0;
+    if (listener) {
+        if (nat_wait_ip(17,NULL,0,43001,42+8,&n,32,1500) && gv_memeq(rx+42,"peer-req",8)) {
+            nat_send_udp(gw_mac,my_mac,my_ip,rx+26,43001,gv_be16(rx+34),(const uint8_t *)"peer-ack",8);
+            text("PASS: guest NAT peer UDP.\n");return;
+        }
+        text("FAIL: natpeer timeout\n");return;
+    }
+    nat_send_udp(gw_mac,my_mac,my_ip,peer_ip,43000,43001,(const uint8_t *)"peer-req",8);
+    text(nat_wait_ip(17,peer_ip,0,43000,42+8,&n,32,1500) && gv_memeq(rx+42,"peer-ack",8) ?
+         "PASS: guest NAT peer UDP.\n" : "FAIL: natpeer timeout\n");
+}
+
+static bool has_prefix(const char *line,const char *prefix)
+{
+    while (*prefix) { if (*line++!=*prefix++) { return false; } }
+    return *line==0 || *line==' ';
+}
+
 static bool instruction(const char *line,bool disk)
 {
     if (same(line,"quit")) { (void)psci(0x84000008,0,0,0);return false; }
@@ -219,6 +623,9 @@ static bool instruction(const char *line,bool disk)
         return true;
     }
     if (same(line,"smp")) { if (start_secondary()) { release_secondary(); }return true; }
+    if (same(line,"cpusmp")) { cpusmp_test();return true; }
+    if (has_prefix(line,"nat")) { nat_test_cmd(line);return true; }
+    if (has_prefix(line,"natpeer")) { natpeer_cmd(line);return true; }
     if (same(line,"hold")) {
         if (start_secondary()) { text("guest secondary online\n"); }
         return true;

@@ -2068,13 +2068,13 @@ bool process_hv_access(uint64_t owner)
 {
     struct process *p=proc_task(owner,true);
     return p && !p->uid && p->permissions==UOS_POLICY_ALL && !p->namespaces.mount &&
-        !p->namespaces.network && !pid_namespace(p) && !p->thread_stack && !remote_dispatch && !service_slice;
+        !p->namespaces.network && !pid_namespace(p) && !p->thread_stack && !service_slice;
 }
 unsigned process_merge_anonymous(uint64_t first,uint64_t second)
 {
     struct process *a=proc_task(first,false),*b=proc_task(second,false);
     if (!a || !b || a==b || !live(a) || !live(b) || a->thread_stack || b->thread_stack || a->uid!=b->uid ||
-        remote_dispatch || service_slice || a->namespaces.mount!=b->namespaces.mount ||
+        service_slice || a->namespaces.mount!=b->namespaces.mount ||
         pid_namespace(a)!=pid_namespace(b)) { return 0; }
     return user_vm_merge(&a->vm,a->asid,&b->vm,b->asid);
 }

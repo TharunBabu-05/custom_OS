@@ -16,4 +16,9 @@ try {
     if ($LASTEXITCODE) { throw 'ChaCha20-Poly1305 vector failed to compile' }
     & ./build/net-protocols/chacha.exe
     if ($LASTEXITCODE) { throw 'ChaCha20-Poly1305 vector failed' }
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/hv_nat_host.c `
+        network/hv_nat.c -o build/net-protocols/hvnat.exe
+    if ($LASTEXITCODE) { throw 'OurHV NAT host tests failed to compile' }
+    & ./build/net-protocols/hvnat.exe
+    if ($LASTEXITCODE) { throw 'OurHV NAT host tests failed' }
 } finally { Pop-Location }

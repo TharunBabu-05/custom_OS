@@ -27,8 +27,14 @@
 #define HV_ESR        440
 #define HV_FAR        448
 #define HV_HPFAR      456
-#define HV_EXIT_KIND  464
-#define HV_CONTEXT_SIZE 472
+#define HV_EXIT_KIND         464
+#define HV_CONTEXT_SIZE      472
+#define HV_HOST_CPUS         4
+#define HV_CPU_V2_CONTEXT    0
+#define HV_CPU_HOST_CONTEXT  8
+#define HV_CPU_HOST_CONTROLS 480
+#define HV_CPU_HOST_FP       576
+#define HV_CPU_SIZE          1104
 #ifndef __ASSEMBLER__
 #include <stdint.h>
 #include <stddef.h>
@@ -38,5 +44,8 @@ struct hv_context {
 };
 _Static_assert(sizeof(struct hv_context)==HV_CONTEXT_SIZE && offsetof(struct hv_context,cnt_offset)==HV_CNT_OFFSET &&
                offsetof(struct hv_context,exit_kind)==HV_EXIT_KIND,"OurHV EL2 context layout");
+_Static_assert(HV_CPU_HOST_CONTEXT+HV_CONTEXT_SIZE<=HV_CPU_HOST_CONTROLS &&
+               HV_CPU_HOST_CONTROLS+88<=HV_CPU_HOST_FP && (HV_CPU_HOST_FP%16)==0 &&
+               (HV_CPU_SIZE%16)==0,"OurHV per-CPU EL2 state layout");
 #endif
 #endif

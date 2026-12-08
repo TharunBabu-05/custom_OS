@@ -39,6 +39,7 @@ firmware_entry:
     tbnz x1, #0, .Lpark
     tbnz x1, #2, .Lpark
 #ifndef OUROS_PI5
+    mov x0, xzr
     bl ourhv_install
 #endif
     prepare_el1 x1

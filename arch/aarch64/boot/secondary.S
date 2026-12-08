@@ -39,6 +39,22 @@ smp_secondary_entry:
     b.ne .Lpark
     cmp x1, #8
     b.ne .Lenter_el1
+#ifndef OUROS_PI5
+    mov x19, x0
+    mov x20, x3
+    mov x21, x4
+    mov x22, x1
+    adrp x2, smp_workers
+    add x2, x2, :lo12:smp_workers
+    sub x2, x19, x2
+    lsr x2, x2, #SMP_WORKER_SHIFT
+    add x0, x2, #1
+    bl ourhv_install
+    mov x0, x19
+    mov x1, x22
+    mov x3, x20
+    mov x4, x21
+#endif
     prepare_el1 x2
     msr vmpidr_el2, x4
     mrs x2, midr_el1
