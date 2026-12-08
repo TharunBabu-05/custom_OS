@@ -200,7 +200,7 @@ See PROVENANCE.md in the source repository for details.
 [IO.File]::WriteAllText((Join-Path $files 'SOURCE.TXT'),$source,[Text.Encoding]::ASCII)
 $sdk=Join-Path $files 'SDK'
 New-Item -ItemType Directory -Path $sdk | Out-Null
-foreach ($name in @('USER.H','LIBC.H','START.S','EXAMPLE.C','HELPER.C','MAKEFILE.TXT')) {
+foreach ($name in @('USER.H','LIBC.H','STDIO.H','STRING.H','START.S','EXAMPLE.C','HELPER.C','MAKEFILE.TXT')) {
     Copy-Item -LiteralPath (Join-Path $ProjectRoot "user/sdk/$name") -Destination $sdk
 }
 $sdkObject=Join-Path $work 'libuos.o'

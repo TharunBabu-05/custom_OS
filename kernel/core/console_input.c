@@ -28,7 +28,7 @@ int console_getc(void)
         if (focus!=CONSOLE_NO_INPUT) { return focus; }
         int usb=xhci_keyboard_getc();
         struct usb_pointer_event pointer;
-        while (xhci_pointer_get(&pointer)) { fb_desktop_pointer(pointer.dx,pointer.dy,false,pointer.buttons); }
+        while (xhci_pointer_get(&pointer)) { fb_desktop_pointer(pointer.dx,pointer.dy,false,pointer.buttons,pointer.wheel); }
         if (usb!=CONSOLE_NO_INPUT && !fb_desktop_key(usb)) { return usb; }
         return fb_desktop_focus_key();
     }

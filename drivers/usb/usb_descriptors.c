@@ -128,5 +128,6 @@ bool usb_decode_boot_mouse(const unsigned char *report,size_t bytes,struct usb_p
     if (!report || bytes<3 || !out) { return false; }
     *out=(struct usb_pointer_event){.dx=report[1]<128 ? report[1] : (int)report[1]-256,
         .dy=report[2]<128 ? report[2] : (int)report[2]-256,.buttons=report[0]&7};
+    if (bytes==4) { out->wheel=report[3]<128 ? report[3] : (int)report[3]-256; }
     return true;
 }

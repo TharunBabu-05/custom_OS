@@ -20,9 +20,9 @@ struct input {
     uintptr_t mmio;
     struct input_ring *ring;
     uint16_t consumed;
-    int x,y;
-    unsigned modifiers,owned;
-    bool caps,absolute,button,changed;
+    int x,y,wheel;
+    unsigned modifiers,owned,buttons;
+    bool caps,absolute,changed;
 };
 static struct input devices[DEVICES];
 static unsigned active,next;
@@ -107,7 +107,11 @@ static int key(struct input *d,struct event event)
         [39]=':', '"','~',[43]='|',[51]='<','>','?'
     };
     unsigned code=event.code;
-    if (code==272) { d->button=event.value!=0;d->changed=true;return CONSOLE_NO_INPUT; }
+    if (code>=272 && code<=274) {
+        unsigned mask=1u<<(code-272);
+        if (event.value) { d->buttons|=mask; } else { d->buttons&=~mask; }
+        d->changed=true;return CONSOLE_NO_INPUT;
+    }
     unsigned flag=code==42 ? 1 : code==54 ? 2 : code==29 ? 4 : code==97 ? 8 : code==56 ? 16 : code==100 ? 32 : 0;
     if (flag) {
         if (event.value) { d->modifiers|=flag; } else { d->modifiers&=~flag; }
@@ -153,8 +157,14 @@ static int handle(struct input *d,struct event e)
         d->absolute=e.type==3;
         if (e.code) { d->y=e.value; } else { d->x=e.value; }
         d->changed=true;
+    } else if (e.type==2 && e.code==8 && e.value>=-127 && e.value<=127) {
+        d->wheel+=e.value;
+        if (d->wheel>127) { d->wheel=127; }
+        if (d->wheel< -127) { d->wheel=-127; }
+        d->changed=true;
     } else if (!e.type && !e.code && d->changed) {
-        fb_desktop_pointer(d->x,d->y,d->absolute,d->button);
+        fb_desktop_pointer(d->x,d->y,d->absolute,d->buttons,d->wheel);
+        d->wheel=0;
         if (!d->absolute) { d->x=d->y=0; }
         d->changed=false;
     }

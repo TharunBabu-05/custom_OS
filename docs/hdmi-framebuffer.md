@@ -128,7 +128,11 @@ boot-protocol pointer. Connect the mouse to a spare root port on the boot
 controller or put the boot drive, keyboard, and mouse behind one USB2 hub.
 With a hub, `usbmouse` and `usbkbd` report the root and downstream ports
 (for example, `1.3`). Boot-protocol buttons select panes in `umux` inside
-a desktop window. QEMU verifies simultaneous input and storage, pointer
+a desktop window. Boot mice that supply a fourth wheel byte and VirtIO input
+devices can scroll the file browser or send SGR wheel events to applications
+with terminal mouse reporting enabled. The compositor marks 64×64 pixel
+tiles and batches adjacent dirty tiles before copying them to the framebuffer.
+QEMU verifies simultaneous input and storage, pointer
 reconnect, and pane selection on its full-speed hub. Pi HDMI and high-speed
 hub transaction translation still need a hardware run.
 
@@ -178,5 +182,8 @@ for stream counters and `audio off` to stop hardware playback.
 
 In an `appsmpshell` session with secondary SGIs enabled, `audiod serve-rt`
 requests an EDF reservation. It reports late blocks and HDA backpressure
-at exit. The QEMU test covers two short streams and checks the resulting
-PCM. Long-run deadline guarantees and Pi audio backends remain open.
+at exit. The QEMU test checks two concurrent streams and the resulting PCM.
+Its optional `--edf-seconds` argument runs longer streams, checks submitted
+block and captured PCM counts, and reports mixer and HDA counters. The HDA
+underrun counter includes periods before and after the clients play.
+Pi audio backends remain open.

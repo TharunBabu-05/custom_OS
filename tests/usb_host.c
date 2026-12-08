@@ -197,10 +197,12 @@ static void descriptor_tests(void)
     assert(!usb_find_boot_keyboard(mouse,sizeof(mouse),&key));
     mouse[31]=2;
     assert(!usb_find_boot_mouse(mouse,sizeof(mouse),&key));
-    const unsigned char report[]={5,0x80,0x7f,0};
+    const unsigned char report[]={5,0x80,0x7f,0xfe};
     struct usb_pointer_event pointer;
     assert(!usb_decode_boot_mouse(report,2,&pointer));
-    assert(usb_decode_boot_mouse(report,3,&pointer) && pointer.dx==-128 && pointer.dy==127 && pointer.buttons==5);
+    assert(usb_decode_boot_mouse(report,3,&pointer) && pointer.dx==-128 && pointer.dy==127 &&
+           pointer.buttons==5 && pointer.wheel==0);
+    assert(usb_decode_boot_mouse(report,4,&pointer) && pointer.wheel==-2);
     unsigned char hub_desc[]={11,0x29,8,0x21,0,10,0,0,0,0xff,0xff};
     struct usb2_hub hub;
     assert(usb_parse_hub(hub_desc,sizeof(hub_desc),&hub) && hub.ports==8 &&

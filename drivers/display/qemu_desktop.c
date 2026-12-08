@@ -31,7 +31,8 @@ static struct {
     unsigned order[WINDOWS],focus,buttons;
     int x,y,drag_x,drag_y,pending;
     uint64_t redraw_at,refresh_at,painted_pixels,frames;
-    struct ui_damage damage;
+    struct ui_tiles damage;
+    bool dirty;
     struct ui_rect clip;
     struct desktop_settings settings;
     bool active,pressed,dragging,resizing,control,selecting;
@@ -78,7 +79,7 @@ static struct ui_rect screen(void)
 static struct ui_rect window_rect(const struct window *window)
 { return (struct ui_rect){window->x-1,window->y-1,window->width+17,window->height+TITLE+17}; }
 
-static void damage(struct ui_rect r) { ui_damage_add(&desktop.damage,screen(),r); }
+static void damage(struct ui_rect r) { desktop.dirty|=ui_tiles_mark(&desktop.damage,screen(),r); }
 
 static struct ui_rect padded(struct ui_rect r) { r.w+=12;r.h+=12;return r; }
 static bool visible(struct ui_rect rect)
@@ -165,6 +166,7 @@ static void picture(const struct preview *view,int x,int y,unsigned w,unsigned h
 enum { FILE_X=220,FILE_Y=75,FILE_W=620,FILE_H=454,FILES_BUTTON=12+131*WINDOWS,
        CUBE_BUTTON=FILES_BUTTON+110,CONTROL_BUTTON=CUBE_BUTTON+110 };
 static const struct ui_rect files_rect={FILE_X,FILE_Y,FILE_W,FILE_H};
+static const struct ui_rect files_dialog={FILE_X+36,FILE_Y+65,264,82};
 static const struct ui_rect canvas_rect={866,374,CANVAS_WIDTH+16,CANVAS_HEIGHT+TITLE+16};
 static struct canvas_region canvas_region;
 static struct ui_rect bar(void)
@@ -179,7 +181,7 @@ static void draw_browser(const struct ui *ui)
     title(x+12,y+9,"Files");title(x+FILE_W-20,y+9,"X");
     title(x+12,y+35,"Up");
     const char *path=browser.listing ? browser.cwd : browser.selected;
-    label(x+64,y+35,browser.bad_path ? "Clipboard path unavailable" : path,60);
+    label(x+64,y+35,path,60);
     if (browser.listing) {
         for (unsigned i=0;i<browser.count;++i) {
             int at=y+57+(int)i*23;
@@ -357,6 +359,9 @@ static void draw(void)
     if (browser.open && visible(padded(files_rect))) { draw_browser(&ui); }
     if (canvas.open && visible(padded(canvas_rect))) { draw_canvas(&ui); }
     if (desktop.control && visible(padded(desktop_control_bounds()))) { desktop_control_draw(&ui,&desktop.settings); }
+    if (browser.open && browser.bad_path) {
+        (void)ui_dialog(&ui,files_dialog,"Cannot open path","Clipboard path unavailable",-1,-1);
+    }
     for (int j=0;j<16;++j) {
         int width=j<11 ? 1+j/2 : (j<14 ? 5 : 2);
         rectangle(desktop.x+1,desktop.y+j+1,width+1,1,0,208);
@@ -429,10 +434,10 @@ void fb_desktop_service(void)
         if (desktop_control_refresh()) { damage(padded(desktop_control_bounds())); }
         desktop.refresh_at=now+timer_frequency();
     }
-    if (!desktop.damage.count) { return; }
+    if (!desktop.dirty) { return; }
     if (now<desktop.redraw_at) { return; }
-    for (unsigned i=0;i<desktop.damage.count;++i) {
-        const struct ui_rect r=desktop.damage.area[i];
+    struct ui_rect r;
+    while (ui_tiles_take(&desktop.damage,screen(),&r)) {
         desktop.clip=r;
         draw();
         for (int y=r.y;y<r.y+r.h;++y) {
@@ -451,7 +456,7 @@ void fb_desktop_service(void)
         desktop.painted_pixels+=(uint64_t)r.w*(unsigned)r.h;
     }
     __asm__ volatile("dsb sy" ::: "memory");
-    ++desktop.frames;desktop.damage.count=0;
+    ++desktop.frames;desktop.dirty=false;
     desktop.redraw_at=timer_ticks()+timer_frequency()/desktop.settings.refresh_hz;
 }
 
@@ -530,7 +535,19 @@ static char *pointer_coordinate(char *out,unsigned value)
     return out;
 }
 
-static bool terminal_pointer(int x,int y,unsigned buttons,unsigned changed)
+static void terminal_mouse(unsigned slot,unsigned code,unsigned cell,unsigned columns,char action)
+{
+    char sequence[18]={'\033','[','<'};
+    char *end=pointer_coordinate(sequence+3,code);
+    *end++=';';
+    end=pointer_coordinate(end,cell%columns+1);
+    *end++=';';
+    end=pointer_coordinate(end,cell/columns+1);
+    *end++=action;
+    (void)process_desktop_paste(slot,sequence,(unsigned)(end-sequence));
+}
+
+static bool terminal_pointer(int x,int y,unsigned buttons,unsigned changed,int wheel)
 {
     if (desktop.control || browser.open || y>=(int)desktop.mode.height-BAR ||
         desktop.dragging || desktop.resizing || desktop.selecting) { return false; }
@@ -546,13 +563,12 @@ static bool terminal_pointer(int x,int y,unsigned buttons,unsigned changed)
         for (unsigned b=0;b<3;++b) {
             unsigned mask=1u<<b;
             if (!(changed&mask)) { continue; }
-            char sequence[16]={'\033','[','<',(char)('0'+codes[b]),';'};
-            char *end=pointer_coordinate(sequence+5,cell%term->columns+1);
-            *end++=';';
-            end=pointer_coordinate(end,cell/term->columns+1);
-            *end++=(buttons&mask) ? 'M' : 'm';
-            (void)process_desktop_paste(slot,sequence,(unsigned)(end-sequence));
+            terminal_mouse(slot,codes[b],cell,term->columns,(buttons&mask) ? 'M' : 'm');
             if (buttons&mask) { select(slot); }
+        }
+        unsigned repetitions=(unsigned)clamp(wheel<0 ? -wheel : wheel,0,8);
+        for (unsigned i=0;i<repetitions;++i) {
+            terminal_mouse(slot,wheel>0 ? 64 : 65,cell,term->columns,'M');
         }
         return true;
     }
@@ -645,6 +661,10 @@ bool fb_desktop_key(int key)
 {
     if (!desktop.active) { return false; }
     if (key>=CONSOLE_KEY_VT1 && key<=CONSOLE_KEY_VT4) { return false; }
+    if (browser.open && browser.bad_path) {
+        if (key==27 || key=='\r' || key=='\n') { browser.bad_path=false;damage(files_dialog); }
+        return true;
+    }
     if (canvas.open && canvas.focus && canvas.input) {
         canvas_event((struct canvas_input){.kind=CANVAS_KEY,.key=key});return true;
     }
@@ -671,7 +691,7 @@ bool fb_desktop_key(int key)
     damage(padded(desktop_control_bounds()));return true;
 }
 
-void fb_desktop_pointer(int x,int y,bool absolute,unsigned buttons)
+void fb_desktop_pointer(int x,int y,bool absolute,unsigned buttons,int wheel)
 {
     if (!desktop.active) { return; }
     int w=(int)desktop.mode.width,h=(int)desktop.mode.height;
@@ -683,6 +703,13 @@ void fb_desktop_pointer(int x,int y,bool absolute,unsigned buttons)
     unsigned changed=desktop.buttons^buttons;
     desktop.buttons=buttons;
     bool down=(buttons&1)!=0;
+    if (browser.open && browser.bad_path) {
+        if (!down && (changed&1) && ui_dialog(NULL,files_dialog,NULL,NULL,x,y)) {
+            browser.bad_path=false;damage(files_dialog);
+        }
+        desktop.pressed=down;
+        return;
+    }
     if (canvas.open && canvas.input) {
         int cx=x-canvas_rect.x-8,cy=y-canvas_rect.y-TITLE-8;
         bool inside=cx>=0 && cx<CANVAS_WIDTH && cy>=0 && cy<CANVAS_HEIGHT;
@@ -693,7 +720,11 @@ void fb_desktop_pointer(int x,int y,bool absolute,unsigned buttons)
             desktop.pressed=down;return;
         }
     }
-    if (changed && terminal_pointer(x,y,buttons,changed)) { desktop.pressed=down;return; }
+    if (wheel && browser.open && browser.listing && ui_contains(files_rect,x,y)) {
+        if (wheel<0 && browser.more) { ++browser.page;browser_list();damage(padded(files_rect)); }
+        if (wheel>0 && browser.page) { --browser.page;browser_list();damage(padded(files_rect)); }
+    }
+    if ((changed || wheel) && terminal_pointer(x,y,buttons,changed,wheel)) { desktop.pressed=down;return; }
     if (down && !desktop.pressed) {
         if (desktop.selection) { damage(window_rect(&desktop.windows[desktop.selection_vt]));desktop.selection=false; }
         if (panel_pointer(x,y)) { desktop.dragging=desktop.resizing=desktop.selecting=false; }

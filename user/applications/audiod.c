@@ -173,7 +173,7 @@ int app_main(void)
             uos_arg(2,path,sizeof(path))>0) { return play(0,0,(struct audio_format){0,0,volume},path); }
         if (text_equal(action,"tone") && (argc==5 || (argc==6 && number(5,100,&volume))) &&
             number(2,20000,&hz) && hz && number(3,96000,&rate) && rate>=8000 && hz<rate/2 &&
-            number(4,10000,&duration) && duration) { return play(hz,duration,(struct audio_format){rate,1,volume},NULL); }
+            number(4,240000,&duration) && duration) { return play(hz,duration,(struct audio_format){rate,1,volume},NULL); }
     }
     uos_puts("Usage: audiod serve|serve-rt [SECONDS] | play FILE [VOLUME] | tone HZ RATE MS [VOLUME]\n");return 2;
 }

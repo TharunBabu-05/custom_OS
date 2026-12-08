@@ -2,7 +2,7 @@
 	uld -o /data/sdk.elf /data/start.o /data/example.o /data/helper.o /boot/sdk/libuos.a
 /data/start.o: /boot/sdk/start.s
 	uasm -c /boot/sdk/start.s -o /data/start.o
-/data/example.o: /boot/sdk/example.c /boot/sdk/user.h /boot/sdk/libc.h
+/data/example.o: /boot/sdk/example.c /boot/sdk/user.h /boot/sdk/libc.h /boot/sdk/stdio.h /boot/sdk/string.h
 	ucc -c /boot/sdk/example.c -o /data/example.o
 /data/helper.o: /boot/sdk/helper.c
 	ucc -c /boot/sdk/helper.c -o /data/helper.o

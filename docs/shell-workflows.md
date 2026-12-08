@@ -489,8 +489,10 @@ an existing ASCII file up to 512 bytes.
 
 ## On-device SDK and version control
 
-Pi disk images include `/boot/sdk/` with `user.h`, `libc.h`, `libuos.a`,
-a startup file, and a two-source example. Copy the makefile to a writable
+Pi disk images include `/boot/sdk/` with `user.h`, `libc.h`, `stdio.h`,
+`string.h`, `libuos.a`, a startup file, and a two-source example.
+The SDK supplies a small subset of stdio and string operations.
+Copy the makefile to a writable
 directory before building so `umake` can record its dependency state. The
 archive exposes the small freestanding API declared by those headers.
 `ucc` accepts tagged structs, nested brace initializers, enum constant
@@ -499,8 +501,9 @@ accepts fixed-signature function pointers with supported scalar argument
 and return types, including function addresses resolved by `uld`. Its
 preprocessor supports object and function-like macros, basic conditionals,
 and includes from the source directory, the optional `-I` directory, and
-`/boot/sdk`. The compiler remains a C subset with a 4 KiB local frame limit
-for typed functions.
+`/boot/sdk`. Typed functions support local storage up to 32 KiB.
+The SDK example uses an 8 KiB local array, a linked function pointer,
+and the packaged stdio and string declarations.
 
 `ugit` uses a repository in the current `/data` directory. Its commands
 initialize the repository, stage files or deletions, commit the index,

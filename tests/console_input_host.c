@@ -11,8 +11,8 @@ int xhci_keyboard_getc(void) { return CONSOLE_NO_INPUT; }
 bool xhci_pointer_get(struct usb_pointer_event *event) { (void)event;return false; }
 void fb_desktop_service(void) {}
 int fb_desktop_focus_key(void) { return CONSOLE_NO_INPUT; }
-void fb_desktop_pointer(int x,int y,bool absolute,unsigned buttons)
-{ (void)x;(void)y;(void)absolute;(void)buttons; }
+void fb_desktop_pointer(int x,int y,bool absolute,unsigned buttons,int wheel)
+{ (void)x;(void)y;(void)absolute;(void)buttons;(void)wheel; }
 bool fb_desktop_key(int key) { (void)key;return false; }
 int uart_getc(void)
 {

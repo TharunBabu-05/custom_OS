@@ -130,7 +130,7 @@ class Guest:
         (OUT / "serial.log").write_text("\n".join(self.log) + "\n", encoding="utf-8")
 
 
-def read_audio(path):
+def audio_pcm(path):
     raw = path.read_bytes()
     # Some QEMU builds leave the WAV length placeholders at zero on exit.
     # Preserve the captured PCM and publish a normal, playable RIFF file.
@@ -145,7 +145,11 @@ def read_audio(path):
         if (stream.getnchannels(), stream.getsampwidth(), stream.getframerate()) != (2, 2, 48000):
             raise RuntimeError("Unexpected HDA capture format")
         data = stream.readframes(stream.getnframes())
-    return list(struct.iter_unpack("<hh", data))
+    return data
+
+
+def read_audio(path):
+    return list(struct.iter_unpack("<hh", audio_pcm(path)))
 
 
 def check_audio(path):
@@ -453,6 +457,17 @@ def desktop_v2(guest):
     guest.chord("ctrl","shift","v")
     guest.await_screen("desktop-clipboard-file",lambda view: pixel(view,460,140)==bytes((24,39,58)),
                        "File browser did not open the pasted path")
+    guest.send("clipd set /tmp/absent.txt && echo missing-path-set")
+    guest.wait("missing-path-set",exact=True)
+    guest.chord("ctrl","shift","v")
+    guest.await_screen("desktop-clipboard-dialog",lambda view: pixel(view,260,145)==bytes((38,84,138)),
+                       "The invalid clipboard path did not trigger a modal")
+    guest.pointer(460,200,True)
+    guest.pointer(460,200,False)
+    guest.await_screen("desktop-clipboard-dialog-dismissed",lambda view: pixel(view,260,145)!=bytes((38,84,138)),
+                       "The file browser did not dismiss its modal")
+    guest.send("clipd set /tmp/paste.txt && echo restored-path")
+    guest.wait("restored-path",exact=True)
     guest.send("clipd clear && echo clip-cleared")
     guest.wait("clip-cleared",exact=True)
     guest.chord("ctrl","shift","c")
@@ -766,7 +781,7 @@ def run(image, focus):
         check_audio_stream(audio)
 
 
-def audio_edf(image):
+def audio_edf(image, seconds=0):
     helpers = runpy.run_path(str(ROOT / "scripts/test-qemu-memory.py"))
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=OUT) as directory:
@@ -783,19 +798,31 @@ def audio_edf(image):
             guest.check("smpstart", "Secondary CPUs online=3")
             guest.check("smpirq on", "Secondary SGI routes ready.")
             guest.check("appsmpshell", "OurOS EL0 shell")
-            guest.check("bg 15 audiod serve-rt 7", "audiod: ready EDF")
-            guest.send("bg 9 audiod tone 523 24000 380 45; bg 9 audiod tone 733 32000 340 35")
-            guest.wait("audiod: stream drained", 12)
-            guest.wait("audiod: stream drained", 12)
-            print(guest.wait("audiod: clients=2 peak=2", 12))
+            server_seconds=seconds+8 if seconds else 7
+            guest.check(f"bg {server_seconds+8} audiod serve-rt {server_seconds}", "audiod: ready EDF")
+            first=seconds*1000 if seconds else 380
+            second=seconds*1000 if seconds else 340
+            guest.send(f"bg {seconds+9} audiod tone 523 24000 {first} 45; bg {seconds+9} audiod tone 733 32000 {second} 35")
+            streams=[guest.wait("audiod: stream ",seconds+12),guest.wait("audiod: stream ",12)]
+            summary=guest.wait("audiod: clients=2 peak=2",12)
+            print(summary)
+            blocks,late,pressure=map(int,re.search(r"blocks=(\d+) late=(\d+) backpressure=(\d+)",summary).groups())
+            print(f"EDF blocks={blocks}, late={late}, backpressure={pressure}")
             guest.check("exit", "App resources restored")
             guest.check("smpirq off", "Secondary SGI routes released.")
             guest.check("smpstop", "Secondary CPU stacks released.")
+            print(guest.check("audio info", "underruns="))
             guest.check("audio off", "HDA stream stopped")
             guest.send("poweroff")
             if guest.process.wait(timeout=15):
                 raise RuntimeError("EDF test VM did not shut down cleanly")
-        if sum(left!=0 for left,_ in read_audio(audio))<=1000:
+        if any("audiod: stream drained" not in stream for stream in streams):
+            raise RuntimeError("EDF audio clients did not drain: " + "; ".join(streams))
+        if seconds and blocks<seconds*48000//128*95//100:
+            raise RuntimeError(f"EDF mixer submitted too few blocks: {blocks}")
+        nonzero=sum(left!=0 for left,_ in struct.iter_unpack("<hh",audio_pcm(audio)))
+        minimum=seconds*24000 if seconds else 1000
+        if nonzero<=minimum:
             raise RuntimeError("EDF audio did not produce a non-silent HDA capture")
     print("PASS: EDF admitted two resampled streams, drained them, and produced non-silent HDA PCM.")
 
@@ -804,11 +831,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--only", choices=("all", "display", "audio", "audio-edf", "nvme", "nvme-4k", "forth", "media", "desktop", "ourgui", "hardening", "usb-pointer", "usb-hub"), default="all")
+    parser.add_argument("--edf-seconds", type=int, default=0, help="Run two concurrent EDF audio streams for 3–240 seconds.")
     options = parser.parse_args()
     if options.only in ("all", "audio-edf", "forth", "media", "desktop", "ourgui", "hardening", "usb-pointer", "usb-hub") and not options.image:
         parser.error("--image is required for the selected checks")
+    if options.edf_seconds and (options.only!="audio-edf" or not 3<=options.edf_seconds<=240):
+        parser.error("--edf-seconds requires --only audio-edf and a duration from 3 to 240 seconds")
     OUT /= options.only
     if options.only == "audio-edf":
-        audio_edf(options.image)
+        audio_edf(options.image,options.edf_seconds)
     else:
         run(options.image, options.only)

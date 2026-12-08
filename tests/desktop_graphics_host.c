@@ -87,6 +87,17 @@ static void widgets(void)
     ui_damage_add(&dirty,bounds,(struct ui_rect){8,8,12,19});
     ui_damage_add(&dirty,bounds,(struct ui_rect){36,36,5,5});
     assert(dirty.count==2 && dirty.area[0].x==0 && dirty.area[0].h==27 && dirty.area[0].w==20);
+    struct ui_tiles tiles={0};
+    struct ui_rect screen={0,0,4096,2160},tile;
+    assert(ui_tiles_mark(&tiles,screen,(struct ui_rect){-1,-1,66,66}));
+    assert(ui_tiles_mark(&tiles,screen,(struct ui_rect){4095,2159,2,2}));
+    assert(ui_tiles_take(&tiles,screen,&tile) && tile.x==0 && tile.y==0 && tile.w==128 && tile.h==128);
+    assert(ui_tiles_take(&tiles,screen,&tile) && tile.x==4032 && tile.y==2112 && tile.w==64 && tile.h==48);
+    assert(!ui_tiles_take(&tiles,screen,&tile));
+    assert(ui_tiles_mark(&tiles,screen,screen) && ui_tiles_take(&tiles,screen,&tile));
+    assert(tile.x==0 && tile.y==0 && tile.w==4096 && tile.h==2160 && !ui_tiles_take(&tiles,screen,&tile));
+    assert(ui_dialog(NULL,(struct ui_rect){10,20,264,82},NULL,NULL,210,75));
+    assert(!ui_dialog(NULL,(struct ui_rect){10,20,264,82},NULL,NULL,180,75));
     char data[12]="raster";
     struct ui_textbox box={data,sizeof(data),6,0};
     assert(ui_textbox_key(&box,UI_HOME) && ui_textbox_key(&box,'X') && ui_textbox_key(&box,UI_DELETE));

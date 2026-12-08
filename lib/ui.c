@@ -24,6 +24,51 @@ static struct ui_rect unite(struct ui_rect a,struct ui_rect b)
     return (struct ui_rect){x,y,high(right(a),right(b))-x,high(bottom(a),bottom(b))-y};
 }
 
+static uint64_t tiles_mask(unsigned first,unsigned end)
+{
+    uint64_t upper=end==UI_TILE_COLUMNS ? UINT64_MAX : (UINT64_C(1)<<end)-1;
+    return upper & (UINT64_MAX<<first);
+}
+
+static bool tiles_supported(struct ui_rect bounds)
+{
+    return bounds.w>0 && bounds.w<=UI_TILE_SIZE*UI_TILE_COLUMNS &&
+           bounds.h>0 && bounds.h<=UI_TILE_SIZE*UI_TILE_ROWS;
+}
+
+bool ui_tiles_mark(struct ui_tiles *tiles,struct ui_rect bounds,struct ui_rect area)
+{
+    if (!tiles_supported(bounds)) { return false; }
+    area=ui_intersect(bounds,area);
+    if (!area.w || !area.h) { return false; }
+    unsigned first=(unsigned)(area.x-bounds.x)/UI_TILE_SIZE;
+    unsigned end=(unsigned)(right(area)-bounds.x-1)/UI_TILE_SIZE+1;
+    uint64_t mask=tiles_mask(first,end);
+    unsigned top=(unsigned)(area.y-bounds.y)/UI_TILE_SIZE;
+    unsigned last=(unsigned)(bottom(area)-bounds.y-1)/UI_TILE_SIZE;
+    for (unsigned y=top;y<=last;++y) { tiles->rows[y]|=mask; }
+    return true;
+}
+
+bool ui_tiles_take(struct ui_tiles *tiles,struct ui_rect bounds,struct ui_rect *out)
+{
+    if (!tiles_supported(bounds)) { return false; }
+    unsigned rows=((unsigned)bounds.h+UI_TILE_SIZE-1)/UI_TILE_SIZE;
+    for (unsigned y=0;y<rows;++y) {
+        uint64_t bits=tiles->rows[y];
+        if (!bits) { continue; }
+        unsigned first=(unsigned)__builtin_ctzll(bits),end=first+1;
+        while (end<UI_TILE_COLUMNS && (bits & (UINT64_C(1)<<end))) { ++end; }
+        uint64_t mask=tiles_mask(first,end);
+        unsigned last=y;
+        do { tiles->rows[last++]&=~mask; } while (last<rows && (tiles->rows[last]&mask)==mask);
+        *out=ui_intersect(bounds,(struct ui_rect){bounds.x+(int)first*UI_TILE_SIZE,
+            bounds.y+(int)y*UI_TILE_SIZE,(int)(end-first)*UI_TILE_SIZE,(int)(last-y)*UI_TILE_SIZE});
+        return true;
+    }
+    return false;
+}
+
 void ui_damage_add(struct ui_damage *list,struct ui_rect bounds,struct ui_rect area)
 {
     area=ui_intersect(area,bounds);
@@ -82,6 +127,19 @@ bool ui_button(const struct ui *ui,struct ui_rect r,const char *text,bool select
         if (r.w>16 && r.h>=8) { ui_label(ui,r.x+8,r.y+(r.h-8)/2,text,(unsigned)(r.w-16)/8); }
     }
     return ui_contains(r,x,y);
+}
+
+bool ui_dialog(const struct ui *ui,struct ui_rect r,const char *title,const char *message,int x,int y)
+{
+    if (r.w<96 || r.h<72) { return false; }
+    if (ui) {
+        ui_box(ui,r,0x18273a,255);
+        ui_box(ui,(struct ui_rect){r.x,r.y,r.w,23},0x26548a,255);
+        unsigned columns=(unsigned)(r.w-24)/8;
+        ui_label(ui,r.x+12,r.y+8,title,columns);
+        ui_label(ui,r.x+12,r.y+34,message,columns);
+    }
+    return ui_button(ui,(struct ui_rect){right(r)-76,bottom(r)-32,64,22},"OK",true,x,y);
 }
 
 unsigned ui_menu(const struct ui *ui,struct ui_rect r,const char *const *items,unsigned count,unsigned active,int x,int y)

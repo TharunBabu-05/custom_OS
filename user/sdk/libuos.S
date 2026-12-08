@@ -106,3 +106,51 @@ memcpy:
     b 1b
 2:  ret
 .size memcpy,.-memcpy
+
+.global memcmp
+.type memcmp,%function
+memcmp:
+    cbz x2, 3f
+1:  ldrb w3, [x0], #1
+    ldrb w4, [x1], #1
+    cmp w3, w4
+    b.ne 2f
+    subs x2, x2, #1
+    b.ne 1b
+2:  sub w0, w3, w4
+    ret
+3:  mov w0, wzr
+    ret
+.size memcmp,.-memcmp
+
+.global putchar
+.type putchar,%function
+putchar:
+    sub sp, sp, #16
+    strb w0, [sp]
+    mov x0, sp
+    mov x1, #1
+    mov x8, #1
+    svc #0
+    cmp x0, #1
+    ldrb w0, [sp]
+    csinv w0, w0, wzr, eq
+    add sp, sp, #16
+    ret
+.size putchar,.-putchar
+
+.global puts
+.type puts,%function
+puts:
+    stp x29, x30, [sp, #-16]!
+    bl uos_puts
+    cmp x0, #0
+    b.lt 1f
+    mov w0, #10
+    bl putchar
+    ldp x29, x30, [sp], #16
+    ret
+1:  mov w0, #-1
+    ldp x29, x30, [sp], #16
+    ret
+.size puts,.-puts

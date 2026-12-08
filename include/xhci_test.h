@@ -97,7 +97,7 @@ int xhci_keyboard_getc(void);
 void xhci_pointer_enable(bool enabled,unsigned port);
 void xhci_desktop_input(void);
 void xhci_pointer_info(void);
-struct usb_pointer_event { int dx,dy; unsigned buttons; };
+struct usb_pointer_event { int dx,dy,wheel; unsigned buttons; };
 bool xhci_pointer_get(struct usb_pointer_event *);
 #ifdef OUROS_PI5
 void pi5_usb_accessory(uintptr_t dtb,uintptr_t uart,unsigned host,const struct xhci_accessory *);

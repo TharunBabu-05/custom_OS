@@ -3,7 +3,7 @@
 #include "ramfs.h"
 #include "desktop_canvas.h"
 
-void fb_desktop_pointer(int x,int y,bool absolute,unsigned buttons);
+void fb_desktop_pointer(int x,int y,bool absolute,unsigned buttons,int wheel);
 bool fb_desktop_key(int key);
 int fb_desktop_cycle(bool reverse);
 enum { DESKTOP_COPY=CANVAS_COPY,DESKTOP_PASTE=CANVAS_PASTE };
