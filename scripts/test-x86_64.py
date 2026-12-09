@@ -4,6 +4,7 @@ from pathlib import Path
 import runpy
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,130 @@ def shell_command(guest, command, timeout=45):
     guest.check("", "user:/$", timeout)
     if any("shell: " in line or "Invalid arguments:" in line for line in list(guest.recent)[-3:]):
         raise RuntimeError(f"Command {command!r} failed:\n" + "\n".join(guest.recent))
+
+
+def net_checksum(data):
+    if len(data) % 2:
+        data += b"\0"
+    total = sum(struct.unpack(f">{len(data)//2}H", data))
+    while total >> 16:
+        total = (total & 65535) + (total >> 16)
+    return (~total) & 65535
+
+
+def net_socket_echo(connection):
+    """Serve ARP, UDP echo (4040), and TCP active echo + half-close (4041) over QEMU socket."""
+    host, guest = bytes.fromhex("525400334455"), bytes.fromhex("525400123456")
+    src, dst = bytes((192, 0, 2, 1)), bytes((192, 0, 2, 2))
+
+    def recv_exact(size):
+        buf = bytearray()
+        while len(buf) < size:
+            part = connection.recv(size - len(buf))
+            if not part:
+                raise RuntimeError("short x86_64 Ethernet socket frame")
+            buf += part
+        return buf
+
+    def recv_frame():
+        size = struct.unpack(">I", recv_exact(4))[0]
+        if not 60 <= size <= 1514:
+            raise RuntimeError(f"invalid x86_64 Ethernet frame size {size}")
+        return recv_exact(size)
+
+    def send_frame(frame):
+        padded = frame + bytes(max(0, 60 - len(frame)))
+        connection.sendall(struct.pack(">I", len(padded)) + padded)
+
+    def send_arp_reply():
+        arp = bytes.fromhex("0001080006040002") + host + src + guest + dst
+        send_frame(guest + host + b"\x08\x06" + arp)
+
+    def send_tcp(sport, dport, seq, ack, flags, payload=b"", options=b""):
+        hdr_len = 20 + len(options)
+        seg = bytearray(struct.pack(">HHIIBBHHH", sport, dport, seq & 0xFFFFFFFF, ack & 0xFFFFFFFF,
+                                    (hdr_len // 4) << 4, flags, 8192, 0, 0)) + options + payload
+        pseudo = src + dst + struct.pack(">BBH", 0, 6, len(seg))
+        struct.pack_into(">H", seg, 16, net_checksum(pseudo + seg))
+        ip = bytearray.fromhex("450000000001400040060000") + src + dst
+        struct.pack_into(">H", ip, 2, 20 + len(seg))
+        struct.pack_into(">H", ip, 10, net_checksum(ip))
+        send_frame(guest + host + b"\x08\x00" + ip + seg)
+
+    udp_done = False
+    tcp_done = False
+    fin_sent = False
+    peer_seq = 7000
+    peer_ack = 0
+    guest_port = 0
+
+    while not (udp_done and tcp_done):
+        pkt = recv_frame()
+        if len(pkt) < 42:
+            continue
+        eth = pkt[12:14]
+        if eth == b"\x08\x06":
+            if pkt[6:42] == guest + b"\x08\x06" + bytes.fromhex("0001080006040001") + guest + dst + bytes(6) + src:
+                send_arp_reply()
+            continue
+        if eth != b"\x08\x00" or pkt[:12] != host + guest or pkt[14] != 0x45 or net_checksum(pkt[14:34]):
+            continue
+        ip_total = struct.unpack_from(">H", pkt, 16)[0]
+        if ip_total < 20 or 14 + ip_total > len(pkt) or pkt[26:34] != dst + src:
+            continue
+        proto = pkt[23]
+        if proto == 17 and not udp_done:
+            udp_len = struct.unpack_from(">H", pkt, 38)[0]
+            udp = pkt[34:34 + udp_len]
+            if len(udp) < 8 or udp[2:4] != struct.pack(">H", 4040):
+                continue
+            payload = bytes(udp[8:])
+            if payload != b"x86_64-udp-datagram\0":
+                raise RuntimeError(f"unexpected x86_64 UDP payload {payload!r}")
+            reply = bytearray(udp[2:4] + udp[:2] + udp[4:6] + bytes(2) + payload)
+            csum = net_checksum(src + dst + struct.pack(">BBH", 0, 17, len(reply)) + reply) or 65535
+            struct.pack_into(">H", reply, 6, csum)
+            ip = bytearray.fromhex("450000000001400040110000") + src + dst
+            struct.pack_into(">H", ip, 2, 20 + len(reply))
+            struct.pack_into(">H", ip, 10, net_checksum(ip))
+            send_frame(guest + host + b"\x08\x00" + ip + reply)
+            udp_done = True
+            continue
+        if proto == 6:
+            seg = pkt[34:14 + ip_total]
+            if len(seg) < 20 or net_checksum(dst + src + struct.pack(">BBH", 0, 6, len(seg)) + seg):
+                continue
+            sp, dp, seq, ack, doff_byte, flags = struct.unpack_from(">HHIIBB", seg, 0)
+            hdr = (doff_byte >> 4) * 4
+            if dp != 4041 or hdr < 20 or hdr > len(seg):
+                continue
+            payload = bytes(seg[hdr:])
+            if (flags & 0x02) and not (flags & 0x10):  # SYN
+                guest_port = sp
+                peer_seq = 7000
+                peer_ack = (seq + 1) & 0xFFFFFFFF
+                send_tcp(4041, guest_port, peer_seq, peer_ack, 0x12, options=b"\x02\x04\x02\x00")
+                peer_seq = (peer_seq + 1) & 0xFFFFFFFF
+            elif guest_port == sp:
+                if payload and seq == peer_ack:
+                    peer_ack = (peer_ack + len(payload)) & 0xFFFFFFFF
+                    for off in range(0, len(payload), 512):
+                        chunk = payload[off:off + 512]
+                        send_tcp(4041, guest_port, peer_seq, peer_ack, 0x18, payload=chunk)
+                        peer_seq = (peer_seq + len(chunk)) & 0xFFFFFFFF
+                elif payload:
+                    send_tcp(4041, guest_port, peer_seq, peer_ack, 0x10)
+                if (flags & 0x01) and not fin_sent and seq == peer_ack:  # FIN
+                    peer_ack = (peer_ack + 1) & 0xFFFFFFFF
+                    send_tcp(4041, guest_port, peer_seq, peer_ack, 0x10)
+                    trailer = b"x86-fin-ok"
+                    send_tcp(4041, guest_port, peer_seq, peer_ack, 0x18, payload=trailer)
+                    peer_seq = (peer_seq + len(trailer)) & 0xFFFFFFFF
+                    send_tcp(4041, guest_port, peer_seq, peer_ack, 0x11)
+                    peer_seq = (peer_seq + 1) & 0xFFFFFFFF
+                    fin_sent = True
+                elif fin_sent and (flags & 0x10) and ack == peer_seq:
+                    tcp_done = True
 
 
 def boot(image, disk, check="readonly", firmware=()):
@@ -51,7 +176,9 @@ def boot_with_network(image, disk, network, check, firmware):
             for marker in (*handoff, "four-level paging", "IOAPIC UART IRQ and local APIC timer",
                            "INIT-SIPI-SIPI secondary CPUs",
                            "AP workers handled IPI-dispatched jobs",
-                           "shared buddy PMM, slab heap, and RAMFS", "VirtIO block and shared FAT32 mounted",
+                           "shared buddy PMM, slab heap, and RAMFS",
+                           "cross-CPU LAPIC IPI TLB shootdown updated AP translations",
+                           "VirtIO block and shared FAT32 mounted",
                            "persistent /data: " + mode,
                            "VirtIO-net ready at 192.0.2.2/24",
                            "Hello from an OurOS EL0 application.", "Ring 3 SYSCALL/SYSRET and supervisor-pointer rejection",
@@ -63,13 +190,23 @@ def boot_with_network(image, disk, network, check, firmware):
             with network.accept()[0] as peer:
                 peer.settimeout(20)
                 verify = runpy.run_path(str(Path(__file__).with_name("test-riscv64.py")))["net_check"]
-                verify(peer,"x86_64")
+                verify(peer, "x86_64")
+                guest.send("run /boot/X86NET.ELF")
+                net_socket_echo(peer)
+                print(guest.wait("PASS: x86_64 EL0 UDP and TCP sockets verified.", 45))
+                guest.wait("child exit=0", 45)
             guest.check("echo x86-shell-ok", "echo x86-shell-ok", 45)
             if guest.wait("x86-shell-ok", 45) != "x86-shell-ok":
                 raise RuntimeError("Unexpected shell echo output")
             print(guest.check("run /boot/FORKCHK.ELF", "PASS: x86_64 fork resumed a child", 45))
             print(guest.wait("PASS: x86_64 exec replaced a child image", 45))
             guest.wait("child exit=0", 45)
+            print(guest.check("run /boot/X86SMP.ELF",
+                              "PASS: x86_64 AP preemptive Ring 3 scheduling and cross-CPU TLB shootdown verified.", 45))
+            guest.wait("child exit=0", 45)
+            if check in ("readonly", "uefi"):
+                guest.check("run -t 1 /boot/SPIN.ELF", "EL0 timeout test: infinite user loop.", 45)
+                guest.wait("child exit=124", 45)
             if check == "write":
                 shell_command(guest, "mkdir /data/x64")
                 shell_command(guest, "write /data/x64/source persisted-x86")
@@ -133,7 +270,7 @@ if __name__ == "__main__":
     fixture(disk, v7_disk, checked=True, pending=False)
     if args.test:
         boot(args.image, disk)
-        with tempfile.TemporaryDirectory(dir=disk.parent,prefix="x86-storage-") as temp:
+        with tempfile.TemporaryDirectory(dir=disk.parent, prefix="x86-storage-") as temp:
             scratch = Path(temp) / "persistence.img"
             shutil.copyfile(disk, scratch)
             boot(args.image, scratch, "write")

@@ -24,16 +24,22 @@ try {
     Native $clang ($flags+@('-mcmodel=large','-c','kernel/process/app_args.c','-o',"$out/app_args.o"))
     Native $ar @('rcsD',"$out/libuos.a","$out/start.o","$out/memory.o","$out/app_args.o")
     $applications=@()
-    foreach ($app in @('hello','shell','forkchk')) {
+    foreach ($app in @('hello','shell','forkchk','spin')) {
         $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')
         Native $clang ($flags+$link+@('-mcmodel=large','-Wl,-T,linker/x86_64-user.ld,-z,max-page-size=4096',
             "user/applications/$app.c","$out/libuos.a",'-o',$exe))
         $applications+=$exe
     }
-    Native $clang ($flags+$link+@('-Wl,-T,linker/x86_64-virt.ld','arch/x86_64/boot.S','arch/x86_64/virt.c',
+    foreach ($fixture in @(@('X86SMP.ELF','tests/x86_64_smp.c'),@('X86NET.ELF','tests/x86_64_net.c'))) {
+        $exe=Join-Path $out $fixture[0]
+        Native $clang ($flags+$link+@('-mcmodel=large','-Wl,-T,linker/x86_64-user.ld,-z,max-page-size=4096',
+            $fixture[1],"$out/libuos.a",'-o',$exe))
+        $applications+=$exe
+    }
+    Native $clang ($flags+$link+@('-Wl,-T,linker/x86_64-virt.ld','arch/x86_64/boot.S','arch/x86_64/virt.c','arch/x86_64/smp.c',
         'kernel/memory/pages.c','kernel/memory/map.c','kernel/memory/heap.c','filesystem/ramfs.c',
         'lib/memory.c','kernel/process/app_args.c','kernel/process/elf_app.c','filesystem/fat32.c','drivers/storage/block.c','arch/x86_64/virtio_pci.c',
-        'network/ethernet_ipv4.c','filesystem/persist.c','filesystem/ourfs_v7.c','lib/sha256.c',
+        'network/ethernet_ipv4.c','network/udp.c','network/tcp.c','lib/crypto.c','filesystem/persist.c','filesystem/ourfs_v7.c','lib/sha256.c',
         '-o',"$out/kernel.elf"))
     Native $copy @('-O','binary',"$out/kernel.elf","$out/OurOS-QEMU-x86_64.img")
     $symbols=& (Join-Path $bin 'llvm-nm.exe') "$out/kernel.elf"

@@ -157,7 +157,7 @@ x86_ap_boot:
     mov %eax,%cr3
     movl $0xc0000080,%ecx
     rdmsr
-    orl $0x900,%eax
+    orl $0x901,%eax
     wrmsr
     mov %cr0,%eax
     orl $0x80010001,%eax
@@ -177,7 +177,7 @@ x86_ap_end:
     mov $0xfee00020,%eax
     mov (%rax),%edi
     shr $24,%edi
-    cmp $64,%edi
+    cmp $16,%edi
     jae .Lhalt
     mov %edi,%eax
     inc %eax
@@ -187,125 +187,184 @@ x86_ap_end:
     call x86_ap_main
     jmp .Lhalt
 
-.global x86_user
-x86_user:
-    pushq $0x1b
-    push %rsi
-    pushq $2
-    pushq $0x23
-    push %rdi
-    iretq
-
 .global x86_syscall_entry
 x86_syscall_entry:
-    mov %rsp,x86_saved_rsp(%rip)
-    lea x86_syscall_top(%rip),%rsp
-    pushq x86_saved_rsp(%rip)
-    push %r11
-    push %rcx
+    swapgs
+    mov %rsp,%gs:0
+    mov %gs:8,%rsp
+    pushq $0x1b
+    pushq %gs:0
+    orq $0x202,%r11
+    pushq %r11
+    pushq $0x23
+    pushq %rcx
+    pushq $0
+    pushq $0x80
     push %rax
-    push %rdi
-    push %rsi
+    push %rbx
+    push %rcx
     push %rdx
-    push %r10
+    push %rsi
+    push %rdi
+    push %rbp
     push %r8
     push %r9
-    push %rbx
-    push %rbp
+    push %r10
+    push %r11
     push %r12
     push %r13
     push %r14
     push %r15
+    cld
     mov %rsp,%rdi
     call x86_dispatch
+
+.global x86_trap_return
+x86_trap_return:
+    cli
     pop %r15
     pop %r14
     pop %r13
     pop %r12
-    pop %rbp
-    pop %rbx
+    pop %r11
+    pop %r10
     pop %r9
     pop %r8
-    pop %r10
-    pop %rdx
-    pop %rsi
+    pop %rbp
     pop %rdi
-    pop %rax
+    pop %rsi
+    pop %rdx
     pop %rcx
-    pop %r11
-    pop %rsp
-    sysretq
+    pop %rbx
+    pop %rax
+    add $16,%rsp
+    testb $3,8(%rsp)
+    jz 1f
+    swapgs
+1:
+    iretq
 
-.global x86_page_fault_entry
-x86_page_fault_entry:
+.global x86_switch_to_frame
+x86_switch_to_frame:
+    mov %rdi,%rsp
+    jmp x86_trap_return
+
+.global x86_enter_idle
+x86_enter_idle:
+    and $-16,%rdi
+    mov %rdi,%rsp
+    call x86_cpu_idle
+    jmp .Lhalt
+
+.balign 16
+x86_common_trap:
+    testb $3,24(%rsp)
+    jz 1f
+    swapgs
+1:
     push %rax
+    push %rbx
     push %rcx
     push %rdx
     push %rsi
     push %rdi
+    push %rbp
     push %r8
     push %r9
     push %r10
     push %r11
     push %r12
-    mov 80(%rsp),%rdi
-    mov %rsp,%r12
-    and $-16,%rsp
-    call x86_page_fault
-    mov %r12,%rsp
-    pop %r12
-    pop %r11
-    pop %r10
-    pop %r9
-    pop %r8
-    pop %rdi
-    pop %rsi
-    pop %rdx
-    pop %rcx
-    pop %rax
-    add $8,%rsp
-    iretq
+    push %r13
+    push %r14
+    push %r15
+    cld
+    mov %rsp,%rdi
+    call x86_interrupt
+    jmp x86_trap_return
 
-.global x86_timer_entry
+.macro EXC_NOERR vec
+.Lexc_\vec:
+    pushq $0
+    pushq $\vec
+    jmp x86_common_trap
+.endm
+
+.macro EXC_ERR vec
+.Lexc_\vec:
+    pushq $\vec
+    jmp x86_common_trap
+.endm
+
+EXC_NOERR 0
+EXC_NOERR 1
+EXC_NOERR 2
+EXC_NOERR 3
+EXC_NOERR 4
+EXC_NOERR 5
+EXC_NOERR 6
+EXC_NOERR 7
+EXC_ERR 8
+EXC_NOERR 9
+EXC_ERR 10
+EXC_ERR 11
+EXC_ERR 12
+EXC_ERR 13
+EXC_ERR 14
+EXC_NOERR 15
+EXC_NOERR 16
+EXC_ERR 17
+EXC_NOERR 18
+EXC_NOERR 19
+EXC_NOERR 20
+EXC_ERR 21
+EXC_NOERR 22
+EXC_NOERR 23
+EXC_NOERR 24
+EXC_NOERR 25
+EXC_NOERR 26
+EXC_NOERR 27
+EXC_NOERR 28
+EXC_ERR 29
+EXC_ERR 30
+EXC_NOERR 31
+
+.global x86_timer_entry,x86_uart_entry,x86_worker_ipi,x86_tlb_ipi,x86_resched_ipi,x86_spurious_entry
 x86_timer_entry:
-    push %rax
-    incl x86_ticks(%rip)
-    mov $0xfee000b0,%eax
-    movl $0,(%rax)
-    pop %rax
-    iretq
+    pushq $0
+    pushq $0x40
+    jmp x86_common_trap
 
-.global x86_uart_entry
 x86_uart_entry:
-    push %rax
-    push %rdx
-    mov $0x3f9,%dx
-    xor %eax,%eax
-    outb %al,%dx
-    incl x86_uart_irqs(%rip)
-    mov $0xfee000b0,%eax
-    movl $0,(%rax)
-    pop %rdx
-    pop %rax
-    iretq
+    pushq $0
+    pushq $0x41
+    jmp x86_common_trap
 
-.global x86_spurious_entry
+x86_worker_ipi:
+    pushq $0
+    pushq $0x42
+    jmp x86_common_trap
+
+x86_tlb_ipi:
+    pushq $0
+    pushq $0x43
+    jmp x86_common_trap
+
+x86_resched_ipi:
+    pushq $0
+    pushq $0x44
+    jmp x86_common_trap
+
 x86_spurious_entry:
     iretq
 
-.global x86_worker_ipi
-x86_worker_ipi:
-    push %rax
-    mov $0xfee000b0,%eax
-    movl $0,(%rax)
-    pop %rax
-    iretq
-
-.global x86_fault_entry
-x86_fault_entry:
-    lea x86_syscall_top(%rip),%rsp
-    call x86_fault
-    jmp .Lhalt
+.section .rodata,"a"
+.balign 8
+.global x86_exc_stubs
+x86_exc_stubs:
+    .quad .Lexc_0,.Lexc_1,.Lexc_2,.Lexc_3,.Lexc_4,.Lexc_5,.Lexc_6,.Lexc_7
+    .quad .Lexc_8,.Lexc_9,.Lexc_10,.Lexc_11,.Lexc_12,.Lexc_13,.Lexc_14,.Lexc_15
+    .quad .Lexc_16,.Lexc_17,.Lexc_18,.Lexc_19,.Lexc_20,.Lexc_21,.Lexc_22,.Lexc_23
+    .quad .Lexc_24,.Lexc_25,.Lexc_26,.Lexc_27,.Lexc_28,.Lexc_29,.Lexc_30,.Lexc_31
 
 .section .data,"aw"
 .balign 16
@@ -323,11 +382,10 @@ x86_gdtr:
 x86_pml4: .skip 4096
 x86_pdpt: .skip 4096
 x86_pd: .skip 4*4096
-x86_stack: .skip 8192
+x86_stack: .skip 32768
+.global x86_stack_top
 x86_stack_top:
-x86_syscall_stack: .skip 8192
-.global x86_syscall_top
-x86_syscall_top:
-x86_saved_rsp: .skip 8
 .balign 16
-x86_ap_stacks: .skip 64*8192
+.global x86_ap_stacks,x86_trap_stacks
+x86_ap_stacks: .skip 16*8192
+x86_trap_stacks: .skip 16*16384

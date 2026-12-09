@@ -2,16 +2,20 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
-#include "elf_app.h"
 #include "app_args.h"
+#include "crypto.h"
+#include "elf_app.h"
 #include "fat32.h"
 #include "heap.h"
 #include "memory.h"
 #include "ourfs_v7.h"
 #include "persist.h"
 #include "ramfs.h"
+#include "tcp.h"
+#include "udp.h"
 #include "user_abi.h"
 #include "virtio_pci.h"
+#include "x86_platform.h"
 #include "x86_uefi.h"
 
 #define USER_BASE APP_VA_BASE
@@ -19,36 +23,58 @@
 #define ARENA_BYTES X86_ARENA_BYTES
 #define NOEXEC (UINT64_C(1)<<63)
 #define FRAME_ADDRESS UINT64_C(0x000ffffffffff000)
-enum { PRESENT=1,WRITABLE=2,USER=4,COW=1<<9,PROCESS_SLOTS=6,DATA_HANDLES=8 };
-enum { PAGE=4096,USER_SLOTS=512,STACK_SLOTS=32,STACK_FIRST=USER_SLOTS-STACK_SLOTS,
-       COM=0x3f8,TIMER_VECTOR=0x40,UART_VECTOR=0x41,WORKER_VECTOR=0x42,UART_IRQ=4,AP_LIMIT=64 };
 
-extern uint64_t x86_pdpt[],x86_gdt[];
-extern unsigned char x86_syscall_top[];
-extern unsigned char x86_ap_boot[],x86_ap_end[];
-extern void x86_user(uint64_t pc,uint64_t stack) __attribute__((noreturn));
-extern void x86_timer_entry(void),x86_fault_entry(void),x86_syscall_entry(void);
-extern void x86_page_fault_entry(void);
-extern void x86_uart_entry(void),x86_spurious_entry(void);
-extern void x86_worker_ipi(void);
-volatile uint32_t x86_ticks;
-volatile uint32_t x86_aps;
-volatile uint32_t x86_uart_irqs;
-static volatile uint32_t *const local_apic=(void *)(uintptr_t)0xfee00000;
-struct x86_frame {
-    uint64_t r15,r14,r13,r12,rbp,rbx,r9,r8,r10,rdx,rsi,rdi,rax,rip,rflags,rsp;
+enum {
+    PRESENT=1,WRITABLE=2,USER=4,COW=1<<9,
+    PAGE=X86_PAGE,USER_SLOTS=512,HEAP_FIRST=256,STACK_SLOTS=32,
+    STACK_FIRST=USER_SLOTS-STACK_SLOTS,HEAP_END=STACK_FIRST-1,
+    PROCESS_SLOTS=12,MM_SLOTS=12,VM_REGION_MAX=16,DATA_HANDLES=8,
+    COM=0x3f8,UART_IRQ=4,QUANTUM_TICKS=2,
+    EXIT_FAULT=125,EXIT_TIMEOUT=124,EXIT_CANCEL=143
 };
-_Static_assert(sizeof(struct x86_frame)==128,"syscall assembly frame");
-struct process {
+
+enum proc_state { PROC_FREE=0,PROC_RUNNABLE,PROC_RUNNING,PROC_BLOCKED,PROC_ZOMBIE };
+enum wait_kind { WAIT_NONE=0,WAIT_CHILD,WAIT_THREAD };
+
+struct vm_region {
+    uint64_t base;
+    uint32_t pages;
+    uint8_t rights;
+    bool used;
+};
+
+struct addr_space {
     _Alignas(PAGE) uint64_t pml4[512],pdpt[512],pd[512],pt[512];
-    struct x86_frame suspended;
-    struct app_args args;
-    struct process *parent;
-    struct data_handle { char path[RAMFS_PATH_MAX];uint32_t cursor; } files[DATA_HANDLES];
-    uint64_t pid,done;
-    unsigned status;
+    uint32_t refcount;
+    bool active;
+    struct vm_region regions[VM_REGION_MAX];
 };
-static struct process processes[PROCESS_SLOTS],*active;
+
+struct data_handle {
+    char path[RAMFS_PATH_MAX];
+    uint32_t cursor;
+};
+
+struct process {
+    struct x86_frame frame;
+    struct addr_space *mm;
+    struct app_args args;
+    struct data_handle files[DATA_HANDLES];
+    uint64_t pid,parent_pid,wait_pid,fs_base;
+    uint64_t thread_stack_base;
+    uint32_t thread_stack_pages;
+    uint64_t deadline_tick;
+    uint64_t fault_addr,fault_code;
+    enum proc_state state;
+    enum wait_kind wait_kind;
+    uint32_t affinity,visited_mask,last_cpu,slice_left;
+    unsigned exit_status;
+    bool is_thread,cancel_pending,faulted;
+};
+
+static struct addr_space mms[MM_SLOTS];
+static struct process processes[PROCESS_SLOTS];
+static unsigned rr_cursor[X86_AP_LIMIT];
 static uint64_t next_pid=1;
 static struct block_device boot_device;
 static struct fat32_volume boot_volume;
@@ -58,369 +84,681 @@ static struct ourfs_v7_volume data_v7;
 static bool v7_failed;
 static bool shell_running;
 static uint64_t free_pages;
-static struct gate {
-    uint16_t low,selector;
-    uint8_t ist,flags;
-    uint16_t mid;
-    uint32_t high,reserved;
-} idt[256];
-static _Alignas(16) unsigned char tss[104];
-static struct ap_worker {
-    uint64_t gdt[7];
-    unsigned char tss[104];
-    uint32_t completed;
-    uint64_t result;
-} workers[AP_LIMIT];
-static uint64_t ap_online;
-static unsigned work_epoch;
+static bool skip_lf;
 
-struct descriptor_pointer { uint16_t limit;uintptr_t address; } __attribute__((packed));
+static struct x86_spinlock fs_lock,vm_lock,alloc_lock,net_lock,sched_lock;
 
-static void out8(uint16_t port,uint8_t value)
-{ __asm__ volatile("outb %0,%1"::"a"(value),"Nd"(port)); }
 static uint8_t in8(uint16_t port)
 {
     uint8_t value;
     __asm__ volatile("inb %1,%0":"=a"(value):"Nd"(port));
     return value;
 }
+
+static void out8(uint16_t port,uint8_t value)
+{ __asm__ volatile("outb %0,%1"::"a"(value),"Nd"(port)); }
+
 static void uart_init(void)
 {
     out8(COM+1,0);out8(COM+3,0x80);out8(COM,1);out8(COM+1,0);
     out8(COM+3,3);out8(COM+2,0xc7);out8(COM+4,0x0b);
 }
-static void put(char ch)
-{
-    while (!(in8(COM+5)&0x20)) {}
-    out8(COM,(uint8_t)ch);
-}
-static void print(const char *s) { while (*s) { put(*s++); } }
 
-static _Noreturn void stop(uint8_t status)
-{
-    out8(0xf4,status);
-    for (;;) { __asm__ volatile("cli; hlt"); }
-}
-_Noreturn void x86_fault(void)
-{
-    print("FAIL: unexpected x86 exception\n");stop(0x11);
-}
-static void wrmsr(uint32_t index,uint64_t value)
-{ __asm__ volatile("wrmsr"::"c"(index),"a"((uint32_t)value),"d"((uint32_t)(value>>32)):"memory"); }
+static uint64_t now_ticks(void)
+{ return __atomic_load_n(&x86_ticks,__ATOMIC_RELAXED); }
 
-static void gate(unsigned vector,void (*handler)(void))
+static uint64_t now_ms(void)
+{ return now_ticks()*10ULL; }
+
+static bool pmm_alloc(uint64_t *physical)
 {
-    uintptr_t p=(uintptr_t)handler;
-    idt[vector]=(struct gate){(uint16_t)p,8,0,0x8e,(uint16_t)(p>>16),(uint32_t)(p>>32),0};
+    struct x86_lock_guard g=x86_lock(&alloc_lock);
+    bool ok=page_alloc(physical);
+    x86_unlock(g);
+    return ok;
 }
 
-static void install_tss(uint64_t *gdt,unsigned char *state,uintptr_t stack)
+static bool pmm_free(uint64_t physical)
 {
-    uintptr_t base=(uintptr_t)state;
-    for (unsigned i=0;i<8;++i) { state[4+i]=(unsigned char)(stack>>(8*i)); }
-    state[102]=104;
-    gdt[5]=103|((base&0xffffff)<<16)|UINT64_C(0x890000000000)|((base&0xff000000)<<32);
-    gdt[6]=base>>32;
-    __asm__ volatile("ltr %0"::"r"((uint16_t)0x28):"memory");
+    struct x86_lock_guard g=x86_lock(&alloc_lock);
+    bool ok=page_free(physical);
+    x86_unlock(g);
+    return ok;
 }
 
-static void load_idt(void)
+static uint64_t pmm_free_pages(void)
 {
-    const struct descriptor_pointer descriptor={sizeof(idt)-1,(uintptr_t)idt};
-    __asm__ volatile("lidt %0"::"m"(descriptor):"memory");
+    struct x86_lock_guard g=x86_lock(&alloc_lock);
+    uint64_t free=pages_stats().free_pages;
+    x86_unlock(g);
+    return free;
 }
 
-/* Poll a 32-bit status counter across LAPIC timer slices so loaded TCG guests avoid spurious timeouts. */
-static bool wait_u32(const volatile uint32_t *value,uint32_t target,bool at_least,unsigned slices)
+static void *kheap_alloc(size_t bytes)
 {
-    for (unsigned slice=0;slice<slices;++slice) {
-        uint32_t current=__atomic_load_n(value,__ATOMIC_ACQUIRE);
-        if (at_least ? current>=target : current==target) { return true; }
-        local_apic[0x380/4]=1000000;
-        while (local_apic[0x390/4]) {
-            current=__atomic_load_n(value,__ATOMIC_ACQUIRE);
-            if (at_least ? current>=target : current==target) {
-                local_apic[0x380/4]=0;
-                return true;
-            }
-            __asm__ volatile("pause");
-        }
+    struct x86_lock_guard g=x86_lock(&alloc_lock);
+    void *ptr=kmalloc(bytes);
+    x86_unlock(g);
+    return ptr;
+}
+
+static bool kheap_free(void *ptr)
+{
+    struct x86_lock_guard g=x86_lock(&alloc_lock);
+    bool ok=kfree(ptr);
+    x86_unlock(g);
+    return ok;
+}
+
+static bool kheap_check(void)
+{
+    struct x86_lock_guard g=x86_lock(&alloc_lock);
+    bool ok=heap_check();
+    x86_unlock(g);
+    return ok;
+}
+
+static void poll_net(void)
+{
+    struct x86_lock_guard ng=x86_lock(&net_lock);
+    x86_virtio_net_poll(now_ms());
+    x86_unlock(ng);
+}
+
+static struct process *find_process_locked(uint64_t pid)
+{
+    if (!pid) { return NULL; }
+    for (unsigned i=0;i<PROCESS_SLOTS;++i) {
+        if (processes[i].state!=PROC_FREE && processes[i].pid==pid) { return &processes[i]; }
     }
-    uint32_t current=__atomic_load_n(value,__ATOMIC_ACQUIRE);
-    return at_least ? current>=target : current==target;
+    return NULL;
 }
 
-static void interrupt_init(void)
+static void load_mm_cr3(const struct addr_space *mm)
 {
-    install_tss(x86_gdt,tss,(uintptr_t)x86_syscall_top);
-    for (unsigned vector=0;vector<256;++vector) { gate(vector,x86_fault_entry); }
-    gate(14,x86_page_fault_entry);
-    gate(TIMER_VECTOR,x86_timer_entry);
-    gate(UART_VECTOR,x86_uart_entry);
-    gate(WORKER_VECTOR,x86_worker_ipi);
-    gate(0xff,x86_spurious_entry);
-    load_idt();
-    out8(0x21,0xff);out8(0xa1,0xff);
-    volatile uint32_t *io=(void *)(uintptr_t)0xfec00000;
-    io[0]=1;
-    unsigned pins=((io[4]>>16)&255)+1;
-    if (pins<=UART_IRQ || pins>120) { x86_fault(); }
-    for (unsigned pin=0;pin<pins;++pin) {
-        io[0]=0x10+2*pin;io[4]=1u<<16;
-    }
-    local_apic[0xf0/4]=0x1ff;
-    local_apic[0x3e0/4]=3;
-    local_apic[0x320/4]=TIMER_VECTOR;
-    local_apic[0x380/4]=100000;
-    while (!x86_ticks) { __asm__ volatile("sti; hlt; cli":::"memory"); }
-    local_apic[0x320/4]=1u<<16|TIMER_VECTOR;
-    io[0]=0x11+2*UART_IRQ;io[4]=local_apic[0x20/4]&0xff000000;
-    io[0]=0x10+2*UART_IRQ;io[4]=UART_VECTOR;
-    out8(COM+1,2);
-    __asm__ volatile("sti":::"memory");
-    (void)wait_u32(&x86_uart_irqs,1,true,300);
-    __asm__ volatile("cli":::"memory");
-    io[0]=0x10+2*UART_IRQ;io[4]=1u<<16|UART_VECTOR;
-    if (x86_uart_irqs!=1) { x86_fault(); }
-    print("PASS: x86_64 IDT, IOAPIC UART IRQ and local APIC timer.\n");
-}
-static void ipi(uint32_t command)
-{
-    for (unsigned i=0;i<1000000;++i) {
-        if (!(local_apic[0x300/4]&(1u<<12))) {
-            local_apic[0x300/4]=command;
-            return;
-        }
-        __asm__ volatile("pause");
-    }
-    x86_fault();
-}
-static void ap_delay(uint32_t ticks)
-{
-    local_apic[0x380/4]=ticks;
-    while (local_apic[0x390/4]) { __asm__ volatile("pause"); }
+    uintptr_t cr3=mm ? (uintptr_t)mm->pml4 : (uintptr_t)x86_pml4;
+    __asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");
 }
 
-static uint64_t worker_result(unsigned cpu,unsigned epoch)
-{ return (uint64_t)(cpu+1)*epoch*UINT64_C(0x10001); }
-
-_Noreturn void x86_ap_main(unsigned cpu)
+static bool shared_frame_locked(uint64_t address)
 {
-    struct ap_worker *worker=&workers[cpu];
-    memcpy(worker->gdt,x86_gdt,5*sizeof(uint64_t));
-    const struct descriptor_pointer gdtr={sizeof(worker->gdt)-1,(uintptr_t)worker->gdt};
-    __asm__ volatile("lgdt %0"::"m"(gdtr):"memory");
-    uintptr_t stack;
-    __asm__ volatile("mov %%rsp,%0":"=r"(stack));
-    install_tss(worker->gdt,worker->tss,stack&~(uintptr_t)15);
-    wrmsr(0xc0000101,(uintptr_t)worker);
-    load_idt();
-    local_apic[0xf0/4]=0x1ff;
-    __atomic_fetch_or(&ap_online,UINT64_C(1)<<cpu,__ATOMIC_RELEASE);
-    __atomic_add_fetch(&x86_aps,1,__ATOMIC_RELEASE);
-    for (;;) {
-        unsigned epoch=__atomic_load_n(&work_epoch,__ATOMIC_ACQUIRE);
-        if (epoch!=__atomic_load_n(&worker->completed,__ATOMIC_RELAXED)) {
-            worker->result=worker_result(cpu,epoch);
-            __atomic_store_n(&worker->completed,epoch,__ATOMIC_RELEASE);
-        } else {
-            __asm__ volatile("sti; hlt; cli":::"memory");
-        }
-    }
-}
-
-static void verify_workers(void)
-{
-    uint64_t online=__atomic_load_n(&ap_online,__ATOMIC_ACQUIRE);
-    for (unsigned epoch=1;epoch<=3;++epoch) {
-        __atomic_store_n(&work_epoch,epoch,__ATOMIC_RELEASE);
-        ipi(0xc0000|WORKER_VECTOR);
-        for (unsigned cpu=0;cpu<AP_LIMIT;++cpu) {
-            if (!(online&(UINT64_C(1)<<cpu))) { continue; }
-            struct ap_worker *worker=&workers[cpu];
-            for (unsigned retry=0;retry<30 && !wait_u32(&worker->completed,epoch,false,10);++retry) {
-                ipi(0xc0000|WORKER_VECTOR);
-            }
-            if (__atomic_load_n(&worker->completed,__ATOMIC_ACQUIRE)!=epoch ||
-                worker->result!=worker_result(cpu,epoch)) { x86_fault(); }
-        }
-    }
-    print("PASS: x86_64 AP workers handled IPI-dispatched jobs.\n");
-}
-static void start_secondary_cpus(void)
-{
-    uint32_t eax=1,ebx,ecx,edx;
-    __asm__ volatile("cpuid":"+a"(eax),"=b"(ebx),"=c"(ecx),"=d"(edx));
-    unsigned logical=(edx&(1u<<28)) ? (ebx>>16)&255 : 1;
-    if (logical<=1) { return; }
-    volatile unsigned char *trampoline=(void *)(uintptr_t)0x8000;
-    size_t bytes=(uintptr_t)x86_ap_end-(uintptr_t)x86_ap_boot;
-    if (!bytes || bytes>PAGE) { x86_fault(); }
-    for (size_t i=0;i<bytes;++i) { trampoline[i]=x86_ap_boot[i]; }
-    /* Destination shorthand 3 sends to every AP and excludes the BSP. */
-    ipi(0xcc500);ap_delay(1000000);
-    ipi(0xc4608);ap_delay(100000);
-    ipi(0xc4608);
-    if (!wait_u32(&x86_aps,logical-1,false,300)) { x86_fault(); }
-    print("PASS: x86_64 INIT-SIPI-SIPI secondary CPUs entered long mode.\n");
-    verify_workers();
-}
-static bool shared_frame(uint64_t address)
-{
-    for (unsigned p=0;p<PROCESS_SLOTS;++p) {
+    for (unsigned m=0;m<MM_SLOTS;++m) {
+        if (!mms[m].active) { continue; }
         for (unsigned i=0;i<USER_SLOTS;++i) {
-            if ((processes[p].pt[i]&FRAME_ADDRESS)==address) { return true; }
+            if ((mms[m].pt[i]&FRAME_ADDRESS)==address) { return true; }
         }
     }
     return false;
 }
 
-static bool break_cow(unsigned slot)
+static void init_tables(struct addr_space *mm)
 {
-    uint64_t entry=active->pt[slot],old=entry&FRAME_ADDRESS;
-    if (!(entry&COW)) { return false; }
-    active->pt[slot]=0;
-    uint64_t physical=old;
-    if (shared_frame(old)) {
-        if (!page_alloc(&physical)) { active->pt[slot]=entry;return false; }
-        memcpy((void *)(uintptr_t)physical,(const void *)(uintptr_t)old,PAGE);
-    }
-    active->pt[slot]=(entry&~(FRAME_ADDRESS|(uint64_t)COW))|physical|WRITABLE;
-    __asm__ volatile("invlpg (%0)"::"r"(USER_BASE+(uint64_t)slot*PAGE):"memory");
-    return true;
+    memset(mm->pml4,0,sizeof(mm->pml4));
+    memset(mm->pdpt,0,sizeof(mm->pdpt));
+    memset(mm->pd,0,sizeof(mm->pd));
+    memset(mm->pt,0,sizeof(mm->pt));
+    memcpy(mm->pdpt,x86_pdpt,4*sizeof(uint64_t));
+    mm->pdpt[4]=(uintptr_t)mm->pd|7;
+    mm->pml4[0]=(uintptr_t)mm->pdpt|7;
+    mm->pd[0]=(uintptr_t)mm->pt|7;
 }
 
-void x86_page_fault(uint64_t error)
+static struct addr_space *mm_alloc_new(void)
 {
-    uint64_t address;
-    __asm__ volatile("mov %%cr2,%0":"=r"(address));
-    if (active && error==7 && address>=USER_BASE && address-USER_BASE<USER_SLOTS*PAGE &&
-        break_cow((unsigned)((address-USER_BASE)/PAGE))) { return; }
-    x86_fault();
-}
-
-static bool user_range(uint64_t pointer,uint64_t bytes,bool write)
-{
-    if (!bytes) { return true; }
-    if (pointer<USER_BASE || pointer-USER_BASE>=USER_SLOTS*PAGE || bytes>USER_SLOTS*PAGE-(pointer-USER_BASE)) {
-        return false;
-    }
-    uint64_t offset=pointer-USER_BASE;
-    for (unsigned i=offset/PAGE;i<=(offset+bytes-1)/PAGE;++i) {
-        uint64_t entry=active->pt[i];
-        if ((entry&(PRESENT|USER))!=(PRESENT|USER) || (write && !(entry&(WRITABLE|COW)))) { return false; }
-    }
-    for (unsigned i=offset/PAGE;write && i<=(offset+bytes-1)/PAGE;++i) {
-        if ((active->pt[i]&COW) && !break_cow(i)) { return false; }
-    }
-    return true;
-}
-static _Noreturn void run_user(const char *name);
-static void user_clear(struct process *);
-static bool load_user(struct process *,const struct app_args *,struct x86_frame *);
-
-static int64_t readline(uint64_t pointer,uint64_t capacity)
-{
-    if (!capacity || capacity>PAGE || !user_range(pointer,capacity,true)) { return UOS_EFAULT; }
-    char *line=(void *)(uintptr_t)pointer;
-    unsigned used=0;
-    bool overflow=false;
-    static bool skip_lf;
-    for (;;) {
-        while (!(in8(COM+5)&1)) { x86_virtio_net_poll();__asm__ volatile("pause"); }
-        unsigned c=in8(COM);
-        if (c=='\n' && skip_lf) { skip_lf=false;continue; }
-        skip_lf=c=='\r';
-        if (c=='\r' || c=='\n') { put('\r');put('\n');break; }
-        if (c==4 && !used) { return UOS_EOF; }
-        if (c==8 || c==127) {
-            if (used && !overflow) { --used;print("\b \b"); }
-        } else if (c>=32 && c<127) {
-            if (used+1>=capacity) { overflow=true; }
-            if (!overflow) { line[used++]=(char)c;put((char)c); }
+    struct x86_lock_guard vg=x86_lock(&vm_lock);
+    for (unsigned i=0;i<MM_SLOTS;++i) {
+        if (!mms[i].active) {
+            mms[i].active=true;
+            mms[i].refcount=1;
+            memset(mms[i].regions,0,sizeof(mms[i].regions));
+            init_tables(&mms[i]);
+            x86_unlock(vg);
+            return &mms[i];
         }
     }
-    line[used]=0;
-    return overflow ? UOS_ERROR : (int64_t)used;
+    x86_unlock(vg);
+    return NULL;
 }
 
-static void switch_process(struct process *p)
+static void mm_release(struct addr_space *mm)
 {
-    active=p;
-    __asm__ volatile("mov %0,%%cr3"::"r"((uintptr_t)p->pml4):"memory");
+    if (!mm) { return; }
+    struct x86_lock_guard vg=x86_lock(&vm_lock);
+    if (!mm->active || --mm->refcount>0) {
+        x86_unlock(vg);
+        return;
+    }
+    for (unsigned i=0;i<USER_SLOTS;++i) {
+        if (!mm->pt[i]) { continue; }
+        uint64_t physical=mm->pt[i]&FRAME_ADDRESS;
+        mm->pt[i]=0;
+        if (!shared_frame_locked(physical) && !pmm_free(physical)) { x86_fault(); }
+    }
+    memset(mm->regions,0,sizeof(mm->regions));
+    mm->active=false;
+    x86_unlock(vg);
 }
 
-static struct process *free_process(void)
+static bool break_cow_locked(struct addr_space *mm,unsigned slot,bool *need_shootdown)
 {
-    for (unsigned i=0;i<PROCESS_SLOTS;++i) {
-        if (!processes[i].pid) { return &processes[i]; }
+    if (!mm || slot>=USER_SLOTS) { return false; }
+    uint64_t entry=mm->pt[slot],old=entry&FRAME_ADDRESS;
+    if ((entry&(PRESENT|USER|WRITABLE))==(PRESENT|USER|WRITABLE)) {
+        uint64_t va=USER_BASE+(uint64_t)slot*PAGE;
+        __asm__ volatile("invlpg (%0)"::"r"(va):"memory");
+        return true;
+    }
+    if (!(entry&COW)) { return false; }
+    uint64_t physical=old;
+    bool copied=false;
+    mm->pt[slot]=0;
+    if (shared_frame_locked(old)) {
+        if (!pmm_alloc(&physical)) { mm->pt[slot]=entry;return false; }
+        memcpy((void *)(uintptr_t)physical,(const void *)(uintptr_t)old,PAGE);
+        copied=true;
+    }
+    mm->pt[slot]=(entry&~(FRAME_ADDRESS|(uint64_t)COW))|physical|WRITABLE;
+    uint64_t va=USER_BASE+(uint64_t)slot*PAGE;
+    if (copied || mm->refcount>1) {
+        if (need_shootdown) { *need_shootdown=true; }
+    } else {
+        __asm__ volatile("invlpg (%0)"::"r"(va):"memory");
+    }
+    return true;
+}
+
+static bool copy_user_locked(struct addr_space *mm,uint64_t user_va,void *kernel_buf,size_t bytes,bool write,
+                             bool *need_shootdown)
+{
+    if (!bytes) { return true; }
+    if (!mm || user_va<USER_BASE || user_va-USER_BASE>=USER_SLOTS*PAGE ||
+        bytes>USER_SLOTS*PAGE-(user_va-USER_BASE)) { return false; }
+    uint64_t start=user_va-USER_BASE;
+    uint64_t first_slot=start/PAGE,last_slot=(start+bytes-1)/PAGE;
+    for (uint64_t slot=first_slot;slot<=last_slot;++slot) {
+        uint64_t entry=mm->pt[slot];
+        if ((entry&(PRESENT|USER))!=(PRESENT|USER)) { return false; }
+        if (write && !(entry&(WRITABLE|COW))) { return false; }
+    }
+    unsigned char *kbytes=kernel_buf;
+    size_t done=0;
+    while (done<bytes) {
+        uint64_t offset=start+done;
+        unsigned slot=(unsigned)(offset/PAGE);
+        unsigned page_off=(unsigned)(offset%PAGE);
+        size_t chunk=PAGE-page_off;
+        if (chunk>bytes-done) { chunk=bytes-done; }
+        if (write && (mm->pt[slot]&COW) && !break_cow_locked(mm,slot,need_shootdown)) { return false; }
+        uint64_t pa=(mm->pt[slot]&FRAME_ADDRESS)+page_off;
+        if (write) {
+            memcpy((void *)(uintptr_t)pa,kbytes+done,chunk);
+        } else {
+            memcpy(kbytes+done,(const void *)(uintptr_t)pa,chunk);
+        }
+        done+=chunk;
+    }
+    return true;
+}
+
+static bool copy_from_user(struct addr_space *mm,void *dst,uint64_t user_va,size_t bytes)
+{
+    struct x86_lock_guard vg=x86_lock(&vm_lock);
+    bool ok=copy_user_locked(mm,user_va,dst,bytes,false,NULL);
+    x86_unlock(vg);
+    return ok;
+}
+
+static bool copy_to_user(struct addr_space *mm,uint64_t user_va,const void *src,size_t bytes)
+{
+    bool shootdown=false;
+    struct x86_lock_guard vg=x86_lock(&vm_lock);
+    uint64_t cr3=(uintptr_t)mm->pml4;
+    bool ok=copy_user_locked(mm,user_va,(void *)(uintptr_t)src,bytes,true,&shootdown);
+    x86_unlock(vg);
+    if (ok && shootdown) { x86_tlb_shootdown(cr3,user_va&~(uint64_t)(PAGE-1),(bytes+PAGE-1)/PAGE+1); }
+    return ok;
+}
+
+static bool check_user_code(struct addr_space *mm,uint64_t rip)
+{
+    if (!mm || rip<USER_BASE || rip-USER_BASE>=USER_SLOTS*PAGE) { return false; }
+    struct x86_lock_guard vg=x86_lock(&vm_lock);
+    uint64_t entry=mm->pt[(rip-USER_BASE)/PAGE];
+    bool ok=(entry&(PRESENT|USER))==(PRESENT|USER) && !(entry&NOEXEC);
+    x86_unlock(vg);
+    return ok;
+}
+
+static uint64_t map_user_page_locked(struct addr_space *mm,unsigned slot,uint64_t flags)
+{
+    uint64_t physical;
+    if (slot>=USER_SLOTS || mm->pt[slot] || !pmm_alloc(&physical)) { return 0; }
+    page_zero(physical);
+    mm->pt[slot]=physical|flags|PRESENT|USER;
+    return physical;
+}
+
+static int find_free_heap_slots_locked(const struct addr_space *mm,unsigned count,bool need_guard_below)
+{
+    unsigned start=HEAP_FIRST+(need_guard_below ? 1u : 0u);
+    unsigned run=0;
+    for (unsigned s=start;s<HEAP_END;++s) {
+        if (mm->pt[s] || (need_guard_below && mm->pt[s-1] && !run)) {
+            run=0;
+            continue;
+        }
+        if (++run==count) { return (int)(s-count+1); }
+    }
+    return -1;
+}
+
+static void unmap_slots_locked(struct addr_space *mm,unsigned first,unsigned count,bool shootdown)
+{
+    for (unsigned i=0;i<count;++i) {
+        unsigned slot=first+i;
+        if (slot<USER_SLOTS) {
+            uint64_t entry=mm->pt[slot];
+            if (!entry) { continue; }
+            uint64_t physical=entry&FRAME_ADDRESS;
+            mm->pt[slot]=0;
+            if (shootdown) { x86_tlb_shootdown((uintptr_t)mm->pml4,USER_BASE+(uint64_t)slot*PAGE,1); }
+            if (!shared_frame_locked(physical) && !pmm_free(physical)) { x86_fault(); }
+        }
+    }
+}
+
+static struct vm_region *find_region_locked(struct addr_space *mm,uint64_t base,uint32_t pages)
+{
+    for (unsigned i=0;i<VM_REGION_MAX;++i) {
+        if (mm->regions[i].used && mm->regions[i].base==base &&
+            (!pages || mm->regions[i].pages==pages)) { return &mm->regions[i]; }
     }
     return NULL;
 }
 
-static void init_tables(struct process *p)
+static struct vm_region *alloc_region_locked(struct addr_space *mm)
 {
-    memcpy(p->pdpt,x86_pdpt,4*sizeof(uint64_t));
-    p->pdpt[4]=(uintptr_t)p->pd|7;
-    p->pml4[0]=(uintptr_t)p->pdpt|7;
-    p->pd[0]=(uintptr_t)p->pt|7;
+    for (unsigned i=0;i<VM_REGION_MAX;++i) {
+        if (!mm->regions[i].used) { return &mm->regions[i]; }
+    }
+    return NULL;
 }
 
-static int64_t start_child(struct x86_frame *frame,bool fork)
+static int64_t vm_map_anon(struct addr_space *mm,uint64_t req_va,uint64_t bytes,uint64_t prot,uint64_t flags)
 {
-    if (active->done) { return UOS_EBUSY; }
-    struct process *child=free_process();
-    if (!child) { return UOS_ENOSPC; }
-    struct x86_frame start=*frame;
-    if (fork) {
-        init_tables(child);
-        child->args=active->args;
-        memcpy(child->files,active->files,sizeof(child->files));
-        for (unsigned i=0;i<USER_SLOTS;++i) {
-            uint64_t entry=active->pt[i];
-            if (entry&WRITABLE) { active->pt[i]=entry=(entry&~(uint64_t)WRITABLE)|COW; }
-            child->pt[i]=entry;
+    if (!bytes || (bytes%PAGE) || bytes>(uint64_t)(HEAP_END-HEAP_FIRST)*PAGE) { return UOS_ERROR; }
+    if ((prot&UOS_WRITE) && (prot&UOS_PROT_EXEC)) { return UOS_EACCES; }
+    if ((prot&~(uint64_t)(UOS_READ|UOS_WRITE|UOS_PROT_EXEC)) ||
+        !(flags&UOS_MAP_ANON) || (flags&~(uint64_t)(UOS_MAP_PRIVATE|UOS_MAP_SHARED|UOS_MAP_ANON))) {
+        return UOS_ERROR;
+    }
+    unsigned pages=(unsigned)(bytes/PAGE);
+    uint64_t pte_flags=(prot&UOS_WRITE ? WRITABLE : 0)|(prot&UOS_PROT_EXEC ? 0 : NOEXEC);
+    struct x86_lock_guard vg=x86_lock(&vm_lock);
+    struct vm_region *reg=alloc_region_locked(mm);
+    if (!reg) { x86_unlock(vg);return UOS_ENOSPC; }
+    unsigned first;
+    if (req_va) {
+        if (req_va%PAGE || req_va<USER_BASE+(uint64_t)HEAP_FIRST*PAGE) {
+            x86_unlock(vg);return UOS_ERROR;
+        }
+        uint64_t slot64=(req_va-USER_BASE)/PAGE;
+        if (slot64>=HEAP_END || pages>HEAP_END-(unsigned)slot64) { x86_unlock(vg);return UOS_ERROR; }
+        first=(unsigned)slot64;
+        for (unsigned i=0;i<pages;++i) {
+            if (mm->pt[first+i]) { x86_unlock(vg);return UOS_ENOMEM; }
         }
     } else {
-        if (!frame->rsi || frame->rsi>UOS_SPAWN_TIMEOUT_MAX || frame->rdx ||
-            (frame->rax==UOS_SYS_SPAWN_EX && frame->r10)) { return UOS_ERROR; }
-        if (!user_range(frame->rdi,sizeof(struct app_args),false)) { return UOS_EFAULT; }
-        struct app_args args;
-        memcpy(&args,(const void *)(uintptr_t)frame->rdi,sizeof(args));
-        if (!load_user(child,&args,&start)) { return UOS_ENOENT; }
+        int found=find_free_heap_slots_locked(mm,pages,false);
+        if (found<0) { x86_unlock(vg);return UOS_ENOMEM; }
+        first=(unsigned)found;
     }
-    child->parent=active;
-    child->pid=next_pid++;
-    active->suspended=*frame;
-    *frame=start;
-    switch_process(child);
+    for (unsigned i=0;i<pages;++i) {
+        if (!map_user_page_locked(mm,first+i,pte_flags)) {
+            unmap_slots_locked(mm,first,i,false);
+            x86_unlock(vg);
+            return UOS_ENOMEM;
+        }
+    }
+    uint64_t va=USER_BASE+(uint64_t)first*PAGE;
+    uint64_t cr3=(uintptr_t)mm->pml4;
+    bool need_shootdown=mm->refcount>1;
+    *reg=(struct vm_region){.base=va,.pages=pages,.rights=(uint8_t)prot,.used=true};
+    x86_unlock(vg);
+    if (need_shootdown) { x86_tlb_shootdown(cr3,va,pages); }
+    return (int64_t)va;
+}
+
+static int64_t unmap_and_free_slots(struct addr_space *mm,uint64_t base,uint64_t bytes,bool exact_zero)
+{
+    uint64_t pas[HEAP_END-HEAP_FIRST];
+    unsigned saved=0;
+    struct x86_lock_guard vg=x86_lock(&vm_lock);
+    uint32_t expected_pages=exact_zero ? 0 : (uint32_t)(bytes/PAGE);
+    struct vm_region *reg=find_region_locked(mm,base,expected_pages);
+    if (!reg) { x86_unlock(vg);return UOS_ERROR; }
+    unsigned first=(unsigned)((reg->base-USER_BASE)/PAGE);
+    unsigned count=reg->pages;
+    for (unsigned i=0;i<count;++i) {
+        uint64_t entry=mm->pt[first+i];
+        mm->pt[first+i]=0;
+        if (entry && saved<sizeof(pas)/sizeof(pas[0])) { pas[saved++]=entry&FRAME_ADDRESS; }
+    }
+    reg->used=false;
+    reg->base=0;reg->pages=0;reg->rights=0;
+    uint64_t cr3=(uintptr_t)mm->pml4;
+    x86_unlock(vg);
+
+    x86_tlb_shootdown(cr3,base,count);
+
+    if (saved) {
+        struct x86_lock_guard vg2=x86_lock(&vm_lock);
+        for (unsigned i=0;i<saved;++i) {
+            if (!shared_frame_locked(pas[i]) && !pmm_free(pas[i])) { x86_fault(); }
+        }
+        x86_unlock(vg2);
+    }
     return 0;
 }
 
-static int64_t replace_process(struct x86_frame *frame)
+static int64_t vm_unmap_region(struct addr_space *mm,uint64_t base,uint64_t bytes,bool exact_zero)
 {
-    if (!user_range(frame->rdi,sizeof(struct app_args),false)) { return UOS_EFAULT; }
-    struct process *next=free_process();
-    if (!next) { return UOS_ENOSPC; }
-    struct app_args args;
-    memcpy(&args,(const void *)(uintptr_t)frame->rdi,sizeof(args));
-    if (!load_user(next,&args,frame)) { return UOS_ENOENT; }
-    struct process *old=active;
-    next->parent=old->parent;next->pid=old->pid;next->done=old->done;next->status=old->status;
-    switch_process(next);
-    user_clear(old);
+    if (!base || (base%PAGE)) { return UOS_ERROR; }
+    if (!exact_zero && (!bytes || (bytes%PAGE))) { return UOS_ERROR; }
+    return unmap_and_free_slots(mm,base,bytes,exact_zero);
+}
+
+static int64_t vm_protect_region(struct addr_space *mm,uint64_t base,uint64_t bytes,uint64_t prot)
+{
+    if (!base || (base%PAGE) || !bytes || (bytes%PAGE)) { return UOS_ERROR; }
+    if ((prot&UOS_WRITE) && (prot&UOS_PROT_EXEC)) { return UOS_EACCES; }
+    if (prot&~(uint64_t)(UOS_READ|UOS_WRITE|UOS_PROT_EXEC)) { return UOS_ERROR; }
+    unsigned pages=(unsigned)(bytes/PAGE);
+    struct x86_lock_guard vg=x86_lock(&vm_lock);
+    struct vm_region *reg=find_region_locked(mm,base,pages);
+    if (!reg) {
+        /* Also allow sub-range if contained inside a mapped region. */
+        for (unsigned i=0;i<VM_REGION_MAX;++i) {
+            struct vm_region *r=&mm->regions[i];
+            if (!r->used) { continue; }
+            uint64_t end=r->base+(uint64_t)r->pages*PAGE;
+            if (base>=r->base && base+bytes<=end) { reg=r;break; }
+        }
+    }
+    if (!reg) { x86_unlock(vg);return UOS_ERROR; }
+    unsigned first=(unsigned)((base-USER_BASE)/PAGE);
+    for (unsigned i=0;i<pages;++i) {
+        unsigned slot=first+i;
+        uint64_t entry=mm->pt[slot];
+        if ((entry&(PRESENT|USER))!=(PRESENT|USER)) { x86_unlock(vg);return UOS_ERROR; }
+        if ((prot&UOS_WRITE) && (entry&COW)) {
+            if (!break_cow_locked(mm,slot,NULL)) { x86_unlock(vg);return UOS_ENOMEM; }
+            entry=mm->pt[slot];
+        }
+        entry&=~(uint64_t)(WRITABLE|COW|NOEXEC);
+        if (prot&UOS_WRITE) { entry|=WRITABLE; }
+        if (!(prot&UOS_PROT_EXEC)) { entry|=NOEXEC; }
+        mm->pt[slot]=entry;
+    }
+    reg->rights=(uint8_t)prot;
+    uint64_t cr3=(uintptr_t)mm->pml4;
+    x86_unlock(vg);
+    x86_tlb_shootdown(cr3,base,pages);
     return 0;
 }
 
-static bool data_path(uint64_t source,uint64_t bytes,char out[RAMFS_PATH_MAX])
+static bool load_user(struct addr_space *mm,const struct app_args *args,struct app_args *args_out,struct x86_frame *frame)
 {
-    if (bytes<5 || bytes>=RAMFS_PATH_MAX || !user_range(source,bytes,false)) { return false; }
-    const char *p=(const void *)(uintptr_t)source;
-    if (p[0]!='/' || p[1]!='d' || p[2]!='a' || p[3]!='t' || p[4]!='a' || (bytes>5 && p[5]!='/')) { return false; }
+    if (!mm || !app_args_valid(args)) { return false; }
+    const char *name=args->bytes;
+    if (name[0]=='/' && name[1]=='b' && name[2]=='o' && name[3]=='o' && name[4]=='t' && name[5]=='/') { name+=5; }
+    struct x86_lock_guard fg=x86_lock(&fs_lock);
+    struct fat32_file file;
+    if (fat32_open(&boot_volume,name,&file)!=FS_OK || !file.entry.size || file.entry.size>65536) {
+        x86_unlock(fg);return false;
+    }
+    unsigned char *elf=kheap_alloc(file.entry.size);
+    if (!elf) { x86_unlock(fg);return false; }
+    size_t size=0;
+    bool read_ok=fat32_file_read(&file,0,elf,file.entry.size,&size)==FS_OK && size==file.entry.size;
+    x86_unlock(fg);
+
+    struct app_image_plan plan;
+    bool ok=read_ok && app_elf_plan(elf,size,&plan)==APP_ELF_OK &&
+        plan.end<=USER_BASE+(uint64_t)HEAP_FIRST*PAGE;
+    struct x86_lock_guard vg=x86_lock(&vm_lock);
+    for (unsigned i=0;ok && i<plan.count;++i) {
+        const struct app_segment *s=&plan.segments[i];
+        uint64_t flags=(s->flags&APP_PF_W ? WRITABLE : 0)|(s->flags&APP_PF_X ? 0 : NOEXEC);
+        unsigned slot=(unsigned)((s->vaddr-USER_BASE)/PAGE);
+        for (uint64_t offset=0;offset<s->memsz;offset+=PAGE,++slot) {
+            uint64_t physical=map_user_page_locked(mm,slot,flags);
+            if (!physical) { ok=false;break; }
+            if (offset>=s->filesz) { continue; }
+            size_t remaining=s->filesz-offset;
+            memcpy((void *)(uintptr_t)physical,elf+s->offset+offset,remaining<PAGE ? remaining : PAGE);
+        }
+    }
+    for (unsigned i=STACK_FIRST;ok && i<USER_SLOTS;++i) {
+        ok=map_user_page_locked(mm,i,WRITABLE|NOEXEC)!=0;
+    }
+    x86_unlock(vg);
+    if (!kheap_free(elf)) { x86_fault(); }
+    if (!ok) { return false; }
+    *args_out=*args;
+    *frame=(struct x86_frame){
+        .rip=plan.entry,.cs=0x23,.rflags=0x202,.rsp=USER_BASE+(uint64_t)USER_SLOTS*PAGE,.ss=0x1b};
+    return true;
+}
+
+static void wakeup_idle_cpu_locked(unsigned mask)
+{
+    struct cpu_local *self=x86_this_cpu();
+    unsigned count=x86_cpu_count();
+    /* Prefer waking an idle AP first so children spread across cores immediately. */
+    for (unsigned pass=0;pass<2;++pass) {
+        for (unsigned slot=0;slot<count;++slot) {
+            if (slot==self->slot) { continue; }
+            if (pass==0 && slot==0) { continue; }
+            if (!(mask&(1u<<slot))) { continue; }
+            struct cpu_local *c=x86_cpu_by_slot(slot);
+            if (c && c->online && !c->active) {
+                x86_resched_cpu(slot);
+                return;
+            }
+        }
+    }
+}
+
+static struct process *pick_next_locked(unsigned cpu_slot)
+{
+    unsigned start=(rr_cursor[cpu_slot]+1)%PROCESS_SLOTS;
+    for (unsigned i=0;i<PROCESS_SLOTS;++i) {
+        unsigned idx=(start+i)%PROCESS_SLOTS;
+        struct process *p=&processes[idx];
+        if (p->state==PROC_RUNNABLE && (p->affinity&(1u<<cpu_slot))) {
+            rr_cursor[cpu_slot]=idx;
+            return p;
+        }
+    }
+    return NULL;
+}
+
+static bool switch_to_next_in_trap(struct x86_frame *frame)
+{
+    struct cpu_local *cpu=x86_this_cpu();
+    struct x86_lock_guard sg=x86_lock(&sched_lock);
+    struct process *next=pick_next_locked(cpu->slot);
+    if (!next) {
+        x86_unlock(sg);
+        return false;
+    }
+    next->state=PROC_RUNNING;
+    next->last_cpu=cpu->slot;
+    next->visited_mask|=1u<<cpu->slot;
+    next->slice_left=QUANTUM_TICKS;
+    cpu->active=next;
+    *frame=next->frame;
+    load_mm_cr3(next->mm);
+    x86_wrmsr(0xc0000100,next->fs_base);
+    x86_unlock(sg);
+    return true;
+}
+
+static void close_process_net(struct process *p)
+{
+    struct x86_lock_guard ng=x86_lock(&net_lock);
+    udp_close_owner((uintptr_t)p);
+    tcp_close_owner((uintptr_t)p,now_ms());
+    x86_unlock(ng);
+}
+
+static enum fs_result data_sync(void);
+static void stop_all_timers(void)
+{
+    x86_lapic[0x320/4]=1u<<16|X86_TIMER_VECTOR;
+}
+
+static _Noreturn void shutdown_halt(void)
+{
+    out8(0xf4,0x10);
+    for (;;) { __asm__ volatile("cli; hlt"); }
+}
+
+static void terminate_current(struct x86_frame *frame,unsigned status,bool faulted,uint64_t faddr,uint64_t fcode)
+{
+    struct cpu_local *cpu=x86_this_cpu();
+    struct process *p=cpu->active;
+    if (!p) { x86_fault(); }
+    struct addr_space *mm=p->mm;
+    uint64_t stack_va=p->thread_stack_base;
+    uint32_t stack_pages=p->thread_stack_pages;
+    bool root_process=!p->parent_pid && !p->is_thread;
+
+    /* Detach CPU and user address space before freeing or zombifying. */
+    (void)x86_irq_save();
+    p->mm=NULL;
+    cpu->active=NULL;
+    load_mm_cr3(NULL);
+    x86_wrmsr(0xc0000100,0);
+    __asm__ volatile("sti":::"memory");
+
+    close_process_net(p);
+    if (p->is_thread && stack_va && mm) {
+        (void)unmap_and_free_slots(mm,stack_va,(uint64_t)stack_pages*PAGE,false);
+    }
+    mm_release(mm);
+
+    if (root_process) {
+        if (status) { x86_fault_msg("FAIL: x86_64 EL0 program\n"); }
+        if (!shell_running) {
+            x86_console_print("PASS: x86_64 Ring 3 SYSCALL/SYSRET and supervisor-pointer rejection.\n");
+            shell_running=true;
+            memset(p,0,sizeof(*p));
+            struct addr_space *shell_mm=mm_alloc_new();
+            struct app_args args;
+            if (!shell_mm || !app_args_parse("/SHELL.ELF",&args) ||
+                !load_user(shell_mm,&args,&p->args,&p->frame)) { x86_fault(); }
+            p->mm=shell_mm;
+            p->pid=__atomic_fetch_add(&next_pid,1,__ATOMIC_RELAXED);
+            p->affinity=x86_cpu_online_mask();
+            p->state=PROC_RUNNING;
+            p->last_cpu=cpu->slot;
+            p->visited_mask=1u<<cpu->slot;
+            p->slice_left=QUANTUM_TICKS;
+            cpu->active=p;
+            *frame=p->frame;
+            load_mm_cr3(p->mm);
+            return;
+        }
+        memset(p,0,sizeof(*p));
+        /* Wait briefly until secondary CPUs are completely idle before cleanup verification. */
+        unsigned count=x86_cpu_count();
+        for (unsigned wait=0;wait<1000000;++wait) {
+            bool busy=false;
+            for (unsigned s=0;s<count;++s) {
+                struct cpu_local *c=x86_cpu_by_slot(s);
+                if (c && __atomic_load_n(&c->active,__ATOMIC_ACQUIRE)) { busy=true;break; }
+            }
+            if (!busy) { break; }
+            __asm__ volatile("pause");
+        }
+        stop_all_timers();
+        struct x86_lock_guard ng=x86_lock(&net_lock);
+        x86_virtio_net_stop();
+        x86_unlock(ng);
+        struct x86_lock_guard fg=x86_lock(&fs_lock);
+        enum fs_result synced=data_sync();
+        x86_unlock(fg);
+        if (pmm_free_pages()!=free_pages || !kheap_check() || synced!=FS_OK) { x86_fault(); }
+        x86_console_print("PASS: x86_64 interactive shell exited cleanly.\n");
+        shutdown_halt();
+    }
+
+    struct x86_lock_guard sg=x86_lock(&sched_lock);
+    p->exit_status=status;
+    p->faulted=faulted;
+    p->fault_addr=faddr;
+    p->fault_code=fcode;
+    p->state=PROC_ZOMBIE;
+    struct process *parent=find_process_locked(p->parent_pid);
+    if (parent && parent->state==PROC_BLOCKED && parent->wait_pid==p->pid &&
+        parent->wait_kind==(p->is_thread ? WAIT_THREAD : WAIT_CHILD)) {
+        parent->frame.rax=status;
+        uint32_t mask=parent->affinity;
+        parent->wait_kind=WAIT_NONE;
+        parent->wait_pid=0;
+        parent->state=PROC_RUNNABLE;
+        memset(p,0,sizeof(*p));
+        wakeup_idle_cpu_locked(mask);
+    }
+    x86_unlock(sg);
+    if (!switch_to_next_in_trap(frame)) {
+        x86_enter_idle(cpu->sched_rsp);
+    }
+}
+
+_Noreturn void x86_cpu_idle(void)
+{
+    struct cpu_local *cpu=x86_this_cpu();
+    for (;;) {
+        (void)x86_irq_save();
+        struct x86_lock_guard sg=x86_lock(&sched_lock);
+        struct process *next=pick_next_locked(cpu->slot);
+        if (next) {
+            next->state=PROC_RUNNING;
+            next->last_cpu=cpu->slot;
+            next->visited_mask|=1u<<cpu->slot;
+            next->slice_left=QUANTUM_TICKS;
+            cpu->active=next;
+            struct x86_frame *slot=(struct x86_frame *)(cpu->kernel_rsp-sizeof(struct x86_frame));
+            *slot=next->frame;
+            load_mm_cr3(next->mm);
+            x86_wrmsr(0xc0000100,next->fs_base);
+            x86_unlock(sg);
+            x86_switch_to_frame(slot);
+        }
+        x86_unlock(sg);
+        if (cpu->is_bsp) {
+            __asm__ volatile("sti":::"memory");
+            poll_net();
+            __asm__ volatile("cli":::"memory");
+        }
+        __asm__ volatile("sti; hlt; cli":::"memory");
+    }
+}
+
+static bool data_path(struct addr_space *mm,uint64_t source,uint64_t bytes,char out[RAMFS_PATH_MAX])
+{
+    if (bytes<5 || bytes>=RAMFS_PATH_MAX) { return false; }
+    char raw[RAMFS_PATH_MAX];
+    if (!copy_from_user(mm,raw,source,(size_t)bytes)) { return false; }
+    if (raw[0]!='/' || raw[1]!='d' || raw[2]!='a' || raw[3]!='t' || raw[4]!='a' ||
+        (bytes>5 && raw[5]!='/')) { return false; }
     if (bytes==5) { memcpy(out,"/",2);return true; }
     for (unsigned i=5;i<bytes;++i) {
-        if ((unsigned char)p[i]<32 || (unsigned char)p[i]>126) { return false; }
-        out[i-5]=p[i];
+        if ((unsigned char)raw[i]<32 || (unsigned char)raw[i]>126) { return false; }
+        out[i-5]=raw[i];
     }
     out[bytes-5]=0;
     return true;
@@ -460,14 +798,14 @@ static enum fs_result mount_data_v7(void)
     result=ourfs_v7_check(&volume.journal,&pending);
     if (result==FS_OK && pending) {
         result=ourfs_v7_replay(&volume.journal);
-        if (result==FS_OK) { print("PASS: x86_64 replayed the OurFS v7 redo journal.\n"); }
+        if (result==FS_OK) { x86_console_print("PASS: x86_64 replayed the OurFS v7 redo journal.\n"); }
     }
     if (result!=FS_OK) { return result; }
     size_t needed=ourfs_v7_workspace(&volume);
-    void *workspace=needed ? kmalloc(needed) : NULL;
-    if (!workspace) { return FS_NO_MEMORY; }
+    void *workspace=needed ? kheap_alloc(needed) : NULL;
+    if (needed && !workspace) { return FS_NO_MEMORY; }
     result=ourfs_v7_validate(&volume,workspace,needed);
-    (void)kfree(workspace);
+    if (workspace) { (void)kheap_free(workspace); }
     if (result==FS_OK) { data_v7=volume; }
     return result;
 }
@@ -497,7 +835,7 @@ static enum fs_result v7_mutation(uint64_t call,uint64_t op,const char *path,con
             if (present!=FS_NOT_FOUND) { return present==FS_OK ? FS_ACCESS : present; }
         }
     }
-    struct ourfs_v7_mutation *work=kmalloc(sizeof(*work));
+    struct ourfs_v7_mutation *work=kheap_alloc(sizeof(*work));
     if (!work) { return FS_NO_MEMORY; }
     enum fs_result result;
     switch (call) {
@@ -508,210 +846,940 @@ static enum fs_result v7_mutation(uint64_t call,uint64_t op,const char *path,con
     default:result=op==UOS_VFS_REFLINK ? ourfs_v7_reflink(&data_v7,work,path,target) :
                                         ourfs_v7_snapshot(&data_v7,work,path,target);break;
     }
-    (void)kfree(work);
+    (void)kheap_free(work);
     if (result==FS_IO || result==FS_CORRUPT) { v7_failed=true; }
     return result;
 }
 
-static int64_t data_io(struct x86_frame *frame)
+static int64_t data_io(struct process *p,const struct x86_frame *frame)
 {
     uint64_t a=frame->rdi,b=frame->rsi,c=frame->rdx,d=frame->r10;
     bool v7=data_v7.inode_count!=0;
     if (frame->rax==UOS_SYS_READ || frame->rax==UOS_SYS_CLOSE) {
-        if (!a || a>DATA_HANDLES || !active->files[a-1].path[0]) { return UOS_EBADF; }
-        struct data_handle *file=&active->files[a-1];
+        if (!a || a>DATA_HANDLES || !p->files[a-1].path[0]) { return UOS_EBADF; }
+        struct data_handle *file=&p->files[a-1];
         if (frame->rax==UOS_SYS_CLOSE) { file->path[0]=0;return 0; }
-        if (c>PAGE || !user_range(b,c,true)) { return UOS_EFAULT; }
+        if (c>PAGE) { return UOS_EFAULT; }
         if (!c) { return 0; }
-        size_t got;
-        if (v7_failed) { return UOS_ERROR; }
-        enum fs_result result=v7 ? ourfs_v7_read(&data_v7,file->path,file->cursor,(void *)(uintptr_t)b,(size_t)c,&got) :
-            persist_read(&data_volume,file->path,file->cursor,(void *)(uintptr_t)b,(size_t)c,&got);
+        void *tmp=kheap_alloc((size_t)c);
+        if (!tmp) { return UOS_ENOMEM; }
+        size_t got=0;
+        struct x86_lock_guard fg=x86_lock(&fs_lock);
+        enum fs_result result=v7_failed ? FS_IO :
+            v7 ? ourfs_v7_read(&data_v7,file->path,file->cursor,tmp,(size_t)c,&got) :
+            persist_read(&data_volume,file->path,file->cursor,tmp,(size_t)c,&got);
+        x86_unlock(fg);
+        if (result==FS_OK && !copy_to_user(p->mm,b,tmp,got)) {
+            (void)kheap_free(tmp);return UOS_EFAULT;
+        }
+        (void)kheap_free(tmp);
         if (result!=FS_OK) { return data_result(result); }
-        file->cursor+=(uint32_t)got;return (int64_t)got;
+        file->cursor+=(uint32_t)got;
+        return (int64_t)got;
     }
-    if (!v7 && !data_volume.ready) { return UOS_ENOENT; }
-    if (v7_failed) { return UOS_ERROR; }
-    if (frame->rax==UOS_SYS_SYNC) { return data_result(data_sync()); }
+    struct x86_lock_guard fg=x86_lock(&fs_lock);
+    if (!v7 && !data_volume.ready) { x86_unlock(fg);return UOS_ENOENT; }
+    if (v7_failed) { x86_unlock(fg);return UOS_ERROR; }
+    if (frame->rax==UOS_SYS_SYNC) {
+        enum fs_result r=data_sync();
+        x86_unlock(fg);
+        return data_result(r);
+    }
     char path[RAMFS_PATH_MAX]={0},target[RAMFS_PATH_MAX];
     if (frame->rax==UOS_SYS_VFS_CONTROL) {
-        if (!v7 || (a!=UOS_VFS_REFLINK && a!=UOS_VFS_SNAPSHOT)) { return UOS_ERROR; }
-        if (!v7_writable()) { return UOS_EROFS; }
-        if (!data_path(b,c,path) || !data_path(d,frame->r8,target)) { return UOS_EXDEV; }
-        return data_result(v7_mutation(frame->rax,a,path,target,0,NULL,0));
+        if (!v7 || (a!=UOS_VFS_REFLINK && a!=UOS_VFS_SNAPSHOT)) { x86_unlock(fg);return UOS_ERROR; }
+        if (!v7_writable()) { x86_unlock(fg);return UOS_EROFS; }
+        if (!data_path(p->mm,b,c,path) || !data_path(p->mm,d,frame->r8,target)) { x86_unlock(fg);return UOS_EXDEV; }
+        enum fs_result r=v7_mutation(frame->rax,a,path,target,0,NULL,0);
+        x86_unlock(fg);
+        return data_result(r);
     }
-    if (!data_path(a,b,path)) { return UOS_ENOENT; }
+    if (!data_path(p->mm,a,b,path)) { x86_unlock(fg);return UOS_ENOENT; }
     if (frame->rax==UOS_SYS_OPEN) {
-        if (c!=UOS_READ) { return UOS_EACCES; }
-        bool directory;
-        uint64_t size;
+        if (c!=UOS_READ) { x86_unlock(fg);return UOS_EACCES; }
+        bool directory=false;
+        uint64_t size=0;
         enum fs_result result=v7 ? ourfs_v7_stat(&data_v7,path,&directory,&size) :
                                   persist_stat(&data_volume,path,&directory);
+        x86_unlock(fg);
         if (result!=FS_OK) { return data_result(result); }
         if (directory || (v7 && size>UINT32_MAX)) { return UOS_ERROR; }
         for (unsigned i=0;i<DATA_HANDLES;++i) {
-            if (!active->files[i].path[0]) {
-                memcpy(active->files[i].path,path,sizeof(path));active->files[i].cursor=0;
-                return i+1;
+            if (!p->files[i].path[0]) {
+                memcpy(p->files[i].path,path,sizeof(path));p->files[i].cursor=0;
+                return (int64_t)(i+1);
             }
         }
         return UOS_ENOSPC;
     }
-    if (v7 ? !v7_writable() : !data_volume.device.write) { return UOS_EROFS; }
+    if (v7 ? !v7_writable() : !data_volume.device.write) { x86_unlock(fg);return UOS_EROFS; }
     if (v7) {
-        if (frame->rax==UOS_SYS_RENAME && !data_path(c,d,target)) { return UOS_EXDEV; }
+        if (frame->rax==UOS_SYS_RENAME && !data_path(p->mm,c,d,target)) { x86_unlock(fg);return UOS_EXDEV; }
         bool replace=frame->rax==UOS_SYS_REPLACE;
-        if (replace && (d>OURFS_V7_WRITE_MAX || !user_range(c,d,false))) { return UOS_EFAULT; }
-        enum fs_result result=v7_mutation(frame->rax,0,path,target,c,(const void *)(uintptr_t)c,replace ? (size_t)d : 0);
+        void *payload=NULL;
+        if (replace) {
+            if (d>OURFS_V7_WRITE_MAX) { x86_unlock(fg);return UOS_EFAULT; }
+            payload=kheap_alloc(d ? (size_t)d : 1);
+            if (!payload) { x86_unlock(fg);return UOS_ENOMEM; }
+            if (d && !copy_from_user(p->mm,payload,c,(size_t)d)) {
+                (void)kheap_free(payload);x86_unlock(fg);return UOS_EFAULT;
+            }
+        }
+        enum fs_result result=v7_mutation(frame->rax,0,path,target,c,payload,replace ? (size_t)d : 0);
+        if (payload) { (void)kheap_free(payload); }
+        x86_unlock(fg);
         return result==FS_OK && replace ? (int64_t)d : data_result(result);
     }
+    enum fs_result result;
     switch (frame->rax) {
-    case UOS_SYS_MKDIR:return data_result(persist_mkdir(&data_volume,path));
-    case UOS_SYS_REMOVE:return data_result(persist_remove(&data_volume,path,c!=0));
-    case UOS_SYS_RENAME: {
-        return data_path(c,d,target) ? data_result(persist_rename(&data_volume,path,target)) : UOS_EXDEV;
-    }
+    case UOS_SYS_MKDIR:result=persist_mkdir(&data_volume,path);break;
+    case UOS_SYS_REMOVE:result=persist_remove(&data_volume,path,c!=0);break;
+    case UOS_SYS_RENAME:
+        if (!data_path(p->mm,c,d,target)) { x86_unlock(fg);return UOS_EXDEV; }
+        result=persist_rename(&data_volume,path,target);
+        break;
     case UOS_SYS_REPLACE: {
-        if (d>DATA_V5_FILE_BYTES || !user_range(c,d,false)) { return UOS_EFAULT; }
-        enum fs_result result=persist_write(&data_volume,path,(const void *)(uintptr_t)c,(size_t)d,false);
+        if (d>DATA_V5_FILE_BYTES) { x86_unlock(fg);return UOS_EFAULT; }
+        void *payload=kheap_alloc(d ? (size_t)d : 1);
+        if (!payload) { x86_unlock(fg);return UOS_ENOMEM; }
+        if (d && !copy_from_user(p->mm,payload,c,(size_t)d)) {
+            (void)kheap_free(payload);x86_unlock(fg);return UOS_EFAULT;
+        }
+        result=persist_write(&data_volume,path,payload,(size_t)d,false);
+        (void)kheap_free(payload);
+        x86_unlock(fg);
         return result==FS_OK ? (int64_t)d : data_result(result);
+    }
+    default:result=FS_BAD_ARGUMENT;break;
+    }
+    x86_unlock(fg);
+    return data_result(result);
+}
+
+static int64_t readline(struct process *p,uint64_t pointer,uint64_t capacity)
+{
+    if (!capacity || capacity>PAGE) { return UOS_EFAULT; }
+    char *line=kheap_alloc((size_t)capacity);
+    if (!line) { return UOS_ENOMEM; }
+    unsigned used=0;
+    bool overflow=false;
+    for (;;) {
+        while (!(in8(COM+5)&1)) {
+            poll_net();
+            __asm__ volatile("sti; pause; cli":::"memory");
+        }
+        unsigned c=in8(COM);
+        if (c=='\n' && skip_lf) { skip_lf=false;continue; }
+        skip_lf=c=='\r';
+        if (c=='\r' || c=='\n') { x86_console_print("\r\n");break; }
+        if (c==4 && !used) { (void)kheap_free(line);return UOS_EOF; }
+        if (c==8 || c==127) {
+            if (used && !overflow) { --used;x86_console_print("\b \b"); }
+        } else if (c>=32 && c<127) {
+            if (used+1>=capacity) { overflow=true; }
+            if (!overflow) {
+                line[used++]=(char)c;
+                char s[2]={(char)c,0};
+                x86_console_print(s);
+            }
+        }
+    }
+    line[used]=0;
+    bool ok=copy_to_user(p->mm,pointer,line,used+1);
+    (void)kheap_free(line);
+    if (!ok) { return UOS_EFAULT; }
+    return overflow ? UOS_ERROR : (int64_t)used;
+}
+
+static struct process *alloc_process_slot_locked(void)
+{
+    for (unsigned i=0;i<PROCESS_SLOTS;++i) {
+        if (processes[i].state==PROC_FREE) { return &processes[i]; }
+    }
+    return NULL;
+}
+
+static int64_t start_child(struct process *active,const struct x86_frame *frame,bool fork)
+{
+    struct addr_space *child_mm=mm_alloc_new();
+    if (!child_mm) { return UOS_ENOSPC; }
+    struct x86_frame child_frame=*frame;
+    struct app_args child_args=active->args;
+    uint64_t deadline=0;
+
+    if (fork) {
+        struct x86_lock_guard vg=x86_lock(&vm_lock);
+        child_mm->regions[0].used=false;
+        memcpy(child_mm->regions,active->mm->regions,sizeof(child_mm->regions));
+        bool downgraded=false;
+        for (unsigned i=0;i<USER_SLOTS;++i) {
+            uint64_t entry=active->mm->pt[i];
+            if (entry&WRITABLE) {
+                active->mm->pt[i]=entry=(entry&~(uint64_t)WRITABLE)|COW;
+                downgraded=true;
+            }
+            child_mm->pt[i]=entry;
+        }
+        uint64_t active_cr3=(uintptr_t)active->mm->pml4;
+        x86_unlock(vg);
+        if (downgraded) { x86_tlb_shootdown(active_cr3,USER_BASE,USER_SLOTS); }
+        child_frame.rax=0;
+    } else {
+        if (!frame->rsi || frame->rsi>UOS_SPAWN_TIMEOUT_MAX || frame->rdx ||
+            (frame->rax==UOS_SYS_SPAWN_EX && (frame->r10&~UOS_SPAWN_TERMINAL_IDLE))) {
+            mm_release(child_mm);
+            return UOS_ERROR;
+        }
+        struct app_args args;
+        if (!copy_from_user(active->mm,&args,frame->rdi,sizeof(args))) {
+            mm_release(child_mm);
+            return UOS_EFAULT;
+        }
+        if (!load_user(child_mm,&args,&child_args,&child_frame)) {
+            mm_release(child_mm);
+            return UOS_ENOENT;
+        }
+        deadline=now_ticks()+frame->rsi*100ULL;
+    }
+
+    struct x86_lock_guard sg=x86_lock(&sched_lock);
+    struct process *child=alloc_process_slot_locked();
+    if (!child) {
+        x86_unlock(sg);
+        mm_release(child_mm);
+        return UOS_ENOSPC;
+    }
+    memset(child,0,sizeof(*child));
+    child->frame=child_frame;
+    child->mm=child_mm;
+    child->args=child_args;
+    if (fork) { memcpy(child->files,active->files,sizeof(child->files)); }
+    child->pid=__atomic_fetch_add(&next_pid,1,__ATOMIC_RELAXED);
+    child->parent_pid=active->pid;
+    child->fs_base=fork ? active->fs_base : 0;
+    child->deadline_tick=deadline;
+    child->affinity=active->affinity;
+    child->state=PROC_RUNNABLE;
+    uint64_t child_pid=child->pid;
+    wakeup_idle_cpu_locked(child->affinity);
+    x86_unlock(sg);
+    return (int64_t)child_pid;
+}
+
+static int64_t create_thread(struct process *active,const struct x86_frame *frame)
+{
+    uint64_t entry=frame->rdi,arg=frame->rsi,tls=frame->rdx,ret_stub=frame->r10;
+    if (!entry || !ret_stub || !check_user_code(active->mm,entry) ||
+        !check_user_code(active->mm,ret_stub)) { return UOS_EFAULT; }
+
+    struct x86_lock_guard vg=x86_lock(&vm_lock);
+    struct vm_region *reg=alloc_region_locked(active->mm);
+    if (!reg) { x86_unlock(vg);return UOS_ENOSPC; }
+    int first=find_free_heap_slots_locked(active->mm,UOS_THREAD_STACK_PAGES,true);
+    if (first<0) { x86_unlock(vg);return UOS_ENOMEM; }
+    for (unsigned i=0;i<UOS_THREAD_STACK_PAGES;++i) {
+        if (!map_user_page_locked(active->mm,(unsigned)first+i,WRITABLE|NOEXEC)) {
+            unmap_slots_locked(active->mm,(unsigned)first,i,false);
+            x86_unlock(vg);
+            return UOS_ENOMEM;
+        }
+    }
+    uint64_t stack_base=USER_BASE+(uint64_t)first*PAGE;
+    uint64_t stack_top=stack_base+(uint64_t)UOS_THREAD_STACK_PAGES*PAGE;
+    uint64_t initial_rsp=stack_top-8;
+    *reg=(struct vm_region){.base=stack_base,.pages=UOS_THREAD_STACK_PAGES,
+        .rights=UOS_READ|UOS_WRITE,.used=true};
+    if (!copy_user_locked(active->mm,initial_rsp,&ret_stub,sizeof(ret_stub),true,NULL)) {
+        unmap_slots_locked(active->mm,(unsigned)first,UOS_THREAD_STACK_PAGES,false);
+        reg->used=false;
+        x86_unlock(vg);
+        return UOS_EFAULT;
+    }
+    ++active->mm->refcount;
+    uint64_t active_cr3=(uintptr_t)active->mm->pml4;
+    x86_unlock(vg);
+    x86_tlb_shootdown(active_cr3,stack_base,UOS_THREAD_STACK_PAGES);
+
+    struct x86_lock_guard sg=x86_lock(&sched_lock);
+    struct process *t=alloc_process_slot_locked();
+    if (!t) {
+        x86_unlock(sg);
+        (void)unmap_and_free_slots(active->mm,stack_base,(uint64_t)UOS_THREAD_STACK_PAGES*PAGE,false);
+        mm_release(active->mm);
+        return UOS_ENOSPC;
+    }
+    memset(t,0,sizeof(*t));
+    t->mm=active->mm;
+    t->args=active->args;
+    t->pid=__atomic_fetch_add(&next_pid,1,__ATOMIC_RELAXED);
+    t->parent_pid=active->pid;
+    t->fs_base=tls;
+    t->thread_stack_base=stack_base;
+    t->thread_stack_pages=UOS_THREAD_STACK_PAGES;
+    t->is_thread=true;
+    t->affinity=active->affinity;
+    t->state=PROC_RUNNABLE;
+    t->frame=(struct x86_frame){
+        .rdi=arg,.rip=entry,.cs=0x23,.rflags=0x202,.rsp=initial_rsp,.ss=0x1b};
+    uint64_t tid=t->pid;
+    wakeup_idle_cpu_locked(t->affinity);
+    x86_unlock(sg);
+    return (int64_t)tid;
+}
+
+static int64_t replace_process(struct process *active,struct x86_frame *frame)
+{
+    struct app_args args;
+    if (!copy_from_user(active->mm,&args,frame->rdi,sizeof(args))) { return UOS_EFAULT; }
+    struct addr_space *next_mm=mm_alloc_new();
+    if (!next_mm) { return UOS_ENOSPC; }
+    struct x86_frame next_frame=*frame;
+    struct app_args next_args;
+    if (!load_user(next_mm,&args,&next_args,&next_frame)) {
+        mm_release(next_mm);
+        return UOS_ENOENT;
+    }
+    struct addr_space *old_mm=active->mm;
+    uint64_t flags=x86_irq_save();
+    active->mm=next_mm;
+    active->args=next_args;
+    active->fs_base=0;
+    *frame=next_frame;
+    load_mm_cr3(next_mm);
+    x86_wrmsr(0xc0000100,0);
+    x86_irq_restore(flags);
+    mm_release(old_mm);
+    return 0;
+}
+
+static int64_t block_wait_locked(struct process *active,struct x86_frame *frame,
+                                 uint64_t target_pid,bool thread,bool *switched)
+{
+    struct cpu_local *cpu=x86_this_cpu();
+    struct x86_lock_guard sg=x86_lock(&sched_lock);
+    struct process *child=NULL;
+    for (unsigned i=0;i<PROCESS_SLOTS;++i) {
+        struct process *c=&processes[i];
+        if (c->state!=PROC_FREE && c->pid==target_pid && c->parent_pid==active->pid &&
+            c->is_thread==thread) {
+            child=c;break;
+        }
+    }
+    if (!child) { x86_unlock(sg);return UOS_ECHILD; }
+    if (child->state==PROC_ZOMBIE) {
+        int64_t status=(int64_t)child->exit_status;
+        memset(child,0,sizeof(*child));
+        x86_unlock(sg);
+        return status;
+    }
+    active->wait_pid=target_pid;
+    active->wait_kind=thread ? WAIT_THREAD : WAIT_CHILD;
+    active->state=PROC_BLOCKED;
+    active->frame=*frame;
+    cpu->active=NULL;
+    load_mm_cr3(NULL);
+    x86_wrmsr(0xc0000100,0);
+    x86_unlock(sg);
+    if (!switch_to_next_in_trap(frame)) {
+        x86_enter_idle(cpu->sched_rsp);
+    }
+    *switched=true;
+    return 0;
+}
+
+static void yield_to_scheduler(struct process *active,struct x86_frame *frame,bool *switched)
+{
+    struct cpu_local *cpu=x86_this_cpu();
+    struct x86_lock_guard sg=x86_lock(&sched_lock);
+    active->frame=*frame;
+    active->state=PROC_RUNNABLE;
+    cpu->active=NULL;
+    load_mm_cr3(NULL);
+    x86_wrmsr(0xc0000100,0);
+    x86_unlock(sg);
+    if (!switch_to_next_in_trap(frame)) {
+        x86_enter_idle(cpu->sched_rsp);
+    }
+    *switched=true;
+}
+
+static int64_t net_syscall(struct process *p,const struct x86_frame *frame)
+{
+    uint64_t number=frame->rax,a=frame->rdi,b=frame->rsi,c=frame->rdx,d=frame->r10;
+    switch (number) {
+    case UOS_SYS_UDP_OPEN: {
+        struct uos_udp_peer peer;
+        if (!copy_from_user(p->mm,&peer,a,sizeof(peer))) { return UOS_EFAULT; }
+        struct x86_lock_guard ng=x86_lock(&net_lock);
+        int64_t r=udp_open((uintptr_t)p,&peer);
+        x86_unlock(ng);
+        return r;
+    }
+    case UOS_SYS_UDP_SEND: {
+        if (c>UOS_UDP_MAX_BYTES) { return UOS_EMSGSIZE; }
+        unsigned char buf[UOS_UDP_MAX_BYTES];
+        if (c && !copy_from_user(p->mm,buf,b,(size_t)c)) { return UOS_EFAULT; }
+        struct x86_lock_guard ng=x86_lock(&net_lock);
+        int64_t r=udp_send((uintptr_t)p,a,c ? buf : NULL,(size_t)c,now_ms());
+        if (r>=0) { x86_virtio_net_poll(now_ms()); }
+        x86_unlock(ng);
+        crypto_wipe(buf,(size_t)c);
+        return r;
+    }
+    case UOS_SYS_UDP_RECV: {
+        if (c>UOS_UDP_MAX_BYTES || d>UOS_UDP_MAX_WAIT_MS) { return UOS_ERROR; }
+        unsigned char buf[UOS_UDP_MAX_BYTES];
+        uint64_t end=now_ms()+d;
+        for (;;) {
+            struct x86_lock_guard ng=x86_lock(&net_lock);
+            x86_virtio_net_poll(now_ms());
+            int64_t r=udp_recv((uintptr_t)p,a,c ? buf : NULL,(size_t)c);
+            x86_unlock(ng);
+            if (r>=0) {
+                if (r>0 && !copy_to_user(p->mm,b,buf,(size_t)r)) {
+                    crypto_wipe(buf,(size_t)r);return UOS_EFAULT;
+                }
+                crypto_wipe(buf,(size_t)r);
+                return r;
+            }
+            if (r!=UOS_EAGAIN || !d) { return r; }
+            if (p->cancel_pending || (p->deadline_tick && now_ticks()>=p->deadline_tick)) { return UOS_EINTR; }
+            if (now_ms()>=end) { return UOS_ETIMEDOUT; }
+            __asm__ volatile("sti; pause; cli":::"memory");
+        }
+    }
+    case UOS_SYS_UDP_CLOSE: {
+        struct x86_lock_guard ng=x86_lock(&net_lock);
+        int64_t r=udp_close((uintptr_t)p,a);
+        x86_unlock(ng);
+        return r;
+    }
+    case UOS_SYS_TCP_OPEN: {
+        struct uos_tcp_peer peer;
+        if (!copy_from_user(p->mm,&peer,a,sizeof(peer))) { return UOS_EFAULT; }
+        struct x86_lock_guard ng=x86_lock(&net_lock);
+        int64_t r=tcp_open((uintptr_t)p,&peer,now_ms());
+        if (r>0) { x86_virtio_net_poll(now_ms()); }
+        x86_unlock(ng);
+        return r;
+    }
+    case UOS_SYS_TCP_LISTEN: {
+        if (!a || a>65535) { return UOS_ERROR; }
+        struct x86_lock_guard ng=x86_lock(&net_lock);
+        int64_t r=tcp_listen((uintptr_t)p,(uint16_t)a);
+        x86_unlock(ng);
+        return r;
+    }
+    case UOS_SYS_TCP_ACCEPT: {
+        struct x86_lock_guard ng=x86_lock(&net_lock);
+        x86_virtio_net_poll(now_ms());
+        int64_t r=tcp_accept((uintptr_t)p,a);
+        x86_unlock(ng);
+        return r;
+    }
+    case UOS_SYS_TCP_STATUS: {
+        struct x86_lock_guard ng=x86_lock(&net_lock);
+        x86_virtio_net_poll(now_ms());
+        int64_t r=tcp_status((uintptr_t)p,a);
+        x86_unlock(ng);
+        return r;
+    }
+    case UOS_SYS_TCP_SHUTDOWN: {
+        struct x86_lock_guard ng=x86_lock(&net_lock);
+        int64_t r=tcp_shutdown_write((uintptr_t)p,a);
+        if (!r) { x86_virtio_net_poll(now_ms()); }
+        x86_unlock(ng);
+        return r;
+    }
+    case UOS_SYS_TCP_CLOSE: {
+        struct x86_lock_guard ng=x86_lock(&net_lock);
+        int64_t r=tcp_close((uintptr_t)p,a,now_ms());
+        if (!r) { x86_virtio_net_poll(now_ms()); }
+        x86_unlock(ng);
+        return r;
+    }
+    case UOS_SYS_TCP_WRITE: {
+        if (c>UOS_TCP_MAX_BYTES) { return UOS_EMSGSIZE; }
+        unsigned char buf[UOS_TCP_MAX_BYTES];
+        if (c && !copy_from_user(p->mm,buf,b,(size_t)c)) { return UOS_EFAULT; }
+        struct x86_lock_guard ng=x86_lock(&net_lock);
+        x86_virtio_net_poll(now_ms());
+        int64_t r=tcp_write((uintptr_t)p,a,c ? buf : NULL,(size_t)c);
+        x86_virtio_net_poll(now_ms());
+        x86_unlock(ng);
+        crypto_wipe(buf,(size_t)c);
+        return r;
+    }
+    case UOS_SYS_TCP_READ: {
+        if (c>UOS_TCP_MAX_BYTES) { return UOS_EMSGSIZE; }
+        unsigned char buf[UOS_TCP_MAX_BYTES];
+        struct x86_lock_guard ng=x86_lock(&net_lock);
+        x86_virtio_net_poll(now_ms());
+        int64_t r=tcp_read((uintptr_t)p,a,c ? buf : NULL,(size_t)c);
+        if (r>0) { x86_virtio_net_poll(now_ms()); }
+        x86_unlock(ng);
+        if (r>0 && !copy_to_user(p->mm,b,buf,(size_t)r)) {
+            crypto_wipe(buf,(size_t)r);return UOS_EFAULT;
+        }
+        crypto_wipe(buf,r>0 ? (size_t)r : 0);
+        return r;
+    }
+    case UOS_SYS_NET_STATS: {
+        struct uos_net_stats stats={.version=UOS_NET_STATS_VERSION};
+        if (b!=sizeof(stats)) { return UOS_ERROR; }
+        struct x86_lock_guard ng=x86_lock(&net_lock);
+        tcp_stats(&stats.tcp);
+        udp_stats(&stats.udp);
+        x86_unlock(ng);
+        return copy_to_user(p->mm,a,&stats,sizeof(stats)) ? 0 : UOS_EFAULT;
+    }
+    case UOS_SYS_SOCKET_INFO: {
+        struct uos_socket_info info;
+        if ((a!=UOS_EVENT_TCP && a!=UOS_EVENT_UDP) || d!=sizeof(info)) { return UOS_ERROR; }
+        struct x86_lock_guard ng=x86_lock(&net_lock);
+        x86_virtio_net_poll(now_ms());
+        int64_t r=a==UOS_EVENT_TCP ? tcp_socket_info((uintptr_t)p,b,&info) :
+                                     udp_socket_info((uintptr_t)p,b,&info);
+        x86_unlock(ng);
+        if (r) { return r; }
+        return copy_to_user(p->mm,c,&info,sizeof(info)) ? 0 : UOS_EFAULT;
     }
     default:return UOS_ERROR;
     }
 }
 
-static int64_t syscall(struct x86_frame *frame)
+static int64_t event_wait_call(struct process *p,const struct x86_frame *frame)
 {
-    uint64_t number=frame->rax,argument=frame->rdi,bytes=frame->rsi;
-    if (number==UOS_SYS_EXIT) {
-        if (active->parent) {
-            struct process *child=active,*parent=active->parent;
-            parent->done=child->pid;parent->status=(unsigned)(argument&255);
-            *frame=parent->suspended;
-            switch_process(parent);
-            user_clear(child);
-            return (int64_t)parent->done;
+    uint64_t ptr=frame->rdi,count=frame->rsi,wait_ms=frame->rdx,flags=frame->r10;
+    if (flags || !count || count>UOS_EVENT_MAX || wait_ms>UOS_WAIT_MAX_MS) { return UOS_ERROR; }
+    struct uos_event events[UOS_EVENT_MAX];
+    if (!copy_from_user(p->mm,events,ptr,(size_t)count*sizeof(events[0]))) { return UOS_EFAULT; }
+    uint64_t end=now_ms()+wait_ms;
+    for (;;) {
+        unsigned ready_count=0;
+        struct x86_lock_guard ng=x86_lock(&net_lock);
+        x86_virtio_net_poll(now_ms());
+        for (unsigned i=0;i<count;++i) {
+            unsigned mask=0;
+            if (events[i].source==UOS_EVENT_UDP) {
+                mask=udp_ready((uintptr_t)p,events[i].object);
+            } else if (events[i].source==UOS_EVENT_TCP) {
+                mask=tcp_ready((uintptr_t)p,events[i].object);
+            } else {
+                x86_unlock(ng);return UOS_ERROR;
+            }
+            uint16_t revents=(uint16_t)(mask&(events[i].events|UOS_EVENT_HANGUP|UOS_EVENT_ERROR|
+                ((events[i].events&UOS_EVENT_WRITE) ? UOS_EVENT_WRITE_CLOSED : 0)));
+            events[i].revents=revents;
+            if (revents) { ++ready_count; }
         }
-        if (argument) { print("FAIL: x86_64 EL0 program\n");stop(0x11); }
-        if (!shell_running) {
-            print("PASS: x86_64 Ring 3 SYSCALL/SYSRET and supervisor-pointer rejection.\n");
-            shell_running=true;
-            run_user("/SHELL.ELF");
+        x86_unlock(ng);
+        if (ready_count || !wait_ms) {
+            if (!copy_to_user(p->mm,ptr,events,(size_t)count*sizeof(events[0]))) { return UOS_EFAULT; }
+            return (int64_t)ready_count;
         }
-        user_clear(active);
-        if (pages_stats().free_pages!=free_pages || !heap_check() ||
-            data_sync()!=FS_OK) { x86_fault(); }
-        print("PASS: x86_64 interactive shell exited cleanly.\n");
-        stop(0x10);
+        if (p->cancel_pending || (p->deadline_tick && now_ticks()>=p->deadline_tick)) { return UOS_EINTR; }
+        if (now_ms()>=end) {
+            if (!copy_to_user(p->mm,ptr,events,(size_t)count*sizeof(events[0]))) { return UOS_EFAULT; }
+            return 0;
+        }
+        __asm__ volatile("sti; pause; cli":::"memory");
     }
-    if (number==UOS_SYS_FORK || number==UOS_SYS_SPAWN || number==UOS_SYS_SPAWN_EX) {
-        return start_child(frame,number==UOS_SYS_FORK);
+}
+
+static int64_t sched_control_call(struct process *p,struct x86_frame *frame,bool *need_resched)
+{
+    uint64_t action=frame->rdi,pid=frame->rsi,arg=frame->rdx;
+    unsigned online=x86_cpu_online_mask();
+    struct x86_lock_guard sg=x86_lock(&sched_lock);
+    struct process *target=!pid ? p : find_process_locked(pid);
+    if (!target || (target!=p && target->parent_pid!=p->pid)) {
+        x86_unlock(sg);return UOS_ECHILD;
     }
-    if (number==UOS_SYS_EXEC) { return replace_process(frame); }
-    if (number==UOS_SYS_WAIT) {
-        if (!argument || active->done!=argument) { return UOS_ECHILD; }
-        active->done=0;return active->status;
+    if (action==UOS_SCHED_CPU_GET) {
+        struct uos_cpu_schedule info={
+            .affinity=target->affinity,.cpuset=online,.online=online,.cpu=target->last_cpu,
+            .base_priority=UOS_SCHED_NORMAL,.effective_priority=UOS_SCHED_NORMAL,
+            .deadline_cpu=x86_cpu_count(),.visited=target->visited_mask
+        };
+        x86_unlock(sg);
+        return copy_to_user(p->mm,arg,&info,sizeof(info)) ? 0 : UOS_EFAULT;
     }
-    if (number==UOS_SYS_ARGC) { return active->args.count; }
-    if (number==UOS_SYS_ARG) {
-        if (argument>=active->args.count) { return UOS_ENOENT; }
-        const char *text=active->args.bytes+active->args.offset[argument];
+    if (action==UOS_SCHED_AFFINITY) {
+        if (!arg || (arg&~online)) { x86_unlock(sg);return UOS_ERROR; }
+        target->affinity=(uint32_t)arg;
+        if (target==p && !(target->affinity&(1u<<x86_this_cpu()->slot))) {
+            *need_resched=true;
+            wakeup_idle_cpu_locked(target->affinity);
+        } else if (target->state==PROC_RUNNING && !(target->affinity&(1u<<target->last_cpu))) {
+            x86_resched_cpu(target->last_cpu);
+        } else if (target->state==PROC_RUNNABLE) {
+            wakeup_idle_cpu_locked(target->affinity);
+        }
+        x86_unlock(sg);
+        return 0;
+    }
+    x86_unlock(sg);
+    return UOS_ERROR;
+}
+
+static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *switched)
+{
+    uint64_t number=frame->rax,a=frame->rdi,b=frame->rsi,c=frame->rdx;
+    switch (number) {
+    case UOS_SYS_FORK:case UOS_SYS_SPAWN:case UOS_SYS_SPAWN_EX:
+        return start_child(p,frame,number==UOS_SYS_FORK);
+    case UOS_SYS_EXEC:
+        return replace_process(p,frame);
+    case UOS_SYS_WAIT:
+        if (!a) { return UOS_ECHILD; }
+        return block_wait_locked(p,frame,a,false,switched);
+    case UOS_SYS_THREAD_CREATE:
+        return create_thread(p,frame);
+    case UOS_SYS_THREAD_JOIN:
+        if (!a) { return UOS_ECHILD; }
+        return block_wait_locked(p,frame,a,true,switched);
+    case UOS_SYS_GETPID:
+    case UOS_SYS_GETTID:
+        return (int64_t)p->pid;
+    case UOS_SYS_YIELD:
+        frame->rax=0;
+        yield_to_scheduler(p,frame,switched);
+        return 0;
+    case UOS_SYS_TIME_MS:
+        return (int64_t)now_ms();
+    case UOS_SYS_TIME_US:
+        return (int64_t)(now_ms()*1000ULL);
+    case UOS_SYS_SLEEP_MS: {
+        if (a>UOS_WAIT_MAX_MS) { return UOS_ERROR; }
+        uint64_t end=now_ms()+a;
+        while (now_ms()<end) {
+            poll_net();
+            if (p->cancel_pending || (p->deadline_tick && now_ticks()>=p->deadline_tick)) { return UOS_EINTR; }
+            __asm__ volatile("sti; pause; cli":::"memory");
+        }
+        return 0;
+    }
+    case UOS_SYS_CHILD_POLL: {
+        struct uos_child_info info={0};
+        struct x86_lock_guard sg=x86_lock(&sched_lock);
+        struct process *child=find_process_locked(a);
+        if (!child || child->parent_pid!=p->pid || child->is_thread) { x86_unlock(sg);return UOS_ECHILD; }
+        info.pid=child->pid;
+        info.state=child->state==PROC_ZOMBIE ? UOS_PROCESS_EXITED :
+                    child->state==PROC_RUNNING ? UOS_PROCESS_RUNNING : UOS_PROCESS_READY;
+        info.finished=child->state==PROC_ZOMBIE ? 1 : 0;
+        info.exit_code=(int32_t)child->exit_status;
+        x86_unlock(sg);
+        return copy_to_user(p->mm,b,&info,sizeof(info)) ? 0 : UOS_EFAULT;
+    }
+    case UOS_SYS_CHILD_CANCEL: {
+        struct x86_lock_guard sg=x86_lock(&sched_lock);
+        struct process *child=find_process_locked(a);
+        if (!child || child->parent_pid!=p->pid) { x86_unlock(sg);return UOS_ECHILD; }
+        if (child->state!=PROC_ZOMBIE) {
+            child->cancel_pending=true;
+            if (child->state==PROC_RUNNING) { x86_resched_cpu(child->last_cpu); }
+        }
+        x86_unlock(sg);
+        return 0;
+    }
+    case UOS_SYS_CHILD_FAULT: {
+        struct uos_fault_info info={0};
+        struct x86_lock_guard sg=x86_lock(&sched_lock);
+        struct process *child=find_process_locked(a);
+        if (!child || child->parent_pid!=p->pid || child->state!=PROC_ZOMBIE) { x86_unlock(sg);return UOS_ECHILD; }
+        info.pid=child->pid;
+        info.reason=child->faulted ? UOS_STOP_FAULT : UOS_STOP_EXIT;
+        info.code=(uint32_t)child->exit_status;
+        info.esr=child->fault_code;
+        info.far=child->fault_addr;
+        info.flags=child->faulted ? UOS_FAULT_FAR_VALID : 0;
+        x86_unlock(sg);
+        return copy_to_user(p->mm,b,&info,sizeof(info)) ? 0 : UOS_EFAULT;
+    }
+    case UOS_SYS_ALLOC_PAGES:
+        if (!a || a>16) { return UOS_ERROR; }
+        return vm_map_anon(p->mm,0,a*PAGE,UOS_READ|UOS_WRITE,UOS_MAP_ANON|UOS_MAP_PRIVATE);
+    case UOS_SYS_FREE_PAGES:
+        return vm_unmap_region(p->mm,a,0,true);
+    case UOS_SYS_MMAP:
+        return vm_map_anon(p->mm,a,b,c,frame->r10);
+    case UOS_SYS_MUNMAP:
+        return vm_unmap_region(p->mm,a,b,false);
+    case UOS_SYS_MPROTECT:
+        return vm_protect_region(p->mm,a,b,c);
+    case UOS_SYS_SCHED_CONTROL: {
+        bool resched=false;
+        int64_t r=sched_control_call(p,frame,&resched);
+        if (!r && resched) {
+            frame->rax=0;
+            yield_to_scheduler(p,frame,switched);
+            return 0;
+        }
+        return r;
+    }
+    case UOS_SYS_TERMINAL:
+        if (a==UOS_TERMINAL_CPU_TIME) {
+            struct uos_cpu_time sample={.elapsed=now_ticks(),.online=x86_cpu_online_mask()};
+            unsigned count=x86_cpu_count();
+            for (unsigned i=0;i<X86_CPU_STATS_MAX && i<count;++i) {
+                const struct cpu_local *cpu=x86_cpu_by_slot(i);
+                sample.user[i]=cpu ? __atomic_load_n(&cpu->user_ticks,__ATOMIC_RELAXED) : 0;
+            }
+            return copy_to_user(p->mm,b,&sample,sizeof(sample)) ? 0 : UOS_EFAULT;
+        }
+        if (a==UOS_TERMINAL_GET_MODE) { return UOS_TTY_DEFAULT; }
+        if (a==UOS_TERMINAL_SET_MODE) { return 0; }
+        return UOS_ENOTTY;
+    case UOS_SYS_ARGC:
+        return p->args.count;
+    case UOS_SYS_ARG: {
+        if (a>=p->args.count) { return UOS_ENOENT; }
+        const char *text=p->args.bytes+p->args.offset[a];
         size_t count=0;
         while (text[count]) { ++count; }
-        if (frame->rdx<=count || !user_range(bytes,count+1,true)) { return UOS_EFAULT; }
-        memcpy((void *)(uintptr_t)bytes,text,count+1);return (int64_t)count;
+        if (c<=count) { return UOS_EFAULT; }
+        return copy_to_user(p->mm,b,text,count+1) ? (int64_t)count : UOS_EFAULT;
     }
-    if (number==UOS_SYS_GETCWD) {
-        if (bytes<2 || !user_range(argument,2,true)) { return UOS_EFAULT; }
-        memcpy((void *)(uintptr_t)argument,"/",2);
-        return 1;
+    case UOS_SYS_GETCWD:
+        if (b<2) { return UOS_EFAULT; }
+        return copy_to_user(p->mm,a,"/",2) ? 1 : UOS_EFAULT;
+    case UOS_SYS_READLINE:case UOS_SYS_READLINE_EDIT:
+        return readline(p,a,b);
+    case UOS_SYS_WRITE: {
+        if (b>PAGE) { return UOS_EFAULT; }
+        if (!b) { return 0; }
+        char *buf=kheap_alloc((size_t)b+1);
+        if (!buf) { return UOS_ENOMEM; }
+        if (!copy_from_user(p->mm,buf,a,(size_t)b)) { (void)kheap_free(buf);return UOS_EFAULT; }
+        buf[b]=0;
+        x86_console_print(buf);
+        (void)kheap_free(buf);
+        return (int64_t)b;
     }
-    if (number==UOS_SYS_READLINE || number==UOS_SYS_READLINE_EDIT) { return readline(argument,bytes); }
-    if (number==UOS_SYS_OPEN || number==UOS_SYS_READ || number==UOS_SYS_CLOSE || number==UOS_SYS_SYNC ||
-        number==UOS_SYS_REPLACE || number==UOS_SYS_MKDIR || number==UOS_SYS_REMOVE || number==UOS_SYS_RENAME ||
-        number==UOS_SYS_VFS_CONTROL) {
-        return data_io(frame);
+    case UOS_SYS_OPEN:case UOS_SYS_READ:case UOS_SYS_CLOSE:case UOS_SYS_SYNC:
+    case UOS_SYS_REPLACE:case UOS_SYS_MKDIR:case UOS_SYS_REMOVE:case UOS_SYS_RENAME:
+    case UOS_SYS_VFS_CONTROL:
+        return data_io(p,frame);
+    case UOS_SYS_UDP_OPEN:case UOS_SYS_UDP_SEND:case UOS_SYS_UDP_RECV:case UOS_SYS_UDP_CLOSE:
+    case UOS_SYS_TCP_OPEN:case UOS_SYS_TCP_LISTEN:case UOS_SYS_TCP_ACCEPT:case UOS_SYS_TCP_STATUS:
+    case UOS_SYS_TCP_WRITE:case UOS_SYS_TCP_READ:case UOS_SYS_TCP_SHUTDOWN:case UOS_SYS_TCP_CLOSE:
+    case UOS_SYS_NET_STATS:case UOS_SYS_SOCKET_INFO:
+        return net_syscall(p,frame);
+    case UOS_SYS_EVENT_WAIT:
+        return event_wait_call(p,frame);
+    default:return UOS_ERROR;
     }
-    if (number!=UOS_SYS_WRITE) { return UOS_ERROR; }
-    if (bytes>PAGE || !user_range(argument,bytes,false)) { return UOS_EFAULT; }
-    const char *data=(const void *)(uintptr_t)argument;
-    for (uint64_t i=0;i<bytes;++i) { put(data[i]); }
-    return (int64_t)bytes;
 }
+
+static void print_hex64(uint64_t value)
+{
+    static const char digits[]="0123456789abcdef";
+    char buf[17];
+    for (unsigned i=0;i<16;++i) { buf[15-i]=digits[(value>>(i*4))&15]; }
+    buf[16]=0;
+    x86_console_print(buf);
+}
+
+static _Noreturn void fault_detail(const char *tag,const struct x86_frame *frame,uint64_t cr2)
+{
+    x86_console_print(tag);
+    if (frame) {
+        x86_console_print(" v=");print_hex64(frame->vector);
+        x86_console_print(" e=");print_hex64(frame->error);
+        x86_console_print(" rip=");print_hex64(frame->rip);
+        x86_console_print(" cs=");print_hex64(frame->cs);
+        x86_console_print(" rsp=");print_hex64(frame->rsp);
+        x86_console_print(" cr2=");print_hex64(cr2);
+    }
+    x86_console_print("\n");
+    x86_fault();
+}
+
 void x86_dispatch(struct x86_frame *frame)
 {
-    frame->rax=(uint64_t)syscall(frame);
-    if (frame->rip<USER_BASE || frame->rip-USER_BASE>=USER_SLOTS*PAGE ||
-        !user_range(frame->rip,1,false)) { x86_fault(); }
-}
-
-static void user_clear(struct process *p)
-{
-    for (unsigned i=0;i<USER_SLOTS;++i) {
-        if (!p->pt[i]) { continue; }
-        uint64_t physical=p->pt[i]&FRAME_ADDRESS;
-        p->pt[i]=0;
-        if (!shared_frame(physical) && !page_free(physical)) { x86_fault(); }
+    struct cpu_local *cpu=x86_this_cpu();
+    struct process *p=cpu->active;
+    if (!p) { fault_detail("dispatch-no-active",frame,0); }
+    if (frame->rflags&0x200u) { __asm__ volatile("sti":::"memory"); }
+    if (frame->rax==UOS_SYS_EXIT) {
+        terminate_current(frame,(unsigned)(frame->rdi&255),false,0,0);
+        return;
     }
-    p->pid=p->done=0;
-    p->parent=NULL;
-    memset(p->files,0,sizeof(p->files));
+    bool switched=false;
+    int64_t ret=syscall_dispatch(p,frame,&switched);
+    if (!switched) { frame->rax=(uint64_t)ret; }
+    (void)x86_irq_save();
+    p=cpu->active;
+    if (!p || !check_user_code(p->mm,frame->rip)) { fault_detail("dispatch-bad-rip",frame,0); }
 }
 
-static uint64_t map_user_page(struct process *p,unsigned slot,uint64_t flags)
+static void handle_user_fault(struct x86_frame *frame,uint64_t vector,uint64_t cr2)
 {
-    uint64_t physical;
-    if (slot>=USER_SLOTS || p->pt[slot] || !page_alloc(&physical)) { return 0; }
-    page_zero(physical);
-    p->pt[slot]=physical|flags|5;
-    return physical;
-}
-
-static bool load_user(struct process *p,const struct app_args *args,struct x86_frame *frame)
-{
-    if (!app_args_valid(args)) { return false; }
-    const char *name=args->bytes;
-    if (name[0]=='/' && name[1]=='b' && name[2]=='o' && name[3]=='o' && name[4]=='t' && name[5]=='/') { name+=5; }
-    struct fat32_file file;
-    if (fat32_open(&boot_volume,name,&file)!=FS_OK || !file.entry.size || file.entry.size>65536) { return false; }
-    unsigned char *elf=kmalloc(file.entry.size);
-    if (!elf) { return false; }
-    size_t size;
-    struct app_image_plan plan;
-    bool ok=fat32_file_read(&file,0,elf,file.entry.size,&size)==FS_OK && size==file.entry.size &&
-        app_elf_plan(elf,size,&plan)==APP_ELF_OK && plan.end<=USER_BASE+(STACK_FIRST-1)*PAGE;
-    for (unsigned i=0;ok && i<plan.count;++i) {
-        const struct app_segment *s=&plan.segments[i];
-        uint64_t flags=(s->flags&APP_PF_W ? 2 : 0)|(s->flags&APP_PF_X ? 0 : NOEXEC);
-        unsigned slot=(s->vaddr-USER_BASE)/PAGE;
-        for (uint64_t offset=0;offset<s->memsz;offset+=PAGE,++slot) {
-            uint64_t physical=map_user_page(p,slot,flags);
-            if (!physical) { ok=false;break; }
-            if (offset>=s->filesz) { continue; }
-            size_t remaining=s->filesz-offset;
-            memcpy((void *)(uintptr_t)physical,elf+s->offset+offset,remaining<PAGE ? remaining : PAGE);
+    struct cpu_local *cpu=x86_this_cpu();
+    struct process *p=cpu->active;
+    if (frame->rflags&0x200u) { __asm__ volatile("sti":::"memory"); }
+    if (vector==14 && p && (frame->error&7)==7 && cr2>=USER_BASE && cr2-USER_BASE<USER_SLOTS*PAGE) {
+        unsigned slot=(unsigned)((cr2-USER_BASE)/PAGE);
+        bool shootdown=false;
+        struct x86_lock_guard vg=x86_lock(&vm_lock);
+        uint64_t cr3=(uintptr_t)p->mm->pml4;
+        bool ok=break_cow_locked(p->mm,slot,&shootdown);
+        x86_unlock(vg);
+        if (ok) {
+            if (shootdown) { x86_tlb_shootdown(cr3,USER_BASE+(uint64_t)slot*PAGE,1); }
+            (void)x86_irq_save();
+            return;
         }
     }
-    if (!kfree(elf)) { x86_fault(); }
-    for (unsigned i=STACK_FIRST;ok && i<USER_SLOTS;++i) { ok=map_user_page(p,i,WRITABLE|NOEXEC)!=0; }
-    if (!ok) { user_clear(p);return false; }
-    p->args=*args;
-    init_tables(p);
-    *frame=(struct x86_frame){.rip=plan.entry,.rsp=USER_BASE+USER_SLOTS*PAGE,.rflags=2};
-    return true;
+    if (!p || (!p->parent_pid && !p->is_thread)) { fault_detail("user-fault-root",frame,cr2); }
+    terminate_current(frame,EXIT_FAULT,true,vector==14 ? cr2 : frame->rip,frame->error);
 }
 
-static _Noreturn void run_user(const char *name)
+static void handle_timer_irq(struct x86_frame *frame)
 {
-    struct process *p=active ? active : free_process();
-    struct x86_frame frame;
-    struct app_args args;
-    user_clear(p);
-    if (!app_args_parse(name,&args) || !load_user(p,&args,&frame)) { x86_fault(); }
-    p->pid=next_pid++;
-    switch_process(p);
-    x86_user(frame.rip,frame.rsp);
+    x86_lapic[0xb0/4]=0;
+    struct cpu_local *cpu=x86_this_cpu();
+    if (cpu->is_bsp) { __atomic_add_fetch(&x86_ticks,1,__ATOMIC_RELAXED); }
+    ++cpu->ticks;
+    if ((frame->cs&3)!=3 || !cpu->active) { return; }
+
+    __atomic_add_fetch(&cpu->user_ticks,1,__ATOMIC_RELAXED);
+    struct process *p=cpu->active;
+    uint64_t t=now_ticks();
+    if (p->cancel_pending) { terminate_current(frame,EXIT_CANCEL,false,0,0);return; }
+    if (p->deadline_tick && t>=p->deadline_tick) { terminate_current(frame,EXIT_TIMEOUT,false,0,0);return; }
+
+    struct x86_lock_guard sg=x86_lock(&sched_lock);
+    bool disallowed=!(p->affinity&(1u<<cpu->slot));
+    bool need_preempt=disallowed || !p->slice_left || --p->slice_left==0;
+    if (need_preempt) {
+        struct process *next=pick_next_locked(cpu->slot);
+        if (next) {
+            p->frame=*frame;
+            p->state=PROC_RUNNABLE;
+            next->state=PROC_RUNNING;
+            next->last_cpu=cpu->slot;
+            next->visited_mask|=1u<<cpu->slot;
+            next->slice_left=QUANTUM_TICKS;
+            cpu->active=next;
+            *frame=next->frame;
+            load_mm_cr3(next->mm);
+            x86_wrmsr(0xc0000100,next->fs_base);
+            if (disallowed) { wakeup_idle_cpu_locked(p->affinity); }
+            x86_unlock(sg);
+            return;
+        }
+        if (disallowed) {
+            p->frame=*frame;
+            p->state=PROC_RUNNABLE;
+            cpu->active=NULL;
+            load_mm_cr3(NULL);
+            x86_wrmsr(0xc0000100,0);
+            wakeup_idle_cpu_locked(p->affinity);
+            x86_unlock(sg);
+            x86_enter_idle(cpu->sched_rsp);
+        }
+        p->slice_left=QUANTUM_TICKS;
+    }
+    x86_unlock(sg);
 }
+
+static void handle_resched_irq(struct x86_frame *frame)
+{
+    x86_lapic[0xb0/4]=0;
+    struct cpu_local *cpu=x86_this_cpu();
+    if ((frame->cs&3)!=3 || !cpu->active) { return; }
+    struct process *p=cpu->active;
+    if (p->cancel_pending) { terminate_current(frame,EXIT_CANCEL,false,0,0);return; }
+    if (!(p->affinity&(1u<<cpu->slot))) {
+        struct x86_lock_guard sg=x86_lock(&sched_lock);
+        p->frame=*frame;
+        p->state=PROC_RUNNABLE;
+        cpu->active=NULL;
+        load_mm_cr3(NULL);
+        x86_wrmsr(0xc0000100,0);
+        wakeup_idle_cpu_locked(p->affinity);
+        x86_unlock(sg);
+        if (!switch_to_next_in_trap(frame)) {
+            x86_enter_idle(cpu->sched_rsp);
+        }
+    }
+}
+
+void x86_interrupt(struct x86_frame *frame)
+{
+    uint64_t vector=frame->vector;
+    if (vector==X86_TIMER_VECTOR) { handle_timer_irq(frame);return; }
+    if (vector==X86_UART_VECTOR) {
+        out8(COM+1,0);
+        __atomic_add_fetch(&x86_uart_irqs,1,__ATOMIC_RELEASE);
+        x86_lapic[0xb0/4]=0;
+        return;
+    }
+    if (vector==X86_WORKER_VECTOR) {
+        x86_worker_handle_ipi();
+        x86_lapic[0xb0/4]=0;
+        return;
+    }
+    if (vector==X86_TLB_VECTOR) {
+        x86_tlb_handle_ipi();
+        x86_lapic[0xb0/4]=0;
+        return;
+    }
+    if (vector==X86_RESCHED_VECTOR) {
+        handle_resched_irq(frame);
+        return;
+    }
+    uint64_t cr2=0;
+    if (vector==14) { __asm__ volatile("mov %%cr2,%0":"=r"(cr2)); }
+    if ((frame->cs&3)==3) {
+        handle_user_fault(frame,vector,cr2);
+        return;
+    }
+    fault_detail("kernel-exc",frame,cr2);
+}
+
+static void interrupt_init(unsigned bsp_lapic)
+{
+    for (unsigned vector=0;vector<32;++vector) { x86_gate(vector,x86_exc_stubs[vector]); }
+    for (unsigned vector=32;vector<256;++vector) { x86_gate(vector,x86_exc_stubs[0]); }
+    x86_gate(X86_TIMER_VECTOR,x86_timer_entry);
+    x86_gate(X86_UART_VECTOR,x86_uart_entry);
+    x86_gate(X86_WORKER_VECTOR,x86_worker_ipi);
+    x86_gate(X86_TLB_VECTOR,x86_tlb_ipi);
+    x86_gate(X86_RESCHED_VECTOR,x86_resched_ipi);
+    x86_gate(0xff,x86_spurious_entry);
+    x86_load_idt();
+
+    out8(0x21,0xff);out8(0xa1,0xff);
+    volatile uint32_t *io=(void *)(uintptr_t)0xfec00000;
+    io[0]=1;
+    unsigned pins=((io[4]>>16)&255)+1;
+    if (pins<=UART_IRQ || pins>120) { x86_fault(); }
+    for (unsigned pin=0;pin<pins;++pin) {
+        io[0]=0x10+2*pin;io[4]=1u<<16;
+    }
+    x86_lapic[0xf0/4]=0x1ff;
+    x86_lapic[0x3e0/4]=3;
+    x86_lapic[0x320/4]=X86_TIMER_VECTOR;
+    x86_lapic[0x380/4]=100000;
+    while (!__atomic_load_n(&x86_ticks,__ATOMIC_RELAXED)) {
+        __asm__ volatile("sti; hlt; cli":::"memory");
+    }
+    x86_lapic[0x320/4]=1u<<16|X86_TIMER_VECTOR;
+    io[0]=0x11+2*UART_IRQ;io[4]=(uint32_t)bsp_lapic<<24;
+    io[0]=0x10+2*UART_IRQ;io[4]=X86_UART_VECTOR;
+    out8(COM+1,2);
+    __asm__ volatile("sti":::"memory");
+    (void)x86_wait_u32(&x86_uart_irqs,1,true,300);
+    __asm__ volatile("cli":::"memory");
+    io[0]=0x10+2*UART_IRQ;io[4]=1u<<16|X86_UART_VECTOR;
+    if (x86_uart_irqs!=1) { x86_fault(); }
+    x86_console_print("PASS: x86_64 IDT, IOAPIC UART IRQ and local APIC timer.\n");
+}
+
 static void shared_kernel_init(uint64_t arena)
 {
     struct memory_map map={.ram={{arena,ARENA_BYTES}},.ram_count=1};
@@ -724,9 +1792,10 @@ static void shared_kernel_init(uint64_t arena)
     if (ramfs_write(0,"/tmp/probe",expected,sizeof(expected))!=FS_OK ||
         ramfs_read(0,"/tmp/probe",&data,&length)!=FS_OK || length!=sizeof(expected)) { x86_fault(); }
     for (size_t i=0;i<length;++i) { if (data[i]!=expected[i]) { x86_fault(); } }
-    if (ramfs_remove(0,"/tmp/probe",false)!=FS_OK || !heap_check()) { x86_fault(); }
-    print("PASS: x86_64 shared buddy PMM, slab heap, and RAMFS.\n");
+    if (ramfs_remove(0,"/tmp/probe",false)!=FS_OK || !kheap_check()) { x86_fault(); }
+    x86_console_print("PASS: x86_64 shared buddy PMM, slab heap, and RAMFS.\n");
 }
+
 static bool efi_reserved(const struct x86_efi_handoff *boot,uint64_t address,uint64_t bytes)
 {
     for (uint64_t at=0;at<boot->map_bytes;at+=boot->descriptor_bytes) {
@@ -739,41 +1808,62 @@ static bool efi_reserved(const struct x86_efi_handoff *boot,uint64_t address,uin
     return false;
 }
 
+static _Noreturn void start_first_user(const char *name)
+{
+    x86_smp_enter_user_mode();
+    struct addr_space *mm=mm_alloc_new();
+    struct app_args args;
+    struct process *p=&processes[0];
+    memset(p,0,sizeof(*p));
+    if (!mm || !app_args_parse(name,&args) ||
+        !load_user(mm,&args,&p->args,&p->frame)) { x86_fault(); }
+    p->mm=mm;
+    p->pid=__atomic_fetch_add(&next_pid,1,__ATOMIC_RELAXED);
+    p->affinity=x86_cpu_online_mask();
+    struct x86_lock_guard sg=x86_lock(&sched_lock);
+    p->state=PROC_RUNNABLE;
+    wakeup_idle_cpu_locked(p->affinity);
+    x86_unlock(sg);
+    x86_cpu_idle();
+}
+
 void x86_main(uint32_t boot_magic,const struct x86_efi_handoff *boot)
 {
     uint64_t arena=ARENA_BASE;
     uart_init();
-    if (boot_magic==0x36d76289) { print("x86_64 Multiboot2 handoff.\n"); }
-    else if (boot_magic==0x2badb002) { print("x86_64 Multiboot1 handoff.\n"); }
+    if (boot_magic==0x36d76289) { x86_console_print("x86_64 Multiboot2 handoff.\n"); }
+    else if (boot_magic==0x2badb002) { x86_console_print("x86_64 Multiboot1 handoff.\n"); }
     else if (boot_magic==X86_EFI_MAGIC) {
         if (!boot || boot->descriptor_bytes<sizeof(struct x86_efi_descriptor) || !boot->map_bytes ||
             boot->map_bytes%boot->descriptor_bytes || boot->map_bytes>65536 ||
             !boot->arena || boot->arena%PAGE || boot->arena>UINT64_C(0xc0000000)-ARENA_BYTES ||
             !efi_reserved(boot,boot->arena,ARENA_BYTES) || !efi_reserved(boot,0x8000,PAGE)) { x86_fault(); }
         arena=boot->arena;
-        print("x86_64 UEFI handoff: ExitBootServices and memory map verified.\n");
+        x86_console_print("x86_64 UEFI handoff: ExitBootServices and memory map verified.\n");
         if (boot->framebuffer && boot->framebuffer_bytes && boot->width && boot->height && boot->stride>=boot->width) {
-            print("x86_64 UEFI GOP framebuffer handed off.\n");
+            x86_console_print("x86_64 UEFI GOP framebuffer handed off.\n");
         }
-    }
-    else { x86_fault(); }
-    print("OurOS: x86_64 kernel booted with four-level paging.\n");
-    interrupt_init();
-    start_secondary_cpus();
+    } else { x86_fault(); }
+
+    x86_console_print("OurOS: x86_64 kernel booted with four-level paging.\n");
+    unsigned bsp_lapic=x86_lapic[0x20/4]>>24;
+    x86_cpu_bsp_init(bsp_lapic);
+    interrupt_init(bsp_lapic);
+    x86_smp_boot_init(bsp_lapic);
     shared_kernel_init(arena);
+    x86_verify_tlb_shootdown();
     if (!x86_virtio_blk_attach(&boot_device) || fat32_mount(&boot_volume,&boot_device)!=FS_OK) { x86_fault(); }
-    print("PASS: x86_64 VirtIO block and shared FAT32 mounted.\n");
+    x86_console_print("PASS: x86_64 VirtIO block and shared FAT32 mounted.\n");
     enum fs_result v7=mount_data_v7();
-    if (v7==FS_OK) { print(v7_writable() ? "x86_64 persistent /data: OurFS v7 writable\n" :
-                                          "x86_64 persistent /data: OurFS v7 read-only\n"); }
-    else if (v7==FS_UNSUPPORTED && persist_mount(&data_volume,&boot_device)==FS_OK) {
-        print("x86_64 persistent /data: writable\n");
+    if (v7==FS_OK) {
+        x86_console_print(v7_writable() ? "x86_64 persistent /data: OurFS v7 writable\n" :
+                                          "x86_64 persistent /data: OurFS v7 read-only\n");
+    } else if (v7==FS_UNSUPPORTED && persist_mount(&data_volume,&boot_device)==FS_OK) {
+        x86_console_print("x86_64 persistent /data: writable\n");
+    } else {
+        x86_console_print("x86_64 persistent /data: unavailable\n");
     }
-    else { print("x86_64 persistent /data: unavailable\n"); }
-    if (x86_virtio_net_start()) { print("x86_64 VirtIO-net ready at 192.0.2.2/24\n"); }
-    free_pages=pages_stats().free_pages;
-    wrmsr(0xc0000081,UINT64_C(0x0010000800000000));
-    wrmsr(0xc0000082,(uintptr_t)x86_syscall_entry);
-    wrmsr(0xc0000084,0x700);
-    run_user("/HELLO.ELF");
+    if (x86_virtio_net_start()) { x86_console_print("x86_64 VirtIO-net ready at 192.0.2.2/24\n"); }
+    free_pages=pmm_free_pages();
+    start_first_user("/HELLO.ELF");
 }

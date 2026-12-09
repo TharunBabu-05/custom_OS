@@ -1,12 +1,15 @@
 /* QEMU transitional VirtIO PCI block and Ethernet queues. */
 #include "virtio_pci.h"
+#include "crypto.h"
 #include "ethernet_ipv4.h"
+#include "tcp.h"
+#include "udp.h"
 #include <string.h>
 
 enum { PCI_ADDRESS=0xcf8,PCI_DATA=0xcfc,QUEUE_MAX=256,ITEM_BYTES=512,
        FEATURES=4,QUEUE_PFN=8,QUEUE_SIZE=12,QUEUE_SELECT=14,NOTIFY=16,STATUS=18,
        INTERRUPT_STATUS=19,CONFIG=20,DESC_NEXT=1,DESC_WRITE=2,
-       NET_HEADER=10,NET_FRAME=1514,NET_MAC=1u<<5,
+       NET_HEADER=10,NET_FRAME=1514,NET_MAC=1u<<5,NET_RX_SLOTS=8,NET_TX_SLOTS=8,
        BLOCK_READ=0,BLOCK_WRITE=1,BLOCK_FLUSH=4,FEATURE_RO=1u<<5,FEATURE_FLUSH=1u<<9 };
 struct descriptor { uint64_t address;uint32_t length;uint16_t flags,next; };
 struct used_item { uint32_t descriptor,length; };
@@ -23,11 +26,13 @@ static _Alignas(16) struct request request;
 static _Alignas(16) unsigned char bounce[ITEM_BYTES];
 static volatile uint8_t completion;
 static uint16_t io,net_io;
-static bool ready;
-static bool net_ready,net_pending;
+static bool ready,net_ready;
 static struct ethernet_ipv4 ipv4;
 static unsigned char mac[6];
-static unsigned char rx[NET_HEADER+NET_FRAME],tx[NET_HEADER+NET_FRAME];
+static unsigned char rx_bufs[NET_RX_SLOTS][NET_HEADER+NET_FRAME];
+static unsigned char tx_bufs[NET_TX_SLOTS][NET_HEADER+NET_FRAME];
+static bool tx_busy[NET_TX_SLOTS];
+static unsigned tx_inflight;
 
 #define PORT_ACCESS(suffix,type,reg) \
     static type in##suffix(uint16_t port) \
@@ -64,11 +69,12 @@ static uint16_t pci_io(uint16_t device)
     return (uint16_t)(bar&~3u);
 }
 
-static bool queue_setup(struct queue *queue,uint16_t port,unsigned number)
+static bool queue_setup(struct queue *queue,uint16_t port,unsigned number,unsigned min_slots)
 {
+    memset(queue,0,sizeof(*queue));
     outw(port+QUEUE_SELECT,(uint16_t)number);
     unsigned count=inw(port+QUEUE_SIZE);
-    if (count<3 || count>QUEUE_MAX || (count&(count-1)) || inl(port+QUEUE_PFN)) { return false; }
+    if (count<min_slots || count>QUEUE_MAX || (count&(count-1)) || inl(port+QUEUE_PFN)) { return false; }
     size_t descriptor_bytes=count*sizeof(struct descriptor);
     size_t used_offset=(descriptor_bytes+6+count*2+4095)&~(size_t)4095;
     queue->size=(uint16_t)count;
@@ -81,9 +87,9 @@ static bool queue_setup(struct queue *queue,uint16_t port,unsigned number)
     return true;
 }
 
-static void submit(struct queue *queue,uint16_t port,unsigned number)
+static void submit_desc(struct queue *queue,uint16_t port,unsigned number,uint16_t id)
 {
-    queue->available[2+queue->head%queue->size]=0;
+    queue->available[2+queue->head%queue->size]=id;
     __atomic_thread_fence(__ATOMIC_RELEASE);
     queue->available[1]=++queue->head;
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
@@ -112,7 +118,7 @@ static enum block_result block_request(unsigned kind,uint64_t lba,void *out,cons
         status=2;
     }
     descriptors[status]=(struct descriptor){(uintptr_t)&completion,1,DESC_WRITE,0};
-    submit(&storage,io,0);
+    submit_desc(&storage,io,0,0);
     for (unsigned poll=0;poll<10000000;++poll) {
         struct used_item item;
         if (take(&storage,&item)) {
@@ -147,7 +153,7 @@ bool x86_virtio_blk_attach(struct block_device *device)
     unsigned offered=inl(io);
     bool writable=!(offered&FEATURE_RO) && (offered&FEATURE_FLUSH);
     outl(io+FEATURES,offered&(FEATURE_RO|FEATURE_FLUSH));
-    if (!queue_setup(&storage,io,0)) {
+    if (!queue_setup(&storage,io,0,3)) {
         outb(io+STATUS,0x83);
         return false;
     }
@@ -160,10 +166,58 @@ bool x86_virtio_blk_attach(struct block_device *device)
     return true;
 }
 
-static void net_stop(void)
+void x86_virtio_net_stop(void)
 {
+    if (!net_io && !net_ready) { return; }
     net_ready=false;
-    outb(net_io+STATUS,0);
+    tx_inflight=0;
+    memset(tx_busy,0,sizeof(tx_busy));
+    udp_link_down();
+    tcp_link_down();
+    if (net_io) { outb(net_io+STATUS,0); }
+}
+
+static int net_alloc_tx(void)
+{
+    if (!net_ready || tx_inflight>=NET_TX_SLOTS) { return -1; }
+    for (unsigned i=0;i<NET_TX_SLOTS;++i) {
+        if (!tx_busy[i]) { return (int)i; }
+    }
+    return -1;
+}
+
+static void net_submit_tx(unsigned slot,size_t frame_bytes)
+{
+    memset(tx_bufs[slot],0,NET_HEADER);
+    transmit.descriptors[slot]=(struct descriptor){
+        (uintptr_t)tx_bufs[slot],(unsigned)(frame_bytes+NET_HEADER),0,0};
+    tx_busy[slot]=true;
+    ++tx_inflight;
+    submit_desc(&transmit,net_io,1,(uint16_t)slot);
+}
+
+static enum block_result transmit_udp(void *context,const struct udp_packet *packet)
+{
+    bool *sent=context;
+    int slot=net_alloc_tx();
+    if (slot<0) { return BLOCK_NOT_READY; }
+    size_t bytes;
+    if (!udp_encode(packet,tx_bufs[slot]+NET_HEADER,NET_FRAME,&bytes)) { return BLOCK_ARGUMENT; }
+    net_submit_tx((unsigned)slot,bytes);
+    if (sent) { *sent=true; }
+    return BLOCK_OK;
+}
+
+static enum block_result transmit_tcp(void *context,const struct tcp_packet *packet)
+{
+    bool *sent=context;
+    int slot=net_alloc_tx();
+    if (slot<0) { return BLOCK_NOT_READY; }
+    size_t bytes;
+    if (!tcp_encode(packet,tx_bufs[slot]+NET_HEADER,NET_FRAME,&bytes)) { return BLOCK_ARGUMENT; }
+    net_submit_tx((unsigned)slot,bytes);
+    if (sent) { *sent=true; }
+    return BLOCK_OK;
 }
 
 bool x86_virtio_net_start(void)
@@ -174,35 +228,89 @@ bool x86_virtio_net_start(void)
     outb(net_io+STATUS,0);
     outb(net_io+STATUS,1);
     outb(net_io+STATUS,3);
-    if (!(inl(net_io)&NET_MAC) || !ethernet_ipv4_configure(&ipv4,address,24)) { net_stop();return false; }
+    if (!(inl(net_io)&NET_MAC) || !ethernet_ipv4_configure(&ipv4,address,24)) { x86_virtio_net_stop();return false; }
     outl(net_io+FEATURES,NET_MAC);
-    if (!queue_setup(&receive,net_io,0) || !queue_setup(&transmit,net_io,1)) { net_stop();return false; }
+    if (!queue_setup(&receive,net_io,0,NET_RX_SLOTS) || !queue_setup(&transmit,net_io,1,NET_TX_SLOTS)) {
+        x86_virtio_net_stop();
+        return false;
+    }
     for (unsigned i=0;i<sizeof(mac);++i) { mac[i]=inb(net_io+CONFIG+i); }
-    if ((mac[0]&1) || !(mac[0]|mac[1]|mac[2]|mac[3]|mac[4]|mac[5])) { net_stop();return false; }
+    if ((mac[0]&1) || !(mac[0]|mac[1]|mac[2]|mac[3]|mac[4]|mac[5])) { x86_virtio_net_stop();return false; }
+
+    uint32_t lo=0,hi=0;
+    __asm__ volatile("rdtsc":"=a"(lo),"=d"(hi));
+    unsigned char secret[32];
+    struct sha256 hash;
+    sha256_init(&hash);
+    sha256_update(&hash,mac,sizeof(mac));
+    sha256_update(&hash,&lo,sizeof(lo));
+    sha256_update(&hash,&hi,sizeof(hi));
+    sha256_final(&hash,secret);
+    crypto_wipe(&hash,sizeof(hash));
+
+    bool links=udp_link_up(mac,ipv4.address,ipv4.mask) && tcp_link_up(mac,ipv4.address,ipv4.mask,secret);
+    crypto_wipe(secret,sizeof(secret));
+    if (!links) { x86_virtio_net_stop();return false; }
+    udp_enable_loopback();
+    tcp_enable_loopback();
+
+    tx_inflight=0;
+    memset(tx_busy,0,sizeof(tx_busy));
     outb(net_io+STATUS,7);
-    receive.descriptors[0]=(struct descriptor){(uintptr_t)rx,sizeof(rx),DESC_WRITE,0};
-    submit(&receive,net_io,0);
+    for (unsigned i=0;i<NET_RX_SLOTS;++i) {
+        receive.descriptors[i]=(struct descriptor){(uintptr_t)rx_bufs[i],sizeof(rx_bufs[i]),DESC_WRITE,0};
+        receive.available[2+receive.head%receive.size]=(uint16_t)i;
+        ++receive.head;
+    }
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    receive.available[1]=receive.head;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    outw(net_io+NOTIFY,0);
     net_ready=true;
     return true;
 }
 
-void x86_virtio_net_poll(void)
+void x86_virtio_net_poll(uint64_t now_ms)
 {
     if (!net_ready) { return; }
     struct used_item item;
-    if (net_pending) {
-        if (!take(&transmit,&item)) { return; }
-        if (item.descriptor || item.length) { net_stop();return; }
-        net_pending=false;
+    while (take(&transmit,&item)) {
+        if (item.descriptor>=NET_TX_SLOTS || !tx_busy[item.descriptor] || item.length) {
+            x86_virtio_net_stop();
+            return;
+        }
+        tx_busy[item.descriptor]=false;
+        if (tx_inflight) { --tx_inflight; }
     }
-    if (!take(&receive,&item)) { return; }
-    if (item.descriptor || item.length>sizeof(rx)) { net_stop();return; }
-    size_t length=item.length>NET_HEADER ? ethernet_ipv4_reply(&ipv4,mac,rx+NET_HEADER,item.length-NET_HEADER,
-                                                                tx+NET_HEADER,NET_FRAME) : 0;
-    submit(&receive,net_io,0);
-    if (!length) { return; }
-    memset(tx,0,NET_HEADER);
-    transmit.descriptors[0]=(struct descriptor){(uintptr_t)tx,(unsigned)length+NET_HEADER,0,0};
-    submit(&transmit,net_io,1);
-    net_pending=true;
+    for (unsigned step=0;step<NET_RX_SLOTS && net_ready;++step) {
+        if (!take(&receive,&item)) { break; }
+        uint32_t id=item.descriptor;
+        if (id>=NET_RX_SLOTS || item.length>sizeof(rx_bufs[0])) {
+            x86_virtio_net_stop();
+            return;
+        }
+        if (item.length>NET_HEADER) {
+            const unsigned char *frame=rx_bufs[id]+NET_HEADER;
+            size_t frame_bytes=item.length-NET_HEADER;
+            udp_receive(frame,frame_bytes,now_ms);
+            tcp_receive(frame,frame_bytes);
+            int slot=net_alloc_tx();
+            if (slot>=0) {
+                size_t reply_bytes=ethernet_ipv4_reply(&ipv4,mac,frame,frame_bytes,
+                                                       tx_bufs[slot]+NET_HEADER,NET_FRAME);
+                if (reply_bytes) { net_submit_tx((unsigned)slot,reply_bytes); }
+            }
+        }
+        submit_desc(&receive,net_io,0,(uint16_t)id);
+    }
+    for (unsigned i=0;i<NET_TX_SLOTS && net_ready && tx_inflight<NET_TX_SLOTS;++i) {
+        bool sent=false;
+        (void)tcp_service(transmit_tcp,&sent,now_ms);
+        if (!sent) { break; }
+    }
+    for (unsigned i=0;i<NET_TX_SLOTS && net_ready && tx_inflight<NET_TX_SLOTS;++i) {
+        bool sent=false;
+        (void)udp_service(transmit_udp,&sent,now_ms);
+        if (!sent) { break; }
+    }
 }

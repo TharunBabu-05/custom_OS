@@ -7,6 +7,14 @@ _start:
     syscall
     ud2
 
+.section .text.uos_thread_return,"ax"
+.global uos_thread_return
+uos_thread_return:
+    mov %eax,%edi
+    xor %eax,%eax
+    syscall
+    ud2
+
 .section .text.uos_call,"ax"
 .global uos_call
 uos_call:
