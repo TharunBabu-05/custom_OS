@@ -52,6 +52,17 @@ try {
     & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_udp.c $runtime -o $udpCheck
     if ($LASTEXITCODE) { throw 'RV64 UDP fixture build failed' }
     $applications+=$udpCheck
+    $hvGuestElf="$out/RVGUEST.ELF"
+    $hvGuest="$out/RVGUEST.BIN"
+    & $clang @flags @link '-Wl,-T,tests/riscv64_hv_guest.ld,-u,_start' tests/riscv64_hv_guest_start.S tests/riscv64_hv_guest.c -o $hvGuestElf
+    if ($LASTEXITCODE) { throw 'RV64 HV guest build failed' }
+    & $objcopy -O binary $hvGuestElf $hvGuest
+    if ($LASTEXITCODE) { throw 'RV64 HV guest flat image build failed' }
+    $applications+=$hvGuest
+    $hvApp="$out/RVHV.ELF"
+    & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_hv.c $runtime -o $hvApp
+    if ($LASTEXITCODE) { throw 'RV64 HV host tool build failed' }
+    $applications+=$hvApp
     $disk="$out/OurOS-QEMU-RV64-root.img"
     . "$PSScriptRoot/data-format.ps1"
     $data="$out/data-v5.bin"

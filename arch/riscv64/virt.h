@@ -6,7 +6,9 @@
 
 enum { RV_HARTS=2, RV_PAGE=4096 };
 enum { RV_A0=10,RV_A1,RV_A2,RV_A3,RV_A7=17,RV_SEPC=32,RV_SSTATUS=33 };
+#ifndef RV_SSTATUS_SPP
 #define RV_SSTATUS_SPP 0x100
+#endif
 #define RV_UART UINT64_C(0x10000000)
 #define RV_PLIC UINT64_C(0x0c000000)
 #define RV_USER_CODE UINT64_C(0x40000000)
@@ -55,8 +57,12 @@ void rv_plic_uart_init(unsigned hart);
 void rv_plic_irq(unsigned hart);
 bool rv_uart_input(unsigned char *);
 void rv_smp_run(unsigned boot);
+bool rv_smp_ensure_worker(unsigned boot);
+bool rv_smp_worker_start(void (*fn)(void *),void *arg);
+void rv_smp_worker_join(void);
+void rv_smp_worker_kick(void);
+unsigned rv_smp_worker_hart(void);
 void rv_ipi(unsigned hart);
-bool rv_hv_check(void);
 void rv_user_init(const uint64_t *kernel_root);
 void rv_enter(uintptr_t entry,uintptr_t stack,uint64_t satp,unsigned argument,const uint64_t *registers);
 void rv_runtime_boot(const uint64_t *kernel_root,uintptr_t dtb);

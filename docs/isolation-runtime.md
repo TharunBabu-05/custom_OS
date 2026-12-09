@@ -121,6 +121,12 @@ $image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1
 python scripts/test-ourhv-qemu.py $image
 ```
 
+On QEMU RV64 with `h=true`, `/dev/ourhv` provides the same `UOS_IOCTL_HV`
+userland VMM surface (`RVHV.ELF`) backed by PMM Sv39x4 stage-2 tables, concurrent
+multi-hart vCPU/VM dispatch across physical harts (`hart 0` and `hart 1`), SBI
+hypercalls (`HSM`, `IPI`, `TIME`, `DBCN`, `SRST`), and hardware `VU`-mode (`EL0`)
+guests under guest stage-1 `vsatp` translation ([riscv64.md](riscv64.md)).
+
 ## Virtio-9P
 
 OurOS mounts a VirtFS export read-only at `/mnt/host`. The driver negotiates

@@ -116,6 +116,7 @@ def main(qemu, kernel, disk, storage="readonly"):
         "PASS: shared C run queue chose earliest deadline and dispatched both harts",
         "PASS: two harts started via SBI HSM and exchanged IPIs",
         "PASS: RV64 U-mode write and exit on separate Sv39 roots",
+        "PASS: RV64 H multi-hart VS ping-pong and VU-mode stage-1 guest",
     } if selftest else {"PASS: Sv39 enabled"}
     expected.update({
         "PASS: RV64 VirtIO block mounted read-only FAT32 /boot",
@@ -137,6 +138,24 @@ def main(qemu, kernel, disk, storage="readonly"):
         ("echo rv-seven | cat | cat | cat | cat | cat | cat",
          "user:/$ echo rv-seven | cat | cat | cat | cat | cat | cat", "pipeline exit=0"),
     ]
+    if selftest:
+        interaction += [
+            ("run /boot/RVHV.ELF check", "user:/$ run /boot/RVHV.ELF check",
+             "PASS: RV64 H multi-hart SMP, VU-mode EL0 isolation, timer/IPI, and stage-2 fault containment."),
+            ("run /boot/RVHV.ELF boot /boot/RVGUEST.BIN",
+             "user:/$ run /boot/RVHV.ELF boot /boot/RVGUEST.BIN",
+             "OurOS RV64 H guest shell"),
+            ("vu hello interactive", "", "VU ECHO: HELLO INTERACTIVE"),
+            ("cpusmp", "", "PASS: RV64 guest true SMP ping-pong and IPI."),
+            ("quit", "", "child exit=0"),
+        ]
+        expected.add("PASS: RV64 H multi-hart SMP, VU-mode EL0 isolation, timer/IPI, and stage-2 fault containment.")
+    else:
+        interaction += [
+            ("run /boot/RVHV.ELF check", "user:/$ run /boot/RVHV.ELF check",
+             "rvhv: RV64 H-extension device unavailable"),
+        ]
+        expected.add("rvhv: RV64 H-extension device unavailable")
     if storage != "readonly":
         expected.add("RV64 persistent /data: writable")
         if storage == "write":
@@ -230,7 +249,7 @@ def main(qemu, kernel, disk, storage="readonly"):
                             enter(interaction[0][0])
                         if step < len(interaction):
                             _, echo, marker = interaction[step]
-                            confirmed |= line == echo
+                            confirmed |= (not echo or line == echo)
                             if confirmed and (not marker or line == marker or (step == 1 and line.endswith(marker)) or
                                               (marker == "persistent-rv64" and line.startswith(marker))):
                                 step += 1
@@ -243,7 +262,7 @@ def main(qemu, kernel, disk, storage="readonly"):
                             streamed |= int(fields[2])>32768
                         expected = {marker for marker in expected if not line.startswith(marker)}
                 if (guest.wait(timeout=2) or sent != selftest or expected or writes != 2*selftest
-                        or step != len(interaction) or exits != 2+2*(storage == "write") or not streamed):
+                        or step != len(interaction) or exits != 2+2*selftest+2*(storage == "write") or not streamed):
                     raise RuntimeError(f"Missing RV64 checks {sorted(expected)}; step={step}, child exits={exits}")
             except TimeoutError as error:
                 raise RuntimeError(f"RV64 guest did not shut down. See {capture} and {errors}.") from error

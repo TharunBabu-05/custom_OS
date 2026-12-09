@@ -1,4 +1,5 @@
 #include "virt.h"
+#include "rv_hv.h"
 #include "app_args.h"
 #include "cpu.h"
 #include "elf_app.h"
@@ -43,6 +44,7 @@ struct app {
     bool streaming,resumed;
     bool output_full;
     bool heap;
+    bool hv_fd;
 };
 
 static struct app apps[DEPTH];
@@ -162,6 +164,7 @@ static bool prepare(struct app *p)
 }
 static void release(struct app *p)
 {
+    rv_hv_owner_close((uintptr_t)p);
     udp_close_owner((uintptr_t)p);
     if (p->backing && !page_free_run(p->backing,USER_PAGES)) { rv_fail("RV64 user pages leaked"); }
     memset(p,0,sizeof(*p));
@@ -631,6 +634,56 @@ static int64_t syscall(struct app *p,uint64_t *regs)
         if (p->reader || p->input_file) { return UOS_EOF; }
         char *out=b && b<=4096 ? user_buffer(p,a,(size_t)b,USER_W) : NULL;
         return out ? read_line(p,out,(size_t)b) : UOS_EFAULT;
+    }
+    case UOS_SYS_READKEY: {
+        if (a>UOS_KEY_TIMEOUT_MAX_MS) { return UOS_ERROR; }
+        if (p->reader || p->input_file) { return UOS_EAGAIN; }
+        uint64_t end=rv_time()+a*(timer_frequency()/1000);
+        if (end>p->deadline) { end=p->deadline; }
+        for (;;) {
+            rv_net_poll();
+            unsigned char key=0;
+            if (rv_console_poll(&key)) { return key; }
+            if (rv_time()>=p->deadline) { return UOS_EINTR; }
+            if (!a) { return UOS_EAGAIN; }
+            if (rv_time()>=end) { return UOS_ETIMEDOUT; }
+        }
+    }
+    case UOS_SYS_TERMINAL:
+        if (a==UOS_TERMINAL_GET_MODE) { return UOS_TTY_DEFAULT; }
+        if (a==UOS_TERMINAL_SET_MODE) { return 0; }
+        return UOS_ENOTTY;
+    case UOS_SYS_NUMBERED_FD: {
+        enum { RV_HV_FD=3 };
+        if (a==UOS_NFD_OPEN) {
+            if ((d&~(uint64_t)(UOS_READ|UOS_WRITE|UOS_CLOEXEC)) || !path_copy(p,b,c,path)) { return UOS_ERROR; }
+            if (!equals(path,"/dev/ourhv")) { return UOS_ENOENT; }
+            if (!rv_hv_available()) { return UOS_ERROR; }
+            if (p->hv_fd) { return UOS_EBUSY; }
+            p->hv_fd=true;
+            return RV_HV_FD;
+        }
+        if (a==UOS_NFD_CLOSE) {
+            if (b!=RV_HV_FD || !p->hv_fd) { return UOS_EBADF; }
+            p->hv_fd=false;
+            rv_hv_owner_close((uintptr_t)p);
+            return 0;
+        }
+        if (a==UOS_NFD_IOCTL) {
+            uint64_t size=regs[RV_A3+1];
+            if (b!=RV_HV_FD || !p->hv_fd) { return UOS_EBADF; }
+            void *buf=size ? user_buffer(p,d,(size_t)size,USER_R|USER_W) : NULL;
+            if (!buf) { return UOS_EFAULT; }
+            uint8_t copy[424];
+            if (size>sizeof(copy)) { return UOS_ERROR; }
+            memcpy(copy,buf,(size_t)size);
+            set_deadline(UINT64_MAX);
+            int64_t r=rv_hv_ioctl((uintptr_t)p,(unsigned)c,copy,(size_t)size);
+            set_deadline(p->deadline);
+            if (!r) { memcpy(buf,copy,(size_t)size); }
+            return r;
+        }
+        return UOS_ERROR;
     }
     case UOS_SYS_ALLOC_PAGES:
         if (a!=1 || p->heap) { return UOS_ENOSPC; }

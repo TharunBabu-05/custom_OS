@@ -1,4 +1,5 @@
 #include "virt.h"
+#include "rv_hv.h"
 #include "cpu.h"
 #include "dt_property.h"
 #include "memory.h"
@@ -111,6 +112,8 @@ static void boot_selftest(unsigned hart)
     rv_print("PASS: RV64 VS guest, Sv39x4 translation, ECALL and isolated guest faults\n");
     rv_user_init(root);
     rv_smp_run(hart);
+    if (!rv_hv_smp_check()) { rv_fail("RV64 H multi-hart VS and VU guest"); }
+    rv_print("PASS: RV64 H multi-hart VS ping-pong and VU-mode stage-1 guest\n");
 }
 
 void rv_boot(unsigned long hart,const void *dtb)

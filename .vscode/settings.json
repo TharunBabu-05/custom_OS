@@ -1,0 +1,46 @@
+{
+    "cfs.configureWorkspace": "No",
+    "files.watcherExclude": {
+        "**/.git/objects/**": true,
+        "**/.git/subtree-cache/**": true,
+        "**/.dist/**": true,
+        "**/build/**": true,
+        "**/image_files/**": true,
+        "**/backups/**": true
+    },
+    "search.exclude": {
+        "**/.dist": true,
+        "**/build": true,
+        "**/image_files": true,
+        "**/backups": true
+    },
+    "C_Cpp.files.exclude": {
+        "**/.vscode": true,
+        "**/.vs": true,
+        "**/.dist": true,
+        "**/build": true,
+        "**/image_files": true,
+        "**/backups": true,
+        "**/proofs": true
+    },
+    "C_Cpp.default.browse.limitSymbolsToIncludedHeaders": true,
+    "C_Cpp.default.browse.path": [
+        "${workspaceFolder}/include",
+        "${workspaceFolder}/kernel",
+        "${workspaceFolder}/arch",
+        "${workspaceFolder}/drivers",
+        "${workspaceFolder}/filesystem",
+        "${workspaceFolder}/network",
+        "${workspaceFolder}/lib",
+        "${workspaceFolder}/user",
+        "${workspaceFolder}/tests",
+        "${workspaceFolder}/boards"
+    ],
+    "C_Cpp.maxConcurrentThreads": 2,
+    "C_Cpp.maxCachedProcesses": 2,
+    "C_Cpp.maxMemory": 512,
+    "C_Cpp.intelliSense.maxCachedProcesses": 2,
+    "C_Cpp.intelliSense.maxMemory": 512,
+    "C_Cpp.intelliSenseCacheSize": 512,
+    "C_Cpp.workspaceParsingPriority": "low"
+}

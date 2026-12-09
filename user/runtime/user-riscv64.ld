@@ -5,6 +5,7 @@ SECTIONS {
     . = 0x40000000;
     .text : { *(.text.start) *(.text .text.*) } :rx
     .rodata ALIGN(4096) : { *(.rodata .rodata.* .srodata .srodata.*) } :ro
+    . = ALIGN(4096);
     .data ALIGN(4096) : { *(.data .data.* .sdata .sdata.*) } :rw
     .bss (NOLOAD) : { *(.bss .bss.* .sbss .sbss.* COMMON) } :rw
     /DISCARD/ : { *(.comment .eh_frame .riscv.attributes) }

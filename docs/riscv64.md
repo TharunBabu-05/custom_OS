@@ -28,15 +28,9 @@ file-size limit applies to redirected output. QEMU streams a binary larger
 than 32 KiB through the rings and checks `<`, `>` and `>>` across a reboot.
 Namespaces, the full monitor, concurrent interactive execution across
 harts, TCP/HTTP/TLS, and dynamic ELF linking remain open.
-The optional boot
-self-tests exercise PLIC receive, SBI timer delivery, and a two-hart slice
-using the shared scheduler queue before starting the shell. The H-extension
-check sets `hgatp` to an Sv39x4 root, enters a built-in VS-mode guest, and
-checks an ECALL exit after a guest RAM write. It also verifies that a read
-from an unmapped page and a write to the guest's executable page trap to
-the host. It restores the host trap and translation state before userland
-starts. This is a single-hart guest test with a fixed memory layout.
-[RISC-V privileged architecture](https://docs.riscv.org/reference/isa/_attachments/riscv-privileged.pdf#page=177)
+The optional boot self-tests exercise PLIC receive, SBI timer delivery, a two-hart slice using the shared scheduler queue, and `H`-extension checks before starting the shell. When `rv_hv_probe()` detects the `H` extension (`-cpu rv64,h=true`), the boot self-tests set `hgatp` to an Sv39x4 root, verify VS-mode execution, isolated stage-2 load/store faults (`htval`), VU-mode EL0 isolation with a stage-1 `vsatp` root and `hedeleg` trap delegation, and concurrent two-hart VS ping-pong plus SBI IPI/HSM stops across both physical harts before restoring host CSR state.
+
+At runtime, `/dev/ourhv` exposes `UOS_IOCTL_HV` to EL0 (`RVHV.ELF`) for up to two PMM-backed VMs (`HV_CREATE`, `HV_MAP`, `HV_READ`/`HV_WRITE`, `HV_GET_REGS`/`HV_SET_REGS`, `HV_RUN`, `HV_ROUND`, `HV_EVENT`, `HV_CONSOLE_IN`/`HV_CONSOLE_OUT`). Each VM runs up to two vCPUs across physical harts (`hart 0` and the persistent `hart 1` worker) or dual VMs in parallel under `HV_ROUND`, emulating SBI `Base`, `TIME`, `IPI`, `HSM`, `SRST`, `DBCN`, `PUTCHAR`/`GETCHAR`, `hstatus.VTW` `wfi` yields, and stage-2 `hgatp` faults. `/boot/RVGUEST.BIN` provides an interactive VS-mode shell supporting dual-hart atomic `cpusmp`, virtual timer `timer` (`VSTIP`), hardware `VU`-mode stage-1 user execution (`el0` and interactive `vu TEXT`), and `fault` isolation. When `-cpu rv64,h=false` is active, `/dev/ourhv` cleanly reports unavailable without faulting. [RISC-V privileged architecture](https://docs.riscv.org/reference/isa/_attachments/riscv-privileged.pdf#page=177)
 
 ## Build and boot
 
@@ -49,8 +43,8 @@ $rv = 'build/riscv64-virt'
     -device virtio-blk-device,drive=boot
 ```
 
-The QEMU tests boot both the kernel ELF and flat image, exercise the disk
-shell and child processes, check a timer-driven timeout and allocator
+The QEMU tests boot both the kernel ELF (`-cpu rv64,h=true`) and flat image (`-cpu rv64,h=false`), exercise the disk
+shell and child processes, verify concurrent multi-hart `H`-extension VMs, VU-mode EL0 guests, and interactive `RVHV.ELF boot /boot/RVGUEST.BIN` sessions (alongside clean `h=false` unavailability), check a timer-driven timeout and allocator
 cleanup, and verify persistent data across boots. They also check ARP,
 ICMP and a checksum-verified UDP round trip over a local QEMU socket
 backend. Add `-Archive` to the build command to produce
