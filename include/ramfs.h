@@ -14,7 +14,7 @@ enum fs_result {
 };
 struct ramfs_stats { unsigned files, directories, pages,buffers; size_t bytes,capacity_bytes; bool ready; };
 typedef void (*ramfs_emit)(const char *name, bool directory, size_t bytes, void *context);
-enum { FS_MODE_FILE=0100000,FS_MODE_DIR=0040000,FS_MODE_LINK=0120000,
+enum { FS_MODE_STICKY=01000,FS_MODE_FILE=0100000,FS_MODE_DIR=0040000,FS_MODE_LINK=0120000,
        FS_MODE_CHAR=0020000,FS_MODE_BLOCK=0060000,FS_MODE_TYPE=0170000 };
 struct fs_metadata { uint64_t inode,bytes,created,modified;uint32_t mode,links,uid,gid; };
 void fs_identity(unsigned uid,unsigned gid);
@@ -38,6 +38,7 @@ enum fs_result ramfs_rename_file(int cwd,const char *source,const char *target);
 enum fs_result ramfs_publish_file(int cwd,const char *source,const char *target);
 enum fs_result ramfs_metadata(const char *,struct fs_metadata *);
 enum fs_result ramfs_chmod(const char *,unsigned mode);
+enum fs_result ramfs_chown(const char *,unsigned uid,unsigned gid);
 enum fs_result ramfs_link(const char *source,const char *target);
 enum fs_result ramfs_symlink(const char *target,const char *path);
 enum fs_result ramfs_readlink(const char *path,char *buffer,size_t capacity,size_t *count);

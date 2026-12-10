@@ -214,6 +214,8 @@ static int stat_file(const char *path,struct stat *out,unsigned op)
 int stat(const char *path,struct stat *out) { return stat_file(path,out,UOS_VFS_STAT); }
 int lstat(const char *path,struct stat *out) { return stat_file(path,out,UOS_VFS_LSTAT); }
 int chmod(const char *path,mode_t mode) { return (int)result(uos_vfs_control(UOS_VFS_CHMOD,path,mode&0777,0)); }
+int chown(const char *path,uid_t owner,gid_t group)
+{ return (int)result(uos_vfs_control(UOS_VFS_CHOWN,path,(uint64_t)owner,(size_t)group)); }
 mode_t umask(mode_t mask) { return (mode_t)uos_call2(UOS_SYS_VFS_CONTROL,UOS_VFS_UMASK,mask&0777); }
 int link(const char *old,const char *path)
 { return (int)result(uos_vfs_control(UOS_VFS_LINK,old,(uintptr_t)path,uos_length(path))); }

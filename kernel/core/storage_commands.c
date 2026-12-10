@@ -19,9 +19,11 @@
 #include "keyring.h"
 #include "crypto.h"
 #include "user_abi.h"
+#include "installer.h"
 static struct block_device disk;
 static struct storage_crypt encrypted;
 static bool attached;
+static unsigned mounted_boot_partition;
 static uintptr_t firmware_dtb;
 static const char *board_name;
 static char wifi_path[256],wifi_compatible[64];
@@ -60,6 +62,41 @@ void storage_setup(const char *board,uintptr_t dtb)
         for (unsigned i=0;i<6;++i) { wifi_mac[i]=p[i]; } have_wifi_mac=true;
     }
 }
+static bool boot_slot_requested(uintptr_t dtb,const char *value)
+{
+    const unsigned char *args;
+    uint32_t length=0;
+    if (!dtb || !dt_property((const void *)dtb,0x200000,"/chosen","bootargs",&args,&length) ||
+        !length || args[length-1]!=0) { return false; }
+    static const char key[]="ouros.bootslot=";
+    bool selected=false;
+    for (uint32_t pos=0;pos<length-1;) {
+        if (args[pos]==' ' || args[pos]=='\t') { ++pos;continue; }
+        uint32_t first=pos;
+        while (pos<length-1 && args[pos]!=' ' && args[pos]!='\t') {
+            if (!args[pos]) { return false; }
+            ++pos;
+        }
+        uint32_t n=pos-first,p=0;
+        while (p<n && key[p] && args[first+p]==(unsigned char)key[p]) { ++p; }
+        if (key[p]) { continue; }
+        uint32_t m=0;
+        while (p+m<n && value[m] && args[first+p+m]==(unsigned char)value[m]) { ++m; }
+        if (selected || value[m] || p+m!=n) { return false; }
+        selected=true;
+    }
+    return selected;
+}
+bool storage_boot_device(struct block_device *out)
+{
+    if (!attached || !out) { return false; }
+    *out=disk;
+    return true;
+}
+unsigned storage_boot_partition(void)
+{
+    return vfs_boot_mounted() ? mounted_boot_partition : 0u;
+}
 bool storage_mount_boot(void)
 {
     if (!ramfs_get_stats().ready) { console_write("Storage mount requires an available RAM root.\n"); return false; }
@@ -84,8 +121,19 @@ bool storage_mount_boot(void)
         uint32_t size;
         if (firmware_dtb && dt_property((const void *)firmware_dtb,0x200000,"/chosen/bootloader",
             "partition",&cell,&size) && size==4 && dt_cell(cell)==4) { partition=4; }
+        if (boot_slot_requested(firmware_dtb,"B")) { partition=4; }
+        else if (boot_slot_requested(firmware_dtb,"A")) { partition=0; }
+        else if (boot_slot_requested(firmware_dtb,"auto")) {
+            (void)installer_boot_slot_from_autoboot(&disk,&partition);
+        }
         enum fs_result r=vfs_mount_boot_slot(&disk,partition);
-        if (r!=FS_OK) { console_write("FAT mount failed: "); console_write(ramfs_error(r)); console_write("\n"); }
+        if (r==FS_OK) {
+            mounted_boot_partition=partition;
+            struct installer_slot_state boot_st;
+            if (installer_read_state(&disk,&boot_st)==FS_OK) {
+                (void)installer_boot_reconcile(&disk,partition,true,NULL);
+            }
+        } else { console_write("FAT mount failed: "); console_write(ramfs_error(r)); console_write("\n"); }
     }
     vfs_boot_info();
     attest_boot_config();

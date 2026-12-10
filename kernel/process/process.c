@@ -19,6 +19,7 @@
 #include "page_budget.h"
 #include "page_swap.h"
 #include "package.h"
+#include "installer.h"
 #include "elf_app.h"
 #include "attest.h"
 #include "keyring.h"
@@ -4348,7 +4349,7 @@ static int64_t file_operation(struct process *p,struct exception_frame *f)
     char resolved[RAMFS_PATH_MAX];
     enum fs_result resolved_result=vfs_resolve_in(process_root(p),p->cwd,source,resolved,&dir,true);
     if (resolved_result==FS_NOT_FOUND) { return UOS_ENOENT; }
-    size_t limit=copying ? vfs_write_limit(absolute) : 65536u;
+    size_t limit=copying ? vfs_write_limit(absolute) : VFS_BOOT_FILE_MAX;
     if (copying && limit>OURFS_V7_WRITE_MAX) { limit=OURFS_V7_WRITE_MAX; }
     if (resolved_result!=FS_OK || dir || vfs_file_size(resolved,&bytes)!=FS_OK || bytes>limit) { return UOS_ERROR; }
     if (kfile_open(p->owner,"/",resolved,KFILE_READ,&h)!=FS_OK) { return UOS_ERROR; }
@@ -5785,7 +5786,7 @@ static int64_t vfs_control(struct process *p,const struct exception_frame *f)
         result=kfile_open(p->owner,"/",absolute,KFILE_READ,&handle);
         return result==FS_OK ? (int64_t)handle : numbered_error(result);
     }
-    bool mutation=op==UOS_VFS_CHMOD || op==UOS_VFS_LINK || op==UOS_VFS_SYMLINK ||
+    bool mutation=op==UOS_VFS_CHMOD || op==UOS_VFS_CHOWN || op==UOS_VFS_LINK || op==UOS_VFS_SYMLINK ||
                   op==UOS_VFS_REFLINK || op==UOS_VFS_SNAPSHOT;
     if (mutation && !(p->permissions&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
     enum fs_result r;
@@ -5801,11 +5802,16 @@ static int64_t vfs_control(struct process *p,const struct exception_frame *f)
         else { r=op==UOS_VFS_LINK ? vfs_link_in(root,p->cwd,source,target) : vfs_symlink_in(root,p->cwd,source,target); }
     } else {
         bool dir;
-        r=vfs_resolve_in(process_root(p),p->cwd,source,absolute,&dir,op==UOS_VFS_STAT || op==UOS_VFS_CHMOD);
-        if (r!=FS_OK) { return numbered_error(r); }
+        r=vfs_resolve_in(process_root(p),p->cwd,source,absolute,&dir,
+                         op==UOS_VFS_STAT || op==UOS_VFS_CHMOD || op==UOS_VFS_CHOWN);
+        if (r!=FS_OK) { return r==FS_ACCESS ? UOS_EACCES : numbered_error(r); }
         if (op==UOS_VFS_CHMOD) {
             if (arg>0777) { return UOS_ERROR; }
             r=vfs_chmod(absolute,(unsigned)arg);
+        } else if (op==UOS_VFS_CHOWN) {
+            if (address_space(p)->uid) { return UOS_EACCES; }
+            if (arg>UINT32_MAX || bytes>UINT32_MAX) { return UOS_ERROR; }
+            r=vfs_chown(absolute,(unsigned)arg,(unsigned)bytes);
         } else if (op==UOS_VFS_READLINK) {
             if (!bytes || bytes>=RAMFS_PATH_MAX) { return UOS_ERROR; }
             if (!user_range(p,arg,(size_t)bytes,true)) { return UOS_EFAULT; }
@@ -5921,6 +5927,108 @@ static int64_t audit_call(struct process *p,uint64_t op,uint64_t argument,uint64
     case UOS_AUDIT_FLUSH:return audit_flush() ? 0 : UOS_ERROR;
     default:return UOS_ERROR;
     }
+}
+
+static enum fs_result resolve_user_path(const struct process *p,const char raw_path[256],
+                                        char out[RAMFS_PATH_MAX],bool must_exist)
+{
+    char requested[RAMFS_PATH_MAX];
+    size_t n=0;
+    while (n<256 && raw_path[n]) { requested[n]=raw_path[n];++n; }
+    if (!n || n==256) { return FS_INVALID_PATH; }
+    requested[n]=0;
+    bool dir=false;
+    enum fs_result r=vfs_resolve_in(process_root(p),p->cwd,requested,out,&dir,must_exist);
+    if (r==FS_OK && must_exist && dir) { return FS_IS_DIR; }
+    return r;
+}
+
+static bool copy_bounded_str(const char *src,size_t cap,char *out)
+{
+    size_t n=0;
+    while (n<cap && src[n]) { out[n]=src[n];++n; }
+    if (n==cap) { return false; }
+    out[n]=0;
+    return true;
+}
+
+static int64_t release_error(enum fs_result r)
+{ return r==FS_ACCESS ? UOS_EACCES : numbered_error(r); }
+
+static int64_t release_call(struct process *p,uint64_t op,uint64_t req_addr,uint64_t out_addr,uint64_t out_bytes)
+{
+    struct process *space=address_space(p);
+    if (space->uid || space->permissions!=UOS_POLICY_ALL || p->namespaces.mount || pid_namespace(p)) {
+        audit_record(UOS_AUDIT_CAPABILITY,process_pid(space),space->uid,UOS_SYS_RELEASE);
+        return UOS_EACCES;
+    }
+    if (op==UOS_REL_TRUST_LIST) {
+        if (!out_addr || out_bytes!=sizeof(struct uos_trust_info) || !user_range(p,out_addr,out_bytes,true)) {
+            return UOS_EFAULT;
+        }
+        struct uos_trust_info info={0};
+        enum fs_result r=package_trust_info(info.pins,&info.count,&info.epoch);
+        if (r!=FS_OK) { return release_error(r); }
+        user_copy(p,out_addr,&info,sizeof(info),true);
+        return 0;
+    }
+    if (op<UOS_REL_TRUST_CLEAR || op>UOS_REL_OS_RECOVER || !req_addr) { return UOS_ERROR; }
+    struct uos_release_request req;
+    if (!user_range(p,req_addr,sizeof(req),false)) { return UOS_EFAULT; }
+    user_copy(p,req_addr,&req,sizeof(req),false);
+    if (op==UOS_REL_OS_STATUS && !out_addr) { return UOS_EFAULT; }
+    if (out_addr && (op<UOS_REL_OS_STATUS || out_bytes!=sizeof(struct uos_release_status) ||
+                     !user_range(p,out_addr,out_bytes,true))) { return UOS_EFAULT; }
+    enum fs_result r=FS_BAD_ARGUMENT;
+    char p1[RAMFS_PATH_MAX],p2[RAMFS_PATH_MAX],target[32],version[32];
+    if (op<=UOS_REL_TRUST_SAVE) {
+        r=package_trust_update((unsigned)(op-UOS_REL_TRUST_LIST),req.pin);
+        return r==FS_OK ? 0 : release_error(r);
+    }
+    if (op==UOS_REL_TRUST_ROTATE) {
+        r=resolve_user_path(p,req.primary,p1,true);
+        if (r==FS_OK) { r=package_rotate_file(p1); }
+        return r==FS_OK ? 0 : release_error(r);
+    }
+    if (op==UOS_REL_PKG_REFRESH) {
+        r=resolve_user_path(p,req.primary,p1,true);
+        if (r==FS_OK && req.secondary[0]) { r=resolve_user_path(p,req.secondary,p2,true); }
+        if (r==FS_OK) { r=package_refresh_file(p1,req.secondary[0] ? p2 : NULL); }
+        return r==FS_OK ? 0 : release_error(r);
+    }
+    if (op==UOS_REL_PKG_INSTALL) {
+        if (!copy_bounded_str(req.target,sizeof(req.target),target) ||
+            !copy_bounded_str(req.version,sizeof(req.version),version)) { return UOS_ERROR; }
+        r=resolve_user_path(p,req.primary,p1,true);
+        if (r==FS_OK && req.secondary[0]) { r=resolve_user_path(p,req.secondary,p2,true); }
+        if (r==FS_OK) {
+            r=package_install_release(p1,req.secondary[0] ? p2 : NULL,
+                                      target[0] ? target : NULL,version[0] ? version : NULL);
+        }
+        return r==FS_OK ? 0 : release_error(r);
+    }
+    if (!copy_bounded_str(req.target,sizeof(req.target),target) || !target[0]) { return UOS_ERROR; }
+    const char *bundle=NULL;
+    if (op==UOS_REL_OS_UPGRADE || (op==UOS_REL_OS_INSTALL && req.primary[0])) {
+        r=resolve_user_path(p,req.primary,p1,true);
+        if (r!=FS_OK) { return release_error(r); }
+        bundle=p1;
+    }
+    struct installer_slot_state st={0};
+    r=installer_syscall_run((unsigned)(op-UOS_REL_OS_STATUS+8u),target,bundle,req.flags,req.cut_step,&st);
+    if (r!=FS_OK) { return release_error(r); }
+    if (out_addr) {
+        struct uos_release_status out={
+            .version=st.version,.state=st.state,.generation=st.generation,
+            .active_slot=st.active_slot,.staged_slot=st.staged_slot,.pending_slot=st.pending_slot,
+            .attempts_left=st.attempts_left,.active_sequence=st.active_sequence,
+            .staged_sequence=st.staged_sequence,.last_error=st.last_error
+        };
+        copy(out.active_digest,st.active_digest,32);
+        copy(out.staged_digest,st.staged_digest,32);
+        user_copy(p,out_addr,&out,sizeof(out),true);
+    }
+    return 0;
 }
 
 static int64_t capture_call(struct process *p,uint64_t op,uint64_t address,uint64_t bytes)
@@ -6157,6 +6265,7 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
     case UOS_SYS_CAPTURE:return capture_call(p,a,b,c);
     case UOS_SYS_SENDFILE:return sendfile_call(p,a,b,c,f->x[3]);
     case UOS_SYS_IORING_SETUP:case UOS_SYS_IORING_ENTER:return ioring_call(p,a,f->x[8]==UOS_SYS_IORING_SETUP,b,c);
+    case UOS_SYS_RELEASE:return release_call(p,a,b,c,f->x[3]);
     case UOS_SYS_IPV6_SOCKET: {
         struct uos_ipv6_peer peer;
         if (a>UOS_IPV6_UDP_OPEN) { return UOS_ERROR; }
@@ -7504,7 +7613,7 @@ static unsigned syscall_permission(const struct process *p,const struct exceptio
         return UOS_ALLOW_SPAWN;
     case UOS_SYS_MKDIR:case UOS_SYS_REMOVE:case UOS_SYS_REPLACE:case UOS_SYS_COPY:
     case UOS_SYS_RENAME:case UOS_SYS_PUBLISH:case UOS_SYS_SYNC:
-    case UOS_SYS_WRITE_FILE:case UOS_SYS_PWRITE:case UOS_SYS_FTRUNCATE:
+    case UOS_SYS_WRITE_FILE:case UOS_SYS_PWRITE:case UOS_SYS_FTRUNCATE:case UOS_SYS_RELEASE:
         return UOS_ALLOW_FILE_WRITE;
     case UOS_SYS_WRITE: {
         uint64_t owner;
@@ -7944,7 +8053,8 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
         file_defaults(address_space(p)->file_mask);
         uint64_t call=f->x[8];
         f->x[0]=(uint64_t)syscall(p,f);
-        if ((int64_t)f->x[0]==UOS_EACCES && call!=UOS_SYS_CREDENTIALS) {
+        if ((int64_t)f->x[0]==UOS_EACCES && space->uid && call!=UOS_SYS_CREDENTIALS &&
+            call!=UOS_SYS_RELEASE) {
             audit_record(UOS_AUDIT_CAPABILITY,process_pid(space),space->uid,call);
         }
         if (use_fuse) { fuse_syscall_result(p,f,original); }

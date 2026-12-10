@@ -291,7 +291,7 @@ static void ownership(void)
     v.uid=0;
     assert(ourfs_v7_snapshot(&v,&work,"/private","/copy")==FS_OK);
     assert(ourfs_v7_volume_open(&v,&device,VOL_START)==FS_OK);
-    unsigned char workspace[64],data[4];size_t got;
+    unsigned char workspace[1024],data[4];size_t got;
     assert(ourfs_v7_validate(&v,workspace,sizeof(workspace))==FS_OK);
     struct fs_metadata info;
     assert(ourfs_v7_metadata(&v,"/copy/renamed",&info)==FS_OK);
@@ -307,8 +307,33 @@ static void ownership(void)
     assert(!memcmp(data,"data",4));
     assert(ourfs_v7_replace(&v,&work,"/private/renamed",1,0,"x",1,false)==FS_ACCESS);
     assert(ourfs_v7_chmod(&v,&work,"/private/renamed",0777)==FS_ACCESS);
+    assert(ourfs_v7_chown(&v,&work,"/private/renamed",70002,80002)==FS_ACCESS);
     assert(ourfs_v7_unlink(&v,&work,"/private/renamed",false)==FS_ACCESS);
-    puts("PASS: v7 ownership, mode, umask, snapshot inheritance, remount and credential denials.");
+
+    /* Root ourfs_v7_chown and fresh volume creation via ourfs_v7_format. */
+    v.uid=0;v.gid=0;
+    assert(ourfs_v7_chown(&v,&work,"/private/renamed",70002,80002)==FS_OK);
+    assert(ourfs_v7_volume_open(&v,&device,VOL_START)==FS_OK);
+    assert(ourfs_v7_metadata(&v,"/private/renamed",&info)==FS_OK);
+    assert(info.uid==70002 && info.gid==80002);
+
+    memset(volume_disk,0,sizeof(volume_disk));
+    assert(ourfs_v7_format(&device,VOL_START,VOL_SECTORS-VOL_START,32,OURFS_V7_CHECKED|OURFS_V7_OWNERS)==FS_OK);
+    assert(ourfs_v7_volume_open(&v,&device,VOL_START)==FS_OK);
+    assert(v.features==(OURFS_V7_CHECKED|OURFS_V7_OWNERS));
+    assert(ourfs_v7_validate(&v,workspace,sizeof(workspace))==FS_OK);
+    assert(ourfs_v7_mkdir(&v,&work,"/alice")==FS_OK);
+    assert(ourfs_v7_chown(&v,&work,"/alice",1001,1001)==FS_OK);
+    assert(ourfs_v7_chmod(&v,&work,"/alice",0700)==FS_OK);
+    v.uid=1002;v.gid=1002;
+    assert(ourfs_v7_mkdir(&v,&work,"/alice/secret")==FS_ACCESS);
+    v.uid=1001;v.gid=1001;
+    assert(ourfs_v7_replace(&v,&work,"/alice/note",6,0,"secret",6,false)==FS_OK);
+    assert(ourfs_v7_chmod(&v,&work,"/alice/note",0600)==FS_OK);
+    v.uid=1002;
+    assert(ourfs_v7_read(&v,"/alice/note",0,data,sizeof(data),&got)==FS_ACCESS);
+    v.uid=0;
+    puts("PASS: v7 ownership, chown, ourfs_v7_format, mode, umask, snapshot inheritance, remount and credential denials.");
 }
 
 static uint64_t read_field(const unsigned char *sector,unsigned offset)

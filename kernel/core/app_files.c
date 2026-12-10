@@ -214,14 +214,25 @@ static enum fs_result deploy(const char *name,const char *version,const char *so
     if (!upgrade) {
         result=vfs_mkdir(app_root);
         if (result!=FS_OK && result!=FS_EXISTS) { return result; }
+        enum fs_result mode=vfs_chmod(app_root,0700);
+        if (mode!=FS_OK && mode!=FS_UNSUPPORTED) { return mode; }
     }
     result=write_elf(staged,bytes);
+    if (result==FS_OK) {
+        enum fs_result mode=vfs_chmod(staged,0700);
+        if (mode!=FS_OK && mode!=FS_UNSUPPORTED) { return mode; }
+    }
     if (result!=FS_OK) { return result; }
     /* The only selection change is this atomic record write. Both revisions
      * named by the old record survive a failed or interrupted stage. */
     record.previous=record.active;
     record.active=next;
     result=save_record(name,&record);
+    if (result==FS_OK) {
+        char record_path[APP_STORE_PATH];app_path(record_path,name,0);
+        enum fs_result mode=vfs_chmod(record_path,0600);
+        if (mode!=FS_OK && mode!=FS_UNSUPPORTED) { return mode; }
+    }
     if (result==FS_OK) { print_app(name,&record); }
     return result;
 }

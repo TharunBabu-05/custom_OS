@@ -299,6 +299,7 @@ enum fs_result kfile_open_in(uint64_t owner,const char *root,const char *cwd,con
         r=ops->lookup(absolute,&virtual_node);if (r!=FS_OK) { goto out; }
         r=ops->open(absolute,owner,flags&ACCESS);if (r!=FS_OK) { goto out; }
     }
+    if ((flags&KFILE_WRITE) && vfs_write_denied(absolute)) { r=FS_ACCESS;goto out; }
     if ((flags&KFILE_WRITE) && vfs_read_only(absolute)) { r=FS_READ_ONLY;goto out; }
     if (!missing && !ops && !vfs_on_boot(absolute)) {
         struct fs_metadata info;
@@ -318,7 +319,8 @@ enum fs_result kfile_open_in(uint64_t owner,const char *root,const char *cwd,con
         }
     } else if (!missing) { r=vfs_file_size(absolute,&bytes);if (r!=FS_OK) { goto out; } }
     uint32_t read_limit=vfs_on_boot(absolute) ? VFS_BOOT_FILE_MAX : 65536;
-    if (!ops && ((bytes>read_limit && !vfs_on_extents(absolute)) || ((flags&KFILE_WRITE) && bytes>vfs_write_limit(absolute)))) {
+    if (!ops && ((bytes>read_limit && !vfs_on_extents(absolute) && !vfs_on_v7(absolute)) ||
+        ((flags&KFILE_WRITE) && bytes>vfs_write_limit(absolute)))) {
         r=FS_FILE_TOO_LARGE;goto out;
     }
     if (missing || (flags&KFILE_TRUNC)) {

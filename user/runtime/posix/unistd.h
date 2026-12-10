@@ -19,6 +19,7 @@ int pipe(int [2]);
 int link(const char *,const char *);
 int symlink(const char *,const char *);
 ssize_t readlink(const char *,char *,size_t);
+int chown(const char *,uid_t,gid_t);
 int unlink(const char *);
 pid_t getpid(void);
 pid_t fork(void);

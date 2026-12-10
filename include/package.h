@@ -2,6 +2,25 @@
 #define OS_PACKAGE_H
 #include "ramfs.h"
 
+enum {
+    PACKAGE_TRUST_LIST=0,
+    PACKAGE_TRUST_CLEAR=1,
+    PACKAGE_TRUST_SET=2,
+    PACKAGE_TRUST_ADD=3,
+    PACKAGE_TRUST_DROP=4,
+    PACKAGE_TRUST_SAVE=5
+};
+
 bool package_command(const char *verb,const char *arguments);
 enum fs_result package_path(const char *name,char out[RAMFS_PATH_MAX]);
+bool package_signature_trusted(const unsigned char key[64],const void *body,size_t bytes,
+                               const unsigned char signature[64]);
+enum fs_result package_trust_info(unsigned char pins_out[4][32],unsigned *count_out,uint64_t *epoch_out);
+enum fs_result package_trust_update(unsigned op,const unsigned char pin[32]);
+enum fs_result package_rotate_bytes(const unsigned char *raw,size_t bytes);
+enum fs_result package_rotate_file(const char *path);
+enum fs_result package_refresh_file(const char *catalog_path,const char *index_path);
+enum fs_result package_install_release(const char *catalog_path,const char *index_path,
+                                       const char *name,const char *version);
+enum fs_result package_remove_release(const char *name);
 #endif

@@ -98,11 +98,49 @@ static void check_discovery_select(void)
     row[40+55]=0;row[40+20]='!';assert(!package_discovery_select(buf,one_total,PACKAGE_ARCH_X86_64,&best));
 }
 
+static void check_rotation_and_release(void)
+{
+    unsigned char rot[PACKAGE_ROTATE_BYTES];
+    memset(rot,0,sizeof(rot));
+    memcpy(rot,PACKAGE_ROTATE_MAGIC,8);
+    package_put_u32_le(rot+8,1);
+    package_put_u32_le(rot+12,PACKAGE_ROTATE_RETIRE_OLD);
+    for (unsigned i=0;i<64;++i) {
+        rot[PACKAGE_ROTATE_HEADER+i]=(unsigned char)(i+1);
+        rot[PACKAGE_ROTATE_HEADER+64+i]=(unsigned char)(i+65);
+    }
+    uint32_t seq=0,flags=0;
+    assert(package_rotate_format_valid(rot,sizeof(rot),&seq,&flags) && seq==1 && flags==PACKAGE_ROTATE_RETIRE_OLD);
+    assert(!package_rotate_format_valid(rot,sizeof(rot)-1,&seq,&flags));
+    rot[0]='X';assert(!package_rotate_format_valid(rot,sizeof(rot),&seq,&flags));
+    memcpy(rot,PACKAGE_ROTATE_MAGIC,8);
+    package_put_u32_le(rot+8,0);assert(!package_rotate_format_valid(rot,sizeof(rot),&seq,&flags));
+    package_put_u32_le(rot+8,2);package_put_u32_le(rot+12,2);assert(!package_rotate_format_valid(rot,sizeof(rot),&seq,&flags));
+    package_put_u32_le(rot+12,0);rot[PACKAGE_ROTATE_HEADER-1]=1;assert(!package_rotate_format_valid(rot,sizeof(rot),&seq,&flags));
+    rot[PACKAGE_ROTATE_HEADER-1]=0;
+    memcpy(rot+PACKAGE_ROTATE_HEADER+64,rot+PACKAGE_ROTATE_HEADER,64);
+    assert(!package_rotate_format_valid(rot,sizeof(rot),&seq,&flags));
+
+    assert(package_release_path_valid("OUROS.IMG",PACKAGE_RELEASE_PATH));
+    assert(package_release_path_valid("CONFIG.TXT",PACKAGE_RELEASE_PATH));
+    assert(package_release_path_valid("SUB/FILE_1.BIN",PACKAGE_RELEASE_PATH));
+    assert(!package_release_path_valid("",PACKAGE_RELEASE_PATH));
+    assert(!package_release_path_valid("/OUROS.IMG",PACKAGE_RELEASE_PATH));
+    assert(!package_release_path_valid("SUB/../OUROS.IMG",PACKAGE_RELEASE_PATH));
+    assert(!package_release_path_valid("SUB//FILE",PACKAGE_RELEASE_PATH));
+    assert(!package_release_path_valid("BAD\\FILE",PACKAGE_RELEASE_PATH));
+    assert(!package_release_path_valid("WITH SPACE",PACKAGE_RELEASE_PATH));
+    char unterminated[PACKAGE_RELEASE_PATH];
+    memset(unterminated,'A',sizeof(unterminated));
+    assert(!package_release_path_valid(unterminated,sizeof(unterminated)));
+}
+
 int main(void)
 {
     check_arch_helpers();
     check_paths();
     check_discovery_select();
-    puts("PASS: multi-arch package format, discovery path validation, and row selection verified.");
+    check_rotation_and_release();
+    puts("PASS: multi-arch package format, discovery selection, signer rotation and release validation verified.");
     return 0;
 }

@@ -30,14 +30,19 @@ static bool signature_name(const char *name)
     size_t bytes=uos_length(name);
     return bytes>=5 && (crypto_equal(name+bytes-4,".SIG",4) || crypto_equal(name+bytes-4,".sig",4));
 }
+static bool release_name(const char *name)
+{
+    size_t bytes=uos_length(name);
+    return bytes>=5 && (crypto_equal(name+bytes-4,".ORB",4) || crypto_equal(name+bytes-4,".orb",4));
+}
 static bool destination(const char *name,char path[38])
 {
     size_t bytes=uos_length(name);
-    if (!strcmp(name,"INDEX.SIG") || !strcmp(name,"DISCOVER.SIG")) {
+    if (!strcmp(name,"INDEX.SIG") || !strcmp(name,"DISCOVER.SIG") || !strcmp(name,"ROTATE.SIG")) {
         memcpy(path,"/data/",6);memcpy(path+6,name,bytes+1);return true;
     }
-    bool archive=archive_name(name),signed_package=signed_package_name(name),sig=signature_name(name);
-    if (bytes<5 || bytes>31 || (!archive && !signed_package && !sig && !repository_name(name) &&
+    bool archive=archive_name(name),signed_package=signed_package_name(name),sig=signature_name(name),rel=release_name(name);
+    if (bytes<5 || bytes>31 || (!archive && !signed_package && !sig && !rel && !repository_name(name) &&
         !crypto_equal(name+bytes-4,".ELF",4) && !crypto_equal(name+bytes-4,".elf",4))) { return false; }
     for (size_t i=0;i<bytes-(archive ? 7 : signed_package ? 5 : 4);++i) {
         unsigned char c=(unsigned char)name[i];
@@ -52,7 +57,7 @@ static bool destination(const char *name,char path[38])
 enum store_result { STORE_OK,STORE_EXISTS,STORE_IO,STORE_CLEANUP };
 
 static enum store_result publish(const char *target,const unsigned char *data,size_t size,
-    const unsigned char expected[32],const unsigned char nonce[8])
+    const unsigned char expected[32],const unsigned char nonce[8],bool overwrite)
 {
     static const char hex[]="0123456789abcdef";
     char directory[30]="/data/.fetch-";
@@ -64,19 +69,24 @@ static enum store_result publish(const char *target,const unsigned char *data,si
     char stage[39];
     memcpy(stage,directory,29);
     memcpy(stage+29,"/file",6);
-    int64_t fd=uos_open(stage,UOS_WRITE|UOS_CREATE);
-    bool written=fd>=0;
-    for (size_t at=0;written && at<size;) {
-        size_t n=size-at<512 ? size-at : 512;
-        written=uos_write_file((uint64_t)fd,data+at,n)==(int64_t)n;
-        at+=n;
+    bool written=false;
+    if (size>32768) {
+        written=uos_replace(stage,data,size)==(int64_t)size;
+    } else {
+        int64_t fd=uos_open(stage,UOS_WRITE|UOS_CREATE);
+        written=fd>=0;
+        for (size_t at=0;written && at<size;) {
+            size_t n=size-at<512 ? size-at : 512;
+            written=uos_write_file((uint64_t)fd,data+at,n)==(int64_t)n;
+            at+=n;
+        }
+        if (fd>=0 && uos_close((uint64_t)fd)) { written=false; }
     }
-    if (fd>=0 && uos_close((uint64_t)fd)) { written=false; }
 
     enum store_result result=STORE_IO;
     unsigned char stored[32];
     if (written && !uos_filehash(stage,stored) && crypto_equal(expected,stored,sizeof(stored))) {
-        int64_t move=uos_rename(stage,target);
+        int64_t move=overwrite ? uos_publish(stage,target) : uos_rename(stage,target);
         if (!move) { result=STORE_OK; }
         else if (move==UOS_EEXIST) { result=STORE_EXISTS; }
     }
@@ -86,23 +96,29 @@ static enum store_result publish(const char *target,const unsigned char *data,si
 }
 
 static int publish_package(const char *path,const unsigned char *body,size_t bytes,
-    const unsigned char expected[32],const unsigned char nonce[8])
+    const unsigned char expected[32],const unsigned char nonce[8],bool overwrite)
 {
-    bool repository=repository_name(path),archive=archive_name(path),signed_package=signed_package_name(path);
+    bool repository=repository_name(path),archive=archive_name(path),
+         signed_package=signed_package_name(path),rel=release_name(path);
     struct app_image_plan plan;
     if (repository && (bytes<PACKAGE_HEADER_BYTES+PACKAGE_SIGNATURE_BYTES ||
         (!crypto_equal(body,PACKAGE_MAGIC,8) && !crypto_equal(body,PACKAGE_MAGIC_V2,8)))) {
         uos_puts("Repository header rejected.\n");return 1;
     }
-    if (!archive && !repository && !signed_package && app_elf_plan(body,bytes,&plan)!=APP_ELF_OK) {
+    if (rel && (bytes<PACKAGE_RELEASE_HEADER+PACKAGE_SIGNATURE_BYTES ||
+        !crypto_equal(body,PACKAGE_RELEASE_MAGIC,8))) {
+        uos_puts("Release bundle header rejected.\n");return 1;
+    }
+    if (!archive && !repository && !signed_package && !rel && app_elf_plan(body,bytes,&plan)!=APP_ELF_OK) {
         uos_puts("Package ELF rejected by the OurOS loader rules.\n");
         return 1;
     }
-    enum store_result result=publish(path,body,bytes,expected,nonce);
+    enum store_result result=publish(path,body,bytes,expected,nonce,overwrite);
     if (result==STORE_EXISTS) { uos_puts("Package destination already exists.\n");return 1; }
     if (result==STORE_IO) { uos_puts("Package staging or publication failed. Check /data.\n");return 1; }
     if (result==STORE_CLEANUP) { uos_puts("Package saved. The empty staging directory could not be removed.\n"); }
     uos_puts(archive ? "PASS: HTTPS gzip archive SHA-256 and ustar verified. Saved " :
+        rel ? "PASS: HTTPS release bundle SHA-256 verified. Saved " :
         repository || signed_package ? "PASS: HTTPS repository SHA-256 verified. Saved " :
         "PASS: HTTPS package SHA-256 and ELF verified. Saved ");
     uos_puts(path);
@@ -110,7 +126,7 @@ static int publish_package(const char *path,const unsigned char *body,size_t byt
     return 0;
 }
 static int verify_and_publish(const char *path,const unsigned char *body,size_t bytes,
-    const unsigned char expected[32],const unsigned char nonce[8])
+    const unsigned char expected[32],const unsigned char nonce[8],bool overwrite)
 {
     unsigned char digest[32];
     tls13_hash(body,bytes,digest);
@@ -120,16 +136,19 @@ static int verify_and_publish(const char *path,const unsigned char *body,size_t 
     if (signature_name(path)) {
         bool valid_v1=bytes==PACKAGE_INDEX_BYTES && crypto_equal(body,PACKAGE_INDEX_MAGIC,8);
         bool valid_v2=package_discovery_select(body,bytes,package_host_arch(),NULL);
+        bool valid_rot=package_rotate_format_valid(body,bytes,NULL,NULL);
         bool ok=!strcmp(path,"/data/INDEX.SIG") ? valid_v1 :
-            !strcmp(path,"/data/DISCOVER.SIG") ? valid_v2 : (valid_v1 || valid_v2);
+            !strcmp(path,"/data/DISCOVER.SIG") ? valid_v2 :
+            !strcmp(path,"/data/ROTATE.SIG") ? valid_rot : (valid_v1 || valid_v2 || valid_rot);
         if (!ok) {
             uos_puts("Package index header rejected.\n");return 1;
         }
-        enum store_result result=publish(path,body,bytes,digest,nonce);
+        enum store_result result=publish(path,body,bytes,digest,nonce,overwrite);
         if (result==STORE_EXISTS) { uos_puts("Package destination already exists.\n");return 1; }
         if (result==STORE_IO) { uos_puts("Package staging or publication failed. Check /data.\n");return 1; }
         if (result==STORE_CLEANUP) { uos_puts("Package saved. The empty staging directory could not be removed.\n"); }
-        uos_puts("PASS: HTTPS package index downloaded. Verify its signature with pkginstall.\n");
+        uos_puts(valid_rot ? "PASS: HTTPS key rotation record downloaded. Verify with pkgrotate.\n" :
+            "PASS: HTTPS package index downloaded. Verify its signature with pkginstall.\n");
         return 0;
     }
     if (signed_package_name(path)) {
@@ -141,11 +160,14 @@ static int verify_and_publish(const char *path,const unsigned char *body,size_t 
             size>=PACKAGE_HEADER_BYTES+PACKAGE_SIGNATURE_BYTES &&
             (crypto_equal(raw,PACKAGE_MAGIC,8) || crypto_equal(raw,PACKAGE_MAGIC_V2,8));
         if (uos_munmap(raw,PACKAGE_CATALOG_MAX) || !valid) { uos_puts("Package catalog header rejected.\n");return 1; }
-        return publish_package(path,body,bytes,expected,nonce);
+        return publish_package(path,body,bytes,expected,nonce,overwrite);
+    }
+    if (release_name(path)) {
+        return publish_package(path,body,bytes,expected,nonce,overwrite);
     }
     if (bytes<2 || body[0]!=0x1f || body[1]!=0x8b) {
         if (archive_name(path)) { return 1; }
-        return publish_package(path,body,bytes,expected,nonce);
+        return publish_package(path,body,bytes,expected,nonce,overwrite);
     }
     int64_t address=uos_mmap(NULL,USTAR_LIMIT,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON,0,0);
     if (address<0) { return 1; }
@@ -153,7 +175,7 @@ static int verify_and_publish(const char *path,const unsigned char *body,size_t 
     struct ustar_index index;size_t size;
     int result=1;
     if (gzip_unpack(body,bytes,plain,USTAR_LIMIT,&size) && ustar_scan(plain,size,&index)) {
-        if (archive_name(path)) { result=publish_package(path,body,bytes,expected,nonce); }
+        if (archive_name(path)) { result=publish_package(path,body,bytes,expected,nonce,overwrite); }
         else {
             const char *leaf=path+6;
             for (unsigned i=0;i<index.count;++i) {
@@ -162,7 +184,7 @@ static int verify_and_publish(const char *path,const unsigned char *body,size_t 
                 if (member.directory || strcmp(member.path,leaf)) { continue; }
                 const unsigned char *file=plain+index.offsets[i]+USTAR_BLOCK;
                 tls13_hash(file,member.bytes,digest);
-                result=publish_package(path,file,member.bytes,digest,nonce);
+                result=publish_package(path,file,member.bytes,digest,nonce,overwrite);
                 break;
             }
         }
@@ -196,13 +218,13 @@ static int check_storage(void)
     tls13_hash(fixture,size,digest);
     memcpy(wrong,digest,sizeof(wrong));
     wrong[0]^=1;
-    if (!verify_and_publish(path,fixture,size,wrong,nonce) || !uos_stat(path,&file)) { return 3; }
+    if (!verify_and_publish(path,fixture,size,wrong,nonce,false) || !uos_stat(path,&file)) { return 3; }
     fixture[0]^=1;
     tls13_hash(fixture,size,wrong);
-    if (!verify_and_publish(path,fixture,size,wrong,nonce) || !uos_stat(path,&file)) { return 3; }
+    if (!verify_and_publish(path,fixture,size,wrong,nonce,false) || !uos_stat(path,&file)) { return 3; }
     fixture[0]^=1;
-    if (verify_and_publish(path,fixture,size,digest,nonce)) { return 3; }
-    bool saved=publish(path,fixture,size,digest,nonce)==STORE_EXISTS &&
+    if (verify_and_publish(path,fixture,size,digest,nonce,false)) { return 3; }
+    bool saved=publish(path,fixture,size,digest,nonce,false)==STORE_EXISTS &&
         !uos_filehash(path,stored) && crypto_equal(stored,digest,sizeof(stored));
     if (uos_remove(path,0) || !saved) { return 3; }
     unsigned char archive[2560]={0},compressed[2944];
@@ -211,10 +233,10 @@ static int check_storage(void)
     size_t packed;
     if (!gzip_pack(archive,sizeof(archive),compressed,sizeof(compressed),&packed)) { return 3; }
     tls13_hash(compressed,packed,wrong);
-    if (verify_and_publish(path,compressed,packed,wrong,nonce) || uos_filehash(path,stored) ||
+    if (verify_and_publish(path,compressed,packed,wrong,nonce,false) || uos_filehash(path,stored) ||
         !crypto_equal(stored,digest,sizeof(stored)) || uos_remove(path,0)) { return 3; }
     const char bundle[]="/data/PKGTEST.TAR.GZ";
-    if (verify_and_publish(bundle,compressed,packed,wrong,nonce) || uos_filehash(bundle,stored) ||
+    if (verify_and_publish(bundle,compressed,packed,wrong,nonce,false) || uos_filehash(bundle,stored) ||
         !crypto_equal(stored,wrong,sizeof(stored)) || uos_remove(bundle,0) ||
         uos_statfs("/data",&after) || after.used_nodes!=before.used_nodes) { return 3; }
     uos_puts("PASS: verified gzip package extraction and archive publication.\n");
@@ -223,7 +245,8 @@ static int check_storage(void)
 }
 
 static int tls_fetch_http(const struct uos_tcp_peer *peer,const char *remote_path,
-                          void *buffer,size_t capacity,size_t *received)
+                          void *buffer,size_t capacity,size_t *received,
+                          void *rec_buf,size_t rec_cap,unsigned max_records)
 {
     char request[192];
     int len=0;
@@ -243,8 +266,11 @@ static int tls_fetch_http(const struct uos_tcp_peer *peer,const char *remote_pat
     int64_t policy=0;
     if (tls_net_open(&net,peer)) {
         struct tls13_io io=tls_net_io(&net);
-        result=tls13_request(&io,PACKAGE_TLS_NAME,tls_net_check_pin,&policy,request,(size_t)len,
-            http_download_receive,&download,&auth);
+        result=rec_buf
+            ? tls13_request_large(&io,PACKAGE_TLS_NAME,tls_net_check_pin,&policy,request,(size_t)len,
+                http_download_receive,&download,rec_buf,rec_cap,max_records,&auth)
+            : tls13_request(&io,PACKAGE_TLS_NAME,tls_net_check_pin,&policy,request,(size_t)len,
+                http_download_receive,&download,&auth);
     }
     tls_net_close(&net);
     if (result!=TLS13_CLIENT_OK) { return tls_net_failure(result,auth,policy,net.error); }
@@ -264,13 +290,13 @@ static void print_hex_line(const char *prefix,const unsigned char *data,size_t n
 
 static int run_discover(const struct uos_tcp_peer *peer,const unsigned char pin[32],
                         const char *index_remote,const char *save_path,const char *index_save_path,
-                        size_t capacity)
+                        size_t capacity,bool refresh)
 {
     int64_t pages=uos_alloc_pages((capacity+4095)/4096);
     if (pages<0) { uos_puts("Package download buffer allocation failed.\n");return 1; }
     void *buf=(void *)(uintptr_t)pages;
     size_t bytes=0;
-    int status=tls_fetch_http(peer,index_remote,buf,capacity,&bytes);
+    int status=tls_fetch_http(peer,index_remote,buf,capacity,&bytes,NULL,0,0);
     if (!status) {
         const unsigned char *idx=buf;
         unsigned selected=PACKAGE_DISCOVERY_MAX;
@@ -314,21 +340,21 @@ static int run_discover(const struct uos_tcp_peer *peer,const unsigned char pin[
                         struct uos_entry exist;
                         unsigned char idx_hash[32];
                         tls13_hash(idx,bytes,idx_hash);
-                        if (!uos_stat(index_save_path,&exist) ||
-                            publish(index_save_path,idx,bytes,idx_hash,nonce)!=STORE_OK) {
-                            if (!uos_stat(index_save_path,&exist)) { uos_puts("Package destination already exists.\n"); }
+                        if ((!refresh && !uos_stat(index_save_path,&exist)) ||
+                            publish(index_save_path,idx,bytes,idx_hash,nonce,refresh)!=STORE_OK) {
+                            if (!refresh && !uos_stat(index_save_path,&exist)) { uos_puts("Package destination already exists.\n"); }
                             status=1;
                         }
                         nonce[0]^=1;
                     }
                     if (!status && save_path) {
                         size_t cat_bytes=0;
-                        status=tls_fetch_http(peer,remote,buf,capacity,&cat_bytes);
+                        status=tls_fetch_http(peer,remote,buf,capacity,&cat_bytes,NULL,0,0);
                         if (!status && cat_bytes!=expected_bytes) {
                             uos_puts("Discovered catalog size mismatch.\n");status=1;
                         }
                         if (!status) {
-                            status=verify_and_publish(save_path,buf,cat_bytes,expected_sha,nonce);
+                            status=verify_and_publish(save_path,buf,cat_bytes,expected_sha,nonce,refresh);
                         }
                     }
                 }
@@ -349,9 +375,11 @@ int app_main(void)
     struct uos_fs_info fs;
     struct uos_tcp_peer peer={0};
     unsigned char expected[32];
-    if (argc>=5 && argc<=7 && uos_arg(1,address,sizeof(address))>0 && !strcmp(address,"discover")) {
+    if (argc>=5 && argc<=7 && uos_arg(1,address,sizeof(address))>0 &&
+        (!strcmp(address,"discover") || !strcmp(address,"refresh"))) {
+        bool refresh=!strcmp(address,"refresh");
         char index_remote[PACKAGE_DISCOVERY_PATH]="/DISCOVER.SIG",save_name[32],save_path[38],idx_path[38];
-        if (uos_arg(2,address,sizeof(address))<=0 || uos_arg(3,port,sizeof(port))<=0 ||
+        if ((refresh && argc!=7) || uos_arg(2,address,sizeof(address))<=0 || uos_arg(3,port,sizeof(port))<=0 ||
             uos_arg(4,hash,sizeof(hash))!=64 ||
             !tls_net_peer(address,port,&peer) || !trust_parse_digest(hash,expected) ||
             (argc>=6 && (uos_arg(5,index_remote,sizeof(index_remote))<=0 ||
@@ -365,7 +393,7 @@ int app_main(void)
             goto usage;
         }
         const char *idx_out=NULL;
-        if (!save_cat) {
+        if (refresh || !save_cat) {
             memcpy(idx_path,"/data/DISCOVER.SIG",19);idx_out=idx_path;
         } else {
             struct uos_entry exist;
@@ -375,13 +403,13 @@ int app_main(void)
             uos_puts("Package download requires a writable /data v3 or later volume.\n");return 1;
         }
         struct uos_entry existing;
-        if ((save_cat && !uos_stat(save_path,&existing)) || (!save_cat && idx_out && !uos_stat(idx_out,&existing))) {
+        if (!refresh && ((save_cat && !uos_stat(save_path,&existing)) || (!save_cat && idx_out && !uos_stat(idx_out,&existing)))) {
             uos_puts("Package destination already exists.\n");return 1;
         }
         struct uos_utc_time utc;
         if (uos_utc_time(&utc)) { uos_puts("Package certificate trust requires UTC.\n");return 1; }
         size_t capacity=fs.max_write_bytes<PACKAGE_MAX_BYTES ? (size_t)fs.max_write_bytes : PACKAGE_MAX_BYTES;
-        return run_discover(&peer,expected,index_remote,save_cat ? save_path : NULL,idx_out,capacity);
+        return run_discover(&peer,expected,index_remote,save_cat ? save_path : NULL,idx_out,capacity,refresh);
     }
     if ((argc!=5 && argc!=6) || uos_arg(1,address,sizeof(address))<=0 || uos_arg(2,port,sizeof(port))<=0 ||
         uos_arg(3,hash,sizeof(hash))!=64 || uos_arg(4,name,sizeof(name))<=0 ||
@@ -397,27 +425,33 @@ int app_main(void)
     if (!uos_stat(path,&existing)) { uos_puts("Package destination already exists.\n");return 1; }
     struct uos_utc_time utc;
     if (uos_utc_time(&utc)) { uos_puts("Package certificate trust requires UTC.\n");return 1; }
-    size_t capacity=fs.max_write_bytes<PACKAGE_MAX_BYTES ? (size_t)fs.max_write_bytes : PACKAGE_MAX_BYTES;
-    int64_t pages=uos_alloc_pages((capacity+4095)/4096);
+    size_t cap_limit=release_name(path) ? PACKAGE_RELEASE_MAX_BYTES : PACKAGE_MAX_BYTES;
+    size_t capacity=fs.max_write_bytes<cap_limit ? (size_t)fs.max_write_bytes : cap_limit;
+    size_t body_bytes=(capacity+4095u)&~(size_t)4095u;
+    size_t rec_bytes=(TLS13_LARGE_RECORD_BYTES+4095u)&~(size_t)4095u;
+    size_t map_bytes=body_bytes+rec_bytes;
+    int64_t pages=uos_mmap(NULL,map_bytes,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON,0,0);
     if (pages<0) { uos_puts("Package download buffer allocation failed.\n");return 1; }
 
-    void *buf=(void *)(uintptr_t)pages;
+    unsigned char *buf=(unsigned char *)(uintptr_t)pages;
+    void *rec_buf=buf+body_bytes;
     const char *remote_path=argc==6 ? extra :
         !strcmp(name,"INDEX.SIG") ? "/INDEX.SIG" :
-        !strcmp(name,"DISCOVER.SIG") ? "/DISCOVER.SIG" : "/package.elf";
+        !strcmp(name,"DISCOVER.SIG") ? "/DISCOVER.SIG" :
+        !strcmp(name,"ROTATE.SIG") ? "/ROTATE.SIG" : "/package.elf";
     size_t got=0;
-    int status=tls_fetch_http(&peer,remote_path,buf,capacity,&got);
+    int status=tls_fetch_http(&peer,remote_path,buf,capacity,&got,rec_buf,TLS13_LARGE_RECORD_BYTES,2048u);
     if (!status) {
         unsigned char nonce[8];
         if (uos_random(nonce,sizeof(nonce))) {
             uos_puts("Package staging needs hardware randomness.\n");
             status=1;
-        } else { status=verify_and_publish(path,buf,got,expected,nonce); }
+        } else { status=verify_and_publish(path,buf,got,expected,nonce,false); }
     }
-    (void)uos_free_pages(buf);
+    if (uos_munmap(buf,map_bytes)) { status=1; }
     return status;
 usage:
-    uos_puts("Usage: PKGGET <LAN IPv4> <TCP port> <SHA-256> <INDEX.SIG|DISCOVER.SIG|new-name.ELF|new-name.OPR|new-name.opkg|new-name.tar.gz> [/remote]\n"
+    uos_puts("Usage: PKGGET <LAN IPv4> <TCP port> <SHA-256> <INDEX.SIG|DISCOVER.SIG|ROTATE.SIG|new-name.ELF|new-name.OPR|new-name.opkg|new-name.ORB|new-name.tar.gz> [/remote]\n"
              "       PKGGET discover <LAN IPv4> <TCP port> <SIGNER-PIN> [/DISCOVER.SIG [new-name.opkg|new-name.OPR]]\n");
     return 2;
 }

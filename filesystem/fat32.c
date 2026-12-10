@@ -684,22 +684,84 @@ static enum fs_result writable(struct fat32_volume *v)
     if (v->failed) { return FS_IO; }
     return v->writable ? FS_OK : FS_READ_ONLY;
 }
+struct fat_batch {
+    uint32_t fat_sec;
+    unsigned char data[512];
+    bool valid,dirty;
+};
+static enum fs_result fat_batch_flush(struct fat32_volume *v,struct fat_batch *b)
+{
+    if (!b->valid || !b->dirty) { return FS_OK; }
+    uint32_t lba=v->fat_lba+b->fat_sec;
+    enum fs_result r=write_sector(v,lba,b->data);
+    if (r==FS_OK && v->fats==2) { r=write_sector(v,lba+v->fat_sectors,b->data); }
+    if (r==FS_OK) { b->dirty=false; }
+    return r;
+}
+static enum fs_result fat_batch_load(struct fat32_volume *v,struct fat_batch *b,uint32_t fat_sec)
+{
+    if (b->valid && b->fat_sec==fat_sec) { return FS_OK; }
+    enum fs_result r=fat_batch_flush(v,b);
+    if (r!=FS_OK) { return r; }
+    uint32_t lba=v->fat_lba+fat_sec;
+    r=sector(v,lba,b->data);
+    if (r==FS_OK && v->fats==2) {
+        unsigned char other[512];
+        r=sector(v,lba+v->fat_sectors,other);
+        if (r==FS_OK) {
+            for (unsigned i=0;i<512;++i) { if (b->data[i]!=other[i]) { r=FS_CORRUPT;break; } }
+        }
+    }
+    if (r==FS_OK) { b->fat_sec=fat_sec;b->valid=true;b->dirty=false; }
+    return r;
+}
+static enum fs_result fat_batch_set(struct fat32_volume *v,struct fat_batch *b,uint32_t cluster,uint32_t value)
+{
+    if (!valid_cluster(v,cluster)) { return FS_CORRUPT; }
+    enum fs_result r=fat_batch_load(v,b,cluster/128u);
+    if (r!=FS_OK) { return r; }
+    unsigned at=(cluster%128u)*4u;
+    put32(b->data+at,(u32(b->data+at)&0xf0000000u)|value);
+    b->dirty=true;
+    return FS_OK;
+}
+static enum fs_result batch_allocate(struct fat32_volume *v,struct fat_batch *b,uint32_t *cluster)
+{
+    for (uint32_t i=0;i<v->clusters;++i) {
+        uint32_t candidate=v->next_free;
+        if (++v->next_free==v->clusters+2) { v->next_free=2; }
+        enum fs_result r=fat_batch_load(v,b,candidate/128u);
+        if (r!=FS_OK) { return r; }
+        uint32_t val=u32(b->data+(candidate%128u)*4u)&0x0fffffffu;
+        if (!val) {
+            put32(b->data+(candidate%128u)*4u,(u32(b->data+(candidate%128u)*4u)&0xf0000000u)|FAT_EOC);
+            b->dirty=true;*cluster=candidate;
+            return FS_OK;
+        }
+    }
+    return FS_NO_SPACE;
+}
 static enum fs_result new_contents(struct fat32_volume *v,const struct fat32_entry *old,
                                   uint32_t size,uint32_t offset,const unsigned char *input,size_t length,
                                   uint32_t *start,uint32_t *allocated)
 {
     uint32_t previous=0,source=old->cluster,at=0;
+    struct fat_batch fb={0};
+    enum fs_result r=FS_OK;
     while (at<size) {
         uint32_t cluster;
-        enum fs_result r=allocate_cluster(v,&cluster);if (r!=FS_OK) { return r; }
+        r=batch_allocate(v,&fb,&cluster);if (r!=FS_OK) { goto fail; }
         if (previous) {
-            r=fat_set(v,previous,cluster);if (r!=FS_OK) { return r; }
+            r=fat_batch_set(v,&fb,previous,cluster);if (r!=FS_OK) { goto fail; }
         } else { *start=cluster; }
         ++*allocated;previous=cluster;
         for (unsigned s=0;s<v->spc && at<size;++s) {
             unsigned char bytes[512]={0};
             if (at<old->size) {
-                r=sector(v,cluster_lba(v,source)+s,bytes);if (r!=FS_OK) { return r; }
+                if (fb.valid && fb.dirty && fb.fat_sec==source/128u) {
+                    r=fat_batch_flush(v,&fb);if (r!=FS_OK) { goto fail; }
+                }
+                r=sector(v,cluster_lba(v,source)+s,bytes);if (r!=FS_OK) { goto fail; }
                 if (old->size-at<512) { memset(bytes+(old->size-at),0,512-(old->size-at)); }
             }
             uint32_t end=at+(size-at<512 ? size-at : 512);
@@ -707,14 +769,22 @@ static enum fs_result new_contents(struct fat32_volume *v,const struct fat32_ent
             uint32_t last=end<offset+length ? end : offset+(uint32_t)length;
             if (first<last) { memcpy(bytes+(first-at),input+(first-offset),last-first); }
             if (end-at<512) { memset(bytes+(end-at),0,512-(end-at)); }
-            r=write_sector(v,cluster_lba(v,cluster)+s,bytes);if (r!=FS_OK) { return r; }
+            r=write_sector(v,cluster_lba(v,cluster)+s,bytes);if (r!=FS_OK) { goto fail; }
             at=end;
         }
         if (at<old->size && at<size) {
-            r=next_cluster(v,source,&source);if (r!=FS_OK) { return r; }
+            if (fb.valid && fb.dirty && fb.fat_sec==source/128u) {
+                r=fat_batch_flush(v,&fb);if (r!=FS_OK) { goto fail; }
+            }
+            r=next_cluster(v,source,&source);if (r!=FS_OK) { goto fail; }
         }
     }
+    r=fat_batch_flush(v,&fb);
+    if (r!=FS_OK) { goto fail; }
     return flush(v);
+fail:
+    if (!v->failed) { (void)fat_batch_flush(v,&fb); }
+    return r;
 }
 enum fs_result fat32_replace(struct fat32_volume *v,const char *path,uint32_t size,uint32_t offset,
                              const void *bytes,size_t length,bool preserve)
@@ -785,4 +855,103 @@ enum fs_result fat32_unlink(struct fat32_volume *v,const char *path)
     if (r==FS_OK) { r=free_chain(v,entry.cluster,count); }
     if (r!=FS_OK) { v->failed=true; }
     return r;
+}
+enum fs_result fat32_mkdir(struct fat32_volume *v,const char *path)
+{
+    enum fs_result r=writable(v);if (r!=FS_OK) { return r; }
+    if (!path || *path!='/') { return FS_BAD_ARGUMENT; }
+    struct fat32_entry old={0};
+    r=fat32_lookup(v,path,&old);
+    if (r==FS_OK) { return FS_EXISTS; }
+    if (r!=FS_NOT_FOUND) { return r; }
+    const char *slash=last_char(path,'/');
+    size_t n=(size_t)(slash-path);
+    if (!slash[1] || n>=RAMFS_PATH_MAX) { return FS_INVALID_PATH; }
+    char prefix[RAMFS_PATH_MAX]="/";
+    if (n) { memcpy(prefix,path,n);prefix[n]=0; }
+    struct fat32_entry parent;
+    r=fat32_lookup(v,prefix,&parent);if (r!=FS_OK) { return r; }
+    if (!parent.directory) { return FS_NOT_DIR; }
+    uint16_t long_chars[FAT32_NAME_MAX];
+    unsigned chars=encode_name(slash+1,long_chars);
+    if (!chars) { return FS_INVALID_PATH; }
+    unsigned char raw[32]={0};
+    bool long_entry=false;
+    r=make_alias(v,parent.cluster,slash+1,raw,&long_entry);if (r!=FS_OK) { return r; }
+    unsigned pieces=long_entry ? (chars+12)/13 : 0;
+    uint32_t slot=0,dir_cluster=0;
+    r=find_slots(v,parent.cluster,pieces+1,&slot);if (r!=FS_OK) { return r; }
+    r=allocate_cluster(v,&dir_cluster);if (r!=FS_OK) { return r; }
+    unsigned char dot_sector[512]={0};
+    memcpy(dot_sector,".          ",11);dot_sector[11]=0x10;
+    put16(dot_sector+16,33);put16(dot_sector+18,33);put16(dot_sector+24,33);
+    put16(dot_sector+20,(uint16_t)(dir_cluster>>16));put16(dot_sector+26,(uint16_t)dir_cluster);
+    uint32_t up=parent.cluster==v->root ? 0 : parent.cluster;
+    memcpy(dot_sector+32,"..         ",11);dot_sector[43]=0x10;
+    put16(dot_sector+48,33);put16(dot_sector+50,33);put16(dot_sector+56,33);
+    put16(dot_sector+52,(uint16_t)(up>>16));put16(dot_sector+58,(uint16_t)up);
+    r=write_sector(v,cluster_lba(v,dir_cluster),dot_sector);
+    for (unsigned s=1;r==FS_OK && s<v->spc;++s) {
+        unsigned char zero[512]={0};
+        r=write_sector(v,cluster_lba(v,dir_cluster)+s,zero);
+    }
+    if (r==FS_OK) { r=flush(v); }
+    if (r!=FS_OK) {
+        if (!v->failed && free_chain(v,dir_cluster,1)!=FS_OK) { v->failed=true; }
+        return r;
+    }
+    raw[11]=0x10;
+    put16(raw+16,33);put16(raw+18,33);put16(raw+24,33);
+    put16(raw+20,(uint16_t)(dir_cluster>>16));put16(raw+26,(uint16_t)dir_cluster);
+    r=install_entry(v,parent.cluster,slot,raw,long_chars,chars,pieces);
+    if (r==FS_OK) { r=flush(v); }
+    if (r!=FS_OK) { v->failed=true; }
+    return r;
+}
+enum fs_result fat32_format(const struct block_device *device,uint32_t start,uint32_t total,const char label[11])
+{
+    if (!device || !device->capacity_known || !device->write || !device->flush || !label ||
+        !start || total<66688 || (uint64_t)start+total>device->sectors ||
+        (uint64_t)start+total>UINT32_MAX) { return FS_BAD_ARGUMENT; }
+    uint32_t reserved=32,fats=2;
+    uint32_t fat_sectors=(total-reserved)/129u;
+    uint32_t min_fat=((total+2u)*4u+511u)/512u;
+    if (fat_sectors<min_fat) { fat_sectors=min_fat; }
+    uint32_t overhead=reserved+fats*fat_sectors;
+    if (overhead>=total) { return FS_NO_SPACE; }
+    uint32_t clusters=total-overhead;
+    if (clusters<65525 || clusters>0x0fffffed || (uint64_t)(clusters+2)*4>(uint64_t)fat_sectors*512) {
+        return FS_NO_SPACE;
+    }
+    unsigned char sector_bytes[512]={0};
+    for (uint32_t i=0;i<=overhead;++i) {
+        if (block_write(device,(uint64_t)start+i,sector_bytes)!=BLOCK_OK) { return FS_IO; }
+    }
+    unsigned char bpb[512]={0};
+    bpb[0]=0xeb;bpb[1]=0x58;bpb[2]=0x90;
+    memcpy(bpb+3,"OUROS   ",8);
+    put16(bpb+11,512);bpb[13]=1;put16(bpb+14,(uint16_t)reserved);bpb[16]=(unsigned char)fats;
+    bpb[21]=0xf8;put16(bpb+24,63);put16(bpb+26,255);
+    put32(bpb+28,start);put32(bpb+32,total);put32(bpb+36,fat_sectors);
+    put32(bpb+44,2);put16(bpb+48,1);put16(bpb+50,6);
+    bpb[64]=0x80;bpb[66]=0x29;put32(bpb+67,0x4f555237u);
+    memcpy(bpb+71,label,11);memcpy(bpb+82,"FAT32   ",8);
+    bpb[90]=0xeb;bpb[91]=0xfe;bpb[510]=0x55;bpb[511]=0xaa;
+    if (block_write(device,start,bpb)!=BLOCK_OK || block_write(device,(uint64_t)start+6,bpb)!=BLOCK_OK) {
+        return FS_IO;
+    }
+    unsigned char fsinfo[512]={0};
+    put32(fsinfo,0x41615252u);put32(fsinfo+484,0x61417272u);
+    put32(fsinfo+488,clusters-1);put32(fsinfo+492,3);put32(fsinfo+508,0xaa550000u);
+    if (block_write(device,(uint64_t)start+1,fsinfo)!=BLOCK_OK ||
+        block_write(device,(uint64_t)start+7,fsinfo)!=BLOCK_OK) { return FS_IO; }
+    unsigned char fat0[512]={0};
+    put32(fat0,0x0ffffff8u);put32(fat0+4,0x0fffffffu);put32(fat0+8,0x0fffffffu);
+    if (block_write(device,(uint64_t)start+reserved,fat0)!=BLOCK_OK ||
+        block_write(device,(uint64_t)start+reserved+fat_sectors,fat0)!=BLOCK_OK) { return FS_IO; }
+    unsigned char root[512]={0};
+    memcpy(root,label,11);root[11]=0x08;
+    if (block_write(device,(uint64_t)start+overhead,root)!=BLOCK_OK ||
+        block_flush(device)!=BLOCK_OK) { return FS_IO; }
+    return FS_OK;
 }

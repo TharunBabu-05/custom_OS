@@ -180,9 +180,46 @@ static void shared_files(void)
     assert(ramfs_init(NULL)==FS_BAD_ARGUMENT && live==0 && !heap_get_stats().objects);
     puts("PASS: 32 binary files share existing class pages, distinct buffers/data, alternating deletes and aliased truncations preserve every neighbor and erase tails");
 }
+static void permissions(void)
+{
+    assert(ramfs_init("host-test")==FS_OK);
+    struct fs_metadata meta={0};
+    assert(ramfs_metadata("/",&meta)==FS_OK && meta.mode==(FS_MODE_DIR|0755) && meta.uid==0 && meta.gid==0);
+    assert(ramfs_metadata("/etc",&meta)==FS_OK && meta.mode==(FS_MODE_DIR|0755));
+    assert(ramfs_metadata("/etc/hostname",&meta)==FS_OK && meta.mode==(FS_MODE_FILE|0644));
+    assert(ramfs_metadata("/tmp",&meta)==FS_OK && meta.mode==(FS_MODE_DIR|FS_MODE_STICKY|0777));
+
+    ramfs_set_file_defaults(022,0);
+    fs_identity(1001,1001);
+    assert(ramfs_write(0,"/etc/hostname","pwn",3)==FS_ACCESS);
+    assert(ramfs_mkdir(0,"/etc/sub")==FS_ACCESS);
+    assert(ramfs_write(0,"/tmp/a.txt","alice",5)==FS_OK);
+    assert(ramfs_metadata("/tmp/a.txt",&meta)==FS_OK && meta.mode==(FS_MODE_FILE|0644) && meta.uid==1001 && meta.gid==1001);
+    assert(ramfs_chown("/tmp/a.txt",1002,1002)==FS_ACCESS);
+
+    fs_identity(1002,1002);
+    const char *rd=NULL;size_t rn=0;
+    assert(ramfs_read(0,"/tmp/a.txt",&rd,&rn)==FS_OK && rn==5);
+    assert(ramfs_write(0,"/tmp/a.txt","bob",3)==FS_ACCESS);
+    assert(ramfs_remove(0,"/tmp/a.txt",false)==FS_ACCESS); /* sticky /tmp blocks non-owner unlink */
+    assert(ramfs_rename_file(0,"/tmp/a.txt","/tmp/b.txt")==FS_ACCESS); /* sticky /tmp blocks non-owner rename */
+    assert(ramfs_chmod("/tmp/a.txt",0600)==FS_ACCESS);
+    fs_identity(1001,1001);
+    assert(ramfs_chmod("/tmp/a.txt",0666)==FS_OK);
+    fs_identity(1002,1002);
+    assert(ramfs_remove(0,"/tmp/a.txt",false)==FS_ACCESS); /* sticky /tmp blocks unlink even on 0666 file */
+
+    fs_identity(0,0);
+    assert(ramfs_chown("/tmp/a.txt",1002,1002)==FS_OK);
+    assert(ramfs_metadata("/tmp/a.txt",&meta)==FS_OK && meta.uid==1002 && meta.gid==1002);
+    assert(ramfs_chown("/missing",1001,1001)==FS_NOT_FOUND);
+    assert(ramfs_remove(0,"/tmp/a.txt",false)==FS_OK);
+    assert(ramfs_init(NULL)==FS_BAD_ARGUMENT && live==0 && !heap_get_stats().objects);
+    puts("PASS: ramfs default modes, root-only chown, non-root write denials, and sticky /tmp isolation.");
+}
 int main(void)
 {
     storage=VirtualAlloc(NULL,32*PAGE_SIZE,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE); assert(storage);
-    assert(heap_init());sizes(); basics(); failures(); paths_and_guards();shared_files();assert(live==0 && heap_check() && !heap_get_stats().objects);
+    assert(heap_init());sizes(); basics(); failures(); paths_and_guards();shared_files();permissions();assert(live==0 && heap_check() && !heap_get_stats().objects);
     VirtualFree(storage,0,MEM_RELEASE); return 0;
 }

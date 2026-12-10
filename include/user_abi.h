@@ -45,9 +45,9 @@ enum uos_syscall {
     UOS_SYS_EXECVE=124,UOS_SYS_WAITPID=125,UOS_SYS_VFS_CONTROL=126,UOS_SYS_CREDENTIALS=127,UOS_SYS_IPV6_SOCKET=128,
     UOS_SYS_SCHED_CONTROL=129,UOS_SYS_FIREWALL=130,UOS_SYS_CGROUP=131,UOS_SYS_PTRACE=132,
     UOS_SYS_ATTEST=133,UOS_SYS_KEYCTL=134,UOS_SYS_AUDIT=135,UOS_SYS_CRYPTO_FEATURES=136,UOS_SYS_CAPTURE=137,
-    UOS_SYS_SENDFILE=138,UOS_SYS_IORING_SETUP=139,UOS_SYS_IORING_ENTER=140
+    UOS_SYS_SENDFILE=138,UOS_SYS_IORING_SETUP=139,UOS_SYS_IORING_ENTER=140,UOS_SYS_RELEASE=141
 };
-#define UOS_SYS_LAST UOS_SYS_IORING_ENTER
+#define UOS_SYS_LAST UOS_SYS_RELEASE
 enum { UOS_IORING_ENTRIES=16 };
 enum { UOS_IO_PREAD=1,UOS_IO_PWRITE,UOS_IO_RECV,UOS_IO_SEND,UOS_IO_SENDFILE,UOS_IO_SPLICE };
 struct uos_io_submission {
@@ -101,7 +101,7 @@ enum { UOS_CREDENTIAL_INFO=0,UOS_CREDENTIAL_LOGIN=1,UOS_ACCOUNT_NAME=24,UOS_PASS
 struct uos_credentials { uint32_t uid,gid,capabilities,reserved; };
 struct uos_login { char name[UOS_ACCOUNT_NAME];uint32_t bytes;unsigned char password[UOS_PASSWORD_MAX]; };
 enum { UOS_VFS_STAT=1,UOS_VFS_LSTAT,UOS_VFS_CHMOD,UOS_VFS_LINK,UOS_VFS_SYMLINK,UOS_VFS_READLINK,UOS_VFS_UMASK,
-    UOS_VFS_OPEN_BENEATH,UOS_VFS_REFLINK,UOS_VFS_PIVOT_ROOT,UOS_VFS_SNAPSHOT };
+    UOS_VFS_OPEN_BENEATH,UOS_VFS_REFLINK,UOS_VFS_PIVOT_ROOT,UOS_VFS_SNAPSHOT,UOS_VFS_CHOWN };
 struct uos_file_metadata { uint64_t inode,bytes,created,modified;uint32_t mode,links,uid,gid; };
 #define UOS_SYS_WORD_WAIT UOS_SYS_FUTEX_WAIT
 #define UOS_SYS_WORD_WAKE UOS_SYS_FUTEX_WAKE
@@ -459,6 +459,34 @@ struct uos_tcp_peer { uint8_t ipv4[4];uint16_t port,reserved; };
 _Static_assert(sizeof(struct uos_tcp_peer)==8,"TCP peer ABI size");
 struct uos_utc_time { uint64_t unix_seconds;uint32_t age_seconds,remaining_seconds; };
 _Static_assert(sizeof(struct uos_utc_time)==16,"UTC time ABI size");
+enum {
+    UOS_REL_TRUST_LIST=1,UOS_REL_TRUST_CLEAR=2,UOS_REL_TRUST_SET=3,
+    UOS_REL_TRUST_ADD=4,UOS_REL_TRUST_DROP=5,UOS_REL_TRUST_SAVE=6,
+    UOS_REL_TRUST_ROTATE=7,UOS_REL_PKG_REFRESH=8,UOS_REL_PKG_INSTALL=9,
+    UOS_REL_OS_STATUS=10,UOS_REL_OS_INSTALL=11,UOS_REL_OS_UPGRADE=12,
+    UOS_REL_OS_COMMIT=13,UOS_REL_OS_ROLLBACK=14,UOS_REL_OS_RECOVER=15
+};
+struct uos_trust_info {
+    uint64_t epoch;
+    uint32_t count,reserved;
+    unsigned char pins[4][32];
+};
+_Static_assert(sizeof(struct uos_trust_info)==144,"trust info ABI size");
+struct uos_release_status {
+    uint32_t version,state,generation,active_slot,staged_slot,pending_slot;
+    uint32_t attempts_left,active_sequence,staged_sequence,last_error;
+    unsigned char active_digest[32],staged_digest[32];
+};
+_Static_assert(sizeof(struct uos_release_status)==104,"release status ABI size");
+struct uos_release_request {
+    uint32_t flags,cut_step,reserved[2];
+    char target[32];
+    char version[32];
+    char primary[256];
+    char secondary[256];
+    unsigned char pin[32];
+};
+_Static_assert(sizeof(struct uos_release_request)==624,"release request ABI size");
 #define UOS_ERROR (-1LL)
 #define UOS_EFAULT (-2LL)
 #define UOS_EOF (-3LL)

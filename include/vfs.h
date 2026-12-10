@@ -49,6 +49,7 @@ enum fs_result vfs_exchange_enable_writes(void);
 bool vfs_on_boot(const char *canonical);
 enum fs_result vfs_boot_extent(const char *canonical,struct fat32_extent *);
 bool vfs_on_extents(const char *canonical);
+bool vfs_on_v7(const char *canonical);
 enum fs_result vfs_boot_open(const char *absolute,struct fat32_file *file);
 enum fs_result vfs_boot_plan(const char *absolute,struct fat32_read_plan *);
 void vfs_boot_info(void);
@@ -62,6 +63,8 @@ enum fs_result vfs_move_in(const char *root,const char *cwd,const char *source,c
 enum fs_result vfs_lresolve(const char *cwd,const char *path,char *absolute,bool *directory);
 enum fs_result vfs_metadata(const char *,struct fs_metadata *);
 enum fs_result vfs_chmod(const char *,unsigned);
+enum fs_result vfs_chown(const char *,unsigned uid,unsigned gid);
+bool vfs_write_denied(const char *);
 enum fs_result vfs_link(const char *cwd,const char *source,const char *target);
 enum fs_result vfs_clone(const char *cwd,const char *source,const char *target);
 enum fs_result vfs_symlink(const char *cwd,const char *target,const char *path);

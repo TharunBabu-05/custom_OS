@@ -256,12 +256,18 @@ enum fs_result ramfs_touch(int cwd,const char *path)
     if (r!=FS_NOT_FOUND) { return r; }
     return ramfs_write(cwd,path,NULL,0);
 }
+static bool sticky_allows(int parent,int target)
+{
+    return !current_uid || !(inode_for(parent)->info.mode&FS_MODE_STICKY) ||
+        current_uid==inode_for(parent)->info.uid || current_uid==inode_for(target)->info.uid;
+}
 enum fs_result ramfs_remove(int cwd,const char *path,bool is_directory)
 {
     int node; enum fs_result r=ramfs_lookup(cwd,path,&node);
     if (r!=FS_OK) { return r; }
     if (!node || node==cwd) { return FS_BUSY; }
-    if (!fs_mode_allows(&inode_for(nodes[node].parent)->info,0300)) { return FS_ACCESS; }
+    if (!fs_mode_allows(&inode_for(nodes[node].parent)->info,0300) ||
+        !sticky_allows(nodes[node].parent,node)) { return FS_ACCESS; }
     if (is_directory!=directory(node)) { return is_directory ? FS_NOT_DIR : FS_IS_DIR; }
     if (is_directory) {
         for (int i=1;i<RAMFS_NODES;++i) { if (nodes[i].used && nodes[i].parent==node) { return FS_NOT_EMPTY; } }
@@ -293,11 +299,13 @@ static enum fs_result move_file(int cwd,const char *source,const char *target,bo
 {
     int node;enum fs_result r=ramfs_lookup(cwd,source,&node);if (r!=FS_OK) { return r; }
     if (directory(node)) { return FS_IS_DIR; }
-    if (!fs_mode_allows(&inode_for(nodes[node].parent)->info,0300)) { return FS_ACCESS; }
+    if (!fs_mode_allows(&inode_for(nodes[node].parent)->info,0300) ||
+        !sticky_allows(nodes[node].parent,node)) { return FS_ACCESS; }
     int parent;char name[RAMFS_NAME_MAX+1];r=parent_path(cwd,target,false,&parent,name);if (r!=FS_OK) { return r; }
     int existing=child(parent,name);if (existing==node) { return FS_OK; }
     if (existing>=0) {
         if (!replace) { return FS_EXISTS; }if (directory(existing)) { return FS_IS_DIR; }
+        if (!sticky_allows(parent,existing)) { return FS_ACCESS; }
         if (nodes[existing].inode==nodes[node].inode) { return FS_OK; }
         /* No namespace mutation until releasing the old buffer succeeds.
          * VFS has checked both path leases; kernel work is serialized. */
@@ -323,7 +331,17 @@ enum fs_result ramfs_chmod(const char *path,unsigned mode)
     if (r==FS_OK) {
         struct fs_metadata *info=&inode_for(node)->info;
         if (current_uid && current_uid!=info->uid) { return FS_ACCESS; }
-        info->mode=(info->mode&FS_MODE_TYPE)|mode;
+        info->mode=(info->mode&(FS_MODE_TYPE|FS_MODE_STICKY))|mode;
+    }
+    return r;
+}
+enum fs_result ramfs_chown(const char *path,unsigned uid,unsigned gid)
+{
+    if (current_uid) { return FS_ACCESS; }
+    int node;enum fs_result r=ramfs_lookup(0,path,&node);
+    if (r==FS_OK) {
+        struct fs_metadata *info=&inode_for(node)->info;
+        info->uid=uid;info->gid=gid;
     }
     return r;
 }
@@ -383,11 +401,14 @@ enum fs_result ramfs_init(const char *board)
     enum fs_result r=reset(); if (r!=FS_OK) { return r; }
     if (!board) { return FS_BAD_ARGUMENT; }
     if (!heap_get_stats().ready || heap_get_stats().poisoned) { return FS_NOT_READY; }
-    create_mask=0;make_node(0,0,"",FS_MODE_DIR); ready=true;
+    create_mask=022;make_node(0,0,"",FS_MODE_DIR); ready=true;
     const char *directories[]={"/etc","/home","/home/user","/tmp","/boot","/dev","/proc","/sys","/var","/var/log","/mnt","/data"};
     for (unsigned i=0;i<sizeof(directories)/sizeof(directories[0]);++i) {
         r=ramfs_mkdir(0,directories[i]); if (r!=FS_OK) { goto failed; }
     }
+    int tmp_node;
+    r=ramfs_lookup(0,"/tmp",&tmp_node); if (r!=FS_OK) { goto failed; }
+    inode_for(tmp_node)->info.mode=FS_MODE_DIR|FS_MODE_STICKY|0777;
     static const char readme[]=
         "Welcome to OurOS. This root filesystem lives in RAM.\n"
         "Commands: pwd, ls, cd, cat, mkdir, touch, write, rm, rmdir, fsinfo.\n"
@@ -401,6 +422,7 @@ enum fs_result ramfs_init(const char *board)
     if (board[n]) { r=FS_BAD_ARGUMENT; goto failed; }
     board_text[n++]='\n';
     r=ramfs_write(0,"/etc/board",board_text,n); if (r!=FS_OK) { goto failed; }
+    create_mask=0;
     return FS_OK;
 failed:
     (void)reset(); return r;

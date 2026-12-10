@@ -38,12 +38,18 @@ enum tls13_client_result {
     TLS13_CLIENT_RESPONSE
 };
 
+enum { TLS13_LARGE_RECORD_BYTES=5u+16384u+256u };
+
 /* Called only after the server is authenticated. A final empty span marks
  * authenticated close_notify. Return false to reject or stop the response. */
 typedef bool (*tls13_response_fn)(void *,const unsigned char *,size_t);
 enum tls13_client_result tls13_request(const struct tls13_io *,const char *name,
     tls13_trust_fn trust,void *trust_context,const void *request,size_t bytes,
     tls13_response_fn response,void *response_context,enum tls13_auth_result *auth);
+enum tls13_client_result tls13_request_large(const struct tls13_io *,const char *name,
+    tls13_trust_fn trust,void *trust_context,const void *request,size_t bytes,
+    tls13_response_fn response,void *response_context,void *record_buffer,
+    size_t record_buffer_bytes,unsigned max_records,enum tls13_auth_result *auth);
 
 /* One bounded TLS 1.3 connection and echo exchange over a connected stream.
  * The entropy callback must supply fresh cryptographic random bytes. */

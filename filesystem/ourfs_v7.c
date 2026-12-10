@@ -1246,6 +1246,23 @@ enum fs_result ourfs_v7_chmod(const struct ourfs_v7_volume *v,struct ourfs_v7_mu
     return publish_inode(v,work,id,inode);
 }
 
+enum fs_result ourfs_v7_chown(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,
+                              const char *path,unsigned uid,unsigned gid)
+{
+    if (!(v->features&OURFS_V7_OWNERS)) { return FS_UNSUPPORTED; }
+    if (v->uid) { return FS_ACCESS; }
+    enum fs_result r=mutation_begin(v,work);
+    if (r!=FS_OK) { return r; }
+    unsigned id;
+    unsigned char inode[OURFS_V7_SECTOR];
+    r=lookup(v,path,&id,inode);
+    if (r!=FS_OK) { return r; }
+    put64(inode+INODE_MODE,MODE_PRESENT|inode_mode(inode));
+    put64(inode+INODE_UID,uid);
+    put64(inode+INODE_GID,gid);
+    return publish_inode(v,work,id,inode);
+}
+
 static enum fs_result may_remove(const struct ourfs_v7_volume *v,const unsigned char *inode)
 {
     if (!v->uid) { return FS_OK; }
@@ -1916,4 +1933,48 @@ enum fs_result ourfs_v7_repair(const struct ourfs_v7_volume *v,void *workspace,s
     }
     if (block_flush(v->device)!=BLOCK_OK) { return FS_IO; }
     return ourfs_v7_validate(v,workspace,capacity);
+}
+
+enum fs_result ourfs_v7_format(const struct block_device *device,uint64_t first,uint64_t sectors,
+                               unsigned inode_count,unsigned features)
+{
+    if (!device || !device->capacity_known || !device->write || !device->flush ||
+        first>=device->sectors || sectors>device->sectors-first) { return FS_BAD_ARGUMENT; }
+    if (features!=0 && features!=OURFS_V7_CHECKED &&
+        features!=(OURFS_V7_CHECKED|OURFS_V7_OWNERS)) { return FS_UNSUPPORTED; }
+    uint64_t blocks=sectors/OURFS_V7_BLOCK_SECTORS;
+    if (!inode_count || inode_count>OURFS_V7_INODES || blocks<16) { return FS_NO_SPACE; }
+    uint64_t bits_per_block=OURFS_V7_BLOCK_SECTORS*OURFS_V7_SECTOR*8;
+    uint64_t bitmap_blocks=(blocks-1)/bits_per_block+1;
+    uint64_t inodes_blk=5,bitmap_blk=inodes_blk+inode_count,data_blk=bitmap_blk+bitmap_blocks;
+    if (data_blk+4>blocks) { return FS_NO_SPACE; }
+    unsigned journal_sectors=features ? 25u : 0;
+    uint64_t journal_start=journal_sectors ? OURFS_V7_BLOCK_SECTORS : 0;
+    unsigned char sector[OURFS_V7_SECTOR];
+    /* Clear journal and inode table sectors unconditionally. */
+    for (uint64_t s=OURFS_V7_BLOCK_SECTORS;s<bitmap_blk*OURFS_V7_BLOCK_SECTORS;++s) {
+        if (block_write(device,first+s,empty)!=BLOCK_OK) { return FS_IO; }
+    }
+    memset(sector,0,sizeof(sector));
+    put64(sector,V7_DIRECTORY);put64(sector+8,1);
+    if (features&OURFS_V7_OWNERS) { put64(sector+INODE_MODE,MODE_PRESENT|0777); }
+    if (block_write(device,first+inodes_blk*OURFS_V7_BLOCK_SECTORS,sector)!=BLOCK_OK) { return FS_IO; }
+    for (uint64_t b=0;b<bitmap_blocks*OURFS_V7_BLOCK_SECTORS;++b) {
+        memset(sector,0,sizeof(sector));
+        uint64_t bit_base=b*OURFS_V7_SECTOR*8;
+        if (bit_base<data_blk) {
+            uint64_t limit=data_blk-bit_base;
+            if (limit>OURFS_V7_SECTOR*8) { limit=OURFS_V7_SECTOR*8; }
+            for (uint64_t bit=0;bit<limit;++bit) { sector[bit/8]|=(unsigned char)(1u<<(bit%8)); }
+        }
+        if (block_write(device,first+bitmap_blk*OURFS_V7_BLOCK_SECTORS+b,sector)!=BLOCK_OK) { return FS_IO; }
+    }
+    memset(sector,0,sizeof(sector));
+    memcpy(sector,"OUROSFV7",8);
+    put64(sector+8,blocks);put64(sector+16,inodes_blk);put64(sector+24,bitmap_blk);
+    put64(sector+32,data_blk);put64(sector+40,inode_count);
+    put64(sector+48,journal_start);put64(sector+56,journal_sectors);put64(sector+64,features);
+    if (block_write(device,first,sector)!=BLOCK_OK || block_flush(device)!=BLOCK_OK) { return FS_IO; }
+    struct ourfs_v7_volume check;
+    return ourfs_v7_volume_open(&check,device,first);
 }

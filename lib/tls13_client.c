@@ -6,8 +6,8 @@
 #include <stdint.h>
 
 enum { CCS=20,ALERT=21,HANDSHAKE=22,APPLICATION=23,TAG_BYTES=16 };
-enum { RECORD_HEADER=5,RECORD_MAX=TLS13_TRANSCRIPT_MAX+256,RECORD_COUNT_MAX=64 };
-struct record { unsigned char data[RECORD_HEADER+RECORD_MAX];size_t size;unsigned type; };
+enum { RECORD_HEADER=5,RECORD_MAX=TLS13_TRANSCRIPT_MAX+256,RECORD_LARGE_MAX=TLS13_LARGE_RECORD_BYTES-RECORD_HEADER,RECORD_COUNT_MAX=64 };
+struct record { unsigned char *data;size_t cap,size;unsigned type; };
 
 static void copy_bytes(unsigned char *to,const unsigned char *from,size_t n)
 { for (size_t i=0;i<n;++i) { to[i]=from[i]; } }
@@ -73,7 +73,7 @@ static enum tls13_client_result receive_record(const struct tls13_io *io,struct 
     record->size=u16(record->data+3);
     unsigned version=u16(record->data+1);
     if ((version!=0x0303 && !(legacy && version==0x0301)) || !record->size ||
-        record->size>RECORD_MAX) { return TLS13_CLIENT_RECORD; }
+        record->size>record->cap) { return TLS13_CLIENT_RECORD; }
     return io->read_exact(io->context,record->data+RECORD_HEADER,record->size) ? TLS13_CLIENT_OK : TLS13_CLIENT_IO;
 }
 static enum tls13_client_result receive(const struct tls13_io *io,struct record *record)
@@ -119,7 +119,7 @@ static bool send_protected(const struct tls13_io *io,struct record *record,struc
 {
     unsigned char nonce[12],*payload=record->data+RECORD_HEADER;
     size_t encrypted=bytes+1+TAG_BYTES;
-    if (bytes>RECORD_MAX-1-TAG_BYTES || keys->sequence==UINT64_MAX) { return false; }
+    if (bytes>record->cap-1-TAG_BYTES || keys->sequence==UINT64_MAX) { return false; }
     record_header(record,APPLICATION,0x0303,encrypted);
     copy_bytes(payload,data,bytes);
     payload[bytes]=(unsigned char)type;
@@ -192,10 +192,10 @@ static enum tls13_client_result read_server_flight(const struct tls13_io *io,str
 }
 
 static enum tls13_client_result read_response(const struct tls13_io *io,struct record *record,struct tls13_traffic *keys,
-    unsigned char *pending,tls13_response_fn response,void *context)
+    unsigned char *pending,tls13_response_fn response,void *context,unsigned max_records)
 {
     size_t buffered=0;
-    for (unsigned records=0;records<RECORD_COUNT_MAX;++records) {
+    for (unsigned records=0;records<max_records;++records) {
         enum tls13_client_result r=receive(io,record);
         if (r!=TLS13_CLIENT_OK) { return r; }
         if (!unprotect(record,keys)) { return TLS13_CLIENT_RECORD; }
@@ -257,16 +257,18 @@ done:
     return result;
 }
 
-enum tls13_client_result tls13_request(const struct tls13_io *io,const char *name,
+static enum tls13_client_result request_with_record(const struct tls13_io *io,const char *name,
     tls13_trust_fn trust,void *trust_context,const void *request,size_t bytes,
-    tls13_response_fn response,void *response_context,enum tls13_auth_result *auth)
+    tls13_response_fn response,void *response_context,unsigned char *record_buf,
+    size_t record_cap,unsigned max_records,enum tls13_auth_result *auth)
 {
     size_t name_bytes=hostname_bytes(name),length=0;
     if (!io || !io->read_exact || !io->write_all || !io->random || !name_bytes ||
-        !trust || !request || !bytes || bytes>1024 || !response || !auth) { return TLS13_CLIENT_ARGUMENT; }
+        !trust || !request || !bytes || bytes>1024 || !response || !record_buf ||
+        record_cap<RECORD_MAX || !max_records || !auth) { return TLS13_CLIENT_ARGUMENT; }
     *auth=TLS13_AUTH_FORMAT;
     unsigned char transcript[TLS13_TRANSCRIPT_MAX],digest[32],finished[36]={20,0,0,32},secret[32];
-    struct record record;
+    struct record record={.data=record_buf,.cap=record_cap};
     struct tls13_key_schedule secrets;
     struct tls13_traffic server,client;
     enum tls13_client_result result=start(io,&record,transcript,&length,name,name_bytes,&secrets);
@@ -285,7 +287,7 @@ enum tls13_client_result tls13_request(const struct tls13_io *io,const char *nam
     if (!tls13_expand(secrets.master,"s ap traffic",digest,32,secret,32) || !traffic_keys(&server,secret) ||
         !tls13_expand(secrets.master,"c ap traffic",digest,32,secret,32) || !traffic_keys(&client,secret) ||
         !send_protected(io,&record,&client,APPLICATION,request,bytes)) { goto done; }
-    result=read_response(io,&record,&server,transcript,response,response_context);
+    result=read_response(io,&record,&server,transcript,response,response_context,max_records);
     if (result==TLS13_CLIENT_OK) {
         static const unsigned char close_notify[]={1,0};
         if (!send_protected(io,&record,&client,ALERT,close_notify,sizeof(close_notify))) { result=TLS13_CLIENT_IO; }
@@ -296,8 +298,31 @@ done:
     crypto_wipe(&client,sizeof(client));
     crypto_wipe(secret,sizeof(secret));
     crypto_wipe(finished,sizeof(finished));
-    crypto_wipe(&record,sizeof(record));
+    crypto_wipe(record_buf,RECORD_HEADER+record_cap);
     return result;
+}
+
+enum tls13_client_result tls13_request(const struct tls13_io *io,const char *name,
+    tls13_trust_fn trust,void *trust_context,const void *request,size_t bytes,
+    tls13_response_fn response,void *response_context,enum tls13_auth_result *auth)
+{
+    unsigned char record_buf[RECORD_HEADER+RECORD_MAX];
+    return request_with_record(io,name,trust,trust_context,request,bytes,response,response_context,
+        record_buf,RECORD_MAX,RECORD_COUNT_MAX,auth);
+}
+
+enum tls13_client_result tls13_request_large(const struct tls13_io *io,const char *name,
+    tls13_trust_fn trust,void *trust_context,const void *request,size_t bytes,
+    tls13_response_fn response,void *response_context,void *record_buffer,
+    size_t record_buffer_bytes,unsigned max_records,enum tls13_auth_result *auth)
+{
+    if (!record_buffer || record_buffer_bytes<RECORD_HEADER+RECORD_MAX || !max_records) {
+        return TLS13_CLIENT_ARGUMENT;
+    }
+    size_t cap=record_buffer_bytes-RECORD_HEADER;
+    if (cap>RECORD_LARGE_MAX) { cap=RECORD_LARGE_MAX; }
+    return request_with_record(io,name,trust,trust_context,request,bytes,response,response_context,
+        record_buffer,cap,max_records,auth);
 }
 
 struct echo { const unsigned char *message;size_t size,received; };
@@ -343,10 +368,11 @@ enum tls13_client_result tls13_connect(struct tls13_channel *channel,const struc
     size_t host_bytes=hostname_bytes(host),length=0;
     if (!host_bytes || !auth || (!trust && !roots) || !channel_io(channel,io)) { return TLS13_CLIENT_ARGUMENT; }
     *auth=TLS13_AUTH_FORMAT;
-    unsigned char transcript[TLS13_TRANSCRIPT_MAX],hash[32],finished[36]={20,0,0,32};
+    unsigned char transcript[TLS13_TRANSCRIPT_MAX],hash[32],finished[36]={20,0,0,32},
+        rec_buf[RECORD_HEADER+RECORD_MAX];
     struct tls13_key_schedule keys;
     struct tls13_traffic peer,local;
-    struct record record;
+    struct record record={.data=rec_buf,.cap=RECORD_MAX};
     enum tls13_client_result status=start(io,&record,transcript,&length,host,host_bytes,&keys);
     if (status!=TLS13_CLIENT_OK) { goto done; }
     status=TLS13_CLIENT_RECORD;
@@ -364,7 +390,7 @@ enum tls13_client_result tls13_connect(struct tls13_channel *channel,const struc
         application_keys(channel,&keys,hash,false)) { status=TLS13_CLIENT_OK; }
 done:
     crypto_wipe(&keys,sizeof(keys));crypto_wipe(&peer,sizeof(peer));crypto_wipe(&local,sizeof(local));
-    crypto_wipe(finished,sizeof(finished));crypto_wipe(&record,sizeof(record));
+    crypto_wipe(finished,sizeof(finished));crypto_wipe(rec_buf,sizeof(rec_buf));
     if (status!=TLS13_CLIENT_OK) { crypto_wipe(channel,sizeof(*channel)); }
     return status;
 }
@@ -474,10 +500,11 @@ enum tls13_client_result tls13_accept(struct tls13_channel *channel,const struct
 {
     if (!identity || !identity->chain || !identity->count || identity->count>TLS13_CERT_CHAIN_MAX ||
         !identity->sign || !channel_io(channel,io)) { return TLS13_CLIENT_ARGUMENT; }
-    struct record record;
+    unsigned char transcript[TLS13_TRANSCRIPT_MAX],key[32],random[32],point[64],hash[32],finished[32],
+        rec_buf[RECORD_HEADER+RECORD_MAX];
+    struct record record={.data=rec_buf,.cap=RECORD_MAX};
     struct tls13_key_schedule keys;
     struct tls13_traffic peer,local;
-    unsigned char transcript[TLS13_TRANSCRIPT_MAX],key[32],random[32],point[64],hash[32],finished[32];
     size_t length=0;
     enum tls13_client_result status=read_hello(io,&record,transcript,&length,true);
     if (status!=TLS13_CLIENT_OK) { goto done; }
@@ -522,7 +549,7 @@ enum tls13_client_result tls13_accept(struct tls13_channel *channel,const struct
         status=TLS13_CLIENT_OK;
     }
 done:
-    crypto_wipe(&record,sizeof(record));crypto_wipe(&keys,sizeof(keys));crypto_wipe(&peer,sizeof(peer));
+    crypto_wipe(rec_buf,sizeof(rec_buf));crypto_wipe(&keys,sizeof(keys));crypto_wipe(&peer,sizeof(peer));
     crypto_wipe(&local,sizeof(local));crypto_wipe(key,sizeof(key));crypto_wipe(point,sizeof(point));
     crypto_wipe(finished,sizeof(finished));
     if (status!=TLS13_CLIENT_OK) { crypto_wipe(channel,sizeof(*channel)); }
@@ -552,42 +579,52 @@ int64_t tls13_read(struct tls13_channel *channel,void *out,size_t capacity)
 {
     if (!channel || !channel->active || (!out && capacity)) { return -1; }
     if (!capacity || channel->peer_closed) { return 0; }
-    struct record record;
+    unsigned char rec_buf[RECORD_HEADER+RECORD_MAX];
+    struct record record={.data=rec_buf,.cap=RECORD_MAX};
     unsigned skipped=0;
+    int64_t out_bytes=-1;
     while (channel->start==channel->end) {
         if (++skipped>RECORD_COUNT_MAX || receive(&channel->io,&record)!=TLS13_CLIENT_OK ||
-            !unprotect(&record,&channel->rx)) { return -1; }
+            !unprotect(&record,&channel->rx)) { goto done; }
         unsigned char *p=record.data+RECORD_HEADER;
         if (record.type==HANDSHAKE && skip_tickets(channel,p,record.size)) { continue; }
-        if (channel->ticket_remaining || channel->ticket_header_bytes) { return -1; }
-        if (record.type==ALERT && record.size==2 && p[0]==1 && !p[1]) { channel->peer_closed=true;return 0; }
-        if (record.type!=APPLICATION) { return -1; }
+        if (channel->ticket_remaining || channel->ticket_header_bytes) { goto done; }
+        if (record.type==ALERT && record.size==2 && p[0]==1 && !p[1]) { channel->peer_closed=true;out_bytes=0;goto done; }
+        if (record.type!=APPLICATION || record.size>sizeof(channel->pending)) { goto done; }
         copy_bytes(channel->pending,p,record.size);channel->start=0;channel->end=record.size;
     }
     size_t bytes=channel->end-channel->start;
     if (bytes>capacity) { bytes=capacity; }
     copy_bytes(out,channel->pending+channel->start,bytes);channel->start+=bytes;
-    return (int64_t)bytes;
+    out_bytes=(int64_t)bytes;
+done:
+    crypto_wipe(rec_buf,sizeof(rec_buf));
+    return out_bytes;
 }
 
 bool tls13_write(struct tls13_channel *channel,const void *data,size_t bytes)
 {
     if (!channel || !channel->active || channel->peer_closed || (!data && bytes)) { return false; }
-    struct record record;
+    unsigned char rec_buf[RECORD_HEADER+RECORD_MAX];
+    struct record record={.data=rec_buf,.cap=RECORD_MAX};
     const unsigned char *input=data;
+    bool ok=true;
     while (bytes) {
         size_t part=bytes>2048 ? 2048 : bytes;
-        if (!send_protected(&channel->io,&record,&channel->tx,APPLICATION,input,part)) { return false; }
+        if (!send_protected(&channel->io,&record,&channel->tx,APPLICATION,input,part)) { ok=false;break; }
         input+=part;bytes-=part;
     }
-    return true;
+    crypto_wipe(rec_buf,sizeof(rec_buf));
+    return ok;
 }
 
 bool tls13_close(struct tls13_channel *channel)
 {
     if (!channel || !channel->active) { return false; }
     static const unsigned char close_notify[]={1,0};
-    struct record record;
+    unsigned char rec_buf[RECORD_HEADER+RECORD_MAX];
+    struct record record={.data=rec_buf,.cap=RECORD_MAX};
     bool ok=send_protected(&channel->io,&record,&channel->tx,ALERT,close_notify,sizeof(close_notify));
+    crypto_wipe(rec_buf,sizeof(rec_buf));
     crypto_wipe(channel,sizeof(*channel));return ok;
 }

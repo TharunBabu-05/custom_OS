@@ -158,6 +158,58 @@ def build_discovery(entries, key, executable):
     return bytes(body) + compact_signature(signature), hashlib.sha256(public_key).hexdigest()
 
 
+def build_rotation(old_key, new_key, sequence, retire, executable):
+    if not 1 <= sequence <= 0xFFFFFFFF:
+        raise ValueError("Rotation sequence must be in 1..2^32-1")
+    old_pub = public_key_xy(old_key, executable)
+    new_pub = public_key_xy(new_key, executable)
+    if old_pub == new_pub:
+        raise ValueError("Rotation requires two distinct signing keys")
+    flags = 1 if retire else 0
+    body = struct.pack("<8sII", b"OUROSKR1", sequence, flags) + old_pub + new_pub
+    old_sig = compact_signature(openssl(executable, ["dgst", "-sha256", "-sign", str(old_key)], body))
+    new_sig = compact_signature(openssl(executable, ["dgst", "-sha256", "-sign", str(new_key)], body))
+    return (body + old_sig + new_sig,
+            hashlib.sha256(old_pub).hexdigest(),
+            hashlib.sha256(new_pub).hexdigest())
+
+
+def valid_release_path(path):
+    if not isinstance(path, str) or not path or path.startswith("/") or path.endswith("/") or "\\" in path or ".." in path:
+        return False
+    parts = path.split("/")
+    if len(parts) > 2 or any(not 1 <= len(seg) <= 12 for seg in parts):
+        return False
+    return re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)?", path) is not None
+
+
+def build_release(entries, sequence, arch_name, key, executable):
+    if not 1 <= sequence <= 0xFFFFFFFF:
+        raise ValueError("Release sequence must be >= 1")
+    if not 1 <= len(entries) <= 12:
+        raise ValueError("Release accepts 1..12 files")
+    arch = parse_arch(arch_name)
+    public_key = public_key_xy(key, executable)
+    body = bytearray(struct.pack("<8sIBB2x", b"OUROSOS1", sequence, arch, len(entries)) + public_key)
+    seen = set()
+    for spec in entries:
+        rel_path, src = spec.split("=", 1)
+        if not valid_release_path(rel_path) or rel_path.upper() in seen:
+            raise ValueError(f"Invalid or duplicate release path {rel_path!r}")
+        seen.add(rel_path.upper())
+        data = Path(src).read_bytes()
+        if not data or len(data) > 2 * 1024 * 1024:
+            raise ValueError(f"Release member size out of bounds: {src}")
+        if rel_path.upper() == "OUROS.IMG" and arch == 1 and (len(data) < 64 or data[56:60] != b"ARM\x64"):
+            raise ValueError("OUROS.IMG must carry an AArch64 Image header")
+        encoded = rel_path.encode("ascii").ljust(24, b"\0")
+        body.extend(encoded + struct.pack("<I", len(data)) + hashlib.sha256(data).digest() + data)
+    if len(body) + 64 > 2 * 1024 * 1024:
+        raise ValueError("Signed release exceeds 2 MiB limit")
+    signature = compact_signature(openssl(executable, ["dgst", "-sha256", "-sign", str(key)], body))
+    return bytes(body) + signature, hashlib.sha256(public_key).hexdigest()
+
+
 def default_openssl():
     for candidate in ("C:/msys64/usr/bin/openssl.exe", shutil.which("openssl"),
                       "C:/Program Files/Git/usr/bin/openssl.exe"):
@@ -178,11 +230,18 @@ def main():
     parser.add_argument("--discovery-out", type=Path)
     parser.add_argument("--discovery-entry", action="append", default=[])
     parser.add_argument("--discovery-path", default="/repo.opkg")
+    parser.add_argument("--rotate-out", type=Path)
+    parser.add_argument("--new-key", type=Path)
+    parser.add_argument("--seq", type=int, default=1)
+    parser.add_argument("--keep-old", action="store_true")
+    parser.add_argument("--release-out", type=Path)
+    parser.add_argument("--release-arch", default="aarch64")
+    parser.add_argument("--release-file", action="append", default=[])
     parser.add_argument("--openssl", default=default_openssl())
     args = parser.parse_args()
     try:
-        if not args.manifest and not args.discovery_out:
-            raise ValueError("Provide --manifest and/or --discovery-out")
+        if not args.manifest and not args.discovery_out and not args.rotate_out and not args.release_out:
+            raise ValueError("Provide --manifest, --discovery-out, --rotate-out, or --release-out")
         if args.manifest:
             if not args.output:
                 raise ValueError("--output is required with --manifest")
@@ -202,6 +261,23 @@ def main():
                 idx_file.write(idx_data)
             print(f"pkgtrust {idx_pin}")
             print(f"Signed discovery index {args.discovery_out} ({len(idx_data)} bytes)")
+        if args.rotate_out:
+            if not args.new_key:
+                raise ValueError("--new-key is required with --rotate-out")
+            rot, old_pin, new_pin = build_rotation(args.key, args.new_key, args.seq, not args.keep_old, args.openssl)
+            with args.rotate_out.open("xb") as rot_file:
+                rot_file.write(rot)
+            print(f"pkgtrust_old {old_pin}")
+            print(f"pkgtrust_new {new_pin}")
+            print(f"Signed rotation {args.rotate_out} ({len(rot)} bytes)")
+        if args.release_out:
+            if not args.release_file:
+                raise ValueError("--release-file NAME=PATH is required with --release-out")
+            rel, pin = build_release(args.release_file, args.seq, args.release_arch, args.key, args.openssl)
+            with args.release_out.open("xb") as rel_file:
+                rel_file.write(rel)
+            print(f"pkgtrust {pin}")
+            print(f"Signed release {args.release_out} ({len(rel)} bytes)")
     except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Repository build failed: {error}\n")
 

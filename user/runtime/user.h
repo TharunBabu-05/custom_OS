@@ -84,6 +84,9 @@ static inline int64_t uos_trust_check(const unsigned char digest[32],uint64_t no
 { return uos_call4(UOS_SYS_TRUST_CHECK,(uintptr_t)digest,not_before,not_after,0); }
 static inline int64_t uos_random(void *out,size_t bytes)
 { return uos_call2(UOS_SYS_RANDOM,(uintptr_t)out,bytes); }
+static inline int64_t uos_release(unsigned op,const struct uos_release_request *req,
+                                  void *out,size_t out_bytes)
+{ return uos_call4(UOS_SYS_RELEASE,op,(uintptr_t)req,(uintptr_t)out,out_bytes); }
 static inline int64_t uos_open(const char *path,unsigned flags)
 { return uos_call4(UOS_SYS_OPEN,(uintptr_t)path,uos_length(path),flags,0); }
 static inline int64_t uos_read(uint64_t h,void *p,size_t n)

@@ -147,4 +147,55 @@ static inline bool package_discovery_select(const unsigned char *raw,size_t byte
     if (best_row_out) { *best_row_out=best; }
     return true;
 }
+
+#define PACKAGE_ROTATE_MAGIC "OUROSKR1"
+#define PACKAGE_RELEASE_MAGIC "OUROSOS1"
+enum {
+    PACKAGE_ROTATE_HEADER=16,
+    PACKAGE_ROTATE_BODY=PACKAGE_ROTATE_HEADER+128,
+    PACKAGE_ROTATE_BYTES=PACKAGE_ROTATE_BODY+128,
+    PACKAGE_ROTATE_RETIRE_OLD=1u,
+    PACKAGE_RELEASE_HEADER=80,
+    PACKAGE_RELEASE_FILES=12,
+    PACKAGE_RELEASE_PATH=24,
+    PACKAGE_RELEASE_ROW=PACKAGE_RELEASE_PATH+4+32,
+    PACKAGE_RELEASE_MAX_BYTES=2u*1024u*1024u
+};
+
+static inline bool package_rotate_format_valid(const unsigned char *raw,size_t bytes,
+                                               uint32_t *seq_out,uint32_t *flags_out)
+{
+    if (!raw || bytes!=PACKAGE_ROTATE_BYTES) { return false; }
+    static const char magic[]=PACKAGE_ROTATE_MAGIC;
+    for (unsigned i=0;i<8;++i) { if (raw[i]!=(unsigned char)magic[i]) { return false; } }
+    uint32_t seq=package_u32_le(raw+8),flags=package_u32_le(raw+12);
+    if (!seq || (flags&~PACKAGE_ROTATE_RETIRE_OLD)) { return false; }
+    bool same_key=true;
+    for (unsigned i=0;i<64;++i) {
+        if (raw[PACKAGE_ROTATE_HEADER+i]!=raw[PACKAGE_ROTATE_HEADER+64+i]) { same_key=false;break; }
+    }
+    if (same_key) { return false; }
+    if (seq_out) { *seq_out=seq; }
+    if (flags_out) { *flags_out=flags; }
+    return true;
+}
+
+static inline bool package_release_path_valid(const char *path,size_t cap)
+{
+    if (!path || cap<2 || !path[0] || path[0]=='/') { return false; }
+    unsigned slashes=0,seg=0;
+    size_t n=0;
+    for (;n<cap && path[n];++n) {
+        unsigned char c=(unsigned char)path[n];
+        if (c=='/') {
+            if (!seg || slashes) { return false; }
+            ++slashes;seg=0;continue;
+        }
+        bool ok=(c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') ||
+            (seg && (c=='.' || c=='-' || c=='_'));
+        if (!ok || (c=='.' && path[n+1]=='.') || ++seg>12) { return false; }
+    }
+    if (!seg || n==cap) { return false; }
+    return true;
+}
 #endif

@@ -318,9 +318,13 @@ reclaims that slot before staging.
 | `pkgtrust drop <SHA-256>` | Remove a retired publisher pin |
 | `pkgtrust list` | Display the active pins |
 | `pkgtrust clear` | Clear all boot-local pins |
+| `pkgtrust save` | Persist the active pin set and epoch to `/data/.pkg/trust` |
+| `pkgrefresh <REPO.OPR> [DISCOVER.SIG]` | Verify and cache a signed repository catalog to `/data/.pkg/catalog` |
+| `pkgrotate <ROTATE.SIG>` | Verify a signed `OUROSKR1` rotation record and atomically retire the old pin for the new key |
 | `pkginstall /boot/REPO.OPR pkgdemo 1` | Install version 1 with its dependencies |
+| `pkginstall @catalog pkgdemo 1` | Install from the verified cached catalog in `/data/.pkg/catalog` |
 | `pkginstall /data/REPO.OPR pkgdemo 1 /data/INDEX.SIG` | Require both the catalog signature and a trusted index signature |
-| `pkglist` | Print the active versions |
+| `pkglist` / `pkglist available` | Print active versions or releases available in `/data/.pkg/catalog` |
 | `pkgstart pkgdemo` | Verify the installed files and run the executable |
 | `pkgpath pkgbase` | Print the active directory of a dependency |
 | `pkgremove pkgdemo` | Unregister and reclaim an app's releases |
@@ -528,7 +532,25 @@ image the import commits generation 2. The two test writes reach
 generation 4. The power-cut remount must keep generation 4 and the
 post-remount write must commit generation 5.
 
+### Release installer, signer rotation, and A/B recovery (Phase 67)
+
+- **Credentials and path isolation**: `UOS_VFS_CHOWN` (`chown()`) and sticky mode `01000` (`FS_MODE_STICKY`) protect `/tmp` and multi-user `/data` directories across RAMFS and OurFS v7 (`accountadd`, `login`). Non-root processes are barred from mutating `/data/.pkg`, `/data/.apps`, `/exchange`, and `/boot`, and cannot read `/data/.pkg` metadata or `/data/.pkg/trust`.
+- **Catalog refresh and signer rotation**: `pkgbuild` and `scripts/build-repository.py` generate `OUROSKR1` (`272`-byte) dual-signed key rotation records (`old_sig`, `new_sig`, monotonic epoch) and `OUROSOS1` OS release bundles (`<= 2 MiB`). `pkgtrust save` persists pins and epoch in `/data/.pkg/trust`; `pkgrotate` atomically retires the old key and persists the new epoch; `pkgrefresh` verifies and caches `OUROSRP2` catalogs to `/data/.pkg/catalog`. `pkgget` supports 16 KiB TLS 1.3 application records via `tls13_request_large()` and an `mmap`-backed buffer for downloading release bundles.
+- **Spare-drive A/B install and crash recovery**: `osinstall <nvme0|sd|usb|virtio>` partitions a non-active spare drive into dual FAT32 A/B boot partitions (Slot A part 1, Slot B part 4, `/AUTOBOOT.TXT`), an exchange FAT32 partition, and an OurFS v7 `/data` partition with persistent ownership enabled (`OURFS_V7_OWNERS`), initializes `/SLOTSTAT.BIN` and dual ping-pong reserved metadata sectors, and refuses overwriting the active boot disk.
+- **Trial boot, fallback, and EL0 administration**: `osupgrade boot <bundle.ORB> [cut N]` verifies `OUROSOS1` trust/epoch/sequence, stages into the inactive slot, and marks `TRIAL` with one attempt; `storage_mount_boot()` reconciles interrupted `staging` or exhausted `trial` boots back to the known-good slot, `oscommit boot` promotes a booted trial slot to `steady`, `osrollback boot` switches back to the fallback slot, and `osrecover boot [sync]` repairs state or mirror metadata. `OSCTL.ELF` invokes `UOS_SYS_RELEASE` (`141`, strictly requiring root `uid=0`, `UOS_POLICY_ALL`, and no mount/PID namespaces; denied callers receive `UOS_EACCES` and generate `UOS_AUDIT_CAPABILITY` records).
+
 ## Verification
+
+Host checks (`scripts/test-installer.ps1`, `scripts/test-package.ps1`,
+`scripts/test-ramfs.ps1`, `scripts/test-ourfs-v7.ps1`, and TLS suites) and
+end-to-end QEMU acceptance (`scripts/test-release-qemu.py`) passed
+spare-drive installation on `nvme0`, direct spare-drive booting into
+`OurFS v7`, `alice`/`bob` UID and sticky `/tmp` isolation, non-root
+`OSCTL.ELF` denials with audit logging, TLS catalog refresh, `K1` to
+`K2` signer rotation with replay/bad-key rejection, refused bad-key and
+tampered `.ORB` upgrades, power-cut `SLOTSTAT.BIN` recovery, un-committed
+trial fallback, Slot B commit, and Slot A rollback. Physical Pi
+verification of the Phase 67 installer and rotation workflow remains open.
 
 Both Cortex-A53 and Cortex-A76 QEMU profiles passed the migration
 from a v4 backup, named-app selection and removal, repository

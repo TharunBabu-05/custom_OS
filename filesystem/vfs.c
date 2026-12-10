@@ -178,11 +178,21 @@ bool vfs_watch_read(struct fs_watch *watch,struct uos_fs_event *event)
     }
     return true;
 }
+static bool prefixed(const char *prefix,const char *path)
+{
+    if (!path) { return false; }
+    size_t i=0;
+    for (;prefix[i];++i) { if (path[i]!=prefix[i]) { return false; } }
+    return !path[i] || path[i]=='/';
+}
 static bool security_locked(const char *path)
 {
     return path && ((!account_edit && same(path,"/data/.passwd")) ||
-                    (!audit_edit && same(path,"/data/.audit")));
+                    (!audit_edit && same(path,"/data/.audit")) ||
+                    (!package_edit && same(path,"/data/.pkg/trust")));
 }
+static bool app_locked(const char *path)
+{ return prefixed("/data/.apps",path); }
 void vfs_account_edit(bool enable) { account_edit=enable; }
 void vfs_file_defaults(unsigned mask,uint64_t timestamp)
 {
@@ -191,12 +201,28 @@ void vfs_file_defaults(unsigned mask,uint64_t timestamp)
 }
 void vfs_package_edit(bool enable) { package_edit=enable; }
 static bool package_locked(const char *path)
+{ return !package_edit && prefixed("/data/.pkg",path); }
+static bool package_meta(const char *path)
 {
-    static const char root[]="/data/.pkg";
-    if (package_edit) { return false; }
-    for (unsigned i=0;i<sizeof(root)-1;++i) { if (path[i]!=root[i]) { return false; } }
-    return !path[sizeof(root)-1] || path[sizeof(root)-1]=='/';
+    return path && (same(path,"/data/.pkg") || same(path,"/data/.pkg/index") ||
+                    same(path,"/data/.pkg/catalog") || same(path,"/data/.pkg/trust"));
 }
+static bool unprivileged(void)
+{
+    unsigned uid,gid;
+    fs_get_identity(&uid,&gid);
+    return uid!=0;
+}
+static enum fs_result write_gate(const char *path)
+{
+    if (unprivileged()) {
+        if (security_locked(path) || app_locked(path) || package_locked(path) ||
+            prefixed("/exchange",path) || prefixed("/boot",path)) { return FS_ACCESS; }
+    }
+    return vfs_read_only(path) ? FS_READ_ONLY : FS_OK;
+}
+bool vfs_write_denied(const char *path)
+{ return write_gate(path)==FS_ACCESS; }
 static const char *data_path(const char *p)
 {
     const char *prefix="/data";if (!p) { return NULL; }
@@ -294,6 +320,7 @@ size_t vfs_write_limit(const char *path)
     return path && data_path(path) ? data_volume.ready ? data_volume.file_bytes : 0 : RAMFS_FILE_MAX;
 }
 bool vfs_on_extents(const char *path) { return extents.generation && data_path(path); }
+bool vfs_on_v7(const char *path) { return vfs_data_v7() && data_path(path); }
 static enum fs_result validate_v7(const struct ourfs_v7_volume *volume)
 {
     size_t needed=ourfs_v7_workspace(volume);
@@ -377,7 +404,7 @@ static struct ourfs_v7_volume v7_request(void)
     return volume;
 }
 
-enum v7_operation { V7_REPLACE,V7_PATCH,V7_MKDIR,V7_REMOVE,V7_RENAME,V7_CLONE,V7_SNAPSHOT,V7_CHMOD };
+enum v7_operation { V7_REPLACE,V7_PATCH,V7_MKDIR,V7_REMOVE,V7_RENAME,V7_CLONE,V7_SNAPSHOT,V7_CHMOD,V7_CHOWN };
 static enum fs_result v7_mutate(enum v7_operation operation,const char *path,const char *target,
                                 uint64_t size,uint64_t offset,const void *bytes,size_t length,bool option)
 {
@@ -396,6 +423,7 @@ static enum fs_result v7_mutate(enum v7_operation operation,const char *path,con
     case V7_CLONE: result=ourfs_v7_reflink(&volume,work,path,target);break;
     case V7_SNAPSHOT: result=ourfs_v7_snapshot(&volume,work,path,target);break;
     case V7_CHMOD: result=ourfs_v7_chmod(&volume,work,path,(unsigned)size);break;
+    case V7_CHOWN: result=ourfs_v7_chown(&volume,work,path,(unsigned)size,(unsigned)offset);break;
     default: result=ourfs_v7_replace(&volume,work,path,size,offset,bytes,length,operation==V7_PATCH);break;
     }
     kfree(work);
@@ -814,7 +842,8 @@ void vfs_boot_info(void)
 }
 static enum fs_result stat_path(const char *path,bool *directory)
 {
-    if (security_locked(path) || path_suffix(upper_root,path)) { return FS_ACCESS; }
+    if (security_locked(path) || (unprivileged() && !package_edit && package_meta(path)) ||
+        path_suffix(upper_root,path)) { return FS_ACCESS; }
     if (union_path(path)) {
         struct fs_metadata info;
         enum fs_result r=union_metadata(path,&info);
@@ -956,7 +985,8 @@ enum fs_result vfs_resolve_in(const char *root,const char *cwd,const char *path,
 enum fs_result vfs_metadata(const char *path,struct fs_metadata *info)
 {
     if (!path || !info) { return FS_BAD_ARGUMENT; }
-    if (path_suffix(upper_root,path)) { return FS_ACCESS; }
+    if (security_locked(path) || (unprivileged() && !package_edit && package_meta(path)) ||
+        path_suffix(upper_root,path)) { return FS_ACCESS; }
     if (union_path(path)) { return union_metadata(path,info); }
     if (vfs_on_extents(path)) { return data_extents_metadata(&extents,data_path(path),info); }
     const char *dp=data_path(path);
@@ -979,7 +1009,7 @@ enum fs_result vfs_metadata(const char *path,struct fs_metadata *info)
     uint64_t bytes=0;
     if (!directory) { r=vfs_file_bytes(path,&bytes);if (r!=FS_OK) { return r; } }
     *info=(struct fs_metadata){.bytes=bytes,.mode=(directory ? FS_MODE_DIR : FS_MODE_FILE)|
-        (vfs_read_only(path) ? 0555 : 0777),.links=1};
+        (vfs_read_only(path) ? 0555 : 0755),.links=1};
     return FS_OK;
 }
 bool vfs_same_file(const char *a,const char *b)
@@ -1002,7 +1032,9 @@ enum fs_result vfs_readlink(const char *path,char *buffer,size_t bytes,size_t *c
 }
 enum fs_result vfs_chmod(const char *path,unsigned mode)
 {
-    if (vfs_read_only(path) || vfs_virtual(path)) { return FS_READ_ONLY; }
+    enum fs_result gate=write_gate(path);
+    if (gate!=FS_OK) { return gate; }
+    if (vfs_virtual(path)) { return FS_READ_ONLY; }
     if (union_path(path) || path_suffix(upper_root,path)) { return FS_UNSUPPORTED; }
     if (vfs_on_extents(path)) {
         enum fs_result r=vfs_data_sync();
@@ -1013,6 +1045,23 @@ enum fs_result vfs_chmod(const char *path,unsigned mode)
     }
     if (data_path(path) || on_fat(path)) { return FS_UNSUPPORTED; }
     return ramfs_chmod(path,mode);
+}
+enum fs_result vfs_chown(const char *path,unsigned uid,unsigned gid)
+{
+    if (unprivileged()) { return FS_ACCESS; }
+    enum fs_result gate=write_gate(path);
+    if (gate!=FS_OK) { return gate; }
+    if (vfs_virtual(path)) { return FS_READ_ONLY; }
+    if (union_path(path) || path_suffix(upper_root,path)) { return FS_UNSUPPORTED; }
+    if (vfs_on_extents(path)) {
+        enum fs_result r=vfs_data_sync();
+        return r==FS_OK ? data_extents_chown(&extents,data_path(path),uid,gid) : r;
+    }
+    if ((v7.features&OURFS_V7_OWNERS) && data_path(path)) {
+        return v7_mutate(V7_CHOWN,data_path(path),NULL,uid,gid,NULL,0,false);
+    }
+    if (data_path(path) || on_fat(path)) { return FS_UNSUPPORTED; }
+    return ramfs_chown(path,uid,gid);
 }
 struct listing { ramfs_emit emit; void *context; };
 struct overlay_listing { ramfs_emit emit;void *context;const char *path; };
@@ -1088,7 +1137,8 @@ static void ramfs_public_entry(const char *name,bool directory,size_t bytes,void
 enum fs_result vfs_list(const char *absolute,ramfs_emit emit,void *context)
 {
     if (!absolute || !emit) { return FS_BAD_ARGUMENT; }
-    if (path_suffix(upper_root,absolute)) { return FS_ACCESS; }
+    if (security_locked(absolute) || (unprivileged() && !package_edit && package_meta(absolute)) ||
+        path_suffix(upper_root,absolute)) { return FS_ACCESS; }
     if (union_path(absolute)) { return union_list(absolute,emit,context); }
     const struct vfs_virtual_ops *ops=vfs_virtual(absolute);
     if (ops) { return ops->list(absolute,emit,context); }
@@ -1116,7 +1166,7 @@ enum fs_result vfs_list(const char *absolute,ramfs_emit emit,void *context)
 }
 enum fs_result vfs_read(const char *absolute,uint32_t offset,void *buffer,size_t capacity,size_t *count)
 {
-    if (security_locked(absolute)) { return FS_ACCESS; }
+    if (security_locked(absolute) || (unprivileged() && !package_edit && package_meta(absolute))) { return FS_ACCESS; }
     if (!absolute || !buffer || !count) { return FS_BAD_ARGUMENT; }
     if (path_suffix(upper_root,absolute)) { return FS_ACCESS; }
     char upper[RAMFS_PATH_MAX];
@@ -1182,7 +1232,7 @@ static enum fs_result prepare(const char *root,const char *cwd,const char *path,
 {
     if (!cwd || !path || !absolute) { return FS_BAD_ARGUMENT; }
     bool dir;enum fs_result r=resolve(root,cwd,path,absolute,&dir,follow,true);
-    return r==FS_OK && vfs_read_only(absolute) ? FS_READ_ONLY : r;
+    return r==FS_OK ? write_gate(absolute) : r;
 }
 enum fs_result vfs_prepare_write(const char *cwd,const char *path,char *absolute)
 { return prepare(NULL,cwd,path,absolute,true); }
@@ -1273,7 +1323,9 @@ static enum fs_result replace_open(const char *absolute,const void *bytes,size_t
         return r==FS_OK ? ramfs_write(0,upper,bytes,length) : r;
     }
     if (vfs_virtual(absolute)) { return FS_READ_ONLY; }
-    if (vfs_read_only(absolute)) { return FS_READ_ONLY; }const char *dp=data_path(absolute);
+    enum fs_result gate=write_gate(absolute);
+    if (gate!=FS_OK) { return gate; }
+    const char *dp=data_path(absolute);
     struct fat32_volume *volume;
     const char *fat=fat_path(absolute,&volume);
     if (fat) {
@@ -1300,7 +1352,8 @@ static enum fs_result patch_open(const char *absolute,uint32_t size,uint32_t off
 {
     if (!absolute || absolute[0]!='/') { return FS_BAD_ARGUMENT; }
     if (vfs_virtual(absolute)) { return FS_READ_ONLY; }
-    if (vfs_read_only(absolute)) { return FS_READ_ONLY; }
+    enum fs_result gate=write_gate(absolute);
+    if (gate!=FS_OK) { return gate; }
     struct fat32_volume *volume;
     const char *fat=fat_path(absolute,&volume);
     if (fat) {
@@ -1477,7 +1530,9 @@ static enum fs_result union_remove(const char *path,bool directory)
 extern bool process_namespace_directory_busy(const char *path) __attribute__((weak));
 static enum fs_result remove_path(const char *path,bool directory,bool dir)
 {
-    if (vfs_virtual(path) || vfs_read_only(path)) { return FS_READ_ONLY; }
+    if (vfs_virtual(path)) { return FS_READ_ONLY; }
+    enum fs_result gate=write_gate(path);
+    if (gate!=FS_OK) { return gate; }
     if (directory && process_namespace_directory_busy && process_namespace_directory_busy(path)) { return FS_BUSY; }
     if (kfile_path_busy(path,directory)) { return FS_BUSY; }const char *dp=data_path(path);
     if (union_path(path)) {
@@ -1527,8 +1582,9 @@ static enum fs_result union_move(const char *from,const char *to,bool replace)
 static enum fs_result move_file(const char *from,const char *to,bool replace)
 {
     enum fs_result r;
-    if (vfs_virtual(from) || vfs_read_only(from)) { return FS_READ_ONLY; }
-    if (vfs_virtual(to)) { return FS_READ_ONLY; }
+    if (vfs_virtual(from) || vfs_virtual(to)) { return FS_READ_ONLY; }
+    r=write_gate(from);if (r!=FS_OK) { return r; }
+    r=write_gate(to);if (r!=FS_OK) { return r; }
     if (on_fat(from) || on_fat(to)) {
         return on_fat(from) && on_fat(to) ? FS_UNSUPPORTED : FS_CROSS_DEVICE;
     }
@@ -1569,7 +1625,8 @@ enum fs_result vfs_move_in(const char *root,const char *cwd,const char *source,c
     enum fs_result r=vfs_resolve_in(root,cwd,source,from,&directory,false);
     if (r!=FS_OK) { return r; }
     if (directory) { return FS_IS_DIR; }
-    if (vfs_virtual(from) || vfs_read_only(from)) { return FS_READ_ONLY; }
+    if (vfs_virtual(from)) { return FS_READ_ONLY; }
+    r=write_gate(from);if (r!=FS_OK) { return r; }
     r=prepare(root,cwd,target,to,false);
     if (r!=FS_OK) { return r; }
     r=move_file(from,to,replace);

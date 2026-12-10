@@ -292,9 +292,80 @@ static bool verified_package(const char *path,size_t *bytes,size_t *decoded_out)
     return true;
 }
 
+static bool inspect_rotation(const unsigned char *buf,size_t bytes)
+{
+    uint32_t seq=0,flags=0;
+    if (!package_rotate_format_valid(buf,bytes,&seq,&flags)) { return false; }
+    unsigned char hash[32],old_pin[32],new_pin[32];
+    digest(buf,PACKAGE_ROTATE_BODY,hash);
+    const unsigned char *old_key=buf+PACKAGE_ROTATE_HEADER,*new_key=old_key+64;
+    const unsigned char *old_sig=buf+PACKAGE_ROTATE_BODY,*new_sig=old_sig+64;
+    if (!ecdsa_p256_verify(old_key,hash,old_sig,old_sig+32) ||
+        !ecdsa_p256_verify(new_key,hash,new_sig,new_sig+32)) { return false; }
+    digest(old_key,64,old_pin);digest(new_key,64,new_pin);
+    printf("pkgbuild: OUROSKR1 seq=%u retire=%u\n",seq,(unsigned)(flags&PACKAGE_ROTATE_RETIRE_OLD));
+    print_digest("old ",old_pin);print_digest("new ",new_pin);
+    return true;
+}
+
+static bool inspect_release(const char *path)
+{
+    struct uos_file_metadata info;
+    if (uos_vfs_control(UOS_VFS_STAT,path,(uintptr_t)&info,sizeof(info)) ||
+        info.bytes<PACKAGE_RELEASE_HEADER+PACKAGE_SIGNATURE_BYTES ||
+        info.bytes>PACKAGE_RELEASE_MAX_BYTES) { return false; }
+    size_t total=(size_t)info.bytes;
+    unsigned char *buf=malloc(total);
+    if (!buf) { return false; }
+    bool ok=false;
+    size_t got=0;
+    if (dev_read(path,buf,total,&got) && got==total &&
+        !memcmp(buf,PACKAGE_RELEASE_MAGIC,8) && !buf[14] && !buf[15]) {
+        uint32_t seq=package_u32_le(buf+8);
+        unsigned arch=buf[12],count=buf[13];
+        const char *arch_name=package_arch_name(arch);
+        unsigned char hash[32];
+        size_t signed_len=total-PACKAGE_SIGNATURE_BYTES;
+        digest(buf,signed_len,hash);
+        if (seq && arch_name && count && count<=PACKAGE_RELEASE_FILES &&
+            ecdsa_p256_verify(buf+16,hash,buf+signed_len,buf+signed_len+32)) {
+            size_t pos=PACKAGE_RELEASE_HEADER;
+            printf("pkgbuild: OUROSOS1 seq=%u arch=%s files=%u\n",seq,arch_name,count);
+            ok=true;
+            for (unsigned i=0;i<count;++i) {
+                if (pos+PACKAGE_RELEASE_ROW>signed_len) { ok=false;break; }
+                char name[PACKAGE_RELEASE_PATH+1]={0};
+                memcpy(name,buf+pos,PACKAGE_RELEASE_PATH);
+                uint32_t fbytes=package_u32_le(buf+pos+PACKAGE_RELEASE_PATH);
+                const unsigned char *fhash=buf+pos+PACKAGE_RELEASE_PATH+4;
+                pos+=PACKAGE_RELEASE_ROW;
+                if (!package_release_path_valid(name,PACKAGE_RELEASE_PATH) || !fbytes ||
+                    fbytes>signed_len-pos) { ok=false;break; }
+                digest(buf+pos,fbytes,hash);
+                if (!crypto_equal(hash,fhash,32)) { ok=false;break; }
+                printf("  %s %u bytes\n",name,fbytes);
+                pos+=fbytes;
+            }
+            if (pos!=signed_len) { ok=false; }
+        }
+    }
+    free(buf);
+    return ok;
+}
+
 static bool inspect_package(const char *path)
 {
     size_t bytes=0,decoded=0;
+    if (dev_read(path,packed,sizeof(packed),&bytes)) {
+        if (bytes==PACKAGE_ROTATE_BYTES && !memcmp(packed,PACKAGE_ROTATE_MAGIC,8)) {
+            return inspect_rotation(packed,bytes);
+        }
+    } else {
+        return inspect_release(path);
+    }
+    if (bytes>=8 && !memcmp(packed,PACKAGE_RELEASE_MAGIC,8)) {
+        return inspect_release(path);
+    }
     if (!verified_package(path,&bytes,&decoded)) { return false; }
     bool v2=!memcmp(raw,PACKAGE_MAGIC_V2,8);
     unsigned limit=v2 ? PACKAGE_RELEASES : PACKAGE_RELEASES_V1,count=raw[8];
@@ -396,6 +467,108 @@ static bool build_discover(const char *keypath,const char *output,unsigned argc,
     return true;
 }
 
+static bool load_secret_key(const char *keypath,unsigned char secret[32],unsigned char pub[64])
+{
+    size_t key_bytes=0;
+    if (!private_mode(keypath) || !dev_read(keypath,secret,32,&key_bytes) ||
+        key_bytes!=32 || !p256_scalar_valid(secret)) { return false; }
+    p256_generator(pub);
+    return p256_multiply(secret,pub,pub);
+}
+
+static bool build_rotate(const char *old_path,const char *new_path,const char *output,uint32_t seq,bool retire)
+{
+    if (!seq || !strcmp(old_path,output) || !strcmp(new_path,output)) { return false; }
+    unsigned char old_sec[32]={0},new_sec[32]={0},buf[PACKAGE_ROTATE_BYTES]={0};
+    unsigned char *old_pub=buf+PACKAGE_ROTATE_HEADER,*new_pub=old_pub+64;
+    bool ok=load_secret_key(old_path,old_sec,old_pub) && load_secret_key(new_path,new_sec,new_pub) &&
+        !crypto_equal(old_pub,new_pub,64);
+    if (ok) {
+        memcpy(buf,PACKAGE_ROTATE_MAGIC,8);
+        package_put_u32_le(buf+8,seq);
+        package_put_u32_le(buf+12,retire ? PACKAGE_ROTATE_RETIRE_OLD : 0);
+        ok=sign_payload(old_sec,old_pub,buf,PACKAGE_ROTATE_BODY);
+        if (ok) {
+            unsigned char tmp[PACKAGE_ROTATE_BODY+PACKAGE_SIGNATURE_BYTES];
+            memcpy(tmp,buf,PACKAGE_ROTATE_BODY);
+            ok=sign_payload(new_sec,new_pub,tmp,PACKAGE_ROTATE_BODY);
+            if (ok) { memcpy(buf+PACKAGE_ROTATE_BODY+64,tmp+PACKAGE_ROTATE_BODY,64); }
+        }
+    }
+    crypto_wipe(old_sec,sizeof(old_sec));crypto_wipe(new_sec,sizeof(new_sec));
+    if (!ok || uos_replace(output,buf,sizeof(buf))!=(int64_t)sizeof(buf)) { return false; }
+    unsigned char hash[32];
+    digest(old_pub,64,hash);print_digest("pkgtrust_old ",hash);
+    digest(new_pub,64,hash);print_digest("pkgtrust_new ",hash);
+    digest(buf,sizeof(buf),hash);print_digest("ROTATE.SIG SHA-256 ",hash);
+    return true;
+}
+
+static bool write_all(const char *path,const void *buf,size_t bytes)
+{
+    (void)uos_remove(path,0);
+    int64_t fd=uos_open(path,UOS_WRITE|UOS_CREATE|UOS_EXCL);
+    if (fd<0) { return false; }
+    bool ok=true;
+    const unsigned char *p=buf;
+    for (size_t off=0;off<bytes;) {
+        size_t chunk=bytes-off>512 ? 512 : bytes-off;
+        if (uos_write_file((uint64_t)fd,p+off,chunk)!=(int64_t)chunk) { ok=false;break; }
+        off+=chunk;
+    }
+    if (uos_close((uint64_t)fd)) { ok=false; }
+    if (!ok) { (void)uos_remove(path,0); }
+    return ok;
+}
+
+static bool build_release(const char *keypath,uint32_t seq,unsigned arch,const char *output,
+                          unsigned argc,unsigned first_spec)
+{
+    unsigned count=argc-first_spec;
+    if (!seq || !count || count>PACKAGE_RELEASE_FILES || !strcmp(keypath,output)) { return false; }
+    unsigned char secret[32]={0},pub[64]={0};
+    if (!load_secret_key(keypath,secret,pub)) { crypto_wipe(secret,sizeof(secret));return false; }
+    unsigned char *buf=malloc(PACKAGE_RELEASE_MAX_BYTES);
+    if (!buf) { crypto_wipe(secret,sizeof(secret));return false; }
+    memset(buf,0,PACKAGE_RELEASE_HEADER);
+    memcpy(buf,PACKAGE_RELEASE_MAGIC,8);
+    package_put_u32_le(buf+8,seq);
+    buf[12]=(unsigned char)arch;buf[13]=(unsigned char)count;
+    memcpy(buf+16,pub,64);
+    size_t used=PACKAGE_RELEASE_HEADER;
+    bool ok=true;
+    for (unsigned i=0;i<count && ok;++i) {
+        char spec[DEV_PATH*2];
+        if (uos_arg(first_spec+i,spec,sizeof(spec))<=0) { ok=false;break; }
+        char *eq=strchr(spec,'=');
+        if (!eq) { ok=false;break; }
+        *eq=0;
+        const char *rel=spec,*src=eq+1;
+        if (!package_release_path_valid(rel,PACKAGE_RELEASE_PATH) || !*src) { ok=false;break; }
+        struct uos_file_metadata info;
+        if (uos_vfs_control(UOS_VFS_STAT,src,(uintptr_t)&info,sizeof(info)) || !info.bytes ||
+            info.bytes>PACKAGE_RELEASE_MAX_BYTES-used-PACKAGE_RELEASE_ROW-PACKAGE_SIGNATURE_BYTES) { ok=false;break; }
+        unsigned char *row=buf+used;
+        memset(row,0,PACKAGE_RELEASE_ROW);
+        memcpy(row,rel,strlen(rel));
+        used+=PACKAGE_RELEASE_ROW;
+        size_t fbytes=0;
+        if (!dev_read(src,buf+used,(size_t)info.bytes,&fbytes) || fbytes!=info.bytes) { ok=false;break; }
+        package_put_u32_le(row+PACKAGE_RELEASE_PATH,(uint32_t)fbytes);
+        digest(buf+used,fbytes,row+PACKAGE_RELEASE_PATH+4);
+        used+=fbytes;
+    }
+    if (ok) { ok=sign_payload(secret,pub,buf,used); }
+    crypto_wipe(secret,sizeof(secret));
+    size_t total=used+PACKAGE_SIGNATURE_BYTES;
+    if (ok) { ok=write_all(output,buf,total); }
+    free(buf);
+    if (!ok) { return false; }
+    unsigned char hash[32];
+    digest(pub,64,hash);print_digest("pkgtrust ",hash);
+    return uos_filehash(output,hash)==0 && (print_digest("RELEASE SHA-256 ",hash),true);
+}
+
 static int64_t accept_client(uint64_t listener,int64_t deadline)
 {
     while (uos_time_ms()<deadline) {
@@ -415,7 +588,8 @@ static bool serve_files(unsigned port,unsigned count,char paths[][DEV_PATH])
             if (!verified_package(paths[i],&sizes[i],NULL)) { return false; }
         } else if (!dev_read(paths[i],packed,sizeof(packed),&sizes[i]) ||
                    !((sizes[i]==PACKAGE_INDEX_BYTES && !memcmp(packed,PACKAGE_INDEX_MAGIC,8)) ||
-                     package_discovery_select(packed,sizes[i],package_host_arch(),NULL))) {
+                     package_discovery_select(packed,sizes[i],package_host_arch(),NULL) ||
+                     package_rotate_format_valid(packed,sizes[i],NULL,NULL))) {
             return false;
         }
     }
@@ -476,6 +650,27 @@ int app_main(void)
         } else if (argc>=5 && argc<=4+PACKAGE_DISCOVERY_MAX && !strcmp(cmd,"discover") &&
                    uos_arg(3,second,sizeof(second))>0 && dev_data_path(second)) {
             ok=build_discover(first,second,argc,4);
+        } else if (argc>=5 && argc<=7 && !strcmp(cmd,"rotate") && uos_arg(3,second,sizeof(second))>0 &&
+                   uos_arg(4,third,sizeof(third))>0 && dev_data_path(third)) {
+            unsigned seq=1;bool retire=true;
+            ok=true;
+            if (argc>=6) {
+                char opt[16];
+                ok=uos_arg(5,opt,sizeof(opt))>0 && app_args_uint(opt,UINT32_MAX,&seq) && seq;
+            }
+            if (ok && argc==7) {
+                char mode[16];
+                if (uos_arg(6,mode,sizeof(mode))>0 && !strcmp(mode,"keep")) { retire=false; }
+                else if (strcmp(mode,"retire")) { ok=false; }
+            }
+            ok=ok && build_rotate(first,second,third,seq,retire);
+        } else if (argc>=7 && argc<=6+PACKAGE_RELEASE_FILES && !strcmp(cmd,"release") &&
+                   uos_arg(3,second,sizeof(second))>0 && uos_arg(4,third,sizeof(third))>0) {
+            unsigned seq=0,arch=0;
+            char outpath[DEV_PATH];
+            ok=app_args_uint(second,UINT32_MAX,&seq) && seq && package_arch_parse(third,&arch) &&
+                uos_arg(5,outpath,sizeof(outpath))>0 && dev_data_path(outpath) &&
+                build_release(first,seq,arch,outpath,argc,6);
         } else if (argc>=4 && argc<=7 && !strcmp(cmd,"serve") && app_args_uint(first,65535,&port) && port) {
             char paths[4][DEV_PATH];
             bool valid=true;
@@ -491,6 +686,7 @@ int app_main(void)
 usage:
     uos_puts("Usage: pkgbuild keygen PRIVATE-KEY | inspect FILE.opkg | build MANIFEST PRIVATE-KEY /data/FILE.opkg\n"
              "       pkgbuild index FILE.opkg PRIVATE-KEY /data/INDEX.SIG | discover PRIVATE-KEY /data/DISCOVER.SIG ARCH:PATH:FILE ...\n"
-             "       pkgbuild serve PORT /data/FILE [...]\n");
+             "       pkgbuild rotate OLD-KEY NEW-KEY /data/ROTATE.SIG [SEQ [keep|retire]]\n"
+             "       pkgbuild release KEY SEQ ARCH /data/UPDATE.ORB NAME=PATH ... | serve PORT /data/FILE [...]\n");
     return 2;
 }

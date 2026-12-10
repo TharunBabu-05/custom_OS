@@ -519,8 +519,8 @@ struct extent_edit {
     const void *bytes;
     uint32_t size,offset;
     size_t count;
-    unsigned mode;
-    bool preserve,directory,interrupt,symlink,hardlink,change_mode,touch,clone;
+    unsigned mode,uid,gid;
+    bool preserve,directory,interrupt,symlink,hardlink,change_mode,change_owner,touch,clone;
 };
 
 /* Load a whole file before allowing an in-memory edit to preserve its bytes. */
@@ -633,15 +633,15 @@ static enum fs_result plan_edit(const struct data_extents *v,const struct extent
     memset(body,0,v->bitmap_bytes);
     unsigned char *index=body+v->bitmap_bytes,*at=index,*end=index+INDEX_LIMIT;
     const unsigned char *primary=NULL;
-    bool replace_inode=edit->path && (!edit->reuse || edit->change_mode || edit->hardlink || edit->touch);
+    bool replace_inode=edit->path && (!edit->reuse || edit->change_mode || edit->change_owner || edit->hardlink || edit->touch);
     uint64_t old_inode=inode_number(edit->old);
     if (edit->path) {
         const unsigned char *source=edit->reuse;
         unsigned length=0;while (edit->path[1+length]) { ++length; }
         unsigned runs=source ? u32(source+4) : 0;
         const unsigned char *metadata=source ? source : edit->old;
-        unsigned uid=metadata && !edit->clone ? entry_uid(metadata) : current_uid;
-        unsigned gid=metadata && !edit->clone ? entry_gid(metadata) : current_gid;
+        unsigned uid=edit->change_owner ? edit->uid : (metadata && !edit->clone ? entry_uid(metadata) : current_uid);
+        unsigned gid=edit->change_owner ? edit->gid : (metadata && !edit->clone ? entry_gid(metadata) : current_gid);
         unsigned header=RECORD_BYTES+META_BYTES+((uid || gid) ? OWNER_BYTES : 0);
         if ((size_t)(end-at)<header+length+RUN_BYTES*runs) { return FS_NO_SPACE; }
         if (source) { memcpy(at,source,RECORD_BYTES); }
@@ -954,6 +954,14 @@ enum fs_result data_extents_chmod(struct data_extents *v,const char *path,unsign
     if (!entry || entry_kind(entry)==KIND_LINK) { return FS_UNSUPPORTED; }
     if (current_uid && current_uid!=entry_uid(entry)) { return FS_ACCESS; }
     return commit_edit(v,&(struct extent_edit){.path=path,.old=entry,.reuse=entry,.mode=mode,.change_mode=true});
+}
+enum fs_result data_extents_chown(struct data_extents *v,const char *path,unsigned uid,unsigned gid)
+{
+    enum fs_result r=can_mutate(v);if (r!=FS_OK) { return r; }
+    if (current_uid) { return FS_ACCESS; }
+    const unsigned char *entry;r=lookup(v,path,&entry);if (r!=FS_OK) { return r; }
+    if (!entry || entry_kind(entry)==KIND_LINK) { return FS_UNSUPPORTED; }
+    return commit_edit(v,&(struct extent_edit){.path=path,.old=entry,.reuse=entry,.uid=uid,.gid=gid,.change_owner=true});
 }
 enum fs_result data_extents_link(struct data_extents *v,const char *from,const char *to)
 {

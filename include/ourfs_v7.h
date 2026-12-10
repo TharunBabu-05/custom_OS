@@ -44,6 +44,8 @@ struct ourfs_v7_repair_report {
     unsigned bitmap_fixed;
 };
 enum fs_result ourfs_v7_volume_open(struct ourfs_v7_volume *,const struct block_device *,uint64_t first);
+enum fs_result ourfs_v7_format(const struct block_device *,uint64_t first,uint64_t sectors,
+                               unsigned inode_count,unsigned features);
 unsigned ourfs_v7_total_inodes(const struct ourfs_v7_volume *);
 size_t ourfs_v7_workspace(const struct ourfs_v7_volume *);
 enum fs_result ourfs_v7_validate(const struct ourfs_v7_volume *,void *workspace,size_t);
@@ -61,6 +63,7 @@ enum fs_result ourfs_v7_replace(const struct ourfs_v7_volume *,struct ourfs_v7_m
     uint64_t size,uint64_t offset,const void *,size_t,bool preserve);
 enum fs_result ourfs_v7_mkdir(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *);
 enum fs_result ourfs_v7_chmod(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,unsigned);
+enum fs_result ourfs_v7_chown(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,unsigned,unsigned);
 enum fs_result ourfs_v7_unlink(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,bool directory);
 enum fs_result ourfs_v7_rename(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,const char *,bool replace);
 enum fs_result ourfs_v7_reflink(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,const char *);

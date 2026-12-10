@@ -60,6 +60,7 @@ unsigned hardening_canary_probe(void)
 #include "platform_health.h"
 #include "pi5_pcie.h"
 #include "crash.h"
+#include "installer.h"
 #include "iso9660.h"
 #ifndef OUROS_PI5
 #include "virtio_net.h"
@@ -312,6 +313,7 @@ static void command(const char *line)
     if (page_monitor_command(line) || heap_command(line)) { return; }
     if (filesystem_command(line)) { return; }
     if (storage_command(line)) { return; }
+    if (installer_command(line,firmware_dtb)) { return; }
     if (usb_command(line)) { return; }
     if (math_command(line)) { return; }
     if (equal(line,"cryptotest")) { console_write(crypto_selftest() ? "PASS: HMAC-SHA256 and HKDF-SHA256 published known-answer tests.\n" : "FAIL: crypto known-answer tests; do not use authentication primitives.\n");return; }
@@ -376,6 +378,7 @@ static void command(const char *line)
         console_write("svc | svc list | svc status|stop|restart [NAME]\n");
         console_write("svc start [-n NAME [-d DEPENDENCY]] [-m MASK] ELF [arguments]\n");
         console_write("pkgtrust pkginstall pkglist pkgstart pkgpath pkgremove\n");
+        console_write("pkgrefresh [catalog [index]] | pkgrotate <ROTATE.SIG>\n");
         console_write("appexec <ELF> [arguments] tooltest (EL0 utilities and sleeping processes)\n");
         console_write("appshell | appsmpshell | appterm <1..300 seconds> <ELF> [arguments] (interactive EL0 serial session)\n");
         console_write("appvts (four independent shell consoles)\n");
@@ -390,6 +393,7 @@ static void command(const char *line)
         console_write("exchange on (mount the opt-in FAT32 exchange volume)\n");
         console_write("datacheck (verify on-disk data generations) | datarepair (repair OurFS v7)\n");
         console_write("bootslot (firmware boot observation) | overlaymount [NAME]\n");
+        console_write("osstatus osinstall osupgrade oscommit osrollback osrecover\n");
         console_write("datawrite on | datawrite deferred (enable writes on mounted v6 storage)\n");
         console_write("overlaymount | reflink <source> <target> | snapshot <source> <target>\n");
         console_write("datahistory /data/PATH | datarecover /data/OLD /data/NEW (v5)\n");

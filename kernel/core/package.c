@@ -29,10 +29,20 @@ struct catalog { struct bundle bundles[CATALOG];unsigned count; };
 struct cursor { const unsigned char *p;size_t remaining; };
 struct selection { const struct release *release;const struct bundle *bundle;bool ready; };
 struct plan { struct selection selected[ACTIVE];unsigned count; };
-static const char root[]="/data/.pkg", index_path[]="/data/.pkg/index";
+static const char root[]="/data/.pkg", index_path[]="/data/.pkg/index",
+                  trust_path[]="/data/.pkg/trust", catalog_path[]="/data/.pkg/catalog";
 enum { TRUST_PINS=4 };
+struct pkg_trust_file {
+    char magic[8];
+    uint32_t version,count;
+    uint64_t epoch;
+    unsigned char pins[TRUST_PINS][32];
+};
+_Static_assert(sizeof(struct pkg_trust_file)==152,"trust store layout");
 static unsigned char anchors[TRUST_PINS][32];
 static unsigned anchor_count;
+static uint64_t trust_epoch;
+static bool trust_loaded,trust_persisted;
 
 static size_t length(const char *s) { size_t n=0;while (s[n]) { ++n; }return n; }
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
@@ -106,6 +116,81 @@ static bool trusted_signature(const unsigned char *key,const unsigned char *body
     if (anchor_index(hash)==anchor_count) { return false; }
     digest(body,bytes,hash);
     return ecdsa_p256_verify(key,hash,signature,signature+32);
+}
+static enum fs_result ensure_trust_loaded(void);
+
+bool package_signature_trusted(const unsigned char key[64],const void *body,size_t bytes,
+                               const unsigned char signature[64])
+{
+    if (!key || !body || !signature || ensure_trust_loaded()!=FS_OK) { return false; }
+    return trusted_signature(key,body,bytes,signature);
+}
+static enum fs_result data_writable_volume(struct vfs_volume_info *out)
+{
+    struct vfs_volume_info volume={0};
+    enum fs_result result=vfs_data_mounted() ? vfs_volume_info("/data",&volume) : FS_NOT_READY;
+    if (result!=FS_OK) { return result; }
+    if (volume.version!=5 && volume.version!=7) { return FS_UNSUPPORTED; }
+    if (volume.flags&VFS_READONLY) { return FS_READ_ONLY; }
+    if (out) { *out=volume; }
+    return FS_OK;
+}
+static void set_private_mode(const char *path,unsigned mode)
+{
+    enum fs_result r=vfs_chmod(path,mode);
+    (void)r;
+}
+static enum fs_result ensure_trust_loaded(void)
+{
+    if (!vfs_data_mounted()) { trust_loaded=false;trust_persisted=false;return FS_OK; }
+    if (trust_loaded) { return FS_OK; }
+    vfs_package_edit(true);
+    uint32_t size=0;size_t bytes=0;
+    struct pkg_trust_file store={0};
+    enum fs_result result=vfs_file_size(trust_path,&size);
+    if (result==FS_OK) {
+        if (size!=sizeof(store)) { result=FS_CORRUPT; }
+        else { result=vfs_read(trust_path,0,&store,sizeof(store),&bytes); }
+    }
+    vfs_package_edit(false);
+    if (result==FS_NOT_FOUND) { trust_loaded=true;trust_persisted=false;return FS_OK; }
+    if (result!=FS_OK) { return result; }
+    if (bytes!=sizeof(store) || !crypto_equal(store.magic,"OUROSTR1",8) ||
+        store.version!=1 || store.count>TRUST_PINS) { return FS_CORRUPT; }
+    unsigned char zero[32]={0};
+    for (unsigned i=0;i<store.count;++i) {
+        for (unsigned j=0;j<i;++j) {
+            if (crypto_equal(store.pins[i],store.pins[j],32)) { return FS_CORRUPT; }
+        }
+    }
+    for (unsigned i=store.count;i<TRUST_PINS;++i) {
+        if (!crypto_equal(store.pins[i],zero,32)) { return FS_CORRUPT; }
+    }
+    crypto_wipe(anchors,sizeof(anchors));
+    for (unsigned i=0;i<store.count;++i) { copy(anchors[i],store.pins[i],32); }
+    anchor_count=store.count;
+    trust_epoch=store.epoch;
+    trust_loaded=true;trust_persisted=true;
+    return FS_OK;
+}
+static enum fs_result save_trust_store(void)
+{
+    enum fs_result result=data_writable_volume(NULL);
+    if (result!=FS_OK) { return result; }
+    struct pkg_trust_file store={.magic={'O','U','R','O','S','T','R','1'},.version=1,
+        .count=anchor_count,.epoch=trust_epoch};
+    for (unsigned i=0;i<anchor_count;++i) { copy(store.pins[i],anchors[i],32); }
+    vfs_package_edit(true);
+    result=vfs_mkdir(root);
+    if (result==FS_OK || result==FS_EXISTS) {
+        set_private_mode(root,0700);
+        result=vfs_write(trust_path,&store,sizeof(store));
+        if (result==FS_OK) { set_private_mode(trust_path,0600);result=vfs_data_sync(); }
+    }
+    vfs_package_edit(false);
+    crypto_wipe(&store,sizeof(store));
+    if (result==FS_OK) { trust_loaded=true;trust_persisted=true; }
+    return result;
 }
 static enum fs_result verify_index(const char *path,const unsigned char *body,uint32_t bytes)
 {
@@ -358,10 +443,12 @@ static enum fs_result stage(const struct release *r,const struct bundle *bundle)
     char path[RAMFS_PATH_MAX];application_dir(path,r->id.name,r->slot);
     result=vfs_mkdir(path);
     if (result!=FS_OK) { return result; }
+    set_private_mode(path,0700);
     for (unsigned i=0;i<r->file_count;++i) {
         member_path(path,r,r->files[i].name);
         result=vfs_write(path,bundle->payload[i],r->files[i].bytes);
         if (result!=FS_OK) { return result; }
+        set_private_mode(path,same(r->files[i].name,"main.elf") ? 0700 : 0600);
     }
     return verify_release(r);
 }
@@ -395,6 +482,7 @@ static enum fs_result install_catalog(const struct catalog *repo,const struct id
     if (!changed) { return FS_OK; }
     result=vfs_mkdir(root);
     if (result!=FS_OK && result!=FS_EXISTS) { return result; }
+    set_private_mode(root,0700);
     for (unsigned i=0;i<plan.count;++i) {
         const struct selection *s=&plan.selected[i];
         if (!s->bundle) { continue; }
@@ -402,20 +490,30 @@ static enum fs_result install_catalog(const struct catalog *repo,const struct id
         if (result!=FS_OK) { return result; }
     }
     /* This single commit publishes the entire set of staged dependencies. */
-    return vfs_write(index_path,&next,sizeof(next));
+    result=vfs_write(index_path,&next,sizeof(next));
+    if (result==FS_OK) { set_private_mode(index_path,0600); }
+    return result;
 }
-static enum fs_result open_catalog_and_run(const char *source,const char *index,const struct identity *requested,bool list_only)
+static enum fs_result open_catalog_and_run(const char *source,const char *index,const struct identity *requested,
+                                          bool list_only,bool cache_refresh)
 {
+    enum fs_result result=ensure_trust_loaded();
+    if (result!=FS_OK) { return result; }
     if (!anchor_count) { return FS_ACCESS; }
-    uint32_t bytes;enum fs_result result=vfs_file_size(source,&bytes);
+    uint32_t bytes=0;
+    vfs_package_edit(true);
+    result=vfs_file_size(source,&bytes);
+    vfs_package_edit(false);
     if (result!=FS_OK) { return result; }
     if (bytes<18 || bytes>MAX_REPOSITORY) { return FS_FILE_TOO_LARGE; }
     uint64_t physical;unsigned pages=(bytes+4095)/4096;
     if (!page_alloc_run(pages,&physical)) { return FS_NO_MEMORY; }
     if (!mmu_dma_buffer(physical,(size_t)pages*4096)) { result=FS_NO_MEMORY;goto release; }
     unsigned char *raw=(void *)(uintptr_t)physical;
-    size_t read;
+    size_t read=0;
+    vfs_package_edit(true);
     result=vfs_read(source,0,raw,bytes,&read);
+    vfs_package_edit(false);
     if (result==FS_OK) {
         struct catalog *repo=kmalloc(sizeof(*repo));
         unsigned char *decoded=NULL;
@@ -444,9 +542,30 @@ static enum fs_result open_catalog_and_run(const char *source,const char *index,
                     console_write(b->release.id.version);console_write(" ");
                     console_write(arch ? arch : "unknown");console_write("\n");
                 }
+            } else if (cache_refresh) {
+                result=data_writable_volume(NULL);
+                if (result==FS_OK) {
+                    vfs_package_edit(true);
+                    result=vfs_mkdir(root);
+                    if (result==FS_OK || result==FS_EXISTS) {
+                        set_private_mode(root,0700);
+                        result=vfs_write(catalog_path,raw,bytes);
+                        if (result==FS_OK) {
+                            set_private_mode(catalog_path,0600);
+                            result=vfs_data_sync();
+                        }
+                    }
+                    vfs_package_edit(false);
+                }
+                if (result==FS_OK) {
+                    console_write("Repository catalog refreshed: ");
+                    console_u64(repo->count);
+                    console_write(" release(s).\n");
+                }
             } else {
                 vfs_package_edit(true);
                 result=install_catalog(repo,requested);
+                if (result==FS_OK) { (void)vfs_data_sync(); }
                 vfs_package_edit(false);
             }
         }
@@ -459,10 +578,146 @@ release:
     return result;
 }
 static enum fs_result install(const char *source,const char *index,const struct identity *requested)
-{ return open_catalog_and_run(source,index,requested,false); }
+{ return open_catalog_and_run(source,index,requested,false,false); }
+
+enum fs_result package_trust_info(unsigned char pins_out[4][32],unsigned *count_out,uint64_t *epoch_out)
+{
+    enum fs_result r=ensure_trust_loaded();
+    if (r!=FS_OK) { return r; }
+    if (pins_out) {
+        for (unsigned i=0;i<TRUST_PINS;++i) { copy(pins_out[i],anchors[i],32); }
+    }
+    if (count_out) { *count_out=anchor_count; }
+    if (epoch_out) { *epoch_out=trust_epoch; }
+    return FS_OK;
+}
+enum fs_result package_trust_update(unsigned op,const unsigned char pin[32])
+{
+    enum fs_result r=ensure_trust_loaded();
+    if (r!=FS_OK) { return r; }
+    if (op==PACKAGE_TRUST_SAVE) { return save_trust_store(); }
+    if ((op==PACKAGE_TRUST_SET || op==PACKAGE_TRUST_ADD || op==PACKAGE_TRUST_DROP) && !pin) {
+        return FS_BAD_ARGUMENT;
+    }
+    unsigned char old_anchors[TRUST_PINS][32];
+    copy(old_anchors,anchors,sizeof(anchors));
+    unsigned old_count=anchor_count;
+    if (op==PACKAGE_TRUST_CLEAR) {
+        crypto_wipe(anchors,sizeof(anchors));anchor_count=0;
+    } else if (op==PACKAGE_TRUST_SET) {
+        crypto_wipe(anchors,sizeof(anchors));
+        copy(anchors[0],pin,32);anchor_count=1;
+    } else if (op==PACKAGE_TRUST_ADD) {
+        if (anchor_index(pin)==anchor_count) {
+            if (anchor_count==TRUST_PINS) { return FS_NO_NODES; }
+            copy(anchors[anchor_count++],pin,32);
+        }
+    } else if (op==PACKAGE_TRUST_DROP) {
+        unsigned at=anchor_index(pin);
+        if (at==anchor_count) { return FS_NOT_FOUND; }
+        --anchor_count;
+        if (at!=anchor_count) { copy(anchors[at],anchors[anchor_count],32); }
+        crypto_wipe(anchors[anchor_count],32);
+    } else { return FS_BAD_ARGUMENT; }
+    if (trust_persisted) {
+        r=save_trust_store();
+        if (r!=FS_OK) {
+            copy(anchors,old_anchors,sizeof(anchors));
+            anchor_count=old_count;
+        }
+    }
+    crypto_wipe(old_anchors,sizeof(old_anchors));
+    return r;
+}
+enum fs_result package_rotate_bytes(const unsigned char *raw,size_t bytes)
+{
+    enum fs_result r=ensure_trust_loaded();
+    if (r!=FS_OK) { return r; }
+    r=data_writable_volume(NULL);
+    if (r!=FS_OK) { return r; }
+    uint32_t seq=0,flags=0;
+    if (!package_rotate_format_valid(raw,bytes,&seq,&flags)) { return FS_CORRUPT; }
+    if (seq<=trust_epoch) { return FS_ACCESS; }
+    const unsigned char *old_key=raw+PACKAGE_ROTATE_HEADER,*new_key=raw+PACKAGE_ROTATE_HEADER+64;
+    const unsigned char *old_sig=raw+PACKAGE_ROTATE_BODY,*new_sig=raw+PACKAGE_ROTATE_BODY+64;
+    unsigned char old_pin[32],new_pin[32],body_hash[32];
+    digest(old_key,64,old_pin);
+    digest(new_key,64,new_pin);
+    unsigned old_idx=anchor_index(old_pin);
+    if (old_idx==anchor_count) { return FS_ACCESS; }
+    digest(raw,PACKAGE_ROTATE_BODY,body_hash);
+    if (!ecdsa_p256_verify(old_key,body_hash,old_sig,old_sig+32) ||
+        !ecdsa_p256_verify(new_key,body_hash,new_sig,new_sig+32)) { return FS_CORRUPT; }
+    bool retire=(flags&PACKAGE_ROTATE_RETIRE_OLD)!=0;
+    unsigned new_idx=anchor_index(new_pin);
+    if (!retire && new_idx==anchor_count && anchor_count==TRUST_PINS) { return FS_NO_NODES; }
+    unsigned char prev_anchors[TRUST_PINS][32];
+    copy(prev_anchors,anchors,sizeof(anchors));
+    unsigned prev_count=anchor_count;
+    uint64_t prev_epoch=trust_epoch;
+    if (retire) {
+        if (new_idx==anchor_count) {
+            copy(anchors[old_idx],new_pin,32);
+        } else {
+            --anchor_count;
+            if (old_idx!=anchor_count) { copy(anchors[old_idx],anchors[anchor_count],32); }
+            crypto_wipe(anchors[anchor_count],32);
+        }
+    } else if (new_idx==anchor_count) {
+        copy(anchors[anchor_count++],new_pin,32);
+    }
+    trust_epoch=seq;
+    r=save_trust_store();
+    if (r!=FS_OK) {
+        copy(anchors,prev_anchors,sizeof(anchors));
+        anchor_count=prev_count;
+        trust_epoch=prev_epoch;
+    }
+    crypto_wipe(prev_anchors,sizeof(prev_anchors));
+    return r;
+}
+enum fs_result package_rotate_file(const char *path)
+{
+    if (!path) { return FS_BAD_ARGUMENT; }
+    uint32_t size=0;size_t got=0;
+    enum fs_result r=vfs_file_size(path,&size);
+    if (r!=FS_OK) { return r; }
+    if (size!=PACKAGE_ROTATE_BYTES) { return FS_CORRUPT; }
+    unsigned char buf[PACKAGE_ROTATE_BYTES];
+    r=vfs_read(path,0,buf,sizeof(buf),&got);
+    if (r==FS_OK && got!=sizeof(buf)) { r=FS_IO; }
+    if (r==FS_OK) { r=package_rotate_bytes(buf,sizeof(buf)); }
+    crypto_wipe(buf,sizeof(buf));
+    return r;
+}
+static enum fs_result remove_package(const char *name);
+enum fs_result package_refresh_file(const char *source,const char *index)
+{ return open_catalog_and_run(source,index,NULL,false,true); }
+enum fs_result package_install_release(const char *source,const char *index,const char *name,const char *version)
+{
+    enum fs_result r=data_writable_volume(NULL);
+    if (r!=FS_OK) { return r; }
+    if (!name || same(name,"@catalog")) { return install(source,index,NULL); }
+    if (!version || !label(name,NAMES,false) || !label(version,VERSIONS,true)) {
+        return FS_INVALID_PATH;
+    }
+    struct identity id={0};append(id.name,name);append(id.version,version);
+    return install(source,index,&id);
+}
+enum fs_result package_remove_release(const char *name)
+{
+    if (!name || !label(name,NAMES,false)) { return FS_INVALID_PATH; }
+    enum fs_result r=data_writable_volume(NULL);
+    if (r!=FS_OK) { return r; }
+    vfs_package_edit(true);r=remove_package(name);
+    if (r==FS_OK) { (void)vfs_data_sync(); }
+    vfs_package_edit(false);
+    return r;
+}
 
 static bool package_trust(const struct app_args *args)
 {
+    if (ensure_trust_loaded()!=FS_OK) { return false; }
     const char *verb=args->bytes,*text=verb;
     if (!args->count || (args->count==1 && same(verb,"list"))) {
         static const char hex[]="0123456789abcdef";
@@ -473,31 +728,39 @@ static bool package_trust(const struct app_args *args)
             }
             console_write("\n");
         }
+        if (trust_persisted || trust_epoch) {
+            console_write("Trust store epoch=");console_u64(trust_epoch);
+            console_write(trust_persisted ? " persisted=yes\n" : " persisted=no\n");
+        }
+        return true;
+    }
+    if (args->count==1 && same(verb,"save")) {
+        enum fs_result r=package_trust_update(PACKAGE_TRUST_SAVE,NULL);
+        console_write(r==FS_OK ? "Package trust store saved.\n" : ramfs_error(r));
+        if (r!=FS_OK) { console_write("\n"); }
         return true;
     }
     if (args->count==1 && same(verb,"clear")) {
-        crypto_wipe(anchors,sizeof(anchors));anchor_count=0;
-        console_write("Package key pin cleared.\n");return true;
+        enum fs_result r=package_trust_update(PACKAGE_TRUST_CLEAR,NULL);
+        console_write(r==FS_OK ? "Package key pin cleared.\n" : ramfs_error(r));
+        if (r!=FS_OK) { console_write("\n"); }
+        return true;
     }
     bool add=args->count==2 && same(verb,"add"),drop=args->count==2 && same(verb,"drop");
     if (add || drop) { text=args->bytes+args->offset[1]; }
     else if (args->count!=1) { return false; }
     unsigned char pin[32];
     if (!trust_parse_digest(text,pin)) { return false; }
-    unsigned at=anchor_index(pin);
     if (drop) {
-        if (at==anchor_count) { console_write("Package signing key was not pinned.\n");return true; }
-        --anchor_count;
-        if (at!=anchor_count) { copy(anchors[at],anchors[anchor_count],32); }
-        crypto_wipe(anchors[anchor_count],32);
-        console_write("Package signing key removed.\n");
+        enum fs_result r=package_trust_update(PACKAGE_TRUST_DROP,pin);
+        if (r==FS_NOT_FOUND) { console_write("Package signing key was not pinned.\n");return true; }
+        console_write(r==FS_OK ? "Package signing key removed.\n" : ramfs_error(r));
+        if (r!=FS_OK) { console_write("\n"); }
     } else {
-        if (!add) { crypto_wipe(anchors,sizeof(anchors));anchor_count=at=0; }
-        if (at==anchor_count) {
-            if (anchor_count==TRUST_PINS) { console_write("Package trust store is full.\n");return true; }
-            copy(anchors[anchor_count++],pin,32);
-        }
-        console_write("Package signing key pinned.\n");
+        enum fs_result r=package_trust_update(add ? PACKAGE_TRUST_ADD : PACKAGE_TRUST_SET,pin);
+        if (r==FS_NO_NODES) { console_write("Package trust store is full.\n");return true; }
+        console_write(r==FS_OK ? "Package signing key pinned.\n" : ramfs_error(r));
+        if (r!=FS_OK) { console_write("\n"); }
     }
     return true;
 }
@@ -538,7 +801,8 @@ bool package_command(const char *verb,const char *arguments)
 {
     bool trust=same(verb,"pkgtrust"),apply=same(verb,"pkginstall"),list=same(verb,"pkglist");
     bool run=same(verb,"pkgstart"),remove=same(verb,"pkgremove"),path=same(verb,"pkgpath");
-    if (!trust && !apply && !list && !run && !remove && !path) { return false; }
+    bool refresh=same(verb,"pkgrefresh"),rotate=same(verb,"pkgrotate");
+    if (!trust && !apply && !list && !run && !remove && !path && !refresh && !rotate) { return false; }
     while (*arguments==' ') { ++arguments; }
     struct app_args args={0};
     if (*arguments && !app_args_parse(arguments,&args)) { goto usage; }
@@ -547,11 +811,15 @@ bool package_command(const char *verb,const char *arguments)
         goto usage;
     }
     if (list && args.count==1) {
-        if (args.bytes[0]!='/') { goto usage; }
         char source[RAMFS_PATH_MAX];bool dir=false;
-        enum fs_result result=vfs_resolve("/",args.bytes,source,&dir);
-        if (result==FS_OK && dir) { result=FS_IS_DIR; }
-        if (result==FS_OK) { result=open_catalog_and_run(source,NULL,NULL,true); }
+        enum fs_result result=FS_OK;
+        if (same(args.bytes,"available")) { append(source,catalog_path); }
+        else if (args.bytes[0]!='/') { goto usage; }
+        else {
+            result=vfs_resolve("/",args.bytes,source,&dir);
+            if (result==FS_OK && dir) { result=FS_IS_DIR; }
+        }
+        if (result==FS_OK) { result=open_catalog_and_run(source,NULL,NULL,true,false); }
         if (result!=FS_OK) {
             console_write("Package operation failed: ");console_write(ramfs_error(result));console_write("\n");
         }
@@ -563,15 +831,42 @@ bool package_command(const char *verb,const char *arguments)
         console_write("Package installer requires mounted persistent /data.\n");return true;
     }
     const char *name=args.bytes;
-    if (apply) {
+    if (rotate) {
+        if (args.count!=1 || args.bytes[0]!='/') { goto usage; }
+        char source[RAMFS_PATH_MAX];bool dir=false;
+        result=vfs_resolve("/",args.bytes,source,&dir);
+        if (result==FS_OK && dir) { result=FS_IS_DIR; }
+        if (result==FS_OK) { result=package_rotate_file(source); }
+        if (result==FS_OK) {
+            console_write("Package signing key rotated epoch=");console_u64(trust_epoch);console_write("\n");
+        }
+    } else if (refresh) {
+        if (args.count!=1 && args.count!=2) { goto usage; }
+        if (args.bytes[0]!='/') { goto usage; }
+        char source[RAMFS_PATH_MAX],index[RAMFS_PATH_MAX];bool dir=false;
+        const char *index_path_arg=args.count==2 ? args.bytes+args.offset[1] : NULL;
+        result=vfs_resolve("/",args.bytes,source,&dir);
+        if (result==FS_OK && dir) { result=FS_IS_DIR; }
+        if (result==FS_OK && index_path_arg) {
+            result=vfs_resolve("/",index_path_arg,index,&dir);
+            if (result==FS_OK && dir) { result=FS_IS_DIR; }
+        }
+        if (result==FS_OK) { result=package_refresh_file(source,index_path_arg ? index : NULL); }
+    } else if (apply) {
         if (args.count!=3 && args.count!=4) { goto usage; }
         name=args.bytes+args.offset[1];const char *version=args.bytes+args.offset[2];
-        if (!label(name,NAMES,false) || !label(version,VERSIONS,true) || !name[0] || args.bytes[0]!='/') { goto usage; }
+        bool cached=same(args.bytes,"@catalog");
+        if (!label(name,NAMES,false) || !label(version,VERSIONS,true) || !name[0] ||
+            (!cached && args.bytes[0]!='/')) { goto usage; }
         struct identity id={0};append(id.name,name);append(id.version,version);
         char source[RAMFS_PATH_MAX],index[RAMFS_PATH_MAX];bool dir=false;
         const char *index_path_arg=args.count==4 ? args.bytes+args.offset[3] : NULL;
-        result=vfs_resolve("/",args.bytes,source,&dir);
-        if (result==FS_OK && dir) { result=FS_IS_DIR; }
+        result=FS_OK;
+        if (cached) { append(source,catalog_path); }
+        else {
+            result=vfs_resolve("/",args.bytes,source,&dir);
+            if (result==FS_OK && dir) { result=FS_IS_DIR; }
+        }
         if (result==FS_OK && index_path_arg) {
             result=vfs_resolve("/",index_path_arg,index,&dir);
             if (result==FS_OK && dir) { result=FS_IS_DIR; }
@@ -597,7 +892,9 @@ bool package_command(const char *verb,const char *arguments)
             char out[RAMFS_PATH_MAX];result=package_path(name,out);
             if (result==FS_OK) { console_write(out);console_write("\n"); }
         } else {
-            vfs_package_edit(true);result=remove_package(name);vfs_package_edit(false);
+            vfs_package_edit(true);result=remove_package(name);
+            if (result==FS_OK) { (void)vfs_data_sync(); }
+            vfs_package_edit(false);
             if (result==FS_OK) { console_write("Package removed ");console_write(name);console_write("\n"); }
         }
     }
@@ -606,7 +903,8 @@ bool package_command(const char *verb,const char *arguments)
     }
     return true;
 usage:
-    console_write("pkgtrust [list|clear|[add|drop] SHA-256] | pkginstall <repository> <name> <version> [INDEX.SIG]\n");
-    console_write("pkglist [<repository>] | pkgpath <name> | pkgstart <name> | pkgremove <name>\n");
+    console_write("pkgtrust [list|clear|save|[add|drop] SHA-256] | pkgrotate <ROTATE.SIG>\n");
+    console_write("pkgrefresh <repository> [INDEX.SIG|DISCOVER.SIG] | pkginstall <repository|@catalog> <name> <version> [SIG]\n");
+    console_write("pkglist [<repository>|available] | pkgpath <name> | pkgstart <name> | pkgremove <name>\n");
     return true;
 }

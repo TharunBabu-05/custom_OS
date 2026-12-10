@@ -46,7 +46,24 @@ with tempfile.TemporaryDirectory(dir='build/app-tests') as tmp:
         pass
     disc, dpin = repo_mod['build_discovery']([f'x86_64:/x64.opr:{d / \"multi.opr\"}', f'aarch64:/arm64.opr:{d / \"multi.opr\"}'], key, openssl)
     assert disc[:9] == b'OUROSIX2\x02' and pin == dpin and len(disc) == 80 + 2 * 96 + 64
-print('PASS: build-repository.py v2 multi-arch catalogs, e_machine validation, and OUROSIX2 discovery verified.')
+    key2 = d / 'key2.pem'
+    subprocess.run([openssl, 'genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-out', str(key2)], check=True, capture_output=True)
+    rot, old_pin, new_pin = repo_mod['build_rotation'](key, key2, 7, True, openssl)
+    assert rot[:8] == b'OUROSKR1' and len(rot) == 272 and struct.unpack_from('<II', rot, 8) == (7, 1)
+    assert len(old_pin) == 64 and len(new_pin) == 64 and old_pin != new_pin
+    img = bytearray(128)
+    img[56:60] = b'ARM\x64'
+    (d / 'ouros.img').write_bytes(bytes(img))
+    (d / 'config.txt').write_text('arm_64bit=1\n', encoding='ascii')
+    rel, rpin = repo_mod['build_release'](['OUROS.IMG=' + str(d / 'ouros.img'), 'CONFIG.TXT=' + str(d / 'config.txt')], 2, 'aarch64', key2, openssl)
+    assert rel[:8] == b'OUROSOS1' and struct.unpack_from('<IBB', rel, 8) == (2, 1, 2) and len(rpin) == 64
+    (d / 'bad.img').write_bytes(b'\x00' * 128)
+    try:
+        repo_mod['build_release'](['OUROS.IMG=' + str(d / 'bad.img')], 3, 'aarch64', key2, openssl)
+        raise AssertionError('Expected OUROS.IMG ARM64 magic rejection')
+    except ValueError:
+        pass
+print('PASS: build-repository.py v2 catalogs, OUROSIX2 discovery, OUROSKR1 rotation, and OUROSOS1 releases verified.')
 "@
     if ($LASTEXITCODE -ne 0) { throw 'Repository builder multi-arch checks failed' }
 } finally { Pop-Location }
