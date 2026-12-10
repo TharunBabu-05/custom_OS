@@ -99,6 +99,7 @@ static uint64_t float_compare(unsigned op,double a,double b)
     }
 }
 
+#if defined(__aarch64__)
 /* Use the corresponding scalar precision and the instruction's rounding mode. */
 #define F1(MN,S) __asm__(MN " %" S "0, %" S "1" : "=w"(result) : "w"(right))
 #define F2(MN,S) __asm__(MN " %" S "0, %" S "1, %" S "2" : "=w"(result) : "w"(left),"w"(right))
@@ -140,6 +141,118 @@ static bool truncate_integer(double number,bool wide,bool sign,uint64_t *out)
 {
     double result;
     __asm__("frintz %d0, %d1" : "=w"(result) : "w"(number));
+#else
+enum { FP_CEIL=2,FP_FLOOR=3,FP_TRUNC=4,FP_NEAREST=5 };
+
+static uint64_t round_fp_bits(uint64_t bits,unsigned frac_bits,unsigned exp_bits,unsigned mode)
+{
+    uint64_t exp_mask=(UINT64_C(1)<<exp_bits)-1U,sign=UINT64_C(1)<<(frac_bits+exp_bits);
+    uint64_t mag=bits&~sign,s=bits&sign,inf=exp_mask<<frac_bits;
+    if (mag>=inf) { return mag>inf ? (bits|(UINT64_C(1)<<(frac_bits-1))) : bits; }
+    int bias=(int)(exp_mask>>1),exp=(int)(mag>>frac_bits)-bias;
+    if (exp>=(int)frac_bits) { return bits; }
+    uint64_t one=(uint64_t)bias<<frac_bits;
+    if (exp<0) {
+        if (!mag) { return bits; }
+        if (mode==FP_CEIL) { return s ? sign : one; }
+        if (mode==FP_FLOOR) { return s ? (sign|one) : 0; }
+        if (mode==FP_NEAREST && exp==-1 && (mag&((UINT64_C(1)<<frac_bits)-1U))!=0) {
+            return s|one;
+        }
+        return s;
+    }
+    uint64_t mask=(UINT64_C(1)<<(frac_bits-(unsigned)exp))-1U,frac=bits&mask;
+    if (!frac) { return bits; }
+    uint64_t truncated=bits&~mask,step=mask+1U;
+    if ((mode==FP_CEIL && !s) || (mode==FP_FLOOR && s)) { return truncated+step; }
+    if (mode==FP_NEAREST) {
+        uint64_t half=UINT64_C(1)<<(frac_bits-(unsigned)exp-1U);
+        if (frac>half || (frac==half && (truncated&step))) { return truncated+step; }
+    }
+    return truncated;
+}
+
+static float sqrt_f32(float x)
+{
+#if defined(__x86_64__)
+    float r;
+    __asm__("sqrtss %1,%0" : "=x"(r) : "x"(x));
+    return r;
+#elif defined(__riscv)
+    float r;
+    __asm__("fsqrt.s %0,%1" : "=f"(r) : "f"(x));
+    return r;
+#else
+    return __builtin_sqrtf(x);
+#endif
+}
+
+static double sqrt_f64(double x)
+{
+#if defined(__x86_64__)
+    double r;
+    __asm__("sqrtsd %1,%0" : "=x"(r) : "x"(x));
+    return r;
+#elif defined(__riscv)
+    double r;
+    __asm__("fsqrt.d %0,%1" : "=f"(r) : "f"(x));
+    return r;
+#else
+    return __builtin_sqrt(x);
+#endif
+}
+
+static uint64_t float32_arithmetic(unsigned op,uint32_t a,uint32_t b)
+{
+    const uint32_t sign=UINT32_C(1)<<31;
+    float left=((union bits32){.raw=a}).number,right=((union bits32){.raw=b}).number,result;
+    switch (op) {
+    case 0:return b&~sign;
+    case 1:return b^sign;
+    case 2:case 3:case 4:case 5:return (uint32_t)round_fp_bits(b,23,8,op);
+    case 6:result=sqrt_f32(right);break;
+    case 7:result=left+right;break;
+    case 8:result=left-right;break;
+    case 9:result=left*right;break;
+    case 10:result=left/right;break;
+    case 11:case 12:
+        if (left!=left || right!=right) { result=left+right;break; }
+        if (left==0.0f && right==0.0f) { return op==11 ? (a|b) : (a&b); }
+        result=op==11 ? (left<right ? left : right) : (left>right ? left : right);
+        break;
+    default:return (a&~sign)|(b&sign);
+    }
+    return ((union bits32){.number=result}).raw;
+}
+
+static uint64_t float64_arithmetic(unsigned op,uint64_t a,uint64_t b)
+{
+    const uint64_t sign=UINT64_C(1)<<63;
+    double left=((union bits64){.raw=a}).number,right=((union bits64){.raw=b}).number,result;
+    switch (op) {
+    case 0:return b&~sign;
+    case 1:return b^sign;
+    case 2:case 3:case 4:case 5:return round_fp_bits(b,52,11,op);
+    case 6:result=sqrt_f64(right);break;
+    case 7:result=left+right;break;
+    case 8:result=left-right;break;
+    case 9:result=left*right;break;
+    case 10:result=left/right;break;
+    case 11:case 12:
+        if (left!=left || right!=right) { result=left+right;break; }
+        if (left==0.0 && right==0.0) { return op==11 ? (a|b) : (a&b); }
+        result=op==11 ? (left<right ? left : right) : (left>right ? left : right);
+        break;
+    default:return (a&~sign)|(b&sign);
+    }
+    return ((union bits64){.number=result}).raw;
+}
+
+static bool truncate_integer(double number,bool wide,bool sign,uint64_t *out)
+{
+    uint64_t raw=round_fp_bits(((union bits64){.number=number}).raw,52,11,FP_TRUNC);
+    double result=((union bits64){.raw=raw}).number;
+#endif
     double bound=wide ? (sign ? 0x1p63 : 0x1p64) : (sign ? 0x1p31 : 0x1p32);
     if (!(result>=(sign ? -bound : 0.0) && result<bound)) { return false; }
     if (sign) { *out=wide ? (uint64_t)(int64_t)result : (uint32_t)(int32_t)result; }

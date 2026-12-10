@@ -1,11 +1,16 @@
 # Phase 10 HTTPS package download
 
-`PKGGET.ELF` downloads one AArch64 ELF from the Windows test server to a
-new file at the root of `/data`. It establishes the pinned TLS 1.3
-connection before making the request and accepts a bounded HTTP 200
-response with one Content-Length. It checks for an authenticated TLS
-close and compares the complete body with the operator-supplied
-SHA-256. The same ELF parser used by the kernel loader checks the result.
+`PKGGET.ELF` downloads a verified binary, signed repository (`.OPR` / `.opkg`),
+archive (`.tar.gz`), or index (`.SIG`) over HTTPS (`TLS 1.3`) to a new file at
+the root of `/data`. It establishes the pinned TLS 1.3 connection before making
+the request, accepts an optional remote HTTP path (`[/remote]`), and accepts a
+bounded HTTP 200 response with one Content-Length. It checks for an authenticated
+TLS close and compares the complete body with the operator-supplied SHA-256.
+For ELF downloads, the same ELF parser used by the kernel loader checks the result.
+For multi-arch discovery, `PKGGET discover <LAN IPv4> <TCP port> <SIGNER-PIN> [/DISCOVER.SIG [new-name.opkg|new-name.OPR]]`
+fetches and verifies a signed `OUROSIX2` discovery index, selects the catalog
+matching the host architecture (falling back to `any`), and optionally downloads
+and SHA-256-verifies that catalog to `/data`.
 [HTTP response framing](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3)
 
 A writable v3 or later `/data` volume is required. The transfer is

@@ -51,7 +51,7 @@ _Noreturn void rv_fail(const char *reason)
 
 void rv_init_hart(unsigned long interrupts)
 {
-    __asm__ volatile("csrw sscratch,zero; csrw stvec,%0" :: "r"(rv_vector) : "memory");
+    __asm__ volatile("csrw sscratch,zero; csrw stvec,%0; csrs sstatus,%1" :: "r"(rv_vector),"r"(0x2000UL) : "memory");
     rv_satp(rv_kernel_satp);
     __asm__ volatile("csrw sie,%0; csrsi sstatus,2" :: "r"(interrupts) : "memory");
 }

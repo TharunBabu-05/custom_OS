@@ -65,6 +65,8 @@ unsigned rv_smp_worker_hart(void);
 void rv_ipi(unsigned hart);
 void rv_user_init(const uint64_t *kernel_root);
 void rv_enter(uintptr_t entry,uintptr_t stack,uint64_t satp,unsigned argument,const uint64_t *registers);
+void rv_fp_save(void *state);
+void rv_fp_restore(const void *state);
 void rv_runtime_boot(const uint64_t *kernel_root,uintptr_t dtb);
 bool rv_runtime_active(void);
 unsigned rv_runtime_trap(uint64_t *regs,uint64_t cause);

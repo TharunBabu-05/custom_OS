@@ -19,10 +19,17 @@ try {
         & $Tool @Arguments
         if ($LASTEXITCODE) { throw "$Tool failed with exit code $LASTEXITCODE" }
     }
+    $fpFlags=@($flags | Where-Object { $_ -ne '-mgeneral-regs-only' })
     Native $clang ($flags+@('-c','user/runtime/start-x86_64.S','-o',"$out/start.o"))
-    Native $clang ($flags+@('-mcmodel=large','-c','lib/memory.c','-o',"$out/memory.o"))
-    Native $clang ($flags+@('-mcmodel=large','-c','kernel/process/app_args.c','-o',"$out/app_args.o"))
-    Native $ar @('rcsD',"$out/libuos.a","$out/start.o","$out/memory.o","$out/app_args.o")
+    foreach ($source in @('lib/memory.c','kernel/process/app_args.c','user/runtime/allocator.c','user/runtime/allocator_svc.c',
+                          'user/runtime/native_dev.c','user/runtime/native_object.c')) {
+        $objName=([IO.Path]::GetFileNameWithoutExtension($source))+'.o'
+        Native $clang ($flags+@('-mcmodel=large','-c',$source,'-o',"$out/$objName"))
+    }
+    Native $clang ($fpFlags+@('-mcmodel=large','-c','user/runtime/libc.c','-o',"$out/libc.o"))
+    Native $clang ($fpFlags+@('-mcmodel=large','-c','user/runtime/wasm_numeric.c','-o',"$out/wasm_numeric.o"))
+    Native $ar @('rcsD',"$out/libuos.a","$out/start.o","$out/memory.o","$out/app_args.o","$out/allocator.o",
+        "$out/allocator_svc.o","$out/libc.o","$out/native_dev.o","$out/native_object.o")
     $applications=@()
     foreach ($app in @('hello','shell','forkchk','spin')) {
         $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')
@@ -30,11 +37,20 @@ try {
             "user/applications/$app.c","$out/libuos.a",'-o',$exe))
         $applications+=$exe
     }
-    foreach ($fixture in @(@('X86SMP.ELF','tests/x86_64_smp.c'),@('X86NET.ELF','tests/x86_64_net.c'))) {
+    $uwasm=Join-Path $out 'UWASM.ELF'
+    Native $clang ($fpFlags+$link+@('-mcmodel=large','-Wl,-T,linker/x86_64-user.ld,-z,max-page-size=4096',
+        'user/applications/uwasm.c',"$out/wasm_numeric.o","$out/libuos.a",'-o',$uwasm))
+    $applications+=$uwasm
+    foreach ($fixture in @(@('X86SMP.ELF','tests/x86_64_smp.c'),@('X86NET.ELF','tests/x86_64_net.c'),@('JITWX.ELF','tests/jit_wx.c'))) {
         $exe=Join-Path $out $fixture[0]
         Native $clang ($flags+$link+@('-mcmodel=large','-Wl,-T,linker/x86_64-user.ld,-z,max-page-size=4096',
             $fixture[1],"$out/libuos.a",'-o',$exe))
         $applications+=$exe
+    }
+    $wasmDir=Join-Path $out 'wasm'
+    Native 'python' @('scripts/wasm_fixtures.py',$wasmDir)
+    foreach ($name in @('QTESTJIT.BIN','QTESTJOP.BIN','QTESTWLP.BIN','QTESTWNM.BIN','QTESTWOB.BIN','QTESTWNF.BIN','QTESTWIO.BIN','QTESTIN.BIN')) {
+        $applications+=(Join-Path $wasmDir $name)
     }
     Native $clang ($flags+$link+@('-Wl,-T,linker/x86_64-virt.ld','arch/x86_64/boot.S','arch/x86_64/virt.c','arch/x86_64/smp.c',
         'kernel/memory/pages.c','kernel/memory/map.c','kernel/memory/heap.c','filesystem/ramfs.c',

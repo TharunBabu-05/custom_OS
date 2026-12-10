@@ -15,73 +15,16 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "build/handoff-test"
 Guest = runpy.run_path(str(ROOT / "scripts/test-native-tools.py"))["Guest"]
-HEADER = b"\x00asm\x01\x00\x00\x00"
-
-
-def leb(number):
-    data = bytearray()
-    while number >= 128:
-        data.append((number & 127) | 128)
-        number >>= 7
-    data.append(number)
-    return bytes(data)
-
-
-def field(data):
-    return leb(len(data)) + data
-
-
-def section(tag, body):
-    return bytes([tag]) + field(body)
-
-
-def signed_leb(number):
-    data = bytearray()
-    while True:
-        low = number & 127
-        number >>= 7
-        if (number == 0 and low < 64) or (number == -1 and low >= 64):
-            return bytes(data + bytes([low]))
-        data.append(low | 128)
-
-
-def float_constant(number, width):
-    return b"\x43" + struct.pack("<f", number) if width == 32 else b"\x44" + struct.pack("<d", number)
-
-
-def signature(params, returns):
-    return b"\x60" + field(b"\x7f" * params) + field(b"\x7f" * returns)
-
-
-def module(instructions, memory=True, imports=(), data=b""):
-    types = [signature(0, 1)]
-    entries = []
-    for name in imports:
-        types.append(signature(4, 1))
-        entries.append(field(b"wasi_snapshot_preview1") + field(name.encode()) + b"\x00" + leb(len(types)-1))
-    parts = [section(1, leb(len(types)) + b"".join(types))]
-    if entries:
-        parts.append(section(2, leb(len(entries)) + b"".join(entries)))
-    parts.append(section(3, b"\x01\x00"))
-    if memory:
-        parts.append(section(5, b"\x01\x01\x01\x02"))
-    parts.append(section(7, b"\x01" + field(b"main") + b"\x00" + leb(len(imports))))
-    parts.append(section(10, b"\x01" + field(instructions)))
-    if data:
-        parts.append(section(11, b"\x01\x00\x41\x00\x0b" + field(data)))
-    return HEADER + b"".join(parts)
-
-
-def jit_benchmark():
-    rounds, additions, delta = 1800, 160, 12345
-    constant = lambda n: b"\x41" + signed_leb(n)
-    helper = b"\x00\x20\x00" + (constant(delta) + b"\x6a") * additions + b"\x0b"
-    main = (b"\x01\x02\x7f\x03\x40\x20\x01\x10\x00\x21\x01\x20\x00" + constant(1) +
-            b"\x6a\x22\x00" + constant(rounds) + b"\x49\x0d\x00\x0b\x20\x01" +
-            constant((rounds*additions*delta + 2**31) % 2**32 - 2**31) + b"\x47\x0b")
-    return HEADER + b"".join((section(1,b"\x02"+signature(1,1)+signature(0,1)),section(3,b"\x02\x00\x01"),
-                             section(7,b"\x01"+field(b"main")+b"\x00\x01"),
-                             section(10,b"\x02"+field(helper)+field(main))))
+WASM = runpy.run_path(str(ROOT / "scripts/wasm_fixtures.py"))
+HEADER = WASM["HEADER"]
+leb = WASM["leb"]
+field = WASM["field"]
+section = WASM["section"]
+signed_leb = WASM["signed_leb"]
+float_constant = WASM["float_constant"]
+signature = WASM["signature"]
+module = WASM["module"]
+jit_benchmark = WASM["jit_benchmark"]
 
 
 def fixtures(directory):
@@ -235,6 +178,7 @@ int main(void) {
     (directory/"QTESTWNF.BIN").write_bytes(module(bad_conversion,False))
     (directory/"QTESTWMV.BIN").write_bytes(HEADER)
     (directory/"QTESTJIT.BIN").write_bytes(jit_benchmark())
+    (directory/"QTESTJOP.BIN").write_bytes(WASM["jit_opcodes_module"]())
 
 
 def compile_and_link(guest):
@@ -316,16 +260,10 @@ def trace_and_wasm(guest):
 def benchmark_jit(guest):
     guest.app("run /boot/VMCHK.ELF jit",r"^PASS: one-way JIT W\^X")
     pattern=r"uwasm: elapsed_us=(\d+) native_calls=(\d+) interpreted_calls=(\d+)"
-    timings=[]
-    for mode, calls in (("--profile",0),("--jit",1800)):
-        guest.app(f"uwasm {mode} /boot/QTESTJIT.BIN",pattern)
-        elapsed,native,interpreted=map(int,next(re.search(pattern,line) for line in reversed(guest.lines)
-                                                 if re.search(pattern,line)).groups())
-        if native!=calls or interpreted!=1801-calls or elapsed<=0:
-            raise RuntimeError(f"Incorrect Wasm backend accounting for {mode}")
-        timings.append(elapsed)
-    if timings[0]<=timings[1]*2:
-        raise RuntimeError(f"Expected a 2x Wasm JIT speedup, observed {timings}")
+    for cmd in ("uwasm --profile /boot/QTESTJOP.BIN","uwasm --jit /boot/QTESTJOP.BIN",
+                "uwasm --profile /boot/QTESTJIT.BIN","uwasm --jit /boot/QTESTJIT.BIN"):
+        guest.app(cmd,pattern)
+    timings=WASM["verify_jit_profiles"](guest.lines)
     print(f"PASS: Wasm JIT result and dispatch accounting matched; {timings[0]} us interpreted, {timings[1]} us JIT.")
     guest.app("uwasm --jit /boot/QTESTWOB.BIN",r"execution trap or resource limit",status=1)
 

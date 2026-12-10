@@ -54,5 +54,6 @@ bool app_elf_symbol(const unsigned char *image,const struct app_image_plan *,con
                     const char *name,uint64_t *value);
 const char *app_elf_string(const unsigned char *image,const struct app_image_plan *,
                           const struct app_elf_dynamic *,uint64_t offset);
+bool app_elf_machine(const void *image,size_t bytes,uint16_t *machine_out);
 const char *app_elf_error(enum app_elf_result result);
 #endif

@@ -3,41 +3,57 @@
 ## Build and serve signed packages in OurOS
 
 `pkgbuild build MANIFEST KEY /data/NAME.opkg` builds a gzip-compressed,
-P-256-signed repository. Each release lists up to four files and three
-dependencies. A catalog holds up to eight releases, with up to 32 KiB per
-member and 64 KiB for the uncompressed catalog. The output also has to fit
-the mounted volume's file limit. The builder validates any `main.elf` with
-the same ELF parser used by the kernel.
+P-256-signed repository (`OUROSRP1` or multi-arch `OUROSRP2`). Each release lists
+up to four files and three dependencies. A v1 catalog holds up to eight releases
+and a v2 catalog holds up to 16 releases, with up to 32 KiB per member and
+64 KiB for the uncompressed catalog. The output also has to fit the mounted
+volume's file limit. Releases may declare `arch` (`any`, `aarch64`, `x86_64`, or
+`riscv64`) either inline (`package NAME VERSION ARCH`) or via an `arch ARCH`
+line; the builder validates host-architecture or `any` `main.elf` binaries with
+the kernel's ELF parser and checks `e_machine` for foreign-architecture ELFs.
 
 The manifest is line-based. Quoted paths may contain spaces.
 
 ```text
-package demo 1
+package demo 1 aarch64
 requires support 1
 file main.elf /data/demo.elf
 file guide.txt /data/guide.txt
 package support 1
+arch any
 file assets.txt /data/assets.txt
 ```
 
 ```text
 pkgbuild keygen /tmp/demo-signing.key
 run -t 90 /boot/PKGBUILD.ELF build /data/demo.manifest /tmp/demo-signing.key /data/demo.opkg
-bg 30 /boot/PKGBUILD.ELF serve 7080 /data/demo.opkg
+pkgbuild inspect /data/demo.opkg
+pkgbuild discover /tmp/demo-signing.key /data/DISCOVER.SIG aarch64:/demo.opkg:/data/demo.opkg
+bg 30 /boot/PKGBUILD.ELF serve 7080 /data/DISCOVER.SIG /data/demo.opkg
 ```
 
 `keygen` creates a new private file on a filesystem that enforces file modes.
-The key in `/tmp` lasts for the current boot. `serve` opens a single HTTP
-connection and serves only `/demo.opkg`. It requires an active TCP session.
+The key in `/tmp` lasts for the current boot. `inspect` verifies and lists the
+releases and architectures in a signed `.opkg` catalog. `discover` builds a
+signed `OUROSIX2` discovery index mapping up to eight target architectures
+(`ARCH:HTTP_PATH:LOCAL_FILE`) to catalog SHA-256 digests and sizes; `scripts/build-repository.py`
+supports the same `--v2` catalogs and `--discovery-out` indexes on the host.
+`serve` opens a TCP listener for up to four verified `.opkg` or index files and
+serves their exact filenames over HTTP (requiring an active TCP session).
 The package's ECDSA signature is checked by the recipient against a trusted
 public-key fingerprint. The builder prints that fingerprint and the SHA-256
-of the compressed download. HTTPS `pkgget` also accepts `.opkg` downloads
-and checks the supplied SHA-256 before saving them.
+of the compressed download. HTTPS `pkgget` accepts `.opkg`, `.OPR`, and `.SIG`
+downloads, checks the supplied SHA-256 before saving them, and `pkgget discover`
+fetches and verifies a signed `DISCOVER.SIG` against a pinned signer fingerprint,
+selects the host architecture (falling back to `any`), and downloads the matching
+catalog.
 
-At the monitor, `pkgtrust FINGERPRINT` pins the signing key and
-`pkginstall /data/demo.opkg demo 1` installs the release and its dependencies
-on `/data` v5. `pkgstart demo` starts the installed ELF. Existing `.OPR`
-repositories use the same trust and installation commands.
+At the monitor, `pkgtrust FINGERPRINT` pins the signing key, `pkglist /data/demo.opkg`
+lists signed catalog releases with their architectures, and
+`pkginstall /data/demo.opkg demo 1 [/data/DISCOVER.SIG]` installs the matching
+host-architecture (or `any`) release and its dependencies on `/data` v5 or v7.
+`pkgstart demo` starts the installed ELF. Existing `.OPR` repositories use the
+same trust and installation commands.
 
 ## Host v6 extent images
 

@@ -1,0 +1,108 @@
+#include "host_assert.h"
+#include <string.h>
+#include "package_format.h"
+
+static void put_row(unsigned char *row,unsigned arch,uint32_t size,const char *path)
+{
+    memset(row,0,PACKAGE_DISCOVERY_ROW);
+    row[0]=(unsigned char)arch;
+    row[1]=PACKAGE_DISCOVERY_KIND_CATALOG;
+    package_put_u32_le(row+4,size);
+    for (unsigned i=0;i<32;++i) { row[8+i]=(unsigned char)(0x10u+i+arch); }
+    memcpy(row+40,path,strlen(path));
+}
+
+static void check_arch_helpers(void)
+{
+    unsigned arch=99;
+    assert(package_arch_parse("any",&arch) && arch==PACKAGE_ARCH_ANY);
+    assert(package_arch_parse("aarch64",&arch) && arch==PACKAGE_ARCH_AARCH64);
+    assert(package_arch_parse("arm64",&arch) && arch==PACKAGE_ARCH_AARCH64);
+    assert(package_arch_parse("x86_64",&arch) && arch==PACKAGE_ARCH_X86_64);
+    assert(package_arch_parse("amd64",&arch) && arch==PACKAGE_ARCH_X86_64);
+    assert(package_arch_parse("riscv64",&arch) && arch==PACKAGE_ARCH_RISCV64);
+    assert(package_arch_parse("rv64",&arch) && arch==PACKAGE_ARCH_RISCV64);
+    assert(!package_arch_parse("mips64",&arch) && !package_arch_parse(NULL,&arch) && !package_arch_parse("any",NULL));
+    assert(!strcmp(package_arch_name(PACKAGE_ARCH_ANY),"any"));
+    assert(!strcmp(package_arch_name(PACKAGE_ARCH_AARCH64),"aarch64"));
+    assert(!strcmp(package_arch_name(PACKAGE_ARCH_X86_64),"x86_64"));
+    assert(!strcmp(package_arch_name(PACKAGE_ARCH_RISCV64),"riscv64"));
+    assert(package_arch_name(PACKAGE_ARCH_MAX+1)==NULL);
+    assert(package_arch_elf_machine(PACKAGE_ARCH_AARCH64)==183u);
+    assert(package_arch_elf_machine(PACKAGE_ARCH_X86_64)==62u);
+    assert(package_arch_elf_machine(PACKAGE_ARCH_RISCV64)==243u);
+    assert(package_arch_elf_machine(PACKAGE_ARCH_ANY)==0u);
+    assert(package_arch_from_elf_machine(183u)==PACKAGE_ARCH_AARCH64);
+    assert(package_arch_from_elf_machine(62u)==PACKAGE_ARCH_X86_64);
+    assert(package_arch_from_elf_machine(243u)==PACKAGE_ARCH_RISCV64);
+    assert(package_arch_from_elf_machine(40u)==PACKAGE_ARCH_ANY);
+}
+
+static void check_paths(void)
+{
+    assert(package_discovery_path_valid("/DISCOVER.SIG",PACKAGE_DISCOVERY_PATH));
+    assert(package_discovery_path_valid("/repo/a-b_1.opkg",PACKAGE_DISCOVERY_PATH));
+    assert(package_discovery_path_valid("/a",PACKAGE_DISCOVERY_PATH));
+    assert(!package_discovery_path_valid(NULL,PACKAGE_DISCOVERY_PATH));
+    assert(!package_discovery_path_valid("/",PACKAGE_DISCOVERY_PATH));
+    assert(!package_discovery_path_valid("DISCOVER.SIG",PACKAGE_DISCOVERY_PATH));
+    assert(!package_discovery_path_valid("/repo/",PACKAGE_DISCOVERY_PATH));
+    assert(!package_discovery_path_valid("/repo//a.opkg",PACKAGE_DISCOVERY_PATH));
+    assert(!package_discovery_path_valid("/repo/../a.opkg",PACKAGE_DISCOVERY_PATH));
+    assert(!package_discovery_path_valid("/repo/a b.opkg",PACKAGE_DISCOVERY_PATH));
+    char too_long[PACKAGE_DISCOVERY_PATH+4];
+    too_long[0]='/';
+    memset(too_long+1,'a',PACKAGE_DISCOVERY_PATH-1);
+    too_long[PACKAGE_DISCOVERY_PATH]=0;
+    assert(!package_discovery_path_valid(too_long,PACKAGE_DISCOVERY_PATH));
+}
+
+static void check_discovery_select(void)
+{
+    unsigned char buf[PACKAGE_DISCOVERY_BYTES_MAX];
+    memset(buf,0,sizeof(buf));
+    memcpy(buf,PACKAGE_INDEX_V2_MAGIC,8);
+    buf[8]=3;
+    put_row(buf+PACKAGE_DISCOVERY_HEADER+0*PACKAGE_DISCOVERY_ROW,PACKAGE_ARCH_ANY,512,"/any.opkg");
+    put_row(buf+PACKAGE_DISCOVERY_HEADER+1*PACKAGE_DISCOVERY_ROW,PACKAGE_ARCH_X86_64,1024,"/x64.opkg");
+    put_row(buf+PACKAGE_DISCOVERY_HEADER+2*PACKAGE_DISCOVERY_ROW,PACKAGE_ARCH_AARCH64,2048,"/arm64.opkg");
+    size_t total=PACKAGE_DISCOVERY_HEADER+3u*PACKAGE_DISCOVERY_ROW+PACKAGE_SIGNATURE_BYTES;
+
+    unsigned best=PACKAGE_DISCOVERY_MAX;
+    assert(package_discovery_select(buf,total,PACKAGE_ARCH_AARCH64,&best) && best==2);
+    assert(package_discovery_select(buf,total,PACKAGE_ARCH_X86_64,&best) && best==1);
+    assert(package_discovery_select(buf,total,PACKAGE_ARCH_RISCV64,&best) && best==0);
+
+    /* Foreign-only catalog produces valid parse with best == PACKAGE_DISCOVERY_MAX. */
+    buf[8]=1;
+    put_row(buf+PACKAGE_DISCOVERY_HEADER,PACKAGE_ARCH_X86_64,1024,"/x64.opkg");
+    size_t one_total=PACKAGE_DISCOVERY_HEADER+PACKAGE_DISCOVERY_ROW+PACKAGE_SIGNATURE_BYTES;
+    assert(package_discovery_select(buf,one_total,PACKAGE_ARCH_RISCV64,&best) && best==PACKAGE_DISCOVERY_MAX);
+
+    /* Reject malformed headers, sizes, padding, and paths. */
+    assert(!package_discovery_select(buf,one_total-1,PACKAGE_ARCH_X86_64,&best));
+    assert(!package_discovery_select(buf,one_total+1,PACKAGE_ARCH_X86_64,&best));
+    buf[8]=0;assert(!package_discovery_select(buf,PACKAGE_DISCOVERY_HEADER+PACKAGE_SIGNATURE_BYTES,PACKAGE_ARCH_X86_64,&best));
+    buf[8]=PACKAGE_DISCOVERY_MAX+1;assert(!package_discovery_select(buf,one_total,PACKAGE_ARCH_X86_64,&best));
+    buf[8]=1;buf[9]=1;assert(!package_discovery_select(buf,one_total,PACKAGE_ARCH_X86_64,&best));
+    buf[9]=0;buf[0]='X';assert(!package_discovery_select(buf,one_total,PACKAGE_ARCH_X86_64,&best));
+    memcpy(buf,PACKAGE_INDEX_V2_MAGIC,8);
+
+    unsigned char *row=buf+PACKAGE_DISCOVERY_HEADER;
+    row[0]=PACKAGE_ARCH_MAX+1;assert(!package_discovery_select(buf,one_total,PACKAGE_ARCH_X86_64,&best));
+    row[0]=PACKAGE_ARCH_X86_64;row[1]=2;assert(!package_discovery_select(buf,one_total,PACKAGE_ARCH_X86_64,&best));
+    row[1]=PACKAGE_DISCOVERY_KIND_CATALOG;row[2]=1;assert(!package_discovery_select(buf,one_total,PACKAGE_ARCH_X86_64,&best));
+    row[2]=0;package_put_u32_le(row+4,143);assert(!package_discovery_select(buf,one_total,PACKAGE_ARCH_X86_64,&best));
+    package_put_u32_le(row+4,PACKAGE_CATALOG_MAX+1);assert(!package_discovery_select(buf,one_total,PACKAGE_ARCH_X86_64,&best));
+    package_put_u32_le(row+4,1024);row[40+55]='z';assert(!package_discovery_select(buf,one_total,PACKAGE_ARCH_X86_64,&best));
+    row[40+55]=0;row[40+20]='!';assert(!package_discovery_select(buf,one_total,PACKAGE_ARCH_X86_64,&best));
+}
+
+int main(void)
+{
+    check_arch_helpers();
+    check_paths();
+    check_discovery_select();
+    puts("PASS: multi-arch package format, discovery path validation, and row selection verified.");
+    return 0;
+}

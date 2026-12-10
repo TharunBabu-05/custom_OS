@@ -32,9 +32,11 @@ try {
     $ar=Join-Path (Split-Path -Parent $clang) 'llvm-ar.exe'
     if (!(Test-Path -LiteralPath $ar)) { $ar=(Get-Command llvm-ar -ErrorAction Stop).Source }
     $objects=@()
-    foreach ($source in @('user/runtime/start-riscv64.S','lib/memory.c','kernel/process/app_args.c')) {
+    foreach ($source in @('user/runtime/start-riscv64.S','lib/memory.c','kernel/process/app_args.c',
+                          'user/runtime/allocator.c','user/runtime/allocator_svc.c','user/runtime/libc.c',
+                          'user/runtime/native_dev.c','user/runtime/native_object.c')) {
         $object=Join-Path $out (([IO.Path]::GetFileNameWithoutExtension($source))+'.o')
-        & $clang @flags -c $source -o $object
+        & $clang @flags -Iuser/runtime -c $source -o $object
         if ($LASTEXITCODE) { throw "RV64 runtime build failed for $source" }
         $objects+=$object
     }
@@ -47,6 +49,23 @@ try {
         & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' "user/applications/$app.c" $runtime -o $exe
         if ($LASTEXITCODE) { throw "RV64 $app build failed" }
         $applications+=$exe
+    }
+    $wasmNumeric="$out/wasm_numeric.o"
+    & $clang @flags -Iuser/runtime -c user/runtime/wasm_numeric.c -o $wasmNumeric
+    if ($LASTEXITCODE) { throw 'RV64 wasm_numeric build failed' }
+    $uwasm="$out/UWASM.ELF"
+    & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' user/applications/uwasm.c $wasmNumeric $runtime -o $uwasm
+    if ($LASTEXITCODE) { throw 'RV64 uwasm build failed' }
+    $applications+=$uwasm
+    $jitWx="$out/JITWX.ELF"
+    & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/jit_wx.c $runtime -o $jitWx
+    if ($LASTEXITCODE) { throw 'RV64 jit_wx build failed' }
+    $applications+=$jitWx
+    $wasmDir="$out/wasm"
+    python scripts/wasm_fixtures.py $wasmDir
+    if ($LASTEXITCODE) { throw 'RV64 wasm fixture generation failed' }
+    foreach ($name in @('QTESTJIT.BIN','QTESTJOP.BIN','QTESTWLP.BIN','QTESTWNM.BIN','QTESTWOB.BIN','QTESTWNF.BIN','QTESTWIO.BIN','QTESTIN.BIN')) {
+        $applications+="$wasmDir/$name"
     }
     $udpCheck="$out/RVUDP.ELF"
     & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_udp.c $runtime -o $udpCheck

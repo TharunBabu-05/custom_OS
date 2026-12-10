@@ -24,7 +24,7 @@ struct release {
     unsigned char file_count,dep_count,slot;
 };
 struct registry { char magic[8];struct release apps[ACTIVE]; };
-struct bundle { struct release release;const unsigned char *payload[FILES]; };
+struct bundle { struct release release;const unsigned char *payload[FILES];unsigned char arch; };
 struct catalog { struct bundle bundles[CATALOG];unsigned count; };
 struct cursor { const unsigned char *p;size_t remaining; };
 struct selection { const struct release *release;const struct bundle *bundle;bool ready; };
@@ -109,40 +109,78 @@ static bool trusted_signature(const unsigned char *key,const unsigned char *body
 }
 static enum fs_result verify_index(const char *path,const unsigned char *body,uint32_t bytes)
 {
-    unsigned char index[PACKAGE_INDEX_BYTES],hash[32];
+    unsigned char index[PACKAGE_DISCOVERY_BYTES_MAX],hash[32];
     uint32_t size;
     size_t read;
     enum fs_result result=vfs_file_size(path,&size);
     if (result!=FS_OK) { return result; }
-    if (size!=sizeof(index)) { return FS_CORRUPT; }
-    result=vfs_read(path,0,index,sizeof(index),&read);
-    if (result!=FS_OK) { return result; }
-    if (read!=sizeof(index) || !crypto_equal(index,PACKAGE_INDEX_MAGIC,8) ||
-        little32(index+PACKAGE_INDEX_LENGTH)!=bytes || little32(index+PACKAGE_INDEX_LENGTH+4)) { return FS_CORRUPT; }
-    digest(body,bytes,hash);
-    if (!crypto_equal(hash,index+PACKAGE_INDEX_DIGEST,32) ||
-        !trusted_signature(index+PACKAGE_INDEX_KEY,index,PACKAGE_INDEX_HEADER,index+PACKAGE_INDEX_HEADER)) {
+    if (size!=PACKAGE_INDEX_BYTES &&
+        (size<PACKAGE_DISCOVERY_HEADER+PACKAGE_SIGNATURE_BYTES || size>sizeof(index))) {
         return FS_CORRUPT;
     }
-    return FS_OK;
+    result=vfs_read(path,0,index,size,&read);
+    if (result!=FS_OK) { return result; }
+    if (read!=size) { return FS_IO; }
+    digest(body,bytes,hash);
+    if (size==PACKAGE_INDEX_BYTES && crypto_equal(index,PACKAGE_INDEX_MAGIC,8)) {
+        if (little32(index+PACKAGE_INDEX_LENGTH)!=bytes || little32(index+PACKAGE_INDEX_LENGTH+4) ||
+            !crypto_equal(hash,index+PACKAGE_INDEX_DIGEST,32) ||
+            !trusted_signature(index+PACKAGE_INDEX_KEY,index,PACKAGE_INDEX_HEADER,index+PACKAGE_INDEX_HEADER)) {
+            return FS_CORRUPT;
+        }
+        return FS_OK;
+    }
+    if (!package_discovery_select(index,size,package_host_arch(),NULL)) { return FS_CORRUPT; }
+    size_t signed_len=size-PACKAGE_SIGNATURE_BYTES;
+    if (!trusted_signature(index+PACKAGE_DISCOVERY_KEY,index,signed_len,index+signed_len)) { return FS_CORRUPT; }
+    unsigned host=package_host_arch();
+    bool saw_host=false,saw_any=false,matched_host=false,matched_any=false,matched_foreign=false;
+    for (unsigned i=0;i<index[8];++i) {
+        const unsigned char *row=index+PACKAGE_DISCOVERY_HEADER+(size_t)i*PACKAGE_DISCOVERY_ROW;
+        uint32_t row_bytes=package_u32_le(row+4);
+        unsigned row_arch=row[0];
+        bool same_body=row_bytes==bytes && crypto_equal(hash,row+8,32);
+        if (row_arch==host) { saw_host=true;matched_host|=same_body; }
+        else if (row_arch==PACKAGE_ARCH_ANY) { saw_any=true;matched_any|=same_body; }
+        else { matched_foreign|=same_body; }
+    }
+    if (matched_host || (!saw_host && matched_any)) { return FS_OK; }
+    return (matched_foreign || (!saw_host && !saw_any)) ? FS_UNSUPPORTED : FS_CORRUPT;
 }
 static bool verified_catalog(const unsigned char *raw,size_t bytes,struct catalog *repo)
 {
-    if (bytes<PACKAGE_HEADER_BYTES+PACKAGE_SIGNATURE_BYTES || !crypto_equal(raw,PACKAGE_MAGIC,8) ||
-        !raw[8] || raw[8]>CATALOG) { return false; }
+    if (bytes<PACKAGE_HEADER_BYTES+PACKAGE_SIGNATURE_BYTES) { return false; }
+    bool v1=crypto_equal(raw,PACKAGE_MAGIC,8),v2=crypto_equal(raw,PACKAGE_MAGIC_V2,8);
+    unsigned limit=v2 ? CATALOG : PACKAGE_RELEASES_V1;
+    if ((!v1 && !v2) || !raw[8] || raw[8]>limit) { return false; }
     for (unsigned i=9;i<16;++i) { if (raw[i]) { return false; } }
     unsigned char hash[32];
     size_t signed_bytes=bytes-PACKAGE_SIGNATURE_BYTES;
     if (!trusted_signature(raw+16,raw,signed_bytes,raw+signed_bytes)) { return false; }
     struct cursor c={raw+PACKAGE_HEADER_BYTES,signed_bytes-PACKAGE_HEADER_BYTES};
+    unsigned host=package_host_arch();
     repo->count=raw[8];
     for (unsigned i=0;i<repo->count;++i) {
         struct bundle *b=&repo->bundles[i];struct release *r=&b->release;
-        const unsigned char *p=take(&c,sizeof(r->id)+2);
+        size_t meta=v2 ? 3u : 2u;
+        const unsigned char *p=take(&c,sizeof(r->id)+meta);
         if (!p) { return false; }
-        copy(&r->id,p,sizeof(r->id));r->file_count=p[sizeof(r->id)];r->dep_count=p[sizeof(r->id)+1];
+        copy(&r->id,p,sizeof(r->id));
+        if (v2) {
+            b->arch=p[sizeof(r->id)];
+            r->file_count=p[sizeof(r->id)+1];
+            r->dep_count=p[sizeof(r->id)+2];
+            if (b->arch>PACKAGE_ARCH_MAX) { return false; }
+        } else {
+            b->arch=PACKAGE_ARCH_ANY;
+            r->file_count=p[sizeof(r->id)];
+            r->dep_count=p[sizeof(r->id)+1];
+        }
         if (!valid_id(&r->id) || !r->file_count || r->file_count>FILES || r->dep_count>DEPS) { return false; }
-        for (unsigned j=0;j<i;++j) { if (same_id(&r->id,&repo->bundles[j].release.id)) { return false; } }
+        for (unsigned j=0;j<i;++j) {
+            if (same_id(&r->id,&repo->bundles[j].release.id) &&
+                (!v2 || b->arch==repo->bundles[j].arch)) { return false; }
+        }
         p=take(&c,r->dep_count*sizeof(r->deps[0]));
         if (!p) { return false; }
         copy(r->deps,p,r->dep_count*sizeof(r->deps[0]));
@@ -157,8 +195,14 @@ static bool verified_catalog(const unsigned char *raw,size_t bytes,struct catalo
             digest(b->payload[j],member->bytes,hash);
             if (!crypto_equal(hash,member->digest,32)) { return false; }
             if (same(member->name,"main.elf")) {
-                struct app_image_plan image;
-                if (app_elf_plan(b->payload[j],member->bytes,&image)!=APP_ELF_OK) { return false; }
+                if (!v2 || b->arch==host || b->arch==PACKAGE_ARCH_ANY) {
+                    struct app_image_plan image;
+                    if (app_elf_plan(b->payload[j],member->bytes,&image)!=APP_ELF_OK) { return false; }
+                } else {
+                    uint16_t machine=0;
+                    if (!app_elf_machine(b->payload[j],member->bytes,&machine) ||
+                        machine!=package_arch_elf_machine(b->arch)) { return false; }
+                }
             }
         }
         if (!valid_release(r)) { return false; }
@@ -264,11 +308,17 @@ static enum fs_result select_release(const struct catalog *repo,const struct reg
     int old=find(state,id->name);
     if (old>=0 && same_id(&state->apps[old].id,id)) { s->release=&state->apps[old]; }
     else {
+        unsigned host=package_host_arch();
+        const struct bundle *any=NULL;bool foreign=false;
         for (unsigned i=0;i<repo->count;++i) {
             const struct bundle *b=&repo->bundles[i];
-            if (same_id(&b->release.id,id)) { s->bundle=b;s->release=&b->release;break; }
+            if (!same_id(&b->release.id,id)) { continue; }
+            if (b->arch==host) { s->bundle=b;s->release=&b->release;break; }
+            if (b->arch==PACKAGE_ARCH_ANY) { if (!any) { any=b; } }
+            else { foreign=true; }
         }
-        if (!s->release) { return FS_NOT_FOUND; }
+        if (!s->release && any) { s->bundle=any;s->release=&any->release; }
+        if (!s->release) { return foreign ? FS_UNSUPPORTED : FS_NOT_FOUND; }
     }
     ++plan->count;
     for (unsigned i=0;i<s->release->dep_count;++i) {
@@ -354,7 +404,7 @@ static enum fs_result install_catalog(const struct catalog *repo,const struct id
     /* This single commit publishes the entire set of staged dependencies. */
     return vfs_write(index_path,&next,sizeof(next));
 }
-static enum fs_result install(const char *source,const char *index,const struct identity *requested)
+static enum fs_result open_catalog_and_run(const char *source,const char *index,const struct identity *requested,bool list_only)
 {
     if (!anchor_count) { return FS_ACCESS; }
     uint32_t bytes;enum fs_result result=vfs_file_size(source,&bytes);
@@ -367,11 +417,16 @@ static enum fs_result install(const char *source,const char *index,const struct 
     size_t read;
     result=vfs_read(source,0,raw,bytes,&read);
     if (result==FS_OK) {
-        struct catalog repo={0};
+        struct catalog *repo=kmalloc(sizeof(*repo));
         unsigned char *decoded=NULL;
         size_t catalog_bytes=bytes;
         const unsigned char *catalog=raw;
-        if (read!=bytes) { result=FS_IO; }
+        if (!repo) { result=FS_NO_MEMORY; }
+        else {
+            unsigned char *rp=(void *)repo;
+            for (size_t z=0;z<sizeof(*repo);++z) { rp[z]=0; }
+        }
+        if (result==FS_OK && read!=bytes) { result=FS_IO; }
         if (result==FS_OK && index) { result=verify_index(index,raw,bytes); }
         if (result==FS_OK && raw[0]==0x1f && raw[1]==0x8b) {
             decoded=kmalloc(MAX_REPOSITORY);
@@ -379,19 +434,32 @@ static enum fs_result install(const char *source,const char *index,const struct 
             else if (!gzip_unpack(raw,bytes,decoded,MAX_REPOSITORY,&catalog_bytes)) { result=FS_CORRUPT; }
             else { catalog=decoded; }
         }
-        if (result==FS_OK && !verified_catalog(catalog,catalog_bytes,&repo)) { result=FS_CORRUPT; }
+        if (result==FS_OK && !verified_catalog(catalog,catalog_bytes,repo)) { result=FS_CORRUPT; }
         if (result==FS_OK) {
-            vfs_package_edit(true);
-            result=install_catalog(&repo,requested);
-            vfs_package_edit(false);
+            if (list_only) {
+                for (unsigned i=0;i<repo->count;++i) {
+                    const struct bundle *b=&repo->bundles[i];
+                    const char *arch=package_arch_name(b->arch);
+                    console_write(b->release.id.name);console_write(" ");
+                    console_write(b->release.id.version);console_write(" ");
+                    console_write(arch ? arch : "unknown");console_write("\n");
+                }
+            } else {
+                vfs_package_edit(true);
+                result=install_catalog(repo,requested);
+                vfs_package_edit(false);
+            }
         }
-        if (!kfree(decoded)) { result=FS_IO; }
+        if (decoded && !kfree(decoded)) { result=FS_IO; }
+        if (repo && !kfree(repo)) { result=FS_IO; }
     }
     crypto_wipe(raw,bytes);
 release:
     for (unsigned i=0;i<pages;++i) { if (!page_free(physical+(uint64_t)i*4096)) { result=FS_IO; } }
     return result;
 }
+static enum fs_result install(const char *source,const char *index,const struct identity *requested)
+{ return open_catalog_and_run(source,index,requested,false); }
 
 static bool package_trust(const struct app_args *args)
 {
@@ -478,10 +546,21 @@ bool package_command(const char *verb,const char *arguments)
         if (package_trust(&args)) { return true; }
         goto usage;
     }
+    if (list && args.count==1) {
+        if (args.bytes[0]!='/') { goto usage; }
+        char source[RAMFS_PATH_MAX];bool dir=false;
+        enum fs_result result=vfs_resolve("/",args.bytes,source,&dir);
+        if (result==FS_OK && dir) { result=FS_IS_DIR; }
+        if (result==FS_OK) { result=open_catalog_and_run(source,NULL,NULL,true); }
+        if (result!=FS_OK) {
+            console_write("Package operation failed: ");console_write(ramfs_error(result));console_write("\n");
+        }
+        return true;
+    }
     struct vfs_volume_info volume;
     enum fs_result result=vfs_volume_info("/data",&volume);
-    if (result!=FS_OK || volume.version!=5) {
-        console_write("Package installer requires mounted /data v5.\n");return true;
+    if (result!=FS_OK || (volume.version!=5 && volume.version!=7)) {
+        console_write("Package installer requires mounted persistent /data.\n");return true;
     }
     const char *name=args.bytes;
     if (apply) {
@@ -528,6 +607,6 @@ bool package_command(const char *verb,const char *arguments)
     return true;
 usage:
     console_write("pkgtrust [list|clear|[add|drop] SHA-256] | pkginstall <repository> <name> <version> [INDEX.SIG]\n");
-    console_write("pkglist | pkgpath <name> | pkgstart <name> | pkgremove <name>\n");
+    console_write("pkglist [<repository>] | pkgpath <name> | pkgstart <name> | pkgremove <name>\n");
     return true;
 }

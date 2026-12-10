@@ -53,6 +53,21 @@ static bool file_range(uint64_t at,uint64_t n,size_t bytes) { return at<=bytes &
 static uint64_t rounded(uint64_t n) { return (n+APP_PAGE_BYTES-1)&~(uint64_t)(APP_PAGE_BYTES-1); }
 bool app_elf_pie(const void *image,size_t bytes)
 { return image && bytes>=64 && u16((const unsigned char *)image+16)==3; }
+
+bool app_elf_machine(const void *image,size_t bytes,uint16_t *machine_out)
+{
+    if (!image || !machine_out || bytes<64 || bytes>APP_ELF_MAX_BYTES) { return false; }
+    const unsigned char *p=image;
+    uint16_t type=u16(p+16);
+    if (p[0]!=0x7f || p[1]!='E' || p[2]!='L' || p[3]!='F' || p[4]!=2 || p[5]!=1 || p[6]!=1 ||
+        p[7] || p[8] || (type!=2 && type!=3) || u32(p+20)!=1 ||
+        u16(p+52)!=64 || u16(p+54)!=56) { return false; }
+    for (unsigned i=9;i<16;++i) { if (p[i]) { return false; } }
+    uint64_t at=u64(p+32);unsigned count=u16(p+56);
+    if (!count || count>32 || at<64 || !file_range(at,(uint64_t)count*56,bytes)) { return false; }
+    *machine_out=u16(p+18);
+    return true;
+}
 enum app_elf_result app_elf_plan_at(const void *image,size_t bytes,uint64_t bias,bool library,
                                    struct app_image_plan *out)
 {

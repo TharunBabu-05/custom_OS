@@ -47,7 +47,11 @@ The QEMU tests boot both the kernel ELF (`-cpu rv64,h=true`) and flat image (`-c
 shell and child processes, verify concurrent multi-hart `H`-extension VMs, VU-mode EL0 guests, and interactive `RVHV.ELF boot /boot/RVGUEST.BIN` sessions (alongside clean `h=false` unavailability), check a timer-driven timeout and allocator
 cleanup, and verify persistent data across boots. They also check ARP,
 ICMP and a checksum-verified UDP round trip over a local QEMU socket
-backend. Add `-Archive` to the build command to produce
+backend. `RV64` also supports per-process `f0`-`f31`/`fcsr` floating-point
+save/restore, dynamic multi-page `mmap`/`munmap`/`mprotect` with one-way
+`UOS_MAP_JIT` W^X sealing (`JITWX.ELF`), and `UWASM.ELF` with a native `RV64`
+`i32` JIT emitter (`--jit` / `--profile`, `QTESTJOP.BIN`, `QTESTJIT.BIN`, and
+`/data` Wasm I/O). Add `-Archive` to the build command to produce
 `image_files/OurOS-QEMU-RV64.zip`. It contains both kernel formats and the
 boot disk. The build verifies the archived payloads before removing the
 generated raw images.

@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 
@@ -12,7 +13,35 @@ import subprocess
 NAME = r"[a-z0-9][a-z0-9_-]{0,15}"
 VERSION = r"[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,14}"
 FILE = r"[a-z0-9][a-z0-9_.-]{0,22}"
+ARCH_MAP = {
+    "any": 0,
+    "aarch64": 1, "arm64": 1,
+    "x86_64": 2, "amd64": 2,
+    "riscv64": 3, "rv64": 3,
+}
+ARCH_MACHINE = {1: 183, 2: 62, 3: 243}
 P256_SPKI = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d03010703420004")
+
+
+def parse_arch(name):
+    if name not in ARCH_MAP:
+        raise ValueError(f"Invalid repository architecture {name!r}")
+    return ARCH_MAP[name]
+
+
+def valid_discovery_path(path):
+    if not isinstance(path, str) or not 2 <= len(path) < 56 or not path.startswith("/") or path.endswith("/"):
+        return False
+    if "//" in path or ".." in path:
+        return False
+    return re.fullmatch(r"/[A-Za-z0-9._/-]+", path) is not None
+
+
+def public_key_xy(key, executable):
+    public_der = openssl(executable, ["pkey", "-in", str(key), "-pubout", "-outform", "DER"])
+    if len(public_der) != len(P256_SPKI) + 64 or not public_der.startswith(P256_SPKI):
+        raise ValueError("Use an uncompressed P-256 signing key")
+    return public_der[len(P256_SPKI):]
 
 
 def field(value, pattern, width):
@@ -52,22 +81,24 @@ def compact_signature(der):
     return b"".join(parts)
 
 
-def build(manifest_path, key, executable):
+def build(manifest_path, key, executable, force_v2=False):
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     entries = manifest["packages"]
-    if not isinstance(entries, list) or not 1 <= len(entries) <= 8:
-        raise ValueError("A repository contains one to eight releases")
-    public_der = openssl(executable, ["pkey", "-in", str(key), "-pubout", "-outform", "DER"])
-    if len(public_der) != len(P256_SPKI) + 64 or not public_der.startswith(P256_SPKI):
-        raise ValueError("Use an uncompressed P-256 signing key")
-    public_key = public_der[len(P256_SPKI):]
-    body = bytearray(b"OUROSRP1" + bytes([len(entries)]) + bytes(7) + public_key)
+    v2 = force_v2 or manifest.get("format") == 2 or any("arch" in entry for entry in entries) or len(entries) > 8
+    limit = 16 if v2 else 8
+    if not isinstance(entries, list) or not 1 <= len(entries) <= limit:
+        raise ValueError(f"A repository contains one to {limit} releases")
+    public_key = public_key_xy(key, executable)
+    magic = b"OUROSRP2" if v2 else b"OUROSRP1"
+    body = bytearray(magic + bytes([len(entries)]) + bytes(7) + public_key)
     seen = set()
     for entry in entries:
         ident = identity(entry)
-        if ident in seen:
-            raise ValueError("Duplicate package name and version")
-        seen.add(ident)
+        arch = parse_arch(entry["arch"]) if "arch" in entry else 0
+        key_id = (ident, arch) if v2 else ident
+        if key_id in seen:
+            raise ValueError("Duplicate package name, version and architecture")
+        seen.add(key_id)
         files = entry["files"]
         deps = entry.get("requires", [])
         if not isinstance(files, dict) or not 1 <= len(files) <= 4:
@@ -77,7 +108,8 @@ def build(manifest_path, key, executable):
         dep_names = {dep["name"] for dep in deps}
         if len(dep_names) != len(deps) or entry["name"] in dep_names:
             raise ValueError("Duplicate or self dependency")
-        body.extend(ident + bytes([len(files), len(deps)]))
+        meta = bytes([arch, len(files), len(deps)]) if v2 else bytes([len(files), len(deps)])
+        body.extend(ident + meta)
         for dep in deps:
             body.extend(identity(dep))
         for name, source in sorted(files.items()):
@@ -87,6 +119,9 @@ def build(manifest_path, key, executable):
             data = member.read_bytes()
             if len(data) > 32768:
                 raise ValueError(f"Member exceeds 32 KiB: {member}")
+            if name == "main.elf" and arch in ARCH_MACHINE:
+                if len(data) < 64 or data[:7] != b"\x7fELF\x02\x01\x01" or struct.unpack_from("<H", data, 18)[0] != ARCH_MACHINE[arch]:
+                    raise ValueError(f"{member} e_machine does not match declared arch")
             body.extend(field(name, FILE, 24) + struct.pack("<I", len(data)))
             body.extend(hashlib.sha256(data).digest() + data)
     if len(body) + 64 > 65536:
@@ -95,21 +130,80 @@ def build(manifest_path, key, executable):
     return bytes(body) + compact_signature(signature), hashlib.sha256(public_key).hexdigest()
 
 
+def build_discovery(entries, key, executable):
+    if not 1 <= len(entries) <= 8:
+        raise ValueError("Discovery index accepts one to eight rows")
+    public_key = public_key_xy(key, executable)
+    body = bytearray(b"OUROSIX2" + bytes([len(entries)]) + bytes(7) + public_key)
+    for spec in entries:
+        parts = spec.split(":", 2)
+        if len(parts) != 3:
+            raise ValueError(f"Expected ARCH:/http/path:LOCAL_FILE, got {spec!r}")
+        arch = parse_arch(parts[0])
+        http_path = parts[1]
+        if not valid_discovery_path(http_path):
+            raise ValueError(f"Invalid discovery path {http_path!r}")
+        payload = Path(parts[2]).read_bytes()
+        if not 144 <= len(payload) <= 65536:
+            raise ValueError(f"Catalog size out of range: {parts[2]}")
+        row = bytearray(96)
+        row[0] = arch
+        row[1] = 1
+        struct.pack_into("<I", row, 4, len(payload))
+        row[8:40] = hashlib.sha256(payload).digest()
+        encoded_path = http_path.encode("ascii")
+        row[40:40 + len(encoded_path)] = encoded_path
+        body.extend(row)
+    signature = openssl(executable, ["dgst", "-sha256", "-sign", str(key)], body)
+    return bytes(body) + compact_signature(signature), hashlib.sha256(public_key).hexdigest()
+
+
+def default_openssl():
+    for candidate in ("C:/msys64/usr/bin/openssl.exe", shutil.which("openssl"),
+                      "C:/Program Files/Git/usr/bin/openssl.exe"):
+        try:
+            if candidate and Path(candidate).is_file():
+                return candidate
+        except OSError:
+            continue
+    return "openssl"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--manifest", type=Path)
     parser.add_argument("--key", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--openssl", default="C:/msys64/usr/bin/openssl.exe")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--v2", action="store_true")
+    parser.add_argument("--discovery-out", type=Path)
+    parser.add_argument("--discovery-entry", action="append", default=[])
+    parser.add_argument("--discovery-path", default="/repo.opkg")
+    parser.add_argument("--openssl", default=default_openssl())
     args = parser.parse_args()
     try:
-        data, pin = build(args.manifest, args.key, args.openssl)
-        with args.output.open("xb") as output:
-            output.write(data)
+        if not args.manifest and not args.discovery_out:
+            raise ValueError("Provide --manifest and/or --discovery-out")
+        if args.manifest:
+            if not args.output:
+                raise ValueError("--output is required with --manifest")
+            data, pin = build(args.manifest, args.key, args.openssl, force_v2=args.v2)
+            with args.output.open("xb") as output:
+                output.write(data)
+            print(f"pkgtrust {pin}")
+            print(f"Signed repository {args.output} ({len(data)} bytes)")
+        if args.discovery_out:
+            specs = list(args.discovery_entry)
+            if not specs:
+                if not args.output:
+                    raise ValueError("Provide --discovery-entry or --output")
+                specs = [f"any:{args.discovery_path}:{args.output}"]
+            idx_data, idx_pin = build_discovery(specs, args.key, args.openssl)
+            with args.discovery_out.open("xb") as idx_file:
+                idx_file.write(idx_data)
+            print(f"pkgtrust {idx_pin}")
+            print(f"Signed discovery index {args.discovery_out} ({len(idx_data)} bytes)")
     except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Repository build failed: {error}\n")
-    print(f"pkgtrust {pin}")
-    print(f"Signed repository {args.output} ({len(data)} bytes)")
 
 
 if __name__ == "__main__":

@@ -150,13 +150,43 @@ int main(void) {
         "package devlib 1\n"
         "file library.txt /data/make-a\n"
     ),
+    "QTESTPMU.BIN": (
+        "package multi 1 aarch64\n"
+        "requires devlib 1\n"
+        "file main.elf /data/typed.elf\n"
+        "package multi 1 x86_64\n"
+        "file main.elf /boot/QTESTX64.BIN\n"
+        "package multi 1 riscv64\n"
+        "file main.elf /boot/QTESTRV6.BIN\n"
+        "package devlib 1\n"
+        "arch any\n"
+        "file library.txt /data/make-a\n"
+    ),
+    "QTESTPMB.BIN": (
+        "package bad 1 x86_64\n"
+        "file main.elf /data/typed.elf\n"
+    ),
+    "QTESTPFN.BIN": (
+        "package foreign 1 x86_64\n"
+        "file main.elf /boot/QTESTX64.BIN\n"
+    ),
 }
+
+
+def _elf_stub(machine):
+    header = bytearray(64 + 56)
+    header[:7] = b"\x7fELF\x02\x01\x01"
+    struct.pack_into("<HHIQQQIHHHHHH", header, 16, 2, machine, 1, 0x40000000, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+    struct.pack_into("<IIQQQQQQ", header, 64, 1, 5, 0, 0x40000000, 0x40000000, 120, 120, 4096)
+    return bytes(header)
 
 
 def fixtures(directory):
     directory.mkdir(parents=True, exist_ok=True)
     for name, data in FIXTURES.items():
         (directory / name).write_bytes(data.encode("ascii"))
+    (directory / "QTESTX64.BIN").write_bytes(_elf_stub(62))
+    (directory / "QTESTRV6.BIN").write_bytes(_elf_stub(243))
     bmp = (struct.pack("<2sIHHI", b"BM", 58, 0, 0, 54)
            + struct.pack("<IiiHHIIiiII", 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0)
            + b"\x00\x60\xff\x00")
@@ -402,12 +432,16 @@ def check_database(guest):
     guest.expect("quit", r"^child exit=0$")
     guest.app("ukv /data/check.kv get key10", r"^value-10$")
 
-def download_index(guest, catalog):
-    signer=runpy.run_path(str(ROOT / "scripts/sign-elf.py"))
-    openssl=signer["find_openssl"]()
-    with tempfile.TemporaryDirectory(dir=BUILD) as temporary:
-        folder=Path(temporary)
-        key,cert,config=(folder / name for name in ("key.pem","cert.pem","cert.cnf"))
+class TlsFixtureServer:
+    def __init__(self, guest):
+        self.routes = {}
+        self.errors = []
+        self._stop = threading.Event()
+        self.signer = runpy.run_path(str(ROOT / "scripts/sign-elf.py"))
+        self.openssl = self.signer["find_openssl"]()
+        self._temp = tempfile.TemporaryDirectory(dir=BUILD)
+        self.folder = Path(self._temp.name)
+        key, cert, config = (self.folder / name for name in ("key.pem", "cert.pem", "cert.cnf"))
         config.write_text(
             "[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=server\n"
             "[dn]\nCN=demo.ouros.test\n[server]\n"
@@ -416,113 +450,256 @@ def download_index(guest, catalog):
             "extendedKeyUsage=serverAuth\nsubjectAltName=DNS:demo.ouros.test\n",
             encoding="ascii",
         )
-        subprocess.run([openssl,"req","-new","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1",
-                        "-nodes","-days","2","-config",config,"-keyout",key,"-out",cert],
-                       check=True,capture_output=True)
-        public=signer["public_key"](openssl,key)
-        message=b"OUROSIX1"+struct.pack("<Q",len(catalog))+hashlib.sha256(catalog).digest()+public
-        der=signer["openssl"](openssl,"dgst","-sha256","-sign",str(key),data=message)
-        index=message+signer["signature_octets"](der)
-        certificate=ssl.PEM_cert_to_DER_cert(cert.read_text(encoding="ascii"))
-        context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version=context.maximum_version=ssl.TLSVersion.TLSv1_3
-        context.num_tickets=0
-        context.load_cert_chain(cert,key)
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1",0))
-            listener.settimeout(40)
-            listener.listen(1)
-            port=listener.getsockname()[1]
-            errors=[]
+        subprocess.run([self.openssl, "req", "-new", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                        "-nodes", "-days", "2", "-config", config, "-keyout", key, "-out", cert],
+                       check=True, capture_output=True)
+        self.key = key
+        self.public = self.signer["public_key"](self.openssl, key)
+        self.pin = hashlib.sha256(self.public).hexdigest()
+        certificate = ssl.PEM_cert_to_DER_cert(cert.read_text(encoding="ascii"))
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.context.minimum_version = self.context.maximum_version = ssl.TLSVersion.TLSv1_3
+        self.context.num_tickets = 0
+        self.context.load_cert_chain(cert, key)
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.settimeout(0.5)
+        self.listener.listen(4)
+        self.port = self.listener.getsockname()[1]
+        guest.monitor()
+        utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        guest.expect(f"utc set {utc}", "UTC")
+        guest.expect("trustadd " + hashlib.sha256(certificate).hexdigest(), "Anchor enrolled")
+        guest.shell()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
 
-            def serve():
+    def _serve(self):
+        while not self._stop.is_set():
+            try:
+                stream, _ = self.listener.accept()
+            except socket.timeout:
+                continue
+            except OSError as error:
+                if not self._stop.is_set():
+                    self.errors.append(error)
+                break
+            with stream:
                 try:
-                    stream,_=listener.accept()
-                    with stream:
-                        stream.settimeout(25)
-                        with context.wrap_socket(stream,server_side=True) as tls:
-                            request=b""
-                            while b"\r\n\r\n" not in request and len(request)<2048:
-                                block=tls.recv(2048)
-                                if not block:
-                                    break
-                                request+=block
-                            assert request.startswith(b"GET /INDEX.SIG HTTP/1.1\r\n"), request
-                            tls.sendall(f"HTTP/1.1 200 OK\r\nContent-Length: {len(index)}\r\n\r\n".encode()+index)
-                            try:
-                                tls.unwrap()
-                            except (ssl.SSLEOFError,ConnectionResetError):
-                                pass
+                    stream.settimeout(25)
+                    with self.context.wrap_socket(stream, server_side=True) as tls:
+                        request = b""
+                        while b"\r\n\r\n" not in request and len(request) < 2048:
+                            block = tls.recv(2048)
+                            if not block:
+                                break
+                            request += block
+                        first = request.split(b"\r\n", 1)[0].decode("ascii", errors="replace")
+                        parts = first.split(" ")
+                        path = parts[1] if len(parts) == 3 and parts[0] == "GET" else ""
+                        payload = self.routes.get(path)
+                        if payload is None:
+                            tls.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                            self.errors.append(AssertionError(f"Unexpected TLS request {first!r}"))
+                        else:
+                            tls.sendall(f"HTTP/1.1 200 OK\r\nContent-Length: {len(payload)}\r\n\r\n".encode() + payload)
+                        try:
+                            tls.unwrap()
+                        except (ssl.SSLEOFError, ConnectionResetError):
+                            pass
                 except (OSError, AssertionError) as error:
-                    errors.append(error)
+                    self.errors.append(error)
 
-            guest.monitor()
-            utc=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            guest.expect(f"utc set {utc}", "UTC")
-            guest.expect("trustadd "+hashlib.sha256(certificate).hexdigest(), "Anchor enrolled")
-            guest.shell()
-            worker=threading.Thread(target=serve,daemon=True)
-            worker.start()
-            guest.app(f"pkgget 10.0.2.2 {port} {hashlib.sha256(index).hexdigest()} INDEX.SIG",
-                      "PASS: HTTPS package index downloaded",timeout=40)
-            worker.join(10)
-            assert not worker.is_alive() and not errors, errors
-        return hashlib.sha256(public).hexdigest()
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self._stop.set()
+        self.listener.close()
+        self._thread.join(timeout=10)
+        self._temp.cleanup()
+        assert not self._thread.is_alive() and not self.errors, self.errors
+
+
+def download_index(guest, catalog, tls):
+    message = b"OUROSIX1" + struct.pack("<Q", len(catalog)) + hashlib.sha256(catalog).digest() + tls.public
+    der = tls.signer["openssl"](tls.openssl, "dgst", "-sha256", "-sign", str(tls.key), data=message)
+    tls.routes["/INDEX.SIG"] = message + tls.signer["signature_octets"](der)
+    guest.app(f"pkgget 10.0.2.2 {tls.port} {hashlib.sha256(tls.routes['/INDEX.SIG']).hexdigest()} INDEX.SIG",
+              "PASS: HTTPS package index downloaded", timeout=40)
+    return tls.pin
+
+
+def check_multiarch_discovery(guest, port, pin, tls):
+    for path in ("/data/devkit.opkg", "/data/devkit2.opkg", "/data/INDEX.SIG", "/data/INDEX2.SIG"):
+        guest.send(f"rm {path}")
+    guest.shell()
+    guest.send("run -t 90 /boot/PKGBUILD.ELF build /boot/QTESTPMU.BIN /tmp/sign /data/multi.opkg")
+    multi_pin = guest.wait(r"^pkgtrust ([0-9a-f]{64})$", 90).group(1)
+    if multi_pin != pin:
+        raise RuntimeError("Unexpected signing pin for multi-arch package")
+    multi_sha = guest.wait(r"^SHA-256 ([0-9a-f]{64})$").group(1)
+    guest.wait(r"pkgbuild: signed 4 release\(s\)")
+    guest.wait(r"^child exit=0$")
+    guest.app("pkgbuild inspect /data/multi.opkg", r"OUROSRP2 4 release\(s\)")
+    for expected_line in ("  multi 1 aarch64", "  multi 1 x86_64", "  multi 1 riscv64", "  devlib 1 any"):
+        if expected_line not in guest.lines:
+            raise RuntimeError(f"Missing {expected_line!r} in pkgbuild inspect output")
+    guest.app("pkgbuild build /boot/QTESTPMB.BIN /tmp/sign /data/bad.opkg",
+              "main.elf machine mismatches declared arch", status=1)
+    guest.app("run -t 90 /boot/PKGBUILD.ELF build /boot/QTESTPFN.BIN /tmp/sign /data/x64only.opkg",
+              r"pkgbuild: signed 1 release\(s\)")
+    guest.app("pkgbuild discover /tmp/sign /data/DISCOVER.SIG x86_64:/x64only.opkg:/data/x64only.opkg aarch64:/multi.opkg:/data/multi.opkg",
+              r"^DISCOVER\.SIG SHA-256 [0-9a-f]{64}$")
+    guest.expect("bg 30 /boot/PKGBUILD.ELF serve 7018 /data/DISCOVER.SIG /data/multi.opkg",
+                 "pkgbuild: serving /DISCOVER.SIG", 60)
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=10)) as client:
+        client.request("GET", "/DISCOVER.SIG")
+        disc_resp = client.getresponse()
+        disc_body = disc_resp.read()
+        if disc_resp.status != 200 or disc_body[:9] != b"OUROSIX2\x02":
+            raise RuntimeError("Served discovery index did not match OUROSIX2")
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=10)) as client:
+        client.request("GET", "/multi.opkg")
+        multi_resp = client.getresponse()
+        multi_body = multi_resp.read()
+        if multi_resp.status != 200 or hashlib.sha256(multi_body).hexdigest() != multi_sha:
+            raise RuntimeError("Served multi-arch catalog did not match SHA-256")
+    if gzip.decompress(multi_body)[:9] != b"OUROSRP2\x04":
+        raise RuntimeError("Served multi-arch catalog header mismatch")
+    guest.expect("waitall", r"job pid=\d+ exit=0")
+    guest.send("rm /data/DISCOVER.SIG")
+    guest.send("rm /data/multi.opkg")
+
+    repo_mod = runpy.run_path(str(ROOT / "scripts/build-repository.py"))
+    arm_path = tls.folder / "arm64.opkg"
+    arm_path.write_bytes(multi_body)
+    x64_path = tls.folder / "x64.opr"
+    (tls.folder / "x64.elf").write_bytes(_elf_stub(62))
+    (tls.folder / "x64.json").write_text(
+        '{"packages":[{"name":"foreign","version":"1","arch":"x86_64","files":{"main.elf":"x64.elf"}}]}',
+        encoding="utf-8",
+    )
+    x64_opr, _ = repo_mod["build"](tls.folder / "x64.json", tls.key, tls.openssl)
+    x64_path.write_bytes(x64_opr)
+    (tls.folder / "any.txt").write_text("any-data-ok", encoding="ascii")
+    (tls.folder / "any.json").write_text(
+        '{"packages":[{"name":"anypkg","version":"1","arch":"any","files":{"note.txt":"any.txt"}}]}',
+        encoding="utf-8",
+    )
+    any_opr, _ = repo_mod["build"](tls.folder / "any.json", tls.key, tls.openssl, force_v2=True)
+    any_path = tls.folder / "any.opr"
+    any_path.write_bytes(any_opr)
+
+    foreign_sig, _ = repo_mod["build_discovery"](
+        [f"x86_64:/x64.opr:{x64_path}", f"riscv64:/rv64.opr:{x64_path}"], tls.key, tls.openssl
+    )
+    discover_sig, _ = repo_mod["build_discovery"](
+        [f"x86_64:/x64.opr:{x64_path}", f"any:/anydata.OPR:{any_path}", f"aarch64:/arm64.opkg:{arm_path}"],
+        tls.key, tls.openssl,
+    )
+    any_sig, _ = repo_mod["build_discovery"](
+        [f"x86_64:/x64.opr:{x64_path}", f"any:/anydata.OPR:{any_path}"], tls.key, tls.openssl
+    )
+    tls.routes.update({
+        "/FOREIGN.SIG": foreign_sig,
+        "/DISCOVER.SIG": discover_sig,
+        "/ANY.SIG": any_sig,
+        "/arm64.opkg": multi_body,
+        "/anydata.OPR": any_opr,
+        "/x64.opr": x64_opr,
+    })
+    guest.app(f"pkgget discover 10.0.2.2 {tls.port} {tls.pin} /FOREIGN.SIG",
+              "No compatible catalog for host architecture", status=1, timeout=40)
+    guest.app(f"pkgget discover 10.0.2.2 {tls.port} {tls.pin} /DISCOVER.SIG multi.opkg",
+              "PASS: HTTPS repository SHA-256 verified. Saved /data/multi.opkg", timeout=40)
+    if not any(re.match(r"^SELECTED [0-9a-f]{64} aarch64 /arm64\.opkg$", line) for line in guest.lines):
+        raise RuntimeError("Discovery did not select host aarch64 catalog over any")
+    guest.app(f"pkgget discover 10.0.2.2 {tls.port} {tls.pin} /ANY.SIG anycat.OPR",
+              "PASS: HTTPS repository SHA-256 verified. Saved /data/anycat.OPR", timeout=40)
+    if not any(re.match(r"^SELECTED [0-9a-f]{64} any /anydata\.OPR$", line) for line in guest.lines):
+        raise RuntimeError("Discovery did not fall back to arch=any catalog")
+    guest.send("rm /data/DISCOVER.SIG")
+    guest.app(f"pkgget 10.0.2.2 {tls.port} {hashlib.sha256(discover_sig).hexdigest()} DISCOVER.SIG",
+              "PASS: HTTPS package index downloaded", timeout=40)
+    guest.app(f"pkgget 10.0.2.2 {tls.port} {hashlib.sha256(x64_opr).hexdigest()} x64.OPR /x64.opr",
+              "PASS: HTTPS repository SHA-256 verified. Saved /data/x64.OPR", timeout=40)
+
+    guest.monitor()
+    guest.expect(f"pkgtrust {tls.pin}", "Package signing key pinned")
+    guest.expect(f"pkgtrust add {pin}", "Package signing key pinned")
+    guest.expect("pkglist /data/multi.opkg", r"^multi 1 aarch64$")
+    guest.wait(r"^devlib 1 any$")
+    guest.expect("pkginstall /data/x64only.opkg foreign 1", "Package operation failed: unsupported filesystem format")
+    guest.expect("pkginstall /data/x64only.opkg foreign 1 /data/DISCOVER.SIG",
+                 "Package operation failed: corrupt filesystem")
+    guest.expect("pkginstall /data/x64.OPR foreign 1 /data/DISCOVER.SIG",
+                 "Package operation failed: unsupported filesystem format")
+    guest.expect("pkginstall /data/anycat.OPR anypkg 1 /data/DISCOVER.SIG", "Package operation failed")
+    guest.expect("pkginstall /data/multi.opkg multi 1 /data/DISCOVER.SIG", "Package ready multi 1", 60)
+    guest.expect("pkgstart multi", r"^typed-compiler-ok$")
+    guest.expect("pkgremove multi", "Package removed multi")
+    for path in ("/data/multi.opkg", "/data/anycat.OPR", "/data/x64only.opkg", "/data/x64.OPR", "/data/DISCOVER.SIG"):
+        guest.send(f"rm {path}")
+    print("PASS: multi-arch OUROSRP2 build/inspect, OUROSIX2 discovery, host arch selection, and verification.",
+          flush=True)
 
 
 def check_package(guest, port):
-    guest.app("pkgbuild keygen /tmp/sign")
-    guest.app("pkgbuild keygen /tmp/sign", "pkgbuild: keygen failed", status=1)
-    guest.send("run -t 90 /boot/PKGBUILD.ELF build /boot/QTESTPKG.BIN /tmp/sign /data/devkit.opkg")
-    pin = guest.wait(r"^pkgtrust ([0-9a-f]{64})$", 90).group(1)
-    expected = guest.wait(r"^SHA-256 ([0-9a-f]{64})$").group(1)
-    guest.wait(r"pkgbuild: signed 2 release\(s\)")
-    guest.wait(r"^child exit=0$")
-    guest.expect("bg 30 /boot/PKGBUILD.ELF serve 7018 /data/devkit.opkg", "pkgbuild: serving /devkit.opkg", 60)
-    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=10)) as client:
-        client.request("GET", "/devkit.opkg")
-        response = client.getresponse()
-        body = response.read()
-        if response.status != 200 or hashlib.sha256(body).hexdigest() != expected:
-            raise RuntimeError("The served package did not match the signed build output")
-    raw = gzip.decompress(body)
-    if raw[:9] != b"OUROSRP1\x02" or hashlib.sha256(raw[16:80]).hexdigest() != pin:
-        raise RuntimeError("The served archive did not contain the expected repository identity")
-    guest.expect("waitall", r"job pid=\d+ exit=0")
-    index_pin=download_index(guest,body)
-    guest.app("pkgbuild keygen /tmp/sign2")
-    guest.send("run -t 90 /boot/PKGBUILD.ELF build /boot/QTESTP2.BIN /tmp/sign2 /data/devkit2.opkg")
-    replacement = guest.wait(r"^pkgtrust ([0-9a-f]{64})$", 90).group(1)
-    guest.wait(r"^child exit=0$")
-    guest.app("pkgbuild index /data/devkit2.opkg /tmp/sign2 /data/INDEX2.SIG")
-    guest.send("cp /data/INDEX2.SIG /data/BAD.SIG")
-    guest.monitor()
-    guest.expect("pkgtrust " + "0" * 64, "Package signing key pinned")
-    install = "pkginstall /data/devkit.opkg devkit 1 /data/INDEX.SIG"
-    guest.expect(install, "Package operation failed")
-    guest.expect("pkgtrust " + pin, "Package signing key pinned")
-    guest.expect(install, "Package operation failed")
-    guest.expect("pkgtrust add " + index_pin, "Package signing key pinned")
-    guest.expect(install, "Package ready devkit 1", 60)
-    upgrade = "pkginstall /data/devkit2.opkg devkit 2 /data/INDEX2.SIG"
-    guest.expect(upgrade, "Package operation failed")
-    guest.expect("pkglist", r"^devkit 1$")
-    guest.expect("pkgtrust add " + replacement, "Package signing key pinned")
-    guest.expect("pkginstall /data/devkit2.opkg devkit 2 /data/INDEX.SIG", "Package operation failed")
-    guest.expect("pkglist", r"^devkit 1$")
-    handle=guest.expect("fopen /data/BAD.SIG rw",r"Opened handle=(\d+)").group(1)
-    guest.expect(f"fseek {handle} 112 set","File offset=112")
-    guest.expect(f"fwrite {handle} " + "!" * 32,"Written bytes=32")
-    guest.expect(f"fclose {handle}","File closed")
-    guest.expect("pkginstall /data/devkit2.opkg devkit 2 /data/BAD.SIG", "Package operation failed")
-    guest.expect("pkglist", r"^devkit 1$")
-    guest.send("rm /data/BAD.SIG")
-    guest.expect(upgrade, "Package ready devkit 2", 60)
-    guest.expect("pkgtrust drop " + pin, "Package signing key removed")
-    guest.expect(install, "Package operation failed")
-    guest.expect("pkgstart devkit", r"^typed-compiler-ok$")
-    guest.expect("pkglist", r"^devlib 1$")
-    print("PASS: signed index binding, old/new signing pins, failure rollback, and installed upgrade.", flush=True)
+    with TlsFixtureServer(guest) as tls:
+        guest.app("pkgbuild keygen /tmp/sign")
+        guest.app("pkgbuild keygen /tmp/sign", "pkgbuild: keygen failed", status=1)
+        guest.send("run -t 90 /boot/PKGBUILD.ELF build /boot/QTESTPKG.BIN /tmp/sign /data/devkit.opkg")
+        pin = guest.wait(r"^pkgtrust ([0-9a-f]{64})$", 90).group(1)
+        expected = guest.wait(r"^SHA-256 ([0-9a-f]{64})$").group(1)
+        guest.wait(r"pkgbuild: signed 2 release\(s\)")
+        guest.wait(r"^child exit=0$")
+        guest.expect("bg 30 /boot/PKGBUILD.ELF serve 7018 /data/devkit.opkg", "pkgbuild: serving /devkit.opkg", 60)
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=10)) as client:
+            client.request("GET", "/devkit.opkg")
+            response = client.getresponse()
+            body = response.read()
+            if response.status != 200 or hashlib.sha256(body).hexdigest() != expected:
+                raise RuntimeError("The served package did not match the signed build output")
+        raw = gzip.decompress(body)
+        if raw[:9] != b"OUROSRP1\x02" or hashlib.sha256(raw[16:80]).hexdigest() != pin:
+            raise RuntimeError("The served archive did not contain the expected repository identity")
+        guest.expect("waitall", r"job pid=\d+ exit=0")
+        index_pin = download_index(guest, body, tls)
+        guest.app("pkgbuild keygen /tmp/sign2")
+        guest.send("run -t 90 /boot/PKGBUILD.ELF build /boot/QTESTP2.BIN /tmp/sign2 /data/devkit2.opkg")
+        replacement = guest.wait(r"^pkgtrust ([0-9a-f]{64})$", 90).group(1)
+        guest.wait(r"^child exit=0$")
+        guest.app("pkgbuild index /data/devkit2.opkg /tmp/sign2 /data/INDEX2.SIG")
+        guest.send("cp /data/INDEX2.SIG /data/BAD.SIG")
+        guest.monitor()
+        guest.expect("pkgtrust " + "0" * 64, "Package signing key pinned")
+        install = "pkginstall /data/devkit.opkg devkit 1 /data/INDEX.SIG"
+        guest.expect(install, "Package operation failed")
+        guest.expect("pkgtrust " + pin, "Package signing key pinned")
+        guest.expect(install, "Package operation failed")
+        guest.expect("pkgtrust add " + index_pin, "Package signing key pinned")
+        guest.expect(install, "Package ready devkit 1", 60)
+        upgrade = "pkginstall /data/devkit2.opkg devkit 2 /data/INDEX2.SIG"
+        guest.expect(upgrade, "Package operation failed")
+        guest.expect("pkglist", r"^devkit 1$")
+        guest.expect("pkgtrust add " + replacement, "Package signing key pinned")
+        guest.expect("pkginstall /data/devkit2.opkg devkit 2 /data/INDEX.SIG", "Package operation failed")
+        guest.expect("pkglist", r"^devkit 1$")
+        handle = guest.expect("fopen /data/BAD.SIG rw", r"Opened handle=(\d+)").group(1)
+        guest.expect(f"fseek {handle} 112 set", "File offset=112")
+        guest.expect(f"fwrite {handle} " + "!" * 32, "Written bytes=32")
+        guest.expect(f"fclose {handle}", "File closed")
+        guest.expect("pkginstall /data/devkit2.opkg devkit 2 /data/BAD.SIG", "Package operation failed")
+        guest.expect("pkglist", r"^devkit 1$")
+        guest.send("rm /data/BAD.SIG")
+        guest.expect(upgrade, "Package ready devkit 2", 60)
+        guest.expect("pkgtrust drop " + pin, "Package signing key removed")
+        guest.expect(install, "Package operation failed")
+        guest.expect("pkgstart devkit", r"^typed-compiler-ok$")
+        guest.expect("pkglist", r"^devlib 1$")
+        print("PASS: signed index binding, old/new signing pins, failure rollback, and installed upgrade.", flush=True)
+        check_multiarch_discovery(guest, port, pin, tls)
 
 
 def first_boot(guest, port):

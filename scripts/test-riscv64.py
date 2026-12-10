@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from contextlib import ExitStack
+import runpy
 import socket
 import struct
 import subprocess
@@ -122,6 +123,7 @@ def main(qemu, kernel, disk, storage="readonly"):
         "PASS: RV64 VirtIO block mounted read-only FAT32 /boot",
         "PASS: RV64 shared buddy PMM, slab heap and RAMFS initialized",
         "PASS: RV64 native shell exited and restored allocator baseline",
+        "PASS: one-way JIT W^X mapping executed and sealed.",
         "rv-pipeline",
         "rv-seven",
     })
@@ -137,7 +139,19 @@ def main(qemu, kernel, disk, storage="readonly"):
         ("cat /boot/SHELL.ELF | cat | wc", "user:/$ cat /boot/SHELL.ELF | cat | wc", "pipeline exit=0"),
         ("echo rv-seven | cat | cat | cat | cat | cat | cat",
          "user:/$ echo rv-seven | cat | cat | cat | cat | cat | cat", "pipeline exit=0"),
+        ("run /boot/JITWX.ELF", "user:/$ run /boot/JITWX.ELF", "child exit=0"),
+        ("uwasm /boot/QTESTWLP.BIN", "user:/$ uwasm /boot/QTESTWLP.BIN", "child exit=0"),
+        ("uwasm /boot/QTESTWNM.BIN", "user:/$ uwasm /boot/QTESTWNM.BIN", "child exit=0"),
+        ("uwasm /boot/QTESTWNF.BIN", "user:/$ uwasm /boot/QTESTWNF.BIN", "child exit=1"),
+        ("uwasm --jit /boot/QTESTWOB.BIN", "user:/$ uwasm --jit /boot/QTESTWOB.BIN", "child exit=1"),
+        ("uwasm --profile /boot/QTESTJOP.BIN", "user:/$ uwasm --profile /boot/QTESTJOP.BIN", "child exit=0"),
+        ("uwasm --jit /boot/QTESTJOP.BIN", "user:/$ uwasm --jit /boot/QTESTJOP.BIN", "child exit=0"),
+        ("uwasm --profile /boot/QTESTJIT.BIN", "user:/$ uwasm --profile /boot/QTESTJIT.BIN", "child exit=0"),
+        ("uwasm --jit /boot/QTESTJIT.BIN", "user:/$ uwasm --jit /boot/QTESTJIT.BIN", "child exit=0"),
     ]
+    wasm_exits = 7
+    jit_lines = []
+    trap_count = 0
     if selftest:
         interaction += [
             ("run /boot/RVHV.ELF check", "user:/$ run /boot/RVHV.ELF check",
@@ -160,6 +174,9 @@ def main(qemu, kernel, disk, storage="readonly"):
         expected.add("RV64 persistent /data: writable")
         if storage == "write":
             interaction += [
+                ("uwasm /boot/QTESTWIO.BIN /boot/QTESTIN.BIN /data/wasm-copy",
+                 "user:/$ uwasm /boot/QTESTWIO.BIN /boot/QTESTIN.BIN /data/wasm-copy", "child exit=0"),
+                ("cat /data/wasm-copy", "user:/$ cat /data/wasm-copy", "wasmcopy"),
                 ("run /boot/RVUDP.ELF", "user:/$ run /boot/RVUDP.ELF",
                  "PASS: RV64 EL0 UDP payload and checksum verified."),
                 ("mkdir /data/rv64", "user:/$ mkdir /data/rv64", ""),
@@ -201,7 +218,7 @@ def main(qemu, kernel, disk, storage="readonly"):
         if selftest:
             command += ["-append", "ouros.rv64.selftest=1"]
         with subprocess.Popen(command, stdout=stderr, stderr=stderr) as guest:
-            deadline = time.monotonic() + 45
+            deadline = time.monotonic() + 60
             sent = False
             writes = 0
             step = 0
@@ -257,13 +274,21 @@ def main(qemu, kernel, disk, storage="readonly"):
                                 enter(interaction[step][0] if step < len(interaction) else "exit")
                         if line == "child exit=0":
                             exits += 1
+                        if line.startswith("uwasm: elapsed_us="):
+                            jit_lines.append(line)
+                        if "uwasm: execution trap or resource limit" in line:
+                            trap_count += 1
                         fields = line.split()
                         if len(fields) == 3 and all(field.isascii() and field.isdecimal() for field in fields):
                             streamed |= int(fields[2])>32768
                         expected = {marker for marker in expected if not line.startswith(marker)}
                 if (guest.wait(timeout=2) or sent != selftest or expected or writes != 2*selftest
-                        or step != len(interaction) or exits != 2+2*selftest+2*(storage == "write") or not streamed):
-                    raise RuntimeError(f"Missing RV64 checks {sorted(expected)}; step={step}, child exits={exits}")
+                        or step != len(interaction) or exits != 2+wasm_exits+2*selftest+3*(storage == "write")
+                        or not streamed or trap_count < 2):
+                    raise RuntimeError(f"Missing RV64 checks {sorted(expected)}; step={step}, child exits={exits}, traps={trap_count}")
+                wasm_mod = runpy.run_path(str(Path(__file__).with_name("wasm_fixtures.py")))
+                prof_us, jit_us = wasm_mod["verify_jit_profiles"](jit_lines)
+                print(f"PASS: RV64 Wasm JIT ops and speedup verified ({prof_us} us interpreted, {jit_us} us JIT).")
             except TimeoutError as error:
                 raise RuntimeError(f"RV64 guest did not shut down. See {capture} and {errors}.") from error
             finally:

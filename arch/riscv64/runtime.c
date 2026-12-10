@@ -11,16 +11,30 @@
 #include "user_abi.h"
 #include <string.h>
 
-enum { IMAGE_PAGES=64,STACK_PAGES=16,STACK_FIRST=IMAGE_PAGES+1,USER_PAGES=STACK_FIRST+STACK_PAGES+1,
+enum { IMAGE_PAGES=192,MMAP_FIRST=IMAGE_PAGES+1,STACK_PAGES=16,USER_SLOTS=512,
+       STACK_FIRST=USER_SLOTS-STACK_PAGES,MMAP_END=STACK_FIRST-1,
+       JIT_MAX_PAGES=16,RV_REGION_MAX=16,RV_PI_MAX=16,
        DEPTH=4, HANDLES=8, USER_R=2,USER_W=4,USER_X=8,BOOT_CWD=-1,DATA_CWD=-2,
        PIPE_BYTES=4096,PIPE_SLICE_MS=5 };
-#define USER_TOP (RV_USER_CODE+(STACK_FIRST+STACK_PAGES)*RV_PAGE)
+#define USER_TOP (RV_USER_CODE+USER_SLOTS*RV_PAGE)
 
+struct rv_fpu_state {
+    uint64_t f[32];
+    uint32_t fcsr,pad;
+};
+struct rv_region {
+    uint64_t base;
+    uint32_t pages;
+    uint8_t rights;
+    bool used,jit;
+};
 struct file {
     struct fat32_entry entry;
     char path[RAMFS_PATH_MAX];
-    size_t size,offset;
-    bool fat,data,live;
+    uint8_t *buf;
+    size_t size,offset,capacity;
+    uint32_t flags;
+    bool fat,data,writable,live;
 };
 struct rv_pipe {
     unsigned char bytes[PIPE_BYTES];
@@ -30,7 +44,10 @@ struct rv_pipe {
 enum pipe_wait { PIPE_READY,PIPE_READ_WAIT,PIPE_WRITE_WAIT,PIPE_FINISHED };
 struct app {
     _Alignas(RV_PAGE) uint64_t root[512],middle[512],leaf[512];
-    uint64_t backing,entry,child,deadline;
+    struct rv_fpu_state fpu;
+    struct rv_region regions[RV_REGION_MAX];
+    uint64_t pi_locks[RV_PI_MAX];
+    uint64_t entry,child,deadline;
     struct app_args args;
     struct file files[HANDLES];
     int cwd,status,child_status;
@@ -43,7 +60,6 @@ struct app {
     char *output;
     bool streaming,resumed;
     bool output_full;
-    bool heap;
     bool hv_fd;
 };
 
@@ -60,20 +76,69 @@ static unsigned owner_hart;
 static bool skip_lf;
 
 static uint64_t pte(uint64_t address) { return address>>2; }
-static void map_page(struct app *app,unsigned slot,unsigned flags)
+static uint64_t slot_pa(const struct app *app,unsigned slot)
+{ return (app->leaf[slot]>>10)<<12; }
+static void map_page_pa(struct app *app,unsigned slot,uint64_t physical,unsigned flags)
 {
-    app->leaf[slot]=pte(app->backing+slot*RV_PAGE)|0xd1|flags;
+    app->leaf[slot]=pte(physical)|0xd1|flags;
 }
-static void *user_buffer(struct app *app,uint64_t address,size_t size,unsigned rights)
+static uint64_t alloc_slot_page(struct app *app,unsigned slot,unsigned flags)
 {
-    if (address<RV_USER_CODE) { return NULL; }
+    uint64_t pa=0;
+    if (slot>=USER_SLOTS || (app->leaf[slot]&1) || !page_alloc(&pa)) { return 0; }
+    memset((void *)(uintptr_t)pa,0,RV_PAGE);
+    map_page_pa(app,slot,pa,flags);
+    return pa;
+}
+static void unmap_slot_page(struct app *app,unsigned slot)
+{
+    if (slot>=USER_SLOTS || !(app->leaf[slot]&1)) { return; }
+    uint64_t pa=slot_pa(app,slot);
+    app->leaf[slot]=0;
+    memset((void *)(uintptr_t)pa,0,RV_PAGE);
+    if (!page_free(pa)) { rv_fail("RV64 user page leak"); }
+}
+static bool check_user_range(const struct app *app,uint64_t address,size_t size,unsigned rights)
+{
+    if (address<RV_USER_CODE) { return false; }
     uint64_t offset=address-RV_USER_CODE;
-    if (offset>=USER_PAGES*RV_PAGE || size>USER_PAGES*RV_PAGE-offset) { return NULL; }
-    uint64_t end=(offset+(size ? size-1 : 0))/RV_PAGE;
+    if (offset>=(uint64_t)USER_SLOTS*RV_PAGE || size>(uint64_t)USER_SLOTS*RV_PAGE-offset) { return false; }
+    if (!size) { return (app->leaf[offset/RV_PAGE]&(1|rights))==(1|rights); }
+    uint64_t end=(offset+size-1)/RV_PAGE;
     for (uint64_t i=offset/RV_PAGE;i<=end;++i) {
-        if ((app->leaf[i]&(1|rights))!=(1|rights)) { return NULL; }
+        if ((app->leaf[i]&(1|rights))!=(1|rights)) { return false; }
     }
-    return (void *)(uintptr_t)(app->backing+offset);
+    return true;
+}
+static bool copy_from_user(const struct app *app,void *dst,uint64_t address,size_t size)
+{
+    if (!check_user_range(app,address,size,USER_R)) { return false; }
+    uint8_t *out=dst;
+    uint64_t offset=address-RV_USER_CODE;
+    for (size_t done=0;done<size;) {
+        unsigned slot=(unsigned)((offset+done)/RV_PAGE);
+        size_t page_off=(size_t)((offset+done)%RV_PAGE);
+        size_t chunk=RV_PAGE-page_off;
+        if (chunk>size-done) { chunk=size-done; }
+        memcpy(out+done,(const void *)(uintptr_t)(slot_pa(app,slot)+page_off),chunk);
+        done+=chunk;
+    }
+    return true;
+}
+static bool copy_to_user(struct app *app,uint64_t address,const void *src,size_t size)
+{
+    if (!check_user_range(app,address,size,USER_R|USER_W)) { return false; }
+    const uint8_t *in=src;
+    uint64_t offset=address-RV_USER_CODE;
+    for (size_t done=0;done<size;) {
+        unsigned slot=(unsigned)((offset+done)/RV_PAGE);
+        size_t page_off=(size_t)((offset+done)%RV_PAGE);
+        size_t chunk=RV_PAGE-page_off;
+        if (chunk>size-done) { chunk=size-done; }
+        memcpy((void *)(uintptr_t)(slot_pa(app,slot)+page_off),in+done,chunk);
+        done+=chunk;
+    }
+    return true;
 }
 static bool equals(const char *a,const char *b)
 {
@@ -83,11 +148,9 @@ static bool equals(const char *a,const char *b)
 static bool path_copy(struct app *app,uint64_t address,uint64_t length,char path[RAMFS_PATH_MAX])
 {
     if (!length || length>=RAMFS_PATH_MAX) { return false; }
-    const char *data=user_buffer(app,address,(size_t)length,USER_R);
-    if (!data) { return false; }
+    if (!copy_from_user(app,path,address,(size_t)length)) { return false; }
     for (size_t i=0;i<length;++i) {
-        if (!data[i]) { return false; }
-        path[i]=data[i];
+        if (!path[i]) { return false; }
     }
     path[length]=0;
     return true;
@@ -152,22 +215,33 @@ static int64_t data_error(enum fs_result r)
     return UOS_ERROR;
 }
 
-static bool prepare(struct app *p)
-{
-    if (!page_alloc_run(USER_PAGES,&p->backing)) { return false; }
-    memset((void *)(uintptr_t)p->backing,0,USER_PAGES*RV_PAGE);
-    memcpy(p->root,shared_root,RV_PAGE);
-    p->root[RV_USER_CODE>>30]=pte((uintptr_t)p->middle)|1;
-    p->middle[0]=pte((uintptr_t)p->leaf)|1;
-    for (unsigned i=STACK_FIRST;i<STACK_FIRST+STACK_PAGES;++i) { map_page(p,i,USER_R|USER_W); }
-    return true;
-}
 static void release(struct app *p)
 {
     rv_hv_owner_close((uintptr_t)p);
     udp_close_owner((uintptr_t)p);
-    if (p->backing && !page_free_run(p->backing,USER_PAGES)) { rv_fail("RV64 user pages leaked"); }
+    for (unsigned i=0;i<HANDLES;++i) {
+        if (p->files[i].buf) { (void)kfree(p->files[i].buf);p->files[i].buf=NULL; }
+    }
+    for (unsigned i=0;i<USER_SLOTS;++i) {
+        if (p->leaf[i]&1) { unmap_slot_page(p,i); }
+    }
     memset(p,0,sizeof(*p));
+}
+static bool prepare(struct app *p)
+{
+    memset(p->root,0,sizeof(p->root));
+    memset(p->middle,0,sizeof(p->middle));
+    memset(p->leaf,0,sizeof(p->leaf));
+    memset(&p->fpu,0,sizeof(p->fpu));
+    memset(p->regions,0,sizeof(p->regions));
+    memset(p->pi_locks,0,sizeof(p->pi_locks));
+    memcpy(p->root,shared_root,RV_PAGE);
+    p->root[RV_USER_CODE>>30]=pte((uintptr_t)p->middle)|1;
+    p->middle[0]=pte((uintptr_t)p->leaf)|1;
+    for (unsigned i=STACK_FIRST;i<USER_SLOTS;++i) {
+        if (!alloc_slot_page(p,i,USER_R|USER_W)) { release(p);return false; }
+    }
+    return true;
 }
 static bool load(struct app *app,const struct app_args *args)
 {
@@ -183,15 +257,23 @@ static bool load(struct app *app,const struct app_args *args)
         app_elf_plan(image,entry.size,&plan)==APP_ELF_OK &&
         plan.end<=RV_USER_CODE+IMAGE_PAGES*RV_PAGE && prepare(app);
     if (ok) {
-        for (unsigned i=0;i<plan.count;++i) {
+        for (unsigned i=0;ok && i<plan.count;++i) {
             const struct app_segment *seg=&plan.segments[i];
             uint64_t start=seg->vaddr-RV_USER_CODE;
             unsigned rights=USER_R|(seg->flags&APP_PF_W ? USER_W : 0)|(seg->flags&APP_PF_X ? USER_X : 0);
-            for (uint64_t page=0;page<seg->memsz;page+=RV_PAGE) { map_page(app,(unsigned)((start+page)/RV_PAGE),rights); }
-            memcpy((void *)(uintptr_t)(app->backing+start),(const char *)image+seg->offset,seg->filesz);
+            for (uint64_t page=0;page<seg->memsz;page+=RV_PAGE) {
+                uint64_t pa=alloc_slot_page(app,(unsigned)((start+page)/RV_PAGE),rights);
+                if (!pa) { ok=false;break; }
+                if (page<seg->filesz) {
+                    size_t chunk=seg->filesz-page<RV_PAGE ? (size_t)(seg->filesz-page) : RV_PAGE;
+                    memcpy((void *)(uintptr_t)pa,(const char *)image+seg->offset+page,chunk);
+                }
+            }
         }
-        app->entry=plan.entry;
-        app->args=*args;
+        if (ok) {
+            app->entry=plan.entry;
+            app->args=*args;
+        }
     }
     if (!kfree(image)) { rv_fail("RV64 ELF staging release"); }
     return ok;
@@ -208,13 +290,16 @@ static void execute(struct app *app,uint64_t deadline,const uint64_t *regs)
     unsigned long status;
     __asm__ volatile("csrrci %0,sstatus,2" : "=r"(status) :: "memory");
     struct app *parent=running;
+    if (parent) { rv_fp_save(&parent->fpu); }
     app->deadline=deadline;
     running=app;
     uint64_t slice=rv_time()+PIPE_SLICE_MS*(timer_frequency()/1000);
     set_deadline(app->streaming && slice<deadline ? slice : deadline);
+    rv_fp_restore(&app->fpu);
     rv_enter(app->entry,USER_TOP,address_space(app),0,regs);
+    rv_fp_save(&app->fpu);
     running=parent;
-    if (parent) { rv_satp(address_space(parent)); }
+    if (parent) { rv_fp_restore(&parent->fpu);rv_satp(address_space(parent)); }
     set_deadline(parent ? parent->deadline : UINT64_MAX);
     if (status&2) { __asm__ volatile("csrsi sstatus,2" ::: "memory"); }
 }
@@ -305,13 +390,37 @@ static int64_t stat_file(struct app *p,const char *path,struct uos_entry *out)
     return 0;
 }
 
-static int64_t open_file(struct app *app,const char *path)
+static int64_t open_file(struct app *app,const char *path,unsigned flags)
 {
+    if (flags&~(uint64_t)(UOS_READ|UOS_WRITE|UOS_CREATE|UOS_TRUNC|UOS_EXCL|UOS_APPEND|UOS_CLOEXEC)) {
+        return UOS_ERROR;
+    }
     for (unsigned i=0;i<HANDLES;++i) {
         struct file *file=&app->files[i];
         if (file->live) { continue; }
         const char *fat=boot_path(app,path),*bytes;
-        file->data=data_route(app,path);file->fat=false;
+        file->data=data_route(app,path);file->fat=false;file->writable=false;file->buf=NULL;
+        file->capacity=0;file->flags=flags;
+        if (flags&UOS_WRITE) {
+            if (!file->data || !data_volume.device.write) { return UOS_EACCES; }
+            if (!data_path(app,path,file->path)) { return UOS_ENOENT; }
+            bool directory=false;
+            enum fs_result st=persist_stat(&data_volume,file->path,&directory);
+            if (st==FS_OK && directory) { return UOS_ERROR; }
+            if (st==FS_OK && (flags&UOS_EXCL)) { return UOS_EEXIST; }
+            if (st==FS_NOT_FOUND && !(flags&UOS_CREATE)) { return UOS_ENOENT; }
+            if (st!=FS_OK && st!=FS_NOT_FOUND) { return data_error(st); }
+            file->buf=kmalloc(DATA_V5_FILE_BYTES);
+            if (!file->buf) { return UOS_ENOMEM; }
+            file->capacity=DATA_V5_FILE_BYTES;file->size=0;
+            if (st==FS_OK && !(flags&UOS_TRUNC)) {
+                enum fs_result rd=persist_read(&data_volume,file->path,0,file->buf,file->capacity,&file->size);
+                if (rd!=FS_OK) { (void)kfree(file->buf);file->buf=NULL;return data_error(rd); }
+            }
+            file->writable=true;file->offset=0;file->live=true;
+            return (int64_t)(i+1);
+        }
+        if (flags!=UOS_READ && flags!=(UOS_READ|UOS_CLOEXEC)) { return UOS_EACCES; }
         if (file->data) {
             struct listing list={0};
             bool directory;
@@ -329,17 +438,33 @@ static int64_t open_file(struct app *app,const char *path)
             file->fat=false;
         }
         file->offset=0;file->live=true;
-        return i+1;
+        return (int64_t)(i+1);
     }
     return UOS_ENOSPC;
 }
 
+static int64_t close_file(struct file *file)
+{
+    int64_t r=0;
+    if (file->writable) {
+        enum fs_result wr=persist_write(&data_volume,file->path,file->buf ? file->buf : (const void *)"",file->size,false);
+        r=wr==FS_OK ? 0 : data_error(wr);
+    }
+    if (file->buf) { (void)kfree(file->buf);file->buf=NULL; }
+    *file=(struct file){0};
+    return r;
+}
+
 static int64_t file_read(struct file *file,void *out,size_t capacity)
 {
+    if (!(file->flags&UOS_READ)) { return UOS_EACCES; }
+    if (file->offset>=file->size) { return 0; }
     size_t size=file->size-file->offset,count=0;
     if (size>capacity) { size=capacity; }
     if (!size) { return 0; }
-    if (file->data) {
+    if (file->writable) {
+        memcpy(out,file->buf+file->offset,size);count=size;
+    } else if (file->data) {
         if (persist_read(&data_volume,file->path,(uint32_t)file->offset,out,size,&count)!=FS_OK) { return UOS_ERROR; }
     } else if (file->fat) {
         if (fat32_read(&boot,&file->entry,(uint32_t)file->offset,out,size,&count)!=FS_OK) { return UOS_ERROR; }
@@ -354,14 +479,16 @@ static int64_t file_read(struct file *file,void *out,size_t capacity)
 }
 
 static int64_t pipe_chain(struct app *,const struct app_args *,unsigned,uint64_t,const struct uos_stdio *,bool);
-static int64_t spawn(struct app *p,const struct app_args *args,uint64_t seconds,uint64_t io,uint64_t flags)
+static int64_t spawn(struct app *p,uint64_t args_va,uint64_t seconds,uint64_t io,uint64_t flags)
 {
-    if (!app_args_valid(args) || (flags&~(UOS_SPAWN_TERMINAL_IDLE|UOS_SPAWN_INHERIT_STREAMS|UOS_SPAWN_STDOUT_APPEND)) ||
+    struct app_args args;
+    if (!copy_from_user(p,&args,args_va,sizeof(args))) { return UOS_EFAULT; }
+    if (!app_args_valid(&args) || (flags&~(UOS_SPAWN_TERMINAL_IDLE|UOS_SPAWN_INHERIT_STREAMS|UOS_SPAWN_STDOUT_APPEND)) ||
         !seconds || seconds>UOS_SPAWN_TIMEOUT_MAX || p->child || p->streaming || p==&apps[DEPTH-1]) { return UOS_ERROR; }
     if (io) {
-        const struct uos_stdio *paths=user_buffer(p,io,sizeof(*paths),USER_R);
-        if (!paths) { return UOS_EFAULT; }
-        int64_t result=pipe_chain(p,args,1,seconds,paths,(flags&UOS_SPAWN_STDOUT_APPEND)!=0);
+        struct uos_stdio paths;
+        if (!copy_from_user(p,&paths,io,sizeof(paths))) { return UOS_EFAULT; }
+        int64_t result=pipe_chain(p,&args,1,seconds,&paths,(flags&UOS_SPAWN_STDOUT_APPEND)!=0);
         if (result<0) { return result; }
         p->child_status=(int)result;p->child=next_pid++;
         return (int64_t)p->child;
@@ -369,7 +496,7 @@ static int64_t spawn(struct app *p,const struct app_args *args,uint64_t seconds,
     struct app *child=p+1;
     child->cwd=p->cwd;
     memcpy(child->data_cwd,p->data_cwd,sizeof(child->data_cwd));
-    if (!load(child,args)) { release(child);return UOS_ENOENT; }
+    if (!load(child,&args)) { release(child);return UOS_ENOENT; }
     uint64_t deadline=rv_time()+seconds*timer_frequency();
     execute(child,deadline<p->deadline ? deadline : p->deadline,NULL);
     p->child_status=child->status;p->child=next_pid++;
@@ -382,13 +509,28 @@ static int64_t fork_app(struct app *p,uint64_t *regs)
     if (p->child || p->streaming || p==&apps[DEPTH-1]) { return UOS_EBUSY; }
     struct app *child=p+1;
     if (!prepare(child)) { return UOS_ENOSPC; }
-    memcpy((void *)(uintptr_t)child->backing,(const void *)(uintptr_t)p->backing,USER_PAGES*RV_PAGE);
-    for (unsigned i=0;i<USER_PAGES;++i) {
-        if (p->leaf[i]&1) { map_page(child,i,(unsigned)(p->leaf[i]&(USER_R|USER_W|USER_X))); }
+    for (unsigned i=0;i<USER_SLOTS;++i) {
+        if (!(p->leaf[i]&1)) { continue; }
+        uint64_t pa=(child->leaf[i]&1) ? slot_pa(child,i) :
+            alloc_slot_page(child,i,(unsigned)(p->leaf[i]&(USER_R|USER_W|USER_X)));
+        if (!pa) { release(child);return UOS_ENOMEM; }
+        map_page_pa(child,i,pa,(unsigned)(p->leaf[i]&(USER_R|USER_W|USER_X)));
+        memcpy((void *)(uintptr_t)pa,(const void *)(uintptr_t)slot_pa(p,i),RV_PAGE);
     }
-    child->args=p->args;child->cwd=p->cwd;child->heap=p->heap;
+    rv_fp_save(&p->fpu);
+    child->fpu=p->fpu;
+    memcpy(child->regions,p->regions,sizeof(child->regions));
+    child->args=p->args;child->cwd=p->cwd;
     memcpy(child->data_cwd,p->data_cwd,sizeof(child->data_cwd));
-    memcpy(child->files,p->files,sizeof(child->files));
+    for (unsigned i=0;i<HANDLES;++i) {
+        if (!p->files[i].live) { continue; }
+        child->files[i]=p->files[i];
+        if (p->files[i].buf) {
+            child->files[i].buf=kmalloc(p->files[i].capacity);
+            if (child->files[i].buf) { memcpy(child->files[i].buf,p->files[i].buf,p->files[i].size); }
+            else { release(child);return UOS_ENOMEM; }
+        }
+    }
     uint64_t copy[32];
     memcpy(copy,regs,sizeof(copy));copy[RV_A0]=0;
     child->entry=regs[RV_SEPC];
@@ -455,7 +597,7 @@ static int64_t pipe_chain(struct app *parent,const struct app_args *stages,unsig
         ++ready;
     }
     if (!status && io && io->input[0]) {
-        int64_t file=open_file(&stages_pool[0],io->input);
+        int64_t file=open_file(&stages_pool[0],io->input,UOS_READ);
         if (file<0) { status=file; }
         else { stages_pool[0].input_file=(unsigned)file; }
     }
@@ -502,22 +644,19 @@ static int64_t pipeline_syscall(struct app *p,const uint64_t *regs,bool chain)
     uint64_t first=regs[RV_A0],count=chain ? regs[RV_A1] : 2,io=regs[RV_A3];
     uint64_t flags=chain ? regs[RV_A3+1] : regs[RV_A7]==UOS_SYS_PIPE_APPEND ? UOS_PIPE_APPEND : 0;
     if (count<2 || count>UOS_PIPE_STAGES || (flags&~(uint64_t)UOS_PIPE_APPEND)) { return UOS_ERROR; }
-    const struct uos_stdio *paths=NULL;
-    if (io) {
-        paths=user_buffer(p,io,sizeof(*paths),USER_R);
-        if (!paths) { return UOS_EFAULT; }
-    }
+    struct uos_stdio paths;
+    if (io && !copy_from_user(p,&paths,io,sizeof(paths))) { return UOS_EFAULT; }
     if (first%_Alignof(struct app_args)) { return UOS_EFAULT; }
+    struct app_args stages[UOS_PIPE_STAGES];
     if (chain) {
-        return pipe_chain(p,user_buffer(p,first,count*sizeof(struct app_args),USER_R),(unsigned)count,regs[RV_A2],
-                          paths,(flags&UOS_PIPE_APPEND)!=0);
+        if (!copy_from_user(p,stages,first,count*sizeof(struct app_args))) { return UOS_EFAULT; }
+        return pipe_chain(p,stages,(unsigned)count,regs[RV_A2],io ? &paths : NULL,(flags&UOS_PIPE_APPEND)!=0);
     }
     uint64_t second=regs[RV_A1];
     if (second%_Alignof(struct app_args)) { return UOS_EFAULT; }
-    const struct app_args *a=user_buffer(p,first,sizeof(*a),USER_R),*b=user_buffer(p,second,sizeof(*b),USER_R);
-    if (!a || !b) { return UOS_EFAULT; }
-    struct app_args stages[2]={*a,*b};
-    return pipe_chain(p,stages,2,regs[RV_A2],paths,(flags&UOS_PIPE_APPEND)!=0);
+    if (!copy_from_user(p,&stages[0],first,sizeof(stages[0])) ||
+        !copy_from_user(p,&stages[1],second,sizeof(stages[1]))) { return UOS_EFAULT; }
+    return pipe_chain(p,stages,2,regs[RV_A2],io ? &paths : NULL,(flags&UOS_PIPE_APPEND)!=0);
 }
 
 static int64_t pipe_write(struct app *p,const char *data,size_t bytes)
@@ -551,14 +690,158 @@ static int64_t pipe_read(struct app *p,char *out,size_t bytes)
     return (int64_t)bytes;
 }
 
+static struct rv_region *rv_find_region(struct app *app,uint64_t base,uint32_t pages)
+{
+    for (unsigned i=0;i<RV_REGION_MAX;++i) {
+        if (app->regions[i].used && app->regions[i].base==base &&
+            (!pages || app->regions[i].pages==pages)) { return &app->regions[i]; }
+    }
+    return NULL;
+}
+
+static int64_t rv_vm_map(struct app *app,uint64_t req_va,uint64_t bytes,uint64_t prot,uint64_t flags)
+{
+    if (!bytes || (bytes%RV_PAGE) || bytes>(uint64_t)(MMAP_END-MMAP_FIRST)*RV_PAGE) { return UOS_ERROR; }
+    bool jit=(flags&UOS_MAP_JIT)!=0;
+    if (((prot&UOS_WRITE) && (prot&UOS_PROT_EXEC)) || (prot&UOS_PROT_EXEC)) { return UOS_EACCES; }
+    if ((prot&~(uint64_t)(UOS_READ|UOS_WRITE|UOS_PROT_EXEC)) || !(flags&UOS_MAP_ANON) ||
+        (flags&~(uint64_t)(UOS_MAP_PRIVATE|UOS_MAP_SHARED|UOS_MAP_ANON|UOS_MAP_JIT)) ||
+        (jit && ((flags&(UOS_MAP_PRIVATE|UOS_MAP_ANON|UOS_MAP_JIT))!=(UOS_MAP_PRIVATE|UOS_MAP_ANON|UOS_MAP_JIT) ||
+                 (flags&UOS_MAP_SHARED) || prot!=(UOS_READ|UOS_WRITE) || bytes>(uint64_t)JIT_MAX_PAGES*RV_PAGE))) {
+        return UOS_ERROR;
+    }
+    struct rv_region *reg=NULL;
+    for (unsigned i=0;i<RV_REGION_MAX;++i) { if (!app->regions[i].used) { reg=&app->regions[i];break; } }
+    if (!reg) { return UOS_ENOSPC; }
+    unsigned pages=(unsigned)(bytes/RV_PAGE),first=0;
+    if (req_va) {
+        if (req_va%RV_PAGE || req_va<RV_USER_CODE+(uint64_t)MMAP_FIRST*RV_PAGE) { return UOS_ERROR; }
+        uint64_t slot64=(req_va-RV_USER_CODE)/RV_PAGE;
+        if (slot64>=MMAP_END || pages>MMAP_END-(unsigned)slot64) { return UOS_ERROR; }
+        first=(unsigned)slot64;
+        for (unsigned i=0;i<pages;++i) { if (app->leaf[first+i]&1) { return UOS_ENOMEM; } }
+    } else {
+        unsigned run=0;
+        for (unsigned s=MMAP_FIRST;s<MMAP_END;++s) {
+            run=(app->leaf[s]&1) ? 0 : run+1;
+            if (run==pages) { first=s-pages+1;break; }
+        }
+        if (!first) { return UOS_ENOMEM; }
+    }
+    unsigned pte_flags=(prot&UOS_READ ? USER_R : 0)|(prot&UOS_WRITE ? USER_W : 0);
+    for (unsigned i=0;i<pages;++i) {
+        if (!alloc_slot_page(app,first+i,pte_flags)) {
+            for (unsigned j=0;j<i;++j) { unmap_slot_page(app,first+j); }
+            return UOS_ENOMEM;
+        }
+    }
+    uint64_t va=RV_USER_CODE+(uint64_t)first*RV_PAGE;
+    *reg=(struct rv_region){.base=va,.pages=pages,.rights=(uint8_t)prot,.used=true,.jit=jit};
+    rv_satp(address_space(app));
+    return (int64_t)va;
+}
+
+static int64_t rv_vm_unmap(struct app *app,uint64_t base,uint64_t bytes,bool exact_zero)
+{
+    if (!base || (base%RV_PAGE) || (!exact_zero && (!bytes || (bytes%RV_PAGE)))) { return UOS_ERROR; }
+    uint32_t expected=exact_zero ? 0 : (uint32_t)(bytes/RV_PAGE);
+    struct rv_region *reg=rv_find_region(app,base,expected);
+    if (!reg) { return UOS_ERROR; }
+    unsigned first=(unsigned)((reg->base-RV_USER_CODE)/RV_PAGE);
+    for (unsigned i=0;i<reg->pages;++i) { unmap_slot_page(app,first+i); }
+    *reg=(struct rv_region){0};
+    rv_satp(address_space(app));
+    return 0;
+}
+
+static int64_t rv_vm_resize(struct app *app,uint64_t base,uint64_t new_pages)
+{
+    if (!base || (base%RV_PAGE) || !new_pages || new_pages>16) { return UOS_ERROR; }
+    struct rv_region *reg=rv_find_region(app,base,0);
+    if (!reg || reg->jit || (reg->rights&UOS_PROT_EXEC)) { return UOS_ERROR; }
+    if (new_pages==reg->pages) { return 0; }
+    unsigned first=(unsigned)((reg->base-RV_USER_CODE)/RV_PAGE);
+    if (new_pages<reg->pages) {
+        for (unsigned i=(unsigned)new_pages;i<reg->pages;++i) { unmap_slot_page(app,first+i); }
+        reg->pages=(uint32_t)new_pages;
+        rv_satp(address_space(app));
+        return 0;
+    }
+    if (first+(unsigned)new_pages>MMAP_END) { return UOS_ENOMEM; }
+    for (unsigned i=reg->pages;i<new_pages;++i) { if (app->leaf[first+i]&1) { return UOS_ENOMEM; } }
+    unsigned pte_flags=(reg->rights&UOS_READ ? USER_R : 0)|(reg->rights&UOS_WRITE ? USER_W : 0);
+    for (unsigned i=reg->pages;i<new_pages;++i) {
+        if (!alloc_slot_page(app,first+i,pte_flags)) {
+            for (unsigned j=reg->pages;j<i;++j) { unmap_slot_page(app,first+j); }
+            return UOS_ENOMEM;
+        }
+    }
+    reg->pages=(uint32_t)new_pages;
+    rv_satp(address_space(app));
+    return 0;
+}
+
+static int64_t rv_vm_protect(struct app *app,uint64_t base,uint64_t bytes,uint64_t prot)
+{
+    if (!base || (base%RV_PAGE) || !bytes || (bytes%RV_PAGE)) { return UOS_ERROR; }
+    if ((prot&UOS_WRITE) && (prot&UOS_PROT_EXEC)) { return UOS_EACCES; }
+    if (prot&~(uint64_t)(UOS_READ|UOS_WRITE|UOS_PROT_EXEC)) { return UOS_ERROR; }
+    unsigned pages=(unsigned)(bytes/RV_PAGE);
+    struct rv_region *reg=rv_find_region(app,base,pages);
+    if (!reg) {
+        for (unsigned i=0;i<RV_REGION_MAX;++i) {
+            struct rv_region *r=&app->regions[i];
+            if (!r->used || r->jit) { continue; }
+            if (base>=r->base && base+bytes<=r->base+(uint64_t)r->pages*RV_PAGE) { reg=r;break; }
+        }
+    }
+    if (!reg) { return prot==(UOS_READ|UOS_PROT_EXEC) ? UOS_EACCES : UOS_ERROR; }
+    if (prot==(UOS_READ|UOS_PROT_EXEC)) {
+        if (!reg->jit || reg->base!=base || reg->pages!=pages || reg->rights!=(UOS_READ|UOS_WRITE)) {
+            return UOS_EACCES;
+        }
+    } else if (reg->jit || (prot&UOS_PROT_EXEC)) { return UOS_EACCES; }
+    unsigned first=(unsigned)((base-RV_USER_CODE)/RV_PAGE);
+    unsigned pte_flags=(prot&UOS_READ ? USER_R : 0)|(prot&UOS_WRITE ? USER_W : 0)|(prot&UOS_PROT_EXEC ? USER_X : 0);
+    for (unsigned i=0;i<pages;++i) {
+        if (!(app->leaf[first+i]&1)) { return reg->jit ? UOS_EFAULT : UOS_ERROR; }
+        map_page_pa(app,first+i,slot_pa(app,first+i),pte_flags);
+    }
+    reg->rights=(uint8_t)prot;
+    rv_satp(address_space(app)); /* Executes sfence.vma and fence.i */
+    return 0;
+}
+
+static int64_t rv_pi_call(struct app *p,uint64_t addr,uint64_t val,bool wake)
+{
+    if (val!=UOS_FUTEX_PI) { return UOS_ERROR; }
+    if (addr%sizeof(uint32_t) || !check_user_range(p,addr,sizeof(uint32_t),USER_R|USER_W)) { return UOS_EFAULT; }
+    int found=-1,empty=-1;
+    for (unsigned i=0;i<RV_PI_MAX;++i) {
+        if (p->pi_locks[i]==addr) { found=(int)i;break; }
+        if (!p->pi_locks[i] && empty<0) { empty=(int)i; }
+    }
+    if (wake) {
+        if (found<0) { return UOS_EACCES; }
+        p->pi_locks[found]=0;
+        return 0;
+    }
+    if (found>=0) { return UOS_EDEADLK; }
+    if (empty<0) { return UOS_ENOSPC; }
+    p->pi_locks[empty]=addr;
+    return 0;
+}
+
 static int64_t syscall(struct app *p,uint64_t *regs)
 {
     uint64_t a=regs[RV_A0],b=regs[RV_A1],c=regs[RV_A2],d=regs[RV_A3],call=regs[RV_A7];
     char path[RAMFS_PATH_MAX];
     switch (call) {
     case UOS_SYS_WRITE: {
-        const char *text=b<=4096 ? user_buffer(p,a,(size_t)b,USER_R) : NULL;
-        if (!text) { return UOS_EFAULT; }
+        char text[4096];
+        if (b>sizeof(text)) { return UOS_EFAULT; }
+        if (!b) { return 0; }
+        if (!copy_from_user(p,text,a,(size_t)b)) { return UOS_EFAULT; }
         if (p->writer) { return pipe_write(p,text,(size_t)b); }
         if (p->output) {
             if (b>DATA_V5_FILE_BYTES-p->output_size) { p->output_full=true;return UOS_ENOSPC; }
@@ -570,36 +853,39 @@ static int64_t syscall(struct app *p,uint64_t *regs)
     case UOS_SYS_STDIN: {
         if (b>512) { return UOS_ERROR; }
         if ((!p->reader && !p->input_file) || !b) { return 0; }
-        char *out=user_buffer(p,a,(size_t)b,USER_W);
-        if (!out) { return UOS_EFAULT; }
-        return p->reader ? pipe_read(p,out,(size_t)b) : file_read(&p->files[p->input_file-1],out,(size_t)b);
+        char out[512];
+        int64_t got=p->reader ? pipe_read(p,out,(size_t)b) : file_read(&p->files[p->input_file-1],out,(size_t)b);
+        if (got>0 && !copy_to_user(p,a,out,(size_t)got)) { return UOS_EFAULT; }
+        if (got==0 && !check_user_range(p,a,(size_t)b,USER_W)) { return UOS_EFAULT; }
+        return got;
     }
     case UOS_SYS_PIPE_RUN:case UOS_SYS_PIPE_APPEND:return pipeline_syscall(p,regs,false);
     case UOS_SYS_PIPE_CHAIN:return pipeline_syscall(p,regs,true);
     case UOS_SYS_UDP_OPEN: {
-        const void *from=user_buffer(p,a,sizeof(struct uos_udp_peer),USER_R);
-        if (!from) { return UOS_EFAULT; }
         struct uos_udp_peer peer;
-        memcpy(&peer,from,sizeof(peer));
+        if (!copy_from_user(p,&peer,a,sizeof(peer))) { return UOS_EFAULT; }
         return udp_open((uintptr_t)p,&peer);
     }
     case UOS_SYS_UDP_SEND: {
         if (c>UOS_UDP_MAX_BYTES) { return UOS_EMSGSIZE; }
-        const void *data=c ? user_buffer(p,b,(size_t)c,USER_R) : NULL;
-        if (c && !data) { return UOS_EFAULT; }
-        int64_t bytes=udp_send((uintptr_t)p,a,data,(size_t)c,rv_time()/(timer_frequency()/1000));
+        uint8_t buf[UOS_UDP_MAX_BYTES];
+        if (c && !copy_from_user(p,buf,b,(size_t)c)) { return UOS_EFAULT; }
+        int64_t bytes=udp_send((uintptr_t)p,a,c ? buf : NULL,(size_t)c,rv_time()/(timer_frequency()/1000));
         if (bytes>=0) { rv_net_poll(); }
         return bytes;
     }
     case UOS_SYS_UDP_RECV: {
         if (c>UOS_UDP_MAX_BYTES || d>UOS_UDP_MAX_WAIT_MS) { return UOS_ERROR; }
-        void *data=c ? user_buffer(p,b,(size_t)c,USER_W) : NULL;
-        if (c && !data) { return UOS_EFAULT; }
+        uint8_t buf[UOS_UDP_MAX_BYTES];
         uint64_t end=rv_time()+d*(timer_frequency()/1000);
         if (end>p->deadline) { end=p->deadline; }
         for (;;) {
             rv_net_poll();
-            int64_t bytes=udp_recv((uintptr_t)p,a,data,(size_t)c);
+            int64_t bytes=udp_recv((uintptr_t)p,a,c ? buf : NULL,(size_t)c);
+            if (bytes>=0) {
+                if (bytes>0 && !copy_to_user(p,b,buf,(size_t)bytes)) { return UOS_EFAULT; }
+                return bytes;
+            }
             if (bytes!=UOS_EAGAIN || !d) { return bytes; }
             if (rv_time()>=end) { return UOS_ETIMEDOUT; }
         }
@@ -613,9 +899,8 @@ static int64_t syscall(struct app *p,uint64_t *regs)
         const char *arg=p->args.bytes+p->args.offset[a];
         size_t len=0;
         while (arg[len]) { ++len; }
-        void *out=c>len ? user_buffer(p,b,len+1,USER_W) : NULL;
-        if (!out) { return UOS_EFAULT; }
-        memcpy(out,arg,len+1);return (int64_t)len;
+        if (c<=len) { return UOS_EFAULT; }
+        return copy_to_user(p,b,arg,len+1) ? (int64_t)len : UOS_EFAULT;
     }
     case UOS_SYS_GETCWD: {
         if (p->cwd==BOOT_CWD) { memcpy(path,"/boot",6); }
@@ -626,14 +911,16 @@ static int64_t syscall(struct app *p,uint64_t *regs)
         else if (ramfs_pwd(p->cwd,path,sizeof(path))!=FS_OK) { return UOS_ERROR; }
         size_t length=0;
         while (path[length]) { ++length; }
-        void *out=b>length ? user_buffer(p,a,length+1,USER_W) : NULL;
-        if (!out) { return UOS_EFAULT; }
-        memcpy(out,path,length+1);return (int64_t)length;
+        if (b<=length) { return UOS_EFAULT; }
+        return copy_to_user(p,a,path,length+1) ? (int64_t)length : UOS_EFAULT;
     }
     case UOS_SYS_READLINE:case UOS_SYS_READLINE_EDIT: {
+        char line[512];
         if (p->reader || p->input_file) { return UOS_EOF; }
-        char *out=b && b<=4096 ? user_buffer(p,a,(size_t)b,USER_W) : NULL;
-        return out ? read_line(p,out,(size_t)b) : UOS_EFAULT;
+        if (!b || b>sizeof(line) || !check_user_range(p,a,(size_t)b,USER_W)) { return UOS_EFAULT; }
+        int64_t r=read_line(p,line,(size_t)b);
+        if (r>=0 && !copy_to_user(p,a,line,(size_t)r+1)) { return UOS_EFAULT; }
+        return r;
     }
     case UOS_SYS_READKEY: {
         if (a>UOS_KEY_TIMEOUT_MAX_MS) { return UOS_ERROR; }
@@ -655,6 +942,14 @@ static int64_t syscall(struct app *p,uint64_t *regs)
         return UOS_ENOTTY;
     case UOS_SYS_NUMBERED_FD: {
         enum { RV_HV_FD=3 };
+        if (a==UOS_NFD_WRITE && (b==1 || b==2)) {
+            char text[4096];
+            if (d>sizeof(text)) { return UOS_EFAULT; }
+            if (!d) { return 0; }
+            if (!copy_from_user(p,text,c,(size_t)d)) { return UOS_EFAULT; }
+            rv_write(text,(size_t)d);
+            return (int64_t)d;
+        }
         if (a==UOS_NFD_OPEN) {
             if ((d&~(uint64_t)(UOS_READ|UOS_WRITE|UOS_CLOEXEC)) || !path_copy(p,b,c,path)) { return UOS_ERROR; }
             if (!equals(path,"/dev/ourhv")) { return UOS_ENOENT; }
@@ -672,54 +967,57 @@ static int64_t syscall(struct app *p,uint64_t *regs)
         if (a==UOS_NFD_IOCTL) {
             uint64_t size=regs[RV_A3+1];
             if (b!=RV_HV_FD || !p->hv_fd) { return UOS_EBADF; }
-            void *buf=size ? user_buffer(p,d,(size_t)size,USER_R|USER_W) : NULL;
-            if (!buf) { return UOS_EFAULT; }
             uint8_t copy[424];
             if (size>sizeof(copy)) { return UOS_ERROR; }
-            memcpy(copy,buf,(size_t)size);
+            if (size && !copy_from_user(p,copy,d,(size_t)size)) { return UOS_EFAULT; }
             set_deadline(UINT64_MAX);
             int64_t r=rv_hv_ioctl((uintptr_t)p,(unsigned)c,copy,(size_t)size);
             set_deadline(p->deadline);
-            if (!r) { memcpy(buf,copy,(size_t)size); }
+            if (!r && size && !copy_to_user(p,d,copy,(size_t)size)) { return UOS_EFAULT; }
             return r;
         }
         return UOS_ERROR;
     }
     case UOS_SYS_ALLOC_PAGES:
-        if (a!=1 || p->heap) { return UOS_ENOSPC; }
-        p->heap=true;map_page(p,USER_PAGES-1,USER_R|USER_W);
-        rv_satp(address_space(p));return USER_TOP;
+        if (!a || a>16) { return UOS_ERROR; }
+        return rv_vm_map(p,0,a*RV_PAGE,UOS_READ|UOS_WRITE,UOS_MAP_ANON|UOS_MAP_PRIVATE);
     case UOS_SYS_FREE_PAGES:
-        if (a!=USER_TOP || !p->heap) { return UOS_ERROR; }
-        memset((void *)(uintptr_t)(p->backing+(USER_PAGES-1)*RV_PAGE),0,RV_PAGE);
-        p->leaf[USER_PAGES-1]=0;p->heap=false;rv_satp(address_space(p));return 0;
+        return rv_vm_unmap(p,a,0,true);
+    case UOS_SYS_RESIZE_PAGES:
+        return rv_vm_resize(p,a,b);
+    case UOS_SYS_MMAP:
+        return rv_vm_map(p,a,b,c,d);
+    case UOS_SYS_MUNMAP:
+        return rv_vm_unmap(p,a,b,false);
+    case UOS_SYS_MPROTECT:
+        return rv_vm_protect(p,a,b,c);
+    case UOS_SYS_FUTEX_WAIT:case UOS_SYS_FUTEX_WAKE:
+        return rv_pi_call(p,a,b,call==UOS_SYS_FUTEX_WAKE);
     case UOS_SYS_SPAWN:case UOS_SYS_SPAWN_EX:case UOS_SYS_SPAWN_IO:case UOS_SYS_SPAWN_APPEND:
         if (a%_Alignof(struct app_args)) { return UOS_EFAULT; }
-        return spawn(p,user_buffer(p,a,sizeof(struct app_args),USER_R),b,
-                     call==UOS_SYS_SPAWN ? 0 : c,call==UOS_SYS_SPAWN_EX ? d :
+        return spawn(p,a,b,call==UOS_SYS_SPAWN ? 0 : c,call==UOS_SYS_SPAWN_EX ? d :
                      call==UOS_SYS_SPAWN_APPEND ? UOS_SPAWN_STDOUT_APPEND : 0);
     case UOS_SYS_FORK:return fork_app(p,regs);
     case UOS_SYS_WAIT:
         if (!a || a!=p->child) { return UOS_ERROR; }
         p->child=0;return p->child_status;
     case UOS_SYS_ENV_GET: {
-        if (b!=4) { return UOS_ENOENT; }
-        const char *name=user_buffer(p,a,4,USER_R);
-        if (!name) { return UOS_EFAULT; }
+        char name[5];
+        if (b!=4 || !copy_from_user(p,name,a,4)) { return b!=4 ? UOS_ENOENT : UOS_EFAULT; }
         if (name[0]!='P' || name[1]!='A' || name[2]!='T' || name[3]!='H') { return UOS_ENOENT; }
         static const char search[]="/boot";
         if (d<sizeof(search)) { return UOS_ENOSPC; }
-        char *out=user_buffer(p,c,sizeof(search),USER_W);
-        if (!out) { return UOS_EFAULT; }
-        memcpy(out,search,sizeof(search));return sizeof(search)-1;
+        return copy_to_user(p,c,search,sizeof(search)) ? (int64_t)(sizeof(search)-1) : UOS_EFAULT;
     }
     case UOS_SYS_STAT:case UOS_SYS_READDIR: {
         bool stat=call==UOS_SYS_STAT;
         uint64_t address=stat ? c : d;
-        if (address%_Alignof(struct uos_entry)) { return UOS_EFAULT; }
-        struct uos_entry *entry=user_buffer(p,address,sizeof(*entry),USER_W);
-        if (!entry || !path_copy(p,a,b,path)) { return UOS_EFAULT; }
-        if (stat) { return stat_file(p,path,entry); }
+        struct uos_entry entry={0};
+        if (address%_Alignof(struct uos_entry) || !path_copy(p,a,b,path)) { return UOS_EFAULT; }
+        if (stat) {
+            int64_t r=stat_file(p,path,&entry);
+            return r<0 ? r : copy_to_user(p,address,&entry,sizeof(entry)) ? r : UOS_EFAULT;
+        }
         if (c>=UOS_DIRECTORY_ENTRIES) { return UOS_ERROR; }
         struct listing list={.remaining=(unsigned)c};
         const char *fat=boot_path(p,path);
@@ -730,7 +1028,7 @@ static int64_t syscall(struct app *p,uint64_t *regs)
             fat ? fat32_list(&boot,fat,list_boot,&list) :
             ramfs_list(p->cwd<0 ? 0 : p->cwd,path,list_ram,&list);
         if (r!=FS_OK) { return UOS_ENOENT; }
-        if (list.found) { *entry=list.entry; }
+        if (list.found && !copy_to_user(p,address,&list.entry,sizeof(list.entry))) { return UOS_EFAULT; }
         return list.found;
     }
     case UOS_SYS_CHDIR:
@@ -749,16 +1047,36 @@ static int64_t syscall(struct app *p,uint64_t *regs)
         }
         return ramfs_chdir(p->cwd<0 ? 0 : p->cwd,path,&p->cwd)==FS_OK ? 0 : UOS_ENOENT;
     case UOS_SYS_OPEN:
-        if (c!=UOS_READ) { return UOS_EACCES; }
-        return path_copy(p,a,b,path) ? open_file(p,path) : UOS_EFAULT;
+        return path_copy(p,a,b,path) ? open_file(p,path,(unsigned)c) : UOS_EFAULT;
+    case UOS_SYS_FSTAT: {
+        if (!a || a>HANDLES || !p->files[a-1].live) { return UOS_EBADF; }
+        const struct file *f=&p->files[a-1];
+        struct uos_file_info info={.bytes=f->size,.offset=f->offset,.flags=f->flags&(UOS_READ|UOS_WRITE)};
+        return copy_to_user(p,b,&info,sizeof(info)) ? 0 : UOS_EFAULT;
+    }
     case UOS_SYS_CLOSE:
         if (!a || a>HANDLES || !p->files[a-1].live) { return UOS_EBADF; }
-        p->files[a-1].live=false;return 0;
+        return close_file(&p->files[a-1]);
     case UOS_SYS_READ: {
         if (!a || a>HANDLES || !p->files[a-1].live) { return UOS_EBADF; }
-        void *out=c<=4096 ? user_buffer(p,b,(size_t)c,USER_W) : NULL;
-        if (!out) { return UOS_EFAULT; }
-        return file_read(&p->files[a-1],out,(size_t)c);
+        if (c>4096 || !check_user_range(p,b,(size_t)c,USER_W)) { return UOS_EFAULT; }
+        uint8_t buf[4096];
+        int64_t r=file_read(&p->files[a-1],buf,(size_t)c);
+        if (r>0 && !copy_to_user(p,b,buf,(size_t)r)) { return UOS_EFAULT; }
+        return r;
+    }
+    case UOS_SYS_WRITE_FILE: {
+        if (!a || a>HANDLES || !p->files[a-1].live) { return UOS_EBADF; }
+        struct file *file=&p->files[a-1];
+        if (!file->writable || !(file->flags&UOS_WRITE)) { return UOS_EACCES; }
+        if (c>4096 || !check_user_range(p,b,(size_t)c,USER_R)) { return UOS_EFAULT; }
+        if (!c) { return 0; }
+        size_t at=(file->flags&UOS_APPEND) ? file->size : file->offset;
+        if (at>file->capacity || c>file->capacity-at) { return UOS_ENOSPC; }
+        if (!copy_from_user(p,file->buf+at,b,(size_t)c)) { return UOS_EFAULT; }
+        file->offset=at+(size_t)c;
+        if (file->offset>file->size) { file->size=file->offset; }
+        return (int64_t)c;
     }
     case UOS_SYS_SYNC:return data_volume.ready ? data_error(persist_sync(&data_volume)) : 0;
     case UOS_SYS_REPLACE:case UOS_SYS_MKDIR:case UOS_SYS_REMOVE:case UOS_SYS_RENAME: {
@@ -775,9 +1093,15 @@ static int64_t syscall(struct app *p,uint64_t *regs)
             if (!data_path(p,other,target)) { return UOS_ERROR; }
             return data_error(persist_rename(&data_volume,relative,target));
         }
-        const char *bytes=d<=DATA_V5_FILE_BYTES ? user_buffer(p,c,(size_t)d,USER_R) : NULL;
-        if (!bytes && d) { return UOS_EFAULT; }
-        enum fs_result r=persist_write(&data_volume,relative,bytes,(size_t)d,false);
+        uint8_t *payload=NULL;
+        if (d>DATA_V5_FILE_BYTES) { return UOS_EFAULT; }
+        if (d) {
+            payload=kmalloc((size_t)d);
+            if (!payload) { return UOS_ENOMEM; }
+            if (!copy_from_user(p,payload,c,(size_t)d)) { (void)kfree(payload);return UOS_EFAULT; }
+        }
+        enum fs_result r=persist_write(&data_volume,relative,payload ? (const char *)payload : "",(size_t)d,false);
+        if (payload && !kfree(payload)) { rv_fail("RV64 replace buffer release"); }
         return r==FS_OK ? (int64_t)d : data_error(r);
     }
     default:return UOS_ERROR;

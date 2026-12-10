@@ -127,6 +127,26 @@ static void relocation(void)
     assert(!app_elf_dynamic(bytes,&image,&dynamic));
     puts("PASS: PIE relative relocations respect load bias, writable targets and exact table bounds.");
 }
+static void machine_check(void)
+{
+    uint16_t machine=0;
+    genesis();
+    assert(app_elf_machine(bytes,1024,&machine) && machine==183u);
+    p16(bytes+18,62u);p16(bytes+16,2);
+    assert(app_elf_machine(bytes,1024,&machine) && machine==62u);
+    p16(bytes+18,243u);p16(bytes+16,3);
+    assert(app_elf_machine(bytes,1024,&machine) && machine==243u);
+    memcpy(bytes,seed,sizeof(bytes));bytes[4]=1;
+    assert(!app_elf_machine(bytes,1024,&machine));
+    memcpy(bytes,seed,sizeof(bytes));p16(bytes+16,1);
+    assert(!app_elf_machine(bytes,1024,&machine));
+    memcpy(bytes,seed,sizeof(bytes));p16(bytes+56,0);
+    assert(!app_elf_machine(bytes,1024,&machine));
+    memcpy(bytes,seed,sizeof(bytes));p64(bytes+32,960);p16(bytes+56,2);
+    assert(!app_elf_machine(bytes,1024,&machine));
+    assert(!app_elf_machine(NULL,1024,&machine) && !app_elf_machine(seed,1024,NULL) && !app_elf_machine(seed,63,&machine));
+    puts("PASS: ELF64LE machine header inspection validates class, type, and program-header bounds.");
+}
 static void mutation(void)
 {
     genesis();uint32_t random=0x93284717;
@@ -141,7 +161,7 @@ static void mutation(void)
 }
 int main(int argc,char **argv)
 {
-    cases();mutation();relocation();
+    cases();mutation();relocation();machine_check();
     for (int i=1;i<argc;++i) {
         FILE *f=fopen(argv[i],"rb");assert(f);assert(!fseek(f,0,SEEK_END));long size=ftell(f);assert(size>=64 && size<=APP_ELF_MAX_BYTES);rewind(f);
         unsigned char *file=malloc((size_t)size);assert(file);

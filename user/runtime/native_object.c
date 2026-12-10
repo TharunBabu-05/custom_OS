@@ -11,6 +11,17 @@ uint64_t obj_get(const unsigned char *p,unsigned bytes)
 }
 static size_t align_to(size_t n,size_t align) { return (n+align-1)&~(align-1); }
 
+static unsigned obj_machine(void)
+{
+#if defined(__x86_64__)
+    return 62u;
+#elif defined(__riscv) && __riscv_xlen==64
+    return 243u;
+#else
+    return 183u;
+#endif
+}
+
 static void section(unsigned char *p,unsigned name,unsigned type,uint64_t flags,size_t at,size_t bytes,
                     unsigned link,unsigned info,unsigned align,unsigned entry)
 {
@@ -82,7 +93,7 @@ bool native_object(const struct native_image *image,const struct obj_output *out
         }
     }
     memcpy(object,"\177ELF\2\1\1",7);
-    dev_le(object+16,1,2);dev_le(object+18,183,2);dev_le(object+20,1,4);dev_le(object+40,64,8);
+    dev_le(object+16,1,2);dev_le(object+18,obj_machine(),2);dev_le(object+20,1,4);dev_le(object+40,64,8);
     dev_le(object+52,64,2);dev_le(object+58,64,2);dev_le(object+60,SECTIONS,2);dev_le(object+62,SHSTR,2);
     return uos_replace(path,object,at)==(int64_t)at;
 }
@@ -133,7 +144,7 @@ bool obj_symbol(const struct obj_view *o,unsigned i,struct obj_symbol *out)
 bool obj_open(struct obj_view *o,const void *blob,size_t bytes)
 {
     const unsigned char *p=blob;
-    if (bytes<64 || memcmp(p,"\177ELF\2\1\1",7) || obj_get(p+16,2)!=1 || obj_get(p+18,2)!=183 ||
+    if (bytes<64 || memcmp(p,"\177ELF\2\1\1",7) || obj_get(p+16,2)!=1 || obj_get(p+18,2)!=obj_machine() ||
         obj_get(p+20,4)!=1 || obj_get(p+52,2)!=64 || obj_get(p+58,2)!=64 || obj_get(p+56,2)) { return false; }
     *o=(struct obj_view){.data=p,.bytes=bytes,.shoff=obj_get(p+40,8),.sections=(unsigned)obj_get(p+60,2)};
     if (!o->sections || o->sections>64 || !inside(o,o->shoff,o->sections*64u)) { return false; }

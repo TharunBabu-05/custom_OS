@@ -261,8 +261,22 @@ void x86_worker_handle_ipi(void)
     /* No-op beyond waking HLT cleanly inside common IRQ handler. */
 }
 
+void x86_init_fpu(void)
+{
+    uint64_t cr0,cr4;
+    __asm__ volatile("mov %%cr0,%0":"=r"(cr0));
+    cr0=(cr0&~(UINT64_C(1)<<2))|(UINT64_C(1)<<1)|(UINT64_C(1)<<5);
+    __asm__ volatile("mov %0,%%cr0"::"r"(cr0):"memory");
+    __asm__ volatile("mov %%cr4,%0":"=r"(cr4));
+    cr4|=(UINT64_C(1)<<9)|(UINT64_C(1)<<10);
+    __asm__ volatile("mov %0,%%cr4"::"r"(cr4):"memory");
+    uint32_t mxcsr=0x1f80u;
+    __asm__ volatile("fninit; ldmxcsr %0"::"m"(mxcsr):"memory");
+}
+
 _Noreturn void x86_ap_main(unsigned lapic)
 {
+    x86_init_fpu();
     struct cpu_local *cpu=&cpus[lapic];
     unsigned slot=__atomic_fetch_add(&total_cpus,1,__ATOMIC_ACQ_REL);
     cpu->lapic_id=lapic;
@@ -327,6 +341,7 @@ static void run_worker_epoch(unsigned epoch,unsigned op,uint64_t va)
 
 void x86_cpu_bsp_init(unsigned bsp_lapic)
 {
+    x86_init_fpu();
     bsp_lapic_id=bsp_lapic;
     struct cpu_local *bsp=&cpus[bsp_lapic];
     bsp->lapic_id=bsp_lapic;

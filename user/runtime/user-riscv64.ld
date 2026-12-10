@@ -9,5 +9,5 @@ SECTIONS {
     .data ALIGN(4096) : { *(.data .data.* .sdata .sdata.*) } :rw
     .bss (NOLOAD) : { *(.bss .bss.* .sbss .sbss.* COMMON) } :rw
     /DISCARD/ : { *(.comment .eh_frame .riscv.attributes) }
-    ASSERT(. <= 0x40040000, "RV64 application exceeds its mapped image region")
+    ASSERT(. <= 0x400c0000, "RV64 application exceeds its mapped image region")
 }

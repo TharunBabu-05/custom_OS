@@ -31,25 +31,47 @@ static unsigned char module[MAX_MODULE];
 static int64_t files[2]={-1,-1};
 static bool closed[3];
 
-enum { JIT_LOCALS=8,JIT_STACK=8,JIT_WORDS=1024,JIT_FUNCTIONS=16 };
+enum { JIT_LOCALS=8,JIT_STACK=8,JIT_BYTES=4096,JIT_FUNCTIONS=16 };
 typedef uint32_t (*jit_entry)(const uint64_t *);
 static jit_entry native[FUNCS];
 static unsigned native_count,native_calls,interpreted_calls;
-static uint32_t machine[JIT_WORDS];
+static _Alignas(4) uint8_t machine[JIT_BYTES];
 
+#if defined(__aarch64__)
 static uint32_t move_w(unsigned dst,unsigned src)
 { return 0x2a0003e0u|(src<<16)|dst; }
+#elif defined(__x86_64__)
+static unsigned emit_x86(unsigned pos,const uint8_t *src,unsigned len)
+{
+    if (pos+len>JIT_BYTES) { return JIT_BYTES+1; }
+    memcpy(machine+pos,src,len);
+    return pos+len;
+}
+#elif defined(__riscv) && __riscv_xlen==64
+static uint32_t rv_r(unsigned f7,unsigned rs2,unsigned rs1,unsigned f3,unsigned rd,unsigned op)
+{ return (f7<<25)|(rs2<<20)|(rs1<<15)|(f3<<12)|(rd<<7)|op; }
 
-/* Each Wasm value lives in a caller-saved W register. x0 retains the
- * checked interpreter argument array until it is replaced by the result. */
+static uint32_t rv_i(uint32_t imm,unsigned rs1,unsigned f3,unsigned rd,unsigned op)
+{ return ((imm&0xfffu)<<20)|(rs1<<15)|(f3<<12)|(rd<<7)|op; }
+
+static uint32_t rv_s(uint32_t imm,unsigned rs2,unsigned rs1,unsigned f3,unsigned op)
+{ return (((imm>>5)&0x7fu)<<25)|(rs2<<20)|(rs1<<15)|(f3<<12)|((imm&0x1fu)<<7)|op; }
+
+static uint32_t rv_u(uint32_t imm,unsigned rd,unsigned op)
+{ return (imm&0xfffff000u)|(rd<<7)|op; }
+#endif
+
 static unsigned compile_i32(const struct function *fn)
 {
     const struct type *type=&types[fn->type];
     if (fn->import || type->result!=I32 || fn->locals>JIT_LOCALS) { return 0; }
     for (unsigned i=0;i<type->parameters;++i) { if (type->param[i]!=I32) { return 0; } }
+#if defined(__aarch64__)
+    enum { JIT_WORDS=JIT_BYTES/4 };
+    uint32_t *code=(uint32_t *)(void *)machine;
     unsigned words=0,depth=0;
     for (unsigned i=0;i<fn->locals;++i) {
-        machine[words++]=i<type->parameters ? 0xb9400000u|((2*i)<<10)|(i+2) : move_w(i+2,31);
+        code[words++]=i<type->parameters ? 0xb9400000u|((2*i)<<10)|(i+2) : move_w(i+2,31);
     }
     for (unsigned pc=fn->first;pc<fn->end;++pc) {
         if (words>JIT_WORDS-3) { return 0; }
@@ -58,20 +80,20 @@ static unsigned compile_i32(const struct function *fn)
         switch (in->op) {
         case W_END:
             if (pc+1!=fn->end || depth!=1) { return 0; }
-            machine[words++]=move_w(0,10);
-            machine[words++]=0xd65f03c0u;
-            return words;
+            code[words++]=move_w(0,10);
+            code[words++]=0xd65f03c0u;
+            return words*4u;
         case W_CONST:
         case W_LOCAL_GET:
             if (depth==JIT_STACK) { return 0; }
             if (in->op==W_CONST) {
-                machine[words++]=0x52800000u|((in->a&0xffff)<<5)|top;
-                if (in->a>>16) { machine[words++]=0x72a00000u|((in->a>>16)<<5)|top; }
-            } else { machine[words++]=move_w(top,in->a+2); }
+                code[words++]=0x52800000u|((in->a&0xffff)<<5)|top;
+                if (in->a>>16) { code[words++]=0x72a00000u|((in->a>>16)<<5)|top; }
+            } else { code[words++]=move_w(top,in->a+2); }
             ++depth;break;
         case W_LOCAL_SET:case W_LOCAL_TEE:case W_DROP:
             if (!depth) { return 0; }
-            if (in->op!=W_DROP) { machine[words++]=move_w(in->a+2,top-1); }
+            if (in->op!=W_DROP) { code[words++]=move_w(in->a+2,top-1); }
             if (in->op!=W_LOCAL_TEE) { --depth; }
             break;
         case W_NOP:break;
@@ -84,24 +106,170 @@ static unsigned compile_i32(const struct function *fn)
             };
             if (depth<2 || in->op>=sizeof(operations)/sizeof(*operations) || !operations[in->op]) { return 0; }
             unsigned left=top-2,right=top-1;
-            machine[words++]=operations[in->op]|(right<<16)|(left<<5)|left;
+            code[words++]=operations[in->op]|(right<<16)|(left<<5)|left;
             --depth;
             break;
         }
         }
     }
     return 0;
+#elif defined(__x86_64__)
+    static const uint8_t prologue[]={0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x83,0xec,40};
+    unsigned pos=emit_x86(0,prologue,sizeof(prologue)),depth=0;
+    for (unsigned i=0;i<fn->locals;++i) {
+        if (i<type->parameters) {
+            uint8_t load[]={0x8b,0x47,(uint8_t)(8u*i),0x89,0x44,0x24,(uint8_t)(4u*i)};
+            pos=emit_x86(pos,load,sizeof(load));
+        } else {
+            uint8_t zero[]={0xc7,0x44,0x24,(uint8_t)(4u*i),0,0,0,0};
+            pos=emit_x86(pos,zero,sizeof(zero));
+        }
+        if (pos>JIT_BYTES) { return 0; }
+    }
+    for (unsigned pc=fn->first;pc<fn->end;++pc) {
+        const struct code *in=&program[pc];
+        unsigned top=depth;
+        switch (in->op) {
+        case W_END: {
+            if (pc+1!=fn->end || depth!=1) { return 0; }
+            static const uint8_t epilogue[]={
+                0x44,0x89,0xc0,0x48,0x83,0xc4,40,0x41,0x5f,0x41,0x5e,0x41,0x5d,0x41,0x5c,0xc3
+            };
+            pos=emit_x86(pos,epilogue,sizeof(epilogue));
+            return pos<=JIT_BYTES ? pos : 0;
+        }
+        case W_CONST:
+        case W_LOCAL_GET:
+            if (depth==JIT_STACK) { return 0; }
+            if (in->op==W_CONST) {
+                uint32_t v=in->a;
+                uint8_t mov[]={0x41,(uint8_t)(0xb8u+top),(uint8_t)v,(uint8_t)(v>>8),(uint8_t)(v>>16),(uint8_t)(v>>24)};
+                pos=emit_x86(pos,mov,sizeof(mov));
+            } else {
+                uint8_t get[]={0x44,(uint8_t)0x8b,(uint8_t)(0x44u|(top<<3)),0x24,(uint8_t)(4u*in->a)};
+                pos=emit_x86(pos,get,sizeof(get));
+            }
+            ++depth;break;
+        case W_LOCAL_SET:case W_LOCAL_TEE:case W_DROP:
+            if (!depth) { return 0; }
+            if (in->op!=W_DROP) {
+                uint8_t put[]={0x44,0x89,(uint8_t)(0x44u|((top-1u)<<3)),0x24,(uint8_t)(4u*in->a)};
+                pos=emit_x86(pos,put,sizeof(put));
+            }
+            if (in->op!=W_LOCAL_TEE) { --depth; }
+            break;
+        case W_NOP:break;
+        default: {
+            static const uint8_t alu_op[]={
+                [0x6a]=0x01,[0x6b]=0x29,[0x71]=0x21,[0x72]=0x09,[0x73]=0x31
+            };
+            static const uint8_t shift_ext[]={
+                [0x74]=0xe0,[0x75]=0xf8,[0x76]=0xe8,[0x78]=0xc8
+            };
+            if (depth<2) { return 0; }
+            unsigned left=top-2,right=top-1;
+            if (in->op==0x6c) {
+                uint8_t mul[]={0x45,0x0f,0xaf,(uint8_t)(0xc0u|(left<<3)|right)};
+                pos=emit_x86(pos,mul,sizeof(mul));
+            } else if (in->op<sizeof(alu_op) && alu_op[in->op]) {
+                uint8_t insn[]={0x45,alu_op[in->op],(uint8_t)(0xc0u|(right<<3)|left)};
+                pos=emit_x86(pos,insn,sizeof(insn));
+            } else if (in->op<sizeof(shift_ext) && shift_ext[in->op]) {
+                uint8_t sh[]={0x44,0x89,(uint8_t)(0xc1u|(right<<3)),0x41,0xd3,(uint8_t)(shift_ext[in->op]|left)};
+                pos=emit_x86(pos,sh,sizeof(sh));
+            } else { return 0; }
+            --depth;
+            break;
+        }
+        }
+        if (pos>JIT_BYTES) { return 0; }
+    }
+    return 0;
+#elif defined(__riscv) && __riscv_xlen==64
+    enum { JIT_WORDS=JIT_BYTES/4 };
+    static const uint8_t stack_reg[JIT_STACK]={5,6,7,11,12,13,14,15};
+    uint32_t *code=(uint32_t *)(void *)machine;
+    unsigned words=0,depth=0;
+    code[words++]=rv_i((uint32_t)-64,2,0,2,0x13);
+    for (unsigned i=0;i<JIT_LOCALS;++i) { code[words++]=rv_s(8u*i,18u+i,2,3,0x23); }
+    for (unsigned i=0;i<fn->locals;++i) {
+        code[words++]=i<type->parameters ? rv_i(8u*i,10,2,18u+i,0x03) : rv_i(0,0,0,18u+i,0x13);
+    }
+    for (unsigned pc=fn->first;pc<fn->end;++pc) {
+        if (words>JIT_WORDS-12) { return 0; }
+        const struct code *in=&program[pc];
+        switch (in->op) {
+        case W_END:
+            if (pc+1!=fn->end || depth!=1) { return 0; }
+            code[words++]=rv_i(0,stack_reg[0],0,10,0x1b);
+            for (unsigned i=0;i<JIT_LOCALS;++i) { code[words++]=rv_i(8u*i,2,3,18u+i,0x03); }
+            code[words++]=rv_i(64,2,0,2,0x13);
+            code[words++]=rv_i(0,1,0,0,0x67);
+            return words*4u;
+        case W_CONST:
+        case W_LOCAL_GET: {
+            if (depth==JIT_STACK) { return 0; }
+            unsigned dst=stack_reg[depth];
+            if (in->op==W_CONST) {
+                int32_t lo=(int32_t)((in->a&0xfffu)^0x800u)-0x800;
+                uint32_t hi=in->a-(uint32_t)lo;
+                if (hi) {
+                    code[words++]=rv_u(hi,dst,0x37);
+                    if (lo) { code[words++]=rv_i((uint32_t)lo,dst,0,dst,0x1b); }
+                } else {
+                    code[words++]=rv_i((uint32_t)lo,0,0,dst,0x1b);
+                }
+            } else { code[words++]=rv_i(0,18u+in->a,0,dst,0x13); }
+            ++depth;break;
+        }
+        case W_LOCAL_SET:case W_LOCAL_TEE:case W_DROP:
+            if (!depth) { return 0; }
+            if (in->op!=W_DROP) { code[words++]=rv_i(0,stack_reg[depth-1],0,18u+in->a,0x13); }
+            if (in->op!=W_LOCAL_TEE) { --depth; }
+            break;
+        case W_NOP:break;
+        default: {
+            if (depth<2) { return 0; }
+            unsigned left=stack_reg[depth-2],right=stack_reg[depth-1];
+            switch (in->op) {
+            case 0x6a:code[words++]=rv_r(0x00,right,left,0,left,0x3b);break;
+            case 0x6b:code[words++]=rv_r(0x20,right,left,0,left,0x3b);break;
+            case 0x6c:code[words++]=rv_r(0x01,right,left,0,left,0x3b);break;
+            case 0x71:code[words++]=rv_r(0x00,right,left,7,left,0x33);break;
+            case 0x72:code[words++]=rv_r(0x00,right,left,6,left,0x33);break;
+            case 0x73:code[words++]=rv_r(0x00,right,left,4,left,0x33);break;
+            case 0x74:code[words++]=rv_r(0x00,right,left,1,left,0x3b);break;
+            case 0x75:code[words++]=rv_r(0x20,right,left,5,left,0x3b);break;
+            case 0x76:code[words++]=rv_r(0x00,right,left,5,left,0x3b);break;
+            case 0x78:
+                code[words++]=rv_r(0x00,right,left,5,28,0x3b);
+                code[words++]=rv_r(0x20,right,0,0,29,0x3b);
+                code[words++]=rv_r(0x00,29,left,1,29,0x3b);
+                code[words++]=rv_r(0x00,29,28,6,left,0x33);
+                break;
+            default:return 0;
+            }
+            --depth;
+            break;
+        }
+        }
+    }
+    return 0;
+#else
+    (void)fn;
+    return 0;
+#endif
 }
 
 static void prepare_jit(void)
 {
     for (unsigned i=0;i<function_count && native_count<JIT_FUNCTIONS;++i) {
-        unsigned words=compile_i32(&funcs[i]);
-        if (!words) { continue; }
+        unsigned bytes=compile_i32(&funcs[i]);
+        if (!bytes) { continue; }
         int64_t address=uos_mmap(NULL,sizeof(machine),UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON|UOS_MAP_JIT,0,0);
         if (address<0) { return; }
         void *code=(void *)(uintptr_t)address;
-        memcpy(code,machine,words*sizeof(*machine));
+        memcpy(code,machine,bytes);
         if (uos_mprotect(code,sizeof(machine),UOS_READ|UOS_PROT_EXEC)) {
             (void)uos_munmap(code,sizeof(machine));return;
         }

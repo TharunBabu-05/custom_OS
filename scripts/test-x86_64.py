@@ -10,6 +10,29 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+WASM = runpy.run_path(str(Path(__file__).with_name("wasm_fixtures.py")))
+
+
+def verify_wasm(guest, writable):
+    print(guest.check("run /boot/JITWX.ELF", "PASS: one-way JIT W^X", 45))
+    guest.wait("child exit=0", 45)
+    for mod in ("QTESTWLP.BIN", "QTESTWNM.BIN"):
+        guest.check(f"uwasm /boot/{mod}", "child exit=0", 45)
+    for trap_cmd in ("uwasm /boot/QTESTWNF.BIN", "uwasm --jit /boot/QTESTWOB.BIN"):
+        guest.check(trap_cmd, "uwasm: execution trap or resource limit", 45)
+        guest.wait("child exit=1", 45)
+    lines = []
+    for cmd in ("uwasm --profile /boot/QTESTJOP.BIN", "uwasm --jit /boot/QTESTJOP.BIN",
+                "uwasm --profile /boot/QTESTJIT.BIN", "uwasm --jit /boot/QTESTJIT.BIN"):
+        lines.append(guest.check(cmd, "uwasm: elapsed_us=", 45))
+        guest.wait("child exit=0", 45)
+    prof_us, jit_us = WASM["verify_jit_profiles"](lines)
+    print(f"PASS: x86_64 Wasm JIT ops and speedup verified ({prof_us} us interpreted, {jit_us} us JIT).")
+    if writable:
+        guest.check("uwasm /boot/QTESTWIO.BIN /boot/QTESTIN.BIN /data/wasm-copy", "child exit=0", 45)
+        guest.check("cat /data/wasm-copy", "cat /data/wasm-copy", 45)
+        if guest.wait("wasmcopy", 45) != "wasmcopy":
+            raise RuntimeError("Unexpected Wasm I/O output on /data")
 
 
 def shell_command(guest, command, timeout=45):
@@ -207,6 +230,8 @@ def boot_with_network(image, disk, network, check, firmware):
             if check in ("readonly", "uefi"):
                 guest.check("run -t 1 /boot/SPIN.ELF", "EL0 timeout test: infinite user loop.", 45)
                 guest.wait("child exit=124", 45)
+            if check in ("readonly", "write", "uefi"):
+                verify_wasm(guest, check == "write")
             if check == "write":
                 shell_command(guest, "mkdir /data/x64")
                 shell_command(guest, "write /data/x64/source persisted-x86")

@@ -17,8 +17,7 @@ EOC = 0x0FFFFFFF
 
 def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", efi_app=None, boot_sectors=TOTAL):
     first_application = 2 if efi_app else 1
-    if len(applications) > 16 - first_application:
-        raise ValueError("The boot directory has one cluster")
+    root_clusters = max(1, (first_application + len(applications) + 15) // 16)
     mbr = bytearray(SECTOR)
     mbr[450] = 0xEF if efi_app else 0x0C
     fat_sectors = FAT_SECTORS if boot_sectors == TOTAL else (boot_sectors * 4 + SECTOR - 1) // SECTOR
@@ -44,11 +43,13 @@ def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", 
     boot[71:90] = label + b"FAT32   "
     boot[510:512] = b"\x55\xaa"
     fat = bytearray(fat_sectors * SECTOR)
-    struct.pack_into("<III", fat, 0, 0x0FFFFFF8, EOC, EOC)
-    directory = bytearray(SECTOR)
+    struct.pack_into("<II", fat, 0, 0x0FFFFFF8, EOC)
+    for cluster in range(2, 2 + root_clusters):
+        struct.pack_into("<I", fat, cluster * 4, EOC if cluster == 1 + root_clusters else cluster + 1)
+    directory = bytearray(root_clusters * SECTOR)
     directory[:11] = label
     directory[11] = 8
-    nxt = 5 if efi_app else 3
+    nxt = 2 + root_clusters
     names = set()
     with destination.open("wb") as disk:
         def write(lba, data):
@@ -77,16 +78,18 @@ def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", 
 
         write(data_start, persistent)
         if efi_app:
-            directory_entry(directory, 32, b"EFI        ", 3, 0x10)
+            efi_cluster, boot_cluster = nxt, nxt + 1
+            nxt += 2
+            directory_entry(directory, 32, b"EFI        ", efi_cluster, 0x10)
             efi_dir, boot_dir = bytearray(SECTOR), bytearray(SECTOR)
-            for parent, cluster, parent_cluster in ((efi_dir, 3, 0), (boot_dir, 4, 3)):
+            for parent, cluster, parent_cluster in ((efi_dir, efi_cluster, 0), (boot_dir, boot_cluster, efi_cluster)):
                 directory_entry(parent, 0, b".          ", cluster, 0x10)
                 directory_entry(parent, 32, b"..         ", parent_cluster, 0x10)
                 struct.pack_into("<I", fat, cluster*4, EOC)
-            directory_entry(efi_dir, 64, b"BOOT       ", 4, 0x10)
+            directory_entry(efi_dir, 64, b"BOOT       ", boot_cluster, 0x10)
             regular(boot_dir, 2, efi_app, b"BOOTX64 EFI")
-            write(data_lba + 1, efi_dir)
-            write(data_lba + 2, boot_dir)
+            write(data_lba + efi_cluster - 2, efi_dir)
+            write(data_lba + boot_cluster - 2, boot_dir)
         for slot, application in enumerate(applications, first_application):
             stem, suffix = application.name.upper().split(".")
             name = f"{stem:8s}{suffix:3s}".encode("ascii")
