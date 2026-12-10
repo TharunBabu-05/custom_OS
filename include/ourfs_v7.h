@@ -24,7 +24,8 @@ enum fs_result ourfs_v7_replay(const struct ourfs_v7_journal *);
 /* Prototype volume layout. A superblock defines 4 KiB allocation units,
  * contiguous inode and bitmap areas, and the beginning of metadata/data space. */
 enum { OURFS_V7_BLOCK_SECTORS=8,OURFS_V7_INODES=4096,OURFS_V7_CHECKED=1,OURFS_V7_OWNERS=2,
-       OURFS_V7_LEAF_ROWS=8,OURFS_V7_WRITE_MAX=2*1024*1024,OURFS_V7_MUTATION_EDITS=20 };
+       OURFS_V7_LEAF_ROWS=8,OURFS_V7_INDEX_ROWS=9,OURFS_V7_TREE_MAX_LEVEL=4,
+       OURFS_V7_INODE_EXT_SLOTS=8,OURFS_V7_WRITE_MAX=2*1024*1024,OURFS_V7_MUTATION_EDITS=20 };
 struct ourfs_v7_volume {
     const struct block_device *device;
     uint64_t first,blocks,inodes,bitmap,data;
@@ -33,9 +34,20 @@ struct ourfs_v7_volume {
     unsigned uid,gid,umask; /* Request credentials. Newly opened volumes use UID 0. */
     struct ourfs_v7_journal journal;
 };
+struct ourfs_v7_repair_report {
+    unsigned journal_replayed;
+    unsigned journal_cleared;
+    unsigned staging_reclaimed;
+    unsigned inodes_cleared;
+    unsigned inode_blocks_reclaimed;
+    unsigned extent_errors_cleared;
+    unsigned bitmap_fixed;
+};
 enum fs_result ourfs_v7_volume_open(struct ourfs_v7_volume *,const struct block_device *,uint64_t first);
+unsigned ourfs_v7_total_inodes(const struct ourfs_v7_volume *);
 size_t ourfs_v7_workspace(const struct ourfs_v7_volume *);
 enum fs_result ourfs_v7_validate(const struct ourfs_v7_volume *,void *workspace,size_t);
+enum fs_result ourfs_v7_repair(const struct ourfs_v7_volume *,void *workspace,size_t,struct ourfs_v7_repair_report *);
 enum fs_result ourfs_v7_stat(const struct ourfs_v7_volume *,const char *,bool *directory,uint64_t *bytes);
 enum fs_result ourfs_v7_metadata(const struct ourfs_v7_volume *,const char *,struct fs_metadata *);
 enum fs_result ourfs_v7_list(const struct ourfs_v7_volume *,const char *,ramfs_emit,void *);

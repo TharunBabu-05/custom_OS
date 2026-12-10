@@ -26,7 +26,7 @@ static enum block_result sync_file(void *file)
 
 int main(int argc,char **argv)
 {
-    bool replay=false,volume_selected=false;
+    bool replay=false,repair=false,volume_selected=false;
     uint64_t first=0;
     struct ourfs_v7_journal log={0};
     if (argc<5 || !number(argv[2],&log.start) ||
@@ -34,6 +34,7 @@ int main(int argc,char **argv)
     for (int i=5;i<argc;++i) {
         uint64_t value;
         if (!strcmp(argv[i],"--replay") && !replay) { replay=true; }
+        else if (!strcmp(argv[i],"--repair") && !repair) { repair=true; }
         else if (!strcmp(argv[i],"--journal-sectors") && !log.log_sectors && i+1<argc &&
                  number(argv[++i],&value) && value>=2 && value<=OURFS_V7_TX_MAX+1) {
             log.log_sectors=(unsigned)value;
@@ -41,13 +42,18 @@ int main(int argc,char **argv)
             volume_selected=true;
         } else { goto usage; }
     }
+    if (repair && !volume_selected) {
+        fputs("fsck-v7: --repair requires --volume LBA\n",stderr);
+        return 2;
+    }
     struct _stat64 info;
     if (_stat64(argv[1],&info) || (info.st_mode&_S_IFMT)!=_S_IFREG ||
         info.st_size<=0 || info.st_size%OURFS_V7_SECTOR) {
         fputs("fsck-v7: expected a regular sector-aligned image file\n",stderr);
         return 1;
     }
-    FILE *image=fopen(argv[1],replay ? "r+b" : "rb");
+    bool writable=replay || repair;
+    FILE *image=fopen(argv[1],writable ? "r+b" : "rb");
     if (!image) { perror("fsck-v7");return 1; }
     if (_fstat64(_fileno(image),&info) || (info.st_mode&_S_IFMT)!=_S_IFREG ||
         info.st_size<=0 || info.st_size%OURFS_V7_SECTOR) {
@@ -55,7 +61,7 @@ int main(int argc,char **argv)
     }
     struct block_device device={
         .sectors=(uint64_t)info.st_size/OURFS_V7_SECTOR,.capacity_known=true,.context=image,
-        .read=read_sector,.write=replay ? write_sector : NULL,.flush=replay ? sync_file : NULL
+        .read=read_sector,.write=writable ? write_sector : NULL,.flush=writable ? sync_file : NULL
     };
     log.device=&device;
     struct ourfs_v7_volume volume;
@@ -65,6 +71,27 @@ int main(int argc,char **argv)
         volume.journal.log_sectors!=(log.log_sectors ? log.log_sectors : OURFS_V7_LOG_SECTORS))) {
         fputs("fsck-v7: journal geometry does not match the volume superblock\n",stderr);
         fclose(image);return 1;
+    }
+    if (repair) {
+        struct ourfs_v7_repair_report report={0};
+        enum fs_result result=FS_NO_SPACE;
+        for (unsigned attempt=0;attempt<2 && result==FS_NO_SPACE;++attempt) {
+            size_t required=ourfs_v7_workspace(&volume);
+            void *workspace=required && required<=256*1024*1024 ? malloc(required) : NULL;
+            result=workspace ? ourfs_v7_repair(&volume,workspace,required,&report) : FS_NO_SPACE;
+            free(workspace);
+        }
+        int closed=fclose(image);
+        if (result!=FS_OK || closed) {
+            fprintf(stderr,"fsck-v7: volume repair failed (%d)\n",result);
+            return 1;
+        }
+        printf("Volume repaired (journal_replayed=%u journal_cleared=%u staging_reclaimed=%u "
+               "inodes_cleared=%u inode_blocks_reclaimed=%u extent_errors_cleared=%u bitmap_fixed=%u).\n",
+               report.journal_replayed,report.journal_cleared,report.staging_reclaimed,
+               report.inodes_cleared,report.inode_blocks_reclaimed,
+               report.extent_errors_cleared,report.bitmap_fixed);
+        return 0;
     }
     bool committed=false;
     enum fs_result result=ourfs_v7_check(&log,&committed);
@@ -93,6 +120,6 @@ int main(int argc,char **argv)
     puts(committed ? (replay ? "Journal replayed and cleared." : "Valid committed redo record.") : "Journal empty.");
     return 0;
 usage:
-    fputs("Usage: fsck-v7 IMAGE JOURNAL_LBA HOME_FIRST_LBA HOME_SECTORS [--journal-sectors N] [--volume LBA] [--replay]\n",stderr);
+    fputs("Usage: fsck-v7 IMAGE JOURNAL_LBA HOME_FIRST_LBA HOME_SECTORS [--journal-sectors N] [--volume LBA] [--replay] [--repair]\n",stderr);
     return 2;
 }

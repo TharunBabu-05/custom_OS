@@ -1,7 +1,12 @@
 """Generate boot fixtures and compare the native image decoder with known pixels."""
 import argparse
+from contextlib import nullcontext
 import ctypes
+
+
+import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import zlib
@@ -53,11 +58,32 @@ def fixtures():
 class Info(ctypes.Structure):
     _fields_ = [("width", ctypes.c_uint32), ("height", ctypes.c_uint32), ("scratch", ctypes.c_size_t)]
 
+def compiler_directory(compiler):
+    resolved = shutil.which(compiler)
+    candidate = Path(resolved) if resolved else Path(compiler)
+    if not candidate.is_absolute():
+        candidate = ROOT / candidate
+    parent = candidate.resolve().parent if candidate.exists() else None
+    return parent if parent and parent.is_dir() else None
+
+
 def verify(compiler):
     library = OUT / "image-decoder.dll"
+    compiler_dir = compiler_directory(compiler)
+    env = os.environ.copy()
+    if compiler_dir is not None:
+        path_value = env.get("PATH", "")
+        env["PATH"] = f"{compiler_dir}{os.pathsep}{path_value}" if path_value else str(compiler_dir)
     subprocess.run([compiler, "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Iinclude",
-                    "-shared", "lib/image_decode.c", "lib/compress.c", "-o", str(library)], cwd=ROOT, check=True)
-    c = ctypes.CDLL(str(library))
+                    "-shared", "lib/image_decode.c", "lib/compress.c", "-o", str(library)],
+                   cwd=ROOT, env=env, check=True)
+    dll_scope = (
+        os.add_dll_directory(str(compiler_dir))
+        if compiler_dir is not None and hasattr(os, "add_dll_directory")
+        else nullcontext()
+    )
+    with dll_scope:
+        c = ctypes.CDLL(str(library))
     c.image_probe.restype = ctypes.c_bool
     c.image_probe.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(Info)]
     c.image_decode.restype = ctypes.c_bool

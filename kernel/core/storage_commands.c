@@ -1,6 +1,7 @@
 #include "block.h"
 #include "sdhci.h"
 #include "vfs.h"
+#include "ourfs_v7.h"
 #include "console.h"
 #include "dt_property.h"
 #include "wifi.h"
@@ -90,30 +91,38 @@ bool storage_mount_boot(void)
     attest_boot_config();
     return vfs_boot_mounted();
 }
+static bool prepare_data_device(struct block_device *selected,bool *crypt_out)
+{
+    *selected=disk;*crypt_out=false;
+    unsigned char header[512];
+    if (block_read(&disk,STORAGE_CRYPT_HEADER_LBA,header)!=BLOCK_OK) {
+        console_write("Could not read the data encryption header sector.\n");return false;
+    }
+    bool crypt=storage_crypt_present(header);
+    if (crypt) {
+        unsigned char mbr[512],password[UOS_PASSWORD_MAX+1];
+        size_t length=0;
+        if (!disk.capacity_known || block_read(&disk,0,mbr)!=BLOCK_OK ||
+            persist_data_partition(mbr,disk.sectors,&encrypted.start,&encrypted.sectors)!=FS_OK) {
+            console_write("Encrypted data partition bounds are invalid.\n");return false;
+        }
+        console_write("OurFS-Crypt password (input hidden):\n");
+        bool ok=console_read_secret(password,sizeof(password),&length) &&
+            storage_crypt_unlock(header,password,length,encrypted.start,encrypted.sectors,keyring_disk_buffer());
+        crypto_wipe(password,sizeof(password));
+        if (!ok) { keyring_disk_clear();console_write("OurFS-Crypt unlock failed.\n");return false; }
+        encrypted.kernel_keys=keyring_disk_buffer();encrypted.raw=disk;encrypted.raw.cached=false;*selected=storage_crypt_device(&encrypted);
+        *crypt_out=true;
+    }
+    return true;
+}
 bool storage_mount_data(void)
 {
     if (!attached || !vfs_boot_mounted()) { console_write("Run storageinit before datainit.\n");return false; }
     if (!vfs_data_mounted()) {
-        struct block_device selected=disk;
-        unsigned char header[512];
-        if (block_read(&disk,STORAGE_CRYPT_HEADER_LBA,header)!=BLOCK_OK) {
-            console_write("Could not read the data encryption header sector.\n");return false;
-        }
-        bool crypt=storage_crypt_present(header);
-        if (crypt) {
-            unsigned char mbr[512],password[UOS_PASSWORD_MAX+1];
-            size_t length=0;
-            if (!disk.capacity_known || block_read(&disk,0,mbr)!=BLOCK_OK ||
-                persist_data_partition(mbr,disk.sectors,&encrypted.start,&encrypted.sectors)!=FS_OK) {
-                console_write("Encrypted data partition bounds are invalid.\n");return false;
-            }
-            console_write("OurFS-Crypt password (input hidden):\n");
-            bool ok=console_read_secret(password,sizeof(password),&length) &&
-                storage_crypt_unlock(header,password,length,encrypted.start,encrypted.sectors,keyring_disk_buffer());
-            crypto_wipe(password,sizeof(password));
-            if (!ok) { keyring_disk_clear();console_write("OurFS-Crypt unlock failed.\n");return false; }
-            encrypted.kernel_keys=keyring_disk_buffer();encrypted.raw=disk;encrypted.raw.cached=false;selected=storage_crypt_device(&encrypted);
-        }
+        struct block_device selected;
+        bool crypt=false;
+        if (!prepare_data_device(&selected,&crypt)) { return false; }
         enum fs_result r=vfs_mount_data(&selected);
         if (r!=FS_OK) {
             if (crypt) { keyring_disk_clear();crypto_wipe(&encrypted,sizeof(encrypted)); }
@@ -133,6 +142,29 @@ static const char *bank_state(enum persist_bank_state state)
         [PERSIST_BANK_VALID]="valid"
     };
     return states[state];
+}
+static void data_repair(void)
+{
+    if (!attached || !vfs_boot_mounted()) { console_write("Run storageinit before datarepair.\n");return; }
+    if (vfs_data_mounted() && !vfs_data_v7()) { console_write("Data repair requires an OurFS v7 partition.\n");return; }
+    struct block_device selected=disk;
+    bool crypt=false;
+    if (!vfs_data_mounted() && !prepare_data_device(&selected,&crypt)) { return; }
+    struct ourfs_v7_repair_report report;
+    enum fs_result r=vfs_data_v7_repair(vfs_data_mounted() ? NULL : &selected,&report);
+    if (crypt) { keyring_disk_clear();crypto_wipe(&encrypted,sizeof(encrypted)); }
+    if (r!=FS_OK) {
+        console_write("Data repair failed for OurFS v7: ");console_write(ramfs_error(r));console_write("\n");
+        return;
+    }
+    console_write("PASS: OurFS v7 repaired (journal_replayed=");console_u64(report.journal_replayed);
+    console_write(" journal_cleared=");console_u64(report.journal_cleared);
+    console_write(" staging_reclaimed=");console_u64(report.staging_reclaimed);
+    console_write(" inodes_cleared=");console_u64(report.inodes_cleared);
+    console_write(" inode_blocks_reclaimed=");console_u64(report.inode_blocks_reclaimed);
+    console_write(" extent_errors_cleared=");console_u64(report.extent_errors_cleared);
+    console_write(" bitmap_fixed=");console_u64(report.bitmap_fixed);
+    console_write(").\n");
 }
 static void data_check(void)
 {
@@ -246,6 +278,7 @@ bool storage_command(const char *line)
         return true;
     }
     if (same(line,"datacheck")) { data_check();return true; }
+    if (same(line,"datarepair")) { data_repair();return true; }
     if (same(line,"datacut")) {
         enum fs_result result=vfs_data_interruption_test();
         if (result==FS_OK) {

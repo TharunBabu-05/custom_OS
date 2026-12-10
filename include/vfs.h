@@ -80,7 +80,9 @@ bool vfs_data_mounted(void);
 bool vfs_data_v7(void);
 enum fs_result vfs_data_snapshot(const char *cwd,const char *source,const char *target);
 enum fs_result vfs_data_snapshot_in(const char *root,const char *cwd,const char *source,const char *target);
+struct ourfs_v7_repair_report;
 enum fs_result vfs_data_v7_check(void);
+enum fs_result vfs_data_v7_repair(const struct block_device *device,struct ourfs_v7_repair_report *report);
 /* Data pages owned directly by the PMM, excluding kernel-heap objects. */
 unsigned vfs_data_owned_pages(void);
 enum fs_result vfs_data_check(struct persist_report *);

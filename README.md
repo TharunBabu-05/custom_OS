@@ -28,9 +28,10 @@ VirtIO Ethernet ARP and ICMP echo.
 ## What works today
 
 Experimental OurFS v7 supports opt-in writes on checked volumes, including
-file reflinks, bounded directory snapshots, journal replay, and SHA-256
-verification of data blocks. QEMU verifies clone and snapshot isolation after
-reboot. The Pi image ships with v5 `/data`.
+multi-level indexed extent trees, dynamic inode table growth, file reflinks,
+multi-transaction directory snapshots, journal replay, `fsck-v7`/`datarepair`
+recovery, and SHA-256 verification of data blocks. QEMU verifies clone,
+snapshot, expansion, and repair recovery after reboot. The Pi image ships with v5 `/data`.
 [OurFS v7 format and recovery](docs/ourfs-v7.md)
 
 The experimental OurGUI compositor manages EL0 windows over local sockets.

@@ -40,29 +40,44 @@ existing disk image. The source image is opened read-only.
 
 Create, replace, truncate, unlink and rename publish inode and allocation
 changes through the redo journal. A reflink publishes a second inode pointing
-to the same immutable extent chain. Updating either file allocates fresh
-blocks before committing the replacement. The last inode to release a chain
+to the same immutable extent tree or leaf chain. Updating either file allocates
+fresh blocks before committing the replacement. The last inode to release a root
 returns its blocks to the free-space bitmap. Writes support files up to
 2 MiB, subject to free space and journal capacity for bitmap changes.
-The validator checks every linked leaf and allows sharing at a chain head.
-Older checked-v7 readers need the updated validator to mount a volume
-containing a multi-leaf checked file. Inode allocation reuses entries in
-the formatted inode table.
+Checked files up to eight blocks (32 KiB) write a single extent leaf, while
+larger files write a multi-level indexed extent tree (`OURIDX7\x80`, up to
+`OURFS_V7_TREE_MAX_LEVEL = 4`, with nine 48-byte child entries per index node
+carrying child sector SHA-256 digests). Readers skip non-overlapping subtrees
+during indexed lookups, and the validator, reader, releaser, and repair engine
+support sparse multi-level trees up to level 4. Inode allocation reuses free
+entries first and expands dynamically by allocating 4 KiB blocks of eight
+512-byte inodes (`ROOT_EXT_COUNT`, 42 direct slots plus one 4 KiB indirect
+table block in root inode 1, up to `OURFS_V7_INODES = 4096`), reclaiming empty
+trailing extension blocks on unlink, rename replacement, aborted staging, and
+repair.
 
 The monitor command `snapshot /data/source /data/checkpoint` copies a
-directory tree in one metadata transaction with no data-block copies. It
-publishes up to 20 entries including the new directory, provided that many
-free inode slots exist. Snapshot files share immutable leaves and diverge on
-write. A snapshot of `/data` itself requires that the volume fit the same
-transaction limit and contain no reserved credential, audit, or package paths.
+directory tree with no data-block copies. Trees up to 20 entries that fit
+in existing free inode slots commit in a single atomic transaction. Larger
+subtrees or snapshots requiring inode table expansion stage a detached
+`V7_STAGED_DIRECTORY` root (tracked in root inode 1) and clone descendants
+incrementally across bounded WAL batches using per-directory resume cursors,
+rolling back cleanly on `FS_NO_NODES` or `FS_NO_SPACE`, promoting descendants,
+and attaching the snapshot root atomically in the final two-sector commit. A
+snapshot of `/data` itself requires that the volume contain no reserved
+credential, audit, or package paths.
 
 `scripts/fsck-v7.ps1` checks a regular image using the supplied journal and
 home-range geometry. Supply `-VolumeLba` to check inode and allocation
-metadata, and `-Replay` to apply the committed transaction before validation.
-Host tests interrupt commit and replay at LBAs above 4 GiB and verify whole
-old or new contents. A checked-volume fixture also interrupts mutation and
-then interrupts replay, verifies clone retention, and checks corruption
-rejection. QEMU exercises live VFS mutations and retention across reboot.
-
-Indexed multi-level extent trees, dynamic inode table growth, and snapshots
-larger than one journal transaction remain open.
+metadata, `-Replay` to apply the committed transaction before validation, and
+`-Repair` (`fsck-v7 --repair`) to run `ourfs_v7_repair`: replay or clear a
+corrupt journal, reclaim interrupted snapshot staging subtrees, clear cyclic,
+orphan, duplicate, or cross-linked/corrupt inodes, reclaim trailing empty
+inode extension blocks, and reconstruct the allocation bitmap. In the OurOS
+monitor, `datarepair` runs the same repair path on a mounted or unmounted v7
+`/data` partition so an interrupted staging snapshot can be recovered and
+mounted with `datainit`. Host tests interrupt commit and replay at LBAs above
+4 GiB, test L1/L2/L4 sparse trees, direct/indirect inode expansion and
+reclamation, 224 multi-transaction snapshot cut points, and full volume repair.
+QEMU exercises live VFS mutations, inode expansion, multi-transaction snapshots,
+`fsck-v7 --repair`, `datarepair`, and retention across reboot.

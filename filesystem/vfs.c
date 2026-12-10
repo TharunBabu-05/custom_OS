@@ -326,9 +326,48 @@ static enum fs_result mount_v7(const struct block_device *device)
     return r;
 }
 
+static enum fs_result repair_v7(const struct ourfs_v7_volume *volume,struct ourfs_v7_repair_report *report)
+{
+    enum fs_result r=FS_NO_SPACE;
+    for (unsigned attempt=0;attempt<2 && r==FS_NO_SPACE;++attempt) {
+        size_t needed=ourfs_v7_workspace(volume);
+        void *workspace=needed ? kmalloc(needed) : NULL;
+        if (!workspace) { return FS_NO_MEMORY; }
+        r=ourfs_v7_repair(volume,workspace,needed,report);
+        (void)kfree(workspace);
+    }
+    return r;
+}
+
 bool vfs_data_v7(void) { return v7.inode_count!=0; }
 enum fs_result vfs_data_v7_check(void)
 { return v7_failed ? FS_IO : vfs_data_v7() ? validate_v7(&v7) : FS_NOT_READY; }
+
+enum fs_result vfs_data_v7_repair(const struct block_device *device,struct ourfs_v7_repair_report *report)
+{
+    if (!report) { return FS_BAD_ARGUMENT; }
+    if (vfs_data_mounted() && !vfs_data_v7()) { return FS_UNSUPPORTED; }
+    if (vfs_data_v7()) {
+        if (!v7_failed && kfile_path_busy("/data",true)) { return FS_BUSY; }
+        enum fs_result r=repair_v7(&v7,report);
+        if (r==FS_OK) { v7_failed=false; }
+        return r;
+    }
+    if (!device || !device->capacity_known) { return FS_UNSUPPORTED; }
+    unsigned char mbr[512];
+    if (block_read(device,0,mbr)!=BLOCK_OK) { return FS_IO; }
+    uint32_t first,sectors;
+    if (persist_data_partition(mbr,device->sectors,&first,&sectors)!=FS_OK) { return FS_UNSUPPORTED; }
+    struct block_device raw=*device;
+    raw.sectors=(uint64_t)first+sectors;
+    raw.cached=false;
+    struct ourfs_v7_volume volume;
+    enum fs_result r=ourfs_v7_volume_open(&volume,&raw,first);
+    if (r!=FS_OK) { return r; }
+    r=repair_v7(&volume,report);
+    if (r==FS_OK) { data_attempted=false;data_mount_result=FS_OK; }
+    return r;
+}
 
 static struct ourfs_v7_volume v7_request(void)
 {
@@ -494,7 +533,7 @@ void vfs_data_info(void)
         console_write(v7_failed ? "/data: OurFS v7 requires reboot and journal replay; allocation blocks=" :
                       v7_writable ? "/data: OurFS v7 writable; allocation blocks=" :
                       "/data: OurFS v7 read-only; allocation blocks=");console_u64(v7.blocks);
-        console_write(" inodes=");console_u64(v7.inode_count);console_write("\n");return;
+        console_write(" inodes=");console_u64(ourfs_v7_total_inodes(&v7));console_write("\n");return;
     }
     if (extents.generation) {
         console_write(extents.writable ? "/data: OurOS extents v6 writable; nodes=" : "/data: OurOS extents v6 read-only; nodes=");
@@ -1598,7 +1637,7 @@ enum fs_result vfs_volume_info(const char *path,struct vfs_volume_info *out)
         if (extents.writable) { info.max_write_bytes=DATA_EXTENT_WRITE_MAX; }
         else { info.flags=VFS_READONLY; }
     } else if (vfs_data_v7() && data_path(path)) {
-        info.type=VFS_SNAPSHOT;info.version=7;info.nodes=v7.inode_count;
+        info.type=VFS_SNAPSHOT;info.version=7;info.nodes=ourfs_v7_total_inodes(&v7);
         if (v7_writable && !v7_failed) { info.max_write_bytes=OURFS_V7_WRITE_MAX; }
         else { info.flags=VFS_READONLY; }
     } else if (data_path(path)) {

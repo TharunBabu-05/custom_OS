@@ -1,4 +1,5 @@
 #include "ourfs_v7.h"
+#include "sha256.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -310,6 +311,400 @@ static void ownership(void)
     puts("PASS: v7 ownership, mode, umask, snapshot inheritance, remount and credential denials.");
 }
 
+static uint64_t read_field(const unsigned char *sector,unsigned offset)
+{
+    uint64_t n=0;
+    for (unsigned i=0;i<8;++i) { n|=(uint64_t)sector[offset+i]<<(8*i); }
+    return n;
+}
+
+static void sha256_bytes(const void *data,size_t len,unsigned char out[32])
+{
+    struct sha256 h;
+    sha256_init(&h);sha256_update(&h,data,len);sha256_final(&h,out);
+}
+
+static void init_checked_vol(unsigned blocks,unsigned inodes,unsigned features)
+{
+    memset(volume_disk,0,sizeof(volume_disk));
+    unsigned char *super=volume_disk[VOL_START];
+    memcpy(super,"OUROSFV7",8);
+    unsigned bitmap=10+inodes,data=bitmap+1;
+    const uint64_t fields[]={blocks,10,bitmap,data,inodes,8,33,features};
+    for (unsigned i=0;i<sizeof(fields)/sizeof(*fields);++i) { field(super,(i+1)*8,fields[i]); }
+    field(volume_disk[VOL_START+10*8],0,2);field(volume_disk[VOL_START+10*8],8,1);
+    for (unsigned b=0;b<data;++b) { volume_disk[VOL_START+bitmap*8][b/8]|=(unsigned char)(1u<<(b%8)); }
+}
+
+static void indexed_tree_and_sparse_test(void)
+{
+    static struct ourfs_v7_mutation work;
+    static unsigned char buf[299008],readback[299008]; /* 73 blocks -> level 2 index tree */
+    const struct block_device device={.sectors=VOL_SECTORS,.capacity_known=true,
+        .read=volume_read,.write=volume_write,.flush=volume_flush};
+    init_checked_vol((VOL_SECTORS-VOL_START)/8,6,OURFS_V7_CHECKED);
+    struct ourfs_v7_volume v;
+    unsigned char ws[1024];
+    assert(ourfs_v7_volume_open(&v,&device,VOL_START)==FS_OK);
+    for (size_t i=0;i<sizeof(buf);++i) { buf[i]=(unsigned char)((i*37+11)&0xff); }
+    assert(ourfs_v7_replace(&v,&work,"/tree",sizeof(buf),0,buf,sizeof(buf),false)==FS_OK);
+    assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_OK);
+
+    /* Confirm root is an L2 index node, patch at block 70 preserving data, then shrink through L1 and leaf. */
+    uint64_t root_blk=read_field(volume_disk[VOL_START+11*8],24);
+    assert(!memcmp(volume_disk[VOL_START+root_blk*8],"OURIDX7\x80",8));
+    assert(read_field(volume_disk[VOL_START+root_blk*8],8)==2);
+    assert(ourfs_v7_replace(&v,&work,"/tree",sizeof(buf),4096*70+100,"PATCHED!",8,true)==FS_OK);
+    memcpy(buf+4096*70+100,"PATCHED!",8);
+    assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_OK);
+    size_t got=0;
+    assert(ourfs_v7_read(&v,"/tree",0,readback,sizeof(readback),&got)==FS_OK && got==sizeof(buf));
+    assert(!memcmp(readback,buf,sizeof(buf)));
+
+    /* Corrupt L2 index child digest, verify read & validate fail, then restore. */
+    root_blk=read_field(volume_disk[VOL_START+11*8],24);
+    volume_disk[VOL_START+root_blk*8][32+16]^=1;
+    assert(ourfs_v7_read(&v,"/tree",4096*70,readback,16,&got)==FS_CORRUPT);
+    assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_CORRUPT);
+    volume_disk[VOL_START+root_blk*8][32+16]^=1;
+    assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_OK);
+
+    /* Truncate L2 -> L1 (9 blocks) -> single leaf (2 blocks) -> 0 bytes. */
+    assert(ourfs_v7_replace(&v,&work,"/tree",9*4096,0,NULL,0,true)==FS_OK);
+    root_blk=read_field(volume_disk[VOL_START+11*8],24);
+    assert(!memcmp(volume_disk[VOL_START+root_blk*8],"OURIDX7\x80",8));
+    assert(read_field(volume_disk[VOL_START+root_blk*8],8)==1);
+    assert(ourfs_v7_read(&v,"/tree",0,readback,9*4096,&got)==FS_OK && got==9*4096);
+    assert(!memcmp(readback,buf,9*4096));
+    assert(ourfs_v7_replace(&v,&work,"/tree",2*4096,0,NULL,0,true)==FS_OK);
+    root_blk=read_field(volume_disk[VOL_START+11*8],24);
+    assert(memcmp(volume_disk[VOL_START+root_blk*8],"OURIDX7\x80",8)!=0);
+    assert(ourfs_v7_unlink(&v,&work,"/tree",false)==FS_OK);
+    assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_OK);
+
+    /* Construct a sparse 4-level (max depth) extent tree with a logical block past 4 GiB. */
+    assert(ourfs_v7_replace(&v,&work,"/sparse",4,0,"zero",4,false)==FS_OK);
+    uint64_t orig_leaf=read_field(volume_disk[VOL_START+11*8],24);
+    assert(ourfs_v7_unlink(&v,&work,"/sparse",false)==FS_OK);
+    (void)orig_leaf;
+    uint64_t b=v.data;
+    uint64_t d_blk=b,leaf_blk=b+1,l1_blk=b+2,l2_blk=b+3,l3_blk=b+4,l4_blk=b+5;
+    uint64_t high_logical=UINT64_C(1)<<20;
+    unsigned char data4k[4096]={0};
+    memcpy(data4k,"DEEP4G",6);
+    for (unsigned s=0;s<8;++s) { memcpy(volume_disk[VOL_START+d_blk*8+s],data4k+s*512,512); }
+    unsigned char d_dig[32],dig[32];
+    sha256_bytes(data4k,sizeof(data4k),d_dig);
+    unsigned char *leaf=volume_disk[VOL_START+leaf_blk*8];
+    memset(leaf,0,512);field(leaf,8,1);field(leaf,16,high_logical);field(leaf,24,d_blk);field(leaf,32,1);
+    memcpy(leaf+40,d_dig,32);
+    sha256_bytes(leaf,512,dig);
+    uint64_t chain_blks[4]={l1_blk,l2_blk,l3_blk,l4_blk};
+    uint64_t child=leaf_blk;
+    for (unsigned lvl=1;lvl<=4;++lvl) {
+        unsigned char *node=volume_disk[VOL_START+chain_blks[lvl-1]*8];
+        memset(node,0,512);
+        memcpy(node,"OURIDX7\x80",8);
+        field(node,8,lvl);field(node,16,1);
+        field(node,32,high_logical);field(node,40,child);memcpy(node+48,dig,32);
+        sha256_bytes(node,512,dig);
+        child=chain_blks[lvl-1];
+    }
+    unsigned char *ino2=volume_disk[VOL_START+11*8];
+    memset(ino2,0,512);
+    field(ino2,0,1);field(ino2,8,1);field(ino2,16,(high_logical+1)*4096);field(ino2,24,l4_blk);
+    memcpy(ino2+32,"deep4g",7);
+    for (uint64_t x=d_blk;x<=l4_blk;++x) {
+        volume_disk[VOL_START+v.bitmap*8][x/8]|=(unsigned char)(1u<<(x%8));
+    }
+    assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_OK);
+    char check[8]={0};
+    assert(ourfs_v7_read(&v,"/deep4g",0,check,4,&got)==FS_OK && got==4 && !memcmp(check,"\0\0\0\0",4));
+    assert(ourfs_v7_read(&v,"/deep4g",high_logical*4096-4,check,8,&got)==FS_OK && got==8);
+    assert(!memcmp(check,"\0\0\0\0DEEP",8));
+    volume_disk[VOL_START+l3_blk*8][48]^=1;
+    assert(ourfs_v7_read(&v,"/deep4g",high_logical*4096,check,4,&got)==FS_CORRUPT);
+    assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_CORRUPT);
+    volume_disk[VOL_START+l3_blk*8][48]^=1;
+    assert(ourfs_v7_unlink(&v,&work,"/deep4g",false)==FS_OK);
+    assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_OK);
+    assert(volume_disk[VOL_START+v.bitmap*8][b/8]==(unsigned char)((1u<<(v.data%8))-1));
+    puts("PASS: L1/L2/L4 indexed extent trees, sparse 4 GiB reads, CoW patching, checksum failure, and full reclamation.");
+}
+
+static void dynamic_inode_expansion_test(void)
+{
+    static struct ourfs_v7_mutation work;
+    static unsigned char ws[8192];
+    const struct block_device device={.sectors=VOL_SECTORS,.capacity_known=true,
+        .read=volume_read,.write=volume_write,.flush=volume_flush};
+    /* Start with tiny 4-inode base table to force both direct (42 blocks) and indirect (>42 blocks, 2+ sectors) expansion. */
+    init_checked_vol((VOL_SECTORS-VOL_START)/8,4,OURFS_V7_CHECKED|OURFS_V7_OWNERS);
+    struct ourfs_v7_volume v;
+    assert(ourfs_v7_volume_open(&v,&device,VOL_START)==FS_OK);
+    assert(ourfs_v7_total_inodes(&v)==4);
+    /* Create 10 parent directories and populate ~860 files (107 extension blocks + indirect block across 2 sectors). */
+    for (unsigned d=0;d<10;++d) {
+        char path[32];
+        snprintf(path,sizeof(path),"/d%u",d);
+        assert(ourfs_v7_mkdir(&v,&work,path)==FS_OK);
+    }
+    const unsigned total_files=850;
+    for (unsigned i=0;i<total_files;++i) {
+        char path[64];
+        snprintf(path,sizeof(path),"/d%u/f%u",i%10,i);
+        assert(ourfs_v7_replace(&v,&work,path,0,0,NULL,0,false)==FS_OK);
+    }
+    unsigned total=ourfs_v7_total_inodes(&v);
+    assert(total>=4+107*8);
+    assert(read_field(volume_disk[VOL_START+10*8],168)!=0); /* ROOT_EXT_INDIRECT allocated */
+    assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_OK);
+
+    /* Verify file write/read/rename/chmod on an inode sitting in sector 1 of the indirect extension table. */
+    char last_path[64],renamed_path[64],payload[16]={0};
+    snprintf(last_path,sizeof(last_path),"/d%u/f%u",(total_files-1)%10,total_files-1);
+    snprintf(renamed_path,sizeof(renamed_path),"/d%u/renamed",(total_files-1)%10);
+    assert(ourfs_v7_replace(&v,&work,last_path,6,0,"ext-hi",6,false)==FS_OK);
+    assert(ourfs_v7_chmod(&v,&work,last_path,0640)==FS_OK);
+    assert(ourfs_v7_rename(&v,&work,last_path,renamed_path,false)==FS_OK);
+    assert(ourfs_v7_volume_open(&v,&device,VOL_START)==FS_OK);
+    assert(ourfs_v7_total_inodes(&v)==total);
+    size_t got=0;
+    assert(ourfs_v7_read(&v,renamed_path,0,payload,sizeof(payload),&got)==FS_OK && got==6 && !memcmp(payload,"ext-hi",6));
+    assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_OK);
+
+    /* Power-cut interruption right at direct->indirect expansion boundary (ext=42 -> 43). */
+    static unsigned char snap_disk[sizeof(volume_disk)];
+    assert(ourfs_v7_unlink(&v,&work,renamed_path,false)==FS_OK);
+    for (unsigned i=total_files-2;i>=4+42*8-20;--i) {
+        char path[64];
+        snprintf(path,sizeof(path),"/d%u/f%u",i%10,i);
+        assert(ourfs_v7_unlink(&v,&work,path,false)==FS_OK);
+        if (ourfs_v7_total_inodes(&v)==4+42*8) {
+            /* Fill remaining free slots in block 41 so the very next file crosses 42 -> 43. */
+            unsigned rem=0;
+            for (unsigned slot=0;slot<8;++slot) {
+                char probe[64];
+                snprintf(probe,sizeof(probe),"/d0/fill%u",slot);
+                enum fs_result cr=ourfs_v7_replace(&v,&work,probe,0,0,NULL,0,false);
+                assert(cr==FS_OK);
+                if (ourfs_v7_total_inodes(&v)>4+42*8) {
+                    assert(ourfs_v7_unlink(&v,&work,probe,false)==FS_OK);
+                    assert(ourfs_v7_total_inodes(&v)==4+42*8);
+                    memcpy(snap_disk,volume_disk,sizeof(volume_disk));
+                    for (unsigned cut=0;cut<16;++cut) {
+                        memcpy(volume_disk,snap_disk,sizeof(volume_disk));
+                        cut_enabled=true;writes_until_cut=cut;
+                        enum fs_result mr=ourfs_v7_replace(&v,&work,"/d0/boundary",0,0,NULL,0,false);
+                        cut_enabled=false;
+                        assert(mr==FS_OK || mr==FS_IO);
+                        assert(ourfs_v7_replay(&v.journal)==FS_OK);
+                        assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_OK);
+                    }
+                    rem=1;break;
+                }
+            }
+            assert(rem==1);
+            /* Reclaim trailing slots down to base 4 inodes. */
+            for (unsigned slot=0;slot<8;++slot) {
+                char probe[64];
+                snprintf(probe,sizeof(probe),"/d0/fill%u",slot);
+                (void)ourfs_v7_unlink(&v,&work,probe,false);
+            }
+            (void)ourfs_v7_unlink(&v,&work,"/d0/boundary",false);
+            for (unsigned k=i-1;k>0;--k) {
+                char path2[64];
+                snprintf(path2,sizeof(path2),"/d%u/f%u",k%10,k);
+                assert(ourfs_v7_unlink(&v,&work,path2,false)==FS_OK);
+            }
+            assert(ourfs_v7_unlink(&v,&work,"/d0/f0",false)==FS_OK);
+            break;
+        }
+    }
+    for (unsigned d=0;d<10;++d) {
+        char path[32];
+        snprintf(path,sizeof(path),"/d%u",d);
+        assert(ourfs_v7_unlink(&v,&work,path,true)==FS_OK);
+    }
+    assert(ourfs_v7_total_inodes(&v)==4);
+    assert(read_field(volume_disk[VOL_START+10*8],168)==0);
+    assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_OK);
+    puts("PASS: dynamic direct+indirect inode table expansion, boundary power cuts, and trailing block reclamation.");
+}
+
+static void multi_tx_snapshot_power_cut_test(void)
+{
+    static struct ourfs_v7_mutation work;
+    static unsigned char baseline[sizeof(volume_disk)],ws[8192];
+    const struct block_device device={.sectors=VOL_SECTORS,.capacity_known=true,
+        .read=volume_read,.write=volume_write,.flush=volume_flush};
+    init_checked_vol((VOL_SECTORS-VOL_START)/8,4,OURFS_V7_CHECKED|OURFS_V7_OWNERS);
+    struct ourfs_v7_volume v;
+    assert(ourfs_v7_volume_open(&v,&device,VOL_START)==FS_OK);
+    v.uid=0;v.gid=500;v.umask=0022;
+    assert(ourfs_v7_mkdir(&v,&work,"/src")==FS_OK);
+    for (unsigned s=0;s<3;++s) {
+        char dir[32];
+        snprintf(dir,sizeof(dir),"/src/sub%u",s);
+        assert(ourfs_v7_mkdir(&v,&work,dir)==FS_OK);
+        for (unsigned f=0;f<10;++f) {
+            char fp[64],data[32];
+            snprintf(fp,sizeof(fp),"/src/sub%u/file%u",s,f);
+            snprintf(data,sizeof(data),"sub=%u file=%u",s,f);
+            assert(ourfs_v7_replace(&v,&work,fp,strlen(data),0,data,strlen(data),false)==FS_OK);
+        }
+    }
+    /* Add a multi-block indexed file inside /src as well. */
+    static unsigned char big[9*4096];
+    for (size_t i=0;i<sizeof(big);++i) { big[i]=(unsigned char)(i%199); }
+    assert(ourfs_v7_replace(&v,&work,"/src/sub0/indexed",sizeof(big),0,big,sizeof(big),false)==FS_OK);
+    assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_OK);
+    memcpy(baseline,volume_disk,sizeof(volume_disk));
+
+    unsigned completed_cut=0,repaired_cuts=0;
+    for (unsigned cut=0;cut<400;++cut) {
+        memcpy(volume_disk,baseline,sizeof(volume_disk));
+        cut_enabled=true;writes_until_cut=cut;
+        enum fs_result r=ourfs_v7_snapshot(&v,&work,"/src","/snap");
+        cut_enabled=false;
+        if (r==FS_OK) { completed_cut=cut;break; }
+        assert(r==FS_IO);
+        assert(ourfs_v7_replay(&v.journal)==FS_OK);
+        enum fs_result vr=ourfs_v7_validate(&v,ws,sizeof(ws));
+        bool dir=false;uint64_t bytes=0;
+        if (vr==FS_CORRUPT) {
+            struct ourfs_v7_repair_report rep;
+            assert(ourfs_v7_repair(&v,ws,sizeof(ws),&rep)==FS_OK);
+            assert(rep.staging_reclaimed>0);
+            assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_OK);
+            assert(ourfs_v7_stat(&v,"/snap",&dir,&bytes)==FS_NOT_FOUND);
+            ++repaired_cuts;
+        } else {
+            assert(vr==FS_OK);
+            enum fs_result sr=ourfs_v7_stat(&v,"/snap",&dir,&bytes);
+            assert(sr==FS_OK || sr==FS_NOT_FOUND);
+        }
+        /* Source data must always remain untouched and readable. */
+        static unsigned char verify[9*4096];size_t got=0;
+        assert(ourfs_v7_read(&v,"/src/sub0/indexed",0,verify,sizeof(verify),&got)==FS_OK && got==sizeof(big));
+        assert(!memcmp(verify,big,sizeof(big)));
+    }
+    assert(completed_cut>20 && repaired_cuts>10);
+    assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_OK);
+    static unsigned char verify[9*4096];size_t got=0;
+    assert(ourfs_v7_read(&v,"/snap/sub0/indexed",0,verify,sizeof(verify),&got)==FS_OK && got==sizeof(big));
+    assert(!memcmp(verify,big,sizeof(big)));
+    char small[32]={0};
+    assert(ourfs_v7_read(&v,"/snap/sub2/file9",0,small,sizeof(small),&got)==FS_OK && !memcmp(small,"sub=2 file=9",12));
+
+    /* Snapshot root "/" itself and ensure root's extension/staging metadata is not copied onto /rootsnap. */
+    assert(ourfs_v7_snapshot(&v,&work,"/","/rootsnap")==FS_OK);
+    assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_OK);
+    assert(ourfs_v7_read(&v,"/rootsnap/snap/sub2/file9",0,small,sizeof(small),&got)==FS_OK && !memcmp(small,"sub=2 file=9",12));
+
+    /* Verify mid-snapshot capacity exhaustion cleanly aborts staging without leaving orphans. */
+    init_checked_vol(24,4,OURFS_V7_CHECKED);
+    assert(ourfs_v7_volume_open(&v,&device,VOL_START)==FS_OK);
+    assert(ourfs_v7_mkdir(&v,&work,"/big")==FS_OK);
+    for (unsigned i=0;i<22;++i) {
+        char fp[32];snprintf(fp,sizeof(fp),"/big/f%u",i);
+        assert(ourfs_v7_replace(&v,&work,fp,0,0,NULL,0,false)==FS_OK);
+    }
+    /* Total blocks = 24, data = 15, free = 9 blocks (3 ext blocks used already -> 6 free blocks).
+     * Cloning 23 more nodes needs 3 more ext blocks; consume 4 blocks first so Phase 2 hits FS_NO_SPACE. */
+    assert(ourfs_v7_replace(&v,&work,"/big/f0",3*4096,0,big,3*4096,false)==FS_OK); /* uses 1 leaf + 3 data = 4 blocks */
+    assert(ourfs_v7_snapshot(&v,&work,"/big","/fail")==FS_NO_SPACE);
+    assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_OK);
+    bool dir=false;uint64_t bytes=0;
+    assert(ourfs_v7_stat(&v,"/fail",&dir,&bytes)==FS_NOT_FOUND);
+    printf("PASS: multi-transaction directory snapshots (%u cut points, %u staging repairs), root snapshot, and out-of-space rollback.\n",
+           completed_cut,repaired_cuts);
+}
+
+static void repair_tool_test(void)
+{
+    static struct ourfs_v7_mutation work;
+    static unsigned char ws[8192];
+    const struct block_device device={.sectors=VOL_SECTORS,.capacity_known=true,
+        .read=volume_read,.write=volume_write,.flush=volume_flush};
+    init_checked_vol(64,10,OURFS_V7_CHECKED|OURFS_V7_OWNERS);
+    struct ourfs_v7_volume v;
+    assert(ourfs_v7_volume_open(&v,&device,VOL_START)==FS_OK);
+    assert(ourfs_v7_mkdir(&v,&work,"/keep")==FS_OK);
+    assert(ourfs_v7_replace(&v,&work,"/keep/good",4,0,"good",4,false)==FS_OK);
+    assert(ourfs_v7_reflink(&v,&work,"/keep/good","/keep/clone")==FS_OK);
+    assert(ourfs_v7_mkdir(&v,&work,"/cycA")==FS_OK);
+    assert(ourfs_v7_mkdir(&v,&work,"/cycB")==FS_OK);
+    assert(ourfs_v7_replace(&v,&work,"/badhash",4,0,"hash",4,false)==FS_OK);
+    assert(ourfs_v7_replace(&v,&work,"/cross",4,0,"xlnk",4,false)==FS_OK);
+
+    /* Lookup inode numbers directly via metadata. */
+    struct fs_metadata meta;
+    assert(ourfs_v7_metadata(&v,"/cycA",&meta)==FS_OK);unsigned cyca=(unsigned)meta.inode;
+    assert(ourfs_v7_metadata(&v,"/cycB",&meta)==FS_OK);unsigned cycb=(unsigned)meta.inode;
+    assert(ourfs_v7_metadata(&v,"/badhash",&meta)==FS_OK);unsigned badh=(unsigned)meta.inode;
+    assert(ourfs_v7_metadata(&v,"/cross",&meta)==FS_OK);unsigned cross=(unsigned)meta.inode;
+    assert(ourfs_v7_metadata(&v,"/keep/good",&meta)==FS_OK);unsigned good=(unsigned)meta.inode;
+    /* Inject: (1) corrupt WAL header, (2) cycle cycA <-> cycB, (3) corrupt badhash data digest,
+     * (4) cross-link cross onto good's leaf, (5) fake empty ext block + corrupt bitmap bit. */
+    memcpy(volume_disk[VOL_START+8],"OURWAL7\1",8);
+    volume_disk[VOL_START+8][8]=99; /* corrupt journal count */
+    field(volume_disk[VOL_START+(10+cyca-1)*8],8,cycb);
+    field(volume_disk[VOL_START+(10+cycb-1)*8],8,cyca);
+    uint64_t bad_leaf=read_field(volume_disk[VOL_START+(10+badh-1)*8],24);
+    volume_disk[VOL_START+bad_leaf*8][40]^=1;
+    uint64_t good_leaf=read_field(volume_disk[VOL_START+(10+good-1)*8],24);
+    uint64_t cross_leaf=read_field(volume_disk[VOL_START+(10+cross-1)*8],24);
+    uint64_t good_data=read_field(volume_disk[VOL_START+good_leaf*8],24);
+    field(volume_disk[VOL_START+cross_leaf*8],24,good_data); /* cross-link data block with different root */
+    unsigned char ddig[32],zero4k[4096]={0};
+    memcpy(zero4k,"good",4);sha256_bytes(zero4k,4096,ddig);
+    memcpy(volume_disk[VOL_START+cross_leaf*8]+40,ddig,32);
+    /* Also inject trailing empty ext block (block 60) and corrupt bitmap byte 7. */
+    field(volume_disk[VOL_START+10*8],160,1);
+    field(volume_disk[VOL_START+10*8],176,60);
+    volume_disk[VOL_START+v.bitmap*8][7]^=0x80;
+
+    assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_CORRUPT);
+    struct ourfs_v7_repair_report rep={0};
+    assert(ourfs_v7_repair(&v,ws,sizeof(ws),&rep)==FS_OK);
+    assert(rep.journal_cleared==1 && rep.inodes_cleared>=2 && rep.extent_errors_cleared==2 &&
+           rep.inode_blocks_reclaimed>=1 && rep.bitmap_fixed>=1);
+    assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_OK);
+    char check[8]={0};size_t got=0;
+    assert(ourfs_v7_read(&v,"/keep/good",0,check,4,&got)==FS_OK && !memcmp(check,"good",4));
+    assert(ourfs_v7_read(&v,"/keep/clone",0,check,4,&got)==FS_OK && !memcmp(check,"good",4));
+    bool dir=false;uint64_t bytes=0;
+    assert(ourfs_v7_stat(&v,"/cycA",&dir,&bytes)==FS_NOT_FOUND);
+    assert(ourfs_v7_stat(&v,"/badhash",&dir,&bytes)==FS_NOT_FOUND);
+    assert(ourfs_v7_stat(&v,"/cross",&dir,&bytes)==FS_NOT_FOUND);
+
+    /* Verify journal_replayed when a pending WAL transaction expands total_inodes across repair. */
+    for (unsigned k=0;k<6;++k) {
+        char p[16];snprintf(p,sizeof(p),"/fill%u",k);
+        assert(ourfs_v7_mkdir(&v,&work,p)==FS_OK);
+    }
+    assert(ourfs_v7_total_inodes(&v)==10);
+    for (unsigned cut=1;;++cut) {
+        static unsigned char pre_expand[sizeof(volume_disk)];
+        if (cut==1) { memcpy(pre_expand,volume_disk,sizeof(volume_disk)); }
+        else { memcpy(volume_disk,pre_expand,sizeof(volume_disk)); }
+        cut_enabled=true;writes_until_cut=cut;
+        enum fs_result er=ourfs_v7_mkdir(&v,&work,"/f11");
+        cut_enabled=false;
+        assert(er==FS_IO || er==FS_OK);
+        if (er==FS_OK) { assert(0 && "expected pending WAL cut before commit finished"); }
+        bool pending=false;
+        assert(ourfs_v7_check(&v.journal,&pending)==FS_OK);
+        if (pending) { break; }
+    }
+    assert(ourfs_v7_repair(&v,ws,sizeof(ws),&rep)==FS_OK);
+    assert(rep.journal_replayed==1 && ourfs_v7_total_inodes(&v)==18);
+    assert(ourfs_v7_stat(&v,"/f11",&dir,&bytes)==FS_OK && dir);
+    assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_OK);
+    puts("PASS: ourfs_v7_repair cleared corrupt WAL, cycles, bad extent hashes, cross-links, trailing ext blocks, and bitmap mismatches while preserving reflinks.");
+}
+
 int main(void)
 {
     static struct media disk;
@@ -371,4 +766,8 @@ int main(void)
     checked_volume_test();
     chained_extents();
     ownership();
+    indexed_tree_and_sparse_test();
+    dynamic_inode_expansion_test();
+    multi_tx_snapshot_power_cut_test();
+    repair_tool_test();
 }
