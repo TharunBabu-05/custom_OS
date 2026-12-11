@@ -136,7 +136,7 @@ try {
             'network/link_udp.c','network/mdns.c','network/dhcp6.c','network/tunnel.c','network/hv_nat.c',
             'arch/aarch64/boot/ourhv.S','kernel/core/ourhv.c','kernel/core/ourhv_memory.c','kernel/core/ourhv_devices.c','kernel/core/ourhv_fdt.c',
             'drivers/storage/virtio_9p.c','filesystem/ninep.c',
-            'drivers/usb/qemu_xhci_test.c','drivers/display/qemu_ramfb.c','drivers/platform/qemu_pci.c','drivers/pci/ecam.c','drivers/iommu/smmuv3.c','drivers/storage/qemu_nvme.c','drivers/storage/md_block.c','drivers/storage/qemu_md.c',
+            'drivers/usb/qemu_xhci_test.c','drivers/display/qemu_ramfb.c','drivers/platform/qemu_pci.c','drivers/pci/ecam.c','drivers/iommu/smmuv3.c','drivers/storage/qemu_nvme.c','drivers/storage/sdhci.c','drivers/storage/qemu_sdhci.c','drivers/storage/md_block.c','drivers/storage/qemu_md.c',
             'drivers/input/virtio_input.c','drivers/audio/qemu_hda.c',
             'user/runtime/wave_mix.c','drivers/uart/qemu_debug_rsp.c','arch/aarch64/interrupts/debug_memory.c',
             'tests/udp_worker.c') }
@@ -147,6 +147,7 @@ try {
         $sources+=@('kernel/core/dt_resources.c','kernel/core/device_inventory.c')
         $sources+=@('kernel/core/resources.c','kernel/core/resource_report.c')
         $sources+=@('kernel/core/rp1_commands.c','kernel/core/rp1_dma_command.c','kernel/core/pcie_commands.c')
+        $sources+=@('drivers/gpio/pl061.c','drivers/gpio/rp1_bus.c','drivers/reset/watchdog.c','drivers/uart/bt_hci.c','drivers/storage/nvme_core.c')
         if ($Target -eq 'rpi5') { $sources+=@('drivers/platform/rp1_probe.c','drivers/platform/rp1_dma_test.c','drivers/platform/rp1_msix.c','drivers/platform/rp1_eth.c','drivers/platform/rp1_eth_loop.c','network/ethernet_ipv4.c','network/ipv6.c','drivers/platform/pi5_pcie.c') }
         if ($Target -ne 'rpi5') { $sources+='kernel/core/fdt.c' }
         $objects = @()
@@ -171,7 +172,8 @@ try {
                 'kernel/memory/page_commands.c','kernel/memory/heap_commands.c','drivers/storage/brcm_scan.c','drivers/storage/brcm_firmware.c',
                 'drivers/storage/sdio.c','drivers/platform/rp1_eth.c','drivers/platform/rp1_eth_loop.c','drivers/storage/brcm_sdio.c',
                 'drivers/storage/brcm_auth.c','drivers/storage/brcm_auth_probe.c','drivers/storage/brcm_join_probe.c','drivers/storage/brcm_sae_probe.c',
-                'arch/aarch64/mmu/runtime.c','drivers/random/pi5_rng200.c','drivers/reset/reset_dt.c','drivers/storage/wifi_target.c','drivers/storage/brcm_chip.c',
+                'arch/aarch64/mmu/runtime.c','drivers/random/pi5_rng200.c','drivers/reset/reset_dt.c','drivers/reset/watchdog.c','drivers/storage/wifi_target.c','drivers/storage/brcm_chip.c',
+                'drivers/gpio/pl061.c','drivers/gpio/rp1_bus.c','drivers/uart/bt_hci.c','drivers/storage/nvme_core.c',
                 'network/dns.c','kernel/process/app_env.c','kernel/process/app_profile.c','drivers/storage/pi5_wifi_power.c',
                 'lib/wpa_probe.c','lib/wpa_kde.c','lib/wpa_rsn.c','lib/aes_selftest.c','lib/p256_selftest.c','lib/sae_session_selftest.c',
                 'lib/sae_h2e_selftest.c','lib/wpa_retry_selftest.c','lib/wpa_keys_selftest.c','drivers/storage/block.c','kernel/interrupts/exception.c',

@@ -26,5 +26,6 @@ bool pi5_pcie_translate(const struct pi5_pcie_window *,unsigned count,bool inbou
                         uint64_t address,uint64_t bytes,uint64_t *translated);
 void pi5_pcie_link_command(const void *dtb);
 void pi5_pcie_nvme_command(const void *dtb);
+bool pi5_pcie_nvme_action(const char *line,const void *dtb);
 void pi5_pcie_command(const void *dtb,enum pi5_pcie_port,bool windows);
 #endif

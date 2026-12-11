@@ -14,6 +14,7 @@
 #include "tcp.h"
 #include "user_abi.h"
 #include "desktop_canvas.h"
+#include "gpio.h"
 #ifndef OUROS_PI5
 #include "qemu_peripherals.h"
 #include "ourhv.h"
@@ -28,13 +29,13 @@ static struct mount_view { struct vfs_volume_info volume[6];unsigned mask; } mou
 static const char *const mount_paths[]={"/","/boot","/data","/mnt/host","/mnt/iso","/mnt/fuse"};
 static const char *const mount_sources[]={"ramfs","boot","data","hostshare","iso","userspace"};
 static const char *const mount_types[]={"ramfs","vfat","ouros","9p","iso9660","fuse"};
-static const char *const devices[]={"null","zero","random","tty","console","fb0","vda","ptmx","canvas"
+static const char *const devices[]={"null","zero","random","tty","console","fb0","vda","ptmx","canvas","gpio"
 #ifndef OUROS_PI5
     ,"audio","ourhv","tun0","md0"
 #endif
     ,"fuse"
 };
-enum { NULL_DEVICE,ZERO_DEVICE,RANDOM_DEVICE,TTY_DEVICE,CONSOLE_DEVICE,FB_DEVICE,VDA_DEVICE,PTMX_DEVICE,CANVAS_DEVICE,
+enum { NULL_DEVICE,ZERO_DEVICE,RANDOM_DEVICE,TTY_DEVICE,CONSOLE_DEVICE,FB_DEVICE,VDA_DEVICE,PTMX_DEVICE,CANVAS_DEVICE,GPIO_DEVICE,
        AUDIO_DEVICE,HV_DEVICE,TUN_DEVICE,MD_DEVICE };
 #define FUSE_DEVICE (sizeof(devices)/sizeof(*devices)-1)
 static const char *const proc_files[]={"uptime","meminfo","cpuinfo","mounts","processes","processes-long","net"};
@@ -344,6 +345,29 @@ static enum fs_result read_node(const char *path,uint64_t owner,uint64_t offset,
     case TTY_DEVICE:return process_tty_read(owner,buffer,capacity,count);
     case FB_DEVICE:return framebuffer_io(offset,buffer,capacity,count,false);
     case VDA_DEVICE:return block_read_bytes(&virtio,offset,buffer,capacity,count);
+    case GPIO_DEVICE: {
+        struct gpio_status_snapshot s;
+        if (!gpio_snapshot(&s)) { return FS_NOT_READY; }
+        struct proc_output out={.data=buffer,.capacity=capacity,.skip=(size_t)offset};
+        proc_text(&out,"driver="); proc_text(&out,s.driver);
+        proc_text(&out," base=0x"); proc_number(&out,s.base,16,0);
+        proc_text(&out," pins="); proc_number(&out,s.pins,10,0);
+        proc_text(&out," intid="); proc_number(&out,s.intid,10,0);
+        proc_text(&out," irqs="); proc_number(&out,s.total_irqs,10,0);
+        proc_text(&out," deferred="); proc_number(&out,s.deferred_irqs,10,0);
+        proc_text(&out,"\n");
+        for (unsigned i=0;i<s.pins && i<GPIO_DEV_MAX_PINS;++i) {
+            if (!s.lines[i].valid) { continue; }
+            proc_text(&out,"pin="); proc_number(&out,i,10,0);
+            proc_text(&out,s.lines[i].output ? " out=" : " in=");
+            proc_number(&out,s.lines[i].value,10,0);
+            proc_text(&out," irq="); proc_number(&out,s.lines[i].irq_enabled,10,0);
+            proc_text(&out," events="); proc_number(&out,s.lines[i].irq_events,10,0);
+            proc_text(&out,"\n");
+        }
+        *count=out.used;
+        return FS_OK;
+    }
 #ifndef OUROS_PI5
     case MD_DEVICE:return block_read_bytes(qemu_md_device(),offset,buffer,capacity,count);
     case TUN_DEVICE:return tunnel_read(owner,buffer,capacity,count);
@@ -410,6 +434,11 @@ static enum fs_result ioctl_node(const char *path,uint64_t owner,unsigned reques
     if (index==HV_DEVICE) { return ourhv_ioctl(owner,request,data,bytes); }
 #endif
     if (index==CANVAS_DEVICE) { return fb_desktop_canvas_ioctl(owner,request,data,bytes); }
+    if (index==GPIO_DEVICE) {
+        int rc=gpio_dev_ioctl(request,data,bytes,process_hv_access(owner));
+        return rc==0 ? FS_OK : rc==-2 ? FS_NOT_READY : rc==-3 ? FS_ACCESS : rc==-4 ? FS_BUSY :
+               rc==-1 ? FS_BAD_ARGUMENT : FS_NOT_TTY;
+    }
     if ((index==TTY_DEVICE || index==CONSOLE_DEVICE) && request==UOS_IOCTL_TTY_SIZE && bytes==sizeof(struct uos_tty_size)) {
         if (!process_tty_write(owner)) { return FS_NOT_TTY; }
         unsigned columns=80,rows=24;

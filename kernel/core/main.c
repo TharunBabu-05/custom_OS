@@ -62,6 +62,11 @@ unsigned hardening_canary_probe(void)
 #include "crash.h"
 #include "installer.h"
 #include "iso9660.h"
+#include "gpio.h"
+#include "rp1_bus.h"
+#include "sdhci.h"
+#include "watchdog.h"
+#include "bt_hci.h"
 #ifndef OUROS_PI5
 #include "virtio_net.h"
 #include "qemu_peripherals.h"
@@ -238,6 +243,7 @@ static void command(const char *line)
     if (equal(line,"resinfo")) { resource_report(); return; }
     if (equal(line,"pcielink")) { pi5_pcie_link_command((const void *)firmware_dtb);return; }
     if (equal(line,"pcienvme")) { pi5_pcie_nvme_command((const void *)firmware_dtb);return; }
+    if (pi5_pcie_nvme_action(line,(const void *)firmware_dtb)) { return; }
     if (equal(line,"pcieinfo") || equal(line,"pcieinfo rp1")) {
         pi5_pcie_command((const void *)firmware_dtb,line[8] ? PI5_PCIE_RP1 : PI5_PCIE_EXTERNAL,false);
         return;
@@ -284,6 +290,7 @@ static void command(const char *line)
         qemu_pci_command(line,firmware_dtb) || virtio_pci_rng_command(line,firmware_dtb)) { return; }
     if (qemu_md_command(line,firmware_dtb)) { return; }
     if (qemu_nvme_command(line,firmware_dtb)) { return; }
+    if (qemu_sdhci_command(line,firmware_dtb)) { return; }
     if (qemu_audio_command(line,firmware_dtb)) { return; }
     if (ourhv_command(line)) { return; }
     if (virtio_9p_command(line,firmware_dtb)) { return; }
@@ -297,6 +304,10 @@ static void command(const char *line)
     if (page_swap_command(line,firmware_dtb)) { return; }
     if (rp1_command(line,firmware_dtb,board.uart_base)) { return; }
     if (rp1_gpio_command(line,firmware_dtb,board.uart_base)) { return; }
+    if (gpio_command(line,firmware_dtb,board.uart_base)) { return; }
+    if (rp1_bus_command(line,firmware_dtb,board.uart_base)) { return; }
+    if (watchdog_command(line)) { return; }
+    if (bt_hci_command(line)) { return; }
     if (rp1_dma_test_command(line,firmware_dtb,board.uart_base)) { return; }
     if (equal(line,"startup")) { startup(false,false);return; }
     if (equal(line,"bootstats")) { boot_stats();return; }
@@ -337,7 +348,9 @@ static void command(const char *line)
         console_write("devlist [DT path|alias] | devinfo <DT path|alias> (device tree)\n");
         console_write("mediainfo (device-tree media controllers)\n");
         console_write("resinfo (active hardware resource claims)\n");
-        console_write("pcieinfo [rp1] | pciewin [rp1] | pcielink | pcienvme (Pi 5 PCIe)\n");
+        console_write("pcieinfo [rp1] | pciewin [rp1] | pcielink | pcienvme [attach|detach] (Pi 5 PCIe)\n");
+        console_write("gpiostatus | gpioirq [PIN] | rp1businfo | rp1gpioirq | rp1spitest | rp1pwmtest\n");
+        console_write("watchdog status|arm <ms>|feed|off|test | btinfo|btloop|btprobe\n");
         console_write("rp1info ethprobe [reset] ethup ethdown ethrecover ethstatus ethstats ethloop etharp ethping ethaddr [ip|IPv4/prefix] ethudpup ethtcpup\n");
         console_write("tcpcc [newreno|cubic] | tcpwindow [small|large] | pantest\n");
         console_write("ethdhcp [up|wait|renew|cancel] | ethlease (wired DHCP)\n");
@@ -345,7 +358,7 @@ static void command(const char *line)
         console_write("debugbreak (GDB on QEMU UART1 with ouros.debug=on)\n");
         console_write("balloon on|info | rngpcitest | pciscan | smmu on|info | acpiinfo\n");
         console_write("qnet up|static IPv4|down|ping IPv4|dns NAME [SERVER [PORT]]|mdns|radvd PREFIX|dhcp6\n");
-        console_write("audio on|off|info | audiotest | nvmetest [write]\n");
+        console_write("audio on|off|info | audiotest | nvmetest [write] | sdhciinfo | sdhcitest\n");
         console_write("md mirror|stripe|status|rebuild N|stop (QEMU NVMe)\n");
         console_write("hvtest | hvinfo | 9pmount TAG (QEMU)\n");
 #endif
@@ -569,6 +582,9 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     }
     namespace_init(board.name);
     storage_setup(board.name,dtb);
+    gpio_setup(board.name,dtb);
+    watchdog_setup(board.name,dtb);
+    bt_hci_setup(board.name,dtb);
     crash_enable(boot_requested(dtb,"ouros.crash=","on"));
     usb_setup(board.name,dtb,board.uart_base);
     boot_mark("device-setup",true);

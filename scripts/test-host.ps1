@@ -8,7 +8,7 @@ $suites=@('app-args','app-env','app-profile','brcm-auth','btree','byte-pipe','co
     'desktop-graphics','dhcp','dns','enterprise','heap','installer','memory','mmu','netprobe','network-session','p256','package','persist-v4','persist-v5',
     'pi5-health','process-state','ramfs','resources','rp1','sae-h2e','sae-hunt','sae-session',
     'tasks','terminal','tick','trust-time','usb','user-allocator','user-heap','user-mmu','ustar',
-    'wifi','wpa-keys','net-protocols','native-media')
+    'wifi','wpa-keys','net-protocols','native-media','gpio-bus','sdhci','watchdog-nvme','bt-hci')
 if ($Image) {
     $Image=(Resolve-Path -LiteralPath $Image).Path
     $suites+=@('elf-app','fdt','files','framebuffer','gic','reboot','storage','tls-live','tls13-stream')

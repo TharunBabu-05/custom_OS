@@ -160,3 +160,36 @@ void platform_storage_info(void)
     console_write("\nRequires firmware-selected SDHC/SDXC; no full card initialization yet.\n");
     console_write("An empty/unclocked SD host is expected when booting only from USB.\n");
 }
+void pi5_sd_write_test(const void *dtb)
+{
+    if (!pi5_usb_boot_selected(dtb,0x200000)) { console_write("sdwrite requires USB boot.\n"); return; }
+    struct pi5_sd_snapshot s;
+    if (pi5_sd_snapshot(dtb,0x200000,probe_read,NULL,&s)!=BLOCK_OK || (s.gpio_levels&(1u<<5)) ||
+        (s.gpio_inputs&0x18) || (s.gpio_levels&SD_GPIO_MASK)!=SD_GPIO_READY ||
+        (s.control&0x1100) || (s.clock&0x07000005) || (s.present&3) || (s.cqe&1)) {
+        console_write("sdwrite requires an idle spare microSD at 3.3 V.\n"); return;
+    }
+    const struct resource_range claims[]={
+        {RESOURCE_MMIO,0,SD_BASE,0x260},{RESOURCE_MMIO,0,SD_BASE+0x400,0x200}
+    };
+    unsigned ticket=resource_acquire("sdwrite",claims,2);
+    if (!ticket) { console_write("microSD host already claimed.\n"); return; }
+    uint32_t pin=(s.pin_select&~3u)|2u;
+    if (pin!=s.pin_select) { write_reg(NULL,SD_PIN_SELECT,pin); }
+    const struct sdhci_io io={read_reg,write_reg,ticks,NULL,timer_frequency()};
+    struct sdhci_host spare={0};
+    struct block_device dev={0};
+    bool ok=sdhci_open(&spare,&io,write_byte,card_present,true,&dev);
+    unsigned char buf[512];
+    if (ok) {
+        ok=dev.read && dev.write && dev.flush && dev.capacity_known && dev.sectors>=1 &&
+           dev.read(dev.context,dev.sectors-1,buf)==BLOCK_OK &&
+           dev.write(dev.context,dev.sectors-1,buf)==BLOCK_OK &&
+           dev.flush(dev.context)==BLOCK_OK;
+        (void)sdhci_close(&spare,write_byte);
+    }
+    if (pin!=s.pin_select) { write_reg(NULL,SD_PIN_SELECT,s.pin_select); }
+    bool restored=(read_reg(NULL,SD_PIN_SELECT)&3u)==(s.pin_select&3u) && resource_release(ticket);
+    console_write(ok && restored ? "PASS: spare microSD write, CMD13 flush, close and restore verified.\n" :
+                                   "FAIL: spare microSD write/flush test failed.\n");
+}

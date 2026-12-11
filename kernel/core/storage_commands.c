@@ -539,6 +539,14 @@ bool storage_command(const char *line)
 #endif
         return true;
     }
+    if (same(line,"sdwrite")) {
+#ifdef OUROS_PI5
+        pi5_sd_write_test((const void *)firmware_dtb);
+#else
+        console_write("microSD spare write test requires a Raspberry Pi 5.\n");
+#endif
+        return true;
+    }
     if (same(line,"storageinfo")) {
         platform_storage_info();
         if (attached) {

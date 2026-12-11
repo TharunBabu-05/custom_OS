@@ -181,6 +181,54 @@ bool irq_worker_open(struct irq_worker_route *route,const char *owner,unsigned i
     if (!failed) { irq_restore(flags); }
     return ready;
 }
+static void peripheral_noop(void *context) { (void)context; }
+
+bool irq_peripheral_open(struct irq_peripheral_route *route,const char *owner,unsigned id,bool edge,
+                         bool (*ack)(void *),void (*deferred)(void *),void *context)
+{
+    if (!route || !owner || !*owner || !ack || id<32 || route->ticket) { return false; }
+    if (!deferred) { deferred=peripheral_noop; }
+    uint64_t flags=irq_save();
+    if (!running || failed || (flags&0x80)) { irq_restore(flags);return false; }
+    const struct resource_range claim={RESOURCE_IRQ,controller.description.distributor,id,1};
+    route->ticket=resource_acquire(owner,&claim,1);
+    if (!route->ticket) { irq_restore(flags);return false; }
+    enum gic_result status=edge ? gic_spi_claim_edge(&controller,id,&route->saved) :
+                                  gic_spi_claim(&controller,id,&route->saved);
+    if (status==GIC_OK) {
+        route->intid=id;
+        route->bound=irq_work_bind(&peripheral,id,ack,deferred,context);
+    }
+    bool ready=status==GIC_OK && route->bound && gic_spi_enable(&controller,&route->saved)==GIC_OK;
+    if (!ready) { (void)irq_peripheral_close(route,true); }
+    if (!failed) { irq_restore(flags); }
+    return ready;
+}
+bool irq_peripheral_close(struct irq_peripheral_route *route,bool source_quiescent)
+{
+    if (!route || !route->ticket) { return true; }
+    uint64_t flags=irq_save();
+    bool clean=controller.ready;
+    if (clean && route->saved.intid) {
+        clean=gic_mask_line(&controller,route->saved.intid)==GIC_OK;
+    }
+    clean=clean && source_quiescent;
+    if (clean && route->bound) {
+        clean=irq_work_unbind(&peripheral,route->intid);
+        if (clean) { route->bound=false; }
+    }
+    if (clean && route->saved.intid) {
+        clean=gic_spi_release(&controller,&route->saved)==GIC_OK;
+        if (clean) { route->saved.intid=0; }
+    }
+    if (clean) {
+        clean=resource_release(route->ticket);
+        if (clean) { *route=(struct irq_peripheral_route){0}; }
+    }
+    if (!controller.ready) { failed=true;irq_fatal_stop(); }
+    if (!failed) { irq_restore(flags); }
+    return clean;
+}
 bool irq_ensure_periodic(void)
 {
     return irq_timer_running() || (initialize() && start());

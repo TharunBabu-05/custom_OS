@@ -35,4 +35,8 @@ struct irq_worker_route { struct gic_spi_route saved;unsigned ticket,worker;bool
 bool irq_worker_open(struct irq_worker_route *,const char *owner,unsigned id,const char *affinity,
                      bool edge,bool (*ack)(void *),void *context);
 bool irq_worker_close(struct irq_worker_route *,bool source_quiescent);
+struct irq_peripheral_route { struct gic_spi_route saved;unsigned ticket,intid;bool bound; };
+bool irq_peripheral_open(struct irq_peripheral_route *,const char *owner,unsigned id,bool edge,
+                         bool (*ack)(void *),void (*deferred)(void *),void *context);
+bool irq_peripheral_close(struct irq_peripheral_route *,bool source_quiescent);
 #endif
