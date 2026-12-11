@@ -39,7 +39,7 @@ smp_secondary_entry:
     b.ne .Lpark
     cmp x1, #8
     b.ne .Lenter_el1
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     mov x19, x0
     mov x20, x3
     mov x21, x4

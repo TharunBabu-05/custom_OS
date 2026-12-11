@@ -15,7 +15,7 @@
 #include "user_abi.h"
 #include "desktop_canvas.h"
 #include "gpio.h"
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 #include "qemu_peripherals.h"
 #include "ourhv.h"
 #include "tunnel.h"
@@ -30,7 +30,7 @@ static const char *const mount_paths[]={"/","/boot","/data","/mnt/host","/mnt/is
 static const char *const mount_sources[]={"ramfs","boot","data","hostshare","iso","userspace"};
 static const char *const mount_types[]={"ramfs","vfat","ouros","9p","iso9660","fuse"};
 static const char *const devices[]={"null","zero","random","tty","console","fb0","vda","ptmx","canvas","gpio"
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     ,"audio","ourhv","tun0","md0"
 #endif
     ,"fuse"
@@ -88,7 +88,7 @@ static enum fs_result lookup(const char *path,struct vfs_virtual_node *node)
     node->readonly=index==RANDOM_DEVICE || index==VDA_DEVICE;
     node->block=index==VDA_DEVICE;
     if (index==CANVAS_DEVICE) { node->bytes=CANVAS_BYTES; }
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     if (index==MD_DEVICE) {
         const struct block_device *device=qemu_md_device();
         node->kind=VFS_SEEK_DEVICE;node->block=true;
@@ -275,7 +275,7 @@ static enum fs_result open_node(const char *path,uint64_t owner,unsigned access)
             if (!virtio.read) { return FS_NOT_READY; }
             if (!process_proc_access(owner,UOS_POLICY_ALL)) { return FS_ACCESS; }
         }
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
         if (index==MD_DEVICE) {
             if (!qemu_md_device()) { return FS_NOT_READY; }
             if (!process_hv_access(owner)) { return FS_ACCESS; }
@@ -368,9 +368,15 @@ static enum fs_result read_node(const char *path,uint64_t owner,uint64_t offset,
         *count=out.used;
         return FS_OK;
     }
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     case MD_DEVICE:return block_read_bytes(qemu_md_device(),offset,buffer,capacity,count);
     case TUN_DEVICE:return tunnel_read(owner,buffer,capacity,count);
+    case AUDIO_DEVICE:
+        if (!qemu_audio_capturing()) { return FS_NOT_READY; }
+        if (!capacity || (capacity%4)) { return FS_BAD_ARGUMENT; }
+        if (qemu_audio_capture_avail()<capacity) { return FS_AGAIN; }
+        if (!qemu_audio_read(buffer,capacity)) { return FS_AGAIN; }
+        break;
 #endif
     default:return FS_NOT_TTY;
     }
@@ -382,7 +388,7 @@ static enum fs_result write_node(const char *path,uint64_t owner,uint64_t offset
     if (!dev_path(path)) { return FS_READ_ONLY; }
     switch (find(path+5,devices,sizeof(devices)/sizeof(*devices))) {
     case NULL_DEVICE:case ZERO_DEVICE:break;
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     case MD_DEVICE: {
         const struct block_device *device=qemu_md_device();
         if (!device) { return FS_NOT_READY; }
@@ -418,7 +424,21 @@ static enum fs_result ioctl_node(const char *path,uint64_t owner,unsigned reques
     if (index==(int)FUSE_DEVICE) {
         return process_hv_access(owner) ? fuse_ioctl(owner,request,data,bytes) : FS_ACCESS;
     }
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+    if (index==AUDIO_DEVICE) {
+        if (request==UOS_IOCTL_AUDIO_INFO) {
+            if (bytes!=sizeof(struct uos_audio_info)) { return FS_BAD_ARGUMENT; }
+            struct uos_audio_info info={48000,2,16,0,0,0,0};
+            (void)qemu_audio_info_snapshot(&info.streaming,&info.capturing,&info.tx_room,&info.rx_available);
+            *(struct uos_audio_info *)data=info;
+            return FS_OK;
+        }
+        if (request==UOS_IOCTL_AUDIO_CAPTURE) {
+            if (bytes!=sizeof(uint32_t)) { return FS_BAD_ARGUMENT; }
+            uint32_t enable=*(const uint32_t *)data;
+            return (enable ? qemu_audio_capture_start() : qemu_audio_capture_stop()) ? FS_OK : FS_NOT_READY;
+        }
+    }
     if (index==TUN_DEVICE) {
         if (!process_hv_access(owner)) { return FS_ACCESS; }
         if (request==UOS_IOCTL_TUN_READ || request==UOS_IOCTL_TUN_WRITE) {
@@ -460,10 +480,13 @@ static unsigned ready(const char *path,uint64_t owner,unsigned access)
     unsigned rights=(access&KFILE_READ ? UOS_EVENT_READ : 0)|(access&KFILE_WRITE ? UOS_EVENT_WRITE : 0);
     if (same(path,"/dev/fuse")) { return rights&fuse_ready(owner); }
     if (same(path,"/dev/tty")) { return rights&process_tty_ready(owner); }
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     if (same(path,"/dev/tun0")) { return rights&tunnel_ready(owner); }
     if (same(path,"/dev/audio")) {
-        return qemu_audio_streaming() ? (qemu_audio_room()>=512 ? rights&UOS_EVENT_WRITE : 0) : UOS_EVENT_HANGUP;
+        unsigned flags=0;
+        if (qemu_audio_streaming() && qemu_audio_room()>=512) { flags|=rights&UOS_EVENT_WRITE; }
+        if (qemu_audio_capturing() && qemu_audio_capture_avail()>=512) { flags|=rights&UOS_EVENT_READ; }
+        return (qemu_audio_streaming() || qemu_audio_capturing()) ? flags : UOS_EVENT_HANGUP;
     }
 #endif
     return rights;

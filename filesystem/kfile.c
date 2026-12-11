@@ -13,7 +13,7 @@
 #include "cpu.h"
 #include "smp.h"
 #endif
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 #include "tunnel.h"
 #endif
 struct description {
@@ -108,7 +108,7 @@ static void close_descriptor(struct descriptor *fd)
         if (net_equal((const uint8_t *)fd->file->path,(const uint8_t *)"/dev/fuse",sizeof("/dev/fuse"))) {
             fuse_cancel(fd->owner);
         }
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
         if (net_equal((const uint8_t *)fd->file->path,(const uint8_t *)"/dev/tun0",sizeof("/dev/tun0"))) { tunnel_release(fd->owner); }
 #endif
         for (unsigned i=0;i<LOCK_LIMIT;++i) {

@@ -67,7 +67,8 @@ unsigned hardening_canary_probe(void)
 #include "sdhci.h"
 #include "watchdog.h"
 #include "bt_hci.h"
-#ifndef OUROS_PI5
+#include "media.h"
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 #include "virtio_net.h"
 #include "qemu_peripherals.h"
 #include "qemu_pci.h"
@@ -76,6 +77,7 @@ unsigned hardening_canary_probe(void)
 #include "debug_rsp.h"
 #include "ourhv.h"
 #include "virtio_9p.h"
+#include "virtio_gpu.h"
 #endif
 static struct board_info board;
 static bool console_ready;
@@ -275,7 +277,7 @@ static void command(const char *line)
     if (equal(line,"ethloop") || equal(line,"etharp")) {
         rp1_ethernet_command(firmware_dtb,board.uart_base,line[3]=='l' ? ETH_LOOP : ETH_ARP); return;
     }
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     if (debug_rsp_command(line)) { return; }
     if (equal(line,"acpiinfo")) {
         const unsigned char *p;
@@ -292,9 +294,11 @@ static void command(const char *line)
     if (qemu_nvme_command(line,firmware_dtb)) { return; }
     if (qemu_sdhci_command(line,firmware_dtb)) { return; }
     if (qemu_audio_command(line,firmware_dtb)) { return; }
+    if (virtio_gpu_command(line)) { return; }
     if (ourhv_command(line)) { return; }
     if (virtio_9p_command(line,firmware_dtb)) { return; }
 #endif
+    if (media_command(line,firmware_dtb)) { return; }
     if (fb_desktop_command(line)) { return; }
 #ifdef OUROS_DEBUG_MEMORY
     if (hardening_command(line)) { return; }
@@ -346,7 +350,7 @@ static void command(const char *line)
         console_write("rtcalarm [off | wait [SECONDS] | +SECONDS | set <UTC>]\n");
         console_write("poweroff wake <SECONDS> (Pi 5 RTC wake)\n");
         console_write("devlist [DT path|alias] | devinfo <DT path|alias> (device tree)\n");
-        console_write("mediainfo (device-tree media controllers)\n");
+        console_write("mediainfo (device-tree media controllers) | mediacheck (camera/audio pipeline check)\n");
         console_write("resinfo (active hardware resource claims)\n");
         console_write("pcieinfo [rp1] | pciewin [rp1] | pcielink | pcienvme [attach|detach] (Pi 5 PCIe)\n");
         console_write("gpiostatus | gpioirq [PIN] | rp1businfo | rp1gpioirq | rp1spitest | rp1pwmtest\n");
@@ -354,11 +358,11 @@ static void command(const char *line)
         console_write("rp1info ethprobe [reset] ethup ethdown ethrecover ethstatus ethstats ethloop etharp ethping ethaddr [ip|IPv4/prefix] ethudpup ethtcpup\n");
         console_write("tcpcc [newreno|cubic] | tcpwindow [small|large] | pantest\n");
         console_write("ethdhcp [up|wait|renew|cancel] | ethlease (wired DHCP)\n");
-#if !defined(OUROS_PI5)
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
         console_write("debugbreak (GDB on QEMU UART1 with ouros.debug=on)\n");
         console_write("balloon on|info | rngpcitest | pciscan | smmu on|info | acpiinfo\n");
         console_write("qnet up|static IPv4|down|ping IPv4|dns NAME [SERVER [PORT]]|mdns|radvd PREFIX|dhcp6\n");
-        console_write("audio on|off|info | audiotest | nvmetest [write] | sdhciinfo | sdhcitest\n");
+        console_write("audio on|off|cap on|cap off|info | audiotest [duplex] | gpuinfo | gputest | nvmetest [write] | sdhciinfo | sdhcitest\n");
         console_write("md mirror|stripe|status|rebuild N|stop (QEMU NVMe)\n");
         console_write("hvtest | hvinfo | 9pmount TAG (QEMU)\n");
 #endif
@@ -439,14 +443,14 @@ static void command(const char *line)
         console_write("usbdevices (cached descriptors) usbports (live USB ports)\n");
         console_write("usbidentify | usbkeytest [usb0|usb1] <USB2 port> | usbkbd/usbmouse [auto|off|USB2 port]\n");
         console_write("usbcheck (after storageinit; read-only ring reuse and disk check)\n");
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
         console_write("usbcheck worker 0xAFFINITY (QEMU MSI-X storage validation)\n");
 #endif
         console_write("mv <source-file> <new-path> (same filesystem; no overwrite) | stat <path>\n");
         console_write("replace <source-file> <target> (atomic publication; consumes source)\n");
         console_write("dataexport [previous] | datarestore /boot/DATA.BAK (empty /data; v5 accepts v4 archives)\n");
         console_write("usbtest (takes over one USB controller, tests DMA, halts it; reboot to repeat)\n");
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
         console_write("usbtest irq 0xAFFINITY (QEMU xHCI worker IRQ probe)\n");
         console_write("usbtest msix 0xAFFINITY (QEMU xHCI worker MSI-X probe)\n");
         console_write("usbtest drain 0xAFFINITY (QEMU xHCI worker completion and ring wrap probe)\n");
@@ -515,7 +519,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
                      !boot_requested(dtb,"ouros.enforce_sig=","0"));
     cpu_idle_start(0);
     entry_el=boot_el;
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     ourhv_init(boot_el);
 #endif
     firmware_dtb=dtb;
@@ -550,7 +554,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     memory_boot_init(dtb,cache_text || boot_requested(dtb,"ouros.cache=","wb"),cache_user);
     mmu_setup(board.name,dtb,cache_text);
     irq_setup(board.name,dtb);
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     debug_rsp_init(dtb,!exec_signature_required() && boot_requested(dtb,"ouros.debug=","on"));
 #endif
     bool pages_ready=pages_stats().ready;
@@ -576,7 +580,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     else { console_write("Root filesystem unavailable: "); console_write(ramfs_error(fs)); console_write("\n"); }
     if (framebuffer_qemu_ramfb() && mmu_ensure_enabled() && framebuffer_console_start()) {
         console_write("QEMU ramfb console ready at 1280x800.\n");
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
         if (qemu_input_start()) { console_write("QEMU virtio input ready.\n"); }
 #endif
     }

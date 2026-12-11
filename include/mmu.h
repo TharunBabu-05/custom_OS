@@ -8,7 +8,7 @@
 #define MMU_HEAP_SIZE (1ULL<<30)
 enum { MMU_MAX_REGIONS=64, MMU_TABLE_PAGES=32 };
 enum mmu_kind { MMU_NONE,MMU_RW,MMU_RX,MMU_RO,MMU_DEVICE,MMU_WB,MMU_RX_WB };
-enum mmu_profile { MMU_QEMU,MMU_PI5 };
+enum mmu_profile { MMU_QEMU,MMU_PI5,MMU_BCM283X };
 enum mmu_result { MMU_OK,MMU_ARGUMENT,MMU_RAM,MMU_OVERLAP,MMU_LIMIT,MMU_TABLE_FULL,MMU_CPU,MMU_STATE };
 struct mmu_region { uint64_t base,size;enum mmu_kind kind; };
 struct mmu_plan { struct mmu_region regions[MMU_MAX_REGIONS];unsigned count; };

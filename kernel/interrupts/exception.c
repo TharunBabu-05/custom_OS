@@ -7,7 +7,7 @@
 #include "task.h"
 #include "flight.h"
 #include "cpu.h"
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 #include "debug_rsp.h"
 #endif
 static bool dispatching,testing,observed;
@@ -29,7 +29,7 @@ static void dispatch(struct exception_frame *f)
     if (worker) { smp_worker_exception(worker,f);return; }
     if (!f || dispatching) { if (f) { exception_frame_fatal(f); }for (;;) { __asm__ volatile("wfi"); } }
     dispatching=true;
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     if (debug_rsp_exception(f)) { dispatching=false;return; }
 #endif
     if (f->vector==9) {

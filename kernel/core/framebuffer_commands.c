@@ -26,7 +26,7 @@ void framebuffer_boot_init(const void *dtb,size_t bytes,struct memory_map *map)
 #endif
     status=fb_discover(dtb,bytes,&mode);
     if (status==FB_READY && !fb_claim(&mode,map,pi5)) { status=FB_MEMORY; }
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     if (status==FB_ABSENT && qemu_ramfb_init(dtb,bytes,map,&mode)) { ramfb=true;status=FB_READY; }
 #endif
 }

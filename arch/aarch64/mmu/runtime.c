@@ -185,6 +185,7 @@ static void initialize(void)
     enum mmu_profile profile;
     if (same(state.board,"qemu_virt")) { profile=MMU_QEMU; }
     else if (same(state.board,"rpi5-header") || same(state.board,"rpi5")) { profile=MMU_PI5; }
+    else if (same(state.board,"rpi_zero2w")) { profile=MMU_BCM283X; }
     else { state.result=MMU_ARGUMENT;goto failed; }
     struct memory_map map;if (!memory_boot_map(&map)) { state.result=MMU_RAM;goto failed; }
     state.writeback=map.pools[PAGE_POOL_HEAP].size!=0;

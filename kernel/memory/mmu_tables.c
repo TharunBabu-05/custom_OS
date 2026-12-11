@@ -44,14 +44,16 @@ static bool change(struct mmu_plan *p,uint64_t base,uint64_t bytes,enum mmu_kind
 }
 enum mmu_result mmu_plan_make(const struct memory_map *map,enum mmu_profile profile,const struct mmu_layout *l,struct mmu_plan *out)
 {
-    if (!map || !l || !out || !map->ram_count || map->ram_count>MEMORY_MAX_RAM || (profile!=MMU_PI5 && profile!=MMU_QEMU)) { return MMU_ARGUMENT; }
+    if (!map || !l || !out || !map->ram_count || map->ram_count>MEMORY_MAX_RAM ||
+        (profile!=MMU_PI5 && profile!=MMU_QEMU && profile!=MMU_BCM283X)) { return MMU_ARGUMENT; }
     uint64_t values[]={l->text_start,l->text_end,l->rodata_end,l->kernel_end,l->guard,l->stack_bottom,l->stack_top,l->tables};
     for (unsigned i=0;i<sizeof(values)/sizeof(values[0]);++i) { if (!aligned(values[i]) || values[i]>=MMU_VA_LIMIT) { return MMU_ARGUMENT; } }
+    bool dtb_required=profile!=MMU_BCM283X || l->dtb || l->dtb_bytes;
     if (!l->text_start || l->text_start>=l->text_end || l->text_end>=l->rodata_end || l->rodata_end>l->tables ||
         MMU_TABLE_PAGES*PAGE_SIZE>MMU_VA_LIMIT-l->tables || l->tables+MMU_TABLE_PAGES*PAGE_SIZE>l->guard ||
         l->guard+PAGE_SIZE!=l->stack_bottom || l->stack_bottom>=l->stack_top || l->stack_top!=l->kernel_end ||
-        !l->dtb || !span(l->dtb,l->dtb_bytes) || l->dtb_bytes<40 || l->dtb_bytes>0x200000 ||
-        (l->dtb<l->kernel_end && l->text_start<l->dtb+l->dtb_bytes)) { return MMU_ARGUMENT; }
+        (dtb_required && (!l->dtb || !span(l->dtb,l->dtb_bytes) || l->dtb_bytes<40 || l->dtb_bytes>0x200000 ||
+        (l->dtb<l->kernel_end && l->text_start<l->dtb+l->dtb_bytes)))) { return MMU_ARGUMENT; }
     struct mmu_plan p={0};uint64_t previous=0;
     for (unsigned i=0;i<map->ram_count;++i) {
         struct memory_range r=map->ram[i];if (!span(r.base,r.size) || (i && r.base<previous)) { return MMU_RAM; }previous=r.base+r.size;
@@ -62,7 +64,7 @@ enum mmu_result mmu_plan_make(const struct memory_map *map,enum mmu_profile prof
         !change(&p,l->text_start,l->text_end-l->text_start,l->cache_text ? MMU_RX_WB : MMU_RX) ||
         !change(&p,l->text_end,l->rodata_end-l->text_end,MMU_RO) ||
         !change(&p,l->tables,MMU_TABLE_PAGES*PAGE_SIZE,MMU_RO) || !change(&p,l->guard,PAGE_SIZE,MMU_NONE) ||
-        !change(&p,l->dtb&~(PAGE_SIZE-1),up(l->dtb+l->dtb_bytes)-(l->dtb&~(PAGE_SIZE-1)),MMU_RO)) { return MMU_RAM; }
+        (dtb_required && !change(&p,l->dtb&~(PAGE_SIZE-1),up(l->dtb+l->dtb_bytes)-(l->dtb&~(PAGE_SIZE-1)),MMU_RO))) { return MMU_RAM; }
     /* Address zero remains unmapped even when the Pi's first RAM bank starts there. */
     if (map->ram[0].base==0 && !change(&p,0,PAGE_SIZE,MMU_NONE)) { return MMU_RAM; }
     if (l->task_count>TASK_LIMIT || (!!l->task_count!=!!l->task_base)) { return MMU_ARGUMENT; }
@@ -94,7 +96,9 @@ enum mmu_result mmu_plan_make(const struct memory_map *map,enum mmu_profile prof
          (fb.size && !mmu_plan_range(&p,fb.base,(size_t)fb.size,MMU_RW))))) { return MMU_ARGUMENT; }
     const struct mmu_region pi[]={{0x1000000000ULL,0x80000000ULL,MMU_DEVICE},{0x1c00000000ULL,0x400000,MMU_DEVICE}};
     const struct mmu_region qemu[]={{0x08000000,0x04000000,MMU_DEVICE},{0x0f000000,0x200000,MMU_DEVICE},{0x10000000,0x2eff0000,MMU_DEVICE},{0x4010000000ULL,0x10000000,MMU_DEVICE}};
-    const struct mmu_region *devices=profile==MMU_PI5 ? pi : qemu;unsigned count=profile==MMU_PI5 ? 2 : 4;
+    const struct mmu_region bcm283x[]={{0x3f000000ULL,0x01010000ULL,MMU_DEVICE}};
+    const struct mmu_region *devices=profile==MMU_PI5 ? pi : profile==MMU_BCM283X ? bcm283x : qemu;
+    unsigned count=profile==MMU_PI5 ? 2 : profile==MMU_BCM283X ? 1 : 4;
     for (unsigned i=0;i<count;++i) { enum mmu_result r=add(&p,devices[i].base,devices[i].size,MMU_DEVICE);if (r!=MMU_OK) { return r; } }
     for (unsigned i=1;i<p.count;++i) { struct mmu_region r=p.regions[i];unsigned j=i;while (j && p.regions[j-1].base>r.base) { p.regions[j]=p.regions[j-1];--j; }p.regions[j]=r; }
     *out=p;return MMU_OK;

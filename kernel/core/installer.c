@@ -13,7 +13,7 @@
 
 #if !defined(OUROS_HOST_TEST)
 #include "vfs.h"
-#if !defined(OUROS_PI5)
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 #include "qemu_peripherals.h"
 #endif
 #endif
@@ -823,7 +823,7 @@ static bool select_device(const char *target,struct block_device *out,bool *used
 {
     *used_nvme=false;
     if (!target || same(target,"boot")) { return storage_boot_device(out); }
-#if !defined(OUROS_PI5)
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     if (same(target,"nvme0")) {
         extern uintptr_t firmware_dtb __attribute__((weak));
         (void)firmware_dtb;
@@ -837,7 +837,7 @@ static bool attach_target(const char *target,uintptr_t dtb,struct block_device *
 {
     *used_nvme=false;
     if (!target || same(target,"boot")) { return storage_boot_device(out); }
-#if !defined(OUROS_PI5)
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     if (same(target,"nvme0")) {
         if (qemu_nvme_attach(dtb,0,out)) { *used_nvme=true;return true; }
     }
@@ -847,7 +847,7 @@ static bool attach_target(const char *target,uintptr_t dtb,struct block_device *
 }
 static void release_target(bool used_nvme)
 {
-#if !defined(OUROS_PI5)
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     if (used_nvme) { (void)qemu_nvme_detach(0); }
 #else
     (void)used_nvme;

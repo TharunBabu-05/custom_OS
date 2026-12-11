@@ -414,7 +414,12 @@ struct uos_file_lock { uint64_t first,length;uint32_t mode,timeout_ms; };
 enum { UOS_IOCTL_TTY_SIZE=1,UOS_IOCTL_FB_MODE=2,UOS_IOCTL_BLOCK_BYTES=3,UOS_IOCTL_PTY_RESIZE=4,
        UOS_IOCTL_PTY_EOF=5,UOS_IOCTL_PTY_PEER=6,UOS_IOCTL_TTY_MODE=7,UOS_IOCTL_TTY_SET_MODE=8,
        UOS_IOCTL_TUN_ATTACH=9,UOS_IOCTL_TUN_DETACH=10,UOS_IOCTL_TUN_READ=11,UOS_IOCTL_TUN_WRITE=12,
-       UOS_IOCTL_GPIO_INFO=13,UOS_IOCTL_GPIO_CONFIG=14,UOS_IOCTL_GPIO_READ=15,UOS_IOCTL_GPIO_WRITE=16 };
+       UOS_IOCTL_GPIO_INFO=13,UOS_IOCTL_GPIO_CONFIG=14,UOS_IOCTL_GPIO_READ=15,UOS_IOCTL_GPIO_WRITE=16,
+       UOS_IOCTL_AUDIO_INFO=17,UOS_IOCTL_AUDIO_CAPTURE=18 };
+
+struct uos_audio_info {
+    uint32_t sample_rate, channels, bits, streaming, capturing, tx_room, rx_available;
+};
 enum { UOS_GPIO_OUTPUT=1, UOS_GPIO_IRQ_RISING=2, UOS_GPIO_IRQ_FALLING=4, UOS_GPIO_IRQ_LEVEL_HIGH=8 };
 struct uos_gpio_info { uint32_t pins,irq_intid;uint64_t base,total_irqs;uint32_t dir_mask,data_mask,irq_mask,reserved; };
 struct uos_gpio_pin { uint32_t pin,flags,value,events; };

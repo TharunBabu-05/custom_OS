@@ -5,7 +5,7 @@
 #include "platform_health.h"
 #include "flight.h"
 #include "packet_capture.h"
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 #include "debug_rsp.h"
 #include "ourhv.h"
 #include "ourhv_abi.h"
@@ -64,10 +64,10 @@
 #include "net_wire.h"
 #include "desktop_clipboard.h"
 #include <string.h>
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 #include "qemu_peripherals.h"
 #endif
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 #include "virtio_net.h"
 #include "tunnel.h"
 #endif
@@ -571,7 +571,7 @@ static bool numbered_ipc_token(const struct process *p,uint64_t token)
 static void close_process_files(uint64_t owner)
 {
     fuse_cancel(numbered_owner(owner));
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     ourhv_close_owner(numbered_owner(owner));
     tunnel_release(owner);
     tunnel_release(numbered_owner(owner));
@@ -996,7 +996,7 @@ static bool load_segments(struct process *p,const struct app_image_plan *plan,
     for (unsigned i=0;i<plan->count;++i) {
         const struct app_segment *s=&plan->segments[i];
         if (user_mmap_address(s->vaddr)) { continue; }
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
         bool eager=p->debug_child || debug_rsp_attached();
 #else
         bool eager=p->debug_child;
@@ -2130,7 +2130,7 @@ static uint64_t cpu_snapshot(uint64_t pid,unsigned cpu,bool published)
 {
     uint64_t status=(uint64_t)cpu<<UOS_SNAPSHOT_CPU_SHIFT;
     status|=(uint64_t)namespace_mount_mask(cpu)<<1;
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     if (qemu_loopback_route(cpu)) { status|=UOS_SNAPSHOT_LOOPBACK; }
 #endif
     if (published) {
@@ -4078,7 +4078,7 @@ static void expire_waits(struct deadline_queue *queue,uint64_t now)
 }
 static void refresh(void)
 {
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     qemu_audio_service();
 #endif
     uint64_t now=timer_ticks();bool expired=budget_seconds && now-started>=timer_frequency()*budget_seconds;
@@ -4969,7 +4969,7 @@ static int64_t numbered_control(struct process *p,const struct exception_frame *
             return result;
         }
         if (fd.kind!=FD_FILE || arg>UINT32_MAX) { return UOS_ENOTTY; }
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
         if (arg>=UOS_IOCTL_TUN_ATTACH && arg<=UOS_IOCTL_TUN_WRITE) {
             union { struct uos_tun_io packet;struct uos_tun_config config; } data;
             size_t bytes=arg==UOS_IOCTL_TUN_ATTACH ? sizeof(data.config) :
@@ -5015,10 +5015,17 @@ static int64_t numbered_control(struct process *p,const struct exception_frame *
             enum fs_result result=kfile_ioctl(numbered_owner(p->owner),fd.token,(unsigned)arg,&region,sizeof(region));
             return result==FS_OK ? 0 : numbered_error(result);
         }
-        if (f->x[4]>sizeof(struct uos_fb_mode)) { return UOS_ENOTTY; }
+        if (arg==UOS_IOCTL_AUDIO_CAPTURE) {
+            uint32_t enable=0;
+            if (f->x[4]!=sizeof(enable) || !user_range(p,flags,sizeof(enable),false)) { return UOS_EFAULT; }
+            user_copy(p,flags,&enable,sizeof(enable),false);
+            enum fs_result r=kfile_ioctl(numbered_owner(p->owner),fd.token,(unsigned)arg,&enable,sizeof(enable));
+            return r==FS_OK ? 0 : numbered_error(r);
+        }
+        if (f->x[4]>sizeof(struct uos_audio_info)) { return UOS_ENOTTY; }
         size_t bytes=(size_t)f->x[4];
         if (!user_range(p,flags,bytes,true)) { return UOS_EFAULT; }
-        uint64_t data[sizeof(struct uos_fb_mode)/sizeof(uint64_t)]={0};
+        uint64_t data[(sizeof(struct uos_audio_info)+sizeof(uint64_t)-1)/sizeof(uint64_t)]={0};
         enum fs_result r=kfile_ioctl(numbered_owner(p->owner),fd.token,(unsigned)arg,data,bytes);
         if (r!=FS_OK) { return numbered_error(r); }
         user_copy(p,flags,data,bytes,true);return 0;
@@ -6272,7 +6279,7 @@ static int64_t syscall(struct process *p,struct exception_frame *f)
         if (!user_range(p,b,sizeof(peer),false)) { return UOS_EFAULT; }
         user_copy(p,b,&peer,sizeof(peer),false);
         if (!peer.port) { return UOS_ERROR; }
-#ifdef OUROS_PI5
+#if defined(OUROS_PI5) || defined(OUROS_RPI_ZERO2W)
         return UOS_ENETDOWN;
 #else
         return qemu_ipv6_socket(p->owner,(unsigned)a,&peer);
@@ -8652,7 +8659,7 @@ static int run(const char *const *paths,unsigned count,unsigned repeat,const str
         console_write("Multicore EL0 requires two routed workers. Use smpstart and smpirq on.\n");return 2;
     }
     uint64_t flags=irq_save();if (flags&0x80) { irq_restore(flags);console_write("App run refused: CPU IRQs must be unmasked.\n");return 2; }
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     (void)platform_rng_prepare(entropy_dtb);
 #endif
     struct page_stats before=pages_stats();struct heap_stats heap=heap_get_stats();unsigned handles=kfile_count();

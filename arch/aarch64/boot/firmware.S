@@ -38,7 +38,7 @@ firmware_entry:
     mrs x1, sctlr_el2
     tbnz x1, #0, .Lpark
     tbnz x1, #2, .Lpark
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     mov x0, xzr
     bl ourhv_install
 #endif

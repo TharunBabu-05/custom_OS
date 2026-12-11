@@ -12,8 +12,21 @@ void memory_boot_init(uintptr_t dtb,bool cache_requested,bool cache_user)
 {
     /* Firmware-provided pointer is trusted to reference readable RAM. The
      * reader bounds every DTB section against this 2 MiB early-boot contract. */
-    if (!dtb || (dtb&7) || !fdt_read_memory((const void *)dtb,0x200000,&boot_map)) {
+    bool have_dtb=dtb && !(dtb&7) && fdt_read_memory((const void *)dtb,0x200000,&boot_map);
+    if (!have_dtb) {
+#ifdef OUROS_RPI_ZERO2W
+        if (dtb) {
+            status="invalid or unsupported DTB memory/reservations; allocator disabled"; return;
+        }
+        boot_map=(struct memory_map){
+            .ram={{0,0x1c000000ULL}},
+            .ram_count=1,
+            .ram_bytes=0x1c000000ULL,
+            .dtb_size=0
+        };
+#else
         status="invalid or unsupported DTB memory/reservations; allocator disabled"; return;
+#endif
     }
     uint64_t kernel_start=(uintptr_t)__kernel_start, kernel_end=(uintptr_t)__kernel_end;
     uint64_t first=boot_map.ram[0].base, guard=boot_map.ram[0].size;
@@ -21,10 +34,10 @@ void memory_boot_init(uintptr_t dtb,bool cache_requested,bool cache_user)
     if (kernel_end <= kernel_start ||
         !memory_reserve(&boot_map,first,guard,"boot guard (first 2 MiB)") ||
         !memory_reserve(&boot_map,kernel_start,kernel_end-kernel_start,"kernel/BSS/stack") ||
-        !memory_reserve(&boot_map,dtb,boot_map.dtb_size,"DTB")) {
+        (have_dtb && !memory_reserve(&boot_map,dtb,boot_map.dtb_size,"DTB"))) {
         status="boot reservation limit or overflow; allocator disabled"; return;
     }
-    framebuffer_boot_init((const void *)dtb,boot_map.dtb_size,&boot_map);
+    if (have_dtb) { framebuffer_boot_init((const void *)dtb,boot_map.dtb_size,&boot_map); }
     map_valid=true;
     pmm_bytes=memory_pmm_workspace_bytes(&boot_map);
     if (!memory_claim_pmm(&boot_map,&pmm_address)) { status="no safe RAM arena for page allocator; allocator disabled";return; }

@@ -56,7 +56,7 @@ enum block_result sdhci_read_batch(void *context,uint64_t lba,unsigned char *sec
 enum block_result sdhci_write_sector(void *context,uint64_t lba,const unsigned char *sector);
 enum block_result sdhci_write_batch(void *context,uint64_t lba,const unsigned char *sectors,unsigned count);
 enum block_result sdhci_flush(void *context);
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 bool qemu_sdhci_command(const char *line,uintptr_t dtb);
 #endif
 /* CMD5 argument zero only: query a clocked SDIO device without negotiating OCR. */

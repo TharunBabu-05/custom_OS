@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([ValidateSet('check','virt','rpi5','handoff-test')][string]$Target = 'check',
+param([ValidateSet('check','virt','rpi5','rpi_zero2w','handoff-test')][string]$Target = 'check',
       [ValidateSet('debug','header')][string]$Console = 'debug',[switch]$KeepBuildFiles,[switch]$Rebuild,
       [ValidateSet('Gcc','Clang')][string]$Compiler='Gcc',[string]$ClangDirectory,
       [switch]$DebugMemory,[string[]]$ExecPublicKey)
@@ -84,6 +84,11 @@ try {
                 $boardSource='boards/rpi5/board.c'
                 # Keep instruction padding small on the Pi image.
                 $common+=@('-DOUROS_PI5=1','-fno-align-functions','-fno-align-jumps','-fno-align-labels','-fno-align-loops')
+            } elseif ($Target -eq 'rpi_zero2w') {
+                $cpu='cortex-a53'
+                $boardSource='boards/rpi_zero2w/board.c'
+                $linker='linker/rpi_zero2w.ld'
+                $common+=@('-DOUROS_RPI_ZERO2W=1','-fno-align-functions','-fno-align-jumps','-fno-align-labels','-fno-align-loops')
             }
             else { $linkOptions=@('--defsym=BOOT_TEST_BASE=0x40080000') }
         }
@@ -114,7 +119,7 @@ try {
             }
             $keyFlags+=@('-DOUROS_EXEC_KEY_HEADER',"-I$out")
         }
-        $sources = @($entrySource,'arch/aarch64/interrupts/vectors.S','arch/aarch64/interrupts/test_context.S','arch/aarch64/interrupts/test_irq_context.S','arch/aarch64/interrupts/irq.c','kernel/interrupts/exception.c','kernel/interrupts/tick.c','kernel/interrupts/irq_work.c','drivers/irq/gic.c','drivers/irq/gic_dt.c','drivers/irq/irq_probe.c','arch/aarch64/mmu/control.S','arch/aarch64/mmu/runtime.c','kernel/memory/mmu_tables.c',
+        $sources = @($entrySource,'arch/aarch64/interrupts/vectors.S','arch/aarch64/interrupts/test_context.S','arch/aarch64/interrupts/test_irq_context.S','arch/aarch64/interrupts/irq.c','kernel/interrupts/exception.c','kernel/interrupts/tick.c','kernel/interrupts/irq_work.c','drivers/irq/gic.c','drivers/irq/gic_dt.c','drivers/irq/bcm2836_irq.c','drivers/irq/irq_probe.c','arch/aarch64/mmu/control.S','arch/aarch64/mmu/runtime.c','kernel/memory/mmu_tables.c',
             $boardSource,'drivers/uart/pl011.c','drivers/timer/arch_timer.c','arch/aarch64/context/switch.S','arch/aarch64/context/fpsimd.S','arch/aarch64/context/test_switch.S','kernel/scheduler/policy.c','kernel/scheduler/tasks.c','kernel/scheduler/smp_lock.c','kernel/scheduler/deadline_queue.c','kernel/scheduler/run_queue.c','kernel/scheduler/cpu_idle.c','kernel/scheduler/edf.c','kernel/scheduler/futex_queue.c',
             'kernel/core/console.c','kernel/core/terminal.c','kernel/core/console_input.c','kernel/core/main.c','kernel/core/trust_time_commands.c','kernel/core/reboot.c','kernel/scheduler/network_worker.c','arch/aarch64/boot/reset.c','drivers/reset/reset_dt.c','lib/memory.c',
             'arch/aarch64/boot/cpu_commands.c','kernel/core/cpu_topology.c','arch/aarch64/boot/secondary.S','arch/aarch64/boot/smp.c','kernel/memory/smp_memory.c',
@@ -132,14 +137,16 @@ try {
             'drivers/storage/storage_crypt.c')
         $sources+='kernel/memory/hardening.c'
         if ($Target -eq 'rpi5') { $sources+=@('drivers/storage/sdhci.c','drivers/storage/sdio.c','drivers/storage/brcm_sdio.c','drivers/storage/brcm_chip.c','drivers/storage/pi5_sd.c','drivers/storage/pi5_sd_probe.c','drivers/storage/pi5_wifi_probe.c','drivers/storage/pi5_wifi_power.c','drivers/usb/pi5_dma.c','drivers/usb/pi5_xhci_test.c') }
+        elseif ($Target -eq 'rpi_zero2w') { $sources+=@('drivers/storage/sdhci.c','drivers/storage/sdio.c','drivers/storage/bcm283x_sd.c') }
         else { $sources+=@('drivers/storage/virtio_blk.c','drivers/net/virtio_net.c','drivers/virtio/virtio_mmio.c','drivers/virtio/virtio_balloon.c','drivers/random/virtio_rng.c','drivers/random/virtio_pci_rng.c','network/ethernet_ipv4.c','network/ipv6.c',
             'network/link_udp.c','network/mdns.c','network/dhcp6.c','network/tunnel.c','network/hv_nat.c',
             'arch/aarch64/boot/ourhv.S','kernel/core/ourhv.c','kernel/core/ourhv_memory.c','kernel/core/ourhv_devices.c','kernel/core/ourhv_fdt.c',
             'drivers/storage/virtio_9p.c','filesystem/ninep.c',
-            'drivers/usb/qemu_xhci_test.c','drivers/display/qemu_ramfb.c','drivers/platform/qemu_pci.c','drivers/pci/ecam.c','drivers/iommu/smmuv3.c','drivers/storage/qemu_nvme.c','drivers/storage/sdhci.c','drivers/storage/qemu_sdhci.c','drivers/storage/md_block.c','drivers/storage/qemu_md.c',
+            'drivers/usb/qemu_xhci_test.c','drivers/display/qemu_ramfb.c','drivers/display/virtio_gpu.c','drivers/platform/qemu_pci.c','drivers/pci/ecam.c','drivers/iommu/smmuv3.c','drivers/storage/qemu_nvme.c','drivers/storage/sdhci.c','drivers/storage/qemu_sdhci.c','drivers/storage/md_block.c','drivers/storage/qemu_md.c',
             'drivers/input/virtio_input.c','drivers/audio/qemu_hda.c',
             'user/runtime/wave_mix.c','drivers/uart/qemu_debug_rsp.c','arch/aarch64/interrupts/debug_memory.c',
             'tests/udp_worker.c') }
+        $sources+=@('drivers/audio/media_audio.c','drivers/display/media_frame.c')
         $sources+=@('drivers/display/simple_framebuffer.c','drivers/display/framebuffer_terminal.c','kernel/core/framebuffer_commands.c')
         $sources+=@('drivers/display/qemu_desktop.c','drivers/display/desktop_control.c',
             'drivers/display/desktop_clipboard.c','lib/image_decode.c','lib/ui.c','lib/vector_path.c')
@@ -162,7 +169,8 @@ try {
                 'kernel/core/resources.c','kernel/core/resource_report.c','kernel/core/app_files.c','kernel/core/storage_commands.c',
                 'kernel/core/rp1_commands.c','drivers/platform/rp1_probe.c','kernel/core/rp1_dma_command.c','drivers/platform/rp1_dma_test.c',
                 'filesystem/vfs.c','filesystem/fat32.c','filesystem/kfile.c','filesystem/ramfs.c','filesystem/data_extents.c',
-                'arch/aarch64/interrupts/irq.c','drivers/irq/gic.c','drivers/irq/gic_dt.c',
+                'arch/aarch64/interrupts/irq.c','drivers/irq/gic.c','drivers/irq/gic_dt.c','drivers/irq/bcm2836_irq.c',
+                'drivers/audio/media_audio.c','drivers/display/media_frame.c','drivers/display/virtio_gpu.c','drivers/storage/bcm283x_sd.c',
                 'drivers/platform/rp1_msix.c','drivers/usb/pi5_usb_dt.c','kernel/core/usb_commands.c',
                 'drivers/usb/xhci_observe.c','drivers/usb/xhci_test_report.c','drivers/usb/pi5_xhci_test.c','drivers/usb/usb_descriptors.c',
                 'kernel/scheduler/tasks.c','kernel/scheduler/network_worker.c','kernel/scheduler/smp_lock.c','kernel/memory/pages.c','kernel/memory/smp_memory.c','drivers/storage/usb_bot.c','network/session.c',
@@ -197,10 +205,10 @@ try {
             if ($source -eq 'kernel/process/elf_app.c') { $optimize=@($optimize)+$keyFlags }
             if ($source -eq 'lib/memory.c') { $optimize=@('-DOUROS_MEMORY_PAIRS','-fno-tree-loop-optimize') }
             if ($source -eq 'network/firewall.c') { $optimize=@($optimize)+@('-DOUROS_KERNEL_TRACE') }
-            if ($Target -ne 'rpi5' -and $source -eq 'drivers/random/pi5_rng200.c') {
+            if ($Target -notin @('rpi5','rpi_zero2w') -and $source -eq 'drivers/random/pi5_rng200.c') {
                 $optimize=@($optimize)+@('-DOUROS_VIRTIO_RNG')
             }
-            if ($Target -ne 'rpi5' -and $source -eq 'kernel/core/console_input.c') {
+            if ($Target -notin @('rpi5','rpi_zero2w') -and $source -eq 'kernel/core/console_input.c') {
                 $optimize=@($optimize)+@('-DOUROS_QEMU_INPUT')
             }
             if (!$DebugMemory -and $source.EndsWith('.c') -and $source -ne 'kernel/memory/hardening.c') {
@@ -245,11 +253,14 @@ try {
         Invoke-Tool gcc @('-c',"$out/crash-symbols.S",'-o',"$out/crash-symbols.o")
         Invoke-Tool ld $command
         Verify-Elf $out 'kernel'
-        if ($Target -ne 'virt') {
+        if ($Target -in @('rpi5','handoff-test')) {
             $bytes=[IO.File]::ReadAllBytes((Join-Path $ProjectRoot "$out/kernel.bin"))
             $profile=Get-Rpi5Profile $Console
             $dtbAddress=Get-Rpi5DtbAddress (Get-Content -LiteralPath $profile.Config)
             Assert-Rpi5ImageHeader $bytes $dtbAddress
+        } elseif ($Target -eq 'rpi_zero2w') {
+            $bytes=[IO.File]::ReadAllBytes((Join-Path $ProjectRoot "$out/kernel.bin"))
+            Assert-Rpi5ImageHeader $bytes 0x02000000
         }
         if ($Target -eq 'rpi5') {
             if (!(Test-Rpi5KernelConsole $bytes $Console -RequireMarker)) { throw 'Kernel/console profile mismatch' }

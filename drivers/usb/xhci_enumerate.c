@@ -14,7 +14,7 @@ struct session {
     unsigned control_trbs;
     uint64_t transfer_wait;
     bool discarding_slot;
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     bool worker_events;
 #endif
     uint64_t input,output,ep0,data; uint8_t slot;
@@ -40,7 +40,7 @@ static bool read_event(struct session *t,unsigned cursor,struct xhci_trb *event)
     *event=(struct xhci_trb){entry->parameter_lo,entry->parameter_hi,entry->status,control};
     return true;
 }
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 enum { STORAGE_IRQ_QUEUE=8, CMD_RUN=1, CMD_RESET=2, CMD_IRQ=4,
        STS_EVENT_IRQ=8, STS_UNUSABLE=1|(1u<<2)|(1u<<11)|(1u<<12),
        IMAN_PENDING=1, IMAN_ENABLE=2, ERDP_BUSY=8 };
@@ -65,7 +65,7 @@ static int take_worker_event(struct xhci_trb *event)
 static int take_event(struct session *t,struct completion *value)
 {
     struct xhci_trb entry;
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     if (t->worker_events) {
         int ready=take_worker_event(&entry);
         if (ready<=0) { return ready; }
@@ -76,7 +76,7 @@ static int take_event(struct session *t,struct completion *value)
                                entry.status,entry.control,(entry.control>>10)&63};
     t->s->last_event_type=value->kind;t->s->last_completion=value->status>>24;t->s->last_pointer=value->address;
     ++*t->event;
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     if (t->worker_events) { return 1; }
 #endif
     return wr64(t,t->rt+0x38,(t->s->event_dma+(*t->event%XHCI_RING_TRBS)*16)|8) ? 1 : -1;
@@ -375,7 +375,7 @@ enum block_result xhci_storage_quiesce(void)
 {
     return !disk.t.s || disk.t.s->halted ? BLOCK_OK : stop_storage();
 }
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 static uint64_t storage_dequeue(const struct session *t,unsigned cursor)
 {
     return t->s->event_dma+(cursor%XHCI_RING_TRBS)*sizeof(struct xhci_trb);

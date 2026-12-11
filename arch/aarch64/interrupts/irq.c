@@ -1,4 +1,5 @@
 #include "irq.h"
+#include "bcm2836_irq.h"
 #include "flight.h"
 #include "gic.h"
 #include "irq_probe.h"
@@ -13,7 +14,10 @@
 #ifdef OUROS_PI5
 #include "rp1_probe.h"
 #endif
+static bool same(const char *a,const char *b);
 static struct gic_state controller;
+static struct bcm2836_irq_state bcm_ctrl;
+static bool bcm_local;
 static struct tick_state tick;
 static uint64_t idle_compare,process_compare;
 static struct { uint64_t arms,expiries,cancels,max_delay; } idle_stats;
@@ -51,6 +55,14 @@ static bool write32(void *ctx,bool cpu,unsigned offset,uint32_t value)
     if ((offset&3) || span<4 || offset>span-4) { return false; }
     __asm__ volatile("dsb sy" ::: "memory");*(volatile uint32_t *)(uintptr_t)(base+offset)=value;__asm__ volatile("dsb sy" ::: "memory");return true;
 }
+static void write32_mmio(uintptr_t base,unsigned offset,uint32_t value)
+{ __asm__ volatile("dsb sy" ::: "memory");*(volatile uint32_t *)(base+offset)=value;__asm__ volatile("dsb sy" ::: "memory"); }
+static uint32_t read32_mmio(uintptr_t base,unsigned offset)
+{ __asm__ volatile("dmb sy" ::: "memory");uint32_t v=*(volatile uint32_t *)(base+offset);__asm__ volatile("dmb sy" ::: "memory");return v; }
+static uint32_t bcm_read32(void *ctx,unsigned offset)
+{ (void)ctx;return read32_mmio(bcm_ctrl.description.base ? bcm_ctrl.description.base : BCM2836_LOCAL_BASE,offset); }
+static void bcm_write32(void *ctx,unsigned offset,uint32_t value)
+{ (void)ctx;write32_mmio(bcm_ctrl.description.base ? bcm_ctrl.description.base : BCM2836_LOCAL_BASE,offset,value); }
 void irq_setup(const char *name,uintptr_t blob) { board=name;dtb=blob; }
 void irq_fatal_stop(void) { __asm__ volatile("msr daifset, #2; isb" ::: "memory");if (running) { timer_local_control(0); }running=false; }
 bool irq_timer_running(void) { uint64_t f=irq_save();bool value=running;irq_restore(f);return value; }
@@ -82,6 +94,28 @@ static bool initialize(void)
     (void)irq_save();
     if (controller.attempted) { console_write(controller.ready && !failed ? "IRQ controller already initialized.\n" : "IRQ initialization already attempted/failed; reboot before retry.\n");return controller.ready && !failed; }
     if (cpu_el()!=1 || !mmu_dma_compatible()) { console_write("IRQ init refused: requires EL1 and a verified memory profile.\n");return false; }
+    if (same(board,"rpi_zero2w")) {
+        struct bcm2836_irq_description bdesc;
+        if (!bcm2836_irq_discover(board,(const void *)dtb,0x200000,&bdesc)) {
+            console_write("IRQ init refused: unsupported BCM2836 local timer profile.\n");return false;
+        }
+        const struct resource_range claim={RESOURCE_MMIO,0,bdesc.base,bdesc.span};
+        if (!resource_acquire("bcm2836-timer",&claim,1)) {
+            console_write("IRQ init refused: resource claim unavailable.\n");return false;
+        }
+        timer_local_select_virtual(false);
+        timer_local_control(0);
+        controller.description.timer_irq=bdesc.timer_irq;
+        controller.attempted=true;
+        const struct bcm2836_irq_io bio={NULL,bcm_read32,bcm_write32};
+        bcm_local=bcm2836_irq_init(&bcm_ctrl,&bdesc,&bio);
+        controller.ready=bcm_local;
+        console_write("BCM2836 local IRQ initialization: ");
+        console_write(bcm_local ? "ready" : "failed");
+        console_write(" timer_INTID=");console_u64(bdesc.timer_irq);
+        console_write(". CPU IRQ stays masked until timerstart.\n");
+        return bcm_local;
+    }
     struct gic_description description;
     if (!gic_discover(board,(const void *)dtb,0x200000,&description)) { console_write("IRQ init refused: unsupported DT GICv2/timer profile.\n");return false; }
     const struct resource_range claims[]={
@@ -107,7 +141,9 @@ static bool start(void)
     idle_stats.arms=idle_stats.expiries=idle_stats.cancels=idle_stats.max_delay=0;
     process_stats.arms=process_stats.expiries=process_stats.before_tick=process_stats.max_delay=0;
     timer_local_control(0);timer_local_deadline(tick.deadline);
-    if (gic_timer_enable(&controller)!=GIC_OK) { failed=true;console_write("Timer PPI enable failed; IRQs remain masked.\n");return false; }
+    if (bcm_local ? !bcm2836_irq_timer_enable(&bcm_ctrl,true) : (gic_timer_enable(&controller)!=GIC_OK)) {
+        failed=true;console_write("Timer PPI enable failed; IRQs remain masked.\n");return false;
+    }
     running=true;timer_local_control(1);__asm__ volatile("msr daifclr, #2; isb" ::: "memory");
     console_write("Periodic physical timer started: requested_hz=100; CPU IRQ unmasked.\n");return true;
 }
@@ -237,7 +273,8 @@ static void stop(void)
 {
     (void)irq_save();timer_local_control(0);running=false;
     if (!serial_stop()) { console_write("UART RX IRQ release failed.\n"); }
-    if (controller.attempted && gic_timer_disable(&controller)!=GIC_OK) { failed=true; }
+    if (bcm_local) { if (!bcm2836_irq_timer_enable(&bcm_ctrl,false)) { failed=true; } }
+    else if (controller.attempted && gic_timer_disable(&controller)!=GIC_OK) { failed=true; }
 }
 void irq_idle_wait(uint64_t saved,uint64_t deadline,bool poll)
 {
@@ -316,6 +353,25 @@ bool irq_dispatch(unsigned *timer_events)
 {
     if (timer_events) { *timer_events=0; }
     if (!controller.ready || failed) { irq_fatal_stop();failed=true;return false; }
+    if (bcm_local) {
+        uint32_t pending=0;
+        if (!bcm2836_irq_pending(&bcm_ctrl,&pending)) { failed=true;irq_fatal_stop();return false; }
+        if (!pending) { ++spurious;return true; }
+        if (flight_active()) { flight_record(FLIGHT_IRQ,timer_ticks(),controller.description.timer_irq,pending,0); }
+        bool good=true;
+        if (pending&BCM2836_CNTPNSIRQ_BIT) {
+            good=running && timer_interrupt(timer_events);
+        }
+        uint32_t extra=pending&~BCM2836_CNTPNSIRQ_BIT;
+        if (extra) {
+            ++unexpected;last_unexpected=extra;
+            bcm_write32(NULL,BCM2836_CORE0_TIMER_IRQCNTL,
+                        (bcm_read32(NULL,BCM2836_CORE0_TIMER_IRQCNTL)&~BCM2836_TIMER_IRQ_MASK)|(running ? BCM2836_CNTPNSIRQ_BIT : 0u));
+        }
+        if (!good) { timer_local_control(0);running=false;failed=true;irq_fatal_stop();return false; }
+        __asm__ volatile("dsb sy" ::: "memory");
+        return true;
+    }
     for (unsigned n=0;n<16;++n) {
         uint32_t raw;if (gic_ack(&controller,&raw)!=GIC_OK) { break; }unsigned id=raw&1023;
         if (id>=1020) { ++spurious;return !failed; }
@@ -515,7 +571,7 @@ static void peripheral_test(bool edge)
 static void info(void)
 {
     uint64_t flags=irq_save();struct tick_state t=tick;struct gic_state g=controller;bool active=running,error=failed;uint64_t bad=unexpected,empty=spurious,e=early,ctl=timer_local_status();irq_restore(flags);
-    console_write("IRQ controller: ");console_write(!g.attempted ? "not initialized" : g.ready ? "GICv2 ready" : gic_error(g.result));console_write(" fault=");console_write(error ? "yes" : "no");
+    console_write("IRQ controller: ");console_write(!controller.attempted ? "not initialized" : bcm_local ? "BCM2836 local ready" : g.ready ? "GICv2 ready" : gic_error(g.result));console_write(" fault=");console_write(error ? "yes" : "no");
     console_write("\nPIDR2=");console_hex(g.pidr2);console_write(" TYPER=");console_hex(g.typer);console_write(" CPU_targets=");console_hex(g.cpu_targets);console_write(" PMR=");console_hex(g.priority_mask);
     console_write(" distributor=");console_hex(g.description.distributor);console_write(" cpu_interface=");console_hex(g.description.cpu);console_write("\nTimer: ");console_write(active ? "running" : "stopped");console_write(" CPU_IRQ=");console_write(flags&0x80 ? "masked" : "unmasked");
     console_write(" INTID=");console_u64(g.description.timer_irq);console_write(" CNTP_CTL=");console_hex(ctl);console_write("\nfrequency=");console_u64(t.frequency);console_write(" period_ticks=");console_u64(t.period);console_write(" delivered=");console_u64(t.delivered);console_write(" elapsed_periods=");console_u64(t.periods);console_write(" skipped=");console_u64(t.late);

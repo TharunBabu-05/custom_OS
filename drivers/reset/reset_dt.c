@@ -65,6 +65,10 @@ bool reset_discover(const char *board,const void *dtb,size_t bytes,struct reset_
         *out=(struct reset_target){RESET_BCM2712,0x107d200000ULL};
         return true;
     }
+    if (same(board,"rpi_zero2w")) {
+        *out=(struct reset_target){RESET_BCM2712,0x3f100000ULL};
+        return true;
+    }
     if (!same(board,"qemu_virt")) { return false; }
     enum psci_conduit method=psci_discover(dtb,bytes);
     if (method==PSCI_NONE) { return false; }

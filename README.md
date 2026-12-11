@@ -225,8 +225,8 @@ OurOS is an experimental system. Hardware results apply to the board, media,
 and builds recorded in the captures. The December session used UART and a
 USB keyboard. HDMI and microSD were unavailable for that session. The physical
 v6 interrupted-write test still needs a dedicated spare drive. The QEMU
-desktop, OurHV, and virtual PCIe/IOMMU paths have emulator coverage. The Pi
-Zero 2 W target remains a toolchain probe. Software attestation depends on
+desktop, full-duplex HDA audio, VirtIO GPU 2D, OurHV, and virtual PCIe/IOMMU paths have emulator coverage. The Pi
+Zero 2 W (`rpi_zero2w`) target boots in QEMU `-M raspi3b` with MMU, heap, BCM2836 local timer IRQs, and Arasan SDHCI FAT32 storage; physical Pi Zero 2 W and Pi 5 CSI/DSI/V3D hardware remain unverified. Software attestation depends on
 trust in the running kernel.
 [Detailed status](docs/os-status.md) · [Roadmap](docs/remaining-os-roadmap.md) · [Driver plan](docs/platform-driver-plan.md)
 

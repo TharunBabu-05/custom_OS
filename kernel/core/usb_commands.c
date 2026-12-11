@@ -131,7 +131,7 @@ bool usb_command(const char *line)
     if (!*worker_prefix && (!*worker_affinity || *worker_affinity==' ')) {
         while (*worker_affinity==' ') { ++worker_affinity; }
         if (!*worker_affinity) { console_write("Usage: usbcheck worker 0xAFFINITY\n");return true; }
-#ifdef OUROS_PI5
+#if defined(OUROS_PI5) || defined(OUROS_RPI_ZERO2W)
         console_write("USB storage worker check is available on QEMU virt.\n");
 #else
         platform_usb_storage_irq_check(firmware_dtb,worker_affinity);
@@ -148,7 +148,7 @@ bool usb_command(const char *line)
         if (!*affinity) {
             console_write("Usage: ");console_write(irq_modes[mode]);console_write(" 0xAFFINITY\n");return true;
         }
-#ifdef OUROS_PI5
+#if defined(OUROS_PI5) || defined(OUROS_RPI_ZERO2W)
         console_write(mode ? "xHCI worker MSI-X test is available on QEMU virt.\n" :
                              "xHCI worker INTx test is available on QEMU virt.\n");
 #else

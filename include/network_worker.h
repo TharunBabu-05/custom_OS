@@ -18,7 +18,7 @@ bool network_worker_dma_free(uint64_t physical);
 unsigned network_worker_dma_pages(void);
 bool network_worker_test(bool with_user);
 bool network_worker_cleanup_test(void);
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 bool udp_worker_test(void);
 bool tcp_worker_test(void);
 bool numbered_socket_test(void);

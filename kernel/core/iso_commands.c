@@ -10,7 +10,7 @@
 static struct iso_volume volume;
 static char source[RAMFS_PATH_MAX];
 static uint64_t handle;
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 static struct block_device nvme;
 #endif
 static bool prefix(const char *s,const char *p)
@@ -24,7 +24,7 @@ static enum fs_result file_read(void *context,uint64_t at,void *out,size_t bytes
     enum fs_result r=vfs_read(context,(uint32_t)at,out,bytes,&count);
     return r==FS_OK && count!=bytes ? FS_IO : r;
 }
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 static enum fs_result device_read(void *context,uint64_t at,void *out,size_t bytes)
 {
     const struct block_device *device=context;
@@ -81,7 +81,7 @@ bool iso_command(const char *line,uintptr_t dtb)
         if (r==FS_OK) {
             if (handle) { (void)kfile_close(ISO_OWNER,handle);handle=0; }
             volume=(struct iso_volume){0};
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
             if (nvme.read && qemu_nvme_detach(0)) { nvme=(struct block_device){0}; }
 #endif
         }
@@ -92,13 +92,13 @@ bool iso_command(const char *line,uintptr_t dtb)
     if (volume.read) { console_write("ISO already mounted.\n");return true; }
     const char *arg=line+9;
     const struct block_device *md=NULL;
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     if (command_is(arg,"md0")) { md=qemu_md_device(); }
     if (command_is(arg,"nvme0") && !nvme.read && qemu_nvme_attach(dtb,0,&nvme)) { md=&nvme; }
 #endif
     enum fs_result r=FS_NOT_READY;
     if (md) {
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
         if (md->sectors<=UINT64_MAX/512) { r=iso_mount(&volume,md->sectors*512,device_read,(void *)md); }
 #endif
     } else if (!command_is(arg,"md0") && !command_is(arg,"nvme0")) {
@@ -116,7 +116,7 @@ bool iso_command(const char *line,uintptr_t dtb)
     if (r==FS_OK) { r=vfs_mount_aux(VFS_ISO,&ops); }
     if (r!=FS_OK) {
         if (handle) { (void)kfile_close(ISO_OWNER,handle);handle=0; }
-#ifndef OUROS_PI5
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
         if (nvme.read && qemu_nvme_detach(0)) { nvme=(struct block_device){0}; }
 #endif
         volume=(struct iso_volume){0};console_write("ISO mount failed: ");console_write(ramfs_error(r));console_write("\n");
