@@ -45,17 +45,26 @@ jobs:
           python scripts/test-phase70-qemu.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-pi5-hil-replay.ps1
-          # The installer smoke test copies the standard boot volume to a spare.
-          $releaseResult = @(& scripts/image-rpi5.ps1 -Console header -DataVersion 5 -KeepBuildFiles -BuildOnly)
+          $largeFile = 'build/handoff-test/QTESTBIG.BIN'
+          $fixture = [IO.File]::Create((Join-Path $PWD $largeFile))
+          try {
+            $fixture.SetLength(5MB)
+            $fixture.WriteByte(42)
+            $fixture.Position = $fixture.Length - 1
+            $fixture.WriteByte(99)
+          } finally { $fixture.Dispose() }
+          $releaseResult = @(& scripts/image-rpi5.ps1 -Console header -DataVersion 5 -KeepBuildFiles -BuildOnly -CrashSymbols -CompressBootAssets -TestBootFile $largeFile)
           $releaseResult | Write-Output
           $releaseImage = ($releaseResult | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
           if (!$releaseImage) { throw 'Missing verified release test image' }
-          python scripts/test-release-qemu.py --image $releaseImage
+          python scripts/test-release-qemu.py --image $releaseImage --distribution
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $acceptanceZip = 'build/rpi5-header/release-ci.zip'
           python scripts/image-rpi5-ab.py $releaseImage $acceptanceZip --acceptance
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-release-qemu.py --acceptance-zip $acceptanceZip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-v7-workload.py $releaseImage --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Remove-Item -LiteralPath $releaseImage
           python scripts/test-toolchain-qemu.py --fixtures build/handoff-test/toolchain-fixtures
@@ -162,6 +171,7 @@ jobs:
           path: |
             build/handoff-test/distributed-*.log
             build/handoff-test/release-qemu/**/*.log
+            build/handoff-test/v7-workload/**/*.log
             build/handoff-test/cluster-ssh.pcap
           if-no-files-found: ignore
 
@@ -262,6 +272,17 @@ jobs:
           $result | Write-Output
           $image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
           if (!$image) { throw 'Missing verified test image' }
+          python scripts/test-cross-arch.py --image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-diagnostics.py $image --kernel build/clang/handoff-test/kernel.elf --only fuzz
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-host.ps1 -HostCompiler (Resolve-Path scripts/clang-sanitize.cmd).Path -Image $image
+      - name: Upload cross-architecture acceptance results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: arch-acceptance
+          path: |
+            build/arch-acceptance/matrix.md
+            build/arch-acceptance/**/*.log
+          if-no-files-found: ignore

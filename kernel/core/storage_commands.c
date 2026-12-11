@@ -129,6 +129,14 @@ bool storage_trial_arm(void)
 {
     return storage_trial_ready() && installer_arm_trial(&disk,storage_boot_partition())==FS_OK;
 }
+bool storage_trial_resolve(bool healthy)
+{
+    unsigned partition=storage_trial_partition();
+    if (!partition) { return false; }
+    if (healthy) { return installer_commit(&disk,partition,0)==FS_OK; }
+    trial_partition=0;
+    return installer_recover(&disk,false)==FS_OK;
+}
 bool storage_mount_boot(void)
 {
     if (!ramfs_get_stats().ready) { console_write("Storage mount requires an available RAM root.\n"); return false; }

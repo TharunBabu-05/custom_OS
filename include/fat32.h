@@ -25,6 +25,13 @@ struct fat32_read_plan {
     uint32_t bytes,lba[FAT32_PLAN_SECTORS];
 };
 struct fat32_extent { const struct fat32_volume *volume;uint32_t first,sectors; };
+struct fat32_stream {
+    struct fat32_volume *volume;
+    uint32_t cluster,within,remaining;
+};
+typedef enum fs_result (*fat32_source)(void *,void *,size_t);
+enum fs_result fat32_stream_open(struct fat32_volume *,const struct fat32_entry *,struct fat32_stream *);
+enum fs_result fat32_stream_read(struct fat32_stream *,void *,size_t);
 enum fs_result fat32_contiguous_extent(struct fat32_volume *,const char *,struct fat32_extent *);
 enum fs_result fat32_extent_read(const struct fat32_extent *,uint32_t sector,unsigned char *);
 typedef bool (*fat32_emit)(const struct fat32_entry *entry,void *context);
@@ -47,5 +54,6 @@ enum fs_result fat32_format(const struct block_device *,uint32_t start,uint32_t 
 enum fs_result fat32_mkdir(struct fat32_volume *,const char *);
 enum fs_result fat32_replace(struct fat32_volume *,const char *,uint32_t size,
                              uint32_t offset,const void *,size_t bytes,bool preserve);
+enum fs_result fat32_replace_from(struct fat32_volume *,const char *,uint32_t size,fat32_source,void *);
 enum fs_result fat32_unlink(struct fat32_volume *,const char *);
 #endif

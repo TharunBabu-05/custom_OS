@@ -1,6 +1,7 @@
 """Mount a scratch v7 volume, replay a prepared commit, test tree/inode/snapshot scaling and repair, and reopen it."""
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import re
 import runpy
@@ -190,7 +191,10 @@ def run(source, kernel, qemu):
                 guest.check("appshell", "OurOS EL0 shell")
                 def sh(cmd, marker, timeout=20):
                     time.sleep(0.4)
-                    return guest.check(cmd, marker, timeout)
+                    line = guest.check(cmd, marker, timeout)
+                    if line.startswith("user:"):
+                        line = guest.wait(marker, timeout)
+                    return line
                 if not reuse:
                     sh("snapshot /data/checkpoint /data/secondary && echo sec-snap-ok", "sec-snap-ok")
                     sh("cmp /data/checkpoint/replay.txt /data/secondary/replay.txt && echo sec-cmp-ok", "sec-cmp-ok")
@@ -239,6 +243,8 @@ def run(source, kernel, qemu):
             "-JournalSectors", str(geom["journal_sectors"]),
             "-VolumeLba", str(geom["volume_lba"]),
         ]
+        if compiler := os.environ.get("OUROS_HOST_CC"):
+            common.extend(["-HostCompiler", compiler])
         repaired_out = subprocess.check_output(common + ["-Repair"], text=True)
         if "staging_reclaimed=2" not in repaired_out or "bitmap_fixed=1" not in repaired_out:
             raise RuntimeError(f"Unexpected fsck-v7 --repair output: {repaired_out}")

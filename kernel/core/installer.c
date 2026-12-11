@@ -22,8 +22,7 @@ enum {
     SLOT_STATE_SECTOR=512,
     SLOT_STATE_BODY=480,
     INSTALLER_MIN_FAT_SECTORS=66688,
-    INSTALLER_BOOT_COPY_CAP=4u*1024u*1024u,
-    INSTALLER_COPY_MAX=256
+    INSTALLER_DIRECTORY_DEPTH=6
 };
 
 static uint16_t u16_le(const unsigned char *p) { return (uint16_t)p[0]|((uint16_t)p[1]<<8); }
@@ -244,28 +243,18 @@ static enum fs_result hash_fat_file(struct fat32_volume *vol,const char *path,un
     struct fat32_entry entry;
     enum fs_result r=fat32_lookup(vol,path,&entry);
     if (r!=FS_OK) { return r; }
-    if (entry.directory || entry.size>INSTALLER_BOOT_COPY_CAP) { return FS_CORRUPT; }
-    unsigned char *whole=entry.size ? kmalloc(entry.size) : NULL;
-    if (whole) {
-        size_t got=0;
-        r=fat32_read(vol,&entry,0,whole,entry.size,&got);
-        if (r==FS_OK && got!=entry.size) { r=FS_IO; }
-        if (r==FS_OK) { sha256_sum(whole,got,out); }
-        (void)kfree(whole);
-        if (r==FS_OK && size_out) { *size_out=entry.size; }
-        return r;
-    }
-    struct sha256 sum;sha256_init(&sum);
-    unsigned char buf[1024];
-    for (uint32_t off=0;off<entry.size;) {
-        size_t chunk=entry.size-off;
-        if (chunk>sizeof(buf)) { chunk=sizeof(buf); }
-        size_t got=0;
-        struct fat32_entry cur=entry;
-        r=fat32_read(vol,&cur,off,buf,chunk,&got);
-        if (r!=FS_OK || got!=chunk) { return r==FS_OK ? FS_IO : r; }
-        sha256_update(&sum,buf,got);
-        off+=(uint32_t)got;
+    struct fat32_stream stream;
+    r=fat32_stream_open(vol,&entry,&stream);
+    if (r!=FS_OK) { return r; }
+    struct sha256 sum;
+    sha256_init(&sum);
+    unsigned char buffer[1024];
+    while (stream.remaining) {
+        size_t bytes=stream.remaining;
+        if (bytes>sizeof(buffer)) { bytes=sizeof(buffer); }
+        r=fat32_stream_read(&stream,buffer,bytes);
+        if (r!=FS_OK) { return r; }
+        sha256_update(&sum,buffer,bytes);
     }
     sha256_final(&sum,out);
     if (size_out) { *size_out=entry.size; }
@@ -367,78 +356,79 @@ static enum fs_result parse_release_bundle(const unsigned char *raw,size_t bytes
     return pos==signed_len ? FS_OK : FS_CORRUPT;
 }
 
-struct copy_item {
-    char name[16];
-    uint32_t size;
-    bool directory;
+struct copy_stream {
+    struct fat32_stream reader;
+    struct sha256 digest;
 };
-struct copy_list {
-    struct copy_item items[INSTALLER_COPY_MAX];
-    unsigned count;
-    bool overflow;
-};
-static bool collect_fat(const struct fat32_entry *entry,void *opaque)
+
+static enum fs_result copy_bytes(void *context,void *buffer,size_t bytes)
 {
-    struct copy_list *list=opaque;
-    if (!entry->name[0] || same_nocase(entry->name,".") || same_nocase(entry->name,"..")) { return true; }
-    if (entry->directory) {
-        if (!same_nocase(entry->name,"LIB") && !same_nocase(entry->name,"SDK")) { return true; }
-    } else if (same_nocase(entry->name,"AUTOBOOT.TXT") || same_nocase(entry->name,"SLOTSTAT.BIN")) {
+    struct copy_stream *copy=context;
+    enum fs_result r=fat32_stream_read(&copy->reader,buffer,bytes);
+    if (r==FS_OK) { sha256_update(&copy->digest,buffer,bytes); }
+    return r;
+}
+
+static enum fs_result copy_file(struct fat32_volume *src,const struct fat32_entry *entry,
+                                struct fat32_volume *dst,const char *path)
+{
+    struct copy_stream copy;
+    enum fs_result r=fat32_stream_open(src,entry,&copy.reader);
+    if (r!=FS_OK) { return r; }
+    sha256_init(&copy.digest);
+    r=fat32_replace_from(dst,path,entry->size,copy_bytes,&copy);
+    if (r!=FS_OK) { return r; }
+    unsigned char expected[32],actual[32];
+    uint32_t size=0;
+    sha256_final(&copy.digest,expected);
+    r=hash_fat_file(dst,path,actual,&size);
+    if (r!=FS_OK) { return r; }
+    return size==entry->size && crypto_equal(expected,actual,32) ? FS_OK : FS_IO;
+}
+
+struct copy_directory {
+    struct fat32_volume *source,*target;
+    const char *path;
+    unsigned depth;
+    enum fs_result result;
+};
+
+static enum fs_result copy_fat_dir(struct fat32_volume *,struct fat32_volume *,const char *,unsigned);
+
+static bool copy_entry(const struct fat32_entry *entry,void *context)
+{
+    struct copy_directory *copy=context;
+    if (!copy->depth && (same_nocase(entry->alias,"AUTOBOOT.TXT") || same_nocase(entry->alias,"SLOTSTAT.BIN"))) {
         return true;
     }
-    if (list->count==INSTALLER_COPY_MAX) { list->overflow=true;return false; }
-    size_t len=str_len(entry->name);
-    const char *src_name=(len>=sizeof(list->items[0].name)) ? entry->alias : entry->name;
-    len=str_len(src_name);
-    if (!len || len>=sizeof(list->items[0].name)) { list->overflow=true;return false; }
-    struct copy_item *it=&list->items[list->count++];
-    memcpy(it->name,src_name,len+1);
-    it->size=entry->size;it->directory=entry->directory;
-    return true;
+    char path[RAMFS_PATH_MAX];
+    size_t prefix=str_len(copy->path);
+    size_t name=str_len(entry->name);
+    if (prefix+(copy->depth!=0)+name>=sizeof(path)) {
+        copy->result=FS_PATH_TOO_LONG;
+        return false;
+    }
+    memcpy(path,copy->path,prefix);
+    if (copy->depth) { path[prefix++]='/'; }
+    memcpy(path+prefix,entry->name,name+1);
+    if (entry->directory) {
+        copy->result=fat32_mkdir(copy->target,path);
+        if (copy->result==FS_OK) {
+            copy->result=copy_fat_dir(copy->source,copy->target,path,copy->depth+1);
+        }
+    } else {
+        copy->result=copy_file(copy->source,entry,copy->target,path);
+    }
+    return copy->result==FS_OK;
 }
 
 static enum fs_result copy_fat_dir(struct fat32_volume *src,struct fat32_volume *dst,
-                                   const char *dir_prefix,unsigned char *scratch,size_t cap)
+                                   const char *path,unsigned depth)
 {
-    struct copy_list *list=kmalloc(sizeof(*list));
-    if (!list) { return FS_NO_MEMORY; }
-    memset(list,0,sizeof(*list));
-    char src_dir[32]="/";
-    if (dir_prefix[0]) {
-        src_dir[0]='/';memcpy(src_dir+1,dir_prefix,str_len(dir_prefix)+1);
-    }
-    enum fs_result r=fat32_list(src,src_dir,collect_fat,list);
-    if (r==FS_OK && list->overflow) { r=FS_NO_SPACE; }
-    for (unsigned i=0;r==FS_OK && i<list->count;++i) {
-        const struct copy_item *it=&list->items[i];
-        char rel[32];
-        if (dir_prefix[0]) {
-            size_t a=str_len(dir_prefix),b=str_len(it->name);
-            if (a+1+b>=sizeof(rel)) { r=FS_PATH_TOO_LONG;break; }
-            memcpy(rel,dir_prefix,a);rel[a]='/';memcpy(rel+a+1,it->name,b+1);
-        } else {
-            memcpy(rel,it->name,str_len(it->name)+1);
-        }
-        if (it->directory) {
-            r=copy_fat_dir(src,dst,rel,scratch,cap);
-            continue;
-        }
-        if (!it->size) {
-            r=write_fat_verified(dst,rel,"",0,NULL);
-            continue;
-        }
-        if (it->size>cap) { r=FS_FILE_TOO_LARGE;break; }
-        char full[RAMFS_PATH_MAX];full[0]='/';memcpy(full+1,rel,str_len(rel)+1);
-        struct fat32_entry e;
-        r=fat32_lookup(src,full,&e);
-        if (r!=FS_OK) { break; }
-        size_t got=0;
-        r=fat32_read(src,&e,0,scratch,it->size,&got);
-        if (r==FS_OK && got!=it->size) { r=FS_IO; }
-        if (r==FS_OK) { r=write_fat_verified(dst,rel,scratch,it->size,NULL); }
-    }
-    (void)kfree(list);
-    return r;
+    if (depth>INSTALLER_DIRECTORY_DEPTH) { return FS_PATH_TOO_LONG; }
+    struct copy_directory copy={.source=src,.target=dst,.path=path,.depth=depth,.result=FS_OK};
+    enum fs_result r=fat32_list(src,path,copy_entry,&copy);
+    return r==FS_OK ? copy.result : r;
 }
 
 static enum fs_result write_release_files(struct fat32_volume *dst,const struct parsed_release *rel)
@@ -454,26 +444,17 @@ static enum fs_result write_release_files(struct fat32_volume *dst,const struct 
 
 static enum fs_result sync_slot_core_files(struct fat32_volume *src,struct fat32_volume *dst)
 {
-    static const char *const files[]={"OUROS.IMG","CONFIG.TXT","CMDLINE.TXT"};
-    enum fs_result r=FS_OK;
-    unsigned char *scratch=kmalloc(INSTALLER_BOOT_COPY_CAP);
-    if (!scratch) { return FS_NO_MEMORY; }
+    static const char *const files[]={"/OUROS.IMG","/CONFIG.TXT","/CMDLINE.TXT"};
     for (unsigned i=0;i<sizeof(files)/sizeof(*files);++i) {
-        char path[32];path[0]='/';memcpy(path+1,files[i],str_len(files[i])+1);
-        struct fat32_entry e;
-        enum fs_result lr=fat32_lookup(src,path,&e);
-        if (lr==FS_NOT_FOUND && i>0) { continue; }
-        if (lr!=FS_OK || e.directory || !e.size || e.size>INSTALLER_BOOT_COPY_CAP) {
-            r=lr!=FS_OK ? lr : FS_CORRUPT;break;
-        }
-        size_t got=0;
-        r=fat32_read(src,&e,0,scratch,e.size,&got);
-        if (r==FS_OK && got!=e.size) { r=FS_IO; }
-        if (r==FS_OK) { r=write_fat_verified(dst,files[i],scratch,e.size,NULL); }
-        if (r!=FS_OK) { break; }
+        struct fat32_entry entry;
+        enum fs_result r=fat32_lookup(src,files[i],&entry);
+        if (r==FS_NOT_FOUND && i>0) { continue; }
+        if (r!=FS_OK) { return r; }
+        if (!entry.size) { return FS_CORRUPT; }
+        r=copy_file(src,&entry,dst,files[i]);
+        if (r!=FS_OK) { return r; }
     }
-    (void)kfree(scratch);
-    return r;
+    return FS_OK;
 }
 
 static enum fs_result update_autoboot(const struct block_device *device,unsigned active_slot)
@@ -565,11 +546,8 @@ enum fs_result installer_install_spare(const struct block_device *target_raw,str
     if (r!=FS_OK) { goto out; }
 
     if (source_boot) {
-        unsigned char *scratch=kmalloc(INSTALLER_BOOT_COPY_CAP);
-        if (!scratch) { r=FS_NO_MEMORY;goto out; }
-        r=copy_fat_dir(source_boot,&slot_a,"",scratch,INSTALLER_BOOT_COPY_CAP);
-        if (r==FS_OK) { r=copy_fat_dir(source_boot,&slot_b,"",scratch,INSTALLER_BOOT_COPY_CAP); }
-        (void)kfree(scratch);
+        r=copy_fat_dir(source_boot,&slot_a,"/",0);
+        if (r==FS_OK) { r=copy_fat_dir(source_boot,&slot_b,"/",0); }
         if (r!=FS_OK) { goto out; }
     }
     if (rel) {
@@ -940,7 +918,7 @@ enum fs_result installer_syscall_run(unsigned op,const char *target_name,const c
         if (!nvme) { return FS_ACCESS; }
         struct block_device boot_dev={0};
         struct fat32_volume src_boot={0},*src_ptr=NULL;
-        if (storage_boot_device(&boot_dev) && fat32_mount(&src_boot,&boot_dev)==FS_OK) { src_ptr=&src_boot; }
+        if (storage_boot_device(&boot_dev) && fat32_mount_boot_slot(&src_boot,&boot_dev,storage_boot_partition())==FS_OK) { src_ptr=&src_boot; }
         unsigned char *buf=NULL;size_t bytes=0;
         r=FS_OK;
         if (bundle_path && bundle_path[0]) { r=load_bundle_file(bundle_path,&buf,&bytes); }
@@ -1022,7 +1000,7 @@ bool installer_command(const char *line,uintptr_t dtb)
         if (same(target,"boot")) { console_write("osinstall refuses overwriting the active boot disk; target nvme0.\n");r=FS_BUSY;goto done; }
         struct block_device boot_dev={0};
         struct fat32_volume src_boot={0},*src_ptr=NULL;
-        if (storage_boot_device(&boot_dev) && fat32_mount(&src_boot,&boot_dev)==FS_OK) { src_ptr=&src_boot; }
+        if (storage_boot_device(&boot_dev) && fat32_mount_boot_slot(&src_boot,&boot_dev,storage_boot_partition())==FS_OK) { src_ptr=&src_boot; }
         unsigned char *buf=NULL;size_t bytes=0;r=FS_OK;
         if (bundle_arg) { r=load_bundle_file(bundle_arg,&buf,&bytes); }
         if (r==FS_OK) { r=installer_install_spare(&dev,src_ptr,buf,bytes,cut); }

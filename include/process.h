@@ -11,6 +11,7 @@ int process_run(const char *const *paths,unsigned count);
 int process_run_multi(const char *const *paths,unsigned count,unsigned seconds);
 int process_run_repeated(const char *const *paths,unsigned count,unsigned repeat,unsigned seconds,bool multicore);
 int process_exec(const struct app_args *args);
+int process_exec_timed(const struct app_args *args,unsigned seconds);
 int process_terminal(const struct app_args *args,unsigned seconds);
 int process_shell_vts(void);
 int process_shell_desktop(void);

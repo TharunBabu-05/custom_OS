@@ -81,3 +81,10 @@ mounted with `datainit`. Host tests interrupt commit and replay at LBAs above
 reclamation, 224 multi-transaction snapshot cut points, and full volume repair.
 QEMU exercises live VFS mutations, inode expansion, multi-transaction snapshots,
 `fsck-v7 --repair`, `datarepair`, and retention across reboot.
+
+`scripts/test-v7-workload.py` starts two EL0 processes on a checked scratch
+volume. Each writes a staged file, patches its second page through a shared
+mapping, flushes it, and publishes it with rename. The host stops QEMU at
+selected publication and durability markers. After each restart it verifies
+both files against independently generated hashes, checks that acknowledged
+generations survived, and runs the offline v7 validator.

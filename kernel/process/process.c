@@ -8779,6 +8779,8 @@ static int exec_args(const struct app_args *args,bool terminal,unsigned seconds)
     if (!app_args_valid(args)) { return 2; }const char *paths[]={args->bytes};return run(paths,1,1,args,terminal,seconds,false);
 }
 int process_exec(const struct app_args *args) { return exec_args(args,false,2); }
+int process_exec_timed(const struct app_args *args,unsigned seconds)
+{ return exec_args(args,false,seconds); }
 int process_terminal(const struct app_args *args,unsigned seconds) { return seconds && seconds<=300 ? exec_args(args,true,seconds) : 2; }
 static int shell(bool multicore)
 {

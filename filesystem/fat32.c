@@ -741,8 +741,50 @@ static enum fs_result batch_allocate(struct fat32_volume *v,struct fat_batch *b,
     }
     return FS_NO_SPACE;
 }
+enum fs_result fat32_stream_open(struct fat32_volume *v,const struct fat32_entry *entry,struct fat32_stream *stream)
+{
+    if (!v || !v->ready || !entry || !stream) { return FS_BAD_ARGUMENT; }
+    if (entry->directory) { return FS_IS_DIR; }
+    if (entry->size && (!valid_cluster(v,entry->cluster) || entry->size>(uint64_t)v->clusters*v->spc*512)) {
+        return FS_CORRUPT;
+    }
+    *stream=(struct fat32_stream){.volume=v,.cluster=entry->cluster,.remaining=entry->size};
+    return FS_OK;
+}
+
+enum fs_result fat32_stream_read(struct fat32_stream *stream,void *buffer,size_t bytes)
+{
+    if (!stream || !stream->volume || bytes>stream->remaining || (bytes && !buffer)) { return FS_BAD_ARGUMENT; }
+    struct fat32_volume *v=stream->volume;
+    unsigned char *out=buffer;
+    while (bytes) {
+        unsigned char sector_bytes[512];
+        unsigned offset=stream->within%512;
+        size_t count=512-offset;
+        if (count>bytes) { count=bytes; }
+        unsigned char *data=count==512 ? out : sector_bytes;
+        enum fs_result r=sector(v,cluster_lba(v,stream->cluster)+stream->within/512,data);
+        if (r!=FS_OK) { return r; }
+        if (data!=out) { memcpy(out,data+offset,count); }
+        stream->within+=(uint32_t)count;
+        stream->remaining-=(uint32_t)count;
+        if (!stream->remaining || stream->within==v->spc*512) {
+            uint32_t next;
+            r=next_cluster(v,stream->cluster,&next);
+            if (r!=FS_OK) { return r; }
+            if (stream->remaining ? !valid_cluster(v,next) : next<0x0ffffff8) { return FS_CORRUPT; }
+            stream->cluster=next;
+            stream->within=0;
+        }
+        out+=count;
+        bytes-=count;
+    }
+    return FS_OK;
+}
+
 static enum fs_result new_contents(struct fat32_volume *v,const struct fat32_entry *old,
                                   uint32_t size,uint32_t offset,const unsigned char *input,size_t length,
+                                  fat32_source feed,void *context,
                                   uint32_t *start,uint32_t *allocated)
 {
     uint32_t previous=0,source=old->cluster,at=0;
@@ -768,6 +810,10 @@ static enum fs_result new_contents(struct fat32_volume *v,const struct fat32_ent
             uint32_t first=at>offset ? at : offset;
             uint32_t last=end<offset+length ? end : offset+(uint32_t)length;
             if (first<last) { memcpy(bytes+(first-at),input+(first-offset),last-first); }
+            if (feed) {
+                r=feed(context,bytes,end-at);
+                if (r!=FS_OK) { goto fail; }
+            }
             if (end-at<512) { memset(bytes+(end-at),0,512-(end-at)); }
             r=write_sector(v,cluster_lba(v,cluster)+s,bytes);if (r!=FS_OK) { goto fail; }
             at=end;
@@ -786,8 +832,8 @@ fail:
     if (!v->failed) { (void)fat_batch_flush(v,&fb); }
     return r;
 }
-enum fs_result fat32_replace(struct fat32_volume *v,const char *path,uint32_t size,uint32_t offset,
-                             const void *bytes,size_t length,bool preserve)
+static enum fs_result replace_file(struct fat32_volume *v,const char *path,uint32_t size,uint32_t offset,
+                                  const void *bytes,size_t length,bool preserve,fat32_source feed,void *context)
 {
     enum fs_result r=writable(v);if (r!=FS_OK) { return r; }
     if (!path || *path!='/' || offset>size || length>size-offset || (length && !bytes)) { return FS_BAD_ARGUMENT; }
@@ -828,7 +874,7 @@ enum fs_result fat32_replace(struct fat32_volume *v,const char *path,uint32_t si
     }
     struct fat32_entry empty={0};
     uint32_t start=0,allocated=0;
-    r=new_contents(v,preserve ? &old : &empty,size,offset,bytes,length,&start,&allocated);
+    r=new_contents(v,preserve ? &old : &empty,size,offset,bytes,length,feed,context,&start,&allocated);
     if (r!=FS_OK) {
         if (!v->failed && allocated && free_chain(v,start,allocated)!=FS_OK) { v->failed=true; }
         return r;
@@ -839,6 +885,16 @@ enum fs_result fat32_replace(struct fat32_volume *v,const char *path,uint32_t si
     if (r==FS_OK) { r=free_chain(v,old.cluster,count); }
     if (r!=FS_OK) { v->failed=true; }
     return r;
+}
+enum fs_result fat32_replace(struct fat32_volume *v,const char *path,uint32_t size,uint32_t offset,
+                             const void *bytes,size_t length,bool preserve)
+{ return replace_file(v,path,size,offset,bytes,length,preserve,NULL,NULL); }
+
+enum fs_result fat32_replace_from(struct fat32_volume *v,const char *path,uint32_t size,
+                                  fat32_source feed,void *context)
+{
+    if (!feed) { return FS_BAD_ARGUMENT; }
+    return replace_file(v,path,size,0,NULL,0,false,feed,context);
 }
 enum fs_result fat32_unlink(struct fat32_volume *v,const char *path)
 {

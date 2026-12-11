@@ -1,0 +1,107 @@
+"""Cut power during concurrent v7 updates and compare recovered files to a host model."""
+
+import argparse
+import hashlib
+from pathlib import Path
+import re
+import runpy
+import struct
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+Guest = runpy.run_path(str(ROOT / "scripts/test-release-qemu.py"))["ReleaseGuest"]
+format_v7 = runpy.run_path(str(ROOT / "scripts/mkfs-v7.py"))["format_copy"]
+EVENT = re.compile(r"^v7 (publish|durable) worker=([01]) generation=(\d+)$")
+
+
+def digest(worker, generation):
+    return hashlib.sha256(bytes(
+        ((worker*97+generation*29+i*13) & 255) ^ (0x5a if i >= 4096 else 0)
+        for i in range(8192))).hexdigest()
+
+
+def record(lines, published, durable):
+    for line in lines:
+        event = EVENT.fullmatch(line)
+        if event is None:
+            continue
+        action, worker, generation = event.groups()
+        worker, generation = int(worker), int(generation)
+        if action == "publish":
+            published[worker].add(generation)
+        else:
+            if generation not in published[worker]:
+                raise RuntimeError("A durability marker preceded its publication marker")
+            durable[worker] = max(durable[worker], generation)
+
+
+def fsck(disk, compiler):
+    with disk.open("rb") as data:
+        data.seek(470)
+        start, sectors = struct.unpack("<II", data.read(8))
+    subprocess.run([
+        "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "scripts/fsck-v7.ps1"),
+        "-Image", str(disk), "-VolumeLba", str(start), "-JournalLba", str(start+8), "-JournalSectors", "57",
+        "-HomeFirstLba", str(start+80), "-HomeSectors", str(sectors-80), "-HostCompiler", str(compiler.resolve()),
+    ], check=True)
+
+
+def check(guest, published, durable):
+    guest.boot(data_expected="/data: OurFS v7", enable_v7=True)
+    guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
+    guest.expect("appshell", "OurOS EL0 shell")
+    for worker in range(2):
+        got = guest.expect(f"cat /data/v7-work/result{worker} | hash", r"^([0-9a-f]{64})\s*$").group(1)
+        guest.wait(r"^pipeline exit=0$")
+        expected = {digest(worker, gen) for gen in published[worker] if gen >= durable[worker]}
+        if got not in expected:
+            raise RuntimeError(f"Worker {worker} recovered invalid contents {got} after durable generation {durable[worker]}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("--host-compiler", type=Path, required=True)
+    parser.add_argument("--cuts", type=int, default=4, choices=range(1, 21))
+    args = parser.parse_args()
+    logs = ROOT / "build/handoff-test/v7-workload"
+    logs.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(dir=logs))
+    kernel = ROOT / "build/handoff-test/kernel.bin"
+    qemu = ROOT / ".dist/qemu/qemu-system-aarch64.exe"
+    published, durable = [set(), set()], [0, 0]
+    with tempfile.TemporaryDirectory(dir=work) as raw:
+        disk = Path(raw) / "workload.img"
+        format_v7(args.source, disk, 32)
+        with Guest(qemu, kernel, disk, 0, work / "baseline.log") as guest:
+            guest.boot(data_expected="/data: OurFS v7")
+            guest.expect("appshell", "OurOS EL0 shell")
+            guest.expect("mkdir /data/v7-work && echo workspace-ready", r"^workspace-ready$")
+            status = guest.expect("run -t 30 /boot/FSCHK.ELF v7-work 1", r"^child exit=(\d+)$", 45)
+            if status.group(1) != "0":
+                raise RuntimeError(f"Workload failed with exit {status.group(1)}. See {guest.log}")
+            guest.expect("exit", "App resources restored")
+            guest.poweroff()
+        record(guest.lines, published, durable)
+        if durable != [4, 4]:
+            raise RuntimeError(f"Baseline workers did not finish: {durable}")
+
+        for attempt in range(1, args.cuts+1):
+            with Guest(qemu, kernel, disk, 0, work / f"cut-{attempt}.log") as guest:
+                check(guest, published, durable)
+                guest.send(f"run -t 30 /boot/FSCHK.ELF v7-work {attempt*10}")
+                stage = "publish" if attempt % 2 else "durable"
+                guest.wait(rf"^v7 {stage} worker={attempt % 2} generation={attempt*10}$", 45)
+                guest.process.kill()
+            record(guest.lines, published, durable)
+            with Guest(qemu, kernel, disk, 0, work / f"recover-{attempt}.log") as guest:
+                check(guest, published, durable)
+                guest.expect("exit", "App resources restored")
+                guest.poweroff()
+            fsck(disk, args.host_compiler)
+    print(f"PASS: {args.cuts} abrupt stops during concurrent writes, mmap updates, fsync and rename. Logs: {work}")
+
+
+if __name__ == "__main__":
+    main()

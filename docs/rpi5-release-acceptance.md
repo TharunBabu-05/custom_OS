@@ -1,20 +1,24 @@
 # Raspberry Pi 5 release acceptance
 
-Use the [dedicated acceptance ZIP](../image_files/OurOS-Pi5-header-release-acceptance.zip)
+Use the [full-distribution acceptance ZIP](../image_files/OurOS-Pi5-header-distribution-health.zip)
 on a spare USB drive. Flashing its disk image replaces the drive contents.
 Partitions 1 and 4 contain the same header-console kernel. Partition 2 uses
 checked, ownership-enabled OurFS v7 and contains `/data/acceptance.txt`.
 Partition 3 holds `SLOTSTAT.BIN`, the signer fingerprint in `TRUST.TXT`,
 and two signed release fixtures. The test key was generated for this image.
 
-The image was built from the release recovery changes over
-`a62a498398bee651172200701e20fe2317ec31ca`.
+The full-distribution image was built from the streaming installer and trial
+health changes over `07ccb21`. The [earlier release acceptance ZIP](../image_files/OurOS-Pi5-header-release-acceptance.zip)
+was built from the release recovery changes over `a62a498`.
 
 | Artifact | SHA-256 |
 | --- | --- |
-| Acceptance ZIP | `daf1ac0ec311f9e34cc5e28fa253c0d65c16426ec19e17858da45967ca73d24a` |
-| Extracted disk image | `66100f0d0e78171f447888f5e02b99c194306e88cbdca8d2e518ff3dd5f4e1e8` |
-| `OUROS.IMG` in both slots | `81f3651732b1f78ebb73838cfb39fb7e1061f552f57ec074e32129023a3d9932` |
+| Full-distribution ZIP | `2a5dcb63198f7e19a08962ccabcc68897045bf78d140d4e15be2e8dfcc9817c0` |
+| Extracted full-distribution image | `236b83bda707f73847be2b550816b8373a61fe674e56a020b11028f842135217` |
+| Full-distribution `OUROS.IMG` in both slots | `2aa47b865228ab565187ca2c58fbb1777079fc3075192f6c608ab3f41c8f7380` |
+| Earlier release ZIP | `daf1ac0ec311f9e34cc5e28fa253c0d65c16426ec19e17858da45967ca73d24a` |
+| Extracted earlier image | `66100f0d0e78171f447888f5e02b99c194306e88cbdca8d2e518ff3dd5f4e1e8` |
+| Earlier `OUROS.IMG` in both slots | `81f3651732b1f78ebb73838cfb39fb7e1061f552f57ec074e32129023a3d9932` |
 
 ## UART acceptance sequence
 
@@ -39,7 +43,7 @@ bootslot
 osstatus
 exchange on
 cat /exchange/TRUST.TXT
-pkgtrust 1c43b5b907ac868b3eb285c861269984dedd9c8b0c21113f01dd15d3546ea3cc
+pkgtrust b6d3675585e3ac9d7082ba2e7733218efc86442f2029f304dc31a35888f9baa3
 osupgrade boot /exchange/REL2.ORB
 reboot tryboot
 ```
@@ -77,7 +81,7 @@ osstatus
 datacheck
 cat /data/acceptance.txt
 exchange on
-pkgtrust 1c43b5b907ac868b3eb285c861269984dedd9c8b0c21113f01dd15d3546ea3cc
+pkgtrust b6d3675585e3ac9d7082ba2e7733218efc86442f2029f304dc31a35888f9baa3
 osupgrade boot /exchange/REL3.ORB
 reboot tryboot
 ```
@@ -116,3 +120,19 @@ the uncommitted B-to-A trial, including v7 integrity and sentinel readback.
 QEMU selects the test slots through an emulated path. Physical firmware
 selection, the mailbox request, and watchdog fallback await the Pi run.
 [Raspberry Pi firmware tryboot flow](https://www.raspberrypi.com/documentation/computers/config_txt.html#autoboot-txt)
+
+## Automatic health checks during signed trials
+
+Add `ouros.trialhealth=auto` to the candidate slot's `CMDLINE.TXT` in a
+signed release to opt in. The startup check requires a valid OurFS v7
+volume, then runs a bounded EL0 shell pipeline and launches `HELLO.ELF`.
+A successful check commits the observed trial slot. A failed check records
+recovery in the installer state, prints the failing stage over UART, and
+requests a reboot to the known-good slot. Ordinary boots and manual trials
+use their existing paths. The physical sequence above uses manual commit.
+
+The full-distribution test copies applications, libraries, debug symbols,
+and a 5 MiB fixture through the installer into a spare QEMU NVMe image.
+The installer streams file data and verifies each destination file before
+publishing the initial slot state. This check still uses the target FAT32
+volume's file-size and path limits.

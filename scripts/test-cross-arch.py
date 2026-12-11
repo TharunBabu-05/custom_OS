@@ -1,0 +1,120 @@
+"""Run a shared shell, process, pipeline and persistence matrix."""
+import argparse
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+Guest = runpy.run_path(str(ROOT / "scripts/test-release-qemu.py"))["ReleaseGuest"]
+ARCH = ("aarch64", "riscv64", "x86_64")
+CAPABILITIES = ("Shell", "Exec", "Fork", "Pipeline", "Persistent data")
+DISKS = {
+    "riscv64": "build/riscv64-virt/OurOS-QEMU-RV64-root.img",
+    "x86_64": "build/x86_64-virt/OurOS-QEMU-x86_64-root.img",
+}
+
+
+def start(arch, disk, log):
+    qemu = ROOT / f".dist/qemu/qemu-system-{arch}.exe"
+    if arch == "aarch64":
+        return Guest(qemu, ROOT / "build/handoff-test/kernel.bin", disk, 0, log)
+    image = ROOT / ("build/riscv64-virt/OurOS-QEMU-RV64.img" if arch == "riscv64" else
+                    "build/x86_64-virt/OurOS-QEMU-x86_64.img")
+    command = [
+        qemu, "-display", "none", "-monitor", "none", "-serial", "stdio", "-m", "128M", "-smp", "2",
+        "-kernel", image, "-drive", f"file={disk},if=none,format=raw,id=boot",
+    ]
+    if arch == "riscv64":
+        command.extend(["-machine", "virt", "-cpu", "rv64,h=false", "-global", "virtio-mmio.force-legacy=false",
+                        "-device", "virtio-blk-device,drive=boot"])
+    else:
+        command.extend(["-machine", "pc,accel=tcg", "-cpu", "qemu64",
+                        "-device", "virtio-blk-pci,drive=boot,disable-modern=on,vectors=0",
+                        "-device", "isa-debug-exit,iobase=0xf4,iosize=4"])
+    return Guest(qemu, image, disk, 0, log, command=command)
+
+
+def shell(guest, arch):
+    if arch == "aarch64":
+        guest.boot(enable_v7=False)
+        guest.expect("appshell", "OurOS EL0 shell")
+    else:
+        guest.wait("OurOS EL0 shell.", 60)
+
+
+def stop(guest, arch):
+    if arch == "aarch64":
+        guest.expect("exit", "App resources restored")
+        guest.poweroff()
+    else:
+        guest.send("exit")
+        expected = 0 if arch == "riscv64" else 33
+        actual = guest.process.wait(timeout=30)
+        if actual != expected:
+            raise RuntimeError(f"{arch} exited with {actual}, expected {expected}. See {guest.log}")
+
+
+def run(arch, disk, work, results):
+    with start(arch, disk, work / f"{arch}-boot.log") as guest:
+        shell(guest, arch)
+        guest.expect("echo matrix-shell", r"^matrix-shell$")
+        results["Shell"] = "PASS"
+        guest.app("run /boot/HELLO.ELF", r"^Hello from an OurOS EL0 application\.$")
+        results["Exec"] = "PASS"
+        guest.app("run /boot/FORKCHK.ELF", r"^PASS: .*fork (?:context|resumed)")
+        results["Fork"] = "PASS"
+        guest.send("echo matrix-pipe | cat")
+        outcome = guest.wait(r"^(matrix-pipe|shell: launch/wait failed)$")
+        if outcome.group(1) == "matrix-pipe":
+            guest.wait(r"^pipeline exit=0$")
+            results["Pipeline"] = "PASS"
+        elif arch == "x86_64":
+            results["Pipeline"] = "Missing pipeline syscall"
+        else:
+            raise RuntimeError(f"{arch} pipeline probe failed")
+        guest.expect("write /data/arch-check persistent-matrix && echo matrix-write-ok", r"^matrix-write-ok$")
+        guest.expect("cat /data/arch-check", r"^persistent-matrix(?:\s*user:.*)?$")
+        guest.expect("sync && echo matrix-sync-ok", r"^matrix-sync-ok$")
+        stop(guest, arch)
+    with start(arch, disk, work / f"{arch}-reopen.log") as guest:
+        shell(guest, arch)
+        guest.expect("cat /data/arch-check", r"^persistent-matrix(?:\s*user:.*)?$")
+        stop(guest, arch)
+    results["Persistent data"] = "PASS"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", type=Path, required=True, help="AArch64 two-partition boot image")
+    parser.add_argument("--report", type=Path, default=ROOT / "build/arch-acceptance/matrix.md")
+    args = parser.parse_args()
+    args.report.parent.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(dir=args.report.parent))
+    sources = {"aarch64": args.image, **{arch: ROOT / path for arch, path in DISKS.items()}}
+    reports = {}
+    errors = []
+    with tempfile.TemporaryDirectory(dir=work) as raw:
+        for arch in ARCH:
+            disk = Path(raw) / f"{arch}.img"
+            reports[arch] = results = dict.fromkeys(CAPABILITIES, "Untested")
+            try:
+                shutil.copyfile(sources[arch], disk)
+                run(arch, disk, work, results)
+            except (OSError, RuntimeError, TimeoutError, subprocess.TimeoutExpired) as error:
+                errors.append(f"{arch}: {error}")
+    summary = ["| Check | AArch64 | RV64 | x86_64 |", "| --- | --- | --- | --- |"]
+    summary.extend(f"| {name} | " + " | ".join(reports[arch][name] for arch in ARCH) + " |" for name in CAPABILITIES)
+    summary += ["", f"UART logs: {work}"]
+    if errors:
+        summary += ["", *errors]
+    report = "\n".join(summary) + "\n"
+    args.report.write_text(report, encoding="utf-8")
+    print(report)
+    if errors:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

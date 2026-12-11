@@ -165,6 +165,12 @@ a checked v7 volume, and signed test bundles. Its signed commit and fallback
 passed QEMU. Raspberry Pi firmware selection and reset remain pending.
 [Acceptance procedure and SHA-256 hashes](docs/rpi5-release-acceptance.md)
 
+The [full-distribution acceptance ZIP](image_files/OurOS-Pi5-header-distribution-health.zip)
+includes application and kernel debug symbols, checked v7 storage, and the
+opt-in signed trial health check. The cross-architecture acceptance suite
+reports the same shell, process, pipeline, and persistence probes across
+AArch64, RV64, and x86_64.
+
 ## Verification
 
 ### Raspberry Pi 5 hardware

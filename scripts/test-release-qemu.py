@@ -24,23 +24,25 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReleaseGuest:
-    def __init__(self, qemu, kernel, disk, port, log, *, nvme_disk=None, append="ouros.startup=monitor ouros.bootslot=auto"):
+    def __init__(self, qemu, kernel, disk, port, log, *, nvme_disk=None, append="ouros.startup=monitor ouros.bootslot=auto",
+                 command=None):
         self.log = log
         self.output = queue.Queue()
         self.lines = []
         self.stderr = log.with_suffix(".stderr.log").open("wb")
-        command = [
-            str(qemu), "-machine", "virt-9.2,virtualization=on,secure=off",
-            "-cpu", "cortex-a76", "-accel", "tcg", "-m", "256", "-smp", "1",
-            "-display", "none", "-monitor", "none", "-serial", "stdio",
-            "-kernel", str(kernel), "-append", append,
-            "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device",
-            "-device", "virtio-net-device,netdev=lan",
-            "-netdev", f"user,id=lan,hostfwd=tcp:127.0.0.1:{port}-:7018" if port else "user,id=lan",
-            "-device", "qemu-xhci,id=xhci,p3=0",
-            "-drive", f"file={disk},if=none,format=raw,id=disk",
-            "-device", "usb-storage,bus=xhci.0,drive=disk",
-        ]
+        if command is None:
+            command = [
+                str(qemu), "-machine", "virt-9.2,virtualization=on,secure=off",
+                "-cpu", "cortex-a76", "-accel", "tcg", "-m", "256", "-smp", "1",
+                "-display", "none", "-monitor", "none", "-serial", "stdio",
+                "-kernel", str(kernel), "-append", append,
+                "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device",
+                "-device", "virtio-net-device,netdev=lan",
+                "-netdev", f"user,id=lan,hostfwd=tcp:127.0.0.1:{port}-:7018" if port else "user,id=lan",
+                "-device", "qemu-xhci,id=xhci,p3=0",
+                "-drive", f"file={disk},if=none,format=raw,id=disk",
+                "-device", "usb-storage,bus=xhci.0,drive=disk",
+            ]
         if nvme_disk is not None:
             command.extend([
                 "-drive", f"file={nvme_disk},if=none,format=raw,id=nv0",
@@ -220,7 +222,32 @@ class StaticTlsServer:
         assert not self._thread.is_alive() and not self.errors, self.errors
 
 
-def run_suite(source_image, kernel, qemu):
+def verify_distribution(source, spare):
+    ab = runpy.run_path(str(ROOT / "scripts/image-rpi5-ab.py"))
+    wanted = (b"OUROS   IMG", b"SHELL   ELF", b"SHELL   SYM", b"QTESTBIGBIN")
+    open_volume = ab["Fat"]
+    partition = ab["partition"]
+    read = ab["read"]
+    with source.open("rb") as original, spare.open("rb") as installed:
+        boot = open_volume(original, *partition(read(original, 0), 0)[1:])
+        expected = {name: hashlib.sha256(boot.contents(name)).digest() for name in wanted}
+        root = b"".join(read(original, lba) for lba in boot.chain(2))
+        root_entries = sum(1 for offset in range(0, len(root), 32)
+                           if root[offset] not in (0, 0xe5) and root[offset + 11] == 32)
+        if root_entries <= 256:
+            raise RuntimeError("The distribution fixture must exceed the old installer directory limit")
+        if len(boot.contents(wanted[-1])) <= 4*1024*1024:
+            raise RuntimeError("The installation fixture must exceed the old whole-file buffer")
+        mbr = read(installed, 0)
+        for slot in (0, 3):
+            volume = open_volume(installed, *partition(mbr, slot)[1:])
+            for name, digest in expected.items():
+                if hashlib.sha256(volume.contents(name)).digest() != digest:
+                    raise RuntimeError(f"Installed FAT partition {slot+1} differs for {name!r}")
+    print(f"PASS: installed {root_entries} root files and independently verified hashes in both slots.")
+
+
+def run_suite(source_image, kernel, qemu, distribution=False):
     repo_mod = runpy.run_path(str(ROOT / "scripts/build-repository.py"))
     openssl = repo_mod["default_openssl"]()
     hello_elf = ROOT / "build/apps/HELLO.ELF"
@@ -294,6 +321,7 @@ def run_suite(source_image, kernel, qemu):
         [f"OUROS.IMG={kernel_img}", f"CONFIG.TXT={cfg_v2}"], 4, "aarch64", k2, openssl)
     for key in (k1, k2, k3):
         key.unlink()
+    stub_img.unlink()
 
     source_copy = work / "source.img"
     shutil.copyfile(source_image, source_copy)
@@ -305,10 +333,15 @@ def run_suite(source_image, kernel, qemu):
                       nvme_disk=spare_img, append="ouros.startup=monitor") as g:
         g.boot(data_expected="/data: OurOS", enable_v7=False)
         g.expect("osinstall boot", "refuses overwriting the active boot disk")
-        g.expect("osinstall nvme0", "Spare drive installed: OS slots: state=steady active=A active_seq=1", timeout=180)
+        g.wait("OS installer failed: root or current directory is busy")
+        outcome = g.expect("osinstall nvme0", "(Spare drive installed: OS slots: state=steady active=A active_seq=1|OS installer failed:.*)", timeout=240)
+        if outcome.group(1).startswith("OS installer failed"):
+            raise RuntimeError(outcome.group(1))
         g.expect("osstatus nvme0", "OS slots: state=steady active=A active_seq=1")
         g.poweroff()
     print("PASS: Phase 67 step 1 — spare-drive A/B + OurFS v7 install on nvme0.")
+    if distribution:
+        verify_distribution(source_image, spare_img)
 
     # 2. Boot directly off the spare drive: verify OurFS v7, user isolation, permissions, and catalog/rotation.
     with StaticTlsServer(openssl) as tls:
@@ -332,6 +365,9 @@ def run_suite(source_image, kernel, qemu):
         }
         with ReleaseGuest(qemu, kernel, spare_img, 0, work / "02-isolation-pkg.log") as g:
             g.boot(data_expected="/data: OurFS v7 read-only", enable_v7=True, net=True)
+            if distribution:
+                g.expect("ls /boot/LIB", "LIBC.SO")
+                g.expect("ls /boot/SDK", "LIBUOS.A")
             g.expect("datacheck", "PASS: OurFS v7 inode reachability")
             g.expect("osstatus", "OS slots: state=steady active=A active_seq=1")
             g.send("write /data/acceptance.txt release-sentinel")
@@ -605,17 +641,68 @@ def acceptance_suite(archive, kernel, qemu):
     print(f"PASS: acceptance ZIP cold boot, signed commit, fallback and /data sentinel. Logs: {work}")
 
 
+def trial_health_suite(archive, kernel, qemu):
+    parent = ROOT / "build/handoff-test/release-qemu"
+    parent.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="health-", dir=parent))
+    config = "ouros.startup=monitor ouros.bootslot=auto ouros.trialhealth=auto"
+    with tempfile.TemporaryDirectory(dir=work) as raw:
+        disk = Path(raw) / "trial.img"
+        with ZipFile(archive) as package:
+            (member,) = package.namelist()
+            with package.open(member) as source, disk.open("xb") as output:
+                shutil.copyfileobj(source, output)
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "01-stage-b.log") as g:
+            g.boot(data_expected="/data: OurFS v7 read-only", enable_v7=False)
+            g.expect("exchange on", "FAT32 file writes enabled")
+            pin = g.expect("cat /exchange/TRUST.TXT", r"^([a-f0-9]{64})\s*$").group(1)
+            g.expect(f"pkgtrust {pin}", "Package signing key pinned.")
+            g.expect("osupgrade boot /exchange/REL2.ORB", "pending=B attempts=1", 90)
+            g.poweroff()
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "02-auto-commit-b.log", append=config) as g:
+            g.wait("Trial health: PASS, signed slot committed.", 60)
+            g.wait("Kernel monitor ready.")
+            g.expect("osstatus", "state=steady active=B active_seq=2")
+            g.expect("exchange on", "FAT32 file writes enabled")
+            g.expect(f"pkgtrust {pin}", "Package signing key pinned.")
+            g.expect("osupgrade boot /exchange/REL3.ORB", "pending=A attempts=1", 90)
+            g.poweroff()
+
+        # Simulate a failed shell check without altering the signed kernel or selector.
+        ab = runpy.run_path(str(ROOT / "scripts/image-rpi5-ab.py"))
+        with disk.open("r+b") as media:
+            start, length = ab["partition"](ab["read"](media, 0), 0)[1:]
+            candidate = ab["Fat"](media, start, length)
+            cluster, _ = candidate.find(b"HELLO   ELF")
+            media.seek(candidate.cluster(cluster)*512)
+            media.write(b"bad!")
+
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "03-auto-reject-a.log", append=config) as g:
+            g.wait("Trial health: shell failed.", 60)
+            g.wait("Trial health: known-good slot retained.")
+            g.wait("Reboot: storage synchronized")
+            g.wait("OurOS: AArch64 kernel booted", 60)
+            g.boot(data_expected="/data: OurFS v7 read-only", enable_v7=False)
+            g.expect("bootslot", "Mounted /boot partition=4")
+            g.expect("osstatus", "state=recovered active=B active_seq=2")
+            g.expect("cat /data/acceptance.txt", r"^ouros-release-acceptance-sentinel\s*$")
+            g.poweroff()
+    print(f"PASS: startup service committed a healthy trial and rejected a failed shell trial. Logs: {work}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", type=Path, default=ROOT / "build/rpi5-header/OurOS-Pi5-header-experimental-sd-extents-v5.img")
     parser.add_argument("--kernel", type=Path, default=ROOT / "build/handoff-test/kernel.bin")
     parser.add_argument("--qemu", type=Path, default=ROOT / ".dist/qemu/qemu-system-aarch64.exe")
     parser.add_argument("--acceptance-zip", type=Path, help="Exercise the signed fixture releases in the dedicated Pi image")
+    parser.add_argument("--distribution", action="store_true", help="Verify both installed slots from the full distribution fixture")
     args = parser.parse_args()
     if args.acceptance_zip:
         acceptance_suite(args.acceptance_zip, args.kernel, args.qemu)
+        trial_health_suite(args.acceptance_zip, args.kernel, args.qemu)
     else:
-        run_suite(args.image, args.kernel, args.qemu)
+        run_suite(args.image, args.kernel, args.qemu, args.distribution)
 
 
 if __name__ == "__main__":

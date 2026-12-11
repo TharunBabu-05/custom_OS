@@ -217,9 +217,75 @@ static int fuse_case(void)
     uos_puts("PASS: FUSE read and write\n");return 0;
 }
 
+enum { WORKERS=2, WORK_ROUNDS=4, WORK_PAGE=4096, WORK_BYTES=2*WORK_PAGE };
+
+static int workload_writer(unsigned worker,unsigned first)
+{
+    char stage[40],published[40];
+    (void)snprintf(stage,sizeof(stage),"/data/v7-work/.stage%u",worker);
+    (void)snprintf(published,sizeof(published),"/data/v7-work/result%u",worker);
+    unsigned char block[512];
+    for (unsigned generation=first;generation<first+WORK_ROUNDS;++generation) {
+        int64_t fd=uos_nfd_open(stage,UOS_READ|UOS_WRITE|UOS_CREATE|UOS_TRUNC);
+        if (fd<0) { return 91; }
+        for (unsigned offset=0;offset<WORK_BYTES;offset+=sizeof(block)) {
+            for (unsigned i=0;i<sizeof(block);++i) {
+                block[i]=(unsigned char)(worker*97+generation*29+(offset+i)*13);
+            }
+            if (uos_nfd_write((unsigned)fd,block,sizeof(block))!=sizeof(block)) { return 92; }
+            (void)uos_yield();
+        }
+        int64_t address=uos_mmap_fd(0,WORK_BYTES,UOS_READ|UOS_WRITE,UOS_MAP_SHARED,(unsigned)fd,0);
+        if (address<=0) { return 93; }
+        unsigned char *mapped=(void *)(uintptr_t)address;
+        for (unsigned i=WORK_PAGE;i<WORK_BYTES;++i) { mapped[i]^=0x5a; }
+        if (uos_msync(mapped,WORK_BYTES) || uos_munmap(mapped,WORK_BYTES)) { return 94; }
+        if (uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SYNC,(unsigned)fd,0,0) ||
+            uos_nfd_close((unsigned)fd)) { return 100; }
+        printf("v7 publish worker=%u generation=%u\n",worker,generation);
+        (void)uos_yield();
+        if (uos_publish(stage,published) || uos_sync()) { return 95; }
+        printf("v7 durable worker=%u generation=%u\n",worker,generation);
+        (void)uos_sleep_ms(25);
+    }
+    return 0;
+}
+
+static int workload(unsigned first)
+{
+    uint64_t children[WORKERS];
+    for (unsigned i=0;i<WORKERS;++i) {
+        char command[96];
+        struct app_args args;
+        (void)snprintf(command,sizeof(command),"/boot/FSCHK.ELF v7-writer %u %u",i,first);
+        if (!app_args_parse(command,&args)) { return 97; }
+        int64_t pid=uos_spawn_ex(&args,25,NULL,UOS_SPAWN_INHERIT_STREAMS);
+        if (pid<=0) { return 98; }
+        children[i]=(uint64_t)pid;
+    }
+    for (unsigned i=0;i<WORKERS;++i) {
+        int64_t code=uos_wait(children[i]);
+        if (code) {
+            printf("v7 workload worker=%u exit=%lld\n",i,(long long)code);
+            return 99;
+        }
+    }
+    return 0;
+}
+
 int app_main(void)
 {
     char mode[24];
+    if (uos_argc()>2 && uos_arg(1,mode,sizeof(mode))>0) {
+        char first[16],worker[8];
+        unsigned generation,slot;
+        if (!strcmp(mode,"v7-work") && uos_argc()==3 && uos_arg(2,first,sizeof(first))>0 &&
+            app_args_uint(first,1000,&generation) && generation) { return workload(generation); }
+        if (!strcmp(mode,"v7-writer") && uos_argc()==4 && uos_arg(2,worker,sizeof(worker))>0 &&
+            uos_arg(3,first,sizeof(first))>0 && app_args_uint(first,1000,&generation) && generation &&
+            app_args_uint(worker,WORKERS-1,&slot)) { return workload_writer(slot,generation); }
+        return 2;
+    }
     if (uos_argc()!=2 || uos_arg(1,mode,sizeof(mode))<=0) { return 2; }
     if (!strcmp(mode,"fuse")) { return fuse_case(); }
     if (!strcmp(mode,"fat")) { return fat(); }

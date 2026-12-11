@@ -61,5 +61,6 @@ unsigned storage_boot_partition(void);
 unsigned storage_trial_partition(void);
 bool storage_trial_ready(void);
 bool storage_trial_arm(void);
+bool storage_trial_resolve(bool healthy);
 bool storage_command(const char *line);
 #endif

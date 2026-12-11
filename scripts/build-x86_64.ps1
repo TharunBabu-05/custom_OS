@@ -31,7 +31,7 @@ try {
     Native $ar @('rcsD',"$out/libuos.a","$out/start.o","$out/memory.o","$out/app_args.o","$out/allocator.o",
         "$out/allocator_svc.o","$out/libc.o","$out/native_dev.o","$out/native_object.o")
     $applications=@()
-    foreach ($app in @('hello','shell','forkchk','spin')) {
+    foreach ($app in @('hello','shell','forkchk','spin','echo','cat')) {
         $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')
         Native $clang ($flags+$link+@('-mcmodel=large','-Wl,-T,linker/x86_64-user.ld,-z,max-page-size=4096',
             "user/applications/$app.c","$out/libuos.a",'-o',$exe))
