@@ -47,6 +47,13 @@ static bool prepare_mailbox(void)
     return true;
 }
 
+bool platform_tryboot_request(const void *dtb)
+{
+    uintptr_t base=pi5_health_discover(dtb,0x200000).mailbox;
+    return base && prepare_mailbox() &&
+           pi5_tryboot_arm(&mailbox,&mailbox_io,base,timer_frequency()/2)==PI5_REPLY_OK;
+}
+
 static void show_source(const char *name, uintptr_t address)
 {
     console_write(name);

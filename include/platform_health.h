@@ -13,7 +13,8 @@ bool pi5_temperature(uint32_t status, int32_t *millicelsius);
 unsigned pi5_fan_level(unsigned previous,bool sample_valid,int32_t millicelsius);
 unsigned pi5_fan_percent(unsigned level);
 
-enum pi5_property { PI5_THROTTLED, PI5_RTC_TIME, PI5_RTC_ALARM, PI5_RTC_ALARM_PENDING, PI5_RTC_ALARM_ENABLE };
+enum pi5_property { PI5_THROTTLED, PI5_RTC_TIME, PI5_RTC_ALARM, PI5_RTC_ALARM_PENDING,
+                    PI5_RTC_ALARM_ENABLE, PI5_REBOOT_FLAGS };
 enum pi5_reply {
     PI5_REPLY_OK, PI5_REPLY_BUSY, PI5_REPLY_TIMEOUT, PI5_REPLY_MISMATCH,
     PI5_REPLY_REJECTED, PI5_REPLY_INVALID, PI5_REPLY_BLOCKED, PI5_REPLY_ALARM_ACTIVE, PI5_REPLY_ALARM_TIME
@@ -50,4 +51,6 @@ void platform_health_init(const void *dtb);
 void platform_health_service(bool power_poll);
 uintptr_t platform_rtc_wake_arm(const void *dtb,uint32_t seconds);
 bool platform_rtc_wake_cancel(uintptr_t base);
+bool platform_tryboot_request(const void *dtb);
+enum pi5_reply pi5_tryboot_arm(struct pi5_mailbox *,const struct pi5_mailbox_io *,uintptr_t,uint64_t);
 #endif

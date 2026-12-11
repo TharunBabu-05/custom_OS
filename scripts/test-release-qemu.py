@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -228,9 +229,9 @@ def run_suite(source_image, kernel, qemu):
         if not req.is_file():
             raise FileNotFoundError(req)
 
-    work = ROOT / "build/handoff-test/release-qemu"
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True, exist_ok=True)
+    logs = ROOT / "build/handoff-test/release-qemu"
+    logs.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="run-", dir=logs))
 
     # Generate K1, K2, K3 P-256 signing keys and release fixtures.
     k1, k2, k3 = work / "k1.pem", work / "k2.pem", work / "k3.pem"
@@ -289,6 +290,10 @@ def run_suite(source_image, kernel, qemu):
     tamper_orb[len(tamper_orb) - 10] ^= 0xff
     rel3_k2_orb, _ = repo_mod["build_release"](
         [f"OUROS.IMG={kernel_img}", f"CONFIG.TXT={cfg_v3}"], 3, "aarch64", k2, openssl)
+    rel4_k2_orb, _ = repo_mod["build_release"](
+        [f"OUROS.IMG={kernel_img}", f"CONFIG.TXT={cfg_v2}"], 4, "aarch64", k2, openssl)
+    for key in (k1, k2, k3):
+        key.unlink()
 
     source_copy = work / "source.img"
     shutil.copyfile(source_image, source_copy)
@@ -323,11 +328,14 @@ def run_suite(source_image, kernel, qemu):
             "/tm.orb": bytes(tamper_orb),
             "/r2.orb": rel2_k2_orb,
             "/r3.orb": rel3_k2_orb,
+            "/r4.orb": rel4_k2_orb,
         }
         with ReleaseGuest(qemu, kernel, spare_img, 0, work / "02-isolation-pkg.log") as g:
             g.boot(data_expected="/data: OurFS v7 read-only", enable_v7=True, net=True)
             g.expect("datacheck", "PASS: OurFS v7 inode reachability")
             g.expect("osstatus", "OS slots: state=steady active=A active_seq=1")
+            g.send("write /data/acceptance.txt release-sentinel")
+            g.expect("cat /data/acceptance.txt", r"^release-sentinel\s*$")
 
             # Provision alice (1001) & bob (1002) and private/sticky paths (>= 8 char passwords required).
             for name, uid, pw in (("alice", 1001, "alicepw123"), ("bob", 1002, "bobpw1234")):
@@ -433,6 +441,7 @@ def run_suite(source_image, kernel, qemu):
             fetch_monitor(f"10.0.2.2 {tls.port} {hashlib.sha256(bytes(tamper_orb)).hexdigest()} tm.ORB /tm.orb", "Saved /data/tm.ORB")
             fetch_monitor(f"10.0.2.2 {tls.port} {hashlib.sha256(rel2_k2_orb).hexdigest()} r2.ORB /r2.orb", "Saved /data/r2.ORB")
             fetch_monitor(f"10.0.2.2 {tls.port} {hashlib.sha256(rel3_k2_orb).hexdigest()} r3.ORB /r3.orb", "Saved /data/r3.ORB")
+            fetch_monitor(f"10.0.2.2 {tls.port} {hashlib.sha256(rel4_k2_orb).hexdigest()} r4.ORB /r4.orb", "Saved /data/r4.ORB")
 
             g.expect("pkgrefresh /data/c2k1.OPR", "Package operation failed:")
             g.expect("pkgrefresh /data/c2.OPR /data/DISCOVER.SIG", "Repository catalog refreshed: 1 release")
@@ -460,6 +469,7 @@ def run_suite(source_image, kernel, qemu):
     with ReleaseGuest(qemu, kernel, spare_img, 0, work / "04-after-cut-reboot.log") as g:
         g.boot(data_expected="/data: OurFS v7 read-only", enable_v7=True)
         g.expect("osstatus", "OS slots: state=recovered active=A active_seq=1")
+        g.expect("cat /data/acceptance.txt", r"^release-sentinel\s*$")
         g.expect("osrecover boot sync", "OS boot recovered: OS slots: state=recovered active=A")
         # Stage rel2 -> enter TRIAL -> reboot once to Slot B WITHOUT committing!
         g.expect("osupgrade boot /data/r2.ORB", "OS slots: state=trial active=A .* pending=B attempts=1 staged_seq=2", timeout=90)
@@ -483,22 +493,116 @@ def run_suite(source_image, kernel, qemu):
     with ReleaseGuest(qemu, kernel, spare_img, 0, work / "07-commit-b.log") as g:
         g.boot(data_expected="/data: OurFS v7 read-only", enable_v7=True)
         g.expect("cat /boot/CONFIG.TXT", "rel-v3")
-        g.expect("oscommit boot", "OS boot slot committed: OS slots: state=steady active=B active_seq=3")
+        # Interrupt after the intent is durable but before the selector changes.
+        g.expect("oscommit boot cut 2", "OS installer failed: storage I/O error")
+        g.expect("osstatus", "OS slots: state=committing active=A")
         g.poweroff()
 
-    with ReleaseGuest(qemu, kernel, spare_img, 0, work / "08-committed-boot-and-rollback.log") as g:
+    with ReleaseGuest(qemu, kernel, spare_img, 0, work / "08-replay-a-to-b.log") as g:
+        g.boot(data_expected="/data: OurFS v7 read-only", enable_v7=True)
+        g.expect("osstatus", "OS slots: state=steady active=B active_seq=3")
+        g.expect("cat /data/acceptance.txt", r"^release-sentinel\s*$")
+        g.poweroff()
+
+    with ReleaseGuest(qemu, kernel, spare_img, 0, work / "09-boot-b-and-stage-a.log") as g:
         g.boot(data_expected="/data: OurFS v7 read-only", enable_v7=True)
         g.expect("cat /boot/CONFIG.TXT", "rel-v3")
         g.expect("osstatus", "OS slots: state=steady active=B active_seq=3")
-        g.expect("osrollback boot", "OS boot slot rolled back: OS slots: state=recovered active=A")
+        g.expect("osupgrade boot /data/r4.ORB", "OS slots: state=trial active=B .* pending=A attempts=1 staged_seq=4", timeout=90)
         g.poweroff()
 
-    with ReleaseGuest(qemu, kernel, spare_img, 0, work / "09-after-rollback.log") as g:
+    # Mounting the pending slot by override gives no trial authorization.
+    with ReleaseGuest(qemu, kernel, spare_img, 0, work / "10-unobserved-slot.log",
+                      append="ouros.startup=monitor ouros.bootslot=A") as g:
         g.boot(data_expected="/data: OurFS v7 read-only", enable_v7=True)
-        g.expect("osstatus", "OS slots: state=recovered active=A")
+        g.expect("bootslot", r"Mounted /boot partition=1 source=qemu-override")
+        g.expect("oscommit boot", "OS installer failed: file access mode denied")
+        g.expect("osstatus", "OS slots: state=trial active=B .* pending=A attempts=1")
         g.poweroff()
 
-    print("PASS: Phase 67 step 4 — refused upgrades, interrupted-cut recovery, trial fallback, A/B commit and rollback verified across reboots.")
+    with ReleaseGuest(qemu, kernel, spare_img, 0, work / "11-interrupt-b-to-a.log") as g:
+        g.boot(data_expected="/data: OurFS v7 read-only", enable_v7=True)
+        g.expect("cat /boot/CONFIG.TXT", "trial-v2")
+        # The selector is now durable. Restart before publishing the final state.
+        g.expect("oscommit boot cut 3", "OS installer failed: storage I/O error")
+        g.expect("osstatus", "OS slots: state=committing active=B")
+        g.poweroff()
+
+    for name in ("12-replay-b-to-a.log", "13-reopen-a.log"):
+        with ReleaseGuest(qemu, kernel, spare_img, 0, work / name) as g:
+            g.boot(data_expected="/data: OurFS v7 read-only", enable_v7=True)
+            g.expect("osstatus", "OS slots: state=steady active=A active_seq=4")
+            g.expect("cat /data/acceptance.txt", r"^release-sentinel\s*$")
+            g.expect("datacheck", "PASS: OurFS v7 inode reachability")
+            g.poweroff()
+
+    with ReleaseGuest(qemu, kernel, spare_img, 0, work / "14-rollback.log") as g:
+        g.boot(data_expected="/data: OurFS v7 read-only", enable_v7=True)
+        g.expect("osrollback boot", "OS boot slot rolled back: OS slots: state=recovered active=B active_seq=4")
+        g.poweroff()
+
+    source_copy.unlink()
+    spare_img.unlink()
+    print("PASS: release trial fallback, rejected manual slot, interrupted commits in both directions, repeated recovery and persistent /data.")
+
+
+def acceptance_suite(archive, kernel, qemu):
+    logs = ROOT / "build/handoff-test/release-qemu"
+    logs.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="acceptance-", dir=logs))
+    with tempfile.TemporaryDirectory(dir=work) as raw:
+        disk = Path(raw) / "acceptance.img"
+        with ZipFile(archive) as package:
+            (member,) = package.namelist()
+            with package.open(member) as source, disk.open("xb") as output:
+                shutil.copyfileobj(source, output)
+
+        def check(guest, slot, status):
+            guest.boot(data_expected="/data: OurFS v7 read-only", enable_v7=False)
+            guest.expect("bootslot", rf"Mounted /boot partition={slot} source=qemu-override")
+            guest.expect("osstatus", status)
+            guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
+            guest.expect("cat /data/acceptance.txt", r"^ouros-release-acceptance-sentinel\s*$")
+
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "01-cold-a.log") as g:
+            check(g, 1, "state=steady active=A active_seq=1")
+            g.expect("storagetest", "PASS: read-only storage")
+            g.expect("pantest", "PASS: PAN blocks EL1 reads and writes")
+            g.expect("appshell", "OurOS EL0 shell")
+            g.app("run /boot/NSCHK.ELF")
+            g.app("contain --limit 256 80000 /boot /NSCHK.ELF limited",
+                  "PASS: container quotas and inherited syscall filter.")
+            g.app("run /boot/FORKCHK.ELF")
+            g.expect("exit", "App resources restored")
+            g.expect("fileinfo", "Open files: 0/")
+            g.expect("exchange on", "FAT32 file writes enabled")
+            pin = g.expect("cat /exchange/TRUST.TXT", r"^([a-f0-9]{64})\s*$").group(1)
+            g.expect(f"pkgtrust {pin}", "Package signing key pinned.")
+            g.expect("osupgrade boot /exchange/REL2.ORB", "state=trial active=A .* pending=B attempts=1", 90)
+            g.poweroff()
+
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "02-commit-b.log") as g:
+            check(g, 4, "state=trial active=A .* pending=B attempts=0")
+            g.expect("cat /boot/CONFIG.TXT", "# Acceptance release 2")
+            g.expect("oscommit boot", "state=steady active=B active_seq=2", 90)
+            g.poweroff()
+
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "03-steady-b.log") as g:
+            check(g, 4, "state=steady active=B active_seq=2")
+            g.expect("exchange on", "FAT32 file writes enabled")
+            g.expect(f"pkgtrust {pin}", "Package signing key pinned.")
+            g.expect("osupgrade boot /exchange/REL3.ORB", "state=trial active=B .* pending=A attempts=1", 90)
+            g.poweroff()
+
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "04-uncommitted-a.log") as g:
+            check(g, 1, "state=trial active=B .* pending=A attempts=0")
+            g.expect("cat /boot/CONFIG.TXT", "# Acceptance release 3")
+            g.poweroff()
+
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "05-fallback-b.log") as g:
+            check(g, 4, "state=recovered active=B active_seq=2")
+            g.poweroff()
+    print(f"PASS: acceptance ZIP cold boot, signed commit, fallback and /data sentinel. Logs: {work}")
 
 
 def main():
@@ -506,8 +610,12 @@ def main():
     parser.add_argument("--image", type=Path, default=ROOT / "build/rpi5-header/OurOS-Pi5-header-experimental-sd-extents-v5.img")
     parser.add_argument("--kernel", type=Path, default=ROOT / "build/handoff-test/kernel.bin")
     parser.add_argument("--qemu", type=Path, default=ROOT / ".dist/qemu/qemu-system-aarch64.exe")
+    parser.add_argument("--acceptance-zip", type=Path, help="Exercise the signed fixture releases in the dedicated Pi image")
     args = parser.parse_args()
-    run_suite(args.image, args.kernel, args.qemu)
+    if args.acceptance_zip:
+        acceptance_suite(args.acceptance_zip, args.kernel, args.qemu)
+    else:
+        run_suite(args.image, args.kernel, args.qemu)
 
 
 if __name__ == "__main__":

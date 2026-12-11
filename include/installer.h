@@ -11,7 +11,9 @@ enum installer_boot_state {
     BOOT_STATE_STEADY=0,
     BOOT_STATE_STAGING=1,
     BOOT_STATE_TRIAL=2,
-    BOOT_STATE_RECOVERED=3
+    BOOT_STATE_RECOVERED=3,
+    BOOT_STATE_COMMITTING=4,
+    BOOT_STATE_ARMED=5
 };
 
 struct installer_slot_state {
@@ -21,14 +23,17 @@ struct installer_slot_state {
 };
 
 enum fs_result installer_read_state(const struct block_device *device,struct installer_slot_state *out);
-enum fs_result installer_boot_reconcile(const struct block_device *device,unsigned booted_partition,
+enum fs_result installer_boot_reconcile(const struct block_device *device,unsigned booted_partition,bool trial,
                                         bool write_changes,struct installer_slot_state *state_out);
 enum fs_result installer_install_spare(const struct block_device *target,struct fat32_volume *source_boot,
                                        const unsigned char *bundle,size_t bundle_bytes,
                                        unsigned fault_after_writes);
 enum fs_result installer_stage_update(const struct block_device *target,const unsigned char *bundle,
                                       size_t bundle_bytes,unsigned fault_after_writes);
-enum fs_result installer_commit(const struct block_device *target,unsigned booted_partition);
+enum fs_result installer_commit(const struct block_device *target,unsigned observed_trial_partition,
+                                unsigned fault_after_writes);
+bool installer_trial_ready(const struct block_device *device,unsigned active_partition);
+enum fs_result installer_arm_trial(const struct block_device *device,unsigned active_partition);
 enum fs_result installer_rollback(const struct block_device *target);
 enum fs_result installer_recover(const struct block_device *target,bool resync_inactive);
 

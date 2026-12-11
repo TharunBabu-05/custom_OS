@@ -100,8 +100,8 @@ static int fail_err(const char *what,int64_t err)
 
 static const char *slot_state_name(uint32_t s)
 {
-    static const char *const names[]={"steady","staging","trial","recovered"};
-    return s<=3 ? names[s] : "unknown";
+    static const char *const names[]={"steady","staging","trial","recovered","committing","armed"};
+    return s<sizeof(names)/sizeof(names[0]) ? names[s] : "unknown";
 }
 
 static void print_status(const struct uos_release_status *st)

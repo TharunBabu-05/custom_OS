@@ -7,10 +7,25 @@ param(
     [string]$BootDirectory,
     [string]$Package,
     [ValidateSet('A','B')][string]$ExpectedSlot,
+    [ValidateSet('0','1')][string]$ExpectedTryboot,
+    [ValidateSet('Auto','v5','v7')][string]$DataFormat='Auto',
+    [string]$ExpectedSentinel,
+    [string[]]$Replay,
     [switch]$ApplyBootUpdate,
     [switch]$UpdateMatrix
 )
 $ErrorActionPreference='Stop'
+$proof=@{DataFormat=$DataFormat; Update=$UpdateMatrix}
+if ($ExpectedSlot) { $proof.ExpectedSlot=$ExpectedSlot }
+if ($ExpectedSentinel) { $proof.ExpectedSentinel=$ExpectedSentinel }
+if ($PSBoundParameters.ContainsKey('ExpectedTryboot')) { $proof.ExpectedTryboot=$ExpectedTryboot }
+if ($Replay) {
+    if ($BootDirectory -or $ApplyBootUpdate -or $Package -or $Capture) {
+        throw '-Replay reads captures without opening UART or updating boot files.'
+    }
+    & "$PSScriptRoot/verify-proof.ps1" -Capture $Replay @proof
+    return
+}
 if (!$Capture) {
     $Capture=Join-Path $PSScriptRoot ('../build/pi5-hil/pi5-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ')+'.txt')
 }
@@ -66,18 +81,21 @@ try {
     $ready=Receive-Prompt 150 'OurOS: AArch64 kernel booted'
     if ($ready -match '(?m)^user:[^\r\n$]*\$ \z') { $null=Invoke-Pi 'exit' 'App resources restored' }
     $null=Invoke-Pi 'info' 'rpi5(?:-header)?'
-    if ($ExpectedSlot) {
-        $partition=if ($ExpectedSlot -eq 'A') { 1 } else { 4 }
-        $null=Invoke-Pi 'bootslot' "Firmware boot partition=$partition(?:\s|$)"
-    }
     if ($ready -match 'OurOS recovery monitor') {
         $null=Invoke-Pi 'storageinit' '/boot: FAT32' 40
-        $null=Invoke-Pi 'datainit' '/data: OurOS'
+        $null=Invoke-Pi 'datainit' '/data: (?:OurOS|OurFS v7)'
         $null=Invoke-Pi 'irqinit' 'GICv2 initialization: ok'
         $null=Invoke-Pi 'timerstart' 'Periodic physical timer started'
     }
+    $null=Invoke-Pi 'bootslot' '(?m)^Mounted /boot partition=(?:1|4)\s'
+    $v5='(?m)^bank=\d+ status=valid generation=\d+ matches_mounted=yes\s'
+    $v7='(?m)^PASS: OurFS v7 inode reachability, extent ownership and allocation bitmap\.'
+    $dataCheck=switch ($DataFormat) { 'v5' { $v5 }; 'v7' { $v7 }; default { "$v5|$v7" } }
     $null=Invoke-Pi 'fileinfo' 'Open files: 0/'
-    $null=Invoke-Pi 'datacheck' 'matches_mounted=yes'
+    $null=Invoke-Pi 'datacheck' $dataCheck
+    if ($ExpectedSentinel) {
+        $null=Invoke-Pi 'cat /data/acceptance.txt' ('(?m)^'+[regex]::Escape($ExpectedSentinel)+'\s*$')
+    }
     $null=Invoke-Pi 'storagetest' 'PASS: read-only storage' 40
     $null=Invoke-Pi 'pantest' 'PASS: PAN blocks EL1 reads and writes'
     $null=Invoke-Pi 'appshell' 'OurOS EL0 shell'
@@ -86,11 +104,14 @@ try {
     $null=Invoke-Pi 'run /boot/FORKCHK.ELF' 'child exit=0' 30
     $null=Invoke-Pi 'exit' 'cleanup=restored'
     $null=Invoke-Pi 'fileinfo' 'Open files: 0/'
-    $null=Invoke-Pi 'datacheck' 'matches_mounted=yes'
+    $null=Invoke-Pi 'datacheck' $dataCheck
+    if ($ExpectedSentinel) {
+        $null=Invoke-Pi 'cat /data/acceptance.txt' ('(?m)^'+[regex]::Escape($ExpectedSentinel)+'\s*$')
+    }
 } finally {
     $serial.Dispose()
     if ($log) { $log.Dispose() }
     elseif ($stream) { $stream.Dispose() }
 }
-& "$PSScriptRoot/verify-proof.ps1" -Capture $fullPath -Update:$UpdateMatrix
+& "$PSScriptRoot/verify-proof.ps1" -Capture $fullPath @proof
 Write-Output "Verified UART capture: $fullPath"

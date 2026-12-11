@@ -136,6 +136,51 @@ static void assert_slot_kernel(const struct block_device *dev,unsigned part,cons
     assert(fat32_read(&v,&e,0,buf,len,&got)==FS_OK && got==len && !memcmp(buf,expected,len));
 }
 
+static unsigned selector_partition(const struct block_device *disk)
+{
+    struct fat32_volume volume;
+    struct fat32_entry entry;
+    char text[81]={0};
+    size_t got;
+    assert(fat32_mount_boot_slot(&volume,disk,1)==FS_OK);
+    assert(fat32_lookup(&volume,"/AUTOBOOT.TXT",&entry)==FS_OK && entry.size<sizeof(text));
+    assert(fat32_read(&volume,&entry,0,text,entry.size,&got)==FS_OK && got==entry.size);
+    if (strstr(text,"\nboot_partition=4\n[tryboot]\nboot_partition=1\n")) { return 4; }
+    assert(strstr(text,"\nboot_partition=1\n[tryboot]\nboot_partition=4\n"));
+    return 1;
+}
+
+static void check_commit_cuts(const struct block_device *disk,unsigned char *arena,unsigned char *snapshot,
+                              unsigned active,unsigned pending,unsigned sequence)
+{
+    const size_t disk_bytes=(size_t)DISK_SECTORS*512u;
+    struct installer_slot_state st;
+    assert(installer_commit(disk,0,0)==FS_ACCESS);
+    assert(installer_commit(disk,active,0)==FS_ACCESS);
+    memcpy(snapshot,arena,disk_bytes);
+    for (unsigned cut=1;cut<=5;++cut) {
+        memcpy(arena,snapshot,disk_bytes);
+        assert(installer_commit(disk,pending,cut)==(cut==5 ? FS_OK : FS_IO));
+        assert(installer_read_state(disk,&st)==FS_OK);
+        assert(st.state==(cut<4 ? BOOT_STATE_COMMITTING : BOOT_STATE_STEADY));
+        assert(selector_partition(disk)==(cut<3 ? active : pending));
+        unsigned partition=selector_partition(disk);
+        assert(installer_boot_reconcile(disk,partition,false,true,&st)==FS_OK);
+        assert(st.state==BOOT_STATE_STEADY && st.active_slot==pending && st.active_sequence==sequence);
+        assert(selector_partition(disk)==pending);
+        unsigned generation=st.generation;
+        assert(installer_boot_reconcile(disk,pending,false,true,&st)==FS_OK && st.generation==generation);
+        struct fat32_volume exchange;
+        struct fat32_entry mirror;
+        unsigned char record[512];
+        size_t bytes;
+        assert(fat32_mount_exchange(&exchange,disk)==FS_OK);
+        assert(fat32_lookup(&exchange,INSTALLER_STATE_PATH,&mirror)==FS_OK);
+        assert(fat32_read(&exchange,&mirror,0,record,sizeof(record),&bytes)==FS_OK && bytes==sizeof(record));
+        assert(record[12]==BOOT_STATE_STEADY && record[20]==pending);
+    }
+}
+
 int main(void)
 {
     unsigned char *arena=VirtualAlloc(NULL,(size_t)DISK_SECTORS*512u,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
@@ -220,7 +265,7 @@ int main(void)
         } else {
             ++saw_early;
         }
-        assert(installer_boot_reconcile(&disk,0,true,&st)==FS_OK);
+        assert(installer_boot_reconcile(&disk,1,false,true,&st)==FS_OK);
         assert(st.active_slot==1 && st.active_sequence==1);
         assert(st.state==BOOT_STATE_STEADY || st.state==BOOT_STATE_RECOVERED || st.state==BOOT_STATE_TRIAL);
         assert(installer_recover(&disk,true)==FS_OK);
@@ -228,30 +273,47 @@ int main(void)
         assert_slot_kernel(&disk,4,kern1,sizeof(kern1));
     }
     assert(saw_early>0 && saw_staging>0);
-    VirtualFree(snap,0,MEM_RELEASE);
+    memcpy(arena,snap,(size_t)DISK_SECTORS*512u);
+
+    /* Fall back even when firmware started a trial that never reached the kernel. */
+    assert(installer_stage_update(&disk,orb,orb2_k2_len,0)==FS_OK);
+    assert(installer_arm_trial(&disk,1)==FS_OK);
+    assert(installer_boot_reconcile(&disk,1,false,true,&st)==FS_OK);
+    assert(st.state==BOOT_STATE_RECOVERED && st.active_slot==1);
 
     /* Clean stage -> trial boot decrement -> unconfirmed reboot fallback to Slot A. */
     assert(installer_stage_update(&disk,orb,orb2_k2_len,0)==FS_OK);
     assert(installer_read_state(&disk,&st)==FS_OK && st.state==BOOT_STATE_TRIAL && st.pending_slot==4 && st.attempts_left==1);
     assert(installer_boot_slot_from_autoboot(&disk,&boot_part) && boot_part==4);
-    assert(installer_boot_reconcile(&disk,4,true,&st)==FS_OK && st.state==BOOT_STATE_TRIAL && st.attempts_left==0);
+    assert(installer_boot_reconcile(&disk,4,false,true,&st)==FS_OK && st.attempts_left==1);
+    assert(installer_commit(&disk,4,0)==FS_ACCESS);
+    assert(installer_arm_trial(&disk,1)==FS_OK);
+    assert(installer_boot_reconcile(&disk,4,true,true,&st)==FS_OK && st.state==BOOT_STATE_TRIAL && st.attempts_left==0);
     assert(installer_boot_slot_from_autoboot(&disk,&boot_part) && boot_part==0);
-    assert(installer_boot_reconcile(&disk,0,true,&st)==FS_OK && st.state==BOOT_STATE_RECOVERED && st.active_slot==1);
+    assert(installer_boot_reconcile(&disk,1,false,true,&st)==FS_OK && st.state==BOOT_STATE_RECOVERED && st.active_slot==1);
 
     /* Stage seq 3 -> commit on Slot B -> boot_partition=4 -> rollback back to Slot A. */
     size_t orb3_len=build_release_bundle(orb,sizeof(orb),3,PACKAGE_ARCH_ANY,kern3,sizeof(kern3),k2);
     assert(installer_stage_update(&disk,orb,orb3_len,0)==FS_OK);
     assert(installer_boot_slot_from_autoboot(&disk,&boot_part) && boot_part==4);
-    assert(installer_boot_reconcile(&disk,4,true,&st)==FS_OK);
-    assert(installer_commit(&disk,1)==FS_ACCESS);
-    assert(installer_commit(&disk,4)==FS_OK);
+    assert(installer_boot_reconcile(&disk,4,true,true,&st)==FS_OK);
+    check_commit_cuts(&disk,arena,snap,1,4,3);
     assert(installer_read_state(&disk,&st)==FS_OK && st.state==BOOT_STATE_STEADY && st.active_slot==4 && st.active_sequence==3);
     assert(installer_boot_slot_from_autoboot(&disk,&boot_part) && boot_part==4);
     assert_slot_kernel(&disk,4,kern3,sizeof(kern3));
-    assert(installer_rollback(&disk)==FS_OK);
-    assert(installer_read_state(&disk,&st)==FS_OK && st.state==BOOT_STATE_RECOVERED && st.active_slot==1);
-    assert(installer_boot_slot_from_autoboot(&disk,&boot_part) && boot_part==0);
 
+    size_t orb4_len=build_release_bundle(orb,sizeof(orb),4,PACKAGE_ARCH_ANY,kern2,sizeof(kern2),k2);
+    assert(installer_stage_update(&disk,orb,orb4_len,0)==FS_OK);
+    assert(installer_arm_trial(&disk,4)==FS_OK);
+    assert(installer_boot_reconcile(&disk,1,true,true,&st)==FS_OK);
+    check_commit_cuts(&disk,arena,snap,4,1,4);
+    assert_slot_kernel(&disk,1,kern2,sizeof(kern2));
+    assert(installer_rollback(&disk)==FS_OK);
+    assert(installer_read_state(&disk,&st)==FS_OK && st.state==BOOT_STATE_RECOVERED && st.active_slot==4);
+    assert(st.active_sequence==4 && selector_partition(&disk)==4);
+    assert(installer_boot_slot_from_autoboot(&disk,&boot_part) && boot_part==4);
+
+    VirtualFree(snap,0,MEM_RELEASE);
     VirtualFree(arena,0,MEM_RELEASE);
     puts("PASS: spare-drive installer, OurFS v7 formatting, signer rotation, signature rejections, cut recovery, and A/B commit/rollback verified.");
     return 0;

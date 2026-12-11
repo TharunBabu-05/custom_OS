@@ -1,0 +1,118 @@
+# Raspberry Pi 5 release acceptance
+
+Use the [dedicated acceptance ZIP](../image_files/OurOS-Pi5-header-release-acceptance.zip)
+on a spare USB drive. Flashing its disk image replaces the drive contents.
+Partitions 1 and 4 contain the same header-console kernel. Partition 2 uses
+checked, ownership-enabled OurFS v7 and contains `/data/acceptance.txt`.
+Partition 3 holds `SLOTSTAT.BIN`, the signer fingerprint in `TRUST.TXT`,
+and two signed release fixtures. The test key was generated for this image.
+
+The image was built from the release recovery changes over
+`a62a498398bee651172200701e20fe2317ec31ca`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Acceptance ZIP | `daf1ac0ec311f9e34cc5e28fa253c0d65c16426ec19e17858da45967ca73d24a` |
+| Extracted disk image | `66100f0d0e78171f447888f5e02b99c194306e88cbdca8d2e518ff3dd5f4e1e8` |
+| `OUROS.IMG` in both slots | `81f3651732b1f78ebb73838cfb39fb7e1061f552f57ec074e32129023a3d9932` |
+
+## UART acceptance sequence
+
+Close any serial console before starting the Windows HIL runner. Run it
+before powering on the Pi to catch the full boot banner.
+
+```powershell
+Set-Location 'C:\Users\tharu\custom_OS'
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-pi5-hil.ps1 -Port COM3 -DataFormat v7 -ExpectedSlot A -ExpectedTryboot 0 -ExpectedSentinel ouros-release-acceptance-sentinel
+```
+
+Then open a UART console. All release commands run at the OurOS monitor
+(`>`). At an EL0 shell prompt, use `exit` first. Enter one command at a
+time and wait for the prompt.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/serial-console.ps1 -Port COM3 -Log proofs/pi5-release-acceptance.txt
+```
+
+```text
+bootslot
+osstatus
+exchange on
+cat /exchange/TRUST.TXT
+pkgtrust 1c43b5b907ac868b3eb285c861269984dedd9c8b0c21113f01dd15d3546ea3cc
+osupgrade boot /exchange/REL2.ORB
+reboot tryboot
+```
+
+After the trial reboots to B, the recovery monitor starts without storage
+mounted. Initialize it and check both reported partitions and the sentinel
+before committing.
+
+```text
+storageinit
+datainit
+bootslot
+osstatus
+datacheck
+cat /data/acceptance.txt
+```
+
+Check for firmware partition `4 tryboot=1`, mounted `/boot` partition 4,
+`state=trial active=A`, and `pending=B attempts=0`. The sentinel must read
+`ouros-release-acceptance-sentinel`.
+
+```text
+oscommit boot
+reboot
+```
+
+After B boots normally, verify firmware partition `4 tryboot=0`,
+`state=steady active=B active_seq=2`, and stage the second release.
+
+```text
+storageinit
+datainit
+bootslot
+osstatus
+datacheck
+cat /data/acceptance.txt
+exchange on
+pkgtrust 1c43b5b907ac868b3eb285c861269984dedd9c8b0c21113f01dd15d3546ea3cc
+osupgrade boot /exchange/REL3.ORB
+reboot tryboot
+```
+
+On the A trial, check partition `1 tryboot=1`, mounted partition 1,
+`pending=A attempts=0`, and the sentinel. Arm the physical watchdog only
+after synchronizing the mounted volume. Leave the Pi powered and capture
+the reset over UART.
+
+```text
+exit
+bootslot
+osstatus
+datacheck
+cat /data/acceptance.txt
+sync
+watchdog arm 10000
+```
+
+Use `exit` only if the startup shell opened. On reboot, run `storageinit`,
+`datainit`, `bootslot`, `osstatus`, `datacheck`, and
+`cat /data/acceptance.txt`. Expect firmware partition `4 tryboot=0`,
+mounted partition 4, `state=recovered active=B active_seq=2`, a v7 PASS,
+and the unchanged sentinel. Capture the watchdog arm and following boot
+banner in the same log to establish the reset.
+
+Replay the UART capture on Windows after closing the console.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-pi5-hil.ps1 -Replay proofs/pi5-release-acceptance.txt -DataFormat v7 -ExpectedSlot B -ExpectedTryboot 0 -ExpectedSentinel ouros-release-acceptance-sentinel
+```
+
+The host installer suite tests cuts before and after selector writes in
+both directions. The QEMU image test covers the signed A-to-B commit and
+the uncommitted B-to-A trial, including v7 integrity and sentinel readback.
+QEMU selects the test slots through an emulated path. Physical firmware
+selection, the mailbox request, and watchdog fallback await the Pi run.
+[Raspberry Pi firmware tryboot flow](https://www.raspberrypi.com/documentation/computers/config_txt.html#autoboot-txt)

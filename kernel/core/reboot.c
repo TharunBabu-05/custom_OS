@@ -15,7 +15,7 @@ static void cancel_wake(uintptr_t mailbox)
                                                     "RTC wake cancellation unverified.\n");
 }
 
-static void system_power_transition(const char *board,uintptr_t dtb,bool poweroff,uint32_t wake_seconds)
+static void system_power_transition(const char *board,uintptr_t dtb,bool poweroff,uint32_t wake_seconds,bool trial)
 {
     const char *name=poweroff ? "Poweroff" : "Reboot";
     struct reset_target target;
@@ -26,6 +26,14 @@ static void system_power_transition(const char *board,uintptr_t dtb,bool powerof
     }
     if (wake_seconds && target.method!=RESET_BCM2712) {
         console_write("Poweroff wake requires a Raspberry Pi 5.\n");
+        return;
+    }
+#ifdef OUROS_PI5
+    if (trial && (target.method!=RESET_BCM2712 || !storage_trial_ready())) {
+#else
+    if (trial) {
+#endif
+        console_write("Tryboot refused: no pending release on the active Pi boot medium.\n");
         return;
     }
     if (!network_worker_stop()) {
@@ -57,6 +65,10 @@ static void system_power_transition(const char *board,uintptr_t dtb,bool powerof
             return;
         }
     }
+    if (trial && !storage_trial_arm()) {
+        console_write("Tryboot refused: could not persist the trial request.\n");
+        return;
+    }
     enum block_result stopped=platform_storage_quiesce();
     if (stopped!=BLOCK_OK) {
         console_write(name); console_write(" refused: storage quiesce failed: ");
@@ -65,6 +77,11 @@ static void system_power_transition(const char *board,uintptr_t dtb,bool powerof
         return;
     }
     if (!wake_seconds) { (void)smp_shutdown(); }
+    if (trial && !platform_tryboot_request((const void *)dtb)) {
+        console_write("Tryboot refused: firmware flag readback failed. Storage is quiesced.\n");
+        return;
+    }
+    if (trial) { console_write("Firmware tryboot flag armed.\n"); }
     console_write(name); console_write(": storage synchronized and idle. ");
     console_write(poweroff ? "Halt via " : "Reset via ");
     console_write(target.method==RESET_BCM2712 ? "BCM2712 watchdog.\n" :
@@ -86,7 +103,11 @@ static bool same(const char *a,const char *b)
 bool system_power_command(const char *line,const char *board,uintptr_t dtb)
 {
     if (same(line,"reboot") || same(line,"poweroff")) {
-        system_power_transition(board,dtb,line[0]=='p',0);
+        system_power_transition(board,dtb,line[0]=='p',0,false);
+        return true;
+    }
+    if (same(line,"reboot tryboot")) {
+        system_power_transition(board,dtb,false,0,true);
         return true;
     }
     for (const char *prefix="poweroff wake";*prefix;++prefix) {
@@ -103,7 +124,7 @@ bool system_power_command(const char *line,const char *board,uintptr_t dtb)
     if (*line || seconds<10 || seconds>UINT32_MAX) {
         console_write("Usage: poweroff wake <seconds, minimum 10>\n");
     } else {
-        system_power_transition(board,dtb,true,(uint32_t)seconds);
+        system_power_transition(board,dtb,true,(uint32_t)seconds,false);
     }
     return true;
 }

@@ -24,6 +24,8 @@ static struct block_device disk;
 static struct storage_crypt encrypted;
 static bool attached;
 static unsigned mounted_boot_partition;
+static unsigned trial_partition,trial_generation;
+static bool simulated_slot;
 static uintptr_t firmware_dtb;
 static const char *board_name;
 static char wifi_path[256],wifi_compatible[64];
@@ -62,6 +64,7 @@ void storage_setup(const char *board,uintptr_t dtb)
         for (unsigned i=0;i<6;++i) { wifi_mac[i]=p[i]; } have_wifi_mac=true;
     }
 }
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 static bool boot_slot_requested(uintptr_t dtb,const char *value)
 {
     const unsigned char *args;
@@ -87,6 +90,15 @@ static bool boot_slot_requested(uintptr_t dtb,const char *value)
     }
     return selected;
 }
+#endif
+
+static uint32_t firmware_boot_value(const char *name)
+{
+    const unsigned char *cell;
+    uint32_t bytes;
+    return firmware_dtb && dt_property((const void *)firmware_dtb,0x200000,"/chosen/bootloader",
+                                      name,&cell,&bytes) && bytes==4 ? dt_cell(cell) : UINT32_MAX;
+}
 bool storage_boot_device(struct block_device *out)
 {
     if (!attached || !out) { return false; }
@@ -96,6 +108,26 @@ bool storage_boot_device(struct block_device *out)
 unsigned storage_boot_partition(void)
 {
     return vfs_boot_mounted() ? mounted_boot_partition : 0u;
+}
+
+unsigned storage_trial_partition(void)
+{
+    struct installer_slot_state state;
+    return trial_partition && storage_boot_partition()==trial_partition &&
+           installer_read_state(&disk,&state)==FS_OK && state.generation==trial_generation ?
+           trial_partition : 0;
+}
+
+bool storage_trial_ready(void)
+{
+    unsigned slot=storage_boot_partition();
+    return slot && firmware_boot_value("partition")==slot &&
+           firmware_boot_value("tryboot")!=1 && installer_trial_ready(&disk,slot);
+}
+
+bool storage_trial_arm(void)
+{
+    return storage_trial_ready() && installer_arm_trial(&disk,storage_boot_partition())==FS_OK;
 }
 bool storage_mount_boot(void)
 {
@@ -116,22 +148,39 @@ bool storage_mount_boot(void)
                 (void)page_free_run(physical,BLOCK_CACHE_BACKING_PAGES);
             }
         }
-        unsigned partition=0;
-        const unsigned char *cell;
-        uint32_t size;
-        if (firmware_dtb && dt_property((const void *)firmware_dtb,0x200000,"/chosen/bootloader",
-            "partition",&cell,&size) && size==4 && dt_cell(cell)==4) { partition=4; }
-        if (boot_slot_requested(firmware_dtb,"B")) { partition=4; }
-        else if (boot_slot_requested(firmware_dtb,"A")) { partition=0; }
-        else if (boot_slot_requested(firmware_dtb,"auto")) {
-            (void)installer_boot_slot_from_autoboot(&disk,&partition);
+        unsigned observed=firmware_boot_value("partition");
+        unsigned partition=observed==4 ? 4 : 0;
+        struct installer_slot_state before;
+        bool managed=installer_read_state(&disk,&before)==FS_OK;
+        bool trial=firmware_boot_value("tryboot")==1;
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+        if (observed==UINT32_MAX && same(board_name,"qemu_virt")) {
+            if (boot_slot_requested(firmware_dtb,"B")) { partition=4;simulated_slot=true; }
+            else if (boot_slot_requested(firmware_dtb,"A")) { partition=0;simulated_slot=true; }
+            else if (boot_slot_requested(firmware_dtb,"auto")) {
+                simulated_slot=installer_boot_slot_from_autoboot(&disk,&partition);
+            }
+            if (simulated_slot) {
+                observed=partition==4 ? 4 : 1;
+                trial=managed && (before.state==BOOT_STATE_TRIAL || before.state==BOOT_STATE_ARMED) &&
+                      before.pending_slot==observed &&
+                      before.attempts_left!=0 && boot_slot_requested(firmware_dtb,"auto");
+            }
         }
+#endif
         enum fs_result r=vfs_mount_boot_slot(&disk,partition);
         if (r==FS_OK) {
-            mounted_boot_partition=partition;
-            struct installer_slot_state boot_st;
-            if (installer_read_state(&disk,&boot_st)==FS_OK) {
-                (void)installer_boot_reconcile(&disk,partition,true,NULL);
+            mounted_boot_partition=partition==4 ? 4 : 1;
+            if (managed && observed==mounted_boot_partition && disk.write && disk.flush) {
+                struct installer_slot_state after;
+                r=installer_boot_reconcile(&disk,observed,trial,true,&after);
+                if (r!=FS_OK) {
+                    console_write("Release reconciliation failed: ");console_write(ramfs_error(r));console_write("\n");
+                } else if (trial && (before.state==BOOT_STATE_TRIAL || before.state==BOOT_STATE_ARMED) &&
+                           before.pending_slot==observed &&
+                           before.attempts_left && after.state==BOOT_STATE_TRIAL && !after.attempts_left) {
+                    trial_partition=observed;trial_generation=after.generation;
+                }
             }
         } else { console_write("FAT mount failed: "); console_write(ramfs_error(r)); console_write("\n"); }
     }
@@ -307,16 +356,14 @@ static bool data_word(const char **line,char out[RAMFS_PATH_MAX])
 bool storage_command(const char *line)
 {
     if (same(line,"bootslot")) {
-        const unsigned char *cell;
-        uint32_t size;
-        const void *tree=(const void *)firmware_dtb;
-        if (!tree || !dt_property(tree,0x200000,"/chosen/bootloader","partition",&cell,&size) || size!=4) {
-            console_write("Firmware boot partition unavailable.\n");return true;
+        uint32_t partition=firmware_boot_value("partition"),tryboot=firmware_boot_value("tryboot");
+        if (partition==UINT32_MAX) { console_write("Firmware boot partition unavailable."); }
+        else {
+            console_write("Firmware boot partition=");console_u64(partition);
+            if (tryboot!=UINT32_MAX) { console_write(" tryboot=");console_u64(tryboot); }
         }
-        console_write("Firmware boot partition=");console_u64(dt_cell(cell));
-        if (dt_property(tree,0x200000,"/chosen/bootloader","tryboot",&cell,&size) && size==4) {
-            console_write(" tryboot=");console_u64(dt_cell(cell));
-        }
+        console_write("\nMounted /boot partition=");console_u64(storage_boot_partition());
+        console_write(simulated_slot ? " source=qemu-override" : partition==UINT32_MAX ? " source=default" : " source=firmware");
         console_write("\n");return true;
     }
     if (same(line,"exchange on") || same(line,"fatwrite on")) {

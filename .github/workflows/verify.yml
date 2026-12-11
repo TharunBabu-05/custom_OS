@@ -39,6 +39,25 @@ jobs:
           & scripts/test-qemu.ps1
           & scripts/build.ps1 -Target handoff-test
           & scripts/test-qemu.ps1 -Handoff
+          & scripts/build.ps1 -Target rpi_zero2w -KeepBuildFiles
+          python scripts/test-phase69-qemu.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-phase70-qemu.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & scripts/test-pi5-hil-replay.ps1
+          # The installer smoke test copies the standard boot volume to a spare.
+          $releaseResult = @(& scripts/image-rpi5.ps1 -Console header -DataVersion 5 -KeepBuildFiles -BuildOnly)
+          $releaseResult | Write-Output
+          $releaseImage = ($releaseResult | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
+          if (!$releaseImage) { throw 'Missing verified release test image' }
+          python scripts/test-release-qemu.py --image $releaseImage
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $acceptanceZip = 'build/rpi5-header/release-ci.zip'
+          python scripts/image-rpi5-ab.py $releaseImage $acceptanceZip --acceptance
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-release-qemu.py --acceptance-zip $acceptanceZip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item -LiteralPath $releaseImage
           python scripts/test-toolchain-qemu.py --fixtures build/handoff-test/toolchain-fixtures
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-native-tools.py --fixtures build/handoff-test/native-fixtures
@@ -53,6 +72,7 @@ jobs:
           if (!$image) { throw 'Missing verified test image' }
           # Image packaging prepares the pinned Pi DTB used by native tests.
           & scripts/test-host.ps1 -HostCompiler $env:OUROS_HOST_CC
+          & scripts/test-installer.ps1 -HostCompiler $env:OUROS_HOST_CC
           & scripts/test-ourfs-v7.ps1 -HostCompiler $env:OUROS_HOST_CC
           & scripts/test-files.ps1 -Image $image -HostCompiler $env:OUROS_HOST_CC
           & scripts/test-shell-qemu.ps1 -Image $image -FilesystemNamespaces
@@ -141,6 +161,7 @@ jobs:
           name: qemu-cluster
           path: |
             build/handoff-test/distributed-*.log
+            build/handoff-test/release-qemu/**/*.log
             build/handoff-test/cluster-ssh.pcap
           if-no-files-found: ignore
 

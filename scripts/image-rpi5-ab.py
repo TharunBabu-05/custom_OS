@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import runpy
 import shutil
 import struct
 import subprocess
@@ -16,6 +17,7 @@ SECTOR = 512
 END = 0x0FFFFFFF
 AUTOBOOT = b"[all]\ntryboot_a_b=1\nboot_partition=1\n[tryboot]\nboot_partition=4\n"
 STAGE_BYTES = 128 * 1024 * 1024
+SENTINEL = b"ouros-release-acceptance-sentinel\n"
 
 
 def read(file, lba, sectors=1):
@@ -122,23 +124,27 @@ class Fat:
             raise ValueError("duplicate startup argument")
         write(self.file,self.cluster(cluster),data.replace(original,recovery).ljust(SECTOR,b"\0"))
 
-    def autoboot(self):
-        if self.find(b"AUTOBOOTTXT"):
-            raise ValueError("source already contains autoboot.txt")
+    def add_file(self, name, contents):
+        if len(name) != 11 or not contents or self.find(name):
+            raise ValueError(f"invalid or existing FAT file {name!r}")
         info = read(self.file, self.start + 1)
         free, cluster = u32(info, 488), u32(info, 492)
-        if not 2 <= cluster < self.limit or not 1 <= free < self.limit or self.table(cluster):
+        count = (len(contents) + SECTOR - 1) // SECTOR
+        if not 2 <= cluster < self.limit or not count <= free < self.limit or cluster + count > self.limit:
             raise ValueError("invalid free cluster hint")
+        if any(self.table(n) for n in range(cluster, cluster+count)):
+            raise ValueError("expected sequential free clusters")
         for lba in self.chain(2):
             block = read(self.file, lba)
             for pos in range(0, SECTOR, 32):
                 if not block[pos]:
-                    struct.pack_into("<11sB8xH4xHI", block, pos, b"AUTOBOOTTXT", 32,
-                                     cluster >> 16, cluster & 0xffff, len(AUTOBOOT))
-                    self.table(cluster, END)
-                    write(self.file, self.cluster(cluster), AUTOBOOT.ljust(SECTOR,b"\0"))
+                    struct.pack_into("<11sB8xH4xHI", block, pos, name, 32,
+                                     cluster >> 16, cluster & 0xffff, len(contents))
+                    for n in range(cluster, cluster+count):
+                        self.table(n, END if n+1 == cluster+count else n+1)
+                    write(self.file, self.cluster(cluster), contents.ljust(count*SECTOR,b"\0"))
                     write(self.file, lba, block)
-                    struct.pack_into("<II", info, 488, free-1, cluster+1)
+                    struct.pack_into("<II", info, 488, free-count, cluster+count)
                     for offset in (1, 7):
                         write(self.file, self.start+offset, info)
                     return
@@ -155,7 +161,41 @@ def add_partition(mbr, slot, start, length):
                      b"\x00\xfe\xff\xff\x0c\xfe\xff\xff", start, length)
 
 
-def generate(source, target):
+def acceptance_fixtures(shared, kernel, config, work):
+    repository = runpy.run_path(str(Path(__file__).with_name("build-repository.py")))
+    openssl = repository["default_openssl"]()
+    key = work / "test-key.pem"
+    subprocess.run([openssl, "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-out", str(key)], check=True, capture_output=True)
+    kernel_file = work / "OUROS.IMG"
+    kernel_file.write_bytes(kernel)
+    config_file = work / "CONFIG.TXT"
+    files = {}
+    for sequence in (2, 3):
+        config_file.write_bytes(config.rstrip(b"\r\n") + f"\n# Acceptance release {sequence}\n".encode("ascii"))
+        release, pin = repository["build_release"](
+            [f"OUROS.IMG={kernel_file}", f"CONFIG.TXT={config_file}"], sequence, "aarch64", key, openssl)
+        files[f"REL{sequence}    ORB".encode("ascii")] = release
+    files[b"TRUST   TXT"] = (pin + "\n").encode("ascii")
+    kernel_hash = hashlib.sha256(kernel).digest()
+    state = bytearray(SECTOR)
+    struct.pack_into("<8s10I", state, 0, b"OUROSBT1", 1, 0, 1, 1, 0, 0, 0, 1, 0, 0)
+    state[48:80] = kernel_hash
+    state[480:] = hashlib.sha256(state[:480]).digest()
+    files[b"SLOTSTATBIN"] = state
+    for name, contents in files.items():
+        shared.add_file(name, contents)
+        if shared.contents(name) != contents:
+            raise ValueError(f"exchange file readback failed for {name!r}")
+    for offset in (2, 3):
+        write(shared.file, shared.start+offset, state)
+        if read(shared.file, shared.start+offset) != state:
+            raise ValueError("installer state readback failed")
+    print(f"SHA256 (OUROS.IMG in A and B): {kernel_hash.hex()}")
+    print(f"Acceptance signer fingerprint: {pin}")
+
+
+def generate(source, target, acceptance=False):
     with source.open("rb") as src, target.open("w+b") as out:
         mbr = read(src, 0)
         kind, a_start, length = partition(mbr, 0)
@@ -178,7 +218,7 @@ def generate(source, target):
         a.identify(b"OUROSA     ")
         b.identify(b"OUROSB     ")
         b.recovery()
-        a.autoboot()
+        a.add_file(b"AUTOBOOTTXT", AUTOBOOT)
         for offset in (0,1,2,6,7,8):
             write(out,exchange+offset,read(out,a_start+offset))
         shared = Fat(out,exchange,length)
@@ -192,6 +232,10 @@ def generate(source, target):
         add_partition(mbr,2,exchange,length)
         add_partition(mbr,3,b_start,length)
         write(out,0,mbr)
+        if acceptance:
+            if read(out,data_start)[:8] != b"OUROSFV7":
+                raise ValueError("expected v7 /data on acceptance media")
+            acceptance_fixtures(shared, a.contents(b"OUROS   IMG"), a.contents(b"CONFIG  TXT"), target.parent)
         if (a.contents(b"AUTOBOOTTXT") != AUTOBOOT or b.find(b"AUTOBOOTTXT") is not None or
                 a.contents(b"OUROS   IMG") != b.contents(b"OUROS   IMG") or
                 a.contents(b"CONFIG  TXT") != b.contents(b"CONFIG  TXT") or
@@ -202,7 +246,8 @@ def generate(source, target):
         for vol,label in ((a,b"OUROSA     "),(b,b"OUROSB     "),(shared,b"OUROSEXCHNG")):
             if any(read(out,vol.start+i)[71:82] != label for i in (0,6)):
                 raise ValueError("volume label mismatch")
-        print("PASS: both FAT boot slots, tryboot selector, empty exchange and preserved /data")
+        exchange_status = "initialized installer state and signed fixtures" if acceptance else "empty exchange"
+        print(f"PASS: both FAT boot slots, tryboot selector, {exchange_status} and preserved /data")
 
 
 def digest(stream):
@@ -330,12 +375,17 @@ def stage_release(args):
     print("PASS: signature and SHA-256 verified, slot B staged, and all bytes outside B preserved.")
 
 
-def package(source, destination):
+def package(source, destination, acceptance=False):
     destination.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         image = Path(tmp) / (destination.stem + ".img")
         archive = Path(tmp) / destination.name
-        generate(source,image)
+        if acceptance:
+            format_v7 = runpy.run_path(str(Path(__file__).with_name("mkfs-v7.py")))["format_copy"]
+            v7 = Path(tmp) / "base-v7.img"
+            format_v7(source, v7, 32, sentinel=(b"acceptance.txt", SENTINEL))
+            source = v7
+        generate(source,image,acceptance)
         with image.open("rb") as data:
             expected=digest(data)
         with ZipFile(archive,"w",ZIP_DEFLATED) as zip_file:
@@ -348,8 +398,10 @@ def package(source, destination):
                 raise ValueError("ZIP round-trip hash mismatch")
         if archive.stat().st_size >= 100000000:
             raise ValueError("ZIP exceeds the publishing size limit")
+        with archive.open("rb") as data:
+            archive_hash = digest(data)
         archive.replace(destination)
-        print(f"ZIP: {destination}\nSHA256 (uncompressed image): {expected}")
+        print(f"ZIP: {destination}\nSHA256 (uncompressed image): {expected}\nSHA256 (ZIP): {archive_hash}")
 
 
 if __name__ == "__main__":
@@ -368,7 +420,8 @@ if __name__ == "__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source",type=Path)
     parser.add_argument("archive",type=Path)
+    parser.add_argument("--acceptance",action="store_true",help="Add fresh v7 /data, installer state and disposable signed releases.")
     args=parser.parse_args()
     if args.archive.suffix.lower() != ".zip" or not args.source.is_file() or args.source.resolve()==args.archive.resolve():
         parser.error("provide a regular input image and a separate .zip output path")
-    package(args.source,args.archive)
+    package(args.source,args.archive,args.acceptance)

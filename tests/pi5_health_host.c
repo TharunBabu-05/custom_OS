@@ -14,6 +14,7 @@ static enum reply mode;
 static bool pending, tx_full, frozen_counter;
 static unsigned writes, barriers, reads;
 static uint32_t rtc_time=1795341600,alarm_time=1796000000,alarm_enabled=1,alarm_pending;
+static uint32_t reboot_flags=0x10;
 static unsigned alarm_mutations;
 static uint64_t count;
 
@@ -36,10 +37,13 @@ static void write_reg(uintptr_t base, unsigned offset, uint32_t word)
 {
     assert(base==0x1000 && offset==0x20 && word==0xc0080008 && !pending && !tx_full);
     assert(barriers>0 && message[1]==0 && message[4]==0);
-    bool set=message[2]==0x38087,rtc=set || message[2]==0x30087;
+    bool rtc=message[2]==0x38087 || message[2]==0x30087;
+    bool reboot=message[2]==0x38064 || message[2]==0x30064;
+    bool set=message[2]==0x38087 || message[2]==0x38064;
     unsigned selector=message[5];
-    assert((rtc ? selector<=3 : selector==0) && (set || !message[6]));
-    assert(message[2]==0x30046 || rtc);
+    assert((rtc ? selector<=3 : reboot && set ? selector==(reboot_flags|1u) : selector==0) &&
+           (set || !message[6]));
+    assert(message[2]==0x30046 || rtc || reboot);
     assert(message[3]==(rtc ? 8u : 4u) && message[0]==(rtc ? 32u : 28u) && message[rtc ? 7 : 6]==0);
     ++writes;
     if (mode==NO_REPLY || mode==WRONG_ADDRESS || (mode==READ_TIMEOUT && !set) ||
@@ -75,6 +79,9 @@ static void write_reg(uintptr_t base, unsigned offset, uint32_t word)
             if (selector==3 && mode==ENABLE_FLAGS) { message[6]=2; }
             if (selector==3 && mode==STALE_ENABLE) { message[6]=0; }
         }
+    } else if (reboot) {
+        if (set && mode!=REFUSED && mode!=UNSUPPORTED && mode!=SET_NO_EFFECT) { reboot_flags=selector; }
+        message[5]=reboot_flags;
     } else {
         message[5]=0x10001;
     }
@@ -277,10 +284,20 @@ int main(int argc,char **argv)
     mailbox_test();
     clock_test();
     alarm_test();
+    mailbox.blocked=false;
+    pending=false;
+    mode=SET_ACK;
+    assert(pi5_tryboot_arm(&mailbox,&io,0x1000,4)==PI5_REPLY_OK && reboot_flags==0x11);
+    reboot_flags=0x10;
+    mode=SET_NO_EFFECT;
+    assert(pi5_tryboot_arm(&mailbox,&io,0x1000,4)==PI5_REPLY_INVALID && mailbox.trace.readback_mismatch);
+    mode=UNSUPPORTED;
+    assert(pi5_tryboot_arm(&mailbox,&io,0x1000,4)==PI5_REPLY_REJECTED && reboot_flags==0x10);
     puts("PASS: Pi 5 health DT wiring, thermal conversion, mailbox reply validation and bounded recovery.");
     puts("PASS: fan thresholds, falling hysteresis, duty curve and full cooling on an invalid sample.");
     puts("PASS: RTC SET readback, short alarm replies, date/enable validation, stale reads and timeout retention.");
     puts("PASS: relative alarm with unset UTC, absolute guard, pending readback, disable and failure recovery.");
     puts("PASS: empty and short RTC SET responses, rejection of wrong selectors, and independent register readback.");
+    puts("PASS: mailbox tryboot preserves existing reboot flags and requires readback.");
     return 0;
 }

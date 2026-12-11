@@ -122,12 +122,17 @@ static enum fs_result state_from_sector(const unsigned char sector[SLOT_STATE_SE
     };
     memcpy(st.active_digest,sector+48,32);
     memcpy(st.staged_digest,sector+80,32);
-    if (st.version!=1 || st.state>BOOT_STATE_RECOVERED || !st.generation || !st.active_sequence ||
+    if (st.version!=1 || st.state>BOOT_STATE_ARMED || !st.generation || !st.active_sequence ||
         (st.active_slot!=1 && st.active_slot!=4) ||
         (st.staged_slot && st.staged_slot!=1 && st.staged_slot!=4) ||
         (st.pending_slot && st.pending_slot!=1 && st.pending_slot!=4)) {
         return FS_CORRUPT;
     }
+    if ((st.state==BOOT_STATE_TRIAL || st.state==BOOT_STATE_COMMITTING || st.state==BOOT_STATE_ARMED) &&
+        (!st.pending_slot || st.pending_slot==st.active_slot || st.staged_slot!=st.pending_slot ||
+         st.staged_sequence<st.active_sequence || st.attempts_left>1 ||
+         (st.state==BOOT_STATE_COMMITTING && st.attempts_left) ||
+         (st.state==BOOT_STATE_ARMED && !st.attempts_left))) { return FS_CORRUPT; }
     *out=st;
     return FS_OK;
 }
@@ -189,6 +194,24 @@ enum fs_result installer_read_state(const struct block_device *device,struct ins
     return best_slot_state(&exch,device,out,NULL);
 }
 
+static enum fs_result publish_state_file(struct fat32_volume *exch,const struct block_device *device,
+                                         const unsigned char sector[SLOT_STATE_SECTOR])
+{
+    struct fat32_entry entry;
+    enum fs_result r=fat32_lookup(exch,INSTALLER_STATE_PATH,&entry);
+    if (r==FS_OK && !entry.directory && entry.size==SLOT_STATE_SECTOR) {
+        if (entry.cluster<2 || entry.cluster-2>=exch->clusters) { return FS_CORRUPT; }
+        unsigned char previous[SLOT_STATE_SECTOR];
+        uint32_t lba=exch->data_lba+(entry.cluster-2u)*exch->spc;
+        if (block_read(device,lba,previous)!=BLOCK_OK) { return FS_IO; }
+        if (!mem_diff(previous,sector,sizeof(previous))) { return FS_OK; }
+        return block_write(device,lba,sector)==BLOCK_OK && block_flush(device)==BLOCK_OK ? FS_OK : FS_IO;
+    }
+    if (r!=FS_OK && r!=FS_NOT_FOUND) { return r; }
+    r=fat32_enable_writes(exch);
+    return r==FS_OK ? fat32_replace(exch,INSTALLER_STATE_PATH,SLOT_STATE_SECTOR,0,sector,SLOT_STATE_SECTOR,false) : r;
+}
+
 static enum fs_result write_state(const struct block_device *device,struct installer_slot_state *st)
 {
     struct fat32_volume exch;
@@ -198,6 +221,7 @@ static enum fs_result write_state(const struct block_device *device,struct insta
     unsigned prev_slot=0;
     bool has_prev=(best_slot_state(&exch,device,&prev,&prev_slot)==FS_OK);
     if (has_prev && st->generation<=prev.generation) { st->generation=prev.generation; }
+    if (st->generation==UINT32_MAX) { return FS_NO_SPACE; }
     ++st->generation;
     st->version=1;
     unsigned char sector[SLOT_STATE_SECTOR];
@@ -207,18 +231,8 @@ static enum fs_result write_state(const struct block_device *device,struct insta
     if (mirror_lba<exch.fat_lba) {
         if (block_write(device,mirror_lba,sector)!=BLOCK_OK || block_flush(device)!=BLOCK_OK) { return FS_IO; }
     }
-    struct fat32_entry entry;
-    if (fat32_lookup(&exch,INSTALLER_STATE_PATH,&entry)==FS_OK &&
-        !entry.directory && entry.size==SLOT_STATE_SECTOR && entry.cluster>=2) {
-        uint32_t data_lba=exch.data_lba+(entry.cluster-2u)*exch.spc;
-        if (block_write(device,data_lba,sector)!=BLOCK_OK || block_flush(device)!=BLOCK_OK) { return FS_IO; }
-    } else {
-        r=fat32_enable_writes(&exch);
-        if (r==FS_OK) {
-            r=fat32_replace(&exch,INSTALLER_STATE_PATH,SLOT_STATE_SECTOR,0,sector,SLOT_STATE_SECTOR,false);
-        }
-        if (r!=FS_OK) { return r; }
-    }
+    r=publish_state_file(&exch,device,sector);
+    if (r!=FS_OK) { return r; }
     struct installer_slot_state check={0};
     r=installer_read_state(device,&check);
     if (r!=FS_OK) { return r; }
@@ -466,11 +480,27 @@ static enum fs_result update_autoboot(const struct block_device *device,unsigned
 {
     struct fat32_volume slot_a;
     enum fs_result r=fat32_mount_boot_slot(&slot_a,device,0);
-    if (r==FS_OK) { r=fat32_enable_writes(&slot_a); }
     if (r!=FS_OK) { return r; }
     char text[80];size_t bytes=0;
     autoboot_text(active_slot,text,&bytes);
-    return write_fat_verified(&slot_a,"AUTOBOOT.TXT",text,bytes,NULL);
+    /* The installer preallocates the selector. Publish its entire fixed-size
+     * contents in one sector without changing the FAT or directory entry. */
+    struct fat32_entry entry;
+    r=fat32_lookup(&slot_a,"/AUTOBOOT.TXT",&entry);
+    if (r!=FS_OK) { return r; }
+    if (entry.directory || entry.size!=bytes) { return FS_CORRUPT; }
+    unsigned char existing[512],sector[512]={0};
+    size_t got=0;
+    r=fat32_read(&slot_a,&entry,0,existing,bytes,&got);
+    if (r!=FS_OK || got!=bytes) { return r==FS_OK ? FS_IO : r; }
+    if (!mem_diff(existing,text,bytes)) { return block_flush(device)==BLOCK_OK ? FS_OK : FS_IO; }
+    if (entry.cluster<2 || entry.cluster-2>=slot_a.clusters) { return FS_CORRUPT; }
+    uint32_t selector_lba=slot_a.data_lba+(entry.cluster-2)*slot_a.spc;
+    memcpy(sector,text,bytes);
+    if (block_write(device,selector_lba,sector)!=BLOCK_OK || block_flush(device)!=BLOCK_OK ||
+        block_read(device,selector_lba,existing)!=BLOCK_OK ||
+        mem_diff(existing,sector,sizeof(sector))) { return FS_IO; }
+    return FS_OK;
 }
 
 enum fs_result installer_install_spare(const struct block_device *target_raw,struct fat32_volume *source_boot,
@@ -581,7 +611,10 @@ enum fs_result installer_stage_update(const struct block_device *target_raw,cons
     struct installer_slot_state st={0};
     r=installer_read_state(target_raw,&st);
     if (r!=FS_OK) { (void)kfree(rel);return r; }
-    if (st.state==BOOT_STATE_STAGING) { (void)kfree(rel);return FS_BUSY; }
+    if (st.state==BOOT_STATE_STAGING || st.state==BOOT_STATE_TRIAL ||
+        st.state==BOOT_STATE_COMMITTING || st.state==BOOT_STATE_ARMED) {
+        (void)kfree(rel);return FS_BUSY;
+    }
     if (rel->sequence<=st.active_sequence) { (void)kfree(rel);return FS_ACCESS; }
 
     unsigned inactive=(st.active_slot==1) ? 4u : 1u;
@@ -606,6 +639,7 @@ enum fs_result installer_stage_update(const struct block_device *target_raw,cons
         unsigned char kdigest[32];
         r=hash_fat_file(&dst,"/OUROS.IMG",kdigest,NULL);
         if (r==FS_OK && rel->has_kernel && !crypto_equal(kdigest,rel->kernel_digest,32)) { r=FS_IO; }
+        if (r==FS_OK) { memcpy(st.staged_digest,kdigest,32); }
     }
     if (r==FS_OK) {
         st.state=BOOT_STATE_TRIAL;
@@ -618,12 +652,32 @@ enum fs_result installer_stage_update(const struct block_device *target_raw,cons
     return r;
 }
 
+static enum fs_result finish_commit(const struct block_device *target,struct installer_slot_state *st)
+{
+    struct fat32_volume volume;
+    enum fs_result r=fat32_mount_boot_slot(&volume,target,st->pending_slot);
+    if (r!=FS_OK) { return r; }
+    unsigned char hash[32];
+    r=hash_fat_file(&volume,"/OUROS.IMG",hash,NULL);
+    if (r!=FS_OK) { return r; }
+    if (!crypto_equal(hash,st->staged_digest,32)) { return FS_CORRUPT; }
+    r=update_autoboot(target,st->pending_slot);
+    if (r!=FS_OK) { return r; }
+    st->state=st->staged_sequence==st->active_sequence ? BOOT_STATE_RECOVERED : BOOT_STATE_STEADY;
+    st->active_slot=st->pending_slot;
+    st->active_sequence=st->staged_sequence;
+    memcpy(st->active_digest,hash,32);
+    st->staged_slot=0;st->pending_slot=0;st->attempts_left=0;st->last_error=0;
+    return write_state(target,st);
+}
+
 enum fs_result installer_recover(const struct block_device *target,bool resync_inactive)
 {
     if (!target || !target->write || !target->flush) { return FS_BAD_ARGUMENT; }
     struct installer_slot_state st={0};
     enum fs_result r=installer_read_state(target,&st);
     if (r!=FS_OK) { return r; }
+    if (st.state==BOOT_STATE_COMMITTING) { return finish_commit(target,&st); }
     struct fat32_volume active_vol,inactive_vol;
     unsigned active_part=(st.active_slot==4u) ? 4u : 0u;
     unsigned inactive_part=(active_part==4u) ? 0u : 4u;
@@ -641,6 +695,8 @@ enum fs_result installer_recover(const struct block_device *target,bool resync_i
         if (r==FS_OK) { r=fat32_enable_writes(&inactive_vol); }
         if (r==FS_OK) { r=sync_slot_core_files(&active_vol,&inactive_vol); }
         if (r!=FS_OK) {
+            /* Slot A carries the firmware selector even when B is active. */
+            if (!inactive_part) { return r; }
             unsigned char mbr[512];
             if (block_read(target,0,mbr)!=BLOCK_OK) { return FS_IO; }
             unsigned mbr_idx=(inactive_part==4u) ? 3u : 0u;
@@ -654,37 +710,44 @@ enum fs_result installer_recover(const struct block_device *target,bool resync_i
         }
     }
     uint32_t prior=st.state;
+    if (prior==BOOT_STATE_RECOVERED && !resync_inactive) { return FS_OK; }
     st.state=BOOT_STATE_RECOVERED;
     st.staged_slot=0;
     st.pending_slot=0;
     st.attempts_left=0;
-    st.last_error=(prior==BOOT_STATE_STAGING) ? (uint32_t)FS_IO : (prior==BOOT_STATE_TRIAL ? (uint32_t)FS_BUSY : 0u);
+    st.last_error=(prior==BOOT_STATE_STAGING) ? (uint32_t)FS_IO :
+                  (prior==BOOT_STATE_TRIAL || prior==BOOT_STATE_ARMED ? (uint32_t)FS_BUSY : 0u);
     return write_state(target,&st);
 }
 
-enum fs_result installer_boot_reconcile(const struct block_device *device,unsigned booted_partition,
+enum fs_result installer_boot_reconcile(const struct block_device *device,unsigned booted_partition,bool trial,
                                         bool write_changes,struct installer_slot_state *state_out)
 {
     struct installer_slot_state st={0};
     enum fs_result r=installer_read_state(device,&st);
     if (r!=FS_OK) { return r; }
-    unsigned slot_now=(booted_partition==4u) ? 4u : 1u;
     if (write_changes) {
-        if (st.state==BOOT_STATE_STAGING) {
+        if (st.state==BOOT_STATE_COMMITTING) {
+            r=finish_commit(device,&st);
+        } else if (st.state==BOOT_STATE_STAGING) {
             r=installer_recover(device,false);
             if (r==FS_OK) { r=installer_read_state(device,&st); }
-        } else if (st.state==BOOT_STATE_TRIAL) {
-            if (slot_now==st.pending_slot) {
-                if (st.attempts_left>0) {
-                    --st.attempts_left;
-                    r=write_state(device,&st);
-                } else {
-                    r=installer_recover(device,false);
-                    if (r==FS_OK) { r=installer_read_state(device,&st); }
-                }
-            } else if (!st.attempts_left) {
+        } else if (st.state==BOOT_STATE_TRIAL || st.state==BOOT_STATE_ARMED) {
+            if (trial && booted_partition==st.pending_slot && st.attempts_left) {
+                st.state=BOOT_STATE_TRIAL;
+                --st.attempts_left;
+                r=write_state(device,&st);
+            } else if (!st.attempts_left || st.state==BOOT_STATE_ARMED) {
                 r=installer_recover(device,false);
                 if (r==FS_OK) { r=installer_read_state(device,&st); }
+            }
+        } else {
+            struct fat32_volume exch;
+            r=fat32_mount_exchange(&exch,device);
+            if (r==FS_OK) {
+                unsigned char sector[SLOT_STATE_SECTOR];
+                state_to_sector(&st,sector);
+                r=publish_state_file(&exch,device,sector);
             }
         }
     }
@@ -692,29 +755,46 @@ enum fs_result installer_boot_reconcile(const struct block_device *device,unsign
     return r;
 }
 
-enum fs_result installer_commit(const struct block_device *target,unsigned booted_partition)
+enum fs_result installer_commit(const struct block_device *target_raw,unsigned observed_trial_partition,
+                                unsigned fault_after_writes)
 {
-    if (!target || !target->write || !target->flush) { return FS_BAD_ARGUMENT; }
+    if (!target_raw || !target_raw->write || !target_raw->flush) { return FS_BAD_ARGUMENT; }
     struct installer_slot_state st={0};
-    enum fs_result r=installer_read_state(target,&st);
+    enum fs_result r=installer_read_state(target_raw,&st);
     if (r!=FS_OK) { return r; }
     if (st.state!=BOOT_STATE_TRIAL || !st.pending_slot) { return FS_BAD_ARGUMENT; }
-    if (booted_partition && ((booted_partition==4u ? 4u : 1u)!=st.pending_slot)) { return FS_ACCESS; }
+    if (observed_trial_partition!=st.pending_slot || st.attempts_left) { return FS_ACCESS; }
     struct fat32_volume pending_vol;
-    r=fat32_mount_boot_slot(&pending_vol,target,st.pending_slot==4u ? 4u : 0u);
+    r=fat32_mount_boot_slot(&pending_vol,target_raw,st.pending_slot);
     if (r!=FS_OK) { return r; }
     unsigned char kdigest[32];
     r=hash_fat_file(&pending_vol,"/OUROS.IMG",kdigest,NULL);
     if (r!=FS_OK) { return r; }
     if (!crypto_equal(kdigest,st.staged_digest,32)) { return FS_CORRUPT; }
-    r=update_autoboot(target,st.pending_slot);
+    struct cut_context cut={0};struct block_device cut_dev={0};
+    const struct block_device *target=maybe_wrap_cut(target_raw,fault_after_writes,&cut_dev,&cut);
+    st.state=BOOT_STATE_COMMITTING;
+    r=write_state(target,&st);
+    return r==FS_OK ? finish_commit(target,&st) : r;
+}
+
+bool installer_trial_ready(const struct block_device *device,unsigned active_partition)
+{
+    struct installer_slot_state st;
+    return installer_read_state(device,&st)==FS_OK && (st.state==BOOT_STATE_TRIAL || st.state==BOOT_STATE_ARMED) &&
+           st.active_slot==active_partition && st.attempts_left!=0;
+}
+
+enum fs_result installer_arm_trial(const struct block_device *device,unsigned active_partition)
+{
+    struct installer_slot_state st;
+    enum fs_result r=installer_read_state(device,&st);
     if (r!=FS_OK) { return r; }
-    st.state=BOOT_STATE_STEADY;
-    st.active_slot=st.pending_slot;
-    st.active_sequence=st.staged_sequence ? st.staged_sequence : st.active_sequence;
-    memcpy(st.active_digest,kdigest,32);
-    st.staged_slot=0;st.pending_slot=0;st.attempts_left=0;st.last_error=0;
-    return write_state(target,&st);
+    if (st.active_slot!=active_partition || !st.attempts_left) { return FS_ACCESS; }
+    if (st.state==BOOT_STATE_ARMED) { return FS_OK; }
+    if (st.state!=BOOT_STATE_TRIAL) { return FS_BAD_ARGUMENT; }
+    st.state=BOOT_STATE_ARMED;
+    return write_state(device,&st);
 }
 
 enum fs_result installer_rollback(const struct block_device *target)
@@ -723,6 +803,9 @@ enum fs_result installer_rollback(const struct block_device *target)
     struct installer_slot_state st={0};
     enum fs_result r=installer_read_state(target,&st);
     if (r!=FS_OK) { return r; }
+    if (st.state==BOOT_STATE_COMMITTING) { return FS_BUSY; }
+    if (st.state==BOOT_STATE_TRIAL || st.state==BOOT_STATE_STAGING ||
+        st.state==BOOT_STATE_ARMED) { return installer_recover(target,false); }
     unsigned other=(st.active_slot==1u) ? 4u : 1u;
     struct fat32_volume other_vol;
     r=fat32_mount_boot_slot(&other_vol,target,other==4u ? 4u : 0u);
@@ -730,21 +813,20 @@ enum fs_result installer_rollback(const struct block_device *target)
     unsigned char kdigest[32];
     r=hash_fat_file(&other_vol,"/OUROS.IMG",kdigest,NULL);
     if (r!=FS_OK) { return r; }
-    r=update_autoboot(target,other);
-    if (r!=FS_OK) { return r; }
-    st.state=BOOT_STATE_RECOVERED;
-    st.active_slot=other;
-    memcpy(st.active_digest,kdigest,32);
-    st.staged_slot=0;st.pending_slot=0;st.attempts_left=0;st.last_error=0;
-    return write_state(target,&st);
+    st.state=BOOT_STATE_COMMITTING;
+    st.pending_slot=st.staged_slot=other;
+    st.staged_sequence=st.active_sequence;
+    memcpy(st.staged_digest,kdigest,32);
+    r=write_state(target,&st);
+    return r==FS_OK ? finish_commit(target,&st) : r;
 }
 
 bool installer_boot_slot_from_autoboot(const struct block_device *device,unsigned *partition_out)
 {
     if (!device || !partition_out) { return false; }
     struct installer_slot_state st={0};
-    if (installer_read_state(device,&st)==FS_OK) {
-        unsigned want=(st.state==BOOT_STATE_TRIAL && st.pending_slot && st.attempts_left>0) ?
+    if (installer_read_state(device,&st)==FS_OK && st.state!=BOOT_STATE_COMMITTING) {
+        unsigned want=((st.state==BOOT_STATE_TRIAL || st.state==BOOT_STATE_ARMED) && st.attempts_left>0) ?
                       st.pending_slot : st.active_slot;
         if (want==4u) {
             struct fat32_volume slot_b;
@@ -781,8 +863,8 @@ bool installer_boot_slot_from_autoboot(const struct block_device *device,unsigne
 #ifndef OUROS_HOST_TEST
 static const char *state_name(uint32_t state)
 {
-    static const char *const names[]={"steady","staging","trial","recovered"};
-    return state<=BOOT_STATE_RECOVERED ? names[state] : "unknown";
+    static const char *const names[]={"steady","staging","trial","recovered","committing","armed"};
+    return state<=BOOT_STATE_ARMED ? names[state] : "unknown";
 }
 static void print_hex(const unsigned char hash[32])
 {
@@ -790,16 +872,6 @@ static void print_hex(const unsigned char hash[32])
     for (unsigned i=0;i<32;++i) {
         console_putc(digits[hash[i]>>4]);console_putc(digits[hash[i]&15]);
     }
-}
-static unsigned current_boot_partition(uintptr_t dtb)
-{
-    const unsigned char *cell;uint32_t size;
-    if (dtb && dt_property((const void *)dtb,0x200000,"/chosen/bootloader","partition",&cell,&size) &&
-        size==4) {
-        uint32_t v=((uint32_t)cell[0]<<24)|((uint32_t)cell[1]<<16)|((uint32_t)cell[2]<<8)|cell[3];
-        if (v==4) { return 4; }
-    }
-    return 0;
 }
 static enum fs_result load_bundle_file(const char *path,unsigned char **buf_out,size_t *bytes_out)
 {
@@ -865,6 +937,7 @@ enum fs_result installer_syscall_run(unsigned op,const char *target_name,const c
     if (op==8) {
         r=installer_read_state(&dev,state_out);
     } else if (op==9) {
+        if (!nvme) { return FS_ACCESS; }
         struct block_device boot_dev={0};
         struct fat32_volume src_boot={0},*src_ptr=NULL;
         if (storage_boot_device(&boot_dev) && fat32_mount(&src_boot,&boot_dev)==FS_OK) { src_ptr=&src_boot; }
@@ -879,11 +952,7 @@ enum fs_result installer_syscall_run(unsigned op,const char *target_name,const c
         if (r==FS_OK) { r=installer_stage_update(&dev,buf,bytes,cut_step); }
         if (buf) { (void)kfree(buf); }
     } else if (op==11) {
-        unsigned part=flags;
-        if (!part && same(target_name,"boot") && storage_boot_partition()) {
-            part=storage_boot_partition()==4u ? 4u : 1u;
-        }
-        r=installer_commit(&dev,part);
+        r=nvme || flags || cut_step ? FS_ACCESS : installer_commit(&dev,storage_trial_partition(),0);
     } else if (op==12) {
         r=installer_rollback(&dev);
     } else if (op==13) {
@@ -939,8 +1008,8 @@ bool installer_command(const char *line,uintptr_t dtb)
     } else if (is_reconcile) {
         if (args.count!=idx) { goto usage; }
         struct installer_slot_state st={0};
-        unsigned part=current_boot_partition(dtb);
-        r=installer_boot_reconcile(&dev,part,true,&st);
+        /* Never charge another attempt during the same boot. */
+        r=nvme ? FS_ACCESS : installer_read_state(&dev,&st);
         if (r==FS_OK) { print_slot_state(&st); }
     } else if (is_install) {
         const char *bundle_arg=NULL;unsigned cut=0;
@@ -980,10 +1049,12 @@ bool installer_command(const char *line,uintptr_t dtb)
             if (installer_read_state(&dev,&st)==FS_OK) { print_slot_state(&st); }
         }
     } else if (is_commit) {
-        if (args.count!=idx) { goto usage; }
-        unsigned part=same(target,"nvme0") ? 0 :
-            (storage_boot_partition()==4u ? 4u : (same(target,"boot") ? 1u : current_boot_partition(dtb)));
-        r=installer_commit(&dev,part);
+        unsigned cut=0;
+        if (args.count!=idx) {
+            if (args.count!=idx+2 || !same(args.bytes+args.offset[idx],"cut") ||
+                !app_args_uint(args.bytes+args.offset[idx+1],UINT32_MAX,&cut) || !cut) { goto usage; }
+        }
+        r=nvme ? FS_ACCESS : installer_commit(&dev,storage_trial_partition(),cut);
         if (r==FS_OK) {
             struct installer_slot_state st={0};
             if (installer_read_state(&dev,&st)==FS_OK) {
@@ -1018,7 +1089,7 @@ done:
 usage:
     release_target(nvme);
     console_write("Usage: osstatus [boot|nvme0] | osinstall nvme0 [RELEASE.ORB] | osupgrade [boot|nvme0] RELEASE.ORB [cut N]\n"
-                  "       oscommit [boot|nvme0] | osrollback [boot|nvme0] | osrecover [boot|nvme0] [sync]\n");
+                  "       oscommit [boot] [cut N] | osrollback [boot|nvme0] | osrecover [boot|nvme0] [sync]\n");
     return true;
 }
 #endif

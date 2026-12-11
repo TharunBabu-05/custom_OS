@@ -58,5 +58,8 @@ bool storage_mount_boot(void);
 bool storage_mount_data(void);
 bool storage_boot_device(struct block_device *out);
 unsigned storage_boot_partition(void);
+unsigned storage_trial_partition(void);
+bool storage_trial_ready(void);
+bool storage_trial_arm(void);
 bool storage_command(const char *line);
 #endif

@@ -17,9 +17,11 @@ static enum pi5_reply transfer(struct pi5_mailbox *mailbox,const struct pi5_mail
         return PI5_REPLY_BUSY;
     }
 
-    const bool rtc=property!=PI5_THROTTLED;
+    const bool reboot=property==PI5_REBOOT_FLAGS;
+    const bool rtc=property!=PI5_THROTTLED && !reboot;
     const uint32_t selector=rtc ? (uint32_t)(property-PI5_RTC_TIME) : 0;
-    const uint32_t tag=rtc ? (set ? 0x38087 : 0x30087) : 0x30046;
+    const uint32_t tag=rtc ? (set ? 0x38087 : 0x30087) :
+                       reboot ? (set ? 0x38064 : 0x30064) : 0x30046;
     const uint32_t value_bytes=rtc ? 8 : 4;
     const uint32_t end=5+value_bytes/4;
     const uint32_t message_bytes=(end+1)*4;
@@ -29,7 +31,7 @@ static enum pi5_reply transfer(struct pi5_mailbox *mailbox,const struct pi5_mail
     message[2]=tag;
     message[3]=value_bytes;
     message[4]=0;
-    message[5]=selector; /* Throttle reads use a zero sticky-bit clear mask. */
+    message[5]=reboot ? input : selector; /* Throttle reads use a zero sticky-bit clear mask. */
     message[6]=input;
     message[end]=0;
     uint32_t address=mailbox->bus_address|PROPERTY_CHANNEL;
@@ -54,7 +56,7 @@ static enum pi5_reply transfer(struct pi5_mailbox *mailbox,const struct pi5_mail
         const uint32_t reply_bytes=tag_response&~RESPONSE_OK;
         /* RTC properties may return a short value or just acknowledge a SET.
          * There is one tag in flight, and the SET result is checked by GET. */
-        bool short_reply=rtc && (reply_bytes==4 || (set && !reply_bytes));
+        bool short_reply=(rtc && reply_bytes==4) || ((rtc || reboot) && set && !reply_bytes);
         if (message[0]!=message_bytes || message[2]!=tag || message[3]!=value_bytes ||
             (reply_bytes!=value_bytes && !short_reply) || message[end] ||
             (rtc && reply_bytes && trace->selector && trace->selector!=selector)) { return PI5_REPLY_INVALID; }
@@ -78,7 +80,7 @@ static enum pi5_reply bad_readback(struct pi5_mailbox *mailbox,uint32_t expected
 enum pi5_reply pi5_property_read(struct pi5_mailbox *mailbox,const struct pi5_mailbox_io *io,
                                 uintptr_t base,uint64_t timeout_ticks,enum pi5_property property,uint32_t *result)
 {
-    if ((unsigned)property>PI5_RTC_ALARM_ENABLE || !result) { return PI5_REPLY_INVALID; }
+    if ((unsigned)property>PI5_REBOOT_FLAGS || !result) { return PI5_REPLY_INVALID; }
     return transfer(mailbox,io,base,timeout_ticks,property,false,0,result);
 }
 
@@ -105,6 +107,14 @@ static enum pi5_reply set_and_check(struct pi5_mailbox *mailbox,const struct pi5
     uint32_t readback;
     reply=pi5_property_read(mailbox,io,base,timeout,property,&readback);
     return reply==PI5_REPLY_OK && readback!=value ? bad_readback(mailbox,value) : reply;
+}
+
+enum pi5_reply pi5_tryboot_arm(struct pi5_mailbox *mailbox,const struct pi5_mailbox_io *io,
+                             uintptr_t base,uint64_t timeout)
+{
+    uint32_t flags;
+    enum pi5_reply r=pi5_property_read(mailbox,io,base,timeout,PI5_REBOOT_FLAGS,&flags);
+    return r==PI5_REPLY_OK ? set_and_check(mailbox,io,base,timeout,PI5_REBOOT_FLAGS,flags|1u) : r;
 }
 
 static enum pi5_reply clear_alarm_pending(struct pi5_mailbox *mailbox,const struct pi5_mailbox_io *io,

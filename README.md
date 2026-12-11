@@ -159,6 +159,12 @@ slots use the same `/data` partition. The archive and mount layout have
 host verification. Pi firmware selection and watchdog recovery await a
 hardware run.
 
+The [Pi 5 release acceptance ZIP](image_files/OurOS-Pi5-header-release-acceptance.zip)
+contains the current A/B kernel in both slots, initialized installer state,
+a checked v7 volume, and signed test bundles. Its signed commit and fallback
+passed QEMU. Raspberry Pi firmware selection and reset remain pending.
+[Acceptance procedure and SHA-256 hashes](docs/rpi5-release-acceptance.md)
+
 ## Verification
 
 ### Raspberry Pi 5 hardware
