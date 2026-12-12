@@ -4273,7 +4273,7 @@ static bool reschedule(struct exception_frame *frame,bool timer,bool deadline)
         restore_user_registers(p->sp,p->thread_pointer);*frame=p->context;return true;
     }
 kernel:
-    frame->elr=(uintptr_t)process_arch_return;frame->spsr=0x3c5;return true;
+    frame->elr=(uintptr_t)process_arch_return;frame->spsr=mmu_kernel_return_pstate();return true;
 }
 static bool schedule(struct exception_frame *frame,bool timer)
 { return reschedule(frame,timer,false); }
@@ -8136,7 +8136,8 @@ bool process_exception(struct exception_frame *f,unsigned events,bool irq_ok)
         boot_slice->end=timer_ticks();
         boot_slice->irq_ok=irq_ok;
         __asm__ volatile("mrs %0, sp_el0; mrs %1, tpidr_el0" : "=r"(boot_slice->stack),"=r"(boot_slice->thread_pointer));
-        mmu_switch_context(kernel_root);f->elr=(uintptr_t)process_arch_return;f->spsr=0x3c5;
+        mmu_switch_context(kernel_root);f->elr=(uintptr_t)process_arch_return;
+        f->spsr=mmu_kernel_return_pstate();
         return true;
     }
     struct process *incoming=task_at(current);

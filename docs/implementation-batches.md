@@ -1,0 +1,111 @@
+# OurOS implementation batches
+
+**Next batch:** Pi 5 regressions and hardware verification.
+
+The [earlier implementation and verification plan](implementation-plan.md)
+records the original milestones and commit audit.
+
+Work through the batches below in order. Each batch has five deliverables,
+each with a verification gate. Mark a deliverable complete after its gate
+passes and link the test result or UART capture. Keep hardware-dependent
+items pending until the corresponding physical check passes. If hardware
+is unavailable, finish the host and QEMU work in the batch and record the
+specific equipment or firmware configuration still needed.
+
+For each batch, run the affected tests and the shared cross-architecture
+suite when kernel, storage, or userland behavior changes. Put any commands
+the operator needs for Windows or OurOS directly in the handoff. Build and
+verify a ZIP for each affected boot target and remove the generated raw
+images after verification, except those needed for a scheduled flash. Leave
+the changes and a number-free commit message for the maintainer to publish.
+
+## Verification baseline
+
+- Raspberry Pi 5 booted the signed A/B distribution into slot A at sequence 3.
+  Automatic trial rejection and commit, USB reads, OurFS v7 integrity, and the
+  `/data` sentinel passed. The follow-up run also passed RP1 DMA, the deferred
+  GIC IRQ test, watchdog arm/feed/disarm, GEM loopback, and passive Wi-Fi scan.
+  [Release acceptance](rpi5-release-acceptance.md) · [Automatic trial capture](../proofs/pi5-automatic-trial-health-2026-12-12.txt)
+- The QEMU acceptance matrix passed shell, exec, fork, pipelines, and
+  persistent storage on AArch64, RV64, and x86_64. The x86_64 suite also passed
+  a 32 KiB transfer through seven stages. [Acceptance suite](../scripts/test-cross-arch.py) · [x86_64 verification](x86_64.md)
+- The current Pi backlog starts with PAN after returning from EL0, the SPI
+  and PWM MMIO discovery path, Bluetooth HCI transmit, and live RP1 MSI-X.
+  Physical microSD and NVMe I/O need the corresponding peripherals.
+
+## Batch 1 — Pi 5 regressions and hardware verification
+
+| ID | Deliverable | Complete when |
+| --- | --- | --- |
+| 1 | Preserve PAN across EL0-to-EL1 returns in both boot-CPU and worker paths. | `pantest` passes after shell exit and an EL0 syscall/fault/preemption run. Checked user copies and process cleanup still pass in QEMU and on the Pi. |
+| 2 | Fix RP1 SPI/PWM discovery and constrain register access to validated live PCIe windows. Honor device-tree status and check the full register span before access. | Host fixtures cover disabled nodes, invalid apertures, and valid translations. The Pi safely reports disabled or unavailable controllers and returns to the monitor. With enabled controllers, SPI loopback and PWM setup/restore pass on a test fixture. |
+| 3 | Diagnose and fix the Bluetooth HCI UART transmit failure. Check firmware clock, reset, pin configuration, and UART status before changing the transport. | Host H4 tests pass, the Pi reads controller version after HCI reset on two runs, and the resource claims return to baseline. |
+| 4 | Validate RP1 MSI-X discovery and prove live interrupt delivery on the supported Pi firmware layout. | The preflight identifies the live PCIe bus and doorbell window. A bounded peripheral IRQ test confirms delivery, acknowledgement, and route restoration. The unsupported path returns a diagnostic without changing claims. |
+| 5 | Extend the Pi acceptance runner with named platform checks and offline UART replay. | The runner reports passed, failed, and skipped checks individually. Replay fixtures cover command failures and unavailable peripherals. A live run confirms slot A, USB and v7 health, the sentinel, and resource restoration. |
+
+[Existing Pi harness](../scripts/test-pi5-hil.ps1) · [Proof verifier](../scripts/verify-proof.ps1) · [Platform driver plan](platform-driver-plan.md)
+
+### Batch 1 progress
+
+| ID | Verified so far | Remaining gate |
+| --- | --- | --- |
+| 1 | QEMU PAN after syscall, EL0 fault, shell return, and multicore timer preemption. | Repeat on the rebuilt Pi kernel. |
+| 2 | Host checks cover disabled bus nodes, translation to the firmware aperture, and out-of-range spans. | Verify safe skips on default firmware and run the enabled-controller fixture. |
+| 3 | Host H4 and device-tree tests pass. The probe now configures and restores the Bluetooth pin mux on known BCM2712 revisions, uses a bounded polled UART exchange, and reports line and modem status on failure. | Run `btprobe` twice on the rebuilt Pi kernel. |
+| 4 | Host checks pass for temporary bus numbering, aperture and vector readback, and rollback. The Pi previously verified the GIC software edge. | Verify endpoint-generated MSI-X delivery with the RP1 bridge, doorbell, and interrupt route active. |
+| 5 | The HIL runner reports platform results individually. Offline replay accepts skipped devices and rejects a failed Bluetooth probe. | Run the platform matrix from the signed Pi trial and compare claims before and after. |
+
+The [platform candidate ZIP](../image_files/OurOS-Pi5-header-platform-verification.zip)
+includes a standalone disk image and a signed kernel trial for the existing
+A/B acceptance drive. QEMU staged the signed trial to B, verified the
+destination kernel hash, and read the original v7 sentinel. The full disk
+image is for fresh media. Use the signed trial to retain an existing A/B
+volume.
+
+## Batch 2 — Physical storage and release recovery
+
+| ID | Deliverable | Complete when |
+| --- | --- | --- |
+| 6 | Verify microSD controller read/write, flush, and removal recovery. | QEMU and a designated spare card pass readback after reinsertion. USB boot and the release sentinel still pass afterward. |
+| 7 | Verify external NVMe enumeration, identify, and block access through the shared driver. | The Pi detects a firmware-enabled M.2 endpoint. A scratch volume passes write, flush, reboot readback, and clean detach. The QEMU NVMe suite also passes. |
+| 8 | Qualify OurFS v7 writable storage and interrupted-write recovery on spare Pi media. | The workload mixes writes, shared mappings, rename, and sync. After each controlled power cut, the journal replays, `fsck-v7` passes, and the durable files match the host reference. |
+| 9 | Expand signed full-distribution upgrade coverage to interrupted staging. | Tests interrupt file copy and selector/state publication in both slot directions. Repeated recovery preserves the approved slot and sentinel. |
+| 10 | Add read-only validation of A/B image layout and signed bundle compatibility to the packaging flow. | Automated checks reject missing `SLOTSTAT.BIN`, mismatched kernels/manifests, and incompatible data or exchange layouts before any physical write. |
+
+[OurFS v7 format and recovery](ourfs-v7.md) · [Concurrent v7 workload](../scripts/test-v7-workload.py) · [Release test](../scripts/test-release-qemu.py)
+
+## Batch 3 — RV64 userland parity
+
+| ID | Deliverable | Complete when |
+| --- | --- | --- |
+| 11 | Schedule normal RV64 U-mode work across both QEMU harts. | Foreground children and pipeline stages execute concurrently on distinct harts, and timer preemption and cleanup pass under `-smp 2`. |
+| 12 | Add copy-on-write fork to the RV64 user runtime. | Parent and child share pages before writing, diverge after writing, and restore baseline page usage after stress and failed fork. |
+| 13 | Connect RV64 VirtIO networking to the shared TCP stack and readiness ABI. | An EL0 client and server pass repeatable loopback and QEMU socket tests for connections, streaming, EOF, and readiness timeouts. |
+| 14 | Build RV64 HTTP and TLS clients against that socket path. | A local fixture passes HTTP and HTTPS body verification. A mismatched certificate identity and a failed connection return errors with clean descriptor teardown. |
+| 15 | Load RV64 PIE and shared runtime libraries. | QEMU runs one relocated PIE and two processes sharing a read-only library image. Invalid relocations are rejected and private writable pages remain isolated. |
+
+[Current RV64 implementation and tests](riscv64.md)
+
+## Batch 4 — AArch64 concurrency and storage scale
+
+| ID | Deliverable | Complete when |
+| --- | --- | --- |
+| 16 | Move selected VFS mutations to worker CPUs with explicit lock ordering. | Four-CPU tests overlap independent operations, serialize conflicting paths, and restore the baseline handle and page counts. |
+| 17 | Extend worker-side pipe, local-socket, and readiness processing. | Four-CPU tests cover backpressure, peer closure, wakeup, and cancellation while recording work completed off CPU 0. |
+| 18 | Extend safe EL1 preemption and deferred driver processing. | A bounded I/O workload and CPU-bound task run together without starving deadlines, and the worker IRQ and resource accounting returns to baseline. |
+| 19 | Grow writable OurFS v7 files beyond the current 2 MiB ceiling. | Large sparse and contiguous files support random writes, truncate, and integrity verification. The crash harness exercises allocation and journal limits, with space reclamation checked after unlink. |
+| 20 | Improve buffered I/O and shared-mapping coherency on v7. | Competing descriptor and `MAP_SHARED` writes have defined visibility. `fsync` and `msync` report failures and retain acknowledged contents across simulated cuts. |
+
+[Core VM and SMP](core-vm-smp.md) · [OurFS v7 limits](ourfs-v7.md)
+
+## Batch 5 — Standalone Pi desktop and devices
+
+| ID | Deliverable | Complete when |
+| --- | --- | --- |
+| 21 | Qualify USB storage, keyboard, and mouse behind a single USB 2 hub on the Pi. | Shell input, mouse buttons and wheel, unplug/reconnect, and subsequent USB reads all pass with the same attached hub. |
+| 22 | Bring up an interactive HDMI desktop on the Pi. | The Pi starts the desktop, accepts keyboard and mouse input, and opens and resizes a terminal without relying on serial input. |
+| 23 | Add a native Pi audio playback path using a supported USB Audio Class device. | A physical device plays a known PCM stream. Repeated playback and disconnect/reconnect restore DMA and endpoint resources. QEMU audio tests also pass. |
+| 24 | Verify wired IPv6 neighbor discovery and SLAAC on the Pi. | With a local router fixture, the Pi receives advertisements, configures an address, resolves a neighbor, and completes a local IPv6 exchange. |
+| 25 | Qualify supervised Wi-Fi reconnect and DHCP recovery. | A controlled access-point outage and return restore the lease and local traffic without leaking driver claims or changing persisted data. |
+
+[Local console and desktop](hdmi-framebuffer.md) · [Background networking](background-networking.md)

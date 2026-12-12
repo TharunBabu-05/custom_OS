@@ -50,7 +50,8 @@ int main(int argc,char **argv)
     assert(bt_hci_discover("rpi5",dtb,n,&desc));
     assert(desc.found && desc.enabled && desc.uart_base==0x107d50c000ULL &&
            desc.clock_hz==96000000u && desc.max_speed==3000000u && desc.irq_intid==308u &&
-           desc.gpio_base==0x107d508500ULL && desc.shutdown_pin==29u);
+           desc.gpio_base==0x107d508500ULL && desc.shutdown_pin==29u &&
+           desc.pinctrl_base==0x107d504100ULL && desc.reg_shift==2);
     assert(!bt_hci_discover("qemu_virt",dtb,n,&desc));
     assert(!bt_hci_discover("rpi5",dtb,40u,&desc));
 

@@ -63,6 +63,9 @@ void mmu_invalidate_asid(uint8_t asid);
 void mmu_tlb_sync(void);
 bool mmu_dma_compatible(void);
 bool mmu_dma_buffer(uint64_t physical,size_t bytes);
+bool mmu_device_mapped(uint64_t base,size_t bytes);
+/* PSTATE for a synthetic exception return to the EL1h scheduler. */
+uint64_t mmu_kernel_return_pstate(void);
 /* Boot CPU only. The callback may access a verified MMIO span until it returns.
  * IRQs are masked and the callback must not schedule or change translation roots. */
 bool mmu_device_window(uint64_t physical,size_t bytes,void (*access)(uintptr_t,void *),void *context);

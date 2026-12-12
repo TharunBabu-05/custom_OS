@@ -1,5 +1,8 @@
 # Remaining operating-system work
 
+The [implementation batches](implementation-batches.md) track upcoming work in
+five-feature batches with verification gates.
+
 OurOS runs a serial shell, protected EL0 applications, and bounded persistent
 storage. EL0 workloads can use four CPUs and complete selected scalar syscalls
 on each CPU. The boot CPU handles shared process state and drivers. The

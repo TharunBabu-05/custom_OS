@@ -259,7 +259,7 @@ CPU_LIFECYCLE_CODE void smp_worker_exception(struct smp_worker *w,struct excepti
         __asm__ volatile("mrs %0, sp_el0; mrs %1, tpidr_el0" : "=r"(slice->stack),"=r"(slice->thread_pointer));
         *slice->frame=*f;
         mmu_switch_context(user_jobs[slot].kernel_root);
-        f->elr=(uintptr_t)process_arch_return;f->spsr=0x3c5;
+        f->elr=(uintptr_t)process_arch_return;f->spsr=mmu_kernel_return_pstate();
         return;
     }
     if (acquire(&w->phase)>=STOPPING) {

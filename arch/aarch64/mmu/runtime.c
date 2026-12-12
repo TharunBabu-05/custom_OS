@@ -38,6 +38,11 @@ static bool pan_supported(void)
     __asm__ volatile("mrs %0,id_aa64mmfr1_el1" : "=r"(features));
     return ((features>>20)&15u)!=0;
 }
+uint64_t mmu_kernel_return_pstate(void)
+{
+    /* EL1h, DAIF masked. SPSR.PAN is RES0 on CPUs without FEAT_PAN. */
+    return 0x3c5 | (pan_supported() ? 1ULL<<22 : 0);
+}
 static void enable_pan(void)
 {
     if (!pan_supported()) { return; }
@@ -57,6 +62,8 @@ bool mmu_writeback_buffer(uint64_t physical,size_t bytes)
 { return mmu_writeback_active() && mmu_plan_range(&plan,physical,bytes,MMU_WB); }
 bool mmu_dma_compatible(void)
 { uint64_t control=sctlr();return control&1 ? state.active && readback() : !(control&0x1004); }
+bool mmu_device_mapped(uint64_t base,size_t bytes)
+{ return state.active && readback() && mmu_plan_range(&plan,base,bytes,MMU_DEVICE); }
 bool mmu_dma_buffer(uint64_t physical,size_t bytes)
 {
     if (!bytes || bytes-1>UINT64_MAX-physical || !mmu_dma_compatible()) { return false; }

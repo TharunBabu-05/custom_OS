@@ -40,7 +40,57 @@ try {
     $v5 = $v7.Replace('PASS: OurFS v7 inode reachability, extent ownership and allocation bitmap.',
         "PASS: unrelated check`nMounted /data bank=0 generation=10`nbank=0 status=valid generation=9 matches_mounted=yes")
     Reject-Replay $v5 @{DataFormat='v5'}
+
+    $platform = $v7Ordinary + "`n" + @'
+> rp1dmatest
+PASS: RP1 DMA copied 64 bytes, guards intact, channel and claims restored.
+> rp1dmatest cached
+PASS: cached RP1 DMA copied 64 bytes, guards, cache state and claims restored.
+> rp1irqtest
+PASS: peripheral IRQ acknowledged, deferred outside IRQ, timer still running.
+> rp1msiinfo
+RP1 PCIe doorbell=0x000000fffffff000 inbound=unmapped
+RP1 MSI-X preflight: firmware secondary bus unverified
+> btloop
+PASS: Bluetooth H4 framing, command encode and local-version loopback verified.
+> btprobe
+PASS: BCM43455 HCI_Reset + Local_Version manufacturer=0x000000000000000f
+> sdscan
+sdtest: no card detected.
+> pcienvme
+PCIe NVMe probe requires a firmware-enabled external controller.
+> mediacheck
+PASS: media YUYV/RGB888 conversion, PCM tone stats, and UAC1 descriptor validation passed.
+> ethloop
+PASS: GEM looped back 96 bytes, guards intact, DMA page and claims released.
+> rngtest
+PASS: hardware source supplied two distinct 64-byte conditioned samples; sample bytes erased.
+> cryptotest
+PASS: HMAC-SHA256 and HKDF-SHA256 published known-answer tests.
+> nettest
+PASS: Ethernet/IPv4/UDP/DHCP public packet fixtures; no network I/O.
+PASS: ARP/ICMP gateway public packet fixtures; no network I/O.
+PASS: DNS A query/compressed-answer public fixtures; no network I/O.
+> rp1spitest
+RP1 bus test skipped: disabled in device tree.
+> rp1pwmtest
+RP1 bus test skipped: live PCIe register span unavailable.
+>
+'@
+    [IO.File]::WriteAllText($scratch,$platform)
+    $out=@(& $runner -Replay $scratch -DataFormat v7 -Platform -Rp1BusTests)
+    foreach ($expected in @('PASS rp1irqtest','PASS btprobe','SKIP rp1msiinfo','SKIP sdscan','SKIP pcienvme','SKIP rp1spitest','SKIP rp1pwmtest')) {
+        if ($expected -notin $out) { throw "Platform replay omitted $expected." }
+    }
+    [IO.File]::WriteAllText($scratch,($platform.Replace('PASS: BCM43455 HCI_Reset + Local_Version manufacturer=0x000000000000000f',
+        'Bluetooth HCI probe: uart I/O error (claims restored)')))
+    try { & $runner -Replay $scratch -DataFormat v7 -Platform -Rp1BusTests }
+    catch {
+        if ($_.Exception.Message -ne 'One or more Pi platform checks failed or were missing.') { throw }
+        $rejected=$true
+    }
+    if (!$rejected) { throw 'Platform replay accepted a Bluetooth UART failure.' }
 } finally {
     [IO.File]::Delete($scratch)
 }
-Write-Output 'PASS: saved v5 proof and generated v7 boot, format, slot and sentinel assertions.'
+Write-Output 'PASS: saved v5 proof, v7 boot checks, and named platform PASS, FAIL and SKIP results.'

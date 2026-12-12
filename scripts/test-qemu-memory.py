@@ -127,6 +127,34 @@ def debug(kernel):
             print(f"PASS: guest hardware {command}, continue and detach through GDB.")
 
 
+def pan(kernel, image):
+    devices = ["-device", "qemu-xhci,id=xhci,p3=0",
+               "-drive", f"file={image},if=none,format=raw,id=fixture,readonly=on",
+               "-device", "usb-storage,bus=xhci.0,drive=fixture"]
+    marker = "PASS: PAN blocks EL1 reads and writes"
+    with session(kernel, devices, cpu="max") as guest:
+        guest.check("storageinit", "/boot: FAT32")
+        timer(guest)
+        guest.check("pantest", marker)
+        guest.check("appshell", "OurOS EL0 shell")
+        guest.check("run /boot/HELLO.ELF", "Hello from an OurOS EL0 application.")
+        guest.wait("child exit=0")
+        guest.check("run /boot/FAULT.ELF", "child exit=125")
+        guest.check("exit", "cleanup=restored")
+        guest.check("pantest", marker)
+        guest.check("smpstart", "Secondary CPUs online=3")
+        guest.check("smpirq on", "Secondary SGI routes ready")
+        guest.send("appmulti -t 1 /boot/SPIN.ELF /boot/SPIN.ELF /boot/SPIN.ELF /boot/SPIN.ELF")
+        guest.wait("Multicore EL0 workers=3", 25)
+        summary = guest.wait("cleanup=restored")
+        assert re.search(r"\bpreemptions=[1-9]\d*", summary), summary
+        guest.check("smpirq off", "Secondary SGI routes released")
+        guest.check("smpstop", "Secondary CPU stacks released")
+        guest.check("pantest", marker)
+        guest.check("fileinfo", "Open files: 0/16")
+    print("PASS: PAN survives EL0 syscall, fault, shell exit and multicore preemption.")
+
+
 def hardening(kernel):
     with session(kernel) as guest:
         guest.check("guardedfree", "PASS: freed kernel heap VA is unmapped")
@@ -151,11 +179,13 @@ if __name__ == "__main__":
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--kernel", type=Path, default=ROOT / "build/handoff-test/kernel.elf")
     parser.add_argument("--debug-kernel", type=Path, default=ROOT / "build/debug-memory/handoff-test/kernel.elf")
-    parser.add_argument("--only", choices=("all", "vm", "debug", "hardening"), default="all")
+    parser.add_argument("--only", choices=("all", "vm", "debug", "hardening", "pan"), default="all")
     options = parser.parse_args()
     if options.only in ("all", "vm"):
         vm(options.kernel.resolve(), options.image.resolve())
     if options.only in ("all", "debug"):
         debug(options.kernel.resolve())
+    if options.only in ("all", "pan"):
+        pan(options.kernel.resolve(), options.image.resolve())
     if options.only in ("all", "hardening"):
         hardening(options.debug_kernel.resolve())

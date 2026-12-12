@@ -247,6 +247,16 @@ static void test_rp1_buses_and_dt(const unsigned char *dtb,size_t n)
     struct rp1_bus_desc bd;
     assert(rp1_bus_discover(dtb,n,RP1_BUS_I2C,0u,&bd) && bd.cpu_base==0x1f00070000ULL && bd.irq_line==7u);
     assert(rp1_bus_discover(dtb,n,RP1_BUS_SPI,0u,&bd) && bd.cpu_base==0x1f00050000ULL && bd.irq_line==0x13u);
+    uint64_t first;
+    uint32_t last;
+    assert(bd.offset==0x50000u && !bd.enabled && !rp1_bus_live_range(&bd,&first,&last));
+    bd.enabled=true;
+    assert(rp1_bus_live_range(&bd,&first,&last) && first==RP1_LIVE_BASE+0x50000 && last==0x50000+bd.bytes-1);
+    bd.bytes=RP1_LIVE_BYTES-bd.offset+1;
+    assert(!rp1_bus_live_range(&bd,&first,&last));
+    bd.offset=RP1_LIVE_BYTES;
+    bd.bytes=4;
+    assert(!rp1_bus_live_range(&bd,&first,&last));
     assert(rp1_bus_discover(dtb,n,RP1_BUS_PWM,1u,&bd) && bd.cpu_base==0x1f0009c000ULL);
     assert(!rp1_bus_discover(dtb,n,RP1_BUS_PWM,2u,&bd));
 

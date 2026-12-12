@@ -373,7 +373,7 @@ static void report_msix(const void *dtb,uintptr_t uart,enum msix_command command
         console_write(" table_cpu="); console_hex(table);
         console_write(" pba_cpu="); console_hex(pba);
     } else { console_write(" cpu_mapping=unverified"); }
-    console_write("\n");
+    console_write("\nRP1 endpoint MSI-X delivery unverified; inventory only.\n");
 }
 
 static void report_dma(const struct xhci_observer *bridge)

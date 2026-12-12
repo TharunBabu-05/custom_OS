@@ -145,18 +145,29 @@ bool rp1_bus_discover(const void *dtb,size_t bytes,enum rp1_bus_kind kind,unsign
     struct dt_node node;
     if (dt_find_node(dtb,bytes,path,&node)!=DT_FOUND || !compat_has(&node,compat)) { return false; }
     struct dt_reg_range range;
+    /* RP1 child addresses are relative to the peripheral bus at c0:40000000. */
     if (dt_reg_range(dtb,bytes,path,&node,0,&range)!=DT_REG_CPU ||
-        !range.cpu || range.bytes<min_span) { return false; }
+        range.address!=0xc040000000ULL+base_off || range.bytes<min_span || !range.cpu) { return false; }
     out->kind=kind;
     for (size_t i=0;i<sizeof(out->path);++i) { out->path[i]=path[i]; if (!path[i]) { break; } }
     out->cpu_base=range.cpu;
     out->bytes=range.bytes;
+    out->offset=base_off;
     out->enabled=dt_device_state(dtb,bytes,path)==DT_ENABLED;
     const unsigned char *p;
     uint32_t n;
     if (dt_node_property(&node,"interrupts",&p,&n)==DT_FOUND && n>=8) {
         out->irq_line=dt_cell(p);
     }
+    return true;
+}
+
+bool rp1_bus_live_range(const struct rp1_bus_desc *d,uint64_t *first,uint32_t *last_offset)
+{
+    if (!d || !first || !last_offset || !d->enabled || !d->bytes ||
+        d->offset>=RP1_LIVE_BYTES || d->bytes>RP1_LIVE_BYTES-d->offset) { return false; }
+    *first=RP1_LIVE_BASE+d->offset;
+    *last_offset=d->offset+(uint32_t)d->bytes-1;
     return true;
 }
 
@@ -488,6 +499,7 @@ static uint64_t bus_ticks(void *ctx) { (void)ctx; return timer_ticks(); }
 
 static void report_bus_table(const void *dtb)
 {
+    console_write("RP1 bus tests require enabled nodes and validated live PCIe spans.\n");
     static const struct { enum rp1_bus_kind kind; const char *label; unsigned count; } table[]={
         {RP1_BUS_I2C,"i2c",7},{RP1_BUS_SPI,"spi",6},{RP1_BUS_PWM,"pwm",2}
     };
@@ -532,14 +544,22 @@ bool rp1_bus_command(const char *line,uintptr_t dtb,uintptr_t uart)
     if (same(line,"rp1spitest") || same(line,"rp1pwmtest")) {
         bool do_pwm=same(line,"rp1pwmtest");
         struct rp1_bus_desc d;
-        if (uart!=RP1_LIVE_BASE+0x30000 || !mmu_dma_compatible() ||
+        if (uart!=RP1_LIVE_BASE+0x30000 ||
             !rp1_bus_discover((const void *)dtb,0x200000,do_pwm ? RP1_BUS_PWM : RP1_BUS_SPI,0u,&d)) {
             console_write("RP1 bus node unavailable.\n"); return true;
         }
-        const struct resource_range claim={RESOURCE_MMIO,0,d.cpu_base,d.bytes};
+        if (!d.enabled) { console_write("RP1 bus test skipped: disabled in device tree.\n");return true; }
+        uint64_t base;uint32_t last;
+        const struct xhci_observer bridge={mmio_read,(void *)RP1_PCIE_BASE,0x4100};
+        if (!rp1_bus_live_range(&d,&base,&last) || !mmu_ensure_enabled() ||
+            !mmu_device_mapped(RP1_PCIE_BASE,bridge.span) || !mmu_device_mapped(base,(size_t)d.bytes) ||
+            rp1_reachable(&bridge,last)!=RP1_SNAPSHOT_OK) {
+            console_write("RP1 bus test skipped: live PCIe register span unavailable.\n");return true;
+        }
+        const struct resource_range claim={RESOURCE_MMIO,0,base,d.bytes};
         unsigned ticket=resource_acquire(do_pwm ? "rp1-pwm-test" : "rp1-spi-test",&claim,1);
         if (!ticket) { console_write("RP1 bus claim busy.\n"); return true; }
-        const struct rp1_bus_io io={(void *)(uintptr_t)d.cpu_base,mmio_read,mmio_write,bus_ticks,timer_frequency()};
+        const struct rp1_bus_io io={(void *)(uintptr_t)base,mmio_read,mmio_write,bus_ticks,timer_frequency()};
         enum rp1_bus_result res;
         if (do_pwm) {
             struct rp1_pwm_saved saved={0};

@@ -12,9 +12,62 @@ param(
     [string]$ExpectedSentinel,
     [string[]]$Replay,
     [switch]$ApplyBootUpdate,
-    [switch]$UpdateMatrix
+    [switch]$UpdateMatrix,
+    [switch]$Platform,
+    [switch]$Rp1BusTests
 )
 $ErrorActionPreference='Stop'
+if ($Rp1BusTests -and !$Platform) { throw '-Rp1BusTests requires -Platform.' }
+$platformChecks=[ordered]@{
+    'rp1dmatest' = @('PASS: RP1 DMA copied', 'RP1 DMA test unavailable:')
+    'rp1dmatest cached' = @('PASS: cached RP1 DMA copied', 'RP1 DMA test unavailable:')
+    'rp1irqtest' = @('PASS: peripheral IRQ acknowledged', 'Peripheral IRQ test .*unavailable')
+    'rp1msiinfo' = @('PASS: RP1 endpoint MSI-X interrupt delivered', 'inbound=unmapped|firmware secondary bus unverified|endpoint MSI-X delivery unverified')
+    'btloop' = @('PASS: Bluetooth H4 framing', '(?!)')
+    'btprobe' = @('PASS: BCM43455 HCI_Reset \+ Local_Version', 'Bluetooth HCI probe skipped: (?:disabled or unmapped|board pin mapping unverified)')
+    'sdscan' = @('PASS: .*?(?:microSD|SD)|PASS: read-only SD', 'no card detected')
+    'pcienvme' = @('NVMe BAR0 bus=', 'requires a firmware-enabled external controller|endpoint unavailable|link is not up')
+    'mediacheck' = @('PASS: media YUYV/RGB888 conversion', '(?!)')
+    'ethloop' = @('PASS: GEM looped back', 'Run ethdown before ethloop')
+    'rngtest' = @('PASS: hardware source supplied', 'No platform RNG available')
+    'cryptotest' = @('PASS: HMAC-SHA256 and HKDF-SHA256', '(?!)')
+    'nettest' = @('(?s)PASS: Ethernet/IPv4/UDP/DHCP.*PASS: ARP/ICMP.*PASS: DNS', '(?!)')
+}
+if ($Rp1BusTests) {
+    $platformChecks['rp1spitest']=@('PASS: RP1 bus test passed and claims restored', 'RP1 bus test skipped:|RP1 bus node unavailable')
+    $platformChecks['rp1pwmtest']=$platformChecks['rp1spitest']
+}
+
+function Show-PlatformResults([string]$Path) {
+    $results=@{}
+    $command=''
+    $response=[Text.StringBuilder]::new()
+    foreach ($line in @([IO.File]::ReadAllLines($Path)) + '>') {
+        $clean=($line -replace '\x00|\x1b\[[0-?]*[ -/]*[@-~]','').TrimEnd()
+        if ($clean -match '^(?:> ?|user:[^$]*\$ ?)(.*)$') {
+            $next=$Matches[1]
+            if ($platformChecks.Contains($command)) {
+                $pass,$skip=$platformChecks[$command]
+                $body=$response.ToString()
+                $results[$command]=if ($body -match '(?m)^(?:FAIL:|FATAL|Unknown command\.|Serial receive error)') { 'FAIL' }
+                    elseif ($body -match $pass) { 'PASS' }
+                    elseif ($body -match $skip) { 'SKIP' }
+                    else { 'FAIL' }
+            }
+            $command=$next
+            $null=$response.Clear()
+        } elseif ($platformChecks.Contains($command)) {
+            $null=$response.AppendLine($clean)
+        }
+    }
+    $failed=$false
+    foreach ($name in $platformChecks.Keys) {
+        $result=if ($results.ContainsKey($name)) { $results[$name] } else { 'MISSING' }
+        Write-Output "$result $name"
+        if ($result -in 'FAIL','MISSING') { $failed=$true }
+    }
+    if ($failed) { throw 'One or more Pi platform checks failed or were missing.' }
+}
 $proof=@{DataFormat=$DataFormat; Update=$UpdateMatrix}
 if ($ExpectedSlot) { $proof.ExpectedSlot=$ExpectedSlot }
 if ($ExpectedSentinel) { $proof.ExpectedSentinel=$ExpectedSentinel }
@@ -22,6 +75,9 @@ if ($PSBoundParameters.ContainsKey('ExpectedTryboot')) { $proof.ExpectedTryboot=
 if ($Replay) {
     if ($BootDirectory -or $ApplyBootUpdate -or $Package -or $Capture) {
         throw '-Replay reads captures without opening UART or updating boot files.'
+    }
+    if ($Platform) {
+        foreach ($path in $Replay) { Show-PlatformResults (Resolve-Path -LiteralPath $path).Path }
     }
     & "$PSScriptRoot/verify-proof.ps1" -Capture $Replay @proof
     return
@@ -58,6 +114,9 @@ function Receive-Prompt([int]$Timeout,[string]$Expected) {
             $null=$transcript.Append($text)
             if ($transcript.Length -gt 1048576) { throw 'UART step exceeded the capture limit.' }
             $current=$transcript.ToString() -replace '\x1b\[[0-?]*[ -/]*[@-~]',''
+            if ($current -match '(?m)^(?:FATAL exception|CPU halted\.|Kernel panic)') {
+                throw "Pi halted during the UART step. Capture saved at $fullPath."
+            }
             if ($Expected -and $current -cmatch $Expected -and $current -match $prompt) { return $current }
             if (!$Expected -and $current -match $prompt) { return $current }
         }
@@ -103,6 +162,15 @@ try {
     $null=Invoke-Pi 'contain --limit 256 80000 /boot /NSCHK.ELF limited' 'PASS: container quotas and inherited syscall filter.' 30
     $null=Invoke-Pi 'run /boot/FORKCHK.ELF' 'child exit=0' 30
     $null=Invoke-Pi 'exit' 'cleanup=restored'
+    if ($Platform) {
+        $null=Invoke-Pi 'resinfo' 'Resource claims:'
+        if ($Rp1BusTests) { $null=Invoke-Pi 'rp1businfo' 'RP1 bus tests require enabled nodes and validated live PCIe spans' }
+        foreach ($command in $platformChecks.Keys) {
+            # A full prompt is enough to defer verdicts to the replay classifier.
+            $null=Invoke-Pi $command '' 45
+        }
+        $null=Invoke-Pi 'resinfo' 'Resource claims:'
+    }
     $null=Invoke-Pi 'fileinfo' 'Open files: 0/'
     $null=Invoke-Pi 'datacheck' $dataCheck
     if ($ExpectedSentinel) {
@@ -113,5 +181,6 @@ try {
     if ($log) { $log.Dispose() }
     elseif ($stream) { $stream.Dispose() }
 }
+if ($Platform) { Show-PlatformResults $fullPath }
 & "$PSScriptRoot/verify-proof.ps1" -Capture $fullPath @proof
 Write-Output "Verified UART capture: $fullPath"

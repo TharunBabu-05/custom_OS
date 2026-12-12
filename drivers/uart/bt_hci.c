@@ -2,6 +2,7 @@
 #include "console.h"
 #include "cpu.h"
 #include "dt_resources.h"
+#include "exception.h"
 #include "mmu.h"
 #include "resources.h"
 #include <string.h>
@@ -16,8 +17,10 @@ enum {
     UART16550_LCR=0x0cu,
     UART16550_MCR=0x10u,
     UART16550_LSR=0x14u,
+    UART16550_MSR=0x18u,
     UART16550_LSR_DR=1u<<0,
     UART16550_LSR_THRE=1u<<5,
+    UART16550_LSR_TEMT=1u<<6,
     UART16550_LCR_8N1=0x03u,
     UART16550_LCR_DLAB=0x80u,
     UART16550_MCR_DTR=1u<<0,
@@ -51,6 +54,26 @@ static bool compat_has(const struct dt_node *node,const char *expected)
     return false;
 }
 
+static uint64_t bt_pinctrl(const void *dtb,size_t bytes,const struct dt_node *uart)
+{
+    static const char path[]="/soc@107c000000/pinctrl@7d504100";
+    const unsigned char *pins;
+    uint32_t n;
+    struct dt_node mux,group;
+    struct dt_reg_range range;
+    char group_path[DT_PATH_CAPACITY];
+    if (dt_find_node(dtb,bytes,path,&mux)!=DT_FOUND ||
+        !(compat_has(&mux,"brcm,bcm2712c0-pinctrl") || compat_has(&mux,"brcm,bcm2712d0-pinctrl")) ||
+        dt_reg_range(dtb,bytes,path,&mux,0,&range)!=DT_REG_CPU ||
+        range.cpu!=0x107d504100ULL || range.bytes<16 ||
+        dt_node_property(uart,"pinctrl-0",&pins,&n)!=DT_FOUND || n!=8 ||
+        dt_find_phandle(dtb,bytes,dt_cell(pins),&group,group_path)!=DT_FOUND ||
+        !same(group_path,"/soc@107c000000/pinctrl@7d504100/uarta_24_pins") ||
+        dt_find_phandle(dtb,bytes,dt_cell(pins+4),&group,group_path)!=DT_FOUND ||
+        !same(group_path,"/soc@107c000000/pinctrl@7d504100/bt_shutdown_pins")) { return 0; }
+    return range.cpu;
+}
+
 bool bt_hci_discover(const char *board,const void *dtb,size_t bytes,struct bt_uart_desc *out)
 {
     if (!dtb || !bytes || !out) { return false; }
@@ -73,6 +96,8 @@ bool bt_hci_discover(const char *board,const void *dtb,size_t bytes,struct bt_ua
     uint32_t clk=96000000u,baud=3000000u,shift=2u,irq=0;
     if (dt_node_property(&unode,"clock-frequency",&p,&n)==DT_FOUND && n==4 && dt_cell(p)) { clk=dt_cell(p); }
     if (dt_node_property(&unode,"reg-shift",&p,&n)==DT_FOUND && n==4) { shift=dt_cell(p); }
+    /* BCM7271 uses 32-bit MMIO (one word per 16550 register). */
+    if (shift!=2 || (ur.cpu&3) || clk<16u*115200u) { return false; }
     if (dt_node_property(&unode,"interrupts",&p,&n)==DT_FOUND && n==12 && dt_cell(p)==0) { irq=32u+dt_cell(p+4); }
     if (dt_node_property(&bnode,"max-speed",&p,&n)==DT_FOUND && n==4 && dt_cell(p)) { baud=dt_cell(p); }
 
@@ -87,6 +112,7 @@ bool bt_hci_discover(const char *board,const void *dtb,size_t bytes,struct bt_ua
         gpio_base=gr.cpu;
         gpio_span=gr.bytes;
         pin=dt_cell(p+4);
+        if (pin>=32 || (gpio_base&3)) { return false; }
         active_high=(dt_cell(p+8)&1u)==0u;
     }
     *out=(struct bt_uart_desc){
@@ -97,6 +123,7 @@ bool bt_hci_discover(const char *board,const void *dtb,size_t bytes,struct bt_ua
         .gpio_active_high=active_high,
         .uart_base=ur.cpu,.uart_span=ur.bytes,
         .gpio_base=gpio_base,.gpio_span=gpio_span,
+        .pinctrl_base=bt_pinctrl(dtb,bytes,&unode),
         .clock_hz=clk,.max_speed=baud,.irq_intid=irq,.reg_shift=shift,
         .shutdown_pin=pin
     };
@@ -307,7 +334,8 @@ static void u_wr(const struct hw_16550 *u,unsigned off,uint32_t val)
 static bool hw_tx(void *ctx,uint8_t byte)
 {
     const struct hw_16550 *u=ctx;
-    for (unsigned i=0;i<100000u;++i) {
+    uint64_t start=timer_ticks(),timeout=timer_frequency()/10;
+    for (unsigned i=0;i<10000000u && timer_ticks()-start<timeout;++i) {
         if (u_rd(u,UART16550_LSR)&UART16550_LSR_THRE) {
             u_wr(u,UART16550_THR,byte);
             return true;
@@ -326,17 +354,57 @@ static bool hw_rx(void *ctx,uint8_t *out)
 
 static void run_pi5_bt_probe(const struct bt_uart_desc *d)
 {
-    struct resource_range claims[3]={
+    const uintptr_t stepping=0x1001504004ULL;
+    uint32_t chip=0;
+    if (!d->enabled || !mmu_ensure_enabled() || !mmu_device_mapped(d->uart_base,(size_t)d->uart_span) ||
+        (d->gpio_base && !mmu_device_mapped(d->gpio_base,(size_t)d->gpio_span))) {
+        console_write("Bluetooth HCI probe skipped: disabled or unmapped UART/GPIO.\n");return;
+    }
+    if (!d->pinctrl_base || d->gpio_base!=0x107d508500ULL || d->shutdown_pin!=29 ||
+        !mmu_device_mapped(d->pinctrl_base,16) || !mmu_device_mapped(stepping,4) ||
+        !exception_mmio_read32(stepping,&chip) || (chip!=0x27120030 && chip!=0x27120020 && chip!=0x27120021)) {
+        console_write("Bluetooth HCI probe skipped: board pin mapping unverified.\n");return;
+    }
+    const bool d0=chip==0x27120030;
+    const uintptr_t mux=d->pinctrl_base+(d0 ? 8u : 12u);
+    struct resource_range claims[]={
         {RESOURCE_MMIO,0,d->uart_base,d->uart_span},
         {RESOURCE_MMIO,0,d->gpio_base,d->gpio_span},
-        {RESOURCE_GPIO,d->gpio_base,d->shutdown_pin,1}
+        {RESOURCE_GPIO,d->gpio_base,24,6},
+        {RESOURCE_MMIO,0,mux,4}
     };
-    unsigned nclaims=d->gpio_base ? 3u : 1u;
-    unsigned ticket=resource_acquire("bt-hci-probe",claims,nclaims);
+    unsigned ticket=resource_acquire("bt-hci-probe",claims,sizeof(claims)/sizeof(claims[0]));
     if (!ticket) { console_write("Bluetooth UART/GPIO resource claim busy.\n"); return; }
 
     const struct hw_16550 u={(uintptr_t)d->uart_base,d->reg_shift};
-    uint32_t old_lcr=u_rd(&u,UART16550_LCR),old_mcr=u_rd(&u,UART16550_MCR),old_ier=u_rd(&u,UART16550_IER);
+    uint32_t before_lsr=0;
+    if (!exception_mmio_read32(u.base+UART16550_LSR,&before_lsr) || before_lsr==UINT32_MAX ||
+        !(before_lsr&UART16550_LSR_TEMT)) {
+        (void)resource_release(ticket);
+        console_write("Bluetooth HCI probe: UART not idle before reset, LSR=");console_hex(before_lsr);console_write("\n");
+        return;
+    }
+    uint32_t old_mux;
+    if (!exception_mmio_read32(mux,&old_mux)) {
+        (void)resource_release(ticket);console_write("Bluetooth pin mux unreadable.\n");return;
+    }
+    /* GPIO24–27 are UART0 and 29 is shutdown. Preserve the WLAN and SD fields. */
+    const uint32_t mux_mask=0x00f0ffffu;
+    uint32_t requested_mux=(old_mux&~mux_mask)|(d0 ? 0x4444u : 0x4443u),readback;
+    if (!exception_mmio_write32(mux,requested_mux) || !exception_mmio_read32(mux,&readback) ||
+        readback!=requested_mux) {
+        bool restored=exception_mmio_write32(mux,old_mux) && exception_mmio_read32(mux,&readback) && readback==old_mux;
+        if (restored) { (void)resource_release(ticket); }
+        console_write(restored ? "Bluetooth pin mux setup failed; restored.\n" :
+                                   "Bluetooth pin mux restore failed; claims retained.\n");return;
+    }
+    uint32_t old_lcr=u_rd(&u,UART16550_LCR),old_mcr=u_rd(&u,UART16550_MCR);
+    u_wr(&u,UART16550_LCR,old_lcr|UART16550_LCR_DLAB);
+    uint32_t old_dll=u_rd(&u,UART16550_DLL),old_dlm=u_rd(&u,UART16550_DLM);
+    u_wr(&u,UART16550_LCR,old_lcr&~UART16550_LCR_DLAB);
+    uint32_t old_ier=u_rd(&u,UART16550_IER);
+    uint32_t old_iir=u_rd(&u,UART16550_FCR);
+    u_wr(&u,UART16550_IER,0u);
     uint32_t old_dir=0,old_data=0;
     if (d->gpio_base) {
         old_dir=*(volatile uint32_t *)(uintptr_t)(d->gpio_base+BCMSTB_GIO_IODIR);
@@ -353,32 +421,41 @@ static void run_pi5_bt_probe(const struct bt_uart_desc *d)
         delay_ms(50u);
     }
 
-    u_wr(&u,UART16550_IER,0u);
-    uint32_t div=d->clock_hz/(16u*115200u);
-    if (!div) { div=1u; }
+    uint32_t div=(d->clock_hz+8u*115200u)/(16u*115200u);
     u_wr(&u,UART16550_LCR,UART16550_LCR_DLAB|UART16550_LCR_8N1);
     u_wr(&u,UART16550_DLL,div&0xffu);
     u_wr(&u,UART16550_DLM,(div>>8)&0xffu);
     u_wr(&u,UART16550_LCR,UART16550_LCR_8N1);
     u_wr(&u,UART16550_FCR,0x07u);
-    u_wr(&u,UART16550_MCR,UART16550_MCR_DTR|UART16550_MCR_RTS|(d->auto_flow ? UART16550_MCR_AFE : 0u));
+    /* This short, polling command exchange drains RX directly. CTS gating in
+     * the UART can strand the first reset frame while the radio comes up. */
+    u_wr(&u,UART16550_MCR,UART16550_MCR_DTR|UART16550_MCR_RTS);
     uint8_t sink=0;
-    while (hw_rx((void *)&u,&sink)) {}
+    for (unsigned i=0;i<256 && hw_rx((void *)&u,&sink);++i) { }
 
     const struct bt_uart_io io={(void *)&u,hw_tx,hw_rx,hw_ticks,timer_frequency()};
     struct bt_hci_version ver={0};
     enum bt_hci_result r=bt_hci_cmd_sync(&io,BT_HCI_OP_RESET,NULL,0u,NULL,0u,NULL);
     if (r==BT_HCI_OK) { r=bt_hci_read_version(&io,&ver); }
+    uint32_t last_lsr=u_rd(&u,UART16550_LSR),last_msr=u_rd(&u,UART16550_MSR);
 
     u_wr(&u,UART16550_MCR,old_mcr);
-    u_wr(&u,UART16550_LCR,old_lcr);
+    u_wr(&u,UART16550_FCR,(old_iir>>6)==3 ? 1u : 0u);
+    u_wr(&u,UART16550_LCR,old_lcr|UART16550_LCR_DLAB);
+    u_wr(&u,UART16550_DLL,old_dll);
+    u_wr(&u,UART16550_DLM,old_dlm);
+    u_wr(&u,UART16550_LCR,old_lcr&~UART16550_LCR_DLAB);
     u_wr(&u,UART16550_IER,old_ier);
+    u_wr(&u,UART16550_LCR,old_lcr);
     if (d->gpio_base) {
         *(volatile uint32_t *)(uintptr_t)(d->gpio_base+BCMSTB_GIO_DATA)=old_data;
         *(volatile uint32_t *)(uintptr_t)(d->gpio_base+BCMSTB_GIO_IODIR)=old_dir;
         __asm__ volatile("dsb sy" ::: "memory");
     }
-    bool released=resource_release(ticket);
+    bool restored=exception_mmio_read32(mux,&readback) &&
+        exception_mmio_write32(mux,(readback&~mux_mask)|(old_mux&mux_mask)) &&
+        exception_mmio_read32(mux,&readback) && (readback&mux_mask)==(old_mux&mux_mask);
+    bool released=restored && resource_release(ticket);
     if (r==BT_HCI_OK && released) {
         console_write("PASS: BCM43455 HCI_Reset + Local_Version manufacturer=");
         console_hex(ver.manufacturer);
@@ -388,6 +465,9 @@ static void run_pi5_bt_probe(const struct bt_uart_desc *d)
     } else {
         console_write("Bluetooth HCI probe: "); console_write(bt_hci_error(r));
         console_write(released ? " (claims restored)\n" : " (restore failed)\n");
+        console_write("Bluetooth UART status: initial_lsr=");console_hex(before_lsr);
+        console_write(" lsr=");console_hex(last_lsr);console_write(" msr=");console_hex(last_msr);
+        console_write(" divisor=");console_u64(div);console_write("\n");
     }
 }
 #endif

@@ -34,7 +34,7 @@ enum {
 
 struct bt_uart_desc {
     bool found,enabled,auto_flow,gpio_active_high;
-    uint64_t uart_base,uart_span,gpio_base,gpio_span;
+    uint64_t uart_base,uart_span,gpio_base,gpio_span,pinctrl_base;
     uint32_t clock_hz,max_speed,irq_intid,reg_shift;
     unsigned shutdown_pin;
 };

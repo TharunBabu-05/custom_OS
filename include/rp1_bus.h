@@ -27,6 +27,7 @@ struct rp1_bus_desc {
     enum rp1_bus_kind kind;
     char path[DT_PATH_CAPACITY];
     uint64_t cpu_base,bytes;
+    uint32_t offset;
     unsigned irq_line;
     bool enabled;
 };
@@ -45,6 +46,7 @@ struct rp1_pwm_saved {
 };
 
 bool rp1_bus_discover(const void *dtb,size_t bytes,enum rp1_bus_kind,unsigned instance,struct rp1_bus_desc *out);
+bool rp1_bus_live_range(const struct rp1_bus_desc *,uint64_t *first,uint32_t *last_offset);
 enum rp1_gpio_result rp1_gpio_irq_self_test(const struct xhci_observer *gpio,
                                             bool (*write)(void *,uint32_t,uint32_t),
                                             unsigned pin,struct rp1_gpio_sample *sample);
