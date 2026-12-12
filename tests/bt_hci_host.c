@@ -99,6 +99,12 @@ int main(int argc,char **argv)
     assert(bt_hci_cmd_sync(&io,BT_HCI_OP_RESET,NULL,0u,NULL,0u,NULL)==BT_HCI_IO);
     u=(struct mock_uart){0};
     assert(bt_hci_cmd_sync(&io,BT_HCI_OP_RESET,NULL,0u,NULL,0u,NULL)==BT_HCI_TIMEOUT);
+    /* A continuous stream of unrelated events cannot extend the deadline. */
+    u=(struct mock_uart){0};
+    memcpy(u.rx,reset_reply,sizeof(reset_reply)); u.rx_n=sizeof(reset_reply);
+    const struct bt_uart_io short_io={&u,m_tx,m_rx,m_ticks,8u};
+    assert(bt_hci_cmd_sync(&short_io,BT_HCI_OP_RESET,NULL,0u,NULL,0u,NULL)==BT_HCI_TIMEOUT);
+    assert(u.rx_i==3u);
 
     puts("PASS: BCM43455 DT discovery, H4 framing, command sync, version/BD_ADDR, and fault tests.");
     return 0;

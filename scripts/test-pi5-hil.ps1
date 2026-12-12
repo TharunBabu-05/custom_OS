@@ -14,19 +14,21 @@ param(
     [switch]$ApplyBootUpdate,
     [switch]$UpdateMatrix,
     [switch]$Platform,
-    [switch]$Rp1BusTests
+    [switch]$Rp1BusTests,
+    [switch]$Rp1MsiPreflight
 )
 $ErrorActionPreference='Stop'
 if ($Rp1BusTests -and !$Platform) { throw '-Rp1BusTests requires -Platform.' }
+if ($Rp1MsiPreflight -and !$Platform) { throw '-Rp1MsiPreflight requires -Platform.' }
 $platformChecks=[ordered]@{
     'rp1dmatest' = @('PASS: RP1 DMA copied', 'RP1 DMA test unavailable:')
     'rp1dmatest cached' = @('PASS: cached RP1 DMA copied', 'RP1 DMA test unavailable:')
     'rp1irqtest' = @('PASS: peripheral IRQ acknowledged', 'Peripheral IRQ test .*unavailable')
-    'rp1msiinfo' = @('PASS: RP1 endpoint MSI-X interrupt delivered', 'inbound=unmapped|firmware secondary bus unverified|endpoint MSI-X delivery unverified')
+    'rp1msiinfo' = @('PASS: RP1 endpoint MSI-X interrupt delivered', 'firmware secondary bus unverified|endpoint MSI-X delivery unverified|^RP1 MSI-X bus=')
     'btloop' = @('PASS: Bluetooth H4 framing', '(?!)')
     'btprobe' = @('PASS: BCM43455 HCI_Reset \+ Local_Version', 'Bluetooth HCI probe skipped: (?:disabled or unmapped|board pin mapping unverified)')
     'sdscan' = @('PASS: .*?(?:microSD|SD)|PASS: read-only SD', 'no card detected')
-    'pcienvme' = @('NVMe BAR0 bus=', 'requires a firmware-enabled external controller|endpoint unavailable|link is not up')
+    'pcienvme' = @('PASS: NVMe .*read', 'NVMe BAR0 bus=|requires a firmware-enabled external controller|endpoint unavailable|link is not up')
     'mediacheck' = @('PASS: media YUYV/RGB888 conversion', '(?!)')
     'ethloop' = @('PASS: GEM looped back', 'Run ethdown before ethloop')
     'rngtest' = @('PASS: hardware source supplied', 'No platform RNG available')
@@ -37,34 +39,57 @@ if ($Rp1BusTests) {
     $platformChecks['rp1spitest']=@('PASS: RP1 bus test passed and claims restored', 'RP1 bus test skipped:|RP1 bus node unavailable')
     $platformChecks['rp1pwmtest']=$platformChecks['rp1spitest']
 }
+$preflight=[ordered]@{}
+if ($Rp1MsiPreflight) {
+    $busy='temporary numbering requires idle, unclaimed RP1 DMA devices'
+    $preflight['rp1msiinfo bus']=@('PASS: RP1 endpoint observed with temporary bus numbering', $busy)
+    $preflight['rp1msiinfo window']=@('PASS: RP1 MIP window register readback and restore', "$busy|RP1 MIP window test requires")
+    $preflight['rp1msiinfo vector']=@('PASS: RP1 GEM masked MSI-X vector programmed and restored', "$busy|RP1 vector test requires")
+}
+$captureChecks=$preflight+$platformChecks
 
 function Show-PlatformResults([string]$Path) {
     $results=@{}
+    $resourceSamples=0
+    $fileSamples=0
     $command=''
     $response=[Text.StringBuilder]::new()
     foreach ($line in @([IO.File]::ReadAllLines($Path)) + '>') {
         $clean=($line -replace '\x00|\x1b\[[0-?]*[ -/]*[@-~]','').TrimEnd()
+        if ($command -eq 'resinfo' -and $clean -match '^Resource claims: \d+/\d+$') { ++$resourceSamples }
+        if ($command -eq 'fileinfo' -and $clean -match '^Open files: 0/\d+\b') { ++$fileSamples }
         if ($clean -match '^(?:> ?|user:[^$]*\$ ?)(.*)$') {
             $next=$Matches[1]
-            if ($platformChecks.Contains($command)) {
-                $pass,$skip=$platformChecks[$command]
+            if ($captureChecks.Contains($command)) {
+                $pass,$skip=$captureChecks[$command]
                 $body=$response.ToString()
-                $results[$command]=if ($body -match '(?m)^(?:FAIL:|FATAL|Unknown command\.|Serial receive error)') { 'FAIL' }
+                $status=if ($body -match '(?m)^(?:FAIL:|FATAL|Unknown command\.|Serial receive error)' -or
+                    ($command -like 'rp1msiinfo*' -and $body -match 'inbound=(?:conflict|unverified)|restore unverified')) { 'FAIL' }
                     elseif ($body -match $pass) { 'PASS' }
-                    elseif ($body -match $skip) { 'SKIP' }
+                    elseif ($body -match ('(?m)'+$skip)) { 'SKIP' }
                     else { 'FAIL' }
+                $results[$command]=@($results[$command] | Where-Object { $_ }) + $status
             }
             $command=$next
             $null=$response.Clear()
-        } elseif ($platformChecks.Contains($command)) {
+        } elseif ($captureChecks.Contains($command)) {
             $null=$response.AppendLine($clean)
         }
     }
     $failed=$false
-    foreach ($name in $platformChecks.Keys) {
-        $result=if ($results.ContainsKey($name)) { $results[$name] } else { 'MISSING' }
+    foreach ($name in $captureChecks.Keys) {
+        $samples=$results[$name]
+        $required=if ($name -eq 'btprobe') { 2 } else { 1 }
+        $result=if ('FAIL' -in $samples) { 'FAIL' }
+            elseif (!$samples -or $samples.Count -lt $required) { 'MISSING' }
+            elseif ('SKIP' -in $samples) { 'SKIP' }
+            else { 'PASS' }
         Write-Output "$result $name"
         if ($result -in 'FAIL','MISSING') { $failed=$true }
+    }
+    if ($resourceSamples -lt 2 -or $fileSamples -lt 2) {
+        Write-Output 'MISSING resource and file handle baseline or final sample'
+        $failed=$true
     }
     if ($failed) { throw 'One or more Pi platform checks failed or were missing.' }
 }
@@ -72,14 +97,24 @@ $proof=@{DataFormat=$DataFormat; Update=$UpdateMatrix}
 if ($ExpectedSlot) { $proof.ExpectedSlot=$ExpectedSlot }
 if ($ExpectedSentinel) { $proof.ExpectedSentinel=$ExpectedSentinel }
 if ($PSBoundParameters.ContainsKey('ExpectedTryboot')) { $proof.ExpectedTryboot=$ExpectedTryboot }
+function Invoke-Proof([string[]]$Paths) {
+    $platformFailure=$null
+    if ($Platform) {
+        foreach ($path in $Paths) {
+            try { Show-PlatformResults (Resolve-Path -LiteralPath $path).Path }
+            catch { $platformFailure=$_ }
+        }
+    }
+    $validation=$proof.Clone()
+    if ($platformFailure) { $validation.Update=$false }
+    & "$PSScriptRoot/verify-proof.ps1" -Capture $Paths @validation
+    if ($platformFailure) { throw $platformFailure }
+}
 if ($Replay) {
     if ($BootDirectory -or $ApplyBootUpdate -or $Package -or $Capture) {
         throw '-Replay reads captures without opening UART or updating boot files.'
     }
-    if ($Platform) {
-        foreach ($path in $Replay) { Show-PlatformResults (Resolve-Path -LiteralPath $path).Path }
-    }
-    & "$PSScriptRoot/verify-proof.ps1" -Capture $Replay @proof
+    Invoke-Proof $Replay
     return
 }
 if (!$Capture) {
@@ -140,6 +175,17 @@ try {
     $ready=Receive-Prompt 150 'OurOS: AArch64 kernel booted'
     if ($ready -match '(?m)^user:[^\r\n$]*\$ \z') { $null=Invoke-Pi 'exit' 'App resources restored' }
     $null=Invoke-Pi 'info' 'rpi5(?:-header)?'
+    if ($Rp1MsiPreflight) {
+        if ($ready -notmatch 'OurOS recovery monitor') {
+            throw '-Rp1MsiPreflight requires a fresh recovery-monitor boot before storage initialization.'
+        }
+        foreach ($command in $preflight.Keys) {
+            $reply=Invoke-Pi $command '' 45
+            if ($reply -match 'restore unverified|claims retained') {
+                throw "RP1 preflight did not restore hardware state. Capture saved at $fullPath."
+            }
+        }
+    }
     if ($ready -match 'OurOS recovery monitor') {
         $null=Invoke-Pi 'storageinit' '/boot: FAT32' 40
         $null=Invoke-Pi 'datainit' '/data: (?:OurOS|OurFS v7)'
@@ -168,6 +214,7 @@ try {
         foreach ($command in $platformChecks.Keys) {
             # A full prompt is enough to defer verdicts to the replay classifier.
             $null=Invoke-Pi $command '' 45
+            if ($command -eq 'btprobe') { $null=Invoke-Pi $command '' 45 }
         }
         $null=Invoke-Pi 'resinfo' 'Resource claims:'
     }
@@ -181,6 +228,5 @@ try {
     if ($log) { $log.Dispose() }
     elseif ($stream) { $stream.Dispose() }
 }
-if ($Platform) { Show-PlatformResults $fullPath }
-& "$PSScriptRoot/verify-proof.ps1" -Capture $fullPath @proof
+Invoke-Proof @($fullPath)
 Write-Output "Verified UART capture: $fullPath"

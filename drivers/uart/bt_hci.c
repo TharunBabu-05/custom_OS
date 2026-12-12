@@ -19,6 +19,7 @@ enum {
     UART16550_LSR=0x14u,
     UART16550_MSR=0x18u,
     UART16550_LSR_DR=1u<<0,
+    UART16550_LSR_RX_ERRORS=0x1eu,
     UART16550_LSR_THRE=1u<<5,
     UART16550_LSR_TEMT=1u<<6,
     UART16550_LCR_8N1=0x03u,
@@ -193,15 +194,11 @@ static enum bt_hci_result wait_event(const struct bt_uart_io *io,uint16_t opcode
 {
     struct bt_h4_rx rx;
     bt_h4_rx_reset(&rx);
-    uint64_t limit=io->hz/2u;
-    if (!limit) { limit=100000u; }
+    uint64_t limit=io->hz/2u+io->hz%2u;
     uint64_t start=io->ticks(io->context);
-    for (unsigned spins=0;spins<2000000u;++spins) {
+    for (unsigned spins=0;spins<2000000u && io->ticks(io->context)-start<limit;++spins) {
         uint8_t b=0;
-        if (!io->rx_byte(io->context,&b)) {
-            if (io->ticks(io->context)-start>=limit) { return BT_HCI_TIMEOUT; }
-            continue;
-        }
+        if (!io->rx_byte(io->context,&b)) { continue; }
         enum bt_hci_result fr=bt_h4_rx_feed(&rx,b);
         if (fr!=BT_HCI_OK) { return fr; }
         if (!rx.complete) { continue; }
@@ -313,7 +310,11 @@ static void delay_ms(unsigned ms)
     uint64_t start=timer_ticks(),span=(hz*ms+999u)/1000u;
     while (timer_ticks()-start<span) { __asm__ volatile("yield"); }
 }
-struct hw_16550 { uintptr_t base; unsigned shift; };
+struct hw_16550 {
+    uintptr_t base;
+    unsigned shift;
+    unsigned rx_bytes,rx_errors;
+};
 
 static uint32_t u_rd(const struct hw_16550 *u,unsigned off)
 {
@@ -346,15 +347,28 @@ static bool hw_tx(void *ctx,uint8_t byte)
 
 static bool hw_rx(void *ctx,uint8_t *out)
 {
-    const struct hw_16550 *u=ctx;
-    if (!(u_rd(u,UART16550_LSR)&UART16550_LSR_DR)) { return false; }
+    struct hw_16550 *u=ctx;
+    uint32_t lsr=u_rd(u,UART16550_LSR);
+    u->rx_errors|=lsr&UART16550_LSR_RX_ERRORS;
+    if (!(lsr&UART16550_LSR_DR)) { return false; }
     *out=(uint8_t)(u_rd(u,UART16550_RBR)&0xffu);
+    ++u->rx_bytes;
     return true;
+}
+
+static bool set_gpio_bit(uintptr_t addr,uint32_t mask,uint32_t bits)
+{
+    uint32_t word;
+    return exception_mmio_read32(addr,&word) &&
+        exception_mmio_write32(addr,(word&~mask)|(bits&mask)) &&
+        exception_mmio_read32(addr,&word) && (word&mask)==(bits&mask);
 }
 
 static void run_pi5_bt_probe(const struct bt_uart_desc *d)
 {
     const uintptr_t stepping=0x1001504004ULL;
+    const uint64_t hz=timer_frequency();
+    if (!hz) { console_write("Bluetooth HCI probe: counter unavailable.\n"); return; }
     uint32_t chip=0;
     if (!d->enabled || !mmu_ensure_enabled() || !mmu_device_mapped(d->uart_base,(size_t)d->uart_span) ||
         (d->gpio_base && !mmu_device_mapped(d->gpio_base,(size_t)d->gpio_span))) {
@@ -376,13 +390,18 @@ static void run_pi5_bt_probe(const struct bt_uart_desc *d)
     unsigned ticket=resource_acquire("bt-hci-probe",claims,sizeof(claims)/sizeof(claims[0]));
     if (!ticket) { console_write("Bluetooth UART/GPIO resource claim busy.\n"); return; }
 
-    const struct hw_16550 u={(uintptr_t)d->uart_base,d->reg_shift};
-    uint32_t before_lsr=0;
+    struct hw_16550 u={.base=(uintptr_t)d->uart_base,.shift=d->reg_shift};
+    const uintptr_t gpio_dir=d->gpio_base+BCMSTB_GIO_IODIR,gpio_data=d->gpio_base+BCMSTB_GIO_DATA;
+    uint32_t before_lsr=0,old_dir,old_data;
     if (!exception_mmio_read32(u.base+UART16550_LSR,&before_lsr) || before_lsr==UINT32_MAX ||
         !(before_lsr&UART16550_LSR_TEMT)) {
         (void)resource_release(ticket);
         console_write("Bluetooth HCI probe: UART not idle before reset, LSR=");console_hex(before_lsr);console_write("\n");
         return;
+    }
+    /* An all-input GPIO bank legitimately reads as all ones in IODIR. */
+    if (!exception_mmio_read32(gpio_dir,&old_dir) || !exception_mmio_read32(gpio_data,&old_data)) {
+        (void)resource_release(ticket);console_write("Bluetooth shutdown GPIO unreadable.\n");return;
     }
     uint32_t old_mux;
     if (!exception_mmio_read32(mux,&old_mux)) {
@@ -405,57 +424,65 @@ static void run_pi5_bt_probe(const struct bt_uart_desc *d)
     uint32_t old_ier=u_rd(&u,UART16550_IER);
     uint32_t old_iir=u_rd(&u,UART16550_FCR);
     u_wr(&u,UART16550_IER,0u);
-    uint32_t old_dir=0,old_data=0;
-    if (d->gpio_base) {
-        old_dir=*(volatile uint32_t *)(uintptr_t)(d->gpio_base+BCMSTB_GIO_IODIR);
-        old_data=*(volatile uint32_t *)(uintptr_t)(d->gpio_base+BCMSTB_GIO_DATA);
-        uint32_t mask=1u<<d->shutdown_pin;
-        *(volatile uint32_t *)(uintptr_t)(d->gpio_base+BCMSTB_GIO_IODIR)=old_dir&~mask;
-        *(volatile uint32_t *)(uintptr_t)(d->gpio_base+BCMSTB_GIO_DATA)=
-            d->gpio_active_high ? (old_data&~mask) : (old_data|mask);
-        __asm__ volatile("dsb sy" ::: "memory");
-        delay_ms(20u);
-        *(volatile uint32_t *)(uintptr_t)(d->gpio_base+BCMSTB_GIO_DATA)=
-            d->gpio_active_high ? (old_data|mask) : (old_data&~mask);
-        __asm__ volatile("dsb sy" ::: "memory");
-        delay_ms(50u);
-    }
+    const uint32_t mask=1u<<d->shutdown_pin;
+    const uint32_t power_on=d->gpio_active_high ? mask : 0;
+    const uint32_t power_off=power_on^mask;
+    /* Preload the output latch before enabling the output driver. */
+    bool reset=exception_mmio_write32(gpio_data,(old_data&~mask)|power_off) &&
+        set_gpio_bit(gpio_dir,mask,0) && set_gpio_bit(gpio_data,mask,power_off);
+    if (reset) { delay_ms(120u); }
 
-    uint32_t div=(d->clock_hz+8u*115200u)/(16u*115200u);
+    uint32_t div=(uint32_t)(((uint64_t)d->clock_hz+8u*115200u)/(16u*115200u));
     u_wr(&u,UART16550_LCR,UART16550_LCR_DLAB|UART16550_LCR_8N1);
     u_wr(&u,UART16550_DLL,div&0xffu);
     u_wr(&u,UART16550_DLM,(div>>8)&0xffu);
+    bool divisor_set=(u_rd(&u,UART16550_DLL)&0xffu)==(div&0xffu) &&
+        (u_rd(&u,UART16550_DLM)&0xffu)==(div>>8);
     u_wr(&u,UART16550_LCR,UART16550_LCR_8N1);
     u_wr(&u,UART16550_FCR,0x07u);
-    /* This short, polling command exchange drains RX directly. CTS gating in
-     * the UART can strand the first reset frame while the radio comes up. */
-    u_wr(&u,UART16550_MCR,UART16550_MCR_DTR|UART16550_MCR_RTS);
-    uint8_t sink=0;
-    for (unsigned i=0;i<256 && hw_rx((void *)&u,&sink);++i) { }
+    /* Hold off radio TX while it powers up in fixed-baud mode. */
+    u_wr(&u,UART16550_MCR,UART16550_MCR_DTR);
 
-    const struct bt_uart_io io={(void *)&u,hw_tx,hw_rx,hw_ticks,timer_frequency()};
+    const struct bt_uart_io io={&u,hw_tx,hw_rx,hw_ticks,hz};
     struct bt_hci_version ver={0};
-    enum bt_hci_result r=bt_hci_cmd_sync(&io,BT_HCI_OP_RESET,NULL,0u,NULL,0u,NULL);
-    if (r==BT_HCI_OK) { r=bt_hci_read_version(&io,&ver); }
+    const char *phase="shutdown-gpio";
+    enum bt_hci_result r=BT_HCI_IO;
+    if (reset && !divisor_set) { phase="baud-divisor"; }
+    if (reset && divisor_set && set_gpio_bit(gpio_data,mask,power_on)) {
+        delay_ms(120u);
+        u_wr(&u,UART16550_MCR,UART16550_MCR_DTR|UART16550_MCR_RTS);
+        phase="hci-reset";
+        r=bt_hci_cmd_sync(&io,BT_HCI_OP_RESET,NULL,0u,NULL,0u,NULL);
+        if (r==BT_HCI_OK) {
+            phase="local-version";
+            r=bt_hci_read_version(&io,&ver);
+        }
+    }
     uint32_t last_lsr=u_rd(&u,UART16550_LSR),last_msr=u_rd(&u,UART16550_MSR);
 
+    bool gpio_restored;
+    if (old_dir&mask) {
+        /* Input reads return the pin level. Release the driver before
+         * restoring the saved latch value, and verify the direction. */
+        uint32_t word;
+        gpio_restored=set_gpio_bit(gpio_dir,mask,old_dir) &&
+            exception_mmio_read32(gpio_data,&word) &&
+            exception_mmio_write32(gpio_data,(word&~mask)|(old_data&mask));
+    } else {
+        gpio_restored=set_gpio_bit(gpio_data,mask,old_data) && set_gpio_bit(gpio_dir,mask,old_dir);
+    }
     u_wr(&u,UART16550_MCR,old_mcr);
-    u_wr(&u,UART16550_FCR,(old_iir>>6)==3 ? 1u : 0u);
+    u_wr(&u,UART16550_FCR,(old_iir&0xc0u)==0xc0u ? 1u : 0u);
     u_wr(&u,UART16550_LCR,old_lcr|UART16550_LCR_DLAB);
     u_wr(&u,UART16550_DLL,old_dll);
     u_wr(&u,UART16550_DLM,old_dlm);
     u_wr(&u,UART16550_LCR,old_lcr&~UART16550_LCR_DLAB);
     u_wr(&u,UART16550_IER,old_ier);
     u_wr(&u,UART16550_LCR,old_lcr);
-    if (d->gpio_base) {
-        *(volatile uint32_t *)(uintptr_t)(d->gpio_base+BCMSTB_GIO_DATA)=old_data;
-        *(volatile uint32_t *)(uintptr_t)(d->gpio_base+BCMSTB_GIO_IODIR)=old_dir;
-        __asm__ volatile("dsb sy" ::: "memory");
-    }
     bool restored=exception_mmio_read32(mux,&readback) &&
         exception_mmio_write32(mux,(readback&~mux_mask)|(old_mux&mux_mask)) &&
         exception_mmio_read32(mux,&readback) && (readback&mux_mask)==(old_mux&mux_mask);
-    bool released=restored && resource_release(ticket);
+    bool released=gpio_restored && restored && resource_release(ticket);
     if (r==BT_HCI_OK && released) {
         console_write("PASS: BCM43455 HCI_Reset + Local_Version manufacturer=");
         console_hex(ver.manufacturer);
@@ -465,7 +492,10 @@ static void run_pi5_bt_probe(const struct bt_uart_desc *d)
     } else {
         console_write("Bluetooth HCI probe: "); console_write(bt_hci_error(r));
         console_write(released ? " (claims restored)\n" : " (restore failed)\n");
-        console_write("Bluetooth UART status: initial_lsr=");console_hex(before_lsr);
+        console_write("Bluetooth UART status: phase=");console_write(phase);
+        console_write(" rx_bytes=");console_u64(u.rx_bytes);
+        console_write(" rx_errors=");console_hex(u.rx_errors|(last_lsr&UART16550_LSR_RX_ERRORS));
+        console_write(" initial_lsr=");console_hex(before_lsr);
         console_write(" lsr=");console_hex(last_lsr);console_write(" msr=");console_hex(last_msr);
         console_write(" divisor=");console_u64(div);console_write("\n");
     }

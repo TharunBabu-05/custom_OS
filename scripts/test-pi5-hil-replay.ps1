@@ -42,6 +42,8 @@ try {
     Reject-Replay $v5 @{DataFormat='v5'}
 
     $platform = $v7Ordinary + "`n" + @'
+> resinfo
+Resource claims: 8/16
 > rp1dmatest
 PASS: RP1 DMA copied 64 bytes, guards intact, channel and claims restored.
 > rp1dmatest cached
@@ -53,6 +55,8 @@ RP1 PCIe doorbell=0x000000fffffff000 inbound=unmapped
 RP1 MSI-X preflight: firmware secondary bus unverified
 > btloop
 PASS: Bluetooth H4 framing, command encode and local-version loopback verified.
+> btprobe
+PASS: BCM43455 HCI_Reset + Local_Version manufacturer=0x000000000000000f
 > btprobe
 PASS: BCM43455 HCI_Reset + Local_Version manufacturer=0x000000000000000f
 > sdscan
@@ -75,6 +79,10 @@ PASS: DNS A query/compressed-answer public fixtures; no network I/O.
 RP1 bus test skipped: disabled in device tree.
 > rp1pwmtest
 RP1 bus test skipped: live PCIe register span unavailable.
+> resinfo
+Resource claims: 8/16
+> fileinfo
+Open files: 0/16
 >
 '@
     [IO.File]::WriteAllText($scratch,$platform)
@@ -82,14 +90,37 @@ RP1 bus test skipped: live PCIe register span unavailable.
     foreach ($expected in @('PASS rp1irqtest','PASS btprobe','SKIP rp1msiinfo','SKIP sdscan','SKIP pcienvme','SKIP rp1spitest','SKIP rp1pwmtest')) {
         if ($expected -notin $out) { throw "Platform replay omitted $expected." }
     }
-    [IO.File]::WriteAllText($scratch,($platform.Replace('PASS: BCM43455 HCI_Reset + Local_Version manufacturer=0x000000000000000f',
-        'Bluetooth HCI probe: uart I/O error (claims restored)')))
-    try { & $runner -Replay $scratch -DataFormat v7 -Platform -Rp1BusTests }
-    catch {
-        if ($_.Exception.Message -ne 'One or more Pi platform checks failed or were missing.') { throw }
-        $rejected=$true
+    $msi = $platform + "`n" + @'
+> rp1msiinfo bus
+PASS: RP1 endpoint observed with temporary bus numbering and original registers restored.
+> rp1msiinfo window
+PASS: RP1 MIP window register readback and restore, BAR 4.
+> rp1msiinfo vector
+RP1 MSI-X preflight: temporary numbering requires idle, unclaimed RP1 DMA devices
+>
+'@
+    [IO.File]::WriteAllText($scratch,$msi)
+    $out=@(& $runner -Replay $scratch -DataFormat v7 -Platform -Rp1BusTests -Rp1MsiPreflight)
+    foreach ($expected in @('PASS rp1msiinfo bus','PASS rp1msiinfo window','SKIP rp1msiinfo vector','SKIP rp1msiinfo')) {
+        if ($expected -notin $out) { throw "MSI-X replay omitted $expected." }
     }
-    if (!$rejected) { throw 'Platform replay accepted a Bluetooth UART failure.' }
+    $btPass='PASS: BCM43455 HCI_Reset + Local_Version manufacturer=0x000000000000000f'
+    $first=$platform.IndexOf($btPass)
+    $firstFailure=$platform.Remove($first,$btPass.Length).Insert($first,'Bluetooth HCI probe: timeout (claims restored)')
+    $probeLine=[regex]::new('> btprobe\r?\n'+[regex]::Escape($btPass)+'\r?\n')
+    $singleProbe=$probeLine.Replace($platform,'',1)
+    $msiConflict=$platform.Replace('inbound=unmapped','inbound=conflict')
+    $noFinalFileSample=$platform.Substring(0,$platform.LastIndexOf('> fileinfo'))
+    foreach ($invalid in @($firstFailure,$singleProbe,$msiConflict,$noFinalFileSample)) {
+        [IO.File]::WriteAllText($scratch,$invalid)
+        $rejected=$false
+        try { & $runner -Replay $scratch -DataFormat v7 -Platform -Rp1BusTests }
+        catch {
+            if ($_.Exception.Message -ne 'One or more Pi platform checks failed or were missing.') { throw }
+            $rejected=$true
+        }
+        if (!$rejected) { throw 'Platform replay accepted an incomplete or failed hardware check.' }
+    }
 } finally {
     [IO.File]::Delete($scratch)
 }

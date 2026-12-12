@@ -504,7 +504,7 @@ def run_suite(source_image, kernel, qemu, distribution=False):
     # Reboot after interrupted update -> auto-recovers known-good Slot A!
     with ReleaseGuest(qemu, kernel, spare_img, 0, work / "04-after-cut-reboot.log") as g:
         g.boot(data_expected="/data: OurFS v7 read-only", enable_v7=True)
-        g.expect("osstatus", "OS slots: state=recovered active=A active_seq=1")
+        g.expect("osstatus", r"OS slots: state=recovered active=A active_seq=1 gen=\d+ recovery=interrupted-staging")
         g.expect("cat /data/acceptance.txt", r"^release-sentinel\s*$")
         g.expect("osrecover boot sync", "OS boot recovered: OS slots: state=recovered active=A")
         # Stage rel2 -> enter TRIAL -> reboot once to Slot B WITHOUT committing!
@@ -521,7 +521,7 @@ def run_suite(source_image, kernel, qemu, distribution=False):
     # Second reboot without commit -> automatic fallback back to known-good Slot A!
     with ReleaseGuest(qemu, kernel, spare_img, 0, work / "06-trial-fallback.log") as g:
         g.boot(data_expected="/data: OurFS v7 read-only", enable_v7=True)
-        g.expect("osstatus", "OS slots: state=recovered active=A active_seq=1")
+        g.expect("osstatus", r"OS slots: state=recovered active=A active_seq=1 gen=\d+ recovery=uncommitted-trial")
         # Stage rel3 (seq=3) and boot + commit Slot B!
         g.expect("osupgrade boot /data/r3.ORB", "OS slots: state=trial active=A .* pending=B attempts=1 staged_seq=3", timeout=90)
         g.poweroff()

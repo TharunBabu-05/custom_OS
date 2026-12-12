@@ -151,18 +151,30 @@ static bool rp1_dma_idle(const struct xhci_observer *bridge)
 {
     enum { PERIPHERAL_BYTES=0x400000, GEM_TX_STATUS=0x14, GEM_TX_ACTIVE=1u<<3,
            DMA_CONFIG=0x10, DMA_ENABLE=1, DMA_CHANNELS=0x18 };
-    if (rp1_reachable(bridge,PERIPHERAL_BYTES-1)!=RP1_SNAPSHOT_OK) { return false; }
+    if (rp1_reachable(bridge,PERIPHERAL_BYTES-1)!=RP1_SNAPSHOT_OK) {
+        console_write("RP1 DMA preflight: peripheral aperture could not be verified.\n");return false;
+    }
     for (unsigned i=0;i<2;++i) {
         const struct xhci_observer usb={read_guarded,(void *)(RP1_LIVE_BASE+0x200000+i*0x100000),0x100000};
         struct xhci_snapshot status;
-        if (xhci_observe(&usb,&status)!=USB_PROBE_OK || (status.command&1) || !(status.status&1)) { return false; }
+        enum usb_probe_result observed=xhci_observe(&usb,&status);
+        if (observed!=USB_PROBE_OK || (status.command&1) || !(status.status&1)) {
+            console_write("RP1 DMA preflight: usb");console_u64(i);
+            console_write(observed==USB_PROBE_OK ? " xHCI is still running.\n" : " xHCI state could not be verified.\n");
+            return false;
+        }
     }
     uint32_t eth_control,eth_tx,dma_config,dma_channels;
     void *eth=(void *)(RP1_LIVE_BASE+RP1_ETH_OFFSET),*dma=(void *)(RP1_LIVE_BASE+RP1_DMA_OFFSET);
-    return read_guarded(eth,0,&eth_control) && !(eth_control&RP1_GEM_RX_TX) &&
-           read_guarded(eth,GEM_TX_STATUS,&eth_tx) && !(eth_tx&GEM_TX_ACTIVE) &&
-           read_guarded(dma,DMA_CONFIG,&dma_config) && !(dma_config&DMA_ENABLE) &&
-           read_guarded(dma,DMA_CHANNELS,&dma_channels) && !(dma_channels&0xff);
+    if (!read_guarded(eth,0,&eth_control) || (eth_control&RP1_GEM_RX_TX) ||
+        !read_guarded(eth,GEM_TX_STATUS,&eth_tx) || (eth_tx&GEM_TX_ACTIVE)) {
+        console_write("RP1 DMA preflight: GEM is active or its state is unreadable.\n");return false;
+    }
+    if (!read_guarded(dma,DMA_CONFIG,&dma_config) || (dma_config&DMA_ENABLE) ||
+        !read_guarded(dma,DMA_CHANNELS,&dma_channels) || (dma_channels&0xff)) {
+        console_write("RP1 DMA preflight: DMA channels are active or their state is unreadable.\n");return false;
+    }
+    return true;
 }
 
 static enum rp1_pci_result probe_unnumbered_bus(const struct xhci_observer *bridge,uintptr_t uart,

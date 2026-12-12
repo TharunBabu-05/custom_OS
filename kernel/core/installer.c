@@ -952,7 +952,13 @@ static void print_slot_state(const struct installer_slot_state *st)
         console_write(" attempts=");console_u64(st->attempts_left);
         console_write(" staged_seq=");console_u64(st->staged_sequence);
     }
-    if (st->last_error) { console_write(" last_error=");console_write(ramfs_error((enum fs_result)st->last_error)); }
+    if (st->state==BOOT_STATE_RECOVERED && st->last_error==FS_BUSY) {
+        console_write(" recovery=uncommitted-trial");
+    } else if (st->state==BOOT_STATE_RECOVERED && st->last_error==FS_IO) {
+        console_write(" recovery=interrupted-staging");
+    } else if (st->last_error) {
+        console_write(" last_error=");console_write(ramfs_error((enum fs_result)st->last_error));
+    }
     console_write("\nActive digest=");print_hex(st->active_digest);console_write("\n");
 }
 

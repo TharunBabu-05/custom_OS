@@ -49,11 +49,11 @@ the changes and a number-free commit message for the maintainer to publish.
 
 | ID | Verified so far | Remaining gate |
 | --- | --- | --- |
-| 1 | QEMU PAN after syscall, EL0 fault, shell return, and multicore timer preemption. | Repeat on the rebuilt Pi kernel. |
-| 2 | Host checks cover disabled bus nodes, translation to the firmware aperture, and out-of-range spans. | Verify safe skips on default firmware and run the enabled-controller fixture. |
-| 3 | Host H4 and device-tree tests pass. The probe now configures and restores the Bluetooth pin mux on known BCM2712 revisions, uses a bounded polled UART exchange, and reports line and modem status on failure. | Run `btprobe` twice on the rebuilt Pi kernel. |
-| 4 | Host checks pass for temporary bus numbering, aperture and vector readback, and rollback. The Pi previously verified the GIC software edge. | Verify endpoint-generated MSI-X delivery with the RP1 bridge, doorbell, and interrupt route active. |
-| 5 | The HIL runner reports platform results individually. Offline replay accepts skipped devices and rejects a failed Bluetooth probe. | Run the platform matrix from the signed Pi trial and compare claims before and after. |
+| 1 | QEMU and the December 12 Pi trial passed PAN after shell return, an EL0 fault, and four-core timer preemption. | Complete. |
+| 2 | Host checks cover disabled nodes, live address translation and register bounds. The Pi returned to the monitor after both disabled-controller tests. | Verify enabled SPI loopback and PWM setup/restore. |
+| 3 | The Pi passed H4 loopback. The first follow-up trial stopped at the shutdown GPIO check. The revised check accepts an all-input bank and the UART now enables radio transmission after the power-up delay. Host H4 tests pass. | Capture two successful controller-version reads and verify resource restoration. |
+| 4 | Host checks pass for temporary bus numbering, doorbell and vector readback, and rollback. The Pi passed the GIC software edge. All three MSI-X probes refused the non-quiescent RP1 setup before `/boot` was mounted. | Verify endpoint-generated MSI-X with the bridge, doorbell, and interrupt route active. |
+| 5 | Offline replay checks slot identity and filesystem format, preserves failed probe results across repeated runs, and requires two Bluetooth samples. The automated December 12 trial captured the full matrix, returned to slot A, and verified the original v7 sentinel and zero open files. | Repeat the named platform matrix with the revised Bluetooth probe. |
 
 The [platform candidate ZIP](../image_files/OurOS-Pi5-header-platform-verification.zip)
 includes a standalone disk image and a signed kernel trial for the existing
