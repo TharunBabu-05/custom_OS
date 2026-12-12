@@ -197,6 +197,16 @@ current build. The header UART profile has physical boot evidence, and the
 dedicated UART10 profile awaits its first recorded boot. An HDMI monitor is
 optional for this UART check. [Pi hardware results](../proofs/README.md)
 
+## Factory A/B acceptance validation
+
+Building with `image-rpi5-ab.py --acceptance` validates the image before publication.
+Run the same read-only check on an extracted factory image with
+`python scripts/image-rpi5-ab.py verify <image.img>`.
+It checks the partition layout, both boot kernels and configs, the boot selector,
+`SLOTSTAT.BIN` and its two mirrors, the v7 header and sentinel, and both signed
+release fixtures against the image's disposable test fingerprint. Existing
+A/B installations with boot history use the live release acceptance checks.
+
 ## Signed slot B staging
 
 The host script `image-rpi5-ab.py stage` builds a separate disk image
@@ -212,4 +222,5 @@ Sign the exact JSON bytes with `openssl dgst -sha256 -sign`.
 The Pi monitor's `bootslot` displays the firmware partition and tryboot
 state when the firmware supplies them. `test-pi5-hil.ps1 -ExpectedSlot A`
 and `-ExpectedSlot B` check the reported partition in the UART capture.
-Live device updates and watchdog fallback acceptance remain open.
+See the [Pi 5 release acceptance](rpi5-release-acceptance.md) for physical
+trial boot and watchdog fallback results.

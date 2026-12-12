@@ -326,7 +326,26 @@ def run_suite(source_image, kernel, qemu, distribution=False):
     source_copy = work / "source.img"
     shutil.copyfile(source_image, source_copy)
     spare_img = work / "spare.img"
-    spare_img.write_bytes(bytes(262144 * 512))  # 128 MiB blank drive
+    with spare_img.open("xb") as blank:
+        blank.truncate(262144 * 512)  # 128 MiB blank drive
+
+    if distribution:
+        # This cut is past format and MBR publication but before the full boot copy.
+        with ReleaseGuest(qemu, kernel, source_copy, 0, work / "00-install-cut.log",
+                          nvme_disk=spare_img, append="ouros.startup=monitor") as g:
+            g.boot(data_expected="/data: OurOS", enable_v7=False)
+            g.expect("osinstall nvme0 cut 8000", "OS installer failed: storage I/O error", 240)
+            g.process.kill()
+        with source_image.open("rb") as original, source_copy.open("rb") as copied:
+            assert hashlib.file_digest(original, "sha256").digest() == hashlib.file_digest(copied, "sha256").digest()
+        ab = runpy.run_path(str(ROOT / "scripts/image-rpi5-ab.py"))
+        with spare_img.open("rb") as interrupted:
+            slot_a, _, exchange, _ = ab["image_partitions"](interrupted, ab["BOOT_LAYOUT"])
+            boot, shared = (ab["Fat"](interrupted, *row[1:]) for row in (slot_a, exchange))
+            root = ab["read"](interrupted, boot.first)
+            assert any(root[off] not in (0, 0xe5) and root[off+11] != 8 for off in range(0, 512, 32))
+            assert shared.find(b"SLOTSTATBIN") is None
+            assert not any(ab["read"](interrupted, shared.start+2, 2))
 
     # 1. Install on spare NVMe drive from source USB drive.
     with ReleaseGuest(qemu, kernel, source_copy, 0, work / "01-install.log",
@@ -342,6 +361,7 @@ def run_suite(source_image, kernel, qemu, distribution=False):
     print("PASS: Phase 67 step 1 — spare-drive A/B + OurFS v7 install on nvme0.")
     if distribution:
         verify_distribution(source_image, spare_img)
+        print("PASS: interrupted full install preserved its source, left no release state, and passed on retry.")
 
     # 2. Boot directly off the spare drive: verify OurFS v7, user isolation, permissions, and catalog/rotation.
     with StaticTlsServer(openssl) as tls:
@@ -600,6 +620,26 @@ def acceptance_suite(archive, kernel, qemu):
             guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
             guest.expect("cat /data/acceptance.txt", r"^ouros-release-acceptance-sentinel\s*$")
 
+        def cut_staging(guest, version, active):
+            guest.expect(f"osupgrade boot /exchange/REL{version}.ORB cut 35",
+                         "OS installer failed: storage I/O error", 90)
+            guest.expect("osstatus", f"state=staging active={active}")
+            guest.process.kill()
+
+        def recover_and_retry(guest, slot, active, version, pin):
+            status = rf"state=recovered active={active} active_seq={version-1} gen=(\d+) recovery=interrupted-staging"
+            check(guest, slot, status)
+            recovered = guest.expect("osstatus", status)
+            generation = recovered.group(1)
+            for _ in range(2):
+                guest.expect("osrecover boot", status.replace(r"(\d+)", generation))
+            guest.expect("exchange on", "FAT32 file writes enabled")
+            guest.expect(f"pkgtrust {pin}", "Package signing key pinned.")
+            pending = "B" if active == "A" else "A"
+            guest.expect(f"osupgrade boot /exchange/REL{version}.ORB",
+                         rf"state=trial active={active} .* pending={pending} attempts=1", 90)
+            guest.poweroff()
+
         with ReleaseGuest(qemu, kernel, disk, 0, work / "01-cold-a.log") as g:
             check(g, 1, "state=steady active=A active_seq=1")
             g.expect("storagetest", "PASS: read-only storage")
@@ -614,8 +654,10 @@ def acceptance_suite(archive, kernel, qemu):
             g.expect("exchange on", "FAT32 file writes enabled")
             pin = g.expect("cat /exchange/TRUST.TXT", r"^([a-f0-9]{64})\s*$").group(1)
             g.expect(f"pkgtrust {pin}", "Package signing key pinned.")
-            g.expect("osupgrade boot /exchange/REL2.ORB", "state=trial active=A .* pending=B attempts=1", 90)
-            g.poweroff()
+            cut_staging(g, 2, "A")
+
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "01-recover-a.log") as g:
+            recover_and_retry(g, 1, "A", 2, pin)
 
         with ReleaseGuest(qemu, kernel, disk, 0, work / "02-commit-b.log") as g:
             check(g, 4, "state=trial active=A .* pending=B attempts=0")
@@ -627,8 +669,10 @@ def acceptance_suite(archive, kernel, qemu):
             check(g, 4, "state=steady active=B active_seq=2")
             g.expect("exchange on", "FAT32 file writes enabled")
             g.expect(f"pkgtrust {pin}", "Package signing key pinned.")
-            g.expect("osupgrade boot /exchange/REL3.ORB", "state=trial active=B .* pending=A attempts=1", 90)
-            g.poweroff()
+            cut_staging(g, 3, "B")
+
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "03-recover-b.log") as g:
+            recover_and_retry(g, 4, "B", 3, pin)
 
         with ReleaseGuest(qemu, kernel, disk, 0, work / "04-uncommitted-a.log") as g:
             check(g, 1, "state=trial active=B .* pending=A attempts=0")
@@ -638,7 +682,7 @@ def acceptance_suite(archive, kernel, qemu):
         with ReleaseGuest(qemu, kernel, disk, 0, work / "05-fallback-b.log") as g:
             check(g, 4, "state=recovered active=B active_seq=2")
             g.poweroff()
-    print(f"PASS: acceptance ZIP cold boot, signed commit, fallback and /data sentinel. Logs: {work}")
+    print(f"PASS: acceptance ZIP, interrupted staging in both directions, repeated recovery, signed commit, fallback and /data sentinel. Logs: {work}")
 
 
 def trial_health_suite(archive, kernel, qemu):

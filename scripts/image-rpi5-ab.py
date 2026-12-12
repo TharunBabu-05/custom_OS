@@ -18,6 +18,8 @@ END = 0x0FFFFFFF
 AUTOBOOT = b"[all]\ntryboot_a_b=1\nboot_partition=1\n[tryboot]\nboot_partition=4\n"
 STAGE_BYTES = 128 * 1024 * 1024
 SENTINEL = b"ouros-release-acceptance-sentinel\n"
+BOOT_LAYOUT = ((11, 12), (0xda,), (11, 12), (11, 12))
+REPOSITORY = Path(__file__).with_name("build-repository.py")
 
 
 def read(file, lba, sectors=1):
@@ -99,15 +101,21 @@ class Fat:
                             struct.unpack_from("<H", row, 26)[0], u32(row, 28))
         return None
 
-    def contents(self, name):
+    def contents(self, name, limit=None):
         info = self.find(name)
         if info is None:
             raise ValueError(f"missing {name!r}")
         cluster, size = info
-        data = b"".join(read(self.file, lba) for lba in self.chain(cluster))
-        if not (size <= len(data) < size + SECTOR):
+        if limit is not None and size > limit:
+            raise ValueError(f"oversized FAT file {name!r}")
+        data = bytearray()
+        for lba in self.chain(cluster):
+            if len(data) >= size:
+                raise ValueError(f"bad FAT chain size for {name!r}")
+            data.extend(read(self.file, lba))
+        if len(data) < size:
             raise ValueError(f"bad FAT chain size for {name!r}")
-        return data[:size]
+        return bytes(data[:size])
 
     def recovery(self):
         info = self.find(b"CMDLINE TXT")
@@ -161,8 +169,16 @@ def add_partition(mbr, slot, start, length):
                      b"\x00\xfe\xff\xff\x0c\xfe\xff\xff", start, length)
 
 
+def factory_state(kernel):
+    state = bytearray(SECTOR)
+    struct.pack_into("<8s10I", state, 0, b"OUROSBT1", 1, 0, 1, 1, 0, 0, 0, 1, 0, 0)
+    state[48:80] = hashlib.sha256(kernel).digest()
+    state[480:] = hashlib.sha256(state[:480]).digest()
+    return state
+
+
 def acceptance_fixtures(shared, kernel, config, work):
-    repository = runpy.run_path(str(Path(__file__).with_name("build-repository.py")))
+    repository = runpy.run_path(str(REPOSITORY))
     openssl = repository["default_openssl"]()
     key = work / "test-key.pem"
     subprocess.run([openssl, "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:prime256v1",
@@ -172,16 +188,12 @@ def acceptance_fixtures(shared, kernel, config, work):
     config_file = work / "CONFIG.TXT"
     files = {}
     for sequence in (2, 3):
-        config_file.write_bytes(config.rstrip(b"\r\n") + f"\n# Acceptance release {sequence}\n".encode("ascii"))
+        config_file.write_bytes(acceptance_config(config, sequence))
         release, pin = repository["build_release"](
             [f"OUROS.IMG={kernel_file}", f"CONFIG.TXT={config_file}"], sequence, "aarch64", key, openssl)
         files[f"REL{sequence}    ORB".encode("ascii")] = release
     files[b"TRUST   TXT"] = (pin + "\n").encode("ascii")
-    kernel_hash = hashlib.sha256(kernel).digest()
-    state = bytearray(SECTOR)
-    struct.pack_into("<8s10I", state, 0, b"OUROSBT1", 1, 0, 1, 1, 0, 0, 0, 1, 0, 0)
-    state[48:80] = kernel_hash
-    state[480:] = hashlib.sha256(state[:480]).digest()
+    state = factory_state(kernel)
     files[b"SLOTSTATBIN"] = state
     for name, contents in files.items():
         shared.add_file(name, contents)
@@ -191,7 +203,7 @@ def acceptance_fixtures(shared, kernel, config, work):
         write(shared.file, shared.start+offset, state)
         if read(shared.file, shared.start+offset) != state:
             raise ValueError("installer state readback failed")
-    print(f"SHA256 (OUROS.IMG in A and B): {kernel_hash.hex()}")
+    print(f"SHA256 (OUROS.IMG in A and B): {state[48:80].hex()}")
     print(f"Acceptance signer fingerprint: {pin}")
 
 
@@ -333,6 +345,97 @@ def verify_candidate(candidate, manifest, signature, key, openssl):
         raise ValueError("candidate length, type or SHA-256 differs from the signed manifest")
 
 
+def acceptance_config(config, sequence):
+    return config.rstrip(b"\r\n") + f"\n# Acceptance release {sequence}\n".encode("ascii")
+
+
+def verify_fixture(bundle, sequence, kernel, config, pin, work, repository):
+    header = struct.pack("<8sIBB2x", b"OUROSOS1", sequence, 1, 2)
+    public_key = bundle[16:80]
+    if bundle[:16] != header or len(public_key) != 64 or hashlib.sha256(public_key).hexdigest().encode() != pin:
+        raise ValueError(f"REL{sequence}.ORB architecture, sequence, or TRUST.TXT fingerprint mismatch")
+    payload = bytearray(header + public_key)
+    for name, data in ((b"OUROS.IMG", kernel), (b"CONFIG.TXT", acceptance_config(config, sequence))):
+        payload.extend(struct.pack("<24sI", name, len(data)) + hashlib.sha256(data).digest() + data)
+    if len(bundle) != len(payload) + 64 or bundle[:-64] != payload:
+        raise ValueError(f"REL{sequence}.ORB signed files differ from the expected kernel or config")
+
+    # Convert the on-disk r||s signature to DER for OpenSSL verification.
+    scalars = []
+    for scalar in (bundle[-64:-32], bundle[-32:]):
+        value = scalar.lstrip(b"\0") or b"\0"
+        if value[0] & 0x80:
+            value = b"\0" + value
+        scalars.append(bytes((2, len(value))) + value)
+    encoded = b"".join(scalars)
+    signature = work / "release.der"
+    key = work / "key.der"
+    signature.write_bytes(bytes((0x30, len(encoded))) + encoded)
+    key.write_bytes(repository["P256_SPKI"] + public_key)
+    result = subprocess.run([repository["default_openssl"](), "dgst", "-sha256", "-keyform", "DER",
+                             "-verify", str(key), "-signature", str(signature)],
+                            input=payload, capture_output=True)
+    if result.returncode:
+        raise ValueError(f"REL{sequence}.ORB signature verification failed")
+
+
+def verify_acceptance(image):
+    """Validate a factory acceptance image before it is copied to physical media."""
+    with image.open("rb") as source:
+        a, data, exchange, b = image_partitions(source, BOOT_LAYOUT)
+        end = source.tell() // SECTOR
+        if not (a[2] == exchange[2] == b[2] and a[1] >= 2048 and
+                a[1]+a[2] <= data[1] and data[1]+data[2] <= exchange[1] and
+                exchange[1]+exchange[2] == b[1] and b[1]+b[2] == end):
+            raise ValueError("incompatible acceptance partition order or size")
+        slot_a, shared, slot_b = (Fat(source, *row[1:]) for row in (a, exchange, b))
+        for vol, label in ((slot_a,b"OUROSA     "), (shared,b"OUROSEXCHNG"), (slot_b,b"OUROSB     ")):
+            for lba in (vol.start, vol.start+6):
+                boot_sector = read(source, lba)
+                if boot_sector[71:82] != label or u32(boot_sector,28) != vol.start:
+                    raise ValueError("volume label or FAT partition offset mismatch")
+            if read(source, vol.first)[:12] != label+b"\x08":
+                raise ValueError("FAT root volume label mismatch")
+        if slot_a.contents(b"AUTOBOOTTXT", 512) != AUTOBOOT or slot_b.find(b"AUTOBOOTTXT") or shared.find(b"OUROS   IMG"):
+            raise ValueError("invalid boot selector or exchange layout")
+        kernel = slot_a.contents(b"OUROS   IMG", 2*1024*1024)
+        config = slot_a.contents(b"CONFIG  TXT", 65536)
+        if len(kernel) < 64 or kernel[56:60] != b"ARM\x64" or kernel != slot_b.contents(b"OUROS   IMG", len(kernel)):
+            raise ValueError("A/B kernel mismatch")
+        if (b"kernel=ouros.img" not in config.lower().splitlines() or config != slot_b.contents(b"CONFIG  TXT", len(config)) or
+                b"ouros.startup=shell" not in slot_a.contents(b"CMDLINE TXT", 512).split() or
+                b"ouros.startup=resc" not in slot_b.contents(b"CMDLINE TXT", 512).split()):
+            raise ValueError("A/B boot configuration mismatch")
+
+        state = shared.contents(b"SLOTSTATBIN", SECTOR)
+        if state != factory_state(kernel):
+            raise ValueError("SLOTSTAT.BIN state or active kernel digest mismatch")
+        if any(read(source, shared.start+offset) != state for offset in (2, 3)):
+            raise ValueError("installer state mirrors differ from SLOTSTAT.BIN")
+
+        magic, blocks, inode_start, bitmap, first_data, inodes, journal, journal_size, features = struct.unpack_from(
+            "<8s8Q", read(source, data[1]))
+        if (magic != b"OUROSFV7" or blocks != data[2]//8 or inode_start != 10 or journal != 8 or
+                journal_size != 57 or features != 3 or not 2 <= inodes <= 4096 or
+                bitmap != inode_start+inodes or first_data != bitmap+(blocks+32767)//32768 or first_data+1 >= blocks):
+            raise ValueError("incompatible acceptance OurFS v7 layout")
+        sentinel_inode = read(source, data[1]+(inode_start+1)*8)
+        sentinel_tree = read(source, data[1]+first_data*8)
+        sentinel_block = read(source, data[1]+(first_data+1)*8, 8)
+        if (struct.unpack_from("<4Q", sentinel_inode) != (1, 1, len(SENTINEL), first_data) or
+                sentinel_inode[32:96].split(b"\0", 1)[0] != b"acceptance.txt" or
+                struct.unpack_from("<5Q", sentinel_tree) != (0, 1, 0, first_data+1, 1) or
+                sentinel_tree[40:72] != hashlib.sha256(sentinel_block).digest() or
+                sentinel_block[:len(SENTINEL)] != SENTINEL):
+            raise ValueError("missing or damaged OurFS v7 acceptance sentinel")
+        pin = shared.contents(b"TRUST   TXT", 128).strip()
+        repository = runpy.run_path(str(REPOSITORY))
+        with tempfile.TemporaryDirectory() as tmp:
+            for sequence in (2, 3):
+                name = f"REL{sequence}    ORB".encode("ascii")
+                verify_fixture(shared.contents(name, 2*1024*1024), sequence, kernel, config, pin, Path(tmp), repository)
+
+
 class RejectRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise ValueError("release URLs must address the HTTPS files directly")
@@ -386,6 +489,8 @@ def package(source, destination, acceptance=False):
             format_v7(source, v7, 32, sentinel=(b"acceptance.txt", SENTINEL))
             source = v7
         generate(source,image,acceptance)
+        if acceptance:
+            verify_acceptance(image)
         with image.open("rb") as data:
             expected=digest(data)
         with ZipFile(archive,"w",ZIP_DEFLATED) as zip_file:
@@ -406,6 +511,18 @@ def package(source, destination, acceptance=False):
 
 if __name__ == "__main__":
     import sys
+    if sys.argv[1:2] == ["verify"]:
+        parser = argparse.ArgumentParser(description="Validate a factory Pi 5 acceptance image without modifying it.")
+        parser.add_argument("image", type=Path)
+        args = parser.parse_args(sys.argv[2:])
+        if not args.image.is_file():
+            parser.error("expected a regular image file")
+        try:
+            verify_acceptance(args.image)
+        except (OSError, ValueError) as error:
+            parser.exit(1, f"Acceptance image rejected: {error}\n")
+        print("PASS: acceptance partition layout, boot slots, installer state, and signed release fixtures.")
+        sys.exit()
     if sys.argv[1:2]==["stage"]:
         parser=argparse.ArgumentParser(description="Stage a signed Pi 5 release in slot B on a separate regular image.")
         parser.add_argument("current",type=Path)

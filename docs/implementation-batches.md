@@ -1,6 +1,6 @@
 # OurOS implementation batches
 
-**Next batch:** Pi 5 regressions and hardware verification.
+**Current batch:** Physical storage and release recovery. The remaining Pi 5 platform gates are tracked below.
 
 The [earlier implementation and verification plan](implementation-plan.md)
 records the original milestones and commit audit.
@@ -51,9 +51,9 @@ the changes and a number-free commit message for the maintainer to publish.
 | --- | --- | --- |
 | 1 | QEMU and the December 12 Pi trial passed PAN after shell return, an EL0 fault, and four-core timer preemption. | Complete. |
 | 2 | Host checks cover disabled nodes, live address translation and register bounds. The Pi returned to the monitor after both disabled-controller tests. | Verify enabled SPI loopback and PWM setup/restore. |
-| 3 | The Pi passed H4 loopback. The first follow-up trial stopped at the shutdown GPIO check. The revised check accepts an all-input bank and the UART now enables radio transmission after the power-up delay. Host H4 tests pass. | Capture two successful controller-version reads and verify resource restoration. |
-| 4 | Host checks pass for temporary bus numbering, doorbell and vector readback, and rollback. The Pi passed the GIC software edge. All three MSI-X probes refused the non-quiescent RP1 setup before `/boot` was mounted. | Verify endpoint-generated MSI-X with the bridge, doorbell, and interrupt route active. |
-| 5 | Offline replay checks slot identity and filesystem format, preserves failed probe results across repeated runs, and requires two Bluetooth samples. The automated December 12 trial captured the full matrix, returned to slot A, and verified the original v7 sentinel and zero open files. | Repeat the named platform matrix with the revised Bluetooth probe. |
+| 3 | `FIX6.ORB` passed H4 loopback. The first physical HCI probe received one byte and reported an H4 framing error. The second found transmitter-empty status unset. The resource claims returned to 8/16. | Diagnose the received byte and the UART state, then capture two successful controller-version reads. |
+| 4 | Host tests cover temporary numbering, doorbell and vector readback, and rollback. The Pi passed the GIC software-edge test. During `FIX6.ORB`, all three optional preflight probes identified the running `usb0` xHCI controller and refused temporary configuration before `/boot` mounted. | Verify endpoint-generated MSI-X with the bridge, doorbell, and interrupt route active. |
+| 5 | Replay checks slot identity, filesystem format, resource claims and repeated Bluetooth results. The `FIX6.ORB` trial mounted slot B with `tryboot=1`, then returned to slot A at sequence 3 with `tryboot=0`. The sentinel and zero open files matched before and after the trial. | Capture a complete named matrix after the Bluetooth fix. The manual `FIX6.ORB` transcript has two command-entry errors and omits some matrix steps. |
 
 The [platform candidate ZIP](../image_files/OurOS-Pi5-header-platform-verification.zip)
 includes a standalone disk image and a signed kernel trial for the existing
@@ -73,6 +73,19 @@ volume.
 | 10 | Add read-only validation of A/B image layout and signed bundle compatibility to the packaging flow. | Automated checks reject missing `SLOTSTAT.BIN`, mismatched kernels/manifests, and incompatible data or exchange layouts before any physical write. |
 
 [OurFS v7 format and recovery](ourfs-v7.md) · [Concurrent v7 workload](../scripts/test-v7-workload.py) · [Release test](../scripts/test-release-qemu.py)
+
+### Batch 2 progress
+
+| ID | Verified so far | Remaining gate |
+| --- | --- | --- |
+| 6 | QEMU SDHCI read, write, flush and recovery passed. The backing image digest matched after restoration. | Repeat on a spare microSD card and verify readback after reinsertion. |
+| 7 | QEMU NVMe block reads, writes, flush and queue wrap passed with the backing image restored. | Run discovery and scratch-volume I/O on the Pi 5 with an M.2 endpoint. |
+| 8 | Eight QEMU stops during concurrent writes, shared mappings, rename and sync passed journal replay, offline filesystem checks and host SHA-256 comparison. | Repeat the workload and power-cut checks on separate Pi media. |
+| 9 | A full 361-file install was interrupted during copying and succeeded on retry. QEMU also passed interrupted signed staging and commit in both slot directions, repeated recovery and sentinel retention. | Complete. |
+| 10 | Packaging validates the factory layout, installer state and mirrors, v7 sentinel and both signed fixtures before publishing. Ten corruption cases pass in the host suite wired into CI. | Complete. |
+
+The [storage and release acceptance ZIP](../image_files/OurOS-Pi5-header-storage-release-acceptance.zip)
+contains the factory test image verified in QEMU. Use dedicated media for a full-image installation.
 
 ## Batch 3 — RV64 userland parity
 

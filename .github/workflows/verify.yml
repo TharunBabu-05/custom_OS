@@ -62,6 +62,8 @@ jobs:
           $acceptanceZip = 'build/rpi5-header/release-ci.zip'
           python scripts/image-rpi5-ab.py $releaseImage $acceptanceZip --acceptance
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-rpi5-ab.py $acceptanceZip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-release-qemu.py --acceptance-zip $acceptanceZip
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-v7-workload.py $releaseImage --host-compiler $env:OUROS_HOST_CC
