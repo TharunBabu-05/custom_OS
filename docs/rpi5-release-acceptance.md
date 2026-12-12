@@ -117,9 +117,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-pi5-hil.ps1 -Re
 The host installer suite tests cuts before and after selector writes in
 both directions. The QEMU image test covers the signed A-to-B commit and
 the uncommitted B-to-A trial, including v7 integrity and sentinel readback.
-QEMU selects the test slots through an emulated path. Physical firmware
-selection, the mailbox request, and watchdog fallback await the Pi run.
-[Raspberry Pi firmware tryboot flow](https://www.raspberrypi.com/documentation/computers/config_txt.html#autoboot-txt)
+QEMU selects the test slots through an emulated path.
+
+On December 12, 2026, the Pi cold-booted the full-distribution USB image
+to slot A. The live UART capture then verified firmware and mounted
+`/boot` partition 4 during the B trial, committed sequence 2, and
+confirmed an ordinary B reboot. A second signed release entered the
+trial in partition 1. The armed BCM2712 watchdog reset the board, and
+firmware selected partition 4 with `tryboot=0`. The installer reported
+`recovered`, still at sequence 2. All five v7 integrity checks passed
+and all five sentinel reads matched.
+[Pi 5 UART transcript](../proofs/pi5-release-acceptance-2026-12-12.txt) · [Raspberry Pi firmware tryboot flow](https://www.raspberrypi.com/documentation/computers/config_txt.html#autoboot-txt)
 
 ## Automatic health checks during signed trials
 

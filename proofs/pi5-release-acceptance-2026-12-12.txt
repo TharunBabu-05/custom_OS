@@ -1,0 +1,352 @@
+
+user:/$ exit
+EL0 processes: limit=8; private writable pages; timer preempts users only; runs=1 switches=0 preemptions=0 yields=0 idle_waits=7433 terminal=yes budget_seconds=unlimited children_started=0 children_reaped=0 last_child_code=0 cleanup=restored
+Pipelines: started=0 completed=0 written=0 read=0 reader_waits=0 writer_waits=0 left_exit=0 right_exit=0
+FP/SIMD: boot_cpu_first_use=0 saves=0 loads=0 (worker slices save per slice)
+process=0 path=/boot/SHELL.ELF state=exited code=0 syscalls=21 dispatches=4 sleeps=0 wakes=0 input_lines=2 execs=0 heap_live_pages=0 heap_peak_pages=1 heap_allocations=1 heap_free_calls=1
+App resources restored; monitor ready.
+Kernel monitor ready. Type help.
+> bootslot
+Firmware boot partition=1 tryboot=0
+Mounted /boot partition=1 source=firmware
+> osstatus
+OS slots: state=steady active=A active_seq=1 gen=1
+Active digest=2aa47b865228ab565187ca2c58fbb1777079fc3075192f6c608ab3f41c8f7380
+> datacheck
+PASS: OurFS v7 inode reachability, extent ownership and allocation bitmap.
+> cat /data/acceptance.txt
+ouros-release-acceptance-sentinel
+> exchange on
+/exchange: FAT32 file writes enabled for this boot.
+> cat /exchange/TRUST.TXT
+b6d3675585e3ac9d7082ba2e7733218efc86442f2029f304dc31a35888f9baa3
+> pkgtrust b6d3675585e3ac9d7082ba2e7733218efc86442f2029f304dc31a35888f9baa3
+Package signing key pinned.
+> osupgrade boot /exchange/REL2.ORB
+OS slots: state=trial active=A active_seq=1 gen=3 pending=B attempts=1 staged_seq=2
+Active digest=2aa47b865228ab565187ca2c58fbb1777079fc3075192f6c608ab3f41c8f7380
+> reboot tryboot
+Firmware tryboot flag armed.
+Reboot: storage synchronized and idle. Reset via BCM2712 watchdog.
+RP1_UART 0000001c00030000
+  6.29 MESS:00:00:06.299563:0: board: boardrev d04171 otp d04171
+  6.05 Read /config.txt bytes      422 hnd 0x3b56
+  6.31 MESS:00:00:06.312285:0: Initial voltage 800000 temp 42776
+  6.51 MESS:00:00:06.512758:0: avs_2712: AVS pred 8679 867900 temp 43875
+  6.51 MESS:00:00:06.516352:0: vpred 867 mV +0
+  6.52 MESS:00:00:06.520567:0: over-voltage idle: 0 avs: 107900 delta: 0 (0x00000000)
+  6.53 MESS:00:00:06.534298:0: FB framebuffer_swap 1
+  6.54 MESS:00:00:06.548619:0: Select resolution HDMI0/2 hotplug 0 max_mode 2
+  6.55 MESS:00:00:06.552651:0: Select resolution HDMI1/2 hotplug 0 max_mode 2
+  6.56 Loading 'PI5.DTB' to 0x00000000 offset 0x2000000
+  6.78 Read PI5.DTB bytes    78770 hnd 0x2526
+  6.01  /overlays/overlay_map.dtb 
+  6.04  /overlays/bcm2712d0.dtbo 
+  6.62 PCIEx1: PWR 0 DET_WAKE 0
+  6.33 Read /config.txt bytes      422 hnd 0x3b56
+  6.76 Read /cmdline.txt bytes       20 hnd 0xbd
+  6.67 MESS:00:00:06.678377:0: Read command line from file 'cmdline.txt':
+  6.68 MESS:00:00:06.684836:0: 'ouros.startup=resc'
+  6.78 MESS:00:00:06.788570:0: RPM 0, max RPM 0
+  6.80 BMD "armstub8-2712.bin" not found
+  6.07 fs_open: 'armstub8-2712.bin' 
+  6.81 Loading 'OUROS.IMG' to 0x00000000 offset 0x80000
+  6.37 Read OUROS.IMG bytes  1213928 hnd 0x3213
+  6.93 MESS:00:00:06.938812:0: Device tree loaded to 0x2000000 (size 0x13a40)
+
+OurOS: AArch64 kernel booted
+Firmware configured PL011 at 0x0000001c00030000 (baud/clock preserved)
+Board=rpi5-header entered EL2 running EL1
+Cache: default write-back profile; boot with ouros.cache=nc to disable.
+Physical page allocator ready; type meminfo or memmap.
+Enabling EL1 MMU: write-back kernel text, heap and EL0 backing, non-cacheable DMA, D/I caches on.
+MMU enabled: kernel code RO executable; constants/DTB/tables RO XN; data RW XN; null/stack guard unmapped.
+Kernel heap ready; type heapinfo or heaptest.
+Root filesystem ready: RAMFS at / (volatile).
+OurOS recovery monitor. Use storageinit, datainit, datacheck or help for package commands.
+Storage is opt-in: storageinit attempts read-only FAT32 at /boot.
+Pi storageinit: SD handoff, or experimental read-only USB2 pendrive.
+For USB storage use storageinit before usbtest/usbenum on a fresh boot.
+USB discovery: usbinfo (DT), usbprobe (read-only controller registers).
+Kernel monitor ready. Type help.
+> storageinit
+Firmware boot source: USB mass storage.
+Live PCIe BAR2=0x0000000000000015 UBUS_REMAP=0x0000000000000001
+DMA window CPU=0x0000000000000000 RP1/PCIe=0x0000000000000000 bytes=68719476736
+storageinit checking usb0
+storageinit selected usb0 port=1 (USB2 BOT).
+PASS: USB device and configuration descriptors read.
+port=1 slot=1 speed_id=3 ep0_packet=64
+USB VID=0x0000000000000781 PID=0x0000000000005567 bcdUSB=0x0000000000000200 device_class=0x0000000000000000 configurations=1
+USB mass storage BOT interface=0 bulk_in=0x0000000000000081 bulk_out=0x0000000000000002 in_packet=512 out_packet=512
+Configuration and bulk endpoints active for read-only storage.
+USB BOT: ready; boot read-only, data opt-in result=ok
+SCSI vendor=SanDisk. product=Cruzer Blade....
+sense_key=0 ASC=0x0000000000000000 ASCQ=0x0000000000000000
+ring_wraps_in=0 out=0 events=0
+BOT last_opcode=0x0000000000000025 stage=4 lba=0 expected=13 actual=13 CSW_status=0 residue=0 sense_valid=no
+Cache policy=SYNCHRONIZE CACHE required; no assumed write-through
+BOT stalls_recovered=0 cache_query=0
+Recovery rings: clears=0 command_wraps=0 control_wraps=0
+xHCI event_type=32 completion=1 halted=no
+/boot: FAT32 read-only start_lba=520192 sectors=258048 clusters=253920 cache_hits=1 cache_misses=2 cache_sectors=2/64 cache_pages=2 read_ahead_batches=0 read_ahead_sectors=0 write_batches=0 write_sectors=0 dirty_pages=0 dirty_sectors=0 peak_dirty_pages=0
+> datainit
+/data: OurFS v7 read-only; allocation blocks=256 inodes=32
+> bootslot
+Firmware boot partition=4 tryboot=1
+Mounted /boot partition=4 source=firmware
+> osstatus
+OS slots: state=trial active=A active_seq=1 gen=5 pending=B attempts=0 staged_seq=2
+Active digest=2aa47b865228ab565187ca2c58fbb1777079fc3075192f6c608ab3f41c8f7380
+> datacheck
+PASS: OurFS v7 inode reachability, extent ownership and allocation bitmap.
+> cat /data/acceptance.txt
+ouros-release-acceptance-sentinel
+> oscommit boot
+OS boot slot committed: OS slots: state=steady active=B active_seq=2 gen=7
+Active digest=2aa47b865228ab565187ca2c58fbb1777079fc3075192f6c608ab3f41c8f7380
+> reboot
+Reboot: storage synchronized and idle. Reset via BCM2712 watchdog.
+RP1_UART 0000001c00030000
+  6.26 MESS:00:00:06.261022:0: board: boardrev d04171 otp d04171
+  6.66 Read /config.txt bytes      422 hnd 0x3b56
+  6.27 MESS:00:00:06.273744:0: Initial voltage 800000 temp 43875
+  6.47 MESS:00:00:06.474224:0: avs_2712: AVS pred 8696 869600 temp 44424
+  6.47 MESS:00:00:06.477820:0: vpred 869 mV +0
+  6.48 MESS:00:00:06.482033:0: over-voltage idle: 0 avs: 109600 delta: 0 (0x00000000)
+  6.49 MESS:00:00:06.496169:0: FB framebuffer_swap 1
+  6.51 MESS:00:00:06.510494:0: Select resolution HDMI0/2 hotplug 0 max_mode 2
+  6.51 MESS:00:00:06.514529:0: Select resolution HDMI1/2 hotplug 0 max_mode 2
+  6.52 Loading 'PI5.DTB' to 0x00000000 offset 0x2000000
+  6.34 Read PI5.DTB bytes    78770 hnd 0x2526
+  6.56  /overlays/overlay_map.dtb 
+  6.59  /overlays/bcm2712d0.dtbo 
+  6.58 PCIEx1: PWR 0 DET_WAKE 0
+  6.87 Read /config.txt bytes      422 hnd 0x3b56
+  6.25 Read /cmdline.txt bytes       20 hnd 0xbd
+  6.62 MESS:00:00:06.627036:0: Read command line from file 'cmdline.txt':
+  6.63 MESS:00:00:06.633492:0: 'ouros.startup=resc'
+  6.73 MESS:00:00:06.737142:0: RPM 0, max RPM 0
+  6.75 BMD "armstub8-2712.bin" not found
+  6.55 fs_open: 'armstub8-2712.bin' 
+  6.75 Loading 'OUROS.IMG' to 0x00000000 offset 0x80000
+  6.81 Read OUROS.IMG bytes  1213928 hnd 0x3213
+  6.88 MESS:00:00:06.883092:0: Device tree loaded to 0x2000000 (size 0x13a40)
+
+OurOS: AArch64 kernel booted
+Firmware configured PL011 at 0x0000001c00030000 (baud/clock preserved)
+Board=rpi5-header entered EL2 running EL1
+Cache: default write-back profile; boot with ouros.cache=nc to disable.
+Physical page allocator ready; type meminfo or memmap.
+Enabling EL1 MMU: write-back kernel text, heap and EL0 backing, non-cacheable DMA, D/I caches on.
+MMU enabled: kernel code RO executable; constants/DTB/tables RO XN; data RW XN; null/stack guard unmapped.
+Kernel heap ready; type heapinfo or heaptest.
+Root filesystem ready: RAMFS at / (volatile).
+OurOS recovery monitor. Use storageinit, datainit, datacheck or help for package commands.
+Storage is opt-in: storageinit attempts read-only FAT32 at /boot.
+Pi storageinit: SD handoff, or experimental read-only USB2 pendrive.
+For USB storage use storageinit before usbtest/usbenum on a fresh boot.
+USB discovery: usbinfo (DT), usbprobe (read-only controller registers).
+Kernel monitor ready. Type help.
+> storageinit
+Firmware boot source: USB mass storage.
+Live PCIe BAR2=0x0000000000000015 UBUS_REMAP=0x0000000000000001
+DMA window CPU=0x0000000000000000 RP1/PCIe=0x0000000000000000 bytes=68719476736
+storageinit checking usb0
+storageinit selected usb0 port=1 (USB2 BOT).
+PASS: USB device and configuration descriptors read.
+port=1 slot=1 speed_id=3 ep0_packet=64
+USB VID=0x0000000000000781 PID=0x0000000000005567 bcdUSB=0x0000000000000200 device_class=0x0000000000000000 configurations=1
+USB mass storage BOT interface=0 bulk_in=0x0000000000000081 bulk_out=0x0000000000000002 in_packet=512 out_packet=512
+Configuration and bulk endpoints active for read-only storage.
+USB BOT: ready; boot read-only, data opt-in result=ok
+SCSI vendor=SanDisk. product=Cruzer Blade....
+sense_key=0 ASC=0x0000000000000000 ASCQ=0x0000000000000000
+ring_wraps_in=0 out=0 events=0
+BOT last_opcode=0x0000000000000025 stage=4 lba=0 expected=13 actual=13 CSW_status=0 residue=0 sense_valid=no
+Cache policy=SYNCHRONIZE CACHE required; no assumed write-through
+BOT stalls_recovered=0 cache_query=0
+Recovery rings: clears=0 command_wraps=0 control_wraps=0
+xHCI event_type=32 completion=1 halted=no
+/boot: FAT32 read-only start_lba=520192 sectors=258048 clusters=253920 cache_hits=1 cache_misses=2 cache_sectors=2/64 cache_pages=2 read_ahead_batches=0 read_ahead_sectors=0 write_batches=0 write_sectors=0 dirty_pages=0 dirty_sectors=0 peak_dirty_pages=0
+> datainit
+/data: OurFS v7 read-only; allocation blocks=256 inodes=32
+> bootslot
+Firmware boot partition=4 tryboot=0
+Mounted /boot partition=4 source=firmware
+> osstatus
+OS slots: state=steady active=B active_seq=2 gen=7
+Active digest=2aa47b865228ab565187ca2c58fbb1777079fc3075192f6c608ab3f41c8f7380
+> datacheck
+PASS: OurFS v7 inode reachability, extent ownership and allocation bitmap.
+> cat /data/acceptance.txt
+ouros-release-acceptance-sentinel
+> exchange on
+/exchange: FAT32 file writes enabled for this boot.
+> cat /exchange/TRUST.TXT
+b6d3675585e3ac9d7082ba2e7733218efc86442f2029f304dc31a35888f9baa3
+> pkgtrust b6d3675585e3ac9d7082ba2e7733218efc86442f2029f304dc31a35888f9baa3
+Package signing key pinned.
+> osupgrade boot /exchange/REL3.ORB
+OS slots: state=trial active=B active_seq=2 gen=9 pending=A attempts=1 staged_seq=3
+Active digest=2aa47b865228ab565187ca2c58fbb1777079fc3075192f6c608ab3f41c8f7380
+> reboot tryboot
+Firmware tryboot flag armed.
+Reboot: storage synchronized and idle. Reset via BCM2712 watchdog.
+RP1_UART 0000001c00030000
+  6.68 MESS:00:00:06.682710:0: board: boardrev d04171 otp d04171
+  6.88 Read /config.txt bytes      422 hnd 0x3b57
+  6.69 MESS:00:00:06.695426:0: Initial voltage 800000 temp 44974
+  6.89 MESS:00:00:06.895901:0: avs_2712: AVS pred 8696 869600 temp 46622
+  6.89 MESS:00:00:06.899497:0: vpred 869 mV +0
+  6.90 MESS:00:00:06.903712:0: over-voltage idle: 0 avs: 109600 delta: 0 (0x00000000)
+  6.91 MESS:00:00:06.917848:0: FB framebuffer_swap 1
+  6.93 MESS:00:00:06.932170:0: Select resolution HDMI0/2 hotplug 0 max_mode 2
+  6.93 MESS:00:00:06.936203:0: Select resolution HDMI1/2 hotplug 0 max_mode 2
+  6.94 Loading 'PI5.DTB' to 0x00000000 offset 0x2000000
+  7.04 Read PI5.DTB bytes    78770 hnd 0x2526
+  7.06  /overlays/overlay_map.dtb 
+  7.09  /overlays/bcm2712d0.dtbo 
+  7.13 PCIEx1: PWR 0 DET_WAKE 0
+  7.03 Read /config.txt bytes      422 hnd 0x3b57
+  7.04 Read /cmdline.txt bytes       20 hnd 0xbd
+  7.30 MESS:00:00:07.305924:0: Read command line from file 'cmdline.txt':
+  7.31 MESS:00:00:07.312381:0: 'ouros.startup=shell'
+  7.41 MESS:00:00:07.416151:0: RPM 0, max RPM 0
+  7.43 BMD "armstub8-2712.bin" not found
+  7.34 fs_open: 'armstub8-2712.bin' 
+  7.43 Loading 'OUROS.IMG' to 0x00000000 offset 0x80000
+  7.04 Read OUROS.IMG bytes  1213928 hnd 0x3214
+  7.60 MESS:00:00:07.605625:0: Device tree loaded to 0x2000000 (size 0x13a40)
+
+OurOS: AArch64 kernel booted
+Firmware configured PL011 at 0x0000001c00030000 (baud/clock preserved)
+Board=rpi5-header entered EL2 running EL1
+Cache: default write-back profile; boot with ouros.cache=nc to disable.
+Physical page allocator ready; type meminfo or memmap.
+Enabling EL1 MMU: write-back kernel text, heap and EL0 backing, non-cacheable DMA, D/I caches on.
+MMU enabled: kernel code RO executable; constants/DTB/tables RO XN; data RW XN; null/stack guard unmapped.
+Kernel heap ready; type heapinfo or heaptest.
+Root filesystem ready: RAMFS at / (volatile).
+Starting serial shell from /boot/SHELL.ELF
+Firmware boot source: USB mass storage.
+Live PCIe BAR2=0x0000000000000015 UBUS_REMAP=0x0000000000000001
+DMA window CPU=0x0000000000000000 RP1/PCIe=0x0000000000000000 bytes=68719476736
+storageinit checking usb0
+storageinit selected usb0 port=1 (USB2 BOT).
+PASS: USB device and configuration descriptors read.
+port=1 slot=1 speed_id=3 ep0_packet=64
+USB VID=0x0000000000000781 PID=0x0000000000005567 bcdUSB=0x0000000000000200 device_class=0x0000000000000000 configurations=1
+USB mass storage BOT interface=0 bulk_in=0x0000000000000081 bulk_out=0x0000000000000002 in_packet=512 out_packet=512
+Configuration and bulk endpoints active for read-only storage.
+USB BOT: ready; boot read-only, data opt-in result=ok
+SCSI vendor=SanDisk. product=Cruzer Blade....
+sense_key=0 ASC=0x0000000000000000 ASCQ=0x0000000000000000
+ring_wraps_in=0 out=0 events=0
+BOT last_opcode=0x0000000000000025 stage=4 lba=0 expected=13 actual=13 CSW_status=0 residue=0 sense_valid=no
+Cache policy=SYNCHRONIZE CACHE required; no assumed write-through
+BOT stalls_recovered=0 cache_query=0
+Recovery rings: clears=0 command_wraps=0 control_wraps=0
+xHCI event_type=32 completion=1 halted=no
+/boot: FAT32 read-only start_lba=2048 sectors=258048 clusters=253920 cache_hits=1 cache_misses=2 cache_sectors=2/64 cache_pages=2 read_ahead_batches=0 read_ahead_sectors=0 write_batches=0 write_sectors=0 dirty_pages=0 dirty_sectors=0 peak_dirty_pages=0
+/data: OurFS v7 read-only; allocation blocks=256 inodes=32
+GICv2 initialization: ok timer_INTID=30. CPU IRQ stays masked until timerstart.
+Periodic physical timer started: requested_hz=100; CPU IRQ unmasked.
+Terminal assigned to EL0; shell stays open until exit.
+OurOS EL0 shell. Type help; exit returns to monitor.
+user:/$ exit
+EL0 processes: limit=8; private writable pages; timer preempts users only; runs=1 switches=0 preemptions=0 yields=0 idle_waits=9 terminal=yes budget_seconds=unlimited children_started=0 children_reaped=0 last_child_code=0 cleanup=restored
+Pipelines: started=0 completed=0 written=0 read=0 reader_waits=0 writer_waits=0 left_exit=0 right_exit=0
+FP/SIMD: boot_cpu_first_use=0 saves=0 loads=0 (worker slices save per slice)
+process=0 path=/boot/SHELL.ELF state=exited code=0 syscalls=16 dispatches=3 sleeps=0 wakes=0 input_lines=1 execs=0 heap_live_pages=0 heap_peak_pages=1 heap_allocations=1 heap_free_calls=1
+App resources restored; monitor ready.
+Kernel monitor ready. Type help.
+> bootslot
+Firmware boot partition=1 tryboot=1
+Mounted /boot partition=1 source=firmware
+> osstatus
+OS slots: state=trial active=B active_seq=2 gen=11 pending=A attempts=0 staged_seq=3
+Active digest=2aa47b865228ab565187ca2c58fbb1777079fc3075192f6c608ab3f41c8f7380
+> datacheck
+PASS: OurFS v7 inode reachability, extent ownership and allocation bitmap.
+> cat /data/acceptance.txt
+ouros-release-acceptance-sentinel
+> sync
+Data cache flushed.
+> watchdog arm 10000
+Watchdog armed.
+> RP1_UART 0000001c00030000
+  6.21 MESS:00:00:06.215878:0: board: boardrev d04171 otp d04171
+  6.21 Read /config.txt bytes      422 hnd 0x3b56
+  6.22 MESS:00:00:06.228605:0: Initial voltage 800000 temp 44424
+  6.42 MESS:00:00:06.429084:0: avs_2712: AVS pred 8684 868400 temp 44974
+  6.43 MESS:00:00:06.432678:0: vpred 868 mV +0
+  6.43 MESS:00:00:06.436893:0: over-voltage idle: 0 avs: 108400 delta: 0 (0x00000000)
+  6.45 MESS:00:00:06.451033:0: FB framebuffer_swap 1
+  6.46 MESS:00:00:06.465355:0: Select resolution HDMI0/2 hotplug 0 max_mode 2
+  6.46 MESS:00:00:06.469385:0: Select resolution HDMI1/2 hotplug 0 max_mode 2
+  6.47 Loading 'PI5.DTB' to 0x00000000 offset 0x2000000
+  6.89 Read PI5.DTB bytes    78770 hnd 0x2526
+  6.11  /overlays/overlay_map.dtb 
+  6.14  /overlays/bcm2712d0.dtbo 
+  6.53 PCIEx1: PWR 0 DET_WAKE 0
+  6.42 Read /config.txt bytes      422 hnd 0x3b56
+  6.80 Read /cmdline.txt bytes       20 hnd 0xbd
+  6.58 MESS:00:00:06.581908:0: Read command line from file 'cmdline.txt':
+  6.58 MESS:00:00:06.588365:0: 'ouros.startup=resc'
+  6.69 MESS:00:00:06.692100:0: RPM 0, max RPM 0
+  6.71 BMD "armstub8-2712.bin" not found
+  6.10 fs_open: 'armstub8-2712.bin' 
+  6.71 Loading 'OUROS.IMG' to 0x00000000 offset 0x80000
+  6.36 Read OUROS.IMG bytes  1213928 hnd 0x3213
+  6.83 MESS:00:00:06.837966:0: Device tree loaded to 0x2000000 (size 0x13a40)
+
+OurOS: AArch64 kernel booted
+Firmware configured PL011 at 0x0000001c00030000 (baud/clock preserved)
+Board=rpi5-header entered EL2 running EL1
+Cache: default write-back profile; boot with ouros.cache=nc to disable.
+Physical page allocator ready; type meminfo or memmap.
+Enabling EL1 MMU: write-back kernel text, heap and EL0 backing, non-cacheable DMA, D/I caches on.
+MMU enabled: kernel code RO executable; constants/DTB/tables RO XN; data RW XN; null/stack guard unmapped.
+Kernel heap ready; type heapinfo or heaptest.
+Root filesystem ready: RAMFS at / (volatile).
+OurOS recovery monitor. Use storageinit, datainit, datacheck or help for package commands.
+Storage is opt-in: storageinit attempts read-only FAT32 at /boot.
+Pi storageinit: SD handoff, or experimental read-only USB2 pendrive.
+For USB storage use storageinit before usbtest/usbenum on a fresh boot.
+USB discovery: usbinfo (DT), usbprobe (read-only controller registers).
+Kernel monitor ready. Type help.
+> storageinit
+Firmware boot source: USB mass storage.
+Live PCIe BAR2=0x0000000000000015 UBUS_REMAP=0x0000000000000001
+DMA window CPU=0x0000000000000000 RP1/PCIe=0x0000000000000000 bytes=68719476736
+storageinit checking usb0
+storageinit selected usb0 port=1 (USB2 BOT).
+PASS: USB device and configuration descriptors read.
+port=1 slot=1 speed_id=3 ep0_packet=64
+USB VID=0x0000000000000781 PID=0x0000000000005567 bcdUSB=0x0000000000000200 device_class=0x0000000000000000 configurations=1
+USB mass storage BOT interface=0 bulk_in=0x0000000000000081 bulk_out=0x0000000000000002 in_packet=512 out_packet=512
+Configuration and bulk endpoints active for read-only storage.
+USB BOT: ready; boot read-only, data opt-in result=ok
+SCSI vendor=SanDisk. product=Cruzer Blade....
+sense_key=0 ASC=0x0000000000000000 ASCQ=0x0000000000000000
+ring_wraps_in=0 out=0 events=0
+BOT last_opcode=0x0000000000000025 stage=4 lba=0 expected=13 actual=13 CSW_status=0 residue=0 sense_valid=no
+Cache policy=SYNCHRONIZE CACHE required; no assumed write-through
+BOT stalls_recovered=0 cache_query=0
+Recovery rings: clears=0 command_wraps=0 control_wraps=0
+xHCI event_type=32 completion=1 halted=no
+/boot: FAT32 read-only start_lba=520192 sectors=258048 clusters=253920 cache_hits=1 cache_misses=2 cache_sectors=2/64 cache_pages=2 read_ahead_batches=0 read_ahead_sectors=0 write_batches=0 write_sectors=0 dirty_pages=0 dirty_sectors=0 peak_dirty_pages=0
+> datainit
+/data: OurFS v7 read-only; allocation blocks=256 inodes=32
+> bootslot
+Firmware boot partition=4 tryboot=0
+Mounted /boot partition=4 source=firmware
+> osstatus
+OS slots: state=recovered active=B active_seq=2 gen=12 last_error=root or current directory is busy
+Active digest=2aa47b865228ab565187ca2c58fbb1777079fc3075192f6c608ab3f41c8f7380
+> datacheck
+PASS: OurFS v7 inode reachability, extent ownership and allocation bitmap.
+> cat /data/acceptance.txt
+ouros-release-acceptance-sentinel
+> 

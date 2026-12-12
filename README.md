@@ -155,19 +155,23 @@ The image builder also writes and verifies the ZIP in `image_files/`.
 The [experimental A/B image](image_files/OurOS-Pi5-header-AB.zip) adds
 `OUROSA` for the normal boot, `OUROSB` for the firmware trial boot and
 recovery monitor, and a separate FAT32 `/exchange` partition. Both boot
-slots use the same `/data` partition. The archive and mount layout have
-host verification. Pi firmware selection and watchdog recovery await a
-hardware run.
+slots use the same `/data` partition. This earlier archive has host
+verification.
 
 The [Pi 5 release acceptance ZIP](image_files/OurOS-Pi5-header-release-acceptance.zip)
 contains the current A/B kernel in both slots, initialized installer state,
 a checked v7 volume, and signed test bundles. Its signed commit and fallback
-passed QEMU. Raspberry Pi firmware selection and reset remain pending.
+passed QEMU.
 [Acceptance procedure and SHA-256 hashes](docs/rpi5-release-acceptance.md)
 
 The [full-distribution acceptance ZIP](image_files/OurOS-Pi5-header-distribution-health.zip)
 includes application and kernel debug symbols, checked v7 storage, and the
-opt-in signed trial health check. The cross-architecture acceptance suite
+opt-in signed trial health check. On December 12, 2026, a physical Pi 5
+committed a signed B trial and returned to B after a watchdog reset in an
+uncommitted A trial. The v7 integrity check and sentinel passed at every
+checkpoint. [Pi 5 A/B transcript](proofs/pi5-release-acceptance-2026-12-12.txt)
+
+The cross-architecture acceptance suite
 reports the same shell, process, pipeline, and persistence probes across
 AArch64, RV64, and x86_64.
 

@@ -6,6 +6,15 @@ audit other runs. The verifier records the assertions printed by the Pi,
 checks available cleanup and storage diagnostics, and reports transcript
 errors with line numbers.
 
+On December 12, 2026, the Pi 5 booted the full-distribution A/B image from
+a SanDisk Cruzer Blade. The capture begins at the shell from the initial
+A boot and includes the subsequent firmware logs. The signed A-to-B
+commit, ordinary B reboot, B-to-A trial, and physical watchdog fallback
+to B all passed. The replay verifier counted nine PASS lines, five v7
+integrity checkpoints, and zero issues. Four NUL bytes at reset boundaries
+were removed from the archived text.
+[Release acceptance capture](pi5-release-acceptance-2026-12-12.txt)
+
 The Pi ran `TCPSRV.ELF` on port 7000 over the direct cable at
 `192.0.2.2/30`. A Windows client connected, sent 18 bytes, received the
 same bytes back and the server closed cleanly. The run exposed a port-reuse
