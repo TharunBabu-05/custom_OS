@@ -129,6 +129,13 @@ firmware selected partition 4 with `tryboot=0`. The installer reported
 and all five sentinel reads matched.
 [Pi 5 UART transcript](../proofs/pi5-release-acceptance-2026-12-12.txt) · [Raspberry Pi firmware tryboot flow](https://www.raspberrypi.com/documentation/computers/config_txt.html#autoboot-txt)
 
+A subsequent cold boot selected partition 4 with `tryboot=0` and mounted
+`/boot` from the same partition. The hardware harness passed the USB read,
+PAN, namespace, container quota and fork checks. Both v7 integrity checks
+and both sentinel reads passed. All 12 child processes were reaped and
+the harness found zero open files at the end.
+[Slot B cold-boot transcript](../proofs/pi5-slot-b-cold-boot-2026-12-12.txt)
+
 ## Automatic health checks during signed trials
 
 Add `ouros.trialhealth=auto` to the candidate slot's `CMDLINE.TXT` in a

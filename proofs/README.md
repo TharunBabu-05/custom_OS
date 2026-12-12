@@ -15,6 +15,10 @@ integrity checkpoints, and zero issues. Four NUL bytes at reset boundaries
 were removed from the archived text.
 [Release acceptance capture](pi5-release-acceptance-2026-12-12.txt)
 
+The subsequent slot B cold boot passed eight assertions and two v7
+checkpoints with zero replay issues. Three NUL bytes were removed from
+the archived text. [Slot B cold-boot capture](pi5-slot-b-cold-boot-2026-12-12.txt)
+
 The Pi ran `TCPSRV.ELF` on port 7000 over the direct cable at
 `192.0.2.2/30`. A Windows client connected, sent 18 bytes, received the
 same bytes back and the server closed cleanly. The run exposed a port-reuse

@@ -169,7 +169,8 @@ includes application and kernel debug symbols, checked v7 storage, and the
 opt-in signed trial health check. On December 12, 2026, a physical Pi 5
 committed a signed B trial and returned to B after a watchdog reset in an
 uncommitted A trial. The v7 integrity check and sentinel passed at every
-checkpoint. [Pi 5 A/B transcript](proofs/pi5-release-acceptance-2026-12-12.txt)
+checkpoint. A subsequent cold boot retained slot B and passed USB read,
+PAN, process isolation, and fork checks. [Pi 5 A/B transcript](proofs/pi5-release-acceptance-2026-12-12.txt) · [Slot B cold-boot transcript](proofs/pi5-slot-b-cold-boot-2026-12-12.txt)
 
 The cross-architecture acceptance suite
 reports the same shell, process, pipeline, and persistence probes across
