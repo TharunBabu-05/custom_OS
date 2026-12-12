@@ -123,6 +123,7 @@ def main(qemu, kernel, disk, storage="readonly"):
         "PASS: RV64 VirtIO block mounted read-only FAT32 /boot",
         "PASS: RV64 shared buddy PMM, slab heap and RAMFS initialized",
         "PASS: RV64 native shell exited and restored allocator baseline",
+        "PASS: RV64 fork copied shared pages and promoted private pages on write",
         "PASS: one-way JIT W^X mapping executed and sealed.",
         "rv-pipeline",
         "rv-seven",

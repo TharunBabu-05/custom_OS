@@ -2,6 +2,42 @@
 #if (defined(__riscv) && __riscv_xlen == 64) || defined(__x86_64__)
 static volatile unsigned initialized=17;
 static volatile unsigned zeroed;
+#if defined(__riscv)
+static int rv_cow_check(void)
+{
+    enum { PAGE=4096 };
+    int64_t address=uos_mmap(0,3*PAGE,UOS_READ|UOS_WRITE,UOS_MAP_ANON|UOS_MAP_PRIVATE,0,0);
+    if (address<0) { return 8; }
+    char *memory=(void *)(uintptr_t)address;
+    memory[PAGE-1]='x';memory[PAGE]='y';memory[2*PAGE]='z';
+    if (uos_mprotect(memory,3*PAGE,UOS_READ)) { return 9; }
+    for (unsigned repeat=0;repeat<8;++repeat) {
+        int64_t child=uos_fork();
+        if (!child) {
+            if (uos_getcwd(memory+PAGE-1,16)!=UOS_EFAULT ||
+                uos_mprotect(memory,3*PAGE,UOS_READ|UOS_WRITE) ||
+                uos_getcwd(memory+PAGE-1,16)<1 || memory[PAGE-1]!='/') { return 10; }
+            memory[2*PAGE]='c';
+            return memory[2*PAGE]=='c' && !uos_munmap(memory,3*PAGE) ? 42 : 11;
+        }
+        if (child<0 || uos_wait((uint64_t)child)!=42 ||
+            memory[PAGE-1]!='x' || memory[PAGE]!='y' || memory[2*PAGE]!='z') { return 12; }
+    }
+    if (uos_mprotect(memory,3*PAGE,UOS_READ|UOS_WRITE) || uos_munmap(memory,3*PAGE)) { return 13; }
+
+    /* Fork stops at the bounded process depth and leaves ancestors writable. */
+    int64_t child=uos_fork();
+    if (!child) {
+        int64_t grandchild=uos_fork();
+        if (!grandchild) { return uos_fork()==UOS_EBUSY ? 43 : 14; }
+        return grandchild>0 && uos_wait((uint64_t)grandchild)==43 ? 44 : 15;
+    }
+    if (child<0 || uos_wait((uint64_t)child)!=44) { return 16; }
+    initialized=29;
+    return initialized==29 ? 0 : 17;
+}
+#endif
+
 int app_main(void)
 {
     volatile unsigned stack=23;
@@ -39,6 +75,8 @@ int app_main(void)
     uos_puts("PASS: x86_64 fork resumed a child with private stack and writable ELF data.\n");
     uos_puts("PASS: x86_64 exec replaced a child image and preserved the old image on failure.\n");
 #else
+    int result=rv_cow_check();
+    if (result) { return result; }
     uos_puts("PASS: RV64 fork resumed a child with private stack and writable ELF data.\n");
 #endif
     return 0;

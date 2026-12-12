@@ -8,10 +8,15 @@ RV64 startup, the ecall stub, memory routines, and argument parsing.
 
 The RV64 runtime links the shared buddy allocator, slab heap, RAMFS, FAT32
 and block layers, ELF segment checks, and argument validator. It provides
-console input and output, directory listing, file reads, a one-page
-application allocation, time-limited child execution, and a bounded
-eager-copy fork. `FORKCHK.ELF` checks the fork return context, independent
-writable data and stack, and syscall buffer permissions on RV64.
+console input and output, directory listing, file reads, anonymous mappings,
+time-limited child execution, and bounded copy-on-write fork. Fork shares
+the resident pages and protects writable mappings until a store fault or
+kernel write needs a private page. A page with one remaining owner can
+become writable without copying. The boot hart owns the runtime page tables.
+`FORKCHK.ELF` checks the fork return context, stack and ELF data isolation,
+cross-page syscall writes, protection changes after fork, repeated unmapping,
+and nested fork refusal. The boot tests also check the allocator baseline
+and outstanding page references after shell exit.
 
 The interactive runtime runs on the boot hart. The disk exposes read-only
 `/boot` and persistent v5 `/data` with create, rename, delete, and sync when

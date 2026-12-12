@@ -1,6 +1,6 @@
 # OurOS implementation batches
 
-**Current batch:** Physical storage and release recovery. The remaining Pi 5 platform gates are tracked below.
+**Current batch:** RV64 userland parity. The remaining Pi 5 hardware gates are tracked below.
 
 The [earlier implementation and verification plan](implementation-plan.md)
 records the original milestones and commit audit.
@@ -85,7 +85,10 @@ volume.
 | 10 | Packaging validates the factory layout, installer state and mirrors, v7 sentinel and both signed fixtures before publishing. Ten corruption cases pass in the host suite wired into CI. | Complete. |
 
 The [storage and release acceptance ZIP](../image_files/OurOS-Pi5-header-storage-release-acceptance.zip)
-contains the factory test image verified in QEMU. Use dedicated media for a full-image installation.
+passed QEMU verification and a physical SanDisk USB boot. The Pi reported
+firmware partition 1 with `tryboot=0`, slot A at sequence 1, the packaged
+kernel digest, and the expected OurFS v7 sentinel. The physical storage
+write and recovery gates remain listed above.
 
 ## Batch 3 — RV64 userland parity
 
@@ -98,6 +101,14 @@ contains the factory test image verified in QEMU. Use dedicated media for a full
 | 15 | Load RV64 PIE and shared runtime libraries. | QEMU runs one relocated PIE and two processes sharing a read-only library image. Invalid relocations are rejected and private writable pages remain isolated. |
 
 [Current RV64 implementation and tests](riscv64.md)
+
+Task 12 passed on both RV64 boot formats. The tests exercised shared-page
+copying, promotion after a child exits, isolation across protection changes,
+cross-page syscall writes, repeated unmaps, and fork refusal at the depth
+limit. The shell restored the allocator baseline. The updated RV64 build
+also passed the shared shell, exec, fork, pipeline and persistence matrix
+with AArch64 and x86_64.
+[RV64 copy-on-write boot ZIP](../image_files/OurOS-QEMU-RV64-cow.zip)
 
 ## Batch 4 — AArch64 concurrency and storage scale
 

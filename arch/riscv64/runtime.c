@@ -14,7 +14,7 @@
 enum { IMAGE_PAGES=192,MMAP_FIRST=IMAGE_PAGES+1,STACK_PAGES=16,USER_SLOTS=512,
        STACK_FIRST=USER_SLOTS-STACK_PAGES,MMAP_END=STACK_FIRST-1,
        JIT_MAX_PAGES=16,RV_REGION_MAX=16,RV_PI_MAX=16,
-       DEPTH=4, HANDLES=8, USER_R=2,USER_W=4,USER_X=8,BOOT_CWD=-1,DATA_CWD=-2,
+       DEPTH=4, HANDLES=8, USER_R=2,USER_W=4,USER_X=8,USER_COW=1<<8,BOOT_CWD=-1,DATA_CWD=-2,
        PIPE_BYTES=4096,PIPE_SLICE_MS=5 };
 #define USER_TOP (RV_USER_CODE+USER_SLOTS*RV_PAGE)
 
@@ -74,18 +74,46 @@ static const uint64_t *shared_root;
 static uint64_t next_pid=1;
 static unsigned owner_hart;
 static bool skip_lf;
+/* The runtime and its user page tables are currently owned by one hart. */
+static uint8_t user_page_refs[RV_ARENA_BYTES/RV_PAGE];
+static unsigned cow_copies,cow_promotions;
 
 static uint64_t pte(uint64_t address) { return address>>2; }
 static uint64_t slot_pa(const struct app *app,unsigned slot)
 { return (app->leaf[slot]>>10)<<12; }
+static uint8_t *user_refs(uint64_t physical)
+{
+    if (physical<RV_ARENA || physical-RV_ARENA>=RV_ARENA_BYTES || physical%RV_PAGE) {
+        rv_fail("RV64 user page outside arena");
+    }
+    return &user_page_refs[(physical-RV_ARENA)/RV_PAGE];
+}
+static uint64_t alloc_user_page(void)
+{
+    uint64_t physical;
+    if (!page_alloc(&physical)) { return 0; }
+    uint8_t *refs=user_refs(physical);
+    if (*refs) { rv_fail("RV64 user page allocated twice"); }
+    *refs=1;
+    return physical;
+}
+static void release_user_page(uint64_t physical)
+{
+    uint8_t *refs=user_refs(physical);
+    if (!*refs) { rv_fail("RV64 user page reference underflow"); }
+    if (--*refs) { return; }
+    memset((void *)(uintptr_t)physical,0,RV_PAGE);
+    if (!page_free(physical)) { rv_fail("RV64 user page leak"); }
+}
 static void map_page_pa(struct app *app,unsigned slot,uint64_t physical,unsigned flags)
 {
     app->leaf[slot]=pte(physical)|0xd1|flags;
 }
 static uint64_t alloc_slot_page(struct app *app,unsigned slot,unsigned flags)
 {
-    uint64_t pa=0;
-    if (slot>=USER_SLOTS || (app->leaf[slot]&1) || !page_alloc(&pa)) { return 0; }
+    if (slot>=USER_SLOTS || (app->leaf[slot]&1)) { return 0; }
+    uint64_t pa=alloc_user_page();
+    if (!pa) { return 0; }
     memset((void *)(uintptr_t)pa,0,RV_PAGE);
     map_page_pa(app,slot,pa,flags);
     return pa;
@@ -95,18 +123,36 @@ static void unmap_slot_page(struct app *app,unsigned slot)
     if (slot>=USER_SLOTS || !(app->leaf[slot]&1)) { return; }
     uint64_t pa=slot_pa(app,slot);
     app->leaf[slot]=0;
-    memset((void *)(uintptr_t)pa,0,RV_PAGE);
-    if (!page_free(pa)) { rv_fail("RV64 user page leak"); }
+    release_user_page(pa);
+}
+static bool make_private(struct app *app,unsigned slot)
+{
+    uint64_t entry=app->leaf[slot];
+    if (!(entry&USER_COW)) { return true; }
+    uint64_t physical=slot_pa(app,slot);
+    if (*user_refs(physical)>1) {
+        uint64_t page=alloc_user_page();
+        if (!page) { return false; }
+        memcpy((void *)(uintptr_t)page,(const void *)(uintptr_t)physical,RV_PAGE);
+        release_user_page(physical);
+        physical=page;
+        ++cow_copies;
+    } else { ++cow_promotions; }
+    map_page_pa(app,slot,physical,(unsigned)(entry&USER_R)|USER_W);
+    uintptr_t va=RV_USER_CODE+(uint64_t)slot*RV_PAGE;
+    __asm__ volatile("sfence.vma %0,zero" :: "r"(va) : "memory");
+    return true;
 }
 static bool check_user_range(const struct app *app,uint64_t address,size_t size,unsigned rights)
 {
     if (address<RV_USER_CODE) { return false; }
     uint64_t offset=address-RV_USER_CODE;
     if (offset>=(uint64_t)USER_SLOTS*RV_PAGE || size>(uint64_t)USER_SLOTS*RV_PAGE-offset) { return false; }
-    if (!size) { return (app->leaf[offset/RV_PAGE]&(1|rights))==(1|rights); }
-    uint64_t end=(offset+size-1)/RV_PAGE;
+    uint64_t end=(offset+(size ? size-1 : 0))/RV_PAGE;
     for (uint64_t i=offset/RV_PAGE;i<=end;++i) {
-        if ((app->leaf[i]&(1|rights))!=(1|rights)) { return false; }
+        uint64_t entry=app->leaf[i];
+        if (entry&USER_COW) { entry|=USER_W; }
+        if ((entry&(1|rights))!=(1|rights)) { return false; }
     }
     return true;
 }
@@ -125,9 +171,20 @@ static bool copy_from_user(const struct app *app,void *dst,uint64_t address,size
     }
     return true;
 }
+static int64_t prepare_user_write(struct app *app,uint64_t address,size_t size)
+{
+    if (!check_user_range(app,address,size,USER_R|USER_W)) { return UOS_EFAULT; }
+    if (size) {
+        uint64_t offset=address-RV_USER_CODE;
+        for (uint64_t i=offset/RV_PAGE;i<=(offset+size-1)/RV_PAGE;++i) {
+            if (!make_private(app,(unsigned)i)) { return UOS_ENOMEM; }
+        }
+    }
+    return 0;
+}
 static bool copy_to_user(struct app *app,uint64_t address,const void *src,size_t size)
 {
-    if (!check_user_range(app,address,size,USER_R|USER_W)) { return false; }
+    if (prepare_user_write(app,address,size)<0) { return false; }
     const uint8_t *in=src;
     uint64_t offset=address-RV_USER_CODE;
     for (size_t done=0;done<size;) {
@@ -227,7 +284,7 @@ static void release(struct app *p)
     }
     memset(p,0,sizeof(*p));
 }
-static bool prepare(struct app *p)
+static void prepare_tables(struct app *p)
 {
     memset(p->root,0,sizeof(p->root));
     memset(p->middle,0,sizeof(p->middle));
@@ -238,6 +295,10 @@ static bool prepare(struct app *p)
     memcpy(p->root,shared_root,RV_PAGE);
     p->root[RV_USER_CODE>>30]=pte((uintptr_t)p->middle)|1;
     p->middle[0]=pte((uintptr_t)p->leaf)|1;
+}
+static bool prepare(struct app *p)
+{
+    prepare_tables(p);
     for (unsigned i=STACK_FIRST;i<USER_SLOTS;++i) {
         if (!alloc_slot_page(p,i,USER_R|USER_W)) { release(p);return false; }
     }
@@ -508,14 +569,14 @@ static int64_t fork_app(struct app *p,uint64_t *regs)
 {
     if (p->child || p->streaming || p==&apps[DEPTH-1]) { return UOS_EBUSY; }
     struct app *child=p+1;
-    if (!prepare(child)) { return UOS_ENOSPC; }
+    prepare_tables(child);
     for (unsigned i=0;i<USER_SLOTS;++i) {
-        if (!(p->leaf[i]&1)) { continue; }
-        uint64_t pa=(child->leaf[i]&1) ? slot_pa(child,i) :
-            alloc_slot_page(child,i,(unsigned)(p->leaf[i]&(USER_R|USER_W|USER_X)));
-        if (!pa) { release(child);return UOS_ENOMEM; }
-        map_page_pa(child,i,pa,(unsigned)(p->leaf[i]&(USER_R|USER_W|USER_X)));
-        memcpy((void *)(uintptr_t)pa,(const void *)(uintptr_t)slot_pa(p,i),RV_PAGE);
+        uint64_t entry=p->leaf[i];
+        if (!(entry&1)) { continue; }
+        uint8_t *refs=user_refs(slot_pa(p,i));
+        if (*refs==UINT8_MAX) { release(child);return UOS_ENOMEM; }
+        ++*refs;
+        child->leaf[i]=(entry&USER_W) ? (entry&~(uint64_t)USER_W)|USER_COW : entry;
     }
     rv_fp_save(&p->fpu);
     child->fpu=p->fpu;
@@ -531,6 +592,9 @@ static int64_t fork_app(struct app *p,uint64_t *regs)
             else { release(child);return UOS_ENOMEM; }
         }
     }
+    /* Publish the parent downgrade only after all fallible setup. Entry and
+     * return through execute() flush translations on the owning hart. */
+    for (unsigned i=0;i<USER_SLOTS;++i) { p->leaf[i]=child->leaf[i]; }
     uint64_t copy[32];
     memcpy(copy,regs,sizeof(copy));copy[RV_A0]=0;
     child->entry=regs[RV_SEPC];
@@ -783,7 +847,8 @@ static int64_t rv_vm_resize(struct app *app,uint64_t base,uint64_t new_pages)
 
 static int64_t rv_vm_protect(struct app *app,uint64_t base,uint64_t bytes,uint64_t prot)
 {
-    if (!base || (base%RV_PAGE) || !bytes || (bytes%RV_PAGE)) { return UOS_ERROR; }
+    if (base<RV_USER_CODE || base>=USER_TOP || base%RV_PAGE || !bytes ||
+        bytes%RV_PAGE || bytes>USER_TOP-base) { return UOS_ERROR; }
     if ((prot&UOS_WRITE) && (prot&UOS_PROT_EXEC)) { return UOS_EACCES; }
     if (prot&~(uint64_t)(UOS_READ|UOS_WRITE|UOS_PROT_EXEC)) { return UOS_ERROR; }
     unsigned pages=(unsigned)(bytes/RV_PAGE);
@@ -805,7 +870,12 @@ static int64_t rv_vm_protect(struct app *app,uint64_t base,uint64_t bytes,uint64
     unsigned pte_flags=(prot&UOS_READ ? USER_R : 0)|(prot&UOS_WRITE ? USER_W : 0)|(prot&UOS_PROT_EXEC ? USER_X : 0);
     for (unsigned i=0;i<pages;++i) {
         if (!(app->leaf[first+i]&1)) { return reg->jit ? UOS_EFAULT : UOS_ERROR; }
-        map_page_pa(app,first+i,slot_pa(app,first+i),pte_flags);
+    }
+    for (unsigned i=0;i<pages;++i) {
+        uint64_t physical=slot_pa(app,first+i);
+        unsigned flags=pte_flags;
+        if ((flags&USER_W) && *user_refs(physical)>1) { flags=(flags&~USER_W)|USER_COW; }
+        map_page_pa(app,first+i,physical,flags);
     }
     reg->rights=(uint8_t)prot;
     rv_satp(address_space(app)); /* Executes sfence.vma and fence.i */
@@ -917,7 +987,9 @@ static int64_t syscall(struct app *p,uint64_t *regs)
     case UOS_SYS_READLINE:case UOS_SYS_READLINE_EDIT: {
         char line[512];
         if (p->reader || p->input_file) { return UOS_EOF; }
-        if (!b || b>sizeof(line) || !check_user_range(p,a,(size_t)b,USER_W)) { return UOS_EFAULT; }
+        if (!b || b>sizeof(line)) { return UOS_EFAULT; }
+        int64_t ready=prepare_user_write(p,a,(size_t)b);
+        if (ready<0) { return ready; }
         int64_t r=read_line(p,line,(size_t)b);
         if (r>=0 && !copy_to_user(p,a,line,(size_t)r+1)) { return UOS_EFAULT; }
         return r;
@@ -1059,7 +1131,9 @@ static int64_t syscall(struct app *p,uint64_t *regs)
         return close_file(&p->files[a-1]);
     case UOS_SYS_READ: {
         if (!a || a>HANDLES || !p->files[a-1].live) { return UOS_EBADF; }
-        if (c>4096 || !check_user_range(p,b,(size_t)c,USER_W)) { return UOS_EFAULT; }
+        if (c>4096) { return UOS_EFAULT; }
+        int64_t ready=prepare_user_write(p,b,(size_t)c);
+        if (ready<0) { return ready; }
         uint8_t buf[4096];
         int64_t r=file_read(&p->files[a-1],buf,(size_t)c);
         if (r>0 && !copy_to_user(p,b,buf,(size_t)r)) { return UOS_EFAULT; }
@@ -1114,6 +1188,14 @@ unsigned rv_runtime_trap(uint64_t *regs,uint64_t cause)
     if (cause==(UINT64_C(1)<<63|5)) {
         if (!p->streaming || rv_time()>=p->deadline) { return finish(p,124); }
     } else {
+        if (cause==15) {
+            uint64_t address;
+            __asm__ volatile("csrr %0,stval" : "=r"(address));
+            if (address>=RV_USER_CODE && address<USER_TOP) {
+                unsigned slot=(unsigned)((address-RV_USER_CODE)/RV_PAGE);
+                if ((p->leaf[slot]&USER_COW) && make_private(p,slot)) { return 0; }
+            }
+        }
         if (cause!=8) { rv_print("RV64: user exception\n");return finish(p,125); }
         if (regs[RV_A7]==UOS_SYS_EXIT) { return finish(p,(int)(regs[RV_A0]&255)); }
         regs[RV_SEPC]+=4;
@@ -1153,10 +1235,16 @@ void rv_runtime_boot(const uint64_t *kernel_root,uintptr_t dtb)
     execute(apps,UINT64_MAX,NULL);
     int result=apps[0].status;
     release(apps);
+    for (unsigned i=0;i<sizeof(user_page_refs);++i) {
+        if (user_page_refs[i]) { rv_fail("RV64 shell leaked a user page reference"); }
+    }
     if (result || udp_open_count() || pages_stats().free_pages!=before.free_pages ||
         heap_get_stats().objects!=heap_before.objects || !heap_check() ||
         (data_volume.ready && device.write && persist_sync(&data_volume)!=FS_OK) ||
         platform_storage_quiesce()!=BLOCK_OK) { rv_fail("RV64 shell exit or resource cleanup"); }
     if (!rv_net_stop()) { rv_fail("RV64 network shutdown"); }
+    if (cow_copies && cow_promotions) {
+        rv_print("PASS: RV64 fork copied shared pages and promoted private pages on write\n");
+    }
     rv_print("PASS: RV64 native shell exited and restored allocator baseline\n");
 }
