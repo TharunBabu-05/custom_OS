@@ -254,6 +254,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Set-ExecutionPolicy -Scope Process Bypass -Force
           & scripts/build-riscv64.ps1 -Test
+          python scripts/test-riscv64-network.py .dist/qemu/qemu-system-riscv64.exe build/riscv64-virt/OurOS-QEMU-RV64.img build/riscv64-virt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify x86_64 SMP, VirtIO and Ring 3 shell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -289,4 +291,6 @@ jobs:
           path: |
             build/arch-acceptance/matrix.md
             build/arch-acceptance/**/*.log
+            build/riscv64-virt/boot*.log
+            build/riscv64-virt/rv64-*.log
           if-no-files-found: ignore

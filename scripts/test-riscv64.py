@@ -104,8 +104,8 @@ def udp_echo(connection):
     send(guest+host+b"\x08\x00"+ip+reply)
 
 
-def main(qemu, kernel, disk, storage="readonly"):
-    label = "boot-image" if kernel.suffix == ".img" else "boot"
+def main(qemu, kernel, disk, storage="readonly", harts="2"):
+    label = "boot-single" if harts == "1" else "boot-image" if kernel.suffix == ".img" else "boot"
     capture = kernel.with_name(f"{label}.log")
     errors = kernel.with_name(f"{label}.stderr.log")
     selftest = kernel.suffix == ".elf"
@@ -125,17 +125,28 @@ def main(qemu, kernel, disk, storage="readonly"):
         "PASS: RV64 native shell exited and restored allocator baseline",
         "PASS: RV64 fork copied shared pages and promoted private pages on write",
         "PASS: one-way JIT W^X mapping executed and sealed.",
+        "PASS: RV64 static PIE applied a relative relocation.",
         "rv-pipeline",
         "rv-seven",
+        "PASS: RV64 pipeline byte parity, backpressure, early close and timeout.",
     })
+    if harts == "2":
+        expected.update({
+            "PASS: RV64 foreground children ran on the secondary hart",
+            "PASS: RV64 pipeline user slices overlapped across harts",
+            "PASS: RV64 timer preempted user execution on both harts",
+        })
     interaction = [
         ("pwd", r"user:/$ pwd", "/"),
         ("ls /boot", r"user:/$ ls /boot", "SHELL.ELF"),
         ("cat /etc/hostname", r"user:/$ cat /etc/hostname", "ouros"),
         ("run /boot/HELLO.ELF", r"user:/$ run /boot/HELLO.ELF", "Hello from an OurOS EL0 application."),
+        ("run /boot/RVPIE.ELF", "user:/$ run /boot/RVPIE.ELF", "child exit=0"),
+        ("run /boot/RVBADPIE.ELF", "user:/$ run /boot/RVBADPIE.ELF", "shell: launch/wait failed"),
         ("run /boot/FORKCHK.ELF", r"user:/$ run /boot/FORKCHK.ELF",
          "PASS: RV64 fork resumed a child with private stack and writable ELF data."),
         ("run -t 1 /boot/SPIN.ELF", r"user:/$ run -t 1 /boot/SPIN.ELF", "child exit=124"),
+        ("run /boot/RVSMP.ELF", "user:/$ run /boot/RVSMP.ELF", "child exit=0"),
         ("echo rv-pipeline | cat | cat", "user:/$ echo rv-pipeline | cat | cat", "pipeline exit=0"),
         ("cat /boot/SHELL.ELF | cat | wc", "user:/$ cat /boot/SHELL.ELF | cat | wc", "pipeline exit=0"),
         ("echo rv-seven | cat | cat | cat | cat | cat | cat",
@@ -180,6 +191,8 @@ def main(qemu, kernel, disk, storage="readonly"):
                 ("cat /data/wasm-copy", "user:/$ cat /data/wasm-copy", "wasmcopy"),
                 ("run /boot/RVUDP.ELF", "user:/$ run /boot/RVUDP.ELF",
                  "PASS: RV64 EL0 UDP payload and checksum verified."),
+                ("run /boot/RVTCP.ELF", "user:/$ run /boot/RVTCP.ELF",
+                 "PASS: RV64 TCP loopback, numbered readiness, short read, half-close and cleanup."),
                 ("mkdir /data/rv64", "user:/$ mkdir /data/rv64", ""),
                 ("echo rv-redirection > /data/rv64/input", "user:/$ echo rv-redirection > /data/rv64/input", "child exit=0"),
                 ("cat < /data/rv64/input | cat > /data/rv64/output",
@@ -201,7 +214,7 @@ def main(qemu, kernel, disk, storage="readonly"):
         listener.listen(1)
         listener.settimeout(10)
         port = listener.getsockname()[1]
-        command = [qemu, "-machine", "virt", "-smp", "2", "-m", "128M", "-display", "none",
+        command = [qemu, "-machine", "virt", "-smp", harts, "-m", "128M", "-display", "none",
                    "-monitor", "none", "-serial", f"tcp:127.0.0.1:{port}", "-kernel", kernel,
                    "-global", "virtio-mmio.force-legacy=false",
                    "-drive", f"if=none,id=boot,file={disk},format=raw" + (",readonly=on" if storage=="readonly" else ""),
@@ -212,7 +225,8 @@ def main(qemu, kernel, disk, storage="readonly"):
             network.settimeout(10)
             endpoint=network.getsockname()[1]
             command += ["-netdev",f"socket,id=lan,connect=127.0.0.1:{endpoint}",
-                        "-device","virtio-net-device,netdev=lan,mac=52:54:00:12:34:56"]
+                        "-device","virtio-net-device,netdev=lan,mac=52:54:00:12:34:56",
+                        "-device","virtio-rng-device"]
             expected.add("PASS: RV64 VirtIO-net PLIC interrupt acknowledged")
             expected.add("PASS: RV64 EL0 UDP payload and checksum verified.")
         command += ["-cpu", "rv64,h=true" if selftest else "rv64,h=false"]
@@ -284,7 +298,7 @@ def main(qemu, kernel, disk, storage="readonly"):
                             streamed |= int(fields[2])>32768
                         expected = {marker for marker in expected if not line.startswith(marker)}
                 if (guest.wait(timeout=2) or sent != selftest or expected or writes != 2*selftest
-                        or step != len(interaction) or exits != 2+wasm_exits+2*selftest+3*(storage == "write")
+                        or step != len(interaction) or exits != 4+wasm_exits+2*selftest+4*(storage == "write")
                         or not streamed or trap_count < 2):
                     raise RuntimeError(f"Missing RV64 checks {sorted(expected)}; step={step}, child exits={exits}, traps={trap_count}")
                 wasm_mod = runpy.run_path(str(Path(__file__).with_name("wasm_fixtures.py")))

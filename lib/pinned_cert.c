@@ -150,6 +150,7 @@ struct chain_cert {
     struct der issuer,subject;
     unsigned char signed_hash[32],r[32],s[32];
     unsigned path_limit;
+    bool name_matches;
 };
 
 static bool chain_extensions(struct der set,struct der name,bool ca,struct chain_cert *cert)
@@ -207,7 +208,8 @@ static bool chain_extensions(struct der set,struct der name,bool ca,struct chain
             return false;
         }
     }
-    return (seen&(1u<<15)) && (seen&(1u<<19)) && (ca || matches);
+    cert->name_matches=matches;
+    return (seen&(1u<<15)) && (seen&(1u<<19));
 }
 
 static bool parse_chain_cert(const struct tls13_certificate *item,struct der name,bool ca,uint64_t now,struct chain_cert *out)
@@ -257,6 +259,7 @@ enum cert_result x509_p256_verify_chain(const struct tls13_certificate *chain,si
     struct chain_cert child,issuer;
     if (!parse_chain_cert(&chain[0],name,false,now,&child)) { return CERT_FORMAT; }
     struct pinned_cert leaf=child.public;
+    bool name_matches=child.name_matches;
     for (unsigned i=1;i<count;++i) {
         if (!parse_chain_cert(&chain[i],name,true,now,&issuer) || !signed_by(&child,&issuer,i-1)) { return CERT_SIGNATURE; }
         child=issuer;
@@ -264,7 +267,10 @@ enum cert_result x509_p256_verify_chain(const struct tls13_certificate *chain,si
     for (unsigned i=0;i<roots_count;++i) {
         if (!parse_chain_cert(&roots[i],name,true,now,&issuer) || !signed_by(&issuer,&issuer,0)) { continue; }
         bool same_anchor=count>1 && crypto_equal(child.public.digest,issuer.public.digest,32);
-        if (same_anchor || signed_by(&child,&issuer,(unsigned)count-1)) { *out=leaf;return CERT_OK; }
+        if (same_anchor || signed_by(&child,&issuer,(unsigned)count-1)) {
+            if (!name_matches) { return CERT_NAME; }
+            *out=leaf;return CERT_OK;
+        }
     }
     return CERT_SIGNATURE;
 }

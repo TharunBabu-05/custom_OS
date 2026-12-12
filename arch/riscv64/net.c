@@ -1,8 +1,11 @@
 #include "virt.h"
 #include "cpu.h"
 #include "ethernet_ipv4.h"
+#include "crypto.h"
+#include "tcp.h"
 #include "udp.h"
 #include "virtio_mmio.h"
+#include "virtio_rng.h"
 #include <string.h>
 
 enum { NET_HEADER=12,MAC_FEATURE=1u<<5 };
@@ -33,6 +36,18 @@ static enum block_result transmit_udp(void *context,const struct udp_packet *pac
     return BLOCK_OK;
 }
 
+static enum block_result transmit_tcp(void *context,const struct tcp_packet *packet)
+{
+    (void)context;
+    if (tx_pending) { return BLOCK_NOT_READY; }
+    size_t bytes;
+    if (!tcp_encode(packet,net.queues[1].buffers[0]+NET_HEADER,VIRTIO_BUFFER_SIZE-NET_HEADER,&bytes)) {
+        return BLOCK_ARGUMENT;
+    }
+    transmit(bytes);
+    return BLOCK_OK;
+}
+
 bool rv_net_irq(unsigned source)
 {
     if (!net.base || source!=irq_source) { return false; }
@@ -54,6 +69,12 @@ bool rv_net_start(void)
     net.queues[0].available.flags=0;
     if (!rv_plic_net_enable(rv_hart(),irq_source)) { goto fail; }
     if (!udp_link_up(mac,ipv4.address,ipv4.mask)) { goto fail; }
+    unsigned char secret[32];
+    if (virtio_rng_read(secret,sizeof(secret))==BLOCK_OK &&
+        tcp_link_up(mac,ipv4.address,ipv4.mask,secret)) {
+        tcp_enable_loopback();
+    }
+    crypto_wipe(secret,sizeof(secret));
     for (unsigned i=0;i<VIRTIO_QUEUE_SIZE;++i) { virtio_mmio_submit(&net,0,i,VIRTIO_BUFFER_SIZE,true); }
     virtio_mmio_write(net.base,VMMIO_NOTIFY,0);
     ready=true;
@@ -80,6 +101,7 @@ void rv_net_poll(void)
         unsigned char *reply=net.queues[1].buffers[0];
         if (bytes>NET_HEADER) {
             udp_receive(net.queues[0].buffers[id]+NET_HEADER,bytes-NET_HEADER,now);
+            tcp_receive(net.queues[0].buffers[id]+NET_HEADER,bytes-NET_HEADER);
         }
         size_t length=bytes>NET_HEADER ? ethernet_ipv4_reply(&ipv4,mac,
             net.queues[0].buffers[id]+NET_HEADER,bytes-NET_HEADER,reply+NET_HEADER,VIRTIO_BUFFER_SIZE-NET_HEADER) : 0;
@@ -89,13 +111,17 @@ void rv_net_poll(void)
             transmit(length);break;
         }
     }
-    if (ready) { (void)udp_service(transmit_udp,NULL,now); }
+    if (ready) {
+        (void)udp_service(transmit_udp,NULL,now);
+        (void)tcp_service(transmit_tcp,NULL,now);
+    }
 
 }
 bool rv_net_stop(void)
 {
     ready=false;
     udp_link_down();
+    tcp_link_down();
     if (__atomic_load_n(&received_irqs,__ATOMIC_ACQUIRE)) {
         rv_print("PASS: RV64 VirtIO-net PLIC interrupt acknowledged\n");
     }

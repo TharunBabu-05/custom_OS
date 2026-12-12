@@ -29,10 +29,12 @@ int app_main(void)
     struct tls13_channel tls;
     if (secure) {
         struct tls13_roots roots={&root,1,time.unix_seconds};
-        enum tls13_auth_result auth;
+        enum tls13_auth_result auth=TLS13_AUTH_FORMAT;
         struct tls13_io io=tls_net_io(&tcp);
         if (tls13_connect(&tls,&io,host,NULL,NULL,&roots,&auth)!=TLS13_CLIENT_OK) {
-            tls_net_close(&tcp);uos_puts("HTTPS handshake failed.\n");return 1;
+            tls_net_close(&tcp);
+            uos_puts(auth==TLS13_AUTH_NAME ? "HTTPS certificate hostname rejected.\n" : "HTTPS handshake failed.\n");
+            return 1;
         }
     }
     struct http_net net={&tcp,secure ? &tls : NULL};

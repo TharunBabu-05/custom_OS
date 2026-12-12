@@ -132,6 +132,9 @@ rv_return_to_supervisor:
     addi sp,sp,272
     la t0,rv_user_return
     csrw sepc,t0
+    /* Keep IRQs masked until the saved supervisor context is restored. */
+    li t0,0x20
+    csrc sstatus,t0
     li t0,0x100
     csrs sstatus,t0
     sret

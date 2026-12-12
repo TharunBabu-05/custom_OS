@@ -22,7 +22,8 @@ try {
         arch/riscv64/runtime.c arch/riscv64/net.c tests/riscv64_user.c kernel/scheduler/run_queue.c kernel/core/dt_property.c `
         kernel/memory/pages.c kernel/memory/map.c kernel/memory/fdt_memory.c kernel/memory/heap.c `
         filesystem/ramfs.c filesystem/fat32.c filesystem/persist.c lib/sha256.c drivers/storage/block.c drivers/storage/virtio_blk.c `
-        drivers/virtio/virtio_mmio.c network/ethernet_ipv4.c network/udp.c lib/crypto.c lib/memory.c kernel/process/app_args.c kernel/process/elf_app.c -o $elf
+        drivers/virtio/virtio_mmio.c drivers/random/virtio_rng.c network/ethernet_ipv4.c network/tcp.c network/udp.c `
+        lib/crypto.c lib/memory.c kernel/process/app_args.c kernel/process/elf_app.c -o $elf
     if ($LASTEXITCODE) { throw 'RV64 build failed' }
     $objcopy=Join-Path (Split-Path -Parent $clang) 'llvm-objcopy.exe'
     if (!(Test-Path -LiteralPath $objcopy)) { $objcopy=(Get-Command llvm-objcopy -ErrorAction Stop).Source }
@@ -50,6 +51,28 @@ try {
         if ($LASTEXITCODE) { throw "RV64 $app build failed" }
         $applications+=$exe
     }
+    $smpCheck="$out/RVSMP.ELF"
+    & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_smp.c $runtime -o $smpCheck
+    if ($LASTEXITCODE) { throw 'RV64 SMP fixture build failed' }
+    $applications+=$smpCheck
+    foreach ($name in @('RVPIE','RVBADPIE')) {
+        $exe=Join-Path $out "$name.ELF"
+        $pieFlags=@()
+        if ($name -eq 'RVBADPIE') { $pieFlags+= '-DOUROS_BAD_PIE' }
+        & $clang @flags @link @pieFlags '-Wl,-pie,--no-dynamic-linker,-z,norelro,-T,user/runtime/user-riscv64-pie.ld' `
+            tests/riscv64_pie.S -o $exe
+        if ($LASTEXITCODE) { throw "RV64 $name fixture build failed" }
+        $applications+=$exe
+    }
+    foreach ($app in @('httpget','tcpsrv')) {
+        $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')
+        & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' `
+            "user/applications/$app.c" user/runtime/tcp_io.c user/runtime/text_io.c user/runtime/http_net.c user/runtime/tls_net.c `
+            lib/http1.c lib/tls13_client.c lib/tls13_auth.c lib/tls13_keys.c lib/pinned_cert.c lib/ecdsa.c lib/p256.c `
+            lib/trust_time.c lib/aes.c lib/aes_gcm.c lib/sha256.c lib/crypto.c $runtime -o $exe
+        if ($LASTEXITCODE) { throw "RV64 $app build failed" }
+        $applications+=$exe
+    }
     $wasmNumeric="$out/wasm_numeric.o"
     & $clang @flags -Iuser/runtime -c user/runtime/wasm_numeric.c -o $wasmNumeric
     if ($LASTEXITCODE) { throw 'RV64 wasm_numeric build failed' }
@@ -71,6 +94,10 @@ try {
     & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_udp.c $runtime -o $udpCheck
     if ($LASTEXITCODE) { throw 'RV64 UDP fixture build failed' }
     $applications+=$udpCheck
+    $tcpCheck="$out/RVTCP.ELF"
+    & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_tcp.c user/runtime/tcp_io.c $runtime -o $tcpCheck
+    if ($LASTEXITCODE) { throw 'RV64 TCP fixture build failed' }
+    $applications+=$tcpCheck
     $hvGuestElf="$out/RVGUEST.ELF"
     $hvGuest="$out/RVGUEST.BIN"
     & $clang @flags @link '-Wl,-T,tests/riscv64_hv_guest.ld,-u,_start' tests/riscv64_hv_guest_start.S tests/riscv64_hv_guest.c -o $hvGuestElf
@@ -97,6 +124,8 @@ try {
             if ($LASTEXITCODE) { throw 'RV64 ELF guest checks failed' }
             python scripts/test-riscv64.py $qemu $image $testDisk reopen
             if ($LASTEXITCODE) { throw 'RV64 flat image guest checks failed' }
+            python scripts/test-riscv64.py $qemu $image $testDisk reopen 1
+            if ($LASTEXITCODE) { throw 'RV64 single-hart checks failed' }
         } finally { Remove-Item -LiteralPath $testDisk -ErrorAction SilentlyContinue }
 
     }

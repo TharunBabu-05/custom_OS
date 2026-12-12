@@ -76,7 +76,7 @@ enum app_elf_result app_elf_plan_at(const void *image,size_t bytes,uint64_t bias
     const unsigned char *p=image;
     bool pie=app_elf_pie(image,bytes);
 #if defined(__riscv) && __riscv_xlen == 64
-    if (pie || library || (u32(p+48)&~1u)) { return APP_ELF_UNSUPPORTED; }
+    if (library || (u32(p+48)&~1u)) { return APP_ELF_UNSUPPORTED; }
     const unsigned machine=243,entry_align=2;
 #elif defined(__x86_64__) && !__STDC_HOSTED__
     if (pie || library || u32(p+48)) { return APP_ELF_UNSUPPORTED; }
@@ -267,6 +267,10 @@ static bool relocate_table(const unsigned char *image,const struct app_image_pla
         uint32_t sym=(uint32_t)(info>>32),type=(uint32_t)info;
         if (!type) { continue; }
         if (target>=APP_IMAGE_BYTES || target%8 || !app_elf_writable(plan,plan->bias+target,8)) { return false; }
+#if defined(__riscv) && __riscv_xlen == 64
+        if (type!=3 || sym || addend>=APP_IMAGE_BYTES) { return false; } /* R_RISCV_RELATIVE */
+        (void)d;(void)resolve;
+#else
         if (type==1027) { /* R_AARCH64_RELATIVE */
             if (sym || addend>=APP_IMAGE_BYTES) { return false; }
         } else if (type==257 || type==1025 || type==1026) { /* ABS64, GLOB_DAT, JUMP_SLOT */
@@ -284,6 +288,7 @@ static bool relocate_table(const unsigned char *image,const struct app_image_pla
                 }
             }
         } else { return false; }
+#endif
         value+=addend;
         if (value>=1ULL<<39 || !store(context,plan->bias+target,value)) { return false; }
     }

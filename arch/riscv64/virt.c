@@ -3,15 +3,33 @@
 #include "cpu.h"
 #include "dt_property.h"
 #include "memory.h"
+#include "mmu.h"
 
 extern void rv_vector(void);
 extern char __text_end[],__bss_end[];
 static _Alignas(RV_PAGE) uint64_t root[512],ram[512],devices[512],kernel_pages[512],uart_pages[512];
+static _Alignas(RV_PAGE) uint64_t low_devices[512];
+static volatile const uint32_t *rtc;
 static unsigned ticks,uart_lock;
 static volatile uint8_t *const uart=(void *)RV_UART;
 uint64_t rv_kernel_satp;
 uint64_t timer_ticks(void) { return rv_time(); }
 uint64_t timer_frequency(void) { return 10000000; } /* QEMU virt timebase */
+
+bool mmu_enabled(void)
+{
+    uint64_t satp;
+    __asm__ volatile("csrr %0,satp" : "=r"(satp));
+    return (satp>>60)==8;
+}
+
+uint64_t rv_utc_seconds(void)
+{
+    if (!rtc) { return 0; }
+    uint32_t low=rtc[0]; /* Reading low latches high. */
+    uint32_t high=rtc[1];
+    return ((uint64_t)high<<32|low)/UINT64_C(1000000000);
+}
 
 bool rv_console_poll(unsigned char *key)
 {
@@ -142,6 +160,16 @@ void rv_boot(unsigned long hart,const void *dtb)
     }
     root[0]=table(devices);
     root[2]=table(ram);
+    static const char rtc_compat[]="google,goldfish-rtc";
+    if (dt_property(dtb,0x200000,"/soc/rtc@101000","compatible",&args,&size) && size==sizeof(rtc_compat)) {
+        bool compatible=true;
+        for (unsigned i=0;i<size;++i) { compatible&=args[i]==(unsigned char)rtc_compat[i]; }
+        if (compatible) {
+            devices[0]=table(low_devices);
+            low_devices[0x101000/RV_PAGE]=leaf(0x101000,2);
+            rtc=(const void *)0x101000;
+        }
+    }
     devices[RV_PLIC>>21]=leaf(RV_PLIC,6);
     devices[(RV_PLIC>>21)+1]=leaf(RV_PLIC+(1UL<<21),6);
     devices[RV_UART>>21]=table(uart_pages);

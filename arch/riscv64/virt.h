@@ -50,6 +50,7 @@ static inline void rv_satp(uint64_t root)
 }
 void rv_init_hart(unsigned long interrupts);
 void rv_print(const char *);
+uint64_t rv_utc_seconds(void);
 void rv_write(const char *,size_t);
 bool rv_console_poll(unsigned char *);
 _Noreturn void rv_fail(const char *);

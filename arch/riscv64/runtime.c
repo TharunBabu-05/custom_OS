@@ -2,20 +2,23 @@
 #include "rv_hv.h"
 #include "app_args.h"
 #include "cpu.h"
+#include "crypto.h"
 #include "elf_app.h"
 #include "fat32.h"
 #include "heap.h"
 #include "memory.h"
 #include "persist.h"
+#include "tcp.h"
 #include "udp.h"
 #include "user_abi.h"
+#include "virtio_rng.h"
 #include <string.h>
 
 enum { IMAGE_PAGES=192,MMAP_FIRST=IMAGE_PAGES+1,STACK_PAGES=16,USER_SLOTS=512,
        STACK_FIRST=USER_SLOTS-STACK_PAGES,MMAP_END=STACK_FIRST-1,
        JIT_MAX_PAGES=16,RV_REGION_MAX=16,RV_PI_MAX=16,
        DEPTH=4, HANDLES=8, USER_R=2,USER_W=4,USER_X=8,USER_COW=1<<8,BOOT_CWD=-1,DATA_CWD=-2,
-       PIPE_BYTES=4096,PIPE_SLICE_MS=5 };
+       PIPE_BYTES=4096,PIPE_SLICE_MS=5,RV_TCP_FD_FIRST=4 };
 #define USER_TOP (RV_USER_CODE+USER_SLOTS*RV_PAGE)
 
 struct rv_fpu_state {
@@ -47,6 +50,7 @@ struct app {
     struct rv_fpu_state fpu;
     struct rv_region regions[RV_REGION_MAX];
     uint64_t pi_locks[RV_PI_MAX];
+    uint64_t tcp_fds[UOS_NUMBERED_FD_MAX-RV_TCP_FD_FIRST];
     uint64_t entry,child,deadline;
     struct app_args args;
     struct file files[HANDLES];
@@ -56,9 +60,10 @@ struct app {
     uint64_t context[32];
     enum pipe_wait pipe_wait;
     size_t write_needed,output_size;
+    uint64_t user_entered,user_trapped;
     unsigned input_file;
     char *output;
-    bool streaming,resumed;
+    bool streaming,resumed,finished,deferred;
     bool output_full;
     bool hv_fd;
 };
@@ -67,12 +72,14 @@ static struct app apps[DEPTH];
 static struct app stages_pool[UOS_PIPE_STAGES];
 static struct rv_pipe rings[UOS_PIPE_STAGES-1];
 static bool pipeline_live;
-static struct app *running;
+static struct app *running[RV_HARTS];
 static struct fat32_volume boot;
 static struct persist_volume data_volume;
 static const uint64_t *shared_root;
 static uint64_t next_pid=1;
 static unsigned owner_hart;
+static bool worker_online;
+static unsigned worker_dispatches,pipeline_overlaps,preempted_harts;
 static bool skip_lf;
 /* The runtime and its user page tables are currently owned by one hart. */
 static uint8_t user_page_refs[RV_ARENA_BYTES/RV_PAGE];
@@ -276,6 +283,7 @@ static void release(struct app *p)
 {
     rv_hv_owner_close((uintptr_t)p);
     udp_close_owner((uintptr_t)p);
+    tcp_close_owner((uintptr_t)p,rv_time()/(timer_frequency()/1000));
     for (unsigned i=0;i<HANDLES;++i) {
         if (p->files[i].buf) { (void)kfree(p->files[i].buf);p->files[i].buf=NULL; }
     }
@@ -304,6 +312,12 @@ static bool prepare(struct app *p)
     }
     return true;
 }
+static bool rv_pie_store(void *context,uint64_t address,uint64_t value)
+{
+    if (value<RV_USER_CODE || value>=RV_USER_CODE+IMAGE_PAGES*RV_PAGE) { return false; }
+    return copy_to_user(context,address,&value,sizeof(value));
+}
+
 static bool load(struct app *app,const struct app_args *args)
 {
     struct fat32_entry entry;
@@ -316,7 +330,7 @@ static bool load(struct app *app,const struct app_args *args)
     size_t got;
     bool ok=fat32_read(&boot,&entry,0,image,entry.size,&got)==FS_OK && got==entry.size &&
         app_elf_plan(image,entry.size,&plan)==APP_ELF_OK &&
-        plan.end<=RV_USER_CODE+IMAGE_PAGES*RV_PAGE && prepare(app);
+        plan.end<=RV_USER_CODE+IMAGE_PAGES*RV_PAGE && !plan.interpreter_bytes && prepare(app);
     if (ok) {
         for (unsigned i=0;ok && i<plan.count;++i) {
             const struct app_segment *seg=&plan.segments[i];
@@ -330,6 +344,11 @@ static bool load(struct app *app,const struct app_args *args)
                     memcpy((void *)(uintptr_t)pa,(const char *)image+seg->offset+page,chunk);
                 }
             }
+        }
+        if (ok && plan.dynamic_bytes) {
+            struct app_elf_dynamic dynamic;
+            ok=app_elf_dynamic(image,&plan,&dynamic) && !dynamic.needed_count && !dynamic.plt_bytes &&
+                app_elf_relocate(image,&plan,&dynamic,NULL,rv_pie_store,app);
         }
         if (ok) {
             app->entry=plan.entry;
@@ -350,25 +369,55 @@ static void execute(struct app *app,uint64_t deadline,const uint64_t *regs)
 {
     unsigned long status;
     __asm__ volatile("csrrci %0,sstatus,2" : "=r"(status) :: "memory");
-    struct app *parent=running;
+    unsigned hart=rv_hart();
+    struct app *parent=running[hart];
     if (parent) { rv_fp_save(&parent->fpu); }
     app->deadline=deadline;
-    running=app;
+    running[hart]=app;
     uint64_t slice=rv_time()+PIPE_SLICE_MS*(timer_frequency()/1000);
-    set_deadline(app->streaming && slice<deadline ? slice : deadline);
+    set_deadline((app->streaming || hart!=owner_hart || app->deferred) && slice<deadline ? slice : deadline);
     rv_fp_restore(&app->fpu);
+    app->user_entered=rv_time();
+    app->user_trapped=0;
     rv_enter(app->entry,USER_TOP,address_space(app),0,regs);
     rv_fp_save(&app->fpu);
-    running=parent;
+    running[hart]=parent;
     if (parent) { rv_fp_restore(&parent->fpu);rv_satp(address_space(parent)); }
     set_deadline(parent ? parent->deadline : UINT64_MAX);
     if (status&2) { __asm__ volatile("csrsi sstatus,2" ::: "memory"); }
 }
 
-bool rv_runtime_active(void) { return rv_hart()==owner_hart && running; }
+bool rv_runtime_active(void) { return running[rv_hart()]!=NULL; }
+
+static void worker_slice(void *context)
+{
+    struct app *app=context;
+    execute(app,app->deadline,app->resumed ? app->context : NULL);
+}
+
+static bool start_worker_slice(struct app *app,uint64_t deadline)
+{
+    if (!worker_online || app->deferred) { return false; }
+    app->deadline=deadline;
+    return rv_smp_worker_start(worker_slice,app);
+}
+
+static void run_foreground(struct app *app,uint64_t deadline,const uint64_t *regs)
+{
+    if (regs) { memcpy(app->context,regs,sizeof(app->context));app->resumed=true; }
+    while (!app->finished) {
+        if (start_worker_slice(app,deadline)) {
+            rv_smp_worker_join();
+            ++worker_dispatches;
+        } else {
+            execute(app,deadline,app->resumed ? app->context : NULL);
+        }
+    }
+}
 static unsigned finish(struct app *app,int status)
 {
     app->status=status;
+    app->finished=true;
     if (app->streaming) {
         app->pipe_wait=PIPE_FINISHED;
         if (app->reader) { app->reader->reader_closed=true; }
@@ -559,7 +608,7 @@ static int64_t spawn(struct app *p,uint64_t args_va,uint64_t seconds,uint64_t io
     memcpy(child->data_cwd,p->data_cwd,sizeof(child->data_cwd));
     if (!load(child,&args)) { release(child);return UOS_ENOENT; }
     uint64_t deadline=rv_time()+seconds*timer_frequency();
-    execute(child,deadline<p->deadline ? deadline : p->deadline,NULL);
+    run_foreground(child,deadline<p->deadline ? deadline : p->deadline,NULL);
     p->child_status=child->status;p->child=next_pid++;
     release(child);
     return (int64_t)p->child;
@@ -598,7 +647,7 @@ static int64_t fork_app(struct app *p,uint64_t *regs)
     uint64_t copy[32];
     memcpy(copy,regs,sizeof(copy));copy[RV_A0]=0;
     child->entry=regs[RV_SEPC];
-    execute(child,p->deadline,copy);
+    run_foreground(child,p->deadline,copy);
     p->child_status=child->status;p->child=next_pid++;
     release(child);
     return (int64_t)p->child;
@@ -671,19 +720,38 @@ static int64_t pipe_chain(struct app *parent,const struct app_args *stages,unsig
         uint64_t deadline=rv_time()+seconds*timer_frequency();
         if (deadline>parent->deadline) { deadline=parent->deadline; }
         unsigned finished=0;
+        unsigned cursor=0;
         while (finished<count && !status) {
             bool progress=false;
+            struct app *remote=NULL;
+            struct app *local=NULL;
+            if (count>1 && rv_time()<deadline) {
+                for (unsigned step=0;step<count;++step) {
+                    unsigned i=(cursor+step)%count;
+                    struct app *candidate=&stages_pool[i];
+                    if (!pipeline_runnable(candidate) || !start_worker_slice(candidate,deadline)) { continue; }
+                    remote=candidate;cursor=(i+1)%count;progress=true;
+                    break;
+                }
+            }
             for (unsigned i=0;i<count;++i) {
                 struct app *child=&stages_pool[i];
+                if (child==remote) { continue; }
                 if (rv_time()>=deadline) { status=124;break; }
                 if (!pipeline_runnable(child)) { continue; }
                 progress=true;child->pipe_wait=PIPE_READY;
                 execute(child,deadline,child->resumed ? child->context : NULL);
+                if (!local) { local=child; }
                 if (child->pipe_wait==PIPE_FINISHED) {
                     ++finished;
                     if (child->output_full) { status=UOS_ENOSPC;break; }
                     if (child->status==124 || child->status==125) { status=child->status;break; }
                 }
+            }
+            if (remote) {
+                rv_smp_worker_join();
+                if (local && local->user_trapped>remote->user_entered &&
+                    remote->user_trapped>local->user_entered) { ++pipeline_overlaps; }
             }
             if (!progress && !status) { status=UOS_ERROR; }
         }
@@ -902,6 +970,118 @@ static int64_t rv_pi_call(struct app *p,uint64_t addr,uint64_t val,bool wake)
     return 0;
 }
 
+static int64_t tcp_io(struct app *p,uint64_t call,uint64_t token,uint64_t address,uint64_t size)
+{
+    uintptr_t owner=(uintptr_t)p;
+    if (call==UOS_SYS_TCP_STATUS) { return tcp_status(owner,token); }
+    if (call==UOS_SYS_TCP_SHUTDOWN) { return tcp_shutdown_write(owner,token); }
+    if (call==UOS_SYS_TCP_CLOSE) { return tcp_close(owner,token,rv_time()/(timer_frequency()/1000)); }
+    if (size>UOS_TCP_MAX_BYTES) { return UOS_EMSGSIZE; }
+    char bytes[UOS_TCP_MAX_BYTES];
+    if (call==UOS_SYS_TCP_WRITE) {
+        if (size && !copy_from_user(p,bytes,address,(size_t)size)) { return UOS_EFAULT; }
+        return tcp_write(owner,token,bytes,(size_t)size);
+    }
+    int64_t ready=size ? prepare_user_write(p,address,(size_t)size) : 0;
+    if (ready<0) { return ready; }
+    int64_t received=tcp_read(owner,token,bytes,(size_t)size);
+    return received<=0 || copy_to_user(p,address,bytes,(size_t)received) ? received : UOS_EFAULT;
+}
+
+static uint64_t *tcp_fd(struct app *p,uint64_t fd)
+{
+    return fd>=RV_TCP_FD_FIRST && fd<UOS_NUMBERED_FD_MAX ? &p->tcp_fds[fd-RV_TCP_FD_FIRST] : NULL;
+}
+
+static int64_t tcp_acquire(struct app *p,uint64_t call,uint64_t arg,bool numbered)
+{
+    unsigned fd=RV_TCP_FD_FIRST;
+    if (numbered) {
+        while (fd<UOS_NUMBERED_FD_MAX && *tcp_fd(p,fd)) { ++fd; }
+        if (fd==UOS_NUMBERED_FD_MAX) { return UOS_ENOSPC; }
+    }
+    int64_t token;
+    uintptr_t owner=(uintptr_t)p;
+    if (call==UOS_SYS_TCP_OPEN) {
+        struct uos_tcp_peer peer;
+        if (!copy_from_user(p,&peer,arg,sizeof(peer))) { return UOS_EFAULT; }
+        token=tcp_open(owner,&peer,rv_time()/(timer_frequency()/1000));
+    } else if (call==UOS_SYS_TCP_LISTEN) {
+        if (!arg || arg>UINT16_MAX) { return UOS_ERROR; }
+        token=tcp_listen(owner,(uint16_t)arg);
+    } else {
+        if (numbered) {
+            uint64_t *listener=tcp_fd(p,arg);
+            if (!listener || !*listener) { return UOS_EBADF; }
+            arg=*listener;
+        }
+        token=tcp_accept(owner,arg);
+    }
+    if (!numbered || token<0) { return token; }
+    *tcp_fd(p,fd)=(uint64_t)token;
+    return fd;
+}
+
+static unsigned tcp_events(struct app *p,uint64_t token,unsigned interest)
+{
+    unsigned mask=interest|UOS_EVENT_HANGUP|UOS_EVENT_ERROR;
+    if (interest&UOS_EVENT_WRITE) { mask|=UOS_EVENT_WRITE_CLOSED; }
+    return tcp_ready((uintptr_t)p,token)&mask;
+}
+
+static int64_t network_wait(struct app *p,uint64_t address,uint64_t count,uint64_t ms,uint64_t flags)
+{
+    bool poll=flags==UOS_EVENT_POLL;
+    if ((!poll && flags) || !count || count>(poll ? UOS_NUMBERED_FD_MAX : UOS_EVENT_MAX) ||
+        ms>UOS_WAIT_MAX_MS) { return UOS_ERROR; }
+    union {
+        struct uos_event events[UOS_EVENT_MAX];
+        struct uos_poll_fd fds[UOS_NUMBERED_FD_MAX];
+    } input;
+    uint64_t tokens[UOS_NUMBERED_FD_MAX];
+    size_t bytes=count*(poll ? sizeof(input.fds[0]) : sizeof(input.events[0]));
+    int64_t writable=prepare_user_write(p,address,bytes);
+    if (writable<0) { return writable; }
+    if (!copy_from_user(p,&input,address,bytes)) { return UOS_EFAULT; }
+    for (unsigned i=0;i<count;++i) {
+        if (poll) {
+            struct uos_poll_fd *row=&input.fds[i];
+            if (row->flags || row->reserved || row->cursor ||
+                (row->events&~(UOS_EVENT_READ|UOS_EVENT_WRITE|UOS_EVENT_FIN_ACK))) { return UOS_ERROR; }
+            uint64_t *token=row->fd>=0 ? tcp_fd(p,(unsigned)row->fd) : NULL;
+            tokens[i]=token ? *token : 0;
+        } else {
+            struct uos_event *row=&input.events[i];
+            if (!row->events || (row->events&~(UOS_EVENT_READ|UOS_EVENT_WRITE|UOS_EVENT_FIN_ACK))) { return UOS_ERROR; }
+            if (row->source==UOS_EVENT_TCP) { tokens[i]=row->object; }
+            else if (row->source==UOS_EVENT_FD) {
+                uint64_t *token=tcp_fd(p,row->object);
+                tokens[i]=token ? *token : 0;
+            } else { return UOS_ERROR; }
+        }
+    }
+    uint64_t deadline=rv_time()+ms*(timer_frequency()/1000);
+    for (;;) {
+        rv_net_poll();
+        unsigned ready=0;
+        for (unsigned i=0;i<count;++i) {
+            if (poll) {
+                struct uos_poll_fd *row=&input.fds[i];
+                row->revents=row->fd<0 ? 0 : (uint16_t)tcp_events(p,tokens[i],row->events);
+                ready+=row->revents!=0;
+            } else {
+                struct uos_event *row=&input.events[i];
+                row->revents=(uint16_t)tcp_events(p,tokens[i],row->events);
+                ready+=row->revents!=0;
+            }
+        }
+        if (ready || rv_time()>=deadline) {
+            return copy_to_user(p,address,&input,bytes) ? (int64_t)ready : UOS_EFAULT;
+        }
+        if (rv_time()>=p->deadline) { return UOS_EINTR; }
+    }
+}
+
 static int64_t syscall(struct app *p,uint64_t *regs)
 {
     uint64_t a=regs[RV_A0],b=regs[RV_A1],c=regs[RV_A2],d=regs[RV_A3],call=regs[RV_A7];
@@ -961,6 +1141,29 @@ static int64_t syscall(struct app *p,uint64_t *regs)
         }
     }
     case UOS_SYS_UDP_CLOSE:return udp_close((uintptr_t)p,a);
+    case UOS_SYS_TCP_OPEN:case UOS_SYS_TCP_LISTEN:case UOS_SYS_TCP_ACCEPT:
+        rv_net_poll();
+        return tcp_acquire(p,call,a,false);
+    case UOS_SYS_TCP_STATUS:case UOS_SYS_TCP_READ:case UOS_SYS_TCP_WRITE:case UOS_SYS_TCP_CLOSE:
+    case UOS_SYS_TCP_SHUTDOWN:
+        rv_net_poll();
+        return tcp_io(p,call,a,b,c);
+    case UOS_SYS_EVENT_WAIT:return network_wait(p,a,b,c,d);
+    case UOS_SYS_RANDOM: {
+        uint8_t sample[UOS_RANDOM_MAX];
+        if (!b || b>sizeof(sample)) { return UOS_ERROR; }
+        int64_t result=prepare_user_write(p,a,(size_t)b);
+        if (result<0) { return result; }
+        if (virtio_rng_read(sample,(size_t)b)!=BLOCK_OK) { return UOS_ERROR; }
+        result=copy_to_user(p,a,sample,(size_t)b) ? 0 : UOS_EFAULT;
+        crypto_wipe(sample,sizeof(sample));
+        return result;
+    }
+    case UOS_SYS_UTC_TIME: {
+        struct uos_utc_time time={.unix_seconds=rv_utc_seconds()};
+        if (!time.unix_seconds) { return UOS_ENOTIME; }
+        return copy_to_user(p,a,&time,sizeof(time)) ? 0 : UOS_EFAULT;
+    }
     case UOS_SYS_TIME_MS:return (int64_t)(rv_time()/(timer_frequency()/1000));
     case UOS_SYS_TIME_US:return (int64_t)(rv_time()/(timer_frequency()/1000000));
     case UOS_SYS_ARGC:return p->args.count;
@@ -1014,6 +1217,26 @@ static int64_t syscall(struct app *p,uint64_t *regs)
         return UOS_ENOTTY;
     case UOS_SYS_NUMBERED_FD: {
         enum { RV_HV_FD=3 };
+        if (a==UOS_NFD_TCP_OPEN || a==UOS_NFD_TCP_LISTEN || a==UOS_NFD_TCP_ACCEPT) {
+            rv_net_poll();
+            uint64_t operation=a==UOS_NFD_TCP_OPEN ? UOS_SYS_TCP_OPEN :
+                a==UOS_NFD_TCP_LISTEN ? UOS_SYS_TCP_LISTEN : UOS_SYS_TCP_ACCEPT;
+            return tcp_acquire(p,operation,b,true);
+        }
+        uint64_t *socket=tcp_fd(p,b);
+        if (socket && *socket) {
+            rv_net_poll();
+            if (a==UOS_NFD_READ || a==UOS_NFD_WRITE || a==UOS_NFD_TCP_SHUTDOWN) {
+                uint64_t operation=a==UOS_NFD_READ ? UOS_SYS_TCP_READ :
+                    a==UOS_NFD_WRITE ? UOS_SYS_TCP_WRITE : UOS_SYS_TCP_SHUTDOWN;
+                return tcp_io(p,operation,*socket,c,d);
+            }
+            if (a==UOS_NFD_CLOSE) {
+                int64_t result=tcp_io(p,UOS_SYS_TCP_CLOSE,*socket,0,0);
+                if (!result) { *socket=0; }
+                return result;
+            }
+        }
         if (a==UOS_NFD_WRITE && (b==1 || b==2)) {
             char text[4096];
             if (d>sizeof(text)) { return UOS_EFAULT; }
@@ -1048,6 +1271,7 @@ static int64_t syscall(struct app *p,uint64_t *regs)
             if (!r && size && !copy_to_user(p,d,copy,(size_t)size)) { return UOS_EFAULT; }
             return r;
         }
+        if (a==UOS_NFD_READ || a==UOS_NFD_WRITE || a==UOS_NFD_TCP_SHUTDOWN) { return UOS_EBADF; }
         return UOS_ERROR;
     }
     case UOS_SYS_ALLOC_PAGES:
@@ -1184,16 +1408,29 @@ static int64_t syscall(struct app *p,uint64_t *regs)
 
 unsigned rv_runtime_trap(uint64_t *regs,uint64_t cause)
 {
-    struct app *p=running;
-    if (cause==(UINT64_C(1)<<63|5)) {
-        if (!p->streaming || rv_time()>=p->deadline) { return finish(p,124); }
+    unsigned hart=rv_hart();
+    struct app *p=running[hart];
+    bool timer=cause==(UINT64_C(1)<<63|5);
+    if (!p->user_trapped) { p->user_trapped=rv_time(); }
+    if (timer) { __atomic_fetch_or(&preempted_harts,1u<<hart,__ATOMIC_RELAXED); }
+    if (hart!=owner_hart) {
+        /* Only U-mode runs here. The boot hart replays synchronous traps,
+         * keeping file, network, pipe, and page operations on their owner. */
+        p->deferred=!timer || rv_time()>=p->deadline;
+    } else if (timer) {
+        if ((!p->streaming && !p->deferred) || rv_time()>=p->deadline) { return finish(p,124); }
     } else {
+        bool deferred=p->deferred;
+        p->deferred=false;
         if (cause==15) {
             uint64_t address;
             __asm__ volatile("csrr %0,stval" : "=r"(address));
             if (address>=RV_USER_CODE && address<USER_TOP) {
                 unsigned slot=(unsigned)((address-RV_USER_CODE)/RV_PAGE);
-                if ((p->leaf[slot]&USER_COW) && make_private(p,slot)) { return 0; }
+                if ((p->leaf[slot]&USER_COW) && make_private(p,slot)) {
+                    if (deferred) { goto yield; }
+                    return 0;
+                }
             }
         }
         if (cause!=8) { rv_print("RV64: user exception\n");return finish(p,125); }
@@ -1201,10 +1438,13 @@ unsigned rv_runtime_trap(uint64_t *regs,uint64_t cause)
         regs[RV_SEPC]+=4;
         int64_t result=syscall(p,regs);
         if (p->pipe_wait==PIPE_READY) {
-            regs[RV_A0]=(uint64_t)result;return 0;
+            regs[RV_A0]=(uint64_t)result;
+            if (deferred) { goto yield; }
+            return 0;
         }
         regs[RV_SEPC]-=4;
     }
+yield:
     memcpy(p->context,regs,sizeof(p->context));
     p->entry=regs[RV_SEPC];p->resumed=true;
     rv_satp(rv_kernel_satp);
@@ -1226,11 +1466,13 @@ void rv_runtime_boot(const uint64_t *kernel_root,uintptr_t dtb)
     if (mounted==FS_OK) {
         rv_print("RV64 persistent /data: writable\n");
     } else if (mounted!=FS_UNSUPPORTED) { rv_print("RV64 persistent /data unavailable\n"); }
+    (void)virtio_rng_ready();
     (void)rv_net_start();
     struct page_stats before=pages_stats();
     struct heap_stats heap_before=heap_get_stats();
     struct app_args args;
     shared_root=kernel_root;owner_hart=rv_hart();
+    worker_online=rv_smp_ensure_worker(owner_hart);
     if (!app_args_parse("/boot/SHELL.ELF",&args) || !load(apps,&args)) { rv_fail("RV64 load SHELL.ELF"); }
     execute(apps,UINT64_MAX,NULL);
     int result=apps[0].status;
@@ -1238,7 +1480,7 @@ void rv_runtime_boot(const uint64_t *kernel_root,uintptr_t dtb)
     for (unsigned i=0;i<sizeof(user_page_refs);++i) {
         if (user_page_refs[i]) { rv_fail("RV64 shell leaked a user page reference"); }
     }
-    if (result || udp_open_count() || pages_stats().free_pages!=before.free_pages ||
+    if (result || udp_open_count() || tcp_open_count() || pages_stats().free_pages!=before.free_pages ||
         heap_get_stats().objects!=heap_before.objects || !heap_check() ||
         (data_volume.ready && device.write && persist_sync(&data_volume)!=FS_OK) ||
         platform_storage_quiesce()!=BLOCK_OK) { rv_fail("RV64 shell exit or resource cleanup"); }
@@ -1246,5 +1488,8 @@ void rv_runtime_boot(const uint64_t *kernel_root,uintptr_t dtb)
     if (cow_copies && cow_promotions) {
         rv_print("PASS: RV64 fork copied shared pages and promoted private pages on write\n");
     }
+    if (worker_dispatches) { rv_print("PASS: RV64 foreground children ran on the secondary hart\n"); }
+    if (pipeline_overlaps) { rv_print("PASS: RV64 pipeline user slices overlapped across harts\n"); }
+    if (preempted_harts==((1u<<RV_HARTS)-1)) { rv_print("PASS: RV64 timer preempted user execution on both harts\n"); }
     rv_print("PASS: RV64 native shell exited and restored allocator baseline\n");
 }

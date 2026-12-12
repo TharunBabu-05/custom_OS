@@ -52,7 +52,7 @@ static void worker_loop(void)
 
 void rv_secondary(unsigned long hart,unsigned long boot)
 {
-    rv_init_hart(RV_SIP_SOFT);
+    rv_init_hart(RV_SIP_SOFT|RV_SIP_TIMER);
     __atomic_store_n(&online,1,__ATOMIC_RELEASE);
     if (__atomic_load_n(&selftest_mode,__ATOMIC_ACQUIRE)) {
         wait_for(&received[hart],1);
@@ -69,12 +69,9 @@ bool rv_smp_ensure_worker(unsigned boot)
     unsigned secondary=boot^1;
     host_worker_hart=secondary;
     if (!__atomic_load_n(&online,__ATOMIC_ACQUIRE)) {
-        long st=rv_sbi(0x48534d,2,secondary,0,0);
-        if (st==0) {
-            /* Already started externally; wait briefly for loop readiness. */
-        } else if (rv_sbi(0x48534d,0,secondary,(uintptr_t)rv_secondary_start,boot)) {
-            return false;
-        }
+        const long already_started=-6;
+        long started=rv_sbi(0x48534d,0,secondary,(uintptr_t)rv_secondary_start,boot);
+        if (started && started!=already_started) { return false; }
         uint64_t deadline=rv_time()+20000000;
         while (!__atomic_load_n(&online,__ATOMIC_ACQUIRE)) {
             if (rv_time()>=deadline) { return false; }
@@ -90,6 +87,7 @@ bool rv_smp_ensure_worker(unsigned boot)
 bool rv_smp_worker_start(void (*fn)(void *),void *arg)
 {
     if (!fn || !__atomic_load_n(&worker_loop_ready,__ATOMIC_ACQUIRE)) { return false; }
+    if (__atomic_load_n(&worker_done_seq,__ATOMIC_ACQUIRE)!=worker_seq) { return false; }
     uint64_t seq=worker_seq+1;
     worker_fn=fn;
     worker_arg=arg;

@@ -110,6 +110,47 @@ also passed the shared shell, exec, fork, pipeline and persistence matrix
 with AArch64 and x86_64.
 [RV64 copy-on-write boot ZIP](../image_files/OurOS-QEMU-RV64-cow.zip)
 
+### December 14–20, 2026 plan
+
+The week's priority is to run ordinary RV64 user processes on both QEMU
+harts and carry the port from connected UDP to an EL0 TCP client and server.
+The existing copy-on-write implementation is the memory isolation baseline.
+
+| Date | Work | Acceptance |
+| --- | --- | --- |
+| Mon 14 Dec | Define per-hart execution state, trap ownership, and runnable-task handoff. Use the existing SBI worker for a bounded foreground child slice. | A normal EL0 child runs on the secondary hart and returns its status. The same program works with one hart. |
+| Tue 15 Dec | Run eligible pipeline stages on both harts. Keep storage and other unsynchronized syscalls on the boot hart while defining how pipe readiness and cancellation cross harts. | Demonstrate overlapping EL0 execution on distinct harts and a hash-matched transfer larger than 32 KiB. Cover backpressure, early close, timeout, and cleanup. |
+| Wed 16 Dec | Stress scheduling, timers, and copy-on-write. Run the shared boot, shell, and persistence matrix as a checkpoint. | Repeated fork and pipeline runs restore page and handle counts. Timer preemption works on both harts and the single-hart path still passes. |
+| Thu 17 Dec | Connect RV64 VirtIO-net to the shared TCP stack. Wire connect, listen, accept, send, receive, and close for EL0. | A local QEMU fixture verifies streams in both directions, short reads, and orderly EOF. |
+| Fri 18 Dec | Expose TCP descriptor readiness and exercise the same interfaces through an EL0 HTTP client. | Check readable and writable transitions, timeout, refused connections, and descriptor cleanup. Match the HTTP response body against the fixture. |
+| Sat 19 Dec | If the TCP readiness checks pass, enable HTTPS against a local TLS fixture. Use remaining time for a static PIE relocation fixture. | HTTPS matches the expected body and rejects an incorrect certificate identity. The optional PIE fixture runs after relocation and rejects an out-of-range relocation. |
+| Sun 20 Dec | Run both RV64 boot formats and the cross-architecture suite. Review CI output and package the verified build. | Archive the ELF, flat kernel, and boot disk with verified hashes. Update the capability notes and mark only the gates that passed. |
+
+The five implementation deliverables are secondary-hart dispatch,
+concurrent pipelines, TCP sockets, descriptor readiness with HTTP, and
+HTTPS. If the scheduler or networking gate fails, use the reserved
+verification time to resolve it before adding HTTPS or PIE. Full
+shared-library loading follows the PIE fixture. Pi Bluetooth, live MSI-X,
+and the spare-media write tests remain open hardware gates. The planned
+RV64 checks run in QEMU and require no Pi reflash.
+
+The RV64 ELF and flat-image boots verified secondary-hart child dispatch,
+overlapping pipeline execution, and timer preemption on both harts. The
+single-hart flat boot also passed. The SMP fixture streams 48 KiB through
+4 KiB pipes three times and checks early close and deadline expiry. Fork
+and shell exit return page and handle counts to baseline.
+
+The network tests verified numbered TCP readiness and half-close on
+loopback, a 1,733-byte echo through QEMU's user-mode network, and cleanup
+after a closed-port connection failure. HTTP and HTTPS returned the same
+fixture body. HTTPS rejected a mismatched certificate hostname. The
+cross-architecture matrix passed shell, exec, fork, pipelines, and
+persistence on AArch64, RV64, and x86_64.
+
+Tasks 11, 13, and 14 passed. Task 15 passed the static PIE relocation and
+out-of-range rejection checks. Dynamic shared-library loading remains open.
+[Verified RV64 SMP and networking ZIP](../image_files/OurOS-QEMU-RV64-smp-network.zip)
+
 ## Batch 4 — AArch64 concurrency and storage scale
 
 | ID | Deliverable | Complete when |
