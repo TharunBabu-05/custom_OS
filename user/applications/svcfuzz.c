@@ -90,8 +90,49 @@ static int thread_cases(void *argument)
     return 0;
 }
 
+static int filter_matrix(void)
+{
+    int64_t child=uos_fork();
+    if (child<0) { return failure(UOS_SYS_FORK,0); }
+    if (child) {
+        int64_t code=uos_wait((uint64_t)child);
+        if (code>0 && code<=UOS_SYS_LAST+2) { return failure((unsigned)code-1,0); }
+        if (code) { return failure(UOS_SYS_WAIT,0); }
+        child=uos_fork();
+        if (child<0) { return failure(UOS_SYS_FORK,0); }
+        if (child) {
+            int status=0;
+            return uos_call4(UOS_SYS_WAITPID,(uint64_t)child,(uintptr_t)&status,0,0)!=child ||
+                   status!=UOS_SIGSYS ? failure(UOS_SYS_EXIT,0) : 0;
+        }
+        struct uos_syscall_filter kill={0};
+        kill.rule[UOS_SYS_EXIT]=UOS_FILTER_KILL;
+        if (uos_filter_restrict(&kill)) { return failure(UOS_SYS_POLICY_RESTRICT,0); }
+        (void)uos_call2(UOS_SYS_EXIT,0,0);
+        return failure(UOS_SYS_EXIT,0);
+    }
+
+    struct uos_syscall_filter rules={0};
+    /* Exercise all published errno values through the policy dispatcher.
+     * Leave EXIT available so the test child can always be collected. */
+    for (unsigned call=1;call<=UOS_SYS_LAST;++call) {
+        rules.rule[call]=(uint8_t)(1+(call-1)%(unsigned)(-UOS_EOWNERDEAD));
+    }
+    if (uos_filter_restrict(&rules)) { return failure(UOS_SYS_POLICY_RESTRICT,0); }
+    for (unsigned call=1;call<=UOS_SYS_LAST;++call) {
+        if (uos_call(call,0,0,0,0,0,0)!=-(int64_t)rules.rule[call]) {
+            (void)uos_call2(UOS_SYS_EXIT,call+1,0);
+            return 1;
+        }
+    }
+    unsigned result=uos_call(UOS_SYS_LAST+1,0,0,0,0,0,0)==UOS_ERROR ? 0 : UOS_SYS_LAST+2;
+    (void)uos_call2(UOS_SYS_EXIT,result,0);
+    return 1;
+}
+
 int app_main(void)
 {
+    if (filter_matrix()) { return 1; }
     const uint32_t seed=UINT32_C(0x85459731);
     struct shared_word word={0};
     int64_t tid=uos_thread_create(thread_cases,&word,0);

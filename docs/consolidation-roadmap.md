@@ -81,6 +81,19 @@ Freeze new features for this window. The goal is structural, not functional.
 roughly 2,000 lines; SMP stress passes 100 cycles; no ABI drift;
 `check-doc-sync.ps1` still passes.
 
+The [version 1 syscall table](syscall-abi-v1.tsv) defines the syscall
+numbers, published errors and permission/filter constants.
+`python scripts/syscall-abi.py` checks the generated blocks in
+`include/user_abi.h`. The kernel's public process interface remains
+`include/process.h`. The exception path enters the dispatcher in
+`kernel/syscall/` and the implementations share a private process header.
+
+The QEMU gate runs the syscall sweep, filter checks, permission suite and
+the [worker lifecycle stress test](../scripts/test-smp-lifecycle.py).
+On Pi 5, `smpstop` parks online workers so `smpstart` can resume them
+without another firmware CPU_ON. `smpstop park` exercises the same
+resident stop in QEMU. System shutdown retains the PSCI power-off path.
+
 ## P2 — Close the Pi 5 hardware gaps (6–12 weeks)
 
 The direct-cable wired stack already has real evidence: a bound DHCP lease,

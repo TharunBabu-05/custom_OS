@@ -2088,6 +2088,8 @@ if ($Services) {
 }
 if ($ProcessPolicy) {
     $echoPass='PASS: restricted service rejected a descriptor and echoed a message.'
+    $bootBytes=260097L*512
+    $bootHash=Range-Hash $source 0 $bootBytes
     foreach ($case in @(@('cortex-a53','off'),@('cortex-a76','on'))) {
         $name="process-policy-$($case[0])"
         $disk=Join-Path $ProjectRoot ('build/usb-tests/'+$name+'-'+[guid]::NewGuid().ToString('N')+'.img')
@@ -2100,12 +2102,14 @@ if ($ProcessPolicy) {
                 'svc start -n limited -m 0 /boot/LIMCHK.ELF service limited','svc status limited',
                 'appexec /boot/LIMCHK.ELF client limited','svc restart limited','svc status limited',
                 'appexec /boot/LIMCHK.ELF client limited','svc stop limited',
-                'appexec /boot/PORTS.ELF','fileinfo','storagetest','datacheck','pwd','halt'
+                'appexec /boot/PORTS.ELF','fileinfo','storagetest','datacheck',
+                'auditinfo','appterm 5 /boot/AUDITD.ELF verify','pwd','halt'
             ) @('PASS: irreversible permissions, inheritance, exec and handle cleanup.',
                 'PASS: mask 0 denies file mutations, sockets and child creation.',
                 'PASS: pipeline inheritance permits pipe output and refuses file redirection.',
-                $echoPass,'No listening ports.','Open files: 0/16','PASS: read-only storage','matches_mounted=yes'
-            ) 5 'ouros.startup=shell'
+                $echoPass,'No listening ports.','Open files: 0/16','PASS: read-only storage','matches_mounted=yes',
+                'PASS: audit chain and requested checkpoint verified.'
+            ) 6 'ouros.startup=shell'
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
             $serviceRows=[regex]::Matches($log,'> svc status limited\r?\nService name=limited depends=- enabled=yes active=yes launches=(\d+) restarts=(\d+) [^\r\n]+ pid=(\d+) path=/boot/IPCECHO\.ELF permissions=0\r?\n')
             if ([regex]::Matches($log,'(?m)^policy mask=15\r?$').Count -ne 2 -or
@@ -2113,7 +2117,8 @@ if ($ProcessPolicy) {
                 $serviceRows.Count -ne 2 -or $serviceRows[0].Groups[1].Value -ne '1' -or
                 $serviceRows[1].Groups[1].Value -ne '2' -or $serviceRows[1].Groups[2].Value -ne '1' -or
                 $serviceRows[0].Groups[3].Value -eq $serviceRows[1].Groups[3].Value -or
-                (Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw "$name permission, supervisor or storage results differ" }
+                $log -notmatch 'Audit records=[1-9]\d*' -or
+                (Range-Hash $disk 0 $bootBytes) -ne $bootHash) { throw "$name permission, supervisor, audit or boot results differ" }
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     }
     if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Delivery changed' }
@@ -2225,6 +2230,8 @@ if ($WorkerKernel) {
     return
 }
 if ($Governance) {
+    $bootBytes=260097L*512
+    $bootHash=Range-Hash $source 0 $bootBytes
     foreach ($profile in @(
         @{Name='governance-nc';Cpu='cortex-a53';Virt='off';Cache='nc';Cpus=1},
         @{Name='governance-smp';Cpu='cortex-a76';Virt='on';Cache='wb-user';Cpus=4}
@@ -2243,14 +2250,17 @@ if ($Governance) {
             $actions+=@('appshell',@{Text='run /boot/GOVCHK.ELF groups';Delay=2400},
                 @{Text='run /boot/GOVCHK.ELF filter';Delay=1800},'exit','fileinfo')
             if ($profile.Cpus -gt 1) { $actions+=@('smpirq off','smpstop') }
-            $actions+=@('pwd','halt')
-            Session $disk $profile.Name $profile.Cpu $profile.Virt $actions $expected 2 "ouros.startup=shell ouros.cache=$($profile.Cache)" $false $false $false $profile.Cpus
+            $actions+=@('auditinfo','appterm 5 /boot/AUDITD.ELF verify','pwd','halt')
+            $expected+='PASS: audit chain and requested checkpoint verified.'
+            Session $disk $profile.Name $profile.Cpu $profile.Virt $actions $expected 3 "ouros.startup=shell ouros.cache=$($profile.Cache)" $false $false $false $profile.Cpus
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$($profile.Name).log")
             if ([regex]::Matches($log,'(?m)^child exit=0\s*$').Count -ne 2 -or
                 ($profile.Cpus -gt 1 -and [regex]::Matches($log,'PASS: OurHV guest boot').Count -ne 2) -or
-                (Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw "$($profile.Name) results or disk readback differ" }
+                $log -notmatch 'Audit records=[1-9]\d*' -or
+                (Range-Hash $disk 0 $bootBytes) -ne $bootHash) { throw "$($profile.Name) results, audit or boot readback differ" }
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     }
+    if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Delivery changed' }
     return
 }
 if ($Containers) {

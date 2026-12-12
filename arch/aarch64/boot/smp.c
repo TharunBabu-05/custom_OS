@@ -80,7 +80,7 @@ static unsigned user_pending;
 static uint64_t user_request,user_retry,user_timer_grace;
 static struct {
     struct smp_user_slice *slice;
-    uint64_t kernel_root,request,interrupt;
+    uint64_t kernel_root,request,interrupt,cancel;
 } user_jobs[SMP_WORKER_LIMIT];
 static uint64_t hv_sequence;
 static unsigned hv_pending;
@@ -233,7 +233,7 @@ CPU_LIFECYCLE_CODE void smp_worker_exception(struct smp_worker *w,struct excepti
     uint64_t request=acquire(&user_jobs[slot].request);
     if (request && (f->spsr&15)==0 && (f->vector==8 || f->vector==9)) {
         struct smp_user_slice *slice=user_jobs[slot].slice;
-        if (process_slice_syscall(slice,f)) { return; }
+        if (acquire(&user_jobs[slot].cancel)!=request && process_slice_syscall(slice,f)) { return; }
         bool irq_ok=true,expired=false;
         bool local=acquire(&w->timer_local);
         if (f->vector==9) {
@@ -281,6 +281,13 @@ static void execute_user(struct smp_worker *w,uint64_t request)
     unsigned slot=(unsigned)(w-smp_workers);
     uint64_t flags=irq_save();
     struct smp_user_slice *slice=user_jobs[slot].slice;
+    if (acquire(&user_jobs[slot].cancel)==request) {
+        slice->begin=slice->end=timer_ticks();
+        slice->irq_ok=false;
+        irq_restore(flags);
+        publish(&w->reply,request);
+        return;
+    }
     publish(&user_jobs[slot].request,request);
     mmu_switch_context(slice->ttbr0);
     uint64_t begin=timer_ticks();
@@ -634,10 +641,10 @@ bool smp_shutdown(void)
     return release_ipi() && clean;
 }
 
-static void park_workers(unsigned mask)
+static unsigned park_workers(unsigned mask)
 {
     if (!irq_release_worker_serial(mask)) {
-        console_write("CPU park refused: UART IRQ route still owned.\n");return;
+        console_write("CPU park refused: UART IRQ route still owned.\n");return 0;
     }
     unsigned count=0;
     for (unsigned i=0;i<worker_count;++i) {
@@ -651,6 +658,7 @@ static void park_workers(unsigned mask)
         }
     }
     console_write("Secondary CPUs parked=");console_u64(count);console_write("\n");
+    return count;
 }
 
 static void information(void)
@@ -792,6 +800,31 @@ static void irq_mode(bool enable)
     console_write("Secondary SGI routes ready.\n");
 }
 
+/* A reusable stop leaves cores resident in EL1. Terminal system shutdown
+ * still uses PSCI and verifies that stacks can be released. */
+static bool stop_resident_workers(void)
+{
+    if (batch_mask || user_pending || hv_pending) { return false; }
+    unsigned mask=resident_mask();
+    unsigned residents=0;
+    for (unsigned i=0;i<worker_count;++i) {
+        if (!(mask&(1u<<i))) { continue; }
+        if (smp_workers[i].retained || acquire(&worker_spis[i].intid)) { return false; }
+        ++residents;
+    }
+    if (park_workers(mask)!=residents) { return false; }
+    if (ipi_controller && (!route_workers(mask,false) || !release_ipi())) { return false; }
+    if (mask) {
+        for (unsigned i=0;i<worker_count;++i) {
+            if ((mask&(1u<<i)) && !smp_memory_reclaim(i)) { return false; }
+        }
+        pages_magazine_drain(SMP_LOCK_BOOT,false);
+    }
+    queue.lock=(struct smp_lock){0};
+    queue_unverified=false;
+    return true;
+}
+
 static bool ipi_exchange(unsigned mask,unsigned op,unsigned *replies)
 {
     *replies=0;
@@ -881,13 +914,16 @@ void smp_user_kick(void)
         const struct smp_user_slice *s=user_jobs[i].slice;
         uint64_t begin=acquire(&s->begin);
         uint64_t grace=!s->budgeted && acquire(&w->timer_local) ? user_timer_grace : 0;
-        if (!begin || (int64_t)(now-smp_slice_deadline(s,begin))<(int64_t)grace) { continue; }
+        bool cancelling=acquire(&user_jobs[i].cancel)==user_request;
+        if (!cancelling && (!begin || (int64_t)(now-smp_slice_deadline(s,begin))<(int64_t)grace)) { continue; }
         if (acquire(&user_jobs[i].interrupt)!=user_request || (int64_t)(now-user_retry)>=0) {
             publish(&user_jobs[i].interrupt,user_request);
             targets|=(uint8_t)acquire(&w->irq_state);
         }
     }
-    if (targets) { (void)gic_sgi_send(ipi_controller,targets);user_retry=now+timer_frequency()/500+1; }
+    if (targets && ipi_controller) {
+        (void)gic_sgi_send(ipi_controller,targets);user_retry=now+timer_frequency()/500+1;
+    }
 }
 
 void smp_user_round(struct smp_user_slice *slices,unsigned worker_mask,uint64_t kernel_root,
@@ -900,6 +936,7 @@ void smp_user_round(struct smp_user_slice *slices,unsigned worker_mask,uint64_t 
         user_jobs[i].slice=&slices[index++];
         user_jobs[i].kernel_root=kernel_root;
         publish(&user_jobs[i].interrupt,0);
+        publish(&user_jobs[i].cancel,0);
         pending|=1u<<i;
     }
     for (unsigned i=0;i<worker_count;++i) {
@@ -910,6 +947,7 @@ void smp_user_round(struct smp_user_slice *slices,unsigned worker_mask,uint64_t 
     user_request=request;user_pending=pending;user_retry=start;
     wake_workers();
     if (run_boot) { run_boot(context); }
+    bool cancelling=false;
     while (pending) {
         smp_user_kick();
         for (unsigned i=0;i<worker_count;++i) {
@@ -924,8 +962,18 @@ void smp_user_round(struct smp_user_slice *slices,unsigned worker_mask,uint64_t 
         }
         user_pending=pending;
         if (pending && timer_ticks()-start>=hz) {
-            console_write("FATAL: secondary EL0 quiescence unverified. App mappings retained. Reboot.\n");
-            cpu_halt();
+            if (cancelling) {
+                /* Workers still own frame pointers and may still execute on
+                 * the app mappings. Never unwind the caller in this state. */
+                console_write("FATAL: secondary EL0 cancellation unacknowledged. App mappings retained. Reboot.\n");
+                cpu_halt();
+            }
+            for (unsigned i=0;i<worker_count;++i) {
+                if (pending&(1u<<i)) { publish(&user_jobs[i].cancel,request); }
+            }
+            wake_workers();
+            cancelling=true;
+            start=timer_ticks();
         }
         __asm__ volatile("yield");
     }
@@ -1382,12 +1430,21 @@ bool smp_command(const char *line,const void *dtb)
     if (cmd==MEMORY && *arg && (!app_args_uint(arg,SMP_MEMORY_MAX_ROUNDS,&rounds) || !rounds)) {
         console_write("Usage: smpmem [1..16]\n");return true;
     }
-    if (*arg && !targeted && cmd!=IRQ && cmd!=MEMORY && !map &&
+    bool park_only=cmd==STOP && arg[0]=='p' && arg[1]=='a' && arg[2]=='r' && arg[3]=='k' && !arg[4];
+#ifdef OUROS_PI5
+    if (cmd==STOP && !*arg) { park_only=true; }
+#endif
+    if (*arg && !targeted && cmd!=IRQ && cmd!=MEMORY && !map && !park_only &&
         ((cmd!=SUBMIT && cmd!=QUEUE) || !app_args_uint(arg,cmd==QUEUE ? QUEUE_LIMIT : MAX_ROUNDS,&rounds) || !rounds)) {
         console_write("Invalid SMP arguments. smpsubmit accepts 1..1024 rounds, smpqueue accepts 1..256 jobs.\n");return true;
     }
     if (cmd==STOP) {
-        console_write(smp_shutdown() ? "Secondary CPU stacks released.\n" : "Some secondary CPU stacks are retained.\n");
+        if (park_only) {
+            console_write(stop_resident_workers() ? "Secondary CPUs stopped; restart available.\n" :
+                                                   "Secondary CPU park or cleanup unverified.\n");
+        } else {
+            console_write(smp_shutdown() ? "Secondary CPU stacks released.\n" : "Some secondary CPU stacks are retained.\n");
+        }
         return true;
     }
     if (cmd==WAIT || cmd==CANCEL) { collect_batch(cmd==CANCEL);return true; }
