@@ -1,10 +1,212 @@
-# Real Raspberry Pi 5 proof
+# Raspberry Pi 5 hardware evidence
 
-Run `& scripts/verify-proof.ps1 -Update` from the repository root to regenerate
-the capture matrix below. Pass `-Capture` with a list of transcript paths to
-audit other runs. The verifier records the assertions printed by the Pi,
-checks available cleanup and storage diagnostics, and reports transcript
-errors with line numbers.
+Run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-proof.ps1 -All` from the repository root to check the archive. Add `-Update` to regenerate this matrix and the root README feature table. Use `-Capture` with a transcript path for strict replay of a fresh run.
+
+Each capture is listed in [captures.json](captures.json) with its date, board, known build commit, scope, counts, anomalies and normalized SHA-256 hash. For a new capture, archive the text and review its context before adding a record. Historical failures and intentional negative tests remain in the archive.
+
+<!-- verify-proof:begin -->
+## Capture verification matrix
+
+**192 captures classified.** PASS counts printed assertions. FAIL counts explicit FAIL and fatal or panic lines. Other diagnostics and known limitations appear in the last column. A zero count only means the transcript has no matching lines. `Unrecorded` means the build commit could not be established. [Capture metadata and SHA-256 hashes](captures.json)
+
+| Capture | Date | Board | Commit | Scope | PASS | FAIL | Known anomalies and diagnostics |
+| --- | --- | --- | --- | --- | ---: | ---: | --- |
+| [pi5-automatic-trial-health-2026-12-12.txt](pi5-automatic-trial-health-2026-12-12.txt) | 2026-12-12 | Pi 5 (header UART) | Unrecorded | Automatic health gate on a rejected trial and an accepted trial | 9 | 0 | The signed broken application was an intentional negative test. Four NUL reset bytes and trailing whitespace were removed. |
+| [pi5-release-acceptance-2026-12-12.txt](pi5-release-acceptance-2026-12-12.txt) | 2026-12-12 | Pi 5 (header UART) | Unrecorded | Signed A/B commit, ordinary reboot and physical watchdog fallback | 9 | 0 | The capture starts at the slot A shell. Four NUL bytes at reset boundaries were removed. |
+| [pi5-slot-b-cold-boot-2026-12-12.txt](pi5-slot-b-cold-boot-2026-12-12.txt) | 2026-12-12 | Pi 5 (header UART) | Unrecorded | Cold boot into slot B with v7 integrity, PAN and EL0 checks | 8 | 0 | Three NUL reset bytes were removed from the transcript. |
+| [pi5-hardware-acceptance-2026-12-05.txt](pi5-hardware-acceptance-2026-12-05.txt) | 2026-12-05 | Pi 5 (header UART) | `b6d669b` | Physical platform, core OS, security, shell, storage and networking matrix | 37 | 0 | The capture records a first-run keyring failure and later USB keyboard waiting status alongside successful checks. |
+| [pi5-firmware-dtb-high-2026-11-29.txt](pi5-firmware-dtb-high-2026-11-29.txt) | 2026-11-29 | Pi 5 (header UART) | Unrecorded | Firmware boot with DTB relocated to 32 MiB | 0 | 0 | None recorded |
+| [pi5-tcp-server-2026-11-29.txt](pi5-tcp-server-2026-11-29.txt) | 2026-11-29 | Pi 5 (UART profile unrecorded) | Unrecorded | TCP server | 6 | 0 | None recorded |
+| [pi5-timer-deadlines-and-sd-2026-11-29.txt](pi5-timer-deadlines-and-sd-2026-11-29.txt) | 2026-11-29 | Pi 5 (UART profile unrecorded) | Unrecorded | Timer deadlines and SD | 6 | 0 | None recorded |
+| [pi5-asids-2026-11-28.txt](pi5-asids-2026-11-28.txt) | 2026-11-28 | Pi 5 (UART profile unrecorded) | Unrecorded | ASIDs | 9 | 0 | None recorded |
+| [pi5-cached-text-usb-2026-11-28.txt](pi5-cached-text-usb-2026-11-28.txt) | 2026-11-28 | Pi 5 (header UART) | Unrecorded | Cached text USB | 3 | 0 | None recorded |
+| [pi5-cached-user-2026-11-28.txt](pi5-cached-user-2026-11-28.txt) | 2026-11-28 | Pi 5 (header UART) | Unrecorded | Cached user | 11 | 0 | `App load failed:` x5 |
+| [pi5-four-cpu-el0-2026-11-28.txt](pi5-four-cpu-el0-2026-11-28.txt) | 2026-11-28 | Pi 5 (UART profile unrecorded) | Unrecorded | Four simultaneous EL0 processes, secondary timer preemption and cleanup | 0 | 0 | None recorded |
+| [pi5-idle-deadlines-2026-11-28.txt](pi5-idle-deadlines-2026-11-28.txt) | 2026-11-28 | Pi 5 (UART profile unrecorded) | Unrecorded | Idle deadlines | 4 | 0 | `App load failed:` x2 |
+| [pi5-memory-benchmark-dtb-2026-11-28.txt](pi5-memory-benchmark-dtb-2026-11-28.txt) | 2026-11-28 | Pi 5 (UART profile unrecorded) | Unrecorded | Memory benchmark DTB | 3 | 0 | None recorded |
+| [pi5-scalar-syscalls-partial-2026-11-28.txt](pi5-scalar-syscalls-partial-2026-11-28.txt) | 2026-11-28 | Pi 5 (UART profile unrecorded) | Unrecorded | Scalar syscalls partial | 4 | 0 | Worker syscall coverage reached mask 0xf. The exec and policy checks hit their time limit. |
+| [pi5-segmented-elf-2026-11-28.txt](pi5-segmented-elf-2026-11-28.txt) | 2026-11-28 | Pi 5 (UART profile unrecorded) | Unrecorded | Segmented ELF | 3 | 0 | None recorded |
+| [pi5-shared-pmm-2026-11-28.txt](pi5-shared-pmm-2026-11-28.txt) | 2026-11-28 | Pi 5 (UART profile unrecorded) | Unrecorded | Shared PMM | 3 | 0 | None recorded |
+| [pi5-worker-timers-2026-11-28.txt](pi5-worker-timers-2026-11-28.txt) | 2026-11-28 | Pi 5 (UART profile unrecorded) | Unrecorded | Worker timers | 3 | 0 | None recorded |
+| [pi5-writeback-heap-2026-11-28.txt](pi5-writeback-heap-2026-11-28.txt) | 2026-11-28 | Pi 5 (UART profile unrecorded) | Unrecorded | Writeback heap | 5 | 0 | None recorded |
+| [pi5-core-smp-vm-dma-2026-11-27.txt](pi5-core-smp-vm-dma-2026-11-27.txt) | 2026-11-27 | Pi 5 (header UART) | Unrecorded | Concurrent EL0, demand paging, TLB remap and cached RP1 DMA | 10 | 0 | None recorded |
+| [pi5-ethernet-recovery-2026-11-27.txt](pi5-ethernet-recovery-2026-11-27.txt) | 2026-11-27 | Pi 5 (UART profile unrecorded) | Unrecorded | Ethernet recovery | 3 | 0 | TCP and carrier recovery passed. The UDP echo timed out. `child exit=1` x1 |
+| [pi5-gem-tx-ring-2026-11-27.txt](pi5-gem-tx-ring-2026-11-27.txt) | 2026-11-27 | Pi 5 (UART profile unrecorded) | Unrecorded | GEM TX ring | 6 | 0 | None recorded |
+| [pi5-storage-migration-power-cut-2026-11-27.txt](pi5-storage-migration-power-cut-2026-11-27.txt) | 2026-11-27 | Pi 5 (UART profile unrecorded) | Unrecorded | v4-to-v5 import and v5 interrupted-write recovery | 1 | 0 | None recorded |
+| [pi5-udp-probes-2026-11-27.txt](pi5-udp-probes-2026-11-27.txt) | 2026-11-27 | Pi 5 (UART profile unrecorded) | Unrecorded | UDP probes | 2 | 0 | Three distinct probes matched. The Pi also recorded two mismatched replies and five full-queue drops. |
+| [pi5-wired-cleanup-2026-11-27.txt](pi5-wired-cleanup-2026-11-27.txt) | 2026-11-27 | Pi 5 (UART profile unrecorded) | Unrecorded | Wired cleanup | 2 | 0 | DHCP produced no OFFER or ACK. The Windows ping targeted the laptop address. |
+| [pi5-wired-dhcp-bound-2026-11-27.txt](pi5-wired-dhcp-bound-2026-11-27.txt) | 2026-11-27 | Pi 5 (UART profile unrecorded) | Unrecorded | Wired DHCP bound | 0 | 0 | Windows recorded three T1 ACKs. The Pi excerpt ends before its renewal counter advances. |
+| [pi5-wired-dhcp-probe-2026-11-27.txt](pi5-wired-dhcp-probe-2026-11-27.txt) | 2026-11-27 | Pi 5 (UART profile unrecorded) | Unrecorded | Wired DHCP probe | 1 | 0 | The capture verifies cancellation and cleanup. OFFER and ACK remained unobserved. |
+| [pi5-wired-dhcp-timeout-2026-11-27.txt](pi5-wired-dhcp-timeout-2026-11-27.txt) | 2026-11-27 | Pi 5 (UART profile unrecorded) | Unrecorded | Wired DHCP timeout | 1 | 1 | Three Discover requests received no frames. Application resource restoration failed. `FAIL:` x1 |
+| [pi5-wired-renewal-timeout-2026-11-27.txt](pi5-wired-renewal-timeout-2026-11-27.txt) | 2026-11-27 | Pi 5 (UART profile unrecorded) | Unrecorded | Wired renewal timeout | 2 | 0 | No lease bound. Renewal was refused and the Windows ping did not prove the Pi address. |
+| [pi5-ethernet-recovery-initial-2026-11-26.txt](pi5-ethernet-recovery-initial-2026-11-26.txt) | 2026-11-26 | Pi 5 (UART profile unrecorded) | Unrecorded | Ethernet recovery initial | 3 | 0 | UDP passed. TCP reached the process deadline before completing. `child exit=124` x1 |
+| [pi5-event-wait-2026-11-26.txt](pi5-event-wait-2026-11-26.txt) | 2026-11-26 | Pi 5 (header UART) | Unrecorded | Event wait | 4 | 0 | None recorded |
+| [pi5-file-mappings-2026-11-26.txt](pi5-file-mappings-2026-11-26.txt) | 2026-11-26 | Pi 5 (header UART) | Unrecorded | Read-only and private EL0 file mappings and descriptor lifetime | 4 | 0 | None recorded |
+| [pi5-interprocessor-irqs-2026-11-26.txt](pi5-interprocessor-irqs-2026-11-26.txt) | 2026-11-26 | Pi 5 (header UART) | Unrecorded | Interprocessor IRQs | 8 | 0 | None recorded |
+| [pi5-named-ipc-2026-11-26.txt](pi5-named-ipc-2026-11-26.txt) | 2026-11-26 | Pi 5 (header UART) | Unrecorded | Named IPC | 3 | 0 | `App load failed:` x1, `Unknown command.` x1 |
+| [pi5-netstat-idle-2026-11-26.txt](pi5-netstat-idle-2026-11-26.txt) | 2026-11-26 | Pi 5 (UART profile unrecorded) | Unrecorded | Netstat idle | 2 | 0 | None recorded |
+| [pi5-page-placement-2026-11-26.txt](pi5-page-placement-2026-11-26.txt) | 2026-11-26 | Pi 5 (UART profile unrecorded) | Unrecorded | Page placement | 2 | 0 | None recorded |
+| [pi5-process-events-2026-11-26.txt](pi5-process-events-2026-11-26.txt) | 2026-11-26 | Pi 5 (header UART) | Unrecorded | Process events | 3 | 0 | `child exit=125` x1 |
+| [pi5-process-permissions-2026-11-26.txt](pi5-process-permissions-2026-11-26.txt) | 2026-11-26 | Pi 5 (header UART) | Unrecorded | Process permissions | 7 | 0 | None recorded |
+| [pi5-secondary-cores-2026-11-26.txt](pi5-secondary-cores-2026-11-26.txt) | 2026-11-26 | Pi 5 (header UART) | Unrecorded | Secondary cores | 6 | 0 | `shell: unknown command` x1 |
+| [pi5-services-2026-11-26.txt](pi5-services-2026-11-26.txt) | 2026-11-26 | Pi 5 (header UART) | Unrecorded | Services | 2 | 0 | None recorded |
+| [pi5-smp-page-leases-2026-11-26.txt](pi5-smp-page-leases-2026-11-26.txt) | 2026-11-26 | Pi 5 (UART profile unrecorded) | Unrecorded | Smp page leases | 5 | 0 | The UART discarded a line with a receive error. `Serial receive error` x1 |
+| [pi5-smp-page-remap-2026-11-26.txt](pi5-smp-page-remap-2026-11-26.txt) | 2026-11-26 | Pi 5 (UART profile unrecorded) | Unrecorded | Smp page remap | 2 | 0 | `Unknown command.` x1 |
+| [pi5-smp-work-queue-2026-11-26.txt](pi5-smp-work-queue-2026-11-26.txt) | 2026-11-26 | Pi 5 (header UART) | Unrecorded | Smp work queue | 12 | 0 | The UART discarded a line with a receive error. `Serial receive error` x1 |
+| [pi5-socket-readiness-udp-2026-11-26.txt](pi5-socket-readiness-udp-2026-11-26.txt) | 2026-11-26 | Pi 5 (UART profile unrecorded) | Unrecorded | Socket readiness UDP | 2 | 0 | None recorded |
+| [pi5-system-stats-2026-11-26.txt](pi5-system-stats-2026-11-26.txt) | 2026-11-26 | Pi 5 (header UART) | Unrecorded | System stats | 3 | 0 | None recorded |
+| [pi5-tcp-deadlines-2026-11-26.txt](pi5-tcp-deadlines-2026-11-26.txt) | 2026-11-26 | Pi 5 (UART profile unrecorded) | Unrecorded | TCP deadlines | 1 | 0 | None recorded |
+| [pi5-tcp-half-close-2026-11-26.txt](pi5-tcp-half-close-2026-11-26.txt) | 2026-11-26 | Pi 5 (UART profile unrecorded) | Unrecorded | TCP half close | 2 | 0 | None recorded |
+| [pi5-user-timers-2026-11-26.txt](pi5-user-timers-2026-11-26.txt) | 2026-11-26 | Pi 5 (UART profile unrecorded) | Unrecorded | User timers | 2 | 0 | `App load failed:` x1, `child exit=125` x1 |
+| [pi5-worker-recovery-2026-11-26.txt](pi5-worker-recovery-2026-11-26.txt) | 2026-11-26 | Pi 5 (header UART) | Unrecorded | Worker recovery | 9 | 0 | Repeated shell command rejections followed the worker and reboot checks. `shell: unknown command` x22 |
+| [pi5-process-capacity-2026-11-25.txt](pi5-process-capacity-2026-11-25.txt) | 2026-11-25 | Pi 5 (header UART) | Unrecorded | Process capacity | 2 | 0 | None recorded |
+| [pi5-process-trees-2026-11-25.txt](pi5-process-trees-2026-11-25.txt) | 2026-11-25 | Pi 5 (header UART) | Unrecorded | Process trees | 2 | 0 | `child exit=2` x1 |
+| [pi5-scheduling-2026-11-25.txt](pi5-scheduling-2026-11-25.txt) | 2026-11-25 | Pi 5 (header UART) | Unrecorded | Scheduling | 3 | 0 | None recorded |
+| [pi5-archives-pass-2026-11-24.txt](pi5-archives-pass-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | Archives pass | 2 | 0 | Some shell invocations were rejected before the archive checks ran. `shell: unknown command` x2 |
+| [pi5-core-os-2026-11-24.txt](pi5-core-os-2026-11-24.txt) | 2026-11-24 | Pi 5 (header UART) | Unrecorded | Core os | 4 | 0 | The missing ELF and unsupported shell command are visible in the transcript. `shell: unknown command` x1, `App load failed:` x1 |
+| [pi5-cpu-atomic-abort-2026-11-24.txt](pi5-cpu-atomic-abort-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | CPU inventory and uncached exclusive-load fault investigation | 0 | 1 | The uncached exclusive-load probe halted the CPU. `FATAL` x1, `CPU halted` x1 |
+| [pi5-descriptors-pass-2026-11-24.txt](pi5-descriptors-pass-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | Descriptors pass | 3 | 0 | A deliberately missing ELF exercised the failure path. `App load failed:` x1, `Unknown command.` x1 |
+| [pi5-ethernet-address-pass-2026-11-24.txt](pi5-ethernet-address-pass-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | Ethernet address pass | 1 | 0 | None recorded |
+| [pi5-ethernet-arp-pass-2026-11-24.txt](pi5-ethernet-arp-pass-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | Ethernet ARP pass | 2 | 0 | None recorded |
+| [pi5-ethernet-arp-setup-2026-11-24.txt](pi5-ethernet-arp-setup-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | Ethernet ARP setup | 1 | 0 | The link negotiated. ARP stopped during MAC setup. |
+| [pi5-ethernet-ipv4-pass-2026-11-24.txt](pi5-ethernet-ipv4-pass-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | Ethernet ipv4 pass | 3 | 0 | None recorded |
+| [pi5-ethernet-link-2026-11-24.txt](pi5-ethernet-link-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | Ethernet link | 1 | 0 | None recorded |
+| [pi5-ethernet-link-pending-2026-11-24.txt](pi5-ethernet-link-pending-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | Ethernet link pending | 1 | 0 | Negotiation stayed pending and the ARP DMA test did not start. |
+| [pi5-ethernet-loopback-2026-11-24.txt](pi5-ethernet-loopback-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | Ethernet loopback | 4 | 0 | None recorded |
+| [pi5-ethernet-mdio-no-reply-2026-11-24.txt](pi5-ethernet-mdio-no-reply-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | Ethernet MDIO no reply | 1 | 0 | GEM responded while the PHY did not answer three MDIO probes. |
+| [pi5-ethernet-phy-reset-2026-11-24.txt](pi5-ethernet-phy-reset-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | Ethernet PHY reset | 1 | 0 | PHY ID was readable while reset was held released. A later probe lost the reply after restoration. |
+| [pi5-ethernet-tcp-pass-2026-11-24.txt](pi5-ethernet-tcp-pass-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | Ethernet TCP pass | 1 | 0 | `child exit=1` x2 |
+| [pi5-ethernet-udp-pass-2026-11-24.txt](pi5-ethernet-udp-pass-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | Ethernet UDP pass | 2 | 0 | The initial echo tried port 4. The listener was on port 4040. `child exit=1` x1 |
+| [pi5-file-handles-pass-2026-11-24.txt](pi5-file-handles-pass-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | File handles pass | 3 | 0 | None recorded |
+| [pi5-media-pass-2026-11-24.txt](pi5-media-pass-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | Media pass | 4 | 0 | None recorded |
+| [pi5-microsd-card-detect-2026-11-24.txt](pi5-microsd-card-detect-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | MicroSD card detect | 1 | 0 | None recorded |
+| [pi5-microsd-cmd17-restore-2026-11-24.txt](pi5-microsd-cmd17-restore-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | MicroSD CMD17 restore | 1 | 0 | None recorded |
+| [pi5-microsd-control0-restore-2026-11-24.txt](pi5-microsd-control0-restore-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | MicroSD control0 restore | 1 | 0 | None recorded |
+| [pi5-microsd-tail-2026-11-24.txt](pi5-microsd-tail-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | MicroSD tail | 5 | 0 | None recorded |
+| [pi5-pcie-inventory-pass-2026-11-24.txt](pi5-pcie-inventory-pass-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | PCIe inventory pass | 1 | 0 | None recorded |
+| [pi5-pipe-chain-2026-11-24.txt](pi5-pipe-chain-2026-11-24.txt) | 2026-11-24 | Pi 5 (header UART) | Unrecorded | Pipe chain | 2 | 0 | None recorded |
+| [pi5-rtc-power-2026-11-24.txt](pi5-rtc-power-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | RTC power | 1 | 0 | RTC read, set, and remount passed. The alarm queries received an invalid firmware response. |
+| [pi5-serial-batch-pass-2026-11-24.txt](pi5-serial-batch-pass-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | Serial batch pass | 2 | 0 | None recorded |
+| [pi5-storage-apps-2026-11-24.txt](pi5-storage-apps-2026-11-24.txt) | 2026-11-24 | Pi 5 (header UART) | Unrecorded | Storage apps | 3 | 0 | None recorded |
+| [pi5-text-pipelines-pass-2026-11-24.txt](pi5-text-pipelines-pass-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | Text pipelines pass | 2 | 0 | `Unknown command.` x1 |
+| [pi5-usb-accessories-boot-selection-2026-11-24.txt](pi5-usb-accessories-boot-selection-2026-11-24.txt) | 2026-11-24 | Pi 5 (header UART) | Unrecorded | USB accessories boot selection | 0 | 0 | An accessory was selected as storage and /boot remained unmounted. |
+| [pi5-usb-keyboard-live-sd-host-2026-11-24.txt](pi5-usb-keyboard-live-sd-host-2026-11-24.txt) | 2026-11-24 | Pi 5 (header UART) | Unrecorded | USB keyboard live SD host | 5 | 0 | `Unknown command.` x1 |
+| [pi5-usb-keyboard-port-2026-11-24.txt](pi5-usb-keyboard-port-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | USB keyboard port | 1 | 0 | A port change was recorded with no attached device at the time of the status sample. |
+| [pi5-v5-file-recovery-2026-11-24.txt](pi5-v5-file-recovery-2026-11-24.txt) | 2026-11-24 | Pi 5 (header UART) | Unrecorded | V5 file recovery | 2 | 0 | None recorded |
+| [pi5-wav-serial-retest-2026-11-24.txt](pi5-wav-serial-retest-2026-11-24.txt) | 2026-11-24 | Pi 5 (UART profile unrecorded) | Unrecorded | WAV serial retest | 1 | 0 | Several early commands returned exit 2 before the input retest. `child exit=2` x8 |
+| [pi5-app-lifecycle-boot-2026-11-22.txt](pi5-app-lifecycle-boot-2026-11-22.txt) | 2026-11-22 | Pi 5 (header UART) | Unrecorded | Phase 6 boot and empty managed-app listing | 0 | 0 | None recorded |
+| [pi5-binary-tools-2026-11-22.txt](pi5-binary-tools-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | Binary tools | 0 | 0 | `child exit=1` x1 |
+| [pi5-data-v5-boot-2026-11-22.txt](pi5-data-v5-boot-2026-11-22.txt) | 2026-11-22 | Pi 5 (header UART) | Unrecorded | Data v5 boot | 0 | 0 | None recorded |
+| [pi5-device-inventory-2026-11-22.txt](pi5-device-inventory-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | Device inventory | 0 | 0 | None recorded |
+| [pi5-dhcp-renewal-2026-11-22.txt](pi5-dhcp-renewal-2026-11-22.txt) | 2026-11-22 | Pi 5 (header UART) | Unrecorded | DHCP renewal | 1 | 0 | None recorded |
+| [pi5-directory-tools-2026-11-22.txt](pi5-directory-tools-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | Directory tools | 0 | 0 | None recorded |
+| [pi5-hotspot-reconnect-2026-11-22.txt](pi5-hotspot-reconnect-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | Hotspot reconnect | 0 | 0 | None recorded |
+| [pi5-link-loss-cleanup-2026-11-22.txt](pi5-link-loss-cleanup-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | Link loss cleanup | 1 | 0 | None recorded |
+| [pi5-network-worker-smoke-2026-11-22.txt](pi5-network-worker-smoke-2026-11-22.txt) | 2026-11-22 | Pi 5 (header UART) | Unrecorded | Network worker smoke | 1 | 0 | `shell: unknown command` x2, `Unknown command.` x1 |
+| [pi5-package-download-2026-11-22.txt](pi5-package-download-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | Package download | 1 | 0 | `Unknown command.` x1 |
+| [pi5-peripheral-irqs-2026-11-22.txt](pi5-peripheral-irqs-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | Peripheral IRQs | 4 | 0 | None recorded |
+| [pi5-pinned-cert-2026-11-22.txt](pi5-pinned-cert-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | Pinned TLS certificate enrollment and hostname checks | 1 | 0 | Unenrolled and wrong-name connections were intentionally rejected. |
+| [pi5-platform-health-2026-11-22.txt](pi5-platform-health-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | Platform health | 0 | 0 | The first RTC read failed validation. The separate device inventory capture records the correction. |
+| [pi5-resource-ownership-2026-11-22.txt](pi5-resource-ownership-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | Resource ownership | 1 | 0 | None recorded |
+| [pi5-rp1-dma-edge-2026-11-22.txt](pi5-rp1-dma-edge-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | RP1 DMA edge | 6 | 0 | None recorded |
+| [pi5-rp1-dma-setup-2026-11-22.txt](pi5-rp1-dma-setup-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | RP1 DMA setup | 2 | 0 | The initial RP1 DMA test reported two setup/readback failures. |
+| [pi5-rp1-gpio-2026-11-22.txt](pi5-rp1-gpio-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | RP1 GPIO | 1 | 0 | GPIO 27 was unexpectedly rejected. |
+| [pi5-rp1-gpio-claims-2026-11-22.txt](pi5-rp1-gpio-claims-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | RP1 GPIO claims | 3 | 0 | Reserved-pin tests exercised deliberate GPIO refusals. |
+| [pi5-rp1-gpio-loop-2026-11-22.txt](pi5-rp1-gpio-loop-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | RP1 GPIO loop | 1 | 0 | Both physical loopback samples reported a signal mismatch. |
+| [pi5-rp1-gpio-pads-2026-11-22.txt](pi5-rp1-gpio-pads-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | RP1 GPIO pads | 3 | 0 | `Unknown command.` x1 |
+| [pi5-rp1-mip-dma-signal-2026-11-22.txt](pi5-rp1-mip-dma-signal-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | RP1 MIP DMA signal | 2 | 0 | MIP was observed. DMA setup failed register readback. |
+| [pi5-rp1-msix-2026-11-22.txt](pi5-rp1-msix-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | RP1 MSI-X | 1 | 0 | Both preflights stopped at bridge validation with an unmapped doorbell. |
+| [pi5-rp1-observation-2026-11-22.txt](pi5-rp1-observation-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | RP1 observation | 2 | 0 | None recorded |
+| [pi5-safe-reboot-2026-11-22.txt](pi5-safe-reboot-2026-11-22.txt) | 2026-11-22 | Pi 5 (header UART) | Unrecorded | Safe reboot | 3 | 0 | `child exit=124` x1, `child exit=130` x1 |
+| [pi5-shell-history-2026-11-22.txt](pi5-shell-history-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | Shell history | 0 | 0 | None recorded |
+| [pi5-shell-streams-2026-11-22.txt](pi5-shell-streams-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | Shell streams | 0 | 0 | None recorded |
+| [pi5-shell-workflows-2026-11-22.txt](pi5-shell-workflows-2026-11-22.txt) | 2026-11-22 | Pi 5 (header UART) | Unrecorded | Shell workflows | 1 | 0 | `child exit=124` x1, `child exit=130` x1 |
+| [pi5-tcp-echo-2026-11-22.txt](pi5-tcp-echo-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | TCP echo | 1 | 0 | None recorded |
+| [pi5-text-tools-2026-11-22.txt](pi5-text-tools-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | Text tools | 0 | 0 | None recorded |
+| [pi5-tls-transcript-2026-11-22.txt](pi5-tls-transcript-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | TLS transcript | 1 | 0 | Altered and unauthenticated handshake cases were intentional negative tests. `Unknown command.` x1 |
+| [pi5-trust-time-2026-11-22.txt](pi5-trust-time-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | Trust time | 2 | 0 | The expired-certificate refusal was an intentional negative check. |
+| [pi5-udp-echo-2026-11-22.txt](pi5-udp-echo-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | UDP echo | 1 | 0 | None recorded |
+| [pi5-usb-inventory-2026-11-22.txt](pi5-usb-inventory-2026-11-22.txt) | 2026-11-22 | Pi 5 (UART profile unrecorded) | Unrecorded | USB inventory | 1 | 0 | None recorded |
+| [pi5-data-v4-mount-2026-11-21.txt](pi5-data-v4-mount-2026-11-21.txt) | 2026-11-21 | Pi 5 (header UART) | Unrecorded | Data v4 mount | 1 | 0 | None recorded |
+| [pi5-datacheck-2026-11-21.txt](pi5-datacheck-2026-11-21.txt) | 2026-11-21 | Pi 5 (header UART) | Unrecorded | Datacheck | 0 | 0 | None recorded |
+| [pi5-heap-resize-2026-11-21.txt](pi5-heap-resize-2026-11-21.txt) | 2026-11-21 | Pi 5 (header UART) | Unrecorded | Heap resize | 1 | 0 | None recorded |
+| [pi5-memory-pressure-2026-11-21.txt](pi5-memory-pressure-2026-11-21.txt) | 2026-11-21 | Pi 5 (UART profile unrecorded) | Unrecorded | Memory pressure | 1 | 0 | None recorded |
+| [pi5-open-shell-2026-11-21.txt](pi5-open-shell-2026-11-21.txt) | 2026-11-21 | Pi 5 (header UART) | Unrecorded | Open shell | 0 | 0 | None recorded |
+| [pi5-startup-v4chk-2026-11-21.txt](pi5-startup-v4chk-2026-11-21.txt) | 2026-11-21 | Pi 5 (header UART) | Unrecorded | Startup v4chk | 1 | 0 | None recorded |
+| [pi5-v4-persistence-2026-11-21.txt](pi5-v4-persistence-2026-11-21.txt) | 2026-11-21 | Pi 5 (UART profile unrecorded) | Unrecorded | V4 persistence | 2 | 0 | None recorded |
+| [pi5-data-restore-2026-11-15.txt](pi5-data-restore-2026-11-15.txt) | 2026-11-15 | Pi 5 (UART profile unrecorded) | Unrecorded | Data restore | 1 | 0 | None recorded |
+| [pi5-data-v2-io-failure-2026-11-15.txt](pi5-data-v2-io-failure-2026-11-15.txt) | 2026-11-15 | Pi 5 (header UART) | Unrecorded | v2 persistent storage I/O failure investigation | 1 | 0 | A USB I/O failure prevented loading the boot shell and the requested data ELF. `App load failed:` x2 |
+| [pi5-environment-exec-2026-11-15.txt](pi5-environment-exec-2026-11-15.txt) | 2026-11-15 | Pi 5 (UART profile unrecorded) | Unrecorded | Environment exec | 0 | 0 | None recorded |
+| [pi5-exec-lookup-2026-11-15.txt](pi5-exec-lookup-2026-11-15.txt) | 2026-11-15 | Pi 5 (UART profile unrecorded) | Unrecorded | Exec lookup | 0 | 0 | None recorded |
+| [pi5-file-publication-2026-11-15.txt](pi5-file-publication-2026-11-15.txt) | 2026-11-15 | Pi 5 (UART profile unrecorded) | Unrecorded | File publication | 0 | 0 | None recorded |
+| [pi5-file-rename-2026-11-15.txt](pi5-file-rename-2026-11-15.txt) | 2026-11-15 | Pi 5 (UART profile unrecorded) | Unrecorded | File rename | 2 | 0 | None recorded |
+| [pi5-persistent-directories-2026-11-15.txt](pi5-persistent-directories-2026-11-15.txt) | 2026-11-15 | Pi 5 (UART profile unrecorded) | Unrecorded | Persistent directories | 2 | 0 | None recorded |
+| [pi5-process-control-2026-11-15.txt](pi5-process-control-2026-11-15.txt) | 2026-11-15 | Pi 5 (header UART) | Unrecorded | Process control | 3 | 0 | None recorded |
+| [pi5-session-profile-2026-11-15.txt](pi5-session-profile-2026-11-15.txt) | 2026-11-15 | Pi 5 (UART profile unrecorded) | Unrecorded | Session profile | 0 | 0 | None recorded |
+| [pi5-shell-jobs-2026-11-15.txt](pi5-shell-jobs-2026-11-15.txt) | 2026-11-15 | Pi 5 (UART profile unrecorded) | Unrecorded | Shell jobs | 0 | 0 | `child exit=130` x1 |
+| [pi5-usb-v2-capacity-2026-11-15.txt](pi5-usb-v2-capacity-2026-11-15.txt) | 2026-11-15 | Pi 5 (header UART) | Unrecorded | USB v2 capacity | 3 | 0 | `Unknown command.` x1 |
+| [pi5-user-allocator-2026-11-15.txt](pi5-user-allocator-2026-11-15.txt) | 2026-11-15 | Pi 5 (header UART) | Unrecorded | User allocator | 2 | 0 | `Unknown command.` x1 |
+| [pi5-user-memory-2026-11-15.txt](pi5-user-memory-2026-11-15.txt) | 2026-11-15 | Pi 5 (header UART) | Unrecorded | User memory | 2 | 0 | `Unknown command.` x1 |
+| [pi5-file-tools-2026-11-14.txt](pi5-file-tools-2026-11-14.txt) | 2026-11-14 | Pi 5 (header UART) | Unrecorded | File tools | 3 | 0 | None recorded |
+| [pi5-pipelines-2026-11-14.txt](pi5-pipelines-2026-11-14.txt) | 2026-11-14 | Pi 5 (header UART) | Unrecorded | Pipelines | 4 | 0 | `App load failed:` x1 |
+| [pi5-shell-programs-2026-11-14.txt](pi5-shell-programs-2026-11-14.txt) | 2026-11-14 | Pi 5 (header UART) | Unrecorded | Shell programs | 6 | 0 | `App load failed:` x1, `child exit=124` x1 |
+| [pi5-stdio-2026-11-14.txt](pi5-stdio-2026-11-14.txt) | 2026-11-14 | Pi 5 (header UART) | Unrecorded | Stdio | 4 | 0 | `App load failed:` x1 |
+| [pi5-el0-applications-2026-11-13.txt](pi5-el0-applications-2026-11-13.txt) | 2026-11-13 | Pi 5 (header UART) | Unrecorded | EL0 applications | 7 | 0 | `Unknown command.` x1 |
+| [pi5-file-task-io-verified-2026-11-13.txt](pi5-file-task-io-verified-2026-11-13.txt) | 2026-11-13 | Pi 5 (UART profile unrecorded) | Unrecorded | File task I/O verified | 7 | 0 | None recorded |
+| [pi5-usb-data-stall-2026-11-13.txt](pi5-usb-data-stall-2026-11-13.txt) | 2026-11-13 | Pi 5 (UART profile unrecorded) | Unrecorded | USB data stall | 0 | 0 | The capture records a USB mass-storage stall. |
+| [pi5-usb-data-write-sync-2026-11-13.txt](pi5-usb-data-write-sync-2026-11-13.txt) | 2026-11-13 | Pi 5 (header UART) | Unrecorded | USB data write sync | 0 | 0 | None recorded |
+| [pi5-user-shell-2026-11-13.txt](pi5-user-shell-2026-11-13.txt) | 2026-11-13 | Pi 5 (header UART) | Unrecorded | User shell | 5 | 0 | None recorded |
+| [pi5-user-tools-2026-11-13.txt](pi5-user-tools-2026-11-13.txt) | 2026-11-13 | Pi 5 (header UART) | Unrecorded | User tools | 14 | 0 | None recorded |
+| [pi5-cooperative-tasks-usb-2026-11-12.txt](pi5-cooperative-tasks-usb-2026-11-12.txt) | 2026-11-12 | Pi 5 (header UART) | Unrecorded | Cooperative tasks USB | 7 | 0 | None recorded |
+| [pi5-dns-hostname-ping-clean-disconnect-2026-11-12.txt](pi5-dns-hostname-ping-clean-disconnect-2026-11-12.txt) | 2026-11-12 | Pi 5 (header UART) | Unrecorded | DNS hostname ping clean disconnect | 7 | 0 | None recorded |
+| [pi5-heap-page-reclamation-2026-11-12.txt](pi5-heap-page-reclamation-2026-11-12.txt) | 2026-11-12 | Pi 5 (header UART) | Unrecorded | Heap page reclamation | 5 | 0 | None recorded |
+| [pi5-live-session-internet-ping-2026-11-12.txt](pi5-live-session-internet-ping-2026-11-12.txt) | 2026-11-12 | Pi 5 (header UART) | Unrecorded | Live session internet ping | 6 | 0 | None recorded |
+| [pi5-mmu-usb-protection-2026-11-12.txt](pi5-mmu-usb-protection-2026-11-12.txt) | 2026-11-12 | Pi 5 (header UART) | Unrecorded | MMU USB protection | 10 | 0 | None recorded |
+| [pi5-timer-irq-usb-2026-11-12.txt](pi5-timer-irq-usb-2026-11-12.txt) | 2026-11-12 | Pi 5 (header UART) | Unrecorded | Timer IRQ USB | 11 | 0 | `Unknown command.` x1 |
+| [pi5-dhcp-ack-port-verified-2026-11-11.txt](pi5-dhcp-ack-port-verified-2026-11-11.txt) | 2026-11-11 | Pi 5 (header UART) | Unrecorded | DHCP ACK port verified | 6 | 0 | None recorded |
+| [pi5-dhcp-discover-no-rx-2026-11-11.txt](pi5-dhcp-discover-no-rx-2026-11-11.txt) | 2026-11-11 | Pi 5 (header UART) | Unrecorded | DHCP discover no RX | 6 | 0 | Discover was transmitted with no reply captured. `Unknown command.` x1 |
+| [pi5-gateway-three-replies-2026-11-11.txt](pi5-gateway-three-replies-2026-11-11.txt) | 2026-11-11 | Pi 5 (header UART) | Unrecorded | Gateway three replies | 7 | 0 | None recorded |
+| [pi5-key-install-m3-retry-stop-2026-11-11.txt](pi5-key-install-m3-retry-stop-2026-11-11.txt) | 2026-11-11 | Pi 5 (header UART) | Unrecorded | Key install M3 retry stop | 5 | 0 | The M3 retry stalled during key installation. |
+| [pi5-m3-retry-m4-verified-2026-11-11.txt](pi5-m3-retry-m4-verified-2026-11-11.txt) | 2026-11-11 | Pi 5 (header UART) | Unrecorded | M3 retry M4 verified | 5 | 0 | `Unknown command.` x1 |
+| [pi5-association-ie-format-stop-2026-11-10.txt](pi5-association-ie-format-stop-2026-11-10.txt) | 2026-11-10 | Pi 5 (header UART) | Unrecorded | Association IE format stop | 4 | 0 | Association stopped before the requested IEs could be committed. |
+| [pi5-eapol-m3-mic-unwrap-verified-2026-11-10.txt](pi5-eapol-m3-mic-unwrap-verified-2026-11-10.txt) | 2026-11-10 | Pi 5 (header UART) | Unrecorded | EAPOL M3 mic unwrap verified | 4 | 0 | None recorded |
+| [pi5-external-sae-request-verified-2026-11-10.txt](pi5-external-sae-request-verified-2026-11-10.txt) | 2026-11-10 | Pi 5 (header UART) | Unrecorded | External SAE request verified | 3 | 0 | None recorded |
+| [pi5-glom-m1-request-ie-stop-2026-11-10.txt](pi5-glom-m1-request-ie-stop-2026-11-10.txt) | 2026-11-10 | Pi 5 (header UART) | Unrecorded | Glom M1 request IE stop | 4 | 0 | The run reached EAPOL M1 and stopped while handling request IEs. |
+| [pi5-key-data-offline-m4-verified-2026-11-10.txt](pi5-key-data-offline-m4-verified-2026-11-10.txt) | 2026-11-10 | Pi 5 (header UART) | Unrecorded | Key data offline M4 verified | 5 | 0 | None recorded |
+| [pi5-request-ies-fixed-header-2026-11-10.txt](pi5-request-ies-fixed-header-2026-11-10.txt) | 2026-11-10 | Pi 5 (UART profile unrecorded) | Unrecorded | Request IEs fixed header | 3 | 0 | None recorded |
+| [pi5-sae-commit-ack-no-rx-2026-11-10.txt](pi5-sae-commit-ack-no-rx-2026-11-10.txt) | 2026-11-10 | Pi 5 (header UART) | Unrecorded | SAE commit ACK no RX | 4 | 0 | The commit command was acknowledged and no peer response was captured. |
+| [pi5-sae-confirm-verified-2026-11-10.txt](pi5-sae-confirm-verified-2026-11-10.txt) | 2026-11-10 | Pi 5 (header UART) | Unrecorded | SAE confirm verified | 4 | 0 | `Unknown command.` x1 |
+| [pi5-sae-hunt-confirm-glom-stop-2026-11-10.txt](pi5-sae-hunt-confirm-glom-stop-2026-11-10.txt) | 2026-11-10 | Pi 5 (header UART) | Unrecorded | SAE hunt confirm glom stop | 4 | 0 | The exchange stopped before completing the hunt and confirm sequence. |
+| [pi5-sae-no-h2e-advertisement-2026-11-10.txt](pi5-sae-no-h2e-advertisement-2026-11-10.txt) | 2026-11-10 | Pi 5 (header UART) | Unrecorded | SAE no H2E advertisement | 2 | 0 | The selected AP did not advertise SAE H2E. `Unknown command.` x1 |
+| [pi5-sae-rx-metadata-v1-2026-11-10.txt](pi5-sae-rx-metadata-v1-2026-11-10.txt) | 2026-11-10 | Pi 5 (header UART) | Unrecorded | SAE RX metadata v1 | 4 | 0 | None recorded |
+| [pi5-station-mode-zero-2026-11-10.txt](pi5-station-mode-zero-2026-11-10.txt) | 2026-11-10 | Pi 5 (header UART) | Unrecorded | Station mode zero | 2 | 0 | Station mode read back as zero during bring-up. `Unknown command.` x2 |
+| [pi5-auth-mask-blocked-2026-11-09.txt](pi5-auth-mask-blocked-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | Auth mask blocked | 8 | 0 | Firmware event mask readback blocked authentication progress. |
+| [pi5-auth-mask-header-2026-11-09.txt](pi5-auth-mask-header-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | Auth mask header | 3 | 0 | None recorded |
+| [pi5-auth-normalization-2026-11-09.txt](pi5-auth-normalization-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | Auth normalization | 3 | 0 | `Unknown command.` x1 |
+| [pi5-auth-policy-mismatch-2026-11-09.txt](pi5-auth-policy-mismatch-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | Auth policy mismatch | 3 | 0 | Firmware authentication policy readback disagreed with the requested settings. |
+| [pi5-chip-id-and-usb-descriptors-2026-11-09.txt](pi5-chip-id-and-usb-descriptors-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | Chip id and USB descriptors | 3 | 0 | `Unknown command.` x1 |
+| [pi5-cold-wifi-and-dma-preflight-2026-11-09.txt](pi5-cold-wifi-and-dma-preflight-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | Cold wifi and DMA preflight | 0 | 0 | None recorded |
+| [pi5-erom-size-field-rejection-2026-11-09.txt](pi5-erom-size-field-rejection-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | EROM size field rejection | 3 | 0 | EROM parsing stopped at a rejected size field. |
+| [pi5-firmware-first-transfer-failure-2026-11-09.txt](pi5-firmware-first-transfer-failure-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | Firmware first transfer failure | 3 | 0 | The first firmware transfer failed before startup. |
+| [pi5-firmware-startup-verified-2026-11-09.txt](pi5-firmware-startup-verified-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | Firmware startup verified | 3 | 0 | None recorded |
+| [pi5-firmware-upload-verified-2026-11-09.txt](pi5-firmware-upload-verified-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | Firmware upload verified | 3 | 0 | None recorded |
+| [pi5-first-upload-r5-out-of-range-2026-11-09.txt](pi5-first-upload-r5-out-of-range-2026-11-09.txt) | 2026-11-09 | Pi 5 (UART profile unrecorded) | Unrecorded | First upload R5 out of range | 0 | 0 | The first upload stopped with an out-of-range R5 response. |
+| [pi5-h2e-verified-2026-11-09.txt](pi5-h2e-verified-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | H2E verified | 7 | 0 | `Unknown command.` x1 |
+| [pi5-p256-verified-2026-11-09.txt](pi5-p256-verified-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | P-256 verified | 7 | 0 | `Unknown command.` x1 |
+| [pi5-sae-verified-2026-11-09.txt](pi5-sae-verified-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | SAE verified | 8 | 0 | `Unknown command.` x1 |
+| [pi5-usb-fat-and-ring-wrap-2026-11-09.txt](pi5-usb-fat-and-ring-wrap-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | USB FAT and ring wrap | 3 | 0 | None recorded |
+| [pi5-wifi-auth-foundation-verified-2026-11-09.txt](pi5-wifi-auth-foundation-verified-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | Wifi auth foundation verified | 5 | 0 | None recorded |
+| [pi5-wifi-control-verified-2026-11-09.txt](pi5-wifi-control-verified-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | Wifi control verified | 3 | 0 | None recorded |
+| [pi5-wifi-cores-800k-ram-2026-11-09.txt](pi5-wifi-cores-800k-ram-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | Wifi cores 800k ram | 3 | 0 | None recorded |
+| [pi5-wifi-prepare-verified-2026-11-09.txt](pi5-wifi-prepare-verified-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | Wifi prepare verified | 3 | 0 | None recorded |
+| [pi5-wifi-scan-wpa3-hotspot-2026-11-09.txt](pi5-wifi-scan-wpa3-hotspot-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | Wifi scan WPA3 hotspot | 3 | 0 | `Unknown command.` x1 |
+| [pi5-wlan-selected-usb-dma-pass-2026-11-09.txt](pi5-wlan-selected-usb-dma-pass-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | WLAN selected USB DMA pass | 1 | 0 | None recorded |
+| [pi5-wpa3-target-verified-2026-11-09.txt](pi5-wpa3-target-verified-2026-11-09.txt) | 2026-11-09 | Pi 5 (header UART) | Unrecorded | WPA3 hotspot selection and authentication preflight | 5 | 0 | None recorded |
+| [pi5-usb-discovery-2026-11-08.txt](pi5-usb-discovery-2026-11-08.txt) | 2026-11-08 | Pi 5 (header UART) | Unrecorded | USB discovery | 0 | 0 | None recorded |
+<!-- verify-proof:end -->
+
+<details>
+<summary>Earlier session notes</summary>
 
 On December 12, 2026, the Pi 5 booted the full-distribution A/B image from
 a SanDisk Cruzer Blade. The capture begins at the shell from the initial
@@ -588,54 +790,4 @@ verified measurement timestamps. The GIF in `docs/assets/` is a separately
 labelled illustration. See [the verification record](../docs/pi5-hardware-verification.md)
 for the tested setup and remaining limits.
 
-<!-- verify-proof:begin -->
-## Capture verification matrix
-
-Counts describe diagnostics present in the supplied transcripts. Zero means the capture has no matching sample.
-
-| Capture | PASS | Cleanup | File handles | Claims | PMM | EL0 pools | Data checkpoints |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| pi5-hardware-acceptance-2026-12-05.txt | 37 | 1 | 0 | 0 | 0 | 0 | 2 |
-
-### pi5-hardware-acceptance-2026-12-05.txt
-
-SHA-256 `ce43c3c6860d9580394a7f11c0ad79f5fa1563805b3a61cf956546ced349e5a5`
-
-- periodic timer IRQs delivered; asynchronous GPR/SP/NZCV sentinels preserved and foreground responsive.
-- timer preemption preserved EL1 registers and stacks, nested guards deferred preemption, and a mutex donated priority.
-- dynamic slabs, multi-megabyte kernel VM, EL0 denial, realloc and complete PMM cleanup.
-- compaction moved private mappings and reserved a contiguous run.
-- SMP IPI replies=3
-- SMP remap, EL1 read-only and EL0 denial, roots and pages restored.
-- SMP queue verified jobs=16 workers=3
-- SMP memory workers=3 rounds=4
-- page magazine rejected a duplicate free and released backing for an exact window.
-- peripheral IRQ acknowledged, deferred outside IRQ, timer still running.
-- cached RP1 DMA copied 64 bytes, guards, cache state and claims restored.
-- core IPC, descriptor transfer, blocking, signals, fault reports and virtual memory.
-- shared threads, guarded stacks, per-thread registers, join and mapping revocation.
-- contended mutex sleeps and wakes, excludes peers, and handles heap release.
-- local stream backlog, stream EOF, datagrams and numbered file passing.
-- ancillary vectors preserve files, timers and local sockets after sender exit.
-- mixed poll array, repeated edges, level readiness, deadlines and closed descriptors.
-- sparse arena, 1280 resident pages, permissions, partial unmap and exact reuse.
-- shared file aliases, sync, private CoW, fork, descriptor lifetime and writeback on unmap.
-- EL0 huge-page faults, full-block protection, fork isolation and release.
-- multi-megabyte ELF data, demand-zero BSS and private fork writes.
-- PIE relative relocation, writable globals and exec reset.
-- dynamic interpreter, libc symbols and PLT calls.
-- POSIX signal return, descriptor I/O, pipe, fork, execve and waitpid.
-- irreversible syscall filters, errno, SIGSYS and fork/exec inheritance.
-- namespace PIDs, rooted paths, private sockets, pivot, exec and cleanup.
-- ptmx, canonical input, raw bytes, echo, and SIGWINCH.
-- VFS watch events woke a blocked EL0 descriptor reader in order.
-- inherited descriptors, byte-range waits, cycle rejection and close release.
-- overlay copy-up, rename whiteout and unchanged boot bytes.
-- audit chain and requested checkpoint verified.
-- security attest.
-- security ce.
-- security keyring.
-- security audit.
-- tcpsrv echoed 18 bytes and closed.
-- read-only storage sectors=512 fnv1a32=0x00000000e4d803dc
-<!-- verify-proof:end -->
+</details>

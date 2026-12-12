@@ -1,8 +1,8 @@
 [CmdletBinding()]
 param([string]$Image='image_files/OurOS-Pi5-header-experimental-sd.img')
-. "$PSScriptRoot/windows-tools.ps1"
+. "$PSScriptRoot/../../scripts/windows-tools.ps1"
 $source=(Resolve-Path -LiteralPath $Image).Path
-. "$PSScriptRoot/data-layout.ps1"
+. "$PSScriptRoot/../../scripts/data-layout.ps1"
 $layout=Get-OurOSDataLayout $source
 $sourceHash=(Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
 $out=Join-Path $ProjectRoot 'build/handoff-test'

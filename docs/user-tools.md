@@ -139,7 +139,7 @@ Native argument tests cover boundary lengths, quotes/escapes/empty words,
 rejection clearing and 20,000 deterministic mutations. ELF validation covers
 all 19 binaries; private mapping permission tests are retained. Emulator
 acceptance is recorded in `build/phase-tools-qemu.log` by
-`scripts/test-tools-qemu.ps1`: original application tests, new utilities and
+`tests/manual/test-tools-qemu.ps1`: original application tests, new utilities and
 sleep states, rejected launches, install refusal paths and fresh-boot execution
 on A53/EL1 and A76/EL2. It writes only regular scratch disk files, independently
 decodes snapshot hashes/ELF bytes, and checks unchanged boot sectors and source.

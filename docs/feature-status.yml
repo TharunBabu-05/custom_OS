@@ -1,0 +1,444 @@
+[
+  {
+    "feature": "Pi 5 USB boot and UART",
+    "maturity": "works",
+    "scope": "The header-console firmware profile boots from USB2 BOT into the EL0 shell at 115200 baud.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-slot-b-cold-boot-2026-12-12.txt"
+      }
+    ]
+  },
+  {
+    "feature": "Signed A/B updates and watchdog rollback",
+    "maturity": "works",
+    "scope": "The Pi committed a signed trial, booted the accepted slot normally, and fell back after a watchdog reset in an uncommitted trial. /data survived both paths.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-release-acceptance-2026-12-12.txt"
+      }
+    ]
+  },
+  {
+    "feature": "Automatic trial health gate",
+    "maturity": "works",
+    "scope": "A broken signed trial returned to B. A healthy signed trial committed A, which subsequently booted in ordinary mode.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-automatic-trial-health-2026-12-12.txt"
+      }
+    ]
+  },
+  {
+    "feature": "RISC-V 64",
+    "maturity": "partial",
+    "scope": "QEMU boots the RV64 shell and checks dual-hart execution, CoW fork, shared libraries, TCP waits, HTTPS, and v7 storage. Full AArch64 feature parity is open.",
+    "proofs": [
+      {
+        "label": "RV64 QEMU results",
+        "path": "docs/riscv64.md"
+      }
+    ]
+  },
+  {
+    "feature": "x86_64",
+    "maturity": "partial",
+    "scope": "QEMU checks Multiboot and UEFI, Ring 3 fork/exec, AP scheduling, streaming pipelines, Ethernet, and v7 storage. Full AArch64 feature parity is open.",
+    "proofs": [
+      {
+        "label": "x86_64 QEMU results",
+        "path": "docs/x86_64.md"
+      }
+    ]
+  },
+  {
+    "feature": "EL0 processes and IPC",
+    "maturity": "works",
+    "scope": "Physical checks covered threads, mutexes, descriptor passing, local sockets, poll, shared mappings, signals, namespaces, and process cleanup.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-hardware-acceptance-2026-12-05.txt"
+      }
+    ]
+  },
+  {
+    "feature": "Multicore kernel",
+    "maturity": "partial",
+    "scope": "Four EL0 processes can overlap. QEMU checks worker I/O and RP1 completion work has board-specific limits. The boot CPU still coordinates shared kernel state.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-four-cpu-el0-2026-11-28.txt"
+      },
+      {
+        "label": "Worker I/O regression",
+        "path": "scripts/test-worker-io.py"
+      }
+    ]
+  },
+  {
+    "feature": "Memory and scheduling",
+    "maturity": "works",
+    "scope": "Physical checks covered demand paging, MMU protections, page magazines, compaction, timer IRQs, and four-core remapping. QEMU covers swap and scheduler stress.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt"
+      },
+      {
+        "label": "Memory regressions",
+        "path": "scripts/test-qemu-memory.py"
+      },
+      {
+        "label": "Scheduler regressions",
+        "path": "scripts/test-qemu-scheduler.py"
+      }
+    ]
+  },
+  {
+    "feature": "Shell, PTYs, editor and multiplexer",
+    "maturity": "works",
+    "scope": "Serial shell, pipelines, history, editable files, PTY modes, and detachable umux panes were exercised on the Pi.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-hardware-acceptance-2026-12-05.txt"
+      },
+      {
+        "label": "Shell workflow capture",
+        "path": "proofs/pi5-shell-workflows-2026-11-22.txt"
+      }
+    ]
+  },
+  {
+    "feature": "USB keyboard shell input",
+    "maturity": "works",
+    "scope": "The direct-port Pi keyboard typed into the EL0 shell and worked after reconnect. UART displayed output, and the final storage check passed.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-hardware-acceptance-2026-12-05.txt"
+      }
+    ]
+  },
+  {
+    "feature": "USB hubs, mouse and SuperSpeed",
+    "maturity": "partial",
+    "scope": "QEMU checks storage, keyboard and pointer behind a USB2 hub. General Pi hub and SuperSpeed/UAS use still needs hardware evidence.",
+    "proofs": [
+      {
+        "label": "QEMU device regressions",
+        "path": "scripts/test-qemu-devices.py"
+      },
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-usb-accessories-boot-selection-2026-11-24.txt"
+      }
+    ]
+  },
+  {
+    "feature": "ELF runtime and native tools",
+    "maturity": "partial",
+    "scope": "Physical checks covered segmented ELF, PIE, shared libc, POSIX signals, native assembly, C-subset linking and Wasm. Full C self-bootstrap is open.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-hardware-acceptance-2026-12-05.txt"
+      },
+      {
+        "label": "Native tooling regressions",
+        "path": "scripts/test-native-tools.py"
+      }
+    ]
+  },
+  {
+    "feature": "Local filesystems and package management",
+    "maturity": "works",
+    "scope": "The tested AArch64 paths cover RAMFS, read-only FAT32 boot, v5 persistence and recovery, app install/rollback, overlays, file watches and locks. /exchange has opt-in writable FAT32.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-storage-migration-power-cut-2026-11-27.txt"
+      },
+      {
+        "label": "App lifecycle capture",
+        "path": "proofs/pi5-storage-apps-2026-11-24.txt"
+      },
+      {
+        "label": "FAT exchange regression",
+        "path": "scripts/test-exchange-qemu.py"
+      }
+    ]
+  },
+  {
+    "feature": "OurFS v7",
+    "maturity": "partial",
+    "scope": "The Pi verified checked v7 mounts and sentinel retention through A/B transitions. QEMU tests the writable journaled engine, reflinks and snapshots. Larger writable files and cross-architecture handoff remain open.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-release-acceptance-2026-12-12.txt"
+      },
+      {
+        "label": "Writable v7 regressions",
+        "path": "scripts/test-ourfs-v7-qemu.py"
+      }
+    ]
+  },
+  {
+    "feature": "Wired Ethernet and DHCP",
+    "maturity": "works",
+    "scope": "The direct cable carried UDP and TCP at 100 Mbps and DHCP assigned a lease. Windows recorded three T1 renewal ACKs.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-wired-dhcp-bound-2026-11-27.txt"
+      },
+      {
+        "label": "TCP and UDP capture",
+        "path": "proofs/pi5-gem-tx-ring-2026-11-27.txt"
+      }
+    ]
+  },
+  {
+    "feature": "Wired DHCP recovery and uplink selection",
+    "maturity": "partial",
+    "scope": "Carrier loss and TCP recovery were observed. Pi-side T1 completion, DHCP rebinding and wired-to-Wi-Fi failover still need end-to-end captures.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-ethernet-recovery-2026-11-27.txt"
+      },
+      {
+        "label": "DHCP renewal capture",
+        "path": "proofs/pi5-wired-dhcp-bound-2026-11-27.txt"
+      }
+    ]
+  },
+  {
+    "feature": "WPA3 Wi-Fi, DNS and ping",
+    "maturity": "works",
+    "scope": "Physical runs reached WPA3 association, DHCP, DNS and gateway echo. Separate captures show hotspot reconnect and clean disconnect.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-hardware-acceptance-2026-12-05.txt"
+      },
+      {
+        "label": "DNS and disconnect capture",
+        "path": "proofs/pi5-dns-hostname-ping-clean-disconnect-2026-11-12.txt"
+      },
+      {
+        "label": "Reconnect capture",
+        "path": "proofs/pi5-hotspot-reconnect-2026-11-22.txt"
+      }
+    ]
+  },
+  {
+    "feature": "TLS and HTTPS",
+    "maturity": "partial",
+    "scope": "Pinned TLS 1.3 and HTTPS package downloads worked on Pi. QEMU covers selected certificate chain handling, hostname verification and TLS services. Wider public-Web interoperability is open.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-package-download-2026-11-22.txt"
+      },
+      {
+        "label": "Certificate capture",
+        "path": "proofs/pi5-pinned-cert-2026-11-22.txt"
+      },
+      {
+        "label": "Security regressions",
+        "path": "scripts/test-qemu-security.py"
+      }
+    ]
+  },
+  {
+    "feature": "SSH, HTTP, chat and distributed networking",
+    "maturity": "partial",
+    "scope": "Selected SSH, HTTP/TLS, WebSocket, multicast, tunnel and Raft workflows have emulated checks. Protocol parity and general deployment coverage are open.",
+    "proofs": [
+      {
+        "label": "Networking and cluster results",
+        "path": "docs/distributed-networking.md"
+      },
+      {
+        "label": "Cluster runner",
+        "path": "scripts/test-cluster.ps1"
+      }
+    ]
+  },
+  {
+    "feature": "QEMU desktop and audio",
+    "maturity": "works",
+    "scope": "Emulated hardware exercises the framebuffer desktop, PTY windows, file browsing, image rendering and Intel HDA with a software PCM mixer.",
+    "proofs": [
+      {
+        "label": "QEMU display and audio",
+        "path": "docs/hdmi-framebuffer.md"
+      },
+      {
+        "label": "Device regressions",
+        "path": "scripts/test-qemu-devices.py"
+      }
+    ]
+  },
+  {
+    "feature": "Pi 5 HDMI desktop and audio",
+    "maturity": "unproven",
+    "scope": "The framebuffer path exists. The archived Pi matrix lacks a passing physical desktop and audio session.",
+    "proofs": [
+      {
+        "label": "Physical framebuffer status",
+        "path": "docs/hdmi-framebuffer.md"
+      },
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-hardware-acceptance-2026-12-05.txt"
+      }
+    ]
+  },
+  {
+    "feature": "Pi 5 microSD",
+    "maturity": "partial",
+    "scope": "Physical tests read SD sectors and restored controller state. Write and power-cut recovery need a separate media run.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-microsd-tail-2026-11-24.txt"
+      },
+      {
+        "label": "SD register restoration",
+        "path": "proofs/pi5-microsd-control0-restore-2026-11-24.txt"
+      }
+    ]
+  },
+  {
+    "feature": "Pi 5 external PCIe and NVMe",
+    "maturity": "probe-only",
+    "scope": "The Pi enumerated external PCIe and RP1 windows. The archived run lacks a physical NVMe read/write check.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-pcie-inventory-pass-2026-11-24.txt"
+      },
+      {
+        "label": "NVMe driver status",
+        "path": "docs/platform-driver-plan.md"
+      }
+    ]
+  },
+  {
+    "feature": "Pi 5 RP1 GPIO, DMA and MSI-X",
+    "maturity": "partial",
+    "scope": "GPIO pad tests, guarded DMA and deferred IRQ checks ran on hardware. MSI-X reached preflight, and the external GPIO loopback recorded mismatches.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-rp1-dma-edge-2026-11-22.txt"
+      },
+      {
+        "label": "MSI-X preflight",
+        "path": "proofs/pi5-rp1-msix-2026-11-22.txt"
+      },
+      {
+        "label": "GPIO loopback capture",
+        "path": "proofs/pi5-rp1-gpio-loop-2026-11-22.txt"
+      }
+    ]
+  },
+  {
+    "feature": "Pi 5 I2C, SPI, PWM and Bluetooth",
+    "maturity": "probe-only",
+    "scope": "Available platform diagnostics enumerate or test selected paths. Attached peripherals and complete Bluetooth operation still require physical acceptance.",
+    "proofs": [
+      {
+        "label": "Platform acceptance scope",
+        "path": "docs/platform-driver-plan.md"
+      },
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-hardware-acceptance-2026-12-05.txt"
+      }
+    ]
+  },
+  {
+    "feature": "Pi 5 thermal, RTC and power",
+    "maturity": "partial",
+    "scope": "Physical readings cover temperature, throttle flags and RTC. The indexed RTC capture records invalid firmware alarm responses on that build.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-platform-health-2026-11-22.txt"
+      },
+      {
+        "label": "RTC and power capture",
+        "path": "proofs/pi5-rtc-power-2026-11-24.txt"
+      }
+    ]
+  },
+  {
+    "feature": "OurHV, isolation and virtual devices",
+    "maturity": "partial",
+    "scope": "QEMU covers nested guests, virtual devices and checkpoint/restore. Core process isolation also passed on Pi. Full guest and device parity remain open.",
+    "proofs": [
+      {
+        "label": "OurHV tests and limitations",
+        "path": "docs/isolation-runtime.md"
+      },
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-hardware-acceptance-2026-12-05.txt"
+      }
+    ]
+  },
+  {
+    "feature": "Measured boot and integrity",
+    "maturity": "partial",
+    "scope": "The Pi measured boot, verified ARM crypto, exercised keyring and audit, and reported a cold keyring failure followed by passes. Signed ELF and PAN have separate checks.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-hardware-acceptance-2026-12-05.txt"
+      },
+      {
+        "label": "Signed execution tests",
+        "path": "scripts/test-qemu-security.py"
+      },
+      {
+        "label": "Cold-boot PAN transcript",
+        "path": "proofs/pi5-slot-b-cold-boot-2026-12-12.txt"
+      }
+    ]
+  },
+  {
+    "feature": "Diagnostics and build verification",
+    "maturity": "works",
+    "scope": "Physical output covers syscall tracing, core analysis, flight export and packet capture. QEMU and host jobs exercise sanitizers, reproducibility and concurrency models.",
+    "proofs": [
+      {
+        "label": "Pi 5 transcript",
+        "path": "proofs/pi5-hardware-acceptance-2026-12-05.txt"
+      },
+      {
+        "label": "Verification jobs",
+        "path": ".github/workflows/verify.yml"
+      }
+    ]
+  },
+  {
+    "feature": "Pi Zero 2 W boot",
+    "maturity": "unproven",
+    "scope": "The workflow builds and emulates the Zero 2 W target. The archive has no physical Zero 2 W boot transcript.",
+    "proofs": [
+      {
+        "label": "Zero 2 W checks",
+        "path": "scripts/test-phase70-qemu.py"
+      }
+    ]
+  }
+]

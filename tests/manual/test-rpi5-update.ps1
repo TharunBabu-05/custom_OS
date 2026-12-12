@@ -2,9 +2,10 @@
 [CmdletBinding()]
 param([string]$Package)
 $ErrorActionPreference='Stop'
-. "$PSScriptRoot/disk-image-backups.ps1"
-. "$PSScriptRoot/rpi5-update-files.ps1"
-$project=Split-Path $PSScriptRoot -Parent
+$project=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "../..")).Path
+$scripts=Join-Path $project "scripts"
+. "$scripts/disk-image-backups.ps1"
+. "$scripts/rpi5-update-files.ps1"
 if (!$Package) { $Package=Join-Path $project 'build/rpi5-header/OurOS-Pi5-header-boot-update.zip' }
 $packagePath=(Resolve-Path -LiteralPath $Package).Path
 $work=Get-ArtifactPath (Join-Path $project ('build/update-test-'+[guid]::NewGuid().ToString('N'))) (Join-Path $project 'build')
@@ -35,12 +36,12 @@ try {
     Write-Fixture 'MYFILE.TXT' 'local boot volume file'
     $original=Get-Inventory
     $trialError=try {
-        & "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -Package $packagePath -TrialSlot
+        & "$scripts/update-rpi5-boot.ps1" -BootDirectory $boot -Package $packagePath -TrialSlot
     } catch { $_.Exception.Message }
     Assert ($trialError -like '*requires the root of the OUROSB FAT volume*') 'Trial mode accepted a regular folder'
     Assert ((Get-Inventory) -ceq $original) 'Rejected trial update changed the boot directory'
 
-    $preview=& "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -Package $packagePath
+    $preview=& "$scripts/update-rpi5-boot.ps1" -BootDirectory $boot -Package $packagePath
     Assert ($preview -contains 'Replace OUROS.IMG' -and $preview -contains 'Add CMDLINE.TXT') 'Update preview differs'
     Assert ((Get-Inventory) -ceq $original) 'Preview changed the boot directory'
 
@@ -51,10 +52,10 @@ try {
         $legacyInventory=Get-Inventory
         $kernel=[IO.File]::ReadAllBytes((Join-Path $stage 'OUROS.IMG'))
         if ([BitConverter]::ToUInt64($kernel,16) -le 0x180000) {
-            $legacyPreview=& "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -Package $packagePath
+            $legacyPreview=& "$scripts/update-rpi5-boot.ps1" -BootDirectory $boot -Package $packagePath
             Assert ($legacyPreview -contains 'Replace OUROS.IMG') 'Safe legacy DTB address was rejected'
         } else {
-            $errorText=try { & "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -Package $packagePath }
+            $errorText=try { & "$scripts/update-rpi5-boot.ps1" -BootDirectory $boot -Package $packagePath }
                 catch { $_.Exception.Message }
             Assert ($errorText -like '*image overlaps the configured DTB*') 'Legacy DTB accepted an overlapping kernel'
         }
@@ -63,7 +64,7 @@ try {
     }
 
     Write-Fixture 'CONFIG.TXT' 'wrong profile'
-    $errorText=try { & "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -Package $packagePath -Apply }
+    $errorText=try { & "$scripts/update-rpi5-boot.ps1" -BootDirectory $boot -Package $packagePath -Apply }
         catch { $_.Exception.Message }
     Assert ($errorText -like '*differs from the supported Pi 5 header boot profile*') 'Wrong profile was accepted'
     Write-Fixture 'CONFIG.TXT' $config
@@ -76,12 +77,12 @@ try {
         $stream=$zip.CreateEntry('SHELL.ELF').Open()
         try { $stream.WriteByte(0) } finally { $stream.Dispose() }
     } finally { $zip.Dispose() }
-    $errorText=try { & "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -Package $corrupt -Apply }
+    $errorText=try { & "$scripts/update-rpi5-boot.ps1" -BootDirectory $boot -Package $corrupt -Apply }
         catch { $_.Exception.Message }
     Assert ($errorText -like '*Package checksum mismatch: SHELL.ELF*') 'Corrupted package was accepted'
     Assert ((Get-Inventory) -ceq $original) 'Rejected update changed the boot directory'
 
-    $result=@(& "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -Package $packagePath -Apply)
+    $result=@(& "$scripts/update-rpi5-boot.ps1" -BootDirectory $boot -Package $packagePath -Apply)
     $backupLine=$result | Where-Object { $_ -like 'Verified backup: *' }
     Assert ([bool]$backupLine) 'Update did not create a backup'
     $backup=$backupLine.Substring('Verified backup: '.Length)
@@ -92,11 +93,11 @@ try {
 
     Write-Fixture 'CMDLINE.TXT' 'ouros.startup=monitor'
     $current=Get-Inventory
-    $noOp=& "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -Package $packagePath -Apply
+    $noOp=& "$scripts/update-rpi5-boot.ps1" -BootDirectory $boot -Package $packagePath -Apply
     Assert ($noOp -contains 'All selected boot files already match.' -and (Get-Inventory) -ceq $current) 'Repeat update rewrote a boot file'
 
     Write-Fixture 'OUROS.IMG' 'simulated interrupted write'
-    $null=& "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -RestoreFrom $backup -Apply
+    $null=& "$scripts/update-rpi5-boot.ps1" -BootDirectory $boot -RestoreFrom $backup -Apply
     Assert ((Get-Inventory) -ceq $original) 'Rollback differs from original inventory'
     Write-Output 'PASS: preview, profile and hash rejection, installation, command-line preservation, repeat update and interrupted-write rollback.'
 
@@ -119,12 +120,12 @@ try {
         Write-Fixture 'CONFIG.TXT' $legacy
         Write-Fixture 'CMDLINE.TXT' 'ouros.startup=shell ouros.cache=wb-user'
         $beforeMigration=Get-Inventory
-        $errorText=try { & "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -Package $migrationPackage }
+        $errorText=try { & "$scripts/update-rpi5-boot.ps1" -BootDirectory $boot -Package $migrationPackage }
             catch { $_.Exception.Message }
         Assert ($errorText -like '*overlaps the configured DTB*UpgradeDtbProfile*') 'Legacy profile accepted an oversized update without relocation'
-        $preview=& "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -Package $migrationPackage -UpgradeDtbProfile
+        $preview=& "$scripts/update-rpi5-boot.ps1" -BootDirectory $boot -Package $migrationPackage -UpgradeDtbProfile
         Assert ($preview -contains 'Replace CONFIG.TXT' -and (Get-Inventory) -ceq $beforeMigration) 'DTB migration preview changed the volume'
-        $result=@(& "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -Package $migrationPackage -UpgradeDtbProfile -Apply)
+        $result=@(& "$scripts/update-rpi5-boot.ps1" -BootDirectory $boot -Package $migrationPackage -UpgradeDtbProfile -Apply)
         $backupLine=$result | Where-Object { $_ -like 'Verified backup: *' }
         Assert ([bool]$backupLine) 'DTB migration had no rollback backup'
         $migrationBackup=$backupLine.Substring('Verified backup: '.Length)
@@ -134,7 +135,7 @@ try {
         Assert ([IO.File]::ReadAllText((Join-Path $boot 'CMDLINE.TXT')) -ceq 'ouros.startup=shell ouros.cache=wb-user') 'DTB migration changed boot arguments'
         Write-Fixture 'OUROS.IMG' 'interrupted kernel copy'
         [IO.File]::Delete((Join-Path $boot 'CONFIG.TXT'))
-        $null=& "$PSScriptRoot/update-rpi5-boot.ps1" -BootDirectory $boot -RestoreFrom $migrationBackup -Apply
+        $null=& "$scripts/update-rpi5-boot.ps1" -BootDirectory $boot -RestoreFrom $migrationBackup -Apply
         Assert ((Get-Inventory) -ceq $beforeMigration) 'Interrupted DTB migration rollback did not restore the original config and boot files'
         Write-Output 'PASS: previewed and applied the DTB relocation profile and restored a missing config and interrupted kernel update.'
     }

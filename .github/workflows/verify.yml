@@ -6,6 +6,21 @@ permissions:
   contents: read
 
 jobs:
+  documentation-evidence:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Validate capture classification and generated status tables
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-proof.ps1 -All
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p proof_index_test.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
   windows-qemu:
     runs-on: windows-latest
     timeout-minutes: 90
@@ -39,6 +54,11 @@ jobs:
           & scripts/test-qemu.ps1
           & scripts/build.ps1 -Target handoff-test
           & scripts/test-qemu.ps1 -Handoff
+          & scripts/test-gdb.ps1
+          & scripts/test-irq-qemu.ps1 -Handoff
+          & scripts/test-mmu-qemu.ps1 -Handoff
+          & scripts/test-tasks-qemu.ps1 -Handoff
+          & scripts/test-image-archive.ps1
           & scripts/build.ps1 -Target rpi_zero2w -KeepBuildFiles
           python scripts/test-phase69-qemu.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -81,6 +101,7 @@ jobs:
           $result | Write-Output
           $image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
           if (!$image) { throw 'Missing verified test image' }
+          & scripts/test-rpi5-image.ps1 -Console header -Image $image -Manifest (Join-Path (Split-Path -Parent $image) 'image-manifest.json')
           # Image packaging prepares the pinned Pi DTB used by native tests.
           & scripts/test-host.ps1 -HostCompiler $env:OUROS_HOST_CC
           & scripts/test-installer.ps1 -HostCompiler $env:OUROS_HOST_CC
@@ -89,6 +110,10 @@ jobs:
           python scripts/test-worker-io.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-shell-qemu.ps1 -Image $image -FilesystemNamespaces
+          python scripts/test-qemu-storage-next.py --v5 $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-workspace-tools-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-exchange-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/perf-bench.py $image --ring-only
@@ -101,6 +126,7 @@ jobs:
           & scripts/test-shell-qemu.ps1 -Image $image -ExtentOwnership
           & scripts/test-elf-app.ps1 -HostCompiler $env:OUROS_HOST_CC -Images build/apps/HELLO.ELF,build/apps/ELFCHK.ELF
           & scripts/test-shell-qemu.ps1 -Image $image -TcpSockets
+          & scripts/test-virtio-net-qemu.ps1 -Image $image
           & scripts/test-shell-qemu.ps1 -Image $image -Startup
           & scripts/test-shell-qemu.ps1 -Image $image -InteractiveEdits
           & scripts/test-shell-qemu.ps1 -Image $image -TerminalTools

@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [string[]]$Capture,
+    [switch]$All,
     [switch]$Update,
     [string]$Matrix,
     [ValidateSet('Auto','v5','v7')][string]$DataFormat='Auto',
@@ -9,8 +10,23 @@ param(
     [string]$ExpectedSentinel
 )
 $ErrorActionPreference = 'Stop'
-if (!$Capture) { $Capture = @(Join-Path $PSScriptRoot '../proofs/pi5-hardware-acceptance-2026-12-05.txt') }
-if (!$Matrix) { $Matrix = Join-Path $PSScriptRoot '../proofs/README.md' }
+if ($All -and $Capture) { throw 'Choose -All or -Capture.' }
+if (!$Capture) {
+    if ($DataFormat -ne 'Auto' -or $PSBoundParameters.ContainsKey('ExpectedTryboot') -or
+        $ExpectedSlot -or $ExpectedSentinel -or $Matrix) {
+        throw 'Replay expectations and custom matrices require -Capture.'
+    }
+    $options = @()
+    if ($Update) { $options += '--update' }
+    & python (Join-Path $PSScriptRoot 'proof-index.py') @options
+    if ($LASTEXITCODE -ne 0) { throw 'Proof archive verification failed.' }
+    return
+}
+if ($Update -and !$Matrix) { throw 'Capture replay updates require a custom -Matrix path.' }
+if ($Update -and [IO.Path]::GetFullPath($Matrix) -eq
+    [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../proofs/README.md'))) {
+    throw 'Use -All -Update to generate the archive matrix.'
+}
 
 function Read-Proof($Path) {
     $file = Get-Item -LiteralPath $Path

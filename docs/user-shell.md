@@ -199,7 +199,7 @@ disk files: interactive file operations, quoting/editing/overflow, bad buffers,
 terminal ownership, cancellation during input and a spinning loop, input-queue
 overflow, blocked-input timeout, EOF, cleanup and a fresh-boot saved-file read.
 It independently checks both snapshot hashes/contents and unchanged boot,
-superblock, unused sectors and source image. `test-tools-qemu.ps1` retains the
+superblock, unused sectors and source image. `tests/manual/test-tools-qemu.ps1` retains the
 earlier application/protection/preemption/sleep/installation regressions.
 Both emulator profiles and all listed native/storage/image checks pass; logs
 are `build/phase-shell-*.log`. Physical shell acceptance subsequently passed.

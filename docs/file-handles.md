@@ -233,7 +233,7 @@ both snapshot headers and payload hashes, generation 4 and exact contents.
 Boot files, MBR, data superblock and unused sectors remain unchanged. Existing
 scheduler/refusal/register/IRQ/fatal-fault tests also pass through EL1/EL2 entry.
 
-Reproduce with `scripts/test-files.ps1`, `scripts/test-files-qemu.ps1` and
+Reproduce with `scripts/test-files.ps1`, `tests/manual/test-files-qemu.ps1` and
 `scripts/test-tasks-qemu.ps1 -Handoff` after building the handoff-test kernel.
 Logs: `build/phase-files-final-native.log`, `phase-files-qemu.log`,
 `phase-files-task-regression.log`, `phase-files-storage-native.log`,

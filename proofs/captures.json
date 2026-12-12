@@ -1,0 +1,2030 @@
+{
+  "pi5-app-lifecycle-boot-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Phase 6 boot and empty managed-app listing",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "81ff9cb731d494a6f0c82b2457ed140f3a498454cc104a1079b8fa0a371795bb",
+    "anomalies": []
+  },
+  "pi5-archives-pass-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Archives pass",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "8e55ed944977e0575a2960c075995bd0391a5b4af11bfe700d7646a9a041bb0b",
+    "anomalies": [
+      "Some shell invocations were rejected before the archive checks ran."
+    ]
+  },
+  "pi5-asids-2026-11-28.txt": {
+    "date": "2026-11-28",
+    "board": "pi5",
+    "commit": null,
+    "scope": "ASIDs",
+    "pass": 9,
+    "fail": 0,
+    "sha256": "407c9be2109498be668950b5374cedad806bbedd7b4450899b65c33690fa3000",
+    "anomalies": []
+  },
+  "pi5-association-ie-format-stop-2026-11-10.txt": {
+    "date": "2026-11-10",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Association IE format stop",
+    "pass": 4,
+    "fail": 0,
+    "sha256": "70c9f804b21d0441ff808f3c90c66c8d623100e5e2b86d690d505f79c0ebb591",
+    "anomalies": [
+      "Association stopped before the requested IEs could be committed."
+    ]
+  },
+  "pi5-auth-mask-blocked-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Auth mask blocked",
+    "pass": 8,
+    "fail": 0,
+    "sha256": "19418043d0f8600d413a11e3453d45a9cdadd14d581bdf4e24dea456506c6aa1",
+    "anomalies": [
+      "Firmware event mask readback blocked authentication progress."
+    ]
+  },
+  "pi5-auth-mask-header-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Auth mask header",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "8b4f161aa3e79b1177b70dc2bd8e45ca1fb0091d7ef067c03f92f0e96ad4463e",
+    "anomalies": []
+  },
+  "pi5-auth-normalization-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Auth normalization",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "012e996410a68488b838abdf314ecb17817ab238bac6975f9def164b1f06d2d2",
+    "anomalies": []
+  },
+  "pi5-auth-policy-mismatch-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Auth policy mismatch",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "65535a8334f6d4c09a2d6f23dc0f95ac182abc80fce4f05fad91728686b70e8a",
+    "anomalies": [
+      "Firmware authentication policy readback disagreed with the requested settings."
+    ]
+  },
+  "pi5-automatic-trial-health-2026-12-12.txt": {
+    "date": "2026-12-12",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Automatic health gate on a rejected trial and an accepted trial",
+    "pass": 9,
+    "fail": 0,
+    "sha256": "52a2f5e3088870b3fda56f7fbb7710dd6aa9f038f723553dee334883f6c61067",
+    "anomalies": [
+      "The signed broken application was an intentional negative test. Four NUL reset bytes and trailing whitespace were removed."
+    ]
+  },
+  "pi5-binary-tools-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Binary tools",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "f283f61cfd66e60fba57f1ceb2ebd431614b5c91c3cee026ba949d324e0d67bc",
+    "anomalies": []
+  },
+  "pi5-cached-text-usb-2026-11-28.txt": {
+    "date": "2026-11-28",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Cached text USB",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "571fbf29499ec792674c90070b06134e3c6509853e67ece3be5639a37920b0f7",
+    "anomalies": []
+  },
+  "pi5-cached-user-2026-11-28.txt": {
+    "date": "2026-11-28",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Cached user",
+    "pass": 11,
+    "fail": 0,
+    "sha256": "c8bae5048dd6c53d9d82fbacbb4209714afd3846d59e95f15c1cfbae27b49b09",
+    "anomalies": []
+  },
+  "pi5-chip-id-and-usb-descriptors-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Chip id and USB descriptors",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "c9c243bf5bb6611cf02abe572d5a17a40de29f9a047d6a8c0ab88e0f6c9e7db2",
+    "anomalies": []
+  },
+  "pi5-cold-wifi-and-dma-preflight-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Cold wifi and DMA preflight",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "dccb1c6dc76ae187607ed1904614ebffbed0aef3221cb49b7d01514c2b0e2b0c",
+    "anomalies": []
+  },
+  "pi5-cooperative-tasks-usb-2026-11-12.txt": {
+    "date": "2026-11-12",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Cooperative tasks USB",
+    "pass": 7,
+    "fail": 0,
+    "sha256": "520781e8d69b1c2c1df41eb0a4f32c35e7c2b6cddd8d474ed855cb08636b2be2",
+    "anomalies": []
+  },
+  "pi5-core-os-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Core os",
+    "pass": 4,
+    "fail": 0,
+    "sha256": "214e92a7dc2ab301a29174849d8c36efb9579940d3d20c2d068f3fb12951d0cb",
+    "anomalies": [
+      "The missing ELF and unsupported shell command are visible in the transcript."
+    ]
+  },
+  "pi5-core-smp-vm-dma-2026-11-27.txt": {
+    "date": "2026-11-27",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Concurrent EL0, demand paging, TLB remap and cached RP1 DMA",
+    "pass": 10,
+    "fail": 0,
+    "sha256": "f56d8b7b20350ca7f06ce4767b453d645d8099ad63ebc897c2a2c16889fd8679",
+    "anomalies": []
+  },
+  "pi5-cpu-atomic-abort-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "CPU inventory and uncached exclusive-load fault investigation",
+    "pass": 0,
+    "fail": 1,
+    "sha256": "54ae7cfd5dad0e85caf48ae88cee96077144d5d8e14e7c6ae5885db434441c95",
+    "anomalies": [
+      "The uncached exclusive-load probe halted the CPU."
+    ]
+  },
+  "pi5-data-restore-2026-11-15.txt": {
+    "date": "2026-11-15",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Data restore",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "8ff0099ea52964b2dd741f0f2b93349d9cab19258594a856df5067d5a281d789",
+    "anomalies": []
+  },
+  "pi5-data-v2-io-failure-2026-11-15.txt": {
+    "date": "2026-11-15",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "v2 persistent storage I/O failure investigation",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "b998d1e4b102410a3e9dcc6261ffda9be0e4aead89c3f9f0449ea0220ef0da25",
+    "anomalies": [
+      "A USB I/O failure prevented loading the boot shell and the requested data ELF."
+    ]
+  },
+  "pi5-data-v4-mount-2026-11-21.txt": {
+    "date": "2026-11-21",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Data v4 mount",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "c9fac6cb897190cb05e710b7630fcc5f726bae1328eafd532d6dc0a89d63feb3",
+    "anomalies": []
+  },
+  "pi5-data-v5-boot-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Data v5 boot",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "9e8e982eac7c0044df07fd186ec0eed8e123908716b0e4a0b6c95d2fb7eb4892",
+    "anomalies": []
+  },
+  "pi5-datacheck-2026-11-21.txt": {
+    "date": "2026-11-21",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Datacheck",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "502ec2206188e706c07c74b71951d502b86d62bd95943861c744dae2175ca696",
+    "anomalies": []
+  },
+  "pi5-descriptors-pass-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Descriptors pass",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "1735be6f95bc9de33e5915d5f2797a6caf27900b463382fbfb7cf036db456f53",
+    "anomalies": [
+      "A deliberately missing ELF exercised the failure path."
+    ]
+  },
+  "pi5-device-inventory-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Device inventory",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "8723eb54bfd404aafb420ce8797e70f999ddc2b14215584fae071637ce1d75b1",
+    "anomalies": []
+  },
+  "pi5-dhcp-ack-port-verified-2026-11-11.txt": {
+    "date": "2026-11-11",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "DHCP ACK port verified",
+    "pass": 6,
+    "fail": 0,
+    "sha256": "58e8f223e3a187931e24ffa624215daf763b82f35c46c43b380573e27e86ffcc",
+    "anomalies": []
+  },
+  "pi5-dhcp-discover-no-rx-2026-11-11.txt": {
+    "date": "2026-11-11",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "DHCP discover no RX",
+    "pass": 6,
+    "fail": 0,
+    "sha256": "6fd6669f366244de75a175fb954ce530a681fddabd29d2b8bdf395af289331a1",
+    "anomalies": [
+      "Discover was transmitted with no reply captured."
+    ]
+  },
+  "pi5-dhcp-renewal-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "DHCP renewal",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "737b7d6a98242e824b7b06c578bd57bee623a1bfdca6bd36b79e33237b1ae650",
+    "anomalies": []
+  },
+  "pi5-directory-tools-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Directory tools",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "1fe869d51a8c2db1d7cc3780b30163d36804bc37233fb3a18326ee39ea6dc7c7",
+    "anomalies": []
+  },
+  "pi5-dns-hostname-ping-clean-disconnect-2026-11-12.txt": {
+    "date": "2026-11-12",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "DNS hostname ping clean disconnect",
+    "pass": 7,
+    "fail": 0,
+    "sha256": "2b5afa5e26b21a60d467dfbd134f0f2e19087d318bac9b431bcdb64d46262595",
+    "anomalies": []
+  },
+  "pi5-eapol-m3-mic-unwrap-verified-2026-11-10.txt": {
+    "date": "2026-11-10",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "EAPOL M3 mic unwrap verified",
+    "pass": 4,
+    "fail": 0,
+    "sha256": "50d28dd8fd6385ab00d9f38266a14be7ccdf9c5efa407bb614e71fe1615cf4a2",
+    "anomalies": []
+  },
+  "pi5-el0-applications-2026-11-13.txt": {
+    "date": "2026-11-13",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "EL0 applications",
+    "pass": 7,
+    "fail": 0,
+    "sha256": "05f2e150ece2f9a28142f655f6cab54204caf73e998c45a81d40471dc114fb9c",
+    "anomalies": []
+  },
+  "pi5-environment-exec-2026-11-15.txt": {
+    "date": "2026-11-15",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Environment exec",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "5f00b0c72edf9c960d4efe5fd28b8cd230e9ba1ce02bd7ce1b6b9988b582e4d8",
+    "anomalies": []
+  },
+  "pi5-erom-size-field-rejection-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "EROM size field rejection",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "817683edd51307b1ed856774dc1f4c3c2db6e8854a19ba15c2de5699a6b41dc7",
+    "anomalies": [
+      "EROM parsing stopped at a rejected size field."
+    ]
+  },
+  "pi5-ethernet-address-pass-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Ethernet address pass",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "ec4b1bbddc689e870fc2b43c195c206f245912957f9efa21817b53f13e4b49fd",
+    "anomalies": []
+  },
+  "pi5-ethernet-arp-pass-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Ethernet ARP pass",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "fbe7015c49a5e96d80881c824df232805f2245d18cf846225a227b5a6586917d",
+    "anomalies": []
+  },
+  "pi5-ethernet-arp-setup-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Ethernet ARP setup",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "715a570c63a4e31c6c7d70bd8d2a36a4120859fdd7f66208aaeae918e2cac95e",
+    "anomalies": [
+      "The link negotiated. ARP stopped during MAC setup."
+    ]
+  },
+  "pi5-ethernet-ipv4-pass-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Ethernet ipv4 pass",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "24813de953d124e0be70a734d78f54e24f57b4f952e5ecd8393d45a986fbd3bd",
+    "anomalies": []
+  },
+  "pi5-ethernet-link-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Ethernet link",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "d4d78c03d71cf18564b30783e7814d7362beabff9dadfa55921fed0ab002f8a1",
+    "anomalies": []
+  },
+  "pi5-ethernet-link-pending-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Ethernet link pending",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "bad74320fb36b64217ef754721c95583f75924ef8e0cd8b6dd27563780291dc5",
+    "anomalies": [
+      "Negotiation stayed pending and the ARP DMA test did not start."
+    ]
+  },
+  "pi5-ethernet-loopback-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Ethernet loopback",
+    "pass": 4,
+    "fail": 0,
+    "sha256": "bed53ea403572d64567d0142d70ee85b79eb5c51cbe45aadb1597db20538865c",
+    "anomalies": []
+  },
+  "pi5-ethernet-mdio-no-reply-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Ethernet MDIO no reply",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "0969aaad4379f0313e2bcf71cc09bbc1a713d20c51e484eddb552e2bcad23711",
+    "anomalies": [
+      "GEM responded while the PHY did not answer three MDIO probes."
+    ]
+  },
+  "pi5-ethernet-phy-reset-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Ethernet PHY reset",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "86c8916dfc80d808968a3fc2eb9d588d20fbc0c64f4950ad97f5e75b6d244d0b",
+    "anomalies": [
+      "PHY ID was readable while reset was held released. A later probe lost the reply after restoration."
+    ]
+  },
+  "pi5-ethernet-recovery-2026-11-27.txt": {
+    "date": "2026-11-27",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Ethernet recovery",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "2316f0c5893a7ec7d112d06e13a40e55baed52c31e15d28c0ed10dd721b7747f",
+    "anomalies": [
+      "TCP and carrier recovery passed. The UDP echo timed out."
+    ]
+  },
+  "pi5-ethernet-recovery-initial-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Ethernet recovery initial",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "6d352c66aa364c7d86a2df6909462d822a11f29b904b661d2480bd25022c388d",
+    "anomalies": [
+      "UDP passed. TCP reached the process deadline before completing."
+    ]
+  },
+  "pi5-ethernet-tcp-pass-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Ethernet TCP pass",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "bee340198e991f281c8d8c20ee8adf5fb4ff0e76e1d8219212274bf973bb1ea7",
+    "anomalies": []
+  },
+  "pi5-ethernet-udp-pass-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Ethernet UDP pass",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "84a3ff9a5d81501e6eb49ad91fa500ca669d0f6ff982793e4a26059ebba4497c",
+    "anomalies": [
+      "The initial echo tried port 4. The listener was on port 4040."
+    ]
+  },
+  "pi5-event-wait-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Event wait",
+    "pass": 4,
+    "fail": 0,
+    "sha256": "d818a49534c64a177d79e750d64ee3fdb84803ab2785733de1c50d0ff7b24a77",
+    "anomalies": []
+  },
+  "pi5-exec-lookup-2026-11-15.txt": {
+    "date": "2026-11-15",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Exec lookup",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "af9cdc7ffdf5e3ff86413340b9991d3f43d1e4c439f3fcba5a088166744f13ac",
+    "anomalies": []
+  },
+  "pi5-external-sae-request-verified-2026-11-10.txt": {
+    "date": "2026-11-10",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "External SAE request verified",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "21a3f9608ca7afbf19a343ed21baafc444925a0094587598dc2c704ba5f0bfd8",
+    "anomalies": []
+  },
+  "pi5-file-handles-pass-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "File handles pass",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "e8ca853a1a57112777fcbdc29313fedf7473c41030d0778f6886f59945015d41",
+    "anomalies": []
+  },
+  "pi5-file-mappings-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Read-only and private EL0 file mappings and descriptor lifetime",
+    "pass": 4,
+    "fail": 0,
+    "sha256": "c6679bfd2dcbf760e56262f4179154f823ded8082ec3222bc72a0f7411aa5a5b",
+    "anomalies": []
+  },
+  "pi5-file-publication-2026-11-15.txt": {
+    "date": "2026-11-15",
+    "board": "pi5",
+    "commit": null,
+    "scope": "File publication",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "a2cad6c142af18a2d10ed97eee28a8e5aa073bb183c5c8c7a7dd57b718435c00",
+    "anomalies": []
+  },
+  "pi5-file-rename-2026-11-15.txt": {
+    "date": "2026-11-15",
+    "board": "pi5",
+    "commit": null,
+    "scope": "File rename",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "da668894c1e1d639168468a576598cd51edae9b5c4b8b1355dd3056a913d3f03",
+    "anomalies": []
+  },
+  "pi5-file-task-io-verified-2026-11-13.txt": {
+    "date": "2026-11-13",
+    "board": "pi5",
+    "commit": null,
+    "scope": "File task I/O verified",
+    "pass": 7,
+    "fail": 0,
+    "sha256": "06d92540854d8758b10650b0b17a339413fcae404ad0c702afe644e5ebd55ff8",
+    "anomalies": []
+  },
+  "pi5-file-tools-2026-11-14.txt": {
+    "date": "2026-11-14",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "File tools",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "f42e6734d5529087ba32619cecdeb98ef63f579b99e13a42850587d351fb0f35",
+    "anomalies": []
+  },
+  "pi5-firmware-dtb-high-2026-11-29.txt": {
+    "date": "2026-11-29",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Firmware boot with DTB relocated to 32 MiB",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "c7d88b24e71f04a9ca7461291abe0dcff0e29ea69a697f5105cfdffebdea487b",
+    "anomalies": []
+  },
+  "pi5-firmware-first-transfer-failure-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Firmware first transfer failure",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "ab956008865a7432a1f63936f378e176c971a16670452af30c1034fef109fac7",
+    "anomalies": [
+      "The first firmware transfer failed before startup."
+    ]
+  },
+  "pi5-firmware-startup-verified-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Firmware startup verified",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "00cf55c51cbdd9994c62e22bc93477761a0612c1513795669ef412c0e703518a",
+    "anomalies": []
+  },
+  "pi5-firmware-upload-verified-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Firmware upload verified",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "77842f5e0992c1e163dc6803116d4308d46687f517575e5fe8d9dc45e9f1e33d",
+    "anomalies": []
+  },
+  "pi5-first-upload-r5-out-of-range-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "pi5",
+    "commit": null,
+    "scope": "First upload R5 out of range",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "506750ce08b777b77e4edcb45e97dd7b80dc39c6153adfde1724873156f08cbf",
+    "anomalies": [
+      "The first upload stopped with an out-of-range R5 response."
+    ]
+  },
+  "pi5-four-cpu-el0-2026-11-28.txt": {
+    "date": "2026-11-28",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Four simultaneous EL0 processes, secondary timer preemption and cleanup",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "31e68f74379892a0a285eaebaff9883f9468afb7995e3ed56ac8006ab8e20ecf",
+    "anomalies": []
+  },
+  "pi5-gateway-three-replies-2026-11-11.txt": {
+    "date": "2026-11-11",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Gateway three replies",
+    "pass": 7,
+    "fail": 0,
+    "sha256": "af9f31fe946405fa257952f437ef2e7e630ec2888691aa462e7d8f45b12b11db",
+    "anomalies": []
+  },
+  "pi5-gem-tx-ring-2026-11-27.txt": {
+    "date": "2026-11-27",
+    "board": "pi5",
+    "commit": null,
+    "scope": "GEM TX ring",
+    "pass": 6,
+    "fail": 0,
+    "sha256": "3821105a0d7f69f95af27e39e8f848120f85246a0cf05d61dd0464a3633ed83c",
+    "anomalies": []
+  },
+  "pi5-glom-m1-request-ie-stop-2026-11-10.txt": {
+    "date": "2026-11-10",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Glom M1 request IE stop",
+    "pass": 4,
+    "fail": 0,
+    "sha256": "b92dc57bbe7422589350d7d46e28e5b4694e614d7ea93bfe32a9b40162f05cf0",
+    "anomalies": [
+      "The run reached EAPOL M1 and stopped while handling request IEs."
+    ]
+  },
+  "pi5-h2e-verified-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "H2E verified",
+    "pass": 7,
+    "fail": 0,
+    "sha256": "bc48af6e12e8c783074e0656fe0b187906a74f6500251951a0cc8a05f315030e",
+    "anomalies": []
+  },
+  "pi5-hardware-acceptance-2026-12-05.txt": {
+    "date": "2026-12-05",
+    "board": "rpi5-header",
+    "commit": "b6d669b",
+    "scope": "Physical platform, core OS, security, shell, storage and networking matrix",
+    "pass": 37,
+    "fail": 0,
+    "sha256": "ce43c3c6860d9580394a7f11c0ad79f5fa1563805b3a61cf956546ced349e5a5",
+    "anomalies": [
+      "The capture records a first-run keyring failure and later USB keyboard waiting status alongside successful checks."
+    ]
+  },
+  "pi5-heap-page-reclamation-2026-11-12.txt": {
+    "date": "2026-11-12",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Heap page reclamation",
+    "pass": 5,
+    "fail": 0,
+    "sha256": "17b2967c5d5b9313b7c43a907381704bf25757b4a21948794cd53c122bc150a0",
+    "anomalies": []
+  },
+  "pi5-heap-resize-2026-11-21.txt": {
+    "date": "2026-11-21",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Heap resize",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "9d51a15a8ee59d6162cb60a6d1c71eb363bed3852c22286eec5af0fa25916060",
+    "anomalies": []
+  },
+  "pi5-hotspot-reconnect-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Hotspot reconnect",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "311975a939a1f3e46513533fe64b26aafac3953aed0d5dbc695ed8f171d5cef2",
+    "anomalies": []
+  },
+  "pi5-idle-deadlines-2026-11-28.txt": {
+    "date": "2026-11-28",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Idle deadlines",
+    "pass": 4,
+    "fail": 0,
+    "sha256": "bf54046b8a9a3e6a98726c4753d4a54251ce59a2527ba7c0a09e16c51a46d12e",
+    "anomalies": []
+  },
+  "pi5-interprocessor-irqs-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Interprocessor IRQs",
+    "pass": 8,
+    "fail": 0,
+    "sha256": "4d58c2e4b9937a4ec67ebc271b780445ad17e6d784ecb9b6c5e5ff67754aaec7",
+    "anomalies": []
+  },
+  "pi5-key-data-offline-m4-verified-2026-11-10.txt": {
+    "date": "2026-11-10",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Key data offline M4 verified",
+    "pass": 5,
+    "fail": 0,
+    "sha256": "9fbc9b26df67f78980b3f0f9edc3b6566564b6307686a9d8c6dbf1a932e41475",
+    "anomalies": []
+  },
+  "pi5-key-install-m3-retry-stop-2026-11-11.txt": {
+    "date": "2026-11-11",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Key install M3 retry stop",
+    "pass": 5,
+    "fail": 0,
+    "sha256": "59e067f41ad40f55b513f71a3848745afa165db828d99acb6415915c857e8c3f",
+    "anomalies": [
+      "The M3 retry stalled during key installation."
+    ]
+  },
+  "pi5-link-loss-cleanup-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Link loss cleanup",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "ebaa6248927363d3c8532d303cce405a3ae14238769d2a1e9c5ba15cbbdf3ac6",
+    "anomalies": []
+  },
+  "pi5-live-session-internet-ping-2026-11-12.txt": {
+    "date": "2026-11-12",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Live session internet ping",
+    "pass": 6,
+    "fail": 0,
+    "sha256": "cb520c01538510eb49752d8079fdb30b831693c4801c48b4a8dae7f2aa13c3d3",
+    "anomalies": []
+  },
+  "pi5-m3-retry-m4-verified-2026-11-11.txt": {
+    "date": "2026-11-11",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "M3 retry M4 verified",
+    "pass": 5,
+    "fail": 0,
+    "sha256": "999455853d5852881b7632b2419eae8a67e13f0ac06d6d425940b235da61810c",
+    "anomalies": []
+  },
+  "pi5-media-pass-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Media pass",
+    "pass": 4,
+    "fail": 0,
+    "sha256": "44bd87fea6635c55a17681618b97d72816abdcb3716a407859297a823b1c2523",
+    "anomalies": []
+  },
+  "pi5-memory-benchmark-dtb-2026-11-28.txt": {
+    "date": "2026-11-28",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Memory benchmark DTB",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "1cb0d9b87dee90a9a71ad76270d29972e80f247f5dd66b82fcecd1c9903bf3e3",
+    "anomalies": []
+  },
+  "pi5-memory-pressure-2026-11-21.txt": {
+    "date": "2026-11-21",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Memory pressure",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "9f218e32c853a8b589a02746e6a2d17427920b66e8928d85c34e766bd4190eb2",
+    "anomalies": []
+  },
+  "pi5-microsd-card-detect-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "MicroSD card detect",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "478b9e14aaf7ca9702564c8350a94bcbe8d9354c8f4c3a5434898be149f058c7",
+    "anomalies": []
+  },
+  "pi5-microsd-cmd17-restore-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "MicroSD CMD17 restore",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "7feb32fb0acd5ad0181055ad6c88952fdbcd9236535cdbef6f1a0057ddfad8c2",
+    "anomalies": []
+  },
+  "pi5-microsd-control0-restore-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "MicroSD control0 restore",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "4ff7516675a5ee79f5725a40ba36f2676be0ebf5581d135ee083ca22ae518c36",
+    "anomalies": []
+  },
+  "pi5-microsd-tail-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "MicroSD tail",
+    "pass": 5,
+    "fail": 0,
+    "sha256": "77785afcdcd544437b0eea83555f80d80427a10d6dedf8a122bb0cb9b91b627c",
+    "anomalies": []
+  },
+  "pi5-mmu-usb-protection-2026-11-12.txt": {
+    "date": "2026-11-12",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "MMU USB protection",
+    "pass": 10,
+    "fail": 0,
+    "sha256": "a53109aa6deb897ecf37fa88d63bd7e660b762966927aaf69c26776b731dcd03",
+    "anomalies": []
+  },
+  "pi5-named-ipc-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Named IPC",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "28ef222a57b24d75e47288961ee0336c86779f3de30efd895aa126b0ff5573e2",
+    "anomalies": []
+  },
+  "pi5-netstat-idle-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Netstat idle",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "41a3680b65338b9ad14529488710e15a8572dc956b7d5aa56bb8bc355a05efe2",
+    "anomalies": []
+  },
+  "pi5-network-worker-smoke-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Network worker smoke",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "25bd06cbc1ed3e7bc53e0637a65d29e1f99928e444b1f5f27ad8b83bcb08a50c",
+    "anomalies": []
+  },
+  "pi5-open-shell-2026-11-21.txt": {
+    "date": "2026-11-21",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Open shell",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "6b516b8f97d19cf0c2cc17191d54282fa18049ae61409082870808c9126e09a9",
+    "anomalies": []
+  },
+  "pi5-p256-verified-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "P-256 verified",
+    "pass": 7,
+    "fail": 0,
+    "sha256": "ab5a0265886051a0cf957bd1ddccdf1f99ff78aeef1f23558229320cd4c24df4",
+    "anomalies": []
+  },
+  "pi5-package-download-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Package download",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "7984b3397ecbb24acd90ca398d7ec3a6eab99fa285c48f6c525e5a9b0704250f",
+    "anomalies": []
+  },
+  "pi5-page-placement-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Page placement",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "5cb42c663ca292f2727be042fd8e2cabcd564bc025551f9afa523911b9646a27",
+    "anomalies": []
+  },
+  "pi5-pcie-inventory-pass-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "PCIe inventory pass",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "a67af11851a04ab0400aeb237b376abbcde303136f591a84c54940f58d263495",
+    "anomalies": []
+  },
+  "pi5-peripheral-irqs-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Peripheral IRQs",
+    "pass": 4,
+    "fail": 0,
+    "sha256": "b8031f43542f733a967b0bf88b1fe1c9bade3ade087b51166f3031496028104d",
+    "anomalies": []
+  },
+  "pi5-persistent-directories-2026-11-15.txt": {
+    "date": "2026-11-15",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Persistent directories",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "07510f63d1f3241060f6add0383c5b1d7274065cf425013989daddf483aa236f",
+    "anomalies": []
+  },
+  "pi5-pinned-cert-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Pinned TLS certificate enrollment and hostname checks",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "11910fca5be33bc263fb260a0de0ff7824a7e33ccc8e8328cbad499b07a52cfa",
+    "anomalies": [
+      "Unenrolled and wrong-name connections were intentionally rejected."
+    ]
+  },
+  "pi5-pipe-chain-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Pipe chain",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "cb30b8965bb55433f77829b089dc0300b277859452dcf6e73dbf6994e72025b6",
+    "anomalies": []
+  },
+  "pi5-pipelines-2026-11-14.txt": {
+    "date": "2026-11-14",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Pipelines",
+    "pass": 4,
+    "fail": 0,
+    "sha256": "f901a341e573477e749cd5fb324fe75b0d3310e631c2b89cb2fd467dc7baf46a",
+    "anomalies": []
+  },
+  "pi5-platform-health-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Platform health",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "5e05d7ebf5a75f1e586908974daaf4bc3adbcab0e55ffd9d94b2d576c27e78be",
+    "anomalies": [
+      "The first RTC read failed validation. The separate device inventory capture records the correction."
+    ]
+  },
+  "pi5-process-capacity-2026-11-25.txt": {
+    "date": "2026-11-25",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Process capacity",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "81b3b32405f53a0598e669af622b3b149c08cf80d689d753803c33f83337e61d",
+    "anomalies": []
+  },
+  "pi5-process-control-2026-11-15.txt": {
+    "date": "2026-11-15",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Process control",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "162bde76dcfde25f524f63190ec95cb1a9093a704585a8995c35b7a3a5167f10",
+    "anomalies": []
+  },
+  "pi5-process-events-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Process events",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "798a6cca3704638d17c71bb1aa8059a6f6c4c8acfcbe0af893a483906a2cdce8",
+    "anomalies": []
+  },
+  "pi5-process-permissions-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Process permissions",
+    "pass": 7,
+    "fail": 0,
+    "sha256": "6243274d058e0beb6bdb029d7399090cc6842897d40e6f04607ee1ea148669d1",
+    "anomalies": []
+  },
+  "pi5-process-trees-2026-11-25.txt": {
+    "date": "2026-11-25",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Process trees",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "ae506d80f5489fbcafa9199bf5dd539b46515338a32e161fffafe52ffbc75b9c",
+    "anomalies": []
+  },
+  "pi5-release-acceptance-2026-12-12.txt": {
+    "date": "2026-12-12",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Signed A/B commit, ordinary reboot and physical watchdog fallback",
+    "pass": 9,
+    "fail": 0,
+    "sha256": "749e3b7c8a57a23a7ae80472cd8abfd567867ece9e0df6a78bcf434f4be08e3c",
+    "anomalies": [
+      "The capture starts at the slot A shell. Four NUL bytes at reset boundaries were removed."
+    ]
+  },
+  "pi5-request-ies-fixed-header-2026-11-10.txt": {
+    "date": "2026-11-10",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Request IEs fixed header",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "11acf913b14d79aea1686e275561d420bd9ddc864203a9d1e299adb4b317df61",
+    "anomalies": []
+  },
+  "pi5-resource-ownership-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Resource ownership",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "fc3c8469f4c84a1581b92424a1ea6dffe9b53fe3b1693933909f30c37206efd4",
+    "anomalies": []
+  },
+  "pi5-rp1-dma-edge-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "RP1 DMA edge",
+    "pass": 6,
+    "fail": 0,
+    "sha256": "1d091feac8a07f2b63c2ed67a96c0d4bbca76d3d106348aabc0ed0935e68bd04",
+    "anomalies": []
+  },
+  "pi5-rp1-dma-setup-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "RP1 DMA setup",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "f0b494b9e012143f3c3390bb175cbe4a64dadc242dfe8c60695a0290772a95a3",
+    "anomalies": [
+      "The initial RP1 DMA test reported two setup/readback failures."
+    ]
+  },
+  "pi5-rp1-gpio-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "RP1 GPIO",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "ae6ec2ca688aee1b8701e3596d2fa2fcecccedcaae1e64882cf58a03be4fe544",
+    "anomalies": [
+      "GPIO 27 was unexpectedly rejected."
+    ]
+  },
+  "pi5-rp1-gpio-claims-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "RP1 GPIO claims",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "b6eba59b4f19d5f0dd83151442e295bed0e4e60fe67000fd3028dd55047460ba",
+    "anomalies": [
+      "Reserved-pin tests exercised deliberate GPIO refusals."
+    ]
+  },
+  "pi5-rp1-gpio-loop-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "RP1 GPIO loop",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "a49ba7e2f682d59b3ea80e2fdc9a96263353cca6b5a86a5786a2ac026e790839",
+    "anomalies": [
+      "Both physical loopback samples reported a signal mismatch."
+    ]
+  },
+  "pi5-rp1-gpio-pads-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "RP1 GPIO pads",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "4de1f8a0c8b607946cc7c04c82c8f929a8260eb15836c9906386d37206701bd7",
+    "anomalies": []
+  },
+  "pi5-rp1-mip-dma-signal-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "RP1 MIP DMA signal",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "f74de3ad52e17d7eed7b414fea452a9e73b41b2a39271ee127a46704fbedfe27",
+    "anomalies": [
+      "MIP was observed. DMA setup failed register readback."
+    ]
+  },
+  "pi5-rp1-msix-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "RP1 MSI-X",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "76d6e8938ee7904c0006fed1e8791a3bb5cbcc2219683787950b9d70a09e2ef3",
+    "anomalies": [
+      "Both preflights stopped at bridge validation with an unmapped doorbell."
+    ]
+  },
+  "pi5-rp1-observation-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "RP1 observation",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "23fd4f7d1da32bd122ea8c60872cdccee5531c323bfdb54c70397092417ab729",
+    "anomalies": []
+  },
+  "pi5-rtc-power-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "RTC power",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "e2dab19056dbe4648b4ab7f9c724f92079e0c0a9bdf89fc73232a36c14fef7af",
+    "anomalies": [
+      "RTC read, set, and remount passed. The alarm queries received an invalid firmware response."
+    ]
+  },
+  "pi5-sae-commit-ack-no-rx-2026-11-10.txt": {
+    "date": "2026-11-10",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "SAE commit ACK no RX",
+    "pass": 4,
+    "fail": 0,
+    "sha256": "f2fb7d8e6ac033ac207facb0172114cc8547cea3d1f2eb7f9a7776ebeadf7bf9",
+    "anomalies": [
+      "The commit command was acknowledged and no peer response was captured."
+    ]
+  },
+  "pi5-sae-confirm-verified-2026-11-10.txt": {
+    "date": "2026-11-10",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "SAE confirm verified",
+    "pass": 4,
+    "fail": 0,
+    "sha256": "6ebab6b25685c12b7b9e01537bf6065ca67173058ecf33ec6497d0434646fe94",
+    "anomalies": []
+  },
+  "pi5-sae-hunt-confirm-glom-stop-2026-11-10.txt": {
+    "date": "2026-11-10",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "SAE hunt confirm glom stop",
+    "pass": 4,
+    "fail": 0,
+    "sha256": "191408fdfb79cf05d5fa2558d73c701b9c0edefb551f11e630825fcafbd49ae7",
+    "anomalies": [
+      "The exchange stopped before completing the hunt and confirm sequence."
+    ]
+  },
+  "pi5-sae-no-h2e-advertisement-2026-11-10.txt": {
+    "date": "2026-11-10",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "SAE no H2E advertisement",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "b90bf217ffdfa7f375960df8daa8f79277c19eb8fec3484f1e7f3d0c5c4fa6d2",
+    "anomalies": [
+      "The selected AP did not advertise SAE H2E."
+    ]
+  },
+  "pi5-sae-rx-metadata-v1-2026-11-10.txt": {
+    "date": "2026-11-10",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "SAE RX metadata v1",
+    "pass": 4,
+    "fail": 0,
+    "sha256": "a6375917840a0aa874152649610de5cb1a0bcbb40ea2ae700b1e0db79f717f6c",
+    "anomalies": []
+  },
+  "pi5-sae-verified-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "SAE verified",
+    "pass": 8,
+    "fail": 0,
+    "sha256": "6296de0e4146f5621ce28f3721dfadc5226bb7b63bf5937ed7c0f0883aaa41c4",
+    "anomalies": []
+  },
+  "pi5-safe-reboot-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Safe reboot",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "a7c9d01e5fbb6c6a45990c0c4eca5ddbe5e48b4af528c20a6a4fefc9868180c9",
+    "anomalies": []
+  },
+  "pi5-scalar-syscalls-partial-2026-11-28.txt": {
+    "date": "2026-11-28",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Scalar syscalls partial",
+    "pass": 4,
+    "fail": 0,
+    "sha256": "0626f7d4167d9ab4ff35fbe383b8547bf5d28ec22d7b438b5be727d63083650d",
+    "anomalies": [
+      "Worker syscall coverage reached mask 0xf. The exec and policy checks hit their time limit."
+    ]
+  },
+  "pi5-scheduling-2026-11-25.txt": {
+    "date": "2026-11-25",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Scheduling",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "a2f3005bf8a7e48f534f7abc13602797dc7070cdf995a08aa0d5e20bfe4a2820",
+    "anomalies": []
+  },
+  "pi5-secondary-cores-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Secondary cores",
+    "pass": 6,
+    "fail": 0,
+    "sha256": "62351e20607ff2187dbcac251773a169c8e5bc49529de083ebb5d951423ef796",
+    "anomalies": []
+  },
+  "pi5-segmented-elf-2026-11-28.txt": {
+    "date": "2026-11-28",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Segmented ELF",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "ff26550b13d602ed46804ac5101c0987601f3c7159021049e6dd186af2b6866e",
+    "anomalies": []
+  },
+  "pi5-serial-batch-pass-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Serial batch pass",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "133ff2813ef5c263ce5b2124303dd5ed72557f9991982b6e3fa532dc507aa347",
+    "anomalies": []
+  },
+  "pi5-services-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Services",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "46edc3394ad66af3148f0902b527fa2e1fcecc2869aaf8aae4ea13e68d0e923b",
+    "anomalies": []
+  },
+  "pi5-session-profile-2026-11-15.txt": {
+    "date": "2026-11-15",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Session profile",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "61182cc9a5879aa22ea051f47bc60aeb51a9d2d04848999006a80b6534da54c0",
+    "anomalies": []
+  },
+  "pi5-shared-pmm-2026-11-28.txt": {
+    "date": "2026-11-28",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Shared PMM",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "15032fd5da0a5af6c1ed5dedd32aff69905d7148b656bb728da9a2fecf42730f",
+    "anomalies": []
+  },
+  "pi5-shell-history-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Shell history",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "4085812bd485116186998df1c52b8f7b9ca0b5b6d92587a6579aff3f345b7a97",
+    "anomalies": []
+  },
+  "pi5-shell-jobs-2026-11-15.txt": {
+    "date": "2026-11-15",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Shell jobs",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "8dd9a70e017b80fad241f841446076798e0ef2556abdda08950835b4baa8deba",
+    "anomalies": []
+  },
+  "pi5-shell-programs-2026-11-14.txt": {
+    "date": "2026-11-14",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Shell programs",
+    "pass": 6,
+    "fail": 0,
+    "sha256": "24eb3e27bf9635f15f347ec0fe588fd13be08a079385a4f730a272763eab9b32",
+    "anomalies": []
+  },
+  "pi5-shell-streams-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Shell streams",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "f3517dd138f476b780aba4b35bf0ea755827fa1c998a713fd350da23f83347cf",
+    "anomalies": []
+  },
+  "pi5-shell-workflows-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Shell workflows",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "3c9b12e45e445b2a73bcc8771babecb4f680f2015b13a52cf8cfc3ec76791a03",
+    "anomalies": []
+  },
+  "pi5-slot-b-cold-boot-2026-12-12.txt": {
+    "date": "2026-12-12",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Cold boot into slot B with v7 integrity, PAN and EL0 checks",
+    "pass": 8,
+    "fail": 0,
+    "sha256": "16a283bf379fb663491bef0ebd29fabe4fc5c11864b67e4bc89028ba5fe75656",
+    "anomalies": [
+      "Three NUL reset bytes were removed from the transcript."
+    ]
+  },
+  "pi5-smp-page-leases-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Smp page leases",
+    "pass": 5,
+    "fail": 0,
+    "sha256": "4505121fd422ba07da9e66c9c8c3458f6c02ede2f7deacb792db0ebae167d605",
+    "anomalies": [
+      "The UART discarded a line with a receive error."
+    ]
+  },
+  "pi5-smp-page-remap-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Smp page remap",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "70a52d86cd4fb52607e66b14641b56f9006b9fa8c71d29985457d3863fec8bb4",
+    "anomalies": []
+  },
+  "pi5-smp-work-queue-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Smp work queue",
+    "pass": 12,
+    "fail": 0,
+    "sha256": "43007858df28539d96225da47419d3fe3d7793505ec3f8ede10ad2f8f1bf4346",
+    "anomalies": [
+      "The UART discarded a line with a receive error."
+    ]
+  },
+  "pi5-socket-readiness-udp-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Socket readiness UDP",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "316528240721fcc6b710cf395cb740efe5be875274e85a2d53342b711418edc2",
+    "anomalies": []
+  },
+  "pi5-startup-v4chk-2026-11-21.txt": {
+    "date": "2026-11-21",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Startup v4chk",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "858b4dd4d83164bd72a07e40f572f4b6d3ca70cec9623d2516d31a0b6b84b2e2",
+    "anomalies": []
+  },
+  "pi5-station-mode-zero-2026-11-10.txt": {
+    "date": "2026-11-10",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Station mode zero",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "67803a7173d6a05165fbddc8fd93e5d42c8933acc97b5c88358872112012e440",
+    "anomalies": [
+      "Station mode read back as zero during bring-up."
+    ]
+  },
+  "pi5-stdio-2026-11-14.txt": {
+    "date": "2026-11-14",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Stdio",
+    "pass": 4,
+    "fail": 0,
+    "sha256": "d8e13fcbe67e82c6bad379ed1af028cd27241189bfff449b46a7ff31c6a1e762",
+    "anomalies": []
+  },
+  "pi5-storage-apps-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Storage apps",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "a29433b940289ad91becafeb80d9ba02ad16f42566a88f4dceb89145608526ae",
+    "anomalies": []
+  },
+  "pi5-storage-migration-power-cut-2026-11-27.txt": {
+    "date": "2026-11-27",
+    "board": "pi5",
+    "commit": null,
+    "scope": "v4-to-v5 import and v5 interrupted-write recovery",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "8feffe169333d26254e9f1179d796efcb6e8b1615371a11373f76c13f6509ed2",
+    "anomalies": []
+  },
+  "pi5-system-stats-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "System stats",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "ffef88137a354cbca84569ab5e13e1f530bc9d321cee7847e171ba8176ca9128",
+    "anomalies": []
+  },
+  "pi5-tcp-deadlines-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "pi5",
+    "commit": null,
+    "scope": "TCP deadlines",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "f2acd1f0803baea3262e224e8be61e9819b8d38c1914051edaed5102c440f6d6",
+    "anomalies": []
+  },
+  "pi5-tcp-echo-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "TCP echo",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "d1017b05ab44b71ed4d9d1e346005b3d4b4faadce3c2d8d3eb70487089ece502",
+    "anomalies": []
+  },
+  "pi5-tcp-half-close-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "pi5",
+    "commit": null,
+    "scope": "TCP half close",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "ae773c7471c06a6324d595e9d6c8bc95730202bc704ce300490ed7925ce1fe72",
+    "anomalies": []
+  },
+  "pi5-tcp-server-2026-11-29.txt": {
+    "date": "2026-11-29",
+    "board": "pi5",
+    "commit": null,
+    "scope": "TCP server",
+    "pass": 6,
+    "fail": 0,
+    "sha256": "779f3184c2f030d7b7bde1a617f9063c2cb58b8b9ae6501111957c65dbc05665",
+    "anomalies": []
+  },
+  "pi5-text-pipelines-pass-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Text pipelines pass",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "04491786a22f5645a632daf7d3a21e54f9e635c4601ec816b83ce9e856b7338a",
+    "anomalies": []
+  },
+  "pi5-text-tools-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Text tools",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "6a702699a057d374e1c6208ca5a71d9f77837c15a90521108bd968fda442aebd",
+    "anomalies": []
+  },
+  "pi5-timer-deadlines-and-sd-2026-11-29.txt": {
+    "date": "2026-11-29",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Timer deadlines and SD",
+    "pass": 6,
+    "fail": 0,
+    "sha256": "a63a983cc0ca54a49eea9f6283e34bba1af3460be66074e4ae72fe04d79cb060",
+    "anomalies": []
+  },
+  "pi5-timer-irq-usb-2026-11-12.txt": {
+    "date": "2026-11-12",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Timer IRQ USB",
+    "pass": 11,
+    "fail": 0,
+    "sha256": "4a39364a71d3e1010c40b35a9b537075cb6a7a268969318f60acc35bb92aa3a8",
+    "anomalies": []
+  },
+  "pi5-tls-transcript-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "TLS transcript",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "6df3ce3a66c1a8c5300335961684041264b7581590ff434026b30fea4ed01776",
+    "anomalies": [
+      "Altered and unauthenticated handshake cases were intentional negative tests."
+    ]
+  },
+  "pi5-trust-time-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Trust time",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "b1ff0d74a515e5f9ec116e5372a692f9b659229a5a4cc470634b181570c5ff08",
+    "anomalies": [
+      "The expired-certificate refusal was an intentional negative check."
+    ]
+  },
+  "pi5-udp-echo-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "UDP echo",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "e18e8ca18a542094a4fd18e15a7879b02235430b0126f74340e6690fdd914c11",
+    "anomalies": []
+  },
+  "pi5-udp-probes-2026-11-27.txt": {
+    "date": "2026-11-27",
+    "board": "pi5",
+    "commit": null,
+    "scope": "UDP probes",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "a5225dc2544a107d165ecac925b58a8830c37257b25bd70bf0cbacb57730eed2",
+    "anomalies": [
+      "Three distinct probes matched. The Pi also recorded two mismatched replies and five full-queue drops."
+    ]
+  },
+  "pi5-usb-accessories-boot-selection-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "USB accessories boot selection",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "1d0b15e65b3eeee928958a483b785fa200aaceb82046797d4a7749f902cefb91",
+    "anomalies": [
+      "An accessory was selected as storage and /boot remained unmounted."
+    ]
+  },
+  "pi5-usb-data-stall-2026-11-13.txt": {
+    "date": "2026-11-13",
+    "board": "pi5",
+    "commit": null,
+    "scope": "USB data stall",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "c216576ae2d53f90a92b68e5149e1f72bf6b5726cf86b72ec83449c8f7b434fc",
+    "anomalies": [
+      "The capture records a USB mass-storage stall."
+    ]
+  },
+  "pi5-usb-data-write-sync-2026-11-13.txt": {
+    "date": "2026-11-13",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "USB data write sync",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "01d2e9bac488ec423b1ccc1ef0825f5f17cc4560d08350dfd147cd6844ef07b3",
+    "anomalies": []
+  },
+  "pi5-usb-discovery-2026-11-08.txt": {
+    "date": "2026-11-08",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "USB discovery",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "6f6540b20b776a697f6dd2f6c54caa6561c8b3ee6b3298b9488b761455cf4bbf",
+    "anomalies": []
+  },
+  "pi5-usb-fat-and-ring-wrap-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "USB FAT and ring wrap",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "fdf4dc2011d41cb8c9e094ec232beeb2f491c20e546357813b4155d1f478a72b",
+    "anomalies": []
+  },
+  "pi5-usb-inventory-2026-11-22.txt": {
+    "date": "2026-11-22",
+    "board": "pi5",
+    "commit": null,
+    "scope": "USB inventory",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "83504d8c8bfc483841536330e1393b4b37ace5048467a604e8da6e8d974e5b8a",
+    "anomalies": []
+  },
+  "pi5-usb-keyboard-live-sd-host-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "USB keyboard live SD host",
+    "pass": 5,
+    "fail": 0,
+    "sha256": "bb890e0ccd21fb2d0065aaea83166d1f01158f839ca5f0f5a604467d0e1d068c",
+    "anomalies": []
+  },
+  "pi5-usb-keyboard-port-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "USB keyboard port",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "489a64dd119f1451f06d6b24107e93a8c3f843ce4dcd7a4f81c061b61842af34",
+    "anomalies": [
+      "A port change was recorded with no attached device at the time of the status sample."
+    ]
+  },
+  "pi5-usb-v2-capacity-2026-11-15.txt": {
+    "date": "2026-11-15",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "USB v2 capacity",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "f849c9907624a71aa93a1d4d49a801d530b05f7b6a391701493f6abda3deb144",
+    "anomalies": []
+  },
+  "pi5-user-allocator-2026-11-15.txt": {
+    "date": "2026-11-15",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "User allocator",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "b43e03739d00de8a0c17461f3718b07f7b8c208e280985880654de5dc5779408",
+    "anomalies": []
+  },
+  "pi5-user-memory-2026-11-15.txt": {
+    "date": "2026-11-15",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "User memory",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "01500f7a920ba0b7501211fba0994f6bff4e59c77cbc5c864b26ed5c78a1717c",
+    "anomalies": []
+  },
+  "pi5-user-shell-2026-11-13.txt": {
+    "date": "2026-11-13",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "User shell",
+    "pass": 5,
+    "fail": 0,
+    "sha256": "63f9ca13e43d35f0d6be3614d687bf2a3af8eaad1b19152f1a482f368805279a",
+    "anomalies": []
+  },
+  "pi5-user-timers-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "pi5",
+    "commit": null,
+    "scope": "User timers",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "accea7604451db7e4631e9b04c035e6148f4e7d4c789b6d61165e5d1f4381b47",
+    "anomalies": []
+  },
+  "pi5-user-tools-2026-11-13.txt": {
+    "date": "2026-11-13",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "User tools",
+    "pass": 14,
+    "fail": 0,
+    "sha256": "c254ac85f976e99715c0c3377927bf284fb47ddea75e4823c44572ecf94d7e9d",
+    "anomalies": []
+  },
+  "pi5-v4-persistence-2026-11-21.txt": {
+    "date": "2026-11-21",
+    "board": "pi5",
+    "commit": null,
+    "scope": "V4 persistence",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "d89c5f5df7fa996f770f8309fbaa40400c0f84cdb576db44ea372f5b006cc43a",
+    "anomalies": []
+  },
+  "pi5-v5-file-recovery-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "V5 file recovery",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "e12425b52168f3e5426160a1a3b19e790d8a0a530c5070c537548298eaf33dcd",
+    "anomalies": []
+  },
+  "pi5-wav-serial-retest-2026-11-24.txt": {
+    "date": "2026-11-24",
+    "board": "pi5",
+    "commit": null,
+    "scope": "WAV serial retest",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "838e71135af96d35000ded6e628ae160dcdefddd1291c60242e1e9c3e73e7ad5",
+    "anomalies": [
+      "Several early commands returned exit 2 before the input retest."
+    ]
+  },
+  "pi5-wifi-auth-foundation-verified-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Wifi auth foundation verified",
+    "pass": 5,
+    "fail": 0,
+    "sha256": "bce9f5b658d9ec4c1af9df981c283c27811939adb8f2414a56e1f3c4fb9030af",
+    "anomalies": []
+  },
+  "pi5-wifi-control-verified-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Wifi control verified",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "7ec281f0875242c877d39819f2871b6c50b9953c9781d6804340aa434c996923",
+    "anomalies": []
+  },
+  "pi5-wifi-cores-800k-ram-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Wifi cores 800k ram",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "ae4a5ca6c0a1749d2d1df16b14a0e358ed6a58af7fb5087001bcdd8ee732a2b8",
+    "anomalies": []
+  },
+  "pi5-wifi-prepare-verified-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Wifi prepare verified",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "910ee61d3296b19711c469f832e76f9d2f74e2037e8fa68885c2cc478f7084bc",
+    "anomalies": []
+  },
+  "pi5-wifi-scan-wpa3-hotspot-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Wifi scan WPA3 hotspot",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "ae9110adf3aad52cf01a983dbbedaef8590ae523a4cbcd2af1854201844cd71a",
+    "anomalies": []
+  },
+  "pi5-wired-cleanup-2026-11-27.txt": {
+    "date": "2026-11-27",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Wired cleanup",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "40c6e4494f07a18373e4736e6d7dd811a1e920e7e60030862d256f6926a8af1d",
+    "anomalies": [
+      "DHCP produced no OFFER or ACK. The Windows ping targeted the laptop address."
+    ]
+  },
+  "pi5-wired-dhcp-bound-2026-11-27.txt": {
+    "date": "2026-11-27",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Wired DHCP bound",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "bc3b7d59717c77f872eb09a1ba7d9e34b649dcf865a9d28dac73bf48babe64df",
+    "anomalies": [
+      "Windows recorded three T1 ACKs. The Pi excerpt ends before its renewal counter advances."
+    ]
+  },
+  "pi5-wired-dhcp-probe-2026-11-27.txt": {
+    "date": "2026-11-27",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Wired DHCP probe",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "ee1fb37c8bbb346a93a1f85bc88b9c91e9e080f5dfb6bd871cc3967b6e5a221e",
+    "anomalies": [
+      "The capture verifies cancellation and cleanup. OFFER and ACK remained unobserved."
+    ]
+  },
+  "pi5-wired-dhcp-timeout-2026-11-27.txt": {
+    "date": "2026-11-27",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Wired DHCP timeout",
+    "pass": 1,
+    "fail": 1,
+    "sha256": "9fb5cb555d5a0927f4437245907111398e0210e1e3fb20e1d3a8ed3469c5fe25",
+    "anomalies": [
+      "Three Discover requests received no frames. Application resource restoration failed."
+    ]
+  },
+  "pi5-wired-renewal-timeout-2026-11-27.txt": {
+    "date": "2026-11-27",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Wired renewal timeout",
+    "pass": 2,
+    "fail": 0,
+    "sha256": "d5c09d5c66620276e5e741588e13b611efd14d46596d04ff850fd8fcc36fdbeb",
+    "anomalies": [
+      "No lease bound. Renewal was refused and the Windows ping did not prove the Pi address."
+    ]
+  },
+  "pi5-wlan-selected-usb-dma-pass-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "WLAN selected USB DMA pass",
+    "pass": 1,
+    "fail": 0,
+    "sha256": "464b4abf84a713356307d725382851b1078e72423e5c67966f98a4f2bf2498ac",
+    "anomalies": []
+  },
+  "pi5-worker-recovery-2026-11-26.txt": {
+    "date": "2026-11-26",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "Worker recovery",
+    "pass": 9,
+    "fail": 0,
+    "sha256": "6d3bf79c4318a16ae68f2a1525ae67518da5f253e92fbfce33bf61374d8ed0d0",
+    "anomalies": [
+      "Repeated shell command rejections followed the worker and reboot checks."
+    ]
+  },
+  "pi5-worker-timers-2026-11-28.txt": {
+    "date": "2026-11-28",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Worker timers",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "3bf9697704a338e51f4630a6b9e1e5170a048ff349e9d500e642e68ed3a50bf9",
+    "anomalies": []
+  },
+  "pi5-wpa3-target-verified-2026-11-09.txt": {
+    "date": "2026-11-09",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "WPA3 hotspot selection and authentication preflight",
+    "pass": 5,
+    "fail": 0,
+    "sha256": "e02e8b29dc3ba9391b9227adbe27c660d633855f449e006a0ceca57c11515d44",
+    "anomalies": []
+  },
+  "pi5-writeback-heap-2026-11-28.txt": {
+    "date": "2026-11-28",
+    "board": "pi5",
+    "commit": null,
+    "scope": "Writeback heap",
+    "pass": 5,
+    "fail": 0,
+    "sha256": "18ce937903f30919c3fa0f29a9be91bd2beaed39c54511c3690a140d2658ab72",
+    "anomalies": []
+  }
+}

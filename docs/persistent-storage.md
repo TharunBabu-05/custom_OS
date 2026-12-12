@@ -252,7 +252,7 @@ The QEMU test writes only copies under `build/usb-tests`: three cold boots
 check create, replacement and deletion, independent host SHA256/content checks,
 unchanged boot/MBR/unused sectors, read-only media refusal, timer IRQs and
 cooperative tasks. Package/image checks cover both partitions and independent
-FAT extraction. Use `scripts/test-persist.ps1` and `scripts/test-persist-qemu.ps1`.
+FAT extraction. Use `scripts/test-persist.ps1` and `tests/manual/test-persist-qemu.ps1`.
 
 Next: file handles and offsets with explicit ownership, then task-safe I/O and
 application loading. Cooperative kernel test workers are not yet independently
