@@ -10,6 +10,29 @@ _start:
     li a7,1  /* UOS_SYS_WRITE */
     ecall
     blez a0,1f
+    addi sp,sp,-16
+    lla t0,_start
+    srli t0,t0,12
+    slli t0,t0,12
+    lla t1,hex
+    li t2,28
+    mv t3,sp
+4:  srl t4,t0,t2
+    andi t4,t4,15
+    add t4,t1,t4
+    lbu t4,0(t4)
+    sb t4,0(t3)
+    addi t3,t3,1
+    addi t2,t2,-4
+    bgez t2,4b
+    li t4,10
+    sb t4,0(t3)
+    mv a0,sp
+    li a1,9
+    li a7,1
+    ecall
+    addi sp,sp,16
+    blez a0,1f
     li a0,0
     j 2f
 1:  li a0,1
@@ -21,6 +44,7 @@ _start:
 message:
     .ascii "PASS: RV64 static PIE applied a relative relocation.\n"
 message_end:
+hex: .ascii "0123456789abcdef"
 
 .section .data,"aw"
 .p2align 3

@@ -21,7 +21,8 @@ try {
         arch/riscv64/hypervisor.c arch/riscv64/hypervisor_entry.S `
         arch/riscv64/runtime.c arch/riscv64/net.c tests/riscv64_user.c kernel/scheduler/run_queue.c kernel/core/dt_property.c `
         kernel/memory/pages.c kernel/memory/map.c kernel/memory/fdt_memory.c kernel/memory/heap.c `
-        filesystem/ramfs.c filesystem/fat32.c filesystem/persist.c lib/sha256.c drivers/storage/block.c drivers/storage/virtio_blk.c `
+        filesystem/ramfs.c filesystem/fat32.c filesystem/persist.c filesystem/ourfs_v7.c lib/sha256.c `
+        drivers/storage/block.c drivers/storage/virtio_blk.c `
         drivers/virtio/virtio_mmio.c drivers/random/virtio_rng.c network/ethernet_ipv4.c network/tcp.c network/udp.c `
         lib/crypto.c lib/memory.c kernel/process/app_args.c kernel/process/elf_app.c -o $elf
     if ($LASTEXITCODE) { throw 'RV64 build failed' }
@@ -33,9 +34,10 @@ try {
     $ar=Join-Path (Split-Path -Parent $clang) 'llvm-ar.exe'
     if (!(Test-Path -LiteralPath $ar)) { $ar=(Get-Command llvm-ar -ErrorAction Stop).Source }
     $objects=@()
-    foreach ($source in @('user/runtime/start-riscv64.S','lib/memory.c','kernel/process/app_args.c',
-                          'user/runtime/allocator.c','user/runtime/allocator_svc.c','user/runtime/libc.c',
-                          'user/runtime/native_dev.c','user/runtime/native_object.c')) {
+    $libSources=@('user/runtime/call-riscv64.S','lib/memory.c','kernel/process/app_args.c',
+                  'user/runtime/allocator.c','user/runtime/allocator_svc.c','user/runtime/libc.c')
+    foreach ($source in (@('user/runtime/start-riscv64.S')+$libSources+@(
+                          'user/runtime/native_dev.c','user/runtime/native_object.c'))) {
         $object=Join-Path $out (([IO.Path]::GetFileNameWithoutExtension($source))+'.o')
         & $clang @flags -Iuser/runtime -c $source -o $object
         if ($LASTEXITCODE) { throw "RV64 runtime build failed for $source" }
@@ -44,6 +46,11 @@ try {
     $runtime="$out/libuos.a"
     & $ar rcsD $runtime @objects
     if ($LASTEXITCODE) { throw 'RV64 libuos archive failed' }
+    $library="$out/libuos.so"
+    $pieLink='-Wl,--hash-style=sysv,-z,norelro,-T,user/runtime/user-riscv64-pie.ld'
+    & $clang @flags @link -Iuser/runtime -fPIC $pieLink '-Wl,-shared,-Bsymbolic,-soname,libuos.so,-e,0,--no-undefined' `
+        @libSources -o $library
+    if ($LASTEXITCODE) { throw 'RV64 libuos shared build failed' }
     $applications=@()
     foreach ($app in @('shell','hello','forkchk','spin','echo','cat','wc')) {
         $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')
@@ -55,6 +62,10 @@ try {
     & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_smp.c $runtime -o $smpCheck
     if ($LASTEXITCODE) { throw 'RV64 SMP fixture build failed' }
     $applications+=$smpCheck
+    $v7Check="$out/RVV7.ELF"
+    & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_storage.c $runtime -o $v7Check
+    if ($LASTEXITCODE) { throw 'RV64 v7 fixture build failed' }
+    $applications+=$v7Check
     foreach ($name in @('RVPIE','RVBADPIE')) {
         $exe=Join-Path $out "$name.ELF"
         $pieFlags=@()
@@ -62,6 +73,13 @@ try {
         & $clang @flags @link @pieFlags '-Wl,-pie,--no-dynamic-linker,-z,norelro,-T,user/runtime/user-riscv64-pie.ld' `
             tests/riscv64_pie.S -o $exe
         if ($LASTEXITCODE) { throw "RV64 $name fixture build failed" }
+        $applications+=$exe
+    }
+    foreach ($side in @('a','b')) {
+        $exe="$out/RVLIB$($side.ToUpperInvariant()).ELF"
+        & $clang @flags @link -Iuser/runtime -fPIE $pieLink '-Wl,-pie,--no-dynamic-linker,-Bdynamic' "-DRVLIB_$side" `
+            user/runtime/start-riscv64.S tests/riscv64_library.c $library -o $exe
+        if ($LASTEXITCODE) { throw "RV64 shared-library client $side build failed" }
         $applications+=$exe
     }
     foreach ($app in @('httpget','tcpsrv')) {
@@ -113,7 +131,7 @@ try {
     . "$PSScriptRoot/data-format.ps1"
     $data="$out/data-v5.bin"
     [IO.File]::WriteAllBytes((Join-Path $ProjectRoot $data),(New-OurOSDataPartition -Version 5))
-    python scripts/image-riscv64.py $disk $data @applications
+    python scripts/image-riscv64.py $disk $data @applications --library $library
     if ($LASTEXITCODE) { throw 'RV64 FAT32 boot disk build failed' }
     if ($Test) {
         $qemu=Join-Path (Split-Path -Parent $QemuExe) 'qemu-system-riscv64.exe'
@@ -127,7 +145,8 @@ try {
             python scripts/test-riscv64.py $qemu $image $testDisk reopen 1
             if ($LASTEXITCODE) { throw 'RV64 single-hart checks failed' }
         } finally { Remove-Item -LiteralPath $testDisk -ErrorAction SilentlyContinue }
-
+        python scripts/test-riscv64-runtime.py $qemu $image $disk --host-compiler $clang
+        if ($LASTEXITCODE) { throw 'RV64 library rejection or v7 replay checks failed' }
     }
     Write-Output "Built $elf"
     if ($Archive) {

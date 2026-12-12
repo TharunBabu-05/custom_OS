@@ -16,9 +16,9 @@ testing without a board.
 The QEMU RV64 target boots through OpenSBI and loads the native OurOS
 shell from a VirtIO FAT32 disk. It uses the shared buddy allocator, slab
 heap, RAMFS, FAT32 driver, and ELF parser. Foreground children and pipeline
-stages can run on both harts. QEMU tests cover copy-on-write fork, persistent
-v5 `/data`, VirtIO Ethernet, EL0 TCP readiness, and HTTP and HTTPS with
-certificate hostname verification.
+stages can run on both harts. QEMU tests cover copy-on-write fork, randomized
+PIE placement, shared `libuos.so`, writable OurFS v7 with journal replay,
+interrupt-driven TCP waits, and HTTPS with certificate hostname verification.
 [RV64 boot and status](docs/riscv64.md)
 
 The QEMU x86_64 prototype starts four CPUs, handles APIC and UART interrupts,

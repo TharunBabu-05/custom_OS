@@ -148,7 +148,8 @@ cross-architecture matrix passed shell, exec, fork, pipelines, and
 persistence on AArch64, RV64, and x86_64.
 
 Tasks 11, 13, and 14 passed. Task 15 passed the static PIE relocation and
-out-of-range rejection checks. Dynamic shared-library loading remains open.
+out-of-range rejection checks. Batch 6 completed its shared-library checks
+with two clients sharing the RV64 `libuos.so` image.
 [Verified RV64 SMP and networking ZIP](../image_files/OurOS-QEMU-RV64-smp-network.zip)
 
 ## Batch 4 — AArch64 concurrency and storage scale
@@ -174,3 +175,8 @@ out-of-range rejection checks. Dynamic shared-library loading remains open.
 | 25 | Qualify supervised Wi-Fi reconnect and DHCP recovery. | A controlled access-point outage and return restore the lease and local traffic without leaking driver claims or changing persisted data. |
 
 [Local console and desktop](hdmi-framebuffer.md) · [Background networking](background-networking.md)
+
+## Next implementation plan
+
+[Tasks 26–45](next-20-tasks.md) cover RV64 shared libraries, multicore I/O,
+OurFS v7 write scale, and release verification.

@@ -14,7 +14,7 @@ enum { RV_A0=10,RV_A1,RV_A2,RV_A3,RV_A7=17,RV_SEPC=32,RV_SSTATUS=33 };
 #define RV_USER_CODE UINT64_C(0x40000000)
 #define RV_USER_STACK (RV_USER_CODE+RV_PAGE)
 #define RV_KERNEL UINT64_C(0x80200000)
-#define RV_ARENA UINT64_C(0x80400000)
+#define RV_ARENA UINT64_C(0x80600000)
 #define RV_ARENA_BYTES (32UL*1024*1024)
 #define RV_SIP_SOFT (1UL<<1)
 #define RV_SIP_TIMER (1UL<<5)
@@ -78,6 +78,9 @@ bool rv_plic_net_enable(unsigned hart,unsigned irq);
 void rv_plic_net_disable(unsigned hart,unsigned irq);
 bool rv_net_start(void);
 void rv_net_poll(void);
+unsigned rv_net_interrupts(void);
+uint64_t rv_net_deadline(void);
+void rv_wait_irq(uint64_t deadline);
 bool rv_net_irq(unsigned source);
 bool rv_net_stop(void);
 #endif

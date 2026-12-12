@@ -20,5 +20,5 @@ SECTIONS {
         __bss_end = .;
     } :data
     /DISCARD/ : { *(.comment .eh_frame .riscv.attributes) }
-    ASSERT(. <= 0x80400000, "RV64 prototype exceeds its mapped kernel region")
+    ASSERT(. <= 0x80600000, "RV64 kernel overlaps the allocator arena")
 }

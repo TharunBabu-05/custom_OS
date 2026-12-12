@@ -974,5 +974,29 @@ static enum block_result service_family(tcp_transmit tx,void *context,uint64_t n
 }
 enum block_result tcp_service(tcp_transmit tx,void *context,uint64_t now)
 { return service_family(tx,context,now,false); }
+uint64_t tcp_service_deadline(uint64_t now)
+{
+    uint64_t deadline=UINT64_MAX;
+    for (unsigned i=0;i<SLOT_COUNT;++i) {
+        const struct connection *s=&sockets[i];
+        if (s->v6 || s->phase==FREE || s->phase==FAILED) { continue; }
+        if (s->close_by && s->close_by<deadline) { deadline=s->close_by; }
+        uint64_t due=UINT64_MAX;
+        if (s->phase==ARP || s->phase==SYN || s->phase==SYN_RCVD) { due=s->due; }
+        else if (s->ack) { return now; }
+        else if (s->phase==OPEN) {
+            if (!s->owner && s->fin_acked && s->peer_fin) { return now; }
+            unsigned flight=s->fin_sent ? 0 : s->next-s->una;
+            if (!s->fin_sent && s->fast && s->una!=s->high) { return now; }
+            if (flight || (s->fin_sent && !s->fin_acked)) { due=s->due; }
+            if (!s->fin_sent && s->tx_bytes>flight) {
+                if (min(s->window,s->congestion)>flight) { return now; }
+                if (!flight) { due=s->due; }
+            } else if (!s->fin_sent && s->write_closed && !s->tx_bytes) { due=s->due; }
+        }
+        if (due<deadline) { deadline=due; }
+    }
+    return deadline;
+}
 enum block_result tcp_service6(tcp_transmit tx,void *context,uint64_t now)
 { return service_family(tx,context,now,true); }

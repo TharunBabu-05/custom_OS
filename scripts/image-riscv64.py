@@ -15,8 +15,9 @@ FAT_SECTORS = 528
 EOC = 0x0FFFFFFF
 
 
-def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", efi_app=None, boot_sectors=TOTAL):
-    first_application = 2 if efi_app else 1
+def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", efi_app=None, boot_sectors=TOTAL,
+               library=None):
+    first_application = 1 + bool(efi_app) + bool(library)
     root_clusters = max(1, (first_application + len(applications) + 15) // 16)
     mbr = bytearray(SECTOR)
     mbr[450] = 0xEF if efi_app else 0x0C
@@ -90,6 +91,16 @@ def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", 
             regular(boot_dir, 2, efi_app, b"BOOTX64 EFI")
             write(data_lba + efi_cluster - 2, efi_dir)
             write(data_lba + boot_cluster - 2, boot_dir)
+        if library:
+            cluster = nxt
+            nxt += 1
+            directory_entry(directory, (first_application - 1)*32, b"LIB        ", cluster, 0x10)
+            lib_dir = bytearray(SECTOR)
+            directory_entry(lib_dir, 0, b".          ", cluster, 0x10)
+            directory_entry(lib_dir, 32, b"..         ", 0, 0x10)
+            struct.pack_into("<I", fat, cluster*4, EOC)
+            regular(lib_dir, 2, library, b"LIBUOS  SO ")
+            write(data_lba + cluster - 2, lib_dir)
         for slot, application in enumerate(applications, first_application):
             stem, suffix = application.name.upper().split(".")
             name = f"{stem:8s}{suffix:3s}".encode("ascii")
@@ -137,4 +148,12 @@ if __name__ == "__main__":
     if sys.argv[1] == "--archive":
         archive_image(Path(sys.argv[2]), list(map(Path, sys.argv[3:])))
     else:
-        write_disk(Path(sys.argv[1]), Path(sys.argv[2]), list(map(Path, sys.argv[3:])))
+        import argparse
+
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("destination", type=Path)
+        parser.add_argument("data", type=Path)
+        parser.add_argument("applications", type=Path, nargs="+")
+        parser.add_argument("--library", type=Path)
+        args = parser.parse_args()
+        write_disk(args.destination, args.data, args.applications, library=args.library)

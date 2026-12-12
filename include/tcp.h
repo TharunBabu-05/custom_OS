@@ -30,6 +30,8 @@ void tcp_set_large_default(bool enabled);
 void tcp_set_cubic_default(bool);
 void tcp_receive(const void *,size_t);
 enum block_result tcp_service(tcp_transmit,void *,uint64_t now);
+/* Earliest IPv4 protocol work after a service pass, in the same millisecond clock. */
+uint64_t tcp_service_deadline(uint64_t now);
 int64_t tcp_open(uint64_t owner,const struct uos_tcp_peer *,uint64_t now);
 int64_t tcp_open6(uint64_t,const struct uos_ipv6_peer *,const uint8_t *,const uint8_t *,uint64_t);
 int64_t tcp_listen6(uint64_t,uint16_t);

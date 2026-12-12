@@ -1,0 +1,131 @@
+"""Verify RV64 shared-library rejection and writable OurFS v7 recovery in QEMU."""
+
+import argparse
+import hashlib
+from pathlib import Path
+import runpy
+import struct
+import subprocess
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[1]
+Guest = runpy.run_path(str(ROOT / "scripts/test-release-qemu.py"))["ReleaseGuest"]
+
+
+def boot(qemu, kernel, disk, log, readonly):
+    command = [qemu, "-machine", "virt", "-cpu", "rv64,h=false", "-smp", "2", "-m", "128M",
+               "-display", "none", "-monitor", "none", "-serial", "stdio", "-kernel", kernel,
+               "-global", "virtio-mmio.force-legacy=false",
+               "-drive", f"file={disk},if=none,format=raw,id=boot,readonly={'on' if readonly else 'off'}",
+               "-device", "virtio-blk-device,drive=boot"]
+    return Guest(qemu, kernel, disk, 0, log, command=command)
+
+
+def finish(guest):
+    guest.expect("exit", "restored allocator baseline")
+    if guest.process.wait(timeout=10):
+        raise RuntimeError(f"RV64 guest failed to shut down. See {guest.log}")
+
+
+def reject_libraries(qemu, kernel, build, work):
+    write_disk = runpy.run_path(str(ROOT / "scripts/image-riscv64.py"))["write_disk"]
+    library = build / "libuos.so"
+    wrong_machine = work / "wrong-machine.so"
+    data = bytearray(library.read_bytes())
+    struct.pack_into("<H", data, 18, 183)
+    wrong_machine.write_bytes(data)
+    original = build / "RVLIBB.ELF"
+    unsupported = work / "BADREL.ELF"
+    data = bytearray(original.read_bytes())
+    # Change one known relocation to the unsupported ELF COPY relocation.
+    shoff, = struct.unpack_from("<Q", data, 40)
+    entsize, count = struct.unpack_from("<HH", data, 58)
+    for i in range(count):
+        offset = shoff + i*entsize
+        if struct.unpack_from("<I", data, offset+4)[0] == 4:  # SHT_RELA
+            reloc, size = struct.unpack_from("<QQ", data, offset+24)
+            if size >= 24:
+                struct.pack_into("<I", data, reloc+8, 4)  # R_RISCV_COPY
+                break
+    else:
+        raise RuntimeError("Library client has no relocations to use for the rejection check")
+    unsupported.write_bytes(data)
+    apps = [build / name for name in ("SHELL.ELF", "HELLO.ELF", "RVLIBA.ELF", "RVLIBB.ELF")]
+    for name, candidate in (("missing", None), ("wrong-machine", wrong_machine), ("relocation", library)):
+        disk = work / f"{name}.img"
+        write_disk(disk, build / "data-v5.bin", apps + [unsupported], library=candidate)
+        with boot(qemu, kernel, disk, build / f"rv64-library-{name}.log", True) as guest:
+            guest.wait("OurOS EL0 shell")
+            if name == "relocation":
+                # The first stage has loaded the library when the second launch fails.
+                guest.expect("/boot/RVLIBA.ELF | /boot/BADREL.ELF", r"^shell: launch/wait failed$")
+                guest.expect("/boot/RVLIBA.ELF | /boot/RVLIBB.ELF", "private globals")
+                guest.wait(r"^pipeline exit=0$")
+            else:
+                guest.expect("run /boot/RVLIBA.ELF", r"^shell: launch/wait failed$")
+            guest.app("run /boot/HELLO.ELF", r"^Hello from an OurOS EL0 application\.$")
+            finish(guest)
+    print("PASS: RV64 missing and wrong-architecture libraries, unsupported relocation, and launch cleanup.")
+
+
+def volume_check(qemu, kernel, disk, work, compiler):
+    fixture = runpy.run_path(str(ROOT / "scripts/test-ourfs-v7-qemu.py"))["fixture"]
+    v7 = work / "v7.img"
+    fixture(disk, v7, checked=True, pending=True)
+    build = disk.parent
+    with v7.open("rb") as source:
+        before = hashlib.file_digest(source, "sha256").digest()
+    with boot(qemu, kernel, v7, build / "rv64-v7-pending-readonly.log", True) as guest:
+        guest.wait(r"^RV64 persistent /data unavailable$")
+        guest.wait("OurOS EL0 shell")
+        finish(guest)
+    with v7.open("rb") as source:
+        if hashlib.file_digest(source, "sha256").digest() != before:
+            raise RuntimeError("A read-only RV64 boot changed the queued v7 journal")
+    with boot(qemu, kernel, v7, build / "rv64-v7-write.log", False) as guest:
+        guest.wait("replayed the OurFS v7 redo journal")
+        guest.wait("OurFS v7 writable")
+        guest.wait("OurOS EL0 shell")
+        guest.expect("cat /data/docs/replay.txt", r"^v7-replayed-payload$")
+        guest.app("run /boot/RVV7.ELF", r"^PASS: RV64 v7 descriptor")
+        guest.expect("mkdir /data/docs/test && echo created", r"^created$")
+        guest.app("echo rv64-v7-durable > /data/docs/test/incoming")
+        guest.expect("mv /data/docs/test/incoming /data/docs/test/final && echo published", r"^published$")
+        guest.expect("sync && echo durable", r"^durable$")
+        finish(guest)
+    with boot(qemu, kernel, v7, build / "rv64-v7-reopen.log", True) as guest:
+        guest.wait("OurFS v7 read-only")
+        guest.wait("OurOS EL0 shell")
+        guest.expect("cat /data/docs/replay.txt", r"^v7-replayed-payload$")
+        guest.expect("cat /data/docs/test/final", r"^rv64-v7-durable$")
+        guest.expect("mkdir /data/docs/blocked || echo read-only", r"^read-only$")
+        finish(guest)
+        if any("replayed the OurFS v7 redo journal" in line for line in guest.lines):
+            raise RuntimeError("RV64 replayed an already cleared journal")
+    fsck = work / "fsck-v7.exe"
+    subprocess.run([compiler, "-std=c11", "-O2", "-Iinclude", "scripts/fsck-v7.c", "filesystem/ourfs_v7.c",
+                    "drivers/storage/block.c", "lib/sha256.c", "-o", fsck], cwd=ROOT, check=True)
+    with v7.open("rb") as source:
+        source.seek(470)
+        start, sectors = struct.unpack("<II", source.read(8))
+    subprocess.run([fsck, v7, str(start+8), str(start+80), str(sectors-80), "--journal-sectors", "33",
+                    "--volume", str(start)], check=True)
+    print("PASS: RV64 v7 journal replay, revision persistence, read-only restart and offline validation.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("qemu", type=Path)
+    parser.add_argument("kernel", type=Path)
+    parser.add_argument("disk", type=Path)
+    parser.add_argument("--host-compiler", type=Path, required=True)
+    args = parser.parse_args()
+    qemu, kernel, disk, compiler = (p.resolve(strict=True) for p in (args.qemu, args.kernel, args.disk, args.host_compiler))
+    with TemporaryDirectory(dir=disk.parent) as temporary:
+        work = Path(temporary)
+        reject_libraries(qemu, kernel, disk.parent, work)
+        volume_check(qemu, kernel, disk, work, compiler)
+
+
+if __name__ == "__main__":
+    main()

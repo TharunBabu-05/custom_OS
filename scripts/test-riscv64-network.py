@@ -106,7 +106,10 @@ def main(qemu, kernel, build):
                       r"^"+BODY.decode().strip()+r"$", timeout=40)
                 g.app(f"run /boot/HTTPGET.ELF {GUEST_HOST} {secure} wrong.fixture.test /check 1 /boot/QTESTRCA.DER",
                       r"^HTTPS certificate hostname rejected\.$", status=1, timeout=40)
-                g.expect("exit", "restored allocator baseline")
+                g.send("exit")
+                g.wait("VirtIO-net PLIC interrupt acknowledged")
+                g.wait("socket readiness parked on interrupts and deadlines")
+                g.wait("restored allocator baseline")
                 assert g.process.wait(timeout=10)==0
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))

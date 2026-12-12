@@ -67,6 +67,7 @@ bool rv_net_start(void)
         !(mac[0]|mac[1]|mac[2]|mac[3]|mac[4]|mac[5])) { goto fail; }
     irq_source=(unsigned)((net.base-0x10001000UL)/4096)+1;
     net.queues[0].available.flags=0;
+    net.queues[1].available.flags=0;
     if (!rv_plic_net_enable(rv_hart(),irq_source)) { goto fail; }
     if (!udp_link_up(mac,ipv4.address,ipv4.mask)) { goto fail; }
     unsigned char secret[32];
@@ -116,6 +117,16 @@ void rv_net_poll(void)
         (void)tcp_service(transmit_tcp,NULL,now);
     }
 
+}
+unsigned rv_net_interrupts(void)
+{ return __atomic_load_n(&received_irqs,__ATOMIC_ACQUIRE); }
+
+uint64_t rv_net_deadline(void)
+{
+    if (!ready || tx_pending) { return UINT64_MAX; }
+    uint64_t per_ms=timer_frequency()/1000;
+    uint64_t ms=tcp_service_deadline(rv_time()/per_ms);
+    return ms<=UINT64_MAX/per_ms ? ms*per_ms : UINT64_MAX;
 }
 bool rv_net_stop(void)
 {

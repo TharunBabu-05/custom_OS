@@ -249,7 +249,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Set-ExecutionPolicy -Scope Process Bypass -Force
           & scripts/setup-windows.ps1
-      - name: Verify RV64 boot, interrupts, SMP and user mode
+      - name: Verify RV64 boot, shared libraries, storage and networking
         run: |
           $ErrorActionPreference = 'Stop'
           Set-ExecutionPolicy -Scope Process Bypass -Force

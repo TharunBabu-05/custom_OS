@@ -15,6 +15,7 @@ SECTIONS {
     .hash : { *(.hash) } :ro
     .gnu.hash : { *(.gnu.hash) } :ro
     .rela.dyn : { *(.rela.dyn) } :ro
+    .rela.plt : { *(.rela.plt) } :ro
     .dynamic ALIGN(4096) : { *(.dynamic) } :rw :dynamic
     .got : { *(.got .got.*) } :rw
     .data : { *(.data .data.* .sdata .sdata.*) } :rw

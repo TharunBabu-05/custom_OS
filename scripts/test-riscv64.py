@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from contextlib import ExitStack
+import re
 import runpy
 import socket
 import struct
@@ -126,6 +127,8 @@ def main(qemu, kernel, disk, storage="readonly", harts="2"):
         "PASS: RV64 fork copied shared pages and promoted private pages on write",
         "PASS: one-way JIT W^X mapping executed and sealed.",
         "PASS: RV64 static PIE applied a relative relocation.",
+        "PASS: RV64 shared resident library pages and released all mappings",
+        "PASS: RV64 shared library calls and private globals.",
         "rv-pipeline",
         "rv-seven",
         "PASS: RV64 pipeline byte parity, backpressure, early close and timeout.",
@@ -142,7 +145,11 @@ def main(qemu, kernel, disk, storage="readonly", harts="2"):
         ("cat /etc/hostname", r"user:/$ cat /etc/hostname", "ouros"),
         ("run /boot/HELLO.ELF", r"user:/$ run /boot/HELLO.ELF", "Hello from an OurOS EL0 application."),
         ("run /boot/RVPIE.ELF", "user:/$ run /boot/RVPIE.ELF", "child exit=0"),
+        ("run /boot/RVPIE.ELF", "user:/$ run /boot/RVPIE.ELF", "child exit=0"),
+        ("run /boot/RVPIE.ELF", "user:/$ run /boot/RVPIE.ELF", "child exit=0"),
         ("run /boot/RVBADPIE.ELF", "user:/$ run /boot/RVBADPIE.ELF", "shell: launch/wait failed"),
+        ("run /boot/RVLIBA.ELF fault", "user:/$ run /boot/RVLIBA.ELF fault", "child exit=125"),
+        ("/boot/RVLIBA.ELF | /boot/RVLIBB.ELF", "user:/$ /boot/RVLIBA.ELF | /boot/RVLIBB.ELF", "pipeline exit=0"),
         ("run /boot/FORKCHK.ELF", r"user:/$ run /boot/FORKCHK.ELF",
          "PASS: RV64 fork resumed a child with private stack and writable ELF data."),
         ("run -t 1 /boot/SPIN.ELF", r"user:/$ run -t 1 /boot/SPIN.ELF", "child exit=124"),
@@ -185,6 +192,8 @@ def main(qemu, kernel, disk, storage="readonly", harts="2"):
     if storage != "readonly":
         expected.add("RV64 persistent /data: writable")
         if storage == "write":
+            expected.add("PASS: RV64 socket readiness parked on interrupts and deadlines")
+            expected.add("PASS: RV64 TCP readiness resumed a parked pipeline stage.")
             interaction += [
                 ("uwasm /boot/QTESTWIO.BIN /boot/QTESTIN.BIN /data/wasm-copy",
                  "user:/$ uwasm /boot/QTESTWIO.BIN /boot/QTESTIN.BIN /data/wasm-copy", "child exit=0"),
@@ -193,6 +202,8 @@ def main(qemu, kernel, disk, storage="readonly", harts="2"):
                  "PASS: RV64 EL0 UDP payload and checksum verified."),
                 ("run /boot/RVTCP.ELF", "user:/$ run /boot/RVTCP.ELF",
                  "PASS: RV64 TCP loopback, numbered readiness, short read, half-close and cleanup."),
+                ("/boot/RVTCP.ELF s | /boot/RVTCP.ELF c",
+                 "user:/$ /boot/RVTCP.ELF s | /boot/RVTCP.ELF c", "pipeline exit=0"),
                 ("mkdir /data/rv64", "user:/$ mkdir /data/rv64", ""),
                 ("echo rv-redirection > /data/rv64/input", "user:/$ echo rv-redirection > /data/rv64/input", "child exit=0"),
                 ("cat < /data/rv64/input | cat > /data/rv64/output",
@@ -240,6 +251,7 @@ def main(qemu, kernel, disk, storage="readonly", harts="2"):
             confirmed = False
             exits = 0
             streamed = False
+            pie_bases = []
             try:
                 conn, _ = listener.accept()
                 with conn, conn.makefile("rb") as serial, ExitStack() as sockets:
@@ -289,6 +301,8 @@ def main(qemu, kernel, disk, storage="readonly", harts="2"):
                                 enter(interaction[step][0] if step < len(interaction) else "exit")
                         if line == "child exit=0":
                             exits += 1
+                        if re.fullmatch(r"400[0-9a-f]{2}000", line):
+                            pie_bases.append(int(line, 16))
                         if line.startswith("uwasm: elapsed_us="):
                             jit_lines.append(line)
                         if "uwasm: execution trap or resource limit" in line:
@@ -298,9 +312,13 @@ def main(qemu, kernel, disk, storage="readonly", harts="2"):
                             streamed |= int(fields[2])>32768
                         expected = {marker for marker in expected if not line.startswith(marker)}
                 if (guest.wait(timeout=2) or sent != selftest or expected or writes != 2*selftest
-                        or step != len(interaction) or exits != 4+wasm_exits+2*selftest+4*(storage == "write")
+                        or step != len(interaction) or exits != 6+wasm_exits+2*selftest+4*(storage == "write")
                         or not streamed or trap_count < 2):
                     raise RuntimeError(f"Missing RV64 checks {sorted(expected)}; step={step}, child exits={exits}, traps={trap_count}")
+                if len(pie_bases) != 3 or (storage == "write" and
+                        (len(set(pie_bases)) < 2 or min(pie_bases) <= 0x40000000 or max(pie_bases) >= 0x400C0000)) or (
+                        storage != "write" and set(pie_bases) != {0x40000000}):
+                    raise RuntimeError(f"RV64 PIE placement policy failed: {pie_bases}")
                 wasm_mod = runpy.run_path(str(Path(__file__).with_name("wasm_fixtures.py")))
                 prof_us, jit_us = wasm_mod["verify_jit_profiles"](jit_lines)
                 print(f"PASS: RV64 Wasm JIT ops and speedup verified ({prof_us} us interpreted, {jit_us} us JIT).")

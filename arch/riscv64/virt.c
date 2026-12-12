@@ -7,7 +7,8 @@
 
 extern void rv_vector(void);
 extern char __text_end[],__bss_end[];
-static _Alignas(RV_PAGE) uint64_t root[512],ram[512],devices[512],kernel_pages[512],uart_pages[512];
+enum { KERNEL_CHUNKS=(RV_ARENA-RV_KERNEL)>>21 };
+static _Alignas(RV_PAGE) uint64_t root[512],ram[512],devices[512],kernel_pages[KERNEL_CHUNKS][512],uart_pages[512];
 static _Alignas(RV_PAGE) uint64_t low_devices[512];
 static volatile const uint32_t *rtc;
 static unsigned ticks,uart_lock;
@@ -79,12 +80,30 @@ static void arm_timer(uint64_t deadline)
     if (rv_sbi(0x54494d45,0,deadline,0,0)) { rv_fail("SBI TIME"); }
 }
 
+static volatile bool irq_wait[RV_HARTS];
+
+/* Called with SIE masked. WFI also wakes for a locally enabled pending IRQ
+ * with SIE clear, so an IRQ arriving just before WFI is not lost. */
+void rv_wait_irq(uint64_t deadline)
+{
+    unsigned hart=rv_hart();
+    irq_wait[hart]=true;
+    arm_timer(deadline);
+    __asm__ volatile("wfi; csrsi sstatus,2; nop; csrci sstatus,2" ::: "memory");
+    arm_timer(UINT64_MAX);
+    irq_wait[hart]=false;
+}
+
 unsigned rv_trap(uint64_t *regs,uint64_t cause)
 {
     if (cause>>63) {
         switch ((unsigned)cause) {
         case 1:rv_ipi(rv_hart());return 0;
         case 5:
+            if ((regs[RV_SSTATUS]&RV_SSTATUS_SPP) && irq_wait[rv_hart()]) {
+                arm_timer(UINT64_MAX);
+                return 0;
+            }
             if (rv_runtime_active()) {
                 arm_timer(UINT64_MAX);
                 if (regs[RV_SSTATUS]&RV_SSTATUS_SPP) { rv_fail("RV64 user timer interrupted supervisor"); }
@@ -174,10 +193,11 @@ void rv_boot(unsigned long hart,const void *dtb)
     devices[(RV_PLIC>>21)+1]=leaf(RV_PLIC+(1UL<<21),6);
     devices[RV_UART>>21]=table(uart_pages);
     uart_pages[0]=leaf(RV_UART,6);
-    ram[1]=table(kernel_pages);
+    for (unsigned i=0;i<KERNEL_CHUNKS;++i) { ram[((RV_KERNEL>>21)&511)+i]=table(kernel_pages[i]); }
     for (unsigned i=1;i<=8;++i) { uart_pages[i]=leaf(RV_UART+i*RV_PAGE,6); }
     for (uintptr_t address=RV_KERNEL;address<(uintptr_t)__bss_end;address+=RV_PAGE) {
-        kernel_pages[(address-RV_KERNEL)/RV_PAGE]=leaf(address,address<(uintptr_t)__text_end ? 10 : 6);
+        unsigned page=(unsigned)((address-RV_KERNEL)/RV_PAGE);
+        kernel_pages[page/512][page%512]=leaf(address,address<(uintptr_t)__text_end ? 10 : 6);
     }
     for (uint64_t address=RV_ARENA;address<RV_ARENA+RV_ARENA_BYTES;address+=1UL<<21) {
         ram[(address>>21)&511]=leaf(address,6);
