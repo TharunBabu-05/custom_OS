@@ -172,6 +172,12 @@ uncommitted A trial. The v7 integrity check and sentinel passed at every
 checkpoint. A subsequent cold boot retained slot B and passed USB read,
 PAN, process isolation, and fork checks. [Pi 5 A/B transcript](proofs/pi5-release-acceptance-2026-12-12.txt) · [Slot B cold-boot transcript](proofs/pi5-slot-b-cold-boot-2026-12-12.txt)
 
+The Pi 5 also verified both outcomes of the automatic trial health check.
+A signed trial with an invalid `HELLO.ELF` returned to known-good slot B.
+The healthy trial committed slot A automatically and booted it again with
+`tryboot=0`. All four v7 integrity checks and `/data` sentinel reads passed.
+[Automatic trial health transcript](proofs/pi5-automatic-trial-health-2026-12-12.txt)
+
 The cross-architecture acceptance suite
 reports the same shell, process, pipeline, and persistence probes across
 AArch64, RV64, and x86_64.

@@ -19,6 +19,15 @@ The subsequent slot B cold boot passed eight assertions and two v7
 checkpoints with zero replay issues. Three NUL bytes were removed from
 the archived text. [Slot B cold-boot capture](pi5-slot-b-cold-boot-2026-12-12.txt)
 
+The automatic health-check capture starts at the slot B recovery monitor.
+The Pi rejected a signed candidate with an invalid `HELLO.ELF` and returned
+to B at sequence 2. It then automatically committed the healthy signed
+candidate to A at sequence 3 and booted A again with `tryboot=0`. The replay
+counted nine PASS lines, four v7 integrity checkpoints, and zero issues.
+All four sentinel reads matched. The archive removes four NUL reset bytes
+and trims trailing whitespace.
+[Automatic trial health capture](pi5-automatic-trial-health-2026-12-12.txt)
+
 The Pi ran `TCPSRV.ELF` on port 7000 over the direct cable at
 `192.0.2.2/30`. A Windows client connected, sent 18 bytes, received the
 same bytes back and the server closed cleanly. The run exposed a port-reuse

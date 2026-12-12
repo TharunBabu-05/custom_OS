@@ -146,6 +146,17 @@ recovery in the installer state, prints the failing stage over UART, and
 requests a reboot to the known-good slot. Ordinary boots and manual trials
 use their existing paths. The physical sequence above uses manual commit.
 
+On December 12, 2026, a Raspberry Pi 5 exercised automatic rejection and
+commit from known-good slot B at sequence 2. The first signed candidate
+contained a deliberately invalid `HELLO.ELF`. The shell health check failed
+and rebooted the Pi to partition 4 with `tryboot=0`, retaining slot B at
+sequence 2. The healthy signed candidate ran the shell pipeline and
+`HELLO.ELF`, then committed slot A at sequence 3. The next ordinary reboot
+selected partition 1 with `tryboot=0` and mounted `/boot` from partition 1.
+All four v7 integrity checks and sentinel reads passed. UART replay reported
+nine PASS lines and zero issues.
+[Automatic trial health transcript](../proofs/pi5-automatic-trial-health-2026-12-12.txt)
+
 The full-distribution test copies applications, libraries, debug symbols,
 and a 5 MiB fixture through the installer into a spare QEMU NVMe image.
 The installer streams file data and verifies each destination file before
