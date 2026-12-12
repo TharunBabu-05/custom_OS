@@ -18,6 +18,24 @@ function Get-OurOSDosTime {
     return $time
 }
 
+function Get-OurOSSourceCommit([string]$Root) {
+    if (![string]::IsNullOrWhiteSpace($env:OUROS_SOURCE_COMMIT)) {
+        if ($env:OUROS_SOURCE_COMMIT -notmatch '^[0-9a-f]{7,40}(?:-dirty)?$') {
+            throw 'OUROS_SOURCE_COMMIT must be 7-40 lowercase hex characters, optionally followed by -dirty.'
+        }
+        return $env:OUROS_SOURCE_COMMIT
+    }
+    try {
+        $commit=@(& git -C $Root rev-parse --short=12 HEAD 2>$null) | Select-Object -First 1
+        if ($LASTEXITCODE -ne 0 -or !$commit) { return $null }
+        $dirty=@(& git -C $Root status --porcelain --untracked-files=no 2>$null)
+        if ($dirty) { return "$commit-dirty" }
+        return "$commit"
+    } catch {
+        return $null
+    }
+}
+
 function Get-OurOSBuildFlags([string]$Root) {
     $forward=$Root.Replace('\','/')
     "-ffile-prefix-map=$Root=."

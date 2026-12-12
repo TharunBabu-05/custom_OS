@@ -7,8 +7,12 @@ $sourceRoot=$ProjectRoot
 $buildRoot=(New-Item -ItemType Directory -Force (Join-Path $sourceRoot 'build')).FullName
 $testRoot=(New-Item -ItemType Directory (Join-Path $buildRoot ('repro-'+[guid]::NewGuid().ToString('N').Substring(0,12)))).FullName
 $previousEpoch=$env:SOURCE_DATE_EPOCH
+$previousCommit=$env:OUROS_SOURCE_COMMIT
 $culture=[Threading.Thread]::CurrentThread.CurrentCulture
 if (!$env:SOURCE_DATE_EPOCH) { $env:SOURCE_DATE_EPOCH='1794096000' }
+if ([string]::IsNullOrWhiteSpace($env:OUROS_SOURCE_COMMIT)) {
+    $env:OUROS_SOURCE_COMMIT=Get-OurOSSourceCommit $sourceRoot
+}
 $null=Get-OurOSBuildTime
 $report=Join-Path $buildRoot 'reproducible-sha256.txt'
 $stages=@()
@@ -67,6 +71,7 @@ try {
 } finally {
     [Threading.Thread]::CurrentThread.CurrentCulture=$culture
     $env:SOURCE_DATE_EPOCH=$previousEpoch
+    $env:OUROS_SOURCE_COMMIT=$previousCommit
     if ($KeepFiles) { Write-Output "Build roots: $testRoot" }
     else {
         foreach ($stage in $stages) {

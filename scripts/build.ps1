@@ -33,11 +33,25 @@ if ($DebugMemory -and ($Target -notin @('virt','handoff-test') -or $Compiler -ne
 }
 Push-Location $ProjectRoot
 try {
+    # Stamp the source commit into the kernel banner. The header is generated
+    # only when its content changes so incremental builds stay incremental.
+    $buildCommit=Get-OurOSSourceCommit $ProjectRoot
+    $generated=Join-Path $ProjectRoot 'build/generated'
+    New-Item -ItemType Directory -Force -Path $generated | Out-Null
+    $headerLines=@('#ifndef OUROS_BUILD_H','#define OUROS_BUILD_H')
+    if ($buildCommit) { $headerLines+="#define OUROS_BUILD_COMMIT `"$buildCommit`"" }
+    $headerLines+='#endif'
+    $header=($headerLines -join "`n")+"`n"
+    $headerPath=Join-Path $generated 'ouros-build.h'
+    if (!(Test-Path -LiteralPath $headerPath) -or
+        ([IO.File]::ReadAllText($headerPath) -cne $header)) {
+        [IO.File]::WriteAllText($headerPath,$header,[Text.UTF8Encoding]::new($false))
+    }
     $common = @('-std=c11','-O2','-g','-Wall','-Wextra','-Werror','-Wstrict-prototypes',
         '-ffreestanding','-fno-builtin','-fno-stack-protector','-fno-pic','-fno-pie',
         '-fno-unwind-tables','-fno-asynchronous-unwind-tables','-mgeneral-regs-only',
         '-mstrict-align','-mno-outline-atomics','-mabi=lp64','-mlittle-endian',
-        '-fno-tree-loop-distribute-patterns','-Iinclude') + @(Get-OurOSBuildFlags $ProjectRoot)
+        '-fno-tree-loop-distribute-patterns','-Iinclude','-Ibuild/generated') + @(Get-OurOSBuildFlags $ProjectRoot)
     function Verify-Elf([string]$Directory, [string]$Stem) {
         $elf = "$Directory/$Stem.elf"
         $headers = Invoke-Tool readelf @('-h','-l','-d',$elf)

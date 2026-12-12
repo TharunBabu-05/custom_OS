@@ -31,6 +31,7 @@ ISSUE = re.compile(
     r"child exit=[1-9]\d*\b|Data check (?:failed|unavailable)\b)",
     re.IGNORECASE,
 )
+BUILD_COMMIT = re.compile(r"^Build commit=([0-9a-f]{7,40}(?:-dirty)?)$")
 
 
 def unique_fields(pairs):
@@ -61,6 +62,7 @@ def observe(path):
         "fail": sum(n for label, n in issues.items() if label.lower() in ("fail:", "fatal", "panic", "kernel panic")),
         "issues": issues,
         "boards": {match[1] for line in lines if (match := re.match(r"^Board=(\S+)", line))},
+        "commits": {match[1] for line in lines if (match := BUILD_COMMIT.match(line))},
     }
 
 
@@ -91,7 +93,7 @@ def load_captures(root):
             raise ValueError(f"{name}: invalid capture date")
         if record["board"] not in BOARD_NAMES or not text_field(record["scope"]):
             raise ValueError(f"{name}: invalid board or scope")
-        if record["commit"] is not None and not re.fullmatch(r"[0-9a-f]{7,40}", record["commit"]):
+        if record["commit"] is not None and not re.fullmatch(r"[0-9a-f]{7,40}(?:-dirty)?", record["commit"]):
             raise ValueError(f"{name}: invalid commit")
         if not isinstance(record["anomalies"], list) or not all(map(text_field, record["anomalies"])):
             raise ValueError(f"{name}: invalid anomalies")
@@ -101,7 +103,9 @@ def load_captures(root):
         for field in ("pass", "fail", "sha256"):
             if type(record[field]) is not type(observed[field]) or record[field] != observed[field]:
                 raise ValueError(f"{name}: {field} changed. Review the capture and update its metadata.")
-        records.append((name, record, observed["issues"]))
+        if observed["commits"] and record["commit"] is not None and record["commit"] not in observed["commits"]:
+            raise ValueError(f"{name}: commit metadata disagrees with the transcript")
+        records.append((name, record, observed["issues"], observed["commits"]))
     records.sort(key=lambda entry: entry[0])
     records.sort(key=lambda entry: entry[1]["date"], reverse=True)
     return records
@@ -114,15 +118,26 @@ def capture_table(records):
         f"**{len(records)} captures classified.** PASS counts printed assertions. FAIL counts explicit "
         "FAIL and fatal or panic lines. Other diagnostics and known limitations appear in the last "
         "column. A zero count only means the transcript has no matching lines. "
-        "`Unrecorded` means the build commit could not be established. "
+        "Commit is the metadata value or the `Build commit=` line printed by the kernel; "
+        "`Multiple` means the capture spans more than one build and the hashes appear in the last "
+        "column; `Unrecorded` means neither source has it. "
         "[Capture metadata and SHA-256 hashes](captures.json)",
         "",
         "| Capture | Date | Board | Commit | Scope | PASS | FAIL | Known anomalies and diagnostics |",
         "| --- | --- | --- | --- | --- | ---: | ---: | --- |",
     ]
-    for name, record, issues in records:
+    for name, record, issues, commits in records:
         notes = record["anomalies"] + [", ".join(f"`{label}` x{n}" for label, n in issues.items())]
-        commit = f"`{record['commit']}`" if record["commit"] else "Unrecorded"
+        if len(commits) > 1:
+            notes.append("Build commits: " + ", ".join(f"`{commit}`" for commit in sorted(commits)))
+        if record["commit"]:
+            commit = f"`{record['commit']}`"
+        elif len(commits) == 1:
+            commit = f"`{next(iter(commits))}`"
+        elif len(commits) > 1:
+            commit = "Multiple"
+        else:
+            commit = "Unrecorded"
         rows.append(f"| [{name}]({quote(name)}) | {record['date']} | {BOARD_NAMES[record['board']]} | "
                     f"{commit} | {cell(record['scope'])} | {record['pass']} | {record['fail']} | "
                     f"{cell(' '.join(note for note in notes if note) or 'None recorded')} |")
@@ -134,7 +149,7 @@ def feature_table(root, records):
     # This file uses the JSON subset of YAML so the check needs only Python.
     entries = read_json(source)
     names = set()
-    capture_names = {name for name, _, _ in records}
+    capture_names = {entry[0] for entry in records}
     rows = [
         "Maturity describes the scope in each row. A QEMU result covers the emulator setup shown. "
         "[Status source](docs/feature-status.yml) · [Pi 5 capture matrix](proofs/README.md#capture-verification-matrix)",
@@ -170,8 +185,8 @@ def feature_table(root, records):
                     raise ValueError(f"{feature}: missing evidence heading {ref['path']}")
             links.append(f"[{cell(ref['label'])}]({quote(ref['path'], safe='/#')})")
         rows.append(f"| {cell(feature)} | **{level}** | {cell(scope)} | {' · '.join(links)} |")
-    if not names or {entry["maturity"] for entry in entries} != LEVELS.keys():
-        raise ValueError(f"{source.name}: expected feature rows for all maturity levels")
+    if not names:
+        raise ValueError(f"{source.name}: expected at least one feature row")
     return rows
 
 

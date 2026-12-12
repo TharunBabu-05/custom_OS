@@ -2,12 +2,12 @@
 
 Run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-proof.ps1 -All` from the repository root to check the archive. Add `-Update` to regenerate this matrix and the root README feature table. Use `-Capture` with a transcript path for strict replay of a fresh run.
 
-Each capture is listed in [captures.json](captures.json) with its date, board, known build commit, scope, counts, anomalies and normalized SHA-256 hash. For a new capture, archive the text and review its context before adding a record. Historical failures and intentional negative tests remain in the archive.
+Each capture is listed in [captures.json](captures.json) with its date, board, known build commit, scope, counts, anomalies and normalized SHA-256 hash. For a new capture, archive the text and review its context before adding a record. If the record's commit is unknown, the index reads the `Build commit=` line that the kernel prints after its boot banner; a metadata commit must agree with any such line. Historical failures and intentional negative tests remain in the archive.
 
 <!-- verify-proof:begin -->
 ## Capture verification matrix
 
-**192 captures classified.** PASS counts printed assertions. FAIL counts explicit FAIL and fatal or panic lines. Other diagnostics and known limitations appear in the last column. A zero count only means the transcript has no matching lines. `Unrecorded` means the build commit could not be established. [Capture metadata and SHA-256 hashes](captures.json)
+**192 captures classified.** PASS counts printed assertions. FAIL counts explicit FAIL and fatal or panic lines. Other diagnostics and known limitations appear in the last column. A zero count only means the transcript has no matching lines. Commit is the metadata value or the `Build commit=` line printed by the kernel; `Multiple` means the capture spans more than one build and the hashes appear in the last column; `Unrecorded` means neither source has it. [Capture metadata and SHA-256 hashes](captures.json)
 
 | Capture | Date | Board | Commit | Scope | PASS | FAIL | Known anomalies and diagnostics |
 | --- | --- | --- | --- | --- | ---: | ---: | --- |

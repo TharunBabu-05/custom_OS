@@ -352,6 +352,7 @@ try {
 } finally { $stream.Dispose() }
 $manifest=[ordered]@{board='Raspberry Pi 5 Model B';status='EXPERIMENTAL';
     hardware_status='ARTIFACT-UNVERIFIED';profile_hardware_status=$piProfile.HardwareProfile;
+    source_commit=(Get-OurOSSourceCommit $ProjectRoot);
     bytes=[long]$diskSectors*$sector;partition_lba=$start;partition_sectors=$total;fat='FAT32';
     asset_revision=$assets.revision;wifi_revision=$WifiAssets.revision;console=$Console;files=$records;sdk_directory='SDK';library_directory='LIB';
     data_format=$DataVersion;data_lba=$dataStart;data_sectors=$dataSectors}

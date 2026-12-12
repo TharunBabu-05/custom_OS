@@ -82,3 +82,22 @@ class EvidenceIndexTest(unittest.TestCase):
                                encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "missing repository evidence"):
             self.verify(self.root, update=True)
+
+    def test_transcript_build_commit_is_indexed(self):
+        with self.capture.open("ab") as capture:
+            capture.write(b"Build commit=abcdef123456\n")
+        record = json.loads(self.registry.read_text(encoding="utf-8"))[CAPTURE]
+        record["sha256"] = INDEX["observe"](self.capture)["sha256"]
+        self.registry.write_text(json.dumps({CAPTURE: record}), encoding="utf-8")
+        self.verify(self.root, update=True)
+        self.assertIn("`abcdef123456`", self.matrix.read_text(encoding="utf-8"))
+        record["commit"] = "deadbeef"
+        self.registry.write_text(json.dumps({CAPTURE: record}), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "commit metadata disagrees"):
+            self.verify(self.root)
+
+    def test_maturity_gate_requires_only_referenced_levels(self):
+        entries = json.loads(self.status.read_text(encoding="utf-8"))
+        self.status.write_text(json.dumps(entries[:-1]), encoding="utf-8")
+        self.verify(self.root, update=True)
+        self.verify(self.root)

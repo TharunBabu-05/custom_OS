@@ -1,5 +1,6 @@
 #include "fb_desktop.h"
 #include "board.h"
+#include "ouros-build.h"
 #include "attest.h"
 #include "keyring.h"
 #include "security_audit.h"
@@ -564,6 +565,9 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     boot_ticks=timer_ticks();
     boot_mark("console",true);
     console_write("\nOurOS: AArch64 kernel booted\n");
+#ifdef OUROS_BUILD_COMMIT
+    console_write("Build commit=" OUROS_BUILD_COMMIT "\n");
+#endif
     console_write(board.uart_clock ? "DTB discovered PL011 at " : "Firmware configured PL011 at ");
     console_hex(board.uart_base);
     if (board.uart_clock) { console_write(" clock_hz="); console_u64(board.uart_clock); }

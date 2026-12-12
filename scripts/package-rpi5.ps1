@@ -38,6 +38,7 @@ $records=@(Get-OurOSOrderedFiles $stage | ForEach-Object {
 })
 $manifest=[ordered]@{
     board='Raspberry Pi 5 Model B'; hardware_status='ARTIFACT-UNVERIFIED'; profile_hardware_status=$piProfile.HardwareProfile
+    source_commit=(Get-OurOSSourceCommit $ProjectRoot)
     format='boot-files-not-disk-image'
     kernel_load_address='0x80000'; dtb_address=('0x{0:x}' -f (Get-Rpi5DtbAddress (Get-Content -LiteralPath (Join-Path $stage 'config.txt')))); uart=$piProfile.Uart; console=$Console
     asset_repository=$assets.repository; asset_revision=$assets.revision
