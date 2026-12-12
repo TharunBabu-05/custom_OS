@@ -983,6 +983,38 @@ void smp_hv_round(const smp_hv_fn *lanes,void *const *contexts,unsigned worker_m
     }
 }
 
+static uint64_t io_batches[SMP_IO_KINDS][SMP_WORKER_LIMIT],io_batch_peak;
+static unsigned io_next;
+
+bool smp_io_complete(enum smp_io_kind kind,smp_hv_fn complete,void *context)
+{
+    unsigned mask;
+    if ((unsigned)kind>=SMP_IO_KINDS || !complete || smp_current_worker() || !smp_user_workers(&mask)) { return false; }
+    unsigned slot=io_next;
+    while (!(mask&(1u<<slot))) { slot=(slot+1)%SMP_WORKER_LIMIT; }
+    io_next=(slot+1)%SMP_WORKER_LIMIT;
+    uint64_t begin=timer_ticks();
+    smp_hv_round(&complete,&context,1u<<slot,NULL,NULL);
+    uint64_t elapsed=timer_ticks()-begin;
+    if (elapsed>io_batch_peak) { io_batch_peak=elapsed; }
+    ++io_batches[kind][slot];
+    return true;
+}
+
+static void io_completion_info(void)
+{
+    static const char *const names[]={"block","network"};
+    for (unsigned kind=0;kind<SMP_IO_KINDS;++kind) {
+        console_write("VirtIO worker batches ");console_write(names[kind]);
+        for (unsigned slot=0;slot<SMP_WORKER_LIMIT;++slot) {
+            console_write(" cpu");console_u64(slot+1);console_write("=");console_u64(io_batches[kind][slot]);
+        }
+        console_write("\n");
+    }
+    console_write("VirtIO worker peak ticks=");console_u64(io_batch_peak);
+    console_write(" counter_hz=");console_u64(timer_frequency());console_write("\n");
+}
+
 static void test_mapping(unsigned mask)
 {
     if (!mmu_smp_prepare()) { console_write("SMP map unavailable. Check MMU and free pages.\n");return; }
@@ -1321,6 +1353,10 @@ static void timer_information(void)
 
 bool smp_command(const char *line,const void *dtb)
 {
+    const char io_name[]="smpio";
+    unsigned io_char=0;
+    while (io_name[io_char] && line[io_char]==io_name[io_char]) { ++io_char; }
+    if (!io_name[io_char] && !line[io_char]) { io_completion_info();return true; }
     enum { START,INFO,TEST,FAULT,STOP,PARK,SUBMIT,WAIT,CANCEL,IRQ,IPI,TLB,QUEUE,LOCK,MEMORY,MEMINFO,TIMER,COMMAND_COUNT };
     static const char *const commands[COMMAND_COUNT]={
         "smpstart","smpinfo","smptest","smpfault","smpstop","smppark","smpsubmit","smpwait","smpcancel",

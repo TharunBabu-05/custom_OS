@@ -12,6 +12,7 @@ struct node {
 struct inode {
     char *data;
     struct fs_metadata info;
+    unsigned pins;
 };
 static struct node nodes[RAMFS_NODES];
 static struct inode inodes[RAMFS_NODES];
@@ -49,19 +50,23 @@ static void attach_node(int n,int parent,const char *name,unsigned inode)
     nodes[n]=(struct node){.used=true,.parent=parent,.inode=inode};
     size_t i=0; do { nodes[n].name[i]=name[i]; } while (name[i++]);
 }
-static void make_node(int n,int parent,const char *name,unsigned type)
+static bool make_node_with(int n,int parent,const char *name,unsigned type,unsigned mask,uint64_t timestamp)
 {
-    unsigned i=0;while (inodes[i].info.links) { ++i; }
+    unsigned i=0;while (i<RAMFS_NODES && (inodes[i].info.links || inodes[i].pins)) { ++i; }
+    if (i==RAMFS_NODES) { return false; }
     unsigned mode=type==FS_MODE_DIR || type==FS_MODE_LINK ? 0777 : 0666;
-    if (type!=FS_MODE_LINK) { mode&=~create_mask; }
-    inodes[i]=(struct inode){.info={.inode=++serial,.created=now,.modified=now,.mode=type|mode,.links=1,
+    if (type!=FS_MODE_LINK) { mode&=~mask; }
+    inodes[i]=(struct inode){.info={.inode=++serial,.created=timestamp,.modified=timestamp,.mode=type|mode,.links=1,
         .uid=current_uid,.gid=current_gid}};
     attach_node(n,parent,name,i);
+    return true;
 }
+static bool make_node(int n,int parent,const char *name,unsigned type)
+{ return make_node_with(n,parent,name,type,create_mask,now); }
 static bool drop_node(int node)
 {
     struct inode *inode=inode_for(node);
-    if (inode->info.links==1) {
+    if (inode->info.links==1 && !inode->pins) {
         if (!kfree(inode->data)) { return false; }
         *inode=(struct inode){0};
     } else { --inode->info.links; }
@@ -189,7 +194,35 @@ enum fs_result ramfs_read(int cwd,const char *path,const char **data,size_t *len
     *data=inode->data ? inode->data : "";
     *length=(size_t)inode->info.bytes; return FS_OK;
 }
-enum fs_result ramfs_mkdir(int cwd,const char *path)
+struct inode *ramfs_pin_read(const char *path)
+{
+    int node;
+    if (ramfs_lookup(0,path,&node)!=FS_OK) { return NULL; }
+    struct inode *inode=inode_for(node);
+    if ((inode->info.mode&FS_MODE_TYPE)!=FS_MODE_FILE || !fs_mode_allows(&inode->info,0400)) { return NULL; }
+    ++inode->pins;
+    return inode;
+}
+void ramfs_unpin(struct inode *inode)
+{
+    if (!inode || --inode->pins || inode->info.links) { return; }
+    if (kfree(inode->data)) { *inode=(struct inode){0}; }
+}
+bool ramfs_pin_at(const struct inode *inode,const char *path)
+{
+    int node;
+    return inode->info.links && ramfs_lookup(0,path,&node)==FS_OK && inode==inode_for(node);
+}
+enum fs_result ramfs_read_pin(const struct inode *inode,uint32_t offset,void *data,size_t bytes,size_t *count)
+{
+    if (!fs_mode_allows(&inode->info,0400)) { return FS_ACCESS; }
+    size_t length=(size_t)inode->info.bytes;
+    size_t available=offset<length ? length-offset : 0;
+    if (bytes>available) { bytes=available; }
+    for (size_t i=0;i<bytes;++i) { ((char *)data)[i]=inode->data[offset+i]; }
+    *count=bytes;return FS_OK;
+}
+enum fs_result ramfs_mkdir_at(int cwd,const char *path,unsigned mask,uint64_t timestamp)
 {
     if (!ready) { return FS_NOT_READY; }
     if (!valid_node(cwd) || !directory(cwd)) { return FS_BAD_ARGUMENT; }
@@ -197,8 +230,10 @@ enum fs_result ramfs_mkdir(int cwd,const char *path)
     if (r!=FS_OK) { return r; }
     if (child(parent,name)>=0) { return FS_EXISTS; }
     int node=free_node(); if (node<0) { return FS_NO_NODES; }
-    make_node(node,parent,name,FS_MODE_DIR); return FS_OK;
+    return make_node_with(node,parent,name,FS_MODE_DIR,mask,timestamp) ? FS_OK : FS_NO_NODES;
 }
+enum fs_result ramfs_mkdir(int cwd,const char *path)
+{ return ramfs_mkdir_at(cwd,path,create_mask,now); }
 /* The open file's cursor lock serializes write aliases. A write lease
  * excludes other descriptions, and the round pins the namespace. */
 bool ramfs_slice_patch(const char *path,uint32_t size,uint32_t offset,
@@ -216,7 +251,7 @@ bool ramfs_slice_patch(const char *path,uint32_t size,uint32_t offset,
     }
     return true;
 }
-enum fs_result ramfs_write(int cwd,const char *path,const char *data,size_t length)
+enum fs_result ramfs_write_at(int cwd,const char *path,const char *data,size_t length,unsigned mask,uint64_t timestamp)
 {
     if (!ready) { return FS_NOT_READY; }
     if ((!data && length) || !valid_node(cwd) || !directory(cwd)) { return FS_BAD_ARGUMENT; }
@@ -241,10 +276,15 @@ enum fs_result ramfs_write(int cwd,const char *path,const char *data,size_t leng
         size_t allocated=heap_usable_size(destination);for (size_t i=length;i<allocated;++i) { destination[i]=0; }
     }
     if (old && old!=destination && !kfree(old)) { return FS_BAD_ARGUMENT; }
-    if (create) { make_node(node,parent,name,FS_MODE_FILE);inode=inode_for(node); }
-    inode->data=destination;inode->info.bytes=length;inode->info.modified=now;
+    if (create) {
+        if (!make_node_with(node,parent,name,FS_MODE_FILE,mask,timestamp)) { (void)kfree(destination);return FS_NO_NODES; }
+        inode=inode_for(node);
+    }
+    inode->data=destination;inode->info.bytes=length;inode->info.modified=timestamp;
     return FS_OK;
 }
+enum fs_result ramfs_write(int cwd,const char *path,const char *data,size_t length)
+{ return ramfs_write_at(cwd,path,data,length,create_mask,now); }
 enum fs_result ramfs_touch(int cwd,const char *path)
 {
     int node; enum fs_result r=ramfs_lookup(cwd,path,&node);
@@ -282,7 +322,7 @@ struct ramfs_stats ramfs_get_stats(void)
         if (directory(i)) { ++s.directories; } else { ++s.files; }
     }
     for (int i=0;i<RAMFS_NODES;++i) {
-        if (!inodes[i].info.links) { continue; }
+        if (!inodes[i].info.links && !inodes[i].pins) { continue; }
         if (inodes[i].data) {
             ++s.buffers;s.capacity_bytes+=heap_usable_size(inodes[i].data);bool first=true;
             uintptr_t base=(uintptr_t)inodes[i].data&~(uintptr_t)(PAGE_SIZE-1);
@@ -368,7 +408,7 @@ enum fs_result ramfs_symlink(const char *target,const char *path)
     int slot=free_node();if (slot<0) { return FS_NO_NODES; }
     char *data=kmalloc(length);if (!data) { return FS_NO_MEMORY; }
     for (size_t i=0;i<length;++i) { data[i]=target[i]; }
-    make_node(slot,parent,name,FS_MODE_LINK);
+    if (!make_node(slot,parent,name,FS_MODE_LINK)) { (void)kfree(data);return FS_NO_NODES; }
     struct inode *inode=inode_for(slot);
     inode->data=data;inode->info.bytes=length;
     return FS_OK;

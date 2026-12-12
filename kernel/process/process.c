@@ -192,6 +192,7 @@ struct process {
     bool terminal_idle;
     uint64_t stdin_handle,stdout_handle;bool io_failed;
     struct numbered_fd numbered[UOS_NUMBERED_FD_MAX];
+    uint64_t fd_generation[UOS_NUMBERED_FD_MAX],wait_fd_generation[UOS_NUMBERED_FD_MAX];
     struct poll_table *poll_table;
     struct uos_poll_fd *poll_items;
     size_t local_stdio_bytes;
@@ -2458,6 +2459,7 @@ static void numbered_close(struct process *p,unsigned slot)
     struct numbered_fd old=p->numbered[slot];
     p->numbered[slot]=(struct numbered_fd){0};
     if (!old.kind) { return; }
+    ++p->fd_generation[slot];
     if (old.object) { fd_reference_put(old.object);return; }
     if (old.kind==FD_LOCAL) { local_socket_close(old.token);return; }
     for (unsigned i=0;i<UOS_NUMBERED_FD_MAX;++i) {
@@ -3568,7 +3570,18 @@ static unsigned event_ready(struct process *p,const struct uos_event *event,uint
     default:return 0;
     }
 }
-static int64_t event_probe(struct process *p,struct uos_event *events,unsigned count,uint64_t now)
+static bool waited_fd_closed(struct process *p,uint64_t slot)
+{
+    return slot<UOS_NUMBERED_FD_MAX &&
+        p->wait_fd_generation[slot]!=address_space(p)->fd_generation[slot];
+}
+
+static void remember_wait_fds(struct process *p)
+{
+    copy(p->wait_fd_generation,address_space(p)->fd_generation,sizeof(p->wait_fd_generation));
+}
+
+static int64_t event_probe(struct process *p,struct uos_event *events,unsigned count,uint64_t now,bool waiting)
 {
     unsigned ready=0;
     bool watches_signal=false;
@@ -3576,7 +3589,9 @@ static int64_t event_probe(struct process *p,struct uos_event *events,unsigned c
         struct uos_event *event=&events[i];
         watches_signal|=event->source==UOS_EVENT_SIGNAL;
         unsigned mask=readiness_mask(event->events);
-        event->revents=(uint16_t)(event_ready(p,event,now)&mask);
+        unsigned bits=waiting && event->source==UOS_EVENT_FD && waited_fd_closed(p,event->object) ?
+            UOS_EVENT_HANGUP|UOS_EVENT_ERROR : event_ready(p,event,now);
+        event->revents=(uint16_t)(bits&mask);
         ready+=event->revents!=0;
     }
     return p->pending_signals && !watches_signal ? UOS_EINTR : (int64_t)ready;
@@ -3610,7 +3625,7 @@ static void poll_observe_all(uint64_t now)
     }
 }
 
-static int64_t poll_probe(struct process *p,struct uos_poll_fd *items,unsigned count,uint64_t now)
+static int64_t poll_probe(struct process *p,struct uos_poll_fd *items,unsigned count,uint64_t now,bool waiting)
 {
     struct process *space=address_space(p);
     if (p->pending_signals || !live(space)) { return UOS_EINTR; }
@@ -3620,7 +3635,8 @@ static int64_t poll_probe(struct process *p,struct uos_poll_fd *items,unsigned c
         unsigned ready=0;
         if (item->fd>=0) {
             unsigned slot=(unsigned)item->fd;
-            if ((item->flags&UOS_POLL_EDGE) && slot<UOS_NUMBERED_FD_MAX) {
+            if (waiting && waited_fd_closed(p,slot)) { ready=UOS_EVENT_HANGUP|UOS_EVENT_ERROR; }
+            else if ((item->flags&UOS_POLL_EDGE) && slot<UOS_NUMBERED_FD_MAX) {
                 struct poll_table *table=space->poll_table;
                 poll_observe(table,slot,now);
                 const struct poll_watch *watch=&table->watches[slot];
@@ -3682,9 +3698,10 @@ static int64_t poll_call(struct process *p,const struct exception_frame *f)
             }
         }
     }
-    result=poll_probe(p,items,(unsigned)count,timer_ticks());
+    result=poll_probe(p,items,(unsigned)count,timer_ticks(),false);
     if (!result && ms) {
         if (!wait_arm(p,POLL_WAIT,wait_until(ms))) { result=UOS_ERROR;goto done; }
+        remember_wait_fds(p);
         p->poll_items=items;p->wait_address=address;p->event_count=(unsigned)count;
         ++p->sleeps;return 0;
     }
@@ -3714,11 +3731,12 @@ static void poll_refresh(struct process *p,uint64_t now,bool expired)
     }
     if (p->local_stdio_bytes) {
         bool reading=p->local_stdio_read;
+        if (waited_fd_closed(p,reading ? 0 : 1)) { wait_complete(p,UOS_EBADF);return; }
         int64_t result=descriptor_transfer(p,reading ? 0 : 1,p->wait_address,p->local_stdio_bytes,reading,true);
         if (result!=UOS_EAGAIN || expired) { wait_complete(p,result==UOS_EAGAIN ? UOS_ETIMEDOUT : result); }
         return;
     }
-    int64_t result=poll_probe(p,p->poll_items,p->event_count,now);
+    int64_t result=poll_probe(p,p->poll_items,p->event_count,now,true);
     if (!result && !expired) { return; }
     size_t bytes=(size_t)p->event_count*sizeof(*p->poll_items);
     if (result>=0 && bytes) {
@@ -3752,12 +3770,13 @@ static int64_t event_call(struct process *p,const struct exception_frame *f)
             (event->source==UOS_EVENT_SIGNAL && event->object)) { return UOS_ERROR; }
         if (network && !(p->permissions&UOS_ALLOW_NETWORK)) { return UOS_EACCES; }
     }
-    int64_t ready=event_probe(p,events,(unsigned)count,timer_ticks());
+    int64_t ready=event_probe(p,events,(unsigned)count,timer_ticks(),false);
     if (ready || !ms) {
         if (ready>=0) { user_copy(p,address,events,bytes,true); }
         return ready;
     }
     if (!wait_arm(p,EVENT_WAIT,wait_until(ms))) { return UOS_ERROR; }
+    remember_wait_fds(p);
     copy(p->wait_data.events,events,bytes);
     p->wait_address=address;
     p->event_count=(unsigned)count;
@@ -3768,7 +3787,7 @@ static void event_refresh(struct process *p,uint64_t now,bool expired)
 {
     size_t bytes=p->event_count*sizeof(struct uos_event);
     if (!user_range(p,p->wait_address,bytes,true)) { wait_complete(p,UOS_EFAULT);return; }
-    int64_t ready=event_probe(p,p->wait_data.events,p->event_count,now);
+    int64_t ready=event_probe(p,p->wait_data.events,p->event_count,now,true);
     if (!ready && !expired) { return; }
     if (ready>=0) { user_copy(p,p->wait_address,p->wait_data.events,bytes,true); }
     wait_complete(p,ready);
@@ -5420,7 +5439,7 @@ enum { SCALAR_ARG=16,SCALAR_CWD=32,SCALAR_ENV_ENTRY=64 };
 enum { LOCAL_ENV_GET=1,LOCAL_MEMORY=2,LOCAL_PRESSURE=4,LOCAL_READ=8,LOCAL_PREAD=16,
        LOCAL_NUMBERED_READ=32,LOCAL_STDIN=64,LOCAL_FSTAT=128,
        LOCAL_PIPE_STDIN=256,LOCAL_PIPE_STDOUT=512,LOCAL_PIPE_READ=1024,LOCAL_PIPE_WRITE=2048,LOCAL_TCP=4096,LOCAL_UDP=8192,
-       LOCAL_FILE_SEEK=16384,LOCAL_FILE_WRITE=32768,LOCAL_STREAM=65536 };
+       LOCAL_FILE_SEEK=16384,LOCAL_FILE_WRITE=32768,LOCAL_STREAM=65536,LOCAL_NAMESPACE=131072 };
 static bool slice_env_get(const struct app_environment *env,struct exception_frame *f)
 {
     uint64_t a=f->x[0],n=f->x[1],out=f->x[2],capacity=f->x[3];
@@ -5562,6 +5581,33 @@ static unsigned slice_socket_syscall(struct smp_user_slice *slice,struct excepti
     return udp ? LOCAL_UDP : LOCAL_TCP;
 }
 
+static unsigned slice_namespace_syscall(struct smp_user_slice *slice,struct exception_frame *f)
+{
+    const struct process *p=slice->descriptor_process;
+    uint64_t call=f->x[8],size=f->x[1];
+    bool create=call==UOS_SYS_REPLACE;
+    if ((!create && call!=UOS_SYS_MKDIR && (call!=UOS_SYS_REMOVE || f->x[2])) || !p || !slice->process || slice->process->thread_stack ||
+        p->uid || process_root(p) ||
+        !(slice->permissions&UOS_ALLOW_FILE_WRITE) || size<6 || size>=RAMFS_PATH_MAX ||
+        !slice_user_access(f->x[0],(size_t)size,false)) { return 0; }
+    char path[RAMFS_PATH_MAX];
+    slice_usercopy(f->x[0],path,(size_t)size,false);
+    for (size_t i=0;i<size;++i) { if (!path[i]) { return 0; } }
+    path[size]=0;
+    if (!ancestor("/tmp",path)) { return 0; }
+    size_t bytes=0;
+    char data[512];
+    if (create) {
+        if (f->x[3]>sizeof(data) || !slice_user_access(f->x[2],(size_t)f->x[3],false)) { return 0; }
+        bytes=(size_t)f->x[3];
+        slice_usercopy(f->x[2],data,bytes,false);
+    }
+    enum fs_result result;
+    if (!kfile_slice_namespace(path,call,data,bytes,p->file_mask,slice->file_timestamp,&result)) { return 0; }
+    f->x[0]=result==FS_OK ? bytes : (uint64_t)UOS_ERROR;
+    return LOCAL_NAMESPACE;
+}
+
 static unsigned slice_file_syscall(struct smp_user_slice *slice,struct exception_frame *f)
 {
     uint64_t call=f->x[8];
@@ -5675,6 +5721,7 @@ bool process_slice_syscall(struct smp_user_slice *slice,struct exception_frame *
             /* Keep both sides of a watched pipe visible to the observer. */
             if (slice->process && !poll_tables) { local=slice_pipe_syscall(slice,f); }
             if (!local) { local=slice_socket_syscall(slice,f); }
+            if (!local) { local=slice_namespace_syscall(slice,f); }
             if (!local) { local=slice_file_syscall(slice,f); }
         }
         if (!local) { return false; }
@@ -7922,6 +7969,7 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
             if (!reading) { file_defaults(0); }
             if (result==UOS_EAGAIN && !p->thread_stack && p->numbered[slot].kind==FD_LOCAL &&
                 wait_arm(p,POLL_WAIT,wait_until(UOS_WAIT_MAX_MS))) {
+                remember_wait_fds(p);
                 p->local_stdio_bytes=(size_t)f->x[1];p->local_stdio_read=reading;p->wait_address=f->x[0];++p->sleeps;
                 result=0;
             }

@@ -54,6 +54,21 @@ static int tlb_worker(void *arg)
     return 6;
 }
 
+static bool ring3_timer_sample(unsigned cpu,uint64_t baseline)
+{
+    int64_t start=uos_time_ms();
+    if (start<0) { return false; }
+    do {
+        /* Give the local APIC timer a genuine Ring 3 interval. Polling time
+         * in a tight syscall loop can put every sampled tick in Ring 0. */
+        for (unsigned i=0;i<100000;++i) { __asm__ volatile("pause"); }
+        struct uos_cpu_time sample;
+        if (uos_cpu_time(&sample)) { return false; }
+        if (sample.user[cpu]>baseline) { return true; }
+    } while (uos_time_ms()-start<500);
+    return false;
+}
+
 static int check_multicore_workers(void)
 {
     struct uos_cpu_schedule sc;
@@ -69,24 +84,26 @@ static int check_multicore_workers(void)
             if (uos_sched_control(UOS_SCHED_AFFINITY,0,1u<<cpu)) { return 2; }
             struct uos_cpu_schedule child_sc;
             if (uos_sched_control(UOS_SCHED_CPU_GET,0,(uintptr_t)&child_sc) || child_sc.cpu!=cpu) { return 3; }
-            int64_t end=uos_time_ms()+50;
-            volatile uint64_t acc=0;
-            while (uos_time_ms()<end) { acc+=1; }
-            return acc ? 0 : 4;
+            return ring3_timer_sample(cpu,before.user[cpu]) ? 0 : 4;
         }
         pids[cpu-1]=pid;
     }
     if (uos_sched_control(UOS_SCHED_AFFINITY,0,1u<<0)) { return 1; }
-    int64_t self_end=uos_time_ms()+40;
-    volatile uint64_t self_acc=0;
-    while (uos_time_ms()<self_end) { self_acc+=1; }
+    if (!ring3_timer_sample(0,before.user[0])) { uos_puts("x86 SMP: BSP timer sample timed out\n");return 1; }
     for (unsigned i=0;i<3;++i) {
-        if (uos_wait((uint64_t)pids[i])!=0) { return 1; }
+        int64_t status=uos_wait((uint64_t)pids[i]);
+        if (status) {
+            if (status==2) { uos_puts("x86 SMP: child affinity failed\n"); }
+            else if (status==3) { uos_puts("x86 SMP: child resumed on the wrong CPU\n"); }
+            else if (status==4) { uos_puts("x86 SMP: child did not execute its workload\n"); }
+            else { uos_puts("x86 SMP: unexpected child status\n"); }
+            return 1;
+        }
     }
     (void)uos_sched_control(UOS_SCHED_AFFINITY,0,0x0f);
-    if (!self_acc || uos_cpu_time(&after)) { return 1; }
+    if (uos_cpu_time(&after)) { return 1; }
     for (unsigned c=0;c<4;++c) {
-        if (after.user[c]<=before.user[c]) { return 1; }
+        if (after.user[c]<=before.user[c]) { uos_puts("x86 SMP: missing Ring 3 timer sample\n");return 1; }
     }
     return 0;
 }
@@ -137,7 +154,9 @@ static int check_tlb_shootdown(void)
 
 int app_main(void)
 {
-    if (check_multicore_workers() || check_ap_preemption() || check_tlb_shootdown()) { return 1; }
+    if (check_multicore_workers()) { uos_puts("FAIL: x86 SMP multicore workload\n");return 1; }
+    if (check_ap_preemption()) { uos_puts("FAIL: x86 SMP same-CPU preemption\n");return 1; }
+    if (check_tlb_shootdown()) { uos_puts("FAIL: x86 SMP remote TLB shootdown\n");return 1; }
     uos_puts("PASS: x86_64 AP preemptive Ring 3 scheduling and cross-CPU TLB shootdown verified.\n");
     return 0;
 }

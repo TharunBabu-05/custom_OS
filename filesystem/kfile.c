@@ -12,6 +12,7 @@
 #include "smp_lock.h"
 #include "cpu.h"
 #include "smp.h"
+#include "io_lock_order.h"
 #endif
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 #include "tunnel.h"
@@ -21,6 +22,7 @@ struct description {
     unsigned flags,refs,mappings;
     char path[RAMFS_PATH_MAX];
     struct fat32_read_plan *plan;
+    struct inode *ram_inode;
     void *snapshot;
     unsigned kind;
     bool plan_attempted;
@@ -49,12 +51,20 @@ static void *(*resident_page)(const void *,uint64_t,bool *);
 void kfile_set_page_lookup(void *(*lookup_page)(const void *,uint64_t,bool *))
 { resident_page=lookup_page; }
 
+static bool same_description_inode(const struct description *a,const struct description *b)
+{
+    if (a->ram_inode && b->ram_inode) { return a->ram_inode==b->ram_inode; }
+    if (a->ram_inode) { return ramfs_pin_at(a->ram_inode,b->path); }
+    if (b->ram_inode) { return ramfs_pin_at(b->ram_inode,a->path); }
+    return vfs_same_file(a->path,b->path);
+}
+
 static struct description *mapping_file(struct description *file)
 {
     if (file->mappings) { return file; }
     if (file->kind!=VFS_REGULAR) { return NULL; }
     for (unsigned i=0;i<KFILE_LIMIT;++i) {
-        if (files[i].mappings && vfs_same_file(file->path,files[i].path)) { return &files[i]; }
+        if (files[i].mappings && same_description_inode(file,&files[i])) { return &files[i]; }
     }
     return NULL;
 }
@@ -90,7 +100,7 @@ static void release_range_locks(const struct descriptor *fd)
     for (unsigned i=0;i<LOCK_LIMIT;++i) {
         struct file_lock *lock=&locks[i];
         if (lock->file && !(lock->mode&UOS_LOCK_WHOLE) && lock->owner==fd->owner &&
-            vfs_same_file(lock->file->path,fd->file->path)) {
+            same_description_inode(lock->file,fd->file)) {
             *lock=(struct file_lock){0};
         }
     }
@@ -116,6 +126,7 @@ static void close_descriptor(struct descriptor *fd)
         }
         (void)kfree(fd->file->plan);
         (void)kfree(fd->file->snapshot);
+        ramfs_unpin(fd->file->ram_inode);
         wipe(fd->file,sizeof(*fd->file));
     }
     wipe(fd,sizeof(*fd));
@@ -124,7 +135,7 @@ static void close_descriptor(struct descriptor *fd)
 static bool lock_overlaps(const struct file_lock *a,const struct file_lock *b)
 {
     return a->file && ((a->mode^b->mode)&UOS_LOCK_WHOLE)==0 && a->first<b->end && b->first<a->end &&
-           vfs_same_file(a->file->path,b->file->path);
+           same_description_inode(a->file,b->file);
 }
 static bool lock_same_owner(const struct file_lock *a,const struct file_lock *b)
 { return (a->mode&UOS_LOCK_WHOLE) ? a->file==b->file : a->owner==b->owner; }
@@ -244,10 +255,14 @@ static struct kfile_status status_of(const struct descriptor *fd)
     const struct description *f=fd->file;
     return (struct kfile_status){f->length,f->offset,(fd->flags&ACCESS)|(f->flags&KFILE_APPEND)};
 }
+static bool file_at(const struct description *f,const char *path)
+{
+    return f->ram_inode ? ramfs_pin_at(f->ram_inode,path) : vfs_same_file(path,f->path);
+}
 static bool conflict(const char *path,bool writer)
 {
     for (unsigned i=0;i<KFILE_LIMIT;++i) {
-        if (files[i].refs && (writer || (files[i].flags&KFILE_WRITE)) && vfs_same_file(path,files[i].path)) { return true; }
+        if (files[i].refs && (writer || (files[i].flags&KFILE_WRITE)) && file_at(&files[i],path)) { return true; }
     }return false;
 }
 bool kfile_path_busy(const char *path,bool directory)
@@ -255,13 +270,23 @@ bool kfile_path_busy(const char *path,bool directory)
     if (!path) { return false; }
     for (unsigned i=0;i<KFILE_LIMIT;++i) {
         if (!files[i].refs) { continue; }
-        if (vfs_same_file(path,files[i].path)) { return true; }
-        if (directory) {
+        if (file_at(&files[i],path)) { return true; }
+        if (directory && (!files[i].ram_inode || ramfs_pin_at(files[i].ram_inode,files[i].path))) {
             if (path[0]=='/' && !path[1]) { return true; }
             size_t n=0;while (path[n] && path[n]==files[i].path[n]) { ++n; }
             if (!path[n] && files[i].path[n]=='/') { return true; }
         }
     }return false;
+}
+bool kfile_unlink_busy(const char *path)
+{
+    for (unsigned i=0;i<KFILE_LIMIT;++i) {
+        const struct description *f=&files[i];
+        if (!f->refs || !file_at(f,path)) { continue; }
+        if (!f->ram_inode || f->mappings) { return true; }
+        for (unsigned j=0;j<LOCK_LIMIT;++j) { if (locks[j].file==f) { return true; } }
+    }
+    return false;
 }
 enum fs_result kfile_open_in(uint64_t owner,const char *root,const char *cwd,const char *path,unsigned flags,uint64_t *handle)
 {
@@ -327,6 +352,7 @@ enum fs_result kfile_open_in(uint64_t owner,const char *root,const char *cwd,con
         r=vfs_replace_open(absolute,"",0);if (r!=FS_OK) { goto out; }bytes=0;
     }
     f->offset=0;f->length=bytes;f->snapshot=snapshot;f->kind=virtual_node.kind;
+    if (!ops && !(flags&KFILE_WRITE) && vfs_slice_ramfs(absolute,false)) { f->ram_inode=ramfs_pin_read(absolute); }
     f->flags=flags&(KFILE_READ|KFILE_WRITE|KFILE_APPEND);
     size_t n=0;do { f->path[n]=absolute[n]; } while (absolute[n++]);
     *handle=install(slot,owner,f,flags&(ACCESS|KFILE_CLOEXEC));r=FS_OK;
@@ -403,8 +429,9 @@ static enum fs_result read_at(uint64_t owner,uint64_t handle,void *buffer,size_t
         unsigned char *out=(unsigned char *)buffer+actual;
         if (cached) { copy(out,cached+(at-base),part);got=part; }
         else {
-            r=f->plan ? fat32_plan_read(f->plan,(uint32_t)at,out,part,&got,false) :
-                vfs_read(f->path,(uint32_t)at,out,part,&got);
+            if (f->ram_inode) { r=ramfs_read_pin(f->ram_inode,(uint32_t)at,out,part,&got); }
+            else if (f->plan) { r=fat32_plan_read(f->plan,(uint32_t)at,out,part,&got,false); }
+            else { r=vfs_read(f->path,(uint32_t)at,out,part,&got); }
             if (r!=FS_OK || got!=part) { break; }
         }
         actual+=got;
@@ -427,11 +454,31 @@ bool kfile_regular(uint64_t owner,uint64_t handle)
 }
 #if defined(__aarch64__) && !__STDC_HOSTED__
 static struct smp_lock cursor_locks[KFILE_LIMIT];
+/* Each slot is written by its own CPU. EL1 IRQ handlers never take these locks. */
+static enum io_lock_rank io_rank[SMP_LOCK_SLOTS];
+static enum io_lock_rank cursor_previous[SMP_LOCK_SLOTS];
+static struct smp_lock namespace_lock;
+
+static bool ordered_enter(struct smp_lock *lock,enum io_lock_rank rank,enum io_lock_rank *previous)
+{
+    unsigned cpu=smp_current_slot();
+    if (!io_lock_enter(&io_rank[cpu],rank,previous)) { return false; }
+    if (smp_lock_acquire(lock,cpu,timer_ticks(),timer_frequency()/10000)) { return true; }
+    (void)io_lock_leave(&io_rank[cpu],rank,*previous);
+    return false;
+}
+
+static void ordered_leave(struct smp_lock *lock,enum io_lock_rank rank,enum io_lock_rank previous)
+{
+    unsigned cpu=smp_current_slot();
+    smp_lock_release(lock,cpu);
+    (void)io_lock_leave(&io_rank[cpu],rank,previous);
+}
 #endif
 static bool cursor_enter(const struct description *file)
 {
 #if defined(__aarch64__) && !__STDC_HOSTED__
-    return smp_lock_acquire(&cursor_locks[file-files],smp_current_slot(),timer_ticks(),timer_frequency()/10000);
+    return ordered_enter(&cursor_locks[file-files],IO_CURSOR,&cursor_previous[smp_current_slot()]);
 #else
     (void)file;
     return true;
@@ -440,9 +487,30 @@ static bool cursor_enter(const struct description *file)
 static void cursor_leave(const struct description *file)
 {
 #if defined(__aarch64__) && !__STDC_HOSTED__
-    smp_lock_release(&cursor_locks[file-files],smp_current_slot());
+    ordered_leave(&cursor_locks[file-files],IO_CURSOR,cursor_previous[smp_current_slot()]);
 #else
     (void)file;
+#endif
+}
+
+static bool namespace_enter(unsigned *prior)
+{
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    enum io_lock_rank saved;
+    if (!ordered_enter(&namespace_lock,IO_NAMESPACE,&saved)) { return false; }
+    *prior=saved;
+#else
+    *prior=0;
+#endif
+    return true;
+}
+
+static void namespace_leave(unsigned prior)
+{
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    ordered_leave(&namespace_lock,IO_NAMESPACE,(enum io_lock_rank)prior);
+#else
+    (void)prior;
 #endif
 }
 bool kfile_slice_stat(uint64_t owner,uint64_t handle,struct kfile_status *status)
@@ -475,7 +543,14 @@ bool kfile_cached_read(uint64_t owner,uint64_t handle,void *buffer,size_t capaci
         if (file->snapshot) {
             copy(buffer,(const unsigned char *)file->snapshot+offset,capacity);*count=capacity;
         } else if (ramfs) {
-            ok=vfs_read(file->path,(uint32_t)offset,buffer,capacity,count)==FS_OK && *count==capacity;
+            unsigned prior;
+            ok=namespace_enter(&prior);
+            if (ok) {
+                enum fs_result r=file->ram_inode ? ramfs_read_pin(file->ram_inode,(uint32_t)offset,buffer,capacity,count) :
+                    vfs_read(file->path,(uint32_t)offset,buffer,capacity,count);
+                ok=r==FS_OK && *count==capacity;
+                namespace_leave(prior);
+            }
         }
         else { ok=fat32_plan_read(file->plan,(uint32_t)offset,buffer,capacity,count,true)==FS_OK; }
     }
@@ -503,11 +578,42 @@ bool kfile_slice_write(uint64_t owner,uint64_t handle,const void *buffer,size_t 
         vfs_read_only(fd->file->path) || !cursor_enter(fd->file)) { return false; }
     struct description *file=fd->file;
     if (!positioned) { offset=(file->flags&KFILE_APPEND) ? file->length : file->offset; }
-    bool ok=offset<=file->length && length<=file->length-offset &&
-        ramfs_slice_patch(file->path,file->length,(uint32_t)offset,buffer,length,timestamp);
+    unsigned prior;
+    bool ok=false;
+    if (offset<=file->length && length<=file->length-offset && namespace_enter(&prior)) {
+        ok=ramfs_slice_patch(file->path,file->length,(uint32_t)offset,buffer,length,timestamp);
+        namespace_leave(prior);
+    }
     if (ok && !positioned) { file->offset=(uint32_t)(offset+length); }
     cursor_leave(file);
     return ok;
+}
+
+bool kfile_slice_namespace(const char *path,uint64_t call,const char *data,size_t bytes,
+                           unsigned mask,uint64_t timestamp,enum fs_result *result)
+{
+    static const char prefix[]="/tmp/";
+    for (unsigned i=0;i<sizeof(prefix)-1;++i) { if (path[i]!=prefix[i]) { return false; } }
+    for (const char *part=path+sizeof(prefix)-1;*part;) {
+        const char *end=part;
+        while (*end && *end!='/') { ++end; }
+        if (part==end || (part[0]=='.' && (end-part==1 || (end-part==2 && part[1]=='.'))) ||
+            (*end && !end[1])) { return false; }
+        part=*end ? end+1 : end;
+    }
+    unsigned uid,gid,prior;
+    fs_get_identity(&uid,&gid);
+    if (uid || !vfs_slice_ramfs(path,true) || vfs_read_only(path) || !namespace_enter(&prior)) { return false; }
+    if (call==UOS_SYS_MKDIR) { *result=ramfs_mkdir_at(0,path,mask,timestamp); }
+    else if (call==UOS_SYS_REPLACE) {
+        int node;
+        *result=ramfs_lookup(0,path,&node);
+        if (*result!=FS_NOT_FOUND) { namespace_leave(prior);return false; }
+        *result=ramfs_write_at(0,path,data,bytes,mask,timestamp);
+    } else { *result=kfile_unlink_busy(path) ? FS_BUSY : ramfs_remove(0,path,false); }
+    namespace_leave(prior);
+    /* Let VFS resolve non-RAMFS parents and supply existing error policy. */
+    return *result==FS_OK || *result==FS_EXISTS || *result==FS_BUSY;
 }
 
 /* The caller holds the write lease and has checked the final length. Only

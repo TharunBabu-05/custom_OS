@@ -360,9 +360,11 @@ fallback.
 
 During an EL0 round, a worker can also seek an eligible open file, read an
 immutable descriptor snapshot, or read and overwrite bytes inside an existing
-RAMFS file as UID 0. Aliases share the open file's cursor lock. Growing a file,
-changing its mapping or namespace, and writes with active filesystem watchers
-go through the boot CPU between rounds.
+RAMFS file as UID 0. Aliases share the open file's cursor lock. Worker-local
+RAMFS reads and writes take the cursor lock before the namespace lock. Rank
+checks reject inversion and recursive acquisition. Growing an existing file,
+changing its mapping, and writes with active filesystem watchers go through
+the boot CPU between rounds.
 
 The boot CPU validates the FAT32 chain on the first nonempty read and keeps
 the resulting sector index with the open file description. During an EL0
@@ -409,11 +411,29 @@ Workers can also transfer numbered Unix stream data under a lock shared
 by aliases of the receiving endpoint. The boot CPU still owns connection
 setup, descriptor passing, wakeups, and empty or full queue retries.
 This worker path requires the endpoint table to stay stable for the round.
+Numbered readiness waits record each descriptor generation when they park.
+Close or `dup2` invalidates an outstanding wait for the previous endpoint,
+even if the same slot holds a readable object by the time the waiter resumes.
 The multicore summary reports this path in `worker_local_mask` at bit `0x10000`.
 Monitor SHA-256 work checks for EL1 preemption between bounded chunks.
 Blocking file mutations, descriptor waits, fork and exec still use the boot
 CPU. RCU protects the published mount and process views. General path lookup
 through a mutable filesystem continues to depend on its existing synchronization.
+
+### Worker RAMFS mutation and VirtIO completions
+
+Privileged jobs can create directories, create files up to 512 bytes, and
+unlink leaves under `/tmp` on a worker. The bounded path uses direct RAMFS
+lookup and a shared namespace lock. The boot CPU still handles operations
+that need general VFS resolution, watchers, or a different backend. Read-only
+RAMFS descriptions pin the inode through unlink and recreation of its name.
+
+QEMU VirtIO block completion validation and network receive-ring harvesting
+can use routed workers. The boot CPU owns submission, protocol processing,
+and buffer reuse. It joins each completion batch before advancing those
+operations. `smpio` reports batches per CPU and peak dispatch duration.
+The four-CPU fixture combines block reads, TCP traffic, and EL0 timer waits,
+then checks that descriptors and resource claims return to baseline.
 
 ## Shared-address-space threads
 

@@ -31,8 +31,15 @@ enum fs_result ramfs_read(int cwd, const char *path, const char **data, size_t *
 bool ramfs_slice_patch(const char *path, uint32_t size, uint32_t offset,
                        const void *data, size_t length, uint64_t timestamp);
 enum fs_result ramfs_mkdir(int cwd, const char *path);
+enum fs_result ramfs_mkdir_at(int cwd,const char *path,unsigned mask,uint64_t timestamp);
+struct inode;
+struct inode *ramfs_pin_read(const char *path);
+void ramfs_unpin(struct inode *inode);
+bool ramfs_pin_at(const struct inode *inode,const char *path);
+enum fs_result ramfs_read_pin(const struct inode *inode,uint32_t offset,void *data,size_t bytes,size_t *count);
 enum fs_result ramfs_touch(int cwd, const char *path);
 enum fs_result ramfs_write(int cwd, const char *path, const char *data, size_t length);
+enum fs_result ramfs_write_at(int cwd,const char *path,const char *data,size_t length,unsigned mask,uint64_t timestamp);
 enum fs_result ramfs_remove(int cwd, const char *path, bool directory);
 enum fs_result ramfs_rename_file(int cwd,const char *source,const char *target);
 enum fs_result ramfs_publish_file(int cwd,const char *source,const char *target);

@@ -86,6 +86,8 @@ jobs:
           & scripts/test-installer.ps1 -HostCompiler $env:OUROS_HOST_CC
           & scripts/test-ourfs-v7.ps1 -HostCompiler $env:OUROS_HOST_CC
           & scripts/test-files.ps1 -Image $image -HostCompiler $env:OUROS_HOST_CC
+          python scripts/test-worker-io.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-shell-qemu.ps1 -Image $image -FilesystemNamespaces
           python scripts/test-exchange-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -174,6 +176,7 @@ jobs:
           name: qemu-cluster
           path: |
             build/handoff-test/distributed-*.log
+            build/handoff-test/worker-io*.log
             build/handoff-test/release-qemu/**/*.log
             build/handoff-test/v7-workload/**/*.log
             build/handoff-test/cluster-ssh.pcap
@@ -261,6 +264,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Set-ExecutionPolicy -Scope Process Bypass -Force
           & scripts/build-x86_64.ps1 -Test
+          python scripts/test-x86-smp-repeat.py build/x86_64-virt/OurOS-QEMU-x86_64.img build/x86_64-virt/OurOS-QEMU-x86_64-root.img
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Cross-build with Clang and run sanitized host suites
         env:
           ASAN_OPTIONS: halt_on_error=1
@@ -293,4 +298,5 @@ jobs:
             build/arch-acceptance/**/*.log
             build/riscv64-virt/boot*.log
             build/riscv64-virt/rv64-*.log
+            build/x86-smp-repeat/*.log
           if-no-files-found: ignore

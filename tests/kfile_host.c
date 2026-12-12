@@ -1,6 +1,7 @@
 /* Exercise the public handle/VFS API against real RAMFS, FAT and persistent
  * backends. The delivery image is copied to memory; no host file is written. */
 #include "host_assert.h"
+#include "io_lock_order.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -126,7 +127,6 @@ static void leases(void)
     assert(kfile_open(13,"/","/tmp/locks/x.txt",KFILE_WRITE,&other)==FS_BUSY);
     assert(vfs_write("/tmp//locks/./x.txt","bad",3)==FS_BUSY);
     assert(vfs_touch("/tmp/locks/../locks/x.txt")==FS_BUSY);
-    assert(vfs_remove("/tmp//locks/x.txt",false)==FS_BUSY);
     assert(vfs_remove("/tmp/locks/.",true)==FS_BUSY);
     assert(vfs_mkdir("/tmp/locks-peer")==FS_OK && vfs_remove("/tmp/locks-peer",true)==FS_OK);
     assert(kfile_close(11,a)==FS_OK && vfs_write("/tmp/locks/x.txt","bad",3)==FS_BUSY);
@@ -136,6 +136,30 @@ static void leases(void)
     assert(kfile_open(13,"/","/tmp/locks/x.txt",KFILE_WRITE,&a)==FS_BUSY);
     assert(kfile_close_owner(13)==1 && vfs_remove("/tmp/locks/x.txt",false)==FS_OK && vfs_remove("/tmp/locks",true)==FS_OK);
     puts("PASS: shared readers/exclusive writer, canonical alias pins, ancestor/component boundaries and lease release after last close");
+}
+static void unlink_pinned(void)
+{
+    const char *path="/tmp/pinned";
+    uint64_t handle;
+    size_t read;
+    char data[8];
+    assert(vfs_write(path,"old",3)==FS_OK && kfile_open(1,"/",path,KFILE_READ,&handle)==FS_OK);
+    assert(vfs_remove(path,false)==FS_OK && vfs_write(path,"new",3)==FS_OK);
+    assert(kfile_read(1,handle,data,sizeof(data),&read)==FS_OK && read==3 && !memcmp(data,"old",3));
+    content(path,"new");
+    assert(kfile_close(1,handle)==FS_OK && vfs_remove(path,false)==FS_OK);
+    puts("PASS: unlink and recreate preserve pinned reader identity until close.");
+}
+static void lock_order(void)
+{
+    enum io_lock_rank current=IO_UNLOCKED,cursor,namespace;
+    assert(io_lock_enter(&current,IO_CURSOR,&cursor));
+    assert(io_lock_enter(&current,IO_NAMESPACE,&namespace));
+    assert(!io_lock_enter(&current,IO_CURSOR,&cursor));
+    assert(!io_lock_leave(&current,IO_CURSOR,IO_UNLOCKED));
+    assert(io_lock_leave(&current,IO_NAMESPACE,namespace));
+    assert(io_lock_leave(&current,IO_CURSOR,cursor) && current==IO_UNLOCKED);
+    puts("PASS: VFS order accepts cursor before namespace and detects inversion.");
 }
 static void limits_and_rollback(void)
 {
@@ -476,7 +500,7 @@ int main(int argc,char **argv)
     }
     disk=(struct block_device){.name="memory-copy",.sectors=media_bytes/512,.capacity_known=true,.read=sector_read,.write=sector_write,.flush=flush};
     assert(heap_init() && ramfs_init("host-test")==FS_OK && vfs_mount_boot(&disk)==FS_OK && vfs_mount_data(&disk)==FS_OK);
-    mounted_capacity();cursors_and_modes();leases();limits_and_rollback();rename_leases();directory_leases();replacement_leases();
+    mounted_capacity();cursors_and_modes();leases();unlink_pinned();lock_order();limits_and_rollback();rename_leases();directory_leases();replacement_leases();
     extended_handles();descriptor_lifecycle();mapping_pin();boot_and_data();
     locking_and_watch();
     assert(vfs_remove("/tmp/base.txt",false)==FS_OK && !kfile_count() && heap_check());

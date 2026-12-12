@@ -51,6 +51,21 @@ across reboot.
 Do 31 before 32–34. Task 35 can run alongside the AArch64 work.
 [Core VM and SMP](core-vm-smp.md) · [x86_64 runtime](x86_64.md)
 
+### Batch 7 verification
+
+| ID | Result |
+| --- | --- |
+| 30 | Regression passed. RV64 replayed a committed v7 journal, reopened synchronized updates, and passed offline `fsck-v7` and v5 boot tests. |
+| 31 | Verified. Host tests rejected lock inversion. Four-CPU QEMU passed worker file reads, cursor and descriptor checks, and cleanup in both cache profiles. |
+| 32 | Verified for the worker `/tmp` path. Two jobs pinned to distinct CPUs created directories and small files, exactly one won the same-name mkdir, and an open reader retained the old inode across unlink and recreation. Namespace updates share a lock. |
+| 33 | Verified. The four-CPU fixture covered a full pipe, writable wakeup, timeout, peer close, and `dup2` reuse with an old `poll` and event wait outstanding. The pipeline suite also passed cancellation and cleanup. |
+| 34 | Verified in QEMU. The tested run recorded 192 block batches and one Ethernet RX batch on each of three workers. The 4 ms EL0 sleeps stayed within the 200 ms budget under the I/O workload. Teardown restored descriptor and resource counts. |
+| 35 | Verified. Diagnostics reproduced a missing Ring 3 APIC sample on boot six. The revised test uses bounded user-mode work between samples. Twenty four-CPU QEMU boots passed, including two guests under concurrent load, and the full x86 boot suite passed. |
+
+[Pi 5 header image ZIP](../image_files/OurOS-Pi5-header-worker-io.zip) ·
+[RV64 regression ZIP](../image_files/OurOS-QEMU-RV64-storage-regression.zip) ·
+[x86_64 SMP ZIP](../image_files/OurOS-QEMU-x86_64-smp-verified.zip)
+
 ## Batch 8 — OurFS v7 write scale and durability
 
 | ID | Task | Verified when |

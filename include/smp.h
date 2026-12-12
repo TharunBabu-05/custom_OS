@@ -80,5 +80,9 @@ unsigned smp_hv_workers(unsigned *mask);
 void smp_hv_round(const smp_hv_fn *lanes,void *const *contexts,unsigned worker_mask,
                   void (*run_boot)(void *),void *boot_context);
 void smp_hv_kick(unsigned worker_mask);
+enum smp_io_kind { SMP_IO_BLOCK,SMP_IO_NET,SMP_IO_KINDS };
+/* Run a bounded completion callback synchronously on one routed worker.
+ * Return false before dispatch if the worker pool is busy or unavailable. */
+bool smp_io_complete(enum smp_io_kind kind,smp_hv_fn complete,void *context);
 #endif
 #endif

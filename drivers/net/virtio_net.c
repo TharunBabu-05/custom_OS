@@ -6,6 +6,7 @@
 #include "netprobe.h"
 #include "network_session.h"
 #include "network_worker.h"
+#include "smp.h"
 #include "firewall.h"
 #include "ethernet_ipv4.h"
 #include "net_wire.h"
@@ -147,13 +148,39 @@ static bool virtual_forward(const uint8_t *frame,size_t bytes)
     }
     return true;
 }
+struct received_batch {
+    struct { int id;unsigned size; } entries[VIRTIO_QUEUE_SIZE];
+    unsigned count;
+    bool bad;
+};
+
+static void receive_completions(unsigned cpu,void *context)
+{
+    (void)cpu;
+    struct received_batch *batch=context;
+    unsigned seen=0;
+    while (batch->count<VIRTIO_QUEUE_SIZE) {
+        unsigned size;
+        int id=virtio_queue_pop(nic.queues,&rx_index,&size);
+        if (id==-1) { return; }
+        if (id<0 || size>VIRTIO_BUFFER_SIZE || (seen&(1u<<id))) { batch->bad=true;return; }
+        seen|=1u<<id;
+        batch->entries[batch->count].id=id;
+        batch->entries[batch->count++].size=size;
+    }
+}
+
 static enum block_result poll(void *ctx)
 {
     (void)ctx;
-    for (unsigned i=0;i<VIRTIO_QUEUE_SIZE;++i) {
-        unsigned size;int id=virtio_queue_pop(nic.queues,&rx_index,&size);
-        if (id==-1) { break; }
-        if (id<0 || size>VIRTIO_BUFFER_SIZE) { return BLOCK_IO; }
+    struct received_batch batch={0};
+    if (nic.queues->used.index!=rx_index) {
+        if (!smp_io_complete(SMP_IO_NET,receive_completions,&batch)) { receive_completions(0,&batch); }
+        if (batch.bad) { return BLOCK_IO; }
+    }
+    for (unsigned i=0;i<batch.count;++i) {
+        int id=batch.entries[i].id;
+        unsigned size=batch.entries[i].size;
         const unsigned char *p=nic.queues->buffers[id]+NET_HEADER;
         if (size>=NET_HEADER+14 && !p[-12] && !p[-11] &&
             firewall_frame(UOS_FW_IN,p,size-NET_HEADER,milliseconds(NULL))) {

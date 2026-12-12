@@ -1534,7 +1534,8 @@ static enum fs_result remove_path(const char *path,bool directory,bool dir)
     enum fs_result gate=write_gate(path);
     if (gate!=FS_OK) { return gate; }
     if (directory && process_namespace_directory_busy && process_namespace_directory_busy(path)) { return FS_BUSY; }
-    if (kfile_path_busy(path,directory)) { return FS_BUSY; }const char *dp=data_path(path);
+    if (directory ? kfile_path_busy(path,true) : kfile_unlink_busy(path)) { return FS_BUSY; }
+    const char *dp=data_path(path);
     if (union_path(path)) {
         return dir==directory ? union_remove(path,directory) : directory ? FS_NOT_DIR : FS_IS_DIR;
     }

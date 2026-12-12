@@ -11,6 +11,7 @@ static inline void io_barrier(void) { __asm__ volatile("fence iorw, iorw" ::: "m
 #else
 #include "wifi.h"
 #include "xhci_test.h"
+#include "smp.h"
 #define VIRTIO_BASE 0x0a000000UL
 #define VIRTIO_STRIDE 0x200
 #define VIRTIO_SLOTS 32
@@ -35,6 +36,24 @@ static void wr(unsigned offset,uint32_t value) { io_barrier(); *(volatile uint32
 static void address(unsigned offset,uintptr_t value) { wr(offset,(uint32_t)value); wr(offset+4,(uint32_t)(value>>32)); }
 enum { BLK_IN=0,BLK_OUT=1,BLK_FLUSH=4,FEAT_RO=1u<<5,FEAT_FLUSH=1u<<9 };
 
+struct blk_completion {
+    uint16_t previous;
+    unsigned type;
+    unsigned char status;
+    bool valid;
+};
+
+static void validate_completion(unsigned cpu,void *context)
+{
+    (void)cpu;
+    struct blk_completion *done=context;
+    io_barrier();
+    done->status=completion;
+    unsigned expected=done->type==BLK_IN && !done->status ? 513 : 1;
+    done->valid=used.index==(uint16_t)(done->previous+1) && used.ring[done->previous%8].id==0 &&
+        used.ring[done->previous%8].length>=expected && done->status<=2;
+}
+
 static enum block_result transfer_sector(unsigned type,uint64_t lba,const unsigned char *input,unsigned char *output)
 {
     if (!ready) { return BLOCK_NOT_READY; }
@@ -53,10 +72,13 @@ static enum block_result transfer_sector(unsigned type,uint64_t lba,const unsign
     }
     io_barrier();
     uint32_t irq=rd(0x60);if (irq) { wr(0x64,irq); }
-    uint32_t expected=type==BLK_IN && !completion ? 513 : 1;
-    if (used.index!=(uint16_t)(previous+1) || used.ring[previous%8].id!=0 ||
-        used.ring[previous%8].length<expected || completion>2) { ready=false;return BLOCK_IO; }
-    if (completion) { return completion==2 ? BLOCK_UNSUPPORTED : BLOCK_IO; }
+    struct blk_completion done={.previous=previous,.type=type};
+#if !defined(__riscv)
+    if (!smp_io_complete(SMP_IO_BLOCK,validate_completion,&done))
+#endif
+    { validate_completion(0,&done); }
+    if (!done.valid) { ready=false;return BLOCK_IO; }
+    if (done.status) { return done.status==2 ? BLOCK_UNSUPPORTED : BLOCK_IO; }
     if (output) { for (unsigned i=0;i<512;++i) { output[i]=bounce[i]; } }
     return BLOCK_OK;
 }

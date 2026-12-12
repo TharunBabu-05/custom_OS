@@ -28,11 +28,12 @@ must remain distinct when a scheduler slot is reused.
 
 Multiple read handles may share one file, each with an independent offset.
 A write handle holds an exclusive lease: it cannot coexist with another
-reader or writer for that file. Open handles pin the canonical file path.
-External path-based writes, touches and removals cannot change a pinned file;
-removing a pinned ancestor directory is also refused. Closing the final handle
-releases the pin. Aliases are resolved before lease checks, and comparisons
-respect path components: a lease for `/tmp/a` does not reserve `/tmp/ab`.
+reader or writer for that file. External writes, touches and renames respect
+the lease. A read-only RAMFS handle pins the inode, so unlink can remove the
+name while the reader continues to see the original bytes. Open writers,
+mapped files, and files with active advisory locks retain their unlink
+protection. Closing the final reader reclaims an unlinked inode. Aliases are
+resolved before lease checks, and comparisons respect path components.
 
 These checks are ownership rules inside a trusted, single-core kernel. They
 are not yet a user/process security boundary. Raw filesystem backends remain
