@@ -178,9 +178,10 @@ The healthy trial committed slot A automatically and booted it again with
 `tryboot=0`. All four v7 integrity checks and `/data` sentinel reads passed.
 [Automatic trial health transcript](proofs/pi5-automatic-trial-health-2026-12-12.txt)
 
-The cross-architecture acceptance suite
-reports the same shell, process, pipeline, and persistence probes across
-AArch64, RV64, and x86_64.
+The cross-architecture acceptance suite checks the shell, exec, fork,
+pipelines, and persistence on AArch64, RV64, and x86_64. The x86_64 QEMU
+suite also verifies seven-stage streaming and pipeline file redirection.
+[x86_64 build and verification](docs/x86_64.md)
 
 ## Verification
 

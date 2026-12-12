@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "app_args.h"
+#include "byte_pipe.h"
 #include "crypto.h"
 #include "elf_app.h"
 #include "fat32.h"
@@ -34,8 +35,8 @@ enum {
     EXIT_FAULT=125,EXIT_TIMEOUT=124,EXIT_CANCEL=143
 };
 
-enum proc_state { PROC_FREE=0,PROC_RUNNABLE,PROC_RUNNING,PROC_BLOCKED,PROC_ZOMBIE };
-enum wait_kind { WAIT_NONE=0,WAIT_CHILD,WAIT_THREAD,WAIT_PI };
+enum proc_state { PROC_FREE=0,PROC_RUNNABLE,PROC_RUNNING,PROC_BLOCKED,PROC_ZOMBIE,PROC_RESERVED };
+enum wait_kind { WAIT_NONE=0,WAIT_CHILD,WAIT_THREAD,WAIT_PI,WAIT_PIPELINE,WAIT_PIPE_READ,WAIT_PIPE_WRITE };
 
 struct vm_region {
     uint64_t base;
@@ -72,10 +73,23 @@ struct process {
     uint64_t fault_addr,fault_code;
     enum proc_state state;
     enum wait_kind wait_kind;
+    unsigned pipe_stage,stream_input,stream_output,closed_streams;
+    int stream_error;
+    size_t pipe_wait_bytes;
     uint32_t affinity,visited_mask,last_cpu,slice_left;
     unsigned exit_status;
     bool is_thread,cancel_pending,faulted;
 };
+
+/* One foreground pipeline, serialized by sched_lock. Each ring has one reader and writer. */
+static struct {
+    struct process *parent,*stages[UOS_PIPE_STAGES];
+    struct byte_pipe rings[UOS_PIPE_STAGES-1];
+    int status[UOS_PIPE_STAGES];
+    struct data_handle output;
+    uint32_t initial_output_size;
+    unsigned count,remaining;
+} pipeline;
 
 struct x86_pi_lock {
     struct addr_space *mm;
@@ -687,6 +701,22 @@ static bool switch_to_next_in_trap(struct x86_frame *frame)
     return true;
 }
 
+static void park_current_locked(struct process *p,struct x86_frame *frame,enum wait_kind wait,
+                                struct x86_lock_guard guard,bool *switched)
+{
+    struct cpu_local *cpu=x86_this_cpu();
+    p->state=PROC_BLOCKED;
+    p->wait_kind=wait;
+    p->frame=*frame;
+    __asm__ volatile("fxsave64 %0":"=m"(p->fpu)::"memory");
+    cpu->active=NULL;
+    load_mm_cr3(NULL);
+    x86_wrmsr(0xc0000100,0);
+    x86_unlock(guard);
+    if (!switch_to_next_in_trap(frame)) { x86_enter_idle(cpu->sched_rsp); }
+    *switched=true;
+}
+
 static void close_process_net(struct process *p)
 {
     struct x86_lock_guard ng=x86_lock(&net_lock);
@@ -706,6 +736,8 @@ static void close_process_files(struct process *p)
         p->files[i].path[0]=0;
     }
 }
+
+static void finish_pipeline_stage(struct process *p,unsigned status);
 
 static void pi_cleanup_locked(struct process *p)
 {
@@ -767,6 +799,12 @@ static void terminate_current(struct x86_frame *frame,unsigned status,bool fault
     __asm__ volatile("sti":::"memory");
 
     close_process_net(p);
+    if (p->stream_output) {
+        /* Only the last stage supplies this handle. Completion owns it after all stages exit. */
+        struct data_handle *file=&p->files[p->stream_output-1];
+        pipeline.output=*file;
+        *file=(struct data_handle){0};
+    }
     close_process_files(p);
     if (p->is_thread && stack_va && mm) {
         (void)unmap_and_free_slots(mm,stack_va,(uint64_t)stack_pages*PAGE,false);
@@ -819,6 +857,12 @@ static void terminate_current(struct x86_frame *frame,unsigned status,bool fault
         if (pmm_free_pages()!=free_pages || !kheap_check() || synced!=FS_OK) { x86_fault(); }
         x86_console_print("PASS: x86_64 interactive shell exited cleanly.\n");
         shutdown_halt();
+    }
+
+    if (p->pipe_stage) {
+        finish_pipeline_stage(p,status);
+        if (!switch_to_next_in_trap(frame)) { x86_enter_idle(cpu->sched_rsp); }
+        return;
     }
 
     struct x86_lock_guard sg=x86_lock(&sched_lock);
@@ -876,12 +920,9 @@ _Noreturn void x86_cpu_idle(void)
     }
 }
 
-static bool prefixed_path_copy(struct addr_space *mm,uint64_t source,uint64_t bytes,const char *prefix,
-                               char out[RAMFS_PATH_MAX])
+static bool prefixed_path(const char *raw,size_t bytes,const char *prefix,char out[RAMFS_PATH_MAX])
 {
     if (bytes<5 || bytes>=RAMFS_PATH_MAX) { return false; }
-    char raw[RAMFS_PATH_MAX];
-    if (!copy_from_user(mm,raw,source,(size_t)bytes)) { return false; }
     for (unsigned i=0;i<5;++i) { if (raw[i]!=prefix[i]) { return false; } }
     if (bytes>5 && raw[5]!='/') { return false; }
     if (bytes==5) { memcpy(out,"/",2);return true; }
@@ -891,6 +932,14 @@ static bool prefixed_path_copy(struct addr_space *mm,uint64_t source,uint64_t by
     }
     out[bytes-5]=0;
     return true;
+}
+
+static bool prefixed_path_copy(struct addr_space *mm,uint64_t source,uint64_t bytes,const char *prefix,
+                               char out[RAMFS_PATH_MAX])
+{
+    char raw[RAMFS_PATH_MAX];
+    return bytes<sizeof(raw) && copy_from_user(mm,raw,source,(size_t)bytes) &&
+           prefixed_path(raw,(size_t)bytes,prefix,out);
 }
 
 static bool boot_path_copy(struct addr_space *mm,uint64_t source,uint64_t bytes,char out[RAMFS_PATH_MAX])
@@ -986,7 +1035,51 @@ static enum fs_result v7_mutation(uint64_t call,uint64_t op,const char *path,con
     return result;
 }
 
-static int64_t data_io(struct process *p,const struct x86_frame *frame)
+/* Called under fs_lock so a concurrent writer cannot replace the destination
+ * between validation and commit. Append checks the prefix captured at open. */
+static enum fs_result check_pipeline_destination(const struct data_handle *file,uint32_t initial)
+{
+    bool directory=false;
+    uint64_t size=0;
+    enum fs_result result=file->v7 ? ourfs_v7_stat(&data_v7,file->path,&directory,&size) :
+                                     persist_stat(&data_volume,file->path,&directory);
+    if (result==FS_NOT_FOUND) { return initial ? FS_BUSY : FS_OK; }
+    if (result!=FS_OK) { return result; }
+    if (file->flags&UOS_EXCL) { return FS_EXISTS; }
+    if (directory || (file->v7 && size!=initial)) { return FS_BUSY; }
+
+    unsigned char bytes[512];
+    uint32_t offset=0;
+    while (offset<initial) {
+        size_t got=0,want=initial-offset;
+        if (want>sizeof(bytes)) { want=sizeof(bytes); }
+        result=file->v7 ? ourfs_v7_read(&data_v7,file->path,offset,bytes,want,&got) :
+                          persist_read(&data_volume,file->path,offset,bytes,want,&got);
+        if (result!=FS_OK) { return result; }
+        if (got!=want || !crypto_equal(bytes,file->buf+offset,got)) { return FS_BUSY; }
+        offset+=(uint32_t)got;
+    }
+    if (file->v7) { return FS_OK; }
+    size_t got=0;
+    result=persist_read(&data_volume,file->path,initial,bytes,1,&got);
+    return result==FS_OK && got ? FS_BUSY : result;
+}
+
+static int64_t commit_process_file(const struct data_handle *file,const uint32_t *initial)
+{
+    struct x86_lock_guard fg=x86_lock(&fs_lock);
+    const void *bytes=file->buf ? file->buf : (const void *)"";
+    enum fs_result result=v7_failed ? FS_IO : initial ? check_pipeline_destination(file,*initial) : FS_OK;
+    if (result==FS_OK) {
+        result=file->v7 ? v7_mutation(UOS_SYS_REPLACE,0,file->path,NULL,0,bytes,file->size) :
+                         persist_write(&data_volume,file->path,bytes,file->size,false);
+    }
+    x86_unlock(fg);
+    return result==FS_BUSY && initial ? UOS_EBUSY : data_result(result);
+}
+
+/* Kernel paths are used only to open standard streams before publishing a pipeline. */
+static int64_t data_io_path(struct process *p,const struct x86_frame *frame,const char *open_path)
 {
     uint64_t a=frame->rdi,b=frame->rsi,c=frame->rdx,d=frame->r10;
     bool v7=data_v7.inode_count!=0;
@@ -1000,15 +1093,7 @@ static int64_t data_io(struct process *p,const struct x86_frame *frame)
         if (!a || a>DATA_HANDLES || !p->files[a-1].used) { return UOS_EBADF; }
         struct data_handle *file=&p->files[a-1];
         if (frame->rax==UOS_SYS_CLOSE) {
-            int64_t close_result=0;
-            if (file->writable) {
-                struct x86_lock_guard fg=x86_lock(&fs_lock);
-                enum fs_result wr=v7_failed ? FS_IO :
-                    file->v7 ? v7_mutation(UOS_SYS_REPLACE,0,file->path,NULL,0,file->buf ? file->buf : (const void *)"",file->size) :
-                    persist_write(&data_volume,file->path,file->buf ? file->buf : (const void *)"",file->size,false);
-                x86_unlock(fg);
-                close_result=data_result(wr);
-            }
+            int64_t close_result=file->writable ? commit_process_file(file,NULL) : 0;
             if (file->buf) { (void)kheap_free(file->buf); }
             *file=(struct data_handle){0};
             return close_result;
@@ -1064,7 +1149,8 @@ static int64_t data_io(struct process *p,const struct x86_frame *frame)
     }
     struct x86_lock_guard fg=x86_lock(&fs_lock);
     char path[RAMFS_PATH_MAX]={0},target[RAMFS_PATH_MAX];
-    if (frame->rax==UOS_SYS_OPEN && boot_path_copy(p->mm,a,b,path)) {
+    if (frame->rax==UOS_SYS_OPEN && (open_path ? prefixed_path(open_path,b,"/boot",path) :
+                                               boot_path_copy(p->mm,a,b,path))) {
         if (c&~(uint64_t)(UOS_READ|UOS_CLOEXEC)) { x86_unlock(fg);return UOS_EACCES; }
         if (!(c&UOS_READ)) { x86_unlock(fg);return UOS_EACCES; }
         struct fat32_entry entry;
@@ -1095,7 +1181,9 @@ static int64_t data_io(struct process *p,const struct x86_frame *frame)
         x86_unlock(fg);
         return data_result(r);
     }
-    if (!data_path(p->mm,a,b,path)) { x86_unlock(fg);return UOS_ENOENT; }
+    if (!(open_path ? prefixed_path(open_path,b,"/data",path) : data_path(p->mm,a,b,path))) {
+        x86_unlock(fg);return UOS_ENOENT;
+    }
     if (frame->rax==UOS_SYS_OPEN) {
         if (c&~(uint64_t)(UOS_READ|UOS_WRITE|UOS_CREATE|UOS_TRUNC|UOS_EXCL|UOS_APPEND|UOS_CLOEXEC)) {
             x86_unlock(fg);return UOS_ERROR;
@@ -1223,6 +1311,9 @@ static int64_t data_io(struct process *p,const struct x86_frame *frame)
     return data_result(result);
 }
 
+static int64_t data_io(struct process *p,const struct x86_frame *frame)
+{ return data_io_path(p,frame,NULL); }
+
 static int64_t readline(struct process *p,uint64_t pointer,uint64_t capacity)
 {
     if (!capacity || capacity>PAGE) { return UOS_EFAULT; }
@@ -1268,6 +1359,7 @@ static struct process *alloc_process_slot_locked(void)
 
 static int64_t start_child(struct process *active,const struct x86_frame *frame,bool fork)
 {
+    if (active->pipe_stage) { return UOS_EBUSY; }
     struct addr_space *child_mm=mm_alloc_new();
     if (!child_mm) { return UOS_ENOSPC; }
     struct x86_frame child_frame=*frame;
@@ -1351,6 +1443,7 @@ static int64_t start_child(struct process *active,const struct x86_frame *frame,
 
 static int64_t create_thread(struct process *active,const struct x86_frame *frame)
 {
+    if (active->pipe_stage) { return UOS_EBUSY; }
     uint64_t entry=frame->rdi,arg=frame->rsi,tls=frame->rdx,ret_stub=frame->r10;
     if (!entry || !ret_stub || !check_user_code(active->mm,entry) ||
         !check_user_code(active->mm,ret_stub)) { return UOS_EFAULT; }
@@ -1489,6 +1582,241 @@ static void yield_to_scheduler(struct process *active,struct x86_frame *frame,bo
         x86_enter_idle(cpu->sched_rsp);
     }
     *switched=true;
+}
+
+static struct byte_pipe *stage_pipe(const struct process *p,bool reading)
+{
+    if (!p->pipe_stage) { return NULL; }
+    unsigned stage=p->pipe_stage-1;
+    if (reading) { return stage ? &pipeline.rings[stage-1] : NULL; }
+    return stage+1<pipeline.count ? &pipeline.rings[stage] : NULL;
+}
+
+static void wake_pipe_waiters_locked(uint64_t now)
+{
+    for (unsigned i=0;i<pipeline.count;++i) {
+        struct process *p=pipeline.stages[i];
+        if (!p || p->state!=PROC_BLOCKED) { continue; }
+        bool reading=p->wait_kind==WAIT_PIPE_READ;
+        if (!reading && p->wait_kind!=WAIT_PIPE_WRITE) { continue; }
+        struct byte_pipe *ring=stage_pipe(p,reading);
+        bool ready=reading ? ring->count || !ring->writer :
+            !ring->reader || p->pipe_wait_bytes<=BYTE_PIPE_CAPACITY-ring->count;
+        if (ready || now>=p->deadline_tick || p->cancel_pending) {
+            p->wait_kind=WAIT_NONE;
+            p->state=PROC_RUNNABLE;
+            wakeup_idle_cpu_locked(p->affinity);
+        }
+    }
+}
+
+static void close_stage_endpoint_locked(struct process *p,bool reading)
+{
+    struct byte_pipe *ring=stage_pipe(p,reading);
+    if (!ring) { return; }
+    if (reading) { byte_pipe_close_reader(ring); }
+    else { byte_pipe_close_writer(ring); }
+}
+
+static void finish_pipeline_stage(struct process *p,unsigned status)
+{
+    struct x86_lock_guard guard=x86_lock(&sched_lock);
+    unsigned index=p->pipe_stage-1;
+    pipeline.status[index]=status ? (int)status : p->stream_error;
+    close_stage_endpoint_locked(p,true);
+    close_stage_endpoint_locked(p,false);
+    memset(p,0,sizeof(*p));
+    pipeline.stages[index]=NULL;
+    if (--pipeline.remaining) {
+        wake_pipe_waiters_locked(now_ticks());
+        x86_unlock(guard);
+        return;
+    }
+    int64_t result=0;
+    for (unsigned i=0;i<pipeline.count;++i) {
+        if (pipeline.status[i]) { result=pipeline.status[i]; }
+    }
+    /* File publication may block. The parent stays parked and the pipeline stays reserved. */
+    x86_unlock(guard);
+    if (pipeline.output.used) {
+        if (!result) { result=commit_process_file(&pipeline.output,&pipeline.initial_output_size); }
+        if (pipeline.output.buf) { (void)kheap_free(pipeline.output.buf); }
+    }
+    guard=x86_lock(&sched_lock);
+    struct process *parent=pipeline.parent;
+    memset(&pipeline,0,sizeof(pipeline));
+    parent->frame.rax=(uint64_t)result;
+    parent->wait_kind=WAIT_NONE;
+    parent->state=PROC_RUNNABLE;
+    wakeup_idle_cpu_locked(parent->affinity);
+    x86_unlock(guard);
+}
+
+static size_t stream_path_length(const char *path,size_t capacity)
+{
+    size_t len=0;
+    while (len<capacity && path[len]) { ++len; }
+    return len;
+}
+
+static int64_t start_pipeline(struct process *p,struct x86_frame *frame,bool *switched)
+{
+    bool chain=frame->rax==UOS_SYS_PIPE_CHAIN;
+    uint64_t count=chain ? frame->rsi : 2;
+    uint64_t seconds=frame->rdx;
+    uint64_t flags=chain ? frame->r8 : frame->rax==UOS_SYS_PIPE_APPEND ? UOS_PIPE_APPEND : 0;
+    bool append=(flags&UOS_PIPE_APPEND)!=0;
+    if (count<2 || count>UOS_PIPE_STAGES || !seconds || seconds>30 ||
+        (flags&~(uint64_t)(UOS_PIPE_APPEND|UOS_PIPE_INHERIT_STREAMS))) { return UOS_ERROR; }
+    if (p->pipe_stage || p->is_thread) { return UOS_EBUSY; }
+
+    struct uos_stdio io={0};
+    if (frame->r10 && !copy_from_user(p->mm,&io,frame->r10,sizeof(io))) { return UOS_EFAULT; }
+    size_t input_bytes=stream_path_length(io.input,sizeof(io.input));
+    size_t output_bytes=stream_path_length(io.output,sizeof(io.output));
+    if (input_bytes==sizeof(io.input) || output_bytes==sizeof(io.output) ||
+        (append && !output_bytes)) { return UOS_ERROR; }
+    struct app_args args[UOS_PIPE_STAGES];
+    if (chain) {
+        if (!copy_from_user(p->mm,args,frame->rdi,(size_t)count*sizeof(args[0]))) { return UOS_EFAULT; }
+    } else if (!copy_from_user(p->mm,&args[0],frame->rdi,sizeof(args[0])) ||
+               !copy_from_user(p->mm,&args[1],frame->rsi,sizeof(args[1]))) { return UOS_EFAULT; }
+    for (unsigned i=0;i<count;++i) {
+        if (!app_args_valid(&args[i])) { return UOS_ERROR; }
+    }
+
+    struct x86_lock_guard guard=x86_lock(&sched_lock);
+    if (pipeline.count) { x86_unlock(guard);return UOS_EBUSY; }
+    for (unsigned i=0;i<count;++i) {
+        struct process *stage=alloc_process_slot_locked();
+        if (!stage) {
+            while (i) { pipeline.stages[--i]->state=PROC_FREE;pipeline.stages[i]=NULL; }
+            x86_unlock(guard);
+            return UOS_ENOSPC;
+        }
+        stage->state=PROC_RESERVED;
+        pipeline.stages[i]=stage;
+    }
+    pipeline.parent=p;
+    pipeline.remaining=pipeline.count=(unsigned)count;
+    x86_unlock(guard);
+
+    int64_t error=UOS_ENOSPC;
+    for (unsigned i=0;i<count;++i) {
+        struct process *stage=pipeline.stages[i];
+        stage->mm=mm_alloc_new();
+        if (!stage->mm) { goto failed; }
+        if (!load_user(stage->mm,&args[i],&stage->args,&stage->frame)) {
+            error=UOS_ENOENT;goto failed;
+        }
+        memcpy(stage->fpu,fpu_default,sizeof(fpu_default));
+    }
+    struct process *first=pipeline.stages[0],*last=pipeline.stages[count-1];
+    if (input_bytes) {
+        struct x86_frame open={.rax=UOS_SYS_OPEN,.rsi=input_bytes,.rdx=UOS_READ};
+        error=data_io_path(first,&open,io.input);
+        if (error<0) { goto failed; }
+        first->stream_input=(unsigned)error;
+    }
+    if (output_bytes) {
+        struct x86_frame open={.rax=UOS_SYS_OPEN,.rsi=output_bytes,
+            .rdx=UOS_WRITE|UOS_CREATE|(append ? UOS_APPEND : UOS_EXCL)};
+        error=data_io_path(last,&open,io.output);
+        if (error<0) { goto failed; }
+        last->stream_output=(unsigned)error;
+        pipeline.initial_output_size=last->files[last->stream_output-1].size;
+    }
+
+    guard=x86_lock(&sched_lock);
+    uint64_t deadline=now_ticks()+seconds*100;
+    if (p->deadline_tick && p->deadline_tick<deadline) { deadline=p->deadline_tick; }
+    for (unsigned i=0;i<count;++i) {
+        struct process *stage=pipeline.stages[i];
+        stage->pid=__atomic_fetch_add(&next_pid,1,__ATOMIC_RELAXED);
+        stage->parent_pid=p->pid;
+        stage->pipe_stage=i+1;
+        stage->deadline_tick=deadline;
+        stage->affinity=p->affinity;
+        stage->state=PROC_RUNNABLE;
+        if (i+1<count) { byte_pipe_init(&pipeline.rings[i]); }
+    }
+    wakeup_idle_cpu_locked(p->affinity);
+    park_current_locked(p,frame,WAIT_PIPELINE,guard,switched);
+    return 0;
+
+failed:
+    for (unsigned i=0;i<count;++i) {
+        struct process *stage=pipeline.stages[i];
+        mm_release(stage->mm);
+        close_process_files(stage);
+    }
+    guard=x86_lock(&sched_lock);
+    for (unsigned i=0;i<count;++i) { memset(pipeline.stages[i],0,sizeof(*p)); }
+    memset(&pipeline,0,sizeof(pipeline));
+    x86_unlock(guard);
+    return error;
+}
+
+static int64_t pipe_transfer(struct process *p,struct x86_frame *frame,struct byte_pipe *ring,
+                              uint64_t address,size_t bytes,bool reading,bool *switched)
+{
+    unsigned char buffer[BYTE_PIPE_CAPACITY];
+    if (bytes>sizeof(buffer)) { bytes=sizeof(buffer); }
+    if (!reading && !copy_from_user(p->mm,buffer,address,bytes)) { return UOS_EFAULT; }
+    struct x86_lock_guard guard=x86_lock(&sched_lock);
+    size_t count=bytes;
+    enum byte_pipe_result result=reading ? byte_pipe_peek(ring,buffer,bytes,&count) :
+                                           byte_pipe_write(ring,buffer,bytes);
+    if (result==BYTE_PIPE_AGAIN) {
+        /* Resume at the two-byte SYSCALL instruction to retry after the peer makes progress. */
+        frame->rip-=2;
+        p->pipe_wait_bytes=bytes;
+        park_current_locked(p,frame,reading ? WAIT_PIPE_READ : WAIT_PIPE_WRITE,guard,switched);
+        return 0;
+    }
+    if (result!=BYTE_PIPE_OK || !count) {
+        x86_unlock(guard);
+        return result==BYTE_PIPE_OK ? 0 : UOS_EPIPE;
+    }
+    if (reading) {
+        /* There is one reader. Writers can append, but cannot change the bytes being copied. */
+        x86_unlock(guard);
+        if (!copy_to_user(p->mm,address,buffer,count)) { return UOS_EFAULT; }
+        guard=x86_lock(&sched_lock);
+        if (byte_pipe_read(ring,buffer,count,&count)!=BYTE_PIPE_OK) { x86_fault(); }
+    }
+    wake_pipe_waiters_locked(now_ticks());
+    x86_unlock(guard);
+    return (int64_t)count;
+}
+
+static int64_t standard_io(struct process *p,struct x86_frame *frame,unsigned fd,
+                            uint64_t address,uint64_t bytes,bool *switched)
+{
+    if (p->closed_streams&(1u<<fd)) { return UOS_EBADF; }
+    if (bytes>PAGE) { return UOS_EFAULT; }
+    if (!bytes) { return 0; }
+    if (fd<2) {
+        bool reading=fd==0;
+        struct byte_pipe *ring=stage_pipe(p,reading);
+        if (ring) { return pipe_transfer(p,frame,ring,address,(size_t)bytes,reading,switched); }
+        unsigned handle=reading ? p->stream_input : p->stream_output;
+        if (handle) {
+            struct x86_frame file={.rax=reading ? UOS_SYS_READ : UOS_SYS_WRITE_FILE,
+                                   .rdi=handle,.rsi=address,.rdx=bytes};
+            int64_t result=data_io(p,&file);
+            if (!reading && result<0) { p->stream_error=(int)result; }
+            return result;
+        }
+        if (reading) { return 0; }
+    }
+    char *buf=kheap_alloc((size_t)bytes+1);
+    if (!buf) { return UOS_ENOMEM; }
+    if (!copy_from_user(p->mm,buf,address,(size_t)bytes)) { (void)kheap_free(buf);return UOS_EFAULT; }
+    buf[bytes]=0;
+    x86_console_print(buf);
+    (void)kheap_free(buf);
+    return (int64_t)bytes;
 }
 
 static int64_t net_syscall(struct process *p,const struct x86_frame *frame)
@@ -1783,6 +2111,8 @@ static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *
 {
     uint64_t number=frame->rax,a=frame->rdi,b=frame->rsi,c=frame->rdx;
     switch (number) {
+    case UOS_SYS_PIPE_RUN:case UOS_SYS_PIPE_APPEND:case UOS_SYS_PIPE_CHAIN:
+        return start_pipeline(p,frame,switched);
     case UOS_SYS_FORK:case UOS_SYS_SPAWN:case UOS_SYS_SPAWN_EX:
         return start_child(p,frame,number==UOS_SYS_FORK);
     case UOS_SYS_EXEC:
@@ -1916,32 +2246,26 @@ static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *
         return copy_to_user(p->mm,c,path,sizeof(path)) ? (int64_t)(sizeof(path)-1) : UOS_EFAULT;
     }
     case UOS_SYS_NUMBERED_FD:
-        if (a==UOS_NFD_WRITE && (b==1 || b==2)) {
-            uint64_t bytes=frame->r10;
-            if (bytes>PAGE) { return UOS_EFAULT; }
-            if (!bytes) { return 0; }
-            char *buf=kheap_alloc((size_t)bytes+1);
-            if (!buf) { return UOS_ENOMEM; }
-            if (!copy_from_user(p->mm,buf,c,(size_t)bytes)) { (void)kheap_free(buf);return UOS_EFAULT; }
-            buf[bytes]=0;
-            x86_console_print(buf);
-            (void)kheap_free(buf);
-            return (int64_t)bytes;
+        if ((a==UOS_NFD_READ && b==0) || (a==UOS_NFD_WRITE && (b==1 || b==2))) {
+            return standard_io(p,frame,(unsigned)b,c,frame->r10,switched);
+        }
+        if (a==UOS_NFD_CLOSE && b<3 && p->pipe_stage) {
+            unsigned bit=1u<<(unsigned)b;
+            if (p->closed_streams&bit) { return UOS_EBADF; }
+            p->closed_streams|=bit;
+            if (b<2) {
+                struct x86_lock_guard guard=x86_lock(&sched_lock);
+                close_stage_endpoint_locked(p,b==0);
+                wake_pipe_waiters_locked(now_ticks());
+                x86_unlock(guard);
+            }
+            return 0;
         }
         return UOS_ERROR;
     case UOS_SYS_READLINE:case UOS_SYS_READLINE_EDIT:
         return readline(p,a,b);
-    case UOS_SYS_WRITE: {
-        if (b>PAGE) { return UOS_EFAULT; }
-        if (!b) { return 0; }
-        char *buf=kheap_alloc((size_t)b+1);
-        if (!buf) { return UOS_ENOMEM; }
-        if (!copy_from_user(p->mm,buf,a,(size_t)b)) { (void)kheap_free(buf);return UOS_EFAULT; }
-        buf[b]=0;
-        x86_console_print(buf);
-        (void)kheap_free(buf);
-        return (int64_t)b;
-    }
+    case UOS_SYS_STDIN:return standard_io(p,frame,0,a,b,switched);
+    case UOS_SYS_WRITE:return standard_io(p,frame,1,a,b,switched);
     case UOS_SYS_STAT: {
         if (c<USER_BASE || !b || b>=RAMFS_PATH_MAX) { return UOS_EFAULT; }
         char path[RAMFS_PATH_MAX];
@@ -2027,6 +2351,10 @@ void x86_dispatch(struct x86_frame *frame)
     struct process *p=cpu->active;
     if (!p) { fault_detail("dispatch-no-active",frame,0); }
     if (frame->rflags&0x200u) { __asm__ volatile("sti":::"memory"); }
+    if (p->pipe_stage && now_ticks()>=p->deadline_tick) {
+        terminate_current(frame,EXIT_TIMEOUT,false,0,0);
+        return;
+    }
     if (frame->rax==UOS_SYS_EXIT) {
         terminate_current(frame,(unsigned)(frame->rdi&255),false,0,0);
         return;
@@ -2065,7 +2393,12 @@ static void handle_timer_irq(struct x86_frame *frame)
 {
     x86_lapic[0xb0/4]=0;
     struct cpu_local *cpu=x86_this_cpu();
-    if (cpu->is_bsp) { __atomic_add_fetch(&x86_ticks,1,__ATOMIC_RELAXED); }
+    if (cpu->is_bsp) {
+        uint64_t tick=__atomic_add_fetch(&x86_ticks,1,__ATOMIC_RELAXED);
+        struct x86_lock_guard guard=x86_lock(&sched_lock);
+        wake_pipe_waiters_locked(tick);
+        x86_unlock(guard);
+    }
     ++cpu->ticks;
     if ((frame->cs&3)!=3 || !cpu->active) { return; }
 

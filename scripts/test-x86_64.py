@@ -43,6 +43,23 @@ def shell_command(guest, command, timeout=45):
         raise RuntimeError(f"Command {command!r} failed:\n" + "\n".join(guest.recent))
 
 
+def verify_pipelines(guest, writable):
+    for command, payload in (("pipe /boot/ECHO.ELF legacy-pipe -- /boot/CAT.ELF", "legacy-pipe"),
+                             ("echo seven-stage | cat | cat | cat | cat | cat | cat", "seven-stage")):
+        guest.check(command, command, 45)
+        if guest.wait(payload, 45).strip() != payload:
+            raise RuntimeError(f"Pipeline did not deliver {payload!r}")
+        guest.wait("pipeline exit=0", 45)
+    print(guest.check("run /boot/X86PIPE.ELF", "PASS: x86_64 pipeline streaming, EOF, status, and cleanup.", 45))
+    guest.wait("child exit=0", 45)
+    if writable:
+        for operator in (">", ">>"):
+            guest.check(f"cat < /boot/HELLO.ELF | cat {operator} /data/pipe-copy", "pipeline exit=0", 45)
+        guest.check("run /boot/X86PIPE.ELF compare", "child exit=0", 45)
+        guest.check("run /boot/X86PIPE.ELF conflict", "child exit=0", 45)
+        print("PASS: x86_64 pipeline file redirection and append preserved binary bytes.")
+
+
 def net_checksum(data):
     if len(data) % 2:
         data += b"\0"
@@ -227,6 +244,8 @@ def boot_with_network(image, disk, network, check, firmware):
             print(guest.check("run /boot/X86SMP.ELF",
                               "PASS: x86_64 AP preemptive Ring 3 scheduling and cross-CPU TLB shootdown verified.", 45))
             guest.wait("child exit=0", 45)
+            if check in ("readonly", "write", "v7-write", "uefi"):
+                verify_pipelines(guest, check in ("write", "v7-write"))
             if check in ("readonly", "uefi"):
                 guest.check("run -t 1 /boot/SPIN.ELF", "EL0 timeout test: infinite user loop.", 45)
                 guest.wait("child exit=124", 45)

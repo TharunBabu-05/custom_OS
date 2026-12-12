@@ -41,7 +41,8 @@ try {
     Native $clang ($fpFlags+$link+@('-mcmodel=large','-Wl,-T,linker/x86_64-user.ld,-z,max-page-size=4096',
         'user/applications/uwasm.c',"$out/wasm_numeric.o","$out/libuos.a",'-o',$uwasm))
     $applications+=$uwasm
-    foreach ($fixture in @(@('X86SMP.ELF','tests/x86_64_smp.c'),@('X86NET.ELF','tests/x86_64_net.c'),@('JITWX.ELF','tests/jit_wx.c'))) {
+    foreach ($fixture in @(@('X86SMP.ELF','tests/x86_64_smp.c'),@('X86NET.ELF','tests/x86_64_net.c'),
+                           @('X86PIPE.ELF','tests/x86_64_pipe.c'),@('JITWX.ELF','tests/jit_wx.c'))) {
         $exe=Join-Path $out $fixture[0]
         Native $clang ($flags+$link+@('-mcmodel=large','-Wl,-T,linker/x86_64-user.ld,-z,max-page-size=4096',
             $fixture[1],"$out/libuos.a",'-o',$exe))
@@ -54,7 +55,8 @@ try {
     }
     Native $clang ($flags+$link+@('-Wl,-T,linker/x86_64-virt.ld','arch/x86_64/boot.S','arch/x86_64/virt.c','arch/x86_64/smp.c',
         'kernel/memory/pages.c','kernel/memory/map.c','kernel/memory/heap.c','filesystem/ramfs.c',
-        'lib/memory.c','kernel/process/app_args.c','kernel/process/elf_app.c','filesystem/fat32.c','drivers/storage/block.c','arch/x86_64/virtio_pci.c',
+        'lib/memory.c','kernel/process/app_args.c','kernel/process/elf_app.c','kernel/process/byte_pipe.c',
+        'filesystem/fat32.c','drivers/storage/block.c','arch/x86_64/virtio_pci.c',
         'network/ethernet_ipv4.c','network/udp.c','network/tcp.c','lib/crypto.c','filesystem/persist.c','filesystem/ourfs_v7.c','lib/sha256.c',
         '-o',"$out/kernel.elf"))
     Native $copy @('-O','binary',"$out/kernel.elf","$out/OurOS-QEMU-x86_64.img")

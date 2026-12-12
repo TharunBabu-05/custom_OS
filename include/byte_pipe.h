@@ -11,5 +11,6 @@ void byte_pipe_init(struct byte_pipe *);
 void byte_pipe_close_reader(struct byte_pipe *);
 void byte_pipe_close_writer(struct byte_pipe *);
 enum byte_pipe_result byte_pipe_write(struct byte_pipe *,const void *,size_t);
+enum byte_pipe_result byte_pipe_peek(const struct byte_pipe *,void *,size_t,size_t *);
 enum byte_pipe_result byte_pipe_read(struct byte_pipe *,void *,size_t,size_t *);
 #endif

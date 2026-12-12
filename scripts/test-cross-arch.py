@@ -66,14 +66,12 @@ def run(arch, disk, work, results):
         guest.app("run /boot/FORKCHK.ELF", r"^PASS: .*fork (?:context|resumed)")
         results["Fork"] = "PASS"
         guest.send("echo matrix-pipe | cat")
-        outcome = guest.wait(r"^(matrix-pipe|shell: launch/wait failed)$")
-        if outcome.group(1) == "matrix-pipe":
-            guest.wait(r"^pipeline exit=0$")
-            results["Pipeline"] = "PASS"
-        elif arch == "x86_64":
-            results["Pipeline"] = "Missing pipeline syscall"
-        else:
-            raise RuntimeError(f"{arch} pipeline probe failed")
+        guest.wait(r"^matrix-pipe$")
+        guest.wait(r"^pipeline exit=0$")
+        guest.send("echo matrix-chain | cat | cat")
+        guest.wait(r"^matrix-chain$")
+        guest.wait(r"^pipeline exit=0$")
+        results["Pipeline"] = "PASS"
         guest.expect("write /data/arch-check persistent-matrix && echo matrix-write-ok", r"^matrix-write-ok$")
         guest.expect("cat /data/arch-check", r"^persistent-matrix(?:\s*user:.*)?$")
         guest.expect("sync && echo matrix-sync-ok", r"^matrix-sync-ok$")
