@@ -26,7 +26,8 @@ then close the product gaps, then expand generality.**
 - HDMI desktop is physically verified.
 - SD and NVMe writes survive power-cut and remount with matching hashes.
 - TLS works with the modern Web; SSH interoperates with stock OpenSSH.
-- All 192 proof captures are indexed; CI runs a hardware acceptance job.
+- All archived proof captures are indexed in the [proof matrix](../proofs/README.md).
+  CI checks the archive and runs the emulated acceptance suites.
 - `process.c` is decomposed; the 142-syscall ABI is frozen and
   conformance-tested.
 
@@ -93,6 +94,24 @@ the [worker lifecycle stress test](../scripts/test-smp-lifecycle.py).
 On Pi 5, `smpstop` parks online workers so `smpstart` can resume them
 without another firmware CPU_ON. `smpstop park` exercises the same
 resident stop in QEMU. System shutdown retains the PSCI power-off path.
+
+**Complete.** QEMU passed the four 142-ID syscall sweeps and 100 worker lifecycle
+cycles, including PSCI power-off and restart. The Pi 5 capture from December 13,
+2026 passed the four sweeps, syscall filter inheritance, all three workers
+parking and resuming, and the SGI reply checks. Parked page counts, resource
+claims, and open-file counts returned to baseline. The Pi run exercised
+resident restart. [Pi 5 UART capture](../proofs/pi5-p1-syscall-and-smp-2026-12-13.txt)
+
+To repeat the Pi acceptance, attach the UART with the Pi powered off, run the
+harness, then power on the Pi when it starts listening on COM3.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-pi5-hil.ps1 -Port COM3 -P1 -DataFormat v7 -Capture build/pi5-hil/p1.txt
+```
+
+The harness checks four 142-ID sweeps, syscall filter inheritance, all three
+secondary CPUs parking and resuming, SGI replies, and stable page and resource
+claim counts. It can validate the same capture offline with `-Replay`.
 
 ## P2 — Close the Pi 5 hardware gaps (6–12 weeks)
 

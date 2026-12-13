@@ -935,6 +935,18 @@
     "sha256": "6b516b8f97d19cf0c2cc17191d54282fa18049ae61409082870808c9126e09a9",
     "anomalies": []
   },
+  "pi5-p1-syscall-and-smp-2026-12-13.txt": {
+    "date": "2026-12-13",
+    "board": "rpi5-header",
+    "commit": null,
+    "scope": "P1 syscall sweeps, filter inheritance, worker park and resume, SGIs and resource cleanup",
+    "pass": 15,
+    "fail": 0,
+    "sha256": "190c2ca7ceb1a3cee124efeee57754e7264d4116c55356bd4492a4c00187ef45",
+    "anomalies": [
+      "Syscall fixtures ran on all four lanes. The overlap counter recorded zero concurrent pairs in this run."
+    ]
+  },
   "pi5-p256-verified-2026-11-09.txt": {
     "date": "2026-11-09",
     "board": "rpi5-header",

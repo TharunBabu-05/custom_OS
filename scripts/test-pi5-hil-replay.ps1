@@ -121,7 +121,82 @@ RP1 MSI-X preflight: temporary numbering requires idle, unclaimed RP1 DMA device
         }
         if (!$rejected) { throw 'Platform replay accepted an incomplete or failed hardware check.' }
     }
+    $p1 = $v7Ordinary.Replace("OurOS: AArch64 kernel booted", "OurOS: AArch64 kernel booted`nBuild commit=f80cea73e22a-dirty") + "`n" + @'
+> resinfo
+Resource claims: 8/16
+> appterm 15 /boot/GOVCHK.ELF filter
+PASS: irreversible syscall filters, errno, SIGSYS and fork/exec inheritance.
+process=0 path=/boot/GOVCHK.ELF state=exited code=0
+> smpstart
+Secondary CPUs online=3
+> smpirq on
+Secondary SGI routes ready.
+> smppark
+Secondary CPUs parked=3
+> meminfo
+managed_pages=1000 free_pages=900 allocated_pages=100
+> smpstart
+Secondary CPU 0x0000000000000100 resumed at EL1.
+Secondary CPU 0x0000000000000200 resumed at EL1.
+Secondary CPU 0x0000000000000300 resumed at EL1.
+Secondary CPUs online=3
+> smpipi
+PASS: SMP IPI replies=3
+> appmulti -t 30 /boot/SVCFUZZ.ELF /boot/SVCFUZZ.ELF /boot/SVCFUZZ.ELF /boot/SVCFUZZ.ELF
+PASS: SVCFUZZ covered 142 syscall IDs with seed 85459731 and thread cleanup.
+PASS: SVCFUZZ covered 142 syscall IDs with seed 85459731 and thread cleanup.
+PASS: SVCFUZZ covered 142 syscall IDs with seed 85459731 and thread cleanup.
+PASS: SVCFUZZ covered 142 syscall IDs with seed 85459731 and thread cleanup.
+Multicore EL0 workers=3 peak=4 rounds=38
+process=0 path=/boot/SVCFUZZ.ELF state=exited code=0
+process=1 path=/boot/SVCFUZZ.ELF state=exited code=0
+process=2 path=/boot/SVCFUZZ.ELF state=exited code=0
+process=3 path=/boot/SVCFUZZ.ELF state=exited code=0
+App resources restored; monitor ready.
+> smpstop park
+Secondary CPUs parked=3
+Secondary CPUs stopped; restart available.
+> meminfo
+managed_pages=1000 free_pages=900 allocated_pages=100
+> smpstart
+Secondary CPU 0x0000000000000100 resumed at EL1.
+Secondary CPU 0x0000000000000200 resumed at EL1.
+Secondary CPU 0x0000000000000300 resumed at EL1.
+Secondary CPUs online=3
+> smpirq on
+Secondary SGI routes ready.
+> smpipi
+PASS: SMP IPI replies=3
+> smpstop park
+Secondary CPUs parked=3
+Secondary CPUs stopped; restart available.
+> meminfo
+managed_pages=1000 free_pages=900 allocated_pages=100
+> fileinfo
+Open files: 0/16
+> resinfo
+Resource claims: 8/16
+>
+'@
+    [IO.File]::WriteAllText($scratch,$p1)
+    & $runner -Replay $scratch -DataFormat v7 -P1
+    $pass='PASS: SVCFUZZ covered 142 syscall IDs with seed 85459731 and thread cleanup.'
+    $missingSweep=[regex]::new([regex]::Escape($pass)).Replace($p1,'',1)
+    $wrongResume=$p1.Replace('0x0000000000000300 resumed','0x0000000000000200 resumed')
+    $firstFault=$p1.Replace('state=exited code=0','state=timeout code=124')
+    $pageLeak=$p1 -replace 'free_pages=900 allocated_pages=100(?=\r?\n> fileinfo)','free_pages=899 allocated_pages=101'
+    $claimLeak=$p1 -replace '(?m)Resource claims: 8/16(?=\r?\n>\s*\z)','Resource claims: 9/16'
+    foreach ($invalid in @($missingSweep,$wrongResume,$firstFault,$pageLeak,$claimLeak)) {
+        [IO.File]::WriteAllText($scratch,$invalid)
+        $rejected=$false
+        try { & $runner -Replay $scratch -DataFormat v7 -P1 }
+        catch {
+            if ($_.Exception.Message -notlike 'P1*') { throw }
+            $rejected=$true
+        }
+        if (!$rejected) { throw 'P1 replay accepted incomplete evidence or a resource leak.' }
+    }
 } finally {
     [IO.File]::Delete($scratch)
 }
-Write-Output 'PASS: saved v5 proof, v7 boot checks, and named platform PASS, FAIL and SKIP results.'
+Write-Output 'PASS: saved v5 proof, v7 boot checks, P1 lifecycle evidence, and named platform results.'

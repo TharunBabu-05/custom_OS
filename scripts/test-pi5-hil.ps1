@@ -14,6 +14,7 @@ param(
     [string[]]$Replay,
     [switch]$ApplyBootUpdate,
     [switch]$UpdateMatrix,
+    [switch]$P1,
     [switch]$Platform,
     [switch]$Rp1BusTests,
     [switch]$Rp1MsiPreflight
@@ -59,6 +60,81 @@ if ($Rp1MsiPreflight) {
     $preflight['rp1msiinfo vector']=@('PASS: RP1 GEM masked MSI-X vector programmed and restored', "$busy|RP1 vector test requires")
 }
 $captureChecks=$preflight+$platformChecks
+$p1Steps=@()
+if ($P1) {
+    $resume=@('^Secondary CPUs online=3\b')
+    foreach ($affinity in '0000000000000100','0000000000000200','0000000000000300') {
+        $resume+="^Secondary CPU 0x$affinity resumed at EL1\."
+    }
+    $fuzz=(1..4 | ForEach-Object { '/boot/SVCFUZZ.ELF' }) -join ' '
+    $fuzzResults=@('^Multicore EL0 workers=3 peak=4\b','^App resources restored')
+    foreach ($lane in 0..3) {
+        $fuzzResults+="^process=$lane path=/boot/SVCFUZZ\.ELF state=exited code=0\b"
+    }
+    $p1Steps=@(
+        @{Command='resinfo'; Patterns=@('^Resource claims: \d+/\d+\b')},
+        @{Command='appterm 15 /boot/GOVCHK.ELF filter'; Timeout=30; Patterns=@(
+            '^PASS: irreversible syscall filters, errno, SIGSYS and fork/exec inheritance\.',
+            '^process=0 path=/boot/GOVCHK\.ELF state=exited code=0\b')},
+        @{Command='smpstart'; Patterns=@('^Secondary CPUs online=3\b')},
+        @{Command='smpirq on'; Patterns=@('^Secondary SGI routes ready\.')},
+        @{Command='smppark'; Patterns=@('^Secondary CPUs parked=3\b')},
+        @{Command='meminfo'; Patterns=@('^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\b')},
+        @{Command='smpstart'; Patterns=$resume},
+        @{Command='smpipi'; Patterns=@('^PASS: SMP IPI replies=3\b')},
+        @{Command="appmulti -t 30 $fuzz"; Timeout=45; Patterns=$fuzzResults; Fuzz=$true},
+        @{Command='smpstop park'; Patterns=@('^Secondary CPUs parked=3\b','^Secondary CPUs stopped; restart available\.')},
+        @{Command='meminfo'; Patterns=@('^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\b')},
+        @{Command='smpstart'; Patterns=$resume},
+        @{Command='smpirq on'; Patterns=@('^Secondary SGI routes ready\.')},
+        @{Command='smpipi'; Patterns=@('^PASS: SMP IPI replies=3\b')},
+        @{Command='smpstop park'; Patterns=@('^Secondary CPUs parked=3\b','^Secondary CPUs stopped; restart available\.')},
+        @{Command='meminfo'; Patterns=@('^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\b')},
+        @{Command='fileinfo'; Patterns=@('^Open files: 0/\d+\b')},
+        @{Command='resinfo'; Patterns=@('^Resource claims: \d+/\d+\b')}
+    )
+}
+
+function Confirm-P1Response($Step,[string]$Body) {
+    foreach ($pattern in $Step.Patterns) {
+        if ($Body -cnotmatch "(?m)$pattern") { throw "P1 '$($Step.Command)' missing expected output '$pattern'." }
+    }
+    if ($Step.Fuzz -and ([regex]::Matches($Body,'(?m)^PASS: SVCFUZZ covered 142 syscall IDs\b').Count -ne 4)) {
+        throw 'P1 requires four completed SVCFUZZ sweeps covering 142 syscall IDs each.'
+    }
+}
+
+function Confirm-P1Capture([string]$Path) {
+    $capture=[IO.File]::ReadAllText((Resolve-Path -LiteralPath $Path).Path) -replace '\x00|\x1b\[[0-?]*[ -/]*[@-~]',''
+    if ($capture -cnotmatch '(?m)^Build commit=[a-f0-9]{7,40}(?:-dirty)?\r?$' -or
+        $capture -cnotmatch '(?m)^Board=rpi5-header ' -or
+        [regex]::Matches($capture,'(?m)^OurOS: AArch64 kernel booted\r?$').Count -ne 1) {
+        throw 'P1 requires a single stamped Pi 5 header UART boot.'
+    }
+    if ($capture -match 'quiescence unverified|CPU_ON pending|startup unverified|stack retained|park or cleanup unverified') {
+        throw 'P1 capture contains a secondary CPU lifecycle failure.'
+    }
+    $blocks=[regex]::Matches($capture,'(?ms)^> ([^\r\n]+)\r?\n(.*?)(?=^(?:> |user:[^\r\n$]*\$ )|\z)')
+    $baselines=@{}
+    $position=0
+    foreach ($step in $p1Steps) {
+        while ($position -lt $blocks.Count -and $blocks[$position].Groups[1].Value.TrimEnd() -cne $step.Command) {
+            ++$position
+        }
+        if ($position -ge $blocks.Count) { throw "P1 capture is missing '$($step.Command)'." }
+        $body=$blocks[$position].Groups[2].Value
+        Confirm-P1Response $step $body
+        if ($step.Command -in 'meminfo','resinfo') {
+            $totals=[regex]::Match($body,"(?m)$($step.Patterns[0])").Value
+            if ($baselines.ContainsKey($step.Command) -and $baselines[$step.Command] -cne $totals) {
+                throw "P1 '$($step.Command)' baseline changed from '$($baselines[$step.Command])' to '$totals'."
+            }
+            $baselines[$step.Command]=$totals
+        }
+        ++$position
+    }
+    Write-Output 'PASS: Pi 5 P1 four syscall sweeps, policy, worker park/resume, SGI replies, resident restart and resource baselines.'
+}
 
 function Show-PlatformResults([string]$Path) {
     $results=@{}
@@ -119,6 +195,9 @@ function Invoke-Proof([string[]]$Paths) {
     }
     $validation=$proof.Clone()
     if ($platformFailure) { $validation.Update=$false }
+    if ($P1) {
+        foreach ($path in $Paths) { Confirm-P1Capture $path }
+    }
     & "$PSScriptRoot/verify-proof.ps1" -Capture $Paths @validation
     if ($platformFailure) { throw $platformFailure }
     if ($ReleaseManifest) {
@@ -198,6 +277,7 @@ try {
     $log=[IO.StreamWriter]::new($stream,[Text.UTF8Encoding]::new($false))
     $log.AutoFlush=$true
     $serial.Open()
+    Write-Host "Listening on $Port at $Baud baud. Power on the Pi. Capture will be saved at $fullPath."
     $ready=Receive-Prompt 150 'OurOS: AArch64 kernel booted'
     if ($ready -match '(?m)^user:[^\r\n$]*\$ \z') { $null=Invoke-Pi 'exit' 'App resources restored' }
     $null=Invoke-Pi 'info' 'rpi5(?:-header)?'
@@ -248,6 +328,13 @@ try {
     $null=Invoke-Pi 'contain --limit 256 80000 /boot /NSCHK.ELF limited' 'PASS: container quotas and inherited syscall filter.' 30
     $null=Invoke-Pi 'run /boot/FORKCHK.ELF' 'child exit=0' 30
     $null=Invoke-Pi 'exit' 'cleanup=restored'
+    if ($P1) {
+        foreach ($step in $p1Steps) {
+            $timeout=if ($step.Timeout) { $step.Timeout } else { 20 }
+            $response=Invoke-Pi $step.Command '' $timeout
+            Confirm-P1Response $step $response
+        }
+    }
     if ($Platform) {
         $null=Invoke-Pi 'resinfo' 'Resource claims:'
         if ($Rp1BusTests) { $null=Invoke-Pi 'rp1businfo' 'RP1 bus tests require enabled nodes and validated live PCIe spans' }

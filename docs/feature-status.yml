@@ -68,11 +68,15 @@
   {
     "feature": "Multicore kernel",
     "maturity": "partial",
-    "scope": "Four EL0 processes can overlap. QEMU checks worker I/O and RP1 completion work has board-specific limits. The boot CPU still coordinates shared kernel state.",
+    "scope": "Four EL0 processes can overlap. Pi 5 passed the syscall sweeps and all three workers parked and resumed. QEMU checks worker I/O and RP1 completion work has board-specific limits. The boot CPU still coordinates shared kernel state.",
     "proofs": [
       {
         "label": "Pi 5 transcript",
         "path": "proofs/pi5-four-cpu-el0-2026-11-28.txt"
+      },
+      {
+        "label": "Pi 5 syscall and worker lifecycle",
+        "path": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt"
       },
       {
         "label": "Worker I/O regression",
