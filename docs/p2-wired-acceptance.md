@@ -226,6 +226,11 @@ carrier return, the worker obtains a fresh DHCP lease. QEMU covers both
 workers, source and gateway selection, socket loss and route restoration.
 Physical dual-uplink acceptance is pending.
 
+On December 13, 2026, the P2 build selected Wi-Fi for the on-link Windows
+peer. The 16 KiB TCP echo and half-close passed with matching SHA-256
+digests. Wired DHCP received no replies in that session.
+[Pi and Windows capture](../proofs/pi5-p2-wifi-tcp-2026-12-13.txt)
+
 Use [the Pi 5 P2 acceptance ZIP](../image_files/OurOS-Pi5-header-p2-acceptance.zip).
 The ZIP contains a full disk image, so flashing it replaces the target's
 partitions. Preserve any data you need before writing the image. Set up

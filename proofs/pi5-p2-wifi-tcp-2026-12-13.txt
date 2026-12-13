@@ -1,0 +1,33 @@
+Raspberry Pi 5 P2 Wi-Fi TCP, December 13, 2026.
+UART excerpts from the same P2 boot and the matching Windows echo output.
+The Ethernet PHY reported link up, but wired DHCP received zero replies.
+
+OurOS: AArch64 kernel booted
+Build commit=e23c6a1763d1-dirty
+Board=rpi5-header entered EL2 running EL1
+
+> ethlease
+Ethernet DHCP state=timeout result=3
+DHCP discover=3 request=0 rx=0 ignored=0 malformed=0 other=0 polls=1968
+No DHCP replies received. Check the DHCP server on the attached LAN.
+> ethaddr ip
+No active Ethernet IPv4 address. Use ethlease for DHCP status.
+> netinfo
+ACK address=172.25.97.100 server=172.25.97.11 lease_seconds=3599
+mask=255.255.255.0 gateway=172.25.97.11 DNS=172.25.97.11
+Session active=yes ended=no reason=0 pings_started=0 completed=0 timed_out=0
+TCP sockets=0 enabled=yes
+> netroute 172.25.97.51
+IPv4 route interface=wifi source=172.25.97.100 next_hop=172.25.97.51
+> appterm 35 /boot/TCPCHK.ELF 172.25.97.51 4041 half
+Terminal assigned to EL0; Ctrl+C cancels; session_seconds=35
+PASS: TCP echoed 16384 bytes. SHA-256 a8c7ef11b44f99d24ca05a81a5cee1be9ed05f4ea2f12df3b83bc2b90e851aa3
+PASS: TCP write half-close acknowledged and final reply received before EOF.
+PASS: owned TCP socket snapshot confirmed FIN acknowledgment and drained send queue.
+process=0 path=/boot/TCPCHK.ELF state=exited code=0 syscalls=395 dispatches=37 sleeps=35 wakes=35 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+
+Windows TCP echo output:
+Waiting for 172.25.97.100 on 172.25.97.51:4041
+Client FIN received. Sent final reply and closed the server send side.
+Echoed 16384 bytes. SHA-256 a8c7ef11b44f99d24ca05a81a5cee1be9ed05f4ea2f12df3b83bc2b90e851aa3

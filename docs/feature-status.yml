@@ -234,11 +234,15 @@
   {
     "feature": "Pi 5 Ethernet and Wi-Fi route selection",
     "maturity": "partial",
-    "scope": "Separate IPv4 links and workers prefer the wired default for new sockets. QEMU checks fallback and restoration. The concurrent wired and Wi-Fi run on Pi 5 is pending.",
+    "scope": "Separate IPv4 links and workers prefer the wired default for new sockets. QEMU checks fallback and restoration. Pi 5 passed Wi-Fi TCP on this build. The concurrent wired and Wi-Fi run is pending.",
     "proofs": [
       {
         "label": "Physical route acceptance",
         "path": "docs/p2-wired-acceptance.md#route-selection"
+      },
+      {
+        "label": "Physical Wi-Fi TCP capture",
+        "path": "proofs/pi5-p2-wifi-tcp-2026-12-13.txt"
       },
       {
         "label": "QEMU uplink regression",

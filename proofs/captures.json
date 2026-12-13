@@ -947,6 +947,18 @@
       "Syscall fixtures ran on all four lanes. The overlap counter recorded zero concurrent pairs in this run."
     ]
   },
+  "pi5-p2-wifi-tcp-2026-12-13.txt": {
+    "date": "2026-12-13",
+    "board": "rpi5-header",
+    "commit": "e23c6a1763d1-dirty",
+    "scope": "P2 physical Wi-Fi IPv4 route, 16 KiB TCP echo and half-close",
+    "pass": 3,
+    "fail": 0,
+    "sha256": "27563c29bf36f1db926c91bbb1a7edeb100f522179d613a439e2c76fe8fc75dd",
+    "anomalies": [
+      "Wired DHCP timed out with no replies. This transcript covers an on-link Wi-Fi peer."
+    ]
+  },
   "pi5-p256-verified-2026-11-09.txt": {
     "date": "2026-11-09",
     "board": "rpi5-header",
