@@ -1,0 +1,69 @@
+Raspberry Pi 5 wired DHCP renewal on the direct Windows Ethernet cable, 2026-12-13.
+User-supplied UART excerpts and the corresponding Windows DHCP fixture log.
+
+Boot identification from the preceding UART excerpt:
+OurOS: AArch64 kernel booted
+Build commit=f80cea73e22a-dirty
+Board=rpi5-header entered EL2 running EL1
+
+Renewal run, after configuring the Windows adapter:
+> ethdhcp up
+Ethernet link Mbps=100
+Ethernet DHCP activation started. Use ethlease.
+> ethdhcp wait
+Waiting for DHCP. Ctrl+C returns to the monitor.
+Ethernet DHCP state=bound result=0
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=262
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=0 rebroadcasts=0 completed=0 remaining_seconds=111
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=262
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=0 rebroadcasts=0 completed=0 remaining_seconds=106
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=262
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=0 rebroadcasts=0 completed=0 remaining_seconds=99
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=262
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=0 rebroadcasts=0 completed=0 remaining_seconds=96
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=262
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=0 rebroadcasts=0 completed=0 remaining_seconds=92
+> ethdhcp wait
+Ethernet DHCP state=bound result=0
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=262
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=1 remaining_seconds=115
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=262
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=1 remaining_seconds=111
+
+Windows DHCP fixture:
+DHCP fixture on Ethernet 3 (ifIndex=5), Windows=192.0.2.1 Pi=192.0.2.2 mode=Ack
+Lease 120s. T1 35s. T2 80s. Start ethdhcp up on the Pi.
+  17.6s xid=4961e6d9 DISCOVER -> OFFER
+  17.6s xid=4961e6d9 REQUEST -> ACK
+  52.7s xid=e1672a7e RENEW -> ACK

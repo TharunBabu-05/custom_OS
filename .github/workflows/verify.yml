@@ -24,6 +24,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p release_proof_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p wired_dhcp_proof_test.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   windows-qemu:
     runs-on: windows-latest
@@ -110,6 +112,7 @@ jobs:
           & scripts/test-rpi5-image.ps1 -Console header -Image $image -Manifest (Join-Path (Split-Path -Parent $image) 'image-manifest.json')
           # Image packaging prepares the pinned Pi DTB used by native tests.
           & scripts/test-host.ps1 -HostCompiler $env:OUROS_HOST_CC
+          & scripts/rpi5-dhcp-fixture.ps1 -SelfTest
           & scripts/test-installer.ps1 -HostCompiler $env:OUROS_HOST_CC
           & scripts/test-ourfs-v7.ps1 -HostCompiler $env:OUROS_HOST_CC
           & scripts/test-files.ps1 -Image $image -HostCompiler $env:OUROS_HOST_CC

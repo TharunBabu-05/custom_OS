@@ -1939,6 +1939,19 @@
       "Windows recorded three T1 ACKs. The Pi excerpt ends before its renewal counter advances."
     ]
   },
+  "pi5-wired-dhcp-expiry-2026-12-13.txt": {
+    "date": "2026-12-13",
+    "board": "rpi5-header",
+    "commit": "f80cea73e22a-dirty",
+    "scope": "Wired DHCP lease expiry, address and socket cleanup, and off-subnet TCP recovery after a fresh lease",
+    "pass": 6,
+    "fail": 0,
+    "sha256": "afc1a7b821031d083f4c98166f9a00f0a9a53f8997875595a6e94224c44d98c9",
+    "anomalies": [
+      "Boot identification comes from the preceding Pi acceptance transcript. The expiry and recovery evidence is from user-supplied UART excerpts and paired Windows logs.",
+      "Before expiry, the second TCP connection was refused after the one-shot Windows echo server exited."
+    ]
+  },
   "pi5-wired-dhcp-probe-2026-11-27.txt": {
     "date": "2026-11-27",
     "board": "pi5",
@@ -1949,6 +1962,31 @@
     "sha256": "ee1fb37c8bbb346a93a1f85bc88b9c91e9e080f5dfb6bd871cc3967b6e5a221e",
     "anomalies": [
       "The capture verifies cancellation and cleanup. OFFER and ACK remained unobserved."
+    ]
+  },
+  "pi5-wired-dhcp-rebind-2026-12-13.txt": {
+    "date": "2026-12-13",
+    "board": "rpi5-header",
+    "commit": "f80cea73e22a-dirty",
+    "scope": "Wired DHCP T2 rebind completed and an authoritative NAK withdrew the address in a fresh lease",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "cc05feb3213637106c8140f33c465c2bff2de4064f62af1018a75deba7834e37",
+    "anomalies": [
+      "An early DHCP command required ethup and a mistyped ehtprobe was rejected before activation.",
+      "The paired Windows log also records a second rebind ACK. This excerpt verifies Pi counters for the first and omits repeated identical NAK readings."
+    ]
+  },
+  "pi5-wired-dhcp-renewal-2026-12-13.txt": {
+    "date": "2026-12-13",
+    "board": "rpi5-header",
+    "commit": "f80cea73e22a-dirty",
+    "scope": "Wired DHCP bound and first unicast T1 renewal completed on Pi",
+    "pass": 0,
+    "fail": 0,
+    "sha256": "0464d3b3b18278516051cddfbf2d60fb35835a44cd10e8306dfb8f8cb19ec1cc",
+    "anomalies": [
+      "User-supplied UART excerpts and paired Windows fixture log. Boot identification is from the preceding UART excerpt."
     ]
   },
   "pi5-wired-dhcp-timeout-2026-11-27.txt": {

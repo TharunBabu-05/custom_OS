@@ -1,0 +1,128 @@
+Raspberry Pi 5 wired DHCP T2 rebinding and authoritative NAK, 2026-12-13.
+User-supplied UART excerpts and the original Windows fixture log.
+Before this exchange, a DHCP start requested ethup and a mistyped ehtprobe was rejected.
+The excerpt includes the corrected link-up check and the first completed rebind.
+
+OurOS: AArch64 kernel booted
+Build commit=f80cea73e22a-dirty
+Board=rpi5-header entered EL2 running EL1
+
+> ethprobe
+GEM id=0x0000000000070109 phy=1 id=0x00000000600d84a2 link=up autoneg=complete held=yes
+> ethdhcp up
+Ethernet link Mbps=100
+Ethernet DHCP activation started. Use ethlease.
+> ethdhcp wait
+Waiting for DHCP. Ctrl+C returns to the monitor.
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=0 rebroadcasts=0 completed=0 remaining_seconds=111
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=0 rebroadcasts=0 completed=0 remaining_seconds=93
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=renewing requests=1 rebroadcasts=0 completed=0 remaining_seconds=85
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=renewing requests=1 rebroadcasts=0 completed=0 remaining_seconds=81
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=renewing requests=1 rebroadcasts=0 completed=0 remaining_seconds=72
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=renewing requests=1 rebroadcasts=0 completed=0 remaining_seconds=66
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=renewing requests=1 rebroadcasts=0 completed=0 remaining_seconds=53
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=renewing requests=1 rebroadcasts=0 completed=0 remaining_seconds=42
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=2 rebroadcasts=1 completed=1 remaining_seconds=116
+
+Windows DHCP fixture:
+DHCP fixture on Ethernet 3 (ifIndex=5), Windows=192.0.2.1 Pi=192.0.2.2 mode=Rebind
+Lease 120s. T1 35s. T2 80s. Start ethdhcp up on the Pi.
+   2.0s xid=e4efa31b DISCOVER -> OFFER
+   2.0s xid=e4efa31b REQUEST -> ACK
+  37.0s xid=75936791 RENEW -> deliberately unanswered
+  82.1s xid=b8930268 REBIND -> ACK
+ 117.1s xid=3572c97d RENEW -> deliberately unanswered
+ 162.1s xid=df68d9b9 REBIND -> ACK
+DHCP fixture closed. Offers=1 initial_acks=1 renewal_acks=2 naks=0
+
+NAK run after restarting wired DHCP on the same Pi. Repeated identical NAK readings omitted.
+> ethdown
+PHY hold released.
+> ethup
+PHY reset pulsed.
+GEM id=0x0000000000070109 phy=1 id=0x00000000600d84a2 link=down autoneg=pending held=yes
+> ethprobe
+GEM id=0x0000000000070109 phy=1 id=0x00000000600d84a2 link=down autoneg=pending held=yes
+> ethprobe
+GEM id=0x0000000000070109 phy=1 id=0x00000000600d84a2 link=up autoneg=complete held=yes
+> ethdhcp up
+Ethernet link Mbps=100
+Ethernet DHCP activation started. Use ethlease.
+> ethdhcp wait
+Waiting for DHCP. Ctrl+C returns to the monitor.
+Ethernet DHCP state=bound result=0
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=0 rebroadcasts=0 completed=0 remaining_seconds=110
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethaddr ip
+No active Ethernet IPv4 address. Use ethlease for DHCP status.
+
+Windows NAK fixture:
+DHCP fixture on Ethernet 3 (ifIndex=5), Windows=192.0.2.1 Pi=192.0.2.2 mode=Nak
+Lease 120s. T1 35s. T2 80s. Start ethdhcp up on the Pi.
+  16.5s xid=3a17700a DISCOVER -> OFFER
+  16.5s xid=3a17700a REQUEST -> ACK
+  51.6s xid=08f57505 RENEW -> NAK
+DHCP fixture closed. Offers=1 initial_acks=1 renewal_acks=0 naks=1

@@ -14,13 +14,22 @@ namespace OurOS
         static readonly IPAddress Client = IPAddress.Parse("192.0.2.2");
         static readonly byte[] ClientMac = { 2, 0, 0, 0, 0x18, 2 };
         const uint ServerWord = 0xc0000201, ClientWord = 0xc0000202;
-        const uint Cookie = 0x63825363, LeaseSeconds = 80, T1 = 25, T2 = 55;
+        const uint Cookie = 0x63825363;
         const int Options = 240;
         readonly string mode;
+        readonly uint leaseSeconds, t1, t2;
+        readonly bool advertiseRouter;
         uint offered;
         long expires;
 
-        DhcpFixture(string mode) { this.mode = mode; }
+        DhcpFixture(string mode, uint leaseSeconds, uint t1, uint t2, bool advertiseRouter)
+        {
+            this.mode = mode;
+            this.leaseSeconds = leaseSeconds;
+            this.t1 = t1;
+            this.t2 = t2;
+            this.advertiseRouter = advertiseRouter;
+        }
 
         static uint Read32(byte[] packet, int at)
         {
@@ -48,7 +57,7 @@ namespace OurOS
             at += 4;
         }
 
-        static byte[] Reply(byte type, uint xid, bool broadcast)
+        byte[] Reply(byte type, uint xid, bool broadcast)
         {
             byte[] packet = new byte[300];
             packet[0] = 2;
@@ -67,9 +76,10 @@ namespace OurOS
             if (type != 6)
             {
                 Option(packet, ref at, 1, 0xfffffffc);
-                Option(packet, ref at, 51, LeaseSeconds);
-                Option(packet, ref at, 58, T1);
-                Option(packet, ref at, 59, T2);
+                if (advertiseRouter) Option(packet, ref at, 3, ServerWord);
+                Option(packet, ref at, 51, leaseSeconds);
+                Option(packet, ref at, 58, t1);
+                Option(packet, ref at, 59, t2);
             }
             packet[at++] = 61;
             packet[at++] = 7;
@@ -145,7 +155,7 @@ namespace OurOS
                 }
                 if (r.Type == 3 && r.Xid == offered && r.Requested == ClientWord && r.SelectedServer == ServerWord)
                 {
-                    expires = now + LeaseSeconds * 1000;
+                    expires = now + leaseSeconds * 1000;
                     activity = "REQUEST -> ACK";
                     return Reply(5, r.Xid, true);
                 }
@@ -164,7 +174,7 @@ namespace OurOS
                 activity = stage + " -> NAK";
                 return Reply(6, r.Xid, true);
             }
-            expires = now + LeaseSeconds * 1000;
+            expires = now + leaseSeconds * 1000;
             activity = stage + " -> ACK";
             return Reply(5, r.Xid, false);
         }
@@ -221,9 +231,10 @@ namespace OurOS
             }
         }
 
-        public static void Run(string alias, int index, string mode, int seconds)
+        public static void Run(string alias, int index, string mode, int seconds, uint leaseSeconds, uint t1, uint t2,
+                               bool advertiseRouter)
         {
-            DhcpFixture fixture = new DhcpFixture(mode);
+            DhcpFixture fixture = new DhcpFixture(mode, leaseSeconds, t1, t2, advertiseRouter);
             using (Socket socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
             {
                 socket.ExclusiveAddressUse = true;
@@ -232,7 +243,8 @@ namespace OurOS
                 socket.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.PacketInformation, true);
                 socket.Bind(new IPEndPoint(IPAddress.Any, 67));
                 Console.WriteLine("DHCP fixture on {0} (ifIndex={1}), Windows=192.0.2.1 Pi=192.0.2.2 mode={2}", alias, index, mode);
-                Console.WriteLine("Lease 80s. T1 25s. T2 55s. Start ethdhcp up on the Pi.");
+                Console.WriteLine("Lease {0}s. T1 {1}s. T2 {2}s. Start ethdhcp up on the Pi.", leaseSeconds, t1, t2);
+                if (advertiseRouter) Console.WriteLine("Advertised router=192.0.2.1");
                 Stopwatch clock = Stopwatch.StartNew();
                 byte[] packet = new byte[1472];
                 int offers = 0, initialAcks = 0, leaseAcks = 0, naks = 0;
@@ -357,7 +369,7 @@ namespace OurOS
         {
             foreach (string mode in new[] { "Ack", "Rebind", "Nak", "Silence" })
             {
-                DhcpFixture fixture = new DhcpFixture(mode);
+                DhcpFixture fixture = new DhcpFixture(mode, 120, 35, 80, true);
                 string activity;
                 byte[] discover = TestRequest(1, 123, false, 0);
                 byte[] wrong = (byte[])discover.Clone(); wrong[28] ^= 1;
@@ -369,20 +381,24 @@ namespace OurOS
                 Check(fixture.Handle(select, select.Length, IPAddress.Any, true, 10, out activity) == null, "wrong transaction");
                 Write32(select, 4, 123);
                 byte[] ack = fixture.Handle(select, select.Length, IPAddress.Any, true, 20, out activity);
-                Check(ack != null && ack[242] == 5 && fixture.expires == 80020, "select ACK");
+                Check(ack != null && ack[242] == 5 && fixture.expires == 120020, "select ACK");
+                Check(ack[255] == 3 && Read32(ack, 257) == ServerWord &&
+                      ack[261] == 51 && Read32(ack, 263) == 120 &&
+                      ack[267] == 58 && Read32(ack, 269) == 35 &&
+                      ack[273] == 59 && Read32(ack, 275) == 80, "lease schedule and router options");
                 byte[] renew = TestRequest(3, 125, false, ClientWord);
-                Check(fixture.Handle(renew, renew.Length, Server, false, 25020, out activity) == null, "wrong source");
-                byte[] retry = fixture.Handle(renew, renew.Length, Client, false, 25020, out activity);
+                Check(fixture.Handle(renew, renew.Length, Server, false, 35020, out activity) == null, "wrong source");
+                byte[] retry = fixture.Handle(renew, renew.Length, Client, false, 35020, out activity);
                 int expected = mode == "Ack" ? 5 : mode == "Nak" ? 6 : 0;
                 Check((retry == null ? 0 : retry[242]) == expected, mode + " renew");
                 if (mode == "Rebind")
                 {
                     Write32(renew, 4, 126);
-                    byte[] rebind = fixture.Handle(renew, renew.Length, Client, true, 55020, out activity);
-                    Check(rebind != null && rebind[242] == 5 && Read32(rebind, 4) == 126 && fixture.expires == 135020, "rebind ACK");
+                    byte[] rebind = fixture.Handle(renew, renew.Length, Client, true, 80020, out activity);
+                    Check(rebind != null && rebind[242] == 5 && Read32(rebind, 4) == 126 && fixture.expires == 200020, "rebind ACK");
                 }
                 if (mode == "Silence")
-                    Check(fixture.Handle(renew, renew.Length, Client, true, 80020, out activity) == null && activity == null, "expired");
+                    Check(fixture.Handle(renew, renew.Length, Client, true, 120020, out activity) == null && activity == null, "expired");
             }
             Console.WriteLine("PASS: one-client DHCP offer, ACK, renewal, rebinding, NAK, silence and input checks.");
             TestTransport();
@@ -397,7 +413,7 @@ namespace OurOS
                 receiver.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.PacketInformation, true);
                 receiver.Bind(new IPEndPoint(IPAddress.Loopback, 0));
                 receiver.ReceiveTimeout = 1500;
-                byte[] fixture = Reply(5, 123, false);
+                byte[] fixture = new DhcpFixture("Ack", 80, 25, 55, false).Reply(5, 123, false);
                 int index = NetworkInterface.LoopbackInterfaceIndex;
                 Send(sender, index, IPAddress.Loopback, (IPEndPoint)receiver.LocalEndPoint, fixture);
                 EndPoint peer = new IPEndPoint(IPAddress.Any, 0);

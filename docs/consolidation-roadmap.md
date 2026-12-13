@@ -96,14 +96,16 @@ resident stop in QEMU. System shutdown retains the PSCI power-off path.
 
 ## P2 — Close the Pi 5 hardware gaps (6–12 weeks)
 
-The direct-cable wired stack already has real evidence: a bound DHCP lease,
-three acknowledged T1 renewals, wired TCP half-close, UDP probes, and carrier
-recovery. The remaining work is to make that path routine and to finish the
-user-visible hardware closure.
+Physical direct-cable checks passed for DHCP acquisition, T1 renewal,
+T2 rebinding, NAK, expiry, and recovery. The expiry run also verified
+carrier stayed up, both socket sessions closed, and a fresh lease
+restored off-subnet TCP through the DHCP gateway.
+[Pi expiry and recovery evidence](../proofs/pi5-wired-dhcp-expiry-2026-12-13.txt)
 
-1. **Wired Ethernet:** capture the Pi renewal counters; verify rebinding, NAK,
-   and expiry on the direct cable; add route selection across Wi-Fi and
-   Ethernet. Do not rebuild the working direct-cable path.
+1. **Wired Ethernet:** the direct-cable DHCP and gateway acceptance
+   checks passed. Review dual-interface route selection separately
+   before changing how the network stack owns interfaces.
+   [P2.1 wired acceptance](p2-wired-acceptance.md)
 2. **USB:** extend the verified direct-port boot keyboard to shell input; add
    detach/reconnect, mouse/report support, hubs, and USB3/UAS. Keep the
    firmware-owned boundary explicit.

@@ -1,0 +1,103 @@
+Raspberry Pi 5 wired DHCP expiry and recovery, 2026-12-13.
+User-supplied UART excerpts, paired Windows fixture logs and TCP echo output.
+Boot identification comes from the preceding Pi 5 acceptance transcript.
+Only the relevant command responses are included.
+
+OurOS: AArch64 kernel booted
+Build commit=f80cea73e22a-dirty
+Board=rpi5-header entered EL2 running EL1
+
+Baseline with a DHCP router:
+> ethdhcp up
+Ethernet link Mbps=100
+Ethernet DHCP activation started. Use ethlease.
+> ethdhcp wait
+Waiting for DHCP. Ctrl+C returns to the monitor.
+Ethernet DHCP state=bound result=0
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=78
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 router=192.0.2.1 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=0 rebroadcasts=0 completed=0 remaining_seconds=111
+> appterm 35 /boot/TCPCHK.ELF 192.0.2.5 4041 half
+Terminal assigned to EL0; Ctrl+C cancels; session_seconds=35
+PASS: TCP echoed 16384 bytes. SHA-256 a8c7ef11b44f99d24ca05a81a5cee1be9ed05f4ea2f12df3b83bc2b90e851aa3
+PASS: TCP write half-close acknowledged and final reply received before EOF.
+PASS: owned TCP socket snapshot confirmed FIN acknowledgment and drained send queue.
+process=0 path=/boot/TCPCHK.ELF state=exited code=0 syscalls=395 dispatches=37 sleeps=35 wakes=35 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+
+A second connection before expiry was refused after the one-shot echo server exited:
+> appterm 35 /boot/TCPCHK.ELF 192.0.2.5 4041 half
+TCP peer refused or reset the connection.
+
+Lease expiry after unanswered T1 and T2:
+> ethlease
+Ethernet DHCP state=expired result=3
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=78
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 router=192.0.2.1 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=2 rebroadcasts=1 completed=0 remaining_seconds=0
+> ethprobe
+GEM id=0x0000000000070109 phy=1 id=0x00000000600d84a2 link=up autoneg=complete held=yes
+> ethaddr ip
+No active Ethernet IPv4 address. Use ethlease for DHCP status.
+> ethstatus
+Ethernet state=down Mbps=0 losses=0 recoveries=0 speed_changes=0 dma=0 phy=0
+> appterm 5 /boot/NETSTAT.ELF
+TCP session=down generation=3 slots=0/4
+UDP session=down generation=3 slots=0/4
+process=0 path=/boot/NETSTAT.ELF state=exited code=0 syscalls=71 dispatches=3 sleeps=0 wakes=0 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+> appterm 35 /boot/TCPCHK.ELF 192.0.2.5 4041 half
+TCP requires an active TCP network session.
+process=0 path=/boot/TCPCHK.ELF state=exited code=1 syscalls=14 dispatches=1 sleeps=0 wakes=0 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+
+Recovery with the answering fixture:
+> ethdhcp up
+Ethernet link Mbps=100
+Ethernet DHCP activation started. Use ethlease.
+> ethdhcp wait
+Waiting for DHCP. Ctrl+C returns to the monitor.
+Ethernet DHCP state=bound result=0
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=358
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 router=192.0.2.1 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=0 rebroadcasts=0 completed=0 remaining_seconds=110
+> ethaddr ip
+192.0.2.2
+> appterm 35 /boot/TCPCHK.ELF 192.0.2.5 4041 half
+PASS: TCP echoed 16384 bytes. SHA-256 a8c7ef11b44f99d24ca05a81a5cee1be9ed05f4ea2f12df3b83bc2b90e851aa3
+PASS: TCP write half-close acknowledged and final reply received before EOF.
+PASS: owned TCP socket snapshot confirmed FIN acknowledgment and drained send queue.
+process=0 path=/boot/TCPCHK.ELF state=exited code=0 syscalls=395 dispatches=37 sleeps=35 wakes=35 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+
+Windows TCP echo output after recovery:
+Waiting for 192.0.2.2 on 192.0.2.5:4041
+Client FIN received. Sent final reply and closed the server send side.
+Echoed 16384 bytes. SHA-256 a8c7ef11b44f99d24ca05a81a5cee1be9ed05f4ea2f12df3b83bc2b90e851aa3
+
+Windows silence fixture:
+DHCP fixture on Ethernet 3 (ifIndex=5), Windows=192.0.2.1 Pi=192.0.2.2 mode=Silence
+Lease 120s. T1 35s. T2 80s. Start ethdhcp up on the Pi.
+Advertised router=192.0.2.1
+  24.4s xid=2c9947ee DISCOVER -> OFFER
+  24.4s xid=2c9947ee REQUEST -> ACK
+  59.4s xid=7f25ed6d RENEW -> deliberately unanswered
+ 104.4s xid=410453ae REBIND -> deliberately unanswered
+DHCP fixture closed. Offers=1 initial_acks=1 renewal_acks=0 naks=0
+
+Windows recovery fixture:
+DHCP fixture on Ethernet 3 (ifIndex=5), Windows=192.0.2.1 Pi=192.0.2.2 mode=Ack
+Lease 120s. T1 35s. T2 80s. Start ethdhcp up on the Pi.
+Advertised router=192.0.2.1
+  31.8s xid=a7534f5e DISCOVER -> OFFER
+  31.9s xid=a7534f5e REQUEST -> ACK
+  66.9s xid=13dcfd40 RENEW -> ACK
+ 101.9s xid=4d0a8b42 RENEW -> ACK
+ 136.9s xid=8a46e9b1 RENEW -> ACK
+ 171.9s xid=9188242c RENEW -> ACK
