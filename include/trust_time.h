@@ -28,4 +28,5 @@ bool system_utc_set(uint64_t seconds,bool from_rtc);
 bool system_utc_set_network(uint64_t seconds);
 enum trust_result system_trust_check(const unsigned char [32],uint64_t not_before,uint64_t not_after);
 bool trust_time_command(const char *);
+bool trust_bundle_command(const char *);
 #endif

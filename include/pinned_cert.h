@@ -14,7 +14,10 @@ struct pinned_cert {
     struct rsa_public rsa;
 };
 enum { TLS13_CERT_CHAIN_MAX=4 };
+enum { TLS13_BUNDLE_MAX=8+TLS13_CERT_CHAIN_MAX*(2+PINNED_CERT_MAX)+32 };
+#define TLS13_BUNDLE_PATH "/data/.tlsroots"
 struct tls13_certificate { const void *der;size_t bytes; };
+size_t x509_read_bundle(const void *,size_t,uint64_t,struct tls13_certificate [TLS13_CERT_CHAIN_MAX]);
 enum cert_result x509_verify_chain(const struct tls13_certificate *,size_t,
     const struct tls13_certificate *,size_t,const char *,uint64_t,struct pinned_cert *);
 /* Exact self-signed P-256/SHA-256 leaf for a DNS name. Check its pin and

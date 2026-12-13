@@ -284,6 +284,29 @@ static bool signed_by(const struct chain_cert *child,const struct chain_cert *is
         ecdsa_p256_verify(issuer->public.key,child->signed_hash,r,s);
 }
 
+size_t x509_read_bundle(const void *data,size_t bytes,uint64_t now,struct tls13_certificate roots[TLS13_CERT_CHAIN_MAX])
+{
+    static const unsigned char version[]={'O','U','R','O','S','C','A',1};
+    const unsigned char *p=data;
+    unsigned char sum[32];
+    if (!p || !roots || bytes<=sizeof(version)+sizeof(sum) || bytes>TLS13_BUNDLE_MAX ||
+        !crypto_equal(p,version,sizeof(version)) || now<UTC_FIRST_SET) { return 0; }
+    bytes-=sizeof(sum);
+    digest(p,bytes,sum);
+    if (!crypto_equal(sum,p+bytes,sizeof(sum))) { return 0; }
+    size_t count=0;
+    for (size_t at=sizeof(version);at<bytes;) {
+        if (bytes-at<2 || count==TLS13_CERT_CHAIN_MAX) { return 0; }
+        size_t size=((size_t)p[at]<<8)|p[at+1];at+=2;
+        if (!size || size>bytes-at) { return 0; }
+        struct tls13_certificate item={p+at,size};
+        struct chain_cert anchor;
+        if (!parse_chain_cert(&item,(struct der){0},true,now,&anchor) || !signed_by(&anchor,&anchor,0)) { return 0; }
+        roots[count++]=item;at+=size;
+    }
+    return count;
+}
+
 enum cert_result x509_verify_chain(const struct tls13_certificate *chain,size_t count,
     const struct tls13_certificate *roots,size_t roots_count,const char *host,uint64_t now,struct pinned_cert *out)
 {
@@ -299,6 +322,7 @@ enum cert_result x509_verify_chain(const struct tls13_certificate *chain,size_t 
     bool name_matches=child.name_matches;
     for (unsigned i=1;i<count;++i) {
         if (!parse_chain_cert(&chain[i],name,true,now,&issuer) || !signed_by(&child,&issuer,i-1)) { return CERT_SIGNATURE; }
+        if (issuer.public.not_after<leaf.not_after) { leaf.not_after=issuer.public.not_after; }
         child=issuer;
     }
     for (unsigned i=0;i<roots_count;++i) {
@@ -306,6 +330,7 @@ enum cert_result x509_verify_chain(const struct tls13_certificate *chain,size_t 
         bool same_anchor=count>1 && crypto_equal(child.public.digest,issuer.public.digest,32);
         if (same_anchor || signed_by(&child,&issuer,(unsigned)count-1)) {
             if (!name_matches) { return CERT_NAME; }
+            if (issuer.public.not_after<leaf.not_after) { leaf.not_after=issuer.public.not_after; }
             *out=leaf;return CERT_OK;
         }
     }

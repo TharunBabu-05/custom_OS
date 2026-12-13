@@ -24,6 +24,7 @@ enum { TLS13_P256=23,TLS13_X25519=29,TLS13_ECDSA_P256_SHA256=0x0403,TLS13_RSA_PS
 struct tls13_server_params {
     const unsigned char *share;
     unsigned suite,group;
+    bool resumed;
 };
 bool tls13_server_parameters(const void *hellos,size_t bytes,struct tls13_server_params *);
 
@@ -36,5 +37,5 @@ enum tls13_auth_result tls13_authenticate_chain(const void *,size_t,const unsign
     const char *,const struct tls13_roots *);
 void tls13_certificate_verify_hash(const unsigned char transcript[32],unsigned char digest[32]);
 enum tls13_auth_result tls13_authenticate_peer(const void *,size_t,const unsigned char *secret,size_t secret_bytes,
-    const char *,tls13_trust_fn,void *,const struct tls13_roots *,unsigned *signature_scheme);
+    const char *,tls13_trust_fn,void *,const struct tls13_roots *,unsigned *signature_scheme,uint64_t *valid_until);
 #endif

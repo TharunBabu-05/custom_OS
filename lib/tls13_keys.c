@@ -89,17 +89,32 @@ bool tls13_suite_finished(unsigned suite,const unsigned char *secret,const unsig
     return valid;
 }
 
-bool tls13_handshake_keys(unsigned suite,const unsigned char shared[32],const unsigned char *hello_hash,
+bool tls13_psk_binder(unsigned suite,const unsigned char *psk,const void *hello,size_t length,unsigned char *out)
+{
+    unsigned char zero[TLS13_HASH_MAX]={0},hash[TLS13_HASH_MAX],early[TLS13_HASH_MAX],key[TLS13_HASH_MAX];
+    size_t bytes=tls13_hash_size(suite);
+    if (!bytes || !psk) { return false; }
+    const struct crypto_span secret={psk,bytes};
+    tls13_suite_hash(suite,"",0,hash);
+    bool ok=mac(suite,zero,&secret,1,early) &&
+        tls13_suite_expand(suite,early,"res binder",hash,bytes,key,bytes);
+    tls13_suite_hash(suite,hello,length,hash);
+    ok=ok && tls13_suite_finished(suite,key,hash,out);
+    crypto_wipe(early,sizeof(early));crypto_wipe(key,sizeof(key));
+    return ok;
+}
+
+bool tls13_handshake_psk(unsigned suite,const unsigned char shared[32],const unsigned char *hello_hash,const unsigned char *psk,
     struct tls13_key_schedule *out)
 {
     unsigned char zero[TLS13_HASH_MAX]={0},empty[TLS13_HASH_MAX],early[TLS13_HASH_MAX],
         derived[TLS13_HASH_MAX],handshake[TLS13_HASH_MAX];
     size_t bytes=tls13_hash_size(suite);
     if (!bytes) { return false; }
-    const struct crypto_span missing={zero,bytes},ecdh={shared,32};
+    const struct crypto_span missing={zero,bytes},ecdh={shared,32},secret={psk ? psk : zero,bytes};
     tls13_suite_hash(suite,"",0,empty);
     out->suite=suite;
-    bool valid=mac(suite,zero,&missing,1,early) &&
+    bool valid=mac(suite,zero,&secret,1,early) &&
         tls13_suite_expand(suite,early,"derived",empty,bytes,derived,bytes) &&
         mac(suite,derived,&ecdh,1,handshake) &&
         tls13_suite_expand(suite,handshake,"c hs traffic",hello_hash,bytes,out->client,bytes) &&
@@ -112,3 +127,7 @@ bool tls13_handshake_keys(unsigned suite,const unsigned char shared[32],const un
     if (!valid) { crypto_wipe(out,sizeof(*out)); }
     return valid;
 }
+
+bool tls13_handshake_keys(unsigned suite,const unsigned char shared[32],const unsigned char *hello_hash,
+    struct tls13_key_schedule *out)
+{ return tls13_handshake_psk(suite,shared,hello_hash,NULL,out); }

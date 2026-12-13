@@ -62,6 +62,7 @@ static bool server_hello(struct bytes in,struct bytes session,struct bytes suite
     for (size_t i=0;i<suites.n;i+=2) { offered|=u16(suites.p+i)==selected; }
     if (!offered) { return false; }
     bool version=false,share=false;
+    out->resumed=false;
     while (list.n) {
         if (!take(&list,2,&tag) || !vector(&list,2,&extension)) { return false; }
         const unsigned char *data=extension.p;
@@ -78,6 +79,9 @@ static bool server_hello(struct bytes in,struct bytes session,struct bytes suite
             else { return false; }
             share=true;
             break;
+        case 41: /* pre_shared_key */
+            if (out->resumed || extension.n!=2 || u16(data)) { return false; }
+            out->resumed=true;break;
         default:
             return false;
         }
@@ -136,7 +140,7 @@ static bool verify_finished(unsigned suite,const unsigned char *secret,const uns
 
 enum tls13_auth_result tls13_authenticate_peer(const void *transcript,size_t length,const unsigned char *secret,
     size_t secret_bytes,const char *name,tls13_trust_fn trust,void *context,const struct tls13_roots *roots,
-    unsigned *signature_scheme)
+    unsigned *signature_scheme,uint64_t *valid_until)
 {
     static const unsigned char types[]={1,2,8,11,15,20};
     if (!transcript || length>TLS13_TRANSCRIPT_MAX || !secret || !name || (!trust && !roots)) { return TLS13_AUTH_FORMAT; }
@@ -151,7 +155,7 @@ enum tls13_auth_result tls13_authenticate_peer(const void *transcript,size_t len
     size_t count=certificate(body[3],chain);
     struct tls13_server_params server;
     if (in.n || !client_hello(body[0],&session,&suites) || !server_hello(body[1],session,suites,&server) ||
-        !extensions(body[2]) || !count || (!roots && count!=1) || !take(&verify,2,&algorithm) ||
+        server.resumed || !extensions(body[2]) || !count || (!roots && count!=1) || !take(&verify,2,&algorithm) ||
         !vector(&verify,2,&signature) || verify.n || body[5].n!=secret_bytes ||
         secret_bytes!=tls13_hash_size(server.suite)) { return TLS13_AUTH_FORMAT; }
 
@@ -172,13 +176,14 @@ enum tls13_auth_result tls13_authenticate_peer(const void *transcript,size_t len
     tls13_suite_hash(server.suite,transcript,offsets[5],digest);
     if (!verify_finished(server.suite,secret,digest,body[5])) { return TLS13_AUTH_FINISHED; }
     if (signature_scheme) { *signature_scheme=scheme; }
+    if (valid_until) { *valid_until=cert.not_after; }
     return TLS13_AUTH_OK;
 }
 
 enum tls13_auth_result tls13_authenticate(const void *transcript,size_t bytes,const unsigned char secret[32],
     const char *name,tls13_trust_fn trust,void *ctx)
-{ return tls13_authenticate_peer(transcript,bytes,secret,32,name,trust,ctx,NULL,NULL); }
+{ return tls13_authenticate_peer(transcript,bytes,secret,32,name,trust,ctx,NULL,NULL,NULL); }
 
 enum tls13_auth_result tls13_authenticate_chain(const void *transcript,size_t bytes,const unsigned char secret[32],
     const char *name,const struct tls13_roots *roots)
-{ return tls13_authenticate_peer(transcript,bytes,secret,32,name,NULL,NULL,roots,NULL); }
+{ return tls13_authenticate_peer(transcript,bytes,secret,32,name,NULL,NULL,roots,NULL,NULL); }

@@ -217,6 +217,7 @@ static enum fs_result write_gate(const char *path)
 {
     if (unprivileged()) {
         if (security_locked(path) || app_locked(path) || package_locked(path) ||
+            same(path,"/data/.tlsroots") ||
             prefixed("/exchange",path) || prefixed("/boot",path)) { return FS_ACCESS; }
     }
     return vfs_read_only(path) ? FS_READ_ONLY : FS_OK;

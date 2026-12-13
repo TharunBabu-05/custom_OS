@@ -114,9 +114,69 @@ static void rsa_vectors(const char *modulus_path,const char *pss_path,const char
     puts("PASS: OpenSSL RSA-PSS and PKCS#1 signatures, wrong scheme and damaged signature rejection.");
 }
 
+struct client_offer { unsigned char record[4096];size_t bytes; };
+static bool fixture_read(void *context,void *data,size_t bytes)
+{ (void)context;(void)data;(void)bytes;return false; }
+static bool fixture_random(void *context,void *data,size_t bytes)
+{ (void)context;memset(data,1,bytes);return true; }
+static bool capture_offer(void *context,const void *data,size_t bytes)
+{
+    struct client_offer *offer=context;
+    if (bytes>sizeof(offer->record)) { return false; }
+    offer->bytes=bytes;memcpy(offer->record,data,bytes);return true;
+}
+static unsigned read16(const unsigned char *p)
+{ return ((unsigned)p[0]<<8)|p[1]; }
+
+static bool offered_psk(const struct client_offer *offer)
+{
+    size_t at=43;
+    assert(offer->bytes>at);
+    at+=1+offer->record[at];
+    at+=2+read16(offer->record+at);
+    at+=1+offer->record[at];
+    size_t end=at+2+read16(offer->record+at);at+=2;
+    assert(end==offer->bytes);
+    while (at<end) {
+        unsigned type=read16(offer->record+at);
+        at+=4+read16(offer->record+at+2);
+        if (type==41) { return at==end; }
+    }
+    return false;
+}
+
+static void session_vectors(void)
+{
+    const unsigned char data[]={0x30},other[]={0x31},identity[]={0,1,0x30};
+    const struct tls13_certificate anchor={data,sizeof(data)},different={other,sizeof(other)};
+    struct tls13_roots roots={&anchor,1,1800000000};
+    const struct tls13_session baseline={
+        .ticket={1,2,3},.ticket_bytes=3,.psk={4,5,6},.host="fixture.test",
+        .suite=TLS13_AES_128_GCM_SHA256,.port=443,.http11=true,
+        .issued=1799999999,.expires=1800000002,.valid_until=1800000010
+    };
+    for (unsigned scenario=0;scenario<5;++scenario) {
+        struct tls13_session cache=baseline;
+        tls13_hash(identity,sizeof(identity),cache.trust_id);
+        if (scenario==1) { cache.expires=roots.now; }
+        if (scenario==2) { cache.host[0]='x'; }
+        if (scenario==3) { roots.anchors=&different; }
+        else { roots.anchors=&anchor; }
+        unsigned port=scenario==4 ? 8443 : 443;
+        struct client_offer offer={0};
+        const struct tls13_io transport={&offer,fixture_read,capture_offer,fixture_random};
+        struct tls13_channel channel;
+        enum tls13_auth_result auth;
+        assert(tls13_connect_http_cached(&channel,&transport,"fixture.test",port,&roots,&cache,&auth)==TLS13_CLIENT_IO);
+        assert(offered_psk(&offer)==(scenario==0));
+        assert(!cache.ticket_bytes);
+    }
+    puts("PASS: ticket offer is scoped to lifetime, hostname, trust anchors and port.");
+}
+
 int main(int argc,char **argv)
 {
-    if (argc==2 && !strcmp(argv[1],"vectors")) { vectors();return 0; }
+    if (argc==2 && !strcmp(argv[1],"vectors")) { vectors();session_vectors();return 0; }
     if (argc==5 && !strcmp(argv[1],"rsa")) { rsa_vectors(argv[2],argv[3],argv[4]);return 0; }
     if (_setmode(_fileno(stdin),_O_BINARY)<0 || _setmode(_fileno(stdout),_O_BINARY)<0) { return 2; }
     bool damage=false;
@@ -132,20 +192,21 @@ int main(int argc,char **argv)
         unsigned char key[32];
         if (!chain[0].bytes || !chain[1].bytes || load(argv[4],key,sizeof(key))!=sizeof(key)) { return 2; }
         const struct tls13_identity identity={chain,2,sign_hash,key};
-        result=tls13_accept(&channel,&io,&identity);
+        result=tls13_accept_http(&channel,&io,&identity);
         crypto_wipe(key,sizeof(key));
     } else if (argc==6 && !strcmp(argv[1],"client")) {
         struct tls13_certificate root={cert,load(argv[2],cert,sizeof(cert))};
         if (!root.bytes) { return 2; }
         uint64_t now=!strcmp(argv[4],"now") ? (uint64_t)time(NULL) : strtoull(argv[4],NULL,10);
         const struct tls13_roots roots={&root,1,now};
-        result=tls13_connect(&channel,&io,argv[3],NULL,NULL,&roots,&auth);
+        result=tls13_connect_http(&channel,&io,argv[3],NULL,NULL,&roots,&auth);
     } else { return 2; }
     if (result!=TLS13_CLIENT_OK) {
         fprintf(stderr,"TLS handshake result=%u auth=%u\n",(unsigned)result,(unsigned)auth);
         return 3;
     }
     fprintf(stderr,"TLS negotiated suite=%04x group=%u signature=%04x\n",channel.suite,channel.group,channel.signature_scheme);
+    fprintf(stderr,"ALPN=%s\n",channel.http11 ? "http/1.1" : "none");
     static const char request[]="interop TLS check";
     char reply[sizeof(request)];
     size_t offset=0;

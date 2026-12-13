@@ -61,7 +61,7 @@ int app_main(void)
     struct tls13_roots roots={&root,1,utc.unix_seconds};
     struct tls13_io io=tls_net_io(&tcp);
     enum tls13_auth_result auth;
-    bool ok=tls13_connect(&tls,&io,host,NULL,NULL,&roots,&auth)==TLS13_CLIENT_OK;
+    bool ok=tls13_connect_http(&tls,&io,host,NULL,NULL,&roots,&auth)==TLS13_CLIENT_OK;
     if (ok) {
         struct http_net net={&tcp,&tls};
         struct http1_io http=http_net_io(&net);

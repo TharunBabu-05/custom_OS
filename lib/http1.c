@@ -1,4 +1,5 @@
 #include "http1.h"
+#include <string.h>
 
 static size_t length(const char *s) { size_t n=0;while (s[n]) { ++n; }return n; }
 static unsigned char lower(unsigned char c) { return c>='A' && c<='Z' ? (unsigned char)(c+32) : c; }
@@ -118,7 +119,9 @@ int http1_headers(struct http1_io *io,struct http1_message *out,bool request)
         if (!valid_path(path)) { return -1; }
         for (size_t i=0;i<=(size_t)(end-path);++i) { out->path[i]=path[i]; }
     } else {
-        if (n<13 || !starts(text,"HTTP/1.1 ") || text[12]!=' ') { return -1; }
+        if (n<13 || !starts(text,"HTTP/1.") || (text[7]!='0' && text[7]!='1') ||
+            text[8]!=' ' || text[12]!=' ') { return -1; }
+        out->close=text[7]=='0';
         for (unsigned i=9;i<12;++i) {
             if (text[i]<'0' || text[i]>'9') { return -1; }
             out->status=10*out->status+(unsigned)(text[i]-'0');
@@ -155,13 +158,18 @@ int http1_headers(struct http1_io *io,struct http1_message *out,bool request)
             out->chunked=true;
         } else if (same(text,"Connection")) {
             if (connection || !*value) { return -1; }
-            connection=true;out->close=token(value,"close");wants_upgrade=token(value,"upgrade");
+            connection=true;out->close|=token(value,"close");wants_upgrade=token(value,"upgrade");
         } else if (same(text,"Host")) {
             if (host[0] || !valid_host(value)) { return -1; }
             for (size_t j=0;value[j];++j) { host[j]=value[j]; }
         } else if (same(text,"Content-Type")) {
             if (content_type) { return -1; }
             content_type=true;out->dns_message=same(value,"application/dns-message");
+        } else if (!request && same(text,"Location")) {
+            if (out->location[0] || !*value || length(value)>=sizeof(out->location)) { return -1; }
+            memcpy(out->location,value,length(value)+1);
+        } else if (!request && same(text,"Content-Encoding")) {
+            out->content_encoded=true;
         } else if (!request && same(text,"Age")) {
             if (age || !*value) { return -1; }
             age=true;
@@ -262,6 +270,43 @@ bool http1_get(struct http1_io *io,const char *host,const char *path,bool close)
     return valid_host(host) && valid_target(path) && write_text(io,"GET ") && write_text(io,path) &&
         write_text(io," HTTP/1.1\r\nHost: ") && write_text(io,host) &&
         write_text(io,close ? "\r\nConnection: close\r\n\r\n" : "\r\nConnection: keep-alive\r\n\r\n");
+}
+
+bool http1_redirect(const struct http1_message *msg,const char *host,unsigned port,
+    char next_host[254],unsigned *next_port,char target[HTTP1_PATH_MAX])
+{
+    switch (msg->status) {
+    case 301:case 302:case 303:case 307:case 308:break;
+    default:return false;
+    }
+    const char *path=msg->location;
+    if (starts(path,"https://")) {
+        const char *authority=path+8;
+        path=authority;
+        while (*path && *path!='/' && *path!=':') { ++path; }
+        size_t bytes=(size_t)(path-authority);
+        if (!bytes || bytes>253) { return false; }
+        memcpy(next_host,authority,bytes);next_host[bytes]=0;
+        if (!valid_host(next_host)) { return false; }
+        port=443;
+        if (*path==':') {
+            size_t parsed=0;
+            const char *start=++path;
+            while (*path>='0' && *path<='9') {
+                parsed=parsed*10+(unsigned)(*path++-'0');
+                if (parsed>65535) { return false; }
+            }
+            if (!parsed || start==path) { return false; }
+            port=(unsigned)parsed;
+        }
+        if (!*path) { path="/"; }
+    } else {
+        if (*path!='/' || path[1]=='/') { return false; }
+        memcpy(next_host,host,length(host)+1);
+    }
+    if (!valid_target(path) || path[1]=='/') { return false; }
+    memcpy(target,path,length(path)+1);*next_port=port;
+    return true;
 }
 bool http1_dns_post(struct http1_io *io,const char *host,const char *path,const void *data,size_t bytes,bool close)
 {

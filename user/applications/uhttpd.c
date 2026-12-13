@@ -180,7 +180,7 @@ static void serve(unsigned fd)
     struct tls13_channel channel;
     if (server.secure) {
         const struct tls13_io transport={&c,exact,raw_write,entropy};
-        if (tls13_accept(&channel,&transport,&server.credentials.identity)!=TLS13_CLIENT_OK) { return; }
+        if (tls13_accept_http(&channel,&transport,&server.credentials.identity)!=TLS13_CLIENT_OK) { return; }
         c.tls=&channel;
     }
     struct http1_io io={.context=&c,.read=read_stream,.write=write_stream};

@@ -32,9 +32,46 @@ async function bridge(socket, args) {
 
 if (app === 'https') {
     const [, keyFile, certFile, ciphers, ecdhCurve, sigalgs] = process.argv.slice(2);
+    let requests = 0;
     const server = https.createServer({...options, key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile),
-        ciphers, ecdhCurve, sigalgs}, (request, response) => {
+        ciphers, ecdhCurve, sigalgs, keepAliveTimeout: 90000, ALPNProtocols: ['http/1.1']}, (request, response) => {
         const cipher = request.socket.getCipher().standardName;
+        if (request.socket.alpnProtocol !== 'http/1.1') {
+            response.writeHead(400, {'Content-Length': 0, Connection: 'close'}).end();
+            return;
+        }
+        const url = new URL(request.url, 'https://fixture.test');
+        if (url.pathname === '/redirect' || url.pathname === '/cross' || url.pathname === '/loop' || url.pathname === '/downgrade') {
+            const path = url.pathname;
+            const location = path === '/redirect' ? '/check' : path === '/loop' ? '/loop' :
+                path === '/downgrade' ? 'http://fixture.test/check' :
+                    `https://peer.fixture.test:${Number(url.searchParams.get('port'))}/check`;
+            response.writeHead(302, {Location: location, 'Content-Length': 0}).end();
+            return;
+        }
+        if (url.pathname === '/large') {
+            requests++;
+            const fixed = requests%2 === 1;
+            if (fixed) response.setHeader('Content-Length', 2*1024*1024);
+            else response.setHeader('Transfer-Encoding', 'chunked');
+            response.setHeader('Connection', request.headers.connection);
+            response.end(Buffer.alloc(fixed ? 2*1024*1024 : 64*1024, fixed ? 65 : 66));
+            console.log(`Large body served ${requests} ${request.socket.remotePort}`);
+            return;
+        }
+        if (url.pathname === '/resume') {
+            const reused = request.socket.isSessionReused();
+            const body = reused ? 'Resumed TLS\n' : 'Full TLS\n';
+            response.writeHead(200, {'Content-Length': Buffer.byteLength(body), Connection: 'close'}).end(body);
+            return;
+        }
+        if (url.pathname === '/short' || url.pathname === '/conflict') {
+            response.setHeader('Content-Length', 20);
+            response.setHeader('Connection', 'close');
+            if (url.pathname === '/conflict') response.setHeader('Transfer-Encoding', 'chunked');
+            response.end('short\n');
+            return;
+        }
         response.writeHead(200, {'Content-Type': 'text/plain', Connection: 'close'});
         response.end(`OurOS reference HTTPS ${cipher}\n`);
         console.log(`HTTPS served ${cipher} ${request.headers.host}`);
@@ -50,10 +87,10 @@ const limit = setTimeout(() => {
 async function client(test) {
     const {label, key = leaf, cert = chain, anchor = root, hostname = 'fixture.test',
         ciphers = options.ciphers, ecdhCurve = options.ecdhCurve, sigalgs, now = 'now',
-        expected, mode = 'normal', status = 0} = test;
+        expected, mode = 'normal', status = 0, alpn} = test;
     let received = 0;
     let cipher;
-    const input = tls.createServer({...options, ciphers, ecdhCurve, sigalgs, key: fs.readFileSync(key),
+    const input = tls.createServer({...options, ciphers, ecdhCurve, sigalgs, ALPNProtocols: alpn, key: fs.readFileSync(key),
         cert: fs.readFileSync(cert)}, socket => {
         cipher = socket.getCipher().standardName;
         socket.on('data', chunk => { received += chunk.length; });
@@ -68,6 +105,7 @@ async function client(test) {
             assert.match(result.diagnostics, expected);
             assert.equal(cipher, ciphers);
             assert.equal(received, message.length);
+            assert.match(result.diagnostics, alpn ? /ALPN=http\/1\.1/ : /ALPN=none/);
         } else {
             assert.equal(received, 0, `${label}: unexpected application data`);
         }
@@ -77,6 +115,8 @@ async function client(test) {
 
 try {
     await client({label: 'P-256 AES-128-GCM baseline', expected: /suite=1301 group=23 signature=0403/});
+    await client({label: 'HTTP/1.1 ALPN client', alpn: ['http/1.1'], expected: /suite=1301 group=23 signature=0403/});
+    await client({label: 'unsupported ALPN rejection', alpn: ['h2'], status: 3});
     await client({label: 'X25519 AES-128-GCM', ecdhCurve: 'X25519', expected: /suite=1301 group=29 signature=0403/});
     const rsa = {key: 'rsa-leaf.key', cert: 'rsa-chain.pem', anchor: 'rsa-root.der', sigalgs: 'rsa_pss_rsae_sha256'};
     await client({...rsa, label: 'RSA chain and RSA-PSS', expected: /suite=1301 group=23 signature=0804/});
@@ -96,14 +136,19 @@ try {
     const output = net.createServer(socket => { childExit = bridge(socket, ['server', leafDer, intermediateDer, keyBin]); });
     const outputPort = await listen(output);
     const peer = tls.connect({...options, host: '127.0.0.1', port: outputPort,
-        ca: fs.readFileSync(root.replace(/\.der$/, '.pem')), servername: 'fixture.test'});
+        ca: fs.readFileSync(root.replace(/\.der$/, '.pem')), servername: 'fixture.test', ALPNProtocols: ['h2', 'http/1.1']});
     await once(peer, 'secureConnect');
+    assert.equal(peer.alpnProtocol, 'http/1.1');
     peer.write(message);
     const parts = [];
     for await (const part of peer) parts.push(part);
     const {status: serverStatus} = await childExit;
-    output.close();
     if (serverStatus || !Buffer.concat(parts).equals(message)) throw new Error(`TLS server checks failed (${serverStatus})`);
+    const unsupported = tls.connect({...options, host: '127.0.0.1', port: outputPort,
+        ca: fs.readFileSync(root.replace(/\.der$/, '.pem')), servername: 'fixture.test', ALPNProtocols: ['h2']});
+    await assert.rejects(once(unsupported, 'secureConnect'));
+    assert.equal((await childExit).status, 3);
+    output.close();
     console.log('PASS: TLS 1.3 application records in both directions against OpenSSL, ordered intermediate chain and hostname rejection.');
     clearTimeout(limit);
 } catch (error) {

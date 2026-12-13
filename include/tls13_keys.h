@@ -19,5 +19,8 @@ bool tls13_suite_expand(unsigned suite,const unsigned char *secret,const char *l
 bool tls13_suite_finished(unsigned suite,const unsigned char *secret,const unsigned char *digest,unsigned char *out);
 bool tls13_handshake_keys(unsigned suite,const unsigned char shared[32],const unsigned char *hello_hash,
     struct tls13_key_schedule *);
+bool tls13_handshake_psk(unsigned suite,const unsigned char shared[32],const unsigned char *hello_hash,
+    const unsigned char *psk,struct tls13_key_schedule *);
+bool tls13_psk_binder(unsigned suite,const unsigned char *psk,const void *,size_t,unsigned char *);
 void tls13_hash(const void *,size_t,unsigned char digest[32]);
 #endif

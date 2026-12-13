@@ -75,7 +75,8 @@ static bool serve(uint64_t client,int64_t limit,bool http,bool secure,bool data_
             tls_net_identity_load(&server,cert_path,key_path);
         if (good) {
             struct tls13_io io=tls_net_io(&tcp);
-            enum tls13_client_result result=tls13_accept(&channel,&io,&server.identity);
+            enum tls13_client_result result=http ? tls13_accept_http(&channel,&io,&server.identity) :
+                tls13_accept(&channel,&io,&server.identity);
             good=result==TLS13_CLIENT_OK;
             if (!good) { uos_puts("TLS handshake result=");number((unsigned)result);uos_puts("\n"); }
         }

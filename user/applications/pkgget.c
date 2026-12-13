@@ -1,5 +1,6 @@
 #include "tls_net.h"
 #include "http_download.h"
+#include "http_net.h"
 #include "trust_time.h"
 #include "crypto.h"
 #include "elf_app.h"
@@ -244,37 +245,44 @@ static int check_storage(void)
     return 0;
 }
 
-static int tls_fetch_http(const struct uos_tcp_peer *peer,const char *remote_path,
-                          void *buffer,size_t capacity,size_t *received,
-                          void *rec_buf,size_t rec_cap,unsigned max_records)
+struct package_body { unsigned char *data;size_t capacity,used; };
+
+static bool collect_package(void *context,const void *data,size_t bytes)
 {
-    char request[192];
-    int len=0;
-    {
-        static const char head[]="GET ";
-        static const char mid[]=" HTTP/1.1\r\nHost: " PACKAGE_TLS_NAME "\r\nConnection: close\r\n\r\n";
-        size_t plen=strlen(remote_path);
-        if (sizeof(head)-1+plen+sizeof(mid)>sizeof(request)) { return 1; }
-        memcpy(request,head,sizeof(head)-1);len=(int)(sizeof(head)-1);
-        memcpy(request+len,remote_path,plen);len+=(int)plen;
-        memcpy(request+len,mid,sizeof(mid));len+=(int)(sizeof(mid)-1);
-    }
+    struct package_body *body=context;
+    if (bytes>body->capacity-body->used) { return false; }
+    memcpy(body->data+body->used,data,bytes);
+    body->used+=bytes;return true;
+}
+
+static int tls_fetch_http(const struct uos_tcp_peer *peer,const char *remote_path,
+                          void *buffer,size_t capacity,size_t *received,void *record)
+{
     struct tls_net net={0};
-    struct http_download download={.body=buffer,.capacity=capacity};
     enum tls13_auth_result auth=TLS13_AUTH_FORMAT;
     enum tls13_client_result result=TLS13_CLIENT_IO;
     int64_t policy=0;
+    struct package_body body={buffer,capacity,0};
     if (tls_net_open(&net,peer)) {
-        struct tls13_io io=tls_net_io(&net);
-        result=rec_buf
-            ? tls13_request_large(&io,PACKAGE_TLS_NAME,tls_net_check_pin,&policy,request,(size_t)len,
-                http_download_receive,&download,rec_buf,rec_cap,max_records,&auth)
-            : tls13_request(&io,PACKAGE_TLS_NAME,tls_net_check_pin,&policy,request,(size_t)len,
-                http_download_receive,&download,&auth);
+        struct tls13_io transport=tls_net_io(&net);
+        struct tls13_channel tls;
+        result=tls13_connect_http(&tls,&transport,PACKAGE_TLS_NAME,tls_net_check_pin,&policy,NULL,&auth);
+        if (result==TLS13_CLIENT_OK) {
+            if (record) { tls13_receive_buffer(&tls,record); }
+            struct http_net link={&net,&tls};
+            struct http1_io http=http_net_io(&link);
+            struct http1_message reply;
+            unsigned char extra;
+            bool ok=http1_get(&http,PACKAGE_TLS_NAME,remote_path,true) &&
+                http1_headers(&http,&reply,false)==1 && reply.status==200 && !reply.content_encoded &&
+                http1_body(&http,&reply,collect_package,&body) && body.used &&
+                http.first==http.last && tls13_read(&tls,&extra,1)==0;
+            if (!tls13_close(&tls) || !ok) { result=TLS13_CLIENT_RESPONSE; }
+        }
     }
     tls_net_close(&net);
     if (result!=TLS13_CLIENT_OK) { return tls_net_failure(result,auth,policy,net.error); }
-    *received=download.received;
+    *received=body.used;
     return 0;
 }
 
@@ -296,7 +304,7 @@ static int run_discover(const struct uos_tcp_peer *peer,const unsigned char pin[
     if (pages<0) { uos_puts("Package download buffer allocation failed.\n");return 1; }
     void *buf=(void *)(uintptr_t)pages;
     size_t bytes=0;
-    int status=tls_fetch_http(peer,index_remote,buf,capacity,&bytes,NULL,0,0);
+    int status=tls_fetch_http(peer,index_remote,buf,capacity,&bytes,NULL);
     if (!status) {
         const unsigned char *idx=buf;
         unsigned selected=PACKAGE_DISCOVERY_MAX;
@@ -349,7 +357,7 @@ static int run_discover(const struct uos_tcp_peer *peer,const unsigned char pin[
                     }
                     if (!status && save_path) {
                         size_t cat_bytes=0;
-                        status=tls_fetch_http(peer,remote,buf,capacity,&cat_bytes,NULL,0,0);
+                        status=tls_fetch_http(peer,remote,buf,capacity,&cat_bytes,NULL);
                         if (!status && cat_bytes!=expected_bytes) {
                             uos_puts("Discovered catalog size mismatch.\n");status=1;
                         }
@@ -440,7 +448,7 @@ int app_main(void)
         !strcmp(name,"DISCOVER.SIG") ? "/DISCOVER.SIG" :
         !strcmp(name,"ROTATE.SIG") ? "/ROTATE.SIG" : "/package.elf";
     size_t got=0;
-    int status=tls_fetch_http(&peer,remote_path,buf,capacity,&got,rec_buf,TLS13_LARGE_RECORD_BYTES,2048u);
+    int status=tls_fetch_http(&peer,remote_path,buf,capacity,&got,rec_buf);
     if (!status) {
         unsigned char nonce[8];
         if (uos_random(nonce,sizeof(nonce))) {

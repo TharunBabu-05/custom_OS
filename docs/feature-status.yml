@@ -272,7 +272,7 @@
   {
     "feature": "TLS and HTTPS",
     "maturity": "partial",
-    "scope": "Pinned TLS 1.3 and HTTPS package downloads worked on Pi. AArch64 QEMU negotiated RSA-PSS, X25519 and AES-256-GCM against a local OpenSSL HTTPS peer. Wider public-Web and new Pi hardware coverage are open.",
+    "scope": "Pinned TLS 1.3 and HTTPS package downloads worked on Pi. AArch64 QEMU covers RSA-PSS, X25519, AES-256-GCM, persistent trust, HTTP/1.1 ALPN, session resumption, streamed bodies and HTTPS redirects. Wider public-Web and new Pi hardware coverage are open.",
     "proofs": [
       {
         "label": "Pi 5 transcript",

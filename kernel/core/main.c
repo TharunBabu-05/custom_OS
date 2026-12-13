@@ -344,7 +344,7 @@ static void command(const char *line)
     if (rp1_dma_test_command(line,firmware_dtb,board.uart_base)) { return; }
     if (equal(line,"startup")) { startup(false,false);return; }
     if (equal(line,"bootstats")) { boot_stats();return; }
-    if (process_command(line) || task_command(line) || file_command(line) || trust_time_command(line) ||
+    if (process_command(line) || task_command(line) || file_command(line) || trust_time_command(line) || trust_bundle_command(line) ||
         sntp_command(line) || accounts_command(line)) { return; }
     if (exception_command(line) || irq_command(line)) { return; }
     if (mmu_command(line)) { return; }
@@ -405,6 +405,7 @@ static void command(const char *line)
         console_write("utc | utc set <YYYY-MM-DDTHH:MM:SSZ> | utc clear\n");
         console_write("ntpdate IPv4 [PORT] | accountadd NAME UID GID CAPABILITY_MASK\n");
         console_write("trustlist trustadd <SHA-256> trustcheck <SHA-256> <from UTC> <to UTC> trustclear\n");
+        console_write("trustbundle <absolute path> <SHA-256>\n");
         console_write("startup (mount boot and data, enable MMU and timer, launch the serial shell)\n");
         console_write("bootstats (kernel startup timestamps and stage results)\n");
         console_write("memmap membench pagealloc pagefree <slot> pagetest pcpinfo pcptest pageslots pagetrim <slot> <keep-pages>\npagezone <all|low32|high> | pagerun <pages> <alignment-pages> <boundary-pages|0> <all|low32|high>\n");

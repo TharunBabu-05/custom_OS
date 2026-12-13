@@ -65,6 +65,29 @@ Build on the TLS fixture and the existing HTTP and package clients.
 Do 47 before 51, 52 before 53, and 54 before 55. The reference service and its
 test certificates run locally in CI.
 
+### Implementation and verification
+
+- The monitor installs a versioned, SHA-256-checked CA bundle on AArch64.
+  `httpget ... system` reopens it after reboot. The acceptance fixture
+  checks corrupt and interrupted replacements on a disposable v5 volume.
+- HTTP/1.1 ALPN works with a stock OpenSSL peer in both directions. The
+  fixture checks unsupported protocol lists and omitted ALPN.
+- OpenSSL observed full authentication followed by ticket resumption on
+  a new QEMU connection. Host tests check ticket expiry and binding to
+  the requested hostname, port and trust configuration.
+- The AArch64 QEMU fixture streamed 2 MiB of fixed-length content and
+  64 KiB of chunked content over the same HTTPS connection. The package
+  client shares the framing parser and verifies the complete response
+  before publishing.
+- The fixture exercised same-origin and configured cross-origin HTTPS,
+  as well as the redirect limit, downgrade rejection, and rejection of
+  a hostname that lacks an explicit address mapping.
+
+[HTTPS commands and scope](tls-live.md#persistent-trust-and-http) ·
+[Pi 5 A/B ZIP](../image_files/OurOS-Pi5-header-https.zip) ·
+[AArch64 QEMU ZIP](../image_files/OurOS-QEMU-AArch64-https.zip) ·
+[RV64 QEMU ZIP](../image_files/OurOS-QEMU-RV64-https.zip)
+
 ## Batch 12 · OpenSSH interoperability
 
 Advance the existing SSH app and PTY path with a stock OpenSSH endpoint in

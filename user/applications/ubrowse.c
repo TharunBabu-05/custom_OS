@@ -175,7 +175,7 @@ static bool fetch(const struct uos_tcp_peer *peer,const char *host,char *path,co
     struct tls13_channel tls;
     struct tls13_io transport=tls_net_io(&tcp);
     enum tls13_auth_result auth;
-    if (roots && tls13_connect(&tls,&transport,host,NULL,NULL,roots,&auth)!=TLS13_CLIENT_OK) {
+    if (roots && tls13_connect_http(&tls,&transport,host,NULL,NULL,roots,&auth)!=TLS13_CLIENT_OK) {
         tls_net_close(&tcp);return false;
     }
     struct http_net net={&tcp,roots ? &tls : NULL};

@@ -24,7 +24,7 @@ try {
         @('basicConstraints=critical,CA:TRUE,pathlen:0','keyUsage=critical,keyCertSign,cRLSign',
           'subjectKeyIdentifier=hash','authorityKeyIdentifier=keyid:always') | Set-Content -Encoding ASCII intermediate.cnf
         @('basicConstraints=critical,CA:FALSE','keyUsage=critical,digitalSignature','extendedKeyUsage=serverAuth',
-          'subjectAltName=DNS:fixture.test','subjectKeyIdentifier=hash','authorityKeyIdentifier=keyid:always') |
+          'subjectAltName=DNS:fixture.test,DNS:peer.fixture.test','subjectKeyIdentifier=hash','authorityKeyIdentifier=keyid:always') |
             Set-Content -Encoding ASCII leaf.cnf
         Invoke-OpenSsl @('req','-new','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:prime256v1',
             '-sha256','-days','2','-nodes','-subj','/CN=OurOS Fixture Root','-keyout','root.key','-out','root.pem',

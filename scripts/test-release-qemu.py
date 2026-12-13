@@ -166,6 +166,7 @@ class StaticTlsServer:
         self.context.num_tickets = 0
         self.context.load_cert_chain(cert, self.tls_key)
         self.routes = {}
+        self.raw_responses = {}
         self.errors = []
         self._stop = threading.Event()
         self.listener = socket.socket()
@@ -200,7 +201,9 @@ class StaticTlsServer:
                         parts = first.split(" ")
                         path = parts[1] if len(parts) == 3 and parts[0] == "GET" else ""
                         payload = self.routes.get(path)
-                        if payload is None:
+                        if path in self.raw_responses:
+                            tls.sendall(self.raw_responses[path])
+                        elif payload is None:
                             tls.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
                             self.errors.append(AssertionError(f"Unexpected TLS GET {first!r}"))
                         else:
@@ -384,6 +387,11 @@ def run_suite(source_image, kernel, qemu, distribution=False):
             "/r3.orb": rel3_k2_orb,
             "/r4.orb": rel4_k2_orb,
         }
+        tls.raw_responses = {
+            "/short.opr": b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\nshort",
+            "/conflict.opr": (b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"
+                              b"Transfer-Encoding: chunked\r\n\r\n5\r\nshort\r\n0\r\n\r\n"),
+        }
         with ReleaseGuest(qemu, kernel, spare_img, 0, work / "02-isolation-pkg.log") as g:
             g.boot(data_expected="/data: OurFS v7 read-only", enable_v7=True, net=True)
             if distribution:
@@ -464,6 +472,12 @@ def run_suite(source_image, kernel, qemu, distribution=False):
 
             g.expect("appterm 300 /boot/SHELL.ELF", "OurOS EL0 shell")
             fetch(f"refresh 10.0.2.2 {tls.port} {pin1} /d1.sig c1.OPR", "Saved /data/c1.OPR")
+            malformed_hash = hashlib.sha256(b"short").hexdigest()
+            for remote, local in (("short", "SHORT.OPR"), ("conflict", "CONFLCT.OPR")):
+                fetch(f"10.0.2.2 {tls.port} {malformed_hash} {local} /{remote}.opr",
+                      "HTTPS response format, size, or completeness rejected.", expected_status=1)
+                g.expect(f"ls /data/{local}", "shell: operation failed")
+                g.expect("status", r"^1$")
             fetch(f"10.0.2.2 {tls.port} {cat_bad_sha} bc.OPR /bc.opr", "Saved /data/bc.OPR")
             fetch(f"10.0.2.2 {tls.port} {rot_badhdr_sha} ROTATE.SIG /rbh.sig", "header rejected", expected_status=1)
             fetch(f"10.0.2.2 {tls.port} {rot_bad_sha} ROTATE.SIG /rb.sig", "key rotation record downloaded")

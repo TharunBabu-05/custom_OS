@@ -37,8 +37,40 @@ P-256, ECDSA and AES-128-GCM.
 [X.509](https://www.rfc-editor.org/rfc/rfc5280.html)
 
 Certificates have bounded DER size, a bounded ordered chain, exact DNS SAN
-matching, and a 4,096-byte handshake buffer. Public root distribution,
-general public-Web PKIX coverage, ALPN, and resumption remain open.
+matching, and a 4,096-byte handshake buffer. General public-Web PKIX
+coverage and public root distribution remain open.
+
+### Persistent trust and HTTP
+
+Pack up to four trusted DER CA certificates with
+`python scripts/make-tls-bundle.py ROOTS.BIN ROOT.DER [OTHER.DER ...]`.
+Copy the bundle to a readable volume, set UTC, and run
+`trustbundle /boot/ROOTS.BIN SHA256` at the monitor with the SHA-256
+confirmed by the administrator. The kernel checks the version and digest,
+validates each CA and its self-signature, then replaces
+`/data/.tlsroots` through the filesystem's checked write path. `httpget`
+uses it when the root argument is `system`. Explicit DER and boot-local
+leaf pins still work. The install command is available on AArch64.
+
+HTTPS clients offer HTTP/1.1 through ALPN. The HTTPS servers select it when
+offered, and peers that omit ALPN can use HTTP/1.1. The
+`HTTPGET.ELF` CA-authenticated path can resume within one invocation
+using a bounded in-memory ticket. It requires the same hostname, port,
+trust anchors and negotiated ALPN, and it stops using tickets when the
+ticket or certificate validity ends. Resumption always uses fresh key
+exchange and sends application data after authentication.
+[ALPN](https://www.rfc-editor.org/rfc/rfc7301.html) ·
+[TLS resumption](https://www.rfc-editor.org/rfc/rfc8446.html#section-2.2)
+
+`HTTPGET.ELF` streams fixed-length and chunked bodies with a bounded
+record buffer. HTTPS redirects accept absolute paths and absolute
+`https://` URLs, up to five hops. Supply `OTHER_HOST=IPV4` as the final
+argument to allow one additional hostname. Each new origin is separately
+authenticated, and the generated requests carry only Host and connection
+headers. `PKGGET.ELF` shares the framing parser, keeps its pinned package
+origin, and requires the complete authenticated response before publishing.
+[HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html) ·
+[HTTP/1.1 framing](https://www.rfc-editor.org/rfc/rfc9112.html)
 
 `scripts/test-tls13-stream.ps1` generates disposable OpenSSL certificates
 and compares the negotiated cipher, group, and signature scheme. It checks
