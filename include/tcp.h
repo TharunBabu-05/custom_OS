@@ -60,6 +60,7 @@ int64_t tcp_read(uint64_t owner,uint64_t handle,void *,size_t);
 int64_t tcp_shutdown_write(uint64_t owner,uint64_t handle);
 unsigned tcp_ready(uint64_t owner,uint64_t handle);
 int64_t tcp_close(uint64_t owner,uint64_t handle,uint64_t now);
+int64_t tcp_abort(uint64_t owner,uint64_t handle,uint64_t now);
 void tcp_close_owner(uint64_t owner,uint64_t now);
 unsigned tcp_open_count(void);
 typedef void (*tcp_emit_socket)(const unsigned char local[4],uint16_t local_port,

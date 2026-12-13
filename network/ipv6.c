@@ -242,9 +242,11 @@ void ipv6_receive(struct ipv6_link *link,const void *frame,size_t length,uint64_
     const uint8_t *p=frame;
     if (!link || !p || !send || length<IPV6_ETH_HEADER || length>1514 || net_be16(p+12)!=0x86dd || !mac_valid(p+6) ||
         net_equal(p+6,link->mac,6)) { return; }
-    const uint8_t *ip=p+14,*from=ip+8,*to=ip+24,*message=p+IPV6_ETH_HEADER;
-    unsigned bytes=net_be16(ip+4),protocol=ip[6];
-    if ((ip[0]>>4)!=6 || !ip[7] || bytes>length-IPV6_ETH_HEADER || from[0]==0xff || !accepted(link,to)) { return; }
+    const uint8_t *ip=p+14,*from=ip+8,*to=ip+24;
+    struct net_ipv6_view view;
+    if (!net_ipv6_view(ip,length-14,&view) || view.fragmented || from[0]==0xff || !accepted(link,to)) { return; }
+    const uint8_t *message=ip+view.offset;
+    unsigned bytes=(unsigned)view.bytes,protocol=view.protocol;
     if (to[0]==0xff) {
         uint8_t address[6];multicast(to,address);
         if (!net_equal(p,address,6)) { return; }

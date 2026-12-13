@@ -3,7 +3,7 @@
 static int64_t udp_read_to_user(struct process *p,uint64_t handle,uint64_t address,size_t capacity)
 {
     if (!proc_user_range(p,address,capacity,true)) { return UOS_EFAULT; }
-    unsigned char buffer[UOS_UDP_MAX_BYTES];
+    unsigned char buffer[UOS_UDP_DNS_BYTES];
     int64_t result=udp_recv(p->owner,handle,buffer,capacity);
     if (result>0) { proc_user_copy(p,address,buffer,(size_t)result,true);proc_zero(buffer,(size_t)result); }
     return result;
@@ -29,15 +29,16 @@ static int64_t udp_call(struct process *p,struct exception_frame *f)
     if (f->x[8]==UOS_SYS_UDP_OPEN) {
         struct uos_udp_peer endpoint;
         if (!proc_user_range(p,a,sizeof(endpoint),false)) { return UOS_EFAULT; }
-        proc_user_copy(p,a,&endpoint,sizeof(endpoint),false);return udp_open(p->owner,&endpoint);
+        proc_user_copy(p,a,&endpoint,sizeof(endpoint),false);
+        return b==UOS_UDP_DNS ? udp_open_dns(p->owner,&endpoint) : udp_open(p->owner,&endpoint);
     }
     if (proc_numbered_socket_token(p,a,true)) { return UOS_EBADF; }
     if (f->x[8]==UOS_SYS_UDP_CLOSE) { return udp_close(p->owner,a); }
-    if (c>UOS_UDP_MAX_BYTES) { return UOS_EMSGSIZE; }
+    if (c>udp_capacity(p->owner,a)) { return UOS_EMSGSIZE; }
     uint64_t hz=timer_frequency(),now=timer_ticks();
     if (f->x[8]==UOS_SYS_UDP_SEND) {
         if (!proc_user_range(p,b,(size_t)c,false)) { return UOS_EFAULT; }
-        unsigned char buffer[UOS_UDP_MAX_BYTES];
+        unsigned char buffer[UOS_UDP_DNS_BYTES];
         proc_user_copy(p,b,buffer,(size_t)c,false);
         int64_t result=udp_send(p->owner,a,buffer,(size_t)c,proc_ticks_ms(now,hz));
         proc_zero(buffer,(size_t)c);return result;
@@ -66,7 +67,10 @@ static int64_t tcp_call(struct process *p,struct exception_frame *f)
         if (!proc_user_range(p,handle,sizeof(peer),false)) { return UOS_EFAULT; }
         proc_user_copy(p,handle,&peer,sizeof(peer),false);return tcp_open(p->owner,&peer,proc_ticks_ms(timer_ticks(),timer_frequency()));
     }
-    if (call==UOS_SYS_TCP_CLOSE) { return tcp_close(p->owner,handle,proc_ticks_ms(timer_ticks(),timer_frequency())); }
+    if (call==UOS_SYS_TCP_CLOSE) {
+        uint64_t now=proc_ticks_ms(timer_ticks(),timer_frequency());
+        return address==UOS_TCP_CLOSE_ABORT ? tcp_abort(p->owner,handle,now) : tcp_close(p->owner,handle,now);
+    }
     if (bytes>UOS_TCP_MAX_BYTES) { return UOS_EMSGSIZE; }
     bool reading=call==UOS_SYS_TCP_READ;
     if (!proc_user_range(p,address,(size_t)bytes,reading)) { return UOS_EFAULT; }
@@ -99,6 +103,9 @@ static int64_t firewall_call(struct process *p,uint64_t op,uint64_t a,uint64_t b
         return firewall_add(&rule) ? 0 : UOS_ERROR;
     case UOS_FW_REMOVE:return a<=UOS_FW_MAX && firewall_remove((unsigned)a) ? 0 : UOS_ENOENT;
     case UOS_FW_POLICY:return a<=UOS_FW_OUT && b<=1 && firewall_policy((unsigned)a,b!=0) ? 0 : UOS_ERROR;
+    case UOS_FW_PROFILE:
+        if (a>1 || b) { return UOS_ERROR; }
+        firewall_profile(a!=0);return 0;
     case UOS_FW_CLEAR:firewall_clear();return 0;
     case UOS_FW_INFO: {
         struct uos_firewall_info info;

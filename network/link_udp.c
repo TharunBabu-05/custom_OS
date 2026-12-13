@@ -16,9 +16,10 @@ bool link_udp_read(const void *frame,size_t bytes,struct link_datagram *d)
         d->family=4;d->source=ip+12;d->target=ip+16;d->hops=ip[8];length=total-20;udp=ip+20;
         if (net_be16(udp+6) && net_udp_checksum(ip,udp,length)) { return false; }
     } else if (protocol==0x86dd && bytes>=62) {
-        length=net_be16(ip+4);
-        if (ip[0]>>4!=6 || ip[6]!=17 || !ip[7] || length<8 || length>bytes-54) { return false; }
-        d->family=6;d->source=ip+8;d->target=ip+24;d->hops=ip[7];udp=ip+40;
+        struct net_ipv6_view view;
+        if (!net_ipv6_view(ip,bytes-14,&view) || view.fragmented || view.protocol!=17 || view.bytes<8) { return false; }
+        length=(unsigned)view.bytes;
+        d->family=6;d->source=ip+8;d->target=ip+24;d->hops=ip[7];udp=ip+view.offset;
         if (!net_be16(udp+6) || ipv6_checksum(d->source,d->target,17,udp,length)) { return false; }
     } else { return false; }
     if (net_be16(udp+4)!=length || !net_be16(udp) || !net_be16(udp+2)) { return false; }

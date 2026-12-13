@@ -178,6 +178,11 @@ int64_t udp_open_dns(uint64_t owner,const struct uos_udp_peer *peer)
     if (handle>0) { find(owner,(uint64_t)handle)->extended=true; }
     return handle;
 }
+size_t udp_capacity(uint64_t owner,uint64_t handle)
+{
+    struct udp_socket *s=find(owner,handle);
+    return s && s->extended ? UDP_DNS_BYTES : UOS_UDP_MAX_BYTES;
+}
 int64_t udp_open6(uint64_t owner,const struct uos_ipv6_peer *peer,const uint8_t *source,const uint8_t *hop)
 {
     if (!owner || !peer || !peer->port || (peer->local_port && peer->local_port<1024) || !source || !hop) { return UOS_ERROR; }

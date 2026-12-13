@@ -9,6 +9,40 @@ static int64_t control(unsigned op,uint64_t a,uint64_t b)
 static unsigned direction(const char *s)
 { return text_equal(s,"in") ? UOS_FW_IN : text_equal(s,"out") ? UOS_FW_OUT : 0; }
 
+static const char *const interfaces[]={"any","qemu","eth","wifi","tunnel"};
+
+static bool interface(const char *s,uint8_t *value)
+{
+    for (unsigned i=0;i<sizeof(interfaces)/sizeof(*interfaces);++i) {
+        if (text_equal(s,interfaces[i])) { *value=(uint8_t)i;return true; }
+    }
+    return false;
+}
+
+static int64_t service(bool override_port)
+{
+    static const struct { const char *name;uint16_t port;uint8_t protocol; } services[]={
+        {"ssh",22,6},{"http",80,6},{"https",443,6},{"dns",53,17},{"dns-tcp",53,6},{"ntp",123,17}
+    };
+    struct uos_firewall_rule r={.allow=1};
+    char s[16];
+    if (uos_arg(2,s,sizeof(s))<=0 || !interface(s,&r.interface) ||
+        uos_arg(3,s,sizeof(s))<=0 || !(r.direction=(uint8_t)direction(s)) ||
+        uos_arg(4,s,sizeof(s))<=0 || (s[0]!='4' && s[0]!='6') || s[1]) { return UOS_ERROR; }
+    r.family=(uint8_t)(s[0]-'0');
+    if (uos_arg(5,s,sizeof(s))<=0) { return UOS_ERROR; }
+    for (unsigned i=0;i<sizeof(services)/sizeof(*services);++i) {
+        if (text_equal(s,services[i].name)) { r.target_port=services[i].port;r.protocol=services[i].protocol;break; }
+    }
+    if (!r.protocol) { return UOS_ERROR; }
+    if (override_port) {
+        unsigned port;
+        if (uos_arg(6,s,sizeof(s))<=0 || !text_count(s,65535,&port) || !port) { return UOS_ERROR; }
+        r.target_port=(uint16_t)port;
+    }
+    return control(UOS_FW_ADD,(uintptr_t)&r,0);
+}
+
 static bool ipv4(char *s,uint8_t address[4])
 {
     for (unsigned i=0;i<4;++i) {
@@ -93,8 +127,8 @@ static int64_t list(void)
     for (unsigned i=1;i<=info.rules;++i) {
         struct uos_firewall_rule r;
         if (control(UOS_FW_GET,i,(uintptr_t)&r)) { break; }
-        printf("%u %s %s IPv%u proto=%u ",i,r.direction==UOS_FW_IN ? "in" : "out",
-               r.allow ? "allow" : "drop",r.family,r.protocol);
+        printf("%u %s %s IPv%u proto=%u iface=%s ",i,r.direction==UOS_FW_IN ? "in" : "out",
+               r.allow ? "allow" : "drop",r.family,r.protocol,interfaces[r.interface]);
         print_cidr(r.source,r.family,r.source_prefix);
         printf(" -> ");
         print_cidr(r.target,r.family,r.target_prefix);
@@ -112,6 +146,11 @@ int app_main(void)
     if (argc==1 || (argc==2 && uos_arg(1,cmd,sizeof(cmd))>0 && text_equal(cmd,"list"))) { result=list(); }
     else if (uos_arg(1,cmd,sizeof(cmd))>0) {
         if (argc==8 && text_equal(cmd,"add")) { result=add(); }
+        else if ((argc==6 || argc==7) && text_equal(cmd,"service")) { result=service(argc==7); }
+        else if (argc==3 && text_equal(cmd,"profile") && uos_arg(2,arg,sizeof(arg))>0 &&
+                 (text_equal(arg,"deny") || text_equal(arg,"open"))) {
+            result=control(UOS_FW_PROFILE,text_equal(arg,"deny"),0);
+        }
         else if (argc==2 && text_equal(cmd,"clear")) { result=control(UOS_FW_CLEAR,0,0); }
         else if (argc==3 && text_equal(cmd,"delete") && uos_arg(2,arg,sizeof(arg))>0 &&
                  text_count(arg,UOS_FW_MAX,&n)) { result=control(UOS_FW_REMOVE,n,0); }
@@ -123,6 +162,8 @@ int app_main(void)
     if (result==UOS_EACCES) { uos_puts("fw: administrator and network permissions required\n"); }
     else if (result) {
         uos_puts("Usage: fw list | clear | delete INDEX | policy in|out allow|drop\n"
+                 "       fw profile deny|open\n"
+                 "       fw service any|qemu|eth|wifi|tunnel in|out 4|6 ssh|http|https|dns|dns-tcp|ntp [PORT]\n"
                  "       fw add in allow tcp4 SRC DST SPORT,DPORT,established\n"
                  "       Protocols: any/tcp/udp/icmp followed by family 4 or 6. States: any/new/established.\n"
                  "       Use any for an unrestricted CIDR and 0 for an unrestricted port.\n");

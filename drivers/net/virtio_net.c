@@ -36,6 +36,11 @@ static struct dns_query dns;
 static struct dns_cache dns_cache;
 static uint64_t dns_scope;
 static uint64_t dns_socket,dns_retry,dns_deadline;
+static uint64_t dns_tcp;
+static struct uos_tcp_peer dns_peer;
+static uint8_t dns_stream[DNS_TCP_MESSAGE_MAX];
+static size_t dns_stream_used,dns_stream_length;
+static bool dns_tcp_sent;
 static struct ethernet_ipv4 ipv4;
 static struct ip_route_table routes;
 static struct ipv6_link ipv6;
@@ -57,7 +62,7 @@ static enum block_result frame_send(void *ctx,const void *frame,size_t bytes)
     size_t ip_bytes=type==0x86dd && bytes>=54 ? 40+net_be16(p+18) :
                     type==0x0800 && bytes>=34 ? net_be16(p+16) : 0;
     if (ip_bytes && tunnel_route(p+14,bytes-14)) {
-        if (ip_bytes>bytes-14 || !firewall_frame(UOS_FW_OUT,frame,bytes,milliseconds(NULL))) { return BLOCK_OK; }
+        if (ip_bytes>bytes-14 || !firewall_frame_on(UOS_FW_TUNNEL,UOS_FW_OUT,frame,bytes,milliseconds(NULL))) { return BLOCK_OK; }
         return tunnel_output(p+14,ip_bytes)==FS_AGAIN ? BLOCK_NOT_READY : BLOCK_OK;
     }
     struct virtio_queue *q=&nic.queues[1];
@@ -67,7 +72,7 @@ static enum block_result frame_send(void *ctx,const void *frame,size_t bytes)
         if (id!=0 || length) { return BLOCK_IO; }
         tx_pending=false;
     }
-    if (!firewall_frame(UOS_FW_OUT,frame,bytes,milliseconds(NULL))) { return BLOCK_OK; }
+    if (!firewall_frame_on(UOS_FW_QEMU,UOS_FW_OUT,frame,bytes,milliseconds(NULL))) { return BLOCK_OK; }
     unsigned char *buffer=q->buffers[0];
     crypto_wipe(buffer,NET_HEADER);
     for (size_t i=0;i<bytes;++i) { buffer[NET_HEADER+i]=((const unsigned char *)frame)[i]; }
@@ -100,13 +105,16 @@ static void tunnel_ingress(uint64_t now)
     bool v6=ip[0]!=0x45;
     if (!v6 && tunnel_mac4[0]) { memcpy(frame+6,tunnel_mac4,6); }
     net_put16(frame+12,v6 ? 0x86dd : 0x0800);
-    if (!firewall_frame(UOS_FW_IN,frame,bytes+14,now)) { tunnel_consumed();return; }
+    const uint8_t *packet=frame;
+    size_t frame_bytes=bytes+14;
+    if (!firewall_ingress(UOS_FW_TUNNEL,&packet,&frame_bytes,now)) { tunnel_consumed();return; }
+    ip=packet+14;
     if (v6) {
         const uint8_t *target=ip+24;
         if (net_equal(target,ipv6.local.bytes,16) || net_equal(target,ipv6.global.bytes,16) ||
             net_equal(target,ipv6.leased.bytes,16)) {
-            ipv6_receive(&ipv6,frame,bytes+14,now,frame_send,receive_transport6,NULL);
-        } else if (tunnel_forwarding() && ip[7]>1 && !(target[0]==0xfe && (target[1]&0xc0)==0x80) &&
+            ipv6_receive(&ipv6,packet,frame_bytes,now,frame_send,receive_transport6,NULL);
+        } else if (packet==frame && tunnel_forwarding() && ip[7]>1 && !(target[0]==0xfe && (target[1]&0xc0)==0x80) &&
                    !(ip[8]==0xfe && (ip[9]&0xc0)==0x80) && !tunnel_peer6(target)) {
             struct ip_route_entry route;
             if (ip_route_lookup(&routes,6,target,now,0,&route) && route.interface==VIRTIO_IFACE) {
@@ -129,9 +137,9 @@ static void tunnel_ingress(uint64_t now)
             }
         }
     } else if (net_equal(ip+16,ipv4.address,4)) {
-        udp_receive(frame,bytes+14,now);tcp_receive(frame,bytes+14);
+        udp_receive(packet,frame_bytes,now);tcp_receive(packet,frame_bytes);
         uint8_t reply[14+UOS_TUN_MTU];
-        size_t n=ethernet_ipv4_reply(&ipv4,mac,frame,bytes+14,reply,sizeof(reply));
+        size_t n=ethernet_ipv4_reply(&ipv4,mac,packet,frame_bytes,reply,sizeof(reply));
         if (n) { (void)frame_send(NULL,reply,n); }
     }
     tunnel_consumed();
@@ -182,11 +190,11 @@ static enum block_result poll(void *ctx)
         int id=batch.entries[i].id;
         unsigned size=batch.entries[i].size;
         const unsigned char *p=nic.queues->buffers[id]+NET_HEADER;
-        if (size>=NET_HEADER+14 && !p[-12] && !p[-11] &&
-            firewall_frame(UOS_FW_IN,p,size-NET_HEADER,milliseconds(NULL))) {
-            size_t bytes=size-NET_HEADER;
+        const unsigned char *original=p;
+        size_t bytes=size>=NET_HEADER ? size-NET_HEADER : 0;
+        uint64_t now=milliseconds(NULL);
+        if (bytes>=14 && !p[-12] && !p[-11] && firewall_ingress(UOS_FW_QEMU,&p,&bytes,now)) {
             ++received;
-            uint64_t now=milliseconds(NULL);
             struct link_datagram datagram;
             if (sockets && !net_equal(p+6,mac,6) && link_udp_read(p,bytes,&datagram)) {
                 if (datagram.family==4 && tunnel_peer4(datagram.source) && !(p[6]&1)) { memcpy(tunnel_mac4,p+6,6); }
@@ -198,7 +206,7 @@ static enum block_result poll(void *ctx)
                 }
             }
             if (net_be16(p+12)==0x86dd) {
-                if (!virtual_forward(p,bytes)) {
+                if (p!=original || !virtual_forward(p,bytes)) {
                     ipv6_receive(&ipv6,p,bytes,now,frame_send,receive_transport6,NULL);
                 }
                 virtio_mmio_submit(&nic,0,(unsigned)id,VIRTIO_BUFFER_SIZE,true);
@@ -208,8 +216,8 @@ static enum block_result poll(void *ctx)
             dhcp_receive(&dhcp,p,bytes);
             netprobe_receive(&probe,p,bytes);
             if (sockets) {
-                ourhv_nat_observe(p,bytes,now);
-                if (net_be16(p+12)==0x0800 && ourhv_nat_rx(p,bytes,now)) {
+                if (p==original) { ourhv_nat_observe(p,bytes,now); }
+                if (p==original && net_be16(p+12)==0x0800 && ourhv_nat_rx(p,bytes,now)) {
                     virtio_mmio_submit(&nic,0,(unsigned)id,VIRTIO_BUFFER_SIZE,true);
                     virtio_mmio_write(nic.base,VMMIO_NOTIFY,0);
                     continue;
@@ -312,17 +320,63 @@ static const struct netprobe_io probe_io={NULL,probe_send,poll,pause_us,millisec
 static void finish_dns(enum dns_status status)
 {
     if (dns_socket) { (void)udp_close(DNS_OWNER,dns_socket);dns_socket=0; }
+    if (dns_tcp) {
+        unsigned char trailing;
+        uint64_t now=milliseconds(NULL);
+        if (!tcp_read(DNS_OWNER,dns_tcp,&trailing,1)) { (void)tcp_close(DNS_OWNER,dns_tcp,now); }
+        else { (void)tcp_abort(DNS_OWNER,dns_tcp,now); }
+        dns_tcp=0;
+    }
     dns.status=status;
     dns_cache_put(&dns_cache,dns_scope,&dns,milliseconds(NULL));
 }
+static void service_dns_tcp(void)
+{
+    int64_t result=tcp_status(DNS_OWNER,dns_tcp);
+    if (result==UOS_EAGAIN) { return; }
+    if (result) { finish_dns(DNS_SERVER_ERROR);return; }
+    if (!dns_tcp_sent) {
+        uint8_t query[2+DNS_QUERY_MAX];size_t bytes;
+        if (dns_encode(&dns,query+2,sizeof(query)-2,&bytes)!=BLOCK_OK) { finish_dns(DNS_UNSUPPORTED);return; }
+        net_put16(query,(unsigned)bytes);
+        result=tcp_write(DNS_OWNER,dns_tcp,query,bytes+2);
+        if (result==UOS_EAGAIN) { return; }
+        if (result!=(int64_t)bytes+2) { finish_dns(DNS_SERVER_ERROR);return; }
+        dns_tcp_sent=true;++dns.sent;
+    }
+    size_t left=dns_stream_length-dns_stream_used;
+    if (left>UOS_TCP_MAX_BYTES) { left=UOS_TCP_MAX_BYTES; }
+    result=tcp_read(DNS_OWNER,dns_tcp,dns_stream+dns_stream_used,left);
+    if (result==UOS_EAGAIN) { return; }
+    if (result<=0) { finish_dns(DNS_SERVER_ERROR);return; }
+    dns_stream_used+=(size_t)result;
+    if (dns_stream_used<dns_stream_length) { return; }
+    if (dns_stream_length==2) {
+        dns_stream_length=net_be16(dns_stream);dns_stream_used=0;
+        if (dns_stream_length<12 || dns_stream_length>sizeof(dns_stream)) { finish_dns(DNS_STREAM_LENGTH); }
+    } else {
+        dns_receive_tcp(&dns,dns_stream,dns_stream_used);
+        if (dns.seen) { finish_dns(dns.observed_status); }
+        else { dns_stream_length=2;dns_stream_used=0; }
+    }
+}
 static void service_dns(uint64_t now)
 {
-    if (!dns_socket) { return; }
+    if (!dns_socket && !dns_tcp) { return; }
+    if (now>=dns_deadline) { finish_dns(DNS_TIMEOUT);return; }
+    if (dns_tcp) { service_dns_tcp();return; }
     unsigned char packet[DNS_MESSAGE_MAX];
     int64_t bytes=udp_recv(DNS_OWNER,dns_socket,packet,sizeof(packet));
     if (bytes>=0) { dns_receive(&dns,packet,(size_t)bytes); }
+    if (dns.seen && dns.observed_status==DNS_TRUNCATED) {
+        (void)udp_close(DNS_OWNER,dns_socket);dns_socket=0;
+        int64_t handle=tcp_open(DNS_OWNER,&dns_peer,now);
+        if (handle<=0) { finish_dns(DNS_SERVER_ERROR);return; }
+        dns_tcp=(uint64_t)handle;dns.seen=false;
+        dns_tcp_sent=false;dns_stream_length=2;dns_stream_used=0;
+        return;
+    }
     if (dns.seen) { finish_dns(dns.observed_status);return; }
-    if (now>=dns_deadline) { finish_dns(DNS_TIMEOUT);return; }
     if (now<dns_retry) { return; }
     if (dns.sent==3) { finish_dns(DNS_TIMEOUT);return; }
     size_t length;
@@ -333,7 +387,7 @@ static void service_dns(uint64_t now)
 }
 static bool start_dns(const char *text)
 {
-    if (!ready || dns_socket) { return false; }
+    if (!ready || dns_socket || dns_tcp) { return false; }
     struct app_args args;
     if (!app_args_parse(text,&args) || !args.count || args.count>3) { return false; }
     unsigned port=53;
@@ -354,6 +408,7 @@ static bool start_dns(const char *text)
     peer.local_port=(uint16_t)next.port;
     int64_t socket=udp_open_dns(DNS_OWNER,&peer);
     if (socket<=0) { return false; }
+    dns_peer=(struct uos_tcp_peer){.port=peer.port};memcpy(dns_peer.ipv4,peer.ipv4,4);
     dns=next;dns_socket=(uint64_t)socket;dns_retry=milliseconds(NULL);dns_deadline=dns_retry+10000;
     return true;
 }
@@ -432,7 +487,7 @@ static void run(void *ctx)
 done:
     ourhv_nat_uplink(false,NULL,NULL,NULL,NULL,NULL);
     crypto_wipe(entropy,sizeof(entropy));ready=false;
-    if (dns_socket) { finish_dns(DNS_CANCELLED); }
+    if (dns_socket || dns_tcp) { finish_dns(DNS_CANCELLED); }
     if (sockets) { udp_link_down();tcp_link_down();sockets=false; }
     netprobe_close(&probe);
     ip_route_remove_interface(&routes,LOCAL_IFACE);

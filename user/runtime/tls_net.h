@@ -14,6 +14,7 @@ bool tls_net_identity_load(struct tls_net_server *,const char *certificate,const
 bool tls_net_identity_bundle(struct tls_net_server *,const char *file);
 bool tls_net_peer(const char *address,const char *port,struct uos_tcp_peer *);
 bool tls_net_open(struct tls_net *,const struct uos_tcp_peer *);
+bool tls_net_connect(struct tls_net *,const char *address,const char *host,unsigned port,int64_t deadline);
 struct tls13_io tls_net_io(struct tls_net *);
 void tls_net_close(struct tls_net *);
 bool tls_net_check_pin(const struct pinned_cert *,void *);

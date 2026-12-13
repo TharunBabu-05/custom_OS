@@ -59,6 +59,32 @@ EOF and command exit status.
 
 ## Discovery and IPv6 configuration
 
+`qnet dns NAME [SERVER [PORT]]` retries a matched truncated UDP reply over TCP
+to the same server. The TCP reader accepts split length fields and messages,
+checks the transaction and question, and closes the socket on timeout or an
+invalid frame length. `httpget dns:SERVER[:PORT] PORT HOST PATH` uses the
+specified IPv4 DNS resolver to look up A and AAAA records. It tries IPv6 first
+and gives the IPv6 connection at most one second when resolving a host this
+way. HTTPS validates the requested `HOST` across both address families.
+[DNS over TCP](https://www.rfc-editor.org/rfc/rfc7766.html)
+
+On AArch64, `fw profile deny` opts into default-deny for new IPv4 and IPv6
+traffic. ARP, DHCP, validated Neighbor Discovery, outgoing echo requests and
+their replies, and established TCP or UDP traffic remain available. `fw service
+qemu out 4 dns` and `fw service qemu out 4 dns-tcp` allow DNS on the QEMU
+interface. Named service rules also accept `any`, `eth`, `wifi`, or `tunnel`,
+and an optional final port. Both `fw profile` modes reset tracked flows.
+`fw profile open` reopens the defaults while keeping explicit rules. `fw clear`
+removes those rules and resets counters.
+
+IPv6 packet filtering and receive dispatch share the Hop-by-Hop and Destination
+Options parser. The reassembler uses eight fixed queues with a 15-second
+lifetime and a 1,514-byte Ethernet frame limit. It rejects overlaps and applies
+port policy after the datagram is complete. Reassembled packets are delivered
+locally. Fragmented Neighbor Discovery and IPv6 Routing, AH, and ESP headers
+are rejected. [IPv6 specification](https://datatracker.ietf.org/doc/html/rfc8200) ·
+[Neighbor Discovery fragmentation rules](https://www.rfc-editor.org/rfc/rfc6980.html)
+
 ```text
 qnet mdns host alpha.local 7018
 qnet mdns resolve alpha.local

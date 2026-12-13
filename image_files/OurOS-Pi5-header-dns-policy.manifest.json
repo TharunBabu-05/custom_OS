@@ -1,0 +1,29 @@
+{
+  "architecture": "aarch64",
+  "archive": {
+    "name": "OurOS-Pi5-header-dns-policy.zip",
+    "sha256": "4943019bfd8431b464eb8272dd45c6e1cdba8138bb983aba3b4f4b994ae89b52"
+  },
+  "boot_kernels": {
+    "1": "990047145533c156f1d764e8589be84b2bd7d930f5e8a7d31b1fe8e97b91e0d0",
+    "4": "990047145533c156f1d764e8589be84b2bd7d930f5e8a7d31b1fe8e97b91e0d0"
+  },
+  "disk": "OurOS-Pi5-header-dns-policy.img",
+  "filesystem": {
+    "features": 3,
+    "format": "OurFS v7"
+  },
+  "payloads": {
+    "OurOS-Pi5-header-dns-policy.img": {
+      "bytes": 398458880,
+      "sha256": "56e72d2f5cdbbdb473e7418d06a90019830179dfc6460fc1d7b685dac4af06f2"
+    }
+  },
+  "schema": 1,
+  "source": {
+    "inputs_sha256": "a9c98579f441f1ef8d98828ea1e0ff34ce95791ed08995388e0c98e8105ac511",
+    "revision": "a88732c050b60be69aa8a3cedf41ce79be1ab91f",
+    "working_tree_modified": true
+  },
+  "target": "pi5"
+}

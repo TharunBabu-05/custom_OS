@@ -348,7 +348,7 @@ enum rp1_eth_loop_result rp1_eth_dma_open(struct rp1_eth_dma *s,const struct rp1
 
 static enum block_result send_frame(struct rp1_eth_dma *s,size_t bytes)
 {
-    if (!firewall_frame(UOS_FW_OUT,s->memory->frame,bytes,s->submitted)) { return BLOCK_OK; }
+    if (!firewall_frame_on(UOS_FW_ETH,UOS_FW_OUT,s->memory->frame,bytes,s->submitted)) { return BLOCK_OK; }
     const struct rp1_dma_io *io=s->io;
     io->barrier(io->context);
     /* The other descriptor remains USED while GEM owns this slot. */
@@ -392,7 +392,7 @@ static enum block_result send_udp(void *context,const struct udp_packet *packet)
     struct rp1_eth_dma *s=context;
     if (s->pending) { return BLOCK_NOT_READY; }
     size_t bytes;
-    if (!udp_encode(packet,s->memory->frame,sizeof(s->memory->frame),&bytes)) { return BLOCK_IO; }
+    if (!udp_encode_extended(packet,s->memory->frame,sizeof(s->memory->frame),&bytes)) { return BLOCK_IO; }
     s->tcp_first=true;
     return send_frame(s,bytes);
 }
@@ -460,11 +460,11 @@ static enum block_result poll_dma(struct rp1_eth_dma *s,struct dhcp_client *dhcp
         if (address!=(expected|RX_USED)) { return BLOCK_IO; }
         io->barrier(ctx);
         uint32_t status=descriptor->status;
-        unsigned bytes=status&0xfff;
+        size_t bytes=status&0xfff;
         if ((status&RX_WHOLE)==RX_WHOLE && bytes<=GEM_RX_BYTES) {
             ++s->stats->rx_frames;
             const uint8_t *frame=s->memory->received[slot];
-            if (firewall_frame(UOS_FW_IN,frame,bytes,now_ms)) {
+            if (firewall_ingress(UOS_FW_ETH,&frame,&bytes,now_ms)) {
                 if (s->ipv6_enabled && bytes>=14 && net_be16(frame+12)==0x86dd) {
                     if (!s->pending) { s->submitted=now_ms; }
                     ipv6_receive(&s->ipv6,frame,bytes,now_ms,send_ipv6,NULL,s);

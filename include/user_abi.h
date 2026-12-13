@@ -200,9 +200,10 @@ struct uos_cgroup_info {
     uint64_t cpu_us,period_cpu_us,throttled_periods,memory_refusals;
 };
 enum { UOS_FW_ADD=1,UOS_FW_REMOVE,UOS_FW_CLEAR,UOS_FW_POLICY,UOS_FW_INFO,UOS_FW_GET };
+enum { UOS_FW_PROFILE=7,UOS_FW_ANY=0,UOS_FW_QEMU,UOS_FW_ETH,UOS_FW_WIFI,UOS_FW_TUNNEL };
 enum { UOS_FW_IN=1,UOS_FW_OUT=2,UOS_FW_NEW=1,UOS_FW_ESTABLISHED=2,UOS_FW_MAX=24 };
 struct uos_firewall_rule {
-    uint8_t direction,allow,family,protocol,source_prefix,target_prefix,state,reserved;
+    uint8_t direction,allow,family,protocol,source_prefix,target_prefix,state,interface;
     uint16_t source_port,target_port;
     uint8_t source[16],target[16];
 };
@@ -577,12 +578,14 @@ _Static_assert(sizeof(struct uos_fd_table)==392,"file-handle table ABI size");
 enum { UOS_PROFILE_SAVE=1,UOS_PROFILE_LOAD=2 };
 enum { UOS_SEEK_SET=0,UOS_SEEK_CUR=1,UOS_SEEK_END=2 };
 enum { UOS_UDP_MAX_BYTES=256,UOS_UDP_MAX_WAIT_MS=10000 };
+enum { UOS_UDP_DNS=1,UOS_UDP_DNS_BYTES=512 };
 /* Connected IPv4 for a single LAN peer. Port fields use host byte order.
  * Zero local_port selects an available ephemeral port. */
 struct uos_udp_peer { uint8_t ipv4[4];uint16_t port,local_port; };
 _Static_assert(sizeof(struct uos_udp_peer)==8,"UDP peer ABI size");
 enum { UOS_TCP_MAX_BYTES=512 };
 struct uos_tcp_peer { uint8_t ipv4[4];uint16_t port,reserved; };
+enum { UOS_TCP_CLOSE_ABORT=1 };
 _Static_assert(sizeof(struct uos_tcp_peer)==8,"TCP peer ABI size");
 struct uos_utc_time { uint64_t unix_seconds;uint32_t age_seconds,remaining_seconds; };
 _Static_assert(sizeof(struct uos_utc_time)==16,"UTC time ABI size");

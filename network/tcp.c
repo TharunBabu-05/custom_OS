@@ -36,7 +36,7 @@ static struct connection {
     bool ack,peer_fin,peer_closed_first,write_closed,fin_sent,fin_acked,accepted;
     /* Started by a listener. Stays set through closing and TIME-WAIT, so a
      * new listener can reuse the port; segments still match by 4-tuple. */
-    bool passive,v6;
+    bool passive,v6,reset;
     unsigned char tx[TX_BYTES],rx[RX_BYTES];
     unsigned char pending[RX_BYTES/8];
 } sockets[SLOT_COUNT];
@@ -456,6 +456,15 @@ int64_t tcp_close(uint64_t owner,uint64_t handle,uint64_t now)
     if (l) { close_listener(l,now);return 0; }
     struct connection *s=lookup(owner,handle);
     if (!s) { return UOS_EBADF; }detach(s,now);return 0;
+}
+int64_t tcp_abort(uint64_t owner,uint64_t handle,uint64_t now)
+{
+    struct connection *s=lookup(owner,handle);
+    if (!s) { return UOS_EBADF; }
+    if (s->phase==OPEN) {
+        s->reset=true;s->owner=0;s->close_by=now+RTO_MS;
+    } else { memset(s,0,sizeof(*s)); }
+    return 0;
 }
 void tcp_close_owner(uint64_t owner,uint64_t now)
 {
@@ -894,6 +903,7 @@ static bool plan(struct connection *s,struct tcp_packet *packet,uint64_t now)
     *packet=(struct tcp_packet){.local_mac=l->mac,.local_ip=source,
         .peer_mac=s->mac,.peer_ip=s->v6 ? s->target6 : s->peer.ipv4,
         .seq=s->next,.ack=s->expect,.local_port=s->port,.peer_port=s->peer.port,.window=(uint16_t)(rx_room(s)),.flags=TCP_ACK};
+    if (s->reset) { packet->flags=TCP_RST|TCP_ACK;packet->seq=s->high;return true; }
     if (s->phase==ARP || s->phase==SYN) {
         if (now<s->due) { return false; }
         if (s->tries==(s->phase==ARP ? 3u : 4u)) { fail(s,s->phase==ARP ? UOS_EHOSTUNREACH : UOS_ETIMEDOUT);return false; }
@@ -992,6 +1002,10 @@ static enum block_result service_family(enum net_link_id interface,tcp_transmit 
         bool local=l->loopback && net_equal(packet.peer_ip,v6 ? loop6 : loop4,v6 ? 16 : 4);
         enum block_result r=local ? BLOCK_OK : tx(context,&packet);
         if (r==BLOCK_NOT_READY) { return BLOCK_OK; }if (r!=BLOCK_OK) { return r; }
+        if (s->reset) {
+            if (local) { receive_loop(interface,&packet,v6); }
+            ++counters.segments_tx;memset(s,0,sizeof(*s));return BLOCK_OK;
+        }
         if (s->phase==ARP) { ++counters.arp_requests;s->due=now+RTO_MS;++s->tries; }
         else {
             ++counters.segments_tx;
@@ -1039,7 +1053,7 @@ uint64_t tcp_service_deadline(uint64_t now)
         if (s->close_by && s->close_by<deadline) { deadline=s->close_by; }
         uint64_t due=UINT64_MAX;
         if (s->phase==ARP || s->phase==SYN || s->phase==SYN_RCVD) { due=s->due; }
-        else if (s->ack) { return now; }
+        else if (s->ack || s->reset) { return now; }
         else if (s->phase==OPEN) {
             if (!s->owner && s->fin_acked && s->peer_fin) { return now; }
             unsigned flight=s->fin_sent ? 0 : s->next-s->una;

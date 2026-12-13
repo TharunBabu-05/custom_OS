@@ -107,6 +107,86 @@ static void firewall_tests(void)
     firewall_clear();
 }
 
+static size_t udp_fragment(uint8_t *frame,unsigned family,unsigned id,unsigned offset,bool more,
+                           const uint8_t *data,size_t bytes)
+{
+    memset(frame,0,96);
+    frame[0]=2;frame[6]=4;
+    uint8_t *ip=frame+14;
+    size_t start;
+    if (family==4) {
+        net_put16(frame+12,0x0800);ip[0]=0x45;ip[8]=64;ip[9]=17;
+        ip[12]=192;ip[16]=198;net_put16(ip+4,id);
+        net_put16(ip+2,(unsigned)bytes+20);net_put16(ip+6,offset/8+(more ? 0x2000u : 0));
+        net_put16(ip+10,net_checksum(ip,20,0));start=34;
+    } else {
+        net_put16(frame+12,0x86dd);ip[0]=0x60;ip[6]=60;ip[7]=64;
+        ip[8]=0xfd;ip[23]=1;ip[24]=0xfd;ip[39]=2;
+        ip[40]=44;ip[48]=17;
+        net_put16(ip+4,(unsigned)bytes+16);net_put16(ip+50,offset+(more ? 1u : 0));
+        net_put32(ip+52,id);start=70;
+    }
+    memcpy(frame+start,data+offset,bytes);
+    return start+bytes;
+}
+
+static void fragment_tests(unsigned family)
+{
+    enum { PORT=5300 };
+    uint8_t frame[96],payload[24]={0};
+    net_put16(payload,50001);net_put16(payload+2,PORT);net_put16(payload+4,sizeof(payload));
+    memcpy(payload+8,"split-datagram!",16);
+    if (family==6) {
+        const uint8_t from[16]={0xfd,[15]=1},to[16]={0xfd,[15]=2};
+        unsigned sum=ipv6_checksum(from,to,17,payload,sizeof(payload));
+        net_put16(payload+6,sum ? sum : 65535);
+    }
+    struct uos_firewall_rule allow={.direction=UOS_FW_IN,.allow=1,.interface=UOS_FW_QEMU,
+        .family=(uint8_t)family,.protocol=17,.target_port=PORT};
+    firewall_clear();firewall_profile(true);
+    const uint8_t *p=frame;
+    size_t n=udp_fragment(frame,family,1,16,false,payload,8);
+    assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,10));
+    n=udp_fragment(frame,family,1,0,true,payload,16);
+    assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,11));
+    struct uos_firewall_info info;
+    firewall_info(&info);assert(info.dropped[0]==1 && !info.allowed[0]);
+    assert(firewall_add(&allow));
+    allow.interface=UOS_FW_TUNNEL+1;assert(!firewall_add(&allow));
+    for (unsigned nic=UOS_FW_QEMU;nic<=UOS_FW_ETH;++nic) {
+        p=frame;n=udp_fragment(frame,family,2,16,false,payload,8);
+        assert(!firewall_ingress(nic,&p,&n,20));
+        n=udp_fragment(frame,family,2,0,true,payload,16);
+        assert(firewall_ingress(nic,&p,&n,21)==(nic==UOS_FW_QEMU));
+        assert(n==(family==4 ? 34u : 62u)+sizeof(payload));
+        assert(!memcmp(p+n-sizeof(payload),payload,sizeof(payload)));
+        if (family==6) {
+            struct net_ipv6_view view;
+            assert(net_ipv6_view(p+14,n-14,&view) && !view.fragmented && view.protocol==17 && view.offset==48);
+            memcpy(frame,p,n);frame[55]=10;
+            assert(!net_ipv6_view(frame+14,n-14,&view) && !firewall_frame_on(nic,UOS_FW_IN,frame,n,21));
+        }
+    }
+    p=frame;n=udp_fragment(frame,family,3,0,true,payload,16);
+    assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,30));
+    n=udp_fragment(frame,family,3,8,false,payload,16);
+    assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,31));
+    n=udp_fragment(frame,family,3,16,false,payload,8);
+    assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,32));
+    firewall_clear();assert(firewall_policy(UOS_FW_IN,false));allow.interface=UOS_FW_QEMU;assert(firewall_add(&allow));
+    for (unsigned id=10;id<=18;++id) {
+        n=udp_fragment(frame,family,id,0,true,payload,16);
+        assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,100));
+    }
+    n=udp_fragment(frame,family,18,16,false,payload,8);
+    assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,101));
+    n=udp_fragment(frame,family,18,16,false,payload,8);
+    assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,15100));
+    n=udp_fragment(frame,family,18,0,true,payload,16);
+    assert(firewall_ingress(UOS_FW_QEMU,&p,&n,15101));
+    firewall_clear();
+}
+
 static void route_tests(void)
 {
     struct ip_route_table table={0};
@@ -221,6 +301,11 @@ static void loopback_tests(bool v6)
     assert(tcp_write(3,(uint64_t)client,"yes",3)==3 && step_tcp(no_tcp_wire,NULL,5)==BLOCK_OK);
     char reply[4];
     assert(tcp_read(2,(uint64_t)peer,reply,sizeof(reply))==3 && !memcmp(reply,"yes",3));
+    assert(!tcp_abort(3,(uint64_t)client,6));
+    assert(tcp_status(3,(uint64_t)client)==UOS_EBADF);
+    for (unsigned tick=6;tick<10;++tick) { assert(step_tcp(no_tcp_wire,NULL,tick)==BLOCK_OK); }
+    assert(tcp_status(2,(uint64_t)peer)==UOS_ECONNRESET && !tcp_close(2,(uint64_t)peer,6));
+    assert(!tcp_close(2,(uint64_t)listener,6) && !tcp_open_count());
     const struct uos_udp_peer udp4a={{127,0,0,1},5051,5050},udp4b={{127,0,0,1},5050,5051};
     const struct uos_ipv6_peer udp6a={{[15]=1},5051,5050},udp6b={{[15]=1},5050,5051};
     int64_t a=v6 ? udp_open6(4,&udp6a,udp6a.address,udp6a.address) : udp_open(4,&udp4a);
@@ -233,7 +318,8 @@ static void loopback_tests(bool v6)
 
 int main(void)
 {
-    http_tests();cache_tests();firewall_tests();route_tests();route_rcu_tests();time_tests();loopback_tests(false);loopback_tests(true);
+    http_tests();cache_tests();firewall_tests();fragment_tests(4);fragment_tests(6);
+    route_tests();route_rcu_tests();time_tests();loopback_tests(false);loopback_tests(true);
     static const unsigned char salt[16]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
     static const unsigned char expected[32]={0x67,0x68,0xe2,0x24,0x04,0x0c,0x6e,0xf0,0x1f,0x03,0x9f,0xa9,0x07,0xee,0x74,0x95,
         0x6f,0xfe,0x12,0xc3,0xc3,0xd0,0x50,0xcd,0x57,0x47,0x9a,0xc5,0xb1,0x77,0x7c,0x89};
@@ -242,5 +328,6 @@ int main(void)
     assert(account_password_hash("wrong password",14,salt,digest) && memcmp(digest,expected,sizeof(digest)));
     puts("PASS: route preference and expiry, dual-stack TCP/UDP loopback, HTTP framing, SNTP checks and PBKDF2-SHA256.");
     puts("PASS: TTL expiry and resolver isolation, IPv6 firewall state and timeout, and WebSocket upgrade, origin and ping.");
+    puts("PASS: IPv4/IPv6 reassembly, extension-header validation, overlap rejection, expiry, table exhaustion and per-interface port policy.");
     return 0;
 }

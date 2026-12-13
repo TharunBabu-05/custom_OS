@@ -1,0 +1,34 @@
+{
+  "architecture": "aarch64",
+  "archive": {
+    "name": "OurOS-QEMU-AArch64-dns-policy.zip",
+    "sha256": "5e324f2607117492a52da0598ae8da93820bf2b656430a9a815bba01461f22f7"
+  },
+  "boot_kernels": {},
+  "disk": "OurOS-QEMU-AArch64-dns-policy-root.img",
+  "filesystem": {
+    "features": 7,
+    "format": "OurFS v7"
+  },
+  "payloads": {
+    "OurOS-QEMU-AArch64-dns-policy-root.img": {
+      "bytes": 134217728,
+      "sha256": "e74cd8527a0f991ad674cd832b7b728765db8fff001ebc0766d1ee59c6b15b23"
+    },
+    "kernel.bin": {
+      "bytes": 1178248,
+      "sha256": "f4ff5c6632bc5d415b5563d1236f0b083779d4cf654f134befec154815520e13"
+    },
+    "kernel.elf": {
+      "bytes": 6411272,
+      "sha256": "736cd202ca57f073013a02c4c35ef02956d6b107c014863330ba4f9e22d98af4"
+    }
+  },
+  "schema": 1,
+  "source": {
+    "inputs_sha256": "a9c98579f441f1ef8d98828ea1e0ff34ce95791ed08995388e0c98e8105ac511",
+    "revision": "a88732c050b60be69aa8a3cedf41ce79be1ab91f",
+    "working_tree_modified": true
+  },
+  "target": "aarch64"
+}

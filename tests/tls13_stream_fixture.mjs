@@ -12,8 +12,8 @@ const options = {minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3',
     ciphers: 'TLS_AES_128_GCM_SHA256', ecdhCurve: 'prime256v1'};
 const aes256 = 'TLS_AES_256_GCM_SHA384';
 
-async function listen(server) {
-    server.listen(0, '127.0.0.1');
+async function listen(server, address = '127.0.0.1') {
+    server.listen(0, address);
     await once(server, 'listening');
     return server.address().port;
 }
@@ -31,7 +31,7 @@ async function bridge(socket, args) {
 }
 
 if (app === 'https') {
-    const [, keyFile, certFile, ciphers, ecdhCurve, sigalgs] = process.argv.slice(2);
+    const [, keyFile, certFile, ciphers, ecdhCurve, sigalgs, address] = process.argv.slice(2);
     let requests = 0;
     const server = https.createServer({...options, key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile),
         ciphers, ecdhCurve, sigalgs, keepAliveTimeout: 90000, ALPNProtocols: ['http/1.1']}, (request, response) => {
@@ -76,7 +76,7 @@ if (app === 'https') {
         response.end(`OurOS reference HTTPS ${cipher}\n`);
         console.log(`HTTPS served ${cipher} ${request.headers.host}`);
     });
-    console.log(`PORT ${await listen(server)}`);
+    console.log(`PORT ${await listen(server, address)}`);
     process.stdin.resume();
     process.stdin.on('end', () => server.close());
 } else {

@@ -12,8 +12,12 @@ bool firewall_add(const struct uos_firewall_rule *);
 bool firewall_remove(unsigned);
 bool firewall_get(unsigned,struct uos_firewall_rule *);
 bool firewall_policy(unsigned direction,bool allow);
+void firewall_profile(bool enabled);
 void firewall_clear(void);
 void firewall_info(struct uos_firewall_info *);
 bool firewall_check(unsigned direction,const struct firewall_packet *,uint64_t now,bool record);
 bool firewall_frame(unsigned direction,const void *,size_t,uint64_t now);
+bool firewall_frame_on(unsigned interface,unsigned direction,const void *,size_t,uint64_t now);
+/* A successful result borrows a frame until the next ingress call. */
+bool firewall_ingress(unsigned interface,const uint8_t **frame,size_t *bytes,uint64_t now);
 #endif

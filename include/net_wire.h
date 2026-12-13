@@ -38,4 +38,42 @@ static inline unsigned net_transport_checksum(const unsigned char *v,const unsig
 }
 static inline unsigned net_udp_checksum(const unsigned char *v,const unsigned char *u,size_t n)
 { return net_transport_checksum(v,u,n,17); }
+
+struct net_ipv6_view {
+    size_t offset,bytes,next_field;
+    unsigned protocol,fragment_offset;
+    uint32_t fragment_id;
+    bool fragmented,more;
+};
+
+/* Allow bounded Hop-by-Hop and Destination Options with safe-to-skip options.
+ * Routing, AH, ESP, jumbograms and unsupported final protocols are rejected. */
+static inline bool net_ipv6_view(const uint8_t *ip,size_t size,struct net_ipv6_view *out)
+{
+    if (size<40 || ip[0]>>4!=6 || !ip[7]) { return false; }
+    size_t bytes=net_be16(ip+4),at=40,next=6;
+    if (!bytes || bytes>size-40) { return false; }
+    unsigned kind=ip[next];
+    for (unsigned count=0;kind==0 || kind==60;kind=ip[next]) {
+        if (++count>4 || bytes<8 || (kind==0 && at!=40)) { return false; }
+        size_t length=8u*(1u+ip[at+1]);
+        if (length>bytes || at+length>296) { return false; }
+        for (size_t i=at+2;i<at+length;) {
+            unsigned option=ip[i++];
+            if (!option) { continue; }
+            if ((option&0xc0) || i==at+length || ip[i]>=at+length-i) { return false; }
+            i+=1u+ip[i];
+        }
+        next=at;at+=length;bytes-=length;
+    }
+    *out=(struct net_ipv6_view){.offset=at,.bytes=bytes,.next_field=next,.protocol=kind};
+    if (kind==44) {
+        if (bytes<8 || ip[at+1] || (ip[at+3]&6)) { return false; }
+        unsigned frag=net_be16(ip+at+2);
+        out->fragmented=true;out->fragment_offset=frag&0xfff8;out->more=(frag&1)!=0;
+        out->fragment_id=net_be32(ip+at+4);
+        out->protocol=ip[at];out->offset+=8;out->bytes-=8;
+    }
+    return out->protocol==6 || out->protocol==17 || out->protocol==58;
+}
 #endif

@@ -819,7 +819,7 @@ static bool assoc_udp_permitted(void *ctx)
 static enum block_result assoc_udp_tx(void *ctx,const struct udp_packet *packet)
 {
     struct brcm_control_io io={NULL,control_read8,control_write8,core_read,control_write32,control_packet,firmware_delay};
-    return brcm_control_udp(&io,&control,packet,assoc_udp_permitted,ctx);
+    return brcm_control_udp_extended(&io,&control,packet,assoc_udp_permitted,ctx);
 }
 static bool assoc_tcp_permitted(void *ctx)
 {

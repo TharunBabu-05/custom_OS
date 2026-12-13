@@ -129,6 +129,19 @@ and packet fixtures. The Pi Ethernet and Wi-Fi route test can stay paused.
 Do 61 before 62 and 63 before 64–65. Exercise both IP families in the final
 policy suite.
 
+The AArch64 QEMU gate covers DNS UDP truncation, partial TCP reads, wrong
+transaction IDs, invalid frame lengths, timeouts, and successful retry. The
+HTTPS fixture serves IPv4-only and IPv6-only endpoints and a dual-stack name
+with an unreachable IPv6 address. The firewall profile is active during IPv4
+DHCP, IPv6 SLAAC, DNS, and HTTPS. A second fixture injects valid out-of-order
+IPv4 and IPv6 fragments and checks delivery and filtering on the completed
+packet. Host tests cover overlap, expiration, queue exhaustion, and TCP reset
+cleanup. [QEMU network fixtures](../scripts/test-tls13-qemu.py) ·
+[Host protocol checks](../tests/net_protocols_host.c)
+
+[Pi 5 A/B acceptance ZIP](../image_files/OurOS-Pi5-header-dns-policy.zip) ·
+[AArch64 QEMU ZIP](../image_files/OurOS-QEMU-AArch64-dns-policy.zip)
+
 ## Batch 14 · OurFS v7 capacity and recovery
 
 Build on the existing 16 MiB write path, journal replay, and checked disk

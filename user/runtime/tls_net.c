@@ -1,5 +1,9 @@
 #include "tls_net.h"
 #include "tcp_io.h"
+#include "udp_io.h"
+#include "dns.h"
+#include "ipv6.h"
+#include "net_wire.h"
 #include "ecdsa.h"
 #include "crypto.h"
 #include <string.h>
@@ -58,16 +62,116 @@ bool tls_net_check_pin(const struct pinned_cert *cert,void *context)
 }
 
 
-bool tls_net_open(struct tls_net *net,const struct uos_tcp_peer *peer)
+static bool connect_socket(struct tls_net *net,int64_t socket,int64_t connect_deadline,int64_t deadline)
 {
-    int64_t socket=uos_tcp_open(peer);
     net->error=socket;
     if (socket<=0) { return false; }
     net->socket=(uint64_t)socket;
-    net->deadline=uos_time_ms()+75000;
-    net->error=tcp_wait_connected(net->socket,uos_time_ms()+8000);
+    net->deadline=deadline;
+    net->error=tcp_wait_connected(net->socket,connect_deadline);
     if (net->error) { tls_net_close(net); }
     return !net->error;
+}
+
+bool tls_net_open(struct tls_net *net,const struct uos_tcp_peer *peer)
+{
+    int64_t now=uos_time_ms();
+    return connect_socket(net,uos_tcp_open(peer),now+8000,now+75000);
+}
+
+static bool dns_stream(struct dns_query *q,const struct uos_udp_peer *server,
+                       uint8_t *wire,size_t query_bytes,int64_t deadline)
+{
+    struct tls_net net={0};
+    struct uos_tcp_peer peer={.port=server->port};
+    memcpy(peer.ipv4,server->ipv4,4);
+    if (!connect_socket(&net,uos_tcp_open(&peer),deadline,deadline)) { return false; }
+    net_put16(wire,(unsigned)query_bytes);
+    bool sent=!tcp_write_all(net.socket,wire,query_bytes+2,deadline);
+    /* Discard mismatched replies under the same deadline and message bound. */
+    for (unsigned i=0;sent && i<4;++i) {
+        if (tcp_read_exact(net.socket,wire,2,deadline)) { break; }
+        unsigned bytes=net_be16(wire);
+        if (bytes<12 || bytes>DNS_TCP_MESSAGE_MAX || tcp_read_exact(net.socket,wire,bytes,deadline)) { break; }
+        dns_receive_tcp(q,wire,bytes);
+        if (q->seen) { break; }
+    }
+    uint8_t trailing;
+    if (uos_tcp_read(net.socket,&trailing,1)==0) { tls_net_close(&net); }
+    else { (void)uos_call2(UOS_SYS_TCP_CLOSE,net.socket,UOS_TCP_CLOSE_ABORT); }
+    return q->seen && q->observed_status==DNS_SUCCESS;
+}
+
+static bool dns_lookup(struct uos_udp_peer server,const char *name,unsigned type,
+                       uint8_t address[16],int64_t deadline)
+{
+    uint8_t entropy[32],wire[DNS_TCP_MESSAGE_MAX];
+    struct dns_query q={0};
+    size_t query_bytes;
+    bool ready=!uos_random(entropy,sizeof(entropy)) && dns_begin_type(&q,name,entropy,type)==BLOCK_OK;
+    crypto_wipe(entropy,sizeof(entropy));
+    if (!ready || dns_encode(&q,wire+2,sizeof(wire)-2,&query_bytes)!=BLOCK_OK) { return false; }
+    server.local_port=(uint16_t)q.port;
+    int64_t socket=uos_call2(UOS_SYS_UDP_OPEN,(uintptr_t)&server,UOS_UDP_DNS);
+    if (socket<=0) { return false; }
+    int64_t udp_deadline=uos_time_ms()+1500;
+    if (udp_deadline>deadline) { udp_deadline=deadline; }
+    q.issued=udp_send_until((uint64_t)socket,wire+2,query_bytes,udp_deadline)==(int64_t)query_bytes;
+    while (q.issued && !q.seen) {
+        int64_t n=udp_recv_until((uint64_t)socket,wire,DNS_MESSAGE_MAX,udp_deadline);
+        if (n<0) { break; }
+        dns_receive(&q,wire,(size_t)n);
+    }
+    (void)uos_udp_close((uint64_t)socket);
+    if (q.seen && q.observed_status==DNS_TRUNCATED) {
+        q.seen=false;
+        if (dns_encode(&q,wire+2,sizeof(wire)-2,&query_bytes)!=BLOCK_OK ||
+            !dns_stream(&q,&server,wire,query_bytes,deadline)) { return false; }
+    }
+    if (!q.seen || q.observed_status!=DNS_SUCCESS) { return false; }
+    memcpy(address,q.address,16);
+    return true;
+}
+
+static bool connect_v6(struct tls_net *net,const uint8_t ip[16],unsigned port,int64_t limit,int64_t deadline)
+{
+    struct uos_ipv6_peer peer={.port=(uint16_t)port};
+    memcpy(peer.address,ip,16);
+    return connect_socket(net,uos_ipv6_socket(UOS_IPV6_TCP_OPEN,&peer),limit,deadline);
+}
+
+bool tls_net_connect(struct tls_net *net,const char *address,const char *host,unsigned port,int64_t deadline)
+{
+    int64_t now=uos_time_ms(),limit=now+8000;
+    if (limit>deadline) { limit=deadline; }
+    if (now<0 || now>=limit || !port || port>65535) { return false; }
+    uint8_t ip[16];
+    if (ipv6_parse(address,ip)) { return connect_v6(net,ip,port,limit,deadline); }
+    struct uos_tcp_peer peer={.port=(uint16_t)port};
+    char number[6];size_t at=sizeof(number)-1;
+    number[at]=0;
+    for (unsigned n=port;n;n/=10) { number[--at]=(char)('0'+n%10); }
+    if (tls_net_peer(address,number+at,&peer)) { return connect_socket(net,uos_tcp_open(&peer),limit,deadline); }
+    if (strncmp(address,"dns:",4)) { return false; }
+    address+=4;
+    const char *sep=strchr(address,':');
+    char server_ip[16];
+    size_t len=sep ? (size_t)(sep-address) : strlen(address);
+    if (!len || len>=sizeof(server_ip)) { return false; }
+    memcpy(server_ip,address,len);server_ip[len]=0;
+    struct uos_tcp_peer resolver;
+    if (!tls_net_peer(server_ip,sep ? sep+1 : "53",&resolver)) { return false; }
+    struct uos_udp_peer dns={.port=resolver.port};
+    memcpy(dns.ipv4,resolver.ipv4,4);
+    int64_t phase=now+2500;
+    if (dns_lookup(dns,host,DNS_AAAA,ip,phase<limit ? phase : limit)) {
+        phase=uos_time_ms()+1000;
+        if (connect_v6(net,ip,port,phase<limit ? phase : limit,deadline)) { return true; }
+    }
+    phase=uos_time_ms()+2500;
+    if (!dns_lookup(dns,host,DNS_A,ip,phase<limit ? phase : limit)) { net->error=UOS_ENOENT;return false; }
+    memcpy(peer.ipv4,ip,4);
+    return connect_socket(net,uos_tcp_open(&peer),limit,deadline);
 }
 
 struct tls13_io tls_net_io(struct tls_net *net)

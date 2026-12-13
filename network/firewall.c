@@ -12,12 +12,25 @@ struct flow {
     uint8_t source[16],target[16];
     uint64_t expires;
     uint16_t source_port,target_port;
-    uint8_t family,protocol,stage,direction;
+    uint8_t family,protocol,stage,direction,interface;
 };
 static struct flow flows[FLOW_LIMIT];
 static struct uos_firewall_rule rules[UOS_FW_MAX];
 static struct uos_firewall_info counters={.default_allow={1,1}};
 static uint64_t clock_ms;
+static bool deny_profile;
+
+enum { FRAGMENT_SLOTS=8,FRAME_LIMIT=1514,FRAGMENT_TIMEOUT=15000 };
+struct fragments {
+    uint64_t expires;
+    uint32_t id;
+    unsigned interface,family,protocol;
+    size_t header,next_field,received,high,total;
+    bool first,last,rejected;
+    uint8_t addresses[32],frame[FRAME_LIMIT],present[(FRAME_LIMIT+7)/8];
+};
+static struct fragments fragment_slots[FRAGMENT_SLOTS];
+static uint8_t atomic_frame[FRAME_LIMIT];
 
 static bool prefix(const uint8_t *a,const uint8_t *b,unsigned bits)
 {
@@ -28,7 +41,7 @@ static bool prefix(const uint8_t *a,const uint8_t *b,unsigned bits)
 bool firewall_add(const struct uos_firewall_rule *r)
 {
     if (!r || counters.rules==UOS_FW_MAX || r->direction<UOS_FW_IN || r->direction>UOS_FW_OUT ||
-        r->allow>1 || (r->family!=4 && r->family!=6) || r->reserved || r->state>UOS_FW_ESTABLISHED ||
+        r->allow>1 || (r->family!=4 && r->family!=6) || r->interface>UOS_FW_TUNNEL || r->state>UOS_FW_ESTABLISHED ||
         r->source_prefix>(r->family==4 ? 32 : 128) || r->target_prefix>(r->family==4 ? 32 : 128) ||
         ((r->source_port || r->target_port) && r->protocol!=6 && r->protocol!=17)) { return false; }
     rules[counters.rules++]=*r;
@@ -50,11 +63,18 @@ bool firewall_policy(unsigned direction,bool allow)
     if (direction<UOS_FW_IN || direction>UOS_FW_OUT) { return false; }
     counters.default_allow[direction-1]=allow;return true;
 }
+void firewall_profile(bool enabled)
+{
+    deny_profile=enabled;
+    counters.default_allow[0]=counters.default_allow[1]=!enabled;
+    memset(flows,0,sizeof(flows));
+}
 void firewall_clear(void)
 {
-    memset(flows,0,sizeof(flows));
+    firewall_profile(false);
     counters=(struct uos_firewall_info){.default_allow={1,1}};
     clock_ms=0;
+    memset(fragment_slots,0,sizeof(fragment_slots));
 }
 void firewall_info(struct uos_firewall_info *out)
 {
@@ -62,12 +82,12 @@ void firewall_info(struct uos_firewall_info *out)
     for (unsigned i=0;i<FLOW_LIMIT;++i) { out->flows+=flows[i].expires>clock_ms; }
 }
 
-static struct flow *find_flow(const struct firewall_packet *p,unsigned direction,bool *reverse)
+static struct flow *find_flow(const struct firewall_packet *p,unsigned interface,unsigned direction,bool *reverse)
 {
     size_t bytes=p->family==4 ? 4 : 16;
     for (unsigned i=0;i<FLOW_LIMIT;++i) {
         struct flow *f=&flows[i];
-        if (f->expires<=clock_ms || f->family!=p->family || f->protocol!=p->protocol) { continue; }
+        if (f->expires<=clock_ms || f->family!=p->family || f->protocol!=p->protocol || f->interface!=interface) { continue; }
         bool reply=direction!=f->direction;
         if (p->source_port==(reply ? f->target_port : f->source_port) &&
             p->target_port==(reply ? f->source_port : f->target_port) &&
@@ -79,7 +99,7 @@ static struct flow *find_flow(const struct firewall_packet *p,unsigned direction
     return NULL;
 }
 
-static void track(struct flow *f,const struct firewall_packet *p,unsigned direction,bool reverse)
+static void track(struct flow *f,const struct firewall_packet *p,unsigned interface,unsigned direction,bool reverse)
 {
     if (p->protocol==6 && (p->flags&RST)) {
         if (f) { f->expires=0; }
@@ -92,7 +112,7 @@ static void track(struct flow *f,const struct firewall_packet *p,unsigned direct
         }
         if (!f) { return; }
         *f=(struct flow){.family=p->family,.protocol=p->protocol,.source_port=p->source_port,
-            .target_port=p->target_port,.direction=(uint8_t)direction,.stage=FLOW_SYN};
+            .target_port=p->target_port,.direction=(uint8_t)direction,.stage=FLOW_SYN,.interface=(uint8_t)interface};
         unsigned bytes=p->family==4 ? 4 : 16;
         memcpy(f->source,p->source,bytes);memcpy(f->target,p->target,bytes);
     } else if (p->protocol==17 && reverse) { f->stage=FLOW_OPEN; }
@@ -104,20 +124,22 @@ static void track(struct flow *f,const struct firewall_packet *p,unsigned direct
     f->expires=UINT64_MAX-clock_ms<lifetime ? UINT64_MAX : clock_ms+lifetime;
 }
 
-bool firewall_check(unsigned direction,const struct firewall_packet *p,uint64_t now,bool record)
+static bool check(unsigned interface,unsigned direction,const struct firewall_packet *p,uint64_t now,
+                  bool record,bool control,bool echo)
 {
     if (now>clock_ms) { clock_ms=now; }
     if (direction<UOS_FW_IN || direction>UOS_FW_OUT || !p || !p->source || !p->target ||
         (p->family!=4 && p->family!=6)) { return false; }
     bool reverse=false;
-    bool transport=p->protocol==6 || p->protocol==17;
-    struct flow *flow=transport ? find_flow(p,direction,&reverse) : NULL;
-    bool established=flow && (flow->stage>=FLOW_REPLY || (p->protocol==17 && reverse) ||
+    bool transport=p->protocol==6 || p->protocol==17 || echo;
+    struct flow *flow=transport ? find_flow(p,interface,direction,&reverse) : NULL;
+    bool established=flow && (flow->stage>=FLOW_REPLY || (p->protocol!=6 && reverse) ||
         (reverse && (p->flags&(SYN|ACK))==(SYN|ACK)));
-    bool allow=counters.default_allow[direction-1]!=0;
+    bool allow=counters.default_allow[direction-1]!=0 || (deny_profile && (control || established));
     for (unsigned i=0;i<counters.rules;++i) {
         const struct uos_firewall_rule *r=&rules[i];
-        if (r->direction==direction && r->family==p->family && (!r->protocol || r->protocol==p->protocol) &&
+        if (r->direction==direction && r->family==p->family && (!r->interface || r->interface==interface) &&
+            (!r->protocol || r->protocol==p->protocol) &&
             (!r->state || r->state==(established ? UOS_FW_ESTABLISHED : UOS_FW_NEW)) &&
             (!r->source_port || r->source_port==p->source_port) && (!r->target_port || r->target_port==p->target_port) &&
             prefix(r->source,p->source,r->source_prefix) && prefix(r->target,p->target,r->target_prefix)) {
@@ -127,7 +149,7 @@ bool firewall_check(unsigned direction,const struct firewall_packet *p,uint64_t 
     if (record) {
         if (allow) {
             ++counters.allowed[direction-1];
-            if (transport) { track(flow,p,direction,reverse); }
+            if (transport) { track(flow,p,interface,direction,reverse); }
         } else {
             ++counters.dropped[direction-1];
 #ifdef OUROS_KERNEL_TRACE
@@ -140,7 +162,13 @@ bool firewall_check(unsigned direction,const struct firewall_packet *p,uint64_t 
     return allow;
 }
 
+bool firewall_check(unsigned direction,const struct firewall_packet *p,uint64_t now,bool record)
+{ return check(UOS_FW_ANY,direction,p,now,record,false,false); }
+
 bool firewall_frame(unsigned direction,const void *frame,size_t bytes,uint64_t now)
+{ return firewall_frame_on(UOS_FW_ANY,direction,frame,bytes,now); }
+
+bool firewall_frame_on(unsigned interface,unsigned direction,const void *frame,size_t bytes,uint64_t now)
 {
     const uint8_t *wire=frame;
     if (!wire || bytes<14 || direction<UOS_FW_IN || direction>UOS_FW_OUT) { return false; }
@@ -154,7 +182,8 @@ bool firewall_frame(unsigned direction,const void *frame,size_t bytes,uint64_t n
      * the administrator has not enabled filtering for this direction. */
     bool unclassified=counters.default_allow[direction-1]!=0;
     for (unsigned i=0;i<counters.rules && unclassified;++i) {
-        if (rules[i].direction==direction && rules[i].family==(type==0x0800 ? 4 : 6)) { unclassified=false; }
+        if (rules[i].direction==direction && rules[i].family==(type==0x0800 ? 4 : 6) &&
+            (!rules[i].interface || rules[i].interface==interface)) { unclassified=false; }
     }
     const uint8_t *ip=wire+14;
     bytes-=14;
@@ -169,11 +198,10 @@ bool firewall_frame(unsigned direction,const void *frame,size_t bytes,uint64_t n
         payload=length-header;
         parsed.family=4;parsed.protocol=ip[9];parsed.source=ip+12;parsed.target=ip+16;
     } else {
-        if (bytes<40 || ip[0]>>4!=6 || net_be16(ip+4)>bytes-40) { return unclassified; }
-        header=40;payload=net_be16(ip+4);
-        parsed.family=6;parsed.protocol=ip[6];parsed.source=ip+8;parsed.target=ip+24;
-        /* The IPv6 transport currently accepts a fixed header only. */
-        if (parsed.protocol!=6 && parsed.protocol!=17 && parsed.protocol!=58) { return unclassified; }
+        struct net_ipv6_view view;
+        if (!net_ipv6_view(ip,bytes,&view) || view.fragmented) { goto malformed; }
+        header=(unsigned)view.offset;payload=(unsigned)view.bytes;
+        parsed.family=6;parsed.protocol=(uint8_t)view.protocol;parsed.source=ip+8;parsed.target=ip+24;
     }
     const uint8_t *transport=ip+header;
     if (parsed.protocol==6 || parsed.protocol==17) {
@@ -183,6 +211,7 @@ bool firewall_frame(unsigned direction,const void *frame,size_t bytes,uint64_t n
         parsed.source_port=(uint16_t)net_be16(transport);parsed.target_port=(uint16_t)net_be16(transport+2);
         if (!parsed.source_port || !parsed.target_port) { return unclassified; }
         if (tcp) { parsed.flags=transport[13]; }
+        if (parsed.family==6 && !tcp && !net_be16(transport+6)) { goto malformed; }
         if (tcp || parsed.family==6 || net_be16(transport+6)) {
             unsigned sum=parsed.protocol+payload;
             unsigned addresses=parsed.family==4 ? 8 : 32;
@@ -190,5 +219,117 @@ bool firewall_frame(unsigned direction,const void *frame,size_t bytes,uint64_t n
             if (net_checksum(transport,payload,sum)) { return unclassified; }
         }
     }
-    return firewall_check(direction,&parsed,now,true);
+    bool control=false,echo=false;
+    if (parsed.protocol==17) {
+        unsigned client=parsed.family==4 ? 68 : 546,server=parsed.family==4 ? 67 : 547;
+        control=parsed.source_port==(direction==UOS_FW_IN ? server : client) &&
+            parsed.target_port==(direction==UOS_FW_IN ? client : server);
+    } else if (parsed.protocol==(parsed.family==6 ? 58 : 1) && payload>=8 && transport[1]==0) {
+        bool v6=parsed.protocol==58;
+        unsigned sum=v6 ? 58+payload : 0;
+        if (v6) { for (unsigned i=0;i<32;i+=2) { sum+=net_be16(ip+8+i); } }
+        if (net_checksum(transport,payload,sum)) { goto malformed; }
+        unsigned type=transport[0],request=v6 ? 128 : 8,reply=v6 ? 129 : 0;
+        control=(v6 && ip[7]==255 && type>=133 && type<=136) || (direction==UOS_FW_OUT && type==request);
+        echo=(direction==UOS_FW_OUT && type==request) || (direction==UOS_FW_IN && type==reply);
+        if (echo) { parsed.source_port=parsed.target_port=(uint16_t)net_be16(transport+4); }
+    }
+    return check(interface,direction,&parsed,now,true,control,echo);
+malformed:
+    ++counters.dropped[direction-1];return false;
+}
+
+static struct fragments *fragment_slot(unsigned interface,unsigned family,unsigned protocol,uint32_t id,
+                                       const uint8_t *addresses,uint64_t now)
+{
+    struct fragments *free_slot=NULL;
+    size_t bytes=family==4 ? 8 : 32;
+    for (unsigned i=0;i<FRAGMENT_SLOTS;++i) {
+        struct fragments *s=&fragment_slots[i];
+        if (s->expires<=now) { if (!free_slot) { free_slot=s; }continue; }
+        if (s->interface==interface && s->family==family && s->id==id &&
+            (family==6 || s->protocol==protocol) && net_equal(s->addresses,addresses,bytes)) { return s; }
+    }
+    if (!free_slot) { return NULL; }
+    uint64_t expires=now>UINT64_MAX-FRAGMENT_TIMEOUT ? UINT64_MAX : now+FRAGMENT_TIMEOUT;
+    *free_slot=(struct fragments){.expires=expires,.family=family,.interface=interface,.id=id,.protocol=protocol};
+    memcpy(free_slot->addresses,addresses,bytes);
+    return free_slot;
+}
+
+static bool reassemble(unsigned interface,const uint8_t **frame,size_t *bytes,uint64_t now,
+                       unsigned family,const struct net_ipv6_view *v)
+{
+    const uint8_t *p=*frame,*ip=p+14,*payload=ip+v->offset;
+    size_t header=14+v->offset-(family==6 ? 8u : 0u),offset=v->fragment_offset,end=offset+v->bytes;
+    if ((p[0]&1) || !v->bytes || (v->more && (v->bytes&7)) || end>FRAME_LIMIT-header) { return false; }
+    struct fragments *s=fragment_slot(interface,family,v->protocol,v->fragment_id,ip+(family==4 ? 12 : 8),now);
+    if (!s || s->rejected) { return false; }
+    if ((s->header && (s->protocol!=v->protocol || s->header!=header || s->next_field!=v->next_field ||
+                       !net_equal(s->frame,p,12) || (family==6 && (s->frame[20]!=p[20] ||
+                        !net_equal(s->frame+54,p+54,header-54))))) ||
+        (s->last && (end>s->total || (v->more && end>=s->total))) ||
+        (!v->more && (s->last || s->high>=end))) { goto discard; }
+    if (!offset) {
+        /* First fragment must contain the complete transport header. NDP
+         * cannot use the Fragment header, including atomic fragments. */
+        if (v->protocol==6 && (v->bytes<20 || payload[12]>>4<5 || (payload[12]>>4)*4u>v->bytes)) { goto discard; }
+        if (v->protocol==17 && v->bytes<8) { goto discard; }
+        if (v->protocol==58 && (v->bytes<8 || (payload[0]>=133 && payload[0]<=137))) { goto discard; }
+    }
+    for (size_t i=offset;i<end;++i) {
+        if (s->present[i/8]&(1u<<(i%8))) { goto discard; }
+        s->present[i/8]|=(uint8_t)(1u<<(i%8));
+    }
+    if (!s->header || !offset) { memcpy(s->frame,p,header);s->header=header;s->next_field=v->next_field; }
+    memcpy(s->frame+header+offset,payload,v->bytes);
+    s->received+=v->bytes;
+    if (end>s->high) { s->high=end; }
+    if (!offset) { s->first=true; }
+    if (!v->more) { s->last=true;s->total=end; }
+    if (!s->first || !s->last || s->received!=s->total) { return false; }
+    uint8_t *assembled=s->frame+14;
+    if (family==4) {
+        net_put16(assembled+2,(unsigned)(s->total+20));
+        net_put16(assembled+6,0);net_put16(assembled+10,0);
+        net_put16(assembled+10,net_checksum(assembled,20,0));
+    } else {
+        assembled[s->next_field]=(uint8_t)v->protocol;
+        net_put16(assembled+4,(unsigned)(s->total+header-54));
+    }
+    *frame=s->frame;*bytes=header+s->total;s->expires=0;
+    return firewall_frame_on(interface,UOS_FW_IN,*frame,*bytes,now);
+discard:
+    s->rejected=true;
+    return false;
+}
+
+bool firewall_ingress(unsigned interface,const uint8_t **frame,size_t *bytes,uint64_t now)
+{
+    if (!frame || !*frame || !bytes || *bytes<14 || interface>UOS_FW_TUNNEL) { return false; }
+    const uint8_t *p=*frame,*ip=p+14;
+    if (*bytes>=34 && net_be16(p+12)==0x0800 && (net_be16(ip+6)&0x3fff)) {
+        unsigned total=net_be16(ip+2),bits=net_be16(ip+6);
+        if (ip[0]!=0x45 || !ip[8] || total<20 || total>*bytes-14 || (bits&0xc000) ||
+            net_checksum(ip,20,0)) { return false; }
+        struct net_ipv6_view v={.offset=20,.bytes=total-20,.protocol=ip[9],.fragment_id=net_be16(ip+4),
+            .fragment_offset=(bits&0x1fff)*8,.more=(bits&0x2000)!=0};
+        return reassemble(interface,frame,bytes,now,4,&v);
+    }
+    if (*bytes>=54 && net_be16(p+12)==0x86dd) {
+        struct net_ipv6_view v;
+        if (net_ipv6_view(ip,*bytes-14,&v) && v.fragmented) {
+            if (v.fragment_offset || v.more) { return reassemble(interface,frame,bytes,now,6,&v); }
+            /* IPv6 atomic fragments must never collide with a queued ID. */
+            size_t header=14+v.offset-8;
+            if (header+v.bytes>FRAME_LIMIT || (v.protocol==58 &&
+                (v.bytes<8 || (ip[v.offset]>=133 && ip[v.offset]<=137)))) { return false; }
+            memcpy(atomic_frame,p,header);memcpy(atomic_frame+header,ip+v.offset,v.bytes);
+            atomic_frame[14+v.next_field]=(uint8_t)v.protocol;
+            net_put16(atomic_frame+18,(unsigned)(v.bytes+header-54));
+            *frame=atomic_frame;*bytes=header+v.bytes;
+            return firewall_frame_on(interface,UOS_FW_IN,*frame,*bytes,now);
+        }
+    }
+    return firewall_frame_on(interface,UOS_FW_IN,p,*bytes,now);
 }

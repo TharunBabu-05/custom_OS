@@ -86,6 +86,11 @@ int main(void)
     seed();m.inject=m.cancel_on_rx=true;
     assert(brcm_control_udp(&io,&s,&udp,permitted,&m)==BLOCK_NOT_READY && !m.writes && m.reads==1 && s.ready);
     seed();++udp.bytes;assert(brcm_control_udp(&io,&s,&udp,permitted,&m)==BLOCK_ARGUMENT && !m.calls);--udp.bytes;
+    unsigned char dns_payload[UOS_UDP_DNS_BYTES]={0x42};
+    struct udp_packet dns_request=udp;
+    dns_request.payload=dns_payload;dns_request.bytes=sizeof(dns_payload);dns_request.peer_port=53;
+    seed();assert(brcm_control_udp_extended(&io,&s,&dns_request,permitted,&m)==BLOCK_OK && m.writes==1 &&
+        m.bytes==572 && !memcmp(m.sent+58,dns_payload,sizeof(dns_payload)));
     udp.peer_mac=NULL;seed();
     assert(brcm_control_udp(&io,&s,&udp,permitted,&m)==BLOCK_OK && m.bytes==76 && m.sent[28]==8 && m.sent[29]==6);
     unsigned char stream[UOS_TCP_MAX_BYTES]={0x12,0x34};

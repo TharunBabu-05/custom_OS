@@ -4,7 +4,7 @@
 #include "net_link.h"
 #include "user_abi.h"
 
-enum { UDP_SOCKET_LIMIT=4,UDP_OWNER_LIMIT=2,UDP_FRAME_MAX=42+UOS_UDP_MAX_BYTES,UDP_DNS_BYTES=512 };
+enum { UDP_SOCKET_LIMIT=4,UDP_OWNER_LIMIT=2,UDP_FRAME_MAX=42+UOS_UDP_MAX_BYTES,UDP_DNS_BYTES=UOS_UDP_DNS_BYTES };
 /* Internal transmit request. A null peer MAC selects a directed ARP query.
  * This view is borrowed only for the synchronous transmit callback. */
 struct udp_packet {
@@ -30,6 +30,7 @@ void udp_receive(const void *,size_t,uint64_t now_ms);
 enum block_result udp_service(udp_transmit,void *,uint64_t now_ms);
 int64_t udp_open(uint64_t owner,const struct uos_udp_peer *);
 int64_t udp_open_dns(uint64_t owner,const struct uos_udp_peer *);
+size_t udp_capacity(uint64_t owner,uint64_t handle);
 int64_t udp_open6(uint64_t,const struct uos_ipv6_peer *,const uint8_t *,const uint8_t *);
 void udp_receive6(const uint8_t *mac,const uint8_t *source,const uint8_t *target,const void *,size_t,uint64_t);
 void udp_neighbor6(const uint8_t *ip,const uint8_t *mac,uint64_t);

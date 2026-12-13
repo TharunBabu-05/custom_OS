@@ -263,7 +263,7 @@ static enum block_result data_write(const struct brcm_control_io *io,struct brcm
     if (!s->ready || !s->f2_ready || s->waiting || s->error!=BLOCK_OK) { return BLOCK_NOT_READY; }
     enum block_result r=wait_for(io,s,false);if (r==BLOCK_OK) {
         if (!guard(ctx)) { return BLOCK_NOT_READY; }
-        if (!firewall_frame(UOS_FW_OUT,frame+16,n,0)) { return BLOCK_OK; }
+        if (!firewall_frame_on(UOS_FW_WIFI,UOS_FW_OUT,frame+16,n,0)) { return BLOCK_OK; }
         unsigned length=16+(unsigned)n;put32(frame,((uint32_t)(uint16_t)~length<<16)|length);frame[4]=s->tx_seq;frame[5]=2;frame[7]=12;frame[12]=0x20;
         r=packet(io,s,true,frame,(length+3u)&~3u);if (r==BLOCK_OK) { ++s->tx_seq;++s->tx_frames; }
     }
@@ -276,11 +276,18 @@ enum block_result brcm_control_netprobe(const struct brcm_control_io *io,struct 
     for (size_t i=0;i<n;++i) { frame[16+i]=((const unsigned char *)p)[i]; }
     return data_write(io,s,frame,n,guard,ctx);
 }
+enum block_result brcm_control_udp_extended(const struct brcm_control_io *io,struct brcm_control_state *s,const struct udp_packet *request,bool (*guard)(void *),void *ctx)
+{
+    enum { DNS_FRAME=UDP_FRAME_MAX-UOS_UDP_MAX_BYTES+UDP_DNS_BYTES };
+    unsigned char frame[(16+DNS_FRAME+3)&~3u]={0};size_t bytes;
+    if (!udp_encode_extended(request,frame+16,DNS_FRAME,&bytes)) { return BLOCK_ARGUMENT; }
+    return data_write(io,s,frame,bytes,guard,ctx);
+}
+
 enum block_result brcm_control_udp(const struct brcm_control_io *io,struct brcm_control_state *s,const struct udp_packet *request,bool (*guard)(void *),void *ctx)
 {
-    unsigned char frame[(16+UDP_FRAME_MAX+3)&~3u]={0};size_t bytes;
-    if (!udp_encode(request,frame+16,UDP_FRAME_MAX,&bytes)) { return BLOCK_ARGUMENT; }
-    return data_write(io,s,frame,bytes,guard,ctx);
+    if (!request || request->bytes>UOS_UDP_MAX_BYTES) { return BLOCK_ARGUMENT; }
+    return brcm_control_udp_extended(io,s,request,guard,ctx);
 }
 enum block_result brcm_control_tcp(const struct brcm_control_io *io,struct brcm_control_state *s,const struct tcp_packet *request,bool (*guard)(void *),void *ctx)
 {

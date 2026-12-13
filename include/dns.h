@@ -3,15 +3,17 @@
 #include "block.h"
 #define DNS_NAME_MAX 253
 #define DNS_MESSAGE_MAX 512
+#define DNS_TCP_MESSAGE_MAX 4096
 #define DNS_QUERY_MAX 271
-enum dns_status { DNS_IDLE,DNS_PENDING,DNS_SUCCESS,DNS_NXDOMAIN,DNS_NODATA,DNS_SERVER_ERROR,DNS_TRUNCATED,DNS_UNSUPPORTED,DNS_TIMEOUT,DNS_CANCELLED };
-/* One outstanding A/IN query, with no recursion, allocation or I/O.
+enum { DNS_A=1,DNS_AAAA=28 };
+enum dns_status { DNS_IDLE,DNS_PENDING,DNS_SUCCESS,DNS_NXDOMAIN,DNS_NODATA,DNS_SERVER_ERROR,DNS_TRUNCATED,DNS_UNSUPPORTED,DNS_TIMEOUT,DNS_CANCELLED,DNS_STREAM_LENGTH };
+/* One outstanding IN query, with no recursion, allocation or I/O.
  * A response is only committed by the owner after a successful packet write. */
 struct dns_query {
     enum dns_status status,observed_status;
     bool attempted,issued,written,seen;
     char name[DNS_NAME_MAX+1];unsigned id,port;
-    unsigned char address[4];uint32_t ttl;unsigned cnames,rcode;
+    unsigned char address[16];uint32_t ttl;unsigned cnames,rcode,type;
     unsigned sent,received,ignored,malformed;
 };
 enum { DNS_CACHE_LIMIT=4 };
@@ -26,8 +28,10 @@ bool dns_cache_get(const struct dns_cache *,uint64_t scope,const char *,uint64_t
 void dns_cache_put(struct dns_cache *,uint64_t scope,const struct dns_query *,uint64_t now);
 bool dns_name_normalize(const char *,char out[DNS_NAME_MAX+1]);
 enum block_result dns_begin(struct dns_query *,const char *,const unsigned char entropy[32]);
+enum block_result dns_begin_type(struct dns_query *,const char *,const unsigned char entropy[32],unsigned);
 enum block_result dns_encode(const struct dns_query *,void *,size_t,size_t *);
 void dns_receive(struct dns_query *,const void *,size_t);
+void dns_receive_tcp(struct dns_query *,const void *,size_t);
 const char *dns_status_text(enum dns_status);
 bool dns_selftest(void);
 #endif
