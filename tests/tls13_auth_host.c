@@ -8,6 +8,21 @@
 static bool exact_pin(const struct pinned_cert *cert,void *pin)
 { return memcmp(cert->digest,pin,32)==0; }
 
+struct timed_pin {
+    struct trust_store store;
+    struct utc_sample sample;
+    enum trust_result result;
+    uint64_t lower,upper;
+};
+static bool check_time(const struct pinned_cert *cert,void *context)
+{
+    struct timed_pin *pin=context;
+    pin->lower=cert->not_before;
+    pin->upper=cert->not_after;
+    pin->result=trust_check(&pin->store,cert->digest,&pin->sample,cert->not_before,cert->not_after);
+    return pin->result==TRUST_OK;
+}
+
 static size_t next_message(const unsigned char *p,size_t at)
 { return at+4+((size_t)p[at+1]<<16)+((size_t)p[at+2]<<8)+p[at+3]; }
 
@@ -25,6 +40,21 @@ int main(void)
     pin[0]^=1;
     assert(verify(tls13_demo_transcript,bytes,pin)==TLS13_AUTH_TRUST);
     pin[0]^=1;
+    struct timed_pin timed={0};
+    assert(trust_store_add(&timed.store,pin));
+    assert(tls13_authenticate(tls13_demo_transcript,bytes,tls13_demo_secret,"demo.ouros.test",
+        check_time,&timed)==TLS13_AUTH_TRUST && timed.result==TRUST_NO_TIME);
+    assert(timed.lower>0);
+    const uint64_t times[]={timed.lower-1,timed.upper+1};
+    for (unsigned i=0;i<2;++i) {
+        timed.sample.seconds=times[i];
+        timed.sample.remaining=1;
+        assert(tls13_authenticate(tls13_demo_transcript,bytes,tls13_demo_secret,"demo.ouros.test",
+            check_time,&timed)==TLS13_AUTH_TRUST && timed.result==TRUST_CERT_TIME);
+    }
+    timed.sample.seconds=timed.lower;
+    assert(tls13_authenticate(tls13_demo_transcript,bytes,tls13_demo_secret,"demo.ouros.test",
+        check_time,&timed)==TLS13_AUTH_OK && timed.result==TRUST_OK);
     unsigned char copy[sizeof(tls13_demo_transcript)+1];
     memcpy(copy,tls13_demo_transcript,bytes);
     for (size_t i=0;i<bytes;++i) { assert(verify(copy,i,pin)==TLS13_AUTH_FORMAT); }
@@ -51,6 +81,9 @@ int main(void)
     copy[signature+8]^=1; /* CertificateVerify DER tag. */
     assert(verify(copy,bytes,pin)==TLS13_AUTH_SIGNATURE);
     copy[signature+8]^=1;
+    copy[signature+4]=8;copy[signature+5]=4; /* RSA scheme with an EC certificate. */
+    assert(verify(copy,bytes,pin)==TLS13_AUTH_SIGNATURE);
+    copy[signature+4]=4;copy[signature+5]=3;
     copy[6]^=1;
     assert(verify(copy,bytes,pin)==TLS13_AUTH_SIGNATURE);
     copy[6]^=1;

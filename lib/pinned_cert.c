@@ -147,11 +147,45 @@ enum cert_result pinned_cert_verify(const void *data,size_t n,const char *name,s
 
 struct chain_cert {
     struct pinned_cert public;
-    struct der issuer,subject;
-    unsigned char signed_hash[32],r[32],s[32];
+    struct der issuer,subject,signature;
+    unsigned char signed_hash[32];
+    enum { SIG_ECDSA_SHA256=1,SIG_RSA_SHA256 } sig_type;
     unsigned path_limit;
     bool name_matches;
 };
+
+static unsigned signature_type(struct der algorithm)
+{
+    static const unsigned char ecdsa[]={6,8,0x2a,0x86,0x48,0xce,0x3d,4,3,2};
+    static const unsigned char rsa[]={6,9,0x2a,0x86,0x48,0x86,0xf7,0x0d,1,1,11,5,0};
+    if (exact(algorithm,ecdsa,sizeof(ecdsa))) { return SIG_ECDSA_SHA256; }
+    if (exact(algorithm,rsa,sizeof(rsa))) { return SIG_RSA_SHA256; }
+    return 0;
+}
+
+static bool public_key(struct der spki,struct pinned_cert *out)
+{
+    static const unsigned char ec[]={6,7,0x2a,0x86,0x48,0xce,0x3d,2,1,6,8,0x2a,0x86,0x48,0xce,0x3d,3,1,7};
+    static const unsigned char rsa[]={6,9,0x2a,0x86,0x48,0x86,0xf7,0x0d,1,1,1,5,0};
+    struct der algorithm,key;
+    if (!take(&spki,0x30,&algorithm) || !single(spki,3,&key) || key.n<2 || key.p[0]) { return false; }
+    if (exact(algorithm,ec,sizeof(ec))) {
+        if (key.n!=66 || key.p[1]!=4 || !p256_point_valid(key.p+2)) { return false; }
+        for (unsigned i=0;i<64;++i) { out->key[i]=key.p[2+i]; }
+        return true;
+    }
+    struct der modulus,exponent;
+    if (!exact(algorithm,rsa,sizeof(rsa)) || !single((struct der){key.p+1,key.n-1},0x30,&key) ||
+        !take(&key,2,&modulus) || !positive(modulus,RSA_MAX_BYTES) ||
+        !single(key,2,&exponent) || !positive(exponent,4)) { return false; }
+    /* This RSA profile requires the modulus to fill its highest byte. */
+    if (modulus.p[0] || modulus.n<RSA_MIN_BYTES+1 || !(modulus.p[modulus.n-1]&1)) { return false; }
+    uint32_t power=0;
+    for (size_t i=0;i<exponent.n;++i) { power=(power<<8)|exponent.p[i]; }
+    if (power<3 || !(power&1)) { return false; }
+    out->rsa=(struct rsa_public){modulus.p+1,modulus.n-1,power};
+    return true;
+}
 
 static bool chain_extensions(struct der set,struct der name,bool ca,struct chain_cert *cert)
 {
@@ -214,44 +248,47 @@ static bool chain_extensions(struct der set,struct der name,bool ca,struct chain
 
 static bool parse_chain_cert(const struct tls13_certificate *item,struct der name,bool ca,uint64_t now,struct chain_cert *out)
 {
-    static const unsigned char sig_alg[]={6,8,0x2a,0x86,0x48,0xce,0x3d,4,3,2};
-    static const unsigned char ec_alg[]={6,7,0x2a,0x86,0x48,0xce,0x3d,2,1,6,8,0x2a,0x86,0x48,0xce,0x3d,3,1,7};
     const unsigned char version[]={2,1,2};
-    struct der in={item->der,item->bytes},tbs,alg,sig,serial,validity,spki,key,extensions;
+    struct der in={item->der,item->bytes},tbs,alg,sig,serial,validity,spki,extensions;
+    *out=(struct chain_cert){0};
     if (!in.p || !in.n || in.n>PINNED_CERT_MAX || !single(in,0x30,&in)) { return false; }
     const unsigned char *signed_bytes=in.p;
     if (!take(&in,0x30,&tbs)) { return false; }
     digest(signed_bytes,(size_t)(in.p-signed_bytes),out->signed_hash);
-    if (!take(&in,0x30,&alg) || !exact(alg,sig_alg,sizeof(sig_alg)) ||
+    if (!take(&in,0x30,&alg) || !(out->sig_type=signature_type(alg)) ||
         !single(in,3,&sig) || sig.n<2 || *sig.p ||
-        !ecdsa_p256_decode_der(sig.p+1,sig.n-1,out->r,out->s) ||
         !take(&tbs,0xa0,&alg) || !exact(alg,version,sizeof(version)) ||
         !take(&tbs,2,&serial) || !positive(serial,20) ||
-        !take(&tbs,0x30,&alg) || !exact(alg,sig_alg,sizeof(sig_alg)) ||
+        !take(&tbs,0x30,&alg) || signature_type(alg)!=out->sig_type ||
         !take(&tbs,0x30,&out->issuer) || !out->issuer.n ||
         !take(&tbs,0x30,&validity) || !time_value(&validity,&out->public.not_before) ||
         !time_value(&validity,&out->public.not_after) || validity.n ||
         !utc_validity_contains(out->public.not_before,out->public.not_after,now) ||
         !take(&tbs,0x30,&out->subject) || !out->subject.n ||
-        !take(&tbs,0x30,&spki) || !take(&spki,0x30,&alg) || !exact(alg,ec_alg,sizeof(ec_alg)) ||
-        !single(spki,3,&key) || key.n!=66 || key.p[0] || key.p[1]!=4 || !p256_point_valid(key.p+2) ||
+        !take(&tbs,0x30,&spki) || !public_key(spki,&out->public) ||
         !single(tbs,0xa3,&extensions) || !chain_extensions(extensions,name,ca,out)) { return false; }
     digest(item->der,item->bytes,out->public.digest);
-    for (unsigned i=0;i<64;++i) { out->public.key[i]=key.p[2+i]; }
+    out->signature=(struct der){sig.p+1,sig.n-1};
     return true;
 }
 
 static bool signed_by(const struct chain_cert *child,const struct chain_cert *issuer,unsigned below)
 {
-    return below<=issuer->path_limit && exact(child->issuer,issuer->subject.p,issuer->subject.n) &&
-        ecdsa_p256_verify(issuer->public.key,child->signed_hash,child->r,child->s);
+    if (below>issuer->path_limit || !exact(child->issuer,issuer->subject.p,issuer->subject.n)) { return false; }
+    struct der sig=child->signature;
+    if (child->sig_type==SIG_RSA_SHA256) {
+        return rsa_sha256_verify(&issuer->public.rsa,child->signed_hash,sig.p,sig.n,false);
+    }
+    unsigned char r[32],s[32];
+    return !issuer->public.rsa.bytes && ecdsa_p256_decode_der(sig.p,sig.n,r,s) &&
+        ecdsa_p256_verify(issuer->public.key,child->signed_hash,r,s);
 }
 
-enum cert_result x509_p256_verify_chain(const struct tls13_certificate *chain,size_t count,
+enum cert_result x509_verify_chain(const struct tls13_certificate *chain,size_t count,
     const struct tls13_certificate *roots,size_t roots_count,const char *host,uint64_t now,struct pinned_cert *out)
 {
     if (!chain || !count || count>TLS13_CERT_CHAIN_MAX || !roots || !roots_count ||
-        roots_count>TLS13_CERT_CHAIN_MAX || !host || !out) { return CERT_FORMAT; }
+        roots_count>TLS13_CERT_CHAIN_MAX || !host || !out || now<UTC_FIRST_SET) { return CERT_FORMAT; }
     size_t bytes=0;
     while (bytes<=253 && host[bytes]) { ++bytes; }
     const struct der name={(const unsigned char *)host,bytes};

@@ -10,13 +10,13 @@ struct tls13_io {
     bool (*random)(void *,void *,size_t);
 };
 enum { TLS13_CHANNEL_RECORD=TLS13_TRANSCRIPT_MAX+256 };
-struct tls13_traffic { unsigned char key[16],iv[12];uint64_t sequence; };
+struct tls13_traffic { unsigned char key[32],iv[12];unsigned key_bytes;uint64_t sequence; };
 struct tls13_channel {
     struct tls13_io io;
     struct tls13_traffic rx,tx;
     size_t start,end,ticket_remaining;
     unsigned char ticket_header[4];
-    unsigned ticket_header_bytes;
+    unsigned ticket_header_bytes,suite,group,signature_scheme;
     bool active,peer_closed;
     unsigned char pending[TLS13_CHANNEL_RECORD];
 };

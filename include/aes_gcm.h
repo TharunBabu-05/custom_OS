@@ -9,4 +9,8 @@ bool aes128_gcm_seal(const unsigned char key[16],const unsigned char nonce[12],
     const void *aad,size_t aad_bytes,void *data,size_t bytes,unsigned char tag[16]);
 bool aes128_gcm_open(const unsigned char key[16],const unsigned char nonce[12],
     const void *aad,size_t aad_bytes,void *data,size_t bytes,const unsigned char tag[16]);
+bool aes_gcm_seal(const unsigned char *key,unsigned key_bytes,const unsigned char nonce[12],
+    const void *aad,size_t aad_bytes,void *data,size_t bytes,unsigned char tag[16]);
+bool aes_gcm_open(const unsigned char *key,unsigned key_bytes,const unsigned char nonce[12],
+    const void *aad,size_t aad_bytes,void *data,size_t bytes,const unsigned char tag[16]);
 #endif

@@ -2,23 +2,55 @@
 
 `TLSECHO.ELF` connects over the existing EL0 TCP API and authenticates
 a self-signed P-256 leaf using the boot-local certificate fingerprint
-and UTC. It derives the live handshake and traffic secrets from P-256
-ECDHE, verifies the server's CertificateVerify and Finished, sends
-client Finished, and checks the encrypted echo of the nine bytes
+and UTC. The original Pi 5 capture used P-256 ECDHE to derive the
+handshake and traffic secrets. The client verifies the server's
+CertificateVerify and Finished, sends client Finished, and checks the encrypted echo of
+the nine bytes
 `ouros-tls`. The demo exchanges authenticated close notifications.
 [TLS 1.3 record protection and key schedule](https://www.rfc-editor.org/rfc/rfc9846.html#section-5) · [GCM](https://csrc.nist.gov/pubs/sp/800/38/d/final)
 
-The profile uses TLS_AES_128_GCM_SHA256, a single pinned leaf and a
-4,096-byte handshake buffer. This LAN demo uses the test DNS name
+The LAN fixture selects TLS_AES_128_GCM_SHA256 and uses the test DNS name
 `demo.ouros.test`, with a separately supplied IPv4 address.
-`PKGGET.ELF` uses this TLS profile for HTTP package downloads.
+`PKGGET.ELF` uses the same pinned trust path for HTTP package downloads.
 [Package download test](package-download.md)
 
 `UOS_SYS_RANDOM` (57) serves requests of 1 through 64 bytes into checked
 writable EL0 memory. It returns `UOS_ENORANDOM` without modifying the
 destination if the RNG200 source is unavailable. The monitor's
 `rngtest` initializes and checks the source. No random samples are
-printed. The TLS client erases its ephemeral scalar and traffic keys.
+printed. The TLS client erases its ephemeral scalars and traffic keys.
+
+## Reference-peer interoperability
+
+The client offers P-256 and X25519 key shares with
+`TLS_AES_128_GCM_SHA256` and `TLS_AES_256_GCM_SHA384`. CA mode accepts ordered
+P-256 and RSA chains anchored in an explicitly provided DER certificate.
+RSA support covers 2,048–4,096-bit, byte-aligned RSA keys, SHA-256 with
+PKCS#1 v1.5 for certificate signatures, and RSA-PSS SHA-256 for TLS
+CertificateVerify. Pinned mode uses a single self-signed P-256 leaf and
+asks the kernel to verify the enrolled fingerprint and the UTC interval.
+Both modes require usable time. The existing OurOS server profile uses
+P-256, ECDSA and AES-128-GCM.
+[TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446.html) ·
+[X25519](https://www.rfc-editor.org/rfc/rfc7748.html) ·
+[RSA signature encoding](https://www.rfc-editor.org/rfc/rfc8017.html) ·
+[X.509](https://www.rfc-editor.org/rfc/rfc5280.html)
+
+Certificates have bounded DER size, a bounded ordered chain, exact DNS SAN
+matching, and a 4,096-byte handshake buffer. Public root distribution,
+general public-Web PKIX coverage, ALPN, and resumption remain open.
+
+`scripts/test-tls13-stream.ps1` generates disposable OpenSSL certificates
+and compares the negotiated cipher, group, and signature scheme. It checks
+reference vectors, both sides of the original profile, RSA and ECDSA
+certificate chains, unsupported negotiation, invalid CA and hostname
+inputs, future, expired and unset UTC, and record authentication failure.
+The `-Qemu` switch also runs AArch64 `HTTPGET.ELF` against three forced
+reference-peer profiles. The RV64 network suite checks HTTPS and hostname
+rejection with the same TLS client source.
+[Host and QEMU driver](../scripts/test-tls13-stream.ps1) ·
+[AArch64 QEMU fixture](../scripts/test-tls13-qemu.py) ·
+[RV64 QEMU suite](../scripts/test-riscv64-network.py)
 
 ## Update the boot pendrive
 

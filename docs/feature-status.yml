@@ -272,7 +272,7 @@
   {
     "feature": "TLS and HTTPS",
     "maturity": "partial",
-    "scope": "Pinned TLS 1.3 and HTTPS package downloads worked on Pi. QEMU covers selected certificate chain handling, hostname verification and TLS services. Wider public-Web interoperability is open.",
+    "scope": "Pinned TLS 1.3 and HTTPS package downloads worked on Pi. AArch64 QEMU negotiated RSA-PSS, X25519 and AES-256-GCM against a local OpenSSL HTTPS peer. Wider public-Web and new Pi hardware coverage are open.",
     "proofs": [
       {
         "label": "Pi 5 transcript",
@@ -283,8 +283,8 @@
         "path": "proofs/pi5-pinned-cert-2026-11-22.txt"
       },
       {
-        "label": "Security regressions",
-        "path": "scripts/test-qemu-security.py"
+        "label": "TLS reference-peer tests",
+        "path": "scripts/test-tls13-stream.ps1"
       }
     ]
   },

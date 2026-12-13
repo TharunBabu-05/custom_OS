@@ -70,10 +70,14 @@ static void rounds_block(const unsigned char *rk,unsigned rounds,bool decrypt,co
 }
 static void block(const unsigned char rk[176],bool decrypt,const unsigned char in[16],unsigned char out[16],unsigned features)
 { rounds_block(rk,10,decrypt,in,out,features); }
-void aes128_prepare(struct aes128_key *state,const unsigned char key[16])
-{ expand(key,state->rounds);state->features=crypto_features(); }
-void aes128_prepared(const struct aes128_key *state,const unsigned char in[16],unsigned char out[16])
-{ block(state->rounds,false,in,out,state->features); }
+void aes_prepare(struct aes_key *state,const unsigned char *key,unsigned bytes)
+{
+    state->rounds=bytes==32 ? 14 : 10;
+    expand_key(key,bytes,state->schedule,16*(state->rounds+1));
+    state->features=crypto_features();
+}
+void aes_prepared(const struct aes_key *state,const unsigned char in[16],unsigned char out[16])
+{ rounds_block(state->schedule,state->rounds,false,in,out,state->features); }
 
 bool aes256_xts_init(struct aes256_xts *state,const unsigned char key[64])
 {

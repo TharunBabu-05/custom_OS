@@ -1,16 +1,27 @@
 #include "tls13_client.h"
 #include "ecdsa.h"
 #include "crypto.h"
+#include "aes_gcm.h"
+#include "sha384.h"
+#include "tls13_keys.h"
+#include "x25519.h"
+#include "host_assert.h"
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h>
 #include <bcrypt.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-static bool from_peer(void *unused,void *data,size_t count)
-{ (void)unused;return fread(data,1,count,stdin)==count; }
+static bool from_peer(void *context,void *data,size_t count)
+{
+    bool damage=*(bool *)context;
+    if (fread(data,1,count,stdin)!=count) { return false; }
+    if (damage && count>16) { ((unsigned char *)data)[count-1]^=1; }
+    return true;
+}
 static bool to_peer(void *unused,const void *data,size_t count)
 { (void)unused;return fwrite(data,1,count,stdout)==count && !fflush(stdout); }
 static bool random_bytes(void *unused,void *data,size_t count)
@@ -33,14 +44,88 @@ static size_t load(const char *path,unsigned char *buffer,size_t capacity)
     bool good=fgetc(file)==EOF && !ferror(file);
     fclose(file);return good ? bytes : 0;
 }
+
+static bool equals_hex(const unsigned char *value,size_t count,const char *hex)
+{
+    static const char alphabet[]="0123456789abcdef";
+    for (size_t i=0;i<count;++i) {
+        if (hex[i*2]!=alphabet[value[i]>>4] || hex[i*2+1]!=alphabet[value[i]&15]) { return false; }
+    }
+    return !hex[count*2];
+}
+
+static void vectors(void)
+{
+    const unsigned char scalar[32]={0x77,0x07,0x6d,0x0a,0x73,0x18,0xa5,0x7d,0x3c,0x16,0xc1,0x72,0x51,0xb2,0x66,0x45,
+        0xdf,0x4c,0x2f,0x87,0xeb,0xc0,0x99,0x2a,0xb1,0x77,0xfb,0xa5,0x1d,0xb9,0x2c,0x2a};
+    unsigned char peer[32]={0xde,0x9e,0xdb,0x7d,0x7b,0x7d,0xc1,0xb4,0xd3,0x5b,0x61,0xc2,0xec,0xe4,0x35,0x37,
+        0x3f,0x83,0x43,0xc8,0x5b,0x78,0x67,0x4d,0xad,0xfc,0x7e,0x14,0x6f,0x88,0x2b,0x4f};
+    unsigned char digest[48],finished[48],input[256],point[32],base[32]={9};
+    const unsigned char zero[32]={0},nonce[12]={0};
+    assert(x25519(scalar,peer,point));
+    assert(equals_hex(point,32,"4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"));
+    peer[31]|=128;
+    assert(x25519(scalar,peer,peer) && crypto_equal(point,peer,32));
+    assert(!x25519(scalar,zero,point) && crypto_equal(point,zero,32));
+    assert(x25519(scalar,base,point));
+    assert(equals_hex(point,32,"8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"));
+    memset(base,0xff,sizeof(base));base[0]=0xf6;base[31]=0x7f; /* p + 9 */
+    assert(x25519(scalar,base,base) && crypto_equal(point,base,32));
+
+    for (size_t i=0;i<sizeof(input);++i) { input[i]=(unsigned char)i; }
+    struct sha384 hash;
+    sha384_init(&hash);sha384_update(&hash,input,111);sha384_update(&hash,input+111,145);sha384_final(&hash,digest);
+    assert(equals_hex(digest,48,"ffdaebff65ed05cf400f0221c4ccfb4b2104fb6a51f87e40be6c4309386bfdec2892e9179b34632331a59592737db5c5"));
+    unsigned suite=TLS13_AES_256_GCM_SHA384;
+    tls13_suite_hash(suite,"OurOS TLS fixture",17,digest);
+    struct tls13_key_schedule keys;
+    assert(tls13_handshake_keys(suite,input,digest,&keys));
+    assert(equals_hex(keys.client,48,"ed0718acf06522b0e5aa96e568ba41f85865e41e723eb002ed2b1c2fe1bf1520dbc6d8e2573130fc8d7969f2181b2aee"));
+    assert(equals_hex(keys.server,48,"cb17e69df7002083372a9b8c89e9bf3a16e4b27735be65d74819c0414ae849ba05ce86457acf255699e6df52842f3d2d"));
+    assert(equals_hex(keys.master,48,"16d23b35c31232dd08cf8189bfb64942b4232e1b8787e94fa3fbf16413dc38ed5a7b3410e633a2cc9c790e22541ffae7"));
+    assert(tls13_suite_finished(suite,keys.client,digest,finished));
+    assert(equals_hex(finished,48,"da5decf128cdee975afcaee511ae9b432247a1ee4bbe4a475ba24b42c8803d5b1cab46df8bf555aca36c1279330ad39f"));
+
+    unsigned char block[16]={0},tag[16],copy[16];
+    assert(aes_gcm_seal(zero,32,nonce,NULL,0,block,sizeof(block),tag));
+    assert(equals_hex(block,16,"cea7403d4d606b6e074ec5d3baf39d18"));
+    assert(equals_hex(tag,16,"d0d1c8a799996bf0265b98b5d48ab919"));
+    memcpy(copy,block,sizeof(copy));tag[0]^=1;
+    assert(!aes_gcm_open(zero,32,nonce,NULL,0,copy,sizeof(copy),tag) && crypto_equal(block,copy,16));
+    tag[0]^=1;
+    assert(aes_gcm_open(zero,32,nonce,NULL,0,block,sizeof(block),tag) && crypto_equal(block,zero,16));
+    puts("PASS: X25519 shared secret and invalid peers, SHA-384, TLS HKDF, AES-256-GCM and tag rejection.");
+}
+
+static void rsa_vectors(const char *modulus_path,const char *pss_path,const char *v15_path)
+{
+    unsigned char modulus[RSA_MAX_BYTES],pss[RSA_MAX_BYTES],v15[RSA_MAX_BYTES],digest[32];
+    size_t bytes=load(modulus_path,modulus,sizeof(modulus));
+    assert(bytes==256 && load(pss_path,pss,sizeof(pss))==bytes && load(v15_path,v15,sizeof(v15))==bytes);
+    const struct rsa_public key={modulus,bytes,65537};
+    tls13_hash("OurOS RSA fixture",17,digest);
+    assert(rsa_sha256_verify(&key,digest,pss,bytes,true));
+    assert(rsa_sha256_verify(&key,digest,v15,bytes,false));
+    assert(!rsa_sha256_verify(&key,digest,v15,bytes,true));
+    assert(!rsa_sha256_verify(&key,digest,pss,bytes,false));
+    assert(!rsa_sha256_verify(&key,digest,modulus,bytes,true));
+    pss[0]^=1;
+    assert(!rsa_sha256_verify(&key,digest,pss,bytes,true));
+    puts("PASS: OpenSSL RSA-PSS and PKCS#1 signatures, wrong scheme and damaged signature rejection.");
+}
+
 int main(int argc,char **argv)
 {
+    if (argc==2 && !strcmp(argv[1],"vectors")) { vectors();return 0; }
+    if (argc==5 && !strcmp(argv[1],"rsa")) { rsa_vectors(argv[2],argv[3],argv[4]);return 0; }
     if (_setmode(_fileno(stdin),_O_BINARY)<0 || _setmode(_fileno(stdout),_O_BINARY)<0) { return 2; }
-    const struct tls13_io io={NULL,from_peer,to_peer,random_bytes};
+    bool damage=false;
+    const struct tls13_io io={&damage,from_peer,to_peer,random_bytes};
     struct tls13_channel channel;
     enum tls13_client_result result;
     unsigned char cert[PINNED_CERT_MAX],intermediate[PINNED_CERT_MAX];
     bool server=argc==5 && !strcmp(argv[1],"server");
+    enum tls13_auth_result auth=TLS13_AUTH_FORMAT;
     if (server) {
         struct tls13_certificate chain[]={{cert,load(argv[2],cert,sizeof(cert))},
             {intermediate,load(argv[3],intermediate,sizeof(intermediate))}};
@@ -49,18 +134,23 @@ int main(int argc,char **argv)
         const struct tls13_identity identity={chain,2,sign_hash,key};
         result=tls13_accept(&channel,&io,&identity);
         crypto_wipe(key,sizeof(key));
-    } else if (argc==4 && !strcmp(argv[1],"client")) {
+    } else if (argc==6 && !strcmp(argv[1],"client")) {
         struct tls13_certificate root={cert,load(argv[2],cert,sizeof(cert))};
         if (!root.bytes) { return 2; }
-        const struct tls13_roots roots={&root,1,(uint64_t)time(NULL)};
-        enum tls13_auth_result auth;
+        uint64_t now=!strcmp(argv[4],"now") ? (uint64_t)time(NULL) : strtoull(argv[4],NULL,10);
+        const struct tls13_roots roots={&root,1,now};
         result=tls13_connect(&channel,&io,argv[3],NULL,NULL,&roots,&auth);
     } else { return 2; }
-    if (result!=TLS13_CLIENT_OK) { fprintf(stderr,"TLS handshake result=%u\n",(unsigned)result);return 3; }
+    if (result!=TLS13_CLIENT_OK) {
+        fprintf(stderr,"TLS handshake result=%u auth=%u\n",(unsigned)result,(unsigned)auth);
+        return 3;
+    }
+    fprintf(stderr,"TLS negotiated suite=%04x group=%u signature=%04x\n",channel.suite,channel.group,channel.signature_scheme);
     static const char request[]="interop TLS check";
     char reply[sizeof(request)];
     size_t offset=0;
     if (!server && !tls13_write(&channel,request,sizeof(request))) { return 4; }
+    damage=!server && !strcmp(argv[5],"damage");
     while (offset<sizeof(reply)) {
         int64_t n=tls13_read(&channel,reply+offset,sizeof(reply)-offset);
         if (n<=0) { return 5; }

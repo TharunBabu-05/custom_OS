@@ -63,12 +63,12 @@ static void counter(unsigned char block[16],const unsigned char nonce[12],uint32
     for (unsigned i=0;i<4;++i) { block[12+i]=(unsigned char)(index>>(24-8*i)); }
 }
 
-static void ctr(const struct aes128_key *key,const unsigned char nonce[12],unsigned char *data,size_t bytes)
+static void ctr(const struct aes_key *key,const unsigned char nonce[12],unsigned char *data,size_t bytes)
 {
     unsigned char block[16];
     for (uint32_t index=2;bytes;++index) {
         counter(block,nonce,index);
-        aes128_prepared(key,block,block);
+        aes_prepared(key,block,block);
         size_t n=bytes<16 ? bytes : 16;
         for (size_t i=0;i<n;++i) { data[i]^=block[i]; }
         data+=n;
@@ -77,11 +77,11 @@ static void ctr(const struct aes128_key *key,const unsigned char nonce[12],unsig
     crypto_wipe(block,sizeof(block));
 }
 
-static void auth(const struct aes128_key *key,const unsigned char nonce[12],const void *aad,size_t aad_bytes,
+static void auth(const struct aes_key *key,const unsigned char nonce[12],const void *aad,size_t aad_bytes,
     const void *data,size_t bytes,unsigned char tag[16])
 {
     unsigned char h[16]={0},sum[16]={0},lengths[16],first[16];
-    aes128_prepared(key,h,h);
+    aes_prepared(key,h,h);
     ghash(sum,h,aad,aad_bytes,key->features);
     ghash(sum,h,data,bytes,key->features);
     for (unsigned i=0;i<8;++i) {
@@ -90,7 +90,7 @@ static void auth(const struct aes128_key *key,const unsigned char nonce[12],cons
     }
     ghash(sum,h,lengths,sizeof(lengths),key->features);
     counter(first,nonce,1);
-    aes128_prepared(key,first,first);
+    aes_prepared(key,first,first);
     for (unsigned i=0;i<16;++i) { tag[i]=first[i]^sum[i]; }
     crypto_wipe(h,sizeof(h));
     crypto_wipe(sum,sizeof(sum));
@@ -101,25 +101,25 @@ static bool valid(const void *key,const void *nonce,const void *aad,size_t aad_b
     const void *data,size_t bytes,const void *tag)
 { return key && nonce && (aad || !aad_bytes) && (data || !bytes) && tag && bytes<=16640 && aad_bytes<=16640; }
 
-bool aes128_gcm_seal(const unsigned char key[16],const unsigned char nonce[12],
+bool aes_gcm_seal(const unsigned char *key,unsigned key_bytes,const unsigned char nonce[12],
     const void *aad,size_t aad_bytes,void *data,size_t bytes,unsigned char tag[16])
 {
-    if (!valid(key,nonce,aad,aad_bytes,data,bytes,tag)) { return false; }
-    struct aes128_key schedule;
-    aes128_prepare(&schedule,key);
+    if ((key_bytes!=16 && key_bytes!=32) || !valid(key,nonce,aad,aad_bytes,data,bytes,tag)) { return false; }
+    struct aes_key schedule;
+    aes_prepare(&schedule,key,key_bytes);
     ctr(&schedule,nonce,data,bytes);
     auth(&schedule,nonce,aad,aad_bytes,data,bytes,tag);
     crypto_wipe(&schedule,sizeof(schedule));
     return true;
 }
 
-bool aes128_gcm_open(const unsigned char key[16],const unsigned char nonce[12],
+bool aes_gcm_open(const unsigned char *key,unsigned key_bytes,const unsigned char nonce[12],
     const void *aad,size_t aad_bytes,void *data,size_t bytes,const unsigned char tag[16])
 {
-    if (!valid(key,nonce,aad,aad_bytes,data,bytes,tag)) { return false; }
+    if ((key_bytes!=16 && key_bytes!=32) || !valid(key,nonce,aad,aad_bytes,data,bytes,tag)) { return false; }
     unsigned char expected[16];
-    struct aes128_key schedule;
-    aes128_prepare(&schedule,key);
+    struct aes_key schedule;
+    aes_prepare(&schedule,key,key_bytes);
     auth(&schedule,nonce,aad,aad_bytes,data,bytes,expected);
     bool ok=crypto_equal(tag,expected,sizeof(expected));
     crypto_wipe(expected,sizeof(expected));
@@ -127,3 +127,11 @@ bool aes128_gcm_open(const unsigned char key[16],const unsigned char nonce[12],
     crypto_wipe(&schedule,sizeof(schedule));
     return ok;
 }
+
+bool aes128_gcm_seal(const unsigned char key[16],const unsigned char nonce[12],
+    const void *aad,size_t aad_bytes,void *data,size_t bytes,unsigned char tag[16])
+{ return aes_gcm_seal(key,16,nonce,aad,aad_bytes,data,bytes,tag); }
+
+bool aes128_gcm_open(const unsigned char key[16],const unsigned char nonce[12],
+    const void *aad,size_t aad_bytes,void *data,size_t bytes,const unsigned char tag[16])
+{ return aes_gcm_open(key,16,nonce,aad,aad_bytes,data,bytes,tag); }

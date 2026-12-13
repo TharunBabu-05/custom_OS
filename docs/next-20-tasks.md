@@ -134,3 +134,5 @@ Work through one batch of five at a time. Mark a task complete after its
 stated checks pass. Record the test revision and link the logs or Pi capture.
 Each completed batch ends with a verified ZIP for the affected OS targets and
 a commit message. The repository owner handles the push.
+
+The next phase continues with [tasks 46–85](next-40-tasks.md).
