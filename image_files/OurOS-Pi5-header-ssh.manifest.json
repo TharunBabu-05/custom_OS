@@ -1,0 +1,29 @@
+{
+  "architecture": "aarch64",
+  "archive": {
+    "name": "OurOS-Pi5-header-ssh.zip",
+    "sha256": "ee4557783b2fd37cb6901e1955f7dd781d127b4f331c1a85703bfadd5fdda79b"
+  },
+  "boot_kernels": {
+    "1": "3baf263cc1ec46668b520b244501557ebebc61566c92065237bf702151272e43",
+    "4": "3baf263cc1ec46668b520b244501557ebebc61566c92065237bf702151272e43"
+  },
+  "disk": "OurOS-Pi5-header-ssh.img",
+  "filesystem": {
+    "features": 3,
+    "format": "OurFS v7"
+  },
+  "payloads": {
+    "OurOS-Pi5-header-ssh.img": {
+      "bytes": 398458880,
+      "sha256": "98b97d82e0ba54f5fbcbf18f528c042e23c857c3d266aa022838d971d7f119ae"
+    }
+  },
+  "schema": 1,
+  "source": {
+    "inputs_sha256": "e9a83b80d703b3a3b548ea6bea11e2be7c99c4f56e2ebd05a342869031f49ec6",
+    "revision": "02b3001b7e1e5d389b1edea43055cf6317caeff2",
+    "working_tree_modified": true
+  },
+  "target": "pi5"
+}

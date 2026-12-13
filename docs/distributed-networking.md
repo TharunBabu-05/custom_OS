@@ -30,6 +30,33 @@ authenticated transit sources. It is intended for a controlled network with
 explicit routing, and drops forwarding packets when the hop limit expires.
 [ChaCha20-Poly1305 specification](https://www.rfc-editor.org/rfc/rfc8439.html)
 
+## OpenSSH interoperability
+
+OurOS negotiates ECDH and ECDSA on NIST P-256 with
+`aes128-gcm@openssh.com`. Each rekey derives new traffic keys
+from the fresh exchange hash and the original session identifier. Both
+peers can initiate a rekey, and failed exchanges close the connection.
+[SSH transport](https://www.rfc-editor.org/rfc/rfc4253.html) ·
+[Elliptic curve negotiation](https://www.rfc-editor.org/rfc/rfc5656.html)
+
+On the SSH client, `ssh trustfile /boot/KNOWN.TXT` validates and replaces
+`/data/known_hosts`. Use the `system` argument in place of the raw
+host public key to require a matching entry. Import plain ECDSA entries with
+an exact host, or `[host]:port` for a non-default port. The command requires
+UID 0. An absent or changed key closes the connection before the user key
+is sent.
+
+On the server, `ssh listen-account PORT USER HOST-KEY AUTH-PUBLIC.BIN`
+uses an existing OurOS account for the authenticated shell. The authorized
+public key is a 64-byte P-256 point located on `/boot` or an
+administrator-controlled path under `/data/.ssh`. The listener reloads
+the file for each new session. Each session gets its own process and can
+use a pipe-backed command or a PTY. The client/server wire fixture forces
+rekey from either side, checks byte-for-byte payload parity, and exercises
+EOF and command exit status.
+[SSH connection protocol](https://www.rfc-editor.org/rfc/rfc4254.html) ·
+[OpenSSH interoperability harness](../scripts/test-ssh-interop.py)
+
 ## Discovery and IPv6 configuration
 
 ```text

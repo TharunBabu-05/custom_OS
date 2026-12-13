@@ -217,6 +217,7 @@ static enum fs_result write_gate(const char *path)
 {
     if (unprivileged()) {
         if (security_locked(path) || app_locked(path) || package_locked(path) ||
+            prefixed("/data/known_hosts",path) || prefixed("/data/.ssh",path) ||
             same(path,"/data/.tlsroots") ||
             prefixed("/exchange",path) || prefixed("/boot",path)) { return FS_ACCESS; }
     }

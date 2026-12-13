@@ -79,6 +79,21 @@ bool accounts_authenticate(const char *username,const void *pass,size_t bytes,st
     crypto_wipe(digest,sizeof(digest));crypto_wipe(&db,sizeof(db));return ok;
 }
 
+bool accounts_lookup(const char *username,struct uos_credentials *out)
+{
+    struct database db={0};
+    bool found=false;
+    if (valid_name(username) && load(&db,false)) {
+        for (unsigned i=0;i<ACCOUNT_LIMIT;++i) {
+            const struct record *r=&db.records[i];
+            if (!same(r->name,username)) { continue; }
+            *out=(struct uos_credentials){.uid=r->uid,.gid=r->gid,.capabilities=r->capabilities};
+            found=true;break;
+        }
+    }
+    crypto_wipe(&db,sizeof(db));return found;
+}
+
 bool accounts_command(const char *line)
 {
     const char *verb="accountadd",*end=line;

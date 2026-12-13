@@ -1,0 +1,34 @@
+{
+  "architecture": "aarch64",
+  "archive": {
+    "name": "OurOS-QEMU-AArch64-ssh.zip",
+    "sha256": "d506d2d8d4e5b91601b6ec15156a990baae5af6159a56ba5a89307e5685378e7"
+  },
+  "boot_kernels": {},
+  "disk": "OurOS-QEMU-AArch64-ssh-root.img",
+  "filesystem": {
+    "features": 3,
+    "format": "OurFS v7"
+  },
+  "payloads": {
+    "OurOS-QEMU-AArch64-ssh-root.img": {
+      "bytes": 134217728,
+      "sha256": "dd59921e6ad58c3face599cf7469971a13ee3a89c1e0b7828f08919dc7b4ae62"
+    },
+    "kernel.bin": {
+      "bytes": 1174152,
+      "sha256": "ac4689026a5d92699c2fb9b431d9320ff80b5dd3c1da0c11233ad0f3c0b15d54"
+    },
+    "kernel.elf": {
+      "bytes": 6380608,
+      "sha256": "beb932cec7915690ba3328d9d79540dc1ec03709e4dbd6473637f9fac82f8357"
+    }
+  },
+  "schema": 1,
+  "source": {
+    "inputs_sha256": "e9a83b80d703b3a3b548ea6bea11e2be7c99c4f56e2ebd05a342869031f49ec6",
+    "revision": "02b3001b7e1e5d389b1edea43055cf6317caeff2",
+    "working_tree_modified": true
+  },
+  "target": "aarch64"
+}

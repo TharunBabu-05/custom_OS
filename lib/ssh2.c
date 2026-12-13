@@ -49,9 +49,10 @@ static void increment_nonce(uint8_t nonce[12])
 {
     for (unsigned i=12;i>4;--i) { if (++nonce[i-1]) { break; } }
 }
-bool ssh_send(struct ssh_peer *p,const struct ssh_message *message)
+static bool send_packet(struct ssh_peer *p,const struct ssh_message *message)
 {
-    if (message->bad || !message->n || message->n>SSH_PACKET_LIMIT-32) { return false; }
+    if (p->failed || message->bad || !message->n || message->n>SSH_PACKET_LIMIT-32 ||
+        p->tx_bytes>=(1ULL<<30)) { return false; }
     bool secure=p->tx.active;
     unsigned align=secure ? 16 : 8;
     size_t body=message->n+1,pad=align-(body+(secure ? 0 : 4))%align;
@@ -64,13 +65,14 @@ bool ssh_send(struct ssh_peer *p,const struct ssh_message *message)
         if (!aes128_gcm_seal(p->tx.key,p->tx.nonce,p->wire,4,p->wire+4,body,p->wire+4+body)) { return false; }
         increment_nonce(p->tx.nonce);
     }
+    p->tx_bytes+=body;
     return p->io.write(p->io.context,p->wire,4+body+(secure ? 16 : 0));
 }
-bool ssh_receive(struct ssh_peer *p,struct ssh_fields *message)
+static bool receive_packet(struct ssh_peer *p,struct ssh_fields *message)
 {
     bool secure=p->rx.active;
     for (unsigned i=0;i<16;++i) {
-        if (!p->io.read(p->io.context,p->wire,4)) { return false; }
+        if (p->failed || p->rx_bytes>=(1ULL<<30) || !p->io.read(p->io.context,p->wire,4)) { return false; }
         uint32_t size=net_be32(p->wire);
         if (size<6 || size>SSH_PACKET_LIMIT || (secure ? size%16 : (size+4)%8) ||
             !p->io.read(p->io.context,p->wire+4,size+(secure ? 16 : 0))) { return false; }
@@ -79,6 +81,7 @@ bool ssh_receive(struct ssh_peer *p,struct ssh_fields *message)
             increment_nonce(p->rx.nonce);
         }
         unsigned padding=p->wire[4],type=p->wire[5];
+        p->rx_bytes+=size;
         if (padding<4 || padding>=size-1 || type==1) { return false; }
         if (type==2 || type==4) { continue; }
         *message=(struct ssh_fields){p->wire+5,size-1-padding,false};
@@ -204,49 +207,55 @@ static bool exchange_ident(struct ssh_peer *p,uint8_t *line,size_t *n)
     }
     return false;
 }
-static void derive(const struct ssh_message *secret,const uint8_t exchange[32],uint8_t label,uint8_t *out,size_t size)
+static void derive(const struct ssh_message *secret,const uint8_t exchange[32],const uint8_t session[32],
+                   uint8_t label,uint8_t *out,size_t size)
 {
     struct sha256 h;
     uint8_t key[32];
     sha256_init(&h);sha256_update(&h,secret->p,secret->n);sha256_update(&h,exchange,32);
-    sha256_update(&h,&label,1);sha256_update(&h,exchange,32);sha256_final(&h,key);
+    sha256_update(&h,&label,1);sha256_update(&h,session,32);sha256_final(&h,key);
     memcpy(out,key,size);crypto_wipe(key,sizeof(key));
 }
-static bool setup_keys(struct ssh_peer *p,bool server,const struct ssh_message *secret)
+static bool setup_keys(struct ssh_peer *p,bool server,const struct ssh_message *secret,const uint8_t exchange[32])
 {
     uint8_t command=21;
     struct ssh_message send={&command,1,1,false};
     struct ssh_fields recv;
-    if (!ssh_send(p,&send)) { return false; }
-    derive(secret,p->session,server ? 'B' : 'A',p->tx.nonce,12);
-    derive(secret,p->session,server ? 'D' : 'C',p->tx.key,16);
+    if (!send_packet(p,&send)) { return false; }
+    derive(secret,exchange,p->session,server ? 'B' : 'A',p->tx.nonce,12);
+    derive(secret,exchange,p->session,server ? 'D' : 'C',p->tx.key,16);
     p->tx.active=true;
-    if (!ssh_receive(p,&recv) || ssh_byte(&recv)!=21 || !ssh_end(&recv)) { return false; }
-    derive(secret,p->session,server ? 'A' : 'B',p->rx.nonce,12);
-    derive(secret,p->session,server ? 'C' : 'D',p->rx.key,16);
+    p->tx_bytes=0;
+    if (!receive_packet(p,&recv) || ssh_byte(&recv)!=21 || !ssh_end(&recv)) { return false; }
+    derive(secret,exchange,p->session,server ? 'A' : 'B',p->rx.nonce,12);
+    derive(secret,exchange,p->session,server ? 'C' : 'D',p->rx.key,16);
     p->rx.active=true;
+    p->rx_bytes=0;
+    ++p->exchanges;
     return true;
 }
-static void exchange_hash(struct ssh_peer *p,bool server,const struct sha256 *prefix,struct ssh_fields key,
-                          struct ssh_fields remote,const uint8_t local[65],const struct ssh_message *secret)
+static void exchange_hash(bool server,const struct sha256 *prefix,struct ssh_fields key,
+                          struct ssh_fields remote,const uint8_t local[65],const struct ssh_message *secret,
+                          uint8_t exchange[32])
 {
     struct sha256 h=*prefix;
     struct ssh_fields pub={local,65,false};
     hash_string(&h,key);hash_string(&h,server ? remote : pub);hash_string(&h,server ? pub : remote);
-    sha256_update(&h,secret->p,secret->n);sha256_final(&h,p->session);
+    sha256_update(&h,secret->p,secret->n);sha256_final(&h,exchange);
 }
 static bool key_exchange(struct ssh_peer *p,bool server,const uint8_t identity[],const struct sha256 *prefix,
-                         const uint8_t scalar[32],const uint8_t public[65],struct ssh_message *secret,const struct ssh_signer *signer)
+                         const uint8_t scalar[32],const uint8_t public[65],struct ssh_message *secret,
+                         const struct ssh_signer *signer,uint8_t exchange[32])
 {
     uint8_t packet[384],shared[64],digest[32],keybuf[128],host[65];
     struct ssh_message out={.p=packet,.cap=sizeof(packet)};
     struct ssh_fields message,key,point,sig={0};
     if (!server) {
         ssh_push_byte(&out,30);ssh_push_string(&out,public,65);
-        if (!ssh_send(p,&out)) { return false; }
+        if (!send_packet(p,&out)) { return false; }
         out.n=0;
     }
-    if (!ssh_receive(p,&message) || ssh_byte(&message)!=(server ? 30 : 31)) { return false; }
+    if (!receive_packet(p,&message) || ssh_byte(&message)!=(server ? 30 : 31)) { return false; }
     struct ssh_message blob={.p=keybuf,.cap=sizeof(keybuf)};
     if (server) {
         if (signer) {
@@ -264,36 +273,118 @@ static bool key_exchange(struct ssh_peer *p,bool server,const uint8_t identity[]
         !p256_multiply(scalar,point.p+1,shared)) { return false; }
     mpint(secret,shared);crypto_wipe(shared,sizeof(shared));
     if (secret->bad) { return false; }
-    exchange_hash(p,server,prefix,key,point,public,secret);
-    hash(p->session,sizeof(p->session),digest);
+    exchange_hash(server,prefix,key,point,public,secret,exchange);
+    hash(exchange,32,digest);
     if (server) {
         ssh_push_byte(&out,31);ssh_push_string(&out,key.p,key.n);ssh_push_string(&out,public,65);
-        return signature(p,&out,identity,digest,signer) && ssh_send(p,&out);
+        return signature(p,&out,identity,digest,signer) && send_packet(p,&out);
     }
     return verify(sig,identity,digest);
 }
-static bool handshake(struct ssh_peer *p,bool server,const uint8_t identity[],const struct ssh_signer *signer)
+static bool negotiate(struct ssh_peer *p,const struct ssh_fields *initiator)
 {
-    uint8_t line[255],buffer[384],cookie[16],scalar[32],public[65],shared[37];
-    size_t n;
-    if (!exchange_ident(p,line,&n) || !p->io.random(p->io.context,cookie,sizeof(cookie))) { return false; }
+    uint8_t buffer[384],cookie[16],scalar[32],public[65],shared[37],exchange[32];
+    if (!p->io.random(p->io.context,cookie,sizeof(cookie))) { return false; }
     struct ssh_message out={.p=buffer,.cap=sizeof(buffer)};
     ssh_push_byte(&out,20);push(&out,cookie,sizeof(cookie));
     const char *names[]={kex_name,key_name,cipher_name,cipher_name,mac_name,mac_name,"none","none","",""};
     for (unsigned i=0;i<10;++i) { ssh_push_text(&out,names[i]); }
     ssh_push_byte(&out,0);ssh_push_uint(&out,0);
-    struct ssh_fields remote;
-    if (!ssh_send(p,&out) || !ssh_receive(p,&remote) || !lists(remote)) { return false; }
-    struct ssh_fields here={buffer,out.n,false},ours={(const uint8_t *)ident,sizeof(ident)-1,false},theirs={line,n,false};
-    struct sha256 prefix;
-    sha256_init(&prefix);hash_string(&prefix,server ? theirs : ours);hash_string(&prefix,server ? ours : theirs);
-    hash_string(&prefix,server ? remote : here);hash_string(&prefix,server ? here : remote);
+    struct ssh_fields remote,here={buffer,out.n,false};
+    struct sha256 prefix=p->versions;
+    if (!p->server) { hash_string(&prefix,here); }
+    if (initiator) {
+        remote=*initiator;
+        if (!lists(remote)) { return false; }
+        hash_string(&prefix,remote);
+        if (!send_packet(p,&out)) { return false; }
+    } else {
+        if (!send_packet(p,&out)) { return false; }
+        for (;;) {
+            if (!receive_packet(p,&remote)) { return false; }
+            if (remote.p[0]==20) { break; }
+            if (!p->exchanges || remote.n+4>sizeof(p->queued)-p->queued_end) { return false; }
+            net_put32(p->queued+p->queued_end,(uint32_t)remote.n);
+            memcpy(p->queued+p->queued_end+4,remote.p,remote.n);
+            p->queued_end+=4+remote.n;
+        }
+        if (!lists(remote)) { return false; }
+        hash_string(&prefix,remote);
+    }
+    if (p->server) { hash_string(&prefix,here); }
     struct ssh_message secret={.p=shared,.cap=sizeof(shared)};
-    bool ok=random_scalar(p,scalar) && public_key(scalar,public) && key_exchange(p,server,identity,&prefix,scalar,public,&secret,signer);
+    const struct ssh_signer *signer=p->signer.sign ? &p->signer : NULL;
+    bool ok=random_scalar(p,scalar) && public_key(scalar,public) &&
+        key_exchange(p,p->server,p->identity,&prefix,scalar,public,&secret,signer,exchange);
     crypto_wipe(scalar,sizeof(scalar));
-    if (ok) { ok=setup_keys(p,server,&secret); }
+    if (ok) {
+        if (!p->exchanges) { memcpy(p->session,exchange,sizeof(p->session)); }
+        ok=setup_keys(p,p->server,&secret,exchange);
+    }
     crypto_wipe(shared,sizeof(shared));
     return ok;
+}
+
+static bool fail_transport(struct ssh_peer *p)
+{
+    p->failed=true;
+    crypto_wipe(&p->tx,sizeof(p->tx));crypto_wipe(&p->rx,sizeof(p->rx));
+    return false;
+}
+
+static bool handshake(struct ssh_peer *p,bool server,const uint8_t identity[],const struct ssh_signer *signer)
+{
+    uint8_t line[255];size_t n;
+    if (!exchange_ident(p,line,&n)) { return fail_transport(p); }
+    struct ssh_fields ours={(const uint8_t *)ident,sizeof(ident)-1,false},theirs={line,n,false};
+    sha256_init(&p->versions);
+    hash_string(&p->versions,server ? theirs : ours);hash_string(&p->versions,server ? ours : theirs);
+    p->server=server;p->identity=identity;
+    if (signer) { p->signer=*signer; }
+    return negotiate(p,NULL) || fail_transport(p);
+}
+
+bool ssh_send(struct ssh_peer *p,const struct ssh_message *message)
+{
+    uint64_t limit=p->rekey_after ? p->rekey_after : (1ULL<<29);
+    if (p->exchanges && !p->failed && p->tx_bytes>=limit && !negotiate(p,NULL)) {
+        return fail_transport(p);
+    }
+    return send_packet(p,message);
+}
+
+bool ssh_pending(const struct ssh_peer *p)
+{ return p->queued_read<p->queued_end; }
+
+bool ssh_receive(struct ssh_peer *p,struct ssh_fields *message)
+{
+    for (unsigned tries=0;tries<8;++tries) {
+        if (p->failed) { break; }
+        if (ssh_pending(p)) {
+            size_t bytes=net_be32(p->queued+p->queued_read);
+            memcpy(p->wire,p->queued+p->queued_read+4,bytes);
+            p->queued_read+=bytes+4;
+            if (!ssh_pending(p)) { p->queued_read=p->queued_end=0; }
+            *message=(struct ssh_fields){p->wire,bytes,false};
+        } else if (!receive_packet(p,message)) { break; }
+        unsigned type=message->p[0];
+        if (type==20 && p->exchanges) {
+            if (!negotiate(p,message)) { break; }
+            continue;
+        }
+        if (type==80 && p->exchanges) {
+            struct ssh_fields request=*message;
+            (void)ssh_byte(&request);
+            struct ssh_fields name=ssh_string(&request);
+            uint8_t reply=ssh_byte(&request);
+            uint8_t denied=82;
+            struct ssh_message failure={&denied,1,1,false};
+            if (!name.n || request.bad || reply>1 || (reply && !ssh_send(p,&failure))) { break; }
+            continue;
+        }
+        return true;
+    }
+    return fail_transport(p);
 }
 
 bool ssh_handshake(struct ssh_peer *p,bool server,const uint8_t identity[])
@@ -381,4 +472,96 @@ bool ssh_authenticate(struct ssh_peer *p,bool server,const char *username,const 
 bool ssh_authenticate_signer(struct ssh_peer *p,const char *username,const struct ssh_signer *signer)
 {
     return signer && signer->public_key && signer->sign && authenticate(p,false,username,NULL,signer);
+}
+
+static struct ssh_fields host_word(const uint8_t **at,const uint8_t *end)
+{
+    while (*at<end && (**at==' ' || **at=='\t')) { ++*at; }
+    const uint8_t *start=*at;
+    while (*at<end && **at!=' ' && **at!='\t') { ++*at; }
+    return (struct ssh_fields){start,(size_t)(*at-start),false};
+}
+
+static bool decode_host_key(struct ssh_fields text,uint8_t key[64])
+{
+    static const char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    /* The supported SSH ECDSA blob is exactly 104 bytes, with one '='. */
+    uint8_t decoded[104];
+    if (text.n!=140 || text.p[139]!='=') { return false; }
+    unsigned accumulator=0,bits=0,used=0;
+    for (size_t i=0;i<text.n-1;++i) {
+        const char *digit=memchr(alphabet,text.p[i],64);
+        if (!digit) { return false; }
+        accumulator=(accumulator<<6)|(unsigned)(digit-alphabet);bits+=6;
+        if (bits>=8) { bits-=8;decoded[used++]=(uint8_t)(accumulator>>bits); }
+    }
+    if (used!=sizeof(decoded) || (accumulator&((1u<<bits)-1))) { return false; }
+    struct ssh_fields point=key_point((struct ssh_fields){decoded,used,false});
+    if (point.bad || !p256_point_valid(point.p+1)) { return false; }
+    memcpy(key,point.p+1,64);return true;
+}
+
+static bool host_field(struct ssh_fields field)
+{
+    size_t start=0,end=field.n;
+    if (!end || end>262) { return false; }
+    if (field.p[0]=='[') {
+        while (start<end && field.p[start]!=']') { ++start; }
+        if (start<2 || end-start<3 || field.p[start+1]!=':') { return false; }
+        unsigned port=0;
+        for (size_t i=start+2;i<end;++i) {
+            unsigned digit=(unsigned)field.p[i]-'0';
+            if (digit>9 || port>(65535-digit)/10) { return false; }
+            port=port*10+digit;
+        }
+        if (!port || (end-start>3 && field.p[start+2]=='0')) { return false; }
+        end=start;start=1;
+    }
+    for (size_t i=start;i<end;++i) {
+        unsigned c=field.p[i];
+        if (!((c>='a' && c<='z') || (c>='A' && c<='Z') ||
+            (c>='0' && c<='9') || c=='.' || c=='-')) { return false; }
+    }
+    return true;
+}
+
+bool ssh_known_hosts(const void *data,size_t bytes,const char *host,unsigned port,uint8_t key[64])
+{
+    char target[263];
+    if (!data || !bytes || bytes>4096 || (host && (!key || !port || port>65535 || strlen(host)>253))) { return false; }
+    if (host) {
+        size_t at=0,n=strlen(host);
+        if (port!=22) { target[at++]='['; }
+        memcpy(target+at,host,n);at+=n;
+        if (port!=22) {
+            target[at++]=']';target[at++]=':';
+            char digits[5];size_t used=0;
+            do { digits[used++]=(char)('0'+port%10);port/=10; } while (port);
+            while (used) { target[at++]=digits[--used]; }
+        }
+        target[at]=0;
+    }
+    const uint8_t *line=data,*end=line+bytes;
+    struct ssh_fields seen[32];
+    size_t rows=0;
+    bool found=false;
+    while (line<end) {
+        const uint8_t *next=memchr(line,'\n',(size_t)(end-line));
+        const uint8_t *limit=next ? next : end;
+        if (limit>line && limit[-1]=='\r') { --limit; }
+        struct ssh_fields name=host_word(&line,limit);
+        if (name.n && name.p[0]!='#') {
+            if (rows==sizeof(seen)/sizeof(seen[0]) || !host_field(name) ||
+                !ssh_equal(host_word(&line,limit),key_name)) { return false; }
+            for (size_t i=0;i<rows;++i) {
+                if (seen[i].n==name.n && !memcmp(seen[i].p,name.p,name.n)) { return false; }
+            }
+            seen[rows++]=name;
+            uint8_t candidate[64];
+            if (!decode_host_key(host_word(&line,limit),candidate)) { return false; }
+            if (host && ssh_equal(name,target)) { memcpy(key,candidate,64);found=true; }
+        }
+        line=next ? next+1 : end;
+    }
+    return host ? found : rows!=0;
 }

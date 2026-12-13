@@ -58,6 +58,35 @@ unsigned proc_syscall_rule(const uint8_t *rules,const struct exception_frame *f)
     return rules && f->vector==8 && f->esr==UINT64_C(0x56000000) && f->x[8]<=UOS_SYS_LAST ? rules[f->x[8]] : 0;
 }
 
+static int64_t assume_account(struct process *p,uint64_t address)
+{
+    if (p!=proc_address_space(p) || p->uid || p->namespaces.ipc || p->namespaces.mount ||
+        proc_pid_namespace(p) || proc_has_children() || proc_thread_count(p) ||
+        p->stdin_handle || p->stdout_handle || p->pipe_stage) {
+        return UOS_EACCES;
+    }
+    struct uos_assume_account request;
+    if (!proc_user_range(p,address,sizeof(request),false)) { return UOS_EFAULT; }
+    proc_user_copy(p,address,&request,sizeof(request),false);
+    struct uos_credentials account;
+    if (!accounts_lookup(request.name,&account)) { return UOS_EACCES; }
+    /* Carry only the pipes or PTY selected as the new account's terminal. */
+    for (unsigned i=0;i<3;++i) {
+        if (p->numbered[i].kind!=FD_LOCAL || !(p->numbered[i].flags&(NUMBERED_PIPE|NUMBERED_PTY))) {
+            return UOS_EACCES;
+        }
+    }
+    if (!user_vm_restrict(&p->vm,p->asid)) { return UOS_EBUSY; }
+    int64_t changed=restrict_policy(p,p->permissions&account.capabilities);
+    if (changed) { return changed; }
+    for (unsigned i=3;i<UOS_NUMBERED_FD_MAX;++i) { proc_numbered_close(p,i); }
+    proc_close_process_files(p->owner);proc_close_sockets(p->owner);proc_ipc_discard(p);keyring_drop(p->owner);
+    p->uid=account.uid;p->gid=account.gid;p->file_mask=077;
+    proc_copy(p->cwd,"/",2);
+    app_env_init(&p->environment);
+    return 0;
+}
+
 static int64_t credential_call(struct process *p,uint64_t action,uint64_t address)
 {
     struct process *space=proc_address_space(p);
@@ -66,6 +95,7 @@ static int64_t credential_call(struct process *p,uint64_t action,uint64_t addres
         if (!proc_user_range(p,address,sizeof(info),true)) { return UOS_EFAULT; }
         proc_user_copy(p,address,&info,sizeof(info),true);return 0;
     }
+    if (action==UOS_CREDENTIAL_ASSUME) { return assume_account(p,address); }
     if (action!=UOS_CREDENTIAL_LOGIN || !proc_user_range(p,address,sizeof(struct uos_login),false)) { return UOS_EFAULT; }
     if (p->namespaces.ipc) { return UOS_EACCES; }
     if (p!=space || proc_current!=proc_terminal_owner_on(p->vt) || !proc_terminal_can_read(p) ||

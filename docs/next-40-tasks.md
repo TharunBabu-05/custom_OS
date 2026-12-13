@@ -104,6 +104,14 @@ each direction. Keep credentials and test keys confined to disposable fixtures.
 
 Do 56 before 57–59. Exercise 60 over the authenticated sessions from 58–59.
 
+Local verification covered both directions with stock OpenSSH. The AArch64
+QEMU guest accepted an authorized account, ran overlapping command and PTY
+sessions, handled live window resize and stdin EOF, rejected a removed key,
+and transferred 96 KiB with low rekey limits. After an injected write failure
+and reboot, the SSH client connected using the prior `known_hosts` entry.
+The host fixture also forced rekeys from each side and interrupted a rekey.
+[SSH test harness](../scripts/test-ssh-interop.py)
+
 ## Batch 13 · DNS, IPv6 and packet policy
 
 Extend the existing dual-stack QEMU networking path using local DNS servers

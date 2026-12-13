@@ -29,6 +29,7 @@ bool tls_net_peer(const char *address,const char *port,struct uos_tcp_peer *peer
     unsigned number=decimal(&port,65535);
     if (!number || number>65535 || *port) { return false; }
     peer->port=(uint16_t)number;
+    peer->reserved=0;
     return true;
 }
 

@@ -204,6 +204,8 @@ jobs:
           python scripts/test-qemu-security.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-tls13-stream.ps1 -HostCompiler $env:OUROS_HOST_CC -Qemu
+          python scripts/test-ssh-interop.py --host-compiler $env:OUROS_HOST_CC --qemu
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-toolchain-qemu.py --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-native-tools.py --image $image
