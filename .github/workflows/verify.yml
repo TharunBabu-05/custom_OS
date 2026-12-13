@@ -22,6 +22,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/syscall-abi.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p release_proof_test.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   windows-qemu:
     runs-on: windows-latest
@@ -89,6 +91,8 @@ jobs:
           python scripts/test-release-qemu.py --acceptance-zip $acceptanceZip
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-v7-workload.py $releaseImage --host-compiler $env:OUROS_HOST_CC
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-v7-scale.py $releaseImage --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Remove-Item -LiteralPath $releaseImage
           python scripts/test-toolchain-qemu.py --fixtures build/handoff-test/toolchain-fixtures
@@ -212,6 +216,7 @@ jobs:
             build/handoff-test/smp-lifecycle.log
             build/handoff-test/release-qemu/**/*.log
             build/handoff-test/v7-workload/**/*.log
+            build/handoff-test/v7-scale/**/*.log
             build/handoff-test/cluster-ssh.pcap
           if-no-files-found: ignore
 
@@ -285,20 +290,6 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Set-ExecutionPolicy -Scope Process Bypass -Force
           & scripts/setup-windows.ps1
-      - name: Verify RV64 boot, shared libraries, storage and networking
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Set-ExecutionPolicy -Scope Process Bypass -Force
-          & scripts/build-riscv64.ps1 -Test
-          python scripts/test-riscv64-network.py .dist/qemu/qemu-system-riscv64.exe build/riscv64-virt/OurOS-QEMU-RV64.img build/riscv64-virt
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Verify x86_64 SMP, VirtIO and Ring 3 shell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Set-ExecutionPolicy -Scope Process Bypass -Force
-          & scripts/build-x86_64.ps1 -Test
-          python scripts/test-x86-smp-repeat.py build/x86_64-virt/OurOS-QEMU-x86_64.img build/x86_64-virt/OurOS-QEMU-x86_64-root.img
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Cross-build with Clang and run sanitized host suites
         env:
           ASAN_OPTIONS: halt_on_error=1
@@ -316,20 +307,95 @@ jobs:
           $result | Write-Output
           $image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
           if (!$image) { throw 'Missing verified test image' }
-          python scripts/test-cross-arch.py --image $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-diagnostics.py $image --kernel build/clang/handoff-test/kernel.elf --only fuzz
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-host.ps1 -HostCompiler (Resolve-Path scripts/clang-sanitize.cmd).Path -Image $image
-      - name: Upload cross-architecture acceptance results
+
+  release-target:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64, riscv64, x86_64, pi5]
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install native compiler and LLVM tools
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          install: >-
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-lld
+            mingw-w64-clang-x86_64-llvm-tools
+      - name: Locate compiler
+        shell: msys2 {0}
+        run: echo "OUROS_CLANG=$(cygpath -m /clang64/bin/clang.exe)" >> "$GITHUB_ENV"
+      - name: Bootstrap QEMU and target tools
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-windows.ps1
+      - name: Build and boot the extracted release
+        run: python scripts/test-release-package.py target ${{ matrix.target }} --directory build/release --host-compiler $env:OUROS_CLANG
+      - name: Upload release, manifest and diagnostics
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: arch-acceptance
+          name: release-target-${{ matrix.target }}
           path: |
-            build/arch-acceptance/matrix.md
-            build/arch-acceptance/**/*.log
-            build/riscv64-virt/boot*.log
-            build/riscv64-virt/rv64-*.log
-            build/x86-smp-repeat/*.log
+            build/release/
+            !build/release/**/tmp*/**
           if-no-files-found: ignore
+          overwrite: true
+
+  release-summary:
+    needs: release-target
+    if: always()
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: build/release-download
+          pattern: release-target-*
+      - name: Publish target matrix
+        if: always()
+        run: |
+          python scripts/test-release-package.py matrix build/release-download build/release-summary/matrix.md
+          $status = $LASTEXITCODE
+          Get-Content build/release-summary/matrix.md | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          exit $status
+      - name: Install native compiler for disk interchange
+        if: needs.release-target.result == 'success'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc
+      - name: Locate native compiler
+        if: needs.release-target.result == 'success'
+        shell: msys2 {0}
+        run: echo "OUROS_HOST_CC=$(cygpath -m /mingw64/bin/gcc.exe)" >> "$GITHUB_ENV"
+      - name: Verify drift rejection and hand one disk between packaged guests
+        if: needs.release-target.result == 'success'
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-windows.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-release-manifest.py build/release-download
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-release-package.py handoff build/release-download build/release-summary --host-compiler $env:OUROS_HOST_CC
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: release-summary
+          path: build/release-summary/
+          overwrite: true

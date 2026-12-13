@@ -515,6 +515,7 @@ void proc_event_refresh(struct process *p,uint64_t now,bool expired)
 
 int64_t proc_file_error(enum fs_result result,bool extended)
 {
+    if (result==FS_NO_SPACE) { return UOS_ENOSPC; }
     if (extended && result==FS_BAD_HANDLE) { return UOS_EBADF; }
     if (extended && result==FS_BUSY) { return UOS_EBUSY; }
     return UOS_ERROR;
@@ -561,7 +562,7 @@ int64_t proc_numbered_error(enum fs_result r)
     case FS_ACCESS:return UOS_EBADF;
     case FS_IS_DIR:return UOS_EISDIR;
     case FS_READ_ONLY:return UOS_EROFS;
-    case FS_NO_HANDLES:return UOS_ENOSPC;
+    case FS_NO_HANDLES:case FS_NO_SPACE:return UOS_ENOSPC;
     case FS_BUSY:return UOS_EBUSY;
     case FS_NO_MEMORY:return UOS_ENOMEM;
     case FS_AGAIN:return UOS_EAGAIN;

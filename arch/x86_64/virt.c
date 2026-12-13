@@ -954,7 +954,7 @@ static int64_t data_result(enum fs_result result)
     case FS_OK:return 0;
     case FS_NOT_FOUND:return UOS_ENOENT;
     case FS_EXISTS:return UOS_EEXIST;
-    case FS_NO_SPACE:return UOS_ENOSPC;
+    case FS_NO_NODES:case FS_NO_SPACE:return UOS_ENOSPC;
     case FS_READ_ONLY:return UOS_EROFS;
     default:return UOS_ERROR;
     }

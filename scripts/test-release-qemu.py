@@ -25,12 +25,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ReleaseGuest:
     def __init__(self, qemu, kernel, disk, port, log, *, nvme_disk=None, append="ouros.startup=monitor ouros.bootslot=auto",
-                 command=None):
+                 command=None, block_debug=None):
         self.log = log
         self.output = queue.Queue()
         self.lines = []
         self.stderr = log.with_suffix(".stderr.log").open("wb")
         if command is None:
+            backing = f"blkdebug:{block_debug}:{disk}" if block_debug is not None else disk
             command = [
                 str(qemu), "-machine", "virt-9.2,virtualization=on,secure=off",
                 "-cpu", "cortex-a76", "-accel", "tcg", "-m", "256", "-smp", "1",
@@ -40,7 +41,7 @@ class ReleaseGuest:
                 "-device", "virtio-net-device,netdev=lan",
                 "-netdev", f"user,id=lan,hostfwd=tcp:127.0.0.1:{port}-:7018" if port else "user,id=lan",
                 "-device", "qemu-xhci,id=xhci,p3=0",
-                "-drive", f"file={disk},if=none,format=raw,id=disk",
+                "-drive", f"file={backing},if=none,format=raw,id=disk",
                 "-device", "usb-storage,bus=xhci.0,drive=disk",
             ]
         if nvme_disk is not None:
@@ -734,6 +735,91 @@ def trial_health_suite(archive, kernel, qemu):
     print(f"PASS: startup service committed a healthy trial and rejected a failed shell trial. Logs: {work}")
 
 
+def rotation_suite(archive, kernel, qemu):
+    """Commit a K1 release, retire K1, then interrupt and retry a K2 release."""
+    ab = runpy.run_path(str(ROOT / "scripts/image-rpi5-ab.py"))
+    repo = runpy.run_path(str(ROOT / "scripts/build-repository.py"))
+    openssl = repo["default_openssl"]()
+    logs = ROOT / "build/handoff-test/release-qemu"
+    logs.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="rotation-", dir=logs))
+    with tempfile.TemporaryDirectory(dir=work) as raw:
+        fixture = Path(raw)
+        disk = fixture / "rotation.img"
+        with ZipFile(archive) as package:
+            (member,) = package.namelist()
+            with package.open(member) as source, disk.open("xb") as output:
+                shutil.copyfileobj(source, output)
+        with disk.open("r+b") as media:
+            mbr = ab["read"](media, 0)
+            boot = ab["Fat"](media, *ab["partition"](mbr, 0)[1:])
+            exchange = ab["Fat"](media, *ab["partition"](mbr, 2)[1:])
+            pi_image = fixture / "OUROS.IMG"
+            pi_image.write_bytes(boot.contents(b"OUROS   IMG"))
+            config = boot.contents(b"CONFIG  TXT")
+            keys = [fixture / f"signer-{index}.pem" for index in (1, 2)]
+            for key in keys:
+                subprocess.run([openssl, "genpkey", "-algorithm", "EC", "-pkeyopt",
+                                "ec_paramgen_curve:prime256v1", "-out", str(key)],
+                               check=True, capture_output=True)
+            rotation, pin1, pin2 = repo["build_rotation"](*keys, 1, True, openssl)
+            exchange.add_file(b"ROTATE  SIG", rotation)
+            config_path = fixture / "CONFIG.TXT"
+            for sequence, signer, name in ((2, keys[0], b"OLD2    ORB"), (3, keys[1], b"NEW3    ORB"),
+                                           (4, keys[0], b"STALE4  ORB")):
+                config_path.write_bytes(ab["acceptance_config"](config, sequence))
+                bundle, _ = repo["build_release"]([f"OUROS.IMG={pi_image}", f"CONFIG.TXT={config_path}"],
+                                                  sequence, "aarch64", signer, openssl)
+                exchange.add_file(name, bundle)
+
+        def check(guest, partition, state):
+            guest.boot(data_expected="/data: OurFS v7 read-only")
+            guest.expect("bootslot", rf"Mounted /boot partition={partition} source=qemu-override")
+            guest.expect("osstatus", state)
+            guest.expect("cat /data/acceptance.txt", r"^ouros-release-acceptance-sentinel\s*$")
+            guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
+
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "01-stage-k1.log") as g:
+            check(g, 1, "state=steady active=A active_seq=1")
+            g.expect("exchange on", "FAT32 file writes enabled")
+            g.expect(f"pkgtrust {pin1}", "Package signing key pinned.")
+            g.expect("pkgtrust save", "Package trust store saved.")
+            g.expect("osupgrade boot /exchange/OLD2.ORB", "state=trial active=A .*pending=B", 90)
+            g.poweroff()
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "02-commit-k1.log") as g:
+            check(g, 4, "state=trial active=A .*pending=B attempts=0")
+            g.expect("oscommit boot", "state=steady active=B active_seq=2", 90)
+            g.poweroff()
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "03-rotate-and-cut.log") as g:
+            check(g, 4, "state=steady active=B active_seq=2")
+            g.expect("exchange on", "FAT32 file writes enabled")
+            g.expect("pkgrotate /exchange/ROTATE.SIG", "Package signing key rotated epoch=1")
+            g.expect("osupgrade boot /exchange/NEW3.ORB cut 35", "OS installer failed: storage I/O error", 90)
+            g.expect("osstatus", "state=staging active=B active_seq=2")
+            g.process.kill()
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "04-recover-and-retry.log") as g:
+            state = r"state=recovered active=B active_seq=2 gen=\d+ recovery=interrupted-staging"
+            check(g, 4, state)
+            g.expect("osrecover boot", state)
+            g.expect("pkgtrust list", pin2)
+            g.wait("Trust store epoch=1 persisted=yes")
+            g.expect("exchange on", "FAT32 file writes enabled")
+            g.expect("osupgrade boot /exchange/NEW3.ORB", "state=trial active=B .*pending=A", 90)
+            g.poweroff()
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "05-commit-k2.log") as g:
+            check(g, 1, "state=trial active=B .*pending=A attempts=0")
+            g.expect("oscommit boot", "state=steady active=A active_seq=3", 90)
+            g.poweroff()
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "06-stale-signer.log") as g:
+            check(g, 1, "state=steady active=A active_seq=3")
+            g.expect("exchange on", "FAT32 file writes enabled")
+            g.expect("osupgrade boot /exchange/STALE4.ORB", "OS installer failed: file access mode denied")
+            g.expect("osstatus", "state=steady active=A active_seq=3")
+            g.expect("cat /data/acceptance.txt", r"^ouros-release-acceptance-sentinel\s*$")
+            g.poweroff()
+    print(f"PASS: K1 commit, persisted K2 rotation, interrupted staging recovery, K2 commit and stale K1 rejection. Logs: {work}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", type=Path, default=ROOT / "build/rpi5-header/OurOS-Pi5-header-experimental-sd-extents-v5.img")
@@ -741,10 +827,15 @@ def main():
     parser.add_argument("--qemu", type=Path, default=ROOT / ".dist/qemu/qemu-system-aarch64.exe")
     parser.add_argument("--acceptance-zip", type=Path, help="Exercise the signed fixture releases in the dedicated Pi image")
     parser.add_argument("--distribution", action="store_true", help="Verify both installed slots from the full distribution fixture")
+    parser.add_argument("--rotation-only", action="store_true", help="Run only the signed signer-rotation recovery scenario")
     args = parser.parse_args()
     if args.acceptance_zip:
-        acceptance_suite(args.acceptance_zip, args.kernel, args.qemu)
-        trial_health_suite(args.acceptance_zip, args.kernel, args.qemu)
+        if not args.rotation_only:
+            acceptance_suite(args.acceptance_zip, args.kernel, args.qemu)
+            trial_health_suite(args.acceptance_zip, args.kernel, args.qemu)
+        rotation_suite(args.acceptance_zip, args.kernel, args.qemu)
+    elif args.rotation_only:
+        parser.error("--rotation-only requires --acceptance-zip")
     else:
         run_suite(args.image, args.kernel, args.qemu, args.distribution)
 

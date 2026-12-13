@@ -10,6 +10,7 @@ param(
     [ValidateSet('0','1')][string]$ExpectedTryboot,
     [ValidateSet('Auto','v5','v7')][string]$DataFormat='Auto',
     [string]$ExpectedSentinel,
+    [string]$ReleaseManifest,
     [string[]]$Replay,
     [switch]$ApplyBootUpdate,
     [switch]$UpdateMatrix,
@@ -18,6 +19,17 @@ param(
     [switch]$Rp1MsiPreflight
 )
 $ErrorActionPreference='Stop'
+$releaseDigest=$null
+if ($ReleaseManifest) {
+    if (!$ExpectedSlot -or !$PSBoundParameters.ContainsKey('ExpectedTryboot') -or !$ExpectedSentinel -or $DataFormat -ne 'v7') {
+        throw '-ReleaseManifest requires -ExpectedSlot, -ExpectedTryboot, -ExpectedSentinel and -DataFormat v7.'
+    }
+    $ReleaseManifest=(Resolve-Path -LiteralPath $ReleaseManifest).Path
+    $release=Get-Content -LiteralPath $ReleaseManifest -Raw | ConvertFrom-Json
+    $partition=if ($ExpectedSlot -eq 'A') { '1' } else { '4' }
+    $releaseDigest=$release.boot_kernels.$partition
+    if ($release.target -cne 'pi5' -or $releaseDigest -cnotmatch '^[a-f0-9]{64}$') { throw 'Invalid Pi release manifest.' }
+}
 if ($Rp1BusTests -and !$Platform) { throw '-Rp1BusTests requires -Platform.' }
 if ($Rp1MsiPreflight -and !$Platform) { throw '-Rp1MsiPreflight requires -Platform.' }
 $platformChecks=[ordered]@{
@@ -109,6 +121,12 @@ function Invoke-Proof([string[]]$Paths) {
     if ($platformFailure) { $validation.Update=$false }
     & "$PSScriptRoot/verify-proof.ps1" -Capture $Paths @validation
     if ($platformFailure) { throw $platformFailure }
+    if ($ReleaseManifest) {
+        foreach ($path in $Paths) {
+            & python "$PSScriptRoot/pi5-release-proof.py" $path $ReleaseManifest --slot $ExpectedSlot --tryboot $ExpectedTryboot --sentinel $ExpectedSentinel
+            if ($LASTEXITCODE) { throw 'Pi release proof failed.' }
+        }
+    }
 }
 if ($Replay) {
     if ($BootDirectory -or $ApplyBootUpdate -or $Package -or $Capture) {
@@ -167,6 +185,14 @@ function Invoke-Pi([string]$Command,[string]$Expected,[int]$Timeout=20) {
     $serial.Write("`r")
     Receive-Prompt $Timeout $Expected
 }
+function Wait-Keyboard([string]$Expected) {
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    while ($timer.Elapsed.TotalSeconds -lt 60) {
+        if ((Invoke-Pi 'usbkbd' '') -match $Expected) { return }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "Keyboard did not reach '$Expected'. Capture saved at $fullPath."
+}
 try {
     $stream=[IO.File]::Open($fullPath,[IO.FileMode]::CreateNew)
     $log=[IO.StreamWriter]::new($stream,[Text.UTF8Encoding]::new($false))
@@ -197,13 +223,27 @@ try {
     $v7='(?m)^PASS: OurFS v7 inode reachability, extent ownership and allocation bitmap\.'
     $dataCheck=switch ($DataFormat) { 'v5' { $v5 }; 'v7' { $v7 }; default { "$v5|$v7" } }
     $null=Invoke-Pi 'fileinfo' 'Open files: 0/'
+    if ($ReleaseManifest) { $null=Invoke-Pi 'resinfo' 'Resource claims:' }
     $null=Invoke-Pi 'datacheck' $dataCheck
     if ($ExpectedSentinel) {
         $null=Invoke-Pi 'cat /data/acceptance.txt' ('(?m)^'+[regex]::Escape($ExpectedSentinel)+'\s*$')
     }
     $null=Invoke-Pi 'storagetest' 'PASS: read-only storage' 40
     $null=Invoke-Pi 'pantest' 'PASS: PAN blocks EL1 reads and writes'
+    if ($ReleaseManifest) {
+        $null=Invoke-Pi 'usbkbd auto' 'USB keyboard console='
+        Wait-Keyboard 'console=active port='
+        Write-Host 'Unplug the direct USB keyboard now. Keep the boot USB drive connected.'
+        Wait-Keyboard 'console=waiting on storage controller USB2 root port'
+        Write-Host 'Reconnect the same keyboard, then wait for the typing prompt.'
+        Wait-Keyboard 'console=active port='
+        Write-Host 'On the Pi USB keyboard, type echo usb-keyboard-reconnected and press Enter.'
+        $null=Receive-Prompt 90 '(?m)^usb-keyboard-reconnected\s*$'
+    }
     $null=Invoke-Pi 'appshell' 'OurOS EL0 shell'
+    if ($ReleaseManifest) {
+        $null=Invoke-Pi "sha256 /boot/OUROS.IMG $releaseDigest" "(?m)^${releaseDigest}  /boot/OUROS\.IMG\s*$" 90
+    }
     $null=Invoke-Pi 'run /boot/NSCHK.ELF' 'child exit=0' 30
     $null=Invoke-Pi 'contain --limit 256 80000 /boot /NSCHK.ELF limited' 'PASS: container quotas and inherited syscall filter.' 30
     $null=Invoke-Pi 'run /boot/FORKCHK.ELF' 'child exit=0' 30
@@ -219,6 +259,7 @@ try {
         $null=Invoke-Pi 'resinfo' 'Resource claims:'
     }
     $null=Invoke-Pi 'fileinfo' 'Open files: 0/'
+    if ($ReleaseManifest) { $null=Invoke-Pi 'resinfo' 'Resource claims:' }
     $null=Invoke-Pi 'datacheck' $dataCheck
     if ($ExpectedSentinel) {
         $null=Invoke-Pi 'cat /data/acceptance.txt' ('(?m)^'+[regex]::Escape($ExpectedSentinel)+'\s*$')

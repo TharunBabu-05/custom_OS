@@ -80,6 +80,23 @@ Do 36 before 37 and 39. Task 40 depends on the RV64 v7 mount in task 30.
 Use sparse host files and disposable QEMU disks for recovery tests.
 [OurFS v7 format and recovery](ourfs-v7.md) · [Crash workload](../scripts/test-v7-workload.py)
 
+| ID | Verified result |
+| --- | --- |
+| 36 | A 4 KiB edit to a reflink of a 16 MiB file took 22 sector writes and flushes combined. All 22 injected cuts recovered the old or new block and left the source unchanged. |
+| 37 | The host test created a 16 MiB file sequentially, applied positioned patches, truncated and regrew it sparsely, and compared the full hash after reopening. QEMU rebooted with a 16 MiB sparse file whose host hash and fsck check passed. |
+| 38 | An exhausted write and interrupted snapshot staging preserved committed data and allocation counts. The mounted space report matched offline fsck on the scratch volume. |
+| 39 | Two processes observed shared-map and buffered writes in both directions. Separate QEMU cuts after `fsync` and `msync` preserved the acknowledged bytes. Both calls reported ENOSPC and injected block errors, with the prior bytes retained. |
+| 40 | AArch64, RV64, x86_64 and AArch64 again updated one checked v7 partition. A host reader confirmed the bytes, owner UID 1234, group GID 456 and mode 0640 after every handoff. |
+
+[Host v7 regression](../tests/ourfs_v7_host.c) ·
+[QEMU scale and interchange test](../scripts/test-v7-scale.py) ·
+[Pi 5 ZIP](../image_files/OurOS-Pi5-header-v7-scale.zip) ·
+[RV64 ZIP](../image_files/OurOS-QEMU-RV64-v7-scale.zip) ·
+[x86_64 ZIP](../image_files/OurOS-QEMU-x86_64-v7-scale.zip)
+
+The ZIPs contain fresh 64 MiB v7 data partitions with shared extent paths
+enabled. Physical Pi 5 verification remains pending for this build.
+
 ## Batch 9 — Verification and release packaging
 
 | ID | Task | Verified when |
@@ -95,6 +112,23 @@ installation, the keyboard, and UART. It uses the signed trial workflow to
 preserve `/data`. No separate microSD card, NVMe drive, or HDMI display is
 needed for this batch. Task 45 follows the target acceptance checks.
 [Verification workflow](../.github/workflows/verify.yml) · [Pi release acceptance](rpi5-release-acceptance.md)
+
+| ID | Release verification |
+| --- | --- |
+| 41 | AArch64, RV64, x86_64 and Pi 5 release checks have independent CI jobs and UART artifacts. The summary was exercised locally with passing, failed and missing targets. |
+| 42 | Each new release ZIP has a detached manifest. The host verifier accepted matching source inputs and rejected a damaged ZIP, a substituted kernel and the wrong architecture. |
+| 43 | QEMU committed a release signed by the original key, persisted the signer rotation, recovered interrupted staging on the known-good slot, committed the new signer's release and refused a subsequent bundle from the retired signer. The v7 sentinel survived. |
+| 44 | The release-specific replay checker accepts a complete capture and rejects missing reconnect, bad partition, changed kernel hash, changed sentinel and cleanup failures. Pending a fresh Pi 5 capture from the existing USB A/B installation. |
+| 45 | The AArch64, RV64 and x86_64 acceptance guests booted from verified ZIP payloads and retained v7 writes across reboot. The packaged guests exchanged the same v7 partition. Pi A/B disk-state checks run in QEMU, with hardware boot covered by task 44. |
+
+[Manifest verifier](../scripts/release-manifest.py) ·
+[Release package runner](../scripts/test-release-package.py) ·
+[Pi 5 release capture checker](../scripts/pi5-release-proof.py)
+
+[Pi 5 A/B ZIP](../image_files/OurOS-Pi5-header-AB-release.zip) ·
+[AArch64 ZIP](../image_files/OurOS-QEMU-AArch64-release.zip) ·
+[RV64 ZIP](../image_files/OurOS-QEMU-RV64-release.zip) ·
+[x86_64 ZIP](../image_files/OurOS-QEMU-x86_64-release.zip)
 
 Work through one batch of five at a time. Mark a task complete after its
 stated checks pass. Record the test revision and link the logs or Pi capture.

@@ -9,9 +9,11 @@ param([Parameter(Mandatory=$true)][string]$Image,
 . "$PSScriptRoot/windows-tools.ps1"
 $imageFile=(Resolve-Path -LiteralPath $Image).Path
 Push-Location $ProjectRoot
+$exe=$null
 try {
-    $exe='build/journal-tests/fsck-v7.exe'
-    New-Item -ItemType Directory -Force (Split-Path $exe -Parent) | Out-Null
+    $directory=Join-Path $ProjectRoot 'build/journal-tests'
+    New-Item -ItemType Directory -Force $directory | Out-Null
+    $exe=Join-Path $directory ("fsck-v7-"+[guid]::NewGuid().ToString('N')+".exe")
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Wmissing-prototypes -Iinclude scripts/fsck-v7.c filesystem/ourfs_v7.c drivers/storage/block.c lib/sha256.c -o $exe
     if ($LASTEXITCODE) { throw 'fsck-v7 compilation failed' }
     $mode=@('--journal-sectors',$JournalSectors)
@@ -20,4 +22,7 @@ try {
     if ($Repair) { $mode+='--repair' }
     & (Resolve-Path -LiteralPath $exe).Path $imageFile $JournalLba $HomeFirstLba $HomeSectors @mode
     if ($LASTEXITCODE) { throw 'fsck-v7 rejected the journal' }
-} finally { Pop-Location }
+} finally {
+    if ($exe -and (Test-Path -LiteralPath $exe)) { Remove-Item -LiteralPath $exe }
+    Pop-Location
+}

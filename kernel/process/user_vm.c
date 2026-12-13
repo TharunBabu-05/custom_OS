@@ -59,6 +59,19 @@ static void *lookup_file_page(const void *identity,uint64_t offset,bool *dirty)
     }
     return NULL;
 }
+
+static enum fs_result sync_file_pages(const void *identity,uint64_t owner,uint64_t pin,uint32_t length)
+{
+    for (struct vm_page *page=file_pages;page;page=page->next) {
+        if (page->identity!=identity || !page->dirty || page->offset>=length) { continue; }
+        size_t bytes=length-page->offset;
+        if (bytes>PAGE_SIZE) { bytes=PAGE_SIZE; }
+        enum fs_result result=kfile_write_mapping(owner,pin,(const void *)(uintptr_t)page->physical,bytes,page->offset);
+        if (result!=FS_OK) { return result; }
+        /* Other writable aliases may still hold a writable PTE. */
+    }
+    return FS_OK;
+}
 static struct elf_backing *image_backings;
 static struct vm_page *share_image_page(struct vm_page *);
 
@@ -176,7 +189,7 @@ static int64_t file_error(enum fs_result result)
     switch (result) {
     case FS_BAD_HANDLE:return UOS_EBADF;
     case FS_ACCESS:return UOS_EACCES;
-    case FS_NO_HANDLES:return UOS_ENOSPC;
+    case FS_NO_HANDLES:case FS_NO_SPACE:case FS_NO_NODES:return UOS_ENOSPC;
     case FS_NO_MEMORY:return UOS_ENOMEM;
     case FS_READ_ONLY:return UOS_EROFS;
     case FS_BUSY:return UOS_EBUSY;
@@ -231,6 +244,7 @@ int64_t user_vm_map(struct user_vm_space *vm,uint64_t *root,uint64_t address,uin
                                  &backing->pin,&backing->identity);
         if (result!=FS_OK) { (void)kfree(backing);(void)kfree(area);return file_error(result); }
         kfile_set_page_lookup(lookup_file_page);
+        kfile_set_page_sync(sync_file_pages);
     }
     *area=(struct user_vma){
         .next=*link,.file=backing,.first=address,.end=end,.offset=offset,

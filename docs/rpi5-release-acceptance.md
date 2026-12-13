@@ -1,5 +1,60 @@
 # Raspberry Pi 5 release acceptance
 
+## Verify a new release on the existing USB installation
+
+Use the release ZIP and its detached `.manifest.json` from the same build.
+The sidecar records the source revision, a SHA-256 fingerprint of the source
+inputs in the build workspace, the target, the filesystem feature flags,
+and the ZIP and member hashes. A dirty source stamp identifies a build
+from working-tree changes over the recorded revision. Obtain the sidecar
+through a trusted channel. The installer separately checks the trial
+bundle's ECDSA signature with its enrolled signer.
+
+To preserve `/data`, stage a signed update on the existing A/B USB drive.
+At the monitor, run `bootslot`, `osstatus`, `datacheck`, and
+`cat /data/acceptance.txt` before preparing the update. Use the opposite of
+the reported active slot as the trial slot. The new sequence must exceed
+the current `active_seq`. The candidate updates the kernel and acceptance
+apps and sets the inactive slot to start at the monitor.
+
+```powershell
+Set-Location 'C:\Users\tharu\custom_OS'
+$base = 'image_files/OurOS-Pi5-header-AB-release'
+$sequence = 1 + [int](Read-Host 'Enter the active_seq printed by osstatus')
+python scripts/release-manifest.py verify pi5 "$base.zip" "$base.manifest.json"
+if ($LASTEXITCODE) { throw 'Release verification failed.' }
+python scripts/prepare-pi5-release-trial.py "$base.zip" "$base.manifest.json" build/pi5-trial --sequence $sequence
+if ($LASTEXITCODE) { throw 'Trial preparation failed.' }
+```
+
+After shutting down the Pi, connect the USB drive to Windows. Copy
+`build/pi5-trial/RELNEXT.ORB` and `TRIALKEY.TXT` to the
+`OUROSEXCHNG` partition. Eject the drive and boot the known-good slot.
+At the monitor enter `exchange on` and `cat /exchange/TRIALKEY.TXT`.
+Use the printed fingerprint as the argument to `pkgtrust`, then enter
+`osupgrade boot /exchange/RELNEXT.ORB`. Wait for a staged trial. For
+an installation that already has a signing key, pass `--signer` when
+preparing the bundle and use its existing enrolled fingerprint.
+
+Close the serial console. To capture the trial reboot while retaining the
+monitor prompt, use your console to send `reboot tryboot` and immediately
+close it so the acceptance runner can open COM3. Set `-ExpectedSlot` to the
+pending slot and use the exact sentinel read from the known-good slot.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-pi5-hil.ps1 -Port COM3 -Capture build/pi5-hil/release-trial.txt -DataFormat v7 -ExpectedSlot B -ExpectedTryboot 1 -ExpectedSentinel ouros-release-acceptance-sentinel -ReleaseManifest "$base.manifest.json"
+```
+
+Follow the prompts to unplug and reconnect the direct USB keyboard and
+type the verification command on it. The harness checks the boot stamp
+and mounted kernel hash, firmware-selected partition and mounted slot,
+storage read, PAN, child cleanup, resource counts and both sentinel reads.
+It leaves the decision to commit the trial with the operator. Use the same
+arguments with `-Replay build/pi5-hil/release-trial.txt` in place of
+`-Port COM3 -Capture build/pi5-hil/release-trial.txt` to recheck the capture.
+
+## Factory acceptance images
+
 Use the [full-distribution acceptance ZIP](../image_files/OurOS-Pi5-header-distribution-health.zip)
 on a spare USB drive. Flashing its disk image replaces the drive contents.
 Partitions 1 and 4 contain the same header-console kernel. Partition 2 uses

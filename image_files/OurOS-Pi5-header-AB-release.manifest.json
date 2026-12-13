@@ -1,0 +1,29 @@
+{
+  "architecture": "aarch64",
+  "archive": {
+    "name": "OurOS-Pi5-header-AB-release.zip",
+    "sha256": "bfcb2215d8c5384335629f2f972e116778bd369289bf11be60f54bf3f934d3d6"
+  },
+  "boot_kernels": {
+    "1": "03feeb30fcc46fac68514147078e1db4e06b53e29321a786d6a13f9c08be404e",
+    "4": "03feeb30fcc46fac68514147078e1db4e06b53e29321a786d6a13f9c08be404e"
+  },
+  "disk": "OurOS-Pi5-header-AB-release.img",
+  "filesystem": {
+    "features": 3,
+    "format": "OurFS v7"
+  },
+  "payloads": {
+    "OurOS-Pi5-header-AB-release.img": {
+      "bytes": 398458880,
+      "sha256": "d000e00946d7688c5476554e2b50ca52ddc177b5c00a2182954fea0fabc0aca8"
+    }
+  },
+  "schema": 1,
+  "source": {
+    "inputs_sha256": "cf06827a2d258844942dee6196497fecf5a58a02f79b45a9fb8c07a5b5e51394",
+    "revision": "bbfcafc466746c26161ce8abc4b4c1c6c51167ee",
+    "working_tree_modified": true
+  },
+  "target": "pi5"
+}

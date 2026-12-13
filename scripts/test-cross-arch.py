@@ -16,12 +16,12 @@ DISKS = {
 }
 
 
-def start(arch, disk, log):
+def start(arch, disk, log, kernel=None):
     qemu = ROOT / f".dist/qemu/qemu-system-{arch}.exe"
     if arch == "aarch64":
-        return Guest(qemu, ROOT / "build/handoff-test/kernel.bin", disk, 0, log)
-    image = ROOT / ("build/riscv64-virt/OurOS-QEMU-RV64.img" if arch == "riscv64" else
-                    "build/x86_64-virt/OurOS-QEMU-x86_64.img")
+        return Guest(qemu, kernel or ROOT / "build/handoff-test/kernel.bin", disk, 0, log)
+    image = kernel or ROOT / ("build/riscv64-virt/OurOS-QEMU-RV64.img" if arch == "riscv64" else
+                             "build/x86_64-virt/OurOS-QEMU-x86_64.img")
     command = [
         qemu, "-display", "none", "-monitor", "none", "-serial", "stdio", "-m", "128M", "-smp", "2",
         "-kernel", image, "-drive", f"file={disk},if=none,format=raw,id=boot",
@@ -36,9 +36,9 @@ def start(arch, disk, log):
     return Guest(qemu, image, disk, 0, log, command=command)
 
 
-def shell(guest, arch):
+def shell(guest, arch, v7=False):
     if arch == "aarch64":
-        guest.boot(enable_v7=False)
+        guest.boot(data_expected="/data: OurFS v7" if v7 else "/data: OurOS", enable_v7=v7)
         guest.expect("appshell", "OurOS EL0 shell")
     else:
         guest.wait("OurOS EL0 shell.", 60)
@@ -56,9 +56,9 @@ def stop(guest, arch):
             raise RuntimeError(f"{arch} exited with {actual}, expected {expected}. See {guest.log}")
 
 
-def run(arch, disk, work, results):
-    with start(arch, disk, work / f"{arch}-boot.log") as guest:
-        shell(guest, arch)
+def run(arch, disk, work, results, *, kernel=None, v7=False):
+    with start(arch, disk, work / f"{arch}-boot.log", kernel) as guest:
+        shell(guest, arch, v7)
         guest.expect("echo matrix-shell", r"^matrix-shell$")
         results["Shell"] = "PASS"
         guest.app("run /boot/HELLO.ELF", r"^Hello from an OurOS EL0 application\.$")
@@ -76,8 +76,8 @@ def run(arch, disk, work, results):
         guest.expect("cat /data/arch-check", r"^persistent-matrix(?:\s*user:.*)?$")
         guest.expect("sync && echo matrix-sync-ok", r"^matrix-sync-ok$")
         stop(guest, arch)
-    with start(arch, disk, work / f"{arch}-reopen.log") as guest:
-        shell(guest, arch)
+    with start(arch, disk, work / f"{arch}-reopen.log", kernel) as guest:
+        shell(guest, arch, v7)
         guest.expect("cat /data/arch-check", r"^persistent-matrix(?:\s*user:.*)?$")
         stop(guest, arch)
     results["Persistent data"] = "PASS"

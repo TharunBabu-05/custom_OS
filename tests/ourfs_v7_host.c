@@ -2,6 +2,7 @@
 #include "sha256.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define START UINT64_C(9000000)
@@ -96,6 +97,7 @@ static void field(unsigned char *sector,unsigned offset,uint64_t value)
 {
     for (unsigned i=0;i<8;++i) { sector[offset+i]=(unsigned char)(value>>(i*8)); }
 }
+static uint64_t read_field(const unsigned char *sector,unsigned offset);
 static void volume_test(void)
 {
     struct block_device device={.sectors=VOL_SECTORS,.capacity_known=true,.read=volume_read,
@@ -202,10 +204,14 @@ static void checked_volume_test(void)
     assert(ourfs_v7_unlink(&v,&work,"/parent/new",false)==FS_OK);
     assert(ourfs_v7_unlink(&v,&work,"/parent",true)==FS_OK);
     assert(ourfs_v7_validate(&v,validation,sizeof(validation))==FS_OK);
-    volume_disk[168][100]^=1; /* Block 13 belongs to the surviving clone. */
+    struct fs_metadata clone;
+    assert(ourfs_v7_metadata(&v,"/clone",&clone)==FS_OK);
+    uint64_t leaf=read_field(volume_disk[VOL_START+(v.inodes+clone.inode-1)*8],24);
+    uint64_t sector=VOL_START+read_field(volume_disk[VOL_START+leaf*8],24)*8;
+    volume_disk[sector][100]^=1;
     assert(ourfs_v7_read(&v,"/clone",0,data,1,&got)==FS_CORRUPT);
     assert(ourfs_v7_validate(&v,validation,sizeof(validation))==FS_CORRUPT);
-    volume_disk[168][100]^=1;
+    volume_disk[sector][100]^=1;
     assert(ourfs_v7_unlink(&v,&work,"/clone",false)==FS_OK);
     assert(ourfs_v7_validate(&v,validation,sizeof(validation))==FS_OK);
     assert(volume_disk[152][1]==15);
@@ -238,7 +244,7 @@ static void checked_volume_test(void)
 static void chained_extents(void)
 {
     static struct ourfs_v7_mutation work;
-    static unsigned char source[OURFS_V7_WRITE_MAX];
+    static unsigned char source[2*1024*1024];
     const struct block_device device={.sectors=VOL_SECTORS,.capacity_known=true,
         .read=volume_read,.write=volume_write,.flush=volume_flush};
     memset(volume_disk,0,sizeof(volume_disk));
@@ -638,12 +644,130 @@ static void multi_tx_snapshot_power_cut_test(void)
     /* Total blocks = 24, data = 15, free = 9 blocks (3 ext blocks used already -> 6 free blocks).
      * Cloning 23 more nodes needs 3 more ext blocks; consume 4 blocks first so Phase 2 hits FS_NO_SPACE. */
     assert(ourfs_v7_replace(&v,&work,"/big/f0",3*4096,0,big,3*4096,false)==FS_OK); /* uses 1 leaf + 3 data = 4 blocks */
+    struct ourfs_v7_space before,after;
+    assert(ourfs_v7_space_info(&v,&before)==FS_OK);
     assert(ourfs_v7_snapshot(&v,&work,"/big","/fail")==FS_NO_SPACE);
+    assert(ourfs_v7_space_info(&v,&after)==FS_OK && before.free==after.free);
     assert(ourfs_v7_validate(&v,ws,sizeof(ws))==FS_OK);
     bool dir=false;uint64_t bytes=0;
     assert(ourfs_v7_stat(&v,"/fail",&dir,&bytes)==FS_NOT_FOUND);
     printf("PASS: multi-transaction directory snapshots (%u cut points, %u staging repairs), root snapshot, and out-of-space rollback.\n",
            completed_cut,repaired_cuts);
+}
+
+struct scale_media {
+    unsigned char *data;
+    unsigned steps,cut;
+};
+
+static enum block_result scale_read(void *context,uint64_t lba,unsigned char *data)
+{
+    struct scale_media *media=context;
+    memcpy(data,media->data+lba*512,512);
+    return BLOCK_OK;
+}
+
+static enum block_result scale_flush(void *context)
+{
+    struct scale_media *media=context;
+    return ++media->steps>=media->cut && media->cut ? BLOCK_IO : BLOCK_OK;
+}
+
+static enum block_result scale_write(void *context,uint64_t lba,const unsigned char *data)
+{
+    struct scale_media *media=context;
+    enum block_result r=scale_flush(context);
+    if (r==BLOCK_OK) { memcpy(media->data+lba*512,data,512); }
+    return r;
+}
+
+static void read_exact(const struct ourfs_v7_volume *volume,const char *path,uint64_t offset,
+                       void *data,size_t size)
+{
+    size_t read=0;
+    assert(ourfs_v7_read(volume,path,offset,data,size,&read)==FS_OK && read==size);
+}
+
+static void write_scale_test(void)
+{
+    enum { DISK_BYTES=32*1024*1024, PAGE=4096, BATCH=64*PAGE, FILE_BYTES=16*1024*1024 };
+    static struct ourfs_v7_mutation work;
+    struct scale_media media={.data=calloc(1,DISK_BYTES)};
+    unsigned char *baseline=malloc(DISK_BYTES),*payload=malloc(FILE_BYTES),*actual=malloc(FILE_BYTES);
+    assert(media.data && baseline && payload && actual);
+    const struct block_device device={.context=&media,.sectors=DISK_BYTES/512,.capacity_known=true,
+        .read=scale_read,.write=scale_write,.flush=scale_flush};
+    struct ourfs_v7_volume volume;
+    unsigned flags=OURFS_V7_CHECKED|OURFS_V7_OWNERS|OURFS_V7_PATH_COW;
+    assert(ourfs_v7_format(&device,0,device.sectors,32,flags)==FS_OK);
+    assert(ourfs_v7_volume_open(&volume,&device,0)==FS_OK);
+    size_t workspace_size=ourfs_v7_workspace(&volume);
+    unsigned char *workspace=malloc(workspace_size);
+    assert(workspace);
+    for (size_t i=0;i<FILE_BYTES;++i) { payload[i]=(unsigned char)(i*17+(i/PAGE)*131); }
+    for (size_t off=0;off<FILE_BYTES;off+=BATCH) {
+        assert(ourfs_v7_replace(&volume,&work,"/large",off+BATCH,off,payload+off,BATCH,off!=0)==FS_OK);
+    }
+    assert(ourfs_v7_reflink(&volume,&work,"/large","/clone")==FS_OK);
+    memcpy(baseline,media.data,DISK_BYTES);
+    unsigned char patch[PAGE],sample[PAGE],expected_hash[32],actual_hash[32];
+    memset(patch,0xa7,sizeof(patch));
+    size_t pos=2345*PAGE;
+    media.steps=0;
+    assert(ourfs_v7_replace(&volume,&work,"/clone",FILE_BYTES,pos,patch,PAGE,true)==FS_OK);
+    unsigned bounded=media.steps;
+    assert(bounded<=32);
+    for (unsigned cut=1;cut<=bounded;++cut) {
+        memcpy(media.data,baseline,DISK_BYTES);
+        media.steps=0;
+        media.cut=cut;
+        assert(ourfs_v7_replace(&volume,&work,"/clone",FILE_BYTES,pos,patch,PAGE,true)==FS_IO);
+        media.cut=0;
+        assert(ourfs_v7_replay(&volume.journal)==FS_OK);
+        assert(ourfs_v7_validate(&volume,workspace,workspace_size)==FS_OK);
+        read_exact(&volume,"/clone",0,actual,FILE_BYTES);
+        assert(!memcmp(actual,payload,pos));
+        assert(!memcmp(actual+pos,patch,PAGE) || !memcmp(actual+pos,payload+pos,PAGE));
+        assert(!memcmp(actual+pos+PAGE,payload+pos+PAGE,FILE_BYTES-pos-PAGE));
+        read_exact(&volume,"/large",pos,sample,PAGE);
+        assert(!memcmp(sample,payload+pos,PAGE));
+    }
+    for (unsigned i=0;i<4;++i) {
+        size_t offset=(3173*i+11)%4096*PAGE+47;
+        assert(ourfs_v7_replace(&volume,&work,"/large",FILE_BYTES,offset,patch,31,true)==FS_OK);
+        memcpy(payload+offset,patch,31);
+    }
+    size_t short_size=FILE_BYTES/2+119;
+    assert(ourfs_v7_replace(&volume,&work,"/large",short_size,0,NULL,0,true)==FS_OK);
+    assert(ourfs_v7_replace(&volume,&work,"/large",FILE_BYTES,0,NULL,0,true)==FS_OK);
+    memset(payload+short_size,0,FILE_BYTES-short_size);
+    assert(ourfs_v7_volume_open(&volume,&device,0)==FS_OK);
+    assert(ourfs_v7_validate(&volume,workspace,workspace_size)==FS_OK);
+    read_exact(&volume,"/large",0,actual,FILE_BYTES);
+    struct sha256 hash;
+    sha256_init(&hash);sha256_update(&hash,payload,FILE_BYTES);sha256_final(&hash,expected_hash);
+    sha256_init(&hash);sha256_update(&hash,actual,FILE_BYTES);sha256_final(&hash,actual_hash);
+    assert(!memcmp(expected_hash,actual_hash,sizeof(actual_hash)));
+    assert(ourfs_v7_unlink(&volume,&work,"/clone",false)==FS_OK);
+    assert(ourfs_v7_unlink(&volume,&work,"/large",false)==FS_OK);
+    struct ourfs_v7_space space;
+    assert(ourfs_v7_space_info(&volume,&space)==FS_OK && !space.allocated &&
+           space.total==space.reserved+space.free);
+    assert(ourfs_v7_validate(&volume,workspace,workspace_size)==FS_OK);
+
+    assert(ourfs_v7_format(&device,0,64*8,4,flags)==FS_OK);
+    assert(ourfs_v7_volume_open(&volume,&device,0)==FS_OK);
+    assert(ourfs_v7_replace(&volume,&work,"/full",PAGE,0,patch,PAGE,false)==FS_OK);
+    assert(ourfs_v7_space_info(&volume,&space)==FS_OK);
+    assert(ourfs_v7_replace(&volume,&work,"/full",BATCH,PAGE,payload,BATCH-PAGE,true)==FS_NO_SPACE);
+    struct ourfs_v7_space after;
+    assert(ourfs_v7_space_info(&volume,&after)==FS_OK && space.free==after.free);
+    assert(ourfs_v7_validate(&volume,workspace,workspace_size)==FS_OK);
+    read_exact(&volume,"/full",0,sample,PAGE);
+    assert(!memcmp(sample,patch,PAGE));
+    free(workspace);free(actual);free(payload);free(baseline);free(media.data);
+    printf("PASS: 16 MiB sequential writes, patches, sparse truncate/regrow, reopen hash and ENOSPC. One shared edit used %u sector writes/flushes across %u tested cuts.\n",
+           bounded,bounded);
 }
 
 static void repair_tool_test(void)
@@ -794,5 +918,6 @@ int main(void)
     indexed_tree_and_sparse_test();
     dynamic_inode_expansion_test();
     multi_tx_snapshot_power_cut_test();
+    write_scale_test();
     repair_tool_test();
 }

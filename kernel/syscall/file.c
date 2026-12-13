@@ -300,7 +300,10 @@ int64_t syscall_file(struct process *p,struct exception_frame *f)
             return r==FS_OK ? 0 : r==FS_ACCESS ? UOS_EACCES : UOS_ERROR;
         }
         r=vfs_prepare_in(process_root(p),p->cwd,requested,absolute);if (r!=FS_OK) { return UOS_ERROR; }
-        if (f->x[8]==UOS_SYS_MKDIR) { return vfs_mkdir(absolute)==FS_OK ? 0 : UOS_ERROR; }
+        if (f->x[8]==UOS_SYS_MKDIR) {
+            r=vfs_mkdir(absolute);
+            return r==FS_OK ? 0 : proc_file_error(r,false);
+        }
         size_t bytes=(size_t)f->x[3];
         if (bytes>vfs_write_limit(absolute)) { return UOS_ERROR; }
         void *content=bytes<=sizeof(process_io.file) ? process_io.file : kvmalloc(bytes);
@@ -309,7 +312,7 @@ int64_t syscall_file(struct process *p,struct exception_frame *f)
         r=vfs_write(absolute,content,bytes);
         if (content==process_io.file) { proc_zero(content,bytes); }
         else { (void)kfree(content); }
-        return r==FS_OK ? (int64_t)bytes : UOS_ERROR;
+        return r==FS_OK ? (int64_t)bytes : proc_file_error(r,false);
     }
     case UOS_SYS_FD_DUP:case UOS_SYS_FD_SET:case UOS_SYS_FD_LIST:return proc_descriptor_call(p,f);
     case UOS_SYS_OPEN:
@@ -318,7 +321,7 @@ int64_t syscall_file(struct process *p,struct exception_frame *f)
         proc_user_copy(p,a,buffer,(size_t)b,false);for (size_t i=0;i<b;++i) { if (!buffer[i]) { return UOS_ERROR; } }buffer[b]=0;
         { uint64_t handle;r=kfile_open_in(p->owner,process_root(p),p->cwd,(const char *)buffer,(unsigned)c,&handle);
           if (r==FS_ACCESS) { return UOS_EACCES; }
-          if (r!=FS_OK) { return r==FS_EXISTS && (c&UOS_EXCL) ? UOS_EEXIST : UOS_ERROR; }
+          if (r!=FS_OK) { return r==FS_EXISTS && (c&UOS_EXCL) ? UOS_EEXIST : proc_file_error(r,false); }
           if (handle>INT64_MAX) { (void)kfile_close(p->owner,handle);return UOS_ERROR; }return (int64_t)handle; }
     case UOS_SYS_FSTAT: {
         if (!proc_user_range(p,b,sizeof(struct uos_file_info),true)) { return UOS_EFAULT; }

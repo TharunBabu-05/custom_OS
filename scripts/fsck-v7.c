@@ -111,6 +111,11 @@ int main(int argc,char **argv)
         }
         puts("Volume inode reachability, extent ownership and allocation bitmap verified.");
         if (volume.features&OURFS_V7_CHECKED) { puts("Shared extent leaves and data-block SHA-256 verified."); }
+        struct ourfs_v7_space space;
+        if (ourfs_v7_space_info(&volume,&space)!=FS_OK) { fclose(image);return 1; }
+        printf("v7 blocks reserved=%llu allocated=%llu free=%llu\n",
+               (unsigned long long)space.reserved,(unsigned long long)space.allocated,
+               (unsigned long long)space.free);
     }
     int closed=fclose(image);
     if (result!=FS_OK || closed) {

@@ -1,0 +1,34 @@
+{
+  "architecture": "riscv64",
+  "archive": {
+    "name": "OurOS-QEMU-RV64-release.zip",
+    "sha256": "a582a3ee9eec34a1daefcf88a9623fd8f26328c7b41da0b5782a7f799896a523"
+  },
+  "boot_kernels": {},
+  "disk": "OurOS-QEMU-RV64-release-root.img",
+  "filesystem": {
+    "features": 7,
+    "format": "OurFS v7"
+  },
+  "payloads": {
+    "OurOS-QEMU-RV64-release-root.img": {
+      "bytes": 102760448,
+      "sha256": "5b7e3bee4c36ac49cf387d97f0555fbbe33b57017355cb4ed37a582d67ab3d8b"
+    },
+    "OurOS-QEMU-RV64.img": {
+      "bytes": 172052,
+      "sha256": "bfc3107798e27bb2851d6568146ac6358ffc9b553d6c2aaafe6c21f8380722e0"
+    },
+    "kernel.elf": {
+      "bytes": 258168,
+      "sha256": "7a8145fff1b1e7f86ff7a40116aaa2843acd67bf25161a9287585e9558fca4af"
+    }
+  },
+  "schema": 1,
+  "source": {
+    "inputs_sha256": "cf06827a2d258844942dee6196497fecf5a58a02f79b45a9fb8c07a5b5e51394",
+    "revision": "bbfcafc466746c26161ce8abc4b4c1c6c51167ee",
+    "working_tree_modified": true
+  },
+  "target": "riscv64"
+}

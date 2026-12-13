@@ -24,8 +24,9 @@ enum fs_result ourfs_v7_replay(const struct ourfs_v7_journal *);
 /* Prototype volume layout. A superblock defines 4 KiB allocation units,
  * contiguous inode and bitmap areas, and the beginning of metadata/data space. */
 enum { OURFS_V7_BLOCK_SECTORS=8,OURFS_V7_INODES=4096,OURFS_V7_CHECKED=1,OURFS_V7_OWNERS=2,
+       OURFS_V7_PATH_COW=4,
        OURFS_V7_LEAF_ROWS=8,OURFS_V7_INDEX_ROWS=9,OURFS_V7_TREE_MAX_LEVEL=4,
-       OURFS_V7_INODE_EXT_SLOTS=8,OURFS_V7_WRITE_MAX=2*1024*1024,OURFS_V7_MUTATION_EDITS=20 };
+       OURFS_V7_INODE_EXT_SLOTS=8,OURFS_V7_WRITE_MAX=16*1024*1024,OURFS_V7_MUTATION_EDITS=20 };
 struct ourfs_v7_volume {
     const struct block_device *device;
     uint64_t first,blocks,inodes,bitmap,data;
@@ -49,6 +50,8 @@ enum fs_result ourfs_v7_format(const struct block_device *,uint64_t first,uint64
 unsigned ourfs_v7_total_inodes(const struct ourfs_v7_volume *);
 size_t ourfs_v7_workspace(const struct ourfs_v7_volume *);
 enum fs_result ourfs_v7_validate(const struct ourfs_v7_volume *,void *workspace,size_t);
+struct ourfs_v7_space { uint64_t total,reserved,allocated,free; };
+enum fs_result ourfs_v7_space_info(const struct ourfs_v7_volume *,struct ourfs_v7_space *);
 enum fs_result ourfs_v7_repair(const struct ourfs_v7_volume *,void *workspace,size_t,struct ourfs_v7_repair_report *);
 enum fs_result ourfs_v7_stat(const struct ourfs_v7_volume *,const char *,bool *directory,uint64_t *bytes);
 enum fs_result ourfs_v7_metadata(const struct ourfs_v7_volume *,const char *,struct fs_metadata *);
@@ -57,6 +60,10 @@ enum fs_result ourfs_v7_read(const struct ourfs_v7_volume *,const char *,uint64_
 struct ourfs_v7_mutation {
     struct ourfs_v7_edit edits[OURFS_V7_MUTATION_EDITS];
     unsigned count;
+    uint64_t allocation_next;
+    bool released;
+    unsigned peer_owner,peer_count;
+    struct { uint64_t root,blocks; } peers[32];
     unsigned char block[OURFS_V7_BLOCK_SECTORS*OURFS_V7_SECTOR];
 };
 enum fs_result ourfs_v7_replace(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,

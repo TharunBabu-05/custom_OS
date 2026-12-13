@@ -273,6 +273,109 @@ static int workload(unsigned first)
     return 0;
 }
 
+static int v7_large(void)
+{
+    enum { SIZE=16*1024*1024 };
+    int64_t fd=uos_open("/data/large",UOS_READ|UOS_WRITE|UOS_CREATE|UOS_TRUNC);
+    if (fd<0 || uos_pwrite(fd,"start",5,0)!=5 ||
+        uos_pwrite(fd,"middle",6,SIZE/2+7)!=6 || uos_pwrite(fd,"trim",4,SIZE-8)!=4) { return 119; }
+    if (uos_ftruncate(fd,SIZE-7) || uos_ftruncate(fd,SIZE) ||
+        uos_pwrite(fd,"end",3,SIZE-3)!=3) { return 120; }
+    char tail[8]={0};
+    if (uos_pread(fd,tail,sizeof(tail),SIZE-sizeof(tail))!=sizeof(tail) ||
+        memcmp(tail,"t\0\0\0\0end",sizeof(tail)) || uos_close(fd) || uos_sync()) { return 121; }
+    uos_puts("PASS: v7 sparse 16 MiB file and truncated tail\n");
+    return 0;
+}
+
+static int v7_mapping(const char *mode)
+{
+    const char *path="/data/mapped";
+    bool full=!strcmp(mode,"v7-map-full");
+    int64_t writer=uos_open(path,UOS_READ|UOS_WRITE|UOS_CREATE|UOS_TRUNC);
+    if (writer<0 || uos_ftruncate(writer,WORK_PAGE) ||
+        uos_pwrite(writer,"initial",7,0)!=7) { return 101; }
+    int64_t address=uos_mmap(NULL,WORK_PAGE,UOS_READ|UOS_WRITE,UOS_MAP_SHARED,writer,0);
+    if (address<=0) { return 102; }
+    char *mapped=(void *)(uintptr_t)address;
+    if (memcmp(mapped,"initial",7)) { return 103; }
+    memcpy(mapped,"mapped!",7);
+    /* The child opens its own description and demand-faults an independent alias. */
+    int64_t pid=uos_fork();
+    if (pid<0) { return 104; }
+    if (!pid) {
+        char sample[7];
+        int64_t reader=uos_nfd_open(path,UOS_READ);
+        if (reader<0 || uos_nfd_read(reader,sample,sizeof(sample))!=sizeof(sample) ||
+            memcmp(sample,"mapped!",7)) { return 105; }
+        int64_t alias=uos_mmap_fd(NULL,WORK_PAGE,UOS_READ,UOS_MAP_SHARED,reader,0);
+        if (alias<=0 || memcmp((void *)(uintptr_t)alias,"mapped!",7)) { return 106; }
+        if (uos_pwrite(writer,"buffer!",7,0)!=7 ||
+            memcmp((void *)(uintptr_t)alias,"buffer!",7)) { return 107; }
+        if (uos_munmap((void *)(uintptr_t)alias,WORK_PAGE) || uos_nfd_close(reader)) { return 108; }
+        return 0;
+    }
+    int64_t status=uos_wait(pid);
+    if (status || memcmp(mapped,"buffer!",7)) {
+        printf("v7 mapping child=%lld\n",(long long)status);
+        return 109;
+    }
+    if (full) {
+        int64_t fill=uos_open("/data/filler",UOS_WRITE|UOS_CREATE|UOS_TRUNC);
+        if (fill<0) { return 110; }
+        unsigned offset=0;
+        do {
+            status=uos_pwrite(fill,"x",1,offset);
+            offset+=WORK_PAGE;
+        } while (status==1 && offset<1024*WORK_PAGE);
+        if (status!=UOS_ENOSPC || uos_close(fill)) { return 111; }
+        /* An indexed append can fail while a one-leaf allocation still fits. */
+        for (unsigned i=0;i<3;++i) {
+            char name[32];
+            snprintf(name,sizeof(name),"/data/fill%u",i);
+            fill=uos_open(name,UOS_WRITE|UOS_CREATE|UOS_TRUNC);
+            if (fill<0) { return 112; }
+            status=uos_pwrite(fill,"x",1,0);
+            if (uos_close(fill)) { return 113; }
+            if (status==UOS_ENOSPC) { break; }
+            if (status!=1) { return 114; }
+        }
+    }
+    memcpy(mapped,"durable",7);
+    int64_t reader=uos_nfd_open(path,UOS_READ);
+    if (reader<0) { return 115; }
+    if (!strcmp(mode,"v7-map-fsync") || full) {
+        status=uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SYNC,reader,0,0);
+        if (status!=(full ? UOS_ENOSPC : 0)) { return 116; }
+    }
+    if (strcmp(mode,"v7-map-fsync")) {
+        status=uos_msync(mapped,WORK_PAGE);
+        if (status!=(full ? UOS_ENOSPC : 0)) { return 117; }
+    }
+    if (uos_nfd_close(reader)) { return 118; }
+    uos_puts(full ? "PASS: v7 fsync and msync report ENOSPC\n" : "PASS: v7 mapped update durable\n");
+    /* The harness stops QEMU here to exclude unmap and process-exit writeback. */
+    if (!full) { (void)uos_sleep_ms(3000); }
+    return 0;
+}
+
+static int v7_mapping_fault(bool file_sync)
+{
+    int64_t fd=uos_nfd_open("/data/mapped",UOS_READ|UOS_WRITE);
+    if (fd<0) { return 122; }
+    int64_t address=uos_mmap_fd(NULL,WORK_PAGE,UOS_READ|UOS_WRITE,UOS_MAP_SHARED,fd,0);
+    if (address<=0) { return 123; }
+    char *mapped=(void *)(uintptr_t)address;
+    if (memcmp(mapped,"buffer!",7)) { return 124; }
+    memcpy(mapped,"durable",7);
+    int64_t status=file_sync ? uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SYNC,fd,0,0) :
+                               uos_msync(mapped,WORK_PAGE);
+    if (status!=UOS_ERROR) { return 125; }
+    uos_puts("PASS: v7 block write error reached caller\n");
+    (void)uos_sleep_ms(3000);
+    return 0;
+}
+
 int app_main(void)
 {
     char mode[24];
@@ -287,6 +390,12 @@ int app_main(void)
         return 2;
     }
     if (uos_argc()!=2 || uos_arg(1,mode,sizeof(mode))<=0) { return 2; }
+    if (!strcmp(mode,"v7-large")) { return v7_large(); }
+    if (!strcmp(mode,"v7-fsync-io")) { return v7_mapping_fault(true); }
+    if (!strcmp(mode,"v7-msync-io")) { return v7_mapping_fault(false); }
+    if (!strcmp(mode,"v7-map-fsync") || !strcmp(mode,"v7-map-msync") || !strcmp(mode,"v7-map-full")) {
+        return v7_mapping(mode);
+    }
     if (!strcmp(mode,"fuse")) { return fuse_case(); }
     if (!strcmp(mode,"fat")) { return fat(); }
     if (!strcmp(mode,"ram")) { return links("/tmp/linkcheck",false); }

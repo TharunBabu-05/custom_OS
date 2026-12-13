@@ -40,11 +40,13 @@ def fsck(disk, compiler):
     with disk.open("rb") as data:
         data.seek(470)
         start, sectors = struct.unpack("<II", data.read(8))
-    subprocess.run([
+    result = subprocess.run([
         "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "scripts/fsck-v7.ps1"),
         "-Image", str(disk), "-VolumeLba", str(start), "-JournalLba", str(start+8), "-JournalSectors", "57",
         "-HomeFirstLba", str(start+80), "-HomeSectors", str(sectors-80), "-HostCompiler", str(compiler.resolve()),
-    ], check=True)
+    ], check=True, stdout=subprocess.PIPE, text=True)
+    print(result.stdout, end="")
+    return result.stdout
 
 
 def check(guest, published, durable):

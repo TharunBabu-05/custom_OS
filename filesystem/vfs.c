@@ -414,7 +414,7 @@ static enum fs_result v7_mutate(enum v7_operation operation,const char *path,con
     if (!v7_writable) { return FS_READ_ONLY; }
     /* Persistent VFS mutations are serialized by the boot CPU. */
     struct ourfs_v7_mutation *work=kmalloc(sizeof(*work));
-    if (!work) { return FS_NO_SPACE; }
+    if (!work) { return FS_NO_MEMORY; }
     enum fs_result result;
     switch (operation) {
     case V7_MKDIR: result=ourfs_v7_mkdir(&volume,work,path);break;
@@ -428,7 +428,7 @@ static enum fs_result v7_mutate(enum v7_operation operation,const char *path,con
     }
     kfree(work);
     if (result==FS_IO || result==FS_CORRUPT) { v7_failed=true; }
-    return result;
+    return result==FS_NO_NODES ? FS_NO_SPACE : result;
 }
 
 enum fs_result vfs_data_snapshot_in(const char *root,const char *cwd,const char *source,const char *target)
@@ -561,7 +561,14 @@ void vfs_data_info(void)
         console_write(v7_failed ? "/data: OurFS v7 requires reboot and journal replay; allocation blocks=" :
                       v7_writable ? "/data: OurFS v7 writable; allocation blocks=" :
                       "/data: OurFS v7 read-only; allocation blocks=");console_u64(v7.blocks);
-        console_write(" inodes=");console_u64(ourfs_v7_total_inodes(&v7));console_write("\n");return;
+        console_write(" inodes=");console_u64(ourfs_v7_total_inodes(&v7));console_write("\n");
+        struct ourfs_v7_space space;
+        if (!v7_failed && ourfs_v7_space_info(&v7,&space)==FS_OK) {
+            console_write("v7 blocks reserved=");console_u64(space.reserved);
+            console_write(" allocated=");console_u64(space.allocated);
+            console_write(" free=");console_u64(space.free);console_write("\n");
+        }
+        return;
     }
     if (extents.generation) {
         console_write(extents.writable ? "/data: OurOS extents v6 writable; nodes=" : "/data: OurOS extents v6 read-only; nodes=");

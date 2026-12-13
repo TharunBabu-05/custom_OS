@@ -22,14 +22,15 @@ mutations are root-only on checked volumes created without ownership support.
 An I/O or integrity failure during mutation fences the mount until reboot and
 journal recovery.
 
-In the checked layout, the 64-bit feature field at superblock offset 64 is
-`1` or `3`, and the journal reserves at least 21 sectors. Zero selects the legacy
-read-only layout. Each checked extent leaf contains up to eight 56-byte rows
+In the checked layout, the 64-bit feature field at superblock offset 64 uses
+bit 0 for checksums, bit 1 for ownership, and bit 2 for shared extent paths.
+The journal reserves at least 21 sectors. Zero selects the legacy read-only
+layout. Each checked extent leaf contains up to eight 56-byte rows
 with a logical block, a physical block, a run length of one, and a SHA-256
 digest of the full 4 KiB data block. Reads verify that digest even when the
 request covers only part of a block.
 
-Feature value `3` enables persistent Unix ownership and mode bits. Inodes
+Feature bit 1 enables persistent Unix ownership and mode bits. Inodes
 store the mode and its presence bit at byte 96, UID at 104, and GID at 112,
 each in a 64-bit little-endian field. UID and GID values are limited to 32 bits.
 New entries inherit the caller's UID and GID and apply the caller's umask.
@@ -37,13 +38,18 @@ Directory search and parent permissions govern path traversal and mutation.
 Rename and snapshots preserve inode credentials. Use `scripts/mkfs-v7.py`
 to create a new image with an empty ownership-enabled `/data` from an
 existing disk image. The source image is opened read-only.
+Use `--path-cow` for a new volume that supports shared extent paths, and
+`--data-mib` to size the final partition for larger files and snapshots.
+All systems mounting a volume formatted with `--path-cow` need a reader
+that supports feature bit 2.
 
 Create, replace, truncate, unlink and rename publish inode and allocation
 changes through the redo journal. A reflink publishes a second inode pointing
 to the same immutable extent tree or leaf chain. Updating either file allocates
-fresh blocks before committing the replacement. The last inode to release a root
-returns its blocks to the free-space bitmap. Writes support files up to
-2 MiB, subject to free space and journal capacity for bitmap changes.
+fresh blocks before committing the replacement. Writes support files up to
+16 MiB, subject to free space and journal capacity for bitmap changes. The
+writer keeps blocks referenced by the committed inode and bitmap intact
+until publication. Unlink and truncation reclaim unreferenced blocks.
 Checked files up to eight blocks (32 KiB) write a single extent leaf, while
 larger files write a multi-level indexed extent tree (`OURIDX7\x80`, up to
 `OURFS_V7_TREE_MAX_LEVEL = 4`, with nine 48-byte child entries per index node
@@ -55,6 +61,24 @@ entries first and expands dynamically by allocating 4 KiB blocks of eight
 table block in root inode 1, up to `OURFS_V7_INODES = 4096`), reclaiming empty
 trailing extension blocks on unlink, rename replacement, aborted staging, and
 repair.
+
+New trees group logical blocks into fixed ranges so a positioned write
+replaces only the affected data blocks and their extent paths. Feature bit 2
+allows reflinked files to keep sharing untouched paths after an edit. On
+older checked volumes the writer uses the same positioned path for
+exclusive trees and can rebuild an older tree or detach a shared root on
+the first edit. `datainfo` and `fsck-v7` report reserved, allocated and free
+4 KiB blocks. Failed allocations return `ENOSPC`. Reflinks and snapshots
+count shared blocks once.
+
+On AArch64, buffered descriptors and `MAP_SHARED` aliases of the same v7
+file see a common resident page. A file can have one open writer and
+multiple readers. Existing mappings hold the file length stable until
+unmapped. A successful `fsync` writes back dirty resident pages for the
+inode, including pages dirtied through another descriptor. `msync` writes
+back the requested writable mapped range. Both calls return writeback
+errors to EL0. Dirty shared pages remain eligible for writeback while
+their mappings can still modify them.
 
 The monitor command `snapshot /data/source /data/checkpoint` copies a
 directory tree with no data-block copies. Trees up to 20 entries that fit
@@ -88,3 +112,9 @@ mapping, flushes it, and publishes it with rename. The host stops QEMU at
 selected publication and durability markers. After each restart it verifies
 both files against independently generated hashes, checks that acknowledged
 generations survived, and runs the offline v7 validator.
+
+`scripts/test-v7-scale.py` checks a 16 MiB sparse file across reboot,
+compares mounted space totals with fsck, and stops QEMU after mapped
+writeback acknowledgments. Its interchange mode swaps the architecture's
+boot partition while preserving the same checked v7 partition. It checks
+the file bytes, ownership and mode offline after each guest writes.

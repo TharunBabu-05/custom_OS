@@ -32,7 +32,7 @@ def data_partition(mbr, disk_sectors):
     return data[0]
 
 
-def format_copy(source, destination, inodes, sentinel=None):
+def format_copy(source, destination, inodes, sentinel=None, *, data_mib=None, path_cow=False):
     if not source.is_file() or destination.suffix.lower() != ".img":
         raise ValueError("Use a regular input image and a new .img output")
     with source.open("rb") as original:
@@ -41,7 +41,17 @@ def format_copy(source, destination, inodes, sentinel=None):
         if size % SECTOR:
             raise ValueError("Image must contain whole sectors")
         original.seek(0)
-        first,sectors = data_partition(original.read(SECTOR),size//SECTOR)
+        mbr = bytearray(original.read(SECTOR))
+        first,sectors = data_partition(mbr,size//SECTOR)
+        old_end = (first+sectors)*SECTOR
+        if data_mib is not None:
+            if not 1 <= data_mib <= 1024 or old_end != size:
+                raise ValueError("Resizing requires a final /data partition and 1 to 1024 MiB")
+            sectors = data_mib*1024*1024//SECTOR
+            entry = next(i for i in range(446, 510, 16) if mbr[i+4] == 0xDA)
+            struct.pack_into("<I",mbr,entry+12,sectors)
+            size = (first+sectors)*SECTOR
+            data_partition(mbr,size//SECTOR)
         blocks = sectors//BLOCK_SECTORS
         bitmap = INODE_START+inodes
         bits_per_block = BLOCK_SECTORS*SECTOR*8
@@ -65,17 +75,19 @@ def format_copy(source, destination, inodes, sentinel=None):
                 disk.write(chunk)
                 remaining -= len(chunk)
             end = (first+sectors)*SECTOR
-            original.seek(end)
+            original.seek(old_end)
             disk.seek(end)
             shutil.copyfileobj(original,disk)
             disk.truncate(size)
+            disk.seek(0)
+            disk.write(mbr)
 
             def put(relative_sector,payload):
                 disk.seek((first+relative_sector)*SECTOR)
                 disk.write(payload)
 
             put(0,struct.pack("<8s8Q",b"OUROSFV7",blocks,INODE_START,bitmap,data,inodes,
-                              JOURNAL_START,JOURNAL_SECTORS,3))
+                              JOURNAL_START,JOURNAL_SECTORS,7 if path_cow else 3))
             put(INODE_START*BLOCK_SECTORS,struct.pack("<QQ",2,1))
             used = data
             if sentinel is not None:
@@ -97,9 +109,12 @@ if __name__ == "__main__":
     parser.add_argument("source",type=Path,help="Existing disk image. It remains unchanged.")
     parser.add_argument("destination",type=Path,help="New disk image with an empty v7 /data.")
     parser.add_argument("--inodes",type=int,default=32)
+    parser.add_argument("--data-mib",type=int,help="Set the size of the last /data partition in MiB")
+    parser.add_argument("--path-cow",action="store_true",help="Enable shared subtree updates for reflinked files")
     args = parser.parse_args()
     try:
-        start,blocks = format_copy(args.source,args.destination,args.inodes)
+        start,blocks = format_copy(args.source,args.destination,args.inodes,
+                                   data_mib=args.data_mib,path_cow=args.path_cow)
     except (OSError,ValueError) as error:
         parser.exit(1,f"mkfs-v7: {error}\n")
     home = INODE_START*BLOCK_SECTORS

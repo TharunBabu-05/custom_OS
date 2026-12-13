@@ -2,6 +2,7 @@
 /.dist/
 /image_files/*
 !/image_files/*.zip
+!/image_files/*.manifest.json
 *.pyc
 __pycache__/
 # Personal persistent-file backups and raw serial captures.
