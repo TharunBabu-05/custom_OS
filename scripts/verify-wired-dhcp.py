@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 
-PROMPT = re.compile(r"^(?:> |user:[^$]*\$ )(.*)$")
+PROMPT = re.compile(r"^(> |user:[^$]*\$ )(.*)$")
 CLEAN = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x00")
 LEASE = re.compile(r"^Ethernet DHCP state=(\w+) result=\d+\s*$", re.M)
 COUNTERS = re.compile(r"^DHCP renewal=(\w+) requests=(\d+) rebroadcasts=(\d+) "
@@ -35,18 +35,41 @@ class Lease:
     router: bool
 
 
-def scan(uart):
-    lines = CLEAN.sub("", uart).splitlines()
+def uart_lines(uart):
+    for line in CLEAN.sub("", uart).splitlines():
+        prompt = PROMPT.fullmatch(line)
+        if not prompt or "\b" not in prompt[2]:
+            yield line
+            continue
+        # PL011 echoes a deleted character as backspace, space, backspace.
+        command = []
+        cursor = 0
+        for ch in prompt[2]:
+            if ch == "\b":
+                cursor = max(0, cursor - 1)
+            else:
+                command[cursor:cursor + 1] = ch
+                cursor += 1
+        yield prompt[1] + "".join(command).rstrip()
+
+
+def scan(uart, operator_typo=None):
+    lines = list(uart_lines(uart))
     if lines.count("OurOS: AArch64 kernel booted") != 1 or not any(
             line.startswith("Board=rpi5-header ") for line in lines):
         raise ValueError("capture one Pi 5 header UART boot and its test commands")
     commands = []
     for line in lines:
+        if (line == "Unknown command. Type help." and operator_typo and commands and
+                commands[-1] == (operator_typo, [])):
+            commands[-1][1].append(line)
+            operator_typo = None
+            continue
         if re.match(r"^(?:FAIL:|FATAL|CPU halted\.|Kernel panic|Serial receive error|Unknown command\.)", line):
             raise ValueError(f"UART contains a failure: {line}")
         match = PROMPT.fullmatch(line)
         if match:
-            commands.append((match[1].rstrip(), []))
+            commands.append((match[2].rstrip(), []))
         elif commands:
             commands[-1][1].append(line)
     return [(name, "\n".join(body)) for name, body in commands]
@@ -114,19 +137,21 @@ def restart_between(commands, before, after):
     return check_command(commands, before, after, "ethdhcp up", r"Ethernet DHCP activation started")
 
 
-def verify(uart, scenario, logs):
-    commands = scan(uart)
+def verify(uart, scenario, logs, operator_typo=None):
+    commands = scan(uart, operator_typo)
     samples = list(leases(commands))
     if scenario == "renewal":
         timers = fixture(logs[0], "Ack", ("RENEW -> ACK",))
         progressing(commands, samples, timers, False)
         return
-    if scenario in ("rebind", "rebind-nak"):
-        timers = fixture(logs[0], "Rebind", ("RENEW -> deliberately unanswered", "REBIND -> ACK"))
-        rebind = progressing(commands, samples, timers, True)
-        if scenario == "rebind":
-            return
-        timers = fixture(logs[1], "Nak", ("RENEW -> NAK",))
+    if scenario in ("rebind", "rebind-nak", "nak"):
+        rebind = -1
+        if scenario != "nak":
+            timers = fixture(logs[0], "Rebind", ("RENEW -> deliberately unanswered", "REBIND -> ACK"))
+            rebind = progressing(commands, samples, timers, True)
+            if scenario == "rebind":
+                return
+        timers = fixture(logs[-1], "Nak", ("RENEW -> NAK",))
         for i, sample in samples:
             if i > rebind and sample.state == "nak" and sample.timers == timers:
                 if sample.active or sample.remaining or not sample.requests or sample.completed:
@@ -157,8 +182,8 @@ def verify(uart, scenario, logs):
                    s.active and s.router), None)
     if before is None:
         raise ValueError("Pi did not start with a routed lease")
-    success = r"^PASS: TCP echoed 16384 bytes\."
-    check_command(commands, before, cut, TCPCHK, success, r"^PASS: TCP write half-close")
+    success = r"^PASS: TCP echoed 16384 bytes\. SHA-256 ([0-9a-fA-F]{64})\s*$"
+    baseline_echo = check_command(commands, before, cut, TCPCHK, success, r"^PASS: TCP write half-close")
     restart = restart_between(commands, cut, recovery)
     check_command(commands, cut, restart, "ethprobe", r"\blink=up\b")
     check_command(commands, cut, restart, "ethaddr ip", r"^No active Ethernet IPv4 address\.")
@@ -167,20 +192,24 @@ def verify(uart, scenario, logs):
                   r"^UDP session=down .*slots=0/\d+\s*$")
     check_command(commands, cut, restart, TCPCHK,
                   r"^TCP requires an active TCP network session\.$", r"(?:\bstate=exited code=1\b|^child exit=1$)")
-    check_command(commands, recovery, len(commands), TCPCHK, success, r"^PASS: TCP write half-close")
+    recovered_echo = check_command(commands, recovery, len(commands), TCPCHK, success, r"^PASS: TCP write half-close")
+    if (re.search(success, commands[baseline_echo][1], re.M)[1].lower() !=
+            re.search(success, commands[recovered_echo][1], re.M)[1].lower()):
+        raise ValueError("TCP echo SHA-256 changed after lease recovery")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scenario", choices=("renewal", "rebind", "rebind-nak", "expiry"))
+    parser.add_argument("scenario", choices=("renewal", "rebind", "nak", "rebind-nak", "expiry"))
     parser.add_argument("uart", type=Path)
-    parser.add_argument("fixture", type=Path, nargs="+", help="Ack, Rebind, Rebind then Nak, or Silence then Ack")
+    parser.add_argument("fixture", type=Path, nargs="+", help="Ack, Rebind, Nak, Rebind then Nak, or Silence then Ack")
+    parser.add_argument("--operator-typo", help="Exact mistyped monitor command permitted to produce one Unknown command line")
     args = parser.parse_args()
-    expected = 1 if args.scenario in ("renewal", "rebind") else 2
+    expected = 1 if args.scenario in ("renewal", "rebind", "nak") else 2
     if len(args.fixture) != expected:
         parser.error(f"{args.scenario} requires {expected} fixture log(s)")
     try:
-        verify(read(args.uart), args.scenario, [read(path) for path in args.fixture])
+        verify(read(args.uart), args.scenario, [read(path) for path in args.fixture], args.operator_typo)
     except (OSError, ValueError) as error:
         parser.exit(1, f"Wired DHCP evidence: {error}\n")
     print(f"PASS: Pi 5 wired DHCP {args.scenario} evidence")

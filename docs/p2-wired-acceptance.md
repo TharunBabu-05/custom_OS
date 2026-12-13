@@ -127,6 +127,13 @@ state before restarting the client.
 python scripts/verify-wired-dhcp.py rebind-nak build/pi5-p2/rebind-nak.txt build/pi5-p2/rebind-host.txt build/pi5-p2/nak-host.txt
 ```
 
+For a clean NAK-only rerun, start a new cold-boot log `nak.txt` and follow
+only the NAK fixture and monitor steps above.
+
+```powershell
+python scripts/verify-wired-dhcp.py nak build/pi5-p2/nak.txt build/pi5-p2/nak-host.txt
+```
+
 ## Expiry, route removal and recovery
 
 Verified on December 13, 2026. The Windows fixture left T1 and T2
@@ -195,20 +202,82 @@ ethdown
 python scripts/verify-wired-dhcp.py expiry build/pi5-p2/expiry.txt build/pi5-p2/silence-host.txt build/pi5-p2/recovery-host.txt
 ```
 
-## Separate route-selection change
+## Replay the archived Pi evidence
 
-The Pi network paths currently share one worker slot and one IPv4 TCP/UDP
-link configuration. The proposed scope is concurrent interface contexts,
-per-interface IPv4 address and gateway ownership, and a preference for a
-live wired default over Wi-Fi for new connections. Carrier or lease loss
-should withdraw only the affected routes, so new traffic can use the other
-link. Check deterministic preference, fallback and restoration in QEMU,
-then capture successful application traffic with both interfaces up,
-after pulling Ethernet and after reconnecting it. Existing connections
-bound to the lost interface should return a network error. This change
-requires separate approval.
+The renewal capture and the combined rebind, NAK, expiry, and recovery run
+are archived with terminal edits normalized. The combined run retains one
+mistyped `ehtprobe` command. Replay permits only that documented rejection.
+The Windows fixture logs are included in the repository. The expiry excerpt
+remains linked above for the shorter chronology.
 
-Archive the three passing UART captures and the eventual dual-interface
-capture with their date, build stamp, and fixture evidence. Register each
-UART capture in `proofs/captures.json`, then update the proven scope in
-`docs/feature-status.yml` and regenerate the proof matrix and README table.
+```powershell
+python scripts/verify-wired-dhcp.py renewal proofs/pi5-wired-dhcp-renewal-2026-12-13.txt proofs/wired-dhcp/ack-2026-12-13.log
+python scripts/verify-wired-dhcp.py rebind-nak proofs/pi5-wired-dhcp-rebind-2026-12-13.txt proofs/wired-dhcp/rebind-2026-12-13.log proofs/wired-dhcp/nak-2026-12-13.log --operator-typo ehtprobe
+python scripts/verify-wired-dhcp.py expiry proofs/pi5-wired-dhcp-rebind-2026-12-13.txt proofs/wired-dhcp/silence-2026-12-13.log proofs/wired-dhcp/recovery-2026-12-13.log --operator-typo ehtprobe
+```
+
+## Route selection
+
+The Pi network paths now use separate workers and IPv4 TCP/UDP link state.
+For new sockets, the most specific connected subnet wins. With two default
+gateways, Ethernet wins. When a link goes down, its existing sockets report
+network down and new connections can use the surviving link. On Ethernet
+carrier return, the worker obtains a fresh DHCP lease. QEMU covers both
+workers, source and gateway selection, socket loss and route restoration.
+Physical dual-uplink acceptance is pending.
+
+Use [the Pi 5 P2 acceptance ZIP](../image_files/OurOS-Pi5-header-p2-acceptance.zip).
+The ZIP contains a full disk image, so flashing it replaces the target's
+partitions. Preserve any data you need before writing the image. Set up
+Ethernet DHCP and a WPA3 Wi-Fi connection on the Pi. Both uplinks must be
+able to reach the same IPv4 TCP echo server through their gateways. Use the
+server's IPv4 address wherever `PEER_IP` appears. A direct Windows-to-Pi cable
+with the DHCP fixture alone only proves the wired scenarios above.
+
+Capture on COM3 from power-on. Bring up the Wi-Fi background session using
+[the radio preparation instructions](background-networking.md), then enter the
+following at the monitor. Repeat `ethprobe` until it reports `link=up`.
+
+```text
+netinfo
+ethup
+ethprobe
+ethdhcp up
+ethdhcp wait
+ethlease
+netroute PEER_IP
+```
+
+Expect an active Wi-Fi session with TCP enabled, a bound Ethernet lease, and
+`interface=ethernet` for `PEER_IP`. Run an echo listener on the host before each
+of the three `half` runs below. For the `hold` run, start a fresh listener and
+pull the cable as soon as the Pi prints `TCP connected`. If using the Windows
+fixture on the echo host, set `-BindAddress` to `PEER_IP` and pass the current
+Pi source from `netroute` as `-PeerAddress`.
+
+```text
+appterm 35 /boot/TCPCHK.ELF PEER_IP 4041 half
+appterm 75 /boot/TCPCHK.ELF PEER_IP 4041 hold
+ethstatus
+netroute PEER_IP
+appterm 35 /boot/TCPCHK.ELF PEER_IP 4041 half
+```
+
+The held TCP connection should report network down. Ethernet should be
+waiting, and the second successful echo should use the Wi-Fi address.
+Reconnect the Ethernet cable, poll `ethlease` until it is bound again, and
+restart the echo listener for the wired source address.
+
+```text
+ethlease
+netroute PEER_IP
+appterm 35 /boot/TCPCHK.ELF PEER_IP 4041 half
+```
+
+```powershell
+python scripts/verify-p2-platform.py routes build/pi5-p2/routes.txt --peer PEER_IP
+```
+
+Keep both the UART capture and the host echo output. The `netroute` samples
+must show `ethernet`, `wifi`, then `ethernet`, with matching echo hashes and
+different wired and Wi-Fi source addresses.

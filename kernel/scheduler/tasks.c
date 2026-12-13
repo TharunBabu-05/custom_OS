@@ -11,7 +11,7 @@
 #include "smp.h"
 #include "hardening.h"
 #include "flight.h"
-_Alignas(4096) unsigned char task_stacks[TASK_LIMIT][TASK_STACK_STRIDE];
+_Alignas(4096) unsigned char task_stacks[TASK_STACK_COUNT][TASK_STACK_STRIDE];
 static struct task_queue queue={.current=-1};
 static struct task_context contexts[TASK_LIMIT],monitor;
 static inline void switch_context(struct task_context *from,struct task_context *to)

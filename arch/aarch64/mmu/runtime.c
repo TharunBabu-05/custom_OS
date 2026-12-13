@@ -200,7 +200,7 @@ static void initialize(void)
     const struct mmu_layout layout={
         (uintptr_t)__text_start,(uintptr_t)__text_end,(uintptr_t)__rodata_end,(uintptr_t)__kernel_end,
         (uintptr_t)__stack_guard,(uintptr_t)__stack_bottom,(uintptr_t)__stack_top,
-        (uintptr_t)tables.entries,state.dtb,map.dtb_size,(uintptr_t)task_stacks,TASK_LIMIT,
+        (uintptr_t)tables.entries,state.dtb,map.dtb_size,(uintptr_t)task_stacks,TASK_STACK_COUNT,
 #ifdef OUROS_PI5
         rp1_dma_scratch_address(),
 #else

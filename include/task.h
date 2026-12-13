@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 enum { TASK_LIMIT=4,TASK_STACK_BYTES=16384,TASK_GUARD_BYTES=4096,TASK_STACK_STRIDE=20480 };
-enum { NETWORK_STACK_SLOT=TASK_LIMIT-1 };
+enum { NETWORK_STACK_SLOT=TASK_LIMIT-1,TASK_STACK_COUNT=TASK_LIMIT+1 };
 enum task_status { TASK_UNUSED,TASK_READY,TASK_RUNNING,TASK_SLEEPING,TASK_MUTEX_WAIT,TASK_EXITED,TASK_CANCELLED };
 enum task_result { TASK_OK,TASK_ARGUMENT,TASK_STATE,TASK_FULL,TASK_OVERFLOW };
 struct task_record { enum task_status status;uint64_t deadline,dispatches,yields,sleeps,wakes;int exit_code;unsigned priority,effective; };
@@ -32,7 +32,7 @@ _Static_assert(offsetof(struct task_context,sp)==96,"context SP offset");
 _Static_assert(offsetof(struct task_context,guard_address)==104,"context guard pointer offset");
 void task_seed_guard(struct task_context *);
 #endif
-extern unsigned char task_stacks[TASK_LIMIT][TASK_STACK_STRIDE];
+extern unsigned char task_stacks[TASK_STACK_COUNT][TASK_STACK_STRIDE];
 bool task_command(const char *);
 bool task_yield(void);
 bool task_sleep_ms(unsigned milliseconds);

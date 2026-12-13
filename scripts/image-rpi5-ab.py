@@ -11,7 +11,6 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 SECTOR = 512
 END = 0x0FFFFFFF
@@ -482,7 +481,6 @@ def package(source, destination, acceptance=False):
     destination.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         image = Path(tmp) / (destination.stem + ".img")
-        archive = Path(tmp) / destination.name
         if acceptance:
             format_v7 = runpy.run_path(str(Path(__file__).with_name("mkfs-v7.py")))["format_copy"]
             v7 = Path(tmp) / "base-v7.img"
@@ -491,21 +489,10 @@ def package(source, destination, acceptance=False):
         generate(source,image,acceptance)
         if acceptance:
             verify_acceptance(image)
-        with image.open("rb") as data:
-            expected=digest(data)
-        with ZipFile(archive,"w",ZIP_DEFLATED) as zip_file:
-            entry=ZipInfo(image.name,date_time=(2026,11,8,0,0,0))
-            entry.compress_type=ZIP_DEFLATED
-            with image.open("rb") as data, zip_file.open(entry,"w") as member:
-                shutil.copyfileobj(data,member,1024*1024)
-        with ZipFile(archive) as zip_file, zip_file.open(image.name) as data:
-            if digest(data) != expected:
-                raise ValueError("ZIP round-trip hash mismatch")
-        if archive.stat().st_size >= 100000000:
-            raise ValueError("ZIP exceeds the publishing size limit")
-        with archive.open("rb") as data:
-            archive_hash = digest(data)
-        archive.replace(destination)
+        archive_image=runpy.run_path(str(Path(__file__).with_name("image-riscv64.py")))["archive_image"]
+        expected=archive_image(destination,[image],size_limit=100000000)[image.name]
+        with destination.open("rb") as data:
+            archive_hash=digest(data)
         print(f"ZIP: {destination}\nSHA256 (uncompressed image): {expected}\nSHA256 (ZIP): {archive_hash}")
 
 

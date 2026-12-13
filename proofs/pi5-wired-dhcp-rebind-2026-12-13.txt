@@ -1,12 +1,86 @@
-Raspberry Pi 5 wired DHCP T2 rebinding and authoritative NAK, 2026-12-13.
-User-supplied UART excerpts and the original Windows fixture log.
-Before this exchange, a DHCP start requested ethup and a mistyped ehtprobe was rejected.
-The excerpt includes the corrected link-up check and the first completed rebind.
+RP1_UART 0000001c00030000
+ 11.48 MESS:00:00:11.480762:0: board: boardrev d04171 otp d04171
+ 11.86 Read /config.txt bytes      399 hnd 0xbd
+ 11.49 MESS:00:00:11.493239:0: Initial voltage 800000 temp 46622
+ 11.69 MESS:00:00:11.693705:0: avs_2712: AVS pred 8715 871500 temp 45523
+ 11.69 MESS:00:00:11.697387:0: vpred 871 mV +0
+ 11.70 MESS:00:00:11.701503:0: over-voltage idle: 0 avs: 111500 delta: 0 (0x00000000)
+ 11.71 MESS:00:00:11.715615:0: FB framebuffer_swap 1
+ 11.71 MESS:00:00:11.717474:0: Select resolution HDMI0/2 hotplug 0 max_mode 2
+ 11.72 MESS:00:00:11.724392:0: Select resolution HDMI1/2 hotplug 0 max_mode 2
+ 11.73 Loading 'PI5.DTB' to 0x00000000 offset 0x2000000
+ 11.43 Read PI5.DTB bytes    78770 hnd 0x2591
+ 11.57  /overlays/overlay_map.dtb
+ 11.59  /overlays/bcm2712d0.dtbo
+ 11.78 PCIEx1: PWR 0 DET_WAKE 0
+ 11.88 Read /config.txt bytes      399 hnd 0xbd
+ 11.25 Read /cmdline.txt bytes       20 hnd 0x9d
+ 11.82 MESS:00:00:11.827206:0: Read command line from file 'cmdline.txt':
+ 11.83 MESS:00:00:11.833674:0: 'ouros.startup=shell'
+ 11.93 MESS:00:00:11.937413:0: RPM 0, max RPM 0
+ 11.95 BMD "armstub8-2712.bin" not found
+ 11.54 fs_open: 'armstub8-2712.bin'
+ 11.95 Loading 'OUROS.IMG' to 0x00000000 offset 0x80000
+ 12.04 Read OUROS.IMG bytes  1238504 hnd 0x1ba9
+ 12.00 MESS:00:00:12.006069:0: Device tree loaded to 0x2000000 (size 0x13a40)
 
 OurOS: AArch64 kernel booted
 Build commit=f80cea73e22a-dirty
+Firmware configured PL011 at 0x0000001c00030000 (baud/clock preserved)
 Board=rpi5-header entered EL2 running EL1
-
+Cache: default write-back profile; boot with ouros.cache=nc to disable.
+Physical page allocator ready; type meminfo or memmap.
+Enabling EL1 MMU: write-back kernel text, heap and EL0 backing, non-cacheable DMA, D/I caches on.
+MMU enabled: kernel code RO executable; constants/DTB/tables RO XN; data RW XN; null/stack guard unmapped.
+Kernel heap ready; type heapinfo or heaptest.
+Root filesystem ready: RAMFS at / (volatile).
+Starting serial shell from /boot/SHELL.ELF
+Firmware boot source: USB mass storage.
+Live PCIe BAR2=0x0000000000000015 UBUS_REMAP=0x0000000000000001
+DMA window CPU=0x0000000000000000 RP1/PCIe=0x0000000000000000 bytes=68719476736
+storageinit checking usb0
+usb0: no connected full/high-speed USB2 or SuperSpeed USB3 root port before reset.
+storageinit checking usb1
+storageinit selected usb1 port=1 (USB2 BOT).
+PASS: USB device and configuration descriptors read.
+port=1 slot=1 speed_id=3 ep0_packet=64
+USB VID=0x0000000000000781 PID=0x0000000000005567 bcdUSB=0x0000000000000200 device_class=0x0000000000000000 configurations=1
+USB mass storage BOT interface=0 bulk_in=0x0000000000000081 bulk_out=0x0000000000000002 in_packet=512 out_packet=512
+Configuration and bulk endpoints active for read-only storage.
+USB BOT: ready; boot read-only, data opt-in result=ok
+SCSI vendor=SanDisk. product=Cruzer Blade....
+sense_key=0 ASC=0x0000000000000000 ASCQ=0x0000000000000000
+ring_wraps_in=0 out=0 events=0
+BOT last_opcode=0x0000000000000025 stage=4 lba=0 expected=13 actual=13 CSW_status=0 residue=0 sense_valid=no
+Cache policy=SYNCHRONIZE CACHE required; no assumed write-through
+BOT stalls_recovered=0 cache_query=0
+Recovery rings: clears=0 command_wraps=0 control_wraps=0
+xHCI event_type=32 completion=1 halted=no
+/boot: FAT32 read-only start_lba=2048 sectors=258048 clusters=253920 cache_hits=1 cache_misses=2 cache_sectors=2/64 cache_pages=2 read_ahead_batches=0 read_ahead_sectors=0 write_batches=0 write_sectors=0 dirty_pages=0 dirty_sectors=0 peak_dirty_pages=0
+/data: OurFS v7 read-only; allocation blocks=256 inodes=32
+v7 blocks reserved=43 allocated=2 free=211
+GICv2 initialization: ok timer_INTID=30. CPU IRQ stays masked until timerstart.
+Periodic physical timer started: requested_hz=100; CPU IRQ unmasked.
+Terminal assigned to EL0; shell stays open until exit.
+OurOS EL0 shell. Type help; exit returns to monitor.
+user:/$ ethdhcp up
+shell: unknown command or arguments; type help
+user:/$ exit
+EL0 processes: limit=8; private writable pages; timer preempts users only; runs=1 switches=0 preemptions=0 yields=0 idle_waits=3171 terminal=yes budget_seconds=unlimited children_started=0 children_reaped=0 last_child_code=0 cleanup=restored
+Pipelines: started=0 completed=0 written=0 read=0 reader_waits=0 writer_waits=0 left_exit=0 right_exit=0
+FP/SIMD: boot_cpu_first_use=0 saves=0 loads=0 (worker slices save per slice)
+process=0 path=/boot/SHELL.ELF state=exited code=0 syscalls=28 dispatches=5 sleeps=0 wakes=0 input_lines=2 execs=0 heap_live_pages=0 heap_peak_pages=1 heap_allocations=1 heap_free_calls=1
+App resources restored; monitor ready.
+Kernel monitor ready. Type help.
+> ethdhcp up
+Run ethup first.
+> ethup
+PHY reset pulsed.
+GEM id=0x0000000000070109 phy=1 id=0x00000000600d84a2 link=down autoneg=pending held=yes
+> ethprobe
+GEM id=0x0000000000070109 phy=1 id=0x00000000600d84a2 link=down autoneg=pending held=yes
+> ehtprobe
+Unknown command. Type help.
 > ethprobe
 GEM id=0x0000000000070109 phy=1 id=0x00000000600d84a2 link=up autoneg=complete held=yes
 > ethdhcp up
@@ -76,19 +150,76 @@ ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 re
 Lease active=yes
 ARP probes=3 announcements=2
 DHCP renewal=idle requests=2 rebroadcasts=1 completed=1 remaining_seconds=116
-
-Windows DHCP fixture:
-DHCP fixture on Ethernet 3 (ifIndex=5), Windows=192.0.2.1 Pi=192.0.2.2 mode=Rebind
-Lease 120s. T1 35s. T2 80s. Start ethdhcp up on the Pi.
-   2.0s xid=e4efa31b DISCOVER -> OFFER
-   2.0s xid=e4efa31b REQUEST -> ACK
-  37.0s xid=75936791 RENEW -> deliberately unanswered
-  82.1s xid=b8930268 REBIND -> ACK
- 117.1s xid=3572c97d RENEW -> deliberately unanswered
- 162.1s xid=df68d9b9 REBIND -> ACK
-DHCP fixture closed. Offers=1 initial_acks=1 renewal_acks=2 naks=0
-
-NAK run after restarting wired DHCP on the same Pi. Repeated identical NAK readings omitted.
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=2 rebroadcasts=1 completed=1 remaining_seconds=108
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=2 rebroadcasts=1 completed=1 remaining_seconds=101
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=2 rebroadcasts=1 completed=1 remaining_seconds=98
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=2 rebroadcasts=1 completed=1 remaining_seconds=92
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=2 rebroadcasts=1 completed=1 remaining_seconds=86
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=renewing requests=3 rebroadcasts=1 completed=1 remaining_seconds=77
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=renewing requests=3 rebroadcasts=1 completed=1 remaining_seconds=72
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=renewing requests=3 rebroadcasts=1 completed=1 remaining_seconds=68
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=renewing requests=3 rebroadcasts=1 completed=1 remaining_seconds=56
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=3 request=1 rx=2 ignored=0 malformed=0 other=0 polls=757
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=renewing requests=3 rebroadcasts=1 completed=1 remaining_seconds=45
 > ethdown
 PHY hold released.
 > ethup
@@ -116,13 +247,271 @@ ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 re
 Lease active=no
 ARP probes=3 announcements=2
 DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
 > ethaddr ip
 No active Ethernet IPv4 address. Use ethlease for DHCP status.
-
-Windows NAK fixture:
-DHCP fixture on Ethernet 3 (ifIndex=5), Windows=192.0.2.1 Pi=192.0.2.2 mode=Nak
-Lease 120s. T1 35s. T2 80s. Start ethdhcp up on the Pi.
-  16.5s xid=3a17700a DISCOVER -> OFFER
-  16.5s xid=3a17700a REQUEST -> ACK
-  51.6s xid=08f57505 RENEW -> NAK
-DHCP fixture closed. Offers=1 initial_acks=1 renewal_acks=0 naks=1
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethlease
+Ethernet DHCP state=nak result=4
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=146
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=0 remaining_seconds=0
+> ethaddr ip
+No active Ethernet IPv4 address. Use ethlease for DHCP status.
+> ethdhcp up
+Ethernet link Mbps=100
+Ethernet DHCP activation started. Use ethlease.
+> ethdhcp wait
+Waiting for DHCP. Ctrl+C returns to the monitor.
+Ethernet DHCP state=bound result=0
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=78
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 router=192.0.2.1 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=0 rebroadcasts=0 completed=0 remaining_seconds=111
+> appterm 35 /boot/TCPCHK.ELF 192.0.2.5 4041 half
+Terminal assigned to EL0; Ctrl+C cancels; session_seconds=35
+PASS: TCP echoed 16384 bytes. SHA-256 a8c7ef11b44f99d24ca05a81a5cee1be9ed05f4ea2f12df3b83bc2b90e851aa3
+PASS: TCP write half-close acknowledged and final reply received before EOF.
+PASS: owned TCP socket snapshot confirmed FIN acknowledgment and drained send queue.
+EL0 processes: limit=8; private writable pages; timer preempts users only; runs=2 switches=0 preemptions=0 yields=0 idle_waits=135 terminal=yes budget_seconds=35 children_started=0 children_reaped=0 last_child_code=0 cleanup=restored
+Pipelines: started=0 completed=0 written=0 read=0 reader_waits=0 writer_waits=0 left_exit=0 right_exit=0
+FP/SIMD: boot_cpu_first_use=1 saves=34 loads=34 (worker slices save per slice)
+process=0 path=/boot/TCPCHK.ELF state=exited code=0 syscalls=395 dispatches=37 sleeps=35 wakes=35 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+> ethprobe
+Ethernet active. Use ethdown.
+> ethaddr ip
+192.0.2.2
+> ethstatus
+Ethernet state=up Mbps=100 losses=0 recoveries=0 speed_changes=0 dma=0 phy=0
+> appterm 5 /boot/NETSTAT.ELF
+Terminal assigned to EL0; Ctrl+C cancels; session_seconds=5
+TCP session=up generation=3 slots=1/4 address=192.0.2.2/30
+  connecting=0 established=0 failed=0 closing=0 time_wait=1
+  segments_tx=68 retransmissions=0 bytes_tx=16384 bytes_rx=16396
+  fin_acked=1 resets=0 timeouts=0 arp_requests=1 arp_failures=0
+UDP session=up generation=3 slots=0/4 address=192.0.2.2/30
+  datagrams_tx=0 datagrams_rx=0 bytes_tx=0 bytes_rx=0
+  full_drops=0 timeouts=0 arp_requests=0 arp_failures=0
+EL0 processes: limit=8; private writable pages; timer preempts users only; runs=3 switches=0 preemptions=0 yields=0 idle_waits=0 terminal=yes budget_seconds=5 children_started=0 children_reaped=0 last_child_code=0 cleanup=restored
+Pipelines: started=0 completed=0 written=0 read=0 reader_waits=0 writer_waits=0 left_exit=0 right_exit=0
+FP/SIMD: boot_cpu_first_use=1 saves=34 loads=34 (worker slices save per slice)
+process=0 path=/boot/NETSTAT.ELF state=exited code=0 syscalls=91 dispatches=3 sleeps=0 wakes=0 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+> appterm 35 /boot/TCPCHK.ELF 192.0.2.5 4041 half
+Terminal assigned to EL0; Ctrl+C cancels; session_seconds=35
+TCP peer refused or reset the connection.
+EL0 processes: limit=8; private writable pages; timer preempts users only; runs=4 switches=0 preemptions=0 yields=0 idle_waits=5 terminal=yes budget_seconds=35 children_started=0 children_reaped=0 last_child_code=0 cleanup=restored
+Pipelines: started=0 completed=0 written=0 read=0 reader_waits=0 writer_waits=0 left_exit=0 right_exit=0
+FP/SIMD: boot_cpu_first_use=1 saves=34 loads=34 (worker slices save per slice)
+process=0 path=/boot/TCPCHK.ELF state=exited code=1 syscalls=23 dispatches=2 sleeps=1 wakes=1 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+> ethlease
+Ethernet DHCP state=expired result=3
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=78
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 router=192.0.2.1 renewal_seconds=35 rebind_seconds=80
+Lease active=no
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=2 rebroadcasts=1 completed=0 remaining_seconds=0
+> ethprobe
+GEM id=0x0000000000070109 phy=1 id=0x00000000600d84a2 link=up autoneg=complete held=yes
+> ethaddr ip
+No active Ethernet IPv4 address. Use ethlease for DHCP status.
+> ethstatus
+Ethernet state=down Mbps=0 losses=0 recoveries=0 speed_changes=0 dma=0 phy=0
+> appterm 5 /boot/NETSTAT.ELF
+Terminal assigned to EL0; Ctrl+C cancels; session_seconds=5
+TCP session=down generation=3 slots=0/4
+  connecting=0 established=0 failed=0 closing=0 time_wait=0
+  segments_tx=69 retransmissions=0 bytes_tx=16384 bytes_rx=16396
+  fin_acked=1 resets=1 timeouts=0 arp_requests=2 arp_failures=0
+UDP session=down generation=3 slots=0/4
+  datagrams_tx=0 datagrams_rx=0 bytes_tx=0 bytes_rx=0
+  full_drops=0 timeouts=0 arp_requests=0 arp_failures=0
+EL0 processes: limit=8; private writable pages; timer preempts users only; runs=5 switches=0 preemptions=0 yields=0 idle_waits=0 terminal=yes budget_seconds=5 children_started=0 children_reaped=0 last_child_code=0 cleanup=restored
+Pipelines: started=0 completed=0 written=0 read=0 reader_waits=0 writer_waits=0 left_exit=0 right_exit=0
+FP/SIMD: boot_cpu_first_use=1 saves=34 loads=34 (worker slices save per slice)
+process=0 path=/boot/NETSTAT.ELF state=exited code=0 syscalls=71 dispatches=3 sleeps=0 wakes=0 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+> appterm 35 /boot/TCPCHK.ELF 192.0.2.5 4041 half
+Terminal assigned to EL0; Ctrl+C cancels; session_seconds=35
+TCP requires an active TCP network session.
+EL0 processes: limit=8; private writable pages; timer preempts users only; runs=6 switches=0 preemptions=0 yields=0 idle_waits=0 terminal=yes budget_seconds=35 children_started=0 children_reaped=0 last_child_code=0 cleanup=restored
+Pipelines: started=0 completed=0 written=0 read=0 reader_waits=0 writer_waits=0 left_exit=0 right_exit=0
+FP/SIMD: boot_cpu_first_use=1 saves=34 loads=34 (worker slices save per slice)
+process=0 path=/boot/TCPCHK.ELF state=exited code=1 syscalls=14 dispatches=1 sleeps=0 wakes=0 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+> ethdhcp up
+Ethernet link Mbps=100
+Ethernet DHCP activation started. Use ethlease.
+> ethdhcp wait
+Waiting for DHCP. Ctrl+C returns to the monitor.
+Ethernet DHCP state=bound result=0
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=358
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 router=192.0.2.1 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=0 rebroadcasts=0 completed=0 remaining_seconds=110
+> ethaddr ip
+192.0.2.2
+> appterm 35 /boot/TCPCHK.ELF 192.0.2.5 4041 half
+Terminal assigned to EL0; Ctrl+C cancels; session_seconds=35
+PASS: TCP echoed 16384 bytes. SHA-256 a8c7ef11b44f99d24ca05a81a5cee1be9ed05f4ea2f12df3b83bc2b90e851aa3
+PASS: TCP write half-close acknowledged and final reply received before EOF.
+PASS: owned TCP socket snapshot confirmed FIN acknowledgment and drained send queue.
+EL0 processes: limit=8; private writable pages; timer preempts users only; runs=7 switches=0 preemptions=0 yields=0 idle_waits=134 terminal=yes budget_seconds=35 children_started=0 children_reaped=0 last_child_code=0 cleanup=restored
+Pipelines: started=0 completed=0 written=0 read=0 reader_waits=0 writer_waits=0 left_exit=0 right_exit=0
+FP/SIMD: boot_cpu_first_use=2 saves=68 loads=68 (worker slices save per slice)
+process=0 path=/boot/TCPCHK.ELF state=exited code=0 syscalls=395 dispatches=37 sleeps=35 wakes=35 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+> ^C
+> ^C
+>

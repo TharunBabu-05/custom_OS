@@ -16,6 +16,7 @@ CAPTURE_FIELDS = {"date", "board", "commit", "scope", "pass", "fail", "sha256", 
 BOARD_NAMES = {
     "rpi5-header": "Pi 5 (header UART)",
     "rpi5": "Pi 5 (debug UART)",
+    "rpi_zero2w": "Pi Zero 2 W",
     "pi5": "Pi 5 (UART profile unrecorded)",
 }
 LEVELS = {

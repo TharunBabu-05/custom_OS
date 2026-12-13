@@ -2,6 +2,7 @@
 #include "console.h"
 #include "cpu.h"
 #include "resources.h"
+#include "storage_cut.h"
 #include "xhci_test.h"
 /* Pi DT mmc0 /soc@107c000000/mmc@fff000 translated via soc ranges. */
 #define SD_BASE 0x1000fff000UL
@@ -160,7 +161,7 @@ void platform_storage_info(void)
     console_write("\nRequires firmware-selected SDHC/SDXC; no full card initialization yet.\n");
     console_write("An empty/unclocked SD host is expected when booting only from USB.\n");
 }
-void pi5_sd_write_test(const void *dtb)
+static void spare_test(const void *dtb,bool cut,bool recover)
 {
     if (!pi5_usb_boot_selected(dtb,0x200000)) { console_write("sdwrite requires USB boot.\n"); return; }
     struct pi5_sd_snapshot s;
@@ -181,15 +182,22 @@ void pi5_sd_write_test(const void *dtb)
     struct block_device dev={0};
     bool ok=sdhci_open(&spare,&io,write_byte,card_present,true,&dev);
     unsigned char buf[512];
-    if (ok) {
+    if (ok && cut) { ok=storage_cut_test(&dev,"sd",recover); }
+    else if (ok) {
         ok=dev.read && dev.write && dev.flush && dev.capacity_known && dev.sectors>=1 &&
            dev.read(dev.context,dev.sectors-1,buf)==BLOCK_OK &&
            dev.write(dev.context,dev.sectors-1,buf)==BLOCK_OK &&
            dev.flush(dev.context)==BLOCK_OK;
-        (void)sdhci_close(&spare,write_byte);
     }
+    bool closed=!spare.ready || sdhci_close(&spare,write_byte);
     if (pin!=s.pin_select) { write_reg(NULL,SD_PIN_SELECT,s.pin_select); }
-    bool restored=(read_reg(NULL,SD_PIN_SELECT)&3u)==(s.pin_select&3u) && resource_release(ticket);
-    console_write(ok && restored ? "PASS: spare microSD write, CMD13 flush, close and restore verified.\n" :
-                                   "FAIL: spare microSD write/flush test failed.\n");
+    bool restored=closed && (read_reg(NULL,SD_PIN_SELECT)&3u)==(s.pin_select&3u) && resource_release(ticket);
+    if (!restored) { console_write("FAIL: spare microSD host cleanup unverified.\n"); }
+    else if (!cut) {
+        console_write(ok ? "PASS: spare microSD write, CMD13 flush, close and restore verified.\n" :
+                           "FAIL: spare microSD write/flush test failed.\n");
+    } else if (!dev.read) { console_write("FAIL: spare microSD identification failed.\n"); }
 }
+
+void pi5_sd_write_test(const void *dtb) { spare_test(dtb,false,false); }
+void pi5_sd_cut(const void *dtb,bool recover) { spare_test(dtb,true,recover); }

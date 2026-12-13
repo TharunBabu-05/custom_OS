@@ -2,6 +2,7 @@
 #include "qemu_peripherals.h"
 #include "qemu_pci.h"
 #include "nvme.h"
+#include "storage_cut.h"
 #include "console.h"
 #include "cpu.h"
 #include "crypto.h"
@@ -127,6 +128,14 @@ static bool write_fixture(struct nvme_controller *nv)
 
 bool qemu_nvme_command(const char *line,uintptr_t dtb)
 {
+    bool recover=qemu_command_is(line,"nvmecut recover");
+    if (recover || qemu_command_is(line,"nvmecut")) {
+        struct block_device spare;
+        if (!qemu_nvme_attach(dtb,0,&spare)) { console_write("NVMe initialization failed.\n");return true; }
+        (void)storage_cut_test(&spare,"nvme",recover);
+        if (!qemu_nvme_detach(0)) { console_write("FAIL: NVMe cut test detach unverified.\n"); }
+        return true;
+    }
     bool write=qemu_command_is(line,"nvmetest write"),isolation=qemu_command_is(line,"nvmetest smmu");
     bool msix=true;
     const char prefix[]="nvmetest msix ";

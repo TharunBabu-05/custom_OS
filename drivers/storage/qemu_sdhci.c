@@ -5,6 +5,7 @@
 #include "crypto.h"
 #include "mmu.h"
 #include "qemu_pci.h"
+#include "storage_cut.h"
 #include <string.h>
 
 static struct {
@@ -42,7 +43,7 @@ static bool find_sdhci(uintptr_t dtb,uintptr_t *config)
     return qemu_pci_find(dtb,0x080501u,config) || qemu_pci_find(dtb,0x080500u,config);
 }
 
-static void run_sdhci_test(uintptr_t dtb)
+static void run_sdhci_test(uintptr_t dtb,bool cut,bool recover)
 {
     uintptr_t config=0;
     if (!mmu_enabled() || !timer_frequency() || qemu_sdhci.open ||
@@ -55,6 +56,13 @@ static void run_sdhci_test(uintptr_t dtb)
         console_write("SDHCI open or card identification failed.\n"); return;
     }
     qemu_sdhci.open=true;
+    if (cut) {
+        (void)storage_cut_test(&qemu_sdhci.device,"sd",recover);
+        bool closed=sdhci_close(&qemu_sdhci.host,sd_write8);
+        if (!qemu_pci_close(&qemu_sdhci.pci) || !closed) { console_write("FAIL: SD cut test detach unverified.\n"); }
+        qemu_sdhci.open=false;
+        return;
+    }
     uint64_t sectors=qemu_sdhci.device.sectors;
     console_write("SDHCI sectors="); console_u64(sectors);
     console_write(" rca="); console_hex(qemu_sdhci.host.rca); console_write("\n");
@@ -86,8 +94,13 @@ static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a; ++b;
 
 bool qemu_sdhci_command(const char *line,uintptr_t dtb)
 {
+    bool recover=same(line,"sdcut recover");
+    if (recover || same(line,"sdcut")) {
+        run_sdhci_test(dtb,true,recover);
+        return true;
+    }
     if (same(line,"sdhcitest")) {
-        run_sdhci_test(dtb);
+        run_sdhci_test(dtb,false,false);
         return true;
     }
     if (same(line,"sdhciinfo")) {

@@ -3,6 +3,7 @@
 from pathlib import Path
 import argparse
 import runpy
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -110,11 +111,14 @@ def run_virt_media(kernel: Path) -> None:
     print("PASS: QEMU hda-duplex (playback + capture), /dev/audio, VirtIO GPU 2D scanout, and media checks verified.")
 
 
-def run_raspi3b_zero2w(kernel: Path) -> None:
+def run_raspi3b_zero2w(kernel: Path, image: Path | None = None) -> None:
     assert kernel.exists(), f"Missing kernel image: {kernel}"
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
         sd_path = Path(directory) / "sd_zero2w.img"
-        make_fat32_sd_image(sd_path)
+        if image:
+            shutil.copyfile(image, sd_path)
+        else:
+            make_fat32_sd_image(sd_path)
         args = [
             QEMU, "-M", "raspi3b",
             "-display", "none", "-monitor", "none",
@@ -138,7 +142,12 @@ def run_raspi3b_zero2w(kernel: Path) -> None:
                 guest.check("timertest", "PASS: periodic timer IRQs delivered")
                 guest.check("mediacheck", "PASS: media YUYV/RGB888 conversion")
                 guest.check("storageinit", "/boot: FAT32")
-                guest.check("cat /boot/HELLO.TXT", "Phase 70 Pi Zero 2 W SDHCI FAT32 test")
+                if image:
+                    guest.check("cat /boot/CMDLINE.TXT", "ouros.startup=monitor")
+                    guest.check("appexec /boot/HELLO.ELF", "Hello from an OurOS EL0 application.")
+                    guest.wait("App resources restored")
+                else:
+                    guest.check("cat /boot/HELLO.TXT", "Phase 70 Pi Zero 2 W SDHCI FAT32 test")
                 guest.check("resinfo", "owner=bcm283x-sdhci")
                 guest.check("timerstop", "Periodic timer stopped")
             finally:
@@ -152,12 +161,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--virt-kernel", type=Path, default=DEFAULT_VIRT_KERNEL)
     parser.add_argument("--zero2w-kernel", type=Path, default=DEFAULT_ZERO2W_KERNEL)
+    parser.add_argument("--zero2w-image", type=Path, help="Use the extracted Zero 2 W boot SD image")
     parser.add_argument("--suite", choices=["all", "virt", "raspi3b"], default="all")
     args = parser.parse_args()
     if args.suite in ("all", "virt"):
         run_virt_media(args.virt_kernel)
     if args.suite in ("all", "raspi3b"):
-        run_raspi3b_zero2w(args.zero2w_kernel)
+        run_raspi3b_zero2w(args.zero2w_kernel, args.zero2w_image)
 
 
 if __name__ == "__main__":

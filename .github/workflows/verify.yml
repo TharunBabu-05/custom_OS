@@ -26,6 +26,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p wired_dhcp_proof_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p p2_platform_proof_test.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   windows-qemu:
     runs-on: windows-latest

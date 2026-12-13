@@ -298,6 +298,7 @@ static void command(const char *line)
     if (equal(line,"ethdhcp wait")) { rp1_ethernet_dhcp_wait(); return; }
     if (equal(line,"ethdhcp renew")) { rp1_ethernet_dhcp_renew(); return; }
     if (equal(line,"ethlease")) { rp1_ethernet_lease(); return; }
+    if (rp1_ipv4_route_command(line)) { return; }
     if (equal(line,"ethping")) { rp1_ethernet_command(firmware_dtb,board.uart_base,ETH_PING); return; }
     if (rp1_ethernet_address_command(line)) { return; }
     if (equal(line,"ethudpup")) { rp1_ethernet_command(firmware_dtb,board.uart_base,ETH_UDP_UP); return; }
@@ -381,9 +382,11 @@ static void command(const char *line)
         console_write("mediainfo (device-tree media controllers) | mediacheck (camera/audio pipeline check)\n");
         console_write("resinfo (active hardware resource claims)\n");
         console_write("pcieinfo [rp1] | pciewin [rp1] | pcielink | pcienvme [attach|detach] (Pi 5 PCIe)\n");
+        console_write("sdcut [recover] | nvmecut [recover] (marked spare v7 media)\n");
         console_write("gpiostatus | gpioirq [PIN] | rp1businfo | rp1gpioirq | rp1spitest | rp1pwmtest\n");
         console_write("watchdog status|arm <ms>|feed|off|test | btinfo|btloop|btprobe\n");
         console_write("rp1info ethprobe [reset] ethup ethdown ethrecover ethstatus ethstats ethloop etharp ethping ethaddr [ip|IPv4/prefix] ethudpup ethtcpup\n");
+        console_write("netroute IPv4 (selected TCP interface, source and next hop)\n");
         console_write("tcpcc [newreno|cubic] | tcpwindow [small|large] | pantest\n");
         console_write("ethdhcp [up|wait|renew|cancel] | ethlease (wired DHCP)\n");
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)

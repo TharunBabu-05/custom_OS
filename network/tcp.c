@@ -13,6 +13,7 @@ enum tcp_phase { FREE, ARP, SYN, SYN_RCVD, OPEN, TIME_WAIT, FAILED };
 static struct connection {
     uint64_t owner,handle,due,close_by,listener;
     enum tcp_phase phase;
+    enum net_link_id interface;
     int64_t error;
     struct uos_tcp_peer peer;
     unsigned char mac[6],hop[4];
@@ -40,20 +41,44 @@ static struct connection {
     unsigned char pending[RX_BYTES/8];
 } sockets[SLOT_COUNT];
 static struct listener { uint64_t owner,handle;uint16_t port;bool v6; } listeners[LISTEN_LIMIT];
-static struct {
+static struct tcp_link {
     bool online,routed,loopback;
     unsigned char mac[6],ip[4],gateway[4],secret[32];
     uint32_t mask;
     unsigned next;
-} link;
+    uint64_t service_time;
+} links[NET_LINK_COUNT];
 static struct uos_tcp_stats counters;
 static uint64_t generation,isn_sequence;
-static uint64_t service_time;
 static bool default_cubic,default_large;
 static uint16_t local_port=49152;
 static const unsigned char loop4[4]={127,0,0,1},loop6[16]={[15]=1};
 
-void tcp_enable_loopback(void) { link.loopback=link.online; }
+static const struct tcp_link *preferred_link(void)
+{ return links[NET_LINK_PRIMARY].online ? &links[NET_LINK_PRIMARY] : &links[NET_LINK_WIFI]; }
+
+static bool network_online(void) { return preferred_link()->online; }
+static void fail(struct connection *,int64_t);
+
+bool tcp_route4(const uint8_t *peer,enum net_link_id *interface,uint8_t source[4],uint8_t hop[4])
+{
+    if (!peer || !interface) { return false; }
+    unsigned best=0;
+    for (enum net_link_id i=NET_LINK_PRIMARY;i<NET_LINK_COUNT;++i) {
+        const struct tcp_link *l=&links[i];
+        unsigned rank=l->online ? net_link_v4_rank(peer,l->ip,l->mask,l->routed,l->loopback) : 0;
+        if (rank<=best) { continue; }
+        best=rank;
+        *interface=i;
+    }
+    if (!best) { return false; }
+    const struct tcp_link *l=&links[*interface];
+    if (source) { memcpy(source,net_equal(peer,loop4,4) ? loop4 : l->ip,4); }
+    if (hop) { memcpy(hop,best==1 ? l->gateway : peer,4); }
+    return true;
+}
+
+void tcp_enable_loopback(void) { links[NET_LINK_PRIMARY].loopback=links[NET_LINK_PRIMARY].online; }
 bool tcp_cubic_default(void) { return default_cubic; }
 void tcp_set_cubic_default(bool enabled) { default_cubic=enabled; }
 bool tcp_large_default(void) { return default_large; }
@@ -64,7 +89,7 @@ void tcp_visit(tcp_emit_socket emit,void *context)
     static const unsigned states[]={0,2,2,3,1,6,7};
     static const unsigned char none[4]={0};
     for (unsigned i=0;i<LISTEN_LIMIT;++i) {
-        if (listeners[i].owner && !listeners[i].v6) { emit(link.ip,listeners[i].port,none,0,10,context); }
+        if (listeners[i].owner && !listeners[i].v6) { emit(preferred_link()->ip,listeners[i].port,none,0,10,context); }
     }
     for (unsigned i=0;i<SLOT_COUNT;++i) {
         const struct connection *c=&sockets[i];
@@ -75,7 +100,7 @@ void tcp_visit(tcp_emit_socket emit,void *context)
             else if (c->peer_fin) { state=c->peer_closed_first ? 9 : 11; }
             else if (c->fin_sent) { state=c->fin_acked ? 5 : 4; }
         }
-        emit(link.ip,c->port,c->peer.ipv4,c->peer.port,state,context);
+        emit(links[c->interface].ip,c->port,c->peer.ipv4,c->peer.port,state,context);
     }
 }
 
@@ -85,11 +110,6 @@ static bool mac_valid(const unsigned char *p)
     return p && !(p[0]&1) && !net_equal(p,empty,6);
 }
 static bool ip_valid(const unsigned char *p) { return p && p[0] && p[0]!=127 && p[0]<224; }
-static bool local_peer(const unsigned char *ip)
-{
-    uint32_t v=net_be32(ip),host=v&~link.mask;
-    return ip_valid(ip) && host && host!=~link.mask && (v&link.mask)==(net_be32(link.ip)&link.mask);
-}
 static bool before(uint32_t a,uint32_t b) { return (int32_t)(a-b)<0; }
 static unsigned min(unsigned a,unsigned b) { return a<b ? a : b; }
 static unsigned max(unsigned a,unsigned b) { return a>b ? a : b; }
@@ -156,27 +176,32 @@ bool tcp_encode(const struct tcp_packet *s,void *out,size_t capacity,size_t *act
     net_put16(t+16,net_transport_checksum(v,t,length,6));*actual=frame;return true;
 }
 
-bool tcp_link_up(const unsigned char mac[6],const unsigned char ip[4],const unsigned char mask[4],const unsigned char secret[32])
+bool tcp_link_up_on(enum net_link_id interface,const uint8_t *mac,const uint8_t *ip,const uint8_t *mask,
+                    const uint8_t *secret)
 {
-    if (link.online || !mac_valid(mac) || !ip_valid(ip) || !mask || !secret) { return false; }
+    if ((unsigned)interface>=NET_LINK_COUNT || !mac_valid(mac) || !ip_valid(ip) || !mask || !secret) { return false; }
+    struct tcp_link *l=&links[interface];
     uint32_t m=net_be32(mask),inverse=~m;
-    if (!m || !inverse || (inverse&(inverse+1))) { return false; }
-    memcpy(link.mac,mac,6);memcpy(link.ip,ip,4);memcpy(link.secret,secret,32);link.mask=m;link.routed=false;
-    if (!local_peer(ip)) { return false; }
-    counters=(struct uos_tcp_stats){.session.generation=counters.session.generation+1};
-    link.online=true;
+    if (l->online || !m || !inverse || (inverse&(inverse+1)) || !net_link_v4_subnet(ip,ip,m)) { return false; }
+    if (!network_online()) { counters=(struct uos_tcp_stats){.session.generation=counters.session.generation+1}; }
+    memcpy(l->mac,mac,6);memcpy(l->ip,ip,4);memcpy(l->secret,secret,32);l->mask=m;l->online=true;
     return true;
 }
-bool tcp_set_gateway(const unsigned char gateway[4])
+bool tcp_link_up(const unsigned char mac[6],const unsigned char ip[4],const unsigned char mask[4],const unsigned char secret[32])
+{ return tcp_link_up_on(NET_LINK_PRIMARY,mac,ip,mask,secret); }
+
+bool tcp_set_gateway_on(enum net_link_id interface,const uint8_t *gateway)
 {
-    if (!link.online) { return false; }
-    if (!gateway) { link.routed=false;memset(link.gateway,0,4);return true; }
-    if (!local_peer(gateway) || net_equal(gateway,link.ip,4)) { return false; }
-    memcpy(link.gateway,gateway,4);link.routed=true;return true;
+    if ((unsigned)interface>=NET_LINK_COUNT || !links[interface].online) { return false; }
+    struct tcp_link *l=&links[interface];
+    if (!gateway) { l->routed=false;memset(l->gateway,0,4);return true; }
+    if (!net_link_v4_subnet(gateway,l->ip,l->mask) || net_equal(gateway,l->ip,4)) { return false; }
+    memcpy(l->gateway,gateway,4);l->routed=true;return true;
 }
+bool tcp_set_gateway(const unsigned char gateway[4]) { return tcp_set_gateway_on(NET_LINK_PRIMARY,gateway); }
 bool tcp_packet_pending(const struct tcp_packet *p)
 {
-    if (!p || !link.online) { return false; }
+    if (!p || !network_online()) { return false; }
     for (unsigned i=0;i<SLOT_COUNT;++i) {
         const struct connection *s=&sockets[i];
         if (s->phase==FREE || s->v6 || p->local_port!=s->port) { continue; }
@@ -194,8 +219,25 @@ bool tcp_packet_pending(const struct tcp_packet *p)
     }
     return false;
 }
-void tcp_link_down(void)
-{ memset(sockets,0,sizeof(sockets));memset(listeners,0,sizeof(listeners));crypto_wipe(&link,sizeof(link)); }
+void tcp_link_down_on(enum net_link_id interface)
+{
+    if ((unsigned)interface>=NET_LINK_COUNT || !links[interface].online) { return; }
+    crypto_wipe(&links[interface],sizeof(links[interface]));
+    if (!network_online()) {
+        memset(sockets,0,sizeof(sockets));memset(listeners,0,sizeof(listeners));
+        return;
+    }
+    for (unsigned i=0;i<SLOT_COUNT;++i) {
+        struct connection *s=&sockets[i];
+        if (s->interface==interface && s->phase!=FREE) { fail(s,UOS_ENETDOWN); }
+    }
+    if (interface==NET_LINK_PRIMARY) {
+        for (unsigned i=0;i<LISTEN_LIMIT;++i) {
+            if (listeners[i].v6) { memset(&listeners[i],0,sizeof(listeners[i])); }
+        }
+    }
+}
+void tcp_link_down(void) { tcp_link_down_on(NET_LINK_PRIMARY); }
 
 static struct connection *lookup(uint64_t owner,uint64_t handle)
 {
@@ -229,58 +271,59 @@ static unsigned owned(uint64_t owner)
     }
     return n;
 }
-static bool initial_sequence(uint32_t *isn)
+static bool initial_sequence(const struct tcp_link *l,uint32_t *isn)
 {
     uint64_t input_value=++isn_sequence;unsigned char hash[32];
     const struct crypto_span input[]={{&input_value,sizeof(input_value)}};
-    if (!hmac_sha256(link.secret,sizeof(link.secret),input,1,hash)) { return false; }
+    if (!hmac_sha256(l->secret,sizeof(l->secret),input,1,hash)) { return false; }
     *isn=net_be32(hash);crypto_wipe(hash,sizeof(hash));return true;
 }
-static struct connection *open_slot(uint64_t owner,uint64_t now)
+static struct connection *open_slot(enum net_link_id interface,uint64_t owner,uint64_t now)
 {
     struct connection *slot=NULL;
     for (unsigned i=0;i<SLOT_COUNT && !slot;++i) { if (sockets[i].phase==FREE) { slot=&sockets[i]; } }
     if (!slot || owned(owner)>=OWNER_LIMIT || generation==INT64_MAX) { return NULL; }
     do { local_port=local_port==65535 ? 49152 : local_port+1; } while (port_used(local_port));
     uint32_t isn;
-    if (!initial_sequence(&isn)) { return NULL; }
+    if (!initial_sequence(&links[interface],&isn)) { return NULL; }
     uint64_t handle=++generation;
     memset(slot,0,sizeof(*slot));
     slot->large=default_large;
     slot->una=slot->next=slot->high=isn;
-    slot->phase=ARP;slot->owner=owner;slot->handle=handle;slot->port=local_port;
+    slot->interface=interface;slot->phase=ARP;slot->owner=owner;slot->handle=handle;slot->port=local_port;
     slot->mss=UOS_TCP_MAX_BYTES;slot->due=now;return slot;
 }
 int64_t tcp_open(uint64_t owner,const struct uos_tcp_peer *peer,uint64_t now)
 {
     if (!owner || !peer || !peer->port || peer->reserved) { return UOS_ERROR; }
-    if (!link.online) { return UOS_ENETDOWN; }
-    bool local=link.loopback && net_equal(peer->ipv4,loop4,4);
-    if (!local && (!ip_valid(peer->ipv4) || net_equal(peer->ipv4,link.ip,4))) { return UOS_EHOSTUNREACH; }
-    bool direct=local_peer(peer->ipv4);
-    if (!local && !direct && !link.routed) { return UOS_EHOSTUNREACH; }
-    struct connection *slot=open_slot(owner,now);
+    if (!network_online()) { return UOS_ENETDOWN; }
+    enum net_link_id interface;
+    uint8_t hop[4];
+    if (!tcp_route4(peer->ipv4,&interface,NULL,hop)) { return UOS_EHOSTUNREACH; }
+    struct connection *slot=open_slot(interface,owner,now);
     if (!slot) { return UOS_ENOSPC; }
-    slot->peer=*peer;memcpy(slot->hop,direct ? peer->ipv4 : link.gateway,4);
-    if (local) { slot->phase=SYN;memcpy(slot->mac,link.mac,6); }
+    slot->peer=*peer;memcpy(slot->hop,hop,4);
+    if (net_equal(peer->ipv4,loop4,4)) { slot->phase=SYN;memcpy(slot->mac,links[interface].mac,6); }
     return (int64_t)slot->handle;
 }
 int64_t tcp_open6(uint64_t owner,const struct uos_ipv6_peer *peer,const uint8_t *source,const uint8_t *hop,uint64_t now)
 {
     if (!owner || !peer || !peer->port || peer->local_port || !source || !hop) { return UOS_ERROR; }
-    if (!link.online) { return UOS_ENETDOWN; }
-    struct connection *slot=open_slot(owner,now);
+    if (!links[NET_LINK_PRIMARY].online) { return UOS_ENETDOWN; }
+    struct connection *slot=open_slot(NET_LINK_PRIMARY,owner,now);
     if (!slot) { return UOS_ENOSPC; }
     slot->v6=true;slot->peer.port=peer->port;
     memcpy(slot->target6,peer->address,16);memcpy(slot->source6,source,16);
     memcpy(slot->hop6,hop,16);
-    if (link.loopback && net_equal(peer->address,loop6,16)) { slot->phase=SYN;memcpy(slot->mac,link.mac,6); }
+    if (links[NET_LINK_PRIMARY].loopback && net_equal(peer->address,loop6,16)) {
+        slot->phase=SYN;memcpy(slot->mac,links[NET_LINK_PRIMARY].mac,6);
+    }
     return (int64_t)slot->handle;
 }
 static int64_t listen_family(uint64_t owner,uint16_t port,bool v6)
 {
     if (!owner || !port) { return UOS_ERROR; }
-    if (!link.online) { return UOS_ENETDOWN; }
+    if (!(v6 ? links[NET_LINK_PRIMARY].online : network_online())) { return UOS_ENETDOWN; }
     /* Accepted connections keep the port but match by their full 4-tuple
      * first, so only listeners and active opens conflict. */
     for (unsigned i=0;i<LISTEN_LIMIT;++i) {
@@ -302,7 +345,7 @@ int64_t tcp_listen(uint64_t owner,uint16_t port) { return listen_family(owner,po
 int64_t tcp_listen6(uint64_t owner,uint16_t port) { return listen_family(owner,port,true); }
 int64_t tcp_accept(uint64_t owner,uint64_t listener)
 {
-    if (!link.online) { return UOS_ENETDOWN; }
+    if (!network_online()) { return UOS_ENETDOWN; }
     if (!find_listener(owner,listener)) { return UOS_EBADF; }
     for (unsigned i=0;i<SLOT_COUNT;++i) {
         struct connection *s=&sockets[i];
@@ -317,13 +360,13 @@ static int64_t result(const struct connection *s)
 { return s->phase==FAILED ? s->error : s->phase==OPEN ? 0 : UOS_EAGAIN; }
 int64_t tcp_status(uint64_t owner,uint64_t handle)
 {
-    if (!link.online) { return UOS_ENETDOWN; }
+    if (!network_online()) { return UOS_ENETDOWN; }
     if (find_listener(owner,handle)) { return 0; }
     const struct connection *s=lookup(owner,handle);return s ? result(s) : UOS_EBADF;
 }
 int64_t tcp_write(uint64_t owner,uint64_t handle,const void *data,size_t n)
 {
-    if (!link.online) { return UOS_ENETDOWN; }
+    if (!network_online()) { return UOS_ENETDOWN; }
     struct connection *s=lookup(owner,handle);
     if (!s) { return UOS_EBADF; }if (result(s)) { return result(s); }
     if (n>UOS_TCP_MAX_BYTES || (n && !data)) { return UOS_EMSGSIZE; }
@@ -335,7 +378,7 @@ int64_t tcp_write(uint64_t owner,uint64_t handle,const void *data,size_t n)
 }
 int64_t tcp_write_from(uint64_t owner,uint64_t handle,size_t bytes,tcp_fill fill,void *context)
 {
-    if (!link.online) { return UOS_ENETDOWN; }
+    if (!network_online()) { return UOS_ENETDOWN; }
     struct connection *s=lookup(owner,handle);
     if (!s) { return UOS_EBADF; }
     int64_t status=result(s);
@@ -352,7 +395,7 @@ int64_t tcp_write_from(uint64_t owner,uint64_t handle,size_t bytes,tcp_fill fill
 }
 int64_t tcp_read(uint64_t owner,uint64_t handle,void *data,size_t n)
 {
-    if (!link.online) { return UOS_ENETDOWN; }
+    if (!network_online()) { return UOS_ENETDOWN; }
     struct connection *s=lookup(owner,handle);
     if (!s) { return UOS_EBADF; }if (result(s)) { return result(s); }
     if (n>UOS_TCP_MAX_BYTES || (n && !data)) { return UOS_EMSGSIZE; }
@@ -365,7 +408,7 @@ int64_t tcp_read(uint64_t owner,uint64_t handle,void *data,size_t n)
 }
 unsigned tcp_ready(uint64_t owner,uint64_t handle)
 {
-    if (!link.online) { return UOS_EVENT_HANGUP; }
+    if (!network_online()) { return UOS_EVENT_HANGUP; }
     if (find_listener(owner,handle)) {
         for (unsigned i=0;i<SLOT_COUNT;++i) {
             const struct connection *s=&sockets[i];
@@ -375,7 +418,7 @@ unsigned tcp_ready(uint64_t owner,uint64_t handle)
     }
     const struct connection *s=lookup(owner,handle);
     if (!s) { return UOS_EVENT_HANGUP; }
-    if (s->phase==FAILED) { return UOS_EVENT_ERROR; }
+    if (s->phase==FAILED) { return UOS_EVENT_ERROR|(s->error==UOS_ENETDOWN ? UOS_EVENT_HANGUP : 0); }
     if (s->phase!=OPEN) { return 0; }
     unsigned ready=s->rx_bytes || s->peer_fin ? UOS_EVENT_READ : 0;
     if (s->fin_acked) { ready|=UOS_EVENT_FIN_ACK; }
@@ -384,7 +427,7 @@ unsigned tcp_ready(uint64_t owner,uint64_t handle)
 }
 int64_t tcp_shutdown_write(uint64_t owner,uint64_t handle)
 {
-    if (!link.online) { return UOS_ENETDOWN; }
+    if (!network_online()) { return UOS_ENETDOWN; }
     struct connection *s=lookup(owner,handle);
     if (!s) { return UOS_EBADF; }
     int64_t status=result(s);
@@ -431,10 +474,11 @@ void tcp_stats(struct uos_tcp_stats *out)
 {
     *out=counters;
     out->session.limit=SLOT_COUNT;
-    out->session.online=link.online;
-    if (link.online) {
-        memcpy(out->session.ipv4,link.ip,4);
-        out->session.prefix=net_ipv4_prefix(link.mask);
+    const struct tcp_link *l=preferred_link();
+    out->session.online=l->online;
+    if (l->online) {
+        memcpy(out->session.ipv4,l->ip,4);
+        out->session.prefix=net_ipv4_prefix(l->mask);
     }
     for (unsigned i=0;i<SLOT_COUNT;++i) {
         const struct connection *s=&sockets[i];
@@ -482,14 +526,15 @@ static void fail(struct connection *s,int64_t error)
     s->phase=reported ? FAILED : FREE;s->error=error;s->tx_bytes=s->rx_bytes=0;
     if (!reported) { memset(s,0,sizeof(*s)); }
 }
-static void receive_arp(const unsigned char *p)
+static void receive_arp(enum net_link_id interface,const unsigned char *p)
 {
+    const struct tcp_link *l=&links[interface];
     const unsigned char *a=p+14;
     if (net_be16(a)!=1 || net_be16(a+2)!=0x800 || a[4]!=6 || a[5]!=4 || net_be16(a+6)!=2 ||
-        !net_equal(a+8,p+6,6) || !net_equal(a+18,link.mac,6) || !net_equal(a+24,link.ip,4)) { return; }
+        !net_equal(a+8,p+6,6) || !net_equal(a+18,l->mac,6) || !net_equal(a+24,l->ip,4)) { return; }
     for (unsigned i=0;i<SLOT_COUNT;++i) {
         struct connection *s=&sockets[i];
-        if (!s->v6 && s->phase==ARP && s->tries && net_equal(a+14,s->hop,4)) {
+        if (s->interface==interface && !s->v6 && s->phase==ARP && s->tries && net_equal(a+14,s->hop,4)) {
             memcpy(s->mac,a+8,6);s->phase=SYN;s->due=s->tries=0;
         }
     }
@@ -535,6 +580,7 @@ static unsigned congestion_loss(struct connection *s)
 }
 static void cubic_grow(struct connection *s,unsigned count)
 {
+    uint64_t service_time=links[s->interface].service_time;
     uint64_t now=service_time ? service_time : 1;
     if (!s->cubic_epoch) {
         s->cubic_epoch=now;s->cubic_tcp=s->congestion;
@@ -606,7 +652,7 @@ static void acknowledge(struct connection *s,uint32_t ack)
     if (s->fin_sent) { s->fin_acked=true;++counters.fin_acked;return; }
     if (count>s->tx_bytes) { count=s->tx_bytes; }
     if (s->rtt_sample && !before(ack,s->rtt_end)) {
-        uint64_t delta=service_time-s->rtt_start;
+        uint64_t delta=links[s->interface].service_time-s->rtt_start;
         unsigned sample=delta>RTO_MS ? RTO_MS : max(1,(unsigned)delta);
         s->rtt=s->rtt ? (7*s->rtt+sample)/8 : sample;
         s->rtt_sample=false;
@@ -729,7 +775,7 @@ static void receive_segment(struct connection *s,const unsigned char *t,unsigned
     if (bytes || (flags&TCP_FIN)) { receive_payload(s,t+header,seq,bytes,flags); }
 }
 /* A SYN for a listening port with a free slot starts a passive open. */
-static void receive_syn(const unsigned char *mac,const unsigned char *from,const unsigned char *to,
+static void receive_syn(enum net_link_id interface,const unsigned char *mac,const unsigned char *from,const unsigned char *to,
                         const unsigned char *t,unsigned header,bool v6)
 {
     uint16_t peer_port=net_be16(t),port=net_be16(t+2);
@@ -738,8 +784,9 @@ static void receive_syn(const unsigned char *mac,const unsigned char *from,const
     for (unsigned i=0;i<LISTEN_LIMIT && !l;++i) {
         if (listeners[i].owner && listeners[i].port==port && listeners[i].v6==v6) { l=&listeners[i]; }
     }
-    bool local=link.loopback && net_equal(mac,link.mac,6) && net_equal(from,loop4,4);
-    if (!l || (!v6 && !local && (!ip_valid(from) || net_equal(from,link.ip,4)))) { return; }
+    const struct tcp_link *net=&links[interface];
+    bool local=net->loopback && net_equal(mac,net->mac,6) && net_equal(from,loop4,4);
+    if (!l || (!v6 && !local && (!ip_valid(from) || net_equal(from,net->ip,4)))) { return; }
     struct connection *slot=NULL;unsigned pending=0;
     for (unsigned i=0;i<SLOT_COUNT;++i) {
         if (sockets[i].listener==l->handle && !sockets[i].accepted) { ++pending; }
@@ -747,44 +794,48 @@ static void receive_syn(const unsigned char *mac,const unsigned char *from,const
     }
     struct syn_options options;
     uint32_t isn;
-    if (!slot || pending>=PENDING_LIMIT || !read_syn(t,header,&options) || !initial_sequence(&isn)) { return; }
+    if (!slot || pending>=PENDING_LIMIT || !read_syn(t,header,&options) || !initial_sequence(net,&isn)) { return; }
     memset(slot,0,sizeof(*slot));
     slot->large=default_large;
     slot->phase=SYN_RCVD;slot->owner=l->owner;slot->listener=l->handle;slot->port=port;slot->passive=true;
-    slot->v6=v6;slot->peer.port=peer_port;memcpy(slot->mac,mac,6);
+    slot->interface=interface;slot->v6=v6;slot->peer.port=peer_port;memcpy(slot->mac,mac,6);
     if (v6) { memcpy(slot->target6,from,16);memcpy(slot->source6,to,16); }
     else { memcpy(slot->peer.ipv4,from,4);memcpy(slot->hop,from,4); }
     slot->una=slot->next=slot->high=isn;slot->expect=net_be32(t+4)+1;
     setup_congestion(slot,&options);
     slot->window=(uint16_t)net_be16(t+14);slot->window_seq=net_be32(t+4);
 }
-void tcp_receive(const void *frame,size_t n)
+void tcp_receive_on(enum net_link_id interface,const void *frame,size_t n)
 {
+    if ((unsigned)interface>=NET_LINK_COUNT) { return; }
+    const struct tcp_link *l=&links[interface];
     const unsigned char *p=frame;
-    if (!link.online || !p || n<42 || n>1514 || !net_equal(p,link.mac,6) || !mac_valid(p+6) || net_equal(p+6,link.mac,6)) { return; }
+    if (!l->online || !p || n<42 || n>1514 || !net_equal(p,l->mac,6) || !mac_valid(p+6) || net_equal(p+6,l->mac,6)) { return; }
     unsigned type=net_be16(p+12);
-    if (type==0x806) { receive_arp(p);return; }
+    if (type==0x806) { receive_arp(interface,p);return; }
     if (type!=0x800 || n<54) { return; }
     const unsigned char *v=p+14,*t=p+34;
     unsigned length=net_be16(v+2),header=(t[12]>>4)*4;
     if (v[0]!=0x45 || v[9]!=6 || !v[8] || length>n-14 || length<40 || header<20 || header>length-20 ||
-        (net_be16(v+6)&~0x4000u) || !net_equal(v+16,link.ip,4) || net_checksum(v,20,0)) { return; }
+        (net_be16(v+6)&~0x4000u) || !net_equal(v+16,l->ip,4) || net_checksum(v,20,0)) { return; }
     for (unsigned i=0;i<SLOT_COUNT;++i) {
         struct connection *s=&sockets[i];
-        if (!s->v6 && s->phase>=SYN && s->phase<=TIME_WAIT && s->port==net_be16(t+2) && s->peer.port==net_be16(t) &&
+        if (s->interface==interface && !s->v6 && s->phase>=SYN && s->phase<=TIME_WAIT && s->port==net_be16(t+2) && s->peer.port==net_be16(t) &&
             net_equal(s->mac,p+6,6) && net_equal(s->peer.ipv4,v+12,4)) {
             if (!net_transport_checksum(v,t,length-20,6)) { receive_segment(s,t,header,length-20-header); }
             return;
         }
     }
     if ((t[13]&(TCP_SYN|TCP_ACK|TCP_RST|TCP_FIN))==TCP_SYN && length-20==header &&
-        !net_transport_checksum(v,t,length-20,6)) { receive_syn(p+6,v+12,v+16,t,header,false); }
+        !net_transport_checksum(v,t,length-20,6)) { receive_syn(interface,p+6,v+12,v+16,t,header,false); }
 }
+
+void tcp_receive(const void *frame,size_t bytes) { tcp_receive_on(NET_LINK_PRIMARY,frame,bytes); }
 
 void tcp_receive6(const uint8_t *mac,const uint8_t *from,const uint8_t *to,const void *data,size_t bytes)
 {
     const uint8_t *t=data;
-    if (!link.online || bytes<20 || !mac_valid(mac)) { return; }
+    if (!links[NET_LINK_PRIMARY].online || bytes<20 || !mac_valid(mac)) { return; }
     unsigned header=(t[12]>>4)*4;
     if (header<20 || header>bytes) { return; }
     for (unsigned i=0;i<SLOT_COUNT;++i) {
@@ -794,7 +845,7 @@ void tcp_receive6(const uint8_t *mac,const uint8_t *from,const uint8_t *to,const
             receive_segment(s,t,header,(unsigned)bytes-header);return;
         }
     }
-    if ((t[13]&(TCP_SYN|TCP_ACK|TCP_RST|TCP_FIN))==TCP_SYN && bytes==header) { receive_syn(mac,from,to,t,header,true); }
+    if ((t[13]&(TCP_SYN|TCP_ACK|TCP_RST|TCP_FIN))==TCP_SYN && bytes==header) { receive_syn(NET_LINK_PRIMARY,mac,from,to,t,header,true); }
 }
 void tcp_neighbor6(const uint8_t *ip,const uint8_t *mac)
 {
@@ -838,8 +889,9 @@ static bool plan(struct connection *s,struct tcp_packet *packet,uint64_t now)
     if (s->phase==TIME_WAIT || s->close_by) {
         if (now>=s->close_by) { memset(s,0,sizeof(*s));return false; }
     }
-    const unsigned char *source=s->v6 ? s->source6 : net_equal(s->peer.ipv4,loop4,4) ? loop4 : link.ip;
-    *packet=(struct tcp_packet){.local_mac=link.mac,.local_ip=source,
+    const struct tcp_link *l=&links[s->interface];
+    const unsigned char *source=s->v6 ? s->source6 : net_equal(s->peer.ipv4,loop4,4) ? loop4 : l->ip;
+    *packet=(struct tcp_packet){.local_mac=l->mac,.local_ip=source,
         .peer_mac=s->mac,.peer_ip=s->v6 ? s->target6 : s->peer.ipv4,
         .seq=s->next,.ack=s->expect,.local_port=s->port,.peer_port=s->peer.port,.window=(uint16_t)(rx_room(s)),.flags=TCP_ACK};
     if (s->phase==ARP || s->phase==SYN) {
@@ -908,34 +960,36 @@ static bool plan(struct connection *s,struct tcp_packet *packet,uint64_t now)
     }
     return s->ack;
 }
-static void receive_loop(const struct tcp_packet *packet,bool v6)
+static void receive_loop(enum net_link_id interface,const struct tcp_packet *packet,bool v6)
 {
     unsigned char segment[TCP_HEADER_MAX+UOS_TCP_MAX_BYTES];
     size_t bytes=tcp_segment_encode(packet,segment,sizeof(segment));
     if (!bytes) { return; }
-    if (v6) { tcp_receive6(link.mac,loop6,loop6,segment,bytes);return; }
+    if (v6) { tcp_receive6(links[interface].mac,loop6,loop6,segment,bytes);return; }
     unsigned header=(segment[12]>>4)*4;
     for (unsigned i=0;i<SLOT_COUNT;++i) {
         struct connection *s=&sockets[i];
-        if (!s->v6 && s->phase>=SYN && s->phase<=TIME_WAIT && s->port==packet->peer_port &&
+        if (s->interface==interface && !s->v6 && s->phase>=SYN && s->phase<=TIME_WAIT && s->port==packet->peer_port &&
             s->peer.port==packet->local_port && net_equal(s->peer.ipv4,loop4,4)) {
             receive_segment(s,segment,header,(unsigned)bytes-header);return;
         }
     }
     if ((packet->flags&(TCP_SYN|TCP_ACK|TCP_RST|TCP_FIN))==TCP_SYN) {
-        receive_syn(link.mac,loop4,loop4,segment,header,false);
+        receive_syn(interface,links[interface].mac,loop4,loop4,segment,header,false);
     }
 }
-static enum block_result service_family(tcp_transmit tx,void *context,uint64_t now,bool v6)
+static enum block_result service_family(enum net_link_id interface,tcp_transmit tx,void *context,uint64_t now,bool v6)
 {
-    if (!link.online || !tx) { return BLOCK_NOT_READY; }
-    service_time=now;
+    if ((unsigned)interface>=NET_LINK_COUNT) { return BLOCK_ARGUMENT; }
+    struct tcp_link *l=&links[interface];
+    if (!l->online || !tx) { return BLOCK_NOT_READY; }
+    l->service_time=now;
     for (unsigned i=0;i<SLOT_COUNT;++i) {
-        unsigned index=(link.next+i)%SLOT_COUNT;struct connection *s=&sockets[index];
+        unsigned index=(l->next+i)%SLOT_COUNT;struct connection *s=&sockets[index];
         struct tcp_packet packet;
-        if (s->v6!=v6 || !plan(s,&packet,now)) { continue; }
-        link.next=(index+1)%SLOT_COUNT;
-        bool local=link.loopback && net_equal(packet.peer_ip,v6 ? loop6 : loop4,v6 ? 16 : 4);
+        if (s->interface!=interface || s->v6!=v6 || !plan(s,&packet,now)) { continue; }
+        l->next=(index+1)%SLOT_COUNT;
+        bool local=l->loopback && net_equal(packet.peer_ip,v6 ? loop6 : loop4,v6 ? 16 : 4);
         enum block_result r=local ? BLOCK_OK : tx(context,&packet);
         if (r==BLOCK_NOT_READY) { return BLOCK_OK; }if (r!=BLOCK_OK) { return r; }
         if (s->phase==ARP) { ++counters.arp_requests;s->due=now+RTO_MS;++s->tries; }
@@ -967,13 +1021,15 @@ static enum block_result service_family(tcp_transmit tx,void *context,uint64_t n
             if (!s->due || packet.seq==s->una) { s->due=now+((uint64_t)RTO_MS<<s->tries); }
         }
         if ((packet.flags&TCP_ACK) && packet.ack==s->expect && packet.window==advertised_window(s)) { s->ack=false; }
-        if (local) { receive_loop(&packet,v6); }
+        if (local) { receive_loop(interface,&packet,v6); }
         return BLOCK_OK;
     }
     return BLOCK_OK;
 }
+enum block_result tcp_service_on(enum net_link_id interface,tcp_transmit tx,void *context,uint64_t now)
+{ return service_family(interface,tx,context,now,false); }
 enum block_result tcp_service(tcp_transmit tx,void *context,uint64_t now)
-{ return service_family(tx,context,now,false); }
+{ return tcp_service_on(NET_LINK_PRIMARY,tx,context,now); }
 uint64_t tcp_service_deadline(uint64_t now)
 {
     uint64_t deadline=UINT64_MAX;
@@ -999,4 +1055,4 @@ uint64_t tcp_service_deadline(uint64_t now)
     return deadline;
 }
 enum block_result tcp_service6(tcp_transmit tx,void *context,uint64_t now)
-{ return service_family(tx,context,now,true); }
+{ return service_family(NET_LINK_PRIMARY,tx,context,now,true); }

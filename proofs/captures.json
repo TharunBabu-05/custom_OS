@@ -938,7 +938,7 @@
   "pi5-p1-syscall-and-smp-2026-12-13.txt": {
     "date": "2026-12-13",
     "board": "rpi5-header",
-    "commit": null,
+    "commit": "f80cea73e22a-dirty",
     "scope": "P1 syscall sweeps, filter inheritance, worker park and resume, SGIs and resource cleanup",
     "pass": 15,
     "fail": 0,
@@ -1961,7 +1961,8 @@
     "sha256": "afc1a7b821031d083f4c98166f9a00f0a9a53f8997875595a6e94224c44d98c9",
     "anomalies": [
       "Boot identification comes from the preceding Pi acceptance transcript. The expiry and recovery evidence is from user-supplied UART excerpts and paired Windows logs.",
-      "Before expiry, the second TCP connection was refused after the one-shot Windows echo server exited."
+      "Before expiry, the second TCP connection was refused after the one-shot Windows echo server exited.",
+      "The full raw run also contains expiry and recovery and is archived in pi5-wired-dhcp-rebind-2026-12-13.txt."
     ]
   },
   "pi5-wired-dhcp-probe-2026-11-27.txt": {
@@ -1980,13 +1981,12 @@
     "date": "2026-12-13",
     "board": "rpi5-header",
     "commit": "f80cea73e22a-dirty",
-    "scope": "Wired DHCP T2 rebind completed and an authoritative NAK withdrew the address in a fresh lease",
-    "pass": 0,
+    "scope": "Wired DHCP rebinding, authoritative NAK, expiry, off-subnet TCP cleanup and recovery",
+    "pass": 7,
     "fail": 0,
-    "sha256": "cc05feb3213637106c8140f33c465c2bff2de4064f62af1018a75deba7834e37",
+    "sha256": "baaaca372069fe8ebfb2cc9a0a11c319dcef44587affd877db464d1e268b259c",
     "anomalies": [
-      "An early DHCP command required ethup and a mistyped ehtprobe was rejected before activation.",
-      "The paired Windows log also records a second rebind ACK. This excerpt verifies Pi counters for the first and omits repeated identical NAK readings."
+      "Full UART capture with echoed edits normalized. One mistyped ehtprobe command is retained. The second TCP connection before expiry was refused after the one-shot Windows echo server exited."
     ]
   },
   "pi5-wired-dhcp-renewal-2026-12-13.txt": {
@@ -1994,11 +1994,11 @@
     "board": "rpi5-header",
     "commit": "f80cea73e22a-dirty",
     "scope": "Wired DHCP bound and first unicast T1 renewal completed on Pi",
-    "pass": 0,
+    "pass": 1,
     "fail": 0,
-    "sha256": "0464d3b3b18278516051cddfbf2d60fb35835a44cd10e8306dfb8f8cb19ec1cc",
+    "sha256": "87676110f29e855a82e7cb89b76af35bb69125c2ae48161f0e252b50432d1f21",
     "anomalies": [
-      "User-supplied UART excerpts and paired Windows fixture log. Boot identification is from the preceding UART excerpt."
+      "Full UART capture with echoed edits normalized."
     ]
   },
   "pi5-wired-dhcp-timeout-2026-11-27.txt": {

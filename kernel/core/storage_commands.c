@@ -460,6 +460,10 @@ bool storage_command(const char *line)
     }
     if (same(line,"nettest")) { console_write(dhcp_selftest() ? "PASS: Ethernet/IPv4/UDP/DHCP public packet fixtures; no network I/O.\n" : "FAIL: DHCP packet fixtures.\n");console_write(netprobe_selftest() ? "PASS: ARP/ICMP gateway public packet fixtures; no network I/O.\n" : "FAIL: ARP/ICMP packet fixtures.\n");console_write(dns_selftest() ? "PASS: DNS A query/compressed-answer public fixtures; no network I/O.\n" : "FAIL: DNS packet fixtures.\n");return true; }
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+    if (same(line,"networktest routes")) {
+        console_write(network_uplink_test() ? "PASS: IPv4 wired preference, fallback, socket loss and restoration.\n" :
+            "FAIL: concurrent IPv4 uplink routing.\n");return true;
+    }
     if (same(line,"fdmodeltest")) {
         console_write(numbered_socket_test() ? "PASS: numbered socket worker integration.\n" :
             "FAIL: numbered socket worker integration.\n");return true;
@@ -495,20 +499,17 @@ bool storage_command(const char *line)
         return true;
     }
     if (same(line,"netup") || begins(line,"netup ")) {
-        if (rp1_ethernet_active()) { console_write("Use ethdown.\n"); }
-        else { platform_wifi_background(line[5] ? line+6 : ""); }
+        platform_wifi_background(line[5] ? line+6 : "");
         return true;
     }
     if (same(line,"netping") || begins(line,"netping ")) { platform_network_ping(line[7] ? line+8 : "");return true; }
     if (same(line,"netrenew")) { platform_network_renew();return true; }
     if (same(line,"netdown")) {
-        if (rp1_ethernet_active()) { console_write("Use ethdown.\n"); return true; }
-        if (!network_worker_active()) { console_write("No background Wi-Fi session.\n");return true; }
-        console_write(network_worker_stop() ? "Wi-Fi worker stopped. Use netinfo for cleanup status.\n" : "Wi-Fi worker still running.\n");return true;
+        if (!network_worker_active_on(NETWORK_WORKER_DEFAULT)) { console_write("No background Wi-Fi session.\n");return true; }
+        console_write(network_worker_stop_on(NETWORK_WORKER_DEFAULT) ? "Wi-Fi worker stopped. Use netinfo for cleanup status.\n" : "Wi-Fi worker still running.\n");return true;
     }
-    if (network_worker_active() && begins(line,"wifi")) {
-        console_write(rp1_ethernet_active() ? "Use ethdown.\n" :
-                      "Background Wi-Fi owns the radio. Use netinfo or netdown.\n");return true;
+    if (network_worker_active_on(NETWORK_WORKER_DEFAULT) && begins(line,"wifi")) {
+        console_write("Background Wi-Fi owns the radio. Use netinfo or netdown.\n");return true;
     }
     if (same(line,"wifiinit")) { platform_wifi_init(firmware_dtb); return true; }
     if (same(line,"wificores")) { platform_wifi_cores(); return true; }
@@ -593,6 +594,13 @@ bool storage_command(const char *line)
         console_write("microSD host status requires a Raspberry Pi 5.\n");
 #endif
         return true;
+    }
+    bool sd_cut_recover=same(line,"sdcut recover");
+    if (sd_cut_recover || same(line,"sdcut")) {
+#ifdef OUROS_PI5
+        pi5_sd_cut((const void *)firmware_dtb,sd_cut_recover);
+        return true;
+#endif
     }
     if (same(line,"sdwrite")) {
 #ifdef OUROS_PI5

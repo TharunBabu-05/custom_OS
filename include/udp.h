@@ -1,6 +1,7 @@
 #ifndef OS_UDP_H
 #define OS_UDP_H
 #include "block.h"
+#include "net_link.h"
 #include "user_abi.h"
 
 enum { UDP_SOCKET_LIMIT=4,UDP_OWNER_LIMIT=2,UDP_FRAME_MAX=42+UOS_UDP_MAX_BYTES,UDP_DNS_BYTES=512 };
@@ -19,6 +20,11 @@ typedef enum block_result (*udp_transmit)(void *,const struct udp_packet *);
  * queues under the kernel root. No path yields or calls a driver in an IRQ. */
 bool udp_link_up(const unsigned char mac[6],const unsigned char ip[4],const unsigned char mask[4]);
 void udp_link_down(void);
+bool udp_link_up_on(enum net_link_id,const uint8_t *,const uint8_t *,const uint8_t *);
+void udp_link_down_on(enum net_link_id);
+bool udp_set_gateway_on(enum net_link_id,const uint8_t *);
+void udp_receive_on(enum net_link_id,const void *,size_t,uint64_t);
+enum block_result udp_service_on(enum net_link_id,udp_transmit,void *,uint64_t);
 void udp_enable_loopback(void);
 void udp_receive(const void *,size_t,uint64_t now_ms);
 enum block_result udp_service(udp_transmit,void *,uint64_t now_ms);

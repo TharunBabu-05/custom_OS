@@ -1118,7 +1118,7 @@ static void background_entry(void *context)
 void platform_wifi_background(const char *ssid)
 {
     static struct background_request request;
-    if (network_worker_active()) {
+    if (network_worker_active_on(NETWORK_WORKER_DEFAULT)) {
         console_write("Wi-Fi worker already owns the radio. Use netdown before starting another session.\n");return;
     }
     request.recovery=RECONNECT_NONE;

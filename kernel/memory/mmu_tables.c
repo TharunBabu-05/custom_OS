@@ -67,7 +67,7 @@ enum mmu_result mmu_plan_make(const struct memory_map *map,enum mmu_profile prof
         (dtb_required && !change(&p,l->dtb&~(PAGE_SIZE-1),up(l->dtb+l->dtb_bytes)-(l->dtb&~(PAGE_SIZE-1)),MMU_RO))) { return MMU_RAM; }
     /* Address zero remains unmapped even when the Pi's first RAM bank starts there. */
     if (map->ram[0].base==0 && !change(&p,0,PAGE_SIZE,MMU_NONE)) { return MMU_RAM; }
-    if (l->task_count>TASK_LIMIT || (!!l->task_count!=!!l->task_base)) { return MMU_ARGUMENT; }
+    if (l->task_count>TASK_STACK_COUNT || (!!l->task_count!=!!l->task_base)) { return MMU_ARGUMENT; }
     if (l->task_count) {
         uint64_t bytes=(uint64_t)l->task_count*TASK_STACK_STRIDE;
         if (!aligned(l->task_base) || !span(l->task_base,bytes) || l->task_base<l->rodata_end || l->task_base+bytes>l->guard || !mmu_plan_range(&p,l->task_base,(size_t)bytes,MMU_RW)) { return MMU_ARGUMENT; }

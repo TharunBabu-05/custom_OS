@@ -8,96 +8,135 @@
 #include "process.h"
 
 enum worker_state { WORKER_IDLE,WORKER_RUNNING,WORKER_WAITING,WORKER_DONE };
-static enum worker_state state;
-static struct task_context foreground,worker;
-static void (*entry)(void *);
-static void *argument;
-static uint64_t entry_flags,last_poll;
+struct network_worker {
+    enum worker_state state;
+    struct task_context caller,context;
+    void (*entry)(void *);
+    void *argument;
+    uint64_t entry_flags,last_poll;
+    bool stopping;
+};
+static struct network_worker workers[NETWORK_WORKER_COUNT],*running;
 static uint64_t dma_page;
-static bool stopping,dma_owned;
+static bool dma_owned;
+_Static_assert(NETWORK_STACK_SLOT+NETWORK_WORKER_COUNT==TASK_STACK_COUNT,"network worker stacks");
 
-static unsigned char *stack(void)
-{ return task_stacks[NETWORK_STACK_SLOT]+TASK_GUARD_BYTES; }
+static unsigned char *stack(const struct network_worker *w)
+{ return task_stacks[NETWORK_STACK_SLOT+(w-workers)]+TASK_GUARD_BYTES; }
 
-static void check_stack(void)
+static void check_stack(const struct network_worker *w)
 {
-    const unsigned char *p=stack();
-    uintptr_t low=(uintptr_t)p;
-    bool valid=!(worker.sp&15) && worker.sp>=low+64 && worker.sp<=low+TASK_STACK_BYTES;
+    const unsigned char *p=stack(w);
+    uintptr_t low=(uintptr_t)p,sp=w->context.sp;
+    bool valid=!(sp&15) && sp>=low+64 && sp<=low+TASK_STACK_BYTES;
     for (unsigned i=0;i<64;++i) { valid=valid && p[i]==0x6d; }
     if (!valid) { irq_fatal_stop();cpu_halt(); }
 }
-static void resume(void)
+static void resume(struct network_worker *w)
 {
     uint64_t flags=irq_save();
-    check_stack();state=WORKER_RUNNING;
-    task_context_switch(&foreground,&worker);
-    check_stack();
-    if (state==WORKER_DONE) {
-        crypto_wipe(stack(),TASK_STACK_BYTES);
-        crypto_wipe(&worker,sizeof(worker));
-        crypto_wipe(&foreground,sizeof(foreground));
-        entry=NULL;argument=NULL;state=WORKER_IDLE;
+    check_stack(w);w->state=WORKER_RUNNING;running=w;
+    task_context_switch(&w->caller,&w->context);
+    running=NULL;check_stack(w);
+    if (w->state==WORKER_DONE) {
+        crypto_wipe(stack(w),TASK_STACK_BYTES);
+        crypto_wipe(w,sizeof(*w));
     }
     irq_restore(flags);
 }
 static void enter(void)
 {
-    irq_restore(entry_flags);
-    entry(argument);
-    (void)irq_save();state=WORKER_DONE;
-    task_context_switch(&worker,&foreground);
+    struct network_worker *w=running;
+    irq_restore(w->entry_flags);
+    w->entry(w->argument);
+    (void)irq_save();w->state=WORKER_DONE;
+    task_context_switch(&w->context,&w->caller);
     cpu_halt();
 }
-bool network_worker_start(void (*run)(void *),void *context)
+bool network_worker_start_on(enum network_worker_slot slot,void (*run)(void *),void *argument)
 {
-    if (!run || state!=WORKER_IDLE || !mmu_enabled() || !mmu_dma_compatible() ||
+    if ((unsigned)slot>=NETWORK_WORKER_COUNT || running || !run) { return false; }
+    struct network_worker *w=&workers[slot];
+    unsigned char *base=stack(w);
+    if (w->state!=WORKER_IDLE || !mmu_enabled() || !mmu_dma_compatible() ||
         !irq_timer_running() || !timer_frequency() ||
-        mmu_dma_buffer((uintptr_t)task_stacks[NETWORK_STACK_SLOT],TASK_GUARD_BYTES) ||
-        !mmu_dma_buffer((uintptr_t)stack(),TASK_STACK_BYTES)) { return false; }
+        mmu_dma_buffer((uintptr_t)(base-TASK_GUARD_BYTES),TASK_GUARD_BYTES) ||
+        !mmu_dma_buffer((uintptr_t)base,TASK_STACK_BYTES)) { return false; }
     uint64_t flags=irq_save();
-    if (flags&0x80) { irq_restore(flags);return false; }
-    entry_flags=flags;irq_restore(flags);
-    for (unsigned i=0;i<64;++i) { stack()[i]=0x6d; }
-    worker=(struct task_context){.sp=(uintptr_t)stack()+TASK_STACK_BYTES};
+    irq_restore(flags);
+    if (flags&0x80) { return false; }
+    for (unsigned i=0;i<64;++i) { base[i]=0x6d; }
+    w->context=(struct task_context){.sp=(uintptr_t)base+TASK_STACK_BYTES};
 #ifdef OUROS_DEBUG_MEMORY
-    task_seed_guard(&worker);
+    task_seed_guard(&w->context);
 #endif
-    worker.x[11]=(uintptr_t)enter;
-    entry=run;argument=context;stopping=false;last_poll=timer_ticks();
-    resume();
+    w->context.x[11]=(uintptr_t)enter;
+    w->entry=run;w->argument=argument;w->entry_flags=flags;w->last_poll=timer_ticks();
+    resume(w);
     return true;
 }
-bool network_worker_active(void) { return state!=WORKER_IDLE; }
+bool network_worker_start(void (*run)(void *),void *argument)
+{ return network_worker_start_on(NETWORK_WORKER_DEFAULT,run,argument); }
+
+bool network_worker_active_on(enum network_worker_slot slot)
+{ return (unsigned)slot<NETWORK_WORKER_COUNT && workers[slot].state!=WORKER_IDLE; }
+
+bool network_worker_active(void)
+{
+    for (unsigned slot=0;slot<NETWORK_WORKER_COUNT;++slot) {
+        if (network_worker_active_on(slot)) { return true; }
+    }
+    return false;
+}
 bool network_worker_pause(void)
 {
-    if (state!=WORKER_RUNNING || stopping) { return false; }
+    struct network_worker *w=running;
+    if (!w || w->state!=WORKER_RUNNING || w->stopping) { return false; }
     uint64_t flags=irq_save();
-    state=WORKER_WAITING;
-    task_context_switch(&worker,&foreground);
+    w->state=WORKER_WAITING;
+    task_context_switch(&w->context,&w->caller);
     irq_restore(flags);
-    return !stopping;
+    return !w->stopping;
 }
+static bool due(const struct network_worker *w,uint64_t now,uint64_t interval)
+{ return w->state==WORKER_WAITING && now-w->last_poll>=interval; }
+
 bool network_worker_due(void)
 {
-    return state==WORKER_WAITING && timer_ticks()-last_poll>=timer_frequency()/100;
+    uint64_t now=timer_ticks(),interval=timer_frequency()/100;
+    for (unsigned slot=0;slot<NETWORK_WORKER_COUNT;++slot) {
+        if (due(&workers[slot],now,interval)) { return true; }
+    }
+    return false;
 }
 void network_worker_service(void)
 {
-    if (!network_worker_due()) { return; }
-    last_poll=timer_ticks();resume();
+    if (running) { return; }
+    uint64_t now=timer_ticks(),interval=timer_frequency()/100;
+    for (unsigned slot=0;slot<NETWORK_WORKER_COUNT;++slot) {
+        struct network_worker *w=&workers[slot];
+        if (due(w,now,interval)) { w->last_poll=now;resume(w); }
+    }
+}
+bool network_worker_stop_on(enum network_worker_slot slot)
+{
+    if ((unsigned)slot>=NETWORK_WORKER_COUNT || running) { return false; }
+    struct network_worker *w=&workers[slot];
+    if (w->state==WORKER_IDLE) { return true; }
+    if (w->state!=WORKER_WAITING) { return false; }
+    w->stopping=true;resume(w);
+    return w->state==WORKER_IDLE;
 }
 bool network_worker_stop(void)
 {
-    if (state==WORKER_IDLE) { return true; }
-    if (state!=WORKER_WAITING) { return false; }
-    stopping=true;resume();
-    return state==WORKER_IDLE;
+    bool stopped=true;
+    for (unsigned slot=0;slot<NETWORK_WORKER_COUNT;++slot) { stopped&=network_worker_stop_on(slot); }
+    return stopped;
 }
 
 bool network_worker_dma_alloc(struct memory_range window,uint64_t *physical)
 {
-    if (state!=WORKER_IDLE || dma_owned || !page_pool_alloc(PAGE_POOL_DMA,1,window,physical)) { return false; }
+    if (running || dma_owned || !page_pool_alloc(PAGE_POOL_DMA,1,window,physical)) { return false; }
     dma_page=*physical;dma_owned=true;
     return true;
 }

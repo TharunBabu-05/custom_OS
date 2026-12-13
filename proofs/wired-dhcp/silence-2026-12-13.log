@@ -1,0 +1,8 @@
+DHCP fixture on Ethernet 3 (ifIndex=5), Windows=192.0.2.1 Pi=192.0.2.2 mode=Silence
+Lease 120s. T1 35s. T2 80s. Start ethdhcp up on the Pi.
+Advertised router=192.0.2.1
+  24.4s xid=2c9947ee DISCOVER -> OFFER
+  24.4s xid=2c9947ee REQUEST -> ACK
+  59.4s xid=7f25ed6d RENEW -> deliberately unanswered
+ 104.4s xid=410453ae REBIND -> deliberately unanswered
+DHCP fixture closed. Offers=1 initial_acks=1 renewal_acks=0 naks=0

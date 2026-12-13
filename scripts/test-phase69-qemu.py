@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 memory = runpy.run_path(str(ROOT / "scripts/test-qemu-memory.py"))
 session, timer = memory["session"], memory["timer"]
 DEFAULT_KERNEL = ROOT / "build/handoff-test/kernel.elf"
+make_cut_fixture = runpy.run_path(str(ROOT / "scripts/image-pi5-cut.py"))["make_fixture"]
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -44,6 +45,7 @@ def run_gpio_and_watchdog(kernel: Path) -> None:
         guest.check("btinfo", "Bluetooth HCI UART unavailable on this board DT.")
         guest.check("rp1businfo", "RP1 header bus commands require a Raspberry Pi 5.")
         guest.check("sdwrite", "microSD spare write test requires a Raspberry Pi 5.")
+        guest.check("networktest routes", "PASS: IPv4 wired preference, fallback, socket loss and restoration.")
         check_clean_claims(guest)
     print("PASS: QEMU PL061 GPIO IRQ, /dev/gpio, SBSA-GWDT bark/arm/feed/off, BT H4 loopback, and resource cleanup.")
 
@@ -84,12 +86,35 @@ def run_sdhci_and_nvme(kernel: Path) -> None:
     print("PASS: QEMU sdhci-pci + sd-card write/flush/recovery and NVMe shared core verified with intact disk digests.")
 
 
+def run_cut_recovery(kernel: Path) -> None:
+    digest = hashlib.sha256(bytes((i * 29 + 7) & 255 for i in range(4096))).hexdigest()
+    with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
+        for medium in ("sd", "nvme"):
+            image = Path(directory) / f"cut-{medium}.img"
+            make_cut_fixture(image)
+            extra = ["-drive", f"file={image},if=none,format=raw,id=cut"]
+            if medium == "sd":
+                extra += ["-device", "sdhci-pci", "-device", "sd-card,drive=cut"]
+            else:
+                extra += ["-device", "nvme,serial=p2-cut,drive=cut"]
+            with session(kernel, extra) as guest:
+                timer(guest)
+                guest.check(f"{medium}cut", f"CUT READY: {medium} sha256={digest}")
+            for action in ("replayed", "retained"):
+                with session(kernel, extra) as guest:
+                    timer(guest)
+                    guest.check(f"{medium}cut recover", f"PASS: storage cut {action} {medium} sha256={digest}")
+                    check_clean_claims(guest)
+    print("PASS: SD and NVMe survived QEMU termination with a durable redo journal and matching payload hashes.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel", type=Path, default=DEFAULT_KERNEL)
     args = parser.parse_args()
     run_gpio_and_watchdog(args.kernel)
     run_sdhci_and_nvme(args.kernel)
+    run_cut_recovery(args.kernel)
 
 
 if __name__ == "__main__":

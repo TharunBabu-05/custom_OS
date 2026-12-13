@@ -233,12 +233,16 @@
   },
   {
     "feature": "Pi 5 Ethernet and Wi-Fi route selection",
-    "maturity": "unproven",
-    "scope": "The Pi paths share one network worker and IPv4 link configuration. Concurrent uplinks, default route preference and failover still need implementation and a physical run.",
+    "maturity": "partial",
+    "scope": "Separate IPv4 links and workers prefer the wired default for new sockets. QEMU checks fallback and restoration. The concurrent wired and Wi-Fi run on Pi 5 is pending.",
     "proofs": [
       {
-        "label": "Routing scope",
-        "path": "docs/p2-wired-acceptance.md#separate-route-selection-change"
+        "label": "Physical route acceptance",
+        "path": "docs/p2-wired-acceptance.md#route-selection"
+      },
+      {
+        "label": "QEMU uplink regression",
+        "path": "scripts/test-phase69-qemu.py"
       }
     ]
   },
@@ -317,7 +321,7 @@
     "proofs": [
       {
         "label": "Physical framebuffer status",
-        "path": "docs/hdmi-framebuffer.md"
+        "path": "docs/p2-platform-acceptance.md#hdmi-desktop-at-19201080"
       },
       {
         "label": "Pi 5 transcript",
@@ -328,7 +332,7 @@
   {
     "feature": "Pi 5 microSD",
     "maturity": "partial",
-    "scope": "Physical tests read SD sectors and restored controller state. Write and power-cut recovery need a separate media run.",
+    "scope": "Physical tests read SD sectors and restored controller state. Marked spare v7 SD media passed journal recovery in QEMU. Physical write and recovery are pending.",
     "proofs": [
       {
         "label": "Pi 5 transcript",
@@ -337,13 +341,17 @@
       {
         "label": "SD register restoration",
         "path": "proofs/pi5-microsd-control0-restore-2026-11-24.txt"
+      },
+      {
+        "label": "Spare-media recovery procedure",
+        "path": "docs/p2-platform-acceptance.md#sd-and-nvme-interrupted-write-recovery"
       }
     ]
   },
   {
     "feature": "Pi 5 external PCIe and NVMe",
     "maturity": "probe-only",
-    "scope": "The Pi enumerated external PCIe and RP1 windows. The archived run lacks a physical NVMe read/write check.",
+    "scope": "The Pi enumerated external PCIe and RP1 windows. Marked spare v7 NVMe media passed journal recovery in QEMU. Physical NVMe attachment, writes and recovery are pending.",
     "proofs": [
       {
         "label": "Pi 5 transcript",
@@ -456,11 +464,15 @@
   {
     "feature": "Pi Zero 2 W boot",
     "maturity": "unproven",
-    "scope": "The workflow builds and emulates the Zero 2 W target. The archive has no physical Zero 2 W boot transcript.",
+    "scope": "The packaged SD image booted the Zero 2 W kernel under QEMU raspi3b, mounted FAT32 and ran EL0 HELLO. Physical Zero 2 W boot is pending.",
     "proofs": [
       {
         "label": "Zero 2 W checks",
         "path": "scripts/test-phase70-qemu.py"
+      },
+      {
+        "label": "Physical boot procedure",
+        "path": "docs/p2-platform-acceptance.md#pi-zero-2-w"
       }
     ]
   }

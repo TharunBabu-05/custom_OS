@@ -1,0 +1,9 @@
+[all]
+arm_64bit=1
+enable_uart=1
+init_uart_clock=48000000
+gpio=14-15=a0
+kernel=kernel8.img
+kernel_address=0x80000
+device_tree=z2w.dtb
+device_tree_address=0x02000000

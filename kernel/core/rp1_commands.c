@@ -814,9 +814,8 @@ static enum block_result wired_claim(struct wired_dhcp_context *d,const unsigned
     return BLOCK_OK;
 }
 
-static void wired_dhcp_worker(void *unused)
+static void wired_dhcp_acquire(const struct rp1_eth_io *phy)
 {
-    (void)unused;
     unsigned char entropy[74];
     wired.random_failed=!platform_rng_prepare(wired.dtb) || platform_random_bytes(entropy,wired.dhcp_apply ? sizeof(entropy) : 10)!=BLOCK_OK;
     struct rp1_eth_dma_memory *memory=(void *)(uintptr_t)wired.page.physical;
@@ -825,7 +824,7 @@ static void wired_dhcp_worker(void *unused)
     wired.dhcp_result=BLOCK_NOT_READY;
     if (wired.result==GEM_LOOP_OK) {
         struct wired_dhcp_context context={
-            .phy={{read_register,eth_dma_io.context,RP1_ETH_SPAN},{0},write_register,ethernet_ticks,timer_frequency()},
+            .phy=*phy,
             .polled=timer_ticks()
         };
         const struct dhcp_io io={&context,wired_dhcp_tx,wired_dhcp_poll,wired_dhcp_delay,wired_dhcp_ms,wired_dhcp_ready};
@@ -840,20 +839,60 @@ static void wired_dhcp_worker(void *unused)
         else if (!rp1_eth_dma_close(&wired.session)) { wired.result=GEM_LOOP_RETAIN; }
     }
     crypto_wipe(entropy,sizeof(entropy));
+}
+
+static bool wired_wait_carrier(const struct rp1_eth_io *phy)
+{
+    uint64_t polled=timer_ticks();
+    unsigned candidate=0;
+    while (wired_dhcp_pause()) {
+        uint64_t now=timer_ticks();
+        if (now-polled<phy->hz/5) { continue; }
+        polled=now;
+        struct rp1_phy_snapshot snapshot;
+        wired.phy_result=rp1_phy_sample(phy,false,&snapshot);
+        if (wired.phy_result!=RP1_PHY_OK) { return false; }
+        unsigned speed=rp1_phy_full_duplex_speed(&snapshot);
+        if (speed && speed==candidate) {
+            if (speed!=wired.speed) { ++wired.speed_changes; }
+            wired.speed=speed;
+            return true;
+        }
+        candidate=speed;
+    }
+    return false;
+}
+
+static void wired_dhcp_worker(void *unused)
+{
+    (void)unused;
+    const struct rp1_eth_io phy={{read_register,eth_dma_io.context,RP1_ETH_SPAN},{0},
+        write_register,ethernet_ticks,timer_frequency()};
+    for (;;) {
+        wired_dhcp_acquire(&phy);
+        if (!wired.dhcp_apply || !wired.dhcp_link_lost || wired.result!=GEM_LOOP_OK) { break; }
+        wired.state=WIRED_WAITING;
+        ++wired.losses;
+        if (!wired_wait_carrier(&phy)) { break; }
+        wired.dhcp_link_lost=false;wired.lease_started=false;wired.lease_expired=false;wired.decline_sent=false;
+        wired.dhcp=(struct dhcp_client){0};
+        wired.renewal=(struct dhcp_renewal){0};
+        ++wired.recoveries;
+    }
     wired.result=release_ethernet_dma(&wired.page,wired.result);
     wired.state=wired.result==GEM_LOOP_OK && wired.phy_result==RP1_PHY_OK ? WIRED_DOWN : WIRED_FAILED;
 }
 
 static void ethernet_worker_up(const struct xhci_observer *bridge,const void *tree,unsigned speed,enum rp1_eth_action action)
 {
-    if (network_worker_active()) { console_write("Stop the active network worker first.\n"); return; }
+    if (network_worker_active_on(NETWORK_WORKER_WIRED)) { console_write("Stop the Ethernet worker with ethdown first.\n"); return; }
     bool dhcp=action==ETH_DHCP || action==ETH_DHCP_UP;
     if (dhcp && timer_ticks()<dhcp_retry_after) { console_write("Wait ten seconds after a DHCP address conflict.\n");return; }
     struct eth_dma_page page;
     if (!ethernet_dma_page(bridge,tree,true,true,&page)) { return; }
     wired=(struct wired_network){.page=page,.dtb=(uintptr_t)tree,.speed=speed,.tcp=action==ETH_TCP_UP || action==ETH_DHCP_UP,
         .dhcp_mode=dhcp,.dhcp_apply=action==ETH_DHCP_UP,.dhcp_result=BLOCK_NOT_READY};
-    if (!network_worker_start(wired.dhcp_mode ? wired_dhcp_worker : wired_worker,NULL)) {
+    if (!network_worker_start_on(NETWORK_WORKER_WIRED,wired.dhcp_mode ? wired_dhcp_worker : wired_worker,NULL)) {
         wired.result=release_ethernet_dma(&wired.page,GEM_LOOP_BUSY);
         wired.state=WIRED_FAILED;
     }
@@ -1034,7 +1073,7 @@ void rp1_ethernet_dhcp_cancel(void)
 {
 #ifdef OUROS_PI5
     if (wired.state!=WIRED_DHCP) { console_write("No active wired DHCP probe.\n"); return; }
-    if (!network_worker_stop()) { console_write("Ethernet DHCP worker busy.\n"); return; }
+    if (!network_worker_stop_on(NETWORK_WORKER_WIRED)) { console_write("Ethernet DHCP worker busy.\n"); return; }
     rp1_ethernet_lease();
 #else
     console_write("Ethernet DHCP requires a Raspberry Pi 5.\n");
@@ -1099,13 +1138,33 @@ bool rp1_ethernet_address_command(const char *line)
     return true;
 }
 
+bool rp1_ipv4_route_command(const char *text)
+{
+    for (const char *name="netroute";*name;++name) {
+        if (*text++!=*name) { return false; }
+    }
+    if (*text && *text!=' ') { return false; }
+#ifdef OUROS_PI5
+    while (*text==' ') { ++text; }
+    enum net_link_id interface;
+    uint8_t address[4],source[4],hop[4];
+    if (!network_parse_ipv4(text,address)) { console_write("Usage: netroute IPv4\n");return true; }
+    if (!tcp_route4(address,&interface,source,hop)) { console_write("IPv4 route unavailable.\n");return true; }
+    console_write(interface==NET_LINK_PRIMARY ? "IPv4 route interface=ethernet source=" : "IPv4 route interface=wifi source=");
+    print_ipv4(source);console_write(" next_hop=");print_ipv4(hop);console_write("\n");
+#else
+    console_write("Pi 5 IPv4 uplink routing diagnostic.\n");
+#endif
+    return true;
+}
+
 void rp1_ethernet_command(uintptr_t dtb,uintptr_t uart,enum rp1_eth_action action)
 {
 #ifdef OUROS_PI5
     static unsigned ticket;
     static bool restore_failed;
     static struct rp1_eth_link link;
-    if (rp1_ethernet_active() && (action!=ETH_DOWN || !network_worker_stop())) {
+    if (rp1_ethernet_active() && (action!=ETH_DOWN || !network_worker_stop_on(NETWORK_WORKER_WIRED))) {
         console_write("Ethernet active. Use ethdown.\n"); return;
     }
     if (wired.result==GEM_LOOP_RETAIN) { console_write("Ethernet DMA retained until reboot.\n"); return; }

@@ -6,6 +6,7 @@
 #include "nvme.h"
 #include "cpu.h"
 #include "memory.h"
+#include "storage_cut.h"
 #include <string.h>
 
 #ifdef OUROS_PI5
@@ -159,6 +160,18 @@ static bool pcie_same(const char *a,const char *b) { while (*a && *a==*b) { ++a;
 bool pi5_pcie_nvme_action(const char *line,const void *dtb)
 {
 #ifdef OUROS_PI5
+    bool recover=pcie_same(line,"nvmecut recover");
+    if (recover || pcie_same(line,"nvmecut")) {
+        bool opened_here=!pi5_nvme.attached;
+        if (opened_here) { (void)pi5_pcie_nvme_action("pcienvme attach",dtb); }
+        if (pi5_nvme.attached) {
+            struct block_device spare;
+            nvme_core_block_device(&pi5_nvme.core,"pi5-nvme-cut",true,&spare);
+            (void)storage_cut_test(&spare,"nvme",recover);
+            if (opened_here && !pi5_nvme_detach_internal()) { console_write("FAIL: NVMe cut test detach unverified.\n"); }
+        }
+        return true;
+    }
     if (pcie_same(line,"pcienvme detach")) {
         console_write(pi5_nvme_detach_internal() ?
             "Pi 5 external NVMe detached and claims restored.\n" :

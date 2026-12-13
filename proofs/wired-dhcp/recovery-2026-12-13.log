@@ -1,0 +1,9 @@
+DHCP fixture on Ethernet 3 (ifIndex=5), Windows=192.0.2.1 Pi=192.0.2.2 mode=Ack
+Lease 120s. T1 35s. T2 80s. Start ethdhcp up on the Pi.
+Advertised router=192.0.2.1
+  31.8s xid=a7534f5e DISCOVER -> OFFER
+  31.9s xid=a7534f5e REQUEST -> ACK
+  66.9s xid=13dcfd40 RENEW -> ACK
+ 101.9s xid=4d0a8b42 RENEW -> ACK
+ 136.9s xid=8a46e9b1 RENEW -> ACK
+ 171.9s xid=9188242c RENEW -> ACK

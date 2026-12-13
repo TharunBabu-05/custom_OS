@@ -121,20 +121,23 @@ carrier stayed up, both socket sessions closed, and a fresh lease
 restored off-subnet TCP through the DHCP gateway.
 [Pi expiry and recovery evidence](../proofs/pi5-wired-dhcp-expiry-2026-12-13.txt)
 
-1. **Wired Ethernet:** the direct-cable DHCP and gateway acceptance
-   checks passed. Review dual-interface route selection separately
-   before changing how the network stack owns interfaces.
+1. **Wired Ethernet:** the direct-cable checks and archive replay passed.
+   QEMU now verifies IPv4 route preference, failover, and restoration.
+   The physical dual-interface run is pending.
    [P2.1 wired acceptance](p2-wired-acceptance.md)
-2. **USB:** extend the verified direct-port boot keyboard to shell input; add
-   detach/reconnect, mouse/report support, hubs, and USB3/UAS. Keep the
-   firmware-owned boundary explicit.
-3. **SD and NVMe writes:** enable write and flush on the Pi SD path and Pi NVMe;
-   add power-cut and remount-hash tests.
-4. **HDMI:** verify the pattern, scroll, and UART mirror with a physical cable;
-   add the desktop capture. This is the last unproven user-visible feature.
+2. **USB:** direct-port keyboard input and disconnect/reconnect passed on
+   the Pi. Mouse, hubs, and USB3/UAS retain their existing evidence scopes.
+   [Physical keyboard capture](../proofs/pi5-hardware-acceptance-2026-12-05.txt)
+3. **SD and NVMe writes:** the marked spare-media commands passed journal
+   recovery after QEMU termination on both transports. Physical recovery
+   captures are pending.
+4. **HDMI:** the 1080p pattern, scroll, UART mirror, and desktop need physical
+   display evidence.
 5. **RP1 platform:** complete MSI-X live IRQ delivery, test DMA coherency with
    caches enabled, and repeat the GPIO loopback with the series resistor.
-6. **Pi Zero 2 W:** capture one physical boot transcript, even if minimal.
+6. **Pi Zero 2 W:** the packaged SD image passed kernel, FAT32, and EL0
+   checks under QEMU raspi3b. One physical boot remains.
+   [Platform acceptance procedures](p2-platform-acceptance.md)
 
 **Acceptance:** renewal/rebinding/NAK/expiry captures; Wi-Fi/Ethernet route
 selection; USB keyboard shell input plus hotplug; SD/NVMe write and power-cut

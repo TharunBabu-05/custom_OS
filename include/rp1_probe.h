@@ -77,6 +77,7 @@ enum rp1_snapshot_result rp1_irq_read(const struct xhci_observer *,const struct 
 bool rp1_command(const char *,uintptr_t dtb,uintptr_t uart);
 void rp1_ethernet_command(uintptr_t dtb,uintptr_t uart,enum rp1_eth_action);
 bool rp1_ethernet_address_command(const char *);
+bool rp1_ipv4_route_command(const char *);
 bool rp1_ethernet_active(void);
 void rp1_ethernet_status(void);
 void rp1_ethernet_stats(void);

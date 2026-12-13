@@ -124,6 +124,81 @@ static void tcp_test_link(void *context)
     }
     tcp_link_down();
 }
+
+struct test_uplink {
+    enum net_link_id interface;
+    const uint8_t *mac,*ip,*gateway;
+    struct tcp_test_peer tcp;
+    struct udp_test_peer udp;
+    bool ready;
+};
+
+static enum block_result uplink_tcp(void *context,const struct tcp_packet *p)
+{
+    struct test_uplink *link=context;
+    if (!net_equal(p->local_ip,link->ip,4) || (!p->peer_mac && !net_equal(p->peer_ip,link->gateway,4))) { return BLOCK_IO; }
+    return tcp_echo_tx(&link->tcp,p);
+}
+
+static void test_uplink_entry(void *context)
+{
+    struct test_uplink *link=context;
+    const uint8_t secret[32]={7};
+    enum net_link_id id=link->interface;
+    bool tcp=tcp_link_up_on(id,link->mac,link->ip,mask,secret);
+    bool udp=udp_link_up_on(id,link->mac,link->ip,mask);
+    link->ready=tcp && udp && tcp_set_gateway_on(id,link->gateway) && udp_set_gateway_on(id,link->gateway);
+    while (link->ready && network_worker_pause()) {
+        uint64_t now=timer_ticks()*1000/timer_frequency();
+        link->tcp.now=now;
+        if (link->tcp.bytes) { tcp_receive_on(id,link->tcp.frame,link->tcp.bytes);link->tcp.bytes=0; }
+        if (link->udp.bytes) { udp_receive_on(id,link->udp.frame,link->udp.bytes,now);link->udp.bytes=0; }
+        if (tcp_service_on(id,uplink_tcp,link,now)!=BLOCK_OK ||
+            udp_service_on(id,echo_tx,&link->udp,now)!=BLOCK_OK) { break; }
+    }
+    link->ready=false;
+    if (udp) { udp_link_down_on(id); }
+    if (tcp) { tcp_link_down_on(id); }
+}
+
+static bool test_uplink_connect(enum net_link_id expected,const struct uos_tcp_peer *peer,int64_t *handle)
+{
+    enum net_link_id observed;
+    if (!tcp_route4(peer->ipv4,&observed,NULL,NULL) || observed!=expected) { return false; }
+    uint64_t hz=timer_frequency(),start=timer_ticks();
+    *handle=tcp_open(1,peer,start*1000/hz);
+    if (*handle<=0) { return false; }
+    int64_t status;
+    do {
+        network_worker_service();status=tcp_status(1,(uint64_t)*handle);
+    } while (status==UOS_EAGAIN && timer_ticks()-start<3*hz);
+    return status==0;
+}
+
+bool network_uplink_test(void)
+{
+    static const uint8_t wifi_mac[6]={2,0,0,0,1,1},wifi_ip[4]={198,51,100,2},wifi_gateway[4]={198,51,100,1};
+    static const uint8_t wired_gateway[4]={192,0,2,2};
+    const struct uos_tcp_peer peer={.ipv4={203,0,113,5},.port=4041};
+    const struct uos_udp_peer datagram={.ipv4={203,0,113,5},.port=32001};
+    struct test_uplink wired={.interface=NET_LINK_PRIMARY,.mac=local_mac,.ip=local_ip,.gateway=wired_gateway};
+    struct test_uplink wifi={.interface=NET_LINK_WIFI,.mac=wifi_mac,.ip=wifi_ip,.gateway=wifi_gateway};
+    if (network_worker_active()) { return false; }
+    int64_t first=0,fallback=0,restored=0;
+    bool ok=network_worker_start_on(NETWORK_WORKER_DEFAULT,test_uplink_entry,&wifi) && wifi.ready &&
+        network_worker_start_on(NETWORK_WORKER_WIRED,test_uplink_entry,&wired) && wired.ready &&
+        test_uplink_connect(NET_LINK_PRIMARY,&peer,&first) && wired.tcp.syns==2 && !wifi.tcp.syns;
+    int64_t udp=udp_open(1,&datagram);
+    ok=ok && udp>0 && network_worker_stop_on(NETWORK_WORKER_WIRED) && wifi.ready &&
+        tcp_status(1,(uint64_t)first)==UOS_ENETDOWN && udp_send(1,(uint64_t)udp,"x",1,0)==UOS_ENETDOWN &&
+        test_uplink_connect(NET_LINK_WIFI,&peer,&fallback) && wifi.tcp.syns==2;
+    memset(&wired.tcp,0,sizeof(wired.tcp));
+    ok=ok && network_worker_start_on(NETWORK_WORKER_WIRED,test_uplink_entry,&wired) && wired.ready &&
+        test_uplink_connect(NET_LINK_PRIMARY,&peer,&restored) && wired.tcp.syns==2 && tcp_status(1,(uint64_t)fallback)==0;
+    bool stopped=network_worker_stop();
+    return ok && stopped && !network_worker_active() && !tcp_open_count() && !udp_open_count();
+}
+
 static bool test_tcp_app(const char *command,unsigned bytes,bool client_first)
 {
     struct tcp_test_peer peer={.target=bytes,.client_first=client_first};struct app_args args;

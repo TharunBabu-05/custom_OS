@@ -1,6 +1,7 @@
 #ifndef OS_TCP_H
 #define OS_TCP_H
 #include "block.h"
+#include "net_link.h"
 #include "user_abi.h"
 
 enum { TCP_FIN=1,TCP_SYN=2,TCP_RST=4,TCP_PSH=8,TCP_ACK=16,TCP_HEADER_MAX=60,TCP_SACK_MAX=4,
@@ -23,6 +24,12 @@ typedef enum block_result (*tcp_transmit)(void *,const struct tcp_packet *);
 /* Same single-core cooperative ownership as UDP. A null peer MAC is ARP. */
 bool tcp_link_up(const unsigned char mac[6],const unsigned char ip[4],const unsigned char mask[4],const unsigned char secret[32]);
 void tcp_link_down(void);
+bool tcp_link_up_on(enum net_link_id,const uint8_t *,const uint8_t *,const uint8_t *,const uint8_t *);
+void tcp_link_down_on(enum net_link_id);
+bool tcp_set_gateway_on(enum net_link_id,const uint8_t *);
+void tcp_receive_on(enum net_link_id,const void *,size_t);
+enum block_result tcp_service_on(enum net_link_id,tcp_transmit,void *,uint64_t);
+bool tcp_route4(const uint8_t *peer,enum net_link_id *,uint8_t source[4],uint8_t hop[4]);
 void tcp_enable_loopback(void);
 bool tcp_cubic_default(void);
 bool tcp_large_default(void);

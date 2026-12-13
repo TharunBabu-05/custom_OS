@@ -82,7 +82,10 @@ Full Pi device-tree support and broader firmware
 compatibility remain unfinished.
 Firmware entry and bidirectional header UART operation were observed on the
 tested Pi 5 setup, as recorded in the hardware results.
-The Zero 2 W boot package is not implemented.
+The [Zero 2 W UART acceptance image](p2-platform-acceptance.md#pi-zero-2-w)
+includes pinned firmware and a read-only FAT32 boot volume. QEMU checks the
+kernel, FAT32, and EL0 application from the packaged image. Physical boot is
+pending.
 
 Use a 3.3 V TTL serial adapter and the documented connector/pinout selected for
 the specific board; verify wiring before powering it. Do not substitute RS-232

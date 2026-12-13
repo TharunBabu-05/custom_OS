@@ -42,6 +42,24 @@ static int error(int64_t result)
     else { uos_puts("TCP file echo failed.\n"); }
     return 1;
 }
+
+static int hold_for_link_loss(const struct uos_tcp_peer *peer)
+{
+    int64_t handle=uos_tcp_open(peer);
+    if (handle<=0) { return error(handle); }
+    int64_t result=tcp_wait_connected((uint64_t)handle,uos_time_ms()+CONNECT_MS);
+    if (result) { (void)uos_tcp_close((uint64_t)handle);return error(result); }
+    uos_puts("TCP connected. Disconnect the wired link now.\n");
+    int64_t deadline=uos_time_ms()+60000;
+    while (!result && uos_time_ms()<deadline) {
+        result=uos_sleep_ms(100);
+        if (!result) { result=uos_tcp_status((uint64_t)handle); }
+    }
+    (void)uos_tcp_close((uint64_t)handle);
+    if (result!=UOS_ENETDOWN) { return error(result ? result : UOS_ETIMEDOUT); }
+    uos_puts("PASS: established TCP socket reported network down after link loss.\n");
+    return 0;
+}
 static int64_t finish_send(uint64_t socket)
 {
     int64_t result=uos_tcp_shutdown_write(socket);
@@ -159,12 +177,14 @@ int app_main(void)
     bool v6=argc>=2 && uos_arg(1,address,sizeof(address))>0 && ipv6_parse(address,peer6.address);
     bool has_mode=argc==4 && uos_arg(3,mode,sizeof(mode))>0;
     bool half_close=has_mode && same(mode,"half"),echo_close=has_mode && same(mode,"echo");
-    if ((argc!=3 && !half_close && !echo_close) || (!v6 && (uos_arg(1,address,sizeof(address))<=0 || !parse_ip(address,peer.ipv4))) ||
+    bool hold=has_mode && !v6 && same(mode,"hold");
+    if ((argc!=3 && !half_close && !echo_close && !hold) || (!v6 && (uos_arg(1,address,sizeof(address))<=0 || !parse_ip(address,peer.ipv4))) ||
         uos_arg(2,port,sizeof(port))<=0) {
-        uos_puts("Usage: TCPCHK <IPv4 or IPv6> <TCP port> [half|echo]\n");return 2;
+        uos_puts("Usage: TCPCHK <IPv4 or IPv6> <TCP port> [half|echo|hold]\n");return 2;
     }
     const char *p=port;unsigned value=number(&p,65535);
     if (!value || value>65535 || *p) { return error(UOS_ERROR); }peer.port=peer6.port=(uint16_t)value;
+    if (hold) { return hold_for_link_loss(&peer); }
     struct uos_entry info;
     if (uos_stat("/boot/LARGE.BIN",&info) || info.bytes!=ECHO_BYTES) { uos_puts("TCPCHK requires a 16 KiB /boot/LARGE.BIN.\n");return 2; }
     int64_t file=uos_open("/boot/LARGE.BIN",UOS_READ);if (file<0) { return error(file); }

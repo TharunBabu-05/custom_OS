@@ -1,0 +1,29 @@
+{
+  "architecture": "aarch64",
+  "archive": {
+    "name": "OurOS-Pi5-header-p2-acceptance.zip",
+    "sha256": "e4514ce707530f2cf5071fda025c80886c3d34485cf29f91b7ff6c67b63dd1e4"
+  },
+  "boot_kernels": {
+    "1": "c20e07bdf8cd4efc6b4ac121ffc4dd82af383d635d321eac6a103bcb13a97576",
+    "4": "c20e07bdf8cd4efc6b4ac121ffc4dd82af383d635d321eac6a103bcb13a97576"
+  },
+  "disk": "OurOS-Pi5-header-p2-acceptance.img",
+  "filesystem": {
+    "features": 3,
+    "format": "OurFS v7"
+  },
+  "payloads": {
+    "OurOS-Pi5-header-p2-acceptance.img": {
+      "bytes": 398458880,
+      "sha256": "00a70131436fa66bc5e34af208d8ebbc792c7aee0765940625ca8c9a215575f0"
+    }
+  },
+  "schema": 1,
+  "source": {
+    "inputs_sha256": "0d07373bbf2e53b1fb42de9bd3ec873f85e5303506266dc318692dec9340667e",
+    "revision": "e23c6a1763d1931218a7a42046fe740babcf3c19",
+    "working_tree_modified": true
+  },
+  "target": "pi5"
+}

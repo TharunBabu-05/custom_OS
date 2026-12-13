@@ -4,7 +4,7 @@ import hashlib
 import shutil
 import struct
 import sys
-from tempfile import TemporaryDirectory
+from uuid import uuid4
 import zipfile
 
 SECTOR = 512
@@ -24,12 +24,13 @@ def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", 
     fat_sectors = FAT_SECTORS if boot_sectors == TOTAL else (boot_sectors * 4 + SECTOR - 1) // SECTOR
     data_lba = START + RESERVED + 2 * fat_sectors
     struct.pack_into("<II", mbr, 454, START, boot_sectors)
-    persistent = data_partition.read_bytes()
-    if len(persistent) != 2048 * SECTOR or persistent[:8] != b"OUROSDAT":
-        raise ValueError("expected the standard OurOS data partition")
     data_start = START + boot_sectors
-    mbr[466] = 0xDA
-    struct.pack_into("<II", mbr, 470, data_start, len(persistent) // SECTOR)
+    persistent = data_partition.read_bytes() if data_partition else None
+    if persistent is not None:
+        if len(persistent) != 2048 * SECTOR or persistent[:8] != b"OUROSDAT":
+            raise ValueError("expected the standard OurOS data partition")
+        mbr[466] = 0xDA
+        struct.pack_into("<II", mbr, 470, data_start, len(persistent) // SECTOR)
     mbr[510:512] = b"\x55\xaa"
     boot = bytearray(SECTOR)
     boot[:11] = b"\xeb\x58\x90OUROS   "
@@ -77,7 +78,10 @@ def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", 
                 struct.pack_into("<I", fat, cluster * 4, EOC if cluster == nxt + count - 1 else cluster + 1)
             nxt += count
 
-        write(data_start, persistent)
+        if persistent is not None:
+            write(data_start, persistent)
+        else:
+            disk.truncate(data_start * SECTOR)
         if efi_app:
             efi_cluster, boot_cluster = nxt, nxt + 1
             nxt += 2
@@ -121,27 +125,35 @@ def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", 
         write(data_lba, directory)
 
 
-def archive_image(destination, files):
-    with TemporaryDirectory(dir=destination.parent) as stage:
-        archive = Path(stage) / destination.name
+def archive_image(destination, files, *, size_limit=None):
+    # Create the staged ZIP in the destination directory so it inherits that
+    # directory's permissions when the verified file is published on Windows.
+    archive = destination.with_name(f".{destination.name}.{uuid4().hex}.part")
+    stream = archive.open("xb")
+    try:
         hashes = {}
-        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as output:
+        with stream, zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as output:
             for source in files:
                 entry = zipfile.ZipInfo(source.name, date_time=(2026, 11, 8, 0, 0, 0))
                 entry.compress_type = zipfile.ZIP_DEFLATED
-                with source.open("rb") as stream:
-                    hashes[source.name] = hashlib.file_digest(stream, "sha256").digest()
-                with source.open("rb") as stream, output.open(entry, "w") as member:
-                    shutil.copyfileobj(stream, member)
+                with source.open("rb") as original:
+                    hashes[source.name] = hashlib.file_digest(original, "sha256").hexdigest()
+                with source.open("rb") as original, output.open(entry, "w") as member:
+                    shutil.copyfileobj(original, member)
         with zipfile.ZipFile(archive) as output:
             if set(output.namelist()) != set(hashes):
                 raise ValueError("Wrong files in the RV64 boot ZIP")
             for name, expected in hashes.items():
                 with output.open(name) as member:
-                    if hashlib.file_digest(member, "sha256").digest() != expected:
+                    if hashlib.file_digest(member, "sha256").hexdigest() != expected:
                         raise ValueError(f"Bad archived SHA-256 for {name}")
+        if size_limit is not None and archive.stat().st_size >= size_limit:
+            raise ValueError("ZIP exceeds the publishing size limit")
         archive.replace(destination)
+    finally:
+        archive.unlink(missing_ok=True)
     print(f"PASS: boot ZIP payloads verified at {destination}")
+    return hashes
 
 
 if __name__ == "__main__":

@@ -32,6 +32,7 @@ void pi5_sd_info(void);
 void pi5_sd_probe(const void *dtb);
 void pi5_sd_test(const void *dtb,unsigned count,bool tail,bool batch);
 void pi5_sd_write_test(const void *dtb);
+void pi5_sd_cut(const void *dtb,bool recover);
 #endif
 enum { SDHCI_TEST_MAX_SECTORS=8 };
 enum sdhci_restore_error {
