@@ -43,12 +43,60 @@ static int cold_file_reads(void *unused)
     return 0;
 }
 
+static int stream_writer(void *context)
+{
+    unsigned fd=*(const unsigned *)context;
+    CHECK(!uos_sched_control(UOS_SCHED_AFFINITY,0,4) && !uos_sleep_ms(25));
+    CHECK(uos_nfd_write(fd,"w",1)==1 && !uos_sleep_ms(25));
+    CHECK(!uos_nfd_close(fd));
+    return 0;
+}
+
+static int stream_replace(void *context)
+{
+    unsigned fd=*(const unsigned *)context;
+    CHECK(!uos_sched_control(UOS_SCHED_AFFINITY,0,4) && !uos_sleep_ms(25));
+    CHECK(uos_nfd_dup2(fd,0,0)==0);
+    return 0;
+}
+
+static int worker_stream_wait(void)
+{
+    CHECK(!uos_sched_control(UOS_SCHED_AFFINITY,0,2));
+    int pair[2];
+    CHECK(!uos_pipe(pair,0));
+    CHECK(uos_nfd_dup2((unsigned)pair[0],0,0)==0);
+    CHECK(!uos_nfd_close((unsigned)pair[0]));
+    unsigned writer=(unsigned)pair[1];
+    int64_t thread=uos_thread_create(stream_writer,&writer,0);
+    CHECK(thread>0);
+    char byte=0;
+    CHECK(uos_stdin(&byte,1)==1 && byte=='w');
+    CHECK(uos_stdin(&byte,1)==0);
+    CHECK(!uos_thread_join((uint64_t)thread));
+
+    int new_pair[2];
+    CHECK(!uos_pipe(pair,0) && !uos_pipe(new_pair,0));
+    CHECK(uos_nfd_dup2((unsigned)pair[0],0,0)==0);
+    CHECK(uos_nfd_write((unsigned)new_pair[1],"n",1)==1);
+    unsigned reader=(unsigned)new_pair[0];
+    thread=uos_thread_create(stream_replace,&reader,0);
+    CHECK(thread>0 && uos_stdin(&byte,1)==UOS_EBADF);
+    CHECK(!uos_thread_join((uint64_t)thread));
+    CHECK(uos_stdin(&byte,1)==1 && byte=='n');
+    CHECK(!uos_nfd_close(0) && !uos_nfd_close((unsigned)pair[0]) && !uos_nfd_close((unsigned)pair[1]));
+    CHECK(!uos_nfd_close((unsigned)new_pair[0]) && !uos_nfd_close((unsigned)new_pair[1]));
+    uos_puts("PASS: worker stream waited for cross-lane data, peer close and descriptor replacement.\n");
+    return 0;
+}
+
 int app_main(void)
 {
     const char path[]="/tmp/worker-old";
     if (uos_argc()==2) {
         char side[2];
         if (uos_arg(1,side,sizeof(side))!=1) { return 2; }
+        if (side[0]=='s') { return worker_stream_wait(); }
         unsigned cpu=side[0]=='a' ? 1 : 2;
         struct uos_cpu_schedule schedule;
         if (uos_sched_control(UOS_SCHED_AFFINITY,0,1u<<cpu)) { return 3; }

@@ -183,6 +183,23 @@ void proc_pipeline_refresh(void)
         for (unsigned i=0;i<proc_channel.count;++i) {
             struct process *p=proc_task_at(proc_channel.slots[i]);
             if (p->status!=PIPE_READ_WAIT && p->status!=PIPE_WRITE_WAIT) { continue; }
+            if (p->worker_pipe_wait) {
+                unsigned slot=p->worker_pipe_slot;
+                struct byte_pipe *ring=proc_descriptor_pipe(p,p->numbered[slot].kind);
+                if (!ring || p->worker_pipe_generation!=p->fd_generation[slot]) {
+                    proc_wait_complete(p,UOS_EBADF);
+                    continue;
+                }
+                bool reading=p->status==PIPE_READ_WAIT;
+                if (ring->reader && ring->writer &&
+                    (reading ? !ring->count : p->pipe_bytes>BYTE_PIPE_CAPACITY-ring->count)) { continue; }
+                /* Resume at the SVC on its scheduled lane. The scheduler
+                 * observes readiness only after all workers have quiesced. */
+                p->context.elr-=4;
+                proc_set_status(p,READY);
+                ++p->wakes;
+                continue;
+            }
             bool blocked;int64_t result=pipe_transfer(p,p->status==PIPE_READ_WAIT,&blocked);
             if (!blocked) { p->context.x[0]=(uint64_t)result;proc_set_status(p,READY);p->pipe_bytes=0;proc_zero(p->pipe_buffer,sizeof(p->pipe_buffer)); }
         }
@@ -449,8 +466,19 @@ void proc_poll_refresh(struct process *p,uint64_t now,bool expired)
     }
     if (p->local_stdio_bytes) {
         bool reading=p->local_stdio_read;
-        if (waited_fd_closed(p,reading ? 0 : 1)) { proc_wait_complete(p,UOS_EBADF);return; }
-        int64_t result=proc_descriptor_transfer(p,reading ? 0 : 1,p->wait_address,p->local_stdio_bytes,reading,true);
+        unsigned slot=reading ? 0 : 1;
+        if (waited_fd_closed(p,slot)) { proc_wait_complete(p,UOS_EBADF);return; }
+        if (p->worker_stream_wait) {
+            unsigned ready=local_socket_ready(p->numbered[slot].token);
+            unsigned wanted=(reading ? UOS_EVENT_READ : UOS_EVENT_WRITE|UOS_EVENT_WRITE_CLOSED)|UOS_EVENT_HANGUP;
+            if (ready&wanted) {
+                p->context.elr-=4;
+                /* Preserve syscall arguments for the resumed SVC. */
+                proc_wait_complete(p,(int64_t)p->context.x[0]);
+            } else if (expired) { proc_wait_complete(p,UOS_ETIMEDOUT); }
+            return;
+        }
+        int64_t result=proc_descriptor_transfer(p,slot,p->wait_address,p->local_stdio_bytes,reading,true);
         if (result!=UOS_EAGAIN || expired) { proc_wait_complete(p,result==UOS_EAGAIN ? UOS_ETIMEDOUT : result); }
         return;
     }

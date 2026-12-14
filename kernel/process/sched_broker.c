@@ -85,6 +85,7 @@ void proc_drop_group(struct resource_group *group)
 void proc_enqueue_ready(struct process *p)
 {
     if (!runnable_edf(p) || (p->group && !proc_group_remaining(p->group,timer_ticks()))) { return; }
+    if (proc_runnable.online && !p->ready_since) { p->ready_since=timer_ticks(); }
     unsigned affinity=p->edf.period ? 1u<<p->edf.cpu : process_affinity(p);
     run_queue_push_policy(&proc_runnable,&p->ready_link,p->slot,p->last_cpu,affinity,proc_effective_quantum(p),
         p->boost>p->quantum_ticks,
@@ -104,6 +105,12 @@ void proc_inherit_cpu_policy(struct process *child,const struct process *parent)
 
 void proc_set_status(struct process *p,enum status status)
 {
+    if (status==READY && p->status!=READY) { p->wake_dispatch=true; }
+    if (status!=READY) { p->ready_since=0;p->wake_dispatch=false; }
+    if (status!=PIPE_READ_WAIT && status!=PIPE_WRITE_WAIT && p->worker_pipe_wait) {
+        p->worker_pipe_wait=false;
+        p->pipe_bytes=0;
+    }
     if (p->status==HASH_WAIT && status!=HASH_WAIT) { proc_clear_file_hash(p); }
     if (p->status==FILE_LOCK_WAIT && status!=FILE_LOCK_WAIT) { kfile_lock_cancel(proc_numbered_owner(p->owner)); }
     bool withdrew=false;
@@ -114,7 +121,7 @@ void proc_set_status(struct process *p,enum status status)
     }
     if (p->status==POLL_WAIT && status!=POLL_WAIT) {
         (void)kfree(p->poll_items);
-        p->poll_items=NULL;p->local_stdio_bytes=0;
+        p->poll_items=NULL;p->local_stdio_bytes=0;p->worker_stream_wait=false;
         (void)kfree(p->ring_pending);
         p->ring_pending=NULL;
         p->ring_minimum=p->ring_completed=0;
@@ -254,6 +261,7 @@ uint64_t proc_wait_until(uint64_t ms)
 
 bool proc_wait_arm(struct process *p,enum status status,uint64_t when)
 {
+    if (!smp_lock_may_block(smp_current_slot())) { return false; }
     struct deadline_queue *queue=p->slot<SERVICE_SLOT_BASE ? &proc_foreground_waits : &service_waits;
     if (!deadline_insert(queue,&p->wake,when,p->owner)) { return false; }
     proc_set_status(p,status);
@@ -749,6 +757,12 @@ static unsigned slice_pipe_syscall(struct smp_user_slice *slice,struct exception
     enum byte_pipe_result result=reading ? byte_pipe_read(ring,buffer,actual,&actual) :
         byte_pipe_write(ring,buffer,actual);
     smp_lock_release(lock,cpu);
+    if (result==BYTE_PIPE_AGAIN) {
+        slice->io_wait_bytes=(size_t)bytes;
+        slice->io_wait_slot=(unsigned)slot;
+        slice->io_wait_read=reading;
+        return 0;
+    }
     if (result!=BYTE_PIPE_OK) { goto brokered; }
 
     if (reading) {
@@ -768,23 +782,33 @@ static unsigned slice_socket_syscall(struct smp_user_slice *slice,struct excepti
 {
     static struct smp_lock locks[16];
     const struct process *p=slice->descriptor_process;
-    uint64_t slot=f->x[1],address=f->x[2],bytes=f->x[3];
-    bool reading=f->x[0]==UOS_NFD_READ;
-    if (!p || proc_poll_tables || f->x[8]!=UOS_SYS_NUMBERED_FD || slot>=UOS_NUMBERED_FD_MAX ||
-        (!reading && f->x[0]!=UOS_NFD_WRITE)) { return 0; }
+    bool legacy=f->x[8]==UOS_SYS_STDIN || f->x[8]==UOS_SYS_WRITE;
+    bool reading=legacy ? f->x[8]==UOS_SYS_STDIN : f->x[0]==UOS_NFD_READ;
+    uint64_t slot=legacy ? (reading ? 0 : 1) : f->x[1];
+    uint64_t address=legacy ? f->x[0] : f->x[2],bytes=legacy ? f->x[1] : f->x[3];
+    if (!p || proc_poll_tables || (!legacy && (f->x[8]!=UOS_SYS_NUMBERED_FD ||
+        (!reading && f->x[0]!=UOS_NFD_WRITE))) || slot>=UOS_NUMBERED_FD_MAX) { return 0; }
     struct numbered_fd fd=p->numbered[slot];
     if (fd.kind==FD_LOCAL) {
         unsigned char data[UOS_LOCAL_MSG_MAX];
-        if (network_worker_active() || bytes>sizeof(data) ||
+        if ((legacy && (!slice->process || (!reading && p->slot>=SERVICE_SLOT_BASE))) ||
+            network_worker_active() || bytes>sizeof(data) ||
             (fd.flags&(NUMBERED_PTY|(reading ? NUMBERED_NO_READ : NUMBERED_NO_WRITE))) ||
             !slice_user_access(address,(size_t)bytes,reading)) { return 0; }
         if (!reading) { slice_usercopy(address,data,(size_t)bytes,false); }
         int64_t result;
         if (!local_socket_slice_io(fd.token,data,(size_t)bytes,reading,&result)) { return 0; }
+        if (legacy && result==UOS_EAGAIN) {
+            slice->io_wait_bytes=(size_t)bytes;
+            slice->io_wait_slot=(unsigned)slot;
+            slice->io_wait_read=reading;
+            slice->io_wait_stream=true;
+            return 0;
+        }
         if (reading && result>0) { slice_usercopy(address,data,(size_t)result,true); }
         f->x[0]=(uint64_t)result;return LOCAL_STREAM;
     }
-    if (!(slice->permissions&UOS_ALLOW_NETWORK)) { return 0; }
+    if (legacy || !(slice->permissions&UOS_ALLOW_NETWORK)) { return 0; }
     bool udp=fd.kind==FD_UDP;
     if ((!udp && fd.kind!=FD_TCP) || bytes>(udp ? UOS_UDP_MAX_BYTES : UOS_TCP_MAX_BYTES) ||
         (fd.flags&(reading ? NUMBERED_NO_READ : NUMBERED_NO_WRITE)) ||
@@ -950,7 +974,9 @@ bool process_slice_syscall(struct smp_user_slice *slice,struct exception_frame *
         if (!local && f->vector==8 && f->esr==UINT64_C(0x56000000)) {
             /* Keep both sides of a watched pipe visible to the observer. */
             if (slice->process && !proc_poll_tables) { local=slice_pipe_syscall(slice,f); }
+            if (slice->io_wait_bytes) { return false; }
             if (!local) { local=slice_socket_syscall(slice,f); }
+            if (slice->io_wait_bytes) { return false; }
             if (!local) { local=slice_namespace_syscall(slice,f); }
             if (!local) { local=slice_file_syscall(slice,f); }
         }
@@ -993,6 +1019,8 @@ void proc_run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
     uint64_t worker_pipe_read=0,worker_pipe_written=0;
     uint64_t deadline_preemptions=0,worker_deadline_preemptions=0;
     uint64_t steals=0,migrations=0,worker_only=0,lane_dispatches[RUN_QUEUE_CPUS]={0};
+    struct { uint64_t samples,total,peak; } delay[2]={0};
+    uint64_t worker_traps=0,pipe_parks=0,stream_parks=0;
     while (proc_foreground_live()) {
         balloon_service();
         platform_health_service(false);
@@ -1046,6 +1074,13 @@ void proc_run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
             if (p->last_cpu<RUN_QUEUE_CPUS && p->last_cpu!=cpu) { ++migrations; }
             p->last_cpu=cpu;
             ++lane_dispatches[cpu];
+            if (p->ready_since) {
+                uint64_t elapsed=now>=p->ready_since ? now-p->ready_since : 0;
+                unsigned type=p->wake_dispatch ? 1 : 0;
+                ++delay[type].samples;delay[type].total+=elapsed;
+                if (elapsed>delay[type].peak) { delay[type].peak=elapsed; }
+            }
+            p->ready_since=0;p->wake_dispatch=false;
             proc_dispatch(slot,false);
             frames[count]=p->context;
             if (!proc_deliver_signal(p,&frames[count])) {
@@ -1146,7 +1181,27 @@ void proc_run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
                 }
                 if (frames[i].vector==9) { ++proc_preemptions;flight_preempt(false); }
                 proc_restore_user_registers(slices[i].stack,slices[i].thread_pointer);
-                (void)proc_dispatch_exception(&frames[i],false,true);
+                if (slices[i].io_wait_stream) {
+                    if (proc_wait_arm(p,POLL_WAIT,proc_wait_until(UOS_WAIT_MAX_MS))) {
+                        proc_remember_wait_fds(p);
+                        p->worker_stream_wait=true;
+                        p->local_stdio_bytes=slices[i].io_wait_bytes;
+                        p->local_stdio_read=slices[i].io_wait_read;
+                        ++stream_parks;++p->sleeps;
+                    } else { frames[i].x[0]=(uint64_t)UOS_ERROR; }
+                    ++p->calls;
+                } else if (slices[i].io_wait_bytes) {
+                    unsigned slot=slices[i].io_wait_slot;
+                    p->pipe_bytes=slices[i].io_wait_bytes;
+                    p->worker_pipe_slot=slot;p->worker_pipe_generation=p->fd_generation[slot];
+                    p->worker_pipe_wait=true;
+                    proc_set_status(p,slices[i].io_wait_read ? PIPE_READ_WAIT : PIPE_WRITE_WAIT);
+                    if (slices[i].io_wait_read) { ++proc_pipe_read_waits; } else { ++proc_pipe_write_waits; }
+                    ++pipe_parks;++p->calls;
+                } else {
+                    if (i>=boot_count && frames[i].vector==8 && frames[i].esr==UINT64_C(0x56000000)) { ++worker_traps; }
+                    (void)proc_dispatch_exception(&frames[i],false,true);
+                }
                 if (proc_poll_tables) { proc_poll_observe_all(timer_ticks()); }
                 if (proc_live(p)) {
                     p->context=frames[i];proc_save_user_registers(p);
@@ -1191,4 +1246,13 @@ void proc_run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
     for (unsigned cpu=0;cpu<RUN_QUEUE_CPUS;++cpu) {
         console_u64(lane_dispatches[cpu]);console_write(cpu+1==RUN_QUEUE_CPUS ? "\n" : "/");
     }
+    console_write("Worker I/O scheduler broker_svc=");console_u64(worker_traps);
+    console_write(" pipe_parks=");console_u64(pipe_parks);
+    console_write(" stream_parks=");console_u64(stream_parks);
+    for (unsigned i=0;i<2;++i) {
+        console_write(i ? " wake_samples=" : " dispatch_samples=");console_u64(delay[i].samples);
+        console_write(" mean_us=");console_u64(delay[i].samples ? proc_ticks_us(delay[i].total/delay[i].samples,hz) : 0);
+        console_write(" max_us=");console_u64(proc_ticks_us(delay[i].peak,hz));
+    }
+    console_write("\n");
 }

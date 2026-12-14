@@ -93,6 +93,12 @@ Use the existing brokered paths as a reference for semantics and diagnostics.
 
 Do 96 before 97–99. Task 98 depends on 91–93. Use 89 for comparisons in 100.
 
+The four-CPU worker fixture covers scheduler latency and resource restoration.
+Eligible pipe and Unix stream waits resume their SVC on a scheduler lane after
+readiness or peer closure. Descriptor replacement invalidates the old wait.
+The debug build detects lock inversions and blocking under SMP locks. Cold v7
+reads and journal mutations still use the boot CPU.
+
 ## Batch 21 · RV64 and x86_64 application parity
 
 Share user-facing contracts across [RV64](riscv64.md) and [x86_64](x86_64.md)

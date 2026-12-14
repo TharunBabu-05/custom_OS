@@ -220,9 +220,12 @@ struct process {
     size_t local_stdio_bytes;
     unsigned ring_minimum,ring_completed;
     struct uos_ioring *ring_pending;
-    bool local_stdio_read;
+    bool local_stdio_read,worker_stream_wait;
     struct terminal_keys pty_keys;
     uint64_t pipe_address;size_t pipe_bytes;unsigned char pipe_buffer[512];unsigned pipe_stage;
+    unsigned worker_pipe_slot;
+    uint64_t worker_pipe_generation,ready_since;
+    bool worker_pipe_wait,wake_dispatch;
     bool pipe_legacy;
     uint64_t udp_handle,udp_address;size_t udp_capacity;
     struct ipc_entry inbox[UOS_IPC_DEPTH];

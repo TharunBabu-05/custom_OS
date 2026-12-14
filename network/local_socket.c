@@ -491,7 +491,7 @@ bool local_socket_slice_io(uint64_t token,void *data,size_t bytes,bool reading,i
     if (reading) {
         struct local_packet packet;
         int64_t ready=local_socket_peek(token,&packet);
-        if (ready==UOS_EAGAIN || (ready>0 && packet.control)) { local=false; }
+        if (ready>0 && packet.control) { local=false; }
         else if (ready<=0) { *result=ready; }
         else {
             unsigned count=bytes<packet.bytes ? (unsigned)bytes : packet.bytes;
@@ -500,7 +500,6 @@ bool local_socket_slice_io(uint64_t token,void *data,size_t bytes,bool reading,i
         }
     } else {
         *result=local_socket_send(token,&(struct local_packet){.data=data,.bytes=(unsigned)bytes});
-        local=*result!=UOS_EAGAIN;
     }
 #if defined(__aarch64__) && !__STDC_HOSTED__
     smp_lock_release(lock,cpu);

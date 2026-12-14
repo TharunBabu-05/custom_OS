@@ -7,6 +7,7 @@
 
 #ifndef __ASSEMBLER__
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 struct exception_frame;
@@ -60,6 +61,9 @@ struct smp_user_slice {
     const struct process *descriptor_process;
     const uint8_t *syscall_filter;
     unsigned local_mask;
+    unsigned io_wait_slot;
+    size_t io_wait_bytes;
+    bool io_wait_read,io_wait_stream;
     uint64_t local_calls,local_brokered;
     uint64_t pipe_bytes_read,pipe_bytes_written;
     bool irq_ok,deadline_hit,precise,isolated,budgeted;

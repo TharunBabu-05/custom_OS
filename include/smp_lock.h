@@ -19,4 +19,10 @@ bool smp_lock_idle(const struct smp_lock *);
  * use it. Returns false and keeps the bakery path when the lock is busy. */
 bool smp_lock_bind_atomic(struct smp_lock *,uint32_t *word);
 bool smp_lock_atomic(const struct smp_lock *);
+#ifdef OUROS_DEBUG_MEMORY
+bool smp_lock_may_block(unsigned slot);
+bool smp_lock_debug_command(const char *line);
+#else
+static inline bool smp_lock_may_block(unsigned slot) { (void)slot;return true; }
+#endif
 #endif

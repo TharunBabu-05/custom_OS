@@ -34,7 +34,7 @@ def make_disk(source, output, work):
     writer(output, data, apps + [app])
 
 
-def run(kernel, disk, log):
+def run(kernel, disk, log, check_locks=False):
     qemu = ROOT / ".dist/qemu/qemu-system-aarch64.exe"
     with socket.socket() as port_sock:
         port_sock.bind(("127.0.0.1", 0))
@@ -50,10 +50,18 @@ def run(kernel, disk, log):
         guest.expect("storageinit", r"/boot: FAT32 read-only")
         guest.expect("irqinit", "GICv2 initialization: ok")
         guest.expect("timerstart", "Periodic physical timer started")
+        if check_locks:
+            guest.expect("iolockcheck", "PASS: I/O lock inversion and blocking context diagnosed")
         guest.expect("rngtest", "PASS: virtio-rng supplied an entropy sample")
+        guest.expect("appterm 5 /boot/TMRCHK.ELF", "App resources restored")
+        baseline = guest.expect("meminfo", r"managed_pages=\d+ free_pages=\d+ allocated_pages=\d+")[0]
         claims = guest.expect("resinfo", r"Resource claims: (\d+)/16")[1]
         guest.expect("smpstart", "Secondary CPUs online=3")
         guest.expect("smpirq on", "Secondary SGI routes ready")
+        guest.expect("appsmpshell", "OurOS EL0 shell")
+        guest.app("run -t 5 /boot/WORKIO.ELF s", "PASS: worker stream waited for cross-lane data, peer close and descriptor replacement")
+        guest.send("exit")
+        guest.wait(r"Worker I/O scheduler broker_svc=\d+ pipe_parks=\d+ stream_parks=[1-9]\d*")
         guest.expect("qnet static 10.0.2.15", "static /24 started")
         guest.expect("storagetest", "PASS: read-only storage", 60)
         for _ in range(40):
@@ -76,6 +84,11 @@ def run(kernel, disk, log):
         mask = guest.wait(r"worker_local_mask=0x([0-9a-f]+)")[1]
         if not int(mask,16)&0x20000:
             raise RuntimeError("No namespace syscalls ran on a secondary CPU")
+        lanes = guest.wait(r"Run queues .* dispatches=(\d+)/(\d+)/(\d+)/(\d+)")
+        if sum(int(count)>0 for count in lanes.groups()[1:])<2:
+            raise RuntimeError("Mixed I/O used fewer than two worker lanes")
+        guest.wait(r"Worker I/O scheduler broker_svc=[1-9]\d* pipe_parks=\d+ stream_parks=\d+ "
+                   r"dispatch_samples=[1-9]\d* mean_us=\d+ max_us=\d+ wake_samples=[1-9]\d* mean_us=\d+ max_us=\d+")
         guest.send("smpio")
         for kind in ("block", "network"):
             match = guest.wait(rf"VirtIO worker batches {kind} cpu1=(\d+) cpu2=(\d+) cpu3=(\d+)")
@@ -84,9 +97,12 @@ def run(kernel, disk, log):
                 raise RuntimeError(f"Insufficient {kind} completion dispatch to workers")
         guest.wait(r"VirtIO worker peak ticks=([1-9]\d*) counter_hz=\d+")
         guest.expect("qnet down", "virtio-net stopped")
+        guest.expect("smppark", "Secondary CPUs parked=3")
+        guest.expect("smpstart", "Secondary CPUs online=3")
         guest.expect("smpirq off", "Secondary SGI routes released")
         guest.expect("smpstop", "Secondary CPU stacks released")
         guest.expect("fileinfo", "Open files: 0/16")
+        guest.expect("meminfo", re.escape(baseline))
         guest.expect("resinfo", rf"Resource claims: {re.escape(claims)}/16")
         guest.poweroff()
     print("PASS: worker RAMFS mutations, descriptor generation waits, VirtIO completion dispatch and timer budget.")
@@ -96,9 +112,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
     parser.add_argument("--kernel", type=Path, default=ROOT / "build/handoff-test/kernel.bin")
+    parser.add_argument("--check-locks", action="store_true")
     args = parser.parse_args()
     output = ROOT / "build/handoff-test"
     with TemporaryDirectory(dir=output) as temp:
         disk = Path(temp) / "worker-io.img"
         make_disk(args.image, disk, Path(temp))
-        run(args.kernel, disk, output / "worker-io.log")
+        run(args.kernel, disk, output / ("worker-io-debug.log" if args.check_locks else "worker-io.log"), args.check_locks)

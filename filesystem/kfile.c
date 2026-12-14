@@ -594,7 +594,12 @@ static struct smp_lock namespace_lock;
 static bool ordered_enter(struct smp_lock *lock,enum io_lock_rank rank,enum io_lock_rank *previous)
 {
     unsigned cpu=smp_current_slot();
-    if (!io_lock_enter(&io_rank[cpu],rank,previous)) { return false; }
+    if (!io_lock_enter(&io_rank[cpu],rank,previous)) {
+#ifdef OUROS_DEBUG_MEMORY
+        console_write("Lock diagnostic: VFS rank inversion.\n");
+#endif
+        return false;
+    }
     if (smp_lock_acquire(lock,cpu,timer_ticks(),timer_frequency()/10000)) { return true; }
     (void)io_lock_leave(&io_rank[cpu],rank,*previous);
     return false;
@@ -604,7 +609,11 @@ static void ordered_leave(struct smp_lock *lock,enum io_lock_rank rank,enum io_l
 {
     unsigned cpu=smp_current_slot();
     smp_lock_release(lock,cpu);
-    (void)io_lock_leave(&io_rank[cpu],rank,previous);
+    if (!io_lock_leave(&io_rank[cpu],rank,previous)) {
+#ifdef OUROS_DEBUG_MEMORY
+        console_write("Lock diagnostic: VFS release order violation.\n");
+#endif
+    }
 }
 #endif
 static bool cursor_enter(const struct description *file)

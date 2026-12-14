@@ -2156,6 +2156,7 @@ if ($WorkerPipes) {
             foreach ($row in $rows) { $mask=$mask -bor [Convert]::ToUInt32($row.Groups[1].Value,16) }
             if ($rows.Count -ne 3 -or ($mask -band 0xf00) -ne 0xf00 -or
                 ![int]$rows[0].Groups[2].Value -or [int]$rows[0].Groups[3].Value -lt 16384 -or [int]$rows[0].Groups[4].Value -lt 16384 -or
+                $log -notmatch 'Worker I/O scheduler broker_svc=\d+ pipe_parks=[1-9]\d*' -or
                 $log -notmatch 'Pipelines: started=3 completed=3 written=(\d+) read=\1 reader_waits=' -or
                 [regex]::Matches($log,[regex]::Escape($numberedPass)).Count -ne 3 -or
                 (Get-FileHash -LiteralPath $disk).Hash -ne $original) { throw "$name worker pipe, accounting or disk results differ" }

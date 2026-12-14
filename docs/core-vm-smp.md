@@ -426,10 +426,14 @@ reuse after cancellation.
 Worker-local syscall copies validate the user mapping and use unprivileged
 AArch64 loads and stores, with PAN active. Eligible numbered RAMFS writes
 can overwrite existing bytes on a worker using the file cursor lock.
-Workers can also transfer numbered Unix stream data under a lock shared
-by aliases of the receiving endpoint. The boot CPU still owns connection
-setup, descriptor passing, wakeups, and empty or full queue retries.
-This worker path requires the endpoint table to stay stable for the round.
+Workers can also transfer Unix stream data under a lock shared by aliases
+of the receiving endpoint. Numbered I/O reports `EAGAIN` locally when a
+queue is empty or full. For eligible blocking stdio and shell pipelines, a
+worker publishes the blocked operation and leaves its slice. At the round
+boundary the scheduler registers the wait, checks readiness and resumes
+the SVC on the selected lane. The boot CPU owns connection setup, descriptor
+passing and wait registration. This path requires a stable endpoint table
+and excludes PTYs and rounds with active edge-triggered poll observation.
 Numbered readiness waits record each descriptor generation when they park.
 Close or `dup2` invalidates an outstanding wait for the previous endpoint,
 even if the same slot holds a readable object by the time the waiter resumes.
@@ -451,8 +455,21 @@ QEMU VirtIO block completion validation and network receive-ring harvesting
 can use routed workers. The boot CPU owns submission, protocol processing,
 and buffer reuse. It joins each completion batch before advancing those
 operations. `smpio` reports batches per CPU and peak dispatch duration.
-The four-CPU fixture combines block reads, TCP traffic, and EL0 timer waits,
-then checks that descriptors and resource claims return to baseline.
+The `Worker I/O scheduler` line reports brokered SVCs, worker pipe and stream
+parks, and mean and maximum time from runnable or wakeup to dispatch. The
+four-CPU fixture combines file reads, TCP traffic and EL0 timers. It checks
+worker participation and that pages, open files, and claims return to baseline
+after workers park, resume and stop.
+
+The debug-memory build rejects attempts to block while the CPU holds an SMP
+lock and reports VFS lock rank violations. The `iolockcheck` test exercises
+inversion rejection and blocking diagnostics.
+
+Cold OurFS v7 reads and mutations still go through the boot CPU. The current
+block backend uses a single synchronous request buffer, and v7 stages allocator,
+inode and directory changes alongside journal preparation. Issuing separate
+inode operations in parallel requires request-owned buffers and transaction
+isolation across those shared metadata updates.
 
 ## Shared-address-space threads
 

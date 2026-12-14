@@ -1,5 +1,35 @@
 #include "cpu.h"
 #include "smp_lock.h"
+#ifdef OUROS_DEBUG_MEMORY
+#include "console.h"
+#include "io_lock_order.h"
+
+/* Each foreground CPU owns its slot. IRQ handlers never acquire these locks. */
+static unsigned held[SMP_LOCK_SLOTS];
+
+bool smp_lock_may_block(unsigned slot)
+{
+    if (!held[slot]) { return true; }
+    console_write("Lock diagnostic: blocking with an IRQ-safe lock held.\n");
+    return false;
+}
+
+bool smp_lock_debug_command(const char *line)
+{
+    const char command[]="iolockcheck";
+    for (unsigned i=0;i<sizeof(command);++i) { if (line[i]!=command[i]) { return false; } }
+    enum io_lock_rank current=IO_UNLOCKED,previous=IO_UNLOCKED,unused;
+    bool raised=io_lock_enter(&current,IO_NAMESPACE,&previous);
+    bool inversion=raised && !io_lock_enter(&current,IO_CURSOR,&unused);
+    struct smp_lock lock={0};
+    bool acquired=smp_lock_acquire(&lock,SMP_LOCK_BOOT,timer_ticks(),timer_frequency());
+    bool sleeping=acquired && !smp_lock_may_block(SMP_LOCK_BOOT);
+    if (acquired) { smp_lock_release(&lock,SMP_LOCK_BOOT); }
+    console_write(inversion && sleeping && smp_lock_may_block(SMP_LOCK_BOOT) && smp_lock_idle(&lock) ?
+        "PASS: I/O lock inversion and blocking context diagnosed.\n" : "FAIL: I/O lock diagnostics.\n");
+    return true;
+}
+#endif
 
 #define CHOOSING UINT32_MAX
 
@@ -22,7 +52,7 @@ bool smp_lock_bind_atomic(struct smp_lock *lock,uint32_t *word)
 
 bool smp_lock_atomic(const struct smp_lock *lock) { return atomic_word(lock)!=0; }
 
-bool smp_lock_acquire(struct smp_lock *lock,unsigned slot,uint64_t start,uint64_t budget)
+static bool acquire(struct smp_lock *lock,unsigned slot,uint64_t start,uint64_t budget)
 {
     if (slot>=SMP_LOCK_SLOTS || ticket(lock,slot) || timer_ticks()-start>=budget) { return false; }
     uint32_t *word=atomic_word(lock);
@@ -65,13 +95,30 @@ withdraw:
     return false;
 }
 
+bool smp_lock_acquire(struct smp_lock *lock,unsigned slot,uint64_t start,uint64_t budget)
+{
+    bool acquired=acquire(lock,slot,start,budget);
+#ifdef OUROS_DEBUG_MEMORY
+    if (acquired) { ++held[slot]; }
+#endif
+    return acquired;
+}
+
 void smp_lock_release(struct smp_lock *lock,unsigned slot)
 {
     uint32_t *word=atomic_word(lock);
-    if (!word) { set_ticket(lock,slot,0);return; }
+    if (slot>=SMP_LOCK_SLOTS) { return; }
+    if (!word) {
+        if (!ticket(lock,slot)) { return; }
+        set_ticket(lock,slot,0);
+    } else {
     /* Only the owner clears the word; a stray release leaves it held. */
-    uint32_t owner=slot+1;
-    (void)__atomic_compare_exchange_n(word,&owner,0,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
+        uint32_t owner=slot+1;
+        if (!__atomic_compare_exchange_n(word,&owner,0,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED)) { return; }
+    }
+#ifdef OUROS_DEBUG_MEMORY
+    --held[slot];
+#endif
 }
 
 bool smp_lock_idle(const struct smp_lock *lock)

@@ -1401,6 +1401,9 @@ static void timer_information(void)
 
 bool smp_command(const char *line,const void *dtb)
 {
+#ifdef OUROS_DEBUG_MEMORY
+    if (smp_lock_debug_command(line)) { return true; }
+#endif
     const char io_name[]="smpio";
     unsigned io_char=0;
     while (io_name[io_char] && line[io_char]==io_name[io_char]) { ++io_char; }

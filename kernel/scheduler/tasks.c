@@ -2,6 +2,7 @@
 #include "task.h"
 #include "irq.h"
 #include "cpu.h"
+#include "smp_lock.h"
 #include "mmu.h"
 #include "heap.h"
 #include "memory.h"
@@ -157,7 +158,8 @@ static bool suspend(enum task_result r,int id,uint64_t flags)
 bool task_yield(void)
 {
     uint64_t flags=irq_save();int id=queue.current;
-    if (!active || id<0 || id>=TASK_LIMIT || smp_current_worker() || preempt_cpu[smp_current_slot()].count) {
+    if (!active || id<0 || id>=TASK_LIMIT || smp_current_worker() ||
+        !smp_lock_may_block(SMP_LOCK_BOOT) || preempt_cpu[smp_current_slot()].count) {
         irq_restore(flags);return false;
     }
     return suspend(task_yield_policy(&queue),id,flags);
@@ -186,6 +188,7 @@ bool task_mutex_lock(struct task_mutex *lock)
         lock->owner=(unsigned)id+1;lock->next=held_mutexes;held_mutexes=lock;
         irq_restore(flags);return true;
     }
+    if (!smp_lock_may_block(SMP_LOCK_BOOT)) { irq_restore(flags);return false; }
     for (const struct task_mutex *dependency=lock;dependency && dependency->owner;
         dependency=mutex_waits[dependency->owner-1]) {
         if (dependency->owner==(unsigned)id+1) { irq_restore(flags);return false; }
@@ -226,7 +229,9 @@ bool task_sleep_ms(unsigned ms)
     if (!ms) { return task_yield(); }uint64_t flags=irq_save();int id=queue.current;
     uint64_t frequency=timer_frequency();
     if (!active || id<0 || id>=TASK_LIMIT || smp_current_worker() || preempt_cpu[smp_current_slot()].count ||
-        ms>60000 || frequency>(UINT64_MAX-999)/ms) { irq_restore(flags);return false; }
+        !smp_lock_may_block(SMP_LOCK_BOOT) || ms>60000 || frequency>(UINT64_MAX-999)/ms) {
+        irq_restore(flags);return false;
+    }
     uint64_t delay=(frequency*ms+999)/1000;if (!delay) { irq_restore(flags);return false; }
     return suspend(task_sleep_policy(&queue,timer_ticks(),delay),id,flags);
 }
