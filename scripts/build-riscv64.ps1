@@ -66,6 +66,10 @@ try {
     & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_storage.c $runtime -o $v7Check
     if ($LASTEXITCODE) { throw 'RV64 v7 fixture build failed' }
     $applications+=$v7Check
+    $mixedPoll="$out/MIXPOLL.ELF"
+    & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/mixed_poll.c $runtime -o $mixedPoll
+    if ($LASTEXITCODE) { throw 'RV64 mixed poll fixture build failed' }
+    $applications+=$mixedPoll
     foreach ($name in @('RVPIE','RVBADPIE')) {
         $exe=Join-Path $out "$name.ELF"
         $pieFlags=@()

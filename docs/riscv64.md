@@ -31,7 +31,8 @@ A pending journal requires a writable transport for replay. A clean v7
 volume also mounts read-only. The VirtIO-MMIO Ethernet driver handles
 PLIC receive interrupts and provides ARP, ICMP echo, connected EL0 IPv4
 UDP, and TCP at `192.0.2.2/24`. TCP supports connect, listen, accept, numbered
-descriptors, write half-close, and level-triggered readiness waits. A
+descriptors, write half-close, and level-triggered readiness waits. Poll can
+combine a pipeline's standard descriptors with TCP sockets. A
 blocked TCP wait yields to other pipeline stages or parks until a PLIC
 interrupt, a TCP protocol deadline, or the caller's timeout.
 `HTTPGET.ELF` supports HTTP and TLS 1.3 with a caller-provided root certificate.
@@ -43,9 +44,11 @@ stages. The scheduler rotates the secondary-hart assignment and resumes
 stages when their 4 KiB pipe becomes readable or writable. All
 stages share a deadline. Input redirection reads a regular file and output
 redirection publishes to writable `/data` after a successful run. Redirected
-output has a 32 KiB limit on both filesystem versions. QEMU checks a 48 KiB stream
-byte for byte, tests early pipe closure, and checks `<`, `>` and `>>` across
-a reboot.
+output on v5 has a 32 KiB limit. Checked v7 streams output into an anonymous
+inode with a 4 KiB buffer and publishes only after every stage succeeds.
+An interrupted pipeline discards its staging inode. A writable mount reaps
+staging inodes left behind by power loss. The runtime suite checks a 1 MiB
+stream byte for byte after reboot, failed and timed-out appends, and offline fsck.
 
 The ELF loader randomizes the image load address within the available slots
 using VirtIO RNG. If entropy or address slack is unavailable, it uses the

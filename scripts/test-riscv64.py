@@ -194,6 +194,7 @@ def main(qemu, kernel, disk, storage="readonly", harts="2"):
         if storage == "write":
             expected.add("PASS: RV64 socket readiness parked on interrupts and deadlines")
             expected.add("PASS: RV64 TCP readiness resumed a parked pipeline stage.")
+            expected.add("PASS: mixed pipe and TCP poll, timeout and closed descriptor.")
             interaction += [
                 ("uwasm /boot/QTESTWIO.BIN /boot/QTESTIN.BIN /data/wasm-copy",
                  "user:/$ uwasm /boot/QTESTWIO.BIN /boot/QTESTIN.BIN /data/wasm-copy", "child exit=0"),
@@ -204,6 +205,7 @@ def main(qemu, kernel, disk, storage="readonly", harts="2"):
                  "PASS: RV64 TCP loopback, numbered readiness, short read, half-close and cleanup."),
                 ("/boot/RVTCP.ELF s | /boot/RVTCP.ELF c",
                  "user:/$ /boot/RVTCP.ELF s | /boot/RVTCP.ELF c", "pipeline exit=0"),
+                ("echo p | /boot/MIXPOLL.ELF", "user:/$ echo p | /boot/MIXPOLL.ELF", "pipeline exit=0"),
                 ("mkdir /data/rv64", "user:/$ mkdir /data/rv64", ""),
                 ("echo rv-redirection > /data/rv64/input", "user:/$ echo rv-redirection > /data/rv64/input", "child exit=0"),
                 ("cat < /data/rv64/input | cat > /data/rv64/output",

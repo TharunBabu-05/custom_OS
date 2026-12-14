@@ -1,0 +1,83 @@
+{
+  "architecture": "x86_64",
+  "archive": {
+    "name": "OurOS-QEMU-x86_64-port-io.zip",
+    "sha256": "d0870f18645f27db7b539af0cfd8a094fc8076d27385593b3dca5c24f756aeca"
+  },
+  "boot_kernels": {},
+  "disk": "OurOS-QEMU-x86_64-release-root.img",
+  "filesystem": {
+    "features": 7,
+    "format": "OurFS v7"
+  },
+  "native_boot": {
+    "1": {
+      "ACCEPTIO.ELF": 2,
+      "CAT.ELF": 2,
+      "ECHO.ELF": 2,
+      "FORKCHK.ELF": 2,
+      "HELLO.ELF": 2,
+      "JITWX.ELF": 2,
+      "MIXPOLL.ELF": 2,
+      "SHELL.ELF": 2,
+      "SPIN.ELF": 2,
+      "UWASM.ELF": 2,
+      "X86NET.ELF": 2,
+      "X86PIPE.ELF": 2,
+      "X86SMP.ELF": 2
+    }
+  },
+  "payloads": {
+    "OurOS-QEMU-x86_64-release-root.img": {
+      "bytes": 102760448,
+      "sha256": "01a5bec053e581bf08a4ec2fa992ab2c90fefaa36b2809b700a4133f5d7883cc"
+    },
+    "OurOS-QEMU-x86_64.img": {
+      "bytes": 206308,
+      "sha256": "07883cd330d9d642107e7bbe9949f3ff95d18bc6acdaf3642f095d313c7209b1"
+    },
+    "kernel.elf": {
+      "bytes": 229576,
+      "sha256": "bc59bbdb3a597589437b8edb3d552b80a154126eb9f1f1eb38b0fb85affd609c"
+    }
+  },
+  "provenance": {
+    "profile": {
+      "compiler": "Clang",
+      "kernel": "x86_64-virt",
+      "layout": "checked v7"
+    },
+    "sdk": {
+      "architecture": "x86_64",
+      "projection_sha256": "645c759304151192391f7f2e5729eba4118e80e053c2968ead7113c47d4d634c",
+      "syscall_abi": 1,
+      "version": 1
+    },
+    "source": {
+      "inputs_sha256": "e57a98872c8a13f8ab403328a496afbc0f48765a8f53fd7fc34e4230ab70cf22",
+      "revision": "adb299fa4d4bcb349b4ce34790328f6918ae305f",
+      "working_tree_modified": true
+    },
+    "target": "x86_64",
+    "toolchain": {
+      "compiler": {
+        "name": "clang.exe",
+        "sha256": "4b0d83f87c72944f01d5036c099db665069135ebeb445626fc01fbae644fecc6",
+        "version": "clang version 23.1.5 (https://github.com/msys2/MINGW-packages efc96badda99c076509ef01986c673d1cd30f725)"
+      },
+      "linker": {
+        "name": "ld.lld.exe",
+        "sha256": "becf9e89b7be6acfe92f387c678e8fea97eaf4dd40d989c2f1a80fd487e3bb7b",
+        "version": "LLD 23.1.5 (https://github.com/msys2/MINGW-packages efc96badda99c076509ef01986c673d1cd30f725) (compatible with GNU linkers)"
+      }
+    }
+  },
+  "schema": 3,
+  "sdk_version": 1,
+  "source": {
+    "inputs_sha256": "e57a98872c8a13f8ab403328a496afbc0f48765a8f53fd7fc34e4230ab70cf22",
+    "revision": "adb299fa4d4bcb349b4ce34790328f6918ae305f",
+    "working_tree_modified": true
+  },
+  "target": "x86_64"
+}

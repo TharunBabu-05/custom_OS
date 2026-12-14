@@ -53,6 +53,12 @@ enum fs_result ourfs_v7_read_inode(const struct ourfs_v7_volume *,unsigned,uint6
 enum fs_result ourfs_v7_patch_inode(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,
                                   unsigned,uint32_t,uint32_t,const void *,size_t);
 enum fs_result ourfs_v7_unlink_open(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,bool,bool);
+/* Anonymous staging inode. The caller serializes destination changes through
+ * publication, then reaps the returned inode (which may hold old extents). */
+enum fs_result ourfs_v7_stage_file(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,
+                                  const char *,bool append,unsigned *,uint64_t *);
+enum fs_result ourfs_v7_publish_file(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,
+                                    const char *,unsigned,bool replace);
 enum fs_result ourfs_v7_rename_open(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,const char *,bool,bool);
 enum fs_result ourfs_v7_reap(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,unsigned);
 enum fs_result ourfs_v7_reap_all(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *);

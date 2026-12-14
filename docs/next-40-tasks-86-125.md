@@ -115,6 +115,12 @@ and keep the architecture-specific trap and MMU paths independently tested.
 Tasks 102–103 depend on 91 and use the same durability fixture. Tasks 101
 and 105 can proceed while the VFS work is underway.
 
+The mixed-poll fixture exercises pipeline stdin, numbered TCP sockets,
+timeout, close and sequential descriptor reuse on RV64 and x86_64.
+Concurrent replacement and interruption parity remain open. RV64 checked-v7
+redirection uses a journaled anonymous inode and a 4 KiB output buffer.
+Writable shared file mappings and verified x86_64 HTTPS remain open.
+
 ## Batch 22 · Network state and recovery
 
 Use local QEMU fixtures for repeatable tests and keep physical uplink claims

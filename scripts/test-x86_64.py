@@ -246,6 +246,9 @@ def boot_with_network(image, disk, network, check, firmware):
             guest.wait("child exit=0", 45)
             if check in ("readonly", "write", "v7-write", "uefi"):
                 verify_pipelines(guest, check in ("write", "v7-write"))
+                print(guest.check("echo p | /boot/MIXPOLL.ELF",
+                                  "PASS: mixed pipe and TCP poll, timeout and closed descriptor.", 45))
+                guest.wait("pipeline exit=0", 45)
             if check in ("readonly", "uefi"):
                 guest.check("run -t 1 /boot/SPIN.ELF", "EL0 timeout test: infinite user loop.", 45)
                 guest.wait("child exit=124", 45)

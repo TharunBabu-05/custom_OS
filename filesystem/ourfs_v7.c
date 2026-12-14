@@ -1871,6 +1871,71 @@ static enum fs_result stage_orphan(const struct ourfs_v7_volume *v,struct ourfs_
     return stage(work,lba,inode);
 }
 
+enum fs_result ourfs_v7_stage_file(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,
+                                  const char *path,bool append,unsigned *id,uint64_t *size)
+{
+    enum fs_result r=mutation_begin(v,work);
+    if (r!=FS_OK) { return r; }
+    unsigned prior;
+    unsigned char old[OURFS_V7_SECTOR],inode[OURFS_V7_SECTOR];
+    r=lookup(v,path,&prior,old);
+    bool exists=r==FS_OK;
+    if (exists) {
+        if (!append) { return FS_EXISTS; }
+        if (get64(old)!=V7_REGULAR) { return FS_IS_DIR; }
+        if (!allows(v,old,0600)) { return FS_ACCESS; }
+    } else if (r!=FS_NOT_FOUND) { return r; }
+    unsigned slot;
+    r=new_inode(v,work,path,V7_REGULAR,&slot,inode);
+    if (r!=FS_OK) { return r; }
+    if (exists && (v->features&OURFS_V7_PATH_COW) && get64(old+INODE_RADIX)==1) {
+        put64(inode+16,get64(old+16));
+        put64(inode+24,get64(old+24));
+        put64(inode+INODE_RADIX,get64(old+INODE_RADIX));
+    }
+    r=stage_orphan(v,work,slot,inode);
+    if (r==FS_OK) { r=ourfs_v7_commit(&v->journal,work->edits,work->count); }
+    if (r==FS_OK) { *id=slot;*size=get64(inode+16); }
+    return r;
+}
+
+enum fs_result ourfs_v7_publish_file(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,
+                                    const char *path,unsigned id,bool replace)
+{
+    enum fs_result r=mutation_begin(v,work);
+    if (r!=FS_OK) { return r; }
+    unsigned char inode[OURFS_V7_SECTOR],other[OURFS_V7_SECTOR],name[64];
+    r=inode_at(v,id,inode);
+    if (r!=FS_OK) { return r; }
+    if (get64(inode)!=V7_STAGED_REGULAR || get64(inode+8) || inode[32]) { return FS_BAD_HANDLE; }
+    unsigned parent,target;
+    r=parent_and_name(v,path,&parent,name);
+    if (r!=FS_OK) { return r; }
+    r=lookup(v,path,&target,other);
+    if (r==FS_OK) {
+        if (!replace) { return FS_EXISTS; }
+        if (get64(other)!=V7_REGULAR) { return FS_IS_DIR; }
+        if (!allows(v,other,0200)) { return FS_ACCESS; }
+        /* Swap only the file payload. Preserve the named inode's metadata. */
+        const unsigned fields[]={16,24,INODE_RADIX};
+        for (unsigned i=0;i<sizeof(fields)/sizeof(*fields);++i) {
+            unsigned at=fields[i];
+            uint64_t old=get64(other+at);
+            put64(other+at,get64(inode+at));put64(inode+at,old);
+        }
+        uint64_t lba;
+        r=inode_lba_mut(v,work,target,&lba);
+        if (r==FS_OK) { r=stage(work,lba,other); }
+    } else if (r==FS_NOT_FOUND) {
+        put64(inode,V7_REGULAR);put64(inode+8,parent);memcpy(inode+32,name,sizeof(name));
+        r=index_change(v,work,id,inode,true);
+    }
+    uint64_t lba;
+    if (r==FS_OK) { r=inode_lba_mut(v,work,id,&lba); }
+    if (r==FS_OK) { r=stage(work,lba,inode); }
+    return r==FS_OK ? ourfs_v7_commit(&v->journal,work->edits,work->count) : r;
+}
+
 enum fs_result ourfs_v7_unlink_open(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,const char *path,bool directory,bool keep)
 {
     enum fs_result r=mutation_begin(v,work);

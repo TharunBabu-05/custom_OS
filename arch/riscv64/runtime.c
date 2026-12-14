@@ -50,6 +50,14 @@ struct rv_pipe {
     bool writer_closed,reader_closed;
 };
 enum pipe_wait { PIPE_READY,PIPE_READ_WAIT,PIPE_WRITE_WAIT,PIPE_NET_WAIT,PIPE_FINISHED };
+struct pipe_output {
+    struct ourfs_v7_mutation *work;
+    unsigned inode;
+    uint32_t offset;
+    size_t used;
+    int64_t error;
+    char buffer[RV_PAGE];
+};
 struct app {
     _Alignas(RV_PAGE) uint64_t root[512],middle[512],leaf[512];
     struct rv_fpu_state fpu;
@@ -70,6 +78,7 @@ struct app {
     unsigned network_irqs,network_generation;
     unsigned input_file;
     char *output;
+    struct pipe_output *staged_output;
     bool streaming,resumed,finished,deferred;
     bool output_full;
     bool hv_fd;
@@ -79,6 +88,7 @@ static struct app apps[DEPTH];
 static struct app stages_pool[UOS_PIPE_STAGES];
 static struct rv_pipe rings[UOS_PIPE_STAGES-1];
 static bool pipeline_live;
+static const char *pipeline_destination;
 static struct app *running[RV_HARTS];
 static struct fat32_volume boot;
 static struct persist_volume data_volume;
@@ -332,6 +342,12 @@ static enum fs_result mount_v7(const struct block_device *device)
     if (bytes && !workspace) { return FS_NO_MEMORY; }
     r=ourfs_v7_validate(&volume,workspace,bytes);
     (void)kfree(workspace);
+    if (r==FS_OK && (volume.features&OURFS_V7_CHECKED) && v7_device.write && v7_device.flush) {
+        struct ourfs_v7_mutation *work=kmalloc(sizeof(*work));
+        if (!work) { return FS_NO_MEMORY; }
+        r=ourfs_v7_reap_all(&volume,work);
+        (void)kfree(work);
+    }
     if (r==FS_OK) { v7_volume=volume; }
     return r;
 }
@@ -735,6 +751,13 @@ static bool v7_path_busy(const char *path,bool write,bool subtree)
 {
     if (!v7_volume.inode_count) { return false; }
     size_t length=text_length(path);
+    if (pipeline_destination && write) {
+        size_t n=0;
+        while (n<length && pipeline_destination[n]==path[n]) { ++n; }
+        if (n==length && (!pipeline_destination[n] || (subtree && (length==1 || pipeline_destination[n]=='/')))) {
+            return true;
+        }
+    }
     for (unsigned i=0;i<DEPTH+UOS_PIPE_STAGES;++i) {
         const struct app *app=i<DEPTH ? &apps[i] : &stages_pool[i-DEPTH];
         for (unsigned j=0;j<HANDLES;++j) {
@@ -934,6 +957,32 @@ static bool pipeline_runnable(struct app *p)
     return false;
 }
 
+static int64_t flush_pipe_output(struct pipe_output *output)
+{
+    if (output->error || !output->used) { return output->error; }
+    if (output->used>UINT32_MAX-output->offset) { return output->error=UOS_ENOSPC; }
+    uint32_t end=output->offset+(uint32_t)output->used;
+    enum fs_result r=ourfs_v7_patch_inode(&v7_volume,output->work,output->inode,end,output->offset,
+                                         output->buffer,output->used);
+    if (r==FS_IO || r==FS_CORRUPT) { v7_failed=true; }
+    if (r!=FS_OK) { return output->error=data_error(r); }
+    output->offset=end;output->used=0;
+    return 0;
+}
+
+static int64_t stream_pipe_output(struct pipe_output *output,const char *data,size_t bytes)
+{
+    if (output->error) { return output->error; }
+    for (size_t at=0;at<bytes;) {
+        size_t room=sizeof(output->buffer)-output->used;
+        size_t n=bytes-at<room ? bytes-at : room;
+        memcpy(output->buffer+output->used,data+at,n);
+        output->used+=n;at+=n;
+        if (output->used==sizeof(output->buffer) && flush_pipe_output(output)) { return output->error; }
+    }
+    return (int64_t)bytes;
+}
+
 static int64_t pipe_chain(struct app *parent,const struct app_args *stages,unsigned count,uint64_t seconds,
                           const struct uos_stdio *io,bool append)
 {
@@ -944,6 +993,7 @@ static int64_t pipe_chain(struct app *parent,const struct app_args *stages,unsig
         return UOS_ERROR;
     }
     char output_path[RAMFS_PATH_MAX],*output=NULL;
+    struct pipe_output *staged=NULL;
     size_t prefix=0;
     if (io && io->output[0]) {
         if (!data_route(parent,io->output) || !data_writable() ||
@@ -954,19 +1004,48 @@ static int64_t pipe_chain(struct app *parent,const struct app_args *stages,unsig
         enum fs_result stat=data_stat(output_path,&directory,&bytes);
         if (stat==FS_OK && (!append || directory)) { return UOS_EEXIST; }
         if (stat!=FS_OK && stat!=FS_NOT_FOUND) { return data_error(stat); }
-        if (stat==FS_OK && bytes>DATA_V5_FILE_BYTES) { return UOS_ENOSPC; }
-        output=kmalloc(DATA_V5_FILE_BYTES);
-        if (!output) { return UOS_ENOMEM; }
-        if (stat==FS_OK) {
-            enum fs_result read=data_read(output_path,0,output,DATA_V5_FILE_BYTES,&prefix);
-            if (read!=FS_OK) { (void)kfree(output);return data_error(read); }
+        if (v7_volume.inode_count) {
+            if (stat==FS_OK && bytes>UINT32_MAX) { return UOS_ENOSPC; }
+            staged=kcalloc(1,sizeof(*staged));
+            if (!staged) { return UOS_ENOMEM; }
+            staged->work=kmalloc(sizeof(*staged->work));
+            uint64_t size;
+            enum fs_result r=staged->work ? ourfs_v7_stage_file(&v7_volume,staged->work,output_path,
+                                                              append,&staged->inode,&size) : FS_NO_MEMORY;
+            if (r==FS_OK) {
+                staged->offset=(uint32_t)size;
+                while (stat==FS_OK && staged->offset<bytes) {
+                    size_t want=bytes-staged->offset<sizeof(staged->buffer) ?
+                        (size_t)(bytes-staged->offset) : sizeof(staged->buffer);
+                    r=data_read(output_path,staged->offset,staged->buffer,want,&staged->used);
+                    if (r!=FS_OK || staged->used!=want) {
+                        staged->error=data_error(r==FS_OK ? FS_IO : r);
+                        break;
+                    }
+                    if (flush_pipe_output(staged)) { break; }
+                }
+                pipeline_destination=output_path;
+            }
+            else {
+                if (r==FS_IO || r==FS_CORRUPT) { v7_failed=true; }
+                (void)kfree(staged->work);(void)kfree(staged);
+                return data_error(r);
+            }
+        } else {
+            if (stat==FS_OK && bytes>DATA_V5_FILE_BYTES) { return UOS_ENOSPC; }
+            output=kmalloc(DATA_V5_FILE_BYTES);
+            if (!output) { return UOS_ENOMEM; }
+            if (stat==FS_OK) {
+                enum fs_result read=data_read(output_path,0,output,DATA_V5_FILE_BYTES,&prefix);
+                if (read!=FS_OK) { (void)kfree(output);return data_error(read); }
+            }
         }
     }
     pipeline_live=true;
     memset(rings,0,sizeof(rings));
-    int64_t status=0;
+    int64_t status=staged ? staged->error : 0;
     unsigned ready=0;
-    while (ready<count) {
+    while (!status && ready<count) {
         struct app *child=&stages_pool[ready];
         child->cwd=parent->cwd;
         memcpy(child->data_cwd,parent->data_cwd,sizeof(child->data_cwd));
@@ -982,7 +1061,7 @@ static int64_t pipe_chain(struct app *parent,const struct app_args *stages,unsig
         else { stages_pool[0].input_file=(unsigned)file; }
     }
     struct app *last=&stages_pool[count-1];
-    last->output=output;last->output_size=prefix;
+    last->output=output;last->output_size=prefix;last->staged_output=staged;
     if (!status) {
         uint64_t deadline=rv_time()+seconds*timer_frequency();
         if (deadline>parent->deadline) { deadline=parent->deadline; }
@@ -1047,6 +1126,25 @@ static int64_t pipe_chain(struct app *parent,const struct app_args *stages,unsig
     for (unsigned i=0;i<ready;++i) { release(&stages_pool[i]); }
     if (ready<count) { last->output=NULL;last->output_size=0; }
     if (output && !kfree(output)) { rv_fail("RV64 redirection buffer release"); }
+    pipeline_destination=NULL;
+    if (staged) {
+        last->staged_output=NULL;
+        if (!status) { status=flush_pipe_output(staged); }
+        if (!status && v7_path_busy(output_path,true,false)) { status=UOS_EBUSY; }
+        if (!status) {
+            enum fs_result r=ourfs_v7_publish_file(&v7_volume,staged->work,output_path,staged->inode,append);
+            if (r==FS_IO || r==FS_CORRUPT) { v7_failed=true; }
+            status=data_error(r);
+        }
+        if (!v7_failed) {
+            enum fs_result r=ourfs_v7_reap(&v7_volume,staged->work,staged->inode);
+            if (r!=FS_OK) {
+                v7_failed=true;
+                if (!status) { status=data_error(r); }
+            }
+        }
+        (void)kfree(staged->work);(void)kfree(staged);
+    }
     pipeline_live=false;
     return status;
 }
@@ -1083,6 +1181,7 @@ static int64_t pipe_write(struct app *p,const char *data,size_t bytes)
     memcpy(pipe->bytes+at,data,first);
     if (bytes>first) { memcpy(pipe->bytes,data+first,bytes-first); }
     pipe->used+=(unsigned)bytes;
+    ++network_generation;
     return (int64_t)bytes;
 }
 
@@ -1099,6 +1198,7 @@ static int64_t pipe_read(struct app *p,char *out,size_t bytes)
     if (bytes>first) { memcpy(out+first,pipe->bytes,bytes-first); }
     pipe->head=(pipe->head+(unsigned)bytes)%PIPE_BYTES;
     pipe->used-=(unsigned)bytes;
+    ++network_generation;
     return (int64_t)bytes;
 }
 
@@ -1311,6 +1411,22 @@ static unsigned tcp_events(struct app *p,uint64_t token,unsigned interest)
     return tcp_ready((uintptr_t)p,token)&mask;
 }
 
+static unsigned descriptor_events(struct app *p,uint64_t fd,uint64_t token,unsigned interest)
+{
+    if (!fd && p->streaming) {
+        if (p->input_file) { return interest&UOS_EVENT_READ; }
+        if (p->reader) {
+            unsigned ready=p->reader->used || p->reader->writer_closed ? UOS_EVENT_READ : 0;
+            return (ready&interest)|(p->reader->writer_closed ? UOS_EVENT_HANGUP : 0);
+        }
+    }
+    if (fd==1 && p->writer) {
+        if (p->writer->reader_closed) { return UOS_EVENT_HANGUP|UOS_EVENT_ERROR; }
+        return p->writer->used<PIPE_BYTES ? interest&UOS_EVENT_WRITE : 0;
+    }
+    return token ? tcp_events(p,token,interest) : UOS_EVENT_ERROR;
+}
+
 static int64_t network_wait(struct app *p,uint64_t address,uint64_t count,uint64_t ms,uint64_t flags)
 {
     bool poll=flags==UOS_EVENT_POLL;
@@ -1350,11 +1466,12 @@ static int64_t network_wait(struct app *p,uint64_t address,uint64_t count,uint64
         for (unsigned i=0;i<count;++i) {
             if (poll) {
                 struct uos_poll_fd *row=&input.fds[i];
-                row->revents=row->fd<0 ? 0 : (uint16_t)tcp_events(p,tokens[i],row->events);
+                row->revents=row->fd<0 ? 0 : (uint16_t)descriptor_events(p,(unsigned)row->fd,tokens[i],row->events);
                 ready+=row->revents!=0;
             } else {
                 struct uos_event *row=&input.events[i];
-                row->revents=(uint16_t)tcp_events(p,tokens[i],row->events);
+                row->revents=(uint16_t)(row->source==UOS_EVENT_FD ?
+                    descriptor_events(p,row->object,tokens[i],row->events) : tcp_events(p,tokens[i],row->events));
                 ready+=row->revents!=0;
             }
         }
@@ -1387,6 +1504,7 @@ static int64_t syscall(struct app *p,uint64_t *regs)
         if (!b) { return 0; }
         if (!copy_from_user(p,text,a,(size_t)b)) { return UOS_EFAULT; }
         if (p->writer) { return pipe_write(p,text,(size_t)b); }
+        if (p->staged_output) { return stream_pipe_output(p->staged_output,text,(size_t)b); }
         if (p->output) {
             if (b>DATA_V5_FILE_BYTES-p->output_size) { p->output_full=true;return UOS_ENOSPC; }
             memcpy(p->output+p->output_size,text,(size_t)b);
@@ -1536,8 +1654,25 @@ static int64_t syscall(struct app *p,uint64_t *regs)
             if (d>sizeof(text)) { return UOS_EFAULT; }
             if (!d) { return 0; }
             if (!copy_from_user(p,text,c,(size_t)d)) { return UOS_EFAULT; }
+            if (b==1 && p->writer) { return pipe_write(p,text,(size_t)d); }
+            if (b==1 && p->staged_output) { return stream_pipe_output(p->staged_output,text,(size_t)d); }
+            if (b==1 && p->output) {
+                if (d>DATA_V5_FILE_BYTES-p->output_size) { p->output_full=true;return UOS_ENOSPC; }
+                memcpy(p->output+p->output_size,text,(size_t)d);p->output_size+=(size_t)d;
+                return (int64_t)d;
+            }
             rv_write(text,(size_t)d);
             return (int64_t)d;
+        }
+        if (a==UOS_NFD_READ && !b && p->streaming) {
+            char text[512];
+            if (d>sizeof(text)) { return UOS_ERROR; }
+            if (!d) { return 0; }
+            int64_t writable=prepare_user_write(p,c,(size_t)d);
+            if (writable<0) { return writable; }
+            int64_t result=p->reader ? pipe_read(p,text,(size_t)d) :
+                p->input_file ? file_read(&p->files[p->input_file-1],text,(size_t)d) : 0;
+            return result>0 && !copy_to_user(p,c,text,(size_t)result) ? UOS_EFAULT : result;
         }
         if (a==UOS_NFD_OPEN) {
             if ((d&~(uint64_t)(UOS_READ|UOS_WRITE|UOS_CLOEXEC)) || !path_copy(p,b,c,path)) { return UOS_ERROR; }

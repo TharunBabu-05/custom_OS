@@ -1,0 +1,93 @@
+{
+  "architecture": "riscv64",
+  "archive": {
+    "name": "OurOS-QEMU-RV64-port-io.zip",
+    "sha256": "b3d9f2817fa1aa6215782c4839732b12b3d62adaafb99bcee6b62a39cdb29574"
+  },
+  "boot_kernels": {},
+  "disk": "OurOS-QEMU-RV64-release-root.img",
+  "filesystem": {
+    "features": 7,
+    "format": "OurFS v7"
+  },
+  "native_boot": {
+    "1": {
+      "ACCEPTIO.ELF": 2,
+      "CAT.ELF": 2,
+      "ECHO.ELF": 2,
+      "FORKCHK.ELF": 2,
+      "HELLO.ELF": 2,
+      "HTTPGET.ELF": 2,
+      "JITWX.ELF": 2,
+      "LIB/LIBUOS.SO": 3,
+      "MIXPOLL.ELF": 2,
+      "RVBADPIE.ELF": 3,
+      "RVHV.ELF": 2,
+      "RVLIBA.ELF": 3,
+      "RVLIBB.ELF": 3,
+      "RVPIE.ELF": 3,
+      "RVSMP.ELF": 2,
+      "RVTCP.ELF": 2,
+      "RVUDP.ELF": 2,
+      "RVV7.ELF": 2,
+      "SHELL.ELF": 2,
+      "SPIN.ELF": 2,
+      "TCPSRV.ELF": 2,
+      "UWASM.ELF": 2,
+      "WC.ELF": 2
+    }
+  },
+  "payloads": {
+    "OurOS-QEMU-RV64-release-root.img": {
+      "bytes": 102760448,
+      "sha256": "705f57a4812cfa3c116776c52e52c25618f38ffa9db3a35725cb47b38678bbf6"
+    },
+    "OurOS-QEMU-RV64.img": {
+      "bytes": 188436,
+      "sha256": "7ae4216e22d68904512cff31cfbec412d3cf83abacda3f7aa5f8e25d9ff12595"
+    },
+    "kernel.elf": {
+      "bytes": 279400,
+      "sha256": "23ca03bfb0e88195783a4dd229ad4b532205d049ad712d34b968f85dbe608505"
+    }
+  },
+  "provenance": {
+    "profile": {
+      "compiler": "Clang",
+      "kernel": "riscv64-virt",
+      "layout": "checked v7"
+    },
+    "sdk": {
+      "architecture": "riscv64",
+      "projection_sha256": "2166aac6dec8be909e2a3eed75c592be111e6efa45e07cac237afacdbd588ce5",
+      "syscall_abi": 1,
+      "version": 1
+    },
+    "source": {
+      "inputs_sha256": "e57a98872c8a13f8ab403328a496afbc0f48765a8f53fd7fc34e4230ab70cf22",
+      "revision": "adb299fa4d4bcb349b4ce34790328f6918ae305f",
+      "working_tree_modified": true
+    },
+    "target": "riscv64",
+    "toolchain": {
+      "compiler": {
+        "name": "clang.exe",
+        "sha256": "4b0d83f87c72944f01d5036c099db665069135ebeb445626fc01fbae644fecc6",
+        "version": "clang version 23.1.5 (https://github.com/msys2/MINGW-packages efc96badda99c076509ef01986c673d1cd30f725)"
+      },
+      "linker": {
+        "name": "ld.lld.exe",
+        "sha256": "becf9e89b7be6acfe92f387c678e8fea97eaf4dd40d989c2f1a80fd487e3bb7b",
+        "version": "LLD 23.1.5 (https://github.com/msys2/MINGW-packages efc96badda99c076509ef01986c673d1cd30f725) (compatible with GNU linkers)"
+      }
+    }
+  },
+  "schema": 3,
+  "sdk_version": 1,
+  "source": {
+    "inputs_sha256": "e57a98872c8a13f8ab403328a496afbc0f48765a8f53fd7fc34e4230ab70cf22",
+    "revision": "adb299fa4d4bcb349b4ce34790328f6918ae305f",
+    "working_tree_modified": true
+  },
+  "target": "riscv64"
+}

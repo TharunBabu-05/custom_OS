@@ -36,7 +36,7 @@ enum {
 };
 
 enum proc_state { PROC_FREE=0,PROC_RUNNABLE,PROC_RUNNING,PROC_BLOCKED,PROC_ZOMBIE,PROC_RESERVED };
-enum wait_kind { WAIT_NONE=0,WAIT_CHILD,WAIT_THREAD,WAIT_PI,WAIT_PIPELINE,WAIT_PIPE_READ,WAIT_PIPE_WRITE };
+enum wait_kind { WAIT_NONE=0,WAIT_CHILD,WAIT_THREAD,WAIT_PI,WAIT_PIPELINE,WAIT_PIPE_READ,WAIT_PIPE_WRITE,WAIT_EVENT };
 
 struct vm_region {
     uint64_t base;
@@ -66,10 +66,11 @@ struct process {
     struct addr_space *mm;
     struct app_args args;
     struct data_handle files[DATA_HANDLES];
+    uint64_t tcp_fds[UOS_NUMBERED_FD_MAX-3];
     uint64_t pid,parent_pid,wait_pid,fs_base;
     uint64_t thread_stack_base;
     uint32_t thread_stack_pages;
-    uint64_t deadline_tick;
+    uint64_t deadline_tick,event_until;
     uint64_t fault_addr,fault_code;
     enum proc_state state;
     enum wait_kind wait_kind;
@@ -1971,39 +1972,121 @@ static int64_t net_syscall(struct process *p,const struct x86_frame *frame)
     }
 }
 
-static int64_t event_wait_call(struct process *p,const struct x86_frame *frame)
+static int64_t numbered_tcp_call(struct process *p,const struct x86_frame *frame)
+{
+    uint64_t op=frame->rdi,fd=frame->rsi;
+    struct x86_frame call={.rdi=fd,.rsi=frame->rdx,.rdx=frame->r10};
+    if (op==UOS_NFD_TCP_OPEN || op==UOS_NFD_TCP_LISTEN || op==UOS_NFD_TCP_ACCEPT) {
+        unsigned slot=0;
+        while (slot<sizeof(p->tcp_fds)/sizeof(*p->tcp_fds) && p->tcp_fds[slot]) { ++slot; }
+        if (slot==sizeof(p->tcp_fds)/sizeof(*p->tcp_fds)) { return UOS_ENOSPC; }
+        call.rax=op==UOS_NFD_TCP_OPEN ? UOS_SYS_TCP_OPEN : UOS_SYS_TCP_LISTEN;
+        if (op==UOS_NFD_TCP_ACCEPT) {
+            if (fd<3 || fd>=UOS_NUMBERED_FD_MAX || !p->tcp_fds[fd-3]) { return UOS_EBADF; }
+            call.rax=UOS_SYS_TCP_ACCEPT;call.rdi=p->tcp_fds[fd-3];
+        }
+        int64_t result=net_syscall(p,&call);
+        if (result<0) { return result; }
+        p->tcp_fds[slot]=(uint64_t)result;
+        return slot+3;
+    }
+    if (fd<3 || fd>=UOS_NUMBERED_FD_MAX || !p->tcp_fds[fd-3]) { return UOS_EBADF; }
+    call.rdi=p->tcp_fds[fd-3];
+    switch (op) {
+    case UOS_NFD_READ:call.rax=UOS_SYS_TCP_READ;break;
+    case UOS_NFD_WRITE:call.rax=UOS_SYS_TCP_WRITE;break;
+    case UOS_NFD_TCP_SHUTDOWN:call.rax=UOS_SYS_TCP_SHUTDOWN;break;
+    case UOS_NFD_CLOSE:call.rax=UOS_SYS_TCP_CLOSE;break;
+    default:return UOS_ERROR;
+    }
+    int64_t result=net_syscall(p,&call);
+    if (op==UOS_NFD_CLOSE && !result) { p->tcp_fds[fd-3]=0; }
+    return result;
+}
+
+static unsigned numbered_events(struct process *p,uint64_t fd)
+{
+    if (fd>=3) {
+        if (fd>=UOS_NUMBERED_FD_MAX || !p->tcp_fds[fd-3]) { return UOS_EVENT_ERROR; }
+        struct x86_lock_guard guard=x86_lock(&net_lock);
+        unsigned ready=tcp_ready((uintptr_t)p,p->tcp_fds[fd-3]);
+        x86_unlock(guard);
+        return ready;
+    }
+    if (p->closed_streams&(1u<<(unsigned)fd)) { return UOS_EVENT_ERROR; }
+    struct x86_lock_guard guard=x86_lock(&sched_lock);
+    struct byte_pipe *ring=stage_pipe(p,fd==0);
+    unsigned ready=0;
+    if (ring) {
+        if (!fd) {
+            if (ring->count || !ring->writer) { ready|=UOS_EVENT_READ; }
+            if (!ring->writer) { ready|=UOS_EVENT_HANGUP; }
+        } else if (!ring->reader) { ready=UOS_EVENT_HANGUP|UOS_EVENT_ERROR; }
+        else if (ring->count<BYTE_PIPE_CAPACITY) { ready=UOS_EVENT_WRITE; }
+    } else if (fd) { ready=UOS_EVENT_WRITE; }
+    else if (p->stream_input) { ready=UOS_EVENT_READ; }
+    x86_unlock(guard);
+    return ready;
+}
+
+static int64_t event_wait_call(struct process *p,struct x86_frame *frame,bool *switched)
 {
     uint64_t ptr=frame->rdi,count=frame->rsi,wait_ms=frame->rdx,flags=frame->r10;
-    if (flags || !count || count>UOS_EVENT_MAX || wait_ms>UOS_WAIT_MAX_MS) { return UOS_ERROR; }
-    struct uos_event events[UOS_EVENT_MAX];
-    if (!copy_from_user(p->mm,events,ptr,(size_t)count*sizeof(events[0]))) { return UOS_EFAULT; }
-    uint64_t end=now_ms()+wait_ms;
+    bool poll=flags==UOS_EVENT_POLL;
+    if ((!poll && flags) || !count || count>(poll ? UOS_NUMBERED_FD_MAX : UOS_EVENT_MAX) ||
+        wait_ms>UOS_WAIT_MAX_MS) { return UOS_ERROR; }
+    union {
+        struct uos_event events[UOS_EVENT_MAX];
+        struct uos_poll_fd fds[UOS_NUMBERED_FD_MAX];
+    } rows;
+    size_t bytes=(size_t)count*(poll ? sizeof(rows.fds[0]) : sizeof(rows.events[0]));
+    if (!copy_from_user(p->mm,&rows,ptr,bytes)) { return UOS_EFAULT; }
+    for (unsigned i=0;i<count;++i) {
+        unsigned interest=poll ? rows.fds[i].events : rows.events[i].events;
+        if (interest&~(UOS_EVENT_READ|UOS_EVENT_WRITE|UOS_EVENT_FIN_ACK)) { return UOS_ERROR; }
+        if (poll) {
+            if (rows.fds[i].flags || rows.fds[i].reserved || rows.fds[i].cursor) { return UOS_ERROR; }
+        } else if (!interest || (rows.events[i].source!=UOS_EVENT_UDP &&
+                   rows.events[i].source!=UOS_EVENT_TCP && rows.events[i].source!=UOS_EVENT_FD)) { return UOS_ERROR; }
+    }
+    uint64_t end=p->event_until ? p->event_until : now_ms()+wait_ms;
     for (;;) {
         unsigned ready_count=0;
         struct x86_lock_guard ng=x86_lock(&net_lock);
         x86_virtio_net_poll(now_ms());
-        for (unsigned i=0;i<count;++i) {
-            unsigned mask=0;
-            if (events[i].source==UOS_EVENT_UDP) {
-                mask=udp_ready((uintptr_t)p,events[i].object);
-            } else if (events[i].source==UOS_EVENT_TCP) {
-                mask=tcp_ready((uintptr_t)p,events[i].object);
-            } else {
-                x86_unlock(ng);return UOS_ERROR;
-            }
-            uint16_t revents=(uint16_t)(mask&(events[i].events|UOS_EVENT_HANGUP|UOS_EVENT_ERROR|
-                ((events[i].events&UOS_EVENT_WRITE) ? UOS_EVENT_WRITE_CLOSED : 0)));
-            events[i].revents=revents;
-            if (revents) { ++ready_count; }
-        }
         x86_unlock(ng);
-        if (ready_count || !wait_ms) {
-            if (!copy_to_user(p->mm,ptr,events,(size_t)count*sizeof(events[0]))) { return UOS_EFAULT; }
+        for (unsigned i=0;i<count;++i) {
+            unsigned mask,interest=poll ? rows.fds[i].events : rows.events[i].events;
+            if (poll) {
+                int fd=rows.fds[i].fd;
+                mask=fd<0 ? 0 : numbered_events(p,(unsigned)fd);
+            } else if (rows.events[i].source==UOS_EVENT_FD) {
+                mask=numbered_events(p,rows.events[i].object);
+            } else {
+                ng=x86_lock(&net_lock);
+                mask=rows.events[i].source==UOS_EVENT_UDP ? udp_ready((uintptr_t)p,rows.events[i].object) :
+                    tcp_ready((uintptr_t)p,rows.events[i].object);
+                x86_unlock(ng);
+            }
+            uint16_t revents=(uint16_t)(mask&(interest|UOS_EVENT_HANGUP|UOS_EVENT_ERROR|
+                ((interest&UOS_EVENT_WRITE) ? UOS_EVENT_WRITE_CLOSED : 0)));
+            if (poll) { rows.fds[i].revents=revents; }
+            else { rows.events[i].revents=revents; }
+            ready_count+=revents!=0;
+        }
+        if (ready_count || !wait_ms || now_ms()>=end) {
+            p->event_until=0;
+            if (!copy_to_user(p->mm,ptr,&rows,bytes)) { return UOS_EFAULT; }
             return (int64_t)ready_count;
         }
-        if (p->cancel_pending || (p->deadline_tick && now_ticks()>=p->deadline_tick)) { return UOS_EINTR; }
-        if (now_ms()>=end) {
-            if (!copy_to_user(p->mm,ptr,events,(size_t)count*sizeof(events[0]))) { return UOS_EFAULT; }
+        if (p->cancel_pending || (p->deadline_tick && now_ticks()>=p->deadline_tick)) {
+            p->event_until=0;return UOS_EINTR;
+        }
+        if (poll) {
+            struct x86_lock_guard guard=x86_lock(&sched_lock);
+            p->event_until=end;
+            frame->rip-=2;
+            park_current_locked(p,frame,WAIT_EVENT,guard,switched);
             return 0;
         }
         __asm__ volatile("sti; pause; cli":::"memory");
@@ -2268,7 +2351,7 @@ static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *
             }
             return 0;
         }
-        return UOS_ERROR;
+        return numbered_tcp_call(p,frame);
     case UOS_SYS_READLINE:case UOS_SYS_READLINE_EDIT:
         return readline(p,a,b);
     case UOS_SYS_STDIN:return standard_io(p,frame,0,a,b,switched);
@@ -2323,7 +2406,7 @@ static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *
     case UOS_SYS_NET_STATS:case UOS_SYS_SOCKET_INFO:
         return net_syscall(p,frame);
     case UOS_SYS_EVENT_WAIT:
-        return event_wait_call(p,frame);
+        return event_wait_call(p,frame,switched);
     default:return UOS_ERROR;
     }
 }
@@ -2404,6 +2487,12 @@ static void handle_timer_irq(struct x86_frame *frame)
         uint64_t tick=__atomic_add_fetch(&x86_ticks,1,__ATOMIC_RELAXED);
         struct x86_lock_guard guard=x86_lock(&sched_lock);
         wake_pipe_waiters_locked(tick);
+        for (unsigned i=0;i<sizeof(processes)/sizeof(*processes);++i) {
+            struct process *p=&processes[i];
+            if (p->state!=PROC_BLOCKED || p->wait_kind!=WAIT_EVENT) { continue; }
+            p->state=PROC_RUNNABLE;p->wait_kind=WAIT_NONE;
+            wakeup_idle_cpu_locked(p->affinity);
+        }
         x86_unlock(guard);
     }
     ++cpu->ticks;

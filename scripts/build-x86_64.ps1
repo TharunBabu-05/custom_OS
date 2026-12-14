@@ -42,7 +42,8 @@ try {
         'user/applications/uwasm.c',"$out/wasm_numeric.o","$out/libuos.a",'-o',$uwasm))
     $applications+=$uwasm
     foreach ($fixture in @(@('X86SMP.ELF','tests/x86_64_smp.c'),@('X86NET.ELF','tests/x86_64_net.c'),
-                           @('X86PIPE.ELF','tests/x86_64_pipe.c'),@('JITWX.ELF','tests/jit_wx.c'))) {
+                           @('X86PIPE.ELF','tests/x86_64_pipe.c'),@('JITWX.ELF','tests/jit_wx.c'),
+                           @('MIXPOLL.ELF','tests/mixed_poll.c'))) {
         $exe=Join-Path $out $fixture[0]
         Native $clang ($flags+$link+@('-mcmodel=large','-Wl,-T,linker/x86_64-user.ld,-z,max-page-size=4096',
             $fixture[1],"$out/libuos.a",'-o',$exe))

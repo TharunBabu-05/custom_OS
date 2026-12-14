@@ -113,6 +113,29 @@ def volume_check(qemu, kernel, disk, work, compiler):
     print("PASS: RV64 v7 journal replay, revision persistence, read-only restart and offline validation.")
 
 
+def staged_redirection(qemu, kernel, disk, work, compiler):
+    tools = runpy.run_path(str(ROOT / "scripts/test-v7-workload.py"))
+    image = work / "staged-redirection.img"
+    tools["format_v7"](disk, image, 32, data_mib=16, path_cow=True, large_index=True)
+    with boot(qemu, kernel, image, disk.parent / "rv64-staged-redirection.log", False) as guest:
+        guest.wait("OurFS v7 writable")
+        guest.wait("OurOS EL0 shell")
+        guest.expect("/boot/RVV7.ELF write | cat > /data/stream", r"^pipeline exit=0$", 90)
+        guest.expect("/boot/RVV7.ELF fail | cat >> /data/stream", r"^pipeline exit=7$")
+        guest.app("run /boot/RVV7.ELF timeout", "PASS: timed-out staged append was discarded")
+        guest.app("run /boot/RVV7.ELF read", "PASS: RV64 staged pipeline retained every byte")
+        guest.expect("echo first | cat > /data/append", r"^pipeline exit=0$")
+        guest.expect("echo second | cat >> /data/append", r"^pipeline exit=0$")
+        finish(guest)
+    with boot(qemu, kernel, image, disk.parent / "rv64-staged-reopen.log", True) as guest:
+        guest.wait("OurOS EL0 shell")
+        guest.app("run /boot/RVV7.ELF read", "PASS: RV64 staged pipeline retained every byte")
+        guest.expect("cat /data/append", r"^first$")
+        guest.wait(r"^second$")
+        finish(guest)
+    tools["fsck"](image, compiler)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("qemu", type=Path)
@@ -125,6 +148,7 @@ def main():
         work = Path(temporary)
         reject_libraries(qemu, kernel, disk.parent, work)
         volume_check(qemu, kernel, disk, work, compiler)
+        staged_redirection(qemu, kernel, disk, work, compiler)
 
 
 if __name__ == "__main__":
