@@ -14,6 +14,7 @@ SECTIONS
     .text : ALIGN(16) { KEEP(*(.text.start)) *(.text .text.*) *(.plt .plt.*) } :rx
     . = ALIGN(4096);
     .rodata : { *(.rodata .rodata.*) } :ro
+    .note.ouros.sdk ALIGN(4) : { KEEP(*(.note.ouros.sdk)) } :ro
     .hash : { *(.hash) } :ro
     .gnu.hash : { *(.gnu.hash) } :ro
     .dynsym : { *(.dynsym) } :ro

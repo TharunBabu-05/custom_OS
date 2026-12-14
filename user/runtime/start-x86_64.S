@@ -27,3 +27,5 @@ uos_call:
     mov 8(%rsp),%r9
     syscall
     ret
+
+#include "sdk-note.inc"

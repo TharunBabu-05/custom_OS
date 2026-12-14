@@ -54,3 +54,5 @@ message_address:
 #else
     .quad message
 #endif
+
+#include "../user/runtime/sdk-note.inc"

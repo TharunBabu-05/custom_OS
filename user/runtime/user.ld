@@ -12,6 +12,7 @@ SECTIONS
     . = image_base + SIZEOF_HEADERS;
     .text : ALIGN(16) { KEEP(*(.text.start)) *(.text .text.*) } :image
     .rodata : ALIGN(16) { *(.rodata .rodata.*) } :image
+    .note.ouros.sdk ALIGN(4) : { KEEP(*(.note.ouros.sdk)) } :image
     . = ALIGN(4096);
     .data : { *(.data .data.*) } :writable
     .bss (NOLOAD) : ALIGN(16) { *(.bss .bss.* COMMON) } :writable

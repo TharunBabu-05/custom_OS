@@ -33,3 +33,5 @@ uos_thread_return:
 1:  b 1b
 .size uos_thread_return, .-uos_thread_return
 .section .note.GNU-stack,"",%progbits
+
+#include "sdk-note.inc"

@@ -3,8 +3,8 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import runpy
 import shutil
-import subprocess
 import tempfile
 from uuid import uuid4
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
@@ -15,19 +15,17 @@ TARGETS = {
     "riscv64": ("build/riscv64-virt", "user/runtime/user-riscv64.ld", ()),
     "x86_64": ("build/x86_64-virt", "linker/x86_64-user.ld", ()),
 }
-ABI = 1
-
-
-def populate(root):
+def populate(root, arches=TARGETS):
     headers = root / "include"
     shutil.copytree(ROOT / "user/runtime/posix", headers / "posix")
-    for name in ("user_abi.h", "user_security.h", "app_args.h", "app_env.h"):
+    for name in ("user_abi.h", "user_security.h", "app_args.h", "app_env.h", "sdk_version.h"):
         shutil.copyfile(ROOT / "include" / name, headers / name)
     for name in ("user.h", "libc.h"):
         shutil.copyfile(ROOT / "user/runtime" / name, headers / name)
     for name in ("string", "stdlib", "ctype"):
         (headers / "posix" / f"{name}.h").write_text('#include "libc.h"\n', encoding="ascii")
-    for arch, (build, linker, extra) in TARGETS.items():
+    for arch in arches:
+        build, linker, extra = TARGETS[arch]
         target = root / "targets" / arch
         target.mkdir(parents=True)
         shutil.copyfile(ROOT / linker, target / "user.ld")
@@ -40,8 +38,17 @@ def populate(root):
     for member in sorted(root.rglob("*")):
         if member.is_file():
             hashes[member.relative_to(root).as_posix()] = hashlib.sha256(member.read_bytes()).hexdigest()
-    revision = subprocess.check_output(["git", "-C", ROOT, "rev-parse", "HEAD"], text=True).strip()
-    metadata = {"sdk_version": 1, "syscall_abi": ABI, "source_revision": revision,
+    return hashes
+
+
+def inventory(root):
+    release = runpy.run_path(str(ROOT / "scripts/release-manifest.py"))
+    source = release["source_snapshot"]()
+    hashes = populate(root)
+    if source != release["source_snapshot"]():
+        raise ValueError("SDK inputs changed while packaging")
+    metadata = {"sdk_version": release["SDK_VERSION"], "syscall_abi": release["SYSCALL_ABI"],
+                "source_revision": source["revision"], "source": source,
                 "targets": list(TARGETS), "sha256": hashes}
     (root / "sdk.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
 
@@ -50,7 +57,7 @@ def build(destination):
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
         root = Path(temporary)
-        populate(root)
+        inventory(root)
         members = [member for member in sorted(root.rglob("*")) if member.is_file()]
         # A sibling file inherits the delivery directory's Windows ACL.
         candidate = destination.with_name(f".{destination.name}.{uuid4().hex}.part")

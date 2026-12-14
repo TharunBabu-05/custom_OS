@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 from zipfile import ZipFile
+from release_diagnostics import GuestBootError, event
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +28,7 @@ class ReleaseGuest:
     def __init__(self, qemu, kernel, disk, port, log, *, nvme_disk=None, append="ouros.startup=monitor ouros.bootslot=auto",
                  command=None, block_debug=None, smp=1):
         self.log = log
+        self.booting = True
         self.output = queue.Queue()
         self.lines = []
         self.stderr = log.with_suffix(".stderr.log").open("wb")
@@ -49,6 +51,8 @@ class ReleaseGuest:
                 "-drive", f"file={nvme_disk},if=none,format=raw,id=nv0",
                 "-device", "nvme,drive=nv0,serial=SPARE0",
             ])
+        self.command = command
+        event("start", command, uart=str(log), stderr=self.stderr.name)
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr)
         self.capture_thread = threading.Thread(target=self.capture, daemon=True)
         self.capture_thread.start()
@@ -62,9 +66,12 @@ class ReleaseGuest:
         return self
 
     def __exit__(self, *_exc):
-        if self.process.poll() is None:
+        killed = self.process.poll() is None
+        if killed:
             self.process.kill()
         self.process.wait(timeout=10)
+        event("exit", self.command, status=self.process.returncode, killed_by_harness=killed,
+              uart=str(self.log), stderr=self.stderr.name)
         self.capture_thread.join(timeout=3)
         while not self.output.empty():
             line = self.output.get_nowait()
@@ -87,8 +94,11 @@ class ReleaseGuest:
             self.lines.append(line)
             match = re.search(pattern, line)
             if match:
+                if "Kernel monitor ready" in line or "OurOS EL0 shell" in line:
+                    self.booting = False
                 return match
-        raise RuntimeError(f"Missing {pattern!r}. See {self.log}\n" + "\n".join(self.lines[-20:]))
+        error = GuestBootError if self.booting else RuntimeError
+        raise error(f"Missing {pattern!r}. See {self.log}\n" + "\n".join(self.lines[-20:]))
 
     def send(self, line):
         for byte in (line + "\r\n").encode("ascii"):

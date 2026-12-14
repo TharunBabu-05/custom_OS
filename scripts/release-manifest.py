@@ -12,7 +12,7 @@ import tempfile
 from zipfile import BadZipFile, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-INPUTS = (".gitattributes", "arch", "boards", "boot", "drivers", "filesystem",
+INPUTS = (".gitattributes", "LICENSE", "arch", "boards", "boot", "drivers", "filesystem",
           "include", "kernel", "lib", "linker", "network", "scripts", "tests", "user")
 MACHINES = {"aarch64": 183, "riscv64": 243, "x86_64": 62}
 TARGETS = ("pi5", *MACHINES)
@@ -49,8 +49,13 @@ def elf_machine(header):
     return struct.unpack_from("<H", header, 18)[0]
 
 
-SDK_VERSION = 1
+VERSIONS = dict(re.findall(r"^#define (OUROS_\w+_VERSION) (\d+)$",
+                          (ROOT / "include/sdk_version.h").read_text(), re.M))
+SDK_VERSION = int(VERSIONS["OUROS_SDK_VERSION"])
+SYSCALL_ABI = int(VERSIONS["OUROS_SYSCALL_ABI_VERSION"])
 SDK_MARKER = b"SDKABI  TXT"
+BUILD_RECORD = b"BLDINFO JSN"
+NOTE = struct.pack("<III8s", 6, 12, 0x4f555301, b"OurOS\0")
 REQUIRED = {
     "aarch64": {"SHELL.ELF": 2, "LIB/LIBC.SO": 3, "LD-OUROS.SO": 3},
     "riscv64": {"SHELL.ELF": 2, "LIB/LIBUOS.SO": 3},
@@ -59,10 +64,34 @@ REQUIRED = {
 
 
 def sdk_marker(arch):
-    return f"OurOS SDK={SDK_VERSION} syscall-abi=1 arch={arch}\n".encode("ascii")
+    # The text marker is part of the legacy schema-two format.
+    return f"OurOS SDK=1 syscall-abi=1 arch={arch}\n".encode("ascii")
 
 
-def native_inventory(boot, arch):
+def require_sdk_note(elf, name):
+    elf_machine(elf)
+    offset = struct.unpack_from("<Q", elf, 32)[0]
+    size, count = struct.unpack_from("<HH", elf, 54)
+    if offset < 64 or size != 56 or not 1 <= count <= 64 or offset + size*count > len(elf):
+        raise ValueError(f"invalid ELF program table: {name}")
+    notes = []
+    for at in range(offset, offset + size*count, size):
+        kind, flags, start, _, _, length = struct.unpack_from("<IIQQQQ", elf, at)
+        if kind != 1 or flags & 2:
+            continue
+        end = start + length
+        if end > len(elf):
+            raise ValueError(f"invalid ELF load range: {name}")
+        at = elf.find(NOTE, start, end)
+        while at != -1:
+            if at % 4 == 0 and at + len(NOTE) + 12 <= end:
+                notes.append(struct.unpack_from("<III", elf, at + len(NOTE)))
+            at = elf.find(NOTE, at + len(NOTE), end)
+    if notes != [(1, SDK_VERSION, SYSCALL_ABI)]:
+        raise ValueError(f"missing, duplicate or incompatible OurOS SDK ABI note: {name}")
+
+
+def native_inventory(boot, arch, notes=False):
     if boot.contents(SDK_MARKER, limit=128) != sdk_marker(arch):
         raise ValueError("boot SDK ABI or architecture mismatch")
     native = {}
@@ -104,6 +133,17 @@ def native_inventory(boot, arch):
                     raise ValueError(f"boot ELF ABI flags differ from SDK: {name}")
                 if kind not in (2, 3) or (ext == "SO" and kind != 3):
                     raise ValueError(f"unexpected boot ELF type: {name}")
+                if notes:
+                    if size > 16*1024*1024:
+                        raise ValueError(f"oversized boot ELF: {name}")
+                    payload = bytearray()
+                    for sector in boot.chain(first):
+                        if len(payload) >= size:
+                            raise ValueError(f"oversized boot ELF chain: {name}")
+                        payload.extend(FAT["read"](boot.file, sector))
+                    if len(payload) < size:
+                        raise ValueError(f"short boot ELF chain: {name}")
+                    require_sdk_note(payload[:size], name)
                 native[name] = kind
 
     directory(2, "")
@@ -118,7 +158,7 @@ def identity(target, disk, files, revision, schema):
     is_ab = target == "pi5"
     layout = (((11, 12, 0xef), (0xda,), (11, 12), (11, 12)) if is_ab else
               ((11, 12, 0xef), (0xda,), (0,), (0,)))
-    kernels, inventory = {}, {}
+    kernels, inventory, provenance = {}, {}, None
     with disk.open("rb") as stream:
         slots = FAT["image_partitions"](stream, layout)
         header = FAT["read"](stream, slots[1][1])
@@ -129,8 +169,19 @@ def identity(target, disk, files, revision, schema):
             raise ValueError("unexpected release filesystem features")
         for slot in (0, 3) if is_ab else (0,):
             boot = FAT["Fat"](stream, *slots[slot][1:])
-            if schema == 2:
-                inventory[str(slot+1)] = native_inventory(boot, arch)
+            if schema >= 2:
+                inventory[str(slot+1)] = native_inventory(boot, arch, notes=schema >= 3)
+            if schema >= 3:
+                record = json.loads(boot.contents(BUILD_RECORD, limit=32768))
+                if (record["target"] != target or record["source"]["revision"] != revision or
+                        record["sdk"]["architecture"] != arch or record["sdk"]["version"] != SDK_VERSION or
+                        record["sdk"]["syscall_abi"] != SYSCALL_ABI or
+                        not HEX.fullmatch(record["sdk"]["projection_sha256"]) or
+                        not record["profile"] or not record["toolchain"]):
+                    raise ValueError("invalid build provenance")
+                if provenance is not None and record != provenance:
+                    raise ValueError("Pi boot slots carry different build provenance")
+                provenance = record
             if elf_machine(boot.contents(b"SHELL   ELF", limit=4*1024*1024)) != MACHINES[arch]:
                 raise ValueError(f"boot shell architecture differs from {arch}")
             if is_ab:
@@ -150,9 +201,17 @@ def identity(target, disk, files, revision, schema):
                 raise ValueError("QEMU kernel header or source stamp mismatch")
     details = {"architecture": arch, "filesystem": {"format": "OurFS v7", "features": features},
                "boot_kernels": kernels}
-    if schema == 2:
-        details.update(sdk_version=SDK_VERSION, native_boot=inventory)
+    if schema >= 2:
+        details.update(sdk_version=SDK_VERSION if schema >= 3 else 1, native_boot=inventory)
+    if schema >= 3:
+        details["provenance"] = provenance
     return details
+
+
+def sdk_projection(hashes, arch):
+    members = {name: digest for name, digest in hashes.items()
+               if not name.startswith("targets/") or name.startswith(f"targets/{arch}/")}
+    return hashlib.sha256(json.dumps(members, sort_keys=True).encode("ascii")).hexdigest()
 
 
 def stamp_matches(image, revision):
@@ -192,8 +251,8 @@ def inspect(archive, target, revision, scratch, expected=None):
             raise ValueError("ZIP member SHA-256 or size mismatch")
     if sha(archive) != before["sha256"]:
         raise ValueError("ZIP changed during verification")
-    schema = expected["schema"] if expected else 2
-    if schema not in (1, 2):
+    schema = expected["schema"] if expected else 3
+    if schema not in (1, 2, 3):
         raise ValueError("unsupported release manifest schema")
     return {"schema": schema, "target": target, "archive": before, "disk": disks[0],
             "payloads": members, **identity(target, files[disks[0]], files, revision, schema)}
@@ -203,6 +262,8 @@ def create(archive, manifest, target, source):
     with tempfile.TemporaryDirectory(dir=manifest.parent) as tmp:
         record = inspect(archive, target, source["revision"], Path(tmp))
     record["source"] = source
+    if record["provenance"]["source"] != source:
+        raise ValueError("image build inputs differ from manifest source")
     with manifest.open("x", encoding="utf-8", newline="\n") as dest:
         json.dump(record, dest, indent=2, sort_keys=True)
         dest.write("\n")
@@ -220,6 +281,8 @@ def verify(archive, manifest, target, scratch, expected_source=None):
     if expected_source is not None and source != expected_source:
         raise ValueError("source snapshot mismatch")
     observed = inspect(archive, target, commit, scratch, record)
+    if observed["schema"] >= 3 and observed["provenance"]["source"] != source:
+        raise ValueError("image build inputs differ from manifest source")
     if record != {**observed, "source": source}:
         raise ValueError("release metadata differs from inspected payloads")
     return record

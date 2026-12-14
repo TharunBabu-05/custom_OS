@@ -92,8 +92,9 @@ try {
         }
         $shared=@('-shared','--hash-style=sysv','--build-id=none','--no-undefined','-z','now','-z','max-page-size=4096',
             '-T','user/runtime/user-pie.ld')
+        Invoke-Tool gcc @('-mcpu=cortex-a53','-c','user/runtime/sdk-note.S','-o',"$out/sdk-note.o")
         Invoke-Tool ld ($shared+@('-Bsymbolic','-soname','LIBC.SO','-e','0','-o',"$out/LIBC.SO",
-            "$out/libc-pic.o","$out/allocator-pic.o","$out/allocator-svc-pic.o","$out/memory-pic.o",
+            "$out/sdk-note.o","$out/libc-pic.o","$out/allocator-pic.o","$out/allocator-svc-pic.o","$out/memory-pic.o",
             "$out/scan-pic.o","$out/time-pic.o","$out/math-pic.o","$out/regex-pic.o","$out/setjmp.o"))
         Invoke-Tool gcc @('-mcpu=cortex-a53','-c','user/runtime/ld-ouros.S','-o',"$out/ld-ouros.o")
         Invoke-Tool ld ($shared+@('-o',"$out/LD-OUROS.SO","$out/ld-ouros.o"))

@@ -49,7 +49,7 @@ try {
     $library="$out/libuos.so"
     $pieLink='-Wl,--hash-style=sysv,-z,norelro,-T,user/runtime/user-riscv64-pie.ld'
     & $clang @flags @link -Iuser/runtime -fPIC $pieLink '-Wl,-shared,-Bsymbolic,-soname,libuos.so,-e,0,--no-undefined' `
-        @libSources -o $library
+        user/runtime/sdk-note.S @libSources -o $library
     if ($LASTEXITCODE) { throw 'RV64 libuos shared build failed' }
     $applications=@()
     foreach ($app in @('shell','hello','forkchk','spin','echo','cat','wc')) {

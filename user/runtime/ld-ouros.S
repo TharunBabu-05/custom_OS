@@ -7,3 +7,5 @@ _start:
     br x0
 .size _start, .-_start
 .section .note.GNU-stack,"",%progbits
+
+#include "sdk-note.inc"

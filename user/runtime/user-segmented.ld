@@ -16,6 +16,7 @@ SECTIONS
     .text : ALIGN(16) { KEEP(*(.text.start)) *(.text .text.*) } :rx
 
     .rodata ALIGN(4096) : { *(.rodata .rodata.*) } :ro
+    .note.ouros.sdk ALIGN(4) : { KEEP(*(.note.ouros.sdk)) } :ro
     . = ALIGN(4096);
     .data : { *(.data .data.*) } :rw
     .bss (NOLOAD) : ALIGN(16) { *(.bss .bss.* COMMON) } :rw

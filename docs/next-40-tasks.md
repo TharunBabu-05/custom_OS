@@ -299,3 +299,5 @@ the changes.
 
 Start with task 46. It gives tasks 47–60 a repeatable interoperability check
 without needing a Pi network connection.
+
+The next implementation phase is [tasks 86–125](next-40-tasks-86-125.md).

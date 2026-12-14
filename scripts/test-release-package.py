@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 import traceback
 from zipfile import ZipFile
+import release_diagnostics
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = runpy.run_path(str(ROOT / "scripts/release-manifest.py"))
@@ -44,46 +45,45 @@ def powershell(script, args, log, *, source=None):
     env = os.environ.copy()
     if source is not None:
         env["OUROS_SOURCE_COMMIT"] = source["revision"][:12] + ("-dirty" if source["working_tree_modified"] else "")
-    completed = subprocess.run(
+    release_diagnostics.run(
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", f"scripts/{script}", *args],
-        cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-    log.write_text(completed.stdout, encoding="utf-8")
-    if completed.returncode:
-        raise RuntimeError(f"{script} exited {completed.returncode}. See {log}")
-    return completed.stdout
+        log, cwd=ROOT, env=env)
+    return log.read_text(encoding="utf-8", errors="replace")
 
 
 def native(command, log):
-    with log.open("wb") as output:
-        subprocess.run(command, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, check=True)
+    release_diagnostics.run(command, log, cwd=ROOT)
 
 
-def prepare_boot(target, disk, work):
+def prepare_boot(target, disk, work, source):
     arch = "aarch64" if target == "pi5" else target
     sdk = runpy.run_path(str(ROOT / "scripts/build-sdk.py"))
     output = work / "bench-sdk"
-    # Reuse the SDK's target definitions and link driver, with this job's libraries.
-    build_dir, linker, extra = sdk["TARGETS"][arch]
-    target_dir = output / "targets" / arch
-    target_dir.mkdir(parents=True)
-    headers = output / "include"
-    headers.mkdir()
-    for name in ("user_abi.h", "user_security.h", "app_args.h", "app_env.h"):
-        shutil.copyfile(ROOT / "include" / name, headers / name)
-    for name in ("user.h", "libc.h"):
-        shutil.copyfile(ROOT / "user/runtime" / name, headers / name)
-    for name in ("libuos.a", *extra):
-        shutil.copyfile(ROOT / build_dir / name, target_dir / ("crt0.o" if name == "start.o" else name))
-    shutil.copyfile(ROOT / linker, target_dir / "user.ld")
-    shutil.copyfile(ROOT / "user/sdk/build.py", output / "build.py")
+    hashes = sdk["populate"](output, (arch,))
     if arch == "aarch64":
         cc = next((ROOT / ".dist").glob("arm-gnu-toolchain-*/bin/aarch64-none-elf-gcc.exe"))
+        linker = cc.with_name("aarch64-none-elf-ld.exe")
+        profile = {"kernel": "handoff-test", "image": ["header", "DataVersion=5", "BuildOnly"],
+                   "compiler": "Gcc", "layout": "signed A/B" if target == "pi5" else "checked v7"}
     else:
-        cc = os.environ.get("OUROS_CLANG", ROOT / ".dist/msys-clang/clang64/bin/clang.exe")
+        cc = Path(os.environ.get("OUROS_CLANG", ROOT / ".dist/msys-clang/clang64/bin/clang.exe"))
+        linker = cc.with_name("ld.lld.exe")
+        if not linker.is_file():
+            linker = Path(shutil.which("ld.lld") or linker)
+        profile = {"kernel": arch + "-virt", "compiler": "Clang", "layout": "checked v7"}
     probe = work / "ACCEPTIO.ELF"
     native([sys.executable, output / "build.py", "--target", arch, "--cc", cc, "-o", probe,
             ROOT / "tests/release_io.c"], work.parent / "probe-build.log")
+    record = {
+        "target": target, "source": source, "profile": profile,
+        "toolchain": {role: {"name": tool.name, "sha256": MANIFEST["sha"](tool),
+                             "version": subprocess.check_output([tool, "--version"], text=True).splitlines()[0]}
+                      for role, tool in (("compiler", cc), ("linker", linker))},
+        "sdk": {"architecture": arch, "version": MANIFEST["SDK_VERSION"],
+                "syscall_abi": MANIFEST["SYSCALL_ABI"], "projection_sha256": MANIFEST["sdk_projection"](hashes, arch)},
+    }
     add_boot_files(disk, {MANIFEST["SDK_MARKER"]: MANIFEST["sdk_marker"](arch),
+                         MANIFEST["BUILD_RECORD"]: json.dumps(record, sort_keys=True).encode("ascii"),
                          b"ACCEPTIOELF": probe.read_bytes()})
 
 
@@ -173,7 +173,7 @@ def benchmark(target, disk, output, kernel, record):
                       "bytes": counts[name][1],
                       "samples_us": values, "median_us": statistics.median(values),
                       "spread_us": max(values)-min(values)} for name, values in samples.items()}
-    report = {"target": target, "revision": record["source"]["revision"],
+    report = {"target": target, "benchmark_version": 1, "revision": record["source"]["revision"],
               "inputs_sha256": record["source"]["inputs_sha256"], "cpus": 1 if target == "aarch64" else 2,
               "qemu": subprocess.check_output([qemu, "--version"], text=True).splitlines()[0], "metrics": metrics,
               "positioned_write": "supported" if target == "aarch64" else "unsupported; measured replacement",
@@ -279,12 +279,12 @@ def build(target, work, output, checks):
         elf = raw.with_name("kernel.elf")
     checks["Build"] = "PASS"
     if target == "pi5":
-        prepare_boot(target, raw, work)
+        prepare_boot(target, raw, work, source_before)
         AB["package"](raw, archive, acceptance=True)
     else:
         disk = work / f"{PACKAGES[target]}-root.img"
         V7["WORKLOAD"]["format_v7"](raw, disk, 32, data_mib=64, path_cow=True)
-        prepare_boot(target, disk, work)
+        prepare_boot(target, disk, work, source_before)
         ARCHIVE(archive, [elf, binary, disk])
     if source_before != MANIFEST["source_snapshot"]():
         raise RuntimeError("Release inputs changed during the build")
@@ -297,7 +297,7 @@ def verify_package(target, archive, sidecar, output, compiler, checks, *, pi_tes
     with tempfile.TemporaryDirectory(dir=output) as scratch:
         extracted = Path(scratch)
         record = MANIFEST["verify"](archive, sidecar, target, extracted)
-        if record["schema"] != 2:
+        if record["schema"] != 3:
             raise ValueError("new release requires boot SDK inventory")
         checks["ZIP and manifest"] = "PASS"
         disk = extracted / record["disk"]
@@ -369,18 +369,25 @@ def run_target(args):
     else:
         checks["Signed A/B recovery"] = "Not supported"
     success = False
+    stage = "build"
+    os.environ["OUROS_RELEASE_COMMANDS"] = str(output / "commands.jsonl")
     try:
         with (output / "acceptance.log").open("w", encoding="utf-8") as log:
             try:
                 with redirect_stdout(log), redirect_stderr(log), tempfile.TemporaryDirectory(dir=output) as directory:
                     archive, manifest, kernel = build(args.target, Path(directory), output, checks)
+                    stage = "acceptance"
                     verify_package(args.target, archive, manifest, output, args.host_compiler, checks,
                                    pi_test_kernel=kernel)
-            except Exception:
+            except Exception as error:
                 traceback.print_exc(file=log)
+                if isinstance(error, release_diagnostics.GuestBootError):
+                    stage = "boot"
+                release_diagnostics.failure(output, args.target, stage, error)
                 raise
         success = True
     finally:
+        os.environ.pop("OUROS_RELEASE_COMMANDS", None)
         (output / "result.json").write_text(json.dumps({
             "target": args.target, "outcome": "PASS" if success else "FAIL", "checks": checks
         }, indent=2)+"\n", encoding="utf-8")

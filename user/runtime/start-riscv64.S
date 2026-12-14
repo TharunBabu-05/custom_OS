@@ -8,3 +8,5 @@ uos_thread_return:
     li a0,0
     call uos_call
 1:  j 1b
+
+#include "sdk-note.inc"

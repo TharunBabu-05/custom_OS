@@ -19,7 +19,8 @@ def boot_regressions(source, record, work):
     with disk.open("r+b") as stream:
         slot = fat["partition"](fat["read"](stream, 0), 0)
         boot = fat["Fat"](stream, *slot[1:])
-        required = TOOLS["native_inventory"](boot, "riscv64")
+        notes = record["schema"] >= 3
+        required = TOOLS["native_inventory"](boot, "riscv64", notes=notes)
         assert "LIB/LIBUOS.SO" in required
 
         def reject_sector(lba, offset, patch, expected):
@@ -28,7 +29,7 @@ def boot_regressions(source, record, work):
             modified[offset:offset+len(patch)] = patch
             fat["write"](stream, lba, modified)
             try:
-                TOOLS["native_inventory"](boot, "riscv64")
+                TOOLS["native_inventory"](boot, "riscv64", notes=notes)
             except ValueError as exc:
                 if expected not in str(exc):
                     raise
@@ -52,6 +53,13 @@ def boot_regressions(source, record, work):
                     assert offset >= 0 and offset%32 == 0
                     library = int.from_bytes(row[offset+26:offset+28],"little")
                     reject_sector(boot.cluster(library), 48, b"\x04", "ABI flags differ")
+                    if notes:
+                        sectors = list(boot.chain(library))
+                        elf = b"".join(fat["read"](stream, sector) for sector in sectors)
+                        note = elf.index(TOOLS["NOTE"])
+                        at = note + len(TOOLS["NOTE"]) + 4
+                        sector, within = divmod(at, 512)
+                        reject_sector(sectors[sector], within, b"\x09", "incompatible OurOS SDK ABI note")
                     reject_sector(lib_lba, offset, b"\xe5", "missing required runtime")
                     return
         raise AssertionError("missing LIB directory")

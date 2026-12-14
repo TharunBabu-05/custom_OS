@@ -400,6 +400,15 @@ jobs:
           $status = $LASTEXITCODE
           Get-Content build/release-summary/matrix.md | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8
           exit $status
+      - name: Verify the complete release set offline and summarize benchmark profiles
+        if: needs.release-target.result == 'success'
+        run: |
+          $sdk = @(Get-ChildItem build/release-download -Recurse -File -Filter OurOS-SDK-v1.zip)
+          if ($sdk.Count -ne 1) { throw 'Expected exactly one release SDK artifact' }
+          python scripts/verify-release-set.py build/release-download --sdk $sdk[0].FullName --report build/release-summary/release-set.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/release-metrics.py build/release-download build/release-summary/benchmarks.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Install native compiler for disk interchange
         if: needs.release-target.result == 'success'
         uses: msys2/setup-msys2@v2
@@ -416,6 +425,8 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-windows.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-release-manifest.py build/release-download
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-release-tooling.py build/release-download $((Get-ChildItem build/release-download -Recurse -File -Filter OurOS-SDK-v1.zip).FullName)
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-release-package.py handoff build/release-download build/release-summary --host-compiler $env:OUROS_HOST_CC
           exit $LASTEXITCODE
