@@ -152,15 +152,17 @@ bool tls_net_connect(struct tls_net *net,const char *address,const char *host,un
     number[at]=0;
     for (unsigned n=port;n;n/=10) { number[--at]=(char)('0'+n%10); }
     if (tls_net_peer(address,number+at,&peer)) { return connect_socket(net,uos_tcp_open(&peer),limit,deadline); }
-    if (strncmp(address,"dns:",4)) { return false; }
+    static const char prefix[]="dns:";
+    for (unsigned i=0;i<sizeof(prefix)-1;++i) { if (address[i]!=prefix[i]) { return false; } }
     address+=4;
-    const char *sep=strchr(address,':');
+    const char *sep=address;
+    while (*sep && *sep!=':') { ++sep; }
     char server_ip[16];
-    size_t len=sep ? (size_t)(sep-address) : strlen(address);
+    size_t len=(size_t)(sep-address);
     if (!len || len>=sizeof(server_ip)) { return false; }
     memcpy(server_ip,address,len);server_ip[len]=0;
     struct uos_tcp_peer resolver;
-    if (!tls_net_peer(server_ip,sep ? sep+1 : "53",&resolver)) { return false; }
+    if (!tls_net_peer(server_ip,*sep ? sep+1 : "53",&resolver)) { return false; }
     struct uos_udp_peer dns={.port=resolver.port};
     memcpy(dns.ipv4,resolver.ipv4,4);
     int64_t phase=now+2500;

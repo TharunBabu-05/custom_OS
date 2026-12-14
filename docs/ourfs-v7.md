@@ -43,11 +43,50 @@ Use `--path-cow` for a new volume that supports shared extent paths, and
 All systems mounting a volume formatted with `--path-cow` need a reader
 that supports feature bit 2.
 
+## Large indexed volumes
+
+`mkfs-v7.py --large-index --path-cow --data-mib 192` creates a volume with
+feature bit 3 set. Older readers reject that feature. Existing v7 volumes keep
+their original inode layout and 16 MiB write limit. The Pi acceptance image
+and AArch64 QEMU image for this batch enable the larger format.
+
+The root inode retains 42 direct inode-block references. Three dynamically
+allocated indirect groups support up to 12,624 inode IDs. Trailing empty
+inode blocks and their unused indirect groups are reclaimed transactionally.
+A persisted allocation cursor avoids scanning occupied records from the start
+on each create. The name index uses a 4 KiB table of 2,048 buckets. A bucket
+selects a chain of inode IDs by parent ID and name. Lookup compares names in
+the inode records, and fsck verifies bucket membership, directory reachability,
+and allocation ownership. Create, unlink, and rename update the index and
+inode records in the same redo transaction.
+
+Indexed volumes support files up to 128 MiB. AArch64 file descriptors accept
+up to 64 KiB per write to v7. Each successful write commits independently.
+After an interruption, replay preserves completed writes and restores either
+the prior or committed state of the interrupted operation. The host scale
+test uses a dense 128 MiB file. The guest test writes 2 MiB in bounded chunks,
+extends a sparse tail to 128 MiB, and checks the recovered image with an
+independent SHA-256 implementation.
+
+`unsnapshot /data/checkpoint` detaches a snapshot created on the indexed
+format. The detach and durable deletion marker commit together. Later
+transactions reclaim descendants and keep extents referenced by surviving
+files. A writable mount or `fsck-v7 --replay` resumes pending reclamation.
+Offline checks reject inconsistent indexes and bitmaps on indexed volumes.
+The existing reconstruction repair flow remains available for older layouts.
+
+`python scripts/fsck-exchange.py IMAGE` opens a regular image read-only and
+checks the third MBR slot for the `/exchange` FAT32 volume. It validates both
+FAT copies, cluster ownership, directory records, and file-length agreement.
+[Host scale and interruption tests](../tests/ourfs_v7_scale_host.c) ·
+[QEMU capacity test](../scripts/test-v7-capacity.py) ·
+[Exchange consistency checker](../scripts/fsck-exchange.py)
+
 Create, replace, truncate, unlink and rename publish inode and allocation
 changes through the redo journal. A reflink publishes a second inode pointing
 to the same immutable extent tree or leaf chain. Updating either file allocates
-fresh blocks before committing the replacement. Writes support files up to
-16 MiB, subject to free space and journal capacity for bitmap changes. The
+fresh blocks before committing the replacement. Writes on the original
+layout support files up to 16 MiB, subject to free space and journal capacity for bitmap changes. The
 writer keeps blocks referenced by the committed inode and bitmap intact
 until publication. Unlink and truncation reclaim unreferenced blocks.
 Checked files up to eight blocks (32 KiB) write a single extent leaf, while

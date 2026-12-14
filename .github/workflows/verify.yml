@@ -98,6 +98,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-v7-scale.py $releaseImage --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-v7-capacity.py $releaseImage --host-compiler $env:OUROS_HOST_CC
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-fsck-exchange.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Remove-Item -LiteralPath $releaseImage
           python scripts/test-toolchain-qemu.py --fixtures build/handoff-test/toolchain-fixtures
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -156,6 +156,18 @@ interchange. Use disposable sparse images and retain prior-format fixtures.
 | 69 | Add resumable deletion and allocation reclamation for large snapshot trees. | A multi-transaction snapshot is removed from the namespace atomically. Cuts during reclamation resume safely, free only unreachable blocks, and leave live reflinks readable with matching hashes. |
 | 70 | Add a read-only FAT32 consistency checker for `/exchange` images. | Independent fixtures detect inconsistent FAT mirrors, cross-linked or cyclic chains, and invalid directory records. Healthy exchange images pass, and running the checker leaves every input image hash unchanged. |
 
+The host test created and reopened a 10,000-entry directory. An indexed
+lookup used 37 sector reads against 2,680 in the legacy scan benchmark.
+The same suite covers 128 MiB files and cut points during inode growth,
+positioned writes, and snapshot removal. The FAT32 checker passes factory
+exchange images and detects corrupt mirrors, cycles, cross-links, and
+invalid directory records without modifying the input files.
+[Indexed format and recovery](ourfs-v7.md) ·
+[FAT32 checker tests](../scripts/test-fsck-exchange.py)
+
+[Pi 5 A/B acceptance ZIP](../image_files/OurOS-Pi5-header-v7-capacity.zip) ·
+[AArch64 QEMU ZIP](../image_files/OurOS-QEMU-AArch64-v7-capacity.zip)
+
 Do 66 before 67. Start 69 with the existing snapshot fixtures, then repeat the
 recovery run on the larger volumes from 66–68.
 

@@ -61,7 +61,7 @@ def identity(target, disk, files, revision):
         if header[:8] != b"OUROSFV7":
             raise ValueError("release disk must contain OurFS v7")
         features = struct.unpack_from("<Q", header, 64)[0]
-        if features not in (3, 7):
+        if features not in (3, 7, 11, 15):
             raise ValueError("unexpected release filesystem features")
         for slot in (0, 3) if is_ab else (0,):
             boot = FAT["Fat"](stream, *slots[slot][1:])

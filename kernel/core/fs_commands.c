@@ -33,9 +33,20 @@ bool filesystem_command(const char *line)
     if (!same(verb,"pwd") && !same(verb,"ls") && !same(verb,"cd") && !same(verb,"cat") &&
         !same(verb,"mkdir") && !same(verb,"touch") && !same(verb,"write") && !same(verb,"rm") &&
         !same(verb,"rmdir") && !same(verb,"fsinfo") && !same(verb,"mv") && !same(verb,"replace") &&
-        !same(verb,"reflink") && !same(verb,"snapshot") && !same(verb,"stat")) { return false; }
+        !same(verb,"reflink") && !same(verb,"snapshot") && !same(verb,"unsnapshot") && !same(verb,"stat")) { return false; }
     struct ramfs_stats stats=ramfs_get_stats();
     if (!stats.ready) { report(FS_NOT_READY); return true; }
+    if (same(verb,"unsnapshot")) {
+        char snapshot[RAMFS_PATH_MAX];
+        int valid=word(&p,snapshot,sizeof(snapshot));spaces(&p);
+        if (valid==1 && !*p) {
+            enum fs_result result=vfs_data_snapshot_remove(cwd,snapshot);
+            if (result==FS_OK) { console_write("Snapshot removed.\n"); }
+            else { report(result); }
+        }
+        else { console_write("Usage: unsnapshot <snapshot>\n"); }
+        return true;
+    }
     if (same(verb,"mv") || same(verb,"replace") || same(verb,"reflink") || same(verb,"snapshot")) {
         char from[RAMFS_PATH_MAX],to[RAMFS_PATH_MAX];
         if (word(&p,from,sizeof(from))!=1 || word(&p,to,sizeof(to))!=1) { goto move_usage; }

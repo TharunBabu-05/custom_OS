@@ -72,6 +72,7 @@ unsigned kfile_close_on_exec(uint64_t owner);
 unsigned kfile_count(void);
 /* VFS calls this only after canonicalizing a mutation's target. */
 bool kfile_path_busy(const char *canonical,bool removing_directory);
+bool kfile_v7_stream(uint64_t owner,uint64_t handle);
 bool kfile_unlink_busy(const char *canonical);
 bool kfile_slice_namespace(const char *path,uint64_t call,const char *data,size_t bytes,
                            unsigned mask,uint64_t timestamp,enum fs_result *result);

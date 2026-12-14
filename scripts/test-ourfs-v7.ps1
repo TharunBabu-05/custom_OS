@@ -9,4 +9,9 @@ try {
     if ($LASTEXITCODE) { throw 'OurFS v7 journal test compilation failed' }
     & (Resolve-Path -LiteralPath $exe).Path
     if ($LASTEXITCODE) { throw 'OurFS v7 journal tests failed' }
+    $scale='build/journal-tests/ourfs-v7-scale.exe'
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Wmissing-prototypes -Iinclude tests/ourfs_v7_scale_host.c filesystem/ourfs_v7.c drivers/storage/block.c lib/sha256.c -o $scale
+    if ($LASTEXITCODE) { throw 'OurFS v7 scale test compilation failed' }
+    & (Resolve-Path -LiteralPath $scale).Path
+    if ($LASTEXITCODE) { throw 'OurFS v7 scale tests failed' }
 } finally { Pop-Location }

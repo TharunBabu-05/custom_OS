@@ -32,7 +32,7 @@ def data_partition(mbr, disk_sectors):
     return data[0]
 
 
-def format_copy(source, destination, inodes, sentinel=None, *, data_mib=None, path_cow=False):
+def format_copy(source, destination, inodes, sentinel=None, *, data_mib=None, path_cow=False, large_index=False):
     if not source.is_file() or destination.suffix.lower() != ".img":
         raise ValueError("Use a regular input image and a new .img output")
     with source.open("rb") as original:
@@ -60,7 +60,7 @@ def format_copy(source, destination, inodes, sentinel=None, *, data_mib=None, pa
             raise ValueError("Inode table does not fit this partition")
         if sentinel is not None:
             name, payload = sentinel
-            if inodes < 2 or data+2 > blocks or not 0 < len(payload) <= BLOCK_SECTORS*SECTOR:
+            if inodes < 2 or data+2+int(large_index) > blocks or not 0 < len(payload) <= BLOCK_SECTORS*SECTOR:
                 raise ValueError("Sentinel does not fit the volume")
             if not name or len(name) >= 64 or b"/" in name or b"\0" in name:
                 raise ValueError("Invalid sentinel name")
@@ -87,7 +87,7 @@ def format_copy(source, destination, inodes, sentinel=None, *, data_mib=None, pa
                 disk.write(payload)
 
             put(0,struct.pack("<8s8Q",b"OUROSFV7",blocks,INODE_START,bitmap,data,inodes,
-                              JOURNAL_START,JOURNAL_SECTORS,7 if path_cow else 3))
+                              JOURNAL_START,JOURNAL_SECTORS,3 | (4 if path_cow else 0) | (8 if large_index else 0)))
             put(INODE_START*BLOCK_SECTORS,struct.pack("<QQ",2,1))
             used = data
             if sentinel is not None:
@@ -100,6 +100,19 @@ def format_copy(source, destination, inodes, sentinel=None, *, data_mib=None, pa
                 put(data*BLOCK_SECTORS, struct.pack("<5Q", 0, 1, 0, data+1, 1)+hashlib.sha256(block).digest())
                 put((data+1)*BLOCK_SECTORS, block)
                 used += 2
+                if large_index:
+                    name_hash = ((2166136261 ^ 1)*16777619)&0xffffffff
+                    for char in name:
+                        name_hash = ((name_hash ^ char)*16777619)&0xffffffff
+                    bucket = (name_hash ^ (name_hash >> 16))&2047
+                    root = bytearray(SECTOR)
+                    struct.pack_into("<QQ", root, 0, 2, 1)
+                    struct.pack_into("<Q", root, 72, used)
+                    put(INODE_START*BLOCK_SECTORS, root)
+                    table = bytearray(BLOCK_SECTORS*SECTOR)
+                    struct.pack_into("<H", table, bucket*2, 2)
+                    put(used*BLOCK_SECTORS, table)
+                    used += 1
             put(bitmap*BLOCK_SECTORS,((1 << used)-1).to_bytes((used+7)//8,"little"))
     return first,blocks
 
@@ -111,10 +124,11 @@ if __name__ == "__main__":
     parser.add_argument("--inodes",type=int,default=32)
     parser.add_argument("--data-mib",type=int,help="Set the size of the last /data partition in MiB")
     parser.add_argument("--path-cow",action="store_true",help="Enable shared subtree updates for reflinked files")
+    parser.add_argument("--large-index",action="store_true",help="Enable the extended inode and directory indexes")
     args = parser.parse_args()
     try:
         start,blocks = format_copy(args.source,args.destination,args.inodes,
-                                   data_mib=args.data_mib,path_cow=args.path_cow)
+                                   data_mib=args.data_mib,path_cow=args.path_cow,large_index=args.large_index)
     except (OSError,ValueError) as error:
         parser.exit(1,f"mkfs-v7: {error}\n")
     home = INODE_START*BLOCK_SECTORS

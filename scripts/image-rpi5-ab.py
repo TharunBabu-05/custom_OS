@@ -415,7 +415,7 @@ def verify_acceptance(image):
         magic, blocks, inode_start, bitmap, first_data, inodes, journal, journal_size, features = struct.unpack_from(
             "<8s8Q", read(source, data[1]))
         if (magic != b"OUROSFV7" or blocks != data[2]//8 or inode_start != 10 or journal != 8 or
-                journal_size != 57 or features != 3 or not 2 <= inodes <= 4096 or
+                journal_size != 57 or features not in (3, 15) or not 2 <= inodes <= 4096 or
                 bitmap != inode_start+inodes or first_data != bitmap+(blocks+32767)//32768 or first_data+1 >= blocks):
             raise ValueError("incompatible acceptance OurFS v7 layout")
         sentinel_inode = read(source, data[1]+(inode_start+1)*8)
@@ -477,14 +477,15 @@ def stage_release(args):
     print("PASS: signature and SHA-256 verified, slot B staged, and all bytes outside B preserved.")
 
 
-def package(source, destination, acceptance=False):
+def package(source, destination, acceptance=False, large_index=False):
     destination.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         image = Path(tmp) / (destination.stem + ".img")
         if acceptance:
             format_v7 = runpy.run_path(str(Path(__file__).with_name("mkfs-v7.py")))["format_copy"]
             v7 = Path(tmp) / "base-v7.img"
-            format_v7(source, v7, 32, sentinel=(b"acceptance.txt", SENTINEL))
+            format_v7(source, v7, 32, sentinel=(b"acceptance.txt", SENTINEL),
+                      data_mib=192 if large_index else None, path_cow=large_index, large_index=large_index)
             source = v7
         generate(source,image,acceptance)
         if acceptance:
@@ -525,7 +526,10 @@ if __name__ == "__main__":
     parser.add_argument("source",type=Path)
     parser.add_argument("archive",type=Path)
     parser.add_argument("--acceptance",action="store_true",help="Add fresh v7 /data, installer state and disposable signed releases.")
+    parser.add_argument("--large-index",action="store_true",help="Use a 192 MiB indexed v7 /data in the acceptance image.")
     args=parser.parse_args()
     if args.archive.suffix.lower() != ".zip" or not args.source.is_file() or args.source.resolve()==args.archive.resolve():
         parser.error("provide a regular input image and a separate .zip output path")
-    package(args.source,args.archive,args.acceptance)
+    if args.large_index and not args.acceptance:
+        parser.error("--large-index requires --acceptance")
+    package(args.source,args.archive,args.acceptance,args.large_index)

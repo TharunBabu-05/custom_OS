@@ -444,7 +444,7 @@ static void command(const char *line)
         console_write("bootslot (firmware boot observation) | overlaymount [NAME]\n");
         console_write("osstatus osinstall osupgrade oscommit osrollback osrecover\n");
         console_write("datawrite on | datawrite deferred (enable writes on mounted v6 storage)\n");
-        console_write("overlaymount | reflink <source> <target> | snapshot <source> <target>\n");
+        console_write("overlaymount | reflink <source> <target> | snapshot <source> <target> | unsnapshot <snapshot>\n");
         console_write("datahistory /data/PATH | datarecover /data/OLD /data/NEW (v5)\n");
         console_write("heapinfo heaptest heapvmtest heapalloc <bytes> heapfree <slot>\n");
         console_write("cryptotest (published vectors) rngtest (manual hardware source, no sample output)\n");

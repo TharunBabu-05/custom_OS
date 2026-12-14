@@ -82,6 +82,8 @@ bool vfs_data_failed(void);
 bool vfs_data_mounted(void);
 bool vfs_data_v7(void);
 enum fs_result vfs_data_snapshot(const char *cwd,const char *source,const char *target);
+enum fs_result vfs_data_snapshot_remove(const char *cwd,const char *path);
+enum fs_result vfs_v7_readdir(const char *absolute,unsigned index,ramfs_emit,void *);
 enum fs_result vfs_data_snapshot_in(const char *root,const char *cwd,const char *source,const char *target);
 struct ourfs_v7_repair_report;
 enum fs_result vfs_data_v7_check(void);

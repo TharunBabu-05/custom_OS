@@ -318,7 +318,7 @@ size_t vfs_write_limit(const char *path)
     struct fat32_volume *volume;
     if (path && fat_path(path,&volume)) { return volume->writable && !volume->failed ? VFS_BOOT_FILE_MAX : 0; }
     if (vfs_on_extents(path)) { return extents.writable ? DATA_EXTENT_WRITE_MAX : 0; }
-    if (vfs_data_v7() && path && data_path(path)) { return v7_writable && !v7_failed ? OURFS_V7_WRITE_MAX : 0; }
+    if (vfs_data_v7() && path && data_path(path)) { return v7_writable && !v7_failed ? ourfs_v7_write_limit(&v7) : 0; }
     return path && data_path(path) ? data_volume.ready ? data_volume.file_bytes : 0 : RAMFS_FILE_MAX;
 }
 bool vfs_on_extents(const char *path) { return extents.generation && data_path(path); }
@@ -331,6 +331,15 @@ static enum fs_result validate_v7(const struct ourfs_v7_volume *volume)
     enum fs_result r=ourfs_v7_validate(volume,workspace,needed);
     (void)kfree(workspace);
     return r;
+}
+
+static enum fs_result resume_v7(const struct ourfs_v7_volume *volume)
+{
+    if (!(volume->features&OURFS_V7_LARGE_INDEX)) { return FS_OK; }
+    struct ourfs_v7_mutation *work=kmalloc(sizeof(*work));
+    if (!work) { return FS_NO_MEMORY; }
+    enum fs_result r=ourfs_v7_resume(volume,work);
+    (void)kfree(work);return r;
 }
 
 static enum fs_result mount_v7(const struct block_device *device)
@@ -350,6 +359,7 @@ static enum fs_result mount_v7(const struct block_device *device)
     bool pending;
     r=ourfs_v7_check(&volume.journal,&pending);
     if (r==FS_OK && pending) { r=ourfs_v7_replay(&volume.journal); }
+    if (r==FS_OK) { r=resume_v7(&volume); }
     if (r==FS_OK) { r=validate_v7(&volume); }
     if (r==FS_OK) { v7=volume; }
     return r;
@@ -357,6 +367,15 @@ static enum fs_result mount_v7(const struct block_device *device)
 
 static enum fs_result repair_v7(const struct ourfs_v7_volume *volume,struct ourfs_v7_repair_report *report)
 {
+    if (volume->features&OURFS_V7_LARGE_INDEX) {
+        bool pending;
+        enum fs_result r=ourfs_v7_check(&volume->journal,&pending);
+        if (r==FS_OK && pending) { r=ourfs_v7_replay(&volume->journal); }
+        if (r==FS_OK) { r=resume_v7(volume); }
+        if (r!=FS_OK) { return r; }
+        *report=(struct ourfs_v7_repair_report){.journal_replayed=pending};
+        return validate_v7(volume);
+    }
     enum fs_result r=FS_NO_SPACE;
     for (unsigned attempt=0;attempt<2 && r==FS_NO_SPACE;++attempt) {
         size_t needed=ourfs_v7_workspace(volume);
@@ -406,7 +425,30 @@ static struct ourfs_v7_volume v7_request(void)
     return volume;
 }
 
-enum v7_operation { V7_REPLACE,V7_PATCH,V7_MKDIR,V7_REMOVE,V7_RENAME,V7_CLONE,V7_SNAPSHOT,V7_CHMOD,V7_CHOWN };
+static struct { char path[RAMFS_PATH_MAX];unsigned next,cursor; } v7_directory;
+
+static void discard_entry(const char *name,bool dir,size_t bytes,void *ctx)
+{ (void)name;(void)dir;(void)bytes;(void)ctx; }
+
+enum fs_result vfs_v7_readdir(const char *absolute,unsigned index,ramfs_emit emit,void *context)
+{
+    const char *path=data_path(absolute);
+    if (!path || !vfs_data_v7() || !emit) { return FS_BAD_ARGUMENT; }
+    struct ourfs_v7_volume volume=v7_request();
+    if (!same(path,v7_directory.path) || index<v7_directory.next) {
+        size_t bytes=0;while (path[bytes]) { ++bytes; }
+        memcpy(v7_directory.path,path,bytes+1);
+        v7_directory.next=0;v7_directory.cursor=2;
+    }
+    for (;v7_directory.next<=index;++v7_directory.next) {
+        bool wanted=v7_directory.next==index;
+        enum fs_result r=ourfs_v7_next(&volume,path,&v7_directory.cursor,wanted ? emit : discard_entry,context);
+        if (r!=FS_OK) { return r; }
+    }
+    return FS_OK;
+}
+
+enum v7_operation { V7_REPLACE,V7_PATCH,V7_MKDIR,V7_REMOVE,V7_RENAME,V7_CLONE,V7_SNAPSHOT,V7_UNSNAPSHOT,V7_CHMOD,V7_CHOWN };
 static enum fs_result v7_mutate(enum v7_operation operation,const char *path,const char *target,
                                 uint64_t size,uint64_t offset,const void *bytes,size_t length,bool option)
 {
@@ -414,6 +456,7 @@ static enum fs_result v7_mutate(enum v7_operation operation,const char *path,con
     if (volume.uid && !(volume.features&OURFS_V7_OWNERS)) { return FS_ACCESS; }
     if (v7_failed) { return FS_IO; }
     if (!v7_writable) { return FS_READ_ONLY; }
+    v7_directory.path[0]=0;
     /* Persistent VFS mutations are serialized by the boot CPU. */
     struct ourfs_v7_mutation *work=kmalloc(sizeof(*work));
     if (!work) { return FS_NO_MEMORY; }
@@ -424,6 +467,7 @@ static enum fs_result v7_mutate(enum v7_operation operation,const char *path,con
     case V7_RENAME: result=ourfs_v7_rename(&volume,work,path,target,option);break;
     case V7_CLONE: result=ourfs_v7_reflink(&volume,work,path,target);break;
     case V7_SNAPSHOT: result=ourfs_v7_snapshot(&volume,work,path,target);break;
+    case V7_UNSNAPSHOT: result=ourfs_v7_snapshot_remove(&volume,work,path);break;
     case V7_CHMOD: result=ourfs_v7_chmod(&volume,work,path,(unsigned)size);break;
     case V7_CHOWN: result=ourfs_v7_chown(&volume,work,path,(unsigned)size,(unsigned)offset);break;
     default: result=ourfs_v7_replace(&volume,work,path,size,offset,bytes,length,operation==V7_PATCH);break;
@@ -461,6 +505,19 @@ enum fs_result vfs_data_snapshot_in(const char *root,const char *cwd,const char 
 
 enum fs_result vfs_data_snapshot(const char *cwd,const char *source,const char *target)
 { return vfs_data_snapshot_in("/",cwd,source,target); }
+
+enum fs_result vfs_data_snapshot_remove(const char *cwd,const char *path)
+{
+    if (!vfs_data_v7()) { return FS_UNSUPPORTED; }
+    char absolute[RAMFS_PATH_MAX];bool directory;
+    enum fs_result r=vfs_resolve(cwd,path,absolute,&directory);
+    if (r!=FS_OK) { return r; }
+    if (!directory || !data_path(absolute)) { return FS_NOT_DIR; }
+    if (kfile_path_busy(absolute,true)) { return FS_BUSY; }
+    r=v7_mutate(V7_UNSNAPSHOT,data_path(absolute),NULL,0,0,NULL,0,false);
+    if (r==FS_OK) { watch_emit(UOS_FS_DELETE,absolute,NULL); }
+    return r;
+}
 
 enum fs_result vfs_mount_data(const struct block_device *device)
 {
@@ -1705,7 +1762,7 @@ enum fs_result vfs_volume_info(const char *path,struct vfs_volume_info *out)
         else { info.flags=VFS_READONLY; }
     } else if (vfs_data_v7() && data_path(path)) {
         info.type=VFS_SNAPSHOT;info.version=7;info.nodes=ourfs_v7_total_inodes(&v7);
-        if (v7_writable && !v7_failed) { info.max_write_bytes=OURFS_V7_WRITE_MAX; }
+        if (v7_writable && !v7_failed) { info.max_write_bytes=ourfs_v7_write_limit(&v7); }
         else { info.flags=VFS_READONLY; }
     } else if (data_path(path)) {
         info.type=VFS_SNAPSHOT;info.version=data_volume.version;info.max_write_bytes=data_volume.file_bytes;info.nodes=data_volume.files;

@@ -38,11 +38,17 @@ static int64_t path_call(struct process *p,struct exception_frame *f)
         q.entry.bytes=bytes;q.entry.type=dir ? UOS_DIRECTORY : UOS_FILE;
     } else {
         _Static_assert((int)UOS_DIRECTORY_ENTRIES==(int)DATA_EXTENT_NODES,"extent directory bound");
-        if (!dir || f->x[2]>(vfs_on_extents(absolute) ? UOS_DIRECTORY_ENTRIES : 1023)) { return UOS_ERROR; }
+        bool v7=vfs_on_v7(absolute);
+        if (!dir || f->x[2]>(v7 ? UOS_V7_DIRECTORY_ENTRIES : vfs_on_extents(absolute) ? UOS_DIRECTORY_ENTRIES : 1023)) { return UOS_ERROR; }
         q.wanted=f->x[2];
         bool root_listing=root && proc_length(root)==proc_length(absolute) && proc_ancestor(root,absolute);
         if (root_listing) { directory_entry("proc",true,0,&q); }
-        if (fuse_path(absolute)) {
+        if (v7 && !root_listing) {
+            unsigned index=(unsigned)q.wanted;q.wanted=0;
+            enum fs_result r=vfs_v7_readdir(absolute,index,directory_entry,&q);
+            if (r!=FS_OK && r!=FS_NOT_FOUND) { return UOS_ERROR; }
+            if (q.bad) { return UOS_ERROR; }
+        } else if (fuse_path(absolute)) {
             if (fuse_readdir(absolute,q.wanted,&q.entry,&q.found)!=FS_OK) { return UOS_ERROR; }
         } else if (vfs_list(absolute,root_listing ? rooted_directory_entry : directory_entry,&q)!=FS_OK || q.bad) { return UOS_ERROR; }
         if (!q.found) { return 0; }
@@ -340,10 +346,14 @@ int64_t syscall_file(struct process *p,struct exception_frame *f)
     }
     case UOS_SYS_WRITE_FILE:case UOS_SYS_PWRITE: {
         bool positioned=f->x[8]==UOS_SYS_PWRITE;
-        if (c>sizeof(buffer)) { return UOS_ERROR; }if (!proc_user_range(p,b,(size_t)c,false)) { return UOS_EFAULT; }
-        proc_user_copy(p,b,buffer,(size_t)c,false);
-        r=positioned ? kfile_pwrite(p->owner,a,buffer,(size_t)c,f->x[3],&count) :
-                      kfile_write(p->owner,a,buffer,(size_t)c,&count);
+        if (c>UOS_V7_STREAM_BYTES || (c>sizeof(buffer) && !kfile_v7_stream(p->owner,a))) { return UOS_ERROR; }
+        if (!proc_user_range(p,b,(size_t)c,false)) { return UOS_EFAULT; }
+        void *payload=c<=sizeof(buffer) ? buffer : kvmalloc((size_t)c);
+        if (!payload) { return UOS_ENOMEM; }
+        proc_user_copy(p,b,payload,(size_t)c,false);
+        r=positioned ? kfile_pwrite(p->owner,a,payload,(size_t)c,f->x[3],&count) :
+                      kfile_write(p->owner,a,payload,(size_t)c,&count);
+        if (payload!=buffer) { (void)kfree(payload); }
         return r==FS_OK ? (int64_t)count : proc_file_error(r,positioned);
     }
     case UOS_SYS_FTRUNCATE:

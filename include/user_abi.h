@@ -275,6 +275,7 @@ enum { UOS_RANDOM_MAX=64 };
  * index is a fresh traversal, not a stable cursor across filesystem edits. */
 struct uos_entry { uint64_t bytes;uint32_t type,reserved;char name[32]; };
 enum { UOS_DIRECTORY_ENTRIES=4096 };
+enum { UOS_V7_DIRECTORY_ENTRIES=12624,UOS_V7_STREAM_BYTES=64*1024 };
 /* Empty path keeps the terminal/default stream. Output creates a new file;
  * existing files are refused. Paths are relative to the spawning process. */
 struct uos_stdio { char input[256],output[256]; };

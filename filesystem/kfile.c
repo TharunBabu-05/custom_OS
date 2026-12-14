@@ -714,6 +714,12 @@ static enum fs_result write_at(uint64_t owner,uint64_t handle,const void *buffer
     }
     return r;
 }
+bool kfile_v7_stream(uint64_t owner,uint64_t handle)
+{
+    struct descriptor *fd=lookup(owner,handle);
+    return fd && (fd->flags&KFILE_WRITE) && vfs_on_v7(fd->file->path);
+}
+
 enum fs_result kfile_write(uint64_t owner,uint64_t handle,const void *buffer,size_t length,size_t *count)
 { return write_at(owner,handle,buffer,length,0,false,false,count); }
 enum fs_result kfile_pwrite(uint64_t owner,uint64_t handle,const void *buffer,size_t length,uint64_t offset,size_t *count)

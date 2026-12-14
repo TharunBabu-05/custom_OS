@@ -985,6 +985,13 @@ static enum fs_result mount_data_v7(void)
         if (result==FS_OK) { x86_console_print("PASS: x86_64 replayed the OurFS v7 redo journal.\n"); }
     }
     if (result!=FS_OK) { return result; }
+    if (volume.features&OURFS_V7_LARGE_INDEX) {
+        struct ourfs_v7_mutation *work=kheap_alloc(sizeof(*work));
+        if (!work) { return FS_NO_MEMORY; }
+        result=ourfs_v7_resume(&volume,work);
+        (void)kheap_free(work);
+        if (result!=FS_OK) { return result; }
+    }
     size_t needed=ourfs_v7_workspace(&volume);
     void *workspace=needed ? kheap_alloc(needed) : NULL;
     if (needed && !workspace) { return FS_NO_MEMORY; }
@@ -1102,7 +1109,7 @@ static int64_t data_io_path(struct process *p,const struct x86_frame *frame,cons
             if (!file->writable || !(file->flags&UOS_WRITE)) { return UOS_EACCES; }
             if (c>PAGE) { return UOS_EFAULT; }
             if (!c) { return 0; }
-            uint32_t max_bytes=file->v7 ? OURFS_V7_WRITE_MAX : DATA_V5_FILE_BYTES;
+            uint32_t max_bytes=file->v7 ? (uint32_t)ourfs_v7_write_limit(&data_v7) : DATA_V5_FILE_BYTES;
             uint32_t at=(file->flags&UOS_APPEND) ? file->size : file->cursor;
             if (at>max_bytes || c>max_bytes-at) { return UOS_ENOSPC; }
             uint32_t needed=at+(uint32_t)c;
@@ -1198,7 +1205,7 @@ static int64_t data_io_path(struct process *p,const struct x86_frame *frame,cons
             if (result==FS_OK && (c&UOS_EXCL)) { x86_unlock(fg);return UOS_EEXIST; }
             if (result==FS_NOT_FOUND && !(c&UOS_CREATE)) { x86_unlock(fg);return UOS_ENOENT; }
             if (result!=FS_OK && result!=FS_NOT_FOUND) { x86_unlock(fg);return data_result(result); }
-            uint32_t max_bytes=v7 ? OURFS_V7_WRITE_MAX : DATA_V5_FILE_BYTES;
+            uint32_t max_bytes=v7 ? (uint32_t)ourfs_v7_write_limit(&data_v7) : DATA_V5_FILE_BYTES;
             if (result==FS_OK && !(c&UOS_TRUNC)) {
                 size_t got=0;
                 if (!v7) {
@@ -1273,7 +1280,7 @@ static int64_t data_io_path(struct process *p,const struct x86_frame *frame,cons
         bool replace=frame->rax==UOS_SYS_REPLACE;
         void *payload=NULL;
         if (replace) {
-            if (d>OURFS_V7_WRITE_MAX) { x86_unlock(fg);return UOS_EFAULT; }
+            if (d>ourfs_v7_write_limit(&data_v7)) { x86_unlock(fg);return UOS_EFAULT; }
             payload=kheap_alloc(d ? (size_t)d : 1);
             if (!payload) { x86_unlock(fg);return UOS_ENOMEM; }
             if (d && !copy_from_user(p->mm,payload,c,(size_t)d)) {

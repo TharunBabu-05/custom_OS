@@ -288,6 +288,27 @@ static int v7_large(void)
     return 0;
 }
 
+static int v7_stream(void)
+{
+    const uint64_t length=128u*1024u*1024u;
+    unsigned char *buffer=malloc(UOS_V7_STREAM_BYTES);
+    int64_t fd=uos_open("/data/stream",UOS_READ|UOS_WRITE|UOS_CREATE|UOS_TRUNC);
+    if (!buffer || fd<0) { free(buffer);return 122; }
+    bool ok=true;
+    for (unsigned i=0;i<32 && ok;++i) {
+        memset(buffer,(int)(i+1),UOS_V7_STREAM_BYTES);
+        ok=uos_pwrite((uint64_t)fd,buffer,UOS_V7_STREAM_BYTES,(uint64_t)i*UOS_V7_STREAM_BYTES)==UOS_V7_STREAM_BYTES;
+    }
+    free(buffer);
+    char tail[4];
+    ok=ok && uos_pwrite((uint64_t)fd,"tail",4,length-4)==4 && !uos_ftruncate((uint64_t)fd,length-2) &&
+        !uos_ftruncate((uint64_t)fd,length) && uos_pread((uint64_t)fd,tail,sizeof(tail),length-4)==sizeof(tail) &&
+        !memcmp(tail,"ta\0\0",4);
+    if (uos_close((uint64_t)fd) || !ok || uos_sync()) { return 123; }
+    uos_puts("PASS: bounded writes and a 128 MiB sparse file\n");
+    return 0;
+}
+
 static int v7_mapping(const char *mode)
 {
     const char *path="/data/mapped";
@@ -391,6 +412,7 @@ int app_main(void)
     }
     if (uos_argc()!=2 || uos_arg(1,mode,sizeof(mode))<=0) { return 2; }
     if (!strcmp(mode,"v7-large")) { return v7_large(); }
+    if (!strcmp(mode,"v7-stream")) { return v7_stream(); }
     if (!strcmp(mode,"v7-fsync-io")) { return v7_mapping_fault(true); }
     if (!strcmp(mode,"v7-msync-io")) { return v7_mapping_fault(false); }
     if (!strcmp(mode,"v7-map-fsync") || !strcmp(mode,"v7-map-msync") || !strcmp(mode,"v7-map-full")) {

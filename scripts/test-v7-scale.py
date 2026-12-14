@@ -28,7 +28,7 @@ def read_file(image, name):
         base = struct.unpack("<I", read_at(disk, 470, 4))[0]*SECTOR
         magic, blocks, table, _, data, count, _, _, features = struct.unpack(
             "<8s8Q", read_at(disk, base, 72))
-        if magic != b"OUROSFV7" or features != 7:
+        if magic != b"OUROSFV7" or features not in (7, 15):
             raise ValueError("Wrong fixture format")
         inode = None
         for n in range(1, count):
@@ -39,7 +39,7 @@ def read_file(image, name):
         if inode is None:
             raise ValueError(f"Missing {name}")
         kind, parent, size, root = struct.unpack_from("<4Q", inode)
-        if kind != 1 or parent != 1 or size > 16*1024*1024:
+        if kind != 1 or parent != 1 or size > 128*1024*1024:
             raise ValueError("Unexpected fixture inode")
         out = bytearray(size)
 

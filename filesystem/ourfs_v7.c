@@ -136,18 +136,19 @@ enum { V7_REGULAR=1,V7_DIRECTORY=2,V7_STAGED_REGULAR=3,V7_STAGED_DIRECTORY=4,
        V7_BLOCK_BYTES=OURFS_V7_BLOCK_SECTORS*OURFS_V7_SECTOR };
 enum { INODE_MODE=96,INODE_UID=104,INODE_GID=112,MODE_PRESENT=01000,
        INODE_STAGE_ORIGIN=120,INODE_STAGE_DONE=128,INODE_STAGE_CURSOR=136,
-       INODE_RADIX=144 };
-enum { ROOT_STAGE_ROOT=128,ROOT_STAGE_PARENT=136,ROOT_STAGE_SOURCE=144,ROOT_STAGE_CURSOR=152,
+       INODE_RADIX=144,INODE_NAME_NEXT=152,INODE_SNAPSHOT=160 };
+enum { ROOT_FREE_HINT=40,ROOT_DELETE=48,ROOT_EXT_EXTRA=56,ROOT_DIR_INDEX=72,ROOT_STAGE_ROOT=128,ROOT_STAGE_PARENT=136,ROOT_STAGE_SOURCE=144,ROOT_STAGE_CURSOR=152,
        ROOT_EXT_COUNT=160,ROOT_EXT_INDIRECT=168,ROOT_EXT_DIRECT=176,
        ROOT_DIRECT_EXT=(OURFS_V7_SECTOR-ROOT_EXT_DIRECT)/8,
        IND_ENTRIES_PER_SEC=OURFS_V7_SECTOR/8,
-       IND_ENTRIES_MAX=OURFS_V7_BLOCK_SECTORS*IND_ENTRIES_PER_SEC };
+       IND_ENTRIES_MAX=OURFS_V7_BLOCK_SECTORS*IND_ENTRIES_PER_SEC,IND_GROUPS=3, LARGE_INODES=12624 };
 enum { PARENT_ID_MASK=0x3fffu,PARENT_STAGE_BIT=0x4000u,PARENT_DIR_BIT=0x8000u };
 /* Bit 63 set prevents an index magic signature from ever matching a valid leaf next-block number. */
 static const unsigned char idx_magic[8]={'O','U','R','I','D','X','7',0x80};
 _Static_assert(V7_INDEX_HDR+OURFS_V7_INDEX_ROWS*V7_INDEX_ROW<=OURFS_V7_SECTOR,"index node fits one sector");
 _Static_assert(ROOT_EXT_DIRECT+ROOT_DIRECT_EXT*8==OURFS_V7_SECTOR,"root extension slots fill sector");
 _Static_assert((unsigned)OURFS_V7_INODES<=(unsigned)PARENT_ID_MASK,"inode IDs fit parent reachability table");
+_Static_assert((unsigned)LARGE_INODES<=(unsigned)PARENT_ID_MASK,"extended inode IDs fit parent reachability table");
 
 static bool valid_range(uint64_t start,uint64_t count,uint64_t first,uint64_t end)
 { return count && start>=first && start<end && count<=end-start; }
@@ -155,7 +156,7 @@ static bool valid_range(uint64_t start,uint64_t count,uint64_t first,uint64_t en
 static bool valid_features(uint64_t features)
 {
     return !features || ((features&OURFS_V7_CHECKED) &&
-        !(features&~(uint64_t)(OURFS_V7_CHECKED|OURFS_V7_OWNERS|OURFS_V7_PATH_COW)));
+        !(features&~(uint64_t)(OURFS_V7_CHECKED|OURFS_V7_OWNERS|OURFS_V7_PATH_COW|OURFS_V7_LARGE_INDEX)));
 }
 
 static uint64_t subtree_span(unsigned level)
@@ -204,8 +205,9 @@ static enum fs_result read_sector_staged(const struct ourfs_v7_volume *v,struct 
 static unsigned max_ext_blocks(const struct ourfs_v7_volume *v)
 {
     if (!v || !v->inode_count || v->inode_count>OURFS_V7_INODES) { return 0; }
-    unsigned avail=(OURFS_V7_INODES-v->inode_count)/OURFS_V7_INODE_EXT_SLOTS;
-    unsigned limit=ROOT_DIRECT_EXT+IND_ENTRIES_MAX;
+    bool large=(v->features&OURFS_V7_LARGE_INDEX)!=0;
+    unsigned avail=((large ? LARGE_INODES : OURFS_V7_INODES)-v->inode_count)/OURFS_V7_INODE_EXT_SLOTS;
+    unsigned limit=ROOT_DIRECT_EXT+IND_ENTRIES_MAX*(large ? IND_GROUPS : 1);
     return avail<limit ? avail : limit;
 }
 
@@ -222,6 +224,12 @@ static unsigned total_inodes_mut(const struct ourfs_v7_volume *v,struct ourfs_v7
 unsigned ourfs_v7_total_inodes(const struct ourfs_v7_volume *v)
 { return total_inodes_mut(v,NULL); }
 
+size_t ourfs_v7_write_limit(const struct ourfs_v7_volume *v)
+{ return v && (v->features&OURFS_V7_LARGE_INDEX) ? OURFS_V7_WRITE_MAX : 16u*1024*1024; }
+
+static unsigned indirect_field(unsigned group)
+{ return group ? ROOT_EXT_EXTRA+(group-1)*8 : ROOT_EXT_INDIRECT; }
+
 static enum fs_result ext_slot_block_mut(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,
                                          const unsigned char *root,uint64_t slot,uint64_t *blk_out)
 {
@@ -229,9 +237,10 @@ static enum fs_result ext_slot_block_mut(const struct ourfs_v7_volume *v,struct 
     if (slot<ROOT_DIRECT_EXT) {
         blk=get64(root+ROOT_EXT_DIRECT+slot*8);
     } else {
-        uint64_t ind=get64(root+ROOT_EXT_INDIRECT);
-        if (ind<v->data || ind>=v->blocks) { return FS_CORRUPT; }
         uint64_t idx=slot-ROOT_DIRECT_EXT;
+        uint64_t ind=get64(root+indirect_field((unsigned)(idx/IND_ENTRIES_MAX)));
+        if (ind<v->data || ind>=v->blocks) { return FS_CORRUPT; }
+        idx%=IND_ENTRIES_MAX;
         uint64_t sec=idx/IND_ENTRIES_PER_SEC,off=(idx%IND_ENTRIES_PER_SEC)*8;
         unsigned char buf[OURFS_V7_SECTOR];
         enum fs_result r=read_sector_staged(v,work,block_lba(v,ind)+sec,buf);
@@ -277,6 +286,9 @@ static enum fs_result inode_at_mut(const struct ourfs_v7_volume *v,struct ourfs_
 static enum fs_result inode_at(const struct ourfs_v7_volume *v,unsigned number,unsigned char *sector)
 { return inode_at_mut(v,NULL,number,sector); }
 
+static enum fs_result mark_inode_index(const struct ourfs_v7_volume *v,const unsigned char *root,
+                                       unsigned ext,unsigned char *bits);
+
 enum fs_result ourfs_v7_volume_open(struct ourfs_v7_volume *out,const struct block_device *device,uint64_t first)
 {
     if (!out || !device || !device->capacity_known || first>=device->sectors) { return FS_BAD_ARGUMENT; }
@@ -315,7 +327,7 @@ static size_t mark_capacity(const struct ourfs_v7_volume *v)
     if (bytes>SIZE_MAX/2) { return 0; }
     size_t bits=(size_t)bytes*(v->features&OURFS_V7_CHECKED ? 2 : 1);
     if (!(v->features&OURFS_V7_PATH_COW)) { return bits; }
-    return v->blocks<=(SIZE_MAX-bits)/2 ? bits+(size_t)v->blocks*2 : 0;
+    return v->blocks<=(SIZE_MAX-bits)/3 ? bits+(size_t)v->blocks*3 : 0;
 }
 
 size_t ourfs_v7_workspace(const struct ourfs_v7_volume *v)
@@ -323,7 +335,7 @@ size_t ourfs_v7_workspace(const struct ourfs_v7_volume *v)
     if (!v || !v->blocks || !v->inode_count || v->inode_count>OURFS_V7_INODES) { return 0; }
     size_t marks=mark_capacity(v);
     unsigned total=ourfs_v7_total_inodes(v);
-    if (!marks || !total || total>OURFS_V7_INODES || marks>SIZE_MAX-total*2u) { return 0; }
+    if (!marks || !total || total>LARGE_INODES || marks>SIZE_MAX-total*2u) { return 0; }
     return marks+total*2u;
 }
 
@@ -336,6 +348,32 @@ static bool set_bit(unsigned char *bits,uint64_t position)
     if (*cell&mask) { return false; }
     *cell|=mask;
     return true;
+}
+
+static enum fs_result mark_inode_index(const struct ourfs_v7_volume *v,const unsigned char *root,
+                                       unsigned ext,unsigned char *bits)
+{
+    for (unsigned i=0;i<ROOT_DIRECT_EXT;++i) {
+        uint64_t block=get64(root+ROOT_EXT_DIRECT+i*8);
+        if (i<ext ? (block<v->data || block>=v->blocks || !set_bit(bits,block)) : block!=0) { return FS_CORRUPT; }
+    }
+    unsigned groups=v->features&OURFS_V7_LARGE_INDEX ? IND_GROUPS : 1;
+    for (unsigned group=0;group<groups;++group) {
+        unsigned first=ROOT_DIRECT_EXT+group*IND_ENTRIES_MAX;
+        uint64_t ind=get64(root+indirect_field(group));
+        if (ext<=first) { if (ind) { return FS_CORRUPT; } continue; }
+        if (ind<v->data || ind>=v->blocks || !set_bit(bits,ind)) { return FS_CORRUPT; }
+        for (unsigned s=0;s<OURFS_V7_BLOCK_SECTORS;++s) {
+            unsigned char row[OURFS_V7_SECTOR];
+            if (block_read(v->device,block_lba(v,ind)+s,row)!=BLOCK_OK) { return FS_IO; }
+            for (unsigned i=0;i<IND_ENTRIES_PER_SEC;++i) {
+                uint64_t block=get64(row+i*8);
+                if (first+s*IND_ENTRIES_PER_SEC+i<ext ?
+                    (block<v->data || block>=v->blocks || !set_bit(bits,block)) : block!=0) { return FS_CORRUPT; }
+            }
+        }
+    }
+    return FS_OK;
 }
 
 enum fs_result ourfs_v7_space_info(const struct ourfs_v7_volume *v,struct ourfs_v7_space *info)
@@ -357,7 +395,7 @@ enum fs_result ourfs_v7_space_info(const struct ourfs_v7_volume *v,struct ourfs_
     return FS_OK;
 }
 
-enum { V7_LOGICAL_BITS=13,V7_DATA_TAG=7 };
+enum { V7_LOGICAL_BITS=16,V7_DATA_TAG=7 };
 _Static_assert(OURFS_V7_WRITE_MAX/V7_BLOCK_BYTES<=1u<<V7_LOGICAL_BITS,"shared extent identity");
 _Static_assert(OURFS_V7_TREE_MAX_LEVEL+1<V7_DATA_TAG,"shared extent tag");
 
@@ -384,12 +422,13 @@ static bool mark_extent(struct extent_marks marks,uint64_t physical,uint64_t log
     if (!marks.owners) { return legacy_shared || set_bit(marks.bits,physical); }
     if (logical>=1u<<V7_LOGICAL_BITS) { return false; }
     unsigned identity=(tag<<V7_LOGICAL_BITS)|(unsigned)logical;
-    unsigned char *owner=marks.owners+physical*2;
+    unsigned char *owner=marks.owners+physical*3;
     if (!set_bit(marks.bits,physical)) {
-        return (unsigned)(owner[0]|(unsigned)owner[1]<<8)==identity;
+        return (unsigned)(owner[0]|(unsigned)owner[1]<<8|(unsigned)owner[2]<<16)==identity;
     }
     owner[0]=(unsigned char)identity;
     owner[1]=(unsigned char)(identity>>8);
+    owner[2]=(unsigned char)(identity>>16);
     return true;
 }
 
@@ -608,12 +647,83 @@ static bool allows(const struct ourfs_v7_volume *v,const unsigned char *inode,un
     return (inode_mode(inode)&requested)==requested;
 }
 
+enum { NAME_BUCKETS=V7_BLOCK_BYTES/2,NAME_BUCKETS_PER_SECTOR=OURFS_V7_SECTOR/2 };
+
+static unsigned name_length(const unsigned char *name)
+{
+    unsigned n=0;
+    while (n<64 && name[n]) { ++n; }
+    return n;
+}
+
+static unsigned name_bucket(unsigned parent,const unsigned char *name,size_t len)
+{
+    uint32_t hash=(2166136261u^parent)*16777619u;
+    for (size_t i=0;i<len;++i) { hash=(hash^name[i])*16777619u; }
+    return (hash^(hash>>16))&(NAME_BUCKETS-1);
+}
+
+static unsigned index_id(const unsigned char *p)
+{ return (unsigned)p[0]|(unsigned)p[1]<<8; }
+
+static void put_index_id(unsigned char *p,unsigned id)
+{ p[0]=(unsigned char)id;p[1]=(unsigned char)(id>>8); }
+
+static enum fs_result indexed_child(const struct ourfs_v7_volume *v,unsigned parent,
+                                     const unsigned char *name,unsigned len,unsigned *id,unsigned char *inode)
+{
+    unsigned char sector[OURFS_V7_SECTOR];
+    if (read_block(v,v->inodes,sector)!=FS_OK) { return FS_IO; }
+    uint64_t index=get64(sector+ROOT_DIR_INDEX);
+    if (!index) { return FS_NOT_FOUND; }
+    if (index<v->data || index>=v->blocks) { return FS_CORRUPT; }
+    unsigned bucket=name_bucket(parent,name,len);
+    if (block_read(v->device,block_lba(v,index)+bucket/NAME_BUCKETS_PER_SECTOR,sector)!=BLOCK_OK) { return FS_IO; }
+    unsigned child=index_id(sector+2*(bucket%NAME_BUCKETS_PER_SECTOR));
+    for (unsigned hops=0;child;++hops) {
+        if (child<2 || child>LARGE_INODES || hops>=LARGE_INODES) { return FS_CORRUPT; }
+        enum fs_result r=inode_at(v,child,inode);
+        if (r!=FS_OK) { return r; }
+        uint64_t kind=get64(inode),next=get64(inode+INODE_NAME_NEXT);
+        if ((kind!=V7_DIRECTORY && kind!=V7_REGULAR) || next>LARGE_INODES || !entry_name(inode+32)) { return FS_CORRUPT; }
+        if (get64(inode+8)==parent && !inode[32+len] && same(inode+32,name,len)) { *id=child;return FS_OK; }
+        child=(unsigned)next;
+    }
+    return FS_NOT_FOUND;
+}
+
+static enum fs_result validate_names(const struct ourfs_v7_volume *v,uint64_t index,
+                                     const unsigned char *parents,unsigned total,unsigned entries)
+{
+    if (!index) { return entries ? FS_CORRUPT : FS_OK; }
+    unsigned seen=0;
+    for (unsigned s=0;s<OURFS_V7_BLOCK_SECTORS;++s) {
+        unsigned char buckets[OURFS_V7_SECTOR];
+        if (block_read(v->device,block_lba(v,index)+s,buckets)!=BLOCK_OK) { return FS_IO; }
+        for (unsigned i=0;i<NAME_BUCKETS_PER_SECTOR;++i) {
+            unsigned id=index_id(buckets+i*2);
+            while (id) {
+                if (id<2 || id>total || !parent_at(parents,id) || ++seen>entries) { return FS_CORRUPT; }
+                unsigned char inode[OURFS_V7_SECTOR];
+                enum fs_result r=inode_at(v,id,inode);
+                if (r!=FS_OK) { return r; }
+                unsigned parent=(unsigned)get64(inode+8);
+                if (name_bucket(parent,inode+32,name_length(inode+32))!=s*NAME_BUCKETS_PER_SECTOR+i ||
+                    get64(inode+INODE_NAME_NEXT)>total) { return FS_CORRUPT; }
+                id=(unsigned)get64(inode+INODE_NAME_NEXT);
+            }
+        }
+    }
+    return seen==entries ? FS_OK : FS_CORRUPT;
+}
+
 enum fs_result ourfs_v7_validate(const struct ourfs_v7_volume *v,void *workspace,size_t capacity)
 {
     if (!v || !v->device || !workspace) { return FS_BAD_ARGUMENT; }
     unsigned char root[OURFS_V7_SECTOR];
     if (read_block(v,v->inodes,root)!=FS_OK) { return FS_IO; }
     if (!same(root+INODE_STAGE_ORIGIN,empty,8) ||
+        ((v->features&OURFS_V7_LARGE_INDEX) && get64(root+ROOT_DELETE)) ||
         get64(root+ROOT_STAGE_ROOT) || get64(root+ROOT_STAGE_PARENT) ||
         get64(root+ROOT_STAGE_SOURCE) || get64(root+ROOT_STAGE_CURSOR)) { return FS_CORRUPT; }
     uint64_t ext_blocks=get64(root+ROOT_EXT_COUNT);
@@ -631,31 +741,12 @@ enum fs_result ourfs_v7_validate(const struct ourfs_v7_volume *v,void *workspace
     memset(bits,0,required);
     for (uint64_t i=0;i<v->data;++i) { (void)set_bit(bits,i); }
 
-    uint64_t ext_indirect=get64(root+ROOT_EXT_INDIRECT);
-    if (ext_blocks<=ROOT_DIRECT_EXT) {
-        if (ext_indirect) { return FS_CORRUPT; }
-    } else {
-        if (ext_indirect<v->data || ext_indirect>=v->blocks || !set_bit(bits,ext_indirect)) { return FS_CORRUPT; }
-    }
-    for (unsigned slot=0;slot<ROOT_DIRECT_EXT;++slot) {
-        uint64_t blk=get64(root+ROOT_EXT_DIRECT+slot*8);
-        if (slot<ext_blocks) {
-            if (blk<v->data || blk>=v->blocks || !set_bit(bits,blk)) { return FS_CORRUPT; }
-        } else if (blk) { return FS_CORRUPT; }
-    }
-    if (ext_blocks>ROOT_DIRECT_EXT) {
-        for (unsigned sec=0;sec<OURFS_V7_BLOCK_SECTORS;++sec) {
-            unsigned char ind_sec[OURFS_V7_SECTOR];
-            if (block_read(v->device,block_lba(v,ext_indirect)+sec,ind_sec)!=BLOCK_OK) { return FS_IO; }
-            for (unsigned k=0;k<IND_ENTRIES_PER_SEC;++k) {
-                uint64_t slot=ROOT_DIRECT_EXT+(uint64_t)sec*IND_ENTRIES_PER_SEC+k;
-                uint64_t blk=get64(ind_sec+k*8);
-                if (slot<ext_blocks) {
-                    if (blk<v->data || blk>=v->blocks || !set_bit(bits,blk)) { return FS_CORRUPT; }
-                } else if (blk) { return FS_CORRUPT; }
-            }
-        }
-    }
+    enum fs_result index_status=mark_inode_index(v,root,(unsigned)ext_blocks,bits);
+    if (index_status!=FS_OK) { return index_status; }
+    bool indexed=(v->features&OURFS_V7_LARGE_INDEX)!=0;
+    uint64_t names=indexed ? get64(root+ROOT_DIR_INDEX) : 0;
+    if (names && (names<v->data || names>=v->blocks || !set_bit(bits,names))) { return FS_CORRUPT; }
+    unsigned entries=0;
 
     for (unsigned n=1;n<=total;++n) {
         unsigned char inode[OURFS_V7_SECTOR];
@@ -670,7 +761,12 @@ enum fs_result ourfs_v7_validate(const struct ourfs_v7_volume *v,void *workspace
             (n==1 ? kind!=V7_DIRECTORY || parent!=1 || inode[32] :
                     !parent || parent>total || parent==n || !entry_name(inode+32)) ||
             (kind==V7_DIRECTORY && (length || extent))) { return FS_CORRUPT; }
-        if (n>1) {
+        if (n>1 && indexed) {
+            unsigned char found[OURFS_V7_SECTOR];unsigned id;
+            r=indexed_child(v,(unsigned)parent,inode+32,name_length(inode+32),&id,found);
+            if (r!=FS_OK || id!=n) { return r==FS_IO ? r : FS_CORRUPT; }
+            ++entries;
+        } else if (n>1) {
             unsigned char previous[OURFS_V7_SECTOR];
             for (unsigned i=2;i<n;++i) {
                 if ((parent_at(parents,i)&PARENT_ID_MASK)!=parent) { continue; }
@@ -685,6 +781,10 @@ enum fs_result ourfs_v7_validate(const struct ourfs_v7_volume *v,void *workspace
         set_parent_entry(parents,n,(unsigned)parent|(kind==V7_DIRECTORY ? PARENT_DIR_BIT : 0));
         uint64_t file_blocks=length ? (length-1)/V7_BLOCK_BYTES+1 : 0;
         r=file_extents(v,marks,extent,file_blocks,get64(inode+INODE_RADIX));
+        if (r!=FS_OK) { return r; }
+    }
+    if (indexed) {
+        enum fs_result r=validate_names(v,names,parents,total,entries);
         if (r!=FS_OK) { return r; }
     }
     for (unsigned n=2;n<=total;++n) {
@@ -722,6 +822,11 @@ static enum fs_result lookup(const struct ourfs_v7_volume *v,const char *path,un
         unsigned bytes=0;
         while (*path && *path!='/') { ++path;++bytes; }
         if (bytes>=64) { return FS_NAME_TOO_LONG; }
+        if (v->features&OURFS_V7_LARGE_INDEX) {
+            r=indexed_child(v,parent,(const unsigned char *)begin,bytes,&parent,inode);
+            if (r!=FS_OK) { return r; }
+            continue;
+        }
         unsigned child=2;
         for (;child<=total;++child) {
             r=inode_at(v,child,inode);
@@ -782,6 +887,30 @@ enum fs_result ourfs_v7_list(const struct ourfs_v7_volume *v,const char *path,ra
         }
     }
     return FS_OK;
+}
+
+enum fs_result ourfs_v7_next(const struct ourfs_v7_volume *v,const char *path,unsigned *cursor,
+                             ramfs_emit emit,void *context)
+{
+    if (!cursor || !emit) { return FS_BAD_ARGUMENT; }
+    unsigned id;unsigned char inode[OURFS_V7_SECTOR];
+    enum fs_result r=lookup(v,path,&id,inode);
+    if (r!=FS_OK) { return r; }
+    if (get64(inode)!=V7_DIRECTORY) { return FS_NOT_DIR; }
+    if (!allows(v,inode,0400)) { return FS_ACCESS; }
+    unsigned total=ourfs_v7_total_inodes(v);
+    for (unsigned n=*cursor<2 ? 2 : *cursor;n<=total;++n) {
+        r=inode_at(v,n,inode);
+        if (r!=FS_OK) { return r; }
+        uint64_t kind=get64(inode);
+        if ((kind==V7_REGULAR || kind==V7_DIRECTORY) && get64(inode+8)==id) {
+            if (!entry_name(inode+32)) { return FS_CORRUPT; }
+            *cursor=n+1;
+            emit((const char *)inode+32,kind==V7_DIRECTORY,(size_t)get64(inode+16),context);
+            return FS_OK;
+        }
+    }
+    return FS_NOT_FOUND;
 }
 
 static enum fs_result read_leaf_sector(const struct ourfs_v7_volume *v,const unsigned char *leaf,
@@ -920,7 +1049,8 @@ static enum fs_result mutation_begin(const struct ourfs_v7_volume *v,struct ourf
     unsigned char root[OURFS_V7_SECTOR];
     if (read_block(v,v->inodes,root)!=FS_OK) { return FS_IO; }
     if (get64(root+ROOT_STAGE_ROOT) || get64(root+ROOT_STAGE_PARENT) ||
-        get64(root+ROOT_STAGE_SOURCE) || get64(root+ROOT_STAGE_CURSOR)) { return FS_CORRUPT; }
+        get64(root+ROOT_STAGE_SOURCE) || get64(root+ROOT_STAGE_CURSOR) ||
+        ((v->features&OURFS_V7_LARGE_INDEX) && get64(root+ROOT_DELETE))) { return FS_CORRUPT; }
     work->count=0;
     work->allocation_next=v->data;
     work->released=false;
@@ -986,28 +1116,26 @@ static enum fs_result expand_inode_table(const struct ourfs_v7_volume *v,struct 
     }
     if (ext<ROOT_DIRECT_EXT) {
         put64(root+ROOT_EXT_DIRECT+ext*8,ext_blk);
-    } else if (ext==ROOT_DIRECT_EXT) {
-        uint64_t ind_blk=0;
-        r=allocate_block(v,work,&ind_blk);
-        if (r!=FS_OK) { return r; }
-        for (unsigned s=1;s<OURFS_V7_BLOCK_SECTORS;++s) {
-            if (block_write(v->device,block_lba(v,ind_blk)+s,empty)!=BLOCK_OK) { return FS_IO; }
-        }
-        unsigned char ind_sec[OURFS_V7_SECTOR]={0};
-        put64(ind_sec,ext_blk);
-        r=stage(work,block_lba(v,ind_blk),ind_sec);
-        if (r!=FS_OK) { return r; }
-        put64(root+ROOT_EXT_INDIRECT,ind_blk);
     } else {
-        uint64_t ind_blk=get64(root+ROOT_EXT_INDIRECT);
-        if (ind_blk<v->data || ind_blk>=v->blocks) { return FS_CORRUPT; }
-        uint64_t idx=ext-ROOT_DIRECT_EXT;
-        uint64_t sec=idx/IND_ENTRIES_PER_SEC,off=(idx%IND_ENTRIES_PER_SEC)*8;
-        unsigned char ind_sec[OURFS_V7_SECTOR];
-        r=read_sector_staged(v,work,block_lba(v,ind_blk)+sec,ind_sec);
-        if (r!=FS_OK) { return r; }
-        put64(ind_sec+off,ext_blk);
-        r=stage(work,block_lba(v,ind_blk)+sec,ind_sec);
+        unsigned idx=(unsigned)ext-ROOT_DIRECT_EXT;
+        unsigned field=indirect_field(idx/IND_ENTRIES_MAX);
+        idx%=IND_ENTRIES_MAX;
+        uint64_t ind=get64(root+field);
+        unsigned char row[OURFS_V7_SECTOR]={0};
+        if (!idx) {
+            r=allocate_block(v,work,&ind);
+            if (r!=FS_OK) { return r; }
+            for (unsigned s=1;s<OURFS_V7_BLOCK_SECTORS;++s) {
+                if (block_write(v->device,block_lba(v,ind)+s,empty)!=BLOCK_OK) { return FS_IO; }
+            }
+            put64(root+field,ind);
+        } else {
+            if (ind<v->data || ind>=v->blocks) { return FS_CORRUPT; }
+            r=read_sector_staged(v,work,block_lba(v,ind)+idx/IND_ENTRIES_PER_SEC,row);
+            if (r!=FS_OK) { return r; }
+        }
+        put64(row+(idx%IND_ENTRIES_PER_SEC)*8,ext_blk);
+        r=stage(work,block_lba(v,ind)+idx/IND_ENTRIES_PER_SEC,row);
         if (r!=FS_OK) { return r; }
     }
     put64(root+ROOT_EXT_COUNT,ext+1);
@@ -1037,34 +1165,30 @@ static enum fs_result shrink_inode_table(const struct ourfs_v7_volume *v,struct 
         }
         uint64_t bmap_lba=block_lba(v,v->bitmap)+(ext_blk/8)/OURFS_V7_SECTOR;
         unsigned needed=(!staged(work,bmap_lba) ? 1u : 0u)+(!staged(work,root_lba) ? 1u : 0u);
-        if (slot==ROOT_DIRECT_EXT) {
-            uint64_t ind=get64(root+ROOT_EXT_INDIRECT);
-            uint64_t ind_bmap=block_lba(v,v->bitmap)+(ind/8)/OURFS_V7_SECTOR;
-            if (ind_bmap!=bmap_lba && !staged(work,ind_bmap)) { ++needed; }
-        } else if (slot>ROOT_DIRECT_EXT) {
-            uint64_t ind=get64(root+ROOT_EXT_INDIRECT);
-            uint64_t ind_lba=block_lba(v,ind)+(slot-ROOT_DIRECT_EXT)/IND_ENTRIES_PER_SEC;
-            if (!staged(work,ind_lba)) { ++needed; }
+        unsigned idx=slot>=ROOT_DIRECT_EXT ? (unsigned)slot-ROOT_DIRECT_EXT : 0;
+        unsigned field=indirect_field(idx/IND_ENTRIES_MAX);
+        idx%=IND_ENTRIES_MAX;
+        uint64_t ind=get64(root+field),ind_lba=0;
+        if (slot>=ROOT_DIRECT_EXT) {
+            ind_lba=idx ? block_lba(v,ind)+idx/IND_ENTRIES_PER_SEC :
+                         block_lba(v,v->bitmap)+(ind/8)/OURFS_V7_SECTOR;
+            if (ind_lba!=bmap_lba && !staged(work,ind_lba)) { ++needed; }
         }
         if (work->count+needed>OURFS_V7_MUTATION_EDITS) { return FS_OK; }
         r=free_block(v,work,ext_blk);
         if (r!=FS_OK) { return r; }
         if (slot<ROOT_DIRECT_EXT) {
             put64(root+ROOT_EXT_DIRECT+slot*8,0);
-        } else if (slot==ROOT_DIRECT_EXT) {
-            uint64_t ind=get64(root+ROOT_EXT_INDIRECT);
+        } else if (!idx) {
             r=free_block(v,work,ind);
             if (r!=FS_OK) { return r; }
-            put64(root+ROOT_EXT_INDIRECT,0);
+            put64(root+field,0);
         } else {
-            uint64_t ind=get64(root+ROOT_EXT_INDIRECT);
-            uint64_t idx=slot-ROOT_DIRECT_EXT;
-            uint64_t ind_lba=block_lba(v,ind)+idx/IND_ENTRIES_PER_SEC;
-            unsigned char ind_sec[OURFS_V7_SECTOR];
-            r=read_sector_staged(v,work,ind_lba,ind_sec);
+            unsigned char row[OURFS_V7_SECTOR];
+            r=read_sector_staged(v,work,ind_lba,row);
             if (r!=FS_OK) { return r; }
-            put64(ind_sec+(idx%IND_ENTRIES_PER_SEC)*8,0);
-            r=stage(work,ind_lba,ind_sec);
+            put64(row+(idx%IND_ENTRIES_PER_SEC)*8,0);
+            r=stage(work,ind_lba,row);
             if (r!=FS_OK) { return r; }
         }
         --ext;
@@ -1078,13 +1202,86 @@ static enum fs_result shrink_inode_table(const struct ourfs_v7_volume *v,struct 
 static enum fs_result alloc_inode_mut(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,unsigned *id_out)
 {
     unsigned total=total_inodes_mut(v,work);
-    unsigned char sector[OURFS_V7_SECTOR];
-    for (unsigned number=2;number<=total;++number) {
+    bool large=(v->features&OURFS_V7_LARGE_INDEX)!=0;
+    unsigned char sector[OURFS_V7_SECTOR],root[OURFS_V7_SECTOR];
+    uint64_t root_lba=block_lba(v,v->inodes),hint=2;
+    if (large) {
+        enum fs_result r=read_sector_staged(v,work,root_lba,root);
+        if (r!=FS_OK) { return r; }
+        hint=get64(root+ROOT_FREE_HINT);
+        if (hint<2 || hint>total+1) { hint=2; }
+    }
+    enum fs_result result=FS_NO_NODES;
+    for (unsigned number=(unsigned)hint;number<=total;++number) {
         enum fs_result r=inode_at_mut(v,work,number,sector);
         if (r!=FS_OK) { return r; }
-        if (same(sector,empty,sizeof(sector))) { *id_out=number;return FS_OK; }
+        if (same(sector,empty,sizeof(sector))) { *id_out=number;result=FS_OK;break; }
     }
-    return expand_inode_table(v,work,id_out);
+    if (result!=FS_OK) {
+        result=expand_inode_table(v,work,id_out);
+        if (result==FS_NO_NODES) {
+            for (unsigned number=2;number<hint;++number) {
+                enum fs_result r=inode_at_mut(v,work,number,sector);
+                if (r!=FS_OK) { return r; }
+                if (same(sector,empty,sizeof(sector))) { *id_out=number;result=FS_OK;break; }
+            }
+        }
+    }
+    if (!large || result!=FS_OK) { return result; }
+    result=read_sector_staged(v,work,root_lba,root);
+    if (result!=FS_OK) { return result; }
+    put64(root+ROOT_FREE_HINT,*id_out+1);
+    return stage(work,root_lba,root);
+}
+
+static enum fs_result index_change(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,
+                                  unsigned id,unsigned char *inode,bool insert)
+{
+    if (!(v->features&OURFS_V7_LARGE_INDEX)) { return FS_OK; }
+    uint64_t root_lba=block_lba(v,v->inodes);
+    unsigned char row[OURFS_V7_SECTOR];
+    enum fs_result r=read_sector_staged(v,work,root_lba,row);
+    if (r!=FS_OK) { return r; }
+    uint64_t index=get64(row+ROOT_DIR_INDEX);
+    if (!index && insert) {
+        r=allocate_block(v,work,&index);
+        if (r!=FS_OK) { return r; }
+        for (unsigned i=0;i<OURFS_V7_BLOCK_SECTORS;++i) {
+            if (block_write(v->device,block_lba(v,index)+i,empty)!=BLOCK_OK) { return FS_IO; }
+        }
+        put64(row+ROOT_DIR_INDEX,index);
+        r=stage(work,root_lba,row);
+        if (r!=FS_OK) { return r; }
+    }
+    if (index<v->data || index>=v->blocks) { return FS_CORRUPT; }
+    unsigned bucket=name_bucket((unsigned)get64(inode+8),inode+32,name_length(inode+32));
+    uint64_t lba=block_lba(v,index)+bucket/NAME_BUCKETS_PER_SECTOR;
+    unsigned offset=2*(bucket%NAME_BUCKETS_PER_SECTOR);
+    r=read_sector_staged(v,work,lba,row);
+    if (r!=FS_OK) { return r; }
+    unsigned next=index_id(row+offset);
+    if (insert) {
+        put64(inode+INODE_NAME_NEXT,next);put_index_id(row+offset,id);
+        return stage(work,lba,row);
+    }
+    bool head=true;
+    for (unsigned hops=0;next && hops<LARGE_INODES;++hops) {
+        if (next==id) {
+            uint64_t successor=get64(inode+INODE_NAME_NEXT);
+            if (successor>LARGE_INODES) { return FS_CORRUPT; }
+            if (head) { put_index_id(row+offset,(unsigned)successor); }
+            else { put64(row+INODE_NAME_NEXT,successor); }
+            return stage(work,lba,row);
+        }
+        r=inode_lba_mut(v,work,next,&lba);
+        if (r!=FS_OK) { return r; }
+        r=read_sector_staged(v,work,lba,row);
+        if (r!=FS_OK) { return r; }
+        uint64_t link=get64(row+INODE_NAME_NEXT);
+        if (link>LARGE_INODES) { return FS_CORRUPT; }
+        next=(unsigned)link;head=false;
+    }
+    return FS_CORRUPT;
 }
 
 struct extent_ref {
@@ -1325,11 +1522,17 @@ static enum fs_result new_inode(const struct ourfs_v7_volume *v,struct ourfs_v7_
 }
 
 static enum fs_result publish_inode(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,
-                                    unsigned id,const unsigned char *inode)
+                                    unsigned id,unsigned char *inode)
 {
     uint64_t lba=0;
     enum fs_result r=inode_lba_mut(v,work,id,&lba);
     if (r!=FS_OK) { return r; }
+    if ((v->features&OURFS_V7_LARGE_INDEX) && id!=1) {
+        unsigned char prior[OURFS_V7_SECTOR];
+        r=read_sector_staged(v,work,lba,prior);
+        if (r!=FS_OK) { return r; }
+        if (!get64(prior)) { r=index_change(v,work,id,inode,true);if (r!=FS_OK) { return r; } }
+    }
     r=stage(work,lba,inode);
     return r==FS_OK ? ourfs_v7_commit(&v->journal,work->edits,work->count) : r;
 }
@@ -1485,23 +1688,12 @@ static enum fs_result edit_tree(const struct extent_update *edit,uint64_t first,
     return FS_OK;
 }
 
-enum fs_result ourfs_v7_replace(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,const char *path,
-    uint64_t size,uint64_t offset,const void *payload,size_t bytes,bool preserve)
+static enum fs_result replace_inode_data(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,
+                                         unsigned id,unsigned char *inode,const char *path,uint64_t size,
+                                         uint64_t offset,const void *payload,size_t bytes,bool preserve)
 {
-    if (size>OURFS_V7_WRITE_MAX) { return FS_FILE_TOO_LARGE; }
-    if (offset>size || bytes>size-offset || (bytes && !payload)) { return FS_BAD_ARGUMENT; }
-    enum fs_result r=mutation_begin(v,work);
-    if (r!=FS_OK) { return r; }
-    unsigned id;
-    unsigned char inode[OURFS_V7_SECTOR];
-    r=lookup(v,path,&id,inode);
-    bool creating=r==FS_NOT_FOUND && !preserve;
-    if (creating) { r=new_inode(v,work,path,V7_REGULAR,&id,inode); }
-    if (r!=FS_OK) { return r; }
-    if (get64(inode)!=V7_REGULAR) { return FS_IS_DIR; }
-    if (!creating && !allows(v,inode,0200)) { return FS_ACCESS; }
-
     uint64_t root=get64(inode+24),old_size=get64(inode+16);
+    enum fs_result r;
     bool reuse=preserve && root && get64(inode+INODE_RADIX)==1;
     if (reuse && !(v->features&OURFS_V7_PATH_COW)) {
         bool shared;
@@ -1526,7 +1718,7 @@ enum fs_result ourfs_v7_replace(const struct ourfs_v7_volume *v,struct ourfs_v7_
     }
     uint64_t span_bytes=size;
     if (reuse && old_size>span_bytes) { span_bytes=old_size; }
-    if (span_bytes>OURFS_V7_WRITE_MAX) { return FS_FILE_TOO_LARGE; }
+    if (span_bytes>ourfs_v7_write_limit(v)) { return FS_FILE_TOO_LARGE; }
     while (span_bytes>subtree_span(level)*V7_BLOCK_BYTES) { ++level; }
     struct ourfs_v7_volume internal=*v;
     internal.uid=0; /* Preserve untouched bytes even on write-only descriptors. */
@@ -1550,6 +1742,25 @@ enum fs_result ourfs_v7_replace(const struct ourfs_v7_volume *v,struct ourfs_v7_
     }
     put64(inode+16,size);put64(inode+24,next.block);put64(inode+INODE_RADIX,1);
     return publish_inode(v,work,id,inode);
+}
+
+enum fs_result ourfs_v7_replace(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,const char *path,
+    uint64_t size,uint64_t offset,const void *payload,size_t bytes,bool preserve)
+{
+    if (size>ourfs_v7_write_limit(v)) { return FS_FILE_TOO_LARGE; }
+    if (offset>size || bytes>size-offset || (bytes && !payload)) { return FS_BAD_ARGUMENT; }
+    enum fs_result r=mutation_begin(v,work);
+    if (r!=FS_OK) { return r; }
+    unsigned id;
+    unsigned char inode[OURFS_V7_SECTOR];
+    r=lookup(v,path,&id,inode);
+    bool creating=r==FS_NOT_FOUND && !preserve;
+    if (creating) { r=new_inode(v,work,path,V7_REGULAR,&id,inode); }
+    if (r!=FS_OK) { return r; }
+    if (get64(inode)!=V7_REGULAR) { return FS_IS_DIR; }
+    if (!creating && !allows(v,inode,0200)) { return FS_ACCESS; }
+
+    return replace_inode_data(v,work,id,inode,path,size,offset,payload,bytes,preserve);
 }
 
 enum fs_result ourfs_v7_mkdir(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,const char *path)
@@ -1618,6 +1829,8 @@ enum fs_result ourfs_v7_unlink(const struct ourfs_v7_volume *v,struct ourfs_v7_m
     r=may_remove(v,inode);
     if (r!=FS_OK) { return r; }
     if (directory!=(get64(inode)==V7_DIRECTORY)) { return directory ? FS_NOT_DIR : FS_IS_DIR; }
+    r=index_change(v,work,id,inode,false);
+    if (r!=FS_OK) { return r; }
     unsigned total=total_inodes_mut(v,work);
     if (directory) {
         for (unsigned i=2;i<=total;++i) {
@@ -1660,6 +1873,8 @@ enum fs_result ourfs_v7_rename(const struct ourfs_v7_volume *v,struct ourfs_v7_m
         if (get64(other)==V7_DIRECTORY || get64(inode)==V7_DIRECTORY) { return FS_UNSUPPORTED; }
         r=release_file(v,work,target,get64(other+24));
         if (r!=FS_OK) { return r; }
+        r=index_change(v,work,target,other,false);
+        if (r!=FS_OK) { return r; }
         uint64_t target_lba=0;
         r=inode_lba_mut(v,work,target,&target_lba);
         if (r!=FS_OK) { return r; }
@@ -1676,7 +1891,13 @@ enum fs_result ourfs_v7_rename(const struct ourfs_v7_volume *v,struct ourfs_v7_m
         if (get64(other)!=V7_DIRECTORY) { return FS_CORRUPT; }
         ancestor=(unsigned)get64(other+8);
     }
+    r=inode_at_mut(v,work,id,inode);
+    if (r!=FS_OK) { return r; }
+    r=index_change(v,work,id,inode,false);
+    if (r!=FS_OK) { return r; }
     put64(inode+8,parent);memcpy(inode+32,name,sizeof(name));
+    r=index_change(v,work,id,inode,true);
+    if (r!=FS_OK) { return r; }
     uint64_t lba=0;
     r=inode_lba_mut(v,work,id,&lba);
     if (r!=FS_OK) { return r; }
@@ -1718,8 +1939,126 @@ static enum fs_result flush_work(const struct ourfs_v7_volume *v,struct ourfs_v7
     return r;
 }
 
+static enum fs_result trim_detached_file(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,
+                                         unsigned id,unsigned char *inode)
+{
+    uint64_t root=get64(inode+24),size=get64(inode+16);
+    if (!(v->features&OURFS_V7_PATH_COW) || get64(inode+INODE_RADIX)!=1 || root<v->data || root>=v->blocks) {
+        return FS_NO_SPACE;
+    }
+    unsigned char node[OURFS_V7_SECTOR];
+    enum fs_result r=read_block(v,root,node);
+    if (r!=FS_OK) { return r; }
+    for (unsigned depth=0;same(node,idx_magic,sizeof(idx_magic));++depth) {
+        if (depth>=OURFS_V7_TREE_MAX_LEVEL) { return FS_CORRUPT; }
+        unsigned level,count;
+        r=parse_index_header(v,node,0,(size-1)/V7_BLOCK_BYTES+1,false,0,false,&level,&count);
+        if (r!=FS_OK) { return r; }
+        struct extent_ref child=index_child(node+V7_INDEX_HDR+(count-1)*V7_INDEX_ROW);
+        r=read_extent(v,&child,node);
+        if (r!=FS_OK) { return r; }
+    }
+    if (get64(node) || !get64(node+8) || get64(node+8)>OURFS_V7_LEAF_ROWS) { return FS_CORRUPT; }
+    uint64_t first=extent_first(node,0);
+    if (!size || first>(size-1)/V7_BLOCK_BYTES) { return FS_CORRUPT; }
+    work->count=0;work->peer_owner=0;work->released=false;work->allocation_next=v->data;
+    return replace_inode_data(v,work,id,inode,NULL,first*V7_BLOCK_BYTES,0,NULL,0,true);
+}
+
+/* The detached root is a durable deletion cursor. Each committed step drops
+ * a leaf and only the blocks that no remaining inode references. */
+enum fs_result ourfs_v7_resume(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work)
+{
+    if (!v || !work) { return FS_BAD_ARGUMENT; }
+    if (!(v->features&OURFS_V7_LARGE_INDEX)) { return FS_OK; }
+    unsigned char root[OURFS_V7_SECTOR],inode[OURFS_V7_SECTOR];
+    uint64_t root_lba=block_lba(v,v->inodes);
+    if (read_block(v,v->inodes,root)!=FS_OK) { return FS_IO; }
+    uint64_t removing=get64(root+ROOT_DELETE),staging=get64(root+ROOT_STAGE_ROOT);
+    if (!removing && !staging) { return FS_OK; }
+    if (!v->device->write || !v->device->flush) { return FS_READ_ONLY; }
+    if ((removing && staging) || (removing ? removing : staging)<=1 ||
+        (removing ? removing : staging)>ourfs_v7_total_inodes(v)) { return FS_CORRUPT; }
+    unsigned detached=(unsigned)(removing ? removing : staging);
+    enum fs_result r=inode_at(v,detached,inode);
+    if (r!=FS_OK) { return r; }
+    if (get64(inode)!=V7_STAGED_DIRECTORY || get64(inode+8)) { return FS_CORRUPT; }
+    for (;;) {
+        unsigned total=ourfs_v7_total_inodes(v),leaf=detached;
+        for (unsigned depth=0;;++depth) {
+            if (depth>=total) { return FS_CORRUPT; }
+            unsigned child=total;
+            for (;child>1;--child) {
+                r=inode_at(v,child,inode);
+                if (r!=FS_OK) { return r; }
+                if (get64(inode) && get64(inode+8)==leaf) { break; }
+            }
+            if (child==1) { break; }
+            leaf=child;
+        }
+        r=inode_at(v,leaf,inode);
+        if (r!=FS_OK) { return r; }
+        work->count=0;work->peer_owner=0;work->released=false;
+        uint64_t kind=get64(inode);
+        if (kind==V7_REGULAR || kind==V7_DIRECTORY) {
+            r=index_change(v,work,leaf,inode,false);
+            if (r!=FS_OK) { return r; }
+        }
+        if (kind==V7_REGULAR || kind==V7_STAGED_REGULAR) {
+            r=release_file(v,work,leaf,get64(inode+24));
+            if (r==FS_NO_SPACE) {
+                r=trim_detached_file(v,work,leaf,inode);
+                if (r==FS_OK) { continue; }
+            }
+            if (r!=FS_OK) { return r; }
+        } else if (kind!=V7_DIRECTORY && kind!=V7_STAGED_DIRECTORY) { return FS_CORRUPT; }
+        uint64_t lba;
+        r=inode_lba_mut(v,work,leaf,&lba);
+        if (r==FS_OK) { r=stage(work,lba,empty); }
+        if (r==FS_OK) { r=shrink_inode_table(v,work); }
+        if (r!=FS_OK) { return r; }
+        if (leaf==detached) {
+            r=read_sector_staged(v,work,root_lba,root);
+            if (r!=FS_OK) { return r; }
+            put64(root+ROOT_DELETE,0);
+            memset(root+ROOT_STAGE_ROOT,0,32);
+            r=stage(work,root_lba,root);
+            if (r!=FS_OK) { return r; }
+            return flush_work(v,work);
+        }
+        r=flush_work(v,work);
+        if (r!=FS_OK) { return r; }
+    }
+}
+
+enum fs_result ourfs_v7_snapshot_remove(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,const char *path)
+{
+    if (!v || v->uid) { return FS_ACCESS; }
+    if (!(v->features&OURFS_V7_LARGE_INDEX)) { return FS_UNSUPPORTED; }
+    enum fs_result r=mutation_begin(v,work);
+    if (r!=FS_OK) { return r; }
+    unsigned id;
+    unsigned char inode[OURFS_V7_SECTOR],root[OURFS_V7_SECTOR];
+    r=lookup(v,path,&id,inode);
+    if (r!=FS_OK) { return r; }
+    if (id==1 || get64(inode)!=V7_DIRECTORY || get64(inode+INODE_SNAPSHOT)!=1) { return FS_ACCESS; }
+    r=index_change(v,work,id,inode,false);
+    if (r!=FS_OK) { return r; }
+    put64(inode,V7_STAGED_DIRECTORY);put64(inode+8,0);put64(inode+INODE_NAME_NEXT,0);
+    uint64_t lba,root_lba=block_lba(v,v->inodes);
+    r=inode_lba_mut(v,work,id,&lba);
+    if (r==FS_OK) { r=stage(work,lba,inode); }
+    if (r==FS_OK) { r=read_sector_staged(v,work,root_lba,root); }
+    if (r!=FS_OK) { return r; }
+    put64(root+ROOT_DELETE,id);
+    r=stage(work,root_lba,root);
+    if (r==FS_OK) { r=flush_work(v,work); }
+    return r==FS_OK ? ourfs_v7_resume(v,work) : r;
+}
+
 static enum fs_result abort_staged_snapshot(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work)
 {
+    if (v->features&OURFS_V7_LARGE_INDEX) { return ourfs_v7_resume(v,work); }
     work->count=0;
     unsigned total=total_inodes_mut(v,work);
     unsigned char inode[OURFS_V7_SECTOR];
@@ -1880,12 +2219,14 @@ static enum fs_result snapshot_staged(const struct ourfs_v7_volume *v,struct our
         if (kind!=V7_STAGED_REGULAR && kind!=V7_STAGED_DIRECTORY) { continue; }
         put64(inode,kind==V7_STAGED_DIRECTORY ? V7_DIRECTORY : V7_REGULAR);
         memset(inode+INODE_STAGE_ORIGIN,0,INODE_RADIX-INODE_STAGE_ORIGIN);
+        r=index_change(v,work,n,inode,true);
+        if (r!=FS_OK) { return r; }
         uint64_t lba=0;
         r=inode_lba_mut(v,work,n,&lba);
         if (r!=FS_OK) { return r; }
         r=stage(work,lba,inode);
         if (r!=FS_OK) { return r; }
-        if (work->count>=OURFS_V7_MUTATION_EDITS-2) {
+        if (work->count>=OURFS_V7_MUTATION_EDITS-4) {
             r=flush_work(v,work);
             if (r!=FS_OK) { return r; }
         }
@@ -1897,6 +2238,9 @@ static enum fs_result snapshot_staged(const struct ourfs_v7_volume *v,struct our
     put64(stage_root,V7_DIRECTORY);
     put64(stage_root+8,parent);
     memset(stage_root+INODE_STAGE_ORIGIN,0,OURFS_V7_SECTOR-INODE_STAGE_ORIGIN);
+    if (v->features&OURFS_V7_LARGE_INDEX) { put64(stage_root+INODE_SNAPSHOT,1); }
+    r=index_change(v,work,stage_root_id,stage_root,true);
+    if (r!=FS_OK) { return r; }
     r=inode_lba_mut(v,work,stage_root_id,&stage_lba);
     if (r!=FS_OK) { return r; }
     r=stage(work,stage_lba,stage_root);
@@ -1946,7 +2290,7 @@ enum fs_result ourfs_v7_snapshot(const struct ourfs_v7_volume *v,struct ourfs_v7
             original[count]=id;parents[count++]=i;
         }
     }
-    if (overflow || free_count<count) {
+    if (overflow || free_count<count || (v->features&OURFS_V7_LARGE_INDEX)) {
         return snapshot_staged(v,work,source,parent,name,total);
     }
     for (unsigned i=0;i<count;++i) {
@@ -2025,6 +2369,8 @@ enum fs_result ourfs_v7_repair(const struct ourfs_v7_volume *v,void *workspace,s
             else { ++report->journal_replayed; }
         }
     }
+
+    if (v->features&OURFS_V7_LARGE_INDEX) { return ourfs_v7_validate(v,workspace,capacity); }
 
     unsigned char root[OURFS_V7_SECTOR];
     if (read_block(v,v->inodes,root)!=FS_OK) { return FS_IO; }

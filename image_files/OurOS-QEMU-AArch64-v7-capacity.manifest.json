@@ -1,0 +1,34 @@
+{
+  "architecture": "aarch64",
+  "archive": {
+    "name": "OurOS-QEMU-AArch64-v7-capacity.zip",
+    "sha256": "645430ca0f7191034eee7576964440d693f7b20d8ebdbcb2a24c2af4049c5fc3"
+  },
+  "boot_kernels": {},
+  "disk": "OurOS-QEMU-AArch64-v7-capacity-root.img",
+  "filesystem": {
+    "features": 15,
+    "format": "OurFS v7"
+  },
+  "payloads": {
+    "OurOS-QEMU-AArch64-v7-capacity-root.img": {
+      "bytes": 334495744,
+      "sha256": "ee00817820bcbe35f78876f1c55ef16087d5d2d61df17db86cb2323e01bb74a3"
+    },
+    "kernel.bin": {
+      "bytes": 1190536,
+      "sha256": "473cc21cdb46694c7f959146f6478696474c289f56441d19e62ba3cc4e0f7754"
+    },
+    "kernel.elf": {
+      "bytes": 6473736,
+      "sha256": "e4cd17faa7a3f071bc1a7921c29814eec92ee62ecd98ede9dbad3e20347a1cad"
+    }
+  },
+  "schema": 1,
+  "source": {
+    "inputs_sha256": "e7ab43d7700e9ece8b7f75695f82642650d009d682d083dfb17451dae0ed0409",
+    "revision": "7b6682e4e5f10993c1335eb4650b65d5bd3eedd0",
+    "working_tree_modified": true
+  },
+  "target": "aarch64"
+}

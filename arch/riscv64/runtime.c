@@ -320,6 +320,13 @@ static enum fs_result mount_v7(const struct block_device *device)
         if (r==FS_OK) { rv_print("PASS: RV64 replayed the OurFS v7 redo journal.\n"); }
     }
     if (r!=FS_OK) { return r; }
+    if (volume.features&OURFS_V7_LARGE_INDEX) {
+        struct ourfs_v7_mutation *work=kmalloc(sizeof(*work));
+        if (!work) { return FS_NO_MEMORY; }
+        r=ourfs_v7_resume(&volume,work);
+        (void)kfree(work);
+        if (r!=FS_OK) { return r; }
+    }
     size_t bytes=ourfs_v7_workspace(&volume);
     void *workspace=bytes ? kmalloc(bytes) : NULL;
     if (bytes && !workspace) { return FS_NO_MEMORY; }
@@ -1646,7 +1653,7 @@ static int64_t syscall(struct app *p,uint64_t *regs)
         struct file *file=&p->files[a-1];
         if (c>UOS_SEEK_END) { return UOS_ERROR; }
         uint64_t base=c==UOS_SEEK_SET ? 0 : c==UOS_SEEK_CUR ? file->offset : file->size;
-        uint64_t cap=file->writable && file->v7 ? OURFS_V7_WRITE_MAX : file->size;
+        uint64_t cap=file->writable && file->v7 ? ourfs_v7_write_limit(&v7_volume) : file->size;
         uint64_t offset=base+b;
         if (offset>cap || ((int64_t)b>=0 ? offset<base : offset>base)) { return UOS_ERROR; }
         file->offset=offset;
@@ -1674,7 +1681,8 @@ static int64_t syscall(struct app *p,uint64_t *regs)
             enum fs_result stat=data_stat(file->path,&directory,&size);
             if (stat!=FS_OK || directory) { return stat==FS_OK ? UOS_ERROR : data_error(stat); }
             size_t at=(file->flags&UOS_APPEND) ? size : file->offset;
-            if (at>OURFS_V7_WRITE_MAX || c>OURFS_V7_WRITE_MAX-at) { return UOS_ENOSPC; }
+            size_t limit=ourfs_v7_write_limit(&v7_volume);
+            if (at>limit || c>limit-at) { return UOS_ENOSPC; }
             uint8_t buf[4096];
             if (!copy_from_user(p,buf,b,(size_t)c)) { return UOS_EFAULT; }
             size_t end=at+(size_t)c;
@@ -1710,7 +1718,7 @@ static int64_t syscall(struct app *p,uint64_t *regs)
             return data_error(data_namespace(call,relative,target,false));
         }
         uint8_t *payload=NULL;
-        if (d>(v7_volume.inode_count ? OURFS_V7_WRITE_MAX : DATA_V5_FILE_BYTES)) { return UOS_EFAULT; }
+        if (d>(v7_volume.inode_count ? ourfs_v7_write_limit(&v7_volume) : DATA_V5_FILE_BYTES)) { return UOS_EFAULT; }
         if (d && !check_user_range(p,c,(size_t)d,USER_R)) { return UOS_EFAULT; }
         if (d) {
             payload=kmalloc((size_t)d);

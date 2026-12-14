@@ -74,13 +74,26 @@ int main(int argc,char **argv)
     }
     if (repair) {
         struct ourfs_v7_repair_report report={0};
+        bool resumed_journal=false;
         enum fs_result result=FS_NO_SPACE;
+        if (volume.features&OURFS_V7_LARGE_INDEX) {
+            bool pending=false;
+            result=ourfs_v7_check(&log,&pending);
+            if (result==FS_OK && pending) { result=ourfs_v7_replay(&log); }
+            struct ourfs_v7_mutation *work=malloc(sizeof(*work));
+            if (result==FS_OK) { result=work ? ourfs_v7_resume(&volume,work) : FS_NO_MEMORY; }
+            free(work);
+            if (result!=FS_OK) { fprintf(stderr,"fsck-v7: recovery failed (%d)\n",result);fclose(image);return 1; }
+            resumed_journal=pending;
+            result=FS_NO_SPACE;
+        }
         for (unsigned attempt=0;attempt<2 && result==FS_NO_SPACE;++attempt) {
             size_t required=ourfs_v7_workspace(&volume);
             void *workspace=required && required<=256*1024*1024 ? malloc(required) : NULL;
             result=workspace ? ourfs_v7_repair(&volume,workspace,required,&report) : FS_NO_SPACE;
             free(workspace);
         }
+        report.journal_replayed+=resumed_journal;
         int closed=fclose(image);
         if (result!=FS_OK || closed) {
             fprintf(stderr,"fsck-v7: volume repair failed (%d)\n",result);
@@ -101,9 +114,14 @@ int main(int argc,char **argv)
             fputs("fsck-v7: volume check requires the committed journal to be replayed first\n",stderr);
             fclose(image);return 1;
         }
+        if (replay && (volume.features&OURFS_V7_LARGE_INDEX)) {
+            struct ourfs_v7_mutation *work=malloc(sizeof(*work));
+            result=work ? ourfs_v7_resume(&volume,work) : FS_NO_MEMORY;
+            free(work);
+        }
         size_t required=ourfs_v7_workspace(&volume);
         void *workspace=required && required<=256*1024*1024 ? malloc(required) : NULL;
-        result=workspace ? ourfs_v7_validate(&volume,workspace,required) : FS_NO_SPACE;
+        if (result==FS_OK) { result=workspace ? ourfs_v7_validate(&volume,workspace,required) : FS_NO_SPACE; }
         free(workspace);
         if (result!=FS_OK) {
             fprintf(stderr,"fsck-v7: volume validation failed (%d)\n",result);
