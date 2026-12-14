@@ -303,3 +303,116 @@ uid=1001 gid=1002 capabilities=15
 ssh -tt @sshArgs "fixture@$piIp" /boot/LOGIN.ELF
 uid=1001 gid=1002 capabilities=15
 Connection to 172.25.97.100 closed.
+
+[UART concurrent uplink and T1 renewal]
+> netroute 192.0.2.5
+IPv4 route interface=ethernet source=192.0.2.2 next_hop=192.0.2.1 generation=5
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=329
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 router=192.0.2.1 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=1 remaining_seconds=118
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=329
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 router=192.0.2.1 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=1 remaining_seconds=116
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=329
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 router=192.0.2.1 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=1 rebroadcasts=0 completed=1 remaining_seconds=114
+> ethstatus
+Ethernet state=up Mbps=100 losses=0 recoveries=0 speed_changes=0 dma=0 phy=0
+>
+> netinfo
+Reconnect state=online attempts=0 restored=0 lease_recoveries=0 peer_loss=not-observed
+Wi-Fi peer=5a:7a:a1:74:51:f3 channel=1 join_phase=8
+First M4 before TX key installation=yes (SDIO ordering only, not air ACK)
+Controlled port: ok phase=4 AUTHORIZE_SET=acknowledged readback=verified firmware_status=0x0000000000000000 deferrals=0
+SCB before valid=yes version=4 bytes=200 flags=0x000000000000e01a authenticated=yes associated=yes authorized=no
+SCB counters tx=2 tx_fail=0 rx_unicast=2 rx_multicast=0 decrypt_ok=0 decrypt_fail=0
+SCB after valid=yes version=4 bytes=200 flags=0x000000000000e03a authenticated=yes associated=yes authorized=yes
+SCB counters tx=2 tx_fail=0 rx_unicast=2 rx_multicast=0 decrypt_ok=0 decrypt_fail=0
+SCB final query: ok firmware_status=0x0000000000000000
+SCB final valid=yes version=4 bytes=200 flags=0x000000000000e03a authenticated=yes associated=yes authorized=yes
+SCB counters tx=74 tx_fail=0 rx_unicast=77 rx_multicast=0 decrypt_ok=57 decrypt_fail=0
+DEAUTHORIZE_SET=pending until disconnect status=0x0000000000000000
+DHCP probe: ok phase=3
+DISCOVER_writes=1 REQUEST_writes=1 OFFER=observed ACK=verified for transaction/server NAK=not-seen
+DHCP RX=2 ignored=0 malformed=0 credit_deferrals=0 polls=623
+ACK address=172.25.97.100 server=172.25.97.11 lease_seconds=3599
+mask=255.255.255.0 gateway=172.25.97.11 DNS=172.25.97.11
+Gateway probe: ok phase=6
+ARP checks: probes=3 announcements=2 conflict=not-observed temporary_IP_used=yes active_now=yes
+Gateway ARP requests=1 learned=yes MAC=5a:7a:a1:74:51:f3 changed=no
+ICMP target 172.25.97.11 sent=3 reply_mask=0x0000000000000007
+echo sequence=1 observed_latency_ms=26 (includes polling/I/O)
+echo sequence=2 observed_latency_ms=48 (includes polling/I/O)
+echo sequence=3 observed_latency_ms=23 (includes polling/I/O)
+Network RX=55 ARP=2 IPv4=3 ignored=50 malformed=0 deferrals=0 polls=980 ARP_replies=1
+Session active=yes ended=no reason=0 pings_started=0 completed=0 timed_out=0
+DNS: not-attempted queries=0 resolved=0 failed=0
+Background polls=70811 ping=ok association=online
+DHCP renewal requests=0 rebind_requests=0 completed=0 state=idle remaining_seconds=2816
+Group rekey rotations=0 replies=0 key_writes=0 ignored=0 result=ok
+DNS A/IN over UDP is available in the foreground Wi-Fi console.
+UDP open sockets=0
+TCP sockets=0 enabled=yes
+> netroute 192.0.2.5
+IPv4 route interface=ethernet source=192.0.2.2 next_hop=192.0.2.1 generation=5
+> ethstatus
+Ethernet state=up Mbps=100 losses=0 recoveries=0 speed_changes=0 dma=0 phy=0
+> netroute 192.0.2.5
+IPv4 route interface=ethernet source=192.0.2.2 next_hop=192.0.2.1 generation=5
+> netroute 172.25.97.51
+IPv4 route interface=wifi source=172.25.97.100 next_hop=172.25.97.51 generation=2
+>
+
+[UART physical cable pull and recovery]
+> ethstatus
+Ethernet state=waiting Mbps=0 losses=1 recoveries=0 speed_changes=0 dma=0 phy=0
+> netroute 192.0.2.5
+IPv4 route interface=wifi source=172.25.97.100 next_hop=172.25.97.11 generation=2
+> netroute 172.25.97.51
+IPv4 route interface=wifi source=172.25.97.100 next_hop=172.25.97.51 generation=2
+> appterm 35 /boot/TCPCHK.ELF 172.25.97.51 4041 half
+PASS: TCP echoed 16384 bytes. SHA-256 a8c7ef11b44f99d24ca05a81a5cee1be9ed05f4ea2f12df3b83bc2b90e851aa3
+PASS: TCP write half-close acknowledged and final reply received before EOF.
+PASS: owned TCP socket snapshot confirmed FIN acknowledgment and drained send queue.
+process=0 path=/boot/TCPCHK.ELF state=exited code=0 syscalls=395 dispatches=37 sleeps=35 wakes=35 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+
+[Windows echo during the outage]
+Client FIN received. Sent final reply and closed the server send side.
+Echoed 16384 bytes. SHA-256 a8c7ef11b44f99d24ca05a81a5cee1be9ed05f4ea2f12df3b83bc2b90e851aa3
+
+[UART after cable reconnect]
+> ethstatus
+Ethernet state=dhcp Mbps=100 losses=1 recoveries=1 speed_changes=0 dma=0 phy=0
+> ethlease
+Ethernet DHCP state=timeout result=3
+DHCP discover=3 request=0 rx=0 ignored=0 malformed=0 other=20 polls=2311
+No DHCP replies received. Check the DHCP server on the attached LAN.
+> ethdhcp up
+Ethernet link Mbps=100
+Ethernet DHCP activation started. Use ethlease.
+> ethdhcp wait
+Waiting for DHCP. Ctrl+C returns to the monitor.
+Ethernet DHCP state=bound result=0
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=59
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 router=192.0.2.1 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+> netroute 192.0.2.5
+IPv4 route interface=ethernet source=192.0.2.2 next_hop=192.0.2.1 generation=8
+
+[Windows fixture after restart]
+30.6s xid=27c6665e DISCOVER -> OFFER
+30.6s xid=27c6665e REQUEST -> ACK
+65.7s xid=c255f1a4 RENEW -> ACK

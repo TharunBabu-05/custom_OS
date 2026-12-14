@@ -154,11 +154,20 @@ Windows verified the HTTPS certificate and hostname and downloaded an ELF
 with a SHA-256 matching the file on the Pi. Stock OpenSSH ran a command as
 UID 1001 and GID 1002 with and without a PTY. The monitor reported zero
 open files after both services stopped.
+With Ethernet and Wi-Fi both online, the Pi selected Ethernet for an
+off-subnet route and Wi-Fi for the directly connected peer. The wired T1
+renewal completed once and refreshed the remaining lease from 103 to 118
+seconds.
+Pulling Ethernet moved the default route to Wi-Fi, which completed a 16 KiB
+TCP echo and half-close during the outage. Carrier returned automatically on
+reconnect. The first DHCP attempt timed out with no replies. After restarting
+the Windows fixture and running `ethdhcp up`, the Pi bound a fresh lease and
+restored Ethernet preference. The wired route generation advanced from 5 to 8.
 [UART and Windows excerpts for the network-recovery image](../proofs/pi5-network-recovery-2026-12-14.txt)
 
 | Pending physical check | Evidence needed |
 | --- | --- |
-| Dual-uplink routing and recovery | Bring up both interfaces, prove wired preference, then pull and reconnect Ethernet. Record new connections and the lost socket's error using a peer reachable through both routes. Capture the Pi's renewal counters after T1 if repeating DHCP renewal on this image. |
+| Same-destination TCP failover | Use a peer reachable through both uplinks to verify the old wired socket's error and a fresh connection to the same peer over Wi-Fi. The route switch, Wi-Fi traffic during the outage, and wired restoration after manual DHCP passed on the Pi. |
 | USB keyboard and P1 regression on this image | Complete the keyboard reconnect checkpoint and the four syscall sweeps with SMP park, resume, and cleanup. The December 13 capture covers P1 on an earlier image. |
 | Signed A/B lifecycle on this image | Commit A-to-B, boot B normally, then capture watchdog fallback from the uncommitted B-to-A trial and confirm the sentinel. The December 12 image already has physical coverage for that sequence. |
 | Additional hardware | Physical v7 write and power-cut recovery for spare microSD and NVMe, standalone HDMI and USB input, and Pi Zero 2 W boot. |

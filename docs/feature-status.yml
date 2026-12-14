@@ -212,7 +212,7 @@
   {
     "feature": "Wired Ethernet and DHCP",
     "maturity": "works",
-    "scope": "The Pi bound a 120-second DHCP lease, transferred 16 KiB with TCP half-close at 100 Mbps on the network-recovery image, and passed T1 renewal on the December 13 image.",
+    "scope": "On the network-recovery image the Pi bound a 120-second DHCP lease, renewed it at T1 while Wi-Fi stayed up, and transferred 16 KiB with TCP half-close at 100 Mbps.",
     "proofs": [
       {
         "label": "Pi 5 network-recovery capture",
@@ -254,7 +254,7 @@
   {
     "feature": "Pi 5 Ethernet and Wi-Fi route selection",
     "maturity": "partial",
-    "scope": "The Pi verified wired and Wi-Fi IPv4 routes and TCP half-close in separate runs on the network-recovery image. QEMU covers preference and restoration with two uplinks. Concurrent physical routing and cable-pull failover are pending.",
+    "scope": "With both uplinks active, the Pi preferred Ethernet. A cable pull moved the default route to Wi-Fi and a 16 KiB TCP echo passed there. Ethernet regained preference after reconnect and manual DHCP activation. Same-destination TCP recovery and the old wired socket error remain QEMU-covered.",
     "proofs": [
       {
         "label": "Pi 5 network-recovery capture",
