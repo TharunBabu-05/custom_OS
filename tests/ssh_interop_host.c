@@ -143,8 +143,23 @@ static void client(struct ssh_peer *peer,const char *user,const uint8_t server_k
     assert(exit_ok && (terminal ? strstr(terminal_output,"uid=1001 gid=1002 capabilities=15")!=NULL : output));
 }
 
+/* Fixed regression inputs for the SSH length-prefixed field decoder. */
+static void parser_vectors(void)
+{
+    static const uint8_t oversized[]={0xff,0xff,0xff,0xff,0};
+    static const uint8_t short_string[]={0,0,0,2,'x'};
+    static const uint8_t empty[]={0,0,0,0};
+    struct ssh_fields a={oversized,sizeof(oversized),false},b={short_string,sizeof(short_string),false};
+    struct ssh_fields c={empty,sizeof(empty),false};
+    (void)ssh_string(&a);(void)ssh_string(&b);
+    struct ssh_fields field=ssh_string(&c);
+    assert(!ssh_end(&a) && !ssh_end(&b) && ssh_end(&c) && ssh_end(&field));
+    puts("PASS: SSH oversized length, truncated string, and empty field.");
+}
+
 int main(int argc,char **argv)
 {
+    if (argc==2 && !strcmp(argv[1],"vectors")) { parser_vectors();return 0; }
     if ((argc<3 || argc>5) || _setmode(_fileno(stdin),_O_BINARY)<0 || _setmode(_fileno(stdout),_O_BINARY)<0) { return 2; }
     uint8_t identity[32],credential[64];
     assert(read_key(argv[1],identity,sizeof(identity)) && read_key(argv[2],credential,sizeof(credential)));

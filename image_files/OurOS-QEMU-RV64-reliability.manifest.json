@@ -1,0 +1,61 @@
+{
+  "architecture": "riscv64",
+  "archive": {
+    "name": "OurOS-QEMU-RV64-reliability.zip",
+    "sha256": "5e37c2d652ace639d927dd109047de85e872a496e5d3b6c636277153d2d13d21"
+  },
+  "boot_kernels": {},
+  "disk": "OurOS-QEMU-RV64-release-root.img",
+  "filesystem": {
+    "features": 7,
+    "format": "OurFS v7"
+  },
+  "native_boot": {
+    "1": {
+      "ACCEPTIO.ELF": 2,
+      "CAT.ELF": 2,
+      "ECHO.ELF": 2,
+      "FORKCHK.ELF": 2,
+      "HELLO.ELF": 2,
+      "HTTPGET.ELF": 2,
+      "JITWX.ELF": 2,
+      "LIB/LIBUOS.SO": 3,
+      "RVBADPIE.ELF": 3,
+      "RVHV.ELF": 2,
+      "RVLIBA.ELF": 3,
+      "RVLIBB.ELF": 3,
+      "RVPIE.ELF": 3,
+      "RVSMP.ELF": 2,
+      "RVTCP.ELF": 2,
+      "RVUDP.ELF": 2,
+      "RVV7.ELF": 2,
+      "SHELL.ELF": 2,
+      "SPIN.ELF": 2,
+      "TCPSRV.ELF": 2,
+      "UWASM.ELF": 2,
+      "WC.ELF": 2
+    }
+  },
+  "payloads": {
+    "OurOS-QEMU-RV64-release-root.img": {
+      "bytes": 102760448,
+      "sha256": "1dc77004806e889bf51d673f16f76d05f3a2f3fc9f1e4781b631d2fcb4fe6b6c"
+    },
+    "OurOS-QEMU-RV64.img": {
+      "bytes": 184340,
+      "sha256": "a4918f43a0bfd407952985d6e3190712f9602c5e724242bc22e6b2703c8589e5"
+    },
+    "kernel.elf": {
+      "bytes": 273256,
+      "sha256": "32c50612914557525a41c0e5669f38b49962623c4f74660a6ab45e13ed53cb85"
+    }
+  },
+  "schema": 2,
+  "sdk_version": 1,
+  "source": {
+    "inputs_sha256": "030888abacfac191f25428a439201b62c12841cf194d5c7b87a3b86ccfd39236",
+    "revision": "6b5da584cbe342ce1ff50bf37a039ac559259030",
+    "working_tree_modified": true
+  },
+  "target": "riscv64"
+}

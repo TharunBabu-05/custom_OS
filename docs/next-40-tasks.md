@@ -256,6 +256,33 @@ entry point for qualified candidate ZIPs.
 Add each regression to its feature batch, then integrate the results in 81–84.
 Task 85 follows the candidate acceptance run.
 
+Release verification produces one result per target. The AArch64 checks
+exercise mixed descriptor readiness, mapped-data durability after abrupt
+QEMU shutdown, and a signed install interrupted before index publication.
+RV64 checks numbered TCP readiness. x86_64 checks socket-event readiness.
+Shared writable mappings and staged package installation are recorded as
+unsupported on RV64 and x86_64.
+
+The release manifest inventories boot FAT executables and libraries on
+each slot, checks their ELF architecture and calling-convention flags,
+and checks the declared SDK version and required runtime files. Schema
+one manifests are still readable for the prior-release migration test.
+New release acceptance requires schema two.
+
+Each QEMU candidate emits three samples for storage and child dispatch
+round trips with checked operation and byte counts. RV64 and x86_64
+sample whole-file replacement where positioned writes are unavailable.
+AArch64 and RV64 measure TLS handshakes at a loopback reference peer. The
+x86_64 result records its missing HTTPS client. Timing variation is
+reported independently of the deterministic workload checks.
+
+The benchmark and upgrade checks operate on extracted or copied regular
+images. Upgrade swaps the boot partition and kernel while retaining the
+prior disk's data partition and validates its file contents and ownership
+again. Physical Pi 5 results remain independent of the emulated signed
+A/B checks.
+
+
 ## Delivery rules
 
 Work in batches of five. Mark a task verified only when its acceptance check

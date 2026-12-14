@@ -49,12 +49,76 @@ def elf_machine(header):
     return struct.unpack_from("<H", header, 18)[0]
 
 
-def identity(target, disk, files, revision):
+SDK_VERSION = 1
+SDK_MARKER = b"SDKABI  TXT"
+REQUIRED = {
+    "aarch64": {"SHELL.ELF": 2, "LIB/LIBC.SO": 3, "LD-OUROS.SO": 3},
+    "riscv64": {"SHELL.ELF": 2, "LIB/LIBUOS.SO": 3},
+    "x86_64": {"SHELL.ELF": 2},
+}
+
+
+def sdk_marker(arch):
+    return f"OurOS SDK={SDK_VERSION} syscall-abi=1 arch={arch}\n".encode("ascii")
+
+
+def native_inventory(boot, arch):
+    if boot.contents(SDK_MARKER, limit=128) != sdk_marker(arch):
+        raise ValueError("boot SDK ABI or architecture mismatch")
+    native = {}
+    visited = set()
+
+    def directory(cluster, prefix):
+        if len(prefix.split("/")) > 16:
+            raise ValueError("boot directory depth limit exceeded")
+        for lba in boot.chain(cluster):
+            if lba in visited:
+                raise ValueError("reused boot directory cluster")
+            visited.add(lba)
+            data = FAT["read"](boot.file, lba)
+            for offset in range(0, 512, 32):
+                row = data[offset:offset+32]
+                attr = row[11]
+                if not row[0]:
+                    return
+                if row[0] in (0xe5, 0x2e) or attr & 8:
+                    continue
+                base = row[:8].decode("ascii").rstrip()
+                ext = row[8:11].decode("ascii").rstrip()
+                name = prefix + base + ("." + ext if ext else "")
+                first = (struct.unpack_from("<H", row, 20)[0] << 16) | struct.unpack_from("<H", row, 26)[0]
+                if attr & 16:
+                    directory(first, name + "/")
+                    continue
+                size = FAT["u32"](row, 28)
+                header = FAT["read"](boot.file, boot.cluster(first)) if size >= 64 else b""
+                if ext not in ("ELF", "SO") and header[:4] != b"\x7fELF":
+                    continue
+                if name in native or elf_machine(header) != MACHINES[arch]:
+                    raise ValueError(f"boot ELF architecture differs from {arch}: {name}")
+                kind = struct.unpack_from("<H", header, 16)[0]
+                flags = struct.unpack_from("<I", header, 48)[0]
+                # RV64 carries the compressed-instruction flag but uses LP64
+                # (soft-float calling convention). The other targets use zero.
+                if flags & ~(1 if arch == "riscv64" else 0):
+                    raise ValueError(f"boot ELF ABI flags differ from SDK: {name}")
+                if kind not in (2, 3) or (ext == "SO" and kind != 3):
+                    raise ValueError(f"unexpected boot ELF type: {name}")
+                native[name] = kind
+
+    directory(2, "")
+    for name, kind in REQUIRED[arch].items():
+        if native.get(name) != kind:
+            raise ValueError(f"missing required runtime: {name}")
+    return native
+
+
+def identity(target, disk, files, revision, schema):
     arch = "aarch64" if target == "pi5" else target
     is_ab = target == "pi5"
     layout = (((11, 12, 0xef), (0xda,), (11, 12), (11, 12)) if is_ab else
               ((11, 12, 0xef), (0xda,), (0,), (0,)))
-    kernels = {}
+    kernels, inventory = {}, {}
     with disk.open("rb") as stream:
         slots = FAT["image_partitions"](stream, layout)
         header = FAT["read"](stream, slots[1][1])
@@ -65,6 +129,8 @@ def identity(target, disk, files, revision):
             raise ValueError("unexpected release filesystem features")
         for slot in (0, 3) if is_ab else (0,):
             boot = FAT["Fat"](stream, *slots[slot][1:])
+            if schema == 2:
+                inventory[str(slot+1)] = native_inventory(boot, arch)
             if elf_machine(boot.contents(b"SHELL   ELF", limit=4*1024*1024)) != MACHINES[arch]:
                 raise ValueError(f"boot shell architecture differs from {arch}")
             if is_ab:
@@ -82,8 +148,11 @@ def identity(target, disk, files, revision):
             flat = files["kernel.bin"].read_bytes()
             if flat[56:60] != b"ARM\x64" or not stamp_matches(flat, revision):
                 raise ValueError("QEMU kernel header or source stamp mismatch")
-    return {"architecture": arch, "filesystem": {"format": "OurFS v7", "features": features},
-            "boot_kernels": kernels}
+    details = {"architecture": arch, "filesystem": {"format": "OurFS v7", "features": features},
+               "boot_kernels": kernels}
+    if schema == 2:
+        details.update(sdk_version=SDK_VERSION, native_boot=inventory)
+    return details
 
 
 def stamp_matches(image, revision):
@@ -123,8 +192,11 @@ def inspect(archive, target, revision, scratch, expected=None):
             raise ValueError("ZIP member SHA-256 or size mismatch")
     if sha(archive) != before["sha256"]:
         raise ValueError("ZIP changed during verification")
-    return {"schema": 1, "target": target, "archive": before, "disk": disks[0],
-            "payloads": members, **identity(target, files[disks[0]], files, revision)}
+    schema = expected["schema"] if expected else 2
+    if schema not in (1, 2):
+        raise ValueError("unsupported release manifest schema")
+    return {"schema": schema, "target": target, "archive": before, "disk": disks[0],
+            "payloads": members, **identity(target, files[disks[0]], files, revision, schema)}
 
 
 def create(archive, manifest, target, source):

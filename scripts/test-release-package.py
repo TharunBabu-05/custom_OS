@@ -2,8 +2,16 @@
 import argparse
 from contextlib import ExitStack
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
+import hashlib
 import json
+import re
+import statistics
+import sys
 import os
+import time
+from http.server import ThreadingHTTPServer
+from threading import Thread
 from pathlib import Path
 import runpy
 import shutil
@@ -28,7 +36,8 @@ PACKAGES = {
 }
 KERNELS = {"aarch64": "kernel.bin", "riscv64": "OurOS-QEMU-RV64.img", "x86_64": "OurOS-QEMU-x86_64.img"}
 BASE_CHECKS = ("Build", "ZIP and manifest", *CROSS["CAPABILITIES"], "Offline fsck", "Signed A/B recovery",
-               "Physical Pi 5")
+               "Descriptor readiness", "Shared mapping durability", "Staged signed install",
+               "Prior release upgrade", "I/O baseline", "Physical Pi 5")
 
 
 def powershell(script, args, log, *, source=None):
@@ -47,6 +56,206 @@ def powershell(script, args, log, *, source=None):
 def native(command, log):
     with log.open("wb") as output:
         subprocess.run(command, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, check=True)
+
+
+def prepare_boot(target, disk, work):
+    arch = "aarch64" if target == "pi5" else target
+    sdk = runpy.run_path(str(ROOT / "scripts/build-sdk.py"))
+    output = work / "bench-sdk"
+    # Reuse the SDK's target definitions and link driver, with this job's libraries.
+    build_dir, linker, extra = sdk["TARGETS"][arch]
+    target_dir = output / "targets" / arch
+    target_dir.mkdir(parents=True)
+    headers = output / "include"
+    headers.mkdir()
+    for name in ("user_abi.h", "user_security.h", "app_args.h", "app_env.h"):
+        shutil.copyfile(ROOT / "include" / name, headers / name)
+    for name in ("user.h", "libc.h"):
+        shutil.copyfile(ROOT / "user/runtime" / name, headers / name)
+    for name in ("libuos.a", *extra):
+        shutil.copyfile(ROOT / build_dir / name, target_dir / ("crt0.o" if name == "start.o" else name))
+    shutil.copyfile(ROOT / linker, target_dir / "user.ld")
+    shutil.copyfile(ROOT / "user/sdk/build.py", output / "build.py")
+    if arch == "aarch64":
+        cc = next((ROOT / ".dist").glob("arm-gnu-toolchain-*/bin/aarch64-none-elf-gcc.exe"))
+    else:
+        cc = os.environ.get("OUROS_CLANG", ROOT / ".dist/msys-clang/clang64/bin/clang.exe")
+    probe = work / "ACCEPTIO.ELF"
+    native([sys.executable, output / "build.py", "--target", arch, "--cc", cc, "-o", probe,
+            ROOT / "tests/release_io.c"], work.parent / "probe-build.log")
+    add_boot_files(disk, {MANIFEST["SDK_MARKER"]: MANIFEST["sdk_marker"](arch),
+                         b"ACCEPTIOELF": probe.read_bytes()})
+
+
+def add_boot_files(disk, files):
+    with disk.open("r+b") as stream:
+        start, length = AB["struct"].unpack_from("<II", AB["read"](stream, 0), 454)
+        boot = AB["Fat"](stream, start, length)
+        for name, contents in files.items():
+            boot.add_file(name, contents)
+
+
+def tls_samples(target, disk, kernel, output):
+    if target == "x86_64":
+        return {"status": "No HTTPS client in this release"}
+    fixture = runpy.run_path(str(ROOT / "scripts/test-riscv64-network.py"))
+    qemu = QEMU.with_name(f"qemu-system-{target}.exe")
+    with tempfile.TemporaryDirectory(dir=output) as raw:
+        work = Path(raw)
+        context, cert = fixture["certificates"](work)
+        tls_disk = work / "tls-bench.img"
+        shutil.copyfile(disk, tls_disk)
+        add_boot_files(tls_disk, {b"QTESTRCADER": cert.read_bytes()})
+        samples = []
+
+        class TimedPeer(ThreadingHTTPServer):
+            def get_request(self):
+                stream, address = super().get_request()
+                stream.settimeout(15)
+                started = time.perf_counter_ns()
+                try:
+                    peer = context.wrap_socket(stream, server_side=True)
+                except OSError:
+                    stream.close()
+                    raise
+                samples.append((time.perf_counter_ns()-started)//1000)
+                return peer, address
+
+        with TimedPeer(("127.0.0.1", 0), fixture["Handler"]) as server:
+            runner = Thread(target=server.serve_forever, daemon=True)
+            runner.start()
+            try:
+                log = output / "tls-baseline.log"
+                guest = (CROSS["start"](target, tls_disk, log, kernel) if target == "aarch64"
+                         else fixture["guest"](qemu, kernel, tls_disk, log))
+                with guest:
+                    if target == "aarch64":
+                        guest.boot(data_expected="/data: OurFS v7", net=True)
+                        utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                        guest.expect(f"utc set {utc}", "UTC")
+                        guest.expect("appshell", "OurOS EL0 shell")
+                    else:
+                        guest.wait("OurOS EL0 shell")
+                    address = "10.0.2.2" if target == "aarch64" else fixture["GUEST_HOST"]
+                    for _ in range(3):
+                        guest.app(f"run /boot/HTTPGET.ELF {address} {server.server_port} "
+                                  f"{fixture['NAME']} /check 1 /boot/QTESTRCA.DER",
+                                  re.escape(fixture["BODY"].decode().strip()), timeout=40)
+                    CROSS["stop"](guest, target)
+            finally:
+                server.shutdown()
+                runner.join()
+    if len(samples) != 3 or min(samples) <= 0:
+        raise RuntimeError(f"expected three successful TLS handshakes, got {samples}")
+    return {"operations": 3, "samples_us": samples, "median_us": statistics.median(samples),
+            "spread_us": max(samples)-min(samples), "clock": "host TLS peer, accept through handshake"}
+
+
+def benchmark(target, disk, output, kernel, record):
+    counts = {"v7-positioned-write" if target == "aarch64" else "v7-whole-file-write":
+              (24, 384 if target == "aarch64" else 12288),
+              "v7-read": (64, 32768), "scheduler-child-roundtrip": (8, 0)}
+    samples = {name: [] for name in counts}
+    with CROSS["start"](target, disk, output / "io-baseline.log", kernel) as guest:
+        CROSS["shell"](guest, target, True)
+        for _ in range(3):
+            guest.send("run /boot/ACCEPTIO.ELF")
+            for name, (count, amount) in counts.items():
+                row = guest.wait(rf"^ACCEPTBENCH {name} (\d+) (\d+) (\d+)$")
+                first, second, elapsed = map(int, row.groups())
+                if (first, second) != (count, amount) or elapsed <= 0:
+                    raise RuntimeError(f"invalid baseline counters: {row.string}")
+                samples[name].append(elapsed)
+            guest.wait(r"^child exit=0$")
+        CROSS["stop"](guest, target)
+    qemu = QEMU.with_name(f"qemu-system-{target}.exe")
+    metrics = {name: {"operations": counts[name][0],
+                      "bytes": counts[name][1],
+                      "samples_us": values, "median_us": statistics.median(values),
+                      "spread_us": max(values)-min(values)} for name, values in samples.items()}
+    report = {"target": target, "revision": record["source"]["revision"],
+              "inputs_sha256": record["source"]["inputs_sha256"], "cpus": 1 if target == "aarch64" else 2,
+              "qemu": subprocess.check_output([qemu, "--version"], text=True).splitlines()[0], "metrics": metrics,
+              "positioned_write": "supported" if target == "aarch64" else "unsupported; measured replacement",
+              "tls_handshake": tls_samples(target, disk, kernel, output)}
+    (output / "io-baseline.json").write_text(json.dumps(report, indent=2)+"\n", encoding="utf-8")
+
+
+PRIOR = {
+    "aarch64": "OurOS-QEMU-AArch64-sdk-delivery",
+    "riscv64": "OurOS-QEMU-RV64-release",
+    "x86_64": "OurOS-QEMU-x86_64-release",
+}
+
+
+def prior_upgrade(target, candidate, kernel, output, compiler):
+    previous = ROOT / "image_files" / (PRIOR[target] + ".zip")
+    with tempfile.TemporaryDirectory(dir=output) as raw:
+        work = Path(raw)
+        record = MANIFEST["verify"](previous, previous.with_suffix(".manifest.json"), target, work)
+        disk = work / record["disk"]
+        file_name = "upgrade-sentinel"
+        content = f"prior-release-persistence-{target}"
+        with CROSS["start"](target, disk, output / "prior-boot.log", work / KERNELS[target]) as guest:
+            CROSS["shell"](guest, target, True)
+            guest.expect(f"write /data/{file_name} {content} && echo prior-saved", r"^prior-saved$")
+            if target == "aarch64":
+                guest.app(f"run /boot/OSCTL.ELF chmod 640 /data/{file_name}")
+                guest.app(f"run /boot/OSCTL.ELF chown 1234 456 /data/{file_name}")
+            guest.expect("sync && echo durable", r"^durable$")
+            CROSS["stop"](guest, target)
+        original, ownership = V7["read_file"](disk, file_name)
+        if original != content.encode("ascii") or (target == "aarch64" and ownership != (0o1640, 1234, 456)):
+            raise RuntimeError("prior release did not persist expected data and ownership")
+        expected = hashlib.sha256(original).hexdigest()
+        V7["boot_partition"](candidate, disk)
+        with CROSS["start"](target, disk, output / "upgraded-boot.log", kernel) as guest:
+            CROSS["shell"](guest, target, True)
+            guest.expect(f"cat /data/{file_name}", rf"^{content}(?:\s*user:.*)?$")
+            if target == "aarch64":
+                guest.expect(f"sha256 /data/{file_name}", rf"^{expected}  /data/{file_name}$")
+            CROSS["stop"](guest, target)
+        after, attrs = V7["read_file"](disk, file_name)
+        if hashlib.sha256(after).hexdigest() != expected or attrs != ownership:
+            raise RuntimeError("upgraded release changed prior data or ownership")
+        V7["WORKLOAD"]["fsck"](disk, compiler)
+    print(f"PASS: {target} upgrade from {previous.name} preserved the prior on-disk hash and ownership")
+
+
+def aarch_capabilities(disk, kernel, output, checks):
+    with CROSS["start"]("aarch64", disk, output / "capabilities.log", kernel) as guest:
+        CROSS["shell"](guest, "aarch64", True)
+        guest.app("run /boot/LOCALCHK.ELF poll", "PASS: mixed poll array")
+        checks["Descriptor readiness"] = "PASS"
+        guest.send("run /boot/FSCHK.ELF v7-map-msync")
+        guest.wait("PASS: v7 mapped update durable")
+        guest.process.kill()
+    with CROSS["start"]("aarch64", disk, output / "capabilities-reopen.log", kernel) as guest:
+        CROSS["shell"](guest, "aarch64", True)
+        mapped = hashlib.sha256(b"durable".ljust(4096,b"\0")).hexdigest()
+        guest.expect("sha256 /data/mapped", rf"^{mapped}  /data/mapped$")
+        checks["Shared mapping durability"] = "PASS"
+        CROSS["stop"](guest, "aarch64")
+    with ZipFile(ROOT / "image_files/OurOS-inih-r62.zip") as archive:
+        repo = archive.read("SDKREPO.OPR")
+        pin = archive.read("TRUST.TXT").decode("ascii").strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", pin):
+        raise ValueError("invalid deployment fixture pin")
+    add_boot_files(disk, {b"SDKREPO OPR": repo})
+    with CROSS["start"]("aarch64", disk, output / "staged-install.log", kernel) as guest:
+        guest.boot(data_expected="/data: OurFS v7")
+        guest.expect(f"pkgtrust {pin}", "Package signing key pinned")
+        guest.expect("pkgtrust save", "Package trust store saved")
+        guest.expect("pkginstall /boot/SDKREPO.OPR inidump 1", "Package ready inidump 1")
+        guest.expect("pkginstallcut 2 /boot/SDKREPO.OPR inidump 2", "Package cut point 2")
+        guest.process.kill()
+    with CROSS["start"]("aarch64", disk, output / "staged-install-reopen.log", kernel) as guest:
+        guest.boot(data_expected="/data: OurFS v7")
+        guest.expect("pkglist", r"^inidump 1$")
+        guest.expect("pkginstall /boot/SDKREPO.OPR inidump 2", "Package ready inidump 2")
+        guest.expect("pkglist", r"^inidump 2$")
+        guest.poweroff()
+    checks["Staged signed install"] = "PASS"
 
 
 def build(target, work, output, checks):
@@ -70,10 +279,12 @@ def build(target, work, output, checks):
         elf = raw.with_name("kernel.elf")
     checks["Build"] = "PASS"
     if target == "pi5":
+        prepare_boot(target, raw, work)
         AB["package"](raw, archive, acceptance=True)
     else:
         disk = work / f"{PACKAGES[target]}-root.img"
         V7["WORKLOAD"]["format_v7"](raw, disk, 32, data_mib=64, path_cow=True)
+        prepare_boot(target, disk, work)
         ARCHIVE(archive, [elf, binary, disk])
     if source_before != MANIFEST["source_snapshot"]():
         raise RuntimeError("Release inputs changed during the build")
@@ -86,6 +297,8 @@ def verify_package(target, archive, sidecar, output, compiler, checks, *, pi_tes
     with tempfile.TemporaryDirectory(dir=output) as scratch:
         extracted = Path(scratch)
         record = MANIFEST["verify"](archive, sidecar, target, extracted)
+        if record["schema"] != 2:
+            raise ValueError("new release requires boot SDK inventory")
         checks["ZIP and manifest"] = "PASS"
         disk = extracted / record["disk"]
         if target == "pi5":
@@ -108,7 +321,30 @@ def verify_package(target, archive, sidecar, output, compiler, checks, *, pi_tes
                         shutil.copyfile(log, dest)
             checks["Signed A/B recovery"] = "PASS"
         else:
-            CROSS["run"](target, disk, output, checks, kernel=extracted / KERNELS[target], v7=True)
+            kernel = extracted / KERNELS[target]
+            CROSS["run"](target, disk, output, checks, kernel=kernel, v7=True)
+            if target == "aarch64":
+                aarch_capabilities(disk, kernel, output, checks)
+            elif target == "riscv64":
+                rv = runpy.run_path(str(ROOT / "scripts/test-riscv64-network.py"))
+                qemu = QEMU.with_name("qemu-system-riscv64.exe")
+                with rv["guest"](qemu, kernel, disk, output / "readiness.log") as guest:
+                    guest.wait("OurOS EL0 shell")
+                    guest.app("run /boot/RVTCP.ELF", "PASS: RV64 TCP loopback, numbered readiness")
+                    CROSS["stop"](guest, target)
+                checks["Descriptor readiness"] = "PASS (TCP)"
+            else:
+                wire = (output / "kernel-build.log").read_text(encoding="utf-8")
+                if "PASS: x86_64 EL0 UDP and TCP sockets verified." not in wire:
+                    raise RuntimeError("missing x86_64 socket readiness proof")
+                checks["Descriptor readiness"] = "PASS (socket events; unified poll unsupported)"
+            if target != "aarch64":
+                checks["Shared mapping durability"] = "Not supported"
+                checks["Staged signed install"] = "Not supported"
+            benchmark(target, disk, output, kernel, record)
+            checks["I/O baseline"] = "PASS"
+            prior_upgrade(target, disk, kernel, output, compiler)
+            checks["Prior release upgrade"] = "PASS"
             V7["WORKLOAD"]["fsck"](disk, compiler)
             checks["Offline fsck"] = "PASS"
             if target == "x86_64":
@@ -126,7 +362,9 @@ def run_target(args):
     checks = dict.fromkeys(BASE_CHECKS, "Not run")
     checks["Physical Pi 5"] = "Pending hardware" if args.target == "pi5" else "Not applicable"
     if args.target == "pi5":
-        for check in CROSS["CAPABILITIES"]:
+        checks["Prior release upgrade"] = "Covered by signed A/B recovery"
+        checks["I/O baseline"] = "QEMU target only"
+        for check in (*CROSS["CAPABILITIES"], "Descriptor readiness", "Shared mapping durability", "Staged signed install"):
             checks[check] = "Requires Pi firmware"
     else:
         checks["Signed A/B recovery"] = "Not supported"

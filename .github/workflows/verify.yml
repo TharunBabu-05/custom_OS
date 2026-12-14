@@ -322,6 +322,8 @@ jobs:
           python scripts/test-qemu-diagnostics.py $image --kernel build/clang/handoff-test/kernel.elf --only fuzz
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-host.ps1 -HostCompiler (Resolve-Path scripts/clang-sanitize.cmd).Path -Image $image
+          & scripts/test-parser-corpus.ps1 -HostCompiler (Resolve-Path scripts/clang-sanitize.cmd).Path -Image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   release-target:
     runs-on: windows-latest

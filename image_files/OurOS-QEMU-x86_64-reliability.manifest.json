@@ -1,0 +1,51 @@
+{
+  "architecture": "x86_64",
+  "archive": {
+    "name": "OurOS-QEMU-x86_64-reliability.zip",
+    "sha256": "78fd82056569da1df7159829dc56b5ef459649a84a2f85622036e251519a8902"
+  },
+  "boot_kernels": {},
+  "disk": "OurOS-QEMU-x86_64-release-root.img",
+  "filesystem": {
+    "features": 7,
+    "format": "OurFS v7"
+  },
+  "native_boot": {
+    "1": {
+      "ACCEPTIO.ELF": 2,
+      "CAT.ELF": 2,
+      "ECHO.ELF": 2,
+      "FORKCHK.ELF": 2,
+      "HELLO.ELF": 2,
+      "JITWX.ELF": 2,
+      "SHELL.ELF": 2,
+      "SPIN.ELF": 2,
+      "UWASM.ELF": 2,
+      "X86NET.ELF": 2,
+      "X86PIPE.ELF": 2,
+      "X86SMP.ELF": 2
+    }
+  },
+  "payloads": {
+    "OurOS-QEMU-x86_64-release-root.img": {
+      "bytes": 102760448,
+      "sha256": "adc5e076c04bd9834e7f0a8f27a3391f8a8f7349eb265de0599b647504ea7aaa"
+    },
+    "OurOS-QEMU-x86_64.img": {
+      "bytes": 204308,
+      "sha256": "65f91ec57a00f58abe329daae833feadaa21e452ca60e3b5d8643ddc69367c35"
+    },
+    "kernel.elf": {
+      "bytes": 227328,
+      "sha256": "1bfde701c7aa68fcbdc36767e9d5ed0586df629d6e1119234d1e9f98f30e4d90"
+    }
+  },
+  "schema": 2,
+  "sdk_version": 1,
+  "source": {
+    "inputs_sha256": "030888abacfac191f25428a439201b62c12841cf194d5c7b87a3b86ccfd39236",
+    "revision": "6b5da584cbe342ce1ff50bf37a039ac559259030",
+    "working_tree_modified": true
+  },
+  "target": "x86_64"
+}

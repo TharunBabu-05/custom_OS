@@ -145,17 +145,31 @@ class Fat:
             block = read(self.file, lba)
             for pos in range(0, SECTOR, 32):
                 if not block[pos]:
-                    struct.pack_into("<11sB8xH4xHI", block, pos, name, 32,
-                                     cluster >> 16, cluster & 0xffff, len(contents))
-                    for n in range(cluster, cluster+count):
-                        self.table(n, END if n+1 == cluster+count else n+1)
-                    write(self.file, self.cluster(cluster), contents.ljust(count*SECTOR,b"\0"))
-                    write(self.file, lba, block)
-                    struct.pack_into("<II", info, 488, free-count, cluster+count)
-                    for offset in (1, 7):
-                        write(self.file, self.start+offset, info)
-                    return
-        raise ValueError("no free root directory entry")
+                    break
+            else:
+                continue
+            break
+        else:
+            if count+1 > free or cluster+count+1 > self.limit or self.table(cluster+count):
+                raise ValueError("no room to grow FAT root directory")
+            tail = lba-self.first+2
+            block = bytearray(SECTOR)
+            lba = self.cluster(cluster)
+            write(self.file, lba, block)
+            self.table(cluster, END)
+            self.table(tail, cluster)
+            cluster += 1
+            free -= 1
+            pos = 0
+        struct.pack_into("<11sB8xH4xHI", block, pos, name, 32,
+                         cluster >> 16, cluster & 0xffff, len(contents))
+        for n in range(cluster, cluster+count):
+            self.table(n, END if n+1 == cluster+count else n+1)
+        write(self.file, self.cluster(cluster), contents.ljust(count*SECTOR,b"\0"))
+        write(self.file, lba, block)
+        struct.pack_into("<II", info, 488, free-count, cluster+count)
+        for offset in (1, 7):
+            write(self.file, self.start+offset, info)
 
 
 def partition(table, slot):

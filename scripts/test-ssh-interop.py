@@ -293,6 +293,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host-compiler", default=os.environ.get("OUROS_HOST_CC", "gcc"))
     parser.add_argument("--qemu", action="store_true")
+    parser.add_argument("--vectors-only", action="store_true")
     parser.add_argument("--reference-user")
     parser.add_argument("--reference-command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -307,6 +308,9 @@ def main():
                    "lib/trust_time.c", "lib/crypto.c", "lib/sha256.c"]
         subprocess.run([args.host_compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Iinclude",
                         *sources, "-lbcrypt", "-o", binary], check=True, cwd=ROOT)
+        subprocess.run([binary, "vectors"], check=True, cwd=ROOT)
+        if args.vectors_only:
+            return
         fixture = exercise(work, binary)
         if args.reference_command:
             check_sshd(work, binary, fixture[0], fixture[2], args.reference_command, args.reference_user)
