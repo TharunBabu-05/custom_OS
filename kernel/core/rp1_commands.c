@@ -1151,7 +1151,8 @@ bool rp1_ipv4_route_command(const char *text)
     if (!network_parse_ipv4(text,address)) { console_write("Usage: netroute IPv4\n");return true; }
     if (!tcp_route4(address,&interface,source,hop)) { console_write("IPv4 route unavailable.\n");return true; }
     console_write(interface==NET_LINK_PRIMARY ? "IPv4 route interface=ethernet source=" : "IPv4 route interface=wifi source=");
-    print_ipv4(source);console_write(" next_hop=");print_ipv4(hop);console_write("\n");
+    print_ipv4(source);console_write(" next_hop=");print_ipv4(hop);
+    console_write(" generation=");console_u64(tcp_route_generation(interface));console_write("\n");
 #else
     console_write("Pi 5 IPv4 uplink routing diagnostic.\n");
 #endif

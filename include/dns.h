@@ -24,6 +24,15 @@ struct dns_cache_entry {
     unsigned char address[4];
 };
 struct dns_cache { struct dns_cache_entry entries[DNS_CACHE_LIMIT]; };
+struct dns_cache_scope {
+    uint64_t lease_origin,generation;
+    uint32_t server;
+    uint16_t port;
+};
+/* Each interface owns its cache and scope. A lease or resolver transition
+ * invalidates old answers, even when the interface later returns to it. */
+uint64_t dns_cache_scope_update(struct dns_cache_scope *,struct dns_cache *,
+                                uint64_t lease_origin,uint32_t server,uint16_t port);
 bool dns_cache_get(const struct dns_cache *,uint64_t scope,const char *,uint64_t now,struct dns_query *);
 void dns_cache_put(struct dns_cache *,uint64_t scope,const struct dns_query *,uint64_t now);
 bool dns_name_normalize(const char *,char out[DNS_NAME_MAX+1]);

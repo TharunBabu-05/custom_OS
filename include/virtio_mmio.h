@@ -28,6 +28,8 @@ void virtio_barrier(void);
 uint32_t virtio_mmio_read(uintptr_t base,unsigned offset);
 void virtio_mmio_write(uintptr_t base,unsigned offset,uint32_t);
 bool virtio_mmio_attach(struct virtio_mmio *,unsigned device,unsigned queues,uint32_t required,uint32_t optional,const char *owner);
+bool virtio_mmio_attach_after(struct virtio_mmio *,unsigned device,unsigned queues,uint32_t required,
+                             uint32_t optional,const char *owner,uintptr_t previous);
 bool virtio_mmio_release(struct virtio_mmio *);
 void virtio_mmio_ack(uintptr_t base);
 void virtio_mmio_submit(struct virtio_mmio *,unsigned port,unsigned id,unsigned length,bool device_writes);

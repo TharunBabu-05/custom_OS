@@ -112,6 +112,24 @@ int main(int argc,char **argv)
     }fclose(file);assert(rows==13);
     char out[DNS_NAME_MAX+1];memset(out,0xa5,sizeof(out));const char *bad[]={"",".","-a.com","a-.com","a..com","a b.com","a/com","a.com.."};for (unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);++i) { assert(!dns_name_normalize(bad[i],out) && (unsigned char)out[0]==0xa5); }
     assert(dns_name_normalize("WWW.Example.Com.",out) && !strcmp(out,"www.example.com"));
+    seed();
+    assert(netprobe_dns_start(&s,"example.com",entropy,0)==BLOCK_OK);
+    s.lease_origin=1;m.ms=1;
+    assert(run()==BLOCK_OK && s.dns.status==DNS_CANCELLED && !s.dns.sent);
+    struct dns_cache scopes[2]={0};
+    struct dns_cache_scope identities[2]={0};
+    struct dns_query reply={.status=DNS_SUCCESS,.type=DNS_A,.ttl=2,.name="example.com",.address={192,0,2,10}},cached;
+    for (unsigned i=0;i<2;++i) {
+        uint64_t id=dns_cache_scope_update(&identities[i],&scopes[i],10,0xc0000201,53);
+        reply.address[3]=(uint8_t)(10+i);
+        dns_cache_put(&scopes[i],id,&reply,100);
+    }
+    assert(dns_cache_scope_update(&identities[0],&scopes[0],11,0xc0000201,53)==2);
+    assert(!dns_cache_get(&scopes[0],1,"example.com",101,&cached));
+    assert(dns_cache_get(&scopes[1],1,"example.com",101,&cached) && cached.address[3]==11);
+    assert(dns_cache_scope_update(&identities[1],&scopes[1],10,0xc0000202,53)==2);
+    assert(dns_cache_scope_update(&identities[1],&scopes[1],10,0xc0000201,53)==3);
+    assert(!dns_cache_get(&scopes[1],1,"example.com",102,&cached));
     seed();s.lease.have_dns=false;assert(netprobe_dns_start(&s,"example.com",entropy,0)==BLOCK_UNSUPPORTED && !s.dns.attempted);s.lease.have_dns=true;s.lease.dns[3]=20;assert(netprobe_dns_start(&s,"example.com",entropy,0)==BLOCK_UNSUPPORTED && !s.dns.attempted);
     puts("PASS: 13 independent exact DNS/UDP/IPv4 fixtures; A/multiple A/compressed ordered-unordered CNAMEs, hop limit/loops/forward pointers, NXDOMAIN/NODATA/SERVFAIL/truncation/additional isolation, maximum name, matched question/transaction/endpoints/checksums, unbiased random port selection, bounded retries, failed writes/credit wait/lease expiry, every truncation and 12000 guard-page mutations; no I/O in RX");return 0;
 }

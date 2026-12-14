@@ -142,6 +142,17 @@ const char *dns_status_text(enum dns_status s)
     case DNS_STREAM_LENGTH:return "DNS TCP frame length rejected";
     }return "invalid status";
 }
+uint64_t dns_cache_scope_update(struct dns_cache_scope *scope,struct dns_cache *cache,
+                                uint64_t origin,uint32_t server,uint16_t port)
+{
+    if (!scope->generation || scope->lease_origin!=origin || scope->server!=server || scope->port!=port) {
+        uint64_t next=scope->generation==UINT64_MAX ? 1 : scope->generation+1;
+        *scope=(struct dns_cache_scope){.lease_origin=origin,.generation=next,.server=server,.port=port};
+        *cache=(struct dns_cache){0};
+    }
+    return scope->generation;
+}
+
 bool dns_cache_get(const struct dns_cache *cache,uint64_t scope,const char *input,uint64_t now,struct dns_query *out)
 {
     char name[DNS_NAME_MAX+1];

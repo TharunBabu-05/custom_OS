@@ -1,20 +1,22 @@
 /* UDP queues for IPv4 and IPv6 with directed neighbor resolution. */
 #include "udp.h"
+#include "ipv6.h"
 #include "net_wire.h"
 #include <string.h>
 
 enum { UDP_SEND_MS=3000,UDP_ARP_MS=1000,UDP_NEIGHBOR_MS=30000 };
 static struct udp_socket {
-    uint64_t owner,handle,deadline,next_arp,learned;
+    uint64_t owner,handle,deadline,next_arp,learned,sent_at,mtu_expires;
     struct uos_udp_peer peer;
     enum net_link_id interface;
     unsigned char neighbor[6],hop[4];
     unsigned char target6[16],source6[16],hop6[16];
     bool sending,received,known,v6,extended,disconnected;
-    unsigned arp_sent;
+    unsigned arp_sent,path_mtu;
+    uint16_t sent_length,sent_checksum;
     int64_t send_error;
     size_t tx_bytes,rx_bytes;
-    unsigned char tx[UDP_DNS_BYTES],rx[UDP_DNS_BYTES];
+    unsigned char tx[UDP_IPV6_BYTES],rx[UDP_IPV6_BYTES];
 } sockets[UDP_SOCKET_LIMIT];
 
 static struct udp_link {
@@ -181,7 +183,7 @@ int64_t udp_open_dns(uint64_t owner,const struct uos_udp_peer *peer)
 size_t udp_capacity(uint64_t owner,uint64_t handle)
 {
     struct udp_socket *s=find(owner,handle);
-    return s && s->extended ? UDP_DNS_BYTES : UOS_UDP_MAX_BYTES;
+    return s && s->v6 ? UDP_IPV6_BYTES : s && s->extended ? UDP_DNS_BYTES : UOS_UDP_MAX_BYTES;
 }
 int64_t udp_open6(uint64_t owner,const struct uos_ipv6_peer *peer,const uint8_t *source,const uint8_t *hop)
 {
@@ -201,7 +203,8 @@ int64_t udp_send(uint64_t owner,uint64_t handle,const void *payload,size_t bytes
     struct udp_socket *s=find(owner,handle);
     if (!s) { return UOS_EBADF; }
     if (s->disconnected) { return UOS_ENETDOWN; }
-    if (bytes>(s->extended ? UDP_DNS_BYTES : UOS_UDP_MAX_BYTES) || (bytes && !payload)) { return UOS_EMSGSIZE; }
+    if (bytes>udp_capacity(owner,handle) || (bytes && !payload)) { return UOS_EMSGSIZE; }
+    if (s->v6 && now<s->mtu_expires && bytes+48>s->path_mtu) { return UOS_EMSGSIZE; }
     if (s->sending) { return UOS_EAGAIN; }
     if (s->send_error) { int64_t error=s->send_error;s->send_error=0;return error; }
     if (bytes) { memcpy(s->tx,payload,bytes); }
@@ -291,7 +294,7 @@ static void receive_arp(enum net_link_id interface,const unsigned char *p,uint64
 }
 static void receive_payload(struct udp_socket *s,const unsigned char *data,size_t bytes)
 {
-    if (bytes>(s->extended ? UDP_DNS_BYTES : UOS_UDP_MAX_BYTES)) { return; }
+    if (bytes>(s->v6 ? UDP_IPV6_BYTES : s->extended ? UDP_DNS_BYTES : UOS_UDP_MAX_BYTES)) { return; }
     if (s->received) { ++counters.full_drops;return; }
     s->rx_bytes=bytes;memcpy(s->rx,data,bytes);s->received=true;
     ++counters.datagrams_rx;counters.bytes_rx+=s->rx_bytes;
@@ -324,12 +327,32 @@ void udp_receive(const void *frame,size_t bytes,uint64_t now)
 void udp_receive6(const uint8_t *mac,const uint8_t *from,const uint8_t *to,const void *packet,size_t bytes,uint64_t now)
 {
     const uint8_t *u=packet;
-    if (!links[NET_LINK_PRIMARY].online || bytes<8 || bytes>8+UOS_UDP_MAX_BYTES || net_be16(u+4)!=bytes || !net_be16(u+6)) { return; }
+    if (!links[NET_LINK_PRIMARY].online || bytes<8 || bytes>8+UDP_IPV6_BYTES || net_be16(u+4)!=bytes || !net_be16(u+6)) { return; }
     for (unsigned i=0;i<UDP_SOCKET_LIMIT;++i) {
         struct udp_socket *s=&sockets[i];
         if (s->owner && !s->disconnected && s->v6 && s->peer.local_port==net_be16(u+2) && s->peer.port==net_be16(u) &&
             net_equal(s->source6,to,16) && net_equal(s->target6,from,16) &&
             (!neighbor_valid(s,now) || net_equal(s->neighbor,mac,6))) { receive_payload(s,u+8,bytes-8);return; }
+    }
+}
+void udp_packet_too_big6(const uint8_t *local,const uint8_t *quote,size_t bytes,unsigned mtu,uint64_t now)
+{
+    if (bytes<48 || quote[0]>>4!=6 || quote[6]!=17 || !net_equal(local,quote+8,16)) { return; }
+    unsigned length=net_be16(quote+4);
+    if (length<8 || length>8+UDP_IPV6_BYTES || length!=net_be16(quote+44)) { return; }
+    if (mtu<IPV6_MIN_MTU) { mtu=IPV6_MIN_MTU; }
+    if (mtu>=40+length) { return; }
+    for (unsigned i=0;i<UDP_SOCKET_LIMIT;++i) {
+        struct udp_socket *s=&sockets[i];
+        if (!s->owner || !s->v6 || s->disconnected || s->sent_length!=length ||
+            s->sent_checksum!=net_be16(quote+46) || now-s->sent_at>=UDP_SEND_MS ||
+            s->peer.local_port!=net_be16(quote+40) || s->peer.port!=net_be16(quote+42) ||
+            !net_equal(s->source6,quote+8,16) || !net_equal(s->target6,quote+24,16)) { continue; }
+        if (now>=s->mtu_expires || mtu<s->path_mtu) {
+            s->path_mtu=mtu;s->mtu_expires=now+600000;
+            if (!s->sending) { s->send_error=UOS_EMSGSIZE; }
+        }
+        return;
     }
 }
 void udp_neighbor6(const uint8_t *ip,const uint8_t *mac,uint64_t now)
@@ -369,6 +392,9 @@ static enum block_result service_family(enum net_link_id interface,udp_transmit 
         unsigned index=(l->next+i)%UDP_SOCKET_LIMIT;
         struct udp_socket *s=&sockets[index];
         if (!s->sending || s->interface!=interface || s->v6!=v6) { continue; }
+        if (v6 && now<s->mtu_expires && s->tx_bytes+48>s->path_mtu) {
+            sent(s,UOS_EMSGSIZE);continue;
+        }
         if (send_loop(s,v6)) { l->next=(index+1)%UDP_SOCKET_LIMIT;return BLOCK_OK; }
         bool known=neighbor_valid(s,now);
         if ((int64_t)(now-s->deadline)>=0) {
@@ -385,6 +411,14 @@ static enum block_result service_family(enum net_link_id interface,udp_transmit 
         if (r==BLOCK_NOT_READY) { return BLOCK_OK; }
         if (r!=BLOCK_OK) { return r; }
         if (known) {
+            if (v6) {
+                unsigned length=(unsigned)s->tx_bytes+8;
+                uint32_t sum=17+2*length+s->peer.port+s->peer.local_port;
+                for (unsigned at=0;at<16;at+=2) { sum+=net_be16(s->source6+at)+net_be16(s->target6+at); }
+                unsigned checksum=net_checksum(s->tx,s->tx_bytes,sum);
+                s->sent_length=(uint16_t)length;s->sent_checksum=(uint16_t)(checksum ? checksum : 0xffff);
+                s->sent_at=now;
+            }
             ++counters.datagrams_tx;counters.bytes_tx+=s->tx_bytes;sent(s,0);
         } else {
             ++counters.arp_requests;++s->arp_sent;s->next_arp=now+UDP_ARP_MS;

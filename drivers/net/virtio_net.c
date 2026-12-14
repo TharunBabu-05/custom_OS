@@ -34,6 +34,7 @@ static struct dhcp_client dhcp;
 static struct netprobe probe;
 static struct dns_query dns;
 static struct dns_cache dns_cache;
+static struct dns_cache_scope resolver;
 static uint64_t dns_scope;
 static uint64_t dns_socket,dns_retry,dns_deadline;
 static uint64_t dns_tcp;
@@ -51,11 +52,42 @@ static unsigned static_prefix;
 enum { LOCAL_IFACE=1,VIRTIO_IFACE=2,DNS_OWNER=2 };
 static enum block_result outcome;
 static uint64_t lease_origin,received,sent;
+static struct {
+    struct virtio_mmio nic;
+    struct ethernet_ipv4 ipv4;
+    uint8_t mac[6];
+    uint16_t rx,tx;
+    bool tx_pending,online;
+} backup;
+static bool primary_paused;
+static uint8_t primary_secret[32];
 
 static uint64_t milliseconds(void *ctx);
+static enum block_result queue_send(struct virtio_mmio *device,uint16_t *index,bool *pending,
+                                   const void *frame,size_t bytes,uint64_t *count)
+{
+    if (!device->base || bytes<14 || bytes>VIRTIO_BUFFER_SIZE-NET_HEADER) { return BLOCK_ARGUMENT; }
+    struct virtio_queue *q=&device->queues[1];
+    if (*pending) {
+        unsigned length;
+        int id=virtio_queue_pop(q,index,&length);
+        if (id==-1) { return BLOCK_NOT_READY; }
+        if (id!=0 || length) { return BLOCK_IO; }
+        *pending=false;
+    }
+    if (!firewall_frame_on(UOS_FW_QEMU,UOS_FW_OUT,frame,bytes,milliseconds(NULL))) { return BLOCK_OK; }
+    uint8_t *buffer=q->buffers[0];
+    memset(buffer,0,NET_HEADER);memcpy(buffer+NET_HEADER,frame,bytes);
+    virtio_mmio_submit(device,1,0,(unsigned)bytes+NET_HEADER,false);
+    virtio_mmio_write(device->base,VMMIO_NOTIFY,1);
+    *pending=true;
+    if (count) { ++*count; }
+    return BLOCK_OK;
+}
+
 static enum block_result frame_send(void *ctx,const void *frame,size_t bytes)
 {
-    (void)ctx;
+    if (ctx==&backup) { return queue_send(&backup.nic,&backup.tx,&backup.tx_pending,frame,bytes,NULL); }
     if (!nic.base || bytes<14 || bytes>VIRTIO_BUFFER_SIZE-NET_HEADER) { return BLOCK_ARGUMENT; }
     const uint8_t *p=frame;
     unsigned type=net_be16(p+12);
@@ -65,20 +97,7 @@ static enum block_result frame_send(void *ctx,const void *frame,size_t bytes)
         if (ip_bytes>bytes-14 || !firewall_frame_on(UOS_FW_TUNNEL,UOS_FW_OUT,frame,bytes,milliseconds(NULL))) { return BLOCK_OK; }
         return tunnel_output(p+14,ip_bytes)==FS_AGAIN ? BLOCK_NOT_READY : BLOCK_OK;
     }
-    struct virtio_queue *q=&nic.queues[1];
-    if (tx_pending) {
-        unsigned length;int id=virtio_queue_pop(q,&tx_index,&length);
-        if (id==-1) { return BLOCK_NOT_READY; }
-        if (id!=0 || length) { return BLOCK_IO; }
-        tx_pending=false;
-    }
-    if (!firewall_frame_on(UOS_FW_QEMU,UOS_FW_OUT,frame,bytes,milliseconds(NULL))) { return BLOCK_OK; }
-    unsigned char *buffer=q->buffers[0];
-    crypto_wipe(buffer,NET_HEADER);
-    for (size_t i=0;i<bytes;++i) { buffer[NET_HEADER+i]=((const unsigned char *)frame)[i]; }
-    virtio_mmio_submit(&nic,1,0,(unsigned)bytes+NET_HEADER,false);
-    virtio_mmio_write(nic.base,VMMIO_NOTIFY,1);tx_pending=true;++sent;
-    return BLOCK_OK;
+    return queue_send(&nic,&tx_index,&tx_pending,frame,bytes,&sent);
 }
 static uint64_t milliseconds(void *ctx)
 { (void)ctx;uint64_t hz=timer_frequency(),now=timer_ticks();return (now/hz)*1000+((now%hz)*1000)/hz; }
@@ -88,7 +107,11 @@ static void receive_transport6(void *ctx,unsigned protocol,const uint8_t *mac_ad
     (void)ctx;
     if (!sockets) { return; }
     if (protocol==6) { tcp_receive6(mac_address,from,to,packet,bytes); }
-    else { udp_receive6(mac_address,from,to,packet,bytes,milliseconds(NULL)); }
+    else if (protocol==17) { udp_receive6(mac_address,from,to,packet,bytes,milliseconds(NULL)); }
+    else if (protocol==58 && bytes>=56) {
+        const uint8_t *message=packet;
+        udp_packet_too_big6(to,message+8,bytes-8,net_be32(message+4),milliseconds(NULL));
+    }
 }
 static const uint8_t tunnel_mac[6]={2,0,0,0,0,1};
 static uint8_t tunnel_mac4[6];
@@ -201,8 +224,10 @@ static enum block_result poll(void *ctx)
                 const uint8_t *global=ipv6_global(&ipv6,now);
                 mdns_receive(&mdns,&datagram,ipv4.address,global ? global : ipv6.local.active ? ipv6.local.bytes : NULL,now);
                 if (ipv6.local.active && dhcp6_receive(&dhcp6,&datagram,ipv6.local.bytes,now)) {
-                    if (!net_equal(ipv6.leased.bytes,dhcp6.address,16)) { ipv6.leased=(struct ipv6_address){0}; }
+                    if (!net_equal(ipv6.leased.bytes,dhcp6.address,16) ||
+                        ipv6_address_state(&ipv6.leased,now)==IPV6_EXPIRED) { ipv6.leased=(struct ipv6_address){0}; }
                     memcpy(ipv6.leased.bytes,dhcp6.address,16);ipv6.leased.valid=dhcp6.expires;ipv6.leased.preferred=dhcp6.preferred;
+                    ipv6.leased.timed=true;
                 }
             }
             if (net_be16(p+12)==0x86dd) {
@@ -257,12 +282,65 @@ static enum block_result tcp_send_frame(void *ctx,const struct tcp_packet *packe
     unsigned char frame[TCP_FRAME_MAX];size_t bytes;
     return tcp_encode(packet,frame,sizeof(frame),&bytes) ? frame_send(ctx,frame,bytes) : BLOCK_ARGUMENT;
 }
+static bool backup_stop(void)
+{
+    tcp_link_down_on(NET_LINK_WIFI);udp_link_down_on(NET_LINK_WIFI);
+    backup.online=false;
+    return !backup.nic.base || virtio_mmio_release(&backup.nic);
+}
+
+static bool backup_start(const uint8_t address[4],const uint8_t gateway[4])
+{
+    if (backup.nic.base || !ethernet_ipv4_configure(&backup.ipv4,address,24)) { return false; }
+    if (!virtio_mmio_attach_after(&backup.nic,1,2,1u<<5,0,"virtio-net-backup",nic.base)) { return false; }
+    uint32_t generation=virtio_mmio_read(backup.nic.base,VMMIO_CONFIG_GENERATION);
+    for (unsigned i=0;i<6;++i) { backup.mac[i]=*(volatile uint8_t *)(backup.nic.base+VMMIO_CONFIG+i); }
+    uint8_t secret[32];
+    bool ok=virtio_mmio_read(backup.nic.base,VMMIO_CONFIG_GENERATION)==generation &&
+        virtio_rng_read(secret,sizeof(secret))==BLOCK_OK &&
+        udp_link_up_on(NET_LINK_WIFI,backup.mac,address,backup.ipv4.mask) &&
+        tcp_link_up_on(NET_LINK_WIFI,backup.mac,address,backup.ipv4.mask,secret) &&
+        udp_set_gateway_on(NET_LINK_WIFI,gateway) && tcp_set_gateway_on(NET_LINK_WIFI,gateway);
+    crypto_wipe(secret,sizeof(secret));
+    if (!ok) { (void)backup_stop();return false; }
+    backup.rx=backup.tx=0;backup.tx_pending=false;
+    for (unsigned i=0;i<VIRTIO_QUEUE_SIZE;++i) { virtio_mmio_submit(&backup.nic,0,i,VIRTIO_BUFFER_SIZE,true); }
+    virtio_mmio_write(backup.nic.base,VMMIO_NOTIFY,0);
+    backup.online=true;
+    return true;
+}
+
+static enum block_result backup_service(uint64_t now)
+{
+    struct virtio_mmio *device=&backup.nic;
+    unsigned seen=0;
+    for (unsigned i=0;i<VIRTIO_QUEUE_SIZE;++i) {
+        unsigned size;
+        int id=virtio_queue_pop(device->queues,&backup.rx,&size);
+        if (id==-1) { break; }
+        if (id<0 || size>VIRTIO_BUFFER_SIZE || (seen&(1u<<id))) { return BLOCK_IO; }
+        seen|=1u<<id;
+        const uint8_t *p=device->queues->buffers[id]+NET_HEADER;
+        size_t bytes=size>=NET_HEADER ? size-NET_HEADER : 0;
+        if (bytes>=14 && !p[-12] && !p[-11] && firewall_ingress(UOS_FW_QEMU,&p,&bytes,now)) {
+            udp_receive_on(NET_LINK_WIFI,p,bytes,now);tcp_receive_on(NET_LINK_WIFI,p,bytes);
+            uint8_t reply[VIRTIO_BUFFER_SIZE];
+            size_t n=ethernet_ipv4_reply(&backup.ipv4,backup.mac,p,bytes,reply,sizeof(reply));
+            if (n && frame_send(&backup,reply,n)==BLOCK_IO) { return BLOCK_IO; }
+        }
+        virtio_mmio_submit(device,0,(unsigned)id,VIRTIO_BUFFER_SIZE,true);
+        virtio_mmio_write(device->base,VMMIO_NOTIFY,0);
+    }
+    virtio_mmio_ack(device->base);
+    enum block_result r=udp_service_on(NET_LINK_WIFI,udp_send_frame,&backup,now);
+    return r!=BLOCK_OK && r!=BLOCK_NOT_READY ? r : tcp_service_on(NET_LINK_WIFI,tcp_send_frame,&backup,now);
+}
 static enum block_result udp_send6_frame(void *ctx,const struct udp_packet *p)
 {
     const uint8_t *neighbor=p->peer_mac;
     if (!neighbor && tunnel_peer6(p->peer_ip)) { neighbor=tunnel_mac; }
     if (!neighbor) { return ipv6_discover(&ipv6,p->local_ip,p->peer_ip,frame_send,ctx); }
-    unsigned char frame[IPV6_ETH_HEADER+8+UOS_UDP_MAX_BYTES];
+    unsigned char frame[IPV6_ETH_HEADER+8+UDP_IPV6_BYTES];
     size_t size=p->bytes+8;
     size_t bytes=ipv6_header(frame,sizeof(frame),p->local_mac,neighbor,p->local_ip,p->peer_ip,17,64,size);
     if (!bytes || !p->local_port || !p->peer_port) { return BLOCK_ARGUMENT; }
@@ -387,6 +465,7 @@ static void service_dns(uint64_t now)
 }
 static bool start_dns(const char *text)
 {
+    if (primary_paused) { return false; }
     if (!ready || dns_socket || dns_tcp) { return false; }
     struct app_args args;
     if (!app_args_parse(text,&args) || !args.count || args.count>3) { return false; }
@@ -398,7 +477,7 @@ static bool start_dns(const char *text)
     else { return false; }
     if (args.count==3 && (!app_args_uint(args.bytes+args.offset[2],65535,&port) || !port)) { return false; }
     peer.port=(uint16_t)port;
-    dns_scope=((uint64_t)net_be16(peer.ipv4)<<32)|((uint64_t)net_be16(peer.ipv4+2)<<16)|port;
+    dns_scope=dns_cache_scope_update(&resolver,&dns_cache,lease_origin,net_be32(peer.ipv4),(uint16_t)port);
     if (dns_cache_get(&dns_cache,dns_scope,args.bytes,milliseconds(NULL),&dns)) { return true; }
     unsigned char entropy[32];
     struct dns_query next={0};
@@ -440,6 +519,7 @@ static void run(void *ctx)
         udp_link_down();outcome=BLOCK_IO;goto done;
     }
     sockets=ready=true;
+    memcpy(primary_secret,entropy+32,sizeof(primary_secret));
     ourhv_nat_uplink(true,mac,lease->address,lease->mask,
                      lease->have_router ? lease->router : NULL,
                      lease->have_dns ? lease->dns : NULL);
@@ -453,6 +533,11 @@ static void run(void *ctx)
     while (network_worker_pause()) {
         uint64_t now=milliseconds(NULL);
         if (!link_ready(NULL) || now-lease_origin>=(uint64_t)lease->seconds*1000) { outcome=BLOCK_NOT_READY;break; }
+        if (backup.online) {
+            enum block_result backup_result=backup_service(now);
+            if (backup_result!=BLOCK_OK && backup_result!=BLOCK_NOT_READY) { (void)backup_stop(); }
+        }
+        if (primary_paused) { continue; }
         outcome=netprobe_service(&probe_io,&probe);
         if (outcome!=BLOCK_OK) { break; }
         service_dns(now);
@@ -489,6 +574,8 @@ done:
     crypto_wipe(entropy,sizeof(entropy));ready=false;
     if (dns_socket || dns_tcp) { finish_dns(DNS_CANCELLED); }
     if (sockets) { udp_link_down();tcp_link_down();sockets=false; }
+    if (!backup_stop()) { outcome=BLOCK_IO; }
+    primary_paused=false;crypto_wipe(primary_secret,sizeof(primary_secret));
     netprobe_close(&probe);
     ip_route_remove_interface(&routes,LOCAL_IFACE);
     ip_route_remove_interface(&routes,VIRTIO_IFACE);
@@ -538,13 +625,52 @@ bool qemu_network_command(const char *line)
         bool ok=!network_worker_active() && network_parse_ipv4(line+12,static_ip);
         if (ok) { static_prefix=24;ok=start(); }
         console_write(ok ? "virtio-net static /24 started.\n" : "virtio-net static address unavailable.\n");
+    } else if (command(line,"qnet backup") && line[11]==' ') {
+        struct app_args args;
+        uint8_t address[4],gateway[4];
+        bool ok=ready && static_prefix && app_args_parse(line+12,&args) && args.count==2 &&
+            network_parse_ipv4(args.bytes+args.offset[0],address) &&
+            network_parse_ipv4(args.bytes+args.offset[1],gateway) &&
+            !net_equal(address,ipv4.address,4) && backup_start(address,gateway);
+        console_write(ok ? "virtio-net backup ready.\n" : "virtio-net backup unavailable.\n");
+    } else if (command(line,"qnet primary off") && !line[16]) {
+        if (!ready || !backup.online || !static_prefix || primary_paused) {
+            console_write("virtio-net primary transition unavailable.\n");
+        } else {
+            if (dns_socket || dns_tcp) { finish_dns(DNS_CANCELLED); }
+            dns_cache=(struct dns_cache){0};
+            primary_paused=true;tcp_link_down();udp_link_down();
+            ourhv_nat_uplink(false,NULL,NULL,NULL,NULL,NULL);
+            console_write("virtio-net primary paused.\n");
+        }
+    } else if (command(line,"qnet primary on") && !line[15]) {
+        if (ready && primary_paused &&
+            udp_link_up(mac,ipv4.address,ipv4.mask) &&
+            tcp_link_up(mac,ipv4.address,ipv4.mask,primary_secret)) {
+            tcp_enable_loopback();udp_enable_loopback();ipv4_routes(&dhcp.lease);
+            ourhv_nat_uplink(true,mac,dhcp.lease.address,dhcp.lease.mask,NULL,NULL);
+            primary_paused=false;
+            console_write("virtio-net primary restored.\n");
+        } else {
+            if (primary_paused) { tcp_link_down();udp_link_down(); }
+            console_write("virtio-net primary transition unavailable.\n");
+        }
+    } else if (command(line,"qnet route") && line[10]==' ') {
+        enum net_link_id interface;
+        uint8_t target[4],source[4],hop[4];
+        if (network_parse_ipv4(line+11,target) && tcp_route4(target,&interface,source,hop)) {
+            console_write(interface==NET_LINK_PRIMARY ? "IPv4 route interface=primary source=" :
+                          "IPv4 route interface=backup source=");
+            print_ip(source);console_write(" next_hop=");print_ip(hop);
+            console_write(" generation=");console_u64(tcp_route_generation(interface));console_write("\n");
+        } else { console_write("IPv4 route unavailable.\n"); }
     } else if (command(line,"qnet down") && !line[9]) {
         bool stopped=!nic.base || network_worker_stop();
         if (stopped && nic.base) { stopped=virtio_mmio_release(&nic); }
         console_write(stopped ? "virtio-net stopped.\n" : "virtio-net teardown failed.\n");
     } else if (command(line,"qnet ping") && line[9]==' ') {
         unsigned char ip[4],entropy[32];
-        bool ok=ready && network_parse_ipv4(line+10,ip) && virtio_rng_read(entropy,sizeof(entropy))==BLOCK_OK &&
+        bool ok=ready && !primary_paused && network_parse_ipv4(line+10,ip) && virtio_rng_read(entropy,sizeof(entropy))==BLOCK_OK &&
             netprobe_ping_start(&probe,ip,entropy,milliseconds(NULL))==BLOCK_OK;
         crypto_wipe(entropy,sizeof(entropy));console_write(ok ? "virtio-net ping queued.\n" : "virtio-net ping unavailable.\n");
     } else if (command(line,"qnet dns") && line[8]==' ') {
@@ -603,6 +729,9 @@ bool qemu_network_command(const char *line)
             console_write(" from_tun=");console_u64(forwarded_from_tunnel);
             console_write(" echoes=");console_u64(ipv6.echos);console_write("\n");
         }
-    } else { console_write("Usage: qnet up|static ADDRESS|down|ping ADDRESS|dns NAME [SERVER [PORT]]|mdns|radvd PREFIX|dhcp6\n"); }
+    } else {
+        console_write("Usage: qnet up|static ADDRESS|down|ping ADDRESS|dns NAME [SERVER [PORT]]|mdns|radvd PREFIX|dhcp6\n");
+        console_write("Static QEMU failover: qnet backup ADDRESS GATEWAY | qnet primary on/off | qnet route ADDRESS\n");
+    }
     return true;
 }

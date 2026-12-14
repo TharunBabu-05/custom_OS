@@ -89,12 +89,26 @@ enum block_result ipv6_discover(const struct ipv6_link *link,const uint8_t *sour
     if (!zero_address(source)) { message[24]=1;message[25]=1;memcpy(message+26,link->mac,6);bytes=32; }
     return control(link,source,address,NULL,message,bytes,send,ctx);
 }
+enum ipv6_address_state ipv6_address_state(const struct ipv6_address *a,uint64_t now)
+{
+    if (zero_address(a->bytes)) { return IPV6_ABSENT; }
+    if (a->timed && now>=a->valid) { return IPV6_EXPIRED; }
+    if (a->duplicate) { return IPV6_DUPLICATE; }
+    if (!a->active) { return IPV6_TENTATIVE; }
+    return a->timed && now>=a->preferred ? IPV6_DEPRECATED : IPV6_PREFERRED;
+}
 static bool own(const struct ipv6_address *a,uint64_t now)
-{ return a->active && !a->duplicate && (!a->valid || now<a->valid); }
+{
+    enum ipv6_address_state state=ipv6_address_state(a,now);
+    return state==IPV6_PREFERRED || state==IPV6_DEPRECATED;
+}
 const uint8_t *ipv6_global(const struct ipv6_link *link,uint64_t now)
 {
-    if (own(&link->leased,now) && (!link->leased.preferred || link->leased.preferred>now)) { return link->leased.bytes; }
-    return own(&link->global,now) && (!link->global.preferred || link->global.preferred>now) ? link->global.bytes : NULL;
+    enum ipv6_address_state leased=ipv6_address_state(&link->leased,now),global=ipv6_address_state(&link->global,now);
+    if (leased==IPV6_PREFERRED) { return link->leased.bytes; }
+    if (global==IPV6_PREFERRED) { return link->global.bytes; }
+    if (leased==IPV6_DEPRECATED) { return link->leased.bytes; }
+    return global==IPV6_DEPRECATED ? link->global.bytes : NULL;
 }
 bool ipv6_router(struct ipv6_link *link,const uint8_t prefix[16],uint64_t now)
 {
@@ -110,7 +124,7 @@ bool ipv6_router(struct ipv6_link *link,const uint8_t prefix[16],uint64_t now)
 }
 static void service_address(struct ipv6_link *link,struct ipv6_address *a,uint64_t now,ipv6_tx send,void *ctx)
 {
-    if (a->duplicate || a->active || zero_address(a->bytes) || (a->valid && a->valid<=now)) { return; }
+    if (ipv6_address_state(a,now)!=IPV6_TENTATIVE) { return; }
     if (a->dad) {
         if (now>=a->dad) { a->active=true; }
     } else if (ipv6_discover(link,unspecified,a->bytes,send,ctx)==BLOCK_OK) { a->dad=now+1000; }
@@ -179,6 +193,12 @@ static bool options_valid(const uint8_t *option,size_t bytes)
     }
     return true;
 }
+static uint64_t lifetime_end(uint64_t now,uint64_t seconds)
+{
+    uint64_t span=seconds*1000;
+    return now>UINT64_MAX-span ? UINT64_MAX : now+span;
+}
+
 static void announce_prefix(struct ipv6_link *link,const uint8_t *option,uint64_t now)
 {
     const uint8_t *prefix=option+16;
@@ -186,20 +206,23 @@ static void announce_prefix(struct ipv6_link *link,const uint8_t *option,uint64_
     if (prefix[0]==0xff || link_local(prefix) || zero_address(prefix) || preferred>valid || option[2]>128) { return; }
     if (option[3]&0x80) {
         struct ip_route_entry route={.family=IP_ROUTE_V6,.prefix=option[2],.interface=(uint16_t)link->interface,
-            .expires=now+1000*valid};
+            .expires=lifetime_end(now,valid)};
         if (!route.expires && !valid) { route.expires=1; }
         memcpy(route.network,prefix,16);(void)ip_route_set(link->routes,&route);
     }
     if (option[2]!=64 || !(option[3]&0x40) || (!valid && !net_equal(link->global.bytes,prefix,8))) { return; }
     struct ipv6_address *a=&link->global;
-    if (!net_equal(a->bytes,prefix,8)) {
+    if (!net_equal(a->bytes,prefix,8) || ipv6_address_state(a,now)==IPV6_EXPIRED) {
+        if (!valid) { return; }
         *a=(struct ipv6_address){0};
         memcpy(a->bytes,prefix,8);memcpy(a->bytes+8,link->local.bytes+8,8);
-    } else if (a->valid>now && valid<7200 && valid*1000<a->valid-now) {
-        /* Honor the unauthenticated SLAAC two-hour reduction bound. */
-        valid=a->valid-now<7200000 ? (a->valid-now+999)/1000 : 7200;
+    } else if (a->timed && a->valid>now && valid<=7200 && valid*1000<=a->valid-now) {
+        /* Ignore a short unauthenticated reduction once below two hours.
+         * Preserve the exact deadline so repeated advertisements cannot extend it. */
+        if (a->valid-now<=7200000) { a->preferred=lifetime_end(now,preferred);return; }
+        valid=7200;
     }
-    a->valid=now+valid*1000;a->preferred=now+preferred*1000;
+    a->timed=true;a->valid=lifetime_end(now,valid);a->preferred=lifetime_end(now,preferred);
 }
 static void router_advertisement(struct ipv6_link *link,const uint8_t *ip,const uint8_t *mac,const uint8_t *message,
                                  size_t bytes,uint64_t now)
@@ -210,7 +233,7 @@ static void router_advertisement(struct ipv6_link *link,const uint8_t *ip,const 
     }
     link->managed=(message[5]&0x80)!=0;
     struct ip_route_entry router={.family=IP_ROUTE_V6,.interface=(uint16_t)link->interface,
-        .metric=100,.expires=now+1000ULL*net_be16(message+6)};
+        .metric=100,.expires=lifetime_end(now,net_be16(message+6))};
     if (!router.expires) { router.expires=1; }
     memcpy(router.gateway,ip,16);(void)ip_route_set(link->routes,&router);learn(link,ip,mac,now);
     for (size_t at=16;at<bytes;at+=8u*message[at+1]) {
@@ -259,6 +282,10 @@ void ipv6_receive(struct ipv6_link *link,const void *frame,size_t length,uint64_
     }
     if (bytes<4 || message[1] || ipv6_checksum(from,to,58,message,bytes)) { return; }
     unsigned type=message[0];
+    if (type==2 && bytes>=56 && dest && own(dest,now) && !zero_address(from)) {
+        if (receive) { receive(ctx,58,p+6,from,to,message,bytes); }
+        return;
+    }
     if (type==128 && bytes>=8 && dest && own(dest,now) && !zero_address(from)) {
         uint8_t reply[1460];memcpy(reply,message,bytes);reply[0]=129;
         if (control(link,to,from,p+6,reply,bytes,send,ctx)==BLOCK_OK) { ++link->echos; }
@@ -274,7 +301,11 @@ void ipv6_receive(struct ipv6_link *link,const void *frame,size_t length,uint64_
         !options_valid(message+24,bytes-24)) { return; }
     struct ipv6_address *a=local_target(link,message+8);
     bool dad=zero_address(from);
-    if (dad && (type!=135 || bytes!=24 || to[0]!=0xff)) { return; }
+    if (dad) {
+        uint8_t group[16];
+        solicited(message+8,group);
+        if (type!=135 || bytes!=24 || !net_equal(to,group,16)) { return; }
+    }
     if (type==136 && (message[4]&0x40) && to[0]==0xff) { return; }
     uint8_t option_type=type==135 ? 1 : 2;
     bool have_mac=false;
@@ -284,7 +315,7 @@ void ipv6_receive(struct ipv6_link *link,const void *frame,size_t length,uint64_
             have_mac=true;
         }
     }
-    if (a && !a->active) { a->duplicate=true;return; }
+    if (a && ipv6_address_state(a,now)==IPV6_TENTATIVE) { a->duplicate=true;return; }
     if (have_mac && (type==135 || (message[4]&0x40))) { learn(link,type==135 ? from : message+8,p+6,now); }
     if (type==135 && a && own(a,now)) {
         uint8_t reply[32]={136,0,[4]=dad ? 0x20 : 0x60,[24]=2,[25]=1};

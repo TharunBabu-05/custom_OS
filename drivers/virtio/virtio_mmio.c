@@ -61,7 +61,8 @@ static bool queue_start(uintptr_t base,unsigned port,struct virtio_queue *q)
     virtio_mmio_write(base,VMMIO_QUEUE_READY,1);
     return virtio_mmio_read(base,VMMIO_QUEUE_READY)==1;
 }
-bool virtio_mmio_attach(struct virtio_mmio *t,unsigned device,unsigned queues,uint32_t required,uint32_t optional,const char *owner)
+bool virtio_mmio_attach_after(struct virtio_mmio *t,unsigned device,unsigned queues,uint32_t required,
+                             uint32_t optional,const char *owner,uintptr_t previous)
 {
     if (!queues || queues>2 || t->base || !timer_frequency()) { return false; }
 #if !defined(__riscv)
@@ -70,6 +71,7 @@ bool virtio_mmio_attach(struct virtio_mmio *t,unsigned device,unsigned queues,ui
     uintptr_t base=0;
     for (unsigned i=0;i<MMIO_SLOTS;++i) {
         uintptr_t candidate=VIRTIO_MMIO_BASE+i*MMIO_STRIDE;
+        if (candidate<=previous) { continue; }
         if (virtio_mmio_read(candidate,VMMIO_MAGIC)==0x74726976 && virtio_mmio_read(candidate,VMMIO_VERSION)==2 &&
             virtio_mmio_read(candidate,VMMIO_DEVICE)==device) { base=candidate;break; }
     }
@@ -108,6 +110,9 @@ bool virtio_mmio_attach(struct virtio_mmio *t,unsigned device,unsigned queues,ui
 fail:
     (void)virtio_mmio_release(t);return false;
 }
+bool virtio_mmio_attach(struct virtio_mmio *t,unsigned device,unsigned queues,uint32_t required,
+                        uint32_t optional,const char *owner)
+{ return virtio_mmio_attach_after(t,device,queues,required,optional,owner,0); }
 void virtio_mmio_submit(struct virtio_mmio *t,unsigned port,unsigned id,unsigned length,bool input)
 {
     struct virtio_queue *q=&t->queues[port];

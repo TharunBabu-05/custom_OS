@@ -160,7 +160,7 @@ enum block_result netprobe_dns_start(struct netprobe *s,const char *name,const u
     if (!s || !name || !e) { return BLOCK_ARGUMENT; }
     if (!s->live || !s->active || !s->gateway_known || !netprobe_can_tx(s,now) || s->phase!=NP_READY) { return BLOCK_NOT_READY; }
     if (!s->lease.have_dns || !route_supported(s,s->lease.dns)) { return BLOCK_UNSUPPORTED; }
-    uint64_t scope=be16(s->lease.dns)*65536u+be16(s->lease.dns+2);
+    uint64_t scope=dns_cache_scope_update(&s->dns_scope,&s->dns_cache,s->lease_origin,be32(s->lease.dns),53);
     if (dns_cache_get(&s->dns_cache,scope,name,now,&s->dns)) { ++s->dns_finished;return BLOCK_OK; }
     enum block_result r=dns_begin(&s->dns,name,e);if (r==BLOCK_OK) { s->dns_started=s->dns_next=now;s->dns_polls=0;s->phase=NP_DNS; }return r;
 }
@@ -182,11 +182,14 @@ enum block_result netprobe_service(const struct netprobe_io *io,struct netprobe 
     if (!netprobe_can_tx(s,now)) { return BLOCK_TIMEOUT; }
     if (now-s->arp_window>=60000) { s->arp_window=now;s->arp_window_replies=0; }
     if (s->phase==NP_DNS) {
+        uint64_t prior=s->dns_scope.generation;
+        uint64_t scope=dns_cache_scope_update(&s->dns_scope,&s->dns_cache,s->lease_origin,
+                                              s->lease.have_dns ? be32(s->lease.dns) : 0,53);
         ++s->dns_polls;
-        if (s->dns.seen && s->dns.written) { s->dns.status=s->dns.observed_status; }
+        if (scope!=prior) { s->dns.status=DNS_CANCELLED; }
+        else if (s->dns.seen && s->dns.written) { s->dns.status=s->dns.observed_status; }
         else if (now-s->dns_started>=10000 || s->dns_polls>=1001 || (s->dns.sent==3 && now>=s->dns_next)) { s->dns.status=DNS_TIMEOUT; }
         if (s->dns.status!=DNS_PENDING) {
-            uint64_t scope=be16(s->lease.dns)*65536u+be16(s->lease.dns+2);
             dns_cache_put(&s->dns_cache,scope,&s->dns,now);
             ++s->dns_finished;s->phase=NP_READY;
         }

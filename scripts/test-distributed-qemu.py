@@ -476,6 +476,16 @@ def web(image,directory,fixture_dir):
             pass
         if reader.read(7)!=b"\x81\x05OurOS":
             raise RuntimeError("WebSocket frame did not match")
+        reader.close()
+        partial.close()
+        client.close()
+        with socket.create_connection(("127.0.0.1",local),5) as half:
+            half.sendall(b"GET /index.txt HTTP/1.1\r\nHost: fixture.test\r\nConnection: close\r\n\r\n")
+            half.shutdown(socket.SHUT_WR)
+            with half.makefile("rb") as stream:
+                response=stream.read()
+            if not response.startswith(b"HTTP/1.1 200 ") or not response.endswith(b"\r\n\r\nweb-data\n"):
+                raise RuntimeError(f"Half-closed HTTP client lost its response: {response!r}")
         print("PASS: two HTTP workers, keep-alive, confined static reads, sandbox CGI and WebSocket upgrade.",flush=True)
     with ExitStack() as stack:
         local=port()
@@ -488,6 +498,12 @@ def web(image,directory,fixture_dir):
         der=(fixture_dir/"QTESTWEB.DER").read_bytes()
         trust=directory/"trust.pem"
         trust.write_text(ssl.DER_cert_to_PEM_cert(der),encoding="ascii")
+        tls=ssl.create_default_context(cafile=str(trust))
+        tls.minimum_version=tls.maximum_version=ssl.TLSVersion.TLSv1_3
+        tls.set_ecdh_curve("prime256v1")
+        slow=stack.enter_context(tls.wrap_socket(socket.create_connection(("127.0.0.1",local),5),
+                                                  server_hostname="fixture.test"))
+        slow.sendall(b"GET /index.txt HTTP/1.1\r\nHost: fixture.test\r\n")
         node = """
 const fs=require('node:fs'), tls=require('node:tls');
 const socket=tls.connect({host:'127.0.0.1',port:+process.argv[1],servername:'fixture.test',
@@ -502,6 +518,12 @@ socket.on('error',e=>{ console.error(e.message); process.exitCode=1; });
         result=subprocess.run(["node","-e",node,str(local),str(trust)],capture_output=True,timeout=30)
         if result.returncode or not result.stdout.startswith(b"HTTP/1.1 200 ") or not result.stdout.endswith(b"\r\n\r\ntls-body\n"):
             raise RuntimeError(f"The TLS web response did not match: {result.stdout!r} {result.stderr!r}")
+        slow.settimeout(5)
+        if slow.recv(1)!=b"":
+            raise RuntimeError("Incomplete HTTPS header received a response")
+        instance.expect("stopall", r"job pid=\d+ exit=")
+        instance.monitor()
+        instance.expect("fileinfo", "Open files: 0/16")
         print("PASS: host TLS authenticated the guest certificate and fetched a static file.",flush=True)
 
 

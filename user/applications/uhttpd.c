@@ -9,6 +9,12 @@ struct connection { unsigned fd;int64_t deadline;struct tls13_channel *tls; };
 struct server { char cgi[DEV_PATH];bool data_root,secure;int64_t deadline;struct tls_net_server credentials; };
 static struct server server;
 
+static int64_t request_deadline(unsigned budget_ms)
+{
+    int64_t deadline=uos_time_ms()+budget_ms;
+    return deadline<server.deadline ? deadline : server.deadline;
+}
+
 static int64_t until(struct connection *c,unsigned event)
 {
     int64_t ms=c->deadline-uos_time_ms();
@@ -18,13 +24,14 @@ static int64_t raw_read(void *context,void *out,size_t bytes)
 {
     struct connection *c=context;
     if (bytes>512) { bytes=512; }
-    for (;;) {
+    while (uos_time_ms()<c->deadline) {
         int64_t n=uos_nfd_read(c->fd,out,bytes);
         if (n!=UOS_EAGAIN) { return n; }
         int64_t ready=until(c,UOS_EVENT_READ);
         if (ready<0) { return ready; }
         if (ready&UOS_EVENT_ERROR) { return UOS_ECONNRESET; }
     }
+    return UOS_ETIMEDOUT;
 }
 static bool raw_write(void *context,const void *data,size_t bytes)
 {
@@ -34,7 +41,7 @@ static bool raw_write(void *context,const void *data,size_t bytes)
         int64_t n=uos_nfd_write(c->fd,p,bytes>512 ? 512 : bytes);
         if (n==UOS_EAGAIN) {
             int64_t ready=until(c,UOS_EVENT_WRITE);
-            if (ready<0 || (ready&(UOS_EVENT_HANGUP|UOS_EVENT_ERROR))) { return false; }
+            if (ready<0 || (ready&(UOS_EVENT_HANGUP|UOS_EVENT_ERROR|UOS_EVENT_WRITE_CLOSED))) { return false; }
         } else if (n<=0) { return false; }
         else { p+=n;bytes-=(size_t)n; }
     }
@@ -115,7 +122,8 @@ static bool static_file(struct http1_io *io,const char *path,bool close)
                     .address=(uintptr_t)buffer[count],.tag=bytes,.bytes=bytes};
                 offset+=bytes;++count;
             }
-            ok=uos_ioring_wait(&ring,count,5000)==count;
+            int64_t remaining=connection->deadline-uos_time_ms();
+            ok=remaining>0 && uos_ioring_wait(&ring,count,(unsigned)remaining)==count;
             for (unsigned i=0;ok && i<count;++i) {
                 struct uos_io_completion done=ring.completion[ring.cq_head++%UOS_IORING_ENTRIES];
                 ok=done.result==(int64_t)done.tag && io->write(io->context,buffer[i],(size_t)done.tag);
@@ -153,14 +161,20 @@ static bool cgi(struct http1_io *io,bool close)
     (void)uos_nfd_close((unsigned)pipe[1]);
     char body[4096];size_t used=0;
     bool ok=child>0;
-    int64_t deadline=uos_time_ms()+1500;
+    int64_t deadline=request_deadline(1500);
+    struct connection *connection=io->context;
+    if (connection->deadline<deadline) { deadline=connection->deadline; }
     while (ok) {
         if (used==sizeof(body) || uos_time_ms()>=deadline) { ok=false;break; }
         size_t cap=sizeof(body)-used;
         int64_t n=uos_nfd_read((unsigned)pipe[0],body+used,cap>512 ? 512 : cap);
         if (!n) { break; }
         if (n>0) { used+=(size_t)n; }
-        else if (n!=UOS_EAGAIN || uos_socket_wait(UOS_EVENT_FD,(unsigned)pipe[0],UOS_EVENT_READ,50)<0) { ok=false; }
+        else {
+            int64_t remaining=deadline-uos_time_ms();
+            if (n!=UOS_EAGAIN || remaining<=0 ||
+                uos_socket_wait(UOS_EVENT_FD,(unsigned)pipe[0],UOS_EVENT_READ,(unsigned)remaining)<=0) { ok=false; }
+        }
     }
     (void)uos_nfd_close((unsigned)pipe[0]);
     if (child>0) {
@@ -176,7 +190,7 @@ static bool cgi(struct http1_io *io,bool close)
 }
 static void serve(unsigned fd)
 {
-    struct connection c={.fd=fd,.deadline=uos_time_ms()+4000};
+    struct connection c={.fd=fd,.deadline=request_deadline(4000)};
     struct tls13_channel channel;
     if (server.secure) {
         const struct tls13_io transport={&c,exact,raw_write,entropy};
@@ -185,7 +199,7 @@ static void serve(unsigned fd)
     }
     struct http1_io io={.context=&c,.read=read_stream,.write=write_stream};
     for (unsigned i=0;i<8 && uos_time_ms()<server.deadline;++i) {
-        c.deadline=uos_time_ms()+3000;
+        c.deadline=request_deadline(3000);
         struct http1_message request;
         if (http1_headers(&io,&request,true)!=1) { break; }
         bool close=request.close || i==7;
@@ -211,7 +225,8 @@ static int worker(unsigned listener)
         if (accepted<0) { continue; }
         serve((unsigned)accepted);
         (void)uos_nfd_tcp_shutdown_write((unsigned)accepted);
-        (void)uos_socket_wait(UOS_EVENT_FD,(unsigned)accepted,UOS_EVENT_FIN_ACK,500);
+        int64_t remaining=request_deadline(500)-uos_time_ms();
+        if (remaining>0) { (void)uos_socket_wait(UOS_EVENT_FD,(unsigned)accepted,UOS_EVENT_FIN_ACK,(unsigned)remaining); }
         (void)uos_nfd_close((unsigned)accepted);
     }
     (void)uos_nfd_close(listener);return 0;

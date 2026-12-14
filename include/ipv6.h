@@ -3,12 +3,15 @@
 #include "block.h"
 #include "ip_route.h"
 enum { IPV6_NEIGHBORS=8,IPV6_ETH_HEADER=54 };
+enum { IPV6_MIN_MTU=1280,IPV6_LINK_MTU=1500 };
 struct ipv6_neighbor { uint8_t address[16],mac[6];uint64_t expires; };
 struct ipv6_address {
     uint8_t bytes[16];
     uint64_t dad,valid,preferred;
-    bool active,duplicate;
+    bool active,duplicate,timed;
 };
+enum ipv6_address_state { IPV6_ABSENT,IPV6_TENTATIVE,IPV6_PREFERRED,IPV6_DEPRECATED,IPV6_EXPIRED,IPV6_DUPLICATE };
+enum ipv6_address_state ipv6_address_state(const struct ipv6_address *,uint64_t);
 struct ipv6_link {
     uint8_t mac[6];
     unsigned interface,solicitations;

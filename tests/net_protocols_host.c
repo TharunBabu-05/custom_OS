@@ -187,6 +187,60 @@ static void fragment_tests(unsigned family)
     firewall_clear();
 }
 
+static enum block_result nd_output(void *context,const void *frame,size_t bytes)
+{
+    (void)frame;(void)bytes;
+    ++*(unsigned *)context;
+    return BLOCK_OK;
+}
+
+static void nd_input(struct ipv6_link *link,uint64_t now,const uint8_t *from,const uint8_t *to,
+                     uint8_t *payload,size_t bytes,unsigned *transmits)
+{
+    const uint8_t mac[]={2,0,0,0,0,99},multicast[]={0x33,0x33,to[12],to[13],to[14],to[15]};
+    uint8_t frame[128];
+    size_t size=ipv6_header(frame,sizeof(frame),mac,to[0]==0xff ? multicast : link->mac,from,to,58,255,bytes);
+    assert(size);
+    net_put16(payload+2,0);net_put16(payload+2,ipv6_checksum(from,to,58,payload,bytes));
+    memcpy(frame+IPV6_ETH_HEADER,payload,bytes);
+    ipv6_receive(link,frame,size,now,nd_output,NULL,transmits);
+}
+
+static void slaac_tests(void)
+{
+    struct ip_route_table table={0};
+    struct ipv6_link link;
+    const uint8_t mac[]={2,0,0,0,0,1},router[]={0xfe,0x80,[15]=0x63},all[]={0xff,2,[15]=1};
+    const uint8_t target[]={0xfd,1,[15]=0x10};
+    uint8_t ra[48]={134,0,[7]=60,[16]=3,[17]=4,[18]=64,[19]=0xc0,[32]=0xfd,[33]=1};
+    unsigned transmits=0;
+    uint8_t source[16],hop[16];
+    ipv6_init(&link,&table,1,mac);
+    net_put32(ra+20,8);net_put32(ra+24,3);
+    nd_input(&link,0,router,all,ra,sizeof(ra),&transmits);
+    assert(ipv6_address_state(&link.global,0)==IPV6_TENTATIVE && !ipv6_route(&link,target,0,source,hop));
+    ipv6_service(&link,0,nd_output,&transmits);
+    ipv6_service(&link,1000,nd_output,&transmits);
+    assert(ipv6_address_state(&link.global,1000)==IPV6_PREFERRED);
+    assert(ipv6_route(&link,target,3000,source,hop) && net_equal(hop,target,16));
+    assert(ipv6_address_state(&link.global,3000)==IPV6_DEPRECATED);
+    link.leased=(struct ipv6_address){.bytes={0xfd,1,[15]=0x33},.active=true,.timed=true,.valid=5000,.preferred=4000};
+    assert(ipv6_route(&link,target,3500,source,hop) && source[15]==0x33);
+    net_put32(ra+20,0);net_put32(ra+24,0);
+    nd_input(&link,7200,router,all,ra,sizeof(ra),&transmits);
+    assert(link.global.valid==8000 && ipv6_address_state(&link.global,8000)==IPV6_EXPIRED);
+    assert(!ipv6_route(&link,target,8000,source,hop));
+    net_put32(ra+20,8);net_put32(ra+24,0);
+    nd_input(&link,8001,router,all,ra,sizeof(ra),&transmits);
+    assert(ipv6_address_state(&link.global,8001)==IPV6_TENTATIVE);
+    uint8_t na[24]={136};
+    memcpy(na+8,link.global.bytes,16);
+    nd_input(&link,8002,router,all,na,sizeof(na),&transmits);
+    ipv6_service(&link,10000,nd_output,&transmits);
+    assert(ipv6_address_state(&link.global,10000)==IPV6_DUPLICATE && !ipv6_route(&link,target,10000,source,hop));
+    puts("PASS: SLAAC DAD, preferred and deprecated source selection, expiry and duplicate refusal.");
+}
+
 static void route_tests(void)
 {
     struct ip_route_table table={0};
@@ -316,10 +370,52 @@ static void loopback_tests(bool v6)
     udp_link_down();tcp_link_down();
 }
 
+static enum block_result capture_udp6(void *context,const struct udp_packet *packet)
+{
+    uint8_t *quote=context;
+    uint8_t wire[8+UDP_IPV6_BYTES]={0};
+    net_put16(wire,packet->local_port);net_put16(wire+2,packet->peer_port);
+    net_put16(wire+4,(unsigned)packet->bytes+8);
+    memcpy(wire+8,packet->payload,packet->bytes);
+    unsigned checksum=ipv6_checksum(packet->local_ip,packet->peer_ip,17,wire,packet->bytes+8);
+    net_put16(wire+6,checksum ? checksum : 0xffff);
+    net_put16(quote+4,(unsigned)packet->bytes+8);
+    memcpy(quote+8,packet->local_ip,16);memcpy(quote+24,packet->peer_ip,16);
+    memcpy(quote+40,wire,8);
+    return BLOCK_OK;
+}
+
+static void pmtu_tests(void)
+{
+    const uint8_t mac[]={2,0,0,0,0,1},neighbor[]={2,0,0,0,0,2},ip[]={192,0,2,10},mask[]={255,255,255,0};
+    const uint8_t source[16]={0xfd,1,[15]=1};
+    const struct uos_ipv6_peer target={{0xfd,1,[15]=2},5051,5050};
+    uint8_t payload[1400]={0},quote[48]={0x60,[6]=17,[7]=64};
+    assert(udp_link_up(mac,ip,mask));
+    int64_t fd=udp_open6(1,&target,source,target.address);
+    assert(fd>0);
+    udp_neighbor6(target.address,neighbor,100);
+    assert(udp_send(1,(uint64_t)fd,payload,sizeof(payload),100)==sizeof(payload));
+    assert(udp_service6(capture_udp6,quote,101)==BLOCK_OK);
+    quote[43]^=1;
+    udp_packet_too_big6(source,quote,sizeof(quote),1280,102);
+    assert(udp_recv(1,(uint64_t)fd,payload,sizeof(payload))==UOS_EAGAIN);
+    quote[43]^=1;quote[47]^=1;
+    udp_packet_too_big6(source,quote,sizeof(quote),1280,103);
+    assert(udp_recv(1,(uint64_t)fd,payload,sizeof(payload))==UOS_EAGAIN);
+    quote[47]^=1;
+    udp_packet_too_big6(source,quote,sizeof(quote),1200,104);
+    assert(udp_recv(1,(uint64_t)fd,payload,sizeof(payload))==UOS_EMSGSIZE);
+    assert(udp_send(1,(uint64_t)fd,payload,1233,105)==UOS_EMSGSIZE);
+    assert(udp_send(1,(uint64_t)fd,payload,1232,105)==1232);
+    assert(!udp_close(1,(uint64_t)fd));udp_link_down();
+    puts("PASS: IPv6 UDP PTB matches sent datagram, clamps to minimum MTU and rejects oversize.");
+}
+
 int main(void)
 {
     http_tests();cache_tests();firewall_tests();fragment_tests(4);fragment_tests(6);
-    route_tests();route_rcu_tests();time_tests();loopback_tests(false);loopback_tests(true);
+    route_tests();route_rcu_tests();slaac_tests();pmtu_tests();time_tests();loopback_tests(false);loopback_tests(true);
     static const unsigned char salt[16]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
     static const unsigned char expected[32]={0x67,0x68,0xe2,0x24,0x04,0x0c,0x6e,0xf0,0x1f,0x03,0x9f,0xa9,0x07,0xee,0x74,0x95,
         0x6f,0xfe,0x12,0xc3,0xc3,0xd0,0x50,0xcd,0x57,0x47,0x9a,0xc5,0xb1,0x77,0x7c,0x89};

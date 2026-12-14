@@ -136,6 +136,14 @@ in the Pi hardware batch.
 
 Do 106 before 107. Use 107 for route-change regressions in 108–110.
 
+Lease and resolver changes invalidate each interface's resolver cache and
+abort stale in-flight netprobe DNS transactions. The dual VirtIO QEMU fixture
+uses a secondary static NIC and an explicit simulated primary link loss.
+IPv6 selects a preferred source first and falls back to a valid deprecated
+source. UDP learns a lower path MTU only from a recent matching datagram
+quote and reports `EMSGSIZE`. TCP segments already fit the IPv6 minimum MTU.
+The HTTPS service caps request and shutdown waits at the service deadline.
+
 ## Batch 23 · Service and package recovery
 
 Extend the [SDK and package deployment](storage-apps.md) acceptance path

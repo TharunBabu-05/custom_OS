@@ -3,7 +3,7 @@
 static int64_t udp_read_to_user(struct process *p,uint64_t handle,uint64_t address,size_t capacity)
 {
     if (!proc_user_range(p,address,capacity,true)) { return UOS_EFAULT; }
-    unsigned char buffer[UOS_UDP_DNS_BYTES];
+    unsigned char buffer[UDP_IPV6_BYTES];
     int64_t result=udp_recv(p->owner,handle,buffer,capacity);
     if (result>0) { proc_user_copy(p,address,buffer,(size_t)result,true);proc_zero(buffer,(size_t)result); }
     return result;
@@ -38,7 +38,7 @@ static int64_t udp_call(struct process *p,struct exception_frame *f)
     uint64_t hz=timer_frequency(),now=timer_ticks();
     if (f->x[8]==UOS_SYS_UDP_SEND) {
         if (!proc_user_range(p,b,(size_t)c,false)) { return UOS_EFAULT; }
-        unsigned char buffer[UOS_UDP_DNS_BYTES];
+        unsigned char buffer[UDP_IPV6_BYTES];
         proc_user_copy(p,b,buffer,(size_t)c,false);
         int64_t result=udp_send(p->owner,a,buffer,(size_t)c,proc_ticks_ms(now,hz));
         proc_zero(buffer,(size_t)c);return result;

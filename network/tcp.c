@@ -4,11 +4,15 @@
 #include "udp.h"
 #include "net_wire.h"
 #include "crypto.h"
+#include "ipv6.h"
 #include <string.h>
 
 enum { SLOT_COUNT=4, LISTEN_LIMIT=2, PENDING_LIMIT=2, OWNER_LIMIT=3, SMALL_BYTES=4096, TX_BYTES=131072, RX_BYTES=131072,
        RETRY_LIMIT=4, RTO_MS=1000, CLOSE_MS=20000, TIME_WAIT_MS=60000 };
 _Static_assert((unsigned)TX_BYTES>=(unsigned)UOS_TCP_MAX_BYTES && RX_BYTES/4<=65535,"TCP buffer bounds");
+/* With options, IPv6 TCP always fits the smallest conforming path.
+ * No PTB can lower its already smaller segment size. */
+_Static_assert(40+TCP_HEADER_MAX+UOS_TCP_MAX_BYTES<=IPV6_MIN_MTU,"IPv6 TCP segment MTU");
 enum tcp_phase { FREE, ARP, SYN, SYN_RCVD, OPEN, TIME_WAIT, FAILED };
 static struct connection {
     uint64_t owner,handle,due,close_by,listener;
@@ -48,6 +52,7 @@ static struct tcp_link {
     unsigned next;
     uint64_t service_time;
 } links[NET_LINK_COUNT];
+static uint64_t route_generations[NET_LINK_COUNT];
 static struct uos_tcp_stats counters;
 static uint64_t generation,isn_sequence;
 static bool default_cubic,default_large;
@@ -78,7 +83,17 @@ bool tcp_route4(const uint8_t *peer,enum net_link_id *interface,uint8_t source[4
     return true;
 }
 
-void tcp_enable_loopback(void) { links[NET_LINK_PRIMARY].loopback=links[NET_LINK_PRIMARY].online; }
+uint64_t tcp_route_generation(enum net_link_id interface)
+{ return (unsigned)interface<NET_LINK_COUNT ? route_generations[interface] : 0; }
+
+void tcp_enable_loopback(void)
+{
+    struct tcp_link *link=&links[NET_LINK_PRIMARY];
+    if (link->online && !link->loopback) {
+        link->loopback=true;
+        ++route_generations[NET_LINK_PRIMARY];
+    }
+}
 bool tcp_cubic_default(void) { return default_cubic; }
 void tcp_set_cubic_default(bool enabled) { default_cubic=enabled; }
 bool tcp_large_default(void) { return default_large; }
@@ -185,6 +200,7 @@ bool tcp_link_up_on(enum net_link_id interface,const uint8_t *mac,const uint8_t 
     if (l->online || !m || !inverse || (inverse&(inverse+1)) || !net_link_v4_subnet(ip,ip,m)) { return false; }
     if (!network_online()) { counters=(struct uos_tcp_stats){.session.generation=counters.session.generation+1}; }
     memcpy(l->mac,mac,6);memcpy(l->ip,ip,4);memcpy(l->secret,secret,32);l->mask=m;l->online=true;
+    ++route_generations[interface];
     return true;
 }
 bool tcp_link_up(const unsigned char mac[6],const unsigned char ip[4],const unsigned char mask[4],const unsigned char secret[32])
@@ -194,9 +210,13 @@ bool tcp_set_gateway_on(enum net_link_id interface,const uint8_t *gateway)
 {
     if ((unsigned)interface>=NET_LINK_COUNT || !links[interface].online) { return false; }
     struct tcp_link *l=&links[interface];
-    if (!gateway) { l->routed=false;memset(l->gateway,0,4);return true; }
-    if (!net_link_v4_subnet(gateway,l->ip,l->mask) || net_equal(gateway,l->ip,4)) { return false; }
-    memcpy(l->gateway,gateway,4);l->routed=true;return true;
+    if (gateway && (!net_link_v4_subnet(gateway,l->ip,l->mask) || net_equal(gateway,l->ip,4))) { return false; }
+    if (!gateway && !l->routed) { return true; }
+    if (gateway && l->routed && net_equal(gateway,l->gateway,4)) { return true; }
+    if (gateway) { memcpy(l->gateway,gateway,4); }
+    else { memset(l->gateway,0,4); }
+    l->routed=gateway!=NULL;
+    ++route_generations[interface];return true;
 }
 bool tcp_set_gateway(const unsigned char gateway[4]) { return tcp_set_gateway_on(NET_LINK_PRIMARY,gateway); }
 bool tcp_packet_pending(const struct tcp_packet *p)
@@ -223,6 +243,7 @@ void tcp_link_down_on(enum net_link_id interface)
 {
     if ((unsigned)interface>=NET_LINK_COUNT || !links[interface].online) { return; }
     crypto_wipe(&links[interface],sizeof(links[interface]));
+    ++route_generations[interface];
     if (!network_online()) {
         memset(sockets,0,sizeof(sockets));memset(listeners,0,sizeof(listeners));
         return;
