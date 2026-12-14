@@ -269,3 +269,37 @@ Terminal assigned to EL0; Ctrl+C cancels; session_seconds=90
 PASS: live TLS 1.3 pinned handshake and encrypted echo.
 process=0 path=/boot/TLSECHO.ELF state=exited code=0 syscalls=159 dispatches=10 sleeps=5 wakes=5 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
 App resources restored; monitor ready.
+
+[HTTPS and stock OpenSSH follow-up, Pi UART]
+user:/$ sha256 /boot/HELLO.ELF
+99ebe877754441c9fec32c0f9b90ef376b17cff9c16858e020506d2a9737a3b6  /boot/HELLO.ELF
+user:/$ bg 90 /boot/UHTTPD.ELF https 7018 /boot 75 /data/WEB.BIN
+job pid=6
+user:/$ uhttpd: https port=7018 workers=2
+stopall
+job pid=6 exit=130
+user:/$ bg 90 /boot/SSH.ELF listen-account 7019 fixture /data/.ssh/host /data/.ssh/allowed
+job pid=8
+user:/$ sshd: listening on port 7019
+stopall
+job pid=8 exit=130
+user:/$ exit
+EL0 processes: limit=8; private writable pages; timer preempts users only; runs=3 switches=357 preemptions=34 yields=0 idle_waits=11903 terminal=yes budget_seconds=unlimited children_started=9 children_reaped=9 last_child_code=130 cleanup=restored
+Pipelines: started=0 completed=0 written=0 read=0 reader_waits=0 writer_waits=0 left_exit=0 right_exit=0
+FP/SIMD: boot_cpu_first_use=2 saves=838 loads=836 (worker slices save per slice)
+process=0 path=/boot/SHELL.ELF state=exited code=0 syscalls=75 dispatches=7 sleeps=0 wakes=0 input_lines=6 execs=0 heap_live_pages=0 heap_peak_pages=1 heap_allocations=1 heap_free_calls=1
+App resources restored; monitor ready.
+> fileinfo
+Open files: 0/16; shared readers or one writer; task-owned kernel handles
+>
+
+[Windows PowerShell excerpts]
+curl.exe --fail --show-error --cacert "$fixtures/QTESTWEB.pem" --resolve "fixture.test:7018:$piIp" --output "$fixtures/received.elf" https://fixture.test:7018/HELLO.ELF
+100    696 100    696   0      0
+Get-FileHash -Algorithm SHA256 "$fixtures/received.elf"
+SHA256 99EBE877754441C9FEC32C0F9B90EF376B17CFF9C16858E020506D2A9737A3B6
+ssh @sshArgs "fixture@$piIp" /boot/LOGIN.ELF
+uid=1001 gid=1002 capabilities=15
+ssh -tt @sshArgs "fixture@$piIp" /boot/LOGIN.ELF
+uid=1001 gid=1002 capabilities=15
+Connection to 172.25.97.100 closed.

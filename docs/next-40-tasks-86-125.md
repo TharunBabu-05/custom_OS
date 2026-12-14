@@ -150,6 +150,10 @@ On December 14, 2026, the Pi verified USB slot A cold boot, PAN, EL0 I/O,
 writable v7 and post-reboot readback. The separate Ethernet and WPA3 Wi-Fi
 path tests passed TCP half-close. UHTTPD served a file from `/data` to Windows
 over HTTP. The Pi completed the pinned TLS 1.3 encrypted echo over Wi-Fi.
+Windows verified the HTTPS certificate and hostname and downloaded an ELF
+with a SHA-256 matching the file on the Pi. Stock OpenSSH ran a command as
+UID 1001 and GID 1002 with and without a PTY. The monitor reported zero
+open files after both services stopped.
 [UART and Windows excerpts for the network-recovery image](../proofs/pi5-network-recovery-2026-12-14.txt)
 
 | Pending physical check | Evidence needed |
@@ -157,7 +161,6 @@ over HTTP. The Pi completed the pinned TLS 1.3 encrypted echo over Wi-Fi.
 | Dual-uplink routing and recovery | Bring up both interfaces, prove wired preference, then pull and reconnect Ethernet. Record new connections and the lost socket's error using a peer reachable through both routes. Capture the Pi's renewal counters after T1 if repeating DHCP renewal on this image. |
 | USB keyboard and P1 regression on this image | Complete the keyboard reconnect checkpoint and the four syscall sweeps with SMP park, resume, and cleanup. The December 13 capture covers P1 on an earlier image. |
 | Signed A/B lifecycle on this image | Commit A-to-B, boot B normally, then capture watchdog fallback from the uncommitted B-to-A trial and confirm the sentinel. The December 12 image already has physical coverage for that sequence. |
-| Live HTTPS serving and OpenSSH | Fetch a file from the Pi's HTTPS server with certificate and hostname verification. Exercise stock OpenSSH command and PTY sessions with provisioned test keys. The pinned TLS echo and HTTP fetch cover separate paths. |
 | Additional hardware | Physical v7 write and power-cut recovery for spare microSD and NVMe, standalone HDMI and USB input, and Pi Zero 2 W boot. |
 
 Controlled IPv6 PMTU and SLAAC/DAD, two VirtIO NIC recovery, HTTPS
