@@ -225,7 +225,7 @@ jobs:
           python scripts/test-qemu-security.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-tls13-stream.ps1 -HostCompiler $env:OUROS_HOST_CC -Qemu
-          python scripts/test-ssh-interop.py --host-compiler $env:OUROS_HOST_CC --qemu
+          python scripts/test-ssh-interop.py --host-compiler $env:OUROS_HOST_CC --qemu --qemu-logs build/handoff-test/ssh-interop
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-toolchain-qemu.py --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -243,6 +243,7 @@ jobs:
             build/handoff-test/distributed-*.log
             build/handoff-test/worker-io*.log
             build/handoff-test/smp-lifecycle.log
+            build/handoff-test/ssh-interop/*.log
             build/handoff-test/release-qemu/**/*.log
             build/handoff-test/v7-workload/**/*.log
             build/handoff-test/v7-scale/**/*.log

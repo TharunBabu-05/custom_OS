@@ -47,6 +47,10 @@ void ssh_push_text(struct ssh_message *,const char *);
 
 bool ssh_send(struct ssh_peer *,const struct ssh_message *);
 bool ssh_receive(struct ssh_peer *,struct ssh_fields *);
+/* Read one packet. A handled transport message returns CONTROL so a relay
+ * can service other endpoints before waiting for channel data. */
+enum ssh_receive_result { SSH_RECEIVE_ERROR,SSH_RECEIVE_CONTROL,SSH_RECEIVE_MESSAGE };
+enum ssh_receive_result ssh_receive_step(struct ssh_peer *,struct ssh_fields *);
 bool ssh_pending(const struct ssh_peer *);
 bool ssh_handshake(struct ssh_peer *,bool server,const uint8_t identity[]);
 bool ssh_handshake_signer(struct ssh_peer *,const struct ssh_signer *);

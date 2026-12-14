@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import runpy
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -197,16 +198,17 @@ def qemu_sessions(work, binary, raw, allowed, client, unknown, ssh_host, referen
     make_disk(disk, seed, apps + [raw, allowed, trust, bad, replace, client_raw])
     kernel = build / "handoff-test/kernel.bin"
 
-    def stock_command(private_key, command, terminal, cipher="aes128-gcm@openssh.com"):
+    def stock_command(private_key, command, terminal, cipher="aes128-gcm@openssh.com", trace=None):
         return ["ssh", "-F", os.devnull, "-p", str(host_port), "-i", private_key,
+                *(["-v", "-E", str(trace)] if trace else []),
                 "-tt" if terminal else "-T", "-oIdentitiesOnly=yes", "-oBatchMode=yes",
                 f"-oUserKnownHostsFile={known.as_posix()}", "-oStrictHostKeyChecking=yes",
                 "-oConnectTimeout=8", "-oKexAlgorithms=ecdh-sha2-nistp256",
                 f"-oCiphers={cipher}", "-oHostKeyAlgorithms=ecdsa-sha2-nistp256",
                 "-oRekeyLimit=16K", "fixture@127.0.0.1", command]
 
-    def stock(private_key, command, *, terminal=False, data=b"", cipher="aes128-gcm@openssh.com"):
-        return subprocess.run(stock_command(private_key, command, terminal, cipher),
+    def stock(private_key, command, *, terminal=False, data=b"", cipher="aes128-gcm@openssh.com", trace=None):
+        return subprocess.run(stock_command(private_key, command, terminal, cipher, trace),
                               input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=40)
 
     with driver["ReleaseGuest"](port, kernel, disk, host_port, work / "setup.log") as guest:
@@ -270,8 +272,12 @@ def qemu_sessions(work, binary, raw, allowed, client, unknown, ssh_host, referen
         result = stock(client, "/boot/CAT.ELF", data=b"input-eof-verified\n")
         assert result.returncode == 0 and result.stdout == b"input-eof-verified\n", result
         payload = bytes(range(251))*384
-        streamed = stock(client, "/boot/CAT.ELF", data=payload)
-        assert streamed.returncode == 0 and streamed.stdout == payload, (streamed.returncode, len(streamed.stdout), streamed.stderr)
+        started = time.monotonic()
+        streamed = stock(client, "run -t 30 /boot/CAT.ELF", data=payload, trace=work / "stream-client.log")
+        assert streamed.returncode == 0 and streamed.stdout == payload, (
+            streamed.returncode, len(streamed.stdout), len(payload),
+            round(time.monotonic()-started, 2), streamed.stderr)
+        print(f"PASS: OpenSSH streamed {len(payload)} identical bytes through the guest pipe and received exit status 0.")
         result = stock(client, "/boot/CAT.ELF /missing-ssh-fixture")
         assert 0 < result.returncode < 255, result
         host_public = work / "guest-host.bin"
@@ -294,6 +300,7 @@ def main():
     parser.add_argument("--host-compiler", default=os.environ.get("OUROS_HOST_CC", "gcc"))
     parser.add_argument("--qemu", action="store_true")
     parser.add_argument("--vectors-only", action="store_true")
+    parser.add_argument("--qemu-logs", type=Path)
     parser.add_argument("--reference-user")
     parser.add_argument("--reference-command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -316,7 +323,13 @@ def main():
             check_sshd(work, binary, fixture[0], fixture[2], args.reference_command, args.reference_user)
             check_sshd(work, binary, fixture[0], fixture[2], args.reference_command, args.reference_user, changed=True)
         if args.qemu:
-            qemu_check(work, binary, *fixture)
+            try:
+                qemu_check(work, binary, *fixture)
+            finally:
+                if args.qemu_logs:
+                    args.qemu_logs.mkdir(parents=True, exist_ok=True)
+                    for log in work.glob("*.log"):
+                        shutil.copyfile(log, args.qemu_logs / log.name)
 
 
 if __name__ == "__main__":

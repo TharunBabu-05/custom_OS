@@ -221,13 +221,15 @@ static bool relay(struct ssh_peer *ssh,struct ssh_transport *transport,struct ch
         if (c->window && uos_poll(&out,1,0)>0) {
             size_t bound=c->window<c->maximum ? c->window : c->maximum;
             int64_t n=uos_nfd_read((unsigned)output,bytes,bound<sizeof(bytes) ? bound : sizeof(bytes));
-            if (n<0) { return false; }
+            if (n<0 && n!=UOS_EAGAIN) { return false; }
             if (!n) {
                 int64_t status=uos_wait((uint64_t)pid);
                 return exit_status(ssh,c,status>=0 ? (uint32_t)status : 126);
             }
-            if (!channel_data(ssh,c,bytes,(size_t)n)) { return false; }
-            progress=true;
+            if (n>0) {
+                if (!channel_data(ssh,c,bytes,(size_t)n)) { return false; }
+                progress=true;
+            }
         }
         if (queued && *input>=0) {
             struct uos_poll_fd in={.fd=*input,.events=UOS_EVENT_WRITE};
@@ -245,11 +247,27 @@ static bool relay(struct ssh_peer *ssh,struct ssh_transport *transport,struct ch
             } else { (void)uos_nfd_close((unsigned)*input); }
             *input=-1;
         }
-        int64_t ready=ssh_pending(ssh) ? UOS_EVENT_READ : transport_wait(transport,UOS_EVENT_READ,progress ? 0 : 10);
+        int64_t ready;
+        if (ssh_pending(ssh)) { ready=UOS_EVENT_READ; }
+        else if (transport->numbered && !progress) {
+            /* A command can produce output or free pipe capacity while the
+             * peer is waiting for a window adjustment. Wake for either side. */
+            struct uos_poll_fd wait[]={{.fd=(int)transport->tcp.socket,.events=UOS_EVENT_READ},
+                {.fd=c->window ? output : -1,.events=UOS_EVENT_READ},
+                {.fd=queued ? *input : -1,.events=UOS_EVENT_WRITE}};
+            int64_t left=transport->tcp.deadline-uos_time_ms();
+            if (left<=0) { return false; }
+            int64_t count=uos_poll(wait,sizeof(wait)/sizeof(*wait),
+                left>UOS_WAIT_MAX_MS ? UOS_WAIT_MAX_MS : (unsigned)left);
+            ready=count>0 ? wait[0].revents : count;
+        } else { ready=transport_wait(transport,UOS_EVENT_READ,progress ? 0 : 10); }
         if (ready<0) { return false; }
+        if (ready&UOS_EVENT_ERROR) { return false; }
         if (ready&(UOS_EVENT_READ|UOS_EVENT_HANGUP)) {
             struct ssh_fields r;
-            if (!ssh_receive(ssh,&r)) { return false; }
+            enum ssh_receive_result received=ssh_receive_step(ssh,&r);
+            if (received==SSH_RECEIVE_ERROR) { return false; }
+            if (received==SSH_RECEIVE_CONTROL) { now=uos_time_ms();continue; }
             uint8_t type=ssh_byte(&r);
             if (ssh_uint(&r)!=0 || r.bad) { return false; }
             if (type==93) {

@@ -356,33 +356,40 @@ bool ssh_send(struct ssh_peer *p,const struct ssh_message *message)
 bool ssh_pending(const struct ssh_peer *p)
 { return p->queued_read<p->queued_end; }
 
-bool ssh_receive(struct ssh_peer *p,struct ssh_fields *message)
+enum ssh_receive_result ssh_receive_step(struct ssh_peer *p,struct ssh_fields *message)
 {
-    for (unsigned tries=0;tries<8;++tries) {
-        if (p->failed) { break; }
-        if (ssh_pending(p)) {
-            size_t bytes=net_be32(p->queued+p->queued_read);
-            memcpy(p->wire,p->queued+p->queued_read+4,bytes);
-            p->queued_read+=bytes+4;
-            if (!ssh_pending(p)) { p->queued_read=p->queued_end=0; }
-            *message=(struct ssh_fields){p->wire,bytes,false};
-        } else if (!receive_packet(p,message)) { break; }
+    if (p->failed) { return SSH_RECEIVE_ERROR; }
+    bool received=true;
+    if (ssh_pending(p)) {
+        size_t bytes=net_be32(p->queued+p->queued_read);
+        memcpy(p->wire,p->queued+p->queued_read+4,bytes);
+        p->queued_read+=bytes+4;
+        if (!ssh_pending(p)) { p->queued_read=p->queued_end=0; }
+        *message=(struct ssh_fields){p->wire,bytes,false};
+    } else { received=receive_packet(p,message); }
+    if (received) {
         unsigned type=message->p[0];
         if (type==20 && p->exchanges) {
-            if (!negotiate(p,message)) { break; }
-            continue;
-        }
-        if (type==80 && p->exchanges) {
+            if (negotiate(p,message)) { return SSH_RECEIVE_CONTROL; }
+        } else if (type==80 && p->exchanges) {
             struct ssh_fields request=*message;
             (void)ssh_byte(&request);
             struct ssh_fields name=ssh_string(&request);
             uint8_t reply=ssh_byte(&request);
             uint8_t denied=82;
             struct ssh_message failure={&denied,1,1,false};
-            if (!name.n || request.bad || reply>1 || (reply && !ssh_send(p,&failure))) { break; }
-            continue;
-        }
-        return true;
+            if (name.n && !request.bad && reply<=1 && (!reply || ssh_send(p,&failure))) { return SSH_RECEIVE_CONTROL; }
+        } else { return SSH_RECEIVE_MESSAGE; }
+    }
+    (void)fail_transport(p);
+    return SSH_RECEIVE_ERROR;
+}
+
+bool ssh_receive(struct ssh_peer *p,struct ssh_fields *message)
+{
+    for (unsigned tries=0;tries<8;++tries) {
+        enum ssh_receive_result result=ssh_receive_step(p,message);
+        if (result!=SSH_RECEIVE_CONTROL) { return result==SSH_RECEIVE_MESSAGE; }
     }
     return fail_transport(p);
 }
