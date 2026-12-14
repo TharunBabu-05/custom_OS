@@ -327,6 +327,7 @@ int64_t syscall_file(struct process *p,struct exception_frame *f)
         proc_user_copy(p,a,buffer,(size_t)b,false);for (size_t i=0;i<b;++i) { if (!buffer[i]) { return UOS_ERROR; } }buffer[b]=0;
         { uint64_t handle;r=kfile_open_in(p->owner,process_root(p),p->cwd,(const char *)buffer,(unsigned)c,&handle);
           if (r==FS_ACCESS) { return UOS_EACCES; }
+          if (r==FS_NO_HANDLES) { return UOS_ENOSPC; }
           if (r!=FS_OK) { return r==FS_EXISTS && (c&UOS_EXCL) ? UOS_EEXIST : proc_file_error(r,false); }
           if (handle>INT64_MAX) { (void)kfile_close(p->owner,handle);return UOS_ERROR; }return (int64_t)handle; }
     case UOS_SYS_FSTAT: {

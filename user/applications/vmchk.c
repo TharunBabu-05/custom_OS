@@ -159,16 +159,22 @@ static int lazy_checks(void)
     handle=uos_open("/etc/hostname",UOS_READ);
     CHECK(handle>0 && uos_vm_boot_file((uint64_t)handle,0,1,&unused)==UOS_EACCES && !unused && !uos_close((uint64_t)handle));
 
-    uint64_t held[UOS_FD_MAX];
-    for (unsigned i=0;i<UOS_FD_MAX;++i) {
-        handle=uos_open(boot_file,UOS_READ);
-        CHECK(handle>0);held[i]=(uint64_t)handle;
+    uint64_t held[UOS_AARCH64_FILE_HANDLES];
+    handle=uos_open(boot_file,UOS_READ);
+    CHECK(handle>0);
+    held[0]=(uint64_t)handle;
+    unsigned count=1;
+    for (;count<UOS_AARCH64_FILE_HANDLES;++count) {
+        handle=uos_fd_dup(held[0],0,0);
+        if (handle==UOS_ENOSPC) { break; }
+        CHECK(handle>0);held[count]=(uint64_t)handle;
     }
-    CHECK(uos_vm_boot_file(held[0],0,1,&unused)==UOS_ENOSPC && !unused && !uos_vm_info(0,&info) && !info.count);
-    CHECK(!uos_close(held[UOS_FD_MAX-1]));
+    CHECK(count>=64 && uos_vm_boot_file(held[0],0,1,&unused)==UOS_ENOSPC &&
+          !unused && !uos_vm_info(0,&info) && !info.count);
+    CHECK(!uos_close(held[--count]));
     address=uos_vm_boot_file(held[0],0,1,&token);
     CHECK(address>0);
-    for (unsigned i=0;i<UOS_FD_MAX-1;++i) { CHECK(!uos_close(held[i])); }
+    for (unsigned i=0;i<count;++i) { CHECK(!uos_close(held[i])); }
     CHECK(*(const volatile unsigned char *)(uintptr_t)address==0x7f && !uos_vm_unmap(token));
 
     CHECK(lazy_fault("write",0x24,7));

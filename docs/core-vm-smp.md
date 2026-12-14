@@ -383,6 +383,25 @@ The `WorkerBootReads` QEMU suite checks all five paths with both `nc` and
 `wb-user`, including a cross-page buffer, an error fallback, descriptor
 cleanup and unchanged disk contents.
 
+### Worker reads of checked OurFS v7 data
+
+Small brokered reads can populate one checked 4 KiB window per open file
+description. A worker can copy from that window under the cursor lock in
+a later EL0 round. A v7 mutation invalidates the windows by advancing the
+volume revision. Reads also return to the broker when a shared file
+mapping is active. Cold storage I/O, path-based v7 metadata lookup, and
+mutation still use the boot CPU. Open v7 readers keep the existing path
+lease during rename and unlink attempts.
+
+### Blocking I/O ring submissions
+
+A blocking enter keeps a kernel copy of the pending submissions. A
+numbered descriptor's generation must match when a request resumes. Close
+and reuse complete the old request with `EBADF`. Timeout or interruption
+completes the registered requests with an error and returns the same error
+from enter. To retry, consume the completion and enqueue a new submission.
+Data buffers are checked when the operation runs.
+
 ### Worker-local pipe transfers
 
 Each pipeline ring has its own bounded SMP lock. During a scheduling round

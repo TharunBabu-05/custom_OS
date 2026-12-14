@@ -168,7 +168,7 @@ if ($FilesystemNamespaces) {
     Session $work 'filesystem-usb' 'max' 'on' $actions @(
         $pass,'SHA256 pins verified','PASS: link traversal, ELOOP',
         'PID PPID STATE PAGES QUANTUM',
-        'proc /proc proc ro 0 0',' sl local_address rem_address st','tar: valid ustar archive',
+        'proc /proc proc ro,version=0',' sl local_address rem_address st','tar: valid ustar archive',
         'PASS: verified gzip package extraction and archive publication.', 'Open files: 0/16',
         'Poweroff: storage synchronized and idle.'
     ) 3 '' $false $false $true
@@ -1811,22 +1811,24 @@ if ($Threads) {
         $commands+=@(@{Text='run -t 15 /boot/THRCHK.ELF';Delay=1600},
             @{Text='run -t 15 /boot/THRCHK.ELF abandon';Delay=1600},
             @{Text='run -t 15 /boot/THRCHK.ELF descriptors';Delay=1600},
+            @{Text='run -t 15 /boot/THRCHK.ELF ring';Delay=1600},
             @{Text='run -t 15 /boot/THRCHK.ELF';Delay=1600},'exit')
         if ($multi) { $commands+=@('smpirq off','smpstop') }
         $commands+=@('meminfo','asidinfo','procbudget','fileinfo','proclog','pwd','halt')
         $expected=@('PASS: shared threads, guarded stacks, per-thread registers, join and mapping revocation.',
-            'PASS: owner exited with a blocked thread.','children_started=14 children_reaped=14',
+            'PASS: owner exited with a blocked thread.','children_started=16 children_reaped=16',
             'PASS: clone shares descriptor allocation, close, file offsets and readiness.',
+            'PASS: blocked ring descriptor reuse, immutable SQEs and one timeout completion.',
             'Foreground pages used=0','Open files: 0/16')
         if ($multi) { $expected+=@('Secondary CPUs online=3','Multicore EL0 workers=3','Secondary CPU stacks released.') }
         Session $source $name $cpu $virt $commands $expected 1 "ouros.cache=$profile" $false $true $false 4
         $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
         $pages=[regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
         if ($pages.Count -ne 2 -or $pages[0].Value -cne $pages[1].Value -or
-            [regex]::Matches($log,'(?m)^child exit=0\r?$').Count -ne 4 -or
-            [regex]::Matches($log,'(?m)^child exit=').Count -ne 4 -or
+            [regex]::Matches($log,'(?m)^child exit=0\r?$').Count -ne 5 -or
+            [regex]::Matches($log,'(?m)^child exit=').Count -ne 5 -or
             [regex]::Matches($log,'(?m)^EL0 ASIDs .* in_use=0 ').Count -ne 2 -or
-            ![regex]::IsMatch($log,'(?m)^EL0 ASIDs .* in_use=0 .* assignments=5 .* retirements=5\r?$') -or
+            ![regex]::IsMatch($log,'(?m)^EL0 ASIDs .* in_use=0 .* assignments=6 .* retirements=6\r?$') -or
             ![regex]::IsMatch($log,'(?m) reap thread .* reason=fault code=125 .* cleanup=ok') -or
             ![regex]::IsMatch($log,'(?m) reap thread .* reason=signal code=130 .* cleanup=ok') -or
             [regex]::Matches($log,'(?m)^PASS: shared threads,').Count -ne 2) {
@@ -4687,12 +4689,25 @@ if ($Stdio) {
                     [Convert]::ToBase64String($sha.ComputeHash($bytes,$at,64)) -cne [Convert]::ToBase64String($bytes[($at+64)..($at+95)]) -or
                     [Convert]::ToBase64String($sha.ComputeHash($bytes,$payload,$layout.PayloadBytes)) -cne [Convert]::ToBase64String($bytes[($at+32)..($at+63)])) { throw 'Stdio snapshot metadata/hash failure' }
                 foreach ($entry in 0,1) {
-                    $record=$payload+$entry*64;$data=$payload+$layout.DirectoryBytes+$entry*$layout.FileBytes
+                    $record=$payload+$entry*64
                     $expectedName=if ($entry -eq 0) { 'stdout.txt' } else { 'stdcopy.txt' }
                     $expected=if ($entry -eq 1 -and !$bank) { '' } else { $content }
                     if ([Text.Encoding]::ASCII.GetString($bytes,$record,32).TrimEnd([char]0) -cne $expectedName -or
-                        [BitConverter]::ToUInt32($bytes,$record+32) -ne $expected.Length -or
-                        [Text.Encoding]::ASCII.GetString($bytes,$data,$expected.Length) -cne $expected) { throw 'Stdio persisted bytes/length/name differ' }
+                        [BitConverter]::ToUInt32($bytes,$record+32) -ne $expected.Length) { throw 'Stdio persisted length/name differ' }
+                    $data=$payload+$layout.DirectoryBytes+$entry*$layout.FileBytes
+                    if ($layout.Version -eq 5) {
+                        $extentRow=$payload+$layout.DirectoryBytes+$entry*64
+                        $extent=[BitConverter]::ToUInt32($bytes,$extentRow)
+                        if (!$expected.Length) {
+                            if ($extent) { throw 'Empty stdio file owns an extent' }
+                            continue
+                        }
+                        if ($extent -lt $layout.FirstExtent -or $extent -ge 2048) { throw 'Invalid stdio extent' }
+                        $data=$extent*512
+                        if ([Convert]::ToBase64String($sha.ComputeHash($bytes,$data,$expected.Length)) -cne
+                            [Convert]::ToBase64String($bytes[($extentRow+4)..($extentRow+35)])) { throw 'Stdio extent checksum differs' }
+                    }
+                    if ([Text.Encoding]::ASCII.GetString($bytes,$data,$expected.Length) -cne $expected) { throw 'Stdio persisted data differ' }
                 }
                 foreach ($entry in 2..($layout.Files-1)) { if ($bytes[$payload+$entry*64]) { throw 'Rejected redirection created an extra persistent file' } }
             }

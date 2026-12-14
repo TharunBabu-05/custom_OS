@@ -38,7 +38,7 @@ struct vm_page {
     bool dirty,counted,image;
 };
 struct user_vm_leaf {
-    struct user_vm_leaf *next;
+    struct user_vm_leaf *next,*cache_next;
     uint64_t *entries;
     unsigned index,used;
     struct vm_page *pages[LEAF_PAGES];
@@ -49,6 +49,25 @@ struct user_vm_block {
     unsigned index;
 };
 static struct vm_page *file_pages,*image_pages;
+static struct user_vm_leaf *cache_leaves;
+enum { DIRTY_FILE_PAGE_LIMIT=32 };
+static unsigned dirty_file_pages;
+
+/* EL0 slices are quiescent during brokered VM changes. Downgrade every
+ * writable alias before reusing its dirty budget so the next store faults. */
+static void clean_file_page(struct vm_page *page)
+{
+    for (struct user_vm_leaf *leaf=cache_leaves;leaf;leaf=leaf->cache_next) {
+        for (unsigned i=0;i<LEAF_PAGES;++i) {
+            if (leaf->pages[i]==page && leaf->entries[i]) {
+                leaf->entries[i]|=1ULL<<7; /* AP[2]: read-only, preserve AP[1]. */
+            }
+        }
+    }
+    mmu_tlb_sync();
+    page->dirty=false;
+    --dirty_file_pages;
+}
 static void *lookup_file_page(const void *identity,uint64_t offset,bool *dirty)
 {
     for (struct vm_page *page=file_pages;page;page=page->next) {
@@ -68,7 +87,11 @@ static enum fs_result sync_file_pages(const void *identity,uint64_t owner,uint64
         if (bytes>PAGE_SIZE) { bytes=PAGE_SIZE; }
         enum fs_result result=kfile_write_mapping(owner,pin,(const void *)(uintptr_t)page->physical,bytes,page->offset);
         if (result!=FS_OK) { return result; }
-        /* Other writable aliases may still hold a writable PTE. */
+    }
+    enum fs_result result=kfile_sync_mapping(owner,pin);
+    if (result!=FS_OK) { return result; }
+    for (struct vm_page *page=file_pages;page;page=page->next) {
+        if (page->identity==identity && page->dirty && page->offset<length) { clean_file_page(page); }
     }
     return FS_OK;
 }
@@ -262,6 +285,7 @@ static bool put_page(struct vm_page *page)
         struct vm_page **link=page->image ? &image_pages : &file_pages;
         while (*link!=page) { link=&(*link)->next; }
         *link=page->next;
+        if (page->dirty) { --dirty_file_pages; }
     }
     (void)page_zero(page->physical);
     bool clean=page_free(page->physical);
@@ -395,11 +419,15 @@ static struct user_vm_leaf *new_leaf(unsigned index,enum user_vm_fault_result *r
         return NULL;
     }
     leaf->index=index;
+    leaf->cache_next=cache_leaves;cache_leaves=leaf;
     return leaf;
 }
 
 static bool free_leaf(struct user_vm_leaf *leaf)
 {
+    struct user_vm_leaf **link=&cache_leaves;
+    while (*link!=leaf) { link=&(*link)->cache_next; }
+    *link=leaf->cache_next;
     bool clean=release_table(leaf->entries);
     return kfree(leaf) && clean;
 }
@@ -445,12 +473,24 @@ enum user_vm_fault_result user_vm_fault(struct user_vm_space *vm,uint64_t *root,
         if (!old) { (void)put_page(page); }
         page=private;
     }
+    if (write && area->shared && !page->dirty) {
+        if (dirty_file_pages==DIRTY_FILE_PAGE_LIMIT) {
+            const struct mapped_file *file=area->file;
+            enum fs_result flushed=sync_file_pages(file->identity,file->owner,file->pin,file->bytes);
+            if (flushed!=FS_OK || dirty_file_pages==DIRTY_FILE_PAGE_LIMIT) {
+                if (!old) { (void)put_page(page); }
+                result=USER_VM_FAULT_DENIED;
+                goto fail;
+            }
+        }
+        page->dirty=true;
+        ++dirty_file_pages;
+    }
     /* Change a valid descriptor via break-before-make before releasing
      * any old backing. Every slice of this ASID is already quiescent. */
     if (leaf->entries[slot]) { leaf->entries[slot]=0;if (asid) { mmu_invalidate_asid(asid); } }
     leaf->entries[slot]=descriptor(page,write ? UOS_READ|UOS_WRITE : area->protection&(UOS_READ|VM_EXEC));
     leaf->pages[slot]=page;
-    if (write && area->shared) { page->dirty=true; }
     if (!old) { ++vm->resident;++leaf->used; }
     else if (from_swap) { ++vm->resident;--vm->swapped; }
     if (fresh) {
@@ -688,12 +728,22 @@ static enum fs_result sync_area(const struct user_vm_space *vm,const struct user
             enum fs_result result=kfile_write_mapping(file->owner,file->pin,(const void *)(uintptr_t)page->physical,
                                                        file_bytes(file,page->offset),page->offset);
             if (result!=FS_OK) { return result; }
-            /* A writable alias can store again without a fault. Keep this
-             * page eligible for subsequent writeback while it is resident. */
+
             wrote=true;
         }
     }
-    return wrote ? kfile_sync_mapping(file->owner,file->pin) : FS_OK;
+    if (!wrote) { return FS_OK; }
+    enum fs_result result=kfile_sync_mapping(file->owner,file->pin);
+    if (result!=FS_OK) { return result; }
+    for (const struct user_vm_leaf *leaf=vm->leaves;leaf;leaf=leaf->next) {
+        unsigned low,high;
+        if (!leaf_range(leaf,first,end,&low,&high)) { continue; }
+        for (unsigned i=low;i<high;++i) {
+            struct vm_page *page=leaf->pages[i];
+            if (page && page->dirty) { clean_file_page(page); }
+        }
+    }
+    return FS_OK;
 }
 
 int64_t user_vm_sync(const struct user_vm_space *vm,uint64_t first,uint64_t bytes)

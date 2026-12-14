@@ -14,6 +14,8 @@ static struct data_extents extents;
 static struct ourfs_v7_volume v7;
 static struct block_device v7_device;
 static bool v7_writable,v7_failed;
+static uint64_t v7_revision=1;
+uint64_t vfs_v7_revision(void) { return v7_revision; }
 static unsigned v7_umask;
 static bool data_attempted;
 static enum fs_result data_mount_result;
@@ -40,61 +42,159 @@ static unsigned pending_count;
 static bool deferred_writes;
 static const char *boot_path(const char *path);
 static const char *fat_path(const char *,struct fat32_volume **);
-static const struct vfs_virtual_ops *virtual_ops;
-static const struct vfs_virtual_ops *host_ops;
 static const char *path_suffix(const char *root,const char *path);
-void vfs_register_virtual(const struct vfs_virtual_ops *ops) { virtual_ops=ops; }
-enum fs_result vfs_mount_host_share(const struct vfs_virtual_ops *ops)
-{
-    if (host_ops || !ops) { return FS_BUSY; }
-    enum fs_result r=ramfs_mkdir(0,"/mnt/host");
-    if (r==FS_OK) { host_ops=ops; }
-    return r;
-}
-static struct aux_mount {
-    const char *path;
+static bool same(const char *a,const char *b);
+
+/* Mount changes and virtual backend calls are brokered on the boot CPU. */
+enum { VIRTUAL_MOUNT_LIMIT=16 };
+struct vfs_mount_ref {
+    char path[RAMFS_PATH_MAX];
     const struct vfs_virtual_ops *ops;
-} aux_mounts[]={{"/mnt/iso",NULL},{"/mnt/fuse",NULL}};
-static struct aux_mount *aux_mount(unsigned type)
-{ return type==VFS_ISO || type==VFS_FUSE ? &aux_mounts[type-VFS_ISO] : NULL; }
+    unsigned type,refs;
+};
+static struct vfs_mount_ref virtual_mounts[VIRTUAL_MOUNT_LIMIT];
+static struct vfs_mount_ref core_mounts[]={
+    {.path="/",.type=VFS_RAM},
+    {.path="/boot",.type=VFS_FAT},
+    {.path="/data",.type=VFS_SNAPSHOT},
+    {.path="/exchange",.type=VFS_FAT}
+};
+enum { CORE_ROOT, CORE_BOOT, CORE_DATA, CORE_EXCHANGE };
+
+static bool core_mounted(unsigned index)
+{
+    switch (index) {
+    case CORE_ROOT:return true;
+    case CORE_BOOT:return boot.ready;
+    case CORE_DATA:return vfs_data_mounted();
+    case CORE_EXCHANGE:return exchange.ready;
+    default:return false;
+    }
+}
+
+static struct vfs_mount_ref *find_virtual_mount(const char *path)
+{
+    if (!path) { return NULL; }
+    struct vfs_mount_ref *best=NULL;
+    size_t length=0;
+    for (unsigned i=0;i<VIRTUAL_MOUNT_LIMIT;++i) {
+        struct vfs_mount_ref *mount=&virtual_mounts[i];
+        if (!mount->ops) { continue; }
+        const char *suffix=path_suffix(mount->path,path);
+        if (suffix && (size_t)(suffix-path)>length) {
+            best=mount;length=(size_t)(suffix-path);
+        }
+    }
+    return best;
+}
+struct vfs_mount_ref *vfs_mount_hold(const char *path)
+{
+    struct vfs_mount_ref *mount=find_virtual_mount(path);
+    if (!mount && path) {
+        mount=&core_mounts[CORE_ROOT];
+        for (unsigned i=CORE_BOOT;i<=CORE_EXCHANGE;++i) {
+            if (core_mounted(i) && path_suffix(core_mounts[i].path,path)) {
+                mount=&core_mounts[i];break;
+            }
+        }
+    }
+    if (mount) { ++mount->refs; }
+    return mount;
+}
+void vfs_mount_drop(struct vfs_mount_ref *mount)
+{ if (mount) { --mount->refs; } }
+
+static enum fs_result register_mount(const char *path,unsigned type,const struct vfs_virtual_ops *ops,bool mkdir)
+{
+    if (!ops) { return FS_BAD_ARGUMENT; }
+    struct vfs_mount_ref *slot=NULL;
+    for (unsigned i=0;i<VIRTUAL_MOUNT_LIMIT;++i) {
+        struct vfs_mount_ref *mount=&virtual_mounts[i];
+        if (!mount->ops) { if (!slot) { slot=mount; } }
+        else if (path_suffix(path,mount->path)) { return FS_BUSY; }
+    }
+    if (!slot) { return FS_NO_SPACE; }
+    if (kfile_path_busy(path,true)) { return FS_BUSY; }
+    if (mkdir) {
+        enum fs_result result=ramfs_mkdir(0,path);
+        if (result!=FS_OK) { return result; }
+    }
+    size_t i=0;
+    do { slot->path[i]=path[i]; } while (path[i++]);
+    slot->type=type;
+    slot->ops=ops;
+    return FS_OK;
+}
+void vfs_register_virtual(const struct vfs_virtual_ops *ops)
+{
+    (void)register_mount("/proc",VFS_PROC,ops,false);
+    (void)register_mount("/dev",VFS_DEV,ops,false);
+}
+enum fs_result vfs_mount_host_share(const struct vfs_virtual_ops *ops)
+{ return register_mount("/mnt/host",VFS_9P,ops,true); }
+
+static const char *aux_path(unsigned type)
+{
+    switch (type) {
+    case VFS_ISO:return "/mnt/iso";
+    case VFS_FUSE:return "/mnt/fuse";
+    default:return NULL;
+    }
+}
 bool vfs_mounted_aux(unsigned type)
 {
-    const struct aux_mount *mount=aux_mount(type);
-    return mount && mount->ops;
+    const char *path=aux_path(type);
+    const struct vfs_mount_ref *mount=find_virtual_mount(path);
+    return mount && mount->type==type && same(mount->path,path);
+}
+static bool auxiliary_mount_path(const char *path)
+{
+    const char *part=path ? path_suffix("/mnt",path) : NULL;
+    if (!part || !*part || !part[1]) { return false; }
+    size_t total=4;
+    do {
+        const char *name=++part;
+        while (*part && *part!='/') {
+            if (++total>=RAMFS_PATH_MAX-1) { return false; }
+            ++part;
+        }
+        size_t length=(size_t)(part-name);
+        if (!length || length>RAMFS_NAME_MAX ||
+            (name[0]=='.' && (length==1 || (length==2 && name[1]=='.')))) { return false; }
+        if (++total>=RAMFS_PATH_MAX) { return false; }
+    } while (*part);
+    return true;
+}
+enum fs_result vfs_mount_aux_at(const char *path,unsigned type,const struct vfs_virtual_ops *ops)
+{
+    if (!aux_path(type) || !auxiliary_mount_path(path)) { return FS_BAD_ARGUMENT; }
+    return register_mount(path,type,ops,true);
 }
 enum fs_result vfs_mount_aux(unsigned type,const struct vfs_virtual_ops *ops)
+{ return vfs_mount_aux_at(aux_path(type),type,ops); }
+
+enum fs_result vfs_unmount_aux_at(const char *path)
 {
-    struct aux_mount *mount=aux_mount(type);
-    if (!mount || !ops) { return FS_BAD_ARGUMENT; }
-    if (mount->ops || kfile_path_busy(mount->path,true)) { return FS_BUSY; }
-    enum fs_result r=ramfs_mkdir(0,mount->path);
-    if (r==FS_OK) { mount->ops=ops; }
-    return r;
+    if (!auxiliary_mount_path(path)) { return FS_BAD_ARGUMENT; }
+    struct vfs_mount_ref *mount=find_virtual_mount(path);
+    if (!mount || !aux_path(mount->type) || !same(path,mount->path)) { return FS_NOT_FOUND; }
+    if (mount->refs || kfile_path_busy(path,true)) { return FS_BUSY; }
+    for (unsigned i=0;i<VIRTUAL_MOUNT_LIMIT;++i) {
+        if (&virtual_mounts[i]!=mount && virtual_mounts[i].ops && path_suffix(path,virtual_mounts[i].path)) { return FS_BUSY; }
+    }
+    enum fs_result result=ramfs_remove(0,path,true);
+    if (result==FS_OK) { *mount=(struct vfs_mount_ref){0}; }
+    return result;
 }
 enum fs_result vfs_unmount_aux(unsigned type)
 {
-    struct aux_mount *mount=aux_mount(type);
-    if (!mount || !mount->ops) { return FS_NOT_FOUND; }
-    if (kfile_path_busy(mount->path,true)) { return FS_BUSY; }
-    enum fs_result r=ramfs_remove(0,mount->path,true);
-    if (r==FS_OK) { mount->ops=NULL; }
-    return r;
+    if (!vfs_mounted_aux(type)) { return FS_NOT_FOUND; }
+    return vfs_unmount_aux_at(aux_path(type));
 }
 const struct vfs_virtual_ops *vfs_virtual(const char *path)
 {
-    if (path) {
-        for (unsigned i=0;i<sizeof(aux_mounts)/sizeof(*aux_mounts);++i) {
-            if (aux_mounts[i].ops && path_suffix(aux_mounts[i].path,path)) { return aux_mounts[i].ops; }
-        }
-    }
-    if (host_ops && path && path_suffix("/mnt/host",path)) { return host_ops; }
-    if (!virtual_ops || !path) { return NULL; }
-    for (unsigned i=0;i<2;++i) {
-        const char *prefix=i ? "/dev" : "/proc";
-        unsigned n=0;while (prefix[n] && prefix[n]==path[n]) { ++n; }
-        if (!prefix[n] && (!path[n] || path[n]=='/')) { return virtual_ops; }
-    }
-    return NULL;
+    const struct vfs_mount_ref *mount=find_virtual_mount(path);
+    return mount ? mount->ops : NULL;
 }
 
 static unsigned pending_pages(void)
@@ -227,9 +327,8 @@ bool vfs_write_denied(const char *path)
 { return write_gate(path)==FS_ACCESS; }
 static const char *data_path(const char *p)
 {
-    const char *prefix="/data";if (!p) { return NULL; }
-    for (unsigned i=0;i<5;++i) { if (p[i]!=prefix[i]) { return NULL; } }
-    return !p[5] ? "/" : p[5]=='/' ? p+5 : NULL;
+    const char *relative=p ? path_suffix(core_mounts[CORE_DATA].path,p) : NULL;
+    return relative && !*relative ? "/" : relative;
 }
 static unsigned pending_find(const char *path)
 {
@@ -398,7 +497,7 @@ enum fs_result vfs_data_v7_repair(const struct block_device *device,struct ourfs
     if (vfs_data_v7()) {
         if (!v7_failed && kfile_path_busy("/data",true)) { return FS_BUSY; }
         enum fs_result r=repair_v7(&v7,report);
-        if (r==FS_OK) { v7_failed=false; }
+        if (r==FS_OK) { v7_failed=false;++v7_revision; }
         return r;
     }
     if (!device || !device->capacity_known) { return FS_UNSUPPORTED; }
@@ -473,6 +572,7 @@ static enum fs_result v7_mutate(enum v7_operation operation,const char *path,con
     default: result=ourfs_v7_replace(&volume,work,path,size,offset,bytes,length,operation==V7_PATCH);break;
     }
     kfree(work);
+    if (result==FS_OK || result==FS_IO || result==FS_CORRUPT) { ++v7_revision; }
     if (result==FS_IO || result==FS_CORRUPT) { v7_failed=true; }
     return result==FS_NO_NODES ? FS_NO_SPACE : result;
 }
@@ -668,15 +768,15 @@ void vfs_data_info(void)
 }
 static const char *boot_path(const char *path)
 {
-    if (path[0]=='/' && path[1]=='b' && path[2]=='o' && path[3]=='o' && path[4]=='t' &&
-        (path[5]=='/' || !path[5])) { return path[5] ? path+5 : "/"; } return NULL;
+    const char *relative=path_suffix(core_mounts[CORE_BOOT].path,path);
+    return relative && !*relative ? "/" : relative;
 }
 static const char *fat_path(const char *path,struct fat32_volume **volume)
 {
     const char *relative=boot_path(path);
     *volume=&boot;
     if (relative) { return relative; }
-    relative=exchange.ready ? path_suffix("/exchange",path) : NULL;
+    relative=exchange.ready ? path_suffix(core_mounts[CORE_EXCHANGE].path,path) : NULL;
     if (relative) {
         *volume=&exchange;
         return *relative ? relative : "/";
@@ -1752,9 +1852,9 @@ enum fs_result vfs_volume_info(const char *path,struct vfs_volume_info *out)
 {
     if (!path || !out) { return FS_BAD_ARGUMENT; }bool dir;enum fs_result r=stat_path(path,&dir);if (r!=FS_OK) { return r; }
     struct vfs_volume_info info={0};
-    if (vfs_virtual(path)) {
-        info.type=path_suffix("/mnt/iso",path) ? VFS_ISO : path_suffix("/mnt/fuse",path) ? VFS_FUSE :
-            path[1]=='m' ? VFS_9P : path[1]=='d' ? VFS_DEV : VFS_PROC;
+    const struct vfs_mount_ref *mount=find_virtual_mount(path);
+    if (mount) {
+        info.type=mount->type;
         info.flags=VFS_VOLATILE|(info.type!=VFS_DEV && info.type!=VFS_FUSE ? VFS_READONLY : 0);
     } else if (vfs_on_extents(path)) {
         info.type=VFS_SNAPSHOT;info.version=6;info.nodes=DATA_EXTENT_NODES;info.used=extents.nodes;
@@ -1777,4 +1877,19 @@ enum fs_result vfs_volume_info(const char *path,struct vfs_volume_info *out)
         info.nodes=RAMFS_NODES;info.used=s.files+s.directories;
     }
     *out=info;return FS_OK;
+}
+
+void vfs_visit_mounts(vfs_mount_visitor visit,void *context)
+{
+    for (unsigned i=CORE_ROOT;i<=CORE_EXCHANGE;++i) {
+        const struct vfs_mount_ref *mount=&core_mounts[i];
+        if (core_mounted(i)) { visit(context,mount->path,mount->type,mount->refs); }
+    }
+    for (unsigned i=0;i<VIRTUAL_MOUNT_LIMIT;++i) {
+        const struct vfs_mount_ref *mount=&virtual_mounts[i];
+        if (mount->ops) { visit(context,mount->path,mount->type,mount->refs); }
+    }
+    for (unsigned i=0;i<overlay_count;++i) {
+        visit(context,overlays[i].path,VFS_OVERLAY,0);
+    }
 }

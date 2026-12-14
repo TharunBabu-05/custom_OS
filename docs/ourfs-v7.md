@@ -116,8 +116,11 @@ multiple readers. Existing mappings hold the file length stable until
 unmapped. A successful `fsync` writes back dirty resident pages for the
 inode, including pages dirtied through another descriptor. `msync` writes
 back the requested writable mapped range. Both calls return writeback
-errors to EL0. Dirty shared pages remain eligible for writeback while
-their mappings can still modify them.
+errors to EL0. AArch64 permits 32 dirty shared file pages at once. At
+the limit, a write fault tries to flush the faulting file. If that cannot
+free a dirty slot, the fault is denied. A successful flush write-protects
+the resident aliases and invalidates their translations so the next store
+registers the page as dirty again.
 
 The monitor command `snapshot /data/source /data/checkpoint` copies a
 directory tree with no data-block copies. Trees up to 20 entries that fit

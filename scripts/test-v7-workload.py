@@ -61,6 +61,30 @@ def check(guest, published, durable):
             raise RuntimeError(f"Worker {worker} recovered invalid contents {got} after durable generation {durable[worker]}")
 
 
+def dirty_budget(source, qemu, kernel, disk, logs):
+    format_v7(source, disk, 32, data_mib=192, path_cow=True, large_index=True)
+    with Guest(qemu, kernel, disk, 0, logs / "dirty-budget.log", smp=4) as guest:
+        guest.boot(data_expected="/data: OurFS v7", enable_v7=True)
+        guest.expect("smpstart", "Secondary CPUs online=3")
+        guest.expect("smpirq on", "Secondary SGI routes ready")
+        guest.expect("appsmpshell", "OurOS EL0 shell")
+        guest.expect("run -t 60 /boot/MMAPCHK.ELF budget",
+                     r"^PASS: shared dirty-page pressure, alias rearming, msync and fsync\.$", 70)
+        guest.wait(r"^child exit=0$")
+        guest.process.kill()
+    expected = bytearray(34*4096)
+    for i in range(34):
+        expected[i*4096] = i+101
+    with Guest(qemu, kernel, disk, 0, logs / "dirty-budget-reopen.log") as guest:
+        guest.boot(data_expected="/data: OurFS v7", enable_v7=True)
+        guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
+        guest.expect("appshell", "OurOS EL0 shell")
+        guest.expect("sha256 /data/dirty-budget", rf"^{hashlib.sha256(expected).hexdigest()}  /data/dirty-budget$")
+        guest.expect("exit", "App resources restored")
+        guest.poweroff()
+    print("PASS: 34 shared pages crossed the 32-page dirty budget and survived restart.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
@@ -74,6 +98,7 @@ def main():
     qemu = ROOT / ".dist/qemu/qemu-system-aarch64.exe"
     published, durable = [set(), set()], [0, 0]
     with tempfile.TemporaryDirectory(dir=work) as raw:
+        dirty_budget(args.source, qemu, kernel, Path(raw) / "dirty-budget.img", work)
         disk = Path(raw) / "workload.img"
         format_v7(args.source, disk, 32)
         with Guest(qemu, kernel, disk, 0, work / "baseline.log") as guest:

@@ -25,10 +25,7 @@
 static const char *board_name;
 static struct block_device virtio;
 static struct rcu_domain mount_rcu;
-static struct mount_view { struct vfs_volume_info volume[6];unsigned mask; } mounts[RCU_SLOTS];
-static const char *const mount_paths[]={"/","/boot","/data","/mnt/host","/mnt/iso","/mnt/fuse"};
-static const char *const mount_sources[]={"ramfs","boot","data","hostshare","iso","userspace"};
-static const char *const mount_types[]={"ramfs","vfat","ouros","9p","iso9660","fuse"};
+static unsigned mount_masks[RCU_SLOTS];
 static const char *const devices[]={"null","zero","random","tty","console","fb0","vda","ptmx","canvas","gpio"
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     ,"audio","ourhv","tun0","md0"
@@ -151,36 +148,42 @@ static void omit_newlines(struct proc_output *out,const char *name)
 }
 void namespace_publish_mounts(void)
 {
-    struct mount_view view={0};
-    unsigned available=1|(vfs_boot_mounted() ? 2 : 0)|(vfs_data_mounted() ? 4 : 0);
-    for (unsigned i=0;i<3;++i) {
-        if ((available&(1u<<i)) && vfs_volume_info(mount_paths[i],&view.volume[i])==FS_OK) { view.mask|=1u<<i; }
-    }
-    if (vfs_virtual(mount_paths[3])) {
-        view.mask|=8;
-        view.volume[3]=(struct vfs_volume_info){.type=VFS_9P,.flags=VFS_READONLY|VFS_VOLATILE};
-    }
-    for (unsigned i=4;i<6;++i) {
-        if (vfs_virtual(mount_paths[i]) && vfs_volume_info(mount_paths[i],&view.volume[i])==FS_OK) { view.mask|=1u<<i; }
-    }
+    unsigned mask=1|(vfs_boot_mounted() ? 2 : 0)|(vfs_data_mounted() ? 4 : 0);
     unsigned slot;
-    if (rcu_write_slot(&mount_rcu,&slot)) { mounts[slot]=view;rcu_publish(&mount_rcu); }
+    if (rcu_write_slot(&mount_rcu,&slot)) { mount_masks[slot]=mask;rcu_publish(&mount_rcu); }
 }
 unsigned namespace_mount_mask(unsigned cpu)
 {
     unsigned slot=rcu_read_lock(&mount_rcu,cpu);
-    unsigned mask=mounts[slot].mask;
+    unsigned mask=mount_masks[slot];
     rcu_read_unlock(&mount_rcu,cpu);
-    return mask&7;  /* Preserve the CPU snapshot's original three mount bits. */
+    return mask;
 }
-static void mount_line(struct proc_output *out,struct vfs_volume_info info,unsigned i)
+static void mount_line(void *context,const char *path,unsigned type,unsigned refs)
 {
-    proc_text(out,mount_sources[i]);proc_text(out," ");proc_text(out,mount_paths[i]);proc_text(out," ");proc_text(out,mount_types[i]);
+    struct proc_output *out=context;
+    struct vfs_volume_info info={0};
+    const char *source,*name;
+    switch (type) {
+    case VFS_RAM:source=name="ramfs";break;
+    case VFS_FAT:source=path+1;name="vfat";break;
+    case VFS_SNAPSHOT:source="data";name="ouros";break;
+    case VFS_9P:source="hostshare";name="9p";break;
+    case VFS_ISO:source="iso";name="iso9660";break;
+    case VFS_FUSE:source="userspace";name="fuse";break;
+    case VFS_PROC:source=name="proc";break;
+    case VFS_DEV:source="dev";name="devfs";break;
+    case VFS_OVERLAY:source="boot-overlay";name="overlay";break;
+    default:return;
+    }
+    if (type!=VFS_OVERLAY && vfs_volume_info(path,&info)!=FS_OK) { return; }
+    proc_text(out,source);proc_text(out," ");proc_text(out,path);proc_text(out," ");proc_text(out,name);
     proc_text(out,info.flags&VFS_READONLY ? " ro" : " rw");
     proc_text(out,",version=");proc_number(out,info.version,10,0);
     proc_text(out,",max_file_bytes=");proc_number(out,info.max_write_bytes,10,0);
     proc_text(out,",used_nodes=");proc_number(out,info.used,10,0);
     proc_text(out,",max_nodes=");proc_number(out,info.nodes,10,0);
+    proc_text(out,",refs=");proc_number(out,refs,10,0);
     proc_text(out," 0 0\n");
 }
 struct tcp_output { struct proc_output *out;unsigned row; };
@@ -219,17 +222,10 @@ static enum fs_result generate(const char *path,struct proc_output *out)
         metric(out,"online CPUs\t: ",1+workers.ready,"\n");
         break;
     }
-    case MOUNTS: {
+    case MOUNTS:
         namespace_publish_mounts();
-        unsigned slot=rcu_read_lock(&mount_rcu,0);
-        struct mount_view view=mounts[slot];
-        rcu_read_unlock(&mount_rcu,0);
-        for (unsigned i=0;i<sizeof(view.volume)/sizeof(view.volume[0]);++i) {
-            if (view.mask&(1u<<i)) { mount_line(out,view.volume[i],i); }
-        }
-        if (vfs_overlay_mounted()) { proc_text(out,"boot-overlay /overlay overlay rw 0 0\n"); }
-        proc_text(out,"proc /proc proc ro 0 0\ndev /dev devfs rw 0 0\n");break;
-    }
+        vfs_visit_mounts(mount_line,out);
+        break;
     case PROCESSES: process_proc_table(false,out);break;
     case PROCESSES_LONG: process_proc_table(true,out);break;
     case TCP: {

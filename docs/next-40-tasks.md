@@ -187,6 +187,26 @@ increments. Keep the existing public syscall IDs and verify their contracts.
 
 Do 71–73 before 74. Use 74 and the existing crash-workload fixture to qualify 75.
 
+Batch results on AArch64
+
+- The mount inventory, nested auxiliary lookup, and busy-unmount behavior are
+  covered by the owned-file host suite. The namespace QEMU fixtures cover
+  rooted pathname resolution and the existing virtual files.
+- The same host suite opens 64 handles, clones them to 128, checks exhaustion
+  before a file is changed, and releases all handles. QEMU fork and mapping
+  regressions also exercise exhaustion above the old limit.
+- The thread QEMU suite replaces a numbered descriptor while a ring read is
+  blocked. It checks the submitted tag, the replacement pipe's contents,
+  timeout completion, and process resource counts.
+- Four-CPU QEMU recorded worker-local positioned reads from a checked
+  resident v7 window. Cold reads and pathname metadata still go through
+  the boot CPU. Open v7 descriptions retain the
+  path lease, so independent inode lifetime across rename or unlink remains
+  open.
+- The v7 workload crosses the 32-page dirty limit and checks a full-file hash
+  after stopping QEMU. The scale suite verifies persistence after `fsync`
+  and `msync`, including the prior bytes after injected write errors.
+
 ## Batch 16 · SDK, packages and application delivery
 
 Use the existing runtime, signed package format, and service supervisor to

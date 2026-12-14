@@ -5,7 +5,7 @@ void vfs_identity(unsigned uid,unsigned gid);
 #include "persist.h"
 #include "data_extents.h"
 enum { VFS_FILE_MAX=DATA_V5_FILE_BYTES, VFS_BOOT_FILE_MAX=16*1024*1024 };
-enum { VFS_RAM=1,VFS_FAT=2,VFS_SNAPSHOT=3,VFS_PROC=4,VFS_DEV=5,VFS_9P=6,VFS_ISO=7,VFS_FUSE=8,VFS_READONLY=1,VFS_VOLATILE=2 };
+enum { VFS_RAM=1,VFS_FAT=2,VFS_SNAPSHOT=3,VFS_PROC=4,VFS_DEV=5,VFS_9P=6,VFS_ISO=7,VFS_FUSE=8,VFS_OVERLAY=9,VFS_READONLY=1,VFS_VOLATILE=2 };
 enum { VFS_REGULAR,VFS_DIRECTORY,VFS_SNAPSHOT_FILE,VFS_STREAM_DEVICE,VFS_SEEK_DEVICE,VFS_REMOTE_FILE,VFS_SYMLINK };
 bool vfs_slice_ramfs(const char *path,bool writing);
 struct vfs_virtual_node { unsigned kind;uint64_t bytes;bool readonly,block; };
@@ -34,8 +34,15 @@ void vfs_register_virtual(const struct vfs_virtual_ops *);
 enum fs_result vfs_mount_host_share(const struct vfs_virtual_ops *);
 enum fs_result vfs_mount_aux(unsigned type,const struct vfs_virtual_ops *);
 enum fs_result vfs_unmount_aux(unsigned type);
+enum fs_result vfs_mount_aux_at(const char *canonical,unsigned type,const struct vfs_virtual_ops *);
+enum fs_result vfs_unmount_aux_at(const char *canonical);
 bool vfs_mounted_aux(unsigned type);
 const struct vfs_virtual_ops *vfs_virtual(const char *);
+struct vfs_mount_ref;
+struct vfs_mount_ref *vfs_mount_hold(const char *canonical);
+void vfs_mount_drop(struct vfs_mount_ref *);
+typedef void (*vfs_mount_visitor)(void *context,const char *path,unsigned type,unsigned refs);
+void vfs_visit_mounts(vfs_mount_visitor visit,void *context);
 struct vfs_volume_info { uint64_t max_write_bytes;uint32_t type,version,nodes,used;uint64_t flags; };
 enum fs_result vfs_volume_info(const char *canonical,struct vfs_volume_info *);
 /* The writable file bound comes from the mounted format. */
@@ -50,6 +57,7 @@ bool vfs_on_boot(const char *canonical);
 enum fs_result vfs_boot_extent(const char *canonical,struct fat32_extent *);
 bool vfs_on_extents(const char *canonical);
 bool vfs_on_v7(const char *canonical);
+uint64_t vfs_v7_revision(void);
 enum fs_result vfs_boot_open(const char *absolute,struct fat32_file *file);
 enum fs_result vfs_boot_plan(const char *absolute,struct fat32_read_plan *);
 void vfs_boot_info(void);

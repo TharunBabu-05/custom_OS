@@ -134,12 +134,37 @@ static int exec_clean(void)
     return 0;
 }
 
+static int dirty_budget(void)
+{
+    enum { PAGES=34, BYTES=PAGES*PAGE };
+    int64_t handle=uos_open("/data/dirty-budget",RW|UOS_CREATE|UOS_TRUNC);
+    CHECK(handle>0 && !uos_ftruncate((uint64_t)handle,BYTES));
+    int64_t first=uos_mmap(0,BYTES,RW,UOS_MAP_SHARED,(uint64_t)handle,0);
+    int64_t second=uos_mmap(0,BYTES,RW,UOS_MAP_SHARED,(uint64_t)handle,0);
+    CHECK(first>0 && second>0);
+    volatile unsigned char *a=(void *)(uintptr_t)first,*b=(void *)(uintptr_t)second;
+    for (unsigned i=0;i<PAGES;++i) { a[i*PAGE]=(unsigned char)(i+1); }
+    CHECK(!uos_msync((void *)a,BYTES));
+    for (unsigned i=0;i<PAGES;++i) {
+        CHECK(b[i*PAGE]==i+1);
+        b[i*PAGE]=(unsigned char)(i+101);
+    }
+    int64_t fd=uos_nfd_open("/data/dirty-budget",UOS_READ);
+    CHECK(fd>=0 && !uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SYNC,(uint64_t)fd,0,0) &&
+          !uos_nfd_close((unsigned)fd));
+    for (unsigned i=0;i<PAGES;++i) { CHECK(a[i*PAGE]==i+101); }
+    CHECK(!uos_munmap((void *)a,BYTES) && !uos_munmap((void *)b,BYTES) && !uos_close((uint64_t)handle));
+    uos_puts("PASS: shared dirty-page pressure, alias rearming, msync and fsync.\n");
+    return 0;
+}
+
 int app_main(void)
 {
     if (uos_argc()==3) { return exec_clean(); }
     if (uos_argc()==2) {
         char mode[12];CHECK(uos_arg(1,mode,sizeof(mode))>0);
         if (mode[0]=='e') { return exec_mapped(); }
+        if (mode[0]=='b') { return dirty_budget(); }
         int64_t address=uos_mmap(0,PAGE,UOS_READ,ANON,0,0);
         CHECK(address>0);
         volatile unsigned char *p=(void *)(uintptr_t)address;

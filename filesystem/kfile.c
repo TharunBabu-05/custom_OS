@@ -19,11 +19,15 @@
 #endif
 struct description {
     uint32_t offset,length;
-    unsigned flags,refs,mappings;
+    unsigned flags,refs,mappings,slot;
     char path[RAMFS_PATH_MAX];
     struct fat32_read_plan *plan;
     struct inode *ram_inode;
+    struct vfs_mount_ref *mount;
     void *snapshot;
+    unsigned char *checked_page;
+    uint64_t checked_revision;
+    uint32_t checked_offset,checked_bytes;
     unsigned kind;
     bool plan_attempted;
 };
@@ -33,9 +37,47 @@ struct descriptor {
     unsigned flags;
     bool mapping;
 };
-static struct descriptor handles[KFILE_LIMIT];
-static struct description files[KFILE_LIMIT];
-enum { LOCK_LIMIT=48 };
+enum { TABLE_LIMIT=UOS_AARCH64_FILE_HANDLES, TOKEN_BITS=7 };
+struct file_table_slab {
+    struct descriptor handles[KFILE_LIMIT];
+    struct description files[KFILE_LIMIT];
+};
+static struct file_table_slab initial_slab;
+static struct file_table_slab *slabs[TABLE_LIMIT/KFILE_LIMIT]={&initial_slab};
+static unsigned table_slots=KFILE_LIMIT;
+_Static_assert(TABLE_LIMIT==(1<<TOKEN_BITS),"file token slot encoding");
+
+static struct descriptor *handle_at(unsigned i)
+{ return &slabs[i/KFILE_LIMIT]->handles[i%KFILE_LIMIT]; }
+static struct description *description_at(unsigned i)
+{ return &slabs[i/KFILE_LIMIT]->files[i%KFILE_LIMIT]; }
+
+static bool reserve_slots(unsigned count)
+{
+    unsigned needed=kfile_count()+count;
+    if (needed>TABLE_LIMIT) { return false; }
+    while (table_slots<needed) {
+        struct file_table_slab *slab=kmalloc(sizeof(*slab));
+        if (!slab) { return false; }
+        *slab=(struct file_table_slab){0};
+        slabs[table_slots/KFILE_LIMIT]=slab;
+        table_slots+=KFILE_LIMIT;
+    }
+    return true;
+}
+static void trim_slots(void)
+{
+    while (table_slots>KFILE_LIMIT) {
+        unsigned start=table_slots-KFILE_LIMIT;
+        for (unsigned i=start;i<table_slots;++i) {
+            if (handle_at(i)->token || description_at(i)->refs) { return; }
+        }
+        (void)kfree(slabs[start/KFILE_LIMIT]);
+        slabs[start/KFILE_LIMIT]=NULL;
+        table_slots=start;
+    }
+}
+enum { LOCK_LIMIT=48, LOCK_WAIT_LIMIT=32 };
 struct file_lock {
     struct description *file;
     uint64_t owner,first,end;
@@ -43,7 +85,7 @@ struct file_lock {
 };
 struct lock_wait { struct file_lock request;uint64_t token; };
 static struct file_lock locks[LOCK_LIMIT];
-static struct lock_wait lock_waits[KFILE_LIMIT];
+static struct lock_wait lock_waits[LOCK_WAIT_LIMIT];
 static uint64_t generation=1;
 static bool operating;
 static unsigned char scratch[VFS_FILE_MAX];
@@ -66,8 +108,8 @@ static struct description *mapping_file(struct description *file)
 {
     if (file->mappings) { return file; }
     if (file->kind!=VFS_REGULAR) { return NULL; }
-    for (unsigned i=0;i<KFILE_LIMIT;++i) {
-        if (files[i].mappings && same_description_inode(file,&files[i])) { return &files[i]; }
+    for (unsigned i=0;i<table_slots;++i) {
+        if (description_at(i)->mappings && same_description_inode(file,description_at(i))) { return description_at(i); }
     }
     return NULL;
 }
@@ -76,25 +118,27 @@ static void copy(void *d,const void *s,size_t n) { unsigned char *out=d;const un
 static struct descriptor *lookup(uint64_t owner,uint64_t token)
 {
     if (!owner || !token) { return NULL; }
-    struct descriptor *fd=&handles[token&(KFILE_LIMIT-1)];
-    if (fd->owner==owner && fd->token==token) { return fd; }
-    for (unsigned i=0;i<KFILE_LIMIT;++i) {
-        if (handles[i].owner==owner && handles[i].token==token) { return &handles[i]; }
+    unsigned slot=token&(TABLE_LIMIT-1);
+    if (slot<table_slots) {
+        struct descriptor *fd=handle_at(slot);
+        if (fd->owner==owner && fd->token==token) { return fd; }
+    }
+    for (unsigned i=0;i<table_slots;++i) {
+        if (handle_at(i)->owner==owner && handle_at(i)->token==token) { return handle_at(i); }
     }
     return NULL;
 }
-enum { TOKEN_BITS=4, ACCESS=KFILE_READ|KFILE_WRITE };
-_Static_assert(KFILE_LIMIT==(1<<TOKEN_BITS),"file token slot encoding");
+enum { ACCESS=KFILE_READ|KFILE_WRITE };
 static unsigned free_slot(void)
 {
-    for (unsigned i=0;i<KFILE_LIMIT;++i) { if (!handles[i].token) { return i; } }
-    return KFILE_LIMIT;
+    for (unsigned i=0;i<table_slots;++i) { if (!handle_at(i)->token) { return i; } }
+    return TABLE_LIMIT;
 }
 static uint64_t install(unsigned slot,uint64_t owner,struct description *file,unsigned flags)
 {
     uint64_t token=(generation<<TOKEN_BITS)|slot;
     generation=generation==((uint64_t)INT64_MAX>>TOKEN_BITS) ? 0 : generation+1;
-    handles[slot]=(struct descriptor){owner,token,file,flags,false};
+    *handle_at(slot)=(struct descriptor){owner,token,file,flags,false};
     ++file->refs;
     return token;
 }
@@ -107,7 +151,7 @@ static void release_range_locks(const struct descriptor *fd)
             *lock=(struct file_lock){0};
         }
     }
-    for (unsigned i=0;i<KFILE_LIMIT;++i) {
+    for (unsigned i=0;i<LOCK_WAIT_LIMIT;++i) {
         if (lock_waits[i].request.owner==fd->owner && lock_waits[i].token==fd->token) {
             lock_waits[i]=(struct lock_wait){0};
         }
@@ -129,7 +173,9 @@ static void close_descriptor(struct descriptor *fd)
         }
         (void)kfree(fd->file->plan);
         (void)kfree(fd->file->snapshot);
+        (void)kfree(fd->file->checked_page);
         ramfs_unpin(fd->file->ram_inode);
+        vfs_mount_drop(fd->file->mount);
         wipe(fd->file,sizeof(*fd->file));
     }
     wipe(fd,sizeof(*fd));
@@ -151,7 +197,7 @@ static bool lock_conflicts(const struct file_lock *held,const struct file_lock *
 static struct lock_wait *lock_wait_slot(uint64_t owner)
 {
     if (!owner) { return NULL; }
-    for (unsigned i=0;i<KFILE_LIMIT;++i) { if (lock_waits[i].request.owner==owner) { return &lock_waits[i]; } }
+    for (unsigned i=0;i<LOCK_WAIT_LIMIT;++i) { if (lock_waits[i].request.owner==owner) { return &lock_waits[i]; } }
     return NULL;
 }
 void kfile_lock_cancel(uint64_t owner)
@@ -180,9 +226,9 @@ static bool lock_cycle(const struct file_lock *request,uint64_t origin,unsigned 
             if (lock_reaches(held->owner,origin,visited)) { return true; }
             continue;
         }
-        for (unsigned j=0;j<KFILE_LIMIT;++j) {
-            if (handles[j].token && handles[j].file==held->file &&
-                lock_reaches(handles[j].owner,origin,visited)) { return true; }
+        for (unsigned j=0;j<table_slots;++j) {
+            if (handle_at(j)->token && handle_at(j)->file==held->file &&
+                lock_reaches(handle_at(j)->owner,origin,visited)) { return true; }
         }
     }
     return false;
@@ -238,7 +284,7 @@ int64_t kfile_lock_begin(uint64_t owner,uint64_t token,const struct uos_file_loc
     if (!args->timeout_ms) { return UOS_EAGAIN; }
     unsigned visited=0;
     if (lock_cycle(&request,owner,&visited)) { return UOS_EDEADLK; }
-    for (unsigned i=0;i<KFILE_LIMIT;++i) {
+    for (unsigned i=0;i<LOCK_WAIT_LIMIT;++i) {
         if (!lock_waits[i].token) { lock_waits[i]=(struct lock_wait){request,token};return UOS_EAGAIN; }
     }
     return UOS_ENOSPC;
@@ -264,8 +310,8 @@ static bool file_at(const struct description *f,const char *path)
 }
 static void publish_length(const char *path,uint32_t length)
 {
-    for (unsigned i=0;i<KFILE_LIMIT;++i) {
-        if (files[i].refs && file_at(&files[i],path)) { files[i].length=length; }
+    for (unsigned i=0;i<table_slots;++i) {
+        if (description_at(i)->refs && file_at(description_at(i),path)) { description_at(i)->length=length; }
     }
 }
 static bool conflict(const char *path,unsigned flags)
@@ -273,8 +319,8 @@ static bool conflict(const char *path,unsigned flags)
     bool v7=vfs_on_v7(path);
     bool writer=(flags&KFILE_WRITE)!=0;
     if (v7) {
-        for (unsigned i=0;i<KFILE_LIMIT;++i) {
-            const struct descriptor *fd=&handles[i];
+        for (unsigned i=0;i<table_slots;++i) {
+            const struct descriptor *fd=handle_at(i);
             if (fd->token && ((writer && (fd->flags&KFILE_WRITE)) ||
                               ((flags&KFILE_TRUNC) && fd->mapping)) && file_at(fd->file,path)) {
                 return true;
@@ -282,27 +328,27 @@ static bool conflict(const char *path,unsigned flags)
         }
         return false;
     }
-    for (unsigned i=0;i<KFILE_LIMIT;++i) {
-        if (files[i].refs && (writer || (files[i].flags&KFILE_WRITE)) && file_at(&files[i],path)) { return true; }
+    for (unsigned i=0;i<table_slots;++i) {
+        if (description_at(i)->refs && (writer || (description_at(i)->flags&KFILE_WRITE)) && file_at(description_at(i),path)) { return true; }
     }return false;
 }
 bool kfile_path_busy(const char *path,bool directory)
 {
     if (!path) { return false; }
-    for (unsigned i=0;i<KFILE_LIMIT;++i) {
-        if (!files[i].refs) { continue; }
-        if (file_at(&files[i],path)) { return true; }
-        if (directory && (!files[i].ram_inode || ramfs_pin_at(files[i].ram_inode,files[i].path))) {
+    for (unsigned i=0;i<table_slots;++i) {
+        if (!description_at(i)->refs) { continue; }
+        if (file_at(description_at(i),path)) { return true; }
+        if (directory && (!description_at(i)->ram_inode || ramfs_pin_at(description_at(i)->ram_inode,description_at(i)->path))) {
             if (path[0]=='/' && !path[1]) { return true; }
-            size_t n=0;while (path[n] && path[n]==files[i].path[n]) { ++n; }
-            if (!path[n] && files[i].path[n]=='/') { return true; }
+            size_t n=0;while (path[n] && path[n]==description_at(i)->path[n]) { ++n; }
+            if (!path[n] && description_at(i)->path[n]=='/') { return true; }
         }
     }return false;
 }
 bool kfile_unlink_busy(const char *path)
 {
-    for (unsigned i=0;i<KFILE_LIMIT;++i) {
-        const struct description *f=&files[i];
+    for (unsigned i=0;i<table_slots;++i) {
+        const struct description *f=description_at(i);
         if (!f->refs || !file_at(f,path)) { continue; }
         if (!f->ram_inode || f->mappings) { return true; }
         for (unsigned j=0;j<LOCK_LIMIT;++j) { if (locks[j].file==f) { return true; } }
@@ -317,10 +363,11 @@ enum fs_result kfile_open_in(uint64_t owner,const char *root,const char *cwd,con
         ((flags&(KFILE_CREATE|KFILE_TRUNC|KFILE_APPEND)) && !(flags&KFILE_WRITE)) ||
         ((flags&KFILE_EXCL) && !(flags&KFILE_CREATE))) { return FS_BAD_ARGUMENT; }
     if (operating) { return FS_BUSY; }operating=true;
-    enum fs_result r=FS_NO_HANDLES;unsigned slot=free_slot();
-    if (slot==KFILE_LIMIT || !generation) { goto out; }
+    enum fs_result r=FS_NO_HANDLES;unsigned slot=reserve_slots(1) ? free_slot() : TABLE_LIMIT;
+    if (slot==TABLE_LIMIT || !generation) { goto out; }
     struct description *f=NULL;
-    for (unsigned i=0;i<KFILE_LIMIT;++i) { if (!files[i].refs) { f=&files[i];break; } }
+    unsigned file_slot=0;
+    for (;file_slot<table_slots;++file_slot) { if (!description_at(file_slot)->refs) { f=description_at(file_slot);break; } }
     if (!f) { goto out; }
     char absolute[RAMFS_PATH_MAX];bool directory=false,missing=false;
     if (flags&KFILE_EXCL) {
@@ -377,9 +424,13 @@ enum fs_result kfile_open_in(uint64_t owner,const char *root,const char *cwd,con
     if (!ops && !(flags&KFILE_WRITE) && vfs_slice_ramfs(absolute,false)) { f->ram_inode=ramfs_pin_read(absolute); }
     f->flags=flags&(KFILE_READ|KFILE_WRITE|KFILE_APPEND);
     size_t n=0;do { f->path[n]=absolute[n]; } while (absolute[n++]);
+    f->slot=file_slot;
+    f->mount=vfs_mount_hold(absolute);
     *handle=install(slot,owner,f,flags&(ACCESS|KFILE_CLOEXEC));r=FS_OK;
 out:
-    operating=false;return r;
+    operating=false;
+    if (r!=FS_OK) { trim_slots(); }
+    return r;
 }
 enum fs_result kfile_open(uint64_t owner,const char *cwd,const char *path,unsigned flags,uint64_t *handle)
 { return kfile_open_in(owner,NULL,cwd,path,flags,handle); }
@@ -387,15 +438,15 @@ enum fs_result kfile_snapshot(uint64_t owner,const void *data,uint32_t bytes,uin
 {
     if (!owner || !data || !bytes || !handle) { return FS_BAD_ARGUMENT; }
     if (operating) { return FS_BUSY; }
-    unsigned slot=free_slot();
-    if (slot==KFILE_LIMIT || !generation) { return FS_NO_HANDLES; }
-    for (unsigned i=0;i<KFILE_LIMIT;++i) {
-        struct description *file=&files[i];
+    unsigned slot=reserve_slots(1) ? free_slot() : TABLE_LIMIT;
+    if (slot==TABLE_LIMIT || !generation) { return FS_NO_HANDLES; }
+    for (unsigned i=0;i<table_slots;++i) {
+        struct description *file=description_at(i);
         if (file->refs) { continue; }
         void *snapshot=kmalloc(bytes);
-        if (!snapshot) { return FS_NO_MEMORY; }
+        if (!snapshot) { trim_slots();return FS_NO_MEMORY; }
         copy(snapshot,data,bytes);
-        *file=(struct description){.length=bytes,.flags=KFILE_READ,.snapshot=snapshot,.kind=VFS_SNAPSHOT_FILE};
+        *file=(struct description){.length=bytes,.flags=KFILE_READ,.snapshot=snapshot,.kind=VFS_SNAPSHOT_FILE,.slot=i};
         *handle=install(slot,owner,file,KFILE_READ|KFILE_CLOEXEC);
         return FS_OK;
     }
@@ -409,6 +460,32 @@ static void index_boot_file(struct description *f)
     if (!plan) { return; }
     if (vfs_boot_plan(f->path,plan)==FS_OK && plan->bytes==f->length) { f->plan=plan; }
     else { (void)kfree(plan); }
+}
+/* A read window is published only after the boot CPU has checked it through
+ * v7. Workers never call the disk driver or populate a cache window. */
+static bool checked_read(const struct description *file,uint64_t offset,void *buffer,size_t bytes)
+{
+    if (!file->checked_page || file->checked_revision!=vfs_v7_revision() ||
+        offset<file->checked_offset || offset-file->checked_offset>file->checked_bytes ||
+        bytes>file->checked_bytes-(offset-file->checked_offset)) { return false; }
+    copy(buffer,file->checked_page+(offset-file->checked_offset),bytes);
+    return true;
+}
+
+static void warm_checked_page(struct description *file,uint64_t offset)
+{
+    if (!vfs_on_v7(file->path) || vfs_data_failed()) { return; }
+    uint32_t base=(uint32_t)(offset&~(PAGE_SIZE-1));
+    if (file->checked_page && file->checked_revision==vfs_v7_revision() && file->checked_offset==base) { return; }
+    if (!file->checked_page) { file->checked_page=kmalloc(PAGE_SIZE); }
+    if (!file->checked_page) { return; }
+    size_t count=0;
+    file->checked_revision=0;
+    if (vfs_read(file->path,base,file->checked_page,PAGE_SIZE,&count)==FS_OK && count) {
+        file->checked_offset=base;
+        file->checked_bytes=(uint32_t)count;
+        file->checked_revision=vfs_v7_revision();
+    }
 }
 static enum fs_result read_at(uint64_t owner,uint64_t handle,void *buffer,size_t capacity,
                               uint64_t offset,bool positioned,size_t *count)
@@ -441,6 +518,7 @@ static enum fs_result read_at(uint64_t owner,uint64_t handle,void *buffer,size_t
     struct description *mapped=resident_page ? mapping_file(f) : NULL;
     operating=true;
     index_boot_file(f);
+    if (!mapped && n<=PAGE_SIZE) { warm_checked_page(f,offset); }
     enum fs_result r=FS_OK;
     while (actual<n) {
         uint64_t at=offset+actual,base=at&~(PAGE_SIZE-1);
@@ -450,6 +528,7 @@ static enum fs_result read_at(uint64_t owner,uint64_t handle,void *buffer,size_t
         if (mapped && part>PAGE_SIZE-(at-base)) { part=(size_t)(PAGE_SIZE-(at-base)); }
         unsigned char *out=(unsigned char *)buffer+actual;
         if (cached) { copy(out,cached+(at-base),part);got=part; }
+        else if (!mapped && checked_read(f,at,out,part)) { got=part; }
         else {
             if (f->ram_inode) { r=ramfs_read_pin(f->ram_inode,(uint32_t)at,out,part,&got); }
             else if (f->plan) { r=fat32_plan_read(f->plan,(uint32_t)at,out,part,&got,false); }
@@ -475,7 +554,7 @@ bool kfile_regular(uint64_t owner,uint64_t handle)
     return fd && fd->file->kind==VFS_REGULAR;
 }
 #if defined(__aarch64__) && !__STDC_HOSTED__
-static struct smp_lock cursor_locks[KFILE_LIMIT];
+static struct smp_lock cursor_locks[TABLE_LIMIT];
 /* Each slot is written by its own CPU. EL1 IRQ handlers never take these locks. */
 static enum io_lock_rank io_rank[SMP_LOCK_SLOTS];
 static enum io_lock_rank cursor_previous[SMP_LOCK_SLOTS];
@@ -500,7 +579,7 @@ static void ordered_leave(struct smp_lock *lock,enum io_lock_rank rank,enum io_l
 static bool cursor_enter(const struct description *file)
 {
 #if defined(__aarch64__) && !__STDC_HOSTED__
-    return ordered_enter(&cursor_locks[file-files],IO_CURSOR,&cursor_previous[smp_current_slot()]);
+    return ordered_enter(&cursor_locks[file->slot],IO_CURSOR,&cursor_previous[smp_current_slot()]);
 #else
     (void)file;
     return true;
@@ -509,7 +588,7 @@ static bool cursor_enter(const struct description *file)
 static void cursor_leave(const struct description *file)
 {
 #if defined(__aarch64__) && !__STDC_HOSTED__
-    ordered_leave(&cursor_locks[file-files],IO_CURSOR,cursor_previous[smp_current_slot()]);
+    ordered_leave(&cursor_locks[file->slot],IO_CURSOR,cursor_previous[smp_current_slot()]);
 #else
     (void)file;
 #endif
@@ -553,10 +632,10 @@ bool kfile_cached_read(uint64_t owner,uint64_t handle,void *buffer,size_t capaci
     if (!fd || !(fd->flags&KFILE_READ)) { return false; }
     struct description *file=fd->file;
     if (resident_page) {
-        for (unsigned i=0;i<KFILE_LIMIT;++i) { if (files[i].mappings) { return false; } }
+        for (unsigned i=0;i<table_slots;++i) { if (description_at(i)->mappings) { return false; } }
     }
     bool ramfs=ramfs_allowed && file->kind==VFS_REGULAR && vfs_slice_ramfs(file->path,false);
-    if ((!file->plan && !file->snapshot && !ramfs) || !cursor_enter(file)) { return false; }
+    if ((!file->plan && !file->snapshot && !file->checked_page && !ramfs) || !cursor_enter(file)) { return false; }
     if (!positioned) { offset=file->offset; }
     bool ok=true;
     if (offset<file->length && capacity) {
@@ -574,7 +653,11 @@ bool kfile_cached_read(uint64_t owner,uint64_t handle,void *buffer,size_t capaci
                 namespace_leave(prior);
             }
         }
-        else { ok=fat32_plan_read(file->plan,(uint32_t)offset,buffer,capacity,count,true)==FS_OK; }
+        else if (file->plan) { ok=fat32_plan_read(file->plan,(uint32_t)offset,buffer,capacity,count,true)==FS_OK; }
+        else {
+            ok=checked_read(file,offset,buffer,capacity);
+            if (ok) { *count=capacity; }
+        }
     }
     if (ok && !positioned) { file->offset+=(uint32_t)*count; }
     cursor_leave(file);
@@ -751,8 +834,8 @@ enum fs_result kfile_sync(uint64_t owner,uint64_t handle)
     if (vfs_virtual(fd->file->path)) { return FS_UNSUPPORTED; }
     struct description *mapped=mapping_file(fd->file);
     if (mapped && sync_pages && vfs_on_v7(fd->file->path)) {
-        for (unsigned i=0;i<KFILE_LIMIT;++i) {
-            const struct descriptor *pin=&handles[i];
+        for (unsigned i=0;i<table_slots;++i) {
+            const struct descriptor *pin=handle_at(i);
             if (pin->mapping && pin->file==mapped && (pin->flags&KFILE_WRITE)) {
                 enum fs_result r=sync_pages(mapped,pin->owner,pin->token,mapped->length);
                 if (r!=FS_OK) { return r; }
@@ -822,7 +905,7 @@ enum fs_result kfile_seek(uint64_t owner,uint64_t handle,int64_t delta,enum kfil
 enum fs_result kfile_close(uint64_t owner,uint64_t handle)
 {
     if (operating) { return FS_BUSY; }struct descriptor *fd=lookup(owner,handle);if (!fd) { return FS_BAD_HANDLE; }
-    close_descriptor(fd);return FS_OK;
+    close_descriptor(fd);trim_slots();return FS_OK;
 }
 enum fs_result kfile_dup_to(uint64_t owner,uint64_t handle,uint64_t recipient,unsigned access,unsigned flags,uint64_t *duplicate)
 {
@@ -833,8 +916,8 @@ enum fs_result kfile_dup_to(uint64_t owner,uint64_t handle,uint64_t recipient,un
     struct descriptor *fd=lookup(owner,handle);if (!fd) { return FS_BAD_HANDLE; }
     unsigned current=fd->flags&ACCESS;
     if (access&~current) { return FS_ACCESS; }
-    unsigned slot=free_slot();
-    if (slot==KFILE_LIMIT || !generation) { return FS_NO_HANDLES; }
+    unsigned slot=reserve_slots(1) ? free_slot() : TABLE_LIMIT;
+    if (slot==TABLE_LIMIT || !generation) { return FS_NO_HANDLES; }
     *duplicate=install(slot,recipient,fd->file,(access ? access : current)|flags);
     return FS_OK;
 }
@@ -848,12 +931,12 @@ enum fs_result kfile_pin_mapping(uint64_t owner,uint64_t handle,uint64_t recipie
     const struct descriptor *source=lookup(owner,handle);
     if (!source) { return FS_BAD_HANDLE; }
     if (access&~(source->flags&ACCESS)) { return FS_ACCESS; }
-    unsigned slot=free_slot();
-    if (slot==KFILE_LIMIT || !generation) { return FS_NO_HANDLES; }
+    unsigned slot=reserve_slots(1) ? free_slot() : TABLE_LIMIT;
+    if (slot==TABLE_LIMIT || !generation) { return FS_NO_HANDLES; }
     struct description *file=mapping_file(source->file);
     if (!file) { file=source->file; }
     *pin=install(slot,recipient,file,access);
-    handles[slot].mapping=true;
+    handle_at(slot)->mapping=true;
     ++file->mappings;
     *identity=file;
     return FS_OK;
@@ -862,11 +945,11 @@ enum fs_result kfile_clone_owner(uint64_t owner,uint64_t recipient)
 {
     if (!owner || !recipient || owner==recipient) { return FS_BAD_ARGUMENT; }
     if (operating || kfile_owner_count(recipient)) { return FS_BUSY; }
-    if (kfile_owner_count(owner)>KFILE_LIMIT-kfile_count()) { return FS_NO_HANDLES; }
-    for (unsigned i=0;i<KFILE_LIMIT;++i) {
-        const struct descriptor *source=&handles[i];
+    if (!reserve_slots(kfile_owner_count(owner))) { trim_slots();return FS_NO_HANDLES; }
+    for (unsigned i=0;i<table_slots;++i) {
+        const struct descriptor *source=handle_at(i);
         if (source->owner!=owner) { continue; }
-        struct descriptor *target=&handles[free_slot()];
+        struct descriptor *target=handle_at(free_slot());
         *target=*source;
         target->owner=recipient;
         ++target->file->refs;
@@ -890,14 +973,17 @@ enum fs_result kfile_receive(uint64_t escrow,uint64_t handle,uint64_t recipient)
     if (operating) { return FS_BUSY; }
     struct descriptor *fd=lookup(escrow,handle);
     if (!fd) { return FS_BAD_HANDLE; }
-    if (escrow!=recipient) { release_range_locks(fd); }
+    if (escrow!=recipient) {
+        if (lookup(recipient,handle)) { return FS_BUSY; }
+        release_range_locks(fd);
+    }
     fd->owner=recipient;
     return FS_OK;
 }
 unsigned kfile_owner_count(uint64_t owner)
 {
     unsigned count=0;
-    if (owner) { for (unsigned i=0;i<KFILE_LIMIT;++i) { count+=handles[i].owner==owner; } }
+    if (owner) { for (unsigned i=0;i<table_slots;++i) { count+=handle_at(i)->owner==owner; } }
     return count;
 }
 enum fs_result kfile_set_cloexec(uint64_t owner,uint64_t handle,bool enabled)
@@ -919,9 +1005,10 @@ size_t kfile_list_owner(uint64_t owner,uint64_t input,uint64_t output,struct kfi
 {
     size_t n=0;
     if (!owner || !out || operating) { return 0; }
-    for (unsigned i=0;i<KFILE_LIMIT;++i) {
-        const struct descriptor *fd=&handles[i];
+    for (unsigned i=0;i<table_slots;++i) {
+        const struct descriptor *fd=handle_at(i);
         if (!fd->token || fd->owner!=owner || fd->token==input || fd->token==output) { continue; }
+        if (n==KFILE_LIMIT) { break; }
         out[n++]=(struct kfile_entry){fd->token,status_of(fd),fd->flags&KFILE_CLOEXEC};
     }
     return n;
@@ -929,22 +1016,23 @@ size_t kfile_list_owner(uint64_t owner,uint64_t input,uint64_t output,struct kfi
 static unsigned close_owner(uint64_t owner,unsigned required_flags)
 {
     if (!owner || operating) { return 0; }unsigned n=0;
-    for (unsigned i=0;i<KFILE_LIMIT;++i) {
-        struct descriptor *fd=&handles[i];
+    for (unsigned i=0;i<table_slots;++i) {
+        struct descriptor *fd=handle_at(i);
         if (fd->token && fd->owner==owner && (fd->flags&required_flags)==required_flags) { close_descriptor(fd);++n; }
     }
+    trim_slots();
     return n;
 }
 unsigned kfile_close_owner(uint64_t owner) { return close_owner(owner,0); }
 unsigned kfile_close_on_exec(uint64_t owner) { return close_owner(owner,KFILE_CLOEXEC); }
 unsigned kfile_close_writers(uint64_t owner) { return close_owner(owner,KFILE_WRITE); }
 unsigned kfile_count(void)
-{ unsigned n=0;for (unsigned i=0;i<KFILE_LIMIT;++i) { if (handles[i].token) { ++n; } }return n; }
+{ unsigned n=0;for (unsigned i=0;i<table_slots;++i) { if (handle_at(i)->token) { ++n; } }return n; }
 void kfile_info(void)
 {
-    console_write("Open files: ");console_u64(kfile_count());console_write("/16; shared readers or one writer; task-owned kernel handles\n");
-    for (unsigned i=0;i<KFILE_LIMIT;++i) {
-        const struct descriptor *fd=&handles[i];if (!fd->token) { continue; }
+    console_write("Open files: ");console_u64(kfile_count());console_write("/");console_u64(table_slots);console_write("; shared readers or one writer; task-owned kernel handles\n");
+    for (unsigned i=0;i<table_slots;++i) {
+        const struct descriptor *fd=handle_at(i);if (!fd->token) { continue; }
         const struct description *f=fd->file;
         console_write("handle=");console_u64(fd->token);console_write(" owner=");console_u64(fd->owner);console_write(" mode=");
         console_write(fd->flags&KFILE_READ ? (fd->flags&KFILE_WRITE ? "rw" : "r") : "w");

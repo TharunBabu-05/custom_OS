@@ -127,10 +127,14 @@ static int rollback_checks(void)
     CHECK(uos_vm_reserve(1,UOS_READ|UOS_WRITE,&reservation)>0);
     CHECK(uos_fork()==UOS_EBUSY && !uos_vm_unmap(reservation));
 
-    uint64_t legacy[3];
+    enum { LEGACY_COUNT=UOS_AARCH64_FILE_HANDLES/2 };
+    uint64_t legacy[LEGACY_COUNT];
     unsigned numbered[6];
-    for (unsigned i=0;i<3;++i) {
-        int64_t handle=uos_open("/boot/HELLO.ELF",UOS_READ);
+    int64_t source=uos_open("/boot/HELLO.ELF",UOS_READ);
+    CHECK(source>0);
+    legacy[0]=(uint64_t)source;
+    for (unsigned i=1;i<LEGACY_COUNT;++i) {
+        int64_t handle=uos_fd_dup(legacy[0],0,0);
         CHECK(handle>0);
         legacy[i]=(uint64_t)handle;
     }
@@ -141,8 +145,8 @@ static int rollback_checks(void)
     }
     CHECK(uos_fork()==UOS_ENOSPC);
     unsigned char byte;
-    for (unsigned i=0;i<3;++i) {
-        CHECK(uos_read(legacy[i],&byte,1)==1 && byte==0x7f && !uos_close(legacy[i]));
+    for (unsigned i=0;i<LEGACY_COUNT;++i) {
+        CHECK(uos_pread(legacy[i],&byte,1,0)==1 && byte==0x7f && !uos_close(legacy[i]));
     }
     for (unsigned i=0;i<6;++i) {
         CHECK(uos_nfd_read(numbered[i],&byte,1)==1 && byte==0x7f && !uos_nfd_close(numbered[i]));

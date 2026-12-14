@@ -14,7 +14,13 @@ int app_main(void)
         for (unsigned i=0;i<512;++i) { bytes[i]=(unsigned char)i; }
         return uos_write(bytes,512)==512 ? 0 : 4;
     }
-    if (mode[0]=='h') { if (uos_sleep_ms(200)) { return 5; }return uos_write(bytes,512)==512 ? 0 : 6; }
+    if (mode[0]=='h') {
+        unsigned char original[3];
+        if (uos_sleep_ms(200) || uos_stdin(original,sizeof(original))!=sizeof(original) ||
+            original[0]!='a' || original[1]!='b' || original[2]!='c' ||
+            uos_stdin(original,1)!=0) { return 5; }
+        return uos_write(bytes,512)==512 ? 0 : 6;
+    }
     if (mode[0]=='o') {
         for (unsigned i=0;i<8;++i) { if (uos_write(bytes,512)!=512) { return 7; } }
         if (uos_write(bytes,1)!=UOS_ERROR) { return 8; }

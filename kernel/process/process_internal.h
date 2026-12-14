@@ -219,6 +219,7 @@ struct process {
     struct uos_poll_fd *poll_items;
     size_t local_stdio_bytes;
     unsigned ring_minimum,ring_completed;
+    struct uos_ioring *ring_pending;
     bool local_stdio_read;
     struct terminal_keys pty_keys;
     uint64_t pipe_address;size_t pipe_bytes;unsigned char pipe_buffer[512];unsigned pipe_stage;

@@ -515,7 +515,8 @@ enum { UOS_READ=1,UOS_WRITE=2,UOS_CREATE=4,UOS_TRUNC=8,UOS_EXCL=16,UOS_APPEND=32
 /* File length and offset in bytes. Flags contain only READ, WRITE and APPEND. */
 struct uos_file_info { uint64_t bytes,offset;uint32_t flags,reserved; };
 _Static_assert(sizeof(struct uos_file_info)==24,"file-handle info ABI size");
-enum { UOS_FD_MAX=16 };
+enum { UOS_FD_MAX=16 }; /* Legacy fd-list ABI width. */
+enum { UOS_AARCH64_FILE_HANDLES=128 };
 enum { UOS_NUMBERED_FD_MAX=16 };
 enum uos_numbered_fd_op {
     UOS_NFD_OPEN=1,UOS_NFD_READ,UOS_NFD_WRITE,UOS_NFD_CLOSE,UOS_NFD_DUP2,UOS_NFD_SEEK,

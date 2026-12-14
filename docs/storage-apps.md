@@ -1,5 +1,19 @@
 # Phase 32 Storage and apps
 
+## Mount inventory and AArch64 file handles
+
+`/proc/mounts` lists the root, mounted boot and data volumes, the optional
+exchange volume, virtual backends, and named overlays. Its `refs` field
+counts open file descriptions that hold the mount. Auxiliary mount lookup
+uses the longest component-aligned path. Unmounting an auxiliary volume
+with an open reference or a nested mount returns busy.
+
+The AArch64 regular-file table allocates 16-slot slabs as needed, up to
+128 kernel handles shared by all tasks and their mapping pins. Empty
+trailing slabs return to the heap. The old `FD_LIST` record still reports
+at most 16 legacy handles, and numbered descriptor tables keep their
+existing limits.
+
 ## Build and serve signed packages in OurOS
 
 `pkgbuild build MANIFEST KEY /data/NAME.opkg` builds a gzip-compressed,

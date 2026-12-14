@@ -109,6 +109,46 @@ static int descriptors(void)
     return 0;
 }
 
+struct ring_replacement {
+    struct uos_ioring *ring;
+    unsigned from,to;
+};
+static int ring_replacer(void *arg)
+{
+    struct ring_replacement *change=arg;
+    if (uos_sleep_ms(50)) { return 1; }
+    change->ring->submission[0].tag=99;
+    return uos_nfd_dup2(change->from,change->to,0)==change->to ? 0 : 1;
+}
+
+static int ring_lifetime(void)
+{
+    int first[2],second[2];char byte=0;
+    struct uos_ioring ring;
+    CHECK(!uos_pipe(first,0) && !uos_pipe(second,0));
+    CHECK(uos_nfd_write((unsigned)second[1],"n",1)==1);
+    CHECK(uos_ioring_setup(&ring)==UOS_IORING_ENTRIES);
+    ring.submission[0]=(struct uos_io_submission){
+        .operation=UOS_IO_RECV,.handle=(unsigned)first[0],.address=(uintptr_t)&byte,.bytes=1,.tag=19};
+    ring.sq_tail=1;
+    struct ring_replacement change={&ring,(unsigned)second[0],(unsigned)first[0]};
+    int64_t tid=uos_clone(ring_replacer,&change,0);
+    CHECK(tid>0 && uos_ioring_wait(&ring,1,3000)==1);
+    CHECK(!uos_thread_join((uint64_t)tid) && byte==0 && ring.sq_head==1 && ring.cq_tail==1 &&
+          ring.completion[0].tag==19 && ring.completion[0].result==UOS_EBADF);
+    CHECK(uos_nfd_read((unsigned)first[0],&byte,1)==1 && byte=='n');
+    CHECK(uos_ioring_setup(&ring)==UOS_IORING_ENTRIES);
+    ring.submission[0]=(struct uos_io_submission){
+        .operation=UOS_IO_RECV,.handle=(unsigned)first[0],.address=(uintptr_t)&byte,.bytes=1,.tag=77};
+    ring.sq_tail=1;
+    CHECK(uos_ioring_wait(&ring,1,10)==UOS_ETIMEDOUT && ring.sq_head==1 && ring.cq_tail==1 &&
+          ring.completion[0].result==UOS_ETIMEDOUT && ring.completion[0].tag==77);
+    CHECK(!uos_nfd_close((unsigned)first[0]) && !uos_nfd_close((unsigned)first[1]) &&
+          !uos_nfd_close((unsigned)second[0]) && !uos_nfd_close((unsigned)second[1]));
+    uos_puts("PASS: blocked ring descriptor reuse, immutable SQEs and one timeout completion.\n");
+    return 0;
+}
+
 static bool blocked(uint64_t tid)
 {
     for (unsigned attempt=0;attempt<200;++attempt) {
@@ -165,6 +205,7 @@ int app_main(void)
     char mode[16];
     if (uos_argc()>1 && uos_arg(1,mode,sizeof(mode))>0) {
         if (mode[0]=='d') { return descriptors(); }
+        if (mode[0]=='r') { return ring_lifetime(); }
         if (mode[0]=='m') { return mutexes(); }
     }
     int64_t map=uos_mmap(0,PAGE,RW,ANON,0,0);

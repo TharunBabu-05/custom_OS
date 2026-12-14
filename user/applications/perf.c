@@ -189,9 +189,12 @@ static bool ring_pipe_check(void)
     char reply[4];
     const char *path="/tmp/perf-splice";
     if (uos_ioring_setup(&ring)<0 || uos_pipe(pipefd,0)<0) { return false; }
-    ring.submission[ring.sq_tail++]=(struct uos_io_submission){
+    struct uos_io_submission receive={
         .operation=UOS_IO_RECV,.handle=(unsigned)pipefd[0],.address=(uintptr_t)reply,.bytes=sizeof(reply)};
-    if (uos_ioring_wait(&ring,1,5)!=UOS_ETIMEDOUT || ring.sq_head || ring.cq_tail) { return false; }
+    ring.submission[ring.sq_tail++]=receive;
+    if (uos_ioring_wait(&ring,1,5)!=UOS_ETIMEDOUT || ring.sq_head!=1 || ring.cq_tail!=1 ||
+        ring.completion[ring.cq_head++].result!=UOS_ETIMEDOUT) { return false; }
+    ring.submission[ring.sq_tail++]=receive;
     int64_t child=uos_fork();
     if (child<0) { return false; }
     if (!child) {

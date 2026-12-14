@@ -1,0 +1,34 @@
+{
+  "architecture": "aarch64",
+  "archive": {
+    "name": "OurOS-QEMU-AArch64-mount-io.zip",
+    "sha256": "ed167c2b7b6ea513f30449d1e87af16fcbcc391d5362b3a10cec91ba9e488f9e"
+  },
+  "boot_kernels": {},
+  "disk": "OurOS-QEMU-AArch64-mount-io-root.img",
+  "filesystem": {
+    "features": 15,
+    "format": "OurFS v7"
+  },
+  "payloads": {
+    "OurOS-QEMU-AArch64-mount-io-root.img": {
+      "bytes": 334495744,
+      "sha256": "450fee297ddefa7bbdaa2f0e2f9483a68ad891951b2ac41f3a041967892465bf"
+    },
+    "kernel.bin": {
+      "bytes": 1195768,
+      "sha256": "5359d4bce6152541a4ac5f82322c0a911ced2986d7d44d17bbf0a7b1797724c3"
+    },
+    "kernel.elf": {
+      "bytes": 6494352,
+      "sha256": "053f668cb6e79d53344cb01d4f67a7c07e4032a39d36895ec859864a6ab81349"
+    }
+  },
+  "schema": 1,
+  "source": {
+    "inputs_sha256": "2fd567d1b74c3320811bf0707eaa961afb573cd7f0eb3423e7411cea8df5d1e4",
+    "revision": "a2b3ef3f1c2b56ab1208d3a343a9ae1d4f7a0264",
+    "working_tree_modified": true
+  },
+  "target": "aarch64"
+}

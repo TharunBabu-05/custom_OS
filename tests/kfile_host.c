@@ -163,14 +163,25 @@ static void lock_order(void)
 }
 static void limits_and_rollback(void)
 {
-    uint64_t handles[KFILE_LIMIT],h;unsigned char data[4096];size_t n;uint32_t offset;
+    enum { OPEN_COUNT=64 };
+    uint64_t handles[OPEN_COUNT],h;unsigned char data[4096];size_t n;uint32_t offset;
     assert(vfs_write("/tmp/victim.txt","keep",4)==FS_OK);
-    for (unsigned i=0;i<KFILE_LIMIT;++i) { assert(kfile_open(20+i,"/","/tmp/base.txt",KFILE_READ,&handles[i])==FS_OK); }
-    assert(kfile_count()==KFILE_LIMIT);
+    for (unsigned i=0;i<OPEN_COUNT;++i) {
+        assert(kfile_open(20,"/","/tmp/base.txt",KFILE_READ|(i%2 ? KFILE_CLOEXEC : 0),&handles[i])==FS_OK);
+    }
+    assert(kfile_clone_owner(20,21)==FS_OK && kfile_count()==2*OPEN_COUNT);
+    unsigned char expected[2];
+    assert(kfile_pread(20,handles[63],expected,sizeof(expected),2,&n)==FS_OK && n==2);
+    assert(kfile_read(21,handles[63],data,2,&n)==FS_OK && n==2);
+    assert(kfile_read(20,handles[63],data,2,&n)==FS_OK && n==2 && !memcmp(data,expected,2));
     assert(kfile_open(99,"/","/tmp/never.txt",KFILE_WRITE|KFILE_CREATE,&h)==FS_NO_HANDLES);
     assert(vfs_read("/tmp/never.txt",0,data,sizeof(data),&n)==FS_NOT_FOUND);
     assert(kfile_open(99,"/","/tmp/victim.txt",KFILE_WRITE|KFILE_TRUNC,&h)==FS_NO_HANDLES);content("/tmp/victim.txt","keep");
-    for (unsigned i=0;i<KFILE_LIMIT;++i) { assert(kfile_close(20+i,handles[i])==FS_OK); }
+    assert(kfile_close_on_exec(21)==OPEN_COUNT/2);
+    assert(kfile_read(21,handles[63],data,2,&n)==FS_BAD_HANDLE);
+    assert(kfile_close_owner(21)==OPEN_COUNT/2 && kfile_close_owner(20)==OPEN_COUNT && kfile_count()==0);
+    assert(kfile_open(20,"/","/tmp/base.txt",KFILE_READ,&h)==FS_OK && h!=handles[0]);
+    assert(kfile_read(20,handles[0],data,2,&n)==FS_BAD_HANDLE && kfile_close(20,h)==FS_OK);
     assert(kfile_open(0,"/","/tmp/invalid.txt",KFILE_WRITE|KFILE_CREATE,&h)!=FS_OK);
     assert(kfile_open(99,"/","/tmp/invalid.txt",0,&h)!=FS_OK);
     assert(kfile_open(99,"/","/tmp/invalid.txt",KFILE_READ|KFILE_TRUNC,&h)!=FS_OK);
@@ -315,7 +326,7 @@ static void descriptor_lifecycle(void)
     for (unsigned i=0;i<KFILE_LIMIT-3;++i) {
         assert(kfile_dup(41,base,0,KFILE_CLOEXEC,&aliases[i])==FS_OK);
     }
-    assert(kfile_dup(41,base,0,0,&refused)==FS_NO_HANDLES && !refused);
+    assert(kfile_dup(41,base,0,0,&refused)==FS_OK && kfile_close(41,refused)==FS_OK);
     struct kfile_entry entries[KFILE_LIMIT];
     assert(kfile_list_owner(41,base,reader,entries)==KFILE_LIMIT-3);
     assert(kfile_list_owner(42,0,0,entries)==1 && entries[0].token==peer);
@@ -485,6 +496,37 @@ static void locking_and_watch(void)
     assert(!vfs_watch_ready(watch));vfs_watch_close(watch);
     puts("PASS: flock lifetime, contention cycles, interval unlock, close release and watch overflow.");
 }
+static void mount_inventory(void *context,const char *path,unsigned type,unsigned refs)
+{
+    unsigned *seen=context;
+    if (!strcmp(path,"/mnt/iso")) { assert(type==VFS_ISO && refs==1);*seen|=1; }
+    if (!strcmp(path,"/mnt/fuse")) { assert(type==VFS_FUSE && refs==0);*seen|=2; }
+    if (!strcmp(path,"/mnt/iso/nested")) { assert(type==VFS_FUSE && refs==0);*seen|=16; }
+    if (!strcmp(path,"/boot")) { assert(type==VFS_FAT && refs==0);*seen|=4; }
+    if (!strcmp(path,"/data")) { assert(type==VFS_SNAPSHOT && refs==0);*seen|=8; }
+}
+static void mount_references(void)
+{
+    static const struct vfs_virtual_ops iso_ops={0},fuse_ops={0};
+    assert(vfs_mount_aux(VFS_ISO,&iso_ops)==FS_OK);
+    assert(vfs_mount_aux(VFS_FUSE,&fuse_ops)==FS_OK);
+    assert(vfs_mount_aux(VFS_ISO,&iso_ops)==FS_BUSY);
+    assert(vfs_mount_aux_at("/mnt/iso/nested",VFS_FUSE,&fuse_ops)==FS_OK);
+    assert(vfs_mount_aux_at("/mnt/iso/../escape",VFS_FUSE,&fuse_ops)==FS_BAD_ARGUMENT);
+    assert(vfs_virtual("/mnt/iso/nested/file")==&fuse_ops);
+    assert(vfs_virtual("/mnt/iso/dir/file")==&iso_ops &&
+           vfs_virtual("/mnt/fuse/dir/file")==&fuse_ops && !vfs_virtual("/mnt/iso-other"));
+    struct vfs_mount_ref *reference=vfs_mount_hold("/mnt/iso/dir/file");
+    unsigned seen=0;
+    vfs_visit_mounts(mount_inventory,&seen);
+    assert(seen==31 && vfs_unmount_aux(VFS_ISO)==FS_BUSY);
+    vfs_mount_drop(reference);
+    assert(vfs_unmount_aux(VFS_ISO)==FS_BUSY && vfs_unmount_aux_at("/mnt/iso/nested")==FS_OK);
+    assert(vfs_virtual("/mnt/iso/nested/file")==&iso_ops);
+    assert(vfs_unmount_aux(VFS_ISO)==FS_OK && !vfs_virtual("/mnt/iso/dir/file"));
+    assert(vfs_unmount_aux(VFS_FUSE)==FS_OK);
+    puts("PASS: mount inventory, component boundaries, busy mount references and teardown.");
+}
 int main(int argc,char **argv)
 {
     static _Alignas(BLOCK_CACHE_PAGE_BYTES) unsigned char block_arena[BLOCK_CACHE_BACKING_PAGES*BLOCK_CACHE_PAGE_BYTES];
@@ -502,7 +544,7 @@ int main(int argc,char **argv)
     assert(heap_init() && ramfs_init("host-test")==FS_OK && vfs_mount_boot(&disk)==FS_OK && vfs_mount_data(&disk)==FS_OK);
     mounted_capacity();cursors_and_modes();leases();unlink_pinned();lock_order();limits_and_rollback();rename_leases();directory_leases();replacement_leases();
     extended_handles();descriptor_lifecycle();mapping_pin();boot_and_data();
-    locking_and_watch();
+    locking_and_watch();mount_references();
     assert(vfs_remove("/tmp/base.txt",false)==FS_OK && !kfile_count() && heap_check());
     struct heap_stats heap=heap_get_stats();assert(heap.objects==3 && heap.pages==2 && heap.metadata_pages==1 && heap.capacity_bytes==544 && live_pages==3);
     printf("PASS: final handle/lease count zero, RAMFS/heap/page baseline restored; reads=%llu writes=%llu flushes=%llu; only in-memory data-bank sectors changed\n",(unsigned long long)reads,(unsigned long long)writes,(unsigned long long)flushes);

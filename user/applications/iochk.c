@@ -15,7 +15,7 @@ static int samehash(const char *a,const char *b)
 int app_main(void)
 {
     const char *source="/tmp/.io-source",*target="/tmp/.io-target";struct app_args args;struct uos_stdio io={0};
-    unsigned char bytes[512];struct uos_entry e;int64_t pid,h;uint64_t held[15];
+    unsigned char bytes[512];struct uos_entry e;int64_t pid,h;uint64_t held[UOS_AARCH64_FILE_HANDLES];
     if (!nofile(source) || !nofile(target) || uos_stdin(bytes,1)!=UOS_ENOTTY) { return 1; }
     args_make(&args,"/boot/CAT.ELF",0);copy(io.input,source);copy(io.output,target);
     if (uos_call(UOS_SYS_SPAWN_IO,(uintptr_t)&args,2,0,0,0,0)!=UOS_EFAULT) { return 2; }
@@ -29,9 +29,19 @@ int app_main(void)
     args_make(&args,"/boot/CONFIG.TXT",0);if (uos_spawn_io(&args,2,&io)!=UOS_ERROR || !nofile(target)) { return 7; }
     args_make(&args,"/boot/CAT.ELF",0);copy(io.output,"/boot/.io-target");if (uos_spawn_io(&args,2,&io)!=UOS_ERROR) { return 8; }copy(io.output,target);
     h=uos_open(source,UOS_WRITE);if (h<0 || uos_spawn_io(&args,2,&io)!=UOS_ERROR || !nofile(target) || uos_close((uint64_t)h)) { return 9; }
-    for (unsigned i=0;i<15;++i) { h=uos_open(source,UOS_READ);if (h<0) { return 28; }held[i]=(uint64_t)h; }
-    if (uos_spawn_io(&args,2,&io)!=UOS_ERROR || !nofile(target)) { return 29; }
-    for (unsigned i=0;i<15;++i) { if (uos_close(held[i])) { return 30; } }
+    h=uos_open(source,UOS_READ);
+    if (h<0) { return 28; }
+    held[0]=(uint64_t)h;
+    unsigned count=1;
+    for (;count<UOS_AARCH64_FILE_HANDLES;++count) {
+        h=uos_fd_dup(held[0],0,0);
+        if (h==UOS_ENOSPC) { break; }
+        if (h<0) { return 28; }
+        held[count]=(uint64_t)h;
+    }
+    if (count<64 || uos_close(held[--count]) ||
+        uos_spawn_io(&args,2,&io)!=UOS_ERROR || !nofile(target)) { return 29; }
+    for (unsigned i=0;i<count;++i) { if (uos_close(held[i])) { return 30; } }
     pid=uos_spawn_io(&args,2,&io);if (pid<0 || uos_wait((uint64_t)pid) || !samehash(source,target)) { return 10; }
     if (uos_spawn_io(&args,2,&io)!=UOS_ERROR || uos_remove(target,0)) { return 11; }
     if (uos_replace(source,"",0)) { return 12; }
@@ -48,7 +58,8 @@ int app_main(void)
     h=uos_open(target,UOS_READ);if (h<0 || uos_read((uint64_t)h,bytes,512)!=512 || uos_close((uint64_t)h)) { return 21; }
     for (unsigned i=0;i<512;++i) { if (bytes[i]!=(unsigned char)i) { return 22; } }if (uos_remove(target,0)) { return 23; }
     args_make(&args,"/boot/IORAW.ELF","hold");pid=uos_spawn_io(&args,2,&io);
-    if (pid<0 || uos_remove(source,0)!=UOS_ERROR || uos_remove(target,0)!=UOS_ERROR || uos_wait((uint64_t)pid) || uos_remove(target,0)) { return 24; }
+    if (pid<0 || uos_remove(source,0) || !nofile(source) || uos_remove(target,0)!=UOS_ERROR ||
+        uos_replace(source,"new",3)!=3 || uos_wait((uint64_t)pid) || uos_remove(target,0)) { return 24; }
     args_make(&args,"/boot/IORAW.ELF","fault");pid=uos_spawn_io(&args,2,&io);
     if (pid<0 || uos_wait((uint64_t)pid)!=125 || uos_stat(target,&e) || e.bytes!=512 || uos_remove(target,0)) { return 25; }
     args_make(&args,"/boot/SPIN.ELF",0);pid=uos_spawn_io(&args,1,&io);

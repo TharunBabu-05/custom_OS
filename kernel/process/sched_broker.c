@@ -115,6 +115,8 @@ void proc_set_status(struct process *p,enum status status)
     if (p->status==POLL_WAIT && status!=POLL_WAIT) {
         (void)kfree(p->poll_items);
         p->poll_items=NULL;p->local_stdio_bytes=0;
+        (void)kfree(p->ring_pending);
+        p->ring_pending=NULL;
         p->ring_minimum=p->ring_completed=0;
     }
     p->status=status;

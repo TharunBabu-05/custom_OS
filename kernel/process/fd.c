@@ -2,7 +2,7 @@
 
 static const struct descriptor_ops fd_ops[FD_KIND_COUNT];
 
-static int64_t ring_submit(struct process *,uint64_t,unsigned,bool *);
+static int64_t ring_submit(struct process *,uint64_t,unsigned,bool *,struct uos_ioring *,int64_t);
 
 void proc_poll_close(struct process *p)
 {
@@ -435,17 +435,16 @@ done:
 void proc_poll_refresh(struct process *p,uint64_t now,bool expired)
 {
     if (p->ring_minimum) {
-        if (p->pending_signals) { proc_wait_complete(p,UOS_EINTR);return; }
-        if (expired) { proc_wait_complete(p,UOS_ETIMEDOUT);return; }
+        int64_t cancel=p->pending_signals ? UOS_EINTR : expired ? UOS_ETIMEDOUT : 0;
         unsigned uid,gid;
         fs_get_identity(&uid,&gid);
         vfs_identity(p->uid,p->gid);
         bool complete=false;
-        int64_t result=ring_submit(p,p->wait_address,p->ring_minimum,&complete);
+        int64_t result=ring_submit(p,p->wait_address,p->ring_minimum,&complete,p->ring_pending,cancel);
         vfs_identity(uid,gid);
         if (result<0) { proc_wait_complete(p,result);return; }
         p->ring_completed+=(unsigned)result;
-        if (complete) { proc_wait_complete(p,p->ring_completed); }
+        if (cancel || complete) { proc_wait_complete(p,cancel ? cancel : p->ring_completed); }
         return;
     }
     if (p->local_stdio_bytes) {
@@ -1423,27 +1422,60 @@ static bool ring_ready(struct process *p,const struct uos_io_submission *op)
     return (numbered_ready(p,(unsigned)op->handle,0)&(mask|(receive ? UOS_EVENT_READ : UOS_EVENT_WRITE)))!=0;
 }
 
-static int64_t ring_submit(struct process *p,uint64_t address,unsigned minimum,bool *complete)
+static bool ring_fd_replaced(struct process *p,const struct uos_io_submission *op)
 {
-    struct uos_ioring ring;
-    if (!proc_user_range(p,address,sizeof(ring),true)) { return UOS_EFAULT; }
-    proc_user_copy(p,address,&ring,sizeof(ring),false);
-    uint32_t pending=ring.sq_tail-ring.sq_head,ready=ring.cq_tail-ring.cq_head;
-    if (pending>UOS_IORING_ENTRIES || ready>UOS_IORING_ENTRIES || pending+ready<minimum) { return UOS_ERROR; }
+    switch (op->operation) {
+    case UOS_IO_SPLICE:
+        if (waited_fd_closed(p,op->file)) { return true; }
+        /* fall through */
+    case UOS_IO_RECV:case UOS_IO_SEND:case UOS_IO_SENDFILE:
+        return waited_fd_closed(p,op->handle);
+    default:
+        return false;
+    }
+}
+
+static int64_t ring_submit(struct process *p,uint64_t address,unsigned minimum,bool *complete,
+                           struct uos_ioring *ring,int64_t cancel)
+{
+    if (!proc_user_range(p,address,sizeof(*ring),true)) { return UOS_EFAULT; }
+    bool waiting=p->ring_pending==ring;
+    if (waiting) {
+        uint32_t indices[4];
+        proc_user_copy(p,address,indices,sizeof(indices),false);
+        /* Producers may append and consumers may reap. They cannot move the
+         * kernel-owned indices while this batch owns the submission queue. */
+        if (indices[0]!=ring->sq_head || indices[3]!=ring->cq_tail ||
+            indices[1]-ring->sq_tail>UOS_IORING_ENTRIES ||
+            indices[1]-ring->sq_head>UOS_IORING_ENTRIES ||
+            indices[2]-ring->cq_head>ring->cq_tail-ring->cq_head) { return UOS_ERROR; }
+        ring->cq_head=indices[2];
+    } else {
+        proc_user_copy(p,address,ring,sizeof(*ring),false);
+    }
+    uint32_t pending=ring->sq_tail-ring->sq_head,ready=ring->cq_tail-ring->cq_head;
+    if (pending>UOS_IORING_ENTRIES || ready>UOS_IORING_ENTRIES ||
+        (!waiting && pending+ready<minimum)) { return UOS_ERROR; }
     unsigned count=pending<UOS_IORING_ENTRIES-ready ? pending : UOS_IORING_ENTRIES-ready;
+    if (!waiting) { ring->sq_tail=ring->sq_head+count; }
     unsigned submitted=0;
     for (;submitted<count;++submitted) {
-        const struct uos_io_submission *op=&ring.submission[ring.sq_head%UOS_IORING_ENTRIES];
-        if (minimum && p->ring_minimum && !ring_ready(p,op)) { break; }
-        struct uos_io_completion done={op->tag,ring_operation(p,op,address)};
-        if (minimum && done.result==UOS_EAGAIN) { break; }
-        ++ring.sq_head;
-        unsigned index=ring.cq_tail++%UOS_IORING_ENTRIES;
+        const struct uos_io_submission *op=&ring->submission[ring->sq_head%UOS_IORING_ENTRIES];
+        int64_t result=cancel;
+        if (!result && waiting && ring_fd_replaced(p,op)) { result=UOS_EBADF; }
+        if (!result) {
+            if (minimum && !ring_ready(p,op)) { break; }
+            result=ring_operation(p,op,address);
+            if (minimum && result==UOS_EAGAIN) { break; }
+        }
+        struct uos_io_completion done={op->tag,result};
+        ++ring->sq_head;
+        unsigned index=ring->cq_tail++%UOS_IORING_ENTRIES;
         proc_user_copy(p,address+offsetof(struct uos_ioring,completion)+index*sizeof(done),&done,sizeof(done),true);
     }
-    proc_user_copy(p,address+offsetof(struct uos_ioring,sq_head),&ring.sq_head,sizeof(ring.sq_head),true);
-    proc_user_copy(p,address+offsetof(struct uos_ioring,cq_tail),&ring.cq_tail,sizeof(ring.cq_tail),true);
-    *complete=ready+submitted>=minimum;
+    proc_user_copy(p,address+offsetof(struct uos_ioring,sq_head),&ring->sq_head,sizeof(ring->sq_head),true);
+    proc_user_copy(p,address+offsetof(struct uos_ioring,cq_tail),&ring->cq_tail,sizeof(ring->cq_tail),true);
+    *complete=ready+submitted>=minimum || (waiting && ring->sq_head==ring->sq_tail);
     return submitted;
 }
 
@@ -1456,13 +1488,23 @@ int64_t proc_ioring_call(struct process *p,uint64_t address,bool setup,uint64_t 
         return UOS_IORING_ENTRIES;
     }
     if (minimum>UOS_IORING_ENTRIES || (minimum && timeout>UOS_WAIT_MAX_MS)) { return UOS_ERROR; }
+    struct uos_ioring local;
+    struct uos_ioring *ring=minimum && timeout ? kmalloc(sizeof(*ring)) : &local;
+    if (!ring) { return UOS_ENOMEM; }
     bool complete=false;
-    int64_t result=ring_submit(p,address,(unsigned)minimum,&complete);
-    if (result<0 || complete) { return result; }
-    if (p->pending_signals) { return UOS_EINTR; }
-    if (!timeout) { return UOS_EAGAIN; }
-    if (!proc_wait_arm(p,POLL_WAIT,proc_wait_until(timeout))) { return UOS_ERROR; }
-    p->wait_address=address;p->ring_minimum=(unsigned)minimum;p->ring_completed=(unsigned)result;
-    ++p->sleeps;
-    return 0;
+    int64_t result=ring_submit(p,address,(unsigned)minimum,&complete,ring,0);
+    if (result>=0 && !complete) {
+        if (p->pending_signals) { result=UOS_EINTR; }
+        else if (!timeout) { result=UOS_EAGAIN; }
+        else if (!proc_wait_arm(p,POLL_WAIT,proc_wait_until(timeout))) { result=UOS_ERROR; }
+        else {
+            proc_remember_wait_fds(p);
+            p->ring_pending=ring;
+            p->wait_address=address;p->ring_minimum=(unsigned)minimum;p->ring_completed=(unsigned)result;
+            ++p->sleeps;
+            return 0;
+        }
+    }
+    if (ring!=&local) { (void)kfree(ring); }
+    return result;
 }

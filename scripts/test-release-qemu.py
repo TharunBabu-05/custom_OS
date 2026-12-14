@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ReleaseGuest:
     def __init__(self, qemu, kernel, disk, port, log, *, nvme_disk=None, append="ouros.startup=monitor ouros.bootslot=auto",
-                 command=None, block_debug=None):
+                 command=None, block_debug=None, smp=1):
         self.log = log
         self.output = queue.Queue()
         self.lines = []
@@ -34,7 +34,7 @@ class ReleaseGuest:
             backing = f"blkdebug:{block_debug}:{disk}" if block_debug is not None else disk
             command = [
                 str(qemu), "-machine", "virt-9.2,virtualization=on,secure=off",
-                "-cpu", "cortex-a76", "-accel", "tcg", "-m", "256", "-smp", "1",
+                "-cpu", "cortex-a76", "-accel", "tcg", "-m", "256", "-smp", str(smp),
                 "-display", "none", "-monitor", "none", "-serial", "stdio",
                 "-kernel", str(kernel), "-append", append,
                 "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device",
