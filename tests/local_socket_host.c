@@ -37,7 +37,7 @@ int main(void)
     assert(server>0 && local_socket_accept(listener)==UOS_EAGAIN);
     char received[3];
     int64_t result;
-    assert(!local_socket_slice_io(server,received,sizeof(received),true,&result));
+    assert(local_socket_slice_io(server,received,sizeof(received),true,&result) && result==UOS_EAGAIN);
     assert(local_socket_slice_io(client,"xyz",3,false,&result) && result==3);
     assert(local_socket_slice_io(server,received,1,true,&result) && result==1);
     assert(local_socket_slice_io(server,received+1,2,true,&result) && result==2);
@@ -45,8 +45,9 @@ int main(void)
     struct local_control file={.dispose=dispose,.files=1};
     const struct local_packet send={.data=(const unsigned char *)"abc",.bytes=3,.control=&file};
     for (unsigned i=0;i<4;++i) { assert(local_socket_send(client,&send)==3); }
-    assert(!local_socket_slice_io(server,received,sizeof(received),true,&result));
-    assert(!local_socket_slice_io(client,"x",1,false,&result));
+    result=0;
+    assert(!local_socket_slice_io(server,received,sizeof(received),true,&result) && result==0);
+    assert(local_socket_slice_io(client,"x",1,false,&result) && result==UOS_EAGAIN);
     assert(local_socket_send(client,&send)==UOS_EAGAIN && !local_socket_ready(client));
     struct local_packet view;
     assert(local_socket_peek(server,&view)==1 && view.control==&file && view.bytes==3);

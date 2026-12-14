@@ -39,7 +39,9 @@ int64_t local_socket_listen(uint64_t token,unsigned backlog);
 int64_t local_socket_connect(uint64_t token,const char *name);
 int64_t local_socket_accept(uint64_t token);
 int64_t local_socket_send(uint64_t token,const struct local_packet *);
-/* Caller owns a scheduler round with endpoint lifetimes frozen. */
+/* Caller owns a scheduler round with endpoint lifetimes frozen. A true
+ * return sets result, including EAGAIN for an empty or full queue. A false
+ * return leaves result untouched and asks the caller to use the broker. */
 bool local_socket_slice_io(uint64_t token,void *data,size_t bytes,bool reading,int64_t *result);
 typedef int64_t (*local_pipe_fill)(void *,void *,size_t);
 int64_t local_pipe_write_from(uint64_t token,size_t bytes,local_pipe_fill,void *);
