@@ -1,0 +1,246 @@
+"""Build from an extracted SDK and qualify an upstream app and signed deployment."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+ARCH = runpy.run_path(str(ROOT / "scripts/test-cross-arch.py"))
+FAT = runpy.run_path(str(ROOT / "scripts/image-riscv64.py"))
+REPO = runpy.run_path(str(ROOT / "scripts/build-repository.py"))
+V7 = runpy.run_path(str(ROOT / "scripts/mkfs-v7.py"))
+UPSTREAM = "https://codeload.github.com/benhoyt/inih/tar.gz/refs/tags/r62"
+UPSTREAM_HASH = "9c15fa751bb8093d042dae1b9f125eb45198c32c6704cd5481ccde460d4f8151"
+INITEST = (
+    "normal", "bad_section", "bad_comment", "user_error", "multi_line", "bad_multi",
+    "bom", "duplicate_sections", "no_value", "long_section", "long_line", "name_only_after_error",
+)
+BUILDS = {"aarch64": "apps", "riscv64": "riscv64-virt", "x86_64": "x86_64-virt"}
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def obtain_upstream(cache, directory):
+    if not cache.exists():
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        with urllib.request.urlopen(UPSTREAM, timeout=45) as response:
+            blob = response.read(128 * 1024)
+        if digest(blob) != UPSTREAM_HASH:
+            raise ValueError("Upstream inih archive checksum mismatch")
+        cache.write_bytes(blob)
+    if digest(cache.read_bytes()) != UPSTREAM_HASH:
+        raise ValueError("Cached inih archive checksum mismatch")
+    with tarfile.open(cache, "r:gz") as archive:
+        files = ["ini.c", "ini.h", "LICENSE.txt", "examples/ini_dump.c", "tests/unittest.c",
+                 "tests/baseline_multi.txt", *(f"tests/{name}.ini" for name in INITEST)]
+        for name in files:
+            member = archive.getmember("inih-r62/" + name)
+            if not member.isfile():
+                raise ValueError(f"Expected a regular upstream file: {name}")
+            target = directory / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.extractfile(member) as stream:
+                target.write_bytes(stream.read())
+    return directory
+
+
+def compile_elf(sdk, arch, cc, output, *sources, posix=False):
+    argv = [sys.executable, sdk / "build.py", "--target", arch, "--cc", cc, "-o", output]
+    if posix:
+        argv.append("--posix")
+    subprocess.run([*argv, *sources], cwd=output.parent, check=True)
+
+
+def make_disk(arch, output, extras):
+    apps = ROOT / "build" / BUILDS[arch]
+    common = [apps / f"{name}.ELF" for name in ("SHELL", "HELLO", "ECHO", "CAT")]
+    if arch == "aarch64":
+        common.extend(apps / f"{name}.ELF" for name in ("HASH", "CP", "LS") if (apps / f"{name}.ELF").is_file())
+    seed = ROOT / "build/riscv64-virt/data-v5.bin"
+    FAT["write_disk"](output, seed, [*common, *extras], boot_sectors=258048)
+
+
+def sdk_samples(sdk, args, work, logs):
+    for arch in ARCH["ARCH"]:
+        output = work / f"sample-{arch}"
+        output.mkdir()
+        cc = args.arm_gcc if arch == "aarch64" else args.clang
+        sample = output / "SAMPLE.ELF"
+        compile_elf(sdk, arch, cc, sample, sdk / "sample.c")
+        disk = output / "sdk.img"
+        make_disk(arch, disk, [sample])
+        with ARCH["start"](arch, disk, logs / f"sdk-{arch}.log") as guest:
+            ARCH["shell"](guest, arch)
+            guest.app("run /boot/SAMPLE.ELF", r"^PASS: OurOS host SDK sample\.$")
+            ARCH["stop"](guest, arch)
+        surface = "POSIX fixtures run on AArch64" if arch == "aarch64" else "native runtime; POSIX library unavailable"
+        print(f"PASS: extracted SDK sample on {arch} ({surface})")
+
+
+def signed_packages(output, app, daemon, license_path):
+    openssl = REPO["default_openssl"]()
+    key = output / "test.key"
+    subprocess.run([openssl, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(key)], check=True)
+    license_copy = output / "license.txt"
+    shutil.copyfile(license_path, license_copy)
+    packages = []
+    for version in ("1", "2"):
+        asset = output / f"version{version}.txt"
+        asset.write_text(f"package-version-{version}\n", encoding="ascii")
+        packages.append({"name": "inidump", "version": version, "arch": "aarch64",
+                         "files": {"main.elf": app.name, "license.txt": license_copy.name, "release.txt": asset.name}})
+    packages.append({"name": "sdksvc", "version": "1", "arch": "aarch64",
+                     "files": {"main.elf": daemon.name}})
+    manifest = output / "repository.json"
+    manifest.write_text(json.dumps({"packages": packages}), encoding="utf-8")
+    repo, pin = REPO["build"](manifest, key, openssl)
+    good, bad = output / "SDKREPO.OPR", output / "SDKBAD.OPR"
+    good.write_bytes(repo)
+    bad.write_bytes(repo[:-1] + bytes([repo[-1] ^ 1]))
+    return good, bad, pin
+
+
+def prepare(sdk, args, work):
+    output = work / "distribution"
+    output.mkdir()
+    upstream = obtain_upstream(args.upstream_cache, work / "inih")
+    app, test, service, posix = [output / x for x in ("INIDUMP.ELF", "INITEST.ELF", "SDKSVC.ELF", "POSIXT.ELF")]
+    compile_elf(sdk, "aarch64", args.arm_gcc, app, upstream / "ini.c", upstream / "examples/ini_dump.c", posix=True)
+    compile_elf(sdk, "aarch64", args.arm_gcc, test, upstream / "ini.c", upstream / "tests/unittest.c", posix=True)
+    compile_elf(sdk, "aarch64", args.arm_gcc, posix, ROOT / "tests/sdk_posix.c", posix=True)
+    compile_elf(sdk, "aarch64", args.arm_gcc, service, ROOT / "tests/sdk_service.c")
+    repo, bad, pin = signed_packages(output, app, service, upstream / "LICENSE.txt")
+    files = []
+    for i, name in enumerate(INITEST):
+        source = upstream / "tests" / f"{name}.ini"
+        target = output / f"I{i:02}.INI"
+        shutil.copyfile(source, target)
+        files.append(target)
+    image = work / "source.img"
+    make_disk("aarch64", image, [app, test, posix, repo, bad, *files])
+    disk = work / "baseline.img"
+    V7["format_copy"](image, disk, 48)
+    return disk, pin, digest((upstream / "tests/baseline_multi.txt").read_bytes()), repo
+
+
+def check_selection(guest, version, config_digest=None):
+    slot = version
+    guest.expect("pkglist", rf"^inidump {version}$")
+    guest.expect("pkgpath inidump", rf"^/data/\.pkg/inidump-{slot}$")
+    guest.expect(f"cat /data/.pkg/inidump-{slot}/release.txt", rf"^package-version-{version}$")
+    guest.expect("appshell", "OurOS EL0 shell")
+    if config_digest:
+        guest.expect("sha256 /data/app-config.ini", rf"^{config_digest}  /data/app-config.ini$")
+    guest.app(f"run /data/.pkg/inidump-{slot}/main.elf /data/app-config.ini", r"^one = This is a test$")
+    guest.expect("exit", "App resources restored")
+
+
+def deployment(args, sdk, work, logs):
+    disk, pin, baseline, repo = prepare(sdk, args, work)
+    config = "/data/app-config.ini"
+    with ARCH["start"]("aarch64", disk, logs / "deploy.log") as guest:
+        guest.boot(data_expected="/data: OurFS v7")
+        guest.expect("appshell", "OurOS EL0 shell")
+        guest.app("run /boot/POSIXT.ELF", r"^PASS: SDK POSIX buffering")
+        guest.expect(f"cp /boot/I00.INI {config} && echo config-ready", r"^config-ready$")
+        before = guest.expect(f"sha256 {config}", rf"^([0-9a-f]{{64}})  {config}$").group(1)
+        guest.expect("cd /tmp && echo test-cwd", r"^test-cwd$")
+        for i, name in enumerate(INITEST):
+            guest.expect(f"cp /boot/I{i:02}.INI {name}.ini && echo input-ready", r"^input-ready$")
+        guest.expect("runio - /data/ini-suite.txt /boot/INITEST.ELF", r"^child exit=0$")
+        guest.expect("sha256 /data/ini-suite.txt", rf"^{baseline}  /data/ini-suite.txt$")
+        guest.expect("exit", "App resources restored")
+        guest.send(f"pkgtrust {pin}")
+        guest.expect("pkgtrust save", "Package trust.*saved")
+        guest.expect("pkginstall /boot/SDKREPO.OPR inidump 1", "Package ready inidump 1")
+        guest.expect("pkginstall /boot/SDKBAD.OPR inidump 2", "Package operation failed")
+        check_selection(guest, "1")
+        guest.expect("pkginstall /boot/SDKREPO.OPR sdksvc 1", "Package ready sdksvc 1")
+        guest.send("pkgservice sdksvc 1001 1002 48 1")
+        guest.wait("^Package service started.$")
+        guest.expect("svc status sdksvc", r"name=sdksvc .*active=yes")
+        guest.expect("cat /tmp/sdk-health", r"^healthy$")
+        guest.expect("pkgremove sdksvc", "Package operation failed")
+        guest.send("rm /tmp/sdk-health")
+        guest.send("svc restart sdksvc")
+        guest.wait("Service restarted.")
+        guest.expect("cat /tmp/sdk-health", r"^healthy$")
+        guest.expect("svc stop sdksvc", r"name=sdksvc .*active=no")
+        guest.expect("svc forget sdksvc", "Service forgotten")
+        guest.expect("pkgremove sdksvc", "Package removed sdksvc")
+        guest.expect("svc list", "No configured services.")
+        guest.expect("fileinfo", "Open files: 0/16")
+        guest.expect("procbudget", "Services pages used=0")
+        guest.poweroff()
+
+    for boundary in (1, 2, 3):
+        trial = work / f"cut-{boundary}.img"
+        shutil.copyfile(disk, trial)
+        with ARCH["start"]("aarch64", trial, logs / f"cut-{boundary}.log") as guest:
+            guest.boot(data_expected="/data: OurFS v7")
+            guest.expect(f"pkginstallcut {boundary} /boot/SDKREPO.OPR inidump 2",
+                         rf"^Package cut point {boundary}$")
+            guest.process.kill()
+        with ARCH["start"]("aarch64", trial, logs / f"reopen-{boundary}.log") as guest:
+            guest.boot(data_expected="/data: OurFS v7")
+            guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
+            check_selection(guest, "2" if boundary==3 else "1", before)
+            guest.expect("pkginstall /boot/SDKREPO.OPR inidump 2", "Package ready inidump 2")
+            check_selection(guest, "2")
+            guest.poweroff()
+    print("PASS: upstream inih baseline, persistent configuration, signed service lifecycle and three package cut points.")
+    if args.package_out:
+        args.package_out.parent.mkdir(parents=True, exist_ok=True)
+        stage = work / "verified-package.zip"
+        with ZipFile(stage,"x",compression=8) as archive:
+            archive.write(repo,"SDKREPO.OPR")
+            archive.write(repo.with_name("license.txt"),"LICENSE.txt")
+            archive.writestr("TRUST.TXT",pin+"\n")
+        with ZipFile(stage) as archive:
+            if archive.testzip() is not None or archive.read("SDKREPO.OPR")!=repo.read_bytes():
+                raise ValueError("Package archive validation failed")
+        shutil.copyfile(stage,args.package_out)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sdk", type=Path, required=True)
+    parser.add_argument("--arm-gcc", type=Path)
+    parser.add_argument("--clang", type=Path, default=ROOT / ".dist/msys-clang/clang64/bin/clang.exe")
+    parser.add_argument("--upstream-cache", type=Path, default=ROOT / "build/sdk-upstream/inih-r62.tar.gz")
+    parser.add_argument("--samples-only", action="store_true")
+    parser.add_argument("--package-out", type=Path, help="Write the verified signed fixture and public trust pin")
+    args = parser.parse_args()
+    if args.arm_gcc is None:
+        args.arm_gcc = next((ROOT / ".dist").glob("arm-gnu-toolchain-*/bin/aarch64-none-elf-gcc.exe"), None)
+        if args.arm_gcc is None:
+            parser.error("Provide --arm-gcc or install the Arm toolchain with setup-windows.ps1")
+    args.arm_gcc = args.arm_gcc.resolve(strict=True)
+    args.clang = args.clang.resolve(strict=True)
+    parent = ROOT / "build/sdk-delivery"
+    parent.mkdir(parents=True, exist_ok=True)
+    logs = Path(tempfile.mkdtemp(dir=parent))
+    print(f"UART logs: {logs}", flush=True)
+    with tempfile.TemporaryDirectory(dir=logs) as folder:
+        work = Path(folder)
+        sdk = work / "extracted-sdk"
+        with ZipFile(args.sdk) as archive:
+            archive.extractall(sdk)
+        sdk_samples(sdk, args, work, logs)
+        if not args.samples_only:
+            deployment(args, sdk, work, logs)
+
+
+if __name__ == "__main__":
+    main()

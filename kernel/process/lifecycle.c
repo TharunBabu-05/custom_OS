@@ -501,6 +501,15 @@ static struct supervised_service *service_find(const char *name)
     return NULL;
 }
 
+bool process_service_uses_path(const char *path)
+{
+    for (const struct supervised_service *s=proc_services;s;s=s->next) {
+        const char *program=s->task ? s->task->path : s->args.bytes;
+        if (*program && proc_ancestor(path,program)) { return true; }
+    }
+    return false;
+}
+
 static bool service_dependency_live(const char *name)
 {
     if (!name || !*name) { return true; }
@@ -537,10 +546,12 @@ static bool service_load(struct supervised_service *s)
     proc_zero(s->task,PROCESS_CONTEXT_PAGES*PAGE_SIZE);
     s->task->slot=SERVICE_SLOT_BASE+s->slot;
     s->task->last_cpu=RUN_QUEUE_CPUS;
+    s->task->page_limit=s->page_limit;
     bool loaded=load(s->task,s->args.bytes,s->cwd,&s->args,NULL)==0;
     proc_zero(process_io.elf,sizeof(process_io.elf));
     if (loaded) {
         s->task->permissions=s->permissions;
+        s->task->uid=s->uid;s->task->gid=s->gid;
         proc_set_status(s->task,READY);
         ++s->launches;
         record_event(s->task,UOS_PROCESS_EVENT_START,0);
@@ -1099,11 +1110,12 @@ static bool service_lock(uint64_t *flags)
     return true;
 }
 
-bool process_service_start(const struct app_args *args,const char *name,const char *dependency,unsigned permissions)
+bool process_service_start_limited(const struct app_args *args,const char *name,const char *dependency,
+                                   const struct process_service_limits *limits)
 {
     if (!name) { name="default"; }
     size_t bytes=proc_length(name);
-    if (!app_args_valid(args) || !bytes || bytes>SERVICE_NAME_MAX || permissions>UOS_POLICY_ALL ||
+    if (!app_args_valid(args) || !bytes || bytes>SERVICE_NAME_MAX || !limits || limits->permissions>UOS_POLICY_ALL ||
         !service_dependency_live(dependency)) { return false; }
     for (size_t i=0;i<bytes;++i) {
         char c=name[i];
@@ -1149,11 +1161,18 @@ bool process_service_start(const struct app_args *args,const char *name,const ch
     proc_copy(s->name,name,bytes+1);
     if (dependency) { proc_copy(s->dependency,dependency,proc_length(dependency)+1); }
     s->retries_left=2;
-    s->permissions=permissions;
+    s->permissions=limits->permissions;
+    s->uid=limits->uid;s->gid=limits->gid;s->page_limit=limits->pages;
     proc_service_tick=UINT64_MAX;
     s->enabled=service_load(s);
     irq_restore(flags);
     return s->enabled;
+}
+
+bool process_service_start(const struct app_args *args,const char *name,const char *dependency,unsigned permissions)
+{
+    const struct process_service_limits limits={.permissions=permissions};
+    return process_service_start_limited(args,name,dependency,&limits);
 }
 
 bool process_service_restart(const char *name)

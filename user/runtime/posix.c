@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/stat.h>
@@ -187,6 +188,41 @@ off_t lseek(int fd,off_t offset,int base) { return result(uos_nfd_seek((unsigned
 int close(int fd) { return (int)result(uos_nfd_close((unsigned)fd)); }
 int fsync(int fd) { return (int)result(uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SYNC,(unsigned)fd,0,0)); }
 int fdatasync(int fd) { return fsync(fd); }
+
+void *mmap(void *address,size_t bytes,int protection,int flags,int fd,off_t offset)
+{
+    unsigned native;
+    switch (flags&~MAP_ANONYMOUS) {
+    case MAP_SHARED:native=UOS_MAP_SHARED;break;
+    case MAP_PRIVATE:native=UOS_MAP_PRIVATE;break;
+    default:errno=EINVAL;return MAP_FAILED;
+    }
+    if (!bytes || offset<0 || (protection&~(PROT_READ|PROT_WRITE|PROT_EXEC)) ||
+        ((flags&MAP_ANONYMOUS) && (offset || native!=UOS_MAP_PRIVATE))) {
+        errno=EINVAL;return MAP_FAILED;
+    }
+    if (!(flags&MAP_ANONYMOUS) && fd<0) { errno=EBADF;return MAP_FAILED; }
+    if (flags&MAP_ANONYMOUS) { native|=UOS_MAP_ANON;fd=0; }
+    else { native|=UOS_MAP_NUMBERED; }
+    int64_t status=uos_mmap(address,bytes,(unsigned)protection,native,(unsigned)fd,(uint64_t)offset);
+    if (address && status==UOS_EEXIST) {
+        status=uos_mmap(NULL,bytes,(unsigned)protection,native,(unsigned)fd,(uint64_t)offset);
+    }
+    if (status==UOS_ERROR) { errno=EINVAL;return MAP_FAILED; }
+    return status<0 ? ((void)result(status),MAP_FAILED) : (void *)(uintptr_t)status;
+}
+int munmap(void *address,size_t bytes) { return (int)result(uos_munmap(address,bytes)); }
+int mprotect(void *address,size_t bytes,int protection)
+{
+    if (protection&~(PROT_READ|PROT_WRITE|PROT_EXEC)) { errno=EINVAL;return -1; }
+    return (int)result(uos_mprotect(address,bytes,(unsigned)protection));
+}
+int msync(void *address,size_t bytes,int flags)
+{
+    if (flags!=MS_SYNC) { errno=EINVAL;return -1; }
+    return (int)result(uos_msync(address,bytes));
+}
+
 int dup2(int fd,int to) { return (int)result(uos_nfd_dup2((unsigned)fd,(unsigned)to,0)); }
 int pipe(int descriptors[2]) { return (int)result(uos_pipe(descriptors,0)); }
 int ioctl(int fd,unsigned long request,...)

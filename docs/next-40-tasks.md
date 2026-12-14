@@ -224,6 +224,21 @@ prove a third-party application can be built, installed, started, and updated.
 Start 76 before 78, using 77 to guide the port. Task 80 exercises the package
 lifecycle from 78–79.
 
+Batch verification
+
+- The same sample ran on all three QEMU targets after compilation from an
+  extracted host SDK. AArch64 also passed the POSIX buffering, errno,
+  record-lock, sync, and mapping tests.
+- Upstream inih r62 matched its full default file-test baseline. The signed
+  CLI read the same configuration before and after reboot.
+- Cuts after staging payloads, syncing the replacement index, and publishing
+  it recovered the expected executable and metadata on v7. A signed v5
+  upgrade also reopened successfully.
+- The signed service passed its health check under a nonroot identity and
+  enforced a page budget. Restart retained its settings, removal while
+  configured was refused, and stop, forget, and remove restored the service
+  page and file-handle baselines.
+
 ## Batch 17 · Cross-architecture reliability and release
 
 Use the independent architecture jobs and existing release manifests as the

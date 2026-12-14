@@ -183,7 +183,7 @@ struct process {
     struct exception_frame context;
     uint64_t sp,stack_low,stack_top,thread_pointer,thread_stack,owner,calls,dispatches,esr,far,pc;
     uint64_t user_ticks,ready_ticks,user_tick_remainder,ready_tick_remainder,symbol_bias;
-    unsigned slot,last_cpu,page_charge;
+    unsigned slot,last_cpu,page_charge,page_limit;
     unsigned quantum_ticks,slice_left,permissions,affinity,cpuset,boost,inherited,visited;
     struct edf_task edf;
     uint64_t edf_rejoin;
@@ -271,7 +271,7 @@ struct supervised_service {
     char cwd[RAMFS_PATH_MAX],name[SERVICE_NAME_MAX+1],dependency[SERVICE_NAME_MAX+1];
     struct uos_fault_info last;
     uint64_t retry_at,launches,restarts;
-    unsigned retries_left,permissions;
+    unsigned retries_left,permissions,uid,gid,page_limit;
     bool enabled,cleanup_failed;
 };
 

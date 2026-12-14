@@ -9,6 +9,7 @@
 #include "mmu.h"
 #include "package_format.h"
 #include "process.h"
+#include "user_abi.h"
 #include "sha256.h"
 #include "trust_time.h"
 #include "vfs.h"
@@ -30,7 +31,23 @@ struct cursor { const unsigned char *p;size_t remaining; };
 struct selection { const struct release *release;const struct bundle *bundle;bool ready; };
 struct plan { struct selection selected[ACTIVE];unsigned count; };
 static const char root[]="/data/.pkg", index_path[]="/data/.pkg/index",
-                  trust_path[]="/data/.pkg/trust", catalog_path[]="/data/.pkg/catalog";
+                  trust_path[]="/data/.pkg/trust", catalog_path[]="/data/.pkg/catalog",
+                  next_index[]="/data/.pkg/index.next";
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+static unsigned install_cut;
+#endif
+static bool package_checkpoint(unsigned boundary)
+{
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+    if (install_cut==boundary) {
+        console_write("Package cut point ");console_u64(boundary);console_write("\n");
+        return true;
+    }
+#else
+    (void)boundary;
+#endif
+    return false;
+}
 enum { TRUST_PINS=4 };
 struct pkg_trust_file {
     char magic[8];
@@ -423,6 +440,7 @@ static void remember_file(const char *name,bool dir,size_t bytes,void *opaque)
 static enum fs_result clear_slot(const char *name,unsigned slot)
 {
     char path[RAMFS_PATH_MAX];application_dir(path,name,slot);
+    if (process_service_uses_path(path)) { return FS_BUSY; }
     struct directory_files contents={0};
     enum fs_result result=vfs_list(path,remember_file,&contents);
     if (result==FS_NOT_FOUND) { return FS_OK; }
@@ -489,9 +507,20 @@ static enum fs_result install_catalog(const struct catalog *repo,const struct id
         result=stage(&next.apps[find(&next,s->release->id.name)],s->bundle);
         if (result!=FS_OK) { return result; }
     }
-    /* This single commit publishes the entire set of staged dependencies. */
-    result=vfs_write(index_path,&next,sizeof(next));
-    if (result==FS_OK) { set_private_mode(index_path,0600); }
+    /* The active index remains authoritative until the atomic rename. */
+    result=vfs_data_sync();
+    if (result!=FS_OK) { return result; }
+    if (package_checkpoint(1)) { return FS_AGAIN; }
+    result=vfs_write(next_index,&next,sizeof(next));
+    if (result!=FS_OK) { return result; }
+    set_private_mode(next_index,0600);
+    result=vfs_data_sync();
+    if (result!=FS_OK) { return result; }
+    if (package_checkpoint(2)) { return FS_AGAIN; }
+    result=vfs_publish("/",next_index,index_path);
+    if (result!=FS_OK) { return result; }
+    result=vfs_data_sync();
+    if (result==FS_OK && package_checkpoint(3)) { return FS_AGAIN; }
     return result;
 }
 static enum fs_result open_catalog_and_run(const char *source,const char *index,const struct identity *requested,
@@ -766,6 +795,11 @@ static bool package_trust(const struct app_args *args)
 }
 static enum fs_result remove_package(const char *name)
 {
+    char slot_path[RAMFS_PATH_MAX];
+    for (unsigned slot=1;slot<=2;++slot) {
+        application_dir(slot_path,name,slot);
+        if (process_service_uses_path(slot_path)) { return FS_BUSY; }
+    }
     struct registry state;enum fs_result result=load_registry(&state);
     if (result!=FS_OK) { return result; }
     int at=find(&state,name);
@@ -778,7 +812,8 @@ static enum fs_result remove_package(const char *name)
     result=clear_slot(name,1);
     return result==FS_OK ? clear_slot(name,2) : result;
 }
-static enum fs_result start(const char *name)
+static enum fs_result start(const char *name,const struct process_service_limits *limits,
+                            const struct app_args *options)
 {
     struct registry state;enum fs_result result=load_registry(&state);
     if (result!=FS_OK) { return result; }
@@ -795,15 +830,36 @@ static enum fs_result start(const char *name)
     }
     struct app_args args={.count=1};
     member_path(args.bytes,r,"main.elf");args.used=(unsigned)length(args.bytes)+1;
-    return process_exec(&args)==0 ? FS_OK : FS_IO;
+    if (!limits) { return process_exec(&args)==0 ? FS_OK : FS_IO; }
+    for (unsigned i=5;i<options->count;++i) {
+        const char *arg=options->bytes+options->offset[i];
+        size_t bytes=length(arg)+1;
+        if (bytes>sizeof(args.bytes)-args.used) { return FS_PATH_TOO_LONG; }
+        args.offset[args.count++]=args.used;
+        copy(args.bytes+args.used,arg,bytes);
+        args.used+=(unsigned)bytes;
+    }
+    return process_service_start_limited(&args,name,NULL,limits) ? FS_OK : FS_IO;
 }
 bool package_command(const char *verb,const char *arguments)
 {
     bool trust=same(verb,"pkgtrust"),apply=same(verb,"pkginstall"),list=same(verb,"pkglist");
     bool run=same(verb,"pkgstart"),remove=same(verb,"pkgremove"),path=same(verb,"pkgpath");
     bool refresh=same(verb,"pkgrefresh"),rotate=same(verb,"pkgrotate");
-    if (!trust && !apply && !list && !run && !remove && !path && !refresh && !rotate) { return false; }
+    bool service=same(verb,"pkgservice");
     while (*arguments==' ') { ++arguments; }
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+    if (same(verb,"pkginstallcut")) {
+        if (arguments[0]<'1' || arguments[0]>'3' || arguments[1]!=' ') {
+            console_write("Usage: pkginstallcut BOUNDARY REPO NAME VERSION\n");return true;
+        }
+        install_cut=(unsigned)(arguments[0]-'0');
+        bool handled=package_command("pkginstall",arguments+2);
+        install_cut=0;
+        return handled;
+    }
+#endif
+    if (!trust && !apply && !list && !run && !remove && !path && !refresh && !rotate && !service) { return false; }
     struct app_args args={0};
     if (*arguments && !app_args_parse(arguments,&args)) { goto usage; }
     if (trust) {
@@ -885,9 +941,18 @@ bool package_command(const char *verb,const char *arguments)
             }
             if (!found) { console_write("No installed packages.\n"); }
         }
+    } else if (service) {
+        struct process_service_limits limits={0};
+        if (args.count<5 || !label(name,NAMES,false) ||
+            !app_args_uint(args.bytes+args.offset[1],UINT32_MAX,&limits.uid) || !limits.uid ||
+            !app_args_uint(args.bytes+args.offset[2],UINT32_MAX,&limits.gid) || !limits.gid ||
+            !app_args_uint(args.bytes+args.offset[3],UINT32_MAX,&limits.pages) || !limits.pages ||
+            !app_args_uint(args.bytes+args.offset[4],UOS_POLICY_ALL,&limits.permissions)) { goto usage; }
+        result=start(name,&limits,&args);
+        if (result==FS_OK) { console_write("Package service started.\n"); }
     } else {
         if (args.count!=1 || !label(name,NAMES,false)) { goto usage; }
-        if (run) { result=start(name); }
+        if (run) { result=start(name,NULL,NULL); }
         else if (path) {
             char out[RAMFS_PATH_MAX];result=package_path(name,out);
             if (result==FS_OK) { console_write(out);console_write("\n"); }
@@ -906,5 +971,6 @@ usage:
     console_write("pkgtrust [list|clear|save|[add|drop] SHA-256] | pkgrotate <ROTATE.SIG>\n");
     console_write("pkgrefresh <repository> [INDEX.SIG|DISCOVER.SIG] | pkginstall <repository|@catalog> <name> <version> [SIG]\n");
     console_write("pkglist [<repository>|available] | pkgpath <name> | pkgstart <name> | pkgremove <name>\n");
+    console_write("pkgservice NAME UID GID PAGES MASK [arguments]\n");
     return true;
 }

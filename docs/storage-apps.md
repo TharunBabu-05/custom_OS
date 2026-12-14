@@ -14,6 +14,42 @@ trailing slabs return to the heap. The old `FD_LIST` record still reports
 at most 16 legacy handles, and numbered descriptor tables keep their
 existing limits.
 
+## Host SDK and verified package deployment
+
+The host SDK archive contains the user ABI headers, per-target static
+libraries and linker scripts, a cross-compiler driver, and a sample.
+The same extracted sample runs in QEMU on AArch64, RV64, and x86_64.
+AArch64 also provides the POSIX entry point and wrappers. The mapping
+tests cover anonymous private memory, private file copies, shared
+file writeback, and synchronous flushes. RV64 and x86_64 ship the native
+OurOS runtime interface.
+
+The upstream application fixture builds inih r62's unmodified
+`ini_dump.c` with its C parser against the extracted SDK. The QEMU
+port test compiles the upstream file-based test and compares its complete
+default-mode output with `baseline_multi.txt`. The signed fixture carries
+the upstream BSD license. The source tarball SHA-256 is
+`9c15fa751bb8093d042dae1b9f125eb45198c32c6704cd5481ccde460d4f8151`.
+[inih r62](https://github.com/benhoyt/inih/tree/r62)
+
+The package installer checks payloads in the inactive slot and flushes them
+before staging and syncing the replacement index. A single atomic publish
+then selects the new payload set. An interrupted install before publication
+leaves the previous index authoritative. Application configuration belongs
+in an independent path on `/data`, outside the managed package slots.
+
+At the monitor, `pkgservice NAME UID GID PAGES MASK [arguments]` verifies the
+installed release and starts it with a nonzero numeric user and group, a
+charged-page budget, and the supplied permission mask. The service keeps
+those settings on restart. The package slot remains reserved while the
+service configuration references it. Use `svc stop` and `svc forget` before
+removing its package. This supervisor configuration lives in memory.
+
+`scripts/test-sdk-delivery.py` runs the SDK sample, POSIX behavior checks,
+upstream baseline, signed deployment, service restart, and interrupted
+package publication on regular QEMU images. It also verifies the
+application's configuration after reboot.
+
 ## Build and serve signed packages in OurOS
 
 `pkgbuild build MANIFEST KEY /data/NAME.opkg` builds a gzip-compressed,
@@ -423,7 +459,7 @@ Get-Content build/rpi5-header/OurOS-Pi5-header-phase32-signing-pin.txt
 ```
 
 For the checks on the current v5 drive, apply the following update
-with the drive mounted as `D:\`.
+with the drive mounted as `D:`.
 
 ```powershell
 $pkg = 'build/rpi5-header/OurOS-Pi5-header-phase32-storage-apps-boot-update.zip'

@@ -1,0 +1,80 @@
+"""Assemble a versioned, relocatable host SDK from the normal target builds."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from uuid import uuid4
+from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGETS = {
+    "aarch64": ("build/apps", "user/runtime/user-segmented.ld", ("start.o", "libposix.a")),
+    "riscv64": ("build/riscv64-virt", "user/runtime/user-riscv64.ld", ()),
+    "x86_64": ("build/x86_64-virt", "linker/x86_64-user.ld", ()),
+}
+ABI = 1
+
+
+def populate(root):
+    headers = root / "include"
+    shutil.copytree(ROOT / "user/runtime/posix", headers / "posix")
+    for name in ("user_abi.h", "user_security.h", "app_args.h", "app_env.h"):
+        shutil.copyfile(ROOT / "include" / name, headers / name)
+    for name in ("user.h", "libc.h"):
+        shutil.copyfile(ROOT / "user/runtime" / name, headers / name)
+    for name in ("string", "stdlib", "ctype"):
+        (headers / "posix" / f"{name}.h").write_text('#include "libc.h"\n', encoding="ascii")
+    for arch, (build, linker, extra) in TARGETS.items():
+        target = root / "targets" / arch
+        target.mkdir(parents=True)
+        shutil.copyfile(ROOT / linker, target / "user.ld")
+        for name in ("libuos.a", *extra):
+            shutil.copyfile(ROOT / build / name, target / ("crt0.o" if name == "start.o" else name))
+    for name in ("build.py", "sample.c", "README.md"):
+        shutil.copyfile(ROOT / "user/sdk" / name, root / name)
+    shutil.copyfile(ROOT / "LICENSE", root / "LICENSE")
+    hashes = {}
+    for member in sorted(root.rglob("*")):
+        if member.is_file():
+            hashes[member.relative_to(root).as_posix()] = hashlib.sha256(member.read_bytes()).hexdigest()
+    revision = subprocess.check_output(["git", "-C", ROOT, "rev-parse", "HEAD"], text=True).strip()
+    metadata = {"sdk_version": 1, "syscall_abi": ABI, "source_revision": revision,
+                "targets": list(TARGETS), "sha256": hashes}
+    (root / "sdk.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+
+
+def build(destination):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+        root = Path(temporary)
+        populate(root)
+        members = [member for member in sorted(root.rglob("*")) if member.is_file()]
+        # A sibling file inherits the delivery directory's Windows ACL.
+        candidate = destination.with_name(f".{destination.name}.{uuid4().hex}.part")
+        stream = candidate.open("xb")
+        try:
+            with stream, ZipFile(stream, "w", ZIP_DEFLATED) as archive:
+                for member in members:
+                    entry = ZipInfo(member.relative_to(root).as_posix(), (2026, 1, 1, 0, 0, 0))
+                    archive.writestr(entry, member.read_bytes(), ZIP_DEFLATED)
+            with ZipFile(candidate) as archive:
+                if archive.testzip() is not None:
+                    raise ValueError("SDK ZIP validation failed")
+                metadata = json.loads(archive.read("sdk.json"))
+                for name, digest in metadata["sha256"].items():
+                    if hashlib.sha256(archive.read(name)).hexdigest() != digest:
+                        raise ValueError(f"SDK payload mismatch: {name}")
+            candidate.replace(destination)
+        finally:
+            candidate.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    build(args.output.resolve())
+    print(f"Verified SDK archive {args.output}")

@@ -352,6 +352,17 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-windows.ps1
       - name: Build and boot the extracted release
         run: python scripts/test-release-package.py target ${{ matrix.target }} --directory build/release --host-compiler $env:OUROS_CLANG
+      - name: Qualify host SDK and signed application delivery
+        if: matrix.target == 'aarch64'
+        run: |
+          & scripts/build-riscv64.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & scripts/build-x86_64.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/build-sdk.py build/release/sdk/OurOS-SDK-v1.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-sdk-delivery.py --sdk build/release/sdk/OurOS-SDK-v1.zip --clang $env:OUROS_CLANG --package-out build/release/sdk/OurOS-inih-r62.zip
+          exit $LASTEXITCODE
       - name: Upload release, manifest and diagnostics
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -360,6 +371,7 @@ jobs:
           path: |
             build/release/
             !build/release/**/tmp*/**
+            build/sdk-delivery/**/*.log
           if-no-files-found: ignore
           overwrite: true
 

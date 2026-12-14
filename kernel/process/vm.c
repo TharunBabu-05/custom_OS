@@ -12,6 +12,7 @@ static struct page_budget *process_budget(const struct process *p)
 bool proc_resize_charge(struct process *p,unsigned pages)
 {
     unsigned old=p->page_charge;
+    if (p->page_limit && pages>p->page_limit) { return false; }
     for (struct resource_group *g=p->group;g;g=g->parent) {
         if (!page_budget_allows(&g->memory,old,pages)) { ++g->memory.refused;return false; }
     }
@@ -36,6 +37,9 @@ static unsigned available_budget(const struct process *p)
 {
     const struct page_budget *budget=process_budget(p);
     unsigned available=budget->limit ? budget->limit-budget->used : UINT32_MAX;
+    if (p->page_limit && p->page_limit-p->page_charge<available) {
+        available=p->page_limit-p->page_charge;
+    }
     for (const struct resource_group *g=p->group;g;g=g->parent) {
         unsigned remaining=g->memory.limit-g->memory.used;
         if (remaining<available) { available=remaining; }
