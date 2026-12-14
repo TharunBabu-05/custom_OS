@@ -935,6 +935,20 @@
     "sha256": "6b516b8f97d19cf0c2cc17191d54282fa18049ae61409082870808c9126e09a9",
     "anomalies": []
   },
+  "pi5-network-recovery-2026-12-14.txt": {
+    "date": "2026-12-14",
+    "board": "rpi5-header",
+    "commit": "dbbbc4c5a37b-dirty",
+    "scope": "USB slot A and PAN, EL0 I/O and shared mappings, writable v7 reboot readback, Ethernet and WPA3 Wi-Fi TCP half-close, HTTP GET and pinned TLS 1.3 echo",
+    "pass": 22,
+    "fail": 0,
+    "sha256": "90a6c3a3b396072d4b44e54fa747720f1e6cc7781ec36fbf234b7298a3f5d3e9",
+    "anomalies": [
+      "Selected operator-supplied excerpts. The mounted kernel hash and release fingerprint tie this run to the sources in fa8596f.",
+      "The wired and Wi-Fi TCP exchanges were captured separately. The Windows fixture sent a T1 ACK without a matching Pi-side renewal counter in this run.",
+      "Initial HTTP lacked a writable mount and initial TLS lacked UTC. The retries passed."
+    ]
+  },
   "pi5-p1-syscall-and-smp-2026-12-13.txt": {
     "date": "2026-12-13",
     "board": "rpi5-header",

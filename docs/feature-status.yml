@@ -2,8 +2,12 @@
   {
     "feature": "Pi 5 USB boot and UART",
     "maturity": "works",
-    "scope": "The header-console firmware profile boots from USB2 BOT into the EL0 shell at 115200 baud.",
+    "scope": "The header-console profile boots from USB2 BOT into the EL0 shell at 115200 baud. The network-recovery image cold-booted from slot A with the firmware partition, mounted boot slot and kernel hash matching.",
     "proofs": [
+      {
+        "label": "Pi 5 network-recovery capture",
+        "path": "proofs/pi5-network-recovery-2026-12-14.txt"
+      },
       {
         "label": "Pi 5 transcript",
         "path": "proofs/pi5-slot-b-cold-boot-2026-12-12.txt"
@@ -13,8 +17,12 @@
   {
     "feature": "Signed A/B updates and watchdog rollback",
     "maturity": "works",
-    "scope": "The Pi committed a signed trial, booted the accepted slot normally, and fell back after a watchdog reset in an uncommitted trial. /data survived both paths.",
+    "scope": "The Pi committed a signed trial and recovered from an uncommitted trial after a watchdog reset on the December 12 image. The network-recovery image has physical slot A cold-boot evidence and QEMU recovery evidence. Its physical trial cycle is pending.",
     "proofs": [
+      {
+        "label": "Pi 5 network-recovery capture",
+        "path": "proofs/pi5-network-recovery-2026-12-14.txt"
+      },
       {
         "label": "Pi 5 transcript",
         "path": "proofs/pi5-release-acceptance-2026-12-12.txt"
@@ -57,8 +65,12 @@
   {
     "feature": "EL0 processes and IPC",
     "maturity": "works",
-    "scope": "Physical checks covered threads, mutexes, descriptor passing, local sockets, poll, shared mappings, signals, namespaces, and process cleanup.",
+    "scope": "Physical checks covered threads, mutexes, local sockets, signals and namespaces. The network-recovery image passed fork, numbered descriptors, pipe poll and EOF, IPC descriptor passing, and process cleanup.",
     "proofs": [
+      {
+        "label": "Pi 5 network-recovery capture",
+        "path": "proofs/pi5-network-recovery-2026-12-14.txt"
+      },
       {
         "label": "Pi 5 transcript",
         "path": "proofs/pi5-hardware-acceptance-2026-12-05.txt"
@@ -181,8 +193,12 @@
   {
     "feature": "OurFS v7",
     "maturity": "partial",
-    "scope": "The Pi verified checked v7 mounts and sentinel retention through A/B transitions. QEMU tests the writable journaled engine, reflinks and snapshots. Larger writable files and cross-architecture handoff remain open.",
+    "scope": "The Pi verified writable USB v7, dirty shared mappings, msync and fsync, and identical data and SHA-256 after reboot. QEMU covers reflinks, snapshots and recovery. Physical SD and NVMe write recovery remain open.",
     "proofs": [
+      {
+        "label": "Pi 5 network-recovery capture",
+        "path": "proofs/pi5-network-recovery-2026-12-14.txt"
+      },
       {
         "label": "Pi 5 transcript",
         "path": "proofs/pi5-release-acceptance-2026-12-12.txt"
@@ -196,8 +212,12 @@
   {
     "feature": "Wired Ethernet and DHCP",
     "maturity": "works",
-    "scope": "The direct cable carried UDP and TCP at 100 Mbps. The Pi bound a 120-second DHCP lease and reported a completed T1 renewal with a refreshed lifetime.",
+    "scope": "The Pi bound a 120-second DHCP lease, transferred 16 KiB with TCP half-close at 100 Mbps on the network-recovery image, and passed T1 renewal on the December 13 image.",
     "proofs": [
+      {
+        "label": "Pi 5 network-recovery capture",
+        "path": "proofs/pi5-network-recovery-2026-12-14.txt"
+      },
       {
         "label": "Pi 5 transcript",
         "path": "proofs/pi5-wired-dhcp-renewal-2026-12-13.txt"
@@ -234,8 +254,12 @@
   {
     "feature": "Pi 5 Ethernet and Wi-Fi route selection",
     "maturity": "partial",
-    "scope": "Separate IPv4 links and workers prefer the wired default for new sockets. QEMU checks fallback and restoration. Pi 5 passed Wi-Fi TCP on this build. The concurrent wired and Wi-Fi run is pending.",
+    "scope": "The Pi verified wired and Wi-Fi IPv4 routes and TCP half-close in separate runs on the network-recovery image. QEMU covers preference and restoration with two uplinks. Concurrent physical routing and cable-pull failover are pending.",
     "proofs": [
+      {
+        "label": "Pi 5 network-recovery capture",
+        "path": "proofs/pi5-network-recovery-2026-12-14.txt"
+      },
       {
         "label": "Physical route acceptance",
         "path": "docs/p2-wired-acceptance.md#route-selection"
@@ -247,6 +271,10 @@
       {
         "label": "QEMU uplink regression",
         "path": "scripts/test-phase69-qemu.py"
+      },
+      {
+        "label": "Two VirtIO NIC recovery fixture",
+        "path": "scripts/test-qemu-uplink.py"
       }
     ]
   },
@@ -272,8 +300,12 @@
   {
     "feature": "TLS and HTTPS",
     "maturity": "partial",
-    "scope": "Pinned TLS 1.3 and HTTPS package downloads worked on Pi. AArch64 QEMU covers RSA-PSS, X25519, AES-256-GCM, persistent trust, HTTP/1.1 ALPN, session resumption, streamed bodies and HTTPS redirects. Wider public-Web and new Pi hardware coverage are open.",
+    "scope": "The Pi passed pinned TLS 1.3 encrypted echo over Wi-Fi on the network-recovery image. Previous captures cover HTTPS package downloads. QEMU covers RSA-PSS, X25519, AES-256-GCM, persistent trust, ALPN, session resumption and redirects. Broader physical and public-Web coverage remain open.",
     "proofs": [
+      {
+        "label": "Pi 5 network-recovery capture",
+        "path": "proofs/pi5-network-recovery-2026-12-14.txt"
+      },
       {
         "label": "Pi 5 transcript",
         "path": "proofs/pi5-package-download-2026-11-22.txt"
@@ -291,8 +323,12 @@
   {
     "feature": "SSH, HTTP, chat and distributed networking",
     "maturity": "partial",
-    "scope": "Selected SSH, HTTP/TLS, WebSocket, multicast, tunnel and Raft workflows have emulated checks. Protocol parity and general deployment coverage are open.",
+    "scope": "Windows fetched a v7-backed static file from the Pi HTTP server over Wi-Fi. SSH, HTTPS serving, WebSocket, multicast, tunnel and Raft have emulated checks. Physical SSH and HTTPS serving remain open.",
     "proofs": [
+      {
+        "label": "Pi 5 network-recovery capture",
+        "path": "proofs/pi5-network-recovery-2026-12-14.txt"
+      },
       {
         "label": "Networking and cluster results",
         "path": "docs/distributed-networking.md"

@@ -1,0 +1,271 @@
+Raspberry Pi 5, December 14, 2026. Selected UART and Windows excerpts supplied by the operator.
+USB A/B network-recovery image. The package's source fingerprint matches fa8596f. It was built before those source changes were committed.
+
+OurOS: AArch64 kernel booted
+Build commit=dbbbc4c5a37b-dirty
+Firmware configured PL011 at 0x0000001c00030000 (baud/clock preserved)
+Board=rpi5-header entered EL2 running EL1
+
+[UART excerpt]
+> bootslot
+Firmware boot partition=1 tryboot=0
+Mounted /boot partition=1 source=firmware
+> osstatus
+OS slots: state=steady active=A active_seq=1 gen=1
+Active digest=094a8cecd8e79df691530619c5f6897c02fb4a5b35198eac09b00a07fc90aa27
+
+[UART excerpt]
+> datainfo
+/data: OurFS v7 read-only; allocation blocks=256 inodes=32
+v7 blocks reserved=43 allocated=2 free=211
+> datacheck
+PASS: OurFS v7 inode reachability, extent ownership and allocation bitmap.
+> cat /data/acceptance.txt
+ouros-release-acceptance-sentinel
+> storagetest
+PASS: read-only storage sectors=512 fnv1a32=0x000000001b14bc7b
+> storagebench
+Storage read benchmark counter_hz=54000000 single_ticks=13819858 batch_ticks=5316921
+PASS: read-only storage sectors=512 fnv1a32=0x000000001b14bc7b
+> usbcheck
+USB check: 300 descriptor/No-op pairs and sector-zero comparison; no disk writes.
+PASS: USB command/control ring reuse, device identity and sector zero unchanged; no disk writes.
+> pantest
+probe=unmapped read address=0x0000007f80000000 ESR=0x000000009600000f caught
+probe=read-only write address=0x0000007f80000000 ESR=0x000000009600004f caught
+PASS: PAN blocks EL1 reads and writes to an EL0-accessible alias.
+
+[UART excerpt]
+> fileinfo
+Open files: 0/16; shared readers or one writer; task-owned kernel handles
+
+[UART excerpt]
+> appterm 30 /boot/IOCHK.ELF
+Terminal assigned to EL0; Ctrl+C cancels; session_seconds=30
+ELF rejected: unsupported ELF header
+PASS: stdio binary/EOF/bounds, no overwrite, leases, output limit, fault/timeout and stream cleanup.
+EL0 processes: limit=8; private writable pages; timer preempts users only; runs=2 switches=16 preemptions=1 yields=0 idle_waits=21 terminal=yes budget_seconds=30 children_started=8 children_reaped=8 last_child_code=124 cleanup=restored
+Pipelines: started=0 completed=0 written=0 read=0 reader_waits=0 writer_waits=0 left_exit=0 right_exit=0
+FP/SIMD: boot_cpu_first_use=0 saves=0 loads=0 (worker slices save per slice)
+process=0 path=/boot/IOCHK.ELF state=exited code=0 syscalls=333 dispatches=10 sleeps=0 wakes=0 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+> datawrite on 
+Unknown command. Type help.
+> datawrite on
+/data: OurFS v7 writable; allocation blocks=256 inodes=32
+
+[UART excerpt]
+user:/$ sha256 /boot/OUROS.IMG 094a8cecd8e79df691530619c5f6897c02fb4a5b35198eac09b00a07fc90aa27
+094a8cecd8e79df691530619c5f6897c02fb4a5b35198eac09b00a07fc90aa27  /boot/OUROS.IMG
+user:/$ run /boot/HELLO.ELF
+Hello from an OurOS EL0 application.
+child exit=0
+user:/$ run /boot/FORKCHK.ELF
+PASS: fork context, private heap and stack, file inheritance and failure cleanup.
+child exit=0
+user:/$ run /boot/VMCHK.ELF lazy
+PASS: demand-backed boot reads, padding, permissions, descriptor lifetime and exec cleanup.
+child exit=0
+user:/$ run -t 25 /boot/MMAPCHK.ELF
+PASS: sparse arena, 1280 resident pages, permissions, partial unmap and exact reuse.
+PASS: shared file aliases, sync, private CoW, fork, descriptor lifetime and writeback on unmap.
+child exit=0
+user:/$ run -t 40 /boot/MMAPCHK.ELF budget
+PASS: shared dirty-page pressure, alias rearming, msync and fsync.
+child exit=0
+user:/$ run /boot/FDNUM.ELF
+PASS: numbered files, shared offsets, dup2, permissions and exec cleanup.
+child exit=0
+user:/$ /boot/FDNUM.ELF produce | /boot/FDNUM.ELF consume
+PASS: numbered pipe aliases, poll, binary reads and EOF.
+pipeline exit=0
+user:/$ run /boot/CHANCHK.ELF num
+PASS: numbered IPC, legacy peers, file passing, readiness and exec cleanup.
+child exit=0
+user:/$ mkdir /data/pi5verify
+user:/$ echo pi5-v7-persist | /boot/CAT.ELF > /data/pi5verify/staged.txt
+pipeline exit=0
+user:/$ mv /data/pi5verify/staged.txt /data/pi5verify/persist.txt
+user:/$ sha256 /data/pi5verify/persist.txt
+4dcd72fae621d19173272c4fcb191248b0ee3f64fa81ecb4116eb8f75763cb19  /data/pi5verify/persist.txt
+user:/$ sync
+user:/$ exiy
+shell: unknown command or arguments; type help
+user:/$ exit
+EL0 processes: limit=8; private writable pages; timer preempts users only; runs=4 switches=51 preemptions=2 yields=0 idle_waits=10073 terminal=yes budget_seconds=unlimited children_started=20 children_reaped=20 last_child_code=0 cleanup=restored
+Pipelines: started=2 completed=2 written=1551 read=1551 reader_waits=0 writer_waits=1 left_exit=0 right_exit=0
+FP/SIMD: boot_cpu_first_use=1 saves=6 loads=6 (worker slices save per slice)
+process=0 path=/boot/SHELL.ELF state=exited code=0 syscalls=177 dispatches=32 sleeps=0 wakes=1 input_lines=16 execs=0 heap_live_pages=0 heap_peak_pages=1 heap_allocations=1 heap_free_calls=1
+App resources restored; monitor ready.
+> datacheck
+PASS: OurFS v7 inode reachability, extent ownership and allocation bitmap.
+> fileinfo
+Open files: 0/16; shared readers or one writer; task-owned kernel handles
+
+[UART excerpt]
+> ethdhcp up
+Ethernet link Mbps=100
+Ethernet DHCP activation started. Use ethlease.
+> ethdhcp wait
+Waiting for DHCP. Ctrl+C returns to the monitor.
+Ethernet DHCP state=bound result=0
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=151
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 router=192.0.2.1 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=0 rebroadcasts=0 completed=0 remaining_seconds=111
+> ethlease
+Ethernet DHCP state=bound result=0
+DHCP discover=1 request=1 rx=2 ignored=0 malformed=0 other=0 polls=151
+ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120 mask=255.255.255.252 router=192.0.2.1 renewal_seconds=35 rebind_seconds=80
+Lease active=yes
+ARP probes=3 announcements=2
+DHCP renewal=idle requests=0 rebroadcasts=0 completed=0 remaining_seconds=108
+> ethaddr ip
+192.0.2.2
+> ethstatus
+Ethernet state=up Mbps=100 losses=0 recoveries=0 speed_changes=0 dma=0 phy=0
+> ethstats
+Ethernet tx_submitted=11 tx_completed=11 tx_timeouts=0
+Ethernet rx_frames=2 rx_discarded=0 rx_overruns=0
+Ethernet mac_tx=11 mac_rx=2 mac_stats=ok
+Ethernet IPv6 local_active=yes global_active=no router_advertisements=0 echoes=0
+> netroute 192.0.2.1
+IPv4 route interface=ethernet source=192.0.2.2 next_hop=192.0.2.1 generation=2
+> netroute 192.0.2.5
+IPv4 route interface=ethernet source=192.0.2.2 next_hop=192.0.2.1 generation=2
+
+[UART excerpt]
+> appterm 35 /boot/TCPCHK.ELF 192.0.2.1 4041 half
+Terminal assigned to EL0; Ctrl+C cancels; session_seconds=35
+PASS: TCP echoed 16384 bytes. SHA-256 a8c7ef11b44f99d24ca05a81a5cee1be9ed05f4ea2f12df3b83bc2b90e851aa3
+PASS: TCP write half-close acknowledged and final reply received before EOF.
+PASS: owned TCP socket snapshot confirmed FIN acknowledgment and drained send queue.
+EL0 processes: limit=8; private writable pages; timer preempts users only; runs=3 switches=0 preemptions=0 yields=0 idle_waits=120 terminal=yes budget_seconds=35 children_started=0 children_reaped=0 last_child_code=0 cleanup=restored
+Pipelines: started=0 completed=0 written=0 read=0 reader_waits=0 writer_waits=0 left_exit=0 right_exit=0
+FP/SIMD: boot_cpu_first_use=1 saves=34 loads=34 (worker slices save per slice)
+process=0 path=/boot/TCPCHK.ELF state=exited code=0 syscalls=395 dispatches=37 sleeps=35 wakes=35 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+
+[Windows wired fixture excerpt]
+DHCP fixture on Ethernet 3 (ifIndex=5), Windows=192.0.2.1 Pi=192.0.2.2 mode=Ack
+Lease 120s. T1 35s. T2 80s. Start ethdhcp up on the Pi.
+Advertised router=192.0.2.1
+  18.6s xid=b6fa3e9e DISCOVER -> OFFER
+  18.6s xid=b6fa3e9e REQUEST -> ACK
+  53.7s xid=65b5dcae RENEW -> ACK
+Client FIN received. Sent final reply and closed the server send side.
+Echoed 16384 bytes. SHA-256 a8c7ef11b44f99d24ca05a81a5cee1be9ed05f4ea2f12df3b83bc2b90e851aa3
+
+[UART after reboot]
+/data: OurFS v7 read-only; allocation blocks=256 inodes=32
+v7 blocks reserved=43 allocated=44 free=169
+
+[UART excerpt]
+> netroute 172.25.97.51
+IPv4 route unavailable.
+> appterm 35 /boot/TCPCHK.ELF 172.25.97.51 4041 half
+Terminal assigned to EL0; Ctrl+C cancels; session_seconds=35
+TCP requires an active TCP network session.
+EL0 processes: limit=8; private writable pages; timer preempts users only; runs=2 switches=0 preemptions=0 yields=0 idle_waits=0 terminal=yes budget_seconds=35 children_started=0 children_reaped=0 last_child_code=0 cleanup=restored
+Pipelines: started=0 completed=0 written=0 read=0 reader_waits=0 writer_waits=0 left_exit=0 right_exit=0
+FP/SIMD: boot_cpu_first_use=0 saves=0 loads=0 (worker slices save per slice)
+process=0 path=/boot/TCPCHK.ELF state=exited code=1 syscalls=14 dispatches=1 sleeps=0 wakes=0 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+> appshell
+Terminal assigned to EL0; shell stays open until exit.
+OurOS EL0 shell. Type help; exit returns to monitor.
+user:/$ sha256 /data/pi5verify/persist.txt
+4dcd72fae621d19173272c4fcb191248b0ee3f64fa81ecb4116eb8f75763cb19  /data/pi5verify/persist.txt
+user:/$ cat /data/pi5verify/persist.txt
+pi5-v7-persist
+
+user:/$ exit
+EL0 processes: limit=8; private writable pages; timer preempts users only; runs=3 switches=0 preemptions=0 yields=0 idle_waits=880 terminal=yes budget_seconds=unlimited children_started=0 children_reaped=0 last_child_code=0 cleanup=restored
+Pipelines: started=0 completed=0 written=0 read=0 reader_waits=0 writer_waits=0 left_exit=0 right_exit=0
+FP/SIMD: boot_cpu_first_use=0 saves=0 loads=0 (worker slices save per slice)
+process=0 path=/boot/SHELL.ELF state=exited code=0 syscalls=38 dispatches=6 sleeps=0 wakes=0 input_lines=3 execs=0 heap_live_pages=0 heap_peak_pages=1 heap_allocations=1 heap_free_calls=1
+App resources restored; monitor ready.
+
+[UART excerpt]
+Use netping [IPv4], netinfo, or netdown.
+> netinfo
+Reconnect state=online attempts=0 restored=0 lease_recoveries=0 peer_loss=not-observed
+
+[UART excerpt]
+DISCOVER_writes=1 REQUEST_writes=1 OFFER=observed ACK=verified for transaction/server NAK=not-seen
+DHCP RX=2 ignored=0 malformed=0 credit_deferrals=0 polls=555
+ACK address=172.25.97.100 server=172.25.97.11 lease_seconds=3599
+mask=255.255.255.0 gateway=172.25.97.11 DNS=172.25.97.11
+Gateway probe: ok phase=6
+ARP checks: probes=3 announcements=2 conflict=not-observed temporary_IP_used=yes active_now=yes
+Gateway ARP requests=1 learned=yes MAC=5a:7a:a1:74:51:f3 changed=no
+ICMP target 172.25.97.11 sent=3 reply_mask=0x0000000000000007
+echo sequence=1 observed_latency_ms=26 (includes polling/I/O)
+echo sequence=2 observed_latency_ms=23 (includes polling/I/O)
+echo sequence=3 observed_latency_ms=23 (includes polling/I/O)
+Network RX=4 ARP=1 IPv4=3 ignored=0 malformed=0 deferrals=0 polls=1010 ARP_replies=0
+Session active=yes ended=no reason=0 pings_started=0 completed=0 timed_out=0
+DNS: not-attempted queries=0 resolved=0 failed=0
+
+[UART excerpt]
+> netroute 172.25.97.51
+IPv4 route interface=wifi source=172.25.97.100 next_hop=172.25.97.51 generation=2
+> netroute 172.25.97.51
+IPv4 route interface=wifi source=172.25.97.100 next_hop=172.25.97.51 generation=2
+> appterm 35 /boot/TCPCHK.ELF 172.25.97.51 4041 half
+Terminal assigned to EL0; Ctrl+C cancels; session_seconds=35
+PASS: TCP echoed 16384 bytes. SHA-256 a8c7ef11b44f99d24ca05a81a5cee1be9ed05f4ea2f12df3b83bc2b90e851aa3
+PASS: TCP write half-close acknowledged and final reply received before EOF.
+PASS: owned TCP socket snapshot confirmed FIN acknowledgment and drained send queue.
+EL0 processes: limit=8; private writable pages; timer preempts users only; runs=4 switches=0 preemptions=0 yields=0 idle_waits=85 terminal=yes budget_seconds=35 children_started=0 children_reaped=0 last_child_code=0 cleanup=restored
+Pipelines: started=0 completed=0 written=0 read=0 reader_waits=0 writer_waits=0 left_exit=0 right_exit=0
+FP/SIMD: boot_cpu_first_use=1 saves=35 loads=35 (worker slices save per slice)
+process=0 path=/boot/TCPCHK.ELF state=exited code=0 syscalls=395 dispatches=37 sleeps=35 wakes=35 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.
+> appshell
+Terminal assigned to EL0; shell stays open until exit.
+OurOS EL0 shell. Type help; exit returns to monitor.
+user:/$ sha256 /data/pi5verify/persist.txt
+4dcd72fae621d19173272c4fcb191248b0ee3f64fa81ecb4116eb8f75763cb19  /data/pi5verify/persist.txt
+user:/$ cat /data/pi5verify/persist.txt
+pi5-v7-persist
+
+user:/$ exit
+EL0 processes: limit=8; private writable pages; timer preempts users only; runs=5 switches=0 preemptions=0 yields=0 idle_waits=741 terminal=yes budget_seconds=unlimited children_started=0 children_reaped=0 last_child_code=0 cleanup=restored
+Pipelines: started=0 completed=0 written=0 read=0 reader_waits=0 writer_waits=0 left_exit=0 right_exit=0
+FP/SIMD: boot_cpu_first_use=1 saves=35 loads=35 (worker slices save per slice)
+process=0 path=/boot/SHELL.ELF state=exited code=0 syscalls=38 dispatches=6 sleeps=0 wakes=0 input_lines=3 execs=0 heap_live_pages=0 heap_peak_pages=1 heap_allocations=1 heap_free_calls=1
+App resources restored; monitor ready.
+
+[Windows Wi-Fi fixture excerpt]
+Waiting for 172.25.97.100 on 172.25.97.51:4041
+Client FIN received. Sent final reply and closed the server send side.
+Echoed 16384 bytes. SHA-256 a8c7ef11b44f99d24ca05a81a5cee1be9ed05f4ea2f12df3b83bc2b90e851aa3
+
+[UART HTTP retry]
+> datawrite on
+/data: OurFS v7 writable; allocation blocks=256 inodes=32
+> appshell
+user:/$ echo pi5-web-ok > /data/pi5verify/index.txt
+child exit=0
+user:/$ cat /data/pi5verify/index.txt
+pi5-web-ok
+user:/$ bg 90 /boot/UHTTPD.ELF http 7018 /data 75
+job pid=12
+user:/$ uhttpd: http port=7018 workers=2
+
+[Windows PowerShell]
+curl.exe --fail --show-error http://172.25.97.100:7018/pi5verify/index.txt
+pi5-web-ok
+
+[UART TLS retry]
+> trustadd f78bc31745c41571f9c83eb8cfe31f9aec9b2d941759e0e67c5107779a687722
+Anchor enrolled for this boot.
+> utc set 2026-12-14T16:19:56Z
+UTC 2026-12-14T16:19:56Z source=operator age_seconds=0 remaining_seconds=86400
+> appterm 90 /boot/TLSECHO.ELF 172.25.97.51 4042 demo.ouros.test
+Terminal assigned to EL0; Ctrl+C cancels; session_seconds=90
+PASS: live TLS 1.3 pinned handshake and encrypted echo.
+process=0 path=/boot/TLSECHO.ELF state=exited code=0 syscalls=159 dispatches=10 sleeps=5 wakes=5 input_lines=0 execs=0 heap_live_pages=0 heap_peak_pages=0 heap_allocations=0 heap_free_calls=0
+App resources restored; monitor ready.

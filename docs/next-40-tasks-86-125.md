@@ -144,6 +144,27 @@ source. UDP learns a lower path MTU only from a recent matching datagram
 quote and reports `EMSGSIZE`. TCP segments already fit the IPv6 minimum MTU.
 The HTTPS service caps request and shutdown waits at the service deadline.
 
+### Physical follow-up for the network-recovery image
+
+On December 14, 2026, the Pi verified USB slot A cold boot, PAN, EL0 I/O,
+writable v7 and post-reboot readback. The separate Ethernet and WPA3 Wi-Fi
+path tests passed TCP half-close. UHTTPD served a file from `/data` to Windows
+over HTTP. The Pi completed the pinned TLS 1.3 encrypted echo over Wi-Fi.
+[UART and Windows excerpts for the network-recovery image](../proofs/pi5-network-recovery-2026-12-14.txt)
+
+| Pending physical check | Evidence needed |
+| --- | --- |
+| Dual-uplink routing and recovery | Bring up both interfaces, prove wired preference, then pull and reconnect Ethernet. Record new connections and the lost socket's error using a peer reachable through both routes. Capture the Pi's renewal counters after T1 if repeating DHCP renewal on this image. |
+| USB keyboard and P1 regression on this image | Complete the keyboard reconnect checkpoint and the four syscall sweeps with SMP park, resume, and cleanup. The December 13 capture covers P1 on an earlier image. |
+| Signed A/B lifecycle on this image | Commit A-to-B, boot B normally, then capture watchdog fallback from the uncommitted B-to-A trial and confirm the sentinel. The December 12 image already has physical coverage for that sequence. |
+| Live HTTPS serving and OpenSSH | Fetch a file from the Pi's HTTPS server with certificate and hostname verification. Exercise stock OpenSSH command and PTY sessions with provisioned test keys. The pinned TLS echo and HTTP fetch cover separate paths. |
+| Additional hardware | Physical v7 write and power-cut recovery for spare microSD and NVMe, standalone HDMI and USB input, and Pi Zero 2 W boot. |
+
+Controlled IPv6 PMTU and SLAAC/DAD, two VirtIO NIC recovery, HTTPS
+slow-reader stress, and expanded TLS interoperability are covered by host
+or QEMU fixtures. Repeat with a physical peer if board-specific coverage of
+those cases is required.
+
 ## Batch 23 · Service and package recovery
 
 Extend the [SDK and package deployment](storage-apps.md) acceptance path
