@@ -388,12 +388,79 @@ static int v7_mapping_fault(bool file_sync)
     if (address<=0) { return 123; }
     char *mapped=(void *)(uintptr_t)address;
     if (memcmp(mapped,"buffer!",7)) { return 124; }
+    int64_t alias=uos_nfd_open("/data/mapped",UOS_READ);
+    if (alias<0) { return 126; }
     memcpy(mapped,"durable",7);
     int64_t status=file_sync ? uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SYNC,fd,0,0) :
                                uos_msync(mapped,WORK_PAGE);
     if (status!=UOS_ERROR) { return 125; }
+    if (uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SYNC,alias,0,0)!=UOS_ERROR ||
+        uos_msync(mapped,WORK_PAGE)!=UOS_ERROR || uos_nfd_close(alias)) { return 126; }
     uos_puts("PASS: v7 block write error reached caller\n");
     (void)uos_sleep_ms(3000);
+    return 0;
+}
+
+static int v7_lifetime(bool cut)
+{
+    const char *path="/data/lifetime",*next="/data/renamed",*replacement="/data/alternate";
+    int64_t fd=uos_open(path,UOS_READ|UOS_WRITE|UOS_CREATE|UOS_TRUNC);
+    if (fd<0 || uos_ftruncate(fd,2*WORK_PAGE) || uos_pwrite(fd,"old",3,0)!=3 ||
+        uos_pwrite(fd,"tail",4,WORK_PAGE)!=4) { return 131; }
+    int64_t address=uos_mmap(NULL,2*WORK_PAGE,UOS_READ|UOS_WRITE,UOS_MAP_SHARED,fd,0);
+    if (address<=0) { return 132; }
+    volatile char *mapped=(void *)(uintptr_t)address;
+    if (mapped[0]!='o' || mapped[WORK_PAGE]!='t' || uos_rename(path,next) ||
+        uos_replace(replacement,"new",3)!=3 || uos_publish(replacement,next)) { return 133; }
+    char data[8];
+    int64_t newfd=uos_open(next,UOS_READ);
+    if (newfd<0 || uos_read(newfd,data,3)!=3 || memcmp(data,"new",3) ||
+        uos_pread(fd,data,3,0)!=3 || memcmp(data,"old",3) || mapped[0]!='o') { return 134; }
+    if (uos_remove(next,0) || uos_replace(next,"third",5)!=5 ||
+        uos_pread(newfd,data,3,0)!=3 || memcmp(data,"new",3) || uos_close(newfd)) { return 135; }
+    if (cut) {
+        uos_puts("PASS: v7 detached inode held open across the cut fixture.\n");
+        (void)uos_sleep_ms(10000);
+        return 0;
+    }
+    if (uos_ftruncate(fd,2) || uos_ftruncate(fd,2*WORK_PAGE) ||
+        mapped[0]!='o' || mapped[1]!='l' || mapped[2] || mapped[WORK_PAGE]) { return 136; }
+    mapped[WORK_PAGE]='x';
+    if (uos_msync((void *)(uintptr_t)address,2*WORK_PAGE) ||
+        uos_pread(fd,data,1,WORK_PAGE)!=1 || data[0]!='x' ||
+        uos_munmap((void *)(uintptr_t)address,2*WORK_PAGE) || uos_close(fd)) { return 137; }
+    uos_puts("PASS: v7 inode identity, rename replacement, open unlink and mapped truncate.\n");
+    return 0;
+}
+
+static int v7_append(void)
+{
+    const char *path="/data/append-race";
+    if (uos_replace(path,"",0)!=0) { return 140; }
+    int64_t child=uos_fork();
+    if (child<0) { return 141; }
+    int64_t fd=uos_open(path,UOS_WRITE|UOS_APPEND);
+    const char *record=child ? "aaaa" : "bbbb";
+    if (fd<0) { return 142; }
+    for (unsigned i=0;i<32;++i) {
+        if (uos_write_file(fd,record,4)!=4) { return 143; }
+        (void)uos_yield();
+    }
+    if (uos_close(fd)) { return 144; }
+    if (!child) { return 0; }
+    if (uos_wait(child)) { return 145; }
+    char bytes[256];
+    fd=uos_open(path,UOS_READ);
+    if (fd<0 || uos_read(fd,bytes,sizeof(bytes))!=sizeof(bytes) ||
+        uos_read(fd,bytes,1)!=0 || uos_close(fd)) { return 146; }
+    unsigned first=0,second=0;
+    for (unsigned i=0;i<sizeof(bytes);i+=4) {
+        if (!memcmp(bytes+i,"aaaa",4)) { ++first; }
+        else if (!memcmp(bytes+i,"bbbb",4)) { ++second; }
+        else { return 147; }
+    }
+    if (first!=32 || second!=32) { return 148; }
+    uos_puts("PASS: v7 independent append descriptors published complete records.\n");
     return 0;
 }
 
@@ -413,6 +480,9 @@ int app_main(void)
     if (uos_argc()!=2 || uos_arg(1,mode,sizeof(mode))<=0) { return 2; }
     if (!strcmp(mode,"v7-large")) { return v7_large(); }
     if (!strcmp(mode,"v7-stream")) { return v7_stream(); }
+    if (!strcmp(mode,"v7-lifetime")) { return v7_lifetime(false); }
+    if (!strcmp(mode,"v7-orphan-cut")) { return v7_lifetime(true); }
+    if (!strcmp(mode,"v7-append")) { return v7_append(); }
     if (!strcmp(mode,"v7-fsync-io")) { return v7_mapping_fault(true); }
     if (!strcmp(mode,"v7-msync-io")) { return v7_mapping_fault(false); }
     if (!strcmp(mode,"v7-map-fsync") || !strcmp(mode,"v7-map-msync") || !strcmp(mode,"v7-map-full")) {

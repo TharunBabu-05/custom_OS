@@ -122,6 +122,12 @@ int main(int argc,char **argv)
         size_t required=ourfs_v7_workspace(&volume);
         void *workspace=required && required<=256*1024*1024 ? malloc(required) : NULL;
         if (result==FS_OK) { result=workspace ? ourfs_v7_validate(&volume,workspace,required) : FS_NO_SPACE; }
+        if (result==FS_OK && replay) {
+            struct ourfs_v7_mutation *work=malloc(sizeof(*work));
+            result=work ? ourfs_v7_reap_all(&volume,work) : FS_NO_MEMORY;
+            free(work);
+            if (result==FS_OK) { result=ourfs_v7_validate(&volume,workspace,required); }
+        }
         free(workspace);
         if (result!=FS_OK) {
             fprintf(stderr,"fsck-v7: volume validation failed (%d)\n",result);

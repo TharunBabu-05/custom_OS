@@ -72,6 +72,13 @@ Start with the [worker VFS paths](core-vm-smp.md) and
 
 Do 91 first. Use the lifetime rules from 92 before introducing 93–95.
 
+The AArch64 QEMU capacity suite checks rename replacement, open unlink,
+independent append descriptors, mapped truncate, and allocation recovery
+after a cut with an open orphan. The scale suite injects a failed block
+write and checks error delivery through both sync paths and a separate
+descriptor. Filesystem mutations still use the existing boot-CPU broker.
+An unknown durability outcome still fences the affected mount.
+
 ## Batch 20 · AArch64 worker I/O and scheduling
 
 Use the existing brokered paths as a reference for semantics and diagnostics.

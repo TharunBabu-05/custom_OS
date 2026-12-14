@@ -47,6 +47,15 @@ struct ourfs_v7_repair_report {
 enum fs_result ourfs_v7_volume_open(struct ourfs_v7_volume *,const struct block_device *,uint64_t first);
 enum fs_result ourfs_v7_format(const struct block_device *,uint64_t first,uint64_t sectors,
                                unsigned inode_count,unsigned features);
+struct ourfs_v7_mutation;
+enum fs_result ourfs_v7_file_id(const struct ourfs_v7_volume *,const char *,unsigned *);
+enum fs_result ourfs_v7_read_inode(const struct ourfs_v7_volume *,unsigned,uint64_t,void *,size_t,size_t *);
+enum fs_result ourfs_v7_patch_inode(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,
+                                  unsigned,uint32_t,uint32_t,const void *,size_t);
+enum fs_result ourfs_v7_unlink_open(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,bool,bool);
+enum fs_result ourfs_v7_rename_open(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,const char *,bool,bool);
+enum fs_result ourfs_v7_reap(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,unsigned);
+enum fs_result ourfs_v7_reap_all(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *);
 unsigned ourfs_v7_total_inodes(const struct ourfs_v7_volume *);
 size_t ourfs_v7_write_limit(const struct ourfs_v7_volume *);
 size_t ourfs_v7_workspace(const struct ourfs_v7_volume *);

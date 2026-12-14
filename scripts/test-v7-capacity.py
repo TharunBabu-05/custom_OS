@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 from pathlib import Path
+import re
 import runpy
 import tempfile
 
@@ -17,7 +18,7 @@ def verify(source, compiler, output):
     with tempfile.TemporaryDirectory(dir=output) as work:
         disk = Path(work) / "capacity.img"
         helpers["format_v7"](source, disk, 32, data_mib=192, path_cow=True, large_index=True)
-        with HELPERS["boot_v7"](disk, output / "capacity-write.log") as guest:
+        with HELPERS["boot_v7"](disk, output / "capacity-write.log", smp=4) as guest:
             guest.boot(data_expected="/data: OurFS v7")
             guest.expect("mkdir /data/source", r"^> mkdir /data/source$")
             for n in range(25):
@@ -27,7 +28,11 @@ def verify(source, compiler, output):
             guest.expect("unsnapshot /data/checkpoint", r"^Snapshot removed\.$", 65)
             guest.expect("stat /data/checkpoint", "fs: path not found", 65)
             guest.expect("cat /data/source/n24", r"^sample$")
-            guest.expect("appshell", "OurOS EL0 shell")
+            guest.expect("smpstart", "Secondary CPUs online=3")
+            guest.expect("smpirq on", "Secondary SGI routes ready")
+            guest.expect("appsmpshell", "OurOS EL0 shell")
+            guest.app("run -t 30 /boot/FSCHK.ELF v7-lifetime", "PASS: v7 inode identity")
+            guest.app("run -t 30 /boot/FSCHK.ELF v7-append", "PASS: v7 independent append")
             HELPERS["cut_after"](guest, "run -t 100 /boot/FSCHK.ELF v7-stream",
                                  "PASS: bounded writes and a 128 MiB sparse file", timeout=110)
         with HELPERS["boot_v7"](disk, output / "capacity-reopen.log") as guest:
@@ -46,6 +51,22 @@ def verify(source, compiler, output):
         expected.update(zero[:-4]+b"ta\0\0")
         payload, _ = HELPERS["read_file"](disk, "stream")
         assert len(payload) == SIZE and hashlib.sha256(payload).digest() == expected.digest()
+        disk = Path(work) / "orphan.img"
+        helpers["format_v7"](source, disk, 32, data_mib=32, path_cow=True, large_index=True)
+        with HELPERS["boot_v7"](disk, output / "orphan-cut.log") as guest:
+            HELPERS["shell_v7"](guest)
+            HELPERS["cut_after"](guest, "run -t 30 /boot/FSCHK.ELF v7-orphan-cut",
+                                 r"PASS: v7 detached inode held open across the cut fixture\.")
+        before = helpers["fsck"](disk, compiler)
+        with HELPERS["boot_v7"](disk, output / "orphan-reopen.log") as guest:
+            guest.boot(data_expected="/data: OurFS v7")
+            guest.expect("cat /data/renamed", r"^third$")
+            guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
+            guest.poweroff()
+        after = helpers["fsck"](disk, compiler)
+        pattern = HELPERS["SPACE"]
+        assert int(re.search(pattern, before).group(2)) > int(re.search(pattern, after).group(2))
+        print("PASS: v7 reboot reclaimed the open orphan and preserved the replacement.")
         print("PASS: indexed snapshot deletion, bounded guest writes, 128 MiB retention across a QEMU cut and independent host SHA-256.")
 
 

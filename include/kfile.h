@@ -62,6 +62,7 @@ enum fs_result kfile_sync_mapping(uint64_t owner,uint64_t pin);
 enum fs_result kfile_sync(uint64_t owner,uint64_t handle);
 /* Resident file-backed VM pages, queried only between EL0 rounds. */
 void kfile_set_page_lookup(void *(*lookup)(const void *identity,uint64_t offset,bool *dirty));
+void kfile_set_page_resize(void (*resize)(const void *,uint32_t));
 void kfile_set_page_sync(enum fs_result (*writeback)(const void *,uint64_t,uint64_t,uint32_t));
 enum fs_result kfile_receive(uint64_t escrow,uint64_t handle,uint64_t recipient);
 unsigned kfile_owner_count(uint64_t owner);
@@ -72,6 +73,8 @@ unsigned kfile_close_on_exec(uint64_t owner);
 unsigned kfile_count(void);
 /* VFS calls this only after canonicalizing a mutation's target. */
 bool kfile_path_busy(const char *canonical,bool removing_directory);
+bool kfile_v7_pinned(unsigned);
+void kfile_v7_moved(unsigned,const char *);
 bool kfile_v7_stream(uint64_t owner,uint64_t handle);
 bool kfile_unlink_busy(const char *canonical);
 bool kfile_slice_namespace(const char *path,uint64_t call,const char *data,size_t bytes,

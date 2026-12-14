@@ -15,6 +15,8 @@ static bool claimed[PAGES],fail_read,fail_write;
 static unsigned live,objects,pins,invalidations,writes,tlb_syncs;
 static int allocation_budget=-1;
 static unsigned char file[PAGE_SIZE+7];
+static uint32_t file_length=sizeof(file);
+static void (*resize_mapping)(const void *,uint32_t);
 static uint64_t root[512],child_root[512];
 
 void *kmalloc(size_t bytes)
@@ -88,8 +90,8 @@ void mmu_clean_user_code(uint64_t physical) { assert(physical); }
 void mmu_publish_user_code(void) { }
 enum fs_result kfile_stat(uint64_t owner,uint64_t handle,struct kfile_status *info)
 {
-    if (owner!=1 || handle!=1) { return FS_BAD_HANDLE; }
-    *info=(struct kfile_status){sizeof(file),0,KFILE_READ|KFILE_WRITE};return FS_OK;
+    if (!((owner==1 && handle==1) || (owner && handle==2 && pins))) { return FS_BAD_HANDLE; }
+    *info=(struct kfile_status){file_length,0,KFILE_READ|KFILE_WRITE};return FS_OK;
 }
 enum fs_result kfile_pin_mapping(uint64_t owner,uint64_t handle,uint64_t recipient,unsigned access,
                                 uint64_t *pin,const void **identity)
@@ -111,6 +113,7 @@ enum fs_result kfile_write_mapping(uint64_t owner,uint64_t pin,const void *buffe
     if (fail_write) { return FS_IO; }
     memcpy(file+offset,buffer,count);++writes;return FS_OK;
 }
+void kfile_set_page_resize(void (*resize)(const void *,uint32_t)) { resize_mapping=resize; }
 void kfile_set_page_sync(enum fs_result (*writeback)(const void *,uint64_t,uint64_t,uint32_t))
 { assert(writeback); }
 enum fs_result kfile_sync_mapping(uint64_t owner,uint64_t pin)
@@ -196,6 +199,16 @@ static void files(void)
     assert(!user_vm_sync(&vm,a,7) && writes==1 && file[PAGE_SIZE]=='s');
     assert(user_vm_discardable(&vm) && tlb_syncs==before_sync+1);
     assert(user_vm_lookup(&vm,a,&shared) && shared.kind==USER_PAGE_RO);
+    file_length=PAGE_SIZE;
+    assert(resize_mapping);
+    resize_mapping(file,file_length);
+    assert(!user_vm_lookup(&vm,a,&shared));
+    assert(!user_vm_protect(&vm,1,a,PAGE_SIZE,rw) && !user_vm_lookup(&vm,a,&shared));
+    assert(user_vm_fault(&vm,root,1,a,false,0)==USER_VM_FAULT_DENIED);
+    file_length=sizeof(file);
+    memset(file+PAGE_SIZE,0,7);
+    assert(user_vm_fault(&vm,root,1,a,false,0)==USER_VM_FAULT_OK);
+    assert(user_vm_lookup(&vm,a,&shared) && !*(const char *)(uintptr_t)shared.physical);
     unsigned baseline=live;
     allocation_budget=1;
     assert(!user_vm_clone(&child,child_root,&vm) && live==baseline && pins==3 && !child_root[ROOT_INDEX]);

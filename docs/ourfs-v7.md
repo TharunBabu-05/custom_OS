@@ -111,9 +111,22 @@ the first edit. `datainfo` and `fsck-v7` report reserved, allocated and free
 count shared blocks once.
 
 On AArch64, buffered descriptors and `MAP_SHARED` aliases of the same v7
-file see a common resident page. A file can have one open writer and
-multiple readers. Existing mappings hold the file length stable until
-unmapped. A successful `fsync` writes back dirty resident pages for the
+file see a common resident page. Open descriptions keep their inode after
+rename, pathname replacement or unlink. Unlink and replacement remove the
+name transactionally. A detached regular inode retains its extents until
+the last descriptor or mapping closes. A writable AArch64 mount or
+`fsck-v7 --replay` validates and reclaims detached inodes after a restart.
+Other readers require support for detached inodes to open a volume that
+still contains one.
+
+Multiple writers can open an inode. The existing boot-CPU filesystem broker
+serializes mutations. Each append takes the current inode length and publishes
+one write before the next mutation. Explicitly positioned writes use their
+supplied offsets and overlapping writes follow broker completion order.
+
+Truncate invalidates resident file pages wholly beyond EOF. Access to such
+a page faults until the file grows to cover it again. The unused tail of the
+last page is cleared on shrink. A successful `fsync` writes back dirty resident pages for the
 inode, including pages dirtied through another descriptor. `msync` writes
 back the requested writable mapped range. Both calls return writeback
 errors to EL0. AArch64 permits 32 dirty shared file pages at once. At

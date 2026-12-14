@@ -205,7 +205,33 @@ static void streamed_file(void)
     free(m.bytes);
 }
 
+static void orphan_recovery(void)
+{
+    struct media m;struct block_device d;struct ourfs_v7_volume v;
+    unsigned id,other;size_t bytes;char content[4];
+    prepare(&m,&d,&v,SMALL_BYTES,OURFS_V7_CHECKED|OURFS_V7_PATH_COW|OURFS_V7_LARGE_INDEX);
+    assert(ourfs_v7_replace(&v,&work,"/live",3,0,"old",3,false)==FS_OK);
+    assert(ourfs_v7_file_id(&v,"/live",&id)==FS_OK);
+    assert(ourfs_v7_unlink_open(&v,&work,"/live",false,true)==FS_OK);
+    assert(ourfs_v7_file_id(&v,"/live",&other)==FS_NOT_FOUND);
+    assert(ourfs_v7_replace(&v,&work,"/live",3,0,"new",3,false)==FS_OK);
+    assert(ourfs_v7_file_id(&v,"/live",&other)==FS_OK && other!=id);
+    assert(ourfs_v7_read_inode(&v,id,0,content,3,&bytes)==FS_OK && bytes==3 && !memcmp(content,"old",3));
+    assert(ourfs_v7_patch_inode(&v,&work,id,3,2,"!",1)==FS_OK);
+    validate(&v);
+    struct ourfs_v7_space before,after;
+    assert(ourfs_v7_space_info(&v,&before)==FS_OK);
+    reopen(&m,&d,&v);
+    assert(ourfs_v7_reap_all(&v,&work)==FS_OK);
+    assert(ourfs_v7_reap_all(&v,&work)==FS_OK);
+    assert(ourfs_v7_space_info(&v,&after)==FS_OK && after.allocated<before.allocated);
+    assert(ourfs_v7_read(&v,"/live",0,content,3,&bytes)==FS_OK && bytes==3 && !memcmp(content,"new",3));
+    validate(&v);
+    puts("PASS: an open unlinked inode survives name reuse and is reclaimed after replay.");
+    free(m.bytes);
+}
+
 int main(void)
 {
-    large_index();snapshot_remove();streamed_file();return 0;
+    orphan_recovery();large_index();snapshot_remove();streamed_file();return 0;
 }

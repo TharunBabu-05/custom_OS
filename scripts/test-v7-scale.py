@@ -77,10 +77,10 @@ def read_file(image, name):
         return bytes(out), struct.unpack_from("<3Q", inode, 96)
 
 
-def boot_v7(disk, log, *, block_debug=None):
+def boot_v7(disk, log, *, block_debug=None, smp=1):
     return WORKLOAD["Guest"](ROOT / ".dist/qemu/qemu-system-aarch64.exe",
                              ROOT / "build/handoff-test/kernel.bin", disk, 0, log,
-                             block_debug=block_debug)
+                             block_debug=block_debug, smp=smp)
 
 
 def shell_v7(guest):

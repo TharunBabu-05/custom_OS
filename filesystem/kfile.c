@@ -1,5 +1,5 @@
-/* Bounded owned file descriptions. VFS mutation leases preserve path identity
- * while files are open; richer inode/unlink and preemptive I/O come later. */
+/* Owned file descriptions. Checked v7 and pinned RAMFS readers retain inode
+ * identity while files are open. Other backends retain their pathname lease. */
 #include "kfile.h"
 #include "vfs.h"
 #include "console.h"
@@ -28,8 +28,8 @@ struct description {
     unsigned char *checked_page;
     uint64_t checked_revision;
     uint32_t checked_offset,checked_bytes;
-    unsigned kind;
-    bool plan_attempted;
+    unsigned kind,v7_inode;
+    bool plan_attempted,writeback_failed;
 };
 struct descriptor {
     uint64_t owner,token;
@@ -89,6 +89,8 @@ static struct lock_wait lock_waits[LOCK_WAIT_LIMIT];
 static uint64_t generation=1;
 static bool operating;
 static unsigned char scratch[VFS_FILE_MAX];
+static void (*resize_pages)(const void *,uint32_t);
+void kfile_set_page_resize(void (*resize)(const void *,uint32_t)) { resize_pages=resize; }
 static void *(*resident_page)(const void *,uint64_t,bool *);
 static enum fs_result (*sync_pages)(const void *,uint64_t,uint64_t,uint32_t);
 void kfile_set_page_lookup(void *(*lookup_page)(const void *,uint64_t,bool *))
@@ -98,6 +100,7 @@ void kfile_set_page_sync(enum fs_result (*writeback)(const void *,uint64_t,uint6
 
 static bool same_description_inode(const struct description *a,const struct description *b)
 {
+    if (a->v7_inode || b->v7_inode) { return a->v7_inode && a->v7_inode==b->v7_inode; }
     if (a->ram_inode && b->ram_inode) { return a->ram_inode==b->ram_inode; }
     if (a->ram_inode) { return ramfs_pin_at(a->ram_inode,b->path); }
     if (b->ram_inode) { return ramfs_pin_at(b->ram_inode,a->path); }
@@ -157,6 +160,25 @@ static void release_range_locks(const struct descriptor *fd)
         }
     }
 }
+bool kfile_v7_pinned(unsigned id)
+{
+    if (id) {
+        for (unsigned i=0;i<table_slots;++i) {
+            if (description_at(i)->refs && description_at(i)->v7_inode==id) { return true; }
+        }
+    }
+    return false;
+}
+void kfile_v7_moved(unsigned id,const char *path)
+{
+    if (!id) { return; }
+    for (unsigned i=0;i<table_slots;++i) {
+        struct description *file=description_at(i);
+        if (file->refs && file->v7_inode==id) {
+            size_t n=0;do { file->path[n]=path[n]; } while (path[n++]);
+        }
+    }
+}
 static void close_descriptor(struct descriptor *fd)
 {
     release_range_locks(fd);
@@ -176,7 +198,9 @@ static void close_descriptor(struct descriptor *fd)
         (void)kfree(fd->file->checked_page);
         ramfs_unpin(fd->file->ram_inode);
         vfs_mount_drop(fd->file->mount);
+        unsigned id=fd->file->v7_inode;
         wipe(fd->file,sizeof(*fd->file));
+        if (id && !kfile_v7_pinned(id)) { vfs_v7_drop_inode(id); }
     }
     wipe(fd,sizeof(*fd));
 }
@@ -306,6 +330,7 @@ static struct kfile_status status_of(const struct descriptor *fd)
 }
 static bool file_at(const struct description *f,const char *path)
 {
+    if (f->v7_inode) { return f->v7_inode==vfs_v7_file_id(path); }
     return f->ram_inode ? ramfs_pin_at(f->ram_inode,path) : vfs_same_file(path,f->path);
 }
 static void publish_length(const char *path,uint32_t length)
@@ -316,18 +341,8 @@ static void publish_length(const char *path,uint32_t length)
 }
 static bool conflict(const char *path,unsigned flags)
 {
-    bool v7=vfs_on_v7(path);
+    if (vfs_on_v7(path)) { return false; }
     bool writer=(flags&KFILE_WRITE)!=0;
-    if (v7) {
-        for (unsigned i=0;i<table_slots;++i) {
-            const struct descriptor *fd=handle_at(i);
-            if (fd->token && ((writer && (fd->flags&KFILE_WRITE)) ||
-                              ((flags&KFILE_TRUNC) && fd->mapping)) && file_at(fd->file,path)) {
-                return true;
-            }
-        }
-        return false;
-    }
     for (unsigned i=0;i<table_slots;++i) {
         if (description_at(i)->refs && (writer || (description_at(i)->flags&KFILE_WRITE)) && file_at(description_at(i),path)) { return true; }
     }return false;
@@ -338,6 +353,12 @@ bool kfile_path_busy(const char *path,bool directory)
     for (unsigned i=0;i<table_slots;++i) {
         if (!description_at(i)->refs) { continue; }
         if (file_at(description_at(i),path)) { return true; }
+        if (directory && description_at(i)->v7_inode) {
+            /* Snapshots and data repair must not delete open descendants.
+             * The original pathname may have moved since open. */
+            if (vfs_on_v7(path) || (path[0]=='/' && !path[1])) { return true; }
+            continue;
+        }
         if (directory && (!description_at(i)->ram_inode || ramfs_pin_at(description_at(i)->ram_inode,description_at(i)->path))) {
             if (path[0]=='/' && !path[1]) { return true; }
             size_t n=0;while (path[n] && path[n]==description_at(i)->path[n]) { ++n; }
@@ -418,12 +439,21 @@ enum fs_result kfile_open_in(uint64_t owner,const char *root,const char *cwd,con
     }
     if (missing || (flags&KFILE_TRUNC)) {
         r=vfs_replace_open(absolute,"",0);if (r!=FS_OK) { goto out; }bytes=0;
-        if (vfs_on_v7(absolute)) { publish_length(absolute,0); }
+        if (vfs_on_v7(absolute)) {
+            publish_length(absolute,0);
+            if (resize_pages) {
+                for (unsigned i=0;i<table_slots;++i) {
+                    struct description *mapped=description_at(i);
+                    if (mapped->mappings && file_at(mapped,absolute)) { resize_pages(mapped,0); }
+                }
+            }
+        }
     }
     f->offset=0;f->length=bytes;f->snapshot=snapshot;f->kind=virtual_node.kind;
     if (!ops && !(flags&KFILE_WRITE) && vfs_slice_ramfs(absolute,false)) { f->ram_inode=ramfs_pin_read(absolute); }
     f->flags=flags&(KFILE_READ|KFILE_WRITE|KFILE_APPEND);
     size_t n=0;do { f->path[n]=absolute[n]; } while (absolute[n++]);
+    f->v7_inode=vfs_v7_file_id(absolute);
     f->slot=file_slot;
     f->mount=vfs_mount_hold(absolute);
     *handle=install(slot,owner,f,flags&(ACCESS|KFILE_CLOEXEC));r=FS_OK;
@@ -474,14 +504,14 @@ static bool checked_read(const struct description *file,uint64_t offset,void *bu
 
 static void warm_checked_page(struct description *file,uint64_t offset)
 {
-    if (!vfs_on_v7(file->path) || vfs_data_failed()) { return; }
+    if (!file->v7_inode || vfs_data_failed()) { return; }
     uint32_t base=(uint32_t)(offset&~(PAGE_SIZE-1));
     if (file->checked_page && file->checked_revision==vfs_v7_revision() && file->checked_offset==base) { return; }
     if (!file->checked_page) { file->checked_page=kmalloc(PAGE_SIZE); }
     if (!file->checked_page) { return; }
     size_t count=0;
     file->checked_revision=0;
-    if (vfs_read(file->path,base,file->checked_page,PAGE_SIZE,&count)==FS_OK && count) {
+    if (vfs_v7_read_inode(file->v7_inode,base,file->checked_page,PAGE_SIZE,&count)==FS_OK && count) {
         file->checked_offset=base;
         file->checked_bytes=(uint32_t)count;
         file->checked_revision=vfs_v7_revision();
@@ -532,6 +562,7 @@ static enum fs_result read_at(uint64_t owner,uint64_t handle,void *buffer,size_t
         else {
             if (f->ram_inode) { r=ramfs_read_pin(f->ram_inode,(uint32_t)at,out,part,&got); }
             else if (f->plan) { r=fat32_plan_read(f->plan,(uint32_t)at,out,part,&got,false); }
+            else if (f->v7_inode) { r=vfs_v7_read_inode(f->v7_inode,(uint32_t)at,out,part,&got); }
             else { r=vfs_read(f->path,(uint32_t)at,out,part,&got); }
             if (r!=FS_OK || got!=part) { break; }
         }
@@ -727,6 +758,22 @@ static enum fs_result replace_bytes(struct description *f,uint32_t bytes,uint32_
                                     const void *buffer,size_t length)
 {
     operating=true;
+    if (f->v7_inode) {
+        enum fs_result r=vfs_v7_patch_inode(f->v7_inode,f->path,bytes,offset,buffer,length);
+        if (r==FS_OK) {
+            for (unsigned i=0;i<table_slots;++i) {
+                struct description *other=description_at(i);
+                if (other->refs && other->v7_inode==f->v7_inode) { other->length=bytes; }
+            }
+        } else if (r==FS_IO || r==FS_CORRUPT) {
+            for (unsigned i=0;i<table_slots;++i) {
+                struct description *other=description_at(i);
+                if (other->refs && other->v7_inode==f->v7_inode) { other->writeback_failed=true; }
+            }
+        }
+        operating=false;
+        return r;
+    }
     enum fs_result r=vfs_patch_open(f->path,bytes,offset,buffer,length);
     if (r!=FS_UNSUPPORTED) {
         if (r==FS_OK) {
@@ -815,6 +862,7 @@ enum fs_result kfile_write_mapping(uint64_t owner,uint64_t pin,const void *buffe
 }
 static enum fs_result sync_file(const struct descriptor *fd)
 {
+    if (fd->file->writeback_failed) { return FS_IO; }
     const char *p=fd->file->path,*prefix="/data/";
     while (*prefix && *p==*prefix) { ++p;++prefix; }
     return *prefix ? FS_OK : vfs_data_sync();
@@ -823,7 +871,7 @@ static enum fs_result sync_file(const struct descriptor *fd)
 enum fs_result kfile_sync_mapping(uint64_t owner,uint64_t pin)
 {
     const struct descriptor *fd=lookup(owner,pin);
-    return fd && fd->mapping && (fd->flags&KFILE_WRITE) ? sync_file(fd) : FS_BAD_HANDLE;
+    return fd && fd->mapping ? sync_file(fd) : FS_BAD_HANDLE;
 }
 
 enum fs_result kfile_sync(uint64_t owner,uint64_t handle)
@@ -878,11 +926,13 @@ enum fs_result kfile_truncate(uint64_t owner,uint64_t handle,uint64_t bytes)
     if (!(fd->flags&KFILE_WRITE)) { return FS_ACCESS; }
     struct description *f=fd->file;
     if (f->kind) { return FS_UNSUPPORTED; }
-    if (mapping_file(f)) { return FS_BUSY; }
+    struct description *mapped=mapping_file(f);
+    if (mapped && (!f->v7_inode || !resize_pages)) { return FS_BUSY; }
     if (bytes>vfs_write_limit(f->path)) { return FS_FILE_TOO_LARGE; }
     if (bytes==f->length) { return FS_OK; }
     enum fs_result r=replace_bytes(f,(uint32_t)bytes,0,NULL,0);
-    if (r==FS_OK && f->offset>f->length) { f->offset=f->length; }
+    if (r==FS_OK && mapped) { resize_pages(mapped,(uint32_t)bytes); }
+    if (r==FS_OK && !f->v7_inode && f->offset>f->length) { f->offset=f->length; }
     return r;
 }
 enum fs_result kfile_seek(uint64_t owner,uint64_t handle,int64_t delta,enum kfile_whence whence,uint32_t *position)

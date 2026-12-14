@@ -460,6 +460,12 @@ static enum fs_result mount_v7(const struct block_device *device)
     if (r==FS_OK && pending) { r=ourfs_v7_replay(&volume.journal); }
     if (r==FS_OK) { r=resume_v7(&volume); }
     if (r==FS_OK) { r=validate_v7(&volume); }
+    if (r==FS_OK && (volume.features&OURFS_V7_CHECKED) && v7_device.write && v7_device.flush) {
+        struct ourfs_v7_mutation *work=kmalloc(sizeof(*work));
+        if (!work) { return FS_NO_MEMORY; }
+        r=ourfs_v7_reap_all(&volume,work);
+        kfree(work);
+    }
     if (r==FS_OK) { v7=volume; }
     return r;
 }
@@ -495,7 +501,7 @@ enum fs_result vfs_data_v7_repair(const struct block_device *device,struct ourfs
     if (!report) { return FS_BAD_ARGUMENT; }
     if (vfs_data_mounted() && !vfs_data_v7()) { return FS_UNSUPPORTED; }
     if (vfs_data_v7()) {
-        if (!v7_failed && kfile_path_busy("/data",true)) { return FS_BUSY; }
+        if (kfile_path_busy("/data",true)) { return FS_BUSY; }
         enum fs_result r=repair_v7(&v7,report);
         if (r==FS_OK) { v7_failed=false;++v7_revision; }
         return r;
@@ -547,6 +553,42 @@ enum fs_result vfs_v7_readdir(const char *absolute,unsigned index,ramfs_emit emi
     return FS_OK;
 }
 
+unsigned vfs_v7_file_id(const char *path)
+{
+    const char *local=data_path(path);
+    unsigned id;
+    struct ourfs_v7_volume volume=v7_request();
+    return local && vfs_data_v7() && !v7_failed &&
+           ourfs_v7_file_id(&volume,local,&id)==FS_OK ? id : 0;
+}
+enum fs_result vfs_v7_read_inode(unsigned id,uint32_t offset,void *buffer,size_t bytes,size_t *count)
+{
+    return v7_failed ? FS_IO : ourfs_v7_read_inode(&v7,id,offset,buffer,bytes,count);
+}
+enum fs_result vfs_v7_patch_inode(unsigned id,const char *path,uint32_t size,uint32_t offset,const void *data,size_t length)
+{
+    if (v7_failed) { return FS_IO; }
+    if (!v7_writable) { return FS_READ_ONLY; }
+    struct ourfs_v7_mutation *work=kmalloc(sizeof(*work));
+    if (!work) { return FS_NO_MEMORY; }
+    enum fs_result r=ourfs_v7_patch_inode(&v7,work,id,size,offset,data,length);
+    kfree(work);
+    if (r==FS_OK || r==FS_IO || r==FS_CORRUPT) { ++v7_revision; }
+    if (r==FS_IO || r==FS_CORRUPT) { v7_failed=true; }
+    if (r==FS_OK && path && vfs_v7_file_id(path)==id) { watch_emit(UOS_FS_MODIFY,path,NULL); }
+    return r==FS_NO_NODES ? FS_NO_SPACE : r;
+}
+
+void vfs_v7_drop_inode(unsigned id)
+{
+    if (!v7_writable || v7_failed) { return; }
+    struct ourfs_v7_mutation *work=kmalloc(sizeof(*work));
+    if (!work) { return; }
+    enum fs_result r=ourfs_v7_reap(&v7,work,id);
+    kfree(work);
+    if (r==FS_IO || r==FS_CORRUPT) { ++v7_revision;v7_failed=true; }
+}
+
 enum v7_operation { V7_REPLACE,V7_PATCH,V7_MKDIR,V7_REMOVE,V7_RENAME,V7_CLONE,V7_SNAPSHOT,V7_UNSNAPSHOT,V7_CHMOD,V7_CHOWN };
 static enum fs_result v7_mutate(enum v7_operation operation,const char *path,const char *target,
                                 uint64_t size,uint64_t offset,const void *bytes,size_t length,bool option)
@@ -562,8 +604,8 @@ static enum fs_result v7_mutate(enum v7_operation operation,const char *path,con
     enum fs_result result;
     switch (operation) {
     case V7_MKDIR: result=ourfs_v7_mkdir(&volume,work,path);break;
-    case V7_REMOVE: result=ourfs_v7_unlink(&volume,work,path,option);break;
-    case V7_RENAME: result=ourfs_v7_rename(&volume,work,path,target,option);break;
+    case V7_REMOVE: result=ourfs_v7_unlink_open(&volume,work,path,option,kfile_v7_pinned((unsigned)size));break;
+    case V7_RENAME: result=ourfs_v7_rename_open(&volume,work,path,target,option,kfile_v7_pinned((unsigned)size));break;
     case V7_CLONE: result=ourfs_v7_reflink(&volume,work,path,target);break;
     case V7_SNAPSHOT: result=ourfs_v7_snapshot(&volume,work,path,target);break;
     case V7_UNSNAPSHOT: result=ourfs_v7_snapshot_remove(&volume,work,path);break;
@@ -1700,7 +1742,7 @@ static enum fs_result remove_path(const char *path,bool directory,bool dir)
     enum fs_result gate=write_gate(path);
     if (gate!=FS_OK) { return gate; }
     if (directory && process_namespace_directory_busy && process_namespace_directory_busy(path)) { return FS_BUSY; }
-    if (directory ? kfile_path_busy(path,true) : kfile_unlink_busy(path)) { return FS_BUSY; }
+    if (directory ? kfile_path_busy(path,true) : !vfs_on_v7(path) && kfile_unlink_busy(path)) { return FS_BUSY; }
     const char *dp=data_path(path);
     if (union_path(path)) {
         return dir==directory ? union_remove(path,directory) : directory ? FS_NOT_DIR : FS_IS_DIR;
@@ -1708,7 +1750,7 @@ static enum fs_result remove_path(const char *path,bool directory,bool dir)
     struct fat32_volume *volume;
     const char *fat=fat_path(path,&volume);
     if (fat) { return directory ? FS_UNSUPPORTED : fat32_unlink(volume,fat); }
-    if (dp && vfs_data_v7()) { return v7_mutate(V7_REMOVE,dp,NULL,0,0,NULL,0,directory); }
+    if (dp && vfs_data_v7()) { return v7_mutate(V7_REMOVE,dp,NULL,vfs_v7_file_id(path),0,NULL,0,directory); }
     if (dp && extents.generation) {
         enum fs_result r=data_extents_remove(&extents,dp,directory);
         if (r==FS_OK) { pending_drop(pending_find(path)); }
@@ -1758,12 +1800,17 @@ static enum fs_result move_file(const char *from,const char *to,bool replace)
     const char *a=data_path(from),*b=data_path(to);if ((a!=NULL)!=(b!=NULL)) { return FS_CROSS_DEVICE; }
     unsigned i=0;while (from[i] && from[i]==to[i]) { ++i; }
     bool identical=!from[i] && !to[i];
-    if (!identical && (kfile_path_busy(from,false) || kfile_path_busy(to,false))) { return FS_BUSY; }
+    if (!identical && !vfs_on_v7(from) && (kfile_path_busy(from,false) || kfile_path_busy(to,false))) { return FS_BUSY; }
     if (union_path(from) || union_path(to)) {
         if (overlay_for(from)!=overlay_for(to)) { return FS_CROSS_DEVICE; }
         return identical ? FS_OK : union_move(from,to,replace);
     }
-    if (a && vfs_data_v7()) { return v7_mutate(V7_RENAME,a,b,0,0,NULL,0,replace); }
+    if (a && vfs_data_v7()) {
+        unsigned id=vfs_v7_file_id(from);
+        r=v7_mutate(V7_RENAME,a,b,vfs_v7_file_id(to),0,NULL,0,replace);
+        if (r==FS_OK) { kfile_v7_moved(id,to); }
+        return r;
+    }
     if (a && extents.generation) {
         if (!identical && pending_count) {
             bool target_dir;uint64_t target_bytes;

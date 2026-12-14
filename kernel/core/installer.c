@@ -457,6 +457,29 @@ static enum fs_result sync_slot_core_files(struct fat32_volume *src,struct fat32
     return FS_OK;
 }
 
+/* Staging writes the primary FAT before its mirror. On a known interrupted
+ * staging retry, finish an interrupted mirror write on the inactive slot.
+ * Other damage is left for explicit recovery. */
+static enum fs_result resume_inactive_fat(struct fat32_volume *slot)
+{
+    if (slot->fats!=2) { return FS_UNSUPPORTED; }
+    unsigned char primary[512],mirror[512],saved[512];
+    uint32_t repair=0;
+    for (uint32_t sector=0;sector<slot->fat_sectors;++sector) {
+        uint32_t lba=slot->fat_lba+sector;
+        if (block_read(&slot->device,lba,primary)!=BLOCK_OK ||
+            block_read(&slot->device,lba+slot->fat_sectors,mirror)!=BLOCK_OK) { return FS_IO; }
+        if (!mem_diff(primary,mirror,sizeof(primary))) { continue; }
+        if (repair) { return FS_CORRUPT; }
+        repair=lba+slot->fat_sectors;
+        memcpy(saved,primary,sizeof(saved));
+    }
+    if (!repair) { return FS_OK; }
+    if (block_write(&slot->device,repair,saved)!=BLOCK_OK || block_flush(&slot->device)!=BLOCK_OK ||
+        block_read(&slot->device,repair,mirror)!=BLOCK_OK || mem_diff(saved,mirror,sizeof(saved))) { return FS_IO; }
+    return FS_OK;
+}
+
 static enum fs_result update_autoboot(const struct block_device *device,unsigned active_slot)
 {
     struct fat32_volume slot_a;
@@ -596,6 +619,12 @@ enum fs_result installer_stage_update(const struct block_device *target_raw,cons
     if (rel->sequence<=st.active_sequence) { (void)kfree(rel);return FS_ACCESS; }
 
     unsigned inactive=(st.active_slot==1) ? 4u : 1u;
+    if (st.state==BOOT_STATE_RECOVERED && st.last_error==FS_IO) {
+        struct fat32_volume slot;
+        r=fat32_mount_boot_slot(&slot,target_raw,inactive==4u ? 4u : 0u);
+        if (r==FS_OK) { r=resume_inactive_fat(&slot); }
+        if (r!=FS_OK) { (void)kfree(rel);return r; }
+    }
     struct cut_context cut={0};struct block_device cut_dev={0};
     const struct block_device *target=maybe_wrap_cut(target_raw,fault_after_writes,&cut_dev,&cut);
 
