@@ -110,6 +110,12 @@ class ReleaseGuest:
         self.send(command)
         return self.wait(pattern, timeout)
 
+    def enable_exchange(self):
+        result = self.expect("exchange on", r"FAT32 file writes enabled|^storage I/O error$")
+        if result.group() == "storage I/O error":
+            self.expect("storageinfo", r"BOT last_opcode=")
+            raise RuntimeError(f"Exchange volume returned a storage I/O error. See {self.log}")
+
     def app(self, command, pattern=None, status=0, timeout=45):
         self.send(command)
         res = self.wait(pattern, timeout) if pattern else None
@@ -723,7 +729,7 @@ def trial_health_suite(archive, kernel, qemu):
                 shutil.copyfileobj(source, output)
         with ReleaseGuest(qemu, kernel, disk, 0, work / "01-stage-b.log") as g:
             g.boot(data_expected="/data: OurFS v7 read-only", enable_v7=False)
-            g.expect("exchange on", "FAT32 file writes enabled")
+            g.enable_exchange()
             pin = g.expect("cat /exchange/TRUST.TXT", r"^([a-f0-9]{64})\s*$").group(1)
             g.expect(f"pkgtrust {pin}", "Package signing key pinned.")
             g.expect("osupgrade boot /exchange/REL2.ORB", "pending=B attempts=1", 90)
@@ -732,7 +738,7 @@ def trial_health_suite(archive, kernel, qemu):
             g.wait("Trial health: PASS, signed slot committed.", 60)
             g.wait("Kernel monitor ready.")
             g.expect("osstatus", "state=steady active=B active_seq=2")
-            g.expect("exchange on", "FAT32 file writes enabled")
+            g.enable_exchange()
             g.expect(f"pkgtrust {pin}", "Package signing key pinned.")
             g.expect("osupgrade boot /exchange/REL3.ORB", "pending=A attempts=1", 90)
             g.poweroff()

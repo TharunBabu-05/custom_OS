@@ -47,6 +47,7 @@ static enum block_result transport(void *context,bool input,void *buffer,unsigne
             memcpy(p+8,"VENDOR!\033",8); memcpy(p+16,"Test USB storage",16); break;
         case 3:
             assert(length==18); p[0]=0x70; p[2]=6; p[7]=10; p[12]=0x29;
+            if (m->mode==17) { p[12]=0x28; }
             if (m->mode>=30) {
                 p[2]=5;p[12]=m->mode==48 ? 0x24 : 0x20;
                 if (m->mode==40) { p[0]=0x72;p[1]=5;p[2]=0x20;p[7]=0;*actual=8; }
@@ -85,6 +86,7 @@ static enum block_result transport(void *context,bool input,void *buffer,unsigne
             for (unsigned i=0;i<length;++i) { p[i]=(unsigned char)(m->lba+i/512+i%512); }
             if (m->writes) { memcpy(p,m->saved,512); }
             if (m->mode==3 || m->mode==4) { *actual=256; }
+            if ((m->mode==15 && m->reads==1) || m->mode==16 || m->mode==17) { *actual=0; }
             break;
         default: assert(0);
         }
@@ -102,12 +104,16 @@ static enum block_result transport(void *context,bool input,void *buffer,unsigne
         if (m->mode==9) { p[12]=1; }
         if (m->mode==13) { *actual=12; }
         if (m->mode==14) { p[12]=3; }
+        if ((m->mode==15 && m->reads==1) || m->mode==16 || m->mode==17) {
+            putle(p+8,m->length);p[12]=1;
+        }
     }
     if (m->opcode==0x2a) {
         if (m->mode==22) { p[0]^=1; }if (m->mode==23) { putle(p+4,m->tag+1); }
         if (m->mode==24) { putle(p+8,1); }if (m->mode==25) { p[12]=1; }if (m->mode==26) { p[12]=2; }
     }
     if (m->opcode==0x35 && m->mode==27) { p[12]=1; }
+    if (m->opcode==0x35 && ((m->mode==18 && m->flushes==1) || m->mode==28)) { p[12]=1; }
     if (m->opcode==0x35 && m->mode>=30) { p[12]=1; }
     if (m->opcode==3 && m->mode==40) { putle(p+8,10); }
     if (m->opcode==0x1a || m->opcode==0x5a) {
@@ -123,6 +129,21 @@ int main(void)
     assert(!block_cache_init(block_arena+1,sizeof(block_arena)) && block_cache_init(block_arena,sizeof(block_arena)));
     struct usb_bot bot; struct block_device device; unsigned char sector[512];
     assert(!usb_bot_attach(NULL,NULL,NULL));
+    for (unsigned mode=15;mode<=17;++mode) {
+        struct mock m={.mode=mode};struct usb_bot_io io={.transfer=transport,.context=&m};
+        assert(usb_bot_attach(&bot,&io,&device));
+        assert(usb_bot_read(&bot,12,sector)==(mode==15 ? BLOCK_OK : BLOCK_IO));
+        assert(m.reads==(mode==17 ? 1u : 2u) && bot.ready==(mode==15));
+        if (mode==15) { assert(sector[0]==12 && sector[511]==11); }
+    }
+    for (unsigned mode=0;mode<3;++mode) {
+        struct mock m={.mode=mode==2 ? 28u : 18u};
+        struct usb_bot_io io={.transfer=transport,.context=&m};
+        assert(usb_bot_attach(&bot,&io,&device));
+        if (mode==1) { assert(usb_bot_write(&bot,12,sector)==BLOCK_OK); }
+        assert(usb_bot_flush(&bot)==(mode==0 ? BLOCK_OK : BLOCK_IO));
+        assert(m.flushes==(mode==1 ? 1u : 2u) && bot.ready==(mode==0));
+    }
     for (unsigned mode=0;mode<=14;++mode) {
         struct mock m={.mode=mode}; struct usb_bot_io io={.transfer=transport,.context=&m};
         bool ok=usb_bot_attach(&bot,&io,&device);

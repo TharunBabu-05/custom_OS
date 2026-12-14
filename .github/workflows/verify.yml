@@ -13,14 +13,18 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Validate capture classification, status tables and public syscall ABI
+      - name: Verify generated documentation and classified captures
         shell: powershell
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-proof.ps1 -All
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          exit $LASTEXITCODE
+      - name: Verify the frozen syscall ABI
+        shell: powershell
+        run: python scripts/syscall-abi.py
+      - name: Replay evidence regression tests
+        shell: powershell
+        run: |
           python -m unittest discover -s tests -p proof_index_test.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/syscall-abi.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p release_proof_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -53,7 +57,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-windows.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Build and run the native and QEMU suites
+      - name: Build targets and run boot, platform and release checks
         run: |
           $ErrorActionPreference = 'Stop'
           Set-ExecutionPolicy -Scope Process Bypass -Force
@@ -94,6 +98,12 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-release-qemu.py --acceptance-zip $acceptanceZip
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "OUROS_RELEASE_TEST_DISK=$releaseImage" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Verify OurFS recovery, capacity and exchange consistency
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-ExecutionPolicy -Scope Process Bypass -Force
+          $releaseImage = $env:OUROS_RELEASE_TEST_DISK
           python scripts/test-v7-workload.py $releaseImage --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-v7-scale.py $releaseImage --host-compiler $env:OUROS_HOST_CC
@@ -103,6 +113,10 @@ jobs:
           python scripts/test-fsck-exchange.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Remove-Item -LiteralPath $releaseImage
+      - name: Verify native and QEMU application suites
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-ExecutionPolicy -Scope Process Bypass -Force
           python scripts/test-toolchain-qemu.py --fixtures build/handoff-test/toolchain-fixtures
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-native-tools.py --fixtures build/handoff-test/native-fixtures
@@ -229,6 +243,7 @@ jobs:
             build/handoff-test/release-qemu/**/*.log
             build/handoff-test/v7-workload/**/*.log
             build/handoff-test/v7-scale/**/*.log
+            build/handoff-test/v7-capacity/**/*.log
             build/handoff-test/cluster-ssh.pcap
           if-no-files-found: ignore
 
@@ -302,10 +317,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Set-ExecutionPolicy -Scope Process Bypass -Force
           & scripts/setup-windows.ps1
-      - name: Cross-build with Clang and run sanitized host suites
-        env:
-          ASAN_OPTIONS: halt_on_error=1
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      - name: Cross-build with Clang and create the test disk
         run: |
           $ErrorActionPreference = 'Stop'
           Set-ExecutionPolicy -Scope Process Bypass -Force
@@ -319,11 +331,35 @@ jobs:
           $result | Write-Output
           $image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
           if (!$image) { throw 'Missing verified test image' }
-          python scripts/test-qemu-diagnostics.py $image --kernel build/clang/handoff-test/kernel.elf --only fuzz
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & scripts/test-host.ps1 -HostCompiler (Resolve-Path scripts/clang-sanitize.cmd).Path -Image $image
-          & scripts/test-parser-corpus.ps1 -HostCompiler (Resolve-Path scripts/clang-sanitize.cmd).Path -Image $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "OUROS_CLANG_TEST_DISK=$image" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $clang | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Run syscall conformance on the Clang kernel
+        run: python scripts/test-qemu-diagnostics.py $env:OUROS_CLANG_TEST_DISK --kernel build/clang/handoff-test/kernel.elf --only fuzz
+      - name: Run sanitized native suites and parser corpus
+        env:
+          ASAN_OPTIONS: halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-ExecutionPolicy -Scope Process Bypass -Force
+          $compiler = (Resolve-Path scripts/clang-sanitize.cmd).Path
+          New-Item -ItemType Directory -Force build/clang/ci-logs | Out-Null
+          Start-Transcript -LiteralPath build/clang/ci-logs/sanitizers.log
+          try {
+            & scripts/test-host.ps1 -HostCompiler $compiler -Image $env:OUROS_CLANG_TEST_DISK
+            & scripts/test-parser-corpus.ps1 -HostCompiler $compiler -Image $env:OUROS_CLANG_TEST_DISK
+          } finally {
+            Stop-Transcript
+          }
+      - name: Upload sanitizer diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: clang-sanitizer-diagnostics
+          path: |
+            build/clang/ci-logs/*.log
+            build/tls-live-test-*/server*.log
+          if-no-files-found: ignore
 
   release-target:
     runs-on: windows-latest

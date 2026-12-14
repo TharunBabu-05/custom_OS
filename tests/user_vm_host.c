@@ -12,7 +12,7 @@ enum { PAGES=1600, ROOT_INDEX=USER_MMAP_BASE>>30 };
 static unsigned char arena[PAGES*PAGE_SIZE+UOS_HUGE_PAGE_SIZE-1];
 static unsigned char (*ram)[PAGE_SIZE];
 static bool claimed[PAGES],fail_read,fail_write;
-static unsigned live,objects,pins,invalidations,writes;
+static unsigned live,objects,pins,invalidations,writes,tlb_syncs;
 static int allocation_budget=-1;
 static unsigned char file[PAGE_SIZE+7];
 static uint64_t root[512],child_root[512];
@@ -83,6 +83,7 @@ bool page_swap_load(unsigned slot,void *page)
 }
 void page_swap_release(unsigned slot) { assert(slot==1 && saved);saved=false; }
 void mmu_invalidate_asid(uint8_t tag) { assert(tag);++invalidations; }
+void mmu_tlb_sync(void) { ++tlb_syncs; }
 void mmu_clean_user_code(uint64_t physical) { assert(physical); }
 void mmu_publish_user_code(void) { }
 enum fs_result kfile_stat(uint64_t owner,uint64_t handle,struct kfile_status *info)
@@ -110,6 +111,8 @@ enum fs_result kfile_write_mapping(uint64_t owner,uint64_t pin,const void *buffe
     if (fail_write) { return FS_IO; }
     memcpy(file+offset,buffer,count);++writes;return FS_OK;
 }
+void kfile_set_page_sync(enum fs_result (*writeback)(const void *,uint64_t,uint64_t,uint32_t))
+{ assert(writeback); }
 enum fs_result kfile_sync_mapping(uint64_t owner,uint64_t pin)
 { assert(owner && pin==2 && pins);return FS_OK; }
 void kfile_set_page_lookup(void *(*lookup)(const void *identity,uint64_t offset,bool *dirty))
@@ -189,8 +192,10 @@ static void files(void)
     fail_write=true;
     assert(user_vm_unmap(&vm,root,1,a,PAGE_SIZE)==UOS_ERROR && pins==3 && user_vm_lookup(&vm,a,&shared));
     fail_write=false;
+    unsigned before_sync=tlb_syncs;
     assert(!user_vm_sync(&vm,a,7) && writes==1 && file[PAGE_SIZE]=='s');
-    assert(!user_vm_discardable(&vm));
+    assert(user_vm_discardable(&vm) && tlb_syncs==before_sync+1);
+    assert(user_vm_lookup(&vm,a,&shared) && shared.kind==USER_PAGE_RO);
     unsigned baseline=live;
     allocation_budget=1;
     assert(!user_vm_clone(&child,child_root,&vm) && live==baseline && pins==3 && !child_root[ROOT_INDEX]);

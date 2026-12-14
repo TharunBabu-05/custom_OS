@@ -17,7 +17,7 @@ struct usb_bot {
     uint64_t sectors;
     enum block_result error;
     bool ready;
-    bool sense_valid,sense_current,write_through;
+    bool sense_valid,sense_current,write_through,unsynced_writes;
     struct usb_bot_trace trace;
     uint8_t sense_key,asc,ascq;
     char vendor[9],product[17];

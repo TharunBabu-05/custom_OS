@@ -84,6 +84,11 @@ static enum block_result sense(struct usb_bot *b)
  * Never infer disabled caching from a missing page, VID/PID or an error. */
 static bool illegal_request(const struct usb_bot *b)
 { return b->sense_valid && b->sense_current && b->sense_key==5 && b->ascq==0 && (b->asc==0x20 || b->asc==0x24); }
+static bool reset_without_pending_writes(const struct usb_bot *b)
+{
+    return !b->unsynced_writes && b->sense_valid && b->sense_current &&
+           b->sense_key==6 && b->asc==0x29 && !b->ascq;
+}
 /* 1: explicit WCE=0, 0: no caching page, -1: malformed/protected/WCE=1. */
 static int cache_page(const unsigned char *p,unsigned n,bool ten)
 {
@@ -165,7 +170,15 @@ enum block_result usb_bot_read_batch(void *context,uint64_t lba,unsigned char *s
     unsigned char cdb[10]={0x28}; be32(cdb+2,(uint32_t)lba); cdb[8]=(unsigned char)count;
     unsigned n; bool check;
     enum block_result r=command(b,cdb,10,sector,512*count,&n,&check);
-    if (r==BLOCK_OK && check) { (void)sense(b); }
+    if (r==BLOCK_OK && check) {
+        enum block_result sr=sense(b);
+        /* A reset can report unit attention after attach. Retry a read with
+         * no valid bytes once. Media-change and write failures still fence I/O. */
+        if (sr==BLOCK_OK && !n && reset_without_pending_writes(b)) {
+            r=command(b,cdb,10,sector,512*count,&n,&check);
+            if (r==BLOCK_OK && check) { (void)sense(b); }
+        }
+    }
     if (r==BLOCK_OK && (check || n!=512*count)) { r=BLOCK_IO; }
     b->error=r; if (r!=BLOCK_OK) { b->ready=false; } return r;
 }
@@ -180,6 +193,7 @@ enum block_result usb_bot_write_batch(void *context,uint64_t lba,const unsigned 
     enum block_result r=command(b,cdb,10,(unsigned char *)sector,512*count,&n,&check);
     if (r==BLOCK_OK && check) { (void)sense(b); }
     if (r==BLOCK_OK && (check || n!=512*count)) { r=BLOCK_IO; }
+    if (r==BLOCK_OK) { b->unsynced_writes=true; }
     b->error=r;if (r!=BLOCK_OK) { b->ready=false; }return r;
 }
 enum block_result usb_bot_write(void *context,uint64_t lba,const unsigned char *sector)
@@ -190,13 +204,23 @@ enum block_result usb_bot_flush(void *context)
     /* Re-read current WCE each time; never reuse stale cache policy. */
     if (b->write_through) {
         b->write_through=false;enum block_result r=confirm_write_through(b);
+        if (r==BLOCK_OK) { b->unsynced_writes=false; }
         b->error=r;if (r!=BLOCK_OK) { b->ready=false; }return r;
     }
     const unsigned char cdb[10]={0x35};unsigned n;bool check;
     enum block_result r=command(b,cdb,10,NULL,0,&n,&check);
     if (r==BLOCK_OK && check) {
-        enum block_result sr=sense(b);r=BLOCK_IO;
-        if (sr==BLOCK_OK && illegal_request(b)) { r=confirm_write_through(b); }
+        enum block_result sr=sense(b);
+        /* Initial write-enable probes may see a reset. With unflushed writes
+         * a successful second sync would not establish prior durability. */
+        if (sr==BLOCK_OK && reset_without_pending_writes(b)) {
+            r=command(b,cdb,10,NULL,0,&n,&check);
+            if (r==BLOCK_OK && check) { sr=sense(b); }
+        }
+        if (r==BLOCK_OK && check) {
+            r=sr==BLOCK_OK && illegal_request(b) ? confirm_write_through(b) : BLOCK_IO;
+        }
     }
+    if (r==BLOCK_OK) { b->unsynced_writes=false; }
     b->error=r;if (r!=BLOCK_OK) { b->ready=false; }return r;
 }

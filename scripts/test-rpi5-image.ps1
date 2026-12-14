@@ -18,8 +18,13 @@ try {
     $dataStart=[long](2048+32+4096)*512
     $kernelOffset=0L
     $rootCluster=2L
-    for ($hop=0;$hop -lt 8 -and $rootCluster -lt 0x0ffffff8;$hop++) {
-        if ($rootCluster -lt 2 -or $rootCluster -ge 253922) { throw 'Invalid root chain' }
+    # The independent verifier accepts up to 32 root clusters. A full
+    # distribution can place OUROS.IMG behind hundreds of app/symbol entries.
+    $seen=[Collections.Generic.HashSet[long]]::new()
+    for ($hop=0;$hop -lt 32 -and !$kernelOffset -and $rootCluster -lt 0x0ffffff8;$hop++) {
+        if ($rootCluster -lt 2 -or $rootCluster -ge 253922 -or !$seen.Add($rootCluster)) {
+            throw 'Invalid root chain'
+        }
         $directoryOffset=$dataStart+($rootCluster-2)*512
         $stream.Position=$directoryOffset
         if ($stream.Read($root,0,512) -ne 512) { throw 'Missing root directory' }
@@ -29,6 +34,7 @@ try {
                 $kernelOffset=$dataStart+([long]$cluster-2)*512
                 $kernelEntry=$directoryOffset+$at
                 $kernelCluster=$cluster
+                break
             }
         }
         $fatWord=New-Object byte[] 4;$stream.Position=[long](2048+32)*512+$rootCluster*4

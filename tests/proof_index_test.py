@@ -51,6 +51,11 @@ class EvidenceIndexTest(unittest.TestCase):
         self.assertIn("`child exit=1` x1", matrix)
         self.assertIn("Unrecorded", matrix)
 
+    def test_root_alias_is_canonicalized_before_evidence_containment(self):
+        alias = self.root / "proofs" / ".."
+        self.assertEqual(self.verify(alias, update=True), 1)
+        self.assertEqual(self.verify(alias), 1)
+
     def test_registry_missing_file_or_classification(self):
         extra = self.root / "proofs/unclassified.txt"
         extra.write_text("PASS: extra", encoding="utf-8")

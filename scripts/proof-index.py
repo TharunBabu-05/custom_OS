@@ -202,6 +202,9 @@ def generated(path, marker, rows):
 
 
 def verify(root, update=False):
+    # Windows may expand an 8.3 temporary-directory alias during resolve().
+    # Resolve the root as well as its targets before checking containment.
+    root = root.resolve()
     captures = load_captures(root)
     outputs = [
         (root / "proofs/README.md", "verify-proof", capture_table(captures)),
