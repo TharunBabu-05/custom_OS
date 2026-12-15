@@ -1,6 +1,15 @@
 name: OurOS verification
 
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      fail_group:
+        description: Inject a failure in one Windows group's diagnostic rehearsal
+        type: choice
+        default: none
+        options: [none, boot-platform, storage, userland, network]
 
 permissions:
   contents: read
@@ -32,10 +41,93 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p p2_platform_proof_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p release_qualification_test.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+  windows-fixtures:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install native fixture compiler
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc
+      - name: Locate native fixture compiler
+        shell: msys2 {0}
+        run: echo "OUROS_HOST_CC=$(cygpath -m /mingw64/bin/gcc.exe)" >> "$GITHUB_ENV"
+      - name: Check documentation and bootstrap target tools
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-doc-sync.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-windows.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build and verify common Windows fixtures
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-ExecutionPolicy -Scope Process Bypass -Force
+          & scripts/build.ps1 -Target check
+          & scripts/build.ps1 -Target virt
+          & scripts/build.ps1 -Target handoff-test
+          & scripts/build.ps1 -Target rpi_zero2w -KeepBuildFiles
+          $largeFile = 'build/handoff-test/QTESTBIG.BIN'
+          $fixture = [IO.File]::Create((Join-Path $PWD $largeFile))
+          try {
+            $fixture.SetLength(5MB)
+            $fixture.WriteByte(42)
+            $fixture.Position = $fixture.Length - 1
+            $fixture.WriteByte(99)
+          } finally { $fixture.Dispose() }
+          python scripts/test-toolchain-qemu.py --fixtures build/handoff-test/toolchain-fixtures
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-native-tools.py --fixtures build/handoff-test/native-fixtures
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & scripts/test-cluster.ps1 -Prepare -Fixtures build/handoff-test/distributed-fixtures
+          python scripts/test-media-host.py --host-compiler $env:OUROS_HOST_CC
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $fixtures = @(Get-ChildItem build/handoff-test/toolchain-fixtures,build/handoff-test/distributed-fixtures,build/handoff-test/native-fixtures,build/desktop-check -File -Filter 'QTEST*' | ForEach-Object FullName)
+          $result = @(& scripts/image-rpi5.ps1 -Console header -DataVersion 5 -KeepBuildFiles -BuildOnly -CompressBootAssets -CrashSymbols -OurHVGuest -TestBootFile ($fixtures + @($largeFile)))
+          $result | Write-Output
+          $image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
+          if (!$image) { throw 'Missing verified test image' }
+          & scripts/test-rpi5-image.ps1 -Console header -Image $image -Manifest (Join-Path (Split-Path -Parent $image) 'image-manifest.json')
+          New-Item -ItemType Directory -Force build/ci-fixture | Out-Null
+          Move-Item -LiteralPath $image -Destination build/ci-fixture/disk.img
+          $members = @('build/ci-fixture/disk.img','build/apps','build/desktop-check',
+                       'build/rpi5-header/ouros-rpi5.img','.dist/rpi5-firmware',
+                       'build/handoff-test/toolchain-fixtures','build/handoff-test/native-fixtures',
+                       'build/handoff-test/distributed-fixtures')
+          foreach ($target in 'handoff-test','qemu_virt','rpi_zero2w') {
+            $members += @(Get-ChildItem "build/$target" -File | Where-Object {
+              $_.Name -like 'kernel.*' -or $_.Extension -eq '.dtb'
+            } | ForEach-Object { "build/$target/$($_.Name)" })
+          }
+          & tar.exe -cf build/ci-fixture/fixtures.tar @members
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          (Get-FileHash build/ci-fixture/fixtures.tar).Hash | Set-Content -Encoding ASCII build/ci-fixture/fixtures.sha256
+      - name: Publish verified fixtures
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-fixtures
+          path: |
+            build/ci-fixture/fixtures.tar
+            build/ci-fixture/fixtures.sha256
+          if-no-files-found: error
 
   windows-qemu:
+    needs: windows-fixtures
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 85
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [boot-platform, storage, userland, network]
     defaults:
       run:
         shell: powershell
@@ -69,124 +161,124 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-windows.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Build targets and run boot, platform and release checks
+      - name: Verify runner dependency preflight
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-windows-tools.ps1
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-fixtures
+          path: build/fixture-download
+      - name: Check fixtures and prepare a private test disk
+        run: |
+          $bundle = 'build/fixture-download/fixtures.tar'
+          if ((Get-FileHash $bundle).Hash -cne (Get-Content build/fixture-download/fixtures.sha256)) {
+            throw 'Windows fixture archive SHA-256 mismatch'
+          }
+          & tar.exe -xf $bundle
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath build/ci-fixture/disk.img -Destination build/ci-fixture/work.img
+      - name: Inject one independent group failure
+        if: inputs.fail_group == matrix.group
+        run: |
+          New-Item -ItemType Directory -Force build/ci-checks | Out-Null
+          'Intentional verification failure in ${{ matrix.group }}' | Set-Content build/ci-checks/injected.log
+          throw 'Intentional diagnostic rehearsal failure'
+      - name: Verify boot, platform and release checks
+        if: matrix.group == 'boot-platform'
         run: |
           $ErrorActionPreference = 'Stop'
           Set-ExecutionPolicy -Scope Process Bypass -Force
-          & scripts/build.ps1 -Target check
-          & scripts/build.ps1 -Target virt
+          New-Item -ItemType Directory -Force build/ci-checks | Out-Null
+          Start-Transcript -LiteralPath build/ci-checks/verification.log
+          $image = (Resolve-Path build/ci-fixture/work.img).Path
           & scripts/test-qemu.ps1
-          & scripts/build.ps1 -Target handoff-test
           & scripts/test-qemu.ps1 -Handoff
           & scripts/test-gdb.ps1
           & scripts/test-irq-qemu.ps1 -Handoff
           & scripts/test-mmu-qemu.ps1 -Handoff
           & scripts/test-tasks-qemu.ps1 -Handoff
           & scripts/test-image-archive.ps1
-          & scripts/build.ps1 -Target rpi_zero2w -KeepBuildFiles
           python scripts/test-phase69-qemu.py --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-phase70-qemu.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-pi5-hil-replay.ps1
-          $largeFile = 'build/handoff-test/QTESTBIG.BIN'
-          $fixture = [IO.File]::Create((Join-Path $PWD $largeFile))
-          try {
-            $fixture.SetLength(5MB)
-            $fixture.WriteByte(42)
-            $fixture.Position = $fixture.Length - 1
-            $fixture.WriteByte(99)
-          } finally { $fixture.Dispose() }
-          $releaseResult = @(& scripts/image-rpi5.ps1 -Console header -DataVersion 5 -KeepBuildFiles -BuildOnly -CrashSymbols -CompressBootAssets -TestBootFile $largeFile)
-          $releaseResult | Write-Output
-          $releaseImage = ($releaseResult | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
-          if (!$releaseImage) { throw 'Missing verified release test image' }
-          python scripts/test-release-qemu.py --image $releaseImage --distribution
+          python scripts/test-release-qemu.py --image $image --distribution
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $acceptanceZip = 'build/rpi5-header/release-ci.zip'
-          python scripts/image-rpi5-ab.py $releaseImage $acceptanceZip --acceptance
+          python scripts/image-rpi5-ab.py $image $acceptanceZip --acceptance
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-rpi5-ab.py $acceptanceZip
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-release-qemu.py --acceptance-zip $acceptanceZip
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          "OUROS_RELEASE_TEST_DISK=$releaseImage" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Verify OurFS recovery, capacity and exchange consistency
+      - name: Verify OurFS and storage checks
+        if: matrix.group == 'storage'
         run: |
           $ErrorActionPreference = 'Stop'
           Set-ExecutionPolicy -Scope Process Bypass -Force
-          $releaseImage = $env:OUROS_RELEASE_TEST_DISK
-          python scripts/test-v7-workload.py $releaseImage --host-compiler $env:OUROS_HOST_CC
+          New-Item -ItemType Directory -Force build/ci-checks | Out-Null
+          Start-Transcript -LiteralPath build/ci-checks/verification.log
+          $image = (Resolve-Path build/ci-fixture/work.img).Path
+          python -m pip install --target build/fat-peer pyfatfs==1.1.0 setuptools==80.9.0
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-v7-scale.py $releaseImage --host-compiler $env:OUROS_HOST_CC
+          $savedPythonPath = $env:PYTHONPATH
+          $env:PYTHONPATH = (Resolve-Path build/fat-peer).Path
+          & scripts/verify-windows-tools.ps1 -Exchange
+          $env:PYTHONPATH = $savedPythonPath
+          python scripts/test-v7-workload.py $image --host-compiler $env:OUROS_HOST_CC
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-v7-scale.py $image --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/build-riscv64.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/build-x86_64.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-v7-scale.py $releaseImage --host-compiler $env:OUROS_HOST_CC --feature-matrix
+          python scripts/test-v7-scale.py $image --host-compiler $env:OUROS_HOST_CC --feature-matrix
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-v7-capacity.py $releaseImage --host-compiler $env:OUROS_HOST_CC
+          python scripts/test-v7-capacity.py $image --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-fsck-exchange.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Remove-Item -LiteralPath $releaseImage
-      - name: Verify native and QEMU application suites
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Set-ExecutionPolicy -Scope Process Bypass -Force
-          python scripts/test-toolchain-qemu.py --fixtures build/handoff-test/toolchain-fixtures
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-native-tools.py --fixtures build/handoff-test/native-fixtures
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & scripts/test-cluster.ps1 -Prepare -Fixtures build/handoff-test/distributed-fixtures
-          python scripts/test-media-host.py --host-compiler $env:OUROS_HOST_CC
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $fixtures = @(Get-ChildItem build/handoff-test/toolchain-fixtures,build/handoff-test/distributed-fixtures,build/handoff-test/native-fixtures,build/desktop-check -File -Filter 'QTEST*' | ForEach-Object FullName)
-          $result = @(& scripts/image-rpi5.ps1 -Console header -DataVersion 5 -KeepBuildFiles -BuildOnly -CompressBootAssets -CrashSymbols -OurHVGuest -TestBootFile $fixtures)
-          $result | Write-Output
-          $image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
-          if (!$image) { throw 'Missing verified test image' }
-          & scripts/test-rpi5-image.ps1 -Console header -Image $image -Manifest (Join-Path (Split-Path -Parent $image) 'image-manifest.json')
-          # Image packaging prepares the pinned Pi DTB used by native tests.
-          & scripts/test-host.ps1 -HostCompiler $env:OUROS_HOST_CC
-          & scripts/rpi5-dhcp-fixture.ps1 -SelfTest
           & scripts/test-installer.ps1 -HostCompiler $env:OUROS_HOST_CC
           & scripts/test-ourfs-v7.ps1 -HostCompiler $env:OUROS_HOST_CC
           & scripts/test-files.ps1 -Image $image -HostCompiler $env:OUROS_HOST_CC
           python scripts/test-worker-io.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-qemu-uplink.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/build.ps1 -Target handoff-test -KeepBuildFiles -DebugMemory
           python scripts/test-worker-io.py $image --kernel build/debug-memory/handoff-test/kernel.bin --check-locks
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-smp-lifecycle.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-shell-qemu.ps1 -Image $image -FilesystemNamespaces
           python scripts/test-qemu-storage-next.py --v5 $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-workspace-tools-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m pip install --target build/fat-peer pyfatfs==1.1.0 setuptools==80.9.0
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $savedPythonPath = $env:PYTHONPATH
           $env:PYTHONPATH = (Resolve-Path build/fat-peer).Path
           python scripts/test-exchange-qemu.py $image --interchange
           $exchangeCode = $LASTEXITCODE
           $env:PYTHONPATH = $savedPythonPath
           if ($exchangeCode) { exit $exchangeCode }
+          & scripts/test-shell-qemu.ps1 -Image $image -ExtentLinks
+          & scripts/test-shell-qemu.ps1 -Image $image -ExtentOwnership
+          python scripts/test-ourfs-v7-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify native and QEMU application suites
+        if: matrix.group == 'userland'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-ExecutionPolicy -Scope Process Bypass -Force
+          New-Item -ItemType Directory -Force build/ci-checks | Out-Null
+          Start-Transcript -LiteralPath build/ci-checks/verification.log
+          $image = (Resolve-Path build/ci-fixture/work.img).Path
+          & scripts/test-host.ps1 -HostCompiler $env:OUROS_HOST_CC
+          python scripts/test-smp-lifecycle.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-workspace-tools-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/perf-bench.py $image --ring-only
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-memory.py --only vm --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-memory.py --only pan --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & scripts/test-shell-qemu.ps1 -Image $image -ExtentLinks
-          & scripts/test-shell-qemu.ps1 -Image $image -ExtentOwnership
           & scripts/test-elf-app.ps1 -HostCompiler $env:OUROS_HOST_CC -Images build/apps/HELLO.ELF,build/apps/ELFCHK.ELF
-          & scripts/test-shell-qemu.ps1 -Image $image -TcpSockets
-          & scripts/test-virtio-net-qemu.ps1 -Image $image
           & scripts/test-shell-qemu.ps1 -Image $image -Startup
           & scripts/test-shell-qemu.ps1 -Image $image -InteractiveEdits
           & scripts/test-shell-qemu.ps1 -Image $image -TerminalTools
@@ -233,8 +325,6 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-ourhv-qemu.py $image --nested-kernel build/qemu_virt/kernel.elf
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-ourfs-v7-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-devices.py --only desktop --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-devices.py --only ourgui --image $image
@@ -247,12 +337,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-devices.py --only usb-hub --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-distributed-qemu.py --image $image --fixtures build/handoff-test/distributed-fixtures --only multicast
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-security.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & scripts/test-tls13-stream.ps1 -HostCompiler $env:OUROS_HOST_CC -Qemu
-          python scripts/test-ssh-interop.py --host-compiler $env:OUROS_HOST_CC --qemu --qemu-logs build/handoff-test/ssh-interop
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-toolchain-qemu.py --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -260,13 +345,43 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-native-tools.py --image $image --self-hosting
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify QEMU networking suites
+        if: matrix.group == 'network'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-ExecutionPolicy -Scope Process Bypass -Force
+          New-Item -ItemType Directory -Force build/ci-checks | Out-Null
+          Start-Transcript -LiteralPath build/ci-checks/verification.log
+          $image = (Resolve-Path build/ci-fixture/work.img).Path
+          & scripts/rpi5-dhcp-fixture.ps1 -SelfTest
+          python scripts/test-qemu-uplink.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & scripts/test-shell-qemu.ps1 -Image $image -TcpSockets
+          & scripts/test-virtio-net-qemu.ps1 -Image $image
+          python scripts/test-distributed-qemu.py --image $image --fixtures build/handoff-test/distributed-fixtures --only multicast
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & scripts/test-tls13-stream.ps1 -HostCompiler $env:OUROS_HOST_CC -Qemu
+          python scripts/test-ssh-interop.py --host-compiler $env:OUROS_HOST_CC --qemu --qemu-logs build/handoff-test/ssh-interop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-cluster.ps1 -Image $image -Fixtures build/handoff-test/distributed-fixtures
-      - name: Upload QEMU cluster results
+      - name: Verify the shared disk fixture stayed intact
+        if: always()
+        run: |
+          if (Test-Path -LiteralPath build/ci-fixture/work.img) {
+            if ((Get-FileHash build/ci-fixture/work.img).Hash -cne (Get-FileHash build/ci-fixture/disk.img).Hash) {
+              throw 'A test modified the group input disk. Use a disposable per-test image.'
+            }
+          }
+      - name: Upload Windows group logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: qemu-cluster
+          name: windows-qemu-${{ matrix.group }}
           path: |
+            build/ci-checks/*.log
+            build/qemu_virt/*.log
+            build/handoff-test/*.log
+            build/handoff-test/peripherals/**/*.log
             build/handoff-test/distributed-*.log
             build/handoff-test/worker-io*.log
             build/handoff-test/smp-lifecycle.log
@@ -421,7 +536,8 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-windows.ps1
       - name: Build and boot the extracted release
         run: python scripts/test-release-package.py target ${{ matrix.target }} --directory build/release --host-compiler $env:OUROS_CLANG
-      - name: Qualify host SDK and signed application delivery
+      - name: Build host SDK
+        id: sdk
         if: matrix.target == 'aarch64'
         run: |
           & scripts/build-riscv64.ps1
@@ -429,13 +545,40 @@ jobs:
           & scripts/build-x86_64.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/build-sdk.py build/release/sdk/OurOS-SDK-v1.zip
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          exit $LASTEXITCODE
+      - name: Qualify signed application delivery
+        id: delivery
+        if: matrix.target == 'aarch64'
+        run: |
           python scripts/test-sdk-delivery.py --sdk build/release/sdk/OurOS-SDK-v1.zip --clang $env:OUROS_CLANG --package-out build/release/sdk/OurOS-inih-r62.zip
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          exit $LASTEXITCODE
+      - name: Build upstream zlib
+        id: zlib
+        if: matrix.target == 'aarch64'
+        run: |
           & scripts/build-zlib-port.ps1
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          exit $LASTEXITCODE
+      - name: Qualify signed zlib service
+        id: zlib_service
+        if: matrix.target == 'aarch64'
+        run: |
           python scripts/test-zlib-package.py
           exit $LASTEXITCODE
+      - name: Record application qualification
+        if: always() && matrix.target == 'aarch64'
+        env:
+          SDK_RESULT: ${{ steps.sdk.outcome }}
+          DELIVERY_RESULT: ${{ steps.delivery.outcome }}
+          ZLIB_RESULT: ${{ steps.zlib.outcome }}
+          ZLIB_SERVICE_RESULT: ${{ steps.zlib_service.outcome }}
+        run: |
+          New-Item -ItemType Directory -Force build/release/aarch64 | Out-Null
+          @{
+            'SDK build' = $env:SDK_RESULT
+            'Signed application delivery' = $env:DELIVERY_RESULT
+            'zlib build' = $env:ZLIB_RESULT
+            'Signed zlib service' = $env:ZLIB_SERVICE_RESULT
+          } | ConvertTo-Json | Set-Content -Encoding ASCII build/release/aarch64/qualification.json
       - name: Upload release, manifest and diagnostics
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -467,7 +610,7 @@ jobs:
       - name: Publish target matrix
         if: always()
         run: |
-          python scripts/test-release-package.py matrix build/release-download build/release-summary/matrix.md
+          python scripts/test-release-package.py matrix build/release-download build/release-summary/matrix.md --require-qualification
           $status = $LASTEXITCODE
           Get-Content build/release-summary/matrix.md | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8
           exit $status

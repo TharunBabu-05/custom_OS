@@ -394,7 +394,7 @@ def run_target(args):
     print(f"PASS: {args.target} release acceptance. Results in {output}")
 
 
-def summarize(directory, report):
+def summarize(directory, report, require_qualification=False):
     columns = {}
     for target in PACKAGES:
         matches = list(directory.glob(f"**/{target}/result.json"))
@@ -403,15 +403,27 @@ def summarize(directory, report):
         columns[target] = json.loads(matches[0].read_text(encoding="utf-8")) if matches else {}
     lines = ["| Release check | " + " | ".join(columns) + " |",
              "| --- | " + " | ".join("---" for _ in columns) + " |"]
-    for check in ("Outcome", *BASE_CHECKS):
-        values = [r.get("outcome", "Missing") if check == "Outcome" else r.get("checks", {}).get(check, "Not run")
+    for check in ("Image acceptance", *BASE_CHECKS):
+        values = [r.get("outcome", "Missing") if check == "Image acceptance" else r.get("checks", {}).get(check, "Not run")
                   for r in columns.values()]
         lines.append(f"| {check} | " + " | ".join(values) + " |")
+    qualified = {target: row.get("outcome") == "PASS" for target, row in columns.items()}
+    if require_qualification:
+        paths = list(directory.glob("**/aarch64/qualification.json"))
+        if len(paths) > 1:
+            raise ValueError("duplicate AArch64 application qualification")
+        checks = json.loads(paths[0].read_text(encoding="utf-8")) if paths else {}
+        for name in ("SDK build", "Signed application delivery", "zlib build", "Signed zlib service"):
+            state = checks.get(name) or "missing"
+            qualified["aarch64"] &= state == "success"
+            lines.append(f"| {name} | {state} | Not required | Not required | Not required |")
+        lines.append("| Release qualification | " + " | ".join(
+            "PASS" if result else "Unqualified" for result in qualified.values()) + " |")
     text = "\n".join(lines)+"\n"
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text(text, encoding="utf-8")
     print(text, end="")
-    return all(col.get("outcome") == "PASS" for col in columns.values())
+    return all(qualified.values())
 
 
 def handoff(directory, output, compiler):
@@ -444,6 +456,7 @@ def main():
     matrix = commands.add_parser("matrix")
     matrix.add_argument("directory", type=Path)
     matrix.add_argument("report", type=Path)
+    matrix.add_argument("--require-qualification", action="store_true")
     exchange = commands.add_parser("handoff")
     exchange.add_argument("directory", type=Path)
     exchange.add_argument("output", type=Path)
@@ -455,7 +468,7 @@ def main():
         run_target(args)
     elif args.command == "handoff":
         handoff(args.directory, args.output.resolve(), args.host_compiler.resolve(strict=True))
-    elif not summarize(args.directory, args.report):
+    elif not summarize(args.directory, args.report, args.require_qualification):
         raise SystemExit(1)
 
 

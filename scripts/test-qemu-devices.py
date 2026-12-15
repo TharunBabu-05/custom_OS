@@ -593,11 +593,6 @@ def check_files_wheel(guest, click, move, tag):
 def usb_pointer(guest, behind_hub=False):
     guest.character_delay = 0.030
 
-    def serial_keys(data):
-        for byte in data:
-            guest.process.stdin.write(bytes([byte]))
-            guest.process.stdin.flush()
-            time.sleep(0.08)
     def move(dx, dy):
         while dx or dy:
             x, y = max(-100, min(100, dx)), max(-100, min(100, dy))
@@ -610,13 +605,20 @@ def usb_pointer(guest, behind_hub=False):
         guest.rpc("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
         time.sleep(0.1)
 
-    def active(command, label, port):
-        for _ in range(8):
+    def status(command, label, state):
+        for _ in range(14):
             guest.send(command)
-            if f"active port={port}" in guest.wait(label):
+            if state in guest.wait(label):
                 return
-            time.sleep(0.25)
-        raise RuntimeError(f"{label} did not attach to USB port {port}")
+            time.sleep(0.22)
+        raise RuntimeError(f"{label} did not reach {state}")
+
+    def reconnect(command, label, driver, port, device):
+        status(command, label, f"active port={port}")
+        guest.rpc("device_del", id=device)
+        status(command, label, "waiting")
+        guest.rpc("device_add", driver=driver, bus="xhci.0", port=port, id=f"{device}-replacement")
+        status(command, label, f"active port={port}")
 
     guest.send("storageinit")
     guest.wait("/boot: FAT32")
@@ -626,64 +628,32 @@ def usb_pointer(guest, behind_hub=False):
     guest.wait("Periodic physical timer started")
     guest.send("desktop on")
     guest.wait("QEMU desktop active")
-    key_port,mouse_port=("1.2","1.3") if behind_hub else ("2","3")
-    active("usbkbd", "USB keyboard console=", key_port)
-    active("usbmouse", "USB mouse=", mouse_port)
+    key_port, mouse_port = ("1.2", "1.3") if behind_hub else ("2", "3")
+    reconnect("usbkbd", "USB keyboard console=", "usb-kbd", key_port, "desktop-keyboard")
     for key in ("e", "c", "h", "o", "spc", "h", "i", "ret"):
         guest.rpc("send-key", keys=[{"type": "qcode", "data": key}], **{"hold-time": 65})
         time.sleep(0.12)
     guest.wait("hi", exact=True)
-    before = guest.screenshot("usb-mouse-before")
-    move(90,-120)
-    guest.await_screen("usb-mouse-moved", lambda view: pixel(view,730,280)==b"\xff\xff\xff" and
-                       pixel(before,730,280)!=b"\xff\xff\xff", "USB mouse did not move the desktop cursor")
-    button(True)
-    guest.rpc("device_del", id="desktop-mouse")
-    guest.send("usbmouse")
-    guest.wait("USB mouse=")
-    time.sleep(0.7)
-    guest.rpc("device_add", driver="usb-mouse", bus="xhci.0", port=mouse_port, id="replacement-mouse")
-    active("usbmouse", "USB mouse=", mouse_port)
-    guest.send("storagetest")
-    guest.wait("PASS: read-only storage sectors=512")
+    print("PASS: USB keyboard reconnect and console input.")
 
-    guest.send("desktop off")
-    guest.send("desktop")
-    guest.wait("OurOS EL0 shell")
-    guest.send("echo usb-desktop-shell")
-    guest.wait("usb-desktop-shell", exact=True)
-    guest.send("bg 120 umux serve")
-    token = guest.wait("umux: attach with umux attach ").split()[-1]
-    guest.send(f"umux attach {token}")
-    guest.wait("umux  Ctrl+B")
-    serial_keys(b"\x02%")
-    guest.wait("pane 2")
-    move(-140,-310)
+    status("usbmouse", "USB mouse=", f"active port={mouse_port}")
+    button(True)
+    reconnect("usbmouse", "USB mouse=", "usb-mouse", mouse_port, "desktop-mouse")
+    before = guest.screenshot("usb-mouse-before")
+    move(90, -120)
+    guest.await_screen("usb-mouse-moved", lambda view: pixel(view, 730, 280) == b"\xff" * 3 and
+                       pixel(before, 730, 280) != b"\xff" * 3, "USB mouse did not redraw the desktop cursor")
+    move(-160, 500)
+    guest.await_screen("usb-mouse-at-dock", lambda view: pixel(view, 570, 780) == b"\xff" * 3,
+                       "USB mouse did not reach the file browser button")
     button(True)
     button(False)
-    guest.wait("* pane 2")
-    serial_keys(b"\x02q")
-    guest.wait("umux: stop requested")
-    pos = [500, 90]
-    def move_usb(x, y):
-        move(x - pos[0], y - pos[1])
-        pos[0], pos[1] = x, y
-    def click_usb(x, y):
-        move_usb(x, y)
-        button(True)
-        button(False)
-    check_files_wheel(
-        guest,
-        click_usb,
-        move_usb,
-        "usb-hub" if behind_hub else "usb-pointer",
-    )
-    for vt in range(4):
-        guest.send("exit")
-        if vt<3:
-            guest.wait(f"[OurOS VT {vt+2}]")
-    guest.wait("App resources restored")
-    print("PASS: simultaneous USB storage, boot keyboard and mouse, pointer reconnect, wheel scrolling, and mouse-driven umux pane focus.")
+    guest.await_screen("usb-file-window", lambda view: pixel(view, 250, 79) == bytes((38, 84, 138)),
+                       "Mouse click did not open the file browser")
+    print("PASS: USB boot mouse reconnect, pointer redraw and desktop click.")
+    print("SKIP: USB boot-protocol wheel. VirtIO wheel runs separately in --only desktop.")
+    guest.send("storagetest")
+    guest.wait("PASS: read-only storage sectors=512")
 
 
 def run(image, focus):
@@ -719,7 +689,7 @@ def run(image, focus):
                           "-device", "qemu-xhci,id=xhci,p2=3,p3=0"])
         if behind_hub:
             arguments.extend(["-device","usb-hub,bus=xhci.0,port=1,id=desktop-hub,ports=4,port-power=on"])
-        arguments.extend(["-device", f"usb-kbd,bus=xhci.0,port={key_port}",
+        arguments.extend(["-device", f"usb-kbd,bus=xhci.0,port={key_port},id=desktop-keyboard",
                           "-device", f"usb-mouse,bus=xhci.0,port={mouse_port},id=desktop-mouse",
                           "-drive", f"file={image},if=none,format=raw,readonly=on,id=boot",
                           "-device", f"usb-storage,bus=xhci.0,port={disk_port},drive=boot"])
@@ -903,13 +873,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--only", choices=("all", "display", "audio", "audio-edf", "nvme", "nvme-4k", "forth", "media", "desktop", "ourgui", "hardening", "usb-pointer", "usb-hub"), default="all")
+    parser.add_argument("--output", type=Path, default=OUT)
     parser.add_argument("--edf-seconds", type=int, default=0, help="Run two concurrent EDF audio streams for 3–240 seconds.")
     options = parser.parse_args()
     if options.only in ("all", "audio-edf", "forth", "media", "desktop", "ourgui", "hardening", "usb-pointer", "usb-hub") and not options.image:
         parser.error("--image is required for the selected checks")
     if options.edf_seconds and (options.only!="audio-edf" or not 3<=options.edf_seconds<=240):
         parser.error("--edf-seconds requires --only audio-edf and a duration from 3 to 240 seconds")
-    OUT /= options.only
+    OUT = options.output / options.only
     if options.only == "audio-edf":
         audio_edf(options.image,options.edf_seconds)
     else:

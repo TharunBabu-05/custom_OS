@@ -13,7 +13,7 @@ HELPERS = runpy.run_path(str(ROOT / "scripts/test-v7-scale.py"))
 SIZE = 128*1024*1024
 
 
-def verify(source, compiler, output):
+def verify(source, compiler, output, *, snapshot_only=False):
     helpers = HELPERS["WORKLOAD"]
     with tempfile.TemporaryDirectory(dir=output) as work:
         disk = Path(work) / "capacity.img"
@@ -30,6 +30,12 @@ def verify(source, compiler, output):
             guest.expect("unsnapshot /data/checkpoint", r"^Snapshot removed\.$", 65)
             guest.expect("stat /data/checkpoint", "fs: path not found", 65)
             guest.expect("cat /data/source/n24", r"^sample$")
+            if snapshot_only:
+                guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
+                guest.poweroff()
+                helpers["fsck"](disk, compiler)
+                print("PASS: v7 snapshot creation, readback and deletion.")
+                return
             guest.expect("smpstart", "Secondary CPUs online=3")
             guest.expect("smpirq on", "Secondary SGI routes ready")
             guest.expect("appsmpshell", "OurOS EL0 shell")
@@ -76,7 +82,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
     parser.add_argument("--host-compiler", type=Path, required=True)
+    parser.add_argument("--snapshot-only", action="store_true")
+    parser.add_argument("--output", type=Path, default=ROOT / "build/handoff-test/v7-capacity")
     args = parser.parse_args()
-    output = ROOT / "build/handoff-test/v7-capacity"
-    output.mkdir(parents=True, exist_ok=True)
-    verify(args.image, args.host_compiler, output)
+    args.output.mkdir(parents=True, exist_ok=True)
+    verify(args.image, args.host_compiler, args.output, snapshot_only=args.snapshot_only)

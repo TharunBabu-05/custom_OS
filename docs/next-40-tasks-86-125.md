@@ -249,6 +249,8 @@ Physical Zero 2 W acceptance remains on the
 
 ## Batch delivery
 
+The [next roadmap covers tasks 126–165](next-40-tasks-126-165.md).
+
 Implement five tasks at a time. Use the task's acceptance column for sign-off
 and record the revision, target, test result, and evidence path. Distinguish
 host, QEMU, and physical results. Run the documentation and frozen ABI checks
