@@ -5,9 +5,11 @@ param(
     [Parameter(Mandatory)][ipaddress]$PeerAddress,
     [ValidateRange(1024,65535)][int]$Port=4041,
     [ValidateRange(1,300)][int]$TimeoutSeconds=120,
-    [switch]$WaitForClientFin
+    [switch]$WaitForClientFin,
+    [switch]$Hold
 )
 $ErrorActionPreference='Stop'
+if ($Hold -and $WaitForClientFin) { throw '-Hold and -WaitForClientFin are mutually exclusive.' }
 foreach ($address in @($BindAddress,$PeerAddress)) {
     $bytes=$address.GetAddressBytes()
     if ($bytes.Length -ne 4 -or !$bytes[0] -or $bytes[0] -ge 224) { throw 'Enter a specific unicast IPv4 address.' }
@@ -25,6 +27,13 @@ try {
         $candidate.Dispose()
     }
     if (!$client) { throw "No TCP connection from $PeerAddress before the timeout." }
+    if ($Hold) {
+        Write-Output "Accepted $PeerAddress on ${BindAddress}:$Port for the link-loss test."
+        while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
+            if ($client.Client.Poll(200000,[Net.Sockets.SelectMode]::SelectRead)) { break }
+        }
+        return
+    }
     $client.NoDelay=$true
     $stream=$client.GetStream()
     $stream.ReadTimeout=10000

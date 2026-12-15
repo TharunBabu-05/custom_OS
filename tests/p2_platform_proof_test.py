@@ -23,8 +23,9 @@ class PlatformProofTest(unittest.TestCase):
                 checker["storage"](cut, wrong, "sd")
 
     def test_route_result_needs_an_established_connection_before_cut(self):
-        up = "> ethlease\nEthernet DHCP state=bound result=0\nLease active=yes\n"
-        route = f"> netroute {PEER}\nIPv4 route interface={{}} source={{}} next_hop={{}}\n"
+        up = ("> ethlease\nEthernet DHCP state=bound result=0\n"
+              "ACK address=192.0.2.2 server=192.0.2.1 lease_seconds=120\nLease active=yes\n")
+        route = f"> netroute {PEER}\nIPv4 route interface={{}} source={{}} next_hop={{}} generation=2\n"
         wired = route.format("ethernet", "192.0.2.2", "192.0.2.1")
         wifi = route.format("wifi", "198.51.100.2", "198.51.100.1")
         tcp = f"> appterm 35 /boot/TCPCHK.ELF {PEER} 4041"
@@ -32,14 +33,21 @@ class PlatformProofTest(unittest.TestCase):
                 "PASS: TCP write half-close acknowledged.\nprocess=0 state=exited code=0\n")
         hold = (tcp + " hold\nTCP connected. Disconnect the wired link now.\n"
                 "PASS: established TCP socket reported network down after link loss.\nprocess=0 state=exited code=0\n")
-        uart = (BOOT + "> netinfo\nSession active=yes\nTCP sockets=0 enabled=yes\n" + up + wired +
+        uart = (BOOT + "> netinfo\nACK address=198.51.100.2 server=198.51.100.1 lease_seconds=120\n"
+                "Session active=yes\nTCP sockets=0 enabled=yes\n" + up + wired +
                 echo + hold + "> ethstatus\nEthernet state=waiting Mbps=0 losses=1\n" + wifi + echo + up + wired + echo)
-        checker["routes"](uart, PEER, 4041)
+        host = "".join(f"Waiting for {src} on {PEER}:4041\n"
+                       "Client FIN received. Sent final reply and closed the server send side.\n"
+                       f"Echoed 16384 bytes. SHA-256 {DIGEST}\n"
+                       for src in ("192.0.2.2", "198.51.100.2", "192.0.2.2"))
+        checker["routes"](uart, PEER, 4041, host)
         for wrong in (uart.replace(hold, ""), uart.replace("interface=wifi", "interface=ethernet"),
                       uart.removesuffix(echo), uart.replace("losses=1", "losses=0"),
                       uart.replace("198.51.100.1", str(PEER))):
             with self.assertRaises(ValueError):
-                checker["routes"](wrong, PEER, 4041)
+                checker["routes"](wrong, PEER, 4041, host)
+        with self.assertRaises(ValueError):
+            checker["routes"](uart, PEER, 4041, host.replace("198.51.100.2", "192.0.2.2"))
 
     def test_hdmi_uart_checks_require_resolution_and_desktop(self):
         uart = (BOOT + "> fbinfo\nFramebuffer: firmware 1920x1080 xrgb8888\n"
@@ -50,6 +58,16 @@ class PlatformProofTest(unittest.TestCase):
         checker["hdmi"](uart)
         with self.assertRaises(ValueError):
             checker["hdmi"](uart.replace("1920x1080", "800x600"))
+        full = uart
+        for command, label in (("usbkbd", "USB keyboard console="), ("usbmouse", "USB mouse=")):
+            for state in ("active port=2", "waiting on USB2 root or hub port", "active port=2.3"):
+                full += f"> {command}\n{label}{state}\n"
+        full += ("> echo usb-keyboard-reconnected\nusb-keyboard-reconnected\n"
+                 "> desktop stats\nDesktop frames=2 pixels=10 refresh_hz=30\n> desktop off\n"
+                 "> datacheck\nPASS: OurFS v7 inode reachability, extent ownership and allocation bitmap.\n")
+        checker["hdmi"](full, require_input=True)
+        with self.assertRaises(ValueError):
+            checker["hdmi"](full.replace("frames=2", "frames=1"), require_input=True)
 
     def test_zero2w_uart_identity(self):
         uart = (BOOT.replace("rpi5-header", "rpi_zero2w") +

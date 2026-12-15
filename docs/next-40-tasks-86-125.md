@@ -240,6 +240,10 @@ explicitly approved backup or erase plan.
 
 Start 121 on the existing USB test setup. Task 122 uses the emulator scenario
 from 107. Tasks 123–125 can run independently as equipment becomes available.
+The [current-image Pi 5 runbook](pi5-release-handoff.md) gives the capture
+sequence and offline checks for all five tasks. Prior Pi captures and QEMU
+results establish regression baselines. Sign-off on this image requires
+new physical captures.
 Physical Zero 2 W acceptance remains on the
 [hardware roadmap](consolidation-roadmap.md).
 

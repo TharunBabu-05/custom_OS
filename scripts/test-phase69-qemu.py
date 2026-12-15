@@ -86,7 +86,8 @@ def run_sdhci_and_nvme(kernel: Path) -> None:
     print("PASS: QEMU sdhci-pci + sd-card write/flush/recovery and NVMe shared core verified with intact disk digests.")
 
 
-def run_cut_recovery(kernel: Path) -> None:
+def run_cut_recovery(kernel: Path, host_compiler: Path | None) -> None:
+    offline_fsck = runpy.run_path(str(ROOT / "scripts/verify-p2-platform.py"))["offline_fsck"]
     digest = hashlib.sha256(bytes((i * 29 + 7) & 255 for i in range(4096))).hexdigest()
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
         for medium in ("sd", "nvme"):
@@ -105,16 +106,19 @@ def run_cut_recovery(kernel: Path) -> None:
                     timer(guest)
                     guest.check(f"{medium}cut recover", f"PASS: storage cut {action} {medium} sha256={digest}")
                     check_clean_claims(guest)
+            if host_compiler:
+                offline_fsck(image, host_compiler)
     print("PASS: SD and NVMe survived QEMU termination with a durable redo journal and matching payload hashes.")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel", type=Path, default=DEFAULT_KERNEL)
+    parser.add_argument("--host-compiler", type=Path, help="Also check the recovered images with offline fsck")
     args = parser.parse_args()
     run_gpio_and_watchdog(args.kernel)
     run_sdhci_and_nvme(args.kernel)
-    run_cut_recovery(args.kernel)
+    run_cut_recovery(args.kernel, args.host_compiler)
 
 
 if __name__ == "__main__":

@@ -72,7 +72,7 @@ jobs:
           & scripts/test-tasks-qemu.ps1 -Handoff
           & scripts/test-image-archive.ps1
           & scripts/build.ps1 -Target rpi_zero2w -KeepBuildFiles
-          python scripts/test-phase69-qemu.py
+          python scripts/test-phase69-qemu.py --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-phase70-qemu.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

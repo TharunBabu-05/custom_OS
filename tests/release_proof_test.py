@@ -1,8 +1,10 @@
+import hashlib
 import runpy
 from pathlib import Path
 import unittest
 
-verify = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/pi5-release-proof.py"))["verify"]
+checker = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/pi5-release-proof.py"))
+verify, lifecycle = checker["verify"], checker["verify_lifecycle"]
 HASH = "1" * 64
 RELEASE = {"target": "pi5", "source": {"revision": "a" * 40, "working_tree_modified": True},
            "boot_kernels": {"1": HASH, "4": HASH}}
@@ -71,3 +73,37 @@ class ReleaseProofTest(unittest.TestCase):
             first, tail = CAPTURE.rsplit(old, 1)
             with self.subTest(old=old), self.assertRaises(ValueError):
                 verify(first+new+tail, RELEASE, "B", "1", "sentinel")
+
+    def test_release_lifecycle_needs_each_firmware_transition_and_sentinel(self):
+        sentinel = hashlib.sha256(b"sentinel\n").hexdigest()
+
+        def boot(partition, tryboot, status):
+            return (f"OurOS: AArch64 kernel booted\nBuild commit=aaaaaaa-dirty\n"
+                    f"Board=rpi5-header entered EL2 running EL1\nFirmware boot source: USB mass storage.\n"
+                    f"> bootslot\nFirmware boot partition={partition} tryboot={tryboot}\n"
+                    f"Mounted /boot partition={partition} source=firmware\n> osstatus\nOS slots: state={status}\n"
+                    f"> datacheck\nPASS: OurFS v7 inode reachability, extent ownership and allocation bitmap.\n"
+                    f"> appshell\nuser:/$ sha256 /boot/OUROS.IMG {HASH}\n{HASH}  /boot/OUROS.IMG\n"
+                    f"user:/$ sha256 /data/acceptance.txt {sentinel}\n{sentinel}  /data/acceptance.txt\n"
+                    "user:/$ exit\nEL0 processes: cleanup=restored\n")
+
+        def upgrade(seq, active, pending):
+            return (f"> osupgrade boot /exchange/REL{seq}.ORB\nOS slots: state=trial active={active} "
+                    f"gen=3 pending={pending} attempts=1 staged_seq={seq}\n")
+
+        reboot = "\nReboot: storage synchronized and idle.\n> RP1_UART 0000001c00030000\n"
+        capture = (boot(1, 0, "steady active=A active_seq=1") + upgrade(2, "A", "B") + "> reboot tryboot" + reboot +
+                   boot(4, 1, "trial active=A active_seq=1 gen=5 pending=B attempts=0 staged_seq=2") +
+                   "> appterm 10 /boot/HELLO.ELF\nHello from an OurOS EL0 application.\nprocess=0 state=exited code=0\n"
+                   "> oscommit boot\nOS boot slot committed: OS slots: state=steady active=B active_seq=2\n"
+                   "> reboot" + reboot +
+                   boot(4, 0, "steady active=B active_seq=2") + upgrade(3, "B", "A") + "> reboot tryboot" + reboot +
+                   boot(1, 1, "trial active=B active_seq=2 gen=11 pending=A attempts=0 staged_seq=3") +
+                   "> sync\nData cache flushed.\n> watchdog arm 10000\nWatchdog armed.\n> RP1_UART 0000001c00030000\n" +
+                   boot(4, 0, "recovered active=B active_seq=2"))
+        self.assertEqual(lifecycle(capture, RELEASE, "sentinel"), sentinel)
+        for old, new in (("state=recovered", "state=steady"), (" source=firmware", " source=qemu-override"),
+                         ("Watchdog armed.\n", "Watchdog armed.\n> reboot\n"),
+                         (f"{sentinel}  /data/", f"{HASH}  /data/"), ("staged_seq=3", "staged_seq=2")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                lifecycle(capture.replace(old, new, 1), RELEASE, "sentinel")

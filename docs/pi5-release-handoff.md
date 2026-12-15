@@ -1,0 +1,124 @@
+# Raspberry Pi 5 release handoff
+
+Use the [Pi 5 A/B handoff ZIP](../image_files/OurOS-Pi5-header-AB-physical-handoff.zip)
+and its [detached manifest](../image_files/OurOS-Pi5-header-AB-physical-handoff.manifest.json).
+The factory sequence below starts at slot A, sequence 1. Flashing replaces the USB drive's
+contents. If this is your only boot drive, back it up before flashing. Start
+the UART capture before powering on the Pi. Use a new log for each test and
+enter monitor commands at the `>` prompt.
+
+```powershell
+New-Item -ItemType Directory -Force build/pi5-handoff | Out-Null
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/serial-console.ps1 -Port COM3 -Log build/pi5-handoff/ab.txt
+```
+
+## USB A/B cold boot, commit and watchdog fallback
+
+For each of the five boots below, run the following monitor checks. If EL0
+started automatically, enter `exit` first. If storage is not mounted, run
+`storageinit` and `datainit` before the checks.
+
+```text
+bootslot
+osstatus
+datacheck
+appshell
+```
+
+In the shell, run these commands and substitute the current partition's
+`boot_kernels` SHA-256 from the detached manifest for `KERNEL_SHA256`.
+Use the following PowerShell commands to generate both exact shell commands.
+
+```powershell
+$manifestPath = 'image_files/OurOS-Pi5-header-AB-physical-handoff.manifest.json'
+$release = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
+$partition = '1' # Use '4' for slot B.
+$sentinel = "ouros-release-acceptance-sentinel`n"
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $digest = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($sentinel))).Replace('-', '').ToLowerInvariant()
+}
+finally { $sha.Dispose() }
+"sha256 /boot/OUROS.IMG $($release.boot_kernels.$partition)"
+"sha256 /data/acceptance.txt $digest"
+```
+
+Enter both generated commands and then `exit`. Check the firmware partition
+and the mounted `/boot` partition separately.
+
+| Boot | Expected firmware and mounted slot | Installer state | Action after the common checks |
+| --- | --- | --- | --- |
+| Cold boot | Partition 1, A, `tryboot=0` | Steady at sequence 1 | Run `exchange on` and `cat /exchange/TRUST.TXT`. Run `pkgtrust` with the printed fingerprint, then `osupgrade boot /exchange/REL2.ORB` and `reboot tryboot`. |
+| Healthy trial | Partition 4, B, `tryboot=1` | Active A, pending B, staged sequence 2 | Run `appterm 10 /boot/HELLO.ELF`. After it exits successfully, run `oscommit boot` and `reboot`. |
+| Committed boot | Partition 4, B, `tryboot=0` | Steady at sequence 2 | Run `exchange on` and enroll the same fingerprint from `/exchange/TRUST.TXT` for this boot. Run `osupgrade boot /exchange/REL3.ORB` and `reboot tryboot`. |
+| Uncommitted trial | Partition 1, A, `tryboot=1` | Active B, pending A, staged sequence 3 | Run `sync` and `watchdog arm 10000`. Leave the Pi powered and keep recording until it resets. |
+| Recovered boot | Partition 4, B, `tryboot=0` | Recovered at sequence 2 | Finish the common checks, then close the UART console. |
+
+```powershell
+python scripts/pi5-release-proof.py build/pi5-handoff/ab.txt "$manifestPath" --lifecycle
+```
+
+## Ethernet and Wi-Fi failover
+
+Use the [same-destination route sequence](p2-wired-acceptance.md#route-selection).
+Choose one echo host reachable through both gateways. A direct cable with
+just the DHCP fixture cannot provide that path. Write the UART log to
+`build/pi5-handoff/routes.txt`. On the echo host, run the following command
+before each of the three half-close tests, updating `$piSource` to match that
+phase's `netroute` output. Set `$peer` to the echo server's IPv4 address.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tcp-echo.ps1 -BindAddress $peer -PeerAddress $piSource -Port 4041 -WaitForClientFin | Tee-Object -FilePath build/pi5-handoff/echo-host.txt -Append
+```
+
+Use a separate host terminal for the held connection. Run the same echo
+script with `-Hold -TimeoutSeconds 35` in place of `-WaitForClientFin`.
+Pull Ethernet when TCPCHK prints its connected marker. Let the hold
+listener exit before starting the next echo on port 4041. Keep the DHCP
+service running while reconnecting and wait for a fresh wired lease.
+
+```powershell
+python scripts/verify-p2-platform.py routes build/pi5-handoff/routes.txt --peer $peer --host build/pi5-handoff/echo-host.txt
+```
+
+## Spare microSD and NVMe recovery
+
+Use the [marked spare-media procedure](p2-platform-acceptance.md#sd-and-nvme-interrupted-write-recovery).
+Keep the Pi booting from USB. Use a dedicated microSD or an NVMe behind a
+firmware-enabled Pi 5 M.2 HAT, and back up any content before writing the
+fixture. Only interrupt power after the `CUT READY` and flush lines.
+
+On the recovery boot, capture `resinfo` before recovery and again after it.
+For SD, run `sdcut recover` between the two samples. For NVMe, run
+`pcienvme attach`, `nvmecut recover` and `pcienvme detach` between them.
+After shutdown, save a read-only raw copy of the recovered spare using your
+disk-imaging tool. A copy of its first 2 MiB is sufficient. Keep the MBR
+and partition bytes in the copy. Replay evidence and inspect the copy
+without repair or further replay.
+
+```powershell
+$compiler = '.dist/host-gcc15/mingw64/bin/gcc.exe'
+python scripts/verify-p2-platform.py sd build/pi5-handoff/sd-cut.txt build/pi5-handoff/sd-reboot.txt --disk build/pi5-handoff/sd-readback.img --host-compiler $compiler
+python scripts/verify-p2-platform.py nvme build/pi5-handoff/nvme-cut.txt build/pi5-handoff/nvme-reboot.txt --disk build/pi5-handoff/nvme-readback.img --host-compiler $compiler
+```
+
+## HDMI, keyboard and mouse
+
+Run the [1080p framebuffer sequence](p2-platform-acceptance.md#hdmi-desktop-at-19201080)
+through the first `desktop stats`. Leave the desktop running. Use
+`usbkbd auto` and `usbmouse auto` to enable input if needed. For each device,
+capture a status sample while active, another while unplugged, and a third
+after reconnect. Use `usbkbd` for the keyboard and `usbmouse` for the mouse.
+Type `echo usb-keyboard-reconnected` on the USB keyboard. Move and click
+with the mouse while recording the display. Record wheel behavior if the
+mouse reports a wheel in boot protocol. Finish with
+`desktop stats`, `desktop off` and `datacheck`.
+
+```powershell
+python scripts/verify-p2-platform.py hdmi build/pi5-handoff/hdmi.txt --visual build/pi5-handoff/hdmi.mp4
+```
+
+Review the video for 1080p output, visible pointer and keyboard interaction,
+and redraw after reconnect. The replay tool checks the UART and verifies
+that the visual file exists. Save the original evidence with the manifest
+revision and image hash before updating the proof index.
