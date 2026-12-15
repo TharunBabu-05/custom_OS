@@ -54,6 +54,7 @@ bool platform_storage_attach(struct block_device *device,uintptr_t dtb);
 enum block_result platform_storage_quiesce(void);
 void platform_storage_info(void);
 void storage_setup(const char *board,uintptr_t dtb);
+void storage_set_rescue(void);
 bool storage_mount_boot(void);
 bool storage_mount_data(void);
 bool storage_boot_device(struct block_device *out);

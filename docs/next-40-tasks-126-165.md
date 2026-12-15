@@ -55,6 +55,9 @@ separate VirtIO pointer fixture in `test-qemu-devices.py --only desktop`.
 Use 131 to capture the starting state, 132 as the backup input, and 134 to
 exercise the recovery steps in 135.
 
+See the [Pi 5 recovery guide](pi5-disaster-recovery.md) for the inventory,
+logical backup, signed migration and read-only rescue procedures.
+
 ## Batch 28 · OurFS maintenance under load
 
 | ID | Task | Acceptance |

@@ -265,8 +265,10 @@ def generate(source, target, acceptance=False):
                 a.contents(b"OUROS   IMG") != b.contents(b"OUROS   IMG") or
                 a.contents(b"CONFIG  TXT") != b.contents(b"CONFIG  TXT") or
                 b"ouros.startup=resc" not in b.contents(b"CMDLINE TXT").split() or
-                shared.find(b"OUROS   IMG") is not None or
-                read(out,data_start,data_length) != read(src,data_start,data_length)):
+                shared.find(b"OUROS   IMG") is not None or any(
+                    read(out,data_start+offset,min(2048,data_length-offset)) !=
+                    read(src,data_start+offset,min(2048,data_length-offset))
+                    for offset in range(0,data_length,2048))):
             raise ValueError("image contents failed verification")
         for vol,label in ((a,b"OUROSA     "),(b,b"OUROSB     "),(shared,b"OUROSEXCHNG")):
             if any(read(out,vol.start+i)[71:82] != label for i in (0,6)):

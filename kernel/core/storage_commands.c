@@ -21,6 +21,8 @@
 #include "user_abi.h"
 #include "installer.h"
 static struct block_device disk;
+static struct block_device rescue_disk;
+static bool rescue_mode,trial_reconcile_failed;
 static struct ourfs_v7_scrub scrub;
 static struct storage_crypt encrypted;
 static bool attached;
@@ -34,6 +36,7 @@ static unsigned char wifi_mac[6];
 static bool have_wifi_mac;
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a; ++b; } return *a==*b; }
 static bool begins(const char *a,const char *b) { while (*b) { if (*a++!=*b++) { return false; } }return true; }
+void storage_set_rescue(void) { rescue_mode=true; }
 static const char digits[]="0123456789abcdef";
 static void print_digest(const unsigned char digest[32])
 {
@@ -141,7 +144,15 @@ bool storage_trial_resolve(bool healthy)
 bool storage_mount_boot(void)
 {
     if (!ramfs_get_stats().ready) { console_write("Storage mount requires an available RAM root.\n"); return false; }
-    if (!attached) { attached=platform_storage_attach(&disk,firmware_dtb); }
+    if (!attached) {
+        attached=platform_storage_attach(&disk,firmware_dtb);
+        if (attached && rescue_mode) {
+            rescue_disk=disk;
+            disk.write=NULL;
+            disk.flush=NULL;
+            disk.cached=false;
+        }
+    }
     if (!attached) {
         console_write("Storage attachment failed; /boot stays unmounted. No disk writes were issued.\n");
         platform_storage_info(); return false;
@@ -185,6 +196,7 @@ bool storage_mount_boot(void)
                 r=installer_boot_reconcile(&disk,observed,trial,true,&after);
                 if (r!=FS_OK) {
                     console_write("Release reconciliation failed: ");console_write(ramfs_error(r));console_write("\n");
+                    trial_reconcile_failed=trial || before.state==BOOT_STATE_COMMITTING;
                 } else if (trial && (before.state==BOOT_STATE_TRIAL || before.state==BOOT_STATE_ARMED) &&
                            before.pending_slot==observed &&
                            before.attempts_left && after.state==BOOT_STATE_TRIAL && !after.attempts_left) {
@@ -195,7 +207,7 @@ bool storage_mount_boot(void)
     }
     vfs_boot_info();
     attest_boot_config();
-    return vfs_boot_mounted();
+    return vfs_boot_mounted() && !trial_reconcile_failed;
 }
 static bool prepare_data_device(struct block_device *selected,bool *crypt_out)
 {
@@ -250,13 +262,25 @@ static const char *bank_state(enum persist_bank_state state)
     };
     return states[state];
 }
-static void data_repair(void)
+static void data_repair(bool explicit_rescue)
 {
     if (!attached || !vfs_boot_mounted()) { console_write("Run storageinit before datarepair.\n");return; }
+    if (rescue_mode && (!explicit_rescue || vfs_data_mounted())) {
+        console_write("Rescue repair requires 'rescue repair' before mounting /data.\n");return;
+    }
     if (vfs_data_mounted() && !vfs_data_v7()) { console_write("Data repair requires an OurFS v7 partition.\n");return; }
     struct block_device selected=disk;
     bool crypt=false;
     if (!vfs_data_mounted() && !prepare_data_device(&selected,&crypt)) { return; }
+    if (rescue_mode) {
+        if (crypt) {
+            encrypted.raw=rescue_disk;
+            encrypted.raw.cached=false;
+            selected=storage_crypt_device(&encrypted);
+        } else {
+            selected=rescue_disk;
+        }
+    }
     struct ourfs_v7_repair_report report;
     enum fs_result r=vfs_data_v7_repair(vfs_data_mounted() ? NULL : &selected,&report);
     if (crypt) { keyring_disk_clear();crypto_wipe(&encrypted,sizeof(encrypted)); }
@@ -272,6 +296,31 @@ static void data_repair(void)
     console_write(" extent_errors_cleared=");console_u64(report.extent_errors_cleared);
     console_write(" bitmap_fixed=");console_u64(report.bitmap_fixed);
     console_write(").\n");
+}
+
+static void rescue_export(const char *text)
+{
+    if (!attached || !disk.capacity_known) { console_write("Run storageinit before rescue export.\n");return; }
+    uint64_t lba=0;
+    for (const char *p=text;*p;++p) {
+        if (*p<'0' || *p>'9' || lba>(UINT64_MAX-(unsigned)(*p-'0'))/10) {
+            console_write("Usage: rescue export LBA\n");return;
+        }
+        lba=lba*10+(unsigned)(*p-'0');
+    }
+    unsigned char sector[512],digest[32];
+    if (!*text || lba>=disk.sectors || block_read(&disk,lba,sector)!=BLOCK_OK) {
+        console_write("Rescue export could not read that sector.\n");return;
+    }
+    console_write("RESCUE-LBA=");console_u64(lba);console_write("\n");
+    for (unsigned i=0;i<sizeof(sector);++i) {
+        if (!(i%32)) { console_write("RESCUE-DATA "); }
+        console_putc(digits[sector[i]>>4]);console_putc(digits[sector[i]&15]);
+        if (i%32==31) { console_write("\n"); }
+    }
+    struct sha256 hash;
+    sha256_init(&hash);sha256_update(&hash,sector,sizeof(sector));sha256_final(&hash,digest);
+    console_write("RESCUE-SHA256 ");print_digest(digest);console_write("\n");
 }
 static void data_scrub(void)
 {
@@ -406,7 +455,9 @@ bool storage_command(const char *line)
     if (same(line,"datacheck")) { data_check();return true; }
     if (same(line,"datascrub reset")) { scrub=(struct ourfs_v7_scrub){0};console_write("Data scrub reset.\n");return true; }
     if (same(line,"datascrub")) { data_scrub();return true; }
-    if (same(line,"datarepair")) { data_repair();return true; }
+    if (same(line,"datarepair")) { data_repair(false);return true; }
+    if (rescue_mode && same(line,"rescue repair")) { data_repair(true);return true; }
+    if (rescue_mode && begins(line,"rescue export ")) { rescue_export(line+14);return true; }
     if (same(line,"datacut")) {
         enum fs_result result=vfs_data_interruption_test();
         if (result==FS_OK) {

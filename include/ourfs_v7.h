@@ -50,6 +50,8 @@ enum fs_result ourfs_v7_format(const struct block_device *,uint64_t first,uint64
 struct ourfs_v7_mutation;
 enum fs_result ourfs_v7_file_id(const struct ourfs_v7_volume *,const char *,unsigned *);
 enum fs_result ourfs_v7_read_inode(const struct ourfs_v7_volume *,unsigned,uint64_t,void *,size_t,size_t *);
+/* Read one aligned logical block and distinguish a hole from allocated zeros. */
+enum fs_result ourfs_v7_read_block(const struct ourfs_v7_volume *,unsigned,uint64_t,void *,size_t *,bool *);
 enum fs_result ourfs_v7_patch_inode(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,
                                   unsigned,uint32_t,uint32_t,const void *,size_t);
 enum fs_result ourfs_v7_unlink_open(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,bool,bool);

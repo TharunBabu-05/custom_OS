@@ -232,7 +232,8 @@ static void startup(bool record,bool report)
 /* Run once on an observed trial before starting the interactive shell. */
 static bool trial_health(const char *board,uintptr_t dtb)
 {
-    if (!storage_mount_boot() || !storage_trial_partition()) { return true; }
+    if (!storage_mount_boot()) { return false; }
+    if (!storage_trial_partition()) { return true; }
     console_write("Trial health: checking mounted storage and EL0 shell.\n");
     bool storage_ok=storage_mount_data() && vfs_data_v7() && vfs_data_v7_check()==FS_OK;
     struct app_args args;
@@ -621,6 +622,8 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
 #endif
     }
     namespace_init(board.name);
+    bool rescue=boot_requested(dtb,"ouros.startup=","rescue");
+    if (rescue) { storage_set_rescue(); }
     storage_setup(board.name,dtb);
     gpio_setup(board.name,dtb);
     watchdog_setup(board.name,dtb);
@@ -629,11 +632,14 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     usb_setup(board.name,dtb,board.uart_base);
     boot_mark("device-setup",true);
     bool report=boot_requested(dtb,"ouros.bootstats=","on");
-    bool healthy=!boot_requested(dtb,"ouros.trialhealth=","auto") || trial_health(board.name,dtb);
-    if (healthy && boot_requested(dtb,"ouros.startup=","shell")) {
+    bool healthy=rescue || !boot_requested(dtb,"ouros.trialhealth=","auto") || trial_health(board.name,dtb);
+    if (healthy && !rescue && boot_requested(dtb,"ouros.startup=","shell")) {
         startup(true,report);
     } else {
-        if (boot_requested(dtb,"ouros.startup=","resc")) {
+        if (rescue) {
+            console_write("OurOS rescue monitor: boot disk read-only; release reconciliation disabled.\n"
+                          "Use storageinit, osstatus, datainit, rescue export LBA or rescue repair.\n");
+        } else if (boot_requested(dtb,"ouros.startup=","resc")) {
             console_write("OurOS recovery monitor. Use storageinit, datainit, datacheck or help for package commands.\n");
         }
         console_write("Storage is opt-in: storageinit attempts read-only FAT32 at /boot.\n");

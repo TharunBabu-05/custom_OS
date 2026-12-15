@@ -924,7 +924,7 @@ static enum fs_result read_leaf_sector(const struct ourfs_v7_volume *v,const uns
                                        uint64_t min_logical,uint64_t max_end,bool in_tree,
                                        uint64_t file_blocks,uint64_t length,
                                        uint64_t offset,size_t bytes,unsigned char *output,
-                                       uint64_t *prior_inout,bool *done_out)
+                                       uint64_t *prior_inout,bool *done_out,bool *allocated)
 {
     if (same(leaf,idx_magic,sizeof(idx_magic))) { return FS_CORRUPT; }
     if (in_tree && get64(leaf)!=0) { return FS_CORRUPT; }
@@ -950,6 +950,7 @@ static enum fs_result read_leaf_sector(const struct ourfs_v7_volume *v,const uns
         uint64_t at=offset>first ? offset : first;
         uint64_t end=prior==file_blocks ? length : prior*V7_BLOCK_BYTES;
         if (end>offset+bytes) { end=offset+bytes; }
+        if (allocated) { *allocated=true; }
         if (checked) {
             enum fs_result r=checked_block_slice(v,physical,row+24,true,first,at,end,output,offset);
             if (r!=FS_OK) { return r; }
@@ -973,7 +974,7 @@ static enum fs_result read_leaf_sector(const struct ourfs_v7_volume *v,const uns
 static enum fs_result read_index_tree(const struct ourfs_v7_volume *v,const unsigned char *sector,
                                       uint64_t file_blocks,uint64_t length,uint64_t offset,size_t bytes,
                                       unsigned char *output,uint64_t expected_first,uint64_t max_end,
-                                      bool check_first,uint64_t expected_level,bool check_level)
+                                      bool check_first,uint64_t expected_level,bool check_level,bool *allocated)
 {
     unsigned level=0,count=0;
     enum fs_result r=parse_index_header(v,sector,expected_first,max_end,check_first,
@@ -996,9 +997,9 @@ static enum fs_result read_index_tree(const struct ourfs_v7_volume *v,const unsi
         if (level==1) {
             uint64_t ignored=c_first;
             bool done=false;
-            r=read_leaf_sector(v,child,c_first,c_end,true,file_blocks,length,offset,bytes,output,&ignored,&done);
+            r=read_leaf_sector(v,child,c_first,c_end,true,file_blocks,length,offset,bytes,output,&ignored,&done,allocated);
         } else {
-            r=read_index_tree(v,child,file_blocks,length,offset,bytes,output,c_first,c_end,true,level-1,true);
+            r=read_index_tree(v,child,file_blocks,length,offset,bytes,output,c_first,c_end,true,level-1,true,allocated);
         }
         if (r!=FS_OK) { return r; }
     }
@@ -1013,8 +1014,9 @@ enum fs_result ourfs_v7_file_id(const struct ourfs_v7_volume *v,const char *path
 }
 
 static enum fs_result read_file_inode(const struct ourfs_v7_volume *v,const unsigned char *inode,
-                                      uint64_t offset,void *buffer,size_t capacity,size_t *count)
+                                      uint64_t offset,void *buffer,size_t capacity,size_t *count,bool *allocated)
 {
+    if (allocated) { *allocated=false; }
     if (!count || (capacity && !buffer)) { return FS_BAD_ARGUMENT; }
     *count=0;
     if (get64(inode)!=V7_REGULAR && get64(inode)!=V7_STAGED_REGULAR) { return FS_IS_DIR; }
@@ -1030,13 +1032,13 @@ static enum fs_result read_file_inode(const struct ourfs_v7_volume *v,const unsi
     unsigned char root[OURFS_V7_SECTOR];
     if (read_block(v,extent,root)!=FS_OK) { return FS_IO; }
     if (same(root,idx_magic,sizeof(idx_magic))) {
-        r=read_index_tree(v,root,file_blocks,length,offset,bytes,output,0,file_blocks,false,0,false);
+        r=read_index_tree(v,root,file_blocks,length,offset,bytes,output,0,file_blocks,false,0,false,allocated);
     } else {
         uint64_t prior=0,walked=0;
         bool done=false;
         for (;;) {
             if (++walked>v->blocks) { r=FS_CORRUPT;break; }
-            r=read_leaf_sector(v,root,0,file_blocks,false,file_blocks,length,offset,bytes,output,&prior,&done);
+            r=read_leaf_sector(v,root,0,file_blocks,false,file_blocks,length,offset,bytes,output,&prior,&done,allocated);
             if (r!=FS_OK || done) { break; }
             extent=get64(root);
             if (!extent) { break; }
@@ -1057,7 +1059,7 @@ enum fs_result ourfs_v7_read(const struct ourfs_v7_volume *v,const char *path,ui
     enum fs_result r=lookup(v,path,&id,inode);
     if (r!=FS_OK) { return r; }
     if (!allows(v,inode,0400)) { return FS_ACCESS; }
-    return read_file_inode(v,inode,offset,buffer,capacity,count);
+    return read_file_inode(v,inode,offset,buffer,capacity,count,NULL);
 }
 
 enum fs_result ourfs_v7_read_inode(const struct ourfs_v7_volume *v,unsigned id,uint64_t offset,
@@ -1065,7 +1067,16 @@ enum fs_result ourfs_v7_read_inode(const struct ourfs_v7_volume *v,unsigned id,u
 {
     unsigned char inode[OURFS_V7_SECTOR];
     enum fs_result r=inode_at(v,id,inode);
-    return r==FS_OK ? read_file_inode(v,inode,offset,buffer,capacity,count) : r;
+    return r==FS_OK ? read_file_inode(v,inode,offset,buffer,capacity,count,NULL) : r;
+}
+
+enum fs_result ourfs_v7_read_block(const struct ourfs_v7_volume *v,unsigned id,uint64_t offset,
+                                  void *buffer,size_t *count,bool *allocated)
+{
+    if (offset%V7_BLOCK_BYTES || !allocated || !buffer) { return FS_BAD_ARGUMENT; }
+    unsigned char inode[OURFS_V7_SECTOR];
+    enum fs_result result=inode_at(v,id,inode);
+    return result==FS_OK ? read_file_inode(v,inode,offset,buffer,V7_BLOCK_BYTES,count,allocated) : result;
 }
 
 enum fs_result ourfs_v7_scrub_step(const struct ourfs_v7_volume *v,struct ourfs_v7_scrub *cursor,void *block)
@@ -1087,7 +1098,7 @@ enum fs_result ourfs_v7_scrub_step(const struct ourfs_v7_volume *v,struct ourfs_
     if (extent!=cursor->extent) { cursor->offset=0;cursor->extent=extent; }
     if (get64(inode)==V7_REGULAR && extent && cursor->offset<length) {
         size_t count=0;
-        r=read_file_inode(v,inode,cursor->offset,block,V7_BLOCK_BYTES,&count);
+        r=read_file_inode(v,inode,cursor->offset,block,V7_BLOCK_BYTES,&count,NULL);
         if (r!=FS_OK) { return r; }
         cursor->offset+=count;
         if (cursor->offset<length) { return FS_OK; }
@@ -1643,7 +1654,7 @@ static enum fs_result edit_leaf(const struct extent_update *edit,const unsigned 
                 memset(work->block,0,sizeof(work->block));
                 if (edit->backing_inode && at<edit->old_size) {
                     size_t actual;
-                    r=read_file_inode(v,edit->backing_inode,at,work->block,sizeof(work->block),&actual);
+                    r=read_file_inode(v,edit->backing_inode,at,work->block,sizeof(work->block),&actual,NULL);
                 }
             }
             if (r!=FS_OK) { return r; }

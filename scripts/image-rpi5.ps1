@@ -3,12 +3,14 @@
 param([ValidateSet('debug','header')][string]$Console = 'debug',[ValidateSet(1,2,3,4,5,6)][int]$DataVersion=4,[string]$DataBackup,
       [string[]]$Repository,[switch]$SpareRecoveryTest,[switch]$WriteBack,[switch]$Uncached,[switch]$KeepBuildFiles,[switch]$BuildOnly,
       [ValidateRange(2,64)][int]$DataSizeGiB=2,[switch]$CompressBootAssets,[string[]]$TestBootFile,
-      [switch]$CrashSymbols,[switch]$OurHVGuest,[switch]$ZlibPort,[switch]$LuaPort,[string]$ExecSigningKey,[switch]$AB)
+      [switch]$CrashSymbols,[switch]$OurHVGuest,[switch]$ZlibPort,[switch]$LuaPort,[string]$ExecSigningKey,[switch]$AB,
+      [switch]$Rescue)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/rpi5-profile.ps1"
 . "$PSScriptRoot/disk-image-backups.ps1"
 . "$PSScriptRoot/reproducible.ps1"
 $extentVolume=$DataVersion -eq 6
+if ($Rescue -and ($Console -ne 'header' -or $AB)) { throw 'Use -Rescue with the separate header-console image.' }
 if ($AB -and ($extentVolume -or $SpareRecoveryTest -or $TestBootFile -or $BuildOnly)) {
     throw 'A/B distribution requires a standard v1-v5 image with no test fixtures'
 }
@@ -145,6 +147,7 @@ if ($Console -eq 'header') {
     # The default is write-back kernel text, heap and EL0 backing.
     if ($WriteBack -and $Uncached) { throw 'Choose -WriteBack or -Uncached, not both' }
     $bootArgs=if ($WriteBack) { 'ouros.startup=shell ouros.cache=wb' } elseif ($Uncached) { 'ouros.startup=shell ouros.cache=nc' } else { 'ouros.startup=shell' }
+    if ($Rescue) { $bootArgs=$bootArgs.Replace('ouros.startup=shell','ouros.startup=rescue') }
     if ($ExecSigningKey) { $bootArgs+=' ouros.enforce_sig=1' }
     [IO.File]::WriteAllText((Join-Path $files 'CMDLINE.TXT'),$bootArgs+[char]10,[Text.Encoding]::ASCII)
     $quickStart=@'
@@ -154,6 +157,12 @@ CMDLINE.TXT selects the startup shell. In the shell, use help or df.
 Use exit to reach the monitor, then startup to relaunch the shell.
 HDMI text and supported USB boot keyboards are available when detected.
 '@
+    if ($Rescue) {
+        $quickStart=@'
+Connect the 3.3 V header UART to the Pi. Leave adapter power pins disconnected.
+CMDLINE.TXT selects the read-only rescue monitor. Use storageinit and osstatus.
+'@
+    }
 } else {
     if ($ExecSigningKey) {
         [IO.File]::WriteAllText((Join-Path $files 'CMDLINE.TXT'),"ouros.enforce_sig=1`n",[Text.Encoding]::ASCII)
@@ -225,6 +234,7 @@ $reserved=32; $fatSectors=2048; $clusters=$total-$reserved-2*$fatSectors
 if ($clusters -lt 65525 -or ($clusters+2)*4 -gt $fatSectors*$sector) { throw 'Invalid FAT32 geometry' }
 $dataLba=$start+$reserved+2*$fatSectors
 $imageName=if ($DataVersion -eq 5) { $piProfile.Image.Replace('.img','-extents-v5.img') } else { $piProfile.Image }
+if ($Rescue) { $imageName=$imageName.Replace('.img','-rescue.img') }
 $image=Join-Path $out $imageName
 $temporary=Join-Path $work 'disk.img'
 function Put16([byte[]]$Buffer,[int]$Offset,[uint16]$Value) { [BitConverter]::GetBytes($Value).CopyTo($Buffer,$Offset) }
@@ -356,6 +366,7 @@ $manifest=[ordered]@{board='Raspberry Pi 5 Model B';status='EXPERIMENTAL';
     bytes=[long]$diskSectors*$sector;partition_lba=$start;partition_sectors=$total;fat='FAT32';
     asset_revision=$assets.revision;wifi_revision=$WifiAssets.revision;console=$Console;files=$records;sdk_directory='SDK';library_directory='LIB';
     data_format=$DataVersion;data_lba=$dataStart;data_sectors=$dataSectors}
+if ($Rescue) { $manifest.startup_profile='rescue' }
 if ($extentVolume) {
     $manifest.data_entries=@()
     $manifest.spare_recovery_test=[bool]$SpareRecoveryTest
@@ -370,7 +381,7 @@ $manifestPath=Join-Path $work 'image-manifest.json'
 $manifest | ConvertTo-Json -Depth 6 | Set-Content -Encoding ASCII $manifestPath
 & "$PSScriptRoot/verify-rpi5-image.ps1" -Image $temporary -Manifest $manifestPath
 if ($extentVolume) {
-    $name=if ($SpareRecoveryTest) { 'OurOS-Pi5-v6-spare.img' } else { 'OurOS-Pi5-v6.img' }
+    $name=if ($Rescue) { 'OurOS-Pi5-v6-rescue.img' } elseif ($SpareRecoveryTest) { 'OurOS-Pi5-v6-spare.img' } else { 'OurOS-Pi5-v6.img' }
     $verifiedImage=Join-Path $work $name
     [IO.File]::Move($temporary,$verifiedImage)
     Write-Output "IMAGE: $verifiedImage"
@@ -387,7 +398,7 @@ if ($AB) {
 }
 if ($BuildOnly) { Write-Output "IMAGE: $temporary";return }
 # The two-file startup update cannot carry the signed EL0 binaries.
-if ($Console -eq 'header' -and !$ExecSigningKey) {
+if ($Console -eq 'header' -and !$ExecSigningKey -and !$Rescue) {
     $update=Join-Path $work 'OurOS-startup-boot-update.zip'
     $bootFiles=@((Join-Path $files 'OUROS.IMG'),(Join-Path $files 'CMDLINE.TXT'))
     Write-OurOSZip $update @($bootFiles | ForEach-Object { Get-Item -LiteralPath $_ })

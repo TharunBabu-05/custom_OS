@@ -24,6 +24,7 @@ enum {
     INSTALLER_MIN_FAT_SECTORS=66688,
     INSTALLER_DIRECTORY_DEPTH=6
 };
+enum { MIGRATION_NONE, MIGRATION_ADDITIVE, MIGRATION_AFTER_HEALTH };
 
 static uint16_t u16_le(const unsigned char *p) { return (uint16_t)p[0]|((uint16_t)p[1]<<8); }
 static uint32_t u32_le(const unsigned char *p)
@@ -121,10 +122,12 @@ static enum fs_result state_from_sector(const unsigned char sector[SLOT_STATE_SE
     };
     memcpy(st.active_digest,sector+48,32);
     memcpy(st.staged_digest,sector+80,32);
+    st.migration=sector[112];
     if (st.version!=1 || st.state>BOOT_STATE_ARMED || !st.generation || !st.active_sequence ||
         (st.active_slot!=1 && st.active_slot!=4) ||
         (st.staged_slot && st.staged_slot!=1 && st.staged_slot!=4) ||
-        (st.pending_slot && st.pending_slot!=1 && st.pending_slot!=4)) {
+        (st.pending_slot && st.pending_slot!=1 && st.pending_slot!=4) ||
+        st.migration>MIGRATION_AFTER_HEALTH) {
         return FS_CORRUPT;
     }
     if ((st.state==BOOT_STATE_TRIAL || st.state==BOOT_STATE_COMMITTING || st.state==BOOT_STATE_ARMED) &&
@@ -147,6 +150,7 @@ static void state_to_sector(const struct installer_slot_state *st,unsigned char 
     put32_le(sector+40,st->staged_sequence);put32_le(sector+44,st->last_error);
     memcpy(sector+48,st->active_digest,32);
     memcpy(sector+80,st->staged_digest,32);
+    sector[112]=(unsigned char)st->migration;
     sha256_sum(sector,SLOT_STATE_BODY,sector+SLOT_STATE_BODY);
 }
 
@@ -303,7 +307,7 @@ struct release_entry {
 };
 struct parsed_release {
     uint32_t sequence;
-    unsigned arch,count;
+    unsigned arch,count,migration;
     struct release_entry entries[PACKAGE_RELEASE_FILES];
     bool has_kernel;
     unsigned char kernel_digest[32];
@@ -351,6 +355,11 @@ static enum fs_result parse_release_bundle(const unsigned char *raw,size_t bytes
             }
             out->has_kernel=true;
             memcpy(out->kernel_digest,e->digest,32);
+        }
+        if (same_nocase(e->path,"MIGRATE.BIN")) {
+            if (e->bytes!=9 || mem_diff(e->payload,"OUROSMG1",8) ||
+                (e->payload[8]!='A' && e->payload[8]!='C')) { return FS_UNSUPPORTED; }
+            out->migration=e->payload[8]=='A' ? MIGRATION_ADDITIVE : MIGRATION_AFTER_HEALTH;
         }
     }
     return pos==signed_len ? FS_OK : FS_CORRUPT;
@@ -520,7 +529,7 @@ enum fs_result installer_install_spare(const struct block_device *target_raw,str
         rel=kmalloc(sizeof(*rel));
         if (!rel) { return FS_NO_MEMORY; }
         enum fs_result pr=parse_release_bundle(bundle,bundle_bytes,rel);
-        if (pr!=FS_OK) { (void)kfree(rel);return pr; }
+        if (pr!=FS_OK || rel->migration) { (void)kfree(rel);return pr!=FS_OK ? pr : FS_UNSUPPORTED; }
     }
     enum fs_result r=FS_OK;
     if (target_raw->sectors<225280) { r=FS_NO_SPACE;goto out; }
@@ -600,6 +609,68 @@ out:
     return r;
 }
 
+/* The first schema migrator publishes a v2 config sidecar atomically. Keeping
+ * the v1 config allows the original slot to continue reading its own schema. */
+static enum fs_result migrate_config(const struct block_device *disk,bool publish)
+{
+    unsigned char mbr[512],crypt[512];
+    if (block_read(disk,0,mbr)!=BLOCK_OK || block_read(disk,1,crypt)!=BLOCK_OK) { return FS_IO; }
+    uint64_t first=u32_le(mbr+470),sectors=u32_le(mbr+474),end=first+sectors;
+    if (!disk->capacity_known || mbr[462+4]!=0xda || first<2048 || !sectors || end>disk->sectors ||
+        mbr[510]!=0x55 || mbr[511]!=0xaa || !mem_diff(crypt,"OURCRYP1",8)) { return FS_UNSUPPORTED; }
+    for (unsigned i=0;i<4;++i) {
+        if (i==1) { continue; }
+        const unsigned char *part=mbr+446+i*16;
+        uint64_t from=u32_le(part+8),size=u32_le(part+12);
+        if (part[4] && (!size || from+size>disk->sectors || (from<end && first<from+size))) {
+            return FS_CORRUPT;
+        }
+    }
+    struct block_device device=*disk;
+    device.sectors=end;
+    device.cached=false;
+    struct ourfs_v7_volume volume;
+    enum fs_result r=ourfs_v7_volume_open(&volume,&device,first);
+    if (r!=FS_OK) { return r; }
+    if (!(volume.features&OURFS_V7_CHECKED)) { return FS_UNSUPPORTED; }
+    if (publish) {
+        r=ourfs_v7_replay(&volume.journal);
+        if (r!=FS_OK) { return r; }
+    } else {
+        bool pending;
+        r=ourfs_v7_check(&volume.journal,&pending);
+        if (r!=FS_OK || pending) { return r==FS_OK ? FS_BUSY : r; }
+    }
+    static const char prefix[]="OUROS-CONFIG-2\n",destination[]="/app-v2.conf";
+    unsigned char expected[1024+sizeof(prefix)-1],existing[sizeof(expected)+1];
+    memcpy(expected,prefix,sizeof(prefix)-1);
+    size_t length,old;
+    struct fs_metadata metadata;
+    r=ourfs_v7_metadata(&volume,"/app.conf",&metadata);
+    if (r!=FS_OK) { return r; }
+    /* v2 is a system config. Do not publish a private user's file as root-owned data. */
+    if (metadata.uid || metadata.gid || (metadata.mode&0777)!=0644) { return FS_ACCESS; }
+    if (metadata.bytes>1024) { return FS_FILE_TOO_LARGE; }
+    r=ourfs_v7_read(&volume,"/app.conf",0,expected+sizeof(prefix)-1,1024,&length);
+    if (r!=FS_OK) { return r; }
+    length+=sizeof(prefix)-1;
+    r=ourfs_v7_read(&volume,destination,0,existing,sizeof(existing),&old);
+    if (r==FS_OK) {
+        r=ourfs_v7_metadata(&volume,destination,&metadata);
+        if (r!=FS_OK) { return r; }
+        return !metadata.uid && !metadata.gid && (metadata.mode&0777)==0644 &&
+               old==length && !mem_diff(existing,expected,length) ? FS_OK : FS_EXISTS;
+    }
+    if (r!=FS_NOT_FOUND) { return r; }
+    if (!publish) { return FS_OK; }
+    volume.umask=022;
+    struct ourfs_v7_mutation *work=kmalloc(sizeof(*work));
+    if (!work) { return FS_NO_MEMORY; }
+    r=ourfs_v7_replace(&volume,work,destination,length,0,expected,length,false);
+    (void)kfree(work);
+    return r;
+}
+
 enum fs_result installer_stage_update(const struct block_device *target_raw,const unsigned char *bundle,
                                       size_t bundle_bytes,unsigned fault_after_writes)
 {
@@ -617,6 +688,10 @@ enum fs_result installer_stage_update(const struct block_device *target_raw,cons
         (void)kfree(rel);return FS_BUSY;
     }
     if (rel->sequence<=st.active_sequence) { (void)kfree(rel);return FS_ACCESS; }
+    if (rel->migration) {
+        r=migrate_config(target_raw,false);
+        if (r!=FS_OK) { (void)kfree(rel);return r; }
+    }
 
     unsigned inactive=(st.active_slot==1) ? 4u : 1u;
     if (st.state==BOOT_STATE_RECOVERED && st.last_error==FS_IO) {
@@ -633,6 +708,7 @@ enum fs_result installer_stage_update(const struct block_device *target_raw,cons
     st.pending_slot=0;
     st.attempts_left=0;
     st.staged_sequence=rel->sequence;
+    st.migration=rel->migration;
     if (rel->has_kernel) { memcpy(st.staged_digest,rel->kernel_digest,32); }
     else { memcpy(st.staged_digest,st.active_digest,32); }
     r=write_state(target,&st);
@@ -668,6 +744,10 @@ static enum fs_result finish_commit(const struct block_device *target,struct ins
     r=hash_fat_file(&volume,"/OUROS.IMG",hash,NULL);
     if (r!=FS_OK) { return r; }
     if (!crypto_equal(hash,st->staged_digest,32)) { return FS_CORRUPT; }
+    if (st->migration) {
+        r=migrate_config(target,true);
+        if (r!=FS_OK) { return r; }
+    }
     r=update_autoboot(target,st->pending_slot);
     if (r!=FS_OK) { return r; }
     st->state=st->staged_sequence==st->active_sequence ? BOOT_STATE_RECOVERED : BOOT_STATE_STEADY;
@@ -675,6 +755,7 @@ static enum fs_result finish_commit(const struct block_device *target,struct ins
     st->active_sequence=st->staged_sequence;
     memcpy(st->active_digest,hash,32);
     st->staged_slot=0;st->pending_slot=0;st->attempts_left=0;st->last_error=0;
+    st->migration=MIGRATION_NONE;
     return write_state(target,st);
 }
 
@@ -722,6 +803,7 @@ enum fs_result installer_recover(const struct block_device *target,bool resync_i
     st.staged_slot=0;
     st.pending_slot=0;
     st.attempts_left=0;
+    st.migration=MIGRATION_NONE;
     st.last_error=(prior==BOOT_STATE_STAGING) ? (uint32_t)FS_IO :
                   (prior==BOOT_STATE_TRIAL || prior==BOOT_STATE_ARMED ? (uint32_t)FS_BUSY : 0u);
     return write_state(target,&st);
@@ -741,6 +823,10 @@ enum fs_result installer_boot_reconcile(const struct block_device *device,unsign
             if (r==FS_OK) { r=installer_read_state(device,&st); }
         } else if (st.state==BOOT_STATE_TRIAL || st.state==BOOT_STATE_ARMED) {
             if (trial && booted_partition==st.pending_slot && st.attempts_left) {
+                if (st.migration==MIGRATION_ADDITIVE) {
+                    r=migrate_config(device,true);
+                    if (r!=FS_OK) { return r; }
+                }
                 st.state=BOOT_STATE_TRIAL;
                 --st.attempts_left;
                 r=write_state(device,&st);
@@ -823,6 +909,7 @@ enum fs_result installer_rollback(const struct block_device *target)
     st.state=BOOT_STATE_COMMITTING;
     st.pending_slot=st.staged_slot=other;
     st.staged_sequence=st.active_sequence;
+    st.migration=MIGRATION_NONE;
     memcpy(st.staged_digest,kdigest,32);
     r=write_state(target,&st);
     return r==FS_OK ? finish_commit(target,&st) : r;
