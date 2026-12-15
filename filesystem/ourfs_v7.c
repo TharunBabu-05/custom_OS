@@ -1068,6 +1068,35 @@ enum fs_result ourfs_v7_read_inode(const struct ourfs_v7_volume *v,unsigned id,u
     return r==FS_OK ? read_file_inode(v,inode,offset,buffer,capacity,count) : r;
 }
 
+enum fs_result ourfs_v7_scrub_step(const struct ourfs_v7_volume *v,struct ourfs_v7_scrub *cursor,void *block)
+{
+    if (!v || !cursor || !block) { return FS_BAD_ARGUMENT; }
+    if (!(v->features&OURFS_V7_CHECKED)) { return FS_UNSUPPORTED; }
+    if (cursor->done) { return FS_OK; }
+    if (!cursor->inode) { cursor->inode=1; }
+    unsigned limit=total_inodes_mut(v,NULL);
+    if (!limit) { return FS_CORRUPT; }
+    if (cursor->inode>limit) { cursor->done=true;return FS_OK; }
+    unsigned char inode[OURFS_V7_SECTOR];
+    enum fs_result r=inode_at(v,cursor->inode,inode);
+    if (r!=FS_OK) { return r; }
+    memcpy(cursor->name,inode+32,sizeof(cursor->name)-1);
+    cursor->name[sizeof(cursor->name)-1]=0;
+    uint64_t length=get64(inode+16),extent=get64(inode+24);
+    /* A replacement may change the extent root between slices. */
+    if (extent!=cursor->extent) { cursor->offset=0;cursor->extent=extent; }
+    if (get64(inode)==V7_REGULAR && extent && cursor->offset<length) {
+        size_t count=0;
+        r=read_file_inode(v,inode,cursor->offset,block,V7_BLOCK_BYTES,&count);
+        if (r!=FS_OK) { return r; }
+        cursor->offset+=count;
+        if (cursor->offset<length) { return FS_OK; }
+    }
+    ++cursor->inode;cursor->extent=0;cursor->offset=0;
+    cursor->done=cursor->inode>limit;
+    return FS_OK;
+}
+
 static enum fs_result mutation_begin(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work)
 {
     if (!v || !work || !v->device) { return FS_BAD_ARGUMENT; }

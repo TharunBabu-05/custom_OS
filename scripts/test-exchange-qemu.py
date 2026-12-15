@@ -24,7 +24,7 @@ def digest_region(disk, start, length):
     return digest.digest()
 
 
-def main(image):
+def main(image, interchange=False):
     kernel = ROOT / "build/handoff-test/kernel.elf"
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as temporary:
         disk = Path(temporary) / "exchange.img"
@@ -56,19 +56,41 @@ def main(image):
             for relative in (0, backup):
                 output.seek((exchange + relative) * SECTOR + 71)
                 output.write(b"OUROSEXCHNG")
+        if interchange:
+            from pyfatfs.PyFatFS import PyFatFS
+
+            payload = bytes(range(251))*19
+            with PyFatFS(str(disk), offset=exchange*SECTOR) as fs:
+                fs.writebytes("/Host long payload.bin", payload)
+                fs.writebytes("/Host empty file.txt", b"")
         with memory["session"](kernel, devices) as guest:
             guest.check("storageinit", "/boot: FAT32 read-only")
             memory["timer"](guest)
             guest.check("exchange on", "/exchange: FAT32 file writes enabled for this boot.")
             guest.check("appterm 20 /boot/FSCHK.ELF fat", "PASS: writable FAT32 LFN and descriptor truncation.")
             guest.wait("App resources restored")
+            if interchange:
+                guest.check("appshell", "OurOS EL0 shell")
+                guest.check('cp "/exchange/Host long payload.bin" "/exchange/OurOS copied payload.bin" && echo copied',
+                            "copied")
+                guest.check('cp "/exchange/Host empty file.txt" "/exchange/OurOS copied empty.txt" && echo copied-empty',
+                            "copied-empty")
+                guest.check('sha256 "/exchange/OurOS copied payload.bin"', sha256(payload).hexdigest())
+                guest.check("exit", "App resources restored")
             guest.check("poweroff", "Poweroff: storage synchronized and idle.")
+        if interchange:
+            with PyFatFS(str(disk), offset=exchange*SECTOR, read_only=True) as fs:
+                if (fs.readbytes("/OurOS copied payload.bin") != payload or
+                    fs.readbytes("/OurOS copied empty.txt") != b""):
+                    raise RuntimeError("Independent FAT32 readback differs from the original fixtures")
         with memory["session"](kernel, devices) as guest:
             guest.check("storageinit", "/boot: FAT32 read-only")
             guest.check("exchange on", "/exchange: FAT32 file writes enabled for this boot.")
             memory["timer"](guest)
             guest.check("appshell", "OurOS EL0 shell")
             guest.check('cat "/exchange/OurOS FAT32 sample.txt"', "FAT write")
+            if interchange:
+                guest.check('sha256 "/exchange/OurOS copied payload.bin"', sha256(payload).hexdigest())
         with disk.open("rb") as output:
             assert digest_region(output, boot * SECTOR, sectors * SECTOR) == boot_hash
             reserved, = struct.unpack_from("<H", bpb, 14)
@@ -77,8 +99,10 @@ def main(image):
             assert digest_region(output, first * SECTOR, fat_size * SECTOR) == digest_region(
                 output, (first + fat_size) * SECTOR, fat_size * SECTOR
             )
+            if interchange:
+                runpy.run_path(str(ROOT / "scripts/fsck-exchange.py"))["check"](output)
     print("PASS: explicit /exchange mount, FAT32 persistence and identical FAT mirrors; /boot bytes unchanged.")
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(strict=True))
+    main(Path(sys.argv[1]).resolve(strict=True), "--interchange" in sys.argv[2:])

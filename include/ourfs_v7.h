@@ -66,6 +66,13 @@ unsigned ourfs_v7_total_inodes(const struct ourfs_v7_volume *);
 size_t ourfs_v7_write_limit(const struct ourfs_v7_volume *);
 size_t ourfs_v7_workspace(const struct ourfs_v7_volume *);
 enum fs_result ourfs_v7_validate(const struct ourfs_v7_volume *,void *workspace,size_t);
+struct ourfs_v7_scrub {
+    unsigned inode;
+    uint64_t offset,extent;
+    char name[64];
+    bool done;
+};
+enum fs_result ourfs_v7_scrub_step(const struct ourfs_v7_volume *,struct ourfs_v7_scrub *,void *block);
 struct ourfs_v7_space { uint64_t total,reserved,allocated,free; };
 enum fs_result ourfs_v7_space_info(const struct ourfs_v7_volume *,struct ourfs_v7_space *);
 enum fs_result ourfs_v7_repair(const struct ourfs_v7_volume *,void *workspace,size_t,struct ourfs_v7_repair_report *);

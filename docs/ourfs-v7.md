@@ -22,6 +22,26 @@ mutations are root-only on checked volumes created without ownership support.
 An I/O or integrity failure during mutation fences the mount until reboot and
 journal recovery.
 
+Use `datascrub` to verify the next eight scrub steps on a checked volume.
+Each step scans an inode or verifies one logical file block through the
+normal checked extent reader. Repeat the command to resume and use
+`datascrub reset` to start over. On error the monitor prints the inode, its
+name, the logical block, and the extent root. The scrub reads published
+inodes while the system remains usable between slices. `datacheck` still
+provides the whole-volume reachability and bitmap check.
+
+Use `scripts/backup-v7.py backup` and `restore` with a regular offline disk
+image and `--host-compiler`. The ZIP records the complete disk hash and
+size. Restore verifies payload and destination hashes, runs offline v7
+validation, and skips zero spans on sparse-capable storage. Whole-image
+preservation keeps on-disk ownership, modes, and sparse allocations.
+
+The feature matrix tests legacy feature 0 as read-only and features 7 and
+15 as writable under AArch64, RV64, and x86_64 QEMU. It checks data across
+architecture handoffs and compares the complete data partition bytes after
+attempted writes to an image with an unsupported feature bit.
+[Compatibility gate](../scripts/test-v7-scale.py)
+
 In the checked layout, the 64-bit feature field at superblock offset 64 uses
 bit 0 for checksums, bit 1 for ownership, and bit 2 for shared extent paths.
 The journal reserves at least 21 sectors. Zero selects the legacy read-only

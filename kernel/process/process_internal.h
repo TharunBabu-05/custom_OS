@@ -172,6 +172,7 @@ struct resource_group {
 
 struct process {
     struct legacy_elf *lazy_elf;
+    unsigned package_pins[PACKAGE_LINK_PINS];
     struct process *next;
     struct run_link ready_link;
     struct futex_link futex_link;
@@ -275,7 +276,7 @@ struct supervised_service {
     struct uos_fault_info last;
     uint64_t retry_at,launches,restarts;
     unsigned retries_left,permissions,uid,gid,page_limit;
-    bool enabled,cleanup_failed;
+    bool enabled,cleanup_failed,dependency_wait;
 };
 
 enum { ASID_LIMIT=UINT8_MAX,

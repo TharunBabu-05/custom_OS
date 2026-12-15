@@ -192,6 +192,14 @@ beyond one application and one service.
 
 Do 111 before 112–113. Task 115 exercises delivery and recovery end to end.
 
+Signed catalog tests cover exact dependency versions, missing and cyclic
+dependencies, and three publication interruptions across a two-package
+upgrade. Configuration and old or new versions are checked after each
+restart. A running service retains its linked library across upgrade until
+its final process reference is released. The signed zlib persistence test
+covers AArch64. Its resulting file is reopened and decoded independently.
+[Signed package tests](../scripts/test-sdk-delivery.py) · [zlib service test](../scripts/test-zlib-package.py)
+
 ## Batch 24 · Storage maintenance and interchange
 
 Use regular images for interruption and repair tests. Retain a copy of the
@@ -207,6 +215,14 @@ source before any recovery fixture changes it.
 
 Task 118 uses orphan recovery from 92. Extend the existing v7 interchange
 runner for 119 and use the exchange checker for 120.
+
+The online scrub verifies in slices, and the offline backup checks the
+entire restored image and its v7 metadata. Near-full tests exercise append,
+reflink and snapshot failures followed by reclamation. The QEMU compatibility
+gate covers all three architectures. The exchange test uses PyFatFS as an
+independent reader and writer for long names, empty files and multi-cluster
+payloads, followed by a mirror and allocation check.
+[OurFS maintenance](ourfs-v7.md) · [Exchange test](../scripts/test-exchange-qemu.py)
 
 ## Batch 25 · Physical acceptance and release handoff
 

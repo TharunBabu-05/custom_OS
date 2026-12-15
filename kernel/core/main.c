@@ -426,7 +426,7 @@ static void command(const char *line)
         console_write("timerobjects (process timer usage)  waitinfo (queued waits)  deadlineinfo (timer IRQs)\n");
         console_write("svc | svc list | svc status|stop|restart [NAME]\n");
         console_write("svc start [-n NAME [-d DEPENDENCY]] [-m MASK] ELF [arguments]\n");
-        console_write("pkgtrust pkginstall pkglist pkgstart pkgpath pkgremove\n");
+        console_write("pkgtrust pkginstall pkglist pkgstart pkgpath pkgprune pkgremove\n");
         console_write("pkgrefresh [catalog [index]] | pkgrotate <ROTATE.SIG>\n");
         console_write("appexec <ELF> [arguments] tooltest (EL0 utilities and sleeping processes)\n");
         console_write("appshell | appsmpshell | appterm <1..300 seconds> <ELF> [arguments] (interactive EL0 serial session)\n");
@@ -441,6 +441,7 @@ static void command(const char *line)
         console_write("datainit datainfo sync (persistent /data on the preformatted data partition)\n");
         console_write("exchange on (mount the opt-in FAT32 exchange volume)\n");
         console_write("datacheck (verify on-disk data generations) | datarepair (repair OurFS v7)\n");
+        console_write("datascrub [reset] (check the next slice of OurFS v7 file blocks)\n");
         console_write("bootslot (firmware boot observation) | overlaymount [NAME]\n");
         console_write("osstatus osinstall osupgrade oscommit osrollback osrecover\n");
         console_write("datawrite on | datawrite deferred (enable writes on mounted v6 storage)\n");

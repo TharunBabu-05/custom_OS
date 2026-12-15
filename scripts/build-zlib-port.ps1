@@ -13,7 +13,7 @@ try {
     if (!(Test-Path -LiteralPath $archive)) {
         $download="$archive.download"
         try {
-            & curl.exe -fsSL "https://zlib.net/fossils/zlib-$version.tar.gz" -o $download
+            python -c 'import shutil,sys,urllib.request; source=urllib.request.urlopen(sys.argv[1],timeout=45); target=open(sys.argv[2],"wb"); shutil.copyfileobj(source,target)' "https://zlib.net/fossils/zlib-$version.tar.gz" $download
             if ($LASTEXITCODE) { throw 'zlib download failed' }
             if ((Get-FileHash -LiteralPath $download).Hash -cne $hash) { throw 'zlib archive checksum mismatch' }
             Move-Item -LiteralPath $download -Destination $archive
@@ -54,6 +54,12 @@ try {
         throw 'zlib sample was not linked against the OurOS shared runtime'
     }
     Invoke-Tool strip @('--strip-all',"$out/ZEXAMPLE.ELF")
+    Invoke-Tool gcc ($flags+@('-c','tests/zlib_persistent.c','-o',"$out/persistent.o"))
+    $compressOnly=@('adler32','compress','crc32','deflate','trees','zutil') | ForEach-Object { "$out/$_.o" }
+    Invoke-Tool ld (@('-pie','-dynamic-linker','/boot/LD-OUROS.SO','--hash-style=sysv','--build-id=none',
+        '-z','now','-z','text','-z','max-page-size=4096','--gc-sections','-T',"$out/zlib.ld",'-o',"$out/ZPERSIST.ELF",
+        "$out/start.o","$out/port.o","$out/persistent.o")+$compressOnly+@("$runtime/LIBC.SO"))
+    Invoke-Tool strip @('--strip-all',"$out/ZPERSIST.ELF")
     Copy-Item -LiteralPath "$source/LICENSE" -Destination "$out/ZLIBLIC.TXT"
     Write-Output "PASS: built upstream zlib $version and its original example against OurOS LIBC.SO."
 } finally { Pop-Location }

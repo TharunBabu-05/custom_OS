@@ -2058,8 +2058,16 @@ if ($Services) {
                 @{Text='svc start -n retry /boot/CORECHK.ELF service';Delay=1550},
                 'svc status retry','appexec /boot/IPCECHO.ELF call anchor independent',
                 'svc stop retry','svc stop anchor','rm /tmp/core30-started','rm /tmp/core30-beat',
+                'svc start -n recover /boot/CORECHK.ELF service-recover',
+                'svc start -n resume -d recover /boot/DOZER.ELF',
+                @{Text='write /tmp/core30-trigger go';Delay=1800},
+                'svc status recover','svc status resume','svc stop recover',
+                'svc forget resume','svc forget recover','rm /tmp/core30-trigger','rm /tmp/core30-started','rm /tmp/core30-beat',
+                @{Text='svc start -n crash /boot/CORECHK.ELF service-crash';Delay=1600},
+                'svc status crash','svc start -n cannot -d crash /boot/DOZER.ELF',
+                'svc forget crash',
                 'appexec /boot/PORTS.ELF','fileinfo','svc forget anchor','svc forget retry','svc forget leaf',
-                'meminfo','storagetest','datacheck','pwd','halt'
+                'procbudget','meminfo','storagetest','datacheck','pwd','halt'
             ) @('No configured services.','App load failed: path not found: /boot/NONE.ELF',
                 'Service name=broken depends=- enabled=no active=no launches=0 restarts=0 last_reason=5 last_code=126 cleanup=ok',
                 'Service name=leaf depends=hub enabled=yes active=yes launches=1 restarts=0',
@@ -2068,6 +2076,9 @@ if ($Services) {
                 'Service name=pulse depends=- enabled=no active=no launches=1 restarts=0 last_reason=1 last_code=0 cleanup=ok',
                 'Service name=follow depends=pulse enabled=no active=no launches=1 restarts=0 last_reason=4 last_code=143 cleanup=ok',
                 'Service name=retry depends=- enabled=yes active=yes launches=2 restarts=1 last_reason=1 last_code=31 cleanup=ok',
+                'Service name=crash depends=- enabled=no active=no launches=3 restarts=2 last_reason=1 last_code=31 cleanup=ok',
+                'Service name=resume depends=recover enabled=yes active=yes launches=2 restarts=1 last_reason=4 last_code=143 cleanup=ok',
+                'Services pages used=0',
                 'IPC echo matched: first','IPC echo matched: second','IPC echo matched: third',
                 'IPC echo matched: still-running','IPC echo matched: resumed','IPC echo matched: independent',
                 'pipeline exit=0','No listening ports.','Open files: 0/16','PASS: read-only storage','matches_mounted=yes') 6 'ouros.startup=shell'
@@ -2078,7 +2089,7 @@ if ($Services) {
             $pages=[regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
             if ([regex]::Matches($snapshot,'(?m)^\d+ ').Count -ne 11 -or
                 [regex]::Matches($snapshot,'(?m) service /boot/IPCECHO\.ELF\r?$').Count -ne 3 -or
-                [regex]::Matches($log,'(?m)^Service start refused\.\r?$').Count -ne 4 -or
+                [regex]::Matches($log,'(?m)^Service start refused\.\r?$').Count -ne 5 -or
                 [regex]::Matches($log,'(?m)^Service restart refused\.\r?$').Count -ne 1 -or
                 $side.Count -ne 2 -or $side[0].Groups[1].Value -eq $side[1].Groups[1].Value -or
                 $pages.Count -ne 2 -or $pages[0].Value -cne $pages[1].Value -or

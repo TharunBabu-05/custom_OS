@@ -496,6 +496,12 @@ bool vfs_data_v7(void) { return v7.inode_count!=0; }
 enum fs_result vfs_data_v7_check(void)
 { return v7_failed ? FS_IO : vfs_data_v7() ? validate_v7(&v7) : FS_NOT_READY; }
 
+enum fs_result vfs_data_v7_scrub_step(struct ourfs_v7_scrub *cursor,void *buffer)
+{
+    if (!vfs_data_v7()) { return FS_NOT_READY; }
+    return v7_failed ? FS_IO : ourfs_v7_scrub_step(&v7,cursor,buffer);
+}
+
 enum fs_result vfs_data_v7_repair(const struct block_device *device,struct ourfs_v7_repair_report *report)
 {
     if (!report) { return FS_BAD_ARGUMENT; }

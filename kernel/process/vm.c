@@ -394,6 +394,10 @@ void process_asid_info(void)
 bool proc_release_memory(struct process *p)
 {
     bool good=true;
+    for (unsigned i=0;i<PACKAGE_LINK_PINS && p->package_pins[i];++i) {
+        package_link_release(p->package_pins[i]);
+        p->package_pins[i]=0;
+    }
     while (p->lazy_elf) {
         struct legacy_elf *segment=p->lazy_elf;
         p->lazy_elf=segment->next;

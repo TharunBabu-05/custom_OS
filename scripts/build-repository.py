@@ -114,11 +114,12 @@ def build(manifest_path, key, executable, force_v2=False):
             body.extend(identity(dep))
         for name, source in sorted(files.items()):
             member = manifest_path.parent / source
-            if member.stat().st_size > 32768:
-                raise ValueError(f"Member exceeds 32 KiB: {member}")
+            member_limit = 49152 if v2 else 32768
+            if member.stat().st_size > member_limit:
+                raise ValueError(f"Package member exceeds {member_limit} bytes: {member}")
             data = member.read_bytes()
-            if len(data) > 32768:
-                raise ValueError(f"Member exceeds 32 KiB: {member}")
+            if len(data) > member_limit:
+                raise ValueError(f"Package member exceeds {member_limit} bytes: {member}")
             if name == "main.elf" and arch in ARCH_MACHINE:
                 if len(data) < 64 or data[:7] != b"\x7fELF\x02\x01\x01" or struct.unpack_from("<H", data, 18)[0] != ARCH_MACHINE[arch]:
                     raise ValueError(f"{member} e_machine does not match declared arch")

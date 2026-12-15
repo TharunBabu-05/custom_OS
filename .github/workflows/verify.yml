@@ -108,6 +108,12 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-v7-scale.py $releaseImage --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & scripts/build-riscv64.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & scripts/build-x86_64.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-v7-scale.py $releaseImage --host-compiler $env:OUROS_HOST_CC --feature-matrix
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-v7-capacity.py $releaseImage --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-fsck-exchange.py
@@ -150,8 +156,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-workspace-tools-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-exchange-qemu.py $image
+          python -m pip install --target build/fat-peer pyfatfs==1.1.0 setuptools==80.9.0
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $savedPythonPath = $env:PYTHONPATH
+          $env:PYTHONPATH = (Resolve-Path build/fat-peer).Path
+          python scripts/test-exchange-qemu.py $image --interchange
+          $exchangeCode = $LASTEXITCODE
+          $env:PYTHONPATH = $savedPythonPath
+          if ($exchangeCode) { exit $exchangeCode }
           python scripts/perf-bench.py $image --ring-only
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-memory.py --only vm --image $image
@@ -176,6 +188,7 @@ jobs:
           & scripts/test-shell-qemu.ps1 -Image $image -ForkRegions
           & scripts/test-shell-qemu.ps1 -Image $image -PosixRuntime
           & scripts/test-shell-qemu.ps1 -Image $image -CoreVmSmp
+          & scripts/test-shell-qemu.ps1 -Image $image -Services
           & scripts/test-shell-qemu.ps1 -Image $image -ProcessPolicy
           & scripts/test-shell-qemu.ps1 -Image $image -Governance
           & scripts/test-shell-qemu.ps1 -Image $image -GeneralMappings
@@ -406,6 +419,10 @@ jobs:
           python scripts/build-sdk.py build/release/sdk/OurOS-SDK-v1.zip
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-sdk-delivery.py --sdk build/release/sdk/OurOS-SDK-v1.zip --clang $env:OUROS_CLANG --package-out build/release/sdk/OurOS-inih-r62.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & scripts/build-zlib-port.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-zlib-package.py
           exit $LASTEXITCODE
       - name: Upload release, manifest and diagnostics
         if: always()

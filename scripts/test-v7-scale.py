@@ -121,6 +121,13 @@ def scale(source, compiler, logs, raw):
     if hashlib.sha256(expected).digest() != hashlib.sha256(got).digest():
         raise RuntimeError("16 MiB file hash mismatch")
     print("PASS: 16 MiB file survived reboot. Host hash and space accounting agree.")
+    backup = runpy.run_path(str(ROOT / "scripts/backup-v7.py"))
+    archive, restored = raw / "sparse.zip", raw / "restored.img"
+    backup["backup"](disk, archive, compiler)
+    backup["restore"](archive, restored, compiler)
+    if read_file(restored, "large") != read_file(disk, "large"):
+        raise RuntimeError("Restored sparse payload or metadata differs")
+    print("PASS: sparse v7 backup and restore preserve the reopened payload and inode metadata.")
     for case in ("fsync", "msync", "full"):
         disk = raw / f"{case}.img"
         WORKLOAD["format_v7"](source, disk, 32, path_cow=True)
@@ -210,18 +217,78 @@ def interchange(source, compiler, logs, raw, packages=None):
     print("PASS: one checked v7 disk made AArch64 -> RV64 -> x86_64 -> AArch64 handoffs")
 
 
+def feature_matrix(source, compiler, logs, raw):
+    sources = {"aarch64": source, **{arch: ROOT/path for arch, path in ARCH_TEST["DISKS"].items()}}
+    for features in (0, 7, 15, 0x80000007):
+        supported = features in (0, 7, 15)
+        writable = features in (7, 15)
+        disk = raw / f"feature-{features}.img"
+        first, blocks = WORKLOAD["format_v7"](source, disk, 32, (b"sentinel", b"feature-seed"),
+            path_cow=True, large_index=features==15)
+        with disk.open("r+b") as image:
+            image.seek(first*SECTOR+64)
+            image.write(struct.pack("<Q", features))
+            if features==0:
+                # The formatter creates an owned, single-extent sentinel.
+                # A legacy inode has no owner fields and the first row
+                # uses the same first three words without a checksum.
+                table = struct.unpack("<Q", read_at(image, first*SECTOR+16, 8))[0]
+                image.seek(first*SECTOR+(table+1)*BLOCK+96)
+                image.write(bytes(24))
+        offset, size = first*SECTOR, blocks*BLOCK
+        with disk.open("rb") as image:
+            baseline = read_at(image, offset, size)
+        previous = "feature-seed"
+        for arch in ("aarch64", "riscv64", "x86_64"):
+            boot_partition(sources[arch], disk)
+            with ARCH_TEST["start"](arch, disk, logs / f"feature-{features}-{arch}.log") as guest:
+                if arch=="aarch64":
+                    guest.boot(data_expected="/data: OurFS v7" if supported else "Data mount failed",
+                               enable_v7=writable)
+                    guest.expect("appshell", "OurOS EL0 shell")
+                else:
+                    if supported:
+                        guest.wait("persistent /data: OurFS v7 " + ("writable" if writable else "read-only"))
+                    else:
+                        guest.wait(r"persistent /data:? unavailable")
+                    guest.wait("OurOS EL0 shell.")
+                path = "/data/sentinel" if previous=="feature-seed" else "/data/handoff"
+                if supported:
+                    guest.expect(f"cat {path}", rf"^{previous}(?:\s*user:.*)?$")
+                if writable:
+                    value = f"feature-{arch}"
+                    guest.expect(f"write /data/handoff {value} && echo v7-write-ok", r"^v7-write-ok$")
+                    previous = value
+                else:
+                    guest.expect("write /data/rejected blocked && echo v7-write-ok",
+                                 r"^.*(?:failed|unavailable|read-only).*$")
+                ARCH_TEST["stop"](guest, arch)
+            if writable:
+                WORKLOAD["fsck"](disk, compiler)
+                if read_file(disk, "handoff")[0] != previous.encode():
+                    raise RuntimeError(f"Feature {features}: persistent handoff from {arch} failed")
+            else:
+                with disk.open("rb") as image:
+                    if read_at(image, offset, size)!=baseline:
+                        raise RuntimeError(f"Feature {features}: {arch} wrote the protected data partition")
+            print(f"PASS: {arch} feature {features:#x}: " +
+                  ("read/write" if writable else "read-only" if supported else "refused without writes"), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("--host-compiler", type=Path, required=True)
-    parser.add_argument("--interchange", action="store_true")
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--interchange", action="store_true")
+    suite.add_argument("--feature-matrix", action="store_true")
     args = parser.parse_args()
     parent = ROOT / "build/handoff-test/v7-scale"
     parent.mkdir(parents=True, exist_ok=True)
     logs = Path(tempfile.mkdtemp(dir=parent))
     print(f"UART logs: {logs}", flush=True)
     with tempfile.TemporaryDirectory(dir=logs) as directory:
-        test = interchange if args.interchange else scale
+        test = feature_matrix if args.feature_matrix else interchange if args.interchange else scale
         test(args.source, args.host_compiler, logs, Path(directory))
 
 

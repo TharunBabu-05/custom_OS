@@ -21,6 +21,7 @@
 #include "user_abi.h"
 #include "installer.h"
 static struct block_device disk;
+static struct ourfs_v7_scrub scrub;
 static struct storage_crypt encrypted;
 static bool attached;
 static unsigned mounted_boot_partition;
@@ -235,6 +236,7 @@ bool storage_mount_data(void)
             vfs_data_info();platform_storage_info();return false;
         }
         if (crypt) { console_write("OurFS-Crypt unlocked.\n"); }
+        scrub=(struct ourfs_v7_scrub){0};
     }
     vfs_data_info();
     return !vfs_data_failed();
@@ -271,6 +273,27 @@ static void data_repair(void)
     console_write(" bitmap_fixed=");console_u64(report.bitmap_fixed);
     console_write(").\n");
 }
+static void data_scrub(void)
+{
+    unsigned char block[OURFS_V7_BLOCK_SECTORS*OURFS_V7_SECTOR];
+    for (unsigned step=0;step<8 && !scrub.done;++step) {
+        enum fs_result r=vfs_data_v7_scrub_step(&scrub,block);
+        if (r!=FS_OK) {
+            console_write("Data scrub stopped: ");console_write(ramfs_error(r));
+            console_write(" inode=");console_u64(scrub.inode);
+            console_write(" name=");console_write(scrub.name);
+            console_write(" logical_block=");console_u64(scrub.offset/sizeof(block));
+            console_write(" extent_root=");console_u64(scrub.extent);console_write("\n");
+            return;
+        }
+    }
+    if (scrub.done) { console_write("PASS: OurFS v7 scrub reached the end of the inode table.\n"); }
+    else {
+        console_write("Data scrub paused inode=");console_u64(scrub.inode);
+        console_write(" next_byte=");console_u64(scrub.offset);console_write("\n");
+    }
+}
+
 static void data_check(void)
 {
     if (vfs_data_v7()) {
@@ -381,6 +404,8 @@ bool storage_command(const char *line)
         return true;
     }
     if (same(line,"datacheck")) { data_check();return true; }
+    if (same(line,"datascrub reset")) { scrub=(struct ourfs_v7_scrub){0};console_write("Data scrub reset.\n");return true; }
+    if (same(line,"datascrub")) { data_scrub();return true; }
     if (same(line,"datarepair")) { data_repair();return true; }
     if (same(line,"datacut")) {
         enum fs_result result=vfs_data_interruption_test();

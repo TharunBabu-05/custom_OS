@@ -29,7 +29,7 @@ struct bundle { struct release release;const unsigned char *payload[FILES];unsig
 struct catalog { struct bundle bundles[CATALOG];unsigned count; };
 struct cursor { const unsigned char *p;size_t remaining; };
 struct selection { const struct release *release;const struct bundle *bundle;bool ready; };
-struct plan { struct selection selected[ACTIVE];unsigned count; };
+struct plan { struct selection selected[ACTIVE];unsigned order[ACTIVE],count,ordered; };
 static const char root[]="/data/.pkg", index_path[]="/data/.pkg/index",
                   trust_path[]="/data/.pkg/trust", catalog_path[]="/data/.pkg/catalog",
                   next_index[]="/data/.pkg/index.next";
@@ -60,6 +60,7 @@ static unsigned char anchors[TRUST_PINS][32];
 static unsigned anchor_count;
 static uint64_t trust_epoch;
 static bool trust_loaded,trust_persisted;
+static struct { char directory[RAMFS_PATH_MAX];unsigned refs; } library_pins[16];
 
 static size_t length(const char *s) { size_t n=0;while (s[n]) { ++n; }return n; }
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
@@ -104,7 +105,7 @@ static bool valid_release(const struct release *r)
 {
     if (!valid_id(&r->id) || !r->file_count || r->file_count>FILES || r->dep_count>DEPS) { return false; }
     for (unsigned i=0;i<r->file_count;++i) {
-        if (!filename(r->files[i].name) || r->files[i].bytes>VFS_FILE_MAX) { return false; }
+        if (!filename(r->files[i].name) || r->files[i].bytes>PACKAGE_MEMBER_MAX_V2) { return false; }
         for (unsigned j=0;j<i;++j) { if (same(r->files[i].name,r->files[j].name)) { return false; } }
     }
     for (unsigned i=0;i<r->dep_count;++i) {
@@ -291,7 +292,7 @@ static bool verified_catalog(const unsigned char *raw,size_t bytes,struct catalo
             p=take(&c,PATHS+4+32);
             if (!p) { return false; }
             copy(member->name,p,PATHS);member->bytes=little32(p+PATHS);copy(member->digest,p+PATHS+4,32);
-            if (!filename(member->name) || member->bytes>VFS_FILE_MAX) { return false; }
+            if (!filename(member->name) || member->bytes>(v2 ? PACKAGE_MEMBER_MAX_V2 : PACKAGE_MEMBER_MAX)) { return false; }
             b->payload[j]=take(&c,member->bytes);
             if (!b->payload[j]) { return false; }
             digest(b->payload[j],member->bytes,hash);
@@ -318,13 +319,29 @@ static int find(const struct registry *state,const char *name)
 }
 static bool dependencies(const struct registry *state)
 {
+    unsigned pending=0,ready=0;
     for (unsigned i=0;i<ACTIVE;++i) {
         const struct release *r=&state->apps[i];
         if (!r->slot) { continue; }
+        pending|=1u<<i;
         for (unsigned j=0;j<r->dep_count;++j) {
             int found=find(state,r->deps[j].name);
             if (found<0 || !same_id(&r->deps[j],&state->apps[found].id)) { return false; }
         }
+    }
+    while (pending) {
+        unsigned before=pending;
+        for (unsigned i=0;i<ACTIVE;++i) {
+            if (!(pending&(1u<<i))) { continue; }
+            const struct release *r=&state->apps[i];
+            bool satisfied=true;
+            for (unsigned j=0;j<r->dep_count;++j) {
+                int dep=find(state,r->deps[j].name);
+                if (!(ready&(1u<<(unsigned)dep))) { satisfied=false;break; }
+            }
+            if (satisfied) { pending&=~(1u<<i);ready|=1u<<i; }
+        }
+        if (pending==before) { return false; }
     }
     return true;
 }
@@ -396,6 +413,101 @@ static enum fs_result verify_release(const struct release *r)
     }
     return FS_OK;
 }
+
+bool package_link_retain(unsigned pin)
+{
+    if (!pin || pin>sizeof(library_pins)/sizeof(library_pins[0]) ||
+        !library_pins[pin-1].refs || library_pins[pin-1].refs==UINT32_MAX) { return false; }
+    ++library_pins[pin-1].refs;return true;
+}
+
+void package_link_release(unsigned pin)
+{
+    if (pin && pin<=sizeof(library_pins)/sizeof(library_pins[0]) && library_pins[pin-1].refs) {
+        --library_pins[pin-1].refs;
+    }
+}
+
+static unsigned library_pin(const char *directory)
+{
+    unsigned empty=0;
+    for (unsigned i=0;i<sizeof(library_pins)/sizeof(library_pins[0]);++i) {
+        if (!library_pins[i].refs) { if (!empty) { empty=i+1; } }
+        else if (same(directory,library_pins[i].directory)) {
+            return package_link_retain(i+1) ? i+1 : 0;
+        }
+    }
+    if (empty) {
+        append(library_pins[empty-1].directory,directory);
+        library_pins[empty-1].refs=1;
+    }
+    return empty;
+}
+
+static unsigned dependency_set(const struct registry *state,unsigned index)
+{
+    unsigned pending=1u<<index,visited=0;
+    while (pending) {
+        unsigned next=(unsigned)__builtin_ctz(pending);
+        pending&=~(1u<<next);visited|=1u<<next;
+        const struct release *r=&state->apps[next];
+        for (unsigned j=0;j<r->dep_count;++j) {
+            int dep=find(state,r->deps[j].name);
+            if (dep>=0 && !(visited&(1u<<(unsigned)dep))) { pending|=1u<<(unsigned)dep; }
+        }
+    }
+    return visited;
+}
+
+enum fs_result package_library(const char *program,const char *name,char path[RAMFS_PATH_MAX],unsigned *pin)
+{
+    for (unsigned i=0;i<sizeof(root)-1;++i) { if (program[i]!=root[i]) { return FS_NOT_FOUND; } }
+    if (program[sizeof(root)-1]!='/') { return FS_NOT_FOUND; }
+    struct registry state;
+    enum fs_result result=load_registry(&state);
+    if (result!=FS_OK) { return result; }
+    unsigned selected=0;
+    for (unsigned i=0;i<ACTIVE;++i) {
+        char main[RAMFS_PATH_MAX];
+        if (!state.apps[i].slot) { continue; }
+        member_path(main,&state.apps[i],"main.elf");
+        if (same(main,program)) { selected=dependency_set(&state,i);break; }
+    }
+    if (!selected) { return FS_ACCESS; }
+    char normalized[PATHS];
+    size_t n=length(name);
+    if (n>=sizeof(normalized)) { return FS_NOT_FOUND; }
+    for (size_t i=0;i<=n;++i) {
+        char c=name[i];normalized[i]=c>='A' && c<='Z' ? (char)(c-'A'+'a') : c;
+    }
+    const struct release *provider=NULL;
+    const struct member *member=NULL;
+    for (unsigned i=0;i<ACTIVE;++i) {
+        const struct release *r=&state.apps[i];
+        if (!(selected&(1u<<i))) { continue; }
+        for (unsigned j=0;j<r->file_count;++j) {
+            if (!same(r->files[j].name,normalized)) { continue; }
+            if (provider) { return FS_BUSY; }
+            provider=r;member=&r->files[j];
+        }
+    }
+    if (!provider) { return FS_NOT_FOUND; }
+    member_path(path,provider,member->name);
+    result=verify_member(path,member);
+    if (result!=FS_OK) { return result; }
+    char directory[RAMFS_PATH_MAX];application_dir(directory,provider->id.name,provider->slot);
+    *pin=library_pin(directory);
+    return *pin ? FS_OK : FS_NO_NODES;
+}
+
+static bool slot_busy(const char *path)
+{
+    if (process_service_uses_path(path)) { return true; }
+    for (unsigned i=0;i<sizeof(library_pins)/sizeof(library_pins[0]);++i) {
+        if (library_pins[i].refs && same(path,library_pins[i].directory)) { return true; }
+    }
+    return false;
+}
 static enum fs_result select_release(const struct catalog *repo,const struct registry *state,
     const struct identity *id,struct plan *plan)
 {
@@ -406,7 +518,8 @@ static enum fs_result select_release(const struct catalog *repo,const struct reg
         }
     }
     if (plan->count==ACTIVE) { return FS_NO_NODES; }
-    struct selection *s=&plan->selected[plan->count];
+    unsigned position=plan->count;
+    struct selection *s=&plan->selected[position];
     int old=find(state,id->name);
     if (old>=0 && same_id(&state->apps[old].id,id)) { s->release=&state->apps[old]; }
     else {
@@ -427,7 +540,7 @@ static enum fs_result select_release(const struct catalog *repo,const struct reg
         enum fs_result result=select_release(repo,state,&s->release->deps[i],plan);
         if (result!=FS_OK) { return result; }
     }
-    s->ready=true;return FS_OK;
+    s->ready=true;plan->order[plan->ordered++]=position;return FS_OK;
 }
 struct directory_files { char names[FILES][PATHS];unsigned count;bool invalid; };
 static void remember_file(const char *name,bool dir,size_t bytes,void *opaque)
@@ -440,7 +553,7 @@ static void remember_file(const char *name,bool dir,size_t bytes,void *opaque)
 static enum fs_result clear_slot(const char *name,unsigned slot)
 {
     char path[RAMFS_PATH_MAX];application_dir(path,name,slot);
-    if (process_service_uses_path(path)) { return FS_BUSY; }
+    if (slot_busy(path)) { return FS_BUSY; }
     struct directory_files contents={0};
     enum fs_result result=vfs_list(path,remember_file,&contents);
     if (result==FS_NOT_FOUND) { return FS_OK; }
@@ -453,6 +566,17 @@ static enum fs_result clear_slot(const char *name,unsigned slot)
     }
     *end=0;
     return vfs_remove(path,true);
+}
+
+static enum fs_result prune_package(const char *name)
+{
+    struct registry state;
+    enum fs_result r=load_registry(&state);
+    if (r!=FS_OK) { return r; }
+    int at=find(&state,name);
+    if (at<0) { return FS_NOT_FOUND; }
+    r=clear_slot(name,state.apps[at].slot==1 ? 2 : 1);
+    return r==FS_OK ? vfs_data_sync() : r;
 }
 static enum fs_result stage(const struct release *r,const struct bundle *bundle)
 {
@@ -498,11 +622,23 @@ static enum fs_result install_catalog(const struct catalog *repo,const struct id
     }
     if (!dependencies(&next)) { return FS_BUSY; }
     if (!changed) { return FS_OK; }
+    size_t limit=vfs_write_limit("/data/.pkg");
+    for (unsigned i=0;i<plan.count;++i) {
+        const struct selection *s=&plan.selected[i];
+        if (!s->bundle) { continue; }
+        const struct release *release=&next.apps[find(&next,s->release->id.name)];
+        for (unsigned f=0;f<release->file_count;++f) {
+            if (release->files[f].bytes>limit) { return FS_FILE_TOO_LARGE; }
+        }
+        char directory[RAMFS_PATH_MAX];
+        application_dir(directory,release->id.name,release->slot);
+        if (slot_busy(directory)) { return FS_BUSY; }
+    }
     result=vfs_mkdir(root);
     if (result!=FS_OK && result!=FS_EXISTS) { return result; }
     set_private_mode(root,0700);
-    for (unsigned i=0;i<plan.count;++i) {
-        const struct selection *s=&plan.selected[i];
+    for (unsigned i=0;i<plan.ordered;++i) {
+        const struct selection *s=&plan.selected[plan.order[i]];
         if (!s->bundle) { continue; }
         result=stage(&next.apps[find(&next,s->release->id.name)],s->bundle);
         if (result!=FS_OK) { return result; }
@@ -798,7 +934,7 @@ static enum fs_result remove_package(const char *name)
     char slot_path[RAMFS_PATH_MAX];
     for (unsigned slot=1;slot<=2;++slot) {
         application_dir(slot_path,name,slot);
-        if (process_service_uses_path(slot_path)) { return FS_BUSY; }
+        if (slot_busy(slot_path)) { return FS_BUSY; }
     }
     struct registry state;enum fs_result result=load_registry(&state);
     if (result!=FS_OK) { return result; }
@@ -848,6 +984,17 @@ bool package_command(const char *verb,const char *arguments)
     bool refresh=same(verb,"pkgrefresh"),rotate=same(verb,"pkgrotate");
     bool service=same(verb,"pkgservice");
     while (*arguments==' ') { ++arguments; }
+    if (same(verb,"pkgprune")) {
+        enum fs_result r=label(arguments,NAMES,false) ? data_writable_volume(NULL) : FS_INVALID_PATH;
+        if (r==FS_OK) {
+            vfs_package_edit(true);
+            r=prune_package(arguments);
+            vfs_package_edit(false);
+        }
+        if (r==FS_OK) { console_write("Inactive package slot reclaimed.\n"); }
+        else { console_write("Package operation failed: ");console_write(ramfs_error(r));console_write("\n"); }
+        return true;
+    }
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     if (same(verb,"pkginstallcut")) {
         if (arguments[0]<'1' || arguments[0]>'3' || arguments[1]!=' ') {

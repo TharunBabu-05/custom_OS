@@ -283,6 +283,14 @@ int app_main(void)
     char mode[20],pid[24];
     CHECK(uos_arg(1,mode,sizeof(mode))>0);
     if (same(mode,"service")) { return run_service(); }
+    if (same(mode,"service-recover")) {
+        struct uos_entry info;
+        if (uos_stat(service_started,&info)) {
+            while (uos_stat("/tmp/core30-trigger",&info)) { CHECK(!uos_sleep_ms(25)); }
+        }
+        return run_service();
+    }
+    if (same(mode,"service-crash")) { return 31; }
     CHECK(uos_arg(2,pid,sizeof(pid))>0);
     uint64_t peer=parse_decimal(pid);
     if (same(mode,"receive")) { return transfer_receiver(peer); }

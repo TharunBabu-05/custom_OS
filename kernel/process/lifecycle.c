@@ -148,10 +148,20 @@ static bool link_path(const struct process *p,const char *name,bool library,bool
 }
 
 static bool open_link_object(struct process *p,struct link_object *module,const char *name,uint64_t bias,
-                             bool library,bool installed)
+                             bool library,bool installed,const char *program)
 {
     char path[RAMFS_PATH_MAX];
-    if (!link_path(p,name,library,installed,path)) { return false; }
+    unsigned pin=0;
+    enum fs_result selected=library ? package_library(program,name,path,&pin) : FS_NOT_FOUND;
+    if (selected==FS_NOT_FOUND) {
+        if (!link_path(p,name,library,installed,path)) { return false; }
+    } else if (selected!=FS_OK) { return false; }
+    if (pin) {
+        unsigned i=0;
+        while (i<PACKAGE_LINK_PINS && p->package_pins[i]) { ++i; }
+        if (i==PACKAGE_LINK_PINS) { package_link_release(pin);return false; }
+        p->package_pins[i]=pin;
+    }
     uint64_t handle;
     enum fs_result result=kfile_open(UINT64_MAX-1,"/",path,KFILE_READ,&handle);
     if (result!=FS_OK) { return false; }
@@ -180,7 +190,7 @@ static bool open_link_object(struct process *p,struct link_object *module,const 
 }
 
 static bool dynamic_link(struct process *p,const unsigned char *image,const struct app_image_plan *plan,
-                         const struct app_elf_dynamic *dynamic,bool installed,uint64_t *entry)
+                         const struct app_elf_dynamic *dynamic,const char *program,uint64_t *entry)
 {
     static const char interpreter[]="/boot/LD-OUROS.SO";
     if (plan->interpreter_bytes!=sizeof(interpreter)) { return false; }
@@ -207,14 +217,14 @@ static bool dynamic_link(struct process *p,const unsigned char *image,const stru
             if (seen) { continue; }
             if (job.count==LINK_OBJECTS) { goto done; }
             struct link_object *module=&job.module[job.count++];
-            if (!open_link_object(p,module,name,high,true,installed)) { goto done; }
+            if (!open_link_object(p,module,name,high,true,proc_ancestor("/data",program),program)) { goto done; }
             high=module->plan.end;
         }
         if (parent>=job.count) { break; }
         const struct link_object *source=&job.module[parent];
         request_image=source->image;request_plan=&source->plan;needed=source->dynamic;
     }
-    if (!open_link_object(p,&loader,interpreter+6,high,false,false) || loader.dynamic.needed_count) { goto done; }
+    if (!open_link_object(p,&loader,interpreter+6,high,false,false,program) || loader.dynamic.needed_count) { goto done; }
     for (unsigned i=0;i<job.count;++i) {
         const struct link_object *m=&job.module[i];
         if (!app_elf_relocate(m->image,&m->plan,&m->dynamic,link_symbol,link_store,&job)) { goto done; }
@@ -289,7 +299,7 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
     bool loaded=er==APP_ELF_OK && (!p->debug_child || !plan.interpreter_bytes) &&
         app_elf_dynamic(image,&plan,&dynamic) && load_segments(p,&plan,image,!p->debug_child && proc_ancestor("/boot",absolute));
     if (loaded) {
-        loaded=plan.interpreter_bytes ? dynamic_link(p,image,&plan,&dynamic,proc_ancestor("/data",absolute),&entry) :
+        loaded=plan.interpreter_bytes ? dynamic_link(p,image,&plan,&dynamic,absolute,&entry) :
             !dynamic.needed_count && app_elf_relocate(image,&plan,&dynamic,NULL,relocation_store,p);
         if (!loaded) { console_write("ELF rejected: dynamic linking failed.\n"); }
     }
@@ -570,7 +580,7 @@ static void service_collect(struct supervised_service *s)
     service_release(s,true);
 }
 
-static void service_stop_dependents(const struct supervised_service *s)
+static void service_stop_dependents(const struct supervised_service *s,bool wait)
 {
     for (struct supervised_service *next=proc_services;next;next=next->next) {
         if (!next->enabled || next==s) { continue; }
@@ -578,7 +588,7 @@ static void service_stop_dependents(const struct supervised_service *s)
         for (unsigned depth=0;depth<proc_service_extent && parent && parent->dependency[0];++depth) {
             parent=service_find(parent->dependency);
             if (parent!=s) { continue; }
-            next->enabled=false;
+            next->enabled=wait;next->dependency_wait=wait;
             if (proc_live(next->task)) { proc_stop_process(next->task,CANCELLED,143,UOS_SIGTERM); }
             if (next->task) { service_collect(next); }
             break;
@@ -588,8 +598,8 @@ static void service_stop_dependents(const struct supervised_service *s)
 
 static void service_disable(struct supervised_service *s)
 {
-    s->enabled=false;
-    service_stop_dependents(s);
+    s->enabled=false;s->dependency_wait=false;
+    service_stop_dependents(s,false);
     if (s->task) {
         if (proc_live(s->task)) {
             proc_stop_process(s->task,CANCELLED,143,UOS_SIGTERM);
@@ -608,18 +618,28 @@ void proc_service_refresh(uint64_t now)
             s->enabled=false;
             continue;
         }
-        if (!service_dependency_live(s->dependency)) { service_disable(s);continue; }
+        if (!service_dependency_live(s->dependency)) {
+            const struct supervised_service *parent=service_find(s->dependency);
+            if (!parent || !parent->enabled) { service_disable(s); }
+            continue;
+        }
+        if (s->dependency_wait) {
+            s->dependency_wait=false;
+            if (!s->cleanup_failed && service_load(s)) { ++s->restarts; }
+            else { service_disable(s); }
+            continue;
+        }
         if (proc_live(s->task)) { continue; }
         if (s->task) {
-            service_stop_dependents(s);
             service_collect(s);
+            service_stop_dependents(s,s->last.code && s->retries_left && !s->cleanup_failed);
             s->retry_at=proc_wait_until(250);
         }
         if (!s->last.code || !s->retries_left || s->cleanup_failed) { s->enabled=false;continue; }
         if ((int64_t)(now-s->retry_at)>=0) {
             --s->retries_left;
             ++s->restarts;
-            s->enabled=service_load(s);
+            if (!service_load(s)) { service_disable(s); }
         }
     }
 }
@@ -781,6 +801,10 @@ int64_t proc_fork_process(struct process *p,const struct exception_frame *f,unsi
     unsigned charge=proc_image_charge(child->map_count,&child->tables,&p->vm);
     if (!proc_resize_charge(child,charge) ||
         !user_vm_clone(&child->vm,child->tables.root.entries,&p->vm)) { goto fail; }
+    for (unsigned i=0;i<PACKAGE_LINK_PINS && p->package_pins[i];++i) {
+        if (!package_link_retain(p->package_pins[i])) { goto fail; }
+        child->package_pins[i]=p->package_pins[i];
+    }
     /* Only the parent owns its pending events, ports and network objects. */
     for (unsigned i=0;!ns_flags && i<UOS_NUMBERED_FD_MAX;++i) {
         struct numbered_fd fd=p->numbered[i];

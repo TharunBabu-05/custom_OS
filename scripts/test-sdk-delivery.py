@@ -99,16 +99,31 @@ def signed_packages(output, app, daemon, license_path):
         asset = output / f"version{version}.txt"
         asset.write_text(f"package-version-{version}\n", encoding="ascii")
         packages.append({"name": "inidump", "version": version, "arch": "aarch64",
+                         "requires": [{"name": "ini-runtime", "version": version}],
                          "files": {"main.elf": app.name, "license.txt": license_copy.name, "release.txt": asset.name}})
+        packages.append({"name": "ini-runtime", "version": version, "arch": "any",
+                         "files": {"release.txt": asset.name}})
     packages.append({"name": "sdksvc", "version": "1", "arch": "aarch64",
                      "files": {"main.elf": daemon.name}})
     manifest = output / "repository.json"
     manifest.write_text(json.dumps({"packages": packages}), encoding="utf-8")
-    repo, pin = REPO["build"](manifest, key, openssl)
+    repo, pin = REPO["build"](manifest, key, openssl, force_v2=True)
     good, bad = output / "SDKREPO.OPR", output / "SDKBAD.OPR"
     good.write_bytes(repo)
     bad.write_bytes(repo[:-1] + bytes([repo[-1] ^ 1]))
-    return good, bad, pin
+    fixtures = []
+    invalid = (("MISSING", "absent", "2"), ("WRONG", "ini-runtime", "9"), ("CYCLE", "ini-runtime", "2"))
+    for filename, required, version in invalid:
+        entry = {**packages[2], "requires": [{"name": required, "version": version}]}
+        entries = [entry]
+        if filename=="CYCLE":
+            entries.append({**packages[3], "requires": [{"name": "inidump", "version": "2"}]})
+        manifest.write_text(json.dumps({"packages": entries}), encoding="utf-8")
+        catalog, _ = REPO["build"](manifest, key, openssl)
+        path = output / f"{filename}.OPR"
+        path.write_bytes(catalog)
+        fixtures.append(path)
+    return good, bad, pin, fixtures
 
 
 def prepare(sdk, args, work):
@@ -120,7 +135,7 @@ def prepare(sdk, args, work):
     compile_elf(sdk, "aarch64", args.arm_gcc, test, upstream / "ini.c", upstream / "tests/unittest.c", posix=True)
     compile_elf(sdk, "aarch64", args.arm_gcc, posix, ROOT / "tests/sdk_posix.c", posix=True)
     compile_elf(sdk, "aarch64", args.arm_gcc, service, ROOT / "tests/sdk_service.c")
-    repo, bad, pin = signed_packages(output, app, service, upstream / "LICENSE.txt")
+    repo, bad, pin, rejected = signed_packages(output, app, service, upstream / "LICENSE.txt")
     files = []
     for i, name in enumerate(INITEST):
         source = upstream / "tests" / f"{name}.ini"
@@ -128,7 +143,7 @@ def prepare(sdk, args, work):
         shutil.copyfile(source, target)
         files.append(target)
     image = work / "source.img"
-    make_disk("aarch64", image, [app, test, posix, repo, bad, *files])
+    make_disk("aarch64", image, [app, test, posix, repo, bad, *rejected, *files])
     disk = work / "baseline.img"
     V7["format_copy"](image, disk, 48)
     return disk, pin, digest((upstream / "tests/baseline_multi.txt").read_bytes()), repo
@@ -139,11 +154,80 @@ def check_selection(guest, version, config_digest=None):
     guest.expect("pkglist", rf"^inidump {version}$")
     guest.expect("pkgpath inidump", rf"^/data/\.pkg/inidump-{slot}$")
     guest.expect(f"cat /data/.pkg/inidump-{slot}/release.txt", rf"^package-version-{version}$")
+    guest.expect("pkgpath ini-runtime", rf"^/data/\.pkg/ini-runtime-{slot}$")
+    guest.expect(f"cat /data/.pkg/ini-runtime-{slot}/release.txt", rf"^package-version-{version}$")
     guest.expect("appshell", "OurOS EL0 shell")
     if config_digest:
         guest.expect("sha256 /data/app-config.ini", rf"^{config_digest}  /data/app-config.ini$")
     guest.app(f"run /data/.pkg/inidump-{slot}/main.elf /data/app-config.ini", r"^one = This is a test$")
     guest.expect("exit", "App resources restored")
+
+
+def library_retention(args, work, logs):
+    folder = work / "library"
+    folder.mkdir()
+    gcc = args.arm_gcc
+    ld = gcc.with_name("aarch64-none-elf-ld.exe")
+    linker = ROOT / "user/runtime/user-pie.ld"
+    dynamic = folder / "dynamic.ld"
+    dynamic.write_text(linker.read_text().replace("    dynamic PT_DYNAMIC FLAGS(6);",
+        "    dynamic PT_DYNAMIC FLAGS(6);\n    interpreter PT_INTERP FLAGS(4);").replace("    .hash :",
+        "    .interp : { *(.interp) } :ro :interpreter\n    .hash :"), encoding="ascii")
+    elf = folder / "PROBE.ELF"
+    source = folder / "main.c"
+    source.write_text(
+        '#include "user.h"\nextern int version(void);\n'
+        'int app_main(void) {\n'
+        '    const char *value=version()==1 ? "runtime-one" : "runtime-two";\n'
+        '    if (uos_argc()==1) { uos_puts(value);uos_puts("\\n");return 0; }\n'
+        '    while (uos_replace("/tmp/pkg-version",value,11)==11) { (void)uos_sleep_ms(40); }\n'
+        '    return 1;\n}\n', encoding="ascii")
+    subprocess.run([gcc, "-c", "user/runtime/start.S", "-o", folder/"start.o"],
+                   cwd=ROOT, check=True)
+    flags = ["-Os", "-fPIC", "-ffreestanding", "-fno-stack-protector", "-Iinclude", "-Iuser/runtime"]
+    subprocess.run([gcc,*flags,"-c",source,"-o",folder/"main.o"],cwd=ROOT,check=True)
+    shared = ["--hash-style=sysv","--build-id=none","-z","now","-z","max-page-size=4096"]
+    packages = []
+    for number in (1, 2):
+        implementation = folder / "version.c"
+        implementation.write_text(f"int version(void) {{ return {number}; }}\n",encoding="ascii")
+        library=folder/f"runtime{number}.so"
+        subprocess.run([gcc,*flags,"-c",implementation,"-o",folder/"version.o"],cwd=ROOT,check=True)
+        subprocess.run([ld,*shared,"-shared","-soname","PINTEST.SO","-T",linker,"-o",library,folder/"version.o"],
+                       check=True)
+        packages.extend(({"name":"pinapp","version":str(number),"arch":"aarch64",
+                          "requires":[{"name":"pinruntime","version":str(number)}],"files":{"main.elf":elf.name}},
+                         {"name":"pinruntime","version":str(number),"arch":"aarch64","files":{"pintest.so":library.name}}))
+    subprocess.run([ld,*shared,"-pie","-dynamic-linker","/boot/LD-OUROS.SO","-T",dynamic,
+                    "-o",elf,folder/"start.o",folder/"main.o",folder/"runtime1.so"],check=True)
+    openssl=REPO["default_openssl"]()
+    key=folder/"test.key"
+    subprocess.run([openssl,"ecparam","-name","prime256v1","-genkey","-noout","-out",key],check=True)
+    manifest=folder/"catalog.json"
+    manifest.write_text(json.dumps({"packages":packages}),encoding="ascii")
+    catalog,pin=REPO["build"](manifest,key,openssl)
+    repo=folder/"PIN.OPR"
+    repo.write_bytes(catalog)
+    source_disk,disk=folder/"source.img",folder/"data.img"
+    make_disk("aarch64",source_disk,[repo, ROOT/"build/apps/LD-OUROS.SO"])
+    V7["format_copy"](source_disk,disk,32)
+    with ARCH["start"]("aarch64",disk,logs/"library-retention.log") as guest:
+        guest.boot(data_expected="/data: OurFS v7")
+        guest.expect(f"pkgtrust {pin}","Package signing key pinned")
+        guest.expect("pkginstall /boot/PIN.OPR pinapp 1","Package ready pinapp 1")
+        guest.expect("pkgservice pinapp 1001 1002 64 1 hold","Package service started")
+        guest.expect("cat /tmp/pkg-version","^runtime-one$")
+        guest.expect("pkginstall /boot/PIN.OPR pinapp 2","Package ready pinapp 2")
+        guest.expect("pkgprune pinruntime","Package operation failed")
+        guest.expect("pkgstart pinapp","^runtime-two$")
+        guest.expect("cat /tmp/pkg-version","^runtime-one$")
+        guest.expect("pkgremove pinruntime","Package operation failed")
+        guest.expect("svc stop pinapp","active=no")
+        guest.expect("svc forget pinapp","Service forgotten")
+        guest.expect("pkgprune pinruntime","Inactive package slot reclaimed")
+        guest.expect("fileinfo","Open files: 0/16")
+        guest.poweroff()
+    print("PASS: running service retained its old library while new launches used the new dependency.")
 
 
 def deployment(args, sdk, work, logs):
@@ -165,6 +249,9 @@ def deployment(args, sdk, work, logs):
         guest.expect("pkgtrust save", "Package trust.*saved")
         guest.expect("pkginstall /boot/SDKREPO.OPR inidump 1", "Package ready inidump 1")
         guest.expect("pkginstall /boot/SDKBAD.OPR inidump 2", "Package operation failed")
+        for fixture in ("MISSING", "WRONG", "CYCLE"):
+            guest.expect(f"pkginstall /boot/{fixture}.OPR inidump 2", "Package operation failed")
+        guest.expect("pkgremove ini-runtime", "Package operation failed")
         check_selection(guest, "1")
         guest.expect("pkginstall /boot/SDKREPO.OPR sdksvc 1", "Package ready sdksvc 1")
         guest.send("pkgservice sdksvc 1001 1002 48 1")
@@ -197,7 +284,7 @@ def deployment(args, sdk, work, logs):
             guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
             check_selection(guest, "2" if boundary==3 else "1", before)
             guest.expect("pkginstall /boot/SDKREPO.OPR inidump 2", "Package ready inidump 2")
-            check_selection(guest, "2")
+            check_selection(guest, "2", before)
             guest.poweroff()
     print("PASS: upstream inih baseline, persistent configuration, signed service lifecycle and three package cut points.")
     if args.package_out:
@@ -220,6 +307,7 @@ def main():
     parser.add_argument("--clang", type=Path, default=ROOT / ".dist/msys-clang/clang64/bin/clang.exe")
     parser.add_argument("--upstream-cache", type=Path, default=ROOT / "build/sdk-upstream/inih-r62.tar.gz")
     parser.add_argument("--samples-only", action="store_true")
+    parser.add_argument("--deployment-only", action="store_true")
     parser.add_argument("--package-out", type=Path, help="Write the verified signed fixture and public trust pin")
     args = parser.parse_args()
     if args.arm_gcc is None:
@@ -237,9 +325,11 @@ def main():
         sdk = work / "extracted-sdk"
         with ZipFile(args.sdk) as archive:
             archive.extractall(sdk)
-        sdk_samples(sdk, args, work, logs)
+        if not args.deployment_only:
+            sdk_samples(sdk, args, work, logs)
         if not args.samples_only:
             deployment(args, sdk, work, logs)
+            library_retention(args, work, logs)
 
 
 if __name__ == "__main__":

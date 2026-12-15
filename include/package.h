@@ -13,6 +13,10 @@ enum {
 
 bool package_command(const char *verb,const char *arguments);
 enum fs_result package_path(const char *name,char out[RAMFS_PATH_MAX]);
+enum { PACKAGE_LINK_PINS=5 };
+enum fs_result package_library(const char *program,const char *name,char path[RAMFS_PATH_MAX],unsigned *pin);
+bool package_link_retain(unsigned pin);
+void package_link_release(unsigned pin);
 bool package_signature_trusted(const unsigned char key[64],const void *body,size_t bytes,
                                const unsigned char signature[64]);
 enum fs_result package_trust_info(unsigned char pins_out[4][32],unsigned *count_out,uint64_t *epoch_out);

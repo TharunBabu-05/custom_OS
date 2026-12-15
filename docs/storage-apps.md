@@ -55,7 +55,7 @@ application's configuration after reboot.
 `pkgbuild build MANIFEST KEY /data/NAME.opkg` builds a gzip-compressed,
 P-256-signed repository (`OUROSRP1` or multi-arch `OUROSRP2`). Each release lists
 up to four files and three dependencies. A v1 catalog holds up to eight releases
-and a v2 catalog holds up to 16 releases, with up to 32 KiB per member and
+and a v2 catalog holds up to 16 releases, with up to 48 KiB per member and
 64 KiB for the uncompressed catalog. The output also has to fit the mounted
 volume's file limit. Releases may declare `arch` (`any`, `aarch64`, `x86_64`, or
 `riscv64`) either inline (`package NAME VERSION ARCH`) or via an `arch ARCH`
@@ -345,8 +345,10 @@ and returns to the shell.
 
 ## Signed packages
 
-A signed `.OPR` repository holds up to eight releases and fits in
-64 KiB. A release includes up to four files of up to 32 KiB each,
+A signed `.OPR` repository fits in 64 KiB. A v1 catalog holds eight
+releases and allows 32 KiB per member. A v2 catalog holds 16 releases and
+allows 48 KiB per member when the mounted filesystem supports that size.
+A release includes up to four files,
 plus up to three exact-version dependencies. Include `main.elf`
 when the release has an executable. A release can also contain
 data files alone. Up to four packages can be active on a mounted
@@ -356,8 +358,10 @@ The repository signature uses ECDSA P-256 over the complete
 catalog and payloads. `pkgtrust` pins the SHA-256 of the release
 signer's public key for the current boot. The installer verifies
 the signature, each file digest, the ELF, and the requested dependency
-graph before staging. It checks the staged files by reading them
-back, then publishes the active selection in one v5 commit. An
+graph before staging. Exact version constraints and cycle checks apply to
+the complete selection. The installer stages dependencies first, verifies
+the staged files by reading them back, then publishes the complete active
+selection with a single filesystem rename. An
 interrupted install can leave files in an inactive slot. A retry
 reclaims that slot before staging.
 
@@ -377,6 +381,7 @@ reclaims that slot before staging.
 | `pkglist` / `pkglist available` | Print active versions or releases available in `/data/.pkg/catalog` |
 | `pkgstart pkgdemo` | Verify the installed files and run the executable |
 | `pkgpath pkgbase` | Print the active directory of a dependency |
+| `pkgprune pkgbase` | Reclaim the inactive slot once the final library reference is released |
 | `pkgremove pkgdemo` | Unregister and reclaim an app's releases |
 
 Packages use `uos_package_path` to find installed assets. Only the
@@ -384,8 +389,20 @@ monitor installer can modify the package store during normal use.
 Removing a package required by another active release is refused.
 A package upgrade can change several dependency selections in one
 commit when they remain compatible with the rest of the active set.
+The AArch64 dynamic loader resolves package libraries from the signed
+dependency closure of the active executable and checks the member digest.
+Live processes and their forked children keep the selected slot pinned
+until exec or exit. A second upgrade that would overwrite a pinned slot
+waits for the caller to retry after that slot is released.
 Named ELF applications retain their existing `appadd`, `appupgrade`,
 `approllback`, and `appuninstall` commands.
+
+The pinned upstream zlib build retains its license and runs the original
+example on AArch64. A separately signed service writes a compressed fixture
+to v7. The host reopens the disk after QEMU reboot, independently decompresses
+the fixture, and verifies the original SHA-256. RV64 and x86_64 zlib
+service acceptance remain open.
+[Build](../scripts/build-zlib-port.ps1) · [Package acceptance](../scripts/test-zlib-package.py)
 
 `pkgbuild index FILE.opkg PRIVATE-KEY /data/INDEX.SIG` signs the complete
 catalog artifact's length and SHA-256 digest. The index and catalog can use

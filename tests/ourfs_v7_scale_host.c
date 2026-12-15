@@ -231,7 +231,83 @@ static void orphan_recovery(void)
     free(m.bytes);
 }
 
+static void scrub(void)
+{
+    struct media m;struct block_device d;struct ourfs_v7_volume v;
+    prepare(&m,&d,&v,SMALL_BYTES,OURFS_V7_CHECKED|OURFS_V7_PATH_COW);
+    assert(ourfs_v7_replace(&v,&work,"/sample",3,0,"old",3,false)==FS_OK);
+    unsigned char block[4096];
+    struct ourfs_v7_scrub cursor={0};
+    unsigned writes=m.steps;
+    while (!cursor.done) { assert(ourfs_v7_scrub_step(&v,&cursor,block)==FS_OK); }
+    assert(m.steps==writes);
+    unsigned char *inode=m.bytes+(v.inodes+1)*4096;
+    uint64_t leaf,data;
+    memcpy(&leaf,inode+24,sizeof(leaf));
+    memcpy(&data,m.bytes+leaf*4096+24,sizeof(data));
+    m.bytes[data*4096]^=1;
+    cursor=(struct ourfs_v7_scrub){0};
+    assert(ourfs_v7_scrub_step(&v,&cursor,block)==FS_OK);
+    assert(ourfs_v7_scrub_step(&v,&cursor,block)==FS_CORRUPT);
+    assert(cursor.inode==2 && !cursor.offset && !strcmp(cursor.name,"sample") && cursor.extent==leaf);
+    assert(m.steps==writes);
+    m.bytes[data*4096]^=1;
+    memset(m.bytes+leaf*4096+8,0,8);
+    assert(ourfs_v7_scrub_step(&v,&cursor,block)==FS_CORRUPT);
+    assert(cursor.inode==2 && !cursor.offset && cursor.extent==leaf && m.steps==writes);
+    free(m.bytes);
+    puts("PASS: resumable read-only v7 scrub detects a bad data block and reports its inode and offset.");
+}
+
+static void near_full(void)
+{
+    struct media m;struct block_device d;struct ourfs_v7_volume v;
+    prepare(&m,&d,&v,256*1024,OURFS_V7_CHECKED|OURFS_V7_PATH_COW|OURFS_V7_LARGE_INDEX);
+    assert(ourfs_v7_mkdir(&v,&work,"/live")==FS_OK);
+    assert(ourfs_v7_replace(&v,&work,"/live/seed",3,0,"old",3,false)==FS_OK);
+    assert(ourfs_v7_reflink(&v,&work,"/live/seed","/clone")==FS_OK);
+    assert(ourfs_v7_snapshot(&v,&work,"/live","/snapshot")==FS_OK);
+    unsigned orphan;
+    unsigned char block[4096],large[4*4096];
+    memset(block,42,sizeof(block));memset(large,43,sizeof(large));
+    assert(ourfs_v7_replace(&v,&work,"/gone",sizeof(large),0,large,sizeof(large),false)==FS_OK);
+    assert(ourfs_v7_file_id(&v,"/gone",&orphan)==FS_OK);
+    assert(ourfs_v7_unlink_open(&v,&work,"/gone",false,true)==FS_OK);
+    assert(ourfs_v7_replace(&v,&work,"/fill",0,0,NULL,0,false)==FS_OK);
+    uint64_t offset=0;
+    enum fs_result r;
+    do {
+        r=ourfs_v7_replace(&v,&work,"/fill",offset+sizeof(block),offset,block,sizeof(block),true);
+        if (r==FS_OK) { offset+=sizeof(block); }
+    } while (r==FS_OK && offset<v.blocks*sizeof(block));
+    assert(offset && r==FS_NO_SPACE);
+    assert(ourfs_v7_replace(&v,&work,"/clone",sizeof(large),0,large,sizeof(large),true)==FS_NO_SPACE);
+    for (unsigned i=0;i<OURFS_V7_INODES;++i) {
+        char name[40];snprintf(name,sizeof(name),"/empty-%u",i);
+        r=ourfs_v7_replace(&v,&work,name,0,0,NULL,0,false);
+        if (r!=FS_OK) { break; }
+    }
+    assert(r==FS_NO_SPACE || r==FS_NO_NODES);
+    r=ourfs_v7_snapshot(&v,&work,"/live","/overflow");
+    assert(r==FS_NO_SPACE || r==FS_NO_NODES);
+    bool directory;uint64_t length;
+    assert(ourfs_v7_stat(&v,"/overflow",&directory,&length)==FS_NOT_FOUND);
+    size_t count;
+    assert(ourfs_v7_read(&v,"/snapshot/seed",0,block,sizeof(block),&count)==FS_OK &&
+           count==3 && !memcmp(block,"old",3));
+    assert(ourfs_v7_read(&v,"/clone",0,block,sizeof(block),&count)==FS_OK && count==3 && !memcmp(block,"old",3));
+    validate(&v);
+    reopen(&m,&d,&v);
+    assert(ourfs_v7_reap_all(&v,&work)==FS_OK);
+    assert(ourfs_v7_snapshot_remove(&v,&work,"/snapshot")==FS_OK);
+    memset(block,67,sizeof(block));
+    assert(ourfs_v7_replace(&v,&work,"/fill",offset+sizeof(block),offset,block,sizeof(block),true)==FS_OK);
+    validate(&v);
+    free(m.bytes);
+    puts("PASS: near-full append, reflink and snapshot preserve prior data and reclamation permits reuse.");
+}
+
 int main(void)
 {
-    orphan_recovery();large_index();snapshot_remove();streamed_file();return 0;
+    scrub();near_full();orphan_recovery();large_index();snapshot_remove();streamed_file();return 0;
 }
