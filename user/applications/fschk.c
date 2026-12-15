@@ -288,6 +288,34 @@ static int v7_large(void)
     return 0;
 }
 
+static int v7_quota_worker(void)
+{
+    if (uos_argc()!=2) { return 2; }
+    struct uos_credentials info;
+    if (uos_call2(UOS_SYS_CREDENTIALS,UOS_CREDENTIAL_INFO,(uintptr_t)&info) ||
+        (info.uid!=1001 && info.uid!=1002) || info.gid!=info.uid+1000) { return 3; }
+    unsigned blocks=info.uid-1000;
+    const char *path=blocks==1 ? "/data/user1/file" : "/data/user2/file";
+    const char *sibling=blocks==1 ? "/data/user2/denied" : "/data/user1/denied";
+    if (uos_sleep_ms(1000) || uos_sleep_ms(1000)) { return 4; }
+    char *buffer=malloc(4096);
+    if (!buffer) { return 5; }
+    memset(buffer,'q',4096);
+    int64_t fd=uos_open(path,UOS_WRITE|UOS_CREATE|UOS_APPEND);
+    bool ok=fd>=0;
+    for (unsigned n=0;ok && n<blocks;++n) {
+        ok=uos_write_file((uint64_t)fd,buffer,4096)==4096 && !uos_sleep_ms(100);
+    }
+    if (fd>=0) {
+        bool denied=uos_write_file((uint64_t)fd,buffer,1)==UOS_ENOSPC;
+        ok=uos_close((uint64_t)fd)==0 && denied && ok;
+    }
+    free(buffer);
+    ok=ok && uos_replace(sibling,"x",1)<0 && !uos_sync();
+    if (ok) { uos_puts(blocks==1 ? "PASS: quota worker one\n" : "PASS: quota worker two\n"); }
+    return ok ? 0 : 6;
+}
+
 static int v7_stream(void)
 {
     const uint64_t length=128u*1024u*1024u;
@@ -480,6 +508,7 @@ int app_main(void)
     if (uos_argc()!=2 || uos_arg(1,mode,sizeof(mode))<=0) { return 2; }
     if (!strcmp(mode,"v7-large")) { return v7_large(); }
     if (!strcmp(mode,"v7-stream")) { return v7_stream(); }
+    if (!strcmp(mode,"v7-quota")) { return v7_quota_worker(); }
     if (!strcmp(mode,"v7-lifetime")) { return v7_lifetime(false); }
     if (!strcmp(mode,"v7-orphan-cut")) { return v7_lifetime(true); }
     if (!strcmp(mode,"v7-append")) { return v7_append(); }

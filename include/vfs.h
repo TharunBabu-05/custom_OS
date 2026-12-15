@@ -4,6 +4,7 @@ void vfs_identity(unsigned uid,unsigned gid);
 #include "fat32.h"
 #include "persist.h"
 #include "data_extents.h"
+struct ourfs_v7_quota;
 enum { VFS_FILE_MAX=DATA_V5_FILE_BYTES, VFS_BOOT_FILE_MAX=16*1024*1024 };
 enum { VFS_RAM=1,VFS_FAT=2,VFS_SNAPSHOT=3,VFS_PROC=4,VFS_DEV=5,VFS_9P=6,VFS_ISO=7,VFS_FUSE=8,VFS_OVERLAY=9,VFS_READONLY=1,VFS_VOLATILE=2 };
 enum { VFS_REGULAR,VFS_DIRECTORY,VFS_SNAPSHOT_FILE,VFS_STREAM_DEVICE,VFS_SEEK_DEVICE,VFS_REMOTE_FILE,VFS_SYMLINK };
@@ -95,6 +96,10 @@ bool vfs_data_mounted(void);
 bool vfs_data_v7(void);
 enum fs_result vfs_data_snapshot(const char *cwd,const char *source,const char *target);
 enum fs_result vfs_data_snapshot_remove(const char *cwd,const char *path);
+enum fs_result vfs_data_snapshot_detach(const char *cwd,const char *path);
+enum fs_result vfs_data_reclaim(unsigned budget,unsigned *steps);
+enum fs_result vfs_data_quota(const char *path,struct ourfs_v7_quota *,bool);
+enum fs_result vfs_snapshot_report(const char *path);
 enum fs_result vfs_v7_readdir(const char *absolute,unsigned index,ramfs_emit,void *);
 enum fs_result vfs_data_snapshot_in(const char *root,const char *cwd,const char *source,const char *target);
 struct ourfs_v7_repair_report;

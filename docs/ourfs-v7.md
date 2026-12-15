@@ -65,6 +65,30 @@ that supports feature bit 2.
 
 ## Large indexed volumes
 
+On the writable AArch64 v7 mount, `dataquota /data/DIR INODES BLOCKS`
+sets limits for a subtree. Zero disables a limit. `dataquota /data/DIR`
+reports limits and current usage. Every reachable descendant name consumes
+one inode. Regular files consume one logical block per 4 KiB rounded up,
+including sparse holes and reflinks. The subtree root itself consumes no
+quota. A move charges the destination subtree, and the journal commits the
+operation only if every affected quota fits. Physical space is tracked
+independently. Use quota-aware kernels for all writes to a quota-enabled
+volume. Older kernels can read the volume and can write without enforcing
+these limits. File-level recovery exports do not preserve quotas.
+
+`snapshotinfo` lists snapshot roots, pending reclamation and free space.
+`snapshotinfo /data/SNAPSHOT` counts physically shared and exclusive blocks
+for that snapshot, including extent metadata. `snapshotdetach` removes a
+snapshot from the visible namespace. Each `snapshotreclaim` invocation
+then commits up to four deletion transactions, allowing foreground writes
+between invocations. The deletion cursor persists across power loss. The
+next writable mount resumes it. `unsnapshot` retains synchronous cleanup.
+
+Use `fsck-v7 --inode ID`, `--block N` or `--quota /DIR` for read-only
+inspection. The inspector verifies metadata and data checksums before
+reporting owners, parent inode and basename, extent sharing, and reserved
+regions. Inspection cannot be combined with replay or repair.
+
 `mkfs-v7.py --large-index --path-cow --data-mib 192` creates a volume with
 feature bit 3 set. Older readers reject that feature. Existing v7 volumes keep
 their original inode layout and 16 MiB write limit. The Pi acceptance image

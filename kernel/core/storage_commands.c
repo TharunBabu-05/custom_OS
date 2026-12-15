@@ -20,6 +20,7 @@
 #include "crypto.h"
 #include "user_abi.h"
 #include "installer.h"
+#include "app_args.h"
 static struct block_device disk;
 static struct block_device rescue_disk;
 static bool rescue_mode,trial_reconcile_failed;
@@ -433,8 +434,54 @@ static bool data_word(const char **line,char out[RAMFS_PATH_MAX])
     while (**line==' ') { ++*line; }
     return n!=0;
 }
+static void maintenance_result(enum fs_result result)
+{
+    if (result!=FS_OK) {
+        console_write("v7 maintenance: ");console_write(ramfs_error(result));console_write("\n");
+    }
+}
+
+static bool maintenance_command(const char *line)
+{
+    if (same(line,"snapshotinfo") || begins(line,"snapshotinfo ")) {
+        maintenance_result(vfs_snapshot_report(line[12] ? line+13 : NULL));return true;
+    }
+    if (begins(line,"snapshotdetach ")) {
+        enum fs_result r=vfs_data_snapshot_detach(filesystem_cwd(),line+15);
+        if (r==FS_OK) { console_write("Snapshot detached. Use snapshotreclaim.\n"); }
+        maintenance_result(r);return true;
+    }
+    if (same(line,"snapshotreclaim")) {
+        unsigned steps=0;
+        enum fs_result r=vfs_data_reclaim(4,&steps);
+        if (r==FS_OK) {
+            console_write("Snapshot reclaim transactions=");console_u64(steps);console_write(" budget=4\n");
+        }
+        maintenance_result(r);return true;
+    }
+    if (!begins(line,"dataquota ")) { return false; }
+    struct app_args args;
+    struct ourfs_v7_quota info={0};
+    unsigned nodes=0,blocks=0;
+    if (!app_args_parse(line,&args) || (args.count!=2 && args.count!=4) ||
+        (args.count==4 && (!app_args_uint(args.bytes+args.offset[2],UINT32_MAX,&nodes) ||
+                           !app_args_uint(args.bytes+args.offset[3],UINT32_MAX,&blocks)))) {
+        console_write("Usage: dataquota /data/DIR [INODES BLOCKS]\n");return true;
+    }
+    const char *path=args.bytes+args.offset[1];
+    info.max_nodes=nodes;info.max_blocks=blocks;
+    enum fs_result r=vfs_data_quota(path,&info,args.count==4);
+    if (r==FS_OK && args.count==4) { r=vfs_data_quota(path,&info,false); }
+    if (r==FS_OK) {
+        console_write("Quota nodes=");console_u64(info.nodes);console_putc('/');console_u64(info.max_nodes);
+        console_write(" logical_blocks=");console_u64(info.blocks);console_putc('/');console_u64(info.max_blocks);
+        console_write("\n");
+    }
+    maintenance_result(r);return true;
+}
 bool storage_command(const char *line)
 {
+    if (maintenance_command(line)) { return true; }
     if (same(line,"bootslot")) {
         uint32_t partition=firmware_boot_value("partition"),tryboot=firmware_boot_value("tryboot");
         if (partition==UINT32_MAX) { console_write("Firmware boot partition unavailable."); }

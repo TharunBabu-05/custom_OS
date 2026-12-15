@@ -71,6 +71,10 @@ logical backup, signed migration and read-only rescue procedures.
 Build accounting visibility in 137 and 139 before interpreting quota and
 reclamation results. Keep all destructive fixtures on scratch images.
 
+The [OurFS v7 guide](ourfs-v7.md) documents quota charging, snapshot
+reclamation and fsck inspection. CI runs the AArch64 maintenance suite on
+scratch media, including a sparse 5 GiB volume with a 128 MiB file.
+
 ## Batch 29 · Multi-architecture application contract
 
 | ID | Task | Acceptance |

@@ -24,10 +24,59 @@ static enum block_result write_sector(void *file,uint64_t lba,const unsigned cha
 static enum block_result sync_file(void *file)
 { return !fflush(file) && !_commit(_fileno(file)) ? BLOCK_OK : BLOCK_IO; }
 
+struct ownership {
+    const struct ourfs_v7_volume *volume;
+    uint64_t block,owners;
+    bool filter;
+};
+static void extent_owner(unsigned id,uint64_t physical,uint64_t logical,bool data,void *context)
+{
+    struct ownership *query=context;
+    if (query->filter && physical!=query->block) { return; }
+    struct ourfs_v7_inode_info info;
+    const char *name=ourfs_v7_inode_info(query->volume,id,&info)==FS_OK ? info.name : "?";
+    printf("inode=%u name=%s block=%llu logical=%llu role=%s\n",id,name,
+           (unsigned long long)physical,(unsigned long long)logical,data ? "data" : "extent");
+    ++query->owners;
+}
+
+static enum fs_result inspect(const struct ourfs_v7_volume *volume,unsigned inode,uint64_t block,bool filter)
+{
+    if (filter) {
+        if (block>=volume->blocks) { return FS_BAD_ARGUMENT; }
+        uint64_t sector=block*OURFS_V7_BLOCK_SECTORS;
+        uint64_t journal=volume->journal.start-volume->first;
+        const char *role=sector<journal+volume->journal.log_sectors && sector+OURFS_V7_BLOCK_SECTORS>journal ?
+            "journal" : block>=volume->bitmap && block-volume->bitmap<volume->bitmap_blocks ?
+            "bitmap" : block<volume->data ? "reserved metadata" : "allocatable";
+        unsigned char bitmap[512];
+        uint64_t lba=volume->first+volume->bitmap*OURFS_V7_BLOCK_SECTORS+block/4096;
+        if (block_read(volume->device,lba,bitmap)!=BLOCK_OK) { return FS_IO; }
+        printf("block=%llu lba=%llu region=%s bitmap=%s\n",(unsigned long long)block,
+               (unsigned long long)(volume->first+sector),role,
+               bitmap[(block%4096)/8]&(1u<<(block%8)) ? "allocated" : "free");
+    } else {
+        struct ourfs_v7_inode_info info;
+        enum fs_result r=ourfs_v7_inode_info(volume,inode,&info);
+        if (r!=FS_OK || !info.present) { return r==FS_OK ? FS_NOT_FOUND : r; }
+        printf("inode=%u parent=%llu name=%s\n",inode,(unsigned long long)info.parent,info.name);
+    }
+    struct ownership query={volume,block,0,filter};
+    unsigned failed=0;
+    enum fs_result r=ourfs_v7_inspect(volume,inode,extent_owner,&query,&failed);
+    if (r!=FS_OK && failed) { fprintf(stderr,"fsck-v7: first invalid extent owner inode=%u (%d)\n",failed,r); }
+    if (r==FS_OK && filter) {
+        printf("extent_owners=%llu shared=%s\n",(unsigned long long)query.owners,query.owners>1 ? "yes" : "no");
+    }
+    return r;
+}
+
 int main(int argc,char **argv)
 {
     bool replay=false,repair=false,volume_selected=false;
-    uint64_t first=0;
+    uint64_t first=0,block=0,inode=0;
+    bool block_query=false;
+    const char *quota=NULL;
     struct ourfs_v7_journal log={0};
     if (argc<5 || !number(argv[2],&log.start) ||
         !number(argv[3],&log.home_first) || !number(argv[4],&log.home_count)) { goto usage; }
@@ -40,7 +89,17 @@ int main(int argc,char **argv)
             log.log_sectors=(unsigned)value;
         } else if (!strcmp(argv[i],"--volume") && !volume_selected && i+1<argc && number(argv[++i],&first)) {
             volume_selected=true;
+        } else if (!strcmp(argv[i],"--block") && !block_query && i+1<argc && number(argv[++i],&block)) {
+            block_query=true;
+        } else if (!strcmp(argv[i],"--inode") && !inode && i+1<argc && number(argv[++i],&inode) &&
+                   inode && inode<=UINT32_MAX) {
+            /* Validated against the actual table below. */
+        } else if (!strcmp(argv[i],"--quota") && !quota && i+1<argc) {
+            quota=argv[++i];
         } else { goto usage; }
+    }
+    if ((!!inode+block_query+!!quota)>1 || ((inode || block_query || quota) && (!volume_selected || replay || repair))) {
+        goto usage;
     }
     if (repair && !volume_selected) {
         fputs("fsck-v7: --repair requires --volume LBA\n",stderr);
@@ -129,8 +188,21 @@ int main(int argc,char **argv)
             if (result==FS_OK) { result=ourfs_v7_validate(&volume,workspace,required); }
         }
         free(workspace);
+        if (inode || block_query) {
+            enum fs_result ownership=inspect(&volume,(unsigned)inode,block,block_query);
+            if (result==FS_OK) { result=ownership; }
+        }
+        if (result==FS_OK && quota) {
+            struct ourfs_v7_quota info;
+            result=ourfs_v7_quota(&volume,NULL,quota,&info,false);
+            if (result==FS_OK) {
+                printf("Quota nodes=%llu/%llu logical_blocks=%llu/%llu\n",
+                       (unsigned long long)info.nodes,(unsigned long long)info.max_nodes,
+                       (unsigned long long)info.blocks,(unsigned long long)info.max_blocks);
+            }
+        }
         if (result!=FS_OK) {
-            fprintf(stderr,"fsck-v7: volume validation failed (%d)\n",result);
+            fprintf(stderr,"fsck-v7: volume validation or inspection failed (%d)\n",result);
             fclose(image);return 1;
         }
         puts("Volume inode reachability, extent ownership and allocation bitmap verified.");
@@ -149,6 +221,6 @@ int main(int argc,char **argv)
     puts(committed ? (replay ? "Journal replayed and cleared." : "Valid committed redo record.") : "Journal empty.");
     return 0;
 usage:
-    fputs("Usage: fsck-v7 IMAGE JOURNAL_LBA HOME_FIRST_LBA HOME_SECTORS [--journal-sectors N] [--volume LBA] [--replay] [--repair]\n",stderr);
+    fputs("Usage: fsck-v7 IMAGE JOURNAL_LBA HOME_FIRST_LBA HOME_SECTORS [--journal-sectors N] [--volume LBA] [--replay|--repair|--inode ID|--block N|--quota /DIR]\n",stderr);
     return 2;
 }

@@ -5,6 +5,7 @@ param([Parameter(Mandatory=$true)][string]$Image,
       [Parameter(Mandatory=$true)][uint64]$HomeSectors,
       [ValidateRange(2,57)][uint32]$JournalSectors=9,[uint64]$VolumeLba,
       [switch]$Replay,[switch]$Repair,
+      [uint32]$Inode,[uint64]$Block,[string]$Quota,
       [string]$HostCompiler='C:/msys64/mingw64/bin/gcc.exe')
 . "$PSScriptRoot/windows-tools.ps1"
 $imageFile=(Resolve-Path -LiteralPath $Image).Path
@@ -20,6 +21,9 @@ try {
     if ($PSBoundParameters.ContainsKey('VolumeLba')) { $mode+=@('--volume',$VolumeLba) }
     if ($Replay) { $mode+='--replay' }
     if ($Repair) { $mode+='--repair' }
+    if ($PSBoundParameters.ContainsKey('Inode')) { $mode+=@('--inode',$Inode) }
+    if ($PSBoundParameters.ContainsKey('Block')) { $mode+=@('--block',$Block) }
+    if ($Quota) { $mode+=@('--quota',$Quota) }
     & (Resolve-Path -LiteralPath $exe).Path $imageFile $JournalLba $HomeFirstLba $HomeSectors @mode
     if ($LASTEXITCODE) { throw 'fsck-v7 rejected the journal' }
 } finally {

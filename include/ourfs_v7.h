@@ -48,6 +48,9 @@ enum fs_result ourfs_v7_volume_open(struct ourfs_v7_volume *,const struct block_
 enum fs_result ourfs_v7_format(const struct block_device *,uint64_t first,uint64_t sectors,
                                unsigned inode_count,unsigned features);
 struct ourfs_v7_mutation;
+struct ourfs_v7_quota { uint64_t nodes,blocks,max_nodes,max_blocks; };
+enum fs_result ourfs_v7_quota(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,
+                             const char *,struct ourfs_v7_quota *,bool);
 enum fs_result ourfs_v7_file_id(const struct ourfs_v7_volume *,const char *,unsigned *);
 enum fs_result ourfs_v7_read_inode(const struct ourfs_v7_volume *,unsigned,uint64_t,void *,size_t,size_t *);
 /* Read one aligned logical block and distinguish a hole from allocated zeros. */
@@ -76,6 +79,14 @@ struct ourfs_v7_scrub {
 };
 enum fs_result ourfs_v7_scrub_step(const struct ourfs_v7_volume *,struct ourfs_v7_scrub *,void *block);
 struct ourfs_v7_space { uint64_t total,reserved,allocated,free; };
+struct ourfs_v7_inode_info {
+    uint64_t parent,pending,stage;
+    bool present,snapshot,detached;
+    char name[64];
+};
+typedef void (*ourfs_v7_block_emit)(unsigned inode,uint64_t physical,uint64_t logical,bool data,void *);
+enum fs_result ourfs_v7_inspect(const struct ourfs_v7_volume *,unsigned,ourfs_v7_block_emit,void *,unsigned *);
+enum fs_result ourfs_v7_inode_info(const struct ourfs_v7_volume *,unsigned,struct ourfs_v7_inode_info *);
 enum fs_result ourfs_v7_space_info(const struct ourfs_v7_volume *,struct ourfs_v7_space *);
 enum fs_result ourfs_v7_repair(const struct ourfs_v7_volume *,void *workspace,size_t,struct ourfs_v7_repair_report *);
 enum fs_result ourfs_v7_stat(const struct ourfs_v7_volume *,const char *,bool *directory,uint64_t *bytes);
@@ -102,5 +113,7 @@ enum fs_result ourfs_v7_rename(const struct ourfs_v7_volume *,struct ourfs_v7_mu
 enum fs_result ourfs_v7_reflink(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,const char *);
 enum fs_result ourfs_v7_snapshot(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *,const char *);
 enum fs_result ourfs_v7_snapshot_remove(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *);
+enum fs_result ourfs_v7_snapshot_detach(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,const char *);
+enum fs_result ourfs_v7_reclaim(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *,unsigned,unsigned *);
 enum fs_result ourfs_v7_resume(const struct ourfs_v7_volume *,struct ourfs_v7_mutation *);
 #endif

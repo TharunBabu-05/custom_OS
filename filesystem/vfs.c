@@ -595,7 +595,7 @@ void vfs_v7_drop_inode(unsigned id)
     if (r==FS_IO || r==FS_CORRUPT) { ++v7_revision;v7_failed=true; }
 }
 
-enum v7_operation { V7_REPLACE,V7_PATCH,V7_MKDIR,V7_REMOVE,V7_RENAME,V7_CLONE,V7_SNAPSHOT,V7_UNSNAPSHOT,V7_CHMOD,V7_CHOWN };
+enum v7_operation { V7_REPLACE,V7_PATCH,V7_MKDIR,V7_REMOVE,V7_RENAME,V7_CLONE,V7_SNAPSHOT,V7_UNSNAPSHOT,V7_DETACH,V7_CHMOD,V7_CHOWN };
 static enum fs_result v7_mutate(enum v7_operation operation,const char *path,const char *target,
                                 uint64_t size,uint64_t offset,const void *bytes,size_t length,bool option)
 {
@@ -615,6 +615,7 @@ static enum fs_result v7_mutate(enum v7_operation operation,const char *path,con
     case V7_CLONE: result=ourfs_v7_reflink(&volume,work,path,target);break;
     case V7_SNAPSHOT: result=ourfs_v7_snapshot(&volume,work,path,target);break;
     case V7_UNSNAPSHOT: result=ourfs_v7_snapshot_remove(&volume,work,path);break;
+    case V7_DETACH: result=ourfs_v7_snapshot_detach(&volume,work,path);break;
     case V7_CHMOD: result=ourfs_v7_chmod(&volume,work,path,(unsigned)size);break;
     case V7_CHOWN: result=ourfs_v7_chown(&volume,work,path,(unsigned)size,(unsigned)offset);break;
     default: result=ourfs_v7_replace(&volume,work,path,size,offset,bytes,length,operation==V7_PATCH);break;
@@ -654,7 +655,7 @@ enum fs_result vfs_data_snapshot_in(const char *root,const char *cwd,const char 
 enum fs_result vfs_data_snapshot(const char *cwd,const char *source,const char *target)
 { return vfs_data_snapshot_in("/",cwd,source,target); }
 
-enum fs_result vfs_data_snapshot_remove(const char *cwd,const char *path)
+static enum fs_result remove_snapshot(const char *cwd,const char *path,enum v7_operation operation)
 {
     if (!vfs_data_v7()) { return FS_UNSUPPORTED; }
     char absolute[RAMFS_PATH_MAX];bool directory;
@@ -662,8 +663,118 @@ enum fs_result vfs_data_snapshot_remove(const char *cwd,const char *path)
     if (r!=FS_OK) { return r; }
     if (!directory || !data_path(absolute)) { return FS_NOT_DIR; }
     if (kfile_path_busy(absolute,true)) { return FS_BUSY; }
-    r=v7_mutate(V7_UNSNAPSHOT,data_path(absolute),NULL,0,0,NULL,0,false);
+    r=v7_mutate(operation,data_path(absolute),NULL,0,0,NULL,0,false);
     if (r==FS_OK) { watch_emit(UOS_FS_DELETE,absolute,NULL); }
+    return r;
+}
+
+enum fs_result vfs_data_snapshot_remove(const char *cwd,const char *path)
+{ return remove_snapshot(cwd,path,V7_UNSNAPSHOT); }
+
+enum fs_result vfs_data_snapshot_detach(const char *cwd,const char *path)
+{ return remove_snapshot(cwd,path,V7_DETACH); }
+
+enum fs_result vfs_data_reclaim(unsigned budget,unsigned *steps)
+{
+    if (!v7_writable) { return FS_READ_ONLY; }
+    if (v7_failed) { return FS_IO; }
+    struct ourfs_v7_mutation *work=kmalloc(sizeof(*work));
+    if (!work) { return FS_NO_MEMORY; }
+    enum fs_result r=ourfs_v7_reclaim(&v7,work,budget,steps);
+    (void)kfree(work);
+    if (*steps || r==FS_IO || r==FS_CORRUPT) { ++v7_revision; }
+    if (r==FS_IO || r==FS_CORRUPT) { v7_failed=true; }
+    return r;
+}
+
+enum fs_result vfs_data_quota(const char *path,struct ourfs_v7_quota *info,bool change)
+{
+    const char *relative=data_path(path);
+    if (!vfs_data_v7() || !relative) { return FS_BAD_ARGUMENT; }
+    if (v7_failed) { return FS_IO; }
+    if (change && !v7_writable) { return FS_READ_ONLY; }
+    struct ourfs_v7_mutation *work=change ? kmalloc(sizeof(*work)) : NULL;
+    if (change && !work) { return FS_NO_MEMORY; }
+    struct ourfs_v7_volume volume=v7_request();
+    enum fs_result r=ourfs_v7_quota(&volume,work,relative,info,change);
+    if (work) { (void)kfree(work); }
+    if (r==FS_IO || r==FS_CORRUPT) { v7_failed=true;++v7_revision; }
+    else if (change && r==FS_OK) { ++v7_revision; }
+    return r;
+}
+
+struct snapshot_blocks { unsigned char *set; };
+static void snapshot_block(unsigned inode,uint64_t physical,uint64_t logical,bool data,void *context)
+{
+    (void)inode;(void)logical;(void)data;
+    struct snapshot_blocks *blocks=context;
+    blocks->set[physical/8]|=(unsigned char)(1u<<(physical%8));
+}
+
+enum fs_result vfs_snapshot_report(const char *path)
+{
+    if (!vfs_data_v7()) { return FS_NOT_READY; }
+    struct ourfs_v7_inode_info root;
+    enum fs_result r=ourfs_v7_inode_info(&v7,1,&root);
+    if (r!=FS_OK) { return r; }
+    unsigned total=ourfs_v7_total_inodes(&v7);
+    struct ourfs_v7_space space;
+    r=ourfs_v7_space_info(&v7,&space);
+    if (r!=FS_OK) { return r; }
+    console_write("Snapshot reclamation pending_inode=");console_u64(root.pending);
+    console_write(" staging_inode=");console_u64(root.stage);
+    console_write(" free_blocks=");console_u64(space.free);console_write("\n");
+    unsigned selected=0;
+    if (path) {
+        struct fs_metadata info;
+        const char *relative=data_path(path);
+        r=relative ? ourfs_v7_metadata(&v7,relative,&info) : FS_BAD_ARGUMENT;
+        if (r!=FS_OK) { return r; }
+        selected=(unsigned)info.inode;
+        r=ourfs_v7_inode_info(&v7,selected,&root);
+        if (r!=FS_OK || !root.snapshot) { return r==FS_OK ? FS_BAD_ARGUMENT : r; }
+    }
+    for (unsigned id=2;id<=total;++id) {
+        struct ourfs_v7_inode_info entry;
+        r=ourfs_v7_inode_info(&v7,id,&entry);
+        if (r!=FS_OK) { return r; }
+        if (entry.snapshot && !entry.detached) {
+            console_write("Snapshot inode=");console_u64(id);
+            console_write(" parent=");console_u64(entry.parent);
+            console_write(" name=");console_write(entry.name);console_write("\n");
+        }
+    }
+    if (!selected) { return FS_OK; }
+    size_t bytes=(size_t)((v7.blocks-1)/8+1);
+    unsigned char *sets=kmalloc(bytes*2);
+    if (!sets) { return FS_NO_MEMORY; }
+    memset(sets,0,bytes*2);
+    for (unsigned id=2;id<=total;++id) {
+        bool inside=false;
+        unsigned parent=id;
+        for (unsigned depth=0;parent>1 && depth<total;++depth) {
+            if (parent==selected) { inside=true;break; }
+            r=ourfs_v7_inode_info(&v7,parent,&root);
+            if (r!=FS_OK) { break; }
+            parent=(unsigned)root.parent;
+        }
+        if (r!=FS_OK) { break; }
+        struct snapshot_blocks marks={sets+(inside ? 0 : bytes)};
+        unsigned failed;
+        r=ourfs_v7_inspect(&v7,id,snapshot_block,&marks,&failed);
+        if (r!=FS_OK) { break; }
+    }
+    if (r==FS_OK) {
+        uint64_t shared=0,exclusive=0;
+        for (uint64_t block=0;block<v7.blocks;++block) {
+            unsigned mask=1u<<(block%8);
+            if (!(sets[block/8]&mask)) { continue; }
+            if (sets[bytes+block/8]&mask) { ++shared; } else { ++exclusive; }
+        }
+        console_write("Snapshot extent blocks shared=");console_u64(shared);
+        console_write(" exclusive=");console_u64(exclusive);console_write("\n");
+    }
+    (void)kfree(sets);
     return r;
 }
 
