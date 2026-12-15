@@ -13,7 +13,14 @@ try {
     if (!(Test-Path -LiteralPath $archive)) {
         $download="$archive.download"
         try {
-            python -c 'import shutil,sys,urllib.request; source=urllib.request.urlopen(sys.argv[1],timeout=45); target=open(sys.argv[2],"wb"); shutil.copyfileobj(source,target)' "https://zlib.net/fossils/zlib-$version.tar.gz" $download
+            @'
+import shutil
+import sys
+import urllib.request
+
+with urllib.request.urlopen(sys.argv[1], timeout=45) as source, open(sys.argv[2], "wb") as target:
+    shutil.copyfileobj(source, target)
+'@ | python - "https://zlib.net/fossils/zlib-$version.tar.gz" $download
             if ($LASTEXITCODE) { throw 'zlib download failed' }
             if ((Get-FileHash -LiteralPath $download).Hash -cne $hash) { throw 'zlib archive checksum mismatch' }
             Move-Item -LiteralPath $download -Destination $archive

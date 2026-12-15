@@ -19,12 +19,14 @@ def verify(source, compiler, output):
         disk = Path(work) / "capacity.img"
         helpers["format_v7"](source, disk, 32, data_mib=192, path_cow=True, large_index=True)
         with HELPERS["boot_v7"](disk, output / "capacity-write.log", smp=4) as guest:
-            guest.boot(data_expected="/data: OurFS v7")
-            guest.expect("mkdir /data/source", r"^> mkdir /data/source$")
+            HELPERS["shell_v7"](guest)
+            guest.expect("mkdir /data/source && echo source-ready", r"^source-ready$")
             for n in range(25):
-                guest.send(f"write /data/source/n{n:02d} sample")
-            guest.expect("snapshot /data/source /data/checkpoint", r"^> snapshot /data/source /data/checkpoint$", 65)
+                marker = f"wrote-n{n:02d}"
+                guest.expect(f"write /data/source/n{n:02d} sample && echo {marker}", rf"^{marker}$")
+            guest.expect("snapshot /data/source /data/checkpoint && echo snapshot-ready", r"^snapshot-ready$", 65)
             guest.expect("cat /data/checkpoint/n24", r"^sample$")
+            guest.expect("exit", r"^App resources restored")
             guest.expect("unsnapshot /data/checkpoint", r"^Snapshot removed\.$", 65)
             guest.expect("stat /data/checkpoint", "fs: path not found", 65)
             guest.expect("cat /data/source/n24", r"^sample$")
