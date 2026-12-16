@@ -43,6 +43,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p release_qualification_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p ci_verification_test.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   windows-fixtures:
     runs-on: windows-latest
@@ -99,6 +101,8 @@ jobs:
           & scripts/test-rpi5-image.ps1 -Console header -Image $image -Manifest (Join-Path (Split-Path -Parent $image) 'image-manifest.json')
           New-Item -ItemType Directory -Force build/ci-fixture | Out-Null
           Move-Item -LiteralPath $image -Destination build/ci-fixture/disk.img
+          python scripts/ci-fixture.py seal build/ci-fixture/components.json --revision $env:GITHUB_SHA --run-id $env:GITHUB_RUN_ID
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $members = @('build/ci-fixture/disk.img','build/apps','build/desktop-check',
                        'build/rpi5-header/ouros-rpi5.img','.dist/rpi5-firmware',
                        'build/handoff-test/toolchain-fixtures','build/handoff-test/native-fixtures',
@@ -118,6 +122,7 @@ jobs:
           path: |
             build/ci-fixture/fixtures.tar
             build/ci-fixture/fixtures.sha256
+            build/ci-fixture/components.json
           if-no-files-found: error
 
   windows-qemu:
@@ -175,6 +180,12 @@ jobs:
           }
           & tar.exe -xf $bundle
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $manifest = 'build/fixture-download/components.json'
+          python scripts/ci-fixture.py verify $manifest --revision $env:GITHUB_SHA --run-id $env:GITHUB_RUN_ID
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $components = Get-Content -Raw $manifest | ConvertFrom-Json
+          "OUROS_FIXTURE_SHA256=$($components.sha256.'build/ci-fixture/disk.img')" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "OUROS_QEMU_EVIDENCE=$(Join-Path $PWD 'build/ci-qemu-evidence')" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           Copy-Item -LiteralPath build/ci-fixture/disk.img -Destination build/ci-fixture/work.img
       - name: Inject one independent group failure
         if: inputs.fail_group == matrix.group
@@ -237,7 +248,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-v7-capacity.py $image --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-v7-maintenance.py $image --host-compiler $env:OUROS_HOST_CC --output build/v7-maintenance-ci
+          python scripts/test-v7-maintenance.py $image --host-compiler $env:OUROS_HOST_CC --output build/v7-maintenance-ci --only maintenance
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-v7-maintenance.py $image --host-compiler $env:OUROS_HOST_CC --output build/v7-maintenance-ci --only workers
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-ci-repeat.py stream-timing $image --host-compiler $env:OUROS_HOST_CC --output build/ci-timing/storage --timeout 240
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-pi5-recovery.py $image --host-compiler $env:OUROS_HOST_CC --output build/pi5-recovery-ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -372,7 +387,12 @@ jobs:
           & scripts/test-virtio-net-qemu.ps1 -Image $image
           python scripts/test-distributed-qemu.py --image $image --fixtures build/handoff-test/distributed-fixtures --only multicast
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & scripts/test-tls13-stream.ps1 -HostCompiler $env:OUROS_HOST_CC -Qemu
+          $tlsOutput = @(& scripts/test-tls13-stream.ps1 -HostCompiler $env:OUROS_HOST_CC -Qemu -KeepFixture)
+          $tlsOutput | Write-Output
+          $tlsFixture = ($tlsOutput | Where-Object { $_ -like 'FIXTURE: *' } | Select-Object -Last 1) -replace '^FIXTURE: ', ''
+          if (!$tlsFixture) { throw 'TLS fixture path missing' }
+          python scripts/test-ci-repeat.py tcp-timing $tlsFixture --output build/ci-timing/network --timeout 240
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-network-services.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-ssh-interop.py --host-compiler $env:OUROS_HOST_CC --qemu --qemu-logs build/handoff-test/ssh-interop
@@ -387,12 +407,16 @@ jobs:
             }
           }
       - name: Upload Windows group logs
+        id: windows-logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-qemu-${{ matrix.group }}
           path: |
             build/ci-checks/*.log
+            build/ci-qemu-evidence/
+            build/ci-timing/**/*.json
+            build/ci-timing/**/*.log
             build/qemu_virt/*.log
             build/handoff-test/*.log
             build/handoff-test/peripherals/**/*.log
@@ -414,6 +438,21 @@ jobs:
             build/pi5-recovery-ci/recovery-report.json
             build/handoff-test/cluster-ssh.pcap
           if-no-files-found: ignore
+      - name: Link QEMU case evidence
+        if: always() && steps.windows-logs.outputs.artifact-url != ''
+        env:
+          CASE_ARTIFACT: ${{ steps.windows-logs.outputs.artifact-url }}
+        run: |
+          "## Windows QEMU case evidence" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "[Download case logs]($env:CASE_ARTIFACT)" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          $paths = @(Get-ChildItem build/ci-qemu-evidence,build/ci-timing -Recurse -Filter result.json -ErrorAction SilentlyContinue)
+          foreach ($path in $paths) {
+            $result = Get-Content -Raw -LiteralPath $path.FullName | ConvertFrom-Json
+            if ($result.status -and $result.status -ne 'pass') {
+              $relative = $path.FullName.Substring($PWD.Path.Length + 1).Replace('\', '/')
+              ('- **{0}** {1}' -f $result.status, $relative) | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            }
+          }
 
   traces-performance-reproducibility:
     runs-on: windows-latest

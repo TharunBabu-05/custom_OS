@@ -15,6 +15,7 @@ import threading
 import time
 import tempfile
 import wave
+from ci_qemu import Evidence
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,8 +25,9 @@ OUT = ROOT / "build/handoff-test/peripherals"
 
 
 class Guest:
-    def __init__(self, process, sock, mode=(1280, 800)):
+    def __init__(self, process, sock, mode=(1280, 800), evidence=None):
         self.process = process
+        self.evidence = evidence
         self.qmp = sock.makefile("rwb", buffering=0)
         self.stdout = queue.Queue()
         self.log = []
@@ -36,23 +38,35 @@ class Guest:
         self.rpc("qmp_capabilities")
 
     def capture(self):
-        for line in self.process.stdout:
+        def emit(line):
             self.stdout.put(line.decode("utf-8", errors="replace").rstrip("\r\n"))
+
+        if self.evidence:
+            self.evidence.capture(self.process.stdout, emit)
+        else:
+            for line in self.process.stdout:
+                emit(line)
         self.stdout.put(None)
 
     def wait(self, marker, timeout=15, exact=False):
         deadline = time.monotonic() + timeout
+        eof = False
         while time.monotonic() < deadline:
             try:
                 line = self.stdout.get(timeout=max(deadline - time.monotonic(), 0))
             except queue.Empty:
                 break
             if line is None:
+                eof = True
                 break
             self.log.append(line)
             matched = line == marker if exact else marker in line
             if matched:
+                if self.evidence:
+                    self.evidence.assertion(marker)
                 return line
+        if self.evidence:
+            self.evidence.missing(eof)
         raise RuntimeError(f"Missing {marker!r}. Recent guest output:\n" + "\n".join(self.log[-35:]))
 
     def send(self, line):
@@ -87,6 +101,8 @@ class Guest:
         while time.monotonic()<until:
             view=self.screenshot(name)
             if good(view):
+                if self.evidence:
+                    self.evidence.assertion(name)
                 return view
             time.sleep(0.10)
         raise RuntimeError(error)
@@ -851,10 +867,12 @@ def run(image, focus, mode=(1280, 800), *, recover=False):
     elif image and not usb_input:
         arguments.extend(["-drive", f"file={image},if=none,format=raw,readonly=on,id=boot",
                           "-device", "virtio-blk-device,drive=boot"])
-    with (OUT / "qemu.stderr.log").open("wb") as errors, subprocess.Popen(
+    evidence = Evidence(arguments, focus)
+    with (OUT / "qemu.stderr.log").open("wb") as errors, evidence.start(
         arguments, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors
     ) as process:
         guest = None
+        failure = None
         try:
             for attempt in range(100):
                 try:
@@ -862,10 +880,11 @@ def run(image, focus, mode=(1280, 800), *, recover=False):
                     break
                 except ConnectionRefusedError:
                     if process.poll() is not None or attempt == 99:
+                        evidence.missing(process.poll() is not None)
                         raise RuntimeError("QEMU failed to start. See qemu.stderr.log")
                     time.sleep(0.1)
             with sock:
-                guest = Guest(process, sock, mode)
+                guest = Guest(process, sock, mode, evidence)
                 guest.wait("QEMU ramfb console ready")
                 if not usb_input:
                     guest.wait("QEMU virtio input ready")
@@ -969,10 +988,15 @@ def run(image, focus, mode=(1280, 800), *, recover=False):
                 process.wait(timeout=10)
                 if process.returncode:
                     raise RuntimeError(f"QEMU exit code {process.returncode}")
+        except BaseException as error:
+            failure = error
+            raise
         finally:
-            if process.poll() is None:
+            killed = process.poll() is None
+            if killed:
                 process.kill()
                 process.wait()
+            evidence.finish(process, failure, killed)
             if guest:
                 guest.close()
     if disk and hashlib.sha256(disk.read_bytes()).digest() != original:

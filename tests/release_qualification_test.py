@@ -1,9 +1,11 @@
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,6 +13,67 @@ TARGETS = ("aarch64", "riscv64", "x86_64", "pi5")
 
 
 class QualificationTest(unittest.TestCase):
+    def test_consolidated_artifact_verdict(self):
+        tool = runpy.run_path(str(ROOT / "scripts/release-qualification.py"))
+        revision = "1" * 40
+        source = {"revision": revision, "inputs_sha256": "2" * 64, "working_tree_modified": False}
+        jobs = {job: {"result": "success"} for job in tool["REQUIRED_JOBS"]}
+        evidence = {"source": source, "sdk_sha256": "3" * 64}
+        metric = {"samples_us": [15, 16, 17], "median_us": 16}
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(
+                tool["RELEASE"], {"verify_set": lambda *_: evidence}):
+            root = Path(temporary)
+
+            def save(path, value):
+                path.write_text(json.dumps(value), encoding="utf-8")
+
+            for target in TARGETS:
+                folder = root / target
+                folder.mkdir()
+                archive = {"sha256": "4" * 64, "name": f"{target}.zip"}
+                sidecar = folder / "image.manifest.json"
+                save(sidecar, {"source": source, "archive": archive,
+                               "provenance": {"profile": {}, "toolchain": {}}, "filesystem": {},
+                               "payloads": {"disk.img": {}}, "disk": "disk.img"})
+                checks = dict.fromkeys(("Build", "ZIP and manifest", "Offline fsck", "Backup restore",
+                                        "Signed A/B recovery", "Prior release upgrade", "I/O baseline",
+                                        "OurHV operations", "Staged signed install"), "PASS")
+                save(folder / "result.json", {"target": target, "source": source, "archive": archive,
+                                              "manifest_sha256": tool["TOOLS"]["sha"](sidecar),
+                                              "outcome": "PASS", "checks": checks})
+                if target != "pi5":
+                    save(folder / "io-baseline.json", {"target": target, "revision": revision,
+                        "inputs_sha256": source["inputs_sha256"], "archive_sha256": archive["sha256"],
+                        "environment": dict.fromkeys(("qemu", "qemu_sha256", "host_cpu", "host_platform",
+                            "available_host_cpus", "guest_machine", "guest_cpu", "guest_cpus",
+                            "guest_memory", "accelerator", "workload_revision"), 1),
+                        "metrics": {"v7-read": metric, "scheduler-child-roundtrip": metric}})
+                if target == "aarch64":
+                    save(folder / "qualification.json", {**dict.fromkeys(tool["APP_CHECKS"], "success"),
+                                                         "archive_sha256": archive["sha256"]})
+
+            def qualify(received_jobs=jobs):
+                return tool["qualify"](root, root / "sdk.zip", revision, received_jobs)
+
+            self.assertEqual(qualify()["verdict"], "QUALIFIED (QEMU and host)")
+            self.assertIn("windows-qemu: missing", qualify({k: v for k, v in jobs.items() if k != "windows-qemu"})["errors"])
+            result = root / "riscv64/result.json"
+            saved = result.read_text(encoding="utf-8")
+            result.unlink()
+            self.assertIn("riscv64: expected exactly one result.json, found 0", qualify()["errors"])
+            result.write_text(saved, encoding="utf-8")
+            duplicate = root / "duplicate/riscv64/result.json"
+            duplicate.parent.mkdir(parents=True)
+            duplicate.write_text(saved, encoding="utf-8")
+            self.assertIn("riscv64: expected exactly one result.json, found 2", qualify()["errors"])
+            duplicate.unlink()
+            wrong = json.loads(saved)
+            wrong["source"]["revision"] = "0" * 40
+            save(result, wrong)
+            report = qualify()
+            self.assertEqual(report["verdict"], "UNQUALIFIED")
+            self.assertIn("riscv64: correctness evidence belongs to a different artifact", report["errors"])
+
     def test_image_success_does_not_hide_application_failure(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

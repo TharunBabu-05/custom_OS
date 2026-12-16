@@ -21,31 +21,44 @@ GDB = next((ROOT / ".dist").glob("arm-gnu-toolchain-*/bin/aarch64-none-elf-gdb.e
 
 
 class Console:
-    def __init__(self, process):
+    def __init__(self, process, evidence=None):
         self.process = process
+        self.evidence = evidence
         self.output = queue.Queue()
         self.recent = deque(maxlen=25)
         threading.Thread(target=self.read, daemon=True).start()
 
     def read(self):
-        for line in self.process.stdout:
+        def emit(line):
             self.output.put(line.decode(errors="replace").rstrip())
+
+        if self.evidence:
+            self.evidence.capture(self.process.stdout, emit)
+        else:
+            for line in self.process.stdout:
+                emit(line)
         self.output.put(None)
 
     def wait(self, marker, timeout=20):
         deadline = time.monotonic() + timeout
+        eof = False
         while time.monotonic() < deadline:
             try:
                 line = self.output.get(timeout=max(0, deadline-time.monotonic()))
             except queue.Empty:
                 break
             if line is None:
+                eof = True
                 break
             self.recent.append(line)
             if "FAIL: SVCFUZZ" in line:
                 raise RuntimeError(line)
             if marker in line:
+                if self.evidence:
+                    self.evidence.assertion(marker)
                 return line
+        if self.evidence:
+            self.evidence.missing(eof)
         raise RuntimeError(f"Missing {marker!r}:\n" + "\n".join(self.recent))
 
     def send(self, command):

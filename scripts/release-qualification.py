@@ -23,7 +23,7 @@ APP_CHECKS = (
 def read_one(directory, target, filename):
     matches = list(directory.glob(f"**/{target}/{filename}"))
     if len(matches) != 1:
-        raise ValueError(f"{target}: expected exactly one {filename}, found {len(matches)}")
+        raise ValueError(f"expected exactly one {filename}, found {len(matches)}")
     path = matches[0]
     return path, json.loads(path.read_text(encoding="utf-8-sig"))
 
@@ -82,6 +82,12 @@ def qualify(directory, sdk, revision, jobs):
                         profile.get("archive_sha256") != manifest["archive"]["sha256"]):
                     raise ValueError(f"{target}: benchmark source or profile missing")
                 row["benchmark"] = profile
+                environment = profile.get("environment", {})
+                required_profile = ("qemu", "qemu_sha256", "host_cpu", "host_platform", "available_host_cpus",
+                                    "guest_machine", "guest_cpu", "guest_cpus", "guest_memory",
+                                    "accelerator", "workload_revision")
+                if not all(environment.get(key) for key in required_profile):
+                    errors.append(f"{target}: incomplete benchmark environment")
                 for name in ("v7-read", "scheduler-child-roundtrip"):
                     metric = profile["metrics"].get(name, {})
                     samples = metric.get("samples_us", [])

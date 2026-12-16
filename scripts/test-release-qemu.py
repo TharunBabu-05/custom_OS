@@ -19,6 +19,7 @@ import threading
 import time
 from zipfile import ZipFile
 from release_diagnostics import GuestBootError, event
+from ci_qemu import Evidence
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,13 +58,18 @@ class ReleaseGuest:
             ])
         self.command = command
         event("start", command, uart=str(log), stderr=self.stderr.name)
-        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr)
+        self.evidence = Evidence(command, log.stem)
+        try:
+            self.process = self.evidence.start(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr)
+        except OSError:
+            self.stderr.close()
+            raise
         self.capture_thread = threading.Thread(target=self.capture, daemon=True)
         self.capture_thread.start()
 
     def capture(self):
-        for line in self.process.stdout:
-            self.output.put(line.decode("utf-8", errors="replace").rstrip("\r\n"))
+        self.evidence.capture(self.process.stdout, lambda line: self.output.put(
+            line.decode("utf-8", errors="replace").rstrip("\r\n")))
         self.output.put(None)
 
     def __enter__(self):
@@ -77,6 +83,7 @@ class ReleaseGuest:
         event("exit", self.command, status=self.process.returncode, killed_by_harness=killed,
               uart=str(self.log), stderr=self.stderr.name)
         self.capture_thread.join(timeout=3)
+        self.evidence.finish(self.process, _exc[1], killed)
         while not self.output.empty():
             line = self.output.get_nowait()
             if line is not None:
@@ -88,19 +95,23 @@ class ReleaseGuest:
 
     def wait(self, pattern, timeout=45):
         deadline = time.monotonic() + timeout
+        eof = False
         while time.monotonic() < deadline:
             try:
                 line = self.output.get(timeout=max(0, deadline - time.monotonic()))
             except queue.Empty:
                 break
             if line is None:
+                eof = True
                 break
             self.lines.append(line)
             match = re.search(pattern, line)
             if match:
+                self.evidence.assertion(pattern)
                 if "Kernel monitor ready" in line or "OurOS EL0 shell" in line:
                     self.booting = False
                 return match
+        self.evidence.missing(eof)
         error = GuestBootError if self.booting else RuntimeError
         raise error(f"Missing {pattern!r}. See {self.log}\n" + "\n".join(self.lines[-20:]))
 

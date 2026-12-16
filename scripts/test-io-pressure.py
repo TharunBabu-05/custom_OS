@@ -3,13 +3,11 @@
 import argparse
 import json
 import math
-import os
 from pathlib import Path
-import platform
 import re
 import runpy
-import subprocess
 import tempfile
+from benchmark_profile import profile
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE = runpy.run_path(str(ROOT / "scripts/test-release-qemu.py"))
@@ -65,6 +63,8 @@ def checks(qemu, kernel, disk, output):
 
 def mixed(qemu, kernel, disk, output):
     with RELEASE["ReleaseGuest"](qemu, kernel, disk, 0, output / "mixed-load.log", smp=4) as guest:
+        environment = profile(guest.command, (Path(__file__), ROOT / "user/applications/perf.c"))
+        environment["shell_samples"] = SAMPLES
         guest.boot(data_expected="/data: OurFS v7", net=True)
         smp(guest)
         thresholds(guest)
@@ -96,6 +96,7 @@ def mixed(qemu, kernel, disk, output):
         raise RuntimeError("Incomplete mixed workload")
     ordered = sorted(samples)
     return {
+        "environment": environment,
         "latency_us": {key: ordered[math.ceil(len(ordered) * int(key[1:]) / 100) - 1] for key in BUDGET},
         "samples_us": samples,
         "operations": {"shell": len(samples), "storage_syncs": storage, "tcp_bytes": tcp,
@@ -128,13 +129,8 @@ def main():
         disk = Path(raw) / "mixed.img"
         FORMAT(source, disk, 64)
         measurements = mixed(qemu, kernel, disk, args.output)
-    environment = {
-        "workload": 1, "shell_samples": SAMPLES, "platform": platform.platform(),
-        "machine": platform.machine(), "cpu": os.environ.get("PROCESSOR_IDENTIFIER", platform.processor()),
-        "host_cpus": os.cpu_count(),
-        "guest": "virt-9.2/cortex-a76/TCG/4 CPUs", "qemu_sha256": PERF["digest"](qemu),
-    }
-    report = {"environment": environment, "budget_percent": BUDGET, "noise_floor_us": FLOOR_US,
+    environment = measurements["environment"]
+    report = {"budget_percent": BUDGET, "noise_floor_us": FLOOR_US,
               "kernel_sha256": PERF["digest"](kernel), "source_sha256": PERF["digest"](source), **measurements}
     result = args.output / "mixed-load.json"
     result.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

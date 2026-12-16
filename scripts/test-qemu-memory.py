@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from ci_qemu import Evidence
 
 ROOT = Path(__file__).resolve().parents[1]
 helpers = runpy.run_path(str(ROOT / "scripts/test-qemu-diagnostics.py"))
@@ -21,16 +22,23 @@ def session(kernel, extra=(), ram=128, boot="ouros.startup=monitor", stderr=None
             "-smp", "4", "-m", str(ram), "-display", "none", "-monitor", "none",
             "-net", "none", "-serial", "stdio", "-kernel", kernel.with_suffix(".bin"),
             "-append", boot, *extra]
-    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
+    evidence = Evidence(args, "qemu-session")
+    with evidence.start(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
+        failure = None
         try:
-            console = Console(process)
+            console = Console(process, evidence)
             console.wait("Kernel monitor ready")
             yield console
+        except BaseException as error:
+            failure = error
+            raise
         finally:
-            if process.poll() is None:
+            killed = process.poll() is None
+            if killed:
                 process.kill()
             process.wait()
+            evidence.finish(process, failure, killed)
 
 
 def timer(console):

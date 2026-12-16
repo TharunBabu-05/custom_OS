@@ -20,6 +20,7 @@ import tempfile
 import traceback
 from zipfile import ZipFile
 import release_diagnostics
+from benchmark_profile import profile
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = runpy.run_path(str(ROOT / "scripts/release-manifest.py"))
@@ -157,6 +158,7 @@ def benchmark(target, disk, output, kernel, record):
               "v7-read": (64, 32768), "scheduler-child-roundtrip": (8, 0)}
     samples = {name: [] for name in counts}
     with CROSS["start"](target, disk, output / "io-baseline.log", kernel) as guest:
+        environment = profile(guest.command, (ROOT / "tests/release_io.c", Path(__file__)))
         CROSS["shell"](guest, target, True)
         for _ in range(3):
             guest.send("run /boot/ACCEPTIO.ELF")
@@ -168,15 +170,15 @@ def benchmark(target, disk, output, kernel, record):
                 samples[name].append(elapsed)
             guest.wait(r"^child exit=0$")
         CROSS["stop"](guest, target)
-    qemu = QEMU.with_name(f"qemu-system-{target}.exe")
     metrics = {name: {"operations": counts[name][0],
                       "bytes": counts[name][1],
                       "samples_us": values, "median_us": statistics.median(values),
                       "spread_us": max(values)-min(values)} for name, values in samples.items()}
-    report = {"target": target, "benchmark_version": 1, "revision": record["source"]["revision"],
+    report = {"target": target, "benchmark_version": 2, "revision": record["source"]["revision"],
+              "environment": environment,
               "archive_sha256": record["archive"]["sha256"],
               "inputs_sha256": record["source"]["inputs_sha256"], "cpus": 1 if target == "aarch64" else 2,
-              "qemu": subprocess.check_output([qemu, "--version"], text=True).splitlines()[0], "metrics": metrics,
+              "qemu": environment["qemu"], "metrics": metrics,
               "positioned_write": "supported" if target == "aarch64" else "unsupported; measured replacement",
               "tls_handshake": tls_samples(target, disk, kernel, output)}
     (output / "io-baseline.json").write_text(json.dumps(report, indent=2)+"\n", encoding="utf-8")

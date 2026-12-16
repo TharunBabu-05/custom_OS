@@ -75,6 +75,8 @@ def metrics(work):
         output = work / directory / "aarch64"
         output.mkdir(parents=True, exist_ok=True)
         report = {"target": "aarch64", "qemu": qemu, "cpus": cpus, "tls_handshake": {},
+                  "environment": {"accelerator": "tcg", "available_host_cpus": 4,
+                                  "guest_cpu": "cortex-a76", "workload_revision": "fixture"},
                   "metrics": {"v7-read": {"operations": operations, "bytes": 4096,
                                            "samples_us": [median]*3, "median_us": median}}}
         (output / "io-baseline.json").write_text(json.dumps(report), encoding="utf-8")
