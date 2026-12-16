@@ -607,20 +607,33 @@ static bool load_user(struct addr_space *mm,const struct app_args *args,struct a
 {
     if (!mm || !app_args_valid(args)) { return false; }
     const char *name=args->bytes;
-    if (name[0]=='/' && name[1]=='b' && name[2]=='o' && name[3]=='o' && name[4]=='t' && name[5]=='/') { name+=5; }
+    bool data=name[0]=='/' && name[1]=='d' && name[2]=='a' && name[3]=='t' && name[4]=='a' && name[5]=='/';
+    if (data) { name+=5; }
+    else if (name[0]=='/' && name[1]=='b' && name[2]=='o' && name[3]=='o' && name[4]=='t' && name[5]=='/') { name+=5; }
     struct x86_lock_guard fg=x86_lock(&fs_lock);
     struct fat32_file file;
-    if (fat32_open(&boot_volume,name,&file)!=FS_OK || !file.entry.size || file.entry.size>262144) {
+    uint64_t bytes;
+    if (data) {
+        bool directory;
+        if (!data_v7.inode_count || v7_failed || ourfs_v7_stat(&data_v7,name,&directory,&bytes)!=FS_OK || directory) {
+            x86_unlock(fg);return false;
+        }
+    } else {
+        if (fat32_open(&boot_volume,name,&file)!=FS_OK) { x86_unlock(fg);return false; }
+        bytes=file.entry.size;
+    }
+    if (!bytes || bytes>262144) {
         x86_unlock(fg);return false;
     }
-    unsigned char *elf=kheap_alloc(file.entry.size);
+    unsigned char *elf=kheap_alloc((size_t)bytes);
     if (!elf) { x86_unlock(fg);return false; }
     size_t size=0;
-    bool read_ok=fat32_file_read(&file,0,elf,file.entry.size,&size)==FS_OK && size==file.entry.size;
+    enum fs_result result=data ? ourfs_v7_read(&data_v7,name,0,elf,(size_t)bytes,&size) :
+        fat32_file_read(&file,0,elf,(size_t)bytes,&size);
     x86_unlock(fg);
 
     struct app_image_plan plan;
-    bool ok=read_ok && app_elf_plan(elf,size,&plan)==APP_ELF_OK &&
+    bool ok=result==FS_OK && size==bytes && app_elf_plan(elf,size,&plan)==APP_ELF_OK &&
         plan.end<=USER_BASE+(uint64_t)HEAP_FIRST*PAGE;
     struct x86_lock_guard vg=x86_lock(&vm_lock);
     for (unsigned i=0;ok && i<plan.count;++i) {
@@ -1091,13 +1104,23 @@ static int64_t data_io_path(struct process *p,const struct x86_frame *frame,cons
 {
     uint64_t a=frame->rdi,b=frame->rsi,c=frame->rdx,d=frame->r10;
     bool v7=data_v7.inode_count!=0;
-    if (frame->rax==UOS_SYS_FSTAT) {
+    if (frame->rax==UOS_SYS_FSTAT || frame->rax==UOS_SYS_SEEK) {
         if (!a || a>DATA_HANDLES || !p->files[a-1].used) { return UOS_EBADF; }
-        const struct data_handle *file=&p->files[a-1];
+        struct data_handle *file=&p->files[a-1];
+        if (frame->rax==UOS_SYS_SEEK) {
+            if (c>UOS_SEEK_END) { return UOS_ERROR; }
+            uint64_t base=c==UOS_SEEK_SET ? 0 : c==UOS_SEEK_CUR ? file->cursor : file->size;
+            uint64_t limit=file->writable && file->v7 ? ourfs_v7_write_limit(&data_v7) : file->size;
+            uint64_t offset=base+b;
+            if (offset>limit || ((int64_t)b>=0 ? offset<base : offset>base)) { return UOS_ERROR; }
+            file->cursor=(uint32_t)offset;
+            return (int64_t)offset;
+        }
         struct uos_file_info info={.bytes=file->size,.offset=file->cursor,.flags=file->flags&(UOS_READ|UOS_WRITE)};
         return copy_to_user(p->mm,b,&info,sizeof(info)) ? 0 : UOS_EFAULT;
     }
-    if (frame->rax==UOS_SYS_READ || frame->rax==UOS_SYS_WRITE_FILE || frame->rax==UOS_SYS_CLOSE) {
+    if (frame->rax==UOS_SYS_READ || frame->rax==UOS_SYS_PREAD ||
+        frame->rax==UOS_SYS_WRITE_FILE || frame->rax==UOS_SYS_PWRITE || frame->rax==UOS_SYS_CLOSE) {
         if (!a || a>DATA_HANDLES || !p->files[a-1].used) { return UOS_EBADF; }
         struct data_handle *file=&p->files[a-1];
         if (frame->rax==UOS_SYS_CLOSE) {
@@ -1106,12 +1129,13 @@ static int64_t data_io_path(struct process *p,const struct x86_frame *frame,cons
             *file=(struct data_handle){0};
             return close_result;
         }
-        if (frame->rax==UOS_SYS_WRITE_FILE) {
+        if (frame->rax==UOS_SYS_WRITE_FILE || frame->rax==UOS_SYS_PWRITE) {
+            bool positioned=frame->rax==UOS_SYS_PWRITE;
             if (!file->writable || !(file->flags&UOS_WRITE)) { return UOS_EACCES; }
             if (c>PAGE) { return UOS_EFAULT; }
             if (!c) { return 0; }
             uint32_t max_bytes=file->v7 ? (uint32_t)ourfs_v7_write_limit(&data_v7) : DATA_V5_FILE_BYTES;
-            uint32_t at=(file->flags&UOS_APPEND) ? file->size : file->cursor;
+            uint64_t at=positioned ? d : (file->flags&UOS_APPEND) ? file->size : file->cursor;
             if (at>max_bytes || c>max_bytes-at) { return UOS_ENOSPC; }
             uint32_t needed=at+(uint32_t)c;
             if (needed>file->capacity) {
@@ -1125,34 +1149,38 @@ static int64_t data_io_path(struct process *p,const struct x86_frame *frame,cons
                 file->buf=grown;file->capacity=next_cap;
             }
             if (!copy_from_user(p->mm,file->buf+at,b,(size_t)c)) { return UOS_EFAULT; }
-            file->cursor=needed;
+            if (at>file->size) { memset(file->buf+file->size,0,(size_t)(at-file->size)); }
+            if (!positioned) { file->cursor=needed; }
             if (needed>file->size) { file->size=needed; }
             return (int64_t)c;
         }
-        if (c>PAGE) { return UOS_EFAULT; }
+        if (c>PAGE) { return UOS_ERROR; }
         if (!c || !(file->flags&UOS_READ)) { return !(file->flags&UOS_READ) ? UOS_EACCES : 0; }
+        bool positioned=frame->rax==UOS_SYS_PREAD;
+        uint64_t offset=positioned ? d : file->cursor;
+        if (offset>=file->size) { return 0; }
         if (file->writable) {
-            uint32_t avail=file->cursor<file->size ? file->size-file->cursor : 0;
+            uint32_t avail=(uint32_t)(file->size-offset);
             size_t got=avail<c ? avail : (size_t)c;
-            if (got && !copy_to_user(p->mm,b,file->buf+file->cursor,got)) { return UOS_EFAULT; }
-            file->cursor+=(uint32_t)got;
+            if (got && !copy_to_user(p->mm,b,file->buf+offset,got)) { return UOS_EFAULT; }
+            if (!positioned) { file->cursor+=(uint32_t)got; }
             return (int64_t)got;
         }
         void *tmp=kheap_alloc((size_t)c);
         if (!tmp) { return UOS_ENOMEM; }
         size_t got=0;
         struct x86_lock_guard fg=x86_lock(&fs_lock);
-        enum fs_result result=file->boot ? fat32_read(&boot_volume,&file->boot_entry,file->cursor,tmp,(size_t)c,&got) :
+        enum fs_result result=file->boot ? fat32_read(&boot_volume,&file->boot_entry,(uint32_t)offset,tmp,(size_t)c,&got) :
             v7_failed ? FS_IO :
-            v7 ? ourfs_v7_read(&data_v7,file->path,file->cursor,tmp,(size_t)c,&got) :
-            persist_read(&data_volume,file->path,file->cursor,tmp,(size_t)c,&got);
+            v7 ? ourfs_v7_read(&data_v7,file->path,offset,tmp,(size_t)c,&got) :
+            persist_read(&data_volume,file->path,offset,tmp,(size_t)c,&got);
         x86_unlock(fg);
         if (result==FS_OK && !copy_to_user(p->mm,b,tmp,got)) {
             (void)kheap_free(tmp);return UOS_EFAULT;
         }
         (void)kheap_free(tmp);
         if (result!=FS_OK) { return data_result(result); }
-        file->cursor+=(uint32_t)got;
+        if (!positioned) { file->cursor+=(uint32_t)got; }
         return (int64_t)got;
     }
     struct x86_lock_guard fg=x86_lock(&fs_lock);
@@ -2396,8 +2424,8 @@ static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *
         info.bytes=meta.bytes;
         return copy_to_user(p->mm,c,&info,sizeof(info)) ? 0 : UOS_EFAULT;
     }
-    case UOS_SYS_OPEN:case UOS_SYS_READ:case UOS_SYS_WRITE_FILE:case UOS_SYS_FSTAT:
-    case UOS_SYS_CLOSE:case UOS_SYS_SYNC:case UOS_SYS_REPLACE:case UOS_SYS_MKDIR:
+    case UOS_SYS_OPEN:case UOS_SYS_READ:case UOS_SYS_PREAD:case UOS_SYS_WRITE_FILE:case UOS_SYS_PWRITE:case UOS_SYS_FSTAT:
+    case UOS_SYS_CLOSE:case UOS_SYS_SEEK:case UOS_SYS_SYNC:case UOS_SYS_REPLACE:case UOS_SYS_MKDIR:
     case UOS_SYS_REMOVE:case UOS_SYS_RENAME:case UOS_SYS_VFS_CONTROL:
         return data_io(p,frame);
     case UOS_SYS_UDP_OPEN:case UOS_SYS_UDP_SEND:case UOS_SYS_UDP_RECV:case UOS_SYS_UDP_CLOSE:

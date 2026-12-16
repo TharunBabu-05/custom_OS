@@ -571,6 +571,12 @@ jobs:
         run: |
           python scripts/test-zlib-package.py
           exit $LASTEXITCODE
+      - name: Verify the three-target SDK contract
+        id: sdk_contract
+        if: matrix.target == 'aarch64'
+        run: |
+          python scripts/test-sdk-contract.py --sdk build/release/sdk/OurOS-SDK-v1.zip --clang $env:OUROS_CLANG --service-out build/release/sdk/OurOS-SDK-service.zip
+          exit $LASTEXITCODE
       - name: Record application qualification
         if: always() && matrix.target == 'aarch64'
         env:
@@ -578,6 +584,7 @@ jobs:
           DELIVERY_RESULT: ${{ steps.delivery.outcome }}
           ZLIB_RESULT: ${{ steps.zlib.outcome }}
           ZLIB_SERVICE_RESULT: ${{ steps.zlib_service.outcome }}
+          SDK_CONTRACT_RESULT: ${{ steps.sdk_contract.outcome }}
         run: |
           New-Item -ItemType Directory -Force build/release/aarch64 | Out-Null
           @{
@@ -585,6 +592,7 @@ jobs:
             'Signed application delivery' = $env:DELIVERY_RESULT
             'zlib build' = $env:ZLIB_RESULT
             'Signed zlib service' = $env:ZLIB_SERVICE_RESULT
+            'Three-target SDK contract' = $env:SDK_CONTRACT_RESULT
           } | ConvertTo-Json | Set-Content -Encoding ASCII build/release/aarch64/qualification.json
       - name: Upload release, manifest and diagnostics
         if: always()
@@ -595,6 +603,8 @@ jobs:
             build/release/
             !build/release/**/tmp*/**
             build/sdk-delivery/**/*.log
+            build/sdk-contract/*.log
+            build/sdk-contract/matrix.json
           if-no-files-found: ignore
           overwrite: true
 

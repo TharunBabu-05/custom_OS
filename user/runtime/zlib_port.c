@@ -7,8 +7,9 @@ void ouros_zlib_free(void *pointer);
 /* zlib's default stream needs allocations larger than the legacy heap. */
 void *ouros_zlib_malloc(size_t bytes)
 {
-    if (bytes>SIZE_MAX-16) { return NULL; }
-    size_t length=bytes+16;
+    enum { PAGE=4096, HEADER=16 };
+    if (bytes>SIZE_MAX-HEADER-(PAGE-1)) { return NULL; }
+    size_t length=(bytes+HEADER+PAGE-1)&~(size_t)(PAGE-1);
     int64_t address=uos_mmap(NULL,length,UOS_READ|UOS_WRITE,UOS_MAP_ANON|UOS_MAP_PRIVATE,0,0);
     if (address<0) { return NULL; }
     size_t *base=(void *)(uintptr_t)address;

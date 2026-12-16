@@ -15,3 +15,25 @@ On AArch64, `--posix` enables `main(argc, argv)`, the partial POSIX headers,
 and `libposix.a`. RV64 and x86_64 expose their native OurOS runtime and
 supported syscalls. The SDK contains no compiler. The `sdk.json` manifest
 records the ABI version, builder revision, and SHA-256 of every payload.
+
+`capabilities.json` lists the expected capabilities of each target. The
+three-target CI suite checks the declarations against the guests and records
+the observed results in its `matrix.json` artifact.
+
+Include `positioned_io.h` to use `uos_preadv` and `uos_pwritev` with native
+file handles. They use bounded positioned calls and keep the descriptor
+cursor unchanged. Empty vectors are skipped. Positive partial transfers
+report the number of bytes already transferred. The calls use 64-bit
+offsets, subject to the destination filesystem's file size limit. A vector
+write can publish earlier chunks if a later chunk fails.
+
+The included `src/pkgapply.c` installs one platform-matched executable
+from a signed OUROSRP2 catalog. Build it with `src/crypto.c`, `src/ecdsa.c`,
+`src/p256.c`, and `src/sha256.c`. Give it a trusted file containing exactly
+64 hexadecimal characters of the signing key's SHA-256 fingerprint.
+Keep that file on trusted media or provision it independently of the
+catalog. The installer verifies the signature and ELF machine before
+replacing the destination. Start the installed executable from the shell.
+This portable installer supports dependency-free service executables.
+The kernel package registry and supervised service lifecycle are available
+on AArch64.

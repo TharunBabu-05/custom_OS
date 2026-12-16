@@ -413,7 +413,8 @@ def summarize(directory, report, require_qualification=False):
         if len(paths) > 1:
             raise ValueError("duplicate AArch64 application qualification")
         checks = json.loads(paths[0].read_text(encoding="utf-8")) if paths else {}
-        for name in ("SDK build", "Signed application delivery", "zlib build", "Signed zlib service"):
+        for name in ("SDK build", "Signed application delivery", "zlib build", "Signed zlib service",
+                     "Three-target SDK contract"):
             state = checks.get(name) or "missing"
             qualified["aarch64"] &= state == "success"
             lines.append(f"| {name} | {state} | Not required | Not required | Not required |")

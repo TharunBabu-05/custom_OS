@@ -474,6 +474,22 @@ static bool read_elf(const char *path,struct elf_module *module)
     return fat32_read(&boot,&entry,0,module->image,entry.size,&got)==FS_OK && got==entry.size;
 }
 
+static bool read_application(struct app *app,const char *name,struct elf_module *module)
+{
+    if (!data_route(app,name)) { return read_elf(boot_path(app,name),module); }
+    char path[RAMFS_PATH_MAX];
+    bool directory;
+    uint64_t bytes;
+    if (!v7_volume.inode_count || v7_failed || !data_path(app,name,path) ||
+        ourfs_v7_stat(&v7_volume,path,&directory,&bytes)!=FS_OK ||
+        directory || !bytes || bytes>IMAGE_PAGES*RV_PAGE) { return false; }
+    module->image=kmalloc((size_t)bytes);
+    if (!module->image) { return false; }
+    module->bytes=(size_t)bytes;
+    size_t got;
+    return data_read(path,0,module->image,module->bytes,&got)==FS_OK && got==module->bytes;
+}
+
 static bool plan_elf(struct elf_link *link)
 {
     struct elf_module *app=&link->application,*lib=&link->library;
@@ -568,7 +584,7 @@ static bool load(struct app *app,const struct app_args *args)
 {
     struct elf_link link={.app=app};
     struct elf_module *exe=&link.application,*lib=&link.library;
-    bool ok=read_elf(boot_path(app,args->bytes),exe) && plan_elf(&link) && prepare(app) &&
+    bool ok=read_application(app,args->bytes,exe) && plan_elf(&link) && prepare(app) &&
         map_elf(app,exe,false) && map_elf(app,lib,true) &&
         app_elf_relocate(lib->image,&lib->plan,&lib->dynamic,NULL,store_elf,&link) &&
         app_elf_relocate(exe->image,&exe->plan,&exe->dynamic,resolve_elf,store_elf,&link);
@@ -1794,19 +1810,23 @@ static int64_t syscall(struct app *p,uint64_t *regs)
         file->offset=offset;
         return (int64_t)offset;
     }
-    case UOS_SYS_READ: {
+    case UOS_SYS_READ:case UOS_SYS_PREAD: {
         if (!a || a>HANDLES || !p->files[a-1].live) { return UOS_EBADF; }
-        if (c>4096) { return UOS_EFAULT; }
+        if (c>4096) { return UOS_ERROR; }
         int64_t ready=prepare_user_write(p,b,(size_t)c);
         if (ready<0) { return ready; }
         uint8_t buf[4096];
-        int64_t r=file_read(&p->files[a-1],buf,(size_t)c);
+        struct file *file=&p->files[a-1];
+        struct file positioned=*file;
+        positioned.offset=d;
+        int64_t r=file_read(call==UOS_SYS_PREAD ? &positioned : file,buf,(size_t)c);
         if (r>0 && !copy_to_user(p,b,buf,(size_t)r)) { return UOS_EFAULT; }
         return r;
     }
-    case UOS_SYS_WRITE_FILE: {
+    case UOS_SYS_WRITE_FILE:case UOS_SYS_PWRITE: {
         if (!a || a>HANDLES || !p->files[a-1].live) { return UOS_EBADF; }
         struct file *file=&p->files[a-1];
+        bool positioned=call==UOS_SYS_PWRITE;
         if (!file->writable || !(file->flags&UOS_WRITE)) { return UOS_EACCES; }
         if (c>4096 || !check_user_range(p,b,(size_t)c,USER_R)) { return UOS_EFAULT; }
         if (!c) { return 0; }
@@ -1815,7 +1835,7 @@ static int64_t syscall(struct app *p,uint64_t *regs)
             uint64_t size;
             enum fs_result stat=data_stat(file->path,&directory,&size);
             if (stat!=FS_OK || directory) { return stat==FS_OK ? UOS_ERROR : data_error(stat); }
-            size_t at=(file->flags&UOS_APPEND) ? size : file->offset;
+            size_t at=positioned ? d : (file->flags&UOS_APPEND) ? size : file->offset;
             size_t limit=ourfs_v7_write_limit(&v7_volume);
             if (at>limit || c>limit-at) { return UOS_ENOSPC; }
             uint8_t buf[4096];
@@ -1824,14 +1844,17 @@ static int64_t syscall(struct app *p,uint64_t *regs)
             size_t new_size=size>end ? size : end;
             enum fs_result result=v7_replace(file->path,new_size,at,buf,(size_t)c,true);
             if (result!=FS_OK) { return data_error(result); }
-            file->offset=end;file->size=new_size;
+            if (!positioned) { file->offset=end; }
+            file->size=new_size;
             return (int64_t)c;
         }
-        size_t at=(file->flags&UOS_APPEND) ? file->size : file->offset;
+        size_t at=positioned ? d : (file->flags&UOS_APPEND) ? file->size : file->offset;
         if (at>file->capacity || c>file->capacity-at) { return UOS_ENOSPC; }
         if (!copy_from_user(p,file->buf+at,b,(size_t)c)) { return UOS_EFAULT; }
-        file->offset=at+(size_t)c;
-        if (file->offset>file->size) { file->size=file->offset; }
+        if (at>file->size) { memset(file->buf+file->size,0,at-file->size); }
+        size_t end=at+(size_t)c;
+        if (!positioned) { file->offset=end; }
+        if (end>file->size) { file->size=end; }
         return (int64_t)c;
     }
     case UOS_SYS_SYNC:return data_error(data_sync());

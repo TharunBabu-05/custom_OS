@@ -18,9 +18,10 @@ TARGETS = {
 def populate(root, arches=TARGETS):
     headers = root / "include"
     shutil.copytree(ROOT / "user/runtime/posix", headers / "posix")
-    for name in ("user_abi.h", "user_security.h", "app_args.h", "app_env.h", "sdk_version.h"):
+    for name in ("user_abi.h", "user_security.h", "app_args.h", "app_env.h", "sdk_version.h",
+                 "ecdsa.h", "p256.h", "sha256.h", "crypto.h"):
         shutil.copyfile(ROOT / "include" / name, headers / name)
-    for name in ("user.h", "libc.h"):
+    for name in ("user.h", "libc.h", "positioned_io.h"):
         shutil.copyfile(ROOT / "user/runtime" / name, headers / name)
     for name in ("string", "stdlib", "ctype"):
         (headers / "posix" / f"{name}.h").write_text('#include "libc.h"\n', encoding="ascii")
@@ -33,6 +34,12 @@ def populate(root, arches=TARGETS):
             shutil.copyfile(ROOT / build / name, target / ("crt0.o" if name == "start.o" else name))
     for name in ("build.py", "sample.c", "README.md"):
         shutil.copyfile(ROOT / "user/sdk" / name, root / name)
+    shutil.copyfile(ROOT / "user/sdk/capabilities.json", root / "capabilities.json")
+    sources = root / "src"
+    sources.mkdir()
+    shutil.copyfile(ROOT / "user/sdk/pkgapply.c", sources / "pkgapply.c")
+    for name in ("ecdsa.c", "p256.c", "sha256.c", "crypto.c"):
+        shutil.copyfile(ROOT / "lib" / name, sources / name)
     shutil.copyfile(ROOT / "LICENSE", root / "LICENSE")
     hashes = {}
     for member in sorted(root.rglob("*")):
