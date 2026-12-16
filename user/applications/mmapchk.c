@@ -1,4 +1,4 @@
-#include "user.h"
+#include "text_io.h"
 
 enum { PAGE=4096, MIB=1024*1024, RW=UOS_READ|UOS_WRITE, ANON=UOS_MAP_ANON|UOS_MAP_PRIVATE };
 static const char path[]="/tmp/mmap-check";
@@ -138,7 +138,17 @@ static int dirty_budget(void)
 {
     enum { PAGES=34, BYTES=PAGES*PAGE };
     int64_t handle=uos_open("/data/dirty-budget",RW|UOS_CREATE|UOS_TRUNC);
-    CHECK(handle>0 && !uos_ftruncate((uint64_t)handle,BYTES));
+    if (handle<=0) {
+        uos_puts("MMAPCHK open failed, error magnitude ");
+        text_unsigned((uint64_t)-handle);uos_puts("\n");
+        return failure(__LINE__);
+    }
+    int64_t resized=uos_ftruncate((uint64_t)handle,BYTES);
+    if (resized) {
+        uos_puts("MMAPCHK truncate failed, error magnitude ");
+        text_unsigned((uint64_t)-resized);uos_puts("\n");
+        return failure(__LINE__);
+    }
     int64_t first=uos_mmap(0,BYTES,RW,UOS_MAP_SHARED,(uint64_t)handle,0);
     int64_t second=uos_mmap(0,BYTES,RW,UOS_MAP_SHARED,(uint64_t)handle,0);
     CHECK(first>0 && second>0);

@@ -74,9 +74,17 @@ def dirty_budget(source, qemu, kernel, disk, logs):
         guest.expect("smpstart", "Secondary CPUs online=3")
         guest.expect("smpirq on", "Secondary SGI routes ready")
         guest.expect("appsmpshell", "OurOS EL0 shell")
-        guest.expect("run -t 60 /boot/MMAPCHK.ELF budget",
-                     r"^PASS: shared dirty-page pressure, alias rearming, msync and fsync\.$", 70)
-        guest.wait(r"^child exit=0$")
+        result = guest.expect("run -t 60 /boot/MMAPCHK.ELF budget", r"^child exit=(\d+)$", 70)
+        passed = "PASS: shared dirty-page pressure, alias rearming, msync and fsync."
+        if result[1] != "0" or passed not in guest.lines:
+            try:
+                guest.expect("exit", "App resources restored", 10)
+                guest.expect("storageinfo", r"^xHCI event_type=", 10)
+                guest.expect("datainfo", r"^/data:", 10)
+            except (OSError, RuntimeError) as error:
+                guest.lines.append(f"Diagnostic collection failed: {error}")
+            details = "\n".join(guest.lines[-35:])
+            raise RuntimeError(f"MMAPCHK dirty-budget failed (exit {result[1]}). See {guest.log}\n{details}")
         guest.process.kill()
     expected = bytearray(34*4096)
     for i in range(34):

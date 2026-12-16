@@ -6,13 +6,23 @@
 #include <string.h>
 
 enum { SECTOR=512,SMALL_BYTES=8*1024*1024,STREAM_BYTES=192*1024*1024,CHUNK=64*1024,FILES=10000 };
-struct media { unsigned char *bytes;size_t size;uint64_t reads;unsigned steps,cut;bool dead; };
+struct media {
+    unsigned char *bytes;
+    size_t size;
+    uint64_t reads,limited_lba;
+    unsigned steps,cut,reads_left;
+    bool dead,limit_reads;
+};
 static struct ourfs_v7_mutation work;
 
 static enum block_result read_sector(void *context,uint64_t lba,unsigned char *output)
 {
     struct media *m=context;
     if (m->dead || lba>=m->size/SECTOR) { return BLOCK_IO; }
+    if (m->limit_reads && lba==m->limited_lba) {
+        if (!m->reads_left) { return BLOCK_IO; }
+        --m->reads_left;
+    }
     ++m->reads;memcpy(output,m->bytes+lba*SECTOR,SECTOR);return BLOCK_OK;
 }
 
@@ -64,6 +74,29 @@ static void create_name(struct ourfs_v7_volume *v,unsigned n)
 {
     char path[40];entry_name(path,n);
     assert(ourfs_v7_replace(v,&work,path,0,0,NULL,0,false)==FS_OK);
+}
+
+static void sparse_growth_uses_current_quota_state(void)
+{
+    struct media m;
+    struct block_device d;
+    struct ourfs_v7_volume v;
+    prepare(&m,&d,&v,SMALL_BYTES,OURFS_V7_CHECKED|OURFS_V7_OWNERS|OURFS_V7_PATH_COW|OURFS_V7_LARGE_INDEX);
+    assert(ourfs_v7_mkdir(&v,&work,"/dir")==FS_OK);
+    assert(ourfs_v7_replace(&v,&work,"/dir/file",0,0,NULL,0,false)==FS_OK);
+    unsigned id;
+    assert(ourfs_v7_file_id(&v,"/dir/file",&id)==FS_OK);
+    /* The sparse inode patch already reads the root at transaction entry. */
+    m.limited_lba=v.first+v.inodes*OURFS_V7_BLOCK_SECTORS;
+    m.reads_left=1;
+    m.limit_reads=true;
+    assert(ourfs_v7_patch_inode(&v,&work,id,34*4096,0,NULL,0)==FS_OK);
+    m.limit_reads=false;
+    struct ourfs_v7_quota quota={.max_blocks=34};
+    assert(ourfs_v7_quota(&v,&work,"/dir",&quota,true)==FS_OK);
+    assert(ourfs_v7_patch_inode(&v,&work,id,35*4096,0,NULL,0)==FS_NO_SPACE);
+    validate(&v);
+    free(m.bytes);
 }
 
 static void large_index(void)
@@ -309,5 +342,6 @@ static void near_full(void)
 
 int main(void)
 {
+    sparse_growth_uses_current_quota_state();
     scrub();near_full();orphan_recovery();large_index();snapshot_remove();streamed_file();return 0;
 }

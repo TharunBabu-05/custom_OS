@@ -1163,6 +1163,7 @@ static enum fs_result mutation_begin(const struct ourfs_v7_volume *v,struct ourf
     work->count=0;
     work->allocation_next=v->data;
     work->released=false;
+    work->quotas_enabled=get64(root+ROOT_QUOTAS)!=0;
     work->peer_owner=0;
     return FS_OK;
 }
@@ -1663,8 +1664,14 @@ static enum fs_result subtree_usage(const struct ourfs_v7_volume *v,struct ourfs
 static enum fs_result check_quotas(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work)
 {
     unsigned char inode[512];
-    enum fs_result r=inode_at_mut(v,work,1,inode);
-    if (r!=FS_OK || !get64(inode+ROOT_QUOTAS)) { return r; }
+    enum fs_result r;
+    if (work) {
+        const unsigned char *root=staged(work,block_lba(v,v->inodes));
+        if (!(root ? get64(root+ROOT_QUOTAS)!=0 : work->quotas_enabled)) { return FS_OK; }
+    } else {
+        r=inode_at(v,1,inode);
+        if (r!=FS_OK || !get64(inode+ROOT_QUOTAS)) { return r; }
+    }
     unsigned total=total_inodes_mut(v,work);
     for (unsigned id=2;id<=total;++id) {
         r=inode_at_mut(v,work,id,inode);
@@ -2313,6 +2320,7 @@ enum fs_result ourfs_v7_reclaim(const struct ourfs_v7_volume *v,struct ourfs_v7_
     uint64_t root_lba=block_lba(v,v->inodes);
     if (read_block(v,v->inodes,root)!=FS_OK) { return FS_IO; }
     uint64_t removing=get64(root+ROOT_DELETE),staging=get64(root+ROOT_STAGE_ROOT);
+    work->quotas_enabled=get64(root+ROOT_QUOTAS)!=0;
     if (!removing && !staging) { return FS_OK; }
     if (!v->device->write || !v->device->flush) { return FS_READ_ONLY; }
     if ((removing && staging) || (removing ? removing : staging)<=1 ||

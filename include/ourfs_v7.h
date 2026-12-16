@@ -98,7 +98,7 @@ struct ourfs_v7_mutation {
     struct ourfs_v7_edit edits[OURFS_V7_MUTATION_EDITS];
     unsigned count;
     uint64_t allocation_next;
-    bool released;
+    bool released,quotas_enabled;
     unsigned peer_owner,peer_count;
     struct { uint64_t root,blocks; } peers[32];
     unsigned char block[OURFS_V7_BLOCK_SECTORS*OURFS_V7_SECTOR];
