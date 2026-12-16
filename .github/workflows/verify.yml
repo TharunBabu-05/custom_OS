@@ -602,7 +602,9 @@ jobs:
           SDK_CONTRACT_RESULT: ${{ steps.sdk_contract.outcome }}
         run: |
           New-Item -ItemType Directory -Force build/release/aarch64 | Out-Null
+          $result = Get-Content -Raw build/release/aarch64/result.json | ConvertFrom-Json
           @{
+            'archive_sha256' = $result.archive.sha256
             'SDK build' = $env:SDK_RESULT
             'Signed application delivery' = $env:DELIVERY_RESULT
             'zlib build' = $env:ZLIB_RESULT
@@ -624,7 +626,7 @@ jobs:
           overwrite: true
 
   release-summary:
-    needs: release-target
+    needs: [documentation-evidence, windows-fixtures, windows-qemu, traces-performance-reproducibility, clang-sanitizers, release-target]
     if: always()
     runs-on: windows-latest
     timeout-minutes: 25
@@ -666,6 +668,7 @@ jobs:
         shell: msys2 {0}
         run: echo "OUROS_HOST_CC=$(cygpath -m /mingw64/bin/gcc.exe)" >> "$GITHUB_ENV"
       - name: Verify drift rejection and hand one disk between packaged guests
+        id: interchange
         if: needs.release-target.result == 'success'
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-windows.ps1
@@ -676,6 +679,24 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-release-package.py handoff build/release-download build/release-summary --host-compiler $env:OUROS_HOST_CC
           exit $LASTEXITCODE
+      - name: Publish consolidated release qualification
+        if: always()
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+          INTERCHANGE_RESULT: ${{ steps.interchange.outcome }}
+          SOURCE_REVISION: ${{ github.sha }}
+        run: |
+          New-Item -ItemType Directory -Force build/release-summary | Out-Null
+          $jobs = $env:JOB_RESULTS | ConvertFrom-Json
+          $jobs | Add-Member -NotePropertyName 'release-interchange' -NotePropertyValue @{ result = $env:INTERCHANGE_RESULT }
+          $jobs | ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 build/release-summary/jobs.json
+          python scripts/release-qualification.py build/release-download build/release-summary/qualification.json --revision $env:SOURCE_REVISION --jobs build/release-summary/jobs.json
+          $status = $LASTEXITCODE
+          $report = Get-Content -Raw build/release-summary/qualification.json | ConvertFrom-Json
+          "## Release qualification ($($report.verdict))" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          foreach ($problem in $report.errors) { "- $problem" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8 }
+          "[Physical Pi 5 acceptance procedure](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:SOURCE_REVISION/docs/pi5-release-handoff.md)" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          exit $status
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

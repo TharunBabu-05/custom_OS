@@ -17,6 +17,57 @@ qemu = runpy.run_path(str(ROOT / "scripts/perf-bench.py"))
 OUT = qemu["OUT"]
 
 
+def operations(image, kernel, emulator, logs):
+    """Verify quota enforcement and publication boundaries on a private v7 copy."""
+    guest_type = runpy.run_path(str(ROOT / "scripts/test-release-qemu.py"))["ReleaseGuest"]
+    logs.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=logs) as scratch:
+        disk = Path(scratch) / "hv-operations.img"
+        shutil.copyfile(image, disk)
+        base = "/data/hv-base.img"
+        digest_pattern = r"^([0-9a-f]{64})  /data/hv-base\.img$"
+        with guest_type(emulator, kernel, disk, 0, logs / "before-cut.log") as guest:
+            guest.boot(data_expected="/data: OurFS v7")
+            guest.expect("appshell", "OurOS EL0 shell")
+            guest.app(f"datagen > {base}")
+            digest = guest.expect(f"sha256 {base}", digest_pattern)[1]
+            guest.app(f"run -t 60 /boot/OURVM.ELF envelopecheck {base}", "PASS: OurHV resource envelopes")
+            guest.app(f"run -t 60 /boot/OURVM.ELF overlaycheck {base}", "PASS: shared base and isolated overlays")
+            guest.expect("exit", "App resources restored")
+            guest.expect("hvinfo", "OurHV v2 VMs=0 pages=0")
+            guest.expect("fileinfo", "Open files: 0/16")
+            guest.expect("appshell", "OurOS EL0 shell")
+            guest.expect(f"ourvm boot-overlay /boot/HVGUEST.BIN {base} /data/hv-left.ov /data/hv-overlay.cp",
+                         "OurOS guest shell")
+            guest.expect("read", "sector=01")
+            guest.expect("save", "ourvm: checkpoint committed")
+            guest.wait("guest resumed")
+            guest.expect("incvolatile", "sector=02")
+            guest.process.kill()
+        with guest_type(emulator, kernel, disk, 0, logs / "after-cut.log") as guest:
+            guest.boot(data_expected="/data: OurFS v7")
+            guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
+            guest.expect("appshell", "OurOS EL0 shell")
+            if guest.expect(f"sha256 {base}", digest_pattern)[1] != digest:
+                raise RuntimeError("The shared base image changed")
+            guest.app("ourvm inspect /data/hv-overlay.cp", r"checkpoint v4 .*devices=0x3")
+            guest.expect("ourvm load /data/hv-overlay.cp", "guest resumed")
+            guest.expect("read", "sector=01")
+            guest.app("quit")
+            guest.expect(f"ourvm boot-overlay /boot/HVGUEST.BIN {base} /data/hv-right.ov", "OurOS guest shell")
+            guest.expect("read", "sector=02")
+            guest.app("quit")
+            guest.expect("mv /data/hv-left.ov /data/hv-held.ov && echo overlay-moved", "^overlay-moved$")
+            guest.expect("cp /data/hv-right.ov /data/hv-left.ov && echo overlay-replaced", "^overlay-replaced$")
+            guest.app("ourvm inspect /data/hv-overlay.cp", "incompatible checkpoint", status=1)
+            guest.app("ourvm load /data/hv-overlay.cp", "ourvm: restore failed", status=1)
+            guest.expect("exit", "App resources restored")
+            guest.expect("hvinfo", "OurHV v2 VMs=0 pages=0")
+            guest.expect("fileinfo", "Open files: 0/16")
+            guest.poweroff()
+    print("PASS: OurHV v4 inventory, isolated overlays, unpublished write loss, incompatible disk rejection and unchanged base.")
+
+
 def stop(guest, expect_smp=False):
     guest.check("exit", "App resources restored")
     info = guest.check("hvinfo", "OurHV v2 VMs=0 pages=0")
@@ -231,9 +282,12 @@ if __name__ == "__main__":
     parser.add_argument("--qemu", type=Path, default=qemu["QEMU"])
     parser.add_argument("--stock", help="Guest path to the unmodified QEMU virt kernel ELF")
     parser.add_argument("--nested-kernel", type=Path, help="Build scratch media and verify the nested EL0 shell")
+    parser.add_argument("--operations-logs", type=Path, help="Run resource, checkpoint and overlay checks on a v7 image")
     args = parser.parse_args()
     inputs = (args.image.resolve(strict=True), args.kernel.resolve(strict=True), args.qemu.resolve(strict=True))
-    if args.nested_kernel:
+    if args.operations_logs:
+        operations(*inputs,args.operations_logs)
+    elif args.nested_kernel:
         nested_run(*inputs,args.nested_kernel.resolve(strict=True))
     else:
         run(*inputs,args.stock)

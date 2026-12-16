@@ -623,6 +623,11 @@ static bool instruction(const char *line,bool disk)
         return true;
     }
     if (same(line,"smp")) { if (start_secondary()) { release_secondary(); }return true; }
+    if (same(line,"cpulimit")) {
+        int64_t rc=psci(0xc4000003,1,(uintptr_t)guest_secondary_start,0);
+        text(rc==-2 ? "PASS: guest CPU quota.\n" : "FAIL: guest CPU quota.\n");
+        return true;
+    }
     if (same(line,"cpusmp")) { cpusmp_test();return true; }
     if (has_prefix(line,"nat")) { nat_test_cmd(line);return true; }
     if (has_prefix(line,"natpeer")) { natpeer_cmd(line);return true; }
@@ -641,12 +646,13 @@ static bool instruction(const char *line,bool disk)
         text("guest resumed\n");
         return true;
     }
-    bool change=same(line,"inc");
+    bool volatile_write=same(line,"incvolatile");
+    bool change=volatile_write || same(line,"inc");
     if (change || same(line,"read")) {
         if (!disk || !blk(0)) { text("disk read failed\n");return true; }
         if (change) {
             ++sector[0];
-            if (!blk(1) || !blk(4)) { text("disk write failed\n");return true; }
+            if (!blk(1) || (!volatile_write && !blk(4))) { text("disk write failed\n");return true; }
         }
         counter();
     } else { text("read | inc | irq | smp | hold | release | save | quit\n"); }

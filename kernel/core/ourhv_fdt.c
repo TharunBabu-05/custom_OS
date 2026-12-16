@@ -66,7 +66,7 @@ static void mmio(struct writer *w,const char *name,uint32_t base,unsigned irq)
     cells(w,"interrupts",(const uint32_t[]){0,irq-32,4},3);
     cell(w,FDT_END_NODE);
 }
-size_t hv_build_fdt(void *buffer,size_t capacity,uint64_t memory,uint64_t bytes,bool shell)
+size_t hv_build_fdt(void *buffer,size_t capacity,uint64_t memory,uint64_t bytes,bool shell,unsigned cpus,unsigned devices)
 {
     if (!buffer || capacity<FDT_STRUCT || !bytes || bytes-1>UINT64_MAX-memory) { return 0; }
     struct writer w={buffer,FDT_STRUCT,capacity,false};
@@ -88,7 +88,7 @@ size_t hv_build_fdt(void *buffer,size_t capacity,uint64_t memory,uint64_t bytes,
                             (uint32_t)(bytes>>32),(uint32_t)bytes},4);cell(&w,FDT_END_NODE);
     node(&w,"cpus");cells(&w,"#address-cells",(const uint32_t[]){1},1);
     cells(&w,"#size-cells",(const uint32_t[]){0},1);
-    for (unsigned i=0;i<2;++i) {
+    for (unsigned i=0;i<cpus;++i) {
         node(&w,i ? "cpu@1" : "cpu@0");text(&w,"device_type","cpu");text(&w,"compatible","arm,armv8");
         cells(&w,"reg",&i,1);text(&w,"enable-method","psci");cell(&w,FDT_END_NODE);
     }
@@ -101,9 +101,9 @@ size_t hv_build_fdt(void *buffer,size_t capacity,uint64_t memory,uint64_t bytes,
     node(&w,"timer");text(&w,"compatible","arm,armv8-timer");
     cells(&w,"interrupts",(const uint32_t[]){1,HV_IRQ_TIMER-16,0x304},3);
     text(&w,"interrupt-names","virt");cell(&w,FDT_END_NODE);
-    mmio(&w,"virtio_mmio@a000000",HV_BLK,HV_IRQ_BLOCK);
+    if (devices&HV_DEVICE_BLOCK) { mmio(&w,"virtio_mmio@a000000",HV_BLK,HV_IRQ_BLOCK); }
     mmio(&w,"virtio_mmio@a000200",HV_CONSOLE,HV_IRQ_CONSOLE);
-    mmio(&w,"virtio_mmio@a000400",HV_NET,HV_IRQ_NET);
+    if (devices&HV_DEVICE_NETWORK) { mmio(&w,"virtio_mmio@a000400",HV_NET,HV_IRQ_NET); }
     cell(&w,FDT_END_NODE);cell(&w,FDT_END);
     size_t strings=w.at;
     raw(&w,names,sizeof(names));

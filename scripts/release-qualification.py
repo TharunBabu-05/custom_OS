@@ -1,0 +1,121 @@
+"""Qualify one release from the verified CI artifacts for the exact source revision."""
+
+import argparse
+import json
+import math
+from pathlib import Path
+import runpy
+
+SCRIPTS = Path(__file__).resolve().parent
+RELEASE = runpy.run_path(str(SCRIPTS / "verify-release-set.py"))
+METRICS = runpy.run_path(str(SCRIPTS / "release-metrics.py"))
+TOOLS = RELEASE["TOOLS"]
+REQUIRED_JOBS = (
+    "documentation-evidence", "windows-fixtures", "windows-qemu",
+    "traces-performance-reproducibility", "clang-sanitizers", "release-target", "release-interchange",
+)
+APP_CHECKS = (
+    "SDK build", "Signed application delivery", "zlib build", "Signed zlib service",
+    "Three-target SDK contract",
+)
+
+
+def read_one(directory, target, filename):
+    matches = list(directory.glob(f"**/{target}/{filename}"))
+    if len(matches) != 1:
+        raise ValueError(f"{target}: expected exactly one {filename}, found {len(matches)}")
+    path = matches[0]
+    return path, json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def qualify(directory, sdk, revision, jobs):
+    report = {"source_revision": revision, "jobs": {}, "targets": {},
+              "physical_pi5": {"status": "Pending hardware", "procedure": "docs/pi5-release-handoff.md"}}
+    errors = report["errors"] = []
+    for job in REQUIRED_JOBS:
+        result = jobs.get(job, {}).get("result", "missing")
+        report["jobs"][job] = result
+        if result != "success":
+            errors.append(f"{job}: {result}")
+    source = None
+    try:
+        release_set = RELEASE["verify_set"](directory, sdk)
+        source = release_set["source"]
+        report["source"] = source
+        report["sdk_sha256"] = release_set["sdk_sha256"]
+        if source["revision"] != revision or source["working_tree_modified"]:
+            errors.append("Release sources differ from the clean requested revision")
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        errors.append(f"Release set: {error}")
+
+    for target in TOOLS["TARGETS"]:
+        row = report["targets"][target] = {}
+        try:
+            _, result = read_one(directory, target, "result.json")
+            sidecar, manifest = read_one(directory, target, "*.manifest.json")
+            row["correctness"] = result["checks"]
+            row["toolchain"] = manifest["provenance"]["toolchain"]
+            row["profile"] = manifest["provenance"]["profile"]
+            row["filesystem"] = manifest["filesystem"]
+            row["archive"] = manifest["archive"]
+            row["image"] = manifest["payloads"][manifest["disk"]]
+            if (result["target"] != target or result.get("source") != manifest["source"] or
+                    result.get("archive") != manifest["archive"] or
+                    result.get("manifest_sha256") != TOOLS["sha"](sidecar)):
+                errors.append(f"{target}: correctness evidence belongs to a different artifact")
+            required = ["Build", "ZIP and manifest", "Offline fsck", "Backup restore"]
+            required += ["Signed A/B recovery"] if target == "pi5" else ["Prior release upgrade", "I/O baseline"]
+            if target == "aarch64":
+                required += ["OurHV operations", "Staged signed install"]
+            if result["outcome"] != "PASS" or any(result["checks"].get(name) != "PASS" for name in required):
+                errors.append(f"{target}: required correctness checks did not pass")
+            if target == "aarch64":
+                _, apps = read_one(directory, target, "qualification.json")
+                row["applications"] = apps
+                if apps.get("archive_sha256") != manifest["archive"]["sha256"] or any(
+                        apps.get(check) != "success" for check in APP_CHECKS):
+                    errors.append(f"{target}: application qualification failed or is incomplete")
+            if target != "pi5":
+                profile = METRICS["load"](directory, target)
+                if (profile is None or not source or profile["revision"] != revision or
+                        profile["inputs_sha256"] != source["inputs_sha256"] or
+                        profile.get("archive_sha256") != manifest["archive"]["sha256"]):
+                    raise ValueError(f"{target}: benchmark source or profile missing")
+                row["benchmark"] = profile
+                for name in ("v7-read", "scheduler-child-roundtrip"):
+                    metric = profile["metrics"].get(name, {})
+                    samples = metric.get("samples_us", [])
+                    if (not samples or not all(math.isfinite(value) and value > 0 for value in samples)
+                            or not math.isfinite(metric.get("median_us", 0)) or metric.get("median_us", 0) <= 0):
+                        errors.append(f"{target}: missing valid latency samples for {name}")
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            errors.append(f"{target}: {error}")
+    report["verdict"] = "UNQUALIFIED" if errors else "QUALIFIED (QEMU and host)"
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("report", type=Path)
+    parser.add_argument("--sdk", type=Path)
+    parser.add_argument("--revision", required=True)
+    parser.add_argument("--jobs", type=Path, required=True)
+    args = parser.parse_args()
+    jobs = json.loads(args.jobs.read_text(encoding="utf-8-sig"))
+    archives = [args.sdk] if args.sdk else list(args.directory.rglob("OurOS-SDK-v1.zip"))
+    if len(archives) == 1:
+        report = qualify(args.directory, archives[0], args.revision, jobs)
+    else:
+        report = {"source_revision": args.revision, "verdict": "UNQUALIFIED",
+                  "errors": [f"Expected one SDK artifact, found {len(archives)}"]}
+    args.report.parent.mkdir(parents=True, exist_ok=True)
+    args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(f"Release qualification: {report['verdict']}")
+    for error in report["errors"]:
+        print(f"- {error}")
+    return bool(report["errors"])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

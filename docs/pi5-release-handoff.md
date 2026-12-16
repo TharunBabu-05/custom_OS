@@ -122,3 +122,10 @@ Review the video for 1080p output, visible pointer and keyboard interaction,
 and redraw after reconnect. The replay tool checks the UART and verifies
 that the visual file exists. Save the original evidence with the manifest
 revision and image hash before updating the proof index.
+## Release qualification
+
+The CI summary publishes `qualification.json` with per-target correctness,
+latency samples, exact compiler and linker versions, filesystem features,
+and image and archive hashes. It binds test results to the verified release
+files and requires every named CI job to pass. The Pi 5 physical acceptance
+procedure above is a separate requirement.

@@ -3,6 +3,7 @@
 
 enum { DATA=0x10000,STACK=0x17ff0,COW_WORD=0x16000 };
 static unsigned controller;
+static unsigned page_limit,cpu_limit,device_limit;
 
 static int64_t invoke(struct uos_hv_call *io)
 { return uos_call(UOS_SYS_NUMBERED_FD,UOS_NFD_IOCTL,controller,UOS_IOCTL_HV,(uintptr_t)io,sizeof(*io),0); }
@@ -29,8 +30,39 @@ static bool path_call(unsigned op,uint64_t vm,const char *path,uint64_t *result)
 }
 static uint64_t new_guest(void)
 {
-    struct uos_hv_call io={.op=HV_CREATE};
+    struct uos_hv_call io={.op=HV_CREATE,.a=page_limit,.b=cpu_limit,.c=device_limit};
     return invoke(&io) ? 0 : io.handle;
+}
+static bool attach_overlay(uint64_t vm,const char *base,const char *overlay)
+{
+    struct uos_hv_call io={.op=HV_DISK_OVERLAY,.handle=vm,.a=strlen(base)+1};
+    size_t length=strlen(overlay)+1;
+    if (io.a+length>sizeof(io.data.raw)) { return false; }
+    memcpy(io.data.raw,base,io.a);memcpy(io.data.raw+io.a,overlay,length);
+    return !invoke(&io);
+}
+
+static void print_digest(const unsigned char hash[32])
+{
+    for (unsigned i=0;i<32;++i) { printf("%02x",(unsigned)hash[i]); }
+    uos_puts("\n");
+}
+
+static bool checkpoint_info(const char *path)
+{
+    struct uos_hv_call io={.op=HV_CHECKPOINT_INFO};
+    if (strlen(path)>=sizeof(io.data.raw)) { return false; }
+    memcpy(io.data.raw,path,strlen(path)+1);
+    if (invoke(&io)) { uos_puts("ourvm: incompatible checkpoint or backing disk\n");return false; }
+    struct uos_hv_inventory info;
+    memcpy(&info,io.data.raw,sizeof(info));
+    printf("checkpoint v%llu pages=%llu/%llu vcpus=%llu devices=0x%llx limit=%llu disk=%llu bytes\n",
+        (unsigned long long)info.version,(unsigned long long)info.pages,(unsigned long long)info.page_limit,
+        (unsigned long long)info.vcpus,(unsigned long long)info.devices,(unsigned long long)info.device_limit,
+        (unsigned long long)info.disk_bytes);
+    uos_puts("disk sha256=");print_digest(info.disk_sha256);
+    uos_puts("base sha256=");print_digest(info.base_sha256);
+    return true;
 }
 static bool transfer(unsigned op,uint64_t vm,uint64_t ipa,void *data,size_t bytes)
 {
@@ -521,6 +553,44 @@ static int check(const char *image)
     return 0;
 }
 
+static bool envelope_check(const char *base)
+{
+    const char *image="/boot/HVGUEST.BIN";
+    uint64_t sibling=new_guest();
+    bool ok=sibling && launch(sibling,image,0) && wait_text(sibling,"OurOS guest shell");
+    for (unsigned cycle=0;ok && cycle<20;++cycle) {
+        struct uos_hv_call io={.op=HV_CREATE,.a=16,.b=1,.c=1};
+        if (invoke(&io)) { ok=false;break; }
+        uint64_t guest=io.handle;
+        ok=simple(HV_MAP,guest,0x20000,17,HV_RAM_READ)!=0 &&
+            simple(HV_NET_ENABLE,guest,1,0,0)!=0 &&
+            !attach_overlay(guest,base,"/data/hv-denied.ov") &&
+            launch(guest,image,0) && wait_text(guest,"OurOS guest shell") &&
+            send_text(guest,"cpulimit\n") && wait_text(guest,"PASS: guest CPU quota.");
+        (void)simple(HV_DESTROY,guest,0,0,0);
+    }
+    ok=ok && send_text(sibling,"irq\n") && wait_text(sibling,"virtual timer IRQ delivered");
+    if (sibling) { (void)simple(HV_DESTROY,sibling,0,0,0); }
+    return ok;
+}
+
+static bool overlay_check(const char *base)
+{
+    const char *image="/boot/HVGUEST.BIN",*left="/data/hv-left.ov",*right="/data/hv-right.ov";
+    uint64_t a=new_guest(),b=new_guest();
+    bool ok=a && b && attach_overlay(a,base,left) && !attach_overlay(b,base,left) &&
+        attach_overlay(b,base,right) && launch(a,image,0) && launch(b,image,0) &&
+        wait_text(a,"OurOS guest shell") && wait_text(b,"OurOS guest shell") &&
+        send_text(a,"inc\n") && wait_text(a,"sector=01") &&
+        send_text(b,"read\n") && wait_text(b,"sector=00") &&
+        send_text(b,"inc\n") && wait_text(b,"sector=01") &&
+        send_text(b,"inc\n") && wait_text(b,"sector=02") &&
+        send_text(a,"read\n") && wait_text(a,"sector=01");
+    if (a) { (void)simple(HV_DESTROY,a,0,0,0); }
+    if (b) { (void)simple(HV_DESTROY,b,0,0,0); }
+    return ok;
+}
+
 static int interact(uint64_t vm,const char *checkpoint)
 {
     int64_t mode=uos_terminal_mode();
@@ -561,12 +631,20 @@ static int interact(uint64_t vm,const char *checkpoint)
 
 int app_main(void)
 {
-    char mode[20],path[128],disk[128],checkpoint[128];
+    char mode[20],path[128],disk[128],checkpoint[128],overlay[128];
     unsigned argc=uos_argc(),argi=1;
-    bool nat=false;
+    bool nat=false,limited=false;
     if (argc>=2 && uos_arg(argi,mode,sizeof(mode))>0 && !strcmp(mode,"--nat")) { nat=true;++argi; }
+    if (argc>argi && uos_arg(argi,mode,sizeof(mode))>0 && !strcmp(mode,"--limits")) {
+        if (argc<argi+5 ||
+            uos_arg(argi+1,mode,sizeof(mode))<=0 || !app_args_uint(mode,16384,&page_limit) || !page_limit ||
+            uos_arg(argi+2,mode,sizeof(mode))<=0 || !app_args_uint(mode,2,&cpu_limit) || !cpu_limit ||
+            uos_arg(argi+3,mode,sizeof(mode))<=0 || !app_args_uint(mode,3,&device_limit) || !device_limit) { goto usage; }
+        argi+=4;limited=true;
+    }
     unsigned rem=argc>=argi ? argc-argi : 0;
-    if (rem<1 || argc>6 || uos_arg(argi,mode,sizeof(mode))<=0) { goto usage; }
+    if (rem<1 || rem>5 || uos_arg(argi,mode,sizeof(mode))<=0 ||
+        (limited && strcmp(mode,"boot") && strcmp(mode,"boot-overlay") && strcmp(mode,"kernel"))) { goto usage; }
     int64_t fd=uos_nfd_open("/dev/ourhv",UOS_READ|UOS_WRITE|UOS_CLOEXEC);
     if (fd<0) { uos_puts("ourvm: EL2 device unavailable or access denied\n");return 1; }
     controller=(unsigned)fd;
@@ -596,7 +674,22 @@ int app_main(void)
         status=check_nat("/boot/HVGUEST.BIN",path,disk,checkpoint) ? 0 : 1;
         if (!status) { uos_puts("PASS: OurHV uplink NAT served guest DHCP, ICMP, UDP and TCP.\n"); }
     } else if (rem>=2 && uos_arg(argi+1,path,sizeof(path))>0) {
-        if (!nat && !strcmp(mode,"kernelcheck") && rem<=3) {
+        if (!nat && rem==2 && !strcmp(mode,"inspect")) {
+            status=checkpoint_info(path) ? 0 : 1;
+        } else if (!nat && rem==2 && !strcmp(mode,"envelopecheck")) {
+            status=envelope_check(path) ? 0 : 1;
+            if (!status) { uos_puts("PASS: OurHV resource envelopes and 20 guest teardown cycles.\n"); }
+        } else if (!nat && rem==2 && !strcmp(mode,"overlaycheck")) {
+            status=overlay_check(path) ? 0 : 1;
+            if (!status) { uos_puts("PASS: shared base and isolated overlays.\n"); }
+        } else if (!nat && !strcmp(mode,"boot-overlay") && (rem==4 || rem==5)) {
+            vm=new_guest();
+            if (vm && uos_arg(argi+2,disk,sizeof(disk))>0 && uos_arg(argi+3,overlay,sizeof(overlay))>0 &&
+                attach_overlay(vm,disk,overlay) && launch(vm,path,0) &&
+                (rem==4 || uos_arg(argi+4,checkpoint,sizeof(checkpoint))>0)) {
+                status=interact(vm,rem==5 ? checkpoint : NULL);
+            }
+        } else if (!nat && !strcmp(mode,"kernelcheck") && rem<=3) {
             if (rem==3 && uos_arg(argi+2,disk,sizeof(disk))<=0) { goto done; }
             status=check_kernel(path,rem==3 ? disk : NULL) ? 0 : 1;
             if (!status) {
@@ -626,5 +719,7 @@ done:
     return status;
 usage:
     uos_puts("Usage: ourvm [--nat] check | smpcheck | linkcheck | natpeercheck | netcheck [/data/CP] | natcheck IP UDP TCP | kernelcheck KERNEL.ELF [DISK] | kernel KERNEL.ELF [DISK] | boot GUEST.BIN [/data/DISK [/data/CP]] | load /data/CP\n");
+    uos_puts("       ourvm inspect CHECKPOINT | boot-overlay GUEST.BIN BASE OVERLAY [CHECKPOINT]\n");
+    uos_puts("       Add --limits PAGES VCPUS DEVICES before boot, boot-overlay or kernel.\n");
     return 2;
 }

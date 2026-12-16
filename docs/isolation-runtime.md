@@ -72,14 +72,28 @@ OurOS test profile with its own command loop and guest virtio drivers. It runs
 `read`, `inc`, `irq`, `smp`, `save`, and `quit`. `smp` starts the second vCPU,
 checks affinity and SGI delivery, and powers it off. `hold` leaves that vCPU
 waiting for an SGI, and `release` sends it. `ourvm load` restores a saved
-guest. Version 3 checkpoints preserve both vCPUs while the secondary is
-online. Restore also accepts version 1 and 2 checkpoints.
+guest. Version 4 checkpoints record the guest's RAM and vCPU limits, attached
+devices, disk size, and SHA-256 digests of the read-only base and the visible
+disk. `ourvm inspect /data/guest.cp` verifies these fields and the device queues
+before any guest code runs. Restore also accepts versions 1–3.
 Checkpoints hold core registers, the virtual clock and banked interrupt state, device
 queue state, memory-slot metadata, and modified pages. Version 3 also saves
 live FPCR, FPSR and Q0–Q31 on each vCPU that used FP/SIMD, along with the
 VirtIO-net queues and in-flight RX and TX frames. Restore opens a fresh
 PTY. The backing disk must still match its saved digest. Checkpoint size is
 subject to the `/data` file-size limit.
+
+`ourvm --limits PAGES VCPUS DEVICES boot GUEST.BIN` sets the maximum mapped
+4 KiB pages, vCPU count (one or two), and the maximum number of attached
+devices. The built-in console counts toward the device limit. Disk attachment
+and network enablement use the remaining slots.
+
+`ourvm boot-overlay /boot/HVGUEST.BIN /data/base.img /data/guest.ov` opens the
+base read-only. Each VM uses its own overlay, and a guest can write up to
+256 distinct sectors. VirtIO FLUSH publishes a checksummed overlay on `/data`.
+Reopening validates the base and overlay before reading from either. Writes
+that did not reach FLUSH can be lost when the VM is destroyed or power is cut.
+Use a different overlay path to start with a fresh disk view.
 
 The VMM can exchange Ethernet frames with the guest, link two guests it owns
 through an isolated two-port virtual link, or attach guests to the host uplink

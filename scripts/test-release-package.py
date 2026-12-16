@@ -38,7 +38,7 @@ PACKAGES = {
 KERNELS = {"aarch64": "kernel.bin", "riscv64": "OurOS-QEMU-RV64.img", "x86_64": "OurOS-QEMU-x86_64.img"}
 BASE_CHECKS = ("Build", "ZIP and manifest", *CROSS["CAPABILITIES"], "Offline fsck", "Signed A/B recovery",
                "Descriptor readiness", "Shared mapping durability", "Staged signed install",
-               "Prior release upgrade", "I/O baseline", "Physical Pi 5")
+               "Prior release upgrade", "I/O baseline", "Backup restore", "OurHV operations", "Physical Pi 5")
 
 
 def powershell(script, args, log, *, source=None):
@@ -63,7 +63,7 @@ def prepare_boot(target, disk, work, source):
     if arch == "aarch64":
         cc = next((ROOT / ".dist").glob("arm-gnu-toolchain-*/bin/aarch64-none-elf-gcc.exe"))
         linker = cc.with_name("aarch64-none-elf-ld.exe")
-        profile = {"kernel": "handoff-test", "image": ["header", "DataVersion=5", "BuildOnly"],
+        profile = {"kernel": "handoff-test", "image": ["header", "DataVersion=5", "BuildOnly", "OurHVGuest"],
                    "compiler": "Gcc", "layout": "signed A/B" if target == "pi5" else "checked v7"}
     else:
         cc = Path(os.environ.get("OUROS_CLANG", ROOT / ".dist/msys-clang/clang64/bin/clang.exe"))
@@ -174,6 +174,7 @@ def benchmark(target, disk, output, kernel, record):
                       "samples_us": values, "median_us": statistics.median(values),
                       "spread_us": max(values)-min(values)} for name, values in samples.items()}
     report = {"target": target, "benchmark_version": 1, "revision": record["source"]["revision"],
+              "archive_sha256": record["archive"]["sha256"],
               "inputs_sha256": record["source"]["inputs_sha256"], "cpus": 1 if target == "aarch64" else 2,
               "qemu": subprocess.check_output([qemu, "--version"], text=True).splitlines()[0], "metrics": metrics,
               "positioned_write": "supported" if target == "aarch64" else "unsupported; measured replacement",
@@ -264,7 +265,7 @@ def build(target, work, output, checks):
     if target in ("pi5", "aarch64"):
         powershell("build.ps1", ["-Target", "handoff-test", "-KeepBuildFiles"], output / "kernel-build.log", source=source_before)
         log = powershell("image-rpi5.ps1", ["-Console", "header", "-DataVersion", "5", "-KeepBuildFiles",
-                                            "-BuildOnly"], output / "image-build.log", source=source_before)
+                                            "-BuildOnly", "-OurHVGuest"], output / "image-build.log", source=source_before)
         source = Path(next(line.removeprefix("IMAGE: ") for line in log.splitlines() if line.startswith("IMAGE: ")))
         # Own this disposable image after the successful builder handoff.
         raw = work / source.name
@@ -301,6 +302,15 @@ def verify_package(target, archive, sidecar, output, compiler, checks, *, pi_tes
             raise ValueError("new release requires boot SDK inventory")
         checks["ZIP and manifest"] = "PASS"
         disk = extracted / record["disk"]
+        backups = runpy.run_path(str(ROOT / "scripts/backup-v7.py"))
+        saved, restored = extracted / "backup.zip", extracted / "restored.img"
+        backups["backup"](disk, saved, compiler)
+        backups["restore"](saved, restored, compiler)
+        if MANIFEST["sha"](restored) != record["payloads"][record["disk"]]["sha256"]:
+            raise RuntimeError("Backup restore did not reproduce the packaged disk")
+        restored.unlink()
+        saved.unlink()
+        checks["Backup restore"] = "PASS"
         if target == "pi5":
             AB["verify_acceptance"](disk)
             V7["WORKLOAD"]["fsck"](disk, compiler)
@@ -325,6 +335,9 @@ def verify_package(target, archive, sidecar, output, compiler, checks, *, pi_tes
             CROSS["run"](target, disk, output, checks, kernel=kernel, v7=True)
             if target == "aarch64":
                 aarch_capabilities(disk, kernel, output, checks)
+                hv = runpy.run_path(str(ROOT / "scripts/test-ourhv-qemu.py"))
+                hv["operations"](disk, kernel, QEMU, output / "ourhv-operations")
+                checks["OurHV operations"] = "PASS"
             elif target == "riscv64":
                 rv = runpy.run_path(str(ROOT / "scripts/test-riscv64-network.py"))
                 qemu = QEMU.with_name("qemu-system-riscv64.exe")
@@ -361,6 +374,8 @@ def run_target(args):
     output.mkdir(parents=True, exist_ok=False)
     checks = dict.fromkeys(BASE_CHECKS, "Not run")
     checks["Physical Pi 5"] = "Pending hardware" if args.target == "pi5" else "Not applicable"
+    if args.target != "aarch64":
+        checks["OurHV operations"] = "QEMU AArch64 target only"
     if args.target == "pi5":
         checks["Prior release upgrade"] = "Covered by signed A/B recovery"
         checks["I/O baseline"] = "QEMU target only"
@@ -369,6 +384,7 @@ def run_target(args):
     else:
         checks["Signed A/B recovery"] = "Not supported"
     success = False
+    evidence = {}
     stage = "build"
     os.environ["OUROS_RELEASE_COMMANDS"] = str(output / "commands.jsonl")
     try:
@@ -376,6 +392,9 @@ def run_target(args):
             try:
                 with redirect_stdout(log), redirect_stderr(log), tempfile.TemporaryDirectory(dir=output) as directory:
                     archive, manifest, kernel = build(args.target, Path(directory), output, checks)
+                    record = json.loads(manifest.read_text(encoding="utf-8"))
+                    evidence = {"source": record["source"], "archive": record["archive"],
+                                "manifest_sha256": MANIFEST["sha"](manifest)}
                     stage = "acceptance"
                     verify_package(args.target, archive, manifest, output, args.host_compiler, checks,
                                    pi_test_kernel=kernel)
@@ -389,7 +408,7 @@ def run_target(args):
     finally:
         os.environ.pop("OUROS_RELEASE_COMMANDS", None)
         (output / "result.json").write_text(json.dumps({
-            "target": args.target, "outcome": "PASS" if success else "FAIL", "checks": checks
+            "target": args.target, "outcome": "PASS" if success else "FAIL", "checks": checks, **evidence
         }, indent=2)+"\n", encoding="utf-8")
     print(f"PASS: {args.target} release acceptance. Results in {output}")
 
