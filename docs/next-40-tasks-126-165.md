@@ -104,8 +104,35 @@ and waiter progress after the owner closes its descriptor.
 | 149 | Verify worker CPU park during active I/O drain. | Park and resume workers with outstanding disk, pipe and socket operations. The system either completes or migrates each request once. Test affinity and blocked-task cleanup across 100 controlled cycles. |
 | 150 | Add a reproducible mixed-load latency gate. | Run foreground shell commands alongside storage writeback, network traffic and memory pressure. Report p50/p95/p99, operation counts and per-CPU work. Compare only matching environments with explicit regression budgets. |
 
-Land 146 and 147 before 148–149. Record a baseline for 150 before turning on
-any performance failure threshold.
+AArch64 exercises this batch in `scripts/test-io-pressure.py`. It boots an
+isolated OurFS v7 scratch image and keeps the supplied fixture intact.
+
+- `UOS_CGROUP_CANCEL_IO` interrupts current pipe, local-stream and ring
+  waiters in the caller's resource group and descendants. The broker keeps
+  published results and emits one `EINTR` completion per remaining entry in
+  the accepted batch. Positioned disk requests waiting behind a blocked ring
+  entry can be cancelled. A synchronous block request already executing
+  reaches its normal result before the broker accepts the cancellation.
+- A blocked ring charges one page per distinct mapped virtual page in the
+  accepted batch, including a mapped ring itself. Those mappings resist
+  eviction, compaction, unmap and protection changes until the wait ends.
+  Quota rejection completes the queued entries with `ENOMEM`.
+  `UOS_CGROUP_IO_INFO` exposes current, peak and rejected pin charges.
+- `vmpressure [LOW HIGH]` reports explicit VM mapping counts and cumulative
+  reclaim events. Resident and shared counts refer to mappings per address
+  space, dirty counts refer to their mapped pages, and pinned counts refer to
+  outstanding I/O charges. A demand fault below the low watermark can reclaim
+  up to four pages toward the high watermark before taking the usual fault
+  and OOM path. The QEMU workload raises the watermarks to force reclaim.
+- `iopark 100` parks and resumes one worker at a broker safe point during
+  each of 100 blocked batches. The workload verifies CPU affinity, preserved
+  published results, FIFO cancellation and completion, and pin cleanup.
+- The mixed-load JSON records guest-clock shell spawn-to-exit p50/p95/p99,
+  synchronized storage writes, echoed TCP bytes, page touches, evictions,
+  and scheduler dispatches per CPU. CI records a fresh baseline and checks a
+  repeat on the same runner. A saved baseline can also be passed explicitly.
+  The gate rejects mismatched environments and allows the greater of 5 ms or
+  25%, 35%, and 50% growth for p50, p95, and p99 respectively.
 
 ## Batch 31 · Networking and long-running services
 

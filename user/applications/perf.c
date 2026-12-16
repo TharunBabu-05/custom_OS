@@ -320,6 +320,233 @@ static bool ucc_bench(const char *plain,const char *optimized)
     return true;
 }
 
+static bool io_child(unsigned receiver,bool cancel,unsigned cpu)
+{
+    int64_t mapped=uos_mmap(NULL,PAGE,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON,0,0);
+    int64_t file=uos_open("/data/.perf-drain",UOS_READ|UOS_WRITE|UOS_CREATE);
+    if (mapped<0 || file<0 || uos_sched_control(UOS_SCHED_AFFINITY,0,cpu)) { return false; }
+    unsigned char *data=(void *)(uintptr_t)mapped;
+    struct uos_ioring ring;
+    if (uos_ioring_setup(&ring)!=UOS_IORING_ENTRIES) { return false; }
+    ring.submission[0]=(struct uos_io_submission){.tag=1,.operation=UOS_IO_PREAD,
+        .handle=(uint64_t)file,.address=(uintptr_t)data,.bytes=1};
+    ring.submission[1]=(struct uos_io_submission){.tag=2,.operation=UOS_IO_RECV,
+        .handle=receiver,.address=(uintptr_t)(data+1),.bytes=1};
+    ring.submission[2]=(struct uos_io_submission){.tag=3,.operation=UOS_IO_PWRITE,
+        .handle=(uint64_t)file,.address=(uintptr_t)(data+1),.bytes=1};
+    ring.sq_tail=3;
+    int64_t result=uos_ioring_wait(&ring,3,5000);
+    if (result!=(cancel ? UOS_EINTR : 3) || ring.cq_tail!=3 || ring.sq_head!=3) { return false; }
+    for (unsigned i=0;i<3;++i) {
+        if (ring.completion[i].tag!=i+1 || ring.completion[i].result!=(i && cancel ? UOS_EINTR : 1)) {
+            return false;
+        }
+    }
+    unsigned char actual;
+    struct uos_cpu_schedule schedule;
+    return uos_pread(file,&actual,1,0)==1 && actual==(cancel ? data[0] : 'Y') &&
+           !uos_sched_control(UOS_SCHED_CPU_GET,0,(uintptr_t)&schedule) &&
+           schedule.affinity==cpu && (cpu&(1u<<schedule.cpu)) &&
+           !uos_close(file) && !uos_munmap(data,PAGE);
+}
+
+static bool recv_marker(unsigned fd)
+{
+    char marker=0;
+    int64_t ready=uos_socket_wait(UOS_EVENT_FD,fd,UOS_EVENT_READ,5000);
+    return ready>0 && (ready&UOS_EVENT_READ) && uos_nfd_read(fd,&marker,1)==1 && marker=='R';
+}
+
+static bool io_drain_worker(const int ready[2],const int proceed[2])
+{
+    struct uos_cgroup_limits limits={.pages=2048,.quota_us=100000,.period_us=100000};
+    if (uos_cgroup_create(&limits)) { return false; }
+    for (unsigned i=0;i<100;++i) {
+        int endpoints[2];
+        if (i&1) {
+            endpoints[0]=(int)uos_socket(UOS_AF_UNIX,UOS_SOCK_DGRAM,0);
+            endpoints[1]=(int)uos_socket(UOS_AF_UNIX,UOS_SOCK_DGRAM,0);
+            if (endpoints[0]<0 || endpoints[1]<0 || uos_bind(endpoints[0],"/perf-drain") ||
+                uos_connect(endpoints[1],"/perf-drain")) { return false; }
+        } else if (uos_pipe(endpoints,0)) { return false; }
+        int64_t file=uos_open("/data/.perf-drain",UOS_WRITE|UOS_CREATE);
+        if (file<0 || uos_pwrite(file,"X",1,0)!=1 || uos_close(file)) { return false; }
+        bool cancel=(i&2)!=0;
+        int64_t child=uos_fork();
+        if (child<0) { return false; }
+        if (!child) { (void)uos_call2(UOS_SYS_EXIT,io_child(endpoints[0],cancel,2u<<(i%3)) ? 0 : 1,0);return false; }
+        struct uos_cgroup_io_info io={0};
+        int64_t deadline=uos_time_ms()+3000;
+        do {
+            if (uos_cgroup_io_info(&io)) { return false; }
+            if (io.pinned_pages) { break; }
+            (void)uos_yield();
+        } while (uos_time_ms()<deadline);
+        if (io.pinned_pages!=1) { return false; }
+        if (!i) {
+            if (uos_nfd_write(ready[1],"R",1)!=1 || !recv_marker(proceed[0])) { return false; }
+        }
+        if (cancel ? uos_cgroup_cancel_io()!=1 || uos_cgroup_cancel_io()!=0 :
+            uos_nfd_write(endpoints[1],"Y",1)!=1) { return false; }
+        if (uos_wait(child) || uos_cgroup_io_info(&io) || io.pinned_pages || io.peak_pinned_pages!=1 ||
+            uos_nfd_close(endpoints[0]) || uos_nfd_close(endpoints[1])) { return false; }
+    }
+    uos_puts("PASS: 100 queued pipe/socket and disk batches completed or cancelled exactly once.\n");
+    return true;
+}
+
+static bool io_drain(void)
+{
+    int ready[2],proceed[2];
+    if (uos_pipe(ready,0) || uos_pipe(proceed,0)) { return false; }
+    int64_t runner=uos_fork();
+    if (runner<0) { return false; }
+    if (!runner) { (void)uos_call2(UOS_SYS_EXIT,io_drain_worker(ready,proceed) ? 0 : 1,0);return false; }
+    if (!recv_marker(ready[0])) { return false; }
+    int64_t base=uos_mmap(NULL,PAGE,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON,0,0);
+    if (base<0) { return false; }
+    volatile unsigned char *page=(void *)(uintptr_t)base;
+    *page=17;
+    return *page==17 && !uos_munmap((void *)(uintptr_t)base,PAGE) &&
+           uos_nfd_write(proceed[1],"R",1)==1 && !uos_wait(runner);
+}
+
+static bool io_pin_quota(void)
+{
+    struct uos_cgroup_limits limits={.pages=2048,.quota_us=100000,.period_us=100000};
+    struct uos_cgroup_info info;
+    struct uos_cgroup_io_info io;
+    int64_t mapped=uos_mmap(NULL,PAGE,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON,0,0);
+    int pipe[2];
+    struct uos_ioring ring;
+    if (mapped<0 || uos_pipe(pipe,0) || uos_ioring_setup(&ring)!=UOS_IORING_ENTRIES) { return false; }
+    volatile unsigned char *byte=(void *)(uintptr_t)mapped;
+    *byte=5;
+    if (uos_cgroup_create(&limits) || uos_cgroup_info(&info)) { return false; }
+    limits.pages=info.pages;
+    if (uos_cgroup_create(&limits)) { return false; }
+    ring.submission[ring.sq_tail++]=(struct uos_io_submission){.tag=9,.operation=UOS_IO_RECV,
+        .handle=(uint64_t)pipe[0],.address=(uintptr_t)byte,.bytes=1};
+    if (uos_ioring_wait(&ring,1,1000)!=UOS_ENOMEM || ring.sq_head!=1 || ring.cq_tail!=1 ||
+        ring.completion[0].tag!=9 || ring.completion[0].result!=UOS_ENOMEM ||
+        uos_cgroup_io_info(&io) || io.pinned_pages || io.pin_refusals!=1 ||
+        *byte!=5 || uos_munmap((void *)(uintptr_t)mapped,PAGE)) { return false; }
+    uos_puts("PASS: nested group rejected pin charge and released the mapping.\n");
+    return true;
+}
+
+static int blocked_io(void *argument)
+{
+    struct uos_ioring *ring=argument;
+    return uos_ioring_wait(ring,1,5000)==UOS_EINTR ? 0 : 1;
+}
+
+static bool io_pin_exit(void)
+{
+    const struct uos_cgroup_limits limits={.pages=256,.quota_us=100000,.period_us=100000};
+    struct uos_cgroup_io_info info;
+    int pipe[2];
+    int64_t mapped=uos_mmap(NULL,2*PAGE,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON,0,0);
+    if (mapped<0 || uos_pipe(pipe,0) || uos_cgroup_create(&limits)) { return false; }
+    struct uos_ioring *ring=(void *)(uintptr_t)mapped;
+    void *data=(void *)(uintptr_t)(mapped+PAGE);
+    if (uos_ioring_setup(ring)!=UOS_IORING_ENTRIES) { return false; }
+    ring->submission[ring->sq_tail++]=(struct uos_io_submission){.tag=1,.operation=UOS_IO_RECV,
+        .handle=(uint64_t)pipe[0],.address=(uintptr_t)data,.bytes=1};
+    int64_t child=uos_clone(blocked_io,ring,0);
+    if (child<0) { return false; }
+    int64_t deadline=uos_time_ms()+3000;
+    do {
+        if (uos_cgroup_io_info(&info)) { return false; }
+        if (info.pinned_pages) { break; }
+        (void)uos_yield();
+    } while (uos_time_ms()<deadline);
+    if (info.pinned_pages!=2 || uos_ioring_setup(ring)!=UOS_EBUSY || uos_munmap(data,PAGE)!=UOS_EBUSY ||
+        uos_mprotect(data,PAGE,UOS_READ)!=UOS_EBUSY ||
+        uos_cgroup_cancel_io()!=1 || uos_thread_join(child) ||
+        uos_cgroup_io_info(&info) || info.pinned_pages || uos_munmap(ring,2*PAGE)) { return false; }
+    child=uos_fork();
+    if (child<0) { return false; }
+    if (!child) { (void)uos_call2(UOS_SYS_EXIT,io_child(pipe[0],false,2) ? 0 : 1,0);return false; }
+    deadline=uos_time_ms()+3000;
+    do {
+        if (uos_cgroup_io_info(&info)) { return false; }
+        if (info.pinned_pages) { break; }
+        (void)uos_yield();
+    } while (uos_time_ms()<deadline);
+    if (info.pinned_pages!=1 || uos_child_cancel(child) || uos_wait(child)!=130 ||
+        uos_cgroup_io_info(&info) || info.pinned_pages) { return false; }
+    uos_puts("PASS: active mappings resisted unmap and protection changes until waiter exit.\n");
+    return true;
+}
+
+static bool vm_pressure(void)
+{
+    enum { PAGES=48 };
+    int64_t base=uos_mmap(NULL,PAGES*PAGE,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON,0,0);
+    if (base<0) { return false; }
+    volatile unsigned char *data=(void *)(uintptr_t)base;
+    for (unsigned i=0;i<PAGES;++i) { data[i*PAGE]=(unsigned char)(i+1); }
+    for (unsigned i=PAGES;i>0;--i) { if (data[(i-1)*PAGE]!=i) { return false; } }
+    if (uos_munmap((void *)(uintptr_t)base,PAGES*PAGE)) { return false; }
+    uos_puts("PASS: 48 anonymous pages survived reclamation and were unmapped.\n");
+    return true;
+}
+
+static bool mixed_worker(const char *address,const char *port,unsigned ready,unsigned stop)
+{
+    enum { PAGES=48 };
+    struct uos_tcp_peer peer;
+    if (!tls_net_peer(address,port,&peer)) { return false; }
+    int64_t base=uos_mmap(NULL,PAGES*PAGE,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON,0,0);
+    int64_t file=uos_open("/data/.perf-mixed",UOS_WRITE|UOS_CREATE|UOS_EXCL);
+    int64_t socket=uos_tcp_open(&peer),deadline=uos_time_ms()+45000;
+    if (base<0 || file<0 || socket<0 || tcp_wait_connected(socket,deadline)) { return false; }
+    volatile unsigned char *pages=(void *)(uintptr_t)base;
+    unsigned rounds=0;
+    int64_t stopped;
+    char marker=0;
+    do {
+        for (unsigned i=0;i<PAGES;++i) {
+            if (rounds && pages[i*PAGE]!=(unsigned char)(rounds-1+i)) { return false; }
+            pages[i*PAGE]=(unsigned char)(rounds+i);
+        }
+        block[0]=(unsigned char)rounds;
+        if (uos_pwrite(file,block,PACKET_BYTES,0)!=PACKET_BYTES || uos_sync() ||
+            tcp_write_all(socket,block,PACKET_BYTES,deadline) ||
+            tcp_read_exact(socket,check,PACKET_BYTES,deadline) || memcmp(block,check,PACKET_BYTES)) { return false; }
+        if (++rounds==1 && uos_nfd_write(ready,"R",1)!=1) { return false; }
+        (void)uos_sleep_ms(5);
+        stopped=uos_nfd_read(stop,&marker,1);
+    } while (stopped==UOS_EAGAIN && uos_time_ms()<deadline);
+    if (stopped!=1 || marker!='R' || uos_tcp_close(socket) || uos_close(file) ||
+        uos_munmap((void *)(uintptr_t)base,PAGES*PAGE)) { return false; }
+    printf("MIXED totals rounds=%u synced=%u tcp_bytes=%u page_touches=%u\n",
+           rounds,rounds,rounds*PACKET_BYTES,rounds*PAGES);
+    return rounds>=2;
+}
+
+static bool mixed_load(const char *address,const char *port)
+{
+    int ready[2],stop[2];
+    struct app_args command;
+    if (!app_args_parse("/boot/SHELL.ELF -c 'echo mixed-probe'", &command) ||
+        uos_pipe(ready,0) || uos_pipe(stop,0)) { return false; }
+    int64_t worker=uos_fork();
+    if (worker<0) { return false; }
+    if (!worker) { (void)uos_call2(UOS_SYS_EXIT,mixed_worker(address,port,ready[1],stop[0]) ? 0 : 1,0);return false; }
+    bool ok=recv_marker(ready[0]);
+    for (unsigned i=0;ok && i<24;++i) {
+        uint64_t start=(uint64_t)uos_time_us();
+        int64_t shell=uos_spawn(&command,5);
+        ok=shell>=0 && !uos_wait(shell);
+        if (ok) { ok=result("mixed-shell",i+1,start); }
+        (void)uos_sleep_ms(5);
+    }
+    bool stopped=uos_nfd_write(stop[1],"R",1)==1;
+    return !uos_wait(worker) && stopped && ok;
+}
+
 int app_main(void)
 {
     char mode[16],first[128],second[128],third[16];
@@ -327,6 +554,12 @@ int app_main(void)
     for (size_t i=0;i<sizeof(block);++i) { block[i]=(unsigned char)(i*17+9); }
     bool ok;
     if (argc==1) { ok=fork_bench() && memory_bench() && pipe_bench(); }
+    else if (argc==2 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"io-drain")) { ok=io_drain(); }
+    else if (argc==2 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"io-pin-quota")) { ok=io_pin_quota(); }
+    else if (argc==2 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"io-pin-exit")) { ok=io_pin_exit(); }
+    else if (argc==2 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"vm-pressure")) { ok=vm_pressure(); }
+    else if (argc==4 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"mixed-load") &&
+             uos_arg(2,first,sizeof(first))>0 && uos_arg(3,second,sizeof(second))>0) { ok=mixed_load(first,second); }
     else if (argc==3 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"sync") &&
              uos_arg(2,first,sizeof(first))>0) { ok=sync_bench(first); }
     else if (argc==3 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"ring") &&
@@ -340,7 +573,7 @@ int app_main(void)
              uos_arg(2,first,sizeof(first))>0 && uos_arg(3,second,sizeof(second))>0) { ok=splice_echo(first,second); }
     else if (argc==4 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"ucc") &&
              uos_arg(2,first,sizeof(first))>0 && uos_arg(3,second,sizeof(second))>0) { ok=ucc_bench(first,second); }
-    else { uos_puts("Usage: perf [sync /data/NEWFILE | ring FILE | sendfile FILE ADDRESS PORT | tcp ADDRESS PORT | splice ADDRESS PORT | ucc BASELINE OPTIMIZED]\n");return 2; }
+    else { uos_puts("Usage: perf [io-drain | io-pin-quota | io-pin-exit | vm-pressure | mixed-load ADDRESS PORT | sync /data/NEWFILE | ring FILE | sendfile FILE ADDRESS PORT | tcp ADDRESS PORT | splice ADDRESS PORT | ucc BASELINE OPTIMIZED]\n");return 2; }
     if (!ok) { uos_puts("perf: measurement or data verification failed\n"); }
     return ok ? 0 : 1;
 }

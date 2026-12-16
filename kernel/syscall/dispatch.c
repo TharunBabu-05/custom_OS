@@ -23,6 +23,7 @@ static bool thread_syscall(uint64_t call)
     return call==UOS_SYS_EXIT || call==UOS_SYS_YIELD || call==UOS_SYS_SLEEP_MS || call==UOS_SYS_SLEEP_US ||
            call==UOS_SYS_WORD_WAIT || call==UOS_SYS_WORD_WAKE ||
            call==UOS_SYS_NUMBERED_FD || call==UOS_SYS_EVENT_WAIT || call==UOS_SYS_SCHED_CONTROL ||
+           call==UOS_SYS_IORING_SETUP || call==UOS_SYS_IORING_ENTER ||
            call==UOS_SYS_ALLOC_PAGES || call==UOS_SYS_FREE_PAGES || call==UOS_SYS_RESIZE_PAGES ||
            call==UOS_SYS_WRITE;
 }

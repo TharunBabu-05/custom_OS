@@ -96,7 +96,7 @@ def tcp_echo(expected=256 * 1024):
         thread.join(timeout=10)
         if errors:
             raise errors[0]
-        if totals != [expected]:
+        if (expected is None and (len(totals) != 1 or totals[0] <= 0)) or (expected is not None and totals != [expected]):
             raise RuntimeError(f"TCP echo byte count differs: {totals}")
 
 

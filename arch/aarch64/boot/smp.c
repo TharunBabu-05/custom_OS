@@ -535,18 +535,20 @@ static bool transition(struct smp_worker *w,uint64_t request,uint64_t phase,uint
     return false;
 }
 
+static bool resume_worker(struct smp_worker *w,bool report)
+{
+    uint64_t phase=acquire(&w->phase);
+    if (!w->stack_top || w->retained || !parked(phase) || !stack_intact(w) ||
+        affinity_state(w)!=PSCI_ON || !transition(w,RESUME_REQUEST,phase,READY)) { return false; }
+    ++w->resumes;
+    if (report) { cpu_label(w);console_write("resumed at EL1.\n"); }
+    return true;
+}
+
 static bool start_worker(struct smp_worker *w)
 {
     if (online(w)) { return true; }
-    if (w->stack_top && !w->retained) {
-        uint64_t phase=acquire(&w->phase);
-        if (parked(phase) && stack_intact(w) && affinity_state(w)==PSCI_ON) {
-            if (!transition(w,RESUME_REQUEST,phase,READY)) { return false; }
-            ++w->resumes;
-            cpu_label(w);console_write("resumed at EL1.\n");
-            return true;
-        }
-    }
+    if (resume_worker(w,true)) { return true; }
     if (w->stack_top || affinity_state(w)!=PSCI_OFF) {
         cpu_label(w);console_write("startup unavailable. See smpinfo.\n");return false;
     }
@@ -641,7 +643,7 @@ bool smp_shutdown(void)
     return release_ipi() && clean;
 }
 
-static unsigned park_workers(unsigned mask)
+static unsigned park_workers(unsigned mask,bool report)
 {
     if (!irq_release_worker_serial(mask)) {
         console_write("CPU park refused: UART IRQ route still owned.\n");return 0;
@@ -657,9 +659,23 @@ static unsigned park_workers(unsigned mask)
             ++count;
         }
     }
-    console_write("Secondary CPUs parked=");console_u64(count);console_write("\n");
+    if (report) { console_write("Secondary CPUs parked=");console_u64(count);console_write("\n"); }
     return count;
 }
+
+unsigned smp_park_io_worker(unsigned mask,unsigned sequence)
+{
+    unsigned count=0,slots[SMP_WORKER_LIMIT];
+    for (unsigned i=0;i<worker_count;++i) {
+        if ((mask&(1u<<i)) && online(&smp_workers[i])) { slots[count++]=i; }
+    }
+    if (!count) { return SMP_WORKER_LIMIT; }
+    unsigned slot=slots[sequence%count];
+    return park_workers(1u<<slot,false)==1 ? slot : SMP_WORKER_LIMIT;
+}
+
+bool smp_resume_io_worker(unsigned slot)
+{ return slot<worker_count && resume_worker(&smp_workers[slot],false); }
 
 static void information(void)
 {
@@ -812,7 +828,7 @@ static bool stop_resident_workers(void)
         if (smp_workers[i].retained || acquire(&worker_spis[i].intid)) { return false; }
         ++residents;
     }
-    if (park_workers(mask)!=residents) { return false; }
+    if (park_workers(mask,true)!=residents) { return false; }
     if (ipi_controller && (!route_workers(mask,false) || !release_ipi())) { return false; }
     if (mask) {
         for (unsigned i=0;i<worker_count;++i) {
@@ -1475,7 +1491,7 @@ bool smp_command(const char *line,const void *dtb)
         console_write(pages_lock_atomic() ? "PMM lock: exclusive monitor on a write-back word.\n" :
                                             "PMM lock: bakery (uncached profile).\n");
     } else if (cmd==INFO) { information(); }
-    else if (cmd==PARK) { park_workers(mask); }
+    else if (cmd==PARK) { park_workers(mask,true); }
     else if (cmd==FAULT) { test_fault(mask); }
     else if (cmd==IRQ) { irq_mode(enable); }
     else if (cmd==TIMER) { timer_information(); }

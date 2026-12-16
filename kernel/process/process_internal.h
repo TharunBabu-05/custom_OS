@@ -165,9 +165,17 @@ struct resource_group {
     struct resource_group *parent;
     struct page_budget memory;
     struct uos_cgroup_limits limits;
+    struct uos_cgroup_io_info io;
     uint64_t period,quota,start,used,reserved,proc_total,throttled;
     unsigned refs,depth;
     bool exhausted;
+};
+
+struct pending_io_ring {
+    struct uos_ioring ring;
+    struct user_vm_io_pins pins;
+    struct user_vm_space *vm;
+    bool park_sampled;
 };
 
 struct process {
@@ -220,7 +228,9 @@ struct process {
     struct uos_poll_fd *poll_items;
     size_t local_stdio_bytes;
     unsigned ring_minimum,ring_completed;
-    struct uos_ioring *ring_pending;
+    struct pending_io_ring *ring_pending;
+    unsigned io_page_charge;
+    bool io_cancelled;
     bool local_stdio_read,worker_stream_wait;
     struct terminal_keys pty_keys;
     uint64_t pipe_address;size_t pipe_bytes;unsigned char pipe_buffer[512];unsigned pipe_stage;
@@ -494,6 +504,8 @@ unsigned proc_image_charge(unsigned pages,const struct user_tables *tables,const
 bool proc_charge_image(struct process *p,unsigned pages,const struct user_tables *tables);
 
 void proc_poll_close(struct process *p);
+void proc_ring_drop(struct process *p);
+unsigned proc_cancel_group_io(struct resource_group *group);
 
 void proc_clear_file_hash(struct process *p);
 

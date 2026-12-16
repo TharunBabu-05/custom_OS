@@ -4,8 +4,48 @@ static const struct descriptor_ops fd_ops[FD_KIND_COUNT];
 
 static int64_t ring_submit(struct process *,uint64_t,unsigned,bool *,struct uos_ioring *,int64_t);
 
+void proc_ring_drop(struct process *p)
+{
+    struct pending_io_ring *pending=p->ring_pending;
+    if (!pending) { return; }
+    if (pending->vm) {
+        struct user_vm_io_pins **link=&pending->vm->io_pins;
+        while (*link!=&pending->pins) { link=&(*link)->next; }
+        *link=pending->pins.next;
+    }
+    unsigned charge=p->io_page_charge;
+    if (charge) {
+        for (struct resource_group *g=p->group;g;g=g->parent) { g->io.pinned_pages-=charge; }
+        (void)proc_resize_charge(p,p->page_charge-charge);
+    }
+    p->io_page_charge=0;
+    p->ring_pending=NULL;
+    p->io_cancelled=false;
+    (void)kfree(pending);
+}
+
+unsigned proc_cancel_group_io(struct resource_group *group)
+{
+    unsigned count=0;
+    for (struct process *p=proc_tasks;p;p=p->next) {
+        struct resource_group *ancestor=p->group;
+        while (ancestor && ancestor!=group) { ancestor=ancestor->parent; }
+        if (!ancestor) { continue; }
+        if (p->status==POLL_WAIT && p->ring_pending && !p->io_cancelled) {
+            p->io_cancelled=true;
+            ++count;
+        } else if (p->status==PIPE_READ_WAIT || p->status==PIPE_WRITE_WAIT ||
+                   (p->status==POLL_WAIT && p->local_stdio_bytes)) {
+            proc_wait_complete(p,UOS_EINTR);
+            ++count;
+        }
+    }
+    return count;
+}
+
 void proc_poll_close(struct process *p)
 {
+    proc_ring_drop(p);
     struct poll_table *table=p->poll_table;
     if (!table) { return; }
     struct poll_table **link=&proc_poll_tables;
@@ -452,12 +492,12 @@ done:
 void proc_poll_refresh(struct process *p,uint64_t now,bool expired)
 {
     if (p->ring_minimum) {
-        int64_t cancel=p->pending_signals ? UOS_EINTR : expired ? UOS_ETIMEDOUT : 0;
+        int64_t cancel=(p->io_cancelled || p->pending_signals) ? UOS_EINTR : expired ? UOS_ETIMEDOUT : 0;
         unsigned uid,gid;
         fs_get_identity(&uid,&gid);
         vfs_identity(p->uid,p->gid);
         bool complete=false;
-        int64_t result=ring_submit(p,p->wait_address,p->ring_minimum,&complete,p->ring_pending,cancel);
+        int64_t result=ring_submit(p,p->wait_address,p->ring_minimum,&complete,&p->ring_pending->ring,cancel);
         vfs_identity(uid,gid);
         if (result<0) { proc_wait_complete(p,result);return; }
         p->ring_completed+=(unsigned)result;
@@ -1109,7 +1149,7 @@ static int64_t ipc_fd_transfer(struct process *p,struct numbered_fd fd,uint64_t 
 static int64_t socket_fd_transfer(struct process *p,struct numbered_fd fd,uint64_t address,size_t bytes,
                                   bool reading,bool legacy)
 {
-    if (!(p->permissions&UOS_ALLOW_NETWORK)) { return UOS_EACCES; }
+    if (!(proc_address_space(p)->permissions&UOS_ALLOW_NETWORK)) { return UOS_EACCES; }
     if (legacy && proc_foreground_slot(p)>=SERVICE_SLOT_BASE && !reading) { return UOS_ENOTTY; }
     if (fd.kind==FD_TCP_LISTENER) { return UOS_EBADF; }
     if (fd.kind==FD_UDP && bytes>UOS_UDP_MAX_BYTES) { return UOS_EMSGSIZE; }
@@ -1348,7 +1388,8 @@ static int64_t splice_tcp_fill(void *context,void *buffer,size_t bytes)
 static int64_t ring_splice(struct process *p,const struct uos_io_submission *op)
 {
     if (op->handle>=UOS_NUMBERED_FD_MAX || op->file>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
-    struct numbered_fd in=p->numbered[op->handle],out=p->numbered[op->file];
+    const struct process *space=proc_address_space(p);
+    struct numbered_fd in=space->numbered[op->handle],out=space->numbered[op->file];
     bool from_pipe=(in.flags&NUMBERED_PIPE)!=0,to_pipe=(out.flags&NUMBERED_PIPE)!=0;
     if (from_pipe==to_pipe || (in.flags&NUMBERED_NO_READ) || (out.flags&NUMBERED_NO_WRITE)) {
         return UOS_EBADF;
@@ -1412,10 +1453,10 @@ static int64_t ring_operation(struct process *p,const struct uos_io_submission *
     if (!proc_user_range(p,op->address,op->bytes,reading)) { return UOS_EFAULT; }
     if (call==UOS_SYS_NUMBERED_FD) {
         if (op->handle>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
-        struct numbered_fd fd=p->numbered[op->handle];
-        if ((fd.kind!=FD_TCP && fd.kind!=FD_UDP && !(fd.flags&NUMBERED_PIPE)) ||
+        struct numbered_fd fd=space->numbered[op->handle];
+        if ((fd.kind!=FD_TCP && fd.kind!=FD_UDP && fd.kind!=FD_LOCAL) ||
             (fd.flags&(reading ? NUMBERED_NO_READ : NUMBERED_NO_WRITE))) { return UOS_EBADF; }
-        if (fd.flags&NUMBERED_PIPE) { return local_fd_transfer(p,fd,op->address,op->bytes,reading,false); }
+        if (fd.kind==FD_LOCAL) { return local_fd_transfer(p,fd,op->address,op->bytes,reading,false); }
         return socket_fd_transfer(p,fd,op->address,op->bytes,reading,false);
     }
     if (!reading && !(p->permissions&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
@@ -1432,22 +1473,23 @@ static int64_t ring_operation(struct process *p,const struct uos_io_submission *
 
 static bool ring_ready(struct process *p,const struct uos_io_submission *op)
 {
+    struct process *space=proc_address_space(p);
     unsigned mask=UOS_EVENT_HANGUP|UOS_EVENT_ERROR|UOS_EVENT_WRITE_CLOSED;
     if (op->operation==UOS_IO_SPLICE) {
         if (op->handle>=UOS_NUMBERED_FD_MAX || op->file>=UOS_NUMBERED_FD_MAX || !op->bytes) { return true; }
-        struct numbered_fd in=p->numbered[op->handle],out=p->numbered[op->file];
+        struct numbered_fd in=space->numbered[op->handle],out=space->numbered[op->file];
         if ((in.flags&NUMBERED_NO_READ) || (out.flags&NUMBERED_NO_WRITE) ||
             (!!(in.flags&NUMBERED_PIPE)==!!(out.flags&NUMBERED_PIPE))) { return true; }
-        unsigned read=numbered_ready(p,(unsigned)op->handle,0),write=numbered_ready(p,(unsigned)op->file,0);
+        unsigned read=numbered_ready(space,(unsigned)op->handle,0),write=numbered_ready(space,(unsigned)op->file,0);
         return ((read|write)&mask) || ((read&UOS_EVENT_READ) && (write&UOS_EVENT_WRITE));
     }
     if (op->operation!=UOS_IO_RECV && op->operation!=UOS_IO_SEND && op->operation!=UOS_IO_SENDFILE) { return true; }
     if (op->handle>=UOS_NUMBERED_FD_MAX || !op->bytes) { return true; }
-    struct numbered_fd fd=p->numbered[op->handle];
+    struct numbered_fd fd=space->numbered[op->handle];
     bool receive=op->operation==UOS_IO_RECV;
-    if ((fd.kind!=FD_TCP && fd.kind!=FD_UDP && !(fd.flags&NUMBERED_PIPE)) ||
+    if ((fd.kind!=FD_TCP && fd.kind!=FD_UDP && fd.kind!=FD_LOCAL) ||
         (fd.flags&(receive ? NUMBERED_NO_READ : NUMBERED_NO_WRITE))) { return true; }
-    return (numbered_ready(p,(unsigned)op->handle,0)&(mask|(receive ? UOS_EVENT_READ : UOS_EVENT_WRITE)))!=0;
+    return (numbered_ready(space,(unsigned)op->handle,0)&(mask|(receive ? UOS_EVENT_READ : UOS_EVENT_WRITE)))!=0;
 }
 
 static bool ring_fd_replaced(struct process *p,const struct uos_io_submission *op)
@@ -1467,7 +1509,7 @@ static int64_t ring_submit(struct process *p,uint64_t address,unsigned minimum,b
                            struct uos_ioring *ring,int64_t cancel)
 {
     if (!proc_user_range(p,address,sizeof(*ring),true)) { return UOS_EFAULT; }
-    bool waiting=p->ring_pending==ring;
+    bool waiting=p->ring_pending && &p->ring_pending->ring==ring;
     if (waiting) {
         uint32_t indices[4];
         proc_user_copy(p,address,indices,sizeof(indices),false);
@@ -1507,8 +1549,64 @@ static int64_t ring_submit(struct process *p,uint64_t address,unsigned minimum,b
     return submitted;
 }
 
+static bool ring_pin_range(struct process *p,struct user_vm_io_pins *pins,uint64_t address,
+                           unsigned bytes,bool write)
+{
+    if (!bytes || !user_mmap_address(address)) { return true; }
+    while (bytes) {
+        uint64_t page=address&~(PAGE_SIZE-1);
+        unsigned part=PAGE_SIZE-(unsigned)(address-page);
+        if (part>bytes) { part=bytes; }
+        if (!proc_user_range(p,address,part,write)) { return false; }
+        unsigned i=0;
+        while (i<pins->count && pins->pages[i]!=page) { ++i; }
+        if (i==pins->count) {
+            if (pins->count==sizeof(pins->pages)/sizeof(pins->pages[0])) { return false; }
+            pins->pages[pins->count++]=page;
+        }
+        address+=part;
+        bytes-=part;
+    }
+    return true;
+}
+
+static int64_t ring_pin_batch(struct process *p,uint64_t address)
+{
+    struct pending_io_ring *pending=p->ring_pending;
+    struct user_vm_io_pins *pins=&pending->pins;
+    pending->vm=&proc_address_space(p)->vm;
+    pins->ring_address=address;
+    pins->next=pending->vm->io_pins;
+    pending->vm->io_pins=pins;
+    if (!ring_pin_range(p,pins,address,sizeof(pending->ring),true)) { return UOS_EFAULT; }
+    const struct uos_ioring *ring=&pending->ring;
+    for (uint32_t i=ring->sq_head;i!=ring->sq_tail;++i) {
+        const struct uos_io_submission *op=&ring->submission[i%UOS_IORING_ENTRIES];
+        if (op->operation!=UOS_IO_PREAD && op->operation!=UOS_IO_PWRITE &&
+            op->operation!=UOS_IO_SEND && op->operation!=UOS_IO_RECV) { continue; }
+        if (op->bytes>512) { continue; }
+        bool write=op->operation==UOS_IO_PREAD || op->operation==UOS_IO_RECV;
+        if (!ring_pin_range(p,pins,op->address,op->bytes,write)) { return UOS_EFAULT; }
+    }
+    if (!pins->count) { return 0; }
+    if (!proc_resize_charge(p,p->page_charge+pins->count)) {
+        for (struct resource_group *g=p->group;g;g=g->parent) { ++g->io.pin_refusals; }
+        return UOS_ENOMEM;
+    }
+    p->io_page_charge=pins->count;
+    for (struct resource_group *g=p->group;g;g=g->parent) {
+        g->io.pinned_pages+=pins->count;
+        if (g->io.peak_pinned_pages<g->io.pinned_pages) { g->io.peak_pinned_pages=g->io.pinned_pages; }
+    }
+    return 0;
+}
+
 int64_t proc_ioring_call(struct process *p,uint64_t address,bool setup,uint64_t minimum,uint64_t timeout)
 {
+    const struct process *space=proc_address_space(p);
+    for (const struct user_vm_io_pins *pins=space->vm.io_pins;pins;pins=pins->next) {
+        if (pins->ring_address==address) { return UOS_EBUSY; }
+    }
     if (setup) {
         struct uos_ioring ring={0};
         if (!proc_user_range(p,address,sizeof(ring),true)) { return UOS_EFAULT; }
@@ -1517,22 +1615,29 @@ int64_t proc_ioring_call(struct process *p,uint64_t address,bool setup,uint64_t 
     }
     if (minimum>UOS_IORING_ENTRIES || (minimum && timeout>UOS_WAIT_MAX_MS)) { return UOS_ERROR; }
     struct uos_ioring local;
-    struct uos_ioring *ring=minimum && timeout ? kmalloc(sizeof(*ring)) : &local;
-    if (!ring) { return UOS_ENOMEM; }
+    struct pending_io_ring *pending=minimum && timeout ? kcalloc(1,sizeof(*pending)) : NULL;
+    if (minimum && timeout && !pending) { return UOS_ENOMEM; }
+    struct uos_ioring *ring=pending ? &pending->ring : &local;
     bool complete=false;
     int64_t result=ring_submit(p,address,(unsigned)minimum,&complete,ring,0);
     if (result>=0 && !complete) {
-        if (p->pending_signals) { result=UOS_EINTR; }
-        else if (!timeout) { result=UOS_EAGAIN; }
-        else if (!proc_wait_arm(p,POLL_WAIT,proc_wait_until(timeout))) { result=UOS_ERROR; }
-        else {
-            proc_remember_wait_fds(p);
-            p->ring_pending=ring;
-            p->wait_address=address;p->ring_minimum=(unsigned)minimum;p->ring_completed=(unsigned)result;
-            ++p->sleeps;
-            return 0;
+        if (!timeout && !p->pending_signals) { return UOS_EAGAIN; }
+        if (pending) {
+            p->ring_pending=pending;
+            int64_t error=p->pending_signals ? UOS_EINTR : ring_pin_batch(p,address);
+            if (!error && proc_wait_arm(p,POLL_WAIT,proc_wait_until(timeout))) {
+                proc_remember_wait_fds(p);
+                p->wait_address=address;p->ring_minimum=(unsigned)minimum;p->ring_completed=(unsigned)result;
+                ++p->sleeps;
+                return 0;
+            }
+            if (!error) { error=UOS_ERROR; }
+            (void)ring_submit(p,address,(unsigned)minimum,&complete,ring,error);
+            proc_ring_drop(p);
+            return error;
         }
+        return UOS_EINTR;
     }
-    if (ring!=&local) { (void)kfree(ring); }
+    (void)kfree(pending);
     return result;
 }

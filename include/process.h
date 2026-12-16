@@ -34,6 +34,8 @@ void process_asid_info(void);
 void process_elf_share_info(void);
 void process_fork_info(void);
 void process_oom_info(void);
+void process_vm_pressure(unsigned low,unsigned high);
+void process_io_park(unsigned cycles,bool reset);
 bool process_restore_disk_swap(void);
 bool process_compact_run(uint64_t physical,unsigned pages,unsigned *moved);
 bool process_compact_test(void);

@@ -163,7 +163,8 @@ struct uos_io_completion { uint64_t tag;int64_t result; };
 /* Single producer/consumer. Users publish sq_tail and consume cq_head.
  * Enter takes (ring, min_complete, timeout_ms). Blocking enter preserves the
  * head on EAGAIN and waits in FIFO order. Minimum counts unread CQEs.
- * Timeout and interruption retain published CQEs and unconsumed submissions.
+ * Timeout and interruption preserve published CQEs and complete the queued
+ * batch with the corresponding error. Entries beyond that batch stay queued.
  * SPLICE uses numbered source handle and destination file, with a file offset
  * applied to the file endpoint. Counters wrap modulo 2^32. */
 struct uos_ioring {
@@ -192,7 +193,8 @@ enum {
 };
 /* abi-v1:filters:end */
 struct uos_syscall_filter { uint8_t rule[UOS_SYS_LAST+1]; };
-enum { UOS_CGROUP_CREATE=1,UOS_CGROUP_INFO=2 };
+enum { UOS_CGROUP_CREATE=1,UOS_CGROUP_INFO=2,UOS_CGROUP_CANCEL_IO=3,UOS_CGROUP_IO_INFO=4 };
+struct uos_cgroup_io_info { uint64_t pinned_pages,peak_pinned_pages,pin_refusals; };
 struct uos_cgroup_limits { uint32_t pages,quota_us,period_us,reserved; };
 struct uos_cgroup_info {
     struct uos_cgroup_limits limits;

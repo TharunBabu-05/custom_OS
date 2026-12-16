@@ -122,8 +122,7 @@ void proc_set_status(struct process *p,enum status status)
     if (p->status==POLL_WAIT && status!=POLL_WAIT) {
         (void)kfree(p->poll_items);
         p->poll_items=NULL;p->local_stdio_bytes=0;p->worker_stream_wait=false;
-        (void)kfree(p->ring_pending);
-        p->ring_pending=NULL;
+        proc_ring_drop(p);
         p->ring_minimum=p->ring_completed=0;
     }
     p->status=status;
@@ -1006,6 +1005,34 @@ static void run_boot_slice(void *context)
     irq_restore(flags);
 }
 
+static unsigned io_park_remaining,io_park_completed,io_park_failed;
+
+void process_io_park(unsigned cycles,bool reset)
+{
+    if (reset) { io_park_remaining=cycles;io_park_completed=io_park_failed=0; }
+    console_write("I/O park remaining=");console_u64(io_park_remaining);
+    console_write(" completed=");console_u64(io_park_completed);
+    console_write(" failed=");console_u64(io_park_failed);console_write("\n");
+}
+
+static void refresh_with_worker_park(unsigned worker_mask)
+{
+    if (io_park_remaining) {
+        for (struct process *p=proc_tasks;p;p=p->next) {
+            struct pending_io_ring *pending=p->ring_pending;
+            if (!pending || pending->park_sampled) { continue; }
+            pending->park_sampled=true;
+            --io_park_remaining;
+            unsigned slot=smp_park_io_worker(worker_mask,io_park_completed+io_park_failed);
+            proc_refresh();
+            if (smp_resume_io_worker(slot)) { ++io_park_completed; }
+            else { ++io_park_failed;io_park_remaining=0; }
+            return;
+        }
+    }
+    proc_refresh();
+}
+
 void proc_run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
 {
     const unsigned online=(worker_mask<<1)|1;
@@ -1025,7 +1052,7 @@ void proc_run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
         balloon_service();
         platform_health_service(false);
         network_worker_service();
-        proc_refresh();
+        refresh_with_worker_park(worker_mask);
         if (!proc_foreground_live()) { break; }
         proc_service_file_hashes(flags);
         proc_publish_proc_inventory();

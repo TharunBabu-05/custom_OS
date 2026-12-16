@@ -5,6 +5,8 @@ static bool reclaim_page(struct process *requester,uint64_t address);
 static bool oom_reap(struct process *requester);
 
 static bool vm_fault_in(struct process *p,uint64_t first,uint64_t last);
+static unsigned proc_vm_low=24,proc_vm_high=32;
+static uint64_t proc_vm_pressure_events,proc_vm_evictions;
 
 static struct page_budget *process_budget(const struct process *p)
 { return p->slot<SERVICE_SLOT_BASE ? &proc_foreground_budget : &proc_service_budget; }
@@ -30,7 +32,7 @@ unsigned proc_image_charge(unsigned pages,const struct user_tables *tables,const
 
 bool proc_charge_image(struct process *p,unsigned pages,const struct user_tables *tables)
 {
-    return proc_resize_charge(p,proc_image_charge(pages,tables,&p->vm));
+    return proc_resize_charge(p,proc_image_charge(pages,tables,&p->vm)+p->io_page_charge);
 }
 
 static unsigned available_budget(const struct process *p)
@@ -70,9 +72,15 @@ bool proc_image_executable(const struct process *p,uint64_t address)
 enum user_vm_fault_result proc_general_fault(struct process *p,uint64_t va,bool write,bool reclaim)
 {
     struct process *space=proc_address_space(p);
-    if (reclaim && page_swap_has_disk() && pages_stats().free_pages<24 &&
+    if (reclaim && page_swap_available() &&
         !user_vm_lookup(&space->vm,va,&(struct user_translation){0})) {
-        (void)reclaim_page(space,va);
+        uint64_t free=pages_stats().free_pages;
+        if (free<proc_vm_low) {
+            ++proc_vm_pressure_events;
+            for (unsigned i=0;i<4 && free<proc_vm_high && reclaim_page(space,va);++i) {
+                free=pages_stats().free_pages;
+            }
+        }
     }
     enum user_vm_fault_result result=user_vm_fault(&space->vm,space->tables.root.entries,space->asid,va,write,available_budget(space));
     while (result==USER_VM_FAULT_NO_PAGES && reclaim && reclaim_page(space,va)) {
@@ -450,11 +458,32 @@ static bool reclaim_page(struct process *requester,uint64_t address)
         for (unsigned i=0;i<proc_scheduled_slots();++i) {
             struct process *p=proc_task_at(proc_scheduled_slot(i));
             if (!p || p==requester || !proc_live(p) || p->thread_stack) { continue; }
-            if (user_vm_reclaim(&p->vm,p->asid,0,pass==1)) { return true; }
+            if (user_vm_reclaim(&p->vm,p->asid,0,pass==1)) { ++proc_vm_evictions;return true; }
         }
-        if (user_vm_reclaim(&requester->vm,requester->asid,address,pass==1)) { return true; }
+        if (user_vm_reclaim(&requester->vm,requester->asid,address,pass==1)) { ++proc_vm_evictions;return true; }
     }
     return false;
+}
+
+void process_vm_pressure(unsigned low,unsigned high)
+{
+    if (high) { proc_vm_low=low;proc_vm_high=high; }
+    struct user_vm_usage usage={0};
+    uint64_t pinned=0;
+    for (struct process *p=proc_tasks;p;p=p->next) {
+        if (!p->thread_stack) { user_vm_usage(&p->vm,&usage); }
+        pinned+=p->io_page_charge;
+    }
+    console_write("VM pressure v1 resident=");console_u64(usage.resident);
+    console_write(" shared=");console_u64(usage.shared);
+    console_write(" pinned=");console_u64(pinned);
+    console_write(" dirty=");console_u64(usage.dirty);
+    console_write(" swapped=");console_u64(usage.swapped);
+    console_write(" low=");console_u64(proc_vm_low);
+    console_write(" high=");console_u64(proc_vm_high);
+    console_write(" pressure_events=");console_u64(proc_vm_pressure_events);
+    console_write(" evictions=");console_u64(proc_vm_evictions);
+    console_write("\n");
 }
 
 bool process_restore_disk_swap(void)

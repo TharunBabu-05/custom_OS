@@ -52,6 +52,33 @@ static struct vm_page *file_pages,*image_pages;
 static struct user_vm_leaf *cache_leaves;
 enum { DIRTY_FILE_PAGE_LIMIT=32 };
 static unsigned dirty_file_pages;
+static struct user_vma *area_at(const struct user_vm_space *,uint64_t);
+static uint64_t leaf_base(const struct user_vm_leaf *);
+
+static bool io_pinned(const struct user_vm_space *vm,uint64_t first,uint64_t end)
+{
+    for (const struct user_vm_io_pins *pin=vm->io_pins;pin;pin=pin->next) {
+        for (unsigned i=0;i<pin->count;++i) {
+            if (pin->pages[i]>=first && pin->pages[i]<end) { return true; }
+        }
+    }
+    return false;
+}
+
+void user_vm_usage(const struct user_vm_space *vm,struct user_vm_usage *usage)
+{
+    usage->resident+=vm->resident;
+    usage->swapped+=vm->swapped;
+    for (const struct user_vm_leaf *leaf=vm->leaves;leaf;leaf=leaf->next) {
+        for (unsigned i=0;i<LEAF_PAGES;++i) {
+            const struct vm_page *page=leaf->pages[i];
+            if (!page || page->swap) { continue; }
+            const struct user_vma *area=area_at(vm,leaf_base(leaf)+i*PAGE_SIZE);
+            usage->shared+=page->refs>1 || (area && area->shared);
+            usage->dirty+=page->dirty;
+        }
+    }
+}
 
 /* EL0 slices are quiescent during brokered VM changes. Downgrade every
  * writable alias before reusing its dirty budget so the next store faults. */
@@ -567,7 +594,8 @@ bool user_vm_reclaim(struct user_vm_space *vm,uint8_t asid,uint64_t skip,bool ag
             if (!page || page->swap || page->refs!=1 || page->identity || page->image) { continue; }
             uint64_t address=leaf_base(leaf)+i*PAGE_SIZE;
             const struct user_vma *area=area_at(vm,address);
-            if (address==skip || area->file || area->elf || area->jit) { continue; }
+            if (address==skip || area->file || area->elf || area->jit ||
+                io_pinned(vm,address,address+PAGE_SIZE)) { continue; }
             uint64_t *entry=&leaf->entries[i];
             if (*entry&ACCESS_FLAG) {
                 if (age) { *entry&=~ACCESS_FLAG;aged=true; }
@@ -706,8 +734,9 @@ bool user_vm_move_page(struct user_vm_space *vm,uint8_t asid,uint64_t source,uin
             struct vm_page *page=leaf->pages[i];
             if (!page || page->swap || page->physical!=source || page->refs!=1 || page->identity || page->image ||
                 (leaf->entries[i] && !(leaf->entries[i]&(1ULL<<54)))) { continue; }
-            const struct user_vma *area=area_at(vm,leaf_base(leaf)+i*PAGE_SIZE);
-            if (area && area->jit) { continue; }
+            uint64_t address=leaf_base(leaf)+i*PAGE_SIZE;
+            const struct user_vma *area=area_at(vm,address);
+            if ((area && area->jit) || io_pinned(vm,address,address+PAGE_SIZE)) { continue; }
             if (destination) {
                 uint64_t entry=leaf->entries[i];
                 leaf->entries[i]=0;
@@ -894,6 +923,7 @@ int64_t user_vm_protect(struct user_vm_space *vm,uint8_t asid,uint64_t address,u
 {
     uint64_t end;
     if (!extent(address,bytes,&end) || !block_boundaries(vm,address,end)) { return UOS_ERROR; }
+    if (io_pinned(vm,address,end)) { return UOS_EBUSY; }
     if (protection==(UOS_READ|VM_EXEC)) { return seal_jit(vm,asid,address,end); }
     if (!rights(protection)) { return UOS_ERROR; }
     if (!covered(vm,address,end,0)) { return UOS_ENOENT; }
@@ -922,6 +952,7 @@ int64_t user_vm_unmap(struct user_vm_space *vm,uint64_t *root,uint8_t asid,uint6
 {
     uint64_t end;
     if (!extent(first,bytes,&end) || !block_boundaries(vm,first,end)) { return UOS_ERROR; }
+    if (io_pinned(vm,first,end)) { return UOS_EBUSY; }
     int64_t result=user_vm_sync(vm,first,bytes);
     if (result) { return result; }
     if (!split_range(vm,first,end)) { return UOS_ENOMEM; }
@@ -1112,7 +1143,9 @@ struct anon_candidate {
 static bool anon_candidate(const struct user_vm_space *vm,const struct user_vm_leaf *leaf,unsigned slot)
 {
     const struct vm_page *page=leaf->pages[slot];
-    const struct user_vma *area=area_at(vm,leaf_base(leaf)+slot*PAGE_SIZE);
+    uint64_t address=leaf_base(leaf)+slot*PAGE_SIZE;
+    if (io_pinned(vm,address,address+PAGE_SIZE)) { return false; }
+    const struct user_vma *area=area_at(vm,address);
     return area && area->protection==(UOS_READ|UOS_WRITE) && !area->file && !area->elf && !area->huge && !area->jit &&
         !area->shared && page && leaf->entries[slot] && page->physical && !page->identity && !page->swap &&
         !page->image && page->refs==1;

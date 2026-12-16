@@ -144,6 +144,20 @@ bool process_command(const char *line)
     if (same(verb,"svc")) { service_command(p);return true; }
     if (same(verb,"proclimits")) { capacity_command(p);return true; }
     if (same(verb,"procbudget")) { page_budget_command(p);return true; }
+    if (same(verb,"vmpressure") || same(verb,"iopark")) {
+        bool park=same(verb,"iopark");
+        space(&p);
+        bool set=*p!=0;
+        unsigned low=0,high=0;
+        char first[11],second[11];
+        if (set && (word(&p,first,sizeof(first))!=1 || !app_args_uint(first,park ? 100 : UINT32_MAX,&low) ||
+            (!park && (word(&p,second,sizeof(second))!=1 || !app_args_uint(second,UINT32_MAX,&high) || high<=low)) ||
+            (space(&p),*p))) {
+            console_write(park ? "Usage: iopark [0..100]\n" : "Usage: vmpressure [LOW_PAGES HIGH_PAGES]\n");
+        } else if (park) { process_io_park(low,set); }
+        else { process_vm_pressure(low,high); }
+        return true;
+    }
     if (same(verb,"oominfo")) {
         space(&p);
         if (*p) { console_write("Usage: oominfo\n"); }

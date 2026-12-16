@@ -76,6 +76,8 @@ static inline uint64_t smp_slice_deadline(const struct smp_user_slice *slice,uin
 /* Return the preflighted worker count and worker-slot mask. Round frames
  * follow the selected worker slots in ascending order. The boot lane is optional. */
 unsigned smp_user_workers(unsigned *mask);
+unsigned smp_park_io_worker(unsigned worker_mask,unsigned sequence);
+bool smp_resume_io_worker(unsigned slot);
 void smp_user_round(struct smp_user_slice *,unsigned worker_mask,uint64_t kernel_root,
                     void (*run_boot)(void *),void *context);
 void smp_user_kick(void);

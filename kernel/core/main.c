@@ -420,6 +420,7 @@ static void command(const char *line)
         console_write("proclimits [FOREGROUND SERVICES] (show or set EL0 slot limits)\n");
         console_write("procbudget [FOREGROUND_PAGES SERVICE_PAGES] (show or set EL0 page budgets)\n");
         console_write("oominfo compacttest compactrun <0x physical address> <1..64 pages>\n");
+        console_write("vmpressure [LOW_PAGES HIGH_PAGES] | iopark [0..100]\n");
         console_write("swapinfo | swapon /data/<new-file> | swapoff\n");
         console_write("appmulti [-t 1..30] [-n COUNT] <ELF> [more paths] (requires smpstart and smpirq on)\n");
         console_write("preempttest (EL1 timer preemption and priority-inheritance mutexes)\n");

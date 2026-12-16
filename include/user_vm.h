@@ -8,14 +8,23 @@
 struct user_vma;
 struct user_vm_leaf;
 struct user_vm_block;
+struct user_vm_io_pins {
+    struct user_vm_io_pins *next;
+    uint64_t ring_address;
+    unsigned count;
+    uint64_t pages[34];
+};
+struct user_vm_usage { uint64_t resident,shared,dirty,swapped; };
 struct user_vm_space {
     struct user_vma *areas;
     struct user_vm_leaf *leaves;
     struct user_vm_block *blocks;
+    struct user_vm_io_pins *io_pins;
     uint64_t *middle;
     unsigned resident,swapped,table_pages;
     unsigned reclaim_leaf,reclaim_offset;
 };
+void user_vm_usage(const struct user_vm_space *,struct user_vm_usage *);
 /* The boot CPU edits quiesced process address spaces. This slot is shared
  * with a replacement root only during publication of that process's tables. */
 bool user_vm_install(const struct user_vm_space *,uint64_t root[512]);
