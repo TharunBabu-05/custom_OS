@@ -90,11 +90,9 @@ numbers frozen and version any unavoidable ABI extension.
 
 The [host SDK guide](../user/sdk/README.md) documents the capabilities and
 the portable signed service installer. CI runs the guest matrix while
-moving the same v7 data partition across the three targets. Numbered
-record-lock coverage currently applies to AArch64. RV64's foreground fork
-runs the child to completion before returning to the parent, and the
-secondary ports still need numbered regular-file descriptors and
-interruptible lock waits.
+moving the same v7 data partition across the three targets. The shared
+record-lock test covers v7 byte ranges, fork ownership, signal interruption,
+and waiter progress after the owner closes its descriptor.
 
 ## Batch 30 · Cancellation and memory-pressure behavior
 

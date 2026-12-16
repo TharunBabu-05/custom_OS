@@ -9,6 +9,7 @@
 #include "memory.h"
 #include "ourfs_v7.h"
 #include "persist.h"
+#include "record_locks.h"
 #include "tcp.h"
 #include "udp.h"
 #include "user_abi.h"
@@ -41,6 +42,7 @@ struct file {
     uint8_t *buf;
     size_t size,offset,capacity;
     uint32_t flags;
+    unsigned numbered,record_inode;
     bool fat,data,writable,live;
     bool v7;
 };
@@ -49,7 +51,7 @@ struct rv_pipe {
     unsigned head,used;
     bool writer_closed,reader_closed;
 };
-enum pipe_wait { PIPE_READY,PIPE_READ_WAIT,PIPE_WRITE_WAIT,PIPE_NET_WAIT,PIPE_FINISHED };
+enum pipe_wait { PIPE_READY,PIPE_READ_WAIT,PIPE_WRITE_WAIT,PIPE_NET_WAIT,PIPE_RECORD_WAIT,PIPE_FINISHED };
 struct pipe_output {
     struct ourfs_v7_mutation *work;
     unsigned inode;
@@ -64,7 +66,7 @@ struct app {
     struct rv_region regions[RV_REGION_MAX];
     uint64_t pi_locks[RV_PI_MAX];
     uint64_t tcp_fds[UOS_NUMBERED_FD_MAX-RV_TCP_FD_FIRST];
-    uint64_t entry,child,deadline;
+    uint64_t entry,child,deadline,record_until;
     struct app_args args;
     struct file files[HANDLES];
     int cwd,status,child_status;
@@ -81,10 +83,11 @@ struct app {
     struct pipe_output *staged_output;
     bool streaming,resumed,finished,deferred;
     bool output_full;
-    bool hv_fd;
+    bool hv_fd,child_pending,record_interrupted;
 };
 
 static struct app apps[DEPTH];
+static struct record_locks file_records;
 static struct app stages_pool[UOS_PIPE_STAGES];
 static struct rv_pipe rings[UOS_PIPE_STAGES-1];
 static bool pipeline_live;
@@ -420,6 +423,8 @@ static enum fs_result data_namespace(uint64_t call,const char *path,const char *
 
 static void release(struct app *p)
 {
+    if (p->child_pending) { release(p+1); }
+    record_release(&file_records,(uintptr_t)p,0);
     rv_hv_owner_close((uintptr_t)p);
     udp_close_owner((uintptr_t)p);
     tcp_close_owner((uintptr_t)p,rv_time()/(timer_frequency()/1000));
@@ -641,10 +646,16 @@ static bool start_worker_slice(struct app *app,uint64_t deadline)
     return rv_smp_worker_start(worker_slice,app);
 }
 
-static void run_foreground(struct app *app,uint64_t deadline,const uint64_t *regs)
+static void run_foreground(struct app *app,uint64_t deadline,const uint64_t *regs,bool return_on_record)
 {
     if (regs) { memcpy(app->context,regs,sizeof(app->context));app->resumed=true; }
     while (!app->finished) {
+        if (app->pipe_wait==PIPE_RECORD_WAIT) {
+            if (return_on_record) { break; }
+            uint64_t next=rv_time()+timer_frequency()/1000;
+            rv_wait_irq(next<app->record_until ? next : app->record_until);
+            app->pipe_wait=PIPE_READY;
+        }
         if (start_worker_slice(app,deadline)) {
             rv_smp_worker_join();
             ++worker_dispatches;
@@ -853,8 +864,11 @@ static int64_t open_file(struct app *app,const char *path,unsigned flags)
     return UOS_ENOSPC;
 }
 
-static int64_t close_file(struct file *file)
+static int64_t close_file(struct app *app,struct file *file)
 {
+    unsigned inode=file->record_inode;
+    if (!inode && file->v7 && ourfs_v7_file_id(&v7_volume,file->path,&inode)!=FS_OK) { inode=0; }
+    if (inode) { record_release(&file_records,(uintptr_t)app,inode); }
     int64_t r=0;
     if (file->writable && !file->v7) {
         enum fs_result wr=persist_write(&data_volume,file->path,file->buf ? file->buf : (const void *)"",file->size,false);
@@ -909,7 +923,7 @@ static int64_t spawn(struct app *p,uint64_t args_va,uint64_t seconds,uint64_t io
     memcpy(child->data_cwd,p->data_cwd,sizeof(child->data_cwd));
     if (!load(child,&args)) { release(child);return UOS_ENOENT; }
     uint64_t deadline=rv_time()+seconds*timer_frequency();
-    run_foreground(child,deadline<p->deadline ? deadline : p->deadline,NULL);
+    run_foreground(child,deadline<p->deadline ? deadline : p->deadline,NULL,false);
     p->child_status=child->status;p->child=next_pid++;
     release(child);
     return (int64_t)p->child;
@@ -948,10 +962,24 @@ static int64_t fork_app(struct app *p,uint64_t *regs)
     uint64_t copy[32];
     memcpy(copy,regs,sizeof(copy));copy[RV_A0]=0;
     child->entry=regs[RV_SEPC];
-    run_foreground(child,p->deadline,copy);
-    p->child_status=child->status;p->child=next_pid++;
-    release(child);
+    run_foreground(child,p->deadline,copy,true);
+    p->child=next_pid++;
+    if (child->finished) { p->child_status=child->status;release(child); }
+    else { p->child_pending=true; }
     return (int64_t)p->child;
+}
+
+static void resume_record_child(struct app *parent,bool wait)
+{
+    if (!parent->child_pending) { return; }
+    struct app *child=parent+1;
+    if (!wait) { child->pipe_wait=PIPE_READY; }
+    run_foreground(child,child->deadline,NULL,!wait);
+    if (child->finished) {
+        parent->child_status=child->status;
+        release(child);
+        parent->child_pending=false;
+    }
 }
 
 static bool terminated(const char *path,size_t size)
@@ -968,6 +996,7 @@ static bool pipeline_runnable(struct app *p)
     case PIPE_WRITE_WAIT:return p->writer->reader_closed || PIPE_BYTES-p->writer->used>=p->write_needed;
     case PIPE_NET_WAIT:return rv_time()>=p->network_next || p->network_irqs!=rv_net_interrupts() ||
         p->network_generation!=network_generation;
+    case PIPE_RECORD_WAIT:return true;
     case PIPE_READY:return true;
     }
     return false;
@@ -1390,13 +1419,44 @@ static uint64_t *tcp_fd(struct app *p,uint64_t fd)
     return fd>=RV_TCP_FD_FIRST && fd<UOS_NUMBERED_FD_MAX ? &p->tcp_fds[fd-RV_TCP_FD_FIRST] : NULL;
 }
 
+static unsigned numbered_file(struct app *p,uint64_t fd)
+{
+    if (fd<RV_TCP_FD_FIRST || fd>=UOS_NUMBERED_FD_MAX) { return 0; }
+    for (unsigned i=0;i<HANDLES;++i) {
+        if (p->files[i].live && p->files[i].numbered==fd) { return i+1; }
+    }
+    return 0;
+}
+
+static unsigned free_numbered_slot(struct app *p)
+{
+    for (unsigned fd=RV_TCP_FD_FIRST;fd<UOS_NUMBERED_FD_MAX;++fd) {
+        if (!*tcp_fd(p,fd) && !numbered_file(p,fd)) { return fd; }
+    }
+    return 0;
+}
+
+static int64_t record_call(struct app *p,unsigned handle,uint64_t address)
+{
+    struct uos_file_lock request;
+    if (!copy_from_user(p,&request,address,sizeof(request))) { return UOS_EFAULT; }
+    int64_t result;
+    if (p->record_interrupted) { result=UOS_EINTR; }
+    else if (p->record_until && rv_time()>=p->record_until) { result=UOS_ETIMEDOUT; }
+    else { result=record_apply(&file_records,(uintptr_t)p,p->files[handle-1].record_inode,&request); }
+    if (result==UOS_EAGAIN && request.timeout_ms) {
+        if (!p->record_until) { p->record_until=rv_time()+request.timeout_ms*(timer_frequency()/1000); }
+        p->pipe_wait=PIPE_RECORD_WAIT;
+        return result;
+    }
+    p->record_until=0;p->record_interrupted=false;
+    return result;
+}
+
 static int64_t tcp_acquire(struct app *p,uint64_t call,uint64_t arg,bool numbered)
 {
-    unsigned fd=RV_TCP_FD_FIRST;
-    if (numbered) {
-        while (fd<UOS_NUMBERED_FD_MAX && *tcp_fd(p,fd)) { ++fd; }
-        if (fd==UOS_NUMBERED_FD_MAX) { return UOS_ENOSPC; }
-    }
+    unsigned fd=numbered ? free_numbered_slot(p) : 0;
+    if (numbered && !fd) { return UOS_ENOSPC; }
     int64_t token;
     uintptr_t owner=(uintptr_t)p;
     if (call==UOS_SYS_TCP_OPEN) {
@@ -1429,6 +1489,11 @@ static unsigned tcp_events(struct app *p,uint64_t token,unsigned interest)
 
 static unsigned descriptor_events(struct app *p,uint64_t fd,uint64_t token,unsigned interest)
 {
+    unsigned handle=numbered_file(p,fd);
+    if (handle) {
+        unsigned flags=p->files[handle-1].flags;
+        return interest&((flags&UOS_READ ? UOS_EVENT_READ : 0)|(flags&UOS_WRITE ? UOS_EVENT_WRITE : 0));
+    }
     if (!fd && p->streaming) {
         if (p->input_file) { return interest&UOS_EVENT_READ; }
         if (p->reader) {
@@ -1691,12 +1756,42 @@ static int64_t syscall(struct app *p,uint64_t *regs)
             return result>0 && !copy_to_user(p,c,text,(size_t)result) ? UOS_EFAULT : result;
         }
         if (a==UOS_NFD_OPEN) {
-            if ((d&~(uint64_t)(UOS_READ|UOS_WRITE|UOS_CLOEXEC)) || !path_copy(p,b,c,path)) { return UOS_ERROR; }
-            if (!equals(path,"/dev/ourhv")) { return UOS_ENOENT; }
-            if (!rv_hv_available()) { return UOS_ERROR; }
-            if (p->hv_fd) { return UOS_EBUSY; }
-            p->hv_fd=true;
-            return RV_HV_FD;
+            if (d>UINT32_MAX || !path_copy(p,b,c,path)) { return UOS_ERROR; }
+            if (equals(path,"/dev/ourhv")) {
+                if ((d&~(uint64_t)(UOS_READ|UOS_WRITE|UOS_CLOEXEC)) || !rv_hv_available()) { return UOS_ERROR; }
+                if (p->hv_fd) { return UOS_EBUSY; }
+                p->hv_fd=true;return RV_HV_FD;
+            }
+            unsigned fd=free_numbered_slot(p);
+            if (!fd) { return UOS_ENOSPC; }
+            int64_t handle=open_file(p,path,(unsigned)d);
+            if (handle<0) { return handle; }
+            struct file *file=&p->files[handle-1];
+            file->numbered=fd;
+            if (file->v7 && ourfs_v7_file_id(&v7_volume,file->path,&file->record_inode)!=FS_OK) {
+                (void)close_file(p,file);
+                return UOS_ERROR;
+            }
+            return fd;
+        }
+        unsigned handle=numbered_file(p,b);
+        if (handle && a==UOS_NFD_LOCK) {
+            int64_t result=record_call(p,handle,c);
+            if (!result) { resume_record_child(p,false); }
+            return result;
+        }
+        if (handle) {
+            uint64_t native[32]={0};
+            native[RV_A0]=handle;native[RV_A1]=c;native[RV_A2]=d;
+            switch (a) {
+            case UOS_NFD_READ:native[RV_A7]=UOS_SYS_READ;break;
+            case UOS_NFD_WRITE:native[RV_A7]=UOS_SYS_WRITE_FILE;break;
+            case UOS_NFD_CLOSE:native[RV_A7]=UOS_SYS_CLOSE;break;
+            case UOS_NFD_SEEK:native[RV_A7]=UOS_SYS_SEEK;break;
+            case UOS_NFD_SYNC:native[RV_A7]=UOS_SYS_SYNC;break;
+            default:return UOS_ERROR;
+            }
+            return syscall(p,native);
         }
         if (a==UOS_NFD_CLOSE) {
             if (b!=RV_HV_FD || !p->hv_fd) { return UOS_EBADF; }
@@ -1741,7 +1836,21 @@ static int64_t syscall(struct app *p,uint64_t *regs)
     case UOS_SYS_FORK:return fork_app(p,regs);
     case UOS_SYS_WAIT:
         if (!a || a!=p->child) { return UOS_ERROR; }
+        resume_record_child(p,true);
         p->child=0;return p->child_status;
+    case UOS_SYS_CHILD_POLL: {
+        if (!a || a!=p->child) { return UOS_ECHILD; }
+        if (p->child_pending && rv_time()>=(p+1)->record_until) { resume_record_child(p,false); }
+        struct uos_child_info info={.pid=a,.state=p->child_pending ? UOS_PROCESS_FILE_LOCK_WAIT : UOS_PROCESS_EXITED,
+                                    .finished=!p->child_pending,.exit_code=p->child_status};
+        return copy_to_user(p,b,&info,sizeof(info)) ? 0 : UOS_EFAULT;
+    }
+    case UOS_SYS_SIGNAL_SEND:
+        if (!a || a!=p->child || !p->child_pending) { return UOS_ECHILD; }
+        if (b!=UOS_SIGUSR1) { return UOS_ERROR; }
+        (p+1)->record_interrupted=true;
+        resume_record_child(p,false);
+        return 0;
     case UOS_SYS_ENV_GET: {
         char name[5];
         if (b!=4 || !copy_from_user(p,name,a,4)) { return b!=4 ? UOS_ENOENT : UOS_EFAULT; }
@@ -1796,9 +1905,12 @@ static int64_t syscall(struct app *p,uint64_t *regs)
         struct uos_file_info info={.bytes=f->size,.offset=f->offset,.flags=f->flags&(UOS_READ|UOS_WRITE)};
         return copy_to_user(p,b,&info,sizeof(info)) ? 0 : UOS_EFAULT;
     }
-    case UOS_SYS_CLOSE:
+    case UOS_SYS_CLOSE: {
         if (!a || a>HANDLES || !p->files[a-1].live) { return UOS_EBADF; }
-        return close_file(&p->files[a-1]);
+        int64_t result=close_file(p,&p->files[a-1]);
+        resume_record_child(p,false);
+        return result;
+    }
     case UOS_SYS_SEEK: {
         if (!a || a>HANDLES || !p->files[a-1].live) { return UOS_EBADF; }
         struct file *file=&p->files[a-1];

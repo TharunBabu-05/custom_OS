@@ -12,6 +12,7 @@
 #include "ourfs_v7.h"
 #include "persist.h"
 #include "ramfs.h"
+#include "record_locks.h"
 #include "tcp.h"
 #include "udp.h"
 #include "user_abi.h"
@@ -36,7 +37,7 @@ enum {
 };
 
 enum proc_state { PROC_FREE=0,PROC_RUNNABLE,PROC_RUNNING,PROC_BLOCKED,PROC_ZOMBIE,PROC_RESERVED };
-enum wait_kind { WAIT_NONE=0,WAIT_CHILD,WAIT_THREAD,WAIT_PI,WAIT_PIPELINE,WAIT_PIPE_READ,WAIT_PIPE_WRITE,WAIT_EVENT };
+enum wait_kind { WAIT_NONE=0,WAIT_CHILD,WAIT_THREAD,WAIT_PI,WAIT_PIPELINE,WAIT_PIPE_READ,WAIT_PIPE_WRITE,WAIT_EVENT,WAIT_RECORD };
 
 struct vm_region {
     uint64_t base;
@@ -57,6 +58,7 @@ struct data_handle {
     struct fat32_entry boot_entry;
     uint8_t *buf;
     uint32_t cursor,size,capacity,flags;
+    unsigned numbered,record_inode;
     bool used,boot,writable,v7;
 };
 
@@ -71,6 +73,7 @@ struct process {
     uint64_t thread_stack_base;
     uint32_t thread_stack_pages;
     uint64_t deadline_tick,event_until;
+    uint64_t record_until;
     uint64_t fault_addr,fault_code;
     enum proc_state state;
     enum wait_kind wait_kind;
@@ -79,7 +82,7 @@ struct process {
     size_t pipe_wait_bytes;
     uint32_t affinity,visited_mask,last_cpu,slice_left;
     unsigned exit_status;
-    bool is_thread,cancel_pending,faulted;
+    bool is_thread,cancel_pending,faulted,record_interrupted;
 };
 
 /* One foreground pipeline, serialized by sched_lock. Each ring has one reader and writer. */
@@ -117,6 +120,8 @@ static uint64_t x86_tsc_base,x86_tsc_per_us=1000;
 static _Alignas(16) unsigned char fpu_default[512];
 
 static struct x86_spinlock fs_lock,vm_lock,alloc_lock,net_lock,sched_lock;
+static struct record_locks file_records;
+static unsigned record_open_refs[OURFS_V7_INODES+1];
 
 static uint8_t in8(uint16_t port)
 {
@@ -741,6 +746,13 @@ static void close_process_net(struct process *p)
 
 static void close_process_files(struct process *p)
 {
+    struct x86_lock_guard guard=x86_lock(&fs_lock);
+    record_release(&file_records,(uintptr_t)p,0);
+    for (unsigned i=0;i<DATA_HANDLES;++i) {
+        unsigned inode=p->files[i].used ? p->files[i].record_inode : 0;
+        if (inode) { --record_open_refs[inode]; }
+    }
+    x86_unlock(guard);
     for (unsigned i=0;i<DATA_HANDLES;++i) {
         if (p->files[i].buf) {
             (void)kheap_free(p->files[i].buf);
@@ -1125,6 +1137,14 @@ static int64_t data_io_path(struct process *p,const struct x86_frame *frame,cons
         struct data_handle *file=&p->files[a-1];
         if (frame->rax==UOS_SYS_CLOSE) {
             int64_t close_result=file->writable ? commit_process_file(file,NULL) : 0;
+            if (v7 && !file->boot) {
+                struct x86_lock_guard guard=x86_lock(&fs_lock);
+                unsigned inode=file->record_inode;
+                if (inode) { --record_open_refs[inode]; }
+                else if (ourfs_v7_file_id(&data_v7,file->path,&inode)!=FS_OK) { inode=0; }
+                if (inode) { record_release(&file_records,(uintptr_t)p,inode); }
+                x86_unlock(guard);
+            }
             if (file->buf) { (void)kheap_free(file->buf); }
             *file=(struct data_handle){0};
             return close_result;
@@ -1306,6 +1326,15 @@ static int64_t data_io_path(struct process *p,const struct x86_frame *frame,cons
     if (v7 ? !v7_writable() : !data_volume.device.write) { x86_unlock(fg);return UOS_EROFS; }
     if (v7) {
         if (frame->rax==UOS_SYS_RENAME && !data_path(p->mm,c,d,target)) { x86_unlock(fg);return UOS_EXDEV; }
+        if (frame->rax==UOS_SYS_REMOVE || frame->rax==UOS_SYS_RENAME) {
+            unsigned inode;
+            const char *removed=frame->rax==UOS_SYS_RENAME ? target : path;
+            if (ourfs_v7_file_id(&data_v7,removed,&inode)==FS_OK && record_open_refs[inode]) {
+                x86_unlock(fg);return UOS_EBUSY;
+            }
+            if (frame->rax==UOS_SYS_RENAME && ourfs_v7_file_id(&data_v7,path,&inode)==FS_OK &&
+                record_open_refs[inode]) { x86_unlock(fg);return UOS_EBUSY; }
+        }
         bool replace=frame->rax==UOS_SYS_REPLACE;
         void *payload=NULL;
         if (replace) {
@@ -1462,6 +1491,11 @@ static int64_t start_child(struct process *active,const struct x86_frame *frame,
                 child->files[i].buf=kheap_alloc(active->files[i].capacity);
                 if (child->files[i].buf) { memcpy(child->files[i].buf,active->files[i].buf,active->files[i].size); }
                 else { child->files[i].used=false; }
+            }
+            if (child->files[i].used && child->files[i].record_inode) {
+                struct x86_lock_guard files=x86_lock(&fs_lock);
+                ++record_open_refs[child->files[i].record_inode];
+                x86_unlock(files);
             }
         }
     }
@@ -2000,14 +2034,54 @@ static int64_t net_syscall(struct process *p,const struct x86_frame *frame)
     }
 }
 
+static unsigned numbered_file_slot(const struct process *p,uint64_t fd)
+{
+    if (fd<3 || fd>=UOS_NUMBERED_FD_MAX) { return 0; }
+    for (unsigned i=0;i<DATA_HANDLES;++i) {
+        if (p->files[i].used && p->files[i].numbered==fd) { return i+1; }
+    }
+    return 0;
+}
+
+static unsigned next_numbered_slot(const struct process *p)
+{
+    for (unsigned fd=3;fd<UOS_NUMBERED_FD_MAX;++fd) {
+        if (!p->tcp_fds[fd-3] && !numbered_file_slot(p,fd)) { return fd; }
+    }
+    return 0;
+}
+
+static int64_t record_call(struct process *p,struct x86_frame *frame,unsigned handle,bool *switched)
+{
+    struct uos_file_lock request;
+    if (!copy_from_user(p->mm,&request,frame->rdx,sizeof(request))) { return UOS_EFAULT; }
+    struct x86_lock_guard scheduler=x86_lock(&sched_lock);
+    int64_t result=UOS_EBADF;
+    if (p->record_interrupted) { result=UOS_EINTR; }
+    else if (p->record_until && now_ms()>=p->record_until) { result=UOS_ETIMEDOUT; }
+    else if (p->files[handle-1].record_inode) {
+        struct x86_lock_guard files=x86_lock(&fs_lock);
+        result=record_apply(&file_records,(uintptr_t)p,p->files[handle-1].record_inode,&request);
+        x86_unlock(files);
+    }
+    if (result==UOS_EAGAIN && request.timeout_ms) {
+        if (!p->record_until) { p->record_until=now_ms()+request.timeout_ms; }
+        frame->rip-=2;
+        park_current_locked(p,frame,WAIT_RECORD,scheduler,switched);
+        return 0;
+    }
+    p->record_until=0;p->record_interrupted=false;
+    x86_unlock(scheduler);
+    return result;
+}
+
 static int64_t numbered_tcp_call(struct process *p,const struct x86_frame *frame)
 {
     uint64_t op=frame->rdi,fd=frame->rsi;
     struct x86_frame call={.rdi=fd,.rsi=frame->rdx,.rdx=frame->r10};
     if (op==UOS_NFD_TCP_OPEN || op==UOS_NFD_TCP_LISTEN || op==UOS_NFD_TCP_ACCEPT) {
-        unsigned slot=0;
-        while (slot<sizeof(p->tcp_fds)/sizeof(*p->tcp_fds) && p->tcp_fds[slot]) { ++slot; }
-        if (slot==sizeof(p->tcp_fds)/sizeof(*p->tcp_fds)) { return UOS_ENOSPC; }
+        unsigned number=next_numbered_slot(p);
+        if (!number) { return UOS_ENOSPC; }
         call.rax=op==UOS_NFD_TCP_OPEN ? UOS_SYS_TCP_OPEN : UOS_SYS_TCP_LISTEN;
         if (op==UOS_NFD_TCP_ACCEPT) {
             if (fd<3 || fd>=UOS_NUMBERED_FD_MAX || !p->tcp_fds[fd-3]) { return UOS_EBADF; }
@@ -2015,8 +2089,8 @@ static int64_t numbered_tcp_call(struct process *p,const struct x86_frame *frame
         }
         int64_t result=net_syscall(p,&call);
         if (result<0) { return result; }
-        p->tcp_fds[slot]=(uint64_t)result;
-        return slot+3;
+        p->tcp_fds[number-3]=(uint64_t)result;
+        return number;
     }
     if (fd<3 || fd>=UOS_NUMBERED_FD_MAX || !p->tcp_fds[fd-3]) { return UOS_EBADF; }
     call.rdi=p->tcp_fds[fd-3];
@@ -2034,6 +2108,11 @@ static int64_t numbered_tcp_call(struct process *p,const struct x86_frame *frame
 
 static unsigned numbered_events(struct process *p,uint64_t fd)
 {
+    unsigned handle=numbered_file_slot(p,fd);
+    if (handle) {
+        unsigned flags=p->files[handle-1].flags;
+        return (flags&UOS_READ ? UOS_EVENT_READ : 0)|(flags&UOS_WRITE ? UOS_EVENT_WRITE : 0);
+    }
     if (fd>=3) {
         if (fd>=UOS_NUMBERED_FD_MAX || !p->tcp_fds[fd-3]) { return UOS_EVENT_ERROR; }
         struct x86_lock_guard guard=x86_lock(&net_lock);
@@ -2271,11 +2350,24 @@ static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *
         if (!child || child->parent_pid!=p->pid || child->is_thread) { x86_unlock(sg);return UOS_ECHILD; }
         info.pid=child->pid;
         info.state=child->state==PROC_ZOMBIE ? UOS_PROCESS_EXITED :
+                    child->record_until ? UOS_PROCESS_FILE_LOCK_WAIT :
                     child->state==PROC_RUNNING ? UOS_PROCESS_RUNNING : UOS_PROCESS_READY;
         info.finished=child->state==PROC_ZOMBIE ? 1 : 0;
         info.exit_code=(int32_t)child->exit_status;
         x86_unlock(sg);
         return copy_to_user(p->mm,b,&info,sizeof(info)) ? 0 : UOS_EFAULT;
+    }
+    case UOS_SYS_SIGNAL_SEND: {
+        if (b!=UOS_SIGUSR1) { return UOS_ERROR; }
+        struct x86_lock_guard guard=x86_lock(&sched_lock);
+        struct process *child=find_process_locked(a);
+        int64_t result=UOS_ECHILD;
+        if (child && child->parent_pid==p->pid && child->state!=PROC_ZOMBIE) {
+            result=UOS_ERROR;
+            if (child->record_until) { child->record_interrupted=true;result=0; }
+        }
+        x86_unlock(guard);
+        return result;
     }
     case UOS_SYS_CHILD_CANCEL: {
         struct x86_lock_guard sg=x86_lock(&sched_lock);
@@ -2363,7 +2455,51 @@ static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *
         if (frame->r10<sizeof(path)) { return UOS_ENOSPC; }
         return copy_to_user(p->mm,c,path,sizeof(path)) ? (int64_t)(sizeof(path)-1) : UOS_EFAULT;
     }
-    case UOS_SYS_NUMBERED_FD:
+    case UOS_SYS_NUMBERED_FD: {
+        if (a==UOS_NFD_OPEN) {
+            unsigned fd=next_numbered_slot(p);
+            if (!fd) { return UOS_ENOSPC; }
+            struct x86_frame open={.rax=UOS_SYS_OPEN,.rdi=b,.rsi=c,.rdx=frame->r10};
+            int64_t handle=data_io(p,&open);
+            if (handle<0) { return handle; }
+            struct data_handle *file=&p->files[handle-1];
+            file->numbered=fd;
+            if (!file->boot && data_v7.inode_count) {
+                struct x86_lock_guard guard=x86_lock(&fs_lock);
+                enum fs_result result=ourfs_v7_file_id(&data_v7,file->path,&file->record_inode);
+                if (result==FS_NOT_FOUND && (file->flags&UOS_CREATE)) {
+                    result=v7_mutation(UOS_SYS_REPLACE,0,file->path,NULL,0,NULL,0);
+                    if (result==FS_OK) { result=ourfs_v7_file_id(&data_v7,file->path,&file->record_inode); }
+                }
+                if (result==FS_OK) { ++record_open_refs[file->record_inode]; }
+                x86_unlock(guard);
+                if (result!=FS_OK) {
+                    if (file->buf) { (void)kheap_free(file->buf); }
+                    *file=(struct data_handle){0};
+                    return data_result(result);
+                }
+            }
+            return fd;
+        }
+        unsigned handle=numbered_file_slot(p,b);
+        if (handle && a==UOS_NFD_LOCK) { return record_call(p,frame,handle,switched); }
+        if (handle) {
+            struct x86_frame call={.rdi=handle,.rsi=c,.rdx=frame->r10};
+            switch (a) {
+            case UOS_NFD_READ:call.rax=UOS_SYS_READ;break;
+            case UOS_NFD_WRITE:call.rax=UOS_SYS_WRITE_FILE;break;
+            case UOS_NFD_SEEK:call.rax=UOS_SYS_SEEK;break;
+            case UOS_NFD_CLOSE:call.rax=UOS_SYS_CLOSE;break;
+            case UOS_NFD_SYNC: {
+                struct data_handle *file=&p->files[handle-1];
+                int64_t result=file->writable ? commit_process_file(file,NULL) : 0;
+                if (result) { return result; }
+                call.rax=UOS_SYS_SYNC;break;
+            }
+            default:return UOS_ERROR;
+            }
+            return data_io(p,&call);
+        }
         if ((a==UOS_NFD_READ && b==0) || (a==UOS_NFD_WRITE && (b==1 || b==2))) {
             return standard_io(p,frame,(unsigned)b,c,frame->r10,switched);
         }
@@ -2380,6 +2516,7 @@ static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *
             return 0;
         }
         return numbered_tcp_call(p,frame);
+    }
     case UOS_SYS_READLINE:case UOS_SYS_READLINE_EDIT:
         return readline(p,a,b);
     case UOS_SYS_STDIN:return standard_io(p,frame,0,a,b,switched);
@@ -2517,7 +2654,7 @@ static void handle_timer_irq(struct x86_frame *frame)
         wake_pipe_waiters_locked(tick);
         for (unsigned i=0;i<sizeof(processes)/sizeof(*processes);++i) {
             struct process *p=&processes[i];
-            if (p->state!=PROC_BLOCKED || p->wait_kind!=WAIT_EVENT) { continue; }
+            if (p->state!=PROC_BLOCKED || (p->wait_kind!=WAIT_EVENT && p->wait_kind!=WAIT_RECORD)) { continue; }
             p->state=PROC_RUNNABLE;p->wait_kind=WAIT_NONE;
             wakeup_idle_cpu_locked(p->affinity);
         }

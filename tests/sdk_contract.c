@@ -34,18 +34,25 @@ static int positioned(bool reopen)
     return 0;
 }
 
+static bool await_child_state(uint64_t child,unsigned expected)
+{
+    int64_t deadline=uos_time_ms()+500;
+    do {
+        struct uos_child_info state;
+        if (uos_child_poll(child,&state)) { return false; }
+        if (state.state==expected) { return true; }
+        if (state.finished) { return false; }
+        (void)uos_yield();
+    } while (uos_time_ms()<deadline);
+    return false;
+}
+
 static int lock_test(void)
 {
     const char *path="/data/sdk-lock";
     CHECK(uos_replace(path,"lock",4)==4);
-    int64_t fd=uos_nfd_open(path,UOS_READ|UOS_WRITE);
-    if (fd<3) {
-        struct uos_entry info;
-        CHECK((fd==UOS_ERROR || fd==UOS_EBADF || fd==UOS_ENOENT) &&
-              !uos_stat(path,&info) && info.bytes==4);
-        puts("UNSUPPORTED: numbered file locks");
-        return 0;
-    }
+    int64_t fd=uos_nfd_open(path,UOS_READ);
+    CHECK(fd>=3);
     struct uos_file_lock lock={.first=1,.length=2,.mode=UOS_LOCK_SHARED};
     CHECK(!uos_nfd_lock((unsigned)fd,&lock));
     int64_t child=uos_fork();
@@ -54,10 +61,14 @@ static int lock_test(void)
         CHECK(!uos_nfd_lock((unsigned)fd,&lock));
         lock.mode=UOS_LOCK_EXCLUSIVE;
         CHECK(uos_nfd_lock((unsigned)fd,&lock)==UOS_EAGAIN);
+        struct uos_file_lock adjacent={.first=3,.length=1,.mode=UOS_LOCK_EXCLUSIVE};
+        CHECK(!uos_nfd_lock((unsigned)fd,&adjacent));
         CHECK(!uos_nfd_close((unsigned)fd));
         return 0;
     }
     CHECK(!uos_wait((uint64_t)child));
+    struct uos_file_lock adjacent={.first=3,.length=1,.mode=UOS_LOCK_EXCLUSIVE};
+    CHECK(!uos_nfd_lock((unsigned)fd,&adjacent));
     lock.mode=UOS_LOCK_EXCLUSIVE;
     CHECK(!uos_nfd_lock((unsigned)fd,&lock));
     child=uos_fork();
@@ -67,18 +78,8 @@ static int lock_test(void)
         CHECK(uos_nfd_lock((unsigned)fd,&lock)==UOS_EINTR);
         return 0;
     }
-    bool waiting=false;
-    for (unsigned i=0;i<50 && !waiting;++i) {
-        struct uos_process_table state;
-        CHECK(!uos_processes(&state));
-        for (unsigned n=0;n<state.count;++n) {
-            if (state.entries[n].pid==(uint64_t)child && state.entries[n].state==UOS_PROCESS_FILE_LOCK_WAIT) {
-                waiting=true;break;
-            }
-        }
-        if (!waiting) { CHECK(!uos_sleep_ms(10)); }
-    }
-    CHECK(waiting && !uos_signal_send((uint64_t)child,UOS_SIGUSR1) && !uos_wait((uint64_t)child));
+    CHECK(await_child_state((uint64_t)child,UOS_PROCESS_FILE_LOCK_WAIT) && !uos_signal_send((uint64_t)child,UOS_SIGUSR1) &&
+          !uos_wait((uint64_t)child));
     child=uos_fork();
     CHECK(child>=0);
     if (!child) {
@@ -86,9 +87,10 @@ static int lock_test(void)
         CHECK(!uos_nfd_lock((unsigned)fd,&lock));
         return 0;
     }
-    CHECK(!uos_sleep_ms(100));
-    CHECK(!uos_nfd_close((unsigned)fd) && !uos_wait((uint64_t)child));
-    fd=uos_nfd_open(path,UOS_READ|UOS_WRITE);
+    CHECK(await_child_state((uint64_t)child,UOS_PROCESS_FILE_LOCK_WAIT));
+    CHECK(!uos_nfd_close((unsigned)fd));
+    CHECK(await_child_state((uint64_t)child,UOS_PROCESS_EXITED) && !uos_wait((uint64_t)child));
+    fd=uos_nfd_open(path,UOS_READ);
     CHECK(fd>=3 && !uos_nfd_lock((unsigned)fd,&lock) && !uos_nfd_close((unsigned)fd));
     puts("PASS: numbered file locks");
     return 0;

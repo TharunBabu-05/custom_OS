@@ -27,6 +27,13 @@ report the number of bytes already transferred. The calls use 64-bit
 offsets, subject to the destination filesystem's file size limit. A vector
 write can publish earlier chunks if a later chunk fails.
 
+All three targets support shared and exclusive byte-range locks on numbered
+v7 file descriptors. Locks belong to the process and are released on close
+or exit. Children inherit the descriptor and acquire their own locks.
+The RV64 and x86_64 implementations support interrupting an active lock wait
+with `UOS_SIGUSR1` from the parent. The portable profile covers byte ranges
+on v7, with bounded wait deadlines and a 32-record table on those two targets.
+
 The included `src/pkgapply.c` installs one platform-matched executable
 from a signed OUROSRP2 catalog. Build it with `src/crypto.c`, `src/ecdsa.c`,
 `src/p256.c`, and `src/sha256.c`. Give it a trusted file containing exactly
