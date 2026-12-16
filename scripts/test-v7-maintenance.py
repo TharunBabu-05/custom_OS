@@ -208,7 +208,16 @@ def large(source, disk, compiler, logs):
     first=sparse_disk(source,disk)
     with V7["boot_v7"](disk,logs / "large-write.log") as g:
         V7["shell_v7"](g)
-        g.app("run -t 100 /boot/FSCHK.ELF v7-stream", "128 MiB sparse file",timeout=110)
+        # A full-size write buffer must work even with libc's guard bytes on.
+        g.expect("export UOS_MALLOC_TRACE=1 && echo trace-ready", "^trace-ready$")
+        marker = "PASS: bounded writes and a 128 MiB sparse file"
+        g.send("run -t 100 /boot/FSCHK.ELF v7-stream")
+        outcome = g.wait(r"^child exit=(\d+)$", 110)
+        if outcome[1] != "0" or marker not in g.lines:
+            g.expect("exit", "App resources restored")
+            g.expect("storageinfo", r"^xHCI event_type=")
+            raise RuntimeError(f"v7 stream failed. See {g.log}\n" + "\n".join(g.lines[-45:]))
+        g.expect("unsetenv UOS_MALLOC_TRACE && echo trace-off", "^trace-off$")
         g.expect("mv /data/stream /data/high && echo done","^done$")
         g.expect("echo one >> /data/append && echo two >> /data/append && sync && echo done","^done$")
         g.expect("exit","App resources restored")

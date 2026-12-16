@@ -281,10 +281,13 @@ def verify(fixture, certs, dns_only=False):
 
     def network_policy():
         key, chain, suite, group, signature, anchor = profiles[0]
-        with socket.socket() as reservation:
-            reservation.bind(("127.0.0.1", 0))
-            host_port = reservation.getsockname()[1]
-        options = [arg.replace("user,id=lan", f"user,id=lan,hostfwd=tcp:127.0.0.1:{host_port}-:7018")
+        with socket.socket() as blocked, socket.socket() as allowed:
+            for reservation in (blocked, allowed):
+                reservation.bind(("127.0.0.1", 0))
+            blocked_port, allowed_port = blocked.getsockname()[1], allowed.getsockname()[1]
+        redirects = (f"hostfwd=tcp:127.0.0.1:{blocked_port}-:7018,"
+                     f"hostfwd=tcp:127.0.0.1:{allowed_port}-:7019")
+        options = [arg.replace("user,id=lan", f"user,id=lan,{redirects}")
                    for arg in devices]
         with ExitStack() as stack:
             v4, _ = stack.enter_context(https_peer(fixture, key, chain, suite, group, signature))
@@ -353,7 +356,7 @@ def verify(fixture, certs, dns_only=False):
             print("PASS: both address families failed within the hostname connection deadline.")
             assert state["udp"]==state["tcp"] and state["tcp"]>=9, state
             guest.check("appterm 8 /boot/TCPSRV.ELF 7018 4", "listening on port 7018")
-            with socket.create_connection(("127.0.0.1", host_port), timeout=2) as client:
+            with socket.create_connection(("127.0.0.1", blocked_port), timeout=2) as client:
                 client.sendall(b"blocked")
                 try:
                     assert client.recv(7)==b""
@@ -365,14 +368,17 @@ def verify(fixture, certs, dns_only=False):
             inbound = guest.wait("in policy=drop")
             assert int(inbound.split("dropped=")[1])>0, inbound
             guest.wait("child exit=0")
+            # SLIRP can keep retransmitting a filtered connection after the
+            # host closes. Give the permitted probe a fresh guest listener.
             fw("service eth in 4 http 7018")
-            fw("service qemu in 4 http 7018")
+            fw("service qemu in 4 http 7019")
             guest.check("exit", "App resources restored")
-            guest.check("appterm 10 /boot/TCPSRV.ELF 7018 8", "listening on port 7018")
-            with socket.create_connection(("127.0.0.1", host_port), timeout=4) as client:
+            guest.check("appterm 20 /boot/TCPSRV.ELF 7019 15", "listening on port 7019")
+            with socket.create_connection(("127.0.0.1", allowed_port), timeout=12) as client, client.makefile("rb") as reply:
                 client.sendall(b"allowed")
                 client.shutdown(socket.SHUT_WR)
-                assert client.makefile("rb").read()==b"allowed"
+                assert reply.read(7)==b"allowed"
+                assert reply.read(1)==b""
             guest.wait("PASS: tcpsrv echoed 7 bytes")
             status(guest)
             guest.check("fileinfo", "Open files: 0/16")

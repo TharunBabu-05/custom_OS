@@ -319,15 +319,23 @@ static int v7_quota_worker(void)
 static int v7_stream(void)
 {
     const uint64_t length=128u*1024u*1024u;
-    unsigned char *buffer=malloc(UOS_V7_STREAM_BYTES);
+    int64_t mapping=uos_mmap(NULL,UOS_V7_STREAM_BYTES,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON,0,0);
+    if (mapping<=0) {
+        printf("v7 stream: transfer buffer mmap returned %lld\n",(long long)mapping);
+        return 122;
+    }
+    unsigned char *buffer=(void *)(uintptr_t)mapping;
     int64_t fd=uos_open("/data/stream",UOS_READ|UOS_WRITE|UOS_CREATE|UOS_TRUNC);
-    if (!buffer || fd<0) { free(buffer);return 122; }
+    if (fd<0) {
+        printf("v7 stream: open /data/stream returned %lld\n",(long long)fd);
+        (void)uos_munmap(buffer,UOS_V7_STREAM_BYTES);return 122;
+    }
     bool ok=true;
     for (unsigned i=0;i<32 && ok;++i) {
         memset(buffer,(int)(i+1),UOS_V7_STREAM_BYTES);
         ok=uos_pwrite((uint64_t)fd,buffer,UOS_V7_STREAM_BYTES,(uint64_t)i*UOS_V7_STREAM_BYTES)==UOS_V7_STREAM_BYTES;
     }
-    free(buffer);
+    if (uos_munmap(buffer,UOS_V7_STREAM_BYTES)) { ok=false; }
     char tail[4];
     ok=ok && uos_pwrite((uint64_t)fd,"tail",4,length-4)==4 && !uos_ftruncate((uint64_t)fd,length-2) &&
         !uos_ftruncate((uint64_t)fd,length) && uos_pread((uint64_t)fd,tail,sizeof(tail),length-4)==sizeof(tail) &&
