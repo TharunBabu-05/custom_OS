@@ -1,6 +1,7 @@
 #include "image_decode.h"
 #include "gui_client.h"
 #include "text_io.h"
+#include "native_dev.h"
 
 static void *reserve(size_t bytes)
 {
@@ -79,6 +80,19 @@ int app_main(void)
 {
     char path[256],option[16];
     int64_t argc=uos_argc();
+    if (argc==2 && uos_arg(1,option,sizeof(option))>0 && text_equal(option,"--gui")) {
+        struct gui_client window;
+        if (!gui_open(&window,"Open Image")) { return 1; }
+        bool chosen=gui_file_dialog(&window,false,path);
+        gui_close(&window);
+        if (!chosen) { return 0; }
+        struct app_args args;
+        char self[256];
+        if (uos_arg(0,self,sizeof(self))<=0) { return 1; }
+        args=(struct app_args){0};
+        if (!dev_args_add(&args,self) || !dev_args_add(&args,"--gui") || !dev_args_add(&args,path)) { return 1; }
+        return uos_exec(&args)<0 ? 1 : 0;
+    }
     bool has_option=argc==3 && uos_arg(1,option,sizeof(option))>0;
     bool cover=has_option && text_equal(option,"-cover");
     bool check=has_option && text_equal(option,"--gui-check");

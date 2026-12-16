@@ -163,11 +163,14 @@ static void picture(const struct preview *view,int x,int y,unsigned w,unsigned h
     }
 }
 
-enum { FILE_X=220,FILE_Y=75,FILE_W=620,FILE_H=454,FILES_BUTTON=12+131*WINDOWS,
-       CUBE_BUTTON=FILES_BUTTON+110,CONTROL_BUTTON=CUBE_BUTTON+110 };
-static const struct ui_rect files_rect={FILE_X,FILE_Y,FILE_W,FILE_H};
-static const struct ui_rect files_dialog={FILE_X+36,FILE_Y+65,264,82};
-static const struct ui_rect canvas_rect={866,374,CANVAS_WIDTH+16,CANVAS_HEIGHT+TITLE+16};
+enum { FILE_W=620,FILE_H=454 };
+static struct ui_rect files_rect,files_dialog,canvas_rect;
+static int tab_pitch;
+#define FILE_X (files_rect.x)
+#define FILE_Y (files_rect.y)
+#define FILES_BUTTON (12+tab_pitch*WINDOWS)
+#define CUBE_BUTTON (FILES_BUTTON+110)
+#define CONTROL_BUTTON (CUBE_BUTTON+110)
 static struct canvas_region canvas_region;
 static struct ui_rect bar(void)
 { return (struct ui_rect){0,(int)desktop.mode.height-BAR,(int)desktop.mode.width,BAR}; }
@@ -319,6 +322,7 @@ static void draw_canvas(const struct ui *ui)
 static void draw(void)
 {
     static const char *const labels[]={"Terminal 1","Terminal 2","Terminal 3","Terminal 4"};
+    static const char *const short_labels[]={"VT1","VT2","VT3","VT4"};
     int w=(int)desktop.mode.width,h=(int)desktop.mode.height;
     struct ui ui={desktop.clip,ui_rectangle,title};
     for (int y=desktop.clip.y&~31;y<desktop.clip.y+desktop.clip.h;y+=32) {
@@ -344,10 +348,10 @@ static void draw(void)
     }
     rectangle(0,h-BAR,w,BAR,0x101a29,236);
     for (unsigned i=0;i<WINDOWS;++i) {
-        int x=12+(int)i*131;
-        rectangle(x,h-BAR+5,121,BAR-10,i==desktop.focus ? 0x2d5a94 : 0x26374d,255);
+        int x=12+(int)i*tab_pitch;
+        rectangle(x,h-BAR+5,tab_pitch-10,BAR-10,i==desktop.focus ? 0x2d5a94 : 0x26374d,255);
         vector_icon(&ui,(struct ui_rect){x+8,h-BAR+9,18,18},DESKTOP_TERMINAL,0xa9cff7);
-        title(x+32,h-BAR+14,labels[i]);
+        title(x+32,h-BAR+14,tab_pitch<110 ? short_labels[i] : labels[i]);
     }
     rectangle(FILES_BUTTON,h-BAR+5,100,BAR-10,browser.open ? 0x2d5a94 : 0x26374d,255);
     vector_icon(&ui,(struct ui_rect){FILES_BUTTON+9,h-BAR+9,18,18},DESKTOP_FOLDER,0xf0c47a);
@@ -375,6 +379,12 @@ bool fb_desktop_start(void)
 {
     if (desktop.active) { return true; }
     if (!framebuffer_device_mode(&desktop.mode) || desktop.mode.width<320 || desktop.mode.height<240) { return false; }
+    int width=(int)desktop.mode.width,height=(int)desktop.mode.height;
+    files_rect=(struct ui_rect){clamp(width-FILE_W-12,0,220),clamp(height-FILE_H-BAR-12,0,75),FILE_W,FILE_H};
+    files_dialog=(struct ui_rect){files_rect.x+36,files_rect.y+65,264,82};
+    canvas_rect=(struct ui_rect){clamp(width-CANVAS_WIDTH-28,0,866),clamp(height-CANVAS_HEIGHT-TITLE-BAR-28,0,374),
+                                CANVAS_WIDTH+16,CANVAS_HEIGHT+TITLE+16};
+    tab_pitch=clamp((width-405)/WINDOWS,48,131);
     size_t bytes=(size_t)desktop.mode.width*desktop.mode.height*4;
     unsigned pages=(unsigned)((bytes+PAGE_SIZE-1)/PAGE_SIZE);
     if (!page_alloc_run(pages,&desktop.composition)) { return false; }
@@ -728,7 +738,7 @@ void fb_desktop_pointer(int x,int y,bool absolute,unsigned buttons,int wheel)
     if (down && !desktop.pressed) {
         if (desktop.selection) { damage(window_rect(&desktop.windows[desktop.selection_vt]));desktop.selection=false; }
         if (panel_pointer(x,y)) { desktop.dragging=desktop.resizing=desktop.selecting=false; }
-        else if (y>=h-BAR && x>=12 && x<12+131*WINDOWS) { select((unsigned)(x-12)/131); }
+        else if (y>=h-BAR && x>=12 && x<12+tab_pitch*WINDOWS) { select((unsigned)(x-12)/(unsigned)tab_pitch); }
         else for (unsigned i=WINDOWS;i>0;--i) {
             unsigned slot=desktop.order[i-1];
             struct window *window=&desktop.windows[slot];

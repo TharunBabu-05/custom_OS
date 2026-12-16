@@ -337,6 +337,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-devices.py --only ourgui --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-qemu-devices.py --only desktop-modes
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-qemu-devices.py --only desktop-development --image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-devices.py --only media --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-devices.py --only audio-edf --edf-seconds 3 --image $image

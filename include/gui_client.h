@@ -29,4 +29,5 @@ bool gui_clipboard(struct gui_client *,char text[GUI_CLIPBOARD_BYTES],bool copy)
 void gui_close(struct gui_client *);
 void gui_text(uint16_t *pixels,unsigned x,unsigned y,const char *text,uint16_t ink);
 void gui_text_scaled(uint16_t *pixels,unsigned x,unsigned y,const char *text,uint16_t ink,unsigned height);
+bool gui_file_dialog(struct gui_client *,bool save,char path[256]);
 #endif

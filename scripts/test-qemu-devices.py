@@ -24,11 +24,12 @@ OUT = ROOT / "build/handoff-test/peripherals"
 
 
 class Guest:
-    def __init__(self, process, sock):
+    def __init__(self, process, sock, mode=(1280, 800)):
         self.process = process
         self.qmp = sock.makefile("rwb", buffering=0)
         self.stdout = queue.Queue()
         self.log = []
+        self.width, self.height = mode
         self.character_delay = 0.012
         threading.Thread(target=self.capture, daemon=True).start()
         self.qmp.readline()
@@ -76,7 +77,8 @@ class Guest:
         path = OUT / (name + ".ppm")
         self.rpc("screendump", filename=str(path))
         kind, dimensions, maximum, pixels = path.read_bytes().split(b"\n", 3)
-        if (kind, dimensions, maximum) != (b"P6", b"1280 800", b"255") or len(pixels) != 1280 * 800 * 3:
+        expected = f"{self.width} {self.height}".encode("ascii")
+        if (kind, dimensions, maximum) != (b"P6", expected, b"255") or len(pixels) != self.width * self.height * 3:
             raise RuntimeError("Unexpected ramfb screenshot geometry")
         return pixels
 
@@ -105,8 +107,8 @@ class Guest:
 
     def pointer(self, x, y, down=None):
         events = [
-            {"type": "abs", "data": {"axis": "x", "value": x * 32767 // 1279}},
-            {"type": "abs", "data": {"axis": "y", "value": y * 32767 // 799}},
+            {"type": "abs", "data": {"axis": "x", "value": x * 32767 // (self.width - 1)}},
+            {"type": "abs", "data": {"axis": "y", "value": y * 32767 // (self.height - 1)}},
         ]
         if down is not None:
             events.append({"type": "btn", "data": {"button": "left", "down": down}})
@@ -637,6 +639,14 @@ def usb_pointer(guest, behind_hub=False):
     print("PASS: USB keyboard reconnect and console input.")
 
     status("usbmouse", "USB mouse=", f"active port={mouse_port}")
+    move(74, 46)
+    button(True)
+    move(-60, -50)
+    button(False)
+    guest.await_screen("usb-mouse-resized",
+                       lambda view: pixel(view, 649, 382) == bytes.fromhex("6689b3"),
+                       "The USB mouse did not resize the terminal")
+    move(-14, 4)
     button(True)
     reconnect("usbmouse", "USB mouse=", "usb-mouse", mouse_port, "desktop-mouse")
     before = guest.screenshot("usb-mouse-before")
@@ -656,17 +666,155 @@ def usb_pointer(guest, behind_hub=False):
     guest.wait("PASS: read-only storage sectors=512")
 
 
-def run(image, focus):
+def desktop_modes(guest):
+    guest.send("desktop on")
+    guest.wait("QEMU desktop active")
+    width, height = guest.width, guest.height
+    title_color = bytes.fromhex("26548a")
+
+    def at(view, x, y):
+        offset = (y * width + x) * 3
+        return view[offset:offset + 3]
+
+    guest.await_screen("desktop-before", lambda view: at(view, 51, 43) == title_color,
+                       "The initial terminal title bar is missing")
+    guest.pointer(70, 50, True)
+    guest.pointer(250, 154)
+    guest.pointer(250, 154, False)
+    guest.await_screen("desktop-after", lambda view: at(view, 236, 148) == title_color,
+                       "The absolute pointer missed the moved terminal")
+    tab_pitch = min(131, max(48, (width - 405) // 4))
+    fourth_tab = 12 + tab_pitch * 3 + 4
+    guest.pointer(fourth_tab + 8, height - 20, True)
+    guest.pointer(fourth_tab + 8, height - 20, False)
+    guest.await_screen("desktop-taskbar",
+                       lambda view: at(view, fourth_tab, height - 27) == bytes.fromhex("2d5a94"),
+                       "The fourth taskbar button did not receive focus")
+    def painted_pixels():
+        guest.send("desktop stats")
+        return int(re.search(r"\bpixels=(\d+)", guest.wait("Desktop frames="))[1])
+
+    before = painted_pixels()
+    guest.pointer(width - 22, height - 62)
+    if not 0 < painted_pixels() - before < width * height // 2:
+        raise RuntimeError("Cursor movement fell outside the expected damage budget")
+    files = 12 + tab_pitch * 4
+    guest.pointer(files + 35, height - 20, True)
+    guest.pointer(files + 35, height - 20, False)
+    guest.chord("ctrl", "shift", "v")
+
+    def dialog_visible(view):
+        # The modal's solid header spans both title and right margin. The
+        # title region must also contain the light-colored glyphs.
+        return (at(view, 260, 145) == title_color
+                and at(view, 465, 145) == title_color
+                and len({at(view, x, y) for x in range(265, 405) for y in range(147, 164)}) > 2)
+
+    guest.await_screen("desktop-file-dialog", dialog_visible,
+                       "The modal header or caption is clipped")
+    print(f"PASS: {width}x{height} scanout, title drag and fourth taskbar hit target.")
+
+
+DEV_SOURCE = b'int main(void) { puts("desktop-dev-ok"); return 0; }\n'
+DEV_PATH = "/data/dev.c"
+DEV_WORKSPACE = "/data/desktop.workspace"
+
+
+def desktop_development(guest, recover):
+    guest.character_delay = 0.035
+    guest.send("storageinit")
+    guest.wait("/boot: FAT32")
+    guest.send("datainit")
+    guest.wait("/data: OurFS v7")
+    guest.send("datawrite on")
+    guest.wait("/data: OurFS v7 writable")
+    guest.send("irqinit")
+    guest.wait("GICv2 initialization: ok")
+    guest.send("timerstart")
+    guest.wait("Periodic physical timer started")
+    guest.send("appshell")
+    guest.wait("OurOS EL0 shell")
+    if not recover:
+        guest.send(f"echo '{DEV_SOURCE.decode().rstrip()}' > {DEV_PATH}")
+        guest.wait("child exit=0", exact=True)
+        guest.send(f"echo 'OurGUI 1' > {DEV_WORKSPACE}")
+        guest.wait("child exit=0", exact=True)
+        guest.send(f"echo '20 15 120 74 0 /boot/EDIT.ELF --gui {DEV_PATH}' >> {DEV_WORKSPACE}")
+        guest.wait("child exit=0", exact=True)
+    original = hashlib.sha256(DEV_SOURCE).hexdigest()
+    guest.send(f"sha256 {DEV_PATH}")
+    guest.wait(original + "  " + DEV_PATH)
+    guest.send("exit")
+    guest.wait("App resources restored")
+    guest.send("desktop")
+    guest.wait("OurOS EL0 shell")
+    guest.send(f"bg 120 /boot/GUICOMP.ELF workspace {DEV_WORKSPACE}")
+    guest.wait("guicomp: ready")
+    x, y = (1017, 429) if recover else (896, 424)
+    guest.await_screen("workspace", lambda view: pixel(view, x, y) == bytes.fromhex("28569a"),
+                       "The workspace did not reopen the editor at the saved location")
+    if not recover:
+        guest.pointer(915, 426, True)
+        guest.pointer(941, 430)
+        guest.pointer(941, 430, False)
+        guest.await_screen("workspace-moved",
+                           lambda view: pixel(view, 1017, 429) == bytes.fromhex("28569a"),
+                           "The workspace editor was not moved")
+        guest.chord("ctrl", "o")
+        guest.screenshot("workspace-open-dialog")
+        guest.pointer(1027, 494, True)
+        guest.pointer(1027, 494, False)
+        guest.keyboard(["spc"])
+        time.sleep(2)
+        guest.screenshot("workspace-before-cut")
+        return
+    # The recovered edit must be applied explicitly. A missed checkpoint will
+    # insert an r in the source instead, which fails the exact saved-file hash.
+    guest.pointer(945, 457, True)
+    guest.pointer(945, 457, False)
+    guest.keyboard(["r"])
+    guest.chord("ctrl", "s")
+    guest.screenshot("workspace-recovered")
+    guest.chord("ctrl", "q")
+    guest.terminal_tab(0)
+    edited = hashlib.sha256(b" " + DEV_SOURCE).hexdigest()
+    guest.send(f"sha256 {DEV_PATH}")
+    guest.wait(edited + "  " + DEV_PATH)
+    guest.send(f"ucc {DEV_PATH} -o /data/DEV.ELF && echo :compiled")
+    guest.wait(":compiled", exact=True)
+    guest.send("run /data/DEV.ELF && echo :ran")
+    guest.wait("desktop-dev-ok", exact=True)
+    guest.wait(":ran", exact=True)
+    guest.send("sha256 /data/DEV.ELF")
+    binary_line = guest.wait("  /data/DEV.ELF")
+    if not re.fullmatch(r"[0-9a-f]{64}  /data/DEV\.ELF", binary_line):
+        raise RuntimeError(f"Missing compiled ELF checksum in {binary_line!r}")
+    guest.screenshot("workspace-compiled")
+    guest.send("stopall")
+    guest.send("waitall")
+    for index in range(4):
+        guest.terminal_tab(index)
+        guest.send("exit")
+    guest.wait("App resources restored")
+    guest.send("datacheck")
+    guest.wait("PASS: OurFS v7 inode reachability")
+    return binary_line
+
+
+def run(image, focus, mode=(1280, 800), *, recover=False):
     usb_input=focus in ("usb-pointer","usb-hub")
     OUT.mkdir(parents=True, exist_ok=True)
-    disk = OUT / "nvme-scratch.img"
-    contents = bytearray(8 * 1024 * 1024)
-    label = b"OUROS NVME SCRATCH"
-    contents[:len(label)] = label
-    contents[-512:] = bytes(range(256)) * 2
-    contents[-1024:-512] = bytes(reversed(range(256))) * 2
-    disk.write_bytes(contents)
-    original = hashlib.sha256(contents).digest()
+    disk = None
+    development_digest = None
+    if focus in ("all", "nvme", "nvme-4k"):
+        disk = OUT / "nvme-scratch.img"
+        contents = bytearray(8 * 1024 * 1024)
+        label = b"OUROS NVME SCRATCH"
+        contents[:len(label)] = label
+        contents[-512:] = bytes(range(256)) * 2
+        contents[-1024:-512] = bytes(reversed(range(256))) * 2
+        disk.write_bytes(contents)
+        original = hashlib.sha256(contents).digest()
     audio = OUT / "mix.wav"
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
@@ -677,11 +825,12 @@ def run(image, focus):
     arguments = [str(QEMU), "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "max" if focus == "hardening" else "cortex-a76",
                  "-smp", "1", "-m", "128", "-display", "none", "-serial", "stdio", "-monitor", "none",
                  "-net", "none", "-qmp", f"tcp:127.0.0.1:{port},server=on,wait=on", "-kernel", str(KERNEL),
-                 "-append", "ouros.startup=monitor", "-global", "virtio-mmio.force-legacy=false",
+                 "-append", f"ouros.startup=monitor ouros.ramfb={mode[0]}x{mode[1]}", "-global", "virtio-mmio.force-legacy=false",
                  "-device", "ramfb",
-                 "-drive", f"file={disk},if=none,format=raw,id=nvme-test", "-device", nvme,
                  "-audiodev", f"wav,id=hda,path={audio},out.frequency=48000", "-device", "intel-hda",
                  "-device", "hda-output,audiodev=hda"]
+    if disk:
+        arguments.extend(["-drive", f"file={disk},if=none,format=raw,id=nvme-test", "-device", nvme])
     if usb_input:
         behind_hub=focus=="usb-hub"
         disk_port,key_port,mouse_port=("1.1","1.2","1.3") if behind_hub else ("1","2","3")
@@ -695,7 +844,11 @@ def run(image, focus):
                           "-device", f"usb-storage,bus=xhci.0,port={disk_port},drive=boot"])
     else:
         arguments.extend(["-device", "virtio-keyboard-device", "-device", "virtio-tablet-device"])
-    if image and not usb_input:
+    if focus == "desktop-development":
+        arguments.extend(["-device", "qemu-xhci,id=xhci,p3=0",
+                          "-drive", f"file={image},if=none,format=raw,id=boot",
+                          "-device", "usb-storage,bus=xhci.0,drive=boot"])
+    elif image and not usb_input:
         arguments.extend(["-drive", f"file={image},if=none,format=raw,readonly=on,id=boot",
                           "-device", "virtio-blk-device,drive=boot"])
     with (OUT / "qemu.stderr.log").open("wb") as errors, subprocess.Popen(
@@ -712,7 +865,7 @@ def run(image, focus):
                         raise RuntimeError("QEMU failed to start. See qemu.stderr.log")
                     time.sleep(0.1)
             with sock:
-                guest = Guest(process, sock)
+                guest = Guest(process, sock, mode)
                 guest.wait("QEMU ramfb console ready")
                 if not usb_input:
                     guest.wait("QEMU virtio input ready")
@@ -755,6 +908,14 @@ def run(image, focus):
                     media(guest)
                 if focus == "desktop":
                     desktop_v2(guest)
+                if focus == "desktop-modes":
+                    desktop_modes(guest)
+                if focus == "desktop-development":
+                    development_digest = desktop_development(guest, recover)
+                    if not recover:
+                        process.kill()
+                        process.wait(timeout=10)
+                        return
                 if image and focus in ("all", "forth"):
                     guest.send("storageinit")
                     guest.wait("/boot: FAT32")
@@ -814,13 +975,14 @@ def run(image, focus):
                 process.wait()
             if guest:
                 guest.close()
-    if hashlib.sha256(disk.read_bytes()).digest() != original:
+    if disk and hashlib.sha256(disk.read_bytes()).digest() != original:
         raise RuntimeError("NVMe scratch contents did not return to baseline")
     if focus in ("all", "audio"):
         check_audio(audio)
         print("PASS: QEMU HDA DMA produced a non-silent stereo WAV capture.")
     if focus == "media":
         check_audio_stream(audio)
+    return development_digest
 
 
 def audio_edf(image, seconds=0):
@@ -872,16 +1034,41 @@ def audio_edf(image, seconds=0):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--only", choices=("all", "display", "audio", "audio-edf", "nvme", "nvme-4k", "forth", "media", "desktop", "ourgui", "hardening", "usb-pointer", "usb-hub"), default="all")
+    parser.add_argument("--only", choices=("all", "display", "audio", "audio-edf", "nvme", "nvme-4k", "forth", "media", "desktop", "desktop-modes", "desktop-development", "ourgui", "hardening", "usb-pointer", "usb-hub"), default="all")
     parser.add_argument("--output", type=Path, default=OUT)
     parser.add_argument("--edf-seconds", type=int, default=0, help="Run two concurrent EDF audio streams for 3–240 seconds.")
     options = parser.parse_args()
-    if options.only in ("all", "audio-edf", "forth", "media", "desktop", "ourgui", "hardening", "usb-pointer", "usb-hub") and not options.image:
+    if options.only in ("all", "audio-edf", "forth", "media", "desktop", "desktop-development", "ourgui", "hardening", "usb-pointer", "usb-hub") and not options.image:
         parser.error("--image is required for the selected checks")
     if options.edf_seconds and (options.only!="audio-edf" or not 3<=options.edf_seconds<=240):
         parser.error("--edf-seconds requires --only audio-edf and a duration from 3 to 240 seconds")
     OUT = options.output / options.only
     if options.only == "audio-edf":
         audio_edf(options.image,options.edf_seconds)
+    elif options.only == "desktop-modes":
+        for mode in ((800, 600), (1280, 800), (1920, 1080)):
+            OUT = options.output / options.only / f"{mode[0]}x{mode[1]}"
+            run(options.image, options.only, mode)
+    elif options.only == "desktop-development":
+        output = OUT
+        output.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=output) as scratch:
+            disk = Path(scratch) / "desktop.img"
+            format_v7 = runpy.run_path(str(ROOT / "scripts/mkfs-v7.py"))["format_copy"]
+            format_v7(options.image, disk, 32, data_mib=64, path_cow=True)
+            for phase in ("edit", "recover"):
+                OUT = output / phase
+                binary_line = run(disk, options.only, recover=phase == "recover")
+            release_guest = runpy.run_path(str(ROOT / "scripts/test-release-qemu.py"))["ReleaseGuest"]
+            with release_guest(QEMU, KERNEL, disk, 0, output / "reopen.log") as guest:
+                guest.boot(data_expected="/data: OurFS v7")
+                guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
+                guest.expect("appshell", "OurOS EL0 shell")
+                source_digest = hashlib.sha256(b" " + DEV_SOURCE).hexdigest()
+                guest.expect(f"sha256 {DEV_PATH}", re.escape(source_digest + "  " + DEV_PATH))
+                guest.expect("sha256 /data/DEV.ELF", re.escape(binary_line))
+                guest.expect("exit", "App resources restored")
+                guest.poweroff()
+            print("PASS: desktop workspace, power-cut recovery, PTY compile, ELF execution and both SHA-256 hashes after reboot.")
     else:
         run(options.image, options.only)

@@ -10,7 +10,19 @@ struct window {
     uint64_t order;
     int64_t activity;
     bool live,minimized;
+    int workspace_slot;
 };
+struct workspace_entry {
+    struct ui_rect rect;
+    char command[256];
+    int64_t pid;
+    bool minimized;
+};
+static struct {
+    char path[256];
+    struct workspace_entry entries[GUI_WINDOWS];
+    unsigned count;
+} workspace;
 static struct {
     struct window windows[GUI_WINDOWS];
     uint32_t pixels[CANVAS_WIDTH*CANVAS_HEIGHT];
@@ -23,6 +35,89 @@ static struct {
 static const struct ui_rect screen={0,0,CANVAS_WIDTH,CANVAS_HEIGHT};
 
 static int clamp(int n,int min,int max) { return n<min ? min : n>max ? max : n; }
+
+static bool workspace_row(char *line)
+{
+    if (workspace.count==GUI_WINDOWS) { return false; }
+    unsigned value[5];
+    for (unsigned i=0;i<5;++i) {
+        char *space=strchr(line,' ');
+        if (!space) { return false; }
+        *space=0;
+        if (!app_args_uint(line,256,&value[i])) { return false; }
+        line=space+1;
+    }
+    struct app_args args;
+    if (value[2]<48 || value[3]<32 || value[0]+value[2]>CANVAS_WIDTH ||
+        value[1]+value[3]>WORK_HEIGHT || value[4]>1 || *line!='/' ||
+        strlen(line)>=sizeof(workspace.entries[0].command) || !app_args_parse(line,&args)) { return false; }
+    struct workspace_entry *entry=&workspace.entries[workspace.count++];
+    entry->rect=(struct ui_rect){value[0],value[1],value[2],value[3]};
+    entry->minimized=value[4]!=0;
+    strcpy(entry->command,line);
+    return true;
+}
+
+static void workspace_load(void)
+{
+    char data[1536];
+    int64_t fd=uos_open(workspace.path,UOS_READ);
+    if (fd<0) { uos_puts("guicomp: workspace unavailable\n");return; }
+    struct uos_file_info info;
+    bool ok=!uos_fstat(fd,&info) && info.bytes>0 && info.bytes<sizeof(data);
+    for (size_t at=0;ok && at<info.bytes;) {
+        unsigned count=info.bytes-at>512 ? 512 : (unsigned)(info.bytes-at);
+        ok=uos_read(fd,data+at,count)==count;
+        at+=count;
+    }
+    (void)uos_close(fd);
+    if (ok) {
+        data[info.bytes]=0;
+        char *line=data;
+        ok=strlen(data)==info.bytes && !strncmp(data,"OurGUI 1\n",9);
+        line+=9;
+        while (ok && *line) {
+            char *end=strchr(line,'\n');
+            if (!end) { ok=false;break; }
+            *end=0;ok=workspace_row(line);line=end+1;
+        }
+    }
+    if (!ok) { workspace.count=0;uos_puts("guicomp: corrupt workspace ignored\n"); }
+}
+
+static void workspace_start(void)
+{
+    for (unsigned i=0;i<workspace.count;++i) {
+        struct workspace_entry *entry=&workspace.entries[i];
+        struct app_args args;
+        if (!app_args_parse(entry->command,&args)) { continue; }
+        entry->pid=uos_spawn_ex(&args,240,NULL,0);
+        if (entry->pid<=0) {
+            uos_puts("guicomp: cannot start ");uos_puts(args.bytes);uos_puts("\n");
+        }
+    }
+}
+
+static void workspace_save(void)
+{
+    if (!workspace.count) { return; }
+    for (unsigned i=0;i<GUI_WINDOWS;++i) {
+        const struct window *win=&desktop.windows[i];
+        if (!win->live || win->workspace_slot<0) { continue; }
+        struct workspace_entry *entry=&workspace.entries[win->workspace_slot];
+        entry->rect=win->rect;entry->minimized=win->minimized;
+    }
+    char data[1536]="OurGUI 1\n";
+    size_t used=9;
+    for (unsigned i=0;i<workspace.count;++i) {
+        const struct workspace_entry *entry=&workspace.entries[i];
+        int n=snprintf(data+used,sizeof(data)-used,"%d %d %d %d %u %s\n",
+            entry->rect.x,entry->rect.y,entry->rect.w,entry->rect.h,entry->minimized,entry->command);
+        if (n<0 || (size_t)n>=sizeof(data)-used) { return; }
+        used+=(size_t)n;
+    }
+    if (uos_replace(workspace.path,data,used)!=(int64_t)used) { uos_puts("guicomp: workspace save failed\n"); }
+}
 static void reply(unsigned socket,const char *peer,struct gui_message *body)
 {
     struct uos_local_message msg={.data=(uintptr_t)body,.bytes=sizeof(*body),.fd=-1};
@@ -139,10 +234,19 @@ static int open_window(const char *peer,const struct gui_message *request,int fd
     if (map<=0) { return -1; }
     struct window *win=&desktop.windows[slot];
     *win=(struct window){.pixels=(const void *)(uintptr_t)map,.rect={10+(int)slot*34,10+(int)slot*24,118,74},
-        .order=++desktop.sequence,.activity=uos_time_ms(),.live=true};
+        .order=++desktop.sequence,.activity=uos_time_ms(),.live=true,.workspace_slot=-1};
+    for (unsigned i=0;i<workspace.count;++i) {
+        const struct workspace_entry *entry=&workspace.entries[i];
+        char expected[40];
+        snprintf(expected,sizeof(expected),"ourgui.%llu",(unsigned long long)entry->pid);
+        if (entry->pid>0 && !strcmp(expected,peer)) {
+            win->workspace_slot=(int)i;win->rect=entry->rect;win->minimized=entry->minimized;
+            break;
+        }
+    }
     memcpy(win->peer,peer,strlen(peer)+1);
     memcpy(win->title,request->text,sizeof(win->title));win->title[sizeof(win->title)-1]=0;
-    desktop.focus=(int)slot;
+    if (!win->minimized) { desktop.focus=(int)slot; }
     ++desktop.opened;
     unsigned live=count_windows();
     if (live>desktop.peak) { desktop.peak=live; }
@@ -201,6 +305,7 @@ static bool input(unsigned socket,int canvas,struct canvas_input event)
                 unsigned slot=(unsigned)event.x/TAB_WIDTH;
                 struct window *win=&desktop.windows[slot];
                 if (win->live) { win->minimized=false;win->order=++desktop.sequence;desktop.focus=(int)slot; }
+                workspace_save();
                 desktop.buttons=event.buttons;
                 return render(canvas,screen);
             }
@@ -218,7 +323,7 @@ static bool input(unsigned socket,int canvas,struct canvas_input event)
                     if (event.x>=win->rect.x+win->rect.w-10) {
                         struct gui_message close={.version=GUI_VERSION,.op=GUI_INPUT,.event={.kind=CANVAS_KEY,.key=CANVAS_CLOSE}};
                         reply(socket,win->peer,&close);
-                    } else { win->minimized=true;desktop.focus=top(); }
+                    } else { win->minimized=true;desktop.focus=top();workspace_save(); }
                     desktop.buttons=event.buttons;
                     return render(canvas,screen);
                 }
@@ -240,7 +345,7 @@ static bool input(unsigned socket,int canvas,struct canvas_input event)
             }
             repaint=true;
         }
-        if (!pressed) { desktop.drag=-1; }
+        if (!pressed && desktop.drag>=0) { desktop.drag=-1;workspace_save(); }
         desktop.buttons=event.buttons;
     }
     if (desktop.focus>=0 && desktop.drag<0) {
@@ -258,7 +363,9 @@ int app_main(void)
 {
     char option[12];
     bool headless=uos_argc()==2 && uos_arg(1,option,sizeof(option))>0 && !strcmp(option,"check");
-    if (uos_argc()!=1 && !headless) { return 2; }
+    bool restore=uos_argc()==3 && uos_arg(1,option,sizeof(option))>0 && !strcmp(option,"workspace") &&
+        uos_arg(2,workspace.path,sizeof(workspace.path))>0;
+    if (uos_argc()!=1 && !headless && !restore) { return 2; }
     int64_t socket=uos_socket(UOS_AF_UNIX,UOS_SOCK_DGRAM,0),canvas=-1;
     if (socket<0 || uos_bind((unsigned)socket,GUI_SERVER)) { return 1; }
     if (!headless) {
@@ -267,6 +374,7 @@ int app_main(void)
     }
     desktop.focus=desktop.drag=-1;
     bool ok=render((int)canvas,screen);
+    if (ok && restore) { workspace_load();workspace_start(); }
     uos_puts("guicomp: ready\n");
     int64_t deadline=headless ? uos_time_ms()+9000 : INT64_MAX;
     while (ok && uos_time_ms()<deadline && (!headless || desktop.closed<2)) {
@@ -275,6 +383,14 @@ int app_main(void)
         if (ready<0) { break; }
         if (ready) { ok=receive((unsigned)socket,(int)canvas); }
         int64_t now=uos_time_ms();
+        for (unsigned i=0;i<workspace.count;++i) {
+            struct workspace_entry *entry=&workspace.entries[i];
+            struct uos_child_info child;
+            if (entry->pid>0 && !uos_child_poll(entry->pid,&child) && child.finished) {
+                if (uos_wait(entry->pid)) { uos_puts("guicomp: workspace app exited with an error\n"); }
+                entry->pid=0;
+            }
+        }
         for (unsigned i=0;i<GUI_WINDOWS;++i) {
             if (desktop.windows[i].live && now-desktop.windows[i].activity>6000) {
                 close_window((int)i);ok=ok && render((int)canvas,screen);

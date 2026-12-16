@@ -131,3 +131,72 @@ void gui_text_scaled(uint16_t *pixels,unsigned x,unsigned y,const char *text,uin
 {
     ui_text565(pixels,GUI_WIDTH,GUI_HEIGHT,GUI_WIDTH,x,y,text,ink,height);
 }
+
+bool gui_file_dialog(struct gui_client *client,bool save,char path[256])
+{
+    char directory[256]="/data",name[256]="";
+    unsigned index=0,buttons=0;
+    if (save && *path) {
+        const char *slash=strrchr(path,'/');
+        size_t prefix=slash ? (size_t)(slash-path) : 0;
+        if (slash) {
+            if (prefix) { memcpy(directory,path,prefix);directory[prefix]=0; }
+            else { memcpy(directory,"/",2); }
+        } else if (uos_getcwd(directory,sizeof(directory))<0) { return false; }
+        strcpy(name,slash ? slash+1 : path);
+    }
+    for (;;) {
+        struct uos_entry entry={0};
+        bool listed=uos_readdir(directory,index,&entry)==1;
+        memset(client->pixels,0,GUI_BYTES);
+        gui_text_scaled(client->pixels,1,0,save ? "Save file" : "Open file",0xffff,8);
+        gui_text_scaled(client->pixels,1,8,directory,0x9dff,8);
+        gui_text_scaled(client->pixels,1,16,*name ? name : listed ? entry.name : "(empty)",0xffff,8);
+        gui_text_scaled(client->pixels,1,24,"<  >   OK X",0xffe0,8);
+        if (!gui_present(client,(struct ui_rect){0,0,GUI_WIDTH,GUI_HEIGHT})) { return false; }
+        for (;;) {
+            struct canvas_input event;
+            if (!gui_next(client,&event,250)) { continue; }
+            int key=event.key;
+            if (event.kind==CANVAS_POINTER) {
+                bool pushed=(event.buttons&1) && !(buttons&1);
+                buttons=event.buttons;
+                if (!pushed) { continue; }
+                if (event.y>=24) {
+                    key=event.x<12 ? UOS_KEY_UP : event.x<25 ? UOS_KEY_DOWN : event.x<52 ? '\n' : 27;
+                } else if (event.y>=16) { key='\n'; }
+                else { continue; }
+            }
+            if (key==27 || key==CANVAS_CLOSE) { return false; }
+            if (key==UOS_KEY_UP || key==UOS_KEY_DOWN) {
+                if (key==UOS_KEY_UP && index) { --index; }
+                if (key==UOS_KEY_DOWN && listed) {
+                    struct uos_entry next;
+                    if (uos_readdir(directory,index+1,&next)==1) { ++index; }
+                }
+                name[0]=0;
+            } else if (key==UOS_KEY_LEFT) {
+                char *slash=strrchr(directory,'/');
+                slash[slash==directory ? 1 : 0]=0;
+                index=0;name[0]=0;
+            } else if (key=='\n' || key=='\r' || key==UOS_KEY_RIGHT) {
+                char selected[256];
+                const char *leaf=*name ? name : listed ? entry.name : "";
+                if (!*leaf || !strcmp(leaf,".") || !strcmp(leaf,"..") || strchr(leaf,'/')) { continue; }
+                int length=snprintf(selected,sizeof(selected),"%s%s%s",directory,
+                    directory[1] ? "/" : "",leaf);
+                if (length<0 || (size_t)length>=sizeof(selected)) { continue; }
+                if (!*name && entry.type==UOS_DIRECTORY) {
+                    strcpy(directory,selected);index=0;
+                } else if (key!=UOS_KEY_RIGHT) { strcpy(path,selected);return true; }
+            } else if (save) {
+                size_t size=strlen(name);
+                if ((key==8 || key==127) && size) { name[size-1]=0; }
+                else if (key>=32 && key<=126 && key!='/' && size+1<sizeof(name)) {
+                    name[size]=(char)key;name[size+1]=0;
+                }
+            }
+            break;
+        }
+    }
+}

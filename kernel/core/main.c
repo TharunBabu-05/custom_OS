@@ -618,7 +618,12 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     if (fs==FS_OK) { console_write("Root filesystem ready: RAMFS at / (volatile).\n"); }
     else { console_write("Root filesystem unavailable: "); console_write(ramfs_error(fs)); console_write("\n"); }
     if (framebuffer_qemu_ramfb() && mmu_ensure_enabled() && framebuffer_console_start()) {
-        console_write("QEMU ramfb console ready at 1280x800.\n");
+        struct fb_mode mode;
+        console_write("QEMU ramfb console ready");
+        if (framebuffer_device_mode(&mode)) {
+            console_write(" at ");console_u64(mode.width);console_write("x");console_u64(mode.height);
+        }
+        console_write(".\n");
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
         if (qemu_input_start()) { console_write("QEMU virtio input ready.\n"); }
 #endif

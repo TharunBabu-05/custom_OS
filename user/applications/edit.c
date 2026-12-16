@@ -1,5 +1,7 @@
 #include "text_io.h"
 #include "libc.h"
+#include "gui_client.h"
+#include "sha256.h"
 #include <string.h>
 
 enum { EDIT_BYTES=512, COMMAND_BYTES=128 };
@@ -147,7 +149,83 @@ struct screen_doc {
     size_t capacity;
     unsigned width,height;
     const char *status;
+    char checkpoint[256];
+    unsigned char base_hash[32];
+    uint64_t checkpoint_revision;
+    int64_t checkpoint_after;
+    bool missing_source,keep_checkpoint;
 };
+
+struct recovery_header {
+    unsigned char magic[8],origin[32],content[32];
+    uint64_t bytes;
+};
+
+static void sha256_digest(const void *bytes,size_t size,unsigned char digest[32])
+{
+    struct sha256 hash;
+    sha256_init(&hash);sha256_update(&hash,bytes,size);sha256_final(&hash,digest);
+}
+
+static bool recovery_name(struct screen_doc *doc)
+{
+    unsigned char hash[32];
+    char identity[512],cwd[256];
+    const char *path=doc->path;
+    if (*path!='/') {
+        if (uos_getcwd(cwd,sizeof(cwd))<0) { return false; }
+        int n=snprintf(identity,sizeof(identity),"%s%s%s",cwd,!strcmp(cwd,"/") ? "" : "/",path);
+        if (n<0 || (size_t)n>=sizeof(identity)) { return false; }
+        path=identity;
+    }
+    sha256_digest(path,strlen(path),hash);
+    char hex[25];
+    for (unsigned i=0;i<12;++i) {
+        hex[i*2]="0123456789abcdef"[hash[i]>>4];hex[i*2+1]="0123456789abcdef"[hash[i]&15];
+    }
+    hex[24]=0;
+    const char *end=strrchr(path,'/');
+    unsigned prefix=(unsigned)(end-path)+1;
+    if (prefix+sizeof(".edit-")+sizeof(hex)-1>sizeof(doc->checkpoint)) { return false; }
+    memcpy(doc->checkpoint,path,prefix);
+    snprintf(doc->checkpoint+prefix,sizeof(doc->checkpoint)-prefix,".edit-%s",hex);
+    return true;
+}
+
+static void recovery_drop(struct screen_doc *doc)
+{
+    if (*doc->checkpoint) { (void)uos_remove(doc->checkpoint,0); }
+    doc->keep_checkpoint=false;
+}
+
+static void recovery_checkpoint(struct screen_doc *doc,bool force)
+{
+    int64_t now=uos_time_ms();
+    if (doc->keep_checkpoint || !*doc->checkpoint || doc->saved==doc->revision ||
+        doc->checkpoint_revision==doc->revision || (!force && now<doc->checkpoint_after)) { return; }
+    doc->checkpoint_after=now+1000;
+    size_t bytes=sizeof(struct recovery_header)+doc->used;
+    if (bytes>doc->limit) { doc->status="Recovery size limit";return; }
+    int64_t map=uos_mmap(NULL,bytes,UOS_READ|UOS_WRITE,UOS_MAP_ANON|UOS_MAP_PRIVATE,0,0);
+    if (map<=0) { doc->status="Recovery memory unavailable";return; }
+    struct recovery_header *header=(void *)(uintptr_t)map;
+    memcpy(header->magic,"UOEDIT1",8);
+    memcpy(header->origin,doc->base_hash,32);
+    sha256_digest(doc->text,doc->used,header->content);
+    header->bytes=doc->used;
+    memcpy(header+1,doc->text,doc->used);
+    if (uos_replace(doc->checkpoint,header,bytes)==(int64_t)bytes) { doc->checkpoint_revision=doc->revision; }
+    else { doc->status="Recovery checkpoint failed"; }
+    (void)uos_munmap(header,bytes);
+}
+
+static void recovery_saved(struct screen_doc *doc)
+{
+    doc->saved=doc->revision;
+    doc->missing_source=false;
+    sha256_digest(doc->text,doc->used,doc->base_hash);
+    recovery_drop(doc);
+}
 
 static bool screen_reserve(struct screen_doc *doc,size_t used)
 {
@@ -190,6 +268,41 @@ static bool screen_load(struct screen_doc *doc,const char *path)
     }
     doc->used=bytes;
     return true;
+}
+
+static bool recovery_read(struct screen_doc *doc,bool restore,bool *conflict)
+{
+    if (!*doc->checkpoint) { return false; }
+    int64_t fd=uos_open(doc->checkpoint,UOS_READ);
+    if (fd<0) { return false; }
+    struct recovery_header head;
+    struct uos_file_info info;
+    bool ok=!uos_fstat(fd,&info) && uos_read(fd,&head,sizeof(head))==sizeof(head) &&
+        !memcmp(head.magic,"UOEDIT1",8) && head.bytes<=doc->limit &&
+        info.bytes==sizeof(head)+head.bytes;
+    size_t size=ok ? (size_t)head.bytes : 0;
+    int64_t mapping=ok ? uos_mmap(NULL,size ? size : 1,UOS_READ|UOS_WRITE,UOS_MAP_ANON|UOS_MAP_PRIVATE,0,0) : -1;
+    ok=ok && mapping>0;
+    unsigned char *buffer=(void *)(uintptr_t)mapping;
+    for (size_t at=0;ok && at<size;) {
+        size_t count=size-at>512 ? 512 : size-at;
+        ok=uos_read(fd,buffer+at,count)==(int64_t)count;at+=count;
+    }
+    (void)uos_close(fd);
+    if (ok) {
+        unsigned char digest[32];
+        sha256_digest(buffer,size,digest);
+        ok=!memcmp(digest,head.content,sizeof(digest));
+    }
+    if (ok) {
+        *conflict=doc->missing_source || memcmp(doc->base_hash,head.origin,32);
+        if (restore) {
+            ok=screen_reserve(doc,size);
+            if (ok) { memcpy(doc->text,buffer,size);doc->used=size;doc->revision=++doc->sequence; }
+        }
+    }
+    if (mapping>0) { (void)uos_munmap(buffer,size ? size : 1); }
+    return ok;
 }
 
 static size_t screen_line_start(const struct screen_doc *doc,size_t at)
@@ -498,7 +611,30 @@ static struct screen_doc *screen_open(const char *path,unsigned width,unsigned h
     if (!(new_file ? screen_reserve(doc,0) : screen_load(doc,path))) {
         screen_release(doc);return NULL;
     }
+    doc->missing_source=new_file;
+    sha256_digest(doc->text,doc->used,doc->base_hash);
+    (void)recovery_name(doc);
     return doc;
+}
+
+static void terminal_recovery(struct screen_doc *doc)
+{
+    bool conflict=false;
+    if (!recovery_read(doc,false,&conflict)) { return; }
+    doc->status=conflict ? "Source changed/missing. R recover, K keep, D discard" :
+        "Recovery available. R recover, K keep, D discard";
+    if (!screen_draw(doc)) { return; }
+    for (;;) {
+        int64_t key=uos_readkey(1000);
+        if (key=='r' || key=='R') {
+            doc->status=recovery_read(doc,true,&conflict) ? "Recovered unsaved document" : "Recovery read failed";
+            return;
+        }
+        if (key=='d' || key=='D') { recovery_drop(doc);doc->status="Checkpoint discarded";return; }
+        if (key!='k' && key!='K' && key!=27 && key>=0) { continue; }
+        if (key==UOS_ETIMEDOUT) { continue; }
+        doc->keep_checkpoint=true;doc->status="Checkpoint kept";return;
+    }
 }
 
 static bool screen_unsaved(const struct screen_doc *doc)
@@ -538,16 +674,25 @@ static int screen_edit(unsigned first_arg,unsigned argc,const struct uos_termina
         if (i==20 || uos_sleep_ms(10)) { goto done; }
     }
     uos_puts("\033[2J");
+    terminal_recovery(doc);
     while (screen_draw(doc)) {
         int64_t key;
-        do { key=uos_readkey(UOS_KEY_TIMEOUT_MAX_MS); } while (key==UOS_ETIMEDOUT);
+        do {
+            key=uos_readkey(1000);
+            for (struct screen_doc *tab=first;tab;tab=tab->next) { recovery_checkpoint(tab,false); }
+        } while (key==UOS_ETIMEDOUT);
         doc->status=NULL;
         if (key<0) { break; }
-        if (key==24 || key==3 || (key==17 && !screen_unsaved(first))) { result=key==3 ? 130 : 0;break; }
+        if (key==24 || key==3 || (key==17 && !screen_unsaved(first))) {
+            if (key==24) {
+                for (struct screen_doc *tab=first;tab;tab=tab->next) { recovery_drop(tab); }
+            }
+            result=key==3 ? 130 : 0;break;
+        }
         if (key==17) { doc->status="Unsaved changes  ^S Save  ^X Discard"; }
         else if (key==19) {
             if (uos_replace(doc->path,doc->text,doc->used)==(int64_t)doc->used) {
-                doc->saved=doc->revision;doc->status="Saved";
+                recovery_saved(doc);doc->status="Saved";
             } else { doc->status="Save failed"; }
         } else if (key==6 || key==18) { screen_search(doc,key==18); }
         else if (key==26 || key==25) { screen_history(doc,key==25); }
@@ -563,6 +708,7 @@ static int screen_edit(unsigned first_arg,unsigned argc,const struct uos_termina
                 tab=screen_open(name,width,height);
                 if (!tab) { doc->status="Cannot open file";continue; }
                 *tail=tab;tail=&tab->next;
+                terminal_recovery(tab);
             }
             doc=tab;doc->status=doc->path;
         } else if (key==23) {
@@ -575,12 +721,92 @@ static int screen_edit(unsigned first_arg,unsigned argc,const struct uos_termina
             screen_release(doc);
             doc=*link ? *link : first;
         } else { screen_key(doc,key); }
+        recovery_checkpoint(doc,false);
     }
     uos_puts("\033[2J\033[H");
     if (uos_terminal_set_mode((unsigned)mode)) { result=1; }
 done:
     screen_close_all(first);
     return result;
+}
+
+static bool gui_editor_draw(struct gui_client *gui,struct screen_doc *doc)
+{
+    memset(gui->pixels,0,GUI_BYTES);
+    size_t line=screen_line_start(doc,doc->cursor);
+    size_t horizontal=doc->cursor-line>7 ? doc->cursor-line-7 : 0;
+    for (unsigned row=0;row<3 && line<=doc->used;++row) {
+        size_t end=screen_line_end(doc,line);
+        char text[9]={0};
+        for (unsigned i=0;i<8 && line+horizontal+i<end;++i) {
+            unsigned char ch=doc->text[line+horizontal+i];
+            text[i]=ch=='\t' ? ' ' : (char)ch;
+        }
+        gui_text(gui->pixels,0,row*8,text,0xffff);
+        if (!row) {
+            unsigned cursor=(unsigned)(doc->cursor-line-horizontal)*8;
+            for (unsigned i=0;i<8;++i) { gui->pixels[7*GUI_WIDTH+cursor+i]=0xffe0; }
+        }
+        line=end+1;
+    }
+    gui_text_scaled(gui->pixels,1,24,doc->status ? doc->status : "^O ^S ^A ^Q",0x9dff,8);
+    return gui_present(gui,(struct ui_rect){0,0,GUI_WIDTH,GUI_HEIGHT});
+}
+
+static void graphical_recovery(struct gui_client *gui,struct screen_doc *doc)
+{
+    bool conflict=false;
+    if (!recovery_read(doc,false,&conflict)) { return; }
+    memset(gui->pixels,0,GUI_BYTES);
+    gui_text_scaled(gui->pixels,0,0,conflict ? "File changed" : "Recovery found",0xffe0,8);
+    gui_text_scaled(gui->pixels,0,8,"R Recover",0xffff,8);
+    gui_text_scaled(gui->pixels,0,16,"K Keep",0xffff,8);
+    gui_text_scaled(gui->pixels,0,24,"D Discard",0xffff,8);
+    if (!gui_present(gui,(struct ui_rect){0,0,GUI_WIDTH,GUI_HEIGHT})) { return; }
+    struct canvas_input event;
+    for (;;) {
+        if (!gui_next(gui,&event,250) || event.kind!=CANVAS_KEY) { continue; }
+        if (event.key=='r') { (void)recovery_read(doc,true,&conflict);break; }
+        if (event.key=='d') { recovery_drop(doc);break; }
+        if (event.key=='k' || event.key==27 || event.key==CANVAS_CLOSE) { doc->keep_checkpoint=true;break; }
+    }
+}
+
+static int graphical_edit(char path[256])
+{
+    struct gui_client gui;
+    if (!gui_open(&gui,"Editor")) { return 1; }
+    if (!*path && !gui_file_dialog(&gui,false,path)) { gui_close(&gui);return 0; }
+    struct screen_doc *doc=screen_open(path,8,3);
+    if (!doc) { gui_close(&gui);return 1; }
+    graphical_recovery(&gui,doc);
+    bool ok=true;
+    while ((ok=gui_editor_draw(&gui,doc))) {
+        struct canvas_input event;
+        while (!gui_next(&gui,&event,250)) { recovery_checkpoint(doc,false); }
+        if (event.kind!=CANVAS_KEY) { continue; }
+        doc->status=NULL;
+        if (event.key==17 || event.key==CANVAS_CLOSE) { recovery_checkpoint(doc,true);break; }
+        if (event.key==15) {
+            if (doc->saved!=doc->revision) { doc->status="Save first";continue; }
+            if (!gui_file_dialog(&gui,false,path)) { continue; }
+            struct screen_doc *next=screen_open(path,8,3);
+            if (next) { screen_release(doc);doc=next;graphical_recovery(&gui,doc); }
+            else { doc->status="Open failed"; }
+        } else if (event.key==19 || event.key==1) {
+            strcpy(path,doc->path);
+            if (event.key==1 && !gui_file_dialog(&gui,true,path)) { continue; }
+            if (uos_replace(path,doc->text,doc->used)==(int64_t)doc->used) {
+                recovery_saved(doc);strcpy(doc->path,path);doc->checkpoint[0]=0;
+                (void)recovery_name(doc);doc->status="Saved";
+            } else { doc->status="Save failed"; }
+        } else if (event.key==26 || event.key==25) {
+            screen_history(doc,event.key==25);
+        } else { screen_key(doc,event.key=='\r' ? '\n' : event.key); }
+        recovery_checkpoint(doc,false);
+    }
+    screen_release(doc);gui_close(&gui);
+    return ok ? 0 : 1;
 }
 
 int app_main(void)
@@ -591,6 +817,11 @@ int app_main(void)
     unsigned first=1;
     bool screen=true;
     if (argc>=2 && uos_arg(1,option,sizeof(option))>0) {
+        if (text_equal(option,"--gui") && argc<=3) {
+            path[0]=0;
+            if (argc==3 && uos_arg(2,path,sizeof(path))<=0) { return 2; }
+            return graphical_edit(path);
+        }
         if (text_equal(option,"-l")) { screen=false;first=2; }
         else if (text_equal(option,"-v")) { first=2; }
     }

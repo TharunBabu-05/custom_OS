@@ -119,6 +119,37 @@ to resize it. Resize updates the PTY dimensions and delivers `SIGWINCH`.
 Use `Alt+Tab` or `Alt+Shift+Tab` to move focus between terminals. The compositor
 repaints dirty rectangles for text, pointer motion, window changes, and new app
 frames. `desktop stats` reports the frame and pixel totals in monitor preview mode.
+
+### OurGUI workspaces and editor recovery
+
+Start the graphical shell with `desktop`, then run
+`bg 240 /boot/GUICOMP.ELF workspace /data/desktop.workspace` from a desktop
+terminal. Enable writes to `/data` before starting the session if the volume
+mounted read-only. A workspace can contain up to four launch entries:
+
+```text
+OurGUI 1
+20 15 120 74 0 /boot/EDIT.ELF --gui /data/dev.c
+130 35 110 92 0 /boot/UFM.ELF --gui /data
+```
+
+Each line contains canvas x, y, width, height, minimized state (0 or 1), and an
+absolute executable path with optional arguments. Moving, resizing, minimizing,
+or restoring a workspace window updates that record. Applications launched
+outside the workspace file open as ordinary windows.
+
+`edit --gui` and `imgview --gui` open the file chooser. Use the up and down
+arrows or on-screen arrows to browse, Left to go to the parent, Enter or OK to
+confirm, and Escape or X to cancel. In the editor, Ctrl+O opens the chooser,
+Ctrl+S saves, and Ctrl+A opens Save As. The editor stores unsaved changes in a
+separate checkpoint alongside the document. Reopen the original path to
+recover, keep, or discard the checkpoint. If the underlying file changed or
+was renamed, the editor reports the conflict and lets you decide whether to
+recover. The checkpoint includes a small header, so a document at the
+filesystem's maximum file size can exceed the checkpoint limit.
+
+QEMU can select ramfb dimensions with `ouros.ramfb=800x600` or
+`ouros.ramfb=1920x1080`. The default is 1280×800.
 Open **Files** on the taskbar to browse directories and preview
 ASCII text, PNG, and BMP. `desktop wallpaper PATH` loads a wallpaper and
 `desktop wallpaper off` restores the default background.

@@ -73,7 +73,21 @@ bool qemu_ramfb_init(const void *dtb,size_t bytes,struct memory_map *map,struct 
     const uintptr_t base=0x09020000;
     unsigned item=ramfb_item(base);
     if (!item) { return false; }
-    struct fb_mode mode={.width=1280,.height=800,.stride=1280*4,.size=1280*800*4,.format=FB_XRGB8888};
+    struct fb_mode mode={.width=1280,.height=800,.format=FB_XRGB8888};
+    if (dt_property(dtb,bytes,"/chosen","bootargs",&p,&length)) {
+        for (unsigned start=0;start<length;) {
+            unsigned end=start;
+            while (end<length && p[end] && p[end]!=' ' && p[end]!='\t') { ++end; }
+            static const char small[]="ouros.ramfb=800x600",large[]="ouros.ramfb=1920x1080";
+            if (end-start==sizeof(small)-1 && crypto_equal(p+start,small,sizeof(small)-1)) {
+                mode.width=800;mode.height=600;
+            } else if (end-start==sizeof(large)-1 && crypto_equal(p+start,large,sizeof(large)-1)) {
+                mode.width=1920;mode.height=1080;
+            }
+            start=end+1;
+        }
+    }
+    mode.stride=mode.width*4;mode.size=(uint64_t)mode.stride*mode.height;
     for (unsigned bank=0;bank<map->ram_count;++bank) {
         struct memory_range range=map->ram[bank];
         uint64_t top=(range.base+range.size)&~(PAGE_SIZE-1);
