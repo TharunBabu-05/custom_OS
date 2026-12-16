@@ -79,7 +79,7 @@ def dns_peer():
             mode = state["mode"]
             address = None
             if qtype == 1 and mode != "v6":
-                address = socket.inet_aton("10.0.2.2")
+                address = socket.inet_aton("10.0.2.99" if mode == "unreachable" else "10.0.2.2")
             elif qtype == 28 and mode != "v4":
                 address = socket.inet_pton(socket.AF_INET6, "fec0::2" if mode == "v6" else "fec0::dead")
             record = b"\xc0\x0c" + struct.pack("!HHIH", qtype, 1, 5, len(address)) + address if address else b""
@@ -344,6 +344,13 @@ def verify(fixture, certs, dns_only=False):
                 guest.check(command, f"OurOS reference HTTPS {suite}", 14)
                 status(guest)
                 assert time.monotonic()-start<12, mode
+            state["mode"] = "unreachable"
+            start = time.monotonic()
+            guest.check(f"appterm 12 /boot/HTTPGET.ELF dns:10.0.2.2:{resolver} {v4} fixture.test /check 1 /boot/{anchor}",
+                        "state=exited code=1", 11)
+            guest.wait("App resources restored")
+            assert time.monotonic()-start<11
+            print("PASS: both address families failed within the hostname connection deadline.")
             assert state["udp"]==state["tcp"] and state["tcp"]>=9, state
             guest.check("appterm 8 /boot/TCPSRV.ELF 7018 4", "listening on port 7018")
             with socket.create_connection(("127.0.0.1", host_port), timeout=2) as client:

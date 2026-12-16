@@ -147,6 +147,24 @@ isolated OurFS v7 scratch image and keeps the supplied fixture intact.
 Run entirely on local QEMU peers. Keep fixture keys and host credentials out of
 committed evidence.
 
+- `svc roll OLD CANDIDATE PORT ELF [arguments]` stages a named successor on
+  the same IPv4 port. Binding a numbered TCP listener marks readiness. The
+  supervisor publishes it atomically at the next service refresh. A failed or
+  timed-out startup leaves the current listener in place. Existing accepted
+  connections keep their original service and deadlines. Inspect the candidate
+  with `svc status CANDIDATE`.
+- Hostname connections retain the caller's absolute deadline and TLS hostname.
+  IPv6 gets a short head start. The IPv4 candidate can connect while IPv6
+  remains pending, and the client closes the unused socket.
+- `uos_nfd_tcp_listen_config` bounds concurrent admissions and advertised
+  receive space. It divides the receive budget between connection slots.
+  `UHTTPD.ELF` accepts `limits=CONNECTIONS:BYTES` in its optional argument.
+- `scripts/test-network-services.py` writes a local PCAP and a JSON report
+  containing guest counter deltas, wire counters, SYN options, retries, timing
+  and hashes. It also verifies the signed HTTPS and SSH packages and their
+  configuration after reboot, using stock clients and scratch-only keys.
+  The test relaunches the installed listener configurations on each boot.
+
 ## Batch 32 · Desktop and developer workflows
 
 | ID | Task | Acceptance |

@@ -714,7 +714,8 @@ static int64_t numbered_open(struct process *p,uint64_t address,uint64_t bytes,u
 
 static int64_t numbered_object_open(struct process *p,uint64_t operation,uint64_t arg,uint64_t bytes,uint64_t pid)
 {
-    if (operation>=UOS_NFD_UDP_OPEN && operation<=UOS_NFD_TCP_ACCEPT &&
+    if (((operation>=UOS_NFD_UDP_OPEN && operation<=UOS_NFD_TCP_ACCEPT) ||
+         operation==UOS_NFD_TCP_LISTEN_CONFIG) &&
         !(p->permissions&UOS_ALLOW_NETWORK)) { return UOS_EACCES; }
     unsigned slot=numbered_free(p);
     if (slot==UOS_NUMBERED_FD_MAX) { return UOS_ENOSPC; }
@@ -739,8 +740,12 @@ static int64_t numbered_object_open(struct process *p,uint64_t operation,uint64_
         return numbered_install_object(p,slot,FD_TCP,tcp_open(owner,&peer,proc_ticks_ms(timer_ticks(),timer_frequency())),owner);
     }
     case UOS_NFD_TCP_LISTEN:
-        if (!arg || arg>65535) { return UOS_ERROR; }
-        return numbered_install_object(p,slot,FD_TCP_LISTENER,tcp_listen(owner,(uint16_t)arg),owner);
+        bytes=pid=0;
+        /* fall through */
+    case UOS_NFD_TCP_LISTEN_CONFIG:
+        if (!arg || arg>65535 || bytes>UINT32_MAX || pid>UINT32_MAX) { return UOS_ERROR; }
+        return numbered_install_object(p,slot,FD_TCP_LISTENER,
+            proc_service_listen(p,(unsigned)arg,(unsigned)bytes,(unsigned)pid),owner);
     case UOS_NFD_TCP_ACCEPT:
         if (arg>=UOS_NUMBERED_FD_MAX || p->numbered[arg].kind!=FD_TCP_LISTENER) { return UOS_EBADF; }
         owner=proc_fd_owner(p,p->numbered[arg]);
@@ -946,7 +951,7 @@ int64_t proc_numbered_control(struct process *p,const struct exception_frame *f)
     if (operation==UOS_NFD_PIPE || operation==UOS_NFD_PTY) { return numbered_pair(p,slot,arg,operation==UOS_NFD_PTY); }
     if ((operation>=UOS_NFD_UDP_OPEN && operation<=UOS_NFD_TCP_ACCEPT) || operation==UOS_NFD_TIMER_OPEN ||
         (operation>=UOS_NFD_PORT_LISTEN && operation<=UOS_NFD_PORT_ACCEPT) ||
-        operation==UOS_NFD_SOCKET || operation==UOS_NFD_ACCEPT) {
+        operation==UOS_NFD_SOCKET || operation==UOS_NFD_ACCEPT || operation==UOS_NFD_TCP_LISTEN_CONFIG) {
         return numbered_object_open(p,operation,slot,arg,flags);
     }
     if (slot>=UOS_NUMBERED_FD_MAX || !p->numbered[slot].kind) { return UOS_EBADF; }

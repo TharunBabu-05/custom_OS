@@ -51,6 +51,8 @@ size_t tcp_segment_encode(const struct tcp_packet *,void *,size_t);
 bool tcp_set_gateway(const unsigned char gateway[4]);
 /* Passive open: a listening port and accepted connections. */
 int64_t tcp_listen(uint64_t owner,uint16_t port);
+int64_t tcp_listen_config(uint64_t owner,uint16_t port,unsigned connections,unsigned bytes,uint64_t predecessor);
+bool tcp_publish_listener(uint64_t owner,uint64_t predecessor,uint16_t port,uint64_t now);
 int64_t tcp_accept(uint64_t owner,uint64_t listener);
 int64_t tcp_status(uint64_t owner,uint64_t handle);
 int64_t tcp_write(uint64_t owner,uint64_t handle,const void *,size_t);

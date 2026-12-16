@@ -274,6 +274,36 @@ static void passive(void)
     tcp_close_owner(1,14);
     tcp_link_down();assert(!tcp_open_count());
 }
+static void listener_quota(void)
+{
+    assert(tcp_link_up(local_mac,local_ip,mask,secret));
+    int64_t limited=tcp_listen_config(1,8080,1,512,0),other=tcp_listen(2,8081);
+    assert(limited>0 && other>0);
+    port=8080;
+    segment(TCP_SYN,100,0,4096,NULL,0,false);
+    tick(1);
+    assert(last.flags==(TCP_SYN|TCP_ACK) && last.window==512);
+    uint32_t ack=last.seq+1;
+    segment(TCP_ACK,101,ack,4096,NULL,0,false);
+    int64_t connection=tcp_accept(1,limited);
+    assert(connection>0);
+    char data[512]={0};
+    segment(TCP_ACK,101,ack,4096,data,sizeof(data),false);
+    tick(2);
+    assert(last.window==0 && last.ack==101+sizeof(data));
+    segment(TCP_ACK,613,ack,4096,"x",1,false);
+    tick(3);
+    assert(last.window==0 && last.ack==613);
+    assert(tcp_read(1,connection,data,sizeof(data))==sizeof(data));
+    tick(4);
+    assert(last.window==512);
+    port=8081;
+    segment(TCP_SYN,101,0,4096,NULL,0,false);
+    tick(5);
+    assert(last.local_port==8081 && last.window==4096);
+    tcp_link_down();
+}
+
 static void passive_peer_first_close(void)
 {
     assert(tcp_link_up(local_mac,local_ip,mask,secret));
@@ -403,6 +433,7 @@ int main(void)
     large_window();
     newreno_and_sack();
     passive();
+    listener_quota();
     passive_peer_first_close();
     routed();
     puts("PASS: TCP handshake, lost SYN/data, partial ACK, reordering, duplicate/overlap, sequence wrap, FIN, reset, timeout and ownership.");

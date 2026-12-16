@@ -149,6 +149,9 @@ static inline int64_t uos_nfd_tcp_open(const struct uos_tcp_peer *peer)
 { return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_TCP_OPEN,(uintptr_t)peer); }
 static inline int64_t uos_nfd_tcp_listen(unsigned port)
 { return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_TCP_LISTEN,port); }
+/* Reserve an equal receive window for each admitted connection. */
+static inline int64_t uos_nfd_tcp_listen_config(unsigned port,unsigned connections,unsigned receive_bytes)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_TCP_LISTEN_CONFIG,port,connections,receive_bytes); }
 static inline int64_t uos_nfd_tcp_accept(unsigned fd)
 { return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_TCP_ACCEPT,fd); }
 static inline int64_t uos_nfd_tcp_shutdown_write(unsigned fd)

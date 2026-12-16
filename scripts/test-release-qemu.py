@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ReleaseGuest:
     def __init__(self, qemu, kernel, disk, port, log, *, nvme_disk=None, append="ouros.startup=monitor ouros.bootslot=auto",
-                 command=None, block_debug=None, smp=1):
+                 command=None, block_debug=None, smp=1, network_args=None, extra_forwards=()):
         self.log = log
         self.booting = True
         self.output = queue.Queue()
@@ -34,6 +34,8 @@ class ReleaseGuest:
         self.stderr = log.with_suffix(".stderr.log").open("wb")
         if command is None:
             backing = f"blkdebug:{block_debug}:{disk}" if block_debug is not None else disk
+            forwards = ((port, 7018),) + tuple(extra_forwards) if port else tuple(extra_forwards)
+            network = "user,id=lan" + "".join(f",hostfwd=tcp:127.0.0.1:{host}-:{guest}" for host, guest in forwards)
             command = [
                 str(qemu), "-machine", "virt-9.2,virtualization=on,secure=off",
                 "-cpu", "cortex-a76", "-accel", "tcg", "-m", "256", "-smp", str(smp),
@@ -41,11 +43,13 @@ class ReleaseGuest:
                 "-kernel", str(kernel), "-append", append,
                 "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device",
                 "-device", "virtio-net-device,netdev=lan",
-                "-netdev", f"user,id=lan,hostfwd=tcp:127.0.0.1:{port}-:7018" if port else "user,id=lan",
+                "-netdev", network,
                 "-device", "qemu-xhci,id=xhci,p3=0",
                 "-drive", f"file={backing},if=none,format=raw,id=disk",
                 "-device", "usb-storage,bus=xhci.0,drive=disk",
             ]
+            if network_args:
+                command.extend(network_args)
         if nvme_disk is not None:
             command.extend([
                 "-drive", f"file={nvme_disk},if=none,format=raw,id=nv0",

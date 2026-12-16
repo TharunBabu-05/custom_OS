@@ -52,6 +52,16 @@ static void service_command(const char *p)
     space(&p);
     if (!*p) { process_service_info(NULL);return; }
     if (word(&p,action,sizeof(action))!=1) { goto usage; }
+    if (same(action,"roll")) {
+        char old[SERVICE_NAME_MAX+1],port_text[6];
+        unsigned port;
+        struct app_args args;
+        if (word(&p,old,sizeof(old))!=1 || word(&p,name,sizeof(name))!=1 ||
+            word(&p,port_text,sizeof(port_text))!=1 || !app_args_uint(port_text,65535,&port) ||
+            !app_args_parse(p,&args)) { goto usage; }
+        console_write(process_service_roll(old,name,port,&args) ? "Service rollout staged.\n" : "Service rollout refused.\n");
+        return;
+    }
     if (same(action,"start")) {
         const char *label=NULL,*requires=NULL;
         char dependency[SERVICE_NAME_MAX+1];
@@ -90,6 +100,7 @@ static void service_command(const char *p)
     }
 usage:
     console_write("Usage: svc | svc list | svc status|stop|restart|forget [NAME]\n"
+                  "       svc roll OLD CANDIDATE PORT ELF [arguments]\n"
                   "       svc start [-n NAME [-d DEPENDENCY]] [-m MASK] ELF [arguments]\n");
 }
 static void capacity_command(const char *arguments)

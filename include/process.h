@@ -46,6 +46,7 @@ bool process_service_start_limited(const struct app_args *args,const char *name,
                                    const struct process_service_limits *limits);
 bool process_service_start(const struct app_args *args,const char *name,const char *dependency,unsigned permissions);
 bool process_service_restart(const char *name);
+bool process_service_roll(const char *old,const char *candidate,unsigned port,const struct app_args *);
 void process_service_stop(const char *name);
 bool process_service_forget(const char *name);
 void process_service_info(const char *name);

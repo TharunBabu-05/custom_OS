@@ -133,11 +133,55 @@ static bool dns_lookup(struct uos_udp_peer server,const char *name,unsigned type
     return true;
 }
 
-static bool connect_v6(struct tls_net *net,const uint8_t ip[16],unsigned port,int64_t limit,int64_t deadline)
+static int64_t open_v6(const uint8_t ip[16],unsigned port)
 {
     struct uos_ipv6_peer peer={.port=(uint16_t)port};
     memcpy(peer.address,ip,16);
-    return connect_socket(net,uos_ipv6_socket(UOS_IPV6_TCP_OPEN,&peer),limit,deadline);
+    return uos_ipv6_socket(UOS_IPV6_TCP_OPEN,&peer);
+}
+
+static int64_t bounded_phase(int64_t limit,unsigned max_ms,unsigned divisor)
+{
+    int64_t now=uos_time_ms(),span=(limit-now)/divisor;
+    return span<=0 ? now : now+(span<max_ms ? span : max_ms);
+}
+
+static void abandon_connect(int64_t socket)
+{
+    if (socket>0) { (void)uos_call2(UOS_SYS_TCP_CLOSE,(uint64_t)socket,UOS_TCP_CLOSE_ABORT); }
+}
+
+static bool finish_hostname(struct tls_net *net,int64_t sockets[2],int64_t limit,int64_t deadline)
+{
+    net->error=UOS_ENOENT;
+    for (;;) {
+        struct uos_event events[2];
+        unsigned count=0;
+        int64_t now=uos_time_ms();
+        if (now<0 || now>=limit) { net->error=now<0 ? now : UOS_ETIMEDOUT;break; }
+        for (unsigned i=0;i<2;++i) {
+            if (sockets[i]<=0) {
+                if (sockets[i]<0) { net->error=sockets[i];sockets[i]=0; }
+                continue;
+            }
+            int64_t status=uos_tcp_status((uint64_t)sockets[i]);
+            if (!status) {
+                net->socket=(uint64_t)sockets[i];
+                net->deadline=deadline;net->error=0;
+                abandon_connect(sockets[1-i]);
+                return true;
+            }
+            if (status!=UOS_EAGAIN) {
+                net->error=status;abandon_connect(sockets[i]);sockets[i]=0;
+            } else { events[count++]=(struct uos_event){.object=(uint64_t)sockets[i],
+                        .source=UOS_EVENT_TCP,.events=UOS_EVENT_WRITE}; }
+        }
+        if (!count) { break; }
+        int64_t result=uos_event_wait(events,count,(unsigned)(limit-now));
+        if (result<0) { net->error=result;break; }
+    }
+    abandon_connect(sockets[0]);abandon_connect(sockets[1]);
+    return false;
 }
 
 bool tls_net_connect(struct tls_net *net,const char *address,const char *host,unsigned port,int64_t deadline)
@@ -146,7 +190,7 @@ bool tls_net_connect(struct tls_net *net,const char *address,const char *host,un
     if (limit>deadline) { limit=deadline; }
     if (now<0 || now>=limit || !port || port>65535) { return false; }
     uint8_t ip[16];
-    if (ipv6_parse(address,ip)) { return connect_v6(net,ip,port,limit,deadline); }
+    if (ipv6_parse(address,ip)) { return connect_socket(net,open_v6(ip,port),limit,deadline); }
     struct uos_tcp_peer peer={.port=(uint16_t)port};
     char number[6];size_t at=sizeof(number)-1;
     number[at]=0;
@@ -165,15 +209,19 @@ bool tls_net_connect(struct tls_net *net,const char *address,const char *host,un
     if (!tls_net_peer(server_ip,*sep ? sep+1 : "53",&resolver)) { return false; }
     struct uos_udp_peer dns={.port=resolver.port};
     memcpy(dns.ipv4,resolver.ipv4,4);
-    int64_t phase=now+2500;
-    if (dns_lookup(dns,host,DNS_AAAA,ip,phase<limit ? phase : limit)) {
-        phase=uos_time_ms()+1000;
-        if (connect_v6(net,ip,port,phase<limit ? phase : limit,deadline)) { return true; }
+    int64_t sockets[2]={0};
+    if (dns_lookup(dns,host,DNS_AAAA,ip,bounded_phase(limit,1500,3))) {
+        sockets[0]=open_v6(ip,port);
+        if (sockets[0]>0 && tcp_wait_connected((uint64_t)sockets[0],bounded_phase(limit,250,4))==0) {
+            net->socket=(uint64_t)sockets[0];net->deadline=deadline;net->error=0;
+            return true;
+        }
     }
-    phase=uos_time_ms()+2500;
-    if (!dns_lookup(dns,host,DNS_A,ip,phase<limit ? phase : limit)) { net->error=UOS_ENOENT;return false; }
-    memcpy(peer.ipv4,ip,4);
-    return connect_socket(net,uos_tcp_open(&peer),limit,deadline);
+    if (dns_lookup(dns,host,DNS_A,ip,bounded_phase(limit,2500,2))) {
+        memcpy(peer.ipv4,ip,4);
+        sockets[1]=uos_tcp_open(&peer);
+    }
+    return finish_hostname(net,sockets,limit,deadline);
 }
 
 struct tls13_io tls_net_io(struct tls_net *net)

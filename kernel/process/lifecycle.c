@@ -612,6 +612,16 @@ void proc_service_refresh(uint64_t now)
 {
     for (struct supervised_service *s=proc_services;s;s=s->next) {
         if (!s->enabled) { continue; }
+        if (s->roll_state==1) {
+            if (proc_live(s->task) && tcp_publish_listener(proc_numbered_owner(s->task->owner),
+                    s->roll_owner,(uint16_t)s->roll_port,proc_ticks_ms(now,timer_frequency()))) {
+                s->roll_state=2;
+            } else if (!proc_live(s->task) || (int64_t)(now-s->roll_deadline)>=0) {
+                s->roll_state=3;
+                service_disable(s);
+                continue;
+            }
+        }
         if (!irq_timer_running()) {
             if (proc_live(s->task)) { proc_stop_process(s->task,FAULTED,126,0); }
             if (s->task) { service_collect(s); }
@@ -1199,6 +1209,36 @@ bool process_service_start(const struct app_args *args,const char *name,const ch
     return process_service_start_limited(args,name,dependency,&limits);
 }
 
+int64_t proc_service_listen(struct process *p,unsigned port,unsigned connections,unsigned bytes)
+{
+    uint64_t predecessor=0;
+    if (p->slot>=SERVICE_SLOT_BASE) {
+        for (const struct supervised_service *s=proc_services;s;s=s->next) {
+            if (s->task!=p || s->roll_state!=1) { continue; }
+            if (port!=s->roll_port) { return UOS_EACCES; }
+            predecessor=s->roll_owner;
+            break;
+        }
+    }
+    return tcp_listen_config(proc_numbered_owner(p->owner),(uint16_t)port,connections,bytes,predecessor);
+}
+
+bool process_service_roll(const char *old,const char *candidate,unsigned port,const struct app_args *args)
+{
+    const struct supervised_service *s=service_find(old);
+    if (!s || !s->enabled || !proc_live(s->task) || !port || port>65535) { return false; }
+    const struct process_service_limits limits={.uid=s->uid,.gid=s->gid,.pages=s->page_limit,
+        .permissions=s->permissions};
+    const uint64_t owner=proc_numbered_owner(s->task->owner);
+    if (!process_service_start_limited(args,candidate,s->dependency,&limits)) { return false; }
+    struct supervised_service *next=service_find(candidate);
+    next->roll_owner=owner;
+    next->roll_port=port;
+    next->roll_deadline=proc_wait_until(2000);
+    next->roll_state=1;
+    return true;
+}
+
 bool process_service_restart(const char *name)
 {
     struct supervised_service *s=service_find(name ? name : "default");
@@ -1268,6 +1308,10 @@ static void service_print(const struct supervised_service *s,bool named)
     }
     if (named || s->permissions!=UOS_POLICY_ALL) {
         console_write(" permissions=");console_u64(s->permissions);
+    }
+    if (s->roll_state) {
+        console_write(" rollout=");
+        console_write(s->roll_state==1 ? "pending" : s->roll_state==2 ? "published" : "failed");
     }
     console_write("\n");
 }

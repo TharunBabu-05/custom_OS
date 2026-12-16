@@ -369,6 +369,8 @@ jobs:
           python scripts/test-distributed-qemu.py --image $image --fixtures build/handoff-test/distributed-fixtures --only multicast
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-tls13-stream.ps1 -HostCompiler $env:OUROS_HOST_CC -Qemu
+          python scripts/test-network-services.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-ssh-interop.py --host-compiler $env:OUROS_HOST_CC --qemu --qemu-logs build/handoff-test/ssh-interop
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-cluster.ps1 -Image $image -Fixtures build/handoff-test/distributed-fixtures
@@ -396,6 +398,9 @@ jobs:
             build/handoff-test/io-pressure-*/*.log
             build/handoff-test/io-pressure-*/mixed-load.json
             build/handoff-test/ssh-interop/*.log
+            build/handoff-test/network-services/*.log
+            build/handoff-test/network-services/*.pcap
+            build/handoff-test/network-services/network-regression.json
             build/handoff-test/release-qemu/**/*.log
             build/handoff-test/v7-workload/**/*.log
             build/handoff-test/v7-scale/**/*.log

@@ -90,7 +90,8 @@ static const char *mime(const char *path)
 static bool static_file(struct http1_io *io,const char *path,bool close)
 {
     if (!strcmp(path,"/")) { path="/index.html"; }
-    int64_t file=uos_call(UOS_SYS_VFS_CONTROL,UOS_VFS_OPEN_BENEATH,(uintptr_t)path,strlen(path),server.data_root,0,0);
+    int64_t file=uos_call(UOS_SYS_VFS_CONTROL,UOS_VFS_OPEN_BENEATH,(uintptr_t)path,strlen(path),
+                          server.data_root,UOS_VFS_PUBLIC_PATH,0);
     struct uos_file_info info;
     bool present=file>=0 && !uos_fstat((uint64_t)file,&info) && info.bytes<=HTTP1_BODY_MAX;
     bool ok=header(io,present ? "200 OK" : "404 Not Found",mime(path),present ? (size_t)info.bytes : 0,close);
@@ -233,8 +234,8 @@ static int worker(unsigned listener)
 }
 int app_main(void)
 {
-    char mode[12],port[12],duration[12],root[12],identity[DEV_PATH];
-    unsigned argc=uos_argc(),number,seconds;
+    char mode[12],port[12],duration[12],root[12],identity[DEV_PATH]={0};
+    unsigned argc=uos_argc(),number,seconds,connections=0,receive_bytes=0;
     bool parsed=argc>=5 && uos_arg(1,mode,sizeof(mode))>0 &&
         (!strcmp(mode,"http") || !strcmp(mode,"https")) &&
         uos_arg(2,port,sizeof(port))>0 && text_count(port,65535,&number) && number>=1024 &&
@@ -244,9 +245,17 @@ int app_main(void)
     server.secure=!strcmp(mode,"https");server.data_root=!strcmp(root,"/data");
     unsigned expected=server.secure ? 6 : 5;
     if (argc!=expected && argc!=expected+1) { goto usage; }
-    if (argc==expected+1 &&
-        (uos_arg(expected,server.cgi,sizeof(server.cgi))<=0 || strncmp(server.cgi,"/boot/",6) ||
-         !server.cgi[6] || strchr(server.cgi+6,'/'))) { goto usage; }
+    if (argc==expected+1) {
+        if (uos_arg(expected,server.cgi,sizeof(server.cgi))<=0) { goto usage; }
+        if (!strncmp(server.cgi,"limits=",7)) {
+            char *split=strchr(server.cgi+7,':');
+            if (!split) { goto usage; }
+            *split=0;
+            if (!text_count(server.cgi+7,3,&connections) || !connections ||
+                !text_count(split+1,393216,&receive_bytes) || !receive_bytes) { goto usage; }
+            server.cgi[0]=0;
+        } else if (strncmp(server.cgi,"/boot/",6) || !server.cgi[6] || strchr(server.cgi+6,'/')) { goto usage; }
+    }
     if (server.secure) {
         bool identity_ok=uos_arg(5,identity,sizeof(identity))>0;
         char *separator=identity_ok ? strchr(identity,':') : NULL;
@@ -254,22 +263,31 @@ int app_main(void)
             *separator=0;
             identity_ok=tls_net_identity_load(&server.credentials,identity,separator+1);
         } else {
-            identity_ok=identity_ok && !strncmp(identity,server.data_root ? "/boot/" : "/data/",6) &&
-                !strchr(identity+6,'/') && tls_net_identity_bundle(&server.credentials,identity);
+            const char *prefix=!strncmp(identity,"/data/.tls/",11) ? "/data/.tls/" :
+                server.data_root ? "/boot/" : "/data/";
+            size_t length=strlen(prefix);
+            identity_ok=identity_ok && !strncmp(identity,prefix,length) && identity[length] &&
+                !strchr(identity+length,'/') && tls_net_identity_bundle(&server.credentials,identity);
         }
         if (!identity_ok) { uos_puts("uhttpd: invalid TLS identity or key within document root\n");return 1; }
     }
-    int64_t listener=uos_nfd_tcp_listen(number);
+    int64_t listener=uos_nfd_tcp_listen_config(number,connections,receive_bytes);
     if (listener<0) { uos_puts("uhttpd: cannot listen\n");return 1; }
     server.deadline=uos_time_ms()+seconds*1000;
     int64_t pid=uos_fork();
+    if (pid==UOS_EACCES) {
+        printf("uhttpd: %s port=%u workers=1\n",mode,number);
+        int rc=worker((unsigned)listener);
+        crypto_wipe(server.credentials.key,sizeof(server.credentials.key));
+        return rc;
+    }
     if (pid<0) { (void)uos_nfd_close((unsigned)listener);return 1; }
     if (pid>0) { printf("uhttpd: %s port=%u workers=2\n",mode,number); }
     int rc=worker((unsigned)listener);
     if (pid>0 && uos_wait((uint64_t)pid)) { rc=1; }
     crypto_wipe(server.credentials.key,sizeof(server.credentials.key));return rc;
 usage:
-    uos_puts("Usage: uhttpd http PORT /boot|/data SECONDS [CGI-ELF]\n"
-             "       uhttpd https PORT /boot|/data SECONDS IDENTITY|CERT:@KEY [CGI-ELF]\n");
+    uos_puts("Usage: uhttpd http PORT /boot|/data SECONDS [CGI-ELF|limits=CONNECTIONS:BYTES]\n"
+             "       uhttpd https PORT /boot|/data SECONDS IDENTITY|CERT:@KEY [CGI-ELF|limits=CONNECTIONS:BYTES]\n");
     return 2;
 }

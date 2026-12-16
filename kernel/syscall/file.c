@@ -178,7 +178,7 @@ static int64_t vfs_control(struct process *p,const struct exception_frame *f)
     if (op==UOS_VFS_PIVOT_ROOT) { return arg || bytes ? UOS_ERROR : pivot_root(p,source); }
     if (op==UOS_VFS_OPEN_BENEATH) {
         if (process_root(p)) { return UOS_EACCES; }
-        if (arg>1 || bytes || source[0]!='/') { return UOS_ERROR; }
+        if (arg>1 || bytes>UOS_VFS_PUBLIC_PATH || source[0]!='/') { return UOS_ERROR; }
         const char *root=arg ? "/data" : "/boot";
         size_t prefix=proc_length(root);
         if (prefix+size>=sizeof(absolute)) { return UOS_ERROR; }
@@ -188,6 +188,11 @@ static int64_t vfs_control(struct process *p,const struct exception_frame *f)
         enum fs_result result=vfs_resolve("/",full,absolute,&directory);
         if (result!=FS_OK) { return proc_numbered_error(result); }
         if (directory || !proc_ancestor(root,absolute)) { return UOS_EACCES; }
+        if (bytes==UOS_VFS_PUBLIC_PATH) {
+            for (const char *part=absolute+prefix;*part;++part) {
+                if (*part=='/' && part[1]=='.') { return UOS_EACCES; }
+            }
+        }
         uint64_t handle;
         result=kfile_open(p->owner,"/",absolute,KFILE_READ,&handle);
         return result==FS_OK ? (int64_t)handle : proc_numbered_error(result);
