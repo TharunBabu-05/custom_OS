@@ -79,7 +79,7 @@ def catalogs(work, outputs):
 
 
 def run_target(arch, disk, logs, config_written):
-    with CROSS["start"](arch,disk,logs / f"{arch}.log") as guest:
+    with CROSS["start"](arch,disk,logs / f"{arch}.log",serial_socket=True) as guest:
         CROSS["shell"](guest,arch,True)
         if config_written:
             guest.app("run /boot/CONTRACT.ELF reopen", r"^PASS: positioned data reopened")
@@ -101,7 +101,7 @@ def run_target(arch, disk, logs, config_written):
         guest.app("run /data/sdkworker.elf", "PASS: shared service configuration")
         guest.app(f"{apply} /boot/BAD.OPR {tail}", "Invalid catalog or signing key", status=1)
         CROSS["stop"](guest,arch)
-    with CROSS["start"](arch,disk,logs / f"{arch}-reopen.log") as guest:
+    with CROSS["start"](arch,disk,logs / f"{arch}-reopen.log",serial_socket=True) as guest:
         CROSS["shell"](guest,arch,True)
         guest.app("run /boot/CONTRACT.ELF reopen", r"^PASS: positioned data reopened")
         guest.app("run /data/sdkworker.elf","PASS: shared service configuration")

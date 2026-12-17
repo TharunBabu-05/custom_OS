@@ -134,7 +134,11 @@ def run_case(case, image, compiler, destination, timeout, profile, seed, fixture
               "profile": profile, "seed": seed, "contention_workers": workers,
               "evidence": str(destination)}
     (destination / "result.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    print(f"{state.upper()} {destination.name}", flush=True)
+    message = f"{state.upper()} {destination.name} (exit {result}, {record['elapsed_seconds']}s)"
+    if state != "pass":
+        tail = (destination / "output.log").read_text(encoding="utf-8", errors="replace").splitlines()[-55:]
+        message += "\n" + "\n".join("  " + line for line in tail)
+    print(message, flush=True)
     return record
 
 

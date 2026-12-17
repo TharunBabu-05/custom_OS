@@ -7,3 +7,5 @@
 __pycache__/
 # Personal persistent-file backups and raw serial captures.
 /backups/
+# Downloaded GitHub Actions run logs.
+/logs_[0-9]*/

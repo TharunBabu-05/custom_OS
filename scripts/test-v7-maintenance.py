@@ -206,7 +206,7 @@ def sparse_disk(source, disk):
 
 def large(source, disk, compiler, logs):
     first=sparse_disk(source,disk)
-    with V7["boot_v7"](disk,logs / "large-write.log") as g:
+    with V7["boot_v7"](disk,logs / "large-write.log",serial_socket=True) as g:
         V7["shell_v7"](g)
         # A full-size write buffer must work even with libc's guard bytes on.
         g.expect("export UOS_MALLOC_TRACE=1 && echo trace-ready", "^trace-ready$")
@@ -224,7 +224,7 @@ def large(source, disk, compiler, logs):
         g.expect("datascrub reset","Data scrub reset")
         g.expect("datascrub","(?i)scrub")
         g.poweroff()
-    with V7["boot_v7"](disk,logs / "large-reopen.log") as g:
+    with V7["boot_v7"](disk,logs / "large-reopen.log",serial_socket=True) as g:
         g.boot(data_expected="/data: OurFS v7",enable_v7=False)
         g.expect("stat /data/high","bytes=134217728")
         g.expect("datacheck","PASS: OurFS v7 inode reachability")

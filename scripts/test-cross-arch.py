@@ -16,10 +16,11 @@ DISKS = {
 }
 
 
-def start(arch, disk, log, kernel=None):
+def start(arch, disk, log, kernel=None, *, serial_socket=False):
     qemu = ROOT / f".dist/qemu/qemu-system-{arch}.exe"
     if arch == "aarch64":
-        return Guest(qemu, kernel or ROOT / "build/handoff-test/kernel.bin", disk, 0, log)
+        return Guest(qemu, kernel or ROOT / "build/handoff-test/kernel.bin", disk, 0, log,
+                     serial_socket=serial_socket)
     image = kernel or ROOT / ("build/riscv64-virt/OurOS-QEMU-RV64.img" if arch == "riscv64" else
                              "build/x86_64-virt/OurOS-QEMU-x86_64.img")
     command = [
@@ -33,7 +34,7 @@ def start(arch, disk, log, kernel=None):
         command.extend(["-machine", "pc,accel=tcg", "-cpu", "qemu64",
                         "-device", "virtio-blk-pci,drive=boot,disable-modern=on,vectors=0",
                         "-device", "isa-debug-exit,iobase=0xf4,iosize=4"])
-    return Guest(qemu, image, disk, 0, log, command=command)
+    return Guest(qemu, image, disk, 0, log, command=command, serial_socket=serial_socket)
 
 
 def shell(guest, arch, v7=False):

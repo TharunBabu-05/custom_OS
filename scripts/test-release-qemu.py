@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ReleaseGuest:
     def __init__(self, qemu, kernel, disk, port, log, *, nvme_disk=None, append="ouros.startup=monitor ouros.bootslot=auto",
-                 command=None, block_debug=None, smp=1, network_args=None, extra_forwards=()):
+                 command=None, block_debug=None, smp=1, network_args=None, extra_forwards=(), serial_socket=False):
         self.log = log
         self.booting = True
         self.output = queue.Queue()
@@ -56,21 +56,60 @@ class ReleaseGuest:
                 "-drive", f"file={nvme_disk},if=none,format=raw,id=nv0",
                 "-device", "nvme,drive=nv0,serial=SPARE0",
             ])
+        self.serial = None
+        listener = None
+        if serial_socket:
+            command = list(command)
+            index = command.index("-serial") + 1
+            if command[index] != "stdio":
+                raise ValueError("Socket serial requires a stdio serial argument to replace")
+            listener = socket.socket()
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.settimeout(0.2)
+            command[index] = f"tcp:127.0.0.1:{listener.getsockname()[1]},nodelay=on"
         self.command = command
         event("start", command, uart=str(log), stderr=self.stderr.name)
         self.evidence = Evidence(command, log.stem)
         try:
-            self.process = self.evidence.start(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr)
-        except OSError:
+            self.process = self.evidence.start(
+                command, stdin=subprocess.DEVNULL if listener else subprocess.PIPE,
+                stdout=subprocess.DEVNULL if listener else subprocess.PIPE, stderr=self.stderr)
+            if listener:
+                until = time.monotonic() + 15
+                while True:
+                    try:
+                        self.serial, _ = listener.accept()
+                        break
+                    except TimeoutError:
+                        if self.process.poll() is not None or time.monotonic() >= until:
+                            if self.process.poll() is None:
+                                self.process.kill()
+                            self.process.wait()
+                            error = GuestBootError(f"QEMU did not connect its serial socket. See {self.stderr.name}")
+                            self.evidence.missing(True)
+                            self.evidence.finish(self.process, error)
+                            raise error
+                self.serial_input = self.serial.makefile("rb")
+        except (OSError, GuestBootError):
             self.stderr.close()
             raise
+        finally:
+            if listener:
+                listener.close()
         self.capture_thread = threading.Thread(target=self.capture, daemon=True)
         self.capture_thread.start()
 
     def capture(self):
-        self.evidence.capture(self.process.stdout, lambda line: self.output.put(
-            line.decode("utf-8", errors="replace").rstrip("\r\n")))
-        self.output.put(None)
+        stream = self.serial_input if self.serial else self.process.stdout
+        try:
+            self.evidence.capture(stream, lambda line: self.output.put(
+                line.decode("utf-8", errors="replace").rstrip("\r\n")))
+        except ConnectionResetError:
+            if not self.serial:
+                raise
+        finally:
+            self.output.put(None)
 
     def __enter__(self):
         return self
@@ -90,8 +129,12 @@ class ReleaseGuest:
                 self.lines.append(line)
         self.log.write_text("\n".join(self.lines) + "\n", encoding="utf-8")
         self.stderr.close()
-        self.process.stdin.close()
-        self.process.stdout.close()
+        if self.serial:
+            self.serial_input.close()
+            self.serial.close()
+        else:
+            self.process.stdin.close()
+            self.process.stdout.close()
 
     def wait(self, pattern, timeout=45):
         deadline = time.monotonic() + timeout
@@ -116,6 +159,9 @@ class ReleaseGuest:
         raise error(f"Missing {pattern!r}. See {self.log}\n" + "\n".join(self.lines[-20:]))
 
     def send(self, line):
+        if self.serial:
+            self.serial.sendall((line + "\r").encode("ascii"))
+            return
         for byte in (line + "\r\n").encode("ascii"):
             self.process.stdin.write(bytes([byte]))
             self.process.stdin.flush()
@@ -125,11 +171,16 @@ class ReleaseGuest:
         self.send(command)
         return self.wait(pattern, timeout)
 
-    def enable_exchange(self):
-        result = self.expect("exchange on", r"FAT32 file writes enabled|^storage I/O error$")
+    def mount_exchange(self, *, writable=False):
+        command = "exchange on" if writable else "exchange mount"
+        expected = "FAT32 file writes enabled" if writable else "FAT32 mounted"
+        result = self.expect(command, rf"{expected}|^storage I/O error$")
         if result.group() == "storage I/O error":
             self.expect("storageinfo", r"BOT last_opcode=")
             raise RuntimeError(f"Exchange volume returned a storage I/O error. See {self.log}")
+
+    def enable_exchange(self):
+        self.mount_exchange(writable=True)
 
     def app(self, command, pattern=None, status=0, timeout=45):
         self.send(command)
@@ -744,7 +795,8 @@ def trial_health_suite(archive, kernel, qemu):
                 shutil.copyfileobj(source, output)
         with ReleaseGuest(qemu, kernel, disk, 0, work / "01-stage-b.log") as g:
             g.boot(data_expected="/data: OurFS v7 read-only", enable_v7=False)
-            g.enable_exchange()
+            g.mount_exchange()
+            g.expect("write /exchange/READONLY.TXT rejected", "^fs: read-only filesystem$")
             pin = g.expect("cat /exchange/TRUST.TXT", r"^([a-f0-9]{64})\s*$").group(1)
             g.expect(f"pkgtrust {pin}", "Package signing key pinned.")
             g.expect("osupgrade boot /exchange/REL2.ORB", "pending=B attempts=1", 90)
@@ -753,7 +805,7 @@ def trial_health_suite(archive, kernel, qemu):
             g.wait("Trial health: PASS, signed slot committed.", 60)
             g.wait("Kernel monitor ready.")
             g.expect("osstatus", "state=steady active=B active_seq=2")
-            g.enable_exchange()
+            g.mount_exchange()
             g.expect(f"pkgtrust {pin}", "Package signing key pinned.")
             g.expect("osupgrade boot /exchange/REL3.ORB", "pending=A attempts=1", 90)
             g.poweroff()

@@ -1101,19 +1101,24 @@ enum fs_result vfs_mount_boot_slot(const struct block_device *device,unsigned pa
     return fat32_mount_boot_slot(&boot,&cached,partition);
 }
 bool vfs_boot_mounted(void) { return boot.ready; }
-enum fs_result vfs_exchange_enable_writes(void)
+static enum fs_result mount_exchange(bool writable)
 {
     if (!boot.ready) { return FS_NOT_READY; }
-    if (exchange.ready) { return exchange.writable && !exchange.failed ? FS_OK : FS_IO; }
+    if (exchange.ready) {
+        if (exchange.failed) { return FS_IO; }
+        return writable ? fat32_enable_writes(&exchange) : FS_OK;
+    }
     if (kfile_path_busy("/exchange",true)) { return FS_BUSY; }
     int node;
     if (ramfs_lookup(0,"/exchange",&node)!=FS_NOT_FOUND) { return FS_EXISTS; }
     enum fs_result result=fat32_mount_exchange(&exchange,&boot.device);
-    if (result==FS_OK) { result=fat32_enable_writes(&exchange); }
+    if (result==FS_OK && writable) { result=fat32_enable_writes(&exchange); }
     if (result==FS_OK) { result=ramfs_mkdir(0,"/exchange"); }
     if (result!=FS_OK) { exchange.ready=false; }
     return result;
 }
+enum fs_result vfs_exchange_mount(void) { return mount_exchange(false); }
+enum fs_result vfs_exchange_enable_writes(void) { return mount_exchange(true); }
 bool vfs_on_boot(const char *canonical) { return canonical && boot.ready && boot_path(canonical); }
 enum fs_result vfs_boot_extent(const char *canonical,struct fat32_extent *extent)
 {

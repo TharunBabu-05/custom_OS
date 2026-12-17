@@ -494,6 +494,12 @@ bool storage_command(const char *line)
         console_write(simulated_slot ? " source=qemu-override" : partition==UINT32_MAX ? " source=default" : " source=firmware");
         console_write("\n");return true;
     }
+    if (same(line,"exchange mount")) {
+        enum fs_result r=vfs_exchange_mount();
+        if (r==FS_OK) { console_write("/exchange: FAT32 mounted.\n"); }
+        else { console_write(ramfs_error(r));console_write("\n"); }
+        return true;
+    }
     if (same(line,"exchange on") || same(line,"fatwrite on")) {
         enum fs_result r=vfs_exchange_enable_writes();
         console_write(r==FS_OK ? "/exchange: FAT32 file writes enabled for this boot.\n" : ramfs_error(r));

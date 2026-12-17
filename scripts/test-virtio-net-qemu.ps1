@@ -52,6 +52,7 @@ $fixture.StartInfo=$fixtureInfo
 $capture=New-Object Text.StringBuilder
 $pending=$null
 $log=Join-Path $out 'virtio-net-qemu.log'
+$fixtureStderr=$null
 function Enter-Guest([string]$Line,[int]$Delay=400) {
     foreach ($key in ($Line+"`r`n").ToCharArray()) {
         $qemu.StandardInput.Write($key)
@@ -76,12 +77,18 @@ function Wait-Guest([string]$Pattern,[int]$Seconds=25) {
 }
 try {
     if (!$fixture.Start()) { throw 'Cannot start the localhost fixture' }
+    $fixtureStderr=$fixture.StandardError.ReadToEndAsync()
     $announcement=$fixture.StandardOutput.ReadLineAsync()
-    if (!$announcement.Wait(5000) -or !$announcement.Result) {
-        if ($fixture.HasExited) { throw $fixture.StandardError.ReadToEnd() }
-        throw 'Localhost fixture did not start'
+    if (!$announcement.Wait(45000)) {
+        throw "Localhost fixture startup timed out after 45 seconds (PID $($fixture.Id)). See virtio-net-fixture.stderr.log."
     }
+    if (!$announcement.Result) { throw "Localhost fixture exited before announcing its ports. $($fixtureStderr.Result)" }
     $ports=$announcement.Result | ConvertFrom-Json
+    foreach ($field in @('dns4','sntp','udp4','udp6','tcp4','tcp6','http4')) {
+        if ($ports.$field -isnot [ValueType] -or $ports.$field -lt 1 -or $ports.$field -gt 65535) {
+            throw "Localhost fixture returned an invalid port for $field"
+        }
+    }
     if ($TcpImpairment) {
         $si.Arguments+=" -chardev socket,id=loss_replay,host=127.0.0.1,port=$($ports.replay)"
         $si.Arguments+=" -chardev socket,id=loss_capture,host=127.0.0.1,port=$($ports.capture)"
@@ -284,6 +291,9 @@ try {
         [void]$capture.Append($qemu.StandardOutput.ReadToEnd())
         [IO.File]::WriteAllText($log,$capture.ToString())
         $stderr.Result | Set-Content -Encoding ASCII (Join-Path $out 'virtio-net-qemu.stderr.log')
+    }
+    if ($fixtureStderr) {
+        [IO.File]::WriteAllText((Join-Path $out 'virtio-net-fixture.stderr.log'), $fixtureStderr.Result)
     }
     $fixture.Dispose()
     $qemu.Dispose()

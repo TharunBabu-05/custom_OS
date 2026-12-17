@@ -441,7 +441,7 @@ static void command(const char *line)
         console_write("fopen <path> r|rw|w | fread <handle> <1..512> | fwrite <handle> <text>\n");
         console_write("fseek <handle> <signed offset> set|cur|end | fclose <handle>\n");
         console_write("datainit datainfo sync (persistent /data on the preformatted data partition)\n");
-        console_write("exchange on (mount the opt-in FAT32 exchange volume)\n");
+        console_write("exchange mount (read access) | exchange on (enable FAT32 writes)\n");
         console_write("datacheck (verify on-disk data generations) | datarepair (repair OurFS v7)\n");
         console_write("datascrub [reset] (check the next slice of OurFS v7 file blocks)\n");
         console_write("bootslot (firmware boot observation) | overlaymount [NAME]\n");

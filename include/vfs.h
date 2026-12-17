@@ -53,6 +53,7 @@ enum fs_result vfs_mount_boot(const struct block_device *device);
 enum fs_result vfs_mount_boot_slot(const struct block_device *,unsigned partition);
 bool vfs_boot_mounted(void);
 enum fs_result vfs_exchange_enable_writes(void);
+enum fs_result vfs_exchange_mount(void);
 /* Classify a previously resolved regular-file path without disk I/O. */
 bool vfs_on_boot(const char *canonical);
 enum fs_result vfs_boot_extent(const char *canonical,struct fat32_extent *);
