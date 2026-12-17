@@ -222,6 +222,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-release-qemu.py --acceptance-zip $acceptanceZip
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-package-lifecycle.py $acceptanceZip --output build/package-lifecycle-ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify OurFS and storage checks
         if: matrix.group == 'storage'
         run: |
@@ -439,6 +441,7 @@ jobs:
             build/handoff-test/v7-capacity/**/*.log
             build/v7-maintenance-ci/**/*.log
             build/v7-maintenance-ci/transports/matrix.json
+            build/package-lifecycle-ci/*.log
             build/pi5-recovery-ci/*.log
             build/pi5-recovery-ci/recovery-report.json
             build/handoff-test/cluster-ssh.pcap

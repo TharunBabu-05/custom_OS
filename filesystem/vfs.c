@@ -815,6 +815,26 @@ enum fs_result vfs_data_enable_writes(bool deferred)
     if (r==FS_OK) { deferred_writes=deferred; }
     return r;
 }
+/* Rescue swaps in write callbacks only while the synchronous package transaction runs.
+ * The mounted volume retains its partition bounds and cache policy. */
+enum fs_result vfs_data_rescue_enable(const struct block_device *device)
+{
+    if (!vfs_data_v7() || v7_writable || v7_device.write || v7_device.flush ||
+        !device || !device->write || !device->flush ||
+        device->context!=v7_device.context || device->read!=v7_device.read ||
+        device->sectors<v7_device.sectors) { return FS_UNSUPPORTED; }
+    v7_device.write=device->write;
+    v7_device.flush=device->flush;
+    enum fs_result result=vfs_data_enable_writes(false);
+    if (result!=FS_OK) { vfs_data_rescue_disable(); }
+    return result;
+}
+void vfs_data_rescue_disable(void)
+{
+    v7_writable=false;
+    v7_device.write=NULL;
+    v7_device.flush=NULL;
+}
 bool vfs_data_failed(void) { return data_volume.failed || extents.failed || v7_failed; }
 bool vfs_data_mounted(void) { return data_volume.ready || extents.generation || vfs_data_v7(); }
 enum fs_result vfs_data_check(struct persist_report *out) { return persist_check(&data_volume,out); }

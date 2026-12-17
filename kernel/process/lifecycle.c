@@ -520,6 +520,11 @@ bool process_service_uses_path(const char *path)
     return false;
 }
 
+bool process_service_configured(const char *name)
+{
+    return service_find(name)!=NULL;
+}
+
 static bool service_dependency_live(const char *name)
 {
     if (!name || !*name) { return true; }
@@ -1194,7 +1199,8 @@ bool process_service_start_limited(const struct app_args *args,const char *name,
     proc_copy(s->cwd,cwd,proc_length(cwd)+1);
     proc_copy(s->name,name,bytes+1);
     if (dependency) { proc_copy(s->dependency,dependency,proc_length(dependency)+1); }
-    s->retries_left=2;
+    s->retry_limit=limits->custom_retries ? limits->retries : SERVICE_DEFAULT_RETRIES;
+    s->retries_left=s->retry_limit;
     s->permissions=limits->permissions;
     s->uid=limits->uid;s->gid=limits->gid;s->page_limit=limits->pages;
     proc_service_tick=UINT64_MAX;
@@ -1228,7 +1234,7 @@ bool process_service_roll(const char *old,const char *candidate,unsigned port,co
     const struct supervised_service *s=service_find(old);
     if (!s || !s->enabled || !proc_live(s->task) || !port || port>65535) { return false; }
     const struct process_service_limits limits={.uid=s->uid,.gid=s->gid,.pages=s->page_limit,
-        .permissions=s->permissions};
+        .retries=s->retry_limit,.custom_retries=true,.permissions=s->permissions};
     const uint64_t owner=proc_numbered_owner(s->task->owner);
     if (!process_service_start_limited(args,candidate,s->dependency,&limits)) { return false; }
     struct supervised_service *next=service_find(candidate);
@@ -1246,7 +1252,7 @@ bool process_service_restart(const char *name)
     if (!s || s->cleanup_failed || !service_dependency_live(s->dependency) || !service_lock(&flags)) { return false; }
     service_disable(s);
     if (!s->cleanup_failed) {
-        s->retries_left=2;
+        s->retries_left=s->retry_limit;
         ++s->restarts;
         proc_service_tick=UINT64_MAX;
         s->enabled=service_load(s);
@@ -1313,6 +1319,8 @@ static void service_print(const struct supervised_service *s,bool named)
         console_write(" rollout=");
         console_write(s->roll_state==1 ? "pending" : s->roll_state==2 ? "published" : "failed");
     }
+    console_write(" retry_budget=");console_u64(s->retry_limit);
+    console_write(" retries_left=");console_u64(s->retries_left);
     console_write("\n");
 }
 

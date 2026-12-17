@@ -46,6 +46,124 @@ static bool take_option(const char **p,char option)
     *p+=2;
     return true;
 }
+struct service_spec {
+    struct app_args args;
+    struct process_service_limits limits;
+    char name[SERVICE_NAME_MAX+1],dependency[SERVICE_NAME_MAX+1];
+    bool named;
+};
+static bool service_parse(const char *p,struct service_spec *row)
+{
+    row->limits.permissions=UOS_POLICY_ALL;
+    if (take_option(&p,'n')) {
+        if (word(&p,row->name,sizeof(row->name))!=1) { return false; }
+        row->named=true;
+        if (take_option(&p,'d')) {
+            if (word(&p,row->dependency,sizeof(row->dependency))!=1) { return false; }
+        }
+    }
+    if (take_option(&p,'m')) {
+        char mask[3];
+        if (word(&p,mask,sizeof(mask))!=1 || !app_args_uint(mask,UOS_POLICY_ALL,&row->limits.permissions)) { return false; }
+    }
+    if (take_option(&p,'r')) {
+        char retries[4];
+        if (word(&p,retries,sizeof(retries))!=1 ||
+            !app_args_uint(retries,SERVICE_MAX_RETRIES,&row->limits.retries)) { return false; }
+        row->limits.custom_retries=true;
+    }
+    return app_args_parse(p,&row->args);
+}
+static bool service_start(const struct service_spec *row)
+{
+    return process_service_start_limited(&row->args,row->named ? row->name : NULL,
+                                         row->dependency[0] ? row->dependency : NULL,&row->limits);
+}
+enum { SERVICE_BOOT_ROWS=8,SERVICE_BOOT_BYTES=4096 };
+struct service_tree {
+    char text[SERVICE_BOOT_BYTES+1];
+    struct service_spec rows[SERVICE_BOOT_ROWS];
+    unsigned order[SERVICE_BOOT_ROWS],count;
+};
+static int service_row(const struct service_tree *tree,const char *name)
+{
+    for (unsigned i=0;i<tree->count;++i) {
+        if (same(tree->rows[i].name,name)) { return (int)i; }
+    }
+    return -1;
+}
+static bool service_tree_parse(const char *path,struct service_tree *tree)
+{
+    uint32_t size;
+    size_t read=0;
+    if (vfs_file_size(path,&size)!=FS_OK || !size || size>SERVICE_BOOT_BYTES ||
+        vfs_read(path,0,tree->text,size,&read)!=FS_OK || read!=size) { return false; }
+    for (unsigned i=0;i<size;++i) { if (!tree->text[i]) { return false; } }
+    for (char *line=tree->text;*line;) {
+        char *next=line;
+        while (*next && *next!='\n') { ++next; }
+        if (next>line && next[-1]=='\r') { next[-1]=0; }
+        if (*next) { *next++=0; }
+        const char *p=line;space(&p);
+        if (*p && *p!='#') {
+            if (tree->count==SERVICE_BOOT_ROWS) { return false; }
+            struct service_spec *row=&tree->rows[tree->count];
+            if (!service_parse(p,row) || !row->named || service_row(tree,row->name)>=0 ||
+                process_service_configured(row->name)) { return false; }
+            ++tree->count;
+        }
+        line=next;
+    }
+    return tree->count!=0;
+}
+static bool service_tree_order(struct service_tree *tree)
+{
+    bool ordered[SERVICE_BOOT_ROWS]={0};
+    for (unsigned pos=0;pos<tree->count;++pos) {
+        bool found=false;
+        for (unsigned i=0;i<tree->count;++i) {
+            if (ordered[i]) { continue; }
+            const char *dependency=tree->rows[i].dependency;
+            int parent=*dependency ? service_row(tree,dependency) : -1;
+            if (*dependency && (parent<0 || !ordered[parent])) { continue; }
+            tree->order[pos]=i;
+            ordered[i]=true;
+            found=true;
+            break;
+        }
+        if (!found) { return false; }
+    }
+    return true;
+}
+static bool service_boot(const char *path)
+{
+    struct service_tree *tree=kmalloc(sizeof(*tree));
+    if (!tree) { return false; }
+    *tree=(struct service_tree){0};
+    bool ok=service_tree_parse(path,tree) && service_tree_order(tree);
+    if (ok) {
+        unsigned launched=0;
+        while (launched<tree->count) {
+            const struct service_spec *row=&tree->rows[tree->order[launched]];
+            if (!service_start(row)) {
+                (void)process_service_forget(row->name);
+                ok=false;
+                break;
+            }
+            console_write("Service booted ");console_write(row->name);console_write("\n");
+            ++launched;
+        }
+        if (!ok) {
+            while (launched) {
+                const char *name=tree->rows[tree->order[--launched]].name;
+                process_service_stop(name);
+                (void)process_service_forget(name);
+            }
+        }
+    }
+    (void)kfree(tree);
+    return ok;
+}
 static void service_command(const char *p)
 {
     char action[8],name[SERVICE_NAME_MAX+1];
@@ -63,24 +181,19 @@ static void service_command(const char *p)
         return;
     }
     if (same(action,"start")) {
-        const char *label=NULL,*requires=NULL;
-        char dependency[SERVICE_NAME_MAX+1];
-        unsigned permissions=UOS_POLICY_ALL;
-        if (take_option(&p,'n')) {
-            if (word(&p,name,sizeof(name))!=1) { goto usage; }
-            label=name;
-            if (take_option(&p,'d')) {
-                if (word(&p,dependency,sizeof(dependency))!=1) { goto usage; }
-                requires=dependency;
-            }
-        }
-        if (take_option(&p,'m')) {
-            char mask[3];
-            if (word(&p,mask,sizeof(mask))!=1 || !app_args_uint(mask,UOS_POLICY_ALL,&permissions)) { goto usage; }
-        }
-        struct app_args args;
-        if (!app_args_parse(p,&args)) { goto usage; }
-        console_write(process_service_start(&args,label,requires,permissions) ? "Service started.\n" : "Service start refused.\n");
+        struct service_spec row={0};
+        if (!service_parse(p,&row)) { goto usage; }
+        console_write(service_start(&row) ? "Service started.\n" : "Service start refused.\n");
+        return;
+    }
+    if (same(action,"boot")) {
+        char path[RAMFS_PATH_MAX],canonical[RAMFS_PATH_MAX];
+        bool directory;
+        if (word(&p,path,sizeof(path))!=1) { goto usage; }
+        space(&p);
+        if (*p || path[0]!='/') { goto usage; }
+        bool ready=vfs_resolve("/",path,canonical,&directory)==FS_OK && !directory && service_boot(canonical);
+        console_write(ready ? "Service tree started.\n" : "Service tree refused.\n");
         return;
     }
     int have_name=word(&p,name,sizeof(name));
@@ -100,8 +213,9 @@ static void service_command(const char *p)
     }
 usage:
     console_write("Usage: svc | svc list | svc status|stop|restart|forget [NAME]\n"
+                  "       svc boot /PATH\n"
                   "       svc roll OLD CANDIDATE PORT ELF [arguments]\n"
-                  "       svc start [-n NAME [-d DEPENDENCY]] [-m MASK] ELF [arguments]\n");
+                  "       svc start [-n NAME [-d DEPENDENCY]] [-m MASK] [-r RETRIES] ELF [arguments]\n");
 }
 static void capacity_command(const char *arguments)
 {

@@ -123,6 +123,10 @@ static enum fs_result state_from_sector(const unsigned char sector[SLOT_STATE_SE
     memcpy(st.active_digest,sector+48,32);
     memcpy(st.staged_digest,sector+80,32);
     st.migration=sector[112];
+    if (sector[113]==1) {
+        memcpy(st.active_signer,sector+114,32);
+        memcpy(st.staged_signer,sector+146,32);
+    }
     if (st.version!=1 || st.state>BOOT_STATE_ARMED || !st.generation || !st.active_sequence ||
         (st.active_slot!=1 && st.active_slot!=4) ||
         (st.staged_slot && st.staged_slot!=1 && st.staged_slot!=4) ||
@@ -151,6 +155,9 @@ static void state_to_sector(const struct installer_slot_state *st,unsigned char 
     memcpy(sector+48,st->active_digest,32);
     memcpy(sector+80,st->staged_digest,32);
     sector[112]=(unsigned char)st->migration;
+    sector[113]=1;
+    memcpy(sector+114,st->active_signer,32);
+    memcpy(sector+146,st->staged_signer,32);
     sha256_sum(sector,SLOT_STATE_BODY,sector+SLOT_STATE_BODY);
 }
 
@@ -311,7 +318,7 @@ struct parsed_release {
     struct release_entry entries[PACKAGE_RELEASE_FILES];
     bool has_kernel,has_data_contract;
     uint32_t data_format,data_features;
-    unsigned char kernel_digest[32];
+    unsigned char kernel_digest[32],signer[32];
 };
 
 static enum fs_result parse_release_bundle(const unsigned char *raw,size_t bytes,struct parsed_release *out)
@@ -328,6 +335,7 @@ static enum fs_result parse_release_bundle(const unsigned char *raw,size_t bytes
     size_t signed_len=bytes-PACKAGE_SIGNATURE_BYTES;
     if (!package_signature_trusted(raw+16,raw,signed_len,raw+signed_len)) { return FS_ACCESS; }
     memset(out,0,sizeof(*out));
+    sha256_sum(raw+16,64,out->signer);
     out->sequence=seq;out->arch=arch;out->count=count;
     size_t pos=PACKAGE_RELEASE_HEADER;
     for (unsigned i=0;i<count;++i) {
@@ -610,6 +618,7 @@ enum fs_result installer_install_spare(const struct block_device *target_raw,str
         .active_sequence=rel ? rel->sequence : 1u
     };
     memcpy(init_state.active_digest,digest_a,32);
+    if (rel && rel->has_kernel) { memcpy(init_state.active_signer,rel->signer,32); }
     r=write_state(target,&init_state);
 out:
     if (rel) { (void)kfree(rel); }
@@ -746,8 +755,14 @@ enum fs_result installer_stage_update(const struct block_device *target_raw,cons
     st.attempts_left=0;
     st.staged_sequence=rel->sequence;
     st.migration=rel->migration;
-    if (rel->has_kernel) { memcpy(st.staged_digest,rel->kernel_digest,32); }
-    else { memcpy(st.staged_digest,st.active_digest,32); }
+    if (rel->has_kernel) {
+        memcpy(st.staged_digest,rel->kernel_digest,32);
+        memcpy(st.staged_signer,rel->signer,32);
+    }
+    else {
+        memcpy(st.staged_digest,st.active_digest,32);
+        memcpy(st.staged_signer,st.active_signer,32);
+    }
     r=write_state(target,&st);
     if (r!=FS_OK) { (void)kfree(rel);return r; }
 
@@ -791,6 +806,8 @@ static enum fs_result finish_commit(const struct block_device *target,struct ins
     st->active_slot=st->pending_slot;
     st->active_sequence=st->staged_sequence;
     memcpy(st->active_digest,hash,32);
+    memcpy(st->active_signer,st->staged_signer,32);
+    memset(st->staged_signer,0,32);
     st->staged_slot=0;st->pending_slot=0;st->attempts_left=0;st->last_error=0;
     st->migration=MIGRATION_NONE;
     return write_state(target,st);
@@ -838,6 +855,7 @@ enum fs_result installer_recover(const struct block_device *target,bool resync_i
     if (prior==BOOT_STATE_RECOVERED && !resync_inactive) { return FS_OK; }
     st.state=BOOT_STATE_RECOVERED;
     st.staged_slot=0;
+    memset(st.staged_signer,0,32);
     st.pending_slot=0;
     st.attempts_left=0;
     st.migration=MIGRATION_NONE;
@@ -947,6 +965,8 @@ enum fs_result installer_rollback(const struct block_device *target)
     st.pending_slot=st.staged_slot=other;
     st.staged_sequence=st.active_sequence;
     st.migration=MIGRATION_NONE;
+    memset(st.staged_signer,0,32);
+    if (crypto_equal(kdigest,st.active_digest,32)) { memcpy(st.staged_signer,st.active_signer,32); }
     memcpy(st.staged_digest,kdigest,32);
     r=write_state(target,&st);
     return r==FS_OK ? finish_commit(target,&st) : r;
@@ -1003,6 +1023,47 @@ static void print_hex(const unsigned char hash[32])
     for (unsigned i=0;i<32;++i) {
         console_putc(digits[hash[i]>>4]);console_putc(digits[hash[i]&15]);
     }
+}
+
+
+enum fs_result installer_boot_provenance(const struct block_device *device,unsigned partition,bool verify)
+{
+    struct fat32_volume volume;
+    enum fs_result result=fat32_mount_boot_slot(&volume,device,partition==4 ? 4 : 0);
+    if (result!=FS_OK) { return result; }
+    struct installer_slot_state state;
+    enum fs_result status=installer_read_state(device,&state);
+    const unsigned char *expected=NULL,*signer=NULL;
+    if (status==FS_OK && partition==state.active_slot) {
+        expected=state.active_digest;signer=state.active_signer;
+        console_write("OS active sequence=");console_u64(state.active_sequence);console_write("\n");
+    } else if (status==FS_OK && partition==state.staged_slot) {
+        expected=state.staged_digest;signer=state.staged_signer;
+        console_write("OS staged sequence=");console_u64(state.staged_sequence);console_write("\n");
+    }
+    unsigned known=0;
+    if (signer) { for (unsigned i=0;i<32;++i) { known|=signer[i]; } }
+    console_write("OS kernel signer=");
+    if (known) { print_hex(signer); } else { console_write("unknown"); }
+    console_write("\n");
+    if (expected) {
+        console_write("OS expected kernel sha256=");print_hex(expected);console_write("\n");
+    }
+    const char *const files[]={"/OUROS.IMG","/CONFIG.TXT","/CMDLINE.TXT"};
+    enum fs_result checked=expected ? FS_OK : status==FS_OK ? FS_NOT_FOUND : status;
+    for (unsigned i=0;i<sizeof(files)/sizeof(files[0]);++i) {
+        unsigned char hash[32];
+        result=hash_fat_file(&volume,files[i],hash,NULL);
+        console_write(files[i]);console_write(" sha256=");
+        if (result==FS_OK) { print_hex(hash); } else { console_write("unavailable"); }
+        if (verify && i==0 && expected) {
+            checked=result;
+            if (checked==FS_OK && !crypto_equal(hash,expected,32)) { checked=FS_CORRUPT; }
+            console_write(checked==FS_OK ? " verified" : checked==FS_CORRUPT ? " MISMATCH" : " unreadable");
+        }
+        console_write("\n");
+    }
+    return verify ? checked : FS_OK;
 }
 static enum fs_result load_bundle_file(const char *path,unsigned char **buf_out,size_t *bytes_out)
 {

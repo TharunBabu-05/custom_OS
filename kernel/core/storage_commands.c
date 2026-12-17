@@ -20,6 +20,8 @@
 #include "crypto.h"
 #include "user_abi.h"
 #include "installer.h"
+#include "package.h"
+#include "ouros-build.h"
 #include "app_args.h"
 static struct block_device disk;
 static struct block_device rescue_disk;
@@ -483,6 +485,25 @@ static bool maintenance_command(const char *line)
 bool storage_command(const char *line)
 {
     if (maintenance_command(line)) { return true; }
+    if (same(line,"osprovenance") || same(line,"osverify")) {
+        bool verify=same(line,"osverify");
+        if (!vfs_boot_mounted()) { console_write("Run storageinit first.\n");return true; }
+#ifdef OUROS_BUILD_COMMIT
+        console_write("Running source revision=" OUROS_BUILD_COMMIT "\n");
+#endif
+        enum fs_result result=installer_boot_provenance(&disk,storage_boot_partition(),verify);
+        if (verify && result==FS_OK) { console_write("OS kernel verification passed.\n"); }
+        if (result!=FS_OK) { console_write("OS verification unavailable or failed: ");console_write(ramfs_error(result));console_write("\n"); }
+        if (vfs_data_mounted()) { (void)package_command(verify ? "pkgverify" : "pkginfo",""); }
+        return true;
+    }
+    if (rescue_mode && begins(line,"rescue pkginstall ")) {
+        if (storage_mount_data()) {
+            package_rescue_install(line+18,&rescue_disk);
+            vfs_data_info();
+        }
+        return true;
+    }
     if (same(line,"bootslot")) {
         uint32_t partition=firmware_boot_value("partition"),tryboot=firmware_boot_value("tryboot");
         if (partition==UINT32_MAX) { console_write("Firmware boot partition unavailable."); }

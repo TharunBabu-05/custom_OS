@@ -287,7 +287,7 @@ struct supervised_service {
     uint64_t retry_at,launches,restarts;
     uint64_t roll_owner,roll_deadline;
     unsigned roll_port,roll_state;
-    unsigned retries_left,permissions,uid,gid,page_limit;
+    unsigned retries_left,retry_limit,permissions,uid,gid,page_limit;
     bool enabled,cleanup_failed,dependency_wait;
 };
 int64_t proc_service_listen(struct process *,unsigned port,unsigned connections,unsigned bytes);

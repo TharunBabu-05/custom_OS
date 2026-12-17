@@ -112,6 +112,16 @@ dependency cycle and an unsupported relocation.
 | 184 | Add service dependency ordering and restart budgets. | Boot a service tree in dependency order, restart one failed child and stop restarting after the configured limit. An unrelated service stays reachable throughout. |
 | 185 | Make installed OS and app provenance inspectable. | Report source revision, hashes, signer IDs and active package versions from the installed system and rescue shell. Detect a mismatched payload on explicit verification. |
 
+Tasks 181?185 are implemented. The AArch64 QEMU lifecycle suite verifies
+the signed diamond, invalid graph rejection, all three update cut points,
+configuration retention, offline import and rescue install, service ordering
+and the restart limit, and refusal of a mismatched installed kernel. The
+Windows boot-platform job runs the same suite. Physical Pi 5 acceptance
+remains pending.
+
+[Commands and format notes](storage-apps.md#signed-packages) ?
+[Lifecycle suite](../scripts/test-package-lifecycle.py)
+
 ## Batch 38 · Network resilience and diagnosis
 
 | ID | Task | Acceptance |

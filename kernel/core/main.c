@@ -427,8 +427,8 @@ static void command(const char *line)
         console_write("proclog (recent process lifecycle events)\n");
         console_write("timerobjects (process timer usage)  waitinfo (queued waits)  deadlineinfo (timer IRQs)\n");
         console_write("svc | svc list | svc status|stop|restart [NAME]\n");
-        console_write("svc start [-n NAME [-d DEPENDENCY]] [-m MASK] ELF [arguments]\n");
-        console_write("pkgtrust pkginstall pkglist pkgstart pkgpath pkgprune pkgremove\n");
+        console_write("svc boot /PATH | svc start [-n NAME [-d DEPENDENCY]] [-m MASK] [-r RETRIES] ELF [arguments]\n");
+        console_write("pkgtrust pkgplan pkgimport pkginstall pkglist pkginfo pkgverify pkgstart pkgpath pkgprune pkgremove\n");
         console_write("pkgrefresh [catalog [index]] | pkgrotate <ROTATE.SIG>\n");
         console_write("appexec <ELF> [arguments] tooltest (EL0 utilities and sleeping processes)\n");
         console_write("appshell | appsmpshell | appterm <1..300 seconds> <ELF> [arguments] (interactive EL0 serial session)\n");
@@ -645,7 +645,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     } else {
         if (rescue) {
             console_write("OurOS rescue monitor: boot disk read-only; release reconciliation disabled.\n"
-                          "Use storageinit, osstatus, datainit, rescue export LBA or rescue repair.\n");
+                          "Use storageinit, osprovenance, osverify, datainit, rescue export LBA, rescue repair or rescue pkginstall.\n");
         } else if (boot_requested(dtb,"ouros.startup=","resc")) {
             console_write("OurOS recovery monitor. Use storageinit, datainit, datacheck or help for package commands.\n");
         }

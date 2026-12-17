@@ -41,10 +41,15 @@ bool process_compact_run(uint64_t physical,unsigned pages,unsigned *moved);
 bool process_compact_test(void);
 void process_wait_info(void);
 /* A null name selects the default monitor service. */
-struct process_service_limits { unsigned uid,gid,pages,permissions; };
+enum { SERVICE_DEFAULT_RETRIES=2, SERVICE_MAX_RETRIES=255 };
+struct process_service_limits {
+    unsigned uid,gid,pages,permissions,retries;
+    bool custom_retries;
+};
 bool process_service_start_limited(const struct app_args *args,const char *name,const char *dependency,
                                    const struct process_service_limits *limits);
 bool process_service_start(const struct app_args *args,const char *name,const char *dependency,unsigned permissions);
+bool process_service_configured(const char *name);
 bool process_service_restart(const char *name);
 bool process_service_roll(const char *old,const char *candidate,unsigned port,const struct app_args *);
 void process_service_stop(const char *name);

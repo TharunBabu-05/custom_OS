@@ -24,9 +24,14 @@ struct release {
     struct member files[FILES];
     unsigned char file_count,dep_count,slot;
 };
-struct registry { char magic[8];struct release apps[ACTIVE]; };
+struct provenance { unsigned char signer[32],catalog[32]; };
+struct registry {
+    char magic[8];
+    struct release apps[ACTIVE];
+    struct provenance origins[ACTIVE];
+};
 struct bundle { struct release release;const unsigned char *payload[FILES];unsigned char arch; };
-struct catalog { struct bundle bundles[CATALOG];unsigned count; };
+struct catalog { struct bundle bundles[CATALOG];unsigned count;struct provenance origin; };
 struct cursor { const unsigned char *p;size_t remaining; };
 struct selection { const struct release *release;const struct bundle *bundle;bool ready; };
 struct plan { struct selection selected[ACTIVE];unsigned order[ACTIVE],count,ordered; };
@@ -263,6 +268,8 @@ static bool verified_catalog(const unsigned char *raw,size_t bytes,struct catalo
     struct cursor c={raw+PACKAGE_HEADER_BYTES,signed_bytes-PACKAGE_HEADER_BYTES};
     unsigned host=package_host_arch();
     repo->count=raw[8];
+    digest(raw+16,64,repo->origin.signer);
+    digest(raw,bytes,repo->origin.catalog);
     for (unsigned i=0;i<repo->count;++i) {
         struct bundle *b=&repo->bundles[i];struct release *r=&b->release;
         size_t meta=v2 ? 3u : 2u;
@@ -347,15 +354,17 @@ static bool dependencies(const struct registry *state)
 }
 static enum fs_result load_registry(struct registry *state)
 {
-    *state=(struct registry){.magic={'O','U','R','O','S','P','K','1'}};
+    *state=(struct registry){.magic={'O','U','R','O','S','P','K','2'}};
     uint32_t size;enum fs_result result=vfs_file_size(index_path,&size);
     if (result==FS_NOT_FOUND) { return FS_OK; }
     if (result!=FS_OK) { return result; }
-    if (size!=sizeof(*state)) { return FS_CORRUPT; }
+    bool legacy=size==offsetof(struct registry,origins);
+    if (!legacy && size!=sizeof(*state)) { return FS_CORRUPT; }
     size_t bytes;
-    result=vfs_read(index_path,0,state,sizeof(*state),&bytes);
+    result=vfs_read(index_path,0,state,size,&bytes);
     if (result!=FS_OK) { return result; }
-    if (bytes!=sizeof(*state) || !crypto_equal(state->magic,"OUROSPK1",8)) { return FS_CORRUPT; }
+    if (bytes!=size || !crypto_equal(state->magic,legacy ? "OUROSPK1" : "OUROSPK2",8)) { return FS_CORRUPT; }
+    state->magic[7]='2';
     for (unsigned i=0;i<ACTIVE;++i) {
         const struct release *r=&state->apps[i];
         if (r->slot && (r->slot>2 || !valid_release(r))) { return FS_CORRUPT; }
@@ -594,39 +603,43 @@ static enum fs_result stage(const struct release *r,const struct bundle *bundle)
     }
     return verify_release(r);
 }
-static enum fs_result install_catalog(const struct catalog *repo,const struct identity *requested)
+static enum fs_result plan_catalog(const struct catalog *repo,const struct identity *requested,
+                                   struct plan *plan,struct registry *old,struct registry *next)
 {
-    struct registry old;
-    enum fs_result result=load_registry(&old);
+    enum fs_result result=load_registry(old);
     if (result!=FS_OK) { return result; }
-    struct plan plan={0};
-    result=select_release(repo,&old,requested,&plan);
+    result=select_release(repo,old,requested,plan);
     if (result!=FS_OK) { return result; }
-    struct registry next=old;
-    bool changed=false;
-    for (unsigned i=0;i<plan.count;++i) {
-        const struct selection *s=&plan.selected[i];
+    *next=*old;
+    for (unsigned i=0;i<plan->count;++i) {
+        const struct selection *s=&plan->selected[i];
         if (!s->bundle) {
             result=verify_release(s->release);
             if (result!=FS_OK) { return result; }
             continue;
         }
-        int at=find(&old,s->release->id.name);
+        int at=find(old,s->release->id.name);
         if (at<0) {
-            for (at=0;at<ACTIVE && next.apps[at].slot;++at) {}
+            for (at=0;at<ACTIVE && next->apps[at].slot;++at) {}
             if (at==ACTIVE) { return FS_NO_NODES; }
         }
-        next.apps[at]=*s->release;
-        next.apps[at].slot=old.apps[at].slot==1 ? 2 : 1;
-        changed=true;
+        next->apps[at]=*s->release;
+        next->apps[at].slot=old->apps[at].slot==1 ? 2 : 1;
+        next->origins[at]=repo->origin;
     }
-    if (!dependencies(&next)) { return FS_BUSY; }
+    return dependencies(next) ? FS_OK : FS_BUSY;
+}
+static enum fs_result install_plan(const struct plan *plan,const struct registry *next)
+{
+    enum fs_result result=FS_OK;
+    bool changed=false;
+    for (unsigned i=0;i<plan->count;++i) { changed|=plan->selected[i].bundle!=NULL; }
     if (!changed) { return FS_OK; }
     size_t limit=vfs_write_limit("/data/.pkg");
-    for (unsigned i=0;i<plan.count;++i) {
-        const struct selection *s=&plan.selected[i];
+    for (unsigned i=0;i<plan->count;++i) {
+        const struct selection *s=&plan->selected[i];
         if (!s->bundle) { continue; }
-        const struct release *release=&next.apps[find(&next,s->release->id.name)];
+        const struct release *release=&next->apps[find(next,s->release->id.name)];
         for (unsigned f=0;f<release->file_count;++f) {
             if (release->files[f].bytes>limit) { return FS_FILE_TOO_LARGE; }
         }
@@ -637,17 +650,17 @@ static enum fs_result install_catalog(const struct catalog *repo,const struct id
     result=vfs_mkdir(root);
     if (result!=FS_OK && result!=FS_EXISTS) { return result; }
     set_private_mode(root,0700);
-    for (unsigned i=0;i<plan.ordered;++i) {
-        const struct selection *s=&plan.selected[plan.order[i]];
+    for (unsigned i=0;i<plan->ordered;++i) {
+        const struct selection *s=&plan->selected[plan->order[i]];
         if (!s->bundle) { continue; }
-        result=stage(&next.apps[find(&next,s->release->id.name)],s->bundle);
+        result=stage(&next->apps[find(next,s->release->id.name)],s->bundle);
         if (result!=FS_OK) { return result; }
     }
     /* The active index remains authoritative until the atomic rename. */
     result=vfs_data_sync();
     if (result!=FS_OK) { return result; }
     if (package_checkpoint(1)) { return FS_AGAIN; }
-    result=vfs_write(next_index,&next,sizeof(next));
+    result=vfs_write(next_index,next,sizeof(*next));
     if (result!=FS_OK) { return result; }
     set_private_mode(next_index,0600);
     result=vfs_data_sync();
@@ -659,8 +672,9 @@ static enum fs_result install_catalog(const struct catalog *repo,const struct id
     if (result==FS_OK && package_checkpoint(3)) { return FS_AGAIN; }
     return result;
 }
+enum catalog_action { CATALOG_LIST,CATALOG_REFRESH,CATALOG_PLAN,CATALOG_IMPORT,CATALOG_INSTALL };
 static enum fs_result open_catalog_and_run(const char *source,const char *index,const struct identity *requested,
-                                          bool list_only,bool cache_refresh)
+                                          enum catalog_action action,const struct block_device *rescue_disk)
 {
     enum fs_result result=ensure_trust_loaded();
     if (result!=FS_OK) { return result; }
@@ -698,8 +712,21 @@ static enum fs_result open_catalog_and_run(const char *source,const char *index,
             else { catalog=decoded; }
         }
         if (result==FS_OK && !verified_catalog(catalog,catalog_bytes,repo)) { result=FS_CORRUPT; }
+        struct registry old,next;
+        struct plan plan={0};
+        if (result==FS_OK && (action==CATALOG_IMPORT || rescue_disk)) {
+            /* An offline bundle must be complete even on a fresh system. */
+            old=(struct registry){0};
+            result=select_release(repo,&old,requested,&plan);
+            plan=(struct plan){0};
+        }
+        if (result==FS_OK && requested) {
+            vfs_package_edit(true);
+            result=plan_catalog(repo,requested,&plan,&old,&next);
+            vfs_package_edit(false);
+        }
         if (result==FS_OK) {
-            if (list_only) {
+            if (action==CATALOG_LIST) {
                 for (unsigned i=0;i<repo->count;++i) {
                     const struct bundle *b=&repo->bundles[i];
                     const char *arch=package_arch_name(b->arch);
@@ -707,31 +734,45 @@ static enum fs_result open_catalog_and_run(const char *source,const char *index,
                     console_write(b->release.id.version);console_write(" ");
                     console_write(arch ? arch : "unknown");console_write("\n");
                 }
-            } else if (cache_refresh) {
+            } else if (action==CATALOG_PLAN) {
+                for (unsigned i=0;i<plan.ordered;++i) {
+                    const struct selection *node=&plan.selected[plan.order[i]];
+                    console_write(node->bundle ? "stage " : "retain ");
+                    console_write(node->release->id.name);console_write(" ");
+                    console_write(node->release->id.version);console_write("\n");
+                }
+                console_write("Package plan verified.\n");
+            } else if (action==CATALOG_REFRESH || action==CATALOG_IMPORT) {
                 result=data_writable_volume(NULL);
                 if (result==FS_OK) {
                     vfs_package_edit(true);
                     result=vfs_mkdir(root);
                     if (result==FS_OK || result==FS_EXISTS) {
                         set_private_mode(root,0700);
-                        result=vfs_write(catalog_path,raw,bytes);
+                        static const char pending[]="/data/.pkg/catalog.next";
+                        result=vfs_write(pending,raw,bytes);
                         if (result==FS_OK) {
-                            set_private_mode(catalog_path,0600);
+                            set_private_mode(pending,0600);
                             result=vfs_data_sync();
                         }
+                        if (result==FS_OK) { result=vfs_publish("/",pending,catalog_path); }
+                        if (result==FS_OK) { result=vfs_data_sync(); }
                     }
                     vfs_package_edit(false);
                 }
                 if (result==FS_OK) {
-                    console_write("Repository catalog refreshed: ");
+                    console_write(action==CATALOG_IMPORT ? "Offline bundle imported: " : "Repository catalog refreshed: ");
                     console_u64(repo->count);
                     console_write(" release(s).\n");
                 }
             } else {
-                vfs_package_edit(true);
-                result=install_catalog(repo,requested);
-                if (result==FS_OK) { (void)vfs_data_sync(); }
-                vfs_package_edit(false);
+                result=rescue_disk ? vfs_data_rescue_enable(rescue_disk) : data_writable_volume(NULL);
+                if (result==FS_OK) {
+                    vfs_package_edit(true);
+                    result=install_plan(&plan,&next);
+                    vfs_package_edit(false);
+                    if (rescue_disk) { vfs_data_rescue_disable(); }
+                }
             }
         }
         if (decoded && !kfree(decoded)) { result=FS_IO; }
@@ -743,7 +784,7 @@ release:
     return result;
 }
 static enum fs_result install(const char *source,const char *index,const struct identity *requested)
-{ return open_catalog_and_run(source,index,requested,false,false); }
+{ return open_catalog_and_run(source,index,requested,CATALOG_INSTALL,NULL); }
 
 enum fs_result package_trust_info(unsigned char pins_out[4][32],unsigned *count_out,uint64_t *epoch_out)
 {
@@ -857,7 +898,7 @@ enum fs_result package_rotate_file(const char *path)
 }
 static enum fs_result remove_package(const char *name);
 enum fs_result package_refresh_file(const char *source,const char *index)
-{ return open_catalog_and_run(source,index,NULL,false,true); }
+{ return open_catalog_and_run(source,index,NULL,CATALOG_REFRESH,NULL); }
 enum fs_result package_install_release(const char *source,const char *index,const char *name,const char *version)
 {
     enum fs_result r=data_writable_volume(NULL);
@@ -941,6 +982,7 @@ static enum fs_result remove_package(const char *name)
     int at=find(&state,name);
     if (at>=0) {
         state.apps[at]=(struct release){0};
+        state.origins[at]=(struct provenance){0};
         if (!dependencies(&state)) { return FS_BUSY; }
         result=vfs_write(index_path,&state,sizeof(state));
         if (result!=FS_OK) { return result; }
@@ -977,12 +1019,50 @@ static enum fs_result start(const char *name,const struct process_service_limits
     }
     return process_service_start_limited(&args,name,NULL,limits) ? FS_OK : FS_IO;
 }
-bool package_command(const char *verb,const char *arguments)
+static void print_hash(const unsigned char digest[32])
+{
+    static const char hex[]="0123456789abcdef";
+    unsigned any=0;
+    for (unsigned i=0;i<32;++i) { any|=digest[i]; }
+    if (!any) { console_write("unknown");return; }
+    for (unsigned i=0;i<32;++i) {
+        console_putc(hex[digest[i]>>4]);console_putc(hex[digest[i]&15]);
+    }
+}
+
+static enum fs_result package_provenance(const char *name,bool verify)
+{
+    struct registry state;
+    enum fs_result result=load_registry(&state);
+    if (result!=FS_OK) { return result; }
+    if (name && find(&state,name)<0) { return FS_NOT_FOUND; }
+    for (unsigned i=0;i<ACTIVE;++i) {
+        const struct release *r=&state.apps[i];
+        if (!r->slot || (name && !same(name,r->id.name))) { continue; }
+        console_write("Package ");console_write(r->id.name);console_write(" ");console_write(r->id.version);
+        console_write(" signer=");print_hash(state.origins[i].signer);
+        console_write(" catalog_sha256=");print_hash(state.origins[i].catalog);console_write("\n");
+        for (unsigned f=0;f<r->file_count;++f) {
+            char path[RAMFS_PATH_MAX];member_path(path,r,r->files[f].name);
+            console_write(path);console_write(" sha256=");print_hash(r->files[f].digest);
+            if (verify) {
+                enum fs_result checked=verify_member(path,&r->files[f]);
+                console_write(checked==FS_OK ? " verified" : checked==FS_CORRUPT ? " MISMATCH" : " unreadable");
+                if (result==FS_OK && checked!=FS_OK) { result=checked; }
+            }
+            console_write("\n");
+        }
+    }
+    return result;
+}
+static bool package_command_impl(const char *verb,const char *arguments,const struct block_device *rescue_disk)
 {
     bool trust=same(verb,"pkgtrust"),apply=same(verb,"pkginstall"),list=same(verb,"pkglist");
     bool run=same(verb,"pkgstart"),remove=same(verb,"pkgremove"),path=same(verb,"pkgpath");
     bool refresh=same(verb,"pkgrefresh"),rotate=same(verb,"pkgrotate");
     bool service=same(verb,"pkgservice");
+    bool plan=same(verb,"pkgplan"),import=same(verb,"pkgimport");
+    bool info=same(verb,"pkginfo"),verify=same(verb,"pkgverify");
     while (*arguments==' ') { ++arguments; }
     if (same(verb,"pkgprune")) {
         enum fs_result r=label(arguments,NAMES,false) ? data_writable_volume(NULL) : FS_INVALID_PATH;
@@ -1006,7 +1086,7 @@ bool package_command(const char *verb,const char *arguments)
         return handled;
     }
 #endif
-    if (!trust && !apply && !list && !run && !remove && !path && !refresh && !rotate && !service) { return false; }
+    if (!trust && !apply && !list && !run && !remove && !path && !refresh && !rotate && !service && !plan && !import && !info && !verify) { return false; }
     struct app_args args={0};
     if (*arguments && !app_args_parse(arguments,&args)) { goto usage; }
     if (trust) {
@@ -1022,7 +1102,7 @@ bool package_command(const char *verb,const char *arguments)
             result=vfs_resolve("/",args.bytes,source,&dir);
             if (result==FS_OK && dir) { result=FS_IS_DIR; }
         }
-        if (result==FS_OK) { result=open_catalog_and_run(source,NULL,NULL,true,false); }
+        if (result==FS_OK) { result=open_catalog_and_run(source,NULL,NULL,CATALOG_LIST,NULL); }
         if (result!=FS_OK) {
             console_write("Package operation failed: ");console_write(ramfs_error(result));console_write("\n");
         }
@@ -1055,10 +1135,10 @@ bool package_command(const char *verb,const char *arguments)
             if (result==FS_OK && dir) { result=FS_IS_DIR; }
         }
         if (result==FS_OK) { result=package_refresh_file(source,index_path_arg ? index : NULL); }
-    } else if (apply) {
-        if (args.count!=3 && args.count!=4) { goto usage; }
+    } else if (apply || plan || import) {
+        if (args.count!=3 && (args.count!=4 || import || rescue_disk)) { goto usage; }
         name=args.bytes+args.offset[1];const char *version=args.bytes+args.offset[2];
-        bool cached=same(args.bytes,"@catalog");
+        bool cached=!rescue_disk && !import && same(args.bytes,"@catalog");
         if (!label(name,NAMES,false) || !label(version,VERSIONS,true) || !name[0] ||
             (!cached && args.bytes[0]!='/')) { goto usage; }
         struct identity id={0};append(id.name,name);append(id.version,version);
@@ -1074,8 +1154,23 @@ bool package_command(const char *verb,const char *arguments)
             result=vfs_resolve("/",index_path_arg,index,&dir);
             if (result==FS_OK && dir) { result=FS_IS_DIR; }
         }
-        if (result==FS_OK) { result=install(source,index_path_arg ? index : NULL,&id); }
-        if (result==FS_OK) { console_write("Package ready ");console_write(name);console_write(" ");console_write(version);console_write("\n"); }
+        if (result==FS_OK && rescue_disk) {
+            const char *p=source;
+            const char *prefix=source[1]=='b' ? "/boot/" : "/exchange/";
+            while (*prefix && *prefix==*p) { ++prefix;++p; }
+            if (*prefix) { result=FS_ACCESS; }
+        }
+        if (result==FS_OK) {
+            enum catalog_action action=plan ? CATALOG_PLAN : import ? CATALOG_IMPORT : CATALOG_INSTALL;
+            result=open_catalog_and_run(source,index_path_arg ? index : NULL,&id,action,rescue_disk);
+        }
+        if (result==FS_OK && apply) { console_write("Package ready ");console_write(name);console_write(" ");console_write(version);console_write("\n"); }
+    } else if (info || verify) {
+        if (args.count>1 || (args.count && !label(name,NAMES,false))) { goto usage; }
+        vfs_package_edit(true);
+        result=package_provenance(args.count ? name : NULL,verify);
+        vfs_package_edit(false);
+        if (verify && result==FS_OK) { console_write("Package verification passed.\n"); }
     } else if (list) {
         if (args.count) { goto usage; }
         struct registry state;result=load_registry(&state);
@@ -1118,6 +1213,18 @@ usage:
     console_write("pkgtrust [list|clear|save|[add|drop] SHA-256] | pkgrotate <ROTATE.SIG>\n");
     console_write("pkgrefresh <repository> [INDEX.SIG|DISCOVER.SIG] | pkginstall <repository|@catalog> <name> <version> [SIG]\n");
     console_write("pkglist [<repository>|available] | pkgpath <name> | pkgstart <name> | pkgremove <name>\n");
+    console_write("pkgplan <repository|@catalog> NAME VERSION [SIG] | pkgimport <bundle> NAME VERSION\n");
+    console_write("pkginfo [NAME] | pkgverify [NAME]\n");
     console_write("pkgservice NAME UID GID PAGES MASK [arguments]\n");
     return true;
+}
+
+bool package_command(const char *verb,const char *arguments)
+{
+    return package_command_impl(verb,arguments,NULL);
+}
+
+void package_rescue_install(const char *arguments,const struct block_device *device)
+{
+    (void)package_command_impl("pkginstall",arguments,device);
 }

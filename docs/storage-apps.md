@@ -352,7 +352,7 @@ A release includes up to four files,
 plus up to three exact-version dependencies. Include `main.elf`
 when the release has an executable. A release can also contain
 data files alone. Up to four packages can be active on a mounted
-v5 volume, within its available nodes and extents.
+v5 or v7 volume, within its available nodes and extents.
 
 The repository signature uses ECDSA P-256 over the complete
 catalog and payloads. `pkgtrust` pins the SHA-256 of the release
@@ -373,12 +373,16 @@ reclaims that slot before staging.
 | `pkgtrust list` | Display the active pins |
 | `pkgtrust clear` | Clear all boot-local pins |
 | `pkgtrust save` | Persist the active pin set and epoch to `/data/.pkg/trust` |
+| `pkgplan <REPO.OPR\|@catalog> NAME VERSION [SIG]` | Validate the full selection and print staging order without writing |
+| `pkgimport <REPO.OPR> NAME VERSION` | Verify a complete local bundle and atomically replace the cached catalog |
 | `pkgrefresh <REPO.OPR> [DISCOVER.SIG]` | Verify and cache a signed repository catalog to `/data/.pkg/catalog` |
 | `pkgrotate <ROTATE.SIG>` | Verify a signed `OUROSKR1` rotation record and atomically retire the old pin for the new key |
 | `pkginstall /boot/REPO.OPR pkgdemo 1` | Install version 1 with its dependencies |
 | `pkginstall @catalog pkgdemo 1` | Install from the verified cached catalog in `/data/.pkg/catalog` |
 | `pkginstall /data/REPO.OPR pkgdemo 1 /data/INDEX.SIG` | Require both the catalog signature and a trusted index signature |
 | `pkglist` / `pkglist available` | Print active versions or releases available in `/data/.pkg/catalog` |
+| `pkginfo [NAME]` | Show installed versions, signer IDs, catalog hashes and expected member hashes |
+| `pkgverify [NAME]` | Re-read installed members and report individual mismatches |
 | `pkgstart pkgdemo` | Verify the installed files and run the executable |
 | `pkgpath pkgbase` | Print the active directory of a dependency |
 | `pkgprune pkgbase` | Reclaim the inactive slot once the final library reference is released |
@@ -396,6 +400,47 @@ until exec or exit. A second upgrade that would overwrite a pinned slot
 waits for the caller to retry after that slot is released.
 Named ELF applications retain their existing `appadd`, `appupgrade`,
 `approllback`, and `appuninstall` commands.
+
+### Offline rescue and installed provenance
+
+Copy the signed self-contained `.OPR` to the boot or exchange volume. In the
+rescue monitor run `storageinit`, then `exchange mount` if needed. Use a
+persisted publisher pin or enroll the independently obtained pin with
+`pkgtrust SHA256`. Run `rescue pkginstall /boot/REPO.OPR NAME VERSION` (or use
+`/exchange/REPO.OPR`). The bundle must contain the full requested dependency
+graph, including variants for the running architecture. This command grants
+write access to a healthy, unencrypted checked OurFS v7 volume for the package
+transaction and restores its read-only state afterward. The boot and exchange
+volumes stay read-only throughout the rescue install.
+
+Run `osprovenance` for the running source revision, mounted slot's kernel
+signer and kernel, config and command-line hashes. It also reports the active
+signed package set when `/data` is mounted. `osverify` compares the mounted
+kernel against the A/B state and re-reads the active package members. Older
+registries and factory images can report an unknown signer. An install or
+removal writes the provenance-capable package registry. Older kernels that
+only understand the original registry cannot read it after an OS rollback.
+Configuration hashes are informational. The checks use the installed registry
+and A/B state as their reference.
+
+### Supervised service trees
+
+`svc boot /PATH` reads up to eight named service specifications. Write one
+`svc start` argument list per line without the command itself. Blank lines and
+lines beginning with `#` are allowed. The supervisor checks the entire tree
+for missing parents, duplicate names and cycles before loading it. A startup
+failure stops services started by the same command in reverse order.
+
+```text
+-n api -d state -r 1 /boot/UHTTPD.ELF http 7018 /data 300
+-n state /boot/IPCECHO.ELF serve state
+```
+
+The supervisor starts `state` before `api`. The usual configured service
+capacity still applies. `-r 1` allows one automatic restart after failure.
+The default is two and `-r 0` disables automatic retries for that service.
+`svc status NAME` shows the configured and remaining budget. An explicit
+`svc restart NAME` resets the budget.
 
 The pinned upstream zlib build retains its license and runs the original
 example on AArch64. A separately signed service writes a compressed fixture

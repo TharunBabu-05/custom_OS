@@ -11,6 +11,8 @@ enum {
     PACKAGE_TRUST_SAVE=5
 };
 
+struct block_device;
+void package_rescue_install(const char *arguments,const struct block_device *device);
 bool package_command(const char *verb,const char *arguments);
 enum fs_result package_path(const char *name,char out[RAMFS_PATH_MAX]);
 enum { PACKAGE_LINK_PINS=5 };

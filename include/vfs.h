@@ -91,6 +91,8 @@ bool vfs_read_only(const char *absolute);
 enum fs_result vfs_prepare_write(const char *cwd,const char *path,char *absolute);
 enum fs_result vfs_mount_data(const struct block_device *device);
 enum fs_result vfs_data_enable_writes(bool deferred);
+enum fs_result vfs_data_rescue_enable(const struct block_device *device);
+void vfs_data_rescue_disable(void);
 void vfs_data_info(void);
 bool vfs_data_failed(void);
 bool vfs_data_mounted(void);

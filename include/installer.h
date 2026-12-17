@@ -20,9 +20,11 @@ struct installer_slot_state {
     uint32_t version,state,generation,active_slot,staged_slot,pending_slot;
     uint32_t attempts_left,active_sequence,staged_sequence,last_error;
     unsigned char active_digest[32],staged_digest[32];
+    unsigned char active_signer[32],staged_signer[32];
     unsigned migration; /* Signed migration selector persisted through commit recovery. */
 };
 
+enum fs_result installer_boot_provenance(const struct block_device *device,unsigned partition,bool verify);
 enum fs_result installer_read_state(const struct block_device *device,struct installer_slot_state *out);
 enum fs_result installer_boot_reconcile(const struct block_device *device,unsigned booted_partition,bool trial,
                                         bool write_changes,struct installer_slot_state *state_out);
