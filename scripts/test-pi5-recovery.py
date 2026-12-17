@@ -80,6 +80,14 @@ def installer_fixtures(work):
     for file, mode in ((b"ADDITIVEORB", b"A"), (b"DEFERREDORB", b"C"), (b"BADMODE ORB", b"X")):
         descriptor.write_bytes(b"OUROSMG1" + mode)
         bundles[file], pin = REPO["build_release"]([f"MIGRATE.BIN={descriptor}"], 2, "aarch64", key, openssl)
+    for file, features in ((b"ADDITIVEORB", 15), (b"DEFERREDORB", 15), (b"BADFS   ORB", 1)):
+        contract = work / "data-contract"
+        contract.write_bytes(struct.pack("<8sII", b"OUROSDF1", 7, features))
+        entries = [f"DATAFMT.BIN={contract}"]
+        if file != b"BADFS   ORB":
+            descriptor.write_bytes(b"OUROSMG1" + (b"A" if file == b"ADDITIVEORB" else b"C"))
+            entries.append(f"MIGRATE.BIN={descriptor}")
+        bundles[file], pin = REPO["build_release"](entries, 2, "aarch64", key, openssl)
     tampered = bytearray(bundles[b"ADDITIVEORB"])
     tampered[-1] ^= 1
     bundles[b"TAMPER  ORB"] = tampered
@@ -99,7 +107,9 @@ def stage(kernel, media, output, pin, release, name):
         g.expect(f"pkgtrust {pin}", "Package signing key pinned.")
         g.expect("osupgrade boot /exchange/TAMPER.ORB", "OS installer failed: file access mode denied")
         g.expect("osupgrade boot /exchange/BADMODE.ORB", "OS installer failed: unsupported")
+        g.expect("osupgrade boot /exchange/BADFS.ORB", "OS installer failed: unsupported")
         g.expect("osstatus", "state=steady active=A active_seq=1")
+        g.expect("cat /data/app.conf", "^legacy$")
         g.expect(f"osupgrade boot /exchange/{release}.ORB", "pending=B attempts=1", 90)
         g.poweroff()
     observed = TOOLS["inventory"](media)["installer"]

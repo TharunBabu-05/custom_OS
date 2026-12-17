@@ -256,6 +256,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-pi5-recovery.py $image --host-compiler $env:OUROS_HOST_CC --output build/pi5-recovery-ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-v7-snapshots.py $image --host-compiler $env:OUROS_HOST_CC --output build/v7-maintenance-ci/incremental
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-storage-durability.py $image --host-compiler $env:OUROS_HOST_CC --output build/v7-maintenance-ci/transports
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-fsck-exchange.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-installer.ps1 -HostCompiler $env:OUROS_HOST_CC
@@ -433,7 +437,8 @@ jobs:
             build/handoff-test/v7-workload/**/*.log
             build/handoff-test/v7-scale/**/*.log
             build/handoff-test/v7-capacity/**/*.log
-            build/v7-maintenance-ci/*.log
+            build/v7-maintenance-ci/**/*.log
+            build/v7-maintenance-ci/transports/matrix.json
             build/pi5-recovery-ci/*.log
             build/pi5-recovery-ci/recovery-report.json
             build/handoff-test/cluster-ssh.pcap

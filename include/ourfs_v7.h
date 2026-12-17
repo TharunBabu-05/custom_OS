@@ -5,10 +5,18 @@
 
 enum { OURFS_V7_SECTOR=512, OURFS_V7_TX_MAX=56, OURFS_V7_LOG_SECTORS=9 };
 
+enum ourfs_v7_transition {
+    OURFS_V7_BEFORE_PUBLICATION,
+    OURFS_V7_AFTER_PUBLICATION,
+    OURFS_V7_REPLAY_HOME_SECTOR
+};
 struct ourfs_v7_journal {
     const struct block_device *device;
     uint64_t start,home_first,home_count;
     unsigned log_sectors; /* Zero selects the legacy nine-sector reservation. */
+    /* Optional fault injector. Returning true simulates a stopped device. */
+    bool (*interrupt)(void *,enum ourfs_v7_transition,unsigned);
+    void *interrupt_context;
 };
 struct ourfs_v7_edit {
     uint64_t lba;
@@ -73,7 +81,7 @@ size_t ourfs_v7_workspace(const struct ourfs_v7_volume *);
 enum fs_result ourfs_v7_validate(const struct ourfs_v7_volume *,void *workspace,size_t);
 struct ourfs_v7_scrub {
     unsigned inode;
-    uint64_t offset,extent;
+    uint64_t offset,extent,failed_block;
     char name[64];
     bool done;
 };

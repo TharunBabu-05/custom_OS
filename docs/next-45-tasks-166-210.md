@@ -43,6 +43,41 @@ run on the resulting commit.
 | 174 | Add resumable scrubbing with an I/O budget. | Resume after reboot without rescanning completed ranges. Report a damaged block and its owning paths while a foreground writer stays within its recorded latency budget. |
 | 175 | Qualify flush and removal semantics by storage transport. | Exercise clean shutdown, simulated power loss and surprise removal on the supported emulated USB BOT, VirtIO and NVMe paths. Report durable bytes, errors and remount behavior per transport. |
 
+The named journal regression targets the flush before publication, the flush
+after publication, and the first replayed home sector. It checks two fresh
+volume opens against the expected old or new bytes, owner, mode and allocation.
+The marked NVMe cut fixture exercises the same transitions across separate
+guest boots. Each recovery checks the allocation metadata and the expected
+presence or absence of the file.
+
+A release may include a signed 16-byte `DATAFMT.BIN` entry. It contains
+`OUROSDF1`, the little-endian 32-bit format version (currently 7), and a
+32-bit mask of the features the release can read. Staging checks the partition,
+encryption marker, superblock, declared features and clean journal before any
+slot writes. Earlier bundles can omit this entry.
+
+Use `scripts/backup-v7-incremental.py` to export a retained snapshot on an
+offline image. Supply prior archives in order when saving a delta. The
+snapshot manifest is a complete ordered namespace; a delta supplies only
+new content-addressed records. Restore verifies the entire chain, rebuilds
+on a scratch image, and checks its logical export before publishing the image.
+
+`scripts/scrub-v7.py` checkpoints a sector-budgeted scan on the host. Reuse
+the checkpoint with the same offline image. Changed images require a fresh
+scan. The tool reports the physical block on level or payload checksum
+failures and can list readable owning paths with `--owners`. The running
+kernel's `datascrub` also reports the physical block on these failures.
+
+`scripts/test-storage-durability.py` records per-transport UART evidence and
+a JSON matrix. USB BOT passed flush, forced QEMU termination and hot-unplug
+with an I/O error and successful remount. VirtIO-MMIO passed flush and
+termination. Its QEMU bus rejected hot-unplug. NVMe replayed a committed
+journal and kept the same SHA-256 after an orderly reboot. NVMe removal and
+physical power loss remain open. The scrub regression covers the offline
+sector budget and resume. On a local QEMU run, a live writer finished in
+1.27 seconds across five scrub slices, compared with 1.20 seconds without
+scrubbing. Both runs stayed within the 12-second fixture budget.
+
 ## Batch 36 · SDK and application parity
 
 | ID | Task | Acceptance |

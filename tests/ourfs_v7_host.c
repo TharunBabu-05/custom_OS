@@ -152,6 +152,11 @@ static void volume_test(void)
     puts("PASS: expanded WAL replay, inode reachability, sparse reads past 4 GiB, duplicate ownership and bitmap verification.");
 }
 
+static bool cut_at_transition(void *context,enum ourfs_v7_transition event,unsigned sector)
+{
+    return event==*(enum ourfs_v7_transition *)context && sector==0;
+}
+
 static void checked_volume_test(void)
 {
     static struct ourfs_v7_mutation work;
@@ -161,7 +166,7 @@ static void checked_volume_test(void)
     memset(volume_disk,0,sizeof(volume_disk));
     unsigned char *super=volume_disk[VOL_START];
     memcpy(super,"OUROSFV7",8);
-    const uint64_t fields[]={24,5,11,12,6,8,25,OURFS_V7_CHECKED};
+    const uint64_t fields[]={24,5,11,12,6,8,25,OURFS_V7_CHECKED|OURFS_V7_OWNERS};
     for (unsigned i=0;i<sizeof(fields)/sizeof(*fields);++i) { field(super,(i+1)*8,fields[i]); }
     field(volume_disk[104],0,2);field(volume_disk[104],8,1);
     volume_disk[152][0]=255;volume_disk[152][1]=15;
@@ -171,9 +176,40 @@ static void checked_volume_test(void)
     assert(ourfs_v7_mkdir(&v,&work,"/parent")==FS_OK);
     assert(ourfs_v7_replace(&v,&work,"/parent/file",4100,4094,"before",6,false)==FS_OK);
     assert(ourfs_v7_reflink(&v,&work,"/parent/file","/clone")==FS_OK);
+    assert(ourfs_v7_chown(&v,&work,"/parent/file",1001,1002)==FS_OK);
+    assert(ourfs_v7_chmod(&v,&work,"/parent/file",0640)==FS_OK);
     assert(ourfs_v7_validate(&v,validation,sizeof(validation))==FS_OK);
     assert(volume_disk[152][1]==127);
     memcpy(baseline,volume_disk,sizeof(baseline));
+    struct ourfs_v7_space expected[2];
+    assert(ourfs_v7_space_info(&v,&expected[0])==FS_OK);
+    assert(ourfs_v7_replace(&v,&work,"/parent/file",4102,4094,"after!",6,true)==FS_OK);
+    assert(ourfs_v7_space_info(&v,&expected[1])==FS_OK);
+    for (unsigned committed=0;committed<2;++committed) {
+        memcpy(volume_disk,baseline,sizeof(baseline));
+        enum ourfs_v7_transition point=committed ? OURFS_V7_AFTER_PUBLICATION : OURFS_V7_BEFORE_PUBLICATION;
+        v.journal.interrupt=cut_at_transition;
+        v.journal.interrupt_context=&point;
+        assert(ourfs_v7_replace(&v,&work,"/parent/file",4102,4094,"after!",6,true)==FS_IO);
+        if (committed) {
+            point=OURFS_V7_REPLAY_HOME_SECTOR;
+            assert(ourfs_v7_replay(&v.journal)==FS_IO);
+        }
+        for (unsigned boot=0;boot<2;++boot) {
+            assert(ourfs_v7_volume_open(&v,&device,VOL_START)==FS_OK);
+            assert(ourfs_v7_replay(&v.journal)==FS_OK);
+            assert(ourfs_v7_validate(&v,validation,sizeof(validation))==FS_OK);
+            struct ourfs_v7_space observed;
+            assert(ourfs_v7_space_info(&v,&observed)==FS_OK);
+            assert(observed.allocated==expected[committed].allocated && observed.free==expected[committed].free);
+            struct fs_metadata info;
+            assert(ourfs_v7_metadata(&v,"/parent/file",&info)==FS_OK);
+            assert(info.uid==1001 && info.gid==1002 && (info.mode&0777)==0640);
+            assert(ourfs_v7_read(&v,"/parent/file",4094,data,sizeof(data),&got)==FS_OK);
+            assert(committed ? got==8 && !memcmp(data,"after!\0\0",8) : got==6 && !memcmp(data,"before",6));
+        }
+    }
+    puts("PASS: named publication and replay cuts, two mounts, bytes, ownership and allocation.");
     unsigned scenarios=0;
     for (unsigned cut=0;cut<32;++cut) {
         memcpy(volume_disk,baseline,sizeof(baseline));

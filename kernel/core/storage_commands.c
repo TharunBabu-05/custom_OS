@@ -333,7 +333,8 @@ static void data_scrub(void)
             console_write(" inode=");console_u64(scrub.inode);
             console_write(" name=");console_write(scrub.name);
             console_write(" logical_block=");console_u64(scrub.offset/sizeof(block));
-            console_write(" extent_root=");console_u64(scrub.extent);console_write("\n");
+            console_write(" extent_root=");console_u64(scrub.extent);
+            console_write(" failed_block=");console_u64(scrub.failed_block);console_write("\n");
             return;
         }
     }

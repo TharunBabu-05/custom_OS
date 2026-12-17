@@ -10,6 +10,7 @@
 
 enum { CHUNK=OURFS_V7_BLOCK_SECTORS*OURFS_V7_SECTOR };
 static const char digits[]="0123456789abcdef";
+static size_t export_prefix;
 
 static bool seek_sector(FILE *file,uint64_t lba)
 { return lba<=INT64_MAX/512 && !_fseeki64(file,(int64_t)lba*512,SEEK_SET); }
@@ -19,6 +20,80 @@ static enum block_result write_sector(void *file,uint64_t lba,const unsigned cha
 { return seek_sector(file,lba) && fwrite(bytes,1,512,file)==512 ? BLOCK_OK : BLOCK_IO; }
 static enum block_result sync_file(void *file)
 { return !fflush(file) && !_commit(_fileno(file)) ? BLOCK_OK : BLOCK_IO; }
+
+struct scrub_io { FILE *file;uint64_t budget,reads;bool exhausted; };
+static enum block_result scrub_read(void *context,uint64_t lba,unsigned char *bytes)
+{
+    struct scrub_io *io=context;
+    if (io->reads==io->budget) { io->exhausted=true;return BLOCK_IO; }
+    ++io->reads;
+    return read_sector(io->file,lba,bytes);
+}
+
+static bool inode_path(const struct ourfs_v7_volume *volume,unsigned id,char *path,size_t room)
+{
+    char reversed[RAMFS_PATH_MAX];
+    size_t used=sizeof(reversed)-1;
+    reversed[used]=0;
+    while (id!=1) {
+        struct ourfs_v7_inode_info entry;
+        if (!id || ourfs_v7_inode_info(volume,id,&entry)!=FS_OK || !entry.present) { return false; }
+        size_t n=strlen(entry.name);
+        if (!n || n>=used) { return false; }
+        used-=n;
+        memcpy(reversed+used,entry.name,n);
+        reversed[--used]='/';
+        id=(unsigned)entry.parent;
+    }
+    const char *result=reversed[used] ? reversed+used : "/";
+    if (strlen(result)>=room) { return false; }
+    strcpy(path,result);
+    return true;
+}
+
+struct owner_query { const struct ourfs_v7_volume *volume;uint64_t block; };
+static void print_owner(unsigned id,uint64_t physical,uint64_t logical,bool data,void *context)
+{
+    const struct owner_query *query=context;
+    if (physical!=query->block) { return; }
+    char path[RAMFS_PATH_MAX]="(unresolved)";
+    (void)inode_path(query->volume,id,path,sizeof(path));
+    printf("block=%llu inode=%u logical=%llu role=%s path=%s\n",(unsigned long long)physical,id,
+           (unsigned long long)logical,data ? "data" : "extent",path);
+}
+
+static bool scrub_volume(const struct ourfs_v7_volume *volume,struct scrub_io *io,char **args)
+{
+    struct ourfs_v7_scrub cursor={0};
+    unsigned long long offset,extent;
+    unsigned done;
+    char tail;
+    if (sscanf(args[6],"%u:%llu:%llu:%u%c",&cursor.inode,&offset,&extent,&done,&tail)!=4 ||
+        done>1 || offset%CHUNK) { return false; }
+    cursor.offset=offset;cursor.extent=extent;cursor.done=done;
+    unsigned char block[CHUNK];
+    bool pending;
+    if (ourfs_v7_check(&volume->journal,&pending)!=FS_OK || pending) { return false; }
+    unsigned advanced=0;
+    while (!cursor.done) {
+        struct ourfs_v7_scrub before=cursor;
+        enum fs_result result=ourfs_v7_scrub_step(volume,&cursor,block);
+        if (io->exhausted) { cursor=before;break; }
+        if (result!=FS_OK) {
+            char path[RAMFS_PATH_MAX]="(unresolved within budget)";
+            (void)inode_path(volume,cursor.inode,path,sizeof(path));
+            fprintf(stderr,"Scrub failure=%d inode=%u logical_block=%llu physical_block=%llu path=%s\n",
+                    result,cursor.inode,(unsigned long long)(cursor.offset/CHUNK),
+                    (unsigned long long)cursor.failed_block,path);
+            return false;
+        }
+        ++advanced;
+    }
+    if (!advanced && !cursor.done) { fputs("Scrub budget too small to advance.\n",stderr);return false; }
+    printf("%u:%llu:%llu:%u %llu\n",cursor.inode,(unsigned long long)cursor.offset,
+           (unsigned long long)cursor.extent,cursor.done,(unsigned long long)io->reads);
+    return true;
+}
 
 static void hex(const void *data,size_t length)
 {
@@ -70,7 +145,9 @@ static bool export_entry(const struct ourfs_v7_volume *volume,const char *path,b
     if (ourfs_v7_metadata(volume,path,&info)!=FS_OK || info.links!=1) { return false; }
     printf("%c %u %u %u %llu ",directory ? 'D' : 'F',info.mode&07777,info.uid,info.gid,
            (unsigned long long)(directory ? 0 : info.bytes));
-    hex(path,strlen(path));putchar('\n');
+    const char *relative=path+export_prefix;
+    if (!*relative) { relative="/"; }
+    hex(relative,strlen(relative));putchar('\n');
     if (directory) {
         struct listing list={volume,path,true};
         return ourfs_v7_list(volume,path,export_child,&list)==FS_OK && list.ok;
@@ -159,7 +236,10 @@ static bool restore_entries(const struct ourfs_v7_volume *volume,struct ourfs_v7
 int main(int argc,char **argv)
 {
     bool restore=argc==5 && !strcmp(argv[1],"restore");
-    if (argc!=5 || (!restore && strcmp(argv[1],"export"))) { return 2; }
+    bool snapshot=argc==6 && !strcmp(argv[1],"export");
+    bool scrub=argc==7 && !strcmp(argv[1],"scrub");
+    bool owners=argc==6 && !strcmp(argv[1],"owners");
+    if (!restore && !snapshot && !scrub && !owners && (argc!=5 || strcmp(argv[1],"export"))) { return 2; }
     char *end;
     uint64_t first=strtoull(argv[3],&end,10);
     if (*end || !first) { return 2; }
@@ -170,6 +250,12 @@ int main(int argc,char **argv)
     struct _stat64 info;
     struct block_device device={.context=image,.sectors=first+sectors,.capacity_known=true,.read=read_sector,
         .write=restore ? write_sector : NULL,.flush=restore ? sync_file : NULL};
+    struct scrub_io io={.file=image};
+    if (scrub) {
+        io.budget=strtoull(argv[5],&end,10);
+        if (*end || !io.budget) { fclose(image);return 2; }
+        device.context=&io;device.read=scrub_read;
+    }
     struct ourfs_v7_volume volume;
     (void)_setmode(_fileno(stdin),_O_BINARY);
     (void)_setmode(_fileno(stdout),_O_BINARY);
@@ -179,13 +265,35 @@ int main(int argc,char **argv)
         ok=ourfs_v7_format(&device,first,sectors,32,OURFS_V7_CHECKED|OURFS_V7_OWNERS|
                             OURFS_V7_PATH_COW|OURFS_V7_LARGE_INDEX)==FS_OK;
     }
-    ok=ok && ourfs_v7_volume_open(&volume,&device,first)==FS_OK && validate(&volume);
-    if (ok && restore) {
+    ok=ok && ourfs_v7_volume_open(&volume,&device,first)==FS_OK;
+    if (ok && scrub) {
+        ok=scrub_volume(&volume,&io,argv);
+    } else if (ok && owners) {
+        struct owner_query query={.volume=&volume,.block=strtoull(argv[5],&end,10)};
+        bool pending;
+        ok=!*end && query.block<volume.blocks && ourfs_v7_check(&volume.journal,&pending)==FS_OK && !pending;
+        unsigned total=ok ? ourfs_v7_total_inodes(&volume) : 0;
+        for (unsigned inode=1;inode<=total;++inode) {
+            unsigned failed=0;
+            (void)ourfs_v7_inspect(&volume,inode,print_owner,&query,&failed);
+        }
+    } else if (ok && restore && validate(&volume)) {
         struct ourfs_v7_mutation *work=malloc(sizeof(*work));
         ok=work && restore_entries(&volume,work) && validate(&volume);
         free(work);
-    } else if (ok) {
-        ok=export_entry(&volume,"/",true) && !fflush(stdout);
+    } else if (ok && !restore && validate(&volume)) {
+        const char *path=snapshot ? argv[5] : "/";
+        if (snapshot) {
+            struct fs_metadata entry;
+            struct ourfs_v7_inode_info inode;
+            ok=path[0]=='/' && path[1] && path[strlen(path)-1]!='/' &&
+               ourfs_v7_metadata(&volume,path,&entry)==FS_OK &&
+               ourfs_v7_inode_info(&volume,(unsigned)entry.inode,&inode)==FS_OK && inode.snapshot;
+            if (ok) { export_prefix=strlen(path); }
+        }
+        ok=ok && export_entry(&volume,path,true) && !fflush(stdout);
+    } else {
+        ok=false;
     }
     if (fclose(image)) { ok=false; }
     if (!ok) { fputs("Could not transfer the v7 namespace and payload.\n",stderr); }

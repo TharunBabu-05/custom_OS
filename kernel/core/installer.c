@@ -309,7 +309,8 @@ struct parsed_release {
     uint32_t sequence;
     unsigned arch,count,migration;
     struct release_entry entries[PACKAGE_RELEASE_FILES];
-    bool has_kernel;
+    bool has_kernel,has_data_contract;
+    uint32_t data_format,data_features;
     unsigned char kernel_digest[32];
 };
 
@@ -360,6 +361,12 @@ static enum fs_result parse_release_bundle(const unsigned char *raw,size_t bytes
             if (e->bytes!=9 || mem_diff(e->payload,"OUROSMG1",8) ||
                 (e->payload[8]!='A' && e->payload[8]!='C')) { return FS_UNSUPPORTED; }
             out->migration=e->payload[8]=='A' ? MIGRATION_ADDITIVE : MIGRATION_AFTER_HEALTH;
+        }
+        if (same_nocase(e->path,"DATAFMT.BIN")) {
+            if (e->bytes!=16 || mem_diff(e->payload,"OUROSDF1",8)) { return FS_UNSUPPORTED; }
+            out->has_data_contract=true;
+            out->data_format=u32_le(e->payload+8);
+            out->data_features=u32_le(e->payload+12);
         }
     }
     return pos==signed_len ? FS_OK : FS_CORRUPT;
@@ -609,9 +616,8 @@ out:
     return r;
 }
 
-/* The first schema migrator publishes a v2 config sidecar atomically. Keeping
- * the v1 config allows the original slot to continue reading its own schema. */
-static enum fs_result migrate_config(const struct block_device *disk,bool publish)
+static enum fs_result open_plain_data(const struct block_device *disk,struct block_device *partition,
+                                      uint64_t *start)
 {
     unsigned char mbr[512],crypt[512];
     if (block_read(disk,0,mbr)!=BLOCK_OK || block_read(disk,1,crypt)!=BLOCK_OK) { return FS_IO; }
@@ -626,11 +632,38 @@ static enum fs_result migrate_config(const struct block_device *disk,bool publis
             return FS_CORRUPT;
         }
     }
-    struct block_device device=*disk;
-    device.sectors=end;
-    device.cached=false;
+    *partition=*disk;
+    partition->sectors=end;
+    partition->cached=false;
+    *start=first;
+    return FS_OK;
+}
+
+static enum fs_result check_data_contract(const struct block_device *disk,const struct parsed_release *release)
+{
+    struct block_device device;
+    uint64_t first;
+    enum fs_result r=open_plain_data(disk,&device,&first);
+    if (r!=FS_OK) { return r; }
+    if (release->data_format!=7) { return FS_UNSUPPORTED; }
     struct ourfs_v7_volume volume;
-    enum fs_result r=ourfs_v7_volume_open(&volume,&device,first);
+    r=ourfs_v7_volume_open(&volume,&device,first);
+    if (r!=FS_OK) { return r; }
+    if (volume.features&~release->data_features) { return FS_UNSUPPORTED; }
+    bool pending;
+    r=ourfs_v7_check(&volume.journal,&pending);
+    return r==FS_OK && pending ? FS_BUSY : r;
+}
+
+/* Keep the v1 config so the original slot can still read its own schema. */
+static enum fs_result migrate_config(const struct block_device *disk,bool publish)
+{
+    struct block_device device;
+    uint64_t first;
+    enum fs_result r=open_plain_data(disk,&device,&first);
+    if (r!=FS_OK) { return r; }
+    struct ourfs_v7_volume volume;
+    r=ourfs_v7_volume_open(&volume,&device,first);
     if (r!=FS_OK) { return r; }
     if (!(volume.features&OURFS_V7_CHECKED)) { return FS_UNSUPPORTED; }
     if (publish) {
@@ -688,6 +721,10 @@ enum fs_result installer_stage_update(const struct block_device *target_raw,cons
         (void)kfree(rel);return FS_BUSY;
     }
     if (rel->sequence<=st.active_sequence) { (void)kfree(rel);return FS_ACCESS; }
+    if (rel->has_data_contract) {
+        r=check_data_contract(target_raw,rel);
+        if (r!=FS_OK) { (void)kfree(rel);return r; }
+    }
     if (rel->migration) {
         r=migrate_config(target_raw,false);
         if (r!=FS_OK) { (void)kfree(rel);return r; }

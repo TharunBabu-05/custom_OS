@@ -128,11 +128,15 @@ static bool write_fixture(struct nvme_controller *nv)
 
 bool qemu_nvme_command(const char *line,uintptr_t dtb)
 {
-    bool recover=qemu_command_is(line,"nvmecut recover");
-    if (recover || qemu_command_is(line,"nvmecut")) {
+    enum storage_cut_case cut=STORAGE_CUT_COMMITTED;
+    if (qemu_command_is(line,"nvmecut recover")) { cut=STORAGE_CUT_RECOVER_NEW; }
+    else if (qemu_command_is(line,"nvmecut recover-old")) { cut=STORAGE_CUT_RECOVER_OLD; }
+    else if (qemu_command_is(line,"nvmecut before")) { cut=STORAGE_CUT_BEFORE; }
+    else if (qemu_command_is(line,"nvmecut replay-cut")) { cut=STORAGE_CUT_REPLAY; }
+    if (cut!=STORAGE_CUT_COMMITTED || qemu_command_is(line,"nvmecut")) {
         struct block_device spare;
         if (!qemu_nvme_attach(dtb,0,&spare)) { console_write("NVMe initialization failed.\n");return true; }
-        (void)storage_cut_test(&spare,"nvme",recover);
+        (void)storage_cut_run(&spare,"nvme",cut);
         if (!qemu_nvme_detach(0)) { console_write("FAIL: NVMe cut test detach unverified.\n"); }
         return true;
     }

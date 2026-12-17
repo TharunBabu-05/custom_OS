@@ -27,7 +27,7 @@ static struct { uint32_t type,reserved; uint64_t sector; } request __attribute__
 static volatile unsigned char bounce[512] __attribute__((aligned(16)));
 static volatile unsigned char completion;
 static uintptr_t base;
-static bool ready;
+static bool ready,writable;
 #if !defined(__riscv)
 static bool usb_backend;
 #endif
@@ -86,12 +86,10 @@ static enum block_result transfer_sector(unsigned type,uint64_t lba,const unsign
 static enum block_result read_sector(void *context,uint64_t lba,unsigned char *data)
 { (void)context;return transfer_sector(BLK_IN,lba,NULL,data); }
 
-#if defined(__riscv)
 static enum block_result write_sector(void *context,uint64_t lba,const unsigned char *data)
 { (void)context;return transfer_sector(BLK_OUT,lba,data,NULL); }
 static enum block_result flush_sectors(void *context)
 { (void)context;return transfer_sector(BLK_FLUSH,0,NULL,NULL); }
-#endif
 bool platform_storage_attach(struct block_device *device,uintptr_t dtb)
 {
     (void)dtb;
@@ -112,10 +110,8 @@ bool platform_storage_attach(struct block_device *device,uintptr_t dtb)
     wr(0x14,1); if (!(rd(0x10)&1)) { return false; }
     wr(0x14,0); uint32_t low=rd(0x10);
     uint32_t features=low&FEAT_RO;
-#if defined(__riscv)
-    bool writable=!(low&FEAT_RO) && (low&FEAT_FLUSH);
+    writable=!(low&FEAT_RO) && (low&FEAT_FLUSH);
     if (writable) { features|=FEAT_FLUSH; }
-#endif
     wr(0x24,0);wr(0x20,features);
     wr(0x24,1); wr(0x20,1); wr(0x70,11);
     if (!(rd(0x70)&8)) { return false; }
@@ -130,9 +126,7 @@ bool platform_storage_attach(struct block_device *device,uintptr_t dtb)
     }
     if (!stable || !capacity || capacity>UINT64_MAX/512) { return false; }
     *device=(struct block_device){.name="qemu-virtio-blk",.sectors=capacity,.capacity_known=true,.read=read_sector};
-#if defined(__riscv)
     if (writable) { device->write=write_sector;device->flush=flush_sectors; }
-#endif
     ready=true;return true;
 }
 enum block_result platform_storage_quiesce(void)
@@ -154,7 +148,9 @@ enum block_result platform_storage_quiesce(void)
 void platform_storage_info(void)
 {
     if (usb_backend) { usb_storage_info(); return; }
-    console_write("QEMU virtio-mmio block: "); console_write(ready ? "ready (read-only driver)" : "not attached / no suitable device");
+    console_write("QEMU virtio-mmio block: ");
+    console_write(ready ? (writable ? "ready (flush supported)" : "ready (read-only driver)") :
+                          "not attached / no suitable device");
     console_write("\nMMIO base="); console_hex(base); console_write("\n");
 }
 void platform_wifi_probe(void) { console_write("No Pi Wi-Fi SDIO device on QEMU virt.\n"); }
