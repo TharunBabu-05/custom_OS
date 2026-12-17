@@ -745,7 +745,7 @@ static int64_t numbered_object_open(struct process *p,uint64_t operation,uint64_
     case UOS_NFD_TCP_LISTEN_CONFIG:
         if (!arg || arg>65535 || bytes>UINT32_MAX || pid>UINT32_MAX) { return UOS_ERROR; }
         return numbered_install_object(p,slot,FD_TCP_LISTENER,
-            proc_service_listen(p,(unsigned)arg,(unsigned)bytes,(unsigned)pid),owner);
+            proc_service_listen(p,owner,(unsigned)arg,false,(unsigned)bytes,(unsigned)pid),owner);
     case UOS_NFD_TCP_ACCEPT:
         if (arg>=UOS_NUMBERED_FD_MAX || p->numbered[arg].kind!=FD_TCP_LISTENER) { return UOS_EBADF; }
         owner=proc_fd_owner(p,p->numbered[arg]);

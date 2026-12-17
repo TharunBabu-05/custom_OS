@@ -22,6 +22,7 @@ struct dns_cache_entry {
     uint64_t scope;
     char name[DNS_NAME_MAX+1];
     unsigned char address[4];
+    enum dns_status status;
 };
 struct dns_cache { struct dns_cache_entry entries[DNS_CACHE_LIMIT]; };
 struct dns_cache_scope {

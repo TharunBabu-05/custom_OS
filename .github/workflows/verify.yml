@@ -435,6 +435,9 @@ jobs:
             build/handoff-test/network-services/*.log
             build/handoff-test/network-services/*.pcap
             build/handoff-test/network-services/network-regression.json
+            build/handoff-test/network-services/service-fairness.json
+            build/network-resilience/*.json
+            build/network-resilience/*.pcap
             build/handoff-test/release-qemu/**/*.log
             build/handoff-test/v7-workload/**/*.log
             build/handoff-test/v7-scale/**/*.log

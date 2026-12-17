@@ -6,6 +6,11 @@
 
 enum { TCP_FIN=1,TCP_SYN=2,TCP_RST=4,TCP_PSH=8,TCP_ACK=16,TCP_HEADER_MAX=60,TCP_SACK_MAX=4,
        TCP_FRAME_MAX=34+TCP_HEADER_MAX+UOS_TCP_MAX_BYTES };
+struct tcp_binding {
+    uint8_t family,interface,address[16];
+};
+int64_t tcp_listen_bound(uint64_t owner,uint16_t port,bool v6,unsigned connections,unsigned bytes,
+                         uint64_t predecessor,const struct tcp_binding *);
 struct tcp_sack { uint32_t left,right; };
 struct tcp_packet {
     const unsigned char *local_mac,*local_ip,*peer_mac,*peer_ip;
@@ -70,5 +75,19 @@ typedef void (*tcp_emit_socket)(const unsigned char local[4],uint16_t local_port
                                 const unsigned char peer[4],uint16_t peer_port,unsigned state,void *);
 void tcp_visit(tcp_emit_socket,void *);
 void tcp_stats(struct uos_tcp_stats *);
+enum tcp_trace_kind { TCP_TRACE_ALLOW,TCP_TRACE_DROP,TCP_TRACE_OPEN,TCP_TRACE_RETRY,TCP_TRACE_LOST };
+struct tcp_trace_row {
+    uint64_t time,route_generation;
+    uint32_t seq,ack;
+    uint16_t local_port,peer_port;
+    uint8_t event,interface,direction,flags,family;
+    uint8_t local[16],peer[16];
+};
+void tcp_trace_start(uint16_t port);
+void tcp_trace_stop(void);
+unsigned tcp_trace_count(unsigned *overwritten);
+bool tcp_trace_read(unsigned index,struct tcp_trace_row *);
+void tcp_trace_policy(unsigned direction,unsigned family,const uint8_t *local,const uint8_t *peer,
+                      const uint8_t *segment,bool allowed,uint64_t now);
 int64_t tcp_socket_info(uint64_t owner,uint64_t handle,struct uos_socket_info *);
 #endif

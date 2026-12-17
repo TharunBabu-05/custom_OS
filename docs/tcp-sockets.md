@@ -29,6 +29,41 @@ both the advertised receive window and the congestion window. Closing
 connections and TIME_WAIT retain their slots for bounded intervals.
 Process exit, successful `exec`, and link teardown release owned handles.
 
+## Supervised listeners and route changes
+
+Use `svc start -n NAME -b primary ADDRESS ELF [arguments]` to restrict
+TCP listeners to a local address on the primary interface. Use
+`-b secondary ADDRESS` for the secondary IPv4 interface. On Pi 5 these
+IPv4 interfaces are Ethernet and Wi-Fi. QEMU also supports binding to an
+assigned IPv6 address on its primary interface. The application chooses
+the port and must use the matching address family. The restriction is
+inherited by service children. Without `-b`, existing wildcard behavior
+applies. A SYN for a bound port on another local interface receives a
+TCP reset when the stack has capacity to send one.
+
+Active TCP and UDP sockets retain the route selected at open. Loss of
+that interface signals an error or hangup and I/O returns `UOS_ENETDOWN`.
+A new socket uses the best available route. Keep an absolute deadline
+across retries and retry only application operations that can safely be
+repeated. Sockets already running on the surviving interface continue
+using it after the preferred route returns.
+
+In QEMU use `qnet dnsinfo` to see the interface, route generation, and
+send count for the monitor's IPv4 DNS query. A send count of zero on a
+completed query indicates a cache hit. The monitor scopes replies to
+the resolver endpoint and selected route generation. An NXDOMAIN
+response can be cached when it includes a matching authority SOA. Its
+lifetime is the lower of the SOA TTL and MINIMUM, capped at 300 seconds.
+
+Run `qnet trace on PORT`, reproduce the connection, then run
+`qnet trace off` and `qnet trace show`. The bounded 128-record trace
+contains TCP tuples, sequence and acknowledgment numbers, firewall
+decisions, open and retry events, and loss of the associated link.
+It records no payload bytes and reports how many records were overwritten.
+The QEMU network workflow publishes a local packet capture and a
+correlation report, plus a mixed HTTP/SSH report with per-client timing,
+independent-request p95, and sampled resource high-water marks.
+
 ## Raspberry Pi and Windows test
 
 In PowerShell in `C:\Users\tharu\custom_OS`, update the mounted `OUROSBOOT`

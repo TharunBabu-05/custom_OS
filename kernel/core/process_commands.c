@@ -1,4 +1,6 @@
 #include "process.h"
+#include "ipv6.h"
+#include "network_session.h"
 #include "process_events.h"
 #include "process_event_names.h"
 #include "user_timers.h"
@@ -71,6 +73,19 @@ static bool service_parse(const char *p,struct service_spec *row)
         if (word(&p,retries,sizeof(retries))!=1 ||
             !app_args_uint(retries,SERVICE_MAX_RETRIES,&row->limits.retries)) { return false; }
         row->limits.custom_retries=true;
+    }
+    if (take_option(&p,'b')) {
+        char interface[12],address[48];
+        if (word(&p,interface,sizeof(interface))!=1 || word(&p,address,sizeof(address))!=1) { return false; }
+        struct tcp_binding *binding=&row->limits.binding;
+        if (same(interface,"primary")) { binding->interface=NET_LINK_PRIMARY; }
+        else if (same(interface,"secondary")) { binding->interface=NET_LINK_WIFI; }
+        else { return false; }
+        if (network_parse_ipv4(address,binding->address)) { binding->family=4; }
+#if !defined(OUROS_RPI_ZERO2W)
+        else if (ipv6_parse(address,binding->address) && binding->interface==NET_LINK_PRIMARY) { binding->family=6; }
+#endif
+        else { return false; }
     }
     return app_args_parse(p,&row->args);
 }
@@ -215,7 +230,7 @@ usage:
     console_write("Usage: svc | svc list | svc status|stop|restart|forget [NAME]\n"
                   "       svc boot /PATH\n"
                   "       svc roll OLD CANDIDATE PORT ELF [arguments]\n"
-                  "       svc start [-n NAME [-d DEPENDENCY]] [-m MASK] [-r RETRIES] ELF [arguments]\n");
+                  "       svc start [-n NAME [-d DEPENDENCY]] [-m MASK] [-r RETRIES] [-b primary|secondary ADDRESS] ELF [arguments]\n");
 }
 static void capacity_command(const char *arguments)
 {

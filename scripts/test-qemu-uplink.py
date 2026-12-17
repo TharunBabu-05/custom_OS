@@ -1,5 +1,7 @@
 """Verify IPv4 route failover with two VirtIO NICs and a local TCP peer."""
 import argparse
+from contextlib import contextmanager
+import json
 from pathlib import Path
 import runpy
 import socket
@@ -7,12 +9,14 @@ import struct
 import subprocess
 from tempfile import TemporaryDirectory
 import time
+from threading import Thread
 
 ROOT = Path(__file__).resolve().parents[1]
+PACKET = runpy.run_path(str(ROOT / "scripts/network-regression-report.py"))
 PLATFORM = runpy.run_path(str(ROOT / "scripts/test-qemu-memory.py"))
 
 
-def run(source, kernel, work):
+def run(source, kernel, work, output):
     gcc = next((ROOT / ".dist").glob("arm-gnu-toolchain-*/bin/aarch64-none-elf-gcc.exe"))
     app = work / "UPLINK.ELF"
     subprocess.run([gcc, "-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-builtin",
@@ -27,13 +31,19 @@ def run(source, kernel, work):
         image.seek(start*512)
         seed.write_bytes(image.read(sectors*512))
     disk = work / "uplinks.img"
-    runpy.run_path(str(ROOT / "scripts/image-riscv64.py"))["write_disk"](disk, seed, [app])
+    runpy.run_path(str(ROOT / "scripts/image-riscv64.py"))["write_disk"](disk, seed, [app, *(ROOT / "build/apps" / app for app in ("TCPSRV.ELF", "FW.ELF"))])
+    front, back = free_port(), free_port()
+    capture = output / "primary.pcap"
     devices = ["-device", "qemu-xhci,id=xhci,p3=0", "-drive", f"file={disk},if=none,format=raw,id=disk",
                "-device", "usb-storage,bus=xhci.0,drive=disk", "-global", "virtio-mmio.force-legacy=false",
                "-device", "virtio-rng-device",
-               "-netdev", "user,id=front", "-device", "virtio-net-device,netdev=front,mac=52:54:00:11:00:01",
-               "-netdev", "user,id=back", "-device", "virtio-net-device,netdev=back,mac=52:54:00:11:00:02"]
-    with socket.create_server(("127.0.0.1", 0)) as listener, PLATFORM["session"](kernel, devices) as guest:
+               "-netdev", f"user,id=back,hostfwd=tcp:127.0.0.1:{back}-10.0.2.16:7018",
+               "-device", "virtio-net-device,netdev=back,mac=52:54:00:11:00:02",
+               "-netdev", f"user,id=front,hostfwd=tcp:127.0.0.1:{front}-10.0.2.15:7018",
+               "-device", "virtio-net-device,netdev=front,mac=52:54:00:11:00:01",
+               "-object", f"filter-dump,id=trace,netdev=front,file={capture.as_posix()}"]
+    with (socket.create_server(("127.0.0.1", 0)) as listener,
+          resolver(11) as first, resolver(22) as second, PLATFORM["session"](kernel, devices) as guest):
         port = listener.getsockname()[1]
         listener.settimeout(12)
         PLATFORM["timer"](guest)
@@ -46,12 +56,19 @@ def run(source, kernel, work):
         else:
             raise RuntimeError("Primary VirtIO interface never became ready:\n" + "\n".join(guest.recent))
         guest.check("qnet backup 10.0.2.16 10.0.2.2", "virtio-net backup ready")
+        baseline = guest.check("qnet", "tcp_handles=0 udp_handles=0")
+        assert "ready address=" in baseline
+        check_binding(guest, front, back)
+        check_dns(guest, first, second)
         primary = route_generation(guest, "primary", "10.0.2.15")
         guest.check(f"svc start -n lost /boot/UPLINK.ELF {port} d", "Service started")
         with listener.accept()[0] as peer:
             peer.settimeout(8)
             assert peer.recv(1)==b"d"
+            start = time.monotonic()
             guest.check("qnet primary off", "primary paused")
+            check_exited(guest, "lost")
+            assert time.monotonic()-start<4
             route_generation(guest, "backup", "10.0.2.16")
         guest.check(f"svc start -n kept /boot/UPLINK.ELF {port} k", "Service started")
         with listener.accept()[0] as peer:
@@ -68,10 +85,179 @@ def run(source, kernel, work):
             assert peer.recv(1)==b"r"
             peer.sendall(b"r")
             guest.wait("state=exited code=0")
+        trace = trace_policy(guest, listener, port)
+        guest.check("qnet", "tcp_handles=0 udp_handles=0")
         guest.check("qnet down", "virtio-net stopped")
         guest.check("fileinfo", "Open files: 0/16")
+    correlate_trace(capture, trace, port, output)
     print("PASS: QEMU preferred route, backup during loss, retained backup socket and primary recovery.")
     check_mtu(kernel, devices[:8])
+
+
+def free_port():
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        return listener.getsockname()[1]
+
+
+def check_binding(guest, front, back):
+    guest.check("svc start -n bound -b secondary 10.0.2.16 /boot/TCPSRV.ELF 7018 20", "Service started")
+    deadline=time.monotonic()+5
+    while time.monotonic()<deadline:
+        if "tcp_handles=1 " in guest.check("qnet","tcp_handles="):
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("Bound listener did not start")
+    with socket.create_connection(("127.0.0.1", front), 3) as rejected:
+        rejected.sendall(b"wrong-link")
+        try:
+            assert rejected.recv(32)==b"", "Primary received a secondary-only service"
+        except ConnectionResetError:
+            pass
+    with socket.create_connection(("127.0.0.1", back), 3) as allowed:
+        allowed.sendall(b"bound")
+        allowed.shutdown(socket.SHUT_WR)
+        assert allowed.recv(32)==b"bound"
+    check_exited(guest, "bound")
+    guest.check("svc forget bound", "Service forgotten")
+
+
+@contextmanager
+def resolver(address):
+    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as server:
+        server.bind(("127.0.0.1",0))
+        server.settimeout(0.2)
+        requests = {}
+        running = True
+
+        def serve():
+            while running:
+                try:
+                    packet, sender = server.recvfrom(1024)
+                except TimeoutError:
+                    continue
+                name = packet[12:].split(b"\0",1)[0]
+                requests[name] = requests.get(name,0)+1
+                negative = b"missing" in name
+                header = struct.pack("!HHHHH",0x8183 if negative else 0x8180,1,
+                                     int(not negative),int(negative),0)
+                if negative:
+                    soa = b"\xc0\x0c\xc0\x0c"+struct.pack("!IIIII",1,60,60,60,2)
+                    answer = b"\x04test\x00"+struct.pack("!HHIH",6,1,10,len(soa))+soa
+                else:
+                    answer = b"\xc0\x0c"+struct.pack("!HHIHBBBB",1,1,8,4,192,0,2,address)
+                server.sendto(packet[:2]+header+packet[12:]+answer,sender)
+
+        worker = Thread(target=serve,daemon=True)
+        worker.start()
+        try:
+            yield server.getsockname()[1],requests
+        finally:
+            running = False
+            worker.join(1)
+
+
+def check_dns(guest, first, second):
+    def query(name, peer, interface, outcome, sent):
+        guest.check(f"qnet dns {name} 10.0.2.2 {peer[0]}", "DNS queued")
+        deadline=time.monotonic()+10
+        while time.monotonic()<deadline:
+            row=guest.check("qnet dnsinfo", "DNS interface=")
+            if outcome in row:
+                assert f"interface={interface}" in row and f" sent={sent} " in row, row
+                return
+            time.sleep(0.05)
+        raise AssertionError(row)
+
+    query("live.test",first,"primary","address=192.0.2.11",1)
+    query("live.test",first,"primary","address=192.0.2.11",0)
+    guest.check("qnet primary off","primary paused")
+    query("live.test",second,"secondary","address=192.0.2.22",1)
+    query("live.test",second,"secondary","address=192.0.2.22",0)
+    query("missing.test",second,"secondary","NXDOMAIN",1)
+    query("missing.test",second,"secondary","NXDOMAIN",0)
+    time.sleep(2.1)
+    query("missing.test",second,"secondary","NXDOMAIN",1)
+    query("live.test",second,"secondary","address=192.0.2.22",0)
+    time.sleep(6.1)
+    query("live.test",second,"secondary","address=192.0.2.22",1)
+    guest.check("qnet primary on","primary restored")
+    query("live.test",first,"primary","address=192.0.2.11",1)
+    assert sum(first[1].values())==2 and sum(second[1].values())==4, (first,second)
+
+
+def trace_policy(guest, listener, port):
+    def fw(command):
+        guest.send(f"appexec /boot/FW.ELF {command}")
+        guest.wait("state=exited code=0")
+        guest.wait("App resources restored")
+
+    guest.check(f"qnet trace on {port}","TCP trace enabled")
+    fw(f"add out drop tcp4 any any 0,{port},new")
+    guest.check(f"svc start -n retry /boot/UPLINK.ELF {port} t","Service started")
+    guest.send("qnet trace show")
+    guest.wait("TCP trace drop")
+    guest.wait("TCP trace rows=")
+    fw("clear")
+    with listener.accept()[0] as peer:
+        peer.settimeout(4)
+        assert peer.recv(1)==b"t"
+        peer.sendall(b"t")
+    check_exited(guest,"retry")
+    guest.check("qnet trace off", "TCP trace stopped")
+    guest.send("qnet trace show")
+    rows=[]
+    while True:
+        line=guest.wait("TCP trace")
+        if "TCP trace rows=" in line:
+            assert "overwritten=0" in line
+            return rows
+        label, fields=line.strip().split(" ",3)[2:]
+        rows.append({"event":label, **dict(field.split("=",1) for field in fields.split())})
+
+
+def correlate_trace(capture, trace, port, output):
+    drop=next(row for row in trace if row["event"]=="drop" and row["flags"]=="2")
+    retry=next(row for row in trace if row["event"]=="retry" and row["seq"]==drop["seq"])
+    opened=next(row for row in trace if row["event"]=="open" and row["ports"]==retry["ports"])
+    allowed=next(row for row in trace if row["event"]=="allow" and row["direction"]=="2"
+                 and row["seq"]==retry["seq"] and row["ports"]==retry["ports"])
+    for row in (retry,opened,allowed):
+        assert row["generation"]==drop["generation"] and row["interface"]==drop["interface"]=="primary"
+    for row, direction in ((retry,"tx"),(opened,"rx")):
+        matches=[]
+        for when, frame in PACKET["pcap"](capture):
+            packet=PACKET["flow"](frame,socket.inet_aton(row["local"]))
+            if not packet or packet[:3]!=(direction,row["peer"],6):
+                continue
+            segment=packet[3]
+            source,target,seq,ack=struct.unpack_from("!HHII",segment)
+            local,remote=(source,target) if direction=="tx" else (target,source)
+            if (f"{local}/{remote}",str(seq),str(ack))==(row["ports"],row["seq"],row["ack"]):
+                matches.append(when)
+        assert matches,row
+        row["capture_us"]=matches[0]
+    assert int(retry["capture_us"])<=int(opened["capture_us"])
+    refusals={}
+    for when, frame in PACKET["pcap"](capture):
+        packet=PACKET["flow"](frame,socket.inet_aton("10.0.2.15"))
+        if not packet or packet[2]!=6:
+            continue
+        direction,remote,_,segment=packet
+        sport,dport,seq,ack=struct.unpack_from("!HHII",segment)
+        if direction=="rx" and dport==7018 and segment[13]==2:
+            refusals[(remote,sport,(seq+1)&0xffffffff)]={"syn_sequence":seq,"syn_us":when}
+        if direction=="tx" and sport==7018 and segment[13]==20:
+            bound=refusals.get((remote,dport,ack))
+            if bound is not None:
+                bound.update({"interface":"primary","peer":remote,"peer_port":dport,
+                              "reset_ack":ack,"reset_us":when,"application":"wrong-interface connection refused"})
+                break
+    else:
+        raise AssertionError("Primary capture has no reset acknowledging the wrong-interface SYN")
+    report={"port":port,"application":"echo returned and exited 0","bound_refusal":bound,
+            "policy_refusal":drop,"policy_allow":allowed,"retransmission":retry,"connection":opened}
+    (output/"route-correlation.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
 
 
 def route_generation(guest, interface, source):
@@ -159,6 +345,21 @@ def check_mtu(kernel, device_options):
             tcp(1001,seq+513,0x18,b"z")
             guest.wait("PASS: IPv6 TCP transferred on the 1280-byte path.")
             guest.wait("state=exited code=0")
+            guest.wait("App resources restored")
+            binding=socket.inet_ntop(socket.AF_INET6,guest_ip)
+            guest.check(f"svc start -n six -b primary {binding} /boot/TCPSRV.ELF echo6 7044 15","Service started")
+            segment=lambda seq,ack,flags,payload=b"": struct.pack("!HHIIBBHHH",7050,7044,seq,ack,0x50,flags,4096,0,0)+payload
+            time.sleep(0.3)
+            incoming(6,guest_ip,segment(5000,0,2))
+            response=outgoing(6,lambda p: p[54:56]==struct.pack("!H",7044) and p[67]&0x12==0x12)
+            isn=struct.unpack_from("!I",response,58)[0]
+            incoming(6,guest_ip,segment(5001,isn+1,0x18,b"six"))
+            echoed=outgoing(6,lambda p:p[54:56]==struct.pack("!H",7044) and p.endswith(b"six"))
+            assert echoed[38:54]==host_ip
+            incoming(6,guest_ip,segment(5004,isn+4,0x11))
+            fin=outgoing(6,lambda p:p[54:56]==struct.pack("!H",7044) and p[67]&1)
+            incoming(6,guest_ip,segment(5005,struct.unpack_from("!I",fin,58)[0]+1,0x10))
+            check_exited(guest,"six")
             guest.check("qnet down","virtio-net stopped")
             reader.close()
     print("PASS: IPv6 UDP reported the reduced MTU and retried successfully, and TCP transferred on the same path.")
@@ -168,6 +369,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
     parser.add_argument("--kernel", type=Path, default=ROOT / "build/handoff-test/kernel.elf")
+    parser.add_argument("--output", type=Path, default=ROOT / "build/network-resilience")
     args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=ROOT / "build") as directory:
-        run(args.image, args.kernel, Path(directory))
+        run(args.image, args.kernel, Path(directory), args.output.resolve())

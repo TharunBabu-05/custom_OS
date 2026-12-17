@@ -199,6 +199,7 @@ struct process {
     struct process_pi_mutex *pi_wait;
     struct file_hash_job *file_hash;
     unsigned file_mask,uid,gid;
+    struct tcp_binding listen_binding;
     unsigned tty_flags_xor,vt;
     bool tty_stream;
     uint64_t suspended_at;
@@ -288,9 +289,11 @@ struct supervised_service {
     uint64_t roll_owner,roll_deadline;
     unsigned roll_port,roll_state;
     unsigned retries_left,retry_limit,permissions,uid,gid,page_limit;
+    struct tcp_binding binding;
     bool enabled,cleanup_failed,dependency_wait;
 };
-int64_t proc_service_listen(struct process *,unsigned port,unsigned connections,unsigned bytes);
+int64_t proc_service_listen(struct process *,uint64_t owner,unsigned port,bool v6,unsigned connections,unsigned bytes);
+const struct tcp_binding *proc_service_binding(const struct process *);
 
 enum { ASID_LIMIT=UINT8_MAX,
        PROCESS_CONTEXT_PAGES=(sizeof(struct process)+PAGE_SIZE-1)/PAGE_SIZE,

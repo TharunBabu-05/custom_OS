@@ -566,6 +566,7 @@ static bool service_load(struct supervised_service *s)
     proc_zero(process_io.elf,sizeof(process_io.elf));
     if (loaded) {
         s->task->permissions=s->permissions;
+        s->task->listen_binding=s->binding;
         s->task->uid=s->uid;s->task->gid=s->gid;
         proc_set_status(s->task,READY);
         ++s->launches;
@@ -838,6 +839,7 @@ int64_t proc_fork_process(struct process *p,const struct exception_frame *f,unsi
         if (!proc_heap_publish(p,child->maps,child->map_count)) { goto fail; }
         proc_copy(p->maps,child->maps,child->map_count*sizeof(child->maps[0]));
     }
+    child->listen_binding=p->listen_binding;
     child->heap=p->heap;child->permissions=p->permissions;child->quantum_ticks=p->quantum_ticks;child->file_mask=p->file_mask;
     proc_inherit_cpu_policy(child,p);
     child->uid=p->uid;child->gid=p->gid;
@@ -982,6 +984,7 @@ int64_t proc_spawn(struct process *p,const struct exception_frame *f)
     child->vt=p->vt;child->tty_flags_xor=p->tty_flags_xor;
     child->uid=p->uid;child->gid=p->gid;
     child->terminal_idle=terminal_idle;
+    child->listen_binding=p->listen_binding;
     child->quantum_ticks=p->quantum_ticks;child->permissions=(unsigned)permissions;child->file_mask=p->file_mask;
     if (debug) {
         child->permissions&=~(unsigned)UOS_ALLOW_SPAWN;
@@ -1202,6 +1205,7 @@ bool process_service_start_limited(const struct app_args *args,const char *name,
     s->retry_limit=limits->custom_retries ? limits->retries : SERVICE_DEFAULT_RETRIES;
     s->retries_left=s->retry_limit;
     s->permissions=limits->permissions;
+    s->binding=limits->binding;
     s->uid=limits->uid;s->gid=limits->gid;s->page_limit=limits->pages;
     proc_service_tick=UINT64_MAX;
     s->enabled=service_load(s);
@@ -1215,18 +1219,23 @@ bool process_service_start(const struct app_args *args,const char *name,const ch
     return process_service_start_limited(args,name,dependency,&limits);
 }
 
-int64_t proc_service_listen(struct process *p,unsigned port,unsigned connections,unsigned bytes)
+const struct tcp_binding *proc_service_binding(const struct process *p)
+{
+    return p->listen_binding.family ? &p->listen_binding : NULL;
+}
+
+int64_t proc_service_listen(struct process *p,uint64_t owner,unsigned port,bool v6,unsigned connections,unsigned bytes)
 {
     uint64_t predecessor=0;
     if (p->slot>=SERVICE_SLOT_BASE) {
         for (const struct supervised_service *s=proc_services;s;s=s->next) {
             if (s->task!=p || s->roll_state!=1) { continue; }
-            if (port!=s->roll_port) { return UOS_EACCES; }
+            if (v6 || owner!=proc_numbered_owner(p->owner) || port!=s->roll_port) { return UOS_EACCES; }
             predecessor=s->roll_owner;
             break;
         }
     }
-    return tcp_listen_config(proc_numbered_owner(p->owner),(uint16_t)port,connections,bytes,predecessor);
+    return tcp_listen_bound(owner,(uint16_t)port,v6,connections,bytes,predecessor,proc_service_binding(p));
 }
 
 bool process_service_roll(const char *old,const char *candidate,unsigned port,const struct app_args *args)
@@ -1234,7 +1243,7 @@ bool process_service_roll(const char *old,const char *candidate,unsigned port,co
     const struct supervised_service *s=service_find(old);
     if (!s || !s->enabled || !proc_live(s->task) || !port || port>65535) { return false; }
     const struct process_service_limits limits={.uid=s->uid,.gid=s->gid,.pages=s->page_limit,
-        .retries=s->retry_limit,.custom_retries=true,.permissions=s->permissions};
+        .retries=s->retry_limit,.custom_retries=true,.permissions=s->permissions,.binding=s->binding};
     const uint64_t owner=proc_numbered_owner(s->task->owner);
     if (!process_service_start_limited(args,candidate,s->dependency,&limits)) { return false; }
     struct supervised_service *next=service_find(candidate);

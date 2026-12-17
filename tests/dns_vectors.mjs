@@ -21,7 +21,7 @@ for(let i=0;i<13;i++){
  if(i===1)answers.push(rr(pointer,1,Buffer.from([203,0,113,81])));
  if(i===2){answers=[rr(pointer,5,alias,90),rr(alias,1,a,40)];hops=1;ttl=40;}
  if(i===3){const middle=name('middle.example.net');answers=[rr(alias,1,a,90),rr(middle,5,alias,50),rr(pointer,5,middle,70)];hops=2;ttl=50;}
- if(i===4){answers=[];authority=[rr(name('example.com'),6,Buffer.alloc(20))];flags=0x8183;status=3;ttl=0;answer=Buffer.alloc(4);}
+ if(i===4){answers=[];authority=[rr(name('example.com'),6,Buffer.concat([name('ns.example.com'),name('admin.example.com'),...[1,60,60,60,30].map(u32)]))];flags=0x8183;status=3;ttl=30;answer=Buffer.alloc(4);}
  if(i===5){answers=[];extra=[rr(pointer,1,a)];status=4;ttl=0;answer=Buffer.alloc(4);}
  if(i===6){answers=[];flags=0x8380;status=6;ttl=0;answer=Buffer.alloc(4);}
  if(i===7){answers=[rr(pointer,5,alias)];status=4;hops=1;ttl=0;answer=Buffer.alloc(4);}

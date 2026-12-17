@@ -60,7 +60,7 @@ static int64_t tcp_call(struct process *p,struct exception_frame *f)
     }
     if (call==UOS_SYS_TCP_STATUS) { return tcp_status(p->owner,handle); }
     if (call==UOS_SYS_TCP_SHUTDOWN) { return tcp_shutdown_write(p->owner,handle); }
-    if (call==UOS_SYS_TCP_LISTEN) { return handle && handle<=65535 ? tcp_listen(p->owner,(uint16_t)handle) : UOS_ERROR; }
+    if (call==UOS_SYS_TCP_LISTEN) { return handle && handle<=65535 ? proc_service_listen(p,p->owner,(unsigned)handle,false,0,0) : UOS_ERROR; }
     if (call==UOS_SYS_TCP_ACCEPT) { return tcp_accept(p->owner,handle); }
     if (call==UOS_SYS_TCP_OPEN) {
         struct uos_tcp_peer peer;
@@ -165,6 +165,13 @@ int64_t syscall_net(struct process *p,struct exception_frame *f)
 #if defined(OUROS_PI5) || defined(OUROS_RPI_ZERO2W)
         return UOS_ENETDOWN;
 #else
+        if (a==UOS_IPV6_TCP_LISTEN) {
+            const struct tcp_binding *binding=proc_service_binding(p);
+            if (binding) {
+                if (binding->family!=6 || !qemu_ipv6_bindable(binding->address)) { return UOS_EACCES; }
+                return proc_service_listen(p,p->owner,peer.port,true,0,0);
+            }
+        }
         return qemu_ipv6_socket(p->owner,(unsigned)a,&peer);
 #endif
     }

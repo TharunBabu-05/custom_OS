@@ -33,9 +33,10 @@ static unsigned char mac[6];
 static struct dhcp_client dhcp;
 static struct netprobe probe;
 static struct dns_query dns;
-static struct dns_cache dns_cache;
-static struct dns_cache_scope resolver;
-static uint64_t dns_scope;
+static struct dns_cache dns_cache[NET_LINK_COUNT];
+static struct dns_cache_scope resolver[NET_LINK_COUNT];
+static enum net_link_id dns_interface;
+static uint64_t dns_scope,dns_route_generation;
 static uint64_t dns_socket,dns_retry,dns_deadline;
 static uint64_t dns_tcp;
 static struct uos_tcp_peer dns_peer;
@@ -363,6 +364,18 @@ static enum block_result tcp_send6_frame(void *ctx,const struct tcp_packet *p)
     net_put16(segment+16,ipv6_checksum(p->local_ip,p->peer_ip,6,segment,size));
     return frame_send(ctx,frame,bytes);
 }
+bool qemu_ipv6_bindable(const uint8_t *address)
+{
+    if (!ready || primary_paused) { return false; }
+    uint64_t now=milliseconds(NULL);
+    const struct ipv6_address *assigned[]={&ipv6.local,&ipv6.global,&ipv6.leased};
+    for (unsigned i=0;i<sizeof(assigned)/sizeof(assigned[0]);++i) {
+        if (assigned[i]->active && ipv6_address_state(assigned[i],now)!=IPV6_EXPIRED &&
+            net_equal(address,assigned[i]->bytes,16)) { return true; }
+    }
+    return false;
+}
+
 int64_t qemu_ipv6_socket(uint64_t owner,unsigned operation,const struct uos_ipv6_peer *peer)
 {
     if (!ready || !ipv6.local.active) { return UOS_ENETDOWN; }
@@ -406,7 +419,7 @@ static void finish_dns(enum dns_status status)
         dns_tcp=0;
     }
     dns.status=status;
-    dns_cache_put(&dns_cache,dns_scope,&dns,milliseconds(NULL));
+    dns_cache_put(&dns_cache[dns_interface],dns_scope,&dns,milliseconds(NULL));
 }
 static void service_dns_tcp(void)
 {
@@ -441,6 +454,9 @@ static void service_dns_tcp(void)
 static void service_dns(uint64_t now)
 {
     if (!dns_socket && !dns_tcp) { return; }
+    enum net_link_id current;
+    if (!tcp_route4(dns_peer.ipv4,&current,NULL,NULL) || current!=dns_interface ||
+        tcp_route_generation(current)!=dns_route_generation) { finish_dns(DNS_CANCELLED);return; }
     if (now>=dns_deadline) { finish_dns(DNS_TIMEOUT);return; }
     if (dns_tcp) { service_dns_tcp();return; }
     unsigned char packet[DNS_MESSAGE_MAX];
@@ -465,7 +481,6 @@ static void service_dns(uint64_t now)
 }
 static bool start_dns(const char *text)
 {
-    if (primary_paused) { return false; }
     if (!ready || dns_socket || dns_tcp) { return false; }
     struct app_args args;
     if (!app_args_parse(text,&args) || !args.count || args.count>3) { return false; }
@@ -473,12 +488,15 @@ static bool start_dns(const char *text)
     struct uos_udp_peer peer;
     if (args.count>=2) {
         if (!network_parse_ipv4(args.bytes+args.offset[1],peer.ipv4)) { return false; }
-    } else if (dhcp.lease.have_dns) { memcpy(peer.ipv4,dhcp.lease.dns,4); }
+    } else if (!primary_paused && dhcp.lease.have_dns) { memcpy(peer.ipv4,dhcp.lease.dns,4); }
     else { return false; }
     if (args.count==3 && (!app_args_uint(args.bytes+args.offset[2],65535,&port) || !port)) { return false; }
     peer.port=(uint16_t)port;
-    dns_scope=dns_cache_scope_update(&resolver,&dns_cache,lease_origin,net_be32(peer.ipv4),(uint16_t)port);
-    if (dns_cache_get(&dns_cache,dns_scope,args.bytes,milliseconds(NULL),&dns)) { return true; }
+    if (!tcp_route4(peer.ipv4,&dns_interface,NULL,NULL)) { return false; }
+    dns_route_generation=tcp_route_generation(dns_interface);
+    dns_scope=dns_cache_scope_update(&resolver[dns_interface],&dns_cache[dns_interface],
+                                     dns_route_generation,net_be32(peer.ipv4),(uint16_t)port);
+    if (dns_cache_get(&dns_cache[dns_interface],dns_scope,args.bytes,milliseconds(NULL),&dns)) { return true; }
     unsigned char entropy[32];
     struct dns_query next={0};
     bool ok=virtio_rng_read(entropy,sizeof(entropy))==BLOCK_OK && dns_begin(&next,args.bytes,entropy)==BLOCK_OK;
@@ -537,10 +555,10 @@ static void run(void *ctx)
             enum block_result backup_result=backup_service(now);
             if (backup_result!=BLOCK_OK && backup_result!=BLOCK_NOT_READY) { (void)backup_stop(); }
         }
+        service_dns(now);
         if (primary_paused) { continue; }
         outcome=netprobe_service(&probe_io,&probe);
         if (outcome!=BLOCK_OK) { break; }
-        service_dns(now);
         tunnel_ingress(now);
         outcome=udp_service(udp_send_frame,NULL,now);
         if (outcome!=BLOCK_OK && outcome!=BLOCK_NOT_READY) { break; }
@@ -588,7 +606,7 @@ static bool start(void)
     for (unsigned i=0;i<6;++i) { mac[i]=*(volatile uint8_t *)(nic.base+VMMIO_CONFIG+i); }
     if (virtio_mmio_read(nic.base,VMMIO_CONFIG_GENERATION)!=generation || (mac[0]&1)) { (void)virtio_mmio_release(&nic);return false; }
     rx_index=0;tx_index=0;received=sent=0;tx_pending=false;
-    dhcp=(struct dhcp_client){0};probe=(struct netprobe){0};dns=(struct dns_query){0};dns_cache=(struct dns_cache){0};
+    dhcp=(struct dhcp_client){0};probe=(struct netprobe){0};dns=(struct dns_query){0};memset(dns_cache,0,sizeof(dns_cache));
     dhcp6=(struct dhcp6){0};mdns=(struct mdns){0};(void)mdns_configure(&mdns,"ouros.local",0);
     memset(tunnel_mac4,0,sizeof(tunnel_mac4));
     forward_deadline=forward_retry=forwarded_to_tunnel=forwarded_from_tunnel=0;
@@ -638,7 +656,6 @@ bool qemu_network_command(const char *line)
             console_write("virtio-net primary transition unavailable.\n");
         } else {
             if (dns_socket || dns_tcp) { finish_dns(DNS_CANCELLED); }
-            dns_cache=(struct dns_cache){0};
             primary_paused=true;tcp_link_down();udp_link_down();
             ourhv_nat_uplink(false,NULL,NULL,NULL,NULL,NULL);
             console_write("virtio-net primary paused.\n");
@@ -673,6 +690,42 @@ bool qemu_network_command(const char *line)
         bool ok=ready && !primary_paused && network_parse_ipv4(line+10,ip) && virtio_rng_read(entropy,sizeof(entropy))==BLOCK_OK &&
             netprobe_ping_start(&probe,ip,entropy,milliseconds(NULL))==BLOCK_OK;
         crypto_wipe(entropy,sizeof(entropy));console_write(ok ? "virtio-net ping queued.\n" : "virtio-net ping unavailable.\n");
+    } else if (command(line,"qnet trace on") && line[13]==' ') {
+        unsigned port;
+        if (app_args_uint(line+14,65535,&port) && port) {
+            tcp_trace_start((uint16_t)port);console_write("TCP trace enabled.\n");
+        } else { console_write("Usage: qnet trace on PORT\n"); }
+    } else if (command(line,"qnet trace show") && !line[15]) {
+        static const char *const events[]={"allow","drop","open","retry","link-lost"};
+        unsigned overwritten;
+        unsigned rows=tcp_trace_count(&overwritten);
+        for (unsigned i=0;i<rows;++i) {
+            struct tcp_trace_row row;
+            if (!tcp_trace_read(i,&row)) { break; }
+            console_write("TCP trace ");console_write(events[row.event]);
+            console_write(" ms=");console_u64(row.time);
+            console_write(" interface=");console_write(row.interface==NET_LINK_PRIMARY ? "primary" : "secondary");
+            console_write(" generation=");console_u64(row.route_generation);
+            console_write(" direction=");console_u64(row.direction);
+            console_write(" local=");if (row.family==4) { print_ip(row.local); } else { print_ip6(row.local); }
+            console_write(" peer=");if (row.family==4) { print_ip(row.peer); } else { print_ip6(row.peer); }
+            console_write(" ports=");console_u64(row.local_port);console_putc('/');console_u64(row.peer_port);
+            console_write(" seq=");console_u64(row.seq);
+            console_write(" ack=");console_u64(row.ack);
+            console_write(" flags=");console_u64(row.flags);console_write("\n");
+        }
+        console_write("TCP trace rows=");console_u64(rows);
+        console_write(" overwritten=");console_u64(overwritten);console_write("\n");
+    } else if (command(line,"qnet trace off") && !line[14]) {
+        tcp_trace_stop();console_write("TCP trace stopped.\n");
+    } else if (command(line,"qnet dnsinfo") && !line[12]) {
+        console_write("DNS interface=");console_write(dns_interface==NET_LINK_PRIMARY ? "primary" : "secondary");
+        console_write(" generation=");console_u64(dns_route_generation);
+        console_write(" status=");console_write(dns_status_text(dns.status));
+        console_write(" sent=");console_u64(dns.sent);
+        console_write(" ttl=");console_u64(dns.ttl);
+        if (dns.status==DNS_SUCCESS) { console_write(" address=");print_ip(dns.address); }
+        console_write("\n");
     } else if (command(line,"qnet dns") && line[8]==' ') {
         if (ready && mdns_lookup(&mdns,line+9,milliseconds(NULL))) { console_write("mDNS query queued. Use qnet mdns.\n"); }
         else { console_write(start_dns(line+9) ? "virtio-net DNS queued.\n" : "virtio-net DNS unavailable.\n"); }
@@ -717,6 +770,8 @@ bool qemu_network_command(const char *line)
         console_write(" result=");console_write(block_error(outcome));
         console_write(" rx=");console_u64(received);console_write(" tx=");console_u64(sent);
         console_write(" echoes=");console_u64(probe.received_mask);
+        console_write(" tcp_handles=");console_u64(tcp_open_count());
+        console_write(" udp_handles=");console_u64(udp_open_count());
         console_write(" dns=");console_write(dns_status_text(dns.status));
         console_write(" answer=");print_ip(dns.address);
         console_write(" dns_sent=");console_u64(dns.sent);console_write(" ttl=");console_u64(dns.ttl);console_write("\n");

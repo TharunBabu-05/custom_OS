@@ -2,6 +2,7 @@
 #define OS_PROCESS_H
 #include "exception.h"
 #include "app_args.h"
+#include "tcp.h"
 enum { PROCESS_LIMIT=8, SERVICE_LIMIT=3, SERVICE_NAME_MAX=15 };
 enum { PROCESS_BATCH_SECONDS=2, PROCESS_MULTI_MAX_SECONDS=30 };
 void process_setup(uintptr_t dtb);
@@ -45,6 +46,7 @@ enum { SERVICE_DEFAULT_RETRIES=2, SERVICE_MAX_RETRIES=255 };
 struct process_service_limits {
     unsigned uid,gid,pages,permissions,retries;
     bool custom_retries;
+    struct tcp_binding binding;
 };
 bool process_service_start_limited(const struct app_args *args,const char *name,const char *dependency,
                                    const struct process_service_limits *limits);

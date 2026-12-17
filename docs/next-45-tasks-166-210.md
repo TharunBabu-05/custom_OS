@@ -132,6 +132,18 @@ remains pending.
 | 189 | Qualify service fairness under sustained load. | Exercise concurrent HTTP and SSH clients with slow readers and stalled handshakes. Publish per-client completion, p95 latency and resource high-water marks while an independent listener stays responsive. |
 | 190 | Correlate socket, route and policy events in one report. | A controlled local capture contains a refusal, retransmission and successful connection. Match each application outcome to its interface, policy decision and packet sequence. |
 
+Tasks 186?190 passed the Windows AArch64 QEMU fixtures. They exercise a
+secondary IPv4 listener and a primary IPv6 listener, resolver isolation and
+independent positive and NXDOMAIN expiry, bounded link-loss recovery, and
+concurrent HTTP/SSH with an independent HTTP client. The packet report
+matches a wrong-interface reset and joins firewall, retry, and successful
+connection events to a port tuple and TCP sequence. Pi 5 hardware
+verification is pending.
+
+[Listener and diagnostic commands](tcp-sockets.md#supervised-listeners-and-route-changes) ?
+[Two-interface test](../scripts/test-qemu-uplink.py) ?
+[Service workload](../scripts/test-network-services.py)
+
 ## Batch 39 · Managed OurHV guests
 
 | ID | Task | Acceptance |

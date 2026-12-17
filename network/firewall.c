@@ -4,6 +4,7 @@
 #ifdef OUROS_KERNEL_TRACE
 #include "flight.h"
 #include "packet_capture.h"
+#include "tcp.h"
 #include "security_audit.h"
 #endif
 
@@ -234,7 +235,15 @@ bool firewall_frame_on(unsigned interface,unsigned direction,const void *frame,s
         echo=(direction==UOS_FW_OUT && type==request) || (direction==UOS_FW_IN && type==reply);
         if (echo) { parsed.source_port=parsed.target_port=(uint16_t)net_be16(transport+4); }
     }
-    return check(interface,direction,&parsed,now,true,control,echo);
+    bool allow=check(interface,direction,&parsed,now,true,control,echo);
+#ifdef OUROS_KERNEL_TRACE
+    if (parsed.protocol==6) {
+        bool incoming=direction==UOS_FW_IN;
+        tcp_trace_policy(direction,parsed.family,incoming ? parsed.target : parsed.source,
+                         incoming ? parsed.source : parsed.target,transport,allow,now);
+    }
+#endif
+    return allow;
 malformed:
     ++counters.dropped[direction-1];return false;
 }

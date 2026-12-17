@@ -498,6 +498,9 @@ int app_main(void)
             ssh->io=(struct ssh_io){&transport,read_tcp,write_tcp,random_bytes};
             struct channel c={0};
             struct ssh_signer signer={&handle,identity,keyring_sign_ssh};
+            int64_t session_deadline=tcp->deadline;
+            int64_t handshake_deadline=uos_time_ms()+5000;
+            if (repeat && handshake_deadline<tcp->deadline) { tcp->deadline=handshake_deadline; }
             bool ok=handle ? ssh_handshake_signer(ssh,&signer) : ssh_handshake(ssh,server,identity);
             if (!ok) { uos_puts("ssh: key exchange failed\n"); }
             else if (!(client_key ? ssh_authenticate_signer(ssh,username,
@@ -505,6 +508,7 @@ int app_main(void)
                            ssh_authenticate(ssh,server,username,credential))) { uos_puts("ssh: authentication failed\n"); }
             else if (!open_channel(ssh,server,&c)) { uos_puts("ssh: session channel rejected\n"); }
             else {
+                tcp->deadline=session_deadline;
                 status=server ? !serve_channel(ssh,&transport,&c,account_mode ? username : NULL) : client_command(ssh,&c,command);
             }
             if (repeat) {

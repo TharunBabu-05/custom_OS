@@ -1,9 +1,11 @@
 """Qualify rolling HTTP, listener quotas, packet evidence and signed deployment."""
 
 import argparse
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 import http.client
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -123,6 +125,123 @@ def rollout(work, out):
         guest.expect("fileinfo","Open files: 0/16")
         guest.poweroff()
     print("PASS: supervised HTTP listener handoff, failed startup rollback and isolated admission limits.")
+
+
+def fairness(work, out):
+    ssh = runpy.run_path(str(ROOT / "scripts/test-ssh-interop.py"))
+    host, client = work/"host", work/"client"
+    host_public, _ = ssh["keypair"](host)
+    _, client_public = ssh["keypair"](client)
+    raw, authorized = work/"HOST.BIN", work/"ALLOW.BIN"
+    subprocess.run(["node","-e",
+                    "const c=require('crypto'),f=require('fs');"
+                    "const key=c.createPrivateKey(f.readFileSync(process.argv[1])).export({format:'jwk'});"
+                    "f.writeFileSync(process.argv[2],Buffer.from(key.d,'base64url'));",
+                    host,raw],check=True)
+    authorized.write_bytes(client_public)
+    large=work/"LARGE.BIN"
+    payload=bytes(range(256))*768
+    large.write_bytes(payload)
+    boot=disk(work,("UHTTPD.ELF","SSH.ELF","SHELL.ELF","HELLO.ELF","NETSTAT.ELF"),[raw,authorized,large])
+    http_port,ssh_port,probe_port=local_port(),local_port(),local_port()
+    known=work/"known_hosts"
+    known.write_text(f"[127.0.0.1]:{ssh_port} {host_public}\n",encoding="ascii")
+    stock=["ssh","-F",os.devnull,"-p",str(ssh_port),"-i",client,"-oBatchMode=yes",
+           f"-oUserKnownHostsFile={known.as_posix()}","-oStrictHostKeyChecking=yes",
+           "-oConnectTimeout=10","-oKexAlgorithms=ecdh-sha2-nistp256",
+           "-oCiphers=aes128-gcm@openssh.com","fixture@127.0.0.1","/boot/HELLO.ELF"]
+    samples=[]
+    results=[]
+
+    def complete(label, before, outcome, size=0):
+        return {"client":label,"seconds":round(time.monotonic()-before,4),"outcome":outcome,"bytes":size}
+
+    def slow_http(before, response):
+        with response:
+            assert response.status==200
+            body=bytearray()
+            while data:=response.read(1024):
+                body.extend(data)
+                time.sleep(0.025)
+        assert body==payload
+        return complete("slow_http_reader",before,"complete",len(body))
+
+    def stalled_ssh(stream, before):
+        with stream:
+            try:
+                while stream.recv(256):
+                    pass
+            except ConnectionResetError:
+                pass
+        row=complete("stalled_ssh_handshake",before,"handshake_closed")
+        assert row["seconds"]<9,row
+        return row
+
+    def stock_ssh():
+        before=time.monotonic()
+        result=subprocess.run(stock,capture_output=True,timeout=17)
+        assert result.returncode==0 and b"OurOS" in result.stdout,(result.stdout,result.stderr)
+        return complete("authenticated_ssh",before,"complete",len(result.stdout))
+
+    def sample(guest):
+        guest.send("run /boot/NETSTAT.ELF")
+        tcp=guest.wait(r"TCP session=up .*slots=(\d+)/")
+        udp=guest.wait(r"UDP session=up .*slots=(\d+)/")
+        guest.wait("child exit=0")
+        samples.append({"tcp_slots":int(tcp[1]),"udp_slots":int(udp[1])})
+
+    def receipt(guest):
+        owned=guest.expect("qnet",r"tcp_handles=(\d+) udp_handles=(\d+)")
+        files=guest.expect("fileinfo",r"Open files: (\d+)/")
+        return [int(owned[1]),int(owned[2]),int(files[1])]
+
+    with GUEST(QEMU,KERNEL,boot,http_port,out/"fairness.log",
+               extra_forwards=[(ssh_port,7019),(probe_port,7020)],serial_socket=True) as guest:
+        guest.boot(data_expected="/data: OurFS v7",net=True)
+        baseline=receipt(guest)
+        guest.expect("svc start -n web /boot/UHTTPD.ELF http 7018 /boot 60","Service started")
+        guest.expect("svc start -n probe /boot/UHTTPD.ELF http 7020 /boot 60","Service started")
+        guest.expect("appshell","OurOS EL0 shell")
+        guest.expect("bg 70 /boot/SSH.ELF listen 7019 fixture /boot/HOST.BIN /boot/ALLOW.BIN",
+                     "sshd: listening on port")
+        with (socket.create_connection(("127.0.0.1",http_port),timeout=8) as slow,
+              socket.create_connection(("127.0.0.1",ssh_port),timeout=8) as stalled,
+              closing(http.client.HTTPConnection("127.0.0.1",probe_port,timeout=3)) as independent,
+              ThreadPoolExecutor(max_workers=3) as pool):
+            stalled_start=time.monotonic()
+            assert stalled.recv(128).startswith(b"SSH-2.0-")
+            slow_start=time.monotonic()
+            slow.sendall(b"GET /LARGE.BIN HTTP/1.1\r\nHost: fixture.test\r\nConnection: close\r\n\r\n")
+            response=http.client.HTTPResponse(slow)
+            response.begin()
+            pending=[pool.submit(slow_http,slow_start,response),
+                     pool.submit(stalled_ssh,stalled,stalled_start),
+                     pool.submit(stock_ssh)]
+            for index in range(8):
+                before=time.monotonic()
+                independent.request("GET","/HELLO.ELF",headers={"Host":"fixture.test"})
+                response=independent.getresponse()
+                body=response.read()
+                assert response.status==200 and body==(APPS/"HELLO.ELF").read_bytes()
+                results.append(complete(f"independent_http_{index+1}",before,"complete",len(body)))
+                sample(guest)
+                time.sleep(0.1)
+            results.extend(future.result(timeout=17) for future in pending)
+        guest.expect("stopall",r"job pid=.* exit=")
+        guest.expect("exit","App resources restored")
+        for name in ("web","probe"):
+            guest.expect(f"svc stop {name}",r"active=no .*cleanup=ok")
+        final=receipt(guest)
+        assert baseline==final,(baseline,final)
+        guest.poweroff()
+    ordered=sorted(row["seconds"] for row in results if row["client"].startswith("independent_http_"))
+    p95=ordered[math.ceil(len(ordered)*0.95)-1]
+    assert p95<3,p95
+    report={"clients":results,"independent_p95_seconds":p95,"samples":samples,
+            "resources":{"fields":["tcp_handles","udp_handles","open_files"],"before":baseline,"after":final},
+            "sampled_high_water":{name:max(row[name] for row in samples) for name in samples[0]}}
+    (out/"service-fairness.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
+    print(f"PASS: concurrent HTTP and SSH, bounded stalled handshake, independent HTTP p95 {p95:.3f}s.")
 
 
 @contextmanager
@@ -277,11 +396,11 @@ def deployment(work,out):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output",type=Path,default=ROOT/"build/handoff-test/network-services")
-    parser.add_argument("--only",choices=("rollout","capture","deployment"))
+    parser.add_argument("--only",choices=("rollout","capture","deployment","fairness"))
     args=parser.parse_args()
     out=args.output.resolve()
     out.mkdir(parents=True,exist_ok=True)
-    for test in (rollout,capture,deployment):
+    for test in (rollout,capture,deployment,fairness):
         if args.only is None or args.only==test.__name__:
             with tempfile.TemporaryDirectory(dir=out) as temp:
                 test(Path(temp),out)

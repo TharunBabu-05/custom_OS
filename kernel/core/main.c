@@ -427,7 +427,7 @@ static void command(const char *line)
         console_write("proclog (recent process lifecycle events)\n");
         console_write("timerobjects (process timer usage)  waitinfo (queued waits)  deadlineinfo (timer IRQs)\n");
         console_write("svc | svc list | svc status|stop|restart [NAME]\n");
-        console_write("svc boot /PATH | svc start [-n NAME [-d DEPENDENCY]] [-m MASK] [-r RETRIES] ELF [arguments]\n");
+        console_write("svc boot /PATH | svc start [-n NAME [-d DEPENDENCY]] [-m MASK] [-r RETRIES] [-b primary|secondary ADDRESS] ELF [arguments]\n");
         console_write("pkgtrust pkgplan pkgimport pkginstall pkglist pkginfo pkgverify pkgstart pkgpath pkgprune pkgremove\n");
         console_write("pkgrefresh [catalog [index]] | pkgrotate <ROTATE.SIG>\n");
         console_write("appexec <ELF> [arguments] tooltest (EL0 utilities and sleeping processes)\n");
