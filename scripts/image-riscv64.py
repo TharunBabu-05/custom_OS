@@ -16,8 +16,11 @@ EOC = 0x0FFFFFFF
 
 
 def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", efi_app=None, boot_sectors=TOTAL,
-               library=None):
-    first_application = 1 + bool(efi_app) + bool(library)
+               library=None, libraries=()):
+    libraries=([(library,b"LIBUOS  SO ")] if library else [])+[(path,None) for path in libraries]
+    if len(libraries)>14:
+        raise ValueError("Too many files in the boot library directory")
+    first_application = 1 + bool(efi_app) + bool(libraries)
     root_clusters = max(1, (first_application + len(applications) + 15) // 16)
     mbr = bytearray(SECTOR)
     mbr[450] = 0xEF if efi_app else 0x0C
@@ -95,7 +98,7 @@ def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", 
             regular(boot_dir, 2, efi_app, b"BOOTX64 EFI")
             write(data_lba + efi_cluster - 2, efi_dir)
             write(data_lba + boot_cluster - 2, boot_dir)
-        if library:
+        if libraries:
             cluster = nxt
             nxt += 1
             directory_entry(directory, (first_application - 1)*32, b"LIB        ", cluster, 0x10)
@@ -103,7 +106,14 @@ def write_disk(destination, data_partition, applications, label=b"OUROSRV64  ", 
             directory_entry(lib_dir, 0, b".          ", cluster, 0x10)
             directory_entry(lib_dir, 32, b"..         ", 0, 0x10)
             struct.pack_into("<I", fat, cluster*4, EOC)
-            regular(lib_dir, 2, library, b"LIBUOS  SO ")
+            linked_names=set()
+            for slot,(path,alias) in enumerate(libraries,2):
+                stem,suffix=path.name.upper().split(".")
+                name=alias or f"{stem:8s}{suffix:3s}".encode("ascii")
+                if name in linked_names or len(name)!=11:
+                    raise ValueError(path)
+                linked_names.add(name)
+                regular(lib_dir,slot,path,name)
             write(data_lba + cluster - 2, lib_dir)
         for slot, application in enumerate(applications, first_application):
             stem, suffix = application.name.upper().split(".")

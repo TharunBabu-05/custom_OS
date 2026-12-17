@@ -5,7 +5,10 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
+import struct
+import sys
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 import zlib
@@ -18,6 +21,45 @@ V7 = runpy.run_path(str(ROOT / "scripts/test-v7-scale.py"))
 ZLIB = ROOT / "build/zlib-port"
 SOURCE = ZLIB / "zlib-1.4"
 FIXTURE = b"OurOS upstream zlib persistent fixture\n"
+XML = runpy.run_path(str(ROOT / "scripts/sdk-xml.py"))
+LIBRARIES = runpy.run_path(str(ROOT / "scripts/sdk-rv64-libraries.py"))
+
+
+def sha(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream,"sha256").hexdigest()
+
+
+def boot_sha(path):
+    with path.open("rb") as stream:
+        mbr=stream.read(512)
+        first,count=struct.unpack_from("<II",mbr,454)
+        if mbr[510:]!=b"\x55\xaa" or not first or not count or (first+count)*512>path.stat().st_size:
+            raise ValueError(f"Invalid boot image {path}")
+        stream.seek(first*512)
+        result=hashlib.sha256()
+        for offset in range(0,count*512,1024*1024):
+            result.update(stream.read(min(1024*1024,count*512-offset)))
+        return result.hexdigest()
+
+
+def kernel_path(arch):
+    return ROOT / {"aarch64":"build/handoff-test/kernel.bin",
+                   "riscv64":"build/riscv64-virt/OurOS-QEMU-RV64.img",
+                   "x86_64":"build/x86_64-virt/OurOS-QEMU-x86_64.img"}[arch]
+
+
+def verify_report(report,sdk,images):
+    if report.get("schema")!=2 or report.get("sdk_sha256")!=sha(sdk):
+        raise ValueError("Stale SDK capability report: SDK ZIP SHA-256 differs")
+    if set(images)!=set(CROSS["ARCH"]):
+        raise ValueError("Replay requires one boot image per architecture")
+    for arch,image in images.items():
+        entry=report.get("targets",{}).get(arch,{})
+        if entry.get("outcome")!="PASS" or entry.get("boot_image_sha256")!=sha(image) or \
+                entry.get("boot_partition_sha256")!=boot_sha(image) or \
+                entry.get("kernel_sha256")!=sha(kernel_path(arch)):
+            raise ValueError(f"{arch}: stale or incomplete SDK capability report")
 
 
 def static_zlib(sdk, arch, cc, folder):
@@ -39,8 +81,10 @@ def static_zlib(sdk, arch, cc, folder):
     return app, fixture
 
 
-def compile_targets(sdk, work, gcc, clang):
+def compile_targets(sdk, work, gcc, clang, xml):
     outputs = {}
+    project=work / "generated project"
+    subprocess.run([sys.executable,sdk/"build.py","init",project],check=True)
     for arch in CROSS["ARCH"]:
         folder = work / arch
         folder.mkdir()
@@ -54,7 +98,11 @@ def compile_targets(sdk, work, gcc, clang):
                       ROOT / "build/apps/LIBC.SO", ROOT / "build/apps/LD-OUROS.SO")
         else:
             zfiles = static_zlib(sdk, arch, cc, folder)
-        outputs[arch] = (io, apply, service, *zfiles)
+        sample,poll,xml_test=(folder/name for name in ("PROJECT.ELF","MIXPOLL.ELF","XMLTEST.ELF"))
+        SDK["compile_elf"](sdk,arch,cc,sample,project/"main.c",project/"message.c")
+        SDK["compile_elf"](sdk,arch,cc,poll,ROOT/"tests/mixed_poll.c")
+        SDK["compile_elf"](sdk,arch,cc,xml_test,"-I",xml,"-I",xml/"shim",xml/"yxml.c",xml/"driver.c")
+        outputs[arch] = (io, apply, service, *zfiles, sample, poll, xml_test)
     return outputs
 
 
@@ -79,8 +127,17 @@ def catalogs(work, outputs):
 
 
 def run_target(arch, disk, logs, config_written):
-    with CROSS["start"](arch,disk,logs / f"{arch}.log",serial_socket=True) as guest:
-        CROSS["shell"](guest,arch,True)
+    with CROSS["start"](arch,disk,logs / f"{arch}.log",serial_socket=True,network=True) as guest:
+        if arch=="aarch64":
+            guest.boot(data_expected="/data: OurFS v7",net=True)
+            guest.expect("appshell","OurOS EL0 shell")
+        else:
+            CROSS["shell"](guest,arch,True)
+        guest.app("run /boot/PROJECT.ELF",r"^PASS: OurOS SDK project\.$")
+        XML["verify"](guest)
+        guest.expect("/boot/MIXPOLL.ELF producer | /boot/MIXPOLL.ELF","^PASS: mixed pipe and TCP poll")
+        guest.wait(r"^pipeline exit=0$")
+        guest.app("run -t 1 /boot/MIXPOLL.ELF cancel","^PASS: poll armed on an idle listener",status=124,timeout=5)
         if config_written:
             guest.app("run /boot/CONTRACT.ELF reopen", r"^PASS: positioned data reopened")
         else:
@@ -117,37 +174,85 @@ def run_target(arch, disk, logs, config_written):
     return {"positioned_vectors":"PASS","numbered_file_locks":lock,
             "zlib":"PASS","signed_service":"PASS","source_sha256":hashlib.sha256(FIXTURE).hexdigest()}
 
+def verify_rv_libraries(work,logs,cc,installer):
+    fixtures,variants=LIBRARIES["prepare"](work/"rv-library-fixtures",cc,REPO)
+    disk=work/"rv-libraries.img"
+    source=work/"rv-boot.img"
+    for case,libs in variants.items():
+        SDK["make_disk"]("riscv64",source,[installer,*fixtures],libraries=libs)
+        if case=="good":
+            SDK["V7"]["format_copy"](source,disk,32,path_cow=True,large_index=True)
+        else:
+            V7["boot_partition"](source,disk)
+        with CROSS["start"]("riscv64",disk,logs/f"rv-libraries-{case}.log",serial_socket=True) as guest:
+            CROSS["shell"](guest,"riscv64",True)
+            if case=="good":
+                guest.app("run /boot/PKGAPPLY.ELF /boot/GRAPH.OPR /boot/GRAPH.TXT sdkgraph 1 /data/graph.elf",
+                          "Signed service installed")
+                guest.app("run /data/graph.elf","^PASS: signed RV64 library graph")
+            else:
+                guest.expect("run /data/graph.elf","^shell: launch/wait failed$")
+                guest.app("run /boot/HELLO.ELF","^Hello from")
+            CROSS["stop"](guest,"riscv64")
+        log=(logs/f"rv-libraries-{case}.log").read_text(encoding="utf-8")
+        if "leaked" in log or "FATAL" in log:
+            raise ValueError(f"riscv64: {case} library graph failed to clean up")
+
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk",type=Path,required=True)
-    parser.add_argument("--clang",type=Path,required=True)
+    parser.add_argument("--clang",type=Path)
+    parser.add_argument("--host-compiler",type=Path)
+    parser.add_argument("--verify-report",type=Path)
+    parser.add_argument("--boot-image",action="append",default=[],metavar="ARCH=PATH")
+    parser.add_argument("--keep-boot-fixtures",type=Path)
     parser.add_argument("--arm-gcc",type=Path,default=next(ROOT.glob(".dist/arm-gnu-toolchain*/bin/aarch64-none-elf-gcc.exe")))
     parser.add_argument("--output",type=Path,default=ROOT / "build/sdk-contract")
     parser.add_argument("--service-out",type=Path,help="Export the verified signed service catalog and installers")
     args=parser.parse_args()
+    if args.verify_report:
+        pairs=[item.split("=",1) for item in args.boot_image]
+        images={arch:Path(path) for arch,path in pairs}
+        if len(images)!=len(pairs):
+            parser.error("Duplicate boot image architecture")
+        verify_report(json.loads(args.verify_report.read_text(encoding="utf-8")),args.sdk,images)
+        print("PASS: SDK capability report matches the SDK ZIP, boot partitions and kernels.")
+        return
+    if not args.clang or not args.host_compiler:
+        parser.error("Use --clang and --host-compiler for the live contract")
     args.output.mkdir(parents=True,exist_ok=True)
     results={arch:{"outcome":"Pending"} for arch in CROSS["ARCH"]}
     with tempfile.TemporaryDirectory(dir=args.output.resolve()) as temp:
         work=Path(temp)
-        sdk=work / "sdk"
+        sdk=work / "installed sdk"
         with ZipFile(args.sdk) as archive:
             archive.extractall(sdk)
         table=json.loads((sdk / "capabilities.json").read_text(encoding="ascii"))["targets"]
-        binaries=compile_targets(sdk,work,args.arm_gcc.resolve(),args.clang.resolve())
+        xml=work/"upstream xml"
+        documents=XML["prepare"](xml,args.host_compiler.resolve())
+        binaries=compile_targets(sdk,work,args.arm_gcc.resolve(),args.clang.resolve(),xml)
         signed=catalogs(work,binaries)
         shared=work / "shared.img"
         for index,arch in enumerate(CROSS["ARCH"]):
             try:
                 source=work / "boot.img"
                 io,apply,_,*zfiles=binaries[arch]
-                SDK["make_disk"](arch,source,[io,apply,*signed,*zfiles])
+                SDK["make_disk"](arch,source,[io,apply,*signed,*zfiles,*documents])
                 if index:
                     V7["boot_partition"](source,shared)
                 else:
                     SDK["V7"]["format_copy"](source,shared,64,path_cow=True,large_index=True)
                 source.unlink()
+                identity={"boot_image_sha256":sha(shared),"boot_partition_sha256":boot_sha(shared),
+                          "kernel_sha256":sha(kernel_path(arch))}
+                if args.keep_boot_fixtures:
+                    args.keep_boot_fixtures.mkdir(parents=True,exist_ok=True)
+                    shutil.copyfile(shared,args.keep_boot_fixtures/f"{arch}.img")
                 observed=run_target(arch,shared,args.output,index!=0)
+                if arch=="riscv64":
+                    verify_rv_libraries(work,args.output,args.clang.resolve(),apply)
+                    observed["library_graph"]="PASS"
                 if V7["read_file"](shared,"sdkworker.elf")[0]!=binaries[arch][2].read_bytes():
                     raise RuntimeError(f"{arch}: installed executable differs from its catalog payload")
                 expected_lock="PASS" if table[arch]["numbered_file_locks"] else "UNSUPPORTED"
@@ -156,13 +261,18 @@ def main():
                 if not table[arch]["positioned_vectors"] or observed["numbered_file_locks"]!=expected_lock or \
                         table[arch]["zlib"]!=expected_zlib or table[arch]["signed_service"]!=expected_service:
                     raise RuntimeError(f"{arch}: capability declaration disagrees with the tested profile")
-                results[arch]={"outcome":"PASS", **observed, "zlib_linkage":expected_zlib}
+                results[arch]={"outcome":"PASS", **identity, **observed, "zlib_linkage":expected_zlib,
+                               "bootstrap":"PASS","yxml":"PASS","readiness":{"verified":["pipeline stdin","TCP"],
+                               "checks":["duplicate rows","EOF","peer closure","closed descriptor","timeout",
+                                         "process budget cancellation during poll"],
+                               "gaps":["explicit user cancellation during poll","same descriptor closed by another thread"]}}
                 print(f"PASS: {arch} SDK contract ({expected_lock.lower()} file locks, {expected_zlib}).")
             except Exception as error:
                 results[arch]={"outcome":"FAIL","error":str(error)}
                 raise
             finally:
-                (args.output / "matrix.json").write_text(json.dumps(results,indent=2)+"\n",encoding="utf-8")
+                report={"schema":2,"sdk_sha256":sha(args.sdk),"yxml_revision":XML["REVISION"],"targets":results}
+                (args.output / "matrix.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
         if args.service_out:
             export_service(args.service_out,signed,binaries)
 

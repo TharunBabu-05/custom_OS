@@ -462,9 +462,14 @@ struct elf_module {
     struct app_image_plan plan;
     struct app_elf_dynamic dynamic;
 };
+enum { ELF_LIBRARY_LIMIT=8 };
 struct elf_link {
     struct app *app;
-    struct elf_module application,library;
+    struct elf_module application,libraries[ELF_LIBRARY_LIMIT];
+    const char *names[ELF_LIBRARY_LIMIT];
+    bool visiting[ELF_LIBRARY_LIMIT];
+    unsigned count;
+    uint64_t next;
 };
 
 static bool read_elf(const char *path,struct elf_module *module)
@@ -495,19 +500,48 @@ static bool read_application(struct app *app,const char *name,struct elf_module 
     return data_read(path,0,module->image,module->bytes,&got)==FS_OK && got==module->bytes;
 }
 
+static bool load_dependencies(struct elf_link *link,const struct elf_module *parent)
+{
+    for (unsigned i=0;i<parent->dynamic.needed_count;++i) {
+        const char *name=app_elf_string(parent->image,&parent->plan,&parent->dynamic,parent->dynamic.needed[i]);
+        if (!name || !*name || equals(name,".") || equals(name,"..")) { return false; }
+        const char *c=name;
+        for (;*c;++c) {
+            if (c-name==48) { return false; }
+            if (!((*c>='a' && *c<='z') || (*c>='A' && *c<='Z') || (*c>='0' && *c<='9') ||
+                  *c=='.' || *c=='_' || *c=='-')) { return false; }
+        }
+        unsigned index=0;
+        while (index<link->count && !equals(link->names[index],name)) { ++index; }
+        if (index<link->count) {
+            if (link->visiting[index]) { return false; }
+            continue;
+        }
+        if (index==ELF_LIBRARY_LIMIT || link->next>=IMAGE_END) { return false; }
+        ++link->count;
+        link->names[index]=name;
+        link->visiting[index]=true;
+        char path[64]="/lib/";
+        memcpy(path+5,name,(size_t)(c-name)+1);
+        struct elf_module *lib=&link->libraries[index];
+        if (!read_elf(path,lib) || app_elf_plan_at(lib->image,lib->bytes,link->next,true,&lib->plan)!=APP_ELF_OK ||
+            lib->plan.end>IMAGE_END || !lib->plan.dynamic_bytes ||
+            !app_elf_dynamic(lib->image,&lib->plan,&lib->dynamic)) { return false; }
+        link->next=(lib->plan.end+RV_PAGE-1)&~(uint64_t)(RV_PAGE-1);
+        if (!load_dependencies(link,lib)) { return false; }
+        link->visiting[index]=false;
+    }
+    return true;
+}
+
 static bool plan_elf(struct elf_link *link)
 {
-    struct elf_module *app=&link->application,*lib=&link->library;
+    struct elf_module *app=&link->application;
     if (app_elf_plan(app->image,app->bytes,&app->plan)!=APP_ELF_OK || app->plan.interpreter_bytes ||
         !app_elf_dynamic(app->image,&app->plan,&app->dynamic)) { return false; }
     uint64_t end=IMAGE_END;
     if (app->dynamic.needed_count) {
-        const char *name=app_elf_string(app->image,&app->plan,&app->dynamic,app->dynamic.needed[0]);
-        if (app->dynamic.needed_count!=1 || !name || !equals(name,"libuos.so") ||
-            !read_elf("/lib/libuos.so",lib) ||
-            app_elf_plan_at(lib->image,lib->bytes,LIB_BASE,true,&lib->plan)!=APP_ELF_OK ||
-            lib->plan.end>IMAGE_END || !lib->plan.dynamic_bytes ||
-            !app_elf_dynamic(lib->image,&lib->plan,&lib->dynamic) || lib->dynamic.needed_count) { return false; }
+        if (!load_dependencies(link,app)) { return false; }
         end=LIB_BASE-RV_PAGE;
     } else if (app->dynamic.plt_bytes) { return false; }
     if (app->plan.end>end) { return false; }
@@ -552,8 +586,12 @@ static bool map_elf(struct app *app,const struct elf_module *module,bool library
 
 static bool resolve_elf(void *context,const char *name,uint64_t *value)
 {
-    const struct elf_module *lib=&((struct elf_link *)context)->library;
-    return lib->image && app_elf_symbol(lib->image,&lib->plan,&lib->dynamic,name,value);
+    const struct elf_link *link=context;
+    for (unsigned i=0;i<link->count;++i) {
+        const struct elf_module *lib=&link->libraries[i];
+        if (app_elf_symbol(lib->image,&lib->plan,&lib->dynamic,name,value)) { return true; }
+    }
+    return false;
 }
 
 static bool store_elf(void *context,uint64_t address,uint64_t value)
@@ -587,19 +625,28 @@ static void seal_elf(struct app *app,const struct elf_module *module,bool librar
 
 static bool load(struct app *app,const struct app_args *args)
 {
-    struct elf_link link={.app=app};
-    struct elf_module *exe=&link.application,*lib=&link.library;
-    bool ok=read_application(app,args->bytes,exe) && plan_elf(&link) && prepare(app) &&
-        map_elf(app,exe,false) && map_elf(app,lib,true) &&
-        app_elf_relocate(lib->image,&lib->plan,&lib->dynamic,NULL,store_elf,&link) &&
-        app_elf_relocate(exe->image,&exe->plan,&exe->dynamic,resolve_elf,store_elf,&link);
+    struct elf_link *link=kmalloc(sizeof(*link));
+    if (!link) { return false; }
+    memset(link,0,sizeof(*link));link->app=app;link->next=LIB_BASE;
+    struct elf_module *exe=&link->application;
+    bool ok=read_application(app,args->bytes,exe) && plan_elf(link) && prepare(app) && map_elf(app,exe,false);
+    bool cache=link->count==1 && equals(link->names[0],"libuos.so");
+    for (unsigned i=0;ok && i<link->count;++i) { ok=map_elf(app,&link->libraries[i],cache); }
+    for (unsigned i=0;ok && i<link->count;++i) {
+        struct elf_module *lib=&link->libraries[i];
+        ok=app_elf_relocate(lib->image,&lib->plan,&lib->dynamic,resolve_elf,store_elf,link);
+    }
+    ok=ok && app_elf_relocate(exe->image,&exe->plan,&exe->dynamic,resolve_elf,store_elf,link);
     if (ok) {
         seal_elf(app,exe,false);
-        seal_elf(app,lib,true);
+        for (unsigned i=0;i<link->count;++i) { seal_elf(app,&link->libraries[i],cache); }
         app->entry=exe->plan.entry;
         app->args=*args;
     }
-    if (!kfree(exe->image) || !kfree(lib->image)) { rv_fail("RV64 ELF staging release"); }
+    for (unsigned i=0;i<link->count;++i) {
+        if (!kfree(link->libraries[i].image)) { rv_fail("RV64 library staging release"); }
+    }
+    if (!kfree(exe->image) || !kfree(link)) { rv_fail("RV64 ELF staging release"); }
     return ok;
 }
 static void set_deadline(uint64_t deadline)

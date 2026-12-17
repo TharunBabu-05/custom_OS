@@ -634,7 +634,7 @@ jobs:
         id: sdk_contract
         if: matrix.target == 'aarch64'
         run: |
-          python scripts/test-sdk-contract.py --sdk build/release/sdk/OurOS-SDK-v1.zip --clang $env:OUROS_CLANG --service-out build/release/sdk/OurOS-SDK-service.zip
+          python scripts/test-sdk-contract.py --sdk build/release/sdk/OurOS-SDK-v1.zip --clang $env:OUROS_CLANG --host-compiler $env:OUROS_CLANG --service-out build/release/sdk/OurOS-SDK-service.zip
           exit $LASTEXITCODE
       - name: Record application qualification
         if: always() && matrix.target == 'aarch64'

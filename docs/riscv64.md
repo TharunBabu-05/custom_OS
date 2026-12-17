@@ -53,7 +53,9 @@ stream byte for byte after reboot, failed and timed-out appends, and offline fsc
 The ELF loader randomizes the image load address within the available slots
 using VirtIO RNG. If entropy or address slack is unavailable, it uses the
 validated base `0x40000000`. A dynamic ELF can declare a single `DT_NEEDED`
-dependency on `/boot/lib/libuos.so`. The kernel resolves `R_RISCV_RELATIVE`,
+dependency on `/boot/lib/libuos.so`. The loader also walks a bounded
+`DT_NEEDED` dependency graph under `/boot/lib`, maps each distinct dependency
+once in the process, and rejects cycles before mapping. The kernel resolves `R_RISCV_RELATIVE`,
 `R_RISCV_64`, and `R_RISCV_JUMP_SLOT` before starting user code. Active
 clients share read-only text and rodata pages at a fixed library address,
 and each client has private writable library data. Namespaces, the full

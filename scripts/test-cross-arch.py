@@ -16,7 +16,7 @@ DISKS = {
 }
 
 
-def start(arch, disk, log, kernel=None, *, serial_socket=False):
+def start(arch, disk, log, kernel=None, *, serial_socket=False, network=False):
     qemu = ROOT / f".dist/qemu/qemu-system-{arch}.exe"
     if arch == "aarch64":
         return Guest(qemu, kernel or ROOT / "build/handoff-test/kernel.bin", disk, 0, log,
@@ -34,6 +34,11 @@ def start(arch, disk, log, kernel=None, *, serial_socket=False):
         command.extend(["-machine", "pc,accel=tcg", "-cpu", "qemu64",
                         "-device", "virtio-blk-pci,drive=boot,disable-modern=on,vectors=0",
                         "-device", "isa-debug-exit,iobase=0xf4,iosize=4"])
+    if network:
+        nic="virtio-net-device" if arch=="riscv64" else "virtio-net-pci,disable-modern=on,vectors=0"
+        command.extend(["-netdev","user,id=lan","-device",f"{nic},netdev=lan"])
+        if arch=="riscv64":
+            command.extend(["-device","virtio-rng-device"])
     return Guest(qemu, image, disk, 0, log, command=command, serial_socket=serial_socket)
 
 

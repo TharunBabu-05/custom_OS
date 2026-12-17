@@ -2,6 +2,7 @@
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 
 SDK = Path(__file__).resolve().parent
 FLAGS = {
@@ -11,8 +12,33 @@ FLAGS = {
     "x86_64": ["--target=x86_64-none-elf", "-mcmodel=large", "-mno-red-zone"],
 }
 
+PROJECT = {
+    "main.c": '#include "libc.h"\n#include "message.h"\n\n'
+              'int app_main(void)\n{\n    puts(project_message());\n    return 0;\n}\n',
+    "message.c": '#include "message.h"\n\nconst char *project_message(void)\n'
+                 '{\n    return "PASS: OurOS SDK project.";\n}\n',
+    "message.h": '#ifndef PROJECT_MESSAGE_H\n#define PROJECT_MESSAGE_H\n'
+                 'const char *project_message(void);\n#endif\n',
+}
+
+
+def init_project(argv):
+    parser = argparse.ArgumentParser(prog="build.py init", description="Create a multi-file OurOS application.")
+    parser.add_argument("directory", type=Path)
+    args = parser.parse_args(argv)
+    args.directory.mkdir()
+    for name, contents in PROJECT.items():
+        (args.directory / name).write_text(contents, encoding="utf-8")
+    (args.directory / "README.md").write_text(
+        "Build from this directory using the installed SDK.\n\n"
+        '`python "<sdk>/build.py" --target aarch64 --cc "<gcc>" -o PROJECT.ELF main.c message.c`\n\n'
+        "For riscv64 or x86_64 select that target and pass Clang.\n", encoding="utf-8")
+
 
 def main():
+    if sys.argv[1:2] == ["init"]:
+        init_project(sys.argv[2:])
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=FLAGS, required=True)
     parser.add_argument("--cc", type=Path, required=True)

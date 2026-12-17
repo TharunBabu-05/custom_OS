@@ -62,13 +62,13 @@ def compile_elf(sdk, arch, cc, output, *sources, posix=False):
     subprocess.run([*argv, *sources], cwd=output.parent, check=True)
 
 
-def make_disk(arch, output, extras):
+def make_disk(arch, output, extras, *, libraries=()):
     apps = ROOT / "build" / BUILDS[arch]
     common = [apps / f"{name}.ELF" for name in ("SHELL", "HELLO", "ECHO", "CAT")]
     if arch == "aarch64":
         common.extend(apps / f"{name}.ELF" for name in ("HASH", "CP", "LS") if (apps / f"{name}.ELF").is_file())
     seed = ROOT / "build/riscv64-virt/data-v5.bin"
-    FAT["write_disk"](output, seed, [*common, *extras], boot_sectors=258048)
+    FAT["write_disk"](output, seed, [*common, *extras], boot_sectors=258048,libraries=libraries)
 
 
 def sdk_samples(sdk, args, work, logs):

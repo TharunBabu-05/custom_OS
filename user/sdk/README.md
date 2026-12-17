@@ -18,7 +18,16 @@ records the ABI version, builder revision, and SHA-256 of every payload.
 
 `capabilities.json` lists the expected capabilities of each target. The
 three-target CI suite checks the declarations against the guests and records
-the observed results in its `matrix.json` artifact.
+the observed results in its `matrix.json` artifact, alongside SHA-256
+identities for the SDK ZIP, each guest kernel, each disk image and its boot partition.
+Run the contract with `--keep-boot-fixtures` to retain its input disks.
+Replay identity checks with `--verify-report matrix.json` and one
+`--boot-image ARCH=PATH` per target.
+
+Start a multi-file project with `python "<sdk>/build.py" init "my project"`.
+The generated directory includes two C sources, a shared header, and build
+instructions. The command requires a new directory so it cannot overwrite a
+project.
 
 Include `positioned_io.h` to use `uos_preadv` and `uos_pwritev` with native
 file handles. They use bounded positioned calls and keep the descriptor
@@ -41,6 +50,7 @@ from a signed OUROSRP2 catalog. Build it with `src/crypto.c`, `src/ecdsa.c`,
 Keep that file on trusted media or provision it independently of the
 catalog. The installer verifies the signature and ELF machine before
 replacing the destination. Start the installed executable from the shell.
-This portable installer supports dependency-free service executables.
+The portable installer copies the selected executable. Preinstall any
+required RV64 shared libraries under `/boot/lib`.
 The kernel package registry and supervised service lifecycle are available
 on AArch64.

@@ -88,6 +88,20 @@ scrubbing. Both runs stayed within the 12-second fixture budget.
 | 179 | Add a relocatable SDK project bootstrap command. | Install the SDK in a clean directory containing spaces. Generate a multi-file project, build it for all three targets and run its smoke test from their packaged images. |
 | 180 | Port an upstream XML parser workload to all three targets. | Pin the upstream release, run its supported native tests and parse the same streamed input on each architecture. Check canonical output bytes and malformed-input results independently on the host. |
 
+The SDK contract records the SDK ZIP, boot disk, boot partition and kernel
+SHA-256 per target. The same contract builds an SDK-generated two-source
+project from directories containing spaces and runs the pinned Yxml upstream
+token driver against valid, malformed and truncated inputs. The portability
+fixture exercises pipeline and TCP readiness, including duplicate poll rows,
+peer shutdown, EOF, a closed descriptor, and cancellation by the process
+budget. Explicit user cancellation and same-descriptor close from another
+thread remain outside that tested profile.
+
+RV64 loads libraries from the boot library directory. The signed SDK package
+installs the executable under `/data`; library provisioning remains a boot
+image operation. The compatibility suite exercises missing libraries, a
+dependency cycle and an unsupported relocation.
+
 ## Batch 37 · Packages and supervised services
 
 | ID | Task | Acceptance |

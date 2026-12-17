@@ -9,7 +9,8 @@ PHDRS {
 SECTIONS {
     . = SIZEOF_HEADERS;
     .text : ALIGN(16) { *(.text.start .text .text.*) } :rx
-    .rodata ALIGN(4096) : { *(.rodata .rodata.* .srodata .srodata.*) } :ro
+    . = ALIGN(4096);
+    .rodata : { *(.rodata .rodata.* .srodata .srodata.*) } :ro
     .note.ouros.sdk ALIGN(4) : { KEEP(*(.note.ouros.sdk)) } :ro
     .dynsym : { *(.dynsym) } :ro
     .dynstr : { *(.dynstr) } :ro
