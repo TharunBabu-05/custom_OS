@@ -4,6 +4,7 @@
 enum { DATA=0x10000,STACK=0x17ff0,COW_WORD=0x16000 };
 static unsigned controller;
 static unsigned page_limit,cpu_limit,device_limit;
+static bool group_console;
 
 static int64_t invoke(struct uos_hv_call *io)
 { return uos_call(UOS_SYS_NUMBERED_FD,UOS_NFD_IOCTL,controller,UOS_IOCTL_HV,(uintptr_t)io,sizeof(*io),0); }
@@ -21,7 +22,7 @@ static bool path_call(unsigned op,uint64_t vm,const char *path,uint64_t *result)
     memcpy(io.data.raw,path,n+1);
     int64_t error=invoke(&io);
     if (error) {
-        printf("ourvm: %s failed (%lld)\n",op==HV_LOAD ? "restore" : op==HV_SAVE ? "save" : "disk attach",
+        printf("ourvm: %s failed (%lld)\n",(op==HV_LOAD || op==HV_LOAD_PORTABLE) ? "restore" : op==HV_SAVE ? "save" : "disk attach",
             (long long)error);
         return false;
     }
@@ -97,6 +98,8 @@ static bool launch(uint64_t vm,const char *image,unsigned mode)
 }
 
 enum { NESTED_RAM=32*1024*1024 };
+static uint64_t nested_ram=NESTED_RAM;
+static bool nested_monitor;
 #define NESTED_BASE UINT64_C(0x40000000)
 struct guest_segment { uint64_t address,offset,file,memory;unsigned rights; };
 
@@ -107,8 +110,8 @@ static bool nested_segment(const unsigned char *header,uint64_t total,struct gue
         .file=obj_get(header+32,8),.memory=obj_get(header+40,8),
         .rights=flags==5 ? HV_RAM_READ|HV_RAM_EXEC : HV_RAM_READ|HV_RAM_WRITE};
     return obj_get(header,4)==1 && (flags==5 || flags==6) && s->address==obj_get(header+16,8) &&
-        s->address>=NESTED_BASE+UOS_HV_PAGE && s->address<NESTED_BASE+NESTED_RAM &&
-        !(s->address%UOS_HV_PAGE) && s->memory && s->memory<=NESTED_BASE+NESTED_RAM-s->address &&
+        s->address>=NESTED_BASE+UOS_HV_PAGE && s->address<NESTED_BASE+nested_ram &&
+        !(s->address%UOS_HV_PAGE) && s->memory && s->memory<=NESTED_BASE+nested_ram-s->address &&
         s->file<=s->memory && s->offset<=total && s->file<=total-s->offset;
 }
 
@@ -158,8 +161,10 @@ static bool load_nested(uint64_t vm,unsigned file)
         }
     }
     /* The guest's stage-1 tables set execute permissions for its user pages. */
-    if (!map_span(vm,cursor,NESTED_BASE+NESTED_RAM,HV_RAM_READ|HV_RAM_WRITE|HV_RAM_GUEST_MMU) ||
-        simple(HV_FDT,vm,NESTED_BASE,NESTED_BASE,NESTED_RAM)) { return false; }
+    struct uos_hv_call fdt={.op=HV_FDT,.handle=vm,.a=NESTED_BASE,.b=NESTED_BASE,.c=nested_ram};
+    fdt.data.raw[0]=nested_monitor;
+    if (!map_span(vm,cursor,NESTED_BASE+nested_ram,HV_RAM_READ|HV_RAM_WRITE|HV_RAM_GUEST_MMU) ||
+        invoke(&fdt)) { return false; }
     struct uos_hv_call regs={.op=HV_SET_REGS,.handle=vm,
         .data.regs={.x={NESTED_BASE},.pc=entry,.pstate=0x3c5}};
     return !invoke(&regs);
@@ -167,6 +172,10 @@ static bool load_nested(uint64_t vm,unsigned file)
 
 static unsigned step(uint64_t vm)
 {
+    if (group_console) {
+        struct uos_hv_call group={.op=HV_GROUP_ROUND,.a=2000};
+        return !invoke(&group) && group.b ? HV_EXIT_BUDGET : 0;
+    }
     struct uos_hv_call io={.op=HV_RUN,.handle=vm,.a=2000};
     return invoke(&io) ? 0 : (unsigned)io.b;
 }
@@ -180,6 +189,7 @@ static bool event(uint64_t vm,struct uos_hv_event *event)
 
 static size_t receive(uint64_t vm,char *buf,size_t capacity)
 {
+    if (capacity>UOS_HV_TRANSFER) { capacity=UOS_HV_TRANSFER; }
     struct uos_hv_call io={.op=HV_CONSOLE_OUT,.handle=vm,.b=capacity};
     if (invoke(&io) || io.b>capacity) { return 0; }
     memcpy(buf,io.data.raw,(size_t)io.b);
@@ -591,7 +601,182 @@ static bool overlay_check(const char *base)
     return ok;
 }
 
-static int interact(uint64_t vm,const char *checkpoint)
+static bool profile_path(const char *path,const char *root)
+{
+    if (strncmp(path,root,6) || !path[6] || strlen(path)>=128) { return false; }
+    for (const char *part=path+6;*part;) {
+        const char *end=part;
+        while (*end && *end!='/') { ++end; }
+        size_t n=(size_t)(end-part);
+        if (!n || (n==1 && part[0]=='.') || (n==2 && part[0]=='.' && part[1]=='.')) { return false; }
+        if (!*end) { return true; }
+        part=end+1;
+    }
+    return false;
+}
+static uint64_t launch_profile(const char *path)
+{
+    char input[384];
+    int64_t fd=uos_nfd_open(path,UOS_READ);
+    if (fd<0) { return 0; }
+    int64_t count=uos_nfd_read((unsigned)fd,input,sizeof(input));
+    int64_t close_status=uos_nfd_close((unsigned)fd);
+    if (close_status || count<=0 || count>=(int64_t)sizeof(input)) { return 0; }
+    for (int64_t i=0;i<count;++i) {
+        if (!input[i]) { return 0; }
+        if (input[i]=='\r' || input[i]=='\n' || input[i]=='\t') { input[i]=' '; }
+    }
+    input[count]=0;
+    struct app_args args;
+    if (!app_args_parse(input,&args) || args.count!=8 || strcmp(args.bytes,"ourhv")) { return 0; }
+    unsigned version;
+    const char *mode=args.bytes+args.offset[4],*kernel=args.bytes+args.offset[5],
+        *base=args.bytes+args.offset[6],*overlay=args.bytes+args.offset[7];
+    bool nat=!strcmp(mode,"nat");
+    if (!app_args_uint(args.bytes+args.offset[1],UINT32_MAX,&version) || version!=HV_HARDWARE_VERSION ||
+        !app_args_uint(args.bytes+args.offset[2],2,&cpu_limit) || !cpu_limit ||
+        !app_args_uint(args.bytes+args.offset[3],16384,&page_limit) || page_limit<8192 ||
+        (!nat && strcmp(mode,"off")) || !profile_path(kernel,"/boot/") || !profile_path(base,"/boot/") ||
+        !profile_path(overlay,"/data/")) { return 0; }
+    device_limit=nat ? 4 : 2;
+    nested_ram=(uint64_t)page_limit*UOS_HV_PAGE;
+    nested_monitor=true;
+    uint64_t vm=new_guest();
+    if (vm && attach_overlay(vm,base,overlay) &&
+        (!nat || (!simple(HV_NET_ENABLE,vm,2,0,0) && !simple(HV_RNG_ENABLE,vm,0,0,0))) &&
+        load_kernel_file(vm,kernel)) { return vm; }
+    if (vm) { (void)simple(HV_DESTROY,vm,0,0,0); }
+    return 0;
+}
+static bool check_group(void)
+{
+    const char *image="/boot/HVGUEST.BIN";
+    uint64_t a=new_guest(),b=new_guest(),extra=new_guest();
+    struct uos_hv_call info_a={.op=HV_GROUP_INFO,.handle=a},info_b={.op=HV_GROUP_INFO,.handle=b};
+    int64_t left=a ? simple(HV_GROUP_JOIN,a,3,0,0) : -1;
+    int64_t right=b ? simple(HV_GROUP_JOIN,b,1,0,0) : -1;
+    int64_t refused=extra ? simple(HV_GROUP_JOIN,extra,1,0,0) : 0;
+    bool boot_a=a && launch(a,image,1),boot_b=b && launch(b,image,0);
+    int64_t direct=a ? simple(HV_RUN,a,2000,0,0) : 0;
+    bool ok=!left && !right && refused && boot_a && boot_b && direct;
+    if (!ok) {
+        printf("ourvm: group setup joins=%lld/%lld/%lld boot=%u/%u direct=%lld\n",
+               (long long)left,(long long)right,(long long)refused,(unsigned)boot_a,
+               (unsigned)boot_b,(long long)direct);
+    }
+    const char *command="help\n";
+    char output[512]={0};
+    size_t used=0;
+    bool replied=false;
+    for (unsigned i=0;ok && i<200;++i) {
+        struct uos_hv_call round={.op=HV_GROUP_ROUND,.a=5000};
+        int64_t rc=invoke(&round);
+        ok=!rc && round.b==2 && round.c==5000;
+        if (!ok) { printf("ourvm: group round %u status=%lld guests=%llu granted=%llu\n",
+                           i,(long long)rc,(unsigned long long)round.b,(unsigned long long)round.c); }
+        if (!replied) {
+            used+=receive(b,output+used,sizeof(output)-1-used);
+            output[used]=0;
+            if (command && strstr(output,"OurOS guest shell")) {
+                ok=send_text(b,command);command=NULL;
+            }
+            replied=strstr(output,"read | inc | irq")!=NULL;
+        }
+    }
+    bool charged=!invoke(&info_a) && !invoke(&info_b);
+    ok=ok && replied && charged && info_a.b==750000 && info_b.b==250000;
+    if (extra) { (void)simple(HV_DESTROY,extra,0,0,0); }
+    if (a) { (void)simple(HV_DESTROY,a,0,0,0); }
+    if (b) { (void)simple(HV_DESTROY,b,0,0,0); }
+    if (ok) { uos_puts("PASS: OurHV group grants 750000/250000 usec and interactive reply.\n"); }
+    else { printf("ourvm: group probe grants=%llu/%llu output=%s\n",
+                  (unsigned long long)info_a.b,(unsigned long long)info_b.b,output); }
+    return ok;
+}
+
+static bool bundle_copy(const char *source,const char *target)
+{
+    if (profile_path(source,"/boot/")) {
+        struct uos_hv_call io={.op=HV_EXPORT_BOOT_BASE,.a=strlen(source)+1};
+        size_t count=strlen(target)+1;
+        if (io.a+count>sizeof(io.data.raw)) { return false; }
+        memcpy(io.data.raw,source,io.a);memcpy(io.data.raw+io.a,target,count);
+        return !invoke(&io);
+    }
+    unsigned char bytes[512];
+    int64_t input=uos_nfd_open(source,UOS_READ);
+    if (input<0) { return false; }
+    int64_t output=uos_nfd_open(target,UOS_WRITE|UOS_CREATE|UOS_EXCL);
+    bool ok=output>=0;
+    while (ok) {
+        int64_t n=uos_nfd_read((unsigned)input,bytes,sizeof(bytes));
+        if (!n) { break; }
+        ok=n>0 && uos_nfd_write((unsigned)output,bytes,(size_t)n)==n;
+    }
+    if (output>=0 && uos_nfd_close((unsigned)output)) { ok=false; }
+    return !uos_nfd_close((unsigned)input) && ok;
+}
+static bool export_bundle(const char *destination,const char *state,const char *base,const char *overlay)
+{
+    if (!profile_path(destination,"/data/") || strlen(destination)>100) { return false; }
+    char entry[160];
+    if (uos_mkdir(destination)) { return false; }
+    const char *const names[]={"state.cp","base.img","overlay.ov"};
+    const char *const sources[]={state,base,overlay};
+    bool ok=true;
+    for (unsigned i=0;ok && i<3;++i) {
+        snprintf(entry,sizeof(entry),"%s/%s",destination,names[i]);
+        ok=bundle_copy(sources[i],entry);
+        if (!ok) { printf("ourvm: could not copy %s\n",names[i]); }
+    }
+    if (ok) {
+        struct uos_hv_call check={.op=HV_LOAD_PORTABLE,.a=1};
+        memcpy(check.data.raw,destination,strlen(destination)+1);
+        int64_t verified=invoke(&check);
+        if (verified) { printf("ourvm: bundle validation failed (%lld)\n",(long long)verified); }
+        if (!verified && !uos_sync()) {
+            static const char ready[]="OURHV-BUNDLE-1";
+            snprintf(entry,sizeof(entry),"%s/ready",destination);
+            if (uos_replace(entry,ready,sizeof(ready)-1)==(int64_t)sizeof(ready)-1) { return !uos_sync(); }
+        }
+    }
+    for (unsigned i=0;i<3;++i) {
+        snprintf(entry,sizeof(entry),"%s/%s",destination,names[i]);
+        (void)uos_remove(entry,0);
+    }
+    (void)uos_remove(destination,1);
+    return false;
+}
+
+static bool managed_probe(uint64_t target)
+{
+    uint64_t client=new_guest();
+    bool ok=client && !simple(HV_NET_ENABLE,client,2,0,0) && launch(client,"/boot/HVGUEST.BIN",0);
+    char output[256]={0},command[48];
+    size_t used=0;
+    bool sent=false,complete=false;
+    snprintf(command,sizeof(command),"nattcp 10.77.0.%u 7018\n",9u+(unsigned)(target&255));
+    int64_t until=uos_time_ms()+15000;
+    while (ok && !complete && uos_time_ms()<until && used<sizeof(output)-1) {
+        ok=!simple(HV_ROUND,0,2000,0,0);
+        size_t count=receive(client,output+used,sizeof(output)-1-used);
+        used+=count;output[used]=0;
+        char console[UOS_HV_TRANSFER];
+        size_t n=receive(target,console,sizeof(console));
+        if (n) { (void)uos_write(console,n); }
+        if (!sent && strstr(output,"OurOS guest shell")) {
+            ok=send_text(client,command);sent=true;
+        }
+        if (strstr(output,"FAIL:")) { ok=false; }
+        complete=strstr(output,"PASS: managed guest service echo.")!=NULL;
+        (void)uos_sleep_ms(1);
+    }
+    if (client) { (void)simple(HV_DESTROY,client,0,0,0); }
+    uos_puts(output);
+    return ok && complete;
+}
+
+static int interact(uint64_t vm,const char *checkpoint,bool probe)
 {
     int64_t mode=uos_terminal_mode();
     if (mode<0) { uos_puts("ourvm: console needs a foreground terminal\n");return 1; }
@@ -620,6 +805,15 @@ static int interact(uint64_t vm,const char *checkpoint)
         }
         int64_t key=uos_readkey(1);
         if (key==24) { break; }
+        if (key==20 && probe) {
+            if (!managed_probe(vm)) { uos_puts("ourvm: managed guest probe failed\n"); }
+            continue;
+        }
+        if (key==29 && checkpoint) {
+            uos_puts(path_call(HV_SAVE,vm,checkpoint,NULL) ? "ourvm: checkpoint committed\n" :
+                     "ourvm: checkpoint failed\n");
+            continue;
+        }
         if (key>=0 && key<128) {
             char c=(char)key;
             (void)transfer(HV_CONSOLE_IN,vm,0,&c,1);
@@ -649,8 +843,9 @@ int app_main(void)
     if (fd<0) { uos_puts("ourvm: EL2 device unavailable or access denied\n");return 1; }
     controller=(unsigned)fd;
     int status=1;
-    uint64_t vm=0;
+    uint64_t vm=0,sibling=0;
     if (!nat && rem==1 && !strcmp(mode,"check")) { status=check("/boot/HVGUEST.BIN"); }
+    else if (!nat && rem==1 && !strcmp(mode,"groupcheck")) { status=check_group() ? 0 : 1; }
     else if (!nat && rem==1 && !strcmp(mode,"smpcheck")) {
         status=check_smp("/boot/HVGUEST.BIN") ? 0 : 1;
         if (!status) { uos_puts("PASS: OurHV concurrent secondary core SMP execution.\n"); }
@@ -674,7 +869,39 @@ int app_main(void)
         status=check_nat("/boot/HVGUEST.BIN",path,disk,checkpoint) ? 0 : 1;
         if (!status) { uos_puts("PASS: OurHV uplink NAT served guest DHCP, ICMP, UDP and TCP.\n"); }
     } else if (rem>=2 && uos_arg(argi+1,path,sizeof(path))>0) {
-        if (!nat && rem==2 && !strcmp(mode,"inspect")) {
+        if (!nat && !strcmp(mode,"group") && rem==5) {
+            unsigned first,second;
+            if (uos_arg(argi+2,overlay,sizeof(overlay))<=0 ||
+                !app_args_uint(overlay,HV_GROUP_MAX_WEIGHT,&first) || !first ||
+                uos_arg(argi+3,disk,sizeof(disk))<=0 ||
+                uos_arg(argi+4,overlay,sizeof(overlay))<=0 ||
+                !app_args_uint(overlay,HV_GROUP_MAX_WEIGHT,&second) || !second) { goto done; }
+            vm=launch_profile(path);
+            sibling=vm ? launch_profile(disk) : 0;
+            if (vm && sibling && !simple(HV_GROUP_JOIN,vm,first,0,0) &&
+                !simple(HV_GROUP_JOIN,sibling,second,0,0)) {
+                group_console=true;
+                status=interact(vm,NULL,false);
+                group_console=false;
+                struct uos_hv_call a={.op=HV_GROUP_INFO,.handle=vm},b={.op=HV_GROUP_INFO,.handle=sibling};
+                if (!invoke(&a) && !invoke(&b)) {
+                    printf("ourvm: group granted %llu and %llu usec\n",
+                           (unsigned long long)a.b,(unsigned long long)b.b);
+                }
+            } else { uos_puts("ourvm: group refused before guest execution\n"); }
+        } else if (!nat && !strcmp(mode,"profile") && (rem==2 || rem==3)) {
+            if (rem==3 && uos_arg(argi+2,checkpoint,sizeof(checkpoint))<=0) { goto done; }
+            vm=launch_profile(path);
+            if (vm) { status=interact(vm,rem==3 ? checkpoint : NULL,true); }
+            else { uos_puts("ourvm: profile refused before guest execution\n"); }
+        } else if (!nat && rem==2 && !strcmp(mode,"portable")) {
+            if (path_call(HV_LOAD_PORTABLE,0,path,&vm)) { status=interact(vm,NULL,true); }
+        } else if (!nat && rem==5 && !strcmp(mode,"export") &&
+                   uos_arg(argi+2,checkpoint,sizeof(checkpoint))>0 &&
+                   uos_arg(argi+3,disk,sizeof(disk))>0 && uos_arg(argi+4,overlay,sizeof(overlay))>0) {
+            status=export_bundle(path,checkpoint,disk,overlay) ? 0 : 1;
+            uos_puts(status ? "ourvm: bundle export failed\n" : "ourvm: portable bundle exported\n");
+        } else if (!nat && rem==2 && !strcmp(mode,"inspect")) {
             status=checkpoint_info(path) ? 0 : 1;
         } else if (!nat && rem==2 && !strcmp(mode,"envelopecheck")) {
             status=envelope_check(path) ? 0 : 1;
@@ -687,7 +914,7 @@ int app_main(void)
             if (vm && uos_arg(argi+2,disk,sizeof(disk))>0 && uos_arg(argi+3,overlay,sizeof(overlay))>0 &&
                 attach_overlay(vm,disk,overlay) && launch(vm,path,0) &&
                 (rem==4 || uos_arg(argi+4,checkpoint,sizeof(checkpoint))>0)) {
-                status=interact(vm,rem==5 ? checkpoint : NULL);
+                status=interact(vm,rem==5 ? checkpoint : NULL,false);
             }
         } else if (!nat && !strcmp(mode,"kernelcheck") && rem<=3) {
             if (rem==3 && uos_arg(argi+2,disk,sizeof(disk))<=0) { goto done; }
@@ -700,26 +927,30 @@ int app_main(void)
             vm=new_guest();
             if (vm && (!nat || !simple(HV_NET_ENABLE,vm,2,0,0)) &&
                 (rem==2 || (uos_arg(argi+2,disk,sizeof(disk))>0 && path_call(HV_DISK,vm,disk,NULL))) &&
-                load_kernel_file(vm,path)) { status=interact(vm,NULL); }
+                load_kernel_file(vm,path)) { status=interact(vm,NULL,false); }
         } else if (!nat && !strcmp(mode,"load") && rem==2) {
-            if (path_call(HV_LOAD,0,path,&vm)) { status=interact(vm,NULL); }
+            if (path_call(HV_LOAD,0,path,&vm)) { status=interact(vm,NULL,true); }
         } else if (!strcmp(mode,"boot") && rem<=4) {
             vm=new_guest();
             if (vm && (!nat || !simple(HV_NET_ENABLE,vm,2,0,0)) &&
                 launch(vm,path,0) && (rem==2 ||
                 (uos_arg(argi+2,disk,sizeof(disk))>0 && path_call(HV_DISK,vm,disk,NULL))) &&
                 (rem<4 || uos_arg(argi+3,checkpoint,sizeof(checkpoint))>0)) {
-                status=interact(vm,rem==4 ? checkpoint : NULL);
+                status=interact(vm,rem==4 ? checkpoint : NULL,false);
             }
         }
     }
 done:
+    if (sibling) { (void)simple(HV_DESTROY,sibling,0,0,0); }
     if (vm) { (void)simple(HV_DESTROY,vm,0,0,0); }
     (void)uos_nfd_close(controller);
     return status;
 usage:
     uos_puts("Usage: ourvm [--nat] check | smpcheck | linkcheck | natpeercheck | netcheck [/data/CP] | natcheck IP UDP TCP | kernelcheck KERNEL.ELF [DISK] | kernel KERNEL.ELF [DISK] | boot GUEST.BIN [/data/DISK [/data/CP]] | load /data/CP\n");
     uos_puts("       ourvm inspect CHECKPOINT | boot-overlay GUEST.BIN BASE OVERLAY [CHECKPOINT]\n");
+    uos_puts("       ourvm profile /PATH [CHECKPOINT] | portable /data/DIRECTORY | groupcheck\n");
+    uos_puts("       ourvm group FIRST WEIGHT SECOND WEIGHT\n");
+    uos_puts("       ourvm export DESTINATION CHECKPOINT BASE OVERLAY\n");
     uos_puts("       Add --limits PAGES VCPUS DEVICES before boot, boot-overlay or kernel.\n");
     return 2;
 }

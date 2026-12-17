@@ -41,6 +41,41 @@ run /boot/GOVCHK.ELF filter
 
 ## OurHV
 
+### Managed profiles and portable checkpoints
+
+Place a profile on a mounted volume and name it on the command line.
+Hardware version 1 uses a nested AArch64 kernel, one or two vCPUs,
+8,192 to 16,384 RAM pages, and an immutable FAT boot-volume base.
+The network mode is `off` or `nat`. NAT includes a VirtIO entropy device
+backed by the host RNG.
+
+```text
+ourhv 1 1 8192 nat /boot/KERNEL.ELF /boot/NESTED.IMG /data/nested.ov
+```
+
+Run `ourvm profile /boot/GUEST.CFG /data/nested.cp` to open its monitor.
+Ctrl+] writes the checkpoint between vCPU runs, and Ctrl+X closes the
+guest console. `ourvm group FIRST WEIGHT SECOND WEIGHT` schedules two
+profiles within a shared 2 ms execution budget per round. Weights are
+1?16. The first guest owns the terminal. The controller reports granted
+microseconds per guest on exit. Group admission reserves configured
+pages, vCPUs and device slots, which are released when a VM is destroyed.
+
+Overlays store up to 8,192 changed sectors in a sorted sparse index.
+Memory grows with the number of changed sectors. Flush publishes a
+complete replacement, and a reopen validates the overlay and immutable
+base hashes. The loader accepts legacy overlays and checkpoint versions
+1?4. Version 5 includes the entropy device state when present.
+
+`ourvm export /data/bundle CHECKPOINT BASE OVERLAY` copies the three files
+to a new directory, validates them against the checkpoint, and writes
+a completion marker after syncing the payloads. Restore refuses a
+directory left incomplete by an interruption. Copy it to the destination's checked
+OurFS volume and start it with `ourvm portable /data/bundle`. Portable
+disk checkpoints require an overlay. Re-establish network connectivity
+after moving a VM so the destination NAT can learn its addresses.
+Existing external connections need to reconnect.
+
 On QEMU `virt` with `virtualization=on`, OurHV keeps up to four guests with two
 virtual CPUs each. When secondary host cores are online in EL2 (`smpstart` and
 `smpirq on`), OurHV dispatches both vCPUs of a guest or multiple runnable

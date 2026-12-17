@@ -5,6 +5,6 @@ SECTIONS {
     . = 0x10000;
     .bss (NOLOAD) : { *(.bss .bss.*) *(COMMON) }
     /DISCARD/ : { *(.comment*) *(.note*) *(.eh_frame*) }
-    ASSERT(SIZEOF(.text)<=0x3000,"guest text exceeds 3 checkpoint pages")
+    ASSERT(SIZEOF(.text)<=0x4000,"guest text exceeds 4 checkpoint pages")
     ASSERT(.<=0x11000,"guest BSS exceeds 1 checkpoint page")
 }

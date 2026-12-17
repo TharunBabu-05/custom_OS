@@ -583,6 +583,18 @@ static GV_SMALL void nat_test_cmd(const char *args)
     text(ok ? "PASS: guest NAT DHCP, ICMP, UDP and TCP.\n" : "FAIL: guest NAT.\n");
 }
 
+static GV_SMALL void nattcp_cmd(const char *args)
+{
+    uint8_t peer[4],ip[4],gw[4],mac[6];
+    uint16_t port;
+    const uint8_t local[6]={0x52,0x54,0x00,0x12,0x34,0x56};
+    const char *address=next_arg(args);
+    bool ok=parse_ipv4_arg(address,peer) && parse_u16_arg(next_arg(address),&port) &&
+        nat_init_nic() && nat_dhcp(local,ip,gw,mac) && nat_arp_icmp_gw(local,ip,gw,mac) &&
+        nat_tcp_echo(local,ip,mac,peer,port);
+    text(ok ? "PASS: managed guest service echo.\n" : "FAIL: managed guest service echo.\n");
+}
+
 static GV_SMALL void natpeer_cmd(const char *args)
 {
     const char *p=next_arg(args);
@@ -630,6 +642,7 @@ static bool instruction(const char *line,bool disk)
     }
     if (same(line,"cpusmp")) { cpusmp_test();return true; }
     if (has_prefix(line,"nat")) { nat_test_cmd(line);return true; }
+    if (has_prefix(line,"nattcp")) { nattcp_cmd(line);return true; }
     if (has_prefix(line,"natpeer")) { natpeer_cmd(line);return true; }
     if (same(line,"hold")) {
         if (start_secondary()) { text("guest secondary online\n"); }
@@ -644,6 +657,20 @@ static bool instruction(const char *line,bool disk)
         }
         text("PASS: guest FP/SIMD checkpoint state.\n");
         text("guest resumed\n");
+        return true;
+    }
+    if (same(line,"fill") || same(line,"verify") || same(line,"refill")) {
+        bool read=same(line,"verify"),uncommitted=same(line,"refill");
+        bool ok=disk;
+        for (unsigned i=769;ok && i>0;--i) {
+            request.sector=i;
+            unsigned char expected=(unsigned char)(i^(i>>8));
+            if (read) { ok=blk(0) && sector[0]==expected; }
+            else { sector[0]=expected+(unsigned char)uncommitted;ok=blk(1); }
+        }
+        request.sector=0;
+        if (ok && !read && !uncommitted) { ok=blk(4); }
+        text(ok ? "PASS: 769 overlay sectors.\n" : "FAIL: overlay sectors.\n");
         return true;
     }
     bool volatile_write=same(line,"incvolatile");

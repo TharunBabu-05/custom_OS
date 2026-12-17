@@ -154,6 +154,12 @@ verification is pending.
 | 194 | Export a checkpoint with its required disk state. | Restore a paused VM on a second QEMU host with compatible virtual hardware. A missing or replaced backing payload fails preflight before guest execution. |
 | 195 | Run a managed nested guest from boot through service recovery. | Boot a nested kernel from an immutable base, reach an EL0 service over the virtual network, checkpoint and restore, then verify persisted data and host resource cleanup. |
 
+The managed OurHV commands and checkpoint formats are described in the
+[OurHV runtime guide](isolation-runtime.md#managed-profiles-and-portable-checkpoints).
+The [managed QEMU suite](../scripts/test-ourhv-qemu.py) exercises weighted
+execution, overlay recovery and reclamation, portable restore, and nested
+guest network and storage recovery.
+
 ## Batch 40 · A daily-use desktop
 
 | ID | Task | Acceptance |

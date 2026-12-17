@@ -1,6 +1,7 @@
 """Verify OurHV's nested guest, vCPU scheduling and restart on a scratch disk."""
 
 import argparse
+import hashlib
 from contextlib import contextmanager
 from pathlib import Path
 import re
@@ -10,6 +11,7 @@ import socket
 import struct
 import tempfile
 import threading
+import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -275,6 +277,157 @@ def nested_run(image, kernel, emulator, nested_kernel):
             stop(guest)
 
 
+def managed(image, kernel, emulator, nested_kernel, logs):
+    guest_type = runpy.run_path(str(ROOT / "scripts/test-release-qemu.py"))["ReleaseGuest"]
+    write_disk = runpy.run_path(str(ROOT / "scripts/image-riscv64.py"))["write_disk"]
+    format_disk = runpy.run_path(str(ROOT / "scripts/mkfs-v7.py"))["format_copy"]
+    logs.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=logs) as scratch:
+        work = Path(scratch).resolve()
+        seed = work / "seed.bin"
+        with image.open("rb") as source:
+            source.seek(470)
+            first, sectors = struct.unpack("<II", source.read(8))
+            source.seek(first * 512)
+            seed.write_bytes(source.read(sectors * 512))
+        apps = ROOT / "build/apps"
+        nested = work / "seed-nested.img"
+        write_disk(nested, seed, [apps / name for name in ("TCPSRV.ELF", "CAT.ELF", "SHELL.ELF")])
+        nested_data = work / "NESTED.IMG"
+        format_disk(nested, nested_data, 32, data_mib=4, large_index=True)
+        nested_elf = work / "KERNEL.ELF"
+        shutil.copyfile(nested_kernel, nested_elf)
+        sample = work / "SMALL.IMG"
+        sample.write_bytes(bytes(1024 * 512))
+        profile = work / "GUEST.CFG"
+        spec = "ourhv 1 1 8192 nat /boot/KERNEL.ELF /boot/NESTED.IMG /data/nested.ov"
+        profile.write_text(spec + "\n", encoding="ascii")
+        invalid = work / "BAD.CFG"
+        invalid.write_text(spec.replace("ourhv 1", "ourhv 99") + "\n", encoding="ascii")
+        boot = work / "boot.img"
+        write_disk(boot, seed, [*(apps / name for name in
+                                ("SHELL.ELF", "OURVM.ELF", "HASH.ELF")),
+                                ROOT / "build/ourhv/HVGUEST.BIN", nested_data, nested_elf, sample,
+                                profile, invalid], boot_sectors=258048)
+        disk, second = work / "host.img", work / "second.img"
+        format_disk(boot, disk, 64, data_mib=96, large_index=True)
+
+        def vm(name, media=disk):
+            return guest_type(emulator, kernel, media, 0, logs / f"{name}.log", serial_socket=True)
+
+        def control(guest, key):
+            guest.serial.sendall(bytes([key]))
+
+        def nested_network(guest):
+            guest.expect("qnet up", "virtio-net DHCP started")
+            deadline = time.monotonic() + 75
+            while time.monotonic() < deadline:
+                state = guest.expect("qnet", r"virtio-net (?:ready|down) address=.*")[0]
+                if "ready address=10.77.0.10" in state:
+                    return
+                time.sleep(0.5)
+            raise RuntimeError(f"Nested network did not become ready. See {guest.log}\n{state}")
+
+        def resources(guest):
+            guest.expect("hvinfo", r"VMs=0 pages=0 .*nat_flows=0 devices=0 group_pages=0 group_devices=0")
+            guest.expect("fileinfo", "Open files: 0/16")
+
+        with vm("stage-overlay") as guest:
+            guest.boot(data_expected="/data: OurFS v7")
+            guest.expect("appshell", "OurOS EL0 shell")
+            guest.app("ourvm profile /boot/BAD.CFG", "profile refused before guest execution", status=1)
+            guest.send("ourvm groupcheck")
+            if guest.wait(r"^child exit=([01])$", 45)[1]!="0":
+                raise RuntimeError("\n".join(guest.lines[-8:]))
+            guest.expect("ourvm boot-overlay /boot/HVGUEST.BIN /boot/SMALL.IMG /data/large.ov /data/source.cp",
+                         "OurOS guest shell")
+            guest.expect("fill", "PASS: 769 overlay sectors", 120)
+            guest.expect("save", "ourvm: checkpoint committed", 120)
+            guest.wait("guest resumed")
+            guest.expect("refill", "PASS: 769 overlay sectors", 120)
+            guest.process.kill()
+            guest.process.wait(timeout=20)
+        with vm("export-overlay") as guest:
+            guest.boot(data_expected="/data: OurFS v7")
+            guest.expect("appshell", "OurOS EL0 shell")
+            guest.expect("ourvm load /data/source.cp", "guest resumed", 120)
+            guest.expect("verify", "PASS: 769 overlay sectors", 120)
+            guest.app("quit")
+            guest.app("ourvm export /data/bundle /data/source.cp /boot/SMALL.IMG /data/large.ov",
+                      "portable bundle exported", timeout=120)
+            guest.expect("exit", "App resources restored")
+            before_reclaim = int(guest.expect("datainfo", r"v7 blocks reserved=\d+ allocated=(\d+)")[1])
+            guest.expect("appshell", "OurOS EL0 shell")
+            guest.expect("rm /data/large.ov && echo original-overlay-discarded", "^original-overlay-discarded$")
+            guest.expect("exit", "App resources restored")
+            after_reclaim = int(guest.expect("datainfo", r"v7 blocks reserved=\d+ allocated=(\d+)")[1])
+            assert after_reclaim < before_reclaim
+            guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
+            resources(guest)
+            guest.poweroff()
+        shutil.copyfile(disk, second)
+        with vm("second-host", second) as guest:
+            guest.boot(data_expected="/data: OurFS v7")
+            guest.expect("appshell", "OurOS EL0 shell")
+            guest.expect("mv /data/bundle/base.img /data/base-hold && echo held", "^held$")
+            guest.app("ourvm portable /data/bundle", "restore failed", status=1)
+            guest.expect("cp /boot/HVGUEST.BIN /data/bundle/base.img && echo replaced", "^replaced$")
+            guest.app("ourvm portable /data/bundle", "restore failed", status=1)
+            guest.expect("rm /data/bundle/base.img && mv /data/base-hold /data/bundle/base.img && echo restored",
+                         "^restored$")
+            guest.expect("ourvm portable /data/bundle", "guest resumed", 120)
+            guest.expect("verify", "PASS: 769 overlay sectors", 120)
+            guest.app("quit")
+            guest.expect("exit", "App resources restored")
+            resources(guest)
+            guest.poweroff()
+        def nested_digest():
+            ab=runpy.run_path(str(ROOT / "scripts/image-rpi5-ab.py"))
+            with disk.open("rb") as stream:
+                fat=ab["Fat"](stream,*ab["partition"](ab["read"](stream,0),0)[1:])
+                cluster,length=fat.find(b"NESTED  IMG")
+                stream.seek(fat.cluster(cluster)*512)
+                return hashlib.sha256(stream.read(length)).digest()
+
+        before=nested_digest()
+        with vm("nested-recovery") as guest:
+            guest.boot(data_expected="/data: OurFS v7")
+            guest.expect("appshell", "OurOS EL0 shell")
+            guest.expect("run -t 300 /boot/OURVM.ELF profile /boot/GUEST.CFG /data/nested.cp",
+                         "Kernel monitor ready", 120)
+            guest.expect("mmuinit", "MMU enabled")
+            guest.expect("irqinit", "GICv2 initialization: ok")
+            guest.expect("timerstart", "Periodic physical timer started")
+            guest.expect("storageinit", "FAT32", 60)
+            guest.expect("datainit", "/data: OurFS v7", 45)
+            guest.expect("datawrite on", "OurFS v7 writable")
+            guest.send("write /data/managed.txt durable-managed")
+            guest.expect("cat /data/managed.txt", "^durable-managed$")
+            nested_network(guest)
+            guest.expect("svc start -n echo /boot/TCPSRV.ELF 7018 90", "Service started")
+            control(guest, 20)
+            guest.wait("PASS: managed guest service echo.", 45)
+            control(guest, 29)
+            guest.wait("checkpoint committed", 180)
+            control(guest, 24)
+            guest.wait("child exit=0")
+            guest.app("run -t 180 /boot/OURVM.ELF inspect /data/nested.cp", "checkpoint v5", timeout=200)
+            guest.expect("run -t 300 /boot/OURVM.ELF load /data/nested.cp", "Guest console attached", 180)
+            guest.expect("cat /data/managed.txt", "^durable-managed$")
+            guest.expect("qnet down", "virtio-net stopped")
+            nested_network(guest)
+            guest.expect("svc restart echo", "Service restarted")
+            control(guest, 20)
+            guest.wait("PASS: managed guest service echo.", 45)
+            control(guest, 24)
+            guest.wait("child exit=0")
+            guest.expect("exit", "App resources restored")
+            resources(guest)
+            guest.poweroff()
+        assert before==nested_digest()
+    print("PASS: governed group, 769-sector cut recovery, cross-host bundle and managed nested service.")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
@@ -283,9 +436,14 @@ if __name__ == "__main__":
     parser.add_argument("--stock", help="Guest path to the unmodified QEMU virt kernel ELF")
     parser.add_argument("--nested-kernel", type=Path, help="Build scratch media and verify the nested EL0 shell")
     parser.add_argument("--operations-logs", type=Path, help="Run resource, checkpoint and overlay checks on a v7 image")
+    parser.add_argument("--managed-logs", type=Path)
     args = parser.parse_args()
     inputs = (args.image.resolve(strict=True), args.kernel.resolve(strict=True), args.qemu.resolve(strict=True))
-    if args.operations_logs:
+    if args.managed_logs:
+        if not args.nested_kernel:
+            parser.error("--managed-logs requires --nested-kernel")
+        managed(*inputs,args.nested_kernel.resolve(strict=True),args.managed_logs.resolve())
+    elif args.operations_logs:
         operations(*inputs,args.operations_logs)
     elif args.nested_kernel:
         nested_run(*inputs,args.nested_kernel.resolve(strict=True))

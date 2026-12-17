@@ -304,12 +304,18 @@ enum fs_result fat32_contiguous_extent(struct fat32_volume *v,const char *path,s
     return FS_OK;
 }
 
-enum fs_result fat32_extent_read(const struct fat32_extent *extent,uint32_t offset,unsigned char *bytes)
+enum fs_result fat32_extent_read_window(const struct fat32_extent *extent,uint32_t offset,unsigned char *bytes,unsigned count)
 {
-    if (!extent || !bytes || offset>=extent->sectors) { return FS_BAD_ARGUMENT; }
+    if (!extent || !bytes || !count || offset>=extent->sectors || count>extent->sectors-offset) { return FS_BAD_ARGUMENT; }
     if (!extent->volume || !extent->volume->ready || extent->volume->writable) { return FS_NOT_READY; }
-    return sector_window(extent->volume,extent->first+offset,bytes,1);
+    for (unsigned i=0;i<count;++i) {
+        enum fs_result result=sector_window(extent->volume,extent->first+offset+i,bytes+i*512,count-i);
+        if (result!=FS_OK) { return result; }
+    }
+    return FS_OK;
 }
+enum fs_result fat32_extent_read(const struct fat32_extent *extent,uint32_t offset,unsigned char *bytes)
+{ return fat32_extent_read_window(extent,offset,bytes,1); }
 enum fs_result fat32_plan_open(struct fat32_volume *v,const char *path,struct fat32_read_plan *plan)
 {
     if (!plan) { return FS_BAD_ARGUMENT; }

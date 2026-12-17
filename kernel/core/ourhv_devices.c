@@ -1,5 +1,6 @@
 #include "ourhv.h"
 #include "ourhv_internal.h"
+#include "rng200.h"
 #include "hv_nat.h"
 #include "cpu.h"
 #include "crypto.h"
@@ -48,7 +49,7 @@ static void rx_fifo_pump(struct hv_network *net)
     --net->rx_fifo_count;
 }
 
-#define AVAILABLE_IRQS (0xffffULL|(1ULL<<HV_IRQ_TIMER)|(1ULL<<HV_IRQ_BLOCK)|(1ULL<<HV_IRQ_CONSOLE)|(1ULL<<HV_IRQ_NET))
+#define AVAILABLE_IRQS (0xffffULL|(1ULL<<HV_IRQ_TIMER)|(1ULL<<HV_IRQ_BLOCK)|(1ULL<<HV_IRQ_CONSOLE)|(1ULL<<HV_IRQ_NET)|(1ULL<<HV_IRQ_RNG))
 #define VIRTIO_MMIO_WINDOW (32u*0x200u)
 
 bool hv_mmio_reserved(uint64_t first,uint64_t end)
@@ -120,17 +121,17 @@ bool hv_gic_mmio(struct hv_gic *g,uint64_t ipa,bool write,uint32_t *v)
     }
 }
 
-enum { OVERLAY_SECTORS=256 };
+enum { OVERLAY_LEGACY=256,OVERLAY_SECTORS=8192,OVERLAY_INITIAL=16 };
 struct overlay_sector { uint64_t number;unsigned char bytes[512]; };
 struct hv_overlay {
     unsigned char magic[8],digest[32],base[32];
     uint64_t disk_bytes,count;
-    struct overlay_sector sectors[OVERLAY_SECTORS];
+    struct overlay_sector sectors[];
 };
 
 static bool attach_disk(struct hv_vm *vm,const char *path,bool base)
 {
-    if (vm->disk_bytes || vm->device_limit<2u+(unsigned)vm->network.enabled) { return false; }
+    if (vm->disk_bytes || vm->device_limit<2u+vm->network.enabled+vm->rng_enabled) { return false; }
     char absolute[RAMFS_PATH_MAX];bool directory;
     uint64_t handle,owner=hv_domain_owner(vm);
     if (vfs_resolve("/",path,absolute,&directory)!=FS_OK || directory) { return false; }
@@ -164,12 +165,41 @@ static bool base_read(struct hv_vm *vm,uint64_t sector,unsigned char *out)
     return kfile_pread(hv_domain_owner(vm),vm->disk,out,512,sector*512,&done)==FS_OK && done==512;
 }
 
+static unsigned sector_index(const struct hv_overlay *overlay,uint64_t sector)
+{
+    unsigned first=0,end=(unsigned)overlay->count;
+    while (first<end) {
+        unsigned mid=first+(end-first)/2;
+        if (overlay->sectors[mid].number<sector) { first=mid+1; }
+        else { end=mid; }
+    }
+    return first;
+}
+
 static struct overlay_sector *find_sector(struct hv_overlay *overlay,uint64_t sector)
 {
-    for (unsigned i=0;i<overlay->count;++i) {
-        if (overlay->sectors[i].number==sector) { return &overlay->sectors[i]; }
+    unsigned i=sector_index(overlay,sector);
+    return i<overlay->count && overlay->sectors[i].number==sector ? &overlay->sectors[i] : NULL;
+}
+
+static size_t overlay_bytes(unsigned count)
+{ return sizeof(struct hv_overlay)+count*sizeof(struct overlay_sector); }
+
+static bool overlay_reserve(struct hv_vm *vm,unsigned needed)
+{
+    if (needed>OVERLAY_SECTORS) { return false; }
+    if (needed<=vm->overlay_capacity) { return true; }
+    unsigned capacity=vm->overlay_capacity;
+    if (!capacity) { capacity=OVERLAY_INITIAL; }
+    while (capacity<needed) { capacity*=2; }
+    struct hv_overlay *next=kvmalloc(overlay_bytes(capacity));
+    if (!next) { return false; }
+    if (vm->overlay) {
+        memcpy(next,vm->overlay,overlay_bytes((unsigned)vm->overlay->count));
+        (void)kfree(vm->overlay);
     }
-    return NULL;
+    vm->overlay=next;vm->overlay_capacity=capacity;
+    return true;
 }
 
 bool hv_disk_read(struct hv_vm *vm,uint64_t sector,unsigned char *out)
@@ -183,10 +213,26 @@ bool hv_disk_read(struct hv_vm *vm,uint64_t sector,unsigned char *out)
 bool hv_disk_digest(struct hv_vm *vm,bool base,unsigned char out[32])
 {
     struct sha256 sum;sha256_init(&sum);
-    unsigned char data[512];
-    for (uint64_t sector=0;sector<vm->disk_bytes/512;++sector) {
-        if (!(base ? base_read(vm,sector,data) : hv_disk_read(vm,sector,data))) { return false; }
-        sha256_update(&sum,data,sizeof(data));
+    unsigned char data[8*512];
+    uint64_t sectors=vm->disk_bytes/512;
+    for (uint64_t sector=0;sector<sectors;) {
+        unsigned count=sectors-sector<8 ? (unsigned)(sectors-sector) : 8;
+        if (vm->disk_read_only) {
+            if (fat32_extent_read_window(&vm->disk_extent,(uint32_t)sector,data,count)!=FS_OK) { return false; }
+        } else {
+            size_t done;
+            if (kfile_pread(hv_domain_owner(vm),vm->disk,data,count*512,sector*512,&done)!=FS_OK ||
+                done!=count*512) { return false; }
+        }
+        if (!base && vm->overlay) {
+            unsigned index=sector_index(vm->overlay,sector);
+            while (index<vm->overlay->count && vm->overlay->sectors[index].number<sector+count) {
+                const struct overlay_sector *entry=&vm->overlay->sectors[index++];
+                memcpy(data+(entry->number-sector)*512,entry->bytes,512);
+            }
+        }
+        sha256_update(&sum,data,count*512);
+        sector+=count;
     }
     sha256_final(&sum,out);
     return true;
@@ -208,34 +254,49 @@ bool hv_attach_overlay(struct hv_vm *vm,const char *base,const char *path)
     if (path[i]==vm->disk_path[i]) {
         hv_detach_disk(vm);return false;
     }
-    struct hv_overlay *overlay=kvmalloc(sizeof(*overlay));
+    uint32_t bytes=0;
+    enum fs_result status=vfs_file_size(path,&bytes);
     unsigned char current_base[32];
-    bool ok=overlay && hv_disk_digest(vm,true,current_base);
-    if (ok) {
-        uint32_t bytes;
-        enum fs_result status=vfs_file_size(path,&bytes);
-        size_t header=offsetof(struct hv_overlay,sectors),done;
-        if (status==FS_NOT_FOUND) {
-            memset(overlay,0,header);memcpy(overlay->magic,"OUROVW1",8);
-            memcpy(overlay->base,current_base,32);overlay->disk_bytes=vm->disk_bytes;
-        } else {
-            ok=status==FS_OK && bytes>=header && bytes<=sizeof(*overlay) &&
-                vfs_read(path,0,overlay,bytes,&done)==FS_OK && done==bytes &&
-                crypto_equal(overlay->magic,"OUROVW1",8) && crypto_equal(overlay->base,current_base,32) &&
-                overlay->disk_bytes==vm->disk_bytes && overlay->count<=OVERLAY_SECTORS &&
-                bytes==header+overlay->count*sizeof(overlay->sectors[0]);
-            if (ok) {
-                unsigned char digest[32];overlay_digest(overlay,bytes,digest);
-                ok=crypto_equal(digest,overlay->digest,32);
+    unsigned count=0;
+    bool ok=hv_disk_digest(vm,true,current_base);
+    if (status!=FS_NOT_FOUND) {
+        ok=ok && status==FS_OK && bytes>=overlay_bytes(0) && bytes<=overlay_bytes(OVERLAY_SECTORS) &&
+            (bytes-overlay_bytes(0))%sizeof(struct overlay_sector)==0;
+        if (ok) { count=(unsigned)((bytes-overlay_bytes(0))/sizeof(struct overlay_sector)); }
+    }
+    if (ok) { ok=overlay_reserve(vm,count ? count : OVERLAY_INITIAL); }
+    struct hv_overlay *overlay=vm->overlay;
+    if (ok && status==FS_NOT_FOUND) {
+        memset(overlay,0,sizeof(*overlay));memcpy(overlay->magic,"OUROVW2",8);
+        memcpy(overlay->base,current_base,32);overlay->disk_bytes=vm->disk_bytes;
+    } else if (ok) {
+        size_t done;
+        ok=vfs_read(path,0,overlay,bytes,&done)==FS_OK && done==bytes;
+        bool legacy=ok && crypto_equal(overlay->magic,"OUROVW1",8);
+        ok=ok && (legacy ? count<=OVERLAY_LEGACY : crypto_equal(overlay->magic,"OUROVW2",8)) &&
+            crypto_equal(overlay->base,current_base,32) &&
+            overlay->disk_bytes==vm->disk_bytes && overlay->count==count;
+        if (ok) {
+            unsigned char digest[32];overlay_digest(overlay,bytes,digest);
+            ok=crypto_equal(digest,overlay->digest,32);
+        }
+        if (ok && legacy) {
+            for (unsigned j=1;j<count;++j) {
+                struct overlay_sector entry=overlay->sectors[j];
+                unsigned at=j;
+                while (at && overlay->sectors[at-1].number>entry.number) {
+                    overlay->sectors[at]=overlay->sectors[at-1];--at;
+                }
+                overlay->sectors[at]=entry;
             }
-            for (unsigned i=0;ok && i<overlay->count;++i) {
-                ok=overlay->sectors[i].number<vm->disk_bytes/512 &&
-                    find_sector(overlay,overlay->sectors[i].number)==&overlay->sectors[i];
-            }
+            memcpy(overlay->magic,"OUROVW2",8);
+        }
+        for (unsigned j=0;ok && j<count;++j) {
+            ok=overlay->sectors[j].number<vm->disk_bytes/512 &&
+                (!j || overlay->sectors[j-1].number<overlay->sectors[j].number);
         }
     }
-    if (!ok) { if (overlay) { (void)kfree(overlay); }hv_detach_disk(vm);return false; }
-    vm->overlay=overlay;
+    if (!ok) { hv_detach_disk(vm);return false; }
     i=0;
     do { vm->overlay_path[i]=path[i]; } while (path[i++]);
     return true;
@@ -245,8 +306,9 @@ bool hv_disk_flush(struct hv_vm *vm)
 {
     if (vm->overlay) {
         struct hv_overlay *overlay=vm->overlay;
-        size_t bytes=offsetof(struct hv_overlay,sectors)+overlay->count*sizeof(overlay->sectors[0]);
+        size_t bytes=overlay_bytes((unsigned)overlay->count);
         overlay_digest(overlay,bytes,overlay->digest);
+        /* OurFS replaces the file through a single committed metadata update. */
         if (vfs_write(vm->overlay_path,overlay,bytes)!=FS_OK) { return false; }
     } else if (!vm->disk_bytes || vm->disk_read_only) { return true; }
     return vfs_data_sync()==FS_OK;
@@ -258,8 +320,11 @@ static bool disk_write(struct hv_vm *vm,uint64_t owner,uint64_t sector,const uns
         struct hv_overlay *overlay=vm->overlay;
         struct overlay_sector *saved=find_sector(overlay,sector);
         if (!saved) {
-            if (overlay->count==OVERLAY_SECTORS) { return false; }
-            saved=&overlay->sectors[overlay->count++];saved->number=sector;
+            if (overlay->count==vm->overlay_capacity) { return false; }
+            unsigned index=sector_index(overlay,sector);
+            for (unsigned i=(unsigned)overlay->count;i>index;--i) { overlay->sectors[i]=overlay->sectors[i-1]; }
+            ++overlay->count;
+            saved=&overlay->sectors[index];saved->number=sector;
         }
         memcpy(saved->bytes,bytes,512);return true;
     }
@@ -271,7 +336,7 @@ void hv_detach_disk(struct hv_vm *vm)
 {
     if (vm->overlay) { (void)kfree(vm->overlay);vm->overlay=NULL; }
     if (vm->disk) { (void)kfile_close(hv_domain_owner(vm),vm->disk); }
-    vm->disk=vm->disk_bytes=0;
+    vm->disk=vm->disk_bytes=0;vm->overlay_capacity=0;
 }
 
 bool hv_console_open(struct hv_vm *vm)
@@ -295,19 +360,19 @@ int64_t hv_console_in(struct hv_vm *vm,const void *data,unsigned size)
 int64_t hv_console_out(struct hv_vm *vm,void *data,unsigned size)
 { return local_socket_pty_read(vm->pty[0],data,size); }
 
-enum { VQ_NEXT=1,VQ_WRITE=2,VIRTIO_BLOCK=0,VIRTIO_TERMINAL=1,VIRTIO_NETWORK=2,NET_HEADER=12,
+enum { VQ_NEXT=1,VQ_WRITE=2,VIRTIO_BLOCK=0,VIRTIO_TERMINAL=1,VIRTIO_NETWORK=2,VIRTIO_ENTROPY=3,NET_HEADER=12,
        COMPLETED_IRQ=1,CONFIG_IRQ=2,DRIVER_READY=15,NEEDS_RESET=64,DRIVER_FAILED=128 };
 struct buffer { uint64_t address;unsigned bytes,flags; };
 
 static struct hv_virtio *device_at(struct hv_vm *vm,unsigned device)
-{ return device==VIRTIO_NETWORK ? &vm->network.device : &vm->dev[device]; }
+{ return device==VIRTIO_ENTROPY ? &vm->rng : device==VIRTIO_NETWORK ? &vm->network.device : &vm->dev[device]; }
 
 enum fs_result hv_network_call(struct hv_vm *vm,struct uos_hv_call *io)
 {
     struct hv_network *net=&vm->network;
     if (io->op==HV_NET_ENABLE) {
         if (vm->started || (io->a!=1 && io->a!=2)) { return FS_BAD_ARGUMENT; }
-        if (vm->device_limit<2u+(unsigned)(vm->disk_bytes!=0)) { return FS_NO_SPACE; }
+        if (vm->device_limit<2u+vm->rng_enabled+(vm->disk_bytes!=0)) { return FS_NO_SPACE; }
         net->enabled=true;
         net->uplink=io->a==2;
         if (net->uplink) { hv_nat_set_vm_active(nat_state(),hv_vm_index(vm),true); }
@@ -377,7 +442,8 @@ static bool disk_io(struct hv_vm *vm,const struct buffer *entry,unsigned n,unsig
         if (!status && type==1 && vm->overlay) {
             unsigned needed=0;
             for (uint64_t i=0;i<total/512;++i) { needed+=!find_sector(vm->overlay,sector+i); }
-            if (needed>OVERLAY_SECTORS-vm->overlay->count) { status=1; }
+            unsigned count=(unsigned)vm->overlay->count+needed;
+            if (overlay_bytes(count)>vfs_write_limit(vm->overlay_path) || !overlay_reserve(vm,count)) { status=1; }
         }
         for (unsigned i=1;!status && i+1<n;++i) {
             for (unsigned off=0;!status && off<entry[i].bytes;off+=512,++sector) {
@@ -463,6 +529,10 @@ bool hv_devices_valid(struct hv_vm *vm)
             }
         }
     }
+    const struct hv_virtio *rng=&vm->rng;
+    if (vm->rng_enabled && ((rng->status&~(DRIVER_READY|NEEDS_RESET|DRIVER_FAILED)) ||
+        rng->interrupt&~3u || rng->queue[0].ready>1 || rng->queue[1].ready ||
+        (rng->queue[0].ready && !queue_span(vm,&rng->queue[0])))) { return false; }
     return hv_network_valid(vm);
 }
 
@@ -484,6 +554,18 @@ bool hv_network_valid(struct hv_vm *vm)
     return true;
 }
 
+static int entropy_io(struct hv_vm *vm,const struct buffer *entry,unsigned count,unsigned *written)
+{
+    uint8_t bytes[256];
+    if (count!=1 || !(entry->flags&VQ_WRITE) || !entry->bytes) { return -1; }
+    unsigned n=entry->bytes<sizeof(bytes) ? entry->bytes : sizeof(bytes);
+    if (platform_random_bytes(bytes,n)!=BLOCK_OK) { return -1; }
+    bool ok=hv_memory_copy(&vm->mem,entry->address,bytes,n,true,false);
+    crypto_wipe(bytes,sizeof(bytes));
+    *written=n;
+    return ok ? 1 : -1;
+}
+
 static bool drain(struct hv_vm *vm,unsigned device,unsigned id)
 {
     struct hv_virtio *dev=device_at(vm,device);
@@ -500,7 +582,8 @@ static bool drain(struct hv_vm *vm,unsigned device,unsigned id)
         struct buffer entries[HV_QUEUE_MAX];
         if (!chain(vm,q,head,entries,&length)) { return false; }
         int status=device==VIRTIO_BLOCK ? (disk_io(vm,entries,length,&written) ? 1 : -1) :
-            device==VIRTIO_TERMINAL ? console_io(vm,id,entries,length,&written) : network_io(vm,id,entries,length,&written);
+            device==VIRTIO_TERMINAL ? console_io(vm,id,entries,length,&written) :
+            device==VIRTIO_ENTROPY ? entropy_io(vm,entries,length,&written) : network_io(vm,id,entries,length,&written);
         if (status<=0) { return status==0; }
         store32(used,head);store32(used+4,written);
         if (!hv_memory_copy(&vm->mem,q->used+4+8*(q->completed%q->count),used,8,true,false)) { return false; }
@@ -553,12 +636,13 @@ void hv_devices_poll(struct hv_vm *vm)
         }
     }
     unsigned slot=smp_current_slot();
-    uint64_t mask=(1ULL<<HV_IRQ_BLOCK)|(1ULL<<HV_IRQ_CONSOLE)|(1ULL<<HV_IRQ_NET);
+    uint64_t mask=(1ULL<<HV_IRQ_BLOCK)|(1ULL<<HV_IRQ_CONSOLE)|(1ULL<<HV_IRQ_NET)|(1ULL<<HV_IRQ_RNG);
     bool locked=smp_lock_acquire(&vm->lock,slot,timer_ticks(),timer_frequency()/20+1);
     vm->gic.pending=(vm->gic.pending&~mask)|
         (vm->dev[VIRTIO_BLOCK].interrupt ? 1ULL<<HV_IRQ_BLOCK : 0)|
         (vm->dev[VIRTIO_TERMINAL].interrupt ? 1ULL<<HV_IRQ_CONSOLE : 0)|
-        (vm->network.device.interrupt ? 1ULL<<HV_IRQ_NET : 0);
+        (vm->network.device.interrupt ? 1ULL<<HV_IRQ_NET : 0)|
+        (vm->rng.interrupt ? 1ULL<<HV_IRQ_RNG : 0);
     if (locked) { smp_lock_release(&vm->lock,slot); }
 }
 
@@ -640,22 +724,31 @@ bool hv_device_mmio(struct hv_vm *vm,uint64_t ipa,bool write,uint32_t *value)
     if (ipa>=HV_UART && ipa<HV_UART+4096) { return uart_mmio(vm,(unsigned)(ipa-HV_UART),write,value); }
     if (ipa<HV_BLK || ipa>=HV_BLK+VIRTIO_MMIO_WINDOW) { return false; }
     /* The stock QEMU virt guest scans the bus for optional devices. */
-    if (ipa>=HV_NET+0x200) {
+    if (ipa>=HV_RNG+0x200 || (ipa>=HV_RNG && !vm->rng_enabled)) {
         if (write) { return false; }
         *value=0;
         return true;
     }
     unsigned id=(unsigned)((ipa-HV_BLK)/0x200),at=(unsigned)(ipa&0x1ff);
     struct hv_virtio *v=device_at(vm,id);
-    unsigned queues=id==VIRTIO_BLOCK ? 1 : 2;
+    unsigned queues=id==VIRTIO_BLOCK || id==VIRTIO_ENTROPY ? 1 : 2;
     struct hv_queue *q=v->selector<queues ? &v->queue[v->selector] : NULL;
-    uint32_t low=id==VIRTIO_BLOCK ? (vm->disk_read_only && !vm->overlay ? 1u<<5 : 1u<<9) : 0;
+    uint32_t low=id==VIRTIO_BLOCK ? (vm->disk_read_only && !vm->overlay ? 1u<<5 : 1u<<9) :
+        id==VIRTIO_NETWORK ? 1u<<5 : 0;
     if (!write) {
+        if (id==VIRTIO_NETWORK && at>=0x100 && at<0x106) {
+            const uint8_t mac[6]={0x02,0x4f,0x55,0x52,0x10,(uint8_t)hv_vm_index(vm)};
+            *value=0;
+            for (unsigned i=0;i<4 && at-0x100+i<sizeof(mac);++i) {
+                *value|=(uint32_t)mac[at-0x100+i]<<(i*8);
+            }
+            return true;
+        }
         switch (at) {
         case 0:*value=0x74726976;break;
         case 4:*value=2;break;
         case 8:*value=id==VIRTIO_BLOCK ? (vm->disk_bytes ? 2 : 0) :
-            id==VIRTIO_TERMINAL ? 3 : vm->network.enabled;break;
+            id==VIRTIO_TERMINAL ? 3 : id==VIRTIO_ENTROPY ? 4 : vm->network.enabled;break;
         case 12:*value=0x4f55524f;break;
         case 0x10:*value=v->dev_select==0 ? low : v->dev_select==1 ? 1 : 0;break;
         case 0x34:*value=q ? HV_QUEUE_MAX : 0;break;

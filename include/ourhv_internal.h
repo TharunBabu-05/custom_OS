@@ -52,6 +52,8 @@ struct hv_vm {
     struct hv_gic secondary_gic;
     struct hv_virtio dev[2];
     struct hv_network network;
+    struct hv_virtio rng;
+    bool rng_enabled;
     struct fat32_extent disk_extent;
     struct uos_hv_event events[HV_EVENTS];
     unsigned event_at,event_count;
@@ -61,7 +63,8 @@ struct hv_vm {
     struct smp_lock lock;
     volatile bool stop_workers;
     bool running,started,halted,secondary_online,disk_read_only;
-    unsigned next_cpu,page_limit,cpu_limit,device_limit;
+    unsigned next_cpu,page_limit,cpu_limit,device_limit,overlay_capacity,group_weight;
+    uint64_t group_usec;
     uint64_t smp_rounds,concurrent_pairs,worker_slices;
     uint8_t sgi_sources[2][16];
     char disk_path[RAMFS_PATH_MAX];

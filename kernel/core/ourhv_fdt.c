@@ -104,6 +104,7 @@ size_t hv_build_fdt(void *buffer,size_t capacity,uint64_t memory,uint64_t bytes,
     if (devices&HV_DEVICE_BLOCK) { mmio(&w,"virtio_mmio@a000000",HV_BLK,HV_IRQ_BLOCK); }
     mmio(&w,"virtio_mmio@a000200",HV_CONSOLE,HV_IRQ_CONSOLE);
     if (devices&HV_DEVICE_NETWORK) { mmio(&w,"virtio_mmio@a000400",HV_NET,HV_IRQ_NET); }
+    if (devices&HV_DEVICE_ENTROPY) { mmio(&w,"virtio_mmio@a000600",HV_RNG,HV_IRQ_RNG); }
     cell(&w,FDT_END_NODE);cell(&w,FDT_END);
     size_t strings=w.at;
     raw(&w,names,sizeof(names));
