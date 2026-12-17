@@ -122,6 +122,33 @@ frames. `desktop stats` reports the frame and pixel totals in monitor preview mo
 
 ### OurGUI workspaces and editor recovery
 
+Press **Ctrl+L** or click **Apps** to open the launcher. Use the arrow
+keys or Tab to highlight an app and Enter to open it. Ctrl+W cycles
+through windows, including minimized windows. **Save workspace** records
+the launched apps, their window geometry and stacking order. A missing
+app raises a notice that Escape or a click dismisses while the other
+workspace apps continue opening.
+
+In the graphical Files window, use **Shift+C** to copy a selected file,
+**M** to move it or **R** to rename it. The destination dialog accepts
+keyboard navigation and text entry. When the target exists, press R to
+replace it or Escape to keep it. Copy stages the incoming bytes in the
+destination directory and shows progress with an Escape cancellation.
+Move and rename use the filesystem's atomic rename and require source
+and destination on the same volume. Lowercase C copies the selected path
+to the clipboard.
+
+Recover a separate file with `edit --recover ORIGINAL NEW`. Use the
+original pathname even if it was renamed. The command refuses an
+existing output and retains the recovery checkpoint. The graphical
+recovery dialog also offers **Save copy** when the source was changed or
+is missing.
+
+`desktop stats` reports cumulative frame and painted-pixel counts and
+the p95 time from a queued canvas input to the framebuffer redraw that
+publishes its update. It uses the latest 64 measured canvas frames and
+retains the completed session's counters after leaving the desktop.
+
 Start the graphical shell with `desktop`, then run
 `bg 240 /boot/GUICOMP.ELF workspace /data/desktop.workspace` from a desktop
 terminal. Enable writes to `/data` before starting the session if the volume

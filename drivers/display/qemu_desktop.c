@@ -31,6 +31,8 @@ static struct {
     unsigned order[WINDOWS],focus,buttons;
     int x,y,drag_x,drag_y,pending;
     uint64_t redraw_at,refresh_at,painted_pixels,frames;
+    uint64_t canvas_frame_at;
+    unsigned canvas_latency[64],canvas_sample_count,canvas_sample_next;
     struct ui_tiles damage;
     bool dirty;
     struct ui_rect clip;
@@ -49,7 +51,21 @@ static struct {
     bool open,valid,input,focus;
     unsigned head,count;
     struct canvas_input events[32];
+    uint64_t queued_at[32],input_at;
 } canvas;
+static uint64_t last_canvas_frames,last_desktop_pixels;
+static unsigned last_canvas_p95,last_canvas_samples,last_refresh_hz;
+
+static unsigned canvas_p95(void)
+{
+    unsigned samples=desktop.canvas_sample_count,sorted[64];
+    for (unsigned i=0;i<samples;++i) {
+        unsigned value=desktop.canvas_latency[i],j=i;
+        for (;j && sorted[j-1]>value;--j) { sorted[j]=sorted[j-1]; }
+        sorted[j]=value;
+    }
+    return samples ? sorted[(samples*95+99)/100-1] : 0;
+}
 static fb_cell resize_cells[COLS*ROWS];
 struct preview { uint32_t *pixels;struct image_info info; };
 static struct preview wallpaper;
@@ -418,6 +434,11 @@ bool fb_desktop_start(void)
 
 void fb_desktop_stop(void)
 {
+    if (desktop.active) {
+        last_canvas_frames=desktop.frames;last_desktop_pixels=desktop.painted_pixels;
+        last_canvas_samples=desktop.canvas_sample_count;last_canvas_p95=canvas_p95();
+        last_refresh_hz=desktop.settings.refresh_hz;
+    }
     desktop.active=false;
     for (unsigned i=0;i<WINDOWS;++i) {
         if (desktop.windows[i].physical) { (void)page_free_run(desktop.windows[i].physical,PAGES); }
@@ -466,6 +487,14 @@ void fb_desktop_service(void)
         desktop.painted_pixels+=(uint64_t)r.w*(unsigned)r.h;
     }
     __asm__ volatile("dsb sy" ::: "memory");
+    if (desktop.canvas_frame_at) {
+        uint64_t frequency=timer_frequency();
+        uint64_t elapsed=timer_ticks()-desktop.canvas_frame_at;
+        desktop.canvas_latency[desktop.canvas_sample_next]=(unsigned)(elapsed*1000/frequency);
+        if (desktop.canvas_sample_count<64) { ++desktop.canvas_sample_count; }
+        desktop.canvas_sample_next=(desktop.canvas_sample_next+1)%64;
+        desktop.canvas_frame_at=0;
+    }
     ++desktop.frames;desktop.dirty=false;
     desktop.redraw_at=timer_ticks()+timer_frequency()/desktop.settings.refresh_hz;
 }
@@ -659,13 +688,15 @@ static void canvas_event(struct canvas_input event)
 {
     const unsigned capacity=sizeof(canvas.events)/sizeof(*canvas.events);
     if (canvas.count) {
-        struct canvas_input *last=&canvas.events[(canvas.head+canvas.count-1)%capacity];
+        unsigned index=(canvas.head+canvas.count-1)%capacity;
+        struct canvas_input *last=&canvas.events[index];
         if (event.kind==CANVAS_POINTER && last->kind==CANVAS_POINTER && last->buttons==event.buttons) {
-            *last=event;return;
+            *last=event;canvas.queued_at[index]=timer_ticks();return;
         }
     }
     if (canvas.count==capacity) { canvas.head=(canvas.head+1)%capacity;--canvas.count; }
-    canvas.events[(canvas.head+canvas.count++)%capacity]=event;
+    unsigned index=(canvas.head+canvas.count++)%capacity;
+    canvas.events[index]=event;canvas.queued_at[index]=timer_ticks();
 }
 bool fb_desktop_key(int key)
 {
@@ -675,7 +706,8 @@ bool fb_desktop_key(int key)
         if (key==27 || key=='\r' || key=='\n') { browser.bad_path=false;damage(files_dialog); }
         return true;
     }
-    if (canvas.open && canvas.focus && canvas.input) {
+    if (canvas.open && canvas.input && (canvas.focus || key==12)) {
+        canvas.focus=true;
         canvas_event((struct canvas_input){.kind=CANVAS_KEY,.key=key});return true;
     }
     if (key==DESKTOP_COPY) { copy_selection();return true; }
@@ -821,6 +853,7 @@ enum fs_result fb_desktop_canvas_ioctl(uint64_t owner,unsigned request,void *dat
         canvas.input=true;
         if (!canvas.count) { return FS_AGAIN; }
         *(struct canvas_input *)data=canvas.events[canvas.head];
+        canvas.input_at=canvas.queued_at[canvas.head];
         canvas.head=(canvas.head+1)%(sizeof(canvas.events)/sizeof(*canvas.events));
         --canvas.count;
         return FS_OK;
@@ -849,21 +882,27 @@ enum fs_result fb_desktop_canvas_ioctl(uint64_t owner,unsigned request,void *dat
     }
     if (request!=UOS_IOCTL_CANVAS_PRESENT) { return FS_BAD_ARGUMENT; }
     if (canvas.owner!=owner) { return FS_ACCESS; }
+    struct ui_rect affected;
     if (canvas_region.width) {
         unsigned x=canvas_region.x,y=canvas_region.y,w=canvas_region.width,h=canvas_region.height;
         if (canvas.staged!=w*h*sizeof(uint32_t)) { return FS_BAD_ARGUMENT; }
         for (unsigned row=0;row<h;++row) {
             memcpy(canvas.front+(y+row)*CANVAS_WIDTH+x,canvas.back+row*w,w*sizeof(uint32_t));
         }
-        if (canvas.open) { damage((struct ui_rect){canvas_rect.x+8+x,canvas_rect.y+TITLE+8+y,w,h}); }
+        affected=(struct ui_rect){canvas_rect.x+8+x,canvas_rect.y+TITLE+8+y,w,h};
         canvas_region=(struct canvas_region){0};canvas.staged=0;
-        return FS_OK;
+    } else {
+        if (canvas.staged!=CANVAS_BYTES) { return FS_BAD_ARGUMENT; }
+        uint32_t *old=canvas.front;
+        canvas.front=canvas.back;canvas.back=old;
+        canvas.valid=true;canvas.staged=0;
+        affected=(struct ui_rect){canvas_rect.x+8,canvas_rect.y+TITLE+8,CANVAS_WIDTH,CANVAS_HEIGHT};
     }
-    if (canvas.staged!=CANVAS_BYTES) { return FS_BAD_ARGUMENT; }
-    uint32_t *old=canvas.front;
-    canvas.front=canvas.back;canvas.back=old;
-    canvas.valid=true;canvas.staged=0;
-    if (canvas.open) { damage((struct ui_rect){canvas_rect.x+8,canvas_rect.y+TITLE+8,CANVAS_WIDTH,CANVAS_HEIGHT}); }
+    if (canvas.open) {
+        damage(affected);
+        if (!desktop.canvas_frame_at) { desktop.canvas_frame_at=canvas.input_at; }
+    }
+    canvas.input_at=0;
     return FS_OK;
 }
 
@@ -871,6 +910,7 @@ void fb_desktop_canvas_release(uint64_t owner)
 {
     if (canvas.owner==owner) {
         canvas.owner=0;canvas.staged=0;canvas.head=canvas.count=0;canvas.input=canvas.focus=false;
+        canvas.input_at=0;
         canvas_region=(struct canvas_region){0};
     }
 }
@@ -891,9 +931,12 @@ bool fb_desktop_command(const char *line)
         return true;
     }
     if (equal(line,"desktop stats")) {
-        console_write("Desktop frames=");console_u64(desktop.frames);
-        console_write(" pixels=");console_u64(desktop.painted_pixels);
-        console_write(" refresh_hz=");console_u64(desktop.settings.refresh_hz);console_write("\n");return true;
+        console_write("Desktop frames=");console_u64(desktop.active ? desktop.frames : last_canvas_frames);
+        console_write(" pixels=");console_u64(desktop.active ? desktop.painted_pixels : last_desktop_pixels);
+        console_write(" refresh_hz=");console_u64(desktop.active ? desktop.settings.refresh_hz : last_refresh_hz);
+        console_write(" canvas_samples=");console_u64(desktop.active ? desktop.canvas_sample_count : last_canvas_samples);
+        console_write(" canvas_p95_ms=");console_u64(desktop.active ? canvas_p95() : last_canvas_p95);
+        console_write("\n");return true;
     }
     if (equal(line,"desktop off")) {
         fb_desktop_stop();framebuffer_console_refresh();return true;

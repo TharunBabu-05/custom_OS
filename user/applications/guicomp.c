@@ -16,25 +16,42 @@ struct workspace_entry {
     struct ui_rect rect;
     char command[256];
     int64_t pid;
-    bool minimized;
+    uint64_t order;
+    bool minimized,enrolled;
 };
 static struct {
     char path[256];
     struct workspace_entry entries[GUI_WINDOWS];
     unsigned count;
 } workspace;
+static const struct {
+    const char *name,*command;
+} applications[]={
+    {"Files","/boot/UFM.ELF --gui /data"},
+    {"Editor","/boot/EDIT.ELF --gui"},
+    {"Terminal","/boot/UTERM.ELF"},
+    {"Open image","/boot/IMGVIEW.ELF --gui"},
+};
+enum { APPLICATIONS=sizeof(applications)/sizeof(applications[0]),LAUNCH_WIDTH=40,
+       LAUNCH_ROW=14,LAUNCH_ROWS=APPLICATIONS+1 };
 static struct {
     struct window windows[GUI_WINDOWS];
     uint32_t pixels[CANVAS_WIDTH*CANVAS_HEIGHT];
     uint64_t sequence;
     int focus,drag,x,y;
     unsigned buttons,opened,closed,peak;
-    bool resize;
+    bool resize,launcher,saving;
+    unsigned launcher_row;
+    char notice[32];
     char clipboard[GUI_CLIPBOARD_BYTES];
 } desktop;
 static const struct ui_rect screen={0,0,CANVAS_WIDTH,CANVAS_HEIGHT};
+static const struct ui_rect taskbar={0,WORK_HEIGHT,CANVAS_WIDTH,TASKBAR};
+static const struct ui_rect menu={CANVAS_WIDTH-124,WORK_HEIGHT-LAUNCH_ROWS*LAUNCH_ROW,124,LAUNCH_ROWS*LAUNCH_ROW};
+static const struct ui_rect notice_area={0,0,CANVAS_WIDTH,16};
 
 static int clamp(int n,int min,int max) { return n<min ? min : n>max ? max : n; }
+static unsigned count_windows(void);
 
 static bool workspace_row(char *line)
 {
@@ -52,6 +69,7 @@ static bool workspace_row(char *line)
         value[1]+value[3]>WORK_HEIGHT || value[4]>1 || *line!='/' ||
         strlen(line)>=sizeof(workspace.entries[0].command) || !app_args_parse(line,&args)) { return false; }
     struct workspace_entry *entry=&workspace.entries[workspace.count++];
+    entry->order=++desktop.sequence;
     entry->rect=(struct ui_rect){value[0],value[1],value[2],value[3]};
     entry->minimized=value[4]!=0;
     strcpy(entry->command,line);
@@ -62,7 +80,8 @@ static void workspace_load(void)
 {
     char data[1536];
     int64_t fd=uos_open(workspace.path,UOS_READ);
-    if (fd<0) { uos_puts("guicomp: workspace unavailable\n");return; }
+    if (fd==UOS_ENOENT) { return; }
+    if (fd<0) { strcpy(desktop.notice,"Workspace unavailable");return; }
     struct uos_file_info info;
     bool ok=!uos_fstat(fd,&info) && info.bytes>0 && info.bytes<sizeof(data);
     for (size_t at=0;ok && at<info.bytes;) {
@@ -82,7 +101,7 @@ static void workspace_load(void)
             *end=0;ok=workspace_row(line);line=end+1;
         }
     }
-    if (!ok) { workspace.count=0;uos_puts("guicomp: corrupt workspace ignored\n"); }
+    if (!ok) { workspace.count=0;strcpy(desktop.notice,"Invalid workspace"); }
 }
 
 static void workspace_start(void)
@@ -94,29 +113,70 @@ static void workspace_start(void)
         entry->pid=uos_spawn_ex(&args,240,NULL,0);
         if (entry->pid<=0) {
             uos_puts("guicomp: cannot start ");uos_puts(args.bytes);uos_puts("\n");
+            snprintf(desktop.notice,sizeof(desktop.notice),"Missing %.21s",args.bytes);
         }
     }
 }
 
-static void workspace_save(void)
+static void workspace_save(bool live_only)
 {
-    if (!workspace.count) { return; }
+    if (!*workspace.path || (!live_only && !workspace.count)) { return; }
+    bool live[GUI_WINDOWS]={0};
     for (unsigned i=0;i<GUI_WINDOWS;++i) {
         const struct window *win=&desktop.windows[i];
         if (!win->live || win->workspace_slot<0) { continue; }
         struct workspace_entry *entry=&workspace.entries[win->workspace_slot];
-        entry->rect=win->rect;entry->minimized=win->minimized;
+        live[win->workspace_slot]=true;
+        entry->rect=win->rect;entry->minimized=win->minimized;entry->order=win->order;
     }
     char data[1536]="OurGUI 1\n";
     size_t used=9;
+    bool written[GUI_WINDOWS]={0};
     for (unsigned i=0;i<workspace.count;++i) {
-        const struct workspace_entry *entry=&workspace.entries[i];
+        unsigned first=GUI_WINDOWS;
+        for (unsigned j=0;j<workspace.count;++j) {
+            if (!written[j] && (first==GUI_WINDOWS || workspace.entries[j].order<workspace.entries[first].order)) {
+                first=j;
+            }
+        }
+        written[first]=true;
+        const struct workspace_entry *entry=&workspace.entries[first];
+        if ((live_only || entry->enrolled) && !live[first]) { continue; }
         int n=snprintf(data+used,sizeof(data)-used,"%d %d %d %d %u %s\n",
             entry->rect.x,entry->rect.y,entry->rect.w,entry->rect.h,entry->minimized,entry->command);
         if (n<0 || (size_t)n>=sizeof(data)-used) { return; }
         used+=(size_t)n;
     }
-    if (uos_replace(workspace.path,data,used)!=(int64_t)used) { uos_puts("guicomp: workspace save failed\n"); }
+    desktop.saving=uos_replace(workspace.path,data,used)==(int64_t)used && !uos_sync();
+}
+
+static void launcher_select(void)
+{
+    desktop.launcher=false;
+    if (desktop.launcher_row==APPLICATIONS) {
+        desktop.saving=false;
+        workspace_save(true);
+        strcpy(desktop.notice,desktop.saving ? "Workspace saved" : "Workspace save failed");
+        return;
+    }
+    unsigned slot=0;
+    while (slot<workspace.count && workspace.entries[slot].pid>0) { ++slot; }
+    if (slot==GUI_WINDOWS || count_windows()==GUI_WINDOWS) {
+        strcpy(desktop.notice,"Close a window first");return;
+    }
+    const char *command=applications[desktop.launcher_row].command;
+    struct app_args args;
+    if (!app_args_parse(command,&args)) { return; }
+    int64_t pid=uos_spawn_ex(&args,240,NULL,0);
+    if (pid<=0) {
+        snprintf(desktop.notice,sizeof(desktop.notice),"Missing %s",applications[desktop.launcher_row].name);
+        return;
+    }
+    if (slot==workspace.count) { ++workspace.count; }
+    workspace.entries[slot]=(struct workspace_entry){
+        .rect={10+(int)slot*34,10+(int)slot*24,118,74},.pid=pid,.order=++desktop.sequence,.enrolled=true
+    };
+    strcpy(workspace.entries[slot].command,command);
 }
 static void reply(unsigned socket,const char *peer,struct gui_message *body)
 {
@@ -148,6 +208,13 @@ static int top(void)
     }
     return position;
 }
+static bool glyph(const char *text,int x,int y)
+{
+    if (x<0 || y<0 || y>=8 || (size_t)x/8>=strlen(text)) { return false; }
+    unsigned ch=(unsigned char)text[x/8];
+    return ch>=32 && ch<=126 && (font[ch-32][y]&(1u<<(x%8)));
+}
+
 static bool render(int canvas,struct ui_rect damage)
 {
     struct ui_rect clip=ui_intersect(screen,damage);
@@ -195,6 +262,20 @@ static bool render(int canvas,struct ui_rect damage)
                     if (index<strlen(tab->title) && ch>=32 && ch<=126 &&
                         (font[ch-32][y-WORK_HEIGHT-4]&(1u<<((column-3)%8)))) { pixel=0xffffffff; }
                 }
+                if (x>=CANVAS_WIDTH-LAUNCH_WIDTH) {
+                    pixel=glyph("Apps",x-(CANVAS_WIDTH-LAUNCH_WIDTH+4),y-WORK_HEIGHT-4) ?
+                        0xffffffff : desktop.launcher ? 0xff28569a : 0xff354557;
+                }
+            }
+            if (desktop.launcher && ui_contains(menu,x,y)) {
+                unsigned row=(unsigned)(y-menu.y)/LAUNCH_ROW;
+                const char *label=row==APPLICATIONS ? "Save workspace" : applications[row].name;
+                pixel=glyph(label,x-menu.x-5,(y-menu.y)%LAUNCH_ROW-3) ? 0xffffffff :
+                    row==desktop.launcher_row ? 0xff28569a : 0xff243044;
+            }
+            if (*desktop.notice && y<notice_area.h) {
+                pixel=glyph(desktop.notice,x-4,y-4) || glyph("x",x-CANVAS_WIDTH+12,y-4) ?
+                    0xffffffff : 0xff694626;
             }
             desktop.pixels[(unsigned)y*CANVAS_WIDTH+(unsigned)x]=pixel;
         }
@@ -214,6 +295,13 @@ static bool render(int canvas,struct ui_rect damage)
         }
     }
     return !uos_ioctl((unsigned)canvas,UOS_IOCTL_CANVAS_PRESENT,NULL,0);
+}
+static struct ui_rect combined(struct ui_rect a,struct ui_rect b)
+{
+    int x=a.x<b.x ? a.x : b.x,y=a.y<b.y ? a.y : b.y;
+    int right=a.x+a.w>b.x+b.w ? a.x+a.w : b.x+b.w;
+    int bottom=a.y+a.h>b.y+b.h ? a.y+a.h : b.y+b.h;
+    return (struct ui_rect){x,y,right-x,bottom-y};
 }
 static void close_window(int slot)
 {
@@ -241,12 +329,13 @@ static int open_window(const char *peer,const struct gui_message *request,int fd
         snprintf(expected,sizeof(expected),"ourgui.%llu",(unsigned long long)entry->pid);
         if (entry->pid>0 && !strcmp(expected,peer)) {
             win->workspace_slot=(int)i;win->rect=entry->rect;win->minimized=entry->minimized;
+            win->order=entry->order;
             break;
         }
     }
     memcpy(win->peer,peer,strlen(peer)+1);
     memcpy(win->title,request->text,sizeof(win->title));win->title[sizeof(win->title)-1]=0;
-    if (!win->minimized) { desktop.focus=(int)slot; }
+    if (!desktop.launcher) { desktop.focus=top(); }
     ++desktop.opened;
     unsigned live=count_windows();
     if (live>desktop.peak) { desktop.peak=live; }
@@ -298,14 +387,69 @@ static bool receive(unsigned socket,int canvas)
 static bool input(unsigned socket,int canvas,struct canvas_input event)
 {
     bool repaint=false;
+    if (event.kind==CANVAS_KEY) {
+        int key=event.key;
+        if (*desktop.notice && (key==27 || key=='\n' || key=='\r')) {
+            desktop.notice[0]=0;return render(canvas,notice_area);
+        }
+        if (key==12 || (desktop.launcher && key==27)) {
+            desktop.launcher=!desktop.launcher;
+            return render(canvas,menu) && render(canvas,taskbar);
+        }
+        if (desktop.launcher) {
+            if (key==UOS_KEY_UP || key==UOS_KEY_DOWN || key=='\t') {
+                unsigned offset=key==UOS_KEY_UP ? LAUNCH_ROWS-1 : 1;
+                desktop.launcher_row=(desktop.launcher_row+offset)%LAUNCH_ROWS;
+                return render(canvas,menu);
+            }
+            if (key=='\n' || key=='\r' || key==' ') {
+                launcher_select();
+                return render(canvas,menu) && render(canvas,taskbar) && render(canvas,notice_area);
+            }
+            return true;
+        }
+        if (key==23) {
+            int previous=desktop.focus;
+            for (unsigned i=1;i<=GUI_WINDOWS;++i) {
+                unsigned slot=(unsigned)(desktop.focus+i+GUI_WINDOWS)%GUI_WINDOWS;
+                struct window *win=&desktop.windows[slot];
+                if (!win->live) { continue; }
+                win->order=++desktop.sequence;win->minimized=false;desktop.focus=(int)slot;
+                struct ui_rect changed=win->rect;
+                if (previous>=0) {
+                    struct ui_rect title=desktop.windows[previous].rect;
+                    title.h=TITLE;changed=combined(changed,title);
+                }
+                return render(canvas,changed) && render(canvas,taskbar);
+            }
+            return true;
+        }
+    }
     if (event.kind==CANVAS_POINTER) {
         bool pressed=(event.buttons&1)!=0;
+        bool pushed=pressed && !(desktop.buttons&1);
+        if (pushed && *desktop.notice && ui_contains(notice_area,event.x,event.y)) {
+            desktop.notice[0]=0;desktop.buttons=event.buttons;return render(canvas,notice_area);
+        }
+        if (pushed && event.y>=WORK_HEIGHT && event.x>=CANVAS_WIDTH-LAUNCH_WIDTH) {
+            desktop.launcher=!desktop.launcher;desktop.buttons=event.buttons;
+            return render(canvas,menu) && render(canvas,taskbar);
+        }
+        if (desktop.launcher) {
+            desktop.buttons=event.buttons;
+            if (!pushed) { return true; }
+            if (ui_contains(menu,event.x,event.y)) {
+                desktop.launcher_row=(unsigned)(event.y-menu.y)/LAUNCH_ROW;
+                launcher_select();
+            } else { desktop.launcher=false; }
+            return render(canvas,menu) && render(canvas,taskbar) && render(canvas,notice_area);
+        }
         if (pressed && !(desktop.buttons&1)) {
             if (event.y>=WORK_HEIGHT && event.x>=0 && event.x<CANVAS_WIDTH) {
                 unsigned slot=(unsigned)event.x/TAB_WIDTH;
                 struct window *win=&desktop.windows[slot];
                 if (win->live) { win->minimized=false;win->order=++desktop.sequence;desktop.focus=(int)slot; }
-                workspace_save();
+                workspace_save(false);
                 desktop.buttons=event.buttons;
                 return render(canvas,screen);
             }
@@ -323,7 +467,7 @@ static bool input(unsigned socket,int canvas,struct canvas_input event)
                     if (event.x>=win->rect.x+win->rect.w-10) {
                         struct gui_message close={.version=GUI_VERSION,.op=GUI_INPUT,.event={.kind=CANVAS_KEY,.key=CANVAS_CLOSE}};
                         reply(socket,win->peer,&close);
-                    } else { win->minimized=true;desktop.focus=top();workspace_save(); }
+                    } else { win->minimized=true;desktop.focus=top();workspace_save(false); }
                     desktop.buttons=event.buttons;
                     return render(canvas,screen);
                 }
@@ -336,6 +480,7 @@ static bool input(unsigned socket,int canvas,struct canvas_input event)
         }
         if (pressed && desktop.drag>=0) {
             struct ui_rect *win=&desktop.windows[desktop.drag].rect;
+            struct ui_rect old=*win;
             if (desktop.resize) {
                 win->w=clamp(event.x-win->x+1,48,CANVAS_WIDTH-win->x);
                 win->h=clamp(event.y-win->y+1,32,WORK_HEIGHT-win->y);
@@ -343,9 +488,9 @@ static bool input(unsigned socket,int canvas,struct canvas_input event)
                 win->x=clamp(event.x-desktop.x,0,CANVAS_WIDTH-win->w);
                 win->y=clamp(event.y-desktop.y,0,WORK_HEIGHT-win->h);
             }
-            repaint=true;
+            if (!render(canvas,combined(old,*win))) { return false; }
         }
-        if (!pressed && desktop.drag>=0) { desktop.drag=-1;workspace_save(); }
+        if (!pressed && desktop.drag>=0) { desktop.drag=-1;workspace_save(false); }
         desktop.buttons=event.buttons;
     }
     if (desktop.focus>=0 && desktop.drag<0) {
@@ -373,8 +518,9 @@ int app_main(void)
         if (canvas<0 || uos_ioctl((unsigned)canvas,UOS_IOCTL_CANVAS_BEGIN,NULL,0)) { return 1; }
     }
     desktop.focus=desktop.drag=-1;
+    if (!restore) { strcpy(workspace.path,"/data/desktop.workspace"); }
+    if (restore) { workspace_load();workspace_start(); }
     bool ok=render((int)canvas,screen);
-    if (ok && restore) { workspace_load();workspace_start(); }
     uos_puts("guicomp: ready\n");
     int64_t deadline=headless ? uos_time_ms()+9000 : INT64_MAX;
     while (ok && uos_time_ms()<deadline && (!headless || desktop.closed<2)) {
@@ -387,7 +533,10 @@ int app_main(void)
             struct workspace_entry *entry=&workspace.entries[i];
             struct uos_child_info child;
             if (entry->pid>0 && !uos_child_poll(entry->pid,&child) && child.finished) {
-                if (uos_wait(entry->pid)) { uos_puts("guicomp: workspace app exited with an error\n"); }
+                if (uos_wait(entry->pid)) {
+                    snprintf(desktop.notice,sizeof(desktop.notice),"Failed %.21s",entry->command);
+                    ok=ok && render((int)canvas,notice_area);
+                }
                 entry->pid=0;
             }
         }

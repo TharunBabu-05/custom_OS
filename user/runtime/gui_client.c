@@ -135,7 +135,7 @@ void gui_text_scaled(uint16_t *pixels,unsigned x,unsigned y,const char *text,uin
 bool gui_file_dialog(struct gui_client *client,bool save,char path[256])
 {
     char directory[256]="/data",name[256]="";
-    unsigned index=0,buttons=0;
+    unsigned index=0,buttons=0,focus=0;
     if (save && *path) {
         const char *slash=strrchr(path,'/');
         size_t prefix=slash ? (size_t)(slash-path) : 0;
@@ -153,6 +153,11 @@ bool gui_file_dialog(struct gui_client *client,bool save,char path[256])
         gui_text_scaled(client->pixels,1,8,directory,0x9dff,8);
         gui_text_scaled(client->pixels,1,16,*name ? name : listed ? entry.name : "(empty)",0xffff,8);
         gui_text_scaled(client->pixels,1,24,"<  >   OK X",0xffe0,8);
+        static const struct ui_rect targets[]={{0,16,64,8},{35,24,17,8},{52,24,12,8}};
+        struct ui_rect focused=targets[focus];
+        for (int x=focused.x;x<focused.x+focused.w;++x) {
+            client->pixels[(focused.y+7)*GUI_WIDTH+x]=0xffe0;
+        }
         if (!gui_present(client,(struct ui_rect){0,0,GUI_WIDTH,GUI_HEIGHT})) { return false; }
         for (;;) {
             struct canvas_input event;
@@ -168,7 +173,10 @@ bool gui_file_dialog(struct gui_client *client,bool save,char path[256])
                 else { continue; }
             }
             if (key==27 || key==CANVAS_CLOSE) { return false; }
+            if (key=='\t') { focus=(focus+1)%3;break; }
+            if ((key=='\n' || key=='\r') && focus==2 && event.kind==CANVAS_KEY) { return false; }
             if (key==UOS_KEY_UP || key==UOS_KEY_DOWN) {
+                focus=0;
                 if (key==UOS_KEY_UP && index) { --index; }
                 if (key==UOS_KEY_DOWN && listed) {
                     struct uos_entry next;

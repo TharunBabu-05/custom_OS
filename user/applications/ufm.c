@@ -132,6 +132,59 @@ static int64_t launch(const char *program,const char *option,const char *path,co
     return result;
 }
 
+struct transfer {
+    char temporary[256],target[256];
+    int64_t input,output;
+    uint64_t copied,total;
+    bool overwrite;
+};
+
+static void transfer_close(struct transfer *copy)
+{
+    if (copy->input>=0) { (void)uos_close(copy->input); }
+    if (copy->output>=0) { (void)uos_close(copy->output); }
+    if (*copy->temporary) { (void)uos_remove(copy->temporary,0); }
+    *copy=(struct transfer){.input=-1,.output=-1};
+}
+
+static bool transfer_start(struct transfer *copy,const char *source,const char *target,bool overwrite)
+{
+    struct uos_file_info info;
+    copy->input=uos_open(source,UOS_READ);
+    if (copy->input<0 || uos_fstat(copy->input,&info)) { return false; }
+    size_t prefix=(size_t)(strrchr(target,'/')-target)+1;
+    int length=snprintf(copy->temporary,sizeof(copy->temporary),"%.*s.ufm-%llu-%llu",
+        (int)prefix,target,(unsigned long long)uos_getpid(),(unsigned long long)uos_time_ms());
+    if (length<0 || (size_t)length>=sizeof(copy->temporary)) { copy->temporary[0]=0;return false; }
+    copy->output=uos_open(copy->temporary,UOS_WRITE|UOS_CREATE|UOS_EXCL);
+    if (copy->output<0) { copy->temporary[0]=0;return false; }
+    strcpy(copy->target,target);
+    copy->total=info.bytes;copy->overwrite=overwrite;
+    return true;
+}
+
+/* Process one batch so Escape can cancel before the destination is published. */
+static int transfer_step(struct transfer *copy)
+{
+    unsigned char buffer[512];
+    for (unsigned i=0;i<8 && copy->copied<copy->total;++i) {
+        uint64_t remaining=copy->total-copy->copied;
+        size_t size=remaining<sizeof(buffer) ? (size_t)remaining : sizeof(buffer);
+        if (uos_read(copy->input,buffer,size)!=(int64_t)size ||
+            uos_write_file(copy->output,buffer,size)!=(int64_t)size) { return -1; }
+        copy->copied+=size;
+    }
+    if (copy->copied<copy->total) { return 0; }
+    int64_t closed=uos_close(copy->output);
+    copy->output=-1;
+    if (closed || uos_sync()) { return -1; }
+    int64_t result=copy->overwrite ? uos_publish(copy->temporary,copy->target) :
+        uos_rename(copy->temporary,copy->target);
+    if (result) { return -1; }
+    copy->temporary[0]=0;
+    return 1;
+}
+
 static int gui_browser(struct pane *pane,bool check)
 {
     struct gui_client window;
@@ -143,6 +196,8 @@ static int gui_browser(struct pane *pane,bool check)
     };
     struct ui_scene list;
     ui_scene_init(&list,rows,2);
+    struct transfer transfer={.input=-1,.output=-1};
+    const char *status="C copy M move R rename";
     int64_t viewer=0;
     if (check) {
         char sample[GUI_CLIPBOARD_BYTES];
@@ -151,7 +206,13 @@ static int gui_browser(struct pane *pane,bool check)
     int64_t end=check ? uos_time_ms()+2800 : INT64_MAX;
     while (ok && uos_time_ms()<end) {
         memset(window.pixels,0,GUI_BYTES);
-        gui_text_scaled(window.pixels,0,0,pane->path,0x07ff,16);
+        gui_text_scaled(window.pixels,0,0,pane->path,0x07ff,8);
+        char progress[40];
+        if (transfer.output>=0) {
+            snprintf(progress,sizeof(progress),"%u%% Esc stops",
+                     transfer.total ? (unsigned)(transfer.copied*100/transfer.total) : 100);
+        }
+        gui_text_scaled(window.pixels,0,8,transfer.output>=0 ? progress : status,0xffe0,8);
         for (unsigned row=0;row<2;++row) {
             struct uos_entry entry;
             unsigned index=pane->top+row;
@@ -168,6 +229,20 @@ static int gui_browser(struct pane *pane,bool check)
         if (!ok) { break; }
         if (!shown) { uos_puts("ufm: window displayed\n");shown=true; }
         struct canvas_input event;
+        if (transfer.output>=0) {
+            bool pending=gui_next(&window,&event,1);
+            if (pending && event.kind==CANVAS_KEY && (event.key==27 || event.key==CANVAS_CLOSE)) {
+                transfer_close(&transfer);status="Copy cancelled";
+                if (event.key==CANVAS_CLOSE) { break; }
+                continue;
+            }
+            int result=transfer_step(&transfer);
+            if (result) {
+                transfer_close(&transfer);status=result>0 ? "Copy complete" : "Copy failed";
+                uos_puts(result>0 ? "ufm: copy complete\n" : "ufm: copy failed\n");
+            }
+            continue;
+        }
         while (!gui_next(&window,&event,200) && uos_time_ms()<end) {
             struct uos_child_info info;
             if (viewer && !uos_child_poll((uint64_t)viewer,&info) && info.finished) {
@@ -186,6 +261,43 @@ static int gui_browser(struct pane *pane,bool check)
         }
         if (event.kind!=CANVAS_KEY) { continue; }
         if (event.key=='q' || event.key==CANVAS_CLOSE) { break; }
+        if (event.key=='C' || event.key=='m' || event.key=='r') {
+            char source[256],target[256];
+            if (uos_readdir(pane->path,pane->row,&entry)<=0 || entry.type!=UOS_FILE ||
+                !join(source,pane->path,entry.name,"")) { status="Select a file";continue; }
+            strcpy(target,source);
+            if (!gui_file_dialog(&window,true,target) || !strcmp(source,target)) {
+                status="Cancelled";continue;
+            }
+            struct uos_file_metadata existing;
+            int64_t present=uos_vfs_control(UOS_VFS_LSTAT,target,(uintptr_t)&existing,sizeof(existing));
+            bool replace=!present;
+            if (replace) {
+                memset(window.pixels,0,GUI_BYTES);
+                gui_text_scaled(window.pixels,0,0,"Target exists",0xffff,8);
+                gui_text_scaled(window.pixels,0,16,"R Replace",0xffe0,8);
+                gui_text_scaled(window.pixels,0,24,"Esc Keep",0xffff,8);
+                if (!gui_present(&window,(struct ui_rect){0,0,GUI_WIDTH,GUI_HEIGHT})) { break; }
+                struct canvas_input choice;
+                do {} while (!gui_next(&window,&choice,200) ||
+                    (choice.kind!=CANVAS_KEY && !(choice.buttons&1)));
+                if ((choice.kind==CANVAS_KEY && choice.key!='r') ||
+                    (choice.kind==CANVAS_POINTER && (choice.y<16 || choice.y>=24))) {
+                    status="Kept destination";continue;
+                }
+            } else if (present!=UOS_ENOENT) { status="Invalid target";continue; }
+            if (event.key=='C') {
+                if (!transfer_start(&transfer,source,target,replace)) {
+                    transfer_close(&transfer);status="Copy failed";
+                    uos_puts("ufm: copy failed\n");
+                }
+            } else {
+                int64_t moved=replace ? uos_publish(source,target) : uos_rename(source,target);
+                status=moved ? "Move failed" : event.key=='r' ? "Renamed" : "Moved";
+                if (!moved) { pane->row=pane->top=0; }
+            }
+            continue;
+        }
         if (event.key==UOS_KEY_LEFT) { parent(pane);continue; }
         if ((event.key=='k' || event.key==UOS_KEY_UP) && pane->row) { --pane->row; }
         if ((event.key=='j' || event.key==UOS_KEY_DOWN) &&
@@ -215,7 +327,7 @@ static int gui_browser(struct pane *pane,bool check)
             }
         }
     }
-    gui_close(&window);
+    transfer_close(&transfer);gui_close(&window);
     return ok ? 0 : 1;
 }
 int app_main(void)

@@ -94,6 +94,9 @@ jobs:
           python scripts/test-media-host.py --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $fixtures = @(Get-ChildItem build/handoff-test/toolchain-fixtures,build/handoff-test/distributed-fixtures,build/handoff-test/native-fixtures,build/desktop-check -File -Filter 'QTEST*' | ForEach-Object FullName)
+          $editorFixture = Join-Path $PWD 'build/desktop-check/QDLARGE.TXT'
+          [IO.File]::WriteAllText($editorFixture, ("editor recovery record`n" * 3000), [Text.Encoding]::ASCII)
+          $fixtures += $editorFixture
           $result = @(& scripts/image-rpi5.ps1 -Console header -DataVersion 5 -KeepBuildFiles -BuildOnly -CompressBootAssets -CrashSymbols -OurHVGuest -TestBootFile ($fixtures + @($largeFile)))
           $result | Write-Output
           $image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
@@ -364,6 +367,10 @@ jobs:
           python scripts/test-qemu-devices.py --only desktop-modes
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-devices.py --only desktop-development --image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-qemu-devices.py --only desktop-daily --image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-qemu-devices.py --only desktop-files --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-devices.py --only media --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

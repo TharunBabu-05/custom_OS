@@ -207,8 +207,8 @@ def check_audio_stream(path):
             return
     raise RuntimeError("The HDA capture did not contain both client voices together")
 
-def pixel(data, x, y):
-    start = (y * 1280 + x) * 3
+def pixel(data, x, y, width=1280):
+    start = (y * width + x) * 3
     return data[start:start + 3]
 
 def media(guest):
@@ -734,6 +734,196 @@ def desktop_modes(guest):
 DEV_SOURCE = b'int main(void) { puts("desktop-dev-ok"); return 0; }\n'
 DEV_PATH = "/data/dev.c"
 DEV_WORKSPACE = "/data/desktop.workspace"
+LARGE_DOCUMENT = (b"editor recovery record\n"*3000)
+LARGE_PATH="/data/large.txt"
+LARGE_CHECKPOINT="/data/.edit-"+hashlib.sha256(LARGE_PATH.encode()).hexdigest()[:24]
+
+
+def large_checkpoint(guest, fault):
+    if fault:
+        for command, expected in (
+            ("storageinit","/boot: FAT32"),("datainit","/data: OurFS v7"),
+            ("datawrite on","/data: OurFS v7 writable"),("irqinit","GICv2 initialization: ok"),
+            ("timerstart","Periodic physical timer started"),
+        ):
+            guest.send(command)
+            guest.wait(expected)
+    guest.send("desktop")
+    guest.wait("OurOS EL0 shell")
+    if not fault:
+        guest.send(f"cat /boot/QDLARGE.TXT > {LARGE_PATH} && echo :seeded")
+        guest.wait(":seeded",exact=True)
+    guest.send("bg 120 /boot/GUICOMP.ELF")
+    guest.wait("guicomp: ready")
+    guest.send(f"bg 120 /boot/EDIT.ELF --gui {LARGE_PATH}")
+    guest.await_screen("large-editor",lambda view: pixel(view,894,418)==bytes.fromhex("28569a"),
+                       "The large editor document did not open")
+    guest.chord("ctrl","l")
+    guest.keyboard(["esc"])
+    if fault:
+        guest.keyboard(["r","z"])
+        guest.wait("edit: recovery checkpoint write failed")
+        return
+    guest.keyboard(["spc"])
+    time.sleep(1.5)
+    guest.chord("ctrl","q")
+    guest.terminal_tab(0)
+    durable=b" "+LARGE_DOCUMENT
+    encoded=(b"UOEDIT1\0"+hashlib.sha256(LARGE_DOCUMENT).digest()+
+             hashlib.sha256(durable).digest()+struct.pack("<Q",len(durable))+durable)
+    guest.send(f"sha256 {LARGE_CHECKPOINT}")
+    guest.wait(hashlib.sha256(encoded).hexdigest()+"  "+LARGE_CHECKPOINT)
+    guest.send("stopall")
+    guest.send("waitall")
+    for index in range(4):
+        guest.terminal_tab(index)
+        guest.send("exit")
+    guest.wait("App resources restored")
+
+
+def desktop_daily(guest, recover):
+    for command, expected in (
+        ("storageinit", "/boot: FAT32"), ("datainit", "/data: OurFS v7"),
+        ("datawrite on", "/data: OurFS v7 writable"), ("irqinit", "GICv2 initialization: ok"),
+        ("timerstart", "Periodic physical timer started"), ("appshell", "OurOS EL0 shell"),
+    ):
+        guest.send(command)
+        guest.wait(expected)
+    if not recover:
+        guest.send("echo 'OurGUI 1' > /data/desktop.workspace")
+        guest.wait("child exit=0", exact=True)
+        guest.send("echo '10 10 118 74 0 /boot/MISSING.ELF' >> /data/desktop.workspace")
+        guest.wait("child exit=0", exact=True)
+    guest.send("exit")
+    guest.wait("App resources restored")
+    guest.send("desktop")
+    guest.wait("OurOS EL0 shell")
+    guest.send("bg 120 /boot/GUICOMP.ELF workspace /data/desktop.workspace")
+    if not recover:
+        guest.wait("guicomp: cannot start /boot/MISSING.ELF")
+    guest.wait("guicomp: ready")
+    x = min(guest.width - 284, 866) + 8
+    y = min(guest.height - 192 - 26 - 36 - 28, 374) + 34
+    focused = bytes.fromhex("28569a")
+    notice = bytes.fromhex("694626")
+    def at(view, dx, dy):
+        return pixel(view,x+dx,y+dy,guest.width)
+
+    if not recover:
+        guest.await_screen("launcher-missing", lambda view: at(view,220,4) == notice,
+                           "The missing application notice was not displayed")
+        guest.chord("ctrl", "l")
+        guest.keyboard(["esc"])
+        guest.await_screen("launcher-dismissed", lambda view: at(view,220,4) != notice,
+                           "Escape did not dismiss the notice")
+        guest.keyboard(["ret"])
+        guest.wait("ufm: window displayed")
+        guest.await_screen("launcher-keyboard", lambda view: at(view,20,10) == focused,
+                           "Keyboard launch did not focus Files")
+        guest.chord("ctrl", "l")
+        guest.keyboard(["down", "ret"])
+        guest.await_screen("launcher-modal",lambda view: at(view,145,34)==focused,
+                           "The keyboard did not open the editor file picker")
+        guest.keyboard(["tab","tab","ret"])
+        guest.await_screen("launcher-modal-dismissed",lambda view: at(view,20,10)==focused,
+                           "Cancelling the file picker did not restore the previous window focus")
+        guest.pointer(x+240, y+185, True)
+        guest.pointer(x+240, y+185, False)
+        guest.pointer(x+175, y+140, True)
+        guest.pointer(x+175, y+140, False)
+        guest.await_screen("launcher-pointer", lambda view: at(view,145,34) == focused,
+                           "Pointer launch did not focus the terminal")
+        guest.chord("ctrl", "w")
+        guest.await_screen("launcher-cycle", lambda view: at(view,20,10) == focused,
+                           "Keyboard window cycling did not return focus to Files")
+        guest.chord("ctrl", "l")
+        guest.keyboard(["down", "down", "ret"])
+        guest.await_screen("launcher-saved", lambda view: at(view,220,4) == notice,
+                           "The workspace save notice did not appear")
+        guest.keyboard(["esc"])
+    else:
+        guest.wait("ufm: window displayed")
+        guest.await_screen("launcher-restored",
+                           lambda view: at(view,20,10) == focused and
+                           at(view,145,34) == bytes.fromhex("243044"),
+                           "The saved workspace did not restore windows and focus")
+    tab_pitch=min(131,max(48,(guest.width-405)//4))
+    for index in range(4):
+        guest.pointer(35+tab_pitch*index,guest.height-20,True)
+        guest.pointer(35+tab_pitch*index,guest.height-20,False)
+        if not index:
+            guest.send("stopall")
+            guest.send("waitall")
+        guest.send("exit")
+    guest.wait("App resources restored")
+    guest.send("desktop stats")
+    metrics=guest.wait("Desktop frames=")
+    if not recover:
+        samples,p95=map(int,re.search(r"canvas_samples=(\d+) canvas_p95_ms=(\d+)",metrics).groups())
+        if samples<3 or p95>500:
+            raise RuntimeError(f"Launcher repaint missed its latency budget: {metrics}")
+        print(f"PASS: {guest.width}x{guest.height} launcher controls and workspace save. {metrics}")
+
+
+def desktop_file_transactions(guest, fault):
+    for command, expected in (
+        ("storageinit", "/boot: FAT32"), ("datainit", "/data: OurFS v7"),
+        ("datawrite on", "/data: OurFS v7 writable"), ("irqinit", "GICv2 initialization: ok"),
+        ("timerstart", "Periodic physical timer started"), ("desktop", "OurOS EL0 shell"),
+    ):
+        guest.send(command)
+        guest.wait(expected)
+    if not fault:
+        guest.send("mkdir /data/ops")
+        guest.send("echo source > /data/ops/a && echo :source")
+        guest.wait(":source",exact=True)
+        guest.send("echo original > /data/ops/b && echo :destination")
+        guest.wait(":destination",exact=True)
+    guest.send("bg 120 /boot/GUICOMP.ELF")
+    guest.wait("guicomp: ready")
+    guest.send("bg 120 /boot/UFM.ELF --gui /data/ops")
+    guest.wait("ufm: window displayed")
+    guest.pointer(900,451,True)
+    guest.pointer(900,451,False)
+
+    def copy_to_existing(choice):
+        guest.chord("shift","c")
+        guest.keyboard(["backspace","b","ret",choice])
+
+    if not fault:
+        copy_to_existing("esc")
+        guest.terminal_tab(0)
+        guest.send("sha256 /data/ops/b")
+        guest.wait(hashlib.sha256(b"original\n").hexdigest()+"  /data/ops/b")
+        guest.pointer(900,451,True)
+        guest.pointer(900,451,False)
+    copy_to_existing("r")
+    guest.wait("ufm: copy failed" if fault else "ufm: copy complete")
+    if fault:
+        return
+    guest.terminal_tab(0)
+    guest.send("sha256 /data/ops/a")
+    guest.wait(hashlib.sha256(b"source\n").hexdigest()+"  /data/ops/a")
+    guest.send("sha256 /data/ops/b")
+    guest.wait(hashlib.sha256(b"source\n").hexdigest()+"  /data/ops/b")
+    if not fault:
+        guest.pointer(900,451,True)
+        guest.pointer(900,451,False)
+        guest.keyboard(["r","backspace","c","ret"])
+        guest.terminal_tab(0)
+        guest.send("sha256 /data/ops/c")
+        guest.wait(hashlib.sha256(b"source\n").hexdigest()+"  /data/ops/c")
+        guest.send("mv /data/ops/c /data/ops/a && echo :reset")
+        guest.wait(":reset",exact=True)
+        guest.send("rm /data/ops/b && echo original > /data/ops/b && echo :destination")
+        guest.wait(":destination",exact=True)
+    guest.send("stopall")
+    guest.send("waitall")
+    for index in range(4):
+        guest.terminal_tab(index)
+        guest.send("exit")
+    guest.wait("App resources restored")
+    print("PASS: file manager kept, replaced, and renamed files with the expected hashes.")
 
 
 def desktop_development(guest, recover):
@@ -760,6 +950,30 @@ def desktop_development(guest, recover):
     original = hashlib.sha256(DEV_SOURCE).hexdigest()
     guest.send(f"sha256 {DEV_PATH}")
     guest.wait(original + "  " + DEV_PATH)
+    if recover:
+        moved="/data/moved.c"
+        recovered="/data/recovered.c"
+        independent=b"independent edit"
+        edited=hashlib.sha256(b" "+DEV_SOURCE).hexdigest()
+        guest.send(f"mv {DEV_PATH} {moved} && echo :moved")
+        guest.wait(":moved",exact=True)
+        guest.send("exit")
+        guest.wait("App resources restored")
+        guest.send(f"write {moved} {independent.decode()}")
+        guest.send("appshell")
+        guest.wait("OurOS EL0 shell")
+        guest.send(f"edit --recover {DEV_PATH} {recovered}")
+        guest.wait("edit: recovered a separate copy")
+        guest.wait("child exit=0",exact=True)
+        guest.send(f"edit --recover {DEV_PATH} {moved}")
+        guest.wait("edit: recovery copy failed")
+        guest.wait("child exit=1",exact=True)
+        guest.send(f"sha256 {moved}")
+        guest.wait(hashlib.sha256(independent).hexdigest()+"  "+moved)
+        guest.send(f"sha256 {recovered}")
+        guest.wait(edited+"  "+recovered)
+        guest.send(f"echo '{DEV_SOURCE.decode().rstrip()}' > {DEV_PATH}")
+        guest.wait("child exit=0",exact=True)
     guest.send("exit")
     guest.wait("App resources restored")
     guest.send("desktop")
@@ -817,7 +1031,7 @@ def desktop_development(guest, recover):
     return binary_line
 
 
-def run(image, focus, mode=(1280, 800), *, recover=False):
+def run(image, focus, mode=(1280, 800), *, recover=False, block_debug=None):
     usb_input=focus in ("usb-pointer","usb-hub")
     OUT.mkdir(parents=True, exist_ok=True)
     disk = None
@@ -860,9 +1074,10 @@ def run(image, focus, mode=(1280, 800), *, recover=False):
                           "-device", f"usb-storage,bus=xhci.0,port={disk_port},drive=boot"])
     else:
         arguments.extend(["-device", "virtio-keyboard-device", "-device", "virtio-tablet-device"])
-    if focus == "desktop-development":
+    if focus in ("desktop-development", "desktop-daily", "desktop-files"):
+        backing=f"blkdebug:{block_debug.relative_to(ROOT).as_posix()}:{image}" if block_debug else image
         arguments.extend(["-device", "qemu-xhci,id=xhci,p3=0",
-                          "-drive", f"file={image},if=none,format=raw,id=boot",
+                          "-drive", f"file={backing},if=none,format=raw,id=boot",
                           "-device", "usb-storage,bus=xhci.0,drive=boot"])
     elif image and not usb_input:
         arguments.extend(["-drive", f"file={image},if=none,format=raw,readonly=on,id=boot",
@@ -932,6 +1147,17 @@ def run(image, focus, mode=(1280, 800), *, recover=False):
                 if focus == "desktop-development":
                     development_digest = desktop_development(guest, recover)
                     if not recover:
+                        process.kill()
+                        process.wait(timeout=10)
+                        return
+                if focus == "desktop-daily":
+                    desktop_daily(guest, recover)
+                if focus == "desktop-files":
+                    if not recover:
+                        desktop_file_transactions(guest, block_debug is not None)
+                    if recover or block_debug is None:
+                        large_checkpoint(guest, block_debug is not None)
+                    if block_debug is not None:
                         process.kill()
                         process.wait(timeout=10)
                         return
@@ -1058,11 +1284,11 @@ def audio_edf(image, seconds=0):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--only", choices=("all", "display", "audio", "audio-edf", "nvme", "nvme-4k", "forth", "media", "desktop", "desktop-modes", "desktop-development", "ourgui", "hardening", "usb-pointer", "usb-hub"), default="all")
+    parser.add_argument("--only", choices=("all", "display", "audio", "audio-edf", "nvme", "nvme-4k", "forth", "media", "desktop", "desktop-modes", "desktop-development", "desktop-daily", "desktop-files", "ourgui", "hardening", "usb-pointer", "usb-hub"), default="all")
     parser.add_argument("--output", type=Path, default=OUT)
     parser.add_argument("--edf-seconds", type=int, default=0, help="Run two concurrent EDF audio streams for 3–240 seconds.")
     options = parser.parse_args()
-    if options.only in ("all", "audio-edf", "forth", "media", "desktop", "desktop-development", "ourgui", "hardening", "usb-pointer", "usb-hub") and not options.image:
+    if options.only in ("all", "audio-edf", "forth", "media", "desktop", "desktop-development", "desktop-daily", "desktop-files", "ourgui", "hardening", "usb-pointer", "usb-hub") and not options.image:
         parser.error("--image is required for the selected checks")
     if options.edf_seconds and (options.only!="audio-edf" or not 3<=options.edf_seconds<=240):
         parser.error("--edf-seconds requires --only audio-edf and a duration from 3 to 240 seconds")
@@ -1073,6 +1299,20 @@ if __name__ == "__main__":
         for mode in ((800, 600), (1280, 800), (1920, 1080)):
             OUT = options.output / options.only / f"{mode[0]}x{mode[1]}"
             run(options.image, options.only, mode)
+    elif options.only == "desktop-daily":
+        output=OUT
+        output.mkdir(parents=True,exist_ok=True)
+        format_v7=runpy.run_path(str(ROOT / "scripts/mkfs-v7.py"))["format_copy"]
+        for width,height in ((800,600),(1280,800),(1920,1080)):
+            mode=output/f"{width}x{height}"
+            mode.mkdir(exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=mode) as scratch:
+                disk=Path(scratch)/"desktop.img"
+                format_v7(options.image,disk,32,data_mib=8,large_index=True)
+                for phase in ("save","restore"):
+                    OUT=mode/phase
+                    run(disk,options.only,(width,height),recover=phase=="restore")
+        print("PASS: keyboard and pointer launches, missing-app notice, and saved focus at three resolutions.")
     elif options.only == "desktop-development":
         output = OUT
         output.mkdir(parents=True, exist_ok=True)
@@ -1094,5 +1334,35 @@ if __name__ == "__main__":
                 guest.expect("exit", "App resources restored")
                 guest.poweroff()
             print("PASS: desktop workspace, power-cut recovery, PTY compile, ELF execution and both SHA-256 hashes after reboot.")
+    elif options.only == "desktop-files":
+        output=OUT
+        output.mkdir(parents=True,exist_ok=True)
+        format_v7=runpy.run_path(str(ROOT / "scripts/mkfs-v7.py"))["format_copy"]
+        with tempfile.TemporaryDirectory(dir=output) as scratch:
+            disk=Path(scratch)/"desktop.img"
+            config=Path(scratch)/"write-error.conf"
+            config.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n',encoding="ascii")
+            format_v7(options.image,disk,32,data_mib=8,large_index=True)
+            OUT=output/"normally"
+            run(disk,options.only)
+            OUT=output/"write-error"
+            run(disk,options.only,block_debug=config.resolve())
+            OUT=output/"checkpoint-error"
+            run(disk,options.only,recover=True,block_debug=config.resolve())
+            release_guest=runpy.run_path(str(ROOT/"scripts/test-release-qemu.py"))["ReleaseGuest"]
+            with release_guest(QEMU,KERNEL,disk,0,output/"after-cut.log") as guest:
+                guest.boot(data_expected="/data: OurFS v7")
+                guest.expect("datacheck","PASS: OurFS v7 inode reachability")
+                guest.expect("appshell","OurOS EL0 shell")
+                guest.expect("sha256 /data/ops/a",hashlib.sha256(b"source\n").hexdigest())
+                guest.expect("sha256 /data/ops/b",hashlib.sha256(b"original\n").hexdigest())
+                durable=b" "+LARGE_DOCUMENT
+                encoded=(b"UOEDIT1\0"+hashlib.sha256(LARGE_DOCUMENT).digest()+
+                         hashlib.sha256(durable).digest()+struct.pack("<Q",len(durable))+durable)
+                guest.expect(f"sha256 {LARGE_PATH}",hashlib.sha256(LARGE_DOCUMENT).hexdigest())
+                guest.expect(f"sha256 {LARGE_CHECKPOINT}",hashlib.sha256(encoded).hexdigest())
+                guest.expect("exit","App resources restored")
+                guest.poweroff()
+            print("PASS: source, destination and prior large editor checkpoint survived failed writes and hard stops.")
     else:
         run(options.image, options.only)
