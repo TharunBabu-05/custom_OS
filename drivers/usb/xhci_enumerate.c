@@ -3,6 +3,7 @@
 #include "xhci_test.h"
 #include "usb_bot.h"
 #include "console.h"
+#include "fb_desktop.h"
 _Static_assert(offsetof(struct xhci_test_memory,bulk_in)-offsetof(struct xhci_test_memory,data)==4096,
                "Keyboard transfers must fit in the xHCI DMA allocation's alignment gap");
 struct session {
@@ -180,7 +181,7 @@ static struct {
     unsigned root,speed;
 } hub;
 
-enum { MOUSE_QUEUE=16 };
+enum { MOUSE_QUEUE=16,KEY_QUEUE=16 };
 struct hid_endpoint {
     struct usb_device_info identity;
     unsigned slot,port,hub_port,endpoint,index,cycle,wraps,selected,seen,seen_hub,transfer_bytes;
@@ -192,7 +193,8 @@ struct hid_endpoint {
 static struct hid_endpoint keyboard,mouse;
 static struct {
     unsigned read,queued;
-    unsigned char previous[6],input[16];
+    unsigned char previous[6];
+    uint16_t input[KEY_QUEUE];
     bool caps;
 } keys;
 static struct {
@@ -203,6 +205,12 @@ static struct {
 static int key_character(unsigned usage,unsigned modifiers)
 {
     bool shift=(modifiers&0x22)!=0,ctrl=(modifiers&0x11)!=0;
+    if (shift && ctrl && !(modifiers&0xcc)) {
+        if (usage==15) { return DESKTOP_LOCK; }
+        if (usage==9) { return DESKTOP_FILES; }
+        if (usage==23) { return DESKTOP_CONTROL; }
+        if (usage==29) { return DESKTOP_SCALE; }
+    }
     if ((modifiers&0x44) && !(modifiers&0xbb) && usage>=58 && usage<=61) {
         return CONSOLE_KEY_VT1+(int)usage-58;
     }
@@ -244,8 +252,8 @@ static void key_report(const unsigned char *report)
         if (repeated) { continue; }
         if (usage==57) { keys.caps=!keys.caps;continue; }
         int c=key_character(usage,report[0]);
-        if (c>0 && keys.queued<sizeof(keys.input)) {
-            keys.input[(keys.read+keys.queued++)%sizeof(keys.input)]=(unsigned char)c;
+        if (c>0 && keys.queued<KEY_QUEUE) {
+            keys.input[(keys.read+keys.queued++)%KEY_QUEUE]=(uint16_t)c;
         }
     }
     for (unsigned i=0;i<6;++i) { keys.previous[i]=report[i+2]; }
@@ -1231,11 +1239,11 @@ int xhci_keyboard_getc(void)
             stop_storage();hid_detach(&keyboard);hid_detach(&mouse);return CONSOLE_RX_ERROR;
         }
     }
-    hid_submit(t,&keyboard,keys.queued<=sizeof(keys.input)-6);
+    hid_submit(t,&keyboard,keys.queued<=KEY_QUEUE-6);
     hid_submit(t,&mouse,pointer.queued<MOUSE_QUEUE);
     if (!keys.queued) { return CONSOLE_NO_INPUT; }
     int c=keys.input[keys.read];--keys.queued;
-    keys.read=(keys.read+1)%sizeof(keys.input);
+    keys.read=(keys.read+1)%KEY_QUEUE;
     return c;
 }
 

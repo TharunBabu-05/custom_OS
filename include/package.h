@@ -15,6 +15,8 @@ struct block_device;
 void package_rescue_install(const char *arguments,const struct block_device *device);
 bool package_command(const char *verb,const char *arguments);
 enum fs_result package_path(const char *name,char out[RAMFS_PATH_MAX]);
+struct proc_output;
+void package_desktop_entries(struct proc_output *);
 enum { PACKAGE_LINK_PINS=5 };
 enum fs_result package_library(const char *program,const char *name,char path[RAMFS_PATH_MAX],unsigned *pin);
 bool package_link_retain(unsigned pin);

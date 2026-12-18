@@ -1,6 +1,12 @@
 #include "process_internal.h"
 
 static void service_disable(struct supervised_service *s);
+static const struct uos_credentials *desktop_credentials;
+static struct {
+    char name[SERVICE_NAME_MAX+1];
+    bool pending,restart;
+    const char *result;
+} desktop_service;
 
 void proc_close_shared_descriptors(struct process *p)
 {
@@ -614,8 +620,33 @@ static void service_disable(struct supervised_service *s)
     }
 }
 
+static bool service_restart(struct supervised_service *s)
+{
+    service_disable(s);
+    if (!s->cleanup_failed) {
+        s->retries_left=s->retry_limit;
+        ++s->restarts;
+        proc_service_tick=UINT64_MAX;
+        s->enabled=service_load(s);
+    }
+    return s->enabled;
+}
+
 void proc_service_refresh(uint64_t now)
 {
+    if (desktop_service.pending) {
+        struct supervised_service *s=service_find(desktop_service.name);
+        desktop_service.result="Service unavailable";
+        if (s && desktop_service.restart) {
+            bool ok=irq_timer_running() && !s->cleanup_failed &&
+                service_dependency_live(s->dependency) && service_restart(s);
+            desktop_service.result=ok ? "Service restarted" : "Restart refused";
+        } else if (s) {
+            service_disable(s);
+            desktop_service.result="Service stopped";
+        }
+        desktop_service.pending=false;
+    }
     for (struct supervised_service *s=proc_services;s;s=s->next) {
         if (!s->enabled) { continue; }
         if (s->roll_state==1) {
@@ -1259,15 +1290,38 @@ bool process_service_restart(const char *name)
     struct supervised_service *s=service_find(name ? name : "default");
     uint64_t flags;
     if (!s || s->cleanup_failed || !service_dependency_live(s->dependency) || !service_lock(&flags)) { return false; }
-    service_disable(s);
-    if (!s->cleanup_failed) {
-        s->retries_left=s->retry_limit;
-        ++s->restarts;
-        proc_service_tick=UINT64_MAX;
-        s->enabled=service_load(s);
-    }
+    bool ok=service_restart(s);
     irq_restore(flags);
-    return s->enabled;
+    return ok;
+}
+
+const char *process_desktop_service_request(unsigned vt,const char *name,bool restart)
+{
+    if (process_desktop_uid(vt)) { return "Administrator required"; }
+    if (desktop_service.pending) { return "Service action already queued"; }
+    if (!service_find(name)) { return "Service unavailable"; }
+    proc_copy(desktop_service.name,name,proc_length(name)+1);
+    desktop_service.restart=restart;
+    desktop_service.result=NULL;
+    desktop_service.pending=true;
+    return NULL;
+}
+
+const char *process_desktop_service_result(void)
+{
+    const char *result=desktop_service.result;
+    desktop_service.result=NULL;
+    return result;
+}
+
+unsigned process_desktop_services(char names[][SERVICE_NAME_MAX+1],bool *enabled,unsigned capacity)
+{
+    unsigned n=0;
+    for (const struct supervised_service *s=proc_services;s && n<capacity;s=s->next) {
+        proc_copy(names[n],s->name,proc_length(s->name)+1);
+        enabled[n++]=s->enabled;
+    }
+    return n;
 }
 
 void process_service_stop(const char *name)
@@ -1485,6 +1539,11 @@ int proc_run(const char *const *paths,unsigned count,unsigned repeat,const struc
         if (load(p,path,filesystem_cwd(),args,NULL)) { loaded=false;break; }
         p->vt=terminal ? i : 0;
         if (proc_desktop_session) {
+            if (desktop_credentials) {
+                p->uid=desktop_credentials->uid;p->gid=desktop_credentials->gid;
+                p->permissions&=desktop_credentials->capabilities;p->file_mask=077;
+                if (!user_vm_restrict(&p->vm,p->asid)) { loaded=false;break; }
+            }
             uint64_t pair[2];
             if (local_socket_pty(p->owner,pair)) { loaded=false;break; }
             proc_desktop_masters[i]=pair[0];
@@ -1617,14 +1676,18 @@ int process_shell_vts(void)
 }
 
 int process_shell_desktop(void)
+{ return process_shell_desktop_as(NULL); }
+
+int process_shell_desktop_as(const struct uos_credentials *credentials)
 {
     const char *paths[VT_COUNT]={"/boot/SHELL.ELF","/boot/SHELL.ELF","/boot/SHELL.ELF","/boot/SHELL.ELF"};
     struct app_args args;
     if (!app_args_parse("/boot/SHELL.ELF --stream",&args)) { return 2; }
     (void)desktop_clip_set(NULL,0);
+    desktop_credentials=credentials;
     proc_desktop_session=true;
     int result=proc_run(paths,VT_COUNT,1,&args,true,0,false);
-    proc_desktop_session=false;return result;
+    proc_desktop_session=false;desktop_credentials=NULL;return result;
 }
 
 bool process_test(void)

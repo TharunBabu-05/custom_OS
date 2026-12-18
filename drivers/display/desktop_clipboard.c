@@ -3,6 +3,7 @@
 #include "kfile.h"
 #include "local_socket.h"
 #include "process.h"
+#include "fb_desktop.h"
 #include <string.h>
 
 static uint64_t listener,snapshot;
@@ -26,7 +27,7 @@ void desktop_clip_stop(void)
 
 bool desktop_clip_set(const void *text,size_t bytes)
 {
-    if (!listener || bytes>CLIP_CAPACITY) { return false; }
+    if (!listener || fb_desktop_locked() || bytes>CLIP_CAPACITY) { return false; }
     uint64_t next=0;
     if (bytes) {
         const unsigned char *p=text;
@@ -44,7 +45,7 @@ bool desktop_clip_set(const void *text,size_t bytes)
 unsigned desktop_clip_get(void *text,unsigned cap)
 {
     size_t actual=0;
-    if (snapshot) { (void)kfile_pread(CLIP_OWNER,snapshot,text,cap,0,&actual); }
+    if (!fb_desktop_locked() && snapshot) { (void)kfile_pread(CLIP_OWNER,snapshot,text,cap,0,&actual); }
     return (unsigned)actual;
 }
 
@@ -58,7 +59,8 @@ void desktop_clip_poll(void)
             struct clip_reply reply={length,UOS_ERROR};
             struct local_packet out={.name=packet.name,.data=(const unsigned char *)&reply,
                 .bytes=sizeof(reply),.reply_to=packet.sender};
-            if (packet.data[0]==CLIP_GET && packet.bytes==1) {
+            if (fb_desktop_locked()) { reply=(struct clip_reply){0,UOS_EACCES}; }
+            else if (packet.data[0]==CLIP_GET && packet.bytes==1) {
                 reply.status=0;
                 if (snapshot && process_send_file(listener,&out,CLIP_OWNER,snapshot)==sizeof(reply)) {
                     local_socket_consume(listener,packet.bytes);

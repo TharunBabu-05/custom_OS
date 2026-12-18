@@ -17,6 +17,19 @@ static void post_signal(struct process *p,unsigned signal)
 static bool process_signal(unsigned signal)
 { return signal==UOS_SIGINT || signal==UOS_SIGTERM || signal==UOS_SIGUSR1 || signal==UOS_SIGALRM || signal==UOS_SIGWINCH; }
 
+int64_t process_desktop_stop_task(unsigned vt,uint64_t pid)
+{
+    unsigned uid=process_desktop_uid(vt);
+    if (uid) { return UOS_EACCES; }
+    struct process *task=proc_task(pid,false);
+    if (!proc_live(task) || task->slot>=SERVICE_SLOT_BASE || task->slot==proc_terminal_owner_on(vt) ||
+        task->parent==NO_TASK || task->pipe_stage || task->thread_stack) { return UOS_ECHILD; }
+    if (!task->signals || !task->signals->actions[UOS_SIGTERM].handler) {
+        proc_stop_process(task,CANCELLED,128+UOS_SIGTERM,UOS_SIGTERM);
+    } else { post_signal(task,UOS_SIGTERM); }
+    return 0;
+}
+
 void proc_pty_notify(uint64_t master)
 {
     unsigned signals=local_socket_pty_events(master);

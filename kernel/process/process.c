@@ -786,6 +786,9 @@ bool process_proc_write(uint64_t pid,bool maps,struct proc_output *out)
         proc_text(out,"\nPid:\t");proc_number(out,pid,10,0);
         proc_text(out,"\nPPid:\t");proc_number(out,proc_parent(viewer,p),10,0);
         proc_text(out,"\nVmRSS:\t");proc_number(out,(uint64_t)p->page_charge*4,10,0);proc_text(out," kB\n");
+        if (!proc_live(p)) {
+            proc_text(out,"Exit: ");proc_number(out,(unsigned)p->code,10,0);proc_text(out,"\n");
+        }
     } else if (proc_live(p)) {
         struct process *space=proc_address_space(p);
         for (unsigned i=0;i<space->map_count;++i) {

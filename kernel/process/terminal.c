@@ -577,6 +577,15 @@ bool process_desktop_client(uint64_t owner)
            !p->namespaces.mount && p->permissions==UOS_POLICY_ALL;
 }
 
+unsigned process_desktop_uid(unsigned vt)
+{
+    if (!proc_desktop_session || vt>=VT_COUNT) { return UINT32_MAX; }
+    unsigned owner=proc_terminal_owner_on(vt);
+    if (owner>=SERVICE_SLOT_BASE) { return UINT32_MAX; }
+    const struct process *p=proc_task_at(owner);
+    return p ? p->uid : UINT32_MAX;
+}
+
 int64_t proc_pty_read_key(struct process *p)
 {
     for (unsigned i=0;i<16;++i) {

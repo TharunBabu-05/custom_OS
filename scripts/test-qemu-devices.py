@@ -790,6 +790,7 @@ def large_checkpoint(guest, fault):
 
 
 def desktop_daily(guest, recover):
+    guest.character_delay=0.035
     for command, expected in (
         ("storageinit", "/boot: FAT32"), ("datainit", "/data: OurFS v7"),
         ("datawrite on", "/data: OurFS v7 writable"), ("irqinit", "GICv2 initialization: ok"),
@@ -804,8 +805,22 @@ def desktop_daily(guest, recover):
         guest.wait("child exit=0", exact=True)
     guest.send("exit")
     guest.wait("App resources restored")
+    if not recover:
+        guest.send("accountadd desktopcheck 1091 1091 0")
+        time.sleep(0.3)
+        guest.send("desktopcheck42")
+        time.sleep(0.3)
+        guest.send("desktopcheck42")
+        guest.wait("Account added.")
+        guest.send("desktop lock-account desktopcheck")
+        guest.wait("Desktop unlock account enrolled")
+        if guest.width==1280:
+            guest.send("svc start -n desktopcheck -r 0 /boot/CORECHK.ELF service-crash")
+            guest.wait("Service started.")
     guest.send("desktop")
     guest.wait("OurOS EL0 shell")
+    if not recover:
+        desktop_session_controls(guest)
     guest.send("bg 120 /boot/GUICOMP.ELF workspace /data/desktop.workspace")
     if not recover:
         guest.wait("guicomp: cannot start /boot/MISSING.ELF")
@@ -864,6 +879,11 @@ def desktop_daily(guest, recover):
             guest.send("waitall")
         guest.send("exit")
     guest.wait("App resources restored")
+    if not recover and guest.width==1280:
+        guest.send("svc status desktopcheck")
+        status=guest.wait("Service name=desktopcheck")
+        if "launches=2 restarts=1" not in status:
+            raise RuntimeError(f"Graphical service restart failed: {status}")
     guest.send("desktop stats")
     metrics=guest.wait("Desktop frames=")
     if not recover:
@@ -871,6 +891,77 @@ def desktop_daily(guest, recover):
         if samples<3 or p95>500:
             raise RuntimeError(f"Launcher repaint missed its latency budget: {metrics}")
         print(f"PASS: {guest.width}x{guest.height} launcher controls and workspace save. {metrics}")
+
+
+def desktop_session_controls(guest):
+    width,height=guest.width,guest.height
+
+    def locked(view):
+        return pixel(view,10,height-16,width)==bytes.fromhex("111b29")
+
+    guest.chord("ctrl","shift","l")
+    guest.await_screen("session-locked",locked,"The lock shortcut did not hide the desktop")
+    guest.keyboard(["x","ret"])
+    guest.chord("alt","tab")
+    guest.await_screen("session-denied",locked,"Invalid credentials or VT switching bypassed the lock")
+    time.sleep(1)
+    guest.send("desktopcheck42")
+    guest.await_screen("session-unlocked",lambda view: not locked(view),"The enrolled account could not unlock")
+
+    before=guest.screenshot("text-normal")
+    guest.chord("ctrl","shift","z")
+    def heading_pixels(view):
+        return sum(pixel(view,x,y,width)==bytes.fromhex("f1f5ff")
+                   for x in range(58,200) for y in range(48,62))
+
+    guest.await_screen("text-enlarged",lambda view: heading_pixels(view)>heading_pixels(before),
+                       "The scale shortcut did not enlarge the heading")
+    guest.chord("ctrl","shift","z")
+
+    files_x=min(width-632,220)
+    files_y=min(height-502,75)
+    def file_keys(*keys):
+        for key in keys:
+            guest.keyboard([key])
+            time.sleep(0.15)
+
+    def result_ready(view):
+        return (pixel(view,files_x+8,files_y+38,width)!=bytes.fromhex("28569a") and
+                pixel(view,files_x+9,files_y+58,width)==bytes.fromhex("3266a2"))
+
+    guest.chord("ctrl","shift","f")
+    file_keys("slash","d","a","t","ret")
+    guest.await_screen("files-data-result",result_ready,"The Files search did not find /data")
+    file_keys("ret","slash","k","ret")
+    guest.await_screen("files-workspace-result",result_ready,"The OurFS search did not find the workspace")
+    file_keys("ret")
+    def preview(view):
+        return any(pixel(view,files_x+x,files_y+y,width)==bytes.fromhex("f1f5ff")
+                   for x in range(12,44) for y in range(62,70))
+    guest.await_screen("files-selected-preview",preview,"The search result did not open the workspace preview")
+    file_keys("slash","n","o","m","a","t","c","h")
+    guest.await_screen("files-query",lambda view: pixel(view,files_x+8,files_y+38,width)==bytes.fromhex("28569a"),
+                       "The Files shortcut did not open a focused search field")
+    guest.keyboard(["esc"])
+    guest.await_screen("files-search-cancelled",preview,"Escape did not restore the selected file preview")
+    guest.chord("ctrl","shift","f")
+
+    guest.chord("ctrl","shift","t")
+    guest.keyboard(["tab"])
+    if width==1280:
+        guest.keyboard(["r"])
+    guest.keyboard(["tab","tab"])
+    offset=min(0,width-932)
+    guest.await_screen("session-settings",lambda view: pixel(view,700+offset,178,width)==bytes.fromhex("3266a2"),
+                       "Keyboard navigation did not focus System Settings")
+    guest.pointer(580+offset,387)
+    guest.rpc("input-send-event",events=[{"type":"btn","data":{"button":"left","down":True}}])
+    guest.await_screen("session-pointer-lock",locked,"The System Settings lock button did not lock")
+    guest.rpc("input-send-event",events=[{"type":"btn","data":{"button":"left","down":False}}])
+    guest.send("desktopcheck42")
+    guest.await_screen("session-pointer-unlock",lambda view: not locked(view),"The pointer-locked desktop stayed locked")
+    guest.keyboard(["esc"])
+    print(f"PASS: {width}x{height} desktop lock, unlock, Files search cancellation and text scaling.")
 
 
 def desktop_file_transactions(guest, fault):
@@ -1082,6 +1173,8 @@ def run(image, focus, mode=(1280, 800), *, recover=False, block_debug=None):
                           "-device", f"usb-storage,bus=xhci.0,port={disk_port},drive=boot"])
     else:
         arguments.extend(["-device", "virtio-keyboard-device", "-device", "virtio-tablet-device"])
+    if focus=="desktop-daily":
+        arguments.extend(["-device","virtio-rng-device"])
     if focus in ("desktop-development", "desktop-daily", "desktop-files"):
         backing=f"blkdebug:{block_debug.relative_to(ROOT).as_posix()}:{image}" if block_debug else image
         arguments.extend(["-device", "qemu-xhci,id=xhci,p3=0",

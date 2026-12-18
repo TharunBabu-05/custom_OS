@@ -542,6 +542,17 @@ static struct ourfs_v7_volume v7_request(void)
 
 static struct { char path[RAMFS_PATH_MAX];unsigned next,cursor; } v7_directory;
 
+enum fs_result vfs_v7_dir_page(const char *absolute,unsigned *cursor,unsigned limit,bool *done,
+                              ramfs_emit emit,void *context)
+{
+    const char *path=data_path(absolute);
+    if (!path || !vfs_data_v7()) { return FS_UNSUPPORTED; }
+    if (security_locked(absolute) || (unprivileged() && !package_edit && package_meta(absolute))) { return FS_ACCESS; }
+    if (v7_failed) { return FS_IO; }
+    struct ourfs_v7_volume volume=v7_request();
+    return ourfs_v7_dir_page(&volume,path,cursor,limit,done,emit,context);
+}
+
 static void discard_entry(const char *name,bool dir,size_t bytes,void *ctx)
 { (void)name;(void)dir;(void)bytes;(void)ctx; }
 

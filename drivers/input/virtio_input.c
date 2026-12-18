@@ -126,6 +126,10 @@ static int key(struct input *d,struct event event)
     if (fb_desktop_active() && (d->modifiers&12) && (d->modifiers&3)) {
         if (code==46) { return DESKTOP_COPY; }
         if (code==47) { return DESKTOP_PASTE; }
+        if (code==38) { return DESKTOP_LOCK; }
+        if (code==33) { return DESKTOP_FILES; }
+        if (code==20) { return DESKTOP_CONTROL; }
+        if (code==44) { return DESKTOP_SCALE; }
     }
     switch (code) {
     case 1:return 27;

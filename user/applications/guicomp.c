@@ -33,25 +33,67 @@ static const struct {
     {"Open image","/boot/IMGVIEW.ELF --gui"},
 };
 enum { APPLICATIONS=sizeof(applications)/sizeof(applications[0]),LAUNCH_WIDTH=40,
-       LAUNCH_ROW=14,LAUNCH_ROWS=APPLICATIONS+1 };
+       LAUNCH_ROW=14,INSTALLED_LIMIT=4 };
+static struct { char name[32],path[128],extension[16]; } installed[INSTALLED_LIMIT];
+static unsigned installed_count;
+static struct ui_rect menu;
 static struct {
     struct window windows[GUI_WINDOWS];
     uint32_t pixels[CANVAS_WIDTH*CANVAS_HEIGHT];
     uint64_t sequence;
     int focus,drag,x,y;
     unsigned buttons,opened,closed,peak;
-    bool resize,launcher,saving;
+    bool resize,launcher,saving,open_file;
     unsigned launcher_row;
+    char file[128];
+    unsigned file_bytes;
     char notice[32];
     char clipboard[GUI_CLIPBOARD_BYTES];
 } desktop;
 static const struct ui_rect screen={0,0,CANVAS_WIDTH,CANVAS_HEIGHT};
 static const struct ui_rect taskbar={0,WORK_HEIGHT,CANVAS_WIDTH,TASKBAR};
-static const struct ui_rect menu={CANVAS_WIDTH-124,WORK_HEIGHT-LAUNCH_ROWS*LAUNCH_ROW,124,LAUNCH_ROWS*LAUNCH_ROW};
 static const struct ui_rect notice_area={0,0,CANVAS_WIDTH,16};
 
 static int clamp(int n,int min,int max) { return n<min ? min : n>max ? max : n; }
 static unsigned count_windows(void);
+static unsigned launch_rows(void) { return APPLICATIONS+installed_count+1; }
+
+static void refresh_launcher(void)
+{
+    char table[768]={0};
+    int64_t fd=uos_open("/proc/desktop-apps",UOS_READ);
+    size_t at=0;
+    if (fd>=0) {
+        while (at<sizeof(table)-1) {
+            size_t available=sizeof(table)-1-at;
+            int64_t n=uos_read((uint64_t)fd,table+at,available>512 ? 512 : available);
+            if (n<=0) { break; }
+            at+=(size_t)n;
+        }
+        (void)uos_close((uint64_t)fd);
+    }
+    installed_count=0;
+    for (char *line=table;*line && installed_count<INSTALLED_LIMIT;) {
+        char *end=strchr(line,'\n');
+        if (!end) { break; }
+        *end=0;
+        char *path=strchr(line,' ');
+        char *ext=path ? strchr(path+1,' ') : NULL;
+        if (path && ext) {
+            *path++=0;*ext++=0;
+            unsigned i=installed_count;
+            if (strlen(line)<sizeof(installed[i].name) && strlen(path)<sizeof(installed[i].path) &&
+                strlen(ext)<sizeof(installed[i].extension)) {
+                strcpy(installed[i].name,line);strcpy(installed[i].path,path);
+                strcpy(installed[i].extension,ext);++installed_count;
+            }
+        }
+        line=end+1;
+    }
+    int height=(int)launch_rows()*LAUNCH_ROW;
+    menu=(struct ui_rect){CANVAS_WIDTH-124,WORK_HEIGHT-height,124,height};
+    if (desktop.launcher_row>=launch_rows()) { desktop.launcher_row=0; }
+}
 
 static bool workspace_row(char *line)
 {
@@ -150,33 +192,61 @@ static void workspace_save(bool live_only)
     desktop.saving=uos_replace(workspace.path,data,used)==(int64_t)used && !uos_sync();
 }
 
-static void launcher_select(void)
+static void launch_command(const char *command,const char *name,const char *file)
 {
-    desktop.launcher=false;
-    if (desktop.launcher_row==APPLICATIONS) {
-        desktop.saving=false;
-        workspace_save(true);
-        strcpy(desktop.notice,desktop.saving ? "Workspace saved" : "Workspace save failed");
-        return;
-    }
     unsigned slot=0;
     while (slot<workspace.count && workspace.entries[slot].pid>0) { ++slot; }
     if (slot==GUI_WINDOWS || count_windows()==GUI_WINDOWS) {
         strcpy(desktop.notice,"Close a window first");return;
     }
-    const char *command=applications[desktop.launcher_row].command;
     struct app_args args;
     if (!app_args_parse(command,&args)) { return; }
+    if (file) {
+        size_t bytes=strlen(file)+1;
+        if (args.count==APP_ARG_LIMIT || bytes>sizeof(args.bytes)-args.used) { return; }
+        args.offset[args.count++]=args.used;memcpy(args.bytes+args.used,file,bytes);args.used+=(unsigned)bytes;
+    }
     int64_t pid=uos_spawn_ex(&args,240,NULL,0);
     if (pid<=0) {
-        snprintf(desktop.notice,sizeof(desktop.notice),"Missing %s",applications[desktop.launcher_row].name);
+        snprintf(desktop.notice,sizeof(desktop.notice),"Missing %.18s",name);
         return;
     }
+    if (file) { return; }
     if (slot==workspace.count) { ++workspace.count; }
     workspace.entries[slot]=(struct workspace_entry){
         .rect={10+(int)slot*34,10+(int)slot*24,118,74},.pid=pid,.order=++desktop.sequence,.enrolled=true
     };
     strcpy(workspace.entries[slot].command,command);
+}
+static void launcher_select(void)
+{
+    desktop.launcher=false;
+    unsigned row=desktop.launcher_row;
+    if (row==launch_rows()-1) {
+        desktop.saving=false;workspace_save(true);
+        strcpy(desktop.notice,desktop.saving ? "Workspace saved" : "Workspace save failed");
+    } else if (row<APPLICATIONS) { launch_command(applications[row].command,applications[row].name,NULL); }
+    else { launch_command(installed[row-APPLICATIONS].path,installed[row-APPLICATIONS].name,NULL); }
+}
+static void open_association(void)
+{
+    desktop.open_file=false;
+    const char *extension=NULL;
+    struct uos_entry entry;
+    if (desktop.file[0]!='/') { strcpy(desktop.notice,"Enter an absolute path");return; }
+    for (const char *p=desktop.file;*p;++p) {
+        if (*p=='/') { extension=NULL; }
+        else if (*p=='.') { extension=p; }
+    }
+    if (extension && !uos_stat(desktop.file,&entry) && entry.type==UOS_FILE) {
+        refresh_launcher();
+        for (unsigned i=0;i<installed_count;++i) {
+            if (!strcmp(extension,installed[i].extension)) {
+                launch_command(installed[i].path,installed[i].name,desktop.file);return;
+            }
+        }
+    }
+    strcpy(desktop.notice,"No installed file handler");
 }
 static void reply(unsigned socket,const char *peer,struct gui_message *body)
 {
@@ -269,11 +339,16 @@ static bool render(int canvas,struct ui_rect damage)
             }
             if (desktop.launcher && ui_contains(menu,x,y)) {
                 unsigned row=(unsigned)(y-menu.y)/LAUNCH_ROW;
-                const char *label=row==APPLICATIONS ? "Save workspace" : applications[row].name;
+                const char *label=row==launch_rows()-1 ? "Save workspace" :
+                    row<APPLICATIONS ? applications[row].name : installed[row-APPLICATIONS].name;
                 pixel=glyph(label,x-menu.x-5,(y-menu.y)%LAUNCH_ROW-3) ? 0xffffffff :
                     row==desktop.launcher_row ? 0xff28569a : 0xff243044;
             }
-            if (*desktop.notice && y<notice_area.h) {
+            if (desktop.open_file && y<32) {
+                const char *line=y<16 ? "Open file: enter absolute path" :
+                    desktop.file+(desktop.file_bytes>30 ? desktop.file_bytes-30 : 0);
+                pixel=glyph(line,x-4,y%16-4) ? 0xffffffff : 0xff28569a;
+            } else if (*desktop.notice && y<notice_area.h) {
                 pixel=glyph(desktop.notice,x-4,y-4) || glyph("x",x-CANVAS_WIDTH+12,y-4) ?
                     0xffffffff : 0xff694626;
             }
@@ -389,17 +464,31 @@ static bool input(unsigned socket,int canvas,struct canvas_input event)
     bool repaint=false;
     if (event.kind==CANVAS_KEY) {
         int key=event.key;
+        if (key==15 && !desktop.open_file) {
+            desktop.open_file=true;desktop.file_bytes=0;desktop.file[0]=0;desktop.launcher=false;
+            return render(canvas,screen);
+        }
+        if (desktop.open_file) {
+            if (key==27) { desktop.open_file=false; }
+            else if (key=='\n' || key=='\r') { open_association(); }
+            else if ((key==8 || key==127) && desktop.file_bytes) { desktop.file[--desktop.file_bytes]=0; }
+            else if (key>=32 && key<127 && desktop.file_bytes+1<sizeof(desktop.file)) {
+                desktop.file[desktop.file_bytes++]=(char)key;desktop.file[desktop.file_bytes]=0;
+            }
+            return render(canvas,(struct ui_rect){0,0,CANVAS_WIDTH,32});
+        }
         if (*desktop.notice && (key==27 || key=='\n' || key=='\r')) {
             desktop.notice[0]=0;return render(canvas,notice_area);
         }
         if (key==12 || (desktop.launcher && key==27)) {
             desktop.launcher=!desktop.launcher;
+            if (desktop.launcher) { refresh_launcher(); }
             return render(canvas,menu) && render(canvas,taskbar);
         }
         if (desktop.launcher) {
             if (key==UOS_KEY_UP || key==UOS_KEY_DOWN || key=='\t') {
-                unsigned offset=key==UOS_KEY_UP ? LAUNCH_ROWS-1 : 1;
-                desktop.launcher_row=(desktop.launcher_row+offset)%LAUNCH_ROWS;
+                unsigned rows=launch_rows(),offset=key==UOS_KEY_UP ? rows-1 : 1;
+                desktop.launcher_row=(desktop.launcher_row+offset)%rows;
                 return render(canvas,menu);
             }
             if (key=='\n' || key=='\r' || key==' ') {
@@ -428,11 +517,18 @@ static bool input(unsigned socket,int canvas,struct canvas_input event)
     if (event.kind==CANVAS_POINTER) {
         bool pressed=(event.buttons&1)!=0;
         bool pushed=pressed && !(desktop.buttons&1);
+        if (desktop.open_file) {
+            desktop.buttons=event.buttons;
+            if (!pushed || event.y<32) { return true; }
+            desktop.open_file=false;
+            return render(canvas,(struct ui_rect){0,0,CANVAS_WIDTH,32});
+        }
         if (pushed && *desktop.notice && ui_contains(notice_area,event.x,event.y)) {
             desktop.notice[0]=0;desktop.buttons=event.buttons;return render(canvas,notice_area);
         }
         if (pushed && event.y>=WORK_HEIGHT && event.x>=CANVAS_WIDTH-LAUNCH_WIDTH) {
             desktop.launcher=!desktop.launcher;desktop.buttons=event.buttons;
+            if (desktop.launcher) { refresh_launcher(); }
             return render(canvas,menu) && render(canvas,taskbar);
         }
         if (desktop.launcher) {

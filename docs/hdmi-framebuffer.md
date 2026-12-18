@@ -165,6 +165,13 @@ absolute executable path with optional arguments. Moving, resizing, minimizing,
 or restoring a workspace window updates that record. Applications launched
 outside the workspace file open as ordinary windows.
 
+Ctrl+L opens the GUI launcher. Reopen it after installing or removing a
+signed package to refresh its entries. A package with a `main.elf` entry
+appears in the launcher. It can also ship a signed `desktop.txt` containing
+one suffix such as `.note`, with lowercase letters or digits and no newline.
+In the GUI compositor, press Ctrl+O, type the absolute path to an existing
+file, and press Enter to launch its handler with the file path as an argument.
+
 `edit --gui` and `imgview --gui` open the file chooser. Use the up and down
 arrows or on-screen arrows to browse, Left to go to the parent, Enter or OK to
 confirm, and Escape or X to cancel. In the editor, Ctrl+O opens the chooser,
@@ -180,6 +187,24 @@ QEMU can select ramfb dimensions with `ouros.ramfb=800x600` or
 Open **Files** on the taskbar to browse directories and preview
 ASCII text, PNG, and BMP. `desktop wallpaper PATH` loads a wallpaper and
 `desktop wallpaper off` restores the default background.
+
+- Ctrl+Shift+F opens **Files**. Press `/` and type to filter names in the
+  current directory. Enter finishes typing, Up and Down select a result,
+  and Left and Right change pages. Enter again opens the selected result.
+  Escape cancels the search and restores the previous file preview.
+- Ctrl+Shift+T opens **Control Center**. In **Task Manager**, select a
+  process with the arrow keys and press S to stop it. Tab reaches
+  **Services**, where R restarts a selected service and S stops it.
+  Process and service actions require the active desktop terminal's
+  account to have UID 0. Use `desktop login NAME` at the monitor to start
+  all four terminals under an ordinary account and enroll it for unlocking.
+- After creating a local account with `accountadd`, run `desktop lock-account NAME`
+  at the monitor to enroll it for this boot. Ctrl+Shift+L or **Lock session**
+  in **System Settings** locks the desktop. Enter the enrolled account's
+  password to resume the same session. The lock clears the clipboard and
+  withholds ordinary keyboard and pointer input.
+- Ctrl+Shift+Z toggles normal and 150% desktop labels. The terminal text
+  and contents drawn by individual applications retain their own sizes.
 
 `usbmouse`, `usbmouse auto`, `usbmouse <port>`, and `usbmouse off` control the
 boot-protocol pointer. Connect the mouse to a spare root port on the boot

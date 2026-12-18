@@ -13,6 +13,11 @@ int console_getc(void)
     qemu_audio_service();
 #endif
     int c=uart_getc();
+    if (c!=CONSOLE_NO_INPUT && fb_desktop_locked()) {
+        if (c=='\n' && previous_cr) { previous_cr=false;return CONSOLE_NO_INPUT; }
+        previous_cr=c=='\r';
+        (void)fb_desktop_key(c);return CONSOLE_NO_INPUT;
+    }
     if (c==CONSOLE_RX_ERROR) {
         damaged_line=true;
         previous_cr=false;

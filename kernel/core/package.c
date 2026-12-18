@@ -13,6 +13,7 @@
 #include "sha256.h"
 #include "trust_time.h"
 #include "vfs.h"
+#include "namespace.h"
 
 enum { NAMES=PACKAGE_NAME_BYTES, VERSIONS=PACKAGE_VERSION_BYTES, PATHS=PACKAGE_PATH_BYTES,
        FILES=PACKAGE_FILES, DEPS=PACKAGE_DEPS, ACTIVE=4, CATALOG=PACKAGE_RELEASES,
@@ -412,6 +413,38 @@ static enum fs_result verify_member(const char *path,const struct member *member
     }
     sha256_final(&sum,hash);
     return crypto_equal(hash,member->digest,32) ? FS_OK : FS_CORRUPT;
+}
+
+void package_desktop_entries(struct proc_output *out)
+{
+    struct registry state;
+    if (load_registry(&state)!=FS_OK) { return; }
+    for (unsigned i=0;i<ACTIVE;++i) {
+        const struct release *r=&state.apps[i];
+        if (!r->slot) { continue; }
+        const struct member *main=NULL,*association=NULL;
+        for (unsigned j=0;j<r->file_count;++j) {
+            if (same(r->files[j].name,"main.elf")) { main=&r->files[j]; }
+            if (same(r->files[j].name,"desktop.txt")) { association=&r->files[j]; }
+        }
+        if (!main) { continue; }
+        char path[RAMFS_PATH_MAX],ext[16]={0};
+        if (association) {
+            member_path(path,r,association->name);
+            size_t bytes=0;
+            if (association->bytes>=sizeof(ext) || verify_member(path,association)!=FS_OK ||
+                vfs_read(path,0,ext,sizeof(ext)-1,&bytes)!=FS_OK || bytes!=association->bytes ||
+                bytes<2 || ext[0]!='.') { continue; }
+            bool valid=true;
+            for (size_t j=1;j<bytes;++j) {
+                char c=ext[j];valid&=(c>='a' && c<='z') || (c>='0' && c<='9');
+            }
+            if (!valid) { continue; }
+        }
+        member_path(path,r,main->name);
+        proc_text(out,r->id.name);proc_text(out," ");proc_text(out,path);proc_text(out," ");
+        proc_text(out,ext[0] ? ext : "-");proc_text(out,"\n");
+    }
 }
 static enum fs_result verify_release(const struct release *r)
 {
