@@ -5,6 +5,7 @@ import unittest
 
 checker = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/pi5-release-proof.py"))
 verify, lifecycle = checker["verify"], checker["verify_lifecycle"]
+bind_uart = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/pi5-acceptance.py"))["bind_uart"]
 HASH = "1" * 64
 RELEASE = {"target": "pi5", "source": {"revision": "a" * 40, "working_tree_modified": True},
            "boot_kernels": {"1": HASH, "4": HASH}}
@@ -53,6 +54,18 @@ sentinel
 
 
 class ReleaseProofTest(unittest.TestCase):
+    def test_physical_capture_binds_board_slot_and_kernel(self):
+        capture = ("0.10 MESS: board: boardrev d04171 otp d04171\n" +
+                   CAPTURE.replace("> bootslot", "Firmware boot source: USB mass storage.\n> bootslot"))
+        self.assertEqual(bind_uart(capture, RELEASE, "d04171", 1),
+                         [{"partition": "4", "kernel_sha256": HASH}])
+        for changed in (capture.replace(HASH, "2"*64),
+                        capture.replace("boardrev d04171", "boardrev c04171"),
+                        capture.replace("source=firmware", "source=qemu-override"),
+                        capture.replace("Firmware boot source: USB mass storage.", "")):
+            with self.assertRaises(ValueError):
+                bind_uart(changed, RELEASE, "d04171", 1)
+
     def test_complete(self):
         self.assertEqual(verify(CAPTURE, RELEASE, "B", "1", "sentinel"), HASH)
 
@@ -102,6 +115,10 @@ class ReleaseProofTest(unittest.TestCase):
                    "> sync\nData cache flushed.\n> watchdog arm 10000\nWatchdog armed.\n> RP1_UART 0000001c00030000\n" +
                    boot(4, 0, "recovered active=B active_seq=2"))
         self.assertEqual(lifecycle(capture, RELEASE, "sentinel"), sentinel)
+        stamped = capture.replace("OurOS: AArch64 kernel booted",
+                                  "\n0.10 MESS: board: boardrev d04171 otp d04171\nOurOS: AArch64 kernel booted")
+        self.assertEqual([item["partition"] for item in bind_uart(stamped, RELEASE, "d04171", 5)],
+                         ["1", "4", "4", "1", "4"])
         for old, new in (("state=recovered", "state=steady"), (" source=firmware", " source=qemu-override"),
                          ("Watchdog armed.\n", "Watchdog armed.\n> reboot\n"),
                          (f"{sentinel}  /data/", f"{HASH}  /data/"), ("staged_seq=3", "staged_seq=2")):

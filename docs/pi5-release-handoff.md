@@ -1,7 +1,7 @@
 # Raspberry Pi 5 release handoff
 
-Use the [Pi 5 A/B handoff ZIP](../image_files/OurOS-Pi5-header-AB-physical-handoff.zip)
-and its [detached manifest](../image_files/OurOS-Pi5-header-AB-physical-handoff.manifest.json).
+Use the [current Pi 5 A/B candidate](../image_files/OurOS-Pi5-header-AB-kernel-soak.zip)
+and its [detached manifest](../image_files/OurOS-Pi5-header-AB-kernel-soak.manifest.json).
 The factory sequence below starts at slot A, sequence 1. Flashing replaces the USB drive's
 contents. If this is your only boot drive, back it up before flashing. Start
 the UART capture before powering on the Pi. Use a new log for each test and
@@ -11,6 +11,13 @@ enter monitor commands at the `>` prompt.
 New-Item -ItemType Directory -Force build/pi5-handoff | Out-Null
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/serial-console.ps1 -Port COM3 -Log build/pi5-handoff/ab.txt
 ```
+
+Before the first boot, read back the flashed USB drive through your disk
+imaging tool. Save exactly the first `payloads[release.disk].bytes` bytes
+as `flash-readback.img`. The manifest's disk member gives the expected
+image size, and the verifier checks the readback SHA-256 before accepting
+any UART evidence. Keep the same boot drive through the sequence. Record
+the firmware `boardrev` line before each boot banner.
 
 ## USB A/B cold boot, commit and watchdog fallback
 
@@ -30,7 +37,7 @@ In the shell, run these commands and substitute the current partition's
 Use the following PowerShell commands to generate both exact shell commands.
 
 ```powershell
-$manifestPath = 'image_files/OurOS-Pi5-header-AB-physical-handoff.manifest.json'
+$manifestPath = 'image_files/OurOS-Pi5-header-AB-kernel-soak.manifest.json'
 $release = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
 $partition = '1' # Use '4' for slot B.
 $sentinel = "ouros-release-acceptance-sentinel`n"
@@ -96,6 +103,11 @@ disk-imaging tool. A copy of its first 2 MiB is sufficient. Keep the MBR
 and partition bytes in the copy. Replay evidence and inspect the copy
 without repair or further replay.
 
+Run `bootslot` and the generated kernel SHA-256 command before the cut
+and again on the recovery boot. Close the shell before running the
+storage commands. Use the firmware-reported boot partition to select
+the expected kernel hash.
+
 ```powershell
 $compiler = '.dist/host-gcc15/mingw64/bin/gcc.exe'
 python scripts/verify-p2-platform.py sd build/pi5-handoff/sd-cut.txt build/pi5-handoff/sd-reboot.txt --disk build/pi5-handoff/sd-readback.img --host-compiler $compiler
@@ -112,17 +124,60 @@ after reconnect. Use `usbkbd` for the keyboard and `usbmouse` for the mouse.
 Type `echo usb-keyboard-reconnected` on the USB keyboard. Move and click
 with the mouse while recording the display. Record wheel behavior if the
 mouse reports a wheel in boot protocol. Finish with
-`desktop stats`, `desktop off` and `datacheck`.
+`desktop stats`, `desktop off`, `storagetest` and `datacheck`.
+Record the same `bootslot` and kernel SHA-256 checks as for the spare-media
+test. Include a window resize and a successful mouse click after reconnect
+in the video.
 
 ```powershell
 python scripts/verify-p2-platform.py hdmi build/pi5-handoff/hdmi.txt --visual build/pi5-handoff/hdmi.mp4
 ```
 
 Review the video for 1080p output, visible pointer and keyboard interaction,
-and redraw after reconnect. The replay tool checks the UART and verifies
-that the visual file exists. Save the original evidence with the manifest
-revision and image hash before updating the proof index.
+a resized window, and redraw after reconnect. Pass `--reviewed-resize`
+only after reviewing the recording. The verifier checks the UART and
+hashes the recording. Visual behavior requires the review.
+
+## Bind the capture to the release
+
+Pass the actual firmware board revision and list the attached devices.
+This example uses microSD. For NVMe use `--medium nvme` and the NVMe logs
+and readback. Scenario arguments can be added as tests finish. The report
+identifies any pending checks and the process returns failure while the
+physical suite is incomplete.
+
+```powershell
+$base = 'image_files/OurOS-Pi5-header-AB-kernel-soak'
+$capture = 'build/pi5-handoff'
+$compiler = '.dist/host-gcc15/mingw64/bin/gcc.exe'
+python scripts/pi5-acceptance.py physical "$base.zip" "$base.manifest.json" `
+  --report "$capture/physical.json" --flash-readback "$capture/flash-readback.img" `
+  --board-revision d04171 --peripheral 'USB boot drive, keyboard, mouse, HDMI display, spare microSD' `
+  --ab "$capture/ab.txt" --medium sd --device 'Replace with spare-card model and capacity' `
+  --cut "$capture/sd-cut.txt" --reboot "$capture/sd-reboot.txt" --spare-image "$capture/sd-readback.img" `
+  --hdmi "$capture/hdmi.txt" --visual "$capture/hdmi.mp4" --reviewed-resize --host-compiler $compiler
+```
+
 ## Release qualification
+
+The clean-directory replay checks the transported ZIP and sidecar, checks
+the factory partition layout, and verifies an exact OurFS v7 backup restore.
+An optional AArch64 QEMU test kernel exercises the signed installer and
+recovery sequence against a disposable copy of the release. The replay
+uses its own report and leaves the original archive intact.
+
+```powershell
+python -E -s scripts/pi5-acceptance.py replay "$base.zip" "$base.manifest.json" `
+  --host-compiler $compiler --qemu-kernel build/handoff-test/kernel.bin `
+  --report "$capture/replay.json"
+```
+
+The current candidate targets Pi 5 with the header UART and USB boot.
+The local clean-directory replay passed archive verification, backup
+restore and signed installation in QEMU. Physical release qualification
+remains pending the cold boot, watchdog fallback, spare-media and HDMI
+captures. The replay was on the same Windows host in a new directory.
+The other architecture archives require their own matching release set.
 
 The CI summary publishes `qualification.json` with per-target correctness,
 latency samples, exact compiler and linker versions, filesystem features,
