@@ -503,3 +503,45 @@ The `uos_clone` runtime wrapper selects the shared address space,
 descriptor table and thread group explicitly.
 The `Threads` QEMU suite exercises shared mappings, thread identities,
 FP/SIMD contexts, stack guards, joined faults and owner teardown.
+## Four-core I/O and resource qualification
+
+VFS worker operations may take a cursor lock followed by a namespace
+lock. Local stream queues use an independent socket lock. A worker
+must return to the syscall broker before switching between these
+paths. Debug builds diagnose an inversion with both lock names.
+`iolockcheck` deliberately attempts the inverted acquisition.
+
+Resource groups charge each address space for its resident and swapped
+mappings, page tables and process context. A fork adds a mapping charge
+even when a copy-on-write page shares its backing with the parent.
+Queued asynchronous I/O charges pins to the submitting task and each
+ancestor group until completion or cancellation. The
+`UOS_CGROUP_VM_INFO` query reports resident and swapped mmap entries,
+unique resident mmap backing within the subtree, pins, total charged
+pages, and evictions for the subtree's requests. Unique backing excludes
+the page tables and legacy image. Shared backing across sibling groups
+can appear in both reports.
+
+Proactive reclaim tries at most one eviction on the first touch of an
+anonymous page within the requesting group's address spaces. Swap-in
+does not proactively evict another page. If an allocation cannot get a
+physical page, it may reclaim outside the group. Reclaim never
+discounts the requester's mapping charge.
+
+`smpio` reports block and network dispatch separately. Each device class
+rotates through eligible workers. The boot CPU handles a completion when
+there are no eligible workers. Tests run concurrent writeback and TCP,
+park one worker, reconcile completion counts on the others, and retain
+128 idle and loaded shell-latency samples. The Windows TCG gate uses
+fixed 25 ms p50, 50 ms p95, and 75 ms p99 ceilings with all workers
+online. The parked case checks completion ownership and reports its
+latency separately. Reports compare the percentiles with idle and a matching earlier
+loaded run. Slow samples record
+which worker phases overlap them. Overlap is evidence of concurrent
+work and does not establish the cause of a stall by itself.
+
+The Windows userland gate runs `scripts/test-kernel-soak.py` after the
+pressure suite. It warms the guest, then checks exact resource baselines
+after each cycle of supervised TCP restarts, subprocess failures, forks
+and mapping teardown. An unexpected change fails the gate and retains the
+per-cycle resource report, UART and available flight trace.

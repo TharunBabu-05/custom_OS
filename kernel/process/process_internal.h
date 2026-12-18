@@ -166,7 +166,7 @@ struct resource_group {
     struct page_budget memory;
     struct uos_cgroup_limits limits;
     struct uos_cgroup_io_info io;
-    uint64_t period,quota,start,used,reserved,proc_total,throttled;
+    uint64_t period,quota,start,used,reserved,proc_total,throttled,reclaimed;
     unsigned refs,depth;
     bool exhausted;
 };
@@ -508,6 +508,7 @@ bool proc_resize_charge(struct process *p,unsigned pages);
 unsigned proc_image_charge(unsigned pages,const struct user_tables *tables,const struct user_vm_space *vm);
 
 bool proc_charge_image(struct process *p,unsigned pages,const struct user_tables *tables);
+void proc_group_vm_info(const struct resource_group *,struct uos_cgroup_vm_info *);
 
 void proc_poll_close(struct process *p);
 void proc_ring_drop(struct process *p);

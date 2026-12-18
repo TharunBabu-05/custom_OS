@@ -306,6 +306,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-io-pressure.py $image --only mixed --baseline build/handoff-test/io-pressure-baseline/mixed-load.json --output build/handoff-test/io-pressure-repeat
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-kernel-soak.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-memory.py --only vm --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-memory.py --only pan --image $image
@@ -441,6 +443,7 @@ jobs:
             build/handoff-test/smp-lifecycle.log
             build/handoff-test/io-pressure-*/*.log
             build/handoff-test/io-pressure-*/mixed-load.json
+            build/handoff-test/kernel-soak/
             build/handoff-test/ssh-interop/*.log
             build/handoff-test/network-services/*.log
             build/handoff-test/network-services/*.pcap

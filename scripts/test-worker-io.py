@@ -51,7 +51,9 @@ def run(kernel, disk, log, check_locks=False):
         guest.expect("irqinit", "GICv2 initialization: ok")
         guest.expect("timerstart", "Periodic physical timer started")
         if check_locks:
-            guest.expect("iolockcheck", "PASS: I/O lock inversion and blocking context diagnosed")
+            guest.send("iolockcheck")
+            guest.wait("Lock diagnostic: I/O inversion held=socket queue requested=VFS cursor")
+            guest.wait("PASS: I/O lock inversion and blocking context diagnosed")
         guest.expect("rngtest", "PASS: virtio-rng supplied an entropy sample")
         guest.expect("appterm 5 /boot/TMRCHK.ELF", "App resources restored")
         baseline = guest.expect("meminfo", r"managed_pages=\d+ free_pages=\d+ allocated_pages=\d+")[0]
@@ -96,6 +98,11 @@ def run(kernel, disk, log, check_locks=False):
             if (kind == "block" and not all(counts)) or not any(counts):
                 raise RuntimeError(f"Insufficient {kind} completion dispatch to workers")
         guest.wait(r"VirtIO worker peak ticks=([1-9]\d*) counter_hz=\d+")
+        unexpected = [line for line in guest.lines if "Lock diagnostic:" in line and
+                      not (check_locks and ("held=socket queue requested=VFS cursor" in line or
+                                           "blocking with an IRQ-safe lock held" in line))]
+        if unexpected:
+            raise RuntimeError(f"Unexpected lock diagnostic: {unexpected}")
         guest.expect("qnet down", "virtio-net stopped")
         guest.expect("smppark", "Secondary CPUs parked=3")
         guest.expect("smpstart", "Secondary CPUs online=3")

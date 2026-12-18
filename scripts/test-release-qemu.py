@@ -27,7 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ReleaseGuest:
     def __init__(self, qemu, kernel, disk, port, log, *, nvme_disk=None, append="ouros.startup=monitor ouros.bootslot=auto",
-                 command=None, block_debug=None, smp=1, network_args=None, extra_forwards=(), serial_socket=False):
+                 command=None, block_debug=None, smp=1, network_args=None, extra_forwards=(), serial_socket=False,
+                 virtio_storage=False):
         self.log = log
         self.booting = True
         self.output = queue.Queue()
@@ -45,10 +46,12 @@ class ReleaseGuest:
                 "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device",
                 "-device", "virtio-net-device,netdev=lan",
                 "-netdev", network,
-                "-device", "qemu-xhci,id=xhci,p3=0",
                 "-drive", f"file={backing},if=none,format=raw,id=disk",
-                "-device", "usb-storage,bus=xhci.0,drive=disk",
             ]
+            if virtio_storage:
+                command.extend(["-device", "virtio-blk-device,drive=disk"])
+            else:
+                command.extend(["-device", "qemu-xhci,id=xhci,p3=0", "-device", "usb-storage,bus=xhci.0,drive=disk"])
             if network_args:
                 command.extend(network_args)
         if nvme_disk is not None:

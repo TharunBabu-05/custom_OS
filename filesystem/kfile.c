@@ -586,40 +586,13 @@ bool kfile_regular(uint64_t owner,uint64_t handle)
 }
 #if defined(__aarch64__) && !__STDC_HOSTED__
 static struct smp_lock cursor_locks[TABLE_LIMIT];
-/* Each slot is written by its own CPU. EL1 IRQ handlers never take these locks. */
-static enum io_lock_rank io_rank[SMP_LOCK_SLOTS];
 static enum io_lock_rank cursor_previous[SMP_LOCK_SLOTS];
 static struct smp_lock namespace_lock;
-
-static bool ordered_enter(struct smp_lock *lock,enum io_lock_rank rank,enum io_lock_rank *previous)
-{
-    unsigned cpu=smp_current_slot();
-    if (!io_lock_enter(&io_rank[cpu],rank,previous)) {
-#ifdef OUROS_DEBUG_MEMORY
-        console_write("Lock diagnostic: VFS rank inversion.\n");
-#endif
-        return false;
-    }
-    if (smp_lock_acquire(lock,cpu,timer_ticks(),timer_frequency()/10000)) { return true; }
-    (void)io_lock_leave(&io_rank[cpu],rank,*previous);
-    return false;
-}
-
-static void ordered_leave(struct smp_lock *lock,enum io_lock_rank rank,enum io_lock_rank previous)
-{
-    unsigned cpu=smp_current_slot();
-    smp_lock_release(lock,cpu);
-    if (!io_lock_leave(&io_rank[cpu],rank,previous)) {
-#ifdef OUROS_DEBUG_MEMORY
-        console_write("Lock diagnostic: VFS release order violation.\n");
-#endif
-    }
-}
 #endif
 static bool cursor_enter(const struct description *file)
 {
 #if defined(__aarch64__) && !__STDC_HOSTED__
-    return ordered_enter(&cursor_locks[file->slot],IO_CURSOR,&cursor_previous[smp_current_slot()]);
+    return smp_io_lock_acquire(&cursor_locks[file->slot],IO_CURSOR,&cursor_previous[smp_current_slot()]);
 #else
     (void)file;
     return true;
@@ -628,7 +601,7 @@ static bool cursor_enter(const struct description *file)
 static void cursor_leave(const struct description *file)
 {
 #if defined(__aarch64__) && !__STDC_HOSTED__
-    ordered_leave(&cursor_locks[file->slot],IO_CURSOR,cursor_previous[smp_current_slot()]);
+    smp_io_lock_release(&cursor_locks[file->slot],IO_CURSOR,cursor_previous[smp_current_slot()]);
 #else
     (void)file;
 #endif
@@ -638,7 +611,7 @@ static bool namespace_enter(unsigned *prior)
 {
 #if defined(__aarch64__) && !__STDC_HOSTED__
     enum io_lock_rank saved;
-    if (!ordered_enter(&namespace_lock,IO_NAMESPACE,&saved)) { return false; }
+    if (!smp_io_lock_acquire(&namespace_lock,IO_NAMESPACE,&saved)) { return false; }
     *prior=saved;
 #else
     *prior=0;
@@ -649,7 +622,7 @@ static bool namespace_enter(unsigned *prior)
 static void namespace_leave(unsigned prior)
 {
 #if defined(__aarch64__) && !__STDC_HOSTED__
-    ordered_leave(&namespace_lock,IO_NAMESPACE,(enum io_lock_rank)prior);
+    smp_io_lock_release(&namespace_lock,IO_NAMESPACE,(enum io_lock_rank)prior);
 #else
     (void)prior;
 #endif

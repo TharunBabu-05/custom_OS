@@ -1,12 +1,13 @@
 #include "process_internal.h"
 
-static bool reclaim_page(struct process *requester,uint64_t address);
+static bool reclaim_page(struct process *requester,uint64_t address,bool global);
 
 static bool oom_reap(struct process *requester);
 
 static bool vm_fault_in(struct process *p,uint64_t first,uint64_t last);
 static unsigned proc_vm_low=24,proc_vm_high=32;
 static uint64_t proc_vm_pressure_events,proc_vm_evictions;
+static bool proc_vm_reclaiming;
 
 static struct page_budget *process_budget(const struct process *p)
 { return p->slot<SERVICE_SLOT_BASE ? &proc_foreground_budget : &proc_service_budget; }
@@ -33,6 +34,30 @@ unsigned proc_image_charge(unsigned pages,const struct user_tables *tables,const
 bool proc_charge_image(struct process *p,unsigned pages,const struct user_tables *tables)
 {
     return proc_resize_charge(p,proc_image_charge(pages,tables,&p->vm)+p->io_page_charge);
+}
+
+static bool belongs_to(const struct process *p,const struct resource_group *group)
+{
+    const struct resource_group *branch=p->group;
+    while (branch && branch!=group) { branch=branch->parent; }
+    return group ? branch!=NULL : p->group==NULL;
+}
+
+/* The syscall broker has quiesced every worker before walking address spaces. */
+void proc_group_vm_info(const struct resource_group *group,struct uos_cgroup_vm_info *info)
+{
+    *info=(struct uos_cgroup_vm_info){.charged=group->memory.used,
+        .pinned=group->io.pinned_pages,.reclaimed=group->reclaimed};
+    for (const struct process *p=proc_tasks;p;p=p->next) {
+        if (p->thread_stack || !belongs_to(p,group)) { continue; }
+        info->resident+=p->vm.resident;
+        info->swapped+=p->vm.swapped;
+        info->unique+=user_vm_mark_owned(&p->vm,true)-p->vm.table_pages;
+    }
+    for (const struct process *p=proc_tasks;p;p=p->next) {
+        if (!p->thread_stack && belongs_to(p,group)) { (void)user_vm_mark_owned(&p->vm,false); }
+    }
+    info->mappings=info->resident+info->swapped;
 }
 
 static unsigned available_budget(const struct process *p)
@@ -72,18 +97,20 @@ bool proc_image_executable(const struct process *p,uint64_t address)
 enum user_vm_fault_result proc_general_fault(struct process *p,uint64_t va,bool write,bool reclaim)
 {
     struct process *space=proc_address_space(p);
-    if (reclaim && page_swap_available() &&
-        !user_vm_lookup(&space->vm,va,&(struct user_translation){0})) {
+    if (reclaim && page_swap_available() && user_vm_new_anon_page(&space->vm,va,write)) {
         uint64_t free=pages_stats().free_pages;
-        if (free<proc_vm_low) {
+        if (free<proc_vm_low) { proc_vm_reclaiming=true; }
+        else if (free>=proc_vm_high) { proc_vm_reclaiming=false; }
+        if (proc_vm_reclaiming) {
             ++proc_vm_pressure_events;
-            for (unsigned i=0;i<4 && free<proc_vm_high && reclaim_page(space,va);++i) {
-                free=pages_stats().free_pages;
-            }
+            /* Bound proactive work on this fault. Subsequent faults continue
+             * reclaiming while memory stays under the pressure watermark. */
+            (void)reclaim_page(space,va,false);
         }
     }
     enum user_vm_fault_result result=user_vm_fault(&space->vm,space->tables.root.entries,space->asid,va,write,available_budget(space));
-    while (result==USER_VM_FAULT_NO_PAGES && reclaim && reclaim_page(space,va)) {
+    while (result==USER_VM_FAULT_NO_PAGES && reclaim &&
+           (reclaim_page(space,va,false) || reclaim_page(space,va,true))) {
         result=user_vm_fault(&space->vm,space->tables.root.entries,space->asid,va,write,available_budget(space));
     }
     if (result==USER_VM_FAULT_NO_PAGES && reclaim && oom_reap(p)) {
@@ -450,24 +477,29 @@ bool proc_stop_for_oom(struct process *p)
     return clean;
 }
 
-static bool reclaim_page(struct process *requester,uint64_t address)
+static bool reclaim_page(struct process *requester,uint64_t address,bool global)
 {
     /* First prefer inactive pages of other address spaces. If scanning
      * clears access flags, give active pages one more pass before OOM. */
     for (unsigned pass=0;pass<3;++pass) {
         for (unsigned i=0;i<proc_scheduled_slots();++i) {
             struct process *p=proc_task_at(proc_scheduled_slot(i));
-            if (!p || p==requester || !proc_live(p) || p->thread_stack) { continue; }
-            if (user_vm_reclaim(&p->vm,p->asid,0,pass==1)) { ++proc_vm_evictions;return true; }
+            if (!p || p==requester || !proc_live(p) || p->thread_stack ||
+                belongs_to(p,requester->group)==global) { continue; }
+            if (user_vm_reclaim(&p->vm,p->asid,0,pass==1)) { goto reclaimed; }
         }
-        if (user_vm_reclaim(&requester->vm,requester->asid,address,pass==1)) { ++proc_vm_evictions;return true; }
+        if (!global && user_vm_reclaim(&requester->vm,requester->asid,address,pass==1)) { goto reclaimed; }
     }
     return false;
+reclaimed:
+    ++proc_vm_evictions;
+    for (struct resource_group *g=requester->group;g;g=g->parent) { ++g->reclaimed; }
+    return true;
 }
 
 void process_vm_pressure(unsigned low,unsigned high)
 {
-    if (high) { proc_vm_low=low;proc_vm_high=high; }
+    if (high) { proc_vm_low=low;proc_vm_high=high;proc_vm_reclaiming=false; }
     struct user_vm_usage usage={0};
     uint64_t pinned=0;
     for (struct process *p=proc_tasks;p;p=p->next) {

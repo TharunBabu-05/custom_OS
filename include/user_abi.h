@@ -193,8 +193,10 @@ enum {
 };
 /* abi-v1:filters:end */
 struct uos_syscall_filter { uint8_t rule[UOS_SYS_LAST+1]; };
-enum { UOS_CGROUP_CREATE=1,UOS_CGROUP_INFO=2,UOS_CGROUP_CANCEL_IO=3,UOS_CGROUP_IO_INFO=4 };
+enum { UOS_CGROUP_CREATE=1,UOS_CGROUP_INFO=2,UOS_CGROUP_CANCEL_IO=3,UOS_CGROUP_IO_INFO=4,
+       UOS_CGROUP_VM_INFO=5 };
 struct uos_cgroup_io_info { uint64_t pinned_pages,peak_pinned_pages,pin_refusals; };
+struct uos_cgroup_vm_info { uint64_t mappings,resident,unique,swapped,pinned,charged,reclaimed; };
 struct uos_cgroup_limits { uint32_t pages,quota_us,period_us,reserved; };
 struct uos_cgroup_info {
     struct uos_cgroup_limits limits;

@@ -484,8 +484,8 @@ bool local_socket_slice_io(uint64_t token,void *data,size_t bytes,bool reading,i
     static struct smp_lock locks[16];
     uint64_t queue_owner=reading ? socket->token : socket->peer->token;
     struct smp_lock *lock=&locks[queue_owner%(sizeof(locks)/sizeof(*locks))];
-    unsigned cpu=smp_current_slot();
-    if (!smp_lock_acquire(lock,cpu,timer_ticks(),timer_frequency()/10000)) { return false; }
+    enum io_lock_rank previous;
+    if (!smp_io_lock_acquire(lock,IO_SOCKET,&previous)) { return false; }
 #endif
     bool local=true;
     if (reading) {
@@ -502,7 +502,7 @@ bool local_socket_slice_io(uint64_t token,void *data,size_t bytes,bool reading,i
         *result=local_socket_send(token,&(struct local_packet){.data=data,.bytes=(unsigned)bytes});
     }
 #if defined(__aarch64__) && !__STDC_HOSTED__
-    smp_lock_release(lock,cpu);
+    smp_io_lock_release(lock,IO_SOCKET,previous);
 #endif
     return local;
 }

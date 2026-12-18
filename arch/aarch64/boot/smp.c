@@ -1048,17 +1048,36 @@ void smp_hv_round(const smp_hv_fn *lanes,void *const *contexts,unsigned worker_m
 }
 
 static uint64_t io_batches[SMP_IO_KINDS][SMP_WORKER_LIMIT],io_batch_peak;
-static unsigned io_next;
+static uint64_t io_fallback[SMP_IO_KINDS];
+static unsigned io_next[SMP_IO_KINDS];
+
+struct io_job { smp_hv_fn complete;void *context;unsigned expected,calls;bool executed; };
+
+static void finish_io(unsigned cpu,void *context)
+{
+    struct io_job *job=context;
+    if (job->calls++ || cpu!=job->expected) { return; }
+    job->executed=true;
+    job->complete(cpu,job->context);
+}
 
 bool smp_io_complete(enum smp_io_kind kind,smp_hv_fn complete,void *context)
 {
     unsigned mask;
-    if ((unsigned)kind>=SMP_IO_KINDS || !complete || smp_current_worker() || !smp_user_workers(&mask)) { return false; }
-    unsigned slot=io_next;
+    if ((unsigned)kind>=SMP_IO_KINDS || !complete || smp_current_worker()) { return false; }
+    if (!smp_user_workers(&mask)) { ++io_fallback[kind];return false; }
+    unsigned slot=io_next[kind];
     while (!(mask&(1u<<slot))) { slot=(slot+1)%SMP_WORKER_LIMIT; }
-    io_next=(slot+1)%SMP_WORKER_LIMIT;
+    io_next[kind]=(slot+1)%SMP_WORKER_LIMIT;
     uint64_t begin=timer_ticks();
-    smp_hv_round(&complete,&context,1u<<slot,NULL,NULL);
+    struct io_job job={.complete=complete,.context=context,.expected=slot};
+    smp_hv_fn callback=finish_io;
+    void *argument=&job;
+    smp_hv_round(&callback,&argument,1u<<slot,NULL,NULL);
+    if (job.calls!=1 || !job.executed) {
+        console_write("FATAL: invalid VirtIO completion ownership. Reboot.\n");
+        cpu_halt();
+    }
     uint64_t elapsed=timer_ticks()-begin;
     if (elapsed>io_batch_peak) { io_batch_peak=elapsed; }
     ++io_batches[kind][slot];
@@ -1073,7 +1092,7 @@ static void io_completion_info(void)
         for (unsigned slot=0;slot<SMP_WORKER_LIMIT;++slot) {
             console_write(" cpu");console_u64(slot+1);console_write("=");console_u64(io_batches[kind][slot]);
         }
-        console_write("\n");
+        console_write(" boot=");console_u64(io_fallback[kind]);console_write("\n");
     }
     console_write("VirtIO worker peak ticks=");console_u64(io_batch_peak);
     console_write(" counter_hz=");console_u64(timer_frequency());console_write("\n");

@@ -229,6 +229,8 @@ static inline int64_t uos_cgroup_cancel_io(void)
 { return uos_call2(UOS_SYS_CGROUP,UOS_CGROUP_CANCEL_IO,0); }
 static inline int64_t uos_cgroup_io_info(struct uos_cgroup_io_info *info)
 { return uos_call4(UOS_SYS_CGROUP,UOS_CGROUP_IO_INFO,(uintptr_t)info,sizeof(*info),0); }
+static inline int64_t uos_cgroup_vm_info(struct uos_cgroup_vm_info *info)
+{ return uos_call4(UOS_SYS_CGROUP,UOS_CGROUP_VM_INFO,(uintptr_t)info,sizeof(*info),0); }
 static inline int64_t uos_ipc_send(const struct uos_message *message,unsigned wait_ms)
 { return uos_call2(UOS_SYS_IPC_SEND,(uintptr_t)message,wait_ms); }
 static inline int64_t uos_ipc_recv(uint64_t peer,struct uos_message *message,unsigned wait_ms)

@@ -1,6 +1,7 @@
 #ifndef OS_SMP_LOCK_H
 #define OS_SMP_LOCK_H
 #include "smp.h"
+#include "io_lock_order.h"
 #include <stdint.h>
 
 enum { SMP_LOCK_SLOTS=SMP_WORKER_LIMIT+1, SMP_LOCK_BOOT=SMP_WORKER_LIMIT };
@@ -19,6 +20,8 @@ bool smp_lock_idle(const struct smp_lock *);
  * use it. Returns false and keeps the bakery path when the lock is busy. */
 bool smp_lock_bind_atomic(struct smp_lock *,uint32_t *word);
 bool smp_lock_atomic(const struct smp_lock *);
+bool smp_io_lock_acquire(struct smp_lock *,enum io_lock_rank,enum io_lock_rank *);
+void smp_io_lock_release(struct smp_lock *,enum io_lock_rank,enum io_lock_rank previous);
 #ifdef OUROS_DEBUG_MEMORY
 bool smp_lock_may_block(unsigned slot);
 bool smp_lock_debug_command(const char *line);

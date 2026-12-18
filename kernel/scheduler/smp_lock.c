@@ -2,10 +2,17 @@
 #include "smp_lock.h"
 #ifdef OUROS_DEBUG_MEMORY
 #include "console.h"
-#include "io_lock_order.h"
 
 /* Each foreground CPU owns its slot. IRQ handlers never acquire these locks. */
 static unsigned held[SMP_LOCK_SLOTS];
+static const char *const io_lock_names[]={"none","VFS cursor","VFS namespace","socket queue"};
+
+static void io_lock_report(const char *failure,enum io_lock_rank current,enum io_lock_rank requested)
+{
+    console_write("Lock diagnostic: ");console_write(failure);
+    console_write(" held=");console_write(io_lock_names[current]);
+    console_write(" requested=");console_write(io_lock_names[requested]);console_write("\n");
+}
 
 bool smp_lock_may_block(unsigned slot)
 {
@@ -18,18 +25,47 @@ bool smp_lock_debug_command(const char *line)
 {
     const char command[]="iolockcheck";
     for (unsigned i=0;i<sizeof(command);++i) { if (line[i]!=command[i]) { return false; } }
-    enum io_lock_rank current=IO_UNLOCKED,previous=IO_UNLOCKED,unused;
-    bool raised=io_lock_enter(&current,IO_NAMESPACE,&previous);
-    bool inversion=raised && !io_lock_enter(&current,IO_CURSOR,&unused);
-    struct smp_lock lock={0};
-    bool acquired=smp_lock_acquire(&lock,SMP_LOCK_BOOT,timer_ticks(),timer_frequency());
+    enum io_lock_rank previous,unused;
+    struct smp_lock socket={0},cursor={0};
+    bool acquired=smp_io_lock_acquire(&socket,IO_SOCKET,&previous);
+    bool inversion=acquired && !smp_io_lock_acquire(&cursor,IO_CURSOR,&unused);
+    if (acquired && !inversion) { smp_io_lock_release(&cursor,IO_CURSOR,unused); }
     bool sleeping=acquired && !smp_lock_may_block(SMP_LOCK_BOOT);
-    if (acquired) { smp_lock_release(&lock,SMP_LOCK_BOOT); }
-    console_write(inversion && sleeping && smp_lock_may_block(SMP_LOCK_BOOT) && smp_lock_idle(&lock) ?
+    if (acquired) { smp_io_lock_release(&socket,IO_SOCKET,previous); }
+    console_write(inversion && sleeping && smp_lock_may_block(SMP_LOCK_BOOT) && smp_lock_idle(&socket) ?
         "PASS: I/O lock inversion and blocking context diagnosed.\n" : "FAIL: I/O lock diagnostics.\n");
     return true;
 }
 #endif
+
+/* One foreground writer per CPU. IRQ handlers never take these locks. */
+static enum io_lock_rank current_io_rank[SMP_LOCK_SLOTS];
+
+bool smp_io_lock_acquire(struct smp_lock *lock,enum io_lock_rank rank,enum io_lock_rank *previous)
+{
+    unsigned slot=smp_current_slot();
+    if (!io_lock_enter(&current_io_rank[slot],rank,previous)) {
+#ifdef OUROS_DEBUG_MEMORY
+        io_lock_report("I/O inversion",current_io_rank[slot],rank);
+#endif
+        return false;
+    }
+    if (smp_lock_acquire(lock,slot,timer_ticks(),timer_frequency()/1000+1)) { return true; }
+    (void)io_lock_leave(&current_io_rank[slot],rank,*previous);
+    return false;
+}
+
+void smp_io_lock_release(struct smp_lock *lock,enum io_lock_rank rank,enum io_lock_rank previous)
+{
+    unsigned slot=smp_current_slot();
+    if (!io_lock_leave(&current_io_rank[slot],rank,previous)) {
+#ifdef OUROS_DEBUG_MEMORY
+        io_lock_report("I/O release order",current_io_rank[slot],rank);
+#endif
+        return;
+    }
+    smp_lock_release(lock,slot);
+}
 
 #define CHOOSING UINT32_MAX
 

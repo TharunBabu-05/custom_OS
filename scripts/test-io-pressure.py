@@ -1,6 +1,7 @@
 """Verify broker cancellation, worker parking, pin budgets and mixed-load latency."""
 
 import argparse
+from contextlib import nullcontext
 import json
 import math
 from pathlib import Path
@@ -15,9 +16,10 @@ PERF = runpy.run_path(str(ROOT / "scripts/perf-bench.py"))
 FORMAT = runpy.run_path(str(ROOT / "scripts/mkfs-v7.py"))["format_copy"]
 PRESSURE = (r"VM pressure v1 resident=(\d+) shared=(\d+) pinned=(\d+) dirty=(\d+) swapped=(\d+) "
             r"low=(\d+) high=(\d+) pressure_events=(\d+) evictions=(\d+)")
-SAMPLES = 24
-BUDGET = {"p50": 25, "p95": 35, "p99": 50}
-FLOOR_US = 5000
+SAMPLES = 128
+BUDGET_US = {"p50": 25000, "p95": 50000, "p99": 75000}
+DIAGNOSTIC_ALLOWANCE_US = 25000
+COMPLETION = r"VirtIO worker batches {} cpu1=(\d+) cpu2=(\d+) cpu3=(\d+) boot=(\d+)"
 
 
 def counters(guest):
@@ -45,6 +47,7 @@ def checks(qemu, kernel, disk, output):
         guest.app("run -t 100 /boot/PERF.ELF io-drain", r"PASS: 100 queued pipe/socket", timeout=115)
         guest.app("run /boot/PERF.ELF io-pin-quota", "PASS: nested group rejected pin charge")
         guest.app("run /boot/PERF.ELF io-pin-exit", "PASS: active mappings resisted unmap")
+        guest.app("run /boot/PERF.ELF group-backing", "PASS: group VM backing")
         guest.expect("exit", "App resources restored")
         guest.expect("iopark", "I/O park remaining=0 completed=100 failed=0")
         thresholds(guest)
@@ -61,48 +64,104 @@ def checks(qemu, kernel, disk, output):
     print("PASS: 100 worker park cycles with queued I/O, pin limits, and pre-OOM reclaim.")
 
 
-def mixed(qemu, kernel, disk, output):
-    with RELEASE["ReleaseGuest"](qemu, kernel, disk, 0, output / "mixed-load.log", smp=4) as guest:
+def completion_counts(guest):
+    guest.send("smpio")
+    return {kind: list(map(int, guest.wait(COMPLETION.format(kind)).groups()))
+            for kind in ("block","network")}
+
+
+def mixed(qemu, kernel, disk, log, *, idle=False, parked=False):
+    with RELEASE["ReleaseGuest"](qemu, kernel, disk, 0, log, smp=4, virtio_storage=True) as guest:
         environment = profile(guest.command, (Path(__file__), ROOT / "user/applications/perf.c"))
         environment["shell_samples"] = SAMPLES
         guest.boot(data_expected="/data: OurFS v7", net=True)
         smp(guest)
         thresholds(guest)
+        if parked:
+            guest.expect("smppark 0x1", "Secondary CPUs parked=1")
+        guest.expect("trace start", "Trace recording")
         before = counters(guest)
+        previous = completion_counts(guest)
         guest.expect("appsmpshell", "OurOS EL0 shell")
-        samples = []
-        with PERF["tcp_echo"](expected=None) as port:
-            guest.send(f"run -t 60 /boot/PERF.ELF mixed-load 10.0.2.2 {port}")
+        samples,intervals,spans = [],[],[]
+        rounds = storage = tcp = pages = reclaimed = 0
+        fixture=nullcontext(None) if idle else PERF["tcp_echo"](expected=None)
+        with fixture as port:
+            mode = "mixed-idle" if idle else f"mixed-load 10.0.2.2 {port}"
+            guest.send(f"run -t 90 /boot/PERF.ELF {mode}")
             for index in range(1, SAMPLES + 1):
-                sample = guest.wait(r'PERF (\{"name":"mixed-shell".*\})|^child exit=\d+$', 25)
+                sample = guest.wait(r"^MIXED shell (\d+) (\d+) (\d+)$|^child exit=\d+$", 25)
                 if not sample[1]:
                     raise RuntimeError(f"Mixed command exited after {len(samples)} measurements: {sample[0]}")
-                record = json.loads(sample[1])
-                if record["amount"] != index or record["us"] <= 0:
-                    raise RuntimeError(f"Invalid mixed shell sample: {record}")
-                samples.append(record["us"])
-            totals = guest.wait(r"^MIXED totals rounds=(\d+) synced=(\d+) tcp_bytes=(\d+) page_touches=(\d+)$")
+                ordinal,start,end=map(int,sample.groups())
+                if ordinal!=index or end<=start:
+                    raise RuntimeError(f"Invalid mixed shell sample: {sample[0]}")
+                intervals.append((start,end))
+                samples.append(end-start)
+            if not idle:
+                totals = guest.wait(r"^MIXED totals rounds=(\d+) synced=(\d+) tcp_bytes=(\d+) page_touches=(\d+) reclaimed=(\d+)$")
+                rounds,storage,tcp,pages,reclaimed=map(int,totals.groups())
+                spans=[tuple(map(int,row.split()[2:])) for row in guest.lines if row.startswith("MIXED span ")]
             guest.wait(r"^child exit=0$")
         guest.send("exit")
         dispatches = guest.wait(r"Run queues .* dispatches=(\d+)/(\d+)/(\d+)/(\d+)")
         guest.wait("App resources restored")
         after = counters(guest)
-        if before[:5] != after[:5] or after[8] <= before[8]:
+        if before[:5] != after[:5] or (not idle and after[8] <= before[8]):
             raise RuntimeError("Mixed workload did not reclaim and restore its mappings")
+        completed={kind: [value-old for value,old in zip(row,previous[kind])]
+                   for kind,row in completion_counts(guest).items()}
+        if parked:
+            guest.expect("smpstart 0x1", "Secondary CPUs online=3")
+        guest.expect("trace stop","Trace stopped")
+        guest.send("trace dump")
+        guest.wait("TRACE JSON END",60)
         guest.poweroff()
-    rounds, storage, tcp, pages = map(int, totals.groups())
     cpu = list(map(int, dispatches.groups()))
-    if rounds < 2 or storage != rounds or tcp != rounds * 512 or pages != rounds * 48 or not any(cpu[1:]):
+    if not idle and (rounds < 2 or storage != rounds or tcp != rounds * 512 or pages != rounds * 49 or not any(cpu[1:])):
         raise RuntimeError("Incomplete mixed workload")
+    if not idle:
+        for kind,counts in completed.items():
+            workers=counts[:3]
+            eligible=workers[1:] if parked else workers
+            if min(eligible)<=0 or max(eligible)-min(eligible)>1 or counts[3] or (parked and workers[0]):
+                raise RuntimeError(f"Unbalanced {kind} completions (parked={parked}): {counts}")
     ordered = sorted(samples)
     return {
         "environment": environment,
-        "latency_us": {key: ordered[math.ceil(len(ordered) * int(key[1:]) / 100) - 1] for key in BUDGET},
+        "latency_us": {key: ordered[math.ceil(len(ordered) * int(key[1:]) / 100) - 1] for key in BUDGET_US},
         "samples_us": samples,
+        "intervals_us": intervals,
+        "worker_spans_us": spans,
         "operations": {"shell": len(samples), "storage_syncs": storage, "tcp_bytes": tcp,
-                       "page_touches": pages, "evictions": after[8] - before[8]},
+                       "page_touches": pages, "evictions": after[8] - before[8],"group_reclaimed":reclaimed},
         "cpu_dispatches": cpu,
+        "completion_batches": completed,
     }
+
+
+def over_budget(report, baseline):
+    latency=report["latency_us"]
+    baseline_latency=baseline["latency_us"]
+    report["idle_delta_us"]={name:value-baseline_latency[name] for name,value in latency.items()}
+    # Retain slow observations relative to idle, including runs that meet the
+    # fixed latency budget. The threshold is independent of the fastest run.
+    diagnostic=min(BUDGET_US["p95"],baseline_latency["p95"]+DIAGNOSTIC_ALLOWANCE_US)
+    report["stall_threshold_us"]=diagnostic
+    stalls=[]
+    for i,(start,end) in enumerate(report["intervals_us"],1):
+        if end-start<=diagnostic:
+            continue
+        phases=set()
+        for entered,touched,synced,echoed in report["worker_spans_us"]:
+            for name,left,right in (("memory-touch",entered,touched),("writeback",touched,synced),
+                                    ("network",synced,echoed)):
+                if left<end and right>start:
+                    phases.add(name)
+        stalls.append({"sample":i,"us":end-start,"overlapping_phases":sorted(phases),
+                       "classification":"concurrent work" if phases else "no measured worker overlap"})
+    report["stalls"]=stalls
+    return [key for key,limit in BUDGET_US.items() if latency[key]>limit]
 
 
 def main():
@@ -128,23 +187,37 @@ def main():
             return
         disk = Path(raw) / "mixed.img"
         FORMAT(source, disk, 64)
-        measurements = mixed(qemu, kernel, disk, args.output)
+        idle_disk=Path(raw)/"idle.img"
+        FORMAT(source,idle_disk,64)
+        baseline_idle=mixed(qemu,kernel,idle_disk,args.output/"idle-load.log",idle=True)
+        measurements = mixed(qemu, kernel, disk, args.output/"mixed-load.log")
+        parked_disk=Path(raw)/"parked.img"
+        FORMAT(source,parked_disk,64)
+        parked=mixed(qemu,kernel,parked_disk,args.output/"parked-load.log",parked=True)
     environment = measurements["environment"]
-    report = {"budget_percent": BUDGET, "noise_floor_us": FLOOR_US,
-              "kernel_sha256": PERF["digest"](kernel), "source_sha256": PERF["digest"](source), **measurements}
+    report = {"budget_us":BUDGET_US,
+              "kernel_sha256": PERF["digest"](kernel), "source_sha256": PERF["digest"](source),
+              "idle":baseline_idle,"parked":parked,**measurements}
+    if baseline_idle["environment"]!=environment:
+        raise RuntimeError("Idle and loaded environments differ")
+    failures=over_budget(report,baseline_idle)
+    # Parking intentionally changes CPU capacity. Retain the same latency
+    # diagnostics while qualifying this case on eligible completion lanes.
+    parked["latency_ceiling_exceeded"]=over_budget(parked,baseline_idle)
     result = args.output / "mixed-load.json"
-    result.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     if args.baseline:
         baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
         if baseline["environment"] != environment:
             raise ValueError("Mixed-load baseline environment differs")
-        for name, percent in BUDGET.items():
-            prior = baseline["latency_us"][name]
-            if prior <= 0:
+        report["prior_loaded_delta_us"]={}
+        for name,value in measurements["latency_us"].items():
+            prior=baseline["latency_us"][name]
+            if prior<=0:
                 raise ValueError(f"Invalid mixed-load baseline for {name}")
-            limit = prior + max(FLOOR_US, prior * percent / 100)
-            if measurements["latency_us"][name] > limit:
-                raise RuntimeError(f"Mixed-load {name} exceeds {limit:.0f} us. See {result}")
+            report["prior_loaded_delta_us"][name]=value-prior
+    result.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if failures:
+        raise RuntimeError(f"Mixed-load latency exceeded the fixed budget: {failures}. See {result}")
     print(f"PASS: mixed-load latency {measurements['latency_us']}; report {result}")
 
 

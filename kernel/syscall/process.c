@@ -77,6 +77,15 @@ done:
 static int64_t group_call(struct process *p,uint64_t action,uint64_t address,uint64_t bytes)
 {
     struct resource_group *group=p->group;
+    if (action==UOS_CGROUP_VM_INFO) {
+        struct uos_cgroup_vm_info info;
+        if (!group) { return UOS_ENOENT; }
+        if (bytes!=sizeof(info)) { return UOS_ERROR; }
+        if (!proc_user_range(p,address,sizeof(info),true)) { return UOS_EFAULT; }
+        proc_group_vm_info(group,&info);
+        proc_user_copy(p,address,&info,sizeof(info),true);
+        return 0;
+    }
     if (action==UOS_CGROUP_CANCEL_IO) {
         if (!group) { return UOS_ENOENT; }
         return proc_cancel_group_io(group);

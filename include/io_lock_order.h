@@ -4,12 +4,12 @@
 #include <stdbool.h>
 
 /* Worker paths may hold a cursor while entering the RAMFS namespace.
- * No namespace holder may enter a cursor or recursively enter the namespace. */
-enum io_lock_rank { IO_UNLOCKED,IO_CURSOR,IO_NAMESPACE };
+ * Socket queues are terminal and independent of the VFS lock chain. */
+enum io_lock_rank { IO_UNLOCKED,IO_CURSOR,IO_NAMESPACE,IO_SOCKET };
 
 static inline bool io_lock_enter(enum io_lock_rank *current,enum io_lock_rank rank,enum io_lock_rank *previous)
 {
-    if (rank<=*current) { return false; }
+    if (rank<=*current || (rank==IO_SOCKET && *current!=IO_UNLOCKED)) { return false; }
     *previous=*current;
     *current=rank;
     return true;

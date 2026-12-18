@@ -259,6 +259,15 @@ bool user_vm_lookup(const struct user_vm_space *vm,uint64_t address,struct user_
     return true;
 }
 
+bool user_vm_new_anon_page(const struct user_vm_space *vm,uint64_t address,bool write)
+{
+    const struct user_vma *area=area_at(vm,address);
+    if (!area || area->file || area->elf || area->shared || area->huge ||
+        !(area->protection&(write ? UOS_WRITE : UOS_READ))) { return false; }
+    const struct user_vm_leaf *leaf=leaf_at(vm,leaf_slot(address));
+    return !leaf || !leaf->pages[page_slot(address)];
+}
+
 static int64_t file_error(enum fs_result result)
 {
     switch (result) {
