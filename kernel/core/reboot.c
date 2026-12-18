@@ -51,6 +51,9 @@ static void system_power_transition(const char *board,uintptr_t dtb,bool powerof
             return;
         }
     }
+    if (vfs_removable_mounted() && vfs_removable_unmount()!=FS_OK) {
+        console_write("Power transition refused: secondary volume busy or flush failed.\n");return;
+    }
     uintptr_t mailbox=0;
     if (wake_seconds) {
         if (!smp_shutdown()) {

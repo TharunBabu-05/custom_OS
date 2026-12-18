@@ -112,6 +112,11 @@ bool nvme_core_init(struct nvme_controller *nv,const struct nvme_io_ops *ops)
         (void)nvme_core_shutdown(nv);
         return false;
     }
+    for (unsigned i=0;i<20;++i) {
+        unsigned char ch=data[4+i];
+        nv->serial[i]=(ch>=32 && ch<127) ? (char)ch : ' ';
+    }
+    nv->serial[20]=0;
     if (nvme_core_submit(nv,0,6,0,bounce_dma(nv),2,0,0)!=BLOCK_OK) {
         (void)nvme_core_shutdown(nv);
         return false;

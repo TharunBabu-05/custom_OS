@@ -1,7 +1,7 @@
 #include "usb.h"
 #include "console.h"
 #include "xhci_test.h"
-#ifndef OUROS_PI5
+#if defined(__aarch64__) && !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 #include "storage_cut.h"
 #include "vfs.h"
 #endif
@@ -72,7 +72,7 @@ static void print_snapshot(const struct xhci_snapshot *s)
 #endif
 bool usb_command(const char *line)
 {
-#ifndef OUROS_PI5
+#if defined(__aarch64__) && !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     enum storage_cut_case phase=STORAGE_CUT_COMMITTED;
     if (same(line,"usbcut recover")) { phase=STORAGE_CUT_RECOVER_NEW; }
     else if (same(line,"usbcut recover-old")) { phase=STORAGE_CUT_RECOVER_OLD; }

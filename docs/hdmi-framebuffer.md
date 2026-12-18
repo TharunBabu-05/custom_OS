@@ -245,3 +245,21 @@ Its optional `--edf-seconds` argument runs longer streams, checks submitted
 block and captured PCM counts, and reports mixer and HDA counters. The HDA
 underrun counter includes periods before and after the clients play.
 Pi audio backends remain open.
+
+## Boot and display preferences
+
+On a normal startup the boot menu accepts `1` (shell), `2` (desktop)
+or `3` (recovery diagnostics) over HDMI USB input or UART. The saved
+default is selected after three seconds. On a writable data volume use
+`bootselect shell`, `bootselect desktop` or `bootselect rescue` from the
+monitor. Missing or malformed settings select the shell. The recovery
+selection opens the diagnostics menu after the ordinary startup mounts;
+the firmware's explicit rescue boot remains the dedicated read-only path.
+
+The firmware simple-framebuffer exposes a single native scanout geometry.
+`display info` reports it. The desktop Control Center previews compositor
+refresh limits of 15, 30 or 60 Hz; Enter confirms and saves to /data and
+Escape or a 15-second timeout restores the previous limit. The equivalent
+monitor commands are `display preview 15`, `display keep` and
+`display revert`. Enable data writes before saving. These limits control
+compositor redraw cadence; HDMI timing and EDID mode switching are pending.

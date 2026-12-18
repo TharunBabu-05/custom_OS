@@ -269,6 +269,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-v7-offline.py $image --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-device-usability.py $image --output build/device-usability-ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-fsck-exchange.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-installer.ps1 -HostCompiler $env:OUROS_HOST_CC

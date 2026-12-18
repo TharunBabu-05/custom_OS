@@ -102,13 +102,14 @@ bool xhci_pointer_get(struct usb_pointer_event *);
 #ifdef OUROS_PI5
 void pi5_usb_accessory(uintptr_t dtb,uintptr_t uart,unsigned host,const struct xhci_accessory *);
 #endif
-struct usb_boot_keyboard { uint8_t interface,endpoint,interval; uint16_t packet; };
+struct usb_boot_keyboard { uint8_t interface,endpoint,interval; uint16_t packet,report_bytes; };
 struct usb2_hub { uint8_t ports,power_ms_units,tt_think;uint16_t characteristics; };
 bool usb_parse_hub(const unsigned char *,size_t,struct usb2_hub *);
 bool usb_hub_endpoint(const unsigned char *,size_t,struct usb_boot_keyboard *);
 bool usb_find_boot_keyboard(const unsigned char *,size_t,struct usb_boot_keyboard *);
 bool usb_find_boot_mouse(const unsigned char *,size_t,struct usb_boot_keyboard *);
 bool usb_decode_boot_mouse(const unsigned char *,size_t,struct usb_pointer_event *);
+bool usb_mouse_wheel_layout(const unsigned char *,size_t);
 bool xhci_storage_check(void);
 #ifndef OUROS_PI5
 bool xhci_storage_irq_prepare(uintptr_t controller);

@@ -203,6 +203,12 @@ static void descriptor_tests(void)
     assert(usb_decode_boot_mouse(report,3,&pointer) && pointer.dx==-128 && pointer.dy==127 &&
            pointer.buttons==5 && pointer.wheel==0);
     assert(usb_decode_boot_mouse(report,4,&pointer) && pointer.wheel==-2);
+    const unsigned char wheel_layout[]={0x05,1,0x09,2,0xa1,1,0x09,1,0xa1,0,
+        0x05,9,0x19,1,0x29,3,0x15,0,0x25,1,0x95,3,0x75,1,0x81,2,
+        0x95,1,0x75,5,0x81,1,0x05,1,0x09,0x30,0x09,0x31,0x09,0x38,
+        0x15,0x81,0x25,0x7f,0x75,8,0x95,3,0x81,6,0xc0,0xc0};
+    assert(usb_mouse_wheel_layout(wheel_layout,sizeof(wheel_layout)));
+    assert(!usb_mouse_wheel_layout(wheel_layout,sizeof(wheel_layout)-5));
     unsigned char hub_desc[]={11,0x29,8,0x21,0,10,0,0,0,0xff,0xff};
     struct usb2_hub hub;
     assert(usb_parse_hub(hub_desc,sizeof(hub_desc),&hub) && hub.ports==8 &&

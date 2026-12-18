@@ -121,6 +121,8 @@ void desktop_control_draw(const struct ui *ui,const struct desktop_settings *set
         (void)ui_button(ui,(struct ui_rect){460,263,78,27},"15 Hz",settings->refresh_hz==15,-1,-1);
         (void)ui_button(ui,(struct ui_rect){546,263,78,27},"30 Hz",settings->refresh_hz==30,-1,-1);
         (void)ui_button(ui,(struct ui_rect){632,263,78,27},"60 Hz",settings->refresh_hz==60,-1,-1);
+        ui_label(ui,276,312,"Refresh changes: Enter keeps, Esc reverts.",64);
+        ui_label(ui,276,334,"Preview expires after 15 seconds.",64);
         return;
     }
     ui_label(ui,276,224,"Live process inventory",42);

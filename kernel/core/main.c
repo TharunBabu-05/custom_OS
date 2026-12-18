@@ -220,13 +220,68 @@ static bool startup_prepare(bool record)
     return true;
 }
 
+static const char boot_profile_path[]="/data/boot-profile";
+static const char *const boot_profiles[]={"shell","desktop","rescue"};
+static const unsigned boot_profile_lengths[]={5,7,6};
+
+static unsigned boot_profile(void)
+{
+    char value[8]={0};size_t bytes=0;
+    if (vfs_read(boot_profile_path,0,value,sizeof(value),&bytes)==FS_OK && bytes<sizeof(value)) {
+        for (unsigned i=0;i<3;++i) {
+            if (bytes==boot_profile_lengths[i] && equal(value,boot_profiles[i])) { return i; }
+        }
+    }
+    return 0;
+}
+
+static bool boot_profile_command(const char *line)
+{
+    if (equal(line,"bootselect")) {
+        console_write("Boot default: ");console_write(boot_profiles[boot_profile()]);
+        console_write("\nUsage: bootselect shell|desktop|rescue (requires datawrite on)\n");
+        return true;
+    }
+    for (unsigned i=0;i<3;++i) {
+        const char *arg=line;
+        const char *prefix="bootselect ";
+        while (*prefix && *arg==*prefix) { ++arg;++prefix; }
+        if (*prefix || !equal(arg,boot_profiles[i])) { continue; }
+        enum fs_result result=vfs_write(boot_profile_path,arg,boot_profile_lengths[i]);
+        if (result==FS_OK) { result=vfs_data_sync(); }
+        console_write(result==FS_OK ? "Boot default saved.\n" : ramfs_error(result));
+        if (result!=FS_OK) { console_write("\n"); }
+        return true;
+    }
+    return false;
+}
+
 static void startup(bool record,bool report)
 {
     console_write("Starting serial shell from /boot/SHELL.ELF\n");
     bool ready=startup_prepare(record);
     if (!ready && record) { boot_mark("monitor-ready",true); }
     if (report) { boot_stats(); }
-    if (ready && process_shell()!=0) { console_write("Startup shell could not run or ended unsuccessfully.\n"); }
+    if (!ready) { return; }
+    unsigned profile=boot_profile();
+    if (record) {
+        console_write("Boot menu: 1 shell, 2 desktop, 3 rescue diagnostics; default=");
+        console_write(boot_profiles[profile]);console_write(" (3 seconds)\n");
+        uint64_t start=timer_ticks(),duration=timer_frequency()*3;
+        while (timer_ticks()-start<duration) {
+            int key=console_getc();
+            if (key>='1' && key<='3') { profile=(unsigned)(key-'1');break; }
+            if (key==13 || key==10) { break; }
+        }
+    }
+    if (profile==2) {
+        console_write("Selected recovery diagnostics.\n");
+        (void)storage_command("rescue menu");
+    } else if (profile==1 && fb_desktop_start()) {
+        xhci_desktop_input();
+        (void)process_shell_desktop();
+        fb_desktop_stop();framebuffer_console_refresh();
+    } else if (process_shell()!=0) { console_write("Startup shell could not run or ended unsuccessfully.\n"); }
 }
 
 /* Run once on an observed trial before starting the interactive shell. */
@@ -344,6 +399,15 @@ static void command(const char *line)
     if (bt_hci_command(line)) { return; }
     if (rp1_dma_test_command(line,firmware_dtb,board.uart_base)) { return; }
     if (equal(line,"startup")) { startup(false,false);return; }
+    if (equal(line,"devices")) {
+        (void)storage_command(line);
+        (void)pi5_pcie_nvme_action("removable info",(const void *)firmware_dtb);
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+        (void)qemu_nvme_command("removable info",firmware_dtb);
+#endif
+        return;
+    }
+    if (boot_profile_command(line)) { return; }
     if (equal(line,"bootstats")) { boot_stats();return; }
     if (process_command(line) || task_command(line) || file_command(line) || trust_time_command(line) || trust_bundle_command(line) ||
         sntp_command(line) || accounts_command(line)) { return; }
@@ -408,6 +472,8 @@ static void command(const char *line)
         console_write("trustlist trustadd <SHA-256> trustcheck <SHA-256> <from UTC> <to UTC> trustclear\n");
         console_write("trustbundle <absolute path> <SHA-256>\n");
         console_write("startup (mount boot and data, enable MMU and timer, launch the serial shell)\n");
+        console_write("bootselect [shell|desktop|rescue] | devices | removable mount [rw] | removable eject\n");
+        console_write("display info | display preview 15|30|60 | display keep|revert\n");
         console_write("bootstats (kernel startup timestamps and stage results)\n");
         console_write("memmap membench pagealloc pagefree <slot> pagetest pcpinfo pcptest pageslots pagetrim <slot> <keep-pages>\npagezone <all|low32|high> | pagerun <pages> <alignment-pages> <boundary-pages|0> <all|low32|high>\n");
         console_write("mmuinfo mmuinit mmutest asidinfo asidbench cacheinfo cachebench\n");

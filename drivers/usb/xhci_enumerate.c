@@ -182,11 +182,12 @@ static struct {
 
 enum { MOUSE_QUEUE=16 };
 struct hid_endpoint {
+    struct usb_device_info identity;
     unsigned slot,port,hub_port,endpoint,index,cycle,wraps,selected,seen,seen_hub,transfer_bytes;
     uint64_t ring_dma,report_dma,expected,next_scan;
     struct xhci_trb *ring;
     unsigned char *report;
-    bool enabled,failed,closing;
+    bool enabled,failed,closing,wheel_protocol;
 };
 static struct hid_endpoint keyboard,mouse;
 static struct {
@@ -196,7 +197,7 @@ static struct {
 } keys;
 static struct {
     struct usb_pointer_event events[MOUSE_QUEUE];
-    unsigned read,queued;
+    unsigned read,queued,wheel_events;
 } pointer;
 
 static int key_character(unsigned usage,unsigned modifiers)
@@ -265,6 +266,7 @@ static bool hid_event(const struct session *t,const struct completion *entry)
         } else {
             struct usb_pointer_event event;
             if (pointer.queued<MOUSE_QUEUE && usb_decode_boot_mouse(hid->report,hid->transfer_bytes-residue,&event)) {
+                if (event.wheel) { ++pointer.wheel_events; }
                 pointer.events[(pointer.read+pointer.queued++)%MOUSE_QUEUE]=event;
             }
         }
@@ -346,9 +348,13 @@ void xhci_device_inventory(void)
     const struct usb_device_info *device=&inventory.device;
     const char *state=device->configured ? (disk.online && disk.bot.ready ? "storage-ready" : "storage-offline") : "descriptors-only";
     console_write("USB cached device controller="); console_hex(inventory.controller);
-    console_write(" port="); console_u64(device->port); console_write(" slot="); console_u64(device->slot);
+    console_write(" port="); console_u64(device->port);
+    if (device->hub_port) { console_write(".");console_u64(device->hub_port); }
+    console_write(" slot="); console_u64(device->slot);
     console_write(" VID="); console_hex(device->vendor); console_write(" PID="); console_hex(device->product);
-    console_write(" speed_id="); console_u64(device->speed); console_write(" state="); console_write(state); console_write("\n");
+    console_write(" speed_id="); console_u64(device->speed); console_write(" state="); console_write(state);
+    if (device->configured) { console_write(" sectors=");console_u64(disk.bot.sectors); }
+    console_write("\n");
     report_configuration(inventory.descriptor,inventory.length,device);
 }
 static void next_pipe(struct session *t,struct pipe *p)
@@ -926,7 +932,13 @@ static enum xhci_test_result hid_configure(struct session *t,const struct usb_de
     put32(context+16,hid->transfer_bytes|((unsigned)key->packet<<16));
     enum xhci_test_result r=command(t,12,t->input,(uint32_t)t->slot<<24,NULL);
     if (r==XHCI_TEST_OK) { r=request(t,0,9,info->configuration,0); }
-    if (r==XHCI_TEST_OK) { r=request_index(t,0x21,11,0,key->interface,0); }
+    unsigned protocol=0;
+    if (r==XHCI_TEST_OK && is_mouse && key->packet>=4 && key->report_bytes && key->report_bytes<=512) {
+        r=request_index(t,0x81,6,0x2200,key->interface,key->report_bytes);
+        if (r==XHCI_TEST_OK && usb_mouse_wheel_layout(t->m->data,key->report_bytes)) { protocol=1; }
+    }
+    if (r==XHCI_TEST_OK) { r=request_index(t,0x21,11,protocol,key->interface,0); }
+    hid->wheel_protocol=protocol==1;
     return r;
 }
 
@@ -1063,6 +1075,7 @@ static bool hid_attach(struct hid_endpoint *hid,unsigned port,unsigned child,uns
     }
     if (result==XHCI_TEST_OK) {
         hid->slot=t.slot;hid->port=port;hid->hub_port=child;hid->endpoint=(key.endpoint&15)*2+1;
+        hid->identity=info;
         hid->index=hid->wraps=0;hid->cycle=1;
     } else if (!release_slot(&t)) { disk.hid_blocked=true; }
     accessory_finish(&t,phase);
@@ -1079,6 +1092,8 @@ static void hid_detach(struct hid_endpoint *hid)
         accessory_finish(&t,phase);
     }
     hid->slot=hid->port=hid->hub_port=0;hid->expected=0;
+    hid->identity=(struct usb_device_info){0};
+    hid->wheel_protocol=false;
     hid->failed=hid->closing=false;
     if (hid==&keyboard) {
         keys.read=keys.queued=0;keys.caps=false;
@@ -1116,6 +1131,12 @@ static void hid_info(const struct hid_endpoint *hid,const char *label)
     else {
         console_write("active port=");console_u64(hid->port);
         if (hid->hub_port) { console_write(".");console_u64(hid->hub_port); }
+        console_write(" VID=");console_hex(hid->identity.vendor);
+        console_write(" PID=");console_hex(hid->identity.product);
+        if (hid==&mouse) {
+            console_write(hid->wheel_protocol ? " wheel=report" : " wheel=boot");
+            console_write(" wheel_events=");console_u64(pointer.wheel_events);
+        }
         console_write("\n");
     }
 }
@@ -1132,10 +1153,13 @@ static void hid_scan(struct session *t,struct hid_endpoint *hid,unsigned other_p
         if (port==disk.info.port || port==other_port || t->snapshot->port[i].protocol_major!=2 ||
             (hid->selected && port!=hid->selected)) { continue; }
         unsigned mask=1u<<i;
-        uint32_t status;
-        if (!rd(t,t->op+0x400+i*16,&status) || !(status&1)) {
+        uint32_t status=0;
+        if (!rd(t,t->op+0x400+i*16,&status) || !(status&1) || (status&(1u<<17))) {
             hid->seen&=~mask;
             if (port==hid->port) { hid_detach(hid); }
+            if ((status&1) && (status&(1u<<17))) {
+                (void)wr(t,t->op+0x400+i*16,(status&((1u<<9)|(7u<<25)))|(1u<<17));
+            }
         } else if (!hid->slot && !(hid->seen&mask) && !disk.hid_blocked) {
             hid->seen|=mask;
             if (hid_attach(hid,port,0,0)) { break; }
@@ -1144,12 +1168,15 @@ static void hid_scan(struct session *t,struct hid_endpoint *hid,unsigned other_p
     if (!hub.root || (hid->selected && hid->selected!=hub.root)) { return; }
     const struct hid_endpoint *other=hid==&keyboard ? &mouse : &keyboard;
     for (unsigned child=1;child<=hub.descriptor.ports;++child) {
-        if (child==disk.info.hub_port || child==other->hub_port) { continue; }
+        if (child==disk.info.hub_port || (other->hub_port==child && other->port==hub.root)) { continue; }
         unsigned mask=1u<<child,status=hub_status(t,child);
         if (status==UINT32_MAX) { disk.hid_blocked=true;return; }
         if (!(status&1) || (status&(1u<<16))) {
             hid->seen_hub&=~mask;
-            if (child==hid->hub_port) { hid_detach(hid); }
+            if (child==hid->hub_port && hid->port==hub.root) { hid_detach(hid); }
+            if (status&(1u<<16)) {
+                if (hub_request(t,0x23,1,16,child,0)!=XHCI_TEST_OK) { return; }
+            }
         }
         if ((status&1) && !hid->slot && !(hid->seen_hub&mask) && !disk.hid_blocked) {
             hid->seen_hub|=mask;
@@ -1161,7 +1188,10 @@ static void hid_scan(struct session *t,struct hid_endpoint *hid,unsigned other_p
 
 static void hid_submit(struct session *t,struct hid_endpoint *hid,bool room)
 {
-    if (hid->failed) { hid_detach(hid); }
+    if (hid->failed) {
+        hid_detach(hid);
+        hid->seen=hid->seen_hub=0;hid->next_scan=0;
+    }
     if (!hid->slot || hid->expected || !room || disk.hid_blocked) { return; }
     reserve_ring(t,hid->ring,hid->ring_dma,&hid->index,&hid->cycle,&hid->wraps,1,XHCI_KEY_TRBS);
     unsigned at=hid->index++;
@@ -1175,6 +1205,10 @@ static void hid_submit(struct session *t,struct hid_endpoint *hid,bool room)
 int xhci_keyboard_getc(void)
 {
     if ((!keyboard.enabled && !mouse.enabled) || !disk.online || !disk.bot.ready || disk.hid_blocked) {
+        if (!disk.online || !disk.bot.ready) {
+            if (keyboard.slot) { hid_detach(&keyboard); }
+            if (mouse.slot) { hid_detach(&mouse); }
+        }
         return CONSOLE_NO_INPUT;
     }
     struct session *t=&disk.t;

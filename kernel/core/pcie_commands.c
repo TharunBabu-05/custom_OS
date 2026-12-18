@@ -7,6 +7,7 @@
 #include "cpu.h"
 #include "memory.h"
 #include "storage_cut.h"
+#include "vfs.h"
 #include <string.h>
 
 #ifdef OUROS_PI5
@@ -160,8 +161,37 @@ static bool pcie_same(const char *a,const char *b) { while (*a && *a==*b) { ++a;
 bool pi5_pcie_nvme_action(const char *line,const void *dtb)
 {
 #ifdef OUROS_PI5
+    if (pcie_same(line,"removable info")) {
+        console_write("External NVMe ");
+        if (pi5_nvme.attached) {
+            console_write("bus=");console_u64(pi5_nvme.bus);
+            console_write(" serial=");console_write(pi5_nvme.core.serial);
+            console_write(" sectors=");console_u64(pi5_nvme.core.sectors);
+            console_write(vfs_removable_mounted() ? " mount=/removable\n" : " unmounted\n");
+        } else { console_write("not attached\n"); }
+        return true;
+    }
+    if (pcie_same(line,"removable mount") || pcie_same(line,"removable mount rw")) {
+        if (!pi5_nvme.attached) { (void)pi5_pcie_nvme_action("pcienvme attach",dtb); }
+        if (pi5_nvme.attached) {
+            struct block_device device;
+            nvme_core_block_device(&pi5_nvme.core,"pi5-nvme",true,&device);
+            enum fs_result result=vfs_removable_mount(&device,pcie_same(line,"removable mount rw"));
+            console_write(result==FS_OK ? "Secondary FAT32 mounted at /removable.\n" : ramfs_error(result));
+            if (result!=FS_OK) { console_write("\n"); }
+        }
+        return true;
+    }
+    if (pcie_same(line,"removable eject")) {
+        enum fs_result result=vfs_on_removable(filesystem_cwd()) ? FS_BUSY : vfs_removable_unmount();
+        if (result==FS_OK) {
+            console_write(pi5_nvme_detach_internal() ? "Secondary volume flushed and detached.\n" : "Controller detach failed; keep media connected.\n");
+        } else { console_write(result==FS_BUSY ? "Secondary volume busy: close files and leave mounted directory.\n" : ramfs_error(result));console_write("\n"); }
+        return true;
+    }
     bool recover=pcie_same(line,"nvmecut recover");
     if (recover || pcie_same(line,"nvmecut")) {
+        if (vfs_removable_mounted()) { console_write("Eject secondary volume first.\n");return true; }
         bool opened_here=!pi5_nvme.attached;
         if (opened_here) { (void)pi5_pcie_nvme_action("pcienvme attach",dtb); }
         if (pi5_nvme.attached) {
@@ -173,6 +203,7 @@ bool pi5_pcie_nvme_action(const char *line,const void *dtb)
         return true;
     }
     if (pcie_same(line,"pcienvme detach")) {
+        if (vfs_removable_mounted()) { console_write("Eject secondary volume first.\n");return true; }
         console_write(pi5_nvme_detach_internal() ?
             "Pi 5 external NVMe detached and claims restored.\n" :
             "Pi 5 external NVMe detach/restore failed; claims retained.\n");

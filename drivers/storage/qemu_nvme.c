@@ -2,6 +2,7 @@
 #include "qemu_peripherals.h"
 #include "qemu_pci.h"
 #include "nvme.h"
+#include "vfs.h"
 #include "storage_cut.h"
 #include "console.h"
 #include "cpu.h"
@@ -128,6 +129,32 @@ static bool write_fixture(struct nvme_controller *nv)
 
 bool qemu_nvme_command(const char *line,uintptr_t dtb)
 {
+    if (qemu_command_is(line,"removable info")) {
+        console_write("Secondary NVMe ");
+        if (controller[0].core.ready) {
+            console_write("serial=");console_write(controller[0].core.serial);
+            console_write(" sectors=");console_u64(controller[0].core.sectors);
+            console_write(vfs_removable_mounted() ? " mount=/removable\n" : " unmounted\n");
+        } else { console_write("not attached\n"); }
+        return true;
+    }
+    if (qemu_command_is(line,"removable mount") || qemu_command_is(line,"removable mount rw")) {
+        struct block_device device;
+        if (vfs_removable_mounted()) { console_write("Secondary volume already mounted.\n");return true; }
+        if (!qemu_nvme_attach(dtb,0,&device)) { console_write("Secondary NVMe unavailable.\n");return true; }
+        enum fs_result result=vfs_removable_mount(&device,qemu_command_is(line,"removable mount rw"));
+        if (result!=FS_OK) { (void)qemu_nvme_detach(0); }
+        console_write(result==FS_OK ? "Secondary FAT32 mounted at /removable.\n" : ramfs_error(result));
+        if (result!=FS_OK) { console_write("\n"); }
+        return true;
+    }
+    if (qemu_command_is(line,"removable eject")) {
+        enum fs_result result=vfs_on_removable(filesystem_cwd()) ? FS_BUSY : vfs_removable_unmount();
+        if (result==FS_OK) {
+            console_write(qemu_nvme_detach(0) ? "Secondary volume flushed and detached.\n" : "Controller detach failed; keep media connected.\n");
+        } else { console_write(result==FS_BUSY ? "Secondary volume busy: close files and leave mounted directory.\n" : ramfs_error(result));console_write("\n"); }
+        return true;
+    }
     enum storage_cut_case cut=STORAGE_CUT_COMMITTED;
     if (qemu_command_is(line,"nvmecut recover")) { cut=STORAGE_CUT_RECOVER_NEW; }
     else if (qemu_command_is(line,"nvmecut recover-old")) { cut=STORAGE_CUT_RECOVER_OLD; }

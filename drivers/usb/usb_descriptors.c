@@ -70,16 +70,18 @@ static bool find_boot_hid(const unsigned char *p,size_t n,unsigned protocol,unsi
     struct usb_device_info validated={0};
     if (!out || !usb_parse_configuration(p,n,&validated)) { return false; }
     bool boot=false;
-    unsigned interface=0;
+    unsigned interface=0,report_bytes=0;
     for (size_t i=9;i<n;i+=p[i]) {
         const unsigned char *d=p+i;
         if (d[1]==4) {
             boot=!d[3] && d[5]==3 && d[6]==1 && d[7]==protocol;
-            interface=d[2];
+            interface=d[2];report_bytes=0;
+        } else if (boot && d[1]==0x21 && d[0]>=9 && d[6]==0x22) {
+            report_bytes=le16(d+7);
         } else if (boot && d[1]==5 && (d[2]&0x80) && (d[3]&3)==3 && d[6]) {
             uint16_t packet=le16(d+4);
             if (packet>=minimum && packet<=64) {
-                *out=(struct usb_boot_keyboard){interface,d[2],d[6],packet};
+                *out=(struct usb_boot_keyboard){interface,d[2],d[6],packet,report_bytes};
                 return true;
             }
         }
@@ -110,7 +112,7 @@ bool usb_hub_endpoint(const unsigned char *p,size_t n,struct usb_boot_keyboard *
         if (d[1]==4) { hub=!d[3] && d[5]==9;interface=d[2]; }
         else if (hub && d[1]==5 && (d[2]&0x80) && (d[3]&3)==3 && d[6] &&
                  le16(d+4)>0 && le16(d+4)<=64) {
-            *out=(struct usb_boot_keyboard){interface,d[2],d[6],le16(d+4)};
+            *out=(struct usb_boot_keyboard){interface,d[2],d[6],le16(d+4),0};
             return true;
         }
     }
@@ -130,4 +132,56 @@ bool usb_decode_boot_mouse(const unsigned char *report,size_t bytes,struct usb_p
         .dy=report[2]<128 ? report[2] : (int)report[2]-256,.buttons=report[0]&7};
     if (bytes==4) { out->wheel=report[3]<128 ? report[3] : (int)report[3]-256; }
     return true;
+}
+
+/* Accept only the byte-aligned, unnumbered relative mouse layout understood
+ * by the boot decoder, with a fourth signed wheel byte. */
+bool usb_mouse_wheel_layout(const unsigned char *p,size_t n)
+{
+    if (!p || !n) { return false; }
+    unsigned page=0,size=0,count=0,bits=0,minimum=0,maximum=0;
+    unsigned usages[3],used=0,axes=0,logical_min=0,logical_max=0,depth=0;
+    bool buttons=false;
+    for (size_t at=0;at<n;) {
+        unsigned tag=p[at++],bytes=tag&3,value=0;
+        if (tag==0xfe) { return false; }
+        if (bytes==3) { bytes=4; }
+        if (bytes>n-at) { return false; }
+        for (unsigned i=0;i<bytes;++i) { value|=(unsigned)p[at++]<<(8*i); }
+        switch (tag&0xfc) {
+        case 0x04:page=value;break;
+        case 0x14:logical_min=value;break;
+        case 0x24:logical_max=value;break;
+        case 0x74:size=value;break;
+        case 0x94:count=value;break;
+        case 0x84:case 0xa4:case 0xb4:return false; /* report IDs and global stack */
+        case 0x08:if (used==3) { return false; } usages[used++]=value;break;
+        case 0x18:minimum=value;break;
+        case 0x28:maximum=value;break;
+        case 0x80:
+            if (!size || size>8 || !count || count>8 || size*count>32-bits) { return false; }
+            if (value&1) {
+                if (!buttons || bits+size*count>8) { return false; }
+            } else if (!bits && page==9 && size==1 && minimum==1 && maximum==count &&
+                       count>=3 && (value&7)==2) {
+                buttons=true;
+            } else if (bits>=8 && page==1 && size==8 && used==count && (value&7)==6 &&
+                       (logical_min==0x80 || logical_min==0x81) && logical_max==0x7f) {
+                for (unsigned i=0;i<count;++i) {
+                    static const unsigned expected[]={0x30,0x31,0x38};
+                    if (axes>=3 || usages[i]!=expected[axes++]) { return false; }
+                }
+            } else { return false; }
+            bits+=size*count;
+            used=minimum=maximum=0;break;
+        case 0xa0:
+            if (++depth>8) { return false; }
+            used=minimum=maximum=0;break;
+        case 0xc0:
+            if (!depth) { return false; }
+            --depth;used=minimum=maximum=0;break;
+        default:break;
+        }
+    }
+    return !depth && buttons && bits==32 && axes==3;
 }

@@ -28,6 +28,7 @@ struct nvme_controller {
     struct nvme_queue queues[2];
     uint64_t sectors;
     uint32_t namespace_id;
+    char serial[21];
     unsigned step,commands,timeout_ms,sectors_per_lba;
     bool ready,fail_next_read;
 };

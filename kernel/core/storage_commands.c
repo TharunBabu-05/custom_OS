@@ -1,4 +1,5 @@
 #include "block.h"
+#include "xhci_test.h"
 #include "sdhci.h"
 #include "vfs.h"
 #include "ourfs_v7.h"
@@ -487,6 +488,12 @@ static bool maintenance_command(const char *line)
     maintenance_result(r);return true;
 }
 static bool recovery_menu_open;
+static void inventory_mount(void *context,const char *path,unsigned type,unsigned refs)
+{
+    (void)context;
+    console_write("Mount ");console_write(path);console_write(" type=");console_u64(type);
+    console_write(" references=");console_u64(refs);console_write("\n");
+}
 
 static void recovery_diagnostics(void)
 {
@@ -525,6 +532,16 @@ static void recovery_diagnostics(void)
 
 bool storage_command(const char *line)
 {
+    if (same(line,"devices")) {
+        if (attached) {
+            console_write("Boot storage transport=");console_write(disk.name);
+            console_write(" sectors=");console_u64(disk.sectors);console_write("\n");
+        }
+        xhci_device_inventory();
+        xhci_keyboard_info();xhci_pointer_info();
+        vfs_visit_mounts(inventory_mount,NULL);
+        return true;
+    }
     if (same(line,"rescue menu")) {
         recovery_menu_open=true;
         console_write("Recovery: D diagnostics (read-only), Q return\n");return true;

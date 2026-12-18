@@ -8,7 +8,7 @@
 #include "heap.h"
 #include "user_abi.h"
 #include <string.h>
-static struct fat32_volume boot,exchange;
+static struct fat32_volume boot,exchange,removable;
 static struct persist_volume data_volume;
 static struct data_extents extents;
 static struct ourfs_v7_volume v7;
@@ -57,9 +57,10 @@ static struct vfs_mount_ref core_mounts[]={
     {.path="/",.type=VFS_RAM},
     {.path="/boot",.type=VFS_FAT},
     {.path="/data",.type=VFS_SNAPSHOT},
-    {.path="/exchange",.type=VFS_FAT}
+    {.path="/exchange",.type=VFS_FAT},
+    {.path="/removable",.type=VFS_FAT}
 };
-enum { CORE_ROOT, CORE_BOOT, CORE_DATA, CORE_EXCHANGE };
+enum { CORE_ROOT, CORE_BOOT, CORE_DATA, CORE_EXCHANGE, CORE_REMOVABLE };
 
 static bool core_mounted(unsigned index)
 {
@@ -68,6 +69,7 @@ static bool core_mounted(unsigned index)
     case CORE_BOOT:return boot.ready;
     case CORE_DATA:return vfs_data_mounted();
     case CORE_EXCHANGE:return exchange.ready;
+    case CORE_REMOVABLE:return removable.ready;
     default:return false;
     }
 }
@@ -92,7 +94,7 @@ struct vfs_mount_ref *vfs_mount_hold(const char *path)
     struct vfs_mount_ref *mount=find_virtual_mount(path);
     if (!mount && path) {
         mount=&core_mounts[CORE_ROOT];
-        for (unsigned i=CORE_BOOT;i<=CORE_EXCHANGE;++i) {
+        for (unsigned i=CORE_BOOT;i<=CORE_REMOVABLE;++i) {
             if (core_mounted(i) && path_suffix(core_mounts[i].path,path)) {
                 mount=&core_mounts[i];break;
             }
@@ -319,7 +321,8 @@ static enum fs_result write_gate(const char *path)
         if (security_locked(path) || app_locked(path) || package_locked(path) ||
             prefixed("/data/known_hosts",path) || prefixed("/data/.ssh",path) ||
             same(path,"/data/.tlsroots") ||
-            prefixed("/exchange",path) || prefixed("/boot",path)) { return FS_ACCESS; }
+            same(path,"/data/boot-profile") || same(path,"/data/display-profile") ||
+            prefixed("/exchange",path) || prefixed("/removable",path) || prefixed("/boot",path)) { return FS_ACCESS; }
     }
     return vfs_read_only(path) ? FS_READ_ONLY : FS_OK;
 }
@@ -960,6 +963,11 @@ static const char *fat_path(const char *path,struct fat32_volume **volume)
         *volume=&exchange;
         return *relative ? relative : "/";
     }
+    relative=removable.ready ? path_suffix(core_mounts[CORE_REMOVABLE].path,path) : NULL;
+    if (relative) {
+        *volume=&removable;
+        return *relative ? relative : "/";
+    }
     return NULL;
 }
 static bool on_fat(const char *path)
@@ -1139,6 +1147,33 @@ static enum fs_result mount_exchange(bool writable)
 }
 enum fs_result vfs_exchange_mount(void) { return mount_exchange(false); }
 enum fs_result vfs_exchange_enable_writes(void) { return mount_exchange(true); }
+bool vfs_removable_mounted(void) { return removable.ready; }
+bool vfs_on_removable(const char *path)
+{ return removable.ready && path && path_suffix("/removable",path); }
+enum fs_result vfs_removable_mount(const struct block_device *device,bool writable)
+{
+    if (!boot.ready || !device || device->context==boot.device.context) { return FS_BAD_ARGUMENT; }
+    if (removable.ready || kfile_path_busy("/removable",true)) { return FS_BUSY; }
+    int node;
+    if (ramfs_lookup(0,"/removable",&node)!=FS_NOT_FOUND) { return FS_EXISTS; }
+    enum fs_result result=fat32_mount(&removable,device);
+    if (result==FS_OK && writable) { result=fat32_enable_writes(&removable); }
+    if (result==FS_OK) { result=ramfs_mkdir(0,"/removable"); }
+    if (result!=FS_OK) { removable=(struct fat32_volume){0}; }
+    return result;
+}
+enum fs_result vfs_removable_unmount(void)
+{
+    if (!removable.ready) { return FS_NOT_FOUND; }
+    if (core_mounts[CORE_REMOVABLE].refs || kfile_path_busy("/removable",true)) { return FS_BUSY; }
+    if (removable.writable && block_flush(&removable.device)!=BLOCK_OK) { return FS_IO; }
+    enum fs_result result=ramfs_remove(0,"/removable",true);
+    if (result==FS_OK) {
+        block_cache_invalidate(&removable.device,0,removable.device.sectors);
+        removable=(struct fat32_volume){0};
+    }
+    return result;
+}
 bool vfs_on_boot(const char *canonical) { return canonical && boot.ready && boot_path(canonical); }
 enum fs_result vfs_boot_extent(const char *canonical,struct fat32_extent *extent)
 {
@@ -2070,7 +2105,7 @@ enum fs_result vfs_volume_info(const char *path,struct vfs_volume_info *out)
 
 void vfs_visit_mounts(vfs_mount_visitor visit,void *context)
 {
-    for (unsigned i=CORE_ROOT;i<=CORE_EXCHANGE;++i) {
+    for (unsigned i=CORE_ROOT;i<=CORE_REMOVABLE;++i) {
         const struct vfs_mount_ref *mount=&core_mounts[i];
         if (core_mounted(i)) { visit(context,mount->path,mount->type,mount->refs); }
     }

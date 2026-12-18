@@ -54,6 +54,36 @@ static struct {
     uint64_t queued_at[32],input_at;
 } canvas;
 static uint64_t last_canvas_frames,last_desktop_pixels;
+static struct ui_rect screen(void);
+static void damage(struct ui_rect);
+static const char display_path[]="/data/display-profile";
+static unsigned display_previous;
+static uint64_t display_deadline;
+
+static unsigned display_saved(void)
+{
+    unsigned char value[2]={0};size_t bytes=0;
+    if (vfs_read(display_path,0,value,sizeof(value),&bytes)==FS_OK && bytes==1 &&
+        (value[0]==15 || value[0]==30 || value[0]==60)) { return value[0]; }
+    return 30;
+}
+
+static void display_preview(unsigned previous)
+{
+    if (!display_deadline) { display_previous=previous; }
+    display_deadline=timer_ticks()+timer_frequency()*15;
+    console_write("Display preview: press Enter to keep, Escape to revert (15 seconds).\n");
+}
+
+static bool display_confirm(bool keep)
+{
+    unsigned char value=(unsigned char)desktop.settings.refresh_hz;
+    bool saved=keep && vfs_write(display_path,&value,1)==FS_OK && vfs_data_sync()==FS_OK;
+    if (!saved) { desktop.settings.refresh_hz=display_previous; }
+    display_deadline=0;damage(screen());
+    console_write(saved ? "Display refresh limit saved.\n" : "Display preview reverted.\n");
+    return saved;
+}
 static unsigned last_canvas_p95,last_canvas_samples,last_refresh_hz;
 
 static unsigned canvas_p95(void)
@@ -426,7 +456,8 @@ bool fb_desktop_start(void)
     desktop.active=true;desktop.pending=CONSOLE_NO_INPUT;
     desktop.x=(int)desktop.mode.width/2;desktop.y=(int)desktop.mode.height/2;
     desktop.redraw_at=0;desktop.focus=0;
-    desktop.settings=(struct desktop_settings){true,30};
+    desktop.settings=(struct desktop_settings){true,display_saved()};
+    display_deadline=0;
     desktop_control_reset();
     damage(screen());
     return true;
@@ -434,6 +465,7 @@ bool fb_desktop_start(void)
 
 void fb_desktop_stop(void)
 {
+    display_deadline=0;
     if (desktop.active) {
         last_canvas_frames=desktop.frames;last_desktop_pixels=desktop.painted_pixels;
         last_canvas_samples=desktop.canvas_sample_count;last_canvas_p95=canvas_p95();
@@ -455,6 +487,10 @@ void fb_desktop_stop(void)
 void fb_desktop_service(void)
 {
     if (!desktop.active) { return; }
+    if (display_deadline && (int64_t)(timer_ticks()-display_deadline)>=0) {
+        desktop.settings.refresh_hz=display_previous;display_deadline=0;damage(screen());
+        console_write("Display preview expired; restored previous refresh limit.\n");
+    }
     desktop_clip_poll();
     if (desktop.paste_at<desktop.paste_size) {
         desktop.paste_at+=process_desktop_paste(desktop.paste_vt,desktop.paste+desktop.paste_at,
@@ -629,7 +665,9 @@ static bool panel_pointer(int x,int y)
     }
     if (desktop.control) {
         bool shadows=desktop.settings.shadows;
+        unsigned refresh=desktop.settings.refresh_hz;
         if (desktop_control_click(x,y,&desktop.settings,&desktop.control)) {
+            if (refresh!=desktop.settings.refresh_hz) { display_preview(refresh); }
             if (shadows!=desktop.settings.shadows) { damage(screen()); }
             else { damage(padded(desktop_control_bounds()));damage(bar()); }
             return true;
@@ -701,6 +739,13 @@ static void canvas_event(struct canvas_input event)
 bool fb_desktop_key(int key)
 {
     if (!desktop.active) { return false; }
+    if (display_deadline && (key==13 || key==10 || key==27)) {
+        (void)display_confirm(key!=27);
+        if (key==27 && desktop.control) {
+            desktop.control=false;damage(padded(desktop_control_bounds()));damage(bar());
+        }
+        return true;
+    }
     if (key>=CONSOLE_KEY_VT1 && key<=CONSOLE_KEY_VT4) { return false; }
     if (browser.open && browser.bad_path) {
         if (key==27 || key=='\r' || key=='\n') { browser.bad_path=false;damage(files_dialog); }
@@ -917,6 +962,29 @@ void fb_desktop_canvas_release(uint64_t owner)
 
 bool fb_desktop_command(const char *line)
 {
+    if (equal(line,"display info")) {
+        struct fb_mode mode;
+        if (framebuffer_device_mode(&mode)) {
+            console_write("Native framebuffer ");console_u64(mode.width);console_putc('x');console_u64(mode.height);
+            console_write("; compositor refresh limits 15 30 60 Hz\n");
+        }
+        console_write("Saved refresh limit=");console_u64(display_saved());console_write("\n");
+        return true;
+    }
+    if (equal(line,"display keep") || equal(line,"display revert")) {
+        if (display_deadline) { (void)display_confirm(equal(line,"display keep")); }
+        else { console_write("No display preview pending.\n"); }
+        return true;
+    }
+    unsigned refresh=equal(line,"display preview 15") ? 15 : equal(line,"display preview 30") ? 30 :
+        equal(line,"display preview 60") ? 60 : 0;
+    if (refresh) {
+        if (desktop.active) {
+            unsigned previous=desktop.settings.refresh_hz;
+            desktop.settings.refresh_hz=refresh;display_preview(previous);
+        } else { console_write("Start desktop on first.\n"); }
+        return true;
+    }
     static const char command[]="desktop wallpaper ";
     if (starts(line,command)) {
         const char *path=line+sizeof(command)-1;

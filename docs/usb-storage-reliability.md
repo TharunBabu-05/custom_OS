@@ -143,3 +143,24 @@ firmware DTB at `0x200000`. Previous complete images/ZIPs are retained flat in
 The next storage milestones are hardware acceptance, preservation/export and
 larger/nested persistent files. General installation/packages and local UI
 remain on the [roadmap](remaining-os-roadmap.md).
+
+## Device inventory and secondary media
+
+`devices` lists the active boot transport, USB controller/port route,
+VID/PID, attached HID endpoints, mount references and secondary NVMe
+serial/capacity. USB identity is topology and model based; devices without
+a unique serial cannot be distinguished after swapping at the same port.
+The live USB path supports one external USB2 hub tier on the storage
+controller, and clears input state when a HID endpoint disconnects. A
+validated four-byte relative mouse report enables wheel input; other
+layouts retain boot protocol.
+
+On a system booted from a separate USB or SD disk, `removable mount`
+attaches the secondary NVMe FAT32 partition read-only at /removable.
+`removable mount rw` explicitly enables writes. Close open handles and
+leave the directory before `removable eject`; the command checks mount
+references, flushes, drops cache state and shuts down the controller.
+Use the mount command again to reopen the same media. A controller
+detach is a software operation: physical NVMe hotplug is dependent on
+the board and enclosure. The QEMU rehearsal verifies detach/reopen;
+powered hub and physical removable-media qualification remain pending.

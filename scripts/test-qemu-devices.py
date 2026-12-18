@@ -647,11 +647,16 @@ def usb_pointer(guest, behind_hub=False):
     guest.send("desktop on")
     guest.wait("QEMU desktop active")
     key_port, mouse_port = ("1.2", "1.3") if behind_hub else ("2", "3")
+    guest.rpc("input-send-event", events=[guest.key_event("shift", True)])
+    time.sleep(0.2)
     reconnect("usbkbd", "USB keyboard console=", "usb-kbd", key_port, "desktop-keyboard")
+    guest.rpc("input-send-event", events=[guest.key_event("shift", False)])
     for key in ("e", "c", "h", "o", "spc", "h", "i", "ret"):
         guest.rpc("send-key", keys=[{"type": "qcode", "data": key}], **{"hold-time": 65})
         time.sleep(0.12)
     guest.wait("hi", exact=True)
+    guest.send("cat /boot/CMDLINE.TXT")
+    guest.wait("ouros.startup=")
     print("PASS: USB keyboard reconnect and console input.")
 
     status("usbmouse", "USB mouse=", f"active port={mouse_port}")
@@ -677,7 +682,10 @@ def usb_pointer(guest, behind_hub=False):
     guest.await_screen("usb-file-window", lambda view: pixel(view, 250, 79) == bytes((38, 84, 138)),
                        "Mouse click did not open the file browser")
     print("PASS: USB boot mouse reconnect, pointer redraw and desktop click.")
-    print("SKIP: USB boot-protocol wheel. VirtIO wheel runs separately in --only desktop.")
+    guest.wheel(down=True)
+    guest.wheel(down=False)
+    status("usbmouse", "USB mouse=", "wheel_events=2")
+    print("PASS: USB wheel reports delivered after reconnect.")
     guest.send("storagetest")
     guest.wait("PASS: read-only storage sectors=512")
 
