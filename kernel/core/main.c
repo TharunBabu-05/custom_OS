@@ -645,9 +645,13 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     } else {
         if (rescue) {
             console_write("OurOS rescue monitor: boot disk read-only; release reconciliation disabled.\n"
-                          "Use storageinit, osprovenance, osverify, datainit, rescue export LBA, rescue repair or rescue pkginstall.\n");
+                          "Use rescue menu for diagnostics, or storageinit, datainit, rescue export LBA, rescue repair or rescue pkginstall.\n");
         } else if (boot_requested(dtb,"ouros.startup=","resc")) {
             console_write("OurOS recovery monitor. Use storageinit, datainit, datacheck or help for package commands.\n");
+        }
+        if (rescue || !healthy || boot_requested(dtb,"ouros.startup=","resc")) {
+            if (mmu_ensure_enabled() && framebuffer_console_start()) { (void)xhci_keyboard_enable(true,0); }
+            (void)storage_command("rescue menu");
         }
         console_write("Storage is opt-in: storageinit attempts read-only FAT32 at /boot.\n");
 #ifdef OUROS_PI5

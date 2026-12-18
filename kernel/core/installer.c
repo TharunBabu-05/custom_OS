@@ -1155,7 +1155,7 @@ enum fs_result installer_syscall_run(unsigned op,const char *target_name,const c
     return r;
 }
 
-static void print_slot_state(const struct installer_slot_state *st)
+void installer_print_slot_state(const struct installer_slot_state *st)
 {
     console_write("OS slots: state=");console_write(state_name(st->state));
     console_write(" active=");console_putc(st->active_slot==4 ? 'B' : 'A');
@@ -1202,13 +1202,13 @@ bool installer_command(const char *line,uintptr_t dtb)
         if (args.count!=idx) { goto usage; }
         struct installer_slot_state st={0};
         r=installer_read_state(&dev,&st);
-        if (r==FS_OK) { print_slot_state(&st); }
+        if (r==FS_OK) { installer_print_slot_state(&st); }
     } else if (is_reconcile) {
         if (args.count!=idx) { goto usage; }
         struct installer_slot_state st={0};
         /* Never charge another attempt during the same boot. */
         r=nvme ? FS_ACCESS : installer_read_state(&dev,&st);
-        if (r==FS_OK) { print_slot_state(&st); }
+        if (r==FS_OK) { installer_print_slot_state(&st); }
     } else if (is_install) {
         const char *bundle_arg=NULL;unsigned cut=0;
         if (idx<args.count) { bundle_arg=args.bytes+args.offset[idx]; }
@@ -1228,7 +1228,7 @@ bool installer_command(const char *line,uintptr_t dtb)
         if (r==FS_OK) {
             struct installer_slot_state st={0};
             if (installer_read_state(&dev,&st)==FS_OK) {
-                console_write("Spare drive installed: ");print_slot_state(&st);
+                console_write("Spare drive installed: ");installer_print_slot_state(&st);
             }
         }
     } else if (is_upgrade) {
@@ -1244,7 +1244,7 @@ bool installer_command(const char *line,uintptr_t dtb)
         if (buf) { (void)kfree(buf); }
         if (r==FS_OK) {
             struct installer_slot_state st={0};
-            if (installer_read_state(&dev,&st)==FS_OK) { print_slot_state(&st); }
+            if (installer_read_state(&dev,&st)==FS_OK) { installer_print_slot_state(&st); }
         }
     } else if (is_commit) {
         unsigned cut=0;
@@ -1256,7 +1256,7 @@ bool installer_command(const char *line,uintptr_t dtb)
         if (r==FS_OK) {
             struct installer_slot_state st={0};
             if (installer_read_state(&dev,&st)==FS_OK) {
-                console_write("OS boot slot committed: ");print_slot_state(&st);
+                console_write("OS boot slot committed: ");installer_print_slot_state(&st);
             }
         }
     } else if (is_rollback) {
@@ -1265,7 +1265,7 @@ bool installer_command(const char *line,uintptr_t dtb)
         if (r==FS_OK) {
             struct installer_slot_state st={0};
             if (installer_read_state(&dev,&st)==FS_OK) {
-                console_write("OS boot slot rolled back: ");print_slot_state(&st);
+                console_write("OS boot slot rolled back: ");installer_print_slot_state(&st);
             }
         }
     } else if (is_recover) {
@@ -1276,7 +1276,7 @@ bool installer_command(const char *line,uintptr_t dtb)
         if (r==FS_OK) {
             struct installer_slot_state st={0};
             if (installer_read_state(&dev,&st)==FS_OK) {
-                console_write("OS boot recovered: ");print_slot_state(&st);
+                console_write("OS boot recovered: ");installer_print_slot_state(&st);
             }
         }
     }

@@ -832,6 +832,56 @@ def trial_health_suite(archive, kernel, qemu):
             g.expect("osstatus", "state=recovered active=B active_seq=2")
             g.expect("cat /data/acceptance.txt", r"^ouros-release-acceptance-sentinel\s*$")
             g.poweroff()
+        # Inspect the failed-trial result without mounting /data or replaying
+        # installer state. Compare every sector after the diagnostics boot.
+        def disk_hash():
+            with disk.open("rb") as stream:
+                return hashlib.file_digest(stream, "sha256").hexdigest()
+
+        before = disk_hash()
+        rescue = "ouros.startup=rescue ouros.bootslot=auto"
+        with socket.socket() as reserved:
+            reserved.bind(("127.0.0.1", 0))
+            port = reserved.getsockname()[1]
+        display = ["-device", "ramfb", "-device", "virtio-keyboard-device",
+                   "-qmp", f"tcp:127.0.0.1:{port},server=on,wait=off"]
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "04-recovery-diagnostics.log",
+                          append=rescue, network_args=display) as g:
+            g.wait("QEMU ramfb console ready")
+            g.wait("QEMU virtio input ready")
+            g.wait("Recovery: D diagnostics")
+            g.wait("Kernel monitor ready")
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as connection:
+                with connection.makefile("rwb") as qmp:
+                    json.loads(qmp.readline())
+
+                    def request(command, **args):
+                        qmp.write(json.dumps({"execute": command, "arguments": args}).encode()+b"\n")
+                        qmp.flush()
+                        while True:
+                            response = json.loads(qmp.readline())
+                            if "error" in response:
+                                raise RuntimeError(f"QMP {command}: {response['error']}")
+                            if "return" in response:
+                                return
+
+                    request("qmp_capabilities")
+                    menu, diagnostics = work/"recovery-menu.ppm", work/"recovery-diagnostics.ppm"
+                    request("screendump", filename=str(menu))
+                    for key in ("d", "ret"):
+                        request("input-send-event", events=[
+                            {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": key}}}
+                            for down in (True, False)])
+                    g.wait("RECOVERY DIAGNOSTICS BEGIN")
+                    g.wait(r"OS slots: state=recovered active=B active_seq=2 .*recovery=uncommitted-trial")
+                    g.wait(r"Data partition format=OurFS v7 sectors=\d+ mounted=no")
+                    g.wait("RECOVERY DIAGNOSTICS END")
+                    request("screendump", filename=str(diagnostics))
+                    if menu.read_bytes() == diagnostics.read_bytes():
+                        raise RuntimeError("Recovery diagnostics did not update the framebuffer")
+            g.poweroff()
+        if before != disk_hash():
+            raise RuntimeError("Recovery diagnostics changed the installed disk")
     print(f"PASS: startup service committed a healthy trial and rejected a failed shell trial. Logs: {work}")
 
 

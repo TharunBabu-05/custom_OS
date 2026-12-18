@@ -26,6 +26,7 @@ struct installer_slot_state {
 
 enum fs_result installer_boot_provenance(const struct block_device *device,unsigned partition,bool verify);
 enum fs_result installer_read_state(const struct block_device *device,struct installer_slot_state *out);
+void installer_print_slot_state(const struct installer_slot_state *);
 enum fs_result installer_boot_reconcile(const struct block_device *device,unsigned booted_partition,bool trial,
                                         bool write_changes,struct installer_slot_state *state_out);
 enum fs_result installer_install_spare(const struct block_device *target,struct fat32_volume *source_boot,

@@ -132,6 +132,78 @@ def geometry(path):
         return AB["image_partitions"](image, REGULAR_LAYOUT)[1][1:]
 
 
+def target_inventory(fixtures):
+    if fixtures:
+        rows = []
+        for path in fixtures:
+            resolved = path.resolve(strict=True)
+            with open_image(resolved) as stream:
+                info = os.fstat(stream.fileno())
+            rows.append({"id": str(resolved), "path": resolved, "bytes": info.st_size,
+                         "system": False, "file_key": (info.st_dev, info.st_ino)})
+        return rows
+    if os.name != "nt":
+        raise ValueError("live disk inventory requires Windows; supply regular --fixture images")
+    command = ("ConvertTo-Json -InputObject @(Get-Disk -ErrorAction Stop | "
+               "Select-Object Number,UniqueId,Size,IsBoot,IsSystem) -Compress")
+    result = subprocess.run(["powershell", "-NoProfile", "-Command", command],
+                            check=True, capture_output=True, text=True)
+    return [{"id": disk["UniqueId"].strip(), "path": Path(r"\\.\PhysicalDrive"+str(disk["Number"])),
+             "bytes": disk["Size"], "system": disk["IsBoot"] or disk["IsSystem"]}
+            for disk in json.loads(result.stdout) if disk.get("UniqueId") and disk["UniqueId"].strip()]
+
+
+def preflight(image, expected, fixtures, target_id, readback):
+    if not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise ValueError("expected a manifest image SHA-256")
+    with open_image(image) as source:
+        rows = AB["image_partitions"](source, AB["BOOT_LAYOUT"])
+        info = os.fstat(source.fileno())
+        source.seek(0)
+        if sha(source) != expected:
+            raise ValueError("source image hash differs from the manifest")
+    candidates = target_inventory(fixtures)
+    selected = [row for row in candidates if row["id"] == target_id]
+    if not target_id or len(selected) != 1:
+        raise ValueError("select exactly one target by ID; " +
+                         ", ".join(f"{row['id']} ({row['bytes']} bytes)" for row in candidates))
+    row = selected[0]
+    if row["system"]:
+        raise ValueError("target is the Windows system or boot disk")
+    if row["bytes"] < info.st_size or row["bytes"] % 512:
+        raise ValueError("target is undersized or has invalid geometry")
+    if row.get("file_key") == (info.st_dev, info.st_ino):
+        raise ValueError("source and target are the same file")
+    with row["path"].open("rb") as target:
+        if fixtures:
+            current = os.fstat(target.fileno())
+            if (current.st_dev, current.st_ino, current.st_size) != (*row["file_key"], row["bytes"]):
+                raise ValueError("fixture changed during selection")
+        elif target_inventory(()) != candidates:
+            raise ValueError("Windows disk inventory changed during selection")
+        first = target.read(512)
+        if len(first) != 512:
+            raise ValueError("could not read target sector zero")
+        result = {"target_id": target_id, "target_bytes": row["bytes"], "image_sha256": expected,
+                  "image_bytes": info.st_size, "image_partitions": len(rows),
+                  "target_first_sector_sha256": hashlib.sha256(first).hexdigest(),
+                  "target_mbr_signature": first[510:] == b"\x55\xaa"}
+        if readback:
+            target.seek(0)
+            digest = hashlib.sha256()
+            remaining = info.st_size
+            while remaining:
+                data = target.read(min(remaining, 1024*1024))
+                if not data:
+                    raise ValueError("target readback was truncated")
+                digest.update(data)
+                remaining -= len(data)
+            if digest.hexdigest() != expected:
+                raise ValueError("target readback differs from the release image")
+            result["readback"] = "PASS"
+    return result
+
+
 def compile_helper(work, compiler):
     helper = work / "v7-file-transfer.exe"
     subprocess.run([str(compiler.resolve()), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
@@ -238,6 +310,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("inventory").add_argument("image", type=Path)
+    check = commands.add_parser("preflight")
+    check.add_argument("image", type=Path)
+    check.add_argument("--image-sha256", required=True)
+    check.add_argument("--target-id")
+    check.add_argument("--fixture", type=Path, action="append", default=[])
+    check.add_argument("--readback", action="store_true")
     export = commands.add_parser("export")
     export.add_argument("image", type=Path)
     export.add_argument("archive", type=Path)
@@ -255,6 +333,8 @@ def main():
     try:
         if args.action == "inventory":
             result = inventory(args.image)
+        elif args.action == "preflight":
+            result = preflight(args.image, args.image_sha256, args.fixture, args.target_id, args.readback)
         elif args.action == "export":
             result = backup(args.image, args.archive, args.host_compiler)
         elif args.action == "restore":

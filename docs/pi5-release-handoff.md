@@ -1,7 +1,7 @@
 # Raspberry Pi 5 release handoff
 
-Use the [current Pi 5 A/B candidate](../image_files/OurOS-Pi5-header-AB-kernel-soak.zip)
-and its [detached manifest](../image_files/OurOS-Pi5-header-AB-kernel-soak.manifest.json).
+Use the [current Pi 5 A/B candidate](../image_files/OurOS-Pi5-header-AB-release-gates.zip)
+and its [detached manifest](../image_files/OurOS-Pi5-header-AB-release-gates.manifest.json).
 The factory sequence below starts at slot A, sequence 1. Flashing replaces the USB drive's
 contents. If this is your only boot drive, back it up before flashing. Start
 the UART capture before powering on the Pi. Use a new log for each test and
@@ -37,7 +37,7 @@ In the shell, run these commands and substitute the current partition's
 Use the following PowerShell commands to generate both exact shell commands.
 
 ```powershell
-$manifestPath = 'image_files/OurOS-Pi5-header-AB-kernel-soak.manifest.json'
+$manifestPath = 'image_files/OurOS-Pi5-header-AB-release-gates.manifest.json'
 $release = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
 $partition = '1' # Use '4' for slot B.
 $sentinel = "ouros-release-acceptance-sentinel`n"
@@ -140,6 +140,43 @@ hashes the recording. Visual behavior requires the review.
 
 ## Bind the capture to the release
 
+Generate a capture kit in a new directory before connecting the Pi. It
+contains the expected digests, output filenames, UART launcher and
+candidate-specific replay command.
+
+```powershell
+$base = 'image_files/OurOS-Pi5-header-AB-release-gates'
+python scripts/pi5-acceptance.py kit "$base.zip" "$base.manifest.json" --output build/pi5-capture-kit
+```
+
+### Recovery diagnostics and target preflight
+
+On the rescue monitor, select **D** and press Enter. Use `rescue menu` to
+open the same menu from a regular monitor. The output between the
+`RECOVERY DIAGNOSTICS` markers can be saved in the existing UART log.
+The HDMI mirror displays the same report when a framebuffer is available.
+The report reads installer state and the volume header without mounting
+the data partition or reconciling a pending trial. A detected volume
+format establishes the header type. Use the separate integrity check
+for a complete filesystem assessment.
+
+Use the image SHA-256 in the detached manifest to run the read-only
+target preflight. With no target ID, it lists eligible identities and
+requires an explicit selection. Windows disk inventory and raw readback
+may require an elevated terminal. Pass `--readback` after imaging to
+verify the bytes written. Tests can use regular images via repeated
+`--fixture` arguments, with the fully resolved file path as the ID.
+
+```powershell
+$release = Get-Content -Raw "$base.manifest.json" | ConvertFrom-Json
+$sha = $release.payloads.($release.disk).sha256
+python scripts/recover-pi5.py preflight $release.disk --image-sha256 $sha
+$id = Read-Host 'Exact ID of the intended spare drive'
+python scripts/recover-pi5.py preflight $release.disk --image-sha256 $sha --target-id $id
+# Run after imaging the spare drive.
+python scripts/recover-pi5.py preflight $release.disk --image-sha256 $sha --target-id $id --readback
+```
+
 Pass the actual firmware board revision and list the attached devices.
 This example uses microSD. For NVMe use `--medium nvme` and the NVMe logs
 and readback. Scenario arguments can be added as tests finish. The report
@@ -147,7 +184,7 @@ identifies any pending checks and the process returns failure while the
 physical suite is incomplete.
 
 ```powershell
-$base = 'image_files/OurOS-Pi5-header-AB-kernel-soak'
+$base = 'image_files/OurOS-Pi5-header-AB-release-gates'
 $capture = 'build/pi5-handoff'
 $compiler = '.dist/host-gcc15/mingw64/bin/gcc.exe'
 python scripts/pi5-acceptance.py physical "$base.zip" "$base.manifest.json" `
@@ -178,6 +215,26 @@ restore and signed installation in QEMU. Physical release qualification
 remains pending the cold boot, watchdog fallback, spare-media and HDMI
 captures. The replay was on the same Windows host in a new directory.
 The other architecture archives require their own matching release set.
+
+### Promotion
+
+Use the CI qualification report, the separate Pi 5 physical report and
+the independent replay report from a different machine. Supply the
+producer's host ID from a local replay report. Compare these reports from
+trusted operators and CI artifacts. The host ID is a machine-name digest
+and serves as a consistency check. Reports expire after 30 days.
+
+```powershell
+$producerHostId = (Get-Content -Raw "$capture/replay.json" | ConvertFrom-Json).replay_host_id
+python scripts/promote-release.py "$base.zip" "$base.manifest.json" `
+  --ci build/release-summary/qualification.json --physical "$capture/physical.json" `
+  --replay "$capture/independent-replay.json" --producer-host-id $producerHostId `
+  --output build/release-promotion
+```
+
+The command writes `promotion.json` and `handoff.md` with the verdict,
+target capabilities, installation paths and blockers. A blocked candidate
+returns a nonzero exit status and leaves its release files intact.
 
 The CI summary publishes `qualification.json` with per-target correctness,
 latency samples, exact compiler and linker versions, filesystem features,

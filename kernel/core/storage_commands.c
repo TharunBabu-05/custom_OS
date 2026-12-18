@@ -144,9 +144,8 @@ bool storage_trial_resolve(bool healthy)
     trial_partition=0;
     return installer_recover(&disk,false)==FS_OK;
 }
-bool storage_mount_boot(void)
+static bool attach_boot_storage(void)
 {
-    if (!ramfs_get_stats().ready) { console_write("Storage mount requires an available RAM root.\n"); return false; }
     if (!attached) {
         attached=platform_storage_attach(&disk,firmware_dtb);
         if (attached && rescue_mode) {
@@ -156,7 +155,12 @@ bool storage_mount_boot(void)
             disk.cached=false;
         }
     }
-    if (!attached) {
+    return attached;
+}
+bool storage_mount_boot(void)
+{
+    if (!ramfs_get_stats().ready) { console_write("Storage mount requires an available RAM root.\n"); return false; }
+    if (!attach_boot_storage()) {
         console_write("Storage attachment failed; /boot stays unmounted. No disk writes were issued.\n");
         platform_storage_info(); return false;
     }
@@ -482,8 +486,55 @@ static bool maintenance_command(const char *line)
     }
     maintenance_result(r);return true;
 }
+static bool recovery_menu_open;
+
+static void recovery_diagnostics(void)
+{
+    console_write("RECOVERY DIAGNOSTICS BEGIN\n");
+    (void)storage_command("bootslot");
+    bool readable=attach_boot_storage();
+    struct block_device device=disk;
+    device.write=NULL;device.write_batch=NULL;device.flush=NULL;device.cached=false;
+    struct installer_slot_state state;
+    enum fs_result result=readable ? installer_read_state(&device,&state) : FS_NOT_READY;
+    if (result==FS_OK) {
+        installer_print_slot_state(&state);
+    } else {
+        console_write("Release state unavailable: ");console_write(ramfs_error(result));console_write("\n");
+    }
+    unsigned char sector[512];
+    uint32_t start,sectors;
+    if (!readable || !device.capacity_known || block_read(&device,0,sector)!=BLOCK_OK ||
+        persist_data_partition(sector,device.sectors,&start,&sectors)!=FS_OK) {
+        console_write("Data partition unavailable.\n");
+    } else {
+        const char *format="unknown";
+        if (block_read(&device,STORAGE_CRYPT_HEADER_LBA,sector)==BLOCK_OK && storage_crypt_present(sector)) {
+            format="OurFS-Crypt";
+        } else if (block_read(&device,start,sector)==BLOCK_OK) {
+            if (crypto_equal(sector,"OUROSFV7",8)) { format="OurFS v7"; }
+            else if (crypto_equal(sector,"OUROSE06",8)) { format="OurOS extents v6"; }
+            else if (crypto_equal(sector,"OUROSDAT",8)) { format="OurOS persistent data"; }
+        }
+        console_write("Data partition format=");console_write(format);
+        console_write(" sectors=");console_u64(sectors);
+        console_write(" mounted=");console_write(vfs_data_mounted() ? "yes\n" : "no\n");
+    }
+    console_write("RECOVERY DIAGNOSTICS END\n");
+}
+
 bool storage_command(const char *line)
 {
+    if (same(line,"rescue menu")) {
+        recovery_menu_open=true;
+        console_write("Recovery: D diagnostics (read-only), Q return\n");return true;
+    }
+    if (same(line,"rescue diagnostics") || (recovery_menu_open && (same(line,"d") || same(line,"D")))) {
+        recovery_menu_open=false;recovery_diagnostics();return true;
+    }
+    if (recovery_menu_open && (same(line,"q") || same(line,"Q"))) {
+        recovery_menu_open=false;console_write("Recovery menu closed.\n");return true;
+    }
     if (maintenance_command(line)) { return true; }
     if (same(line,"osprovenance") || same(line,"osverify")) {
         bool verify=same(line,"osverify");

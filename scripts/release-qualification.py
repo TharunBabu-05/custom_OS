@@ -1,6 +1,7 @@
 """Qualify one release from the verified CI artifacts for the exact source revision."""
 
 import argparse
+from datetime import datetime, timezone
 import json
 import math
 from pathlib import Path
@@ -29,7 +30,8 @@ def read_one(directory, target, filename):
 
 
 def qualify(directory, sdk, revision, jobs):
-    report = {"source_revision": revision, "jobs": {}, "targets": {},
+    report = {"source_revision": revision, "created_at": datetime.now(timezone.utc).isoformat(),
+              "jobs": {}, "targets": {},
               "physical_pi5": {"status": "Pending hardware", "procedure": "docs/pi5-release-handoff.md"}}
     errors = report["errors"] = []
     for job in REQUIRED_JOBS:
@@ -59,6 +61,7 @@ def qualify(directory, sdk, revision, jobs):
             row["filesystem"] = manifest["filesystem"]
             row["archive"] = manifest["archive"]
             row["image"] = manifest["payloads"][manifest["disk"]]
+            row["manifest_sha256"] = TOOLS["sha"](sidecar)
             if (result["target"] != target or result.get("source") != manifest["source"] or
                     result.get("archive") != manifest["archive"] or
                     result.get("manifest_sha256") != TOOLS["sha"](sidecar)):

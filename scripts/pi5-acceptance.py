@@ -1,9 +1,12 @@
 """Bind Pi 5 hardware evidence and an offline replay to one release archive."""
 
 import argparse
+from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
+import platform
 import runpy
 import shutil
 import subprocess
@@ -16,6 +19,10 @@ MANIFEST = runpy.run_path(str(SCRIPTS / "release-manifest.py"))
 PROOF = runpy.run_path(str(SCRIPTS / "pi5-release-proof.py"))
 PLATFORM = runpy.run_path(str(SCRIPTS / "verify-p2-platform.py"))
 BOARD_REVISION = r"[0-9a-f]{4,8}"
+
+
+def host_id():
+    return hashlib.sha256(platform.node().strip().lower().encode()).hexdigest()
 
 
 def identity(release):
@@ -139,11 +146,56 @@ def replay(args, output):
             "verdict": "ARTIFACT REPLAY PASSED"}
 
 
+def capture_kit(archive, manifest, output):
+    with tempfile.TemporaryDirectory() as scratch:
+        release = MANIFEST["verify"](archive, manifest, "pi5", Path(scratch))
+    candidate = identity(release)
+    sentinel = hashlib.sha256((PROOF["SENTINEL"]+"\n").encode()).hexdigest()
+    output.mkdir(parents=True, exist_ok=False)
+    candidate["image"]["bytes"] = release["payloads"][release["disk"]]["bytes"]
+    candidate["manifest_sha256"] = MANIFEST["sha"](manifest)
+    candidate["sentinel_sha256"] = sentinel
+    candidate["captures"] = dict(ab="ab.txt", readback="flash-readback.img", cut="storage-cut.txt",
+                                 reboot="storage-reboot.txt", spare="spare-readback.img",
+                                 hdmi="hdmi.txt", video="hdmi.mp4")
+    (output / "kit.json").write_text(json.dumps(candidate, indent=2)+"\n", encoding="utf-8")
+    def quoted(path):
+        return "'" + str(path.resolve()).replace("'", "''") + "'"
+    commands = [
+        "param([Parameter(Mandatory)][string]$Port)",
+        f"& {quoted(SCRIPTS / 'serial-console.ps1')} -Port $Port -Log (Join-Path $PSScriptRoot 'ab.txt')",
+    ]
+    (output / "capture-ab.ps1").write_text("\n".join(commands)+"\n", encoding="utf-8")
+    lines = ["# Pi 5 capture kit", "", f"Image `{release['disk']}`",
+             f"Capture exactly {candidate['image']['bytes']} pre-boot readback bytes.",
+             "See kit.json for artifact digests and capture names.", "",
+             "Use docs/pi5-release-handoff.md for the physical sequence.", "",
+             "## Commands after each boot", "", "```text", "bootslot", "osstatus", "datacheck", "appshell"]
+    for part, digest in candidate["boot_kernels"].items():
+        lines += [f"# Partition {part}", f"sha256 /boot/OUROS.IMG {digest}"]
+    lines += [f"sha256 /data/acceptance.txt {sentinel}", "exit", "```", "",
+              "## Verify A/B evidence", "",
+              "The example records A/B only. Add the storage and HDMI evidence before final qualification.", "",
+              "```powershell",
+              f"$capture = {quoted(output)}",
+              "$board = Read-Host 'Firmware board revision'",
+              "$peripheral = Read-Host 'Attached peripherals'",
+              f"python {quoted(SCRIPTS / 'pi5-acceptance.py')} physical {quoted(archive)} {quoted(manifest)} `",
+              '  --report "$capture/physical.json" --flash-readback "$capture/flash-readback.img" `',
+              '  --board-revision $board --peripheral $peripheral --ab "$capture/ab.txt"',
+              "```", ""]
+    (output / "README.md").write_text("\n".join(lines), encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
     hardware = modes.add_parser("physical")
     offline = modes.add_parser("replay")
+    kit = modes.add_parser("kit")
+    kit.add_argument("archive", type=Path)
+    kit.add_argument("manifest", type=Path)
+    kit.add_argument("--output", type=Path, required=True)
     for mode in (hardware, offline):
         mode.add_argument("archive", type=Path)
         mode.add_argument("manifest", type=Path)
@@ -160,6 +212,13 @@ def main():
     hardware.add_argument("--reviewed-resize", action="store_true")
     offline.add_argument("--qemu-kernel", type=Path)
     args = parser.parse_args()
+    if args.mode == "kit":
+        try:
+            capture_kit(args.archive, args.manifest, args.output)
+        except (OSError, ValueError, TypeError, KeyError, BadZipFile) as error:
+            parser.exit(1, f"Pi 5 capture kit: {error}\n")
+        print(f"Capture kit: {args.output}")
+        return 0
     if args.mode == "physical":
         storage = (args.medium, args.device, args.cut, args.reboot, args.spare_image)
         if (any(storage) and not (all(storage) and args.host_compiler)) or bool(args.hdmi) != bool(args.visual):
@@ -179,6 +238,9 @@ def main():
                 release = MANIFEST["verify"](args.archive, args.manifest, "pi5", Path(scratch))
                 report = qualify(args, release)
         report["release_manifest"] = files([args.manifest])[0]
+        report["created_at"] = datetime.now(timezone.utc).isoformat()
+        if args.mode == "replay":
+            report["replay_host_id"] = host_id()
         with args.report.open("x", encoding="utf-8") as stream:
             json.dump(report, stream, indent=2)
             stream.write("\n")
