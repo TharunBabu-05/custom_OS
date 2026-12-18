@@ -449,7 +449,7 @@ static enum user_vm_fault_result fault_block(struct user_vm_space *vm,uint64_t *
         if (asid) { mmu_invalidate_asid(asid); }
         vm->middle[index]=block_descriptor(block->physical,protection);
     } else {
-        if (available<LEAF_PAGES+!vm->middle) { return USER_VM_FAULT_DENIED; }
+        if (available<LEAF_PAGES+!vm->middle) { return USER_VM_FAULT_QUOTA; }
         uint64_t *middle=vm->middle ? vm->middle : table_page();
         if (!middle) { return USER_VM_FAULT_NO_PAGES; }
         block=allocate_block(index);
@@ -495,7 +495,7 @@ static bool free_leaf(struct user_vm_leaf *leaf)
     return kfree(leaf) && clean;
 }
 
-enum user_vm_fault_result user_vm_fault(struct user_vm_space *vm,uint64_t *root,uint8_t asid,
+enum user_vm_fault_result user_vm_fault_accounted(struct user_vm_space *vm,uint64_t *root,uint8_t asid,
                                         uint64_t address,bool write,unsigned available)
 {
     const struct user_vma *area=area_at(vm,address);
@@ -508,7 +508,7 @@ enum user_vm_fault_result user_vm_fault(struct user_vm_space *vm,uint64_t *root,
     struct user_vm_leaf *leaf=leaf_at(vm,index),*fresh=NULL;
     struct vm_page *old=leaf ? leaf->pages[slot] : NULL;
     uint64_t *middle=vm->middle;
-    if (!old && available<1u+!leaf+!middle) { return USER_VM_FAULT_DENIED; }
+    if (!old && available<1u+!leaf+!middle) { return USER_VM_FAULT_QUOTA; }
     if (!middle && !(middle=table_page())) { return USER_VM_FAULT_NO_PAGES; }
     enum user_vm_fault_result result=USER_VM_FAULT_DENIED;
     if (!leaf && !(leaf=fresh=new_leaf(index,&result))) { goto fail; }
@@ -576,6 +576,13 @@ fail:
     if (fresh) { (void)free_leaf(fresh); }
     if (middle!=vm->middle) { (void)release_table(middle); }
     return result;
+}
+
+enum user_vm_fault_result user_vm_fault(struct user_vm_space *vm,uint64_t *root,uint8_t asid,
+                                       uint64_t address,bool write,unsigned available)
+{
+    enum user_vm_fault_result result=user_vm_fault_accounted(vm,root,asid,address,write,available);
+    return result==USER_VM_FAULT_QUOTA ? USER_VM_FAULT_DENIED : result;
 }
 
 void user_vm_touch(struct user_vm_space *vm,uint8_t asid,uint64_t address)

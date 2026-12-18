@@ -52,6 +52,7 @@ struct block_cache_stats block_cache_stats(void);
 bool platform_storage_attach(struct block_device *device,uintptr_t dtb);
 /* Foreground only, after any writable mount has been flushed. */
 enum block_result platform_storage_quiesce(void);
+bool virtio_block_diagnostic(void);
 void platform_storage_info(void);
 void storage_setup(const char *board,uintptr_t dtb);
 void storage_set_rescue(void);

@@ -433,7 +433,7 @@ static unsigned public_state(const struct process *p)
     if (p->suspended_at && proc_live(p)) { return UOS_PROCESS_STOPPED; }
     switch (p->status) {
     case READY:return p==proc_task_at(proc_current) ? UOS_PROCESS_RUNNING : UOS_PROCESS_READY;
-    case SLEEPING:case HASH_WAIT:return UOS_PROCESS_SLEEPING;case INPUT_WAIT:return UOS_PROCESS_INPUT;
+    case SLEEPING:case HASH_WAIT:case WRITEBACK_WAIT:return UOS_PROCESS_SLEEPING;case INPUT_WAIT:return UOS_PROCESS_INPUT;
     case CHILD_WAIT:return UOS_PROCESS_WAIT_CHILD;case PIPE_READ_WAIT:return UOS_PROCESS_PIPE_READ;
     case PIPE_WRITE_WAIT:return UOS_PROCESS_PIPE_WRITE;case UDP_WAIT:return UOS_PROCESS_UDP_WAIT;case EXITED:return UOS_PROCESS_EXITED;
     case IPC_SEND_WAIT:return UOS_PROCESS_IPC_SEND;

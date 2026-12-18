@@ -12,5 +12,7 @@ void flight_sample(unsigned hook,uint64_t code,uint64_t value);
 void flight_syscall(uint64_t code,uint64_t begin);
 void flight_preempt(bool kernel);
 void flight_rx(unsigned type,size_t bytes);
+struct flight_marker { uint64_t tick,kind,code,value,cpu; };
+unsigned flight_recent(struct flight_marker *,unsigned capacity);
 bool flight_command(const char *line);
 #endif

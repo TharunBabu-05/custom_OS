@@ -9,6 +9,18 @@ static unsigned proc_vm_low=24,proc_vm_high=32;
 static uint64_t proc_vm_pressure_events,proc_vm_evictions;
 static bool proc_vm_reclaiming;
 
+static void group_pressure(struct resource_group *g,unsigned kind,unsigned pages)
+{
+    struct uos_cgroup_pressure_info *info=&g->pressure;
+    uint64_t sequence=++info->sequence;
+    info->events[(sequence-1)%UOS_PRESSURE_HISTORY]=(struct uos_pressure_event){
+        sequence,proc_ticks_us(timer_ticks(),timer_frequency()),kind,pages};
+    if (kind==UOS_PRESSURE_WATERMARK) { ++info->pressure; }
+    else if (kind==UOS_PRESSURE_LOCAL) { ++info->local_reclaims; }
+    else if (kind==UOS_PRESSURE_GLOBAL) { info->global_reclaims+=pages; }
+    else { ++info->quota_refusals; }
+}
+
 static struct page_budget *process_budget(const struct process *p)
 { return p->slot<SERVICE_SLOT_BASE ? &proc_foreground_budget : &proc_service_budget; }
 
@@ -17,7 +29,12 @@ bool proc_resize_charge(struct process *p,unsigned pages)
     unsigned old=p->page_charge;
     if (p->page_limit && pages>p->page_limit) { return false; }
     for (struct resource_group *g=p->group;g;g=g->parent) {
-        if (!page_budget_allows(&g->memory,old,pages)) { ++g->memory.refused;return false; }
+        if (!page_budget_allows(&g->memory,old,pages)) {
+            ++g->memory.refused;
+            group_pressure(g,UOS_PRESSURE_QUOTA,pages>old ? pages-old : 0);
+            if (p->group!=g) { group_pressure(p->group,UOS_PRESSURE_QUOTA,pages>old ? pages-old : 0); }
+            return false;
+        }
     }
     if (!page_budget_resize(process_budget(p),&p->page_charge,pages)) { return false; }
     for (struct resource_group *g=p->group;g;g=g->parent) {
@@ -103,18 +120,38 @@ enum user_vm_fault_result proc_general_fault(struct process *p,uint64_t va,bool 
         else if (free>=proc_vm_high) { proc_vm_reclaiming=false; }
         if (proc_vm_reclaiming) {
             ++proc_vm_pressure_events;
+            for (struct resource_group *g=space->group;g;g=g->parent) {
+                group_pressure(g,UOS_PRESSURE_WATERMARK,0);
+            }
             /* Bound proactive work on this fault. Subsequent faults continue
              * reclaiming while memory stays under the pressure watermark. */
             (void)reclaim_page(space,va,false);
         }
     }
-    enum user_vm_fault_result result=user_vm_fault(&space->vm,space->tables.root.entries,space->asid,va,write,available_budget(space));
+    unsigned budget=available_budget(space);
+    enum user_vm_fault_result result=user_vm_fault_accounted(&space->vm,space->tables.root.entries,space->asid,va,write,budget);
     while (result==USER_VM_FAULT_NO_PAGES && reclaim &&
            (reclaim_page(space,va,false) || reclaim_page(space,va,true))) {
-        result=user_vm_fault(&space->vm,space->tables.root.entries,space->asid,va,write,available_budget(space));
+        budget=available_budget(space);
+        result=user_vm_fault_accounted(&space->vm,space->tables.root.entries,space->asid,va,write,budget);
     }
     if (result==USER_VM_FAULT_NO_PAGES && reclaim && oom_reap(p)) {
-        result=user_vm_fault(&space->vm,space->tables.root.entries,space->asid,va,write,available_budget(space));
+        budget=available_budget(space);
+        result=user_vm_fault_accounted(&space->vm,space->tables.root.entries,space->asid,va,write,budget);
+    }
+    if (result==USER_VM_FAULT_QUOTA) {
+        bool group_limited=false;
+        for (struct resource_group *g=space->group;g;g=g->parent) {
+            if (g->memory.limit-g->memory.used==budget) {
+                ++g->memory.refused;
+                group_pressure(g,UOS_PRESSURE_QUOTA,0);
+                group_limited=true;
+            }
+        }
+        if (group_limited && space->group->memory.limit-space->group->memory.used!=budget) {
+            group_pressure(space->group,UOS_PRESSURE_QUOTA,0);
+        }
+        return USER_VM_FAULT_DENIED;
     }
     if (result==USER_VM_FAULT_NO_PAGES && reclaim) { ++proc_oom.unresolved; }
     if (result==USER_VM_FAULT_OK && !proc_charge_image(space,space->map_count,&space->tables)) { return USER_VM_FAULT_DENIED; }
@@ -490,10 +527,16 @@ static bool reclaim_page(struct process *requester,uint64_t address,bool global)
         }
         if (!global && user_vm_reclaim(&requester->vm,requester->asid,address,pass==1)) { goto reclaimed; }
     }
+    if (global) {
+        for (struct resource_group *g=requester->group;g;g=g->parent) { group_pressure(g,UOS_PRESSURE_GLOBAL,0); }
+    }
     return false;
 reclaimed:
     ++proc_vm_evictions;
-    for (struct resource_group *g=requester->group;g;g=g->parent) { ++g->reclaimed; }
+    for (struct resource_group *g=requester->group;g;g=g->parent) {
+        ++g->reclaimed;
+        group_pressure(g,global ? UOS_PRESSURE_GLOBAL : UOS_PRESSURE_LOCAL,1);
+    }
     return true;
 }
 

@@ -418,6 +418,8 @@ static int v7_mapping(const char *mode)
 
 static int v7_mapping_fault(bool file_sync)
 {
+    const struct uos_cgroup_limits limits={.pages=1024,.quota_us=100000,.period_us=100000};
+    if (uos_cgroup_create(&limits)) { return 121; }
     int64_t fd=uos_nfd_open("/data/mapped",UOS_READ|UOS_WRITE);
     if (fd<0) { return 122; }
     int64_t address=uos_mmap_fd(NULL,WORK_PAGE,UOS_READ|UOS_WRITE,UOS_MAP_SHARED,fd,0);
@@ -432,6 +434,9 @@ static int v7_mapping_fault(bool file_sync)
     if (status!=UOS_ERROR) { return 125; }
     if (uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SYNC,alias,0,0)!=UOS_ERROR ||
         uos_msync(mapped,WORK_PAGE)!=UOS_ERROR || uos_nfd_close(alias)) { return 126; }
+    struct uos_cgroup_writeback_info queue;
+    if (uos_cgroup_writeback_info(&queue) || queue.queued || queue.completed || queue.cancelled ||
+        queue.failed!=(file_sync ? 2u : 1u)) { return 127; }
     uos_puts("PASS: v7 block write error reached caller\n");
     (void)uos_sleep_ms(3000);
     return 0;

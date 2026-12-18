@@ -314,6 +314,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-kernel-soak.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-kernel-soak.py $image --duration-seconds 10 --output build/handoff-test/kernel-soak/mixed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-runtime-recovery.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-memory.py --only vm --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-memory.py --only pan --image $image
@@ -452,6 +456,7 @@ jobs:
             build/handoff-test/io-pressure-*/*.log
             build/handoff-test/io-pressure-*/mixed-load.json
             build/handoff-test/kernel-soak/
+            build/handoff-test/runtime-recovery/
             build/handoff-test/ssh-interop/*.log
             build/handoff-test/network-services/*.log
             build/handoff-test/network-services/*.pcap

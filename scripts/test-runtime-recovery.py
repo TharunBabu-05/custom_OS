@@ -1,0 +1,62 @@
+"""Check persisted crash markers and a transient VirtIO block read on a private disk."""
+
+import argparse
+import os
+from pathlib import Path
+import runpy
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+Guest = runpy.run_path(str(ROOT / "scripts/test-release-qemu.py"))["ReleaseGuest"]
+format_disk = runpy.run_path(str(ROOT / "scripts/mkfs-v7.py"))["format_copy"]
+QEMU = ROOT / ".dist/qemu/qemu-system-aarch64.exe"
+
+
+def verify(source, kernel, output):
+    with tempfile.TemporaryDirectory(dir=output) as raw:
+        work = Path(raw).resolve()
+        disk = work / "recovery.img"
+        format_disk(source, disk, 64, data_mib=16, large_index=True)
+        config = work / "read-once.conf"
+        config.write_text(
+            '[inject-error]\nevent = "read_aio"\nerrno = "5"\nonce = "on"\n'
+            f'sector = "{disk.stat().st_size // 512 - 1}"\n',
+            encoding="ascii",
+        )
+        with Guest(QEMU, kernel, disk, 0, output / "capture.log", virtio_storage=True,
+                   block_debug=Path(os.path.relpath(config)).as_posix()) as guest:
+            guest.boot(data_expected="/data: OurFS v7")
+            guest.expect("blkdiag read", "VirtIO block diagnostic read passed")
+            counts = guest.wait(r"VirtIO block requests=(\d+) completed=(\d+) failed=(\d+) cancelled=(\d+) retries=(\d+) restarts=(\d+) .*initial=controller/card I/O error result=ok")
+            submitted, completed, failed, cancelled, retries, restarts = map(int, counts.groups())
+            if (submitted, failed, cancelled, retries, restarts) != (completed, 0, 0, 1, 1):
+                raise RuntimeError(f"Unexpected request accounting: {counts[0]}")
+            guest.wait(r"VirtIO block last recovery \d+ opcode=0 .* retried=yes initial=controller/card I/O error result=ok")
+            guest.expect("crash on", "Persistent crash capture enabled")
+            guest.expect("trace start", "Trace recording")
+            guest.expect("appterm 2 /boot/FAULT.ELF", "App resources restored")
+            guest.wait("Crash summary saved")
+            guest.poweroff()
+        with Guest(QEMU, kernel, disk, 0, output / "recovery.log", virtio_storage=True) as guest:
+            guest.boot(data_expected="/data: OurFS v7", enable_v7=False)
+            guest.expect("crashinfo", "Crash summary v1 component=/boot/FAULT.ELF")
+            guest.wait(r"Crash marker cpu=\d+ tick=\d+ kind=\d+ code=\d+")
+            guest.expect("crash on", "Persistent crash capture enabled")
+            guest.expect("appterm 2 /boot/FAULT.ELF", "App resources restored")
+            guest.expect("crashinfo", "Crash summary v1 component=/boot/FAULT.ELF")
+            guest.wait(r"Crash marker cpu=\d+ tick=\d+ kind=\d+ code=\d+")
+            if any("Crash summary saved" in line for line in guest.lines):
+                raise RuntimeError("The recovery check wrote to its read-only data volume")
+            guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
+            guest.poweroff()
+    print("PASS: balanced VirtIO retry, persistent crash markers, and continued operation with read-only diagnostics.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("--kernel", type=Path, default=ROOT / "build/handoff-test/kernel.bin")
+    parser.add_argument("--output", type=Path, default=ROOT / "build/handoff-test/runtime-recovery")
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    verify(args.source.resolve(), args.kernel.resolve(), args.output.resolve())

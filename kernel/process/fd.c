@@ -960,8 +960,11 @@ int64_t proc_numbered_control(struct process *p,const struct exception_frame *f)
         if (arg || flags) { return UOS_ERROR; }
         uint64_t owner,handle=proc_descriptor_file(p,fd,&owner);
         if (!handle) { return UOS_EBADF; }
-        enum fs_result result=kfile_sync(owner,handle);
-        return result==FS_OK ? 0 : proc_numbered_error(result);
+        if (proc_current!=p->slot) {
+            enum fs_result result=kfile_sync(owner,handle);
+            return result==FS_OK ? 0 : proc_numbered_error(result);
+        }
+        return proc_queue_writeback(p,owner,handle);
     }
     if (operation==UOS_NFD_LOCK) {
         if (fd.kind!=FD_FILE) { return UOS_EBADF; }

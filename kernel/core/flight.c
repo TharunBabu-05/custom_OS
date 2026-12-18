@@ -68,6 +68,27 @@ static bool read_row(unsigned cpu,uint64_t index,struct trace_row *copy)
     return __atomic_load_n(&row->stamp,__ATOMIC_RELAXED)==index;
 }
 
+unsigned flight_recent(struct flight_marker *markers,unsigned capacity)
+{
+    uint64_t head[FLIGHT_CPUS];
+    for (unsigned cpu=0;cpu<FLIGHT_CPUS;++cpu) { head[cpu]=__atomic_load_n(&lanes[cpu].head,__ATOMIC_ACQUIRE); }
+    unsigned count=0;
+    while (count<capacity) {
+        struct trace_row latest={0};
+        unsigned selected=FLIGHT_CPUS;
+        for (unsigned cpu=0;cpu<FLIGHT_CPUS;++cpu) {
+            struct trace_row row;
+            if (head[cpu] && read_row(cpu,head[cpu],&row) && (selected==FLIGHT_CPUS || row.tick>latest.tick)) {
+                latest=row;selected=cpu;
+            }
+        }
+        if (selected==FLIGHT_CPUS) { break; }
+        markers[count++]=(struct flight_marker){latest.tick,latest.kind,latest.code,latest.value,selected};
+        --head[selected];
+    }
+    return count;
+}
+
 static uint64_t nanoseconds(uint64_t ticks,uint64_t hz)
 { return (ticks/hz)*UINT64_C(1000000000)+(ticks%hz)*UINT64_C(1000000000)/hz; }
 

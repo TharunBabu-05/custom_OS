@@ -77,6 +77,20 @@ done:
 static int64_t group_call(struct process *p,uint64_t action,uint64_t address,uint64_t bytes)
 {
     struct resource_group *group=p->group;
+    if (action==UOS_CGROUP_PRESSURE_INFO || action==UOS_CGROUP_WRITEBACK_INFO) {
+        if (!group) { return UOS_ENOENT; }
+        struct uos_cgroup_writeback_info writeback;
+        bool pressure=action==UOS_CGROUP_PRESSURE_INFO;
+        size_t size=pressure ? sizeof(group->pressure) : sizeof(writeback);
+        if (bytes!=size) { return UOS_ERROR; }
+        if (!proc_user_range(p,address,size,true)) { return UOS_EFAULT; }
+        if (pressure) { proc_user_copy(p,address,&group->pressure,size,true); }
+        else {
+            proc_group_writeback_info(group,&writeback);
+            proc_user_copy(p,address,&writeback,size,true);
+        }
+        return 0;
+    }
     if (action==UOS_CGROUP_VM_INFO) {
         struct uos_cgroup_vm_info info;
         if (!group) { return UOS_ENOENT; }

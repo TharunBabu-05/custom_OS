@@ -11,6 +11,73 @@ void process_wait_info(void)
 
 struct run_queue proc_runnable;
 
+enum { WRITEBACK_LIMIT=16 };
+static struct uos_cgroup_writeback_info ungrouped_writeback;
+static uint64_t writeback_ticket,writeback_turn,ungrouped_turn;
+static unsigned writeback_depth;
+
+static struct uos_cgroup_writeback_info *writeback_info(const struct process *p)
+{ return p->group ? &p->group->writeback : &ungrouped_writeback; }
+
+static uint64_t *writeback_last_turn(const struct process *p)
+{ return p->group ? &p->group->writeback_turn : &ungrouped_turn; }
+
+void proc_group_writeback_info(const struct resource_group *group,struct uos_cgroup_writeback_info *info)
+{
+    *info=group->writeback;
+    info->queue_depth=writeback_depth;
+    info->queue_limit=WRITEBACK_LIMIT;
+}
+
+int64_t proc_queue_writeback(struct process *p,uint64_t owner,uint64_t handle)
+{
+    if (writeback_depth==WRITEBACK_LIMIT) { return UOS_EAGAIN; }
+    struct uos_cgroup_writeback_info *info=writeback_info(p);
+    if (!info->queued) { *writeback_last_turn(p)=writeback_turn; }
+    ++info->queued;++writeback_depth;
+    if (info->peak<info->queued) { info->peak=info->queued; }
+    p->writeback_owner=owner;p->writeback_handle=handle;
+    p->writeback_queued=timer_ticks();p->writeback_ticket=++writeback_ticket;
+    proc_set_status(p,WRITEBACK_WAIT);
+    return 0;
+}
+
+static void drop_writeback(struct process *p,bool cancelled)
+{
+    struct uos_cgroup_writeback_info *info=writeback_info(p);
+    --info->queued;--writeback_depth;
+    if (cancelled) { ++info->cancelled; }
+    p->writeback_ticket=p->writeback_handle=p->writeback_owner=0;
+}
+
+static void service_writeback(unsigned first,unsigned slots)
+{
+    if (!writeback_depth) { return; }
+    /* One completion per broker pass. Choose a group before choosing its oldest waiter. */
+    struct process *next=NULL;
+    for (unsigned i=first;i<slots;++i) {
+        struct process *p=proc_task_at(proc_scheduled_slot(i));
+        if (!p || p->status!=WRITEBACK_WAIT || p->suspended_at) { continue; }
+        if (!next || *writeback_last_turn(p)<*writeback_last_turn(next) ||
+            (*writeback_last_turn(p)==*writeback_last_turn(next) && p->writeback_ticket<next->writeback_ticket)) { next=p; }
+    }
+    if (!next) { return; }
+    *writeback_last_turn(next)=++writeback_turn;
+    uint64_t start=timer_ticks(),hz=timer_frequency();
+    unsigned uid,gid;
+    fs_get_identity(&uid,&gid);vfs_identity(next->uid,next->gid);
+    enum fs_result outcome=kfile_sync(next->writeback_owner,next->writeback_handle);
+    vfs_identity(uid,gid);
+    struct uos_cgroup_writeback_info *info=writeback_info(next);
+    uint64_t wait=proc_ticks_us(start-next->writeback_queued,hz),sync=proc_ticks_us(timer_ticks()-start,hz);
+    if (wait>info->max_wait_us) { info->max_wait_us=wait; }
+    if (sync>info->max_sync_us) { info->max_sync_us=sync; }
+    if (outcome==FS_OK) { ++info->completed; }
+    else { ++info->failed; }
+    drop_writeback(next,false);
+    proc_wait_complete(next,outcome==FS_OK ? 0 : proc_numbered_error(outcome));
+}
+
 static unsigned process_cpuset(const struct process *p) { return p->cpuset ? p->cpuset : ALL_CPUS; }
 
 static unsigned process_affinity(const struct process *p)
@@ -113,6 +180,7 @@ void proc_set_status(struct process *p,enum status status)
     }
     if (p->status==HASH_WAIT && status!=HASH_WAIT) { proc_clear_file_hash(p); }
     if (p->status==FILE_LOCK_WAIT && status!=FILE_LOCK_WAIT) { kfile_lock_cancel(proc_numbered_owner(p->owner)); }
+    if (p->status==WRITEBACK_WAIT && status!=WRITEBACK_WAIT && p->writeback_ticket) { drop_writeback(p,true); }
     bool withdrew=false;
     if (p->status==WORD_WAIT && status!=WORD_WAIT) {
         withdrew=p->pi_wait!=NULL;
@@ -378,6 +446,7 @@ void proc_refresh(void)
         proc_pipeline_refresh();
         proc_children_refresh();
     }
+    service_writeback(first,slots);
     if (proc_poll_tables) { proc_poll_observe_all(now); }
     for (unsigned i=first;i<slots;++i) {
         struct process *p=proc_task_at(proc_scheduled_slot(i));

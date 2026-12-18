@@ -194,7 +194,18 @@ enum {
 /* abi-v1:filters:end */
 struct uos_syscall_filter { uint8_t rule[UOS_SYS_LAST+1]; };
 enum { UOS_CGROUP_CREATE=1,UOS_CGROUP_INFO=2,UOS_CGROUP_CANCEL_IO=3,UOS_CGROUP_IO_INFO=4,
-       UOS_CGROUP_VM_INFO=5 };
+       UOS_CGROUP_VM_INFO=5,UOS_CGROUP_PRESSURE_INFO=6,UOS_CGROUP_WRITEBACK_INFO=7 };
+enum { UOS_PRESSURE_WATERMARK=1,UOS_PRESSURE_LOCAL,UOS_PRESSURE_GLOBAL,UOS_PRESSURE_QUOTA,
+       UOS_PRESSURE_HISTORY=8 };
+struct uos_pressure_event { uint64_t sequence,time_us;uint32_t kind,pages; };
+struct uos_cgroup_pressure_info {
+    uint64_t pressure,local_reclaims,global_reclaims,quota_refusals,sequence;
+    struct uos_pressure_event events[UOS_PRESSURE_HISTORY];
+};
+struct uos_cgroup_writeback_info {
+    uint64_t queued,peak,completed,failed,cancelled,max_wait_us,max_sync_us;
+    uint64_t queue_depth,queue_limit;
+};
 struct uos_cgroup_io_info { uint64_t pinned_pages,peak_pinned_pages,pin_refusals; };
 struct uos_cgroup_vm_info { uint64_t mappings,resident,unique,swapped,pinned,charged,reclaimed; };
 struct uos_cgroup_limits { uint32_t pages,quota_us,period_us,reserved; };

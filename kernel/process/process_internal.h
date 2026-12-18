@@ -84,7 +84,7 @@ union process_io_state {
 
 enum status { UNUSED,READY,SLEEPING,INPUT_WAIT,CHILD_WAIT,PIPE_READ_WAIT,PIPE_WRITE_WAIT,UDP_WAIT,
               IPC_SEND_WAIT,IPC_RECV_WAIT,IPC_ACCEPT_WAIT,SIGNAL_WAIT,EVENT_WAIT,POLL_WAIT,WORD_WAIT,THREAD_JOIN,HASH_WAIT,
-              FILE_LOCK_WAIT,EXITED,FAULTED,TIMED_OUT,CANCELLED,OOM_KILLED };
+              FILE_LOCK_WAIT,WRITEBACK_WAIT,EXITED,FAULTED,TIMED_OUT,CANCELLED,OOM_KILLED };
 
 struct ipc_entry { struct uos_message message;uint64_t link; };
 
@@ -166,6 +166,9 @@ struct resource_group {
     struct page_budget memory;
     struct uos_cgroup_limits limits;
     struct uos_cgroup_io_info io;
+    struct uos_cgroup_pressure_info pressure;
+    struct uos_cgroup_writeback_info writeback;
+    uint64_t writeback_turn;
     uint64_t period,quota,start,used,reserved,proc_total,throttled,reclaimed;
     unsigned refs,depth;
     bool exhausted;
@@ -198,6 +201,7 @@ struct process {
     uint64_t edf_rejoin;
     struct process_pi_mutex *pi_wait;
     struct file_hash_job *file_hash;
+    uint64_t writeback_owner,writeback_handle,writeback_queued,writeback_ticket;
     unsigned file_mask,uid,gid;
     struct tcp_binding listen_binding;
     unsigned tty_flags_xor,vt;
@@ -824,6 +828,8 @@ uint64_t proc_wait_until(uint64_t ms);
 bool proc_wait_arm(struct process *p,enum status status,uint64_t when);
 
 void proc_wait_complete(struct process *p,int64_t result);
+int64_t proc_queue_writeback(struct process *,uint64_t owner,uint64_t handle);
+void proc_group_writeback_info(const struct resource_group *,struct uos_cgroup_writeback_info *);
 
 void proc_service_file_hashes(uint64_t flags);
 

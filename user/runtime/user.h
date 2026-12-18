@@ -132,6 +132,8 @@ static inline int64_t uos_nfd_write(unsigned fd,const void *bytes,size_t count)
 { return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_WRITE,fd,(uintptr_t)bytes,count); }
 static inline int64_t uos_nfd_close(unsigned fd)
 { return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_CLOSE,fd); }
+static inline int64_t uos_nfd_sync(unsigned fd)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SYNC,fd,0,0); }
 static inline int64_t uos_nfd_dup2(unsigned from,unsigned to,unsigned flags)
 { return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_DUP2,from,to,flags); }
 static inline int64_t uos_nfd_seek(unsigned fd,int64_t delta,unsigned base)
@@ -232,6 +234,10 @@ static inline int64_t uos_cgroup_io_info(struct uos_cgroup_io_info *info)
 { return uos_call4(UOS_SYS_CGROUP,UOS_CGROUP_IO_INFO,(uintptr_t)info,sizeof(*info),0); }
 static inline int64_t uos_cgroup_vm_info(struct uos_cgroup_vm_info *info)
 { return uos_call4(UOS_SYS_CGROUP,UOS_CGROUP_VM_INFO,(uintptr_t)info,sizeof(*info),0); }
+static inline int64_t uos_cgroup_pressure_info(struct uos_cgroup_pressure_info *info)
+{ return uos_call4(UOS_SYS_CGROUP,UOS_CGROUP_PRESSURE_INFO,(uintptr_t)info,sizeof(*info),0); }
+static inline int64_t uos_cgroup_writeback_info(struct uos_cgroup_writeback_info *info)
+{ return uos_call4(UOS_SYS_CGROUP,UOS_CGROUP_WRITEBACK_INFO,(uintptr_t)info,sizeof(*info),0); }
 static inline int64_t uos_ipc_send(const struct uos_message *message,unsigned wait_ms)
 { return uos_call2(UOS_SYS_IPC_SEND,(uintptr_t)message,wait_ms); }
 static inline int64_t uos_ipc_recv(uint64_t peer,struct uos_message *message,unsigned wait_ms)

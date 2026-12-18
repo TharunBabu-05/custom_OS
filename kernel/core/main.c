@@ -404,6 +404,13 @@ static void command(const char *line)
         return;
     }
     if (crash_command(line) || flight_command(line)) { return; }
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+    if (equal(line,"blkdiag read")) {
+        console_write(virtio_block_diagnostic() ? "VirtIO block diagnostic read passed.\n" :
+                                                "VirtIO block diagnostic read failed.\n");
+        platform_storage_info();return;
+    }
+#endif
     if (equal(line,"resinfo")) { resource_report(); return; }
     if (equal(line,"pcielink")) { pi5_pcie_link_command((const void *)firmware_dtb);return; }
     if (equal(line,"pcienvme")) { pi5_pcie_nvme_command((const void *)firmware_dtb);return; }
@@ -508,7 +515,7 @@ static void command(const char *line)
     if (equal(line,"rngtest")) { platform_rng_test(firmware_dtb);return; }
     if (equal(line,"help")) {
         console_write("help info uartinfo cpuinfo meminfo uptime echo <text> clear reboot poweroff halt fault\n");
-        console_write("crash on | crash off | crashsave (ELF core diagnostics)\n");
+        console_write("crash on | crash off | crashsave | crashinfo (persisted fault summary)\n");
         console_write("uartirq on | off | status | cpu 0xAFFINITY (direct PL011 receive route)\n");
         console_write("cpulist cpustate cpuidle cacheinfo atomictest\n");
         console_write("attestinfo | auditinfo | keyload NAME [PATH]\n");

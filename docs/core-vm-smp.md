@@ -528,6 +528,22 @@ does not proactively evict another page. If an allocation cannot get a
 physical page, it may reclaim outside the group. Reclaim never
 discounts the requester's mapping charge.
 
+`UOS_CGROUP_PRESSURE_INFO` reports per-group watermarks, local reclaims,
+reclaims outside the requesting group, and quota refusals. Its last eight
+events are indexed by `(sequence - 1) % UOS_PRESSURE_HISTORY`. Reclaim counts
+describe the requesting group and its ancestors. A global fallback event
+with zero pages records an unsuccessful scan. A quota event with zero pages
+denotes refusal before a mapping or its page tables were created.
+
+Numbered descriptor `fsync` requests run through a 16-entry queue on the
+AArch64 syscall broker. The broker serves the least recently served group
+first and keeps FIFO order within a group. `UOS_CGROUP_WRITEBACK_INFO`
+reports current and peak reservations, completion and cancellation
+counts, and maximum queue and sync times. Queue saturation returns
+`EAGAIN`. Completion, failure, and cancellation each release the slot.
+The underlying file sync retains its existing durability and error
+semantics. The legacy whole-volume `sync` call is still synchronous.
+
 `smpio` reports block and network dispatch separately. Each device class
 rotates through eligible workers. The boot CPU handles a completion when
 there are no eligible workers. Tests run concurrent writeback and TCP,
@@ -545,3 +561,12 @@ pressure suite. It warms the guest, then checks exact resource baselines
 after each cycle of supervised TCP restarts, subprocess failures, forks
 and mapping teardown. An unexpected change fails the gate and retains the
 per-cycle resource report, UART and available flight trace.
+
+Use `python scripts/test-kernel-soak.py PATH_TO_IMAGE --overnight` for the
+eight-hour four-core profile, or `--duration-seconds 60` for a short rehearsal.
+Use an image built with the matching `PERF.ELF`. The mixed run combines
+service restarts, TCP echo, bulk and small file writers, shell launches and
+VM pressure. The JSON report checkpoints elapsed time, worst stalls and
+high-water marks. TCP admission time includes waits for slots retained
+in TIME_WAIT. A failed run records the observed resource diff and, if
+the guest is responsive, its flight trace.

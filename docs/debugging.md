@@ -58,6 +58,20 @@ The monitor writes `/data/user.core` or `/data/kernel.core`, replacing the
 previous file of the same kind. `crashsave` retries a pending write. Core
 files contain registers and stack contents and should be treated as private.
 
+After mounting `/data`, run `crashinfo` to read the last persisted crash
+summary, including the affected executable or kernel, fault registers,
+and up to eight recent flight markers. Run `trace start` before an
+authorized test fault to collect those markers. The summary replaces a
+single bounded file. Its save runs from the monitor and reports a
+storage failure without blocking boot.
+
+On AArch64 QEMU, `storageinfo` shows VirtIO block request totals, reset
+and retry counts, the last eight outcomes and the last failed or retried
+operation.
+`blkdiag read` performs a diagnostic read of the final sector. A failed
+read can make one retry after a reset acknowledgment and matching device
+geometry. Writes and flushes are never replayed automatically.
+
 `SVCFUZZ.ELF` exercises the syscall dispatcher with a fixed seed, invalid
 handles, unaligned futex addresses, and pointer ranges that cross a mapping
 boundary. Its thread checks use a shared futex word. Each of the four QEMU

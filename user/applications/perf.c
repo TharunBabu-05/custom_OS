@@ -350,12 +350,21 @@ static bool io_child(unsigned receiver,bool cancel,unsigned cpu)
            !uos_close(file) && !uos_munmap(data,PAGE);
 }
 
-static bool recv_marker(unsigned fd)
+static bool recv_marker_before(unsigned fd,unsigned timeout_ms)
 {
-    char marker=0;
-    int64_t ready=uos_socket_wait(UOS_EVENT_FD,fd,UOS_EVENT_READ,5000);
-    return ready>0 && (ready&UOS_EVENT_READ) && uos_nfd_read(fd,&marker,1)==1 && marker=='R';
+    while (timeout_ms) {
+        unsigned step=timeout_ms<UOS_WAIT_MAX_MS ? timeout_ms : UOS_WAIT_MAX_MS;
+        int64_t ready=uos_socket_wait(UOS_EVENT_FD,fd,UOS_EVENT_READ,step);
+        if (ready) {
+            char marker=0;
+            return ready>0 && (ready&UOS_EVENT_READ) && uos_nfd_read(fd,&marker,1)==1 && marker=='R';
+        }
+        timeout_ms-=step;
+    }
+    return false;
 }
+
+static bool recv_marker(unsigned fd) { return recv_marker_before(fd,5000); }
 
 static bool io_drain_worker(const int ready[2],const int proceed[2])
 {
@@ -525,6 +534,32 @@ static bool vm_pressure(void)
     return true;
 }
 
+static bool pressure_quota(void)
+{
+    enum { PAGES=24 };
+    struct uos_cgroup_limits limits={.pages=1024,.quota_us=100000,.period_us=100000};
+    struct uos_cgroup_info current;
+    struct uos_cgroup_pressure_info pressure={0};
+    int pipefd[2];
+    if (uos_cgroup_create(&limits) || uos_pipe(pipefd,0) || uos_cgroup_info(&current)) { return false; }
+    int64_t area=uos_mmap(NULL,PAGES*PAGE,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON,0,0);
+    if (area<0) { return false; }
+    limits.pages=current.pages+8;
+    if (uos_cgroup_create(&limits)) { return false; }
+    int64_t written=0;
+    char byte;
+    for (unsigned i=0;i<PAGES;++i) {
+        written=uos_nfd_write((unsigned)pipefd[1],(const void *)(uintptr_t)(area+i*PAGE),1);
+        if (written!=1) { break; }
+        if (uos_nfd_read((unsigned)pipefd[0],&byte,1)!=1) { return false; }
+    }
+    if (written!=UOS_EFAULT || uos_munmap((void *)(uintptr_t)area,PAGES*PAGE) ||
+        uos_cgroup_pressure_info(&pressure) || !pressure.quota_refusals || !pressure.sequence ||
+        pressure.events[(pressure.sequence-1)%UOS_PRESSURE_HISTORY].kind!=UOS_PRESSURE_QUOTA) { return false; }
+    uos_puts("PASS: group pressure reports a quota refusal in event order.\n");
+    return true;
+}
+
 static bool mixed_worker(const char *address,const char *port,unsigned ready,unsigned stop)
 {
     enum { PAGES=48 };
@@ -532,9 +567,18 @@ static bool mixed_worker(const char *address,const char *port,unsigned ready,uns
     struct uos_tcp_peer peer;
     if (uos_cgroup_create(&limits) || !tls_net_peer(address,port,&peer)) { return false; }
     int64_t base=uos_mmap(NULL,PAGES*PAGE,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON,0,0);
-    int64_t file=uos_open("/data/.perf-mixed",UOS_WRITE|UOS_CREATE|UOS_EXCL);
-    int64_t socket=uos_tcp_open(&peer),deadline=uos_time_ms()+45000;
-    if (base<0 || file<0 || socket<0 || tcp_wait_connected(socket,deadline)) { return false; }
+    int64_t file=uos_nfd_open("/data/.perf-mixed",UOS_WRITE|UOS_CREATE|UOS_EXCL);
+    if (base<0 || file<0) { return false; }
+    int64_t begin=uos_time_us(),deadline=uos_time_ms()+45000;
+    int64_t socket=uos_tcp_open(&peer);
+    /* Closed connections keep their TCP slots during TIME_WAIT. */
+    while (socket==UOS_ENOSPC && uos_time_ms()<deadline) {
+        if (uos_sleep_ms(250)) { return false; }
+        socket=uos_tcp_open(&peer);
+    }
+    if (socket<0 || tcp_wait_connected(socket,deadline)) { return false; }
+    printf("MIXED admission_us=%llu\n",(unsigned long long)(uos_time_us()-begin));
+    deadline=uos_time_ms()+45000;
     volatile unsigned char *pages=(void *)(uintptr_t)base;
     enum { SPANS=128 };
     static struct { int64_t start,touched,synced,echoed; } spans[SPANS];
@@ -553,7 +597,8 @@ static bool mixed_worker(const char *address,const char *port,unsigned ready,uns
         if (uos_munmap((void *)(uintptr_t)scratch,PAGE)) { return false; }
         int64_t touched=uos_time_us();
         block[0]=(unsigned char)rounds;
-        if (uos_pwrite(file,block,PACKET_BYTES,0)!=PACKET_BYTES || uos_sync()) { return false; }
+        if (uos_nfd_seek((unsigned)file,0,UOS_SEEK_SET) ||
+            uos_nfd_write((unsigned)file,block,PACKET_BYTES)!=PACKET_BYTES || uos_nfd_sync((unsigned)file)) { return false; }
         int64_t synced=uos_time_us();
         if (tcp_write_all(socket,block,PACKET_BYTES,deadline) ||
             tcp_read_exact(socket,check,PACKET_BYTES,deadline) || memcmp(block,check,PACKET_BYTES)) { return false; }
@@ -565,7 +610,8 @@ static bool mixed_worker(const char *address,const char *port,unsigned ready,uns
         (void)uos_sleep_ms(5);
         stopped=uos_nfd_read(stop,&marker,1);
     } while (stopped==UOS_EAGAIN && uos_time_ms()<deadline);
-    if (stopped!=1 || marker!='R' || uos_tcp_close(socket) || uos_close(file) ||
+    if (stopped!=1 || marker!='R' || uos_tcp_close(socket) || uos_nfd_close((unsigned)file) ||
+        uos_remove("/data/.perf-mixed",0) ||
         uos_munmap((void *)(uintptr_t)base,PAGES*PAGE)) { return false; }
     for (unsigned i=0;i<rounds && i<SPANS;++i) {
         printf("MIXED span %llu %llu %llu %llu\n",(unsigned long long)spans[i].start,
@@ -573,7 +619,20 @@ static bool mixed_worker(const char *address,const char *port,unsigned ready,uns
                (unsigned long long)spans[i].echoed);
     }
     struct uos_cgroup_vm_info vm;
-    if (uos_cgroup_vm_info(&vm)) { return false; }
+    struct uos_cgroup_info group;
+    struct uos_cgroup_pressure_info pressure;
+    struct uos_cgroup_writeback_info writeback;
+    if (uos_cgroup_vm_info(&vm) || uos_cgroup_info(&group) || uos_cgroup_pressure_info(&pressure) ||
+        uos_cgroup_writeback_info(&writeback) ||
+        writeback.completed!=rounds || writeback.queued || writeback.failed || writeback.cancelled ||
+        pressure.local_reclaims+pressure.global_reclaims!=vm.reclaimed) { return false; }
+    unsigned events=pressure.sequence<UOS_PRESSURE_HISTORY ? (unsigned)pressure.sequence : UOS_PRESSURE_HISTORY;
+    for (uint64_t i=pressure.sequence-events;i<pressure.sequence;++i) {
+        if (pressure.events[i%UOS_PRESSURE_HISTORY].sequence!=i+1) { return false; }
+    }
+    printf("MIXED writeback peak=%llu limit=%llu wait_us=%llu sync_us=%llu peak_pages=%u\n",
+           (unsigned long long)writeback.peak,(unsigned long long)writeback.queue_limit,
+           (unsigned long long)writeback.max_wait_us,(unsigned long long)writeback.max_sync_us,group.peak_pages);
     printf("MIXED totals rounds=%u synced=%u tcp_bytes=%u page_touches=%u reclaimed=%llu\n",
            rounds,rounds,rounds*PACKET_BYTES,rounds*(PAGES+1),(unsigned long long)vm.reclaimed);
     return rounds>=2 && vm.reclaimed>0;
@@ -591,7 +650,7 @@ static bool mixed_load(const char *address,const char *port)
         worker=uos_fork();
         if (worker<0) { return false; }
         if (!worker) { (void)uos_call2(UOS_SYS_EXIT,mixed_worker(address,port,ready[1],stop[0]) ? 0 : 1,0);return false; }
-        ok=recv_marker(ready[0]);
+        ok=recv_marker_before(ready[0],50000);
     }
     for (unsigned i=0;ok && i<128;++i) {
         uint64_t start=(uint64_t)uos_time_us();
@@ -608,6 +667,65 @@ static bool mixed_load(const char *address,const char *port)
     return !uos_wait(worker) && stopped && ok;
 }
 
+static bool queue_writer(const char *path,unsigned bytes)
+{
+    const struct uos_cgroup_limits limits={.pages=1024,.quota_us=100000,.period_us=100000};
+    int64_t result=uos_cgroup_create(&limits);
+    if (result) { printf("writeback %u group=%lld\n",bytes,(long long)result);return false; }
+    int64_t fd=uos_nfd_open(path,UOS_WRITE|UOS_CREATE|UOS_EXCL);
+    if (fd<0) { printf("writeback %u open=%lld\n",bytes,(long long)fd);return false; }
+    bool ok=true;
+    unsigned completed=0;
+    for (;completed<8;++completed) {
+        int64_t seek=uos_nfd_seek((unsigned)fd,0,UOS_SEEK_SET);
+        unsigned written=0;
+        while (!seek && written<bytes) {
+            unsigned count=bytes-written<PACKET_BYTES ? bytes-written : PACKET_BYTES;
+            if (uos_nfd_write((unsigned)fd,block+written,count)!=count) { break; }
+            written+=count;
+        }
+        int64_t synced=written==bytes ? uos_nfd_sync((unsigned)fd) : 0;
+        if (seek || written!=bytes || synced) {
+            printf("writeback %u round=%u seek=%lld wrote=%u sync=%lld\n",
+                   bytes,completed,(long long)seek,written,(long long)synced);
+            ok=false;break;
+        }
+        (void)uos_sleep_ms(5);
+    }
+    struct uos_cgroup_writeback_info info={0};
+    ok=!uos_cgroup_writeback_info(&info) && info.completed==completed && !info.queued &&
+        !info.failed && !info.cancelled && ok;
+    int64_t closed=uos_nfd_close((unsigned)fd),removed=uos_remove(path,0);
+    if (!ok || closed || removed) {
+        printf("writeback %u completed=%llu queued=%llu failed=%llu cancelled=%llu close=%lld remove=%lld\n",
+               bytes,(unsigned long long)info.completed,(unsigned long long)info.queued,
+               (unsigned long long)info.failed,(unsigned long long)info.cancelled,(long long)closed,(long long)removed);
+    }
+    return !closed && !removed && ok;
+}
+
+static bool writeback_queue(void)
+{
+    const char *const paths[]={"/data/.perf-bulk","/data/.perf-small"};
+    int64_t writers[2];
+    for (unsigned i=0;i<2;++i) {
+        writers[i]=uos_fork();
+        if (!writers[i]) { exit(queue_writer(paths[i],i ? 32 : sizeof(block)) ? 0 : 1); }
+        if (writers[i]<0) { return false; }
+    }
+    struct app_args shell;
+    if (!app_args_parse("/boot/SHELL.ELF -c 'echo queue-alive'",&shell)) { return false; }
+    int64_t probe=uos_spawn_ex(&shell,5,NULL,0);
+    bool first=!uos_wait(writers[0]),second=!uos_wait(writers[1]);
+    int64_t shell_status=probe<0 ? probe : uos_wait(probe);
+    if (!first || !second || shell_status) {
+        printf("writeback writer1=%u writer2=%u shell=%lld\n",first,second,(long long)shell_status);
+        return false;
+    }
+    uos_puts("PASS: both writeback groups completed and released their reservations.\n");
+    return true;
+}
+
 int app_main(void)
 {
     char mode[16],first[128],second[128],third[16];
@@ -619,7 +737,9 @@ int app_main(void)
     else if (argc==2 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"io-pin-quota")) { ok=io_pin_quota(); }
     else if (argc==2 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"io-pin-exit")) { ok=io_pin_exit(); }
     else if (argc==2 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"vm-pressure")) { ok=vm_pressure(); }
+    else if (argc==2 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"pressure-quota")) { ok=pressure_quota(); }
     else if (argc==2 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"group-backing")) { ok=group_backing(); }
+    else if (argc==2 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"writeback")) { ok=writeback_queue(); }
     else if (argc==2 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"mixed-idle")) { ok=mixed_load(NULL,NULL); }
     else if (argc==4 && uos_arg(1,mode,sizeof(mode))>0 && !strcmp(mode,"mixed-load") &&
              uos_arg(2,first,sizeof(first))>0 && uos_arg(3,second,sizeof(second))>0) { ok=mixed_load(first,second); }

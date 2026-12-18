@@ -1,12 +1,22 @@
 #include "crash.h"
 #include "console.h"
 #include "crypto.h"
+#include "flight.h"
 #include "memory.h"
 #include "vfs.h"
 #include <string.h>
 
-enum { FRAMES=16,STACK_BYTES=4096,SYMBOL_BYTES=65536,NOTE_OFFSET=176,CORE_HEADER=4096 };
+enum { FRAMES=16,STACK_BYTES=4096,SYMBOL_BYTES=65536,NOTE_OFFSET=176,CORE_HEADER=4096,MARKERS=8 };
 static const uint64_t seal=0x4f55524f53435241ULL;
+static const char summary_path[]="/data/last-crash.bin";
+static const uint64_t summary_version=0x4f55524352415331ULL;
+struct crash_summary {
+    uint64_t version,pc,esr,pid;
+    uint32_t count,user;
+    char component[RAMFS_PATH_MAX];
+    struct flight_marker markers[MARKERS];
+    uint64_t checksum;
+};
 static struct snapshot {
     uint64_t magic,hash;
     struct exception_frame frame;
@@ -16,6 +26,7 @@ static struct snapshot {
     bool user;
     char path[RAMFS_PATH_MAX];
     unsigned char stack[STACK_BYTES];
+    struct crash_summary summary;
 } pending __attribute__((section(".crash_retained"),aligned(64)));
 extern const unsigned char __crash_symbols[],__crash_symbols_end[];
 extern const unsigned char __stack_bottom[],__stack_top[];
@@ -39,6 +50,14 @@ static bool valid(void)
         pending.stack_bytes<=STACK_BYTES && pending.hash==fingerprint();
 }
 
+static uint64_t summary_checksum(const struct crash_summary *summary)
+{
+    const unsigned char *p=(const void *)summary;
+    uint64_t hash=14695981039346656037ULL;
+    for (size_t i=0;i<offsetof(struct crash_summary,checksum);++i) { hash=(hash^p[i])*1099511628211ULL; }
+    return hash;
+}
+
 static void capture(const struct exception_frame *f,uint64_t sp,uint64_t low,uint64_t top,
     const char *path,uint64_t bias,uint64_t pid,crash_read read,void *ctx)
 {
@@ -47,6 +66,12 @@ static void capture(const struct exception_frame *f,uint64_t sp,uint64_t low,uin
     pending.frame=*f;pending.sp=sp;pending.bias=bias;pending.pid=pid;pending.user=path!=NULL;
     for (unsigned i=0;path && path[i] && i+1<sizeof(pending.path);++i) { pending.path[i]=path[i]; }
     pending.pcs[pending.count++]=f->elr;
+    struct crash_summary *summary=&pending.summary;
+    summary->version=summary_version;summary->pc=f->elr;summary->esr=f->esr;
+    summary->user=path!=NULL;summary->pid=pid;
+    memcpy(summary->component,path ? pending.path : "kernel",path ? sizeof(pending.path) : sizeof("kernel"));
+    summary->count=flight_recent(summary->markers,MARKERS);
+    summary->checksum=summary_checksum(summary);
     if (sp>=low && sp<top && top-low>=16) {
         uint64_t fp=f->x[29];
         while (pending.count<FRAMES && fp>=sp && fp<=top-16 && !(fp&15)) {
@@ -193,11 +218,14 @@ static size_t build_core(void)
 
 void crash_service(void)
 {
-    if (!enabled || attempted || pending.magic!=seal || !vfs_data_mounted()) { return; }
+    if (!enabled || attempted || pending.magic!=seal || !vfs_data_mounted() || vfs_read_only(summary_path)) { return; }
     attempted=true;
     if (!valid()) { pending.magic=0;return; }
     if (pending.user) { size_t size=user_symbols();trace(symbols,size); }
     else { trace(__crash_symbols,(size_t)(__crash_symbols_end-__crash_symbols)); }
+    if (vfs_write(summary_path,&pending.summary,sizeof(pending.summary))==FS_OK && vfs_data_sync()==FS_OK) {
+        console_write("Crash summary saved. Use crashinfo after mounting /data.\n");
+    } else { console_write("Crash summary storage unavailable.\n"); }
     size_t size=build_core();
     const char *path=pending.user ? "/data/user.core" : "/data/kernel.core";
     if (vfs_write(path,core,size)==FS_OK && vfs_data_sync()==FS_OK) {
@@ -209,10 +237,34 @@ void crash_service(void)
 static bool same(const char *a,const char *b)
 { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
 
+static void crash_info(void)
+{
+    struct crash_summary summary;
+    size_t bytes=0;
+    if (vfs_read(summary_path,0,&summary,sizeof(summary),&bytes)!=FS_OK || bytes!=sizeof(summary) ||
+        summary.version!=summary_version || summary.count>MARKERS || summary.user>1 ||
+        summary.component[sizeof(summary.component)-1] || summary.checksum!=summary_checksum(&summary)) {
+        console_write("No valid persisted crash summary. Mount /data to read it.\n");return;
+    }
+    for (unsigned i=0;summary.component[i];++i) {
+        if ((unsigned char)summary.component[i]<32 || (unsigned char)summary.component[i]>=127) { summary.component[i]='?'; }
+    }
+    console_write("Crash summary v1 component=");console_write(summary.component);
+    console_write(" pid=");console_u64(summary.pid);console_write(" pc=");console_hex(summary.pc);
+    console_write(" esr=");console_hex(summary.esr);console_write("\n");
+    for (unsigned i=0;i<summary.count;++i) {
+        const struct flight_marker *marker=&summary.markers[i];
+        console_write("Crash marker cpu=");console_u64(marker->cpu);console_write(" tick=");console_u64(marker->tick);
+        console_write(" kind=");console_u64(marker->kind);console_write(" code=");console_u64(marker->code);
+        console_write(" value=");console_hex(marker->value);console_write("\n");
+    }
+}
+
 bool crash_command(const char *line)
 {
     if (same(line,"crash on")) { crash_enable(true);console_write("Persistent crash capture enabled.\n"); }
     else if (same(line,"crash off")) { crash_enable(false);console_write("Persistent crash capture disabled.\n"); }
+    else if (same(line,"crashinfo")) { crash_info(); }
     else if (same(line,"crashsave")) {
         if (!valid()) { console_write("No pending crash core.\n"); }
         else { crash_enable(true);crash_service(); }

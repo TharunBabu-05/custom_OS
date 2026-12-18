@@ -42,7 +42,9 @@ int64_t user_vm_map(struct user_vm_space *,uint64_t *root,uint64_t address,uint6
 bool user_vm_load_segment(struct user_vm_space *,uint64_t *root,const struct app_segment *,
                           const unsigned char *file,bool share);
 unsigned user_vm_image_shared(unsigned *references);
-enum user_vm_fault_result { USER_VM_FAULT_DENIED,USER_VM_FAULT_OK,USER_VM_FAULT_NO_PAGES };
+enum user_vm_fault_result { USER_VM_FAULT_DENIED,USER_VM_FAULT_OK,USER_VM_FAULT_NO_PAGES,USER_VM_FAULT_QUOTA };
+enum user_vm_fault_result user_vm_fault_accounted(struct user_vm_space *,uint64_t *root,uint8_t asid,
+                                                  uint64_t address,bool write,unsigned available);
 enum user_vm_fault_result user_vm_fault(struct user_vm_space *,uint64_t *root,uint8_t asid,
                                         uint64_t page,bool write,unsigned available_pages);
 bool user_vm_reclaim(struct user_vm_space *,uint8_t asid,uint64_t skip,bool age);

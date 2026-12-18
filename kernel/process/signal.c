@@ -8,7 +8,7 @@ static void post_signal(struct process *p,unsigned signal)
     /* An event wait samples pending signals together with its sources. */
     if (p->status==IPC_SEND_WAIT || p->status==IPC_RECV_WAIT || p->status==IPC_ACCEPT_WAIT || p->status==UDP_WAIT ||
         p->status==SLEEPING || p->status==INPUT_WAIT || p->status==WORD_WAIT || p->status==POLL_WAIT ||
-        p->status==HASH_WAIT || p->status==FILE_LOCK_WAIT) {
+        p->status==HASH_WAIT || p->status==FILE_LOCK_WAIT || p->status==WRITEBACK_WAIT) {
         if (p->status==INPUT_WAIT && proc_foreground_slot(p)==proc_terminal_owner_on(p->vt)) { proc_input_clear_on(p->vt); }
         proc_wait_complete(p,UOS_EINTR);
     }
