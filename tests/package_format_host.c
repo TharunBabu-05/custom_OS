@@ -1,6 +1,7 @@
 #include "host_assert.h"
 #include <string.h>
 #include "package_format.h"
+#include "sdk_caps.h"
 
 static void put_row(unsigned char *row,unsigned arch,uint32_t size,const char *path)
 {
@@ -135,12 +136,42 @@ static void check_rotation_and_release(void)
     assert(!package_release_path_valid(unterminated,sizeof(unterminated)));
 }
 
+static void check_sdk_caps(void)
+{
+    struct sdk_abi_info info;
+    static const char abi[]="sdk_version=1\nsyscall_abi=1\narch=aarch64\nfeatures=native,posix,gui,canvas,v7\n";
+    assert(sdk_abi_parse(abi,strlen(abi),&info));
+    assert(info.sdk_version==1 && info.syscall_abi==1 && info.arch==PACKAGE_ARCH_AARCH64);
+    assert(sdk_abi_has(&info,"posix") && sdk_abi_has(&info,"v7") && !sdk_abi_has(&info,"vulkan"));
+    assert(!sdk_abi_has(&info,"v") && !sdk_abi_has(&info,"pos"));
+    char reason[SDK_REASON_MAX];
+    const char *good="sdk=1\nabi=1\narch=aarch64\nrequires=gui,v7\n";
+    assert(sdk_compat_check(good,strlen(good),&info,reason) && !reason[0]);
+    const char *any_ok="arch=any\nrequires=native\n";
+    assert(sdk_compat_check(any_ok,strlen(any_ok),&info,reason));
+    const char *bad_sdk="sdk=2\n";
+    assert(!sdk_compat_check(bad_sdk,strlen(bad_sdk),&info,reason) && strstr(reason,"sdk=2"));
+    const char *bad_abi="abi=3\n";
+    assert(!sdk_compat_check(bad_abi,strlen(bad_abi),&info,reason) && strstr(reason,"abi=3"));
+    const char *bad_arch="arch=riscv64\n";
+    assert(!sdk_compat_check(bad_arch,strlen(bad_arch),&info,reason) && strstr(reason,"riscv64"));
+    const char *bad_feat="requires=gui,vulkan\n";
+    assert(!sdk_compat_check(bad_feat,strlen(bad_feat),&info,reason) && strstr(reason,"vulkan"));
+    const char *malformed="bogus=1\n";
+    assert(!sdk_compat_check(malformed,strlen(malformed),&info,reason) && strstr(reason,"invalid compat.txt"));
+    const char *empty_req="requires=\n";
+    assert(!sdk_compat_check(empty_req,strlen(empty_req),&info,reason));
+    assert(!sdk_abi_parse("sdk_version=1\n",14,&info));
+    assert(!sdk_abi_parse("sdk_version=0\nsyscall_abi=1\narch=aarch64\nfeatures=native\n",55,&info));
+}
+
 int main(void)
 {
     check_arch_helpers();
     check_paths();
     check_discovery_select();
     check_rotation_and_release();
+    check_sdk_caps();
     puts("PASS: multi-arch package format, discovery selection, signer rotation and release validation verified.");
     return 0;
 }

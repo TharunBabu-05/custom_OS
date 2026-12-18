@@ -16,8 +16,24 @@ and `libposix.a`. RV64 and x86_64 expose their native OurOS runtime and
 supported syscalls. The SDK contains no compiler. The `sdk.json` manifest
 records the ABI version, builder revision, and SHA-256 of every payload.
 
-`capabilities.json` lists the expected capabilities of each target. The
-three-target CI suite checks the declarations against the guests and records
+`capabilities.json` lists the expected capabilities of each target. Query it
+directly with `python build.py caps [--target ARCH]`, and validate an app's
+compatibility manifest during build with `--check-compat compat.txt`.
+At runtime on AArch64, include `user.h` and `sdk_caps.h` and call
+`uos_abi_query(&info)` to read `/proc/abi` (falling back to the compiled
+target defaults where `/proc/abi` is absent), then test individual tokens
+with `sdk_abi_has(&info, "gui")`. Signed packages may include an optional
+`compat.txt` member (`sdk=`, `abi=`, `arch=`, `requires=`) that is checked
+before `pkgplan`, `pkginstall`, `pkgstart`, and `pkgservice`.
+
+The AArch64 SDK also exports `gui_client.h`, `desktop_canvas.h`, and `ui.h`
+(implemented in `libuos.a`) for building external OurGUI applications with
+`gui_open`, `gui_present`, `gui_next`, `gui_clipboard`, `gui_text`,
+`gui_text_scaled`, `gui_file_dialog`, and `gui_close`. Include `desktop.txt`
+with a lowercase file extension (such as `.note`) in a signed package to
+register launcher file associations.
+
+The three-target CI suite checks the declarations against the guests and records
 the observed results in its `matrix.json` artifact, alongside SHA-256
 identities for the SDK ZIP, each guest kernel, each disk image and its boot partition.
 Run the contract with `--keep-boot-fixtures` to retain its input disks.

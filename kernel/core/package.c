@@ -11,6 +11,7 @@
 #include "process.h"
 #include "user_abi.h"
 #include "sha256.h"
+#include "sdk_caps.h"
 #include "trust_time.h"
 #include "vfs.h"
 #include "namespace.h"
@@ -38,7 +39,19 @@ struct selection { const struct release *release;const struct bundle *bundle;boo
 struct plan { struct selection selected[ACTIVE];unsigned order[ACTIVE],count,ordered; };
 static const char root[]="/data/.pkg", index_path[]="/data/.pkg/index",
                   trust_path[]="/data/.pkg/trust", catalog_path[]="/data/.pkg/catalog",
-                  next_index[]="/data/.pkg/index.next";
+                  next_index[]="/data/.pkg/index.next",
+                  rollback_path[]="/data/.pkg/rollback",
+                  next_rollback[]="/data/.pkg/rollback.next";
+struct rollback_table {
+    char magic[8];
+    struct release prev[ACTIVE];
+    struct provenance origins[ACTIVE];
+};
+static struct {
+    bool valid;
+    struct identity target;
+    unsigned char plan_id[32],catalog_hash[32],index_hash[32];
+} last_plan;
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 static unsigned install_cut;
 #endif
@@ -376,6 +389,35 @@ static enum fs_result load_registry(struct registry *state)
     }
     return dependencies(state) ? FS_OK : FS_CORRUPT;
 }
+static enum fs_result load_rollback(struct rollback_table *rb,bool *exists_out)
+{
+    *rb=(struct rollback_table){.magic={'O','U','R','O','S','R','B','1'}};
+    if (exists_out) { *exists_out=false; }
+    uint32_t size;enum fs_result result=vfs_file_size(rollback_path,&size);
+    if (result==FS_NOT_FOUND) { return FS_OK; }
+    if (result!=FS_OK) { return result; }
+    if (size!=sizeof(*rb)) { return FS_CORRUPT; }
+    size_t bytes=0;
+    result=vfs_read(rollback_path,0,rb,sizeof(*rb),&bytes);
+    if (result!=FS_OK) { return result; }
+    if (bytes!=sizeof(*rb) || !crypto_equal(rb->magic,"OUROSRB1",8)) { return FS_CORRUPT; }
+    for (unsigned i=0;i<ACTIVE;++i) {
+        const struct release *r=&rb->prev[i];
+        if (r->slot && (r->slot>2 || !valid_release(r))) { return FS_CORRUPT; }
+    }
+    if (exists_out) { *exists_out=true; }
+    return FS_OK;
+}
+static enum fs_result save_rollback(const struct rollback_table *rb)
+{
+    enum fs_result result=vfs_write(next_rollback,rb,sizeof(*rb));
+    if (result!=FS_OK) { return result; }
+    set_private_mode(next_rollback,0600);
+    result=vfs_data_sync();
+    if (result!=FS_OK) { return result; }
+    result=vfs_publish("/",next_rollback,rollback_path);
+    return result==FS_OK ? vfs_data_sync() : result;
+}
 static void application_dir(char out[RAMFS_PATH_MAX],const char *name,unsigned slot)
 {
     char *end=append(out,root);*end++='/';end=append(end,name);
@@ -454,6 +496,211 @@ static enum fs_result verify_release(const struct release *r)
         if (result!=FS_OK) { return result; }
     }
     return FS_OK;
+}
+static void kernel_abi_info(struct sdk_abi_info *out)
+{
+    out->sdk_version=OUROS_SDK_VERSION;
+    out->syscall_abi=OUROS_SYSCALL_ABI_VERSION;
+    out->arch=package_host_arch();
+    sdk_caps_copy(out->features,sizeof(out->features),
+                  "native,posix,packages,services,positioned_io,file_locks,shared_libc,tls13,gui,canvas");
+    if (vfs_data_v7()) {
+        size_t n=length(out->features);
+        if (n+4<sizeof(out->features)) { append(out->features+n,",v7"); }
+    }
+}
+static enum fs_result check_compat_bytes(const struct identity *id,const unsigned char *data,size_t bytes)
+{
+    struct sdk_abi_info host;
+    char reason[SDK_REASON_MAX];
+    kernel_abi_info(&host);
+    if (sdk_compat_check((const char *)data,bytes,&host,reason)) { return FS_OK; }
+    console_write("Package incompatible ");console_write(id->name);console_write(" ");
+    console_write(id->version);console_write(": ");console_write(reason);console_write("\n");
+    return FS_UNSUPPORTED;
+}
+static enum fs_result check_bundle_compat(const struct bundle *b)
+{
+    for (unsigned i=0;i<b->release.file_count;++i) {
+        if (same(b->release.files[i].name,"compat.txt")) {
+            return check_compat_bytes(&b->release.id,b->payload[i],b->release.files[i].bytes);
+        }
+    }
+    return FS_OK;
+}
+static enum fs_result check_release_compat(const struct release *r)
+{
+    for (unsigned i=0;i<r->file_count;++i) {
+        if (!same(r->files[i].name,"compat.txt")) { continue; }
+        char path[RAMFS_PATH_MAX];member_path(path,r,r->files[i].name);
+        enum fs_result result=verify_member(path,&r->files[i]);
+        if (result!=FS_OK) { return result; }
+        if (r->files[i].bytes>SDK_COMPAT_MAX) {
+            console_write("Package incompatible ");console_write(r->id.name);console_write(" ");
+            console_write(r->id.version);console_write(": invalid compat.txt\n");
+            return FS_UNSUPPORTED;
+        }
+        unsigned char buf[SDK_COMPAT_MAX];
+        size_t got=0;
+        result=vfs_read(path,0,buf,r->files[i].bytes,&got);
+        if (result!=FS_OK) { return result; }
+        if (got!=r->files[i].bytes) { return FS_IO; }
+        return check_compat_bytes(&r->id,buf,got);
+    }
+    return FS_OK;
+}
+static bool ends_with(const char *s,const char *suffix)
+{
+    size_t sl=length(s),xl=length(suffix);
+    return sl>=xl && same(s+sl-xl,suffix);
+}
+static bool is_config_member(const char *name)
+{
+    return same(name,"config.txt") || ends_with(name,".cfg") || ends_with(name,".conf");
+}
+static void print_short_hash(const unsigned char digest[32])
+{
+    static const char hex[]="0123456789abcdef";
+    for (unsigned i=0;i<8;++i) {
+        console_putc(hex[digest[i]>>4]);console_putc(hex[digest[i]&15]);
+    }
+}
+static void print_signed_delta(int64_t delta)
+{
+    if (delta>0) { console_putc('+');console_u64((uint64_t)delta); }
+    else if (delta<0) { console_putc('-');console_u64((uint64_t)(-(delta+1))+1); }
+    else { console_putc('0'); }
+}
+static uint64_t release_total_bytes(const struct release *r)
+{
+    uint64_t total=0;
+    for (unsigned i=0;i<r->file_count;++i) { total+=r->files[i].bytes; }
+    return total;
+}
+static const struct member *find_member(const struct release *r,const char *name)
+{
+    if (!r) { return NULL; }
+    for (unsigned i=0;i<r->file_count;++i) {
+        if (same(r->files[i].name,name)) { return &r->files[i]; }
+    }
+    return NULL;
+}
+static bool text_has_nul(const unsigned char *data,size_t bytes)
+{
+    for (size_t i=0;i<bytes;++i) { if (!data[i]) { return true; } }
+    return false;
+}
+static void print_diff_line(char prefix,const unsigned char *line,size_t len)
+{
+    console_putc(prefix);console_putc(' ');
+    for (size_t i=0;i<len && i<72;++i) {
+        unsigned char c=line[i];
+        console_putc((c>=32 && c<127) ? (char)c : '?');
+    }
+    console_write("\n");
+}
+static void print_config_diff(const unsigned char *old_data,size_t old_len,
+                              const unsigned char *new_data,size_t new_len)
+{
+    if (old_len>4096 || new_len>4096 || text_has_nul(old_data,old_len) || text_has_nul(new_data,new_len)) {
+        console_write("  (diff omitted: binary or >4096 bytes)\n");return;
+    }
+    size_t oa=0,na=0;unsigned emitted=0;
+    while (oa<old_len || na<new_len) {
+        size_t oe=oa,ne=na;
+        while (oe<old_len && old_data[oe]!='\n') { ++oe; }
+        while (ne<new_len && new_data[ne]!='\n') { ++ne; }
+        size_t ol=oe-oa,nl=ne-na;
+        if (ol && old_data[oa+ol-1]=='\r') { --ol; }
+        if (nl && new_data[na+nl-1]=='\r') { --nl; }
+        bool equal=oa<old_len && na<new_len && ol==nl &&
+            (!ol || crypto_equal(old_data+oa,new_data+na,ol));
+        if (!equal) {
+            if (emitted>=24) { console_write("  ... (diff truncated)\n");return; }
+            if (oa<old_len) { print_diff_line('-',old_data+oa,ol);++emitted; }
+            if (na<new_len && emitted<24) { print_diff_line('+',new_data+na,nl);++emitted; }
+        }
+        oa=oe<old_len ? oe+1 : old_len;
+        na=ne<new_len ? ne+1 : new_len;
+    }
+}
+static void preview_config_changes(const struct release *old_r,const struct bundle *new_b)
+{
+    const struct release *new_r=&new_b->release;
+    for (unsigned i=0;i<new_r->file_count;++i) {
+        const struct member *nm=&new_r->files[i];
+        if (!is_config_member(nm->name)) { continue; }
+        const struct member *om=find_member(old_r,nm->name);
+        if (!om) {
+            console_write("config ");console_write(new_r->id.name);console_write(" ");
+            console_write(nm->name);console_write(": added (0B -> ");
+            console_u64(nm->bytes);console_write("B)\n");
+        } else if (om->bytes==nm->bytes && crypto_equal(om->digest,nm->digest,32)) {
+            console_write("config ");console_write(new_r->id.name);console_write(" ");
+            console_write(nm->name);console_write(": unchanged (");
+            console_u64(nm->bytes);console_write("B)\n");
+        } else {
+            console_write("config ");console_write(new_r->id.name);console_write(" ");
+            console_write(nm->name);console_write(": modified (");
+            console_u64(om->bytes);console_write("B -> ");console_u64(nm->bytes);
+            console_write("B, ");print_short_hash(om->digest);console_write(" -> ");
+            print_short_hash(nm->digest);console_write(")\n");
+            if (om->bytes<=4096 && nm->bytes<=4096) {
+                char path[RAMFS_PATH_MAX];member_path(path,old_r,om->name);
+                unsigned char *old_buf=om->bytes ? kmalloc(om->bytes) : NULL;
+                if (!om->bytes || old_buf) {
+                    size_t got=0;
+                    enum fs_result r=om->bytes ? vfs_read(path,0,old_buf,om->bytes,&got) : FS_OK;
+                    if (r==FS_OK && got==om->bytes) {
+                        print_config_diff(old_buf,got,new_b->payload[i],nm->bytes);
+                    }
+                    if (old_buf) { (void)kfree(old_buf); }
+                }
+            } else {
+                console_write("  (diff omitted: >4096 bytes)\n");
+            }
+        }
+    }
+    if (!old_r) { return; }
+    for (unsigned i=0;i<old_r->file_count;++i) {
+        const struct member *om=&old_r->files[i];
+        if (!is_config_member(om->name) || find_member(new_r,om->name)) { continue; }
+        console_write("config ");console_write(new_r->id.name);console_write(" ");
+        console_write(om->name);console_write(": removed (");
+        console_u64(om->bytes);console_write("B -> 0B)\n");
+    }
+}
+static void compute_plan_hashes(const struct plan *plan,const struct registry *old,
+                                const struct registry *next,const struct catalog *repo,
+                                unsigned char index_hash[32],unsigned char plan_id[32])
+{
+    digest(old,sizeof(*old),index_hash);
+    struct sha256 sum;
+    sha256_init(&sum);
+    sha256_update(&sum,index_hash,32);
+    sha256_update(&sum,repo->origin.catalog,32);
+    unsigned char count=(unsigned char)plan->ordered;
+    sha256_update(&sum,&count,1);
+    for (unsigned i=0;i<plan->ordered;++i) {
+        const struct selection *s=&plan->selected[plan->order[i]];
+        unsigned char kind=(unsigned char)(s->bundle ? 'S' : 'R');
+        sha256_update(&sum,&kind,1);
+        sha256_update(&sum,&s->release->id,sizeof(s->release->id));
+        int old_at=find(old,s->release->id.name);
+        if (old_at>=0) { sha256_update(&sum,&old->apps[old_at].id,sizeof(old->apps[old_at].id)); }
+        int next_at=find(next,s->release->id.name);
+        if (next_at>=0) {
+            const struct release *nr=&next->apps[next_at];
+            sha256_update(&sum,&nr->slot,1);
+            sha256_update(&sum,&nr->file_count,1);
+            for (unsigned f=0;f<nr->file_count;++f) {
+                sha256_update(&sum,nr->files[f].name,PATHS);
+                sha256_update(&sum,&nr->files[f].bytes,4);
+                sha256_update(&sum,nr->files[f].digest,32);
+            }
+        }
+    }
+    sha256_final(&sum,plan_id);
 }
 
 bool package_link_retain(unsigned pin)
@@ -584,15 +831,15 @@ static enum fs_result select_release(const struct catalog *repo,const struct reg
     }
     s->ready=true;plan->order[plan->ordered++]=position;return FS_OK;
 }
-struct directory_files { char names[FILES][PATHS];unsigned count;bool invalid; };
+struct directory_files { char names[FILES][PATHS];uint64_t sizes[FILES];unsigned count;bool invalid; };
 static void remember_file(const char *name,bool dir,size_t bytes,void *opaque)
 {
-    (void)bytes;
     struct directory_files *contents=opaque;
     if (dir || contents->count==FILES || !filename(name)) { contents->invalid=true;return; }
+    contents->sizes[contents->count]=(uint64_t)bytes;
     append(contents->names[contents->count++],name);
 }
-static enum fs_result clear_slot(const char *name,unsigned slot)
+static enum fs_result clear_slot_bytes(const char *name,unsigned slot,uint64_t *reclaimed)
 {
     char path[RAMFS_PATH_MAX];application_dir(path,name,slot);
     if (slot_busy(path)) { return FS_BUSY; }
@@ -602,23 +849,153 @@ static enum fs_result clear_slot(const char *name,unsigned slot)
     if (result!=FS_OK) { return result; }
     if (contents.invalid) { return FS_CORRUPT; }
     char *end=path+length(path);*end='/';
+    uint64_t bytes=0;
     for (unsigned i=0;i<contents.count;++i) {
-        append(end+1,contents.names[i]);result=vfs_remove(path,false);
+        append(end+1,contents.names[i]);
+        uint32_t actual=0;
+        uint64_t size=vfs_file_size(path,&actual)==FS_OK ? (uint64_t)actual : contents.sizes[i];
+        result=vfs_remove(path,false);
         if (result!=FS_OK) { return result; }
+        bytes+=size;
     }
     *end=0;
-    return vfs_remove(path,true);
+    result=vfs_remove(path,true);
+    if (result==FS_OK && reclaimed) { *reclaimed+=bytes; }
+    return result;
 }
+static enum fs_result clear_slot(const char *name,unsigned slot)
+{ return clear_slot_bytes(name,slot,NULL); }
 
-static enum fs_result prune_package(const char *name)
+static bool parse_slot_dir(const char *name,char pkg_out[NAMES],unsigned *slot_out)
+{
+    size_t n=length(name);
+    if (n<3 || name[n-2]!='-' || (name[n-1]!='1' && name[n-1]!='2')) { return false; }
+    size_t base=n-2;
+    if (base>=NAMES) { return false; }
+    copy(pkg_out,name,base);pkg_out[base]=0;
+    if (!label(pkg_out,NAMES,false)) { return false; }
+    *slot_out=(unsigned)(name[n-1]-'0');
+    return true;
+}
+enum { PKG_SCAN_MAX=32 };
+struct pkg_root_entry { char name[RAMFS_PATH_MAX];bool dir;uint64_t bytes; };
+struct pkg_root_scan { struct pkg_root_entry entries[PKG_SCAN_MAX];unsigned count; };
+static void remember_pkg_entry(const char *name,bool dir,size_t bytes,void *opaque)
+{
+    struct pkg_root_scan *scan=opaque;
+    if (scan->count==PKG_SCAN_MAX || length(name)>=RAMFS_PATH_MAX) { return; }
+    struct pkg_root_entry *e=&scan->entries[scan->count++];
+    append(e->name,name);e->dir=dir;e->bytes=(uint64_t)bytes;
+}
+static enum fs_result cleanup_unused(uint64_t *reclaimed_out,unsigned *kept_rollback_out,unsigned *kept_busy_out)
+{
+    uint64_t reclaimed=0;unsigned kept_rollback=0,kept_busy=0;
+    struct registry state;
+    enum fs_result r=load_registry(&state);
+    if (r!=FS_OK) { return r; }
+    struct rollback_table rb;bool rb_exists=false;
+    enum fs_result rb_res=load_rollback(&rb,&rb_exists);
+    bool rb_corrupt=rb_res!=FS_OK;
+    struct pkg_root_scan *scan=kmalloc(sizeof(*scan));
+    if (!scan) { return FS_NO_MEMORY; }
+    scan->count=0;
+    r=vfs_list(root,remember_pkg_entry,scan);
+    if (r==FS_NOT_FOUND) { (void)kfree(scan);r=FS_OK;goto done; }
+    if (r!=FS_OK) { (void)kfree(scan);return r; }
+    bool dirty=false;
+    for (unsigned i=0;i<scan->count;++i) {
+        const struct pkg_root_entry *e=&scan->entries[i];
+        char full[RAMFS_PATH_MAX];
+        if (length(root)+1+length(e->name)>=sizeof(full)) { continue; }
+        char *end=append(full,root);*end++='/';append(end,e->name);
+        if (!e->dir) {
+            if (ends_with(e->name,".next")) {
+                uint32_t actual=0;
+                uint64_t size=vfs_file_size(full,&actual)==FS_OK ? (uint64_t)actual : e->bytes;
+                if (vfs_remove(full,false)==FS_OK) { reclaimed+=size;dirty=true; }
+            }
+            continue;
+        }
+        char pkg[NAMES];unsigned slot=0;
+        if (!parse_slot_dir(e->name,pkg,&slot)) { continue; }
+        if (slot_busy(full)) { ++kept_busy;continue; }
+        int at=find(&state,pkg);
+        if (at>=0 && state.apps[at].slot==slot) { continue; }
+        if (at>=0 && (rb_corrupt || (rb_exists && rb.prev[at].slot==slot &&
+            same(rb.prev[at].id.name,pkg) && verify_release(&rb.prev[at])==FS_OK))) {
+            ++kept_rollback;continue;
+        }
+        uint64_t removed=0;
+        if (clear_slot_bytes(pkg,slot,&removed)==FS_OK) { reclaimed+=removed;dirty=true; }
+    }
+    (void)kfree(scan);
+    if (dirty) { r=vfs_data_sync(); }
+done:
+    if (reclaimed_out) { *reclaimed_out=reclaimed; }
+    if (kept_rollback_out) { *kept_rollback_out=kept_rollback; }
+    if (kept_busy_out) { *kept_busy_out=kept_busy; }
+    return r;
+}
+static enum fs_result prune_package(const char *name,uint64_t *reclaimed_out)
 {
     struct registry state;
     enum fs_result r=load_registry(&state);
     if (r!=FS_OK) { return r; }
     int at=find(&state,name);
     if (at<0) { return FS_NOT_FOUND; }
-    r=clear_slot(name,state.apps[at].slot==1 ? 2 : 1);
-    return r==FS_OK ? vfs_data_sync() : r;
+    unsigned inactive=state.apps[at].slot==1 ? 2 : 1;
+    uint64_t reclaimed=0;
+    r=clear_slot_bytes(name,inactive,&reclaimed);
+    if (r!=FS_OK) { return r; }
+    struct rollback_table rb;bool rb_exists=false;
+    if (load_rollback(&rb,&rb_exists)==FS_OK && rb_exists && rb.prev[at].slot==inactive) {
+        rb.prev[at]=(struct release){0};
+        rb.origins[at]=(struct provenance){0};
+        r=save_rollback(&rb);
+        if (r!=FS_OK) { return r; }
+    } else {
+        r=vfs_data_sync();
+        if (r!=FS_OK) { return r; }
+    }
+    if (reclaimed_out) { *reclaimed_out=reclaimed; }
+    return FS_OK;
+}
+static enum fs_result rollback_package(const char *name,char version_out[VERSIONS])
+{
+    struct registry state;
+    enum fs_result r=load_registry(&state);
+    if (r!=FS_OK) { return r; }
+    int at=find(&state,name);
+    if (at<0) { return FS_NOT_FOUND; }
+    struct rollback_table rb;bool rb_exists=false;
+    r=load_rollback(&rb,&rb_exists);
+    if (r!=FS_OK) { return r; }
+    if (!rb_exists || !rb.prev[at].slot || rb.prev[at].slot==state.apps[at].slot ||
+        !same(rb.prev[at].id.name,name)) { return FS_NOT_FOUND; }
+    r=verify_release(&rb.prev[at]);
+    if (r!=FS_OK) { return r; }
+    r=check_release_compat(&rb.prev[at]);
+    if (r!=FS_OK) { return r; }
+    struct registry candidate=state;
+    candidate.apps[at]=rb.prev[at];
+    candidate.origins[at]=rb.origins[at];
+    if (!dependencies(&candidate)) { return FS_BUSY; }
+    struct release previous=state.apps[at];
+    struct provenance previous_origin=state.origins[at];
+    rb.prev[at]=previous;
+    rb.origins[at]=previous_origin;
+    r=vfs_write(next_index,&candidate,sizeof(candidate));
+    if (r!=FS_OK) { return r; }
+    set_private_mode(next_index,0600);
+    r=vfs_data_sync();
+    if (r!=FS_OK) { return r; }
+    r=vfs_publish("/",next_index,index_path);
+    if (r!=FS_OK) { return r; }
+    r=vfs_data_sync();
+    if (r!=FS_OK) { return r; }
+    r=save_rollback(&rb);
+    if (r==FS_OK && version_out) { append(version_out,candidate.apps[at].id.version); }
+    return r;
 }
 static enum fs_result stage(const struct release *r,const struct bundle *bundle)
 {
@@ -662,7 +1039,7 @@ static enum fs_result plan_catalog(const struct catalog *repo,const struct ident
     }
     return dependencies(next) ? FS_OK : FS_BUSY;
 }
-static enum fs_result install_plan(const struct plan *plan,const struct registry *next)
+static enum fs_result install_plan(const struct plan *plan,const struct registry *next,const struct registry *old)
 {
     enum fs_result result=FS_OK;
     bool changed=false;
@@ -689,6 +1066,25 @@ static enum fs_result install_plan(const struct plan *plan,const struct registry
         result=stage(&next->apps[find(next,s->release->id.name)],s->bundle);
         if (result!=FS_OK) { return result; }
     }
+    struct rollback_table rb;bool rb_exists=false,rb_changed=false;
+    if (load_rollback(&rb,&rb_exists)!=FS_OK) {
+        rb=(struct rollback_table){.magic={'O','U','R','O','S','R','B','1'}};
+        rb_exists=false;
+    }
+    for (unsigned i=0;i<ACTIVE;++i) {
+        if (next->apps[i].slot && old->apps[i].slot &&
+            same(old->apps[i].id.name,next->apps[i].id.name) &&
+            old->apps[i].slot!=next->apps[i].slot) {
+            rb.prev[i]=old->apps[i];
+            rb.origins[i]=old->origins[i];
+            rb_changed=true;
+        } else if (rb.prev[i].slot && (!next->apps[i].slot ||
+                   !same(rb.prev[i].id.name,next->apps[i].id.name))) {
+            rb.prev[i]=(struct release){0};
+            rb.origins[i]=(struct provenance){0};
+            rb_changed=true;
+        }
+    }
     /* The active index remains authoritative until the atomic rename. */
     result=vfs_data_sync();
     if (result!=FS_OK) { return result; }
@@ -702,7 +1098,15 @@ static enum fs_result install_plan(const struct plan *plan,const struct registry
     result=vfs_publish("/",next_index,index_path);
     if (result!=FS_OK) { return result; }
     result=vfs_data_sync();
+    if (result==FS_OK && rb_changed) { result=save_rollback(&rb); }
     if (result==FS_OK && package_checkpoint(3)) { return FS_AGAIN; }
+    if (result==FS_OK) {
+        uint64_t reclaimed=0;
+        if (cleanup_unused(&reclaimed,NULL,NULL)==FS_OK && reclaimed) {
+            console_write("Reclaimed ");console_u64(reclaimed);
+            console_write(" bytes from inactive package payloads.\n");
+        }
+    }
     return result;
 }
 enum catalog_action { CATALOG_LIST,CATALOG_REFRESH,CATALOG_PLAN,CATALOG_IMPORT,CATALOG_INSTALL };
@@ -758,6 +1162,12 @@ static enum fs_result open_catalog_and_run(const char *source,const char *index,
             result=plan_catalog(repo,requested,&plan,&old,&next);
             vfs_package_edit(false);
         }
+        if (result==FS_OK && requested && (action==CATALOG_PLAN || action==CATALOG_INSTALL)) {
+            for (unsigned i=0;i<plan.ordered && result==FS_OK;++i) {
+                const struct selection *node=&plan.selected[plan.order[i]];
+                if (node->bundle) { result=check_bundle_compat(node->bundle); }
+            }
+        }
         if (result==FS_OK) {
             if (action==CATALOG_LIST) {
                 for (unsigned i=0;i<repo->count;++i) {
@@ -768,12 +1178,40 @@ static enum fs_result open_catalog_and_run(const char *source,const char *index,
                     console_write(arch ? arch : "unknown");console_write("\n");
                 }
             } else if (action==CATALOG_PLAN) {
+                unsigned char index_hash[32],plan_id[32];
+                compute_plan_hashes(&plan,&old,&next,repo,index_hash,plan_id);
+                console_write("plan_id=");print_short_hash(plan_id);console_write("\n");
+                uint64_t total_stage=0;int64_t total_delta=0;
+                vfs_package_edit(true);
                 for (unsigned i=0;i<plan.ordered;++i) {
                     const struct selection *node=&plan.selected[plan.order[i]];
                     console_write(node->bundle ? "stage " : "retain ");
                     console_write(node->release->id.name);console_write(" ");
                     console_write(node->release->id.version);console_write("\n");
+                    if (node->bundle) {
+                        int old_at=find(&old,node->release->id.name);
+                        const struct release *old_r=old_at>=0 ? &old.apps[old_at] : NULL;
+                        int next_at=find(&next,node->release->id.name);
+                        uint64_t nb=release_total_bytes(node->release);
+                        uint64_t ob=old_r ? release_total_bytes(old_r) : 0;
+                        int64_t delta=(int64_t)nb-(int64_t)ob;
+                        total_stage+=nb;total_delta+=delta;
+                        console_write("detail ");console_write(node->release->id.name);
+                        console_write(" was=");console_write(old_r ? old_r->id.version : "none");
+                        console_write(" slot=");console_u64(next_at>=0 ? next.apps[next_at].slot : 0);
+                        console_write(" bytes=");console_u64(nb);
+                        console_write(" delta=");print_signed_delta(delta);console_write("\n");
+                        preview_config_changes(old_r,node->bundle);
+                    }
                 }
+                vfs_package_edit(false);
+                console_write("space stage_bytes=");console_u64(total_stage);
+                console_write(" delta_bytes=");print_signed_delta(total_delta);console_write("\n");
+                last_plan.valid=true;
+                last_plan.target=*requested;
+                copy(last_plan.plan_id,plan_id,32);
+                copy(last_plan.catalog_hash,repo->origin.catalog,32);
+                copy(last_plan.index_hash,index_hash,32);
                 console_write("Package plan verified.\n");
             } else if (action==CATALOG_REFRESH || action==CATALOG_IMPORT) {
                 result=data_writable_volume(NULL);
@@ -799,12 +1237,27 @@ static enum fs_result open_catalog_and_run(const char *source,const char *index,
                     console_write(" release(s).\n");
                 }
             } else {
+                unsigned char index_hash[32],plan_id[32];
+                compute_plan_hashes(&plan,&old,&next,repo,index_hash,plan_id);
+                if (last_plan.valid && same_id(&last_plan.target,requested)) {
+                    if (crypto_equal(plan_id,last_plan.plan_id,32)) {
+                        console_write("Plan matches preview ");print_short_hash(plan_id);console_write(".\n");
+                    } else {
+                        const char *why=!crypto_equal(index_hash,last_plan.index_hash,32) ? "installed packages changed" :
+                            !crypto_equal(repo->origin.catalog,last_plan.catalog_hash,32) ? "catalog changed" :
+                            "selection changed";
+                        console_write("Plan recalculated: ");console_write(why);console_write(" (");
+                        print_short_hash(last_plan.plan_id);console_write(" -> ");
+                        print_short_hash(plan_id);console_write(").\n");
+                    }
+                }
                 result=rescue_disk ? vfs_data_rescue_enable(rescue_disk) : data_writable_volume(NULL);
                 if (result==FS_OK) {
                     vfs_package_edit(true);
-                    result=install_plan(&plan,&next);
+                    result=install_plan(&plan,&next,&old);
                     vfs_package_edit(false);
                     if (rescue_disk) { vfs_data_rescue_disable(); }
+                    if (result==FS_OK) { last_plan.valid=false; }
                 }
             }
         }
@@ -1019,6 +1472,11 @@ static enum fs_result remove_package(const char *name)
         if (!dependencies(&state)) { return FS_BUSY; }
         result=vfs_write(index_path,&state,sizeof(state));
         if (result!=FS_OK) { return result; }
+        struct rollback_table rb;bool rb_exists=false;
+        if (load_rollback(&rb,&rb_exists)==FS_OK && rb_exists && rb.prev[at].slot) {
+            rb.prev[at]=(struct release){0};rb.origins[at]=(struct provenance){0};
+            (void)save_rollback(&rb);
+        }
     }
     result=clear_slot(name,1);
     return result==FS_OK ? clear_slot(name,2) : result;
@@ -1039,6 +1497,8 @@ static enum fs_result start(const char *name,const struct process_service_limits
         result=verify_release(&state.apps[i]);
         if (result!=FS_OK) { return result; }
     }
+    result=check_release_compat(r);
+    if (result!=FS_OK) { return result; }
     struct app_args args={.count=1};
     member_path(args.bytes,r,"main.elf");args.used=(unsigned)length(args.bytes)+1;
     if (!limits) { return process_exec(&args)==0 ? FS_OK : FS_IO; }
@@ -1096,16 +1556,35 @@ static bool package_command_impl(const char *verb,const char *arguments,const st
     bool service=same(verb,"pkgservice");
     bool plan=same(verb,"pkgplan"),import=same(verb,"pkgimport");
     bool info=same(verb,"pkginfo"),verify=same(verb,"pkgverify");
+    bool rollback=same(verb,"pkgrollback");
     while (*arguments==' ') { ++arguments; }
     if (same(verb,"pkgprune")) {
+        if (!*arguments) {
+            uint64_t reclaimed=0;unsigned kept_rb=0,kept_busy=0;
+            enum fs_result r=data_writable_volume(NULL);
+            if (r==FS_OK) {
+                vfs_package_edit(true);
+                r=cleanup_unused(&reclaimed,&kept_rb,&kept_busy);
+                vfs_package_edit(false);
+            }
+            if (r==FS_OK) {
+                console_write("Package cleanup complete: bytes_reclaimed=");console_u64(reclaimed);
+                console_write(" kept_rollback=");console_u64(kept_rb);
+                console_write(" kept_busy=");console_u64(kept_busy);console_write("\n");
+            } else { console_write("Package operation failed: ");console_write(ramfs_error(r));console_write("\n"); }
+            return true;
+        }
+        uint64_t reclaimed=0;
         enum fs_result r=label(arguments,NAMES,false) ? data_writable_volume(NULL) : FS_INVALID_PATH;
         if (r==FS_OK) {
             vfs_package_edit(true);
-            r=prune_package(arguments);
+            r=prune_package(arguments,&reclaimed);
             vfs_package_edit(false);
         }
-        if (r==FS_OK) { console_write("Inactive package slot reclaimed.\n"); }
-        else { console_write("Package operation failed: ");console_write(ramfs_error(r));console_write("\n"); }
+        if (r==FS_OK) {
+            console_write("Inactive package slot reclaimed (bytes_reclaimed=");
+            console_u64(reclaimed);console_write(").\n");
+        } else { console_write("Package operation failed: ");console_write(ramfs_error(r));console_write("\n"); }
         return true;
     }
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
@@ -1119,7 +1598,7 @@ static bool package_command_impl(const char *verb,const char *arguments,const st
         return handled;
     }
 #endif
-    if (!trust && !apply && !list && !run && !remove && !path && !refresh && !rotate && !service && !plan && !import && !info && !verify) { return false; }
+    if (!trust && !apply && !list && !run && !remove && !path && !refresh && !rotate && !service && !plan && !import && !info && !verify && !rollback) { return false; }
     struct app_args args={0};
     if (*arguments && !app_args_parse(arguments,&args)) { goto usage; }
     if (trust) {
@@ -1228,7 +1707,19 @@ static bool package_command_impl(const char *verb,const char *arguments,const st
     } else {
         if (args.count!=1 || !label(name,NAMES,false)) { goto usage; }
         if (run) { result=start(name,NULL,NULL); }
-        else if (path) {
+        else if (rollback) {
+            char version[VERSIONS]={0};
+            result=data_writable_volume(NULL);
+            if (result==FS_OK) {
+                vfs_package_edit(true);
+                result=rollback_package(name,version);
+                vfs_package_edit(false);
+            }
+            if (result==FS_OK) {
+                console_write("Package rolled back ");console_write(name);
+                console_write(" ");console_write(version);console_write("\n");
+            }
+        } else if (path) {
             char out[RAMFS_PATH_MAX];result=package_path(name,out);
             if (result==FS_OK) { console_write(out);console_write("\n"); }
         } else {
@@ -1247,7 +1738,7 @@ usage:
     console_write("pkgrefresh <repository> [INDEX.SIG|DISCOVER.SIG] | pkginstall <repository|@catalog> <name> <version> [SIG]\n");
     console_write("pkglist [<repository>|available] | pkgpath <name> | pkgstart <name> | pkgremove <name>\n");
     console_write("pkgplan <repository|@catalog> NAME VERSION [SIG] | pkgimport <bundle> NAME VERSION\n");
-    console_write("pkginfo [NAME] | pkgverify [NAME]\n");
+    console_write("pkginfo [NAME] | pkgverify [NAME] | pkgprune [NAME] | pkgrollback <name>\n");
     console_write("pkgservice NAME UID GID PAGES MASK [arguments]\n");
     return true;
 }

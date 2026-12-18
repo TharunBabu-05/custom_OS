@@ -19,6 +19,7 @@ def populate(root, arches=TARGETS):
     headers = root / "include"
     shutil.copytree(ROOT / "user/runtime/posix", headers / "posix")
     for name in ("user_abi.h", "user_security.h", "app_args.h", "app_env.h", "sdk_version.h",
+                 "sdk_caps.h", "package_format.h", "gui_client.h", "desktop_canvas.h", "ui.h",
                  "ecdsa.h", "p256.h", "sha256.h", "crypto.h"):
         shutil.copyfile(ROOT / "include" / name, headers / name)
     for name in ("user.h", "libc.h", "positioned_io.h"):

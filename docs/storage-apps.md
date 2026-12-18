@@ -385,7 +385,8 @@ reclaims that slot before staging.
 | `pkgverify [NAME]` | Re-read installed members and report individual mismatches |
 | `pkgstart pkgdemo` | Verify the installed files and run the executable |
 | `pkgpath pkgbase` | Print the active directory of a dependency |
-| `pkgprune pkgbase` | Reclaim the inactive slot once the final library reference is released |
+| `pkgprune [pkgbase]` | With a name, reclaim the inactive slot once pinned refs are released; without a name, reclaim stale `.next` files and orphaned/unverified slots while retaining active, pinned, and valid rollback slots and reporting `bytes_reclaimed` |
+| `pkgrollback <name>` | Verify and atomically roll back an active package to the previous version recorded in `/data/.pkg/rollback` |
 | `pkgremove pkgdemo` | Unregister and reclaim an app's releases |
 
 Packages use `uos_package_path` to find installed assets. Only the
@@ -696,3 +697,23 @@ remounted generation 4, returned `before-cut`, and reproduced the imported
 file digest and text. The follow-up write committed generation 5, both banks
 validated, and the USB read test passed with zero open files.
 [Phase 65 capture](../proofs/pi5-storage-migration-power-cut-2026-11-27.txt)
+
+## Batch 48 · SDK capabilities, package lifecycle, and third-party apps (tasks 236–240)
+
+- **Versioned capability query and compatibility manifest (236)**: `/proc/abi` exposes `sdk_version=1`, `syscall_abi=1`, `arch`, and live `features` (`native,posix,packages,services,positioned_io,file_locks,shared_libc,tls13,gui,canvas` plus `v7` when mounted) without altering frozen syscall ABI v1. The shared freestanding header `include/sdk_caps.h` (exported in the SDK alongside `package_format.h`) provides `sdk_abi_parse`, `sdk_abi_has`, and `sdk_compat_check`, and `user.h` adds `uos_abi_query`. `user/sdk/build.py` adds `caps [--target ARCH]` and `--check-compat compat.txt`. Signed packages may carry an optional `compat.txt` (`sdk=`, `abi=`, `arch=`, `requires=`) validated before `pkgplan`, `pkginstall`, `pkgstart`, `pkgservice`, and `pkgrollback` with a specific diagnostic on mismatch.
+- **Upgrade preview with configuration diffs (237)**: `pkgplan` remains strictly read-only (verified against a read-only OurFS v7 disk hash) while emitting `plan_id`, `stage`/`retain` ordering, `detail` version/slot/byte/delta summaries, `space` totals, and bounded line-by-line diffs for `config.txt`, `*.cfg`, and `*.conf` members. `pkginstall` compares the computed plan ID against the last preview in RAM and reports either `Plan matches preview <id>.` or `Plan recalculated: <reason> (<old> -> <new>).` (`installed packages changed`, `catalog changed`, or `selection changed`).
+- **Automatic retention, cleanup, and rollback (238)**: Upgrades persist the displaced release metadata in `/data/.pkg/rollback` (`OUROSRB1`, leaving `OUROSPK2` unchanged). `pkgprune` (no arguments) reclaims stale `.next` files and orphaned or unverified inactive slots while preserving active slots, live pinned slots, and verified rollback slots, reporting `bytes_reclaimed`, `kept_rollback`, and `kept_busy`. Committed installs automatically run the same safe cleanup, and `pkgrollback <name>` verifies and atomically restores the saved prior release (swapping the newer release into `/data/.pkg/rollback`).
+- **Upstream `tree 1.8.0` port (239)**: `user/runtime/posix/dirent.h` and `user/runtime/posix.c` add `opendir`/`readdir`/`closedir` over `uos_readdir` on AArch64. `scripts/sdk-tree.py` fetches pinned `Old-Man-Programmer/tree` tag `1.8.0` (`sha256: eae2aaf21a272fa2416d43bccdc9eaee736dc3287bef92b2685f266940031c61`) and builds the unmodified core (`tree.c`, `unix.c`, `hash.c`, `strverscmp.c`) from the extracted SDK for AArch64 (`42,784` bytes), RV64 (`46,880` bytes), and x86_64 (`63,200` bytes; `linker/x86_64-user.ld` now merges `.ltext.*`). `scripts/test-tree-port.py` publishes signed `OUROSRP2` packages for AArch64 (`43,131` bytes) and RV64 (`47,225` bytes) and confirms exact output parity against the host build across five depth-limited and filtered cases (`-L 1`, `-P '*.txt'`, `-I 'ignore*'`, `-d`, `-a -L 1`). On x86_64, the large-model ELF exceeds `OUROSRP2`'s `49,152`-byte member limit and `arch/x86_64/virt.c` does not yet implement `UOS_SYS_READDIR`.
+- **Out-of-tree graphical SDK app (240)**: The extracted SDK exports `gui_client.h`, `desktop_canvas.h`, and `ui.h` (linked from `libuos.a`). `scripts/test-sdk-gui.py` builds `tests/sdk_gui_app.c` outside the repository tree using only the extracted SDK, packages it with `compat.txt` and `desktop.txt` (`.note`), installs it via `pkginstall`, launches it from the `guicomp` launcher menu, selects `/data/hello.note` via `gui_file_dialog`, verifies clean exit, and confirms `App resources restored`.
+
+### Batch 48 verification artifacts
+
+| Check | Command | Target / result |
+| --- | --- | --- |
+| Package format & `sdk_caps.h` | `scripts/test-package.ps1 -HostCompiler .dist/host-gcc15/mingw64/bin/gcc.exe` | Host PASS |
+| Capabilities, preview, cleanup, rollback | `scripts/test-package-ecosystem.py <image> --sdk build/batch48-sdk/OurOS-SDK-v1.zip` | AArch64 QEMU PASS |
+| Package lifecycle regression | `scripts/test-package-lifecycle.py image_files/OurOS-Pi5-header-AB-sdk-ecosystem.zip` | AArch64 QEMU PASS |
+| Upstream `tree 1.8.0` port | `scripts/test-tree-port.py --sdk build/batch48-sdk/OurOS-SDK-v1.zip` | AArch64 & RV64 QEMU PASS (x86_64 build PASS; runtime/package limits noted above) |
+| External OurGUI SDK app | `scripts/test-sdk-gui.py <image> --sdk build/batch48-sdk/OurOS-SDK-v1.zip` | AArch64 QEMU desktop PASS |
+| ABI v1 & doc sync | `python scripts/syscall-abi.py` and `scripts/check-doc-sync.ps1` | PASS (167 apps, 142 syscalls) |
+| Pi 5 A/B package | `image_files/OurOS-Pi5-header-AB-sdk-ecosystem.zip` | `OUROS.IMG` SHA-256 `9747a03cea35311fcdb4f12fbd9e4cc462c289d9620a5bcf189672b8e7c19b32`; ZIP SHA-256 `b918542e1237d8fbbfe599925ee08c71035e108f353961d4de4097105d2277d1` (detached manifest verified) |

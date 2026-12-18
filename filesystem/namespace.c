@@ -10,6 +10,8 @@
 #include "memory.h"
 #include "process.h"
 #include "package.h"
+#include "package_format.h"
+#include "sdk_version.h"
 #include "rcu.h"
 #include "smp.h"
 #include "tcp.h"
@@ -36,8 +38,8 @@ static const char *const devices[]={"null","zero","random","tty","console","fb0"
 enum { NULL_DEVICE,ZERO_DEVICE,RANDOM_DEVICE,TTY_DEVICE,CONSOLE_DEVICE,FB_DEVICE,VDA_DEVICE,PTMX_DEVICE,CANVAS_DEVICE,GPIO_DEVICE,
        AUDIO_DEVICE,HV_DEVICE,TUN_DEVICE,MD_DEVICE };
 #define FUSE_DEVICE (sizeof(devices)/sizeof(*devices)-1)
-static const char *const proc_files[]={"uptime","meminfo","cpuinfo","mounts","processes","processes-long","net","desktop-apps"};
-enum { UPTIME,MEMINFO,CPUINFO,MOUNTS,PROCESSES,PROCESSES_LONG,NET,DESKTOP_APPS,TCP,PID_DIR,STATUS,MAPS };
+static const char *const proc_files[]={"uptime","meminfo","cpuinfo","mounts","processes","processes-long","net","desktop-apps","abi"};
+enum { UPTIME,MEMINFO,CPUINFO,MOUNTS,PROCESSES,PROCESSES_LONG,NET,DESKTOP_APPS,ABI,TCP,PID_DIR,STATUS,MAPS };
 
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
 static bool dev_path(const char *path) { return path[1]=='d'; }
@@ -230,6 +232,14 @@ static enum fs_result generate(const char *path,struct proc_output *out)
     case PROCESSES: process_proc_table(false,out);break;
     case PROCESSES_LONG: process_proc_table(true,out);break;
     case DESKTOP_APPS: package_desktop_entries(out);break;
+    case ABI:
+        metric(out,"sdk_version=",OUROS_SDK_VERSION,"\n");
+        metric(out,"syscall_abi=",OUROS_SYSCALL_ABI_VERSION,"\n");
+        proc_text(out,"arch=");proc_text(out,package_arch_name(package_host_arch()));proc_text(out,"\n");
+        proc_text(out,"features=native,posix,packages,services,positioned_io,file_locks,shared_libc,tls13,gui,canvas");
+        if (vfs_data_v7()) { proc_text(out,",v7"); }
+        proc_text(out,"\n");
+        break;
     case TCP: {
         struct tcp_output rows={out,0};
         proc_text(out," sl local_address rem_address st\n");tcp_visit(socket_line,&rows);break;

@@ -3,6 +3,7 @@
 #include "user_abi.h"
 #include "user_security.h"
 #include "app_args.h"
+#include "sdk_caps.h"
 #if (defined(__riscv) && __riscv_xlen == 64) || defined(__x86_64__)
 int64_t uos_call(unsigned number,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e,uint64_t f);
 static inline int64_t uos_call4(unsigned n,uint64_t a,uint64_t b,uint64_t c,uint64_t d)
@@ -458,4 +459,22 @@ static inline int64_t uos_pipeline_append(const struct app_args *producer,const 
 /* The argv array has count elements. The optional I/O applies at the ends. */
 static inline int64_t uos_pipe_chain(const struct app_args *stages,unsigned count,unsigned seconds,const struct uos_stdio *io,unsigned flags)
 { return uos_call(UOS_SYS_PIPE_CHAIN,(uintptr_t)stages,count,seconds,(uintptr_t)io,flags,0); }
+static inline bool uos_abi_query(struct sdk_abi_info *out)
+{
+    if (!out) { return false; }
+    int64_t fd=uos_open("/proc/abi",UOS_READ);
+    if (fd>=0) {
+        char buf[SDK_CAPS_TEXT_MAX];
+        size_t used=0;
+        while (used<sizeof(buf)) {
+            int64_t n=uos_read((uint64_t)fd,buf+used,sizeof(buf)-used);
+            if (n<=0) { break; }
+            used+=(size_t)n;
+        }
+        (void)uos_close((uint64_t)fd);
+        if (sdk_abi_parse(buf,used,out)) { return true; }
+    }
+    sdk_abi_default(out);
+    return false;
+}
 #endif

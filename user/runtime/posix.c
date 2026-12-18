@@ -1,6 +1,7 @@
 #include "user.h"
 #include "libc.h"
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
@@ -260,6 +261,51 @@ int symlink(const char *target,const char *path)
 ssize_t readlink(const char *path,char *out,size_t bytes)
 { return (ssize_t)result(uos_vfs_control(UOS_VFS_READLINK,path,(uintptr_t)out,bytes>255 ? 255 : bytes)); }
 int unlink(const char *path) { return (int)result(uos_remove(path,0)); }
+
+struct uos_dir {
+    char path[256];
+    unsigned index;
+    struct dirent current;
+};
+
+DIR *opendir(const char *path)
+{
+    if (!path) { errno=EFAULT;return NULL; }
+    size_t len=strnlen(path,256);
+    if (!len || len>=256) { errno=EINVAL;return NULL; }
+    struct uos_entry info;
+    int64_t status=uos_stat(path,&info);
+    if (status<0) { (void)result(status);return NULL; }
+    if (info.type!=UOS_DIRECTORY) { errno=EINVAL;return NULL; }
+    DIR *dir=calloc(1,sizeof(*dir));
+    if (!dir) { errno=ENOMEM;return NULL; }
+    memcpy(dir->path,path,len+1);
+    while (len>1 && dir->path[len-1]=='/') { dir->path[--len]=0; }
+    return dir;
+}
+
+struct dirent *readdir(DIR *dir)
+{
+    if (!dir) { errno=EBADF;return NULL; }
+    struct uos_entry entry;
+    int64_t status=uos_readdir(dir->path,dir->index,&entry);
+    if (status<0) { (void)result(status);return NULL; }
+    if (!status) { return NULL; }
+    ++dir->index;
+    dir->current.d_ino=dir->index;
+    dir->current.d_type=entry.type==UOS_DIRECTORY ? DT_DIR : entry.type==UOS_FILE ? DT_REG : DT_UNKNOWN;
+    size_t n=strnlen(entry.name,sizeof(dir->current.d_name)-1);
+    memcpy(dir->current.d_name,entry.name,n);
+    dir->current.d_name[n]=0;
+    return &dir->current;
+}
+
+int closedir(DIR *dir)
+{
+    if (!dir) { errno=EBADF;return -1; }
+    free(dir);
+    return 0;
+}
 pid_t getpid(void) { return (pid_t)uos_getpid(); }
 pid_t fork(void) { return result(uos_fork()); }
 pid_t waitpid(pid_t pid,int *status,int options)

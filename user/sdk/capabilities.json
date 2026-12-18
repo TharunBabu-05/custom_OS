@@ -1,8 +1,28 @@
 {
   "schema": 1,
+  "sdk_version": 1,
+  "syscall_abi": 1,
   "targets": {
-    "aarch64": {"positioned_vectors": true, "numbered_file_locks": true, "zlib": "shared-libc-gzip", "signed_service": "kernel-and-sdk"},
-    "riscv64": {"positioned_vectors": true, "numbered_file_locks": true, "zlib": "static-libuos-gzip", "signed_service": "sdk"},
-    "x86_64": {"positioned_vectors": true, "numbered_file_locks": true, "zlib": "static-libuos-gzip", "signed_service": "sdk"}
+    "aarch64": {
+      "positioned_vectors": true,
+      "numbered_file_locks": true,
+      "zlib": "shared-libc-gzip",
+      "signed_service": "kernel-and-sdk",
+      "features": ["native", "posix", "packages", "services", "positioned_io", "file_locks", "shared_libc", "tls13", "gui", "canvas", "v7"]
+    },
+    "riscv64": {
+      "positioned_vectors": true,
+      "numbered_file_locks": true,
+      "zlib": "static-libuos-gzip",
+      "signed_service": "sdk",
+      "features": ["native", "positioned_io", "file_locks"]
+    },
+    "x86_64": {
+      "positioned_vectors": true,
+      "numbered_file_locks": true,
+      "zlib": "static-libuos-gzip",
+      "signed_service": "sdk",
+      "features": ["native", "positioned_io", "file_locks"]
+    }
   }
 }
