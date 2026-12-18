@@ -34,6 +34,40 @@ format exposes neither persistent hard-link groups nor symlinks, timestamps,
 or extended attributes. The ZIP can contain accounts and private keys.
 Keep it protected like the original disk.
 
+## Offline v7 maintenance
+
+```powershell
+python scripts/recover-pi5.py grow build/pi5-installed.img build/pi5-grown.img --data-mib 32 --host-compiler $compiler
+python scripts/recover-pi5.py restore build/pi5-files.zip build/pi5-grown.img build/pi5-recovered.img --select /example /recovered --host-compiler $compiler
+python scripts/scrub-v7.py build/pi5-recovered.img build/v7-scrub.json --budget 512 --host-compiler $compiler
+python scripts/list-v7.py build/pi5-recovered.img /recovered --slots 128 --all --host-compiler $compiler
+```
+
+Growth requires a clean, unencrypted v7 volume and enough adjacent
+unallocated space inside the image file. The requested size is the total
+size of /data. The existing allocation bitmap reservation bounds the new
+size. Use logical backup and rebuild to cross that limit. The tool checks
+the staged image before publishing it to a fresh destination. After an
+interrupted operation, rerun against the original image.
+
+Selective restore paths are relative to the v7 volume root. The destination
+parent must exist in the template, and the destination path must be free.
+The tool hashes the entire logical archive and checks the staged subtree's
+bytes, modes and ownership before publishing the output image.
+
+Repeat scrub with the same checkpoint until the last cursor field is `1`.
+Exit status `3` reports corruption, with inode and block identifiers when
+available. Keep the image offline for the entire scan. Directory listing
+returns JSON pages. Omit `--all` for one page and pass its `resume` value
+to `--resume` to continue. Edits such as renames invalidate prior cursors
+and return status `4` when detected. Each page reports its helper output
+size and elapsed time.
+
+The CI durability matrix records QEMU journal cuts before publication,
+after publication and during replay on USB, SD and NVMe. The SD path
+checks card-ready completion. Physical cache persistence and power-cut
+results require evidence from each device.
+
 ## Signed configuration migration
 
 The first built-in migration reads a root-owned `/data/app.conf` with mode

@@ -38,8 +38,10 @@ def record(lines, published, durable):
 
 def fsck(disk, compiler):
     with disk.open("rb") as data:
-        data.seek(470)
-        start, sectors = struct.unpack("<II", data.read(8))
+        mbr = data.read(512)
+        data.seek(0, 2)
+        layout = runpy.run_path(str(ROOT / "scripts/mkfs-v7.py"))
+        start, sectors = layout["data_partition"](mbr, data.tell() // 512)
         data.seek(start * 512)
         magic, blocks, inodes, bitmap, _, _, journal, journal_sectors = struct.unpack("<8s7Q", data.read(64))
     home = min(inodes, bitmap) * 8

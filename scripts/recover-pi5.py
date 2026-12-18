@@ -222,6 +222,106 @@ def transfer(helper, operation, image, stream):
                    **({"stdout": stream} if operation == "export" else {"stdin": stream}), check=True)
 
 
+def grow(source, destination, data_mib, compiler):
+    checker = runpy.run_path(str(ROOT / "scripts/backup-v7.py"))["verify_image"]
+    checker(source, compiler)
+    with open_image(source) as original:
+        size = os.fstat(original.fileno()).st_size
+        mbr = bytearray(original.read(512))
+        first, old_sectors = FORMAT["data_partition"](mbr, size//512)
+        original.seek(first*512)
+        header = bytearray(original.read(512))
+    sectors = data_mib*2048
+    if sectors <= old_sectors or first+sectors > size//512:
+        raise ValueError("growth requires adjacent unallocated sectors inside the image")
+    entry = next(i for i in range(446, 510, 16) if mbr[i+4] == 0xda)
+    struct.pack_into("<I", mbr, entry+12, sectors)
+    FORMAT["data_partition"](mbr, size//512)
+    blocks, _, bitmap, data = struct.unpack_from("<4Q", header, 8)
+    new_blocks = sectors//8
+    bitmap_blocks = (new_blocks+32767)//32768
+    inodes = struct.unpack_from("<Q", header, 16)[0]
+    inode_count = struct.unpack_from("<Q", header, 40)[0]
+    if (blocks*8 > old_sectors or bitmap+bitmap_blocks > data or
+            (inodes < bitmap+bitmap_blocks and bitmap < inodes+inode_count)):
+        raise ValueError("growth exceeds existing allocation-bitmap space; use backup and rebuild")
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+        staged = Path(tmp)/"grown.img"
+        shutil.copyfile(source, staged)
+        with staged.open("r+b") as disk:
+            # Clear any stale bits beyond the old logical end, preserving every old allocation.
+            at = (first+bitmap*8)*512+blocks//8
+            disk.seek(at)
+            low = disk.read(1)[0] & ((1 << (blocks%8))-1)
+            disk.seek(at)
+            disk.write(bytes([low])+bytes(bitmap_blocks*4096-blocks//8-1))
+            struct.pack_into("<Q", header, 8, new_blocks)
+            disk.seek(first*512)
+            disk.write(header)
+            disk.seek(0)
+            disk.write(mbr)
+            disk.flush()
+            os.fsync(disk.fileno())
+        checker(staged, compiler)
+        publish(staged, destination)
+    return {"old_blocks": blocks, "grown_blocks": new_blocks}
+
+
+def selected_restore(archive, template, destination, compiler, source_path, target_path):
+    for path in (source_path, target_path):
+        if ("\0" in path or not path.startswith("/") or
+                any(part in ("", ".", "..") for part in path[1:].split("/"))):
+            raise ValueError("select a canonical non-root path")
+    source_name, target_name = (os.fsencode(path) for path in (source_path,target_path))
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp, ZipFile(archive) as zipped:
+        work = Path(tmp)
+        if sorted(zipped.namelist()) != ["files.v7","manifest.json"] or zipped.getinfo("manifest.json").file_size > 8192:
+            raise ValueError("unexpected logical archive members")
+        manifest = json.loads(zipped.read("manifest.json"))
+        records = zipped.getinfo("files.v7")
+        if manifest["format"] != "OurFS-logical-v1" or records.file_size != manifest["bytes"]:
+            raise ValueError("invalid backup format or length")
+        digest = hashlib.sha256()
+        found = False
+        take = False
+        with zipped.open(records) as stream, tempfile.TemporaryFile(dir=work) as selected:
+            while line := stream.readline(8300):
+                if not line.endswith(b"\n"):
+                    raise ValueError("invalid backup record size")
+                digest.update(line)
+                if line.startswith((b"D ", b"F ")):
+                    header, encoded = line.rstrip(b"\n").rsplit(b" ",1)
+                    path = bytes.fromhex(encoded.decode("ascii"))
+                    if (b"\0" in path or not path.startswith(b"/") or (path != b"/" and
+                            any(part in (b"", b".", b"..") for part in path[1:].split(b"/")))):
+                        raise ValueError("invalid path in backup records")
+                    take = path == source_name or path.startswith(source_name+b"/")
+                    found |= path == source_name
+                    if take:
+                        mapped = target_name+path[len(source_name):]
+                        selected.write(header+b" "+mapped.hex().encode()+b"\n")
+                elif take:
+                    selected.write(line)
+            if not found or digest.hexdigest() != manifest["records_sha256"]:
+                raise ValueError("selected path missing or backup checksum mismatch")
+            helper = compile_helper(work, compiler)
+            staged = work/"selected.img"
+            shutil.copyfile(template, staged)
+            geometry_args = list(map(str,geometry(staged)))
+            selected.seek(0)
+            expected = sha(selected)
+            selected.seek(0)
+            subprocess.run([str(helper),"import",str(staged),*geometry_args],stdin=selected,check=True)
+            with tempfile.TemporaryFile(dir=work) as observed:
+                subprocess.run([str(helper),"export-path",str(staged),*geometry_args,target_path],
+                               stdout=observed,check=True)
+                observed.seek(0)
+                if sha(observed) != expected:
+                    raise ValueError("selected restore differs from the backup records")
+            publish(staged,destination)
+    return {"source": source_path, "restored_as": target_path, "records_sha256": expected}
+
+
 def backup(image, archive, compiler):
     with tempfile.TemporaryDirectory(dir=archive.parent) as tmp:
         work = Path(tmp)
@@ -324,6 +424,12 @@ def main():
     for name in ("archive", "template", "destination"):
         install.add_argument(name, type=Path)
     install.add_argument("--host-compiler", type=Path, required=True)
+    install.add_argument("--select", nargs=2, metavar=("SOURCE_PATH","TARGET_PATH"))
+    growth = commands.add_parser("grow")
+    growth.add_argument("source", type=Path)
+    growth.add_argument("destination", type=Path)
+    growth.add_argument("--data-mib", type=int, required=True)
+    growth.add_argument("--host-compiler", type=Path, required=True)
     blank = commands.add_parser("rebuild")
     for name in ("archive", "template", "destination"):
         blank.add_argument(name, type=Path)
@@ -338,7 +444,10 @@ def main():
         elif args.action == "export":
             result = backup(args.image, args.archive, args.host_compiler)
         elif args.action == "restore":
-            result = restore(args.archive, args.template, args.destination, args.host_compiler)
+            result = (selected_restore(args.archive, args.template, args.destination, args.host_compiler, *args.select)
+                      if args.select else restore(args.archive, args.template, args.destination, args.host_compiler))
+        elif args.action == "grow":
+            result = grow(args.source,args.destination,args.data_mib,args.host_compiler)
         else:
             result = rebuild(args.archive, args.template, args.destination, args.host_compiler, args.data_mib)
     except (OSError, ValueError, KeyError, BadZipFile, subprocess.CalledProcessError) as error:

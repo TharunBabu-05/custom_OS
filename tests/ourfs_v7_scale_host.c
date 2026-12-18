@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 enum { SECTOR=512,SMALL_BYTES=8*1024*1024,STREAM_BYTES=192*1024*1024,CHUNK=64*1024,FILES=10000 };
 struct media {
@@ -135,6 +136,19 @@ static void large_index(void)
     unsigned listed=0,cursor=0;
     while (ourfs_v7_next(&v,"/many",&cursor,count_entry,&listed)==FS_OK) { }
     assert(listed==FILES);
+    listed=0;cursor=2;
+    bool done=false;
+    unsigned pages=0;
+    clock_t start_time=clock();
+    while (!done) {
+        unsigned start=cursor,previous=listed;
+        assert(ourfs_v7_dir_page(&v,"/many",&cursor,127,&done,count_entry,&listed)==FS_OK);
+        assert(cursor>start && cursor-start<=127 && listed-previous<=127);
+        ++pages;
+    }
+    assert(listed==FILES);
+    printf("PASS: %u entries in %u pages, 127 inode slots per page, one %u-byte inode buffer, %.1f ms CPU.\n",
+           listed,pages,(unsigned)OURFS_V7_SECTOR,1000.0*(clock()-start_time)/CLOCKS_PER_SEC);
     assert(ourfs_v7_mkdir(&v,&work,"/many/n09999")==FS_EXISTS);
     baseline=malloc(m.size);assert(baseline);memcpy(baseline,m.bytes,m.size);
     for (unsigned cut=1;cut<=13;++cut) {

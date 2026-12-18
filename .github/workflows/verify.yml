@@ -267,6 +267,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-storage-durability.py $image --host-compiler $env:OUROS_HOST_CC --output build/v7-maintenance-ci/transports
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-v7-offline.py $image --host-compiler $env:OUROS_HOST_CC
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-fsck-exchange.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-installer.ps1 -HostCompiler $env:OUROS_HOST_CC

@@ -43,7 +43,7 @@ static bool find_sdhci(uintptr_t dtb,uintptr_t *config)
     return qemu_pci_find(dtb,0x080501u,config) || qemu_pci_find(dtb,0x080500u,config);
 }
 
-static void run_sdhci_test(uintptr_t dtb,bool cut,bool recover)
+static void run_sdhci_test(uintptr_t dtb,bool cut,enum storage_cut_case phase)
 {
     uintptr_t config=0;
     if (!mmu_enabled() || !timer_frequency() || qemu_sdhci.open ||
@@ -57,7 +57,7 @@ static void run_sdhci_test(uintptr_t dtb,bool cut,bool recover)
     }
     qemu_sdhci.open=true;
     if (cut) {
-        (void)storage_cut_test(&qemu_sdhci.device,"sd",recover);
+        (void)storage_cut_run(&qemu_sdhci.device,"sd",phase);
         bool closed=sdhci_close(&qemu_sdhci.host,sd_write8);
         if (!qemu_pci_close(&qemu_sdhci.pci) || !closed) { console_write("FAIL: SD cut test detach unverified.\n"); }
         qemu_sdhci.open=false;
@@ -94,13 +94,17 @@ static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a; ++b;
 
 bool qemu_sdhci_command(const char *line,uintptr_t dtb)
 {
-    bool recover=same(line,"sdcut recover");
-    if (recover || same(line,"sdcut")) {
-        run_sdhci_test(dtb,true,recover);
+    enum storage_cut_case phase=STORAGE_CUT_COMMITTED;
+    if (same(line,"sdcut recover")) { phase=STORAGE_CUT_RECOVER_NEW; }
+    else if (same(line,"sdcut recover-old")) { phase=STORAGE_CUT_RECOVER_OLD; }
+    else if (same(line,"sdcut before")) { phase=STORAGE_CUT_BEFORE; }
+    else if (same(line,"sdcut replay-cut")) { phase=STORAGE_CUT_REPLAY; }
+    if (phase!=STORAGE_CUT_COMMITTED || same(line,"sdcut")) {
+        run_sdhci_test(dtb,true,phase);
         return true;
     }
     if (same(line,"sdhcitest")) {
-        run_sdhci_test(dtb,false,false);
+        run_sdhci_test(dtb,false,STORAGE_CUT_COMMITTED);
         return true;
     }
     if (same(line,"sdhciinfo")) {

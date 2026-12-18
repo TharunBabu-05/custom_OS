@@ -9,6 +9,9 @@ import tempfile
 
 TOOLS = runpy.run_path(str(Path(__file__).with_name("recover-pi5.py")))
 
+class Corruption(ValueError):
+    pass
+
 
 def image_identity(path):
     info = path.stat()
@@ -36,7 +39,8 @@ def sweep(image, checkpoint, budget, helper):
     result = subprocess.run([str(helper), "scrub", str(image.resolve()), str(first), str(sectors),
                              str(budget), cursor], capture_output=True, text=True)
     if result.returncode:
-        raise ValueError(result.stderr.strip())
+        error = Corruption if result.returncode == 3 else ValueError
+        raise error(result.stderr.strip())
     cursor, count = result.stdout.strip().split()
     if image_identity(image) != identity:
         raise ValueError("Image changed during scrub")
@@ -67,7 +71,9 @@ def main():
                                 str(args.owners)], check=True)
                 return
             cursor, reads = sweep(args.image, args.checkpoint, args.budget, helper)
-    except (ValueError, OSError) as error:
+    except Corruption as error:
+        cli.exit(3, f"scrub-v7: {error}\n")
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
         cli.exit(1, f"scrub-v7: {error}\n")
     print(f"Scrub cursor={cursor} sector_reads={reads} budget={args.budget}")
 

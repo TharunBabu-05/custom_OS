@@ -1,6 +1,10 @@
 #include "usb.h"
 #include "console.h"
 #include "xhci_test.h"
+#ifndef OUROS_PI5
+#include "storage_cut.h"
+#include "vfs.h"
+#endif
 static uintptr_t firmware_dtb,console_base;
 static bool pi_board;
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a; ++b; } return *a==*b; }
@@ -68,6 +72,19 @@ static void print_snapshot(const struct xhci_snapshot *s)
 #endif
 bool usb_command(const char *line)
 {
+#ifndef OUROS_PI5
+    enum storage_cut_case phase=STORAGE_CUT_COMMITTED;
+    if (same(line,"usbcut recover")) { phase=STORAGE_CUT_RECOVER_NEW; }
+    else if (same(line,"usbcut recover-old")) { phase=STORAGE_CUT_RECOVER_OLD; }
+    else if (same(line,"usbcut before")) { phase=STORAGE_CUT_BEFORE; }
+    else if (same(line,"usbcut replay-cut")) { phase=STORAGE_CUT_REPLAY; }
+    if (phase!=STORAGE_CUT_COMMITTED || same(line,"usbcut")) {
+        struct block_device spare;
+        if (!vfs_boot_mounted() && usb_storage_attach(&spare)) { (void)storage_cut_run(&spare,"usb",phase); }
+        else { console_write("USB cut requires a fresh monitor and a marked spare USB disk.\n"); }
+        return true;
+    }
+#endif
     static const struct {
         const char *command,*usage;
         void (*enable)(bool,unsigned);

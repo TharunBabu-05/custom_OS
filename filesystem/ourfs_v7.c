@@ -965,6 +965,29 @@ enum fs_result ourfs_v7_next(const struct ourfs_v7_volume *v,const char *path,un
     return FS_NOT_FOUND;
 }
 
+enum fs_result ourfs_v7_dir_page(const struct ourfs_v7_volume *v,const char *path,unsigned *cursor,
+                               unsigned limit,bool *done,ramfs_emit emit,void *context)
+{
+    if (!cursor || !done || !emit || !limit || limit>1024) { return FS_BAD_ARGUMENT; }
+    unsigned id;unsigned char inode[OURFS_V7_SECTOR];
+    enum fs_result result=lookup(v,path,&id,inode);
+    if (result!=FS_OK) { return result; }
+    if (get64(inode)!=V7_DIRECTORY) { return FS_NOT_DIR; }
+    if (!allows(v,inode,0400)) { return FS_ACCESS; }
+    unsigned total=ourfs_v7_total_inodes(v),n=*cursor<2 ? 2 : *cursor;
+    for (;n<=total && limit;--limit,++n) {
+        result=inode_at(v,n,inode);
+        if (result!=FS_OK) { return result; }
+        uint64_t kind=get64(inode);
+        if ((kind==V7_REGULAR || kind==V7_DIRECTORY) && get64(inode+8)==id) {
+            if (!entry_name(inode+32)) { return FS_CORRUPT; }
+            emit((const char *)inode+32,kind==V7_DIRECTORY,(size_t)get64(inode+16),context);
+        }
+    }
+    *cursor=n;*done=n>total;
+    return FS_OK;
+}
+
 static enum fs_result read_leaf_sector(const struct ourfs_v7_volume *v,const unsigned char *leaf,
                                        uint64_t min_logical,uint64_t max_end,bool in_tree,
                                        uint64_t file_blocks,uint64_t length,
@@ -1153,10 +1176,20 @@ enum fs_result ourfs_v7_scrub_step(const struct ourfs_v7_volume *v,struct ourfs_
     if (r!=FS_OK) { return r; }
     memcpy(cursor->name,inode+32,sizeof(cursor->name)-1);
     cursor->name[sizeof(cursor->name)-1]=0;
-    uint64_t length=get64(inode+16),extent=get64(inode+24);
+    cursor->failed_block=0;
+    uint64_t kind=get64(inode),parent=get64(inode+8),length=get64(inode+16),extent=get64(inode+24);
+    if (cursor->inode==1 && (kind!=V7_DIRECTORY || parent!=1 || inode[32])) { return FS_CORRUPT; }
+    if (kind && !owner_fields_valid(v,inode)) { return FS_CORRUPT; }
+    if (kind==V7_REGULAR || kind==V7_DIRECTORY) {
+        if (cursor->inode>1 && (!parent || parent>limit || parent==cursor->inode || !entry_name(inode+32))) {
+            return FS_CORRUPT;
+        }
+    } else if (kind!=V7_STAGED_REGULAR && kind!=V7_STAGED_DIRECTORY &&
+               (kind || !same(inode,empty,sizeof(inode)))) { return FS_CORRUPT; }
+    if ((kind==V7_DIRECTORY || kind==V7_STAGED_DIRECTORY) && (length || extent)) { return FS_CORRUPT; }
     /* A replacement may change the extent root between slices. */
     if (extent!=cursor->extent) { cursor->offset=0;cursor->extent=extent; }
-    if (get64(inode)==V7_REGULAR && extent && cursor->offset<length) {
+    if ((kind==V7_REGULAR || kind==V7_STAGED_REGULAR) && extent && cursor->offset<length) {
         size_t count=0;
         cursor->failed_block=0;
         r=read_file_inode(v,inode,cursor->offset,block,V7_BLOCK_BYTES,&count,NULL,&cursor->failed_block);

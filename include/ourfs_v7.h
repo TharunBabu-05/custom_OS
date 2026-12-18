@@ -101,6 +101,8 @@ enum fs_result ourfs_v7_stat(const struct ourfs_v7_volume *,const char *,bool *d
 enum fs_result ourfs_v7_metadata(const struct ourfs_v7_volume *,const char *,struct fs_metadata *);
 enum fs_result ourfs_v7_list(const struct ourfs_v7_volume *,const char *,ramfs_emit,void *);
 enum fs_result ourfs_v7_next(const struct ourfs_v7_volume *,const char *,unsigned *,ramfs_emit,void *);
+enum fs_result ourfs_v7_dir_page(const struct ourfs_v7_volume *,const char *,unsigned *,unsigned limit,
+                               bool *done,ramfs_emit,void *);
 enum fs_result ourfs_v7_read(const struct ourfs_v7_volume *,const char *,uint64_t offset,void *,size_t,size_t *);
 struct ourfs_v7_mutation {
     struct ourfs_v7_edit edits[OURFS_V7_MUTATION_EDITS];

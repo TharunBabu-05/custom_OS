@@ -16,10 +16,15 @@ CUT = runpy.run_path(str(ROOT / "scripts/image-pi5-cut.py"))
 QEMU = ROOT / ".dist/qemu/qemu-system-aarch64.exe"
 SENTINEL = "storage-durability"
 CUT_HASH = hashlib.sha256(bytes((i * 29 + 7) & 255 for i in range(4096))).hexdigest()
+FLUSH = {
+    "usb": "BOT SYNCHRONIZE CACHE or verified write-through",
+    "sd": "SDHCI waits for card ready. Card-internal cache persistence is unverified.",
+    "nvme": "NVMe Flush completion",
+}
 
 
 @contextmanager
-def guest(kernel, disk, log, transport, spare=None):
+def guest(kernel, disk, log, transport, spare=None, medium=None):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -33,10 +38,17 @@ def guest(kernel, disk, log, transport, spare=None):
                     "-device", "usb-storage,bus=xhci.0,drive=disk,id=removable"]
     else:
         command += ["-device", "virtio-blk-device,drive=disk,id=removable"]
-    if spare:
+    if medium == "usb":
+        command += ["-device", "qemu-xhci,id=xhci,p3=0",
+                    "-drive", f"file={spare},if=none,format=raw,cache=writeback,id=usb",
+                    "-device", "usb-storage,bus=xhci.0,drive=usb"]
+    if medium == "nvme":
         command += ["-device", "pcie-root-port,id=nvport,chassis=1",
                     "-drive", f"file={spare},if=none,format=raw,cache=writeback,id=nv",
                     "-device", "nvme,drive=nv,serial=SPARE0,bus=nvport,id=spare"]
+    if medium == "sd":
+        command += ["-drive", f"file={spare},if=none,format=raw,cache=writeback,id=sd",
+                    "-device", "sdhci-pci", "-device", "sd-card,drive=sd"]
     with WORK["Guest"](QEMU, kernel, disk, 0, log, command=command) as session:
         deadline = time.monotonic() + 10
         while True:
@@ -116,34 +128,40 @@ def qualify_disk(args, work, transport):
         yield case, result
 
 
-def qualify_nvme(args, work):
-    scratch = work / "nvme.img"
+def qualify_spare(args, work, medium):
+    scratch = work / f"{medium}-journal.img"
     CUT["make_fixture"](scratch)
-    with guest(args.kernel, args.source, args.output / "nvme-before.log", "virtio", scratch) as (g, _):
+    cmd = f"{medium}cut"
+
+    def session(case):
+        return guest(args.kernel, args.source, args.output / f"{medium}-{case}.log", "virtio", scratch, medium)
+
+    with session("before") as (g, _):
         boot_only(g)
-        g.expect("nvmecut before", "CUT READY: before-publication", 90)
+        g.expect(f"{cmd} before", "CUT READY: before-publication", 90)
         g.process.kill()
     for boot in range(2):
-        with guest(args.kernel, args.source, args.output / f"nvme-old-{boot}.log", "virtio", scratch) as (g, _):
+        with session(f"old-{boot}") as (g, _):
             boot_only(g)
-            g.expect("nvmecut recover-old", "PASS: unpublished storage checkpoint absent", 90)
+            g.expect(f"{cmd} recover-old", "PASS: unpublished storage checkpoint absent", 90)
             g.poweroff()
-    with guest(args.kernel, args.source, args.output / "nvme-commit.log", "virtio", scratch) as (g, _):
+    with session("commit") as (g, _):
         boot_only(g)
-        g.expect("nvmecut", f"CUT READY: nvme sha256={CUT_HASH}", 90)
+        g.expect(cmd, f"CUT READY: {medium} sha256={CUT_HASH}", 90)
         g.process.kill()
-    with guest(args.kernel, args.source, args.output / "nvme-replay-cut.log", "virtio", scratch) as (g, _):
+    with session("replay-cut") as (g, _):
         boot_only(g)
-        g.expect("nvmecut replay-cut", "CUT READY: replay-home-sector=0", 90)
+        g.expect(f"{cmd} replay-cut", "CUT READY: replay-home-sector=0", 90)
         g.process.kill()
     for phase in ("replayed", "retained"):
-        with guest(args.kernel, args.source, args.output / f"nvme-{phase}.log", "virtio", scratch) as (g, _):
+        with session(phase) as (g, _):
             boot_only(g)
-            g.expect("nvmecut recover", f"PASS: storage cut {phase} nvme sha256={CUT_HASH}", 90)
+            g.expect(f"{cmd} recover", f"PASS: storage cut {phase} {medium} sha256={CUT_HASH}", 90)
             g.poweroff()
     return {"unpublished_cut": "PASS", "published_cut": "PASS", "replay_cut": "PASS",
             "clean_reopen": "PASS", "durable_payload_sha256": CUT_HASH,
-            "surprise_removal": "Unverified. Guest has no NVMe PCI hotplug support."}
+            "flush_contract": FLUSH[medium],
+            "surprise_removal": "Unverified in this QEMU test."}
 
 
 def main():
@@ -156,12 +174,16 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(dir=args.output) as tmp:
         work = Path(tmp)
-        # The NVMe fixture boots from a private copy because poweroff may touch it.
+        # Spare-device cases boot from a private copy because poweroff may touch it.
         report = {name: dict(qualify_disk(args, work, name)) for name in ("usb", "virtio")}
         source = work / "boot.img"
         shutil.copyfile(args.source, source)
         args.source = source
-        report["nvme"] = qualify_nvme(args, work)
+        report["usb"]["journal_cuts"] = qualify_spare(args, work, "usb")
+        for medium in ("sd", "nvme"):
+            report[medium] = qualify_spare(args, work, medium)
+        report["physical"] = dict.fromkeys(("usb", "sd", "nvme"), "Pending hardware evidence")
+        report["scope"] = "QEMU process stops and device emulation. Physical power and cache loss are untested."
     (args.output / "matrix.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2))
 
