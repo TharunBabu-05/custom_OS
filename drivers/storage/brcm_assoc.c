@@ -409,6 +409,11 @@ static enum block_result network_poll(void *ctx)
         r=dhcp_renew_service(&io,&s->renewal,s->peer.local,&s->network.lease,&s->network.lease_origin);
         if (s->renewal.completed!=completed) {
             s->dhcp.lease=s->network.lease;s->dhcp.xid=s->renewal.xid;
+            if (s->tcp_live) {
+                tcp_link_resolver(NET_LINK_WIFI,s->network.lease.have_dns ? s->network.lease.dns : NULL);
+                (void)tcp_set_gateway_on(NET_LINK_WIFI,s->network.lease.have_router ? s->network.lease.router : NULL);
+            }
+            if (s->udp_live) { (void)udp_set_gateway_on(NET_LINK_WIFI,s->network.lease.have_router ? s->network.lease.router : NULL); }
         }
         s->network.lease_rejected=s->renewal.rejected;
     }
@@ -503,6 +508,7 @@ static enum block_result session_run(struct adapter *a)
         unsigned char secret[32]={0};
         if (a->base->tcp_tx && session_random(a,secret)) {
             a->s->tcp_live=tcp_link_up_on(NET_LINK_WIFI,net->mac,net->lease.address,net->lease.mask,secret);
+            if (a->s->tcp_live) { tcp_link_resolver(NET_LINK_WIFI,net->lease.have_dns ? net->lease.dns : NULL); }
         }
         /* The leased router becomes the default route for off-link peers. */
         if (net->lease.have_router) {

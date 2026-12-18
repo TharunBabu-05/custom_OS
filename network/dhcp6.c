@@ -3,7 +3,7 @@
 #include "net_wire.h"
 #include <string.h>
 
-enum { CLIENT=1,SERVER=2,IA_NA=3,IA_ADDRESS=5,ELAPSED=8,STATUS=13 };
+enum { CLIENT=1,SERVER=2,IA_NA=3,IA_ADDRESS=5,ORO=6,ELAPSED=8,STATUS=13,DNS_SERVERS=23 };
 static const uint8_t servers[16]={0xff,2,[13]=1,[15]=2};
 
 static void exchange(struct dhcp6 *s,enum dhcp6_state state,uint64_t now)
@@ -24,7 +24,7 @@ static size_t append(uint8_t *p,unsigned type,const void *data,unsigned bytes)
 void dhcp6_service(struct dhcp6 *s,const uint8_t mac[6],const uint8_t *local,uint64_t now,ipv6_tx tx,void *context)
 {
     if (!s->state || !local) { return; }
-    if (s->expires && now>=s->expires) { s->expires=0;s->server_bytes=0;exchange(s,DHCP6_SOLICIT,now); }
+    if (s->expires && now>=s->expires) { s->expires=0;s->server_bytes=s->dns_count=0;exchange(s,DHCP6_SOLICIT,now); }
     if ((s->state==DHCP6_BOUND || s->state==DHCP6_RENEW) && now>=s->rebind) { exchange(s,DHCP6_REBIND,now); }
     if (s->state==DHCP6_BOUND && now>=s->renew) { exchange(s,DHCP6_RENEW,now); }
     if (s->state==DHCP6_BOUND || now<s->next) { return; }
@@ -36,6 +36,8 @@ void dhcp6_service(struct dhcp6 *s,const uint8_t mac[6],const uint8_t *local,uin
     if (s->state==DHCP6_REQUEST || s->state==DHCP6_RENEW) { n+=append(message+n,SERVER,s->server,s->server_bytes); }
     net_put16(elapsed,s->attempts*100);
     n+=append(message+n,ELAPSED,elapsed,sizeof(elapsed));
+    const uint8_t requested[]={0,DNS_SERVERS};
+    n+=append(message+n,ORO,requested,sizeof(requested));
     net_put32(ia,s->iaid);
     unsigned length=12;
     if (s->state!=DHCP6_SOLICIT) {
@@ -74,8 +76,8 @@ bool dhcp6_receive(struct dhcp6 *s,const struct link_datagram *d,const uint8_t l
 {
     if (s->state==DHCP6_OFF || s->state==DHCP6_BOUND || d->family!=6 || d->target_port!=546 ||
         d->source_port!=547 || d->bytes<4 || !net_equal(d->target,local,16) || d->source[0]==0xff) { return false; }
-    const uint8_t *p=d->payload,*server=NULL,*ia=NULL;
-    unsigned id=(unsigned)p[1]<<16|net_be16(p+2),server_bytes=0,ia_bytes=0;
+    const uint8_t *p=d->payload,*server=NULL,*ia=NULL,*dns=NULL;
+    unsigned id=(unsigned)p[1]<<16|net_be16(p+2),server_bytes=0,ia_bytes=0,dns_bytes=0;
     bool solicit=s->state==DHCP6_SOLICIT,client=false;
     if (id!=s->xid || p[0]!=(solicit ? 2 : 7)) { return false; }
     for (size_t at=4;at<d->bytes;) {
@@ -94,6 +96,10 @@ bool dhcp6_receive(struct dhcp6 *s,const struct link_datagram *d,const uint8_t l
             if (ia) { return false; }
             ia=p+at;ia_bytes=bytes;
         }
+        if (type==DNS_SERVERS) {
+            if (dns || !bytes || bytes%16) { return false; }
+            dns=p+at;dns_bytes=bytes;
+        }
         if (type==STATUS && (bytes<2 || net_be16(p+at))) { return false; }
         at+=bytes;
     }
@@ -109,5 +115,10 @@ bool dhcp6_receive(struct dhcp6 *s,const struct link_datagram *d,const uint8_t l
     if (t2<t1 || t2>=valid) { t1=valid/2;t2=valid-valid/5; }
     s->state=DHCP6_BOUND;s->preferred=now+preferred*1000ULL;s->expires=now+valid*1000ULL;
     s->renew=now+t1*1000ULL;s->rebind=now+t2*1000ULL;
+    s->dns_count=0;
+    static const uint8_t zero[16]={0};
+    for (unsigned at=0;at<dns_bytes && s->dns_count<2;at+=16) {
+        if (dns[at]!=0xff && !net_equal(dns+at,zero,16)) { memcpy(s->dns[s->dns_count++],dns+at,16); }
+    }
     return true;
 }

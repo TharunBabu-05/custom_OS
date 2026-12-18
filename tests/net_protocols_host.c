@@ -66,6 +66,14 @@ static void http_tests(void)
     s=(struct byte_stream){.input="\x89\x81\x12\x34\x56\x78\x53"};
     io.first=io.last=0;
     assert(websocket_control(&io)==1 && s.used==3 && !memcmp(s.output,"\x8a\x01" "A",3));
+    s=(struct byte_stream){.input="HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\n"
+        "Content-Range: bytes 2-4/5\r\nETag: \"fixture\"\r\n\r\nxyz"};
+    io.first=io.last=0;
+    assert(http1_headers(&io,&message,false)==1 && message.has_range && message.range_first==2 &&
+        message.range_last==4 && message.range_total==5 && http1_strong_etag(message.etag));
+    assert(http1_get_range(&io,"fixture.test","/file",2,message.etag) &&
+        strstr(s.output,"Range: bytes=2-\r\nIf-Range: \"fixture\"\r\n"));
+    assert(!http1_get_range(&io,"fixture.test","/file",2,"W/\"fixture\""));
 }
 
 static void cache_tests(void)
@@ -238,6 +246,21 @@ static void slaac_tests(void)
     nd_input(&link,8002,router,all,na,sizeof(na),&transmits);
     ipv6_service(&link,10000,nd_output,&transmits);
     assert(ipv6_address_state(&link.global,10000)==IPV6_DUPLICATE && !ipv6_route(&link,target,10000,source,hop));
+    struct ip_route_table routers={0};struct ipv6_link multi;
+    const uint8_t alternate[]={0xfe,0x80,[15]=0x64},outside[]={0x20,1,[15]=1};
+    uint8_t adv[40]={134,0,[5]=24,[7]=10,[16]=25,[17]=3,[23]=5,[24]=0x20,[25]=1,[39]=0x11};
+    ipv6_init(&multi,&routers,1,mac);
+    nd_input(&multi,1000,router,all,adv,sizeof(adv),&transmits);
+    adv[5]=8;adv[7]=2;adv[39]=0x22;
+    nd_input(&multi,1000,alternate,all,adv,sizeof(adv),&transmits);
+    struct ip_route_entry selected;
+    assert(ip_route_lookup(&routers,6,outside,2000,0,&selected) && selected.gateway[15]==0x64);
+    assert(ip_route_lookup(&routers,6,outside,3001,0,&selected) && selected.gateway[15]==0x63);
+    assert(multi.resolvers[0].address[15]==0x11 && multi.resolvers[1].address[15]==0x22);
+    adv[7]=0;adv[23]=0;
+    nd_input(&multi,4000,alternate,all,adv,sizeof(adv),&transmits);
+    assert(multi.resolvers[1].expires==4000 && multi.resolvers[0].expires==6000);
+    assert(ip_route_expire(&routers,12000) && !ip_route_lookup(&routers,6,outside,12000,0,&selected));
     puts("PASS: SLAAC DAD, preferred and deprecated source selection, expiry and duplicate refusal.");
 }
 

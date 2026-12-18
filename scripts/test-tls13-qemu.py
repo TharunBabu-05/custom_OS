@@ -209,7 +209,7 @@ def check_fragment_delivery(disk):
     print("PASS: out-of-order IPv4 and IPv6 fragments delivered through QEMU ingress and an IPv6 deny rule blocked completed traffic.")
 
 
-def verify(fixture, certs, dns_only=False):
+def verify(fixture, certs, dns_only=False, download_only=False):
     ec_root, rsa_root = (certs / name for name in ("ECROOT.DER", "RSAROOT.DER"))
     shutil.copyfile(fixture / "root.der", ec_root)
     shutil.copyfile(fixture / "rsa-root.der", rsa_root)
@@ -228,7 +228,11 @@ def verify(fixture, certs, dns_only=False):
                     ". ./scripts/data-format.ps1; [IO.File]::WriteAllBytes($env:OUROS_TLS_TEST_SEED, "
                     "(New-OurOSDataPartition -Version 5))"],
                    cwd=ROOT, env={**os.environ, "OUROS_TLS_TEST_SEED": str(seed)}, check=True)
-    write_disk(disk, seed, [httpget, ec_root, rsa_root, bundle, corrupt, replacement,
+    download_hash=certs / "DLHASH.TXT"
+    download_hash.write_text(hashlib.sha256(b"A"*8192).hexdigest(),encoding="ascii")
+    bad_hash=certs / "BADHASH.TXT"
+    bad_hash.write_text("0"*64,encoding="ascii")
+    write_disk(disk, seed, [httpget, ec_root, rsa_root, bundle, corrupt, replacement,download_hash,bad_hash,
                             *(BUILD / "apps" / name for name in ("SHELL.ELF", "WC.ELF", "FW.ELF", "TCPSRV.ELF"))])
     devices = ["-device", "qemu-xhci,id=xhci,p3=0",
                "-drive", f"file={disk},if=none,format=raw,id=media",
@@ -390,6 +394,29 @@ def verify(fixture, certs, dns_only=False):
         check_fragment_delivery(disk)
         return
 
+    def download_tests(guest,port,output):
+        for route,marker in (("/download","DOWNLOAD resumed"),("/changed","DOWNLOAD restarted")):
+            command=f"appterm 75 /boot/HTTPGET.ELF 10.0.2.2 {port} fixture.test download:{route} /boot/{ec_root.name} /data/dl @/boot/DLHASH.TXT"
+            guest.check(command,"PASS: HTTPS download hash verified and published.",80)
+            status(guest)
+            assert output.get(timeout=5).startswith(marker)
+        guest.check(f"appterm 30 /boot/HTTPGET.ELF 10.0.2.2 {port} fixture.test download:/download /boot/{ec_root.name} /data/dl @/boot/BADHASH.TXT",
+                    "HTTPS download hash or publication failed.",35)
+        status(guest,1)
+        assert output.get(timeout=5)=="DOWNLOAD restarted"
+        guest.check("appshell","OurOS EL0 shell")
+        guest.check("sha256 /data/dl",download_hash.read_text())
+        guest.check("exit","App resources restored")
+        print("PASS: HTTPS range resumed after interruption and incompatible validator forced full restart.")
+
+    if download_only:
+        with https_peer(fixture,*profiles[0][:5]) as (port,output):
+            with PLATFORM["session"](BUILD / "handoff-test/kernel.elf",devices) as guest:
+                prepare(guest)
+                download_tests(guest,port,output)
+                finish(guest)
+        return
+
     with ExitStack() as stack:
         peers = [stack.enter_context(https_peer(fixture, *profile[:5])) for profile in profiles]
         guest = stack.enter_context(PLATFORM["session"](BUILD / "handoff-test/kernel.elf", devices))
@@ -423,6 +450,7 @@ def verify(fixture, certs, dns_only=False):
         guest.wait("Resumed TLS", 65)
         status(guest)
         print("PASS: OpenSSL observed a new HTTPS connection resume its TLS session.")
+        download_tests(guest,port,output)
         guest.check("appterm 150 /boot/SHELL.ELF", "OurOS EL0 shell")
         guest.check(f"httpget 10.0.2.2 {port} fixture.test /large 2 system | wc", "0 1 2162688", 130)
         guest.wait("pipeline exit=0")
@@ -457,4 +485,4 @@ if __name__ == "__main__":
     fixture = Path(sys.argv[1]).resolve(strict=True)
     os.chdir(ROOT)
     with TemporaryDirectory(dir=BUILD) as directory:
-        verify(fixture, Path(directory), "--dns-only" in sys.argv[2:])
+        verify(fixture, Path(directory), "--dns-only" in sys.argv[2:], "--download-only" in sys.argv[2:])

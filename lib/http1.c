@@ -104,6 +104,29 @@ static bool valid_host(const char *s)
     }
     return true;
 }
+bool http1_strong_etag(const char *s)
+{
+    size_t n=length(s);
+    if (n<2 || n>=128 || s[0]!='"' || s[n-1]!='"') { return false; }
+    for (size_t i=1;i+1<n;++i) {
+        if ((unsigned char)s[i]<33 || (unsigned char)s[i]>=127 || s[i]=='"') { return false; }
+    }
+    return true;
+}
+static bool content_range(char *value,struct http1_message *out)
+{
+    if (!starts(value,"bytes ")) { return false; }
+    char *first=value+6,*last=first,*total;
+    while (*last && *last!='-') { ++last; }
+    if (!*last) { return false; }
+    *last++=0;total=last;
+    while (*total && *total!='/') { ++total; }
+    if (!*total) { return false; }
+    *total++=0;
+    return digits(first,10,&out->range_first) && digits(last,10,&out->range_last) &&
+        digits(total,10,&out->range_total) && out->range_first<=out->range_last &&
+        out->range_last<out->range_total;
+}
 int http1_headers(struct http1_io *io,struct http1_message *out,bool request)
 {
     char text[512];
@@ -170,6 +193,12 @@ int http1_headers(struct http1_io *io,struct http1_message *out,bool request)
             memcpy(out->location,value,length(value)+1);
         } else if (!request && same(text,"Content-Encoding")) {
             out->content_encoded=true;
+        } else if (!request && same(text,"ETag")) {
+            if (out->etag[0] || !*value || length(value)>=sizeof(out->etag)) { return -1; }
+            memcpy(out->etag,value,length(value)+1);
+        } else if (!request && same(text,"Content-Range")) {
+            if (out->has_range || !content_range(value,out)) { return -1; }
+            out->has_range=true;
         } else if (!request && same(text,"Age")) {
             if (age || !*value) { return -1; }
             age=true;
@@ -270,6 +299,19 @@ bool http1_get(struct http1_io *io,const char *host,const char *path,bool close)
     return valid_host(host) && valid_target(path) && write_text(io,"GET ") && write_text(io,path) &&
         write_text(io," HTTP/1.1\r\nHost: ") && write_text(io,host) &&
         write_text(io,close ? "\r\nConnection: close\r\n\r\n" : "\r\nConnection: keep-alive\r\n\r\n");
+}
+bool http1_get_range(struct http1_io *io,const char *host,const char *path,size_t offset,const char *etag)
+{
+    if (!offset) { return http1_get(io,host,path,true); }
+    if (!valid_host(host) || !valid_target(path) || !http1_strong_etag(etag) || offset>HTTP1_BODY_MAX) {
+        return false;
+    }
+    char decimal[16];size_t at=sizeof(decimal);
+    decimal[--at]=0;
+    do { decimal[--at]=(char)('0'+offset%10);offset/=10; } while (offset);
+    return write_text(io,"GET ") && write_text(io,path) && write_text(io," HTTP/1.1\r\nHost: ") &&
+        write_text(io,host) && write_text(io,"\r\nRange: bytes=") && write_text(io,decimal+at) &&
+        write_text(io,"-\r\nIf-Range: ") && write_text(io,etag) && write_text(io,"\r\nConnection: close\r\n\r\n");
 }
 
 bool http1_redirect(const struct http1_message *msg,const char *host,unsigned port,

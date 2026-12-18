@@ -797,13 +797,20 @@ static enum block_result wired_claim(struct wired_dhcp_context *d,const unsigned
     if (!wired_sockets(&ipv4,secret)) { return BLOCK_IO; }
     /* The leased router becomes the default route for off-link peers. */
     if (lease->have_router) { (void)udp_set_gateway(lease->router);if (wired.tcp) { (void)tcp_set_gateway(lease->router); } }
+    tcp_link_resolver(NET_LINK_PRIMARY,lease->have_dns ? lease->dns : NULL);
     wired.lease_started=true;
     const struct dhcp_renew_io renew={d,wired_renew_tx,wired_renew_random,wired_dhcp_ms};
     while (wired_dhcp_pause()) {
         result=wired_dhcp_poll(d);
         if (result!=BLOCK_OK) { return result; }
+        unsigned completed=wired.renewal.completed;
         result=dhcp_renew_service(&renew,&wired.renewal,rp1_eth_mac,lease,&wired.lease_origin);
         if (result!=BLOCK_OK) { return result; }
+        if (wired.renewal.completed!=completed) {
+            tcp_link_resolver(NET_LINK_PRIMARY,lease->have_dns ? lease->dns : NULL);
+            (void)tcp_set_gateway(lease->have_router ? lease->router : NULL);
+            (void)udp_set_gateway(lease->have_router ? lease->router : NULL);
+        }
         if (wired.dhcp_cancelled) { break; }
         if (wired.renewal.exchange.request_written && wired.renewal.exchange.nak_seen) { continue; }
         uint64_t now=wired_dhcp_ms(d);
@@ -990,10 +997,23 @@ void rp1_ethernet_stats(void)
     console_write(wired.session.io && !s->mac_unavailable ? " mac_stats=ok\n" : " mac_stats=unavailable\n");
     if (wired.session.ipv6_enabled) {
         const struct ipv6_link *v6=&wired.session.ipv6;
+        uint64_t now=wired_dhcp_ms(NULL);
         console_write("Ethernet IPv6 local_active=");console_write(v6->local.active ? "yes" : "no");
         console_write(" global_active=");console_write(v6->global.active ? "yes" : "no");
         console_write(" router_advertisements=");console_u64(v6->advertisements);
         console_write(" echoes=");console_u64(v6->echos);console_write("\n");
+        console_write("Ethernet IPv6 SLAAC state=");console_u64(ipv6_address_state(&v6->global,now));
+        console_write(" valid_ms=");console_u64(v6->global.valid>now ? v6->global.valid-now : 0);console_write("\n");
+        for (unsigned i=0;i<4;++i) {
+            const struct ipv6_resolver *r=&v6->resolvers[i];
+            if (r->expires<=now) { continue; }
+            console_write("Ethernet RA DNS=");
+            for (unsigned j=0;j<16;j+=2) {
+                if (j) { console_putc(':'); }
+                console_hex((unsigned)r->address[j]<<8|r->address[j+1]);
+            }
+            console_write(" remaining_ms=");console_u64(r->expires-now);console_write("\n");
+        }
     }
 #else
     console_write("Ethernet statistics require a Raspberry Pi 5.\n");

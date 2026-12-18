@@ -322,6 +322,7 @@ static enum fs_result write_gate(const char *path)
             prefixed("/data/known_hosts",path) || prefixed("/data/.ssh",path) ||
             same(path,"/data/.tlsroots") ||
             same(path,"/data/boot-profile") || same(path,"/data/display-profile") ||
+            same(path,"/data/net-profile") || same(path,"/data/net-profile.previous") ||
             prefixed("/exchange",path) || prefixed("/removable",path) || prefixed("/boot",path)) { return FS_ACCESS; }
     }
     return vfs_read_only(path) ? FS_READ_ONLY : FS_OK;

@@ -54,6 +54,23 @@ the file for each new session. Each session gets its own process and can
 use a pipe-backed command or a PTY. The client/server wire fixture forces
 rekey from either side, checks byte-for-byte payload parity, and exercises
 EOF and command exit status.
+
+The server also accepts the SFTP v3 subsystem used by modern stock
+OpenSSH `scp`. Use the existing authenticated listener and host pin:
+
+```powershell
+scp -P 7019 -i client -o UserKnownHostsFile=known_hosts fixture.txt fixture@PI_IP:/data/fixture.txt
+scp -P 7019 -i client -o UserKnownHostsFile=known_hosts fixture@PI_IP:/data/fixture.txt received.txt
+```
+
+The subset supports canonical absolute file paths, file attributes,
+regular-file open/read/write/close and realpath. Each session has one
+open handle. Uploads are bounded to 256 KiB, buffered in memory and
+published on a successful CLOSE using the account's file permissions.
+Disconnecting before CLOSE discards the pending upload. Recursive
+directory operations, remote removal, rename and extended requests are
+unsupported. File mode and timestamp attributes are advisory; existing
+OurOS permission rules govern creation and replacement.
 [SSH connection protocol](https://www.rfc-editor.org/rfc/rfc4254.html) ·
 [OpenSSH interoperability harness](../scripts/test-ssh-interop.py)
 
@@ -67,6 +84,32 @@ specified IPv4 DNS resolver to look up A and AAAA records. It tries IPv6 first
 and gives the IPv6 connection at most one second when resolving a host this
 way. HTTPS validates the requested `HOST` across both address families.
 [DNS over TCP](https://www.rfc-editor.org/rfc/rfc7766.html)
+
+Save a reconnect profile from the monitor with `datawrite on`, then
+`netprofile save ethernet` (Pi DHCP), `netprofile save qemu` (QEMU DHCP)
+or `netprofile save wifi SSID`. Run `netprofile apply` after booting and
+mounting data. The wireless path prompts for its passphrase using the
+existing hidden-input flow. Only connection mode and SSID are saved;
+the previous valid profile is retained for malformed-input recovery.
+
+`qnet ipv6` reports address states, preferred and valid lifetimes and
+active RA resolver addresses. `qnet route6 ADDRESS` shows the selected
+source and next hop. `qnet dhcp6` reports renewal, rebind and lease
+deadlines plus advertised DNS addresses. IPv6 DNS advertisements are
+observable; the existing application DNS resolver still uses IPv4
+resolver endpoints. `netdiag` and Control Center → System Settings →
+Network diagnostics show IPv4 link state, gateways, resolver addresses
+and last TCP failure.
+
+For bounded authenticated HTTPS file downloads use
+`httpget ADDRESS PORT HOST download:/PATH ROOT.DER TARGET SHA256`.
+Use `system` for the installed trust bundle or `@/boot/HASH.TXT` for a
+file containing exactly 64 lowercase hex digits. Up to 256 KiB are
+staged in memory. Up to four connection attempts use a strong ETag and
+validated Content-Range for resume; a changed validator discards the
+old bytes. The destination is published only after the final SHA-256
+matches. Ctrl+C terminates the application and discards its in-memory
+partial transfer.
 
 On AArch64, `fw profile deny` opts into default-deny for new IPv4 and IPv6
 traffic. ARP, DHCP, validated Neighbor Discovery, outgoing echo requests and

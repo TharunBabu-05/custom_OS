@@ -59,6 +59,8 @@ static struct tcp_link {
     uint64_t service_time;
 } links[NET_LINK_COUNT];
 static uint64_t route_generations[NET_LINK_COUNT];
+static uint8_t link_resolvers[NET_LINK_COUNT][4];
+static int64_t link_errors[NET_LINK_COUNT];
 static struct uos_tcp_stats counters;
 static uint64_t generation,isn_sequence;
 static bool default_cubic,default_large;
@@ -150,6 +152,21 @@ bool tcp_route4(const uint8_t *peer,enum net_link_id *interface,uint8_t source[4
 
 uint64_t tcp_route_generation(enum net_link_id interface)
 { return (unsigned)interface<NET_LINK_COUNT ? route_generations[interface] : 0; }
+bool tcp_link_info(enum net_link_id interface,struct tcp_link_info *out)
+{
+    if ((unsigned)interface>=NET_LINK_COUNT || !out) { return false; }
+    const struct tcp_link *l=&links[interface];
+    *out=(struct tcp_link_info){.prefix=net_ipv4_prefix(l->mask),.online=l->online,.routed=l->routed,
+        .generation=route_generations[interface],.last_error=link_errors[interface]};
+    memcpy(out->address,l->ip,4);memcpy(out->gateway,l->gateway,4);
+    memcpy(out->resolver,link_resolvers[interface],4);return true;
+}
+void tcp_link_resolver(enum net_link_id interface,const uint8_t *address)
+{
+    if ((unsigned)interface>=NET_LINK_COUNT) { return; }
+    if (address) { memcpy(link_resolvers[interface],address,4); }
+    else { memset(link_resolvers[interface],0,4); }
+}
 
 void tcp_enable_loopback(void)
 {
@@ -265,6 +282,7 @@ bool tcp_link_up_on(enum net_link_id interface,const uint8_t *mac,const uint8_t 
     if (l->online || !m || !inverse || (inverse&(inverse+1)) || !net_link_v4_subnet(ip,ip,m)) { return false; }
     if (!network_online()) { counters=(struct uos_tcp_stats){.session.generation=counters.session.generation+1}; }
     memcpy(l->mac,mac,6);memcpy(l->ip,ip,4);memcpy(l->secret,secret,32);l->mask=m;l->online=true;
+    link_errors[interface]=0;tcp_link_resolver(interface,NULL);
     ++route_generations[interface];
     return true;
 }
@@ -314,6 +332,7 @@ void tcp_link_down_on(enum net_link_id interface)
         }
     }
     crypto_wipe(&links[interface],sizeof(links[interface]));
+    link_errors[interface]=UOS_ENETDOWN;tcp_link_resolver(interface,NULL);
     ++route_generations[interface];
     if (!network_online()) {
         memset(sockets,0,sizeof(sockets));memset(listeners,0,sizeof(listeners));
@@ -670,6 +689,7 @@ int64_t tcp_socket_info(uint64_t owner,uint64_t handle,struct uos_socket_info *o
 }
 static void fail(struct connection *s,int64_t error)
 {
+    link_errors[s->interface]=error;
     if (error==UOS_EHOSTUNREACH) { ++counters.arp_failures; }
     if (error==UOS_ECONNRESET) { ++counters.resets; }
     if (error==UOS_ETIMEDOUT) { ++counters.timeouts; }

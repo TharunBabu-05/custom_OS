@@ -407,6 +407,8 @@ jobs:
           & scripts/rpi5-dhcp-fixture.ps1 -SelfTest
           python scripts/test-qemu-uplink.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-network-profiles.py $image --output build/network-profile-ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-shell-qemu.ps1 -Image $image -TcpSockets
           & scripts/test-virtio-net-qemu.ps1 -Image $image
           python scripts/test-distributed-qemu.py --image $image --fixtures build/handoff-test/distributed-fixtures --only multicast

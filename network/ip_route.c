@@ -24,7 +24,10 @@ bool ip_route_set(struct ip_route_table *table,const struct ip_route_entry *entr
         struct ip_route_entry *r=&table->entries[next][i];
         if (!r->family && !free) { free=r; }
         if (r->family==entry->family && r->prefix==entry->prefix && r->interface==entry->interface &&
-            matches(r->network,entry->network,r->prefix)) { free=r;break; }
+            matches(r->network,entry->network,r->prefix) &&
+            (entry->family!=IP_ROUTE_V6 || entry->prefix || matches(r->gateway,entry->gateway,128))) {
+            free=r;break;
+        }
     }
     if (!free) { return false; }
     *free=*entry;
@@ -45,6 +48,23 @@ bool ip_route_remove_interface(struct ip_route_table *table,unsigned interface)
     for (unsigned i=0;i<IP_ROUTE_LIMIT;++i) {
         struct ip_route_entry entry=table->entries[current][i];
         table->entries[next][i]=entry.interface==interface ? (struct ip_route_entry){0} : entry;
+    }
+    rcu_publish(&table->rcu);return true;
+}
+
+bool ip_route_expire(struct ip_route_table *table,uint64_t now)
+{
+    unsigned current=rcu_current(&table->rcu),next;
+    bool expired=false;
+    for (unsigned i=0;i<IP_ROUTE_LIMIT;++i) {
+        const struct ip_route_entry *r=&table->entries[current][i];
+        expired|=r->family && r->expires && now>=r->expires;
+    }
+    if (!expired) { return true; }
+    if (!rcu_write_slot(&table->rcu,&next)) { return false; }
+    for (unsigned i=0;i<IP_ROUTE_LIMIT;++i) {
+        struct ip_route_entry r=table->entries[current][i];
+        table->entries[next][i]=r.expires && now>=r.expires ? (struct ip_route_entry){0} : r;
     }
     rcu_publish(&table->rcu);return true;
 }

@@ -1,15 +1,116 @@
 #include "http_net.h"
 #include "text_io.h"
+#include "sha256.h"
+#include "crypto.h"
 #include <string.h>
 
 static unsigned char anchors[TLS13_BUNDLE_MAX],record[TLS13_LARGE_RECORD_BYTES];
 static struct tls13_session session;
+enum { DOWNLOAD_LIMIT=256*1024 };
+static unsigned char download_bytes[DOWNLOAD_LIMIT];
+struct download_state { size_t received,total;char etag[128]; };
+
+static bool download_output(void *context,const void *data,size_t bytes)
+{
+    struct download_state *state=context;
+    if (bytes>state->total-state->received) { return false; }
+    memcpy(download_bytes+state->received,data,bytes);state->received+=bytes;return true;
+}
+
+static bool expected_hash(const char *text,unsigned char digest[32])
+{
+    if (uos_length(text)!=64) { return false; }
+    for (unsigned i=0;i<64;++i) {
+        unsigned c=(unsigned char)text[i],v=c>='0' && c<='9' ? c-'0' : c>='a' && c<='f' ? c-'a'+10 : 16;
+        if (v>=16) { return false; }
+        if (!(i&1)) { digest[i/2]=(unsigned char)(v<<4); }
+        else { digest[i/2]|=(unsigned char)v; }
+    }
+    return true;
+}
+
+static int download(void)
+{
+    char address[40],port[6],host[254],path[HTTP1_PATH_MAX+9],root_path[256],target[256],hex[256];
+    unsigned peer_port;unsigned char wanted[32],actual[32];
+    if (uos_argc()!=8 || uos_arg(1,address,sizeof(address))<=0 || uos_arg(2,port,sizeof(port))<=0 ||
+        !text_count(port,65535,&peer_port) || !peer_port || uos_arg(3,host,sizeof(host))<=0 ||
+        uos_arg(4,path,sizeof(path))<=0 || uos_arg(5,root_path,sizeof(root_path))<=0 ||
+        uos_arg(6,target,sizeof(target))<=0 || uos_arg(7,hex,sizeof(hex))<=0) {
+        uos_puts("Usage: httpget ADDRESS PORT HOST download:/PATH ROOT TARGET SHA256|@HASHFILE\n");return 2;
+    }
+    char hash_text[65]={0};
+    if (hex[0]=='@') {
+        size_t n;
+        if (!tls_file(hex+1,hash_text,64,&n) || n!=64) { return 2; }
+    } else {
+        if (uos_length(hex)!=64) { return 2; }
+        memcpy(hash_text,hex,64);
+    }
+    if (!expected_hash(hash_text,wanted)) { return 2; }
+    struct tls13_certificate root[TLS13_CERT_CHAIN_MAX];
+    struct tls13_roots roots={.anchors=root};
+    struct uos_utc_time time;
+    size_t root_bytes;bool system=text_equal(root_path,"system");
+    if (uos_utc_time(&time) || !tls_file(system ? TLS13_BUNDLE_PATH : root_path,anchors,
+        system ? sizeof(anchors) : PINNED_CERT_MAX,&root_bytes)) { return 1; }
+    roots.now=time.unix_seconds;
+    if (system) { roots.count=x509_read_bundle(anchors,root_bytes,roots.now,root); }
+    else { root[0]=(struct tls13_certificate){anchors,root_bytes};roots.count=1; }
+    if (!roots.count) { return 1; }
+    struct download_state state={0};
+    for (unsigned attempt=0;attempt<4;++attempt) {
+        if (state.received && !http1_strong_etag(state.etag)) { state=(struct download_state){0}; }
+        struct tls_net tcp={0};struct tls13_channel tls;
+        int64_t deadline=uos_time_ms()+15000;
+        if (!tls_net_connect(&tcp,address,host,peer_port,deadline)) { (void)uos_sleep_ms(500);continue; }
+        tcp.deadline=deadline;
+        struct tls13_io transport=tls_net_io(&tcp);
+        enum tls13_auth_result auth;
+        if (uos_utc_time(&time)) { tls_net_close(&tcp);break; }
+        roots.now=time.unix_seconds;
+        enum tls13_client_result connected=tls13_connect_http_cached(&tls,&transport,host,(uint16_t)peer_port,&roots,&session,&auth);
+        if (connected!=TLS13_CLIENT_OK) {
+            tls_net_close(&tcp);
+            if (connected==TLS13_CLIENT_IO) { (void)uos_sleep_ms(500);continue; }
+            break;
+        }
+        tls13_receive_buffer(&tls,record);
+        struct http_net net={&tcp,&tls};struct http1_io io=http_net_io(&net);struct http1_message reply;
+        bool headers=http1_get_range(&io,host,path+9,state.received,state.etag) && http1_headers(&io,&reply,false)==1;
+        bool accept=headers && reply.has_length && !reply.chunked && !reply.content_encoded;
+        if (accept && reply.status==200 && !reply.has_range && reply.length<=DOWNLOAD_LIMIT) {
+            state=(struct download_state){.total=reply.length};
+            if (http1_strong_etag(reply.etag)) { memcpy(state.etag,reply.etag,sizeof(state.etag)); }
+        } else if (!(accept && state.received && reply.status==206 && reply.has_range &&
+                     reply.range_first==state.received && reply.range_total==state.total &&
+                     reply.range_last+1==state.total && reply.length==state.total-state.received &&
+                     text_equal(reply.etag,state.etag))) {
+            accept=false;state=(struct download_state){0};
+        }
+        bool complete=accept && http1_body(&io,&reply,download_output,&state);
+        if (complete) { complete=tls13_close(&tls); }
+        tls_net_close(&tcp);
+        if (complete && state.received==state.total) {
+            struct sha256 hash;sha256_init(&hash);sha256_update(&hash,download_bytes,state.total);sha256_final(&hash,actual);
+            bool ok=crypto_equal(wanted,actual,sizeof(actual)) &&
+                uos_replace(target,download_bytes,state.total)==(int64_t)state.total && !uos_sync();
+            uos_puts(ok ? "PASS: HTTPS download hash verified and published.\n" : "HTTPS download hash or publication failed.\n");
+            return ok ? 0 : 1;
+        }
+        if (state.received==state.total) { state=(struct download_state){0}; }
+        (void)uos_sleep_ms(500);
+    }
+    uos_puts("HTTPS download incomplete; destination retained.\n");return 1;
+}
 
 static bool output(void *context,const void *data,size_t bytes)
 { (void)context;return text_write(data,bytes); }
 
 int app_main(void)
 {
+    char operation[HTTP1_PATH_MAX+9]={0};
+    if (uos_arg(4,operation,sizeof(operation))>0 && crypto_equal(operation,"download:",9)) { return download(); }
     char address[40],port[6],host[254],path[HTTP1_PATH_MAX],count_arg[4],root_path[256];
     char alternate_host[294]={0};
     const char *alternate_address=NULL;

@@ -5,6 +5,7 @@
 enum { IPV6_NEIGHBORS=8,IPV6_ETH_HEADER=54 };
 enum { IPV6_MIN_MTU=1280,IPV6_LINK_MTU=1500 };
 struct ipv6_neighbor { uint8_t address[16],mac[6];uint64_t expires; };
+struct ipv6_resolver { uint8_t address[16];uint64_t expires; };
 struct ipv6_address {
     uint8_t bytes[16];
     uint64_t dad,valid,preferred;
@@ -18,6 +19,7 @@ struct ipv6_link {
     uint64_t solicit_at;
     struct ipv6_address local,global,leased;
     struct ipv6_neighbor neighbors[IPV6_NEIGHBORS];
+    struct ipv6_resolver resolvers[4];
     struct ip_route_table *routes;
     uint64_t advertisements,echos;
     uint64_t advertise_at;

@@ -4,9 +4,10 @@
 #include "console.h"
 #include "vfs.h"
 #include "vector_path.h"
+#include "tcp.h"
 #include <string.h>
 
-enum { TASKS,HEX,SETTINGS, CONTENT_ROWS=13,HEX_ROWS=12,HEX_COLUMNS=16 };
+enum { TASKS,HEX,SETTINGS,NETWORK, CONTENT_ROWS=13,HEX_ROWS=12,HEX_COLUMNS=16 };
 static const struct ui_rect panel={258,134,662,392};
 static const struct ui_rect menu={276,174,626,27};
 static const struct ui_rect path_box={276,216,490,26};
@@ -89,6 +90,7 @@ static void draw_hex(const struct ui *ui)
 
 bool desktop_control_refresh(void)
 {
+    if (control.tab==NETWORK) { return true; }
     if (control.tab!=TASKS) { return false; }
     size_t bytes=0;
     if (vfs_read("/proc/processes-long",0,control.tasks,sizeof(control.tasks)-1,&bytes)!=FS_OK) { bytes=0; }
@@ -103,6 +105,41 @@ bool desktop_control_refresh(void)
     if (control.first>max) { control.first=max; }
     return true;
 }
+static void ip_text(char out[16],const uint8_t ip[4])
+{
+    unsigned at=0;
+    for (unsigned i=0;i<4;++i) {
+        if (i) { out[at++]='.'; }
+        unsigned n=ip[i];
+        if (n>=100) { out[at++]=(char)('0'+n/100); }
+        if (n>=10) { out[at++]=(char)('0'+n/10%10); }
+        out[at++]=(char)('0'+n%10);
+    }
+    out[at]=0;
+}
+static void draw_network(const struct ui *ui)
+{
+    ui_label(ui,276,216,"Network diagnostics",36);
+    (void)ui_button(ui,(struct ui_rect){790,215,108,26},"Back",false,-1,-1);
+    for (unsigned i=0;i<NET_LINK_COUNT;++i) {
+        struct tcp_link_info info;
+        if (!tcp_link_info((enum net_link_id)i,&info)) { continue; }
+        int y=255+(int)i*116;
+        char ip[16];
+        ui_label(ui,276,y,i ? "Wi-Fi / backup" : "Primary / wired",25);
+        ui_label(ui,490,y,info.online ? "IPv4 ready" : "Offline - check link and DHCP",40);
+        ui_label(ui,276,y+20,"Address",16);ip_text(ip,info.address);ui_label(ui,460,y+20,ip,16);
+        ui_label(ui,276,y+40,"Default gateway",20);ip_text(ip,info.gateway);ui_label(ui,460,y+40,ip,16);
+        ui_label(ui,276,y+60,"DNS resolver",20);ip_text(ip,info.resolver);ui_label(ui,460,y+60,ip,16);
+        const char *failure=info.last_error==UOS_ENETDOWN ? "Last failure: link down" :
+            info.last_error==UOS_ETIMEDOUT ? "Last failure: TCP timeout" :
+            info.last_error==UOS_EHOSTUNREACH ? "Last failure: neighbor unreachable" :
+            info.last_error==UOS_ECONNRESET ? "Last failure: connection reset" :
+            info.last_error ? "Last failure: inspect netdiag" :
+            info.routed ? "Default route available" : "No default route";
+        ui_label(ui,276,y+80,failure,75);
+    }
+}
 
 void desktop_control_draw(const struct ui *ui,const struct desktop_settings *settings)
 {
@@ -113,6 +150,7 @@ void desktop_control_draw(const struct ui *ui,const struct desktop_settings *set
     ui_label(ui,panel.x+32,panel.y+10,"Control Center",24);
     (void)ui_button(ui,(struct ui_rect){panel.x+panel.w-31,panel.y+3,26,22},"X",false,-1,-1);
     (void)ui_menu(ui,menu,tabs,3,control.tab,-1,-1);
+    if (control.tab==NETWORK) { draw_network(ui);return; }
     if (control.tab==HEX) { draw_hex(ui);return; }
     if (control.tab==SETTINGS) {
         ui_label(ui,276,226,"Window shadows",24);
@@ -123,6 +161,7 @@ void desktop_control_draw(const struct ui *ui,const struct desktop_settings *set
         (void)ui_button(ui,(struct ui_rect){632,263,78,27},"60 Hz",settings->refresh_hz==60,-1,-1);
         ui_label(ui,276,312,"Refresh changes: Enter keeps, Esc reverts.",64);
         ui_label(ui,276,334,"Preview expires after 15 seconds.",64);
+        (void)ui_button(ui,(struct ui_rect){276,372,220,28},"Network diagnostics",false,-1,-1);
         return;
     }
     ui_label(ui,276,224,"Live process inventory",42);
@@ -152,10 +191,13 @@ bool desktop_control_click(int x,int y,struct desktop_settings *settings,bool *o
         if (tab==TASKS) { (void)desktop_control_refresh(); }
         if (tab==HEX && !control.hex_ok) { (void)hex_open(); }
     } else if (control.tab==SETTINGS) {
+        if (ui_contains((struct ui_rect){276,372,220,28},x,y)) { control.tab=NETWORK;return true; }
         if (ui_contains((struct ui_rect){460,216,78,27},x,y)) { settings->shadows=!settings->shadows; }
         for (unsigned i=0;i<3;++i) {
             if (ui_contains((struct ui_rect){460+86*(int)i,263,78,27},x,y)) { settings->refresh_hz=15u<<i; }
         }
+    } else if (control.tab==NETWORK) {
+        if (ui_contains((struct ui_rect){790,215,108,26},x,y)) { control.tab=SETTINGS; }
     } else if (control.tab==HEX) {
         control.typing=ui_contains(path_box,x,y);
         if (control.typing) { (void)ui_textbox_key(&control.field,UI_END); }

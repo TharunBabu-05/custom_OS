@@ -8,7 +8,8 @@ struct dhcp6 {
     enum dhcp6_state state;
     uint32_t xid,random,iaid;
     uint8_t client[10],server[128],address[16];
-    unsigned server_bytes,attempts;
+    uint8_t dns[2][16];
+    unsigned server_bytes,attempts,dns_count;
     uint64_t next,renew,rebind,preferred,expires;
 };
 void dhcp6_start(struct dhcp6 *,const uint8_t mac[6],uint32_t entropy,uint64_t now);

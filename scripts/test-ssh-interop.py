@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import shutil
 import socket
+import struct
 import subprocess
 import tempfile
 import time
@@ -278,6 +279,41 @@ def qemu_sessions(work, binary, raw, allowed, client, unknown, ssh_host, referen
             streamed.returncode, len(streamed.stdout), len(payload),
             round(time.monotonic()-started, 2), streamed.stderr)
         print(f"PASS: OpenSSH streamed {len(payload)} identical bytes through the guest pipe and received exit status 0.")
+        source_file=work / "transfer.bin"
+        received_file=work / "received.bin"
+        source_file.write_bytes(bytes(range(251))*16)
+        scp=["scp","-F",os.devnull,"-P",str(host_port),"-i",client,
+             "-oIdentitiesOnly=yes","-oBatchMode=yes",f"-oUserKnownHostsFile={known.as_posix()}",
+             "-oStrictHostKeyChecking=yes","-oKexAlgorithms=ecdh-sha2-nistp256",
+             "-oCiphers=aes128-gcm@openssh.com","-oHostKeyAlgorithms=ecdsa-sha2-nistp256"]
+        remote_file="fixture@127.0.0.1:/data/transfer.bin"
+        for paths in ((source_file,remote_file),(remote_file,received_file)):
+            transfer=subprocess.run([*scp,*paths],capture_output=True,timeout=30)
+            assert transfer.returncode==0,transfer
+        assert received_file.read_bytes()==source_file.read_bytes()
+        def packet(kind,body):
+            return struct.pack(">IB",len(body)+1,kind)+body
+        def string(value):
+            return struct.pack(">I",len(value))+value
+        requests=(packet(1,struct.pack(">I",3))+
+                  packet(3,struct.pack(">I",1)+string(b"/data/transfer.bin")+struct.pack(">II",0x1a,0))+
+                  packet(6,struct.pack(">I",2)+string(b"file")+struct.pack(">Q",0)+string(b"interrupted"))+
+                  packet(13,struct.pack(">I",3)+string(b"/data/transfer.bin")))
+        subsystem=stock_command(client,"sftp",False)
+        subsystem.insert(-2,"-s")
+        cut=subprocess.run(subsystem,input=requests,capture_output=True,timeout=25)
+        responses=[];at=0
+        while at+4<=len(cut.stdout):
+            size=struct.unpack_from(">I",cut.stdout,at)[0];at+=4
+            assert size and at+size<=len(cut.stdout)
+            responses.append(cut.stdout[at:at+size]);at+=size
+        assert [message[0] for message in responses]==[2,102,101,101],responses
+        assert struct.unpack_from(">I",responses[2],5)[0]==0
+        assert struct.unpack_from(">I",responses[3],5)[0]==8
+        transfer=subprocess.run([*scp,remote_file,received_file],capture_output=True,timeout=30)
+        assert transfer.returncode==0 and received_file.read_bytes()==source_file.read_bytes(),transfer
+        print("PASS: stock OpenSSH scp transferred identical bytes through the SFTP v3 subsystem.")
+        print("PASS: SFTP unsupported removal rejected; incomplete upload retained the original file.")
         result = stock(client, "/boot/CAT.ELF /missing-ssh-fixture")
         assert 0 < result.returncode < 255, result
         host_public = work / "guest-host.bin"

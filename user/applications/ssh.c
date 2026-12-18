@@ -11,7 +11,7 @@ static const char known_hosts_path[]="/data/known_hosts";
 struct channel {
     uint32_t peer,window,maximum;
     struct uos_tty_size size;
-    bool terminal,eof;
+    bool terminal,eof,sftp;
 };
 struct ssh_transport { struct tls_net tcp;bool numbered; };
 
@@ -135,6 +135,12 @@ static bool command_request(struct ssh_peer *ssh,struct channel *c,char text[COM
                 memcpy(text,command.p,command.n);text[command.n]=0;accepted=start=true;
             }
         } else if (ssh_equal(request,"shell") && ssh_end(&r)) { *shell=true;accepted=start=true; }
+        else if (ssh_equal(request,"subsystem")) {
+            struct ssh_fields subsystem=ssh_string(&r);
+            if (!c->terminal && ssh_equal(subsystem,"sftp") && ssh_end(&r)) {
+                c->sftp=true;accepted=start=true;
+            }
+        }
         else if (ssh_equal(request,"pty-req") && !c->terminal) {
             struct ssh_fields name=ssh_string(&r);
             uint32_t columns=ssh_uint(&r),rows=ssh_uint(&r);
@@ -155,6 +161,170 @@ static void close_pipe(int descriptors[2])
     for (unsigned i=0;i<2;++i) {
         if (descriptors[i]>=0) { (void)uos_nfd_close((unsigned)descriptors[i]);descriptors[i]=-1; }
     }
+}
+
+/* SFTP v3 regular-file subset. Incoming uploads remain private until CLOSE.
+ * An aborted session loses only its bounded RAM staging buffer. */
+enum { SFTP_LIMIT=256*1024,SFTP_PACKET=32768+64 };
+static unsigned char sftp_packet[SFTP_PACKET],sftp_upload[SFTP_LIMIT],sftp_response[8192];
+static bool sftp_read(void *data,size_t bytes)
+{
+    unsigned char *p=data;
+    while (bytes) {
+        int64_t n=uos_stdin(p,bytes>512 ? 512 : bytes);
+        if (n<=0 || (uint64_t)n>bytes) { return false; }
+        p+=n;bytes-=(size_t)n;
+    }
+    return true;
+}
+static uint64_t sftp_uint64(struct ssh_fields *r)
+{
+    uint64_t high=ssh_uint(r);
+    return high<<32|ssh_uint(r);
+}
+static void sftp_push64(struct ssh_message *w,uint64_t value)
+{ ssh_push_uint(w,(uint32_t)(value>>32));ssh_push_uint(w,(uint32_t)value); }
+static bool sftp_send(struct ssh_message *w)
+{
+    unsigned char size[4];struct ssh_message header={.p=size,.cap=sizeof(size)};
+    ssh_push_uint(&header,(uint32_t)w->n);
+    return !w->bad && text_write(size,sizeof(size)) && text_write(w->p,w->n);
+}
+static bool sftp_path(struct ssh_fields *r,char path[256])
+{
+    struct ssh_fields field=ssh_string(r);
+    if (field.bad || !field.n || field.n>=256 || memchr(field.p,0,field.n)) { return false; }
+    memcpy(path,field.p,field.n);path[field.n]=0;
+    if (text_equal(path,".")) { path[0]='/';path[1]=0;return true; }
+    if (path[0]!='/') { return false; }
+    for (size_t at=1;at<field.n;) {
+        size_t start=at;
+        while (at<field.n && path[at]!='/') { ++at; }
+        size_t n=at-start;
+        if (!n || (n==1 && path[start]=='.') || (n==2 && path[start]=='.' && path[start+1]=='.')) { return false; }
+        if (at<field.n && ++at==field.n) { return false; }
+    }
+    return true;
+}
+static void sftp_attrs(struct ssh_message *w,uint64_t bytes,bool directory)
+{
+    ssh_push_uint(w,5);sftp_push64(w,bytes);ssh_push_uint(w,directory ? 0040755 : 0100644);
+}
+static int sftp_worker(void)
+{
+    char path[256],opened[256];int64_t handle=-1;
+    bool initialized=false,writing=false,failed=false;
+    size_t used=0,next=0;
+    for (;;) {
+        unsigned char length[4];
+        if (!sftp_read(length,sizeof(length))) { break; }
+        struct ssh_fields prefix={length,sizeof(length),false};
+        unsigned bytes=ssh_uint(&prefix);
+        if (!bytes || bytes>sizeof(sftp_packet) || !sftp_read(sftp_packet,bytes)) { break; }
+        struct ssh_fields r={sftp_packet,bytes,false};
+        struct ssh_message w={.p=sftp_response,.cap=sizeof(sftp_response)};
+        char diagnostic[80]={0};
+        unsigned type=ssh_byte(&r),id=ssh_uint(&r),status=8;
+        if (!initialized) {
+            if (type!=1 || id<3 || !ssh_end(&r)) { break; }
+            initialized=true;ssh_push_byte(&w,2);ssh_push_uint(&w,3);
+            if (!sftp_send(&w)) { break; }
+            continue;
+        }
+        if (r.bad) { break; }
+        if (type==16 || type==7 || type==17) {
+            struct uos_entry entry;
+            if (!sftp_path(&r,path) || !ssh_end(&r)) { status=2; }
+            else if (type==16) {
+                ssh_push_byte(&w,104);ssh_push_uint(&w,id);ssh_push_uint(&w,1);
+                ssh_push_text(&w,path);ssh_push_text(&w,path);ssh_push_uint(&w,0);
+            } else if (uos_stat(path,&entry)) { status=2; }
+            else {
+                ssh_push_byte(&w,105);ssh_push_uint(&w,id);sftp_attrs(&w,entry.bytes,entry.type==UOS_DIRECTORY);
+            }
+        } else if (type==3) {
+            if (!sftp_path(&r,path)) { status=2; }
+            else {
+                unsigned flags=ssh_uint(&r),attrs=ssh_uint(&r);
+                if (attrs&1) { (void)sftp_uint64(&r); }
+                if (attrs&2) { (void)ssh_uint(&r);(void)ssh_uint(&r); }
+                if (attrs&4) { (void)ssh_uint(&r); } /* mode advisory */
+                if (attrs&8) { (void)ssh_uint(&r);(void)ssh_uint(&r); }
+                if ((attrs&~15u) || !ssh_end(&r) || writing || handle>=0) { status=8; }
+                else if (flags==1 || flags==0x1a || flags==0x0a) {
+                    struct uos_entry entry;
+                    if (flags==1) {
+                        if (!uos_stat(path,&entry) && entry.type==UOS_FILE) { handle=uos_open(path,UOS_READ); }
+                    } else {
+                        int64_t exists=uos_stat(path,&entry);
+                        if (exists || entry.type==UOS_FILE) {
+                            writing=true;used=next=0;failed=false;
+                            if (!exists && !(flags&16)) {
+                                int64_t old=uos_open(path,UOS_READ);
+                                if (old<0 || entry.bytes>sizeof(sftp_upload)) { writing=false; }
+                                else {
+                                    while (used<entry.bytes) {
+                                        size_t count=(size_t)entry.bytes-used;
+                                        int64_t got=uos_read((uint64_t)old,sftp_upload+used,count>512 ? 512 : count);
+                                        if (got<=0) { writing=false;break; }
+                                        used+=(size_t)got;
+                                    }
+                                }
+                                if (old>=0) { (void)uos_close((uint64_t)old); }
+                            }
+                        }
+                    }
+                    if (writing || handle>=0) {
+                        memcpy(opened,path,uos_length(path)+1);
+                        ssh_push_byte(&w,102);ssh_push_uint(&w,id);ssh_push_text(&w,"file");
+                    } else { status=3; }
+                }
+                if (status==8 && !w.n) {
+                    (void)snprintf(diagnostic,sizeof(diagnostic),"Unsupported OPEN flags=%x attrs=%x",flags,attrs);
+                }
+            }
+        } else if (type==4 || type==5 || type==6 || type==8) {
+            bool valid=ssh_equal(ssh_string(&r),"file") && (writing || handle>=0);
+            if (!valid) { status=4; }
+            else if (type==4 && ssh_end(&r)) {
+                if (writing) {
+                    status=!failed && uos_replace(opened,sftp_upload,used)==(int64_t)used && !uos_sync() ? 0 : 4;
+                    writing=false;used=0;
+                } else { status=uos_close((uint64_t)handle) ? 4 : 0;handle=-1; }
+            } else if (type==5 && !writing) {
+                uint64_t offset=sftp_uint64(&r);unsigned count=ssh_uint(&r);
+                unsigned char data[512];
+                if (!ssh_end(&r) || !count) { status=4; }
+                else {
+                    int64_t n=uos_pread((uint64_t)handle,data,count>sizeof(data) ? sizeof(data) : count,offset);
+                    if (n<=0) { status=n==0 ? 1 : 4; }
+                    else { ssh_push_byte(&w,103);ssh_push_uint(&w,id);ssh_push_string(&w,data,(size_t)n); }
+                }
+            } else if (type==6 && writing) {
+                uint64_t offset=sftp_uint64(&r);struct ssh_fields data=ssh_string(&r);
+                if (failed || !ssh_end(&r) || data.bad || offset!=next || data.n>sizeof(sftp_upload)-next) {
+                    failed=true;status=4;
+                } else {
+                    memcpy(sftp_upload+next,data.p,data.n);next+=data.n;
+                    if (next>used) { used=next; }status=0;
+                }
+            } else if (type==8 && ssh_end(&r)) {
+                struct uos_file_info info;
+                if (writing || !uos_fstat((uint64_t)handle,&info)) {
+                    ssh_push_byte(&w,105);ssh_push_uint(&w,id);sftp_attrs(&w,writing ? used : info.bytes,false);
+                } else { status=4; }
+            }
+        }
+        if (!w.n) {
+            ssh_push_byte(&w,101);ssh_push_uint(&w,id);ssh_push_uint(&w,status);
+            ssh_push_text(&w,status==0 ? "OK" : status==1 ? "EOF" : diagnostic[0] ? diagnostic :
+                status==8 ? "Unsupported" : "File request failed");
+            ssh_push_text(&w,"");
+        }
+        if (!sftp_send(&w)) { break; }
+    }
+    if (handle>=0) { (void)uos_close((uint64_t)handle); }
+    return writing ? 1 : 0;
 }
 static int64_t start_shell(const char *command,bool interactive,const char *account,struct channel *c,int *master_in,int *master_out)
 {
@@ -198,7 +368,9 @@ static int64_t start_shell(const char *command,bool interactive,const char *acco
             redirected=!uos_call2(UOS_SYS_CREDENTIALS,UOS_CREDENTIAL_ASSUME,(uintptr_t)&request);
         }
     }
-    if (redirected) { (void)uos_exec(&args); }
+    if (redirected && c->sftp) {
+        (void)uos_call2(UOS_SYS_EXIT,(unsigned)sftp_worker(),0);
+    } else if (redirected) { (void)uos_exec(&args); }
     (void)uos_call2(UOS_SYS_EXIT,126,0);
     return UOS_ERROR;
 }
@@ -297,7 +469,7 @@ static bool relay(struct ssh_peer *ssh,struct ssh_transport *transport,struct ch
 }
 static bool serve_channel(struct ssh_peer *ssh,struct ssh_transport *transport,struct channel *c,const char *account)
 {
-    char command[COMMAND_BYTES];
+    char command[COMMAND_BYTES]={0};
     bool interactive=false;
     if (!command_request(ssh,c,command,&interactive)) { return false; }
     int input=-1,output=-1;

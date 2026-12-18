@@ -33,6 +33,7 @@ async function bridge(socket, args) {
 if (app === 'https') {
     const [, keyFile, certFile, ciphers, ecdhCurve, sigalgs, address] = process.argv.slice(2);
     let requests = 0;
+    const interrupted = new Set();
     const server = https.createServer({...options, key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile),
         ciphers, ecdhCurve, sigalgs, keepAliveTimeout: 90000, ALPNProtocols: ['http/1.1']}, (request, response) => {
         const cipher = request.socket.getCipher().standardName;
@@ -41,6 +42,33 @@ if (app === 'https') {
             return;
         }
         const url = new URL(request.url, 'https://fixture.test');
+        if (url.pathname==='/download' || url.pathname==='/changed') {
+            const body=Buffer.alloc(8192, 65);
+            const changing=url.pathname==='/changed';
+            const etag='"download-v2"';
+            if (!interrupted.has(url.pathname)) {
+                interrupted.add(url.pathname);
+                response.writeHead(200, {'Content-Length': body.length, ETag: changing ? '"download-v1"' : etag});
+                response.write(Buffer.alloc(2048, changing ? 66 : 65), () => {
+                    setTimeout(() => response.socket?.destroy(), 150);
+                });
+                return;
+            }
+            const match=/^bytes=(\d+)-$/.exec(request.headers.range || '');
+            if (match && request.headers['if-range']===etag) {
+                const first=Number(match[1]);
+                if (first>0 && first<body.length) {
+                    response.writeHead(206, {'Content-Length':body.length-first,
+                        'Content-Range':`bytes ${first}-${body.length-1}/${body.length}`,ETag:etag,Connection:'close'});
+                    response.end(body.subarray(first));
+                    console.log('DOWNLOAD resumed '+first);
+                    return;
+                }
+            }
+            response.writeHead(200, {'Content-Length':body.length,ETag:etag,Connection:'close'}).end(body);
+            console.log('DOWNLOAD restarted');
+            return;
+        }
         if (url.pathname === '/redirect' || url.pathname === '/cross' || url.pathname === '/loop' || url.pathname === '/downgrade') {
             const path = url.pathname;
             const location = path === '/redirect' ? '/check' : path === '/loop' ? '/loop' :

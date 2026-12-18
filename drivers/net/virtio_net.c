@@ -537,6 +537,7 @@ static void run(void *ctx)
         udp_link_down();outcome=BLOCK_IO;goto done;
     }
     sockets=ready=true;
+    tcp_link_resolver(NET_LINK_PRIMARY,lease->have_dns ? lease->dns : NULL);
     memcpy(primary_secret,entropy+32,sizeof(primary_secret));
     ourhv_nat_uplink(true,mac,lease->address,lease->mask,
                      lease->have_router ? lease->router : NULL,
@@ -665,6 +666,7 @@ bool qemu_network_command(const char *line)
             udp_link_up(mac,ipv4.address,ipv4.mask) &&
             tcp_link_up(mac,ipv4.address,ipv4.mask,primary_secret)) {
             tcp_enable_loopback();udp_enable_loopback();ipv4_routes(&dhcp.lease);
+            tcp_link_resolver(NET_LINK_PRIMARY,dhcp.lease.have_dns ? dhcp.lease.dns : NULL);
             ourhv_nat_uplink(true,mac,dhcp.lease.address,dhcp.lease.mask,NULL,NULL);
             primary_paused=false;
             console_write("virtio-net primary restored.\n");
@@ -681,6 +683,32 @@ bool qemu_network_command(const char *line)
             print_ip(source);console_write(" next_hop=");print_ip(hop);
             console_write(" generation=");console_u64(tcp_route_generation(interface));console_write("\n");
         } else { console_write("IPv4 route unavailable.\n"); }
+    } else if (command(line,"qnet route6") && line[11]==' ') {
+        uint8_t target[16],source[16],hop[16];
+        if (ready && !primary_paused && ipv6_parse(line+12,target) && ipv6_route(&ipv6,target,milliseconds(NULL),source,hop)) {
+            console_write("IPv6 route source=");print_ip6(source);console_write(" next_hop=");print_ip6(hop);console_write("\n");
+        } else { console_write("IPv6 route unavailable.\n"); }
+    } else if (command(line,"qnet ipv6") && !line[9]) {
+        if (ready) {
+            uint64_t now=milliseconds(NULL);
+            const struct ipv6_address *addresses[]={&ipv6.local,&ipv6.global,&ipv6.leased};
+            const char *names[]={"local","SLAAC","DHCPv6"};
+            for (unsigned i=0;i<3;++i) {
+                const struct ipv6_address *a=addresses[i];
+                console_write(names[i]);console_write(" address=");print_ip6(a->bytes);
+                console_write(" state=");console_u64(ipv6_address_state(a,now));
+                console_write(" preferred_ms=");console_u64(a->preferred>now ? a->preferred-now : 0);
+                console_write(" valid_ms=");console_u64(a->valid>now ? a->valid-now : 0);console_write("\n");
+            }
+            for (unsigned i=0;i<4;++i) {
+                const struct ipv6_resolver *r=&ipv6.resolvers[i];
+                if (r->expires>now) {
+                    console_write("RA DNS=");print_ip6(r->address);console_write(" remaining_ms=");
+                    console_u64(r->expires-now);console_write("\n");
+                }
+            }
+            console_write("Router advertisements=");console_u64(ipv6.advertisements);console_write("\n");
+        } else { console_write("IPv6 interface unavailable.\n"); }
     } else if (command(line,"qnet down") && !line[9]) {
         bool stopped=!nic.base || network_worker_stop();
         if (stopped && nic.base) { stopped=virtio_mmio_release(&nic); }
@@ -764,6 +792,13 @@ bool qemu_network_command(const char *line)
     } else if (command(line,"qnet dhcp6") && !line[10]) {
         console_write("DHCPv6 state=");console_u64(dhcp6.state);console_write(" address=");
         print_ip6(ipv6.leased.bytes);console_write(ipv6.leased.active ? " active=yes\n" : " active=no\n");
+        uint64_t now=milliseconds(NULL);
+        console_write("DHCPv6 renew_ms=");console_u64(dhcp6.renew>now ? dhcp6.renew-now : 0);
+        console_write(" rebind_ms=");console_u64(dhcp6.rebind>now ? dhcp6.rebind-now : 0);
+        console_write(" expiry_ms=");console_u64(dhcp6.expires>now ? dhcp6.expires-now : 0);console_write("\n");
+        for (unsigned i=0;i<dhcp6.dns_count && dhcp6.expires>now;++i) {
+            console_write("DHCPv6 DNS=");print_ip6(dhcp6.dns[i]);console_write("\n");
+        }
     } else if (!line[4]) {
         console_write(ready ? "virtio-net ready address=" : "virtio-net down address=");
         print_ip(dhcp.lease.address);console_write(" gateway=");print_ip(dhcp.lease.router);

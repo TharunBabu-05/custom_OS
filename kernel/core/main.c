@@ -311,8 +311,86 @@ static bool trial_health(const char *board,uintptr_t dtb)
     return false;
 }
 
+static void command(const char *line);
+static const char network_profile[]="/data/net-profile",network_previous[]="/data/net-profile.previous";
+
+static bool profile_valid(const char *value,size_t n)
+{
+    if (n==8 && equal(value,"ethernet")) { return true; }
+    if (n==4 && equal(value,"qemu")) { return true; }
+    if (n<6 || n>37 || value[0]!='w' || value[1]!='i' || value[2]!='f' || value[3]!='i' || value[4]!=' ' ||
+        value[5]=='-' || value[5]==' ') { return false; }
+    for (size_t i=5;i<n;++i) { if ((unsigned char)value[i]<32 || (unsigned char)value[i]>126) { return false; } }
+    return true;
+}
+static bool profile_read(const char *path,char value[40],size_t *n)
+{
+    *n=0;value[0]=0;
+    if (vfs_read(path,0,value,39,n)!=FS_OK || *n>37) { return false; }
+    value[*n]=0;
+    return profile_valid(value,*n);
+}
+static bool network_profile_command(const char *line)
+{
+    const char *prefix="netprofile";
+    while (*prefix && *prefix==*line) { ++prefix;++line; }
+    if (*prefix || (*line && *line!=' ')) { return false; }
+    char current[40];size_t n;
+    bool valid=profile_read(network_profile,current,&n);
+    if (!valid && profile_read(network_previous,current,&n)) {
+        valid=true;console_write("Using previous network profile.\n");
+    }
+    if (!*line || equal(line," show")) {
+        console_write("Network profile: ");console_write(valid ? current : "none");console_write("\n");
+        return true;
+    }
+    if (equal(line," apply")) {
+        if (!valid) { console_write("No usable network profile.\n");return true; }
+        if (equal(current,"ethernet")) { command("ethup");command("ethdhcp up"); }
+        else if (equal(current,"qemu")) { command("qnet up"); }
+        else {
+            char connect[40]="netup ";
+            for (size_t i=5;i<=n;++i) { connect[i+1]=current[i]; }
+            command(connect);
+        }
+        return true;
+    }
+    const char *save=" save ";
+    while (*save && *save==*line) { ++save;++line; }
+    size_t bytes=0;while (line[bytes] && bytes<40) { ++bytes; }
+    if (*save || !profile_valid(line,bytes)) {
+        console_write("Usage: netprofile save ethernet|qemu|wifi SSID; netprofile apply|show\n");return true;
+    }
+    enum fs_result result=valid ? vfs_write(network_previous,current,n) : FS_OK;
+    if (result==FS_OK) { result=vfs_write(network_profile,line,bytes); }
+    if (result==FS_OK) { result=vfs_data_sync(); }
+    console_write(result==FS_OK ? "Network profile saved (credentials requested on connect).\n" : ramfs_error(result));
+    if (result!=FS_OK) { console_write("\n"); }
+    return true;
+}
+
 static void command(const char *line)
 {
+    if (network_profile_command(line)) { return; }
+    if (equal(line,"netdiag")) {
+        for (unsigned i=0;i<NET_LINK_COUNT;++i) {
+            struct tcp_link_info info;
+            if (!tcp_link_info((enum net_link_id)i,&info)) { continue; }
+            console_write(i ? "Wi-Fi/backup " : "Primary/wired ");
+            console_write(info.online ? "online" : "offline - check link/DHCP");
+            const uint8_t *addresses[]={info.address,info.gateway,info.resolver};
+            const char *labels[]={" address="," gateway="," resolver="};
+            for (unsigned j=0;j<3;++j) {
+                console_write(labels[j]);
+                for (unsigned k=0;k<4;++k) { if (k) { console_putc('.'); }console_u64(addresses[j][k]); }
+            }
+            console_write(" generation=");console_u64(info.generation);
+            console_write(" last_error=");
+            if (info.last_error<0) { console_putc('-'); }
+            console_u64(info.last_error<0 ? (uint64_t)-info.last_error : (uint64_t)info.last_error);console_write("\n");
+        }
+        return;
+    }
     if (equal(line,"tcpwindow") || equal(line,"tcpwindow large") || equal(line,"tcpwindow small")) {
         if (line[9]) { tcp_set_large_default(line[10]=='l'); }
         console_write(tcp_large_default() ? "TCP new sockets: 128 KiB queues; scale=2.\n" :
@@ -452,6 +530,7 @@ static void command(const char *line)
         console_write("watchdog status|arm <ms>|feed|off|test | btinfo|btloop|btprobe\n");
         console_write("rp1info ethprobe [reset] ethup ethdown ethrecover ethstatus ethstats ethloop etharp ethping ethaddr [ip|IPv4/prefix] ethudpup ethtcpup\n");
         console_write("netroute IPv4 (selected TCP interface, source and next hop)\n");
+        console_write("netprofile save ethernet|qemu|wifi SSID; netprofile show|apply; netdiag\n");
         console_write("tcpcc [newreno|cubic] | tcpwindow [small|large] | pantest\n");
         console_write("ethdhcp [up|wait|renew|cancel] | ethlease (wired DHCP)\n");
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)

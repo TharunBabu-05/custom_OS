@@ -15,6 +15,7 @@ struct ip_route_table {
     struct ip_route_entry entries[RCU_SLOTS][IP_ROUTE_LIMIT];
 };
 bool ip_route_set(struct ip_route_table *,const struct ip_route_entry *);
+bool ip_route_expire(struct ip_route_table *,uint64_t now);
 bool ip_route_remove_interface(struct ip_route_table *,unsigned);
 bool ip_route_lookup(struct ip_route_table *,unsigned,const uint8_t *,uint64_t,unsigned cpu,struct ip_route_entry *);
 #endif

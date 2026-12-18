@@ -37,6 +37,15 @@ enum block_result tcp_service_on(enum net_link_id,tcp_transmit,void *,uint64_t);
 bool tcp_route4(const uint8_t *peer,enum net_link_id *,uint8_t source[4],uint8_t hop[4]);
 void tcp_enable_loopback(void);
 uint64_t tcp_route_generation(enum net_link_id);
+struct tcp_link_info {
+    uint8_t address[4],gateway[4],resolver[4];
+    unsigned prefix;
+    bool online,routed;
+    uint64_t generation;
+    int64_t last_error;
+};
+bool tcp_link_info(enum net_link_id,struct tcp_link_info *);
+void tcp_link_resolver(enum net_link_id,const uint8_t *);
 bool tcp_cubic_default(void);
 bool tcp_large_default(void);
 void tcp_set_large_default(bool enabled);

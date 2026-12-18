@@ -140,6 +140,7 @@ void ipv6_init(struct ipv6_link *link,struct ip_route_table *routes,unsigned ind
 }
 void ipv6_service(struct ipv6_link *link,uint64_t now,ipv6_tx send,void *ctx)
 {
+    if (link->routes) { (void)ip_route_expire(link->routes,now); }
     service_address(link,&link->local,now,send,ctx);
     service_address(link,&link->global,now,send,ctx);
     service_address(link,&link->leased,now,send,ctx);
@@ -232,12 +233,30 @@ static void router_advertisement(struct ipv6_link *link,const uint8_t *ip,const 
         if (message[at]==1 && (message[at+1]!=1 || !net_equal(message+at+2,mac,6))) { return; }
     }
     link->managed=(message[5]&0x80)!=0;
+    (void)ip_route_expire(link->routes,now);
     struct ip_route_entry router={.family=IP_ROUTE_V6,.interface=(uint16_t)link->interface,
-        .metric=100,.expires=lifetime_end(now,net_be16(message+6))};
+        .metric=(message[5]&0x18)==8 ? 50 : (message[5]&0x18)==24 ? 150 : 100,
+        .expires=lifetime_end(now,net_be16(message+6))};
     if (!router.expires) { router.expires=1; }
     memcpy(router.gateway,ip,16);(void)ip_route_set(link->routes,&router);learn(link,ip,mac,now);
     for (size_t at=16;at<bytes;at+=8u*message[at+1]) {
         if (message[at]==3 && message[at+1]==4) { announce_prefix(link,message+at,now); }
+        if (message[at]==25 && message[at+1]>=3 && (message[at+1]&1)) {
+            uint64_t expires=lifetime_end(now,net_be32(message+at+4));
+            for (size_t pos=at+8;pos<at+8u*message[at+1];pos+=16) {
+                const uint8_t *address=message+pos;
+                if (zero_address(address) || address[0]==0xff) { continue; }
+                struct ipv6_resolver *entry=NULL;
+                for (unsigned i=0;i<4;++i) {
+                    struct ipv6_resolver *r=&link->resolvers[i];
+                    if (net_equal(r->address,address,16)) { entry=r;break; }
+                    if (!entry && r->expires<=now) { entry=r; }
+                }
+                if (entry && (expires>now || net_equal(entry->address,address,16))) {
+                    memcpy(entry->address,address,16);entry->expires=expires;
+                }
+            }
+        }
     }
     ++link->advertisements;
 }
