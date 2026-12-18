@@ -1,5 +1,8 @@
 # Remaining operating-system work
 
+The [current 50-task roadmap](next-50-tasks-211-260.md) tracks the work
+toward the OurOS 1.0 preview in ten batches with acceptance criteria.
+
 The [implementation batches](implementation-batches.md) track upcoming work in
 five-feature batches with verification gates.
 
