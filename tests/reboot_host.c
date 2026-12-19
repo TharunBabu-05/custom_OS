@@ -14,7 +14,7 @@
 
 static char calls[16],message[256];
 static unsigned count;
-static bool mounted,requested_poweroff;
+static bool mounted,removable_mounted,requested_poweroff;
 static bool network_ok=true,workers_ok=true,arm_ok=true,cancel_ok=true,audit_ok=true;
 static enum fs_result flush_result;
 static enum block_result stop_result;
@@ -27,6 +27,10 @@ static void record(char step)
 bool vfs_data_mounted(void) { record('m');return mounted; }
 bool audit_flush(void) { record('l');return audit_ok; }
 enum fs_result vfs_data_sync(void) { record('f');return flush_result; }
+bool vfs_removable_mounted(void) { return removable_mounted; }
+enum fs_result vfs_removable_unmount(void) { record('v');return flush_result; }
+bool storage_trial_ready(void) { return false; }
+bool storage_trial_arm(void) { return false; }
 enum block_result platform_storage_quiesce(void) { record('q');return stop_result; }
 bool smp_shutdown(void) { record('s');return workers_ok; }
 bool network_worker_stop(void) { record('n');return network_ok; }
@@ -115,6 +119,10 @@ static void target(const char *file,const char *board,enum reset_method method)
     audit_ok=false;
     run(board,dtb,"reboot",true,FS_OK,BLOCK_OK,"nmlfqsdiru","Audit log pending or unavailable.");
     audit_ok=true;
+    removable_mounted=true;
+    run(board,dtb,"reboot",true,FS_OK,BLOCK_OK,"nmlfvqsdiru","Reset via ");
+    run(board,dtb,"reboot",false,FS_BUSY,BLOCK_OK,"nmv","secondary volume busy or flush failed");
+    removable_mounted=false;
     wake_cases(board,dtb,method);
     const unsigned char *property;uint32_t size;
     const char *node=method==RESET_BCM2712 ? "/soc@107c000000/watchdog@7d200000" : "/psci";

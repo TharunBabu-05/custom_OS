@@ -44,8 +44,14 @@ try {
         $objects+=$object
     }
     $runtime="$out/libuos.a"
-    & $ar rcsD $runtime @objects
-    if ($LASTEXITCODE) { throw 'RV64 libuos archive failed' }
+    $temporaryArchive="$out/libuos-$([guid]::NewGuid().ToString('N')).a"
+    try {
+        & $ar rcsD $temporaryArchive @objects
+        if ($LASTEXITCODE) { throw 'RV64 libuos archive failed' }
+        Move-Item -LiteralPath $temporaryArchive -Destination $runtime -Force
+    } finally {
+        if (Test-Path -LiteralPath $temporaryArchive) { Remove-Item -LiteralPath $temporaryArchive }
+    }
     $library="$out/libuos.so"
     $pieLink='-Wl,--hash-style=sysv,-z,norelro,-T,user/runtime/user-riscv64-pie.ld'
     & $clang @flags @link -Iuser/runtime -fPIC $pieLink '-Wl,-shared,-Bsymbolic,-soname,libuos.so,-e,0,--no-undefined' `

@@ -16,6 +16,7 @@ materials. [License](LICENSE) · [Source map](README.md#source-map)
 | `drivers/display/font8x8.h` | Public-domain Basic Latin bitmap font with attribution retained in the file. [Font notice](drivers/display/font8x8.h) |
 | zlib 1.4 | The opt-in `-ZlibPort` image builds the upstream compression engine and its original `test/example.c` into `ZEXAMPLE.ELF` with the OurOS POSIX shim and shared libc. The build pins the source hash and ships the original notice as `ZLIBLIC.TXT`. [Build](scripts/build-zlib-port.ps1) · [License](https://www.zlib.net/zlib_license.html) |
 | GNU tools, QEMU, and OpenSSL | Host build tools, emulator, and TLS or package test fixtures. [Build](scripts/build.ps1) · [TLS tests](docs/tls-live.md) |
+| Yxml | The three-target SDK contract compiles the pinned upstream parser and token driver as fixtures. The copies retain their MIT notices and are verified by SHA-256. [Fixture provenance](tests/fixtures/yxml/README.md) |
 
 ## Why the entry header and registers look familiar
 

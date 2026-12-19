@@ -28,8 +28,15 @@ try {
     }
     Native $clang ($fpFlags+@('-mcmodel=large','-c','user/runtime/libc.c','-o',"$out/libc.o"))
     Native $clang ($fpFlags+@('-mcmodel=large','-c','user/runtime/wasm_numeric.c','-o',"$out/wasm_numeric.o"))
-    Native $ar @('rcsD',"$out/libuos.a","$out/start.o","$out/memory.o","$out/app_args.o","$out/allocator.o",
-        "$out/allocator_svc.o","$out/libc.o","$out/native_dev.o","$out/native_object.o")
+    $runtime="$out/libuos.a"
+    $temporaryArchive="$out/libuos-$([guid]::NewGuid().ToString('N')).a"
+    try {
+        Native $ar @('rcsD',$temporaryArchive,"$out/start.o","$out/memory.o","$out/app_args.o","$out/allocator.o",
+            "$out/allocator_svc.o","$out/libc.o","$out/native_dev.o","$out/native_object.o")
+        Move-Item -LiteralPath $temporaryArchive -Destination $runtime -Force
+    } finally {
+        if (Test-Path -LiteralPath $temporaryArchive) { Remove-Item -LiteralPath $temporaryArchive }
+    }
     $applications=@()
     foreach ($app in @('hello','shell','forkchk','spin','echo','cat')) {
         $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')

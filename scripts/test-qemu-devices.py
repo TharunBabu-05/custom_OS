@@ -759,7 +759,7 @@ def large_checkpoint(guest, fault):
     guest.send("desktop")
     guest.wait("OurOS EL0 shell")
     if not fault:
-        guest.send(f"cat /boot/QDLARGE.TXT > {LARGE_PATH} && echo :seeded")
+        guest.send(f"cat /boot/QTESTED.BIN > {LARGE_PATH} && echo :seeded")
         guest.wait(":seeded",exact=True)
     guest.send("bg 120 /boot/GUICOMP.ELF")
     guest.wait("guicomp: ready")

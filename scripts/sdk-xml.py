@@ -2,10 +2,10 @@
 import hashlib
 from pathlib import Path
 import subprocess
-import urllib.request
 import xml.etree.ElementTree as ET
 
 REVISION = "f9438757fc49b9f86961ddb55ae430e36bb88ebb"
+SOURCE = Path(__file__).resolve().parents[1] / "tests/fixtures/yxml"
 FILES = {
     "yxml.c": "595f0a64e0d98a1d7ed2abb3c4962a13b29dbfeda15ce440c9458455339509f2",
     "yxml.h": "6f79158a3811bf1fab575ef512b91ffc87a795f070b562f7fb6bcbf71fdd9078",
@@ -24,9 +24,7 @@ EXPECTED = {
 def prepare(folder, host_cc):
     folder.mkdir()
     for name, expected in FILES.items():
-        url = f"https://g.blicky.net/yxml.git/plain/{name}?id={REVISION}"
-        with urllib.request.urlopen(url, timeout=30) as response:
-            data = response.read(65537)
+        data = (SOURCE / name).read_bytes()
         if hashlib.sha256(data).hexdigest() != expected:
             raise ValueError(f"Yxml source hash mismatch for {name}")
         (folder / Path(name).name).write_bytes(data)

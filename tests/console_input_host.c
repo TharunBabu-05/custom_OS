@@ -10,6 +10,7 @@ static unsigned reads;
 int xhci_keyboard_getc(void) { return CONSOLE_NO_INPUT; }
 bool xhci_pointer_get(struct usb_pointer_event *event) { (void)event;return false; }
 void fb_desktop_service(void) {}
+bool fb_desktop_locked(void) { return false; }
 int fb_desktop_focus_key(void) { return CONSOLE_NO_INPUT; }
 void fb_desktop_pointer(int x,int y,bool absolute,unsigned buttons,int wheel)
 { (void)x;(void)y;(void)absolute;(void)buttons;(void)wheel; }
@@ -50,7 +51,9 @@ int main(void)
     check("bad\xfe\025new\r\n!",NULL); /* RX loss invalidates the entire line. */
     check("plain text.\n!","plain text.");check("\r!",NULL);check("\n!",NULL);
     check("ab\bc\177d\n!","ad");check("\b\177ok\n!","ok");check("secret\025new\r\n!","new");
-    check("invalid\001tail\n!",NULL);check("cancel\003tail\n!",NULL);check("bad\200tail\n!",NULL);
+    check("invalid\001tail\n!",NULL);check("bad\200tail\n!",NULL);
+    /* Ctrl+C and Ctrl+D cancel immediately, without a following Enter. */
+    check("cancel\003!",NULL);check("cancel\004!",NULL);
     check("bad\001\025good\n!","good");
     char line[270];memset(line,'x',128);line[128]='\n';line[129]='!';line[130]=0;
     char expected[129];memset(expected,'x',128);expected[128]=0;check(line,expected);

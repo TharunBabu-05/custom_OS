@@ -194,7 +194,10 @@ def main(qemu, kernel, disk, storage="readonly", harts="2"):
         if storage == "write":
             expected.add("PASS: RV64 socket readiness parked on interrupts and deadlines")
             expected.add("PASS: RV64 TCP readiness resumed a parked pipeline stage.")
-            expected.add("PASS: mixed pipe and TCP poll, timeout and closed descriptor.")
+            expected.update(("PASS: descriptor mixed-file-pipe-socket and duplicate rows.",
+                             "PASS: descriptor timeout and TCP half-close.",
+                             "PASS: descriptor close and clean slot reuse.",
+                             "PASS: descriptor pipe EOF after writer teardown."))
             interaction += [
                 ("uwasm /boot/QTESTWIO.BIN /boot/QTESTIN.BIN /data/wasm-copy",
                  "user:/$ uwasm /boot/QTESTWIO.BIN /boot/QTESTIN.BIN /data/wasm-copy", "child exit=0"),

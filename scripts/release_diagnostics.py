@@ -1,4 +1,5 @@
 """Record reproducible release commands without dumping the process environment."""
+from collections import deque
 import json
 import os
 from pathlib import Path
@@ -25,7 +26,15 @@ def run(command, log, *, cwd=None, env=None):
     with log.open("wb") as out, stderr.open("wb") as err:
         result = subprocess.run(command, cwd=cwd, env=env, stdout=out, stderr=err)
     event("exit", command, status=result.returncode, **fields)
-    result.check_returncode()
+    try:
+        result.check_returncode()
+    except subprocess.CalledProcessError as error:
+        for path in (log, stderr):
+            with path.open(encoding="utf-8", errors="replace") as stream:
+                tail = "".join(deque(stream, maxlen=20)).strip()
+            if tail:
+                error.add_note(f"Last lines of {path}:\n{tail}")
+        raise
 
 
 def failure(output, target, stage, error):

@@ -242,6 +242,11 @@ The GitHub Actions workflow runs selected Windows, QEMU, reproducibility, and
 sanitizer checks and publishes cluster logs, a sample PCAP, traces and benchmark
 results. The badge at the top reports hosted CI status. [Workflow](.github/workflows/verify.yml)
 
+Before publishing an update, run the local checks for each affected workflow
+job. Treat the update as verified after every required job passes on the exact
+commit in GitHub Actions. Keep failed job logs with the matching run when
+investigating regressions.
+
 Run the basic boot and platform checks from the repository root after setup.
 The platform suite uses Python.
 
