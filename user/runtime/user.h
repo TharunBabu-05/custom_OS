@@ -69,6 +69,8 @@ static inline int64_t uos_clone_namespace(unsigned flags,const char *root)
 }
 static inline int64_t uos_pivot_root(const char *root)
 { return uos_call(UOS_SYS_VFS_CONTROL,UOS_VFS_PIVOT_ROOT,(uintptr_t)root,uos_length(root),0,0,0); }
+static inline int64_t uos_thread_cancel_wait(uint64_t tid)
+{ return uos_call2(UOS_SYS_THREAD_JOIN,tid,UOS_THREAD_CANCEL_WAIT); }
 static inline int64_t uos_thread_join(uint64_t tid) { return uos_call2(UOS_SYS_THREAD_JOIN,tid,0); }
 static inline int64_t uos_gettid(void) { return uos_call2(UOS_SYS_GETTID,0,0); }
 static inline int64_t uos_system_stats(struct uos_system_stats *out)
@@ -132,6 +134,8 @@ static inline int64_t uos_nfd_write(unsigned fd,const void *bytes,size_t count)
 { return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_WRITE,fd,(uintptr_t)bytes,count); }
 static inline int64_t uos_nfd_close(unsigned fd)
 { return uos_call2(UOS_SYS_NUMBERED_FD,UOS_NFD_CLOSE,fd); }
+static inline int64_t uos_nfd_fstat(unsigned fd,struct uos_file_info *info)
+{ return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_FSTAT,fd,(uintptr_t)info,0); }
 static inline int64_t uos_nfd_sync(unsigned fd)
 { return uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SYNC,fd,0,0); }
 static inline int64_t uos_nfd_dup2(unsigned from,unsigned to,unsigned flags)

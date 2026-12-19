@@ -1085,7 +1085,7 @@ bool process_exception(struct exception_frame *f,unsigned events,bool irq_ok)
         if (p->group && !proc_group_remaining(p->group,timer_ticks())) { handled=proc_schedule(f,false);continue; }
         proc_save_user_registers(p);
         if (proc_deliver_signal(p,f)) { proc_restore_user_registers(p->sp,p->thread_pointer);break; }
-        proc_stop_process(p,FAULTED,125,0);
+        if (proc_live(p)) { proc_stop_process(p,FAULTED,125,0); }
         handled=proc_schedule(f,false);
     }
     /* Resuming EL0 hands the FP/SIMD file to the scheduled process; a return

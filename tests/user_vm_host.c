@@ -11,7 +11,7 @@
 enum { PAGES=1600, ROOT_INDEX=USER_MMAP_BASE>>30 };
 static unsigned char arena[PAGES*PAGE_SIZE+UOS_HUGE_PAGE_SIZE-1];
 static unsigned char (*ram)[PAGE_SIZE];
-static bool claimed[PAGES],fail_read,fail_write;
+static bool claimed[PAGES],fail_read,fail_write,immutable_file;
 static unsigned live,objects,pins,invalidations,writes,tlb_syncs;
 static int allocation_budget=-1;
 static unsigned char file[PAGE_SIZE+7];
@@ -88,6 +88,8 @@ void mmu_invalidate_asid(uint8_t tag) { assert(tag);++invalidations; }
 void mmu_tlb_sync(void) { ++tlb_syncs; }
 void mmu_clean_user_code(uint64_t physical) { assert(physical); }
 void mmu_publish_user_code(void) { }
+bool kfile_immutable_boot(uint64_t owner,uint64_t handle)
+{ return immutable_file && owner==1 && handle==1; }
 enum fs_result kfile_stat(uint64_t owner,uint64_t handle,struct kfile_status *info)
 {
     if (!((owner==1 && handle==1) || (owner && handle==2 && pins))) { return FS_BAD_HANDLE; }
@@ -280,9 +282,36 @@ static void blocks_and_reclaim(void)
     puts("PASS: huge block alignment, fault rollback, protection, fork, eviction, failed page-in and disk drain.");
 }
 
+static void immutable_image_pages(void)
+{
+    struct user_vm_space execute={0},mapping={0};
+    uint64_t address=USER_MMAP_BASE;
+    struct app_segment segment={.vaddr=address,.filesz=PAGE_SIZE,.memsz=PAGE_SIZE,.flags=APP_PF_R|APP_PF_X};
+    immutable_file=true;
+    assert(user_vm_load_segment(&execute,root,&segment,file,true));
+    assert(user_vm_map(&mapping,child_root,address,PAGE_SIZE,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE,1,1,0,false)==
+           (int64_t)address);
+    assert(user_vm_fault(&execute,root,1,address,false,3)==USER_VM_FAULT_OK);
+    assert(user_vm_fault(&mapping,child_root,2,address,false,3)==USER_VM_FAULT_OK);
+    struct user_translation code,data;
+    unsigned references;
+    assert(user_vm_lookup(&execute,address,&code) && user_vm_lookup(&mapping,address,&data));
+    assert(code.physical==data.physical && user_vm_image_shared(&references)==1 && references==2);
+    assert(user_vm_fault(&mapping,child_root,2,address,true,0)==USER_VM_FAULT_OK);
+    assert(user_vm_lookup(&mapping,address,&data) && data.physical!=code.physical);
+    *(unsigned char *)(uintptr_t)data.physical^=0xff;
+    assert(*(unsigned char *)(uintptr_t)code.physical==file[0]);
+    assert(!user_vm_unmap(&mapping,child_root,2,address,PAGE_SIZE));
+    assert(user_vm_destroy(&execute,false) && user_vm_destroy(&mapping,false));
+    assert(!live && !objects && !pins);
+    root[ROOT_INDEX]=0;
+    immutable_file=false;
+    puts("PASS: executable and immutable file mapping share one resident page with private-write isolation.");
+}
+
 int main(void)
 {
     uintptr_t base=((uintptr_t)arena+UOS_HUGE_PAGE_SIZE-1)&~(UOS_HUGE_PAGE_SIZE-1);
     ram=(void *)base;
-    sparse();files();blocks_and_reclaim();return 0;
+    sparse();files();immutable_image_pages();blocks_and_reclaim();return 0;
 }

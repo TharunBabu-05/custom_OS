@@ -114,6 +114,7 @@ struct legacy_elf {
 enum { POLL_READY_BITS=6 };
 
 struct poll_watch {
+    uint64_t generation;
     struct numbered_fd fd;
     uint64_t rising[POLL_READY_BITS];
     unsigned ready;
@@ -134,12 +135,20 @@ struct descriptor_ops {
     void (*close)(struct process *p,struct numbered_fd fd);
 };
 
-struct signal_delivery {
-    struct uos_sigaction actions[UOS_SIGWINCH+1];
+enum { SIGNAL_NEST_LIMIT=4 };
+struct signal_context {
     struct exception_frame interrupted;
     struct fp_state fp;
     uint64_t frame,sp,thread_pointer,cookie;
-    bool fp_used;
+    unsigned mask,signal;
+    bool fp_used,on_stack;
+};
+struct signal_delivery {
+    struct uos_sigaction_ex actions[UOS_SIGWINCH+1];
+    struct signal_context contexts[SIGNAL_NEST_LIMIT];
+    struct uos_sigstack stack;
+    uint64_t cookie;
+    unsigned depth;
 };
 
 struct file_hash_job {
@@ -251,7 +260,7 @@ struct process {
     } wait_data;
     uint64_t proc_ipc_peer,wait_address,ipc_image,ipc_wait_link;
     unsigned inbox_count,event_count,stop_signal;
-    unsigned pending_signals;
+    unsigned pending_signals,blocked_signals;
     struct signal_delivery *signals;
     uint64_t wait_status_address;
     bool wait_posix;
@@ -412,7 +421,7 @@ enum { SCALAR_ARG=16,SCALAR_CWD=32,SCALAR_ENV_ENTRY=64 };
 enum { LOCAL_ENV_GET=1,LOCAL_MEMORY=2,LOCAL_PRESSURE=4,LOCAL_READ=8,LOCAL_PREAD=16,
        LOCAL_NUMBERED_READ=32,LOCAL_STDIN=64,LOCAL_FSTAT=128,
        LOCAL_PIPE_STDIN=256,LOCAL_PIPE_STDOUT=512,LOCAL_PIPE_READ=1024,LOCAL_PIPE_WRITE=2048,LOCAL_TCP=4096,LOCAL_UDP=8192,
-       LOCAL_FILE_SEEK=16384,LOCAL_FILE_WRITE=32768,LOCAL_STREAM=65536,LOCAL_NAMESPACE=131072 };
+       LOCAL_FILE_SEEK=16384,LOCAL_FILE_WRITE=32768,LOCAL_STREAM=65536,LOCAL_NAMESPACE=131072,LOCAL_PATH_STAT=262144 };
 
 struct sendfile_input { uint64_t owner,handle,offset; };
 
@@ -859,6 +868,8 @@ void proc_pty_notify(uint64_t master);
 
 int64_t proc_configure_signal(struct process *p,const struct exception_frame *f);
 
+static inline unsigned proc_ready_signals(const struct process *p)
+{ return p->pending_signals&~p->blocked_signals; }
 bool proc_deliver_signal(struct process *p,struct exception_frame *f);
 
 bool proc_restore_signal(struct process *p,struct exception_frame *f);
@@ -973,6 +984,7 @@ int64_t proc_pipeline_start(struct process *p,struct exception_frame *f);
 
 int64_t proc_thread_create(struct process *p,const struct exception_frame *f);
 
+int64_t proc_thread_cancel_wait(struct process *,uint64_t tid);
 int64_t proc_thread_join(struct process *p,uint64_t tid);
 
 void proc_debug_prepare(struct process *p,struct exception_frame *frame);

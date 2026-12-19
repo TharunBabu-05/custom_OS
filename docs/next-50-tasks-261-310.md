@@ -112,6 +112,15 @@ for commands and format limits.
 | 279 | Add a file-backed page cache shared by executable loading and mapped file reads. | Map and execute the same immutable file in multiple processes, measure reduced repeated reads and resident pages, invalidate after replacement, and ensure old mappings retain their documented identity. |
 | 280 | Implement a bounded kernel lock-dependency checker for debug builds. | Record lock classes and acquisition order, detect a synthetic cycle, and stress normal SMP, IRQ and filesystem paths without false lock-order violations or release-build overhead. |
 
+### Tasks 276?280 implementation scope
+
+The AArch64 reference runtime provides worker-local descriptor and RAMFS
+metadata reads, generation-safe wait cancellation, masked and nested
+asynchronous signals with alternate stacks, a shared boot-file read cache,
+and debug lock-dependency tracking. See [VM and SMP](core-vm-smp.md),
+[File handles](file-handles.md), and [Application environment](application-environment.md)
+for the supported operations and verification commands.
+
 ## Batch 57 · Desktop interaction and everyday applications
 
 | ID | Implementation task | Acceptance |

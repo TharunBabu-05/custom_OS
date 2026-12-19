@@ -37,7 +37,7 @@ static struct heap_guard heap_enter(void)
 {
     if (!__atomic_load_n(&heap_shared,__ATOMIC_ACQUIRE)) { return (struct heap_guard){.slot=SMP_LOCK_SLOTS}; }
     struct heap_guard guard={irq_save(),smp_current_slot()};
-    if (!smp_lock_acquire(&heap_lock,guard.slot,timer_ticks(),timer_frequency())) {
+    if (!smp_lock_acquire_class(&heap_lock,guard.slot,timer_ticks(),timer_frequency(),LOCK_HEAP)) {
         /* The current lock owner may have changed half an allocation. */
         __asm__ volatile("brk #0x43" ::: "memory");
         cpu_halt();

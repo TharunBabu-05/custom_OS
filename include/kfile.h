@@ -22,6 +22,7 @@ enum fs_result kfile_open_in(uint64_t owner,const char *root,const char *cwd,con
 enum fs_result kfile_read(uint64_t owner,uint64_t handle,void *buffer,size_t capacity,size_t *count);
 enum fs_result kfile_write(uint64_t owner,uint64_t handle,const void *buffer,size_t length,size_t *count);
 enum fs_result kfile_pread(uint64_t owner,uint64_t handle,void *buffer,size_t capacity,uint64_t offset,size_t *count);
+bool kfile_immutable_boot(uint64_t owner,uint64_t handle);
 bool kfile_regular(uint64_t owner,uint64_t handle);
 /* Only during a quiescent EL0 round. A miss leaves the cursor unchanged.
  * Buffer is staging storage and is published to users only on success. */
@@ -71,12 +72,15 @@ enum fs_result kfile_set_append(uint64_t owner,uint64_t handle,bool enabled);
 size_t kfile_list_owner(uint64_t owner,uint64_t input,uint64_t output,struct kfile_entry out[KFILE_LIMIT]);
 unsigned kfile_close_on_exec(uint64_t owner);
 unsigned kfile_count(void);
+void kfile_boot_cache_stats(uint64_t *,uint64_t *);
 /* VFS calls this only after canonicalizing a mutation's target. */
 bool kfile_path_busy(const char *canonical,bool removing_directory);
 bool kfile_v7_pinned(unsigned);
 void kfile_v7_moved(unsigned,const char *);
 bool kfile_v7_stream(uint64_t owner,uint64_t handle);
 bool kfile_unlink_busy(const char *canonical);
+struct uos_entry;
+bool kfile_slice_path_stat(const char *,struct uos_entry *);
 bool kfile_slice_namespace(const char *path,uint64_t call,const char *data,size_t bytes,
                            unsigned mask,uint64_t timestamp,enum fs_result *result);
 void kfile_info(void);

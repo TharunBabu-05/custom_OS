@@ -5,6 +5,68 @@
 
 /* Each foreground CPU owns its slot. IRQ handlers never acquire these locks. */
 static unsigned held[SMP_LOCK_SLOTS];
+enum { LOCKDEP_DEPTH=12 };
+static struct lockdep_slot {
+    unsigned depth,overflows;
+    struct { const struct smp_lock *lock;enum smp_lock_class class_id; } stack[LOCKDEP_DEPTH];
+} lockdep_slots[SMP_LOCK_SLOTS];
+static uint32_t lock_edges[LOCK_CLASS_COUNT];
+static unsigned lock_cycles;
+static struct smp_lock lockdep_guard;
+static bool acquire(struct smp_lock *,unsigned,uint64_t,uint64_t);
+
+static bool lockdep_reaches(unsigned from,unsigned target)
+{
+    uint32_t seen=0,pending=1u<<from;
+    while (pending) {
+        unsigned node=(unsigned)__builtin_ctz(pending);
+        if (node==target) { return true; }
+        seen|=1u<<node;
+        pending=(pending|lock_edges[node])&~seen;
+    }
+    return false;
+}
+
+static void lockdep_enter(const struct smp_lock *lock,unsigned slot,enum smp_lock_class class_id)
+{
+    if (class_id==LOCK_UNCLASSIFIED) { return; }
+    struct lockdep_slot *lane=&lockdep_slots[slot];
+    if (lane->depth==LOCKDEP_DEPTH) { ++lane->overflows;return; }
+    if (acquire(&lockdep_guard,slot,timer_ticks(),timer_frequency()/100+1)) {
+        for (unsigned i=0;i<lane->depth;++i) {
+            unsigned parent=lane->stack[i].class_id;
+            if (parent==class_id || (lock_edges[parent]&(1u<<class_id))) { continue; }
+            if (lockdep_reaches(class_id,parent)) { ++lock_cycles; }
+            lock_edges[parent]|=1u<<class_id;
+        }
+        __atomic_store_n(&lockdep_guard.tickets[slot],0,__ATOMIC_SEQ_CST);
+    }
+    lane->stack[lane->depth].lock=lock;
+    lane->stack[lane->depth++].class_id=class_id;
+}
+
+static void lockdep_leave(const struct smp_lock *lock,unsigned slot)
+{
+    struct lockdep_slot *lane=&lockdep_slots[slot];
+    for (unsigned n=lane->depth;n>0;--n) {
+        if (lane->stack[n-1].lock!=lock) { continue; }
+        --lane->depth;
+        for (unsigned i=n-1;i<lane->depth;++i) { lane->stack[i]=lane->stack[i+1]; }
+        return;
+    }
+}
+
+static bool lockdep_pair(struct smp_lock *first,enum smp_lock_class a,struct smp_lock *second,enum smp_lock_class b)
+{
+    unsigned slot=smp_current_slot();
+    uint64_t budget=timer_frequency()/10+1;
+    if (!smp_lock_acquire_class(first,slot,timer_ticks(),budget,a)) { return false; }
+    bool ok=smp_lock_acquire_class(second,slot,timer_ticks(),budget,b);
+    if (ok) { smp_lock_release(second,slot); }
+    smp_lock_release(first,slot);
+    return ok;
+}
+
 static const char *const io_lock_names[]={"none","VFS cursor","VFS namespace","socket queue"};
 
 static void io_lock_report(const char *failure,enum io_lock_rank current,enum io_lock_rank requested)
@@ -23,6 +85,27 @@ bool smp_lock_may_block(unsigned slot)
 
 bool smp_lock_debug_command(const char *line)
 {
+    if (line[0]=='l' && line[1]=='o' && line[2]=='c' && line[3]=='k') {
+        const char test[]="lockdepcheck",status[]="lockdep";
+        unsigned i=0;while (line[i] && line[i]==test[i]) { ++i; }
+        if (!line[i] && !test[i]) {
+            unsigned before=lock_cycles;
+            struct smp_lock a={0},b={0};
+            bool ok=lockdep_pair(&a,LOCK_TEST_A,&b,LOCK_TEST_B) &&
+                lockdep_pair(&b,LOCK_TEST_B,&a,LOCK_TEST_A) && lock_cycles==before+1;
+            lock_edges[LOCK_TEST_A]=lock_edges[LOCK_TEST_B]=0;
+            lock_cycles=before;
+            console_write(ok ? "PASS: lock dependency cycle detected.\n" : "FAIL: lock dependency cycle.\n");
+            return true;
+        }
+        i=0;while (line[i] && line[i]==status[i]) { ++i; }
+        if (!line[i] && !status[i]) {
+            console_write("Lock dependency cycles=");console_u64(lock_cycles);
+            unsigned overflows=0;for (unsigned cpu=0;cpu<SMP_LOCK_SLOTS;++cpu) { overflows+=lockdep_slots[cpu].overflows; }
+            console_write(" overflows=");console_u64(overflows);console_write("\n");
+            return true;
+        }
+    }
     const char command[]="iolockcheck";
     for (unsigned i=0;i<sizeof(command);++i) { if (line[i]!=command[i]) { return false; } }
     enum io_lock_rank previous,unused;
@@ -50,7 +133,8 @@ bool smp_io_lock_acquire(struct smp_lock *lock,enum io_lock_rank rank,enum io_lo
 #endif
         return false;
     }
-    if (smp_lock_acquire(lock,slot,timer_ticks(),timer_frequency()/1000+1)) { return true; }
+    if (smp_lock_acquire_class(lock,slot,timer_ticks(),timer_frequency()/1000+1,
+                              (enum smp_lock_class)(LOCK_CURSOR+rank-IO_CURSOR))) { return true; }
     (void)io_lock_leave(&current_io_rank[slot],rank,*previous);
     return false;
 }
@@ -140,6 +224,15 @@ bool smp_lock_acquire(struct smp_lock *lock,unsigned slot,uint64_t start,uint64_
     return acquired;
 }
 
+#ifdef OUROS_DEBUG_MEMORY
+bool smp_lock_acquire_class(struct smp_lock *lock,unsigned slot,uint64_t start,uint64_t budget,enum smp_lock_class class_id)
+{
+    if (!smp_lock_acquire(lock,slot,start,budget)) { return false; }
+    lockdep_enter(lock,slot,class_id);
+    return true;
+}
+#endif
+
 void smp_lock_release(struct smp_lock *lock,unsigned slot)
 {
     uint32_t *word=atomic_word(lock);
@@ -153,6 +246,7 @@ void smp_lock_release(struct smp_lock *lock,unsigned slot)
         if (!__atomic_compare_exchange_n(word,&owner,0,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED)) { return; }
     }
 #ifdef OUROS_DEBUG_MEMORY
+    lockdep_leave(lock,slot);
     --held[slot];
 #endif
 }

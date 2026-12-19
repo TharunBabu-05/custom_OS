@@ -48,6 +48,7 @@ struct block_cache_stats {
     uint64_t hits,misses,evictions,read_ahead_batches,read_ahead_sectors,write_batches,write_sectors;
     unsigned capacity,valid,pages,dirty_pages,dirty_sectors,peak_dirty_pages;
 };
+uint64_t block_cache_generation(void);
 void block_cache_reset(void);
 void block_cache_invalidate(const struct block_device *,uint64_t first,uint64_t sectors);
 struct block_cache_stats block_cache_stats(void);

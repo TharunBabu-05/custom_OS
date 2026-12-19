@@ -10,6 +10,7 @@ static struct cache_page {
     unsigned valid;
 } cache[BLOCK_CACHE_PAGES];
 static unsigned char *backing;
+static uint64_t cache_generation;
 static uint64_t cache_clock,cache_hits,cache_misses,cache_evictions,read_ahead_batches,read_ahead_sectors;
 struct dirty_page { uint64_t first;unsigned dirty; };
 static struct {
@@ -61,8 +62,11 @@ bool block_cache_peek(const struct block_device *device,uint64_t lba,void *buffe
     return true;
 }
 
+uint64_t block_cache_generation(void) { return cache_generation; }
+
 void block_cache_reset(void)
 {
+    ++cache_generation;
     for (unsigned i=0;i<BLOCK_CACHE_PAGES;++i) { cache[i].valid=0; }
 }
 

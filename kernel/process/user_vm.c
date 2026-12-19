@@ -14,6 +14,7 @@ struct mapped_file {
     uint64_t owner,pin;
     const void *identity;
     unsigned bytes,refs;
+    bool immutable;
 };
 struct elf_backing {
     struct elf_backing *next;
@@ -318,11 +319,12 @@ int64_t user_vm_map(struct user_vm_space *vm,uint64_t *root,uint64_t address,uin
         enum fs_result result=kfile_stat(owner,handle,&status);
         if (result!=FS_OK) { (void)kfree(area);return file_error(result); }
         if (offset>=status.bytes || bytes>status.bytes-offset) { (void)kfree(area);return UOS_ERROR; }
-        if (shared && (!(status.flags&KFILE_WRITE) || !allow_write)) { ceiling=UOS_READ; }
+        bool immutable=kfile_immutable_boot(owner,handle);
+        if (shared && (immutable || !(status.flags&KFILE_WRITE) || !allow_write)) { ceiling=UOS_READ; }
         if (!(status.flags&KFILE_READ) || (protection&~(uint64_t)ceiling)) { (void)kfree(area);return UOS_EACCES; }
         backing=kmalloc(sizeof(*backing));
         if (!backing) { (void)kfree(area);return UOS_ENOMEM; }
-        *backing=(struct mapped_file){.owner=(owner|(1ULL<<62)),.bytes=status.bytes,.refs=1};
+        *backing=(struct mapped_file){.owner=(owner|(1ULL<<62)),.bytes=status.bytes,.refs=1,.immutable=immutable};
         unsigned access=shared && (ceiling&UOS_WRITE) ? KFILE_READ|KFILE_WRITE : KFILE_READ;
         result=kfile_pin_mapping(owner,handle,backing->owner,access,
                                  &backing->pin,&backing->identity);
@@ -390,6 +392,7 @@ static struct vm_page *read_page(const struct user_vma *area,uint64_t address,en
     if (kfile_pread(file->owner,file->pin,(void *)(uintptr_t)page->physical,bytes,offset,&got)!=FS_OK || got!=bytes) {
         (void)put_page(page);return NULL;
     }
+    if (file->immutable) { return share_image_page(page); }
     page->identity=file->identity;page->offset=offset;page->next=file_pages;file_pages=page;
     return page;
 }
@@ -532,7 +535,7 @@ enum user_vm_fault_result user_vm_fault_accounted(struct user_vm_space *vm,uint6
         if (!page_swap_load(old->swap,(void *)(uintptr_t)page->physical)) {
             (void)put_page(page);goto fail;
         }
-    } else if (write && !area->shared && (page->identity || page->refs>1)) {
+    } else if (write && !area->shared && (page->identity || page->image || page->refs>1)) {
         struct vm_page *private=new_page(&result);
         if (!private) { if (!old) { (void)put_page(page); }goto fail; }
         memcpy((void *)(uintptr_t)private->physical,(const void *)(uintptr_t)page->physical,PAGE_SIZE);

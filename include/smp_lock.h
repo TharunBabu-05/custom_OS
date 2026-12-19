@@ -22,10 +22,14 @@ bool smp_lock_bind_atomic(struct smp_lock *,uint32_t *word);
 bool smp_lock_atomic(const struct smp_lock *);
 bool smp_io_lock_acquire(struct smp_lock *,enum io_lock_rank,enum io_lock_rank *);
 void smp_io_lock_release(struct smp_lock *,enum io_lock_rank,enum io_lock_rank previous);
+enum smp_lock_class { LOCK_UNCLASSIFIED,LOCK_CURSOR,LOCK_NAMESPACE,LOCK_SOCKET,LOCK_HEAP,LOCK_PAGES,
+                      LOCK_TEST_A,LOCK_TEST_B,LOCK_CLASS_COUNT };
 #ifdef OUROS_DEBUG_MEMORY
+bool smp_lock_acquire_class(struct smp_lock *,unsigned,uint64_t,uint64_t,enum smp_lock_class);
 bool smp_lock_may_block(unsigned slot);
 bool smp_lock_debug_command(const char *line);
 #else
+#define smp_lock_acquire_class(lock,slot,start,budget,class_id) smp_lock_acquire(lock,slot,start,budget)
 static inline bool smp_lock_may_block(unsigned slot) { (void)slot;return true; }
 #endif
 #endif

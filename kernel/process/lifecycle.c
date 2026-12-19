@@ -79,7 +79,7 @@ static bool load_segments(struct process *p,const struct app_image_plan *plan,
     if (ur!=USER_MMU_OK) { console_write("User mapping failed: ");console_write(user_mmu_result_text(ur));console_write("\n");return false; }
     for (unsigned i=0;i<plan->count;++i) {
         const struct app_segment *s=&plan->segments[i];
-        if (user_mmap_address(s->vaddr) && !user_vm_load_segment(&p->vm,p->tables.root.entries,s,image,false)) { return false; }
+        if (user_mmap_address(s->vaddr) && !user_vm_load_segment(&p->vm,p->tables.root.entries,s,image,share)) { return false; }
     }
     return true;
 }
@@ -844,6 +844,7 @@ int64_t proc_fork_process(struct process *p,const struct exception_frame *f,unsi
     }
     int64_t error=fs==FS_OK ? UOS_ENOMEM : proc_numbered_error(fs);
     if (fs!=FS_OK) { goto fail; }
+    child->blocked_signals=p->blocked_signals;
     if (p->signals) {
         child->signals=kmalloc(sizeof(*child->signals));
         if (!child->signals) { goto fail; }
@@ -1157,7 +1158,7 @@ int64_t proc_thread_create(struct process *p,const struct exception_frame *f)
     }
     thread->thread_stack=base;thread->parent=p->slot;thread->vt=p->vt;
     thread->owner=(1ULL<<63)|++proc_pid_sequence;
-    thread->namespaces=p->namespaces;
+    thread->namespaces=p->namespaces;thread->blocked_signals=p->blocked_signals;
     proc_assign_namespace_pids(thread,false);
     thread->sp=base+THREAD_STACK_BYTES-16;thread->thread_pointer=f->x[2];
     thread->deadline=p->deadline;
@@ -1175,6 +1176,22 @@ fail:
     if (!proc_resize_charge(thread,0)) { proc_child_cleanup_failed=true; }
     if (!proc_free_task(slot)) { proc_child_cleanup_failed=true; }
     return result;
+}
+
+int64_t proc_thread_cancel_wait(struct process *p,uint64_t tid)
+{
+    struct process *space=proc_address_space(p);
+    for (struct process *peer=proc_tasks;peer;peer=peer->next) {
+        if (peer==p || proc_address_space(peer)!=space || proc_visible_pid(p,peer)!=tid || !proc_live(peer)) { continue; }
+        switch (peer->status) {
+        case EVENT_WAIT:case POLL_WAIT:case FILE_LOCK_WAIT:case PIPE_READ_WAIT:case PIPE_WRITE_WAIT:
+            if (peer->ring_pending) { peer->io_cancelled=true; }
+            else { proc_wait_complete(peer,UOS_EINTR); }
+            return 0;
+        default:return UOS_EAGAIN;
+        }
+    }
+    return UOS_ECHILD;
 }
 
 int64_t proc_thread_join(struct process *p,uint64_t tid)
@@ -1485,9 +1502,11 @@ void process_service_step(void)
         p->last_cpu=0;
         p->slice_left=p->quantum_ticks;
         ++p->dispatches;
-        mmu_switch_context(process_ttbr0(p));
-        proc_fp_switch_to(p);
-        process_arch_enter(&p->context,p->sp,p->thread_pointer);
+        if (proc_deliver_signal(p,&p->context)) {
+            mmu_switch_context(process_ttbr0(p));
+            proc_fp_switch_to(p);
+            process_arch_enter(&p->context,p->sp,p->thread_pointer);
+        } else if (proc_live(p)) { proc_stop_process(p,FAULTED,125,0); }
         proc_current=foreground;proc_running=false;
     }
     proc_service_slice=false;
@@ -1659,6 +1678,10 @@ int proc_run(const char *const *paths,unsigned count,unsigned repeat,const struc
             if (!resume) { proc_dispatch(next,checkpoint); }
             first=false;
             struct process *p=proc_task_at(next);
+            if (!proc_deliver_signal(p,&p->context)) {
+                if (proc_live(p)) { proc_stop_process(p,FAULTED,125,0); }
+                continue;
+            }
             mmu_switch_context(process_ttbr0(p));proc_fp_switch_to(p);proc_group_enter(p);
             if (p->debug_child) { proc_debug_prepare(p,&p->context); }
             process_arch_enter(&p->context,p->sp,p->thread_pointer);

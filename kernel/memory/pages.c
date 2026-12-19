@@ -78,7 +78,7 @@ static struct page_guard page_enter(void)
 {
     if (!__atomic_load_n(&smp_enabled,__ATOMIC_RELAXED)) { return (struct page_guard){.slot=SMP_LOCK_SLOTS}; }
     struct page_guard guard={irq_save(),smp_current_slot()};
-    if (!smp_lock_acquire(&page_lock,guard.slot,timer_ticks(),timer_frequency())) {
+    if (!smp_lock_acquire_class(&page_lock,guard.slot,timer_ticks(),timer_frequency(),LOCK_PAGES)) {
         /* A stalled owner can leave a partial allocator update. Never take
          * over its ticket or return a fabricated allocator snapshot. */
         __asm__ volatile("brk #0x42" ::: "memory");

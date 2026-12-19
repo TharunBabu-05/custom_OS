@@ -21,7 +21,7 @@ def make_disk(source, output, work):
                     "-fno-stack-protector", "-fno-pie", "-fno-pic", "-mgeneral-regs-only", "-mno-outline-atomics",
                     "-ffunction-sections", "-fdata-sections", "-nostdlib", "-Iinclude", "-Iuser/runtime",
                     "-Wl,--build-id=none,--gc-sections,-z,max-page-size=4096,-T,user/runtime/user.ld",
-                    "user/runtime/start.S", "tests/aarch64_worker_io.c", "kernel/process/app_args.c",
+                    "user/runtime/start.S", "user/runtime/sigreturn.S", "tests/aarch64_worker_io.c", "kernel/process/app_args.c",
                     "lib/memory.c", "-o", app], cwd=ROOT, check=True)
     data = work / "data.bin"
     with source.open("rb") as image:
@@ -54,9 +54,23 @@ def run(kernel, disk, log, check_locks=False):
             guest.send("iolockcheck")
             guest.wait("Lock diagnostic: I/O inversion held=socket queue requested=VFS cursor")
             guest.wait("PASS: I/O lock inversion and blocking context diagnosed")
+            guest.expect("lockdepcheck", "PASS: lock dependency cycle detected")
         guest.expect("rngtest", "PASS: virtio-rng supplied an entropy sample")
-        guest.expect("appterm 5 /boot/TMRCHK.ELF", "App resources restored")
+        guest.expect("appterm 5 /boot/TMRCHK.ELF notify", "PASS: timer alarm interrupts sleep")
+        guest.wait("App resources restored")
         baseline = guest.expect("meminfo", r"managed_pages=\d+ free_pages=\d+ allocated_pages=\d+")[0]
+        guest.expect("appterm 5 /boot/WORKIO.ELF m", "PASS: mapped the executing immutable ELF")
+        guest.wait("App resources restored")
+        before = guest.expect("fileinfo", r"Boot file cache hits=([1-9]\d*) fills=([1-9]\d*)")
+        guest.expect("appterm 5 /boot/WORKIO.ELF m", "PASS: mapped the executing immutable ELF")
+        guest.wait("App resources restored")
+        after = guest.expect("fileinfo", r"Boot file cache hits=([1-9]\d*) fills=([1-9]\d*)")
+        if int(after[1]) <= int(before[1]) or after[2] != before[2]:
+            raise RuntimeError("Repeated ELF load and mapping did not reuse the boot file cache")
+        guest.expect("appterm 5 /boot/WORKIO.ELF g", "PASS: masked, nested and timer signals used a guarded alternate stack")
+        guest.wait("App resources restored")
+        guest.expect("appterm 5 /boot/WORKIO.ELF f", r"state=faulted code=125")
+        guest.wait("App resources restored")
         claims = guest.expect("resinfo", r"Resource claims: (\d+)/16")[1]
         guest.expect("smpstart", "Secondary CPUs online=3")
         guest.expect("smpirq on", "Secondary SGI routes ready")
@@ -82,9 +96,13 @@ def run(kernel, disk, log, check_locks=False):
                 status = guest.wait(r"^child exit=(\d+)$", 25)
         if status[1] != "0":
             raise RuntimeError("Worker I/O fixture failed\n" + "\n".join(guest.lines[-12:]))
+        stats = {(kind, int(cpu)) for line in guest.lines
+                 for kind, cpu in re.findall(r"(Local|Broker) +stat 128 cpu=(\d) us=\d+", line)}
+        if stats != {(kind, cpu) for kind in ("Local", "Broker") for cpu in range(4)}:
+            raise RuntimeError("Missing local and brokered stat measurements from four CPUs")
         guest.send("exit")
         mask = guest.wait(r"worker_local_mask=0x([0-9a-f]+)")[1]
-        if not int(mask,16)&0x20000:
+        if int(mask,16)&0x60000!=0x60000:
             raise RuntimeError("No namespace syscalls ran on a secondary CPU")
         lanes = guest.wait(r"Run queues .* dispatches=(\d+)/(\d+)/(\d+)/(\d+)")
         if sum(int(count)>0 for count in lanes.groups()[1:])<2:
@@ -103,6 +121,8 @@ def run(kernel, disk, log, check_locks=False):
                                            "blocking with an IRQ-safe lock held" in line))]
         if unexpected:
             raise RuntimeError(f"Unexpected lock diagnostic: {unexpected}")
+        if check_locks:
+            guest.expect("lockdep", r"Lock dependency cycles=0 overflows=0")
         guest.expect("qnet down", "virtio-net stopped")
         guest.expect("smppark", "Secondary CPUs parked=3")
         guest.expect("smpstart", "Secondary CPUs online=3")

@@ -2,9 +2,10 @@
 
 static void post_signal(struct process *p,unsigned signal)
 {
-    if (p->signals && p->signals->actions[signal].handler==1) { return; }
-    if (p->status==SIGNAL_WAIT) { proc_wait_complete(p,signal);return; }
+    if (p->signals && p->signals->actions[signal].code.handler==1) { return; }
+    if (p->status==SIGNAL_WAIT && !(p->blocked_signals&(1u<<signal))) { proc_wait_complete(p,signal);return; }
     p->pending_signals|=1u<<signal;
+    if (p->blocked_signals&(1u<<signal)) { return; }
     /* An event wait samples pending signals together with its sources. */
     if (p->status==IPC_SEND_WAIT || p->status==IPC_RECV_WAIT || p->status==IPC_ACCEPT_WAIT || p->status==UDP_WAIT ||
         p->status==SLEEPING || p->status==INPUT_WAIT || p->status==WORD_WAIT || p->status==POLL_WAIT ||
@@ -24,7 +25,7 @@ int64_t process_desktop_stop_task(unsigned vt,uint64_t pid)
     struct process *task=proc_task(pid,false);
     if (!proc_live(task) || task->slot>=SERVICE_SLOT_BASE || task->slot==proc_terminal_owner_on(vt) ||
         task->parent==NO_TASK || task->pipe_stage || task->thread_stack) { return UOS_ECHILD; }
-    if (!task->signals || !task->signals->actions[UOS_SIGTERM].handler) {
+    if (!(task->blocked_signals&(1u<<UOS_SIGTERM)) && (!task->signals || !task->signals->actions[UOS_SIGTERM].code.handler)) {
         proc_stop_process(task,CANCELLED,128+UOS_SIGTERM,UOS_SIGTERM);
     } else { post_signal(task,UOS_SIGTERM); }
     return 0;
@@ -38,10 +39,10 @@ void proc_pty_notify(uint64_t master)
     if (slave<0) { return; }
     for (struct process *p=proc_tasks;p;p=p->next) {
         if (!proc_live(p) || p->numbered[0].kind!=FD_LOCAL || p->numbered[0].token!=(uint64_t)slave) { continue; }
-        if ((signals&(1u<<UOS_SIGWINCH)) && ((p->signals && p->signals->actions[UOS_SIGWINCH].handler>1) ||
+        if ((signals&(1u<<UOS_SIGWINCH)) && ((p->signals && p->signals->actions[UOS_SIGWINCH].code.handler>1) ||
             p->status==SIGNAL_WAIT)) { post_signal(p,UOS_SIGWINCH); }
         if ((signals&(1u<<UOS_SIGINT)) && p->status!=CHILD_WAIT) {
-            if (p->signals && p->signals->actions[UOS_SIGINT].handler) { post_signal(p,UOS_SIGINT); }
+            if ((p->blocked_signals&(1u<<UOS_SIGINT)) || (p->signals && p->signals->actions[UOS_SIGINT].code.handler)) { post_signal(p,UOS_SIGINT); }
             else { proc_stop_process(p,CANCELLED,130,UOS_SIGINT); }
         }
         if ((signals&(1u<<UOS_SIGTSTP)) && p->status!=CHILD_WAIT && p->parent<SERVICE_SLOT_BASE) {
@@ -57,48 +58,108 @@ static bool signal_code(struct process *p,uint64_t address)
         (process_translation(p,address,&mapping) && mapping.kind==USER_PAGE_RX));
 }
 
+static uint64_t signal_mask_bits(void)
+{
+    return (1u<<UOS_SIGINT)|(1u<<UOS_SIGTERM)|(1u<<UOS_SIGUSR1)|(1u<<UOS_SIGALRM)|(1u<<UOS_SIGWINCH);
+}
+
+static int64_t signal_options(struct process *p,const struct exception_frame *f)
+{
+    uint64_t updated=f->x[1],previous=f->x[2];
+    bool mask=f->x[3]==UOS_SIG_MASK;
+    size_t bytes=mask ? sizeof(uint64_t) : sizeof(struct uos_sigstack);
+    if ((updated && !proc_user_range(p,updated,bytes,false)) ||
+        (previous && !proc_user_range(p,previous,bytes,true))) { return UOS_EFAULT; }
+    if (mask) {
+        uint64_t next,old=p->blocked_signals;
+        if (updated) {
+            proc_user_copy(p,updated,&next,bytes,false);
+            next&=signal_mask_bits();
+            switch (f->x[0]) {
+            case UOS_SIG_BLOCK:p->blocked_signals|=(unsigned)next;break;
+            case UOS_SIG_UNBLOCK:p->blocked_signals&=~(unsigned)next;break;
+            case UOS_SIG_SETMASK:p->blocked_signals=(unsigned)next;break;
+            default:return UOS_ERROR;
+            }
+        }
+        if (previous) { proc_user_copy(p,previous,&old,bytes,true); }
+        return 0;
+    }
+    struct signal_delivery *d=p->signals;
+    struct uos_sigstack old=d && d->stack.bytes ? d->stack : (struct uos_sigstack){.flags=UOS_SS_DISABLE};
+    if (d && d->depth && d->contexts[d->depth-1].on_stack) { old.flags=UOS_SS_ONSTACK; }
+    if (updated) {
+        struct uos_sigstack next;
+        proc_user_copy(p,updated,&next,bytes,false);
+        if (old.flags==UOS_SS_ONSTACK) { return UOS_EBUSY; }
+        if (next.flags==UOS_SS_DISABLE) { next=(struct uos_sigstack){0}; }
+        else if (next.flags || (next.base&15) || (next.bytes&15) || next.bytes<UOS_SIGSTACK_MIN ||
+                 next.bytes>65536 || next.base>UINT64_MAX-next.bytes) { return UOS_ERROR; }
+        else if (!proc_user_range(p,next.base,(size_t)next.bytes,true)) { return UOS_EFAULT; }
+        if (!d && next.bytes && !(p->signals=d=kcalloc(1,sizeof(*d)))) { return UOS_ENOMEM; }
+        if (d) { d->stack=next; }
+    }
+    if (previous) { proc_user_copy(p,previous,&old,bytes,true); }
+    return 0;
+}
+
 int64_t proc_configure_signal(struct process *p,const struct exception_frame *f)
 {
+    if (f->x[3]==UOS_SIG_MASK || f->x[3]==UOS_SIG_STACK) { return signal_options(p,f); }
     unsigned signal=(unsigned)f->x[0];
     uint64_t updated=f->x[1],previous=f->x[2];
-    if (f->x[0]!=signal || !process_signal(signal)) { return UOS_ERROR; }
-    if ((updated && !proc_user_range(p,updated,sizeof(struct uos_sigaction),false)) ||
-        (previous && !proc_user_range(p,previous,sizeof(struct uos_sigaction),true))) { return UOS_EFAULT; }
-    struct uos_sigaction next={0},old=p->signals ? p->signals->actions[signal] : (struct uos_sigaction){0};
+    if (f->x[3]>UOS_SIG_EXTENDED || f->x[0]!=signal || !process_signal(signal)) { return UOS_ERROR; }
+    size_t bytes=f->x[3] ? sizeof(struct uos_sigaction_ex) : sizeof(struct uos_sigaction);
+    if ((updated && !proc_user_range(p,updated,bytes,false)) ||
+        (previous && !proc_user_range(p,previous,bytes,true))) { return UOS_EFAULT; }
+    struct uos_sigaction_ex next={0},old=p->signals ? p->signals->actions[signal] : (struct uos_sigaction_ex){0};
     if (updated) {
-        proc_user_copy(p,updated,&next,sizeof(next),false);
-        if (next.handler>1 && (!signal_code(p,next.handler) || !signal_code(p,next.restorer))) { return UOS_EFAULT; }
-        if (next.handler<=1) { next.restorer=0; }
-        if (!p->signals && next.handler && !(p->signals=kcalloc(1,sizeof(*p->signals)))) { return UOS_ENOMEM; }
+        proc_user_copy(p,updated,&next,bytes,false);
+        if (next.flags&~(uint64_t)(UOS_SA_ONSTACK|UOS_SA_NODEFER)) { return UOS_ERROR; }
+        next.mask&=signal_mask_bits();
+        if (next.code.handler>1 && (!signal_code(p,next.code.handler) || !signal_code(p,next.code.restorer))) { return UOS_EFAULT; }
+        if (next.code.handler<=1) { next.code.restorer=0; }
+        if (!p->signals && next.code.handler && !(p->signals=kcalloc(1,sizeof(*p->signals)))) { return UOS_ENOMEM; }
         if (p->signals) { p->signals->actions[signal]=next; }
-        if (next.handler==1) { p->pending_signals&=~(1u<<signal); }
+        if (next.code.handler==1) { p->pending_signals&=~(1u<<signal); }
     }
-    if (previous) { proc_user_copy(p,previous,&old,sizeof(old),true); }
+    if (previous) { proc_user_copy(p,previous,&old,bytes,true); }
     return 0;
 }
 
 bool proc_deliver_signal(struct process *p,struct exception_frame *f)
 {
-    struct signal_delivery *delivery=p->signals;
-    if (!delivery || delivery->frame || !p->pending_signals) { return true; }
-    unsigned pending=p->pending_signals;
+    struct signal_delivery *d=p->signals;
+    if (d && d->depth==SIGNAL_NEST_LIMIT) { return true; }
+    unsigned pending=proc_ready_signals(p);
     while (pending) {
         unsigned signal=(unsigned)__builtin_ctz(pending);pending&=pending-1;
-        struct uos_sigaction action=delivery->actions[signal];
-        if (action.handler<=1) { continue; }
-        uint64_t sp=p->sp,address=(sp-sizeof(struct uos_signal_frame))&~15ULL;
-        if (address>=sp || !signal_code(p,action.handler) || !signal_code(p,action.restorer)) { return false; }
+        struct uos_sigaction_ex action=d ? d->actions[signal] : (struct uos_sigaction_ex){0};
+        if (action.code.handler<=1) {
+            if (signal!=UOS_SIGTERM && signal!=UOS_SIGINT) { continue; }
+            proc_stop_process(p,CANCELLED,128+(int)signal,signal);
+            return false;
+        }
+        uint64_t sp=p->sp,top=sp;
+        bool on_stack=d->depth && d->contexts[d->depth-1].on_stack;
+        if (!on_stack && d->stack.bytes && (action.flags&UOS_SA_ONSTACK)) { top=d->stack.base+d->stack.bytes;on_stack=true; }
+        uint64_t address=(top-sizeof(struct uos_signal_frame))&~15ULL;
+        if (address>=top || (on_stack && (address<d->stack.base || top>d->stack.base+d->stack.bytes)) ||
+            !signal_code(p,action.code.handler) || !signal_code(p,action.code.restorer)) { return false; }
         p->sp=address;
         if (!proc_user_range(p,address,sizeof(struct uos_signal_frame),true)) { p->sp=sp;return false; }
-        struct uos_signal_frame frame={++delivery->cookie,signal};
+        struct uos_signal_frame frame={++d->cookie,signal};
         proc_user_copy(p,address,&frame,sizeof(frame),true);
         p->pending_signals&=~(1u<<signal);
         if (proc_fp_hw==p && p->fp_used) { fp_save(&p->fp);++proc_fp_saves; }
-        delivery->fp_used=p->fp_used;
-        if (p->fp_used) { delivery->fp=p->fp; }
-        delivery->interrupted=*f;delivery->frame=address;
-        delivery->sp=sp;delivery->thread_pointer=p->thread_pointer;
-        f->elr=action.handler;f->x[0]=signal;f->x[30]=action.restorer;
+        struct signal_context *saved=&d->contexts[d->depth++];
+        saved->fp_used=p->fp_used;
+        if (p->fp_used) { saved->fp=p->fp; }
+        saved->interrupted=*f;saved->frame=address;saved->cookie=frame.cookie;saved->signal=signal;
+        saved->sp=sp;saved->thread_pointer=p->thread_pointer;saved->on_stack=on_stack;saved->mask=p->blocked_signals;
+        p->blocked_signals|=(unsigned)action.mask;
+        if (!(action.flags&UOS_SA_NODEFER)) { p->blocked_signals|=1u<<signal; }
+        p->sp=address;f->elr=action.code.handler;f->x[0]=signal;f->x[30]=action.code.restorer;
         return true;
     }
     return true;
@@ -106,19 +167,20 @@ bool proc_deliver_signal(struct process *p,struct exception_frame *f)
 
 bool proc_restore_signal(struct process *p,struct exception_frame *f)
 {
-    struct signal_delivery *delivery=p->signals;
-    if (!delivery || !delivery->frame || f->x[0]!=delivery->frame) { return false; }
-    uint64_t address=delivery->frame;
+    struct signal_delivery *d=p->signals;
+    if (!d || !d->depth) { return false; }
+    const struct signal_context *saved=&d->contexts[d->depth-1];
+    uint64_t address=saved->frame;
     struct uos_signal_frame frame;
-    if (!proc_user_range(p,address,sizeof(frame),false)) { return false; }
+    if (f->x[0]!=address || !proc_user_range(p,address,sizeof(frame),false)) { return false; }
     proc_user_copy(p,address,&frame,sizeof(frame),false);
-    if (frame.cookie!=delivery->cookie) { return false; }
+    if (frame.cookie!=saved->cookie || frame.signal!=saved->signal) { return false; }
     proc_fp_forget(p);
-    p->fp_used=delivery->fp_used;
-    if (p->fp_used) { p->fp=delivery->fp; }
-    p->sp=delivery->sp;p->thread_pointer=delivery->thread_pointer;
+    p->fp_used=saved->fp_used;
+    if (p->fp_used) { p->fp=saved->fp; }
+    p->sp=saved->sp;p->thread_pointer=saved->thread_pointer;p->blocked_signals=saved->mask;
     proc_restore_user_registers(p->sp,p->thread_pointer);
-    delivery->frame=0;*f=delivery->interrupted;
+    --d->depth;*f=saved->interrupted;
     return true;
 }
 
@@ -132,9 +194,10 @@ int64_t proc_signal_call(struct process *p,struct exception_frame *f)
 {
     if (f->x[8]==UOS_SYS_SIGNAL_WAIT) {
         if (f->x[0]>UOS_WAIT_MAX_MS) { return UOS_ERROR; }
-        if (p->pending_signals) {
-            unsigned signal=(unsigned)__builtin_ctz(p->pending_signals);
-            p->pending_signals&=p->pending_signals-1;
+        unsigned ready=proc_ready_signals(p);
+        if (ready) {
+            unsigned signal=(unsigned)__builtin_ctz(ready);
+            p->pending_signals&=~(1u<<signal);
             return signal;
         }
         if (!f->x[0]) { return UOS_EAGAIN; }
@@ -154,7 +217,7 @@ int64_t proc_signal_call(struct process *p,struct exception_frame *f)
         if (child==p || child->thread_stack || child->pipe_stage) { return UOS_EACCES; }
         proc_job_signal(child,signal==UOS_SIGTSTP);return 0;
     }
-    if ((signal==UOS_SIGINT || signal==UOS_SIGTERM) && (!child->signals || !child->signals->actions[signal].handler)) {
+    if ((signal==UOS_SIGINT || signal==UOS_SIGTERM) && !(child->blocked_signals&(1u<<signal)) && (!child->signals || !child->signals->actions[signal].code.handler)) {
         proc_stop_process(child,CANCELLED,128+(int)signal,signal);
     } else { post_signal(child,signal); }
     return 0;

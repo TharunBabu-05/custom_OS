@@ -573,3 +573,29 @@ VM pressure. The JSON report checkpoints elapsed time, worst stalls and
 high-water marks. TCP admission time includes waits for slots retained
 in TIME_WAIT. A failed run records the observed resource diff and, if
 the guest is responsive, its flight trace.
+
+## Worker metadata, wait cancellation and lock diagnostics
+
+AArch64 workers can copy regular numbered-descriptor metadata through
+`uos_nfd_fstat` and inspect canonical RAMFS paths under `/tmp`. File metadata
+uses the description cursor lock. Path metadata uses the same namespace lock
+as RAMFS mutation. Descriptor installation and namespace changes outside the
+worker subset are brokered at a slice boundary. Noncanonical paths, alternate
+mount roots, symlinks and user buffers that need fault handling use the broker.
+
+A sibling in the same address space can call `uos_thread_cancel_wait(tid)`.
+An active descriptor wait completes with `UOS_EINTR` and releases its wait
+state. The caller receives `UOS_EAGAIN` when the sibling has no cancellable
+wait. A poll waiting on a descriptor that closes reports hangup and error for
+the original generation. A subsequent poll observes the replacement.
+
+An AArch64 `-DebugMemory` build exposes `lockdep` and `lockdepcheck`. It
+records acquisition edges for the heap, physical pages, file cursor, VFS
+namespace and socket I/O lock classes. The bounded graph and held-lock tracking
+are compiled out of release builds. `lockdepcheck` exercises both orders in
+two isolated synthetic classes and verifies that the second order forms a
+cycle. `lockdep` reports observed cycles and tracking overflow.
+
+`scripts/test-worker-io.py` compares canonical and brokered stat calls on four
+CPUs, checks wait cancellation and descriptor reuse, and exercises the debug
+graph under worker and storage load. Timing samples are reported per CPU.

@@ -321,3 +321,16 @@ The numbered-descriptor QEMU suite also covers policy checks, a binary
 pipeline, terminal readiness, mixed socket/timer waits, TCP client and
 server I/O, numbered IPC (`run /boot/CHANCHK.ELF num`) and compatibility
 with the legacy ABI.
+
+## Immutable boot file cache
+
+On AArch64, ELF loading and mapped-file faults read immutable FAT32 boot files
+through the same bounded cache of 16 file pages. `fileinfo` reports cache hits
+and fills. Matching immutable VM image and mapped-file pages share physical
+backing. Private writes still use copy-on-write. An explicit block-cache reset
+invalidates the file-page cache. Live mutable mappings share by pinned inode
+identity.
+Writable files bypass the boot cache and use the filesystem's existing
+identity and coherency rules. On OurFS v7, reopening a replaced path selects
+the new inode while a pinned old mapping keeps its original inode. RAMFS
+refuses removal while a mapping pins the file.

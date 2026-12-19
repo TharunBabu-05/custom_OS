@@ -160,3 +160,19 @@ earlier versions preserved. Environment support does not expand the existing
 three-process, foreground/direct-child or filesystem size limits. Process
 trees, longer-lived jobs, dynamic user memory, packages and local hardware UI
 remain later work.
+
+## AArch64 asynchronous signals
+
+The POSIX compatibility runtime supports `sigaction`, `sigprocmask` and
+`sigaltstack` for the OurOS asynchronous signal set. Use `SA_ONSTACK` to
+request delivery on an installed writable alternate stack and `SA_NODEFER`
+to leave the current signal unmasked during its handler. The handler mask is
+applied on entry and the saved mask is restored on signal return. The kernel
+keeps up to four nested contexts and validates handler, restorer and frame
+addresses before use. Install a separate no-access page below the stack to
+catch stack overflow.
+
+Signal masks and alternate stacks belong to individual execution contexts.
+An alternate stack is cleared on exec. Threads inherit the creating thread's
+mask and start with the alternate stack disabled. This is an AArch64 runtime
+capability.

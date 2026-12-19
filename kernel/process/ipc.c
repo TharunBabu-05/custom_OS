@@ -537,7 +537,7 @@ static int64_t pi_call(struct process *p,uint64_t address,uint64_t timeout,bool 
     for (const struct process *owner=lock->owner;owner;owner=owner->pi_wait ? owner->pi_wait->owner : NULL) {
         if (owner==p) { return UOS_EDEADLK; }
     }
-    if (p->pending_signals) { return UOS_EINTR; }
+    if (proc_ready_signals(p)) { return UOS_EINTR; }
     if (!timeout) { return UOS_ETIMEDOUT; }
     if (!proc_wait_arm(p,WORD_WAIT,proc_wait_until(timeout))) { return UOS_ERROR; }
     p->pi_wait=lock;p->wait_address=address;
@@ -566,7 +566,7 @@ int64_t proc_word_call(struct process *p,const struct exception_frame *f)
     /* Handoff runs on Armv8.0 as well as CPUs with RCpc acquire loads. */
     __asm__ volatile("ldar %w0, %1" : "=r"(observed) : "Q"(*backing) : "memory");
     if (observed!=(uint32_t)value) { return UOS_EAGAIN; }
-    if (p->pending_signals) { return UOS_EINTR; }
+    if (proc_ready_signals(p)) { return UOS_EINTR; }
     if (!timeout) { return UOS_ETIMEDOUT; }
     if (!proc_wait_arm(p,WORD_WAIT,proc_wait_until(timeout))) { return UOS_ERROR; }
     futex_enqueue(&proc_futex_waits,&p->futex_link,word);

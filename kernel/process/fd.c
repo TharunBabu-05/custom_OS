@@ -335,7 +335,7 @@ static unsigned event_ready(struct process *p,const struct uos_event *event,uint
         if (!child) { return UOS_EVENT_HANGUP; }
         return proc_live(child) ? 0 : UOS_EVENT_READ;
     }
-    case UOS_EVENT_SIGNAL:return p->pending_signals ? UOS_EVENT_READ : 0;
+    case UOS_EVENT_SIGNAL:return proc_ready_signals(p) ? UOS_EVENT_READ : 0;
     case UOS_EVENT_TIMER: {
         return numbered_timer_token(p,object) ? UOS_EVENT_HANGUP :
             timer_fd_ready(p,(struct numbered_fd){.token=object,.kind=FD_TIMER},now);
@@ -372,7 +372,7 @@ static int64_t event_probe(struct process *p,struct uos_event *events,unsigned c
         event->revents=(uint16_t)(bits&mask);
         ready+=event->revents!=0;
     }
-    return p->pending_signals && !watches_signal ? UOS_EINTR : (int64_t)ready;
+    return proc_ready_signals(p) && !watches_signal ? UOS_EINTR : (int64_t)ready;
 }
 
 /* Sample on the boot CPU while user workers are quiesced. Keep rising
@@ -381,8 +381,8 @@ static void poll_observe(struct poll_table *table,unsigned slot,uint64_t now)
 {
     struct poll_watch *watch=&table->watches[slot];
     struct numbered_fd fd=table->owner->numbered[slot];
-    if (watch->fd.kind!=fd.kind || watch->fd.token!=fd.token) {
-        *watch=(struct poll_watch){.fd=fd,.proc_active=true};
+    if (watch->generation!=table->owner->fd_generation[slot] || watch->fd.kind!=fd.kind || watch->fd.token!=fd.token) {
+        *watch=(struct poll_watch){.fd=fd,.generation=table->owner->fd_generation[slot],.proc_active=true};
     }
     unsigned ready=numbered_ready(table->owner,slot,now),rising=ready&~watch->ready;
     if (rising) {
@@ -406,7 +406,7 @@ void proc_poll_observe_all(uint64_t now)
 static int64_t poll_probe(struct process *p,struct uos_poll_fd *items,unsigned count,uint64_t now,bool waiting)
 {
     struct process *space=proc_address_space(p);
-    if (p->pending_signals || !proc_live(space)) { return UOS_EINTR; }
+    if (proc_ready_signals(p) || !proc_live(space)) { return UOS_EINTR; }
     unsigned hits=0;
     for (unsigned i=0;i<count;++i) {
         struct uos_poll_fd *item=&items[i];
@@ -492,7 +492,7 @@ done:
 void proc_poll_refresh(struct process *p,uint64_t now,bool expired)
 {
     if (p->ring_minimum) {
-        int64_t cancel=(p->io_cancelled || p->pending_signals) ? UOS_EINTR : expired ? UOS_ETIMEDOUT : 0;
+        int64_t cancel=(p->io_cancelled || proc_ready_signals(p)) ? UOS_EINTR : expired ? UOS_ETIMEDOUT : 0;
         unsigned uid,gid;
         fs_get_identity(&uid,&gid);
         vfs_identity(p->uid,p->gid);
@@ -956,6 +956,20 @@ int64_t proc_numbered_control(struct process *p,const struct exception_frame *f)
     }
     if (slot>=UOS_NUMBERED_FD_MAX || !p->numbered[slot].kind) { return UOS_EBADF; }
     struct numbered_fd fd=p->numbered[slot];
+    if (operation==UOS_NFD_FSTAT) {
+        uint64_t owner,handle=proc_descriptor_file(p,fd,&owner);
+        if (fd.kind!=FD_FILE || !handle) { return UOS_EBADF; }
+        if (flags) { return UOS_ERROR; }
+        struct kfile_status stat;
+        struct uos_file_info info;
+        if (!proc_user_range(p,arg,sizeof(info),true)) { return UOS_EFAULT; }
+        enum fs_result r=kfile_stat(owner,handle,&stat);
+        if (r!=FS_OK) { return proc_numbered_error(r); }
+        info=(struct uos_file_info){.bytes=stat.bytes,.offset=stat.offset,.flags=stat.flags};
+        if (fd.flags&NUMBERED_NO_WRITE) { info.flags&=~UOS_WRITE; }
+        proc_user_copy(p,arg,&info,sizeof(info),true);
+        return 0;
+    }
     if (operation==UOS_NFD_SYNC) {
         if (arg || flags) { return UOS_ERROR; }
         uint64_t owner,handle=proc_descriptor_file(p,fd,&owner);
@@ -1629,10 +1643,10 @@ int64_t proc_ioring_call(struct process *p,uint64_t address,bool setup,uint64_t 
     bool complete=false;
     int64_t result=ring_submit(p,address,(unsigned)minimum,&complete,ring,0);
     if (result>=0 && !complete) {
-        if (!timeout && !p->pending_signals) { return UOS_EAGAIN; }
+        if (!timeout && !proc_ready_signals(p)) { return UOS_EAGAIN; }
         if (pending) {
             p->ring_pending=pending;
-            int64_t error=p->pending_signals ? UOS_EINTR : ring_pin_batch(p,address);
+            int64_t error=proc_ready_signals(p) ? UOS_EINTR : ring_pin_batch(p,address);
             if (!error && proc_wait_arm(p,POLL_WAIT,proc_wait_until(timeout))) {
                 proc_remember_wait_fds(p);
                 p->wait_address=address;p->ring_minimum=(unsigned)minimum;p->ring_completed=(unsigned)result;

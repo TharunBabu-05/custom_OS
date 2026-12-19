@@ -358,16 +358,38 @@ int sigaddset(sigset_t *set,int signal)
     if (!set || signal<=0 || signal>=64) { errno=EINVAL;return -1; }
     *set|=1ULL<<(unsigned)signal;return 0;
 }
+int sigprocmask(int how,const sigset_t *set,sigset_t *old)
+{
+    if (set && (how<SIG_BLOCK || how>SIG_SETMASK)) { errno=EINVAL;return -1; }
+    return (int)result(uos_call4(UOS_SYS_SIGACTION,(unsigned)how,(uintptr_t)set,(uintptr_t)old,UOS_SIG_MASK));
+}
+int sigaltstack(const stack_t *stack,stack_t *old)
+{
+    struct uos_sigstack next={0},previous;
+    if (stack) {
+        if (stack->ss_flags!=SS_DISABLE && (stack->ss_flags || stack->ss_size<MINSIGSTKSZ)) {
+            errno=EINVAL;return -1;
+        }
+        next=(struct uos_sigstack){(uintptr_t)stack->ss_sp,stack->ss_size,(unsigned)stack->ss_flags};
+    }
+    int64_t status=uos_call4(UOS_SYS_SIGACTION,0,stack ? (uintptr_t)&next : 0,
+                            old ? (uintptr_t)&previous : 0,UOS_SIG_STACK);
+    if (status>=0 && old) { *old=(stack_t){(void *)(uintptr_t)previous.base,(size_t)previous.bytes,(int)previous.flags}; }
+    return (int)result(status);
+}
 int sigaction(int signal,const struct sigaction *action,struct sigaction *old)
 {
-    struct uos_sigaction request={0},previous;
+    struct uos_sigaction_ex request={0},previous;
     if (action) {
-        if (action->sa_flags || action->sa_mask) { errno=EINVAL;return -1; }
-        request.handler=(uintptr_t)action->sa_handler;request.restorer=(uintptr_t)uos_signal_restorer;
+        if (action->sa_flags&~(SA_ONSTACK|SA_NODEFER)) { errno=EINVAL;return -1; }
+        request.code.handler=(uintptr_t)action->sa_handler;
+        request.code.restorer=(uintptr_t)uos_signal_restorer;
+        request.mask=action->sa_mask;request.flags=(unsigned)action->sa_flags;
     }
     int64_t status=uos_call4(UOS_SYS_SIGACTION,(unsigned)signal,action ? (uintptr_t)&request : 0,
-                             old ? (uintptr_t)&previous : 0,0);
-    if (status>=0 && old) { *old=(struct sigaction){.sa_handler=(void (*)(int))(uintptr_t)previous.handler}; }
+                             old ? (uintptr_t)&previous : 0,UOS_SIG_EXTENDED);
+    if (status>=0 && old) { *old=(struct sigaction){
+        (void (*)(int))(uintptr_t)previous.code.handler,previous.mask,(int)previous.flags}; }
     return (int)result(status);
 }
 int kill(pid_t pid,int signal) { return (int)result(uos_call2(UOS_SYS_SIGNAL_SEND,(uint64_t)pid,(unsigned)signal)); }

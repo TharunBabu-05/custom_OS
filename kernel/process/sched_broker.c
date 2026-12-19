@@ -908,15 +908,24 @@ static unsigned slice_namespace_syscall(struct smp_user_slice *slice,struct exce
     const struct process *p=slice->descriptor_process;
     uint64_t call=f->x[8],size=f->x[1];
     bool create=call==UOS_SYS_REPLACE;
-    if ((!create && call!=UOS_SYS_MKDIR && (call!=UOS_SYS_REMOVE || f->x[2])) || !p || !slice->process || slice->process->thread_stack ||
+    bool stat=call==UOS_SYS_STAT;
+    if ((!stat && !create && call!=UOS_SYS_MKDIR && (call!=UOS_SYS_REMOVE || f->x[2])) || !p || !slice->process || slice->process->thread_stack ||
         p->uid || process_root(p) ||
-        !(slice->permissions&UOS_ALLOW_FILE_WRITE) || size<6 || size>=RAMFS_PATH_MAX ||
+        (!stat && !(slice->permissions&UOS_ALLOW_FILE_WRITE)) || size<6 || size>=RAMFS_PATH_MAX ||
         !slice_user_access(f->x[0],(size_t)size,false)) { return 0; }
     char path[RAMFS_PATH_MAX];
     slice_usercopy(f->x[0],path,(size_t)size,false);
     for (size_t i=0;i<size;++i) { if (!path[i]) { return 0; } }
     path[size]=0;
     if (!proc_ancestor("/tmp",path)) { return 0; }
+    if (stat) {
+        struct uos_entry entry;
+        if (!slice_user_access(f->x[2],sizeof(entry),true) || !kfile_slice_path_stat(path,&entry)) {
+            ++slice->local_brokered;return 0;
+        }
+        slice_usercopy(f->x[2],&entry,sizeof(entry),true);
+        f->x[0]=0;return LOCAL_PATH_STAT;
+    }
     size_t bytes=0;
     char data[512];
     if (create) {
@@ -967,11 +976,21 @@ static unsigned slice_file_syscall(struct smp_user_slice *slice,struct exception
         f->x[0]=bytes;
         return LOCAL_FILE_WRITE;
     }
-    if (call==UOS_SYS_FSTAT) {
+    bool numbered_stat=call==UOS_SYS_NUMBERED_FD && f->x[0]==UOS_NFD_FSTAT;
+    if (call==UOS_SYS_FSTAT || numbered_stat) {
+        bool no_write=false;
+        if (numbered_stat) {
+            uint64_t slot=f->x[1];
+            if (slot>=UOS_NUMBERED_FD_MAX || p->numbered[slot].kind!=FD_FILE || f->x[3]) { goto brokered; }
+            struct numbered_fd fd=p->numbered[slot];
+            token=proc_descriptor_file(p,fd,&owner);address=f->x[2];
+            no_write=(fd.flags&NUMBERED_NO_WRITE)!=0;
+        }
         struct kfile_status stat;
         struct uos_file_info out;
         if (!slice_user_access(address,sizeof(out),true) || !kfile_slice_stat(owner,token,&stat)) { goto brokered; }
         out=(struct uos_file_info){.bytes=stat.bytes,.offset=stat.offset,.flags=stat.flags};
+        if (no_write) { out.flags&=~UOS_WRITE; }
         slice_usercopy(address,&out,sizeof(out),true);
         f->x[0]=0;
         return LOCAL_FSTAT;
@@ -1182,7 +1201,7 @@ void proc_run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
             proc_dispatch(slot,false);
             frames[count]=p->context;
             if (!proc_deliver_signal(p,&frames[count])) {
-                proc_stop_process(p,FAULTED,125,0);
+                if (proc_live(p)) { proc_stop_process(p,FAULTED,125,0); }
                 lanes&=~(1u<<cpu);
                 if (!cpu) { boot_count=0; }
                 continue;

@@ -491,6 +491,53 @@ static void index_boot_file(struct description *f)
     if (vfs_boot_plan(f->path,plan)==FS_OK && plan->bytes==f->length) { f->plan=plan; }
     else { (void)kfree(plan); }
 }
+/* Only the boot CPU fills this cache. Boot files are immutable for the
+ * lifetime of the mount. VM faults and ELF loading both read through here. */
+enum { BOOT_CACHE_PAGES=16 };
+static struct boot_cache_page {
+    char path[RAMFS_PATH_MAX];
+    uint64_t generation;
+    uint32_t offset,bytes;
+    unsigned char data[PAGE_SIZE];
+} boot_pages[BOOT_CACHE_PAGES];
+static unsigned boot_next;
+static uint64_t boot_hits,boot_fills;
+
+void kfile_boot_cache_stats(uint64_t *hits,uint64_t *fills)
+{ *hits=boot_hits;*fills=boot_fills; }
+
+static enum fs_result read_boot_cached(const struct description *f,uint64_t offset,void *out,size_t bytes,size_t *got)
+{
+    if (f->plan->volume->device.check_media) {
+        return fat32_plan_read(f->plan,(uint32_t)offset,out,bytes,got,false);
+    }
+    uint64_t media_generation=block_cache_generation();
+    *got=0;
+    while (*got<bytes) {
+        uint32_t at=(uint32_t)(offset+*got),base=at&~(uint32_t)(PAGE_SIZE-1);
+        struct boot_cache_page *page=NULL;
+        for (unsigned i=0;i<BOOT_CACHE_PAGES;++i) {
+            if (boot_pages[i].bytes && boot_pages[i].generation==media_generation && boot_pages[i].offset==base &&
+                net_equal((const unsigned char *)boot_pages[i].path,(const unsigned char *)f->path,sizeof(f->path))) { page=&boot_pages[i];break; }
+        }
+        if (!page) {
+            page=&boot_pages[boot_next++%BOOT_CACHE_PAGES];
+            page->bytes=0;
+            size_t expected=f->length-base,received;
+            if (expected>PAGE_SIZE) { expected=PAGE_SIZE; }
+            enum fs_result r=fat32_plan_read(f->plan,base,page->data,expected,&received,false);
+            if (r!=FS_OK) { return r; }
+            if (received!=expected) { return FS_IO; }
+            copy(page->path,f->path,sizeof(page->path));
+            page->generation=media_generation;page->offset=base;page->bytes=(uint32_t)received;++boot_fills;
+        } else { ++boot_hits; }
+        size_t part=page->bytes-(at-base);
+        if (part>bytes-*got) { part=bytes-*got; }
+        copy((unsigned char *)out+*got,page->data+(at-base),part);
+        *got+=part;
+    }
+    return FS_OK;
+}
 /* A read window is published only after the boot CPU has checked it through
  * v7. Workers never call the disk driver or populate a cache window. */
 static bool checked_read(const struct description *file,uint64_t offset,void *buffer,size_t bytes)
@@ -561,7 +608,7 @@ static enum fs_result read_at(uint64_t owner,uint64_t handle,void *buffer,size_t
         else if (!mapped && checked_read(f,at,out,part)) { got=part; }
         else {
             if (f->ram_inode) { r=ramfs_read_pin(f->ram_inode,(uint32_t)at,out,part,&got); }
-            else if (f->plan) { r=fat32_plan_read(f->plan,(uint32_t)at,out,part,&got,false); }
+            else if (f->plan) { r=read_boot_cached(f,at,out,part,&got); }
             else if (f->v7_inode) { r=vfs_v7_read_inode(f->v7_inode,(uint32_t)at,out,part,&got); }
             else { r=vfs_read(f->path,(uint32_t)at,out,part,&got); }
             if (r!=FS_OK || got!=part) { break; }
@@ -579,6 +626,11 @@ enum fs_result kfile_read(uint64_t owner,uint64_t handle,void *buffer,size_t cap
 { return read_at(owner,handle,buffer,capacity,0,false,count); }
 enum fs_result kfile_pread(uint64_t owner,uint64_t handle,void *buffer,size_t capacity,uint64_t offset,size_t *count)
 { return read_at(owner,handle,buffer,capacity,offset,true,count); }
+bool kfile_immutable_boot(uint64_t owner,uint64_t handle)
+{
+    const struct descriptor *fd=lookup(owner,handle);
+    return fd && fd->file->kind==VFS_REGULAR && vfs_on_boot(fd->file->path);
+}
 bool kfile_regular(uint64_t owner,uint64_t handle)
 {
     const struct descriptor *fd=lookup(owner,handle);
@@ -707,8 +759,7 @@ bool kfile_slice_write(uint64_t owner,uint64_t handle,const void *buffer,size_t 
     return ok;
 }
 
-bool kfile_slice_namespace(const char *path,uint64_t call,const char *data,size_t bytes,
-                           unsigned mask,uint64_t timestamp,enum fs_result *result)
+static bool slice_tmp_path(const char *path)
 {
     static const char prefix[]="/tmp/";
     for (unsigned i=0;i<sizeof(prefix)-1;++i) { if (path[i]!=prefix[i]) { return false; } }
@@ -719,6 +770,27 @@ bool kfile_slice_namespace(const char *path,uint64_t call,const char *data,size_
             (*end && !end[1])) { return false; }
         part=*end ? end+1 : end;
     }
+    return true;
+}
+
+bool kfile_slice_path_stat(const char *path,struct uos_entry *entry)
+{
+    unsigned prior;
+    if (!slice_tmp_path(path) || !vfs_slice_ramfs(path,false) || !namespace_enter(&prior)) { return false; }
+    struct fs_metadata info;
+    bool ok=ramfs_metadata(path,&info)==FS_OK && (info.mode&FS_MODE_TYPE)!=FS_MODE_LINK;
+    if (ok) {
+        bool dir=(info.mode&FS_MODE_TYPE)==FS_MODE_DIR;
+        *entry=(struct uos_entry){.bytes=dir ? 0 : info.bytes,.type=dir ? UOS_DIRECTORY : UOS_FILE};
+    }
+    namespace_leave(prior);
+    return ok;
+}
+
+bool kfile_slice_namespace(const char *path,uint64_t call,const char *data,size_t bytes,
+                           unsigned mask,uint64_t timestamp,enum fs_result *result)
+{
+    if (!slice_tmp_path(path)) { return false; }
     unsigned uid,gid,prior;
     fs_get_identity(&uid,&gid);
     if (uid || !vfs_slice_ramfs(path,true) || vfs_read_only(path) || !namespace_enter(&prior)) { return false; }
@@ -1062,6 +1134,8 @@ unsigned kfile_count(void)
 { unsigned n=0;for (unsigned i=0;i<table_slots;++i) { if (handle_at(i)->token) { ++n; } }return n; }
 void kfile_info(void)
 {
+    uint64_t hits,fills;kfile_boot_cache_stats(&hits,&fills);
+    console_write("Boot file cache hits=");console_u64(hits);console_write(" fills=");console_u64(fills);console_write("\n");
     console_write("Open files: ");console_u64(kfile_count());console_write("/");console_u64(table_slots);console_write("; shared readers or one writer; task-owned kernel handles\n");
     for (unsigned i=0;i<table_slots;++i) {
         const struct descriptor *fd=handle_at(i);if (!fd->token) { continue; }
