@@ -23,6 +23,7 @@ enum { UI_BACKSPACE=8, UI_DELETE=127, UI_LEFT=256, UI_RIGHT, UI_HOME, UI_END };
 
 struct ui_rect ui_intersect(struct ui_rect,struct ui_rect);
 bool ui_contains(struct ui_rect,int,int);
+unsigned ui_damage_visible(struct ui_damage *,struct ui_rect bounds,struct ui_rect area,const struct ui_rect *,unsigned);
 void ui_damage_add(struct ui_damage *,struct ui_rect bounds,struct ui_rect);
 bool ui_tiles_mark(struct ui_tiles *,struct ui_rect bounds,struct ui_rect);
 bool ui_tiles_take(struct ui_tiles *,struct ui_rect bounds,struct ui_rect *);
@@ -56,6 +57,7 @@ void ui_scene_draw(const struct ui_scene *,const struct ui *);
 /* Return the activated widget index, or count if the event only changed focus/state. */
 unsigned ui_scene_pointer(struct ui_scene *,int x,int y,bool down);
 bool ui_scene_key(struct ui_scene *,int key);
+void ui_utf8_glyph(const unsigned char *,size_t,uint8_t glyph[8]);
 void ui_text565(uint16_t *,unsigned width,unsigned height,unsigned stride,
                 unsigned x,unsigned y,const char *,uint16_t,unsigned size);
 #endif

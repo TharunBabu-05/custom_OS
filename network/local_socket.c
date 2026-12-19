@@ -413,6 +413,7 @@ int64_t local_socket_send(uint64_t token,const struct local_packet *packet)
     }
     if (!peer || (packet->reply_to && peer->token!=packet->reply_to)) { return UOS_EPIPE; }
     if (peer->owner==CLIP_OWNER && !packet->desktop_clipboard) { return UOS_EACCES; }
+    if (peer->owner==CLIP_OWNER && !packet->bytes) { return UOS_ERROR; }
     if (socket->tty) { return tty_send(socket,packet); }
     if (peer->count==PACKET_LIMIT) { return UOS_EAGAIN; }
     struct packet *row=&peer->packets[(peer->head+peer->count)%PACKET_LIMIT];

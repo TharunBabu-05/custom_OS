@@ -1,4 +1,5 @@
 #include "text_io.h"
+#include "utf8.h"
 #include "libc.h"
 #include "gui_client.h"
 #include "sha256.h"
@@ -18,11 +19,7 @@ static bool load(const char *path,struct document *doc)
         uos_read(handle,doc->text,(size_t)info.bytes)==(int64_t)info.bytes;
     if (uos_close(handle) || !good) { return false; }
     doc->used=(size_t)info.bytes;
-    for (size_t i=0;i<doc->used;++i) {
-        char c=doc->text[i];
-        if (c!='\n' && c!='\t' && (c<' ' || c>'~')) { return false; }
-    }
-    return true;
+    return utf8_text(doc->text,doc->used);
 }
 
 static size_t line_end(const struct document *doc,size_t first)
@@ -266,15 +263,7 @@ static bool screen_load(struct screen_doc *doc,const char *path)
         }
     }
     if (uos_close((uint64_t)fd) || !ok) { return false; }
-    size_t bytes=0;
-    for (size_t i=0;i<doc->used;++i) {
-        unsigned char c=doc->text[i];
-        if (c=='\r' && i+1<doc->used && doc->text[i+1]=='\n') { continue; }
-        if (c!='\n' && c!='\t' && (c<' ' || c>'~')) { return false; }
-        doc->text[bytes++]=c;
-    }
-    doc->used=bytes;
-    return true;
+    return utf8_text(doc->text,doc->used);
 }
 
 static bool recovery_read(struct screen_doc *doc,bool restore,bool *conflict)
@@ -299,7 +288,7 @@ static bool recovery_read(struct screen_doc *doc,bool restore,bool *conflict)
     if (ok) {
         unsigned char digest[32];
         sha256_digest(buffer,size,digest);
-        ok=!memcmp(digest,head.content,sizeof(digest));
+        ok=!memcmp(digest,head.content,sizeof(digest)) && utf8_text(buffer,size);
     }
     if (ok) {
         *conflict=doc->missing_source || memcmp(doc->base_hash,head.origin,32);
@@ -370,7 +359,9 @@ static bool screen_row(const struct screen_doc *doc,size_t start,bool *block_com
     unsigned previous=0;
     unsigned char quote=0;
     bool comment=false,escaped=false;
-    for (size_t at=start;at<end;++at) {
+    size_t column=0;
+    for (size_t at=start,next_at;at<end;at=next_at,++column) {
+        next_at=utf8_next(doc->text,end,at);
         unsigned char c=doc->text[at];
         unsigned char next=at+1<end ? doc->text[at+1] : 0;
         if (*block_comment) {
@@ -394,21 +385,26 @@ static bool screen_row(const struct screen_doc *doc,size_t start,bool *block_com
             else if (quote && !escaped && c==quote) { quote=0; }
             escaped=quote && !escaped && c=='\\';
         }
-        if (!output || at-start<doc->column || shown==doc->width) { continue; }
+        if (!output || column<doc->column || shown==doc->width) { continue; }
         if (color!=previous) {
             const char *ansi=color==2 ? "\033[32m" : color==3 ? "\033[33m" :
                 color==5 ? "\033[35m" : color==6 ? "\033[36m" : "\033[0m";
             while (*ansi) { line[used++]=*ansi++; }
             previous=color;
         }
-        line[used++]=(char)(c=='\t' ? ' ' : c);++shown;
+        size_t bytes=next_at-at;
+        if (c=='\r') { continue; }
+        if (bytes>sizeof(line)-used-8) { break; }
+        if (c=='\t') { line[used++]=' '; }
+        else { memcpy(line+used,doc->text+at,bytes);used+=bytes; }
+        ++shown;
     }
     return !output || (text_write(line,used) && uos_puts("\033[0m\033[K\r\n")==9);
 }
 
 static bool screen_draw(struct screen_doc *doc)
 {
-    size_t row_start=screen_line_start(doc,doc->cursor),column=doc->cursor-row_start;
+    size_t row_start=screen_line_start(doc,doc->cursor),column=utf8_columns(doc->text,row_start,doc->cursor);
     if (doc->top>row_start) { doc->top=row_start; }
     unsigned row=1;
     for (size_t at=doc->top;at<row_start;++row) { at=screen_line_end(doc,at)+1; }
@@ -444,7 +440,7 @@ static bool screen_draw(struct screen_doc *doc)
 
 static void screen_vertical(struct screen_doc *doc,bool up,unsigned rows)
 {
-    size_t first=screen_line_start(doc,doc->cursor),column=doc->cursor-first;
+    size_t first=screen_line_start(doc,doc->cursor),column=utf8_columns(doc->text,first,doc->cursor);
     size_t target=first;
     while (rows--) {
         if (up && !target) { break; }
@@ -452,8 +448,9 @@ static void screen_vertical(struct screen_doc *doc,bool up,unsigned rows)
         if (!up && end==doc->used) { break; }
         target=up ? screen_line_start(doc,target-1) : end+1;
     }
-    size_t width=screen_line_end(doc,target)-target;
-    doc->cursor=target+(column<width ? column : width);
+    size_t end=screen_line_end(doc,target);
+    if (end<doc->used && end>target && doc->text[end-1]=='\r') { --end; }
+    doc->cursor=utf8_column(doc->text,target,end,column);
 }
 static struct screen_change *screen_allocate_change(struct screen_doc *doc,size_t bytes)
 {
@@ -517,14 +514,19 @@ static void screen_history(struct screen_doc *doc,bool redo)
 static bool screen_match(struct screen_doc *doc,size_t anchor,const char *query,size_t length)
 {
     if (!length || length>doc->used) { return false; }
-    size_t at=anchor%doc->used;
-    for (size_t i=0;i<doc->used;++i) {
+    size_t first=doc->used;
+    for (size_t at=0;at<doc->used;at=utf8_next(doc->text,doc->used,at)) {
         if (length<=doc->used-at && !memcmp(doc->text+at,query,length)) {
-            doc->cursor=at;return true;
+            size_t boundary=at;
+            while (boundary<at+length) { boundary=utf8_next(doc->text,doc->used,boundary); }
+            if (boundary!=at+length) { continue; }
+            if (at>=anchor) { doc->cursor=at;return true; }
+            if (first==doc->used) { first=at; }
         }
-        if (++at==doc->used) { at=0; }
     }
-    return false;
+    if (first==doc->used) { return false; }
+    doc->cursor=first;
+    return true;
 }
 
 static bool screen_prompt(struct screen_doc *doc,const char *label,char answer[80],bool search)
@@ -545,7 +547,7 @@ static bool screen_prompt(struct screen_doc *doc,const char *label,char answer[8
             if (used) { doc->status="No match"; }
             break;
         }
-        if (search && key==6 && match) { anchor=doc->cursor+1; }
+        if (search && key==6 && match) { anchor=utf8_next(doc->text,doc->used,doc->cursor); }
         else if ((key==8 || key==127) && used) { --used;anchor=origin; }
         else if (key>=32 && key<127 && used<79 && used+uos_length(label)<doc->width) {
             answer[used++]=(char)key;anchor=origin;
@@ -572,16 +574,19 @@ static void screen_search(struct screen_doc *doc,bool replace)
 static void screen_key(struct screen_doc *doc,int64_t key)
 {
     size_t pos=doc->cursor;
-    if (key==UOS_KEY_LEFT && pos) { --doc->cursor; }
-    else if (key==UOS_KEY_RIGHT && pos<doc->used) { ++doc->cursor; }
+    if (key==UOS_KEY_LEFT && pos) { doc->cursor=utf8_previous(doc->text,pos); }
+    else if (key==UOS_KEY_RIGHT && pos<doc->used) { doc->cursor=utf8_next(doc->text,doc->used,pos); }
     else if (key==UOS_KEY_HOME) { doc->cursor=screen_line_start(doc,pos); }
-    else if (key==UOS_KEY_END) { doc->cursor=screen_line_end(doc,pos); }
+    else if (key==UOS_KEY_END) {
+        doc->cursor=screen_line_end(doc,pos);
+        if (doc->cursor && doc->text[doc->cursor-1]=='\r') { --doc->cursor; }
+    }
     else if (key==UOS_KEY_UP || key==UOS_KEY_DOWN || key==UOS_KEY_PAGE_UP || key==UOS_KEY_PAGE_DOWN) {
         screen_vertical(doc,key==UOS_KEY_UP || key==UOS_KEY_PAGE_UP,key>=UOS_KEY_PAGE_UP ? doc->height : 1);
     } else if (key==UOS_KEY_DELETE || key==8 || key==127) {
         if (key==UOS_KEY_DELETE ? pos==doc->used : pos==0) { return; }
-        if (key!=UOS_KEY_DELETE) { --pos; }
-        if (!screen_splice(doc,pos,1,NULL,0)) { doc->status="Undo memory exhausted"; }
+        if (key!=UOS_KEY_DELETE) { pos=utf8_previous(doc->text,pos); }
+        if (!screen_splice(doc,pos,utf8_next(doc->text,doc->used,pos)-pos,NULL,0)) { doc->status="Undo memory exhausted"; }
     } else if (key=='\n' || key=='\t' || (key>=' ' && key<='~')) {
         unsigned char byte=(unsigned char)key;
         if (!screen_splice(doc,pos,0,&byte,1)) { doc->status="File or memory limit reached"; }
@@ -686,7 +691,7 @@ static int screen_edit(unsigned first_arg,unsigned argc,const struct uos_termina
     struct screen_doc *first=NULL,**tail=&first;
     for (unsigned i=first_arg;i<argc;++i) {
         if (uos_arg(i,path,sizeof(path))<=0 || !(*tail=screen_open(path,width,height))) {
-            uos_puts("edit: cannot open writable ASCII text\n");
+            uos_puts("edit: cannot open writable UTF-8 text\n");
             screen_close_all(first);return 1;
         }
         tail=&(*tail)->next;
@@ -761,17 +766,15 @@ static bool gui_editor_draw(struct gui_client *gui,struct screen_doc *doc,bool c
     if (!complete) { memcpy(before,gui->pixels,GUI_BYTES); }
     memset(gui->pixels,0,GUI_BYTES);
     size_t line=screen_line_start(doc,doc->cursor);
-    size_t horizontal=doc->cursor-line>7 ? doc->cursor-line-7 : 0;
+    size_t columns=utf8_columns(doc->text,line,doc->cursor);
+    size_t horizontal=columns>7 ? columns-7 : 0;
     for (unsigned row=0;row<3 && line<=doc->used;++row) {
         size_t end=screen_line_end(doc,line);
-        char text[9]={0};
-        for (unsigned i=0;i<8 && line+horizontal+i<end;++i) {
-            unsigned char ch=doc->text[line+horizontal+i];
-            text[i]=ch=='\t' ? ' ' : (char)ch;
-        }
-        gui_text(gui->pixels,0,row*8,text,0xffff);
+        size_t from=utf8_column(doc->text,line,end,horizontal);
+        size_t to=utf8_column(doc->text,from,end,8);
+        gui_text_span(gui->pixels,0,row*8,doc->text+from,to-from,0xffff);
         if (!row) {
-            unsigned cursor=(unsigned)(doc->cursor-line-horizontal)*8;
+            unsigned cursor=(unsigned)(columns-horizontal)*8;
             for (unsigned i=0;i<8;++i) { gui->pixels[7*GUI_WIDTH+cursor+i]=0xffe0; }
         }
         line=end+1;
@@ -846,6 +849,11 @@ static int graphical_edit(char path[256])
                 recovery_saved(doc);strcpy(doc->path,path);doc->checkpoint[0]=0;
                 (void)recovery_name(doc);doc->status="Saved";
             } else { doc->status="Save failed"; }
+        } else if (event.key==CANVAS_PASTE || event.key==22) {
+            char text[GUI_CLIPBOARD_BYTES];
+            if (gui_clipboard(&gui,text,false) && *text && utf8_text(text,strlen(text))) {
+                if (!screen_splice(doc,doc->cursor,0,text,strlen(text))) { doc->status="File or memory limit reached"; }
+            } else { doc->status="No text to paste"; }
         } else if (event.key==26 || event.key==25) {
             screen_history(doc,event.key==25);
         } else { screen_key(doc,event.key=='\r' ? '\n' : event.key); }
@@ -894,7 +902,7 @@ int app_main(void)
     struct uos_fs_info volume;
     struct editor edit={0};
     if (uos_statfs(path,&volume) || (volume.flags&UOS_FS_READONLY) || !load(path,&edit.doc)) {
-        uos_puts("edit: need an existing writable ASCII text file up to 512 bytes\n");return 1;
+        uos_puts("edit: need an existing writable UTF-8 text file up to 512 bytes\n");return 1;
     }
     edit.saved=edit.doc;
     uos_puts("edit: list | find TEXT | add TEXT | insert LINE TEXT | set LINE TEXT | del LINE\n"

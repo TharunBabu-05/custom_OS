@@ -131,6 +131,16 @@ for the supported operations and verification commands.
 | 284 | Add a native document and image viewer with asynchronous loading. | Open supported text, PNG and BMP documents from Files, zoom and scroll, cancel large loads, and tolerate truncated or malformed images without a desktop crash. |
 | 285 | Implement a graphical software manager using the signed package catalog. | Search installed and available apps, display dependencies and provenance, preview updates, install or remove with authorized confirmation, and surface recovery options after a staged update fails. |
 
+### Batch 57 implementation and verification
+
+- 281. OurGUI queues damaged areas, skips regions obscured by higher windows, and adapts the frame rate to render cost. Host checks cover obscured damage and QEMU exercises overlapping windows, live resize, minimize, restore and keyboard routing.
+- 282. The editor and bitmap UI share strict UTF-8 decoding and editing boundaries for supported combining marks. Host checks cover malformed UTF-8 and fallback glyphs. QEMU checked combining-sequence deletion, byte-exact save and reopen with CRLF, and rejection of malformed text. The fallback font has limited coverage.
+- 283. The desktop clipboard carries UTF-8 and absolute file references with bounded payloads. It clears on lock and logout. The QEMU desktop suite checked the descriptor snapshot, typed path exchange and editor copy and paste.
+- 284. Files and the OurGUI launcher open text, PNG and BMP in a cancellable viewer. QEMU rendered multilingual text and PNG/BMP samples, rejected a truncated PNG and closed the viewer while the compositor remained active.
+- 285. Software searches catalog and installed packages, shows dependency and provenance details, and uses the existing signed package engine to apply confirmed changes. Focused QEMU runs installed a signed package and its dependencies through the GUI, verified the installed files, and removed the selected package after confirmation.
+
+See [OurGUI usage](hdmi-framebuffer.md) for controls. Hosted CI, comparative frame timings across resolutions, cancellation during a large decode, rollback after a failed GUI update, and physical Pi 5 desktop acceptance remain open for this batch.
+
 ## Batch 58 · SDK and application ecosystem
 
 | ID | Implementation task | Acceptance |

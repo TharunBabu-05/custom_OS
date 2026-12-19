@@ -30,5 +30,8 @@ enum fs_result package_rotate_file(const char *path);
 enum fs_result package_refresh_file(const char *catalog_path,const char *index_path);
 enum fs_result package_install_release(const char *catalog_path,const char *index_path,
                                        const char *name,const char *version);
+struct uos_pkg_report;
+enum fs_result package_ui(unsigned op,unsigned index,const char *name,const char *version,
+                          const unsigned char expected[32],struct uos_pkg_report *);
 enum fs_result package_remove_release(const char *name);
 #endif

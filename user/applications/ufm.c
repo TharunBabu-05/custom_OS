@@ -1,4 +1,5 @@
 #include "gui_client.h"
+#include "desktop_clipboard.h"
 #include "user.h"
 #include "libc.h"
 #include "ui.h"
@@ -305,24 +306,33 @@ static int gui_browser(struct pane *pane,bool check)
         if (pane->row<pane->top) { pane->top=pane->row; }
         if (pane->row>=pane->top+2) { pane->top=pane->row-1; }
         if (event.key=='c' || event.key==CANVAS_COPY || event.key=='\n' ||
-            event.key=='\r' || event.key==UOS_KEY_RIGHT) {
+            event.key=='\r' || event.key==UOS_KEY_RIGHT || event.key==CANVAS_PASTE) {
             char target[256];
-            if (uos_readdir(pane->path,pane->row,&entry)<=0 || !join(target,pane->path,entry.name,"")) { continue; }
+            if (event.key==CANVAS_PASTE) {
+                char text[GUI_CLIPBOARD_BYTES];
+                unsigned mime=0;
+                if (!gui_clipboard_typed(&window,text,&mime,false) || mime!=CLIP_FILE_PATH ||
+                    strlen(text)>=sizeof(target) || uos_stat(text,&entry)) {
+                    status="Path unavailable";
+                    continue;
+                }
+                strcpy(target,text);
+            } else if (uos_readdir(pane->path,pane->row,&entry)<=0 ||
+                       !join(target,pane->path,entry.name,"")) { continue; }
             if (event.key=='c' || event.key==CANVAS_COPY) {
                 char text[GUI_CLIPBOARD_BYTES];
-                snprintf(text,sizeof(text),"%s",target);
-                (void)gui_clipboard(&window,text,true);
+                if (strlen(target)>=sizeof(text)) { status="Path too long";continue; }
+                strcpy(text,target);
+                unsigned mime=CLIP_FILE_PATH;
+                status=gui_clipboard_typed(&window,text,&mime,true) ? "Path copied" : "Clipboard unavailable";
             } else if (entry.type==UOS_DIRECTORY) {
                 (void)directory(pane,target);
             } else if (!viewer) {
-                const char *ext=strrchr(target,'.');
-                if (ext && (!strcmp(ext,".png") || !strcmp(ext,".bmp") ||
-                            !strcmp(ext,".PNG") || !strcmp(ext,".BMP"))) {
-                    struct app_args args={0};
-                    if (argument(&args,"/boot/IMGVIEW.ELF") && argument(&args,"--gui") && argument(&args,target)) {
-                        int64_t pid=uos_spawn_ex(&args,60,NULL,0);
-                        if (pid>0) { viewer=pid; }
-                    }
+                struct app_args args={0};
+                if (argument(&args,"/boot/IMGVIEW.ELF") && argument(&args,"--gui") && argument(&args,target)) {
+                    int64_t pid=uos_spawn_ex(&args,60,NULL,0);
+                    if (pid>0) { viewer=pid; }
+                    else { status="Viewer unavailable"; }
                 }
             }
         }

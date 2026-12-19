@@ -1,6 +1,7 @@
 
 #include "gfx3d.h"
 #include "ui.h"
+#include "desktop_clipboard.h"
 #include "vector_path.h"
 #include <assert.h>
 #include <stdio.h>
@@ -135,8 +136,42 @@ static void widgets(void)
     assert(partial>10 && full>10);
 }
 
+static void text_and_occlusion(void)
+{
+    const unsigned char text[]="e\xcc\x81 \xce\xbb \xe4\xb8\xad\r\n";
+    size_t length=sizeof(text)-1;
+    assert(utf8_text(text,length) && utf8_columns(text,0,length)==6);
+    assert(utf8_next(text,length,0)==3 && utf8_previous(text,3)==0);
+    assert(utf8_previous(text,length)==length-2);
+    const unsigned char invalid[][4]={{0xc0,0xaf},{0xed,0xa0,0x80},{0xf4,0x90,0x80,0x80},{0xe2,0x82}};
+    for (unsigned i=0;i<sizeof(invalid)/sizeof(*invalid);++i) {
+        assert(!utf8_text(invalid[i],sizeof(invalid[i])));
+    }
+    char line[16]="e\xcc\x81x";
+    struct ui_textbox box={line,sizeof(line),0,0};
+    assert(ui_textbox_key(&box,UI_RIGHT) && box.caret==3);
+    assert(ui_textbox_key(&box,UI_BACKSPACE) && !strcmp(line,"x") && !box.caret);
+    uint8_t composed[8],decomposed[8],fallback[8];
+    ui_utf8_glyph((const unsigned char *)"\xc3\xa9",2,composed);
+    ui_utf8_glyph(text,3,decomposed);
+    ui_utf8_glyph(text+7,3,fallback);
+    assert(!memcmp(composed,decomposed,8) && fallback[0]==0x7e);
+    assert(clip_valid(CLIP_TEXT_UTF8,text,length));
+    assert(clip_valid(CLIP_FILE_PATH,"/data/example.txt",17));
+    assert(!clip_valid(CLIP_FILE_PATH,"/data/../private",16));
+    assert(!clip_valid(CLIP_FILE_PATH,"/data/f\n",8));
+    assert(!clip_valid(99,"test",4) && !clip_valid(CLIP_TEXT_UTF8,text,512));
+    struct ui_damage damage={0};
+    struct ui_rect bounds={0,0,100,80},area={5,5,70,48},cover={25,5,30,48};
+    assert(!ui_damage_visible(&damage,bounds,area,&area,1) && !damage.count);
+    assert(ui_damage_visible(&damage,bounds,area,&cover,1)==1920 && damage.count==2);
+    assert(damage.area[0].h==48 && damage.area[1].h==48);
+    for (unsigned i=0;i<damage.count;++i) { assert(!ui_intersect(damage.area[i],cover).w); }
+    puts("PASS: UTF-8 validation, combining boundaries, font fallback, typed clipboard and occluded damage.");
+}
+
 int main(void)
 {
-    graphics();vectors();widgets();
+    graphics();vectors();widgets();text_and_occlusion();
     puts("PASS: depth order, perspective texture interpolation, shading, clipped vector coverage and widgets.");
 }

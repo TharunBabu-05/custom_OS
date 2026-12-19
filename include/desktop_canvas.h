@@ -8,5 +8,7 @@ enum { UOS_IOCTL_CANVAS_INPUT=35,CANVAS_KEY=1,CANVAS_POINTER=2 };
 enum { UOS_IOCTL_CANVAS_REGION=36 };
 struct canvas_region { uint32_t x,y,width,height; };
 enum { CANVAS_COPY=256,CANVAS_PASTE,CANVAS_CLOSE };
+/* Clipboard content identifiers. A file reference grants no file access. */
+enum { CLIP_TEXT_UTF8=1,CLIP_FILE_PATH=2 };
 struct canvas_input { int32_t x,y,key;uint32_t kind,buttons; };
 #endif

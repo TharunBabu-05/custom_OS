@@ -618,7 +618,18 @@ enum {
     UOS_REL_TRUST_ADD=4,UOS_REL_TRUST_DROP=5,UOS_REL_TRUST_SAVE=6,
     UOS_REL_TRUST_ROTATE=7,UOS_REL_PKG_REFRESH=8,UOS_REL_PKG_INSTALL=9,
     UOS_REL_OS_STATUS=10,UOS_REL_OS_INSTALL=11,UOS_REL_OS_UPGRADE=12,
-    UOS_REL_OS_COMMIT=13,UOS_REL_OS_ROLLBACK=14,UOS_REL_OS_RECOVER=15
+    UOS_REL_OS_COMMIT=13,UOS_REL_OS_ROLLBACK=14,UOS_REL_OS_RECOVER=15,
+    UOS_REL_PKG_AVAILABLE=16,UOS_REL_PKG_INSTALLED,UOS_REL_PKG_PREVIEW,UOS_REL_PKG_APPLY,
+    UOS_REL_PKG_REMOVE,UOS_REL_PKG_ROLLBACK
+};
+enum { UOS_PKG_PLAN_ROWS=4 };
+struct uos_pkg_row { char name[17],version[16];uint8_t stage; };
+struct uos_pkg_report {
+    uint32_t count;
+    uint32_t reserved;
+    uint64_t stage_bytes;
+    unsigned char signer[32],catalog[32],plan[32];
+    struct uos_pkg_row rows[UOS_PKG_PLAN_ROWS];
 };
 struct uos_trust_info {
     uint64_t epoch;

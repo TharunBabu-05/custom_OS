@@ -125,18 +125,17 @@ def verify(image, sdk_zip, arm_gcc, output):
                     lambda view: DEV["pixel"](view, cx + 250, cy + 185, 1280) == apps_bg,
                     "guicomp Apps button did not render",
                 )
-                # Click Apps to focus canvas and open the launcher menu (4 built-in rows precede installed apps).
+                # Click Apps to focus the canvas. Five built-in rows precede installed apps.
                 guest.pointer(cx + 250, cy + 185, True)
                 guest.pointer(cx + 250, cy + 185, False)
                 menu_sel = bytes.fromhex("28569a")
                 guest.await_screen(
                     "guicomp-menu",
-                    lambda view: DEV["pixel"](view, cx + 240, cy + 170, 1280) == menu_sel or
-                                 DEV["pixel"](view, cx + 240, cy + 100, 1280) == menu_sel or
-                                 DEV["pixel"](view, cx + 240, cy + 130, 1280) == menu_sel,
+                    lambda view: any(DEV["pixel"](view, cx + 240, cy + y, 1280) == menu_sel
+                                     for y in range(50, 176)),
                     "Launcher menu did not open after clicking Apps",
                 )
-                guest.keyboard(["down", "down", "down", "down", "ret"])
+                guest.keyboard(["down"] * 5 + ["ret"])
                 guest.wait("sdkgui: window displayed")
                 guest.screenshot("sdkgui-window")
                 # Trigger gui_file_dialog via 'o', pick hello.note, verify preview + screenshot.

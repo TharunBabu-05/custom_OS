@@ -1,5 +1,6 @@
 #include "gui_client.h"
 #include "libc.h"
+#include "desktop_clipboard.h"
 #include "../../drivers/display/font8x8.h"
 
 enum { TITLE=10,TASKBAR=16,WORK_HEIGHT=CANVAS_HEIGHT-TASKBAR,TAB_WIDTH=CANVAS_WIDTH/GUI_WINDOWS };
@@ -17,7 +18,7 @@ struct workspace_entry {
     char command[256];
     int64_t pid;
     uint64_t order;
-    bool minimized,enrolled;
+    bool minimized,enrolled,transient;
 };
 static struct {
     char path[256];
@@ -30,7 +31,8 @@ static const struct {
     {"Files","/boot/UFM.ELF --gui /data"},
     {"Editor","/boot/EDIT.ELF --gui"},
     {"Terminal","/boot/UTERM.ELF"},
-    {"Open image","/boot/IMGVIEW.ELF --gui"},
+    {"Open document","/boot/IMGVIEW.ELF --gui"},
+    {"Software","/boot/SOFTWARE.ELF"},
 };
 enum { APPLICATIONS=sizeof(applications)/sizeof(applications[0]),LAUNCH_WIDTH=40,
        LAUNCH_ROW=14,INSTALLED_LIMIT=4 };
@@ -39,6 +41,9 @@ static unsigned installed_count;
 static struct ui_rect menu;
 static struct {
     struct window windows[GUI_WINDOWS];
+    struct ui_damage damage;
+    uint64_t pixels_drawn,pixels_requested,frames,render_ms,peak_ms;
+    int64_t next_frame;
     uint32_t pixels[CANVAS_WIDTH*CANVAS_HEIGHT];
     uint64_t sequence;
     int focus,drag,x,y;
@@ -183,7 +188,7 @@ static void workspace_save(bool live_only)
         }
         written[first]=true;
         const struct workspace_entry *entry=&workspace.entries[first];
-        if ((live_only || entry->enrolled) && !live[first]) { continue; }
+        if (entry->transient || ((live_only || entry->enrolled) && !live[first])) { continue; }
         int n=snprintf(data+used,sizeof(data)-used,"%d %d %d %d %u %s\n",
             entry->rect.x,entry->rect.y,entry->rect.w,entry->rect.h,entry->minimized,entry->command);
         if (n<0 || (size_t)n>=sizeof(data)-used) { return; }
@@ -211,10 +216,10 @@ static void launch_command(const char *command,const char *name,const char *file
         snprintf(desktop.notice,sizeof(desktop.notice),"Missing %.18s",name);
         return;
     }
-    if (file) { return; }
     if (slot==workspace.count) { ++workspace.count; }
     workspace.entries[slot]=(struct workspace_entry){
-        .rect={10+(int)slot*34,10+(int)slot*24,118,74},.pid=pid,.order=++desktop.sequence,.enrolled=true
+        .rect={10+(int)slot*34,10+(int)slot*24,118,74},.pid=pid,.order=++desktop.sequence,
+        .enrolled=true,.transient=file!=NULL
     };
     strcpy(workspace.entries[slot].command,command);
 }
@@ -246,7 +251,10 @@ static void open_association(void)
             }
         }
     }
-    strcpy(desktop.notice,"No installed file handler");
+    if (!uos_stat(desktop.file,&entry) && entry.type==UOS_FILE) {
+        launch_command("/boot/IMGVIEW.ELF --gui","Viewer",desktop.file);return;
+    }
+    strcpy(desktop.notice,"File unavailable");
 }
 static void reply(unsigned socket,const char *peer,struct gui_message *body)
 {
@@ -285,7 +293,7 @@ static bool glyph(const char *text,int x,int y)
     return ch>=32 && ch<=126 && (font[ch-32][y]&(1u<<(x%8)));
 }
 
-static bool render(int canvas,struct ui_rect damage)
+static bool paint_region(int canvas,struct ui_rect damage)
 {
     struct ui_rect clip=ui_intersect(screen,damage);
     if (clip.w<=0 || clip.h<=0) { return true; }
@@ -371,6 +379,35 @@ static bool render(int canvas,struct ui_rect damage)
     }
     return !uos_ioctl((unsigned)canvas,UOS_IOCTL_CANVAS_PRESENT,NULL,0);
 }
+/* Input and IPC only enqueue work. A bounded batch renders after both have
+ * had a turn, so a stream of presents cannot monopolize the canvas. */
+static bool render(int canvas,struct ui_rect region)
+{
+    (void)canvas;
+    ui_damage_add(&desktop.damage,screen,region);
+    return true;
+}
+
+static bool flush_damage(int canvas,int64_t now)
+{
+    if (!desktop.damage.count || now<desktop.next_frame) { return true; }
+    for (unsigned i=0;i<desktop.damage.count;++i) {
+        struct ui_rect clip=desktop.damage.area[i];
+        if (!paint_region(canvas,clip)) { return false; }
+        desktop.pixels_drawn+=(unsigned)clip.w*(unsigned)clip.h;
+    }
+    desktop.damage.count=0;++desktop.frames;
+    int64_t elapsed=uos_time_ms()-now;
+    if (elapsed>0) {
+        desktop.render_ms+=(uint64_t)elapsed;
+        if ((uint64_t)elapsed>desktop.peak_ms) { desktop.peak_ms=(uint64_t)elapsed; }
+    }
+    /* Keep a 60 Hz ceiling under light load and back off to 30 Hz when the
+     * canvas needs more than half a frame to process the current batch. */
+    desktop.next_frame=now+(elapsed>8 ? 34 : 17);
+    return true;
+}
+
 static struct ui_rect combined(struct ui_rect a,struct ui_rect b)
 {
     int x=a.x<b.x ? a.x : b.x,y=a.y<b.y ? a.y : b.y;
@@ -430,34 +467,51 @@ static bool receive(unsigned socket,int canvas)
     struct uos_local_message msg={.data=(uintptr_t)&request,.bytes=sizeof(request),.fd=-1};
     int64_t bytes=uos_recvmsg(socket,&msg);
     if (bytes<0) { return bytes==UOS_EAGAIN; }
-    bool good=false,healthy=true;
+    bool good=false;
     if (bytes==sizeof(request) && !msg.flags && *msg.name && request.version==GUI_VERSION) {
         int slot=find(msg.name);
         struct gui_message result={.version=GUI_VERSION,.op=GUI_REPLY,.x=(int32_t)request.op};
         if (request.op==GUI_OPEN) {
             slot=open_window(msg.name,&request,msg.fd);
-            if (slot>=0) { healthy=good=render(canvas,screen); }
+            if (slot>=0) { good=render(canvas,desktop.windows[slot].rect) && render(canvas,taskbar); }
         } else if (slot>=0 && msg.fd<0) {
             desktop.windows[slot].activity=uos_time_ms();
             if (request.op==GUI_PING) { return true; }
-            if (request.op==GUI_CLIPBOARD_GET) {
+            if (canvas<0 && request.op==GUI_CLIPBOARD_GET) {
                 memcpy(result.text,desktop.clipboard,sizeof(result.text));good=true;
-            } else if (request.op==GUI_CLIPBOARD_SET) {
+            } else if (canvas<0 && request.op==GUI_CLIPBOARD_SET) {
                 request.text[sizeof(request.text)-1]=0;
-                memcpy(desktop.clipboard,request.text,sizeof(desktop.clipboard));good=true;
+                good=request.w==CLIP_TEXT_UTF8 && clip_valid((unsigned)request.w,request.text,strlen(request.text));
+                if (good) { memcpy(desktop.clipboard,request.text,sizeof(desktop.clipboard)); }
             } else if (request.op==GUI_CLOSE) {
-                close_window(slot);healthy=good=render(canvas,screen);
+                struct ui_rect old=desktop.windows[slot].rect;
+                close_window(slot);good=render(canvas,old) && render(canvas,taskbar);
+                if (desktop.focus>=0) { (void)render(canvas,desktop.windows[desktop.focus].rect); }
             } else if (request.op==GUI_PRESENT && request.x>=0 && request.x<GUI_WIDTH &&
                        request.y>=0 && request.y<GUI_HEIGHT && request.w>0 && request.w<=GUI_WIDTH-request.x &&
                        request.h>0 && request.h<=GUI_HEIGHT-request.y) {
-                healthy=good=desktop.windows[slot].minimized || render(canvas,damage_rect(&desktop.windows[slot],&request));
+                const struct window *win=&desktop.windows[slot];
+                struct ui_rect dirty=damage_rect(win,&request),covers[GUI_WINDOWS+2];
+                unsigned count=0;
+                desktop.pixels_requested+=(unsigned)dirty.w*(unsigned)dirty.h;
+                if (!win->minimized) {
+                    for (unsigned i=0;i<GUI_WINDOWS;++i) {
+                        const struct window *front=&desktop.windows[i];
+                        if (front->live && !front->minimized && front->order>win->order) { covers[count++]=front->rect; }
+                    }
+                    if (desktop.launcher) { covers[count++]=menu; }
+                    if (desktop.open_file) { covers[count++]=(struct ui_rect){0,0,CANVAS_WIDTH,32}; }
+                    else if (*desktop.notice) { covers[count++]=notice_area; }
+                    (void)ui_damage_visible(&desktop.damage,screen,dirty,covers,count);
+                }
+                good=true;
             }
         }
         result.status=!good;
         reply(socket,msg.name,&result);
     }
     if (msg.fd>=0) { (void)uos_nfd_close((unsigned)msg.fd); }
-    return healthy;
+    return true;
 }
 static bool input(unsigned socket,int canvas,struct canvas_input event)
 {
@@ -621,9 +675,14 @@ int app_main(void)
     int64_t deadline=headless ? uos_time_ms()+9000 : INT64_MAX;
     while (ok && uos_time_ms()<deadline && (!headless || desktop.closed<2)) {
         struct uos_poll_fd poll={.fd=(unsigned)socket,.events=UOS_EVENT_READ};
-        int64_t ready=uos_poll(&poll,1,20);
+        int64_t remaining=desktop.next_frame-uos_time_ms();
+        unsigned wait=desktop.damage.count ? (remaining>0 ? (unsigned)remaining : 0) : 25;
+        int64_t ready=uos_poll(&poll,1,wait);
         if (ready<0) { break; }
-        if (ready) { ok=receive((unsigned)socket,(int)canvas); }
+        for (unsigned n=0;n<8 && ready>0 && ok;++n) {
+            ok=receive((unsigned)socket,(int)canvas);
+            ready=uos_poll(&poll,1,0);
+        }
         int64_t now=uos_time_ms();
         for (unsigned i=0;i<workspace.count;++i) {
             struct workspace_entry *entry=&workspace.entries[i];
@@ -643,15 +702,22 @@ int app_main(void)
         }
         if (canvas>=0) {
             struct canvas_input event;
-            while (ok && !uos_ioctl((unsigned)canvas,UOS_IOCTL_CANVAS_INPUT,&event,sizeof(event))) {
+            for (unsigned n=0;n<16 && ok && !uos_ioctl((unsigned)canvas,UOS_IOCTL_CANVAS_INPUT,&event,sizeof(event));++n) {
                 ok=input((unsigned)socket,(int)canvas,event);
             }
         }
+        if (ok) { ok=flush_damage((int)canvas,uos_time_ms()); }
     }
     bool passed=ok && desktop.peak>=2 && desktop.closed==2;
     for (unsigned i=0;i<GUI_WINDOWS;++i) { if (desktop.windows[i].live) { close_window((int)i); } }
     (void)uos_nfd_close((unsigned)socket);
     if (canvas>=0) { (void)uos_nfd_close((unsigned)canvas); }
-    if (headless && passed) { uos_puts("PASS: two GUI clients shared surfaces and closed cleanly.\n"); }
+    if (headless && passed) {
+        printf("guicomp: frames=%llu pixels=%llu requested=%llu render_ms=%llu peak_ms=%llu\n",
+               (unsigned long long)desktop.frames,(unsigned long long)desktop.pixels_drawn,
+               (unsigned long long)desktop.pixels_requested,(unsigned long long)desktop.render_ms,
+               (unsigned long long)desktop.peak_ms);
+        uos_puts("PASS: two GUI clients shared surfaces and closed cleanly.\n");
+    }
     return (headless ? passed : ok) ? 0 : 1;
 }

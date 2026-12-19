@@ -401,6 +401,33 @@ def ourgui(guest):
     guest.wait("Open files: 0/16")
     print("PASS: live EL0 compositor drew independent file and PTY windows, moved and resized a window, and routed keyboard input.")
 
+    guest.send("desktop")
+    guest.wait("OurOS EL0 shell")
+    guest.send("bg 20 /boot/GUICOMP.ELF")
+    guest.wait("guicomp: ready")
+    guest.send("bg 15 /boot/IMGVIEW.ELF --gui /boot/CONFIG.TXT")
+    guest.wait("imgview: text displayed")
+    guest.await_screen("ourgui-viewer-open",
+                       lambda screen: pixel(screen,886,420)==bytes((40,86,154)),
+                       "The text viewer did not appear")
+    guest.pointer(910,450,True)
+    guest.pointer(910,450,False)
+    guest.keyboard(["q"])
+    guest.await_screen("ourgui-viewer-closed",
+                       lambda screen: pixel(screen,886,420)==bytes((20,32,44)),
+                       "The text viewer did not close")
+    guest.terminal_tab(0)
+    guest.send("stopall")
+    guest.send("waitall")
+    for index in range(4):
+        guest.terminal_tab(index)
+        guest.send("exit")
+        time.sleep(0.3)
+    guest.wait("App resources restored")
+    guest.send("fileinfo")
+    guest.wait("Open files: 0/16")
+    print("PASS: the asynchronous text viewer rendered and closed.")
+
 
 def desktop_v2(guest):
     guest.character_delay=0.035
@@ -474,8 +501,10 @@ def desktop_v2(guest):
     guest.wait("seed:clip-end",exact=True)
     guest.send("cat /tmp/paste.txt")
     guest.wait("seed-clipboard-bridge")
-    guest.send("clipd set /tmp/paste.txt && echo clip-path-set")
+    guest.send("clipd set-path /tmp/paste.txt && echo clip-path-set")
     guest.wait("clip-path-set",exact=True)
+    guest.send("clipd type")
+    guest.wait("file-path",exact=True)
     guest.send("clipd get && echo :clip-end")
     guest.wait("/tmp/paste.txt:clip-end",exact=True)
     guest.pointer(570,780,True)

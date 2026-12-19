@@ -1,6 +1,6 @@
 #include "gui_client.h"
 #include "libc.h"
-#include "../../drivers/display/font8x8.h"
+#include "desktop_clipboard.h"
 
 static bool send(const struct gui_client *client,const struct gui_message *message,int file)
 {
@@ -96,11 +96,50 @@ bool gui_next(struct gui_client *client,struct canvas_input *event,unsigned ms)
     }
     *event=message.event;return true;
 }
+bool gui_clipboard_typed(struct gui_client *client,char text[GUI_CLIPBOARD_BYTES],unsigned *mime,bool copy)
+{
+    size_t length=copy ? strlen(text) : 0;
+    if (length>=GUI_CLIPBOARD_BYTES || (copy && !clip_valid(*mime,text,length))) { return false; }
+    unsigned char raw[GUI_CLIPBOARD_BYTES+1]={copy ? CLIP_SET_TYPED : CLIP_GET_TYPED,copy ? (unsigned char)*mime : 0};
+    if (copy) { memcpy(raw+2,text,length); }
+    struct uos_local_message msg={.data=(uintptr_t)raw,.bytes=(unsigned)(copy ? length+2 : 1),.fd=-1,.name=CLIP_NAME};
+    int64_t sent=uos_sendmsg((unsigned)client->socket,&msg);
+    if (sent==UOS_ENOENT) {
+        /* Standalone compositor tests use a private, headless clipboard. */
+        struct gui_message request={.version=GUI_VERSION,.op=copy ? GUI_CLIPBOARD_SET : GUI_CLIPBOARD_GET,
+                                    .w=copy ? (int)*mime : 0};
+        if (copy) { memcpy(request.text,text,length+1); }
+        bool ok=send(client,&request,-1) && accepted(client,request.op,copy ? NULL : text);
+        if (!copy) { *mime=CLIP_TEXT_UTF8; }
+        return ok;
+    }
+    if (sent!=msg.bytes) { return false; }
+    int64_t deadline=uos_time_ms()+1000;
+    while (uos_time_ms()<deadline) {
+        struct uos_poll_fd poll={.fd=client->socket,.events=UOS_EVENT_READ};
+        if (uos_poll(&poll,1,100)<=0) { continue; }
+        union { struct clip_reply clip;struct gui_message gui; } response;
+        msg=(struct uos_local_message){.data=(uintptr_t)&response,.bytes=sizeof(response),.fd=-1};
+        int64_t n=uos_recvmsg((unsigned)client->socket,&msg);
+        bool ok=n==sizeof(response.clip) && !msg.flags && !strcmp(msg.name,CLIP_NAME) && !response.clip.status;
+        if (ok && !copy) {
+            length=response.clip.bytes;
+            ok=length<GUI_CLIPBOARD_BYTES && (!length || (msg.fd>=0 &&
+                uos_nfd_read((unsigned)msg.fd,text,length)==(int64_t)length &&
+                clip_valid(response.clip.mime,text,length)));
+            if (ok) { text[length]=0;*mime=response.clip.mime; }
+        }
+        if (msg.fd>=0) { (void)uos_nfd_close((unsigned)msg.fd); }
+        if (n==sizeof(response.gui) && !msg.flags && !strcmp(msg.name,GUI_SERVER) &&
+            response.gui.version==GUI_VERSION && response.gui.op==GUI_INPUT) { queue_input(client,response.gui.event);continue; }
+        if (n==sizeof(response.clip)) { return ok; }
+    }
+    return false;
+}
 bool gui_clipboard(struct gui_client *client,char text[GUI_CLIPBOARD_BYTES],bool copy)
 {
-    struct gui_message request={.version=GUI_VERSION,.op=copy ? GUI_CLIPBOARD_SET : GUI_CLIPBOARD_GET};
-    if (copy) { snprintf(request.text,sizeof(request.text),"%s",text); }
-    return send(client,&request,-1) && accepted(client,request.op,copy ? NULL : text);
+    unsigned mime=CLIP_TEXT_UTF8;
+    return gui_clipboard_typed(client,text,&mime,copy) && (copy || !mime || mime==CLIP_TEXT_UTF8);
 }
 void gui_close(struct gui_client *client)
 {
@@ -114,18 +153,22 @@ void gui_close(struct gui_client *client)
     if (*client->path) { (void)uos_remove(client->path,0); }
     *client=(struct gui_client){.socket=-1,.file=-1};
 }
-void gui_text(uint16_t *pixels,unsigned x,unsigned y,const char *text,uint16_t ink)
+void gui_text_span(uint16_t *pixels,unsigned x,unsigned y,const unsigned char *text,size_t length,uint16_t ink)
 {
-    for (;*text && x+8<=GUI_WIDTH && y+8<=GUI_HEIGHT;++text,x+=8) {
-        unsigned ch=(unsigned char)*text;
-        if (ch<32 || ch>126) { ch='?'; }
+    for (size_t at=0;at<length && x+8<=GUI_WIDTH && y+8<=GUI_HEIGHT;x+=8) {
+        size_t next=utf8_next(text,length,at);
+        uint8_t glyph[8];
+        ui_utf8_glyph(text+at,next-at,glyph);
         for (unsigned row=0;row<8;++row) {
             for (unsigned col=0;col<8;++col) {
-                if (font[ch-32][row]&(1u<<col)) { pixels[(y+row)*GUI_WIDTH+x+col]=ink; }
+                if (glyph[row]&(1u<<col)) { pixels[(y+row)*GUI_WIDTH+x+col]=ink; }
             }
         }
+        at=next;
     }
 }
+void gui_text(uint16_t *pixels,unsigned x,unsigned y,const char *text,uint16_t ink)
+{ gui_text_span(pixels,x,y,(const unsigned char *)text,strlen(text),ink); }
 
 void gui_text_scaled(uint16_t *pixels,unsigned x,unsigned y,const char *text,uint16_t ink,unsigned height)
 {

@@ -236,20 +236,37 @@ taskbar restores minimized windows. Title-bar close sends a close event
 to the client. The file browser uses retained pointer targets and
 anti-aliased proportional bitmap text for its path heading. The same
 renderer draws both columns of `ugit gui-diff FILE`.
-The current framebuffer backend paces software redraws by timer.
+The compositor batches client damage and excludes areas hidden by higher
+windows. It processes input between batches and lowers the frame-rate ceiling
+when painting takes longer than half the normal frame interval.
 
 Drag across text in a terminal or the full-screen editor, then press
 `Ctrl+Shift+C` to copy and `Ctrl+Shift+V` to paste. In **Files**, copy the
 current directory or the previewed file's path, and paste a path to open it.
-`clipd set TEXT`, `clipd get`, and `clipd clear` use the same desktop clipboard
-over a local socket. `get` maps an immutable read-only snapshot passed by
-descriptor. The clipboard holds up to 511 bytes and is cleared when the
-desktop closes. Terminal paste converts tabs and newlines to spaces to keep
-pasted text from submitting commands.
+`clipd set TEXT`, `clipd set-path PATH`, `clipd get`, `clipd type`, and
+`clipd clear` use the session clipboard over a local socket. Its types are
+UTF-8 text and absolute file paths. File paths still require filesystem
+access when opened. A read returns an immutable snapshot up to 511 bytes.
+Lock and logout clear the session clipboard. Terminal paste converts tabs
+and newlines to spaces to keep pasted text from submitting commands.
 
 At the shell, `imgview PATH` fits a PNG or uncompressed 24-bit or 32-bit BMP
 to the framebuffer. `imgview -cover PATH` fills the screen and crops as needed.
 The decoder checks PNG chunk CRCs and handles Adam7 interlacing.
+In OurGUI, select a file in **Files** and press Enter, or use **Open document**.
+The viewer loads UTF-8 text, PNG and BMP on a worker. Use the arrows to
+scroll or pan, `+` and `-` to zoom, and Esc to close or cancel. The editor
+preserves UTF-8 on disk and treats a base character with supported combining
+marks as one unit for cursor movement and deletion. The bitmap fallback
+covers a limited set of glyphs and shows a replacement glyph for other text.
+
+Open **Software** in the OurGUI launcher from an administrative desktop.
+Refresh a signed catalog with the existing `pkgrefresh` monitor command.
+Tab switches between catalog and installed results, `s` searches by name,
+and the arrows browse results. Enter opens details or previews the signed
+dependency plan. Use `y` to confirm a change and Esc to cancel.
+In the installed view, `r` previews removal and `b` previews rollback.
+The apply operation revalidates the preview against the catalog and registry.
 
 Open `/dev/ptmx` with `uos_nfd_open` and obtain the slave with
 `UOS_IOCTL_PTY_PEER`. Attach the slave to a program's standard descriptors.

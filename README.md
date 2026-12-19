@@ -28,7 +28,7 @@ VirtIO Ethernet ARP and ICMP echo.
 
 ## What works today
 
-The build produces **167 userland ELF programs**. The kernel exposes
+The build produces **168 userland ELF programs**. The kernel exposes
 **142 syscall IDs (0–141)** and defaults to **8 foreground process slots and 3 supervised service slots**.
 Process and service limits are configurable within available memory. [Application build](scripts/build-apps.ps1) · [Syscall ABI](include/user_abi.h) · [Process limits](include/process.h)
 

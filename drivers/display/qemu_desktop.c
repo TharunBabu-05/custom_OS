@@ -113,7 +113,7 @@ static void desktop_lock(void)
     desktop.pending=CONSOLE_NO_INPUT;desktop.paste_at=desktop.paste_size=0;
     desktop.dragging=desktop.resizing=desktop.selecting=desktop.selection=false;
     desktop.pressed=false;desktop.buttons=0;canvas.head=canvas.count=0;
-    (void)desktop_clip_set(NULL,0);
+    desktop_clip_clear();
     lock.active=true;lock.denied=lock.overflow=false;damage(screen());
 }
 
@@ -887,7 +887,7 @@ static void copy_selection(void)
 {
     if (browser.open && !desktop.control) {
         const char *path=browser.selected[0] ? browser.selected : browser.cwd;
-        (void)desktop_clip_set(path,text_length(path));
+        (void)desktop_clip_set_typed(CLIP_FILE_PATH,path,text_length(path));
         return;
     }
     if (!desktop.selection || desktop.selection_vt!=desktop.focus) { return; }

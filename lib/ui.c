@@ -1,5 +1,6 @@
 
 #include "ui.h"
+#include "utf8.h"
 #include "../drivers/display/font8x8.h"
 
 static int low(int a,int b) { return a<b ? a : b; }
@@ -69,6 +70,29 @@ bool ui_tiles_take(struct ui_tiles *tiles,struct ui_rect bounds,struct ui_rect *
     return false;
 }
 
+unsigned ui_damage_visible(struct ui_damage *list,struct ui_rect bounds,struct ui_rect area,
+                           const struct ui_rect *covers,unsigned count)
+{
+    area=ui_intersect(bounds,area);
+    unsigned visible=0;
+    for (int y=area.y;y<bottom(area);++y) {
+        for (int x=area.x;x<right(area);) {
+            int skip=x,end=right(area);
+            for (unsigned i=0;i<count;++i) {
+                struct ui_rect cover=covers[i];
+                if (y<cover.y || y>=bottom(cover) || right(cover)<=x) { continue; }
+                if (cover.x<=x) { skip=high(skip,right(cover)); }
+                else { end=low(end,cover.x); }
+            }
+            if (skip>x) { x=skip;continue; }
+            visible+=(unsigned)(end-x);
+            ui_damage_add(list,bounds,(struct ui_rect){x,y,end-x,1});
+            x=end;
+        }
+    }
+    return visible;
+}
+
 void ui_damage_add(struct ui_damage *list,struct ui_rect bounds,struct ui_rect area)
 {
     area=ui_intersect(area,bounds);
@@ -114,7 +138,15 @@ void ui_box(const struct ui *ui,struct ui_rect r,uint32_t rgb,unsigned alpha)
 void ui_label(const struct ui *ui,int x,int y,const char *text,unsigned columns)
 {
     char line[96];unsigned i=0;
-    for (;i<columns && i<sizeof(line)-1 && text[i];++i) { line[i]=text[i]; }
+    const unsigned char *p=(const unsigned char *)text;
+    size_t bytes=0;
+    while (bytes<sizeof(line)-1 && p[bytes]) { ++bytes; }
+    while (i<bytes && columns--) {
+        uint32_t code;
+        if (!utf8_decode(p+i,bytes-i,&code)) { break; }
+        size_t next=utf8_next(p,bytes,i);
+        for (;i<next;++i) { line[i]=text[i]; }
+    }
     line[i]=0;
     if (i && y+8>ui->clip.y && y<bottom(ui->clip)) { ui->text(x,y,line); }
 }
@@ -166,12 +198,17 @@ void ui_textbox_draw(const struct ui *ui,struct ui_rect r,struct ui_textbox *box
     size_t n=length(box);
     if (box->caret>n) { box->caret=n; }
     if (box->view>box->caret) { box->view=box->caret; }
-    if (box->caret-box->view>=columns) { box->view=box->caret-columns+1; }
+    const unsigned char *text=(const unsigned char *)box->text;
+    size_t visible=utf8_columns(text,box->view,box->caret);
+    if (visible>=columns) {
+        box->view=utf8_column(text,box->view,box->caret,visible-columns+1);
+        visible=columns-1;
+    }
     ui_box(ui,r,focus ? 0x609bdd : 0x4c657e,255);
     ui_box(ui,(struct ui_rect){r.x+1,r.y+1,r.w-2,r.h-2},0x121d2b,255);
     ui_label(ui,r.x+8,r.y+(r.h-8)/2,box->text+box->view,columns);
     if (focus) {
-        int caret=r.x+8+(int)(box->caret-box->view)*8;
+        int caret=r.x+8+(int)visible*8;
         ui_box(ui,(struct ui_rect){caret,r.y+r.h-6,7,2},0xbadfff,255);
     }
 }
@@ -184,16 +221,19 @@ bool ui_textbox_key(struct ui_textbox *box,int key)
     case 21:box->text[0]=0;box->caret=box->view=0;return true;
     case UI_HOME:box->caret=0;return true;
     case UI_END:box->caret=n;return true;
-    case UI_LEFT:if (box->caret) { --box->caret; }return true;
-    case UI_RIGHT:if (box->caret<n) { ++box->caret; }return true;
+    case UI_LEFT:box->caret=utf8_previous((const unsigned char *)box->text,box->caret);return true;
+    case UI_RIGHT:box->caret=utf8_next((const unsigned char *)box->text,n,box->caret);return true;
     case UI_BACKSPACE:
         if (!box->caret) { return false; }
-        --box->caret;
+        box->caret=utf8_previous((const unsigned char *)box->text,box->caret);
         /* fall through */
-    case UI_DELETE:
+    case UI_DELETE: {
         if (box->caret==n) { return false; }
-        for (size_t i=box->caret;i<n;++i) { box->text[i]=box->text[i+1]; }
+        size_t end=utf8_next((const unsigned char *)box->text,n,box->caret);
+        for (size_t i=box->caret;end<=n;++i,++end) { box->text[i]=box->text[end]; }
+        if (box->view>box->caret) { box->view=box->caret; }
         return true;
+    }
     default:
         if (key<32 || key>=127 || n+1>=box->capacity) { return false; }
         for (size_t i=n+1;i>box->caret;--i) { box->text[i]=box->text[i-1]; }
@@ -296,15 +336,57 @@ static uint16_t blend565(uint16_t base,uint16_t ink,unsigned coverage)
     return (uint16_t)(r<<11|g<<5|b);
 }
 
+static void accent(uint8_t glyph[8],uint32_t mark)
+{
+    if (mark==0x0308) { glyph[0]|=0x24; }
+    else if (mark==0x0301) { glyph[0]|=0x10;glyph[1]|=0x08; }
+    else if (mark==0x0300) { glyph[0]|=0x08;glyph[1]|=0x10; }
+    else if (mark==0x0303) { glyph[0]|=0x34; }
+    else { glyph[0]|=0x18; }
+}
+
+void ui_utf8_glyph(const unsigned char *p,size_t bytes,uint8_t glyph[8])
+{
+    static const uint8_t missing[]={0x7e,0x42,0x5a,0x52,0x4a,0x5a,0x42,0x7e};
+    static const char latin[]="AAAAAA?CEEEEIIIIDNOOOOO?OUUUUY??aaaaaa?ceeeeiiiidnooooo?ouuuuy?y";
+    uint32_t code,mark=0;
+    size_t n=utf8_decode(p,bytes,&code);
+    if (!n) { code=0xfffd; }
+    if (code>=0xc0 && code<=0xff && latin[code-0xc0]!='?') {
+        unsigned accent_index=(code>=0xe0 ? code-0xe0 : code-0xc0);
+        static const uint16_t marks[]={0x0300,0x0301,0x0302,0x0303,0x0308,0x030a};
+        mark=accent_index<6 ? marks[accent_index] : accent_index==17 ? 0x0303 :
+            accent_index>=8 && accent_index<=11 ? marks[accent_index==11 ? 4 : accent_index-8] :
+            accent_index>=12 && accent_index<=15 ? marks[accent_index==15 ? 4 : accent_index-12] :
+            accent_index>=18 && accent_index<=22 ? marks[accent_index==22 ? 4 : accent_index-18] :
+            accent_index>=25 && accent_index<=28 ? marks[accent_index==28 ? 4 : accent_index-25] : 0;
+        code=(unsigned char)latin[code-0xc0];
+    }
+    if (code=='\t') { code=' '; }
+    const uint8_t *base=code>=32 && code<=126 ? font[code-32] : missing;
+    for (unsigned row=0;row<8;++row) { glyph[row]=base[row]; }
+    if (mark) { accent(glyph,mark); }
+    while (n && n<bytes) {
+        size_t next=utf8_decode(p+n,bytes-n,&mark);
+        if (!next || !utf8_mark(mark)) { break; }
+        accent(glyph,mark);n+=next;
+    }
+}
+
 void ui_text565(uint16_t *pixels,unsigned width,unsigned height,unsigned stride,
                 unsigned x,unsigned y,const char *text,uint16_t ink,unsigned size)
 {
     if (!pixels || !text || (size!=8 && size!=16 && size!=32) || stride<width || x>=width || y>=height ||
         height>SIZE_MAX/stride) { return; }
     unsigned dx=size==32 ? 2 : 1,dy=size/8;
-    for (;*text && x<width;++text) {
-        unsigned ch=(unsigned char)*text;
-        const uint8_t *glyph=font[(ch<32 || ch>126 ? '?' : ch)-32];
+    const unsigned char *p=(const unsigned char *)text;
+    size_t length=0;
+    while (p[length]) { ++length; }
+    for (size_t at=0;at<length && x<width;) {
+        size_t next=utf8_next(p,length,at);
+        uint8_t glyph[8];
+        ui_utf8_glyph(p+at,next-at,glyph);
+        at=next;
         unsigned mask=0;
         for (unsigned row=0;row<8;++row) { mask|=glyph[row]; }
         unsigned left=0,right=0;

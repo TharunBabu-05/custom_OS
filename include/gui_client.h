@@ -25,9 +25,11 @@ struct gui_client {
 bool gui_open(struct gui_client *,const char *title);
 bool gui_present(struct gui_client *,struct ui_rect damage);
 bool gui_next(struct gui_client *,struct canvas_input *,unsigned timeout_ms);
+bool gui_clipboard_typed(struct gui_client *,char text[GUI_CLIPBOARD_BYTES],unsigned *mime,bool copy);
 bool gui_clipboard(struct gui_client *,char text[GUI_CLIPBOARD_BYTES],bool copy);
 void gui_close(struct gui_client *);
 void gui_text(uint16_t *pixels,unsigned x,unsigned y,const char *text,uint16_t ink);
+void gui_text_span(uint16_t *,unsigned,unsigned,const unsigned char *,size_t,uint16_t);
 void gui_text_scaled(uint16_t *pixels,unsigned x,unsigned y,const char *text,uint16_t ink,unsigned height);
 bool gui_file_dialog(struct gui_client *,bool save,char path[256]);
 #endif

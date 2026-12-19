@@ -1703,7 +1703,7 @@ int proc_run(const char *const *paths,unsigned count,unsigned repeat,const struc
     for (unsigned i=0;i<VT_COUNT;++i) {
         if (proc_desktop_masters[i]) { local_socket_close(proc_desktop_masters[i]);proc_desktop_masters[i]=0; }
     }
-    if (proc_desktop_session) { (void)desktop_clip_set(NULL,0); }
+    if (proc_desktop_session) { desktop_clip_clear(); }
     struct page_stats after=pages_stats();struct heap_stats final=heap_get_stats();
     /* Charge heap, service, network and storage pages to their own lifetimes. All
      * foreground process pages and private descriptors must be released. */
@@ -1775,7 +1775,7 @@ int process_shell_desktop_as(const struct uos_credentials *credentials)
     const char *paths[VT_COUNT]={"/boot/SHELL.ELF","/boot/SHELL.ELF","/boot/SHELL.ELF","/boot/SHELL.ELF"};
     struct app_args args;
     if (!app_args_parse("/boot/SHELL.ELF --stream",&args)) { return 2; }
-    (void)desktop_clip_set(NULL,0);
+    desktop_clip_clear();
     desktop_credentials=credentials;
     proc_desktop_session=true;
     int result=proc_run(paths,VT_COUNT,1,&args,true,0,false);

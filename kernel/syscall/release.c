@@ -43,10 +43,24 @@ static int64_t release_call(struct process *p,uint64_t op,uint64_t req_addr,uint
         proc_user_copy(p,out_addr,&info,sizeof(info),true);
         return 0;
     }
-    if (op<UOS_REL_TRUST_CLEAR || op>UOS_REL_OS_RECOVER || !req_addr) { return UOS_ERROR; }
+    if (op<UOS_REL_TRUST_CLEAR || op>UOS_REL_PKG_ROLLBACK || !req_addr) { return UOS_ERROR; }
     struct uos_release_request req;
     if (!proc_user_range(p,req_addr,sizeof(req),false)) { return UOS_EFAULT; }
     proc_user_copy(p,req_addr,&req,sizeof(req),false);
+    if (op>=UOS_REL_PKG_AVAILABLE) {
+        bool report=op<=UOS_REL_PKG_PREVIEW;
+        if (report && (out_bytes!=sizeof(struct uos_pkg_report) ||
+            !proc_user_range(p,out_addr,out_bytes,true))) { return UOS_EFAULT; }
+        if (!report && (out_addr || out_bytes)) { return UOS_ERROR; }
+        if (op>=UOS_REL_PKG_APPLY && req.cut_step!=1) { return UOS_EACCES; }
+        char name[sizeof(req.target)],version[sizeof(req.version)];
+        if (!copy_bounded_str(req.target,sizeof(req.target),name) ||
+            !copy_bounded_str(req.version,sizeof(req.version),version)) { return UOS_ERROR; }
+        struct uos_pkg_report output={0};
+        enum fs_result result=package_ui((unsigned)op,req.flags,name,version,req.pin,&output);
+        if (report && result==FS_OK) { proc_user_copy(p,out_addr,&output,sizeof(output),true); }
+        return result==FS_OK ? 0 : release_error(result);
+    }
     if (op==UOS_REL_OS_STATUS && !out_addr) { return UOS_EFAULT; }
     if (out_addr && (op<UOS_REL_OS_STATUS || out_bytes!=sizeof(struct uos_release_status) ||
                      !proc_user_range(p,out_addr,out_bytes,true))) { return UOS_EFAULT; }
