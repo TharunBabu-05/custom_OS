@@ -17,6 +17,7 @@ struct record {
 struct database { char magic[8];struct record records[ACCOUNT_LIMIT]; };
 _Static_assert(sizeof(struct record)==88,"account database record layout");
 static uint64_t next_attempt;
+static const char homes[]="/data/home";
 static bool same(const char *a,const char *b)
 { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
 
@@ -94,8 +95,72 @@ bool accounts_lookup(const char *username,struct uos_credentials *out)
     crypto_wipe(&db,sizeof(db));return found;
 }
 
+static void home_path(char *out,const char *name)
+{
+    memcpy(out,homes,sizeof(homes)-1);
+    out+=sizeof(homes)-1;*out++='/';
+    while (*name) { *out++=*name++; }
+    *out=0;
+}
+
+static bool private_home(const char *home,unsigned uid,unsigned gid)
+{
+    struct fs_metadata metadata;
+    return vfs_metadata(home,&metadata)==FS_OK &&
+        (metadata.mode&(FS_MODE_TYPE|0777))==(FS_MODE_DIR|0700) && metadata.uid==uid && metadata.gid==gid;
+}
+
+bool accounts_home(unsigned uid,unsigned gid,char *home)
+{
+    if (!uid || !vfs_data_ownership()) { return false; }
+    struct database db;
+    bool ok=false;
+    if (load(&db,false)) {
+        for (unsigned i=0;i<ACCOUNT_LIMIT;++i) {
+            const struct record *r=&db.records[i];
+            if (r->uid!=uid || r->gid!=gid) { continue; }
+            home_path(home,r->name);
+            unsigned prev_uid,prev_gid;
+            fs_get_identity(&prev_uid,&prev_gid);vfs_identity(0,0);
+            ok=private_home(home,uid,gid);
+            vfs_identity(prev_uid,prev_gid);
+            break;
+        }
+    }
+    crypto_wipe(&db,sizeof(db));
+    return ok;
+}
+
+static bool create_home(const char *name,unsigned uid,unsigned gid)
+{
+    char home[RAMFS_PATH_MAX];
+    if (!vfs_data_ownership()) { return false; }
+    enum fs_result result=vfs_mkdir(homes);
+    if (result==FS_OK && vfs_chmod(homes,0755)!=FS_OK) { return false; }
+    struct fs_metadata parent;
+    if ((result!=FS_OK && result!=FS_EXISTS) || vfs_metadata(homes,&parent)!=FS_OK ||
+        parent.uid || (parent.mode&(FS_MODE_TYPE|0777))!=(FS_MODE_DIR|0755)) { return false; }
+    home_path(home,name);
+    result=vfs_mkdir(home);
+    if (result==FS_EXISTS) { return private_home(home,uid,gid); }
+    if (result!=FS_OK) { return false; }
+    if (vfs_chmod(home,0700)==FS_OK && vfs_chown(home,uid,gid)==FS_OK && private_home(home,uid,gid)) { return true; }
+    (void)vfs_remove(home,true);
+    return false;
+}
+
 bool accounts_command(const char *line)
 {
+    static const char provision[]="accounthome ";
+    unsigned prefix=0;
+    while (provision[prefix] && line[prefix]==provision[prefix]) { ++prefix; }
+    if (!provision[prefix]) {
+        const char *name=line+sizeof(provision)-1;
+        struct uos_credentials account;
+        bool ok=accounts_lookup(name,&account) && create_home(name,account.uid,account.gid) && vfs_data_sync()==FS_OK;
+        console_write(ok ? "Account home ready.\n" : "Account home unavailable.\n");
+        return true;
+    }
     const char *verb="accountadd",*end=line;
     while (*verb && *verb==*end) { ++verb;++end; }
     if (*verb || (*end && *end!=' ')) { return false; }
@@ -134,7 +199,8 @@ bool accounts_command(const char *line)
             for (unsigned i=0;name[i];++i) { slot->name[i]=name[i]; }
             slot->uid=uid;slot->gid=gid;slot->capabilities=capabilities;
             vfs_account_edit(true);
-            ok=vfs_write(path,&db,sizeof(db))==FS_OK && vfs_data_sync()==FS_OK;
+            ok=(!vfs_data_ownership() || create_home(name,uid,gid)) &&
+                vfs_write(path,&db,sizeof(db))==FS_OK && vfs_data_sync()==FS_OK;
             vfs_account_edit(false);
         }
     }

@@ -30,7 +30,7 @@ static void hex(const unsigned char bytes[32])
 static const char *kind(unsigned n)
 {
     static const char *const names[]={"unknown","login","syscall-filter","capability",
-        "firewall","signature","lost","boot"};
+        "firewall","signature","lost","boot","service","trust-rotation"};
     return n<sizeof(names)/sizeof(*names)?names[n]:names[0];
 }
 

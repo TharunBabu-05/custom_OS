@@ -290,9 +290,10 @@ struct supervised_service {
     char cwd[RAMFS_PATH_MAX],name[SERVICE_NAME_MAX+1],dependency[SERVICE_NAME_MAX+1];
     struct uos_fault_info last;
     uint64_t retry_at,launches,restarts;
+    uint64_t interval,next_run,budget;
     uint64_t roll_owner,roll_deadline;
     unsigned roll_port,roll_state;
-    unsigned retries_left,retry_limit,permissions,uid,gid,page_limit;
+    unsigned retries_left,retry_limit,permissions,uid,gid,page_limit,bind_port;
     struct tcp_binding binding;
     bool enabled,cleanup_failed,dependency_wait;
 };

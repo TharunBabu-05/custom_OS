@@ -58,6 +58,17 @@ unsigned proc_syscall_rule(const uint8_t *rules,const struct exception_frame *f)
     return rules && f->vector==8 && f->esr==UINT64_C(0x56000000) && f->x[8]<=UOS_SYS_LAST ? rules[f->x[8]] : 0;
 }
 
+static void account_environment(struct process *p)
+{
+    proc_copy(p->cwd,"/",2);
+    app_env_init(&p->environment);
+    char home[RAMFS_PATH_MAX];
+    if (accounts_home(p->uid,p->gid,home)) {
+        proc_copy(p->cwd,home,proc_length(home)+1);
+        (void)app_env_set(&p->environment,"HOME",home);
+    }
+}
+
 static int64_t assume_account(struct process *p,uint64_t address)
 {
     if (p!=proc_address_space(p) || p->uid || p->namespaces.ipc || p->namespaces.mount ||
@@ -82,8 +93,7 @@ static int64_t assume_account(struct process *p,uint64_t address)
     for (unsigned i=3;i<UOS_NUMBERED_FD_MAX;++i) { proc_numbered_close(p,i); }
     proc_close_process_files(p->owner);proc_close_sockets(p->owner);proc_ipc_discard(p);keyring_drop(p->owner);
     p->uid=account.uid;p->gid=account.gid;p->file_mask=077;
-    proc_copy(p->cwd,"/",2);
-    app_env_init(&p->environment);
+    account_environment(p);
     return 0;
 }
 
@@ -117,8 +127,7 @@ static int64_t credential_call(struct process *p,uint64_t action,uint64_t addres
     p->numbered[2]=(struct numbered_fd){.kind=FD_CONSOLE};
     keyring_drop(p->owner);
     p->uid=result.uid;p->gid=result.gid;p->file_mask=077;
-    proc_copy(p->cwd,"/",2);
-    app_env_init(&p->environment);
+    account_environment(p);
     return 0;
 }
 

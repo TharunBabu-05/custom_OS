@@ -912,8 +912,10 @@ def rotation_suite(archive, kernel, qemu):
                 subprocess.run([openssl, "genpkey", "-algorithm", "EC", "-pkeyopt",
                                 "ec_paramgen_curve:prime256v1", "-out", str(key)],
                                check=True, capture_output=True)
-            rotation, pin1, pin2 = repo["build_rotation"](*keys, 1, True, openssl)
+            rotation, pin1, pin2 = repo["build_rotation"](*keys, 1, False, openssl)
             exchange.add_file(b"ROTATE  SIG", rotation)
+            retirement, _, _ = repo["build_rotation"](*keys, 2, True, openssl)
+            exchange.add_file(b"RETIRE  SIG", retirement)
             config_path = fixture / "CONFIG.TXT"
             for sequence, signer, name in ((2, keys[0], b"OLD2    ORB"), (3, keys[1], b"NEW3    ORB"),
                                            (4, keys[0], b"STALE4  ORB")):
@@ -940,10 +942,19 @@ def rotation_suite(archive, kernel, qemu):
             check(g, 4, "state=trial active=A .*pending=B attempts=0")
             g.expect("oscommit boot", "state=steady active=B active_seq=2", 90)
             g.poweroff()
-        with ReleaseGuest(qemu, kernel, disk, 0, work / "03-rotate-and-cut.log") as g:
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "03-stage-and-cut.log") as g:
             check(g, 4, "state=steady active=B active_seq=2")
             g.expect("exchange on", "FAT32 file writes enabled")
-            g.expect("pkgrotate /exchange/ROTATE.SIG", "Package signing key rotated epoch=1")
+            g.expect("pkgrotate stage /exchange/ROTATE.SIG", "Package rotation staged")
+            g.expect("pkgrotate status", "Rotation staged epoch=1 action=overlap")
+            g.process.kill()
+        with ReleaseGuest(qemu, kernel, disk, 0, work / "03-rotate-and-cut.log") as g:
+            check(g, 4, "state=steady active=B active_seq=2")
+            g.expect("pkgtrust list", pin1)
+            g.wait("Trust store epoch=0 persisted=yes")
+            g.expect("pkgrotate status", "Rotation staged epoch=1 action=overlap")
+            g.expect("pkgrotate commit", "Package signing key rotated epoch=1")
+            g.expect("exchange on", "FAT32 file writes enabled")
             g.expect("osupgrade boot /exchange/NEW3.ORB cut 35", "OS installer failed: storage I/O error", 90)
             g.expect("osstatus", "state=staging active=B active_seq=2")
             g.process.kill()
@@ -963,9 +974,16 @@ def rotation_suite(archive, kernel, qemu):
         with ReleaseGuest(qemu, kernel, disk, 0, work / "06-stale-signer.log") as g:
             check(g, 1, "state=steady active=A active_seq=3")
             g.expect("exchange on", "FAT32 file writes enabled")
+            g.expect("pkgrotate stage /exchange/RETIRE.SIG", "Package rotation staged")
+            g.expect("pkgrotate commit", "Package signing key rotated epoch=2")
             g.expect("osupgrade boot /exchange/STALE4.ORB", "OS installer failed: file access mode denied")
             g.expect("osstatus", "state=steady active=A active_seq=3")
             g.expect("cat /data/acceptance.txt", r"^ouros-release-acceptance-sentinel\s*$")
+            g.monitor_app("appexec /boot/AUDITD.ELF verify", "PASS: audit chain")
+            g.send("appexec /boot/AUDITD.ELF dump")
+            for argument in ("101", "102", "201", "203"):
+                g.wait(rf"(trust-rotation|unknown) uid=0 .*argument={argument}\b")
+            g.wait("App resources restored")
             g.poweroff()
     print(f"PASS: K1 commit, persisted K2 rotation, interrupted staging recovery, K2 commit and stale K1 rejection. Logs: {work}")
 

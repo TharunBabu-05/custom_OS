@@ -85,6 +85,8 @@ This plan follows [tasks 166–210](next-45-tasks-166-210.md). The current Pi 5 
 | 249 | Schedule local maintenance with bounded runtime and cleanup. | Run scrub, backup and log rotation from a simple schedule. A slow or failing job exits within its budget and does not block user sessions. |
 | 250 | Add a privacy-conscious support bundle export. | Export versioned device, service and trace summaries. Fixture passwords, private keys and sensitive environment values are omitted, and the bundle can be read from another machine. |
 
+[Local operations guide](local-operations.md)
+
 ## Batch 51 · Architecture parity and VM management
 
 | ID | Update or feature | Acceptance |

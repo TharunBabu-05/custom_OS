@@ -9,6 +9,7 @@
 #include "console.h"
 #include "heap.h"
 #include "user_abi.h"
+#include "accounts.h"
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
 static void space(const char **p) { while (**p==' ') { ++*p; } }
 static int word(const char **p,char *out,size_t capacity)
@@ -67,6 +68,18 @@ static bool service_parse(const char *p,struct service_spec *row)
     if (take_option(&p,'m')) {
         char mask[3];
         if (word(&p,mask,sizeof(mask))!=1 || !app_args_uint(mask,UOS_POLICY_ALL,&row->limits.permissions)) { return false; }
+    }
+    if (take_option(&p,'u')) {
+        char name[UOS_ACCOUNT_NAME];
+        struct uos_credentials account;
+        if (!row->named || word(&p,name,sizeof(name))!=1 || !accounts_lookup(name,&account)) { return false; }
+        row->limits.uid=account.uid;row->limits.gid=account.gid;
+        row->limits.permissions&=account.capabilities;
+    }
+    if (take_option(&p,'p')) {
+        char port[6];
+        if (word(&p,port,sizeof(port))!=1 || !app_args_uint(port,65535,&row->limits.bind_port) ||
+            !row->limits.bind_port || !(row->limits.permissions&UOS_ALLOW_NETWORK)) { return false; }
     }
     if (take_option(&p,'r')) {
         char retries[4];
@@ -201,6 +214,17 @@ static void service_command(const char *p)
         console_write(service_start(&row) ? "Service started.\n" : "Service start refused.\n");
         return;
     }
+    if (same(action,"sched")) {
+        char period[6],budget[6];
+        unsigned seconds,limit;
+        struct service_spec row={0};
+        if (word(&p,period,sizeof(period))!=1 || word(&p,budget,sizeof(budget))!=1 ||
+            !app_args_uint(period,86400,&seconds) || !app_args_uint(budget,300,&limit) ||
+            !seconds || !limit || limit>seconds || !service_parse(p,&row) || !row.named) { goto usage; }
+        row.limits.interval_seconds=seconds;row.limits.budget_seconds=limit;
+        console_write(service_start(&row) ? "Maintenance service scheduled.\n" : "Maintenance schedule refused.\n");
+        return;
+    }
     if (same(action,"boot")) {
         char path[RAMFS_PATH_MAX],canonical[RAMFS_PATH_MAX];
         bool directory;
@@ -216,6 +240,7 @@ static void service_command(const char *p)
     if (*p || have_name<0) { goto usage; }
     const char *target=have_name ? name : NULL;
     if (same(action,"list") && !target) { process_service_list();return; }
+    if (same(action,"matrix") && !target) { process_service_matrix();return; }
     if (same(action,"status")) { process_service_info(target);return; }
     if (same(action,"stop")) { process_service_stop(target);process_service_info(target);return; }
     if (same(action,"forget")) {
@@ -230,7 +255,9 @@ usage:
     console_write("Usage: svc | svc list | svc status|stop|restart|forget [NAME]\n"
                   "       svc boot /PATH\n"
                   "       svc roll OLD CANDIDATE PORT ELF [arguments]\n"
-                  "       svc start [-n NAME [-d DEPENDENCY]] [-m MASK] [-r RETRIES] [-b primary|secondary ADDRESS] ELF [arguments]\n");
+                  "       svc matrix\n"
+                  "       svc sched INTERVAL_SECONDS BUDGET_SECONDS -n NAME [options] ELF [arguments]\n"
+                  "       svc start [-n NAME [-d DEPENDENCY]] [-m MASK] [-u ACCOUNT] [-p TCP_PORT] [-r RETRIES] [-b primary|secondary ADDRESS] ELF [arguments]\n");
 }
 static void capacity_command(const char *arguments)
 {

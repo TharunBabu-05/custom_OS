@@ -1,4 +1,5 @@
 #include "process_internal.h"
+#include "accounts.h"
 
 static void service_disable(struct supervised_service *s);
 static const struct uos_credentials *desktop_credentials;
@@ -574,6 +575,8 @@ static bool service_load(struct supervised_service *s)
         s->task->permissions=s->permissions;
         s->task->listen_binding=s->binding;
         s->task->uid=s->uid;s->task->gid=s->gid;
+        if (s->uid) { s->task->file_mask=077; }
+        if (s->budget) { s->task->deadline=timer_ticks()+s->budget; }
         proc_set_status(s->task,READY);
         ++s->launches;
         record_event(s->task,UOS_PROCESS_EVENT_START,0);
@@ -610,7 +613,7 @@ static void service_stop_dependents(const struct supervised_service *s,bool wait
 
 static void service_disable(struct supervised_service *s)
 {
-    s->enabled=false;s->dependency_wait=false;
+    s->enabled=false;s->dependency_wait=false;s->next_run=0;
     service_stop_dependents(s,false);
     if (s->task) {
         if (proc_live(s->task)) {
@@ -627,9 +630,21 @@ static bool service_restart(struct supervised_service *s)
         s->retries_left=s->retry_limit;
         ++s->restarts;
         proc_service_tick=UINT64_MAX;
-        s->enabled=service_load(s);
+        if (s->interval) { s->next_run=timer_ticks();s->enabled=true; }
+        else { s->enabled=service_load(s); }
     }
     return s->enabled;
+}
+
+static void scheduled_service(struct supervised_service *s,uint64_t now)
+{
+    if (proc_live(s->task)) { return; }
+    if (s->task) { service_collect(s); }
+    if (!irq_timer_running() || s->cleanup_failed) { service_disable(s);return; }
+    if ((int64_t)(now-s->next_run)<0) { return; }
+    /* A missed interval does not generate a burst of overdue jobs. */
+    s->next_run=now+s->interval;
+    (void)service_load(s);
 }
 
 void proc_service_refresh(uint64_t now)
@@ -649,6 +664,7 @@ void proc_service_refresh(uint64_t now)
     }
     for (struct supervised_service *s=proc_services;s;s=s->next) {
         if (!s->enabled) { continue; }
+        if (s->interval) { scheduled_service(s,now);continue; }
         if (s->roll_state==1) {
             if (proc_live(s->task) && tcp_publish_listener(proc_numbered_owner(s->task->owner),
                     s->roll_owner,(uint16_t)s->roll_port,proc_ticks_ms(now,timer_frequency()))) {
@@ -1189,6 +1205,9 @@ bool process_service_start_limited(const struct app_args *args,const char *name,
     if (!name) { name="default"; }
     size_t bytes=proc_length(name);
     if (!app_args_valid(args) || !bytes || bytes>SERVICE_NAME_MAX || !limits || limits->permissions>UOS_POLICY_ALL ||
+        limits->bind_port>65535 || (limits->bind_port && !(limits->permissions&UOS_ALLOW_NETWORK)) ||
+        (limits->interval_seconds && (dependency || !limits->budget_seconds ||
+         limits->budget_seconds>limits->interval_seconds || limits->interval_seconds>86400)) ||
         !service_dependency_live(dependency)) { return false; }
     for (size_t i=0;i<bytes;++i) {
         char c=name[i];
@@ -1237,9 +1256,14 @@ bool process_service_start_limited(const struct app_args *args,const char *name,
     s->retries_left=s->retry_limit;
     s->permissions=limits->permissions;
     s->binding=limits->binding;
-    s->uid=limits->uid;s->gid=limits->gid;s->page_limit=limits->pages;
+    s->uid=limits->uid;s->gid=limits->gid;s->page_limit=limits->pages;s->bind_port=limits->bind_port;
     proc_service_tick=UINT64_MAX;
-    s->enabled=service_load(s);
+    if (limits->interval_seconds) {
+        uint64_t hz=timer_frequency();
+        s->interval=hz*limits->interval_seconds;
+        s->budget=hz*limits->budget_seconds;
+        s->next_run=timer_ticks();s->enabled=true;
+    } else { s->enabled=service_load(s); }
     irq_restore(flags);
     return s->enabled;
 }
@@ -1260,7 +1284,12 @@ int64_t proc_service_listen(struct process *p,uint64_t owner,unsigned port,bool 
     uint64_t predecessor=0;
     if (p->slot>=SERVICE_SLOT_BASE) {
         for (const struct supervised_service *s=proc_services;s;s=s->next) {
-            if (s->task!=p || s->roll_state!=1) { continue; }
+            if (s->task!=p) { continue; }
+            if (s->bind_port && port!=s->bind_port) {
+                audit_record(UOS_AUDIT_SERVICE,process_pid(p),p->uid,(UINT64_C(1)<<32)|port);
+                return UOS_EACCES;
+            }
+            if (s->roll_state!=1) { break; }
             if (v6 || owner!=proc_numbered_owner(p->owner) || port!=s->roll_port) { return UOS_EACCES; }
             predecessor=s->roll_owner;
             break;
@@ -1272,9 +1301,9 @@ int64_t proc_service_listen(struct process *p,uint64_t owner,unsigned port,bool 
 bool process_service_roll(const char *old,const char *candidate,unsigned port,const struct app_args *args)
 {
     const struct supervised_service *s=service_find(old);
-    if (!s || !s->enabled || !proc_live(s->task) || !port || port>65535) { return false; }
+    if (!s || s->interval || !s->enabled || !proc_live(s->task) || !port || port>65535) { return false; }
     const struct process_service_limits limits={.uid=s->uid,.gid=s->gid,.pages=s->page_limit,
-        .retries=s->retry_limit,.custom_retries=true,.permissions=s->permissions,.binding=s->binding};
+        .retries=s->retry_limit,.custom_retries=true,.permissions=s->permissions,.binding=s->binding,.bind_port=s->bind_port};
     const uint64_t owner=proc_numbered_owner(s->task->owner);
     if (!process_service_start_limited(args,candidate,s->dependency,&limits)) { return false; }
     struct supervised_service *next=service_find(candidate);
@@ -1297,7 +1326,11 @@ bool process_service_restart(const char *name)
 
 const char *process_desktop_service_request(unsigned vt,const char *name,bool restart)
 {
-    if (process_desktop_uid(vt)) { return "Administrator required"; }
+    unsigned uid=process_desktop_uid(vt);
+    if (uid) {
+        audit_record(UOS_AUDIT_SERVICE,0,uid,(UINT64_C(2)<<32)|restart);
+        return "Administrator required";
+    }
     if (desktop_service.pending) { return "Service action already queued"; }
     if (!service_find(name)) { return "Service unavailable"; }
     proc_copy(desktop_service.name,name,proc_length(name)+1);
@@ -1384,6 +1417,10 @@ static void service_print(const struct supervised_service *s,bool named)
     }
     console_write(" retry_budget=");console_u64(s->retry_limit);
     console_write(" retries_left=");console_u64(s->retries_left);
+    if (s->interval) {
+        console_write(" interval_seconds=");console_u64(s->interval/timer_frequency());
+        console_write(" budget_seconds=");console_u64(s->budget/timer_frequency());
+    }
     console_write("\n");
 }
 
@@ -1399,6 +1436,33 @@ void process_service_list(void)
 {
     for (const struct supervised_service *s=proc_services;s;s=s->next) { service_print(s,true); }
     if (!proc_services) { console_write("No configured services.\n"); }
+}
+
+void process_service_matrix(void)
+{
+    console_write("Service privilege matrix v1\n");
+    for (const struct supervised_service *s=proc_services;s;s=s->next) {
+        console_write(s->name);console_write(" uid=");console_u64(s->uid);
+        console_write(" gid=");console_u64(s->gid);
+        console_write(" permissions=");console_u64(s->permissions);
+        console_write(" tcp_bind=");console_u64(s->bind_port);
+        console_write(" interface=");console_u64(s->binding.family ? s->binding.interface : 0);
+        console_write(" family=");console_u64(s->binding.family);
+        console_write(" umask=");console_write(s->uid ? "077\n" : "000\n");
+    }
+}
+
+struct service_summary process_service_summary(void)
+{
+    struct service_summary summary={0};
+    for (const struct supervised_service *s=proc_services;s;s=s->next) {
+        ++summary.configured;
+        summary.active+=proc_live(s->task);
+        summary.failed+=s->last.code!=0;
+        summary.scheduled+=s->interval!=0;
+        summary.restricted+=s->uid!=0 || s->permissions!=UOS_POLICY_ALL || s->bind_port!=0;
+    }
+    return summary;
 }
 
 void process_service_step(void)
@@ -1543,6 +1607,11 @@ int proc_run(const char *const *paths,unsigned count,unsigned repeat,const struc
                 p->uid=desktop_credentials->uid;p->gid=desktop_credentials->gid;
                 p->permissions&=desktop_credentials->capabilities;p->file_mask=077;
                 if (!user_vm_restrict(&p->vm,p->asid)) { loaded=false;break; }
+                char home[RAMFS_PATH_MAX];
+                if (accounts_home(p->uid,p->gid,home)) {
+                    proc_copy(p->cwd,home,proc_length(home)+1);
+                    (void)app_env_set(&p->environment,"HOME",home);
+                }
             }
             uint64_t pair[2];
             if (local_socket_pty(p->owner,pair)) { loaded=false;break; }

@@ -1,4 +1,5 @@
 #include "process_internal.h"
+#include "maintenance.h"
 
 /* Services also run from the monitor and keep their waits across sessions. */
 struct deadline_queue proc_foreground_waits,service_waits;
@@ -458,6 +459,7 @@ void proc_refresh(void)
     if (!proc_service_slice) { expire_waits(&proc_foreground_waits,now); }
     expire_waits(&service_waits,now);
     proc_service_refresh(now);
+    maintenance_poll(now);
     if (!proc_service_slice) { proc_terminal_deadlines(timer_ticks()); }
 }
 

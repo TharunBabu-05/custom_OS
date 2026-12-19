@@ -15,6 +15,7 @@
 #include "trust_time.h"
 #include "vfs.h"
 #include "namespace.h"
+#include "security_audit.h"
 
 enum { NAMES=PACKAGE_NAME_BYTES, VERSIONS=PACKAGE_VERSION_BYTES, PATHS=PACKAGE_PATH_BYTES,
        FILES=PACKAGE_FILES, DEPS=PACKAGE_DEPS, ACTIVE=4, CATALOG=PACKAGE_RELEASES,
@@ -41,7 +42,7 @@ static const char root[]="/data/.pkg", index_path[]="/data/.pkg/index",
                   trust_path[]="/data/.pkg/trust", catalog_path[]="/data/.pkg/catalog",
                   next_index[]="/data/.pkg/index.next",
                   rollback_path[]="/data/.pkg/rollback",
-                  next_rollback[]="/data/.pkg/rollback.next";
+                  next_rollback[]="/data/.pkg/rollback.next",rotation_path[]="/data/.pkg/rotation";
 struct rollback_table {
     char magic[8];
     struct release prev[ACTIVE];
@@ -1321,65 +1322,130 @@ enum fs_result package_trust_update(unsigned op,const unsigned char pin[32])
     crypto_wipe(old_anchors,sizeof(old_anchors));
     return r;
 }
-enum fs_result package_rotate_bytes(const unsigned char *raw,size_t bytes)
+struct rotation {
+    uint32_t sequence;
+    unsigned old_index,new_index;
+    unsigned char new_pin[32];
+    bool retire;
+};
+
+static enum fs_result verify_rotation(const unsigned char *raw,size_t bytes,struct rotation *rotation)
 {
     enum fs_result r=ensure_trust_loaded();
-    if (r!=FS_OK) { return r; }
-    r=data_writable_volume(NULL);
     if (r!=FS_OK) { return r; }
     uint32_t seq=0,flags=0;
     if (!package_rotate_format_valid(raw,bytes,&seq,&flags)) { return FS_CORRUPT; }
     if (seq<=trust_epoch) { return FS_ACCESS; }
     const unsigned char *old_key=raw+PACKAGE_ROTATE_HEADER,*new_key=raw+PACKAGE_ROTATE_HEADER+64;
     const unsigned char *old_sig=raw+PACKAGE_ROTATE_BODY,*new_sig=raw+PACKAGE_ROTATE_BODY+64;
-    unsigned char old_pin[32],new_pin[32],body_hash[32];
+    unsigned char old_pin[32],body_hash[32];
     digest(old_key,64,old_pin);
-    digest(new_key,64,new_pin);
+    digest(new_key,64,rotation->new_pin);
+    if (crypto_equal(old_pin,rotation->new_pin,32)) { return FS_CORRUPT; }
     unsigned old_idx=anchor_index(old_pin);
     if (old_idx==anchor_count) { return FS_ACCESS; }
     digest(raw,PACKAGE_ROTATE_BODY,body_hash);
     if (!ecdsa_p256_verify(old_key,body_hash,old_sig,old_sig+32) ||
         !ecdsa_p256_verify(new_key,body_hash,new_sig,new_sig+32)) { return FS_CORRUPT; }
     bool retire=(flags&PACKAGE_ROTATE_RETIRE_OLD)!=0;
-    unsigned new_idx=anchor_index(new_pin);
+    unsigned new_idx=anchor_index(rotation->new_pin);
     if (!retire && new_idx==anchor_count && anchor_count==TRUST_PINS) { return FS_NO_NODES; }
+    rotation->sequence=seq;rotation->old_index=old_idx;rotation->new_index=new_idx;rotation->retire=retire;
+    return FS_OK;
+}
+
+enum fs_result package_rotate_bytes(const unsigned char *raw,size_t bytes)
+{
+    struct rotation rotation;
+    enum fs_result r=data_writable_volume(NULL);
+    if (r==FS_OK) { r=verify_rotation(raw,bytes,&rotation); }
+    if (r!=FS_OK) { return r; }
+    unsigned old_idx=rotation.old_index,new_idx=rotation.new_index;
     unsigned char prev_anchors[TRUST_PINS][32];
     copy(prev_anchors,anchors,sizeof(anchors));
     unsigned prev_count=anchor_count;
     uint64_t prev_epoch=trust_epoch;
-    if (retire) {
+    if (rotation.retire) {
         if (new_idx==anchor_count) {
-            copy(anchors[old_idx],new_pin,32);
+            copy(anchors[old_idx],rotation.new_pin,32);
         } else {
             --anchor_count;
             if (old_idx!=anchor_count) { copy(anchors[old_idx],anchors[anchor_count],32); }
             crypto_wipe(anchors[anchor_count],32);
         }
     } else if (new_idx==anchor_count) {
-        copy(anchors[anchor_count++],new_pin,32);
+        copy(anchors[anchor_count++],rotation.new_pin,32);
     }
-    trust_epoch=seq;
+    trust_epoch=rotation.sequence;
     r=save_trust_store();
     if (r!=FS_OK) {
         copy(anchors,prev_anchors,sizeof(anchors));
         anchor_count=prev_count;
         trust_epoch=prev_epoch;
+    } else {
+        audit_record(UOS_AUDIT_TRUST_ROTATION,0,0,(trust_epoch<<8)|(rotation.retire ? 3u : 2u));
     }
     crypto_wipe(prev_anchors,sizeof(prev_anchors));
     return r;
 }
-enum fs_result package_rotate_file(const char *path)
+static enum fs_result rotation_read(const char *path,unsigned char raw[PACKAGE_ROTATE_BYTES])
 {
     if (!path) { return FS_BAD_ARGUMENT; }
     uint32_t size=0;size_t got=0;
     enum fs_result r=vfs_file_size(path,&size);
     if (r!=FS_OK) { return r; }
     if (size!=PACKAGE_ROTATE_BYTES) { return FS_CORRUPT; }
+    r=vfs_read(path,0,raw,PACKAGE_ROTATE_BYTES,&got);
+    return r==FS_OK && got!=PACKAGE_ROTATE_BYTES ? FS_IO : r;
+}
+enum fs_result package_rotate_file(const char *path)
+{
     unsigned char buf[PACKAGE_ROTATE_BYTES];
-    r=vfs_read(path,0,buf,sizeof(buf),&got);
-    if (r==FS_OK && got!=sizeof(buf)) { r=FS_IO; }
+    enum fs_result r=rotation_read(path,buf);
     if (r==FS_OK) { r=package_rotate_bytes(buf,sizeof(buf)); }
     crypto_wipe(buf,sizeof(buf));
+    return r;
+}
+
+static enum fs_result rotation_stage(const char *source)
+{
+    unsigned char raw[PACKAGE_ROTATE_BYTES];
+    enum fs_result r=data_writable_volume(NULL);
+    if (r==FS_OK) { r=rotation_read(source,raw); }
+    struct rotation rotation;
+    if (r==FS_OK) { r=verify_rotation(raw,sizeof(raw),&rotation); }
+    if (r!=FS_OK) { return r; }
+    if (!trust_persisted || (rotation.retire && rotation.new_index==anchor_count)) { return FS_ACCESS; }
+    vfs_package_edit(true);
+    r=vfs_write(rotation_path,raw,sizeof(raw));
+    if (r==FS_OK) { r=vfs_data_sync(); }
+    vfs_package_edit(false);
+    if (r==FS_OK) { audit_record(UOS_AUDIT_TRUST_ROTATION,0,0,((uint64_t)rotation.sequence<<8)|1); }
+    return r;
+}
+
+static enum fs_result rotation_staged(bool commit)
+{
+    unsigned char raw[PACKAGE_ROTATE_BYTES];
+    vfs_package_edit(true);
+    enum fs_result r=rotation_read(rotation_path,raw);
+    vfs_package_edit(false);
+    if (r!=FS_OK) { return r; }
+    struct rotation rotation;
+    r=verify_rotation(raw,sizeof(raw),&rotation);
+    if (r!=FS_OK) { return r; }
+    if (rotation.retire && rotation.new_index==anchor_count) { return FS_ACCESS; }
+    if (!commit) {
+        console_write("Rotation staged epoch=");console_u64(rotation.sequence);
+        console_write(rotation.retire ? " action=retire\n" : " action=overlap\n");
+        return FS_OK;
+    }
+    r=package_rotate_bytes(raw,sizeof(raw));
+    if (r==FS_OK) {
+        vfs_package_edit(true);
+        (void)vfs_remove(rotation_path,false);
+        vfs_package_edit(false);
+    }
     return r;
 }
 static enum fs_result remove_package(const char *name);
@@ -1627,13 +1693,21 @@ static bool package_command_impl(const char *verb,const char *arguments,const st
     }
     const char *name=args.bytes;
     if (rotate) {
-        if (args.count!=1 || args.bytes[0]!='/') { goto usage; }
-        char source[RAMFS_PATH_MAX];bool dir=false;
-        result=vfs_resolve("/",args.bytes,source,&dir);
-        if (result==FS_OK && dir) { result=FS_IS_DIR; }
-        if (result==FS_OK) { result=package_rotate_file(source); }
+        bool stage=args.count==2 && same(name,"stage");
+        bool status=args.count==1 && same(name,"status");
+        if (status || (args.count==1 && same(name,"commit"))) { result=rotation_staged(!status); }
+        else {
+            const char *path_arg=stage ? args.bytes+args.offset[1] : args.bytes;
+            if ((!stage && args.count!=1) || path_arg[0]!='/') { goto usage; }
+            char source[RAMFS_PATH_MAX];bool dir=false;
+            result=vfs_resolve("/",path_arg,source,&dir);
+            if (result==FS_OK && dir) { result=FS_IS_DIR; }
+            if (result==FS_OK) { result=stage ? rotation_stage(source) : package_rotate_file(source); }
+        }
         if (result==FS_OK) {
-            console_write("Package signing key rotated epoch=");console_u64(trust_epoch);console_write("\n");
+            if (stage) { console_write("Package rotation staged.\n"); }
+            else if (!status) { console_write("Package signing key rotated epoch=");console_u64(trust_epoch);console_write("\n"); }
+            if (!status) { (void)audit_flush(); }
         }
     } else if (refresh) {
         if (args.count!=1 && args.count!=2) { goto usage; }
@@ -1734,7 +1808,7 @@ static bool package_command_impl(const char *verb,const char *arguments,const st
     }
     return true;
 usage:
-    console_write("pkgtrust [list|clear|save|[add|drop] SHA-256] | pkgrotate <ROTATE.SIG>\n");
+    console_write("pkgtrust [list|clear|save|[add|drop] SHA-256] | pkgrotate PATH|stage PATH|status|commit\n");
     console_write("pkgrefresh <repository> [INDEX.SIG|DISCOVER.SIG] | pkginstall <repository|@catalog> <name> <version> [SIG]\n");
     console_write("pkglist [<repository>|available] | pkgpath <name> | pkgstart <name> | pkgremove <name>\n");
     console_write("pkgplan <repository|@catalog> NAME VERSION [SIG] | pkgimport <bundle> NAME VERSION\n");

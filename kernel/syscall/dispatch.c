@@ -273,6 +273,9 @@ bool syscall_dispatch(struct process *p,struct process *space,struct exception_f
         if (use_fuse) { fuse_begin(proc_numbered_owner(p->owner),f->elr); }
         f->x[0]=(uint64_t)(operation==UOS_NFD_READ || operation==UOS_NFD_WRITE ?
             proc_descriptor_transfer(space,f->x[1],f->x[2],f->x[3],operation==UOS_NFD_READ,false) : proc_numbered_control(space,f));
+        if ((int64_t)f->x[0]==UOS_EACCES && space->slot>=SERVICE_SLOT_BASE && space->uid) {
+            audit_record(UOS_AUDIT_SERVICE,process_pid(space),space->uid,(UINT64_C(3)<<32)|operation);
+        }
         if (use_fuse) { fuse_syscall_result(p,f,operation); }
         proc_file_defaults(0);
         return p->status==READY || proc_schedule(f,false);

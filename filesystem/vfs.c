@@ -426,6 +426,7 @@ size_t vfs_write_limit(const char *path)
 }
 bool vfs_on_extents(const char *path) { return extents.generation && data_path(path); }
 bool vfs_on_v7(const char *path) { return vfs_data_v7() && data_path(path); }
+bool vfs_data_ownership(void) { return vfs_data_v7() && (v7.features&OURFS_V7_OWNERS); }
 static enum fs_result validate_v7(const struct ourfs_v7_volume *volume)
 {
     size_t needed=ourfs_v7_workspace(volume);
@@ -1794,7 +1795,7 @@ enum fs_result vfs_append_audit(uint32_t offset,const void *bytes,size_t length)
         vfs_file_defaults(0,0);
     }
     else if (result==FS_OK && current==offset) {
-        if (extents.generation || data_volume.version>=5) {
+        if (vfs_data_v7() || extents.generation || data_volume.version>=5) {
             result=vfs_patch_open(path,offset+(uint32_t)length,offset,bytes,length);
         } else if (offset+length<=data_volume.file_bytes) {
             unsigned char *contents=kvmalloc(offset+length);

@@ -4,6 +4,7 @@
 #include "attest.h"
 #include "keyring.h"
 #include "security_audit.h"
+#include "maintenance.h"
 #include "console.h"
 #include "terminal.h"
 #include "dt_property.h"
@@ -475,6 +476,7 @@ static void command(const char *line)
 #endif
     if (iso_command(line,firmware_dtb)) { return; }
     if (cpu_idle_command(line) || attest_command(line) || keyring_command(line) || audit_command(line)) { return; }
+    if (maintenance_command(line)) { return; }
     if (page_swap_command(line,firmware_dtb)) { return; }
     if (rp1_command(line,firmware_dtb,board.uart_base)) { return; }
     if (rp1_gpio_command(line,firmware_dtb,board.uart_base)) { return; }
@@ -555,6 +557,7 @@ static void command(const char *line)
         console_write("gpioinfo <0..27> | gpiotest <0..27> | gpiopull <0..27> | gpioloop\n");
         console_write("utc | utc set <YYYY-MM-DDTHH:MM:SSZ> | utc clear\n");
         console_write("ntpdate IPv4 [PORT] | accountadd NAME UID GID CAPABILITY_MASK\n");
+        console_write("accounthome NAME (provision or verify a private OurFS v7 home)\n");
         console_write("trustlist trustadd <SHA-256> trustcheck <SHA-256> <from UTC> <to UTC> trustclear\n");
         console_write("trustbundle <absolute path> <SHA-256>\n");
         console_write("startup (mount boot and data, enable MMU and timer, launch the serial shell)\n");
@@ -580,9 +583,10 @@ static void command(const char *line)
         console_write("proclog (recent process lifecycle events)\n");
         console_write("timerobjects (process timer usage)  waitinfo (queued waits)  deadlineinfo (timer IRQs)\n");
         console_write("svc | svc list | svc status|stop|restart [NAME]\n");
-        console_write("svc boot /PATH | svc start [-n NAME [-d DEPENDENCY]] [-m MASK] [-r RETRIES] [-b primary|secondary ADDRESS] ELF [arguments]\n");
+        console_write("svc boot /PATH | svc matrix | svc sched INTERVAL BUDGET -n NAME ELF [arguments]\n");
+        console_write("svc start [-n NAME [-d DEPENDENCY]] [-m MASK] [-u ACCOUNT] [-p TCP_PORT] [-r RETRIES] [-b primary|secondary ADDRESS] ELF [arguments]\n");
         console_write("pkgtrust pkgplan pkgimport pkginstall pkglist pkginfo pkgverify pkgstart pkgpath pkgprune pkgrollback pkgremove\n");
-        console_write("pkgrefresh [catalog [index]] | pkgrotate <ROTATE.SIG>\n");
+        console_write("pkgrefresh [catalog [index]] | pkgrotate PATH|stage PATH|status|commit\n");
         console_write("appexec <ELF> [arguments] tooltest (EL0 utilities and sleeping processes)\n");
         console_write("appshell | appsmpshell | appterm <1..300 seconds> <ELF> [arguments] (interactive EL0 serial session)\n");
         console_write("appvts (four independent shell consoles)\n");
@@ -597,6 +601,7 @@ static void command(const char *line)
         console_write("exchange mount (read access) | exchange on (enable FAT32 writes)\n");
         console_write("datacheck (verify on-disk data generations) | datarepair (repair OurFS v7)\n");
         console_write("datascrub [reset] (check the next slice of OurFS v7 file blocks)\n");
+        console_write("maint scrub INTERVAL BUDGET | maint rotate INTERVAL | maint status|off | support export [exchange]\n");
         console_write("bootslot (firmware boot observation) | overlaymount [NAME]\n");
         console_write("osstatus osinstall osupgrade oscommit osrollback osrecover\n");
         console_write("datawrite on | datawrite deferred (enable writes on mounted v6 storage)\n");
@@ -822,6 +827,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
         irq_run_deferred();
         crash_service();
         audit_service();
+        maintenance_poll(timer_ticks());
         platform_health_service(true);
         balloon_service();
         network_worker_service();

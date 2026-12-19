@@ -49,7 +49,8 @@ void process_wait_info(void);
 /* A null name selects the default monitor service. */
 enum { SERVICE_DEFAULT_RETRIES=2, SERVICE_MAX_RETRIES=255 };
 struct process_service_limits {
-    unsigned uid,gid,pages,permissions,retries;
+    unsigned uid,gid,pages,permissions,retries,bind_port;
+    unsigned interval_seconds,budget_seconds;
     bool custom_retries;
     struct tcp_binding binding;
 };
@@ -65,6 +66,9 @@ void process_service_stop(const char *name);
 bool process_service_forget(const char *name);
 void process_service_info(const char *name);
 void process_service_list(void);
+void process_service_matrix(void);
+struct service_summary { unsigned configured,active,failed,scheduled,restricted; };
+struct service_summary process_service_summary(void);
 bool process_service_uses_path(const char *path);
 void process_service_step(void);
 bool process_test(void);
