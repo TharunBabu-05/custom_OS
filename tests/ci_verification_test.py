@@ -1,15 +1,87 @@
 import json
 import os
+import queue
 from pathlib import Path
 import runpy
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class LocalReplayTest(unittest.TestCase):
+    def test_offline_cache_rejects_absent_or_changed_wheel(self):
+        tool = runpy.run_path(str(ROOT / "scripts/prepare-ci-cache.py"))
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary)
+            with self.assertRaisesRegex(ValueError, "Offline dependency missing: pyfatfs"):
+                tool["prepare"](cache, True)
+            (cache / "pyfatfs-1.1.0-py3-none-any.whl").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "Cached dependency checksum mismatch: pyfatfs"):
+                tool["prepare"](cache, True)
+
+    def test_exact_hosted_baseline(self):
+        tool = runpy.run_path(str(ROOT / "scripts/ci-baseline.py"))
+        revision = "a" * 40
+        run = {"head_sha": revision, "path": ".github/workflows/verify.yml",
+               "status": "completed", "conclusion": "success"}
+        jobs = [{"name": name, "status": "completed", "conclusion": "success"}
+                for name in sorted(tool["REQUIRED"])]
+        self.assertEqual(tool["verdict"](run, jobs, revision)["verdict"], "PASS")
+        for invalid in (jobs[:-1], jobs + jobs[:1], [{**jobs[0], "conclusion": "failure"}] + jobs[1:]):
+            self.assertEqual(tool["verdict"](run, invalid, revision)["verdict"], "UNQUALIFIED")
+        self.assertEqual(tool["verdict"](run, jobs, "b" * 40)["verdict"], "UNQUALIFIED")
+
+    def test_workflow_inventory_and_failure_propagation(self):
+        tool = runpy.run_path(str(ROOT / "scripts/replay-ci.py"))
+        jobs = tool["workflow_steps"](tool["WORKFLOW"])
+        self.assertEqual(set(jobs), {"documentation-evidence", "windows-fixtures", "windows-qemu",
+                         "release-target", "release-summary", "clang-sanitizers", "traces-performance-reproducibility"})
+        step = next(step for step in jobs["windows-qemu"] if step.get("name") == "Inject one independent group failure")
+        self.assertTrue(tool["selected"](step, {"group": "storage"}, False, {}, {}, "storage"))
+        self.assertFalse(tool["selected"](step, {"group": "network"}, False, {}, {}, "storage"))
+        self.assertFalse(tool["selected"]({}, {}, True, {}, {}, "none"))
+        self.assertTrue(tool["selected"]({"if": "always()"}, {}, True, {}, {}, "none"))
+
+    def test_command_echo_and_completion_are_distinct(self):
+        with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+            guest_type = runpy.run_path(str(ROOT / "scripts/test-release-qemu.py"))["ReleaseGuest"]
+        command = "fopen /removable/PROOF.TXT r"
+        for lines, valid in ((["> " + command, "Opened handle=1"], True),
+                             (["> fopen /removablePROOF.TXT r", "Opened handle=1", None], False),
+                             (["> " + command, None], False),
+                             (["> " + command], False)):
+            guest = guest_type.__new__(guest_type)
+            guest.output, guest.lines, guest.evidence = queue.Queue(), [], Mock(spec=["assertion", "missing"])
+            guest.booting, guest.log, guest.send = False, "fixture.log", Mock()
+            for line in lines:
+                guest.output.put(line)
+            if valid:
+                self.assertEqual(guest.expect_command(command, r"Opened handle=(\d+)", .05)[1], "1")
+            else:
+                with self.assertRaises(RuntimeError):
+                    guest.expect_command(command, r"Opened handle=(\d+)", .05)
+            guest.send.assert_called_once_with(command)
+
+        guest = guest_type.__new__(guest_type)
+        guest.output, guest.lines, guest.evidence = queue.Queue(), [], Mock(spec=["assertion", "missing"])
+        guest.booting, guest.log, guest.send = False, "fixture.log", Mock()
+        long_command = "run /boot/PKGAPPLY.ELF /boot/GRAPH.OPR /boot/GRAPH.TXT sdkgraph 1 /data/graph.elf"
+        guest.output.put("Opened handle=9")  # stale response before the actual command echo
+        def deliver():
+            guest.output.put("user:/data$ " + long_command)
+            guest.output.put("Opened handle=2")
+        timer = threading.Timer(.02, deliver)
+        timer.start()
+        try:
+            self.assertEqual(guest.expect_command(long_command, r"Opened handle=(\d+)", 1)[1], "2")
+        finally:
+            timer.join()
 
 
 class FixtureTest(unittest.TestCase):

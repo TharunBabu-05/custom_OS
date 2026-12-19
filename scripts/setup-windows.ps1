@@ -1,6 +1,6 @@
 # Portable tools only: writes .dist; no WSL, registry or physical-device changes.
 [CmdletBinding()]
-param()
+param([switch]$Offline)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $dist = Join-Path $root '.dist'
@@ -9,6 +9,7 @@ $curl = Join-Path $env:SystemRoot 'System32/curl.exe'
 function Fetch([string]$Url, [string]$Name) {
     $destination = Join-Path $dist $Name
     if (!(Test-Path -LiteralPath $destination)) {
+        if ($Offline -or $env:OUROS_OFFLINE -eq '1') { throw "Offline dependency missing: $destination" }
         & $curl --fail --location --silent --show-error --retry 2 --output "$destination.part" $Url
         if ($LASTEXITCODE -ne 0) { throw "Download failed: $Url" }
         Move-Item -LiteralPath "$destination.part" -Destination $destination
@@ -30,6 +31,8 @@ Check-Hash 'arm-gnu.zip' 'arm-gnu.sha256asc' 'SHA256' 64
 Fetch "$qemu.exe" 'qemu-setup.exe'
 Fetch "$qemu.sha512" 'qemu.sha512'
 Check-Hash 'qemu-setup.exe' 'qemu.sha512' 'SHA512' 128
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dist 'arm-gnu.zip')).Hash -ne 'C7B14079F405B20B47EAF5FD0121209A27481CF77DB2A0CABBB586871F917049') { throw 'Pinned GNU toolchain checksum mismatch' }
+if ((Get-FileHash -Algorithm SHA512 -LiteralPath (Join-Path $dist 'qemu-setup.exe')).Hash -ne '5BCF9EED634E8575A37B74F445AF41A2FE4106DA512D0C30C368301D4C105037FDFAB40A5287367A28A957624CDDEBBC8C07E16C88AB6634F554CDF3D16BF543') { throw 'Pinned QEMU installer checksum mismatch' }
 Fetch 'https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe' '7zr.exe'
 Fetch 'https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe' '7zip-setup.exe'
 $extractorHashes = @{

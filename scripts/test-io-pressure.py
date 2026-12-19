@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import runpy
 import tempfile
-from benchmark_profile import profile
+from benchmark_profile import profile, restrict_cpus
 from io_pressure_budget import BUDGET_US, latency_budget, over_budget
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,6 +84,7 @@ def mixed(qemu, kernel, disk, log, *, idle=False, parked=False):
         previous = completion_counts(guest)
         guest.expect("appsmpshell", "OurOS EL0 shell")
         samples,intervals,spans = [],[],[]
+        worker_metrics = {}
         rounds = storage = tcp = pages = reclaimed = 0
         fixture=nullcontext(None) if idle else PERF["tcp_echo"](expected=None)
         with fixture as port:
@@ -102,6 +103,20 @@ def mixed(qemu, kernel, disk, log, *, idle=False, parked=False):
                 totals = guest.wait(r"^MIXED totals rounds=(\d+) synced=(\d+) tcp_bytes=(\d+) page_touches=(\d+) reclaimed=(\d+)$")
                 rounds,storage,tcp,pages,reclaimed=map(int,totals.groups())
                 spans=[tuple(map(int,row.split()[2:])) for row in guest.lines if row.startswith("MIXED span ")]
+                admission = next((row for row in guest.lines if row.startswith("MIXED admission_us=")), "")
+                writeback = next((row for row in guest.lines if row.startswith("MIXED writeback ")), "")
+                fields = {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", writeback)}
+                if not re.fullmatch(r"MIXED admission_us=\d+", admission) or set(fields) != {
+                        "peak", "limit", "wait_us", "sync_us", "peak_pages"}:
+                    raise RuntimeError("Missing or malformed worker queue timings")
+                worker_metrics = {"admission_us": int(admission.split("=")[1]), "writeback": fields}
+                if len(spans) != min(rounds, 128) or not spans or any(
+                        len(span) != 4 or list(span) != sorted(span) for span in spans):
+                    raise RuntimeError("Invalid worker phase timings")
+                for index, name in enumerate(("page_touch", "storage_sync", "tcp_echo")):
+                    durations = sorted(span[index+1]-span[index] for span in spans)
+                    worker_metrics[name + "_us"] = {key: durations[math.ceil(len(durations)*int(key[1:])/100)-1]
+                                                    for key in BUDGET_US}
             guest.wait(r"^child exit=0$")
         guest.send("exit")
         dispatches = guest.wait(r"Run queues .* dispatches=(\d+)/(\d+)/(\d+)/(\d+)")
@@ -133,6 +148,7 @@ def mixed(qemu, kernel, disk, log, *, idle=False, parked=False):
         "samples_us": samples,
         "intervals_us": intervals,
         "worker_spans_us": spans,
+        "worker_metrics": worker_metrics,
         "operations": {"shell": len(samples), "storage_syncs": storage, "tcp_bytes": tcp,
                        "page_touches": pages, "evictions": after[8] - before[8],"group_reclaimed":reclaimed},
         "cpu_dispatches": cpu,
@@ -147,13 +163,18 @@ def main():
     parser.add_argument("--kernel", type=Path, default=ROOT / "build/handoff-test/kernel.bin")
     parser.add_argument("--output", type=Path, default=ROOT / "build/handoff-test/io-pressure")
     parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--host-cpus", type=int, help="Limit this runner and QEMU children to a fixed host CPU count")
     parser.add_argument("--only", choices=("checks", "mixed"))
     parser.add_argument("--hosted-tcg", action="store_true", help="Apply bounded idle calibration for shared hosted Windows TCG")
     args = parser.parse_args()
+    if args.host_cpus is not None:
+        restrict_cpus(args.host_cpus)
     if args.baseline and args.only == "checks":
         parser.error("--baseline requires a mixed workload")
     qemu = ROOT / ".dist/qemu/qemu-system-aarch64.exe"
     args.output.mkdir(parents=True, exist_ok=True)
+    if args.only != "checks" and (args.output / "mixed-load.json").exists():
+        parser.error("Choose a fresh --output directory to preserve existing measurements")
     kernel = args.kernel.resolve(strict=True)
     source = args.source.resolve(strict=True)
     with tempfile.TemporaryDirectory(dir=args.output) as raw:
@@ -191,12 +212,24 @@ def main():
         baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
         if baseline["environment"] != environment or baseline.get("timing_profile", "reference") != report["timing_profile"]:
             raise ValueError("Mixed-load baseline environment differs")
+        if baseline.get("source_sha256") != report["source_sha256"]:
+            raise ValueError("Mixed-load baseline disk fixture differs")
         report["prior_loaded_delta_us"]={}
         for name,value in measurements["latency_us"].items():
             prior=baseline["latency_us"][name]
             if prior<=0:
                 raise ValueError(f"Invalid mixed-load baseline for {name}")
             report["prior_loaded_delta_us"][name]=value-prior
+        if "worker_metrics" in baseline:
+            previous = baseline["worker_metrics"]
+            current = measurements["worker_metrics"]
+            report["prior_worker_delta_us"] = {
+                phase: {key: value - previous[phase][key] for key, value in current[phase].items()}
+                for phase in ("page_touch_us", "storage_sync_us", "tcp_echo_us")
+            }
+            report["prior_worker_delta_us"]["writeback"] = {
+                key: current["writeback"][key] - previous["writeback"][key] for key in ("wait_us", "sync_us")
+            }
     result.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     if failures:
         raise RuntimeError(f"Mixed-load latency exceeded the fixed budget: {failures}. "

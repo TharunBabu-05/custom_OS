@@ -236,7 +236,11 @@ jobs:
           New-Item -ItemType Directory -Force build/ci-checks | Out-Null
           Start-Transcript -LiteralPath build/ci-checks/verification.log
           $image = (Resolve-Path build/ci-fixture/work.img).Path
-          python -m pip install --target build/fat-peer pyfatfs==1.1.0 setuptools==80.9.0
+          if ($env:OUROS_OFFLINE -eq '1') {
+            python scripts/prepare-ci-cache.py --offline
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          python -m pip install --only-binary=:all: --require-hashes --target build/fat-peer -r scripts/ci-python-requirements.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $savedPythonPath = $env:PYTHONPATH
           $env:PYTHONPATH = (Resolve-Path build/fat-peer).Path

@@ -24,6 +24,29 @@ def available_cpus():
     return os.cpu_count()
 
 
+def restrict_cpus(count):
+    if count < 1 or count > available_cpus():
+        raise ValueError(f"Cannot select {count} host CPUs from {available_cpus()}")
+    if hasattr(os, "sched_setaffinity"):
+        os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:count])
+    elif os.name == "nt":
+        import ctypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        handle = kernel.GetCurrentProcess()
+        process, system = ctypes.c_size_t(), ctypes.c_size_t()
+        kernel.GetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)]
+        kernel.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        if not kernel.GetProcessAffinityMask(handle, ctypes.byref(process), ctypes.byref(system)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        bits = [1 << index for index in range(ctypes.sizeof(process) * 8) if process.value & (1 << index)]
+        if not kernel.SetProcessAffinityMask(handle, sum(bits[:count])):
+            raise ctypes.WinError(ctypes.get_last_error())
+    if available_cpus() != count:
+        raise RuntimeError("Host CPU affinity could not be established")
+
+
 def profile(command, sources):
     def setting(option, default=None):
         return command[command.index(option) + 1] if option in command else default

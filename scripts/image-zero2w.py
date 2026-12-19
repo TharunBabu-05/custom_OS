@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import shutil
@@ -30,6 +31,8 @@ def sha256(path):
 def asset(cache, name, expected):
     path = cache / name
     if not path.is_file():
+        if os.environ.get("OUROS_OFFLINE") == "1":
+            raise ValueError(f"Offline firmware dependency missing: {path}")
         with urlopen(URL + name, timeout=30) as response:
             data = response.read(4 * 1024 * 1024)
         if hashlib.sha256(data).hexdigest() != expected:

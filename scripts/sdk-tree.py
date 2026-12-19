@@ -1,6 +1,7 @@
 """Build and verify the pinned upstream tree 1.8.0 utility from an extracted OurOS SDK."""
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -425,6 +426,8 @@ int app_main(void)
 
 def obtain_upstream(cache, out_dir):
     if not cache.exists():
+        if os.environ.get("OUROS_OFFLINE") == "1":
+            raise ValueError(f"Offline tree dependency missing: {cache}")
         cache.parent.mkdir(parents=True, exist_ok=True)
         with urllib.request.urlopen(UPSTREAM_URL, timeout=45) as resp:
             data = resp.read(256 * 1024)
@@ -515,7 +518,7 @@ def main():
     parser.add_argument("--arm-gcc", type=Path, required=True)
     parser.add_argument("--clang", type=Path, required=True)
     parser.add_argument("--host-cc", type=Path, required=True)
-    parser.add_argument("--cache", type=Path, default=ROOT / "build/sdk-upstream/tree-1.8.0.tar.gz")
+    parser.add_argument("--cache", type=Path, default=ROOT / "tests/fixtures/tree/tree-1.8.0.tar.gz")
     parser.add_argument("--output", type=Path, default=ROOT / "build/tree-port")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)

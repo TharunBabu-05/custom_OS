@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import runpy
@@ -33,6 +34,8 @@ def digest(data):
 
 def obtain_upstream(cache, directory):
     if not cache.exists():
+        if os.environ.get("OUROS_OFFLINE") == "1":
+            raise ValueError(f"Offline inih dependency missing: {cache}")
         cache.parent.mkdir(parents=True, exist_ok=True)
         with urllib.request.urlopen(UPSTREAM, timeout=45) as response:
             blob = response.read(128 * 1024)
@@ -305,7 +308,7 @@ def main():
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--arm-gcc", type=Path)
     parser.add_argument("--clang", type=Path, default=ROOT / ".dist/msys-clang/clang64/bin/clang.exe")
-    parser.add_argument("--upstream-cache", type=Path, default=ROOT / "build/sdk-upstream/inih-r62.tar.gz")
+    parser.add_argument("--upstream-cache", type=Path, default=ROOT / "tests/fixtures/inih/inih-r62.tar.gz")
     parser.add_argument("--samples-only", action="store_true")
     parser.add_argument("--deployment-only", action="store_true")
     parser.add_argument("--package-out", type=Path, help="Write the verified signed fixture and public trust pin")

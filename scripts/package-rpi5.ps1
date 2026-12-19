@@ -11,6 +11,7 @@ New-Item -ItemType Directory -Force -Path $cache | Out-Null
 foreach ($asset in $assets.files) {
     $path=Join-Path $cache $asset.name
     if (!(Test-Path -LiteralPath $path)) {
+        if ($env:OUROS_OFFLINE -eq '1') { throw "Offline firmware dependency missing: $($asset.name)" }
         $url="https://raw.githubusercontent.com/raspberrypi/firmware/$($assets.revision)/boot/$($asset.name)"
         & "$env:SystemRoot/System32/curl.exe" --fail --location --silent --show-error --retry 2 --output "$path.part" $url
         if ($LASTEXITCODE -ne 0) { throw "Download failed: $url" }

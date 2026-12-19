@@ -1,0 +1,152 @@
+# OurOS roadmap for tasks 261–310
+
+**Status** · Proposed, December 19, 2026  
+**Goal** · Develop the 1.0 preview into a reliable, installable daily-use system with a qualified Pi 5 hardware profile, stronger storage and runtime guarantees, useful desktop applications, and a supported developer ecosystem.
+
+This plan follows [tasks 211–260](next-50-tasks-211-260.md). The preview candidate has physical UART evidence for authenticated setup, backup and restore, maintenance, restricted services, audit, crash recovery, signed A/B commit and watchdog rollback. The [preview handoff](preview-handoff.md) records the remaining release gates. The latest workflow fixes still need hosted verification on the exact revision. Hardware-dependent acceptance can be completed when the required peripherals and spare media are available.
+
+## Batch 53 · CI reliability and performance regression prevention
+
+| ID | Implementation task | Acceptance |
+| --- | --- | --- |
+| 261 | Establish a fully green CI baseline and publish a machine-readable verification record for the exact commit. | All required jobs in `verify.yml` pass, including the four release targets, Windows QEMU groups, sanitizers, reproducibility and release summary. A failed or missing job blocks qualification. |
+| 262 | Create a local CI replay entry point with the same job commands, fixture inputs and failure propagation as GitHub Actions. | Execute each workflow group from a clean workspace, select individual jobs for development, and compare the command inventory with the workflow. A deliberately failing command exits nonzero and retains its log. |
+| 263 | Make verification dependencies and third-party source fixtures reproducible offline. | Build using a verified dependency cache with network access disabled. An absent or altered pinned dependency produces a specific preflight failure. Test documentation checks in a workspace with no `.dist` tools. |
+| 264 | Standardize reliable QEMU command exchange and test guest readiness. | Send long commands across busy serial sessions, verify their complete echoes and completion markers, and inject slow input, guest exit and malformed output. Preserve prompts and report the first failure without losing UART evidence. |
+| 265 | Establish a repeatable four-CPU performance reference and reduce shell, writeback and network tail latency. | Collect idle and loaded p50/p95/p99, CPU dispatch, queue and I/O timings under matching profiles. Investigate measured stalls, retain every run, and demonstrate improvements without changing the reference ceilings to accommodate regressions. |
+
+### Batch 53 verification progress
+
+- 261: `scripts/ci-baseline.py` records the exact hosted revision, run attempt, required jobs and verdict. Run 214 on `df20faf` finished with AArch64 release and Windows userland failures. Release qualification correctly failed. A local replay of the AArch64 build and extracted-release acceptance passed on the modified workspace, including prior-release upgrade and rollback. A successful hosted run remains required.
+- 262: `scripts/replay-ci.py` reads commands directly from `verify.yml`, supports matrix selection and records each exit code and log. Documentation replay and the independent storage failure injection were exercised locally. Full clean-workspace matrix replay remains outstanding.
+- 263: portable tool archives and Python wheels have pinned hashes. The inih and tree source fixtures are included in the repository. The portable tool bootstrap and all five Python dependencies passed offline cache verification and installation. Documentation and ABI checks passed in a source-only copy without `.dist`, and all three tree targets and extracted SDK samples built or ran with offline dependency mode enabled. The inih signed-service deployment, interruption recovery and library-retention tests passed in offline dependency mode. Full offline release qualification remains outstanding.
+- 264: `ReleaseGuest.expect_command` requires the complete serial echo before accepting output. The removable-media QEMU check passed, and regression tests exercise malformed echo, missing completion and guest exit.
+- 265: four four-host-CPU reference runs passed the existing 25/50/75 ms p50/p95/p99 ceilings. The final matching pair measured 21.786/25.636/35.364 ms and 22.094/24.502/38.345 ms. The first run in that pair observed 21.733 ms maximum writeback queue wait and 0.153 ms maximum sync time. Reports now include writeback queue wait and sync time, TCP admission and per-phase latency percentiles with comparison deltas. These measurements point to dispatch and completion scheduling as a larger contributor than the sync operation itself. A measured kernel-level reduction in latency remains outstanding.
+
+For a local replay, run from a clean checkout with the portable tools and host compilers installed. Each job should have its own clean build directory and share an artifact directory with its dependency jobs. The replay uses preinstalled local tools for the hosted setup actions and records whether the checkout contains uncommitted changes.
+
+```powershell
+python scripts/replay-ci.py --list
+python scripts/replay-ci.py --job documentation-evidence --output build/local-ci/docs
+python scripts/prepare-ci-cache.py
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-windows.ps1 -Offline
+python scripts/prepare-ci-cache.py --offline
+python scripts/replay-ci.py --job windows-fixtures --offline --artifacts build/local-artifacts --output build/local-ci/fixtures
+```
+
+Use the same artifact directory and run ID in a clean consumer workspace. Select `boot-platform`, `storage`, `userland`, or `network` with `--matrix` for `windows-qemu`, and `aarch64`, `riscv64`, `x86_64`, or `pi5` for `release-target`. The `release-summary` replay also needs a JSON map of dependency job results using `--needs`, with the same keys and `result` values as the hosted workflow. Offline replay uses `PIP_NO_INDEX` and the verified wheel cache. The full workflow includes networking tests that use local peer sockets.
+
+```powershell
+python scripts/ci-baseline.py --output build/local-ci/hosted.json
+python scripts/test-io-pressure.py $image --only mixed --host-cpus 4 --output build/local-ci/pressure-1
+python scripts/test-io-pressure.py $image --only mixed --host-cpus 4 --baseline build/local-ci/pressure-1/mixed-load.json --output build/local-ci/pressure-2
+```
+
+Set `$image` to a built verification disk and retain both reports. The kernel and fixture hashes identify each measurement. Matching environments are required for the comparison.
+
+## Batch 54 · Pi 5 hardware qualification and drivers
+
+| ID | Implementation task | Acceptance |
+| --- | --- | --- |
+| 266 | Implement and qualify HDMI EDID-based mode enumeration and real output-mode selection. | On a physical monitor, select a supported 1080p or lower mode, render a readable desktop, exercise keyboard and pointer input, and recover an invalid mode using timed rollback. Retain video and matching UART evidence. |
+| 267 | Extend xHCI to qualified SuperSpeed USB mass storage and selected UAS devices. | Detect transport capabilities, transfer and flush data on marked spare media, recover a failed command with bounded teardown, and verify that USB2 BOT boot and HID devices remain operational. |
+| 268 | Complete standalone microSD initialization and writable-media qualification. | Start without firmware-prepared card state, discover a supported SDHC/SDXC card, read and write a marked spare volume, and verify flush, removal and reboot recovery on the board. |
+| 269 | Qualify physical PCIe NVMe boot-independent storage with queue recovery. | Enumerate a compatible endpoint, mount a marked spare volume, write and verify hashes, exercise bounded controller reset and interrupted-write recovery, and retain boot-drive integrity. |
+| 270 | Implement Raspberry Pi HDMI audio playback with bounded PCM queues and device-state reporting. | Play a known PCM fixture, measure underruns and channel mapping, change volume, stop playback cleanly, and retain responsive desktop input. Publish supported audio formats and physical capture. |
+
+## Batch 55 · Storage scalability and data protection
+
+| ID | Implementation task | Acceptance |
+| --- | --- | --- |
+| 271 | Add filesystem capacity reservations for multi-step transactions. | A near-full volume reserves space and inode capacity before staging. Concurrent operations either complete atomically or fail before publication, and crash replay releases abandoned reservations. |
+| 272 | Implement safe discard/TRIM with transport capability checks. | Reclaim only committed free extents, coalesce bounded requests, and verify that snapshots, reflinks and live allocations are untouched after interruption. Unsupported devices keep functioning without discard. |
+| 273 | Add an opt-in transparent compressed-file format with migration guards. | Create, read, randomly overwrite and snapshot compressed files. Malformed chunks are rejected, checksums survive reboot, and older releases refuse incompatible features before writable mount. |
+| 274 | Add online consistent backup streaming with a snapshot retention token. | Export a verified snapshot while writers continue, resume an interrupted transfer, release the retention token, and verify the restored namespace and hashes on another volume. |
+| 275 | Add authenticated, encrypted backup archives and recovery-key handling. | Use a reviewed authenticated-encryption construction with versioned parameters and fail-closed verification. Wrong keys or tampered records fail before destination publication. Exercise backup, recovery and interrupted restore using test keys. |
+
+## Batch 56 · Kernel scalability and programming interfaces
+
+| ID | Implementation task | Acceptance |
+| --- | --- | --- |
+| 276 | Extend per-CPU syscall execution for selected read-only descriptor and filesystem operations. | Run concurrent readers on four CPUs, verify descriptor ownership, namespace lifetime and page references, and compare throughput and lock contention with the boot-CPU broker path. |
+| 277 | Implement explicit thread cancellation for descriptor waits and close-during-poll synchronization. | Cancel a blocked wait from another thread, close and reuse the descriptor, deliver the documented error, and verify no stale readiness event or leaked wait registration. |
+| 278 | Add POSIX-style asynchronous signal delivery and alternate signal stacks for supported user runtimes. | Exercise masking, nested delivery, return, timer interruption and invalid handler addresses. Check protected-stack boundaries and cleanup after a process fault. |
+| 279 | Add a file-backed page cache shared by executable loading and mapped file reads. | Map and execute the same immutable file in multiple processes, measure reduced repeated reads and resident pages, invalidate after replacement, and ensure old mappings retain their documented identity. |
+| 280 | Implement a bounded kernel lock-dependency checker for debug builds. | Record lock classes and acquisition order, detect a synthetic cycle, and stress normal SMP, IRQ and filesystem paths without false lock-order violations or release-build overhead. |
+
+## Batch 57 · Desktop interaction and everyday applications
+
+| ID | Implementation task | Acceptance |
+| --- | --- | --- |
+| 281 | Add desktop window occlusion, damage tracking and adaptive frame scheduling. | Render overlapping animated and static windows at supported resolutions, update only damaged regions, and compare frame times and pixel work. A stalled app does not block input or other windows. |
+| 282 | Implement Unicode UTF-8 text rendering, font fallback and text editing boundaries. | Open a multilingual document, navigate and delete complete code points and combining sequences, and preserve bytes during save and reopen. Render missing glyphs visibly and reject malformed input safely. |
+| 283 | Add safe clipboard exchange with explicit MIME types and per-session ownership. | Copy text and file references between authorized applications, enforce size bounds, and clear session access on logout or lock. Unsupported or malformed formats are rejected. |
+| 284 | Add a native document and image viewer with asynchronous loading. | Open supported text, PNG and BMP documents from Files, zoom and scroll, cancel large loads, and tolerate truncated or malformed images without a desktop crash. |
+| 285 | Implement a graphical software manager using the signed package catalog. | Search installed and available apps, display dependencies and provenance, preview updates, install or remove with authorized confirmation, and surface recovery options after a staged update fails. |
+
+## Batch 58 · SDK and application ecosystem
+
+| ID | Implementation task | Acceptance |
+| --- | --- | --- |
+| 286 | Add a CMake-compatible cross-compilation toolchain and package configuration files. | Build a multi-library out-of-tree SDK sample on Windows and a second host, produce architecture-specific executables, and launch them from an extracted release. Record unsupported language/runtime features. |
+| 287 | Extend POSIX compatibility for process spawning, directory streams, file metadata and portable time operations. | Run a common conformance program against the hosted reference and supported OurOS profiles. Report operation-level results and retain the existing syscall ABI compatibility. |
+| 288 | Advance the native C toolchain toward reproducible multi-file self-hosting. | Compile an agreed subset of the native compiler or its available frontend from OurOS, compare behavior against the host-built version, and document remaining unsupported constructs. |
+| 289 | Add a signed application repository client with resumable verified package acquisition. | Fetch catalog and payloads over authenticated TLS, reject stale or mismatched hashes and dependencies, resume a partial download, and install only the verified selected architecture. |
+| 290 | Port a small upstream terminal or scripting utility with its regression corpus. | Pin the exact upstream source and license, run the supported host tests and corresponding OurOS tests on supported targets, and package the verified executable plus explicit capability requirements. |
+
+## Batch 59 · Network performance and interoperability
+
+| ID | Implementation task | Acceptance |
+| --- | --- | --- |
+| 291 | Qualify Gigabit Ethernet operation and optimize RX/TX DMA batching on Pi 5. | Negotiate with a known Gigabit peer, measure TCP and UDP throughput and loss, and repeat with concurrent storage activity. Report actual negotiated rate and recover from carrier changes without stale DMA ownership. |
+| 292 | Add DHCPv6 client support alongside SLAAC and explicit address-selection policy. | Test address and DNS acquisition, lease expiry, route preference, duplicate-address handling and coexistence with IPv4. Publish a reproducible dual-stack fixture and address/route state. |
+| 293 | Extend the HTTPS client with HTTP/2 framing and bounded stream multiplexing. | Negotiate the supported ALPN protocol against a reference server, transfer multiple concurrent streams, enforce flow-control and header limits, and reject invalid frames and stream transitions. |
+| 294 | Add an authenticated file-sharing client and server using the existing SSH transport. | Exercise directory listing, upload/download, rename and cancellation with stock clients. Enforce per-account root boundaries, file permissions and size limits, and retain prior bytes on interrupted writes. |
+| 295 | Qualify automatic wired/Wi-Fi failover with application reconnect and persistent profile recovery. | Use a peer reachable through both interfaces. Transfer during cable loss, reconnect and DHCP renewal, verify the new route and application-level restart/resume, and compare hashes without assuming TCP sessions migrate transparently. |
+
+## Batch 60 · Security and system administration
+
+| ID | Implementation task | Acceptance |
+| --- | --- | --- |
+| 296 | Add per-application filesystem and network sandbox profiles derived from signed manifests. | Launch two applications with different resource permissions. Allowed operations complete, forbidden paths, interfaces and network destinations return specific denials, and attempts through inherited descriptors remain constrained. |
+| 297 | Add password change, account disable and session revocation with audit records. | Change a test account password, reject the old credential, disable login and revoke active sessions while preserving administrator recovery. Interrupted account updates leave a recoverable state. |
+| 298 | Add replay-resistant signed update metadata with expiry and monotonic version tracking. | Accept a valid update and documented key transition, reject stale, expired, replayed and wrong-target metadata, and exercise recovery after an interrupted metadata publication. |
+| 299 | Implement secure entropy health and key-store lifecycle diagnostics. | Exercise seeded and failed entropy sources, verify bounded refusal when entropy is unavailable, and test key creation, use, explicit removal and crash cleanup without exposing secrets in support logs. |
+| 300 | Extend user-space security regression and parser fuzzing to package, filesystem and network interfaces. | Run seeded mutation corpora and sanitizer builds, retain crashing inputs for deterministic replay, and demonstrate that malformed data cannot escape the intended privilege boundary, leak handles or corrupt unrelated state. |
+
+## Batch 61 · Cross-architecture and virtualization
+
+| ID | Implementation task | Acceptance |
+| --- | --- | --- |
+| 301 | Qualify RV64 secondary runtime features against the AArch64 process and filesystem ABI. | Exercise selected shared mappings, synchronization, process budgets and descriptor lifetime tests on packaged RV64 releases. Missing capabilities are explicit, and supported operations match documented results. |
+| 302 | Implement x86_64 shared-library loading for the supported ELF64 runtime profile. | Load PIE applications and a versioned dependent library graph, verify relocation and permission checks, refuse malformed dependencies and release all mappings after exit. |
+| 303 | Extend the x86_64 UEFI profile with storage and keyboard configuration for a bootable desktop candidate. | Start from the packaged boot image, mount the intended data volume, present a usable serial or graphical session, and verify input, clean shutdown and recovery in QEMU. |
+| 304 | Add managed OurHV guest resource accounting and admission control across persistent inventories. | Start multiple guests with explicit memory, CPU and device limits, reject excess admission, reconcile host charges after stop and restart, and retain overlay integrity. |
+| 305 | Implement a versioned OurHV guest export/import format for portable stopped-guest migration. | Export a stopped guest and verified overlay, import on a compatible host, compare guest data and configuration, and reject incompatible CPU profiles or corrupted bundles before publishing an inventory entry. |
+
+## Batch 62 · Installation, physical release and daily-use qualification
+
+| ID | Implementation task | Acceptance |
+| --- | --- | --- |
+| 306 | Build a guided installer for a dedicated Pi 5 USB, SD or supported NVMe target. | Identify the selected target by stable identity, preview layout and data impact, verify the signed image and exact readback, and boot an installation with its expected partition and filesystem hashes. Test ambiguous-target refusal on disposable media. |
+| 307 | Qualify a real kernel-version upgrade with populated Pi 5 data and applications. | Boot a verified older installation, stage a newer signed image, compare migrated accounts, network settings and file hashes, commit, then exercise an independent failed trial and recovery. Record both kernel versions and image digests. |
+| 308 | Add a maintainable system recovery and factory-reset workflow. | From UART and HDMI, export a verified backup, diagnose a failed boot, and restore or reset only an explicitly selected installation. Confirm previously backed-up files can be recovered and other media remain intact. |
+| 309 | Run an extended physical daily-use acceptance and independent release replay. | Exercise the available Pi hardware, desktop, input, networking, applications, update and backup over a documented multi-hour workload. A second operator verifies usability and an independent machine validates package provenance and reproducibility. |
+| 310 | Publish the next OurOS release candidate, compatibility matrix and support handoff. | Generate installation, recovery, release notes, migration floor, SDK version, artifact hashes and capability evidence for all targets. Promote only when required CI, reproducibility, hardware and independent acceptance gates pass for that revision. |
+
+## Delivery order and verification
+
+1. Complete 261–265 first. The CI baseline and local replay workflow should precede subsequent feature batches.
+2. Implement 266–270 using emulator and mock-controller checks where available. Finish physical acceptance when the HDMI monitor, USB3/UAS media, spare microSD, NVMe and audio equipment are available.
+3. Complete 271–275 before installation and recovery work. Preserve existing on-disk compatibility and use explicit feature flags for new formats.
+4. Land 276–280 before broadening runtime-intensive desktop and SDK features. Use the existing AArch64 reference implementation and maintain target capability declarations.
+5. Deliver 281–300 in five-task batches with SDK and network dependencies resolved before application deployment. Security changes require adversarial and failure-recovery tests.
+6. Complete 301–305 using each architecture's supported execution profile. Finish 306–310 on the verified release candidate.
+
+Each batch records the implementation revision, build commands, test results,
+artifact identities, and actual hardware coverage. Run affected host and QEMU
+checks locally, then require a successful hosted workflow for the exact commit.
+Record performance against a matching profile and keep the established
+reference ceilings visible. Hardware-dependent tasks remain awaiting physical
+acceptance until measured evidence exists. Carry forward the outstanding
+qualification requirements in the [preview handoff](preview-handoff.md).

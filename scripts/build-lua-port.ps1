@@ -10,6 +10,7 @@ try {
     $digest='2335B6C582A52654F94612BF10D2F4672805D05329AA6568B1D8CD9E5C6FB8E6'
     New-Item -ItemType Directory -Force $out | Out-Null
     if (!(Test-Path -LiteralPath $archive)) {
+        if ($env:OUROS_OFFLINE -eq '1') { throw "Offline Lua dependency missing: $archive" }
         Invoke-WebRequest -UseBasicParsing "https://www.lua.org/ftp/lua-$version.tar.gz" -OutFile "$archive.download"
         if ((Get-FileHash -LiteralPath "$archive.download").Hash -ne $digest) { throw 'Lua download checksum mismatch' }
         Move-Item -LiteralPath "$archive.download" -Destination $archive
@@ -21,6 +22,7 @@ try {
     $newlibLicense="$out/NEWLIB.TXT"
     $newlibHash='9A59B4EE3AF067045FE0EA78786201C42D54756FE48CBCCF44F3DFC398474717'
     if (!(Test-Path -LiteralPath $newlibLicense)) {
+        if ($env:OUROS_OFFLINE -eq '1') { throw "Offline Newlib license missing: $newlibLicense" }
         $newlibRevision='1ed15161362b2eb5649b049b7ab0aaf8097bd43a'
         Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/mirror/newlib-cygwin/$newlibRevision/COPYING.NEWLIB" -OutFile "$newlibLicense.download"
         if ((Get-FileHash -LiteralPath "$newlibLicense.download").Hash -ne $newlibHash) { throw 'Newlib license checksum mismatch' }

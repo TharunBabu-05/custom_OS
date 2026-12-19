@@ -6,6 +6,7 @@ New-Item -ItemType Directory -Force $WifiCache | Out-Null
 foreach ($asset in $WifiAssets.files) {
     $path=Join-Path $WifiCache $asset.name
     if (!(Test-Path -LiteralPath $path)) {
+        if ($env:OUROS_OFFLINE -eq '1') { throw "Offline Wi-Fi dependency missing: $($asset.name)" }
         $url="https://raw.githubusercontent.com/RPi-Distro/firmware-nonfree/$($WifiAssets.revision)/$($asset.path)"
         & "$env:SystemRoot/System32/curl.exe" --fail --location --silent --show-error --connect-timeout 15 --max-time 90 --output "$path.part" $url
         if ($LASTEXITCODE -ne 0) { throw "Wi-Fi asset download failed: $($asset.name)" }

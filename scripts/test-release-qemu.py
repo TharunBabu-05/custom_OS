@@ -175,6 +175,20 @@ class ReleaseGuest:
         self.send(command)
         return self.wait(pattern, timeout)
 
+    def expect_command(self, command, pattern, timeout=45):
+        """Confirm a normal echoed command before accepting its result.
+
+        Use for monitor and cooked shell commands. Hidden input and raw
+        applications retain send()/expect(), since they may suppress echo.
+        """
+        if "\r" in command or "\n" in command:
+            raise ValueError("Expected one serial command line")
+        deadline = time.monotonic() + timeout
+        self.send(command)
+        self.wait(r"^(?:>\s*|user:[^\r\n]*\$\s*)?" + re.escape(command) + r"$",
+                  max(0, deadline - time.monotonic()))
+        return self.wait(pattern, max(0, deadline - time.monotonic()))
+
     def mount_exchange(self, *, writable=False):
         command = "exchange on" if writable else "exchange mount"
         expected = "FAT32 file writes enabled" if writable else "FAT32 mounted"
