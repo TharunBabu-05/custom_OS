@@ -13,6 +13,22 @@ TARGETS = ("aarch64", "riscv64", "x86_64", "pi5")
 
 
 class QualificationTest(unittest.TestCase):
+    def test_missing_sdk_reports_upstream_failures(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            jobs = root / "jobs.json"
+            jobs.write_text(json.dumps({"windows-qemu": {"result": "failure"},
+                                        "release-target": {"result": "failure"}}), encoding="utf-8")
+            report = root / "qualification.json"
+            result = subprocess.run([sys.executable, str(ROOT / "scripts/release-qualification.py"),
+                                     str(root), str(report), "--revision", "1" * 40, "--jobs", str(jobs)],
+                                    capture_output=True, check=False)
+            self.assertEqual(result.returncode, 1)
+            errors = json.loads(report.read_text(encoding="utf-8"))["errors"]
+            self.assertIn("Expected one SDK artifact, found 0", errors)
+            self.assertIn("windows-qemu: failure", errors)
+            self.assertIn("release-target: failure", errors)
+
     def test_consolidated_artifact_verdict(self):
         tool = runpy.run_path(str(ROOT / "scripts/release-qualification.py"))
         revision = "1" * 40

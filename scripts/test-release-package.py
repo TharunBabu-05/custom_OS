@@ -214,7 +214,10 @@ def prior_upgrade(target, candidate, kernel, output, compiler):
             guest.expect("exit", "App resources restored")
             guest.expect("appshell", "OurOS EL0 shell")
 
-        with CROSS["start"](target, disk, output / "prior-boot.log", old_kernel) as guest:
+        # The immutable previous AArch64 kernel has a short USB flush
+        # deadline. Use durable write-through host I/O throughout migration.
+        transport = {"drive_cache": "writethrough", "serial_socket": True} if target == "aarch64" else {}
+        with CROSS["start"](target, disk, output / "prior-boot.log", old_kernel, **transport) as guest:
             CROSS["shell"](guest, target, True)
             guest.expect(f"write /data/{file_name} {content} && echo prior-saved", r"^prior-saved$")
             if target == "aarch64":
@@ -237,7 +240,7 @@ def prior_upgrade(target, candidate, kernel, output, compiler):
             raise RuntimeError("prior release did not persist expected data and ownership")
         expected = hashlib.sha256(original).hexdigest()
         V7["boot_partition"](candidate, disk)
-        with CROSS["start"](target, disk, output / "upgraded-boot.log", kernel) as guest:
+        with CROSS["start"](target, disk, output / "upgraded-boot.log", kernel, **transport) as guest:
             CROSS["shell"](guest, target, True)
             guest.expect(f"cat /data/{file_name}", rf"^{content}(?:\s*user:.*)?$")
             if target == "aarch64":
@@ -246,7 +249,7 @@ def prior_upgrade(target, candidate, kernel, output, compiler):
                 verify_populated(guest)
             CROSS["stop"](guest, target)
         V7["boot_partition"](rollback, disk)
-        with CROSS["start"](target, disk, output / "rollback-boot.log", old_kernel) as guest:
+        with CROSS["start"](target, disk, output / "rollback-boot.log", old_kernel, **transport) as guest:
             CROSS["shell"](guest, target, True)
             guest.expect(f"cat /data/{file_name}", rf"^{content}(?:\s*user:.*)?$")
             if target == "aarch64":

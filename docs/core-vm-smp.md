@@ -549,8 +549,11 @@ rotates through eligible workers. The boot CPU handles a completion when
 there are no eligible workers. Tests run concurrent writeback and TCP,
 park one worker, reconcile completion counts on the others, and retain
 128 idle and loaded shell-latency samples. The Windows TCG gate uses
-fixed 25 ms p50, 50 ms p95, and 75 ms p99 ceilings with all workers
-online. The parked case checks completion ownership and reports its
+reference 25 ms p50, 50 ms p95, and 75 ms p99 ceilings with all workers
+online. Hosted Windows CI uses an independent idle measurement to allow
+for shared-host scheduling overhead. It adds the idle median above 15 ms,
+capped at 15 ms, to each ceiling and reports both reference and calibrated
+results. The parked case checks completion ownership and reports its
 latency separately. Reports compare the percentiles with idle and a matching earlier
 loaded run. Slow samples record
 which worker phases overlap them. Overlap is evidence of concurrent

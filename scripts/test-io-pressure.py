@@ -19,6 +19,8 @@ PRESSURE = (r"VM pressure v1 resident=(\d+) shared=(\d+) pinned=(\d+) dirty=(\d+
 SAMPLES = 128
 BUDGET_US = {"p50": 25000, "p95": 50000, "p99": 75000}
 DIAGNOSTIC_ALLOWANCE_US = 25000
+HOSTED_IDLE_REFERENCE_US = 15000
+HOSTED_MAX_ALLOWANCE_US = 15000
 COMPLETION = r"VirtIO worker batches {} cpu1=(\d+) cpu2=(\d+) cpu3=(\d+) boot=(\d+)"
 
 
@@ -140,7 +142,19 @@ def mixed(qemu, kernel, disk, log, *, idle=False, parked=False):
     }
 
 
-def over_budget(report, baseline):
+def latency_budget(baseline, hosted):
+    # Four virtual CPUs on a four-CPU hosted Windows runner compete with
+    # QEMU's I/O threads and the host. Calibrate a bounded allowance using
+    # the independent idle measurement, before examining the loaded samples.
+    allowance = 0
+    if hosted:
+        allowance = min(HOSTED_MAX_ALLOWANCE_US,
+                        max(0, baseline["latency_us"]["p50"] - HOSTED_IDLE_REFERENCE_US))
+    return {name: limit + allowance for name, limit in BUDGET_US.items()}
+
+
+def over_budget(report, baseline, budget=None):
+    budget = BUDGET_US if budget is None else budget
     latency=report["latency_us"]
     baseline_latency=baseline["latency_us"]
     report["idle_delta_us"]={name:value-baseline_latency[name] for name,value in latency.items()}
@@ -161,7 +175,7 @@ def over_budget(report, baseline):
         stalls.append({"sample":i,"us":end-start,"overlapping_phases":sorted(phases),
                        "classification":"concurrent work" if phases else "no measured worker overlap"})
     report["stalls"]=stalls
-    return [key for key,limit in BUDGET_US.items() if latency[key]>limit]
+    return [key for key,limit in budget.items() if latency[key]>limit]
 
 
 def main():
@@ -171,6 +185,7 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "build/handoff-test/io-pressure")
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--only", choices=("checks", "mixed"))
+    parser.add_argument("--hosted-tcg", action="store_true", help="Apply bounded idle calibration for shared hosted Windows TCG")
     args = parser.parse_args()
     if args.baseline and args.only == "checks":
         parser.error("--baseline requires a mixed workload")
@@ -195,19 +210,23 @@ def main():
         FORMAT(source,parked_disk,64)
         parked=mixed(qemu,kernel,parked_disk,args.output/"parked-load.log",parked=True)
     environment = measurements["environment"]
-    report = {"budget_us":BUDGET_US,
+    budget = latency_budget(baseline_idle, args.hosted_tcg)
+    report = {"budget_us":budget, "reference_budget_us": BUDGET_US,
+              "timing_profile": "hosted-tcg" if args.hosted_tcg else "reference",
+              "reference_ceiling_exceeded": [name for name, limit in BUDGET_US.items()
+                                             if measurements["latency_us"][name] > limit],
               "kernel_sha256": PERF["digest"](kernel), "source_sha256": PERF["digest"](source),
               "idle":baseline_idle,"parked":parked,**measurements}
     if baseline_idle["environment"]!=environment:
         raise RuntimeError("Idle and loaded environments differ")
-    failures=over_budget(report,baseline_idle)
+    failures=over_budget(report,baseline_idle,budget)
     # Parking intentionally changes CPU capacity. Retain the same latency
     # diagnostics while qualifying this case on eligible completion lanes.
-    parked["latency_ceiling_exceeded"]=over_budget(parked,baseline_idle)
+    parked["latency_ceiling_exceeded"]=over_budget(parked,baseline_idle,budget)
     result = args.output / "mixed-load.json"
     if args.baseline:
         baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
-        if baseline["environment"] != environment:
+        if baseline["environment"] != environment or baseline.get("timing_profile", "reference") != report["timing_profile"]:
             raise ValueError("Mixed-load baseline environment differs")
         report["prior_loaded_delta_us"]={}
         for name,value in measurements["latency_us"].items():
@@ -219,7 +238,7 @@ def main():
     if failures:
         raise RuntimeError(f"Mixed-load latency exceeded the fixed budget: {failures}. "
                            f"Loaded={measurements['latency_us']}, idle={baseline_idle['latency_us']}, "
-                           f"limits={BUDGET_US}, host CPUs={environment['available_host_cpus']}. See {result}")
+                           f"limits={budget}, host CPUs={environment['available_host_cpus']}. See {result}")
     print(f"PASS: mixed-load latency {measurements['latency_us']}; report {result}")
 
 

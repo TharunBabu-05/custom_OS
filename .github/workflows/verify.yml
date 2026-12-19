@@ -307,9 +307,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/perf-bench.py $image --ring-only
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-io-pressure.py $image --output build/handoff-test/io-pressure-baseline
+          python scripts/test-io-pressure.py $image --hosted-tcg --output build/handoff-test/io-pressure-baseline
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-io-pressure.py $image --only mixed --baseline build/handoff-test/io-pressure-baseline/mixed-load.json --output build/handoff-test/io-pressure-repeat
+          python scripts/test-io-pressure.py $image --hosted-tcg --only mixed --baseline build/handoff-test/io-pressure-baseline/mixed-load.json --output build/handoff-test/io-pressure-repeat
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-kernel-soak.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -125,7 +125,9 @@ def main():
         report = qualify(args.directory, archives[0], args.revision, jobs)
     else:
         report = {"source_revision": args.revision, "verdict": "UNQUALIFIED",
-                  "errors": [f"Expected one SDK artifact, found {len(archives)}"]}
+                  "errors": [f"Expected one SDK artifact, found {len(archives)}"] + [
+                      f"{job}: {jobs.get(job, {}).get('result', 'missing')}"
+                      for job in REQUIRED_JOBS if jobs.get(job, {}).get("result") != "success"]}
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"Release qualification: {report['verdict']}")

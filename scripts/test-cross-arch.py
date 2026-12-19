@@ -16,11 +16,11 @@ DISKS = {
 }
 
 
-def start(arch, disk, log, kernel=None, *, serial_socket=False, network=False):
+def start(arch, disk, log, kernel=None, *, serial_socket=False, network=False, drive_cache=None):
     qemu = ROOT / f".dist/qemu/qemu-system-{arch}.exe"
     if arch == "aarch64":
         return Guest(qemu, kernel or ROOT / "build/handoff-test/kernel.bin", disk, 0, log,
-                     serial_socket=serial_socket)
+                     serial_socket=serial_socket, drive_cache=drive_cache)
     image = kernel or ROOT / ("build/riscv64-virt/OurOS-QEMU-RV64.img" if arch == "riscv64" else
                              "build/x86_64-virt/OurOS-QEMU-x86_64.img")
     command = [

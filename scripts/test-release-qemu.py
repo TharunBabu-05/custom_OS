@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class ReleaseGuest:
     def __init__(self, qemu, kernel, disk, port, log, *, nvme_disk=None, append="ouros.startup=monitor ouros.bootslot=auto",
                  command=None, block_debug=None, smp=1, network_args=None, extra_forwards=(), serial_socket=False,
-                 virtio_storage=False):
+                 virtio_storage=False, drive_cache=None):
         self.log = log
         self.booting = True
         self.output = queue.Queue()
@@ -36,6 +36,7 @@ class ReleaseGuest:
         self.stderr = log.with_suffix(".stderr.log").open("wb")
         if command is None:
             backing = f"blkdebug:{block_debug}:{disk}" if block_debug is not None else disk
+            cache = f",cache={drive_cache}" if drive_cache else ""
             forwards = ((port, 7018),) + tuple(extra_forwards) if port else tuple(extra_forwards)
             network = "user,id=lan" + "".join(f",hostfwd=tcp:127.0.0.1:{host}-:{guest}" for host, guest in forwards)
             command = [
@@ -46,7 +47,7 @@ class ReleaseGuest:
                 "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device",
                 "-device", "virtio-net-device,netdev=lan",
                 "-netdev", network,
-                "-drive", f"file={backing},if=none,format=raw,id=disk",
+                "-drive", f"file={backing},if=none,format=raw,id=disk{cache}",
             ]
             if virtio_storage:
                 command.extend(["-device", "virtio-blk-device,drive=disk"])

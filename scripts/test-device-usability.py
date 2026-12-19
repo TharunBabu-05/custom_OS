@@ -21,7 +21,8 @@ def verify(source, output):
         def guest(name, startup="monitor"):
             return WORK["Guest"](QEMU, kernel, boot, 0, output / f"{name}.log",
                                  append=f"ouros.startup={startup}", virtio_storage=True,
-                                 nvme_disk=secondary, network_args=["-device", "ramfb"])
+                                 nvme_disk=secondary, network_args=["-device", "ramfb"], serial_socket=True)
+
         with guest("configure") as g:
             g.boot(data_expected="/data: OurFS v7")
             g.expect("bootselect rescue", "Boot default saved")
@@ -35,6 +36,7 @@ def verify(source, output):
             g.expect("desktop off", ">")
             g.expect("removable mount rw", "Secondary FAT32 mounted")
             g.expect("write /removable/PROOF.TXT durable", ">")
+            g.expect("cat /removable/PROOF.TXT", "^durable$")
             handle = g.expect("fopen /removable/PROOF.TXT r", r"Opened handle=(\d+)").group(1)
             g.expect("removable eject", "Secondary volume busy")
             g.expect(f"fclose {handle}", "File closed")
