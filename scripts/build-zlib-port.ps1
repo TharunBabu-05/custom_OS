@@ -11,22 +11,9 @@ try {
     $hash='02DD159783677A749C04ADBDD02B55B8A2BCC7E054F51B76B549199A916AD584'
     New-Item -ItemType Directory -Force -Path $out | Out-Null
     if (!(Test-Path -LiteralPath $archive)) {
-        $download="$archive.download"
-        try {
-            @'
-import shutil
-import sys
-import urllib.request
-
-with urllib.request.urlopen(sys.argv[1], timeout=45) as source, open(sys.argv[2], "wb") as target:
-    shutil.copyfileobj(source, target)
-'@ | python - "https://zlib.net/fossils/zlib-$version.tar.gz" $download
-            if ($LASTEXITCODE) { throw 'zlib download failed' }
-            if ((Get-FileHash -LiteralPath $download).Hash -cne $hash) { throw 'zlib archive checksum mismatch' }
-            Move-Item -LiteralPath $download -Destination $archive
-        } finally {
-            if (Test-Path -LiteralPath $download) { Remove-Item -LiteralPath $download }
-        }
+        $pinned = "tests/fixtures/zlib/zlib-$version.tar.gz"
+        if ((Get-FileHash -LiteralPath $pinned).Hash -cne $hash) { throw 'Pinned zlib archive checksum mismatch' }
+        Copy-Item -LiteralPath $pinned -Destination $archive
     }
     if ((Get-FileHash -LiteralPath $archive).Hash -cne $hash) { throw 'zlib archive checksum mismatch' }
     & tar.exe -xf $archive -C $out

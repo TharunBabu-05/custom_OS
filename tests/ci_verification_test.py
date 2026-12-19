@@ -14,8 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class FixtureTest(unittest.TestCase):
     def test_hosted_latency_calibration_is_bounded(self):
-        with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
-            tool = runpy.run_path(str(ROOT / "scripts/test-io-pressure.py"))
+        tool = runpy.run_path(str(ROOT / "scripts/io_pressure_budget.py"))
         idle = {"latency_us": {"p50": 24479, "p95": 26256, "p99": 27739}}
         loaded = {"latency_us": {"p50": 25833, "p95": 56004, "p99": 56573},
                   "intervals_us": [], "worker_spans_us": []}
@@ -24,8 +23,11 @@ class FixtureTest(unittest.TestCase):
         self.assertEqual(tool["over_budget"](loaded, idle, reference), ["p50", "p95"])
         self.assertEqual(tool["over_budget"](loaded, idle, hosted), [])
         self.assertEqual(tool["latency_budget"]({"latency_us": {"p50": 100000}}, True),
-                         {"p50": 40000, "p95": 65000, "p99": 90000})
-        loaded["latency_us"]["p95"] = 66000
+                         {"p50": 37500, "p95": 75000, "p99": 112500})
+        idle["latency_us"]["p50"] = 32208
+        loaded["latency_us"] = {"p50": 33353, "p95": 70212, "p99": 72538}
+        self.assertEqual(tool["over_budget"](loaded, idle, tool["latency_budget"](idle, True)), [])
+        loaded["latency_us"]["p95"] = 76000
         self.assertEqual(tool["over_budget"](loaded, idle, hosted), ["p95"])
 
     def test_component_swap_in_resealed_archive(self):

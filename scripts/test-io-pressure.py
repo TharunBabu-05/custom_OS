@@ -9,6 +9,7 @@ import re
 import runpy
 import tempfile
 from benchmark_profile import profile
+from io_pressure_budget import BUDGET_US, latency_budget, over_budget
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE = runpy.run_path(str(ROOT / "scripts/test-release-qemu.py"))
@@ -17,10 +18,6 @@ FORMAT = runpy.run_path(str(ROOT / "scripts/mkfs-v7.py"))["format_copy"]
 PRESSURE = (r"VM pressure v1 resident=(\d+) shared=(\d+) pinned=(\d+) dirty=(\d+) swapped=(\d+) "
             r"low=(\d+) high=(\d+) pressure_events=(\d+) evictions=(\d+)")
 SAMPLES = 128
-BUDGET_US = {"p50": 25000, "p95": 50000, "p99": 75000}
-DIAGNOSTIC_ALLOWANCE_US = 25000
-HOSTED_IDLE_REFERENCE_US = 15000
-HOSTED_MAX_ALLOWANCE_US = 15000
 COMPLETION = r"VirtIO worker batches {} cpu1=(\d+) cpu2=(\d+) cpu3=(\d+) boot=(\d+)"
 
 
@@ -74,7 +71,8 @@ def completion_counts(guest):
 
 def mixed(qemu, kernel, disk, log, *, idle=False, parked=False):
     with RELEASE["ReleaseGuest"](qemu, kernel, disk, 0, log, smp=4, virtio_storage=True) as guest:
-        environment = profile(guest.command, (Path(__file__), ROOT / "user/applications/perf.c"))
+        environment = profile(guest.command, (Path(__file__), ROOT / "scripts/io_pressure_budget.py",
+                                              ROOT / "user/applications/perf.c"))
         environment["shell_samples"] = SAMPLES
         guest.boot(data_expected="/data: OurFS v7", net=True)
         smp(guest)
@@ -142,41 +140,6 @@ def mixed(qemu, kernel, disk, log, *, idle=False, parked=False):
     }
 
 
-def latency_budget(baseline, hosted):
-    # Four virtual CPUs on a four-CPU hosted Windows runner compete with
-    # QEMU's I/O threads and the host. Calibrate a bounded allowance using
-    # the independent idle measurement, before examining the loaded samples.
-    allowance = 0
-    if hosted:
-        allowance = min(HOSTED_MAX_ALLOWANCE_US,
-                        max(0, baseline["latency_us"]["p50"] - HOSTED_IDLE_REFERENCE_US))
-    return {name: limit + allowance for name, limit in BUDGET_US.items()}
-
-
-def over_budget(report, baseline, budget=None):
-    budget = BUDGET_US if budget is None else budget
-    latency=report["latency_us"]
-    baseline_latency=baseline["latency_us"]
-    report["idle_delta_us"]={name:value-baseline_latency[name] for name,value in latency.items()}
-    # Retain slow observations relative to idle, including runs that meet the
-    # fixed latency budget. The threshold is independent of the fastest run.
-    diagnostic=min(BUDGET_US["p95"],baseline_latency["p95"]+DIAGNOSTIC_ALLOWANCE_US)
-    report["stall_threshold_us"]=diagnostic
-    stalls=[]
-    for i,(start,end) in enumerate(report["intervals_us"],1):
-        if end-start<=diagnostic:
-            continue
-        phases=set()
-        for entered,touched,synced,echoed in report["worker_spans_us"]:
-            for name,left,right in (("memory-touch",entered,touched),("writeback",touched,synced),
-                                    ("network",synced,echoed)):
-                if left<end and right>start:
-                    phases.add(name)
-        stalls.append({"sample":i,"us":end-start,"overlapping_phases":sorted(phases),
-                       "classification":"concurrent work" if phases else "no measured worker overlap"})
-    report["stalls"]=stalls
-    return [key for key,limit in budget.items() if latency[key]>limit]
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -239,7 +202,8 @@ def main():
         raise RuntimeError(f"Mixed-load latency exceeded the fixed budget: {failures}. "
                            f"Loaded={measurements['latency_us']}, idle={baseline_idle['latency_us']}, "
                            f"limits={budget}, host CPUs={environment['available_host_cpus']}. See {result}")
-    print(f"PASS: mixed-load latency {measurements['latency_us']}; report {result}")
+    print(f"PASS: {report['timing_profile']} mixed-load latency {measurements['latency_us']}; "
+          f"limits={budget}, reference exceeded={report['reference_ceiling_exceeded']}; report {result}")
 
 
 if __name__ == "__main__":

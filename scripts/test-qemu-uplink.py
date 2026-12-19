@@ -112,7 +112,7 @@ def check_binding(guest, front, back):
         rejected.sendall(b"wrong-link")
         try:
             assert rejected.recv(32)==b"", "Primary received a secondary-only service"
-        except ConnectionResetError:
+        except (ConnectionResetError, ConnectionAbortedError):
             pass
     with socket.create_connection(("127.0.0.1", back), 3) as allowed:
         allowed.sendall(b"bound")

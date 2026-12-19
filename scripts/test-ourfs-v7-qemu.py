@@ -202,6 +202,10 @@ def run(source, kernel, qemu):
                     sh("cmp /data/tree/f0 /data/tree_snap/f0 && echo cmp0-ok", "cmp0-ok")
                     sh("cmp /data/tree/f22 /data/tree_snap/f22 && echo cmp22-ok", "cmp22-ok")
                     sh("cp /boot/UHTTPD.ELF /data/large.elf && echo large-cp-ok", "large-cp-ok", 45)
+                    # Release two non-tail inodes for the later synthetic
+                    # staging transaction, while retaining their snapshots.
+                    sh("rm /data/tree/f1 && rm /data/tree/f2 && echo cut-space-ok", "cut-space-ok")
+                    sh("cat /data/tree_snap/f1 && echo snapshot-retained", "snapshot-retained")
                 sh("cmp /boot/UHTTPD.ELF /data/large.elf && echo large-cmp-ok", "large-cmp-ok", 45)
                 sh("exit", "App resources restored")
                 size = guest.check("stat /data/large.elf", "type=file bytes=")

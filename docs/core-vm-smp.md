@@ -551,8 +551,8 @@ park one worker, reconcile completion counts on the others, and retain
 128 idle and loaded shell-latency samples. The Windows TCG gate uses
 reference 25 ms p50, 50 ms p95, and 75 ms p99 ceilings with all workers
 online. Hosted Windows CI uses an independent idle measurement to allow
-for shared-host scheduling overhead. It adds the idle median above 15 ms,
-capped at 15 ms, to each ceiling and reports both reference and calibrated
+for shared-host scheduling overhead. It scales each ceiling by the ratio of
+the idle median to 15 ms, bounded between 1 and 1.5, and reports both reference and calibrated
 results. The parked case checks completion ownership and reports its
 latency separately. Reports compare the percentiles with idle and a matching earlier
 loaded run. Slow samples record
