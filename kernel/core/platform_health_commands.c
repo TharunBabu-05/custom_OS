@@ -6,6 +6,7 @@
 #include "platform_health.h"
 #include "process.h"
 #include "trust_time.h"
+#include "media.h"
 #ifdef OUROS_PI5
 #include "exception.h"
 #include "resources.h"
@@ -45,6 +46,33 @@ static bool prepare_mailbox(void)
     /* Raspberry Pi firmware's uncached VideoCore alias for low RAM. */
     mailbox.bus_address=(uint32_t)address|0xc0000000;
     return true;
+}
+
+static void hdmi_inventory(const void *dtb,bool audio)
+{
+    uintptr_t base=pi5_health_discover(dtb,0x200000).mailbox;
+    static unsigned char blocks[128*HDMI_EDID_MAX_BLOCKS];
+    if (!base || !prepare_mailbox() || pi5_edid_read(&mailbox,&mailbox_io,base,timer_frequency()/2,0,blocks)!=PI5_REPLY_OK) {
+        console_write("HDMI EDID unavailable.\n");return;
+    }
+    unsigned count=1u+blocks[126];
+    if (count>HDMI_EDID_MAX_BLOCKS) { console_write("HDMI EDID extension limit exceeded.\n");return; }
+    for (unsigned i=1;i<count;++i) {
+        if (pi5_edid_read(&mailbox,&mailbox_io,base,timer_frequency()/2,i,blocks+128*i)!=PI5_REPLY_OK) {
+            console_write("HDMI EDID extension unavailable.\n");return;
+        }
+    }
+    struct hdmi_edid_info info;
+    if (!media_edid_parse(blocks,128u*count,&info)) { console_write("HDMI EDID invalid.\n");return; }
+    if (audio) {
+        console_write("HDMI sink stereo PCM 48kHz/16-bit=");console_write(info.pcm_stereo_48k16 ? "yes\n" : "no\n");
+        console_write("HDMI playback controller unavailable.\n");return;
+    }
+    console_write("HDMI advertised progressive modes (up to 1080p):\n");
+    for (unsigned i=0;i<info.count;++i) {
+        const struct hdmi_edid_mode *mode=&info.modes[i];
+        console_u64(mode->width);console_putc('x');console_u64(mode->height);console_putc('@');console_u64(mode->refresh_hz);console_write(" Hz\n");
+    }
 }
 
 bool platform_tryboot_request(const void *dtb)
@@ -377,6 +405,21 @@ static void rtc_alarm_command(uintptr_t base,const char *line)
 
 bool platform_health_command(const char *line, const void *dtb, bool pi5)
 {
+    if (equal(line,"hdmiaudio pcmtest")) {
+        static int16_t samples[2*HDMI_PCM_BLOCK_FRAMES];
+        static uint32_t words[2*HDMI_PCM_BLOCK_FRAMES];
+        media_pcm_generate_tone(samples,HDMI_PCM_BLOCK_FRAMES,MEDIA_AUDIO_RATE,1000,12000);
+        if (media_hdmi_pcm_block(samples,HDMI_PCM_BLOCK_FRAMES,50,words,2*HDMI_PCM_BLOCK_FRAMES)) {
+            console_write("HDMI PCM formatted block hash=");console_hex(media_frame_fnv1a(words,2*HDMI_PCM_BLOCK_FRAMES));
+            console_write(" (192 stereo frames, 48kHz, 16-bit, volume=50%; no device output)\n");
+        }
+        return true;
+    }
+    if (equal(line,"hdmimodes") || equal(line,"hdmiaudio info")) {
+        if (pi5) { hdmi_inventory(dtb,equal(line,"hdmiaudio info")); }
+        else { console_write("HDMI firmware inventory requires Raspberry Pi 5.\n"); }
+        return true;
+    }
     bool inventory=equal(line,"platforminfo");
     bool thermal=equal(line,"therminfo");
     bool power=equal(line,"powerinfo");

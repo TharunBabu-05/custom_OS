@@ -54,6 +54,31 @@ Set `$image` to a built verification disk and retain both reports. The kernel an
 | 269 | Qualify physical PCIe NVMe boot-independent storage with queue recovery. | Enumerate a compatible endpoint, mount a marked spare volume, write and verify hashes, exercise bounded controller reset and interrupted-write recovery, and retain boot-drive integrity. |
 | 270 | Implement Raspberry Pi HDMI audio playback with bounded PCM queues and device-state reporting. | Play a known PCM fixture, measure underruns and channel mapping, change volume, stop playback cleanly, and retain responsive desktop input. Publish supported audio formats and physical capture. |
 
+### Batch 54 verification progress
+
+| Task | Implemented | Remaining acceptance |
+| --- | --- | --- |
+| 266 | Firmware EDID query with bounded mailbox exchange, checksum validation, progressive detailed/standard timing and selected CTA video mode enumeration up to 1080p. | Native HDMI timing selection and timed mode rollback, actual Pi display/input evidence. |
+| 267 | UAS advertisement detection while preserving BOT alternate selection. SuperSpeed BOT writable-durability checks use an explicitly USB3-only QEMU controller. | USB UAS command/data/status transport and qualified physical USB3 and UAS devices. |
+| 268 | SDHCI base-clock-derived initialization divider, bounded close/reset and pin readback, marker-gated spare write/flush/readback/restore. | Physical card insertion, standalone power and cold startup, removal and reboot recovery. |
+| 269 | Reset and re-identify NVMe queues on an unmounted controller, retaining original namespace/serial/capacity identity; marker-gated spare roundtrip. | Physical NVMe endpoint, controller recovery, mounted-volume and interrupted-write acceptance. |
+| 270 | CTA stereo PCM capability reporting, bounded 192-frame stereo 48 kHz/16-bit IEC 60958 formatter with volume, channel order, status and parity checks. | HDMI MAI/DMA playback, PCM scheduling, underrun counts and physical audible output. |
+
+The physical procedure is in [P2 platform acceptance](p2-platform-acceptance.md).
+The monitor diagnostics report their actual capability and do not qualify a
+hardware feature solely from emulator or host results.
+
+Local validation passed the Pi 5 and AArch64 kernel builds, mailbox/EDID/media,
+USB descriptor/BOT/stall, SDHCI and NVMe host suites, the 199-capture evidence
+check and frozen ABI check. The QEMU storage durability suite passed USB2 and
+USB3 writes, flushes, process stops, removal, and remounts. It also passed
+marked SD/NVMe roundtrips with the original image SHA-256 restored, NVMe queue
+recovery, and both transports' interrupted-publication and replay cases.
+The media QEMU suite passed the PCM block monitor command, HDA playback and
+capture, VirtIO GPU, and Zero 2 W emulated SDHCI FAT32 boot.
+The USB2 keyboard coexistence test passed storage selection, accessory
+identification, unchanged storage inventory and byte-identical boot media.
+
 ## Batch 55 · Storage scalability and data protection
 
 | ID | Implementation task | Acceptance |

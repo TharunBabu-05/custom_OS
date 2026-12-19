@@ -97,6 +97,7 @@ def run_virt_media(kernel: Path) -> None:
         guest.wait("f 0 audio")
 
         guest.check("mediacheck", "PASS: media YUYV/RGB888 conversion, PCM tone stats, and UAC1 descriptor validation passed.")
+        guest.check("hdmiaudio pcmtest", "HDMI PCM formatted block hash=")
         guest.check("audiotest", "PASS: HDA played a stereo mix through the DMA ring.")
         guest.check("audiotest duplex", "PASS: HDA full-duplex playback and capture verified through TX/RX DMA rings.")
 

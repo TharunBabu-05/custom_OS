@@ -19,7 +19,7 @@ enum pi5_reply {
     PI5_REPLY_OK, PI5_REPLY_BUSY, PI5_REPLY_TIMEOUT, PI5_REPLY_MISMATCH,
     PI5_REPLY_REJECTED, PI5_REPLY_INVALID, PI5_REPLY_BLOCKED, PI5_REPLY_ALARM_ACTIVE, PI5_REPLY_ALARM_TIME
 };
-enum { PI5_MESSAGE_WORDS = 8 };
+enum { PI5_MESSAGE_WORDS = 40 };
 struct pi5_mailbox_trace {
     enum pi5_property property;
     bool set, received, readback_mismatch;
@@ -39,6 +39,8 @@ struct pi5_mailbox_io {
 };
 enum pi5_reply pi5_property_read(struct pi5_mailbox *, const struct pi5_mailbox_io *,
                                uintptr_t base, uint64_t timeout_ticks, enum pi5_property, uint32_t *);
+enum pi5_reply pi5_edid_read(struct pi5_mailbox *,const struct pi5_mailbox_io *,
+                            uintptr_t base,uint64_t timeout_ticks,unsigned block,unsigned char out[128]);
 enum pi5_reply pi5_rtc_set_time(struct pi5_mailbox *, const struct pi5_mailbox_io *,
                                uintptr_t base, uint64_t timeout_ticks, uint32_t seconds, uint32_t *verified);
 enum pi5_reply pi5_rtc_arm_alarm(struct pi5_mailbox *, const struct pi5_mailbox_io *,

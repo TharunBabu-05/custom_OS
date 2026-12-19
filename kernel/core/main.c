@@ -693,6 +693,7 @@ static void command(const char *line)
         console_write("startup (mount boot and data, enable MMU and timer, launch the serial shell)\n");
         console_write("bootselect [shell|desktop|rescue] | setup | devices | removable mount [rw] | removable eject\n");
         console_write("display info | display preview 15|30|60 | display keep|revert\n");
+        console_write("hdmimodes | hdmiaudio info|pcmtest | pcienvme test|recover\n");
         console_write("desktop [on|off|stats] | desktop login NAME | desktop lock-account NAME\n");
         console_write("bootstats (kernel startup timestamps and stage results)\n");
         console_write("memmap membench pagealloc pagefree <slot> pagetest pcpinfo pcptest pageslots pagetrim <slot> <keep-pages>\npagezone <all|low32|high> | pagerun <pages> <alignment-pages> <boundary-pages|0> <all|low32|high>\n");

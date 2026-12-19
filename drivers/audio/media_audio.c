@@ -1,5 +1,25 @@
 #include "media.h"
 
+bool media_hdmi_pcm_block(const int16_t *stereo,size_t frames,unsigned volume,uint32_t *words,size_t capacity)
+{
+    /* Consumer linear PCM, 48 kHz, 16-bit samples in IEC 60958 subframes. */
+    static const unsigned char status[24]={0,0,0,2,2};
+    if (!stereo || !words || frames!=HDMI_PCM_BLOCK_FRAMES || capacity<2*frames || volume>100) { return false; }
+    for (unsigned frame=0;frame<frames;++frame) {
+        for (unsigned channel=0;channel<2;++channel) {
+            int32_t sample=(int32_t)stereo[2*frame+channel]*(int32_t)volume/100;
+            uint32_t word=(uint32_t)(uint16_t)sample<<12;
+            word|=(uint32_t)((status[frame/8]>>(frame%8))&1u)<<30;
+            unsigned parity=0;
+            for (unsigned bit=4;bit<31;++bit) { parity^=(word>>bit)&1u; }
+            word|=parity<<31;
+            word|=channel ? 4u : frame ? 2u : 8u;
+            words[2*frame+channel]=word;
+        }
+    }
+    return true;
+}
+
 enum {
     UAC_DESC_DEVICE = 1,
     UAC_DESC_CONFIG = 2,

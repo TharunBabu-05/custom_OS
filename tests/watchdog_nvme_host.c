@@ -54,7 +54,7 @@ struct nv_mock {
     uint8_t disk[16][4096];
     unsigned lba_shift,cid_check,step;
     uint64_t ticks;
-    bool fail_cmd;
+    bool fail_cmd,drop_completion;
 };
 
 static uint32_t nv_rd(void *ctx,unsigned off)
@@ -124,6 +124,7 @@ static void nv_wr(void *ctx,unsigned off,uint32_t v)
         return;
     }
     if (off==0x1000u+2u*n->step) {
+        if (n->drop_completion) { return; }
         unsigned idx=(v+NVME_QUEUE_DEPTH-1u)%NVME_QUEUE_DEPTH;
         uint32_t *sq=n->iosq+16u*idx;
         uint32_t op=sq[0]&0xffu,cid=sq[0]>>16;
@@ -197,6 +198,17 @@ int main(int argc,char **argv)
         assert(bdev.read(bdev.context,bdev.sectors,rx)==BLOCK_RANGE);
         nm.fail_cmd=true;
         assert(bdev.read(bdev.context,0u,rx)==BLOCK_IO);
+        nm.fail_cmd=false;
+        nm.drop_completion=true;
+        ctrl.timeout_ms=1;
+        assert(bdev.read(bdev.context,sec,rx)==BLOCK_TIMEOUT && !ctrl.ready);
+        assert(bdev.read(bdev.context,sec,rx)==BLOCK_NOT_READY);
+        nm.drop_completion=false;
+        assert(nvme_core_recover(&ctrl));
+        assert(bdev.read(bdev.context,sec,rx)==BLOCK_OK && memcmp(tx,rx,512u)==0);
+        nm.lba_shift=shift==12 ? 9u : 12u;
+        assert(!nvme_core_recover(&ctrl));
+        assert(bdev.read(bdev.context,sec,rx)==BLOCK_NOT_READY);
         assert(nvme_core_shutdown(&ctrl));
     }
     puts("PASS: SBSA-GWDT/BCM2712-PM watchdog and shared NVMe 512B/4K DMA/flush/shutdown tests.");

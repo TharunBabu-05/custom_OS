@@ -379,7 +379,10 @@ bool sdhci_open(struct sdhci_host *h,const struct sdhci_io *io,sdhci_write8 writ
 
     write8(io->context,CONTROL0,0x00);
     write8(io->context,POWER_CONTROL,0x0f);
-    uint32_t slow=(14u<<16)|(250u<<8)|1u;
+    unsigned base_mhz=(caps>>8)&255u;
+    /* Retain the conservative legacy divider for controllers that omit the base clock. */
+    unsigned divider=base_mhz ? (base_mhz*1000u+799u)/800u : 250u;
+    uint32_t slow=(14u<<16)|((divider&255u)<<8)|((divider>>8)<<6)|1u;
     wr(h,CONTROL1,slow);
     if (!wait_register(h,CONTROL1,2,2)) {
         (void)sdhci_close(h,write8);
@@ -387,7 +390,7 @@ bool sdhci_open(struct sdhci_host *h,const struct sdhci_io *io,sdhci_write8 writ
         return false;
     }
     wr(h,CONTROL1,slow|4u);
-    (void)delay_ms(h,1);
+    if (!delay_ms(h,1)) { (void)sdhci_close(h,write8);h->error=BLOCK_TIMEOUT;return false; }
 
     struct sdhci_cold_result id_res={0};
     enum block_result r=identify(h,&id_res,true);
@@ -413,7 +416,11 @@ bool sdhci_close(struct sdhci_host *h,sdhci_write8 write8)
 {
     if (!h || !write8 || !h->io.read || !h->io.write || !h->io.ticks || !h->io.hz) { return false; }
     h->ready=false;
-    (void)wait_register(h,PRESENT,3,0);
+    bool idle=wait_register(h,PRESENT,3,0);
+    if (!idle) {
+        wr(h,CONTROL1,rd(h,CONTROL1)|RESET_CMD_DAT);
+        idle=wait_register(h,CONTROL1,RESET_BITS,0) && wait_register(h,PRESENT,3,0);
+    }
     uint32_t clk=rd(h,CONTROL1);
     wr(h,CONTROL1,clk&~4u);
     wr(h,CONTROL1,0u);
@@ -421,7 +428,8 @@ bool sdhci_close(struct sdhci_host *h,sdhci_write8 write8)
     wr(h,SIGNAL_ENABLE,0u);
     wr(h,STATUS_ENABLE,0u);
     wr(h,INTERRUPT,XFER_STATUS|CARD_REMOVED);
-    return (rd(h,CONTROL0)&(1u<<8))==0 && (rd(h,CONTROL1)&4u)==0;
+    return idle && !(rd(h,CONTROL0)&(1u<<8)) && !(rd(h,CONTROL1)&(RESET_BITS|5u)) &&
+           !rd(h,SIGNAL_ENABLE) && !rd(h,STATUS_ENABLE);
 }
 
 enum block_result sdio_query(const struct sdhci_io *io,uint32_t *r4)

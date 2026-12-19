@@ -20,6 +20,15 @@ requires the fixture marker and a checked OurFS v7 volume before it writes.
 Use an NVMe HAT with firmware enabling the external PCIe controller. Run
 `sdinfo` or `pcienvme` to confirm the intended device is present.
 
+On the tasks 266–270 candidate, run `sdprobe`, `sdtest` and `sdwrite` for
+the spare microSD. The write test requires the marked fixture, writes a
+known pattern in its reserved gap, verifies a flush and readback, then
+restores the original bytes. For NVMe run `pcienvme attach`, `pcienvme test`,
+`pcienvme recover` and `pcienvme detach`. Recovery rebuilds the queues and
+checks namespace identity, serial and capacity before admitting further I/O.
+These commands require an unmounted NVMe device. Continue with the cut tests
+below on the same marked spare media.
+
 Save the cold-boot capture as `sd-cut.txt` or `nvme-cut.txt`. Start the matching
 test and wait for `CUT READY` and the flush confirmation.
 
@@ -51,6 +60,9 @@ video of the four color bars, ANSI colors, scrolled console text and desktop.
 
 ```text
 fbinfo
+hdmimodes
+hdmiaudio info
+hdmiaudio pcmtest
 fbtest
 fbon
 fbansi

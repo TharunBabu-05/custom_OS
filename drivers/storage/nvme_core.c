@@ -34,7 +34,7 @@ static uint64_t bounce_dma(const struct nvme_controller *nv)
 enum block_result nvme_core_submit(struct nvme_controller *nv,unsigned id,unsigned opcode,
                                    uint32_t ns,uint64_t prp,uint32_t a,uint32_t b,uint32_t c)
 {
-    if (!nv || id>=2u || !nv->queues[id].submission || !nv->queues[id].completion) { return BLOCK_NOT_READY; }
+    if (!nv || id>=2u || (id==1u && !nv->ready) || !nv->queues[id].submission || !nv->queues[id].completion) { return BLOCK_NOT_READY; }
     struct nvme_queue *q=&nv->queues[id];
     unsigned cid=(++nv->commands)&0xffffu;
     uint32_t *sq=q->submission+16u*q->tail;
@@ -156,6 +156,23 @@ bool nvme_core_shutdown(struct nvme_controller *nv)
     if (!nv->ops.read32 || !nv->ops.write32 || !nv->ops.ticks || !nv->ops.hz) { return true; }
     wr(nv,0x14,0);
     return wait_ready(nv,false);
+}
+
+bool nvme_core_recover(struct nvme_controller *nv)
+{
+    if (!nv || !nv->sectors || !nv->namespace_id) { return false; }
+    struct nvme_controller previous=*nv;
+    if (!nvme_core_shutdown(nv)) { return false; }
+    bool initialized=nvme_core_init(nv,&previous.ops),same_serial=true;
+    for (unsigned i=0;i<sizeof(nv->serial);++i) { same_serial &= nv->serial[i]==previous.serial[i]; }
+    if (!initialized || nv->namespace_id!=previous.namespace_id ||
+        nv->sectors!=previous.sectors || nv->sectors_per_lba!=previous.sectors_per_lba || !same_serial) {
+        (void)nvme_core_shutdown(nv);
+        previous.ready=false;
+        *nv=previous;
+        return false;
+    }
+    return true;
 }
 
 enum block_result nvme_core_io(struct nvme_controller *nv,uint64_t sector,void *data,bool write)

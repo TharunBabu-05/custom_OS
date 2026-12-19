@@ -54,7 +54,7 @@ struct usb_device_info {
     uint8_t device_class,configurations,configuration,port,hub_port,slot,speed,interface_number,bulk_in,bulk_out;
     uint16_t bulk_in_packet,bulk_out_packet;
     uint8_t bulk_in_burst,bulk_out_burst;
-    bool identified,mass_storage,configured;
+    bool identified,mass_storage,configured,uas_advertised;
 };
 struct xhci_accessory { unsigned port; bool keyboard; };
 static inline bool xhci_storage_candidate(const struct usb_port_snapshot *port)

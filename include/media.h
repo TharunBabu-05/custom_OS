@@ -39,6 +39,17 @@ struct media_pcm_stats {
     bool non_silent;
 };
 
+enum { HDMI_EDID_MAX_MODES=32, HDMI_EDID_MAX_BLOCKS=8 };
+struct hdmi_edid_mode { uint16_t width,height,refresh_hz; };
+struct hdmi_edid_info {
+    struct hdmi_edid_mode modes[HDMI_EDID_MAX_MODES];
+    unsigned count;
+    bool basic_audio,pcm_stereo_48k16;
+};
+bool media_edid_parse(const unsigned char *blocks,size_t bytes,struct hdmi_edid_info *out);
+enum { HDMI_PCM_BLOCK_FRAMES=192 };
+bool media_hdmi_pcm_block(const int16_t *stereo,size_t frames,unsigned volume,uint32_t *words,size_t capacity);
+
 struct media_dt_node_status {
     const char *path;
     const char *kind;

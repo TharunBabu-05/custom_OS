@@ -9,6 +9,35 @@
 
 static struct mmu_tables host_tables;
 
+static void edid_checksum(unsigned char *block)
+{
+    unsigned sum=0;
+    for (unsigned i=0;i<127;++i) { sum+=block[i]; }
+    block[127]=(unsigned char)(0u-sum);
+}
+
+static void test_edid(void)
+{
+    unsigned char edid[256]={0,255,255,255,255,255,255,0};
+    edid[18]=1;edid[19]=4;edid[126]=1;
+    for (unsigned i=38;i<54;++i) { edid[i]=1; }
+    unsigned char *cta=edid+128;
+    cta[0]=2;cta[1]=3;cta[2]=11;
+    cta[4]=0x42;cta[5]=16;cta[6]=4;
+    cta[7]=0x23;cta[8]=9;cta[9]=4;cta[10]=1;
+    edid_checksum(edid);edid_checksum(cta);
+    struct hdmi_edid_info info;
+    assert(media_edid_parse(edid,sizeof(edid),&info));
+    assert(info.count==2 && info.modes[0].width==1920 && info.modes[0].height==1080 &&
+           info.modes[0].refresh_hz==60 && info.pcm_stereo_48k16);
+    assert(!media_edid_parse(edid,128,&info));
+    cta[4]=0x5f;edid_checksum(cta);
+    assert(!media_edid_parse(edid,sizeof(edid),&info));
+    cta[4]=0x42;edid_checksum(cta);edid[127]^=1;
+    assert(!media_edid_parse(edid,sizeof(edid),&info));
+    puts("PASS: EDID mode and PCM capability enumeration, checksum and CTA bounds.");
+}
+
 static void test_uac1_and_pcm(void)
 {
     /* Full-duplex UAC1 descriptor: AC (if 0), AS out (if 1 alt 1, 48kHz 2ch 16b),
@@ -58,6 +87,19 @@ static void test_uac1_and_pcm(void)
     memset(pcm, 0, sizeof(pcm));
     assert(media_pcm_analyze(pcm, FRAMES, &st) && !st.non_silent && !st.energy_sum);
     assert(!media_pcm_analyze(pcm, 0, &st));
+    int16_t stereo[2*HDMI_PCM_BLOCK_FRAMES]={32767,-32768};
+    uint32_t words[2*HDMI_PCM_BLOCK_FRAMES];
+    assert(!media_hdmi_pcm_block(stereo,HDMI_PCM_BLOCK_FRAMES,101,words,2*HDMI_PCM_BLOCK_FRAMES));
+    assert(!media_hdmi_pcm_block(stereo,HDMI_PCM_BLOCK_FRAMES,50,words,1));
+    assert(media_hdmi_pcm_block(stereo,HDMI_PCM_BLOCK_FRAMES,50,words,2*HDMI_PCM_BLOCK_FRAMES));
+    assert((words[0]&15)==8 && (words[1]&15)==4 && (words[2]&15)==2);
+    assert(((words[0]>>12)&65535)==16383 && ((words[1]>>12)&65535)==49152);
+    assert(words[2*25]&(1u<<30));
+    for (unsigned i=0;i<2*HDMI_PCM_BLOCK_FRAMES;++i) {
+        unsigned parity=0;
+        for (unsigned bit=4;bit<32;++bit) { parity^=(words[i]>>bit)&1; }
+        assert(!parity);
+    }
     puts("PASS: UAC1 full-duplex descriptor parsing and PCM waveform/zero-crossing stats.");
 }
 
@@ -190,6 +232,7 @@ static void test_bcm2836_irq_and_mmu(void)
 
 int main(int argc, char **argv)
 {
+    test_edid();
     test_uac1_and_pcm();
     test_video_conversion_and_gpu();
     test_bcm2836_irq_and_mmu();

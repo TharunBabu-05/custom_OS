@@ -365,6 +365,7 @@ void xhci_device_inventory(void)
     console_write(" VID="); console_hex(device->vendor); console_write(" PID="); console_hex(device->product);
     console_write(" speed_id="); console_u64(device->speed); console_write(" state="); console_write(state);
     if (device->configured) { console_write(" sectors=");console_u64(disk.bot.sectors); }
+    if (device->uas_advertised) { console_write(" UAS=advertised"); }
     console_write("\n");
     report_configuration(inventory.descriptor,inventory.length,device);
 }

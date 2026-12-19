@@ -209,6 +209,25 @@ bool pi5_pcie_nvme_action(const char *line,const void *dtb)
             "Pi 5 external NVMe detach/restore failed; claims retained.\n");
         return true;
     }
+    if (pcie_same(line,"pcienvme recover")) {
+        if (!pi5_nvme.attached || vfs_removable_mounted()) {
+            console_write("NVMe recovery requires an attached, unmounted controller.\n");return true;
+        }
+        console_write(nvme_core_recover(&pi5_nvme.core) ?
+            "PASS: NVMe queues reset and namespace identity verified.\n" :
+            "FAIL: NVMe recovery failed; controller claims retained.\n");
+        return true;
+    }
+    if (pcie_same(line,"pcienvme test")) {
+        if (vfs_removable_mounted()) { console_write("Eject secondary volume first.\n");return true; }
+        if (!pi5_nvme.attached) { (void)pi5_pcie_nvme_action("pcienvme attach",dtb); }
+        if (pi5_nvme.attached) {
+            struct block_device spare;
+            nvme_core_block_device(&pi5_nvme.core,"pi5-nvme-test",true,&spare);
+            if (!storage_spare_roundtrip(&spare,"nvme")) { console_write("FAIL: NVMe spare roundtrip.\n"); }
+        }
+        return true;
+    }
     if (!pcie_same(line,"pcienvme attach")) { return false; }
     if (pi5_nvme.attached || pi5_nvme.ticket) { console_write("External NVMe already attached.\n"); return true; }
     struct pi5_pcie_bridge bridge;

@@ -22,7 +22,7 @@ bool usb_parse_device(const unsigned char *p,size_t n,struct usb_device_info *ou
 bool usb_parse_configuration(const unsigned char *p,size_t n,struct usb_device_info *out)
 {
     if (!p || !out || n<9 || n>USB_CONFIGURATION_MAX || p[0]!=9 || p[1]!=2 || le16(p+2)!=n || !p[4] || !p[5]) { return false; }
-    struct usb_device_info parsed=*out; parsed.configuration=p[5]; parsed.mass_storage=false;
+    struct usb_device_info parsed=*out; parsed.configuration=p[5]; parsed.mass_storage=false;parsed.uas_advertised=false;
     uint8_t in=0,epout=0,interface=0,in_burst=0,out_burst=0;
     uint16_t in_packet=0,out_packet=0;
     bool super=out->speed==4;
@@ -41,6 +41,7 @@ bool usb_parse_configuration(const unsigned char *p,size_t n,struct usb_device_i
                 interfaces[number/8]|=(unsigned char)(1u<<(number%8)); ++interface_count;
             }
             candidate=p[at+3]==0 && p[at+4]==2 && p[at+5]==8 && p[at+6]==6 && p[at+7]==0x50;
+            if (p[at+4]==4 && p[at+5]==8 && p[at+6]==6 && p[at+7]==0x62) { parsed.uas_advertised=true; }
             interface=p[at+2]; in=0; epout=0; in_burst=out_burst=0; endpoint_count=0; expected=p[at+4];
         } else if (type==5) {
             if (!have_interface || size<7 || ++endpoint_count>expected || !((p[at+2])&15) || (p[at+2]&0x70)) { return false; }

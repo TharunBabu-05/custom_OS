@@ -35,6 +35,7 @@ struct nvme_controller {
 
 bool nvme_core_init(struct nvme_controller *,const struct nvme_io_ops *);
 bool nvme_core_shutdown(struct nvme_controller *);
+bool nvme_core_recover(struct nvme_controller *);
 enum block_result nvme_core_submit(struct nvme_controller *,unsigned queue_id,unsigned opcode,
                                    uint32_t ns,uint64_t prp,uint32_t a,uint32_t b,uint32_t c);
 enum block_result nvme_core_io(struct nvme_controller *,uint64_t sector,void *data,bool write);

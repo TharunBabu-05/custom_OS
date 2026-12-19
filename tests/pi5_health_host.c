@@ -36,6 +36,13 @@ static uint32_t read_reg(uintptr_t base, unsigned offset)
 static void write_reg(uintptr_t base, unsigned offset, uint32_t word)
 {
     assert(base==0x1000 && offset==0x20 && word==0xc0080008 && !pending && !tx_full);
+    if (message[2]==0x30020) {
+        assert(message[0]==160 && message[3]==136 && message[4]==4 && !message[39]);
+        ++writes;
+        if (mode==NO_REPLY) { return; }
+        message[1]=0x80000000;message[4]=mode==BAD_LENGTH ? 0x80000004 : 0x80000088;
+        message[6]=0;message[7]=0x44332211;pending=true;return;
+    }
     assert(barriers>0 && message[1]==0 && message[4]==0);
     bool rtc=message[2]==0x38087 || message[2]==0x30087;
     bool reboot=message[2]==0x38064 || message[2]==0x30064;
@@ -293,6 +300,13 @@ int main(int argc,char **argv)
     assert(pi5_tryboot_arm(&mailbox,&io,0x1000,4)==PI5_REPLY_INVALID && mailbox.trace.readback_mismatch);
     mode=UNSUPPORTED;
     assert(pi5_tryboot_arm(&mailbox,&io,0x1000,4)==PI5_REPLY_REJECTED && reboot_flags==0x10);
+    unsigned char edid[128]={0};
+    mode=VALID;
+    assert(pi5_edid_read(&mailbox,&io,0x1000,4,0,edid)==PI5_REPLY_OK && edid[0]==0x11 && edid[3]==0x44);
+    mode=BAD_LENGTH;
+    assert(pi5_edid_read(&mailbox,&io,0x1000,4,1,edid)==PI5_REPLY_INVALID);
+    mode=NO_REPLY;
+    assert(pi5_edid_read(&mailbox,&io,0x1000,4,0,edid)==PI5_REPLY_TIMEOUT && mailbox.blocked);
     puts("PASS: Pi 5 health DT wiring, thermal conversion, mailbox reply validation and bounded recovery.");
     puts("PASS: fan thresholds, falling hysteresis, duty curve and full cooling on an invalid sample.");
     puts("PASS: RTC SET readback, short alarm replies, date/enable validation, stale reads and timeout retention.");

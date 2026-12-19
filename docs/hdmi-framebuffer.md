@@ -288,3 +288,15 @@ Escape or a 15-second timeout restores the previous limit. The equivalent
 monitor commands are `display preview 15`, `display keep` and
 `display revert`. Enable data writes before saving. These limits control
 compositor redraw cadence; HDMI timing and EDID mode switching are pending.
+
+On a Pi 5, `hdmimodes` requests EDID blocks through the firmware mailbox,
+validates the block checksums and lists recognized progressive modes up to
+1920×1080. `hdmiaudio info` reports advertised stereo 48 kHz, 16-bit PCM
+support. `hdmiaudio pcmtest` prepares one 192-frame stereo IEC 60958 block
+with 50% software volume and prints its hash. These diagnostics never change
+the framebuffer geometry or enable an audio controller. The mailbox query
+requires firmware support and a connected display. Native BCM2712 HDMI
+timing programming, live mode rollback and MAI/DMA audio output remain open.
+
+Firmware interface reference: [Raspberry Pi mailbox properties](https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface).
+Audio interface reference: [Raspberry Pi HDMI audio driver](https://github.com/raspberrypi/linux/blob/rpi-6.18.y/drivers/gpu/drm/vc4/vc4_hdmi.c).

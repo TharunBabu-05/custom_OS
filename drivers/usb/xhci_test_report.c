@@ -25,5 +25,6 @@ void usb_device_report(const struct usb_device_info *d)
         console_write(" bulk_in="); console_hex(d->bulk_in); console_write(" bulk_out="); console_hex(d->bulk_out);
         console_write(" in_packet="); console_u64(d->bulk_in_packet); console_write(" out_packet="); console_u64(d->bulk_out_packet); console_write("\n");
     }
+    if (d->uas_advertised) { console_write("USB Attached SCSI advertised; UAS transport unavailable.\n"); }
     console_write(d->configured ? "Configuration and bulk endpoints active for read-only storage.\n" : "Descriptors only; configuration/endpoints/storage are not activated.\n");
 }

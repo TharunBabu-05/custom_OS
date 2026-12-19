@@ -1,4 +1,85 @@
 #include "media.h"
+
+static void edid_mode(struct hdmi_edid_info *info,unsigned width,unsigned height,unsigned hz)
+{
+    if (!width || !height || width>1920 || height>1080 || hz<20 || hz>120) { return; }
+    for (unsigned i=0;i<info->count;++i) {
+        const struct hdmi_edid_mode *mode=&info->modes[i];
+        if (mode->width==width && mode->height==height && mode->refresh_hz==hz) { return; }
+    }
+    if (info->count<HDMI_EDID_MAX_MODES) { info->modes[info->count++]=(struct hdmi_edid_mode){width,height,hz}; }
+}
+
+static void edid_detailed(struct hdmi_edid_info *info,const unsigned char *p)
+{
+    unsigned clock=(p[0]|(unsigned)p[1]<<8)*10000u;
+    if (!clock || (p[17]&128)) { return; }
+    unsigned width=p[2]|(unsigned)(p[4]&0xf0)<<4;
+    unsigned height=p[5]|(unsigned)(p[7]&0xf0)<<4;
+    unsigned hblank=p[3]|(unsigned)(p[4]&15)<<8;
+    unsigned vblank=p[6]|(unsigned)(p[7]&15)<<8;
+    unsigned total=(width+hblank)*(height+vblank);
+    if (width && height && hblank && vblank && total) { edid_mode(info,width,height,(clock+total/2)/total); }
+}
+
+static void edid_vic(struct hdmi_edid_info *info,unsigned vic)
+{
+    static const struct { unsigned vic,width,height,hz; } modes[]={
+        {1,640,480,60},{2,720,480,60},{3,720,480,60},{4,1280,720,60},
+        {16,1920,1080,60},{17,720,576,50},{18,720,576,50},{19,1280,720,50},
+        {31,1920,1080,50},{32,1920,1080,24},{33,1920,1080,25},{34,1920,1080,30},
+        {60,1280,720,24},{61,1280,720,25},{62,1280,720,30}
+    };
+    for (unsigned i=0;i<sizeof(modes)/sizeof(modes[0]);++i) {
+        if (modes[i].vic==vic) { edid_mode(info,modes[i].width,modes[i].height,modes[i].hz);return; }
+    }
+}
+
+bool media_edid_parse(const unsigned char *blocks,size_t bytes,struct hdmi_edid_info *out)
+{
+    static const unsigned char header[]={0,255,255,255,255,255,255,0};
+    if (!blocks || !out || bytes<128 || bytes%128 || bytes>128*HDMI_EDID_MAX_BLOCKS ||
+        blocks[18]!=1 || blocks[19]<3 || bytes!=(size_t)(blocks[126]+1)*128) { return false; }
+    for (unsigned i=0;i<8;++i) { if (blocks[i]!=header[i]) { return false; } }
+    for (size_t offset=0;offset<bytes;offset+=128) {
+        unsigned sum=0;
+        for (unsigned i=0;i<128;++i) { sum+=blocks[offset+i]; }
+        if (sum&255) { return false; }
+    }
+    struct hdmi_edid_info info={0};
+    for (unsigned i=54;i+18<=126;i+=18) { edid_detailed(&info,blocks+i); }
+    for (unsigned i=38;i<54;i+=2) {
+        if (!blocks[i] || (blocks[i]==1 && blocks[i+1]==1)) { continue; }
+        unsigned width=(blocks[i]+31u)*8u;
+        static const unsigned numerator[]={10,3,4,9},denominator[]={16,4,5,16};
+        unsigned aspect=blocks[i+1]>>6;
+        edid_mode(&info,width,width*numerator[aspect]/denominator[aspect],(blocks[i+1]&63)+60u);
+    }
+    for (size_t offset=128;offset<bytes;offset+=128) {
+        const unsigned char *p=blocks+offset;
+        if (p[0]!=2 || p[1]<3) { continue; }
+        unsigned end=p[2];
+        if (!end) { if (p[3]&64) { info.basic_audio=true;info.pcm_stereo_48k16=true; } continue; }
+        if (end<4 || end>127) { return false; }
+        if (p[3]&64) { info.basic_audio=true;info.pcm_stereo_48k16=true; }
+        for (unsigned i=4;i<end;) {
+            unsigned tag=p[i]>>5,length=p[i]&31;++i;
+            if (length>end-i) { return false; }
+            if (tag==2) { for (unsigned j=0;j<length;++j) { edid_vic(&info,p[i+j]&127); } }
+            if (tag==1) {
+                if (length%3) { return false; }
+                for (unsigned j=0;j<length;j+=3) {
+                    if ((p[i+j]>>3)==1 && (p[i+j]&7)>=1 && (p[i+j+1]&4) && (p[i+j+2]&1)) {
+                        info.pcm_stereo_48k16=true;
+                    }
+                }
+            }
+            i+=length;
+        }
+        for (unsigned i=end;i+18<=127;i+=18) { edid_detailed(&info,p+i); }
+    }
+    *out=info;return true;
+}
 #include "dt_property.h"
 #include "dt_resources.h"
 

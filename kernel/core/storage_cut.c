@@ -50,6 +50,24 @@ static void print_hash(const char *medium,const char *status,const unsigned char
     console_write("\n");
 }
 
+bool storage_spare_roundtrip(const struct block_device *device,const char *medium)
+{
+    struct ourfs_v7_volume volume;
+    if (!device || !fixture_open(device,&volume)) {
+        console_write("Storage write refused: marked spare OurFS v7 fixture required.\n");return false;
+    }
+    unsigned char original[512],pattern[512],readback[512];
+    /* The dedicated fixture reserves the gap before its only partition. */
+    if (block_read(device,1,original)!=BLOCK_OK) { return false; }
+    for (unsigned i=0;i<sizeof(pattern);++i) { pattern[i]=(unsigned char)(i*29u+7u); }
+    bool ok=block_write(device,1,pattern)==BLOCK_OK && block_flush(device)==BLOCK_OK &&
+        block_read(device,1,readback)==BLOCK_OK && crypto_equal(pattern,readback,sizeof(pattern));
+    bool restored=block_write(device,1,original)==BLOCK_OK && block_flush(device)==BLOCK_OK &&
+        block_read(device,1,readback)==BLOCK_OK && crypto_equal(original,readback,sizeof(original));
+    if (ok && restored) { print_hash(medium,"PASS: spare transport roundtrip ",pattern,sizeof(pattern)); }
+    return ok && restored;
+}
+
 bool storage_cut_run(const struct block_device *raw,const char *medium,enum storage_cut_case mode)
 {
     if (!raw) { return false; }

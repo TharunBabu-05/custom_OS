@@ -129,6 +129,14 @@ static bool write_fixture(struct nvme_controller *nv)
 
 bool qemu_nvme_command(const char *line,uintptr_t dtb)
 {
+    if (qemu_command_is(line,"nvmeroundtrip")) {
+        struct block_device spare;
+        if (!qemu_nvme_attach(dtb,0,&spare)) { console_write("NVMe initialization failed.\n");return true; }
+        bool ok=storage_spare_roundtrip(&spare,"nvme") && nvme_core_recover(&controller[0].core);
+        bool closed=qemu_nvme_detach(0);
+        console_write(ok && closed ? "PASS: NVMe spare recovery and detach.\n" : "FAIL: NVMe spare recovery.\n");
+        return true;
+    }
     if (qemu_command_is(line,"removable info")) {
         console_write("Secondary NVMe ");
         if (controller[0].core.ready) {

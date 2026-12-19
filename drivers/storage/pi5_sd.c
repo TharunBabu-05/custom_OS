@@ -180,16 +180,11 @@ static void spare_test(const void *dtb,bool cut,bool recover)
     const struct sdhci_io io={read_reg,write_reg,ticks,NULL,timer_frequency()};
     struct sdhci_host spare={0};
     struct block_device dev={0};
-    bool ok=sdhci_open(&spare,&io,write_byte,card_present,true,&dev);
-    unsigned char buf[512];
+    bool selected=(read_reg(NULL,SD_PIN_SELECT)&3u)==2u;
+    bool ok=selected && sdhci_open(&spare,&io,write_byte,card_present,true,&dev);
     if (ok && cut) { ok=storage_cut_test(&dev,"sd",recover); }
-    else if (ok) {
-        ok=dev.read && dev.write && dev.flush && dev.capacity_known && dev.sectors>=1 &&
-           dev.read(dev.context,dev.sectors-1,buf)==BLOCK_OK &&
-           dev.write(dev.context,dev.sectors-1,buf)==BLOCK_OK &&
-           dev.flush(dev.context)==BLOCK_OK;
-    }
-    bool closed=!spare.ready || sdhci_close(&spare,write_byte);
+    else if (ok) { ok=storage_spare_roundtrip(&dev,"sd"); }
+    bool closed=!selected || sdhci_close(&spare,write_byte);
     if (pin!=s.pin_select) { write_reg(NULL,SD_PIN_SELECT,s.pin_select); }
     bool restored=closed && (read_reg(NULL,SD_PIN_SELECT)&3u)==(s.pin_select&3u) && resource_release(ticket);
     if (!restored) { console_write("FAIL: spare microSD host cleanup unverified.\n"); }

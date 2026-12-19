@@ -108,13 +108,14 @@ int main(void)
     for (int sdsc=0;sdsc<2;++sdsc) {
         struct sd_mock m={.sdsc=sdsc!=0,.present=true};
         m.regs[36/4]=3u<<16;
-        m.regs[64/4]=1u<<24;
+        m.regs[64/4]=(1u<<24)|(100u<<8);
         m.regs[0xfc/4]=2u<<16;
         struct sdhci_host h={0};
         struct block_device dev={0};
         const struct sdhci_io io={rd,wr,ticks,&m,1000000ULL};
 
         assert(sdhci_open(&h,&io,wr8,card_p,false,&dev));
+        assert(((m.regs[44/4]>>8)&255u)==125u);
         assert(dev.write==NULL && dev.flush==NULL && dev.capacity_known);
         assert(sdhci_write_sector(&h,0,m.storage[0])==BLOCK_UNSUPPORTED);
         assert(sdhci_close(&h,wr8));

@@ -266,7 +266,7 @@ try {
             if (!$text.Contains($fragment)) { throw "$name missing '$fragment'; see $out/$name.log" }
         }
         if ($text -notmatch 'ring_wraps_in=[1-9][0-9]* out=[1-9][0-9]* events=[1-9][0-9]*') { throw 'USB rings did not all wrap' }
-        $inventories=[regex]::Matches($text,'(?m)^> usbdevices\r?\n(USB cached device [^\r\n]+ state=storage-ready\r?\n(?:USB [^\r\n]+\r?\n|  endpoint=[^\r\n]+\r?\n)+)')
+        $inventories=[regex]::Matches($text,'(?m)^> usbdevices\r?\n(USB cached device [^\r\n]+ state=storage-ready sectors=[1-9][0-9]*(?: UAS=advertised)?\r?\n(?:USB [^\r\n]+\r?\n|  endpoint=[^\r\n]+\r?\n)+)')
         if ($inventories.Count -ne 2 -or $inventories[0].Value -cne $inventories[1].Value -or
             !$inventories[0].Value.Contains('driver=usb-bot') -or
             !$inventories[0].Value.Contains('direction=in type=bulk') -or !$inventories[0].Value.Contains('direction=out type=bulk')) {

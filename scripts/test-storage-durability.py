@@ -33,8 +33,9 @@ def guest(kernel, disk, log, transport, spare=None, medium=None):
                "-kernel", str(kernel), "-append", "ouros.startup=monitor",
                "-qmp", f"tcp:127.0.0.1:{port},server=on,wait=on", "-global", "virtio-mmio.force-legacy=false",
                "-drive", f"file={disk},if=none,format=raw,cache=writeback,id=disk"]
-    if transport == "usb":
-        command += ["-device", "qemu-xhci,id=xhci,p3=0",
+    if transport in ("usb", "usb3"):
+        controller = "qemu-xhci,id=xhci,p2=0,p3=1" if transport == "usb3" else "qemu-xhci,id=xhci,p3=0"
+        command += ["-device", controller,
                     "-device", "usb-storage,bus=xhci.0,drive=disk,id=removable"]
     else:
         command += ["-device", "virtio-blk-device,drive=disk,id=removable"]
@@ -101,6 +102,8 @@ def qualify_disk(args, work, transport):
         text = f"{SENTINEL}-{transport}-{case}"
         with guest(args.kernel, disk, args.output / f"{transport}-{case}.log", transport) as (g, rpc):
             g.boot(data_expected="/data: OurFS v7")
+            if transport == "usb3":
+                assert any("speed_id=4" in line for line in g.lines), "SuperSpeed transport was not selected"
             cached_write(g, text)
             result = {"flush": "PASS"}
             if case == "clean":
@@ -136,6 +139,15 @@ def qualify_spare(args, work, medium):
     def session(case):
         return guest(args.kernel, args.source, args.output / f"{medium}-{case}.log", "virtio", scratch, medium)
 
+    if medium in ("sd", "nvme"):
+        original = hashlib.sha256(scratch.read_bytes()).hexdigest()
+        with session("roundtrip") as (g, _):
+            boot_only(g)
+            g.expect(f"{medium}roundtrip", "PASS: SD spare roundtrip and detach" if medium == "sd" else
+                     "PASS: NVMe spare recovery and detach", 90)
+            g.poweroff()
+        assert hashlib.sha256(scratch.read_bytes()).hexdigest() == original, "Spare roundtrip changed fixture bytes"
+
     with session("before") as (g, _):
         boot_only(g)
         g.expect(f"{cmd} before", "CUT READY: before-publication", 90)
@@ -158,7 +170,8 @@ def qualify_spare(args, work, medium):
             boot_only(g)
             g.expect(f"{cmd} recover", f"PASS: storage cut {phase} {medium} sha256={CUT_HASH}", 90)
             g.poweroff()
-    return {"unpublished_cut": "PASS", "published_cut": "PASS", "replay_cut": "PASS",
+    return {"marked_roundtrip": "PASS" if medium in ("sd", "nvme") else "Not run",
+            "unpublished_cut": "PASS", "published_cut": "PASS", "replay_cut": "PASS",
             "clean_reopen": "PASS", "durable_payload_sha256": CUT_HASH,
             "flush_contract": FLUSH[medium],
             "surprise_removal": "Unverified in this QEMU test."}
@@ -175,7 +188,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=args.output) as tmp:
         work = Path(tmp)
         # Spare-device cases boot from a private copy because poweroff may touch it.
-        report = {name: dict(qualify_disk(args, work, name)) for name in ("usb", "virtio")}
+        report = {name: dict(qualify_disk(args, work, name)) for name in ("usb", "usb3", "virtio")}
         source = work / "boot.img"
         shutil.copyfile(args.source, source)
         args.source = source

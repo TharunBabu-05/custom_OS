@@ -175,6 +175,13 @@ static void descriptor_tests(void)
            super.mass_storage && super.bulk_in_burst==3 && super.bulk_out_burst==15);
     super_config[27]=16;
     assert(!usb_parse_configuration(super_config,sizeof(super_config),&super));
+    const unsigned char uas[]={9,2,46,0,1,1,0,0x80,50,9,4,0,0,4,8,6,0x62,0,
+        7,5,1,2,0,2,0,7,5,0x82,2,0,2,0,7,5,3,2,0,2,0,7,5,0x84,2,0,2,0};
+    assert(usb_parse_configuration(uas,sizeof(uas),&info) && info.uas_advertised && !info.mass_storage);
+    unsigned char dual[32+sizeof(uas)-9];
+    memcpy(dual,config,32);memcpy(dual+32,uas+9,sizeof(uas)-9);
+    dual[2]=sizeof(dual);dual[35]=1; /* UAS alternate setting alongside BOT setting zero. */
+    assert(usb_parse_configuration(dual,sizeof(dual),&info) && info.uas_advertised && info.mass_storage);
     for (unsigned i=0;i<32;++i) { assert(!usb_parse_configuration(config,i,&info)); }
     config[9]=0; assert(!usb_parse_configuration(config,32,&info)); config[9]=9;
     config[27]=0x82; assert(usb_parse_configuration(config,32,&info));
