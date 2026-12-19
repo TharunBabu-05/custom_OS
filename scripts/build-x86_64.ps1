@@ -65,7 +65,7 @@ try {
         'kernel/memory/pages.c','kernel/memory/map.c','kernel/memory/heap.c','filesystem/ramfs.c',
         'lib/memory.c','kernel/process/app_args.c','kernel/process/elf_app.c','kernel/process/byte_pipe.c',
         'filesystem/fat32.c','drivers/storage/block.c','arch/x86_64/virtio_pci.c',
-        'network/ethernet_ipv4.c','network/udp.c','network/tcp.c','lib/crypto.c','filesystem/persist.c','filesystem/ourfs_v7.c','lib/sha256.c',
+        'network/ethernet_ipv4.c','network/udp.c','network/tcp.c','lib/crypto.c','filesystem/persist.c','filesystem/ourfs_v7.c','lib/sha256.c','lib/compress.c',
         '-o',"$out/kernel.elf"))
     Native $copy @('-O','binary',"$out/kernel.elf","$out/OurOS-QEMU-x86_64.img")
     $symbols=& (Join-Path $bin 'llvm-nm.exe') "$out/kernel.elf"

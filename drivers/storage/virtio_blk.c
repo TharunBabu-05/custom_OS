@@ -28,6 +28,7 @@ static volatile unsigned char bounce[512] __attribute__((aligned(16)));
 static volatile unsigned char completion;
 static uintptr_t base;
 static bool ready,writable;
+static uint32_t discard_limit,discard_alignment;
 static uint64_t attached_capacity;
 static bool attached_writable;
 #if !defined(__riscv)
@@ -52,7 +53,7 @@ static bool usb_backend;
 static uint32_t rd(unsigned offset) { uint32_t value=*(volatile uint32_t *)(base+offset); io_barrier(); return value; }
 static void wr(unsigned offset,uint32_t value) { io_barrier(); *(volatile uint32_t *)(base+offset)=value; }
 static void address(unsigned offset,uintptr_t value) { wr(offset,(uint32_t)value); wr(offset+4,(uint32_t)(value>>32)); }
-enum { BLK_IN=0,BLK_OUT=1,BLK_FLUSH=4,FEAT_RO=1u<<5,FEAT_FLUSH=1u<<9 };
+enum { BLK_IN=0,BLK_OUT=1,BLK_FLUSH=4,BLK_DISCARD=11,FEAT_RO=1u<<5,FEAT_FLUSH=1u<<9,FEAT_DISCARD=1u<<13 };
 static bool initialize(uint64_t *capacity);
 
 static bool restart(void)
@@ -89,7 +90,7 @@ static enum block_result transfer_once(unsigned type,uint64_t lba,const unsigned
     request.type=type;request.reserved=0;request.sector=lba;completion=0xff;
     if (input) { for (unsigned i=0;i<512;++i) { bounce[i]=input[i]; } }
     descriptors[0]=(struct descriptor){(uintptr_t)&request,sizeof(request),1,type==BLK_FLUSH ? 2 : 1};
-    descriptors[1]=(struct descriptor){(uintptr_t)bounce,512,type==BLK_IN ? 3 : 1,2};
+    descriptors[1]=(struct descriptor){(uintptr_t)bounce,type==BLK_DISCARD ? 16u : 512u,type==BLK_IN ? 3 : 1,2};
     descriptors[2]=(struct descriptor){(uintptr_t)&completion,1,2,0};
     uint16_t previous=used.index,index=avail.index;
     avail.ring[index%8]=0;
@@ -143,9 +144,24 @@ static enum block_result write_sector(void *context,uint64_t lba,const unsigned 
 { (void)context;return transfer_sector(BLK_OUT,lba,data,NULL); }
 static enum block_result flush_sectors(void *context)
 { (void)context;return transfer_sector(BLK_FLUSH,0,NULL,NULL); }
+static enum block_result discard_sectors(void *context,uint64_t lba,unsigned sectors)
+{
+    (void)context;
+    if (!discard_limit || !discard_alignment || lba%discard_alignment || sectors%discard_alignment) { return BLOCK_UNSUPPORTED; }
+    while (sectors) {
+        unsigned count=sectors<discard_limit ? sectors : discard_limit;
+        unsigned char range[512]={0};
+        for (unsigned i=0;i<8;++i) { range[i]=(unsigned char)(lba>>(i*8)); }
+        for (unsigned i=0;i<4;++i) { range[8+i]=(unsigned char)(count>>(i*8)); }
+        enum block_result r=transfer_sector(BLK_DISCARD,0,range,NULL);
+        if (r!=BLOCK_OK) { return r; }
+        lba+=count;sectors-=count;
+    }
+    return BLOCK_OK;
+}
 static bool initialize(uint64_t *capacity)
 {
-    ready=false;
+    ready=false;discard_limit=0;discard_alignment=1;
     if (rd(4)!=2) { return false; }
     /* Reset acknowledgement is the boundary before queue DMA memory is reused. */
     wr(0x70,0);
@@ -156,7 +172,7 @@ static bool initialize(uint64_t *capacity)
     wr(0x14,0); uint32_t low=rd(0x10);
     uint32_t features=low&FEAT_RO;
     writable=!(low&FEAT_RO) && (low&FEAT_FLUSH);
-    if (writable) { features|=FEAT_FLUSH; }
+    if (writable) { features|=FEAT_FLUSH|(low&FEAT_DISCARD); }
     wr(0x24,0);wr(0x20,features);
     wr(0x24,1); wr(0x20,1); wr(0x70,11);
     if (!(rd(0x70)&8)) { return false; }
@@ -167,7 +183,14 @@ static bool initialize(uint64_t *capacity)
     *capacity=0;bool stable=false;
     for (unsigned i=0;i<8;++i) {
         uint32_t generation=rd(0xfc); uint32_t lo=rd(0x100),hi=rd(0x104);
-        if (rd(0xfc)==generation) { *capacity=(uint64_t)hi<<32|lo; stable=true; break; }
+        uint32_t limit=0,segments=0,alignment=1;
+        if (features&FEAT_DISCARD) { limit=rd(0x124);segments=rd(0x128);alignment=rd(0x12c); }
+        if (rd(0xfc)==generation) {
+            *capacity=(uint64_t)hi<<32|lo;stable=true;
+            if (!alignment) { alignment=1; }
+            if (segments && alignment<=8 && !(8%alignment)) { discard_alignment=alignment;discard_limit=limit-limit%alignment; }
+            break;
+        }
     }
     return stable && *capacity && *capacity<=UINT64_MAX/512;
 }
@@ -191,6 +214,7 @@ bool platform_storage_attach(struct block_device *device,uintptr_t dtb)
     attached_capacity=capacity;attached_writable=writable;
     *device=(struct block_device){.name="qemu-virtio-blk",.sectors=capacity,.capacity_known=true,.read=read_sector};
     if (writable) { device->write=write_sector;device->flush=flush_sectors; }
+    if (discard_limit) { device->discard=discard_sectors; }
     ready=true;return true;
 }
 enum block_result platform_storage_quiesce(void)

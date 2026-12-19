@@ -175,3 +175,42 @@ Current full disk/ZIP artifacts remain in `image_files`, with earlier images
 preserved. The next filesystem work is larger/nested persistent files and
 version-aware migration; process/runtime and hardware work remain on the
 [roadmap](remaining-os-roadmap.md).
+
+## OurFS v7 online and offline backups
+
+On an indexed writable OurFS v7 volume, run these commands as an operator through
+`appshell` to retain and export a point-in-time copy. The repository belongs
+outside the retained tree. Keep the token path reserved for the backup.
+
+```text
+run /boot/UBACKUP.ELF retain /data/repo /data/source daily /data/retention
+run /boot/UBACKUP.ELF verify /data/repo daily
+```
+
+If the manifest was never published, rerun `create /data/repo /data/retention
+daily` with UBACKUP to reuse verified chunks. The original source can stay in use
+during export. Release the retained tree at the monitor with
+`unsnapshot /data/retention` after verifying the backup.
+
+To transfer with resume, start `receive REPO SNAP PORT` on the destination and
+run `send-resume REPO - SNAP ADDRESS:PORT` on the source. Repeat with the same
+destination repository after interruption. The receiver requests only missing
+or invalid chunks and publishes the manifest after verifying the complete
+snapshot. Use the existing TLS arguments for an authenticated transport.
+
+For a clean offline disk image, generate a dedicated recovery key and store it
+separately from the backup in a private directory. The encrypted output must be
+on a filesystem that supports hard links, such as NTFS. Replace the example
+paths with your image, destination and host compiler paths.
+
+```powershell
+node scripts/backup-crypto.mjs keygen recovery.key
+python scripts/backup-v7.py backup source.img backup.oub --host-compiler C:/tools/clang.exe --recovery-key recovery.key
+python scripts/backup-v7.py restore backup.oub restored.img --host-compiler C:/tools/clang.exe --recovery-key recovery.key
+```
+
+The encrypted archive uses an authenticated version header and AES-256-GCM.
+Restore authenticates the archive and verifies the image before publishing the
+destination. The host tools stage files in the destination directory. Use a
+private destination directory with sufficient space for the temporary archive
+and image. An abrupt process stop may leave the temporary directory for cleanup.

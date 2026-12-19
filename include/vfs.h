@@ -106,6 +106,7 @@ enum fs_result vfs_data_snapshot(const char *cwd,const char *source,const char *
 enum fs_result vfs_data_snapshot_remove(const char *cwd,const char *path);
 enum fs_result vfs_data_snapshot_detach(const char *cwd,const char *path);
 enum fs_result vfs_data_reclaim(unsigned budget,unsigned *steps);
+enum fs_result vfs_data_trim(uint64_t *cursor,uint64_t *discarded);
 enum fs_result vfs_data_quota(const char *path,struct ourfs_v7_quota *,bool);
 enum fs_result vfs_snapshot_report(const char *path);
 enum fs_result vfs_v7_readdir(const char *absolute,unsigned index,ramfs_emit,void *);

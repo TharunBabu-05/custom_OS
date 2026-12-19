@@ -32,7 +32,7 @@ def guest(kernel, disk, log, transport, spare=None, medium=None):
                "-accel", "tcg", "-m", "256", "-display", "none", "-monitor", "none", "-serial", "stdio",
                "-kernel", str(kernel), "-append", "ouros.startup=monitor",
                "-qmp", f"tcp:127.0.0.1:{port},server=on,wait=on", "-global", "virtio-mmio.force-legacy=false",
-               "-drive", f"file={disk},if=none,format=raw,cache=writeback,id=disk"]
+               "-drive", f"file={disk},if=none,format=raw,cache=writeback,id=disk" + (",discard=unmap" if transport == "virtio" else "")]
     if transport in ("usb", "usb3"):
         controller = "qemu-xhci,id=xhci,p2=0,p3=1" if transport == "usb3" else "qemu-xhci,id=xhci,p3=0"
         command += ["-device", controller,
@@ -107,6 +107,11 @@ def qualify_disk(args, work, transport):
             cached_write(g, text)
             result = {"flush": "PASS"}
             if case == "clean":
+                if transport == "virtio":
+                    g.expect("datatrim", r"Trim blocks=[1-9]\d* next=\d+")
+                    result["discard"] = "PASS"
+                    g.expect("cat /data/proof.txt", f"^{text}$")
+                    g.expect("datacheck", "PASS: OurFS v7 inode reachability")
                 g.poweroff()
             elif case == "kill":
                 g.process.kill()

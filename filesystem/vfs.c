@@ -703,6 +703,15 @@ enum fs_result vfs_data_reclaim(unsigned budget,unsigned *steps)
     return r;
 }
 
+enum fs_result vfs_data_trim(uint64_t *cursor,uint64_t *discarded)
+{
+    if (!v7_writable) { return FS_READ_ONLY; }
+    if (v7_failed) { return FS_IO; }
+    if (!v7.device->discard) { return FS_UNSUPPORTED; }
+    enum fs_result r=validate_v7(&v7);
+    return r==FS_OK ? ourfs_v7_trim(&v7,cursor,4096,discarded) : r;
+}
+
 enum fs_result vfs_data_quota(const char *path,struct ourfs_v7_quota *info,bool change)
 {
     const char *relative=data_path(path);

@@ -21,6 +21,7 @@ struct block_device {
     /* Removable transports validate the mounted session before cache hits. */
     enum block_result (*check_media)(void *context);
     enum block_result (*write_batch)(void *context,uint64_t lba,const unsigned char *sectors,unsigned count);
+    enum block_result (*discard)(void *context,uint64_t lba,unsigned sectors);
 };
 enum block_result block_read(const struct block_device *device,uint64_t lba,void *sector);
 enum block_result block_read_window(const struct block_device *device,uint64_t lba,void *sector,unsigned contiguous);
@@ -29,6 +30,7 @@ enum block_result block_read_window(const struct block_device *device,uint64_t l
 bool block_cache_peek(const struct block_device *,uint64_t lba,void *buffer);
 enum block_result block_write(const struct block_device *device,uint64_t lba,const void *sector);
 enum block_result block_flush(const struct block_device *device);
+enum block_result block_discard(const struct block_device *,uint64_t lba,unsigned sectors);
 /* A boot-CPU transaction may queue dirty sectors across several pages.
  * Reads see the transport. Flush before readback and discard pending sectors
  * on transaction failure. A full queue may issue writes before the barrier. */

@@ -104,7 +104,7 @@ def volume_check(qemu, kernel, disk, work, compiler):
             raise RuntimeError("RV64 replayed an already cleared journal")
     fsck = work / "fsck-v7.exe"
     subprocess.run([compiler, "-std=c11", "-O2", "-Iinclude", "scripts/fsck-v7.c", "filesystem/ourfs_v7.c",
-                    "drivers/storage/block.c", "lib/sha256.c", "-o", fsck], cwd=ROOT, check=True)
+                    "drivers/storage/block.c", "lib/sha256.c", "lib/compress.c", "-o", fsck], cwd=ROOT, check=True)
     with v7.open("rb") as source:
         source.seek(470)
         start, sectors = struct.unpack("<II", source.read(8))

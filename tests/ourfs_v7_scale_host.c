@@ -335,7 +335,9 @@ static void near_full(void)
         if (r!=FS_OK) { break; }
     }
     assert(r==FS_NO_SPACE || r==FS_NO_NODES);
+    unsigned before=m.steps;
     r=ourfs_v7_snapshot(&v,&work,"/live","/overflow");
+    assert(m.steps==before);
     assert(r==FS_NO_SPACE || r==FS_NO_NODES);
     bool directory;uint64_t length;
     assert(ourfs_v7_stat(&v,"/overflow",&directory,&length)==FS_NOT_FOUND);
@@ -354,8 +356,61 @@ static void near_full(void)
     puts("PASS: near-full append, reflink and snapshot preserve prior data and reclamation permits reuse.");
 }
 
+static enum block_result discard_sectors(void *context,uint64_t lba,unsigned sectors)
+{
+    struct media *m=context;
+    assert(sectors && sectors<=128*8 && lba+sectors<=m->size/SECTOR);
+    if (step(m)!=BLOCK_OK) { return BLOCK_IO; }
+    memset(m->bytes+lba*SECTOR,0,sectors*SECTOR);
+    return BLOCK_OK;
+}
+
+static void compressed_trim(void)
+{
+    struct media m;
+    struct block_device d;
+    struct ourfs_v7_volume v;
+    prepare(&m,&d,&v,SMALL_BYTES,OURFS_V7_CHECKED|OURFS_V7_PATH_COW|OURFS_V7_LARGE_INDEX|OURFS_V7_COMPRESSED);
+    unsigned char data[4096],out[4096];size_t count;
+    memset(data,'A',sizeof(data));
+    assert(ourfs_v7_mkdir(&v,&work,"/live")==FS_OK);
+    assert(ourfs_v7_replace(&v,&work,"/live/file",sizeof(data),0,data,sizeof(data),false)==FS_OK);
+    size_t packed=0;
+    for (size_t i=0;i<m.size;i+=4096) {
+        if (!memcmp(m.bytes+i,"OURLZ4\x01",7)) { packed=i;break; }
+    }
+    assert(packed);
+    assert(ourfs_v7_snapshot(&v,&work,"/live","/retained")==FS_OK);
+    assert(ourfs_v7_reflink(&v,&work,"/live/file","/clone")==FS_OK);
+    unsigned id;
+    assert(ourfs_v7_file_id(&v,"/live/file",&id)==FS_OK);
+    assert(ourfs_v7_patch_inode(&v,&work,id,sizeof(data),123,"B",1)==FS_OK);
+    assert(ourfs_v7_read(&v,"/live/file",0,out,sizeof(out),&count)==FS_OK &&
+           count==sizeof(out) && out[123]=='B' && out[122]=='A');
+    assert(ourfs_v7_unlink(&v,&work,"/live/file",false)==FS_OK);
+    validate(&v);
+    uint64_t cursor=0,discarded=0;
+    assert(ourfs_v7_trim(&v,&cursor,4096,&discarded)==FS_UNSUPPORTED);
+    d.discard=discard_sectors;
+    m.cut=m.steps+4; /* Interrupt after the first discard completes. */
+    assert(ourfs_v7_trim(&v,&cursor,4096,&discarded)==FS_IO && discarded && cursor==0);
+    reopen(&m,&d,&v);
+    validate(&v);
+    assert(ourfs_v7_trim(&v,&cursor,4096,&discarded)==FS_OK && discarded && cursor==v.blocks);
+    reopen(&m,&d,&v);
+    assert(ourfs_v7_read(&v,"/retained/file",0,out,sizeof(out),&count)==FS_OK &&
+           count==sizeof(out) && !memcmp(data,out,sizeof(data)));
+    assert(ourfs_v7_read(&v,"/clone",0,out,sizeof(out),&count)==FS_OK && !memcmp(data,out,sizeof(data)));
+    m.bytes[packed+8]^=0xff;
+    assert(ourfs_v7_read(&v,"/clone",0,out,sizeof(out),&count)==FS_CORRUPT);
+    m.bytes[packed+8]^=0xff;
+    validate(&v);
+    free(m.bytes);
+    puts("PASS: compressed block overwrite, snapshot, reflink, discard, reopen and malformed payload rejection.");
+}
+
 int main(void)
 {
     sparse_growth_uses_current_quota_state();
-    scrub();near_full();orphan_recovery();large_index();snapshot_remove();streamed_file();return 0;
+    compressed_trim();scrub();near_full();orphan_recovery();large_index();snapshot_remove();streamed_file();return 0;
 }

@@ -1,6 +1,7 @@
 /* OurFS v7 physical redo journal and checked extent/inode volume engine. All fields use little-endian sectors. */
 #include "ourfs_v7.h"
 #include "sha256.h"
+#include "compress.h"
 #include <string.h>
 
 enum { TARGETS=16, SEAL=OURFS_V7_SECTOR-32 };
@@ -161,7 +162,8 @@ static bool valid_range(uint64_t start,uint64_t count,uint64_t first,uint64_t en
 static bool valid_features(uint64_t features)
 {
     return !features || ((features&OURFS_V7_CHECKED) &&
-        !(features&~(uint64_t)(OURFS_V7_CHECKED|OURFS_V7_OWNERS|OURFS_V7_PATH_COW|OURFS_V7_LARGE_INDEX)));
+        (!(features&OURFS_V7_COMPRESSED) || (features&OURFS_V7_PATH_COW)) &&
+        !(features&~(uint64_t)(OURFS_V7_CHECKED|OURFS_V7_OWNERS|OURFS_V7_PATH_COW|OURFS_V7_LARGE_INDEX|OURFS_V7_COMPRESSED)));
 }
 
 static uint64_t subtree_span(unsigned level)
@@ -400,6 +402,41 @@ enum fs_result ourfs_v7_space_info(const struct ourfs_v7_volume *v,struct ourfs_
     return FS_OK;
 }
 
+enum fs_result ourfs_v7_trim(const struct ourfs_v7_volume *v,uint64_t *cursor,unsigned budget,uint64_t *discarded)
+{
+    if (!v || !v->device || !cursor || !discarded || !budget || budget>4096 || *cursor>v->blocks) { return FS_BAD_ARGUMENT; }
+    *discarded=0;
+    if (!v->device->discard) { return FS_UNSUPPORTED; }
+    bool pending;
+    enum fs_result r=ourfs_v7_check(&v->journal,&pending);
+    if (r!=FS_OK || pending) { return r!=FS_OK ? r : FS_BUSY; }
+    unsigned char root[512];
+    if (read_block(v,v->inodes,root)!=FS_OK) { return FS_IO; }
+    if (get64(root+ROOT_STAGE_ROOT)) { return FS_BUSY; }
+    uint64_t at=*cursor<v->data ? v->data : *cursor;
+    uint64_t end=at+(v->blocks-at<budget ? v->blocks-at : budget);
+    uint64_t run=at;unsigned length=0;
+    unsigned char bitmap[512];uint64_t loaded=UINT64_MAX;
+    for (;at<=end;++at) {
+        bool free=false;
+        if (at<end) {
+            uint64_t sector=at/4096;
+            if (sector!=loaded) {
+                if (block_read(v->device,block_lba(v,v->bitmap)+sector,bitmap)!=BLOCK_OK) { return FS_IO; }
+                loaded=sector;
+            }
+            free=!has_bit(bitmap,at%4096);
+        }
+        if (length && (!free || length==128)) {
+            enum block_result result=block_discard(v->device,block_lba(v,run),length*OURFS_V7_BLOCK_SECTORS);
+            if (result!=BLOCK_OK) { return result==BLOCK_UNSUPPORTED ? FS_UNSUPPORTED : FS_IO; }
+            *discarded+=length;length=0;
+        }
+        if (free) { if (!length) { run=at; } ++length; }
+    }
+    *cursor=end;return FS_OK;
+}
+
 enum { V7_LOGICAL_BITS=16,V7_DATA_TAG=7 };
 _Static_assert(OURFS_V7_WRITE_MAX/V7_BLOCK_BYTES<=1u<<V7_LOGICAL_BITS,"shared extent identity");
 _Static_assert(OURFS_V7_TREE_MAX_LEVEL+1<V7_DATA_TAG,"shared extent tag");
@@ -442,9 +479,37 @@ static bool mark_extent(struct extent_marks marks,uint64_t physical,uint64_t log
     return true;
 }
 
+static const unsigned char compressed_magic[8]={'O','U','R','L','Z','4',1,0};
+
+static bool data_digest(const unsigned char *data,const unsigned char *expected)
+{
+    unsigned char actual[32];struct sha256 hash;
+    sha256_init(&hash);sha256_update(&hash,data,V7_BLOCK_BYTES);sha256_final(&hash,actual);
+    return same(actual,expected,sizeof(actual));
+}
+
+static enum fs_result compressed_block(const struct ourfs_v7_volume *v,uint64_t first,
+                                      const unsigned char *digest,unsigned char *output)
+{
+    unsigned char stored[V7_BLOCK_BYTES],decoded[V7_BLOCK_BYTES];
+    for (unsigned i=0;i<OURFS_V7_BLOCK_SECTORS;++i) {
+        if (block_read(v->device,block_lba(v,first)+i,stored+i*OURFS_V7_SECTOR)!=BLOCK_OK) { return FS_IO; }
+    }
+    /* Raw data may begin with the compression magic. Its authenticated
+     * logical digest takes precedence over interpreting the header. */
+    if (data_digest(stored,digest)) { if (output) { memcpy(output,stored,sizeof(stored)); } return FS_OK; }
+    uint64_t packed=get64(stored+8);size_t bytes;
+    if (!same(stored,compressed_magic,8) || !packed || packed>V7_BLOCK_BYTES-16 ||
+        !lz4_unpack(stored+16,(size_t)packed,decoded,sizeof(decoded),&bytes) ||
+        bytes!=sizeof(decoded) || !data_digest(decoded,digest)) { return FS_CORRUPT; }
+    if (output) { memcpy(output,decoded,sizeof(decoded)); }
+    return FS_OK;
+}
+
 static enum fs_result checked_block(const struct ourfs_v7_volume *v,uint64_t first,
                                     const unsigned char *digest,unsigned char *output)
 {
+    if (v->features&OURFS_V7_COMPRESSED) { return compressed_block(v,first,digest,output); }
     struct sha256 hash;
     sha256_init(&hash);
     unsigned char scratch[OURFS_V7_SECTOR],result[32];
@@ -463,6 +528,12 @@ static enum fs_result checked_block_slice(const struct ourfs_v7_volume *v,uint64
                                           uint64_t block_first_byte,uint64_t at,uint64_t end,
                                           unsigned char *output,uint64_t read_offset)
 {
+    if (checked && (v->features&OURFS_V7_COMPRESSED)) {
+        unsigned char block[V7_BLOCK_BYTES];
+        enum fs_result r=checked_block(v,physical,digest,block);
+        if (r==FS_OK) { memcpy(output+(size_t)(at-read_offset),block+(size_t)(at-block_first_byte),(size_t)(end-at)); }
+        return r;
+    }
     struct sha256 hash;
     if (checked) { sha256_init(&hash); }
     unsigned char sector[OURFS_V7_SECTOR];
@@ -1700,13 +1771,14 @@ static enum fs_result subtree_usage(const struct ourfs_v7_volume *v,struct ourfs
         if (r!=FS_OK) { return r; }
         uint64_t kind=get64(inode),parent=get64(inode+8),size=get64(inode+16);
         if (kind!=V7_REGULAR && kind!=V7_DIRECTORY) { continue; }
-        for (unsigned depth=0;parent && parent!=1;++depth) {
+        for (unsigned depth=0;parent;++depth) {
             if (parent>total || depth>=total) { return FS_CORRUPT; }
             if (parent==root) {
                 ++*nodes;
                 if (kind==V7_REGULAR) { *blocks+=size/V7_BLOCK_BYTES+(size%V7_BLOCK_BYTES!=0); }
                 break;
             }
+            if (parent==1) { break; }
             r=inode_at_mut(v,work,(unsigned)parent,inode);
             if (r!=FS_OK) { return r; }
             parent=get64(inode+8);
@@ -1858,8 +1930,19 @@ static enum fs_result edit_leaf(const struct extent_update *edit,const unsigned 
                 uint64_t block;
                 r=allocate_block(v,work,&block);
                 if (r!=FS_OK) { return r; }
-                for (unsigned s=0;s<OURFS_V7_BLOCK_SECTORS;++s) {
-                    if (block_write(v->device,block_lba(v,block)+s,work->block+s*OURFS_V7_SECTOR)!=BLOCK_OK) {
+                unsigned sectors=OURFS_V7_BLOCK_SECTORS;
+                unsigned char packed[V7_BLOCK_BYTES];
+                const unsigned char *stored=work->block;
+                size_t bytes;
+                if ((v->features&OURFS_V7_COMPRESSED) && lz4_pack(work->block,sizeof(work->block),packed+16,
+                        V7_BLOCK_BYTES-OURFS_V7_SECTOR-16,&bytes)) {
+                    memcpy(packed,compressed_magic,8);put64(packed+8,bytes);
+                    sectors=(unsigned)((bytes+16+OURFS_V7_SECTOR-1)/OURFS_V7_SECTOR);
+                    memset(packed+16+bytes,0,sectors*OURFS_V7_SECTOR-16-bytes);
+                    stored=packed;
+                }
+                for (unsigned s=0;s<sectors;++s) {
+                    if (block_write(v->device,block_lba(v,block)+s,stored+s*OURFS_V7_SECTOR)!=BLOCK_OK) {
                         return FS_IO;
                     }
                 }
@@ -2677,6 +2760,38 @@ static enum fs_result snapshot_staged(const struct ourfs_v7_volume *v,struct our
     return r;
 }
 
+/* Persistent mutations are serialized through publication. Reserve the exact
+ * inode-table growth and directory-index bootstrap before staging any name. */
+static enum fs_result snapshot_capacity(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,
+                                        unsigned source,unsigned total,uint64_t free_count)
+{
+    uint64_t nodes,logical_blocks;
+    enum fs_result r=subtree_usage(v,work,source,&nodes,&logical_blocks);
+    if (r!=FS_OK) { return r; }
+    ++nodes;
+    unsigned ext=(total-v->inode_count)/OURFS_V7_INODE_EXT_SLOTS;
+    uint64_t growth=nodes>free_count ? (nodes-free_count+OURFS_V7_INODE_EXT_SLOTS-1)/OURFS_V7_INODE_EXT_SLOTS : 0;
+    if (growth>max_ext_blocks(v)-ext) { return FS_NO_SPACE; }
+    uint64_t blocks=growth;
+    for (uint64_t i=ext;i<ext+growth;++i) {
+        if (i>=ROOT_DIRECT_EXT && (i-ROOT_DIRECT_EXT)%IND_ENTRIES_MAX==0) { ++blocks; }
+    }
+    if (v->features&OURFS_V7_LARGE_INDEX) {
+        unsigned char root[OURFS_V7_SECTOR];
+        uint64_t lba=block_lba(v,v->inodes);
+        r=read_sector_staged(v,work,lba,root);
+        if (r!=FS_OK) { return r; }
+        if (!get64(root+ROOT_DIR_INDEX)) { ++blocks; }
+        /* Reuse all available inode slots before expanding the table. */
+        put64(root+ROOT_FREE_HINT,2);
+        r=stage(work,lba,root);
+        if (r!=FS_OK) { return r; }
+    }
+    struct ourfs_v7_space space;
+    r=ourfs_v7_space_info(v,&space);
+    return r!=FS_OK ? r : blocks>space.free ? FS_NO_SPACE : FS_OK;
+}
+
 enum fs_result ourfs_v7_snapshot(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,
                                   const char *from,const char *to)
 {
@@ -2704,7 +2819,10 @@ enum fs_result ourfs_v7_snapshot(const struct ourfs_v7_volume *v,struct ourfs_v7
     for (unsigned id=2;id<=total;++id) {
         r=inode_at(v,id,inode);
         if (r!=FS_OK) { return r; }
-        if (!get64(inode) && free_count<OURFS_V7_MUTATION_EDITS) { copy[free_count++]=id; }
+        if (!get64(inode)) {
+            if (free_count<OURFS_V7_MUTATION_EDITS) { copy[free_count]=id; }
+            ++free_count;
+        }
     }
     for (unsigned i=0;i<count && !overflow;++i) {
         for (unsigned id=2;id<=total;++id) {
@@ -2717,6 +2835,8 @@ enum fs_result ourfs_v7_snapshot(const struct ourfs_v7_volume *v,struct ourfs_v7
         }
     }
     if (overflow || free_count<count || (v->features&OURFS_V7_LARGE_INDEX)) {
+        r=snapshot_capacity(v,work,source,total,free_count);
+        if (r!=FS_OK) { return r; }
         return snapshot_staged(v,work,source,parent,name,total);
     }
     for (unsigned i=0;i<count;++i) {

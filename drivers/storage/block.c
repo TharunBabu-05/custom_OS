@@ -263,6 +263,16 @@ enum block_result block_flush(const struct block_device *device)
     }
     return device->flush(device->context);
 }
+enum block_result block_discard(const struct block_device *device,uint64_t lba,unsigned sectors)
+{
+    if (!device || !sectors) { return BLOCK_ARGUMENT; }
+    if (lba>=device->sectors || sectors>device->sectors-lba) { return BLOCK_RANGE; }
+    if (!device->discard || !device->capacity_known) { return BLOCK_UNSUPPORTED; }
+    enum block_result r=block_flush(device);
+    if (r!=BLOCK_OK) { return r; }
+    block_cache_invalidate(device,lba,sectors);
+    return device->discard(device->context,lba,sectors);
+}
 const char *block_error(enum block_result result)
 {
     const char *const errors[]={"ok","invalid block argument","sector outside device bounds","controller timeout",

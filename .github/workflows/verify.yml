@@ -47,6 +47,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p ci_verification_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p backup_crypto_test.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   windows-fixtures:
     runs-on: windows-latest

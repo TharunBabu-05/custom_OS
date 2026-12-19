@@ -349,7 +349,7 @@ static bool recv_bytes(struct connection *c,void *data,size_t bytes)
     }
     return true;
 }
-static bool difference(const char *repo,const struct manifest *old,const struct manifest *next,struct connection *c)
+static bool difference(const char *repo,const struct manifest *old,const struct manifest *next,struct connection *c,bool resume)
 {
     struct inventory base={0},wanted={0};
     bool ok=(!old->data || inventory(old,&base)) && inventory(next,&wanted);
@@ -363,8 +363,21 @@ static bool difference(const char *repo,const struct manifest *old,const struct 
     if (!c && ok) { printf("ubackup: %zu new chunks of %zu\n",changed,wanted.count); }
     if (c && ok) {
         unsigned char header[16];memcpy(header,transfer,8);
-        put32(header+8,(uint32_t)next->used);put32(header+12,(uint32_t)changed);
+        if (resume) { header[4]=2; }
+        put32(header+8,(uint32_t)next->used);put32(header+12,resume ? 0 : (uint32_t)changed);
         ok=send_bytes(c,header,sizeof(header)) && send_bytes(c,next->data,next->used);
+        if (resume && ok) {
+            unsigned char *missing=map_buffer(wanted.capacity);
+            ok=missing && recv_bytes(c,missing,wanted.capacity);
+            changed=0;
+            for (size_t i=0;ok && i<wanted.capacity;++i) {
+                struct chunk *now=&wanted.slots[i];
+                if (missing[i]>1 || (missing[i] && !now->hash)) { ok=false;break; }
+                now->present=!missing[i];
+                changed+=missing[i];
+            }
+            unmap_buffer(missing,wanted.capacity);
+        }
         for (size_t i=0;ok && i<wanted.capacity;++i) {
             struct chunk *now=&wanted.slots[i];
             if (!now->hash || now->present) { continue; }
@@ -385,11 +398,28 @@ static bool receive(const char *repo,const char *path,struct connection *c)
     unsigned char header[16];
     struct inventory index={0};
     struct manifest m={0};
-    bool ok=recv_bytes(c,header,sizeof(header)) && !memcmp(header,transfer,8);
+    bool ok=recv_bytes(c,header,sizeof(header));
+    bool resume=ok && header[4]==2;
+    if (resume) { header[4]=1; }
+    ok=ok && !memcmp(header,transfer,8);
     uint32_t bytes=ok ? get32(header+8) : 0,count=ok ? get32(header+12) : 0;
     if (bytes<HEADER || bytes>MANIFEST_MAX || count>bytes/DIGEST) { return false; }
     m.data=map_buffer(bytes);m.used=bytes;m.capacity=bytes;
     ok=m.data && recv_bytes(c,m.data,bytes) && manifest_check(&m) && inventory(&m,&index) && count<=index.count;
+    if (resume && ok) {
+        unsigned char *missing=map_buffer(index.capacity);
+        ok=missing && count==0;
+        for (size_t i=0;ok && i<index.capacity;++i) {
+            struct chunk *entry=&index.slots[i];
+            unsigned char raw[CHUNK_BYTES],packed[CHUNK_BYTES];size_t stored;
+            if (!entry->hash) { continue; }
+            entry->present=load_chunk(repo,entry->hash,entry->bytes,raw,packed,&stored);
+            missing[i]=!entry->present;
+            count+=missing[i];
+        }
+        ok=ok && send_bytes(c,missing,index.capacity);
+        unmap_buffer(missing,index.capacity);
+    }
     for (unsigned i=0;i<count && ok;++i) {
         unsigned char frame[DIGEST+4],packed[CHUNK_BYTES],raw[CHUNK_BYTES];
         if (!recv_bytes(c,frame,sizeof(frame))) { ok=false;break; }
@@ -406,7 +436,7 @@ static bool receive(const char *repo,const char *path,struct connection *c)
     unmap_buffer(index.slots,index.capacity*sizeof(*index.slots));unmap_buffer(m.data,m.capacity);return ok;
 }
 static bool send_snapshot(const char *repo,const struct manifest *base,const struct manifest *next,
-                          const char *address,const char *port,const char *host,const char *root_path)
+                          const char *address,const char *port,const char *host,const char *root_path,bool resume)
 {
     struct uos_tcp_peer peer;
     struct connection c={0};
@@ -426,7 +456,7 @@ static bool send_snapshot(const char *repo,const struct manifest *base,const str
             if (ok) { c.tls=&tls; }
         }
     }
-    ok=ok && difference(repo,base,next,&c);
+    ok=ok && difference(repo,base,next,&c,resume);
     if (c.tls) { (void)tls13_close(c.tls); }
     tls_net_close(&c.net);return ok;
 }
@@ -464,24 +494,30 @@ int app_main(void)
     if (argc<4 || uos_arg(1,action,sizeof(action))<=0 || uos_arg(2,repo,sizeof(repo))<=0 ||
         uos_arg(3,a,sizeof(a))<=0 || (argc>=5 && uos_arg(4,b,sizeof(b))<=0)) {
         uos_puts("Usage: ubackup create REPO SOURCE SNAP | verify REPO SNAP | restore REPO SNAP DEST\n"
-                 "       ubackup diff REPO BASE SNAP | send REPO BASE|- SNAP ADDRESS:PORT [HOST ROOT.DER]\n"
+                 "       ubackup retain REPO SOURCE SNAP TOKEN | diff REPO BASE SNAP\n"
+                 "       ubackup send|send-resume REPO BASE|- SNAP ADDRESS:PORT [HOST ROOT.DER]\n"
                  "       ubackup receive REPO SNAP PORT [IDENTITY]\n");return 2;
     }
     struct manifest one={0},two={0};
     bool ok=false;
-    if (argc==5 && !strcmp(action,"create")) {
-        char path[256];struct uos_entry check;
-        if (manifest_path(path,repo,b) && uos_stat(path,&check)) {
-            /* Capture a stable tree with a repository outside the source. */
+    if ((argc==5 && !strcmp(action,"create")) || (argc==6 && !strcmp(action,"retain"))) {
+        char path[256],token[256];
+        struct uos_entry check;
+        if (manifest_path(path,repo,b) && uos_stat(path,&check)<0 &&
+            (argc==5 || uos_arg(5,token,sizeof(token))>0)) {
+            const char *tree=argc==6 ? token : a;
             char absolute[256],cwd[256],destination[256];
             bool have=uos_getcwd(cwd,sizeof(cwd))>=0 &&
-                (a[0]=='/' ? (strcpy(absolute,a),true) : joined(absolute,cwd,a)) &&
+                (tree[0]=='/' ? (strcpy(absolute,tree),true) : joined(absolute,cwd,tree)) &&
                 (repo[0]=='/' ? (strcpy(destination,repo),true) : joined(destination,cwd,repo));
             size_t length=have ? strlen(absolute) : 0;
             if (length>1 && absolute[length-1]=='/') { absolute[--length]=0; }
             bool separate=length>1 && name_ok((const unsigned char *)absolute+1,length-1,true) &&
                 name_ok((const unsigned char *)destination+1,strlen(destination)-1,true) &&
                 (strncmp(absolute,destination,length) || (destination[length] && destination[length]!='/'));
+            if (separate && argc==6 && uos_snapshot(a,absolute)<0) {
+                uos_puts("ubackup: snapshot retention failed\n");return 1;
+            }
             if (separate && repository(repo)) {
                 one=(struct manifest){.data=map_buffer(MANIFEST_MAX),.used=HEADER,.capacity=MANIFEST_MAX};
                 struct snapshot s={.manifest=&one,.repo=repo};
@@ -495,15 +531,15 @@ int app_main(void)
     } else if ((argc==4 && !strcmp(action,"verify")) || (argc==5 && !strcmp(action,"restore"))) {
         ok=load_manifest(repo,a,&one) && check_or_restore(repo,&one,NULL) &&
             (argc==4 || check_or_restore(repo,&one,b));
-    } else if ((argc==5 && !strcmp(action,"diff")) || ((argc==6 || argc==8) && !strcmp(action,"send"))) {
+    } else if ((argc==5 && !strcmp(action,"diff")) || ((argc==6 || argc==8) && (!strcmp(action,"send") || !strcmp(action,"send-resume")))) {
         ok=(!strcmp(a,"-") || load_manifest(repo,a,&one)) && load_manifest(repo,b,&two);
-        if (ok && argc==5) { ok=difference(repo,&one,&two,NULL); }
+        if (ok && argc==5) { ok=difference(repo,&one,&two,NULL,false); }
         else if (ok) {
             char endpoint[22],host[254],root[256];
             char *port=uos_arg(5,endpoint,sizeof(endpoint))>0 ? strchr(endpoint,':') : NULL;
             if (port) { *port++=0; }
             ok=port && (argc==6 || (uos_arg(6,host,sizeof(host))>0 && uos_arg(7,root,sizeof(root))>0)) &&
-                send_snapshot(repo,&one,&two,endpoint,port,argc==8 ? host : NULL,argc==8 ? root : NULL);
+                send_snapshot(repo,&one,&two,endpoint,port,argc==8 ? host : NULL,argc==8 ? root : NULL,!strcmp(action,"send-resume"));
         }
     } else if ((argc==5 || argc==6) && !strcmp(action,"receive")) {
         unsigned port;

@@ -15,7 +15,7 @@ try {
     $directory=Join-Path $ProjectRoot 'build/journal-tests'
     New-Item -ItemType Directory -Force $directory | Out-Null
     $exe=Join-Path $directory ("fsck-v7-"+[guid]::NewGuid().ToString('N')+".exe")
-    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Wmissing-prototypes -Iinclude scripts/fsck-v7.c filesystem/ourfs_v7.c drivers/storage/block.c lib/sha256.c -o $exe
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Wmissing-prototypes -Iinclude scripts/fsck-v7.c filesystem/ourfs_v7.c drivers/storage/block.c lib/sha256.c lib/compress.c -o $exe
     if ($LASTEXITCODE) { throw 'fsck-v7 compilation failed' }
     $mode=@('--journal-sectors',$JournalSectors)
     if ($PSBoundParameters.ContainsKey('VolumeLba')) { $mode+=@('--volume',$VolumeLba) }

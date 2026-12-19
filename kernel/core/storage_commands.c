@@ -451,6 +451,14 @@ static void maintenance_result(enum fs_result result)
 
 static bool maintenance_command(const char *line)
 {
+    if (same(line,"datatrim") || begins(line,"datatrim ")) {
+        unsigned start=0;
+        if (line[8] && !app_args_uint(line+9,UINT32_MAX,&start)) { console_write("Usage: datatrim [block]\n");return true; }
+        uint64_t cursor=start,discarded=0;
+        enum fs_result r=vfs_data_trim(&cursor,&discarded);
+        if (r==FS_OK) { console_write("Trim blocks=");console_u64(discarded);console_write(" next=");console_u64(cursor);console_write("\n"); }
+        maintenance_result(r);return true;
+    }
     if (same(line,"snapshotinfo") || begins(line,"snapshotinfo ")) {
         maintenance_result(vfs_snapshot_report(line[12] ? line+13 : NULL));return true;
     }

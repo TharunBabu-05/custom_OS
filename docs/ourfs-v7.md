@@ -217,3 +217,24 @@ compares mounted space totals with fsck, and stops QEMU after mapped
 writeback acknowledgments. Its interchange mode swaps the architecture's
 boot partition while preserving the same checked v7 partition. It checks
 the file bytes, ownership and mode offline after each guest writes.
+
+## Snapshot capacity, discard and compression
+
+Multi-transaction snapshots check free inode slots, inode-table growth and
+directory-index capacity before writing staged state. Persistent mutations run
+serially on the boot CPU. Journal replay and snapshot recovery reclaim
+abandoned staging after an interruption.
+
+On a writable v7 volume, run `datatrim` from the monitor. The command checks
+the filesystem and discards committed free blocks on a transport that advertises
+discard, currently VirtIO block. It scans at most 4096 blocks per invocation.
+Use the reported continuation block as `datatrim <block>` to continue until the
+cursor reaches the volume size.
+
+Use `python scripts/mkfs-v7.py SOURCE.img DEST.img --compressed` to create a
+fresh compressed v7 data partition. The incompatible feature bit requires a
+compression-aware reader. Use a logical backup and restore to migrate files
+between formats. LZ4 reduces the number of sectors written for compressible
+data. Each logical block still reserves one 4 KiB allocation unit and retains
+the checksum of its decoded bytes. Existing release images use the standard
+uncompressed format.

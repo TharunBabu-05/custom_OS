@@ -1,10 +1,12 @@
 """Verify account homes, restricted services, maintenance and the support schema."""
 
 import argparse
+import hashlib
 import http.client
 from pathlib import Path
 import runpy
 import socket
+import struct
 import tempfile
 import time
 
@@ -153,6 +155,39 @@ def active_checks(guest, port, output):
     guest.monitor_app("appexec /boot/AUDITD.ELF verify", "PASS: audit chain")
 
 
+def interrupted_backup(guest, port):
+    files = [(b"first", b"original-first"), (b"second", b"original-second")]
+    hashes = [hashlib.sha256(payload).digest() for _, payload in files]
+    records = [struct.pack("<BBHQ", 1, len(name), 0, len(payload)) + name + digest
+               for (name, payload), digest in zip(files, hashes)]
+    leaves = [hashlib.sha256(b"\0" + record).digest() for record in records]
+    tree = hashlib.sha256(b"\1" + b"".join(leaves)).digest()
+    entries = b"".join(records)
+    manifest = b"OUBK\1\0\0\0" + struct.pack("<II", 2, len(entries)) + tree + entries
+    header = b"OUBD\2\0\0\0" + struct.pack("<II", len(manifest), 0)
+    slots = 2
+    while slots < 2 * (len(entries) // 32):
+        slots *= 2
+    for index in range(2):
+        guest.expect("bg 30 /boot/UBACKUP.ELF receive /data/remote resumed 7018", "ubackup: listening")
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as connection, connection.makefile("rb") as reply:
+            connection.sendall(header + manifest)
+            assert reply.read(slots).count(b"\1") == 2 - index
+            payload = files[index][1]
+            connection.sendall(hashes[index] + struct.pack("<I", len(payload)) + payload)
+            if index == 0:
+                connection.shutdown(socket.SHUT_WR)
+            assert reply.read(1) == bytes([index])
+        guest.expect("waitall", f"exit={1-index}")
+        if index == 0:
+            guest.expect("run /boot/UBACKUP.ELF verify /data/remote resumed", "ubackup: operation failed")
+            guest.wait("child exit=1")
+    guest.expect("run /boot/UBACKUP.ELF restore /data/remote resumed /tmp/remote", "ubackup: complete")
+    guest.wait("child exit=0")
+    guest.expect("cat /tmp/remote/first", "^original-first$")
+    guest.expect("cat /tmp/remote/second", "^original-second$")
+
+
 def run(image, kernel, compiler, output):
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
@@ -163,6 +198,22 @@ def run(image, kernel, compiler, output):
         with release["ReleaseGuest"](QEMU,kernel,disk,port,output/"operations.log",virtio_storage=True) as guest:
             guest.boot(data_expected="/data: OurFS v7",net=True)
             active_checks(guest,port,output)
+            guest.poweroff()
+        with release["ReleaseGuest"](QEMU,kernel,disk,port,output/"retention.log",virtio_storage=True) as guest:
+            guest.boot(data_expected="/data: OurFS v7",net=True)
+            guest.expect("appshell", "OurOS EL0 shell")
+            guest.expect("mkdir /data/live && write /data/live/value original && echo seeded", "^seeded$")
+            guest.expect("run /boot/UBACKUP.ELF retain /data/online /data/live snap /data/retention", "ubackup: complete")
+            guest.wait("child exit=0")
+            guest.expect("write /data/live/value changed && echo changed", "^changed$")
+            guest.expect("run /boot/UBACKUP.ELF restore /data/online snap /tmp/restored", "ubackup: complete")
+            guest.wait("child exit=0")
+            guest.expect("cat /tmp/restored/value", "^original$")
+            guest.expect("cat /data/live/value", "^changed$")
+            interrupted_backup(guest, port)
+            leave(guest)
+            guest.expect("unsnapshot /data/retention", "Snapshot removed.")
+            guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
             guest.poweroff()
         with release["ReleaseGuest"](QEMU,kernel,disk,0,output/"reboot.log",virtio_storage=True) as guest:
             guest.boot(data_expected="/data: OurFS v7")

@@ -208,7 +208,7 @@ def compile_helper(work, compiler):
     helper = work / "v7-file-transfer.exe"
     subprocess.run([str(compiler.resolve()), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
                     "-Iinclude", "scripts/v7-file-transfer.c", "filesystem/ourfs_v7.c",
-                    "drivers/storage/block.c", "lib/sha256.c", "-o", str(helper)], cwd=ROOT, check=True)
+                    "drivers/storage/block.c", "lib/sha256.c", "lib/compress.c", "-o", str(helper)], cwd=ROOT, check=True)
     return helper
 
 

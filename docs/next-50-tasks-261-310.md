@@ -89,6 +89,19 @@ identification, unchanged storage inventory and byte-identical boot media.
 | 274 | Add online consistent backup streaming with a snapshot retention token. | Export a verified snapshot while writers continue, resume an interrupted transfer, release the retention token, and verify the restored namespace and hashes on another volume. |
 | 275 | Add authenticated, encrypted backup archives and recovery-key handling. | Use a reviewed authenticated-encryption construction with versioned parameters and fail-closed verification. Wrong keys or tampered records fail before destination publication. Exercise backup, recovery and interrupted restore using test keys. |
 
+### Tasks 271?275 implementation scope
+
+| Task | Implementation |
+| --- | --- |
+| 271 | Multi-transaction directory snapshots preflight inode slots, inode-table growth and directory-index space before journaled staging. |
+| 272 | `datatrim` validates v7 and issues bounded discard over committed free blocks on supported VirtIO devices. |
+| 273 | `mkfs-v7.py --compressed` opts a fresh image into LZ4 data blocks with logical block checksums and a required feature bit. Allocation remains 4 KiB per logical block. |
+| 274 | `UBACKUP retain` exports an indexed snapshot and `send-resume` reuses verified receiver chunks. Release the retention path with `unsnapshot`. |
+| 275 | `backup-v7.py --recovery-key` seals offline images and publishes restored images after archive authentication and filesystem validation. |
+
+See [OurFS v7](ourfs-v7.md) and [backup and restore](data-backup-restore.md)
+for commands and format limits.
+
 ## Batch 56 · Kernel scalability and programming interfaces
 
 | ID | Implementation task | Acceptance |

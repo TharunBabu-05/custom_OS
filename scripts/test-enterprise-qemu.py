@@ -279,13 +279,19 @@ def network(kernel, image, temp, tls):
         mode = " /boot/QTESTWEB.BIN" if tls else ""
         b.check("bg 30 /boot/UBACKUP.ELF receive /data/ub next 7002" + mode, "ubackup: listening")
         mode = " fixture.test /boot/QTESTRCA.DER" if tls else ""
-        app(a, "/boot/UBACKUP.ELF send /data/ub base next 192.0.2.2:7002" + mode, "sent 1 new chunks")
+        app(a, "/boot/UBACKUP.ELF send-resume /data/ub - next 192.0.2.2:7002" + mode, "sent 1 new chunks")
         b.wait("received 1 chunks")
         b.check("waitall", "exit=0")
+        receive_mode = " /boot/QTESTWEB.BIN" if tls else ""
+        b.check("bg 30 /boot/UBACKUP.ELF receive /data/ub resumed 7003" + receive_mode, "ubackup: listening")
+        app(a, "/boot/UBACKUP.ELF send-resume /data/ub - next 192.0.2.2:7003" + mode, "sent 0 new chunks")
+        b.wait("received 0 chunks")
+        b.check("waitall", "exit=0")
+        app(b, "run /boot/UBACKUP.ELF verify /data/ub resumed", "ubackup: complete")
         app(b, "run /boot/UBACKUP.ELF restore /data/ub next /tmp/remote", "ubackup: complete")
         app(b, "run /boot/CAT.ELF /tmp/remote/file", "delta")
         app(b, "run /boot/CAT.ELF /tmp/remote/retained", "base")
-        print(f"PASS: TCP backup and {'TLS 1.3' if tls else 'TCP'} incremental transfer between QEMU guests.", flush=True)
+        print(f"PASS: TCP backup and {'TLS 1.3' if tls else 'TCP'} resumable transfer between QEMU guests.", flush=True)
         b.check("echo http-backed > /data/web.txt", "child exit=0")
         b.check("bg 30 /boot/UHTTPD.ELF http 7018 /data 24", "uhttpd: http port=7018")
         a.check("bg 30 /boot/UFUSE.ELF http 192.0.2.2:7018 fixture.test /web.txt 24", "ufuse: mounted")
