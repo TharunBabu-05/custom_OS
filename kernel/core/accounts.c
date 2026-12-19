@@ -21,7 +21,7 @@ static const char homes[]="/data/home";
 static bool same(const char *a,const char *b)
 { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
 
-static bool valid_name(const char *s)
+bool accounts_name_valid(const char *s)
 {
     unsigned i=0;
     for (;i<UOS_ACCOUNT_NAME && s[i];++i) {
@@ -53,7 +53,7 @@ static bool load(struct database *db,bool allow_empty)
             if (!crypto_equal(r,&(struct record){0},sizeof(*r))) { return false; }
             continue;
         }
-        if (!valid_name(r->name) || !r->uid || !r->gid || r->reserved || r->capabilities&~UOS_POLICY_ALL) { return false; }
+        if (!accounts_name_valid(r->name) || !r->uid || !r->gid || r->reserved || r->capabilities&~UOS_POLICY_ALL) { return false; }
         for (unsigned j=0;j<i;++j) {
             if (same(r->name,db->records[j].name) || r->uid==db->records[j].uid) { return false; }
         }
@@ -61,10 +61,21 @@ static bool load(struct database *db,bool allow_empty)
     return true;
 }
 
+bool accounts_empty(void)
+{
+    struct database db;
+    bool empty=load(&db,true);
+    if (empty) {
+        for (unsigned i=0;i<ACCOUNT_LIMIT;++i) { if (db.records[i].uid) { empty=false;break; } }
+    }
+    crypto_wipe(&db,sizeof(db));
+    return empty;
+}
+
 bool accounts_authenticate(const char *username,const void *pass,size_t bytes,struct uos_credentials *out)
 {
     uint64_t now=timer_ticks(),hz=timer_frequency();
-    if (!hz || now<next_attempt || !out || !valid_name(username)) { return false; }
+    if (!hz || now<next_attempt || !out || !accounts_name_valid(username)) { return false; }
     next_attempt=now+hz;
     struct database db;
     unsigned char digest[32],dummy[16]={0};
@@ -84,7 +95,7 @@ bool accounts_lookup(const char *username,struct uos_credentials *out)
 {
     struct database db={0};
     bool found=false;
-    if (valid_name(username) && load(&db,false)) {
+    if (accounts_name_valid(username) && load(&db,false)) {
         for (unsigned i=0;i<ACCOUNT_LIMIT;++i) {
             const struct record *r=&db.records[i];
             if (!same(r->name,username)) { continue; }
@@ -166,7 +177,7 @@ bool accounts_command(const char *line)
     if (*verb || (*end && *end!=' ')) { return false; }
     struct app_args args;
     unsigned uid,gid,capabilities;
-    if (!app_args_parse(line,&args) || args.count!=5 || !valid_name(args.bytes+args.offset[1]) ||
+    if (!app_args_parse(line,&args) || args.count!=5 || !accounts_name_valid(args.bytes+args.offset[1]) ||
         !app_args_uint(args.bytes+args.offset[2],UINT32_MAX,&uid) || !uid ||
         !app_args_uint(args.bytes+args.offset[3],UINT32_MAX,&gid) || !gid ||
         !app_args_uint(args.bytes+args.offset[4],UOS_POLICY_ALL,&capabilities)) {
@@ -191,9 +202,9 @@ bool accounts_command(const char *line)
     if (slot && platform_random_bytes(slot->salt,sizeof(slot->salt))==BLOCK_OK) {
         console_write("New account password: ");
         bool first=console_read_secret(pass,sizeof(pass),&bytes);
-        console_write("\nRepeat password: ");
-        bool second=console_read_secret(confirm,sizeof(confirm),&again);
-        console_write("\n");
+        console_write(first ? "\nRepeat password: " : "\n");
+        bool second=false;
+        if (first) { second=console_read_secret(confirm,sizeof(confirm),&again);console_write("\n"); }
         if (first && second && bytes>=8 && bytes==again && crypto_equal(pass,confirm,bytes) &&
             account_password_hash(pass,bytes,slot->salt,slot->digest)) {
             for (unsigned i=0;name[i];++i) { slot->name[i]=name[i]; }

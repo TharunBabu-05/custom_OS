@@ -318,6 +318,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-runtime-recovery.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-first-boot.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-operations-qemu.py $image --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-memory.py --only vm --image $image
@@ -461,6 +463,7 @@ jobs:
             build/handoff-test/io-pressure-*/mixed-load.json
             build/handoff-test/kernel-soak/
             build/handoff-test/runtime-recovery/
+            build/handoff-test/first-boot/
             build/handoff-test/operations/
             build/handoff-test/ssh-interop/*.log
             build/handoff-test/network-services/*.log
@@ -641,6 +644,14 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-windows.ps1
       - name: Build and boot the extracted release
         run: python scripts/test-release-package.py target ${{ matrix.target }} --directory build/release --host-compiler $env:OUROS_CLANG
+      - name: Rebuild packages from two clean source roots
+        run: |
+          python scripts/reproduce-release.py --target ${{ matrix.target }} --output build/rebuild --compare-release build/release
+          $rebuildExit = $LASTEXITCODE
+          if (Test-Path build/rebuild/reproducibility.json) {
+            Copy-Item build/rebuild/reproducibility.json build/release/${{ matrix.target }}/reproducibility.json
+          }
+          exit $rebuildExit
       - name: Build host SDK
         id: sdk
         if: matrix.target == 'aarch64'

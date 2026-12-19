@@ -9,4 +9,6 @@ bool accounts_authenticate(const char *,const void *,size_t,struct uos_credentia
 bool accounts_lookup(const char *,struct uos_credentials *);
 bool accounts_home(unsigned uid,unsigned gid,char *path);
 bool accounts_command(const char *);
+bool accounts_empty(void);
+bool accounts_name_valid(const char *);
 #endif

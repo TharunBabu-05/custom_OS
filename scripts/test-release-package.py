@@ -197,14 +197,39 @@ def prior_upgrade(target, candidate, kernel, output, compiler):
         work = Path(raw)
         record = MANIFEST["verify"](previous, previous.with_suffix(".manifest.json"), target, work)
         disk = work / record["disk"]
+        rollback = work / "rollback-source.img"
+        shutil.copyfile(disk, rollback)
         file_name = "upgrade-sentinel"
         content = f"prior-release-persistence-{target}"
-        with CROSS["start"](target, disk, output / "prior-boot.log", work / KERNELS[target]) as guest:
+        old_kernel = work / KERNELS[target]
+
+        def verify_populated(guest):
+            guest.send("appterm 30 /boot/LOGIN.ELF migration")
+            time.sleep(1)
+            guest.expect("migration-fixture", "Authenticated session.")
+            guest.wait("OurOS EL0 shell")
+            guest.app("run /data/ported.elf", "Hello from an OurOS EL0 application")
+            guest.expect("cat /data/migration.cfg", "^saved-setting$")
+            guest.expect("cat /data/net-profile", "^qemu$")
+            guest.expect("exit", "App resources restored")
+            guest.expect("appshell", "OurOS EL0 shell")
+
+        with CROSS["start"](target, disk, output / "prior-boot.log", old_kernel) as guest:
             CROSS["shell"](guest, target, True)
             guest.expect(f"write /data/{file_name} {content} && echo prior-saved", r"^prior-saved$")
             if target == "aarch64":
                 guest.app(f"run /boot/OSCTL.ELF chmod 640 /data/{file_name}")
                 guest.app(f"run /boot/OSCTL.ELF chown 1234 456 /data/{file_name}")
+                guest.expect("cp /boot/HELLO.ELF /data/ported.elf && echo installed", "^installed$")
+                guest.expect("write /data/migration.cfg saved-setting && echo config-saved", "^config-saved$")
+                guest.expect("write /data/net-profile qemu && echo network-saved", "^network-saved$")
+                guest.expect("exit", "App resources restored")
+                guest.send("accountadd migration 1250 1250 15")
+                time.sleep(0.5)
+                guest.send("migration-fixture")
+                time.sleep(0.5)
+                guest.expect("migration-fixture", "Account added.")
+                verify_populated(guest)
             guest.expect("sync && echo durable", r"^durable$")
             CROSS["stop"](guest, target)
         original, ownership = V7["read_file"](disk, file_name)
@@ -217,12 +242,22 @@ def prior_upgrade(target, candidate, kernel, output, compiler):
             guest.expect(f"cat /data/{file_name}", rf"^{content}(?:\s*user:.*)?$")
             if target == "aarch64":
                 guest.expect(f"sha256 /data/{file_name}", rf"^{expected}  /data/{file_name}$")
+                guest.expect("exit", "App resources restored")
+                verify_populated(guest)
+            CROSS["stop"](guest, target)
+        V7["boot_partition"](rollback, disk)
+        with CROSS["start"](target, disk, output / "rollback-boot.log", old_kernel) as guest:
+            CROSS["shell"](guest, target, True)
+            guest.expect(f"cat /data/{file_name}", rf"^{content}(?:\s*user:.*)?$")
+            if target == "aarch64":
+                guest.expect("exit", "App resources restored")
+                verify_populated(guest)
             CROSS["stop"](guest, target)
         after, attrs = V7["read_file"](disk, file_name)
         if hashlib.sha256(after).hexdigest() != expected or attrs != ownership:
             raise RuntimeError("upgraded release changed prior data or ownership")
         V7["WORKLOAD"]["fsck"](disk, compiler)
-    print(f"PASS: {target} upgrade from {previous.name} preserved the prior on-disk hash and ownership")
+    print(f"PASS: {target} upgrade and rollback to {previous.name} preserved prior data and ownership")
 
 
 def aarch_capabilities(disk, kernel, output, checks):
@@ -261,7 +296,7 @@ def aarch_capabilities(disk, kernel, output, checks):
     checks["Staged signed install"] = "PASS"
 
 
-def build(target, work, output, checks):
+def build(target, work, output, checks, *, smoke=True):
     source_before = MANIFEST["source_snapshot"]()
     archive = output / f"{PACKAGES[target]}.zip"
     if target in ("pi5", "aarch64"):
@@ -276,7 +311,7 @@ def build(target, work, output, checks):
         elf = binary.with_suffix(".elf")
     else:
         script = "build-riscv64.ps1" if target == "riscv64" else "build-x86_64.ps1"
-        powershell(script, ["-Test"], output / "kernel-build.log")
+        powershell(script, ["-Test"] if smoke else [], output / "kernel-build.log", source=source_before)
         raw = ROOT / CROSS["DISKS"][target]
         binary = raw.with_name(KERNELS[target])
         elf = raw.with_name("kernel.elf")
@@ -475,6 +510,15 @@ def main():
     target.add_argument("target", choices=PACKAGES)
     target.add_argument("--directory", type=Path, required=True)
     target.add_argument("--host-compiler", type=Path, required=True)
+    package = commands.add_parser("package")
+    package.add_argument("target", choices=PACKAGES)
+    package.add_argument("--directory", type=Path, required=True)
+    migration = commands.add_parser("migration")
+    migration.add_argument("target", choices=PRIOR)
+    migration.add_argument("disk", type=Path)
+    migration.add_argument("kernel", type=Path)
+    migration.add_argument("--host-compiler", type=Path, required=True)
+    migration.add_argument("--output", type=Path, required=True)
     matrix = commands.add_parser("matrix")
     matrix.add_argument("directory", type=Path)
     matrix.add_argument("report", type=Path)
@@ -488,6 +532,17 @@ def main():
         args.directory = args.directory.resolve()
         args.host_compiler = args.host_compiler.resolve(strict=True)
         run_target(args)
+    elif args.command == "package":
+        output = (args.directory / args.target).resolve()
+        output.mkdir(parents=True, exist_ok=False)
+        with tempfile.TemporaryDirectory(dir=output) as tmp:
+            archive, manifest, _ = build(args.target, Path(tmp), output, {}, smoke=False)
+        with tempfile.TemporaryDirectory(dir=output) as tmp:
+            MANIFEST["verify"](archive, manifest, args.target, Path(tmp))
+    elif args.command == "migration":
+        args.output.mkdir(parents=True, exist_ok=True)
+        prior_upgrade(args.target, args.disk.resolve(), args.kernel.resolve(), args.output.resolve(),
+                      args.host_compiler.resolve(strict=True))
     elif args.command == "handoff":
         handoff(args.directory, args.output.resolve(), args.host_compiler.resolve(strict=True))
     elif not summarize(args.directory, args.report, args.require_qualification):

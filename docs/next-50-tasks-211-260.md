@@ -109,6 +109,8 @@ This plan follows [tasks 166–210](next-45-tasks-166-210.md). The current Pi 5 
 | 259 | Run an independent daily-use acceptance script. | A second operator uses current packages to install, browse files, edit a document, connect to the network, update and restore a backup. Publish issues and the exact artifact IDs. |
 | 260 | Publish the OurOS 1.0 preview verdict and handoff. | Publish supported hardware and QEMU profiles, checks that passed, release-blocking gaps, installation and recovery steps, and hashes. Promote only candidates that satisfy task 211. |
 
+[OurOS 1.0 preview handoff](preview-handoff.md)
+
 ## Delivery order
 
 1. Start with **211–215** and resume the open physical checks from **207–210** when equipment is available. Other work can proceed using host and QEMU fixtures.

@@ -54,7 +54,7 @@ bool console_read_secret(unsigned char *out,size_t capacity,size_t *actual)
     crypto_wipe(out,capacity);size_t n=0;bool bad=false;
     for (;;) {
         int c=console_getc();
-        if (c==CONSOLE_RX_ERROR) { crypto_wipe(out,capacity);return false; }
+        if (c==CONSOLE_RX_ERROR || c==3 || c==4) { crypto_wipe(out,capacity);return false; }
         if (c==CONSOLE_NO_INPUT || (c>=CONSOLE_KEY_UP && c<=CONSOLE_KEY_VT4)) { continue; }
         if (c=='\r' || c=='\n') {
             if (!bad && n) { *actual=n;return true; }

@@ -12,6 +12,7 @@ from zipfile import BadZipFile
 SCRIPTS = Path(__file__).resolve().parent
 PI = runpy.run_path(str(SCRIPTS / "pi5-acceptance.py"))
 CI = runpy.run_path(str(SCRIPTS / "release-qualification.py"))
+DAILY = runpy.run_path(str(SCRIPTS / "daily-use-acceptance.py"))
 INSTALL = {
     "pi5": "Flash the verified A/B image to a dedicated USB drive. Follow docs/pi5-release-handoff.md.",
     "aarch64": "Boot the matching AArch64 kernel and disk with QEMU virt.",
@@ -90,8 +91,14 @@ def evaluate(candidate, manifest_sha, ci, physical, replay, producer, errors):
 
 
 def markdown(report):
-    lines = [f"# OurOS release handoff — {report['verdict']}", "",
+    title = "OurOS 1.0 preview handoff" if "preview" in report else "OurOS release handoff"
+    lines = [f"# {title} — {report['verdict']}", "",
              f"Source revision `{report['candidate']['source']['revision']}`", ""]
+    if "preview" in report:
+        lines += [f"- Pi 5 candidate archive SHA-256 `{report['candidate']['archive']['sha256']}`",
+                  f"- Pi 5 candidate image SHA-256 `{report['candidate']['image']['sha256']}`",
+                  f"- Independent daily use · {report['preview']['daily_use']}",
+                  "- Installation, physical checks and recovery · docs/pi5-release-handoff.md", ""]
     for name, row in report["targets"].items():
         lines += [f"## {name}", "", row["installation"], ""]
         for label in ("archive", "image"):
@@ -107,6 +114,27 @@ def markdown(report):
     return "\n".join(lines)
 
 
+def qualify_preview(report, ci, daily):
+    errors = report["errors"]
+    reproducible = {target: ci.get("targets", {}).get(target, {}).get("reproducibility", "PENDING")
+                    for target in INSTALL}
+    for target, status in reproducible.items():
+        if status != "PASS":
+            errors.append(f"Preview reproducibility {target}: {status}")
+    if daily:
+        rows = daily.get("checks", {})
+        if (daily.get("verdict") != "DAILY USE PASSED" or daily.get("errors") != [] or
+                daily.get("candidate") != report["candidate"] or
+                daily.get("release_manifest", {}).get("sha256") != report["manifest_sha256"] or
+                not daily.get("producer") or not daily.get("operator") or
+                daily["producer"].strip().casefold() == daily["operator"].strip().casefold() or
+                set(rows) != set(DAILY["CHECKS"]) or any(row.get("status") != "PASS" or
+                    not row.get("notes") or not row.get("evidence") for row in rows.values())):
+            errors.append("Preview daily use: exact candidate and complete independent observations required")
+    report["preview"] = {"daily_use": daily.get("verdict", "PENDING"), "reproducibility": reproducible}
+    report["verdict"] = "BLOCKED" if errors else "PROMOTABLE"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
@@ -115,6 +143,8 @@ def main():
         parser.add_argument("--"+name, type=Path, action="append", default=[])
     parser.add_argument("--producer-host-id", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--daily-use", type=Path, action="append", default=[])
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9a-f]{64}", args.producer_host_id):
         parser.error("provide the producer's replay host ID")
@@ -128,6 +158,9 @@ def main():
                    for kind in ("ci", "physical", "replay")]
         report = evaluate(PI["identity"](release), PI["MANIFEST"]["sha"](args.manifest),
                           *reports, args.producer_host_id, errors)
+        if args.preview:
+            daily = evidence(args.daily_use, "DAILY USE", now, errors)
+            qualify_preview(report, reports[0], daily)
         (args.output / "promotion.json").write_text(json.dumps(report, indent=2)+"\n", encoding="utf-8")
         (args.output / "handoff.md").write_text(markdown(report), encoding="utf-8")
     except (OSError, ValueError, TypeError, KeyError, AttributeError, BadZipFile) as error:

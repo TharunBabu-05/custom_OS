@@ -62,6 +62,14 @@ def qualify(directory, sdk, revision, jobs):
             row["archive"] = manifest["archive"]
             row["image"] = manifest["payloads"][manifest["disk"]]
             row["manifest_sha256"] = TOOLS["sha"](sidecar)
+            _, reproduction = read_one(directory, target, "reproducibility.json")
+            comparison = reproduction[target]
+            row["reproducibility"] = comparison["outcome"]
+            if (comparison["outcome"] != "PASS" or comparison["mismatches"] or
+                    comparison["release_archive"] != manifest["archive"] or
+                    comparison["first"]["source"] != manifest["source"] or
+                    comparison["second"]["source"] != manifest["source"]):
+                errors.append(f"{target}: missing matching independent builds")
             if (result["target"] != target or result.get("source") != manifest["source"] or
                     result.get("archive") != manifest["archive"] or
                     result.get("manifest_sha256") != TOOLS["sha"](sidecar)):

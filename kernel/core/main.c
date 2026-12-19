@@ -224,6 +224,9 @@ static bool startup_prepare(bool record)
 static const char boot_profile_path[]="/data/boot-profile";
 static const char *const boot_profiles[]={"shell","desktop","rescue"};
 static const unsigned boot_profile_lengths[]={5,7,6};
+static bool setup_disabled;
+static bool setup_available(void);
+static void first_boot_setup(void);
 
 static unsigned boot_profile(void)
 {
@@ -266,12 +269,16 @@ static void startup(bool record,bool report)
     if (!ready) { return; }
     unsigned profile=boot_profile();
     if (record) {
-        console_write("Boot menu: 1 shell, 2 desktop, 3 rescue diagnostics; default=");
+        bool setup=setup_available();
+        console_write("Boot menu: 1 shell, 2 desktop, 3 rescue diagnostics");
+        if (setup) { console_write(", 4 first-boot setup"); }
+        console_write("; default=");
         console_write(boot_profiles[profile]);console_write(" (3 seconds)\n");
         uint64_t start=timer_ticks(),duration=timer_frequency()*3;
         while (timer_ticks()-start<duration) {
             int key=console_getc();
             if (key>='1' && key<='3') { profile=(unsigned)(key-'1');break; }
+            if (key=='4' && setup) { first_boot_setup();return; }
             if (key==13 || key==10) { break; }
         }
     }
@@ -331,6 +338,18 @@ static bool profile_read(const char *path,char value[40],size_t *n)
     value[*n]=0;
     return profile_valid(value,*n);
 }
+
+static enum fs_result network_profile_save(const char *value,size_t bytes)
+{
+    char current[40];size_t n;
+    bool valid=profile_read(network_profile,current,&n);
+    if (valid && n==bytes && equal(value,current)) { return FS_OK; }
+    if (!valid) { valid=profile_read(network_previous,current,&n); }
+    enum fs_result result=valid ? vfs_write(network_previous,current,n) : FS_OK;
+    if (result==FS_OK) { result=vfs_write(network_profile,value,bytes); }
+    return result==FS_OK ? vfs_data_sync() : result;
+}
+
 static bool network_profile_command(const char *line)
 {
     const char *prefix="netprofile";
@@ -362,16 +381,127 @@ static bool network_profile_command(const char *line)
     if (*save || !profile_valid(line,bytes)) {
         console_write("Usage: netprofile save ethernet|qemu|wifi SSID; netprofile apply|show\n");return true;
     }
-    enum fs_result result=valid ? vfs_write(network_previous,current,n) : FS_OK;
-    if (result==FS_OK) { result=vfs_write(network_profile,line,bytes); }
-    if (result==FS_OK) { result=vfs_data_sync(); }
+    enum fs_result result=network_profile_save(line,bytes);
     console_write(result==FS_OK ? "Network profile saved (credentials requested on connect).\n" : ramfs_error(result));
     if (result!=FS_OK) { console_write("\n"); }
     return true;
 }
 
+static const char setup_path[]="/data/first-boot";
+enum { SETUP_ACCOUNT=1,SETUP_NETWORK,SETUP_APPLY,SETUP_DONE };
+struct setup_record {
+    unsigned char version,step;
+    char name[UOS_ACCOUNT_NAME],network[40];
+};
+
+static enum fs_result setup_load(struct setup_record *state)
+{
+    size_t n=0;
+    enum fs_result r=vfs_read(setup_path,0,state,sizeof(*state),&n);
+    if (r!=FS_OK) { return r; }
+    uint32_t size=0;
+    if (vfs_file_size(setup_path,&size)!=FS_OK || n!=sizeof(*state) || size!=n || state->version!=1 ||
+        state->step<SETUP_ACCOUNT || state->step>SETUP_DONE || !accounts_name_valid(state->name)) { return FS_CORRUPT; }
+    size_t bytes=0;
+    while (bytes<sizeof(state->network) && state->network[bytes]) { ++bytes; }
+    if (bytes==sizeof(state->network) || (bytes && !profile_valid(state->network,bytes))) { return FS_CORRUPT; }
+    return FS_OK;
+}
+
+static bool setup_available(void)
+{
+    if (setup_disabled || !vfs_data_ownership()) { return false; }
+    struct setup_record state;
+    enum fs_result r=setup_load(&state);
+    return r==FS_NOT_FOUND ? accounts_empty() : r==FS_OK && state.step!=SETUP_DONE;
+}
+
+static bool setup_commit(struct setup_record *state,unsigned char step)
+{
+    state->step=step;
+    if (vfs_write(setup_path,state,sizeof(*state))==FS_OK && vfs_data_sync()==FS_OK) { return true; }
+    console_write("Setup progress could not be saved.\n");return false;
+}
+
+static bool setup_input(struct terminal_line *line,const char *prompt,unsigned capacity)
+{
+    console_write(prompt);console_write("\n> ");(void)terminal_begin(line,capacity);
+    for (;;) {
+        irq_run_deferred();network_worker_service();
+        int key=console_getc();
+        if (key==CONSOLE_NO_INPUT) { continue; }
+        unsigned previous=line->length,cursor=line->cursor;
+        switch (terminal_feed(line,key)) {
+        case TERM_ECHO:console_putc((char)key);break;
+        case TERM_ERASE:console_write("\b \b");break;
+        case TERM_CLEAR:case TERM_REDRAW:terminal_redraw(line,previous,cursor);break;
+        case TERM_LINE:console_write("\n");return true;
+        case TERM_CANCEL:case TERM_EOF:case TERM_REJECT:case TERM_RX_REJECT:
+            console_write("\nSetup paused. Use setup to resume.\n");return false;
+        default:break;
+        }
+    }
+}
+
+static bool setup_owner(const char *name)
+{
+    struct uos_credentials found;
+    return accounts_lookup(name,&found) && found.uid==1000 && found.gid==1000;
+}
+
+static void first_boot_setup(void)
+{
+    if (!setup_available()) { console_write("Setup is complete or unavailable on this data volume.\n");return; }
+    if (vfs_data_enable_writes(false)!=FS_OK) { console_write("Setup requires writable OurFS v7.\n");return; }
+    struct setup_record state={0};
+    struct terminal_line input;
+    if (setup_load(&state)==FS_NOT_FOUND) {
+        if (!setup_input(&input,"First boot. Enter an account name: ",UOS_ACCOUNT_NAME)) { return; }
+        if (!accounts_name_valid(input.bytes)) { console_write("Invalid account name. Use setup to try again.\n");return; }
+        state.version=1;
+        for (unsigned i=0;i<=input.length;++i) { state.name[i]=input.bytes[i]; }
+        if (!setup_commit(&state,SETUP_ACCOUNT)) { return; }
+    }
+    if (state.step==SETUP_ACCOUNT) {
+        if (!setup_owner(state.name)) {
+            char add[64]="accountadd ";
+            unsigned at=11,i=0;
+            while (state.name[i]) { add[at++]=state.name[i++]; }
+            const char *args=" 1000 1000 15";
+            while (*args) { add[at++]=*args++; }
+            add[at]=0;
+            (void)accounts_command(add);
+            if (!setup_owner(state.name)) { console_write("Use setup to resume account creation.\n");return; }
+        }
+        if (!setup_commit(&state,SETUP_NETWORK)) { return; }
+    }
+    if (state.step==SETUP_NETWORK) {
+        if (!setup_input(&input,"Setup network. Enter ethernet, wifi SSID, qemu, or offline: ",40)) { return; }
+        if (!equal(input.bytes,"offline")) {
+            if (!profile_valid(input.bytes,input.length)) { console_write("Invalid network choice. Use setup to resume.\n");return; }
+            for (unsigned i=0;i<=input.length;++i) { state.network[i]=input.bytes[i]; }
+        }
+        if (!setup_commit(&state,SETUP_APPLY)) { return; }
+    }
+    if (!setup_owner(state.name)) { console_write("Setup account is missing.\n");return; }
+    size_t bytes=0;while (state.network[bytes]) { ++bytes; }
+    if (bytes && network_profile_save(state.network,bytes)!=FS_OK) {
+        console_write("Network choice could not be saved. Use setup to retry.\n");return;
+    }
+    if (!setup_commit(&state,SETUP_DONE)) { return; }
+    console_write("Setup complete. Connect again with netprofile apply.\n");
+    if (bytes && setup_input(&input,"Connect now? Enter y or press Enter to skip: ",8) && equal(input.bytes,"y")) {
+        command("netprofile apply");
+    }
+    if (!setup_input(&input,"Enter d for desktop login or Enter for the monitor: ",8) || !equal(input.bytes,"d")) { return; }
+    char login[64]="desktop login ";
+    for (unsigned i=0;i<UOS_ACCOUNT_NAME;++i) { login[14+i]=state.name[i]; }
+    command(login);
+}
+
 static void command(const char *line)
 {
+    if (equal(line,"setup")) { first_boot_setup();return; }
     if (network_profile_command(line)) { return; }
     if (equal(line,"netdiag")) {
         for (unsigned i=0;i<NET_LINK_COUNT;++i) {
@@ -561,7 +691,7 @@ static void command(const char *line)
         console_write("trustlist trustadd <SHA-256> trustcheck <SHA-256> <from UTC> <to UTC> trustclear\n");
         console_write("trustbundle <absolute path> <SHA-256>\n");
         console_write("startup (mount boot and data, enable MMU and timer, launch the serial shell)\n");
-        console_write("bootselect [shell|desktop|rescue] | devices | removable mount [rw] | removable eject\n");
+        console_write("bootselect [shell|desktop|rescue] | setup | devices | removable mount [rw] | removable eject\n");
         console_write("display info | display preview 15|30|60 | display keep|revert\n");
         console_write("desktop [on|off|stats] | desktop login NAME | desktop lock-account NAME\n");
         console_write("bootstats (kernel startup timestamps and stage results)\n");
@@ -798,6 +928,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     boot_mark("device-setup",true);
     bool report=boot_requested(dtb,"ouros.bootstats=","on");
     bool healthy=rescue || !boot_requested(dtb,"ouros.trialhealth=","auto") || trial_health(board.name,dtb);
+    setup_disabled=rescue || !healthy;
     if (healthy && !rescue && boot_requested(dtb,"ouros.startup=","shell")) {
         startup(true,report);
     } else {
