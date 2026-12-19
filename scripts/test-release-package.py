@@ -352,7 +352,7 @@ def verify_package(target, archive, sidecar, output, compiler, checks, *, pi_tes
                 wire = (output / "kernel-build.log").read_text(encoding="utf-8")
                 if "PASS: x86_64 EL0 UDP and TCP sockets verified." not in wire:
                     raise RuntimeError("missing x86_64 socket readiness proof")
-                checks["Descriptor readiness"] = "PASS (socket events; unified poll unsupported)"
+                checks["Descriptor readiness"] = "PASS (socket event smoke)"
             if target != "aarch64":
                 checks["Shared mapping durability"] = "Not supported"
                 checks["Staged signed install"] = "Not supported"

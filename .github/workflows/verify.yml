@@ -372,6 +372,8 @@ jobs:
           python scripts/test-ourhv-qemu.py $image --nested-kernel build/qemu_virt/kernel.elf
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/build-ourhv-guest.ps1
+          python scripts/test-ourhv-qemu.py $image --inventory-logs build/handoff-test/ourhv-inventory
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-ourhv-qemu.py $image --nested-kernel build/qemu_virt/kernel.elf --managed-logs build/handoff-test/ourhv-managed
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-devices.py --only desktop --image $image
@@ -468,6 +470,7 @@ jobs:
             build/network-resilience/*.json
             build/network-resilience/*.pcap
             build/handoff-test/ourhv-managed/*.log
+            build/handoff-test/ourhv-inventory/*.log
             build/handoff-test/release-qemu/**/*.log
             build/handoff-test/v7-workload/**/*.log
             build/handoff-test/v7-scale/**/*.log

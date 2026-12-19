@@ -2157,47 +2157,42 @@ static int64_t event_wait_call(struct process *p,struct x86_frame *frame,bool *s
                    rows.events[i].source!=UOS_EVENT_TCP && rows.events[i].source!=UOS_EVENT_FD)) { return UOS_ERROR; }
     }
     uint64_t end=p->event_until ? p->event_until : now_ms()+wait_ms;
-    for (;;) {
-        unsigned ready_count=0;
-        struct x86_lock_guard ng=x86_lock(&net_lock);
-        x86_virtio_net_poll(now_ms());
-        x86_unlock(ng);
-        for (unsigned i=0;i<count;++i) {
-            unsigned mask,interest=poll ? rows.fds[i].events : rows.events[i].events;
-            if (poll) {
-                int fd=rows.fds[i].fd;
-                mask=fd<0 ? 0 : numbered_events(p,(unsigned)fd);
-            } else if (rows.events[i].source==UOS_EVENT_FD) {
-                mask=numbered_events(p,rows.events[i].object);
-            } else {
-                ng=x86_lock(&net_lock);
-                mask=rows.events[i].source==UOS_EVENT_UDP ? udp_ready((uintptr_t)p,rows.events[i].object) :
-                    tcp_ready((uintptr_t)p,rows.events[i].object);
-                x86_unlock(ng);
-            }
-            uint16_t revents=(uint16_t)(mask&(interest|UOS_EVENT_HANGUP|UOS_EVENT_ERROR|
-                ((interest&UOS_EVENT_WRITE) ? UOS_EVENT_WRITE_CLOSED : 0)));
-            if (poll) { rows.fds[i].revents=revents; }
-            else { rows.events[i].revents=revents; }
-            ready_count+=revents!=0;
-        }
-        if (ready_count || !wait_ms || now_ms()>=end) {
-            p->event_until=0;
-            if (!copy_to_user(p->mm,ptr,&rows,bytes)) { return UOS_EFAULT; }
-            return (int64_t)ready_count;
-        }
-        if (p->cancel_pending || (p->deadline_tick && now_ticks()>=p->deadline_tick)) {
-            p->event_until=0;return UOS_EINTR;
-        }
+    unsigned ready_count=0;
+    struct x86_lock_guard ng=x86_lock(&net_lock);
+    x86_virtio_net_poll(now_ms());
+    x86_unlock(ng);
+    for (unsigned i=0;i<count;++i) {
+        unsigned mask,interest=poll ? rows.fds[i].events : rows.events[i].events;
         if (poll) {
-            struct x86_lock_guard guard=x86_lock(&sched_lock);
-            p->event_until=end;
-            frame->rip-=2;
-            park_current_locked(p,frame,WAIT_EVENT,guard,switched);
-            return 0;
+            int fd=rows.fds[i].fd;
+            mask=fd<0 ? 0 : numbered_events(p,(unsigned)fd);
+        } else if (rows.events[i].source==UOS_EVENT_FD) {
+            mask=numbered_events(p,rows.events[i].object);
+        } else {
+            ng=x86_lock(&net_lock);
+            mask=rows.events[i].source==UOS_EVENT_UDP ? udp_ready((uintptr_t)p,rows.events[i].object) :
+                tcp_ready((uintptr_t)p,rows.events[i].object);
+            x86_unlock(ng);
         }
-        __asm__ volatile("sti; pause; cli":::"memory");
+        uint16_t revents=(uint16_t)(mask&(interest|UOS_EVENT_HANGUP|UOS_EVENT_ERROR|
+            ((interest&UOS_EVENT_WRITE) ? UOS_EVENT_WRITE_CLOSED : 0)));
+        if (poll) { rows.fds[i].revents=revents; }
+        else { rows.events[i].revents=revents; }
+        ready_count+=revents!=0;
     }
+    if (ready_count || !wait_ms || now_ms()>=end) {
+        p->event_until=0;
+        if (!copy_to_user(p->mm,ptr,&rows,bytes)) { return UOS_EFAULT; }
+        return (int64_t)ready_count;
+    }
+    if (p->cancel_pending || (p->deadline_tick && now_ticks()>=p->deadline_tick)) {
+        p->event_until=0;return UOS_EINTR;
+    }
+    struct x86_lock_guard guard=x86_lock(&sched_lock);
+    p->event_until=end;
+    frame->rip-=2;
+    park_current_locked(p,frame,WAIT_EVENT,guard,switched);
+    return 0;
 }
 
 static int64_t sched_control_call(struct process *p,struct x86_frame *frame,bool *need_resched)

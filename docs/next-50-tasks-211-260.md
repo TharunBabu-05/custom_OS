@@ -97,6 +97,8 @@ This plan follows [tasks 166–210](next-45-tasks-166-210.md). The current Pi 5 
 | 254 | Add persistent OurHV guest inventory and lifecycle controls. | Register, inspect, pause and stop compatible guests after host reboot. Invalid profile changes leave a running guest and its previous configuration usable. |
 | 255 | Add storage-efficient OurHV guest cloning. | Start two guests from one verified base with independent overlays. A stopped clone can be reclaimed, and an interrupted clone leaves no runnable partial entry. |
 
+[Descriptor conformance and OurHV inventory](architecture-parity-and-guest-inventory.md)
+
 ## Batch 52 · Preview release and adoption
 
 | ID | Update or feature | Acceptance |

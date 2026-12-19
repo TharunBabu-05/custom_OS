@@ -23,6 +23,61 @@ SOURCE = ZLIB / "zlib-1.4"
 FIXTURE = b"OurOS upstream zlib persistent fixture\n"
 XML = runpy.run_path(str(ROOT / "scripts/sdk-xml.py"))
 LIBRARIES = runpy.run_path(str(ROOT / "scripts/sdk-rv64-libraries.py"))
+DESCRIPTOR_CHECKS = (
+    "mixed-file-pipe-socket and duplicate rows",
+    "timeout and TCP half-close",
+    "close and clean slot reuse",
+    "pipe EOF after writer teardown",
+)
+
+
+def descriptor_checks(guest):
+    guest.send("/boot/MIXPOLL.ELF producer | /boot/MIXPOLL.ELF")
+    for operation in DESCRIPTOR_CHECKS:
+        guest.wait(f"^PASS: descriptor {operation}\\.$")
+    result = guest.wait(r"^pipeline exit=(\d+)$")[1]
+    if result != "0":
+        raise RuntimeError(f"Descriptor pipeline exited with {result}. See {guest.log}")
+    guest.expect("cat /data/poll-io", r"^disk$")
+    guest.app("run -t 1 /boot/MIXPOLL.ELF cancel","^PASS: poll armed on an idle listener",status=124,timeout=8)
+    guest.app("run /boot/MIXPOLL.ELF reopen","^PASS: descriptor listener reclaimed after cancellation")
+
+
+def descriptor_matrix(sdk, args, work):
+    results = {}
+    for arch in CROSS["ARCH"]:
+        try:
+            folder = work / arch
+            folder.mkdir()
+            fixture = folder / "MIXPOLL.ELF"
+            compiler = args.arm_gcc if arch == "aarch64" else args.clang
+            SDK["compile_elf"](sdk, arch, compiler.resolve(), fixture, ROOT / "tests/mixed_poll.c")
+            source, disk = folder / "boot.img", folder / "test.img"
+            SDK["make_disk"](arch, source, [fixture])
+            SDK["V7"]["format_copy"](source, disk, 64, large_index=True)
+            with CROSS["start"](arch, disk, args.output / f"{arch}.log", serial_socket=True, network=True) as guest:
+                if arch == "aarch64":
+                    guest.boot(data_expected="/data: OurFS v7", net=True)
+                    guest.expect("appshell", "OurOS EL0 shell")
+                else:
+                    CROSS["shell"](guest, arch, True)
+                descriptor_checks(guest)
+                CROSS["stop"](guest, arch)
+            results[arch] = {"outcome": "PASS", "operations": descriptor_operations(arch)}
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            results[arch] = {"outcome": "FAIL", "error": str(error)}
+        print(f"{arch}: {results[arch]['outcome']}")
+    (args.output / "descriptors.json").write_text(json.dumps(results, indent=2)+"\n", encoding="utf-8")
+    if any(entry["outcome"] != "PASS" for entry in results.values()):
+        raise SystemExit(1)
+
+
+def descriptor_operations(arch):
+    operations = [*DESCRIPTOR_CHECKS, "native event and poll deadlines", "concurrent durable file writes", "process budget cancellation",
+                  "listener reclaimed after process exit"]
+    if arch == "x86_64":
+        operations.append("pipeline producer pinned to an AP")
+    return operations
 
 
 def sha(path):
@@ -135,9 +190,7 @@ def run_target(arch, disk, logs, config_written):
             CROSS["shell"](guest,arch,True)
         guest.app("run /boot/PROJECT.ELF",r"^PASS: OurOS SDK project\.$")
         XML["verify"](guest)
-        guest.expect("/boot/MIXPOLL.ELF producer | /boot/MIXPOLL.ELF","^PASS: mixed pipe and TCP poll")
-        guest.wait(r"^pipeline exit=0$")
-        guest.app("run -t 1 /boot/MIXPOLL.ELF cancel","^PASS: poll armed on an idle listener",status=124,timeout=5)
+        descriptor_checks(guest)
         if config_written:
             guest.app("run /boot/CONTRACT.ELF reopen", r"^PASS: positioned data reopened")
         else:
@@ -203,6 +256,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk",type=Path,required=True)
     parser.add_argument("--clang",type=Path)
+    parser.add_argument("--descriptor-only",action="store_true")
     parser.add_argument("--host-compiler",type=Path)
     parser.add_argument("--verify-report",type=Path)
     parser.add_argument("--boot-image",action="append",default=[],metavar="ARCH=PATH")
@@ -219,7 +273,7 @@ def main():
         verify_report(json.loads(args.verify_report.read_text(encoding="utf-8")),args.sdk,images)
         print("PASS: SDK capability report matches the SDK ZIP, boot partitions and kernels.")
         return
-    if not args.clang or not args.host_compiler:
+    if not args.clang or (not args.descriptor_only and not args.host_compiler):
         parser.error("Use --clang and --host-compiler for the live contract")
     args.output.mkdir(parents=True,exist_ok=True)
     results={arch:{"outcome":"Pending"} for arch in CROSS["ARCH"]}
@@ -228,6 +282,9 @@ def main():
         sdk=work / "installed sdk"
         with ZipFile(args.sdk) as archive:
             archive.extractall(sdk)
+        if args.descriptor_only:
+            descriptor_matrix(sdk, args, work)
+            return
         table=json.loads((sdk / "capabilities.json").read_text(encoding="ascii"))["targets"]
         xml=work/"upstream xml"
         documents=XML["prepare"](xml,args.host_compiler.resolve())
@@ -262,9 +319,8 @@ def main():
                         table[arch]["zlib"]!=expected_zlib or table[arch]["signed_service"]!=expected_service:
                     raise RuntimeError(f"{arch}: capability declaration disagrees with the tested profile")
                 results[arch]={"outcome":"PASS", **identity, **observed, "zlib_linkage":expected_zlib,
-                               "bootstrap":"PASS","yxml":"PASS","readiness":{"verified":["pipeline stdin","TCP"],
-                               "checks":["duplicate rows","EOF","peer closure","closed descriptor","timeout",
-                                         "process budget cancellation during poll"],
+                               "bootstrap":"PASS","yxml":"PASS","readiness":{"verified":["pipeline stdin","file","TCP"],
+                               "checks":descriptor_operations(arch),
                                "gaps":["explicit user cancellation during poll","same descriptor closed by another thread"]}}
                 print(f"PASS: {arch} SDK contract ({expected_lock.lower()} file locks, {expected_zlib}).")
             except Exception as error:

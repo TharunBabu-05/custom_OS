@@ -70,6 +70,110 @@ def operations(image, kernel, emulator, logs):
     print("PASS: OurHV v4 inventory, isolated overlays, unpublished write loss, incompatible disk rejection and unchanged base.")
 
 
+def inventory(image, kernel, emulator, logs):
+    guest_type = runpy.run_path(str(ROOT / "scripts/test-release-qemu.py"))["ReleaseGuest"]
+    write_disk = runpy.run_path(str(ROOT / "scripts/image-riscv64.py"))["write_disk"]
+    format_disk = runpy.run_path(str(ROOT / "scripts/mkfs-v7.py"))["format_copy"]
+    logs.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=logs) as scratch:
+        work = Path(scratch).resolve()
+        seed = work / "seed.bin"
+        with image.open("rb") as source:
+            source.seek(470)
+            first, sectors = struct.unpack("<II", source.read(8))
+            source.seek(first*512)
+            seed.write_bytes(source.read(sectors*512))
+        base = work / "BASE.IMG"
+        base.write_bytes(bytes(16*1024))
+        with base.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        profile = work / "GUEST.CFG"
+        profile.write_text("ourhv 1 1 8192 flat /boot/HVGUEST.BIN /boot/BASE.IMG /data/unused.ov\n", encoding="ascii")
+        cut_base = work / "CUT.IMG"
+        cut_base.write_bytes(bytes(1024**2))
+        cut_profile = work / "CUT.CFG"
+        cut_profile.write_text(profile.read_text(encoding="ascii").replace("/boot/BASE.IMG", "/boot/CUT.IMG"),
+                               encoding="ascii")
+        bad = work / "BAD.CFG"
+        bad.write_text(profile.read_text(encoding="ascii").replace("/boot/HVGUEST.BIN", "/boot/MISSING.BIN"),
+                       encoding="ascii")
+        reject = work / "REJECT.OSH"
+        reject.write_text("run /boot/SLEEP.ELF 1000\n"*5+
+                          "/boot/OURVM.ELF inventory update primary /boot/GUEST.CFG\n"
+                          "/boot/OURVM.ELF inventory reclaim primary\n", encoding="ascii")
+        apps = ROOT / "build/apps"
+        boot, disk = work / "boot.img", work / "inventory.img"
+        write_disk(boot, seed, [*(apps / name for name in ("SHELL.ELF", "OURVM.ELF", "SLEEP.ELF")),
+                               ROOT / "build/ourhv/HVGUEST.BIN", base, profile, bad, cut_base, cut_profile, reject],
+                   boot_sectors=258048)
+        format_disk(boot, disk, 64, data_mib=16, large_index=True)
+        cmd = "run -t 120 /boot/OURVM.ELF inventory"
+
+        def vm(log):
+            return guest_type(emulator, kernel, disk, 0, logs / f"{log}.log",
+                              serial_socket=True, virtio_storage=True)
+
+        def shell(guest):
+            guest.boot(data_expected="/data: OurFS v7")
+            guest.expect("appshell", "OurOS EL0 shell")
+
+        with vm("register") as guest:
+            shell(guest)
+            guest.app(f"{cmd} register primary /boot/GUEST.CFG", "Inventory change committed")
+            guest.app(f"{cmd} clone replica primary", "Inventory change committed")
+            guest.app(f"{cmd} register cut-source /boot/CUT.CFG", "Inventory change committed", timeout=90)
+            guest.send(f"{cmd} clone interrupted cut-source")
+            guest.wait("Verifying clone base for interrupted")
+            guest.process.kill()
+        with vm("reboot") as guest:
+            shell(guest)
+            guest.app(f"{cmd} inspect interrupted", status=1)
+            guest.app(f"{cmd} start interrupted", status=1)
+            guest.app(f"{cmd} inspect primary", f"base sha256={digest}")
+            guest.app(f"{cmd} inspect replica", f"base sha256={digest}")
+            guest.app(f"{cmd} update primary /boot/BAD.CFG", "Inventory change refused", status=1)
+            guest.expect("bg 45 /boot/SHELL.ELF -c 'source /boot/REJECT.OSH'", "job pid=")
+            guest.expect(f"{cmd} start primary replica", "Inventory console primary")
+            guest.wait("OurOS guest shell")
+            for _ in range(2):
+                guest.wait("Inventory change refused")
+            guest.expect("inc", "sector=01")
+            guest.serial.sendall(bytes([16]))
+            guest.wait("Paused primary")
+            guest.serial.sendall(bytes([14]))
+            guest.wait("Selected replica")
+            guest.wait("OurOS guest shell")
+            guest.expect("read", "sector=00")
+            guest.expect("inc", "sector=01")
+            guest.expect("inc", "sector=02")
+            guest.serial.sendall(bytes([19,14,16]))
+            guest.wait("Stopped replica")
+            guest.wait("Selected primary")
+            guest.wait("Resumed primary")
+            guest.expect("read", "sector=01")
+            guest.serial.sendall(bytes([24]))
+            guest.wait("^child exit=0$")
+            guest.app(f"{cmd} reclaim replica", "Inventory change committed")
+            guest.app(f"{cmd} inspect replica", status=1)
+            guest.expect("stat /data/ourhv/replica.ov || echo reclaimed", "^reclaimed$")
+            guest.app(f"{cmd} update primary /boot/GUEST.CFG", "Inventory change committed")
+            guest.expect("exit", "App resources restored")
+            guest.expect("hvinfo", "OurHV v2 VMs=0 pages=0")
+            guest.expect("fileinfo", "Open files: 0/16")
+            guest.poweroff()
+        with vm("restart-primary") as guest:
+            shell(guest)
+            guest.app(f"{cmd} list", "^guest primary profile=v1")
+            guest.expect(f"{cmd} start primary", "Inventory console primary")
+            guest.wait("OurOS guest shell")
+            guest.expect("read", "sector=01")
+            guest.serial.sendall(bytes([24]))
+            guest.wait("^child exit=0$")
+            guest.expect("exit", "App resources restored")
+            guest.poweroff()
+    print("PASS: OurHV inventory, interrupted clone, independent overlays, pause, stop, reclaim and restart.")
+
+
 def stop(guest, expect_smp=False):
     guest.check("exit", "App resources restored")
     info = guest.check("hvinfo", "OurHV v2 VMs=0 pages=0")
@@ -437,9 +541,12 @@ if __name__ == "__main__":
     parser.add_argument("--nested-kernel", type=Path, help="Build scratch media and verify the nested EL0 shell")
     parser.add_argument("--operations-logs", type=Path, help="Run resource, checkpoint and overlay checks on a v7 image")
     parser.add_argument("--managed-logs", type=Path)
+    parser.add_argument("--inventory-logs", type=Path)
     args = parser.parse_args()
     inputs = (args.image.resolve(strict=True), args.kernel.resolve(strict=True), args.qemu.resolve(strict=True))
-    if args.managed_logs:
+    if args.inventory_logs:
+        inventory(*inputs,args.inventory_logs.resolve())
+    elif args.managed_logs:
         if not args.nested_kernel:
             parser.error("--managed-logs requires --nested-kernel")
         managed(*inputs,args.nested_kernel.resolve(strict=True),args.managed_logs.resolve())

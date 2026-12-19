@@ -614,7 +614,22 @@ static bool profile_path(const char *path,const char *root)
     }
     return false;
 }
-static uint64_t launch_profile(const char *path)
+enum { PROFILE_OFF,PROFILE_NAT,PROFILE_FLAT };
+struct guest_profile {
+    unsigned version,cpus,pages,mode;
+    char kernel[128],base[128],overlay[128];
+};
+
+static bool profile_valid(const struct guest_profile *p)
+{
+    return p->version==HV_HARDWARE_VERSION && p->cpus && p->cpus<=2 &&
+        p->pages>=8192 && p->pages<=16384 && p->mode<=PROFILE_FLAT &&
+        memchr(p->kernel,0,sizeof(p->kernel)) && memchr(p->base,0,sizeof(p->base)) &&
+        memchr(p->overlay,0,sizeof(p->overlay)) && profile_path(p->kernel,"/boot/") &&
+        profile_path(p->base,"/boot/") && profile_path(p->overlay,"/data/");
+}
+
+static bool read_profile(const char *path,struct guest_profile *profile)
 {
     char input[384];
     int64_t fd=uos_nfd_open(path,UOS_READ);
@@ -628,25 +643,43 @@ static uint64_t launch_profile(const char *path)
     }
     input[count]=0;
     struct app_args args;
-    if (!app_args_parse(input,&args) || args.count!=8 || strcmp(args.bytes,"ourhv")) { return 0; }
-    unsigned version;
+    if (!app_args_parse(input,&args) || args.count!=8 || strcmp(args.bytes,"ourhv")) { return false; }
     const char *mode=args.bytes+args.offset[4],*kernel=args.bytes+args.offset[5],
         *base=args.bytes+args.offset[6],*overlay=args.bytes+args.offset[7];
-    bool nat=!strcmp(mode,"nat");
-    if (!app_args_uint(args.bytes+args.offset[1],UINT32_MAX,&version) || version!=HV_HARDWARE_VERSION ||
-        !app_args_uint(args.bytes+args.offset[2],2,&cpu_limit) || !cpu_limit ||
-        !app_args_uint(args.bytes+args.offset[3],16384,&page_limit) || page_limit<8192 ||
-        (!nat && strcmp(mode,"off")) || !profile_path(kernel,"/boot/") || !profile_path(base,"/boot/") ||
-        !profile_path(overlay,"/data/")) { return 0; }
+    *profile=(struct guest_profile){0};
+    if (!app_args_uint(args.bytes+args.offset[1],UINT32_MAX,&profile->version) ||
+        !app_args_uint(args.bytes+args.offset[2],2,&profile->cpus) ||
+        !app_args_uint(args.bytes+args.offset[3],16384,&profile->pages) ||
+        strlen(kernel)>=sizeof(profile->kernel) || strlen(base)>=sizeof(profile->base) ||
+        strlen(overlay)>=sizeof(profile->overlay)) { return false; }
+    if (!strcmp(mode,"nat")) { profile->mode=PROFILE_NAT; }
+    else if (!strcmp(mode,"flat")) { profile->mode=PROFILE_FLAT; }
+    else if (strcmp(mode,"off")) { return false; }
+    memcpy(profile->kernel,kernel,strlen(kernel)+1);
+    memcpy(profile->base,base,strlen(base)+1);
+    memcpy(profile->overlay,overlay,strlen(overlay)+1);
+    return profile_valid(profile);
+}
+
+static uint64_t launch_config(const struct guest_profile *profile)
+{
+    bool nat=profile->mode==PROFILE_NAT,flat=profile->mode==PROFILE_FLAT;
+    cpu_limit=profile->cpus;page_limit=profile->pages;
     device_limit=nat ? 4 : 2;
     nested_ram=(uint64_t)page_limit*UOS_HV_PAGE;
-    nested_monitor=true;
+    nested_monitor=!flat;
     uint64_t vm=new_guest();
-    if (vm && attach_overlay(vm,base,overlay) &&
+    if (vm && attach_overlay(vm,profile->base,profile->overlay) &&
         (!nat || (!simple(HV_NET_ENABLE,vm,2,0,0) && !simple(HV_RNG_ENABLE,vm,0,0,0))) &&
-        load_kernel_file(vm,kernel)) { return vm; }
+        (flat ? launch(vm,profile->kernel,0) : load_kernel_file(vm,profile->kernel))) { return vm; }
     if (vm) { (void)simple(HV_DESTROY,vm,0,0,0); }
     return 0;
+}
+
+static uint64_t launch_profile(const char *path)
+{
+    struct guest_profile profile;
+    return read_profile(path,&profile) ? launch_config(&profile) : 0;
 }
 static bool check_group(void)
 {
@@ -823,6 +856,227 @@ static int interact(uint64_t vm,const char *checkpoint,bool probe)
     return status;
 }
 
+static const char inventory_dir[]="/data/ourhv";
+struct inventory_record {
+    char magic[8];
+    struct guest_profile profile;
+    unsigned char base_hash[32],kernel_hash[32];
+};
+
+static bool inventory_name(const char *name)
+{
+    size_t size=strlen(name);
+    if (!size || size>23) { return false; }
+    for (size_t i=0;i<size;++i) {
+        char c=name[i];
+        if (!((c>='a' && c<='z') || (c>='0' && c<='9') || (i && c=='-'))) { return false; }
+    }
+    return true;
+}
+
+static void inventory_path(char path[128],const char *name,const char *suffix)
+{ snprintf(path,128,"%s/%s.%s",inventory_dir,name,suffix); }
+
+static int64_t inventory_read(const char *name,struct inventory_record *record)
+{
+    char path[128];
+    inventory_path(path,name,"vm");
+    int64_t fd=uos_nfd_open(path,UOS_READ|UOS_CLOEXEC);
+    if (fd<0) { return fd; }
+    char extra;
+    if (uos_nfd_read((unsigned)fd,record,sizeof(*record))!=(int64_t)sizeof(*record) ||
+        uos_nfd_read((unsigned)fd,&extra,1)!=0 || memcmp(record->magic,"OUROVM1",8) ||
+        !profile_valid(&record->profile)) {
+        (void)uos_nfd_close((unsigned)fd);
+        return UOS_ERROR;
+    }
+    inventory_path(path,name,"ov");
+    if (strcmp(path,record->profile.overlay)) {
+        (void)uos_nfd_close((unsigned)fd);
+        return UOS_ERROR;
+    }
+    return fd;
+}
+
+static bool inventory_verified(const struct inventory_record *record)
+{
+    unsigned char digest[32];
+    return !uos_filehash(record->profile.base,digest) && !memcmp(digest,record->base_hash,sizeof(digest)) &&
+        !uos_filehash(record->profile.kernel,digest) && !memcmp(digest,record->kernel_hash,sizeof(digest));
+}
+
+static void inventory_print(const char *name,const struct inventory_record *entry)
+{
+    printf("guest %s profile=v%u cpus=%u pages=%u mode=%s\n",name,entry->profile.version,
+        entry->profile.cpus,entry->profile.pages,entry->profile.mode==PROFILE_NAT ? "nat" :
+        entry->profile.mode==PROFILE_FLAT ? "flat" : "off");
+    printf("kernel=%s base=%s overlay=%s\n",entry->profile.kernel,entry->profile.base,entry->profile.overlay);
+    uos_puts("base sha256=");print_digest(entry->base_hash);
+}
+
+static bool inventory_list(const char *name)
+{
+    struct inventory_record record;
+    if (name) {
+        int64_t fd=inventory_read(name,&record);
+        if (fd<0) { return false; }
+        inventory_print(name,&record);
+        return !uos_nfd_close((unsigned)fd);
+    }
+    struct uos_entry entry;
+    uos_puts("OurHV guest inventory v1\n");
+    for (unsigned i=0;uos_readdir(inventory_dir,i,&entry)>0;++i) {
+        size_t length=strlen(entry.name);
+        if (length<=3 || strcmp(entry.name+length-3,".vm")) { continue; }
+        entry.name[length-3]=0;
+        if (inventory_name(entry.name) && !inventory_list(entry.name)) { return false; }
+    }
+    return true;
+}
+
+static int64_t inventory_gate(void)
+{
+    struct uos_entry entry;
+    if (uos_stat(inventory_dir,&entry) && uos_mkdir(inventory_dir)) { return UOS_ERROR; }
+    int64_t fd=uos_nfd_open("/data/ourhv/.edit",UOS_WRITE|UOS_CREATE|UOS_CLOEXEC);
+    const struct uos_file_lock lock={.mode=UOS_LOCK_WHOLE|UOS_LOCK_EXCLUSIVE};
+    if (fd>=0 && uos_nfd_lock((unsigned)fd,&lock)) { (void)uos_nfd_close((unsigned)fd);return UOS_EBUSY; }
+    return fd;
+}
+
+static int64_t inventory_exists(const char *path)
+{
+    int64_t fd=uos_nfd_open(path,UOS_READ|UOS_CLOEXEC);
+    return fd<0 ? fd : uos_nfd_close((unsigned)fd);
+}
+
+static bool inventory_change(const char *action,const char *name,const char *source)
+{
+    char target[128],overlay[128];
+    inventory_path(target,name,"vm");
+    inventory_path(overlay,name,"ov");
+    int64_t current=inventory_exists(target),disk=inventory_exists(overlay);
+    bool update=!strcmp(action,"update"),reclaim=!strcmp(action,"reclaim");
+    if (!current && (update || reclaim)) {
+        int64_t lease=uos_nfd_open(target,UOS_WRITE|UOS_CLOEXEC);
+        if (lease<0) { return false; }
+        const struct uos_file_lock lock={.mode=UOS_LOCK_WHOLE|UOS_LOCK_EXCLUSIVE};
+        bool locked=!uos_nfd_lock((unsigned)lease,&lock);
+        if (uos_nfd_close((unsigned)lease) || !locked) { return false; }
+    }
+    if (reclaim) {
+        if (!current && uos_remove(target,0)) { return false; }
+        if (current && current!=UOS_ENOENT) { return false; }
+        return (!disk ? !uos_remove(overlay,0) : disk==UOS_ENOENT) && !uos_sync();
+    }
+    if (update ? current!=0 : current!=UOS_ENOENT || disk!=UOS_ENOENT) { return false; }
+    struct inventory_record record={.magic="OUROVM1"};
+    if (!strcmp(action,"clone")) {
+        int64_t fd=inventory_read(source,&record);
+        if (fd<0 || uos_nfd_close((unsigned)fd)) { return false; }
+        printf("Verifying clone base for %s\n",name);
+        if (!inventory_verified(&record)) { return false; }
+    } else if (!read_profile(source,&record.profile) ||
+        uos_filehash(record.profile.base,record.base_hash) ||
+        uos_filehash(record.profile.kernel,record.kernel_hash)) { return false; }
+    memcpy(record.profile.overlay,overlay,strlen(overlay)+1);
+    uint64_t probe=launch_config(&record.profile);
+    if (!probe || simple(HV_DESTROY,probe,0,0,0)) { return false; }
+    return uos_replace(target,&record,sizeof(record))==(int64_t)sizeof(record) && !uos_sync();
+}
+
+struct inventory_guest {
+    const char *name;
+    uint64_t vm;
+    int64_t lease;
+    bool paused;
+};
+
+static void inventory_stop(struct inventory_guest *g)
+{
+    if (g->vm) { (void)simple(HV_DESTROY,g->vm,0,0,0);g->vm=0; }
+    if (g->lease>=0) { (void)uos_nfd_close((unsigned)g->lease);g->lease=-1; }
+}
+
+static int inventory_run(const char *first,const char *second)
+{
+    struct inventory_guest guests[2]={{.name=first,.lease=-1},{.name=second,.lease=-1}};
+    unsigned count=second ? 2 : 1,selected=0;
+    int64_t mode=uos_terminal_mode();
+    if (mode<0 || (second && !strcmp(first,second))) { return 1; }
+    int status=1;
+    int64_t gate=inventory_gate();
+    if (gate<0) { return 1; }
+    for (unsigned i=0;i<count;++i) {
+        struct inventory_record record;
+        guests[i].lease=inventory_read(guests[i].name,&record);
+        const struct uos_file_lock lock={.mode=UOS_LOCK_WHOLE|UOS_LOCK_SHARED};
+        if (guests[i].lease<0 || uos_nfd_lock((unsigned)guests[i].lease,&lock) ||
+            !inventory_verified(&record)) { goto done; }
+        guests[i].vm=launch_config(&record.profile);
+        if (!guests[i].vm) { goto done; }
+    }
+    (void)uos_nfd_close((unsigned)gate);
+    gate=-1;
+    if (uos_terminal_set_mode((unsigned)mode&~(UOS_TTY_ICANON|UOS_TTY_ECHO))) { goto done; }
+    printf("Inventory console %s. Ctrl+N selects, Ctrl+P pauses or resumes, Ctrl+S stops, Ctrl+X exits.\n",first);
+    status=0;
+    while (guests[0].vm || guests[1].vm) {
+        for (unsigned i=0;i<count;++i) {
+            struct inventory_guest *g=&guests[i];
+            if (!g->vm || g->paused) { continue; }
+            unsigned reason=step(g->vm);
+            if (!reason || reason==HV_EXIT_FAULT) { status=1; }
+            if (!reason || reason==HV_EXIT_FAULT || reason==HV_EXIT_HALT) { inventory_stop(g); }
+            else if (i==selected) {
+                char bytes[UOS_HV_TRANSFER];
+                size_t n=receive(g->vm,bytes,sizeof(bytes));
+                if (n) { (void)uos_write(bytes,n); }
+            }
+        }
+        int64_t key=uos_readkey(1);
+        struct inventory_guest *g=&guests[selected];
+        if (key==24) { break; }
+        if (key==14 && count==2) {
+            selected^=1u;printf("Selected %s\n",guests[selected].name);
+        } else if (key==19 && g->vm) {
+            inventory_stop(g);printf("Stopped %s\n",g->name);
+        } else if (key==16 && g->vm) {
+            g->paused=!g->paused;printf("%s %s\n",g->paused ? "Paused" : "Resumed",g->name);
+        } else if (g->vm && !g->paused && key>=0 && key<128) {
+            char byte=(char)key;
+            (void)transfer(HV_CONSOLE_IN,g->vm,0,&byte,1);
+        }
+    }
+    if (uos_terminal_set_mode((unsigned)mode)) { status=1; }
+done:
+    if (gate>=0) { (void)uos_nfd_close((unsigned)gate); }
+    for (unsigned i=0;i<count;++i) { inventory_stop(&guests[i]); }
+    return status;
+}
+
+static int inventory_command(unsigned first,unsigned count)
+{
+    char action[16],name[128],source[128];
+    if (count<2 || count>4 || uos_arg(first+1,action,sizeof(action))<=0) { return 2; }
+    if (count==2 && !strcmp(action,"list")) { return inventory_list(NULL) ? 0 : 1; }
+    if (count<3 || uos_arg(first+2,name,sizeof(name))<=0 || !inventory_name(name)) { return 2; }
+    if (count==4 && uos_arg(first+3,source,sizeof(source))<=0) { return 2; }
+    if (!strcmp(action,"inspect") && count==3) { return inventory_list(name) ? 0 : 1; }
+    if (!strcmp(action,"start") && (count==3 || inventory_name(source))) {
+        return inventory_run(name,count==4 ? source : NULL);
+    }
+    bool clone=!strcmp(action,"clone");
+    if (!(count==3 && !strcmp(action,"reclaim")) &&
+        !(count==4 && (clone || !strcmp(action,"register") || !strcmp(action,"update")))) { return 2; }
+    if (clone && (!inventory_name(source) || !strcmp(name,source))) { return 2; }
+    int64_t gate=inventory_gate();
+    bool ok=gate>=0 && inventory_change(action,name,count==4 ? source : NULL);
+    if (gate>=0) { (void)uos_nfd_close((unsigned)gate); }
+    uos_puts(ok ? "Inventory change committed.\n" : "Inventory change refused.\n");
+    return ok ? 0 : 1;
+}
+
 int app_main(void)
 {
     char mode[20],path[128],disk[128],checkpoint[128],overlay[128];
@@ -842,6 +1096,12 @@ int app_main(void)
     int64_t fd=uos_nfd_open("/dev/ourhv",UOS_READ|UOS_WRITE|UOS_CLOEXEC);
     if (fd<0) { uos_puts("ourvm: EL2 device unavailable or access denied\n");return 1; }
     controller=(unsigned)fd;
+    if (!nat && !limited && !strcmp(mode,"inventory")) {
+        int result=uos_call2(UOS_SYS_VFS_CONTROL,UOS_VFS_UMASK,077)<0 ? 1 : inventory_command(argi,rem);
+        (void)uos_nfd_close(controller);
+        if (result==2) { goto usage; }
+        return result;
+    }
     int status=1;
     uint64_t vm=0,sibling=0;
     if (!nat && rem==1 && !strcmp(mode,"check")) { status=check("/boot/HVGUEST.BIN"); }
@@ -951,6 +1211,8 @@ usage:
     uos_puts("       ourvm profile /PATH [CHECKPOINT] | portable /data/DIRECTORY | groupcheck\n");
     uos_puts("       ourvm group FIRST WEIGHT SECOND WEIGHT\n");
     uos_puts("       ourvm export DESTINATION CHECKPOINT BASE OVERLAY\n");
+    uos_puts("       ourvm inventory list | inspect NAME | register NAME PROFILE | update NAME PROFILE\n");
+    uos_puts("       ourvm inventory clone DESTINATION SOURCE | start NAME [NAME] | reclaim NAME\n");
     uos_puts("       Add --limits PAGES VCPUS DEVICES before boot, boot-overlay or kernel.\n");
     return 2;
 }
