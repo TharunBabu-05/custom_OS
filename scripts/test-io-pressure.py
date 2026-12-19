@@ -217,7 +217,9 @@ def main():
             report["prior_loaded_delta_us"][name]=value-prior
     result.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     if failures:
-        raise RuntimeError(f"Mixed-load latency exceeded the fixed budget: {failures}. See {result}")
+        raise RuntimeError(f"Mixed-load latency exceeded the fixed budget: {failures}. "
+                           f"Loaded={measurements['latency_us']}, idle={baseline_idle['latency_us']}, "
+                           f"limits={BUDGET_US}, host CPUs={environment['available_host_cpus']}. See {result}")
     print(f"PASS: mixed-load latency {measurements['latency_us']}; report {result}")
 
 

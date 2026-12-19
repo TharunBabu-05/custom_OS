@@ -10,7 +10,7 @@ static struct xhci_test_memory memory;
 static struct xhci_test_state state;
 struct model {
     unsigned mode,produced,next_command,next_ep,step,endpoint,bulk_calls;
-    uint64_t time;bool stall,stopped;
+    uint64_t time,delayed_event;bool stall,stopped;
 };
 static uint64_t address(const void *p) { return 0x100000000ULL+(uintptr_t)p-(uintptr_t)&memory; }
 static void emit(struct model *m,uint64_t ptr,unsigned type,unsigned endpoint,unsigned code)
@@ -48,13 +48,21 @@ static bool write_reg(void *ctx,uint32_t offset,uint32_t value)
     assert(value==m->endpoint);++m->bulk_calls;struct pipe *p=value==3 ? &disk.in : &disk.out;
     struct xhci_trb *trb=&p->ring[p->index-1];
     if (m->mode==3) { return true; }
+    if (m->mode==5) { m->delayed_event=address(trb);return true; }
     emit(m,address(trb)+(m->mode==4 ? 16 : 0),32,value,m->stall ? 6 : 1);
     return true;
 }
 static bool map_reg(void *ctx,const void *p,size_t n,uint64_t *out)
 { (void)ctx;(void)n;*out=address(p);return true; }
 static void barrier(void *ctx) { (void)ctx; }
-static uint64_t ticks(void *ctx) { return ++((struct model *)ctx)->time; }
+static uint64_t ticks(void *ctx)
+{
+    struct model *m=ctx;
+    if (++m->time==500 && m->delayed_event) {
+        emit(m,m->delayed_event,32,m->endpoint,1);
+    }
+    return m->time;
+}
 static void seed(struct model *m,bool input,bool wrap)
 {
     memset(&memory,0,sizeof(memory));memset(&disk,0,sizeof(disk));memset(&state,0,sizeof(state));*m=(struct model){.stall=true,.endpoint=input ? 3 : 4};
@@ -143,6 +151,16 @@ int main(void)
         assert(r==(mode==3 ? BLOCK_TIMEOUT : BLOCK_IO) && !disk.online && m.stopped);
     }
     struct model m;seed(&m,true,false);disk.online=false;assert(clear_halt(NULL,true)==BLOCK_NOT_READY && !m.step);
+    unsigned char status[13];unsigned actual;
+    seed(&m,true,false);m.mode=5;
+    disk.bot.trace.opcode=0x35;disk.bot.trace.stage=3;
+    assert(bulk(NULL,true,status,sizeof(status),&actual)==BLOCK_OK && actual==13 && !disk.t.transfer_wait);
+    seed(&m,true,false);m.mode=5;
+    assert(bulk(NULL,true,status,sizeof(status),&actual)==BLOCK_TIMEOUT && !disk.online);
+    seed(&m,true,false);m.mode=3;
+    disk.bot.trace.opcode=0x35;disk.bot.trace.stage=3;
+    assert(bulk(NULL,true,status,sizeof(status),&actual)==BLOCK_TIMEOUT && !disk.online && m.time>=3000);
+    puts("PASS: delayed cache flush status, ordinary transfer timeout, and bounded missing flush completion.");
     puts("PASS: production xHCI matched STALL stays online; Reset Endpoint -> exact CLEAR_FEATURE endpoint/index -> Set Dequeue with correct cycle/wrap; next transfer succeeds; reset/control/mismatched/timeout failures halt and recovery is bounded");
     worker_events();
     return 0;

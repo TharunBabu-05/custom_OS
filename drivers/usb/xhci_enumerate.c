@@ -86,7 +86,10 @@ static enum xhci_test_result event_for(struct session *t,unsigned type,uint64_t 
 {
     uint64_t start=t->io->ticks(t->io->observer.context);
     uint64_t wait=t->transfer_wait ? t->transfer_wait : t->io->hz*2;
-    for (unsigned spin=0;spin<20000000;++spin) {
+    /* Preserve a finite polling limit even if the counter stops. Long
+     * operations need a proportionately larger polling allowance. */
+    unsigned spin_limit=wait>t->io->hz*2 ? 300000000u : 20000000u;
+    for (unsigned spin=0;spin<spin_limit;++spin) {
         struct completion entry;
         int ready=take_event(t,&entry);
         if (ready<0) { return XHCI_TEST_IO; }
@@ -505,7 +508,13 @@ static enum block_result bulk(void *context,bool input,void *data,unsigned lengt
     sync(t);
     if (!wr(t,t->db+t->slot*4,p->endpoint)) { stop_storage(); return BLOCK_IO; }
     uint32_t status=0;
+    /* SYNCHRONIZE CACHE may wait for the backing device to commit dirty
+     * sectors, especially with sparse images on a busy host. Its status
+     * stage has a longer deadline; ordinary transfers retain theirs. */
+    bool flush_status=input && length==13 && disk.bot.trace.opcode==0x35 && disk.bot.trace.stage==3;
+    if (flush_status) { t->transfer_wait=t->io->hz*30; }
     enum xhci_test_result r=event_for(t,32,p->dma+at*16,p->endpoint,input,NULL,&status);
+    if (flush_status) { t->transfer_wait=0; }
     /* A validated STALL completion halts this endpoint, not the controller.
      * BOT decides whether it is a recoverable data/status stall. No replay. */
     if (r==XHCI_TEST_STALL) { return BLOCK_STALL; }
