@@ -41,6 +41,10 @@ class QualificationTest(unittest.TestCase):
                 save(folder / "result.json", {"target": target, "source": source, "archive": archive,
                                               "manifest_sha256": tool["TOOLS"]["sha"](sidecar),
                                               "outcome": "PASS", "checks": checks})
+                save(folder / "reproducibility.json", {target: {
+                    "outcome": "PASS", "mismatches": [], "release_archive": archive,
+                    "first": {"source": source}, "second": {"source": source},
+                }})
                 if target != "pi5":
                     save(folder / "io-baseline.json", {"target": target, "revision": revision,
                         "inputs_sha256": source["inputs_sha256"], "archive_sha256": archive["sha256"],
@@ -57,6 +61,11 @@ class QualificationTest(unittest.TestCase):
 
             self.assertEqual(qualify()["verdict"], "QUALIFIED (QEMU and host)")
             self.assertIn("windows-qemu: missing", qualify({k: v for k, v in jobs.items() if k != "windows-qemu"})["errors"])
+            reproduction = root / "pi5/reproducibility.json"
+            saved_reproduction = reproduction.read_text(encoding="utf-8")
+            reproduction.unlink()
+            self.assertIn("pi5: expected exactly one reproducibility.json, found 0", qualify()["errors"])
+            reproduction.write_text(saved_reproduction, encoding="utf-8")
             result = root / "riscv64/result.json"
             saved = result.read_text(encoding="utf-8")
             result.unlink()

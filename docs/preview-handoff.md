@@ -7,8 +7,18 @@ forced restart, network selection, and authenticated desktop login.
 The three QEMU targets booted their previous release, upgraded against
 the same data volume, and booted the previous release again. The Pi 5
 A/B package passed simulated signed installation, interrupted staging,
-fallback, and signer rotation. Hosted qualification, independent
-daily-use observations, and Pi 5 physical acceptance are still pending.
+fallback, and signer rotation. On the physical Pi 5, the clean preview build
+`f385bb78c4a8` passed serial setup with the offline choice, signed slot B commit,
+ordinary reboot and watchdog rollback from an uncommitted slot A trial. OurFS
+passed its checks and the existing account and file survived rollback. The
+network profile remained unset, as expected for offline setup. See the
+[Pi 5 UART excerpts](../proofs/pi5-preview-uart-2026-12-19.txt).
+
+Formal Pi 5 qualification still needs an exact pre-boot readback, a continuous
+five-boot capture with both hashes on each boot, HDMI/HID and spare-media
+recovery evidence. Windows added FAT32 system metadata to the tested drive.
+Hosted qualification, independent replay and second-operator daily-use
+observations also remain pending.
 
 The local Pi 5 acceptance ZIP and QEMU archive pairs below were
 built from working-tree inputs with SHA-256
@@ -58,7 +68,7 @@ partition again against the same data.
 | AArch64 | `OurOS-QEMU-AArch64-sdk-delivery.zip`, source `b983dcd76764b5484b7c97a43e980033c01396a8` |
 | RV64 | `OurOS-QEMU-RV64-release.zip`, verified with its detached manifest |
 | x86_64 | `OurOS-QEMU-x86_64-release.zip`, verified with its detached manifest |
-| Pi 5 | Existing signed A/B acceptance layout and OurFS v7. Physical migration and rollback evidence remain pending. |
+| Pi 5 | The same-kernel signed A/B fixture preserved an existing account and file across physical rollback on OurFS v7. A physical upgrade from a previous release remains pending. |
 
 The AArch64 fixture also reopens a copied executable, an authenticated
 account, a saved network profile, and a configuration file after upgrade

@@ -1,0 +1,90 @@
+Selected operator-supplied UART excerpts from physical Raspberry Pi 5 board d04171.
+SanDisk Cruzer Blade, USB2 BOT, RP1 header UART with CP2102.
+Build commit=f385bb78c4a8
+Release ZIP SHA-256 5386bf5dbbda6d18d3054b5f37860116a02fe7d7650bb30a9ad157792f6813f0
+Expected image SHA-256 e2270f5cdff793ea42af1971100e5f680347cbe9d424d8c8ce9f1409650e6626
+
+Boot 1, cold baseline
+> bootslot
+Firmware boot partition=1 tryboot=0
+Mounted /boot partition=1 source=firmware
+> osstatus
+OS slots: state=steady active=A active_seq=1 gen=1
+> datacheck
+PASS: OurFS v7 inode reachability, extent ownership and allocation bitmap.
+538b1b99e61efa5762952bc7e68d40db1ce8a42cfc71655521068b1f6288b0ac  /boot/OUROS.IMG
+a529e45d17ae76a4b74c78b1243bd764d7e917a662ed54ee8d7399c9b8a924cd  /data/acceptance.txt
+
+Boot 2, signed REL2.ORB trial
+> bootslot
+Firmware boot partition=4 tryboot=1
+Mounted /boot partition=4 source=firmware
+> osstatus
+OS slots: state=trial active=A active_seq=1 gen=5 pending=B attempts=0 staged_seq=2
+> datacheck
+PASS: OurFS v7 inode reachability, extent ownership and allocation bitmap.
+538b1b99e61efa5762952bc7e68d40db1ce8a42cfc71655521068b1f6288b0ac  /boot/OUROS.IMG
+a529e45d17ae76a4b74c78b1243bd764d7e917a662ed54ee8d7399c9b8a924cd  /data/acceptance.txt
+> appterm 10 /boot/HELLO.ELF
+Hello from an OurOS EL0 application.
+App resources restored; monitor ready.
+> irqtest
+Peripheral IRQ source=BCM system timer compare 3 intid=99 received=1 deferred=1 timer_delta=5
+PASS: peripheral IRQ acknowledged, deferred outside IRQ, timer still running.
+> oscommit boot
+OS boot slot committed: OS slots: state=steady active=B active_seq=2 gen=7
+
+Boot 3, ordinary reboot after commit
+> bootslot
+Firmware boot partition=4 tryboot=0
+Mounted /boot partition=4 source=firmware
+> osstatus
+OS slots: state=steady active=B active_seq=2 gen=7
+> datacheck
+PASS: OurFS v7 inode reachability, extent ownership and allocation bitmap.
+538b1b99e61efa5762952bc7e68d40db1ce8a42cfc71655521068b1f6288b0ac  /boot/OUROS.IMG
+a529e45d17ae76a4b74c78b1243bd764d7e917a662ed54ee8d7399c9b8a924cd  /data/acceptance.txt
+> osupgrade boot /exchange/REL3.ORB
+OS slots: state=trial active=B active_seq=2 gen=9 pending=A attempts=1 staged_seq=3
+
+Boot 4, uncommitted trial followed by watchdog reset
+> bootslot
+Firmware boot partition=1 tryboot=1
+Mounted /boot partition=1 source=firmware
+> osstatus
+OS slots: state=trial active=B active_seq=2 gen=11 pending=A attempts=0 staged_seq=3
+> datacheck
+PASS: OurFS v7 inode reachability, extent ownership and allocation bitmap.
+> sync
+Data cache flushed.
+> watchdog arm 10000
+Watchdog armed.
+
+Boot 5, recovery and populated-data continuity
+> bootslot
+Firmware boot partition=4 tryboot=0
+Mounted /boot partition=4 source=firmware
+> osstatus
+OS slots: state=recovered active=B active_seq=2 gen=12 recovery=uncommitted-trial
+> datacheck
+PASS: OurFS v7 inode reachability, extent ownership and allocation bitmap.
+538b1b99e61efa5762952bc7e68d40db1ce8a42cfc71655521068b1f6288b0ac  /boot/OUROS.IMG
+a529e45d17ae76a4b74c78b1243bd764d7e917a662ed54ee8d7399c9b8a924cd  /data/acceptance.txt
+> appterm 120 /boot/LOGIN.ELF piowner
+Authenticated session.
+user:/data/home/piowner$ pwd
+/data/home/piowner
+user:/data/home/piowner$ cat /data/home/piowner/uart-test.txt
+pi5-uart-persist
+user:/data/home/piowner$ sha256 /data/home/piowner/uart-test.txt fbe2513e10d3556c2afdade17e2b01aec3aec08aaaf7e0e4c11425dd0f15a09f
+fbe2513e10d3556c2afdade17e2b01aec3aec08aaaf7e0e4c11425dd0f15a09f  /data/home/piowner/uart-test.txt
+> netprofile show
+Network profile: none
+
+Earlier UART checks on this candidate covered serial setup with the offline choice,
+authenticated login after reboot, UBACKUP create/verify/restore with matching file
+hashes, scrub and rotation, bounded service timeout and cleanup, support export,
+and crash/core recovery after reboot. The restricted service ran as UID 1000 with
+permissions=0, exited with code 1 and cleanup=ok, and left blocked.txt absent.
+> appexec /boot/AUDITD.ELF verify
+PASS: audit chain and requested checkpoint verified.

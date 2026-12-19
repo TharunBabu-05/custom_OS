@@ -1077,6 +1077,19 @@
       "The first RTC read failed validation. The separate device inventory capture records the correction."
     ]
   },
+  "pi5-preview-uart-2026-12-19.txt": {
+    "date": "2026-12-19",
+    "board": "rpi5-header",
+    "commit": "f385bb78c4a8",
+    "scope": "Physical USB A/B trial commit, ordinary reboot, watchdog rollback and account/file continuity, plus UART operations checks",
+    "pass": 7,
+    "fail": 0,
+    "sha256": "21251dd5c8bfd024590748035d443794d99fc726b270deec73be51940da8e764",
+    "anomalies": [
+      "Selected operator-supplied excerpts. The available trial A excerpt omits its kernel and sentinel hashes before the watchdog reset.",
+      "Windows readback differed in FAT32 system metadata. Exact whole-image flash identity and formal five-boot capture remain pending."
+    ]
+  },
   "pi5-process-capacity-2026-11-25.txt": {
     "date": "2026-11-25",
     "board": "rpi5-header",

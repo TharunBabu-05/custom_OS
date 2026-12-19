@@ -17,11 +17,11 @@
   {
     "feature": "Signed A/B updates and watchdog rollback",
     "maturity": "works",
-    "scope": "The Pi committed a signed trial and recovered from an uncommitted trial after a watchdog reset on the December 12 image. The network-recovery image has physical slot A cold-boot evidence and QEMU recovery evidence. Its physical trial cycle is pending.",
+    "scope": "The Pi committed signed slot B, booted it normally, and returned to it after watchdog reset of an uncommitted slot A trial on the preview candidate. The kernel and OurFS sentinel matched after recovery, and the existing account and file survived.",
     "proofs": [
       {
-        "label": "Pi 5 network-recovery capture",
-        "path": "proofs/pi5-network-recovery-2026-12-14.txt"
+        "label": "Pi 5 preview UART excerpts",
+        "path": "proofs/pi5-preview-uart-2026-12-19.txt"
       },
       {
         "label": "Pi 5 transcript",
