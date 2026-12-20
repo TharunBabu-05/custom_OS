@@ -72,7 +72,7 @@ x86_boot:
 .code64
 .Llong:
     mov %ebp,%edi
-    xor %esi,%esi
+    mov %ebx,%esi
     call x86_main
 .Lhalt:
     cli

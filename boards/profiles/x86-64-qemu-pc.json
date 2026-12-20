@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "id": "x86-64-qemu-pc",
+  "architecture": "x86_64",
+  "machine": "pc",
+  "firmware": [
+    "multiboot1",
+    "multiboot2",
+    "uefi"
+  ],
+  "cpu_features": [
+    "long-mode",
+    "nx",
+    "lapic",
+    "ioapic"
+  ],
+  "minimum_ram_mib": 128,
+  "boot_media": [
+    "virtio-pci"
+  ],
+  "devices": [
+    {
+      "bus": "ioport",
+      "vendor": 0,
+      "device": 91472,
+      "driver": "ns16550"
+    },
+    {
+      "bus": "pci",
+      "vendor": 6900,
+      "device": 4097,
+      "driver": "virtio-blk"
+    }
+  ],
+  "required_checks": [
+    "console",
+    "allocator",
+    "monotonic",
+    "timer-irq",
+    "page-permissions",
+    "ipi",
+    "shutdown"
+  ],
+  "known_gaps": [
+    "Physical PC and native storage controllers require separate qualification."
+  ],
+  "evidence": [
+    "docs/x86_64.md",
+    "scripts/test-platform-foundations.py"
+  ]
+}

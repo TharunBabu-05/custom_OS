@@ -47,6 +47,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p pi5_installation_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p platform_profile_test.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p ci_verification_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p backup_crypto_test.py
@@ -257,6 +259,8 @@ jobs:
           & scripts/build-riscv64.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/build-x86_64.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-platform-foundations.py $image --output build/platform-foundations-ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-v7-scale.py $image --host-compiler $env:OUROS_HOST_CC --feature-matrix
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -486,6 +490,8 @@ jobs:
             build/network-resilience/*.pcap
             build/handoff-test/ourhv-managed/*.log
             build/handoff-test/ourhv-inventory/*.log
+            build/platform-foundations-ci/*.log
+            build/platform-foundations-ci/*.json
             build/handoff-test/release-qemu/**/*.log
             build/handoff-test/v7-workload/**/*.log
             build/handoff-test/v7-scale/**/*.log

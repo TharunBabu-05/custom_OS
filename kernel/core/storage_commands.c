@@ -1,3 +1,6 @@
+#include "mmu.h"
+#include "virtio_mmio.h"
+#include "platform_boot.h"
 #include "block.h"
 #include "xhci_test.h"
 #include "sdhci.h"
@@ -198,6 +201,11 @@ bool storage_mount_boot(void)
 #endif
         enum fs_result r=vfs_mount_boot_slot(&disk,partition);
         if (r==FS_OK) {
+            console_write("PLATFORM_BOOT_MEDIA_V1 driver=");console_write(disk.name);
+            console_write(" partition=");console_u64(partition ? partition : 1);console_write("\n");
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+            if (mmu_enabled()) { virtio_mmio_inventory(console_write); }
+#endif
             mounted_boot_partition=partition==4 ? 4 : 1;
             if (managed && observed==mounted_boot_partition && disk.write && disk.flush) {
                 struct installer_slot_state after;

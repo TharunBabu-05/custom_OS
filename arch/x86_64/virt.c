@@ -1,3 +1,4 @@
+#include "platform_boot.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -887,6 +888,7 @@ static void pi_cleanup_locked(struct process *p)
 }
 
 static enum fs_result data_sync(void);
+static const struct platform_ops x86_ops;
 static void stop_all_timers(void)
 {
     x86_lapic[0x320/4]=1u<<16|X86_TIMER_VECTOR;
@@ -894,7 +896,7 @@ static void stop_all_timers(void)
 
 static _Noreturn void shutdown_halt(void)
 {
-    out8(0xf4,0x10);
+    platform_shutdown(x86_console_print,x86_ops.shutdown,NULL);
     for (;;) { __asm__ volatile("cli; hlt"); }
 }
 
@@ -2927,9 +2929,9 @@ static void interrupt_init(unsigned bsp_lapic)
     x86_console_print("PASS: x86_64 IDT, IOAPIC UART IRQ and local APIC timer.\n");
 }
 
-static void shared_kernel_init(uint64_t arena)
+static void shared_kernel_init(struct memory_range arena)
 {
-    struct memory_map map={.ram={{arena,ARENA_BYTES}},.ram_count=1};
+    struct memory_map map={.ram={arena},.ram_count=1};
     uint64_t workspace;
     if (!memory_claim_pmm(&map,&workspace) ||
         !pages_init(&map,(void *)(uintptr_t)workspace,memory_pmm_workspace_bytes(&map)) ||
@@ -2943,16 +2945,128 @@ static void shared_kernel_init(uint64_t arena)
     x86_console_print("PASS: x86_64 shared buddy PMM, slab heap, and RAMFS.\n");
 }
 
-static bool efi_reserved(const struct x86_efi_handoff *boot,uint64_t address,uint64_t bytes)
+static bool boot_window(uint64_t address,uint64_t bytes)
+{ return address && address<UINT64_C(0x100000000) && bytes<=UINT64_C(0x100000000)-address; }
+
+static uint32_t boot_u32(const void *address)
+{ uint32_t value;memcpy(&value,address,sizeof(value));return value; }
+
+static uint64_t boot_u64(const void *address)
+{ uint64_t value;memcpy(&value,address,sizeof(value));return value; }
+
+static bool boot_add_ram(struct memory_map *map,uint64_t start,uint64_t size)
 {
-    for (uint64_t at=0;at<boot->map_bytes;at+=boot->descriptor_bytes) {
-        struct x86_efi_descriptor descriptor;
-        memcpy(&descriptor,(const void *)(uintptr_t)(boot->map+at),sizeof(descriptor));
-        if (descriptor.type!=2 || address<descriptor.physical || descriptor.pages>UINT64_MAX/PAGE) { continue; }
-        uint64_t span=descriptor.pages*PAGE,offset=address-descriptor.physical;
-        if (offset<=span && bytes<=span-offset) { return true; }
+    if (map->ram_count==MEMORY_MAX_RAM || !size || size>UINT64_MAX-start) { return false; }
+    map->ram[map->ram_count++]=(struct memory_range){start,size};
+    return true;
+}
+
+static bool boot_e820(struct memory_map *map,struct memory_range table,unsigned stride)
+{
+    if (!boot_window(table.base,table.size) || table.size>65536) { return false; }
+    const unsigned char *bytes=(const void *)(uintptr_t)table.base;
+    for (uint64_t at=0;at<table.size;) {
+        unsigned skip=stride ? 0 : 4;
+        if (table.size-at<20u+skip) { return false; }
+        uint64_t length=stride ? stride : (uint64_t)boot_u32(bytes+at)+4;
+        if (length<20+skip || length>table.size-at) { return false; }
+        const unsigned char *entry=bytes+at+skip;
+        uint64_t start=boot_u64(entry),size=boot_u64(entry+8);
+        if (size && (boot_u32(entry+16)==1 ? !boot_add_ram(map,start,size) :
+            !memory_reserve(map,start,size,"multiboot reserved"))) { return false; }
+        at+=length;
+    }
+    return map->ram_count!=0;
+}
+
+static bool multiboot_map(uint32_t magic,const unsigned char *info,struct platform_boot *boot,struct memory_map *map)
+{
+    uint64_t base=(uintptr_t)info;
+    if (!boot_window(base,magic==0x2badb002 ? 52 : 8)) { return false; }
+    if (magic==0x2badb002) {
+        unsigned flags=boot_u32(info);
+        if (flags&64) {
+            boot->table=(struct memory_range){boot_u32(info+48),boot_u32(info+44)};
+            return boot_e820(map,boot->table,0);
+        }
+        boot->table=(struct memory_range){base,12};
+        return (flags&1) && boot_add_ram(map,0x100000,(uint64_t)boot_u32(info+8)*1024);
+    }
+    uint32_t size=boot_u32(info);
+    if (size<16 || size>65536 || !boot_window(base,size) || (base&7) || (size&7)) { return false; }
+    boot->table=(struct memory_range){base,size};
+    uint64_t upper=0;
+    bool has_map=false;
+    for (uint32_t at=8;at+8<=size;) {
+        unsigned type=boot_u32(info+at), length=boot_u32(info+at+4);
+        if (length<8 || length>size-at) { return false; }
+        if (!type) { return length==8 && at+8==size && (has_map || boot_add_ram(map,0x100000,upper)); }
+        if (type==4 && length==16) { upper=(uint64_t)boot_u32(info+at+12)*1024; }
+        if (type==6) {
+            if (has_map || length<16) { return false; }
+            unsigned stride=boot_u32(info+at+8);
+            if (stride<24 || (length-16)%stride || boot_u32(info+at+12) ||
+                !boot_e820(map,(struct memory_range){base+at+16,length-16},stride)) { return false; }
+            has_map=true;
+        }
+        at+=(length+7)&~7u;
     }
     return false;
+}
+
+static bool timer_probe(void)
+{
+    uint64_t start=now_us(),initial=now_ticks();
+    x86_lapic[0x320/4]=X86_TIMER_VECTOR;
+    x86_lapic[0x380/4]=625000;
+    while (now_ticks()==initial && now_us()-start<500000) {
+        __asm__ volatile("sti; pause; cli":::"memory");
+    }
+    stop_all_timers();
+    return now_ticks()!=initial;
+}
+
+static bool permissions_probe(void)
+{
+    struct addr_space *mm=mm_alloc_new();
+    if (!mm) { return false; }
+    struct x86_lock_guard guard=x86_lock(&vm_lock);
+    bool ok=map_user_page_locked(mm,0,0) && map_user_page_locked(mm,1,WRITABLE|NOEXEC) &&
+        !(mm->pt[0]&(WRITABLE|NOEXEC)) && (mm->pt[1]&(WRITABLE|NOEXEC))==(WRITABLE|NOEXEC) && !mm->pt[2];
+    x86_unlock(guard);
+    mm_release(mm);
+    return ok;
+}
+
+static enum platform_result ipi_probe(void)
+{
+    if (!(x86_cpu_online_mask()&(x86_cpu_online_mask()-1))) { return PLATFORM_SKIP; }
+    x86_verify_tlb_shootdown();
+    return PLATFORM_PASS;
+}
+
+static void shutdown_request(void *context) { (void)context; out8(0xf4,0x10); }
+static const struct platform_ops x86_ops={now_us,timer_probe,permissions_probe,ipi_probe,shutdown_request};
+
+static bool efi_memory_valid(const struct x86_efi_handoff *boot)
+{
+    uint64_t stride=boot->descriptor_bytes;
+    bool arena=false,trampoline=false;
+    for (uint64_t at=0;at<boot->map_bytes;at+=stride) {
+        struct x86_efi_descriptor row;
+        memcpy(&row,(const void *)(uintptr_t)(boot->map+at),sizeof(row));
+        if ((row.physical&(PAGE-1)) || !row.pages || row.pages>(UINT64_MAX-row.physical)/PAGE) { return false; }
+        uint64_t end=row.physical+row.pages*PAGE;
+        for (uint64_t prior=0;prior<at;prior+=stride) {
+            struct x86_efi_descriptor other;
+            memcpy(&other,(const void *)(uintptr_t)(boot->map+prior),sizeof(other));
+            if (other.physical<end && row.physical<other.physical+other.pages*PAGE) { return false; }
+        }
+        if (row.type!=2) { continue; }
+        arena|=row.physical<=boot->arena && boot->arena+ARENA_BYTES<=end;
+        trampoline|=row.physical<=0x8000 && end>=0x8000+PAGE;
+    }
+    return arena && trampoline;
 }
 
 static _Noreturn void start_first_user(const char *name)
@@ -2977,30 +3091,48 @@ static _Noreturn void start_first_user(const char *name)
 
 void x86_main(uint32_t boot_magic,const struct x86_efi_handoff *boot)
 {
-    uint64_t arena=ARENA_BASE;
+    struct memory_range arena={ARENA_BASE,ARENA_BYTES};
+    struct memory_map map={0};
+    struct platform_boot context={.profile="x86-64-qemu-pc",.console_bus="ioport",.console_address=COM,
+        .media="virtio-pci",.memory=&map};
     uart_init();
-    if (boot_magic==0x36d76289) { x86_console_print("x86_64 Multiboot2 handoff.\n"); }
-    else if (boot_magic==0x2badb002) { x86_console_print("x86_64 Multiboot1 handoff.\n"); }
+    if (boot_magic==0x36d76289 || boot_magic==0x2badb002) {
+        context.firmware=boot_magic==0x36d76289 ? "multiboot2" : "multiboot1";
+        context.table_kind="multiboot";
+        if (!multiboot_map(boot_magic,(const void *)boot,&context,&map)) { x86_fault(); }
+        x86_console_print(boot_magic==0x36d76289 ? "x86_64 Multiboot2 handoff.\n" : "x86_64 Multiboot1 handoff.\n");
+    }
     else if (boot_magic==X86_EFI_MAGIC) {
-        if (!boot || boot->descriptor_bytes<sizeof(struct x86_efi_descriptor) || !boot->map_bytes ||
-            boot->map_bytes%boot->descriptor_bytes || boot->map_bytes>65536 ||
+        if (!boot_window((uintptr_t)boot,sizeof(*boot)) || boot->descriptor_bytes<sizeof(struct x86_efi_descriptor) || !boot->map_bytes ||
+            boot->map_bytes%boot->descriptor_bytes || boot->map_bytes>65536 || !boot_window(boot->map,boot->map_bytes) ||
             !boot->arena || boot->arena%PAGE || boot->arena>UINT64_C(0xc0000000)-ARENA_BYTES ||
-            !efi_reserved(boot,boot->arena,ARENA_BYTES) || !efi_reserved(boot,0x8000,PAGE)) { x86_fault(); }
-        arena=boot->arena;
+            !efi_memory_valid(boot)) { x86_fault(); }
+        arena.base=boot->arena;
+        context.firmware="uefi";context.table_kind="efi-memory-map";
+        context.table=(struct memory_range){boot->map,boot->map_bytes};
+        /* Only the loader-owned arena is mapped for allocator use. */
+        if (!boot_add_ram(&map,arena.base,arena.size) ||
+            !memory_reserve(&map,(uintptr_t)boot,sizeof(*boot),"UEFI handoff")) { x86_fault(); }
         x86_console_print("x86_64 UEFI handoff: ExitBootServices and memory map verified.\n");
         if (boot->framebuffer && boot->framebuffer_bytes && boot->width && boot->height && boot->stride>=boot->width) {
             x86_console_print("x86_64 UEFI GOP framebuffer handed off.\n");
         }
     } else { x86_fault(); }
 
+    extern unsigned char x86_memory_end[];
+    if (!memory_reserve(&map,X86_LOAD_BASE,(uintptr_t)x86_memory_end-X86_LOAD_BASE,"kernel/BSS/stack") ||
+        !memory_reserve(&map,0x8000,PAGE,"AP trampoline") || !platform_boot_arena(&context,arena)) { x86_fault(); }
+    platform_boot_report(x86_console_print,&context);
+    platform_device_report(x86_console_print,"ioport",COM,0,0x16550,"ns16550");
     x86_console_print("OurOS: x86_64 kernel booted with four-level paging.\n");
+    x86_console_print("Build commit=" OUROS_BUILD_COMMIT "\n");
     unsigned bsp_lapic=x86_lapic[0x20/4]>>24;
     x86_cpu_bsp_init(bsp_lapic);
     __asm__ volatile("fxsave64 %0":"=m"(fpu_default)::"memory");
     interrupt_init(bsp_lapic);
     x86_smp_boot_init(bsp_lapic);
     shared_kernel_init(arena);
-    x86_verify_tlb_shootdown();
+    if (!platform_bringup(x86_console_print,&x86_ops)) { x86_fault(); }
     if (!x86_virtio_blk_attach(&boot_device) || fat32_mount(&boot_volume,&boot_device)!=FS_OK) { x86_fault(); }
     x86_console_print("PASS: x86_64 VirtIO block and shared FAT32 mounted.\n");
     enum fs_result v7=mount_data_v7();
@@ -3013,6 +3145,7 @@ void x86_main(uint32_t boot_magic,const struct x86_efi_handoff *boot)
         x86_console_print("x86_64 persistent /data: unavailable\n");
     }
     if (x86_virtio_net_start()) { x86_console_print("x86_64 VirtIO-net ready at 192.0.2.2/24\n"); }
+    x86_pci_inventory(x86_console_print);
     free_pages=pmm_free_pages();
     start_first_user("/HELLO.ELF");
 }

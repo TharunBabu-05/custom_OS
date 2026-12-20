@@ -11,6 +11,10 @@ try {
     $ar=Join-Path $bin 'llvm-ar.exe'
     $out='build/x86_64-virt'
     New-Item -ItemType Directory -Force -Path $out | Out-Null
+    . "$PSScriptRoot/reproducible.ps1"
+    $commit=Get-OurOSSourceCommit $ProjectRoot
+    $sourceHeader="$out/platform-source.h"
+    Set-Content -LiteralPath $sourceHeader -Encoding Ascii -Value ('#define OUROS_BUILD_COMMIT "' + $commit + '"')
     $flags=@('--target=x86_64-none-elf','-ffreestanding','-fno-builtin','-fno-pic','-fno-pie','-ffunction-sections','-fdata-sections',
         '-fno-stack-protector','-mno-red-zone','-mgeneral-regs-only','-O2','-Iinclude','-Iuser/runtime',
         '-Iuser/runtime/freestanding','-Wall','-Wextra','-Werror')
@@ -69,8 +73,8 @@ try {
     foreach ($name in @('QTESTJIT.BIN','QTESTJOP.BIN','QTESTWLP.BIN','QTESTWNM.BIN','QTESTWOB.BIN','QTESTWNF.BIN','QTESTWIO.BIN','QTESTIN.BIN')) {
         $applications+=(Join-Path $wasmDir $name)
     }
-    Native $clang ($flags+$link+@('-Wl,-T,linker/x86_64-virt.ld','arch/x86_64/boot.S','arch/x86_64/virt.c','arch/x86_64/smp.c',
-        'kernel/memory/pages.c','kernel/memory/map.c','kernel/memory/heap.c','filesystem/ramfs.c',
+    Native $clang ($flags+$link+@('-include',$sourceHeader,'-Wl,-T,linker/x86_64-virt.ld','arch/x86_64/boot.S','arch/x86_64/virt.c','arch/x86_64/smp.c',
+        'kernel/core/platform_boot.c','kernel/memory/pages.c','kernel/memory/map.c','kernel/memory/heap.c','filesystem/ramfs.c',
         'lib/memory.c','kernel/process/app_args.c','kernel/process/elf_app.c','kernel/process/byte_pipe.c',
         'filesystem/fat32.c','drivers/storage/block.c','arch/x86_64/virtio_pci.c',
         'network/ethernet_ipv4.c','network/udp.c','network/tcp.c','lib/crypto.c','filesystem/persist.c','filesystem/ourfs_v7.c','lib/sha256.c','lib/compress.c',

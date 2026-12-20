@@ -25,6 +25,7 @@ struct virtio_mmio {
     uint32_t features;
 };
 void virtio_barrier(void);
+void virtio_mmio_inventory(void (*emit)(const char *));
 uint32_t virtio_mmio_read(uintptr_t base,unsigned offset);
 void virtio_mmio_write(uintptr_t base,unsigned offset,uint32_t);
 bool virtio_mmio_attach(struct virtio_mmio *,unsigned device,unsigned queues,uint32_t required,uint32_t optional,const char *owner);

@@ -10,16 +10,20 @@ try {
     if (!(Test-Path -LiteralPath $clang)) { $clang=(Get-Command clang -ErrorAction Stop).Source }
     $out='build/riscv64-virt'
     New-Item -ItemType Directory -Force -Path $out | Out-Null
+    . "$PSScriptRoot/reproducible.ps1"
+    $commit=Get-OurOSSourceCommit $ProjectRoot
+    $sourceHeader="$out/platform-source.h"
+    Set-Content -LiteralPath $sourceHeader -Encoding Ascii -Value ('#define OUROS_BUILD_COMMIT "' + $commit + '"')
     $elf="$out/kernel.elf"
     $flags=@('--target=riscv64-none-elf','-march=rv64gc','-mabi=lp64','-mcmodel=medany',
         '-mno-relax','-msmall-data-limit=0','-ffreestanding','-fno-builtin','-fno-stack-protector',
         '-ffunction-sections','-fdata-sections','-O2','-Wall','-Wextra','-Werror',
         '-Iinclude','-Iuser/runtime/freestanding')
     $link=@('-nostdlib','-fuse-ld=lld',"-B$(Split-Path -Parent $clang)",'-Wl,--gc-sections,--build-id=none')
-    & $clang @flags @link '-Wl,-T,linker/riscv64-virt.ld' `
+    & $clang @flags @link -include $sourceHeader '-Wl,-T,linker/riscv64-virt.ld' `
         arch/riscv64/start.S arch/riscv64/virt.c arch/riscv64/plic.c arch/riscv64/smp.c arch/riscv64/user.c `
         arch/riscv64/hypervisor.c arch/riscv64/hypervisor_entry.S `
-        arch/riscv64/runtime.c arch/riscv64/net.c tests/riscv64_user.c kernel/scheduler/run_queue.c kernel/core/dt_property.c `
+        arch/riscv64/runtime.c arch/riscv64/net.c tests/riscv64_user.c kernel/scheduler/run_queue.c kernel/core/dt_property.c kernel/core/platform_boot.c `
         kernel/memory/pages.c kernel/memory/map.c kernel/memory/fdt_memory.c kernel/memory/heap.c `
         filesystem/ramfs.c filesystem/fat32.c filesystem/persist.c filesystem/ourfs_v7.c lib/sha256.c lib/compress.c `
         drivers/storage/block.c drivers/storage/virtio_blk.c `

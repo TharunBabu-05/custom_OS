@@ -1,5 +1,6 @@
 /* QEMU transitional VirtIO PCI block and Ethernet queues. */
 #include "virtio_pci.h"
+#include "platform_boot.h"
 #include "crypto.h"
 #include "ethernet_ipv4.h"
 #include "tcp.h"
@@ -26,6 +27,7 @@ static _Alignas(16) struct request request;
 static _Alignas(16) unsigned char bounce[ITEM_BYTES];
 static volatile uint8_t completion;
 static uint16_t io,net_io;
+static uint32_t block_bdf,net_bdf;
 static bool ready,net_ready;
 static struct ethernet_ipv4 ipv4;
 static unsigned char mac[6];
@@ -57,7 +59,7 @@ static uint32_t pci_probe(uint16_t device)
     return 0;
 }
 
-static uint16_t pci_io(uint16_t device)
+static uint16_t pci_io(uint16_t device,uint32_t *binding)
 {
     uint32_t address=pci_probe(device);
     if (!address) { return 0; }
@@ -66,7 +68,21 @@ static uint16_t pci_io(uint16_t device)
     if (!(bar&1) || (bar&~3u)>0xffe0 || (bar&~3u)<0x100) { return 0; }
     outl(PCI_ADDRESS,address|4);
     outw(PCI_DATA,inw(PCI_DATA)|0x405); /* I/O, bus mastering, disable INTx. */
+    *binding=address;
     return (uint16_t)(bar&~3u);
+}
+
+void x86_pci_inventory(void (*emit)(const char *))
+{
+    for (unsigned bdf=0;bdf<256;++bdf) {
+        uint32_t address=UINT32_C(0x80000000)|(bdf<<8);
+        outl(PCI_ADDRESS,address);
+        uint32_t id=inl(PCI_DATA);
+        if ((id&0xffff)==0xffff) { continue; }
+        const char *driver=ready && address==block_bdf ? "virtio-blk" :
+            net_ready && address==net_bdf ? "virtio-net" : NULL;
+        platform_device_report(emit,"pci",bdf,id&0xffff,id>>16,driver);
+    }
 }
 
 static bool queue_setup(struct queue *queue,uint16_t port,unsigned number,unsigned min_slots)
@@ -146,7 +162,7 @@ static enum block_result flush_block(void *unused)
 
 bool x86_virtio_blk_attach(struct block_device *device)
 {
-    if (!device || ready || !(io=pci_io(0x1001))) { return false; }
+    if (!device || ready || !(io=pci_io(0x1001,&block_bdf))) { return false; }
     outb(io+STATUS,0);
     outb(io+STATUS,1);
     outb(io+STATUS,3);
@@ -223,7 +239,7 @@ static enum block_result transmit_tcp(void *context,const struct tcp_packet *pac
 bool x86_virtio_net_start(void)
 {
     static const unsigned char address[]={192,0,2,2};
-    net_io=pci_io(0x1000);
+    net_io=pci_io(0x1000,&net_bdf);
     if (!net_io) { return false; }
     outb(net_io+STATUS,0);
     outb(net_io+STATUS,1);

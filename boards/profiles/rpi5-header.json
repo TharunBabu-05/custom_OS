@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "id": "rpi5-header",
+  "architecture": "aarch64",
+  "machine": "bcm2712",
+  "firmware": [
+    "firmware-fdt"
+  ],
+  "cpu_features": [
+    "armv8-a",
+    "gicv2",
+    "psci"
+  ],
+  "minimum_ram_mib": 1024,
+  "boot_media": [
+    "usb-bot"
+  ],
+  "devices": [
+    {
+      "bus": "mmio",
+      "vendor": 65,
+      "device": 17,
+      "driver": "pl011"
+    }
+  ],
+  "required_checks": [
+    "console",
+    "allocator",
+    "monotonic",
+    "timer-irq",
+    "page-permissions",
+    "ipi",
+    "shutdown"
+  ],
+  "known_gaps": [
+    "Memory floor is a profile requirement and has not been tested at that exact size.",
+    "Exact-revision platform conformance, HDMI and broader storage qualification are pending."
+  ],
+  "evidence": [
+    "proofs/pi5-preview-uart-2026-12-19.txt",
+    "docs/pi5-installation-and-acceptance.md"
+  ]
+}

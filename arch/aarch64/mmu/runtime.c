@@ -379,11 +379,11 @@ static bool test_device_window(void)
     return (par&1)!=0;
 }
 
-static void test(void)
+bool mmu_test_permissions(void)
 {
-    if (!state.active || !readback()) { console_write("MMU test unavailable: run mmuinit successfully first.\n");return; }
+    if (!state.active || !readback()) { console_write("MMU test unavailable: run mmuinit successfully first.\n");return false; }
     struct page_stats before=pages_stats();struct heap_stats heap=heap_get_stats();uint32_t *code=kmalloc(16);
-    if (!code) { console_write("MMU test unavailable: no heap buffer.\n");return; }*code=0xd65f03c0u; /* RET if a broken XN policy permits execution. */
+    if (!code) { console_write("MMU test unavailable: no heap buffer.\n");return false; }*code=0xd65f03c0u; /* RET if a broken XN policy permits execution. */
     __asm__ volatile("dsb sy; isb" ::: "memory");unsigned mask=0;
     if (probe(0,false,false,true)) { mask|=1; }
     if (probe((uintptr_t)__stack_guard,false,false,true)) { mask|=2; }
@@ -399,6 +399,7 @@ static void test(void)
     bool good=kfree(code);struct page_stats after=pages_stats();struct heap_stats final=heap_get_stats();
     good=good && device && mask==31 && before.free_pages==after.free_pages && before.allocated_pages==after.allocated_pages && heap.objects==final.objects && heap.pages==final.pages && heap.capacity_bytes==final.capacity_bytes && heap_check();
     ++state.tests;state.passed_mask=mask;console_write(good ? "PASS: MMU null/guard translation faults, code/constants write faults, data execution fault; heap/PMM counts restored.\n" : "FAIL: MMU protection tests.\n");
+    return good;
 }
 enum { ASID_BENCH_ROUNDS=256 };
 static uint64_t switch_ticks(void (*switcher)(uint64_t))
@@ -468,5 +469,5 @@ bool mmu_command(const char *line)
     if (same(line,"cacheinfo")) { cache_info();return true; }
     if (same(line,"asidbench")) { asid_bench();return true; }
     if (same(line,"pantest")) { pan_test();return true; }
-    if (same(line,"mmuinit")) { initialize();return true; }if (same(line,"mmuinfo")) { information();return true; }if (same(line,"mmutest")) { test();return true; }return false;
+    if (same(line,"mmuinit")) { initialize();return true; }if (same(line,"mmuinfo")) { information();return true; }if (same(line,"mmutest")) { (void)mmu_test_permissions();return true; }return false;
 }

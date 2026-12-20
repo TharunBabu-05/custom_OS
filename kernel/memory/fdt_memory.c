@@ -54,7 +54,7 @@ static bool tuples(struct memory_map *map, const struct node *n, unsigned ac, un
     }
     return true;
 }
-bool fdt_read_memory(const void *blob, size_t available, struct memory_map *out)
+static bool read_memory(const void *blob, size_t available, struct memory_map *out,bool strict)
 {
     if (!blob || !out || available < 40) { return false; }
     const unsigned char *data=blob;
@@ -175,9 +175,24 @@ bool fdt_read_memory(const void *blob, size_t available, struct memory_map *out)
                 initrd_start_seen != initrd_end_seen) { return false; }
             if (initrd_start_seen && (initrd_end <= initrd_start ||
                 !memory_reserve(&result,initrd_start,initrd_end-initrd_start,"initrd"))) { return false; }
+            if (strict) {
+                for (unsigned i=0;i<result.ram_count;++i) {
+                    struct memory_range a=result.ram[i];
+                    for (unsigned j=0;j<i;++j) {
+                        struct memory_range b=result.ram[j];
+                        if (a.base<b.base+b.size && b.base<a.base+a.size) { return false; }
+                    }
+                }
+            }
             if (!memory_normalize(&result)) { return false; }
             *out=result; return true;
         } else if (token != NOP) { return false; }
     }
     return false;
 }
+
+bool fdt_read_memory(const void *blob,size_t available,struct memory_map *out)
+{ return read_memory(blob,available,out,false); }
+
+bool fdt_read_boot_memory(const void *blob,size_t available,struct memory_map *out)
+{ return read_memory(blob,available,out,true); }

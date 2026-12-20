@@ -266,6 +266,7 @@ desktop, full-duplex HDA audio, VirtIO GPU 2D, OurHV, and virtual PCIe/IOMMU pat
 Zero 2 W (`rpi_zero2w`) target boots in QEMU `-M raspi3b` with MMU, heap, BCM2836 local timer IRQs, and Arasan SDHCI FAT32 storage; physical Pi Zero 2 W and Pi 5 CSI/DSI/V3D hardware remain unverified. Software attestation depends on
 trust in the running kernel.
 [Detailed status](docs/os-status.md) · [Implementation batches](docs/implementation-batches.md) · [Roadmap](docs/remaining-os-roadmap.md) · [Driver plan](docs/platform-driver-plan.md)
+[Hardware portability roadmap, tasks 311–370](docs/next-60-tasks-311-370.md)
 
 ## Source map
 

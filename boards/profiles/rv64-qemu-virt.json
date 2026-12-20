@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "id": "rv64-qemu-virt",
+  "architecture": "riscv64",
+  "machine": "virt",
+  "firmware": [
+    "sbi"
+  ],
+  "cpu_features": [
+    "rv64gc",
+    "sv39",
+    "plic",
+    "sbi-hsm"
+  ],
+  "minimum_ram_mib": 128,
+  "boot_media": [
+    "virtio-mmio"
+  ],
+  "devices": [
+    {
+      "bus": "mmio",
+      "vendor": 0,
+      "device": 91472,
+      "driver": "ns16550"
+    },
+    {
+      "bus": "virtio-mmio",
+      "vendor": 1431127377,
+      "device": 2,
+      "driver": "virtio-blk"
+    }
+  ],
+  "required_checks": [
+    "console",
+    "allocator",
+    "monotonic",
+    "timer-irq",
+    "page-permissions",
+    "ipi",
+    "shutdown"
+  ],
+  "known_gaps": [
+    "Physical RV64 reference board remains to be qualified."
+  ],
+  "evidence": [
+    "docs/riscv64.md",
+    "scripts/test-platform-foundations.py"
+  ]
+}

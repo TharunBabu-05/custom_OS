@@ -30,6 +30,7 @@ void smp_worker_exception(struct smp_worker *,struct exception_frame *);
 unsigned smp_current_slot(void);
 bool smp_command(const char *line,const void *dtb);
 bool smp_shutdown(void);
+bool smp_probe_ipi(void);
 struct smp_worker_counts { unsigned ready,parked,faulted,transitioning; };
 struct smp_worker_counts smp_count_workers(void);
 /* SPI handoff. Boot CPU owns distributor programming. The

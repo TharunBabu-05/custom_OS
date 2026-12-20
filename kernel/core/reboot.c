@@ -1,3 +1,4 @@
+#include "platform_boot.h"
 #include "block.h"
 #include "console.h"
 #include "irq.h"
@@ -7,6 +8,16 @@
 #include "security_audit.h"
 #include "smp.h"
 #include "vfs.h"
+
+struct reset_operation { const struct reset_target *target;bool poweroff; };
+static void request_reset(void *context)
+{
+    const struct reset_operation *operation=context;
+    uart_drain();
+    uint64_t flags=irq_save();
+    reset_request(operation->target,operation->poweroff);
+    irq_restore(flags);
+}
 
 static void cancel_wake(uintptr_t mailbox)
 {
@@ -89,10 +100,9 @@ static void system_power_transition(const char *board,uintptr_t dtb,bool powerof
     console_write(poweroff ? "Halt via " : "Reset via ");
     console_write(target.method==RESET_BCM2712 ? "BCM2712 watchdog.\n" :
                   target.method==RESET_PSCI_HVC ? "PSCI HVC.\n" : "PSCI SMC.\n");
-    uart_drain();
-    uint64_t flags=irq_save();
-    reset_request(&target,poweroff);
-    irq_restore(flags);
+    struct reset_operation operation={&target,poweroff};
+    if (poweroff) { platform_shutdown(console_write,request_reset,&operation); }
+    else { request_reset(&operation); }
     cancel_wake(mailbox);
     console_write(name); console_write(": reset request returned. Storage is quiesced.\n");
 }

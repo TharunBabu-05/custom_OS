@@ -2,6 +2,7 @@
 #include "crypto.h"
 #include "cpu.h"
 #include "memory.h"
+#include "platform_boot.h"
 #include "mmu.h"
 #include "resources.h"
 
@@ -20,6 +21,29 @@ uint32_t virtio_mmio_read(uintptr_t base,unsigned off)
 }
 void virtio_mmio_write(uintptr_t base,unsigned off,uint32_t value)
 { virtio_barrier();*(volatile uint32_t *)(base+off)=value; }
+void virtio_mmio_inventory(void (*emit)(const char *))
+{
+    for (unsigned i=0;i<MMIO_SLOTS;++i) {
+        uintptr_t base=VIRTIO_MMIO_BASE+i*MMIO_STRIDE;
+        if (virtio_mmio_read(base,VMMIO_MAGIC)!=0x74726976) { continue; }
+        unsigned id=virtio_mmio_read(base,VMMIO_DEVICE);
+        if (!id) { continue; }
+        unsigned status=virtio_mmio_read(base,VMMIO_STATUS);
+        const char *driver=NULL;
+        if (virtio_mmio_read(base,VMMIO_VERSION)==2 && (status&4) && !(status&0xc0)) {
+            switch (id) {
+            case 1:driver="virtio-net";break;
+            case 2:driver="virtio-blk";break;
+            case 4:driver="virtio-rng";break;
+            case 5:driver="virtio-balloon";break;
+            case 16:driver="virtio-gpu";break;
+            case 18:driver="virtio-input";break;
+            }
+        }
+        platform_device_report(emit,"virtio-mmio",base,virtio_mmio_read(base,12),id,driver);
+    }
+}
+
 static void store_address(uintptr_t base,unsigned off,const void *address)
 {
     uintptr_t a=(uintptr_t)address;

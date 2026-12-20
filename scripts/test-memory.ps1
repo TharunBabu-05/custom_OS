@@ -8,7 +8,7 @@ try {
     if (!$env:OUROS_CLANG -and $HostCompiler -notmatch 'clang') { $helperFlags+='-fno-tree-loop-distribute-patterns' }
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude -ffreestanding -fno-builtin @helperFlags -c lib/memory.c -o build/memory-tests/memory-helpers.o
     if ($LASTEXITCODE -ne 0) { throw 'Memory helper test compilation failed' }
-    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/memory_host.c kernel/memory/fdt_memory.c kernel/memory/map.c kernel/memory/pages.c build/memory-tests/memory-helpers.o -o build/memory-tests/test-memory.exe
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/memory_host.c kernel/core/platform_boot.c kernel/memory/fdt_memory.c kernel/memory/map.c kernel/memory/pages.c build/memory-tests/memory-helpers.o -o build/memory-tests/test-memory.exe
     if ($LASTEXITCODE -ne 0) { throw 'Memory host test compilation failed' }
     # A clean runner may only have the Pi DTB. Keep a single path as one argument.
     $dtbs=@(

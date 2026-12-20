@@ -1126,6 +1126,13 @@ static void test_mapping(unsigned mask)
                                   "FAIL: SMP map observations differ. Roots and pages restored.\n");
 }
 
+bool smp_probe_ipi(void)
+{
+    unsigned mask=online_mask(),replies=0;
+    return ipi_controller && !ipi_blocked && mask && ipi_targets(mask) &&
+        ipi_sequence<(UINT64_MAX>>IPI_SHIFT) && ipi_exchange(mask,IPI_PING,&replies) && replies;
+}
+
 static void ipi_test(unsigned mask,unsigned op)
 {
     if (!ipi_controller || ipi_blocked) { console_write("Enable secondary SGIs with smpirq on.\n");return; }

@@ -1,4 +1,4 @@
-#include "memory.h"
+#include "platform_boot.h"
 #include "console.h"
 #include "mmu.h"
 #include "framebuffer.h"
@@ -8,11 +8,11 @@ static const char *status="not initialized";
 static bool map_valid;
 static uint64_t pmm_address;
 static size_t pmm_bytes;
-void memory_boot_init(uintptr_t dtb,bool cache_requested,bool cache_user)
+void memory_boot_init(uintptr_t dtb,const char *board,uint64_t console,bool cache_requested,bool cache_user)
 {
     /* Firmware-provided pointer is trusted to reference readable RAM. The
      * reader bounds every DTB section against this 2 MiB early-boot contract. */
-    bool have_dtb=dtb && !(dtb&7) && fdt_read_memory((const void *)dtb,0x200000,&boot_map);
+    bool have_dtb=dtb && !(dtb&7) && fdt_read_boot_memory((const void *)dtb,0x200000,&boot_map);
     if (!have_dtb) {
 #ifdef OUROS_RPI_ZERO2W
         if (dtb) {
@@ -37,6 +37,12 @@ void memory_boot_init(uintptr_t dtb,bool cache_requested,bool cache_user)
         (have_dtb && !memory_reserve(&boot_map,dtb,boot_map.dtb_size,"DTB"))) {
         status="boot reservation limit or overflow; allocator disabled"; return;
     }
+    const struct platform_boot handoff={.profile=board,.firmware=have_dtb ? "firmware-fdt" : "board-default",
+        .console_bus="mmio",.console_address=console,.media="deferred",.table_kind=have_dtb ? "fdt" : "none",
+        .table={have_dtb ? dtb : 0,boot_map.dtb_size},.memory=&boot_map};
+    if (!platform_boot_valid(&handoff)) { status="invalid normalized boot context";return; }
+    platform_boot_report(console_write,&handoff);
+    platform_device_report(console_write,"mmio",console,0x41,0x11,"pl011");
     if (have_dtb) { framebuffer_boot_init((const void *)dtb,boot_map.dtb_size,&boot_map); }
     map_valid=true;
     pmm_bytes=memory_pmm_workspace_bytes(&boot_map);

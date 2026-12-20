@@ -40,6 +40,7 @@ const char *mmu_result_text(enum mmu_result);
 const char *mmu_kind_text(enum mmu_kind);
 /* AArch64 runtime with explicit activation via startup or the monitor. */
 bool mmu_enabled(void);
+bool mmu_test_permissions(void);
 bool mmu_ensure_enabled(void);
 bool mmu_enable_secondary(void);
 bool mmu_writeback_active(void);

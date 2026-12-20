@@ -1,3 +1,4 @@
+#include "platform_boot.h"
 /* Native tests use Win32 guard pages only in the host test executable. */
 #include "host_assert.h"
 #include <stdio.h>
@@ -118,6 +119,24 @@ static size_t finish(void)
     }
     memcpy(b.bytes+so,b.structure,b.pos); memcpy(b.bytes+no,b.strings,b.names); return total;
 }
+static void boot_context_cases(void)
+{
+    struct memory_map map={.ram={{0x1000,0x8000},{0x10000,0x1000}},.ram_count=2};
+    struct platform_boot boot={.profile="test",.firmware="fdt",.console_bus="mmio",.media="test",
+        .table_kind="fdt",.memory=&map,.table={0x3000,0x1000}};
+    assert(platform_boot_arena(&boot,(struct memory_range){0x4000,0x2000}));
+    assert(!platform_boot_arena(&boot,(struct memory_range){0x2000,0x2000}));
+    assert(!platform_boot_arena(&boot,(struct memory_range){0x8000,0x2000}));
+    assert(memory_reserve(&map,0x5000,0x1000,"fixture"));
+    assert(!platform_boot_arena(&boot,(struct memory_range){0x4000,0x2000}));
+    map.ram[1].base=0x8000;
+    assert(!platform_boot_valid(&boot));
+    map.ram[1].base=0x10000;
+    boot.table=(struct memory_range){UINT64_MAX-15,16};
+    assert(!platform_boot_valid(&boot));
+    puts("PASS: normalized boot context rejects overlapping RAM, out-of-range arenas and overflowing tables.");
+}
+
 static void parser_cases(void)
 {
     struct memory_map m; size_t n;
@@ -133,6 +152,7 @@ static void parser_cases(void)
     start(1,1); memory(1,1,0x100000,0x100000); n=finish();
     assert(fdt_read_memory(b.bytes,n,&m) && m.ram_bytes==0x100000);
     start(2,1); memory(2,1,0,0x100000); memory(2,1,0x80000,0x100000); n=finish();
+    assert(!fdt_read_boot_memory(b.bytes,n,&m));
     assert(fdt_read_memory(b.bytes,n,&m) && m.ram_count==1 && m.ram_bytes==0x180000);
     start(2,2); begin("memory@0"); string("device_type","memory");
     unsigned char multiple[32]={0}; put32(multiple+12,0x10000); put32(multiple+16,1); put32(multiple+28,0x20000);
@@ -562,6 +582,7 @@ static void real_dtb(const char *path)
 int main(int argc,char **argv)
 {
     memory_helpers();
+    boot_context_cases();
     parser_cases();allocator_cases();workspace_cases();cache_pool_cases();run_cases();window_cases();guarded_cases();
     buddy_cases();compaction_cases();allocator_benchmark();
     for (int i=1;i<argc;++i) { real_dtb(argv[i]); }

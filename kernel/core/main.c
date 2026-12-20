@@ -1,3 +1,5 @@
+#include "virtio_mmio.h"
+#include "platform_boot.h"
 #include "fb_desktop.h"
 #include "board.h"
 #include "ouros-build.h"
@@ -91,6 +93,22 @@ static struct boot_checkpoint {
     bool ok;
 } boot_checkpoints[12];
 static unsigned boot_checkpoint_count;
+static bool board_timer_probe(void)
+{
+    if (!irq_ensure_periodic()) { return false; }
+    uint64_t start=timer_ticks(), initial=irq_timer_delivered(), limit=timer_frequency()/2;
+    while (timer_ticks()-start<limit) { if (irq_timer_delivered()!=initial) { return true; } }
+    return false;
+}
+
+static enum platform_result board_ipi_probe(void)
+{
+    if (!smp_count_workers().ready) { return PLATFORM_SKIP; }
+    return smp_probe_ipi() ? PLATFORM_PASS : PLATFORM_FAIL;
+}
+
+static const struct platform_ops board_ops={timer_ticks,board_timer_probe,mmu_test_permissions,board_ipi_probe,0};
+
 uint64_t cpu_uptime_ticks(void) { return timer_ticks()-boot_ticks; }
 static unsigned long entry_el;
 static uintptr_t firmware_dtb;
@@ -637,6 +655,14 @@ static void command(const char *line)
     if (exception_command(line) || irq_command(line)) { return; }
     if (mmu_command(line)) { return; }
     if (arm_platform_command(line,(const void *)firmware_dtb)) { return; }
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+    if (equal(line,"platformdevices")) {
+        if (mmu_enabled()) { virtio_mmio_inventory(console_write); }
+        else { console_write("Platform inventory requires mmuinit.\n"); }
+        return;
+    }
+#endif
+    if (equal(line,"platformcheck")) { (void)platform_bringup(console_write,&board_ops);return; }
     if (device_inventory_command(line,(const void *)firmware_dtb,&board)) { return; }
     if (platform_health_command(line,(const void *)firmware_dtb,
                                 equal(board.name,"rpi5-header") || equal(board.name,"rpi5"))) { return; }
@@ -672,7 +698,7 @@ static void command(const char *line)
         console_write("faninfo | fanauto on|off (Pi 5) | desktop [on|off|stats|wallpaper PATH|off]\n");
         console_write("rtcalarm [off | wait [SECONDS] | +SECONDS | set <UTC>]\n");
         console_write("poweroff wake <SECONDS> (Pi 5 RTC wake)\n");
-        console_write("devlist [DT path|alias] | devinfo <DT path|alias> (device tree)\n");
+        console_write("platformcheck | platformdevices (QEMU) | devlist [DT path|alias] | devinfo <DT path|alias>\n");
         console_write("mediainfo (device-tree media controllers) | mediacheck (camera/audio pipeline check)\n");
         console_write("resinfo (active hardware resource claims)\n");
         console_write("pcieinfo [rp1] | pciewin [rp1] | pcielink | pcienvme [attach|detach] (Pi 5 PCIe)\n");
@@ -893,7 +919,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     bool cache_user=cache_default || boot_requested(dtb,"ouros.cache=","wb-user");
     bool cache_text=cache_user || boot_requested(dtb,"ouros.cache=","wb-text");
     if (cache_default) { console_write("Cache: default write-back profile; boot with ouros.cache=nc to disable.\n"); }
-    memory_boot_init(dtb,cache_text || boot_requested(dtb,"ouros.cache=","wb"),cache_user);
+    memory_boot_init(dtb,board.name,board.uart_base,cache_text || boot_requested(dtb,"ouros.cache=","wb"),cache_user);
     mmu_setup(board.name,dtb,cache_text);
     irq_setup(board.name,dtb);
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)

@@ -31,6 +31,8 @@ struct page_stats {
 };
 /* A bounded DTB v17 memory/reservation reader. Output changes only on success. */
 bool fdt_read_memory(const void *blob, size_t available, struct memory_map *out);
+/* The platform handoff additionally refuses overlapping RAM declarations. */
+bool fdt_read_boot_memory(const void *blob,size_t available,struct memory_map *out);
 bool memory_reserve(struct memory_map *map, uint64_t base, uint64_t size, const char *reason);
 bool memory_normalize(struct memory_map *map);
 /* Occupancy bitmap followed by links for whole RAM pages below the cap. */
@@ -95,7 +97,7 @@ unsigned page_shared_count(void);
 /* The caller owns the entire run. Validate all pages before freeing any. */
 bool page_free_run(uint64_t physical,unsigned count);
 struct page_stats pages_stats(void);
-void memory_boot_init(uintptr_t dtb,bool cache_requested,bool cache_user);
+void memory_boot_init(uintptr_t dtb,const char *board,uint64_t console,bool cache_requested,bool cache_user);
 bool memory_boot_map(struct memory_map *out);
 void memory_print_info(void);
 void memory_print_map(void);

@@ -6,7 +6,8 @@
 #include "elf_app.h"
 #include "fat32.h"
 #include "heap.h"
-#include "memory.h"
+#include "platform_boot.h"
+#include "virtio_mmio.h"
 #include "ourfs_v7.h"
 #include "persist.h"
 #include "record_locks.h"
@@ -2115,13 +2116,13 @@ yield:
     rv_satp(rv_kernel_satp);
     return 1;
 }
-void rv_runtime_boot(const uint64_t *kernel_root,uintptr_t dtb)
+void rv_runtime_boot(const uint64_t *kernel_root,const struct platform_boot *handoff,const struct memory_range *arena)
 {
     struct block_device device;
-    if (!platform_storage_attach(&device,dtb)) { rv_print("RV64: no VirtIO block boot disk\n");return; }
+    if (!platform_storage_attach(&device,(uintptr_t)handoff->table.base)) { rv_print("RV64: no VirtIO block boot disk\n");return; }
     if (fat32_mount(&boot,&device)!=FS_OK) { rv_fail("RV64 FAT32 boot volume"); }
     rv_print("PASS: RV64 VirtIO block mounted read-only FAT32 /boot\n");
-    struct memory_map map={.ram={{RV_ARENA,RV_ARENA_BYTES}},.ram_count=1};
+    struct memory_map map={.ram={*arena},.ram_count=1};
     uint64_t work;
     if (!memory_claim_pmm(&map,&work) ||
         !pages_init(&map,(void *)(uintptr_t)work,memory_pmm_workspace_bytes(&map)) ||
@@ -2140,6 +2141,8 @@ void rv_runtime_boot(const uint64_t *kernel_root,uintptr_t dtb)
     struct app_args args;
     shared_root=kernel_root;owner_hart=rv_hart();
     worker_online=rv_smp_ensure_worker(owner_hart);
+    virtio_mmio_inventory(rv_print);
+    if (!platform_bringup(rv_print,&rv_platform_ops)) { rv_fail("RV64 platform checks"); }
     if (!app_args_parse("/boot/SHELL.ELF",&args) || !load(apps,&args)) { rv_fail("RV64 load SHELL.ELF"); }
     execute(apps,UINT64_MAX,NULL);
     int result=apps[0].status;

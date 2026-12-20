@@ -2,7 +2,7 @@
 #include "rv_hv.h"
 #include "cpu.h"
 #include "dt_property.h"
-#include "memory.h"
+#include "platform_boot.h"
 #include "mmu.h"
 
 extern void rv_vector(void);
@@ -153,30 +153,59 @@ static void boot_selftest(unsigned hart)
     rv_print("PASS: RV64 H multi-hart VS ping-pong and VU-mode stage-1 guest\n");
 }
 
+static bool timer_probe(void)
+{
+    unsigned before=__atomic_load_n(&ticks,__ATOMIC_RELAXED);
+    uint64_t start=rv_time();
+    arm_timer(start+10000);
+    while (rv_time()-start<timer_frequency()/2) {
+        if (__atomic_load_n(&ticks,__ATOMIC_RELAXED)!=before) { arm_timer(UINT64_MAX);return true; }
+    }
+    arm_timer(UINT64_MAX);
+    return false;
+}
+
+static bool permissions_probe(void)
+{
+    unsigned last_text=(unsigned)(((uintptr_t)__text_end-1-RV_KERNEL)/RV_PAGE);
+    unsigned last_bss=(unsigned)(((uintptr_t)__bss_end-1-RV_KERNEL)/RV_PAGE);
+    return mmu_enabled() && (kernel_pages[last_text/512][last_text%512]&31)==11 &&
+        (kernel_pages[last_bss/512][last_bss%512]&31)==7;
+}
+
+static void mark_hart(void *context) { *(unsigned *)context=rv_hart(); }
+
+static enum platform_result ipi_probe(void)
+{
+    if (!rv_smp_ensure_worker(rv_hart())) { return PLATFORM_SKIP; }
+    unsigned peer=rv_hart();
+    if (!rv_smp_worker_start(mark_hart,&peer)) { return PLATFORM_FAIL; }
+    rv_smp_worker_join();
+    return peer!=rv_hart() ? PLATFORM_PASS : PLATFORM_FAIL;
+}
+
+static void shutdown(void *context) { (void)context; (void)rv_sbi(0x53525354,0,0,0,0); }
+const struct platform_ops rv_platform_ops={rv_time,timer_probe,permissions_probe,ipi_probe,shutdown};
+
 void rv_boot(unsigned long hart,const void *dtb)
 {
     if (hart>=RV_HARTS) { rv_fail("unexpected boot hart"); }
     rv_print("OurOS: RV64 supervisor entered via SBI\n");
+    rv_print("Build commit=" OUROS_BUILD_COMMIT "\n");
     static const char test_args[]="ouros.rv64.selftest=1";
     const unsigned char *args;
     uint32_t size;
     bool selftest=dt_property(dtb,0x200000,"/chosen","bootargs",&args,&size) && size==sizeof(test_args);
     for (unsigned i=0;selftest && i<size;++i) { selftest=args[i]==(unsigned char)test_args[i]; }
     struct memory_map map;
-    if (!fdt_read_memory(dtb,0x200000,&map)) { rv_fail("RV64 firmware memory map"); }
-    bool arena_present=false;
-    for (unsigned i=0;i<map.ram_count;++i) {
-        struct memory_range range=map.ram[i];
-        arena_present|=range.base<=RV_ARENA && range.size>=RV_ARENA+RV_ARENA_BYTES-range.base;
-    }
-    if (!arena_present) { rv_fail("RV64 runtime requires its 32 MiB RAM arena"); }
-    for (unsigned i=0;i<map.reserved_count;++i) {
-        struct memory_range range=map.reserved[i].range;
-        if (range.base<RV_ARENA+RV_ARENA_BYTES && range.base+range.size>RV_ARENA) { rv_fail("RV64 reserved runtime RAM"); }
-    }
-    if ((uintptr_t)dtb<RV_ARENA+RV_ARENA_BYTES && (uintptr_t)dtb+map.dtb_size>RV_ARENA) {
-        rv_fail("RV64 firmware tree overlaps runtime RAM");
-    }
+    if (!fdt_read_boot_memory(dtb,0x200000,&map)) { rv_fail("RV64 firmware memory map"); }
+    const struct memory_range arena={RV_ARENA,RV_ARENA_BYTES};
+    const struct platform_boot boot={.profile="rv64-qemu-virt",.firmware="sbi",.console_bus="mmio",
+        .console_address=RV_UART,.media="virtio-mmio",.table_kind="fdt",.table={(uintptr_t)dtb,map.dtb_size},.memory=&map};
+    if (!memory_reserve(&map,RV_KERNEL,(uintptr_t)__bss_end-RV_KERNEL,"kernel/BSS/stack") ||
+        !platform_boot_arena(&boot,arena)) { rv_fail("RV64 runtime arena overlaps reserved RAM or falls outside RAM"); }
+    platform_boot_report(rv_print,&boot);
+    platform_device_report(rv_print,"mmio",RV_UART,0,0x16550,"ns16550");
     root[0]=table(devices);
     root[2]=table(ram);
     static const char rtc_compat[]="google,goldfish-rtc";
@@ -207,7 +236,7 @@ void rv_boot(unsigned long hart,const void *dtb)
     rv_print("PASS: Sv39 enabled, UART accessible\n");
     rv_plic_uart_init((unsigned)hart);
     if (selftest) { boot_selftest((unsigned)hart); }
-    rv_runtime_boot(root,(uintptr_t)dtb);
-    (void)rv_sbi(0x53525354,0,0,0,0);
+    rv_runtime_boot(root,&boot,&arena);
+    platform_shutdown(rv_print,rv_platform_ops.shutdown,NULL);
     for (;;) { __asm__ volatile("wfi"); }
 }
