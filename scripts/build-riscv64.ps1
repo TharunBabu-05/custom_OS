@@ -25,7 +25,7 @@ try {
         arch/riscv64/hypervisor.c arch/riscv64/hypervisor_entry.S `
         arch/riscv64/runtime.c arch/riscv64/net.c tests/riscv64_user.c kernel/scheduler/run_queue.c kernel/core/dt_property.c kernel/core/platform_boot.c `
         kernel/memory/pages.c kernel/memory/map.c kernel/memory/fdt_memory.c kernel/memory/heap.c `
-        filesystem/ramfs.c filesystem/fat32.c filesystem/persist.c filesystem/ourfs_v7.c lib/sha256.c lib/compress.c `
+        filesystem/ramfs.c filesystem/fat32.c drivers/storage/partition.c filesystem/persist.c filesystem/ourfs_v7.c lib/sha256.c lib/compress.c `
         drivers/storage/block.c drivers/storage/virtio_blk.c `
         drivers/virtio/virtio_mmio.c drivers/random/virtio_rng.c network/ethernet_ipv4.c network/tcp.c network/udp.c `
         lib/crypto.c lib/memory.c kernel/process/app_args.c kernel/process/elf_app.c -o $elf

@@ -395,6 +395,23 @@ enum block_result xhci_storage_quiesce(void)
 {
     return !disk.t.s || disk.t.s->halted ? BLOCK_OK : stop_storage();
 }
+bool xhci_storage_disconnected(void)
+{
+    uint32_t status;
+    return disk.t.s && disk.info.port && rd(&disk.t,disk.t.op+0x400+(disk.info.port-1)*16,&status) &&
+           !(status&1);
+}
+void xhci_storage_forget(void)
+{
+    /* The caller has stopped the controller and retired every DMA buffer. */
+    disk.online=disk.bot.ready=false;disk.hid_blocked=false;disk.t.s=NULL;
+    disk.bot.error=BLOCK_NOT_READY;
+    keyboard=(struct hid_endpoint){0};mouse=(struct hid_endpoint){0};
+    keys.read=keys.queued=0;keys.caps=false;
+    for (unsigned i=0;i<6;++i) { keys.previous[i]=0; }
+    pointer.read=pointer.queued=0;
+    inventory.length=0;
+}
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 static uint64_t storage_dequeue(const struct session *t,unsigned cursor)
 {

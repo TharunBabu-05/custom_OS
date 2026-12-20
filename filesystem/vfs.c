@@ -139,6 +139,7 @@ static const char *aux_path(unsigned type)
 {
     switch (type) {
     case VFS_ISO:return "/mnt/iso";
+    case VFS_FOREIGN:return "/mnt/media";
     case VFS_FUSE:return "/mnt/fuse";
     default:return NULL;
     }
@@ -1150,6 +1151,13 @@ enum fs_result vfs_mount_boot_slot(const struct block_device *device,unsigned pa
     block_cache_reset();
     return fat32_mount_boot_slot(&boot,&cached,partition);
 }
+enum fs_result vfs_mount_boot_id(const struct block_device *device,const struct partition_id *id)
+{
+    if (boot.ready) { return FS_BUSY; }
+    if (!device || !id) { return FS_BAD_ARGUMENT; }
+    struct block_device cached=*device;cached.cached=true;
+    return fat32_mount_id(&boot,&cached,id);
+}
 bool vfs_boot_mounted(void) { return boot.ready; }
 static enum fs_result mount_exchange(bool writable)
 {
@@ -1174,7 +1182,9 @@ bool vfs_on_removable(const char *path)
 { return removable.ready && path && path_suffix("/removable",path); }
 enum fs_result vfs_removable_mount(const struct block_device *device,bool writable)
 {
-    if (!boot.ready || !device || device->context==boot.device.context) { return FS_BAD_ARGUMENT; }
+    if (!boot.ready || !device || (device->context==boot.device.context && device->read==boot.device.read)) {
+        return FS_BAD_ARGUMENT;
+    }
     if (removable.ready || kfile_path_busy("/removable",true)) { return FS_BUSY; }
     int node;
     if (ramfs_lookup(0,"/removable",&node)!=FS_NOT_FOUND) { return FS_EXISTS; }
@@ -1184,11 +1194,12 @@ enum fs_result vfs_removable_mount(const struct block_device *device,bool writab
     if (result!=FS_OK) { removable=(struct fat32_volume){0}; }
     return result;
 }
-enum fs_result vfs_removable_unmount(void)
+static enum fs_result removable_unmount(bool lost)
 {
     if (!removable.ready) { return FS_NOT_FOUND; }
     if (core_mounts[CORE_REMOVABLE].refs || kfile_path_busy("/removable",true)) { return FS_BUSY; }
-    if (removable.writable && block_flush(&removable.device)!=BLOCK_OK) { return FS_IO; }
+    if (lost) { block_discard_staged(&removable.device); }
+    else if (removable.writable && block_flush(&removable.device)!=BLOCK_OK) { return FS_IO; }
     enum fs_result result=ramfs_remove(0,"/removable",true);
     if (result==FS_OK) {
         block_cache_invalidate(&removable.device,0,removable.device.sectors);
@@ -1196,6 +1207,8 @@ enum fs_result vfs_removable_unmount(void)
     }
     return result;
 }
+enum fs_result vfs_removable_unmount(void) { return removable_unmount(false); }
+enum fs_result vfs_removable_lost(void) { return removable_unmount(true); }
 bool vfs_on_boot(const char *canonical) { return canonical && boot.ready && boot_path(canonical); }
 enum fs_result vfs_boot_extent(const char *canonical,struct fat32_extent *extent)
 {

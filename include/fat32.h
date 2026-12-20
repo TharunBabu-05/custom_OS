@@ -2,6 +2,7 @@
 #define OS_FAT32_H
 #include "block.h"
 #include "ramfs.h"
+struct partition_id;
 struct fat32_volume {
     struct block_device device;
     uint32_t start,sectors,fat_lba,fat_sectors,data_lba,clusters,root;
@@ -37,6 +38,7 @@ enum fs_result fat32_extent_read_window(const struct fat32_extent *,uint32_t off
 enum fs_result fat32_extent_read(const struct fat32_extent *,uint32_t sector,unsigned char *);
 typedef bool (*fat32_emit)(const struct fat32_entry *entry,void *context);
 enum fs_result fat32_mount(struct fat32_volume *volume,const struct block_device *device);
+enum fs_result fat32_mount_id(struct fat32_volume *,const struct block_device *,const struct partition_id *);
 enum fs_result fat32_mount_boot_slot(struct fat32_volume *,const struct block_device *,unsigned partition);
 enum fs_result fat32_mount_exchange(struct fat32_volume *,const struct block_device *);
 enum fs_result fat32_lookup(struct fat32_volume *volume,const char *path,struct fat32_entry *entry);

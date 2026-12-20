@@ -266,6 +266,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-platform.py uefi-pc
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-pc-storage.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-storage-portability.py --host-compiler $env:OUROS_HOST_CC --qemu --root-image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-v7-scale.py $image --host-compiler $env:OUROS_HOST_CC --feature-matrix
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-v7-capacity.py $image --host-compiler $env:OUROS_HOST_CC

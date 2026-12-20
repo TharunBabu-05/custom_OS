@@ -14,6 +14,7 @@
 #include "resources.h"
 #include "smmuv3.h"
 #include "smp.h"
+#include "xhci_test.h"
 #include <string.h>
 
 struct nvme_slot {
@@ -27,8 +28,22 @@ struct nvme_slot {
     const char *irq_cpu;
     uint64_t physical;
     unsigned ticket;
+    uint32_t namespace_id;
 };
 static struct nvme_slot controller[2];
+enum removable_transport { REMOVABLE_NONE, REMOVABLE_NVME, REMOVABLE_USB };
+static enum removable_transport removable;
+
+static bool removable_detach(void)
+{
+    bool ok=removable==REMOVABLE_USB ? qemu_usb_storage_detach() :
+            removable==REMOVABLE_NVME ? qemu_nvme_detach(0) : true;
+    if (ok) { removable=REMOVABLE_NONE; }
+    return ok;
+}
+
+static enum block_result usb_media_check(void *context)
+{ (void)context;return xhci_storage_disconnected() ? BLOCK_NOT_READY : BLOCK_OK; }
 
 static uint32_t read_reg(void *context,unsigned offset)
 {
@@ -129,7 +144,7 @@ static bool acquire_controller(void *context)
         .read32=read_reg,.write32=write_reg,.ticks=nv_ticks,.hz=timer_frequency(),
         .dma_base=nv->dma.segment[0].bus,.phys_base=(void *)(uintptr_t)nv->physical,.msix_irq=nv->msix.irq!=0
     };
-    if (nvme_core_init(&nv->core,&ops)) { return true; }
+    if (nvme_core_init_namespace(&nv->core,&ops,nv->namespace_id)) { return true; }
     console_write("NVMe controller enable or Identify failed, CSTS=");
     console_hex(read_reg((void *)nv->pci.mmio,0x1c));console_write("\n");
     return false;
@@ -154,16 +169,19 @@ static bool shutdown(struct nvme_slot *nv)
     return device_detach(&nv->binding,mode);
 }
 
-static bool start(struct nvme_slot *nv,uintptr_t dtb,unsigned index,const char *irq_cpu)
+static bool start_namespace(struct nvme_slot *nv,uintptr_t dtb,unsigned index,const char *irq_cpu,uint32_t ns)
 {
     uintptr_t config;
     if (!mmu_enabled() || !timer_frequency() || nv->binding.state!=DEVICE_DETACHED ||
         !qemu_pci_find_nth(dtb,0x010802u,index,&config)) {
         console_write("NVMe ECAM or BAR unavailable.\n");return false;
     }
-    nv->config=config;nv->irq_cpu=irq_cpu;
+    nv->config=config;nv->irq_cpu=irq_cpu;nv->namespace_id=ns;
     return device_attach(&nv->binding,steps,sizeof(steps)/sizeof(*steps),nv);
 }
+
+static bool start(struct nvme_slot *nv,uintptr_t dtb,unsigned index,const char *irq_cpu)
+{ return start_namespace(nv,dtb,index,irq_cpu,0); }
 
 bool qemu_nvme_fault(unsigned index)
 {
@@ -228,6 +246,11 @@ bool qemu_nvme_command(const char *line,uintptr_t dtb)
         return true;
     }
     if (qemu_command_is(line,"removable info")) {
+        if (removable==REMOVABLE_USB) {
+            console_write("Secondary USB");
+            console_write(vfs_removable_mounted() ? " mount=/removable\n" : " unmounted\n");
+            return true;
+        }
         console_write("Secondary NVMe ");
         if (controller[0].core.ready) {
             console_write("serial=");console_write(controller[0].core.serial);
@@ -236,20 +259,56 @@ bool qemu_nvme_command(const char *line,uintptr_t dtb)
         } else { console_write("not attached\n"); }
         return true;
     }
-    if (qemu_command_is(line,"removable mount") || qemu_command_is(line,"removable mount rw")) {
+    if (qemu_command_is(line,"removable lost")) {
+        bool missing=removable==REMOVABLE_USB ? xhci_storage_disconnected() :
+                     removable==REMOVABLE_NVME && qemu_pci_removed(&controller[0].pci);
+        if (!missing) {
+            console_write("Removal not confirmed. Use removable eject.\n");return true;
+        }
+        enum fs_result result=vfs_on_removable(filesystem_cwd()) ? FS_BUSY : vfs_removable_lost();
+        if (result==FS_OK || result==FS_NOT_FOUND) {
+            console_write(removable_detach() ? "Missing media detached.\n" : "Controller detach unverified.\n");
+        } else { console_write(ramfs_error(result));console_write("\n"); }
+        return true;
+    }
+    const char namespace_prefix[]="removable mount ns ";
+    bool explicit_ns=true;
+    for (unsigned i=0;namespace_prefix[i];++i) {
+        if (line[i]!=namespace_prefix[i]) { explicit_ns=false;break; }
+    }
+    bool usb=qemu_command_is(line,"removable mount usb") || qemu_command_is(line,"removable mount usb rw");
+    if (usb || explicit_ns || qemu_command_is(line,"removable mount") || qemu_command_is(line,"removable mount rw")) {
         struct block_device device;
-        if (vfs_removable_mounted()) { console_write("Secondary volume already mounted.\n");return true; }
-        if (!qemu_nvme_attach(dtb,0,&device)) { console_write("Secondary NVMe unavailable.\n");return true; }
-        enum fs_result result=vfs_removable_mount(&device,qemu_command_is(line,"removable mount rw"));
-        if (result!=FS_OK) { (void)qemu_nvme_detach(0); }
+        if (vfs_removable_mounted() || removable!=REMOVABLE_NONE) {
+            console_write("Secondary volume already mounted or awaiting detach.\n");return true;
+        }
+        uint32_t ns=0;
+        if (explicit_ns) {
+            const char *arg=line+sizeof(namespace_prefix)-1;
+            while (*arg>='0' && *arg<='9' && ns<=(UINT32_MAX-9)/10) { ns=ns*10+(unsigned)(*arg++-'0'); }
+            if (!ns || *arg) { console_write("Usage: removable mount ns NAMESPACE_ID\n");return true; }
+        }
+        if (usb) {
+            if (!usb_storage_attach(&device)) { console_write("Secondary USB unavailable.\n");return true; }
+            device.check_media=usb_media_check;
+            removable=REMOVABLE_USB;
+        } else if (!start_namespace(&controller[0],dtb,0,NULL,ns)) {
+            console_write("Secondary NVMe unavailable.\n");return true;
+        } else {
+            nvme_core_block_device(&controller[0].core,"nvme",true,&device);
+            removable=REMOVABLE_NVME;
+        }
+        bool writable=qemu_command_is(line,"removable mount rw") || qemu_command_is(line,"removable mount usb rw");
+        enum fs_result result=vfs_removable_mount(&device,writable);
+        if (result!=FS_OK) { (void)removable_detach(); }
         console_write(result==FS_OK ? "Secondary FAT32 mounted at /removable.\n" : ramfs_error(result));
         if (result!=FS_OK) { console_write("\n"); }
         return true;
     }
     if (qemu_command_is(line,"removable eject")) {
         enum fs_result result=vfs_on_removable(filesystem_cwd()) ? FS_BUSY : vfs_removable_unmount();
-        if (result==FS_OK) {
-            console_write(qemu_nvme_detach(0) ? "Secondary volume flushed and detached.\n" : "Controller detach failed; keep media connected.\n");
+        if (result==FS_OK || (result==FS_NOT_FOUND && removable!=REMOVABLE_NONE)) {
+            console_write(removable_detach() ? "Secondary volume flushed and detached.\n" : "Controller detach failed; keep media connected.\n");
         } else { console_write(result==FS_BUSY ? "Secondary volume busy: close files and leave mounted directory.\n" : ramfs_error(result));console_write("\n"); }
         return true;
     }

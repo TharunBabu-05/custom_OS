@@ -20,6 +20,8 @@
 #include "virtio_pci.h"
 #include "x86_platform.h"
 #include "x86_uefi.h"
+#include "pc_storage.h"
+#include "partition.h"
 
 #define USER_BASE APP_VA_BASE
 #define ARENA_BASE X86_ARENA_BASE
@@ -250,6 +252,7 @@ static void init_tables(struct addr_space *mm)
     memset(mm->pt,0,sizeof(mm->pt));
     memcpy(mm->pdpt,x86_pdpt,4*sizeof(uint64_t));
     mm->pdpt[4]=(uintptr_t)mm->pd|7;
+    mm->pdpt[X86_STORAGE_PDPT_SLOT]=x86_pdpt[X86_STORAGE_PDPT_SLOT];
     mm->pml4[0]=(uintptr_t)mm->pdpt|7;
     mm->pd[0]=(uintptr_t)mm->pt|7;
 }
@@ -3203,15 +3206,36 @@ void x86_main(uint32_t boot_magic,const struct x86_efi_handoff *boot)
     x86_cpu_bsp_init(bsp_lapic);
     __asm__ volatile("fxsave64 %0":"=m"(fpu_default)::"memory");
     interrupt_init(bsp_lapic,platform);
+    bool storage_required=false;
+    bool native=platform && x86_pc_storage_attach(boot,now_us,&boot_device,&storage_required);
     x86_smp_boot_init(bsp_lapic,cpu_mask);
     shared_kernel_init(arena);
     if (!platform_bringup(x86_console_print,&x86_ops)) { x86_fault(); }
-    if (!x86_virtio_blk_attach(&boot_device)) {
+    if (!native && (storage_required || !x86_virtio_blk_attach(&boot_device))) {
         x86_pci_inventory(x86_console_print);
-        x86_fault_msg("FAIL: no supported legacy VirtIO PCI boot disk.\n");
+        x86_fault_msg("FAIL: no supported EFI SATA/NVMe or legacy VirtIO PCI boot disk.\n");
     }
-    if (fat32_mount(&boot_volume,&boot_device)!=FS_OK) { x86_fault_msg("FAIL: could not mount the FAT32 boot volume.\n"); }
-    x86_console_print("PASS: x86_64 VirtIO block and shared FAT32 mounted.\n");
+    struct partition_id boot_id={0};
+    if (platform) {
+        for (unsigned at=0;at+4<=boot->device_path_bytes;) {
+            const unsigned char *node=boot->device_path+at;
+            unsigned size=node[2]|(unsigned)node[3]<<8;
+            if (size<4 || size>boot->device_path_bytes-at) { break; }
+            if (node[0]==4 && node[1]==1 && size==42 && node[41]==2) {
+                boot_id.scheme=PARTITION_GPT;
+                memcpy(boot_id.bytes,node+24,16);
+                break;
+            }
+            at+=size;
+        }
+    }
+    enum fs_result mounted=boot_id.scheme ? fat32_mount_id(&boot_volume,&boot_device,&boot_id) :
+                                          fat32_mount(&boot_volume,&boot_device);
+    if (mounted!=FS_OK) { x86_fault_msg("FAIL: could not mount the FAT32 boot volume.\n"); }
+    if (native) {
+        x86_console_print("PASS: x86_64 EFI ");x86_console_print(boot_device.name);
+        x86_console_print(" and shared FAT32 mounted.\n");
+    } else { x86_console_print("PASS: x86_64 VirtIO block and shared FAT32 mounted.\n"); }
     enum fs_result v7=mount_data_v7();
     if (v7==FS_OK) {
         x86_console_print(v7_writable() ? "x86_64 persistent /data: OurFS v7 writable\n" :

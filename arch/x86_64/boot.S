@@ -378,7 +378,7 @@ x86_gdtr:
 
 .section .bss,"aw",@nobits
 .balign 4096
-.global x86_pml4,x86_pdpt
+.global x86_pml4,x86_pdpt,x86_pd
 x86_pml4: .skip 4096
 x86_pdpt: .skip 4096
 x86_pd: .skip 4*4096

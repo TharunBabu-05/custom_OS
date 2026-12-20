@@ -108,11 +108,15 @@ static void nv_wr(void *ctx,unsigned off,uint32_t v)
         if (op==6u) {
             memset(buf,0,4096u);
             if (sq[10]==1u) { buf[0]='O'; buf[1]='U'; }
-            else if (sq[10]==2u) { uint32_t nsid=1u; memcpy(buf,&nsid,4u); }
+            else if (sq[10]==2u) {
+                const uint32_t ids[]={1,7};
+                memcpy(buf,ids,sizeof(ids));
+            }
             else {
                 uint64_t ncap=16u; memcpy(buf,&ncap,8u);
                 buf[25]=1u; buf[26]=0u;
                 buf[128+2]=(uint8_t)n->lba_shift;
+                buf[104]=(uint8_t)ns;
             }
         } else if (op==5u) {
             n->iocq=(uint32_t *)(uintptr_t)(prp-0x1000000000ULL);
@@ -209,6 +213,10 @@ int main(int argc,char **argv)
         nm.lba_shift=shift==12 ? 9u : 12u;
         assert(!nvme_core_recover(&ctrl));
         assert(bdev.read(bdev.context,sec,rx)==BLOCK_NOT_READY);
+        assert(nvme_core_shutdown(&ctrl));
+        assert(!nvme_core_init_namespace(&ctrl,&ops,9));
+        assert(nvme_core_init_namespace(&ctrl,&ops,7) && ctrl.nguid[0]==7 && ctrl.namespace_id==7);
+        assert(nvme_core_recover(&ctrl) && ctrl.namespace_id==7);
         assert(nvme_core_shutdown(&ctrl));
     }
     puts("PASS: SBSA-GWDT/BCM2712-PM watchdog and shared NVMe 512B/4K DMA/flush/shutdown tests.");

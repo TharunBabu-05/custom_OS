@@ -6,7 +6,7 @@ void vfs_identity(unsigned uid,unsigned gid);
 #include "data_extents.h"
 struct ourfs_v7_quota;
 enum { VFS_FILE_MAX=DATA_V5_FILE_BYTES, VFS_BOOT_FILE_MAX=16*1024*1024 };
-enum { VFS_RAM=1,VFS_FAT=2,VFS_SNAPSHOT=3,VFS_PROC=4,VFS_DEV=5,VFS_9P=6,VFS_ISO=7,VFS_FUSE=8,VFS_OVERLAY=9,VFS_READONLY=1,VFS_VOLATILE=2 };
+enum { VFS_RAM=1,VFS_FAT=2,VFS_SNAPSHOT=3,VFS_PROC=4,VFS_DEV=5,VFS_9P=6,VFS_ISO=7,VFS_FUSE=8,VFS_OVERLAY=9,VFS_FOREIGN=10,VFS_READONLY=1,VFS_VOLATILE=2 };
 enum { VFS_REGULAR,VFS_DIRECTORY,VFS_SNAPSHOT_FILE,VFS_STREAM_DEVICE,VFS_SEEK_DEVICE,VFS_REMOTE_FILE,VFS_SYMLINK };
 bool vfs_slice_ramfs(const char *path,bool writing);
 struct vfs_virtual_node { unsigned kind;uint64_t bytes;bool readonly,block; };
@@ -51,6 +51,7 @@ size_t vfs_write_limit(const char *canonical);
 /* Mount routes: volatile RAM root, read-only /boot FAT and snapshot /data. */
 enum fs_result vfs_mount_boot(const struct block_device *device);
 enum fs_result vfs_mount_boot_slot(const struct block_device *,unsigned partition);
+enum fs_result vfs_mount_boot_id(const struct block_device *,const struct partition_id *);
 bool vfs_boot_mounted(void);
 enum fs_result vfs_exchange_enable_writes(void);
 enum fs_result vfs_exchange_mount(void);
@@ -95,6 +96,7 @@ bool vfs_removable_mounted(void);
 bool vfs_on_removable(const char *);
 enum fs_result vfs_removable_mount(const struct block_device *,bool writable);
 enum fs_result vfs_removable_unmount(void);
+enum fs_result vfs_removable_lost(void);
 enum fs_result vfs_data_rescue_enable(const struct block_device *device);
 void vfs_data_rescue_disable(void);
 void vfs_data_info(void);

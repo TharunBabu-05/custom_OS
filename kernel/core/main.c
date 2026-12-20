@@ -66,6 +66,7 @@ unsigned hardening_canary_probe(void)
 #include "crash.h"
 #include "installer.h"
 #include "iso9660.h"
+#include "foreign_commands.h"
 #include "gpio.h"
 #include "rp1_bus.h"
 #include "sdhci.h"
@@ -648,6 +649,7 @@ static void command(const char *line)
     if (hardening_command(line)) { return; }
 #endif
     if (iso_command(line,firmware_dtb)) { return; }
+    if (foreign_command(line,firmware_dtb)) { return; }
     if (cpu_idle_command(line) || attest_command(line) || keyring_command(line) || audit_command(line)) { return; }
     if (maintenance_command(line)) { return; }
     if (page_swap_command(line,firmware_dtb)) { return; }
@@ -739,6 +741,7 @@ static void command(const char *line)
         console_write("hvtest | hvinfo | 9pmount TAG (QEMU)\n");
 #endif
         console_write("isomount IMAGE|md0|nvme0 | isounmount\n");
+        console_write("mediamount IMAGE|nvme0 [PARTUUID] | mediaeject\n");
         console_write("rp1msiinfo [bus|window|vector] (Pi 5 MSI-X inventory and probes)\n");
         console_write("rp1dmatest [cached] (Pi 5 DMA scratch copy)\n");
         console_write("rp1irqtest (GIC edge dispatch on test INTID)\n");
@@ -750,7 +753,8 @@ static void command(const char *line)
         console_write("trustlist trustadd <SHA-256> trustcheck <SHA-256> <from UTC> <to UTC> trustclear\n");
         console_write("trustbundle <absolute path> <SHA-256>\n");
         console_write("startup (mount boot and data, enable MMU and timer, launch the serial shell)\n");
-        console_write("bootselect [shell|desktop|rescue] | setup | devices | removable mount [rw] | removable eject\n");
+        console_write("bootselect [shell|desktop|rescue] | setup | devices\n");
+        console_write("removable mount [rw|usb [rw]|ns ID] | removable eject | removable lost\n");
         console_write("display info | display preview 15|30|60 | display keep|revert\n");
         console_write("hdmimodes | hdmiaudio info|pcmtest | pcienvme test|recover\n");
         console_write("desktop [on|off|stats] | desktop login NAME | desktop lock-account NAME\n");

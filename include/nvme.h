@@ -29,11 +29,13 @@ struct nvme_controller {
     uint64_t sectors;
     uint32_t namespace_id;
     char serial[21];
+    unsigned char nguid[16],eui64[8],serial_raw[20];
     unsigned step,commands,timeout_ms,sectors_per_lba;
     bool ready,fail_next_read;
 };
 
 bool nvme_core_init(struct nvme_controller *,const struct nvme_io_ops *);
+bool nvme_core_init_namespace(struct nvme_controller *,const struct nvme_io_ops *,uint32_t namespace_id);
 bool nvme_core_shutdown(struct nvme_controller *);
 bool nvme_core_recover(struct nvme_controller *);
 enum block_result nvme_core_submit(struct nvme_controller *,unsigned queue_id,unsigned opcode,

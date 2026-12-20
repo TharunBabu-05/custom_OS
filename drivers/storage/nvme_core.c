@@ -75,10 +75,10 @@ enum block_result nvme_core_submit(struct nvme_controller *nv,unsigned id,unsign
     return (status&0x0ffe0000u) ? BLOCK_IO : BLOCK_OK;
 }
 
-bool nvme_core_init(struct nvme_controller *nv,const struct nvme_io_ops *ops)
+bool nvme_core_init_namespace(struct nvme_controller *nv,const struct nvme_io_ops *ops,uint32_t requested)
 {
     if (!nv || !ops || !ops->read32 || !ops->write32 || !ops->ticks || !ops->hz ||
-        !ops->phys_base || !ops->dma_base) { return false; }
+        !ops->phys_base || !ops->dma_base || requested==UINT32_MAX) { return false; }
     *nv=(struct nvme_controller){.ops=*ops};
 
     uint32_t cap=rd(nv,0),high=rd(nv,4);
@@ -116,12 +116,17 @@ bool nvme_core_init(struct nvme_controller *nv,const struct nvme_io_ops *ops)
         unsigned char ch=data[4+i];
         nv->serial[i]=(ch>=32 && ch<127) ? (char)ch : ' ';
     }
+    memcpy(nv->serial_raw,data+4,sizeof(nv->serial_raw));
     nv->serial[20]=0;
     if (nvme_core_submit(nv,0,6,0,bounce_dma(nv),2,0,0)!=BLOCK_OK) {
         (void)nvme_core_shutdown(nv);
         return false;
     }
-    memcpy(&nv->namespace_id,data,sizeof(nv->namespace_id));
+    for (unsigned i=0;i<1024;++i) {
+        uint32_t id;
+        memcpy(&id,data+4*i,sizeof(id));
+        if (!id || (!requested || id==requested)) { nv->namespace_id=id;break; }
+    }
     if (!nv->namespace_id || nvme_core_submit(nv,0,6,nv->namespace_id,bounce_dma(nv),0,0,0)!=BLOCK_OK) {
         (void)nvme_core_shutdown(nv);
         return false;
@@ -129,6 +134,8 @@ bool nvme_core_init(struct nvme_controller *nv,const struct nvme_io_ops *ops)
     memcpy(&nv->sectors,data,sizeof(nv->sectors));
     unsigned format=data[26]&15u;
     const unsigned char *lba=data+128+4u*format;
+    memcpy(nv->nguid,data+104,sizeof(nv->nguid));
+    memcpy(nv->eui64,data+120,sizeof(nv->eui64));
     if (!nv->sectors || format>data[25] || (data[26]&0x70u) || lba[0] || lba[1] ||
         lba[2]<9u || lba[2]>12u) {
         (void)nvme_core_shutdown(nv);
@@ -149,6 +156,15 @@ bool nvme_core_init(struct nvme_controller *nv,const struct nvme_io_ops *ops)
     return true;
 }
 
+bool nvme_core_init(struct nvme_controller *nv,const struct nvme_io_ops *ops)
+{ return nvme_core_init_namespace(nv,ops,0); }
+
+static bool same_id(const unsigned char *a,const unsigned char *b,size_t count)
+{
+    for (size_t i=0;i<count;++i) { if (a[i]!=b[i]) { return false; } }
+    return true;
+}
+
 bool nvme_core_shutdown(struct nvme_controller *nv)
 {
     if (!nv) { return false; }
@@ -163,10 +179,12 @@ bool nvme_core_recover(struct nvme_controller *nv)
     if (!nv || !nv->sectors || !nv->namespace_id) { return false; }
     struct nvme_controller previous=*nv;
     if (!nvme_core_shutdown(nv)) { return false; }
-    bool initialized=nvme_core_init(nv,&previous.ops),same_serial=true;
-    for (unsigned i=0;i<sizeof(nv->serial);++i) { same_serial &= nv->serial[i]==previous.serial[i]; }
+    bool initialized=nvme_core_init_namespace(nv,&previous.ops,previous.namespace_id);
     if (!initialized || nv->namespace_id!=previous.namespace_id ||
-        nv->sectors!=previous.sectors || nv->sectors_per_lba!=previous.sectors_per_lba || !same_serial) {
+        nv->sectors!=previous.sectors || nv->sectors_per_lba!=previous.sectors_per_lba ||
+        !same_id(nv->serial_raw,previous.serial_raw,sizeof(nv->serial_raw)) ||
+        !same_id(nv->nguid,previous.nguid,sizeof(nv->nguid)) ||
+        !same_id(nv->eui64,previous.eui64,sizeof(nv->eui64))) {
         (void)nvme_core_shutdown(nv);
         previous.ready=false;
         *nv=previous;
@@ -213,6 +231,11 @@ static enum block_result block_write_cb(void *context,uint64_t lba,const unsigne
 
 static enum block_result block_flush_cb(void *context)
 { return nvme_core_flush(context); }
+static enum block_result block_check_cb(void *context)
+{
+    struct nvme_controller *nv=context;
+    return nv->ready && (rd(nv,0x1c)&3)==1 ? BLOCK_OK : BLOCK_NOT_READY;
+}
 
 void nvme_core_block_device(struct nvme_controller *nv,const char *name,bool writable,struct block_device *out)
 {
@@ -221,6 +244,6 @@ void nvme_core_block_device(struct nvme_controller *nv,const char *name,bool wri
         .name=name,.sectors=nv->sectors,.capacity_known=true,
         .context=nv,.read=block_read_cb,
         .write=writable ? block_write_cb : NULL,
-        .flush=writable ? block_flush_cb : NULL
+        .flush=writable ? block_flush_cb : NULL,.check_media=block_check_cb
     };
 }

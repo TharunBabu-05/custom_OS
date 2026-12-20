@@ -1,5 +1,6 @@
 #include "mmu.h"
 #include "virtio_mmio.h"
+#include "partition.h"
 #include "platform_boot.h"
 #include "block.h"
 #include "xhci_test.h"
@@ -161,7 +162,7 @@ static bool attach_boot_storage(void)
     }
     return attached;
 }
-bool storage_mount_boot(void)
+static bool mount_boot(const struct partition_id *id)
 {
     if (!ramfs_get_stats().ready) { console_write("Storage mount requires an available RAM root.\n"); return false; }
     if (!attach_boot_storage()) {
@@ -184,6 +185,10 @@ bool storage_mount_boot(void)
         struct installer_slot_state before;
         bool managed=installer_read_state(&disk,&before)==FS_OK;
         bool trial=firmware_boot_value("tryboot")==1;
+        if (id && (managed || observed==4 || trial)) {
+            console_write("Partition override refused for firmware-managed boot slots.\n");
+            return false;
+        }
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
         if (observed==UINT32_MAX && same(board_name,"qemu_virt")) {
             if (boot_slot_requested(firmware_dtb,"B")) { partition=4;simulated_slot=true; }
@@ -199,14 +204,25 @@ bool storage_mount_boot(void)
             }
         }
 #endif
-        enum fs_result r=vfs_mount_boot_slot(&disk,partition);
+        enum fs_result r;
+        if (id) {
+            const struct block_device *selected=&disk;
+            struct disk_partition match;
+            size_t index;
+            enum partition_result result=partition_find(&selected,1,id,&index,&match);
+            if (result!=PARTITION_OK) {
+                console_write("Boot partition ID unavailable or invalid.\n");return false;
+            }
+            partition=match.number;
+            r=vfs_mount_boot_id(&disk,id);
+        } else { r=vfs_mount_boot_slot(&disk,partition); }
         if (r==FS_OK) {
             console_write("PLATFORM_BOOT_MEDIA_V1 driver=");console_write(disk.name);
             console_write(" partition=");console_u64(partition ? partition : 1);console_write("\n");
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
             if (mmu_enabled()) { virtio_mmio_inventory(console_write); }
 #endif
-            mounted_boot_partition=partition==4 ? 4 : 1;
+            mounted_boot_partition=partition ? partition : 1;
             if (managed && observed==mounted_boot_partition && disk.write && disk.flush) {
                 struct installer_slot_state after;
                 r=installer_boot_reconcile(&disk,observed,trial,true,&after);
@@ -225,6 +241,7 @@ bool storage_mount_boot(void)
     attest_boot_config();
     return vfs_boot_mounted() && !trial_reconcile_failed;
 }
+bool storage_mount_boot(void) { return mount_boot(NULL); }
 static bool prepare_data_device(struct block_device *selected,bool *crypt_out)
 {
     *selected=disk;*crypt_out=false;
@@ -777,6 +794,13 @@ bool storage_command(const char *line)
     if (begins(line,"wifiprepare ")) { platform_wifi_prepare(line+12);return true; }
     if (same(line,"wifiprobe")) { platform_wifi_probe(); return true; }
     if (same(line,"storageinit")) { (void)storage_mount_boot();return true; }
+    if (begins(line,"storageinit ")) {
+        struct partition_id id;
+        if (vfs_boot_mounted()) { console_write("Boot volume already mounted.\n"); }
+        else if (partition_parse_id(line+12,&id)) { (void)mount_boot(&id); }
+        else { console_write("Usage: storageinit [PARTUUID]\n"); }
+        return true;
+    }
     if (same(line,"storagetest") || same(line,"storagebench")) {
         if (!attached) { console_write("Run storageinit first.\n"); return true; }
         bool benchmark=line[7]=='b';

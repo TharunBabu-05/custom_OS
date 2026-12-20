@@ -12,6 +12,9 @@ static struct xhci_test_memory memory;
 static struct xhci_test_state state;
 static unsigned ticket;
 static uintptr_t storage_pci;
+static uint32_t storage_bar,storage_high,storage_pci_command;
+static uint64_t storage_dma;
+enum { DMA_PAGES=(sizeof(struct xhci_test_memory)+PAGE_SIZE-1)/PAGE_SIZE };
 static struct irq_worker_route irq_route;
 static struct xhci_irq_probe irq_probe;
 enum {
@@ -198,7 +201,6 @@ static bool run(uintptr_t dtb,bool enumerate,struct block_device *storage,const 
             return false;
         }
     }
-    enum { DMA_PAGES=(sizeof(memory)+PAGE_SIZE-1)/PAGE_SIZE };
     uint64_t physical=0;
     struct xhci_test_memory *workspace=&memory;
     if (page_pool_range(PAGE_POOL_DMA).size) {
@@ -253,7 +255,7 @@ static bool run(uintptr_t dtb,bool enumerate,struct block_device *storage,const 
             enumerate ? xhci_device_test(&io,workspace,&state,&info) : xhci_ring_test(&io,workspace,&state);
     }
     bool restored=false;
-    if (route_clean && (!state.attempted || (affinity && state.halted))) {
+    if (route_clean && (!state.attempted || ((affinity || (storage && r!=XHCI_TEST_OK)) && state.halted))) {
         if (restore_pci((void *)pci,bar,high,command) && resource_release(ticket)) {
             ticket=0;
             restored=!physical || page_free_run(physical,DMA_PAGES);
@@ -295,8 +297,11 @@ static bool run(uintptr_t dtb,bool enumerate,struct block_device *storage,const 
     if (!storage || r!=XHCI_TEST_OK) { xhci_test_report(r,&state); }
     if (enumerate && r==XHCI_TEST_OK) { usb_device_report(&info); }
     if (storage) {
-        if (r==XHCI_TEST_OK) { storage_pci=pci; }
+        if (r==XHCI_TEST_OK) {
+            storage_pci=pci;storage_bar=bar;storage_high=high;storage_pci_command=command;storage_dma=physical;
+        }
         xhci_storage_info();
+        if (r!=XHCI_TEST_OK && restored) { xhci_storage_forget();state=(struct xhci_test_state){0}; }
     }
     return r==XHCI_TEST_OK;
 }
@@ -305,6 +310,21 @@ void platform_usb_irq_test(uintptr_t dtb,const char *affinity,enum xhci_irq_mode
 void platform_usb_enumerate(uintptr_t dtb,uintptr_t uart_base) { (void)uart_base;(void)run(dtb,true,NULL,NULL,XHCI_IRQ_INTX); }
 bool platform_usb_storage_attach(uintptr_t dtb,uintptr_t uart_base,struct block_device *device)
 { (void)uart_base;return run(dtb,true,device,NULL,XHCI_IRQ_INTX); }
+
+bool qemu_usb_storage_detach(void)
+{
+    if (!storage_pci || irq_route.ticket) { return false; }
+    if (ticket) {
+        if (xhci_storage_quiesce()!=BLOCK_OK ||
+            !restore_pci((void *)storage_pci,storage_bar,storage_high,storage_pci_command) ||
+            !resource_release(ticket)) { return false; }
+        ticket=0;
+    }
+    if (storage_dma && !page_free_run(storage_dma,DMA_PAGES)) { return false; }
+    xhci_storage_forget();state=(struct xhci_test_state){0};
+    storage_pci=0;storage_dma=0;
+    return true;
+}
 
 void platform_usb_storage_irq_check(uintptr_t dtb,const char *affinity)
 {

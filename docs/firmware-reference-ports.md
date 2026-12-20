@@ -23,7 +23,7 @@ On x86_64, OVMF's i440FX and Q35 fixtures exercise the same loader with differen
 
 Select a development PC with a working firmware console and a wired COM1 capture path. Use the PC's approved policy for loading development EFI applications. A FAT32 removable volume containing `EFI/BOOT/BOOTX64.EFI` can be used to capture the early loader and kernel diagnostics. Record whether firmware starts the EFI application, whether the UART shows `UEFI_HANDOFF_V1` and `ACPI_PC_V1`, and the first failure or unsupported device. Capture the PCI IDs for the actual boot storage and input controllers.
 
-Full acceptance requires a supported root disk on the physical PC, an EL0 shell, timer and secondary CPU results, input, and confirmed physical power-off. The current x86_64 storage path requires legacy VirtIO PCI. Native USB, SATA and NVMe root access and physical ACPI shutdown still need implementation and qualification for this target.
+Full acceptance requires a supported root disk on the physical PC, an EL0 shell, timer and secondary CPU results, input, and confirmed physical power-off. The x86_64 kernel supports legacy VirtIO PCI and can select a native AHCI or NVMe boot disk from the UEFI device path. Both native paths pass write, flush and cold-reopen tests in QEMU. Native USB boot storage and physical PC acceptance remain pending. See [storage portability](storage-portability.md) for the supported device and partition layouts.
 
 ## 319 · Pine64 ROCKPro64 candidate
 

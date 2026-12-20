@@ -74,6 +74,16 @@ See [driver and bus infrastructure](driver-bus-infrastructure.md) for the suppor
 | 329 | Support read-only interoperability with exFAT and ext4 volumes. | Mount representative supported-format images and match directory listings and file hashes against a host reference. Refuse unsupported filesystem features and verify media bytes stay unchanged. |
 | 330 | Unify removable-media mount, eject, and I/O failure handling. | Use a common lifecycle for supported USB, SD, and other removable devices. Check busy eject, synchronized removal, surprise removal, clean remount, and survival of an unrelated mounted volume. |
 
+### Implementation and verification
+
+- **326** The x86_64 UEFI AHCI driver reopened a written OurFS v7 volume across QEMU boots. Physical PC verification remains pending.
+- **327** The NVMe core identifies a selected namespace and revalidates its identity after queue recovery. The host fixture covers 512-byte and 4 KiB logical sectors. The x86_64 and AArch64 paths share that core.
+- **328** Native tests cover GPT CRCs, backup recovery, overlap rejection, and reorder-safe IDs on same-sized disks. AArch64 QEMU mounted FAT32 using an explicit GPT PARTUUID.
+- **329** QEMU mounted read-only ext4 and exFAT fixtures and read the expected directory entries and file bytes while preserving their source images.
+- **330** The secondary USB and NVMe paths share mount and eject rules. QEMU verified busy eject, confirmed USB removal, remount, and continued access to the primary volume. Physical SD hot-remount remains pending.
+
+See [storage portability](storage-portability.md) for commands and per-platform limits.
+
 ## 331–335 · Memory, CPU, and process scalability
 
 | ID | Implementation task | Acceptance |

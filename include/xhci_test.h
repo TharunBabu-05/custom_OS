@@ -123,6 +123,11 @@ bool xhci_storage_irq_ack(void *context);
 void platform_usb_storage_irq_check(uintptr_t dtb,const char *affinity);
 #endif
 enum block_result xhci_storage_quiesce(void);
+bool xhci_storage_disconnected(void);
+void xhci_storage_forget(void);
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+bool qemu_usb_storage_detach(void);
+#endif
 bool usb_parse_device(const unsigned char *data,size_t length,struct usb_device_info *info);
 bool usb_parse_configuration(const unsigned char *data,size_t length,struct usb_device_info *info);
 void usb_device_report(const struct usb_device_info *info);
