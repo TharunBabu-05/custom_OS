@@ -170,6 +170,14 @@ Local QEMU runs passed the portable application profile on all three targets. Th
 | 354 | Add cross-platform transactional update and recovery contracts. | Qualify signed updates and fallback on UEFI and SBI or board-specific boot paths. Replay interruption before and after activation while preserving application data and the selected known-good boot. |
 | 355 | Implement a portable dependency-aware system startup and recovery target. | Boot headless and graphical profiles using declared service prerequisites. A failing noncritical service leaves essential services usable, and a failed critical service exposes an actionable recovery session. |
 
+- **351** The x86_64 and AArch64 EFI loaders report the `SecureBoot` state read from firmware. The guided installer can verify installed factory bytes against an independently signed release manifest. Existing Pi signed A/B checks cover release authorization and slot recovery. End-to-end firmware verification with enrolled UEFI and Pi keys remains pending.
+- **352** The optional Linux provisioning helper uses `systemd-creds` with TPM2 and PCR 7 and reports when a usable TPM2 backend is unavailable. Guest credential unseal, hardware enrollment and restart/recovery evidence remain pending.
+- **353** The signed guided installer accepts Pi 5, x86 UEFI, AArch64 QEMU and RV64 SBI release artifacts. Preview reports the partition layout and resolved stable disk identity. Disposable-disk rehearsals check ambiguity, tampered readback, unrelated disk isolation and boot. AArch64 and RV64 use separate kernel payloads in these profiles. Physical installation acceptance remains pending.
+- **354** The host staging tool builds a separate boot candidate from an authenticated release, updates only the boot range of its copy, and checks that the data partition is byte-identical before publishing. The existing installation remains available as the fallback. Pi uses its existing signed A/B trial path. Automatic UEFI/SBI trial selection and crash recovery after firmware activation remain pending.
+- **355** AArch64 shell and desktop startup can run bounded one-shot jobs in dependency order from a boot-volume plan. Failed optional jobs block only their dependents. Failed critical prerequisites leave the monitor available for storage diagnostics or the rescue target. RV64 and x86_64 startup plans and supervised service health integration remain pending.
+
+See [installation, trust, and startup profiles](installation-profiles.md) for the test scope and operator commands.
+
 ## 356–360 · Portability validation and operations
 
 | ID | Implementation task | Acceptance |

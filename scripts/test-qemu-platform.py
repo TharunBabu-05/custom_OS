@@ -48,6 +48,8 @@ def uefi(image=None):
             guest.wait("Kernel monitor ready", 50)
             guest.check("acpiinfo", "ACPI firmware handoff: MADT CPUs=4")
             verify_efi_handoff(guest.wait("UEFI_HANDOFF_V1"), 10)
+            secure = guest.wait("UEFI_SECURE_BOOT_V1 state=").strip()
+            assert secure.endswith(("state=disabled", "state=unknown")), secure
             timer(guest)
             guest.send("pciscan")
             guest.wait("vendor=0x0000000000001af4")
@@ -76,10 +78,10 @@ def uefi(image=None):
             process.wait()
 
 
-def uefi_pc():
+def uefi_pc(root=None):
     qemu = QEMU.with_name("qemu-system-x86_64.exe")
     firmware = QEMU.parent / "share/edk2-x86_64-code.fd"
-    root = ROOT / "build/x86_64-virt/OurOS-QEMU-x86_64-root.img"
+    root = root or ROOT / "build/x86_64-virt/OurOS-QEMU-x86_64-root.img"
     for machine, roots in (("pc", 0), ("q35", 1)):
         with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="uefi-pc-") as raw:
             directory = Path(raw)
@@ -97,6 +99,8 @@ def uefi_pc():
                 try:
                     guest = Console(process)
                     verify_efi_handoff(guest.wait("UEFI_HANDOFF_V1", 60), 16)
+                    secure = guest.wait("UEFI_SECURE_BOOT_V1 state=").strip()
+                    assert secure.endswith(("state=disabled", "state=unknown")), secure
                     row = guest.wait("ACPI_PC_V1")
                     fields = dict(re.findall(r"(\w+)=([0-9a-f]+)", row))
                     assert tuple(int(fields[key], 16) for key in ("cpus", "ioapics", "pci_roots")) == (4, 1, roots), row
@@ -277,9 +281,10 @@ def virtio():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root-image", type=Path, help="AArch64 read-only root disk for EFI and USB tests")
+    parser.add_argument("--pc-root-image", type=Path, help="Installed x86_64 disk for the UEFI PC test")
     parser.add_argument("checks", nargs="*", metavar="CHECK")
     args = parser.parse_args()
-    checks = {"uefi": lambda: uefi(args.root_image), "uefi-pc": uefi_pc,
+    checks = {"uefi": lambda: uefi(args.root_image), "uefi-pc": lambda: uefi_pc(args.pc_root_image),
               "usb-hubs": lambda: usb_hubs(args.root_image), "usb-irqs": usb_irqs,
               "pci": lambda: pci(False), "smmu": lambda: pci(True), "virtio": virtio}
     selected = args.checks or ("uefi", "pci", "smmu", "virtio")

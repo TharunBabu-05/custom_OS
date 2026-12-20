@@ -268,6 +268,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-platform.py uefi-pc
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-startup-plan.py --output build/startup-plan-ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-pc-storage.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-storage-portability.py --host-compiler $env:OUROS_HOST_CC --qemu --root-image $image
@@ -505,6 +507,7 @@ jobs:
             build/handoff-test/ourhv-inventory/*.log
             build/platform-foundations-ci/*.log
             build/platform-foundations-ci/*.json
+            build/startup-plan-ci/*.log
             build/runtime-portability-ci/*.log
             build/handoff-test/release-qemu/**/*.log
             build/handoff-test/v7-workload/**/*.log

@@ -14,6 +14,7 @@ struct x86_efi_handoff {
     uint64_t framebuffer,framebuffer_bytes;
     uint32_t width,height,stride,format;
     uint32_t device_path_bytes;
+    uint32_t secure_boot;
     unsigned char device_path[EFI_DEVICE_PATH_CAPACITY];
     struct acpi_pc platform;
 };

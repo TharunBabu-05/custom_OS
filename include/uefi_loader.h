@@ -11,6 +11,7 @@ typedef uint64_t efi_status;
 #define EFI_INVALID_PARAMETER UINT64_C(0x8000000000000002)
 #define EFI_UNSUPPORTED UINT64_C(0x8000000000000003)
 enum { EFI_DEVICE_PATH_CAPACITY=512 };
+enum efi_secure_boot { EFI_SECURE_UNKNOWN, EFI_SECURE_DISABLED, EFI_SECURE_ENABLED };
 
 struct efi_descriptor {
     uint32_t type,pad;
@@ -48,6 +49,7 @@ struct efi_system_table {
 };
 
 void efi_diagnostic(const struct efi_system_table *table,const uint16_t *message);
+enum efi_secure_boot efi_secure_boot_state(const struct efi_system_table *table);
 efi_status efi_get_map(const struct efi_boot_services *boot,void *storage,size_t capacity,struct efi_map *map);
 const void *efi_map_acpi(void *context,uint64_t address,size_t bytes);
 uint64_t efi_acpi_root(const struct efi_system_table *table);

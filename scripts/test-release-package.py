@@ -409,6 +409,8 @@ def verify_package(target, archive, sidecar, output, compiler, checks, *, pi_tes
             checks["I/O baseline"] = "PASS"
             prior_upgrade(target, disk, kernel, output, compiler)
             checks["Prior release upgrade"] = "PASS"
+            installation = runpy.run_path(str(ROOT / "scripts/test-platform-installation.py"))
+            installation["rehearsal"](target, archive, sidecar, kernel, compiler, output / "guided-installation")
             V7["WORKLOAD"]["fsck"](disk, compiler)
             checks["Offline fsck"] = "PASS"
             if target == "x86_64":

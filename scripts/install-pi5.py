@@ -1,4 +1,4 @@
-"""Plan or install a signed Pi 5 factory release on an explicitly selected disk."""
+"""Plan, install or verify a signed OurOS factory release on a selected disk."""
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -16,6 +16,8 @@ RECOVERY = runpy.run_path(str(ROOT / "scripts/recover-pi5.py"))
 MANIFEST = runpy.run_path(str(ROOT / "scripts/release-manifest.py"))
 REPOSITORY = runpy.run_path(str(ROOT / "scripts/build-repository.py"))
 CHUNK = 1024 * 1024
+PROFILES = {"pi5": "pi5-ab", "x86_64": "x86-uefi", "aarch64": "qemu-arm", "riscv64": "qemu-sbi"}
+REGULAR_LAYOUT = ((11, 12, 0xef), (0xda,), (0,), (0,))
 
 
 def targets(fixtures):
@@ -95,32 +97,60 @@ def verify_signature(manifest, signature, key):
                    check=True, capture_output=True)
 
 
+def release_layout(image, profile):
+    if profile == "pi5":
+        return RECOVERY["inventory"](image)
+    with image.open("rb") as disk:
+        rows = RECOVERY["AB"]["image_partitions"](disk, REGULAR_LAYOUT)
+    if profile == "x86_64" and rows[0][0] != 0xef:
+        raise ValueError("x86 UEFI installation requires an EFI system partition")
+    return {"partitions": [{"partition": i, "type": kind, "first_lba": first, "sectors": size}
+                           for i, (kind, first, size) in enumerate(rows, 1) if kind],
+            "boot_partition": 1, "data_partition": 2}
+
+
+def authenticated_release(archive, manifest, signature, key, profile, work):
+    signed = work / "release.manifest.json"
+    signed.write_bytes(manifest.read_bytes())
+    verify_signature(signed, signature, key)
+    release = MANIFEST["verify"](archive, signed, profile, work)
+    return release, work / release["disk"], MANIFEST["sha"](signed)
+
+
 def install(archive, manifest, signature, key, fixtures, identity, confirmation, compiler,
-            *, apply=False, readback=None):
+            *, apply=False, readback=None, profile="pi5", verify=False):
     # Verify and extract the authenticated archive before selecting any write target.
     with tempfile.TemporaryDirectory() as raw:
         work = Path(raw)
-        # Freeze the signed manifest bytes for the complete operation.
-        signed = work / "release.manifest.json"
-        signed.write_bytes(manifest.read_bytes())
-        verify_signature(signed, signature, key)
-        release = MANIFEST["verify"](archive, signed, "pi5", work)
-        image = work / release["disk"]
-        RECOVERY["AB"]["verify_acceptance"](image)
+        if profile not in PROFILES or (apply and verify):
+            raise ValueError("unsupported installation profile or mode")
+        release, image, manifest_sha = authenticated_release(archive, manifest, signature, key, profile, work)
+        if profile == "pi5":
+            RECOVERY["AB"]["verify_acceptance"](image)
         runpy.run_path(str(ROOT / "scripts/backup-v7.py"))["verify_image"](image, compiler)
         expected = release["payloads"][release["disk"]]["sha256"]
         size = image.stat().st_size
-        layout = RECOVERY["inventory"](image)
-        selected = choose(targets(fixtures), identity, size)
+        layout = release_layout(image, profile)
+        rows = targets(fixtures)
+        selected = choose(rows, identity, size)
+        if selected["bus"] == "fixture" and sum(row["file_key"] == selected["file_key"] for row in rows) != 1:
+            raise ValueError("target fixture is listed through more than one path")
         if selected["bus"] == "fixture" and any(os.path.samefile(selected["path"], p)
                 for p in (archive, manifest, signature, key)):
             raise ValueError("target overlaps an input artifact")
         report = {"target_id": identity, "target_bytes": selected["bytes"], "transport": selected["bus"],
+                  "profile": PROFILES[profile],
                   "image_bytes": size, "image_sha256": expected, "source": release["source"],
-                  "manifest_sha256": MANIFEST["sha"](signed), "layout": layout,
+                  "manifest_sha256": manifest_sha, "layout": layout,
                   "impact": "All existing partitions and data on the selected disk will be inaccessible after install.",
                   "overwritten_bytes": size, "tail_bytes_untouched": selected["bytes"] - size,
                   "status": "PREVIEW", "created_at": datetime.now(timezone.utc).isoformat()}
+        if verify:
+            with target_stream(selected, False) as target:
+                if hash_prefix(target, size) != expected:
+                    raise ValueError("installed bytes differ from the signed factory image")
+            report["status"] = "SIGNED FACTORY IMAGE VERIFIED"
+            return report
         if not apply:
             return report
         if confirmation != identity or not selected["offline"] or selected["readonly"]:
@@ -164,7 +194,8 @@ def install(archive, manifest, signature, key, fixtures, identity, confirmation,
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("list", "preview", "apply"))
+    parser.add_argument("mode", choices=("list", "preview", "apply", "verify"))
+    parser.add_argument("--profile", choices=PROFILES, default="pi5")
     for name in ("archive", "manifest", "signature", "public-key", "host-compiler", "readback"):
         parser.add_argument("--" + name, type=Path)
     parser.add_argument("--fixture", action="append", type=Path, default=[])
@@ -184,14 +215,15 @@ def main():
                 parser.error("archive, manifest, detached signature, trusted public key and host compiler are required")
             result = install(args.archive, args.manifest, args.signature, args.public_key, args.fixture,
                              args.target_id, args.confirm_id, args.host_compiler,
-                             apply=args.mode == "apply", readback=args.readback)
+                             apply=args.mode == "apply", readback=args.readback, profile=args.profile,
+                             verify=args.mode == "verify")
         if args.report:
             with args.report.open("x", encoding="utf-8") as stream:
                 json.dump(result, stream, indent=2)
                 stream.write("\n")
         print(json.dumps(result, indent=2))
     except (ValueError, OSError, KeyError, BadZipFile, subprocess.CalledProcessError) as error:
-        parser.exit(1, f"Pi installer: {error}\n")
+        parser.exit(1, f"OurOS installer: {error}\n")
 
 
 if __name__ == "__main__":

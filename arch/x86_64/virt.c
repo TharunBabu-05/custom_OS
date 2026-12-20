@@ -3214,7 +3214,10 @@ static void efi_inventory(const struct x86_efi_handoff *boot)
         const char digits[]={hex[b>>4],hex[b&15],0};
         x86_console_print(digits);
     }
-    x86_console_print("\nACPI_PC_V1 cpus=");print_hex64(p->cpu_count);
+    x86_console_print("\nUEFI_SECURE_BOOT_V1 state=");
+    x86_console_print(boot->secure_boot==EFI_SECURE_ENABLED ? "enabled\n" :
+                      boot->secure_boot==EFI_SECURE_DISABLED ? "disabled\n" : "unknown\n");
+    x86_console_print("ACPI_PC_V1 cpus=");print_hex64(p->cpu_count);
     x86_console_print(" lapic=");print_hex64(p->lapic);
     x86_console_print(" ioapics=");print_hex64(p->ioapic_count);
     x86_console_print(" com1_gsi=");print_hex64(p->com1_gsi);

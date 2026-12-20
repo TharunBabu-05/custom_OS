@@ -70,6 +70,7 @@ efi_status efi_main(void *image,struct efi_system_table *table)
     handoff.arena=arena;
     get_framebuffer(boot);
     handoff.device_path_bytes=efi_boot_path(boot,image,handoff.device_path);
+    handoff.secure_boot=efi_secure_boot_state(table);
     uint64_t root=efi_acpi_root(table);
     for (unsigned retry=0;retry<3;++retry) {
         struct efi_map map;

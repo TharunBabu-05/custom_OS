@@ -279,6 +279,91 @@ static bool boot_profile_command(const char *line)
     return false;
 }
 
+enum { STARTUP_JOBS=8, STARTUP_BYTES=2048 };
+struct startup_job {
+    struct app_args args;
+    char name[16],dependency[16];
+    bool critical,passed;
+};
+
+static bool startup_name(char **cursor,char out[16])
+{
+    char *p=*cursor;
+    unsigned n=0;
+    while ((*p>='a' && *p<='z') || (*p>='0' && *p<='9') || *p=='-') {
+        if (n==15) { return false; }
+        out[n++]=*p++;
+    }
+    if (!n || *p!=' ') { return false; }
+    out[n]=0;
+    do { ++p; } while (*p==' ');
+    *cursor=p;
+    return true;
+}
+
+/* Validate the entire plan before starting any job. Dependencies name earlier jobs. */
+static bool startup_jobs_parse(char *text,struct startup_job *jobs,unsigned *count)
+{
+    while (*text) {
+        char *line=text;
+        while (*text && *text!='\n') { ++text; }
+        if (*text) { *text++=0; }
+        unsigned length=0;
+        while (line[length]) { ++length; }
+        if (length && line[length-1]=='\r') { line[length-1]=0; }
+        if (!*line || *line=='#') { continue; }
+        if (*count==STARTUP_JOBS) { return false; }
+        struct startup_job *job=&jobs[*count];
+        char policy[16];
+        if (!startup_name(&line,policy) || !startup_name(&line,job->name) ||
+            !startup_name(&line,job->dependency) || !app_args_parse(line,&job->args) ||
+            equal(job->name,"-")) { return false; }
+        job->critical=equal(policy,"critical");
+        if (!job->critical && !equal(policy,"optional")) { return false; }
+        const char *path=job->args.bytes,*prefix="/boot/";
+        while (*prefix && *path==*prefix) { ++path;++prefix; }
+        if (*prefix || !*path || *path=='.') { return false; }
+        for (;*path;++path) { if (*path=='/' || *path=='\\') { return false; } }
+        bool found=equal(job->dependency,"-");
+        for (unsigned i=0;i<*count;++i) {
+            if (equal(job->name,jobs[i].name)) { return false; }
+            if (equal(job->dependency,jobs[i].name)) { found=true; }
+        }
+        if (!found) { return false; }
+        ++*count;
+    }
+    return true;
+}
+
+static bool startup_jobs(void)
+{
+    char text[STARTUP_BYTES+1];
+    size_t bytes=0;
+    enum fs_result read=vfs_read("/boot/STARTUP.CFG",0,text,STARTUP_BYTES,&bytes);
+    if (read==FS_NOT_FOUND) { return true; }
+    if (read!=FS_OK || bytes==STARTUP_BYTES) { return false; }
+    for (size_t i=0;i<bytes;++i) { if (!text[i]) { return false; } }
+    text[bytes]=0;
+    struct startup_job *jobs=kcalloc(STARTUP_JOBS,sizeof(*jobs));
+    if (!jobs) { return false; }
+    unsigned count=0;
+    bool ok=startup_jobs_parse(text,jobs,&count);
+    if (!ok) { console_write("Startup plan invalid: check /boot/STARTUP.CFG.\n"); }
+    for (unsigned i=0;ok && i<count;++i) {
+        struct startup_job *job=&jobs[i];
+        bool ready=equal(job->dependency,"-");
+        for (unsigned j=0;j<i;++j) {
+            if (equal(job->dependency,jobs[j].name)) { ready=jobs[j].passed;break; }
+        }
+        job->passed=ready && process_exec_timed(&job->args,10)==0;
+        console_write("Startup job ");console_write(job->name);
+        console_write(job->passed ? ": passed\n" : ready ? ": failed\n" : ": prerequisite failed\n");
+        ok=job->passed || !job->critical;
+    }
+    (void)kfree(jobs);
+    return ok;
+}
+
 static void startup(bool record,bool report)
 {
     console_write("Starting serial shell from /boot/SHELL.ELF\n");
@@ -304,11 +389,21 @@ static void startup(bool record,bool report)
     if (profile==2) {
         console_write("Selected recovery diagnostics.\n");
         (void)storage_command("rescue menu");
-    } else if (profile==1 && fb_desktop_start()) {
+        return;
+    }
+    if (!startup_jobs()) {
+        console_write("Startup recovery: inspect the failed job and /boot/STARTUP.CFG, or select rescue.\n");
+        return;
+    }
+    if (profile==1 && fb_desktop_start()) {
+        console_write("Startup target: desktop.\n");
         xhci_desktop_input();
         (void)process_shell_desktop();
         fb_desktop_stop();framebuffer_console_refresh();
-    } else if (process_shell()!=0) { console_write("Startup shell could not run or ended unsuccessfully.\n"); }
+        return;
+    }
+    if (profile==1) { console_write("Startup desktop unavailable; starting serial shell.\n"); }
+    if (process_shell()!=0) { console_write("Startup shell could not run or ended unsuccessfully.\n"); }
 }
 
 /* Run once on an observed trial before starting the interactive shell. */
@@ -630,6 +725,10 @@ static void command(const char *line)
                 } else { console_write("unavailable"); }
                 console_write("\n");
             }
+            unsigned secure=0;
+            if (dt_property(tree,0x200000,"/chosen","ouros,uefi-secure-boot",&p,&bytes) && bytes==4) { secure=p[3]; }
+            console_write("UEFI_SECURE_BOOT_V1 state=");
+            console_write(secure==2 ? "enabled\n" : secure==1 ? "disabled\n" : "unknown\n");
         } else { console_write("Firmware handoff: device tree.\n"); }
         return;
     }

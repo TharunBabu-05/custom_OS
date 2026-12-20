@@ -18,6 +18,25 @@ void efi_diagnostic(const struct efi_system_table *table,const uint16_t *message
     if (console && console->write) { (void)console->write(console,message); }
 }
 
+enum efi_secure_boot efi_secure_boot_state(const struct efi_system_table *table)
+{
+    struct runtime_services {
+        uint64_t header[3];
+        void *before_get_variable[6];
+        efi_status (*get_variable)(const uint16_t *,const void *,uint32_t *,size_t *,void *);
+    };
+    static const unsigned char global_guid[]={
+        0x61,0xdf,0xe4,0x8b,0xca,0x93,0xd2,0x11,0xaa,0x0d,0x00,0xe0,0x98,0x03,0x2b,0x8c};
+    const struct runtime_services *runtime=table->runtime;
+    size_t size=1;
+    uint8_t value=0;
+    if (!runtime || !runtime->get_variable ||
+        runtime->get_variable(u"SecureBoot",global_guid,NULL,&size,&value) || size!=1 || value>1) {
+        return EFI_SECURE_UNKNOWN;
+    }
+    return value ? EFI_SECURE_ENABLED : EFI_SECURE_DISABLED;
+}
+
 efi_status efi_get_map(const struct efi_boot_services *boot,void *storage,size_t capacity,struct efi_map *map)
 {
     map->data=storage;

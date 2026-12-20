@@ -84,7 +84,8 @@ static void string(const char *name,const char *value)
 { size_t n=length(value);prop(name,n);padded(value,n); }
 static void reg(uint64_t address,uint64_t bytes) { prop("reg",16);quad(address);quad(bytes); }
 
-static size_t make_fdt(const struct efi_map *view,const struct acpi_platform *a,size_t path_bytes)
+static size_t make_fdt(const struct efi_map *view,const struct acpi_platform *a,size_t path_bytes,
+                       enum efi_secure_boot secure_boot)
 {
     unsigned char *fdt=tree;
     uint64_t top=0;
@@ -110,6 +111,7 @@ static size_t make_fdt(const struct efi_map *view,const struct acpi_platform *a,
     scalar("ouros,acpi-handoff",a->cpu_count);
     scalar("ouros,uefi-descriptor-bytes",view->stride);
     scalar("ouros,uefi-descriptor-version",view->revision);
+    scalar("ouros,uefi-secure-boot",secure_boot);
     prop("ouros,uefi-memory-map",view->bytes);padded(view->data,view->bytes);
     if (path_bytes) { prop("ouros,uefi-device-path",path_bytes);padded(device_path,path_bytes); }
     word(2);
@@ -219,6 +221,7 @@ efi_status efi_main(void *image,const struct efi_system_table *system)
         return fail(system,u"OurOS: invalid kernel image span.\r\n");
     }
     size_t path_bytes=efi_boot_path(boot,image,device_path);
+    enum efi_secure_boot secure_boot=efi_secure_boot_state(system);
     struct acpi_platform platform;
     efi_status result=EFI_LOAD_ERROR;
     for (unsigned i=0;i<3;++i) {
@@ -232,7 +235,7 @@ efi_status efi_main(void *image,const struct efi_system_table *system)
         if (!i && !acpi_read_platform(root,map_acpi,&map,&platform)) {
             return fail(system,u"OurOS: ACPI inventory invalid or incompatible.\r\n");
         }
-        size_t size=make_fdt(&map,&platform,path_bytes);
+        size_t size=make_fdt(&map,&platform,path_bytes,secure_boot);
         if (!size || !handoff_range(&map,KERNEL_BASE,span) || !handoff_range(&map,FDT_BASE,size)) {
             if (!i) { return fail(system,u"OurOS: unsupported ACPI layout or occupied kernel/FDT range.\r\n"); }
             serial_error("OurOS: UEFI memory map no longer covers kernel/FDT ranges.\r\n");
