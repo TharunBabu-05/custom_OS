@@ -8,21 +8,21 @@
       "numbered_file_locks": true,
       "zlib": "shared-libc-gzip",
       "signed_service": "kernel-and-sdk",
-      "features": ["native", "posix", "packages", "services", "positioned_io", "file_locks", "shared_libc", "tls13", "gui", "canvas", "v7"]
+      "features": ["native", "posix", "packages", "services", "positioned_io", "file_locks", "shared_libc", "tls13", "gui", "canvas", "v7", "wasm", "posix_core"]
     },
     "riscv64": {
       "positioned_vectors": true,
       "numbered_file_locks": true,
       "zlib": "static-libuos-gzip",
       "signed_service": "sdk",
-      "features": ["native", "positioned_io", "file_locks"]
+      "features": ["native", "positioned_io", "file_locks", "wasm", "posix_core"]
     },
     "x86_64": {
       "positioned_vectors": true,
       "numbered_file_locks": true,
       "zlib": "static-libuos-gzip",
       "signed_service": "sdk",
-      "features": ["native", "positioned_io", "file_locks"]
+      "features": ["native", "positioned_io", "file_locks", "wasm", "posix_core"]
     }
   }
 }

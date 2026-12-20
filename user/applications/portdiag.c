@@ -41,6 +41,10 @@ static int fault_test(void)
     }
     digest[64]=0;
     uos_puts("Core image SHA256 ");uos_puts(digest);uos_puts("\n");
+    char pc[19]="0x";
+    for (unsigned i=0;i<16;++i) { pc[2+i]=hex[(core.fault.pc>>(60-4*i))&15]; }
+    pc[18]=0;
+    uos_puts("Core fault PC ");uos_puts(pc);uos_puts("\n");
     if (uos_wait((uint64_t)pid)!=125 || uos_child_core((uint64_t)pid,&core)!=UOS_ECHILD) { return failed("core reap"); }
     return 0;
 }

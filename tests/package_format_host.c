@@ -161,6 +161,8 @@ static void check_sdk_caps(void)
     assert(!sdk_compat_check(malformed,strlen(malformed),&info,reason) && strstr(reason,"invalid compat.txt"));
     const char *empty_req="requires=\n";
     assert(!sdk_compat_check(empty_req,strlen(empty_req),&info,reason));
+    const char hidden[]="requires=native\0,unavailable_device\n";
+    assert(!sdk_compat_check(hidden,sizeof(hidden)-1,&info,reason));
     assert(!sdk_abi_parse("sdk_version=1\n",14,&info));
     assert(!sdk_abi_parse("sdk_version=0\nsyscall_abi=1\narch=aarch64\nfeatures=native\n",55,&info));
 }

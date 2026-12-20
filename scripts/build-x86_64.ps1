@@ -42,15 +42,19 @@ try {
         if (Test-Path -LiteralPath $temporaryArchive) { Remove-Item -LiteralPath $temporaryArchive }
     }
     $applications=@()
-    foreach ($app in @('hello','shell','forkchk','spin','echo','cat','portdiag')) {
+    foreach ($source in @('posix','posix_main')) {
+        Native $clang ($flags+@('-mcmodel=large','-Iuser/runtime/posix','-c',"user/runtime/$source.c",'-o',"$out/$source.o"))
+    }
+    Native $ar @('rcsD',"$out/libposix.a","$out/posix.o","$out/posix_main.o")
+    foreach ($app in @('hello','shell','forkchk','spin','echo','cat','portdiag','grep','wc','head','tail','cut','sort','uniq','tr','cmp','hexdump','forth')) {
         $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')
         Native $clang ($flags+$link+@('-mcmodel=large','-Wl,-T,linker/x86_64-user.ld,-z,max-page-size=4096',
-            "user/applications/$app.c","$out/libuos.a",'-o',$exe))
+            "user/applications/$app.c",'user/runtime/text_io.c',"$out/libuos.a",'-o',$exe))
         $applications+=$exe
     }
     $uwasm=Join-Path $out 'UWASM.ELF'
     Native $clang ($fpFlags+$link+@('-mcmodel=large','-Wl,-T,linker/x86_64-user.ld,-z,max-page-size=4096',
-        'user/applications/uwasm.c',"$out/wasm_numeric.o","$out/libuos.a",'-o',$uwasm))
+        'user/applications/uwasm.c','user/runtime/tcp_io.c',"$out/wasm_numeric.o","$out/libuos.a",'-o',$uwasm))
     $applications+=$uwasm
     foreach ($fixture in @(@('X86SMP.ELF','tests/x86_64_smp.c'),@('X86NET.ELF','tests/x86_64_net.c'),
                            @('X86PIPE.ELF','tests/x86_64_pipe.c'),@('JITWX.ELF','tests/jit_wx.c'),

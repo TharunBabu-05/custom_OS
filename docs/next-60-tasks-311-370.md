@@ -152,6 +152,14 @@ Local verification passed the media regression suite (GPU rendering, mode replac
 | 349 | Port a practical base utility suite and scripting runtime. | Build and package a maintained shell utility set and one scripting language subset. Run a shared corpus covering text, files, pipelines, exit codes, and UTF-8 across all three targets. |
 | 350 | Add native debugging and SDK project scaffolding for all targets. | Build the same sample from an empty SDK project, run it on each architecture, and resolve a crash address to a source line using debug symbols tied to its build ID. |
 
+- **346** SDK v1 exposes the single-threaded `posix_core` profile on AArch64, RV64 and x86_64. It covers POSIX program startup, read-only file descriptors, seeking, EOF and monotonic time. The native common profile includes ELF64 `app_main`, child spawn/wait, shell pipelines, positioned file I/O, and descriptor polling. `UOS_SIGUSR1` interrupts supported native waits. AArch64's wider POSIX surface, including signal handlers, process spawning with POSIX semantics and directory streams, remains an extended profile. See [the SDK profile](../user/sdk/README.md).
+- **347** The portable SDK installer selects by native architecture from one signed catalog, verifies the ELF machine, and applies the same C `compat.txt` resolver as the AArch64 registry before changing the destination. Tests cover missing architecture, unsupported ABI and missing feature requirements, then confirm the installed binary remains intact.
+- **348** The SDK installer accepts a signed architecture-independent Wasm payload. UWASM supports explicit file paths, opt-in monotonic clock access, and a single TCP stream connected to an operator-selected IPv4 endpoint. Interpreter fallback, out-of-bounds trapping and identical persisted output run through the shared fixture.
+- **349** RV64 and x86_64 now ship the shared text utilities and bounded integer Forth. The fixture covers file reads, UTF-8 preserved through a multi-stage pipeline, grep's no-match status, and a Forth script with a defined word and an assertion.
+- **350** The extracted SDK scaffolds and builds a multi-file project on all three targets. `--debug` preserves DWARF. `symbolize` checks the debug ELF against the SHA-256 build ID from the guest child core and resolves the captured PC using addr2line.
+
+Local QEMU runs passed the portable application profile on all three targets. The release workflow runs `scripts/test-portable-apps.py` as a required application qualification check and retains guest UART logs and the per-target report under the SDK artifacts.
+
 ## 351–355 · Trust, installation, and service lifecycle
 
 | ID | Implementation task | Acceptance |

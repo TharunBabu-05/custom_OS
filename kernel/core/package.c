@@ -546,11 +546,7 @@ static enum fs_result verify_release(const struct release *r)
 }
 static void kernel_abi_info(struct sdk_abi_info *out)
 {
-    out->sdk_version=OUROS_SDK_VERSION;
-    out->syscall_abi=OUROS_SYSCALL_ABI_VERSION;
-    out->arch=package_host_arch();
-    sdk_caps_copy(out->features,sizeof(out->features),
-                  "native,posix,packages,services,positioned_io,file_locks,shared_libc,tls13,gui,canvas");
+    sdk_abi_default(out);
     if (vfs_data_v7()) {
         size_t n=length(out->features);
         if (n+4<sizeof(out->features)) { append(out->features+n,",v7"); }

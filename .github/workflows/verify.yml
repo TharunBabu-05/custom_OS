@@ -729,6 +729,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-repository-acquire.py --output build/release/sdk/repository-acquire
           exit $LASTEXITCODE
+      - name: Verify portable POSIX, packages, Wasm, utilities and debug symbols
+        id: portable_apps
+        if: matrix.target == 'aarch64'
+        run: |
+          $gcc = (Get-ChildItem .dist/arm-gnu-toolchain*/bin/aarch64-none-elf-gcc.exe | Select-Object -First 1).FullName
+          $addr2line = Join-Path (Split-Path -Parent $env:OUROS_CLANG) 'llvm-addr2line.exe'
+          python scripts/test-portable-apps.py --sdk build/release/sdk/OurOS-SDK-v1.zip --arm-gcc $gcc --clang $env:OUROS_CLANG --addr2line $addr2line --output build/release/sdk/portable-apps
+          exit $LASTEXITCODE
       - name: Record application qualification
         if: always() && matrix.target == 'aarch64'
         env:
@@ -737,6 +745,7 @@ jobs:
           ZLIB_RESULT: ${{ steps.zlib.outcome }}
           ZLIB_SERVICE_RESULT: ${{ steps.zlib_service.outcome }}
           SDK_CONTRACT_RESULT: ${{ steps.sdk_contract.outcome }}
+          PORTABLE_APPS_RESULT: ${{ steps.portable_apps.outcome }}
         run: |
           New-Item -ItemType Directory -Force build/release/aarch64 | Out-Null
           $result = Get-Content -Raw build/release/aarch64/result.json | ConvertFrom-Json
@@ -747,6 +756,7 @@ jobs:
             'zlib build' = $env:ZLIB_RESULT
             'Signed zlib service' = $env:ZLIB_SERVICE_RESULT
             'Three-target SDK contract' = $env:SDK_CONTRACT_RESULT
+            'Portable application profile' = $env:PORTABLE_APPS_RESULT
           } | ConvertTo-Json | Set-Content -Encoding ASCII build/release/aarch64/qualification.json
       - name: Upload release, manifest and diagnostics
         if: always()

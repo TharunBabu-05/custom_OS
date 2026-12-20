@@ -87,7 +87,7 @@ def sdk_samples(sdk, args, work, logs):
             ARCH["shell"](guest, arch)
             guest.app("run /boot/SAMPLE.ELF", r"^PASS: OurOS host SDK sample\.$")
             ARCH["stop"](guest, arch)
-        surface = "POSIX fixtures run on AArch64" if arch == "aarch64" else "native runtime; POSIX library unavailable"
+        surface = "extended POSIX fixtures on AArch64" if arch == "aarch64" else "native runtime and POSIX core library"
         print(f"PASS: extracted SDK sample on {arch} ({surface})")
 
 

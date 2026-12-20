@@ -112,7 +112,8 @@ class QualificationTest(unittest.TestCase):
             command = [sys.executable, str(ROOT / "scripts/test-release-package.py"), "matrix",
                        str(root), str(report), "--require-qualification"]
             checks = dict.fromkeys(("SDK build", "Signed application delivery",
-                                    "zlib build", "Signed zlib service", "Three-target SDK contract"), "success")
+                                    "zlib build", "Signed zlib service", "Three-target SDK contract",
+                                    "Portable application profile"), "success")
             missing = subprocess.run(command, cwd=ROOT, capture_output=True, check=False)
             self.assertEqual(missing.returncode, 1, missing.stderr)
             self.assertIn("| SDK build | missing |", report.read_text(encoding="utf-8"))

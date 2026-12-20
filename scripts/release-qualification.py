@@ -17,7 +17,7 @@ REQUIRED_JOBS = (
 )
 APP_CHECKS = (
     "SDK build", "Signed application delivery", "zlib build", "Signed zlib service",
-    "Three-target SDK contract",
+    "Three-target SDK contract", "Portable application profile",
 )
 
 

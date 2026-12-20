@@ -12,8 +12,8 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = {
     "aarch64": ("build/apps", "user/runtime/user-segmented.ld", ("start.o", "libposix.a")),
-    "riscv64": ("build/riscv64-virt", "user/runtime/user-riscv64.ld", ()),
-    "x86_64": ("build/x86_64-virt", "linker/x86_64-user.ld", ()),
+    "riscv64": ("build/riscv64-virt", "user/runtime/user-riscv64.ld", ("libposix.a",)),
+    "x86_64": ("build/x86_64-virt", "linker/x86_64-user.ld", ("libposix.a",)),
 }
 def populate(root, arches=TARGETS):
     headers = root / "include"
@@ -22,7 +22,7 @@ def populate(root, arches=TARGETS):
                  "sdk_caps.h", "package_format.h", "gui_client.h", "desktop_canvas.h", "ui.h",
                  "ecdsa.h", "p256.h", "sha256.h", "crypto.h"):
         shutil.copyfile(ROOT / "include" / name, headers / name)
-    for name in ("user.h", "libc.h", "positioned_io.h"):
+    for name in ("user.h", "libc.h", "positioned_io.h", "uos_mutex.h"):
         shutil.copyfile(ROOT / "user/runtime" / name, headers / name)
     for name in ("string", "stdlib", "ctype"):
         (headers / "posix" / f"{name}.h").write_text('#include "libc.h"\n', encoding="ascii")

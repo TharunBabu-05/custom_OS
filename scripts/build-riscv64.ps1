@@ -62,9 +62,15 @@ try {
         user/runtime/sdk-note.S @libSources -o $library
     if ($LASTEXITCODE) { throw 'RV64 libuos shared build failed' }
     $applications=@()
-    foreach ($app in @('shell','hello','forkchk','spin','echo','cat','wc','portdiag')) {
+    foreach ($source in @('posix','posix_main')) {
+        & $clang @flags -Iuser/runtime/posix -Iuser/runtime -c "user/runtime/$source.c" -o "$out/$source.o"
+        if ($LASTEXITCODE) { throw "RV64 POSIX $source build failed" }
+    }
+    & $ar rcsD "$out/libposix.a" "$out/posix.o" "$out/posix_main.o"
+    if ($LASTEXITCODE) { throw 'RV64 POSIX archive failed' }
+    foreach ($app in @('shell','hello','forkchk','spin','echo','cat','wc','portdiag','grep','head','tail','cut','sort','uniq','tr','cmp','hexdump','forth')) {
         $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')
-        & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' "user/applications/$app.c" $runtime -o $exe
+        & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' "user/applications/$app.c" user/runtime/text_io.c $runtime -o $exe
         if ($LASTEXITCODE) { throw "RV64 $app build failed" }
         $applications+=$exe
     }
@@ -114,7 +120,7 @@ try {
     & $clang @flags -Iuser/runtime -c user/runtime/wasm_numeric.c -o $wasmNumeric
     if ($LASTEXITCODE) { throw 'RV64 wasm_numeric build failed' }
     $uwasm="$out/UWASM.ELF"
-    & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' user/applications/uwasm.c $wasmNumeric $runtime -o $uwasm
+    & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' user/applications/uwasm.c user/runtime/tcp_io.c $wasmNumeric $runtime -o $uwasm
     if ($LASTEXITCODE) { throw 'RV64 uwasm build failed' }
     $applications+=$uwasm
     $jitWx="$out/JITWX.ELF"

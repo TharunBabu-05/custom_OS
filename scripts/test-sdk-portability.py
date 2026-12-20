@@ -106,7 +106,7 @@ def verify(args, work):
                     guest.wait(rf"^PASS: POSIX {result}\.$")
                 guest.wait(r"^child exit=0$")
             ARCH["stop"](guest,arch)
-        matrix[arch]={"cmake":"PASS","yxml":"PASS","posix":"PASS" if arch=="aarch64" else "UNSUPPORTED"}
+        matrix[arch]={"cmake":"PASS","yxml":"PASS","posix_extended":"PASS" if arch=="aarch64" else "UNSUPPORTED"}
         binaries[arch]=driver
     utility_package(args.output/"OurOS-Yxml.zip",work,binaries)
     report = {"sdk_sha256":hashlib.sha256(args.sdk.read_bytes()).hexdigest(),

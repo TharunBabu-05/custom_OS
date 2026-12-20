@@ -1,4 +1,4 @@
-/* Install a single-executable service from a pinned OUROSRP2 catalog. */
+/* Install a native executable or portable Wasm module from a pinned OUROSRP2 catalog. */
 #include "user.h"
 #include "libc.h"
 #include "ecdsa.h"
@@ -45,6 +45,10 @@ static int install(const unsigned char *blob,size_t bytes,const unsigned char *i
 
     const unsigned char *selected=NULL;
     size_t selected_bytes=0;
+    size_t destination_bytes=strlen(destination);
+    bool wasm=destination_bytes>5 && !strcmp(destination+destination_bytes-5,".wasm");
+    struct sdk_abi_info host;
+    (void)uos_abi_query(&host);
     for (unsigned i=0;i<blob[8];++i) {
         if (end-at<IDENTITY+3) { return 1; }
         const unsigned char *row=blob+at;
@@ -52,8 +56,9 @@ static int install(const unsigned char *blob,size_t bytes,const unsigned char *i
         at+=IDENTITY+3;
         if (arch>3 || !files || files>4 || deps>3 || end-at<deps*IDENTITY) { return 1; }
         at+=deps*IDENTITY;
-        bool matches=arch==ARCH && !memcmp(row,identity,IDENTITY);
-        if (matches && (files!=1 || deps || selected)) { return 1; }
+        bool matches=arch==(wasm ? PACKAGE_ARCH_ANY : ARCH) && !memcmp(row,identity,IDENTITY);
+        if (matches && (files>2 || deps || selected)) { return 1; }
+        bool compatible=false;
         for (unsigned n=0;n<files;++n) {
             if (end-at<MEMBER) { return 1; }
             const unsigned char *member=blob+at;
@@ -62,21 +67,32 @@ static int install(const unsigned char *blob,size_t bytes,const unsigned char *i
             at+=MEMBER;
             if (length>MEMBER_MAX || length>end-at) { return 1; }
             if (matches) {
-                static const char member_name[24]="main.elf";
+                static const char native_name[24]="main.elf",wasm_name[24]="main.wasm",compat_name[24]="compat.txt";
                 const unsigned char *elf=blob+at;
                 digest(elf,length,hash);
-                if (memcmp(member,member_name,sizeof(member_name)) || memcmp(member+28,hash,32) ||
-                    length<64 || memcmp(elf,"\177ELF\2\1\1",7) ||
-                    elf[18]!=MACHINE || elf[19]) { return 1; }
-                selected=elf;selected_bytes=length;
+                if (memcmp(member+28,hash,32)) { return 1; }
+                if (!memcmp(member,compat_name,sizeof(compat_name))) {
+                    char reason[SDK_REASON_MAX];
+                    if (compatible) { return 1; }
+                    if (!sdk_compat_check((const char *)elf,length,&host,reason)) {
+                        uos_puts("Package incompatible: ");uos_puts(reason);uos_puts("\n");return 5;
+                    }
+                    compatible=true;
+                } else {
+                    if (selected || memcmp(member,wasm ? wasm_name : native_name,sizeof(native_name))) { return 1; }
+                    if (wasm ? (length<8 || memcmp(elf,"\0asm\1\0\0\0",8)) :
+                        (length<64 || memcmp(elf,"\177ELF\2\1\1",7) || elf[18]!=MACHINE || elf[19])) { return 1; }
+                    selected=elf;selected_bytes=length;
+                }
             }
             at+=length;
         }
+        if (matches && (!selected || (wasm && !compatible))) { return 1; }
     }
     if (at!=end) { return 1; }
     if (!selected) { uos_puts("No matching package architecture.\n");return 2; }
     if (uos_replace(destination,selected,selected_bytes)!=(int64_t)selected_bytes || uos_sync()) { return 3; }
-    uos_puts("Signed service installed.\n");
+    uos_puts(wasm ? "Signed Wasm module installed.\n" : "Signed service installed.\n");
     return 0;
 }
 
@@ -87,7 +103,7 @@ int app_main(void)
     if (uos_argc()!=6 || uos_arg(1,path,sizeof(path))<=0 || uos_arg(2,pin_path,sizeof(pin_path))<=0 ||
         uos_arg(3,(char *)identity,17)<=0 || uos_arg(4,(char *)identity+17,16)<=0 ||
         uos_arg(5,destination,sizeof(destination))<=0 || strncmp(destination,"/data/",6)) {
-        uos_puts("Usage: pkgapply CATALOG TRUST_FILE NAME VERSION /data/SERVICE.ELF\n");
+        uos_puts("Usage: pkgapply CATALOG TRUST_FILE NAME VERSION /data/SERVICE.ELF|module.wasm\n");
         return 4;
     }
     int64_t trust=uos_open(pin_path,UOS_READ);

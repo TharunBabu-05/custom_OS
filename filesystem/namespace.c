@@ -12,6 +12,7 @@
 #include "package.h"
 #include "package_format.h"
 #include "sdk_version.h"
+#include "sdk_caps.h"
 #include "rcu.h"
 #include "smp.h"
 #include "tcp.h"
@@ -236,7 +237,7 @@ static enum fs_result generate(const char *path,struct proc_output *out)
         metric(out,"sdk_version=",OUROS_SDK_VERSION,"\n");
         metric(out,"syscall_abi=",OUROS_SYSCALL_ABI_VERSION,"\n");
         proc_text(out,"arch=");proc_text(out,package_arch_name(package_host_arch()));proc_text(out,"\n");
-        proc_text(out,"features=native,posix,packages,services,positioned_io,file_locks,shared_libc,tls13,gui,canvas");
+        proc_text(out,"features=" SDK_AARCH64_FEATURES);
         if (vfs_data_v7()) { proc_text(out,",v7"); }
         proc_text(out,"\n");
         break;

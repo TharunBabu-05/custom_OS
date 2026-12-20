@@ -1,7 +1,6 @@
 /* Bounded integer Forth with a persistent dictionary for one EL0 session. */
 #include "text_io.h"
-#include <stdlib.h>
-#include <string.h>
+#include "libc.h"
 
 enum { STACK=128,CALLS=64,WORDS=96,CODE=2048,NAME=28,SOURCE=16384,STEPS=100000 };
 enum opcode { LITERAL,PRIMITIVE,CALL,JUMP,BRANCH,RETURN };

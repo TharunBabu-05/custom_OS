@@ -1,11 +1,12 @@
 
 #include "native_object.h"
 #include "wasm_numeric.h"
+#include "tcp_io.h"
 
 enum { TYPES=64,FUNCS=64,GLOBALS=64,LOCALS=128,STACK=1024,BLOCKS=48,INSTRUCTIONS=8192,
        EXPORTS=96,MAX_PAGES=16,WASM_PAGE=65536,MAX_MODULE=131072,MAX_TICKS=3000000,
        TABLE=256,BRANCHES=4096,I32=WASM_I32,I64=WASM_I64,F32=WASM_F32,F64=WASM_F64,EMPTY=0x40 };
-enum { IMPORT_WRITE=1,IMPORT_READ,IMPORT_CLOSE,IMPORT_EXIT,IMPORT_ARGS,IMPORT_ARGSIZE };
+enum { IMPORT_WRITE=1,IMPORT_READ,IMPORT_CLOSE,IMPORT_EXIT,IMPORT_ARGS,IMPORT_ARGSIZE,IMPORT_CLOCK };
 enum { W_UNREACHABLE=0,W_NOP,W_BLOCK,W_LOOP,W_IF,W_ELSE,W_END=0x0b,W_BR,W_BR_IF,W_BR_TABLE,W_RETURN,
        W_CALL,W_INDIRECT,W_DROP=0x1a,W_SELECT,W_LOCAL_GET=0x20,W_LOCAL_SET,W_LOCAL_TEE,W_GLOBAL_GET,W_GLOBAL_SET,
        W_SIZE=0x3f,W_GROW,W_CONST,W_I64_CONST,W_F32_CONST,W_F64_CONST };
@@ -29,7 +30,9 @@ static uint16_t table[TABLE],branches[BRANCHES];
 static unsigned exit_code,fuel=MAX_TICKS;
 static unsigned char module[MAX_MODULE];
 static int64_t files[2]={-1,-1};
-static bool closed[3];
+static bool closed[4],clock_allowed,stdin_allowed;
+static int64_t tcp_socket=-1,tcp_deadline;
+static struct uos_tcp_peer allowed_peer;
 
 enum { JIT_LOCALS=8,JIT_STACK=8,JIT_BYTES=4096,JIT_FUNCTIONS=16 };
 typedef uint32_t (*jit_entry)(const uint64_t *);
@@ -407,7 +410,7 @@ static bool read_imports(struct cursor *c)
 {
     static const struct { const char *name;unsigned in,out; } imports[]={
         {"fd_write",4,1},{"fd_read",4,1},{"fd_close",1,1},{"proc_exit",1,0},
-        {"args_get",2,1},{"args_sizes_get",2,1}
+        {"args_get",2,1},{"args_sizes_get",2,1},{"clock_time_get",3,1}
     };
     import_count=u32(c);
     if (import_count>FUNCS) { return false; }
@@ -421,7 +424,9 @@ static bool read_imports(struct cursor *c)
         while (id<sizeof(imports)/sizeof(*imports) && !word(function_name,imports[id].name)) { ++id; }
         if (id==sizeof(imports)/sizeof(*imports) || types[type].parameters!=imports[id].in ||
             types[type].result!=(imports[id].out ? I32 : 0)) { return false; }
-        for (unsigned p=0;p<types[type].parameters;++p) { if (types[type].param[p]!=I32) { return false; } }
+        for (unsigned p=0;p<types[type].parameters;++p) {
+            if (types[type].param[p]!=(id+1==IMPORT_CLOCK && p==1 ? I64 : I32)) { return false; }
+        }
         funcs[i]=(struct function){.type=type,.import=id+1};
     }
     function_count=import_count;
@@ -807,7 +812,15 @@ static bool wasm_io(unsigned which,const uint64_t *args,uint64_t *result)
         total+=length[i];
     }
     if (total>1024*1024) { *result=28;return true; }
-    if (fd>2 || closed[fd] || (reading ? fd!=0 : fd<1)) { *result=8;return true; }
+    if (fd>3 || closed[fd] || (fd==3 ? !allowed_peer.port : (reading ? fd!=0 : fd<1))) { *result=8;return true; }
+    if (fd==3 && tcp_socket<0 && total) {
+        tcp_deadline=uos_time_ms()+10000;
+        tcp_socket=uos_tcp_open(&allowed_peer);
+        if (tcp_socket<0 || tcp_wait_connected((uint64_t)tcp_socket,tcp_deadline)) {
+            if (tcp_socket>=0) { (void)uos_tcp_close((uint64_t)tcp_socket);tcp_socket=-1; }
+            closed[3]=true;*result=29;return true;
+        }
+    }
     unsigned moved=0;
     for (unsigned i=0;i<count;++i) {
         unsigned at=0;
@@ -816,7 +829,12 @@ static bool wasm_io(unsigned which,const uint64_t *args,uint64_t *result)
             if (size>512) { size=512; }
             void *buffer=memory.data+offset[i]+at;
             int64_t n;
-            if (reading) { n=files[0]<0 ? 0 : uos_read((uint64_t)files[0],buffer,size); }
+            if (fd==3) {
+                n=reading ? tcp_read_until((uint64_t)tcp_socket,buffer,size,tcp_deadline) :
+                            tcp_write_until((uint64_t)tcp_socket,buffer,size,tcp_deadline);
+            } else if (reading) {
+                n=files[0]>=0 ? uos_read((uint64_t)files[0],buffer,size) : stdin_allowed ? uos_stdin(buffer,size) : 0;
+            }
             else if (fd==1 && files[1]>=0) { n=uos_write_file((uint64_t)files[1],buffer,size); }
             else { n=fd==1 ? uos_write(buffer,size) : uos_nfd_write(2,buffer,size); }
             if (n<0 || (uint64_t)n>size) {
@@ -837,16 +855,26 @@ static bool host(unsigned which,const uint64_t *args,uint64_t *out)
     }
     if (which==IMPORT_CLOSE) {
         uint32_t fd=args[0];
-        if (fd>2 || closed[fd]) { *out=8; }
+        if (fd>3 || closed[fd] || (fd==3 && !allowed_peer.port)) { *out=8; }
         else {
             closed[fd]=true;*out=0;
             if (fd<2 && files[fd]>=0) { *out=uos_close((uint64_t)files[fd]) ? 29 : 0;files[fd]=-1; }
+            if (fd==3 && tcp_socket>=0) { *out=uos_tcp_close((uint64_t)tcp_socket) ? 29 : 0;tcp_socket=-1; }
         }
     } else if (which==IMPORT_ARGS) {
         *out=0;
     } else if (which==IMPORT_ARGSIZE) {
         if (!within(args[0],4) || !within(args[1],4)) { *out=21; }
         else { dev_le(memory.data+args[0],0,4);dev_le(memory.data+args[1],0,4);*out=0; }
+    } else if (which==IMPORT_CLOCK) {
+        if (!clock_allowed) { *out=76; }
+        else if (args[0]!=1) { *out=28; }
+        else if (!within(args[2],8)) { *out=21; }
+        else {
+            int64_t us=uos_time_us();
+            if (us<0 || (uint64_t)us>UINT64_MAX/1000) { *out=29; }
+            else { dev_le(memory.data+args[2],(uint64_t)us*1000,8);*out=0; }
+        }
     } else { return false; }
     return true;
 }
@@ -964,18 +992,42 @@ static bool execute(unsigned fn,const uint64_t *args,uint64_t *out,unsigned dept
     return true;
 }
 
+static bool tcp_peer(unsigned arg,struct uos_tcp_peer *peer)
+{
+    char address[16],port[6];
+    if (uos_arg(arg,address,sizeof(address))<=0 || uos_arg(arg+1,port,sizeof(port))<=0) { return false; }
+    const char *p=address;
+    for (unsigned i=0;i<4;++i) {
+        unsigned value=0,digits=0;
+        while (*p>='0' && *p<='9' && digits<3) { value=value*10+(unsigned)(*p++-'0');++digits; }
+        if (!digits || value>255 || *p!=(i==3 ? 0 : '.')) { return false; }
+        peer->ipv4[i]=(uint8_t)value;
+        if (i<3) { ++p; }
+    }
+    unsigned number;
+    if (!app_args_uint(port,65535,&number) || !number) { return false; }
+    peer->port=(uint16_t)number;return true;
+}
+
 int app_main(void)
 {
     unsigned argc=uos_argc();
     char input[DEV_PATH];
     unsigned arg=1;
-    if (argc<2 || argc>5 || uos_arg(arg,input,sizeof(input))<=0) {
-        uos_puts("Usage: uwasm [--jit|--profile] MODULE [INPUT-FILE|- [NEW-OUTPUT-FILE]] | uwasm -v MODULE\n");return 2;
+    if (argc<2 || argc>7 || uos_arg(arg,input,sizeof(input))<=0) {
+        uos_puts("Usage: uwasm [--jit|--profile|--clock|--tcp IP PORT] MODULE [INPUT-FILE|- [NEW-OUTPUT-FILE]] | uwasm -v MODULE\n");return 2;
     }
     bool verify=!strcmp(input,"-v");
     bool jit=!strcmp(input,"--jit"),profile=jit || !strcmp(input,"--profile");
+    clock_allowed=!strcmp(input,"--clock");
+    bool tcp=!strcmp(input,"--tcp");
+    if (tcp) {
+        if (argc<5 || !tcp_peer(arg+1,&allowed_peer)) { return 2; }
+        arg+=3;
+        if (uos_arg(arg,input,sizeof(input))<=0) { return 2; }
+    }
     if (verify && argc!=3) { return 2; }
-    if ((verify || profile) && uos_arg(++arg,input,sizeof(input))<=0) { return 2; }
+    if ((verify || profile || clock_allowed) && uos_arg(++arg,input,sizeof(input))<=0) { return 2; }
     if (argc>arg+3) { return 2; }
     size_t bytes;
     if (!dev_read(input,module,sizeof(module),&bytes) || !parse(bytes)) {
@@ -989,9 +1041,12 @@ int app_main(void)
         (entry!=UINT32_MAX && types[funcs[entry].type].parameters)) {
         uos_puts("uwasm: no zero-argument entry point\n");return 1;
     }
-    if (argc>arg+1 && (uos_arg(arg+1,input,sizeof(input))<=0 ||
-        (strcmp(input,"-") && (files[0]=uos_open(input,UOS_READ))<0))) {
-        uos_puts("uwasm: cannot open input file\n");return 1;
+    if (argc>arg+1) {
+        if (uos_arg(arg+1,input,sizeof(input))<=0 ||
+            (strcmp(input,"-") && (files[0]=uos_open(input,UOS_READ))<0)) {
+            uos_puts("uwasm: cannot open input file\n");return 1;
+        }
+        stdin_allowed=!strcmp(input,"-");
     }
     if (argc>arg+2 && (uos_arg(arg+2,input,sizeof(input))<=0 || !dev_data_path(input) ||
         (files[1]=uos_open(input,UOS_WRITE|UOS_CREATE|UOS_EXCL))<0)) {
@@ -1009,6 +1064,7 @@ int app_main(void)
         uos_puts("\n");
     }
     for (unsigned i=0;i<2;++i) { if (files[i]>=0 && uos_close((uint64_t)files[i])) { ok=false; } }
+    if (tcp_socket>=0 && uos_tcp_close((uint64_t)tcp_socket)) { ok=false; }
     if (!ok) { uos_puts("uwasm: execution trap or resource limit\n");return 1; }
     if (terminated) { return (int)exit_code; }
     return entry!=UINT32_MAX && types[funcs[entry].type].result==I32 ? (int)(value&255) : 0;

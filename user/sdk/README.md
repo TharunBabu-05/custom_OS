@@ -11,9 +11,10 @@ python build.py --target x86_64 --cc C:/toolchains/llvm/bin/clang.exe -o SAMPLE.
 ```
 
 Each target runs the same source using the native `app_main` entry point.
-On AArch64, `--posix` enables `main(argc, argv)`, the partial POSIX headers,
-and `libposix.a`. RV64 and x86_64 expose their native OurOS runtime and
-supported syscalls. The SDK contains no compiler. The `sdk.json` manifest
+On all three targets, `--posix` enables `main(argc, argv)`, the partial POSIX headers,
+and `libposix.a`. The common single-threaded profile covers opening existing files,
+numbered descriptor reads, seeks, EOF, close and monotonic time. AArch64 has
+the additional operations described below. The SDK contains no compiler. The `sdk.json` manifest
 records the ABI version, builder revision, and SHA-256 of every payload.
 
 ## CMake projects
@@ -29,7 +30,7 @@ cmake --build build-aarch64
 Use `find_package(OurOS 1 CONFIG REQUIRED)` in your own project and
 `ouros_add_executable(NAME SOURCES...)` for the native `app_main` entry.
 Link `OurOS::Native` to static libraries that use SDK headers. For an
-AArch64 executable with `main(argc, argv)`, use `add_executable` and link
+POSIX executable with `main(argc, argv)`, use `add_executable` and link
 `OurOS::POSIX`. Use GCC on AArch64 and Clang with LLD on RV64 and x86_64.
 The profile supports freestanding C and static libraries. C++, hosted libc,
 and CMake shared-library targets fall outside this profile.
@@ -69,6 +70,16 @@ The generated directory includes two C sources, a shared header, and build
 instructions. The command requires a new directory so it cannot overwrite a
 project.
 
+Add `--debug` to the SDK build to retain DWARF and print the SHA-256 build ID
+of the exact executable. Preserve that ELF with the crash evidence. An owned
+child core supplies `image_sha256` and the fault PC on all three targets.
+Resolve the address using the corresponding debug ELF and an LLVM addr2line
+executable. The SDK refuses an ELF whose hash differs from the supplied ID.
+
+```text
+python build.py symbolize PROJECT.ELF 0xADDRESS --addr2line llvm-addr2line.exe --build-id SHA256
+```
+
 Include `positioned_io.h` to use `uos_preadv` and `uos_pwritev` with native
 file handles. They use bounded positioned calls and keep the descriptor
 cursor unchanged. Empty vectors are skipped. Positive partial transfers
@@ -83,13 +94,21 @@ The RV64 and x86_64 implementations support interrupting an active lock wait
 with `UOS_SIGUSR1` from the parent. The portable profile covers byte ranges
 on v7, with bounded wait deadlines and a 32-record table on those two targets.
 
-The included `src/pkgapply.c` installs one platform-matched executable
+The included `src/pkgapply.c` installs one platform-matched executable or an architecture-independent Wasm module
 from a signed OUROSRP2 catalog. Build it with `src/crypto.c`, `src/ecdsa.c`,
 `src/p256.c`, and `src/sha256.c`. Give it a trusted file containing exactly
 64 hexadecimal characters of the signing key's SHA-256 fingerprint.
 Keep that file on trusted media or provision it independently of the
 catalog. The installer verifies the signature and ELF machine before
-replacing the destination. Start the installed executable from the shell.
+replacing the destination. An optional signed `compat.txt` is checked against
+the target SDK version, syscall ABI, architecture and feature set. Use
+`main.wasm` in an `any` architecture row with a signed compatibility manifest
+requiring `wasm`, and choose a destination ending in `.wasm`. Start the
+installed native executable from the shell, or run `uwasm /data/module.wasm`.
+Wasm file access uses explicit input/output paths. Use `-` to grant stdin.
+`--clock` grants monotonic time. `--tcp IP PORT` grants one TCP stream at guest
+descriptor 3, opened on first use with a ten-second connection and I/O deadline.
+Other sockets and arbitrary filesystem opens are unavailable to Wasm modules.
 The portable installer copies the selected executable. Preinstall any
 required RV64 shared libraries under `/boot/lib`.
 The kernel package registry and supervised service lifecycle are available

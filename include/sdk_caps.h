@@ -21,6 +21,9 @@ struct sdk_abi_info {
     char features[SDK_FEATURES_MAX];
 };
 
+#define SDK_PORTABLE_FEATURES "native,positioned_io,file_locks,wasm,posix_core"
+#define SDK_AARCH64_FEATURES SDK_PORTABLE_FEATURES ",posix,packages,services,shared_libc,tls13,gui,canvas"
+
 static inline void sdk_caps_copy(char *dst,size_t cap,const char *src)
 {
     if (!cap) { return; }
@@ -83,11 +86,9 @@ static inline void sdk_abi_default(struct sdk_abi_info *out)
     out->syscall_abi=OUROS_SYSCALL_ABI_VERSION;
     out->arch=package_host_arch();
 #if defined(__aarch64__)
-    sdk_caps_copy(out->features,sizeof(out->features),
-                  "native,posix,packages,services,positioned_io,file_locks,shared_libc,tls13,gui,canvas");
+    sdk_caps_copy(out->features,sizeof(out->features),SDK_AARCH64_FEATURES);
 #else
-    sdk_caps_copy(out->features,sizeof(out->features),
-                  "native,positioned_io,file_locks");
+    sdk_caps_copy(out->features,sizeof(out->features),SDK_PORTABLE_FEATURES);
 #endif
 }
 
@@ -188,6 +189,12 @@ static inline bool sdk_compat_check(const char *text,size_t bytes,
     if (!text || !bytes || bytes>SDK_COMPAT_MAX || !host) {
         if (reason) { sdk_caps_copy(reason,SDK_REASON_MAX,"invalid compat.txt"); }
         return false;
+    }
+    for (size_t i=0;i<bytes;++i) {
+        if (!text[i]) {
+            if (reason) { sdk_caps_copy(reason,SDK_REASON_MAX,"invalid compat.txt"); }
+            return false;
+        }
     }
     uint32_t req_sdk=0,req_abi=0;
     unsigned req_arch=PACKAGE_ARCH_ANY;

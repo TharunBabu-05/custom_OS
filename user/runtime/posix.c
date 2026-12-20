@@ -19,6 +19,7 @@
 
 int *__uos_errno_location(void)
 {
+#if defined(__aarch64__)
     uintptr_t current;
     __asm__ volatile("mrs %0,tpidr_el0" : "=r"(current));
     uintptr_t slot=(uintptr_t)uos_call2(UOS_SYS_GETTID,UOS_TID_ERRNO_SLOT,0);
@@ -27,6 +28,11 @@ int *__uos_errno_location(void)
         current=slot;
     }
     return (int *)(current==slot ? current : slot);
+#else
+    /* The portable profile supports single-threaded POSIX applications. */
+    static int error;
+    return &error;
+#endif
 }
 
 char *strerror(int error)
@@ -477,6 +483,10 @@ int sigaltstack(const stack_t *stack,stack_t *old)
 }
 int sigaction(int signal,const struct sigaction *action,struct sigaction *old)
 {
+#if !defined(__aarch64__)
+    (void)signal;(void)action;(void)old;
+    errno=ENOTSUP;return -1;
+#else
     struct uos_sigaction_ex request={0},previous;
     if (action) {
         if (action->sa_flags&~(SA_ONSTACK|SA_NODEFER)) { errno=EINVAL;return -1; }
@@ -489,6 +499,7 @@ int sigaction(int signal,const struct sigaction *action,struct sigaction *old)
     if (status>=0 && old) { *old=(struct sigaction){
         (void (*)(int))(uintptr_t)previous.code.handler,previous.mask,(int)previous.flags}; }
     return (int)result(status);
+#endif
 }
 int kill(pid_t pid,int signal) { return (int)result(uos_call2(UOS_SYS_SIGNAL_SEND,(uint64_t)pid,(unsigned)signal)); }
 int raise(int signal) { return kill(getpid(),signal); }
