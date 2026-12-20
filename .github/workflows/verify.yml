@@ -45,6 +45,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p release_promotion_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p pi5_installation_test.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p ci_verification_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p backup_crypto_test.py
@@ -771,6 +773,8 @@ jobs:
           python scripts/verify-release-set.py build/release-download --sdk $sdk[0].FullName --report build/release-summary/release-set.json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/release-metrics.py build/release-download build/release-summary/benchmarks.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/release-candidate.py build/release-download --sdk $sdk[0].FullName --output build/release-summary/candidate
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Install native compiler for disk interchange
         if: needs.release-target.result == 'success'

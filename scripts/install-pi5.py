@@ -1,0 +1,198 @@
+"""Plan or install a signed Pi 5 factory release on an explicitly selected disk."""
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+from zipfile import BadZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+RECOVERY = runpy.run_path(str(ROOT / "scripts/recover-pi5.py"))
+MANIFEST = runpy.run_path(str(ROOT / "scripts/release-manifest.py"))
+REPOSITORY = runpy.run_path(str(ROOT / "scripts/build-repository.py"))
+CHUNK = 1024 * 1024
+
+
+def targets(fixtures):
+    if fixtures:
+        return [dict(row, bus="fixture", offline=True, readonly=False, sector=512)
+                for row in RECOVERY["target_inventory"](fixtures)]
+    if os.name != "nt":
+        raise ValueError("Windows disk inventory or disposable --fixture files required")
+    command = ("ConvertTo-Json -InputObject @(Get-Disk -ErrorAction Stop | Select-Object "
+               "Number,UniqueId,Size,BusType,IsBoot,IsSystem,IsOffline,IsReadOnly,LogicalSectorSize) -Compress")
+    raw = subprocess.check_output(["powershell", "-NoProfile", "-Command", command], text=True)
+    return [{"id": row["UniqueId"].strip(), "path": Path(r"\\.\PhysicalDrive" + str(row["Number"])),
+             "bytes": row["Size"], "system": row["IsBoot"] or row["IsSystem"],
+             "bus": row["BusType"], "offline": row["IsOffline"], "readonly": row["IsReadOnly"],
+             "sector": row["LogicalSectorSize"]} for row in json.loads(raw)
+            if row.get("UniqueId") and row["UniqueId"].strip()]
+
+
+def choose(rows, identity, size):
+    matches = [row for row in rows if row["id"] == identity]
+    if not identity or len(matches) != 1:
+        raise ValueError("select exactly one target by its stable ID")
+    row = matches[0]
+    # Get-Disk BusType serializes as its numeric Storage enum on Windows.
+    if (row["system"] or row["bus"] not in ("USB", "SD", "MMC", "NVMe", "fixture", 7, 12, 13, 17) or
+            row["sector"] != 512 or row["bytes"] < size or row["bytes"] % 512):
+        raise ValueError("target is a system disk, unsupported transport/geometry, or too small")
+    return row
+
+
+@contextmanager
+def target_stream(row, writing):
+    if row["bus"] == "fixture":
+        with row["path"].open("r+b" if writing else "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (info.st_dev, info.st_ino, info.st_size) != (*row["file_key"], row["bytes"]):
+                raise ValueError("fixture identity changed")
+            yield stream
+        return
+    # An exclusive Windows device handle prevents other opens during installation.
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = create(str(row["path"]), 0xc0000000 if writing else 0x80000000, 0, None, 3, 0, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        descriptor = msvcrt.open_osfhandle(handle, os.O_BINARY | (os.O_RDWR if writing else os.O_RDONLY))
+    except OSError:
+        kernel.CloseHandle(handle)
+        raise
+    with os.fdopen(descriptor, "r+b" if writing else "rb", buffering=0) as stream:
+        yield stream
+
+
+def hash_prefix(stream, length):
+    stream.seek(0)
+    digest = hashlib.sha256()
+    while length:
+        data = stream.read(min(length, CHUNK))
+        if not data:
+            raise ValueError("short target readback")
+        digest.update(data)
+        length -= len(data)
+    return digest.hexdigest()
+
+
+def verify_signature(manifest, signature, key):
+    openssl = REPOSITORY["default_openssl"]()
+    subprocess.run([openssl, "dgst", "-sha256", "-verify", key, "-signature", signature, manifest],
+                   check=True, capture_output=True)
+
+
+def install(archive, manifest, signature, key, fixtures, identity, confirmation, compiler,
+            *, apply=False, readback=None):
+    # Verify and extract the authenticated archive before selecting any write target.
+    with tempfile.TemporaryDirectory() as raw:
+        work = Path(raw)
+        # Freeze the signed manifest bytes for the complete operation.
+        signed = work / "release.manifest.json"
+        signed.write_bytes(manifest.read_bytes())
+        verify_signature(signed, signature, key)
+        release = MANIFEST["verify"](archive, signed, "pi5", work)
+        image = work / release["disk"]
+        RECOVERY["AB"]["verify_acceptance"](image)
+        runpy.run_path(str(ROOT / "scripts/backup-v7.py"))["verify_image"](image, compiler)
+        expected = release["payloads"][release["disk"]]["sha256"]
+        size = image.stat().st_size
+        layout = RECOVERY["inventory"](image)
+        selected = choose(targets(fixtures), identity, size)
+        if selected["bus"] == "fixture" and any(os.path.samefile(selected["path"], p)
+                for p in (archive, manifest, signature, key)):
+            raise ValueError("target overlaps an input artifact")
+        report = {"target_id": identity, "target_bytes": selected["bytes"], "transport": selected["bus"],
+                  "image_bytes": size, "image_sha256": expected, "source": release["source"],
+                  "manifest_sha256": MANIFEST["sha"](signed), "layout": layout,
+                  "impact": "All existing partitions and data on the selected disk will be inaccessible after install.",
+                  "overwritten_bytes": size, "tail_bytes_untouched": selected["bytes"] - size,
+                  "status": "PREVIEW", "created_at": datetime.now(timezone.utc).isoformat()}
+        if not apply:
+            return report
+        if confirmation != identity or not selected["offline"] or selected["readonly"]:
+            raise ValueError("apply requires the exact confirmed ID and an offline writable disk")
+        if readback and readback.exists():
+            raise ValueError("readback destination already exists")
+        if choose(targets(fixtures), identity, size) != selected:
+            raise ValueError("target identity changed after preview")
+        with target_stream(selected, True) as target, image.open("rb") as source:
+            if choose(targets(fixtures), identity, size) != selected:
+                raise ValueError("target identity changed before write")
+            # A target can contain a stale GPT backup header at its end. Refuse
+            # GPT instead of altering bytes beyond the authenticated image.
+            target.seek(selected["bytes"] - 512)
+            if target.read(8) == b"EFI PART":
+                raise ValueError("existing GPT backup header; clear the dedicated disk separately")
+            target.seek(0)
+            while block := source.read(CHUNK):
+                if target.write(block) != len(block):
+                    raise OSError("short disk write")
+            target.flush()
+            os.fsync(target.fileno())
+            if hash_prefix(target, size) != expected:
+                raise ValueError("exact readback differs from signed image")
+            if readback:
+                target.seek(0)
+                remaining = size
+                with readback.open("xb") as capture:
+                    while remaining:
+                        block = target.read(min(CHUNK, remaining))
+                        if not block:
+                            raise ValueError("short readback capture")
+                        capture.write(block)
+                        remaining -= len(block)
+                if MANIFEST["sha"](readback) != expected:
+                    raise ValueError("saved capture differs from signed image")
+        report["status"] = "READBACK VERIFIED"
+        report["physical_boot"] = "PENDING"
+        return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("list", "preview", "apply"))
+    for name in ("archive", "manifest", "signature", "public-key", "host-compiler", "readback"):
+        parser.add_argument("--" + name, type=Path)
+    parser.add_argument("--fixture", action="append", type=Path, default=[])
+    parser.add_argument("--target-id")
+    parser.add_argument("--confirm-id")
+    parser.add_argument("--report", type=Path)
+    args = parser.parse_args()
+    try:
+        if args.report and args.report.exists():
+            raise ValueError("report destination already exists")
+        if args.mode == "list":
+            rows = targets(args.fixture)
+            result = [{k: str(v) if isinstance(v, Path) else v for k, v in row.items() if k != "file_key"}
+                      for row in rows]
+        else:
+            if not all((args.archive, args.manifest, args.signature, args.public_key, args.host_compiler)):
+                parser.error("archive, manifest, detached signature, trusted public key and host compiler are required")
+            result = install(args.archive, args.manifest, args.signature, args.public_key, args.fixture,
+                             args.target_id, args.confirm_id, args.host_compiler,
+                             apply=args.mode == "apply", readback=args.readback)
+        if args.report:
+            with args.report.open("x", encoding="utf-8") as stream:
+                json.dump(result, stream, indent=2)
+                stream.write("\n")
+        print(json.dumps(result, indent=2))
+    except (ValueError, OSError, KeyError, BadZipFile, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Pi installer: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

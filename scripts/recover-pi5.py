@@ -406,6 +406,59 @@ def rebuild(archive, boot_template, destination, compiler, data_mib):
     return manifest
 
 
+def factory_reset(source, archive, manifest, signature, public_key, backup_path, destination, compiler):
+    """Preserve an exact recoverable image and create a separate signed factory image."""
+    if backup_path.exists() or destination.exists() or backup_path.resolve() == destination.resolve():
+        raise ValueError("backup and reset destination must be different new files")
+    # A damaged installer journal can be the reason for a reset. Require a
+    # valid A/B partition layout, but preserve the diagnostic and all bytes.
+    try:
+        original = inventory(source)
+    except ValueError as error:
+        with open_image(source) as stream:
+            rows = AB["image_partitions"](stream, AB["BOOT_LAYOUT"])
+            original = {"inventory_error": str(error), "data": data_format(stream, rows[1][1])}
+    original_hash = sha_image(source)
+    installer = runpy.run_path(str(ROOT / "scripts/install-pi5.py"))
+    backups = runpy.run_path(str(ROOT / "scripts/backup-v7.py"))
+    with tempfile.TemporaryDirectory(dir=destination.parent) as raw:
+        work = Path(raw)
+        signed = work / "factory.manifest.json"
+        signed.write_bytes(manifest.read_bytes())
+        installer["verify_signature"](signed, signature, public_key)
+        factory = installer["MANIFEST"]["verify"](archive, signed, "pi5", work)
+        image = work / factory["disk"]
+        AB["verify_acceptance"](image)
+        backups["verify_image"](image, compiler)
+        # Publish a full verified backup before creating the reset artifact.
+        staged_backup = work / "original.zip"
+        restored = work / "restored.img"
+        backups["backup"](source, staged_backup, compiler)
+        backups["restore"](staged_backup, restored, compiler)
+        if sha_image(restored) != original_hash or sha_image(source) != original_hash:
+            raise ValueError("source changed or backup recovery differs")
+        # Copy through a staging file on the backup destination volume.
+        with tempfile.TemporaryDirectory(dir=backup_path.parent) as backup_work:
+            local = Path(backup_work) / "verified.zip"
+            shutil.copyfile(staged_backup, local)
+            if sha_image(local) != sha_image(staged_backup):
+                raise ValueError("backup copy failed verification")
+            publish(local, backup_path)
+        expected = factory["payloads"][factory["disk"]]["sha256"]
+        if sha_image(image) != expected:
+            raise ValueError("factory image changed")
+        publish(image, destination)
+    return {"status": "FACTORY IMAGE READY", "source_sha256": original_hash,
+            "source_inventory": original, "backup_sha256": sha_image(backup_path),
+            "reset_sha256": expected, "reset_inventory": inventory(destination),
+            "physical_reset": "PENDING"}
+
+
+def sha_image(path):
+    with open_image(path) as stream:
+        return sha(stream)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -435,6 +488,10 @@ def main():
         blank.add_argument(name, type=Path)
     blank.add_argument("--host-compiler", type=Path, required=True)
     blank.add_argument("--data-mib", type=int, required=True)
+    reset = commands.add_parser("factory-reset")
+    for name in ("source", "archive", "manifest", "signature", "public_key", "backup", "destination"):
+        reset.add_argument(name, type=Path)
+    reset.add_argument("--host-compiler", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.action == "inventory":
@@ -446,6 +503,9 @@ def main():
         elif args.action == "restore":
             result = (selected_restore(args.archive, args.template, args.destination, args.host_compiler, *args.select)
                       if args.select else restore(args.archive, args.template, args.destination, args.host_compiler))
+        elif args.action == "factory-reset":
+            result = factory_reset(args.source, args.archive, args.manifest, args.signature, args.public_key,
+                                   args.backup, args.destination, args.host_compiler)
         elif args.action == "grow":
             result = grow(args.source,args.destination,args.data_mib,args.host_compiler)
         else:

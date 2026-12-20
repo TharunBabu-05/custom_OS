@@ -369,6 +369,8 @@ def verify_package(target, archive, sidecar, output, compiler, checks, *, pi_tes
                         dest = output / "uart" / directory.name / log.name
                         dest.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(log, dest)
+            installer = runpy.run_path(str(ROOT / "scripts/test-pi5-installation.py"))
+            installer["rehearsal"](archive, sidecar, compiler, pi_test_kernel, output / "guided-installation")
             checks["Signed A/B recovery"] = "PASS"
         else:
             kernel = extracted / KERNELS[target]

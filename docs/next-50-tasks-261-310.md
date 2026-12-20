@@ -235,6 +235,20 @@ See [runtime and inventory operations](architecture-parity-and-guest-inventory.m
 | 309 | Run an extended physical daily-use acceptance and independent release replay. | Exercise the available Pi hardware, desktop, input, networking, applications, update and backup over a documented multi-hour workload. A second operator verifies usability and an independent machine validates package provenance and reproducibility. |
 | 310 | Publish the next OurOS release candidate, compatibility matrix and support handoff. | Generate installation, recovery, release notes, migration floor, SDK version, artifact hashes and capability evidence for all targets. Promote only when required CI, reproducibility, hardware and independent acceptance gates pass for that revision. |
 
+### Batch 62 implementation
+
+- 306. Signed guided installer validates the detached manifest with a trusted public key, verifies the A/B layout and OurFS volume, selects a stable disk identity, previews the impact, and verifies exact readback. The disposable-file test rejects duplicate selection, incorrect confirmation and invalid signatures, checks unrelated media, and boots the written image in QEMU.
+- 307. Two-version upgrade tooling prepares signed upgrade and failed-trial bundles for distinct kernel and source revisions. The evidence verifier checks the five ordered boots, authenticated account, network profile, persistent file hashes, application execution, commit and watchdog recovery. Physical execution is pending hardware.
+- 308. Factory reset verifies a full backup round-trip and creates a separate authenticated factory image. QEMU confirms the previous data is recoverable and the factory reset removes the fixture. Physical UART and HDMI recovery acceptance remains pending.
+- 309. Daily-use checklist and evidence review now require an independent operator, a minimum two-hour session and at least three distinct soak captures. Independent-host replay and physical daily use remain pending.
+- 310. Candidate handoff verifies all four release archives and SDK provenance and records matching acceptance results, hashes, migration floors and release notes. Preview promotion requires matching installation and real-version upgrade reports in addition to the existing gates.
+
+Local verification on 2026-12-20 passed all four packaged release acceptance runs (AArch64, RV64, x86_64 and Pi 5), including the guided installation/reset rehearsal in the Pi target, offline `fsck`, backup restore and signed A/B recovery. The consolidated candidate set and SDK provenance verified with source-input SHA-256 `2ee707b8e668214622ac2e4a7c0d32b8dea377212251e48855f89afc57b20a0c` (modified working tree based on `57f7550`). The distinct-version trial bundles were generated with a disposable qualification signing key, from previous kernel SHA-256 `0ff0e38ed0d8045e0e18d81c0c5ed17d9ff1c1b4d83ed77f04ded2b3e2cf9689` to candidate kernel SHA-256 `33513562003c07dc8c20ebca63e2cc2771b5e1f6ff3c7181ccf378acc89ff0e7`. The Pi archive replay also passed on the producing host; the promotion gate correctly rejected same-host replay and missing physical/hosted/independent evidence.
+
+Artifacts and acceptance reports are under `build/phase306-310-candidate/`, the consolidated handoff under `build/phase306-310-handoff/`, and the local replay and blocked promotion reports under `build/phase306-310-local-replay.json` and `build/phase306-310-promotion/`. The local trial fixture and daily-use kit are under `build/phase307-version-trial-fixture/` and `build/phase309-daily-kit/`.
+
+See [Pi 5 guided installation and acceptance](pi5-installation-and-acceptance.md) for commands and evidence requirements. Hardware was unavailable for this implementation batch. A clean committed build, hosted CI, reproducibility, physical acceptance and independent-host/operator qualification remain required before promotion.
+
 ## Delivery order and verification
 
 1. Complete 261–265 first. The CI baseline and local replay workflow should precede subsequent feature batches.

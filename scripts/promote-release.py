@@ -98,6 +98,8 @@ def markdown(report):
         lines += [f"- Pi 5 candidate archive SHA-256 `{report['candidate']['archive']['sha256']}`",
                   f"- Pi 5 candidate image SHA-256 `{report['candidate']['image']['sha256']}`",
                   f"- Independent daily use · {report['preview']['daily_use']}",
+                  f"- Version upgrade ? {report['preview']['version_upgrade']}",
+                  f"- Guided installation ? {report['preview']['installation']}",
                   "- Installation, physical checks and recovery · docs/pi5-release-handoff.md", ""]
     for name, row in report["targets"].items():
         lines += [f"## {name}", "", row["installation"], ""]
@@ -114,7 +116,7 @@ def markdown(report):
     return "\n".join(lines)
 
 
-def qualify_preview(report, ci, daily):
+def qualify_preview(report, ci, daily, upgrade=None, installation=None):
     errors = report["errors"]
     reproducible = {target: ci.get("targets", {}).get(target, {}).get("reproducibility", "PENDING")
                     for target in INSTALL}
@@ -128,10 +130,25 @@ def qualify_preview(report, ci, daily):
                 daily.get("release_manifest", {}).get("sha256") != report["manifest_sha256"] or
                 not daily.get("producer") or not daily.get("operator") or
                 daily["producer"].strip().casefold() == daily["operator"].strip().casefold() or
-                set(rows) != set(DAILY["CHECKS"]) or any(row.get("status") != "PASS" or
+                not isinstance(daily.get("duration_seconds"), int) or daily["duration_seconds"] < DAILY["MIN_DURATION_SECONDS"] or
+                set(rows) != set(DAILY["CHECKS"]) or len(rows.get("soak", {}).get("evidence", [])) < 3 or any(row.get("status") != "PASS" or
                     not row.get("notes") or not row.get("evidence") for row in rows.values())):
             errors.append("Preview daily use: exact candidate and complete independent observations required")
-    report["preview"] = {"daily_use": daily.get("verdict", "PENDING"), "reproducibility": reproducible}
+    if (not upgrade or upgrade.get("verdict") != "VERSION UPGRADE PASSED" or
+            upgrade.get("candidate") != report["candidate"] or
+            upgrade.get("release_manifest", {}).get("sha256") != report["manifest_sha256"] or
+            len(upgrade.get("boots", [])) != 5 or
+            upgrade.get("old", {}).get("source", {}).get("revision") == report["candidate"]["source"]["revision"]):
+        errors.append("Preview version upgrade: matching two-version physical upgrade and fallback required")
+    if (not installation or installation.get("status") != "READBACK VERIFIED" or
+            installation.get("transport") == "fixture" or
+            installation.get("image_sha256") != report["candidate"]["image"]["sha256"] or
+            installation.get("manifest_sha256") != report["manifest_sha256"] or
+            installation.get("source") != report["candidate"]["source"]):
+        errors.append("Preview installation: matching signed physical target readback required")
+    report["preview"] = {"daily_use": daily.get("verdict", "PENDING"), "reproducibility": reproducible,
+                         "version_upgrade": (upgrade or {}).get("verdict", "PENDING"),
+                         "installation": (installation or {}).get("status", "PENDING")}
     report["verdict"] = "BLOCKED" if errors else "PROMOTABLE"
 
 
@@ -145,6 +162,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--daily-use", type=Path, action="append", default=[])
+    parser.add_argument("--version-upgrade", type=Path, action="append", default=[])
+    parser.add_argument("--installation", type=Path, action="append", default=[])
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9a-f]{64}", args.producer_host_id):
         parser.error("provide the producer's replay host ID")
@@ -160,7 +179,9 @@ def main():
                           *reports, args.producer_host_id, errors)
         if args.preview:
             daily = evidence(args.daily_use, "DAILY USE", now, errors)
-            qualify_preview(report, reports[0], daily)
+            upgrade = evidence(args.version_upgrade, "VERSION UPGRADE", now, errors)
+            installation = evidence(args.installation, "INSTALLATION", now, errors)
+            qualify_preview(report, reports[0], daily, upgrade, installation)
         (args.output / "promotion.json").write_text(json.dumps(report, indent=2)+"\n", encoding="utf-8")
         (args.output / "handoff.md").write_text(markdown(report), encoding="utf-8")
     except (OSError, ValueError, TypeError, KeyError, AttributeError, BadZipFile) as error:

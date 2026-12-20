@@ -95,10 +95,10 @@ issue in the observation file. Preserve the artifact identity fields.
 ```powershell
 python scripts/daily-use-acceptance.py prepare $archive $manifest --producer producer-name --output build/daily-kit
 python scripts/daily-use-acceptance.py review $archive $manifest --producer producer-name --operator reviewer-name --observations build/daily-kit/observations.json --output build/daily-report
-python scripts/promote-release.py $archive $manifest --preview --ci $ciReport --physical $physicalReport --replay $replayReport --daily-use build/daily-report/daily-use.json --producer-host-id $producerHostId --output build/preview-verdict
+python scripts/promote-release.py $archive $manifest --preview --ci $ciReport --physical $physicalReport --replay $replayReport --daily-use build/daily-report/daily-use.json --version-upgrade build/version-upgrade.json --installation build/installation.json --producer-host-id $producerHostId --output build/preview-verdict
 ```
 
 The generated handoff contains the verified archive and image SHA-256
 values and the verdict for that exact candidate. Preview promotion
 requires the task 211 evidence, reproducible target builds, and complete
-daily-use observations from the second operator.
+daily-use observations from the second operator, an explicit signed installation readback, and a distinct-version upgrade with watchdog fallback. See [guided installation and acceptance](pi5-installation-and-acceptance.md).

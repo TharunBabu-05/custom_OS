@@ -120,3 +120,7 @@ including a 128 MiB sparse file. Rebuilding took 8.77 seconds on the local
 Windows host and the rebuild through guest verification took 17.19 seconds.
 These timings cover scratch images and QEMU. Physical Pi acceptance remains
 pending.
+
+## Factory reset
+
+The guided reset procedure is documented in [Pi 5 installation and acceptance](pi5-installation-and-acceptance.md#308--recovery-and-factory-reset). It validates an exact backup round-trip before producing a new factory image from an authenticated release archive. The original offline copy remains available for repair or data recovery.
