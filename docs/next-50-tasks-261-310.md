@@ -191,6 +191,16 @@ Hosted CI and physical qualification remain open for this revision.
 | 299 | Implement secure entropy health and key-store lifecycle diagnostics. | Exercise seeded and failed entropy sources, verify bounded refusal when entropy is unavailable, and test key creation, use, explicit removal and crash cleanup without exposing secrets in support logs. |
 | 300 | Extend user-space security regression and parser fuzzing to package, filesystem and network interfaces. | Run seeded mutation corpora and sanitizer builds, retain crashing inputs for deterministic replay, and demonstrate that malformed data cannot escape the intended privilege boundary, leak handles or corrupt unrelated state. |
 
+### Batch 60 implementation and verification
+
+- 296. Signed `sandbox.bin` package members configure private service roots, PID and IPC namespaces, intersected capability masks, and an optional fixed IPv4 TCP destination/port/interface. The QEMU fixture runs two independently signed policies with denied file access, network destinations, wrong-interface access, process creation and absent inherited descriptors. UDP, IPv6 and listeners are denied for this initial profile.
+- 297. Monitor password changes, account disable/enable and revocation reuse the persistent account database. The QEMU fixture checks old/new credentials, active service revocation, disabled login, recovery after an injected password-write failure, and the durable audit chain.
+- 298. Signed target-specific freshness records bind catalog bytes to a sequence and UTC validity bounds. The protected high-water mark is persisted before publication. A QEMU cut at that boundary rejects the stale cached catalog and allows the same authenticated update to complete on reboot. Key rotation uses the existing dual-signed transition. Explicit administrator offline imports remain supported.
+- 299. Entropy and key-store counters expose lifecycle totals without key material. Native RNG200 tests exercised seeded samples, timeouts, repetition and 584 injected I/O failures. QEMU tests exercise key generation, use, revocation, fault cleanup, and refused generation with absent or repeating entropy.
+- 300. A seeded corpus exercises 4,800 package metadata, tar archive and DNS mutations under GCC and Clang address/undefined-behavior sanitizers. The harness retains the failing input for replay and CI uploads it with sanitizer diagnostics. QEMU tests cover privilege checks and data integrity after interrupted security updates.
+
+See [security administration](security-administration.md) for commands, policy limits and replay instructions. Hosted CI qualification remains open.
+
 ## Batch 61 · Cross-architecture and virtualization
 
 | ID | Implementation task | Acceptance |

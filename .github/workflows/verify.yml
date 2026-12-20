@@ -405,6 +405,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-security.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-security-phase300.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-toolchain-qemu.py --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-native-tools.py --image $image
@@ -462,6 +464,7 @@ jobs:
             build/ci-timing/**/*.log
             build/qemu_virt/*.log
             build/handoff-test/*.log
+            build/security-phase300/*.log
             build/handoff-test/peripherals/**/*.log
             build/handoff-test/distributed-*.log
             build/handoff-test/worker-io*.log
@@ -620,6 +623,7 @@ jobs:
           path: |
             build/clang/ci-logs/*.log
             build/tls-live-test-*/server*.log
+            build/security-corpus/last-input-*.bin
           if-no-files-found: ignore
 
   release-target:

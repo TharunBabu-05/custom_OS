@@ -10,6 +10,19 @@ static bool tested;
 static bool test_pass;
 #endif
 static uint32_t be32(const unsigned char *p) { return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3]; }
+static uint64_t entropy_requests,entropy_bytes,entropy_failures;
+static enum block_result entropy_last=BLOCK_NOT_READY;
+static enum block_result entropy_result(enum block_result result,size_t n)
+{
+    ++entropy_requests;entropy_last=result;
+    if (result==BLOCK_OK) { entropy_bytes+=n; }
+    else { ++entropy_failures; }
+    return result;
+}
+struct platform_entropy_health platform_rng_health(void)
+{
+    return (struct platform_entropy_health){entropy_requests,entropy_bytes,entropy_failures,entropy_last};
+}
 static bool bytes(const unsigned char *p,uint32_t n,const char *s)
 { uint32_t i=0;while (s[i]) { if (i>=n || p[i]!=(unsigned char)s[i]) { return false; }++i; }return i<n && !p[i]; }
 bool pi5_rng200_description(const void *dt,size_t available,uint64_t *address)
@@ -35,7 +48,7 @@ static bool write_reg(void *ctx,unsigned at,uint32_t v)
     __asm__ volatile("dmb sy" ::: "memory");*(volatile uint32_t *)(base+at)=v;__asm__ volatile("dsb sy" ::: "memory");return true;
 }
 static uint64_t ticks(void *ctx) { (void)ctx;return timer_ticks(); }
-enum block_result platform_random_bytes(void *out,size_t n) { return rng200_bytes(&source,out,n); }
+enum block_result platform_random_bytes(void *out,size_t n) { return entropy_result(rng200_bytes(&source,out,n),n); }
 bool platform_rng_prepare(uintptr_t dtb)
 {
     if (!tested) {
@@ -65,7 +78,7 @@ void platform_rng_test(uintptr_t dtb)
 #elif defined(OUROS_VIRTIO_RNG)
 #include "virtio_rng.h"
 bool platform_rng_prepare(uintptr_t dtb) { (void)dtb;return virtio_rng_ready(); }
-enum block_result platform_random_bytes(void *out,size_t n) { return virtio_rng_read(out,n); }
+enum block_result platform_random_bytes(void *out,size_t n) { return entropy_result(virtio_rng_read(out,n),n); }
 void platform_rng_test(uintptr_t dtb)
 {
     (void)dtb;unsigned char sample[32];
@@ -76,6 +89,6 @@ void platform_rng_test(uintptr_t dtb)
 #else
 bool platform_rng_prepare(uintptr_t dtb) { (void)dtb;return false; }
 enum block_result platform_random_bytes(void *out,size_t n)
-{ if (out && n<=256) { crypto_wipe(out,n); }return BLOCK_NOT_READY; }
+{ if (out && n<=256) { crypto_wipe(out,n); }return entropy_result(BLOCK_NOT_READY,n); }
 void platform_rng_test(uintptr_t dtb) { (void)dtb;console_write("No platform RNG available.\n"); }
 #endif

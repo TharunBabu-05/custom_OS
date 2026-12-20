@@ -168,6 +168,9 @@ struct process_namespaces {
     unsigned depth;
     uint64_t mount,network,ipc;
     char root[RAMFS_PATH_MAX];
+    bool signed_sandbox;
+    uint8_t sandbox_peer[4],sandbox_interface;
+    uint16_t sandbox_port;
 };
 
 struct resource_group {
@@ -304,10 +307,14 @@ struct supervised_service {
     unsigned roll_port,roll_state;
     unsigned retries_left,retry_limit,permissions,uid,gid,page_limit,bind_port;
     struct tcp_binding binding;
+    char sandbox_root[96];
+    uint8_t sandbox_peer[4],sandbox_interface;
+    uint16_t sandbox_port;
     bool enabled,cleanup_failed,dependency_wait;
 };
 int64_t proc_service_listen(struct process *,uint64_t owner,unsigned port,bool v6,unsigned connections,unsigned bytes);
 const struct tcp_binding *proc_service_binding(const struct process *);
+bool proc_sandbox_tcp(const struct process *,const struct uos_tcp_peer *);
 
 enum { ASID_LIMIT=UINT8_MAX,
        PROCESS_CONTEXT_PAGES=(sizeof(struct process)+PAGE_SIZE-1)/PAGE_SIZE,

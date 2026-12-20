@@ -27,6 +27,7 @@ static int64_t udp_call(struct process *p,struct exception_frame *f)
 {
     uint64_t a=f->x[0],b=f->x[1],c=f->x[2],timeout=f->x[3];
     if (f->x[8]==UOS_SYS_UDP_OPEN) {
+        if (p->namespaces.signed_sandbox) { return UOS_EACCES; }
         struct uos_udp_peer endpoint;
         if (!proc_user_range(p,a,sizeof(endpoint),false)) { return UOS_EFAULT; }
         proc_user_copy(p,a,&endpoint,sizeof(endpoint),false);
@@ -65,7 +66,9 @@ static int64_t tcp_call(struct process *p,struct exception_frame *f)
     if (call==UOS_SYS_TCP_OPEN) {
         struct uos_tcp_peer peer;
         if (!proc_user_range(p,handle,sizeof(peer),false)) { return UOS_EFAULT; }
-        proc_user_copy(p,handle,&peer,sizeof(peer),false);return tcp_open(p->owner,&peer,proc_ticks_ms(timer_ticks(),timer_frequency()));
+        proc_user_copy(p,handle,&peer,sizeof(peer),false);
+        if (!proc_sandbox_tcp(p,&peer)) { return UOS_EACCES; }
+        return tcp_open(p->owner,&peer,proc_ticks_ms(timer_ticks(),timer_frequency()));
     }
     if (call==UOS_SYS_TCP_CLOSE) {
         uint64_t now=proc_ticks_ms(timer_ticks(),timer_frequency());
@@ -157,6 +160,7 @@ int64_t syscall_net(struct process *p,struct exception_frame *f)
     switch (f->x[8]) {
     case UOS_SYS_CAPTURE:return capture_call(p,a,b,c);
     case UOS_SYS_IPV6_SOCKET: {
+        if (p->namespaces.signed_sandbox) { return UOS_EACCES; }
         struct uos_ipv6_peer peer;
         if (a>UOS_IPV6_UDP_OPEN) { return UOS_ERROR; }
         if (!proc_user_range(p,b,sizeof(peer),false)) { return UOS_EFAULT; }

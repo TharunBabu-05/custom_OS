@@ -165,6 +165,27 @@ static void check_sdk_caps(void)
     assert(!sdk_abi_parse("sdk_version=0\nsyscall_abi=1\narch=aarch64\nfeatures=native\n",55,&info));
 }
 
+static void check_security_formats(void)
+{
+    const char short_path[3]={'/','x','.'};
+    assert(!package_discovery_path_valid(short_path,sizeof(short_path)));
+    unsigned char sandbox[PACKAGE_SANDBOX_BYTES]={0};
+    memcpy(sandbox,PACKAGE_SANDBOX_MAGIC,8);
+    sandbox[8]=3;memcpy(sandbox+12,"/data/home/test",15);
+    sandbox[108]=10;sandbox[111]=2;sandbox[112]=80;
+    assert(package_sandbox_valid(sandbox,sizeof(sandbox)));
+    sandbox[114]=2;assert(!package_sandbox_valid(sandbox,sizeof(sandbox)));sandbox[114]=0;
+    sandbox[8]=16;assert(!package_sandbox_valid(sandbox,sizeof(sandbox)));
+    unsigned char fresh[PACKAGE_FRESH_BYTES]={0};
+    memcpy(fresh,PACKAGE_FRESH_MAGIC,8);fresh[8]=PACKAGE_ARCH_AARCH64;
+    fresh[16]=1;fresh[24]=100;fresh[32]=200;fresh[40]=160;
+    assert(package_fresh_valid(fresh,sizeof(fresh),PACKAGE_ARCH_AARCH64,100));
+    assert(!package_fresh_valid(fresh,sizeof(fresh),PACKAGE_ARCH_AARCH64,99));
+    assert(!package_fresh_valid(fresh,sizeof(fresh),PACKAGE_ARCH_AARCH64,200));
+    assert(!package_fresh_valid(fresh,sizeof(fresh),PACKAGE_ARCH_RISCV64,150));
+    fresh[44]=1;assert(!package_fresh_valid(fresh,sizeof(fresh),PACKAGE_ARCH_AARCH64,150));
+}
+
 int main(void)
 {
     check_arch_helpers();
@@ -172,6 +193,7 @@ int main(void)
     check_discovery_select();
     check_rotation_and_release();
     check_sdk_caps();
+    check_security_formats();
     puts("PASS: multi-arch package format, discovery selection, signer rotation and release validation verified.");
     return 0;
 }

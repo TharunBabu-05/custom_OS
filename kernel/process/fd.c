@@ -728,6 +728,7 @@ static int64_t numbered_object_open(struct process *p,uint64_t operation,uint64_
         if (arg>=UOS_NUMBERED_FD_MAX || p->numbered[arg].kind!=FD_LOCAL) { return UOS_EBADF; }
         return numbered_install(p,slot,FD_LOCAL,local_socket_accept(p->numbered[arg].token),0);
     case UOS_NFD_UDP_OPEN: {
+        if (p->namespaces.signed_sandbox) { return UOS_EACCES; }
         struct uos_udp_peer peer;
         if (!proc_user_range(p,arg,sizeof(peer),false)) { return UOS_EFAULT; }
         proc_user_copy(p,arg,&peer,sizeof(peer),false);
@@ -737,6 +738,7 @@ static int64_t numbered_object_open(struct process *p,uint64_t operation,uint64_
         struct uos_tcp_peer peer;
         if (!proc_user_range(p,arg,sizeof(peer),false)) { return UOS_EFAULT; }
         proc_user_copy(p,arg,&peer,sizeof(peer),false);
+        if (!proc_sandbox_tcp(p,&peer)) { return UOS_EACCES; }
         return numbered_install_object(p,slot,FD_TCP,tcp_open(owner,&peer,proc_ticks_ms(timer_ticks(),timer_frequency())),owner);
     }
     case UOS_NFD_TCP_LISTEN:

@@ -11,4 +11,5 @@ bool accounts_home(unsigned uid,unsigned gid,char *path);
 bool accounts_command(const char *);
 bool accounts_empty(void);
 bool accounts_name_valid(const char *);
+bool accounts_uid_enabled(unsigned uid);
 #endif

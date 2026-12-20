@@ -53,6 +53,9 @@ struct process_service_limits {
     unsigned interval_seconds,budget_seconds;
     bool custom_retries;
     struct tcp_binding binding;
+    char sandbox_root[96];
+    uint8_t sandbox_peer[4],sandbox_interface;
+    uint16_t sandbox_port;
 };
 bool process_service_start_limited(const struct app_args *args,const char *name,const char *dependency,
                                    const struct process_service_limits *limits);
@@ -70,6 +73,7 @@ void process_service_matrix(void);
 struct service_summary { unsigned configured,active,failed,scheduled,restricted; };
 struct service_summary process_service_summary(void);
 bool process_service_uses_path(const char *path);
+unsigned process_revoke_uid(unsigned uid);
 void process_service_step(void);
 bool process_test(void);
 bool process_hv_access(uint64_t owner);

@@ -20,6 +20,7 @@ struct key {
 static struct key keys[KEYS];
 static struct aes256_xts disk_key;
 static uint64_t serial;
+static uint64_t generated,imported,removed,cleanup,entropy_denied;
 
 static bool good_name(const char *s)
 {
@@ -115,13 +116,14 @@ int64_t keyring_add(struct key_identity who,const struct uos_key_spec *spec,bool
     }
     if (!slot || charged>=UID_KEYS || serial==INT64_MAX) { return UOS_ENOSPC; }
     if (generate) {
-        if (!random_key(slot->secret,scalar)) { return UOS_EAGAIN; }
+        if (!random_key(slot->secret,scalar)) { ++entropy_denied;return UOS_EAGAIN; }
     } else {
         if (scalar && !p256_scalar_valid(spec->secret)) { return UOS_ERROR; }
         memcpy(slot->secret,spec->secret,sizeof(slot->secret));
     }
     memcpy(slot->name,spec->name,sizeof(slot->name));
     slot->type=spec->type;slot->owner=owner;slot->uid=who.uid;slot->id=++serial;
+    if (generate) { ++generated; } else { ++imported; }
     return (int64_t)slot->id;
 }
 
@@ -140,6 +142,7 @@ int64_t keyring_sign(struct key_identity who,uint64_t id,const unsigned char has
     unsigned char nonce[32];
     size_t bytes=0;
     if (random_key(nonce,true)) { bytes=ecdsa_p256_sign(key->secret,nonce,hash,der); }
+    else { ++entropy_denied; }
     crypto_wipe(nonce,sizeof(nonce));
     return bytes?(int64_t)bytes:UOS_EAGAIN;
 }
@@ -156,15 +159,23 @@ int64_t keyring_revoke(struct key_identity who,uint64_t id)
 {
     struct key *key=lookup(who,id);
     if (!key) { return UOS_ENOENT; }
-    crypto_wipe(key,sizeof(*key));return 0;
+    crypto_wipe(key,sizeof(*key));++removed;return 0;
 }
 
 void keyring_drop(uint64_t owner)
 {
     if (owner) {
         for (unsigned i=0;i<KEYS;++i) {
-            if (keys[i].owner==owner) { crypto_wipe(&keys[i],sizeof(keys[i])); }
+            if (keys[i].owner==owner) { crypto_wipe(&keys[i],sizeof(keys[i]));++cleanup; }
         }
+    }
+}
+
+void keyring_drop_uid(unsigned uid)
+{
+    if (!uid) { return; }
+    for (unsigned i=0;i<KEYS;++i) {
+        if (keys[i].id && keys[i].uid==uid) { crypto_wipe(&keys[i],sizeof(keys[i]));++cleanup; }
     }
 }
 
@@ -173,6 +184,23 @@ void keyring_disk_clear(void) { crypto_wipe(&disk_key,sizeof(disk_key)); }
 
 bool keyring_command(const char *line)
 {
+    if (equal(line,"keyinfo")) {
+        unsigned live=0,private=0;
+        for (unsigned i=0;i<KEYS;++i) { if (keys[i].id) { ++live;private+=keys[i].owner!=0; } }
+        console_write("Keyring live=");console_u64(live);console_write(" process=");console_u64(private);
+        console_write(" created=");console_u64(generated);console_write(" imported=");console_u64(imported);
+        console_write(" revoked=");console_u64(removed);console_write(" cleaned=");console_u64(cleanup);
+        console_write(" entropy_denials=");console_u64(entropy_denied);console_write("\n");return true;
+    }
+    const char *forget="keyforget ",*arg=line;
+    while (*forget && *forget==*arg) { ++forget;++arg; }
+    if (!*forget) {
+        char name[UOS_KEY_NAME]={0};unsigned n=0;
+        while (n<sizeof(name) && arg[n]) { name[n]=arg[n];++n; }
+        int64_t id=keyring_find((struct key_identity){0},name);
+        console_write(id>0 && !keyring_revoke((struct key_identity){0},(uint64_t)id) ?
+            "Key revoked.\n" : "Key revoke refused.\n");return true;
+    }
     const char *prefix="keyload";
     unsigned i=0;
     while (prefix[i] && prefix[i]==line[i]) { ++i; }

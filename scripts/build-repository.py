@@ -174,6 +174,32 @@ def build_rotation(old_key, new_key, sequence, retire, executable):
             hashlib.sha256(old_pub).hexdigest(),
             hashlib.sha256(new_pub).hexdigest())
 
+def build_freshness(catalog, arch, sequence, not_before, expires, key, executable):
+    payload = catalog.read_bytes()
+    target = parse_arch(arch)
+    if not target or not 1 <= sequence < 2**64 or not 0 < not_before < expires < 2**64:
+        raise ValueError("Fresh metadata requires a target, positive sequence and ordered UTC validity")
+    if not 144 <= len(payload) <= 65536:
+        raise ValueError("Catalog size out of range")
+    public = public_key_xy(key, executable)
+    body = struct.pack("<8sB7xQQQII", b"OUROSFR1", target, sequence, not_before, expires, len(payload), 0)
+    body += hashlib.sha256(payload).digest() + public
+    signature = compact_signature(openssl(executable, ["dgst", "-sha256", "-sign", str(key)], body))
+    return body + signature, hashlib.sha256(public).hexdigest()
+
+def build_sandbox(root, mask, address, port, interface):
+    import ipaddress
+    if not root.startswith("/data/") or not 6 < len(root) < 96:
+        raise ValueError("Sandbox root must be a canonical directory below /data")
+    if not re.fullmatch(r"/[A-Za-z0-9._/-]+", root) or "//" in root or ".." in root or root.endswith("/"):
+        raise ValueError("Invalid sandbox root")
+    if not 0 <= mask <= 15 or not 0 <= port <= 65535 or interface not in (0, 1):
+        raise ValueError("Invalid sandbox policy")
+    peer = ipaddress.IPv4Address(address).packed
+    if (not port and (any(peer) or interface)) or (port and (not mask & 2 or not peer[0] or peer[0]>=224)):
+        raise ValueError("Invalid sandbox network endpoint")
+    return struct.pack("<8sI96s4sHBB", b"OUROSSB1", mask, root.encode("ascii"), peer, port, interface, 0)
+
 
 def valid_release_path(path):
     if not isinstance(path, str) or not path or path.startswith("/") or path.endswith("/") or "\\" in path or ".." in path:
@@ -225,7 +251,7 @@ def default_openssl():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path)
-    parser.add_argument("--key", type=Path, required=True)
+    parser.add_argument("--key", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--v2", action="store_true")
     parser.add_argument("--discovery-out", type=Path)
@@ -238,11 +264,30 @@ def main():
     parser.add_argument("--release-out", type=Path)
     parser.add_argument("--release-arch", default="aarch64")
     parser.add_argument("--release-file", action="append", default=[])
+    parser.add_argument("--fresh-out", type=Path)
+    parser.add_argument("--fresh-catalog", type=Path)
+    parser.add_argument("--fresh-arch", default="aarch64")
+    parser.add_argument("--not-before", type=int)
+    parser.add_argument("--expires", type=int)
+    parser.add_argument("--sandbox-out", type=Path)
+    parser.add_argument("--sandbox-root")
+    parser.add_argument("--sandbox-mask", type=int, default=0)
+    parser.add_argument("--sandbox-peer", default="0.0.0.0")
+    parser.add_argument("--sandbox-port", type=int, default=0)
+    parser.add_argument("--sandbox-interface", type=int, default=0)
     parser.add_argument("--openssl", default=default_openssl())
     args = parser.parse_args()
     try:
-        if not args.manifest and not args.discovery_out and not args.rotate_out and not args.release_out:
+        if not args.manifest and not args.discovery_out and not args.rotate_out and not args.release_out and not args.fresh_out and not args.sandbox_out:
             raise ValueError("Provide --manifest, --discovery-out, --rotate-out, or --release-out")
+        if (args.manifest or args.discovery_out or args.rotate_out or args.release_out or args.fresh_out) and not args.key:
+            raise ValueError("Signed output requires --key")
+        if args.sandbox_out:
+            if not args.sandbox_root:
+                raise ValueError("Sandbox policy requires --sandbox-root")
+            with args.sandbox_out.open("xb") as out:
+                out.write(build_sandbox(args.sandbox_root,args.sandbox_mask,args.sandbox_peer,args.sandbox_port,args.sandbox_interface))
+            print(f"Sandbox policy {args.sandbox_out}; include it as sandbox.bin in the signed repository")
         if args.manifest:
             if not args.output:
                 raise ValueError("--output is required with --manifest")
@@ -279,6 +324,14 @@ def main():
                 rel_file.write(rel)
             print(f"pkgtrust {pin}")
             print(f"Signed release {args.release_out} ({len(rel)} bytes)")
+        if args.fresh_out:
+            catalog = args.fresh_catalog or args.output
+            if not catalog or args.not_before is None or args.expires is None:
+                raise ValueError("Fresh metadata requires a catalog and UTC validity bounds")
+            metadata, pin = build_freshness(catalog, args.fresh_arch, args.seq, args.not_before, args.expires, args.key, args.openssl)
+            with args.fresh_out.open("xb") as out:
+                out.write(metadata)
+            print(f"Signed freshness metadata {args.fresh_out} ({len(metadata)} bytes); pin {pin}")
     except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Repository build failed: {error}\n")
 

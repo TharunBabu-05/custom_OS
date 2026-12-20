@@ -651,6 +651,12 @@ static void command(const char *line)
     if (equal(line,"cryptotest")) { console_write(crypto_selftest() ? "PASS: HMAC-SHA256 and HKDF-SHA256 published known-answer tests.\n" : "FAIL: crypto known-answer tests; do not use authentication primitives.\n");return; }
     if (equal(line,"keytest")) { console_write(wpa_keys_selftest() ? "PASS: AES-128, CMAC, key unwrap, SAE PTK, offline M2/M4, key-data and M3-retry known-answer tests.\n" : "FAIL: WPA key primitives; live handshake unavailable.\n");console_write("Public fixtures only; no key installation or EAPOL transmission.\n");return; }
     if (equal(line,"rngtest")) { platform_rng_test(firmware_dtb);return; }
+    if (equal(line,"rnghealth")) {
+        struct platform_entropy_health health=platform_rng_health();
+        console_write("Entropy requests=");console_u64(health.requests);
+        console_write(" bytes=");console_u64(health.bytes);console_write(" failures=");console_u64(health.failures);
+        console_write(" last=");console_write(block_error(health.last));console_write("\n");return;
+    }
     if (equal(line,"help")) {
         console_write("help info uartinfo cpuinfo meminfo uptime echo <text> clear reboot poweroff halt fault\n");
         console_write("crash on | crash off | crashsave | crashinfo (persisted fault summary)\n");
@@ -694,6 +700,7 @@ static void command(const char *line)
         console_write("gpioinfo <0..27> | gpiotest <0..27> | gpiopull <0..27> | gpioloop\n");
         console_write("utc | utc set <YYYY-MM-DDTHH:MM:SSZ> | utc clear\n");
         console_write("ntpdate IPv4 [PORT] | accountadd NAME UID GID CAPABILITY_MASK\n");
+        console_write("accountpasswd|accountdisable|accountenable|accountrevoke NAME\n");
         console_write("accounthome NAME (provision or verify a private OurFS v7 home)\n");
         console_write("trustlist trustadd <SHA-256> trustcheck <SHA-256> <from UTC> <to UTC> trustclear\n");
         console_write("trustbundle <absolute path> <SHA-256>\n");
@@ -747,7 +754,7 @@ static void command(const char *line)
         console_write("datatrim [block] | snapshotinfo [path] | snapshotdetach <path> | snapshotreclaim | dataquota <path> [inodes blocks]\n");
         console_write("datahistory /data/PATH | datarecover /data/OLD /data/NEW (v5)\n");
         console_write("heapinfo heaptest heapvmtest heapalloc <bytes> heapfree <slot>\n");
-        console_write("cryptotest (published vectors) rngtest (manual hardware source, no sample output)\n");
+        console_write("cryptotest (published vectors) rngtest rnghealth keyinfo keyforget NAME\n");
         console_write("keytest (offline AES/CMAC/unwrap/PTK/M2/M4/key-data/M3-retry vectors; no radio)\n");
         console_write("nettest (offline DHCP/ARP/ICMP/DNS fixtures) wifidhcp <SSID> (DHCP test) wifiping <SSID> (gateway test) netinfo\n");
         console_write("wificonnect <SSID> (foreground network console; ping IPv4/hostname, nslookup, netinfo, disconnect)\n");

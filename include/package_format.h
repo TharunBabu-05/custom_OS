@@ -11,6 +11,10 @@ enum { PACKAGE_NAME_BYTES=17,PACKAGE_VERSION_BYTES=16,PACKAGE_PATH_BYTES=24,
 #define PACKAGE_MAGIC_V2 "OUROSRP2"
 #define PACKAGE_INDEX_MAGIC "OUROSIX1"
 #define PACKAGE_INDEX_V2_MAGIC "OUROSIX2"
+#define PACKAGE_SANDBOX_MAGIC "OUROSSB1"
+enum { PACKAGE_SANDBOX_BYTES=116,PACKAGE_SANDBOX_ROOT=96 };
+#define PACKAGE_FRESH_MAGIC "OUROSFR1"
+enum { PACKAGE_FRESH_BODY=144,PACKAGE_FRESH_BYTES=208 };
 enum { PACKAGE_INDEX_LENGTH=8,PACKAGE_INDEX_DIGEST=16,PACKAGE_INDEX_KEY=48,
        PACKAGE_INDEX_HEADER=112,PACKAGE_INDEX_BYTES=176 };
 enum { PACKAGE_DISCOVERY_MAX=8,PACKAGE_DISCOVERY_PATH=56,PACKAGE_DISCOVERY_KEY=16,
@@ -83,7 +87,7 @@ static inline bool package_discovery_path_valid(const char *path,size_t cap)
         bool ok=(c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') ||
             c=='/' || c=='.' || c=='-' || c=='_';
         if (!ok || (c=='/' && n && path[n-1]=='/') ||
-            (c=='.' && path[n+1]=='.')) { return false; }
+            (c=='.' && (n+1>=cap || path[n+1]=='.'))) { return false; }
         ++n;
     }
     return n>=2 && n<cap && path[n-1]!='/';
@@ -96,6 +100,38 @@ static inline void package_put_u32_le(unsigned char *p,uint32_t v)
 {
     p[0]=(unsigned char)v;p[1]=(unsigned char)(v>>8);
     p[2]=(unsigned char)(v>>16);p[3]=(unsigned char)(v>>24);
+}
+
+static inline uint64_t package_u64_le(const unsigned char *p)
+{ return (uint64_t)package_u32_le(p)|((uint64_t)package_u32_le(p+4)<<32); }
+
+static inline bool package_fresh_valid(const unsigned char *raw,size_t bytes,unsigned arch,uint64_t now)
+{
+    if (!raw || bytes!=PACKAGE_FRESH_BYTES || !arch || arch>PACKAGE_ARCH_MAX) { return false; }
+    for (unsigned i=0;i<8;++i) { if (raw[i]!=(unsigned char)PACKAGE_FRESH_MAGIC[i]) { return false; } }
+    if (raw[8]!=arch || !package_u64_le(raw+16)) { return false; }
+    for (unsigned i=9;i<16;++i) { if (raw[i]) { return false; } }
+    uint64_t first=package_u64_le(raw+24),last=package_u64_le(raw+32);
+    uint32_t size=package_u32_le(raw+40);
+    return first && first<=now && now<last && size>=PACKAGE_HEADER_BYTES+PACKAGE_SIGNATURE_BYTES &&
+        size<=PACKAGE_CATALOG_MAX && !package_u32_le(raw+44);
+}
+
+/* Signed as a regular package member; all padding and reserved bytes must be zero. */
+static inline bool package_sandbox_valid(const unsigned char *raw,size_t bytes)
+{
+    if (!raw || bytes!=PACKAGE_SANDBOX_BYTES) { return false; }
+    for (unsigned i=0;i<8;++i) { if (raw[i]!=(unsigned char)PACKAGE_SANDBOX_MAGIC[i]) { return false; } }
+    unsigned mask=package_u32_le(raw+8);
+    unsigned port=(unsigned)raw[112]|(unsigned)raw[113]<<8;
+    if (mask>15 || raw[114]>1 || raw[115] || (!port && (raw[108] || raw[109] || raw[110] || raw[111] || raw[114])) ||
+        (port && (!(mask&2) || !raw[108] || raw[108]>=224))) { return false; }
+    const char *root=(const char *)raw+12;
+    if (!package_discovery_path_valid(root,PACKAGE_SANDBOX_ROOT) ||
+        root[0]!='/' || root[1]!='d' || root[2]!='a' || root[3]!='t' || root[4]!='a' || root[5]!='/') { return false; }
+    unsigned end=0;while (root[end]) { ++end; }
+    for (++end;end<PACKAGE_SANDBOX_ROOT;++end) { if (root[end]) { return false; } }
+    return true;
 }
 
 static inline bool package_discovery_row_valid(const unsigned char *row,unsigned *arch_out,

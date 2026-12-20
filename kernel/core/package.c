@@ -55,6 +55,7 @@ static struct {
 } last_plan;
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 static unsigned install_cut;
+static bool freshness_cut;
 #endif
 static bool package_checkpoint(unsigned boundary)
 {
@@ -230,7 +231,35 @@ static enum fs_result save_trust_store(void)
     if (result==FS_OK) { trust_loaded=true;trust_persisted=true; }
     return result;
 }
-static enum fs_result verify_index(const char *path,const unsigned char *body,uint32_t bytes)
+struct fresh_record { char magic[8];uint64_t sequence,expires;unsigned char metadata[32],catalog[32]; };
+static const char fresh_path[]="/data/.pkg/freshness";
+static enum fs_result read_fresh(struct fresh_record *current)
+{
+    if (!vfs_data_mounted()) { *current=(struct fresh_record){0};return FS_OK; }
+    size_t got=0;uint32_t size;
+    vfs_package_edit(true);
+    enum fs_result r=vfs_file_size(fresh_path,&size);
+    if (r==FS_OK) { r=vfs_read(fresh_path,0,current,sizeof(*current),&got); }
+    vfs_package_edit(false);
+    if (r==FS_NOT_FOUND) { *current=(struct fresh_record){0};return FS_OK; }
+    if (r==FS_OK && (got!=sizeof(*current) || size!=sizeof(*current) ||
+        !crypto_equal(current->magic,"OUROSFRS",8) || !current->sequence || !current->expires)) { return FS_CORRUPT; }
+    return r;
+}
+static enum fs_result save_fresh(const struct fresh_record *record)
+{
+    enum fs_result r=data_writable_volume(NULL);
+    if (r!=FS_OK) { return r; }
+    vfs_package_edit(true);
+    r=vfs_mkdir(root);
+    if (r==FS_OK || r==FS_EXISTS) {
+        set_private_mode(root,0700);
+        r=vfs_write(fresh_path,record,sizeof(*record));
+        if (r==FS_OK) { set_private_mode(fresh_path,0600);r=vfs_data_sync(); }
+    }
+    vfs_package_edit(false);return r;
+}
+static enum fs_result verify_index(const char *path,const unsigned char *body,uint32_t bytes,struct fresh_record *next)
 {
     unsigned char index[PACKAGE_DISCOVERY_BYTES_MAX],hash[32];
     uint32_t size;
@@ -245,6 +274,23 @@ static enum fs_result verify_index(const char *path,const unsigned char *body,ui
     if (result!=FS_OK) { return result; }
     if (read!=size) { return FS_IO; }
     digest(body,bytes,hash);
+    struct fresh_record previous;
+    result=read_fresh(&previous);
+    if (result!=FS_OK) { return result; }
+    if (size==PACKAGE_FRESH_BYTES && crypto_equal(index,PACKAGE_FRESH_MAGIC,8)) {
+        struct utc_sample now;
+        if (system_utc(&now)!=UTC_OK || !package_fresh_valid(index,size,package_host_arch(),now.seconds) ||
+            package_u32_le(index+40)!=bytes || !crypto_equal(index+48,hash,32) ||
+            !trusted_signature(index+80,index,PACKAGE_FRESH_BODY,index+PACKAGE_FRESH_BODY)) { return FS_ACCESS; }
+        *next=(struct fresh_record){.magic={'O','U','R','O','S','F','R','S'},.sequence=package_u64_le(index+16),
+            .expires=package_u64_le(index+32)};
+        digest(index,PACKAGE_FRESH_BODY,next->metadata);copy(next->catalog,hash,32);
+        if (next->sequence<previous.sequence || (next->sequence==previous.sequence &&
+            !crypto_equal(next->metadata,previous.metadata,32))) { return FS_ACCESS; }
+        if (next->sequence==previous.sequence) { next->sequence=0; }
+        return FS_OK;
+    }
+    if (previous.sequence) { return FS_ACCESS; }
     if (size==PACKAGE_INDEX_BYTES && crypto_equal(index,PACKAGE_INDEX_MAGIC,8)) {
         if (little32(index+PACKAGE_INDEX_LENGTH)!=bytes || little32(index+PACKAGE_INDEX_LENGTH+4) ||
             !crypto_equal(hash,index+PACKAGE_INDEX_DIGEST,32) ||
@@ -1146,7 +1192,20 @@ static enum fs_result open_catalog_and_run(const char *source,const char *index,
             for (size_t z=0;z<sizeof(*repo);++z) { rp[z]=0; }
         }
         if (result==FS_OK && read!=bytes) { result=FS_IO; }
-        if (result==FS_OK && index) { result=verify_index(index,raw,bytes); }
+        struct fresh_record new_fresh={0};
+        if (result==FS_OK && index) { result=verify_index(index,raw,bytes,&new_fresh); }
+        if (result==FS_OK && !index && same(source,catalog_path)) {
+            struct fresh_record current;
+            result=read_fresh(&current);
+            if (result==FS_OK && current.sequence) {
+                unsigned char hash[32];digest(raw,bytes,hash);
+                if (!crypto_equal(hash,current.catalog,32)) { result=FS_ACCESS; }
+                if (action==CATALOG_PLAN || action==CATALOG_INSTALL) {
+                    struct utc_sample now;
+                    if (system_utc(&now)!=UTC_OK || now.seconds>=current.expires) { result=FS_ACCESS; }
+                }
+            }
+        }
         if (result==FS_OK && raw[0]==0x1f && raw[1]==0x8b) {
             decoded=kmalloc(MAX_REPOSITORY);
             if (!decoded) { result=FS_NO_MEMORY; }
@@ -1172,6 +1231,15 @@ static enum fs_result open_catalog_and_run(const char *source,const char *index,
                 const struct selection *node=&plan.selected[plan.order[i]];
                 if (node->bundle) { result=check_bundle_compat(node->bundle); }
             }
+        }
+        if (result==FS_OK && new_fresh.sequence &&
+            (action==CATALOG_REFRESH || action==CATALOG_IMPORT || action==CATALOG_INSTALL)) {
+            result=save_fresh(&new_fresh);
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+            if (result==FS_OK && freshness_cut) {
+                console_write("Freshness cut after durable metadata.\n");result=FS_IO;
+            }
+#endif
         }
         if (result==FS_OK) {
             if (query && action==CATALOG_LIST) {
@@ -1649,7 +1717,11 @@ static enum fs_result start(const char *name,const struct process_service_limits
     if (at<0) { return FS_NOT_FOUND; }
     const struct release *r=&state.apps[at];
     bool has_program=false;
-    for (unsigned i=0;i<r->file_count;++i) { has_program|=same(r->files[i].name,"main.elf"); }
+    bool sandboxed=false;
+    for (unsigned i=0;i<r->file_count;++i) {
+        has_program|=same(r->files[i].name,"main.elf");
+        sandboxed|=same(r->files[i].name,"sandbox.bin");
+    }
     if (!has_program) { return FS_UNSUPPORTED; }
     for (unsigned i=0;i<ACTIVE;++i) {
         if (!state.apps[i].slot) { continue; }
@@ -1660,6 +1732,21 @@ static enum fs_result start(const char *name,const struct process_service_limits
     if (result!=FS_OK) { return result; }
     struct app_args args={.count=1};
     member_path(args.bytes,r,"main.elf");args.used=(unsigned)length(args.bytes)+1;
+    struct process_service_limits confined;
+    if (sandboxed) {
+        if (!limits || !limits->uid) { return FS_ACCESS; }
+        unsigned char raw[PACKAGE_SANDBOX_BYTES+1];
+        char policy[RAMFS_PATH_MAX];size_t got;
+        member_path(policy,r,"sandbox.bin");
+        if (vfs_read(policy,0,raw,sizeof(raw),&got)!=FS_OK || !package_sandbox_valid(raw,got)) { return FS_CORRUPT; }
+        confined=*limits;
+        confined.permissions&=package_u32_le(raw+8)&~(UOS_ALLOW_FD_PASS|UOS_ALLOW_SPAWN);
+        copy(confined.sandbox_root,raw+12,sizeof(confined.sandbox_root));
+        copy(confined.sandbox_peer,raw+108,4);
+        confined.sandbox_port=(uint16_t)(raw[112]|raw[113]<<8);
+        confined.sandbox_interface=raw[114];
+        limits=&confined;
+    }
     if (!limits) { return process_exec(&args)==0 ? FS_OK : FS_IO; }
     for (unsigned i=5;i<options->count;++i) {
         const char *arg=options->bytes+options->offset[i];
@@ -1747,6 +1834,12 @@ static bool package_command_impl(const char *verb,const char *arguments,const st
         return true;
     }
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+    if (same(verb,"pkgfreshcut")) {
+        freshness_cut=true;
+        bool handled=package_command("pkgrefresh",arguments);
+        freshness_cut=false;
+        return handled;
+    }
     if (same(verb,"pkginstallcut")) {
         if (arguments[0]<'1' || arguments[0]>'3' || arguments[1]!=' ') {
             console_write("Usage: pkginstallcut BOUNDARY REPO NAME VERSION\n");return true;

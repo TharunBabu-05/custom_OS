@@ -558,6 +558,13 @@ static void service_release(struct supervised_service *s,bool published)
 
 static bool service_load(struct supervised_service *s)
 {
+    if (s->uid && !accounts_uid_enabled(s->uid)) { goto failed; }
+    char sandbox[RAMFS_PATH_MAX];
+    bool directory;
+    if (s->sandbox_root[0] &&
+        (vfs_resolve("/",s->sandbox_root,sandbox,&directory)!=FS_OK || !directory ||
+        proc_length(sandbox)!=proc_length(s->sandbox_root) ||
+        !net_equal((const uint8_t *)sandbox,(const uint8_t *)s->sandbox_root,proc_length(sandbox)))) { goto failed; }
     uint64_t physical;
     if (!page_alloc_run(PROCESS_CONTEXT_PAGES,&physical)) { goto failed; }
     if (!mmu_dma_buffer(physical,PROCESS_CONTEXT_PAGES*PAGE_SIZE)) {
@@ -576,6 +583,16 @@ static bool service_load(struct supervised_service *s)
         s->task->listen_binding=s->binding;
         s->task->uid=s->uid;s->task->gid=s->gid;
         if (s->uid) { s->task->file_mask=077; }
+        if (s->sandbox_root[0]) {
+            struct process_namespaces *ns=&s->task->namespaces;
+            ns->mount=ns->network=ns->ipc=s->task->owner;
+            ns->signed_sandbox=true;
+            proc_assign_namespace_pids(s->task,true);
+            proc_copy(ns->root,sandbox,proc_length(sandbox)+1);
+            proc_copy(s->task->cwd,sandbox,proc_length(sandbox)+1);
+            proc_copy(ns->sandbox_peer,s->sandbox_peer,sizeof(ns->sandbox_peer));
+            ns->sandbox_interface=s->sandbox_interface;ns->sandbox_port=s->sandbox_port;
+        }
         if (s->budget) { s->task->deadline=timer_ticks()+s->budget; }
         proc_set_status(s->task,READY);
         ++s->launches;
@@ -626,6 +643,7 @@ static void service_disable(struct supervised_service *s)
 static bool service_restart(struct supervised_service *s)
 {
     service_disable(s);
+    if (s->uid && !accounts_uid_enabled(s->uid)) { return false; }
     if (!s->cleanup_failed) {
         s->retries_left=s->retry_limit;
         ++s->restarts;
@@ -634,6 +652,23 @@ static bool service_restart(struct supervised_service *s)
         else { s->enabled=service_load(s); }
     }
     return s->enabled;
+}
+
+unsigned process_revoke_uid(unsigned uid)
+{
+    if (!uid) { return 0; }
+    uint64_t flags=irq_save();
+    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(proc_kernel_root));
+    unsigned revoked=0;
+    for (struct supervised_service *s=proc_services;s;s=s->next) {
+        if (s->uid==uid) { revoked+=proc_live(s->task);service_disable(s); }
+    }
+    for (struct process *p=proc_tasks;p;p=p->next) {
+        if (proc_live(p) && proc_address_space(p)->uid==uid) {
+            proc_stop_process(p,CANCELLED,143,UOS_SIGTERM);++revoked;
+        }
+    }
+    irq_restore(flags);return revoked;
 }
 
 static void scheduled_service(struct supervised_service *s,uint64_t now)
@@ -1274,6 +1309,9 @@ bool process_service_start_limited(const struct app_args *args,const char *name,
     s->permissions=limits->permissions;
     s->binding=limits->binding;
     s->uid=limits->uid;s->gid=limits->gid;s->page_limit=limits->pages;s->bind_port=limits->bind_port;
+    proc_copy(s->sandbox_root,limits->sandbox_root,sizeof(s->sandbox_root));
+    proc_copy(s->sandbox_peer,limits->sandbox_peer,sizeof(s->sandbox_peer));
+    s->sandbox_interface=limits->sandbox_interface;s->sandbox_port=limits->sandbox_port;
     proc_service_tick=UINT64_MAX;
     if (limits->interval_seconds) {
         uint64_t hz=timer_frequency();
@@ -1296,8 +1334,19 @@ const struct tcp_binding *proc_service_binding(const struct process *p)
     return p->listen_binding.family ? &p->listen_binding : NULL;
 }
 
+bool proc_sandbox_tcp(const struct process *p,const struct uos_tcp_peer *peer)
+{
+    const struct process_namespaces *ns=&p->namespaces;
+    if (!ns->signed_sandbox) { return true; }
+    enum net_link_id interface;
+    return ns->sandbox_port && peer->port==ns->sandbox_port &&
+        net_equal(peer->ipv4,ns->sandbox_peer,4) &&
+        tcp_route4(peer->ipv4,&interface,NULL,NULL) && interface==ns->sandbox_interface;
+}
+
 int64_t proc_service_listen(struct process *p,uint64_t owner,unsigned port,bool v6,unsigned connections,unsigned bytes)
 {
+    if (p->namespaces.signed_sandbox) { return UOS_EACCES; }
     uint64_t predecessor=0;
     if (p->slot>=SERVICE_SLOT_BASE) {
         for (const struct supervised_service *s=proc_services;s;s=s->next) {
@@ -1318,7 +1367,7 @@ int64_t proc_service_listen(struct process *p,uint64_t owner,unsigned port,bool 
 bool process_service_roll(const char *old,const char *candidate,unsigned port,const struct app_args *args)
 {
     const struct supervised_service *s=service_find(old);
-    if (!s || s->interval || !s->enabled || !proc_live(s->task) || !port || port>65535) { return false; }
+    if (!s || s->sandbox_root[0] || s->interval || !s->enabled || !proc_live(s->task) || !port || port>65535) { return false; }
     const struct process_service_limits limits={.uid=s->uid,.gid=s->gid,.pages=s->page_limit,
         .retries=s->retry_limit,.custom_retries=true,.permissions=s->permissions,.binding=s->binding,.bind_port=s->bind_port};
     const uint64_t owner=proc_numbered_owner(s->task->owner);

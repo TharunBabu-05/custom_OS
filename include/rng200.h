@@ -25,4 +25,6 @@ enum block_result rng200_bytes(struct rng200_state *,void *,size_t);
 void platform_rng_test(uintptr_t dtb);
 bool platform_rng_prepare(uintptr_t dtb);
 enum block_result platform_random_bytes(void *,size_t);
+struct platform_entropy_health { uint64_t requests,bytes,failures;enum block_result last; };
+struct platform_entropy_health platform_rng_health(void);
 #endif

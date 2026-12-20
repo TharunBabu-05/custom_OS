@@ -13,6 +13,7 @@ int64_t keyring_sign(struct key_identity,uint64_t,const unsigned char hash[32],u
 int64_t keyring_mac(struct key_identity,uint64_t,const void *,size_t,unsigned char out[32]);
 int64_t keyring_revoke(struct key_identity,uint64_t);
 void keyring_drop(uint64_t owner);
+void keyring_drop_uid(unsigned uid);
 struct aes256_xts *keyring_disk_buffer(void);
 void keyring_disk_clear(void);
 bool keyring_command(const char *);

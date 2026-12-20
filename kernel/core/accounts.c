@@ -5,9 +5,12 @@
 #include "crypto.h"
 #include "rng200.h"
 #include "vfs.h"
+#include "process.h"
+#include "keyring.h"
+#include "security_audit.h"
 #include <string.h>
 
-enum { ACCOUNT_LIMIT=8 };
+enum { ACCOUNT_LIMIT=8,ACCOUNT_DISABLED=1 };
 static const char path[]="/data/.passwd";
 struct record {
     char name[UOS_ACCOUNT_NAME];
@@ -53,7 +56,7 @@ static bool load(struct database *db,bool allow_empty)
             if (!crypto_equal(r,&(struct record){0},sizeof(*r))) { return false; }
             continue;
         }
-        if (!accounts_name_valid(r->name) || !r->uid || !r->gid || r->reserved || r->capabilities&~UOS_POLICY_ALL) { return false; }
+        if (!accounts_name_valid(r->name) || !r->uid || !r->gid || r->reserved&~ACCOUNT_DISABLED || r->capabilities&~UOS_POLICY_ALL) { return false; }
         for (unsigned j=0;j<i;++j) {
             if (same(r->name,db->records[j].name) || r->uid==db->records[j].uid) { return false; }
         }
@@ -86,7 +89,7 @@ bool accounts_authenticate(const char *username,const void *pass,size_t bytes,st
         }
     }
     bool ok=account_password_hash(pass,bytes,match ? match->salt : dummy,digest) &&
-        match && crypto_equal(digest,match->digest,sizeof(digest));
+        match && crypto_equal(digest,match->digest,sizeof(digest)) && !(match->reserved&ACCOUNT_DISABLED);
     if (ok) { *out=(struct uos_credentials){.uid=match->uid,.gid=match->gid,.capabilities=match->capabilities}; }
     crypto_wipe(digest,sizeof(digest));crypto_wipe(&db,sizeof(db));return ok;
 }
@@ -98,12 +101,26 @@ bool accounts_lookup(const char *username,struct uos_credentials *out)
     if (accounts_name_valid(username) && load(&db,false)) {
         for (unsigned i=0;i<ACCOUNT_LIMIT;++i) {
             const struct record *r=&db.records[i];
-            if (!same(r->name,username)) { continue; }
+            if (!same(r->name,username) || (r->reserved&ACCOUNT_DISABLED)) { continue; }
             *out=(struct uos_credentials){.uid=r->uid,.gid=r->gid,.capabilities=r->capabilities};
             found=true;break;
         }
     }
     crypto_wipe(&db,sizeof(db));return found;
+}
+
+bool accounts_uid_enabled(unsigned uid)
+{
+    if (!uid || !vfs_data_mounted()) { return true; }
+    struct database db;
+    bool enabled=load(&db,true);
+    if (enabled) {
+        /* Numeric service identities may exist without a login account. */
+        for (unsigned i=0;i<ACCOUNT_LIMIT;++i) {
+            if (db.records[i].uid==uid) { enabled=!(db.records[i].reserved&ACCOUNT_DISABLED);break; }
+        }
+    }
+    crypto_wipe(&db,sizeof(db));return enabled;
 }
 
 static void home_path(char *out,const char *name)
@@ -160,8 +177,64 @@ static bool create_home(const char *name,unsigned uid,unsigned gid)
     return false;
 }
 
+static bool new_password(struct record *slot)
+{
+    unsigned char pass[UOS_PASSWORD_MAX],confirm[UOS_PASSWORD_MAX];
+    size_t bytes=0,again=0;
+    bool ok=false;
+    if (platform_random_bytes(slot->salt,sizeof(slot->salt))==BLOCK_OK) {
+        console_write("New account password: ");
+        bool first=console_read_secret(pass,sizeof(pass),&bytes);
+        console_write(first ? "\nRepeat password: " : "\n");
+        bool second=first && console_read_secret(confirm,sizeof(confirm),&again);
+        if (first) { console_write("\n"); }
+        ok=first && second && bytes>=8 && bytes==again && crypto_equal(pass,confirm,bytes) &&
+            account_password_hash(pass,bytes,slot->salt,slot->digest);
+    }
+    crypto_wipe(pass,sizeof(pass));crypto_wipe(confirm,sizeof(confirm));return ok;
+}
+
+static bool account_manage(const char *line)
+{
+    static const char *const verbs[]={"accountpasswd","accountdisable","accountenable","accountrevoke"};
+    unsigned action=0;
+    for (;action<sizeof(verbs)/sizeof(*verbs);++action) {
+        const char *p=line,*v=verbs[action];
+        while (*v && *v==*p) { ++v;++p; }
+        if (!*v && (!*p || *p==' ')) { break; }
+    }
+    if (action==sizeof(verbs)/sizeof(*verbs)) { return false; }
+    struct app_args args;
+    struct database db;
+    if (!app_args_parse(line,&args) || args.count!=2 || !accounts_name_valid(args.bytes+args.offset[1])) {
+        console_write("Account operation refused.\n");return true;
+    }
+    if (!load(&db,false)) { crypto_wipe(&db,sizeof(db));console_write("Account operation refused.\n");return true; }
+    struct record *slot=NULL;
+    for (unsigned i=0;i<ACCOUNT_LIMIT;++i) {
+        if (same(db.records[i].name,args.bytes+args.offset[1])) { slot=&db.records[i];break; }
+    }
+    bool ok=slot!=NULL;
+    if (ok && action==0) { ok=new_password(slot); }
+    if (ok && action==1) { slot->reserved|=ACCOUNT_DISABLED; }
+    if (ok && action==2) { slot->reserved&=~ACCOUNT_DISABLED; }
+    if (ok && action!=3) {
+        vfs_account_edit(true);
+        ok=vfs_write(path,&db,sizeof(db))==FS_OK && vfs_data_sync()==FS_OK;
+        vfs_account_edit(false);
+    }
+    if (ok) {
+        unsigned revoked=0;
+        if (action!=2) { revoked=process_revoke_uid(slot->uid);keyring_drop_uid(slot->uid); }
+        audit_record(UOS_AUDIT_ACCOUNT,0,slot->uid,((uint64_t)(action+1)<<32)|revoked);
+    }
+    crypto_wipe(&db,sizeof(db));
+    console_write(ok ? "Account operation complete.\n" : "Account operation refused.\n");return true;
+}
+
 bool accounts_command(const char *line)
 {
+    if (account_manage(line)) { return true; }
     static const char provision[]="accounthome ";
     unsigned prefix=0;
     while (provision[prefix] && line[prefix]==provision[prefix]) { ++prefix; }
@@ -196,25 +269,15 @@ bool accounts_command(const char *line)
             crypto_wipe(&db,sizeof(db));console_write("Account name or UID already in use.\n");return true;
         }
     }
-    unsigned char pass[UOS_PASSWORD_MAX],confirm[UOS_PASSWORD_MAX];
-    size_t bytes=0,again=0;
     bool ok=false;
-    if (slot && platform_random_bytes(slot->salt,sizeof(slot->salt))==BLOCK_OK) {
-        console_write("New account password: ");
-        bool first=console_read_secret(pass,sizeof(pass),&bytes);
-        console_write(first ? "\nRepeat password: " : "\n");
-        bool second=false;
-        if (first) { second=console_read_secret(confirm,sizeof(confirm),&again);console_write("\n"); }
-        if (first && second && bytes>=8 && bytes==again && crypto_equal(pass,confirm,bytes) &&
-            account_password_hash(pass,bytes,slot->salt,slot->digest)) {
-            for (unsigned i=0;name[i];++i) { slot->name[i]=name[i]; }
-            slot->uid=uid;slot->gid=gid;slot->capabilities=capabilities;
-            vfs_account_edit(true);
-            ok=(!vfs_data_ownership() || create_home(name,uid,gid)) &&
-                vfs_write(path,&db,sizeof(db))==FS_OK && vfs_data_sync()==FS_OK;
-            vfs_account_edit(false);
-        }
+    if (slot && new_password(slot)) {
+        for (unsigned i=0;name[i];++i) { slot->name[i]=name[i]; }
+        slot->uid=uid;slot->gid=gid;slot->capabilities=capabilities;
+        vfs_account_edit(true);
+        ok=(!vfs_data_ownership() || create_home(name,uid,gid)) &&
+            vfs_write(path,&db,sizeof(db))==FS_OK && vfs_data_sync()==FS_OK;
+        vfs_account_edit(false);
     }
-    crypto_wipe(pass,sizeof(pass));crypto_wipe(confirm,sizeof(confirm));crypto_wipe(&db,sizeof(db));
+    crypto_wipe(&db,sizeof(db));
     console_write(ok ? "Account added.\n" : "Account creation failed.\n");return true;
 }
