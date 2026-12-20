@@ -62,13 +62,13 @@ try {
         $accel=if ($source -in @('aes','aes_gcm')) { @('-DOUROS_CRYPTO_ACCEL') } else { @() }
         Invoke-Tool gcc ($flags+@($accel)+@('-c',"lib/$source.c",'-o',"$out/$source.o"))
     }
-    foreach ($source in @('native_dev','native_object','unified_diff','ucc_preprocess')) {
+    foreach ($source in @('native_dev','native_object','unified_diff','ucc_preprocess','ucc_digit','ucc_number')) {
         Invoke-Tool gcc ($flags+@('-c',"user/runtime/$source.c",'-o',"$out/$source.o"))
     }
     $runtimeObjects=@('memory','allocator','allocator-svc','libc','scan','time','math','regex','setjmp','app_args','sha256','crypto-ce','crypto-ce-asm','tls_net',
         'tcp_io','udp_io','ipv6','dns','dir_walk','wave','wave_mix','text_io','ustar','elf_app','audio_client','gui_client',
         'crypto','p256','ecdsa','x25519','rsa_verify','sha384','trust_time','pinned_cert','tls13_auth','tls13_keys','aes','aes_gcm',
-        'tls13_client','http_download','http_net','http1','websocket','ssh2','compress','image_decode','audio_stream','synth','btree','gfx3d','ui','chacha_aead','json','native_dev','native_object','unified_diff','ucc_preprocess')
+        'tls13_client','http_download','http_net','http1','websocket','ssh2','compress','image_decode','audio_stream','synth','btree','gfx3d','ui','chacha_aead','json','native_dev','native_object','unified_diff','ucc_preprocess','ucc_digit','ucc_number')
     $archive="$out/libuos.a"
     $temporaryArchive="$out/libuos-$([guid]::NewGuid().ToString('N')).a"
     try {

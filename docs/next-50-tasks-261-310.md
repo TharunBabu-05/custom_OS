@@ -151,6 +151,16 @@ See [OurGUI usage](hdmi-framebuffer.md) for controls. Hosted CI, comparative fra
 | 289 | Add a signed application repository client with resumable verified package acquisition. | Fetch catalog and payloads over authenticated TLS, reject stale or mismatched hashes and dependencies, resume a partial download, and install only the verified selected architecture. |
 | 290 | Port a small upstream terminal or scripting utility with its regression corpus. | Pin the exact upstream source and license, run the supported host tests and corresponding OurOS tests on supported targets, and package the verified executable plus explicit capability requirements. |
 
+### Batch 58 implementation and verification
+
+- 286. The extracted SDK includes a CMake toolchain, package targets and a two-library sample. The Windows replay built and booted its AArch64, RV64 and x86_64 executables. Ubuntu under WSL independently built the AArch64 sample with Linux Arm GCC, and that executable ran in QEMU.
+- 287. The AArch64 POSIX library supports default-action spawning, directory rewind, path-based metadata, monotonic and UTC clocks, and interruptible sleep. The same four operation groups passed on Ubuntu and AArch64 QEMU. RV64 and x86_64 continue to use the native runtime.
+- 288. The production UCC integer lexer now spans two source files that UCC can compile. The host reference and both QEMU builds exercised the same decimal, hex, boundary and overflow checks. The two in-guest executables matched byte for byte. The rest of the compiler still requires its host toolchain.
+- 289. `PKGGET acquire` binds selection to a supplied discovery digest and uses the signed index's architecture-specific catalog hash. The QEMU fixture rejected stale discovery, an altered catalog, the wrong version and a changed resume validator. It resumed an interrupted transfer and verified the resulting signed installation.
+- 290. The pinned Yxml tokenizer is packaged with per-target signed catalogs, capability manifests and the upstream license. Six cases cover valid XML, CDATA, processing instructions, entities, malformed XML and truncation. The host driver and all three QEMU profiles matched the expected tokens, and each guest exercised pipeline input.
+
+The Windows release workflow runs the new SDK and repository checks. Hosted CI for this revision remains open.
+
 ## Batch 59 · Network performance and interoperability
 
 | ID | Implementation task | Acceptance |

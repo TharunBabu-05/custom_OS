@@ -1,6 +1,8 @@
 #include "native_object.h"
 #include "ucc_preprocess.h"
 
+int ucc_integer(char *,long *,int *);
+
 enum { WORD=256,INTEGER,STRING,EQ,NE,LE,GE,AND,OR,SHL,SHR,ARROW,
        FUNCTIONS=64,CALLS=512,LOCALS=48,MAX_DEPTH=48,NAME=32,LOCAL_REGS=6,TEMP_REGS=4,
        SAVED_REGS=LOCAL_REGS+TEMP_REGS,STRUCTS=32,FIELDS=16,PARAMS=8,TYPED_FRAME=32768,
@@ -76,17 +78,13 @@ static void next(struct compiler *c)
         t.kind=WORD;
         while (isalnum(*p) || *p=='_') { ++p; }
     } else if (isdigit(*p)) {
-        unsigned base=10;
-        if (p[0]=='0' && (p[1]=='x' || p[1]=='X')) { p+=2;base=16; }
-        const char *digits=p;
-        while (isxdigit(*p)) {
-            unsigned d=isdigit(*p) ? (unsigned)(*p-'0') : (unsigned)(tolower(*p)-'a'+10);
-            if (d>=base) { break; }
-            if (t.value>(UINT32_MAX-d)/base) { fail(c,"integer literal exceeds 32 bits"); }
-            t.value=t.value*base+d;
-            ++p;
-        }
-        if (p==digits || isalnum(*p) || *p=='_') { fail(c,"invalid integer literal"); }
+        long value;
+        int consumed;
+        int status=ucc_integer((char *)p,&value,&consumed);
+        p+=consumed;
+        t.value=(uint32_t)value;
+        if (status==2) { fail(c,"integer literal exceeds 32 bits"); }
+        if (status==1 || isalnum(*p) || *p=='_') { fail(c,"invalid integer literal"); }
         t.kind=INTEGER;
     } else if (*p=='\'') {
         ++p;

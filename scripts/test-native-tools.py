@@ -183,6 +183,14 @@ def _elf_stub(machine):
 
 def fixtures(directory):
     directory.mkdir(parents=True, exist_ok=True)
+    for name,source in (("QTESTLN.BIN","user/runtime/ucc_number.c"),("QTESTLD.BIN","user/runtime/ucc_digit.c"),
+                        ("QTESTLR.BIN","tests/ucc_selfhost.c")):
+        data=(ROOT/source).read_bytes()
+        if name=="QTESTLR.BIN":
+            data=b"#define __OUROS_SELFHOST__\n"+data
+        (directory/name).write_bytes(data)
+    (directory/"QTESTLS.BIN").write_text(".text\n.global _start\n.extern lexical_check\n_start:\n"
+                                     " bl lexical_check\n mov x8, #0\n svc #0\n",encoding="ascii")
     for name, data in FIXTURES.items():
         (directory / name).write_bytes(data.encode("ascii"))
     (directory / "QTESTX64.BIN").write_bytes(_elf_stub(62))
@@ -415,6 +423,23 @@ def check_build_tools(guest):
     guest.app("patch /data/before.txt /data/edit.diff", "malformed diff or context mismatch", status=1)
     guest.app("cmp /data/before.txt /boot/QTESTNEW.BIN")
     print("PASS: parallel recipes, incremental builds and rebuilds, unified diff, and atomic patch rejection.", flush=True)
+
+
+def check_lexer_selfhost(guest):
+    guest.app("uasm -c /boot/QTESTLS.BIN -o /data/lex-start.o")
+    for generation in (1,2):
+        for part,suffix in (("num","N"),("dig","D"),("run","R")):
+            guest.app(f"ucc -c /boot/QTESTL{suffix}.BIN -o /data/lex-{part}{generation}.o")
+        objects=" ".join(f"/data/lex-{part}{generation}.o" for part in ("num","dig","run"))
+        guest.app(f"uld -o /data/lex{generation}.elf /data/lex-start.o {objects}")
+        guest.app(f"run /data/lex{generation}.elf")
+    guest.app("cmp /data/lex1.elf /data/lex2.elf")
+    for generation in (1,2):
+        for part in ("num","dig","run"):
+            guest.expect(f"rm /data/lex-{part}{generation}.o && echo removed",r"^removed$")
+        guest.expect(f"rm /data/lex{generation}.elf && echo removed",r"^removed$")
+    guest.expect("rm /data/lex-start.o && echo removed",r"^removed$")
+    print("PASS: UCC rebuilt its numeric lexer from multiple translation units with identical executables.",flush=True)
 
 
 def check_database(guest):
@@ -709,6 +734,7 @@ def first_boot(guest, port):
     check_gui(guest)
     check_shared_libraries(guest)
     check_build_tools(guest)
+    check_lexer_selfhost(guest)
     check_database(guest)
     check_package(guest, port)
     guest.shell()

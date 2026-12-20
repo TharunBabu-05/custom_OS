@@ -82,10 +82,7 @@ static int download(void)
         if (accept && reply.status==200 && !reply.has_range && reply.length<=DOWNLOAD_LIMIT) {
             state=(struct download_state){.total=reply.length};
             if (http1_strong_etag(reply.etag)) { memcpy(state.etag,reply.etag,sizeof(state.etag)); }
-        } else if (!(accept && state.received && reply.status==206 && reply.has_range &&
-                     reply.range_first==state.received && reply.range_total==state.total &&
-                     reply.range_last+1==state.total && reply.length==state.total-state.received &&
-                     text_equal(reply.etag,state.etag))) {
+        } else if (!(accept && http1_resume_reply(&reply,state.received,state.total,state.etag))) {
             accept=false;state=(struct download_state){0};
         }
         bool complete=accept && http1_body(&io,&reply,download_output,&state);

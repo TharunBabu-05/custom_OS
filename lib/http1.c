@@ -113,6 +113,14 @@ bool http1_strong_etag(const char *s)
     }
     return true;
 }
+bool http1_resume_reply(const struct http1_message *reply,size_t offset,size_t total,const char *etag)
+{
+    return offset && offset<total && reply->status==206 && reply->has_range && reply->has_length &&
+        !reply->chunked && !reply->content_encoded && reply->range_first==offset &&
+        reply->range_total==total && reply->range_last==total-1 && reply->length==total-offset &&
+        http1_strong_etag(etag) && !strcmp(reply->etag,etag);
+}
+
 static bool content_range(char *value,struct http1_message *out)
 {
     if (!starts(value,"bytes ")) { return false; }

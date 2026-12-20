@@ -21,6 +21,30 @@ file into place without overwriting an existing destination. Install
 or run the downloaded file explicitly. A power interruption before
 publication can leave a `.fetch-*` directory in `/data`.
 
+## Acquire and install from a signed repository
+
+Provision the TLS certificate pin and the package signing pin independently.
+Put the signing key fingerprint, a literal colon, and the expected SHA-256
+of the signed discovery index in a 129-byte file without a line ending.
+Use the expected digest from a trusted release handoff. The digest binds
+the acquisition to that specific discovery index.
+
+```text
+appterm 100 /boot/PKGGET.ELF acquire 10.0.2.2 4043 @/boot/REPOPIN.TXT demo 1
+```
+
+The client selects the current architecture from the signed index and checks
+the catalog length and SHA-256 from the selected row. A reconnect resumes
+within the same invocation using a strong ETag, `Range`, and `If-Range`.
+A contradictory partial response fails the transfer. A complete response
+restarts from byte zero and still has to match the signed digest. The kernel
+checks the catalog signature, exact version, architecture and dependencies
+before installation. The client removes its staging files after the attempt.
+
+Run `python scripts/test-repository-acquire.py` after building the AArch64
+QEMU kernel and apps. The fixture covers a stale index digest, hash mismatch,
+a missing requested version, a wrong resume validator and a successful retry.
+
 ## Update and start Wi-Fi
 
 In PuTTY, type `exit` if at `user:/$`, then `halt` at `>`. Once the

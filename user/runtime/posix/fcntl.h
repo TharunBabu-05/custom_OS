@@ -1,5 +1,7 @@
 #ifndef OUROS_FCNTL_H
 #define OUROS_FCNTL_H
+#define AT_FDCWD (-100)
+#define AT_SYMLINK_NOFOLLOW 0x100
 #include <sys/types.h>
 #define O_RDONLY 0
 #define O_WRONLY 1

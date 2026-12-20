@@ -3,6 +3,12 @@
 #include <stddef.h>
 #include <stdint.h>
 typedef int64_t time_t;
+typedef int clockid_t;
+struct timespec { time_t tv_sec;long tv_nsec; };
+#define CLOCK_REALTIME 0
+#define CLOCK_MONOTONIC 1
+int clock_gettime(clockid_t,struct timespec *);
+int nanosleep(const struct timespec *,struct timespec *);
 struct tm {
     int tm_sec,tm_min,tm_hour,tm_mday,tm_mon,tm_year,tm_wday,tm_yday,tm_isdst;
 };

@@ -5,7 +5,9 @@
 #include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
+#include <spawn.h>
 #include <string.h>
+#include <time.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -45,6 +47,7 @@ char *strerror(int error)
     case EFAULT:return "Bad address";
     case EBUSY:return "Resource busy";
     case EEXIST:return "File exists";
+    case ENOTDIR:return "Not a directory";
     case EINVAL:return "Invalid argument";
     case EMFILE:return "Too many open files";
     case ENOTTY:return "Inappropriate device operation";
@@ -53,6 +56,7 @@ char *strerror(int error)
     case EPIPE:return "Broken pipe";
     case EDEADLK:return "Resource deadlock";
     case ELOOP:return "Too many symbolic links";
+    case ENOTSUP:return "Operation not supported";
     case ETIMEDOUT:return "Operation timed out";
     default:return "Unknown error";
     }
@@ -250,6 +254,13 @@ static int stat_file(const char *path,struct stat *out,unsigned op)
 }
 int stat(const char *path,struct stat *out) { return stat_file(path,out,UOS_VFS_STAT); }
 int lstat(const char *path,struct stat *out) { return stat_file(path,out,UOS_VFS_LSTAT); }
+int fstatat(int dirfd,const char *path,struct stat *out,int flags)
+{
+    if (!path || !out) { errno=EFAULT;return -1; }
+    if (flags&~AT_SYMLINK_NOFOLLOW) { errno=EINVAL;return -1; }
+    if (dirfd!=AT_FDCWD && *path!='/') { errno=ENOTSUP;return -1; }
+    return stat_file(path,out,flags&AT_SYMLINK_NOFOLLOW ? UOS_VFS_LSTAT : UOS_VFS_STAT);
+}
 int chmod(const char *path,mode_t mode) { return (int)result(uos_vfs_control(UOS_VFS_CHMOD,path,mode&0777,0)); }
 int chown(const char *path,uid_t owner,gid_t group)
 { return (int)result(uos_vfs_control(UOS_VFS_CHOWN,path,(uint64_t)owner,(size_t)group)); }
@@ -261,6 +272,11 @@ int symlink(const char *target,const char *path)
 ssize_t readlink(const char *path,char *out,size_t bytes)
 { return (ssize_t)result(uos_vfs_control(UOS_VFS_READLINK,path,(uintptr_t)out,bytes>255 ? 255 : bytes)); }
 int unlink(const char *path) { return (int)result(uos_remove(path,0)); }
+int chdir(const char *path)
+{
+    if (!path) { errno=EFAULT;return -1; }
+    return (int)result(uos_chdir(path));
+}
 
 struct uos_dir {
     char path[256];
@@ -276,10 +292,18 @@ DIR *opendir(const char *path)
     struct uos_entry info;
     int64_t status=uos_stat(path,&info);
     if (status<0) { (void)result(status);return NULL; }
-    if (info.type!=UOS_DIRECTORY) { errno=EINVAL;return NULL; }
+    if (info.type!=UOS_DIRECTORY) { errno=ENOTDIR;return NULL; }
     DIR *dir=calloc(1,sizeof(*dir));
     if (!dir) { errno=ENOMEM;return NULL; }
-    memcpy(dir->path,path,len+1);
+    if (*path=='/') { memcpy(dir->path,path,len+1); }
+    else {
+        if (uos_getcwd(dir->path,sizeof(dir->path))<0) { free(dir);errno=EIO;return NULL; }
+        size_t prefix=strlen(dir->path);
+        if (prefix>1) { dir->path[prefix++]='/'; }
+        if (prefix+len>=sizeof(dir->path)) { free(dir);errno=EINVAL;return NULL; }
+        memcpy(dir->path+prefix,path,len+1);
+        len+=prefix;
+    }
     while (len>1 && dir->path[len-1]=='/') { dir->path[--len]=0; }
     return dir;
 }
@@ -306,6 +330,7 @@ int closedir(DIR *dir)
     free(dir);
     return 0;
 }
+void rewinddir(DIR *dir) { if (dir) { dir->index=0; } }
 pid_t getpid(void) { return (pid_t)uos_getpid(); }
 pid_t fork(void) { return result(uos_fork()); }
 pid_t waitpid(pid_t pid,int *status,int options)
@@ -346,6 +371,79 @@ int execve(const char *file,char *const argv[],char *const envp[])
         }
     }
     return (int)result(uos_call4(UOS_SYS_EXECVE,(uintptr_t)&args,(uintptr_t)path,(uintptr_t)&env,0));
+}
+
+int posix_spawn(pid_t *pid,const char *file,const posix_spawn_file_actions_t *actions,
+                const posix_spawnattr_t *attributes,char *const argv[],char *const envp[])
+{
+    if (!file || !argv) { return EINVAL; }
+    if (actions || attributes) { return ENOTSUP; }
+    int descriptors[2];
+    if (result(uos_pipe(descriptors,UOS_CLOEXEC))<0) { return errno; }
+    pid_t child=fork();
+    if (!child) {
+        (void)close(descriptors[0]);
+        execve(file,argv,envp);
+        int error=errno;
+        (void)write(descriptors[1],&error,sizeof(error));
+        _exit(127);
+    }
+    int error=child<0 ? errno : 0;
+    (void)close(descriptors[1]);
+    if (child>0) {
+        ssize_t count;
+        do { count=read(descriptors[0],&error,sizeof(error)); } while (count<0 && errno==EINTR);
+        if (count) {
+            if (count!=(ssize_t)sizeof(error)) { error=EIO; }
+            while (waitpid(child,NULL,0)<0 && errno==EINTR) {}
+        }
+    }
+    (void)close(descriptors[0]);
+    if (!error && pid) { *pid=child; }
+    return error;
+}
+
+int clock_gettime(clockid_t clock,struct timespec *out)
+{
+    if (!out) { errno=EFAULT;return -1; }
+    if (clock==CLOCK_MONOTONIC) {
+        int64_t ms=uos_time_ms();
+        if (ms<0) { return (int)result(ms); }
+        *out=(struct timespec){ms/1000,(long)(ms%1000)*1000000};
+        return 0;
+    }
+    if (clock!=CLOCK_REALTIME) { errno=EINVAL;return -1; }
+    struct uos_utc_time now;
+    if (uos_utc_time(&now) || now.unix_seconds>INT64_MAX) { errno=EIO;return -1; }
+    *out=(struct timespec){(time_t)now.unix_seconds,0};
+    return 0;
+}
+
+int nanosleep(const struct timespec *requested,struct timespec *remaining)
+{
+    if (!requested) { errno=EFAULT;return -1; }
+    time_t seconds=requested->tv_sec;
+    long ns=requested->tv_nsec;
+    if (seconds<0 || ns<0 || ns>=1000000000) { errno=EINVAL;return -1; }
+    unsigned fraction=(unsigned)(ns+999L)/1000u;
+    while (seconds || fraction) {
+        unsigned interval=seconds ? 1000000u : fraction;
+        int64_t started=uos_time_ms();
+        int64_t status=uos_sleep_us(interval);
+        if (status) {
+            if (status==UOS_EINTR && remaining) {
+                int64_t elapsed=uos_time_ms()-started;
+                unsigned used=elapsed<=0 ? 0 : elapsed>=1000 ? interval : (unsigned)elapsed*1000;
+                if (used>interval) { used=interval; }
+                if (seconds && used) { --seconds;fraction+=1000000u-used; }
+                else if (!seconds) { fraction-=used; }
+                *remaining=(struct timespec){seconds+(time_t)(fraction/1000000u),(long)(fraction%1000000u)*1000};
+            }
+            return (int)result(status);
+        }
+        if (seconds) { --seconds; } else { fraction=0; }
+    }
+    return 0;
 }
 _Noreturn void _exit(int code)
 {

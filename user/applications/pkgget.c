@@ -246,6 +246,10 @@ static int check_storage(void)
 }
 
 struct package_body { unsigned char *data;size_t capacity,used; };
+struct repository_install {
+    struct uos_release_request request;
+    unsigned char index_digest[32];
+};
 
 static bool collect_package(void *context,const void *data,size_t bytes)
 {
@@ -286,6 +290,84 @@ static int tls_fetch_http(const struct uos_tcp_peer *peer,const char *remote_pat
     return 0;
 }
 
+static bool fetch_catalog(const struct uos_tcp_peer *peer,const char *path,
+                          unsigned char *buffer,size_t bytes,void *record)
+{
+    struct package_body body={buffer,bytes,0};
+    char etag[128]={0};
+    for (unsigned attempt=0;attempt<4;++attempt) {
+        struct tls_net net={0};
+        if (!tls_net_open(&net,peer)) { (void)uos_sleep_ms(200);continue; }
+        struct tls13_io transport=tls_net_io(&net);
+        struct tls13_channel tls;
+        enum tls13_auth_result auth;
+        int64_t policy=0;
+        enum tls13_client_result result=tls13_connect_http(&tls,&transport,PACKAGE_TLS_NAME,
+                                             tls_net_check_pin,&policy,NULL,&auth);
+        if (result!=TLS13_CLIENT_OK) {
+            tls_net_close(&net);
+            if (result==TLS13_CLIENT_IO) { continue; }
+            (void)tls_net_failure(result,auth,policy,net.error);
+            return false;
+        }
+        tls13_receive_buffer(&tls,record);
+        struct http_net link={&net,&tls};
+        struct http1_io io=http_net_io(&link);
+        struct http1_message reply;
+        bool headers=http1_get_range(&io,PACKAGE_TLS_NAME,path,body.used,etag) &&
+            http1_headers(&io,&reply,false)==1;
+        bool accept=false;
+        if (headers && reply.status==200 && reply.has_length && reply.length==bytes &&
+            !reply.has_range && !reply.chunked && !reply.content_encoded) {
+            body.used=0;
+            memcpy(etag,reply.etag,sizeof(etag));
+            accept=true;
+        } else if (headers && http1_resume_reply(&reply,body.used,bytes,etag)) {
+            uos_puts("Resuming verified catalog transfer.\n");
+            accept=true;
+        } else if (headers) {
+            tls_net_close(&net);
+            uos_puts("Catalog length or range validator rejected.\n");
+            return false;
+        }
+        unsigned char extra;
+        bool complete=accept && http1_body(&io,&reply,collect_package,&body) &&
+            io.first==io.last && tls13_read(&tls,&extra,1)==0 && tls13_close(&tls);
+        tls_net_close(&net);
+        if (complete && body.used==bytes) { return true; }
+        if (body.used==bytes || !http1_strong_etag(etag)) { body.used=0;etag[0]=0; }
+    }
+    uos_puts("Catalog transfer incomplete.\n");
+    return false;
+}
+
+static int install_catalog(struct repository_install *install,const char *remote,
+                           const unsigned char *body,size_t bytes,const unsigned char expected[32],
+                           const unsigned char nonce[8])
+{
+    static const char hex[]="0123456789abcdef";
+    char dir[30]="/data/.repo-";
+    size_t at=strlen(dir);
+    for (unsigned i=0;i<8;++i) {
+        dir[at++]=hex[nonce[i]>>4];dir[at++]=hex[nonce[i]&15];
+    }
+    dir[at]=0;
+    if (uos_mkdir(dir)) { return 1; }
+    char *path=install->request.primary;
+    memcpy(path,dir,at);
+    const char *extension=signed_package_name(remote) ? "/catalog.opkg" : "/catalog.OPR";
+    memcpy(path+at,extension,strlen(extension)+1);
+    unsigned char digest[32];
+    bool good=uos_replace(path,body,bytes)==(int64_t)bytes && !uos_filehash(path,digest) &&
+        crypto_equal(digest,expected,32) &&
+        !uos_call4(UOS_SYS_RELEASE,UOS_REL_PKG_INSTALL,(uintptr_t)&install->request,0,0);
+    (void)uos_remove(path,0);
+    (void)uos_remove(dir,1);
+    uos_puts(good ? "PASS: signed repository selection installed.\n" :
+                   "Repository install rejected. Check trust, dependencies and storage.\n");
+    return good ? 0 : 1;
+}
+
 static void print_hex_line(const char *prefix,const unsigned char *data,size_t n)
 {
     static const char hex[]="0123456789abcdef";
@@ -298,13 +380,24 @@ static void print_hex_line(const char *prefix,const unsigned char *data,size_t n
 
 static int run_discover(const struct uos_tcp_peer *peer,const unsigned char pin[32],
                         const char *index_remote,const char *save_path,const char *index_save_path,
-                        size_t capacity,bool refresh)
+                        size_t capacity,bool refresh,struct repository_install *install)
 {
-    int64_t pages=uos_alloc_pages((capacity+4095)/4096);
+    size_t body_pages=(capacity+4095u)&~(size_t)4095u;
+    size_t map_bytes=body_pages+(install ? TLS13_LARGE_RECORD_BYTES : 0);
+    int64_t pages=uos_mmap(NULL,map_bytes,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE|UOS_MAP_ANON,0,0);
     if (pages<0) { uos_puts("Package download buffer allocation failed.\n");return 1; }
     void *buf=(void *)(uintptr_t)pages;
+    void *record=install ? (unsigned char *)buf+body_pages : NULL;
     size_t bytes=0;
     int status=tls_fetch_http(peer,index_remote,buf,capacity,&bytes,NULL);
+    if (!status && install) {
+        unsigned char observed[32];
+        tls13_hash(buf,bytes,observed);
+        if (!crypto_equal(observed,install->index_digest,32)) {
+            uos_puts("Discovery index differs from expected SHA-256.\n");
+            status=1;
+        }
+    }
     if (!status) {
         const unsigned char *idx=buf;
         unsigned selected=PACKAGE_DISCOVERY_MAX;
@@ -355,7 +448,18 @@ static int run_discover(const struct uos_tcp_peer *peer,const unsigned char pin[
                         }
                         nonce[0]^=1;
                     }
-                    if (!status && save_path) {
+                    if (!status && install) {
+                        if (!expected_bytes || expected_bytes>capacity ||
+                            (!signed_package_name(remote) && !repository_name(remote)) ||
+                            !fetch_catalog(peer,remote,buf,expected_bytes,record)) { status=1; }
+                        else {
+                            unsigned char observed[32];
+                            tls13_hash(buf,expected_bytes,observed);
+                            if (!crypto_equal(observed,expected_sha,32)) {
+                                uos_puts("Package SHA-256 mismatch.\n");status=1;
+                            } else { status=install_catalog(install,remote,buf,expected_bytes,expected_sha,nonce); }
+                        }
+                    } else if (!status && save_path) {
                         size_t cat_bytes=0;
                         status=tls_fetch_http(peer,remote,buf,capacity,&cat_bytes,NULL);
                         if (!status && cat_bytes!=expected_bytes) {
@@ -369,7 +473,7 @@ static int run_discover(const struct uos_tcp_peer *peer,const unsigned char pin[
             }
         }
     }
-    (void)uos_free_pages(buf);
+    (void)uos_munmap(buf,map_bytes);
     return status;
 }
 
@@ -383,6 +487,30 @@ int app_main(void)
     struct uos_fs_info fs;
     struct uos_tcp_peer peer={0};
     unsigned char expected[32];
+    if ((argc==7 || argc==8) && uos_arg(1,address,sizeof(address))>0 && !strcmp(address,"acquire")) {
+        struct repository_install install={0};
+        char identity[130],reference[256],index_remote[PACKAGE_DISCOVERY_PATH]="/DISCOVER.SIG";
+        struct uos_utc_time utc;
+        if (uos_arg(2,address,sizeof(address))<=0 || uos_arg(3,port,sizeof(port))<=0 ||
+            !tls_net_peer(address,port,&peer) || uos_arg(4,reference,sizeof(reference))<=0 ||
+            reference[0]!='@' || uos_arg(5,install.request.target,sizeof(install.request.target))<=0 ||
+            uos_arg(6,install.request.version,sizeof(install.request.version))<=0 ||
+            (argc==8 && (uos_arg(7,index_remote,sizeof(index_remote))<=0 ||
+                         !package_discovery_path_valid(index_remote,sizeof(index_remote))))) { goto usage; }
+        size_t identity_bytes;
+        if (!tls_file(reference+1,identity,sizeof(identity),&identity_bytes) ||
+            identity_bytes!=129 || identity[64]!=':') { goto usage; }
+        identity[64]=identity[129]=0;
+        if (!trust_parse_digest(identity,expected) ||
+            !trust_parse_digest(identity+65,install.index_digest)) { goto usage; }
+        if (uos_utc_time(&utc) || uos_statfs("/data",&fs) || fs.type!=UOS_FS_SNAPSHOT ||
+            fs.version<3 || (fs.flags&UOS_FS_READONLY) || !fs.max_write_bytes) {
+            uos_puts("Repository acquisition requires UTC and writable /data.\n");return 1;
+        }
+        size_t capacity=fs.max_write_bytes<PACKAGE_CATALOG_MAX ?
+            (size_t)fs.max_write_bytes : PACKAGE_CATALOG_MAX;
+        return run_discover(&peer,expected,index_remote,NULL,NULL,capacity,false,&install);
+    }
     if (argc>=5 && argc<=7 && uos_arg(1,address,sizeof(address))>0 &&
         (!strcmp(address,"discover") || !strcmp(address,"refresh"))) {
         bool refresh=!strcmp(address,"refresh");
@@ -417,7 +545,7 @@ int app_main(void)
         struct uos_utc_time utc;
         if (uos_utc_time(&utc)) { uos_puts("Package certificate trust requires UTC.\n");return 1; }
         size_t capacity=fs.max_write_bytes<PACKAGE_MAX_BYTES ? (size_t)fs.max_write_bytes : PACKAGE_MAX_BYTES;
-        return run_discover(&peer,expected,index_remote,save_cat ? save_path : NULL,idx_out,capacity,refresh);
+        return run_discover(&peer,expected,index_remote,save_cat ? save_path : NULL,idx_out,capacity,refresh,NULL);
     }
     if ((argc!=5 && argc!=6) || uos_arg(1,address,sizeof(address))<=0 || uos_arg(2,port,sizeof(port))<=0 ||
         uos_arg(3,hash,sizeof(hash))!=64 || uos_arg(4,name,sizeof(name))<=0 ||
@@ -460,6 +588,7 @@ int app_main(void)
     return status;
 usage:
     uos_puts("Usage: PKGGET <LAN IPv4> <TCP port> <SHA-256> <INDEX.SIG|DISCOVER.SIG|ROTATE.SIG|new-name.ELF|new-name.OPR|new-name.opkg|new-name.ORB|new-name.tar.gz> [/remote]\n"
-             "       PKGGET discover <LAN IPv4> <TCP port> <SIGNER-PIN> [/DISCOVER.SIG [new-name.opkg|new-name.OPR]]\n");
+             "       PKGGET discover <LAN IPv4> <TCP port> <SIGNER-PIN> [/DISCOVER.SIG [new-name.opkg|new-name.OPR]]\n"
+             "       PKGGET acquire <LAN IPv4> <TCP port> @PINFILE NAME VERSION [/DISCOVER.SIG]\n");
     return 2;
 }

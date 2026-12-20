@@ -8,6 +8,7 @@
 #define SEEK_CUR 1
 #define SEEK_END 2
 extern char **environ;
+int chdir(const char *);
 ssize_t read(int,void *,size_t);
 ssize_t write(int,const void *,size_t);
 off_t lseek(int,off_t,int);

@@ -16,6 +16,30 @@ and `libposix.a`. RV64 and x86_64 expose their native OurOS runtime and
 supported syscalls. The SDK contains no compiler. The `sdk.json` manifest
 records the ABI version, builder revision, and SHA-256 of every payload.
 
+## CMake projects
+
+Configure with the SDK toolchain on the first build and use a separate output
+directory for each architecture. The sample links two C static libraries.
+
+```text
+cmake -S <sdk>/examples/cmake -B build-aarch64 -G Ninja -DCMAKE_TOOLCHAIN_FILE=<sdk>/cmake/OurOSToolchain.cmake -DOUROS_TARGET=aarch64 -DCMAKE_C_COMPILER=<arm-gcc>
+cmake --build build-aarch64
+```
+
+Use `find_package(OurOS 1 CONFIG REQUIRED)` in your own project and
+`ouros_add_executable(NAME SOURCES...)` for the native `app_main` entry.
+Link `OurOS::Native` to static libraries that use SDK headers. For an
+AArch64 executable with `main(argc, argv)`, use `add_executable` and link
+`OurOS::POSIX`. Use GCC on AArch64 and Clang with LLD on RV64 and x86_64.
+The profile supports freestanding C and static libraries. C++, hosted libc,
+and CMake shared-library targets fall outside this profile.
+
+The AArch64 POSIX library includes path-based `fstatat`, directory stream
+rewind, `posix_spawn` with default actions and attributes, millisecond
+monotonic time, whole-second operator-provisioned UTC, and interruptible
+`nanosleep`. Relative `fstatat` uses `AT_FDCWD`. Directory streams use
+an absolute pathname and can fail if the directory is renamed.
+
 `capabilities.json` lists the expected capabilities of each target. Query it
 directly with `python build.py caps [--target ARCH]`, and validate an app's
 compatibility manifest during build with `--check-compat compat.txt`.

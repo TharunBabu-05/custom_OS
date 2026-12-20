@@ -302,7 +302,8 @@ class StaticTlsServer:
                         path = parts[1] if len(parts) == 3 and parts[0] == "GET" else ""
                         payload = self.routes.get(path)
                         if path in self.raw_responses:
-                            tls.sendall(self.raw_responses[path])
+                            response = self.raw_responses[path]
+                            tls.sendall(response(req) if callable(response) else response)
                         elif payload is None:
                             tls.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
                             self.errors.append(AssertionError(f"Unexpected TLS GET {first!r}"))

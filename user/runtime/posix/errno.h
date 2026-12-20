@@ -16,6 +16,7 @@ int *__uos_errno_location(void);
 #define EFAULT 14
 #define EBUSY 16
 #define EEXIST 17
+#define ENOTDIR 20
 #define EINVAL 22
 #define EMFILE 24
 #define ENOTTY 25
@@ -24,5 +25,6 @@ int *__uos_errno_location(void);
 #define EPIPE 32
 #define EDEADLK 35
 #define ELOOP 40
+#define ENOTSUP 95
 #define ETIMEDOUT 110
 #endif

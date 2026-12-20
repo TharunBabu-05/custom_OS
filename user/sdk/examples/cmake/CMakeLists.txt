@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.20)
+project(OurOSSample LANGUAGES C)
+find_package(OurOS 1 CONFIG REQUIRED)
+
+add_library(sample_math STATIC math.c)
+target_link_libraries(sample_math PRIVATE OurOS::Native)
+add_library(sample_message STATIC message.c)
+target_link_libraries(sample_message PRIVATE sample_math OurOS::Native)
+ouros_add_executable(CMAKEAPP main.c)
+target_link_libraries(CMAKEAPP PRIVATE sample_message)

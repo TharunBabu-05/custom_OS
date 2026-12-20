@@ -12,12 +12,19 @@ FILES = {
     "test/test.c": "7c279ae229f4505ed8e656c2002f0911f9cebd1aab117ff727db420820fc3b87",
 }
 DOCUMENTS = {"VALID.XML": b'<root><item id="17">alpha &amp; beta</item></root>',
-             "BROKEN.XML": b"<root><item></root>", "SHORT.XML": b"<root>"}
+             "BROKEN.XML": b"<root><item></root>", "SHORT.XML": b"<root>",
+             "CDATA.XML": b'<?stage go?><root><![CDATA[a < b]]><empty/></root>',
+             "ENTITY.XML": b'<root a="&#65;">&#66;&lt;</root>',
+             "BADENT.XML": b"<root>&undefined;</root>"}
 EXPECTED = {
     "VALID.XML": ["elemstart root", "elemstart item", "attrstart id", "attrval 17",
                   "attrend", "content alpha & beta", "elemend", "elemend", "ok"],
     "BROKEN.XML": ["elemstart root", "elemstart item", "error"],
     "SHORT.XML": ["elemstart root", "error"],
+    "CDATA.XML": ["pistart stage", "picontent go", "piend", "elemstart root",
+                  "content a < b", "elemstart empty", "elemend", "elemend", "ok"],
+    "ENTITY.XML": ["elemstart root", "attrstart a", "attrval A", "attrend", "content B<", "elemend", "ok"],
+    "BADENT.XML": ["elemstart root", "error"],
 }
 
 
@@ -39,10 +46,10 @@ def prepare(folder, host_cc):
         try:
             xml = ET.fromstring(payload)
         except ET.ParseError:
-            if name == "VALID.XML":
+            if EXPECTED[name][-1] == "ok":
                 raise
         else:
-            if name != "VALID.XML" or xml.findtext("item") != "alpha & beta" or xml[0].get("id") != "17":
+            if EXPECTED[name][-1] != "ok" or xml.tag != "root":
                 raise ValueError(f"Independent XML validation failed for {name}")
     shim = folder / "shim"
     shim.mkdir()
@@ -65,7 +72,8 @@ int fixture_getc(void)
     static unsigned char buffer[7];
     static unsigned pos, count;
     if (pos == count) {
-        int64_t result = uos_read(input, buffer, sizeof(buffer));
+        int64_t result = input<0 ? uos_nfd_read(0,buffer,sizeof(buffer)) :
+                                  uos_read(input, buffer, sizeof(buffer));
         if (result < 0) { exit(2); }
         if (!result) { return EOF; }
         count = (unsigned)result;
@@ -76,11 +84,16 @@ int fixture_getc(void)
 
 int app_main(void)
 {
-    char path[64];
-    if (uos_arg(1, path, sizeof(path)) <= 0) { return 2; }
-    input = uos_open(path, UOS_READ);
-    if (input < 0) { return 2; }
-    return upstream_main(1, NULL);
+    char path[256];
+    if (uos_argc()>2 || (uos_argc()==2 && uos_arg(1,path,sizeof(path))<=0)) { return 2; }
+    input=-1;
+    if (uos_argc()==2 && strcmp(path,"-")) {
+        input=uos_open(path,UOS_READ);
+        if (input<0) { return 2; }
+    }
+    int result=upstream_main(1,NULL);
+    if (input>=0 && uos_close(input)) { return 2; }
+    return result;
 }
 ''', encoding="ascii")
     return tuple(folder / name for name in DOCUMENTS)

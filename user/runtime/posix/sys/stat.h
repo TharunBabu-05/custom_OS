@@ -15,6 +15,7 @@ struct stat { mode_t st_mode;off_t st_size;uint64_t st_ino,st_nlink,st_ctime,st_
 #define S_ISBLK(mode) (((mode)&S_IFMT)==S_IFBLK)
 int stat(const char *,struct stat *);
 int lstat(const char *,struct stat *);
+int fstatat(int,const char *,struct stat *,int);
 int chmod(const char *,mode_t);
 mode_t umask(mode_t);
 #endif

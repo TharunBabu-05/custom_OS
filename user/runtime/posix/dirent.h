@@ -17,5 +17,6 @@ typedef struct uos_dir DIR;
 
 DIR *opendir(const char *path);
 struct dirent *readdir(DIR *dir);
+void rewinddir(DIR *dir);
 int closedir(DIR *dir);
 #endif

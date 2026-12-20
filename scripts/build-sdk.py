@@ -35,6 +35,8 @@ def populate(root, arches=TARGETS):
             shutil.copyfile(ROOT / build / name, target / ("crt0.o" if name == "start.o" else name))
     for name in ("build.py", "sample.c", "README.md"):
         shutil.copyfile(ROOT / "user/sdk" / name, root / name)
+    for name in ("cmake", "examples/cmake"):
+        shutil.copytree(ROOT / "user/sdk" / name, root / name)
     shutil.copyfile(ROOT / "user/sdk/capabilities.json", root / "capabilities.json")
     sources = root / "src"
     sources.mkdir()
