@@ -76,7 +76,11 @@ class InstallProofTest(unittest.TestCase):
                 cases['soak']['evidence'].append('soak'+suffix)
             end = datetime.now(timezone.utc)
             start = end-timedelta(hours=2)
-            report = DAILY["review"]({}, "a"*64, "producer", "reviewer", cases, root, start.isoformat(), end.isoformat())
+            # Windows runners may supply a short-name alias for the temp directory.
+            (root / "alias").mkdir()
+            aliased_root = root / "alias" / ".."
+            report = DAILY["review"]({}, "a"*64, "producer", "reviewer", cases, aliased_root,
+                                     start.isoformat(), end.isoformat())
             self.assertEqual(report["verdict"], "DAILY USE PASSED")
             for producer, began in (("reviewer", start), ("producer", end-timedelta(minutes=1))):
                 self.assertEqual(DAILY["review"]({}, "a"*64, producer, "reviewer", cases, root,

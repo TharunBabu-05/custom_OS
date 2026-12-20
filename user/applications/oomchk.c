@@ -125,13 +125,23 @@ int app_main(void)
     int64_t peer=uos_thread_create(oom_peer,&marker,0);
     if (peer<=0) { return fail("pressure thread"); }
     const unsigned bytes=36*MIB;
-    volatile unsigned char *data=populate(bytes);
-    if (!data || !intact(data,bytes)) { return fail("requester data"); }
-    struct uos_fault_info stop;
+    int64_t mapping=uos_mmap(0,bytes,UOS_READ|UOS_WRITE,UOS_MAP_ANON|UOS_MAP_PRIVATE,0,0);
+    if (mapping<=0) { return fail("requester mapping"); }
+    volatile unsigned char *data=(void *)(uintptr_t)mapping;
     struct uos_child_info child;
+    unsigned touched=0;
+    do {
+        data[touched]=(unsigned char)(touched/PAGE+17);
+        touched+=PAGE;
+        if (uos_child_poll((uint64_t)large,&child)) { return fail("large child query"); }
+        /* Once OOM reaps the large child, further allocations test a second
+         * exhaustion and can legitimately kill the smaller child. */
+    } while (!child.finished && touched<bytes);
+    if (!child.finished || !intact(data,touched)) { return fail("requester did not recover under pressure"); }
+    struct uos_fault_info stop;
     if (uos_child_fault((uint64_t)large,&stop) || stop.reason!=UOS_STOP_OOM ||
         stop.code!=137 || stop.esr || uos_wait((uint64_t)large)!=137) { return fail("victim status"); }
-    if (uos_child_poll((uint64_t)small,&child) || child.finished) { return fail("small child survived"); }
+    if (uos_child_poll((uint64_t)small,&child) || child.finished) { return fail("small child did not survive"); }
     message=(struct uos_message){.peer=(uint64_t)small,.bytes=1,.data={'Q'}};
     if (uos_ipc_send(&message,5000)<0 || uos_wait((uint64_t)small) || uos_thread_join((uint64_t)peer) ||
         uos_munmap((void *)data,bytes)) { return fail("recovery cleanup"); }

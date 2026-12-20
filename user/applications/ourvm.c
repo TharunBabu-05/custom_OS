@@ -990,14 +990,16 @@ struct inventory_limits {
     unsigned guests,pages,cpus,devices;
 };
 static const char limits_path[]="/data/ourhv/limits";
+static const char limits_magic[]="OUROLIM1";
 static bool limits_valid(const struct inventory_limits *l)
 {
-    return !memcmp(l->magic,"OUROLIM1",8) && l->guests && l->guests<=2 &&
+    return !memcmp(l->magic,limits_magic,sizeof(l->magic)) && l->guests && l->guests<=2 &&
         l->pages>=8192 && l->pages<=32768 && l->cpus && l->cpus<=4 && l->devices>=2 && l->devices<=8;
 }
 static bool read_limits(struct inventory_limits *l)
 {
-    *l=(struct inventory_limits){.magic="OUROLIM1",.guests=2,.pages=32768,.cpus=4,.devices=8};
+    *l=(struct inventory_limits){.guests=2,.pages=32768,.cpus=4,.devices=8};
+    memcpy(l->magic,limits_magic,sizeof(l->magic));
     int64_t fd=uos_nfd_open(limits_path,UOS_READ|UOS_CLOEXEC);
     if (fd==UOS_ENOENT) { return true; }
     if (fd<0) { return false; }
@@ -1013,7 +1015,8 @@ static bool inventory_limits(const char *input)
         if (!read_limits(&l)) { return false; }
     } else {
         struct app_args args;
-        l=(struct inventory_limits){.magic="OUROLIM1"};
+        l=(struct inventory_limits){0};
+        memcpy(l.magic,limits_magic,sizeof(l.magic));
         if (!app_args_parse(input,&args) || args.count!=4 ||
             !app_args_uint(args.bytes+args.offset[0],2,&l.guests) ||
             !app_args_uint(args.bytes+args.offset[1],32768,&l.pages) ||
@@ -1030,6 +1033,7 @@ struct migration_manifest {
     unsigned char overlay_hash[32];
     uint32_t has_overlay;
 };
+static const char migration_magic[]="OUROVMX1";
 static bool inventory_migrate(bool importing,const char *name,const char *bundle)
 {
     if (!profile_path(bundle,"/data/") || strlen(bundle)>100) { return false; }
@@ -1038,7 +1042,8 @@ static bool inventory_migrate(bool importing,const char *name,const char *bundle
     snprintf(payload,sizeof(payload),"%s/overlay.ov",bundle);
     snprintf(ready_path,sizeof(ready_path),"%s/ready",bundle);
     inventory_path(target,name,"vm");inventory_path(overlay,name,"ov");
-    struct migration_manifest m={.magic="OUROVMX1"};
+    struct migration_manifest m={0};
+    memcpy(m.magic,migration_magic,sizeof(m.magic));
     unsigned char digest[32];
     if (!importing) {
         int64_t fd=inventory_read(name,&m.record);
@@ -1069,7 +1074,7 @@ static bool inventory_migrate(bool importing,const char *name,const char *bundle
     bool valid=uos_nfd_read((unsigned)fd,&m,header_bytes)==(int64_t)header_bytes &&
         uos_nfd_read((unsigned)fd,&m.has_overlay,sizeof(m.has_overlay))==(int64_t)sizeof(m.has_overlay) &&
         uos_nfd_read((unsigned)fd,&extra,1)==0;
-    if (uos_nfd_close((unsigned)fd) || !valid || memcmp(m.magic,"OUROVMX1",8) ||
+    if (uos_nfd_close((unsigned)fd) || !valid || memcmp(m.magic,migration_magic,sizeof(m.magic)) ||
         memcmp(m.record.magic,"OUROVM1",8) || !profile_valid(&m.record.profile) ||
         !inventory_verified(&m.record) || m.has_overlay>1 ||
         (m.has_overlay ? (uos_filehash(payload,digest) || memcmp(digest,m.overlay_hash,32)) :

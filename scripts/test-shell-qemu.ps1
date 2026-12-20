@@ -32,10 +32,15 @@ function Session([string]$Disk,[string]$Name,[string]$Cpu,[string]$Virt,[object[
     $si.FileName=$QemuExe
     $serial=if ($SerialBreak) { 'mon:stdio' } else { 'stdio' }
     $serialOptions="-serial $serial"
+    $waitShell=$BootArgs -match '(?:^|\s)ouros\.startup=shell(?:\s|$)'
     $liveSerial=$null
-    if ($Actions | Where-Object { $_ -is [hashtable] -and $_.Until }) {
+    if ($waitShell -or ($Actions | Where-Object { $_ -is [hashtable] -and $_.Until })) {
         $liveSerial=Join-Path $out "$Name.live.log"
-        $serialOptions="-chardev `"stdio,id=testserial,logfile=$liveSerial,logappend=off`" -serial chardev:testserial"
+        if ($SerialBreak) {
+            $serialOptions="-chardev `"stdio,id=testserial,mux=on,logfile=$liveSerial,logappend=off`" -serial chardev:testserial -mon chardev=testserial"
+        } else {
+            $serialOptions="-chardev `"stdio,id=testserial,logfile=$liveSerial,logappend=off`" -serial chardev:testserial"
+        }
     }
     $si.Arguments="-machine virt-9.2,virtualization=$Virt,secure=off -cpu $Cpu -accel tcg -smp $Smp -m $MemoryMiB -display none -monitor none $serialOptions -net none -kernel `"$kernel`""
     if ($ReadOnlyVirtio) {
@@ -51,6 +56,22 @@ function Session([string]$Disk,[string]$Name,[string]$Cpu,[string]$Virt,[object[
     try {
         if (!$p.Start()) { throw 'Cannot start QEMU' };$started=$true
         $stdout=$p.StandardOutput.ReadToEndAsync();$stderr=$p.StandardError.ReadToEndAsync();Start-Sleep -Milliseconds 1000
+        if ($waitShell) {
+            $readyTimer=[Diagnostics.Stopwatch]::StartNew()
+            do {
+                if (Test-Path -LiteralPath $liveSerial) {
+                    $reader=[IO.StreamReader]::new([IO.File]::Open($liveSerial,'Open','Read','ReadWrite'))
+                    try { $bootText=$reader.ReadToEnd() } finally { $reader.Dispose() }
+                    if ($bootText.Contains('OurOS EL0 shell. Type help; exit returns to monitor.') -or
+                        $bootText.Contains('Kernel monitor ready. Type help.')) { break }
+                }
+                if ($p.HasExited -or $readyTimer.Elapsed.TotalSeconds -ge 45) {
+                    throw "$Name did not reach shell or monitor; see $liveSerial"
+                }
+                Start-Sleep -Milliseconds 50
+            } while ($true)
+            Start-Sleep -Milliseconds 150
+        }
         foreach ($action in $Actions) {
             $delay=550;$raw=$false;$until=$null;$text=$action
             if ($action -is [hashtable]) {
@@ -2124,7 +2145,7 @@ if ($ProcessPolicy) {
                 'PASS: audit chain and requested checkpoint verified.'
             ) 6 'ouros.startup=shell'
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
-            $serviceRows=[regex]::Matches($log,'> svc status limited\r?\nService name=limited depends=- enabled=yes active=yes launches=(\d+) restarts=(\d+) [^\r\n]+ pid=(\d+) path=/boot/IPCECHO\.ELF permissions=0\r?\n')
+            $serviceRows=[regex]::Matches($log,'> svc status limited\r?\nService name=limited depends=- enabled=yes active=yes launches=(\d+) restarts=(\d+) [^\r\n]+ pid=(\d+) path=/boot/IPCECHO\.ELF permissions=0 retry_budget=\d+ retries_left=\d+\r?\n')
             if ([regex]::Matches($log,'(?m)^policy mask=15\r?$').Count -ne 2 -or
                 [regex]::Matches($log,[regex]::Escape($echoPass)).Count -ne 2 -or
                 $serviceRows.Count -ne 2 -or $serviceRows[0].Groups[1].Value -ne '1' -or

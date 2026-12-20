@@ -23,6 +23,7 @@ CHECKS = {
 
 
 def review(candidate, manifest_sha, producer, reviewer, cases, base, started_at=None, finished_at=None):
+    base = base.resolve(strict=True)
     results, errors = {}, []
     if not producer or not reviewer or reviewer == producer:
         errors.append("Daily use requires a different operator")
