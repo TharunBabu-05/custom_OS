@@ -211,6 +211,20 @@ See [security administration](security-administration.md) for commands, policy l
 | 304 | Add managed OurHV guest resource accounting and admission control across persistent inventories. | Start multiple guests with explicit memory, CPU and device limits, reject excess admission, reconcile host charges after stop and restart, and retain overlay integrity. |
 | 305 | Implement a versioned OurHV guest export/import format for portable stopped-guest migration. | Export a stopped guest and verified overlay, import on a compatible host, compare guest data and configuration, and reject incompatible CPU profiles or corrupted bundles before publishing an inventory entry. |
 
+### Batch 61 implementation
+
+- 301. RV64 anonymous shared mappings retain their physical backing on fork; private pages retain COW. Added mapping and process-local PI checks, pipeline budget coverage, and packaged release execution.
+- 302. x86_64 ELF64 PIE and bounded dependent libraries use checked RELA relocations, private data and segment permissions. Added version-one transitive library fixtures and invalid dependency/relocation cases.
+- 303. x86_64 UEFI shell accepts PC keyboard input alongside UART; QEMU verifies persisted data across OVMF shutdown and restart.
+- 304. OurHV persists admission limits, preflights aggregate resource charges, holds an inventory session lease and reports released charges.
+- 305. OurHV stopped-guest migration uses a versioned manifest, verified overlay and readiness digest; import validates boot assets and hardware profile before publishing.
+
+Local verification on 2026-12-20 passed both extracted release acceptance runs (`riscv64` and `x86_64`), including backup/restore, prior-release upgrade/rollback and offline filesystem checks. RV64's packaged runtime also passed the new shared mapping, pipeline and mixed descriptor probes. x86_64 passed the OVMF keyboard and persistence probes and 20 four-CPU SMP boots. The OurHV inventory suite passed aggregate admission refusal, charge reconciliation, stopped overlay migration, empty-overlay migration, corrupt and incompatible bundle rejection, and restart. Native ELF parser mutation tests, the frozen ABI check and evidence regression checks passed.
+
+Local release reports are under `build/phase301-305-release-final/`; inventory UART logs are under `build/phase305-inventory-final3/`. Both release manifests record the same tested source-input SHA-256 (`a0bc49650961a298ed737014e9a8c022f32ff52505338cdb44e9fde129f677ee`) with a modified working tree based on `a3878f0`.
+
+See [runtime and inventory operations](architecture-parity-and-guest-inventory.md), [RV64](riscv64.md) and [x86_64](x86_64.md) for the supported profiles. Hosted CI, physical hardware qualification and migration between independent physical hosts remain open.
+
 ## Batch 62 · Installation, physical release and daily-use qualification
 
 | ID | Implementation task | Acceptance |

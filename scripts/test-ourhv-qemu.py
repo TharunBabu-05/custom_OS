@@ -102,9 +102,16 @@ def inventory(image, kernel, emulator, logs):
                           "/boot/OURVM.ELF inventory update primary /boot/GUEST.CFG\n"
                           "/boot/OURVM.ELF inventory reclaim primary\n", encoding="ascii")
         apps = ROOT / "build/apps"
+        bad_manifest = work / "BADMAN.BIN"
+        bad_ready = work / "BADRDY.BIN"
+        kernel_digest = hashlib.sha256((ROOT / "build/ourhv/HVGUEST.BIN").read_bytes()).digest()
+        bad_manifest.write_bytes(struct.pack("<8s8sIIII128s128s128s32s32s32sI", b"OUROVMX1", b"OUROVM1",
+            1, 3, 8192, 2, b"/boot/HVGUEST.BIN", b"/boot/BASE.IMG", b"/data/ourhv/primary.ov",
+            bytes.fromhex(digest), kernel_digest, bytes(32), 0))
+        bad_ready.write_bytes(hashlib.sha256(bad_manifest.read_bytes()).digest())
         boot, disk = work / "boot.img", work / "inventory.img"
         write_disk(boot, seed, [*(apps / name for name in ("SHELL.ELF", "OURVM.ELF", "SLEEP.ELF")),
-                               ROOT / "build/ourhv/HVGUEST.BIN", base, profile, bad, cut_base, cut_profile, reject],
+                               ROOT / "build/ourhv/HVGUEST.BIN", base, profile, bad, cut_base, cut_profile, reject, bad_manifest, bad_ready],
                    boot_sectors=258048)
         format_disk(boot, disk, 64, data_mib=16, large_index=True)
         cmd = "run -t 120 /boot/OURVM.ELF inventory"
@@ -132,8 +139,13 @@ def inventory(image, kernel, emulator, logs):
             guest.app(f"{cmd} inspect primary", f"base sha256={digest}")
             guest.app(f"{cmd} inspect replica", f"base sha256={digest}")
             guest.app(f"{cmd} update primary /boot/BAD.CFG", "Inventory change refused", status=1)
+            guest.app(f"{cmd} limits '1 8192 1 2'", "Inventory limits guests=1")
+            guest.app(f"{cmd} start primary replica", "Inventory admission refused", status=1)
+            guest.app(f"{cmd} limits '2 16384 2 4'", "Inventory limits guests=2")
             guest.expect("bg 45 /boot/SHELL.ELF -c 'source /boot/REJECT.OSH'", "job pid=")
-            guest.expect(f"{cmd} start primary replica", "Inventory console primary")
+            guest.send(f"{cmd} start primary replica")
+            guest.wait("Inventory charges guests=2 pages=16384 cpus=2 devices=4")
+            guest.wait("Inventory console primary")
             guest.wait("OurOS guest shell")
             for _ in range(2):
                 guest.wait("Inventory change refused")
@@ -148,11 +160,31 @@ def inventory(image, kernel, emulator, logs):
             guest.expect("inc", "sector=02")
             guest.serial.sendall(bytes([19,14,16]))
             guest.wait("Stopped replica")
+            guest.wait("Inventory charges guests=1 pages=8192 cpus=1 devices=2")
             guest.wait("Selected primary")
             guest.wait("Resumed primary")
             guest.expect("read", "sector=01")
             guest.serial.sendall(bytes([24]))
+            guest.wait("Inventory charges guests=0 pages=0 cpus=0 devices=0")
             guest.wait("^child exit=0$")
+            guest.app(f"{cmd} export primary /data/migrate", "Inventory change committed")
+            guest.app(f"{cmd} import moved /data/migrate", "Inventory change committed")
+            guest.expect(f"{cmd} start moved", "Inventory console moved")
+            guest.wait("OurOS guest shell")
+            guest.expect("read", "sector=01")
+            guest.serial.sendall(bytes([24]))
+            guest.wait("^child exit=0$")
+            guest.expect("write /data/migrate/overlay.ov corrupt && echo damaged", "^damaged$")
+            guest.app(f"{cmd} import corrupt /data/migrate", "Inventory change refused", status=1)
+            guest.app(f"{cmd} inspect corrupt", status=1)
+            guest.expect("mkdir /data/bad-migration && echo created", "^created$")
+            guest.expect("cp /boot/BADMAN.BIN /data/bad-migration/manifest && echo copied", "^copied$")
+            guest.expect("cp /boot/BADRDY.BIN /data/bad-migration/ready && echo copied", "^copied$")
+            guest.app(f"{cmd} import incompatible /data/bad-migration", "Inventory change refused", status=1)
+            guest.app(f"{cmd} inspect incompatible", status=1)
+            guest.app(f"{cmd} export cut-source /data/empty-migration", "Inventory change committed")
+            guest.app(f"{cmd} import empty-copy /data/empty-migration", "Inventory change committed")
+            guest.app(f"{cmd} reclaim empty-copy", "Inventory change committed")
             guest.app(f"{cmd} reclaim replica", "Inventory change committed")
             guest.app(f"{cmd} inspect replica", status=1)
             guest.expect("stat /data/ourhv/replica.ov || echo reclaimed", "^reclaimed$")
@@ -163,6 +195,8 @@ def inventory(image, kernel, emulator, logs):
             guest.poweroff()
         with vm("restart-primary") as guest:
             shell(guest)
+            guest.app(f"{cmd} limits", "Inventory limits guests=2 pages=16384 cpus=2 devices=4")
+            guest.app(f"{cmd} inspect moved", "guest moved profile=v1 cpus=1 pages=8192 mode=flat")
             guest.app(f"{cmd} list", "^guest primary profile=v1")
             guest.expect(f"{cmd} start primary", "Inventory console primary")
             guest.wait("OurOS guest shell")
@@ -171,7 +205,7 @@ def inventory(image, kernel, emulator, logs):
             guest.wait("^child exit=0$")
             guest.expect("exit", "App resources restored")
             guest.poweroff()
-    print("PASS: OurHV inventory, interrupted clone, independent overlays, pause, stop, reclaim and restart.")
+    print("PASS: OurHV inventory, admission limits, charge release, stopped migration, corrupt/incompatible rejection, and restart.")
 
 
 def stop(guest, expect_smp=False):

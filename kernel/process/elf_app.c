@@ -79,7 +79,7 @@ enum app_elf_result app_elf_plan_at(const void *image,size_t bytes,uint64_t bias
     if (u32(p+48)&~1u) { return APP_ELF_UNSUPPORTED; }
     const unsigned machine=243,entry_align=2;
 #elif defined(__x86_64__) && !__STDC_HOSTED__
-    if (pie || library || u32(p+48)) { return APP_ELF_UNSUPPORTED; }
+    if (u32(p+48)) { return APP_ELF_UNSUPPORTED; }
     const unsigned machine=62,entry_align=1;
 #else
     if (u32(p+48)) { return APP_ELF_FORMAT; }
@@ -270,6 +270,9 @@ static bool relocate_table(const unsigned char *image,const struct app_image_pla
 #if defined(__riscv) && __riscv_xlen == 64
         const unsigned relative=3; /* R_RISCV_RELATIVE */
         bool symbolic=type==2 || (type==5 && !addend); /* R_RISCV_64, R_RISCV_JUMP_SLOT */
+#elif defined(__x86_64__) && !__STDC_HOSTED__
+        const unsigned relative=8; /* R_X86_64_RELATIVE */
+        bool symbolic=type==1 || ((type==6 || type==7) && !addend);
 #else
         const unsigned relative=1027; /* R_AARCH64_RELATIVE */
         bool symbolic=type==257 || type==1025 || type==1026; /* ABS64, GLOB_DAT, JUMP_SLOT */
@@ -278,7 +281,7 @@ static bool relocate_table(const unsigned char *image,const struct app_image_pla
             if (sym || addend>=APP_IMAGE_BYTES) { return false; }
         } else if (symbolic) {
             if (!sym || !d->symbols) { return false; }
-#if defined(__riscv) && __riscv_xlen == 64
+#if (defined(__riscv) && __riscv_xlen == 64) || (defined(__x86_64__) && !__STDC_HOSTED__)
             const unsigned char *hash=d->hash ? app_elf_file_at(image,plan,plan->bias+d->hash,8) : NULL;
             if (!hash || sym>=u32(hash+4)) { return false; }
 #endif

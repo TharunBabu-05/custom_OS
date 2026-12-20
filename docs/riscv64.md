@@ -99,3 +99,13 @@ generated raw images.
 The [verified shared-runtime ZIP](../image_files/OurOS-QEMU-RV64-shared-runtime.zip)
 also includes `OurOS-QEMU-RV64-v7.img`, an alternate boot disk with a fresh
 writable v7 `/data` partition. Both disks contain the shared library.
+
+## Secondary runtime qualification
+
+`RVMAP.ELF` verifies shared anonymous pages across fork and private COW,
+plus the process-local PI lock acquire, duplicate-acquire and release
+contract. The packaged release exercises this probe, `RVSMP.ELF` pipeline
+coordination and budget expiry, and mixed TCP, pipe and file descriptor readiness and lifetime. The v7
+runtime suite independently checks numbered storage descriptors and replay.
+File-backed shared mappings and cross-process blocking futex/PI contention
+remain unsupported by this runtime profile.

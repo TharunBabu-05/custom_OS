@@ -8,6 +8,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+import json
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 WASM = runpy.run_path(str(Path(__file__).with_name("wasm_fixtures.py")))
@@ -205,6 +207,12 @@ def boot_with_network(image, disk, network, check, firmware):
         "-device", "isa-debug-exit,iobase=0xf4,iosize=4",
     ]
     command += list(firmware) if firmware else ["-kernel", image]
+    monitor_port = None
+    if firmware:
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            monitor_port = reservation.getsockname()[1]
+        command += ["-qmp", f"tcp:127.0.0.1:{monitor_port},server=on,wait=off"]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
         guest = None
         try:
@@ -235,9 +243,37 @@ def boot_with_network(image, disk, network, check, firmware):
                 net_socket_echo(peer)
                 print(guest.wait("PASS: x86_64 EL0 UDP and TCP sockets verified.", 45))
                 guest.wait("child exit=0", 45)
+            if monitor_port and check == "uefi":
+                with socket.create_connection(("127.0.0.1", monitor_port), timeout=10) as monitor:
+                    with monitor.makefile("rwb") as channel:
+                        json.loads(channel.readline())
+                        def request(command, arguments=None):
+                            channel.write(json.dumps({"execute": command, "arguments": arguments or {}}).encode()+b"\n")
+                            channel.flush()
+                            while True:
+                                response = json.loads(channel.readline())
+                                if "error" in response:
+                                    raise RuntimeError(response)
+                                if "return" in response:
+                                    return
+                        request("qmp_capabilities")
+                        for key in ("e", "c", "h", "o", "spc", "k", "b", "d", "ret"):
+                            request("human-monitor-command", {"command-line": f"sendkey {key}"})
+                            time.sleep(0.16)
+                guest.wait("echo kbd", 15)
+                if guest.wait("kbd", 15) != "kbd":
+                    raise RuntimeError("Unexpected keyboard input")
+                print("PASS: UEFI PS/2 keyboard input reached the shell.")
             guest.check("echo x86-shell-ok", "echo x86-shell-ok", 45)
             if guest.wait("x86-shell-ok", 45) != "x86-shell-ok":
                 raise RuntimeError("Unexpected shell echo output")
+            if check == "readonly":
+                for invalid in ("XMISS.ELF", "XREL.ELF"):
+                    guest.check(f"run /boot/{invalid}", "shell: launch/wait failed", 45)
+                print("PASS: x86_64 refused missing dependency and unsupported relocation.")
+            for _ in range(2):
+                print(guest.check("run /boot/XLIB.ELF", "PASS: x86_64 dependent PIE libraries and private relocation state.", 45))
+                guest.wait("child exit=0", 45)
             print(guest.check("run /boot/FORKCHK.ELF", "PASS: x86_64 fork resumed a child", 45))
             print(guest.wait("PASS: x86_64 exec replaced a child image", 45))
             guest.wait("child exit=0", 45)
@@ -258,12 +294,12 @@ def boot_with_network(image, disk, network, check, firmware):
                 guest.wait("child exit=124", 45)
             if check in ("readonly", "write", "uefi"):
                 verify_wasm(guest, check == "write")
-            if check == "write":
+            if check in ("write", "uefi"):
                 shell_command(guest, "mkdir /data/x64")
                 shell_command(guest, "write /data/x64/source persisted-x86")
                 shell_command(guest, "mv /data/x64/source /data/x64/saved")
                 shell_command(guest, "sync")
-            if check in ("write", "reopen"):
+            if check in ("write", "reopen", "uefi", "uefi-reopen"):
                 guest.check("cat /data/x64/saved", "cat /data/x64/saved", 45)
                 if guest.wait("persisted-x86", 45) != "persisted-x86":
                     raise RuntimeError("Unexpected persistent file contents")
@@ -312,10 +348,31 @@ if __name__ == "__main__":
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--efi", type=Path, required=True)
+    parser.add_argument("--library", action="append", type=Path, default=[])
     args = parser.parse_args()
     tools = runpy.run_path(str(Path(__file__).with_name("image-riscv64.py")))
+    library_app = next(path for path in args.apps if path.name == "XLIB.ELF")
+    original = library_app.read_bytes()
+    missing = library_app.with_name("XMISS.ELF")
+    if original.count(b"xwrap1.so\x00") != 1:
+        raise ValueError("Expected one dynamic dependency")
+    missing.write_bytes(original.replace(b"xwrap1.so\x00", b"xnone1.so\x00"))
+    malformed = library_app.with_name("XREL.ELF")
+    invalid = bytearray(original)
+    sections, = struct.unpack_from("<Q", invalid, 40)
+    stride, count = struct.unpack_from("<HH", invalid, 58)
+    for index in range(count):
+        offset = sections + index * stride
+        if struct.unpack_from("<I", invalid, offset+4)[0] == 4:
+            reloc, = struct.unpack_from("<Q", invalid, offset+24)
+            struct.pack_into("<I", invalid, reloc+8, 0xffffffff)
+            break
+    else:
+        raise ValueError("Missing RELA fixture")
+    malformed.write_bytes(invalid)
+    args.apps.extend((missing, malformed))
     disk = args.image.with_name("OurOS-QEMU-x86_64-root.img")
-    tools["write_disk"](disk, args.data, args.apps, b"OUROSX64   ", args.efi)
+    tools["write_disk"](disk, args.data, args.apps, b"OUROSX64   ", args.efi, libraries=args.library)
     v7_disk = args.image.with_name("OurOS-QEMU-x86_64-v7.img")
     fixture = runpy.run_path(str(Path(__file__).with_name("test-ourfs-v7-qemu.py")))["fixture"]
     fixture(disk, v7_disk, checked=True, pending=False)
@@ -336,10 +393,12 @@ if __name__ == "__main__":
             firmware = ("-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={code}",
                         "-drive", f"if=pflash,unit=1,format=raw,file={variables}",
                         "-boot", "order=c")
-            boot(args.image, disk, "uefi", firmware)
+            shutil.copyfile(disk, scratch)
+            boot(args.image, scratch, "uefi", firmware)
+            boot(args.image, scratch, "uefi-reopen", firmware)
     if args.archive:
         tools["archive_image"](args.archive, [args.image, disk, v7_disk, args.efi, args.image.with_name("kernel.elf"),
-                                             args.image.with_name("libuos.a"), *args.apps])
+                                             args.image.with_name("libuos.a"), *args.apps, *args.library])
         args.image.unlink()
         disk.unlink()
         v7_disk.unlink()

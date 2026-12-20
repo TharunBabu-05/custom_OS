@@ -383,9 +383,18 @@ def verify_package(target, archive, sidecar, output, compiler, checks, *, pi_tes
                 qemu = QEMU.with_name("qemu-system-riscv64.exe")
                 with rv["guest"](qemu, kernel, disk, output / "readiness.log") as guest:
                     guest.wait("OurOS EL0 shell")
+                    guest.app("run /boot/RVMAP.ELF", "PASS: RV64 shared anonymous fork and private COW.")
+                    guest.app("run /boot/RVSMP.ELF", "PASS: RV64 pipeline byte parity, backpressure, early close and timeout.")
                     guest.app("run /boot/RVTCP.ELF", "PASS: RV64 TCP loopback, numbered readiness")
+                    guest.send("echo p | /boot/MIXPOLL.ELF")
+                    for marker in ("PASS: descriptor mixed-file-pipe-socket and duplicate rows.",
+                                   "PASS: descriptor timeout and TCP half-close.",
+                                   "PASS: descriptor close and clean slot reuse.",
+                                   "PASS: descriptor pipe EOF after writer teardown."):
+                        guest.wait(marker)
+                    guest.wait(r"^pipeline exit=0$")
                     CROSS["stop"](guest, target)
-                checks["Descriptor readiness"] = "PASS (TCP)"
+                checks["Descriptor readiness"] = "PASS (TCP, pipe, file)"
             else:
                 wire = (output / "kernel-build.log").read_text(encoding="utf-8")
                 if "PASS: x86_64 EL0 UDP and TCP sockets verified." not in wire:

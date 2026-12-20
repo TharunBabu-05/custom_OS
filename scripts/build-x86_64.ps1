@@ -56,6 +56,14 @@ try {
             $fixture[1],"$out/libuos.a",'-o',$exe))
         $applications+=$exe
     }
+    $pieLink=@('-Wl,--hash-style=sysv,-z,norelro,-T,linker/x86_64-user-pie.ld,-z,max-page-size=4096')
+    $leaf="$out/XLEAF1.SO"
+    $wrap="$out/XWRAP1.SO"
+    $libraryApp="$out/XLIB.ELF"
+    Native $clang ($flags+$link+$pieLink+@('-fPIC','-DLEAF','-Wl,-shared,-Bdynamic,-soname,xleaf1.so,-e,0','tests/x86_64_library.c','user/runtime/sdk-note.S','-o',$leaf))
+    Native $clang ($flags+$link+$pieLink+@('-fPIC','-DWRAP','-Wl,-shared,-Bdynamic,-soname,xwrap1.so,-e,0','tests/x86_64_library.c','user/runtime/sdk-note.S',$leaf,'-o',$wrap))
+    Native $clang ($flags+$link+$pieLink+@('-fPIE','-Wl,-pie,-Bdynamic,--no-dynamic-linker,--allow-shlib-undefined','tests/x86_64_library.c',"$out/start.o",$wrap,'-o',$libraryApp))
+    $applications+=$libraryApp
     $wasmDir=Join-Path $out 'wasm'
     Native 'python' @('scripts/wasm_fixtures.py',$wasmDir)
     foreach ($name in @('QTESTJIT.BIN','QTESTJOP.BIN','QTESTWLP.BIN','QTESTWNM.BIN','QTESTWOB.BIN','QTESTWNF.BIN','QTESTWIO.BIN','QTESTIN.BIN')) {
@@ -84,7 +92,7 @@ try {
     . "$PSScriptRoot/data-format.ps1"
     $data="$out/data-v5.bin"
     [IO.File]::WriteAllBytes((Join-Path $ProjectRoot $data),(New-OurOSDataPartition -Version 5))
-    $parameters=@("$out/OurOS-QEMU-x86_64.img",$data)+$applications+@('--efi',$efi)
+    $parameters=@("$out/OurOS-QEMU-x86_64.img",$data)+$applications+@('--efi',$efi,'--library',$leaf,'--library',$wrap)
     if ($Test) { $parameters+='--test' }
     if ($Archive) { $parameters+=@('--archive','image_files/OurOS-QEMU-x86_64.zip') }
     Native python (@('scripts/test-x86_64.py')+$parameters)

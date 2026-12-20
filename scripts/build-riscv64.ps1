@@ -72,6 +72,10 @@ try {
     & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_storage.c $runtime -o $v7Check
     if ($LASTEXITCODE) { throw 'RV64 v7 fixture build failed' }
     $applications+=$v7Check
+    $mapCheck="$out/RVMAP.ELF"
+    & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_mapping.c $runtime -o $mapCheck
+    if ($LASTEXITCODE) { throw 'RV64 mapping fixture build failed' }
+    $applications+=$mapCheck
     $mixedPoll="$out/MIXPOLL.ELF"
     & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/mixed_poll.c $runtime -o $mixedPoll
     if ($LASTEXITCODE) { throw 'RV64 mixed poll fixture build failed' }

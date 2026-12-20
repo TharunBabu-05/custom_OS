@@ -87,6 +87,7 @@ def volume_check(qemu, kernel, disk, work, compiler):
         guest.wait("OurFS v7 writable")
         guest.wait("OurOS EL0 shell")
         guest.expect("cat /data/docs/replay.txt", r"^v7-replayed-payload$")
+        guest.app("run /boot/RVMAP.ELF", "PASS: RV64 shared anonymous fork and private COW.")
         guest.app("run /boot/RVV7.ELF", r"^PASS: RV64 v7 descriptor")
         guest.expect("mkdir /data/docs/test && echo created", r"^created$")
         guest.app("echo rv64-v7-durable > /data/docs/test/incoming")

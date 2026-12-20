@@ -34,7 +34,7 @@ struct rv_region {
     uint64_t base;
     uint32_t pages;
     uint8_t rights;
-    bool used,jit;
+    bool used,jit,shared;
 };
 struct file {
     struct fat32_entry entry;
@@ -987,7 +987,14 @@ static int64_t fork_app(struct app *p,uint64_t *regs)
         uint8_t *refs=user_refs(slot_pa(p,i));
         if (*refs==UINT8_MAX) { release(child);return UOS_ENOMEM; }
         ++*refs;
-        child->leaf[i]=(entry&USER_W) ? (entry&~(uint64_t)USER_W)|USER_COW : entry;
+        bool shared=false;
+        uint64_t va=RV_USER_CODE+(uint64_t)i*RV_PAGE;
+        for (unsigned r=0;r<RV_REGION_MAX;++r) {
+            const struct rv_region *region=&p->regions[r];
+            if (region->used && region->shared && va>=region->base &&
+                va-region->base<(uint64_t)region->pages*RV_PAGE) { shared=true;break; }
+        }
+        child->leaf[i]=(!shared && (entry&USER_W)) ? (entry&~(uint64_t)USER_W)|USER_COW : entry;
     }
     rv_fp_save(&p->fpu);
     child->fpu=p->fpu;
@@ -1310,6 +1317,7 @@ static int64_t rv_vm_map(struct app *app,uint64_t req_va,uint64_t bytes,uint64_t
     if (((prot&UOS_WRITE) && (prot&UOS_PROT_EXEC)) || (prot&UOS_PROT_EXEC)) { return UOS_EACCES; }
     if ((prot&~(uint64_t)(UOS_READ|UOS_WRITE|UOS_PROT_EXEC)) || !(flags&UOS_MAP_ANON) ||
         (flags&~(uint64_t)(UOS_MAP_PRIVATE|UOS_MAP_SHARED|UOS_MAP_ANON|UOS_MAP_JIT)) ||
+        ((flags&UOS_MAP_PRIVATE) && (flags&UOS_MAP_SHARED)) ||
         (jit && ((flags&(UOS_MAP_PRIVATE|UOS_MAP_ANON|UOS_MAP_JIT))!=(UOS_MAP_PRIVATE|UOS_MAP_ANON|UOS_MAP_JIT) ||
                  (flags&UOS_MAP_SHARED) || prot!=(UOS_READ|UOS_WRITE) || bytes>(uint64_t)JIT_MAX_PAGES*RV_PAGE))) {
         return UOS_ERROR;
@@ -1340,7 +1348,7 @@ static int64_t rv_vm_map(struct app *app,uint64_t req_va,uint64_t bytes,uint64_t
         }
     }
     uint64_t va=RV_USER_CODE+(uint64_t)first*RV_PAGE;
-    *reg=(struct rv_region){.base=va,.pages=pages,.rights=(uint8_t)prot,.used=true,.jit=jit};
+    *reg=(struct rv_region){.base=va,.pages=pages,.rights=(uint8_t)prot,.used=true,.jit=jit,.shared=(flags&UOS_MAP_SHARED)!=0};
     rv_satp(address_space(app));
     return (int64_t)va;
 }
@@ -1414,7 +1422,7 @@ static int64_t rv_vm_protect(struct app *app,uint64_t base,uint64_t bytes,uint64
     for (unsigned i=0;i<pages;++i) {
         uint64_t physical=slot_pa(app,first+i);
         unsigned flags=pte_flags;
-        if ((flags&USER_W) && *user_refs(physical)>1) { flags=(flags&~USER_W)|USER_COW; }
+        if (!reg->shared && (flags&USER_W) && *user_refs(physical)>1) { flags=(flags&~USER_W)|USER_COW; }
         map_page_pa(app,first+i,physical,flags);
     }
     reg->rights=(uint8_t)prot;

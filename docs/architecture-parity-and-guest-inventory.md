@@ -38,3 +38,39 @@ need to be saved. Use `ourvm inventory update NAME /boot/NEW.CFG` for a
 stopped guest. Reclaiming a stopped guest removes its inventory record
 and overlay. Each new record is published in a single filesystem
 transaction after validation.
+
+## Admission limits and stopped guest migration
+
+```text
+ourvm inventory limits
+ourvm inventory limits '2 16384 2 4'
+ourvm inventory start primary replica
+```
+
+The fields are guest count, 4 KiB memory pages, virtual CPUs, and guest
+virtual device slots. The default is two guests, 32768 pages, four vCPUs,
+and eight devices. Limits persist in `/data/ourhv/limits`. Admission checks
+all requested profiles before creating any guest. A managed session owns the
+inventory edit lease until its guests are destroyed, so a second session
+cannot consume the same pool. Charges reflect reserved profile capacity,
+including paused guests. Console stop and session exit report reduced
+charges. The kernel releases guest resources when the owning process exits.
+
+```text
+ourvm inventory export primary /data/migration
+ourvm inventory import transferred /data/migration
+ourvm inventory inspect transferred
+ourvm inventory start transferred
+```
+
+The version-one stopped-guest bundle contains `manifest`, `ready`, and
+`overlay.ov` when the guest has an overlay. The manifest records the
+hardware profile, guest CPU count, memory, mode, kernel and base SHA-256,
+and overlay SHA-256. The readiness file contains the manifest digest and
+is written after the payload is flushed. Import requires the same kernel
+and base paths and hashes on the compatible AArch64 host. Copy the entire
+bundle directory through a trusted transfer or backup mechanism. The
+import validates the bundle, checks the hardware profile and overlay,
+probes the guest configuration, and publishes a new inventory record last.
+An existing destination cannot be overwritten. The bundle covers stopped
+guest storage and configuration; RAM and registers use checkpoint export.

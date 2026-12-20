@@ -985,17 +985,130 @@ static bool inventory_change(const char *action,const char *name,const char *sou
     return uos_replace(target,&record,sizeof(record))==(int64_t)sizeof(record) && !uos_sync();
 }
 
+struct inventory_limits {
+    char magic[8];
+    unsigned guests,pages,cpus,devices;
+};
+static const char limits_path[]="/data/ourhv/limits";
+static bool limits_valid(const struct inventory_limits *l)
+{
+    return !memcmp(l->magic,"OUROLIM1",8) && l->guests && l->guests<=2 &&
+        l->pages>=8192 && l->pages<=32768 && l->cpus && l->cpus<=4 && l->devices>=2 && l->devices<=8;
+}
+static bool read_limits(struct inventory_limits *l)
+{
+    *l=(struct inventory_limits){.magic="OUROLIM1",.guests=2,.pages=32768,.cpus=4,.devices=8};
+    int64_t fd=uos_nfd_open(limits_path,UOS_READ|UOS_CLOEXEC);
+    if (fd==UOS_ENOENT) { return true; }
+    if (fd<0) { return false; }
+    char extra;
+    bool ok=uos_nfd_read((unsigned)fd,l,sizeof(*l))==(int64_t)sizeof(*l) &&
+        uos_nfd_read((unsigned)fd,&extra,1)==0 && limits_valid(l);
+    return !uos_nfd_close((unsigned)fd) && ok;
+}
+static bool inventory_limits(const char *input)
+{
+    struct inventory_limits l;
+    if (!input) {
+        if (!read_limits(&l)) { return false; }
+    } else {
+        struct app_args args;
+        l=(struct inventory_limits){.magic="OUROLIM1"};
+        if (!app_args_parse(input,&args) || args.count!=4 ||
+            !app_args_uint(args.bytes+args.offset[0],2,&l.guests) ||
+            !app_args_uint(args.bytes+args.offset[1],32768,&l.pages) ||
+            !app_args_uint(args.bytes+args.offset[2],4,&l.cpus) ||
+            !app_args_uint(args.bytes+args.offset[3],8,&l.devices) || !limits_valid(&l) ||
+            uos_replace(limits_path,&l,sizeof(l))!=(int64_t)sizeof(l) || uos_sync()) { return false; }
+    }
+    printf("Inventory limits guests=%u pages=%u cpus=%u devices=%u\n",l.guests,l.pages,l.cpus,l.devices);
+    return true;
+}
+struct migration_manifest {
+    char magic[8];
+    struct inventory_record record;
+    unsigned char overlay_hash[32];
+    uint32_t has_overlay;
+};
+static bool inventory_migrate(bool importing,const char *name,const char *bundle)
+{
+    if (!profile_path(bundle,"/data/") || strlen(bundle)>100) { return false; }
+    char manifest_path[128],payload[128],ready_path[128],target[128],overlay[128];
+    snprintf(manifest_path,sizeof(manifest_path),"%s/manifest",bundle);
+    snprintf(payload,sizeof(payload),"%s/overlay.ov",bundle);
+    snprintf(ready_path,sizeof(ready_path),"%s/ready",bundle);
+    inventory_path(target,name,"vm");inventory_path(overlay,name,"ov");
+    struct migration_manifest m={.magic="OUROVMX1"};
+    unsigned char digest[32];
+    if (!importing) {
+        int64_t fd=inventory_read(name,&m.record);
+        if (fd<0) { return false; }
+        int64_t disk=inventory_exists(overlay);
+        if (uos_nfd_close((unsigned)fd) || !inventory_verified(&m.record) ||
+            (disk && disk!=UOS_ENOENT) || uos_mkdir(bundle)) { return false; }
+        m.has_overlay=disk==0;
+        return (!m.has_overlay || (!uos_filehash(overlay,m.overlay_hash) && bundle_copy(overlay,payload) &&
+            !uos_filehash(payload,digest) && !memcmp(digest,m.overlay_hash,32))) && !uos_sync() &&
+            uos_replace(manifest_path,&m,sizeof(m))==(int64_t)sizeof(m) && !uos_sync() &&
+            !uos_filehash(manifest_path,digest) &&
+            uos_replace(ready_path,digest,sizeof(digest))==(int64_t)sizeof(digest) && !uos_sync();
+    }
+    if (inventory_exists(target)!=UOS_ENOENT || inventory_exists(overlay)!=UOS_ENOENT) { return false; }
+    unsigned char ready[32];
+    int64_t ready_fd=uos_nfd_open(ready_path,UOS_READ|UOS_CLOEXEC);
+    if (ready_fd<0) { return false; }
+    char trailing;
+    bool complete=uos_nfd_read((unsigned)ready_fd,ready,sizeof(ready))==(int64_t)sizeof(ready) &&
+        uos_nfd_read((unsigned)ready_fd,&trailing,1)==0;
+    if (uos_nfd_close((unsigned)ready_fd) || !complete || uos_filehash(manifest_path,digest) ||
+        memcmp(ready,digest,sizeof(digest))) { return false; }
+    int64_t fd=uos_nfd_open(manifest_path,UOS_READ|UOS_CLOEXEC);
+    if (fd<0) { return false; }
+    char extra;
+    size_t header_bytes=sizeof(m)-sizeof(m.has_overlay);
+    bool valid=uos_nfd_read((unsigned)fd,&m,header_bytes)==(int64_t)header_bytes &&
+        uos_nfd_read((unsigned)fd,&m.has_overlay,sizeof(m.has_overlay))==(int64_t)sizeof(m.has_overlay) &&
+        uos_nfd_read((unsigned)fd,&extra,1)==0;
+    if (uos_nfd_close((unsigned)fd) || !valid || memcmp(m.magic,"OUROVMX1",8) ||
+        memcmp(m.record.magic,"OUROVM1",8) || !profile_valid(&m.record.profile) ||
+        !inventory_verified(&m.record) || m.has_overlay>1 ||
+        (m.has_overlay ? (uos_filehash(payload,digest) || memcmp(digest,m.overlay_hash,32)) :
+            inventory_exists(payload)!=UOS_ENOENT)) { return false; }
+    memcpy(m.record.profile.overlay,overlay,strlen(overlay)+1);
+    bool ok=!m.has_overlay || (bundle_copy(payload,overlay) && !uos_filehash(overlay,digest) && !memcmp(digest,m.overlay_hash,32));
+    uint64_t probe=ok ? launch_config(&m.record.profile) : 0;
+    ok=probe && !simple(HV_DESTROY,probe,0,0,0) && !uos_sync();
+    if (ok) {
+        ok=uos_replace(target,&m.record,sizeof(m.record))==(int64_t)sizeof(m.record);
+        if (ok) { return !uos_sync(); }
+    }
+    (void)uos_remove(overlay,0);
+    return false;
+}
+
 struct inventory_guest {
     const char *name;
     uint64_t vm;
     int64_t lease;
     bool paused;
+    struct guest_profile profile;
 };
 
 static void inventory_stop(struct inventory_guest *g)
 {
     if (g->vm) { (void)simple(HV_DESTROY,g->vm,0,0,0);g->vm=0; }
     if (g->lease>=0) { (void)uos_nfd_close((unsigned)g->lease);g->lease=-1; }
+}
+
+static void inventory_charges(const struct inventory_guest *guests,unsigned count)
+{
+    unsigned running=0,pages=0,cpus=0,devices=0;
+    for (unsigned i=0;i<count;++i) {
+        if (!guests[i].vm) { continue; }
+        ++running;pages+=guests[i].profile.pages;cpus+=guests[i].profile.cpus;
+        devices+=guests[i].profile.mode==PROFILE_NAT ? 4 : 2;
+    }
+    printf("Inventory charges guests=%u pages=%u cpus=%u devices=%u\n",running,pages,cpus,devices);
 }
 
 static int inventory_run(const char *first,const char *second)
@@ -1007,17 +1120,27 @@ static int inventory_run(const char *first,const char *second)
     int status=1;
     int64_t gate=inventory_gate();
     if (gate<0) { return 1; }
+    struct inventory_limits limits;
+    unsigned pages=0,cpus=0,devices=0;
+    if (!read_limits(&limits)) { goto done; }
     for (unsigned i=0;i<count;++i) {
         struct inventory_record record;
         guests[i].lease=inventory_read(guests[i].name,&record);
         const struct uos_file_lock lock={.mode=UOS_LOCK_WHOLE|UOS_LOCK_SHARED};
         if (guests[i].lease<0 || uos_nfd_lock((unsigned)guests[i].lease,&lock) ||
             !inventory_verified(&record)) { goto done; }
-        guests[i].vm=launch_config(&record.profile);
+        guests[i].profile=record.profile;
+        pages+=record.profile.pages;cpus+=record.profile.cpus;
+        devices+=record.profile.mode==PROFILE_NAT ? 4 : 2;
+    }
+    if (count>limits.guests || pages>limits.pages || cpus>limits.cpus || devices>limits.devices) {
+        uos_puts("Inventory admission refused.\n");goto done;
+    }
+    for (unsigned i=0;i<count;++i) {
+        guests[i].vm=launch_config(&guests[i].profile);
         if (!guests[i].vm) { goto done; }
     }
-    (void)uos_nfd_close((unsigned)gate);
-    gate=-1;
+    inventory_charges(guests,count);
     if (uos_terminal_set_mode((unsigned)mode&~(UOS_TTY_ICANON|UOS_TTY_ECHO))) { goto done; }
     printf("Inventory console %s. Ctrl+N selects, Ctrl+P pauses or resumes, Ctrl+S stops, Ctrl+X exits.\n",first);
     status=0;
@@ -1040,7 +1163,7 @@ static int inventory_run(const char *first,const char *second)
         if (key==14 && count==2) {
             selected^=1u;printf("Selected %s\n",guests[selected].name);
         } else if (key==19 && g->vm) {
-            inventory_stop(g);printf("Stopped %s\n",g->name);
+            inventory_stop(g);printf("Stopped %s\n",g->name);inventory_charges(guests,count);
         } else if (key==16 && g->vm) {
             g->paused=!g->paused;printf("%s %s\n",g->paused ? "Paused" : "Resumed",g->name);
         } else if (g->vm && !g->paused && key>=0 && key<128) {
@@ -1050,8 +1173,9 @@ static int inventory_run(const char *first,const char *second)
     }
     if (uos_terminal_set_mode((unsigned)mode)) { status=1; }
 done:
-    if (gate>=0) { (void)uos_nfd_close((unsigned)gate); }
     for (unsigned i=0;i<count;++i) { inventory_stop(&guests[i]); }
+    inventory_charges(guests,count);
+    if (gate>=0) { (void)uos_nfd_close((unsigned)gate); }
     return status;
 }
 
@@ -1060,18 +1184,27 @@ static int inventory_command(unsigned first,unsigned count)
     char action[16],name[128],source[128];
     if (count<2 || count>4 || uos_arg(first+1,action,sizeof(action))<=0) { return 2; }
     if (count==2 && !strcmp(action,"list")) { return inventory_list(NULL) ? 0 : 1; }
+    if (!strcmp(action,"limits") && count<=3) {
+        if (count==3 && uos_arg(first+2,name,sizeof(name))<=0) { return 2; }
+        int64_t gate=inventory_gate();
+        bool ok=gate>=0 && inventory_limits(count==3 ? name : NULL);
+        if (gate>=0) { (void)uos_nfd_close((unsigned)gate); }
+        return ok ? 0 : 1;
+    }
     if (count<3 || uos_arg(first+2,name,sizeof(name))<=0 || !inventory_name(name)) { return 2; }
     if (count==4 && uos_arg(first+3,source,sizeof(source))<=0) { return 2; }
     if (!strcmp(action,"inspect") && count==3) { return inventory_list(name) ? 0 : 1; }
     if (!strcmp(action,"start") && (count==3 || inventory_name(source))) {
         return inventory_run(name,count==4 ? source : NULL);
     }
+    bool migration=!strcmp(action,"export") || !strcmp(action,"import");
     bool clone=!strcmp(action,"clone");
     if (!(count==3 && !strcmp(action,"reclaim")) &&
-        !(count==4 && (clone || !strcmp(action,"register") || !strcmp(action,"update")))) { return 2; }
+        !(count==4 && (migration || clone || !strcmp(action,"register") || !strcmp(action,"update")))) { return 2; }
     if (clone && (!inventory_name(source) || !strcmp(name,source))) { return 2; }
     int64_t gate=inventory_gate();
-    bool ok=gate>=0 && inventory_change(action,name,count==4 ? source : NULL);
+    bool ok=gate>=0 && (migration ? inventory_migrate(!strcmp(action,"import"),name,source) :
+        inventory_change(action,name,count==4 ? source : NULL));
     if (gate>=0) { (void)uos_nfd_close((unsigned)gate); }
     uos_puts(ok ? "Inventory change committed.\n" : "Inventory change refused.\n");
     return ok ? 0 : 1;
@@ -1213,6 +1346,7 @@ usage:
     uos_puts("       ourvm export DESTINATION CHECKPOINT BASE OVERLAY\n");
     uos_puts("       ourvm inventory list | inspect NAME | register NAME PROFILE | update NAME PROFILE\n");
     uos_puts("       ourvm inventory clone DESTINATION SOURCE | start NAME [NAME] | reclaim NAME\n");
+    uos_puts("       ourvm inventory limits [\"GUESTS PAGES CPUS DEVICES\"] | export NAME DIRECTORY | import NAME DIRECTORY\n");
     uos_puts("       Add --limits PAGES VCPUS DEVICES before boot, boot-overlay or kernel.\n");
     return 2;
 }

@@ -69,6 +69,8 @@ def run(arch, disk, work, results, *, kernel=None, v7=False):
         results["Shell"] = "PASS"
         guest.app("run /boot/HELLO.ELF", r"^Hello from an OurOS EL0 application\.$")
         results["Exec"] = "PASS"
+        if arch == "x86_64":
+            guest.app("run /boot/XLIB.ELF", "PASS: x86_64 dependent PIE libraries and private relocation state.")
         guest.app("run /boot/FORKCHK.ELF", r"^PASS: .*fork (?:context|resumed)")
         results["Fork"] = "PASS"
         guest.send("echo matrix-pipe | cat")

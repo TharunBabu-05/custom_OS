@@ -608,10 +608,26 @@ static int64_t vm_protect_region(struct addr_space *mm,uint64_t base,uint64_t by
     return 0;
 }
 
-static bool load_user(struct addr_space *mm,const struct app_args *args,struct app_args *args_out,struct x86_frame *frame)
+struct elf_module {
+    unsigned char *image;
+    size_t bytes;
+    struct app_image_plan plan;
+    struct app_elf_dynamic dynamic;
+};
+enum { ELF_LIBRARY_LIMIT=8, LIB_FIRST=128 };
+struct elf_link {
+    struct addr_space *mm;
+    struct elf_module application,libraries[ELF_LIBRARY_LIMIT];
+    const char *names[ELF_LIBRARY_LIMIT];
+    bool visiting[ELF_LIBRARY_LIMIT];
+    unsigned count;
+    uint64_t next;
+};
+static bool elf_same(const char *a,const char *b)
+{ while (*a && *a==*b) { ++a;++b; }return *a==*b; }
+
+static bool read_elf(const char *name,struct elf_module *module)
 {
-    if (!mm || !app_args_valid(args)) { return false; }
-    const char *name=args->bytes;
     bool data=name[0]=='/' && name[1]=='d' && name[2]=='a' && name[3]=='t' && name[4]=='a' && name[5]=='/';
     if (data) { name+=5; }
     else if (name[0]=='/' && name[1]=='b' && name[2]=='o' && name[3]=='o' && name[4]=='t' && name[5]=='/') { name+=5; }
@@ -636,32 +652,108 @@ static bool load_user(struct addr_space *mm,const struct app_args *args,struct a
     enum fs_result result=data ? ourfs_v7_read(&data_v7,name,0,elf,(size_t)bytes,&size) :
         fat32_file_read(&file,0,elf,(size_t)bytes,&size);
     x86_unlock(fg);
+    module->image=elf;module->bytes=size;
+    return result==FS_OK && size==bytes;
+}
 
-    struct app_image_plan plan;
-    bool ok=result==FS_OK && size==bytes && app_elf_plan(elf,size,&plan)==APP_ELF_OK &&
-        plan.end<=USER_BASE+(uint64_t)HEAP_FIRST*PAGE;
-    struct x86_lock_guard vg=x86_lock(&vm_lock);
-    for (unsigned i=0;ok && i<plan.count;++i) {
-        const struct app_segment *s=&plan.segments[i];
+static bool load_dependencies(struct elf_link *link,const struct elf_module *parent)
+{
+    for (unsigned i=0;i<parent->dynamic.needed_count;++i) {
+        const char *name=app_elf_string(parent->image,&parent->plan,&parent->dynamic,parent->dynamic.needed[i]);
+        if (!name || !*name || elf_same(name,".") || elf_same(name,"..")) { return false; }
+        const char *c=name;
+        for (;*c;++c) {
+            if (c-name==48) { return false; }
+            if (!((*c>='a' && *c<='z') || (*c>='A' && *c<='Z') || (*c>='0' && *c<='9') ||
+                  *c=='.' || *c=='_' || *c=='-')) { return false; }
+        }
+        unsigned index=0;
+        while (index<link->count && !elf_same(link->names[index],name)) { ++index; }
+        if (index<link->count) {
+            if (link->visiting[index]) { return false; }
+            continue;
+        }
+        if (index==ELF_LIBRARY_LIMIT || link->next>=(USER_BASE+(uint64_t)HEAP_FIRST*PAGE)) { return false; }
+        ++link->count;
+        link->names[index]=name;
+        link->visiting[index]=true;
+        char path[64]="/lib/";
+        memcpy(path+5,name,(size_t)(c-name)+1);
+        struct elf_module *lib=&link->libraries[index];
+        if (!read_elf(path,lib) || app_elf_plan_at(lib->image,lib->bytes,link->next,true,&lib->plan)!=APP_ELF_OK ||
+            lib->plan.end>(USER_BASE+(uint64_t)HEAP_FIRST*PAGE) || !lib->plan.dynamic_bytes ||
+            !app_elf_dynamic(lib->image,&lib->plan,&lib->dynamic)) { return false; }
+        link->next=(lib->plan.end+PAGE-1)&~(uint64_t)(PAGE-1);
+        if (!load_dependencies(link,lib)) { return false; }
+        link->visiting[index]=false;
+    }
+    return true;
+}
+
+static bool map_elf(struct addr_space *mm,const struct elf_module *module)
+{
+    for (unsigned i=0;i<module->plan.count;++i) {
+        const struct app_segment *s=&module->plan.segments[i];
         uint64_t flags=(s->flags&APP_PF_W ? WRITABLE : 0)|(s->flags&APP_PF_X ? 0 : NOEXEC);
         unsigned slot=(unsigned)((s->vaddr-USER_BASE)/PAGE);
         for (uint64_t offset=0;offset<s->memsz;offset+=PAGE,++slot) {
             uint64_t physical=map_user_page_locked(mm,slot,flags);
-            if (!physical) { ok=false;break; }
-            if (offset>=s->filesz) { continue; }
-            size_t remaining=s->filesz-offset;
-            memcpy((void *)(uintptr_t)physical,elf+s->offset+offset,remaining<PAGE ? remaining : PAGE);
+            if (!physical) { return false; }
+            if (offset<s->filesz) {
+                size_t remaining=s->filesz-offset;
+                memcpy((void *)(uintptr_t)physical,module->image+s->offset+offset,remaining<PAGE ? remaining : PAGE);
+            }
         }
     }
-    for (unsigned i=STACK_FIRST;ok && i<USER_SLOTS;++i) {
-        ok=map_user_page_locked(mm,i,WRITABLE|NOEXEC)!=0;
+    return true;
+}
+static bool resolve_elf(void *context,const char *name,uint64_t *value)
+{
+    const struct elf_link *link=context;
+    for (unsigned i=0;i<link->count;++i) {
+        const struct elf_module *lib=&link->libraries[i];
+        if (app_elf_symbol(lib->image,&lib->plan,&lib->dynamic,name,value)) { return true; }
     }
+    return false;
+}
+static bool store_elf(void *context,uint64_t address,uint64_t value)
+{
+    struct elf_link *link=context;
+    if (value && (value<USER_BASE || value>=USER_BASE+(uint64_t)HEAP_FIRST*PAGE ||
+        !(link->mm->pt[(value-USER_BASE)/PAGE]&PRESENT))) { return false; }
+    return copy_user_locked(link->mm,address,&value,sizeof(value),true,NULL);
+}
+static bool load_user(struct addr_space *mm,const struct app_args *args,struct app_args *args_out,struct x86_frame *frame)
+{
+    if (!mm || !app_args_valid(args)) { return false; }
+    struct elf_link *link=kheap_alloc(sizeof(*link));
+    if (!link) { return false; }
+    memset(link,0,sizeof(*link));link->mm=mm;link->next=USER_BASE+(uint64_t)LIB_FIRST*PAGE;
+    struct elf_module *exe=&link->application;
+    bool ok=read_elf(args->bytes,exe) && app_elf_plan(exe->image,exe->bytes,&exe->plan)==APP_ELF_OK &&
+        !exe->plan.interpreter_bytes && app_elf_dynamic(exe->image,&exe->plan,&exe->dynamic);
+    uint64_t limit=USER_BASE+(uint64_t)HEAP_FIRST*PAGE;
+    if (ok && exe->dynamic.needed_count) {
+        ok=load_dependencies(link,exe);limit=USER_BASE+(uint64_t)LIB_FIRST*PAGE;
+    }
+    ok=ok && exe->plan.end<=limit;
+    struct x86_lock_guard vg=x86_lock(&vm_lock);
+    if (ok) { ok=map_elf(mm,exe); }
+    for (unsigned i=0;ok && i<link->count;++i) { ok=map_elf(mm,&link->libraries[i]); }
+    for (unsigned i=0;ok && i<link->count;++i) {
+        struct elf_module *lib=&link->libraries[i];
+        ok=app_elf_relocate(lib->image,&lib->plan,&lib->dynamic,resolve_elf,store_elf,link);
+    }
+    ok=ok && app_elf_relocate(exe->image,&exe->plan,&exe->dynamic,resolve_elf,store_elf,link);
+    for (unsigned i=STACK_FIRST;ok && i<USER_SLOTS;++i) { ok=map_user_page_locked(mm,i,WRITABLE|NOEXEC)!=0; }
     x86_unlock(vg);
-    if (!kheap_free(elf)) { x86_fault(); }
+    uint64_t entry=exe->plan.entry;
+    for (unsigned i=0;i<link->count;++i) { if (link->libraries[i].image && !kheap_free(link->libraries[i].image)) { x86_fault(); } }
+    if (exe->image && !kheap_free(exe->image)) { x86_fault(); }
+    if (!kheap_free(link)) { x86_fault(); }
     if (!ok) { return false; }
     *args_out=*args;
-    *frame=(struct x86_frame){
-        .rip=plan.entry,.cs=0x23,.rflags=0x202,.rsp=USER_BASE+(uint64_t)USER_SLOTS*PAGE,.ss=0x1b};
+    *frame=(struct x86_frame){.rip=entry,.cs=0x23,.rflags=0x202,.rsp=USER_BASE+(uint64_t)USER_SLOTS*PAGE,.ss=0x1b};
     return true;
 }
 
@@ -1379,6 +1471,40 @@ static int64_t data_io_path(struct process *p,const struct x86_frame *frame,cons
 static int64_t data_io(struct process *p,const struct x86_frame *frame)
 { return data_io_path(p,frame,NULL); }
 
+/* The PC firmware leaves the i8042 keyboard in translated scan-set 1. */
+static int keyboard_char(void)
+{
+    static unsigned shifts;
+    static bool extended;
+    static const char normal[128]={
+        [2]='1',[3]='2',[4]='3',[5]='4',[6]='5',[7]='6',[8]='7',[9]='8',[10]='9',[11]='0',
+        [12]='-',[13]='=',[14]=8,[15]=9,[16]='q',[17]='w',[18]='e',[19]='r',[20]='t',
+        [21]='y',[22]='u',[23]='i',[24]='o',[25]='p',[26]='[',[27]=']',[28]='\r',
+        [30]='a',[31]='s',[32]='d',[33]='f',[34]='g',[35]='h',[36]='j',[37]='k',[38]='l',
+        [39]=';',[40]=39,[41]='`',[43]=92,[44]='z',[45]='x',[46]='c',[47]='v',[48]='b',
+        [49]='n',[50]='m',[51]=',',[52]='.',[53]='/',[57]=' '
+    };
+    static const char shifted[128]={
+        [2]='!',[3]='@',[4]='#',[5]='$',[6]='%',[7]='^',[8]='&',[9]='*',[10]='(',[11]=')',
+        [12]='_',[13]='+',[26]='{',[27]='}',[39]=':',[40]=34,[41]='~',[43]='|',[51]='<',[52]='>',[53]='?'
+    };
+    unsigned status=in8(0x64);
+    if (!(status&1)) { return -1; }
+    unsigned code=in8(0x60);
+    if (status&0xe0) { return -1; }
+    if (code==0xe0 || code==0xe1) { extended=true;return -1; }
+    if (extended) { extended=false;return -1; }
+    unsigned key=code&127;
+    if (key==42 || key==54) {
+        unsigned bit=key==42 ? 1 : 2;
+        if (code&128) { shifts&=~bit; } else { shifts|=bit; }
+        return -1;
+    }
+    if (code&128 || !normal[key]) { return -1; }
+    if (shifts && normal[key]>='a' && normal[key]<='z') { return normal[key]-'a'+'A'; }
+    return shifts && shifted[key] ? shifted[key] : normal[key];
+}
+
 static int64_t readline(struct process *p,uint64_t pointer,uint64_t capacity)
 {
     if (!capacity || capacity>PAGE) { return UOS_EFAULT; }
@@ -1387,11 +1513,12 @@ static int64_t readline(struct process *p,uint64_t pointer,uint64_t capacity)
     unsigned used=0;
     bool overflow=false;
     for (;;) {
-        while (!(in8(COM+5)&1)) {
+        int input;
+        while ((input=(in8(COM+5)&1) ? in8(COM) : keyboard_char())<0) {
             poll_net();
             __asm__ volatile("sti; pause; cli":::"memory");
         }
-        unsigned c=in8(COM);
+        unsigned c=(unsigned)input;
         if (c=='\n' && skip_lf) { skip_lf=false;continue; }
         skip_lf=c=='\r';
         if (c=='\r' || c=='\n') { x86_console_print("\r\n");break; }
