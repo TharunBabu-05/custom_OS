@@ -724,6 +724,10 @@ def check_package(guest, port):
         guest.expect("pkgstart devkit", r"^typed-compiler-ok$")
         guest.expect("pkglist", r"^devlib 1$")
         print("PASS: signed index binding, old/new signing pins, failure rollback, and installed upgrade.", flush=True)
+        # Reclaim devkit's inactive rollback slot and downloaded bundles so the 32-node v5 /data volume fits multi-arch discovery.
+        guest.expect("pkgprune devkit", "Inactive package slot reclaimed")
+        for path in ("/data/devkit.opkg", "/data/devkit2.opkg", "/data/INDEX.SIG", "/data/INDEX2.SIG"):
+            guest.send(f"rm {path}")
         check_multiarch_discovery(guest, port, pin, tls)
 
 

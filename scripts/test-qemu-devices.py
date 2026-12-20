@@ -288,7 +288,7 @@ def media(guest):
     guest.pointer(370,140,True)
     guest.pointer(370,140,False)
     preview=guest.screenshot("desktop-file-preview")
-    if pixel(listing,232,140)!=bytes((32,53,75)) or pixel(preview,232,140)!=bytes((24,39,58)):
+    if pixel(listing,232,140)!=bytes((50,102,162)) or pixel(listing,232,190)!=bytes((24,39,58)) or pixel(preview,232,140)!=bytes((24,39,58)):
         raise RuntimeError("File browser did not navigate to /tmp and open the text preview")
     guest.pointer(565,780,True)
     guest.pointer(565,780,False)

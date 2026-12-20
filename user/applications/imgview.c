@@ -81,7 +81,7 @@ static unsigned read_document(struct document *doc)
 {
     bool ok=true;
     for (size_t at=0;ok && at<doc->bytes;) {
-        size_t chunk=doc->bytes-at<4096 ? doc->bytes-at : 4096;
+        size_t chunk=doc->bytes-at<512 ? doc->bytes-at : 512;
         int64_t received=uos_nfd_read(doc->fd,(unsigned char *)doc->raw+at,chunk);
         ok=received>0 && (uint64_t)received<=chunk;
         if (ok) { at+=(size_t)received; }
