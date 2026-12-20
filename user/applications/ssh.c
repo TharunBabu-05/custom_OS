@@ -193,16 +193,21 @@ static bool sftp_send(struct ssh_message *w)
 static bool sftp_path(struct ssh_fields *r,char path[256])
 {
     struct ssh_fields field=ssh_string(r);
-    if (field.bad || !field.n || field.n>=256 || memchr(field.p,0,field.n)) { return false; }
-    memcpy(path,field.p,field.n);path[field.n]=0;
-    if (text_equal(path,".")) { path[0]='/';path[1]=0;return true; }
-    if (path[0]!='/') { return false; }
-    for (size_t at=1;at<field.n;) {
+    if (field.bad || !field.n || field.n>=255 || memchr(field.p,0,field.n)) { return false; }
+    size_t prefix=field.p[0]=='/' ? 0 : 1;
+    path[0]='/';
+    memcpy(path+prefix,field.p,field.n);
+    size_t length=prefix+field.n;
+    path[length]=0;
+    if (text_equal(path,"/.")) { path[1]=0;return true; }
+    /* The process namespace exposes a virtual /proc even with a private root. */
+    if (!strncmp(path,"/proc",5) && (!path[5] || path[5]=='/')) { return false; }
+    for (size_t at=1;at<length;) {
         size_t start=at;
-        while (at<field.n && path[at]!='/') { ++at; }
+        while (at<length && path[at]!='/') { ++at; }
         size_t n=at-start;
         if (!n || (n==1 && path[start]=='.') || (n==2 && path[start]=='.' && path[start+1]=='.')) { return false; }
-        if (at<field.n && ++at==field.n) { return false; }
+        if (at<length && ++at==length) { return false; }
     }
     return true;
 }
@@ -212,7 +217,8 @@ static void sftp_attrs(struct ssh_message *w,uint64_t bytes,bool directory)
 }
 static int sftp_worker(void)
 {
-    char path[256],opened[256];int64_t handle=-1;
+    char path[256],opened[256],directory[256]={0};int64_t handle=-1;
+    unsigned directory_index=0;
     bool initialized=false,writing=false,failed=false;
     size_t used=0,next=0;
     for (;;) {
@@ -242,6 +248,35 @@ static int sftp_worker(void)
             else {
                 ssh_push_byte(&w,105);ssh_push_uint(&w,id);sftp_attrs(&w,entry.bytes,entry.type==UOS_DIRECTORY);
             }
+        } else if (type==11) {
+            struct uos_entry entry;
+            if (!sftp_path(&r,path) || !ssh_end(&r) || *directory) { status=4; }
+            else if (uos_stat(path,&entry) || entry.type!=UOS_DIRECTORY) { status=2; }
+            else {
+                memcpy(directory,path,strlen(path)+1);directory_index=0;
+                ssh_push_byte(&w,102);ssh_push_uint(&w,id);ssh_push_text(&w,"directory");
+            }
+        } else if (type==12) {
+            struct uos_entry entry;
+            if (!*directory || !ssh_equal(ssh_string(&r),"directory") || !ssh_end(&r)) { status=4; }
+            else {
+                int64_t result=uos_readdir(directory,directory_index,&entry);
+                if (result>0 && text_equal(directory,"/") && text_equal(entry.name,"proc")) {
+                    result=uos_readdir(directory,++directory_index,&entry);
+                }
+                if (result<=0) { status=result==0 ? 1 : 4; }
+                else {
+                    ++directory_index;
+                    ssh_push_byte(&w,104);ssh_push_uint(&w,id);ssh_push_uint(&w,1);
+                    ssh_push_text(&w,entry.name);ssh_push_text(&w,entry.name);
+                    sftp_attrs(&w,entry.bytes,entry.type==UOS_DIRECTORY);
+                }
+            }
+        } else if (type==18) {
+            char target[256];
+            if (!sftp_path(&r,path) || !sftp_path(&r,target) || !ssh_end(&r) ||
+                writing || handle>=0 || !path[1] || !target[1]) { status=4; }
+            else { status=!uos_rename(path,target) && !uos_sync() ? 0 : 4; }
         } else if (type==3) {
             if (!sftp_path(&r,path)) { status=2; }
             else {
@@ -284,35 +319,40 @@ static int sftp_worker(void)
                 }
             }
         } else if (type==4 || type==5 || type==6 || type==8) {
-            bool valid=ssh_equal(ssh_string(&r),"file") && (writing || handle>=0);
-            if (!valid) { status=4; }
-            else if (type==4 && ssh_end(&r)) {
-                if (writing) {
-                    status=!failed && uos_replace(opened,sftp_upload,used)==(int64_t)used && !uos_sync() ? 0 : 4;
-                    writing=false;used=0;
-                } else { status=uos_close((uint64_t)handle) ? 4 : 0;handle=-1; }
-            } else if (type==5 && !writing) {
-                uint64_t offset=sftp_uint64(&r);unsigned count=ssh_uint(&r);
-                unsigned char data[512];
-                if (!ssh_end(&r) || !count) { status=4; }
-                else {
-                    int64_t n=uos_pread((uint64_t)handle,data,count>sizeof(data) ? sizeof(data) : count,offset);
-                    if (n<=0) { status=n==0 ? 1 : 4; }
-                    else { ssh_push_byte(&w,103);ssh_push_uint(&w,id);ssh_push_string(&w,data,(size_t)n); }
+            struct ssh_fields token=ssh_string(&r);
+            if (type==4 && *directory && ssh_equal(token,"directory") && ssh_end(&r)) {
+                directory[0]=0;status=0;
+            } else {
+                bool valid=ssh_equal(token,"file") && (writing || handle>=0);
+                if (!valid) { status=4; }
+                else if (type==4 && ssh_end(&r)) {
+                    if (writing) {
+                        status=!failed && uos_replace(opened,sftp_upload,used)==(int64_t)used && !uos_sync() ? 0 : 4;
+                        writing=false;used=0;
+                    } else { status=uos_close((uint64_t)handle) ? 4 : 0;handle=-1; }
+                } else if (type==5 && !writing) {
+                    uint64_t offset=sftp_uint64(&r);unsigned count=ssh_uint(&r);
+                    unsigned char data[512];
+                    if (!ssh_end(&r) || !count) { status=4; }
+                    else {
+                        int64_t n=uos_pread((uint64_t)handle,data,count>sizeof(data) ? sizeof(data) : count,offset);
+                        if (n<=0) { status=n==0 ? 1 : 4; }
+                        else { ssh_push_byte(&w,103);ssh_push_uint(&w,id);ssh_push_string(&w,data,(size_t)n); }
+                    }
+                } else if (type==6 && writing) {
+                    uint64_t offset=sftp_uint64(&r);struct ssh_fields data=ssh_string(&r);
+                    if (failed || !ssh_end(&r) || data.bad || offset!=next || data.n>sizeof(sftp_upload)-next) {
+                        failed=true;status=4;
+                    } else {
+                        memcpy(sftp_upload+next,data.p,data.n);next+=data.n;
+                        if (next>used) { used=next; }status=0;
+                    }
+                } else if (type==8 && ssh_end(&r)) {
+                    struct uos_file_info info;
+                    if (writing || !uos_fstat((uint64_t)handle,&info)) {
+                        ssh_push_byte(&w,105);ssh_push_uint(&w,id);sftp_attrs(&w,writing ? used : info.bytes,false);
+                    } else { status=4; }
                 }
-            } else if (type==6 && writing) {
-                uint64_t offset=sftp_uint64(&r);struct ssh_fields data=ssh_string(&r);
-                if (failed || !ssh_end(&r) || data.bad || offset!=next || data.n>sizeof(sftp_upload)-next) {
-                    failed=true;status=4;
-                } else {
-                    memcpy(sftp_upload+next,data.p,data.n);next+=data.n;
-                    if (next>used) { used=next; }status=0;
-                }
-            } else if (type==8 && ssh_end(&r)) {
-                struct uos_file_info info;
-                if (writing || !uos_fstat((uint64_t)handle,&info)) {
-                    ssh_push_byte(&w,105);ssh_push_uint(&w,id);sftp_attrs(&w,writing ? used : info.bytes,false);
-                } else { status=4; }
             }
         }
         if (!w.n) {
@@ -365,11 +405,12 @@ static int64_t start_shell(const char *command,bool interactive,const char *acco
         if (n>=sizeof(request.name)) { redirected=false; }
         else {
             memcpy(request.name,account,n);
-            redirected=!uos_call2(UOS_SYS_CREDENTIALS,UOS_CREDENTIAL_ASSUME,(uintptr_t)&request);
+            redirected=!uos_call2(UOS_SYS_CREDENTIALS,c->sftp ? UOS_CREDENTIAL_ASSUME_HOME :
+                                  UOS_CREDENTIAL_ASSUME,(uintptr_t)&request);
         }
     }
     if (redirected && c->sftp) {
-        (void)uos_call2(UOS_SYS_EXIT,(unsigned)sftp_worker(),0);
+        (void)uos_call2(UOS_SYS_EXIT,account ? (unsigned)sftp_worker() : 126,0);
     } else if (redirected) { (void)uos_exec(&args); }
     (void)uos_call2(UOS_SYS_EXIT,126,0);
     return UOS_ERROR;
@@ -480,6 +521,137 @@ static bool serve_channel(struct ssh_peer *ssh,struct ssh_transport *transport,s
     if (pid>0 && !ok) { (void)uos_call4(UOS_SYS_SIGNAL_SEND,(uint64_t)pid,UOS_SIGTERM,0,0); }
     return ok;
 }
+struct sftp_client {
+    struct ssh_peer *ssh;
+    struct channel *channel;
+    size_t first,last;
+    uint8_t data[CHANNEL_WINDOW];
+};
+
+static bool sftp_client_event(struct sftp_client *client,unsigned *type)
+{
+    struct ssh_fields r;
+    if (!ssh_receive(client->ssh,&r)) { return false; }
+    *type=ssh_byte(&r);
+    if (ssh_uint(&r)!=0 || r.bad) { return false; }
+    if (*type==93) { return add_window(client->channel,&r); }
+    if (*type==94) {
+        struct ssh_fields payload=ssh_string(&r);
+        size_t retained=client->last-client->first;
+        if (!ssh_end(&r) || payload.bad || !payload.n || payload.n>sizeof(client->data)-retained) { return false; }
+        memmove(client->data,client->data+client->first,retained);
+        memcpy(client->data+retained,payload.p,payload.n);
+        client->first=0;client->last=retained+payload.n;
+        return window_adjust(client->ssh,client->channel,(uint32_t)payload.n);
+    }
+    return *type==99 && ssh_end(&r);
+}
+
+static bool sftp_client_read(struct sftp_client *client,void *out,size_t bytes)
+{
+    uint8_t *p=out;
+    while (bytes) {
+        size_t count=client->last-client->first;
+        if (!count) {
+            unsigned type;
+            if (!sftp_client_event(client,&type) || (type!=93 && type!=94)) { return false; }
+            continue;
+        }
+        if (count>bytes) { count=bytes; }
+        memcpy(p,client->data+client->first,count);
+        client->first+=count;p+=count;bytes-=count;
+    }
+    return true;
+}
+
+static bool sftp_client_request(struct sftp_client *client,struct ssh_message *w,struct ssh_fields *reply)
+{
+    uint8_t length[4];
+    struct ssh_message prefix={.p=length,.cap=sizeof(length)};
+    ssh_push_uint(&prefix,(uint32_t)w->n);
+    if (w->bad) { return false; }
+    for (size_t at=0;at<sizeof(length)+w->n;) {
+        bool header=at<sizeof(length);
+        size_t count=header ? sizeof(length)-at : sizeof(length)+w->n-at;
+        if (count>512) { count=512; }
+        if (count>client->channel->window) { count=client->channel->window; }
+        if (count>client->channel->maximum) { count=client->channel->maximum; }
+        if (!count) {
+            unsigned type;
+            if (!sftp_client_event(client,&type) || type!=93) { return false; }
+            continue;
+        }
+        if (!channel_data(client->ssh,client->channel,header ? length+at : w->p+at-sizeof(length),count)) { return false; }
+        at+=count;
+    }
+    if (!sftp_client_read(client,length,sizeof(length))) { return false; }
+    struct ssh_fields size={length,sizeof(length),false};
+    unsigned n=ssh_uint(&size);
+    if (!n || n>sizeof(sftp_response) || !sftp_client_read(client,sftp_response,n)) { return false; }
+    *reply=(struct ssh_fields){sftp_response,n,false};return true;
+}
+
+static bool sftp_status(struct ssh_fields *reply,unsigned code)
+{
+    if (ssh_uint(reply)!=code) { return false; }
+    (void)ssh_string(reply);(void)ssh_string(reply);
+    return ssh_end(reply);
+}
+
+static int sftp_copy(struct ssh_peer *ssh,struct channel *c,bool upload,const char *local,const char *remote)
+{
+    size_t total=0;
+    if (upload && !tls_file(local,sftp_upload,sizeof(sftp_upload),&total)) { return 1; }
+    struct sftp_client client={.ssh=ssh,.channel=c};
+    uint8_t buffer[640],handle[128];
+    struct ssh_message w={.p=buffer,.cap=sizeof(buffer)};
+    struct ssh_fields reply;
+    ssh_push_byte(&w,98);ssh_push_uint(&w,c->peer);ssh_push_text(&w,"subsystem");
+    ssh_push_byte(&w,1);ssh_push_text(&w,"sftp");
+    if (!ssh_send(ssh,&w)) { return 1; }
+    unsigned type;
+    do { if (!sftp_client_event(&client,&type)) { return 1; } } while (type==93);
+    if (type!=99) { return 1; }
+    w.n=0;ssh_push_byte(&w,1);ssh_push_uint(&w,3);
+    if (!sftp_client_request(&client,&w,&reply) || ssh_byte(&reply)!=2 || ssh_uint(&reply)!=3) { return 1; }
+    while (reply.n && !reply.bad) { (void)ssh_string(&reply);(void)ssh_string(&reply); }
+    if (!ssh_end(&reply)) { return 1; }
+    unsigned id=1;
+    w.n=0;ssh_push_byte(&w,3);ssh_push_uint(&w,id);ssh_push_text(&w,remote);
+    ssh_push_uint(&w,upload ? 0x1a : 1);ssh_push_uint(&w,0);
+    if (!sftp_client_request(&client,&w,&reply) || ssh_byte(&reply)!=102 || ssh_uint(&reply)!=id) { return 1; }
+    struct ssh_fields token=ssh_string(&reply);
+    if (!ssh_end(&reply) || !token.n || token.n>sizeof(handle)) { return 1; }
+    memcpy(handle,token.p,token.n);
+    size_t offset=0;
+    while (!upload || offset<total) {
+        size_t count=upload && total-offset<480 ? total-offset : 480;
+        w.n=0;ssh_push_byte(&w,upload ? 6 : 5);ssh_push_uint(&w,++id);
+        ssh_push_string(&w,handle,token.n);sftp_push64(&w,offset);
+        if (upload) { ssh_push_string(&w,sftp_upload+offset,count); }
+        else { ssh_push_uint(&w,(uint32_t)count); }
+        if (!sftp_client_request(&client,&w,&reply)) { return 1; }
+        type=ssh_byte(&reply);
+        if (ssh_uint(&reply)!=id) { return 1; }
+        if (type==101 && !upload && sftp_status(&reply,1)) { break; }
+        if (upload) {
+            if (type!=101 || !sftp_status(&reply,0)) { return 1; }
+        } else {
+            struct ssh_fields data=ssh_string(&reply);
+            if (type!=103 || !ssh_end(&reply) || !data.n || data.n>count ||
+                data.n>sizeof(sftp_upload)-offset) { return 1; }
+            count=data.n;memcpy(sftp_upload+offset,data.p,count);
+        }
+        offset+=count;
+    }
+    w.n=0;ssh_push_byte(&w,4);ssh_push_uint(&w,++id);ssh_push_string(&w,handle,token.n);
+    if (!sftp_client_request(&client,&w,&reply) || ssh_byte(&reply)!=101 || ssh_uint(&reply)!=id ||
+        !sftp_status(&reply,0) || (!upload && (uos_replace(local,sftp_upload,offset)!=(int64_t)offset || uos_sync()))) { return 1; }
+    (void)send_channel(ssh,96,c->peer);(void)send_channel(ssh,97,c->peer);
+    printf("SFTP transferred %u bytes\n",(unsigned)offset);
+    return 0;
+}
+
 static int client_command(struct ssh_peer *ssh,struct channel *c,const char *command)
 {
     uint8_t bytes[COMMAND_BYTES+32];
@@ -577,9 +749,14 @@ int app_main(void)
         (!server && uos_arg(6,command,sizeof(command))<=0)) {
         uos_puts("Usage: ssh serve|listen|listen-account PORT USER HOST-KEY.BIN|@KEY AUTH-PUBLIC.BIN [SECONDS]\n"
                  "       ssh ADDRESS PORT USER HOST-PUBLIC.BIN|system CLIENT-KEY.BIN|@KEY COMMAND\n"
+                 "       ssh ADDRESS PORT USER HOST-PUBLIC.BIN|system CLIENT-KEY.BIN|@KEY 'sftp-get|sftp-put LOCAL REMOTE'\n"
                  "       ssh trustfile PATH\n");
         return 2;
     }
+    struct app_args copy_args;
+    bool file_copy=!server && (!strncmp(command,"sftp-get ",9) || !strncmp(command,"sftp-put ",9));
+    bool upload=command[5]=='p';
+    if (file_copy && (!app_args_parse(command,&copy_args) || copy_args.count!=3)) { return 2; }
     uint8_t identity[64]={0},credential[64]={0};
     if (account_mode) {
         struct uos_credentials self;
@@ -681,7 +858,11 @@ int app_main(void)
             else if (!open_channel(ssh,server,&c)) { uos_puts("ssh: session channel rejected\n"); }
             else {
                 tcp->deadline=session_deadline;
-                status=server ? !serve_channel(ssh,&transport,&c,account_mode ? username : NULL) : client_command(ssh,&c,command);
+                if (server) { status=!serve_channel(ssh,&transport,&c,account_mode ? username : NULL); }
+                else if (file_copy) {
+                    status=sftp_copy(ssh,&c,upload,copy_args.bytes+copy_args.offset[1],copy_args.bytes+copy_args.offset[2]);
+                }
+                else { status=client_command(ssh,&c,command); }
             }
             if (repeat) {
                 (void)uos_nfd_tcp_shutdown_write((unsigned)client);

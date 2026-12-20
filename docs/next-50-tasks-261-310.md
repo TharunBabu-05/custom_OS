@@ -171,6 +171,16 @@ The Windows release workflow runs the new SDK and repository checks. Hosted CI f
 | 294 | Add an authenticated file-sharing client and server using the existing SSH transport. | Exercise directory listing, upload/download, rename and cancellation with stock clients. Enforce per-account root boundaries, file permissions and size limits, and retain prior bytes on interrupted writes. |
 | 295 | Qualify automatic wired/Wi-Fi failover with application reconnect and persistent profile recovery. | Use a peer reachable through both interfaces. Transfer during cable loss, reconnect and DHCP renewal, verify the new route and application-level restart/resume, and compare hashes without assuming TCP sessions migrate transparently. |
 
+### Batch 59 implementation and verification
+
+- 291. GEM returns both available RX descriptors in a batch and reports batch counters alongside negotiated speed, TX completion and RX overrun counts. Native RP1 tests passed. TX remains limited to one DMA-owned frame at a time. Physical Gigabit throughput and concurrent storage measurements are pending.
+- 292. DHCPv6 lease state and DAD integration are shared by VirtIO and RP1 Ethernet. Source preference can be selected between SLAAC and DHCPv6. QEMU verified DNS advertisement, assignment, renewal, expiry, duplicate rejection, SLAAC fallback and continued IPv4 routing. Physical wired DHCPv6 and application IPv6 DNS resolver qualification remain open.
+- 293. The authenticated HTTPS client supports ALPN h2, two concurrent GET streams, bounded HPACK decoding and per-frame receive credit. Node's reference server delivered 160 KiB across two streams on one TLS connection and exercised reset rejection.
+- 294. SFTP v3 adds home-confined authenticated sessions, directory listing, rename, and bounded native get/put operations. The QEMU interoperability suite passed OpenSSH scp/sftp transfers, listing, rename, incomplete-upload retention, path confinement and native client byte parity.
+- 295. Dual-uplink profile persistence and fallback to the previous profile passed in QEMU. Existing QEMU route-switch and authenticated range-resume tests passed. A physical Pi 5 transfer across cable loss and return is pending.
+
+Hosted CI and physical qualification remain open for this revision.
+
 ## Batch 60 · Security and system administration
 
 | ID | Implementation task | Acceptance |

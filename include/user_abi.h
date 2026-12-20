@@ -226,7 +226,7 @@ struct uos_firewall_info { uint64_t allowed[2],dropped[2];uint32_t rules,flows,d
 enum { UOS_IPV6_TCP_OPEN=0,UOS_IPV6_TCP_LISTEN=1,UOS_IPV6_UDP_OPEN=2 };
 struct uos_ipv6_peer { uint8_t address[16];uint16_t port,local_port; };
 enum { UOS_CREDENTIAL_INFO=0,UOS_CREDENTIAL_LOGIN=1,UOS_ACCOUNT_NAME=24,UOS_PASSWORD_MAX=96 };
-enum { UOS_CREDENTIAL_ASSUME=2 };
+enum { UOS_CREDENTIAL_ASSUME=2,UOS_CREDENTIAL_ASSUME_HOME=3 };
 struct uos_assume_account { char name[UOS_ACCOUNT_NAME]; };
 struct uos_credentials { uint32_t uid,gid,capabilities,reserved; };
 struct uos_login { char name[UOS_ACCOUNT_NAME];uint32_t bytes;unsigned char password[UOS_PASSWORD_MAX]; };

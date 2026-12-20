@@ -75,6 +75,8 @@ enum tls13_client_result tls13_connect(struct tls13_channel *,const struct tls13
     tls13_trust_fn,void *,const struct tls13_roots *,enum tls13_auth_result *);
 enum tls13_client_result tls13_connect_http(struct tls13_channel *,const struct tls13_io *,const char *,
     tls13_trust_fn,void *,const struct tls13_roots *,enum tls13_auth_result *);
+enum tls13_client_result tls13_connect_h2(struct tls13_channel *,const struct tls13_io *,const char *,
+    const struct tls13_roots *,enum tls13_auth_result *);
 /* Session must start zeroed and remain valid until the channel closes.
  * Only CA-authenticated HTTPS with explicit UTC can use this cache. */
 enum tls13_client_result tls13_connect_http_cached(struct tls13_channel *,const struct tls13_io *,const char *,

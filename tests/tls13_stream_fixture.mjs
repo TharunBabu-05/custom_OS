@@ -5,6 +5,7 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import assert from 'node:assert/strict';
 import https from 'node:https';
+import http2 from 'node:http2';
 
 const [app, root, leaf, chain, leafDer, intermediateDer, keyBin] = process.argv.slice(2);
 const message = Buffer.from('interop TLS check\0');
@@ -30,7 +31,40 @@ async function bridge(socket, args) {
     return {status, diagnostics};
 }
 
-if (app === 'https') {
+if (app === 'h2') {
+    const [, keyFile, certFile, ciphers, ecdhCurve, sigalgs, address] = process.argv.slice(2);
+    const sessions = new Map();
+    const server = http2.createSecureServer({...options, key: fs.readFileSync(keyFile),
+        cert: fs.readFileSync(certFile), ciphers, ecdhCurve, sigalgs});
+    server.on('stream', (stream, headers) => {
+        stream.on('error', () => {});
+        const path = headers[':path'];
+        const session = stream.session;
+        if (!sessions.has(session)) {
+            sessions.set(session, []);
+            session.once('close', () => sessions.delete(session));
+        }
+        const pair = sessions.get(session);
+        pair.push({path, stream});
+        if (pair.length !== 2) return;
+        assert.equal(session.alpnProtocol, 'h2');
+        assert.equal(pair[0].stream.id, 1);
+        assert.equal(pair[1].stream.id, 3);
+        for (const item of [...pair].reverse()) {
+            if (item.path === '/reset') {
+                item.stream.close(http2.constants.NGHTTP2_CANCEL);
+                continue;
+            }
+            const body = Buffer.alloc(80 * 1024, item.path === '/one' ? 65 : 66);
+            item.stream.respond({':status': 200, 'content-length': body.length, 'x-fixture': 'multiplexed reference response'});
+            item.stream.end(body);
+        }
+        console.log('H2 observed two streams on one TLS connection');
+    });
+    console.log('PORT ' + await listen(server, address));
+    process.stdin.resume();
+    process.stdin.once('end', () => process.exit(0));
+} else if (app === 'https') {
     const [, keyFile, certFile, ciphers, ecdhCurve, sigalgs, address] = process.argv.slice(2);
     let requests = 0;
     const interrupted = new Set();

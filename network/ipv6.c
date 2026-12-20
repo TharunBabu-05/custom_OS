@@ -104,11 +104,13 @@ static bool own(const struct ipv6_address *a,uint64_t now)
 }
 const uint8_t *ipv6_global(const struct ipv6_link *link,uint64_t now)
 {
-    enum ipv6_address_state leased=ipv6_address_state(&link->leased,now),global=ipv6_address_state(&link->global,now);
-    if (leased==IPV6_PREFERRED) { return link->leased.bytes; }
-    if (global==IPV6_PREFERRED) { return link->global.bytes; }
-    if (leased==IPV6_DEPRECATED) { return link->leased.bytes; }
-    return global==IPV6_DEPRECATED ? link->global.bytes : NULL;
+    const struct ipv6_address *first=&link->leased,*second=&link->global;
+    if (link->source_policy==IPV6_SLAAC_FIRST) { first=&link->global;second=&link->leased; }
+    enum ipv6_address_state a=ipv6_address_state(first,now),b=ipv6_address_state(second,now);
+    if (a==IPV6_PREFERRED) { return first->bytes; }
+    if (b==IPV6_PREFERRED) { return second->bytes; }
+    if (a==IPV6_DEPRECATED) { return first->bytes; }
+    return b==IPV6_DEPRECATED ? second->bytes : NULL;
 }
 bool ipv6_router(struct ipv6_link *link,const uint8_t prefix[16],uint64_t now)
 {

@@ -432,6 +432,8 @@ jobs:
           $tlsOutput | Write-Output
           $tlsFixture = ($tlsOutput | Where-Object { $_ -like 'FIXTURE: *' } | Select-Object -Last 1) -replace '^FIXTURE: ', ''
           if (!$tlsFixture) { throw 'TLS fixture path missing' }
+          python scripts/test-tls13-qemu.py $tlsFixture --h2-only
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-ci-repeat.py tcp-timing $tlsFixture --output build/ci-timing/network --timeout 240
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-network-services.py

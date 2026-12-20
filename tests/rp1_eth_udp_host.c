@@ -461,6 +461,14 @@ static void test_inbound(const struct rp1_dma_io *io,struct fixture *f,const uin
     assert(rp1_eth_dma_close(&s) && !memcmp(original,f->regs,sizeof(f->regs)));
     assert(stats.tx_submitted==4 && stats.tx_completed==4 && stats.mac_tx==4 && !stats.tx_timeouts);
     assert(stats.rx_frames==8 && stats.mac_rx==9 && stats.rx_overruns==1 && !stats.mac_unavailable);
+    /* Two completed descriptors are returned together, including malformed frames. */
+    assert(rp1_eth_dma_open(&s,io,&f->memory,BUS,1000,&local,false,&stats)==GEM_LOOP_OK);
+    uint64_t batches=stats.rx_batches,full=stats.rx_full_batches,discarded=stats.rx_discarded;
+    receive(f,0,1600);receive(f,1,1600);
+    assert(rp1_eth_dma_service(&s,180)==BLOCK_OK);
+    assert(s.head==0 && !(f->memory.rx[0].address&1) && !(f->memory.rx[1].address&1));
+    assert(stats.rx_batches==batches+1 && stats.rx_full_batches==full+1 && stats.rx_discarded==discarded+2);
+    assert(rp1_eth_dma_close(&s) && !memcmp(original,f->regs,sizeof(f->regs)));
     udp_link_down();
     puts("PASS: configured Ethernet IPv4, ARP and ICMP replies, RX overrun recovery, input checks and rate limits.");
 }

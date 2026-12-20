@@ -326,7 +326,9 @@ static bool profile_valid(const char *value,size_t n)
 {
     if (n==8 && equal(value,"ethernet")) { return true; }
     if (n==4 && equal(value,"qemu")) { return true; }
-    if (n<6 || n>37 || value[0]!='w' || value[1]!='i' || value[2]!='f' || value[3]!='i' || value[4]!=' ' ||
+    if (n<6 || n>37 || value[4]!=' ' ||
+        !((value[0]=='w' && value[1]=='i' && value[2]=='f' && value[3]=='i') ||
+          (value[0]=='d' && value[1]=='u' && value[2]=='a' && value[3]=='l')) ||
         value[5]=='-' || value[5]==' ') { return false; }
     for (size_t i=5;i<n;++i) { if ((unsigned char)value[i]<32 || (unsigned char)value[i]>126) { return false; } }
     return true;
@@ -372,6 +374,7 @@ static bool network_profile_command(const char *line)
             char connect[40]="netup ";
             for (size_t i=5;i<=n;++i) { connect[i+1]=current[i]; }
             command(connect);
+            if (current[0]=='d') { command("ethup");command("ethdhcp up"); }
         }
         return true;
     }
@@ -379,7 +382,7 @@ static bool network_profile_command(const char *line)
     while (*save && *save==*line) { ++save;++line; }
     size_t bytes=0;while (line[bytes] && bytes<40) { ++bytes; }
     if (*save || !profile_valid(line,bytes)) {
-        console_write("Usage: netprofile save ethernet|qemu|wifi SSID; netprofile apply|show\n");return true;
+        console_write("Usage: netprofile save ethernet|qemu|wifi SSID|dual SSID; netprofile apply|show\n");return true;
     }
     enum fs_result result=network_profile_save(line,bytes);
     console_write(result==FS_OK ? "Network profile saved (credentials requested on connect).\n" : ramfs_error(result));
@@ -563,6 +566,9 @@ static void command(const char *line)
     if (equal(line,"ethrecover")) { rp1_ethernet_command(firmware_dtb,board.uart_base,ETH_RECOVER); return; }
     if (equal(line,"ethstatus")) { rp1_ethernet_status(); return; }
     if (equal(line,"ethstats")) { rp1_ethernet_stats(); return; }
+    if (equal(line,"ethipv6 prefer slaac") || equal(line,"ethipv6 prefer dhcp")) {
+        rp1_ethernet_ipv6_preference(line[15]=='s');return;
+    }
     if (equal(line,"ethdhcp") || equal(line,"ethdhcp up")) {
         rp1_ethernet_command(firmware_dtb,board.uart_base,line[7] ? ETH_DHCP_UP : ETH_DHCP); return;
     }
@@ -668,8 +674,9 @@ static void command(const char *line)
         console_write("gpiostatus | gpioirq [PIN] | rp1businfo | rp1gpioirq | rp1spitest | rp1pwmtest\n");
         console_write("watchdog status|arm <ms>|feed|off|test | btinfo|btloop|btprobe\n");
         console_write("rp1info ethprobe [reset] ethup ethdown ethrecover ethstatus ethstats ethloop etharp ethping ethaddr [ip|IPv4/prefix] ethudpup ethtcpup\n");
+        console_write("ethipv6 prefer slaac|dhcp\n");
         console_write("netroute IPv4 (selected TCP interface, source and next hop)\n");
-        console_write("netprofile save ethernet|qemu|wifi SSID; netprofile show|apply; netdiag\n");
+        console_write("netprofile save ethernet|qemu|wifi SSID|dual SSID; netprofile show|apply; netdiag\n");
         console_write("tcpcc [newreno|cubic] | tcpwindow [small|large] | pantest\n");
         console_write("ethdhcp [up|wait|renew|cancel] | ethlease (wired DHCP)\n");
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)

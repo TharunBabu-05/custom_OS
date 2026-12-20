@@ -12,6 +12,8 @@ enum { CCS=20,ALERT=21,HANDSHAKE=22,APPLICATION=23,TAG_BYTES=16 };
 enum { RECORD_HEADER=5,RECORD_MAX=TLS13_TRANSCRIPT_MAX+256,RECORD_LARGE_MAX=TLS13_LARGE_RECORD_BYTES-RECORD_HEADER,RECORD_COUNT_MAX=64 };
 struct record { unsigned char *data;size_t cap,size;unsigned type; };
 static const unsigned char http11_extension[]={0,16,0,11,0,9,8,'h','t','t','p','/','1','.','1'};
+static const unsigned char h2_extension[]={0,16,0,5,0,3,2,'h','2'};
+enum alpn_offer { ALPN_NONE,ALPN_HTTP11,ALPN_H2 };
 
 static void copy_bytes(unsigned char *to,const unsigned char *from,size_t n)
 { for (size_t i=0;i<n;++i) { to[i]=from[i]; } }
@@ -49,7 +51,8 @@ static size_t hostname_bytes(const char *name)
 }
 
 static size_t client_hello(unsigned char *out,const unsigned char random[64],
-    const unsigned char p256_share[64],const unsigned char x25519_share[32],const char *name,size_t name_bytes,bool http,
+    const unsigned char p256_share[64],const unsigned char x25519_share[32],const char *name,size_t name_bytes,
+    enum alpn_offer http,
     const struct tls13_session *session,uint64_t now)
 {
     static const unsigned char suites[]={0,4,0x13,1,0x13,2,1,0};
@@ -61,7 +64,8 @@ static size_t client_hello(unsigned char *out,const unsigned char random[64],
         0,51,0,107,0,105,0,29,0,32         /* key_share and first entry */
     };
     size_t at=71+sizeof(suites);
-    size_t bytes=at+2+sizeof(extensions)+32+5+64+9+name_bytes+(http ? sizeof(http11_extension) : 0);
+    size_t alpn_bytes=http==ALPN_H2 ? sizeof(h2_extension) : http==ALPN_HTTP11 ? sizeof(http11_extension) : 0;
+    size_t bytes=at+2+sizeof(extensions)+32+5+64+9+name_bytes+alpn_bytes;
     size_t h=session ? tls13_hash_size(session->suite) : 0,ticket=session ? session->ticket_bytes : 0;
     if (session) { bytes+=6; }
     if (ticket) { bytes+=15+ticket+h; }
@@ -77,7 +81,9 @@ static size_t client_hello(unsigned char *out,const unsigned char random[64],
     copy_bytes(out+at,x25519_share,32);at+=32;
     put16(out+at,TLS13_P256);put16(out+at+2,65);out[at+4]=4;at+=5;
     copy_bytes(out+at,p256_share,64);at+=64;
-    if (http) { copy_bytes(out+at,http11_extension,sizeof(http11_extension));at+=sizeof(http11_extension); }
+    if (alpn_bytes) {
+        copy_bytes(out+at,http==ALPN_H2 ? h2_extension : http11_extension,alpn_bytes);at+=alpn_bytes;
+    }
     put16(out+at,0);put16(out+at+2,name_bytes+5);put16(out+at+4,name_bytes+3);
     out[at+6]=0;put16(out+at+7,name_bytes);
     copy_bytes(out+at+9,(const unsigned char *)name,name_bytes);
@@ -178,11 +184,13 @@ static enum tls13_client_result read_hello(const struct tls13_io *io,struct reco
     return *length-start==message_bytes(transcript+start) ? TLS13_CLIENT_OK : TLS13_CLIENT_HELLO;
 }
 
-static bool server_extensions(const unsigned char *p,size_t bytes,bool http,bool *selected)
+static bool server_extensions(const unsigned char *p,size_t bytes,enum alpn_offer http,bool *selected)
 {
     if (bytes<2 || u16(p)!=bytes-2) { return false; }
     p+=2;bytes-=2;
     bool sni=false,groups=false;
+    const unsigned char *offer=http==ALPN_H2 ? h2_extension : http11_extension;
+    size_t offer_bytes=(http==ALPN_H2 ? sizeof(h2_extension) : sizeof(http11_extension))-4;
     while (bytes) {
         if (bytes<4) { return false; }
         unsigned type=u16(p),n=u16(p+2);
@@ -192,19 +200,18 @@ static bool server_extensions(const unsigned char *p,size_t bytes,bool http,bool
             sni=true;
         } else if (type==10 && !groups && n>=4 && !(n&1) && u16(p)==n-2) {
             groups=true;
-        } else if (type==16 && http && !*selected && n==sizeof(http11_extension)-4 &&
-            crypto_equal(p,http11_extension+4,n)) {
+        } else if (type==16 && http && !*selected && n==offer_bytes && crypto_equal(p,offer+4,n)) {
             *selected=true;
         } else {
             return false;
         }
         p+=n;bytes-=n;
     }
-    return true;
+    return http!=ALPN_H2 || *selected;
 }
 
 static enum tls13_client_result read_server_flight(const struct tls13_io *io,struct record *record,
-    struct tls13_traffic *keys,unsigned char *transcript,size_t *length,bool http,bool *selected,
+    struct tls13_traffic *keys,unsigned char *transcript,size_t *length,enum alpn_offer http,bool *selected,
     bool resumed,size_t *finished_at)
 {
     static const unsigned char full[]={8,11,15,20},abbreviated[]={8,20};
@@ -270,7 +277,7 @@ static enum tls13_client_result read_response(const struct tls13_io *io,struct r
 }
 
 static enum tls13_client_result start(const struct tls13_io *io,struct record *record,unsigned char *transcript,
-    size_t *length,const char *name,size_t name_bytes,struct tls13_key_schedule *secrets,unsigned *group,bool http,
+    size_t *length,const char *name,size_t name_bytes,struct tls13_key_schedule *secrets,unsigned *group,enum alpn_offer http,
     const struct tls13_session *session,uint64_t now,bool *resumed)
 {
     static const unsigned char base[32]={9};
@@ -446,7 +453,7 @@ static bool trust_id(const struct tls13_roots *roots,unsigned char digest[32])
 }
 
 static enum tls13_client_result connect_profile(struct tls13_channel *channel,const struct tls13_io *io,const char *host,
-    tls13_trust_fn trust,void *context,const struct tls13_roots *roots,enum tls13_auth_result *auth,bool http,
+    tls13_trust_fn trust,void *context,const struct tls13_roots *roots,enum tls13_auth_result *auth,enum alpn_offer http,
     struct tls13_session *session,unsigned port)
 {
     size_t host_bytes=hostname_bytes(host),length=0;
@@ -473,8 +480,10 @@ static enum tls13_client_result connect_profile(struct tls13_channel *channel,co
     status=TLS13_CLIENT_RECORD;
     if (!traffic_keys(&peer,suite,keys.server) || !traffic_keys(&local,suite,keys.client)) { goto done; }
     size_t server_finished=0;
-    status=read_server_flight(io,&record,&peer,transcript,&length,http,&channel->http11,channel->resumed,&server_finished);
+    bool selected=false;
+    status=read_server_flight(io,&record,&peer,transcript,&length,http,&selected,channel->resumed,&server_finished);
     if (status!=TLS13_CLIENT_OK) { goto done; }
+    channel->http11=http==ALPN_HTTP11 && selected;
     if (channel->resumed) {
         unsigned char expected[TLS13_HASH_MAX];
         tls13_suite_hash(suite,transcript,server_finished,hash);
@@ -526,15 +535,19 @@ done:
 
 enum tls13_client_result tls13_connect(struct tls13_channel *channel,const struct tls13_io *io,const char *host,
     tls13_trust_fn trust,void *context,const struct tls13_roots *roots,enum tls13_auth_result *auth)
-{ return connect_profile(channel,io,host,trust,context,roots,auth,false,NULL,0); }
+{ return connect_profile(channel,io,host,trust,context,roots,auth,ALPN_NONE,NULL,0); }
 
 enum tls13_client_result tls13_connect_http(struct tls13_channel *channel,const struct tls13_io *io,const char *host,
     tls13_trust_fn trust,void *context,const struct tls13_roots *roots,enum tls13_auth_result *auth)
-{ return connect_profile(channel,io,host,trust,context,roots,auth,true,NULL,0); }
+{ return connect_profile(channel,io,host,trust,context,roots,auth,ALPN_HTTP11,NULL,0); }
+
+enum tls13_client_result tls13_connect_h2(struct tls13_channel *channel,const struct tls13_io *io,const char *host,
+    const struct tls13_roots *roots,enum tls13_auth_result *auth)
+{ return connect_profile(channel,io,host,NULL,NULL,roots,auth,ALPN_H2,NULL,0); }
 
 enum tls13_client_result tls13_connect_http_cached(struct tls13_channel *channel,const struct tls13_io *io,
     const char *host,unsigned port,const struct tls13_roots *roots,struct tls13_session *session,enum tls13_auth_result *auth)
-{ return connect_profile(channel,io,host,NULL,NULL,roots,auth,true,session,port); }
+{ return connect_profile(channel,io,host,NULL,NULL,roots,auth,ALPN_HTTP11,session,port); }
 
 struct client_params { const unsigned char *session,*share;size_t session_bytes;bool http11; };
 static bool contains16(const unsigned char *list,size_t bytes,unsigned value)

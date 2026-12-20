@@ -23,8 +23,8 @@ write_disk = runpy.run_path(str(ROOT / "scripts/image-riscv64.py"))["write_disk"
 
 
 @contextmanager
-def https_peer(fixture, key, chain, suite, group, signature, address="127.0.0.1"):
-    args = ["node", ROOT / "tests/tls13_stream_fixture.mjs", "https", key, chain, suite, group, signature, address]
+def https_peer(fixture, key, chain, suite, group, signature, address="127.0.0.1", mode="https"):
+    args = ["node", ROOT / "tests/tls13_stream_fixture.mjs", mode, key, chain, suite, group, signature, address]
     with subprocess.Popen(args, cwd=fixture, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, encoding="utf-8") as peer:
         output = queue.Queue()
@@ -209,7 +209,7 @@ def check_fragment_delivery(disk):
     print("PASS: out-of-order IPv4 and IPv6 fragments delivered through QEMU ingress and an IPv6 deny rule blocked completed traffic.")
 
 
-def verify(fixture, certs, dns_only=False, download_only=False):
+def verify(fixture, certs, dns_only=False, download_only=False, h2_only=False):
     ec_root, rsa_root = (certs / name for name in ("ECROOT.DER", "RSAROOT.DER"))
     shutil.copyfile(fixture / "root.der", ec_root)
     shutil.copyfile(fixture / "rsa-root.der", rsa_root)
@@ -282,6 +282,27 @@ def verify(fixture, certs, dns_only=False, download_only=False):
         # Drain through EOF before the session closes the Windows pipe.
         while guest.output.get(timeout=5) is not None:
             pass
+
+    def http2_pair():
+        key, chain, suite, group, signature, anchor = profiles[0]
+        with https_peer(fixture, key, chain, suite, group, signature, mode="h2") as (port, messages):
+            with PLATFORM["session"](BUILD / "handoff-test/kernel.elf", devices) as guest:
+                prepare(guest)
+                guest.send(f"appterm 90 /boot/HTTPGET.ELF 10.0.2.2 {port} fixture.test h2:/one /two /boot/{anchor}")
+                for stream, value in ((1,b"A"),(3,b"B")):
+                    digest=hashlib.sha256(value*(80*1024)).hexdigest()
+                    guest.wait(f"HTTP/2 stream {stream} SHA-256 {digest}", 85)
+                status(guest)
+                assert messages.get(timeout=5) == "H2 observed two streams on one TLS connection"
+                guest.send(f"appterm 90 /boot/HTTPGET.ELF 10.0.2.2 {port} fixture.test h2:/one /reset /boot/{anchor}")
+                guest.wait("HTTP/2 response incomplete or rejected.", 85)
+                status(guest, 1)
+                finish(guest)
+        print("PASS: Node HTTP/2 selected h2, multiplexed 160 KiB through flow control, and exercised stream reset rejection.")
+
+    if h2_only:
+        http2_pair()
+        return
 
     def network_policy():
         key, chain, suite, group, signature, anchor = profiles[0]
@@ -485,4 +506,5 @@ if __name__ == "__main__":
     fixture = Path(sys.argv[1]).resolve(strict=True)
     os.chdir(ROOT)
     with TemporaryDirectory(dir=BUILD) as directory:
-        verify(fixture, Path(directory), "--dns-only" in sys.argv[2:], "--download-only" in sys.argv[2:])
+        verify(fixture, Path(directory), "--dns-only" in sys.argv[2:], "--download-only" in sys.argv[2:],
+               "--h2-only" in sys.argv[2:])

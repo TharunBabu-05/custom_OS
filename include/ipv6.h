@@ -12,6 +12,7 @@ struct ipv6_address {
     bool active,duplicate,timed;
 };
 enum ipv6_address_state { IPV6_ABSENT,IPV6_TENTATIVE,IPV6_PREFERRED,IPV6_DEPRECATED,IPV6_EXPIRED,IPV6_DUPLICATE };
+enum ipv6_source_policy { IPV6_DHCP_FIRST,IPV6_SLAAC_FIRST };
 enum ipv6_address_state ipv6_address_state(const struct ipv6_address *,uint64_t);
 struct ipv6_link {
     uint8_t mac[6];
@@ -25,6 +26,7 @@ struct ipv6_link {
     uint64_t advertise_at;
     uint8_t prefix[16];
     bool router,managed;
+    enum ipv6_source_policy source_policy;
 };
 typedef enum block_result (*ipv6_tx)(void *,const void *,size_t);
 typedef void (*ipv6_rx)(void *,unsigned,const uint8_t *,const uint8_t *,const uint8_t *,const void *,size_t);

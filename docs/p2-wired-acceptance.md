@@ -226,6 +226,25 @@ carrier return, the worker obtains a fresh DHCP lease. QEMU covers both
 workers, source and gateway selection, socket loss and route restoration.
 Physical dual-uplink acceptance is pending.
 
+For a current build on a Gigabit switch, capture `ethstatus`, `ethlease`
+and `ethstats` before and after sending traffic to a Gigabit-capable peer.
+Record the actual negotiated rate and the deltas for submitted and completed
+TX, received frames, RX overruns and RX batches. Repeat the same traffic
+with a storage workload running. Record application bytes, elapsed time
+and unanswered UDP probes for each pass. Repeat after unplugging and
+reconnecting Ethernet, and capture the new lease and route.
+
+For persistent failover, save `netprofile save dual SSID` on writable data,
+then run `netprofile show` and `netprofile apply` after reboot. The profile
+retains the SSID and prompts for Wi-Fi credentials. With both interfaces
+online, use a routed HTTPS peer reachable through either interface and
+start a bounded download with `httpget ADDRESS PORT HOST download:/PATH
+ROOT.DER TARGET SHA256` from the application shell. Use a server with a
+strong ETag and Range support. Disconnect Ethernet during the response
+body, capture the Range request on the peer, and verify the final hash.
+After reconnecting, capture `ethstatus`, `ethlease`, and `netroute PEER_IP`
+to show which route a fresh connection uses.
+
 On December 13, 2026, the P2 build selected Wi-Fi for the on-link Windows
 peer. The 16 KiB TCP echo and half-close passed with matching SHA-256
 digests. Wired DHCP received no replies in that session.

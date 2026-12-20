@@ -15,4 +15,5 @@ struct dhcp6 {
 void dhcp6_start(struct dhcp6 *,const uint8_t mac[6],uint32_t entropy,uint64_t now);
 void dhcp6_service(struct dhcp6 *,const uint8_t mac[6],const uint8_t *local,uint64_t now,ipv6_tx,void *);
 bool dhcp6_receive(struct dhcp6 *,const struct link_datagram *,const uint8_t local[16],uint64_t now);
+void dhcp6_apply(const struct dhcp6 *,struct ipv6_link *,uint64_t now);
 #endif

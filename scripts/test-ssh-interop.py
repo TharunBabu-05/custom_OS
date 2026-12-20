@@ -184,11 +184,14 @@ def qemu_sessions(work, binary, raw, allowed, client, unknown, ssh_host, referen
     changed_host = " ".join(unknown.with_suffix(".pub").read_text(encoding="ascii").split()[:2])
     replace.write_text(f"[10.0.2.2]:{reference_port} {changed_host}\n", encoding="ascii")
     client_raw = work / "CLIENT.BIN"
+    host_public = work / "HOSTPUB.BIN"
+    host_public.write_bytes(base64.b64decode(ssh_host.split()[1])[-64:])
     subprocess.run(["node", "-e",
                     "const c=require('node:crypto'),f=require('node:fs');"
                     "const key=c.createPrivateKey(f.readFileSync(process.argv[1])).export({format:'jwk'});"
                     "f.writeFileSync(process.argv[2],Buffer.from(key.d,'base64url'));",
                     client, client_raw], check=True)
+    legacy_disk = work / "ssh-legacy.img"
     disk = work / "ssh-test.img"
     seed = work / "v5.bin"
     subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
@@ -196,7 +199,9 @@ def qemu_sessions(work, binary, raw, allowed, client, unknown, ssh_host, referen
                     "(New-OurOSDataPartition -Version 5))"],
                    cwd=ROOT, env={**os.environ, "OUROS_SSH_TEST_SEED": str(seed)}, check=True)
     apps = [build / "apps" / filename for filename in ("SSH.ELF", "SHELL.ELF", "LOGIN.ELF", "CAT.ELF")]
-    make_disk(disk, seed, apps + [raw, allowed, trust, bad, replace, client_raw])
+    make_disk(legacy_disk, seed, apps + [raw, allowed, trust, bad, replace, client_raw, host_public])
+    format_v7 = runpy.run_path(str(ROOT / "scripts/mkfs-v7.py"))["format_copy"]
+    format_v7(legacy_disk, disk, 32, path_cow=True)
     kernel = build / "handoff-test/kernel.bin"
 
     def stock_command(private_key, command, terminal, cipher="aes128-gcm@openssh.com", trace=None):
@@ -213,7 +218,7 @@ def qemu_sessions(work, binary, raw, allowed, client, unknown, ssh_host, referen
                               input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=40)
 
     with driver["ReleaseGuest"](port, kernel, disk, host_port, work / "setup.log") as guest:
-        guest.boot()
+        guest.boot(data_expected="/data: OurFS v7")
         guest.send("accountadd fixture 1001 1002 15")
         time.sleep(0.3)
         guest.send("fixturepw123")
@@ -229,11 +234,11 @@ def qemu_sessions(work, binary, raw, allowed, client, unknown, ssh_host, referen
     block.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n', encoding="ascii")
     with driver["ReleaseGuest"](port, kernel, disk, 0, work / "failed-write.log",
                                 block_debug=block.relative_to(ROOT).as_posix()) as guest:
-        guest.boot()
+        guest.boot(data_expected="/data: OurFS v7")
         guest.expect("appshell", "OurOS EL0 shell")
         guest.app("/boot/SSH.ELF trustfile /boot/NEWKNOWN.TXT", "known_hosts storage error", status=1)
     with driver["ReleaseGuest"](port, kernel, disk, host_port, work / "acceptance.log") as guest:
-        guest.boot(net=True)
+        guest.boot(data_expected="/data: OurFS v7",net=True)
         guest.expect("appshell", "OurOS EL0 shell")
         with ThreadPoolExecutor(max_workers=1) as pool:
             reference.settimeout(12)
@@ -241,7 +246,7 @@ def qemu_sessions(work, binary, raw, allowed, client, unknown, ssh_host, referen
             guest.app(f"/boot/SSH.ELF 10.0.2.2 {reference_port} fixture system /boot/CLIENT.BIN fixture",
                       status=7, timeout=15)
             assert remote.result(timeout=5) == 0
-        guest.expect("bg 90 /boot/SSH.ELF listen-account 7018 fixture /boot/HOST.BIN /data/.ssh/allowed",
+        guest.expect("bg 120 /boot/SSH.ELF listen-account 7018 fixture /boot/HOST.BIN /data/.ssh/allowed",
                      "sshd: listening on port 7018")
         guest.app("/boot/SSH.ELF 10.0.2.2 7019 fixture system /boot/CLIENT.BIN 'echo denied'",
                   "host is absent", status=1)
@@ -286,7 +291,7 @@ def qemu_sessions(work, binary, raw, allowed, client, unknown, ssh_host, referen
              "-oIdentitiesOnly=yes","-oBatchMode=yes",f"-oUserKnownHostsFile={known.as_posix()}",
              "-oStrictHostKeyChecking=yes","-oKexAlgorithms=ecdh-sha2-nistp256",
              "-oCiphers=aes128-gcm@openssh.com","-oHostKeyAlgorithms=ecdsa-sha2-nistp256"]
-        remote_file="fixture@127.0.0.1:/data/transfer.bin"
+        remote_file="fixture@127.0.0.1:/transfer.bin"
         for paths in ((source_file,remote_file),(remote_file,received_file)):
             transfer=subprocess.run([*scp,*paths],capture_output=True,timeout=30)
             assert transfer.returncode==0,transfer
@@ -296,9 +301,9 @@ def qemu_sessions(work, binary, raw, allowed, client, unknown, ssh_host, referen
         def string(value):
             return struct.pack(">I",len(value))+value
         requests=(packet(1,struct.pack(">I",3))+
-                  packet(3,struct.pack(">I",1)+string(b"/data/transfer.bin")+struct.pack(">II",0x1a,0))+
+                  packet(3,struct.pack(">I",1)+string(b"/transfer.bin")+struct.pack(">II",0x1a,0))+
                   packet(6,struct.pack(">I",2)+string(b"file")+struct.pack(">Q",0)+string(b"interrupted"))+
-                  packet(13,struct.pack(">I",3)+string(b"/data/transfer.bin")))
+                  packet(13,struct.pack(">I",3)+string(b"/transfer.bin")))
         subsystem=stock_command(client,"sftp",False)
         subsystem.insert(-2,"-s")
         cut=subprocess.run(subsystem,input=requests,capture_output=True,timeout=25)
@@ -312,16 +317,39 @@ def qemu_sessions(work, binary, raw, allowed, client, unknown, ssh_host, referen
         assert struct.unpack_from(">I",responses[3],5)[0]==8
         transfer=subprocess.run([*scp,remote_file,received_file],capture_output=True,timeout=30)
         assert transfer.returncode==0 and received_file.read_bytes()==source_file.read_bytes(),transfer
+        sftp=["sftp",*scp[1:],"-b","-","fixture@127.0.0.1"]
+        listing=subprocess.run(sftp,input=b"ls -1 /\nrename /transfer.bin /moved.bin\nls -1 /\n",
+                               capture_output=True,timeout=30)
+        assert listing.returncode==0 and b"\n/moved.bin" in listing.stdout and b"\n/proc" not in listing.stdout,listing
+        transfer=subprocess.run([*scp,"fixture@127.0.0.1:/moved.bin",received_file],capture_output=True,timeout=30)
+        assert transfer.returncode==0 and received_file.read_bytes()==source_file.read_bytes(),transfer
+        for path in (b"/boot/HELLO.ELF",b"/proc",b"/../"):
+            denied=subprocess.run(sftp,input=b"ls "+path+b"\n",capture_output=True,timeout=30)
+            assert denied.returncode!=0,denied
         print("PASS: stock OpenSSH scp transferred identical bytes through the SFTP v3 subsystem.")
+        print("PASS: stock OpenSSH sftp listed and renamed a file inside the account root.")
         print("PASS: SFTP unsupported removal rejected; incomplete upload retained the original file.")
         result = stock(client, "/boot/CAT.ELF /missing-ssh-fixture")
         assert 0 < result.returncode < 255, result
-        host_public = work / "guest-host.bin"
-        host_public.write_bytes(base64.b64decode(ssh_host.split()[1])[-64:])
         for mode in ("interrupt", "pty"):
             stream = socket.create_connection(("127.0.0.1", host_port), timeout=8)
             pty_log = work / f"{mode}.log"
             assert exchange(stream, [binary, client_raw, host_public, "fixture", mode], pty_log) == 0, pty_log.read_text()
+        native_disk=work / "sftp-native.img"
+        format_v7(legacy_disk, native_disk, 32, path_cow=True)
+        with driver["ReleaseGuest"](port,kernel,native_disk,0,work / "sftp-native.log") as native:
+            native.boot(data_expected="/data: OurFS v7",net=True)
+            native.expect("appshell","OurOS EL0 shell")
+            connection=f"/boot/SSH.ELF 10.0.2.2 {host_port} fixture /boot/HOSTPUB.BIN /boot/CLIENT.BIN"
+            native.app(f"{connection} 'sftp-get /data/native.bin /moved.bin'",
+                       f"SFTP transferred {source_file.stat().st_size} bytes")
+            native.app(f"{connection} 'sftp-put /data/native.bin /echo.bin'",
+                       f"SFTP transferred {source_file.stat().st_size} bytes")
+            native.expect("exit","App resources restored")
+            native.poweroff()
+        transfer=subprocess.run([*scp,"fixture@127.0.0.1:/echo.bin",received_file],capture_output=True,timeout=30)
+        assert transfer.returncode==0 and received_file.read_bytes()==source_file.read_bytes(),transfer
+        print("PASS: OurOS SFTP client fetched and uploaded the same bytes over authenticated SSH.")
         guest.expect("rm /data/.ssh/allowed && echo key-removed", "key-removed")
         removed = stock(client, "echo denied")
         assert removed.returncode == 255 and not removed.stdout, removed

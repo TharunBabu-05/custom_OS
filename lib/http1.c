@@ -118,7 +118,7 @@ bool http1_resume_reply(const struct http1_message *reply,size_t offset,size_t t
     return offset && offset<total && reply->status==206 && reply->has_range && reply->has_length &&
         !reply->chunked && !reply->content_encoded && reply->range_first==offset &&
         reply->range_total==total && reply->range_last==total-1 && reply->length==total-offset &&
-        http1_strong_etag(etag) && !strcmp(reply->etag,etag);
+        http1_strong_etag(etag) && length(reply->etag)==length(etag) && starts(reply->etag,etag);
 }
 
 static bool content_range(char *value,struct http1_message *out)

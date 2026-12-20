@@ -71,7 +71,7 @@ def option(tag, data):
     return struct.pack("!HH", tag, len(data)) + data
 
 
-def dhcp6_reply(frame):
+def dhcp6_reply(frame, lifetimes):
     if len(frame) < 66 or frame[12:14] != b"\x86\xdd" or frame[20] != 17:
         return None
     if frame[54:58] != struct.pack("!HH", 546, 547):
@@ -89,9 +89,11 @@ def dhcp6_reply(frame):
         return None
     address = ipaddress.IPv6Address("fd42:d::99").packed
     identity = b"\0\x03\0\x01\x02\0\0\0\0\xee"
-    ia = options[3][:4] + struct.pack("!II", 3, 12) + option(5, address + struct.pack("!II", 60, 90))
+    t1, t2, preferred, valid = lifetimes
+    ia = options[3][:4] + struct.pack("!II", t1, t2) + option(5, address + struct.pack("!II", preferred, valid))
     response = bytes([2 if request[0] == 1 else 7]) + request[1:4]
     response += option(1, options[1]) + option(2, identity) + option(3, ia)
+    response += option(23, ipaddress.IPv6Address("fd42:d::53").packed)
     source = ipaddress.IPv6Address("fe80::ee").packed
     destination = frame[22:38]
     udp = struct.pack("!HHHH", 547, 546, len(response) + 8, 0) + response
@@ -120,6 +122,17 @@ def neighbor_reply(frame):
     header = b"\x60\0\0\0" + struct.pack("!HBB",len(body),58,255) + FIXTURE_ADDRESS + destination
     return frame[6:12] + FIXTURE_MAC + b"\x86\xdd" + header + body[:2] + struct.pack("!H",check) + body[4:]
 
+def duplicate_dhcp6(frame):
+    target=ipaddress.IPv6Address("fd42:d::99").packed
+    if (len(frame)<78 or frame[12:14]!=b"\x86\xdd" or frame[20]!=58 or frame[54]!=135 or
+            any(frame[22:38]) or frame[62:78]!=target):
+        return None
+    destination=ipaddress.IPv6Address("ff02::1").packed
+    body=b"\x88\0\0\0\x20\0\0\0"+target+b"\x02\x01"+FIXTURE_MAC
+    check=checksum(target+destination+struct.pack("!I3xB",len(body),58)+body)
+    header=b"\x60\0\0\0"+struct.pack("!HBB",len(body),58,255)+target+destination
+    return b"\x33\x33\0\0\0\x01"+FIXTURE_MAC+b"\x86\xdd"+header+body[:2]+struct.pack("!H",check)+body[4:]
+
 
 class Hub:
     def __enter__(self):
@@ -138,6 +151,9 @@ class Hub:
         self.forwarded = []
         self.ipv4_mdns = True
         self.dhcp = []
+        self.dhcp_lifetimes = (3,12,60,90)
+        self.dhcp_silent = False
+        self.dhcp_duplicate = False
         self.closed = False
         threading.Thread(target=self.accept, daemon=True).start()
         return self
@@ -179,12 +195,13 @@ class Hub:
                     if self.blocked is not None and self.blocked in (frame[:6], frame[6:12]):
                         self.dropped += 1
                         continue
-                    response = dhcp6_reply(frame)
+                    response = dhcp6_reply(frame, self.dhcp_lifetimes)
                     if response:
                         kind, payload = response
                         self.dhcp.append(kind)
-                        self.send(connection, payload)
-                    neighbor=neighbor_reply(frame)
+                        if not self.dhcp_silent:
+                            self.send(connection, payload)
+                    neighbor=neighbor_reply(frame) or (duplicate_dhcp6(frame) if self.dhcp_duplicate else None)
                     if neighbor:
                         self.send(connection,neighbor)
                     if frame[12:14] == b"\x08\0" and frame[23] == 17 and frame[34:38] == struct.pack("!HH", 55045, 55045):
@@ -267,6 +284,8 @@ def poll(guest, command, pattern, seconds=35):
 def links(image, directory, multicast_only=False):
     with ExitStack() as stack:
         hub = stack.enter_context(Hub())
+        if multicast_only:
+            hub.dhcp_lifetimes = (3,7,12,16)
         a = guest(stack,image,directory,"link-a",0,hub=hub,node=1)
         b = guest(stack,image,directory,"link-b",0,hub=hub,node=2)
         static(a,1)
@@ -284,6 +303,11 @@ def links(image, directory, multicast_only=False):
         poll(b,"qnet",r"IPv6 link-local=.*global=fd42:000b:.* global_active=yes")
         b.expect("qnet dhcp6 up","DHCPv6 solicitation queued")
         poll(b,"qnet dhcp6",r"DHCPv6 state=3 address=fd42:000d:.* active=yes")
+        b.expect("qnet dhcp6",r"DHCPv6 DNS=fd42:000d:0000:0000:0000:0000:0000:0053")
+        b.expect("qnet ipv6 prefer slaac","IPv6 source preference=slaac")
+        b.expect("qnet route6 fd42:b::1",r"source=fd42:000b:")
+        b.expect("qnet ipv6 prefer dhcp","IPv6 source preference=dhcp")
+        b.expect("qnet route6 fd42:b::1",r"source=fd42:000d:")
         limit=time.monotonic()+25
         while 5 not in hub.dhcp and time.monotonic()<limit:
             time.sleep(0.1)
@@ -291,6 +315,17 @@ def links(image, directory, multicast_only=False):
             raise RuntimeError(f"DHCPv6 fixtures did not see SOLICIT, REQUEST and RENEW: {hub.dhcp}")
         print("PASS: peer router advertisement, SLAAC/DAD and DHCPv6 address assignment and renewal.",flush=True)
         if multicast_only:
+            hub.dhcp_silent=True
+            poll(b,"qnet dhcp6",r"DHCPv6 state=1 .* active=no",seconds=30)
+            b.expect("qnet route6 fd42:b::1",r"source=fd42:000b:")
+            b.expect("qnet route 192.0.2.11",r"IPv4 route .*source=192\.0\.2\.12")
+            hub.dhcp_duplicate=True
+            hub.dhcp_silent=False
+            poll(b,"qnet dhcp6",r"DHCPv6 state=3 address=fd42:000d:.* active=no",seconds=25)
+            time.sleep(1)
+            b.expect("qnet ipv6",r"DHCPv6 address=fd42:000d:.* state=5 ")
+            b.expect("qnet route6 fd42:b::1",r"source=fd42:000b:")
+            print("PASS: lease expiry and duplicate DHCPv6 candidates fell back to SLAAC while IPv4 stayed available.",flush=True)
             return
         a.shell()
         b.shell()

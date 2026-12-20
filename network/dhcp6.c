@@ -122,3 +122,15 @@ bool dhcp6_receive(struct dhcp6 *s,const struct link_datagram *d,const uint8_t l
     }
     return true;
 }
+
+void dhcp6_apply(const struct dhcp6 *s,struct ipv6_link *link,uint64_t now)
+{
+    if (!s->expires || now>=s->expires) { link->leased=(struct ipv6_address){0};return; }
+    if (!net_equal(link->leased.bytes,s->address,16) ||
+        ipv6_address_state(&link->leased,now)==IPV6_EXPIRED) {
+        link->leased=(struct ipv6_address){0};memcpy(link->leased.bytes,s->address,16);
+    }
+    link->leased.valid=s->expires;
+    link->leased.preferred=s->preferred;
+    link->leased.timed=true;
+}

@@ -2,6 +2,7 @@
 #include "dns.h"
 #include "firewall.h"
 #include "http1.h"
+#include "http2.h"
 #include "ipv6.h"
 #include "net_wire.h"
 #include "sntp.h"
@@ -435,8 +436,62 @@ static void pmtu_tests(void)
     puts("PASS: IPv6 UDP PTB matches sent datagram, clamps to minimum MTU and rejects oversize.");
 }
 
+struct h2_fixture {
+    uint8_t input[128];
+    size_t length,offset,received[2];
+};
+static void h2_frame(struct h2_fixture *f,unsigned type,unsigned flags,unsigned id,const void *data,size_t n)
+{
+    uint8_t *p=f->input+f->length;
+    assert(f->length+9+n<=sizeof(f->input));
+    memset(p,0,9);p[2]=(uint8_t)n;p[3]=(uint8_t)type;p[4]=(uint8_t)flags;p[8]=(uint8_t)id;
+    if (n) { memcpy(p+9,data,n); }
+    f->length+=9+n;
+}
+static int64_t h2_read(void *ctx,void *data,size_t n)
+{
+    struct h2_fixture *f=ctx;
+    if (n>f->length-f->offset) { n=f->length-f->offset; }
+    if (n>3) { n=3; }
+    memcpy(data,f->input+f->offset,n);f->offset+=n;return (int64_t)n;
+}
+static bool h2_write(void *ctx,const void *data,size_t n)
+{ (void)ctx;(void)data;(void)n;return true; }
+static bool h2_body(void *ctx,unsigned stream,const void *data,size_t n)
+{
+    struct h2_fixture *f=ctx;(void)data;
+    assert(stream<2);f->received[stream]+=n;return true;
+}
+static void h2_tests(void)
+{
+    static struct http2_workspace workspace;
+    const char *paths[]={"/one","/two"};
+    for (unsigned mode=0;mode<5;++mode) {
+        struct h2_fixture f={0};
+        const uint8_t header[]={0x88};
+        const uint8_t invalid[]={0xbe};
+        const uint8_t length[]={0x88,0x0f,13,1,'2'};
+        h2_frame(&f,4,0,0,NULL,0);
+        if (mode==1) { h2_frame(&f,0,1,1,"x",1); }
+        else if (mode==2) { h2_frame(&f,1,5,1,invalid,sizeof(invalid)); }
+        else if (mode==3) { h2_frame(&f,1,4,1,length,sizeof(length));h2_frame(&f,0,1,1,"x",1); }
+        else {
+            h2_frame(&f,1,0,1,header,sizeof(header));
+            h2_frame(&f,9,4,mode==4 ? 3 : 1,NULL,0);
+            h2_frame(&f,1,4,3,header,sizeof(header));
+            h2_frame(&f,0,1,3,"two",3);
+            h2_frame(&f,0,1,1,"one",3);
+        }
+        struct http1_io io={.context=&f,.read=h2_read,.write=h2_write};
+        assert(http2_get_pair(&io,&workspace,"fixture.test",paths,h2_body,&f)==(mode==0));
+        if (!mode) { assert(f.received[0]==3 && f.received[1]==3); }
+    }
+    puts("PASS: HTTP/2 multiplexed DATA, fragmented headers, and rejected DATA before headers, dynamic index, body length and continuation mismatch.");
+}
+
 int main(void)
 {
+    h2_tests();
     http_tests();cache_tests();firewall_tests();fragment_tests(4);fragment_tests(6);
     route_tests();route_rcu_tests();slaac_tests();pmtu_tests();time_tests();loopback_tests(false);loopback_tests(true);
     static const unsigned char salt[16]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};

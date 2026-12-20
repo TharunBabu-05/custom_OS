@@ -328,6 +328,7 @@ enum rp1_eth_loop_result rp1_eth_dma_open(struct rp1_eth_dma *s,const struct rp1
     s->tx_head=0;
     s->pending=false;
     s->ipv6_filter_saved=s->ipv6_enabled=false;
+    s->dhcp6=(struct dhcp6){0};s->dhcp6_seed=0;
     s->tcp_enabled=tcp_enabled;
     s->tcp_first=false;
     s->ipv4=ipv4 ? *ipv4 : (struct ethernet_ipv4){0};
@@ -451,8 +452,9 @@ static enum block_result poll_dma(struct rp1_eth_dma *s,struct dhcp_client *dhcp
         }
     }
     if (!s->pending && !tx_idle(s)) { return BLOCK_IO; }
-    for (unsigned i=0;i<2;++i) {
-        unsigned slot=s->head;
+    unsigned recycled=0;
+    for (;recycled<2;++recycled) {
+        unsigned slot=(s->head+recycled)&1u;
         volatile struct gem_descriptor *descriptor=&s->memory->rx[slot];
         uint32_t address=descriptor->address;
         if (!(address&RX_USED)) { break; }
@@ -467,6 +469,15 @@ static enum block_result poll_dma(struct rp1_eth_dma *s,struct dhcp_client *dhcp
             if (firewall_ingress(UOS_FW_ETH,&frame,&bytes,now_ms)) {
                 if (s->ipv6_enabled && bytes>=14 && net_be16(frame+12)==0x86dd) {
                     if (!s->pending) { s->submitted=now_ms; }
+                    struct link_datagram packet;
+                    if (s->ipv6.local.active && link_udp_read(frame,bytes,&packet) &&
+                        dhcp6_receive(&s->dhcp6,&packet,s->ipv6.local.bytes,now_ms)) {
+                        uint64_t hash=rp1_eth_ipv6_hash(s->ipv6.local.bytes)|rp1_eth_ipv6_hash(s->dhcp6.address);
+                        if (!set(io,NULL,HASH_LOW,(uint32_t)hash) || !set(io,NULL,HASH_HIGH,(uint32_t)(hash>>32))) {
+                            return BLOCK_IO;
+                        }
+                        dhcp6_apply(&s->dhcp6,&s->ipv6,now_ms);
+                    }
                     ipv6_receive(&s->ipv6,frame,bytes,now_ms,send_ipv6,NULL,s);
                 }
                 if (s->claim && bytes>=14 && net_be16(frame+12)==0x806) { netprobe_receive(s->claim,frame,bytes); }
@@ -482,9 +493,17 @@ static enum block_result poll_dma(struct rp1_eth_dma *s,struct dhcp_client *dhcp
             }
         } else { ++s->stats->rx_discarded; }
         descriptor->status=0;
+    }
+    if (recycled) {
+        /* Publish all status clears before returning the batch to GEM. */
         io->barrier(ctx);
-        descriptor->address=expected;
-        s->head^=1;
+        for (unsigned i=0;i<recycled;++i) {
+            unsigned slot=(s->head+i)&1u;
+            s->memory->rx[slot].address=rx_address(s,slot);
+        }
+        s->head=(s->head+recycled)&1u;
+        ++s->stats->rx_batches;
+        if (recycled==2) { ++s->stats->rx_full_batches; }
     }
     /* Recycle completed descriptors and acknowledge RX overruns after bursts. */
     if (rx&~s->saved.rx_status&RX_W1C) {
@@ -552,7 +571,14 @@ enum block_result rp1_eth_dma_lan_send(struct rp1_eth_dma *s,uint64_t now_ms)
 {
     if (!s->ipv4.prefix || (s->claim && s->claim->conflict)) { return BLOCK_NOT_READY; }
     if (!s->pending) { s->submitted=now_ms; }
-    if (s->ipv6_enabled) { ipv6_service(&s->ipv6,now_ms,send_ipv6,s); }
+    if (s->ipv6_enabled) {
+        ipv6_service(&s->ipv6,now_ms,send_ipv6,s);
+        if (s->ipv6.managed && !s->dhcp6.state && s->dhcp6_seed) {
+            dhcp6_start(&s->dhcp6,rp1_eth_mac,s->dhcp6_seed,now_ms);
+        }
+        dhcp6_service(&s->dhcp6,rp1_eth_mac,s->ipv6.local.active ? s->ipv6.local.bytes : NULL,now_ms,send_ipv6,s);
+        if (!s->dhcp6.expires) { dhcp6_apply(&s->dhcp6,&s->ipv6,now_ms); }
+    }
     /* Give the other protocol first use of the shared TX slot next time. */
     bool tcp_first=s->tcp_enabled && s->tcp_first;
     enum block_result result=tcp_first ? tcp_service(send_tcp,s,now_ms) : BLOCK_OK;

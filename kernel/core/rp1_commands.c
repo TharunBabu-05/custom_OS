@@ -598,6 +598,7 @@ static bool wired_open(struct rp1_eth_dma *session,unsigned speed)
     wired.result=wired.random_failed ? GEM_LOOP_SETUP :
                  rp1_eth_dma_open(session,&eth_dma_io,memory,(uint32_t)wired.page.bus,speed,ipv4,wired.tcp,&wired.stats);
     bool opened=wired.result==GEM_LOOP_OK && rp1_eth_dma_ipv6_enable(session) && wired_sockets(ipv4,secret);
+    if (opened && wired.tcp) { session->dhcp6_seed=net_be32(secret); }
     crypto_wipe(secret,sizeof(secret));
     if (wired.result!=GEM_LOOP_OK) { return false; }
     if (!opened) {
@@ -794,6 +795,7 @@ static enum block_result wired_claim(struct wired_dhcp_context *d,const unsigned
     wired.session.ipv4=ipv4;
     wired.session.tcp_enabled=true;
     if (!rp1_eth_dma_ipv6_enable(&wired.session)) { return BLOCK_IO; }
+    wired.session.dhcp6_seed=net_be32(secret);
     if (!wired_sockets(&ipv4,secret)) { return BLOCK_IO; }
     /* The leased router becomes the default route for off-link peers. */
     if (lease->have_router) { (void)udp_set_gateway(lease->router);if (wired.tcp) { (void)tcp_set_gateway(lease->router); } }
@@ -875,7 +877,9 @@ static void wired_dhcp_worker(void *unused)
     (void)unused;
     const struct rp1_eth_io phy={{read_register,eth_dma_io.context,RP1_ETH_SPAN},{0},
         write_register,ethernet_ticks,timer_frequency()};
-    for (;;) {
+    if (!wired.speed) { wired.state=WIRED_WAITING; }
+    bool carrier=wired.speed || wired_wait_carrier(&phy);
+    while (carrier) {
         wired_dhcp_acquire(&phy);
         if (!wired.dhcp_apply || !wired.dhcp_link_lost || wired.result!=GEM_LOOP_OK) { break; }
         wired.state=WIRED_WAITING;
@@ -911,6 +915,8 @@ static void ethernet_worker_up(const struct xhci_observer *bridge,const void *tr
     } else if (wired.state==WIRED_DHCP) {
         console_write(wired.dhcp_apply ? "Ethernet DHCP activation started. Use ethlease.\n" :
                       "Ethernet DHCP probe started. Use ethlease.\n");
+    } else if (wired.state==WIRED_WAITING) {
+        console_write("Ethernet waiting for carrier before DHCP. Use ethstatus.\n");
     } else if (wired.random_failed) {
         console_write("Ethernet session needs hardware randomness. Use rngtest for status.\n");
     } else {
@@ -992,6 +998,8 @@ void rp1_ethernet_stats(void)
     console_write("\nEthernet rx_frames=");console_u64(s->rx_frames);
     console_write(" rx_discarded=");console_u64(s->rx_discarded);
     console_write(" rx_overruns=");console_u64(s->rx_overruns);
+    console_write(" rx_batches=");console_u64(s->rx_batches);
+    console_write(" rx_full_batches=");console_u64(s->rx_full_batches);
     console_write("\nEthernet mac_tx=");console_u64(s->mac_tx);
     console_write(" mac_rx=");console_u64(s->mac_rx);
     console_write(wired.session.io && !s->mac_unavailable ? " mac_stats=ok\n" : " mac_stats=unavailable\n");
@@ -1004,6 +1012,20 @@ void rp1_ethernet_stats(void)
         console_write(" echoes=");console_u64(v6->echos);console_write("\n");
         console_write("Ethernet IPv6 SLAAC state=");console_u64(ipv6_address_state(&v6->global,now));
         console_write(" valid_ms=");console_u64(v6->global.valid>now ? v6->global.valid-now : 0);console_write("\n");
+        console_write("Ethernet DHCPv6 state=");console_u64(wired.session.dhcp6.state);
+        console_write(" address_state=");console_u64(ipv6_address_state(&v6->leased,now));
+        console_write(" dns_count=");console_u64(wired.session.dhcp6.dns_count);console_write("\n");
+        const struct dhcp6 *lease=&wired.session.dhcp6;
+        console_write("Ethernet DHCPv6 expiry_ms=");console_u64(lease->expires>now ? lease->expires-now : 0);
+        console_write(" preference=");console_write(v6->source_policy==IPV6_SLAAC_FIRST ? "slaac\n" : "dhcp\n");
+        for (unsigned i=0;i<lease->dns_count && lease->expires>now;++i) {
+            console_write("Ethernet DHCPv6 DNS=");
+            for (unsigned j=0;j<16;j+=2) {
+                if (j) { console_putc(':'); }
+                console_hex((unsigned)lease->dns[i][j]<<8|lease->dns[i][j+1]);
+            }
+            console_write("\n");
+        }
         for (unsigned i=0;i<4;++i) {
             const struct ipv6_resolver *r=&v6->resolvers[i];
             if (r->expires<=now) { continue; }
@@ -1017,6 +1039,19 @@ void rp1_ethernet_stats(void)
     }
 #else
     console_write("Ethernet statistics require a Raspberry Pi 5.\n");
+#endif
+}
+
+void rp1_ethernet_ipv6_preference(bool slaac)
+{
+#ifdef OUROS_PI5
+    if (wired.state!=WIRED_UP || !wired.session.ipv6_enabled) {
+        console_write("Ethernet IPv6 interface unavailable.\n");return;
+    }
+    wired.session.ipv6.source_policy=slaac ? IPV6_SLAAC_FIRST : IPV6_DHCP_FIRST;
+    console_write(slaac ? "Ethernet IPv6 source preference=slaac\n" : "Ethernet IPv6 source preference=dhcp\n");
+#else
+    (void)slaac;console_write("Ethernet IPv6 requires a Raspberry Pi 5.\n");
 #endif
 }
 
@@ -1230,6 +1265,7 @@ void rp1_ethernet_command(uintptr_t dtb,uintptr_t uart,enum rp1_eth_action actio
     if (wire && result==RP1_PHY_OK) {
         unsigned speed=rp1_phy_full_duplex_speed(&snapshot);
         if (!speed) {
+            if (action==ETH_DHCP_UP) { ethernet_worker_up(&bridge,(const void *)dtb,0,action);return; }
             console_write(snapshot.status&4 ? "Ethernet needs full duplex. status=" : "Ethernet link down. status=");
             console_hex(snapshot.status);
             console_write(" aux="); console_hex(snapshot.aux); console_write("\n"); return;

@@ -1,4 +1,5 @@
 #include "http_net.h"
+#include "http2.h"
 #include "text_io.h"
 #include "sha256.h"
 #include "crypto.h"
@@ -82,7 +83,9 @@ static int download(void)
         if (accept && reply.status==200 && !reply.has_range && reply.length<=DOWNLOAD_LIMIT) {
             state=(struct download_state){.total=reply.length};
             if (http1_strong_etag(reply.etag)) { memcpy(state.etag,reply.etag,sizeof(state.etag)); }
-        } else if (!(accept && http1_resume_reply(&reply,state.received,state.total,state.etag))) {
+        } else if (accept && http1_resume_reply(&reply,state.received,state.total,state.etag)) {
+            uos_puts("HTTPS Range response validated. Resuming download.\n");
+        } else {
             accept=false;state=(struct download_state){0};
         }
         bool complete=accept && http1_body(&io,&reply,download_output,&state);
@@ -104,10 +107,68 @@ static int download(void)
 static bool output(void *context,const void *data,size_t bytes)
 { (void)context;return text_write(data,bytes); }
 
+static struct http2_workspace h2_workspace;
+static bool h2_output(void *context,unsigned stream,const void *data,size_t bytes)
+{
+    struct sha256 *hashes=context;sha256_update(&hashes[stream],data,bytes);return true;
+}
+
+static int h2_fetch(void)
+{
+    char address[40],port[6],host[254],first[HTTP1_PATH_MAX+3],second[HTTP1_PATH_MAX],root_path[256],authority[260];
+    unsigned peer_port;
+    if (uos_argc()!=7 || uos_arg(1,address,sizeof(address))<=0 || uos_arg(2,port,sizeof(port))<=0 ||
+        !text_count(port,65535,&peer_port) || !peer_port || uos_arg(3,host,sizeof(host))<=0 ||
+        uos_arg(4,first,sizeof(first))<=0 || uos_arg(5,second,sizeof(second))<=0 ||
+        uos_arg(6,root_path,sizeof(root_path))<=0) {
+        uos_puts("Usage: httpget ADDRESS PORT HOST h2:/PATH /PATH ROOT.DER|system\n");return 2;
+    }
+    size_t host_len=uos_length(host),port_len=uos_length(port);
+    memcpy(authority,host,host_len+1);
+    if (peer_port!=443) { authority[host_len]=':';memcpy(authority+host_len+1,port,port_len+1); }
+    struct tls13_certificate root[TLS13_CERT_CHAIN_MAX];
+    struct tls13_roots roots={.anchors=root};
+    struct uos_utc_time time;
+    size_t bytes;bool system=text_equal(root_path,"system");
+    if (uos_utc_time(&time) || !tls_file(system ? TLS13_BUNDLE_PATH : root_path,anchors,
+        system ? sizeof(anchors) : PINNED_CERT_MAX,&bytes)) { return 1; }
+    roots.now=time.unix_seconds;
+    if (system) { roots.count=x509_read_bundle(anchors,bytes,roots.now,root); }
+    else { root[0]=(struct tls13_certificate){anchors,bytes};roots.count=1; }
+    if (!roots.count) { return 1; }
+    struct tls_net tcp={0};
+    int64_t deadline=uos_time_ms()+75000;
+    if (!tls_net_connect(&tcp,address,host,peer_port,deadline)) { return 1; }
+    tcp.deadline=deadline;
+    struct tls13_channel tls;
+    struct tls13_io transport=tls_net_io(&tcp);
+    enum tls13_auth_result auth;
+    bool ok=tls13_connect_h2(&tls,&transport,host,&roots,&auth)==TLS13_CLIENT_OK;
+    struct sha256 hashes[2];sha256_init(&hashes[0]);sha256_init(&hashes[1]);
+    if (ok) {
+        tls13_receive_buffer(&tls,record);
+        struct http_net net={&tcp,&tls};
+        struct http1_io io=http_net_io(&net);
+        const char *paths[]={first+3,second};
+        ok=http2_get_pair(&io,&h2_workspace,authority,paths,h2_output,hashes);
+        (void)tls13_close(&tls);
+    }
+    tls_net_close(&tcp);
+    if (!ok) { uos_puts("HTTP/2 response incomplete or rejected.\n");return 1; }
+    const char digits[]="0123456789abcdef";
+    for (unsigned i=0;i<2;++i) {
+        unsigned char digest[32];char hex[65];sha256_final(&hashes[i],digest);
+        for (unsigned j=0;j<32;++j) { hex[2*j]=digits[digest[j]>>4];hex[2*j+1]=digits[digest[j]&15]; }
+        hex[64]=0;uos_puts(i ? "HTTP/2 stream 3 SHA-256 " : "HTTP/2 stream 1 SHA-256 ");uos_puts(hex);uos_puts("\n");
+    }
+    return 0;
+}
+
 int app_main(void)
 {
     char operation[HTTP1_PATH_MAX+9]={0};
     if (uos_arg(4,operation,sizeof(operation))>0 && crypto_equal(operation,"download:",9)) { return download(); }
+    if (crypto_equal(operation,"h2:",3)) { return h2_fetch(); }
     char address[40],port[6],host[254],path[HTTP1_PATH_MAX],count_arg[4],root_path[256];
     char alternate_host[294]={0};
     const char *alternate_address=NULL;

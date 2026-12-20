@@ -225,10 +225,7 @@ static enum block_result poll(void *ctx)
                 const uint8_t *global=ipv6_global(&ipv6,now);
                 mdns_receive(&mdns,&datagram,ipv4.address,global ? global : ipv6.local.active ? ipv6.local.bytes : NULL,now);
                 if (ipv6.local.active && dhcp6_receive(&dhcp6,&datagram,ipv6.local.bytes,now)) {
-                    if (!net_equal(ipv6.leased.bytes,dhcp6.address,16) ||
-                        ipv6_address_state(&ipv6.leased,now)==IPV6_EXPIRED) { ipv6.leased=(struct ipv6_address){0}; }
-                    memcpy(ipv6.leased.bytes,dhcp6.address,16);ipv6.leased.valid=dhcp6.expires;ipv6.leased.preferred=dhcp6.preferred;
-                    ipv6.leased.timed=true;
+                    dhcp6_apply(&dhcp6,&ipv6,now);
                 }
             }
             if (net_be16(p+12)==0x86dd) {
@@ -574,6 +571,7 @@ static void run(void *ctx)
         ipv6_service(&ipv6,now,frame_send,NULL);
         if (ipv6.managed && !dhcp6.state) { dhcp6_start(&dhcp6,mac,dhcp6_seed,now); }
         dhcp6_service(&dhcp6,mac,ipv6.local.active ? ipv6.local.bytes : NULL,now,frame_send,NULL);
+        if (!dhcp6.expires) { dhcp6_apply(&dhcp6,&ipv6,now); }
         mdns_service(&mdns,mac,ipv4.address,ipv6.local.active ? ipv6.local.bytes : NULL,now,frame_send,NULL);
         for (unsigned i=0;i<IPV6_NEIGHBORS;++i) {
             const struct ipv6_neighbor *n=&ipv6.neighbors[i];
@@ -784,6 +782,14 @@ bool qemu_network_command(const char *line)
         uint8_t prefix[16];
         console_write(ready && ipv6_parse(line+11,prefix) && ipv6_router(&ipv6,prefix,milliseconds(NULL)) ?
             "IPv6 router advertisements enabled.\n" : "IPv6 router prefix rejected.\n");
+    } else if (command(line,"qnet ipv6 prefer")) {
+        const char *policy=line[16] ? line+17 : "";
+        if ((!command(policy,"slaac") || policy[5]) && (!command(policy,"dhcp") || policy[4])) {
+            console_write("Use qnet ipv6 prefer slaac|dhcp\n");
+        } else {
+            ipv6.source_policy=policy[0]=='s' ? IPV6_SLAAC_FIRST : IPV6_DHCP_FIRST;
+            console_write("IPv6 source preference=");console_write(policy);console_write("\n");
+        }
     } else if (command(line,"qnet dhcp6 up") && !line[13]) {
         uint32_t entropy;
         bool ok=ready && virtio_rng_read(&entropy,sizeof(entropy))==BLOCK_OK;
@@ -821,6 +827,7 @@ bool qemu_network_command(const char *line)
         }
     } else {
         console_write("Usage: qnet up|static ADDRESS|down|ping ADDRESS|dns NAME [SERVER [PORT]]|mdns|radvd PREFIX|dhcp6\n");
+        console_write("qnet ipv6 prefer slaac|dhcp\n");
         console_write("Static QEMU failover: qnet backup ADDRESS GATEWAY | qnet primary on/off | qnet route ADDRESS\n");
     }
     return true;

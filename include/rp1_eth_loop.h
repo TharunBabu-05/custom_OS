@@ -7,6 +7,7 @@
 #include "udp.h"
 #include "tcp.h"
 #include "ipv6.h"
+#include "dhcp6.h"
 
 enum { GEM_FRAME_BYTES=96, GEM_RX_BYTES=1536, GEM_GUARD_BYTES=64 };
 struct gem_descriptor { uint32_t address,status; };
@@ -40,6 +41,7 @@ struct rp1_eth_dma_memory {
 struct rp1_eth_dma_stats {
     uint64_t tx_submitted,tx_completed,tx_timeouts;
     uint64_t rx_frames,rx_discarded,rx_overruns;
+    uint64_t rx_batches,rx_full_batches;
     uint64_t mac_tx,mac_rx;
     bool mac_unavailable;
 };
@@ -50,10 +52,11 @@ struct rp1_eth_dma {
     struct ethernet_ipv4 ipv4;
     struct ip_route_table routes6;
     struct ipv6_link ipv6;
+    struct dhcp6 dhcp6;
     struct rp1_eth_dma_stats *stats;
     struct netprobe *claim;
     uint64_t submitted,reply_due[2];
-    uint32_t bus;
+    uint32_t bus,dhcp6_seed;
     uint32_t hash_low,hash_high;
     unsigned head,tx_head,dhcp_other;
     bool pending,tcp_enabled,tcp_first,ipv6_filter_saved,ipv6_enabled;

@@ -20,14 +20,14 @@ def verify(source, output):
             g.boot(data_expected="/data: OurFS v7")
             g.expect("netdiag", "Primary/wired offline")
             g.expect("netprofile save qemu", "Network profile saved")
-            g.expect("netprofile save wifi fixture-network", "Network profile saved")
-            g.expect("netprofile show", "Network profile: wifi fixture-network")
+            g.expect("netprofile save dual fixture-network", "Network profile saved")
+            g.expect("netprofile show", "Network profile: dual fixture-network")
             g.expect("netprofile save invalid", "Usage: netprofile")
-            g.expect("netprofile show", "Network profile: wifi fixture-network")
+            g.expect("netprofile show", "Network profile: dual fixture-network")
             g.poweroff()
         with guest("reopen") as g:
             g.boot(data_expected="/data: OurFS v7")
-            g.expect("netprofile show", "Network profile: wifi fixture-network")
+            g.expect("netprofile show", "Network profile: dual fixture-network")
             g.expect("write /data/net-profile invalid", ">")
             g.expect("netprofile apply", "Using previous network profile")
             g.wait("virtio-net DHCP started")
@@ -42,7 +42,7 @@ def verify(source, output):
             g.expect("qnet down", "virtio-net stopped")
             g.expect("netdiag", "Primary/wired offline")
             g.poweroff()
-    print("PASS: persisted Wi-Fi SSID, malformed profile fallback, applied DHCP profile and live/offline diagnostics.")
+    print("PASS: persisted dual-uplink SSID, malformed profile fallback, applied DHCP profile and live/offline diagnostics.")
 
 
 if __name__=="__main__":

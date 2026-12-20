@@ -81,6 +81,7 @@ bool rp1_ipv4_route_command(const char *);
 bool rp1_ethernet_active(void);
 void rp1_ethernet_status(void);
 void rp1_ethernet_stats(void);
+void rp1_ethernet_ipv6_preference(bool slaac);
 void rp1_ethernet_lease(void);
 void rp1_ethernet_dhcp_cancel(void);
 void rp1_ethernet_dhcp_wait(void);

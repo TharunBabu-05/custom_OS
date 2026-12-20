@@ -56,21 +56,34 @@ rekey from either side, checks byte-for-byte payload parity, and exercises
 EOF and command exit status.
 
 The server also accepts the SFTP v3 subsystem used by modern stock
-OpenSSH `scp`. Use the existing authenticated listener and host pin:
+OpenSSH `scp` and `sftp`. Use `listen-account` on an ownership-capable OurFS
+volume with a private home for the account. The account home appears as
+`/` to the SFTP session.
 
 ```powershell
-scp -P 7019 -i client -o UserKnownHostsFile=known_hosts fixture.txt fixture@PI_IP:/data/fixture.txt
-scp -P 7019 -i client -o UserKnownHostsFile=known_hosts fixture@PI_IP:/data/fixture.txt received.txt
+scp -P 7019 -i client -o UserKnownHostsFile=known_hosts -o StrictHostKeyChecking=yes fixture.txt fixture@PI_IP:/fixture.txt
+scp -P 7019 -i client -o UserKnownHostsFile=known_hosts -o StrictHostKeyChecking=yes fixture@PI_IP:/fixture.txt received.txt
+sftp -P 7019 -i client -o UserKnownHostsFile=known_hosts -o StrictHostKeyChecking=yes fixture@PI_IP
 ```
 
-The subset supports canonical absolute file paths, file attributes,
-regular-file open/read/write/close and realpath. Each session has one
-open handle. Uploads are bounded to 256 KiB, buffered in memory and
+The subset supports canonical paths, file attributes, directory listing,
+rename within the account root, regular-file I/O and realpath. Each
+session can open one file and one directory. Uploads are bounded to 256 KiB, buffered in memory and
 published on a successful CLOSE using the account's file permissions.
-Disconnecting before CLOSE discards the pending upload. Recursive
-directory operations, remote removal, rename and extended requests are
-unsupported. File mode and timestamp attributes are advisory; existing
-OurOS permission rules govern creation and replacement.
+Disconnecting before CLOSE discards the pending upload. File mode and
+timestamp attributes are advisory. OurOS permissions govern creation
+and replacement. The virtual process filesystem is excluded from SFTP.
+
+From the OurOS application shell, the native client accepts local and
+remote paths in that order for both operations:
+
+```text
+ssh PEER PORT USER system /data/client.key 'sftp-get /data/received.txt /fixture.txt'
+ssh PEER PORT USER system /data/client.key 'sftp-put /data/source.txt /fixture.txt'
+```
+
+The native client caps each copy at 256 KiB and publishes a local download
+after the server acknowledges CLOSE.
 [SSH connection protocol](https://www.rfc-editor.org/rfc/rfc4254.html) ·
 [OpenSSH interoperability harness](../scripts/test-ssh-interop.py)
 
@@ -87,19 +100,25 @@ way. HTTPS validates the requested `HOST` across both address families.
 
 Save a reconnect profile from the monitor with `datawrite on`, then
 `netprofile save ethernet` (Pi DHCP), `netprofile save qemu` (QEMU DHCP)
-or `netprofile save wifi SSID`. Run `netprofile apply` after booting and
+or `netprofile save wifi SSID`. On Pi 5 use `netprofile save dual SSID`
+to request both Wi-Fi and wired DHCP. Run `netprofile apply` after booting and
 mounting data. The wireless path prompts for its passphrase using the
 existing hidden-input flow. Only connection mode and SSID are saved;
 the previous valid profile is retained for malformed-input recovery.
 
 `qnet ipv6` reports address states, preferred and valid lifetimes and
 active RA resolver addresses. `qnet route6 ADDRESS` shows the selected
-source and next hop. `qnet dhcp6` reports renewal, rebind and lease
+source and next hop. Use `qnet ipv6 prefer slaac` or `qnet ipv6 prefer dhcp`
+to choose between preferred global addresses. `qnet dhcp6` reports renewal, rebind and lease
 deadlines plus advertised DNS addresses. IPv6 DNS advertisements are
 observable; the existing application DNS resolver still uses IPv4
 resolver endpoints. `netdiag` and Control Center → System Settings →
 Network diagnostics show IPv4 link state, gateways, resolver addresses
 and last TCP failure.
+
+On Pi 5, `ethstats` reports wired IPv6 lease state, expiry and DNS
+advertisements. Use `ethipv6 prefer slaac` or `ethipv6 prefer dhcp` to
+set the wired source preference.
 
 For bounded authenticated HTTPS file downloads use
 `httpget ADDRESS PORT HOST download:/PATH ROOT.DER TARGET SHA256`.
@@ -110,6 +129,16 @@ validated Content-Range for resume; a changed validator discards the
 old bytes. The destination is published only after the final SHA-256
 matches. Ctrl+C terminates the application and discards its in-memory
 partial transfer.
+
+To verify HTTP/2 from the application shell, use
+`httpget ADDRESS PORT HOST h2:/first /second ROOT.DER`. The client requires
+TLS ALPN `h2`, opens two GET streams on one authenticated connection and
+prints each response body's SHA-256 after both streams finish. It accepts
+HTTP 200 responses with at most 16 MiB of DATA per stream and a 4 KiB header
+budget. It uses HPACK static and literal fields with a zero-size dynamic table.
+The reference test serves 80 KiB per stream and checks a peer reset.
+[HTTP/2](https://www.rfc-editor.org/rfc/rfc9113.html) ·
+[HPACK](https://www.rfc-editor.org/rfc/rfc7541.html)
 
 On AArch64, `fw profile deny` opts into default-deny for new IPv4 and IPv6
 traffic. ARP, DHCP, validated Neighbor Discovery, outgoing echo requests and
