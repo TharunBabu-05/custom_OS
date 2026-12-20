@@ -1,6 +1,7 @@
 #include "console.h"
 #include "cpu.h"
 #include "irq.h"
+#include "irq_probe.h"
 #include "mmu.h"
 #include "network_worker.h"
 #include "platform_health.h"
@@ -284,6 +285,23 @@ void platform_health_service(bool power_poll)
 #else
     (void)power_poll;
 #endif
+}
+
+bool platform_rtc_sample(const char *board,const void *dtb,uint64_t *seconds)
+{
+    if (!dtb || !seconds) { return false; }
+#ifdef OUROS_PI5
+    (void)board;
+    struct pi5_health resources=pi5_health_discover(dtb,0x200000);
+    uint32_t value;
+    if (!resources.rtc || !firmware_property(resources.mailbox,PI5_RTC_TIME,RTC_READ,0,&value)) { return false; }
+    *seconds=value;
+#else
+    struct irq_probe probe;
+    if (!irq_probe_discover(board,dtb,0x200000,&probe) || probe.kind!=IRQ_PROBE_PL031) { return false; }
+    *seconds=read_register(probe.base,0);
+#endif
+    return *seconds>=UTC_FIRST_SET;
 }
 
 static void show_rtc(const char *label,uint32_t value)

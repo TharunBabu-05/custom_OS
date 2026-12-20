@@ -35,6 +35,7 @@ static struct netprobe probe;
 static struct dns_query dns;
 static struct dns_cache dns_cache[NET_LINK_COUNT];
 static struct dns_cache_scope resolver[NET_LINK_COUNT];
+static struct uos_udp_peer resolver_override[NET_LINK_COUNT];
 static enum net_link_id dns_interface;
 static uint64_t dns_scope,dns_route_generation;
 static uint64_t dns_socket,dns_retry,dns_deadline;
@@ -76,7 +77,8 @@ static enum block_result queue_send(struct virtio_mmio *device,uint16_t *index,b
         if (id!=0 || length) { return BLOCK_IO; }
         *pending=false;
     }
-    if (!firewall_frame_on(UOS_FW_QEMU,UOS_FW_OUT,frame,bytes,milliseconds(NULL))) { return BLOCK_OK; }
+    unsigned interface=device==&backup.nic ? UOS_FW_QEMU_SECONDARY : UOS_FW_QEMU_PRIMARY;
+    if (!firewall_frame_on(interface,UOS_FW_OUT,frame,bytes,milliseconds(NULL))) { return BLOCK_OK; }
     uint8_t *buffer=q->buffers[0];
     memset(buffer,0,NET_HEADER);memcpy(buffer+NET_HEADER,frame,bytes);
     virtio_mmio_submit(device,1,0,(unsigned)bytes+NET_HEADER,false);
@@ -217,7 +219,7 @@ static enum block_result poll(void *ctx)
         const unsigned char *original=p;
         size_t bytes=size>=NET_HEADER ? size-NET_HEADER : 0;
         uint64_t now=milliseconds(NULL);
-        if (bytes>=14 && !p[-12] && !p[-11] && firewall_ingress(UOS_FW_QEMU,&p,&bytes,now)) {
+        if (bytes>=14 && !p[-12] && !p[-11] && firewall_ingress(UOS_FW_QEMU_PRIMARY,&p,&bytes,now)) {
             ++received;
             struct link_datagram datagram;
             if (sockets && !net_equal(p+6,mac,6) && link_udp_read(p,bytes,&datagram)) {
@@ -320,7 +322,7 @@ static enum block_result backup_service(uint64_t now)
         seen|=1u<<id;
         const uint8_t *p=device->queues->buffers[id]+NET_HEADER;
         size_t bytes=size>=NET_HEADER ? size-NET_HEADER : 0;
-        if (bytes>=14 && !p[-12] && !p[-11] && firewall_ingress(UOS_FW_QEMU,&p,&bytes,now)) {
+        if (bytes>=14 && !p[-12] && !p[-11] && firewall_ingress(UOS_FW_QEMU_SECONDARY,&p,&bytes,now)) {
             udp_receive_on(NET_LINK_WIFI,p,bytes,now);tcp_receive_on(NET_LINK_WIFI,p,bytes);
             uint8_t reply[VIRTIO_BUFFER_SIZE];
             size_t n=ethernet_ipv4_reply(&backup.ipv4,backup.mac,p,bytes,reply,sizeof(reply));
@@ -482,13 +484,24 @@ static bool start_dns(const char *text)
     struct app_args args;
     if (!app_args_parse(text,&args) || !args.count || args.count>3) { return false; }
     unsigned port=53;
-    struct uos_udp_peer peer;
+    struct uos_udp_peer peer={0};
     if (args.count>=2) {
         if (!network_parse_ipv4(args.bytes+args.offset[1],peer.ipv4)) { return false; }
-    } else if (!primary_paused && dhcp.lease.have_dns) { memcpy(peer.ipv4,dhcp.lease.dns,4); }
-    else { return false; }
-    if (args.count==3 && (!app_args_uint(args.bytes+args.offset[2],65535,&port) || !port)) { return false; }
-    peer.port=(uint16_t)port;
+        if (args.count==3 && (!app_args_uint(args.bytes+args.offset[2],65535,&port) || !port)) { return false; }
+        peer.port=(uint16_t)port;
+    } else {
+        for (unsigned candidate=NET_LINK_PRIMARY;candidate<NET_LINK_COUNT;++candidate) {
+            struct tcp_link_info link;
+            enum net_link_id routed;
+            if (!tcp_link_info((enum net_link_id)candidate,&link) || !link.online) { continue; }
+            peer=resolver_override[candidate];
+            if (!peer.port) { memcpy(peer.ipv4,link.resolver,4);peer.port=53; }
+            if (net_link_v4_unicast(peer.ipv4) && tcp_route4(peer.ipv4,&routed,NULL,NULL) && routed==candidate) { break; }
+            peer.port=0;
+        }
+        if (!peer.port) { return false; }
+    }
+    port=peer.port;
     if (!tcp_route4(peer.ipv4,&dns_interface,NULL,NULL)) { return false; }
     dns_route_generation=tcp_route_generation(dns_interface);
     dns_scope=dns_cache_scope_update(&resolver[dns_interface],&dns_cache[dns_interface],
@@ -632,6 +645,27 @@ static bool command(const char *s,const char *word)
     while (*word && *s==*word) { ++s;++word; }
     return !*word && (!*s || *s==' ');
 }
+static bool resolver_command(const char *text)
+{
+    struct app_args args;
+    unsigned port=53;
+    struct uos_udp_peer peer={0};
+    if (!app_args_parse(text,&args) || args.count<2 || args.count>3) { return false; }
+    const char *role=args.bytes;
+    enum net_link_id id;
+    if (command(role,"primary") && !role[7]) { id=NET_LINK_PRIMARY; }
+    else if (command(role,"secondary") && !role[9]) { id=NET_LINK_WIFI; }
+    else { return false; }
+    const char *address=args.bytes+args.offset[1];
+    if (!(args.count==2 && command(address,"auto") && !address[4])) {
+        if (!network_parse_ipv4(address,peer.ipv4) || !net_link_v4_unicast(peer.ipv4) ||
+            (args.count==3 && (!app_args_uint(args.bytes+args.offset[2],65535,&port) || !port))) { return false; }
+        peer.port=(uint16_t)port;
+    }
+    if (dns_socket || dns_tcp) { finish_dns(DNS_CANCELLED); }
+    resolver_override[id]=peer;
+    return true;
+}
 bool qemu_network_command(const char *line)
 {
     if (!command(line,"qnet")) { return false; }
@@ -744,6 +778,9 @@ bool qemu_network_command(const char *line)
         console_write(" overwritten=");console_u64(overwritten);console_write("\n");
     } else if (command(line,"qnet trace off") && !line[14]) {
         tcp_trace_stop();console_write("TCP trace stopped.\n");
+    } else if (command(line,"qnet resolver") && line[13]==' ') {
+        console_write(resolver_command(line+14) ? "Interface resolver configured.\n" :
+            "Usage: qnet resolver primary|secondary IPv4 [PORT]|auto\n");
     } else if (command(line,"qnet dnsinfo") && !line[12]) {
         console_write("DNS interface=");console_write(dns_interface==NET_LINK_PRIMARY ? "primary" : "secondary");
         console_write(" generation=");console_u64(dns_route_generation);

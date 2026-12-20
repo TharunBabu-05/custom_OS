@@ -9,7 +9,7 @@ static int64_t control(unsigned op,uint64_t a,uint64_t b)
 static unsigned direction(const char *s)
 { return text_equal(s,"in") ? UOS_FW_IN : text_equal(s,"out") ? UOS_FW_OUT : 0; }
 
-static const char *const interfaces[]={"any","qemu","eth","wifi","tunnel"};
+static const char *const interfaces[]={"any","qemu","eth","wifi","tunnel","primary","secondary"};
 
 static bool interface(const char *s,uint8_t *value)
 {
@@ -163,7 +163,7 @@ int app_main(void)
     else if (result) {
         uos_puts("Usage: fw list | clear | delete INDEX | policy in|out allow|drop\n"
                  "       fw profile deny|open\n"
-                 "       fw service any|qemu|eth|wifi|tunnel in|out 4|6 ssh|http|https|dns|dns-tcp|ntp [PORT]\n"
+                 "       fw service any|qemu|eth|wifi|tunnel|primary|secondary in|out 4|6 ssh|http|https|dns|dns-tcp|ntp [PORT]\n"
                  "       fw add in allow tcp4 SRC DST SPORT,DPORT,established\n"
                  "       Protocols: any/tcp/udp/icmp followed by family 4 or 6. States: any/new/established.\n"
                  "       Use any for an unrestricted CIDR and 0 for an unrestricted port.\n");

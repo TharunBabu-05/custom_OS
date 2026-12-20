@@ -20,32 +20,39 @@ def checksum(data):
     return (~total) & 65535
 
 
-def net_check(connection, target="RV64"):
+def net_check(connection, target="RV64", *, model="VirtIO-net"):
     host = bytes.fromhex("525400334455")
     guest = bytes.fromhex("525400123456")
     src, dst = bytes((192, 0, 2, 1)), bytes((192, 0, 2, 2))
 
-    def frame(packet):
+    def frame(packet, ethertype):
         connection.sendall(struct.pack(">I", len(packet)) + packet)
         with connection.makefile("rb", buffering=0) as incoming:
-            prefix = incoming.read(4)
-            if len(prefix) != 4:
-                raise RuntimeError(f"short {target} Ethernet frame header")
-            size = struct.unpack(">I", prefix)[0]
-            if not 60 <= size <= 1514:
-                raise RuntimeError(f"invalid {target} Ethernet frame size")
-            data = bytearray()
-            while len(data)<size:
-                part=incoming.read(size-len(data))
-                if not part:
-                    raise RuntimeError(f"short {target} Ethernet reply")
-                data+=part
+            def read_exact(length):
+                data = bytearray()
+                while len(data) < length:
+                    part = incoming.read(length - len(data))
+                    if not part:
+                        raise RuntimeError(f"short {target} Ethernet reply")
+                    data.extend(part)
+                return data
+
+            for _ in range(32):
+                size = struct.unpack(">I", read_exact(4))[0]
+                if not 60 <= size <= 1514:
+                    raise RuntimeError(f"invalid {target} Ethernet frame size")
+                data = read_exact(size)
+                reply = data[20:22] == b"\x00\x02" if ethertype == b"\x08\x06" else data[23] == 1
+                if data[12:14] == ethertype and reply:
+                    break
+            else:
+                raise RuntimeError(f"missing {target} Ethernet reply of type {ethertype.hex()}")
         if data[:12] != host + guest:
             raise RuntimeError(f"incorrect {target} Ethernet reply addresses")
         return data
 
     arp = bytes.fromhex("0001080006040001") + host + src + bytes(6) + dst
-    answered = frame(bytes([255]*6)+host+b"\x08\x06"+arp+bytes(18))
+    answered = frame(bytes([255]*6)+host+b"\x08\x06"+arp+bytes(18), b"\x08\x06")
     if answered[12:22] != bytes.fromhex("08060001080006040002") or answered[22:42] != guest+dst+host+src:
         raise RuntimeError(f"{target} ARP response did not match request")
     echo = bytearray.fromhex("0800000012340001") + b"ouros-rv"
@@ -53,12 +60,12 @@ def net_check(connection, target="RV64"):
     ip = bytearray.fromhex("450000000001400040010000") + src + dst
     struct.pack_into(">H", ip, 2, len(ip)+len(echo))
     struct.pack_into(">H", ip, 10, checksum(ip))
-    answered = frame(guest+host+b"\x08\x00"+ip+echo+bytes(10))
+    answered = frame(guest+host+b"\x08\x00"+ip+echo+bytes(10), b"\x08\x00")
     if (answered[12:14] != b"\x08\x00" or answered[26:34] != dst+src or
             answered[34:36] != b"\0\0" or checksum(answered[14:34]) or
             checksum(answered[34:50]) or answered[38:50] != echo[4:]):
         raise RuntimeError(f"{target} ICMP echo response did not match")
-    print(f"PASS: {target} VirtIO-net ARP and ICMP echo over the QEMU socket backend.")
+    print(f"PASS: {target} {model} ARP and ICMP echo over the QEMU socket backend.")
 
 
 def udp_echo(connection):

@@ -8,6 +8,14 @@ struct firewall_packet {
     uint8_t family,protocol,flags;
     uint16_t source_port,target_port;
 };
+struct firewall_config {
+    uint8_t version,count,allow_in,allow_out,stateful,reserved[3];
+    struct uos_firewall_rule rules[UOS_FW_MAX];
+};
+void firewall_export(struct firewall_config *);
+bool firewall_import(const struct firewall_config *);
+void firewall_load_saved(void);
+bool firewall_config_command(const char *);
 bool firewall_add(const struct uos_firewall_rule *);
 bool firewall_remove(unsigned);
 bool firewall_get(unsigned,struct uos_firewall_rule *);

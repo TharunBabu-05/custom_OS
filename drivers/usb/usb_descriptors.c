@@ -1,5 +1,72 @@
 #include "xhci_test.h"
 static uint16_t le16(const unsigned char *p) { return (uint16_t)(p[0]|(unsigned)p[1]<<8); }
+
+/* Called only after the configuration walk has checked descriptor bounds. */
+static struct usb_ecm_info find_ecm(const unsigned char *p,size_t n,bool super)
+{
+    struct usb_ecm_info ecm={0};
+    bool control=false,found=false,have_union=false,have_identity=false;
+    for (size_t i=9;i<n;i+=p[i]) {
+        const unsigned char *d=p+i;
+        if (d[1]==4) {
+            control=!d[3] && d[5]==2 && d[6]==6 && d[7]==0;
+            if (control) {
+                if (found) { return (struct usb_ecm_info){0}; }
+                found=true;ecm.control_interface=d[2];
+            }
+        } else if (control && d[1]==0x24 && d[0]>=3) {
+            if (d[2]==6 && d[0]==5 && d[3]==ecm.control_interface && d[4]!=d[3] && !have_union) {
+                have_union=true;ecm.data_interface=d[4];
+            } else if (d[2]==15 && d[0]>=13 && !have_identity) {
+                have_identity=true;ecm.mac_index=d[3];ecm.max_segment=le16(d+8);
+            } else if (d[2]==6 || d[2]==15) { return (struct usb_ecm_info){0}; }
+        } else if (control && d[1]==5 && (d[2]&0x80) && (d[3]&3)==3 && le16(d+4)>=8 && d[6]) {
+            if (ecm.notify) { return (struct usb_ecm_info){0}; }
+            ecm.notify=d[2];
+        }
+    }
+    if (!have_union || !have_identity || !ecm.mac_index || ecm.max_segment<1514 || !ecm.notify) {
+        return (struct usb_ecm_info){0};
+    }
+    bool idle=false;
+    for (size_t i=9;i<n;i+=p[i]) {
+        const unsigned char *d=p+i;
+        if (d[1]!=4 || d[2]!=ecm.data_interface || d[5]!=10 || d[6] || d[7]) { continue; }
+        if (!d[3] && !d[4]) { idle=true;continue; }
+        if (!d[3] || d[4]!=2) { continue; }
+        struct usb_ecm_info alternate=ecm;
+        alternate.alternate=d[3];
+        for (size_t j=i+d[0];j<n && p[j+1]!=4;j+=p[j]) {
+            const unsigned char *e=p+j;
+            if (e[1]!=5 || (e[3]&3)!=2) { continue; }
+            uint16_t packet=le16(e+4);
+            if (!(packet==8 || packet==16 || packet==32 || packet==64 || packet==512 || (super && packet==1024))) {
+                continue;
+            }
+            if (e[2]&0x80) { alternate.bulk_in=e[2];alternate.in_packet=packet; }
+            else { alternate.bulk_out=e[2];alternate.out_packet=packet; }
+        }
+        if (alternate.bulk_in && alternate.bulk_out && !ecm.alternate) { ecm=alternate; }
+    }
+    return idle && ecm.alternate ? ecm : (struct usb_ecm_info){0};
+}
+
+bool usb_ecm_mac(const unsigned char *d,size_t n,uint8_t mac[6])
+{
+    if (!d || !mac || n!=26 || d[0]!=n || d[1]!=3) { return false; }
+    uint8_t value[6]={0},nonzero=0;
+    for (unsigned i=0;i<12;++i) {
+        unsigned c=d[2+i*2],digit;
+        if (d[3+i*2]) { return false; }
+        if (c>='0' && c<='9') { digit=c-'0'; }
+        else if ((c|32)>='a' && (c|32)<='f') { digit=(c|32)-'a'+10; }
+        else { return false; }
+        value[i/2]=(uint8_t)(value[i/2]*16+digit);nonzero|=(uint8_t)digit;
+    }
+    if (!nonzero || (value[0]&1)) { return false; }
+    for (unsigned i=0;i<6;++i) { mac[i]=value[i]; }
+    return true;
+}
 static void save_interface(struct usb_device_info *out,uint8_t interface,uint8_t in,uint8_t epout,
                            uint16_t in_packet,uint16_t out_packet,uint8_t in_burst,uint8_t out_burst)
 {
@@ -72,6 +139,7 @@ bool usb_parse_configuration(const unsigned char *p,size_t n,struct usb_device_i
     if (!have_interface || endpoint_count!=expected || interface_count!=p[4]) { return false; }
     if (candidate) { save_interface(&parsed,interface,in,epout,in_packet,out_packet,in_burst,out_burst); }
     parsed.interfaces=(uint8_t)interface_count;
+    parsed.ecm=find_ecm(p,n,super);
     *out=parsed; return true;
 }
 

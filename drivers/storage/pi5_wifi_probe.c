@@ -1109,6 +1109,8 @@ void platform_wifi_assoc(const char *ssid) { run_sae(ssid,2,RECONNECT_NONE); }
 void platform_wifi_dhcp(const char *ssid) { run_sae(ssid,3,RECONNECT_NONE); }
 void platform_wifi_ping(const char *ssid) { run_sae(ssid,4,RECONNECT_NONE); }
 void platform_wifi_connect(const char *ssid) { run_sae(ssid,5,RECONNECT_NONE); }
+
+const struct wifi_radio pi5_wifi_radio={"brcm-sdio",platform_wifi_scan,platform_wifi_background,platform_network_info};
 struct background_request { char name[33];enum reconnect_mode recovery; };
 static void background_entry(void *context)
 {

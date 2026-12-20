@@ -951,9 +951,33 @@ enum xhci_test_result xhci_enumerate(const struct xhci_test_io *io,struct xhci_t
             continue;
         }
         if (r!=XHCI_TEST_OK) { return r; }
+        if (!storage && !info->mass_storage && !info->ecm.alternate && info->configurations>1) {
+            unsigned char original[USB_CONFIGURATION_MAX];
+            for (unsigned j=0;j<length;++j) { original[j]=m->data[j]; }
+            bool selected=false;
+            for (unsigned config=1;config<info->configurations && config<8;++config) {
+                if (request(&t,0x80,6,0x0200|config,9)!=XHCI_TEST_OK) { break; }
+                unsigned candidate_length=m->data[2]|(unsigned)m->data[3]<<8;
+                if (candidate_length<9 || candidate_length>USB_CONFIGURATION_MAX) { continue; }
+                struct usb_device_info candidate=*info;
+                if (request(&t,0x80,6,0x0200|config,candidate_length)!=XHCI_TEST_OK) { break; }
+                if (usb_parse_configuration(m->data,candidate_length,&candidate) && candidate.ecm.alternate) {
+                    *info=candidate;length=candidate_length;selected=true;break;
+                }
+            }
+            if (!selected) { for (unsigned j=0;j<length;++j) { m->data[j]=original[j]; } }
+        }
         /* BOT can reuse the descriptor DMA buffer during the attach. */
         inventory.length=0;
         for (unsigned j=0;j<length;++j) { inventory.descriptor[j]=m->data[j]; }
+        if (!storage && info->ecm.alternate && request(&t,0x80,6,0x0300,4)==XHCI_TEST_OK &&
+            m->data[0]>=4 && !(m->data[0]&1) && m->data[1]==3) {
+            unsigned language=m->data[2]|(unsigned)m->data[3]<<8;
+            unsigned value=0x0300|info->ecm.mac_index;
+            if (language && request_index(&t,0x80,6,value,language,26)==XHCI_TEST_OK) {
+                info->ecm.mac_valid=usb_ecm_mac(m->data,26,info->ecm.mac);
+            }
+        }
         if (storage) {
             r=start_storage(&t,info,storage);
             if (r!=XHCI_TEST_OK) { return r; }

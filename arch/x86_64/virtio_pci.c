@@ -1,10 +1,12 @@
 /* QEMU transitional VirtIO PCI block and Ethernet queues. */
 #include "virtio_pci.h"
+#include "e1000.h"
 #include "platform_boot.h"
 #include "crypto.h"
 #include "ethernet_ipv4.h"
 #include "tcp.h"
 #include "udp.h"
+#include "x86_platform.h"
 #include <string.h>
 
 enum { PCI_ADDRESS=0xcf8,PCI_DATA=0xcfc,QUEUE_MAX=256,ITEM_BYTES=512,
@@ -28,7 +30,7 @@ static _Alignas(16) unsigned char bounce[ITEM_BYTES];
 static volatile uint8_t completion;
 static uint16_t io,net_io;
 static uint32_t block_bdf,net_bdf;
-static bool ready,net_ready;
+static bool ready,net_ready,intel,intel_online;
 static struct ethernet_ipv4 ipv4;
 static unsigned char mac[6];
 static unsigned char rx_bufs[NET_RX_SLOTS][NET_HEADER+NET_FRAME];
@@ -46,14 +48,14 @@ PORT_ACCESS(w,uint16_t,ax)
 PORT_ACCESS(l,uint32_t,eax)
 #undef PORT_ACCESS
 
-static uint32_t pci_probe(uint16_t device)
+static uint32_t pci_probe(uint16_t vendor,uint16_t device)
 {
     /* The QEMU PC fixture places both devices on root bus zero. */
     for (unsigned slot=0;slot<32;++slot) {
         for (unsigned fn=0;fn<8;++fn) {
             uint32_t address=UINT32_C(0x80000000)|(slot<<11)|(fn<<8);
             outl(PCI_ADDRESS,address);
-            if (inl(PCI_DATA)==((uint32_t)device<<16|0x1af4)) { return address; }
+            if (inl(PCI_DATA)==((uint32_t)device<<16|vendor)) { return address; }
         }
     }
     return 0;
@@ -61,7 +63,7 @@ static uint32_t pci_probe(uint16_t device)
 
 static uint16_t pci_io(uint16_t device,uint32_t *binding)
 {
-    uint32_t address=pci_probe(device);
+    uint32_t address=pci_probe(0x1af4,device);
     if (!address) { return 0; }
     outl(PCI_ADDRESS,address|0x10);
     uint32_t bar=inl(PCI_DATA);
@@ -70,6 +72,21 @@ static uint16_t pci_io(uint16_t device,uint32_t *binding)
     outw(PCI_DATA,inw(PCI_DATA)|0x405); /* I/O, bus mastering, disable INTx. */
     *binding=address;
     return (uint16_t)(bar&~3u);
+}
+static bool intel_start(void)
+{
+    uint32_t address=pci_probe(0x8086,0x100e);
+    if (!address) { return false; }
+    outl(PCI_ADDRESS,address|0x10);
+    uint32_t bar=inl(PCI_DATA),base=bar&~15u;
+    /* The PC bootstrap maps the 3–4 GiB PCI window uncached. */
+    if ((bar&15) || base<0xc0000000u || (base&0x1ffff)) { return false; }
+    outl(PCI_ADDRESS,address|4);
+    uint16_t command=inw(PCI_DATA);
+    outw(PCI_DATA,command|0x406);
+    if (!e1000_start(base,mac)) { outw(PCI_DATA,command);return false; }
+    net_bdf=address;
+    return true;
 }
 
 void x86_pci_inventory(void (*emit)(const char *))
@@ -80,7 +97,7 @@ void x86_pci_inventory(void (*emit)(const char *))
         uint32_t id=inl(PCI_DATA);
         if ((id&0xffff)==0xffff) { continue; }
         const char *driver=ready && address==block_bdf ? "virtio-blk" :
-            net_ready && address==net_bdf ? "virtio-net" : NULL;
+            net_ready && address==net_bdf ? intel ? "e1000" : "virtio-net" : NULL;
         platform_device_report(emit,"pci",bdf,id&0xffff,id>>16,driver);
     }
 }
@@ -184,18 +201,20 @@ bool x86_virtio_blk_attach(struct block_device *device)
 
 void x86_virtio_net_stop(void)
 {
-    if (!net_io && !net_ready) { return; }
+    if (!net_io && !net_ready && !intel) { return; }
     net_ready=false;
     tx_inflight=0;
     memset(tx_busy,0,sizeof(tx_busy));
     udp_link_down();
     tcp_link_down();
+    if (intel) { e1000_stop();intel=false;intel_online=false; }
     if (net_io) { outb(net_io+STATUS,0); }
 }
 
 static int net_alloc_tx(void)
 {
     if (!net_ready || tx_inflight>=NET_TX_SLOTS) { return -1; }
+    if (intel) { return intel_online && e1000_can_send() ? 0 : -1; }
     for (unsigned i=0;i<NET_TX_SLOTS;++i) {
         if (!tx_busy[i]) { return (int)i; }
     }
@@ -204,6 +223,7 @@ static int net_alloc_tx(void)
 
 static void net_submit_tx(unsigned slot,size_t frame_bytes)
 {
+    if (intel) { (void)e1000_send(tx_bufs[slot]+NET_HEADER,frame_bytes);return; }
     memset(tx_bufs[slot],0,NET_HEADER);
     transmit.descriptors[slot]=(struct descriptor){
         (uintptr_t)tx_bufs[slot],(unsigned)(frame_bytes+NET_HEADER),0,0};
@@ -236,23 +256,8 @@ static enum block_result transmit_tcp(void *context,const struct tcp_packet *pac
     return BLOCK_OK;
 }
 
-bool x86_virtio_net_start(void)
+static bool net_stack_start(void)
 {
-    static const unsigned char address[]={192,0,2,2};
-    net_io=pci_io(0x1000,&net_bdf);
-    if (!net_io) { return false; }
-    outb(net_io+STATUS,0);
-    outb(net_io+STATUS,1);
-    outb(net_io+STATUS,3);
-    if (!(inl(net_io)&NET_MAC) || !ethernet_ipv4_configure(&ipv4,address,24)) { x86_virtio_net_stop();return false; }
-    outl(net_io+FEATURES,NET_MAC);
-    if (!queue_setup(&receive,net_io,0,NET_RX_SLOTS) || !queue_setup(&transmit,net_io,1,NET_TX_SLOTS)) {
-        x86_virtio_net_stop();
-        return false;
-    }
-    for (unsigned i=0;i<sizeof(mac);++i) { mac[i]=inb(net_io+CONFIG+i); }
-    if ((mac[0]&1) || !(mac[0]|mac[1]|mac[2]|mac[3]|mac[4]|mac[5])) { x86_virtio_net_stop();return false; }
-
     uint32_t lo=0,hi=0;
     __asm__ volatile("rdtsc":"=a"(lo),"=d"(hi));
     unsigned char secret[32];
@@ -266,10 +271,33 @@ bool x86_virtio_net_start(void)
 
     bool links=udp_link_up(mac,ipv4.address,ipv4.mask) && tcp_link_up(mac,ipv4.address,ipv4.mask,secret);
     crypto_wipe(secret,sizeof(secret));
-    if (!links) { x86_virtio_net_stop();return false; }
+    if (!links) { udp_link_down();tcp_link_down();return false; }
     udp_enable_loopback();
     tcp_enable_loopback();
+    return true;
+}
 
+const char *x86_network_start(void)
+{
+    static const unsigned char address[]={192,0,2,2};
+    if (!ethernet_ipv4_configure(&ipv4,address,24)) { return NULL; }
+    net_io=pci_io(0x1000,&net_bdf);
+    if (!net_io) {
+        if (!intel_start()) { return NULL; }
+        intel=net_ready=true;
+        intel_online=e1000_link() && net_stack_start();
+        return "e1000";
+    }
+    outb(net_io+STATUS,0);
+    outb(net_io+STATUS,1);
+    outb(net_io+STATUS,3);
+    if (!(inl(net_io)&NET_MAC)) { x86_virtio_net_stop();return NULL; }
+    outl(net_io+FEATURES,NET_MAC);
+    if (!queue_setup(&receive,net_io,0,NET_RX_SLOTS) || !queue_setup(&transmit,net_io,1,NET_TX_SLOTS)) {
+        x86_virtio_net_stop();return NULL;
+    }
+    for (unsigned i=0;i<sizeof(mac);++i) { mac[i]=inb(net_io+CONFIG+i); }
+    if (!net_stack_start()) { x86_virtio_net_stop();return NULL; }
     tx_inflight=0;
     memset(tx_busy,0,sizeof(tx_busy));
     outb(net_io+STATUS,7);
@@ -283,12 +311,22 @@ bool x86_virtio_net_start(void)
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     outw(net_io+NOTIFY,0);
     net_ready=true;
-    return true;
+    return "VirtIO-net";
 }
 
-void x86_virtio_net_poll(uint64_t now_ms)
+static void net_receive(const unsigned char *frame,size_t bytes,uint64_t now_ms)
 {
-    if (!net_ready) { return; }
+    udp_receive(frame,bytes,now_ms);
+    tcp_receive(frame,bytes);
+    int slot=net_alloc_tx();
+    if (slot>=0) {
+        size_t reply=ethernet_ipv4_reply(&ipv4,mac,frame,bytes,tx_bufs[slot]+NET_HEADER,NET_FRAME);
+        if (reply) { net_submit_tx((unsigned)slot,reply); }
+    }
+}
+
+static void net_poll_virtio(uint64_t now_ms)
+{
     struct used_item item;
     while (take(&transmit,&item)) {
         if (item.descriptor>=NET_TX_SLOTS || !tx_busy[item.descriptor] || item.length) {
@@ -305,20 +343,32 @@ void x86_virtio_net_poll(uint64_t now_ms)
             x86_virtio_net_stop();
             return;
         }
-        if (item.length>NET_HEADER) {
-            const unsigned char *frame=rx_bufs[id]+NET_HEADER;
-            size_t frame_bytes=item.length-NET_HEADER;
-            udp_receive(frame,frame_bytes,now_ms);
-            tcp_receive(frame,frame_bytes);
-            int slot=net_alloc_tx();
-            if (slot>=0) {
-                size_t reply_bytes=ethernet_ipv4_reply(&ipv4,mac,frame,frame_bytes,
-                                                       tx_bufs[slot]+NET_HEADER,NET_FRAME);
-                if (reply_bytes) { net_submit_tx((unsigned)slot,reply_bytes); }
-            }
-        }
+        if (item.length>NET_HEADER) { net_receive(rx_bufs[id]+NET_HEADER,item.length-NET_HEADER,now_ms); }
         submit_desc(&receive,net_io,0,(uint16_t)id);
     }
+}
+
+void x86_virtio_net_poll(uint64_t now_ms)
+{
+    if (!net_ready) { return; }
+    if (intel) {
+        if (!e1000_link()) {
+            if (intel_online) {
+                udp_link_down();tcp_link_down();intel_online=false;
+                x86_console_print("x86_64 e1000 link down\n");
+            }
+            return;
+        }
+        if (!intel_online) {
+            if (!(intel_online=net_stack_start())) { return; }
+            x86_console_print("x86_64 e1000 link up\n");
+        }
+        unsigned char frame[E1000_FRAME_MAX];
+        size_t bytes;
+        for (unsigned i=0;i<E1000_RING_SIZE && e1000_receive(frame,&bytes);++i) {
+            if (bytes) { net_receive(frame,bytes,now_ms); }
+        }
+    } else { net_poll_virtio(now_ms); }
     for (unsigned i=0;i<NET_TX_SLOTS && net_ready && tx_inflight<NET_TX_SLOTS;++i) {
         bool sent=false;
         (void)tcp_service(transmit_tcp,&sent,now_ms);

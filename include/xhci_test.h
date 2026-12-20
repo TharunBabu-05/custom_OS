@@ -51,6 +51,12 @@ struct xhci_test_state {
     uint32_t last_status,last_event_type,last_completion;
     uint64_t command_dma,event_dma,last_pointer;
 };
+struct usb_ecm_info {
+    uint8_t control_interface,data_interface,alternate,mac_index,notify,bulk_in,bulk_out;
+    uint16_t max_segment,in_packet,out_packet;
+    uint8_t mac[6];
+    bool mac_valid;
+};
 struct usb_device_info {
     uint16_t vendor,product,usb_version,max_packet;
     uint8_t device_class,configurations,configuration,port,hub_port,slot,speed,interface_number,bulk_in,bulk_out,interfaces;
@@ -58,6 +64,7 @@ struct usb_device_info {
     uint16_t bulk_in_packet,bulk_out_packet;
     uint8_t bulk_in_burst,bulk_out_burst;
     bool identified,mass_storage,configured,uas_advertised;
+    struct usb_ecm_info ecm;
 };
 struct xhci_accessory { unsigned port; bool keyboard; };
 static inline bool xhci_storage_candidate(const struct usb_port_snapshot *port)
@@ -130,6 +137,7 @@ bool qemu_usb_storage_detach(void);
 #endif
 bool usb_parse_device(const unsigned char *data,size_t length,struct usb_device_info *info);
 bool usb_parse_configuration(const unsigned char *data,size_t length,struct usb_device_info *info);
+bool usb_ecm_mac(const unsigned char *descriptor,size_t length,uint8_t mac[6]);
 void usb_device_report(const struct usb_device_info *info);
 const char *xhci_test_error(enum xhci_test_result result);
 void xhci_test_report(enum xhci_test_result result,const struct xhci_test_state *state);

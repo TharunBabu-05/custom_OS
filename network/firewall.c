@@ -39,12 +39,22 @@ static bool prefix(const uint8_t *a,const uint8_t *b,unsigned bits)
     return net_equal(a,b,bytes) && (!extra || !((a[bytes]^b[bytes])&(0xffu<<(8-extra))));
 }
 
+static bool rule_valid(const struct uos_firewall_rule *r)
+{
+    return r && r->direction>=UOS_FW_IN && r->direction<=UOS_FW_OUT &&
+        r->allow<=1 && (r->family==4 || r->family==6) && r->interface<=UOS_FW_QEMU_SECONDARY &&
+        r->state<=UOS_FW_ESTABLISHED && r->source_prefix<=(r->family==4 ? 32 : 128) &&
+        r->target_prefix<=(r->family==4 ? 32 : 128) &&
+        ((!r->source_port && !r->target_port) || r->protocol==6 || r->protocol==17);
+}
+static bool interface_matches(unsigned rule,unsigned actual)
+{
+    return !rule || rule==actual || (rule==UOS_FW_QEMU &&
+        (actual==UOS_FW_QEMU_PRIMARY || actual==UOS_FW_QEMU_SECONDARY));
+}
 bool firewall_add(const struct uos_firewall_rule *r)
 {
-    if (!r || counters.rules==UOS_FW_MAX || r->direction<UOS_FW_IN || r->direction>UOS_FW_OUT ||
-        r->allow>1 || (r->family!=4 && r->family!=6) || r->interface>UOS_FW_TUNNEL || r->state>UOS_FW_ESTABLISHED ||
-        r->source_prefix>(r->family==4 ? 32 : 128) || r->target_prefix>(r->family==4 ? 32 : 128) ||
-        ((r->source_port || r->target_port) && r->protocol!=6 && r->protocol!=17)) { return false; }
+    if (counters.rules==UOS_FW_MAX || !rule_valid(r)) { return false; }
     rules[counters.rules++]=*r;
     return true;
 }
@@ -81,6 +91,25 @@ void firewall_info(struct uos_firewall_info *out)
 {
     *out=counters;
     for (unsigned i=0;i<FLOW_LIMIT;++i) { out->flows+=flows[i].expires>clock_ms; }
+}
+void firewall_export(struct firewall_config *config)
+{
+    *config=(struct firewall_config){.version=1,.count=(uint8_t)counters.rules,
+        .allow_in=(uint8_t)counters.default_allow[0],.allow_out=(uint8_t)counters.default_allow[1],.stateful=deny_profile};
+    memcpy(config->rules,rules,counters.rules*sizeof(*rules));
+}
+bool firewall_import(const struct firewall_config *config)
+{
+    if (config->version!=1 || config->count>UOS_FW_MAX || config->allow_in>1 || config->allow_out>1 ||
+        config->stateful>1 || config->reserved[0] || config->reserved[1] || config->reserved[2]) { return false; }
+    for (unsigned i=0;i<config->count;++i) { if (!rule_valid(&config->rules[i])) { return false; } }
+    firewall_clear();
+    firewall_profile(config->stateful);
+    (void)firewall_policy(UOS_FW_IN,config->allow_in);
+    (void)firewall_policy(UOS_FW_OUT,config->allow_out);
+    counters.rules=config->count;
+    memcpy(rules,config->rules,counters.rules*sizeof(*rules));
+    return true;
 }
 
 static struct flow *find_flow(const struct firewall_packet *p,unsigned interface,unsigned direction,bool *reverse)
@@ -139,7 +168,7 @@ static bool check(unsigned interface,unsigned direction,const struct firewall_pa
     bool allow=counters.default_allow[direction-1]!=0 || (deny_profile && (control || established));
     for (unsigned i=0;i<counters.rules;++i) {
         const struct uos_firewall_rule *r=&rules[i];
-        if (r->direction==direction && r->family==p->family && (!r->interface || r->interface==interface) &&
+        if (r->direction==direction && r->family==p->family && interface_matches(r->interface,interface) &&
             (!r->protocol || r->protocol==p->protocol) &&
             (!r->state || r->state==(established ? UOS_FW_ESTABLISHED : UOS_FW_NEW)) &&
             (!r->source_port || r->source_port==p->source_port) && (!r->target_port || r->target_port==p->target_port) &&
@@ -184,7 +213,7 @@ bool firewall_frame_on(unsigned interface,unsigned direction,const void *frame,s
     bool unclassified=counters.default_allow[direction-1]!=0;
     for (unsigned i=0;i<counters.rules && unclassified;++i) {
         if (rules[i].direction==direction && rules[i].family==(type==0x0800 ? 4 : 6) &&
-            (!rules[i].interface || rules[i].interface==interface)) { unclassified=false; }
+            interface_matches(rules[i].interface,interface)) { unclassified=false; }
     }
     const uint8_t *ip=wire+14;
     bytes-=14;
@@ -315,7 +344,7 @@ discard:
 
 bool firewall_ingress(unsigned interface,const uint8_t **frame,size_t *bytes,uint64_t now)
 {
-    if (!frame || !*frame || !bytes || *bytes<14 || interface>UOS_FW_TUNNEL) { return false; }
+    if (!frame || !*frame || !bytes || *bytes<14 || interface>UOS_FW_QEMU_SECONDARY) { return false; }
     const uint8_t *p=*frame,*ip=p+14;
     if (*bytes>=34 && net_be16(p+12)==0x0800 && (net_be16(ip+6)&0x3fff)) {
         unsigned total=net_be16(ip+2),bits=net_be16(ip+6);

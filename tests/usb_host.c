@@ -240,4 +240,34 @@ static void descriptor_tests(void)
     }
     puts("PASS: USB device/configuration/BOT descriptor bounds, truncated/malformed chains, interface counts and 2000 mutations");
 }
-int main(void) { observer_tests(); dt_tests(); ring_tests(); descriptor_tests(); return 0; }
+static void ecm_tests(void)
+{
+    unsigned char descriptors[]={
+        9,2,0,0,2,1,0,0x80,50,
+        9,4,0,0,1,2,6,0,0,
+        5,0x24,0,0x10,0x01,
+        5,0x24,6,0,1,
+        13,0x24,15,4,0,0,0,0,0xea,0x05,0,0,0,
+        7,5,0x83,3,16,0,16,
+        9,4,1,0,0,10,0,0,0,
+        9,4,1,1,2,10,0,0,0,
+        7,5,0x81,2,0,2,0,
+        7,5,0x02,2,0,2,0,
+    };
+    descriptors[2]=sizeof(descriptors);
+    struct usb_device_info info={.speed=3};
+    assert(usb_parse_configuration(descriptors,sizeof(descriptors),&info));
+    assert(!info.mass_storage && info.ecm.alternate==1 && info.ecm.mac_index==4 && info.ecm.notify==0x83 &&
+        info.ecm.control_interface==0 && info.ecm.data_interface==1 && info.ecm.bulk_in==0x81 &&
+        info.ecm.bulk_out==2 && info.ecm.in_packet==512 && info.ecm.out_packet==512 && info.ecm.max_segment==1514);
+    descriptors[27]=2; /* Broken association to a nonexistent data interface. */
+    assert(usb_parse_configuration(descriptors,sizeof(descriptors),&info) && !info.ecm.alternate);
+    unsigned char text[]={26,3,'0',0,'2',0,'1',0,'A',0,'2',0,'b',0,'c',0,'D',0,'4',0,'5',0,'6',0,'7',0};
+    unsigned char mac[6];
+    assert(usb_ecm_mac(text,sizeof(text),mac) && !memcmp(mac,"\x02\x1a\x2b\xcd\x45\x67",6));
+    text[4]='3';
+    assert(!usb_ecm_mac(text,sizeof(text),mac) && mac[0]==2);
+    assert(!usb_ecm_mac(text,sizeof(text)-1,mac));
+    puts("PASS: USB CDC ECM control/data association, alternate endpoints and MAC string validation.");
+}
+int main(void) { observer_tests(); dt_tests(); ring_tests(); descriptor_tests(); ecm_tests(); return 0; }

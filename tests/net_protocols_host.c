@@ -161,7 +161,7 @@ static void fragment_tests(unsigned family)
     struct uos_firewall_info info;
     firewall_info(&info);assert(info.dropped[0]==1 && !info.allowed[0]);
     assert(firewall_add(&allow));
-    allow.interface=UOS_FW_TUNNEL+1;assert(!firewall_add(&allow));
+    allow.interface=UOS_FW_QEMU_SECONDARY+1;assert(!firewall_add(&allow));
     for (unsigned nic=UOS_FW_QEMU;nic<=UOS_FW_ETH;++nic) {
         p=frame;n=udp_fragment(frame,family,2,16,false,payload,8);
         assert(!firewall_ingress(nic,&p,&n,20));
@@ -193,6 +193,20 @@ static void fragment_tests(unsigned family)
     assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,15100));
     n=udp_fragment(frame,family,18,0,true,payload,16);
     assert(firewall_ingress(UOS_FW_QEMU,&p,&n,15101));
+    firewall_clear();
+    firewall_profile(true);
+    allow.interface=UOS_FW_QEMU_SECONDARY;
+    assert(firewall_add(&allow));
+    struct firewall_config config;
+    firewall_export(&config);
+    firewall_clear();
+    assert(firewall_import(&config));
+    config.rules[0].interface=UOS_FW_QEMU_SECONDARY+1;
+    assert(!firewall_import(&config));
+    for (unsigned nic=UOS_FW_QEMU_PRIMARY;nic<=UOS_FW_QEMU_SECONDARY;++nic) {
+        p=frame;n=udp_fragment(frame,family,19,0,false,payload,sizeof(payload));
+        assert(firewall_ingress(nic,&p,&n,15200)==(nic==UOS_FW_QEMU_SECONDARY));
+    }
     firewall_clear();
 }
 

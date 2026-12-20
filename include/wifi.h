@@ -1,6 +1,16 @@
 #ifndef OS_WIFI_H
 #define OS_WIFI_H
 #include <stdint.h>
+
+struct wifi_radio {
+    const char *name;
+    void (*scan)(void);
+    void (*session)(const char *ssid);
+    void (*status)(void);
+};
+#ifdef OUROS_PI5
+extern const struct wifi_radio pi5_wifi_radio;
+#endif
 void platform_wifi_probe(void);
 void platform_wifi_init(uintptr_t dtb);
 void platform_wifi_status(void);

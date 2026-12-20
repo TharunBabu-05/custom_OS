@@ -324,6 +324,7 @@ static enum fs_result write_gate(const char *path)
             same(path,"/data/.tlsroots") ||
             same(path,"/data/boot-profile") || same(path,"/data/display-profile") ||
             same(path,"/data/net-profile") || same(path,"/data/net-profile.previous") ||
+            same(path,"/data/.net-policy") ||
             prefixed("/exchange",path) || prefixed("/removable",path) || prefixed("/boot",path)) { return FS_ACCESS; }
     }
     return vfs_read_only(path) ? FS_READ_ONLY : FS_OK;

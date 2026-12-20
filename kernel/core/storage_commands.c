@@ -28,6 +28,7 @@
 #include "package.h"
 #include "ouros-build.h"
 #include "app_args.h"
+#include "firewall.h"
 static struct block_device disk;
 static struct block_device rescue_disk;
 static bool rescue_mode,trial_reconcile_failed;
@@ -44,6 +45,31 @@ static unsigned char wifi_mac[6];
 static bool have_wifi_mac;
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a; ++b; } return *a==*b; }
 static bool begins(const char *a,const char *b) { while (*b) { if (*a++!=*b++) { return false; } }return true; }
+static bool radio_command(const char *line)
+{
+    if (!same(line,"radio") && !begins(line,"radio ")) { return false; }
+#ifdef OUROS_PI5
+    const struct wifi_radio *radio=&pi5_wifi_radio;
+#else
+    const struct wifi_radio *radio=NULL;
+#endif
+    if (!radio) { console_write("No Wi-Fi backend on this platform.\n");return true; }
+    if (same(line,"radio status")) {
+        console_write("Wi-Fi backend=");console_write(radio->name);console_write("\n");
+        radio->status();
+    } else if (same(line,"radio scan")) {
+        if (network_worker_active_on(NETWORK_WORKER_DEFAULT)) { console_write("Stop the Wi-Fi session before scanning.\n"); }
+        else { radio->scan(); }
+    } else if (begins(line,"radio join ")) { radio->session(line+11); }
+    else if (same(line,"radio disconnect")) {
+        bool active=network_worker_active_on(NETWORK_WORKER_DEFAULT);
+        bool stopped=active && network_worker_stop_on(NETWORK_WORKER_DEFAULT);
+        console_write(!active ? "No background Wi-Fi session.\n" : stopped ? "Wi-Fi worker stopped.\n" : "Wi-Fi worker still running.\n");
+    } else {
+        console_write("Usage: radio scan | join [-r|-R] SSID | status | disconnect\n");
+    }
+    return true;
+}
 void storage_set_rescue(void) { rescue_mode=true; }
 static const char digits[]="0123456789abcdef";
 static void print_digest(const unsigned char digest[32])
@@ -282,6 +308,7 @@ bool storage_mount_data(void)
         }
         if (crypt) { console_write("OurFS-Crypt unlocked.\n"); }
         scrub=(struct ourfs_v7_scrub){0};
+        if (!rescue_mode) { firewall_load_saved(); }
     }
     vfs_data_info();
     return !vfs_data_failed();
@@ -750,6 +777,7 @@ bool storage_command(const char *line)
             "Network worker test did not pass. Check MMU, timer and /boot for the EL0 test.\n");
         return true;
     }
+    if (radio_command(line) || firewall_config_command(line)) { return true; }
     if (same(line,"netup") || begins(line,"netup ")) {
         platform_wifi_background(line[5] ? line+6 : "");
         return true;

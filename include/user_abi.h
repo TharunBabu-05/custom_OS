@@ -216,7 +216,8 @@ struct uos_cgroup_info {
     uint64_t cpu_us,period_cpu_us,throttled_periods,memory_refusals;
 };
 enum { UOS_FW_ADD=1,UOS_FW_REMOVE,UOS_FW_CLEAR,UOS_FW_POLICY,UOS_FW_INFO,UOS_FW_GET };
-enum { UOS_FW_PROFILE=7,UOS_FW_ANY=0,UOS_FW_QEMU,UOS_FW_ETH,UOS_FW_WIFI,UOS_FW_TUNNEL };
+enum { UOS_FW_PROFILE=7,UOS_FW_ANY=0,UOS_FW_QEMU,UOS_FW_ETH,UOS_FW_WIFI,UOS_FW_TUNNEL,
+       UOS_FW_QEMU_PRIMARY,UOS_FW_QEMU_SECONDARY };
 enum { UOS_FW_IN=1,UOS_FW_OUT=2,UOS_FW_NEW=1,UOS_FW_ESTABLISHED=2,UOS_FW_MAX=24 };
 struct uos_firewall_rule {
     uint8_t direction,allow,family,protocol,source_prefix,target_prefix,state,interface;

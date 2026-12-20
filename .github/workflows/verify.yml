@@ -260,7 +260,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/build-riscv64.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & scripts/build-x86_64.ps1
+          & scripts/build-x86_64.ps1 -TestIntel
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-platform-foundations.py $image --output build/platform-foundations-ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -440,6 +440,8 @@ jobs:
           & scripts/rpi5-dhcp-fixture.ps1 -SelfTest
           python scripts/test-qemu-uplink.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-network-boot.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-network-profiles.py $image --output build/network-profile-ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-shell-qemu.ps1 -Image $image -TcpSockets
@@ -498,6 +500,7 @@ jobs:
             build/handoff-test/network-services/service-fairness.json
             build/network-resilience/*.json
             build/network-resilience/*.pcap
+            build/network-boot/*.log
             build/handoff-test/ourhv-managed/*.log
             build/handoff-test/ourhv-inventory/*.log
             build/platform-foundations-ci/*.log

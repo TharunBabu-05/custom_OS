@@ -186,15 +186,26 @@ def net_socket_echo(connection):
                     tcp_done = True
 
 
-def boot(image, disk, check="readonly", firmware=()):
+def boot(image, disk, check="readonly", firmware=(), *, intel=False):
     with socket.socket() as network:
         network.bind(("127.0.0.1", 0))
         network.listen(1)
         network.settimeout(30)
-        boot_with_network(image, disk, network, check, firmware)
+        boot_with_network(image, disk, network, check, firmware, intel)
 
 
-def boot_with_network(image, disk, network, check, firmware):
+def qmp_request(channel, command, arguments=None):
+    channel.write(json.dumps({"execute": command, "arguments": arguments or {}}).encode()+b"\n")
+    channel.flush()
+    while True:
+        response = json.loads(channel.readline())
+        if "error" in response:
+            raise RuntimeError(response)
+        if "return" in response:
+            return response["return"]
+
+
+def boot_with_network(image, disk, network, check, firmware, intel=False):
     qemu = ROOT / ".dist/qemu/qemu-system-x86_64.exe"
     console = runpy.run_path(str(Path(__file__).with_name("test-qemu-diagnostics.py")))["Console"]
     command = [
@@ -203,12 +214,13 @@ def boot_with_network(image, disk, network, check, firmware):
         "-drive", f"file={disk},if=none,format=raw,id=boot,readonly={'on' if check in ('readonly', 'v7-readonly') else 'off'}",
         "-device", "virtio-blk-pci,drive=boot,disable-modern=on,vectors=0",
         "-netdev", f"socket,id=lan,connect=127.0.0.1:{network.getsockname()[1]}",
-        "-device", "virtio-net-pci,netdev=lan,disable-modern=on,vectors=0,mac=52:54:00:12:34:56",
+        "-device", ("e1000" if intel else "virtio-net-pci,disable-modern=on,vectors=0") +
+        ",id=eth0,netdev=lan,mac=52:54:00:12:34:56",
         "-device", "isa-debug-exit,iobase=0xf4,iosize=4",
     ]
     command += list(firmware) if firmware else ["-kernel", image]
     monitor_port = None
-    if firmware:
+    if firmware or intel:
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             monitor_port = reservation.getsockname()[1]
@@ -228,7 +240,7 @@ def boot_with_network(image, disk, network, check, firmware):
                            "cross-CPU LAPIC IPI TLB shootdown updated AP translations",
                            "VirtIO block and shared FAT32 mounted",
                            "persistent /data: " + mode,
-                           "VirtIO-net ready at 192.0.2.2/24",
+                           ("e1000" if intel else "VirtIO-net") + " ready at 192.0.2.2/24",
                            "Hello from an OurOS EL0 application.", "Ring 3 SYSCALL/SYSRET and supervisor-pointer rejection",
                            "OurOS EL0 shell."):
                 print(guest.wait(marker, 45))
@@ -238,27 +250,28 @@ def boot_with_network(image, disk, network, check, firmware):
             with network.accept()[0] as peer:
                 peer.settimeout(20)
                 verify = runpy.run_path(str(Path(__file__).with_name("test-riscv64.py")))["net_check"]
-                verify(peer, "x86_64")
+                verify(peer, "x86_64", model="e1000" if intel else "VirtIO-net")
                 guest.send("run /boot/X86NET.ELF")
                 net_socket_echo(peer)
                 print(guest.wait("PASS: x86_64 EL0 UDP and TCP sockets verified.", 45))
                 guest.wait("child exit=0", 45)
+                if intel:
+                    with socket.create_connection(("127.0.0.1", monitor_port), timeout=10) as monitor:
+                        with monitor.makefile("rwb") as channel:
+                            json.loads(channel.readline())
+                            qmp_request(channel, "qmp_capabilities")
+                            qmp_request(channel, "set_link", {"name": "eth0", "up": False})
+                            guest.wait("e1000 link down", 10)
+                            qmp_request(channel, "set_link", {"name": "eth0", "up": True})
+                            guest.wait("e1000 link up", 10)
+                    verify(peer, "x86_64", model="e1000 after link recovery")
             if monitor_port and check == "uefi":
                 with socket.create_connection(("127.0.0.1", monitor_port), timeout=10) as monitor:
                     with monitor.makefile("rwb") as channel:
                         json.loads(channel.readline())
-                        def request(command, arguments=None):
-                            channel.write(json.dumps({"execute": command, "arguments": arguments or {}}).encode()+b"\n")
-                            channel.flush()
-                            while True:
-                                response = json.loads(channel.readline())
-                                if "error" in response:
-                                    raise RuntimeError(response)
-                                if "return" in response:
-                                    return
-                        request("qmp_capabilities")
+                        qmp_request(channel, "qmp_capabilities")
                         for key in ("e", "c", "h", "o", "spc", "k", "b", "d", "ret"):
-                            request("human-monitor-command", {"command-line": f"sendkey {key}"})
+                            qmp_request(channel, "human-monitor-command", {"command-line": f"sendkey {key}"})
                             time.sleep(0.16)
                 guest.wait("echo kbd", 15)
                 if guest.wait("kbd", 15) != "kbd":
@@ -346,6 +359,7 @@ if __name__ == "__main__":
     parser.add_argument("data", type=Path)
     parser.add_argument("apps", nargs="+", type=Path)
     parser.add_argument("--test", action="store_true")
+    parser.add_argument("--test-intel", action="store_true")
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--efi", type=Path, required=True)
     parser.add_argument("--library", action="append", type=Path, default=[])
@@ -376,6 +390,8 @@ if __name__ == "__main__":
     v7_disk = args.image.with_name("OurOS-QEMU-x86_64-v7.img")
     fixture = runpy.run_path(str(Path(__file__).with_name("test-ourfs-v7-qemu.py")))["fixture"]
     fixture(disk, v7_disk, checked=True, pending=False)
+    if args.test or args.test_intel:
+        boot(args.image, disk, intel=True)
     if args.test:
         boot(args.image, disk)
         with tempfile.TemporaryDirectory(dir=disk.parent, prefix="x86-storage-") as temp:

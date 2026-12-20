@@ -59,6 +59,7 @@ def run(source, kernel, work, output):
         baseline = guest.check("qnet", "tcp_handles=0 udp_handles=0")
         assert "ready address=" in baseline
         check_binding(guest, front, back)
+        check_firewall(guest, front, back)
         check_dns(guest, first, second)
         primary = route_generation(guest, "primary", "10.0.2.15")
         guest.check(f"svc start -n lost /boot/UPLINK.ELF {port} d", "Service started")
@@ -122,6 +123,38 @@ def check_binding(guest, front, back):
     guest.check("svc forget bound", "Service forgotten")
 
 
+def check_firewall(guest, front, back):
+    def fw(command):
+        guest.send(f"appexec /boot/FW.ELF {command}")
+        guest.wait("state=exited code=0")
+        guest.wait("App resources restored")
+
+    fw("profile deny")
+    fw("service secondary in 4 http 7018")
+    guest.check("svc start -n guarded /boot/TCPSRV.ELF 7018 20", "Service started")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if "tcp_handles=1 " in guest.check("qnet", "tcp_handles="):
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("Firewall fixture listener did not start")
+    try:
+        with socket.create_connection(("127.0.0.1", front), 1.5) as blocked:
+            blocked.sendall(b"blocked")
+            assert blocked.recv(32) == b"", "Primary ingress reached the protected listener"
+    except (TimeoutError, ConnectionResetError, ConnectionAbortedError):
+        pass
+    with socket.create_connection(("127.0.0.1", back), 3) as allowed:
+        allowed.sendall(b"guarded")
+        allowed.shutdown(socket.SHUT_WR)
+        assert allowed.recv(32) == b"guarded", "Secondary ingress was dropped"
+    check_exited(guest, "guarded")
+    guest.check("svc forget guarded", "Service forgotten")
+    fw("clear")
+    print("PASS: default-deny ingress permits the service only on the configured secondary NIC.")
+
+
 @contextmanager
 def resolver(address):
     with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as server:
@@ -158,8 +191,8 @@ def resolver(address):
 
 
 def check_dns(guest, first, second):
-    def query(name, peer, interface, outcome, sent):
-        guest.check(f"qnet dns {name} 10.0.2.2 {peer[0]}", "DNS queued")
+    def query(name, interface, outcome, sent):
+        guest.check(f"qnet dns {name}", "DNS queued")
         deadline=time.monotonic()+10
         while time.monotonic()<deadline:
             row=guest.check("qnet dnsinfo", "DNS interface=")
@@ -169,20 +202,22 @@ def check_dns(guest, first, second):
             time.sleep(0.05)
         raise AssertionError(row)
 
-    query("live.test",first,"primary","address=192.0.2.11",1)
-    query("live.test",first,"primary","address=192.0.2.11",0)
+    guest.check(f"qnet resolver primary 10.0.2.2 {first[0]}", "Interface resolver configured")
+    guest.check(f"qnet resolver secondary 10.0.2.2 {second[0]}", "Interface resolver configured")
+    query("live.test","primary","address=192.0.2.11",1)
+    query("live.test","primary","address=192.0.2.11",0)
     guest.check("qnet primary off","primary paused")
-    query("live.test",second,"secondary","address=192.0.2.22",1)
-    query("live.test",second,"secondary","address=192.0.2.22",0)
-    query("missing.test",second,"secondary","NXDOMAIN",1)
-    query("missing.test",second,"secondary","NXDOMAIN",0)
+    query("live.test","secondary","address=192.0.2.22",1)
+    query("live.test","secondary","address=192.0.2.22",0)
+    query("missing.test","secondary","NXDOMAIN",1)
+    query("missing.test","secondary","NXDOMAIN",0)
     time.sleep(2.1)
-    query("missing.test",second,"secondary","NXDOMAIN",1)
-    query("live.test",second,"secondary","address=192.0.2.22",0)
+    query("missing.test","secondary","NXDOMAIN",1)
+    query("live.test","secondary","address=192.0.2.22",0)
     time.sleep(6.1)
-    query("live.test",second,"secondary","address=192.0.2.22",1)
+    query("live.test","secondary","address=192.0.2.22",1)
     guest.check("qnet primary on","primary restored")
-    query("live.test",first,"primary","address=192.0.2.11",1)
+    query("live.test","primary","address=192.0.2.11",1)
     assert sum(first[1].values())==2 and sum(second[1].values())==4, (first,second)
 
 

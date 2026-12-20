@@ -149,7 +149,7 @@ try {
             'kernel/process/sched_broker.c','kernel/process/terminal.c','kernel/process/fd.c',
             'kernel/syscall/dispatch.c','kernel/syscall/file.c','kernel/syscall/process.c','kernel/syscall/vm.c',
             'kernel/syscall/ipc.c','kernel/syscall/net.c','kernel/syscall/security.c','kernel/syscall/release.c')
-        $sources+=@('kernel/core/package.c','kernel/core/installer.c','kernel/core/trust_bundle.c','lib/ecdsa.c','lib/pinned_cert.c','lib/rsa_verify.c','network/sntp.c','network/ip_route.c','kernel/core/sntp_command.c','kernel/core/crash.c',
+        $sources+=@('kernel/core/package.c','kernel/core/installer.c','kernel/core/trust_bundle.c','lib/ecdsa.c','lib/pinned_cert.c','lib/rsa_verify.c','network/sntp.c','network/ip_route.c','kernel/core/sntp_command.c','kernel/core/firewall_config.c','kernel/core/crash.c',
             'kernel/core/accounts.c','kernel/core/attest.c','kernel/core/keyring.c','kernel/core/security_audit.c','kernel/core/maintenance.c','lib/crypto_ce.c','arch/aarch64/crypto/ce.S','lib/password.c','kernel/core/flight.c','lib/probe_vm.c','network/packet_capture.c')
         $sources+=@('arch/aarch64/mmu/heap_vm.c','kernel/process/user_vm.c','kernel/memory/page_swap.c',
             'drivers/storage/storage_crypt.c')

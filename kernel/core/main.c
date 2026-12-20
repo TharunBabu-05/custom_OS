@@ -730,6 +730,7 @@ static void command(const char *line)
         console_write("ethipv6 prefer slaac|dhcp\n");
         console_write("netroute IPv4 (selected TCP interface, source and next hop)\n");
         console_write("netprofile save ethernet|qemu|wifi SSID|dual SSID; netprofile show|apply; netdiag\n");
+        console_write("netguard save | load (OurFS v7 firewall policy)\n");
         console_write("tcpcc [newreno|cubic] | tcpwindow [small|large] | pantest\n");
         console_write("ethdhcp [up|wait|renew|cancel] | ethlease (wired DHCP)\n");
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
@@ -808,6 +809,7 @@ static void command(const char *line)
         console_write("nettest (offline DHCP/ARP/ICMP/DNS fixtures) wifidhcp <SSID> (DHCP test) wifiping <SSID> (gateway test) netinfo\n");
         console_write("wificonnect <SSID> (foreground network console; ping IPv4/hostname, nslookup, netinfo, disconnect)\n");
         console_write("netup [-r|-R] <SSID> netping [IPv4] netrenew netinfo netdown (background Wi-Fi)\n");
+        console_write("radio scan | join [-r|-R] SSID | status | disconnect\n");
         console_write("networktest [el0] (cooperative worker check)\n");
         console_write("p256test (SAE group-19 arithmetic/public vectors; no authentication)\n");
         console_write("h2etest (H2E token/password-element public fixtures; no connection)\n");
@@ -989,6 +991,12 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     storage_setup(board.name,dtb);
     gpio_setup(board.name,dtb);
     watchdog_setup(board.name,dtb);
+    if (!rescue && boot_requested(dtb,"ouros.clock=","rtc")) {
+        uint64_t seconds;
+        if (!platform_rtc_sample(board.name,(const void *)dtb,&seconds) || !system_utc_set(seconds,true)) {
+            console_write("Boot RTC unavailable. UTC remains unset.\n");
+        }
+    }
     bt_hci_setup(board.name,dtb);
     crash_enable(boot_requested(dtb,"ouros.crash=","on"));
     usb_setup(board.name,dtb,board.uart_base);

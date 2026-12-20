@@ -3319,7 +3319,10 @@ void x86_main(uint32_t boot_magic,const struct x86_efi_handoff *boot)
     } else {
         x86_console_print("x86_64 persistent /data: unavailable\n");
     }
-    if (x86_virtio_net_start()) { x86_console_print("x86_64 VirtIO-net ready at 192.0.2.2/24\n"); }
+    const char *nic=x86_network_start();
+    if (nic) {
+        x86_console_print("x86_64 ");x86_console_print(nic);x86_console_print(" ready at 192.0.2.2/24\n");
+    }
     x86_pci_inventory(x86_console_print);
     free_pages=pmm_free_pages();
     start_first_user("/HELLO.ELF");

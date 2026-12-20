@@ -112,6 +112,16 @@ The Windows QEMU storage group runs `scripts/test-runtime-portability.py` and pu
 | 339 | Add portable network policy for multiple NICs and isolated services. | Demonstrate per-interface DNS, IPv4/IPv6 route changes, and default-deny service ingress with two NICs. Verify policy persists across clean reboot. |
 | 340 | Add network time synchronization and boot clock policy. | Test an RTC-equipped and RTC-less profile against a controlled reference. Handle unavailable time and backward wall-clock changes while monotonic deadlines remain correct. |
 
+Implementation and qualification for 336–340:
+
+- **336** The x86_64 driver binds the Intel 82540EM (`8086:100e`) in the existing uncached PCI window. It uses bounded legacy DMA rings and reestablishes IPv4 transport state after link recovery. QEMU verified ARP, ICMP, UDP, TCP and link down/up. Static IPv4 is used for this PC profile. PCIe-specific hardware, IPv6 on this driver, and physical throughput remain pending. Reference: [Intel 8254x developer manual](https://www.intel.com/content/dam/doc/manual/pci-pci-x-family-gbe-controllers-software-dev-manual.pdf).
+- **337** USB enumeration identifies CDC ECM communication and data interfaces across the device's configurations, validates alternate bulk endpoints, and reads and validates the MAC string on descriptor-only enumeration. Native tests cover invalid associations and MAC strings. QEMU's `usb-net` fixture exposes ECM in a second configuration and passes actual descriptor and MAC enumeration. Configured ECM transfer queues, live DHCP and hotplug are pending. Reference: [USB-IF CDC networking specification](https://www.usb.org/sites/default/files/NCM11.pdf).
+- **338** `radio scan`, `radio join [-r|-R] SSID`, `radio status` and `radio disconnect` use a common backend interface. The Pi backend retains the existing guarded password entry and reconnect implementation. QEMU reports that no Wi-Fi backend is available. A second radio driver and physical interoperability remain pending.
+- **339** QEMU primary and secondary NICs have independent firewall identities and configurable DNS endpoints (`qnet resolver primary|secondary IPv4 [PORT]`). The existing `qemu` firewall selector matches both. `netguard save` persists the rules and default policy in OurFS v7; normal data mount reloads the validated policy. QEMU verifies secondary-only ingress, DNS cache isolation and IPv4 failover. The existing primary IPv6 path is also exercised. Secondary IPv6 failover, resolver override persistence and equivalent policy execution on RV64/x86_64 remain pending.
+- **340** The optional AArch64 boot argument `ouros.clock=rtc` seeds UTC from PL031 or Pi firmware RTC when available and valid. Otherwise UTC remains unset. `ntpdate` uses the existing controlled SNTP exchange; backward correction requires explicit `utc clear`. QEMU tested a valid RTC, invalid RTC fallback, network synchronization and monotonic timer continuity. Physical RTC-less hardware and additional architecture boot policies remain pending.
+
+CI invokes the Intel QEMU test and network boot test, and retains UART logs from the latter.
+
 ## 341–345 · Display, input, audio, and power
 
 | ID | Implementation task | Acceptance |
