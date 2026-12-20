@@ -147,9 +147,12 @@ bool x86_wait_u32(const volatile uint32_t *value,uint32_t target,bool at_least,u
 
 void x86_ipi(uint32_t command)
 {
+    uint64_t flags=x86_irq_save();
     for (unsigned i=0;i<1000000;++i) {
         if (!(x86_lapic[0x300/4]&(1u<<12))) {
-            x86_lapic[0x300/4]=command;
+            x86_lapic[0x310/4]=command&0xff000000;
+            x86_lapic[0x300/4]=command&0x00ffffff;
+            x86_irq_restore(flags);
             return;
         }
         __asm__ volatile("pause");
@@ -362,25 +365,38 @@ void x86_cpu_bsp_init(unsigned bsp_lapic)
     __atomic_fetch_or(&ap_online_lapic,UINT64_C(1)<<bsp_lapic,__ATOMIC_RELEASE);
 }
 
-void x86_smp_boot_init(unsigned bsp_lapic)
+static void start_ipi(uint32_t command,uint64_t destinations)
 {
-    (void)bsp_lapic;
-    uint32_t eax=1,ebx,ecx,edx;
-    __asm__ volatile("cpuid":"+a"(eax),"=b"(ebx),"=c"(ecx),"=d"(edx));
-    unsigned logical=(edx&(1u<<28)) ? (ebx>>16)&255 : 1;
+    if (!destinations) { x86_ipi(command|(3u<<18));return; }
+    for (unsigned i=0;i<X86_AP_LIMIT;++i) {
+        if (destinations&(UINT64_C(1)<<i)) { x86_ipi((i<<24)|command); }
+    }
+}
+
+void x86_smp_boot_init(unsigned bsp_lapic,uint64_t firmware_cpus)
+{
+    unsigned logical=0;
+    if (firmware_cpus) {
+        for (unsigned i=0;i<X86_AP_LIMIT;++i) { logical+=(firmware_cpus>>i)&1; }
+    } else {
+        uint32_t eax=1,ebx,ecx,edx;
+        __asm__ volatile("cpuid":"+a"(eax),"=b"(ebx),"=c"(ecx),"=d"(edx));
+        logical=(edx&(1u<<28)) ? (ebx>>16)&255 : 1;
+    }
     if (logical<=1) { return; }
+    uint64_t targets=firmware_cpus&~(UINT64_C(1)<<bsp_lapic);
     volatile unsigned char *trampoline=(void *)(uintptr_t)0x8000;
     size_t bytes=(uintptr_t)x86_ap_end-(uintptr_t)x86_ap_boot;
     if (!bytes || bytes>X86_PAGE) { x86_fault(); }
     for (size_t i=0;i<bytes;++i) { trampoline[i]=x86_ap_boot[i]; }
-    /* Destination shorthand 3 sends to every AP and excludes the BSP. */
-    x86_ipi(0xcc500);ap_delay(1000000);
-    x86_ipi(0xc4608);ap_delay(100000);
-    x86_ipi(0xc4608);
+    start_ipi(0xc500,targets);ap_delay(1000000);
+    start_ipi(0x4608,targets);ap_delay(100000);
+    start_ipi(0x4608,targets);
     if (!x86_wait_u32(&x86_aps,logical-1,false,300)) { x86_fault(); }
     x86_console_print("PASS: x86_64 INIT-SIPI-SIPI secondary CPUs entered long mode.\n");
 
     uint64_t peers=__atomic_load_n(&ap_online_lapic,__ATOMIC_ACQUIRE);
+    if (firmware_cpus && peers!=firmware_cpus) { x86_fault_msg("FAIL: online CPUs differ from ACPI MADT.\n"); }
     for (unsigned epoch=1;epoch<=3;++epoch) {
         run_worker_epoch(epoch,WORKER_OP_HASH,0);
         for (unsigned lapic=0;lapic<X86_AP_LIMIT;++lapic) {

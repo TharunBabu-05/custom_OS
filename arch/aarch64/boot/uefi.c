@@ -1,29 +1,23 @@
 /* Adapter from UEFI ACPI and memory descriptors to the kernel boot metadata. */
 #include "acpi.h"
+#include "uefi_loader.h"
 
-#define EFI_LOAD_ERROR (UINT64_C(1)<<63|1)
-#define EFI_INVALID_PARAMETER (UINT64_C(1)<<63|2)
 #define RAM_BASE UINT64_C(0x40000000)
 #define RAM_LIMIT UINT64_C(0x80000000)
 #define KERNEL_BASE UINT64_C(0x40080000)
 #define FDT_BASE UINT64_C(0x42000000)
-
-typedef uint64_t status;
-typedef status (*get_map_fn)(size_t *,void *,uint64_t *,size_t *,uint32_t *);
-typedef status (*exit_fn)(void *,uint64_t);
-typedef status (*output_fn)(void *,const uint16_t *);
 
 extern const unsigned char efi_kernel[] __attribute__((visibility("hidden")));
 extern const unsigned char efi_kernel_end[] __attribute__((visibility("hidden")));
 extern void efi_enter_kernel(uint64_t,uint64_t) __attribute__((noreturn,visibility("hidden")));
 static uint64_t memmap[4096];
 static unsigned char names[4096];
-static unsigned char tree[65536] __attribute__((aligned(8)));
+static unsigned char device_path[EFI_DEVICE_PATH_CAPACITY];
+static unsigned char tree[131072] __attribute__((aligned(8)));
 extern const unsigned char efi_payload_start[] __attribute__((visibility("hidden")));
 extern const unsigned char efi_payload_end[] __attribute__((visibility("hidden")));
 static size_t names_used;
 static unsigned char *cursor;
-struct map_view { size_t bytes,stride; };
 
 static uint32_t le32(const unsigned char *p)
 { return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
@@ -45,34 +39,6 @@ void *memset(void *dst,int c,size_t n)
     return dst;
 }
 
-static status fail(const unsigned char *system,const char *message)
-{
-    void *console=(void *)(uintptr_t)le64(system+64);
-    if (console) {
-        output_fn write=(output_fn)(uintptr_t)le64((const unsigned char *)console+8);
-        uint16_t wide[96]={0};
-        for (unsigned i=0;message[i] && i<93;++i) { wide[i]=(unsigned char)message[i]; }
-        write(console,wide);
-    }
-    return EFI_LOAD_ERROR;
-}
-
-static uint64_t rsdp(const unsigned char *system)
-{
-    const uint64_t acpi2_low=UINT64_C(0x11d3e4f18868e871);
-    const uint64_t acpi1_low=UINT64_C(0x11d32d88eb9d2d30);
-    const uint64_t high2=UINT64_C(0x81883cc7800022bc);
-    const uint64_t high1=UINT64_C(0x4dc13f279000169a);
-    uint64_t count=le64(system+104),legacy=0;
-    const unsigned char *entry=(const void *)(uintptr_t)le64(system+112);
-    if (!entry || count>4096) { return 0; }
-    for (uint64_t i=0;i<count;++i,entry+=24) {
-        if (le64(entry)==acpi2_low && le64(entry+8)==high2) { return le64(entry+16); }
-        if (le64(entry)==acpi1_low && le64(entry+8)==high1) { legacy=le64(entry+16); }
-    }
-    return legacy;
-}
-
 static uint64_t descriptor_end(const unsigned char *p)
 {
     uint64_t start=le64(p+8),pages=le64(p+24);
@@ -81,18 +47,8 @@ static uint64_t descriptor_end(const unsigned char *p)
 
 static const void *map_acpi(void *context,uint64_t address,size_t bytes)
 {
-    const struct map_view *view=context;
-    if (address<RAM_BASE || address>=RAM_LIMIT || bytes>RAM_LIMIT-address) { return 0; }
-    for (size_t i=0;i<view->bytes;i+=view->stride) {
-        const unsigned char *p=(const unsigned char *)memmap+i;
-        uint64_t end=descriptor_end(p);
-        unsigned type=le32(p);
-        if ((type==4 || type==6 || type==9 || type==10) &&
-            address>=le64(p+8) && address<end && bytes<=end-address) {
-            return (const void *)(uintptr_t)address;
-        }
-    }
-    return 0;
+    if (address<RAM_BASE || address>=RAM_LIMIT || bytes>RAM_LIMIT-address) { return NULL; }
+    return efi_map_acpi(context,address,bytes);
 }
 
 static void be32(unsigned char *p,uint32_t n)
@@ -128,7 +84,7 @@ static void string(const char *name,const char *value)
 { size_t n=length(value);prop(name,n);padded(value,n); }
 static void reg(uint64_t address,uint64_t bytes) { prop("reg",16);quad(address);quad(bytes); }
 
-static size_t make_fdt(const struct map_view *view,const struct acpi_platform *a)
+static size_t make_fdt(const struct efi_map *view,const struct acpi_platform *a,size_t path_bytes)
 {
     unsigned char *fdt=tree;
     uint64_t top=0;
@@ -151,7 +107,12 @@ static size_t make_fdt(const struct map_view *view,const struct acpi_platform *a
     node("");
     scalar("#address-cells",2);scalar("#size-cells",2);scalar("interrupt-parent",1);
     node("chosen");string("bootargs","ouros.startup=monitor");
-    scalar("ouros,acpi-handoff",a->cpu_count);word(2);
+    scalar("ouros,acpi-handoff",a->cpu_count);
+    scalar("ouros,uefi-descriptor-bytes",view->stride);
+    scalar("ouros,uefi-descriptor-version",view->revision);
+    prop("ouros,uefi-memory-map",view->bytes);padded(view->data,view->bytes);
+    if (path_bytes) { prop("ouros,uefi-device-path",path_bytes);padded(device_path,path_bytes); }
+    word(2);
     node("memory@40000000");string("device_type","memory");reg(RAM_BASE,top-RAM_BASE);word(2);
     node("clock");string("compatible","fixed-clock");scalar("phandle",2);
     scalar("clock-frequency",24000000);word(2);
@@ -195,7 +156,7 @@ static size_t make_fdt(const struct map_view *view,const struct acpi_platform *a
     return total;
 }
 
-static bool handoff_range(const struct map_view *view,uint64_t start,uint64_t bytes)
+static bool handoff_range(const struct efi_map *view,uint64_t start,uint64_t bytes)
 {
     uint64_t stack;
     __asm__ volatile("mov %0, sp":"=r"(stack));
@@ -230,33 +191,54 @@ static void clean(const void *p,size_t length)
     }
 }
 
-status efi_main(void *image,const unsigned char *system)
+static efi_status fail(const struct efi_system_table *system,const uint16_t *message)
 {
-    const unsigned char *boot=(const void *)(uintptr_t)le64(system+96);
-    get_map_fn get_map=(get_map_fn)(uintptr_t)le64(boot+56);
-    exit_fn exit_services=(exit_fn)(uintptr_t)le64(boot+232);
-    uint64_t key;
-    uint32_t version;
-    size_t bytes=(uintptr_t)efi_kernel_end-(uintptr_t)efi_kernel;
-    uint64_t span=le64(efi_kernel+16),root=rsdp(system);
-    if (!root) { return fail(system,"OurOS: ACPI RSDP missing.\r\n"); }
-    if (bytes<64 || span<bytes || span>FDT_BASE-KERNEL_BASE) {
-        return fail(system,"OurOS: invalid kernel image span.\r\n");
+    efi_diagnostic(system,message);
+    return EFI_LOAD_ERROR;
+}
+
+static void serial_error(const char *message)
+{
+    volatile uint32_t *uart=(void *)(uintptr_t)0x9000000;
+    while (*message) {
+        unsigned tries=100000;
+        while ((uart[6]&32) && --tries) {}
+        if (!tries) { return; }
+        uart[0]=(unsigned char)*message++;
     }
+}
+
+efi_status efi_main(void *image,const struct efi_system_table *system)
+{
+    const struct efi_boot_services *boot=system->boot;
+    size_t bytes=(uintptr_t)efi_kernel_end-(uintptr_t)efi_kernel;
+    if (bytes<64) { return fail(system,u"OurOS: truncated AArch64 kernel.\r\n"); }
+    uint64_t span=le64(efi_kernel+16),root=efi_acpi_root(system);
+    if (!root) { return fail(system,u"OurOS: ACPI RSDP missing.\r\n"); }
+    if (span<bytes || span>FDT_BASE-KERNEL_BASE) {
+        return fail(system,u"OurOS: invalid kernel image span.\r\n");
+    }
+    size_t path_bytes=efi_boot_path(boot,image,device_path);
+    struct acpi_platform platform;
+    efi_status result=EFI_LOAD_ERROR;
     for (unsigned i=0;i<3;++i) {
-        struct map_view map={.bytes=sizeof(memmap)};
-        struct acpi_platform platform;
-        if (get_map(&map.bytes,memmap,&key,&map.stride,&version) || map.stride<40 ||
-            map.bytes%map.stride) { return fail(system,"OurOS: UEFI memory map invalid.\r\n"); }
-        if (!acpi_read_platform(root,map_acpi,&map,&platform)) {
-            return fail(system,"OurOS: ACPI inventory invalid or incompatible.\r\n");
+        struct efi_map map;
+        result=efi_get_map(boot,memmap,sizeof(memmap),&map);
+        if (result) {
+            if (!i) { return fail(system,u"OurOS: invalid or oversized UEFI memory map.\r\n"); }
+            serial_error("OurOS: could not refresh UEFI memory map.\r\n");
+            return result;
         }
-        size_t size=make_fdt(&map,&platform);
-        if (!size) { return fail(system,"OurOS: unsupported ACPI hardware layout.\r\n"); }
-        if (!handoff_range(&map,KERNEL_BASE,span) || !handoff_range(&map,FDT_BASE,size)) {
-            return fail(system,"OurOS: fixed kernel or FDT range is occupied.\r\n");
+        if (!i && !acpi_read_platform(root,map_acpi,&map,&platform)) {
+            return fail(system,u"OurOS: ACPI inventory invalid or incompatible.\r\n");
         }
-        status result=exit_services(image,key);
+        size_t size=make_fdt(&map,&platform,path_bytes);
+        if (!size || !handoff_range(&map,KERNEL_BASE,span) || !handoff_range(&map,FDT_BASE,size)) {
+            if (!i) { return fail(system,u"OurOS: unsupported ACPI layout or occupied kernel/FDT range.\r\n"); }
+            serial_error("OurOS: UEFI memory map no longer covers kernel/FDT ranges.\r\n");
+            return EFI_LOAD_ERROR;
+        }
+        result=boot->exit(image,map.key);
         if (!result) {
             memcpy((void *)(uintptr_t)KERNEL_BASE,efi_kernel,bytes);
             memcpy((void *)(uintptr_t)FDT_BASE,tree,size);
@@ -264,7 +246,8 @@ status efi_main(void *image,const unsigned char *system)
             clean((const void *)(uintptr_t)FDT_BASE,size);
             efi_enter_kernel(FDT_BASE,KERNEL_BASE);
         }
-        if (result!=EFI_INVALID_PARAMETER) { return result; }
+        if (result!=EFI_INVALID_PARAMETER) { break; }
     }
-    return EFI_INVALID_PARAMETER;
+    serial_error("OurOS: ExitBootServices failed; firmware did not accept the current map key.\r\n");
+    return result;
 }

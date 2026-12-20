@@ -213,6 +213,8 @@ jobs:
           $image = (Resolve-Path build/ci-fixture/work.img).Path
           & scripts/test-qemu.ps1
           & scripts/test-qemu.ps1 -Handoff
+          python scripts/test-qemu-platform.py uefi --root-image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-gdb.ps1
           & scripts/test-irq-qemu.ps1 -Handoff
           & scripts/test-mmu-qemu.ps1 -Handoff
@@ -261,6 +263,8 @@ jobs:
           & scripts/build-x86_64.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-platform-foundations.py $image --output build/platform-foundations-ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-qemu-platform.py uefi-pc
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-v7-scale.py $image --host-compiler $env:OUROS_HOST_CC --feature-matrix
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

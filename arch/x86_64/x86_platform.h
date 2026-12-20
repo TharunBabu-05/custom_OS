@@ -127,7 +127,7 @@ unsigned x86_cpu_online_mask(void);
 unsigned x86_cpu_count(void);
 void x86_cpu_bsp_init(unsigned bsp_lapic);
 void x86_init_fpu(void);
-void x86_smp_boot_init(unsigned bsp_lapic);
+void x86_smp_boot_init(unsigned bsp_lapic,uint64_t firmware_cpus);
 void x86_verify_tlb_shootdown(void);
 void x86_tlb_shootdown(uint64_t cr3,uint64_t va,uint64_t pages);
 void x86_tlb_handle_ipi(void);

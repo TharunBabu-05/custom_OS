@@ -1,6 +1,7 @@
 #ifndef OUROS_X86_UEFI_H
 #define OUROS_X86_UEFI_H
-#include <stdint.h>
+#include "acpi.h"
+#include "uefi_loader.h"
 
 #define X86_LOAD_BASE UINT64_C(0x100000)
 #define X86_ARENA_BASE UINT64_C(0x1000000)
@@ -12,10 +13,8 @@ struct x86_efi_handoff {
     uint64_t arena;
     uint64_t framebuffer,framebuffer_bytes;
     uint32_t width,height,stride,format;
-};
-
-struct x86_efi_descriptor {
-    uint32_t type,pad;
-    uint64_t physical,virtual_address,pages,attributes;
+    uint32_t device_path_bytes;
+    unsigned char device_path[EFI_DEVICE_PATH_CAPACITY];
+    struct acpi_pc platform;
 };
 #endif

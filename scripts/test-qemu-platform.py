@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse
 import json
 import re
+import shutil
 import runpy
 import socket
 import subprocess
@@ -16,29 +17,104 @@ session, timer, Console, QEMU = (memory[k] for k in ("session", "timer", "Consol
 KERNEL = ROOT / "build/handoff-test/kernel.elf"
 
 
-def uefi():
+def verify_efi_handoff(line, radix):
+    record = re.search(r"UEFI_HANDOFF_V1 map_bytes=([0-9a-f]+) descriptor_bytes=([0-9a-f]+) device_path=([0-9a-f]+)$", line)
+    assert record, line
+    size, stride = (int(value, radix) for value in record.groups()[:2])
+    path = bytes.fromhex(record.group(3))
+    assert size >= stride >= 40 and size % stride == 0, line
+    assert len(path) > 4 and path[-4:] == b"\x7f\xff\x04\x00", line
+    print(line)
+
+
+def uefi(image=None):
     subprocess.run([sys.executable, ROOT / "scripts/build-uefi.py"], check=True)
     firmware = QEMU.parent / "share/edk2-aarch64-code.fd"
     esp = ROOT / "build/uefi/esp"
     args = [QEMU, "-M", "virt-9.2,gic-version=2,acpi=on", "-cpu", "cortex-a76",
             "-smp", "4", "-m", "128", "-display", "none", "-monitor", "none",
             "-serial", "stdio", "-bios", firmware,
-            "-drive", f"if=virtio,format=raw,readonly=on,file=fat:{esp}"]
+            "-drive", f"if=none,format=raw,readonly=on,id=esp,file=fat:{esp}",
+            "-device", "virtio-blk-pci,drive=esp,bootindex=0"]
+    no_acpi = args.copy()
+    no_acpi[2] = "virt-9.2,gic-version=2,acpi=off"
+    if image:
+        args += ["-global", "virtio-mmio.force-legacy=false",
+                 "-drive", f"file={image},if=none,format=raw,id=root,readonly=on",
+                 "-device", "virtio-blk-device,drive=root"]
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
         try:
             guest = Console(process)
             guest.wait("Kernel monitor ready", 50)
             guest.check("acpiinfo", "ACPI firmware handoff: MADT CPUs=4")
+            verify_efi_handoff(guest.wait("UEFI_HANDOFF_V1"), 10)
             timer(guest)
             guest.send("pciscan")
             guest.wait("vendor=0x0000000000001af4")
             guest.wait("PCI ECAM scan complete.")
             guest.check("smpstart", "Secondary CPUs online=3")
             guest.check("smpstop", "Secondary CPU stacks released")
+            if image:
+                guest.check("storageinit", "/boot: FAT32 read-only")
+                guest.check("appshell", "OurOS EL0 shell.")
+                guest.check("run /boot/HELLO.ELF", "Hello from an OurOS EL0 application.")
+                guest.check("exit", "App resources restored")
+                print("PASS: AArch64 UEFI reached the EL0 shell using a read-only VirtIO root fixture.")
+            guest.check("poweroff", "PLATFORM_CHECK_V1 shutdown=REQUESTED")
+            assert process.wait(timeout=15)==0
             print("PASS: UEFI boot consumed firmware ACPI for four CPUs, GICv2, timer and PCI ECAM.")
         finally:
-            process.kill()
+            if process.poll() is None:
+                process.kill()
             process.wait()
+    with subprocess.Popen(no_acpi,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT) as process:
+        try:
+            print(Console(process).wait("OurOS: ACPI RSDP missing.", 50))
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+
+
+def uefi_pc():
+    qemu = QEMU.with_name("qemu-system-x86_64.exe")
+    firmware = QEMU.parent / "share/edk2-x86_64-code.fd"
+    root = ROOT / "build/x86_64-virt/OurOS-QEMU-x86_64-root.img"
+    for machine, roots in (("pc", 0), ("q35", 1)):
+        with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="uefi-pc-") as raw:
+            directory = Path(raw)
+            variables, disk = directory / "vars.fd", directory / "root.img"
+            shutil.copyfile(firmware.with_name("edk2-i386-vars.fd"), variables)
+            shutil.copyfile(root, disk)
+            args = [qemu, "-M", machine, "-cpu", "qemu64", "-m", "256", "-smp", "4",
+                    "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none",
+                    "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={firmware}",
+                    "-drive", f"if=pflash,unit=1,format=raw,file={variables}",
+                    "-drive", f"if=none,format=raw,id=root,file={disk}",
+                    "-device", "virtio-blk-pci,drive=root,disable-modern=on,disable-legacy=off,vectors=0,bootindex=0",
+                    "-device", "isa-debug-exit,iobase=0xf4,iosize=4"]
+            with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+                try:
+                    guest = Console(process)
+                    verify_efi_handoff(guest.wait("UEFI_HANDOFF_V1", 60), 16)
+                    row = guest.wait("ACPI_PC_V1")
+                    fields = dict(re.findall(r"(\w+)=([0-9a-f]+)", row))
+                    assert tuple(int(fields[key], 16) for key in ("cpus", "ioapics", "pci_roots")) == (4, 1, roots), row
+                    assert int(fields["lapic"], 16) == 0xfee00000 and int(fields["pm1a"], 16), row
+                    print(row)
+                    if roots:
+                        print(guest.wait("ACPI_PC_ROOT_V1"))
+                    guest.wait("IOAPIC UART IRQ and local APIC timer")
+                    guest.wait("INIT-SIPI-SIPI secondary CPUs")
+                    guest.wait("VirtIO block and shared FAT32 mounted")
+                    guest.wait("OurOS EL0 shell.")
+                    guest.send("exit")
+                    assert process.wait(timeout=15)==33
+                    print(f"PASS: {machine} EFI removable-media boot, ACPI discovery, timer, SMP, shell and shutdown.")
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait()
 
 
 def pci(isolate):
@@ -134,9 +210,12 @@ def virtio():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    checks = {"uefi": uefi, "pci": lambda: pci(False), "smmu": lambda: pci(True), "virtio": virtio}
+    parser.add_argument("--root-image", type=Path, help="AArch64 read-only root disk for the EFI check")
     parser.add_argument("checks", nargs="*", metavar="CHECK")
-    selected = parser.parse_args().checks or checks
+    args = parser.parse_args()
+    checks = {"uefi": lambda: uefi(args.root_image), "uefi-pc": uefi_pc,
+              "pci": lambda: pci(False), "smmu": lambda: pci(True), "virtio": virtio}
+    selected = args.checks or ("uefi", "pci", "smmu", "virtio")
     for name in selected:
         if name not in checks:
             parser.error(f"Unknown check {name!r}. Choose from {', '.join(checks)}.")

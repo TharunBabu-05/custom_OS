@@ -32,6 +32,73 @@ static const void *map(void *unused,uint64_t address,size_t bytes)
     return address<sizeof(memory) && bytes<=sizeof(memory)-address ? memory+address : NULL;
 }
 
+static void pc_fixture(bool modern)
+{
+    memset(memory,0,sizeof(memory));
+    const unsigned rsdt=64,apic_pos=144,fadt_pos=384,mcfg_pos=640,spcr_pos=832;
+    const unsigned width=modern ? 8 : 4;
+    memcpy(memory,"RSD PTR ",8);
+    number(memory+16,rsdt,4);
+    if (modern) {
+        memory[15]=2;
+        number(memory+20,36,4);number(memory+24,rsdt,8);
+    }
+    checksum(memory,20,8);
+    if (modern) { checksum(memory,36,32); }
+    const unsigned children[]={apic_pos,fadt_pos,mcfg_pos,spcr_pos};
+    unsigned root_length=36+(modern ? 4 : 2)*width;
+    unsigned char *root=table(rsdt,modern ? "XSDT" : "RSDT",root_length);
+    for (unsigned i=0;i<(root_length-36)/width;++i) { number(root+36+i*width,children[i],width); }
+    checksum(root,root_length,9);
+    unsigned length=modern ? 98 : 72;
+    unsigned char *apic=table(apic_pos,"APIC",length);
+    number(apic+36,0xfee00000,4);apic[40]=1;
+    unsigned char *cpu=apic+44,*io=apic+60;
+    cpu[1]=8;cpu[3]=2;cpu[4]=1;
+    cpu[9]=8;cpu[11]=7;cpu[12]=1;
+    io[0]=1;io[1]=12;io[2]=3;
+    number(io+4,0xfec00000,4);
+    if (modern) {
+        unsigned char *override=apic+72,*x2=apic+82;
+        override[0]=2;override[1]=10;override[3]=4;override[4]=21;override[8]=15;
+        x2[0]=9;x2[1]=16;
+        number(x2+4,257,4);x2[8]=1;
+    }
+    checksum(apic,length,9);
+    unsigned char *fixed=table(fadt_pos,"FACP",184);
+    number(fixed+64,0x604,4);fixed[89]=2;
+    if (modern) {
+        number(fixed+112,1u<<10,4);
+        fixed[116]=1;fixed[117]=8;fixed[119]=1;number(fixed+120,0xcf9,8);fixed[128]=6;
+    }
+    checksum(fixed,184,9);
+    unsigned char *pci=table(mcfg_pos,"MCFG",76);
+    number(pci+44,0xe0000000,8);pci[55]=127;
+    number(pci+60,0xf0000000,8);pci[68]=1;pci[70]=128;pci[71]=255;
+    checksum(pci,76,9);
+    unsigned char *spcr=table(spcr_pos,"SPCR",80);
+    spcr[40]=1;spcr[41]=8;spcr[43]=1;number(spcr+44,0x3f8,8);
+    checksum(spcr,80,9);
+    struct acpi_pc p;
+    assert(acpi_read_pc(0,map,NULL,&p));
+    assert(p.cpu_count==(modern ? 3u : 2u) && p.cpu[0]==2 && p.cpu[1]==7 &&
+           p.lapic==0xfee00000 && p.ioapic_count==1 && p.ioapic[0].address==0xfec00000 && p.legacy_pic);
+    assert(p.pm1a.address==0x604 && p.pm1a.space==1);
+    if (modern) {
+        assert(p.cpu[2]==257 && p.com1_gsi==21 && p.com1_flags==15 && p.pci_count==2);
+        assert(p.pci[1].segment==1 && p.pci[1].first==128 && p.serial.address==0x3f8);
+        assert(p.reset.address==0xcf9 && p.reset_value==6);
+        number(pci+60,0xe0000000,8);pci[68]=0;pci[70]=127;
+        checksum(pci,76,9);
+        assert(!acpi_read_pc(0,map,NULL,&p));
+    } else {
+        assert(!p.pci_count && p.com1_gsi==4 && !p.serial.address && !p.reset.address);
+        cpu[11]=2;
+        checksum(apic,length,9);
+        assert(!acpi_read_pc(0,map,NULL,&p));
+    }
+}
+
 int main(void)
 {
     const unsigned xsdt=64,madt=128,fadt=384,mcfg=640;
@@ -82,5 +149,8 @@ int main(void)
     checksum(root,60,9);
     assert(!acpi_read_platform(0,map,NULL,&p));
     puts("PASS: ACPI inventory, checksum, duplicate affinity, entry length and table range validation.");
+    pc_fixture(false);
+    pc_fixture(true);
+    puts("PASS: PC RSDT and XSDT inventory, APIC IDs, IRQ override, MCFG, SPCR, FADT and malformed records.");
     return 0;
 }

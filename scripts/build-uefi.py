@@ -54,7 +54,7 @@ def main():
          "-fpie", "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
          "-mgeneral-regs-only", "-nostdlib", "-Iinclude", "-Wl,-T,linker/uefi.ld,--build-id=none",
          "arch/aarch64/boot/uefi_entry.S", "arch/aarch64/boot/uefi.c",
-         "kernel/memory/acpi.c", "-o", elf)
+         "kernel/memory/acpi.c", "lib/uefi_loader.c", "-o", elf)
     tool("objcopy", "-j", ".text", "-O", "binary", elf, code)
     tool("objcopy", "-j", ".data", "-O", "binary", elf, data)
     text = code.read_bytes()

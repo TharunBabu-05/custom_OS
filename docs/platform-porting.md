@@ -25,3 +25,5 @@ python scripts/platform-profile.py evidence $profile $report --revision $revisio
 - UART records use the `PLATFORM_BOOT_V1`, `PLATFORM_BOOT_MEDIA_V1`, `PLATFORM_DEVICE_V1`, and `PLATFORM_CHECK_V1` prefixes. QEMU AArch64 can refresh VirtIO MMIO results with `platformdevices`. RV64 reports its VirtIO MMIO devices and x86_64 reports PCI bus zero. Pi diagnostics also expose the firmware-described device tree through `devlist` and `devinfo`. An unbound record means there is no active driver in the inventory scope.
 
 The QEMU fixtures cover the selected consoles and buses. Pi 5 evidence in the profile refers to the archived UART session. Exact-revision physical checks remain pending.
+
+See [EFI verification and physical reference ports](firmware-reference-ports.md) for the AArch64 and x86_64 EFI fixtures and the physical evidence requirements.

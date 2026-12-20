@@ -92,24 +92,34 @@ static bool mcfg(const unsigned char *p,unsigned n,struct acpi_platform *info)
     return info->ecam!=0;
 }
 
+static const unsigned char *root_table(uint64_t address,acpi_map_fn map,void *ctx,unsigned *width,unsigned *length)
+{
+    const unsigned char *p=map(ctx,address,20);
+    if (!p || !signature(p,"RSD PTR ",8) || !checksum(p,20)) { return 0; }
+    uint64_t base=u32(p+16);
+    unsigned n;
+    *width=4;
+    if (p[15]>=2) {
+        p=map(ctx,address,36);
+        if (!p) { return 0; }
+        n=u32(p+20);
+        if (n<36 || n>4096) { return 0; }
+        p=map(ctx,address,n);
+        if (!p || !checksum(p,20) || !checksum(p,n)) { return 0; }
+        if (u64(p+24)) { base=u64(p+24);*width=8; }
+    }
+    p=table(map,ctx,base,&n);
+    if (!p || !signature(p,*width==8?"XSDT":"RSDT",4) || (n-36)%*width) { return 0; }
+    *length=n;
+    return p;
+}
+
 bool acpi_read_platform(uint64_t address,acpi_map_fn map,void *ctx,struct acpi_platform *out)
 {
     if (!map || !out) { return false; }
-    const unsigned char *p=map(ctx,address,20);
-    if (!p || !signature(p,"RSD PTR ",8) || !checksum(p,20)) { return false; }
-    uint64_t base=u32(p+16);
-    unsigned width=4,n;
-    if (p[15]>=2) {
-        p=map(ctx,address,36);
-        if (!p) { return false; }
-        n=u32(p+20);
-        if (n<36 || n>4096) { return false; }
-        p=map(ctx,address,n);
-        if (!p || !checksum(p,n)) { return false; }
-        if (u64(p+24)) { base=u64(p+24); width=8; }
-    }
-    p=table(map,ctx,base,&n);
-    if (!p || !signature(p,width==8?"XSDT":"RSDT",4) || (n-36)%width) { return false; }
+    unsigned width,n;
+    const unsigned char *p=root_table(address,map,ctx,&width,&n);
+    if (!p) { return false; }
     struct acpi_platform info={.timer_irq=30,.uart=0x9000000};
     bool have_madt=false,have_mcfg=false,have_fadt=false;
     for (unsigned off=36;off<n;off+=width) {
@@ -137,6 +147,130 @@ bool acpi_read_platform(uint64_t address,acpi_map_fn map,void *ctx,struct acpi_p
     }
     if (!have_madt || !have_fadt || !have_mcfg || !info.psci || !info.uart ||
         info.timer_irq<16 || info.timer_irq>31) { return false; }
+    *out=info;
+    return true;
+}
+
+static bool pc_cpu(struct acpi_pc *info,uint32_t id)
+{
+    if (info->cpu_count==ACPI_CPU_LIMIT) { return false; }
+    for (unsigned i=0;i<info->cpu_count;++i) { if (info->cpu[i]==id) { return false; } }
+    info->cpu[info->cpu_count++]=id;
+    return true;
+}
+
+static bool pc_madt(const unsigned char *p,unsigned n,struct acpi_pc *info)
+{
+    if (n<44) { return false; }
+    info->lapic=u32(p+36);
+    info->legacy_pic=(u32(p+40)&1)!=0;
+    bool lapic_override=false,com1_override=false;
+    for (unsigned off=44;off<n;) {
+        const unsigned char *e=p+off;
+        if (n-off<2 || e[1]<2 || e[1]>n-off) { return false; }
+        switch (e[0]) {
+        case 0:
+            if (e[1]<8 || ((u32(e+4)&1) && !pc_cpu(info,e[3]))) { return false; }
+            break;
+        case 1: {
+            if (e[1]<12 || info->ioapic_count==ACPI_PC_IOAPIC_LIMIT) { return false; }
+            struct acpi_pc_ioapic io={u32(e+4),u32(e+8),e[2]};
+            if (!io.address || (io.address&4095)) { return false; }
+            for (unsigned i=0;i<info->ioapic_count;++i) {
+                const struct acpi_pc_ioapic *other=&info->ioapic[i];
+                if (io.id==other->id || io.address==other->address || io.gsi==other->gsi) { return false; }
+            }
+            info->ioapic[info->ioapic_count++]=io;
+            break;
+        }
+        case 2:
+            if (e[1]<10) { return false; }
+            if (!e[2] && e[3]==4) {
+                unsigned flags=u16(e+8);
+                if (com1_override || flags>15 || (flags&3)==2 || (flags&12)==8) { return false; }
+                info->com1_gsi=u32(e+4);
+                info->com1_flags=flags;
+                com1_override=true;
+            }
+            break;
+        case 5:
+            if (e[1]<12 || lapic_override) { return false; }
+            info->lapic=u64(e+4);
+            lapic_override=true;
+            break;
+        case 9:
+            if (e[1]<16 || ((u32(e+8)&1) && !pc_cpu(info,u32(e+4)))) { return false; }
+            break;
+        }
+        off+=e[1];
+    }
+    return info->cpu_count && info->ioapic_count && info->lapic && !(info->lapic&4095);
+}
+
+static bool pc_mcfg(const unsigned char *p,unsigned n,struct acpi_pc *info)
+{
+    if (n<60 || (n-44)%16 || (n-44)/16>ACPI_PC_PCI_LIMIT) { return false; }
+    for (unsigned off=44;off<n;off+=16) {
+        struct acpi_pc_pci root={u64(p+off),u16(p+off+8),p[off+10],p[off+11]};
+        if (!root.base || (root.base&0xfffff) || root.first>root.last ||
+            root.base>UINT64_MAX-((uint64_t)(root.last+1)<<20)) { return false; }
+        uint64_t start=root.base+((uint64_t)root.first<<20);
+        uint64_t end=root.base+((uint64_t)(root.last+1)<<20);
+        for (unsigned i=0;i<info->pci_count;++i) {
+            const struct acpi_pc_pci *other=&info->pci[i];
+            if ((root.segment==other->segment && root.first<=other->last && other->first<=root.last) ||
+                (start<other->base+((uint64_t)(other->last+1)<<20) &&
+                 other->base+((uint64_t)other->first<<20)<end)) { return false; }
+        }
+        info->pci[info->pci_count++]=root;
+    }
+    return true;
+}
+
+static struct acpi_pc_register gas(const unsigned char *p)
+{
+    return (struct acpi_pc_register){u64(p+4),p[0],p[1],p[2],p[3]};
+}
+
+bool acpi_read_pc(uint64_t address,acpi_map_fn map,void *ctx,struct acpi_pc *out)
+{
+    if (!map || !out) { return false; }
+    unsigned width,n;
+    const unsigned char *p=root_table(address,map,ctx,&width,&n);
+    if (!p) { return false; }
+    struct acpi_pc info={.com1_gsi=4};
+    unsigned seen=0;
+    for (unsigned off=36;off<n;off+=width) {
+        unsigned length;
+        const unsigned char *child=table(map,ctx,width==8?u64(p+off):u32(p+off),&length);
+        if (!child) { return false; }
+        if (signature(child,"APIC",4)) {
+            if ((seen&1) || !pc_madt(child,length,&info)) { return false; }
+            seen|=1;
+        } else if (signature(child,"MCFG",4)) {
+            if ((seen&2) || !pc_mcfg(child,length,&info)) { return false; }
+            seen|=2;
+        } else if (signature(child,"FACP",4)) {
+            if ((seen&4) || length<116) { return false; }
+            unsigned flags=u32(child+112);
+            if (!(flags&(1u<<20))) {
+                if (length>=184) { info.pm1a=gas(child+172); }
+                if (!info.pm1a.address && u32(child+64) && child[89]==2) {
+                    info.pm1a=(struct acpi_pc_register){u32(child+64),1,16,0,2};
+                }
+            }
+            if ((flags&(1u<<10)) && length>=129) {
+                info.reset=gas(child+116);
+                info.reset_value=child[128];
+            }
+            seen|=4;
+        } else if (signature(child,"SPCR",4)) {
+            if ((seen&8) || length<52) { return false; }
+            if (child[36]==0 || child[36]==1 || child[36]==0x12) { info.serial=gas(child+40); }
+            seen|=8;
+        }
+    }
+    if (!(seen&1)) { return false; }
     *out=info;
     return true;
 }

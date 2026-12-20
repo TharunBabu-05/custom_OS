@@ -15,4 +15,21 @@ struct acpi_platform {
 };
 
 bool acpi_read_platform(uint64_t rsdp,acpi_map_fn map,void *context,struct acpi_platform *out);
+
+enum { ACPI_PC_IOAPIC_LIMIT=8, ACPI_PC_PCI_LIMIT=16 };
+struct acpi_pc_ioapic { uint32_t address,gsi;uint8_t id; };
+struct acpi_pc_pci { uint64_t base;uint16_t segment;uint8_t first,last; };
+struct acpi_pc_register { uint64_t address;uint8_t space,width,offset,access; };
+struct acpi_pc {
+    uint32_t cpu[ACPI_CPU_LIMIT];
+    struct acpi_pc_ioapic ioapic[ACPI_PC_IOAPIC_LIMIT];
+    struct acpi_pc_pci pci[ACPI_PC_PCI_LIMIT];
+    struct acpi_pc_register serial,pm1a,reset;
+    uint64_t lapic;
+    unsigned cpu_count,ioapic_count,pci_count,com1_gsi,com1_flags;
+    uint8_t reset_value;
+    bool legacy_pic;
+};
+
+bool acpi_read_pc(uint64_t rsdp,acpi_map_fn map,void *context,struct acpi_pc *out);
 #endif

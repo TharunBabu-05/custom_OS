@@ -2887,7 +2887,7 @@ void x86_interrupt(struct x86_frame *frame)
     fault_detail("kernel-exc",frame,cr2);
 }
 
-static void interrupt_init(unsigned bsp_lapic)
+static void interrupt_init(unsigned bsp_lapic,const struct acpi_pc *platform)
 {
     for (unsigned vector=0;vector<32;++vector) { x86_gate(vector,x86_exc_stubs[vector]); }
     for (unsigned vector=32;vector<256;++vector) { x86_gate(vector,x86_exc_stubs[0]); }
@@ -2899,11 +2899,26 @@ static void interrupt_init(unsigned bsp_lapic)
     x86_gate(0xff,x86_spurious_entry);
     x86_load_idt();
 
-    out8(0x21,0xff);out8(0xa1,0xff);
-    volatile uint32_t *io=(void *)(uintptr_t)0xfec00000;
-    io[0]=1;
-    unsigned pins=((io[4]>>16)&255)+1;
-    if (pins<=UART_IRQ || pins>120) { x86_fault(); }
+    if (!platform || platform->legacy_pic) { out8(0x21,0xff);out8(0xa1,0xff); }
+    struct acpi_pc_ioapic legacy={.address=0xfec00000};
+    const struct acpi_pc_ioapic *controllers=platform ? platform->ioapic : &legacy;
+    unsigned count=platform ? platform->ioapic_count : 1;
+    unsigned gsi=platform ? platform->com1_gsi : UART_IRQ;
+    unsigned flags=platform ? platform->com1_flags : 0;
+    volatile uint32_t *io=NULL;
+    unsigned pins=0,uart_pin=0;
+    for (unsigned index=0;index<count;++index) {
+        const struct acpi_pc_ioapic *entry=&controllers[index];
+        if (entry->address<0xfec00000 || entry->address>=0xfee00000 || gsi<entry->gsi) { continue; }
+        volatile uint32_t *candidate=(void *)(uintptr_t)entry->address;
+        candidate[0]=1;
+        unsigned n=((candidate[4]>>16)&255)+1;
+        if (n<=120 && gsi-entry->gsi<n) {
+            if (io) { x86_fault_msg("FAIL: overlapping I/O APIC UART routes.\n"); }
+            io=candidate;pins=n;uart_pin=gsi-entry->gsi;
+        }
+    }
+    if (!io) { x86_fault_msg("FAIL: COM1 has no supported I/O APIC route.\n"); }
     for (unsigned pin=0;pin<pins;++pin) {
         io[0]=0x10+2*pin;io[4]=1u<<16;
     }
@@ -2918,13 +2933,14 @@ static void interrupt_init(unsigned bsp_lapic)
     uint64_t elapsed_tsc=read_tsc()-x86_tsc_base;
     x86_tsc_per_us=elapsed_tsc>=10000 ? elapsed_tsc/10000ULL : 1;
     x86_lapic[0x320/4]=1u<<16|X86_TIMER_VECTOR;
-    io[0]=0x11+2*UART_IRQ;io[4]=(uint32_t)bsp_lapic<<24;
-    io[0]=0x10+2*UART_IRQ;io[4]=X86_UART_VECTOR;
+    unsigned route=X86_UART_VECTOR|((flags&3)==3 ? 1u<<13 : 0)|((flags&12)==12 ? 1u<<15 : 0);
+    io[0]=0x11+2*uart_pin;io[4]=(uint32_t)bsp_lapic<<24;
+    io[0]=0x10+2*uart_pin;io[4]=route;
     out8(COM+1,2);
     __asm__ volatile("sti":::"memory");
     (void)x86_wait_u32(&x86_uart_irqs,1,true,300);
     __asm__ volatile("cli":::"memory");
-    io[0]=0x10+2*UART_IRQ;io[4]=1u<<16|X86_UART_VECTOR;
+    io[0]=0x10+2*uart_pin;io[4]=1u<<16|route;
     if (x86_uart_irqs!=1) { x86_fault(); }
     x86_console_print("PASS: x86_64 IDT, IOAPIC UART IRQ and local APIC timer.\n");
 }
@@ -3053,12 +3069,12 @@ static bool efi_memory_valid(const struct x86_efi_handoff *boot)
     uint64_t stride=boot->descriptor_bytes;
     bool arena=false,trampoline=false;
     for (uint64_t at=0;at<boot->map_bytes;at+=stride) {
-        struct x86_efi_descriptor row;
+        struct efi_descriptor row;
         memcpy(&row,(const void *)(uintptr_t)(boot->map+at),sizeof(row));
         if ((row.physical&(PAGE-1)) || !row.pages || row.pages>(UINT64_MAX-row.physical)/PAGE) { return false; }
         uint64_t end=row.physical+row.pages*PAGE;
         for (uint64_t prior=0;prior<at;prior+=stride) {
-            struct x86_efi_descriptor other;
+            struct efi_descriptor other;
             memcpy(&other,(const void *)(uintptr_t)(boot->map+prior),sizeof(other));
             if (other.physical<end && row.physical<other.physical+other.pages*PAGE) { return false; }
         }
@@ -3067,6 +3083,45 @@ static bool efi_memory_valid(const struct x86_efi_handoff *boot)
         trampoline|=row.physical<=0x8000 && end>=0x8000+PAGE;
     }
     return arena && trampoline;
+}
+
+static void efi_inventory(const struct x86_efi_handoff *boot)
+{
+    static const char hex[]="0123456789abcdef";
+    const struct acpi_pc *p=&boot->platform;
+    x86_console_print("UEFI_HANDOFF_V1 map_bytes=");print_hex64(boot->map_bytes);
+    x86_console_print(" descriptor_bytes=");print_hex64(boot->descriptor_bytes);
+    x86_console_print(" device_path=");
+    if (!boot->device_path_bytes) { x86_console_print("unavailable"); }
+    for (unsigned i=0;i<boot->device_path_bytes;++i) {
+        unsigned b=boot->device_path[i];
+        const char digits[]={hex[b>>4],hex[b&15],0};
+        x86_console_print(digits);
+    }
+    x86_console_print("\nACPI_PC_V1 cpus=");print_hex64(p->cpu_count);
+    x86_console_print(" lapic=");print_hex64(p->lapic);
+    x86_console_print(" ioapics=");print_hex64(p->ioapic_count);
+    x86_console_print(" com1_gsi=");print_hex64(p->com1_gsi);
+    x86_console_print(" pci_roots=");print_hex64(p->pci_count);
+    x86_console_print(" spcr=");print_hex64(p->serial.address);
+    x86_console_print(" pm1a=");print_hex64(p->pm1a.address);
+    x86_console_print(" reset=");print_hex64(p->reset.address);
+    x86_console_print("\n");
+    for (unsigned i=0;i<p->cpu_count;++i) {
+        x86_console_print("ACPI_PC_CPU_V1 apic_id=");print_hex64(p->cpu[i]);x86_console_print("\n");
+    }
+    for (unsigned i=0;i<p->ioapic_count;++i) {
+        x86_console_print("ACPI_PC_IOAPIC_V1 address=");print_hex64(p->ioapic[i].address);
+        x86_console_print(" gsi_base=");print_hex64(p->ioapic[i].gsi);x86_console_print("\n");
+    }
+    for (unsigned i=0;i<p->pci_count;++i) {
+        const struct acpi_pc_pci *r=&p->pci[i];
+        x86_console_print("ACPI_PC_ROOT_V1 segment=");print_hex64(r->segment);
+        x86_console_print(" ecam=");print_hex64(r->base);
+        x86_console_print(" first_bus=");print_hex64(r->first);
+        x86_console_print(" last_bus=");print_hex64(r->last);
+        x86_console_print("\n");
+    }
 }
 
 static _Noreturn void start_first_user(const char *name)
@@ -3095,6 +3150,7 @@ void x86_main(uint32_t boot_magic,const struct x86_efi_handoff *boot)
     struct memory_map map={0};
     struct platform_boot context={.profile="x86-64-qemu-pc",.console_bus="ioport",.console_address=COM,
         .media="virtio-pci",.memory=&map};
+    const struct acpi_pc *platform=NULL;
     uart_init();
     if (boot_magic==0x36d76289 || boot_magic==0x2badb002) {
         context.firmware=boot_magic==0x36d76289 ? "multiboot2" : "multiboot1";
@@ -3103,10 +3159,16 @@ void x86_main(uint32_t boot_magic,const struct x86_efi_handoff *boot)
         x86_console_print(boot_magic==0x36d76289 ? "x86_64 Multiboot2 handoff.\n" : "x86_64 Multiboot1 handoff.\n");
     }
     else if (boot_magic==X86_EFI_MAGIC) {
-        if (!boot_window((uintptr_t)boot,sizeof(*boot)) || boot->descriptor_bytes<sizeof(struct x86_efi_descriptor) || !boot->map_bytes ||
+        if (!boot_window((uintptr_t)boot,sizeof(*boot)) || boot->descriptor_bytes<sizeof(struct efi_descriptor) || !boot->map_bytes ||
             boot->map_bytes%boot->descriptor_bytes || boot->map_bytes>65536 || !boot_window(boot->map,boot->map_bytes) ||
             !boot->arena || boot->arena%PAGE || boot->arena>UINT64_C(0xc0000000)-ARENA_BYTES ||
-            !efi_memory_valid(boot)) { x86_fault(); }
+            boot->device_path_bytes>sizeof(boot->device_path) || !efi_memory_valid(boot)) { x86_fault(); }
+        platform=&boot->platform;
+        if (!platform->cpu_count || platform->cpu_count>ACPI_CPU_LIMIT ||
+            !platform->ioapic_count || platform->ioapic_count>ACPI_PC_IOAPIC_LIMIT ||
+            platform->pci_count>ACPI_PC_PCI_LIMIT || platform->lapic!=(uintptr_t)x86_lapic) {
+            x86_fault_msg("FAIL: unsupported ACPI CPU or interrupt controller layout.\n");
+        }
         arena.base=boot->arena;
         context.firmware="uefi";context.table_kind="efi-memory-map";
         context.table=(struct memory_range){boot->map,boot->map_bytes};
@@ -3114,6 +3176,7 @@ void x86_main(uint32_t boot_magic,const struct x86_efi_handoff *boot)
         if (!boot_add_ram(&map,arena.base,arena.size) ||
             !memory_reserve(&map,(uintptr_t)boot,sizeof(*boot),"UEFI handoff")) { x86_fault(); }
         x86_console_print("x86_64 UEFI handoff: ExitBootServices and memory map verified.\n");
+        efi_inventory(boot);
         if (boot->framebuffer && boot->framebuffer_bytes && boot->width && boot->height && boot->stride>=boot->width) {
             x86_console_print("x86_64 UEFI GOP framebuffer handed off.\n");
         }
@@ -3127,13 +3190,27 @@ void x86_main(uint32_t boot_magic,const struct x86_efi_handoff *boot)
     x86_console_print("OurOS: x86_64 kernel booted with four-level paging.\n");
     x86_console_print("Build commit=" OUROS_BUILD_COMMIT "\n");
     unsigned bsp_lapic=x86_lapic[0x20/4]>>24;
+    uint64_t cpu_mask=0;
+    if (platform) {
+        for (unsigned i=0;i<platform->cpu_count;++i) {
+            if (platform->cpu[i]>=X86_AP_LIMIT) { x86_fault_msg("FAIL: unsupported ACPI APIC ID.\n"); }
+            cpu_mask|=UINT64_C(1)<<platform->cpu[i];
+        }
+        if (bsp_lapic>=X86_AP_LIMIT || !(cpu_mask&(UINT64_C(1)<<bsp_lapic))) {
+            x86_fault_msg("FAIL: BSP missing from ACPI MADT.\n");
+        }
+    }
     x86_cpu_bsp_init(bsp_lapic);
     __asm__ volatile("fxsave64 %0":"=m"(fpu_default)::"memory");
-    interrupt_init(bsp_lapic);
-    x86_smp_boot_init(bsp_lapic);
+    interrupt_init(bsp_lapic,platform);
+    x86_smp_boot_init(bsp_lapic,cpu_mask);
     shared_kernel_init(arena);
     if (!platform_bringup(x86_console_print,&x86_ops)) { x86_fault(); }
-    if (!x86_virtio_blk_attach(&boot_device) || fat32_mount(&boot_volume,&boot_device)!=FS_OK) { x86_fault(); }
+    if (!x86_virtio_blk_attach(&boot_device)) {
+        x86_pci_inventory(x86_console_print);
+        x86_fault_msg("FAIL: no supported legacy VirtIO PCI boot disk.\n");
+    }
+    if (fat32_mount(&boot_volume,&boot_device)!=FS_OK) { x86_fault_msg("FAIL: could not mount the FAT32 boot volume.\n"); }
     x86_console_print("PASS: x86_64 VirtIO block and shared FAT32 mounted.\n");
     enum fs_result v7=mount_data_v7();
     if (v7==FS_OK) {

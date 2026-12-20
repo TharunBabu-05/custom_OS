@@ -610,6 +610,25 @@ static void command(const char *line)
         if (dt_property((const void *)firmware_dtb,0x200000,"/chosen","ouros,acpi-handoff",&p,&bytes) && bytes==4) {
             console_write("ACPI firmware handoff: MADT CPUs=");console_u64(p[3]);
             console_write(" FADT PSCI, MCFG ECAM, GICv2.\n");
+            const unsigned char *tree=(const void *)firmware_dtb;
+            unsigned stride=0;
+            if (dt_property(tree,0x200000,"/chosen","ouros,uefi-descriptor-bytes",&p,&bytes) && bytes==4) {
+                stride=(unsigned)p[2]<<8|p[3];
+            }
+            if (stride>=40 && dt_property(tree,0x200000,"/chosen","ouros,uefi-memory-map",&p,&bytes) &&
+                bytes && !(bytes%stride)) {
+                console_write("UEFI_HANDOFF_V1 map_bytes=");console_u64(bytes);
+                console_write(" descriptor_bytes=");console_u64(stride);
+                console_write(" device_path=");
+                if (dt_property(tree,0x200000,"/chosen","ouros,uefi-device-path",&p,&bytes) && bytes>4 && bytes<=512) {
+                    static const char hex[]="0123456789abcdef";
+                    for (unsigned i=0;i<bytes;++i) {
+                        const char digits[]={hex[p[i]>>4],hex[p[i]&15],0};
+                        console_write(digits);
+                    }
+                } else { console_write("unavailable"); }
+                console_write("\n");
+            }
         } else { console_write("Firmware handoff: device tree.\n"); }
         return;
     }

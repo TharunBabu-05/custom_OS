@@ -86,13 +86,17 @@ try {
     $end=[regex]::Match(($symbols -join "`n"),'(?m)^([0-9a-f]+) B x86_memory_end\s*$').Groups[1].Value
     if (!$entry -or !$end) { throw 'Missing x86 UEFI handoff symbols' }
     $efiFlags=@('--target=x86_64-pc-windows-msvc','-ffreestanding','-fno-builtin','-fno-stack-protector',
-        '-mno-red-zone','-mgeneral-regs-only','-Os','-Wall','-Wextra','-Werror','-Iinclude')
+        '-mno-red-zone','-mgeneral-regs-only','-Os','-Wall','-Wextra','-Werror','-Iinclude','-Iuser/runtime/freestanding')
     Native $clang ($efiFlags+@("-DX86_EFI_ENTRY=0x$entry","-DX86_MEMORY_END=0x$end",
         '-c','arch/x86_64/uefi.c','-o',"$out/uefi.obj"))
     Native $clang ($efiFlags+@('-c','arch/x86_64/uefi_payload.S','-o',"$out/uefi_payload.obj"))
+    Native $clang ($efiFlags+@('-c','kernel/memory/acpi.c','-o',"$out/efi-acpi.obj"))
+    Native $clang ($efiFlags+@('-c','lib/uefi_loader.c','-o',"$out/efi-loader.obj"))
+    Native $clang ($efiFlags+@('-c','lib/memory.c','-o',"$out/efi-memory.obj"))
     $efi="$out/BOOTX64.EFI"
     Native (Join-Path $bin 'lld-link.exe') @('/nologo','/nodefaultlib','/machine:x64','/subsystem:efi_application','/timestamp:0',
-        '/entry:efi_main','/base:0x400000',"/out:$efi","$out/uefi.obj","$out/uefi_payload.obj")
+        '/entry:efi_main','/base:0x400000',"/out:$efi","$out/uefi.obj","$out/uefi_payload.obj",
+        "$out/efi-acpi.obj","$out/efi-loader.obj","$out/efi-memory.obj")
     . "$PSScriptRoot/data-format.ps1"
     $data="$out/data-v5.bin"
     [IO.File]::WriteAllBytes((Join-Path $ProjectRoot $data),(New-OurOSDataPartition -Version 5))

@@ -35,6 +35,16 @@ See [platform porting and evidence](platform-porting.md) for commands and record
 | 319 | Port OurOS to a documented non-Pi AArch64 reference board. | Use firmware-provided device data to boot to an EL0 shell with a mounted root, working timer, and at least one verified network or storage path. |
 | 320 | Bring up a physical RV64 reference board through SBI or UEFI. | Boot to the shell, start additional harts when available, mount supported media, and verify process execution and clean reboot with captured firmware and board identifiers. |
 
+### Implementation and verification
+
+- **316** Both removable-media EFI paths booted in QEMU and reported the final map and boot-device path. The AArch64 fixture mounted a read-only VirtIO volume, ran an EL0 program and shut down through PSCI. A second boot verified the missing-RSDP diagnostic.
+- **317** The x86_64 kernel consumed MADT CPU IDs and the COM1 I/O APIC route on i440FX and Q35. Both reported FADT power information, and Q35 reported its MCFG window. Two host fixtures covered legacy and newer ACPI tables, including x2APIC inventory, multiple ECAM segments, SPCR and malformed records.
+- **318** Physical x86_64 acceptance and native root-storage and shutdown support remain pending.
+- **319** The ROCKPro64 is the proposed non-Pi AArch64 reference board. Its board-specific port and physical acceptance remain pending.
+- **320** VisionFive 2 is the proposed RV64 reference board. Its board-specific port and physical acceptance remain pending.
+
+See [EFI verification and physical reference ports](firmware-reference-ports.md) for build paths, fixture commands and capture requirements.
+
 ## 321–325 · Driver and bus infrastructure
 
 | ID | Implementation task | Acceptance |
