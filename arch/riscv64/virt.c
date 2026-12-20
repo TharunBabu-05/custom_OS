@@ -34,9 +34,14 @@ uint64_t rv_utc_seconds(void)
 
 bool rv_console_poll(unsigned char *key)
 {
-    if (rv_uart_input(key)) { return true; }
-    if (!(uart[5]&1)) { return false; }
-    *key=uart[0];return true;
+    /* The receive interrupt and polling fallback consume the same UART FIFO.
+     * Prevent the interrupt from draining it between LSR and RBR reads. */
+    unsigned long status;
+    __asm__ volatile("csrrci %0,sstatus,2" : "=r"(status) :: "memory");
+    bool ready=rv_uart_input(key);
+    if (!ready && (uart[5]&1)) { *key=uart[0];ready=true; }
+    if (status&2) { __asm__ volatile("csrsi sstatus,2" ::: "memory"); }
+    return ready;
 }
 
 void rv_write(const char *text,size_t bytes)

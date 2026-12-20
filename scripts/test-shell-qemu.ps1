@@ -396,9 +396,10 @@ if ($InteractiveEdits) {
             "`nstream-ok`r`n",'Storage read benchmark counter_hz=','PASS: read-only storage sectors=512','status=valid',
             'Multicore EL0 workers=3 peak=4','path=/boot/ENV.ELF state=exited code=0','Secondary CPU stacks released.') 2 'ouros.startup=shell' $false $false $false 4
         $capture=Get-Content -LiteralPath (Join-Path $out 'interactive-edits.log') -Raw
+        # A CRLF source file can retain its CR when the UART expands LF to CRLF.
         if ([regex]::Matches($capture,'(?m)^recalled\r?$').Count -ne 2 -or
             [regex]::Matches($capture,'(?m)^relative-path-ok\r?$').Count -ne 2 -or
-            [regex]::Matches($capture,'(?m)^X# Run with source -e /boot/TEXTCHK\.OSH\r?$').Count -ne 2 -or
+            [regex]::Matches($capture,'(?m)^X# Run with source -e /boot/TEXTCHK\.OSH\r{0,2}$').Count -ne 2 -or
             $capture -notmatch 'read_ahead_batches=[1-9]\d*') {
             throw 'Expected history replay and cold USB read-ahead in the capture'
         }

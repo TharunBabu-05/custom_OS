@@ -241,7 +241,7 @@ def feature_matrix(source, compiler, logs, raw):
         previous = "feature-seed"
         for arch in ("aarch64", "riscv64", "x86_64"):
             boot_partition(sources[arch], disk)
-            with ARCH_TEST["start"](arch, disk, logs / f"feature-{features}-{arch}.log") as guest:
+            with ARCH_TEST["start"](arch, disk, logs / f"feature-{features}-{arch}.log", serial_socket=True) as guest:
                 if arch=="aarch64":
                     guest.boot(data_expected="/data: OurFS v7" if supported else "Data mount failed",
                                enable_v7=writable)
