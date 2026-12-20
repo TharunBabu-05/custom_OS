@@ -18,6 +18,7 @@ struct media_uac1_info {
     uint8_t ac_interface;
     uint8_t as_out_interface;
     uint8_t as_in_interface;
+    uint8_t out_alternate,in_alternate,out_interval;
     uint8_t out_endpoint;
     uint8_t in_endpoint;
     uint8_t out_channels;
@@ -64,6 +65,8 @@ struct media_dt_report {
 };
 
 bool media_uac1_parse(const unsigned char *config_desc, size_t bytes, struct media_uac1_info *out);
+/* Full-speed, 48 kHz, stereo 16-bit PCM, one USB frame. */
+bool media_uac1_packet(const struct media_uac1_info *,const int16_t *,size_t frames,uint8_t *,size_t capacity);
 void media_pcm_generate_tone(int16_t *stereo_frames, size_t frames, uint32_t sample_rate,
                              uint32_t freq_hz, int16_t amplitude);
 bool media_pcm_analyze(const int16_t *stereo_frames, size_t frames, struct media_pcm_stats *out);

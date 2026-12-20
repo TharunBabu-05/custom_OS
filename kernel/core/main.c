@@ -706,6 +706,7 @@ static void command(const char *line)
     }
     if (equal(line,"help")) {
         console_write("help info uartinfo cpuinfo meminfo uptime echo <text> clear reboot poweroff halt fault\n");
+        console_write("suspend 1..60 (cooperative timer/input wake)\n");
         console_write("crash on | crash off | crashsave | crashinfo (persisted fault summary)\n");
         console_write("uartirq on | off | status | cpu 0xAFFINITY (direct PL011 receive route)\n");
         console_write("cpulist cpustate cpuidle cacheinfo atomictest\n");
@@ -738,6 +739,7 @@ static void command(const char *line)
         console_write("balloon on|info | rngpcitest | pciscan | smmu on|info | acpiinfo\n");
         console_write("qnet up|static IPv4|down|ping IPv4|dns NAME [SERVER [PORT]]|mdns|radvd PREFIX|dhcp6\n");
         console_write("audio on|off|cap on|cap off|info | audiotest [duplex] | gpuinfo | gputest | nvmetest [write] | sdhciinfo | sdhcitest\n");
+        console_write("audio devices|select hda|select null; gpu display WIDTH HEIGHT|off|status\n");
         console_write("md mirror|stripe|status|rebuild N|stop (QEMU NVMe)\n");
         console_write("hvtest | hvinfo | 9pmount TAG (QEMU)\n");
 #endif

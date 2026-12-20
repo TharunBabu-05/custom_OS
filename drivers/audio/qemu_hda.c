@@ -39,6 +39,8 @@ static struct {
     unsigned char fifo[PCM_FIFO_BYTES];
     unsigned char cap_fifo[PCM_FIFO_BYTES];
 } hda;
+static bool null_output;
+static uint64_t null_due;
 
 static uint32_t r32(unsigned offset) { return *(volatile uint32_t *)(uintptr_t)(BAR + offset); }
 static uint16_t r16(unsigned offset) { return *(volatile uint16_t *)(uintptr_t)(BAR + offset); }
@@ -414,6 +416,18 @@ bool qemu_audio_info_snapshot(uint32_t *streaming, uint32_t *capturing, uint32_t
 
 void qemu_audio_service(void)
 {
+    if (null_output && hda.streaming) {
+        uint64_t now=timer_ticks(),period=timer_frequency()*PERIOD_FRAMES/48000;
+        if (period && now>=null_due) {
+            uint64_t periods=(now-null_due)/period+1;
+            uint64_t available=hda.used/PERIOD_BYTES;
+            unsigned count=periods>available ? hda.used : (unsigned)periods*PERIOD_BYTES;
+            hda.head=(hda.head+count)%PCM_FIFO_BYTES;hda.used-=count;
+            hda.periods+=periods;hda.underruns+=periods>available ? periods-available : 0;
+            null_due+=periods*period;
+        }
+        return;
+    }
     if (hda.streaming) {
         unsigned current = r32(hda.stream + 4) / PERIOD_BYTES;
         if ((r8(hda.stream + 3) & 0x18) || current >= PERIODS) {
@@ -450,8 +464,22 @@ void qemu_audio_service(void)
 
 bool qemu_audio_command(const char *line, uintptr_t dtb)
 {
+    if (qemu_command_is(line,"audio devices")) {
+        console_write(null_output ? "Audio output=null (timed diagnostic sink)\n" : "Audio output=hda\n");
+        console_write("Outputs: hda, null\n");return true;
+    }
+    if (qemu_command_is(line,"audio select null") || qemu_command_is(line,"audio select hda")) {
+        if (!stop()) { console_write("Audio output switch refused; DMA still owned.\n");return true; }
+        null_output=qemu_command_is(line,"audio select null");
+        console_write(null_output ? "Audio output selected: null.\n" : "Audio output selected: hda.\n");return true;
+    }
     if (qemu_command_is(line, "audio on")) {
         if (hda.streaming) { console_write("HDA stream already ready.\n"); return true; }
+        if (null_output) {
+            hda.streaming=true;hda.periods=hda.underruns=0;hda.used=hda.head=0;
+            null_due=timer_ticks()+timer_frequency()*PERIOD_FRAMES/48000;
+            console_write("Null audio stream ready at 48000 Hz stereo PCM.\n");return true;
+        }
         if ((!hda.pci.ticket && !start(dtb)) || !start_ring()) {
             (void)stop();
             console_write("HDA streaming unavailable.\n");
@@ -466,6 +494,7 @@ bool qemu_audio_command(const char *line, uintptr_t dtb)
         return true;
     }
     if (qemu_command_is(line, "audio cap on")) {
+        if (null_output) { console_write("Null audio capture unavailable.\n");return true; }
         if (!hda.pci.ticket && !start(dtb)) {
             (void)stop();
             console_write("HDA capture unavailable.\n");
@@ -486,11 +515,12 @@ bool qemu_audio_command(const char *line, uintptr_t dtb)
         return true;
     }
     if (qemu_command_is(line, "audio off")) {
-        console_write(stop() ? "HDA stream stopped.\n" : "HDA DMA still owned.\n");
+        console_write(stop() ? (null_output ? "Null audio stream stopped.\n" : "HDA stream stopped.\n") : "HDA DMA still owned.\n");
         return true;
     }
     if (qemu_command_is(line, "audio info")) {
-        console_write(hda.streaming ? "HDA stream up periods=" : "HDA stream down periods=");
+        console_write(null_output ? (hda.streaming ? "Null stream up periods=" : "Null stream down periods=") :
+                      (hda.streaming ? "HDA stream up periods=" : "HDA stream down periods="));
         console_u64(hda.periods);
         console_write(" underruns=");
         console_u64(hda.underruns);
@@ -507,6 +537,7 @@ bool qemu_audio_command(const char *line, uintptr_t dtb)
     }
     bool duplex = qemu_command_is(line, "audiotest duplex");
     if (!duplex && !qemu_command_is(line, "audiotest")) { return false; }
+    if (null_output) { console_write("Select hda for the DMA playback test.\n");return true; }
     if (hda.pci.ticket) {
         console_write("Audio controller still owned after a failure.\n");
         return true;

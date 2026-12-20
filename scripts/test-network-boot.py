@@ -83,6 +83,12 @@ def verify(disk, output):
             links(guest)
             guest.expect(f"ntpdate 10.0.2.2 {port}", "SNTP UTC synchronized")
             guest.expect("utc", r"^UTC 2025-01-01T00:\d\d:\d\dZ source=sntp")
+            guest.send("write /data/suspend-proof retained")
+            guest.expect("cat /data/suspend-proof", "retained")
+            guest.expect("suspend 1", "Cooperative resume: timer wake")
+            guest.expect("cat /data/suspend-proof", "retained")
+            guest.expect("utc clear", "UTC cleared")
+            guest.expect(f"ntpdate 10.0.2.2 {port}", "SNTP UTC synchronized")
             guest.expect("qnet down", "virtio-net stopped")
             guest.monitor_app("appexec /boot/FW.ELF profile deny")
             guest.monitor_app("appexec /boot/FW.ELF service secondary in 4 http 7018")
@@ -93,6 +99,7 @@ def verify(disk, output):
                    network_args=["-rtc", "base=2026-01-01T00:00:00"]) as guest:
             guest.boot(data_expected="/data: OurFS v7")
             assert any("Saved network policy applied" in row for row in guest.lines), guest.log
+            guest.expect("cat /data/suspend-proof", "retained")
             guest.expect("utc", r"^UTC 2026-01-01T00:\d\d:\d\dZ source=rtc")
             guest.send("appexec /boot/FW.ELF list")
             guest.wait(r"^in policy=drop")

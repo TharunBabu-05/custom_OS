@@ -2,6 +2,8 @@
 #include "console.h"
 #include "mmu.h"
 #include "fb_desktop.h"
+#include "virtio_gpu.h"
+#include "cpu.h"
 
 static struct fb_mode mode;
 static struct fb_terminal terminals[4];
@@ -11,6 +13,37 @@ static enum fb_result status;
 static bool mirrored;
 static bool ramfb;
 static unsigned shadow_pages;
+static struct fb_mode firmware_mode;
+static enum fb_result firmware_status;
+static bool external;
+static bool pending;
+static uint64_t next_present;
+bool framebuffer_external_mode(const struct fb_mode *next)
+{
+    if (mirrored || shadow_pages || fb_desktop_active()) { return false; }
+    if (next && (!fb_mode_valid(next) || !mmu_enabled() || !mmu_dma_buffer(next->base,next->size))) { return false; }
+    if (next) {
+        if (!external) { firmware_mode=mode;firmware_status=status; }
+        mode=*next;status=FB_READY;external=true;
+    } else if (external) { mode=firmware_mode;status=firmware_status;external=false; }
+    return true;
+}
+void framebuffer_present(void)
+{
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+    if (external) { virtio_gpu_present(); }
+#endif
+}
+void framebuffer_service(void)
+{
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+    if (external) { virtio_gpu_service(); }
+#endif
+    if (external && pending && timer_ticks()>=next_present) {
+        pending=false;next_present=timer_ticks()+timer_frequency()/30;
+        framebuffer_present();
+    }
+}
 bool framebuffer_device_mode(struct fb_mode *out)
 {
     if (status!=FB_READY || !mmu_enabled() || !mmu_dma_buffer(mode.base,(size_t)mode.size)) { return false; }
@@ -35,29 +68,29 @@ bool framebuffer_qemu_ramfb(void) { return ramfb; }
 void framebuffer_console_putc(char c)
 {
     if (fb_desktop_active()) { fb_desktop_output(4,c);return; }
-    if (mirrored) { fb_terminal_putc(&terminal,c); }
+    if (mirrored) { fb_terminal_putc(&terminal,c);pending=true; }
 }
 
 void framebuffer_console_vt_putc(unsigned vt,char c)
 {
     if (fb_desktop_active()) { fb_desktop_output(vt,c);return; }
-    if (mirrored && vt<4 && terminals[vt].cells) { fb_terminal_putc(&terminals[vt],c); }
+    if (mirrored && vt<4 && terminals[vt].cells) { fb_terminal_putc(&terminals[vt],c);pending=true; }
 }
 
 void framebuffer_console_vt_clear(unsigned vt)
 {
     if (fb_desktop_active()) { fb_desktop_clear(vt);return; }
-    if (mirrored && vt<4 && terminals[vt].cells) { fb_terminal_clear(&terminals[vt]); }
+    if (mirrored && vt<4 && terminals[vt].cells) { fb_terminal_clear(&terminals[vt]);pending=true; }
 }
 
 void framebuffer_console_clear(void)
 {
     if (fb_desktop_active()) { fb_desktop_clear(4);return; }
-    if (mirrored) { fb_terminal_clear(&terminal); }
+    if (mirrored) { fb_terminal_clear(&terminal);pending=true; }
 }
 
 void framebuffer_console_refresh(void)
-{ if (mirrored) { fb_terminal_repaint(&terminal); } }
+{ if (mirrored) { fb_terminal_repaint(&terminal);pending=true; } }
 
 bool framebuffer_console_size(unsigned *columns,unsigned *rows)
 {
@@ -105,6 +138,7 @@ bool framebuffer_console_start(void)
     if (shadow_pages || status!=FB_READY || !mmu_dma_buffer(mode.base,(size_t)mode.size) || !mmu_enabled() ||
         !attach_shadow(&terminal,true)) { return false; }
     mirrored=true;
+    pending=true;
     return true;
 }
 
@@ -126,7 +160,7 @@ void framebuffer_console_vts_select(unsigned vt)
     if (!mirrored || vt>=4 || vt==focused || !terminals[vt].cells) { return; }
     terminal.pixels=NULL;
     focused=vt;terminal.pixels=(void *)(uintptr_t)mode.base;
-    fb_terminal_repaint(&terminal);
+    fb_terminal_repaint(&terminal);pending=true;
 }
 
 void framebuffer_console_vts_stop(void)
@@ -165,7 +199,7 @@ static void information(void)
     case FB_MEMORY:console_write("Framebuffer: unsafe or conflicting memory range.\n");return;
     case FB_READY:break;
     }
-    console_write(ramfb ? "Framebuffer: QEMU ramfb " : "Framebuffer: firmware ");console_u64(mode.width);console_putc('x');console_u64(mode.height);
+    console_write(external ? "Framebuffer: VirtIO GPU " : ramfb ? "Framebuffer: QEMU ramfb " : "Framebuffer: firmware ");console_u64(mode.width);console_putc('x');console_u64(mode.height);
     console_putc(' ');console_write(fb_format_name(mode.format));
     console_write(" stride=");console_u64(mode.stride);
     console_write(" base=");console_hex(mode.base);console_write(" bytes=");console_u64(mode.size);
@@ -212,6 +246,7 @@ bool framebuffer_command(const char *line)
         struct fb_terminal bars={.mode=mode,.pixels=(void *)(uintptr_t)mode.base};
         fb_terminal_pattern(&bars);
         __asm__ volatile("dsb oshst" ::: "memory");
+        framebuffer_present();
         console_write("Framebuffer test drawn. Look for red, green, blue and white bars.\n");
     } else if (framebuffer_console_start()) {
         console_write("OurOS HDMI console mirror on.\n");

@@ -19,6 +19,7 @@
 #include "udp.h"
 #include "user_abi.h"
 #include "virtio_pci.h"
+#include "framebuffer.h"
 #include "x86_platform.h"
 #include "x86_uefi.h"
 #include "pc_storage.h"
@@ -3162,6 +3163,44 @@ static bool efi_memory_valid(const struct x86_efi_handoff *boot)
     return arena && trampoline;
 }
 
+static bool efi_gop_render(const struct x86_efi_handoff *boot)
+{
+    if (boot->format>1 || boot->stride>UINT32_MAX/4 || boot->framebuffer<0x10000000 ||
+        boot->framebuffer>=UINT64_C(0x100000000) || boot->framebuffer_bytes>UINT64_C(0x100000000)-boot->framebuffer) { return false; }
+    struct fb_mode mode={boot->framebuffer,boot->framebuffer_bytes,boot->width,boot->height,boot->stride*4,
+        boot->format ? FB_XRGB8888 : FB_XBGR8888};
+    if (!fb_mode_valid(&mode)) { return false; }
+    const uint64_t span=UINT64_C(0x200000);
+    uint64_t begin=mode.base&~(span-1),limit=(mode.base+mode.size+span-1)&~(span-1);
+    for (uint64_t at=0;at<boot->map_bytes;at+=boot->descriptor_bytes) {
+        struct efi_descriptor row;
+        memcpy(&row,(const void *)(uintptr_t)(boot->map+at),sizeof(row));
+        if (row.physical<limit && begin<row.physical+row.pages*PAGE &&
+            row.type!=0 && row.type!=11 && row.type!=12) { return false; }
+    }
+    extern uint64_t x86_pd[];
+    for (uint64_t page=begin;page<limit;page+=span) { x86_pd[page/span]|=1u<<4; }
+    uint64_t root;
+    __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3":"=&r"(root)::"memory");
+    size_t count=fb_terminal_cells(&mode);
+    if (!count || count>512*270) { return false; }
+    fb_cell *cells=kheap_alloc(count*sizeof(*cells));
+    struct fb_terminal terminal;
+    if (!cells) { return false; }
+    if (!fb_terminal_attach(&terminal,&mode,(void *)(uintptr_t)mode.base,cells,count)) {
+        (void)kheap_free(cells);return false;
+    }
+    fb_terminal_pattern(&terminal);
+    volatile const uint32_t *pixels=(void *)(uintptr_t)mode.base;
+    bool ok=pixels[0]==fb_pixel_color(mode.format,0xff0000) && pixels[mode.width-1]==fb_pixel_color(mode.format,0xffffff);
+    fb_terminal_clear(&terminal);
+    const char *message="OurOS UEFI framebuffer\nSerial console available.";
+    for (;*message;++message) { fb_terminal_putc(&terminal,*message); }
+    fb_terminal_repaint(&terminal);
+    ok=ok && fb_terminal_codepoint(&terminal,0,0)=='O';
+    return kheap_free(cells) && ok;
+}
+
 static void efi_inventory(const struct x86_efi_handoff *boot)
 {
     static const char hex[]="0123456789abcdef";
@@ -3284,6 +3323,10 @@ void x86_main(uint32_t boot_magic,const struct x86_efi_handoff *boot)
     bool native=platform && x86_pc_storage_attach(boot,now_us,&boot_device,&storage_required);
     x86_smp_boot_init(bsp_lapic,cpu_mask);
     shared_kernel_init(arena);
+    if (platform && boot->framebuffer) {
+        x86_console_print(efi_gop_render(boot) ? "PASS: UEFI GOP shared framebuffer renderer and pixel readback.\n" :
+            "UEFI GOP renderer unavailable; serial console retained.\n");
+    }
     if (!platform_bringup(x86_console_print,&x86_ops)) { x86_fault(); }
     if (!native && (storage_required || !x86_virtio_blk_attach(&boot_device))) {
         x86_pci_inventory(x86_console_print);

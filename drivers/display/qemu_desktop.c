@@ -717,6 +717,7 @@ void fb_desktop_service(void)
         desktop.canvas_frame_at=0;
     }
     ++desktop.frames;desktop.dirty=false;
+    framebuffer_present();
     desktop.redraw_at=timer_ticks()+timer_frequency()/desktop.settings.refresh_hz;
 }
 

@@ -132,6 +132,16 @@ CI invokes the Intel QEMU test and network boot test, and retains UART logs from
 | 344 | Add portable audio device selection and a USB Audio Class playback path. | Switch between two audio outputs, play a known fixture, verify channel mapping and underrun reporting, and recover from unplug without blocking other applications. |
 | 345 | Add platform power controls and a cooperative suspend/resume profile. | Exercise shutdown, reboot, lid or power-button events, and idle reporting where applicable. On one supported machine, resume storage, display, input, and network without losing saved data. |
 
+Implementation progress:
+
+- **341** The AArch64 framebuffer console and desktop can render into a persistent VirtIO GPU scanout, alongside the existing firmware framebuffer and ramfb paths. Presentation transfers and flushes the backing resource. The x86_64 EFI path uses the shared terminal renderer for a boot-time pattern, pixel readback and text redraw, with serial fallback. The full x86 desktop workload and physical Pi HDMI comparison remain pending.
+- **342** `gpu display 320 240`, `gpu display 400 256`, `gpu display status` and `gpu display off` manage bounded scanout resources. Invalid modes preserve the current output, and allocation failures attempt to restore the previous mode. Display events refresh scanout availability and preserve serial access. Physical GPU mode programming and connector unplug evidence remain pending. [VirtIO 1.1 specification](https://docs.oasis-open.org/virtio/virtio/v1.1/virtio-v1.1.html)
+- **343** VirtIO input scales the reported absolute axis range into the desktop coordinate range, accumulates relative motion safely, and accepts touch contact events. Host checks cover extreme signed ranges and saturation. I2C touch devices, physical touchpad/touchscreen verification and broader layout coverage remain pending.
+- **344** `audio devices` and `audio select hda|null` switch between HDA and a timed diagnostic sink. The sink exposes periods and underruns. USB Audio Class 1 enumeration validates stereo PCM descriptors and the host test validates 48 kHz stereo packet encoding. USB isochronous endpoint scheduling, physical playback on a second device and audio unplug recovery remain pending.
+- **345** `suspend 1..60` synchronizes mounted data, waits for a timer or console input, services deferred work and networking, and refreshes the display after wake. This cooperative idle profile retains initialized devices. Hardware low-power states, lid/power-button events and physical resume verification remain pending.
+
+Local verification passed the media regression suite (GPU rendering, mode replacement, invalid-mode retention, DMA claim cleanup, audio selection, HDA playback, USB Audio Class enumeration, timer and console wake in QEMU), the native media and reboot checks with GCC and sanitized Clang, the PC and Q35 UEFI boot and pixel-readback checks, and the network boot suite (storage and network continuity across cooperative suspend and reboot). USB, framebuffer and desktop graphics checks also passed with Clang, as did the Zero 2 W QEMU boot checks. The Pi 5 header-UART kernel builds successfully. Physical verification requires the relevant equipment.
+
 ## 346–350 · Application compatibility and development
 
 | ID | Implementation task | Acceptance |

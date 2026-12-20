@@ -6,6 +6,7 @@
 #include "memory.h"
 #include "mmu.h"
 #include "resources.h"
+#include "input_axis.h"
 #include <string.h>
 
 enum { EVENTS=16,DEVICES=4 };
@@ -21,6 +22,7 @@ struct input {
     struct input_ring *ring;
     uint16_t consumed;
     int x,y,wheel;
+    int32_t minimum[2],maximum[2];
     unsigned modifiers,owned,buttons;
     bool caps,absolute,changed;
 };
@@ -66,7 +68,17 @@ static bool start(uintptr_t mmio,struct input *d)
     if (read_reg(mmio,0x34)<EVENTS || read_reg(mmio,0x44)) { goto fail; }
     struct input_ring *q=(void *)(uintptr_t)backing;
     memset(q,0,sizeof(*q));q->avail.flags=1;
-    *d=(struct input){.mmio=mmio,.ring=q,.x=16384,.y=16384};
+    *d=(struct input){.mmio=mmio,.ring=q};
+    for (unsigned axis=0;axis<2;++axis) {
+        volatile uint8_t *config=(volatile uint8_t *)(mmio+0x100);
+        config[0]=0x12;config[1]=(uint8_t)axis;
+        __asm__ volatile("dmb sy" ::: "memory");
+        d->minimum[axis]=0;d->maximum[axis]=32767;
+        if (config[2]>=20) {
+            int32_t lo=(int32_t)read_reg(mmio,0x108),hi=(int32_t)read_reg(mmio,0x10c);
+            if (hi>lo) { d->minimum[axis]=lo;d->maximum[axis]=hi; }
+        }
+    }
     for (unsigned i=0;i<EVENTS;++i) {
         q->desc[i].address=(uintptr_t)&q->events[i];q->desc[i].length=sizeof(struct event);q->desc[i].flags=2;
         offer(d,i);
@@ -107,8 +119,8 @@ static int key(struct input *d,struct event event)
         [39]=':', '"','~',[43]='|',[51]='<','>','?'
     };
     unsigned code=event.code;
-    if (code>=272 && code<=274) {
-        unsigned mask=1u<<(code-272);
+    if ((code>=272 && code<=274) || code==330) {
+        unsigned mask=code==330 ? 1u : 1u<<(code-272);
         if (event.value) { d->buttons|=mask; } else { d->buttons&=~mask; }
         d->changed=true;return CONSOLE_NO_INPUT;
     }
@@ -157,9 +169,12 @@ static int key(struct input *d,struct event event)
 static int handle(struct input *d,struct event e)
 {
     if (e.type==1) { return key(d,e); }
-    if ((e.type==2 || e.type==3) && e.code<=1 && e.value>=-32767 && e.value<=32767) {
-        d->absolute=e.type==3;
-        if (e.code) { d->y=e.value; } else { d->x=e.value; }
+    if ((e.type==2 || e.type==3) && e.code<=1) {
+        bool absolute=e.type==3;
+        if (absolute!=d->absolute) { d->x=d->y=absolute ? 16384 : 0; }
+        d->absolute=absolute;
+        int *axis=e.code ? &d->y : &d->x;
+        *axis=absolute ? input_absolute(e.value,d->minimum[e.code],d->maximum[e.code]) : input_relative(*axis,e.value);
         d->changed=true;
     } else if (e.type==2 && e.code==8 && e.value>=-127 && e.value<=127) {
         d->wheel+=e.value;

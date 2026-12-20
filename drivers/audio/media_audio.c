@@ -85,14 +85,15 @@ bool media_uac1_parse(const unsigned char *config_desc, size_t bytes, struct med
         } else if (type == UAC_DESC_CS_INTERFACE && in_as && cur_alt != 0) {
             if (len >= 7 && d[2] == UAC_AS_GENERAL) {
                 cur_pcm = le16(d + 5) == UAC_FORMAT_PCM;
-            } else if (len >= 11 && d[2] == UAC_FORMAT_TYPE && d[3] == UAC_FORMAT_TYPE_I && d[7] >= 1) {
+            } else if (len >= 11 && d[2] == UAC_FORMAT_TYPE && d[3] == UAC_FORMAT_TYPE_I && d[7] >= 1 &&
+                       len>=8u+3u*d[7] && d[5]==(d[6]+7u)/8u) {
                 cur_ch = d[4];
                 cur_bits = d[6];
                 cur_rate = le24(d + 8);
             }
         } else if (type == UAC_DESC_ENDPOINT && in_as && cur_alt != 0) {
             if (len < 7) { return false; }
-            if ((d[3] & 3u) == 1u && cur_pcm && cur_ch >= 1u && cur_ch <= 8u &&
+            if ((d[3] & 0x33u) == 1u && d[6] && cur_pcm && cur_ch >= 1u && cur_ch <= 8u &&
                 (cur_bits == 16u || cur_bits == 24u || cur_bits == 32u) &&
                 cur_rate >= 8000u && cur_rate <= 192000u) {
                 uint16_t maxp = (uint16_t)(le16(d + 4) & 0x07ffu);
@@ -101,6 +102,7 @@ bool media_uac1_parse(const unsigned char *config_desc, size_t bytes, struct med
                         if (!info.has_capture) {
                             info.has_capture = true;
                             info.as_in_interface = cur_iface;
+                            info.in_alternate=cur_alt;
                             info.in_endpoint = d[2];
                             info.in_channels = cur_ch;
                             info.in_bits = cur_bits;
@@ -110,6 +112,7 @@ bool media_uac1_parse(const unsigned char *config_desc, size_t bytes, struct med
                     } else if (!info.has_playback) {
                         info.has_playback = true;
                         info.as_out_interface = cur_iface;
+                        info.out_alternate=cur_alt;info.out_interval=d[6];
                         info.out_endpoint = d[2];
                         info.out_channels = cur_ch;
                         info.out_bits = cur_bits;
@@ -125,6 +128,17 @@ bool media_uac1_parse(const unsigned char *config_desc, size_t bytes, struct med
     info.valid = has_ac && (info.has_playback || info.has_capture);
     if (!info.valid) { return false; }
     *out = info;
+    return true;
+}
+
+bool media_uac1_packet(const struct media_uac1_info *info,const int16_t *pcm,size_t frames,uint8_t *packet,size_t capacity)
+{
+    if (!info || !info->valid || !info->has_playback || !info->out_alternate || info->out_interval!=1 ||
+        info->out_bits!=16 || info->out_channels!=2 || info->out_sample_rate!=48000 || info->out_max_packet<192 ||
+        !pcm || !packet || frames!=48 || capacity<192) { return false; }
+    for (unsigned i=0;i<96;++i) {
+        uint16_t sample=(uint16_t)pcm[i];packet[i*2]=(uint8_t)sample;packet[i*2+1]=(uint8_t)(sample>>8);
+    }
     return true;
 }
 

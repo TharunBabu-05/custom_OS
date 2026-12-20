@@ -3,10 +3,13 @@
 #include "host_assert.h"
 #include "block.h"
 #include "console.h"
+#include "cpu.h"
+#include "framebuffer.h"
 #include "dt_property.h"
 #include "irq.h"
 #include "network_worker.h"
 #include "platform_health.h"
+#include "process.h"
 #include "reboot.h"
 #include "security_audit.h"
 #include "smp.h"
@@ -19,6 +22,8 @@ static bool network_ok=true,workers_ok=true,arm_ok=true,cancel_ok=true,audit_ok=
 static enum fs_result flush_result;
 static enum block_result stop_result;
 static struct reset_target requested;
+static bool timer_running,input_ready;
+static uint64_t ticks;
 
 static void record(char step)
 {
@@ -51,6 +56,17 @@ void console_write(const char *text)
 void uart_drain(void) { record('d'); }
 uint64_t irq_save(void) { record('i');return 0xc0; }
 void irq_restore(uint64_t state) { assert(state==0xc0);record('u'); }
+bool irq_timer_running(void) { return timer_running; }
+uint64_t timer_ticks(void) { return ticks; }
+uint64_t timer_frequency(void) { return 100; }
+void irq_run_deferred(void) { record('e'); }
+void network_worker_service(void) { record('N'); }
+void process_service_step(void) { record('p'); }
+int console_getc(void) { return input_ready ? 'x' : CONSOLE_NO_INPUT; }
+void irq_idle_wait(uint64_t saved,uint64_t deadline,bool poll)
+{ assert(saved==0xc0 && poll && deadline>ticks);ticks=deadline;record('w'); }
+void framebuffer_console_refresh(void) { record('F'); }
+void framebuffer_present(void) { record('P'); }
 void reset_request(const struct reset_target *target,bool poweroff)
 { record('r'); requested=*target; requested_poweroff=poweroff; }
 
@@ -138,6 +154,14 @@ int main(int argc,char **argv)
     target(argv[1],"rpi5-header",RESET_BCM2712);
     target(argv[2],"qemu_virt",RESET_PSCI_HVC);
     target(argv[3],"qemu_virt",RESET_PSCI_SMC);
+    run("qemu_virt",NULL,"suspend 1",true,FS_OK,BLOCK_OK,"","Usage:");
+    timer_running=true;
+    run("qemu_virt",NULL,"suspend 61",true,FS_OK,BLOCK_OK,"","Usage:");
+    run("qemu_virt",NULL,"suspend 1",true,FS_IO,BLOCK_OK,"mf","data sync failed");
+    run("qemu_virt",NULL,"suspend 1",true,FS_OK,BLOCK_OK,"mfeNpiwuFP","timer wake");
+    input_ready=true;
+    run("qemu_virt",NULL,"suspend 1",true,FS_OK,BLOCK_OK,"mfeNpFP","input wake");
     puts("PASS: Pi watchdog and PSCI validation, reboot and poweroff ordering, no-mount path, and refusal on busy, failed flush or failed quiesce.");
     puts("PASS: RTC wake command, validation before shutdown, verified alarm ordering, and cancellation on failure.");
+    puts("PASS: cooperative suspend argument validation, failed flush refusal, timer and input wake, and refresh ordering.");
 }

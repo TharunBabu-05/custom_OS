@@ -106,6 +106,7 @@ def uefi_pc():
                         print(guest.wait("ACPI_PC_ROOT_V1"))
                     guest.wait("IOAPIC UART IRQ and local APIC timer")
                     guest.wait("INIT-SIPI-SIPI secondary CPUs")
+                    print(guest.wait("PASS: UEFI GOP shared framebuffer renderer and pixel readback."))
                     guest.wait("VirtIO block and shared FAT32 mounted")
                     guest.wait("OurOS EL0 shell.")
                     guest.send("exit")

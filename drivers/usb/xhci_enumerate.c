@@ -4,6 +4,7 @@
 #include "usb_bot.h"
 #include "console.h"
 #include "fb_desktop.h"
+#include "media.h"
 _Static_assert(offsetof(struct xhci_test_memory,bulk_in)-offsetof(struct xhci_test_memory,data)==4096,
                "Keyboard transfers must fit in the xHCI DMA allocation's alignment gap");
 struct session {
@@ -331,6 +332,17 @@ void xhci_report_ports(const struct xhci_observer *io,const struct xhci_snapshot
 
 static void report_configuration(const unsigned char *config,unsigned length,const struct usb_device_info *device)
 {
+#if !__STDC_HOSTED__
+    struct media_uac1_info audio;
+    if (media_uac1_parse(config,length,&audio) && audio.has_playback) {
+        console_write("USB UAC1 playback interface=");console_u64(audio.as_out_interface);
+        console_write(" alt=");console_u64(audio.out_alternate);
+        console_write(" endpoint=");console_hex(audio.out_endpoint);
+        console_write(" rate=");console_u64(audio.out_sample_rate);
+        console_write(" channels=");console_u64(audio.out_channels);
+        console_write(" bits=");console_u64(audio.out_bits);console_write("\n");
+    }
+#endif
     console_write("USB configuration="); console_u64(config[5]); console_write(" interfaces="); console_u64(config[4]);
     console_write(" descriptor_bytes="); console_u64(length); console_write("\n");
     for (unsigned at=9;at<length;at+=config[at]) {

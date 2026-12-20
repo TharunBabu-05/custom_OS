@@ -122,6 +122,8 @@ bool virtio_gpu_parse_display_info(const struct virtio_gpu_resp_display_info *re
 
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 bool virtio_gpu_command(const char *line);
+void virtio_gpu_present(void);
+void virtio_gpu_service(void);
 #endif
 
 #endif

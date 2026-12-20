@@ -8,6 +8,10 @@
 #include "security_audit.h"
 #include "smp.h"
 #include "vfs.h"
+#include "cpu.h"
+#include "process.h"
+#include "framebuffer.h"
+#include "app_args.h"
 
 struct reset_operation { const struct reset_target *target;bool poweroff; };
 static void request_reset(void *context)
@@ -115,6 +119,30 @@ static bool same(const char *a,const char *b)
 
 bool system_power_command(const char *line,const char *board,uintptr_t dtb)
 {
+    const char *prefix="suspend ",*args=line;
+    while (*prefix && *prefix==*args) { ++prefix;++args; }
+    if (!*prefix) {
+        unsigned seconds;
+        if (!app_args_uint(args,60,&seconds) || !seconds || !irq_timer_running()) {
+            console_write("Usage: suspend 1..60 (requires periodic timer)\n");return true;
+        }
+        if (vfs_data_mounted() && vfs_data_sync()!=FS_OK) {
+            console_write("Suspend refused: data sync failed.\n");return true;
+        }
+        console_write("Cooperative suspend: timer or console input wakes; devices retained.\n");
+        uint64_t deadline=timer_ticks()+seconds*timer_frequency();
+        bool input=false;
+        while (timer_ticks()<deadline) {
+            irq_run_deferred();network_worker_service();process_service_step();
+            if (console_getc()!=CONSOLE_NO_INPUT) { input=true;break; }
+            uint64_t flags=irq_save();
+            irq_idle_wait(flags,deadline,true);
+            irq_restore(flags);
+        }
+        framebuffer_console_refresh();framebuffer_present();
+        console_write(input ? "Cooperative resume: input wake.\n" : "Cooperative resume: timer wake.\n");
+        return true;
+    }
     if (same(line,"reboot") || same(line,"poweroff")) {
         system_power_transition(board,dtb,line[0]=='p',0,false);
         return true;

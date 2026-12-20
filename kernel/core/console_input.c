@@ -1,4 +1,5 @@
 #include "fb_desktop.h"
+#include "framebuffer.h"
 #include "console.h"
 #include "crypto.h"
 #include "xhci_test.h"
@@ -9,6 +10,7 @@ static bool previous_cr,damaged_line;
 int console_getc(void)
 {
     fb_desktop_service();
+    framebuffer_service();
 #if defined(OUROS_QEMU_INPUT)
     qemu_audio_service();
 #endif

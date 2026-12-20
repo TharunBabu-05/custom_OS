@@ -4,6 +4,7 @@
 
 #include "bcm2836_irq.h"
 #include "media.h"
+#include "input_axis.h"
 #include "mmu.h"
 #include "virtio_gpu.h"
 
@@ -64,6 +65,10 @@ static void test_uac1_and_pcm(void)
     assert(info.out_bits == 16 && info.out_sample_rate == 48000 && info.out_max_packet == 192);
     assert(info.as_in_interface == 2 && info.in_endpoint == 0x82 && info.in_channels == 1);
     assert(info.in_bits == 16 && info.in_sample_rate == 44100 && info.in_max_packet == 96);
+    int16_t samples[96]={0x1234,-2};uint8_t packet[192];
+    assert(info.out_alternate==1 && media_uac1_packet(&info,samples,48,packet,sizeof(packet)));
+    assert(packet[0]==0x34 && packet[1]==0x12 && packet[2]==0xfe && packet[3]==0xff);
+    assert(!media_uac1_packet(&info,samples,47,packet,sizeof(packet)));
 
     /* Reject malformed/non-PCM UAC1 descriptors. */
     unsigned char bad[sizeof(duplex_cfg)];
@@ -232,6 +237,9 @@ static void test_bcm2836_irq_and_mmu(void)
 
 int main(int argc, char **argv)
 {
+    assert(input_absolute(-100,-100,100)==0 && input_absolute(0,-100,100)==16383 &&
+           input_absolute(200,-100,100)==32767 && input_absolute(0,INT32_MIN,INT32_MAX)==16383);
+    assert(input_relative(10,20)==30 && input_relative(32760,20)==32767 && input_relative(-32760,-20)==-32767);
     test_edid();
     test_uac1_and_pcm();
     test_video_conversion_and_gpu();

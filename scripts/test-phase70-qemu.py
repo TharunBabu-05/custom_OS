@@ -109,6 +109,36 @@ def run_virt_media(kernel: Path) -> None:
         guest.check("gpuinfo", "VirtIO GPU ready base=")
         guest.check("gputest", "PASS: VirtIO GPU 2D scanout")
         check_clean_claims(guest)
+        guest.check("gpu display 320 240", "GPU display mode active")
+        guest.check("fbinfo", "Framebuffer: VirtIO GPU 320x240")
+        guest.check("desktop on", "Framebuffer desktop active")
+        row=guest.check("gpu display status", "GPU display active frames=")
+        assert "frames=0 " not in row and "failed=no" in row, row
+        guest.check("desktop off", "desktop off")
+        guest.check("gpu display 400 256", "GPU display mode active")
+        guest.check("fbtest", "Framebuffer test drawn")
+        guest.check("gpu display 100 100", "Usage: gpu display")
+        guest.check("fbinfo", "Framebuffer: VirtIO GPU 400x256")
+        guest.check("gpu display off", "GPU display released")
+        check_clean_claims(guest)
+        guest.check("audio select null", "Audio output selected: null")
+        guest.check("audio on", "Null audio stream ready")
+        guest.check("suspend 1", "Cooperative resume: timer wake")
+        line=guest.check("audio info", "Null stream up periods=")
+        assert "underruns=0 " not in line and "periods=0 " not in line, line
+        guest.check("audio select hda", "Audio output selected: hda")
+        guest.check("audiotest", "PASS: HDA played a stereo mix")
+        check_clean_claims(guest)
+        guest.send("suspend 10")
+        guest.wait("Cooperative suspend: timer or console input wakes")
+        guest.send("")
+        guest.wait("Cooperative resume: input wake")
+    with session(kernel, ["-audiodev", "none,id=snd0", "-device", "qemu-xhci,id=xhci,p3=0",
+                          "-device", "usb-audio,bus=xhci.0,audiodev=snd0"]) as guest:
+        guest.check("usbenum", "Descriptors only; configuration/endpoints/storage are not activated.")
+        guest.send("usbdevices")
+        row=guest.wait("USB UAC1 playback interface=")
+        assert "rate=48000 channels=2 bits=16" in row, row
     print("PASS: QEMU hda-duplex (playback + capture), /dev/audio, VirtIO GPU 2D scanout, and media checks verified.")
 
 
