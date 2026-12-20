@@ -836,6 +836,7 @@ static void command(const char *line)
         console_write("usbtest (takes over one USB controller, tests DMA, halts it; reboot to repeat)\n");
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
         console_write("usbtest irq 0xAFFINITY (QEMU xHCI worker IRQ probe)\n");
+        console_write("usbtest msi 0xAFFINITY (QEMU xHCI worker MSI probe)\n");
         console_write("usbtest msix 0xAFFINITY (QEMU xHCI worker MSI-X probe)\n");
         console_write("usbtest drain 0xAFFINITY (QEMU xHCI worker completion and ring wrap probe)\n");
 #endif

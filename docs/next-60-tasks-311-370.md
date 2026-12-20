@@ -55,6 +55,15 @@ See [EFI verification and physical reference ports](firmware-reference-ports.md)
 | 324 | Add platform IOMMU domain management for supported controllers. | Assign and revoke a device's DMA mappings without disturbing another device. Check fault reporting and cleanup in an IOMMU-capable virtual profile, and publish fallback policy by platform. |
 | 325 | Extend USB host support to mixed-speed devices and hub hierarchies. | Enumerate composite USB devices, keyboards, pointer devices, and storage through a powered hub. Verify disconnect during I/O, reconnect, and continued service for the other devices. |
 
+### Implementation and verification
+
+- **321** The NVMe lifecycle reverses partial attachments and retains prerequisites when quiescence fails. The native fixture exercises failed probes and surprise cleanup. QEMU exercises detach and reattach with a second controller active.
+- **322** Firmware ECAM discovery tracks separate PCI segments. The native fixture verifies segment traversal and bridge rollback. QEMU verifies nested bridges, 64-bit BAR handling, INTx, MSI and MSI-X.
+- **323–324** The host test verifies scatter-gather limits, bounce and cache synchronization. The ARM QEMU fixture verifies requester-specific SMMUv3 fault handling, revoke, reattach and peer I/O continuity.
+- **325** QEMU verifies two USB2 hub tiers, keyboard reattach during read-only storage traffic, and pointer continuity. Composite descriptors are covered by host tests. Physical powered hubs and storage-device rebind remain pending.
+
+See [driver and bus infrastructure](driver-bus-infrastructure.md) for the support boundaries and verification commands.
+
 ## 326–330 · Storage and removable media
 
 | ID | Implementation task | Acceptance |

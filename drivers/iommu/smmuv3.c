@@ -16,6 +16,7 @@ enum {
     GBPA=0x44,IRQ_CONTROL=0x50,GERROR=0x60,GERROR_ACK=0x64,STREAM_BASE=0x80,STREAM_CONFIG=0x88,
     COMMAND_BASE=0x90,COMMAND_PROD=0x98,COMMAND_CONS=0x9c,EVENT_BASE=0xa0,EVENT_PROD=0xa8,EVENT_CONS=0xac,
     CR_ENABLE=1,CR_EVENT=4,CR_COMMAND=8,CONFIG_ALL=4,TLBI_NSNH_ALL=0x30,CMD_SYNC=0x46,
+    CONFIG_STE=3,TLBI_NH_ASID=0x11,
     Q_SHIFT=4,Q_SIZE=1<<Q_SHIFT,Q_MASK=2*Q_SIZE-1,SMMU_PAGES=2,DOMAIN_PAGES=6
 };
 #define ADDRESS_MASK 0x0000fffffffff000ULL
@@ -60,10 +61,16 @@ static bool post(uint64_t opcode,uint64_t word)
     smmu.command_tail=next;++smmu.commands;
     return true;
 }
-static bool invalidate(void)
+static bool sync_commands(void)
 {
-    if (post(CONFIG_ALL,31) && post(TLBI_NSNH_ALL,0) && post(CMD_SYNC,0) &&
-        wait(COMMAND_CONS,Q_MASK,smmu.command_tail) && !(read32(COMMAND_CONS)&0x7f000000)) { return true; }
+    return post(CMD_SYNC,0) && wait(COMMAND_CONS,Q_MASK,smmu.command_tail) && !(read32(COMMAND_CONS)&0x7f000000);
+}
+static bool invalidate(unsigned sid)
+{
+    bool posted=sid<smmu.sids ? post(CONFIG_STE|((uint64_t)sid<<32),1) &&
+                                post(TLBI_NH_ASID|((uint64_t)sid<<48),0) :
+                                post(CONFIG_ALL,31) && post(TLBI_NSNH_ALL,0);
+    if (posted && sync_commands()) { return true; }
     smmu.poisoned=true;return false;
 }
 static bool identify(uintptr_t dtb)
@@ -104,14 +111,19 @@ static bool start(uintptr_t dtb)
     memset((void *)(uintptr_t)smmu.queues,0,SMMU_PAGES*PAGE_SIZE);
     write32(IRQ_CONTROL,0);write32(GERROR_ACK,read32(GERROR));
     if (!wait(GBPA,GBPA_UPDATE,0)) { goto fail; }
+    uint32_t previous_gbpa=read32(GBPA)&~GBPA_UPDATE;
     write32(GBPA,GBPA_UPDATE|GBPA_ABORT);
-    if (!wait(GBPA,GBPA_UPDATE,0)) { goto fail; }
+    if (!wait(GBPA,GBPA_UPDATE,0)) { smmu.poisoned=true;return false; }
     write32(CR1,0);write32(CR2,2);
     write64(STREAM_BASE,smmu.stream);write32(STREAM_CONFIG,log);
     write64(COMMAND_BASE,smmu.queues|Q_SHIFT);write32(COMMAND_PROD,0);write32(COMMAND_CONS,0);
     write64(EVENT_BASE,(smmu.queues+PAGE_SIZE)|Q_SHIFT);write32(EVENT_CONS,0);
-    if (!control(CR_COMMAND|CR_EVENT) || !invalidate() || !control(CR_ENABLE|CR_COMMAND|CR_EVENT)) {
+    if (!control(CR_COMMAND|CR_EVENT) || !invalidate(smmu.sids) || !control(CR_ENABLE|CR_COMMAND|CR_EVENT)) {
         if (!control(0)) { smmu.poisoned=true;return false; }
+        write32(GBPA,GBPA_UPDATE|previous_gbpa);
+        if (!wait(GBPA,GBPA_UPDATE,0) || (read32(GBPA)&GBPA_ABORT)!=(previous_gbpa&GBPA_ABORT)) {
+            smmu.poisoned=true;return false;
+        }
         goto fail;
     }
     smmu.active=true;return true;
@@ -135,15 +147,22 @@ static bool map_page(uint64_t memory,unsigned *used,uint64_t address)
         table=(void *)(uintptr_t)(*entry&ADDRESS_MASK);
     }
     /* EL0-accessible, non-global, AF, XN. STE uses the incoming privilege. */
-    table[(address>>12)&511]=address|3|(1ULL<<6)|(1ULL<<10)|(1ULL<<11)|(3ULL<<53);
+    uint64_t *entry=&table[(address>>12)&511];
+    if (*entry) { return false; }
+    *entry=address|3|(1ULL<<6)|(1ULL<<10)|(1ULL<<11)|(3ULL<<53);
     return true;
 }
-bool smmu_bind(struct smmu_domain *d,unsigned sid,uint64_t physical,size_t bytes)
+bool smmu_bind_regions(struct smmu_domain *d,unsigned sid,const struct smmu_region *region,size_t count)
 {
-    if (!d || d->memory || !bytes) { return false; }
+    if (!d || d->memory || !region || !count || count>16) { return false; }
+    for (size_t i=0;i<count;++i) {
+        uint64_t physical=region[i].physical;
+        size_t bytes=region[i].bytes;
+        if (!bytes || physical%PAGE_SIZE || bytes%PAGE_SIZE || physical>=PMM_ADDRESS_LIMIT ||
+            bytes>PMM_ADDRESS_LIMIT-physical || !mmu_dma_buffer(physical,bytes)) { return false; }
+    }
     if (!smmu.active) { return !smmu.poisoned; }
-    if (smmu.poisoned || sid>=smmu.sids || physical%PAGE_SIZE || bytes%PAGE_SIZE ||
-        physical>=PMM_ADDRESS_LIMIT || bytes>PMM_ADDRESS_LIMIT-physical || !mmu_dma_buffer(physical,bytes)) { return false; }
+    if (smmu.poisoned || sid>=smmu.sids) { return false; }
     volatile uint64_t *ste=(void *)(uintptr_t)(smmu.stream+sid*64ULL);
     uint64_t pages=0;
     if (*ste || !page_alloc_run(DOMAIN_PAGES,&pages)) { return false; }
@@ -153,8 +172,10 @@ bool smmu_bind(struct smmu_domain *d,unsigned sid,uint64_t physical,size_t bytes
     uint64_t *cd=(void *)(uintptr_t)pages;
     memset(cd,0,DOMAIN_PAGES*PAGE_SIZE);
     unsigned used=2;
-    for (size_t offset=0;offset<bytes;offset+=PAGE_SIZE) {
-        if (!map_page(pages,&used,physical+offset)) { (void)page_free_run(pages,DOMAIN_PAGES);return false; }
+    for (size_t i=0;i<count;++i) {
+        for (size_t offset=0;offset<region[i].bytes;offset+=PAGE_SIZE) {
+            if (!map_page(pages,&used,region[i].physical+offset)) { (void)page_free_run(pages,DOMAIN_PAGES);return false; }
+        }
     }
     /* ASID separation prevents a cached translation from crossing requesters. */
     cd[0]=25|(1ULL<<30)|(1ULL<<31)|((uint64_t)smmu.oas<<32)|(1ULL<<41)|(1ULL<<45)|(1ULL<<46)|
@@ -164,15 +185,21 @@ bool smmu_bind(struct smmu_domain *d,unsigned sid,uint64_t physical,size_t bytes
     __asm__ volatile("dsb sy" ::: "memory");
     ste[0]=pages|(5ULL<<1)|1;
     *d=(struct smmu_domain){pages,sid};++smmu.attached;
-    return invalidate();
+    return invalidate(sid);
+}
+bool smmu_bind(struct smmu_domain *d,unsigned sid,uint64_t physical,size_t bytes)
+{
+    const struct smmu_region region={physical,bytes};
+    return smmu_bind_regions(d,sid,&region,1);
 }
 bool smmu_unbind(struct smmu_domain *d)
 {
+    if (!d) { return false; }
     if (!d->memory) { return true; }
     if (smmu.poisoned) { return false; }
     volatile uint64_t *ste=(void *)(uintptr_t)(smmu.stream+d->sid*64ULL);
     ste[0]=0;
-    if (!invalidate() || !page_free_run(d->memory,DOMAIN_PAGES)) { return false; }
+    if (!invalidate(d->sid) || !page_free_run(d->memory,DOMAIN_PAGES)) { return false; }
     *d=(struct smmu_domain){0};--smmu.attached;
     return true;
 }
@@ -207,5 +234,7 @@ bool smmu_command(const char *line,uintptr_t dtb)
     console_write("SMMUv3 state=");console_write(smmu.poisoned ? "failed" : smmu.active ? "on" : "off");
     console_write(" domains=");console_u64(smmu.attached);
     console_write(" commands=");console_u64(smmu.commands);
-    console_write(" events=");console_u64(smmu.events);console_write("\n");return true;
+    console_write(" events=");console_u64(smmu.events);
+    console_write(" dma=");console_write(smmu.poisoned ? "retained" : smmu.active ? "translated" : "direct");
+    console_write("\n");return true;
 }

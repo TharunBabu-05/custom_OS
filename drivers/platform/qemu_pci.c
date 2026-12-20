@@ -7,12 +7,35 @@
 #include "qemu_peripherals.h"
 #include "resources.h"
 
-static struct pci_ecam host;
+static struct pci_ecam_roots hosts;
 static unsigned users;
 static uintptr_t firmware_tree;
 unsigned qemu_pci_users(void) { return users; }
+static const struct pci_ecam *root_for(uintptr_t config)
+{
+    for (size_t i=0;i<hosts.count;++i) {
+        if (pci_ecam_requester(&hosts.root[i],config)<=UINT16_MAX) { return &hosts.root[i]; }
+    }
+    return NULL;
+}
 unsigned qemu_pci_requester(uintptr_t config)
-{ return pci_ecam_requester(&host,config); }
+{
+    const struct pci_ecam *host=root_for(config);
+    return host && !host->segment ? pci_ecam_requester(host,config) : UINT16_MAX+1u;
+}
+
+static bool discover_hosts(uintptr_t dtb)
+{
+    struct pci_ecam_roots found;
+    if (!pci_ecam_roots_dt(dtb,&found)) { return false; }
+    for (size_t i=0;i<found.count;++i) {
+        const struct pci_ecam *root=&found.root[i];
+        if (!mmu_device_mapped(root->base,((size_t)root->last-root->first+1)<<20)) { return false; }
+    }
+    hosts=found;
+    firmware_tree=dtb;
+    return true;
+}
 
 struct search { uintptr_t address;uint32_t key;unsigned index;bool by_id; };
 static bool scan_find(const struct pci_function *fn,void *context)
@@ -25,9 +48,12 @@ static bool scan_find(const struct pci_function *fn,void *context)
 static bool find(uintptr_t dtb,uint32_t key,bool by_id,unsigned index,uintptr_t *config)
 {
     struct search search={.key=key,.index=index,.by_id=by_id};
-    if (!config || !pci_ecam_read_dt(dtb,&host) || !pci_ecam_walk(&host,true,scan_find,&search) ||
-        !search.address) { return false; }
-    firmware_tree=dtb;*config=search.address;return true;
+    if (!config || !discover_hosts(dtb)) { return false; }
+    for (size_t i=0;i<hosts.count && !search.address;++i) {
+        if (!pci_ecam_walk(&hosts.root[i],true,scan_find,&search)) { return false; }
+    }
+    if (!search.address) { return false; }
+    *config=search.address;return true;
 }
 bool qemu_pci_find(uintptr_t dtb,uint32_t class_code,uintptr_t *config)
 { return find(dtb,class_code,false,0,config); }
@@ -35,6 +61,21 @@ bool qemu_pci_find_nth(uintptr_t dtb,uint32_t class_code,unsigned index,uintptr_
 { return find(dtb,class_code,false,index,config); }
 bool qemu_pci_find_id(uintptr_t dtb,uint32_t id,uintptr_t *config)
 { return find(dtb,id,true,0,config); }
+
+static unsigned claim_bar(const struct pci_ecam *host,const char *owner,uintptr_t config,
+                          bool high,size_t aperture,uintptr_t *mmio)
+{
+    uint64_t base,bytes;
+    if (!pci_ecam_window(host,config,high,&base,&bytes) || aperture>bytes ||
+        base>UINT64_MAX-(aperture-1) || !mmu_device_mapped(base,bytes)) { return 0; }
+    uint64_t limit=base+bytes;
+    for (uint64_t at=(base+aperture-1)&~(aperture-1);at<limit && aperture<=limit-at;at+=aperture) {
+        const struct resource_range ranges[]={{RESOURCE_MMIO,0,config,4096},{RESOURCE_MMIO,0,at,aperture}};
+        unsigned ticket=resource_acquire(owner,ranges,2);
+        if (ticket) { *mmio=(uintptr_t)at;return ticket; }
+    }
+    return 0;
+}
 
 bool qemu_pci_open_bar(struct qemu_pci *pci,const char *owner,uintptr_t config,uintptr_t mmio,size_t aperture,unsigned index)
 {
@@ -44,29 +85,37 @@ bool qemu_pci_open_bar(struct qemu_pci *pci,const char *owner,uintptr_t config,u
     if (!pci_probe_bar(config,index,&bar) || bar.io || bar.size>aperture) { return false; }
     unsigned ticket=0;
     if (mmio) {
+        if ((!bar.wide && mmio>UINT32_MAX) || !mmu_device_mapped(mmio,aperture)) { return false; }
         const struct resource_range ranges[]={{RESOURCE_MMIO,0,config,4096},{RESOURCE_MMIO,0,mmio,aperture}};
         ticket=resource_acquire(owner,ranges,2);
     } else {
-        uint64_t base,bytes;
-        if (!pci_ecam_window(&host,config,&base,&bytes)) { return false; }
-        uint64_t limit=base+bytes;
-        for (uint64_t at=(base+aperture-1)&~(aperture-1);at<limit && aperture<=limit-at;at+=aperture) {
-            if (at<0x10100000 || limit>0x3eff0000) { continue; }
-            const struct resource_range ranges[]={{RESOURCE_MMIO,0,config,4096},{RESOURCE_MMIO,0,at,aperture}};
-            ticket=resource_acquire(owner,ranges,2);
-            if (ticket) { mmio=(uintptr_t)at;break; }
-        }
+        const struct pci_ecam *host=root_for(config);
+        if (!host) { return false; }
+        if (bar.wide) { ticket=claim_bar(host,owner,config,true,aperture,&mmio); }
+        if (!ticket) { ticket=claim_bar(host,owner,config,false,aperture,&mmio); }
     }
     if (!ticket) { return false; }
     *pci=(struct qemu_pci){.config=config,.mmio=mmio,.ticket=ticket,.bar_index=index,
         .bar=bar.low,.high=bar.high,.command=old,.wide=bar.wide,.bar_size=(size_t)bar.size};
     ++users;
     unsigned reg=0x10+index*4;
-    if (bar.wide) { pci_config_write(config,reg+4,0); }
+    if (bar.wide) { pci_config_write(config,reg+4,(uint32_t)((uint64_t)mmio>>32)); }
     pci_config_write(config,reg,(uint32_t)mmio|(bar.low&15u));
     pci_config_write16(config,4,old|6|0x400);
-    if ((pci_config_read(config,reg)&~15u)==mmio && (pci_config_read(config,4)&0x406)==0x406) { return true; }
+    if ((pci_config_read(config,reg)&~15u)==(uint32_t)mmio &&
+        (!bar.wide || pci_config_read(config,reg+4)==(uint32_t)((uint64_t)mmio>>32)) &&
+        (pci_config_read(config,4)&0x406)==0x406) { return true; }
     (void)qemu_pci_close(pci);return false;
+}
+
+bool qemu_pci_removed(const struct qemu_pci *pci)
+{ return pci->ticket && pci_config_read(pci->config,0)==UINT32_MAX; }
+
+bool qemu_pci_forget(struct qemu_pci *pci)
+{
+    if (!pci->ticket) { return true; }
+    if (!qemu_pci_removed(pci) || !resource_release(pci->ticket)) { return false; }
+    *pci=(struct qemu_pci){0};--users;return true;
 }
 bool qemu_pci_open(struct qemu_pci *pci,const char *owner,uintptr_t config,uintptr_t mmio,size_t aperture)
 { return qemu_pci_open_bar(pci,owner,config,mmio,aperture,0); }
@@ -141,9 +190,16 @@ bool qemu_pci_msix_close(struct pci_msix *irq,bool source_quiesced)
     pci_config_write16(irq->config,irq->cap+2,irq->control);
     *irq=(struct pci_msix){0};return true;
 }
+bool qemu_pci_msix_forget(struct pci_msix *irq)
+{
+    if (!irq->route.ticket) { return true; }
+    if (!irq_worker_close(&irq->route,true)) { return false; }
+    *irq=(struct pci_msix){0};return true;
+}
 static bool report(const struct pci_function *fn,void *probe)
 {
-    console_write("PCI requester=");console_hex(fn->requester);
+    console_write("PCI segment=");console_u64(fn->segment);
+    console_write(" requester=");console_hex(fn->requester);
     console_write(" vendor=");console_hex(fn->vendor);console_write(" device=");console_hex(fn->id);
     console_write(" class=");console_hex(fn->class_code);
     console_write(" msix_cap=");console_hex(pci_find_capability(fn->config,0x11));console_write("\n");
@@ -163,8 +219,11 @@ bool qemu_pci_command(const char *line,uintptr_t dtb)
 {
     bool probe=qemu_command_is(line,"pciscan bars");
     if (!probe && !qemu_command_is(line,"pciscan")) { return false; }
-    struct pci_ecam bus;
-    if (!mmu_ensure_enabled() || !pci_ecam_read_dt(dtb,&bus) || !pci_ecam_walk(&bus,true,report,probe ? &bus : NULL)) {
+    bool ok=mmu_ensure_enabled() && discover_hosts(dtb);
+    for (size_t i=0;ok && i<hosts.count;++i) {
+        ok=pci_ecam_walk(&hosts.root[i],true,report,probe ? &hosts.root[i] : NULL);
+    }
+    if (!ok) {
         console_write("PCI ECAM unavailable.\n");
     } else { console_write("PCI ECAM scan complete.\n"); }
     return true;

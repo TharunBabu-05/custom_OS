@@ -1,4 +1,4 @@
-/* USB2 with at most one external hub tier and one outstanding control request. Each
+/* USB2 with at most two external hub tiers and one outstanding control request. Each
  * command/transfer and its recovery retain bounded waits and exact matching. */
 #include "xhci_test.h"
 #include "usb_bot.h"
@@ -22,6 +22,7 @@ struct session {
 };
 struct completion { uint64_t address;uint32_t status,control;unsigned kind; };
 static bool hid_event(const struct session *,const struct completion *);
+static void report_route(unsigned route);
 static bool rd(struct session *t,unsigned offset,uint32_t *value)
 { return offset<=t->io->observer.span-4 && t->io->observer.read32(t->io->observer.context,offset,value) && *value!=UINT32_MAX; }
 static bool wr(struct session *t,unsigned offset,uint32_t value)
@@ -178,16 +179,16 @@ static struct {
     unsigned events,clears; bool online,hid_blocked;
 } disk={.bot={.error=BLOCK_NOT_READY}};
 
-static struct {
+static struct usb_hub {
     struct session control;
     struct usb2_hub descriptor;
-    unsigned root,speed;
-} hub;
+    unsigned root,route,speed;
+} hub,nested;
 
 enum { MOUSE_QUEUE=16,KEY_QUEUE=16 };
 struct hid_endpoint {
     struct usb_device_info identity;
-    unsigned slot,port,hub_port,endpoint,index,cycle,wraps,selected,seen,seen_hub,transfer_bytes;
+    unsigned slot,port,hub_port,endpoint,index,cycle,wraps,selected,seen,seen_hub[2],transfer_bytes;
     uint64_t ring_dma,report_dma,expected,next_scan;
     struct xhci_trb *ring;
     unsigned char *report;
@@ -360,7 +361,8 @@ void xhci_device_inventory(void)
     const char *state=device->configured ? (disk.online && disk.bot.ready ? "storage-ready" : "storage-offline") : "descriptors-only";
     console_write("USB cached device controller="); console_hex(inventory.controller);
     console_write(" port="); console_u64(device->port);
-    if (device->hub_port) { console_write(".");console_u64(device->hub_port); }
+    report_route(device->hub_route);
+    console_write(" interfaces=");console_u64(device->interfaces);
     console_write(" slot="); console_u64(device->slot);
     console_write(" VID="); console_hex(device->vendor); console_write(" PID="); console_hex(device->product);
     console_write(" speed_id="); console_u64(device->speed); console_write(" state="); console_write(state);
@@ -644,6 +646,13 @@ void xhci_storage_info(void)
         console_write(" halted=");console_write(disk.t.s->halted ? "yes" : "no");console_write("\n");
     }
 }
+static uint32_t transaction_translator(unsigned route,unsigned speed)
+{
+    if (!route || speed>=3) { return 0; }
+    if ((route>>4) && nested.speed==3) { return nested.control.slot|((route>>4)<<8); }
+    return hub.speed==3 ? hub.control.slot|((route&15)<<8) : 0;
+}
+
 static enum xhci_test_result enumerate_device(struct session *t,unsigned port,unsigned child,unsigned speed,
                                                unsigned protected_slot,struct usb_device_info *info,unsigned *length_out)
 {
@@ -652,7 +661,8 @@ static enum xhci_test_result enumerate_device(struct session *t,unsigned port,un
     struct xhci_test_memory *m=t->m;
     struct xhci_test_state *s=t->s;
     s->phase=XHCI_PORT;
-    info->port=(uint8_t)port;info->hub_port=(uint8_t)child;
+    info->port=(uint8_t)port;info->hub_route=(uint8_t)child;
+    info->hub_port=(uint8_t)(child>>4 ? child>>4 : child);
     if (!child) {
     unsigned port_reg=t->op+0x400+(port-1)*16; uint32_t status;
     if (!rd(t,port_reg,&status)) { return XHCI_TEST_IO; }
@@ -680,7 +690,7 @@ static enum xhci_test_result enumerate_device(struct session *t,unsigned port,un
     t->slot=info->slot=(uint8_t)slot;
     m->dcbaa[t->slot]=t->output; clear_input(t); put32(m->input+4,3);
     put32(m->input+cs,child|(speed<<20)|(1u<<27)); put32(m->input+cs+4,port<<16);
-    if (child && speed!=3 && hub.speed==3) { put32(m->input+cs+8,hub.control.slot|(child<<8)); }
+    put32(m->input+cs+8,transaction_translator(child,speed));
     put32(m->input+2*cs+4,(3u<<1)|(4u<<3)|(packet<<16));
     put32(m->input+2*cs+8,(uint32_t)t->ep0|1); put32(m->input+2*cs+12,(uint32_t)(t->ep0>>32));
     put32(m->input+2*cs+16,8);
@@ -738,34 +748,34 @@ static bool hub_delay(struct session *t,unsigned ms)
     return false;
 }
 
-static enum xhci_test_result hub_request(struct session *t,unsigned type,unsigned number,unsigned value,
+static enum xhci_test_result hub_request(struct session *t,struct usb_hub *parent,unsigned type,unsigned number,unsigned value,
                                         unsigned port,unsigned bytes)
 {
-    hub.control.event=t->event;
-    enum xhci_test_result result=request_index(&hub.control,type,number,value,port,bytes);
+    parent->control.event=t->event;
+    enum xhci_test_result result=request_index(&parent->control,type,number,value,port,bytes);
     return result;
 }
 
-static unsigned hub_status(struct session *t,unsigned port)
+static unsigned hub_status(struct session *t,struct usb_hub *parent,unsigned port)
 {
-    if (hub_request(t,0xa3,0,0,port,4)!=XHCI_TEST_OK) { return UINT32_MAX; }
+    if (hub_request(t,parent,0xa3,0,0,port,4)!=XHCI_TEST_OK) { return UINT32_MAX; }
     const unsigned char *p=t->m->data;
     return p[0]|(unsigned)p[1]<<8|(unsigned)p[2]<<16|(unsigned)p[3]<<24;
 }
 
-static unsigned hub_reset(struct session *t,unsigned port)
+static unsigned hub_reset(struct session *t,struct usb_hub *parent,unsigned port)
 {
     enum { CONNECTED=1,ENABLED=2,OVERCURRENT=8,RESET=16,LOW=1<<9,HIGH=1<<10,RESET_CHANGED=1<<20 };
-    unsigned status=hub_status(t,port);
+    unsigned status=hub_status(t,parent,port);
     if (status==UINT32_MAX || !(status&CONNECTED) || (status&OVERCURRENT) ||
-        hub_request(t,0x23,3,4,port,0)!=XHCI_TEST_OK) { return 0; }
+        hub_request(t,parent,0x23,3,4,port,0)!=XHCI_TEST_OK) { return 0; }
     for (unsigned attempt=0;attempt<25;++attempt) {
         if (!hub_delay(t,10)) { return 0; }
-        status=hub_status(t,port);
+        status=hub_status(t,parent,port);
         if (status==UINT32_MAX || !(status&CONNECTED) || (status&OVERCURRENT)) { return 0; }
         if ((status&(RESET_CHANGED|RESET|ENABLED))==(RESET_CHANGED|ENABLED)) {
-            if (hub_request(t,0x23,1,20,port,0)!=XHCI_TEST_OK ||
-                ((status&(1u<<16)) && hub_request(t,0x23,1,16,port,0)!=XHCI_TEST_OK) ||
+            if (hub_request(t,parent,0x23,1,20,port,0)!=XHCI_TEST_OK ||
+                ((status&(1u<<16)) && hub_request(t,parent,0x23,1,16,port,0)!=XHCI_TEST_OK) ||
                 !hub_delay(t,10)) { return 0; }
             return status&HIGH ? 3 : status&LOW ? 2 : 1;
         }
@@ -773,7 +783,7 @@ static unsigned hub_reset(struct session *t,unsigned port)
     return 0;
 }
 
-static enum xhci_test_result hub_configure(struct session *t,const struct usb_device_info *info,unsigned length)
+static enum xhci_test_result hub_configure(struct session *t,struct usb_hub *parent,const struct usb_device_info *info,unsigned length)
 {
     struct usb_boot_keyboard endpoint;
     if (info->speed==2 || !usb_hub_endpoint(t->m->data,length,&endpoint)) { return XHCI_TEST_UNSUPPORTED; }
@@ -782,21 +792,25 @@ static enum xhci_test_result hub_configure(struct session *t,const struct usb_de
     unsigned bytes=t->m->data[0];
     if (bytes<9 || bytes>11) { return XHCI_TEST_UNSUPPORTED; }
     result=request(t,0xa0,6,0x2900,bytes);
-    if (result!=XHCI_TEST_OK || !usb_parse_hub(t->m->data,bytes,&hub.descriptor)) {
+    if (result!=XHCI_TEST_OK || !usb_parse_hub(t->m->data,bytes,&parent->descriptor)) {
         return result==XHCI_TEST_OK ? XHCI_TEST_UNSUPPORTED : result;
     }
     unsigned interval=endpoint.interval-1,ep=(endpoint.endpoint&15)*2+1,cs=t->snapshot->context64 ? 64 : 32;
     if (info->speed==1) {
         interval=0;for (unsigned uf=endpoint.interval*8;uf>1;uf>>=1) { ++interval; }
     }
-    if (interval>15 || endpoint.packet<(hub.descriptor.ports+8u)/8) { return XHCI_TEST_UNSUPPORTED; }
+    if (interval>15 || endpoint.packet<(parent->descriptor.ports+8u)/8) { return XHCI_TEST_UNSUPPORTED; }
     uint64_t ring;
-    if (!map(t,t->m->hub_status,sizeof(t->m->hub_status),&ring)) { return XHCI_TEST_DMA; }
+    struct xhci_trb *status_ring=parent==&hub ? t->m->hub_status : t->m->nested_status;
+    if (!map(t,status_ring,sizeof(t->m->hub_status),&ring)) { return XHCI_TEST_DMA; }
+    for (unsigned i=0;i<XHCI_KEY_TRBS;++i) { status_ring[i]=(struct xhci_trb){0}; }
     clear_input(t);
     put32(t->m->input+4,1u|(1u<<ep));
-    put32(t->m->input+cs,(info->speed<<20)|(1u<<26)|(ep<<27));
-    put32(t->m->input+cs+4,((unsigned)hub.descriptor.ports<<24)|((unsigned)info->port<<16));
-    if (info->speed==3) { put32(t->m->input+cs+8,(unsigned)hub.descriptor.tt_think<<16); }
+    put32(t->m->input+cs,info->hub_route|(info->speed<<20)|(1u<<26)|(ep<<27));
+    put32(t->m->input+cs+4,((unsigned)parent->descriptor.ports<<24)|((unsigned)info->port<<16));
+    uint32_t translator=transaction_translator(info->hub_route,info->speed);
+    if (info->speed==3) { translator=(unsigned)parent->descriptor.tt_think<<16; }
+    put32(t->m->input+cs+8,translator);
     unsigned char *context=t->m->input+(ep+1)*cs;
     endpoint_context(context,7,endpoint.packet,0,ring);
     put32(context,interval<<16);
@@ -805,12 +819,12 @@ static enum xhci_test_result hub_configure(struct session *t,const struct usb_de
     if (result!=XHCI_TEST_OK) { return result; }
     result=request(t,0,9,info->configuration,0);
     if (result!=XHCI_TEST_OK) { return result; }
-    hub.control=*t;hub.root=info->port;hub.speed=info->speed;
-    for (unsigned port=1;port<=hub.descriptor.ports;++port) {
-        result=hub_request(t,0x23,3,8,port,0);
+    parent->control=*t;parent->root=info->port;parent->speed=info->speed;parent->route=info->hub_route;
+    for (unsigned port=1;port<=parent->descriptor.ports;++port) {
+        result=hub_request(t,parent,0x23,3,8,port,0);
         if (result!=XHCI_TEST_OK) { return result; }
     }
-    return hub_delay(t,100+hub.descriptor.power_ms_units*2) ? XHCI_TEST_OK : XHCI_TEST_TIMEOUT;
+    return hub_delay(t,100+parent->descriptor.power_ms_units*2) ? XHCI_TEST_OK : XHCI_TEST_TIMEOUT;
 }
 
 static bool enumeration_buffers(struct session *t,struct xhci_trb *ring,unsigned count,volatile unsigned char *output)
@@ -820,6 +834,43 @@ static bool enumeration_buffers(struct session *t,struct xhci_trb *ring,unsigned
     for (unsigned i=0;i<count;++i) { ring[i]=(struct xhci_trb){0}; }
     for (unsigned i=0;i<2048;++i) { output[i]=0; }
     return map(t,ring,count*sizeof(*ring),&t->ep0) && map(t,(const void *)output,2048,&t->output);
+}
+
+static enum xhci_test_result hub_find_storage(struct session *t,struct usb_hub *parent,
+                                             struct usb_device_info *info,unsigned *length)
+{
+    for (unsigned port=1;port<=parent->descriptor.ports;++port) {
+        unsigned speed=hub_reset(t,parent,port);
+        if (!speed || speed==2) { continue; }
+        unsigned route=parent->route ? parent->route|(port<<4) : port;
+        if (!enumeration_buffers(t,t->m->ep0,XHCI_RING_TRBS,t->m->output)) { return XHCI_TEST_DMA; }
+        *info=(struct usb_device_info){0};
+        enum xhci_test_result result=enumerate_device(t,parent->root,route,speed,parent->control.slot,info,length);
+        if (result==XHCI_TEST_OK && info->mass_storage) { return result; }
+        if (result==XHCI_TEST_OK && info->device_class==9 && parent==&hub) {
+            if (!release_slot(t) || !enumeration_buffers(t,t->m->nested_control,XHCI_KEY_TRBS,t->m->nested_output)) {
+                return XHCI_TEST_EVENT;
+            }
+            *info=(struct usb_device_info){0};
+            result=enumerate_device(t,parent->root,route,speed,parent->control.slot,info,length);
+            if (result==XHCI_TEST_OK) { result=hub_configure(t,&nested,info,*length); }
+            if (result==XHCI_TEST_OK) {
+                result=hub_find_storage(t,&nested,info,length);
+                if (result!=XHCI_TEST_NO_BOT) { return result; }
+                t->slot=nested.control.slot;
+            }
+            nested=(struct usb_hub){0};
+        }
+        if (!release_slot(t)) { return XHCI_TEST_EVENT; }
+        t->slot=0;
+    }
+    return XHCI_TEST_NO_BOT;
+}
+
+static void report_route(unsigned route)
+{
+    if (route) { console_write(".");console_u64(route&15); }
+    if (route>>4) { console_write(".");console_u64(route>>4); }
 }
 
 enum xhci_test_result xhci_enumerate(const struct xhci_test_io *io,struct xhci_test_memory *m,struct xhci_test_state *s,
@@ -841,7 +892,7 @@ enum xhci_test_result xhci_enumerate(const struct xhci_test_io *io,struct xhci_t
         return result;
     }
     s->phase=XHCI_PORT;
-    if (storage) { hub.root=0; }
+    if (storage) { hub=(struct usb_hub){0};nested=(struct usb_hub){0}; }
     for (unsigned i=0;i<snapshot->ports;++i) {
         struct usb_port_snapshot port=snapshot->port[i];
         if (!rd(&t,t.op+0x400+i*16,&port.status)) { return XHCI_TEST_IO; }
@@ -857,32 +908,15 @@ enum xhci_test_result xhci_enumerate(const struct xhci_test_io *io,struct xhci_t
             /* Give the parent its own EP0 ring and output context. */
             *info=(struct usb_device_info){0};
             r=enumerate_port(&t,i+1,0,info,&length);
-            if (r==XHCI_TEST_OK) { r=hub_configure(&t,info,length); }
+            if (r==XHCI_TEST_OK) { r=hub_configure(&t,&hub,info,length); }
+            if (r==XHCI_TEST_OK) {
+                r=hub_find_storage(&t,&hub,info,&length);
+                if (r!=XHCI_TEST_OK && r!=XHCI_TEST_NO_BOT) { return r; }
+                if (r==XHCI_TEST_NO_BOT) { t.slot=hub.control.slot; }
+            }
             if (r!=XHCI_TEST_OK) {
-                console_write("USB hub setup failed: ");console_write(xhci_test_error(r));
-                console_write(" completion=");console_u64(t.s->last_completion);console_write("\n");
-                hub.root=0;
+                hub=(struct usb_hub){0};
                 if (!release_slot(&t)) { return XHCI_TEST_EVENT; }
-            } else {
-                for (unsigned child=1;child<=hub.descriptor.ports;++child) {
-                    unsigned speed=hub_reset(&t,child);
-                    if (!speed || speed==2) { continue; }
-                    if (!enumeration_buffers(&t,m->ep0,XHCI_RING_TRBS,m->output)) { return XHCI_TEST_DMA; }
-                    *info=(struct usb_device_info){0};
-                    r=enumerate_device(&t,i+1,child,speed,hub.control.slot,info,&length);
-                    if (r==XHCI_TEST_OK && info->mass_storage) { break; }
-                    if (r!=XHCI_TEST_OK) {
-                        console_write("USB hub child=");console_u64(child);
-                        console_write(" enumeration=");console_write(xhci_test_error(r));console_write("\n");
-                    }
-                    if (!release_slot(&t)) { return XHCI_TEST_EVENT; }
-                    t.slot=0;
-                }
-                if (t.slot==hub.control.slot || !t.slot) {
-                    t.slot=hub.control.slot;
-                    if (!release_slot(&t)) { return XHCI_TEST_EVENT; }
-                    hub.root=0;
-                }
             }
             if (!hub.root) {
                 if (!enumeration_buffers(&t,m->ep0,XHCI_RING_TRBS,m->output)) { return XHCI_TEST_DMA; }
@@ -906,11 +940,19 @@ enum xhci_test_result xhci_enumerate(const struct xhci_test_io *io,struct xhci_t
         if (storage) {
             r=start_storage(&t,info,storage);
             if (r!=XHCI_TEST_OK) { return r; }
-            if (info->hub_port) {
-                hub.control.io=disk.t.io;hub.control.snapshot=disk.t.snapshot;hub.control.event=disk.t.event;
-                hub.control.transfer_wait=disk.io.hz/5;
+            if (info->hub_route) {
+                struct usb_hub *parents[]={&hub,&nested};
+                for (unsigned parent=0;parent<2;++parent) {
+                    if (!parents[parent]->root) { continue; }
+                    parents[parent]->control.io=disk.t.io;
+                    parents[parent]->control.snapshot=disk.t.snapshot;
+                    parents[parent]->control.event=disk.t.event;
+                    parents[parent]->control.transfer_wait=disk.io.hz/5;
+                }
                 console_write("USB hub ready root=");console_u64(info->port);
-                console_write(" storage child=");console_u64(info->hub_port);console_write("\n");
+                console_write(" storage child=");console_u64(info->hub_route&15);
+                if (info->hub_route>>4) { console_write(".");console_u64(info->hub_route>>4); }
+                console_write("\n");
             }
         }
         inventory.device=*info;
@@ -1127,7 +1169,7 @@ static void hid_enable(struct hid_endpoint *hid,bool enabled,unsigned port)
 {
     if (hid->enabled==enabled && hid->selected==port) { return; }
     hid_detach(hid);
-    hid->enabled=enabled;hid->selected=port;hid->seen=hid->seen_hub=0;hid->next_scan=0;
+    hid->enabled=enabled;hid->selected=port;hid->seen=hid->seen_hub[0]=hid->seen_hub[1]=0;hid->next_scan=0;
 }
 
 void xhci_keyboard_enable(bool enabled,unsigned port) { hid_enable(&keyboard,enabled,port); }
@@ -1148,7 +1190,7 @@ static void hid_info(const struct hid_endpoint *hid,const char *label)
     }
     else {
         console_write("active port=");console_u64(hid->port);
-        if (hid->hub_port) { console_write(".");console_u64(hid->hub_port); }
+        report_route(hid->hub_port);
         console_write(" VID=");console_hex(hid->identity.vendor);
         console_write(" PID=");console_hex(hid->identity.product);
         if (hid==&mouse) {
@@ -1185,21 +1227,26 @@ static void hid_scan(struct session *t,struct hid_endpoint *hid,unsigned other_p
     }
     if (!hub.root || (hid->selected && hid->selected!=hub.root)) { return; }
     const struct hid_endpoint *other=hid==&keyboard ? &mouse : &keyboard;
-    for (unsigned child=1;child<=hub.descriptor.ports;++child) {
-        if (child==disk.info.hub_port || (other->hub_port==child && other->port==hub.root)) { continue; }
-        unsigned mask=1u<<child,status=hub_status(t,child);
-        if (status==UINT32_MAX) { disk.hid_blocked=true;return; }
-        if (!(status&1) || (status&(1u<<16))) {
-            hid->seen_hub&=~mask;
-            if (child==hid->hub_port && hid->port==hub.root) { hid_detach(hid); }
-            if (status&(1u<<16)) {
-                if (hub_request(t,0x23,1,16,child,0)!=XHCI_TEST_OK) { return; }
+    struct usb_hub *parents[]={&hub,&nested};
+    for (unsigned level=0;level<2;++level) {
+        struct usb_hub *parent=parents[level];
+        if (!parent->root) { break; }
+        for (unsigned child=1;child<=parent->descriptor.ports;++child) {
+            unsigned route=parent->route ? parent->route|(child<<4) : child;
+            if (route==disk.info.hub_route || route==nested.route ||
+                (other->hub_port==route && other->port==hub.root)) { continue; }
+            unsigned mask=1u<<child,status=hub_status(t,parent,child);
+            if (status==UINT32_MAX) { return; }
+            if (!(status&1) || (status&(1u<<16))) {
+                hid->seen_hub[level]&=~mask;
+                if (route==hid->hub_port && hid->port==hub.root) { hid_detach(hid); }
+                if ((status&(1u<<16)) && hub_request(t,parent,0x23,1,16,child,0)!=XHCI_TEST_OK) { return; }
             }
-        }
-        if ((status&1) && !hid->slot && !(hid->seen_hub&mask) && !disk.hid_blocked) {
-            hid->seen_hub|=mask;
-            unsigned speed=hub_reset(t,child);
-            if (speed && hid_attach(hid,hub.root,child,speed)) { break; }
+            if ((status&1) && !hid->slot && !(hid->seen_hub[level]&mask) && !disk.hid_blocked) {
+                hid->seen_hub[level]|=mask;
+                unsigned speed=hub_reset(t,parent,child);
+                if (speed && hid_attach(hid,hub.root,route,speed)) { return; }
+            }
         }
     }
 }
@@ -1208,7 +1255,7 @@ static void hid_submit(struct session *t,struct hid_endpoint *hid,bool room)
 {
     if (hid->failed) {
         hid_detach(hid);
-        hid->seen=hid->seen_hub=0;hid->next_scan=0;
+        hid->seen=hid->seen_hub[0]=hid->seen_hub[1]=0;hid->next_scan=0;
     }
     if (!hid->slot || hid->expected || !room || disk.hid_blocked) { return; }
     reserve_ring(t,hid->ring,hid->ring_dma,&hid->index,&hid->cycle,&hid->wraps,1,XHCI_KEY_TRBS);

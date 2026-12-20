@@ -197,6 +197,14 @@ static void descriptor_tests(void)
     assert(key.interface==0 && key.endpoint==0x81 && key.packet==8 && key.interval==10);
     assert(!usb_find_boot_keyboard(keyboard,sizeof(keyboard)-1,&key) && key.endpoint==0x81);
     assert(!usb_find_boot_keyboard(config,32,&key));
+    unsigned char composite[32+sizeof(keyboard)-9];
+    memcpy(composite,config,32);memcpy(composite+32,keyboard+9,sizeof(keyboard)-9);
+    composite[2]=sizeof(composite);composite[4]=2;
+    composite[34]=1;composite[52]=0x83;
+    assert(usb_parse_configuration(composite,sizeof(composite),&info) && info.interfaces==2 && info.mass_storage);
+    assert(usb_find_boot_keyboard(composite,sizeof(composite),&key) && key.interface==1 && key.endpoint==0x83);
+    composite[52]=0x81;
+    assert(!usb_parse_configuration(composite,sizeof(composite),&info));
     unsigned char mouse[sizeof(keyboard)];
     memcpy(mouse,keyboard,sizeof(mouse));
     mouse[16]=2;mouse[31]=4;

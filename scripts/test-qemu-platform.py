@@ -130,7 +130,12 @@ def pci(isolate):
                  "-device", "virtio-gpu-pci,bus=other", "-netdev", "user,id=lan",
                  "-device", "virtio-net-pci,netdev=lan"]
         if isolate:
+            peer = Path(directory) / "peer.raw"
+            shutil.copyfile(disk, peer)
             extra.extend(("-machine", "iommu=smmuv3",
+                          "-device", "pcie-root-port,id=peer_port,chassis=4",
+                          "-drive", f"file={peer},if=none,id=peer,format=raw",
+                          "-device", "nvme,serial=peer,drive=peer,bus=peer_port",
                           "-device", "virtio-rng-pci,disable-legacy=on,iommu_platform=on"))
         with session(KERNEL, extra) as guest:
             timer(guest)
@@ -143,6 +148,7 @@ def pci(isolate):
             if isolate:
                 guest.check("smmu on", "SMMUv3 Stage-1 enabled")
                 guest.check("nvmetest smmu", "PASS: mapped NVMe DMA worked")
+                guest.check("nvmetest smmu-pair", "PASS: NVMe peer DMA survived requester revoke and reattach")
                 guest.check("rngpcitest", "PASS: PCI VirtIO RNG DMA and cleanup")
                 guest.check("smmu info", "domains=0")
                 print("PASS: PCI DMA isolation blocked an unmapped write and released the domain.")
@@ -181,6 +187,65 @@ def rpc(stream, command, arguments=None):
             return reply["return"]
 
 
+def usb_hubs(image):
+    if not image:
+        raise ValueError("--root-image is required for usb-hubs")
+    with socket.socket() as port:
+        port.bind(("127.0.0.1",0))
+        qmp_port=port.getsockname()[1]
+    devices=["-device","qemu-xhci,id=xhci,p3=0",
+             "-device","usb-hub,bus=xhci.0,port=1,id=hub",
+             "-device","usb-hub,bus=xhci.0,port=1.1,id=nested",
+             "-drive",f"file={image},if=none,format=raw,readonly=on,id=usb",
+             "-device","usb-storage,bus=xhci.0,port=1.1.1,drive=usb",
+             "-device","usb-kbd,bus=xhci.0,port=1.1.2,id=keys",
+             "-device","usb-mouse,bus=xhci.0,port=1.2,id=mouse",
+             "-qmp",f"tcp:127.0.0.1:{qmp_port},server=on,wait=off"]
+    with (session(KERNEL,devices) as guest,socket.create_connection(("127.0.0.1",qmp_port),5) as qmp,
+          qmp.makefile("rwb") as stream):
+        assert "QMP" in json.loads(stream.readline())
+        rpc(stream,"qmp_capabilities")
+        timer(guest)
+        guest.send("storageinit")
+        guest.wait("USB hub ready root=1 storage child=1.1",40)
+        guest.wait("/boot: FAT32 read-only")
+        guest.check("usbkbd auto","USB keyboard console=")
+        guest.check("usbmouse auto","USB mouse=")
+
+        def wait_port(command, prefix, marker):
+            deadline=time.monotonic()+8
+            while time.monotonic()<deadline:
+                row=guest.check(command,prefix,5)
+                if marker in row:
+                    return
+                time.sleep(0.25)
+            raise RuntimeError(f"{command} did not reach {marker!r}: {row}")
+
+        wait_port("usbkbd","USB keyboard console=","port=1.1.2")
+        wait_port("usbmouse","USB mouse=","port=1.2")
+        guest.send("usbcheck")
+        guest.wait("300 descriptor/No-op pairs")
+        rpc(stream,"device_del",{"id":"keys"})
+        guest.wait("sector zero unchanged",40)
+        wait_port("usbkbd","USB keyboard console=","waiting")
+        wait_port("usbmouse","USB mouse=","port=1.2")
+        rpc(stream,"device_add",{"driver":"usb-kbd","bus":"xhci.0","port":"1.1.2","id":"keys"})
+        wait_port("usbkbd","USB keyboard console=","port=1.1.2")
+        guest.check("storageinfo","USB BOT: ready")
+        print("PASS: two USB2 hub tiers, storage and pointer continuity during keyboard removal, and keyboard reattach.")
+
+
+def usb_irqs():
+    cases=(("irq","INTx","msi=off,msix=off"),("msi","MSI","msi=on,msix=off"),
+           ("msix","MSI-X","msi=off,msix=on"))
+    for command,name,options in cases:
+        with session(KERNEL,["-device",f"qemu-xhci,addr=0x3,{options}"]) as guest:
+            timer(guest)
+            guest.check("smpstart","Secondary CPUs online=3")
+            guest.check("smpirq on","Secondary SGI routes ready")
+            print(guest.check(f"usbtest {command} 0x2",f"PASS: xHCI worker acknowledged four {name} events;"))
+
+
 def virtio():
     with socket.socket() as port:
         port.bind(("127.0.0.1", 0))
@@ -210,10 +275,11 @@ def virtio():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root-image", type=Path, help="AArch64 read-only root disk for the EFI check")
+    parser.add_argument("--root-image", type=Path, help="AArch64 read-only root disk for EFI and USB tests")
     parser.add_argument("checks", nargs="*", metavar="CHECK")
     args = parser.parse_args()
     checks = {"uefi": lambda: uefi(args.root_image), "uefi-pc": uefi_pc,
+              "usb-hubs": lambda: usb_hubs(args.root_image), "usb-irqs": usb_irqs,
               "pci": lambda: pci(False), "smmu": lambda: pci(True), "virtio": virtio}
     selected = args.checks or ("uefi", "pci", "smmu", "virtio")
     for name in selected:

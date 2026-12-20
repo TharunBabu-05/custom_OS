@@ -29,6 +29,8 @@ struct xhci_test_memory {
     _Alignas(64) volatile unsigned char mouse_output[2048];
     _Alignas(64) struct xhci_trb hub_control[XHCI_KEY_TRBS],hub_status[XHCI_KEY_TRBS];
     _Alignas(64) volatile unsigned char hub_output[2048];
+    _Alignas(64) struct xhci_trb nested_control[XHCI_KEY_TRBS],nested_status[XHCI_KEY_TRBS];
+    _Alignas(64) volatile unsigned char nested_output[2048];
 };
 struct xhci_test_io {
     struct xhci_observer observer;
@@ -51,7 +53,8 @@ struct xhci_test_state {
 };
 struct usb_device_info {
     uint16_t vendor,product,usb_version,max_packet;
-    uint8_t device_class,configurations,configuration,port,hub_port,slot,speed,interface_number,bulk_in,bulk_out;
+    uint8_t device_class,configurations,configuration,port,hub_port,slot,speed,interface_number,bulk_in,bulk_out,interfaces;
+    uint8_t hub_route;
     uint16_t bulk_in_packet,bulk_out_packet;
     uint8_t bulk_in_burst,bulk_out_burst;
     bool identified,mass_storage,configured,uas_advertised;
@@ -66,7 +69,7 @@ static inline bool xhci_storage_candidate(const struct usb_port_snapshot *port)
 }
 /* One shot. Caller reserves memory for the entire boot, including failures. */
 enum xhci_test_result xhci_ring_test(const struct xhci_test_io *io,struct xhci_test_memory *memory,struct xhci_test_state *state);
-enum xhci_irq_mode { XHCI_IRQ_INTX,XHCI_IRQ_MSIX,XHCI_IRQ_DRAIN };
+enum xhci_irq_mode { XHCI_IRQ_INTX,XHCI_IRQ_MSIX,XHCI_IRQ_DRAIN,XHCI_IRQ_MSI };
 struct xhci_irq_probe {
     struct xhci_test_io io;
     uint32_t status,iman;

@@ -35,7 +35,7 @@ bool xhci_irq_prepare(struct xhci_irq_probe *probe,const struct xhci_test_io *io
 {
     struct xhci_snapshot snapshot;
     uint32_t rt,iman;
-    if (!probe || !io || !wait || (unsigned)mode>XHCI_IRQ_DRAIN || xhci_observe(&io->observer,&snapshot)!=USB_PROBE_OK ||
+    if (!probe || !io || !wait || (unsigned)mode>XHCI_IRQ_MSI || xhci_observe(&io->observer,&snapshot)!=USB_PROBE_OK ||
         (snapshot.command&(CMD_RUN|CMD_IRQ|2u)) || !(snapshot.status&STS_HALTED) ||
         (snapshot.status&STS_EVENT_IRQ) || !snapshot.interrupters || !rd(io,24,&rt)) { return false; }
     rt&=~31u;

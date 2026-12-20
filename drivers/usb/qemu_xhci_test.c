@@ -5,6 +5,7 @@
 #include "dt_property.h"
 #include "irq.h"
 #include "mmu.h"
+#include "pci_ecam.h"
 #include "resources.h"
 #include "smp.h"
 static struct xhci_test_memory memory;
@@ -171,7 +172,9 @@ static bool run(uintptr_t dtb,bool enumerate,struct block_device *storage,const 
     rd((void *)pci,0x10,&bar); rd((void *)pci,0x14,&high); rd((void *)pci,4,&command);
     if ((bar&15)!=4) { console_write("QEMU xHCI BAR is not supported 64-bit memory.\n"); return false; }
     unsigned intid=0;
-    bool use_msix=mode!=XHCI_IRQ_INTX,drain=mode==XHCI_IRQ_DRAIN;
+    bool use_msi=mode==XHCI_IRQ_MSI,drain=mode==XHCI_IRQ_DRAIN;
+    bool use_msix=mode==XHCI_IRQ_MSIX || drain,message=use_msi || use_msix;
+    struct pci_msi msi;
     struct xhci_msix msix={0};
     if (affinity) {
         if (!irq_capabilities((void *)pci,command,&msix)) {
@@ -179,12 +182,21 @@ static bool run(uintptr_t dtb,bool enumerate,struct block_device *storage,const 
         }
         if (use_msix) {
             if (msix_available((void *)pci,&msix,(const void *)dtb)) { intid=GICV2M_FIRST_INTID; }
+        } else if (use_msi) {
+            uint32_t typer;
+            if (pci_msi_prepare(pci,&msi) && gic_virt_msi_frame((const void *)dtb,0x200000) &&
+                rd((void *)GIC_VIRT_MSI_FRAME,GICV2M_TYPER,&typer) &&
+                typer==((GICV2M_FIRST_INTID<<16)|GICV2M_COUNT)) { intid=GICV2M_FIRST_INTID; }
         } else {
             uint32_t pin;
             rd((void *)pci,0x3c,&pin);
             intid=gic_virt_pci_irq((const void *)dtb,0x200000,slot,(pin>>8)&255);
         }
-        if (!intid) { console_write(use_msix ? "QEMU xHCI MSI-X route unverified.\n" : "QEMU xHCI INTx route unverified.\n");return false; }
+        if (!intid) {
+            console_write(use_msix ? "QEMU xHCI MSI-X route unverified.\n" :
+                          use_msi ? "QEMU xHCI MSI route unverified.\n" : "QEMU xHCI INTx route unverified.\n");
+            return false;
+        }
     }
     enum { DMA_PAGES=(sizeof(memory)+PAGE_SIZE-1)/PAGE_SIZE };
     uint64_t physical=0;
@@ -208,7 +220,7 @@ static bool run(uintptr_t dtb,bool enumerate,struct block_device *storage,const 
     wr((void *)pci,4,command&0xffffu&~6u);
     wr((void *)pci,0x10,XHCI_BAR|4u); wr((void *)pci,0x14,0);
     uint32_t enabled=(command&0xffffu)|6u;
-    if (use_msix) { enabled|=PCI_INTX_DISABLE; }
+    if (message) { enabled|=PCI_INTX_DISABLE; }
     else if (affinity) { enabled&=~PCI_INTX_DISABLE; }
     wr((void *)pci,4,enabled);
     console_write("QEMU qemu-xhci BAR0=0x10000000; command/event DMA test.\n");
@@ -220,14 +232,16 @@ static bool run(uintptr_t dtb,bool enumerate,struct block_device *storage,const 
     if (affinity) {
         routed=pci_matches((void *)pci,XHCI_BAR|4u,0,enabled) && xhci_irq_prepare(&irq_probe,&io,mode,wait_irq,&irq_route) &&
             (!use_msix || msix_save(&msix)) &&
-            irq_worker_open(&irq_route,use_msix ? "xhci-msix-test" : "xhci-intx-test",
-                            intid,affinity,use_msix,xhci_irq_ack,&irq_probe);
+            irq_worker_open(&irq_route,use_msix ? "xhci-msix-test" : use_msi ? "xhci-msi-test" : "xhci-intx-test",
+                            intid,affinity,message,xhci_irq_ack,&irq_probe);
         if (routed) {
             bool configured=!use_msix || msix_enable((void *)pci,&msix);
+            if (use_msi) { configured=pci_msi_enable(&msi,GIC_VIRT_MSI_FRAME+GICV2M_DOORBELL,(uint16_t)intid); }
             r=configured ? xhci_ring_irq_test(&irq_probe,workspace,&state) : XHCI_TEST_IRQ;
             unsigned worker=irq_route.worker;
             bool quiet=!state.attempted || state.halted;
             if (use_msix && quiet) { quiet=msix_restore((void *)pci,&msix); }
+            if (use_msi && quiet) { quiet=pci_msi_restore(&msi); }
             route_clean=irq_worker_close(&irq_route,quiet);
             deliveries=smp_spi_read(worker);
         } else {
@@ -251,7 +265,8 @@ static bool run(uintptr_t dtb,bool enumerate,struct block_device *storage,const 
                 "FAIL: QEMU xHCI worker IRQ setup or restoration.\n");
             return false;
         }
-        console_write(use_msix ? "QEMU xHCI MSI-X cpu=" : "QEMU xHCI INTx cpu=");console_write(affinity);
+        console_write(use_msix ? "QEMU xHCI MSI-X cpu=" : use_msi ? "QEMU xHCI MSI cpu=" : "QEMU xHCI INTx cpu=");
+        console_write(affinity);
         console_write(" intid=");console_u64(intid);
         console_write(" received=");console_u64(deliveries.received);
         console_write(" errors=");console_u64(deliveries.errors);console_write("\n");
@@ -269,6 +284,7 @@ static bool run(uintptr_t dtb,bool enumerate,struct block_device *storage,const 
             }
             xhci_test_report(r,&state);
             console_write(use_msix ? "PASS: xHCI worker acknowledged four MSI-X events; vector, route, PCI config and DMA restored.\n" :
+                          use_msi ? "PASS: xHCI worker acknowledged four MSI events; route, PCI config and DMA restored.\n" :
                           "PASS: xHCI worker acknowledged four INTx events; route, PCI config and DMA restored.\n");
             return true;
         }

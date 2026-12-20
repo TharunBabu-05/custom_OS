@@ -156,7 +156,8 @@ bool usb_command(const char *line)
         return true;
     }
     if (same(line,"usbtest")) { platform_usb_test(firmware_dtb,console_base); return true; }
-    const char *const irq_modes[]={ [XHCI_IRQ_INTX]="usbtest irq",[XHCI_IRQ_MSIX]="usbtest msix",[XHCI_IRQ_DRAIN]="usbtest drain" };
+    const char *const irq_modes[]={ [XHCI_IRQ_INTX]="usbtest irq",[XHCI_IRQ_MSIX]="usbtest msix",
+                                  [XHCI_IRQ_DRAIN]="usbtest drain",[XHCI_IRQ_MSI]="usbtest msi" };
     for (unsigned mode=0;mode<sizeof(irq_modes)/sizeof(*irq_modes);++mode) {
         const char *command=irq_modes[mode],*affinity=line;
         while (*command && *command==*affinity) { ++command;++affinity; }

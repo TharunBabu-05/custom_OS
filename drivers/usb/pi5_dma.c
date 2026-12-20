@@ -1,5 +1,6 @@
 #include "xhci_test.h"
 #include "dt_property.h"
+#include "dma_mapping.h"
 static uint32_t be32(const unsigned char *p)
 { return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3]; }
 static uint64_t be64(const unsigned char *p) { return (uint64_t)be32(p)<<32|be32(p+4); }
@@ -43,10 +44,7 @@ bool pi5_dma_window_read(const struct xhci_observer *io,struct pi5_dma_window *o
 }
 bool pi5_dma_address(const struct pi5_dma_window *w,uint64_t physical,size_t length,uint64_t *bus)
 {
-    if (!w || !bus || !length || physical<w->cpu || physical-w->cpu>=w->size ||
-        length>w->size-(physical-w->cpu) || physical-w->cpu>UINT64_MAX-w->bus) { return false; }
-    uint64_t mapped=w->bus+(physical-w->cpu);
-    if (length-1>UINT64_MAX-mapped) { return false; }
-    *bus=mapped;
-    return true;
+    if (!w) { return false; }
+    const struct dma_window window={w->cpu,w->bus,w->size};
+    return dma_bus_address(&window,physical,length,UINT64_MAX,1,bus);
 }

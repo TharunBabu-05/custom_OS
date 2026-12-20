@@ -170,7 +170,7 @@ try {
             'drivers/display/desktop_clipboard.c','lib/image_decode.c','lib/ui.c','lib/vector_path.c')
         $sources+=@('drivers/platform/pi5_health.c','drivers/platform/pi5_mailbox.c','kernel/core/platform_health_commands.c')
         $sources+=@('kernel/core/dt_resources.c','kernel/core/device_inventory.c')
-        $sources+=@('kernel/core/resources.c','kernel/core/resource_report.c')
+        $sources+=@('kernel/core/resources.c','kernel/core/resource_report.c','kernel/core/device_binding.c','drivers/platform/dma_mapping.c')
         $sources+=@('kernel/core/rp1_commands.c','kernel/core/rp1_dma_command.c','kernel/core/pcie_commands.c')
         $sources+=@('drivers/gpio/pl061.c','drivers/gpio/rp1_bus.c','drivers/reset/watchdog.c','drivers/uart/bt_hci.c','drivers/storage/nvme_core.c')
         if ($Target -eq 'rpi5') { $sources+=@('drivers/platform/rp1_probe.c','drivers/platform/rp1_dma_test.c','drivers/platform/rp1_msix.c','drivers/platform/rp1_eth.c','drivers/platform/rp1_eth_loop.c','network/ethernet_ipv4.c','network/ipv6.c','network/link_udp.c','network/dhcp6.c','drivers/platform/pi5_pcie.c') }

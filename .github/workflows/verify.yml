@@ -361,7 +361,7 @@ jobs:
           & scripts/test-shell-qemu.ps1 -Image $image -GeneralMappings
           & scripts/test-shell-qemu.ps1 -Image $image -WorkerBootReads
           & scripts/test-concurrency-model.ps1 -HostCompiler $env:OUROS_HOST_CC
-          python scripts/test-qemu-platform.py pci
+          python scripts/test-qemu-platform.py pci smmu usb-irqs usb-hubs --root-image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-shell-qemu.ps1 -Image $image -FpSimd
           & scripts/test-shell-qemu.ps1 -Image $image -Asids

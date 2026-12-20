@@ -27,6 +27,8 @@ bool usb_parse_configuration(const unsigned char *p,size_t n,struct usb_device_i
     uint16_t in_packet=0,out_packet=0;
     bool super=out->speed==4;
     bool candidate=false,have_interface=false; unsigned endpoint_count=0,expected=0;
+    bool active=false;
+    uint32_t endpoints=0,active_endpoints=0;
     unsigned char interfaces[32]={0}; unsigned interface_count=0;
     for (size_t at=9;at<n;) {
         if (n-at<2 || p[at]<2 || p[at]>n-at) { return false; }
@@ -35,7 +37,9 @@ bool usb_parse_configuration(const unsigned char *p,size_t n,struct usb_device_i
             if (size<9 || (have_interface && endpoint_count!=expected)) { return false; }
             if (candidate) { save_interface(&parsed,interface,in,epout,in_packet,out_packet,in_burst,out_burst); }
             have_interface=true;
-            if (!p[at+3]) {
+            active=!p[at+3];
+            endpoints=0;
+            if (active) {
                 unsigned number=p[at+2];
                 if (interfaces[number/8]&(1u<<(number%8))) { return false; }
                 interfaces[number/8]|=(unsigned char)(1u<<(number%8)); ++interface_count;
@@ -45,6 +49,11 @@ bool usb_parse_configuration(const unsigned char *p,size_t n,struct usb_device_i
             interface=p[at+2]; in=0; epout=0; in_burst=out_burst=0; endpoint_count=0; expected=p[at+4];
         } else if (type==5) {
             if (!have_interface || size<7 || ++endpoint_count>expected || !((p[at+2])&15) || (p[at+2]&0x70)) { return false; }
+            unsigned bit=(p[at+2]&15)+((p[at+2]&0x80) ? 16 : 0);
+            uint32_t mask=1u<<bit;
+            if ((endpoints&mask) || (active && (active_endpoints&mask))) { return false; }
+            endpoints|=mask;
+            if (active) { active_endpoints|=mask; }
             if (candidate && (p[at+3]&3)==2) {
                 uint16_t packet=le16(p+at+4);
                 uint8_t burst=0;
@@ -62,6 +71,7 @@ bool usb_parse_configuration(const unsigned char *p,size_t n,struct usb_device_i
     }
     if (!have_interface || endpoint_count!=expected || interface_count!=p[4]) { return false; }
     if (candidate) { save_interface(&parsed,interface,in,epout,in_packet,out_packet,in_burst,out_burst); }
+    parsed.interfaces=(uint8_t)interface_count;
     *out=parsed; return true;
 }
 
