@@ -40,9 +40,24 @@ static void collect_cpu(const char *path,const struct dt_node *node,void *contex
     for (unsigned i=0;i<state->cpus.count;++i) {
         if (state->cpus.cpu[i].affinity==affinity) { state->valid=false; return; }
     }
-    state->cpus.cpu[state->cpus.count++]=(struct arm_cpu){
-        affinity,enabled==DT_ENABLED,literal(node,"enable-method","psci")
-    };
+    struct arm_cpu *result=&state->cpus.cpu[state->cpus.count++];
+    *result=(struct arm_cpu){.affinity=affinity,.enabled=enabled==DT_ENABLED,
+        .psci=literal(node,"enable-method","psci")};
+    const unsigned char *value;
+    uint32_t size;
+    if (dt_node_property(node,"capacity-dmips-mhz",&value,&size)==DT_FOUND && size==4) {
+        result->capacity=dt_cell(value);
+    }
+    if (dt_node_property(node,"clock-frequency",&value,&size)==DT_FOUND && size==4) {
+        result->clock_hz=dt_cell(value);
+    }
+    if (dt_node_property(node,"compatible",&value,&size)==DT_FOUND) {
+        unsigned n=0;
+        while (n<size && n<sizeof(result->model)-1 && value[n]) { ++n; }
+        if (n<size && !value[n]) {
+            for (unsigned i=0;i<n;++i) { result->model[i]=(char)value[i]; }
+        }
+    }
 }
 
 bool arm_topology_read(const void *dtb,size_t bytes,struct arm_topology *out)

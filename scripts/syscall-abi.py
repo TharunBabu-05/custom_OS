@@ -21,8 +21,8 @@ def load_table(path):
             raise ValueError(f"Invalid ABI entry {kind} {name}")
         kinds[kind].append((name, int(number)))
         seen.add(name)
-    if [number for _, number in kinds["syscall"]] != list(range(142)):
-        raise ValueError("ABI v1 requires syscall IDs 0 through 141")
+    if [number for _, number in kinds["syscall"]] != list(range(143)):
+        raise ValueError("ABI v1 requires syscall IDs 0 through 142")
     return kinds
 
 

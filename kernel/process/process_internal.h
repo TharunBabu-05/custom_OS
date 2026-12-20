@@ -205,9 +205,10 @@ struct process {
     struct user_heap heap;
     struct uos_memory_pressure pressure;
     struct exception_frame context;
+    unsigned char image_sha256[32];
     uint64_t sp,stack_low,stack_top,thread_pointer,thread_stack,owner,calls,dispatches,esr,far,pc;
     uint64_t user_ticks,ready_ticks,user_tick_remainder,ready_tick_remainder,symbol_bias;
-    unsigned slot,last_cpu,page_charge,page_limit;
+    unsigned slot,last_cpu,page_charge,page_limit,descriptor_limit;
     unsigned quantum_ticks,slice_left,permissions,affinity,cpuset,boost,inherited,visited;
     struct edf_task edf;
     uint64_t edf_rejoin;
@@ -306,6 +307,7 @@ struct supervised_service {
     uint64_t roll_owner,roll_deadline;
     unsigned roll_port,roll_state;
     unsigned retries_left,retry_limit,permissions,uid,gid,page_limit,bind_port;
+    unsigned cpu_quota_ms,cpu_period_ms,descriptors;
     struct tcp_binding binding;
     char sandbox_root[96];
     uint8_t sandbox_peer[4],sandbox_interface;
@@ -517,6 +519,8 @@ void proc_group_account(struct resource_group *group,uint64_t begin,uint64_t end
 void proc_inherit_group(struct process *child,const struct process *parent);
 
 void proc_drop_group(struct resource_group *group);
+unsigned proc_descriptor_room(const struct process *p);
+unsigned proc_descriptor_count(const struct process *p);
 
 void proc_enqueue_ready(struct process *p);
 

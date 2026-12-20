@@ -13,6 +13,8 @@ enum { ARM_CPU_LIMIT=16 };
 struct arm_cpu {
     uint64_t affinity;
     bool enabled,psci;
+    uint32_t capacity,clock_hz;
+    char model[48];
 };
 
 struct arm_topology {

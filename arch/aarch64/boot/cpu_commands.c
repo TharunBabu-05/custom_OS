@@ -37,6 +37,10 @@ static void topology(const void *dtb,bool query)
                           state==2 ? " psci=pending" : " psci=unavailable");
         }
         console_write("\n");
+        console_write("CPU topology v1 affinity=");console_hex(cpu->affinity);
+        console_write(" model=");console_write(cpu->model[0] ? cpu->model : "unknown");
+        console_write(" capacity=");console_u64(cpu->capacity);
+        console_write(" clock_hz=");console_u64(cpu->clock_hz);console_write("\n");
     }
 }
 

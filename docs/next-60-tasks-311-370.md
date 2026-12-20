@@ -94,6 +94,14 @@ See [storage portability](storage-portability.md) for commands and per-platform 
 | 334 | Implement a portable userspace fault and core-dump ABI. | Generate inspectable crash reports from the three architectures with correct register state, fault address, and module build IDs. Verify policy controls dump access and private memory exposure. |
 | 335 | Qualify common file-backed mapping and synchronization behavior. | Run the same shared mapping, flush, futex, and process-exit suite on AArch64, RV64, and x86_64. Declare capability gaps explicitly and require the agreed base behavior in the target matrix. |
 
+The Windows QEMU storage group runs `scripts/test-runtime-portability.py` and publishes per-target UART logs.
+
+- **331** `memzones` reports physical RAM, reserved and managed pages, free pages, and pages cached in per-CPU magazines. DMA32 is below 4 GiB. The high zone spans the remaining addresses supported by the allocator. The QEMU matrix covers 48 MiB, 256 MiB, and 5 GiB and checks aligned allocation and release in each populated zone. Physical pressure and reclaim qualification is pending.
+- **332** AArch64 `cpulist` reports firmware CPU IDs and any advertised frequency and capacity. RV64 uses the device tree's timebase when it is representable in the current timer conversions. The AArch64 test covers one, two, and four CPUs and secondary CPU start, interrupt routing, and stop. Capacity-aware placement, mixed-core measurements, and cross-port affinity and migration qualification remain open.
+- **333** On AArch64, `svc start -n NAME -L PAGES FDS CPU_MS PERIOD_MS PATH` adds a page charge ceiling, a combined file and numbered descriptor budget, and periodic CPU throttling. Services run one process. `svc status NAME` reports configured limits, charged pages, open descriptors, and live CPU usage. Legacy transport handles and system-wide accounting across architectures are pending.
+- **334** A parent can call `uos_child_core` before reaping a faulted child. The record contains general registers, instruction and stack pointers, fault status and address where available, and the main executable's SHA-256. The QEMU check compares the digest with the disk fixture and exercises access before and after reaping. Linked-module build IDs and portable persistent core files remain open.
+- **335** All three targets exercise a private read-only file mapping, `msync`, PI futex lock/unlock, and process cleanup. RV64 and x86_64 currently map file snapshots of up to 64 KiB and check shared anonymous mappings across fork. AArch64's writable shared file mappings use its existing writeback tests. Writable shared file mappings and durable `msync` on RV64 and x86_64 remain open.
+
 ## 336–340 · Networking across platforms
 
 | ID | Implementation task | Acceptance |

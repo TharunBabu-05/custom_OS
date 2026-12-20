@@ -149,9 +149,10 @@ enum uos_syscall {
     UOS_SYS_SENDFILE=138,
     UOS_SYS_IORING_SETUP=139,
     UOS_SYS_IORING_ENTER=140,
-    UOS_SYS_RELEASE=141
+    UOS_SYS_RELEASE=141,
+    UOS_SYS_CHILD_CORE=142
 };
-#define UOS_SYS_LAST UOS_SYS_RELEASE
+#define UOS_SYS_LAST UOS_SYS_CHILD_CORE
 /* abi-v1:syscalls:end */
 enum { UOS_IORING_ENTRIES=16 };
 enum { UOS_IO_PREAD=1,UOS_IO_PWRITE,UOS_IO_RECV,UOS_IO_SEND,UOS_IO_SENDFILE,UOS_IO_SPLICE };
@@ -510,6 +511,18 @@ struct uos_fault_info {
     uint32_t reason,code,signal,flags;
 };
 _Static_assert(sizeof(struct uos_fault_info)==48,"process stop ABI size");
+/* Register-only user core. Architecture uses the ELF machine ID. The
+ * x86_64 order is r15..r8, rbp, rdi, rsi, rdx, rcx, rbx, rax.
+ * AArch64 and RV64 use architectural x-register order. In fault.esr,
+ * AArch64 stores ESR_EL1, RV64 stores scause, and x86_64 stores the CPU error code. */
+enum { UOS_CORE_VERSION=1,UOS_CORE_X86_64=62,UOS_CORE_AARCH64=183,UOS_CORE_RISCV64=243 };
+struct uos_child_core {
+    uint32_t version,architecture,register_count,reserved;
+    struct uos_fault_info fault;
+    uint64_t stack_pointer,status,registers[32];
+    unsigned char image_sha256[32];
+};
+_Static_assert(sizeof(struct uos_child_core)==368,"user core ABI size");
 enum { UOS_VM_MAX_PAGES=32,UOS_VM_MAX_REGIONS=4 };
 enum { UOS_VM_FILE_BACKED=1,UOS_VM_SHARED=2,UOS_VM_PEER=4,UOS_VM_DEMAND=8 };
 enum { UOS_MAP_PRIVATE=1,UOS_MAP_SHARED=2,UOS_MAP_ANON=4,UOS_MAP_NUMBERED=8,UOS_MAP_HUGETLB=16,UOS_MAP_JIT=32 };

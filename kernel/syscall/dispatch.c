@@ -94,6 +94,7 @@ int64_t syscall_result(struct process *p,struct exception_frame *f)
     case UOS_SYS_CHILD_POLL:
     case UOS_SYS_CHILD_CANCEL:
     case UOS_SYS_CHILD_FAULT:
+    case UOS_SYS_CHILD_CORE:
     case UOS_SYS_SCHED_GET:
     case UOS_SYS_SCHED_SET:
     case UOS_SYS_SCHED_CONTROL:

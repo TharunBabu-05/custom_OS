@@ -86,6 +86,19 @@ void memory_print_info(void)
 }
 bool memory_boot_map(struct memory_map *out)
 { if (!out || !map_valid || !pages_stats().ready) { return false; }*out=boot_map;return true; }
+void memory_print_zones(void)
+{
+    for (unsigned i=0;i<PAGE_ZONE_COUNT;++i) {
+        struct page_zone_info info;
+        if (!page_zone_info((enum page_zone)i,&info)) { console_write("Memory zones unavailable.\n");return; }
+        console_write("Memory zone v1 ");console_write(i==PAGE_ZONE_DMA32 ? "dma32" : "high");
+        console_write(" ram_pages=");console_u64(info.ram_pages);
+        console_write(" reserved_pages=");console_u64(info.reserved_pages);
+        console_write(" managed_pages=");console_u64(info.managed_pages);
+        console_write(" free_pages=");console_u64(info.free_pages);
+        console_write(" magazine_pages=");console_u64(info.cached_pages);console_write("\n");
+    }
+}
 void memory_print_map(void)
 {
     if (!map_valid) { memory_print_info(); return; }

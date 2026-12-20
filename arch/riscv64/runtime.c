@@ -11,6 +11,7 @@
 #include "ourfs_v7.h"
 #include "persist.h"
 #include "record_locks.h"
+#include "sha256.h"
 #include "tcp.h"
 #include "udp.h"
 #include "user_abi.h"
@@ -35,7 +36,7 @@ struct rv_region {
     uint64_t base;
     uint32_t pages;
     uint8_t rights;
-    bool used,jit,shared;
+    bool used,jit,shared,file;
 };
 struct file {
     struct fat32_entry entry;
@@ -69,6 +70,8 @@ struct app {
     uint64_t tcp_fds[UOS_NUMBERED_FD_MAX-RV_TCP_FD_FIRST];
     uint64_t entry,child,deadline,record_until;
     struct app_args args;
+    unsigned char image_sha256[32];
+    struct uos_child_core fault,child_fault;
     struct file files[HANDLES];
     int cwd,status,child_status;
     char data_cwd[RAMFS_PATH_MAX];
@@ -643,6 +646,8 @@ static bool load(struct app *app,const struct app_args *args)
         for (unsigned i=0;i<link->count;++i) { seal_elf(app,&link->libraries[i],cache); }
         app->entry=exe->plan.entry;
         app->args=*args;
+        struct sha256 hash;
+        sha256_init(&hash);sha256_update(&hash,exe->image,exe->bytes);sha256_final(&hash,app->image_sha256);
     }
     for (unsigned i=0;i<link->count;++i) {
         if (!kfree(link->libraries[i].image)) { rv_fail("RV64 library staging release"); }
@@ -964,6 +969,7 @@ static int64_t spawn(struct app *p,uint64_t args_va,uint64_t seconds,uint64_t io
         int64_t result=pipe_chain(p,&args,1,seconds,&paths,(flags&UOS_SPAWN_STDOUT_APPEND)!=0);
         if (result<0) { return result; }
         p->child_status=(int)result;p->child=next_pid++;
+        p->child_fault=(struct uos_child_core){0};
         return (int64_t)p->child;
     }
     struct app *child=p+1;
@@ -973,6 +979,7 @@ static int64_t spawn(struct app *p,uint64_t args_va,uint64_t seconds,uint64_t io
     uint64_t deadline=rv_time()+seconds*timer_frequency();
     run_foreground(child,deadline<p->deadline ? deadline : p->deadline,NULL,false);
     p->child_status=child->status;p->child=next_pid++;
+    p->child_fault=child->fault;
     release(child);
     return (int64_t)p->child;
 }
@@ -1001,6 +1008,7 @@ static int64_t fork_app(struct app *p,uint64_t *regs)
     child->fpu=p->fpu;
     memcpy(child->regions,p->regions,sizeof(child->regions));
     child->args=p->args;child->cwd=p->cwd;
+    memcpy(child->image_sha256,p->image_sha256,sizeof(child->image_sha256));
     memcpy(child->data_cwd,p->data_cwd,sizeof(child->data_cwd));
     for (unsigned i=0;i<HANDLES;++i) {
         if (!p->files[i].live) { continue; }
@@ -1019,7 +1027,7 @@ static int64_t fork_app(struct app *p,uint64_t *regs)
     child->entry=regs[RV_SEPC];
     run_foreground(child,p->deadline,copy,true);
     p->child=next_pid++;
-    if (child->finished) { p->child_status=child->status;release(child); }
+    if (child->finished) { p->child_status=child->status;p->child_fault=child->fault;release(child); }
     else { p->child_pending=true; }
     return (int64_t)p->child;
 }
@@ -1032,6 +1040,7 @@ static void resume_record_child(struct app *parent,bool wait)
     run_foreground(child,child->deadline,NULL,!wait);
     if (child->finished) {
         parent->child_status=child->status;
+        parent->child_fault=child->fault;
         release(child);
         parent->child_pending=false;
     }
@@ -1371,7 +1380,7 @@ static int64_t rv_vm_resize(struct app *app,uint64_t base,uint64_t new_pages)
 {
     if (!base || (base%RV_PAGE) || !new_pages || new_pages>16) { return UOS_ERROR; }
     struct rv_region *reg=rv_find_region(app,base,0);
-    if (!reg || reg->jit || (reg->rights&UOS_PROT_EXEC)) { return UOS_ERROR; }
+    if (!reg || reg->jit || reg->file || (reg->rights&UOS_PROT_EXEC)) { return UOS_ERROR; }
     if (new_pages==reg->pages) { return 0; }
     unsigned first=(unsigned)((reg->base-RV_USER_CODE)/RV_PAGE);
     if (new_pages<reg->pages) {
@@ -1410,6 +1419,7 @@ static int64_t rv_vm_protect(struct app *app,uint64_t base,uint64_t bytes,uint64
         }
     }
     if (!reg) { return prot==(UOS_READ|UOS_PROT_EXEC) ? UOS_EACCES : UOS_ERROR; }
+    if (reg->file && (prot&UOS_WRITE)) { return UOS_EACCES; }
     if (prot==(UOS_READ|UOS_PROT_EXEC)) {
         if (!reg->jit || reg->base!=base || reg->pages!=pages || reg->rights!=(UOS_READ|UOS_WRITE)) {
             return UOS_EACCES;
@@ -1482,6 +1492,34 @@ static unsigned numbered_file(struct app *p,uint64_t fd)
         if (p->files[i].live && p->files[i].numbered==fd) { return i+1; }
     }
     return 0;
+}
+
+static int64_t rv_vm_map_file(struct app *p,uint64_t base,uint64_t bytes,uint64_t prot,uint64_t flags,
+                              uint64_t handle,uint64_t offset)
+{
+    if (!bytes || bytes>16*RV_PAGE || offset%RV_PAGE || offset>UINT32_MAX ||
+        prot!=UOS_READ || (flags&~(uint64_t)UOS_MAP_NUMBERED)!=UOS_MAP_PRIVATE) { return UOS_ERROR; }
+    if (flags&UOS_MAP_NUMBERED) { handle=numbered_file(p,handle); }
+    if (!handle || handle>HANDLES || !p->files[handle-1].live) { return UOS_EBADF; }
+    struct file file=p->files[handle-1];
+    if (!(file.flags&UOS_READ)) { return UOS_EACCES; }
+    if (offset>=file.size || bytes>file.size-offset) { return UOS_ERROR; }
+    uint64_t length=(bytes+RV_PAGE-1)&~(uint64_t)(RV_PAGE-1);
+    file.offset=(size_t)offset;
+    int64_t address=rv_vm_map(p,base,length,UOS_READ,UOS_MAP_ANON|UOS_MAP_PRIVATE);
+    if (address<0) { return address; }
+    unsigned first=(unsigned)(((uint64_t)address-RV_USER_CODE)/RV_PAGE);
+    for (unsigned i=0;bytes;++i) {
+        size_t wanted=bytes<RV_PAGE ? (size_t)bytes : RV_PAGE;
+        int64_t got=file_read(&file,(void *)(uintptr_t)slot_pa(p,first+i),wanted);
+        if (got!=(int64_t)wanted) {
+            (void)rv_vm_unmap(p,(uint64_t)address,length,false);
+            return got<0 ? got : data_error(FS_IO);
+        }
+        bytes-=wanted;
+    }
+    rv_find_region(p,(uint64_t)address,0)->file=true;
+    return address;
 }
 
 static unsigned free_numbered_slot(struct app *p)
@@ -1891,7 +1929,14 @@ static int64_t syscall(struct app *p,uint64_t *regs)
     case UOS_SYS_RESIZE_PAGES:
         return rv_vm_resize(p,a,b);
     case UOS_SYS_MMAP:
-        return rv_vm_map(p,a,b,c,d);
+        return d&UOS_MAP_ANON ? rv_vm_map(p,a,b,c,d) : rv_vm_map_file(p,a,b,c,d,regs[14],regs[15]);
+    case UOS_SYS_MSYNC:
+        if (!b || a%RV_PAGE || b%RV_PAGE || b>UINT64_MAX-a) { return UOS_ERROR; }
+        for (unsigned i=0;i<RV_REGION_MAX;++i) {
+            const struct rv_region *r=&p->regions[i];
+            if (r->used && a>=r->base && a+b<=r->base+(uint64_t)r->pages*RV_PAGE) { return 0; }
+        }
+        return UOS_ENOENT;
     case UOS_SYS_MUNMAP:
         return rv_vm_unmap(p,a,b,false);
     case UOS_SYS_MPROTECT:
@@ -1907,6 +1952,22 @@ static int64_t syscall(struct app *p,uint64_t *regs)
         if (!a || a!=p->child) { return UOS_ERROR; }
         resume_record_child(p,true);
         p->child=0;return p->child_status;
+    case UOS_SYS_CHILD_FAULT:case UOS_SYS_CHILD_CORE: {
+        if (!a || a!=p->child) { return UOS_ECHILD; }
+        if (p->child_pending) { return UOS_EAGAIN; }
+        struct uos_child_core core=p->child_fault;
+        core.fault.pid=a;
+        if (call==UOS_SYS_CHILD_CORE) {
+            if (c!=sizeof(core) || d) { return UOS_ERROR; }
+            if (!core.version) { return UOS_ENOENT; }
+            return copy_to_user(p,b,&core,sizeof(core)) ? 0 : UOS_EFAULT;
+        }
+        if (!core.version) {
+            core.fault.code=(uint32_t)p->child_status;
+            core.fault.reason=p->child_status==124 ? UOS_STOP_TIMEOUT : UOS_STOP_EXIT;
+        }
+        return copy_to_user(p,b,&core.fault,sizeof(core.fault)) ? 0 : UOS_EFAULT;
+    }
     case UOS_SYS_CHILD_POLL: {
         if (!a || a!=p->child) { return UOS_ECHILD; }
         if (p->child_pending && rv_time()>=(p+1)->record_until) { resume_record_child(p,false); }
@@ -2077,6 +2138,8 @@ unsigned rv_runtime_trap(uint64_t *regs,uint64_t cause)
     unsigned hart=rv_hart();
     struct app *p=running[hart];
     bool timer=cause==(UINT64_C(1)<<63|5);
+    uint64_t fault_addr=0;
+    if (!timer && cause!=8) { __asm__ volatile("csrr %0,stval" : "=r"(fault_addr)); }
     if (!p->user_trapped) { p->user_trapped=rv_time(); }
     if (timer) { __atomic_fetch_or(&preempted_harts,1u<<hart,__ATOMIC_RELAXED); }
     if (hart!=owner_hart) {
@@ -2089,8 +2152,7 @@ unsigned rv_runtime_trap(uint64_t *regs,uint64_t cause)
         bool deferred=p->deferred;
         p->deferred=false;
         if (cause==15) {
-            uint64_t address;
-            __asm__ volatile("csrr %0,stval" : "=r"(address));
+            uint64_t address=fault_addr;
             if (address>=RV_USER_CODE && address<USER_TOP) {
                 unsigned slot=(unsigned)((address-RV_USER_CODE)/RV_PAGE);
                 if ((p->leaf[slot]&USER_COW) && make_private(p,slot)) {
@@ -2099,7 +2161,17 @@ unsigned rv_runtime_trap(uint64_t *regs,uint64_t cause)
                 }
             }
         }
-        if (cause!=8) { rv_print("RV64: user exception\n");return finish(p,125); }
+        if (cause!=8) {
+            bool address=cause==0 || cause==1 || cause==4 || cause==5 || cause==6 || cause==7 ||
+                cause==12 || cause==13 || cause==15;
+            p->fault=(struct uos_child_core){.version=UOS_CORE_VERSION,.architecture=UOS_CORE_RISCV64,.register_count=32,
+                .fault={.pc=regs[RV_SEPC],.esr=cause,.far=address ? fault_addr : 0,.reason=UOS_STOP_FAULT,
+                    .code=125,.flags=address ? UOS_FAULT_FAR_VALID : 0},.stack_pointer=regs[2],.status=regs[RV_SSTATUS]};
+            memcpy(p->fault.registers,regs,sizeof(p->fault.registers));
+            p->fault.registers[0]=0;
+            memcpy(p->fault.image_sha256,p->image_sha256,sizeof(p->image_sha256));
+            rv_print("RV64: user exception\n");return finish(p,125);
+        }
         if (regs[RV_A7]==UOS_SYS_EXIT) { return finish(p,(int)(regs[RV_A0]&255)); }
         regs[RV_SEPC]+=4;
         int64_t result=syscall(p,regs);

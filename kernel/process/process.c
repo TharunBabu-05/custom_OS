@@ -577,6 +577,19 @@ int64_t process_control(struct process *p,struct exception_frame *f)
             process_snapshot(p,f->x[0],f->x[1]);
     }
     struct process *child=proc_owned_child(f->x[0]);if (!child) { return UOS_ECHILD; }
+    if (f->x[8]==UOS_SYS_CHILD_CORE) {
+        if (f->x[2]!=sizeof(struct uos_child_core) || f->x[3]) { return UOS_ERROR; }
+        if (proc_live(child) || proc_pipeline_job(child)) { return UOS_EAGAIN; }
+        if (!child->has_exception || child->status!=FAULTED) { return UOS_ENOENT; }
+        if (!proc_user_range(p,f->x[1],sizeof(struct uos_child_core),true)) { return UOS_EFAULT; }
+        struct uos_child_core core={.version=UOS_CORE_VERSION,.architecture=UOS_CORE_AARCH64,.register_count=31,
+            .fault=proc_stop_info(child),.stack_pointer=child->sp,.status=child->context.spsr};
+        core.fault.pid=proc_visible_pid(p,child);
+        proc_copy(core.registers,child->context.x,sizeof(child->context.x));
+        proc_copy(core.image_sha256,child->image_sha256,sizeof(core.image_sha256));
+        proc_user_copy(p,f->x[1],&core,sizeof(core),true);
+        return 0;
+    }
     if (f->x[8]==UOS_SYS_CHILD_FAULT) {
         if (!proc_user_range(p,f->x[1],sizeof(struct uos_fault_info),true)) { return UOS_EFAULT; }
         if (proc_live(child) || proc_pipeline_job(child)) { return UOS_EAGAIN; }
@@ -1026,8 +1039,9 @@ static bool dispatch_user_exception(struct exception_frame *f,unsigned events,bo
         if (proc_vm_demand_at(space,f->far) && proc_user_range(p,f->far,1,(f->esr&0x40)!=0)) { return true; }
     }
     p->has_exception=true;p->esr=f->esr;p->far=f->far;p->pc=f->elr;
+    p->context=*f;
+    proc_save_user_registers(p);
     if (crash_enabled()) {
-        proc_save_user_registers(p);
         uint64_t low=p->thread_stack ? p->thread_stack+PAGE_SIZE : p->stack_low;
         uint64_t top=p->thread_stack ? p->thread_stack+THREAD_STACK_BYTES : p->stack_top;
         crash_user(f,p->sp,low,top,space->path,space->symbol_bias,process_pid(p),crash_read_user,space);
@@ -1094,7 +1108,7 @@ bool process_exception(struct exception_frame *f,unsigned events,bool irq_ok)
         proc_debug_prepare(proc_task_at(proc_current),f);
         mmu_switch_context(process_ttbr0(proc_task_at(proc_current)));
         proc_fp_switch_to(proc_task_at(proc_current));
-        if (!proc_service_slice) { proc_group_enter(proc_task_at(proc_current)); }
+        if (!proc_service_slice || proc_task_at(proc_current)->group) { proc_group_enter(proc_task_at(proc_current)); }
     } else if (handled) { irq_process_deadline(0);proc_fp_release(); }
     return handled;
 }

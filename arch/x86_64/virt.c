@@ -14,6 +14,7 @@
 #include "persist.h"
 #include "ramfs.h"
 #include "record_locks.h"
+#include "sha256.h"
 #include "tcp.h"
 #include "udp.h"
 #include "user_abi.h"
@@ -46,7 +47,7 @@ struct vm_region {
     uint64_t base;
     uint32_t pages;
     uint8_t rights;
-    bool used,jit;
+    bool used,jit,shared,file;
 };
 
 struct addr_space {
@@ -54,6 +55,7 @@ struct addr_space {
     uint32_t refcount;
     bool active;
     struct vm_region regions[VM_REGION_MAX];
+    unsigned char image_sha256[32];
 };
 
 struct data_handle {
@@ -77,7 +79,7 @@ struct process {
     uint32_t thread_stack_pages;
     uint64_t deadline_tick,event_until;
     uint64_t record_until;
-    uint64_t fault_addr,fault_code;
+    struct uos_child_core core;
     enum proc_state state;
     enum wait_kind wait_kind;
     unsigned pipe_stage,stream_input,stream_output,closed_streams;
@@ -438,7 +440,8 @@ static struct vm_region *alloc_region_locked(struct addr_space *mm)
     return NULL;
 }
 
-static int64_t vm_map_anon(struct addr_space *mm,uint64_t req_va,uint64_t bytes,uint64_t prot,uint64_t flags)
+static int64_t vm_map(struct addr_space *mm,uint64_t req_va,uint64_t bytes,uint64_t prot,uint64_t flags,
+                      const unsigned char *file_data)
 {
     if (!bytes || (bytes%PAGE) || bytes>(uint64_t)(HEAP_END-HEAP_FIRST)*PAGE) { return UOS_ERROR; }
     bool jit=(flags&UOS_MAP_JIT)!=0;
@@ -446,6 +449,7 @@ static int64_t vm_map_anon(struct addr_space *mm,uint64_t req_va,uint64_t bytes,
     if (prot&UOS_PROT_EXEC) { return UOS_EACCES; }
     if ((prot&~(uint64_t)(UOS_READ|UOS_WRITE|UOS_PROT_EXEC)) ||
         !(flags&UOS_MAP_ANON) || (flags&~(uint64_t)(UOS_MAP_PRIVATE|UOS_MAP_SHARED|UOS_MAP_ANON|UOS_MAP_JIT)) ||
+        ((flags&UOS_MAP_PRIVATE) && (flags&UOS_MAP_SHARED)) ||
         (jit && ((flags&(UOS_MAP_PRIVATE|UOS_MAP_ANON|UOS_MAP_JIT))!=(UOS_MAP_PRIVATE|UOS_MAP_ANON|UOS_MAP_JIT) ||
                  (flags&UOS_MAP_SHARED) || prot!=(UOS_READ|UOS_WRITE) || bytes>(uint64_t)JIT_MAX_PAGES*PAGE))) {
         return UOS_ERROR;
@@ -477,11 +481,15 @@ static int64_t vm_map_anon(struct addr_space *mm,uint64_t req_va,uint64_t bytes,
             x86_unlock(vg);
             return UOS_ENOMEM;
         }
+        if (file_data) {
+            memcpy((void *)(uintptr_t)(mm->pt[first+i]&FRAME_ADDRESS),file_data+(size_t)i*PAGE,PAGE);
+        }
     }
     uint64_t va=USER_BASE+(uint64_t)first*PAGE;
     uint64_t cr3=(uintptr_t)mm->pml4;
     bool need_shootdown=mm->refcount>1;
-    *reg=(struct vm_region){.base=va,.pages=pages,.rights=(uint8_t)prot,.used=true,.jit=jit};
+    *reg=(struct vm_region){.base=va,.pages=pages,.rights=(uint8_t)prot,.used=true,.jit=jit,
+        .shared=(flags&UOS_MAP_SHARED)!=0,.file=file_data!=NULL};
     x86_unlock(vg);
     if (need_shootdown) { x86_tlb_shootdown(cr3,va,pages); }
     return (int64_t)va;
@@ -502,8 +510,7 @@ static int64_t unmap_and_free_slots(struct addr_space *mm,uint64_t base,uint64_t
         mm->pt[first+i]=0;
         if (entry && saved<sizeof(pas)/sizeof(pas[0])) { pas[saved++]=entry&FRAME_ADDRESS; }
     }
-    reg->used=false;
-    reg->base=0;reg->pages=0;reg->rights=0;reg->jit=false;
+    *reg=(struct vm_region){0};
     uint64_t cr3=(uintptr_t)mm->pml4;
     x86_unlock(vg);
 
@@ -531,7 +538,7 @@ static int64_t vm_resize_region(struct addr_space *mm,uint64_t base,uint64_t new
     if (!base || (base%PAGE) || !new_pages || new_pages>16) { return UOS_ERROR; }
     struct x86_lock_guard vg=x86_lock(&vm_lock);
     struct vm_region *reg=find_region_locked(mm,base,0);
-    if (!reg || reg->jit || (reg->rights&UOS_PROT_EXEC)) { x86_unlock(vg);return UOS_ERROR; }
+    if (!reg || reg->jit || reg->file || (reg->rights&UOS_PROT_EXEC)) { x86_unlock(vg);return UOS_ERROR; }
     if (new_pages==reg->pages) { x86_unlock(vg);return 0; }
     unsigned first=(unsigned)((reg->base-USER_BASE)/PAGE);
     uint64_t cr3=(uintptr_t)mm->pml4;
@@ -582,6 +589,7 @@ static int64_t vm_protect_region(struct addr_space *mm,uint64_t base,uint64_t by
         }
     }
     if (!reg) { x86_unlock(vg);return (prot==(UOS_READ|UOS_PROT_EXEC)) ? UOS_EACCES : UOS_ERROR; }
+    if (reg->file && (prot&UOS_WRITE)) { x86_unlock(vg);return UOS_EACCES; }
     if (prot==(UOS_READ|UOS_PROT_EXEC)) {
         if (!reg->jit || reg->base!=base || reg->pages!=pages || reg->rights!=(UOS_READ|UOS_WRITE)) {
             x86_unlock(vg);return UOS_EACCES;
@@ -752,6 +760,10 @@ static bool load_user(struct addr_space *mm,const struct app_args *args,struct a
     for (unsigned i=STACK_FIRST;ok && i<USER_SLOTS;++i) { ok=map_user_page_locked(mm,i,WRITABLE|NOEXEC)!=0; }
     x86_unlock(vg);
     uint64_t entry=exe->plan.entry;
+    if (ok) {
+        struct sha256 hash;
+        sha256_init(&hash);sha256_update(&hash,exe->image,exe->bytes);sha256_final(&hash,mm->image_sha256);
+    }
     for (unsigned i=0;i<link->count;++i) { if (link->libraries[i].image && !kheap_free(link->libraries[i].image)) { x86_fault(); } }
     if (exe->image && !kheap_free(exe->image)) { x86_fault(); }
     if (!kheap_free(link)) { x86_fault(); }
@@ -903,7 +915,7 @@ static _Noreturn void shutdown_halt(void)
     for (;;) { __asm__ volatile("cli; hlt"); }
 }
 
-static void terminate_current(struct x86_frame *frame,unsigned status,bool faulted,uint64_t faddr,uint64_t fcode)
+static void terminate_current(struct x86_frame *frame,unsigned status,bool faulted)
 {
     struct cpu_local *cpu=x86_this_cpu();
     struct process *p=cpu->active;
@@ -992,8 +1004,6 @@ static void terminate_current(struct x86_frame *frame,unsigned status,bool fault
     pi_cleanup_locked(p);
     p->exit_status=status;
     p->faulted=faulted;
-    p->fault_addr=faddr;
-    p->fault_code=fcode;
     p->state=PROC_ZOMBIE;
     struct process *parent=find_process_locked(p->parent_pid);
     if (parent && parent->state==PROC_BLOCKED && parent->wait_pid==p->pid &&
@@ -1567,10 +1577,19 @@ static int64_t start_child(struct process *active,const struct x86_frame *frame,
         struct x86_lock_guard vg=x86_lock(&vm_lock);
         child_mm->regions[0].used=false;
         memcpy(child_mm->regions,active->mm->regions,sizeof(child_mm->regions));
+        memcpy(child_mm->image_sha256,active->mm->image_sha256,sizeof(child_mm->image_sha256));
         bool downgraded=false;
         for (unsigned i=0;i<USER_SLOTS;++i) {
             uint64_t entry=active->mm->pt[i];
-            if (entry&WRITABLE) {
+            bool shared=false;
+            uint64_t va=USER_BASE+(uint64_t)i*PAGE;
+            for (unsigned j=0;(entry&WRITABLE) && j<VM_REGION_MAX;++j) {
+                const struct vm_region *region=&active->mm->regions[j];
+                if (region->used && region->shared && va>=region->base && va-region->base<(uint64_t)region->pages*PAGE) {
+                    shared=true;break;
+                }
+            }
+            if ((entry&WRITABLE) && !shared) {
                 active->mm->pt[i]=entry=(entry&~(uint64_t)WRITABLE)|COW;
                 downgraded=true;
             }
@@ -2175,6 +2194,34 @@ static unsigned numbered_file_slot(const struct process *p,uint64_t fd)
     return 0;
 }
 
+static int64_t vm_map_file(struct process *p,const struct x86_frame *frame)
+{
+    const uint64_t bytes=frame->rsi,offset=frame->r9,flags=frame->r10;
+    if (!bytes || bytes>16*PAGE || offset%PAGE || offset>UINT32_MAX ||
+        frame->rdx!=UOS_READ || (flags&~(uint64_t)UOS_MAP_NUMBERED)!=UOS_MAP_PRIVATE) { return UOS_ERROR; }
+    uint64_t handle=flags&UOS_MAP_NUMBERED ? numbered_file_slot(p,frame->r8) : frame->r8;
+    if (!handle || handle>DATA_HANDLES || !p->files[handle-1].used) { return UOS_EBADF; }
+    const struct data_handle *file=&p->files[handle-1];
+    if (!(file->flags&UOS_READ)) { return UOS_EACCES; }
+    if (offset>=file->size || bytes>file->size-offset) { return UOS_ERROR; }
+    size_t length=(size_t)((bytes+PAGE-1)&~(uint64_t)(PAGE-1));
+    unsigned char *data=kheap_alloc(length);
+    if (!data) { return UOS_ENOMEM; }
+    memset(data,0,length);
+    size_t done=0,wanted=(size_t)bytes;
+    enum fs_result result=FS_OK;
+    struct x86_lock_guard guard=x86_lock(&fs_lock);
+    if (file->writable) { memcpy(data,file->buf+offset,wanted);done=wanted; }
+    else if (file->boot) { result=fat32_read(&boot_volume,&file->boot_entry,(uint32_t)offset,data,wanted,&done); }
+    else if (data_v7.inode_count) { result=v7_failed ? FS_IO : ourfs_v7_read(&data_v7,file->path,offset,data,wanted,&done); }
+    else { result=persist_read(&data_volume,file->path,offset,data,wanted,&done); }
+    x86_unlock(guard);
+    if (result==FS_OK && done!=wanted) { result=FS_IO; }
+    int64_t address=result==FS_OK ? vm_map(p->mm,frame->rdi,length,UOS_READ,UOS_MAP_PRIVATE|UOS_MAP_ANON,data) : data_result(result);
+    (void)kheap_free(data);
+    return address;
+}
+
 static unsigned next_numbered_slot(const struct process *p)
 {
     for (unsigned fd=3;fd<UOS_NUMBERED_FD_MAX;++fd) {
@@ -2507,29 +2554,51 @@ static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *
         x86_unlock(sg);
         return 0;
     }
-    case UOS_SYS_CHILD_FAULT: {
+    case UOS_SYS_CHILD_FAULT:case UOS_SYS_CHILD_CORE: {
         struct uos_fault_info info={0};
+        struct uos_child_core core;
         struct x86_lock_guard sg=x86_lock(&sched_lock);
         struct process *child=find_process_locked(a);
-        if (!child || child->parent_pid!=p->pid || child->state!=PROC_ZOMBIE) { x86_unlock(sg);return UOS_ECHILD; }
+        if (!child || child->parent_pid!=p->pid || child->is_thread) { x86_unlock(sg);return UOS_ECHILD; }
+        if (child->state!=PROC_ZOMBIE) { x86_unlock(sg);return number==UOS_SYS_CHILD_CORE ? UOS_EAGAIN : UOS_ECHILD; }
+        if (number==UOS_SYS_CHILD_CORE) {
+            if (c!=sizeof(core) || frame->r10) { x86_unlock(sg);return UOS_ERROR; }
+            if (!child->core.version) { x86_unlock(sg);return UOS_ENOENT; }
+            core=child->core;
+            x86_unlock(sg);
+            return copy_to_user(p->mm,b,&core,sizeof(core)) ? 0 : UOS_EFAULT;
+        }
         info.pid=child->pid;
         info.reason=child->faulted ? UOS_STOP_FAULT : UOS_STOP_EXIT;
         info.code=(uint32_t)child->exit_status;
-        info.esr=child->fault_code;
-        info.far=child->fault_addr;
-        info.flags=child->faulted ? UOS_FAULT_FAR_VALID : 0;
+        if (child->faulted) {
+            info.esr=child->core.fault.esr;
+            info.far=child->core.fault.flags&UOS_FAULT_FAR_VALID ? child->core.fault.far : child->core.fault.pc;
+            info.flags=UOS_FAULT_FAR_VALID;
+        }
         x86_unlock(sg);
         return copy_to_user(p->mm,b,&info,sizeof(info)) ? 0 : UOS_EFAULT;
     }
     case UOS_SYS_ALLOC_PAGES:
         if (!a || a>16) { return UOS_ERROR; }
-        return vm_map_anon(p->mm,0,a*PAGE,UOS_READ|UOS_WRITE,UOS_MAP_ANON|UOS_MAP_PRIVATE);
+        return vm_map(p->mm,0,a*PAGE,UOS_READ|UOS_WRITE,UOS_MAP_ANON|UOS_MAP_PRIVATE,NULL);
     case UOS_SYS_FREE_PAGES:
         return vm_unmap_region(p->mm,a,0,true);
     case UOS_SYS_RESIZE_PAGES:
         return vm_resize_region(p->mm,a,b);
     case UOS_SYS_MMAP:
-        return vm_map_anon(p->mm,a,b,c,frame->r10);
+        return frame->r10&UOS_MAP_ANON ? vm_map(p->mm,a,b,c,frame->r10,NULL) : vm_map_file(p,frame);
+    case UOS_SYS_MSYNC: {
+        if (!b || a%PAGE || b%PAGE || b>UINT64_MAX-a) { return UOS_ERROR; }
+        struct x86_lock_guard guard=x86_lock(&vm_lock);
+        bool covered=false;
+        for (unsigned i=0;i<VM_REGION_MAX;++i) {
+            const struct vm_region *r=&p->mm->regions[i];
+            if (r->used && a>=r->base && a+b<=r->base+(uint64_t)r->pages*PAGE) { covered=true;break; }
+        }
+        x86_unlock(guard);
+        return covered ? 0 : UOS_ENOENT;
+    }
     case UOS_SYS_MUNMAP:
         return vm_unmap_region(p->mm,a,b,false);
     case UOS_SYS_MPROTECT:
@@ -2734,11 +2803,11 @@ void x86_dispatch(struct x86_frame *frame)
     if (!p) { fault_detail("dispatch-no-active",frame,0); }
     if (frame->rflags&0x200u) { __asm__ volatile("sti":::"memory"); }
     if (p->pipe_stage && now_ticks()>=p->deadline_tick) {
-        terminate_current(frame,EXIT_TIMEOUT,false,0,0);
+        terminate_current(frame,EXIT_TIMEOUT,false);
         return;
     }
     if (frame->rax==UOS_SYS_EXIT) {
-        terminate_current(frame,(unsigned)(frame->rdi&255),false,0,0);
+        terminate_current(frame,(unsigned)(frame->rdi&255),false);
         return;
     }
     bool switched=false;
@@ -2768,7 +2837,12 @@ static void handle_user_fault(struct x86_frame *frame,uint64_t vector,uint64_t c
         }
     }
     if (!p || (!p->parent_pid && !p->is_thread)) { fault_detail("user-fault-root",frame,cr2); }
-    terminate_current(frame,EXIT_FAULT,true,vector==14 ? cr2 : frame->rip,frame->error);
+    p->core=(struct uos_child_core){.version=UOS_CORE_VERSION,.architecture=UOS_CORE_X86_64,.register_count=15,
+        .fault={.pid=p->pid,.pc=frame->rip,.esr=frame->error,.far=vector==14 ? cr2 : 0,.reason=UOS_STOP_FAULT,
+            .code=EXIT_FAULT,.flags=vector==14 ? UOS_FAULT_FAR_VALID : 0},.stack_pointer=frame->rsp,.status=frame->rflags};
+    memcpy(p->core.registers,frame,15*sizeof(uint64_t));
+    memcpy(p->core.image_sha256,p->mm->image_sha256,sizeof(p->core.image_sha256));
+    terminate_current(frame,EXIT_FAULT,true);
 }
 
 static void handle_timer_irq(struct x86_frame *frame)
@@ -2793,8 +2867,8 @@ static void handle_timer_irq(struct x86_frame *frame)
     __atomic_add_fetch(&cpu->user_ticks,1,__ATOMIC_RELAXED);
     struct process *p=cpu->active;
     uint64_t t=now_ticks();
-    if (p->cancel_pending) { terminate_current(frame,EXIT_CANCEL,false,0,0);return; }
-    if (p->deadline_tick && t>=p->deadline_tick) { terminate_current(frame,EXIT_TIMEOUT,false,0,0);return; }
+    if (p->cancel_pending) { terminate_current(frame,EXIT_CANCEL,false);return; }
+    if (p->deadline_tick && t>=p->deadline_tick) { terminate_current(frame,EXIT_TIMEOUT,false);return; }
 
     struct x86_lock_guard sg=x86_lock(&sched_lock);
     bool disallowed=!(p->affinity&(1u<<cpu->slot));
@@ -2840,7 +2914,7 @@ static void handle_resched_irq(struct x86_frame *frame)
     struct cpu_local *cpu=x86_this_cpu();
     if ((frame->cs&3)!=3 || !cpu->active) { return; }
     struct process *p=cpu->active;
-    if (p->cancel_pending) { terminate_current(frame,EXIT_CANCEL,false,0,0);return; }
+    if (p->cancel_pending) { terminate_current(frame,EXIT_CANCEL,false);return; }
     if (!(p->affinity&(1u<<cpu->slot))) {
         struct x86_lock_guard sg=x86_lock(&sched_lock);
         p->frame=*frame;

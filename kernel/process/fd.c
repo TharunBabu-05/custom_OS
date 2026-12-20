@@ -609,6 +609,7 @@ int64_t proc_descriptor_call(struct process *p,struct exception_frame *f)
     if (handle==p->stdin_handle || handle==p->stdout_handle) { return UOS_EBADF; }
     if (f->x[8]==UOS_SYS_FD_DUP) {
         if (arg>(UOS_READ|UOS_WRITE) || (value && value!=UOS_CLOEXEC)) { return UOS_ERROR; }
+        if (!proc_descriptor_room(p)) { return UOS_ENOSPC; }
         uint64_t duplicate;
         enum fs_result r=kfile_dup(p->owner,handle,(unsigned)arg,(unsigned)value,&duplicate);
         if (r==FS_NO_HANDLES) { return UOS_ENOSPC; }
@@ -639,8 +640,26 @@ int64_t proc_numbered_error(enum fs_result r)
     }
 }
 
+unsigned proc_descriptor_count(const struct process *p)
+{
+    unsigned used=kfile_count_owner(p->owner);
+    for (unsigned i=0;i<UOS_NUMBERED_FD_MAX;++i) {
+        unsigned kind=p->numbered[i].kind;
+        used+=kind && kind!=FD_INPUT && kind!=FD_OUTPUT && kind!=FD_CONSOLE;
+    }
+    return used;
+}
+
+unsigned proc_descriptor_room(const struct process *p)
+{
+    if (!p->descriptor_limit) { return UOS_NUMBERED_FD_MAX; }
+    unsigned used=proc_descriptor_count(p);
+    return used<p->descriptor_limit ? p->descriptor_limit-used : 0;
+}
+
 static unsigned numbered_free(const struct process *p)
 {
+    if (!proc_descriptor_room(p)) { return UOS_NUMBERED_FD_MAX; }
     unsigned slot=0;
     while (slot<UOS_NUMBERED_FD_MAX && p->numbered[slot].kind) { ++slot; }
     return slot;
@@ -668,6 +687,7 @@ static int64_t numbered_pair(struct process *p,uint64_t output,uint64_t flags,bo
 {
     if (flags && flags!=UOS_CLOEXEC) { return UOS_ERROR; }
     if (!proc_user_range(p,output,2*sizeof(int),true)) { return UOS_EFAULT; }
+    if (proc_descriptor_room(p)<2) { return UOS_ENOSPC; }
     int slots[2];unsigned count=0;
     for (unsigned i=0;i<UOS_NUMBERED_FD_MAX && count<2;++i) {
         if (!p->numbered[i].kind) { slots[count++]=(int)i; }
@@ -869,6 +889,9 @@ static int64_t import_control(struct process *p,struct descriptor_control *contr
     bool inherit=(vec->message.flags&UOS_MSG_INHERIT_RIGHTS)!=0;
     if (!discard && count>vec->count) { return UOS_ENOSPC; }
     if (count>vec->count) { count=vec->count; }
+    unsigned room=proc_descriptor_room(p);
+    if (!discard && count>room) { return UOS_ENOSPC; }
+    if (count>room) { count=room; }
     for (unsigned i=0;i<UOS_NUMBERED_FD_MAX && available<count;++i) {
         if (!p->numbered[i].kind) { slots[available++]=i; }
     }
@@ -1126,6 +1149,10 @@ int64_t proc_numbered_control(struct process *p,const struct exception_frame *f)
         if (arg>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
         if (flags && flags!=UOS_CLOEXEC) { return UOS_ERROR; }
         if (slot!=arg) {
+            unsigned kind=p->numbered[arg].kind;
+            if ((!kind || kind==FD_INPUT || kind==FD_OUTPUT || kind==FD_CONSOLE) &&
+                fd.kind!=FD_INPUT && fd.kind!=FD_OUTPUT && fd.kind!=FD_CONSOLE &&
+                !proc_descriptor_room(p)) { return UOS_ENOSPC; }
             if ((fd.object && !proc_fd_reference_get(fd.object)) ||
                 (fd.kind==FD_LOCAL && !local_socket_retain(fd.token))) { return UOS_ENOSPC; }
             proc_numbered_close(p,(unsigned)arg);

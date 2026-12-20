@@ -386,6 +386,15 @@ static void window_cases(void)
     map.ram[0]=(struct memory_range){5*PAGE_SIZE,18*PAGE_SIZE};
     map.ram[1]=(struct memory_range){1ULL<<32,8*PAGE_SIZE};
     assert(memory_reserve(&map,12*PAGE_SIZE,PAGE_SIZE,"hole") && INIT(&map));
+    struct page_zone_info zone;
+    assert(page_zone_info(PAGE_ZONE_DMA32,&zone) && zone.ram_pages==18 && zone.reserved_pages==1 &&
+        zone.managed_pages==17 && zone.free_pages==17);
+    assert(page_zone_info(PAGE_ZONE_HIGH,&zone) && zone.ram_pages==8 && zone.reserved_pages==0 && zone.free_pages==8);
+    uint64_t high_page;
+    assert(page_zone_alloc(PAGE_ZONE_HIGH,8,8,&high_page) && high_page==(UINT64_C(1)<<32));
+    assert(page_zone_info(PAGE_ZONE_HIGH,&zone) && !zone.free_pages);
+    assert(!page_zone_alloc(PAGE_ZONE_HIGH,1,1,&high_page));
+    assert(page_free_run(high_page,8));
     const struct memory_range low={5*PAGE_SIZE+1,16*PAGE_SIZE};
     struct page_layout layout=page_window_layout(low);
     assert(layout.managed==14 && layout.free==14 && layout.runs==2 && layout.largest==8);

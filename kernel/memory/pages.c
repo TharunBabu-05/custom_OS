@@ -552,6 +552,54 @@ struct page_layout page_window_layout(struct memory_range window)
     page_leave(guard);
     return layout;
 }
+static struct memory_range zone_window(enum page_zone zone)
+{
+    const uint64_t split=UINT64_C(1)<<32;
+    return zone==PAGE_ZONE_DMA32 ? (struct memory_range){0,split} :
+        (struct memory_range){split,PMM_ADDRESS_LIMIT-split};
+}
+bool page_zone_info(enum page_zone zone,struct page_zone_info *out)
+{
+    if ((unsigned)zone>=PAGE_ZONE_COUNT || !out || !stats.ready) { return false; }
+    struct page_guard guard=page_enter();
+    struct memory_range window=zone_window(zone);
+    struct page_zone_info info={0};
+    struct page_layout layout={0};
+    uint64_t start,end;
+    for (unsigned i=0;i<bank_count;++i) {
+        struct memory_range bank={(uint64_t)banks[i].first*PAGE_SIZE,
+            (uint64_t)(banks[i].end-banks[i].first)*PAGE_SIZE};
+        if (window_pages(window,bank,&start,&end)) { info.ram_pages+=end-start; }
+    }
+    for (unsigned i=0;i<usable_count;++i) {
+        if (window_pages(window,usable[i],&start,&end)) { scan_layout(&layout,start,end); }
+    }
+    for (unsigned i=0;i<PAGE_POOL_COUNT;++i) {
+        if (window_pages(window,pools[i],&start,&end)) { scan_layout(&layout,start,end); }
+    }
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    if (pcp_enabled) {
+        for (unsigned i=0;i<SMP_LOCK_SLOTS;++i) {
+            for (unsigned j=0;j<PCP_CAPACITY;++j) {
+                uint32_t entry=pcp_load(&magazines[i].entries[j]);
+                if (!(entry&PCP_CACHED)) { continue; }
+                uint64_t physical=(uint64_t)((entry&~PCP_CACHED)-1)*PAGE_SIZE;
+                if (contains(window,physical,PAGE_SIZE)) { ++info.cached_pages; }
+            }
+        }
+    }
+#endif
+    info.managed_pages=layout.managed;
+    info.reserved_pages=info.ram_pages-layout.managed;
+    info.free_pages=layout.free+info.cached_pages;
+    *out=info;
+    page_leave(guard);
+    return true;
+}
+bool page_zone_alloc(enum page_zone zone,unsigned count,unsigned alignment,uint64_t *physical)
+{
+    return (unsigned)zone<PAGE_ZONE_COUNT && page_alloc_window(count,alignment,0,zone_window(zone),physical);
+}
 struct memory_range page_pool_range(enum page_pool pool)
 { return stats.ready && (unsigned)pool<PAGE_POOL_COUNT ? pools[pool] : (struct memory_range){0}; }
 struct page_layout page_pool_layout(enum page_pool pool)

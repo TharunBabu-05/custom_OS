@@ -147,7 +147,7 @@ int64_t syscall_process(struct process *p,struct exception_frame *f)
     uint64_t a=f->x[0],b=f->x[1],c=f->x[2];
     switch (f->x[8]) {
     case UOS_SYS_PROCESSES:case UOS_SYS_CHILD_POLL:case UOS_SYS_CHILD_CANCEL:
-    case UOS_SYS_CHILD_FAULT:return process_control(p,f);
+    case UOS_SYS_CHILD_FAULT:case UOS_SYS_CHILD_CORE:return process_control(p,f);
     case UOS_SYS_SCHED_GET:case UOS_SYS_SCHED_SET:return proc_scheduling_call(p,f);
     case UOS_SYS_SCHED_CONTROL:return proc_cpu_sched_control(p,f);
     case UOS_SYS_CGROUP:return group_call(p,a,b,c);

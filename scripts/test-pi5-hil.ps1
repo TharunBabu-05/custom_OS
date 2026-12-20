@@ -62,6 +62,8 @@ if ($Rp1MsiPreflight) {
 $captureChecks=$preflight+$platformChecks
 $p1Steps=@()
 if ($P1) {
+    $abiTable=Join-Path $PSScriptRoot '../docs/syscall-abi-v1.tsv'
+    $p1SyscallCount=@(Get-Content -LiteralPath $abiTable | Where-Object { $_ -cmatch '^syscall\s' }).Count
     $resume=@('^Secondary CPUs online=3\b')
     foreach ($affinity in '0000000000000100','0000000000000200','0000000000000300') {
         $resume+="^Secondary CPU 0x$affinity resumed at EL1\."
@@ -99,8 +101,13 @@ function Confirm-P1Response($Step,[string]$Body) {
     foreach ($pattern in $Step.Patterns) {
         if ($Body -cnotmatch "(?m)$pattern") { throw "P1 '$($Step.Command)' missing expected output '$pattern'." }
     }
-    if ($Step.Fuzz -and ([regex]::Matches($Body,'(?m)^PASS: SVCFUZZ covered 142 syscall IDs\b').Count -ne 4)) {
-        throw 'P1 requires four completed SVCFUZZ sweeps covering 142 syscall IDs each.'
+    if ($Step.Fuzz) {
+        $sweeps=[regex]::Matches($Body,'(?m)^PASS: SVCFUZZ covered (\d+) syscall IDs\b')
+        $counts=@($sweeps | ForEach-Object { [int]$_.Groups[1].Value } | Select-Object -Unique)
+        if ($sweeps.Count -ne 4 -or $counts.Count -ne 1 -or
+            ($counts[0] -ne $p1SyscallCount -and (!$Replay -or $counts[0] -ne 142))) {
+            throw "P1 requires four completed SVCFUZZ sweeps covering $p1SyscallCount syscall IDs each."
+        }
     }
 }
 

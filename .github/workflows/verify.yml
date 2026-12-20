@@ -264,6 +264,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-platform-foundations.py $image --output build/platform-foundations-ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-runtime-portability.py $image --output build/runtime-portability-ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-platform.py uefi-pc
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-pc-storage.py
@@ -500,6 +502,7 @@ jobs:
             build/handoff-test/ourhv-inventory/*.log
             build/platform-foundations-ci/*.log
             build/platform-foundations-ci/*.json
+            build/runtime-portability-ci/*.log
             build/handoff-test/release-qemu/**/*.log
             build/handoff-test/v7-workload/**/*.log
             build/handoff-test/v7-scale/**/*.log

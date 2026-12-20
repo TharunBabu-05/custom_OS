@@ -181,12 +181,17 @@ Resource claims: 8/16
     [IO.File]::WriteAllText($scratch,$p1)
     & $runner -Replay $scratch -DataFormat v7 -P1
     $pass='PASS: SVCFUZZ covered 142 syscall IDs with seed 85459731 and thread cleanup.'
+    $abiTable=Join-Path $PSScriptRoot '../docs/syscall-abi-v1.tsv'
+    $syscallCount=@(Get-Content -LiteralPath $abiTable | Where-Object { $_ -cmatch '^syscall\s' }).Count
+    [IO.File]::WriteAllText($scratch,$p1.Replace($pass,$pass.Replace('142',"$syscallCount")))
+    & $runner -Replay $scratch -DataFormat v7 -P1
     $missingSweep=[regex]::new([regex]::Escape($pass)).Replace($p1,'',1)
+    $mixedSweep=[regex]::new([regex]::Escape($pass)).Replace($p1,$pass.Replace('142',"$syscallCount"),1)
     $wrongResume=$p1.Replace('0x0000000000000300 resumed','0x0000000000000200 resumed')
     $firstFault=$p1.Replace('state=exited code=0','state=timeout code=124')
     $pageLeak=$p1 -replace 'free_pages=900 allocated_pages=100(?=\r?\n> fileinfo)','free_pages=899 allocated_pages=101'
     $claimLeak=$p1 -replace '(?m)Resource claims: 8/16(?=\r?\n>\s*\z)','Resource claims: 9/16'
-    foreach ($invalid in @($missingSweep,$wrongResume,$firstFault,$pageLeak,$claimLeak)) {
+    foreach ($invalid in @($missingSweep,$mixedSweep,$wrongResume,$firstFault,$pageLeak,$claimLeak)) {
         [IO.File]::WriteAllText($scratch,$invalid)
         $rejected=$false
         try { & $runner -Replay $scratch -DataFormat v7 -P1 }

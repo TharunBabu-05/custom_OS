@@ -62,7 +62,7 @@ try {
         user/runtime/sdk-note.S @libSources -o $library
     if ($LASTEXITCODE) { throw 'RV64 libuos shared build failed' }
     $applications=@()
-    foreach ($app in @('shell','hello','forkchk','spin','echo','cat','wc')) {
+    foreach ($app in @('shell','hello','forkchk','spin','echo','cat','wc','portdiag')) {
         $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')
         & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' "user/applications/$app.c" $runtime -o $exe
         if ($LASTEXITCODE) { throw "RV64 $app build failed" }

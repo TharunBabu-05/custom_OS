@@ -12,10 +12,11 @@ static _Alignas(RV_PAGE) uint64_t root[512],ram[512],devices[512],kernel_pages[K
 static _Alignas(RV_PAGE) uint64_t low_devices[512];
 static volatile const uint32_t *rtc;
 static unsigned ticks,uart_lock;
+static uint64_t timebase_hz=10000000;
 static volatile uint8_t *const uart=(void *)RV_UART;
 uint64_t rv_kernel_satp;
 uint64_t timer_ticks(void) { return rv_time(); }
-uint64_t timer_frequency(void) { return 10000000; } /* QEMU virt timebase */
+uint64_t timer_frequency(void) { return timebase_hz; }
 
 bool mmu_enabled(void)
 {
@@ -115,7 +116,7 @@ unsigned rv_trap(uint64_t *regs,uint64_t cause)
                 return rv_runtime_trap(regs,cause);
             }
             arm_timer(__atomic_add_fetch(&ticks,1,__ATOMIC_RELAXED)<3 ?
-                      rv_time()+100000 : UINT64_MAX);
+                      rv_time()+timer_frequency()/100 : UINT64_MAX);
             return 0;
         case 9:rv_plic_irq(rv_hart());return 0;
         default:rv_fail("unexpected supervisor interrupt");
@@ -134,10 +135,10 @@ static uint64_t leaf(uint64_t address,unsigned permissions)
 
 static void boot_selftest(unsigned hart)
 {
-    arm_timer(rv_time()+100000);
+    arm_timer(rv_time()+timer_frequency()/100);
     rv_print("RV64 UART ready\n");
     static const unsigned char expected[]="rx64";
-    uint64_t deadline=rv_time()+100000000;
+    uint64_t deadline=rv_time()+10*timer_frequency();
     for (unsigned i=0;i<sizeof(expected)-1;++i) {
         unsigned char key;
         while (!rv_uart_input(&key)) {
@@ -195,6 +196,12 @@ const struct platform_ops rv_platform_ops={rv_time,timer_probe,permissions_probe
 void rv_boot(unsigned long hart,const void *dtb)
 {
     if (hart>=RV_HARTS) { rv_fail("unexpected boot hart"); }
+    const unsigned char *frequency;
+    uint32_t frequency_bytes;
+    if (!dt_property(dtb,0x200000,"/cpus","timebase-frequency",&frequency,&frequency_bytes) ||
+        frequency_bytes!=4) { rv_fail("missing firmware timebase-frequency"); }
+    timebase_hz=dt_cell(frequency);
+    if (timebase_hz<1000000 || timebase_hz%1000000) { rv_fail("unsupported firmware timebase-frequency"); }
     rv_print("OurOS: RV64 supervisor entered via SBI\n");
     rv_print("Build commit=" OUROS_BUILD_COMMIT "\n");
     static const char test_args[]="ouros.rv64.selftest=1";

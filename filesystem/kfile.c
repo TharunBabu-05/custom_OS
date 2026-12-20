@@ -1130,6 +1130,15 @@ static unsigned close_owner(uint64_t owner,unsigned required_flags)
 unsigned kfile_close_owner(uint64_t owner) { return close_owner(owner,0); }
 unsigned kfile_close_on_exec(uint64_t owner) { return close_owner(owner,KFILE_CLOEXEC); }
 unsigned kfile_close_writers(uint64_t owner) { return close_owner(owner,KFILE_WRITE); }
+unsigned kfile_count_owner(uint64_t owner)
+{
+    unsigned count=0;
+    for (unsigned i=0;i<table_slots;++i) {
+        const struct descriptor *fd=handle_at(i);
+        count+=fd->token && fd->owner==owner;
+    }
+    return count;
+}
 unsigned kfile_count(void)
 { unsigned n=0;for (unsigned i=0;i<table_slots;++i) { if (handle_at(i)->token) { ++n; } }return n; }
 void kfile_info(void)

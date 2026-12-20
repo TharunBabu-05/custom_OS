@@ -328,6 +328,7 @@ int64_t syscall_file(struct process *p,struct exception_frame *f)
     case UOS_SYS_FD_DUP:case UOS_SYS_FD_SET:case UOS_SYS_FD_LIST:return proc_descriptor_call(p,f);
     case UOS_SYS_OPEN:
         if (!b || b>=RAMFS_PATH_MAX || c>(UOS_READ|UOS_WRITE|UOS_CREATE|UOS_TRUNC|UOS_EXCL|UOS_APPEND|UOS_CLOEXEC)) { return UOS_ERROR; }
+        if (!proc_descriptor_room(p)) { return UOS_ENOSPC; }
         if (!proc_user_range(p,a,(size_t)b,false)) { return UOS_EFAULT; }
         proc_user_copy(p,a,buffer,(size_t)b,false);for (size_t i=0;i<b;++i) { if (!buffer[i]) { return UOS_ERROR; } }buffer[b]=0;
         { uint64_t handle;r=kfile_open_in(p->owner,process_root(p),p->cwd,(const char *)buffer,(unsigned)c,&handle);

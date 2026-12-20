@@ -100,6 +100,15 @@ static bool service_parse(const char *p,struct service_spec *row)
 #endif
         else { return false; }
     }
+    if (take_option(&p,'L')) {
+        unsigned *const fields[]={&row->limits.pages,&row->limits.descriptors,
+            &row->limits.cpu_quota_ms,&row->limits.cpu_period_ms};
+        const unsigned maximum[]={UINT32_MAX,UOS_NUMBERED_FD_MAX,1000,1000};
+        for (unsigned i=0;i<sizeof(fields)/sizeof(fields[0]);++i) {
+            char number[11];
+            if (word(&p,number,sizeof(number))!=1 || !app_args_uint(number,maximum[i],fields[i]) || !*fields[i]) { return false; }
+        }
+    }
     return app_args_parse(p,&row->args);
 }
 static bool service_start(const struct service_spec *row)
@@ -257,7 +266,7 @@ usage:
                   "       svc roll OLD CANDIDATE PORT ELF [arguments]\n"
                   "       svc matrix\n"
                   "       svc sched INTERVAL_SECONDS BUDGET_SECONDS -n NAME [options] ELF [arguments]\n"
-                  "       svc start [-n NAME [-d DEPENDENCY]] [-m MASK] [-u ACCOUNT] [-p TCP_PORT] [-r RETRIES] [-b primary|secondary ADDRESS] ELF [arguments]\n");
+                  "       svc start [-n NAME [-d DEPENDENCY]] [-m MASK] [-u ACCOUNT] [-p TCP_PORT] [-r RETRIES] [-b primary|secondary ADDRESS] [-L PAGES FDS CPU_MS PERIOD_MS] ELF [arguments]\n");
 }
 static void capacity_command(const char *arguments)
 {

@@ -72,6 +72,7 @@ enum fs_result kfile_set_append(uint64_t owner,uint64_t handle,bool enabled);
 size_t kfile_list_owner(uint64_t owner,uint64_t input,uint64_t output,struct kfile_entry out[KFILE_LIMIT]);
 unsigned kfile_close_on_exec(uint64_t owner);
 unsigned kfile_count(void);
+unsigned kfile_count_owner(uint64_t owner);
 void kfile_boot_cache_stats(uint64_t *,uint64_t *);
 /* VFS calls this only after canonicalizing a mutation's target. */
 bool kfile_path_busy(const char *canonical,bool removing_directory);

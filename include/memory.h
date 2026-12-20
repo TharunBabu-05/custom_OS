@@ -84,6 +84,13 @@ bool page_compact_run(uint64_t base,unsigned count,const struct page_move_ops *,
 bool page_pool_alloc(enum page_pool,unsigned count,struct memory_range window,uint64_t *physical);
 struct memory_range page_pool_range(enum page_pool);
 struct page_layout { uint64_t managed,free,runs,largest; };
+/* Physical address zones are independent of the cache-policy pools. */
+enum page_zone { PAGE_ZONE_DMA32, PAGE_ZONE_HIGH, PAGE_ZONE_COUNT };
+struct page_zone_info {
+    uint64_t ram_pages,reserved_pages,managed_pages,free_pages,cached_pages;
+};
+bool page_zone_info(enum page_zone,struct page_zone_info *);
+bool page_zone_alloc(enum page_zone,unsigned count,unsigned alignment,uint64_t *physical);
 struct page_layout page_window_layout(struct memory_range window);
 struct page_layout page_pool_layout(enum page_pool);
 bool page_monitor_command(const char *line);
@@ -101,5 +108,6 @@ void memory_boot_init(uintptr_t dtb,const char *board,uint64_t console,bool cach
 bool memory_boot_map(struct memory_map *out);
 void memory_print_info(void);
 void memory_print_map(void);
+void memory_print_zones(void);
 bool memory_page_test(void);
 #endif

@@ -759,7 +759,7 @@ static void command(const char *line)
         console_write("hdmimodes | hdmiaudio info|pcmtest | pcienvme test|recover\n");
         console_write("desktop [on|off|stats] | desktop login NAME | desktop lock-account NAME\n");
         console_write("bootstats (kernel startup timestamps and stage results)\n");
-        console_write("memmap membench pagealloc pagefree <slot> pagetest pcpinfo pcptest pageslots pagetrim <slot> <keep-pages>\npagezone <all|low32|high> | pagerun <pages> <alignment-pages> <boundary-pages|0> <all|low32|high>\n");
+        console_write("memmap memzones membench pagealloc pagefree <slot> pagetest pcpinfo pcptest pageslots pagetrim <slot> <keep-pages>\npagezone <all|low32|high> | pagerun <pages> <alignment-pages> <boundary-pages|0> <all|low32|high>\n");
         console_write("mmuinfo mmuinit mmutest asidinfo asidbench cacheinfo cachebench\n");
         console_write("fbinfo fbtest fbansi fbon fboff (firmware HDMI framebuffer and UART mirror)\n");
         console_write("excinfo exctest irqinit irqinfo irqtest timerstart timerinfo timertest timerstop\n");
@@ -778,7 +778,7 @@ static void command(const char *line)
         console_write("timerobjects (process timer usage)  waitinfo (queued waits)  deadlineinfo (timer IRQs)\n");
         console_write("svc | svc list | svc status|stop|restart [NAME]\n");
         console_write("svc boot /PATH | svc matrix | svc sched INTERVAL BUDGET -n NAME ELF [arguments]\n");
-        console_write("svc start [-n NAME [-d DEPENDENCY]] [-m MASK] [-u ACCOUNT] [-p TCP_PORT] [-r RETRIES] [-b primary|secondary ADDRESS] ELF [arguments]\n");
+        console_write("svc start [-n NAME [-d DEPENDENCY]] [-m MASK] [-u ACCOUNT] [-p TCP_PORT] [-r RETRIES] [-b primary|secondary ADDRESS] [-L PAGES FDS CPU_MS PERIOD_MS] ELF [arguments]\n");
         console_write("pkgtrust pkgplan pkgimport pkginstall pkglist pkginfo pkgverify pkgstart pkgpath pkgprune pkgrollback pkgremove\n");
         console_write("pkgrefresh [catalog [index]] | pkgrotate PATH|stage PATH|status|commit\n");
         console_write("appexec <ELF> [arguments] tooltest (EL0 utilities and sleeping processes)\n");
@@ -873,6 +873,8 @@ static void command(const char *line)
         console_write(" timer_hz="); console_u64(timer_frequency()); console_write("\n");
     } else if (equal(line,"meminfo")) {
         memory_print_info();
+    } else if (equal(line,"memzones")) {
+        memory_print_zones();
     } else if (equal(line,"memmap")) {
         memory_print_map();
     } else if (equal(line,"pagetest")) {

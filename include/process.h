@@ -51,6 +51,7 @@ enum { SERVICE_DEFAULT_RETRIES=2, SERVICE_MAX_RETRIES=255 };
 struct process_service_limits {
     unsigned uid,gid,pages,permissions,retries,bind_port;
     unsigned interval_seconds,budget_seconds;
+    unsigned cpu_quota_ms,cpu_period_ms,descriptors;
     bool custom_retries;
     struct tcp_binding binding;
     char sandbox_root[96];

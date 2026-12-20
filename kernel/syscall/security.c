@@ -37,7 +37,8 @@ static int64_t restrict_syscalls(struct process *p,uint64_t address,uint64_t byt
 {
     struct uos_syscall_filter update={0};
     /* Preserve both earlier fixed-size filter ABIs. */
-    if (bytes!=UOS_SYS_CGROUP+1 && bytes!=UOS_SYS_PTRACE+1 && bytes!=UOS_SYS_CAPTURE+1 && bytes!=sizeof(update)) { return UOS_ERROR; }
+    if (bytes!=UOS_SYS_CGROUP+1 && bytes!=UOS_SYS_PTRACE+1 && bytes!=UOS_SYS_CAPTURE+1 &&
+        bytes!=UOS_SYS_RELEASE+1 && bytes!=sizeof(update)) { return UOS_ERROR; }
     if (!proc_user_range(p,address,bytes,false)) { return UOS_EFAULT; }
     proc_user_copy(p,address,&update,bytes,false);
     for (unsigned i=0;i<sizeof(update.rule);++i) {

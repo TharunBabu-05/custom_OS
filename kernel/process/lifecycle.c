@@ -313,6 +313,7 @@ static bool load_at(struct process *p,const char *path,const char *cwd,const str
     if (image!=process_io.elf) { (void)kfree(image); }
     if (!loaded) { return false; }
     attest_elf(absolute,digest,verified);
+    proc_copy(p->image_sha256,digest,sizeof(p->image_sha256));
     proc_allocate_asid(p);
     p->context=(struct exception_frame){.elr=entry,.spsr=0x340};
     if (plan.interpreter_bytes) { p->context.x[0]=plan.entry; }
@@ -549,6 +550,7 @@ static void service_release(struct supervised_service *s,bool published)
     struct process *p=s->task;
     struct uos_process_event event=describe_event(p,UOS_PROCESS_EVENT_REAP);
     bool clean=proc_release(p);
+    proc_drop_group(p->group);
     s->task=NULL;
     proc_zero(p,PROCESS_CONTEXT_PAGES*PAGE_SIZE);
     clean=page_free_run((uintptr_t)p,PROCESS_CONTEXT_PAGES) && clean;
@@ -576,6 +578,16 @@ static bool service_load(struct supervised_service *s)
     s->task->slot=SERVICE_SLOT_BASE+s->slot;
     s->task->last_cpu=RUN_QUEUE_CPUS;
     s->task->page_limit=s->page_limit;
+    s->task->descriptor_limit=s->descriptors;
+    if (s->cpu_quota_ms) {
+        uint64_t hz=timer_frequency();
+        struct resource_group *group=kcalloc(1,sizeof(*group));
+        if (!group) { service_release(s,false);goto failed; }
+        *group=(struct resource_group){.limits={s->page_limit,s->cpu_quota_ms*1000,s->cpu_period_ms*1000,0},
+            .memory={.limit=s->page_limit},.period=proc_timer_deadline_ticks(s->cpu_period_ms*1000,hz),
+            .quota=proc_timer_deadline_ticks(s->cpu_quota_ms*1000,hz),.start=timer_ticks(),.refs=1,.depth=1};
+        s->task->group=group;
+    }
     bool loaded=load(s->task,s->args.bytes,s->cwd,&s->args,NULL)==0;
     proc_zero(process_io.elf,sizeof(process_io.elf));
     if (loaded) {
@@ -794,6 +806,7 @@ int64_t proc_replace_image(struct process *p,uint64_t address,uint64_t path_addr
     }
     staged->page_charge=p->page_charge;
     staged->group=p->group;
+    staged->page_limit=p->page_limit;staged->descriptor_limit=p->descriptor_limit;
     staged->parent=p->parent;staged->deadline=p->deadline;staged->permissions=p->permissions;staged->file_mask=p->file_mask;
     staged->vt=p->vt;staged->tty_flags_xor=p->tty_flags_xor;staged->uid=p->uid;staged->gid=p->gid;
     staged->slot=p->slot;staged->last_cpu=p->last_cpu;
@@ -928,6 +941,7 @@ int64_t proc_fork_process(struct process *p,const struct exception_frame *f,unsi
     child->uid=p->uid;child->gid=p->gid;
     child->args=p->args;child->environment=p->environment;
     proc_copy(child->cwd,p->cwd,proc_length(p->cwd)+1);proc_copy(child->path,p->path,proc_length(p->path)+1);
+    proc_copy(child->image_sha256,p->image_sha256,sizeof(child->image_sha256));
     if (!ns_flags) {
         child->stdin_handle=p->stdin_handle;child->stdout_handle=p->stdout_handle;
     } else {
@@ -1202,6 +1216,7 @@ int64_t proc_thread_create(struct process *p,const struct exception_frame *f)
     thread->context=(struct exception_frame){.elr=entry,.spsr=0x340};
     thread->context.x[0]=f->x[1];thread->context.x[30]=return_pc;
     proc_copy(thread->path,p->path,sizeof(thread->path));
+    proc_copy(thread->image_sha256,p->image_sha256,sizeof(thread->image_sha256));
     if (slot>=proc_total) { proc_total=slot+1; }
     proc_set_status(thread,READY);
     ++proc_children_spawned;
@@ -1258,6 +1273,9 @@ bool process_service_start_limited(const struct app_args *args,const char *name,
     size_t bytes=proc_length(name);
     if (!app_args_valid(args) || !bytes || bytes>SERVICE_NAME_MAX || !limits || limits->permissions>UOS_POLICY_ALL ||
         limits->bind_port>65535 || (limits->bind_port && !(limits->permissions&UOS_ALLOW_NETWORK)) ||
+        limits->descriptors>UOS_NUMBERED_FD_MAX || limits->cpu_period_ms>1000 ||
+        (!!limits->cpu_quota_ms!=!!limits->cpu_period_ms) || limits->cpu_quota_ms>limits->cpu_period_ms ||
+        (limits->cpu_quota_ms && !timer_frequency()) ||
         (limits->interval_seconds && (dependency || !limits->budget_seconds ||
          limits->budget_seconds>limits->interval_seconds || limits->interval_seconds>86400)) ||
         !service_dependency_live(dependency)) { return false; }
@@ -1309,6 +1327,7 @@ bool process_service_start_limited(const struct app_args *args,const char *name,
     s->permissions=limits->permissions;
     s->binding=limits->binding;
     s->uid=limits->uid;s->gid=limits->gid;s->page_limit=limits->pages;s->bind_port=limits->bind_port;
+    s->cpu_quota_ms=limits->cpu_quota_ms;s->cpu_period_ms=limits->cpu_period_ms;s->descriptors=limits->descriptors;
     proc_copy(s->sandbox_root,limits->sandbox_root,sizeof(s->sandbox_root));
     proc_copy(s->sandbox_peer,limits->sandbox_peer,sizeof(s->sandbox_peer));
     s->sandbox_interface=limits->sandbox_interface;s->sandbox_port=limits->sandbox_port;
@@ -1369,6 +1388,7 @@ bool process_service_roll(const char *old,const char *candidate,unsigned port,co
     const struct supervised_service *s=service_find(old);
     if (!s || s->sandbox_root[0] || s->interval || !s->enabled || !proc_live(s->task) || !port || port>65535) { return false; }
     const struct process_service_limits limits={.uid=s->uid,.gid=s->gid,.pages=s->page_limit,
+        .cpu_quota_ms=s->cpu_quota_ms,.cpu_period_ms=s->cpu_period_ms,.descriptors=s->descriptors,
         .retries=s->retry_limit,.custom_retries=true,.permissions=s->permissions,.binding=s->binding,.bind_port=s->bind_port};
     const uint64_t owner=proc_numbered_owner(s->task->owner);
     if (!process_service_start_limited(args,candidate,s->dependency,&limits)) { return false; }
@@ -1487,6 +1507,18 @@ static void service_print(const struct supervised_service *s,bool named)
         console_write(" interval_seconds=");console_u64(s->interval/timer_frequency());
         console_write(" budget_seconds=");console_u64(s->budget/timer_frequency());
     }
+    if (s->page_limit || s->descriptors || s->cpu_quota_ms) {
+        console_write(" max_processes=1 max_pages=");console_u64(s->page_limit);
+        console_write(" max_descriptors=");console_u64(s->descriptors);
+        console_write(" cpu_quota_ms=");console_u64(s->cpu_quota_ms);
+        console_write(" cpu_period_ms=");console_u64(s->cpu_period_ms);
+        console_write(" charged_pages=");console_u64(p ? p->page_charge : 0);
+        console_write(" open_descriptors=");console_u64(p ? proc_descriptor_count(p) : 0);
+        if (p && p->group) {
+            console_write(" cpu_used_us=");console_u64(proc_ticks_us(p->group->proc_total,timer_frequency()));
+            console_write(" throttled=");console_u64(p->group->throttled);
+        }
+    }
     console_write("\n");
 }
 
@@ -1554,6 +1586,7 @@ void process_service_step(void)
         if (proc_deliver_signal(p,&p->context)) {
             mmu_switch_context(process_ttbr0(p));
             proc_fp_switch_to(p);
+            if (p->group) { proc_group_enter(p); }
             process_arch_enter(&p->context,p->sp,p->thread_pointer);
         } else if (proc_live(p)) { proc_stop_process(p,FAULTED,125,0); }
         proc_current=foreground;proc_running=false;

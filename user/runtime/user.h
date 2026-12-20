@@ -315,6 +315,8 @@ static inline int64_t uos_word_wake(volatile uint32_t *word,unsigned count)
 { return uos_futex_wake(word,count); }
 static inline int64_t uos_child_fault(uint64_t child,struct uos_fault_info *out)
 { return uos_call2(UOS_SYS_CHILD_FAULT,child,(uintptr_t)out); }
+static inline int64_t uos_child_core(uint64_t child,struct uos_child_core *out)
+{ return uos_call4(UOS_SYS_CHILD_CORE,child,(uintptr_t)out,sizeof(*out),0); }
 /* Query self with PID zero, or query a direct child until it is collected. */
 static inline int64_t uos_sched_get(uint64_t pid,struct uos_sched_info *out)
 { return uos_call2(UOS_SYS_SCHED_GET,pid,(uintptr_t)out); }
