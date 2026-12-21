@@ -23,12 +23,20 @@ static bool receive(const struct gui_client *client,struct gui_message *message,
 static void queue_input(struct gui_client *client,struct canvas_input event)
 {
     unsigned capacity=sizeof(client->events)/sizeof(*client->events);
+    if (client->event_count && event.kind==CANVAS_POINTER) {
+        unsigned last=(client->event_head+client->event_count-1)%capacity;
+        const struct canvas_input previous=client->events[last];
+        if (previous.kind==CANVAS_POINTER && previous.buttons==event.buttons) {
+            client->events[last]=event;
+            return;
+        }
+    }
     if (client->event_count==capacity) {
         client->event_head=(client->event_head+1)%capacity;--client->event_count;
     }
     client->events[(client->event_head+client->event_count++)%capacity]=event;
 }
-static bool accepted(struct gui_client *client,unsigned operation,char *text)
+static bool accepted(struct gui_client *client,unsigned operation,char *text,unsigned *mime)
 {
     int64_t end=uos_time_ms()+1500;
     do {
@@ -36,7 +44,13 @@ static bool accepted(struct gui_client *client,unsigned operation,char *text)
         if (!receive(client,&reply,100)) { continue; }
         if (reply.op==GUI_INPUT) { queue_input(client,reply.event);continue; }
         if (reply.op==GUI_REPLY && (unsigned)reply.x==operation) {
-            if (text && !reply.status) { memcpy(text,reply.text,sizeof(reply.text)); }
+            if (text && !reply.status) {
+                const char *end=memchr(reply.text,0,sizeof(reply.text));
+                unsigned type=reply.w ? (unsigned)reply.w : CLIP_TEXT_UTF8;
+                if (!end || (mime && !clip_valid(type,reply.text,(size_t)(end-reply.text)))) { return false; }
+                if (mime) { *mime=type; }
+                memcpy(text,reply.text,sizeof(reply.text));
+            }
             return reply.status==0;
         }
     } while (uos_time_ms()<end);
@@ -67,7 +81,7 @@ bool gui_open(struct gui_client *client,const char *title)
     client->pixels=(void *)(uintptr_t)pixels;
     struct gui_message request={.version=GUI_VERSION,.op=GUI_OPEN};
     snprintf(request.text,sizeof(request.text),"%s",title);
-    if (send(client,&request,(int)file) && accepted(client,GUI_OPEN,NULL)) { return true; }
+    if (send(client,&request,(int)file) && accepted(client,GUI_OPEN,NULL,NULL)) { return true; }
 fail:
     gui_close(client);return false;
 }
@@ -76,7 +90,7 @@ bool gui_present(struct gui_client *client,struct ui_rect damage)
     const struct gui_message request={
         .version=GUI_VERSION,.op=GUI_PRESENT,.x=damage.x,.y=damage.y,.w=damage.w,.h=damage.h
     };
-    return send(client,&request,-1) && accepted(client,GUI_PRESENT,NULL);
+    return send(client,&request,-1) && accepted(client,GUI_PRESENT,NULL,NULL);
 }
 bool gui_next(struct gui_client *client,struct canvas_input *event,unsigned ms)
 {
@@ -86,19 +100,25 @@ bool gui_next(struct gui_client *client,struct canvas_input *event,unsigned ms)
         --client->event_count;return true;
     }
     struct gui_message message;
-    if (!receive(client,&message,ms) || message.op!=GUI_INPUT) {
-        int64_t now=uos_time_ms();
-        if (now>=client->next_ping) {
-            const struct gui_message ping={.version=GUI_VERSION,.op=GUI_PING};
-            if (send(client,&ping,-1)) { client->next_ping=now+1000; }
+    bool input=receive(client,&message,ms) && message.op==GUI_INPUT;
+    int64_t now=uos_time_ms();
+    if (now>=client->next_ping) {
+        const struct gui_message ping={.version=GUI_VERSION,.op=GUI_PING};
+        struct uos_local_message packet={.data=(uintptr_t)&ping,.bytes=sizeof(ping),.fd=-1,.name=GUI_SERVER};
+        int64_t sent=uos_sendmsg((unsigned)client->socket,&packet);
+        client->next_ping=now+1000;
+        if (sent==UOS_ENOENT) {
+            *event=(struct canvas_input){.kind=CANVAS_KEY,.key=CANVAS_CLOSE};
+            return true;
         }
-        return false;
     }
-    *event=message.event;return true;
+    if (input) { *event=message.event; }
+    return input;
 }
 bool gui_clipboard_typed(struct gui_client *client,char text[GUI_CLIPBOARD_BYTES],unsigned *mime,bool copy)
 {
-    size_t length=copy ? strlen(text) : 0;
+    size_t length=0;
+    if (copy) { while (length<GUI_CLIPBOARD_BYTES && text[length]) { ++length; } }
     if (length>=GUI_CLIPBOARD_BYTES || (copy && !clip_valid(*mime,text,length))) { return false; }
     unsigned char raw[GUI_CLIPBOARD_BYTES+1]={copy ? CLIP_SET_TYPED : CLIP_GET_TYPED,copy ? (unsigned char)*mime : 0};
     if (copy) { memcpy(raw+2,text,length); }
@@ -109,9 +129,7 @@ bool gui_clipboard_typed(struct gui_client *client,char text[GUI_CLIPBOARD_BYTES
         struct gui_message request={.version=GUI_VERSION,.op=copy ? GUI_CLIPBOARD_SET : GUI_CLIPBOARD_GET,
                                     .w=copy ? (int)*mime : 0};
         if (copy) { memcpy(request.text,text,length+1); }
-        bool ok=send(client,&request,-1) && accepted(client,request.op,copy ? NULL : text);
-        if (!copy) { *mime=CLIP_TEXT_UTF8; }
-        return ok;
+        return send(client,&request,-1) && accepted(client,request.op,copy ? NULL : text,copy ? NULL : mime);
     }
     if (sent!=msg.bytes) { return false; }
     int64_t deadline=uos_time_ms()+1000;
@@ -124,7 +142,8 @@ bool gui_clipboard_typed(struct gui_client *client,char text[GUI_CLIPBOARD_BYTES
         bool ok=n==sizeof(response.clip) && !msg.flags && !strcmp(msg.name,CLIP_NAME) && !response.clip.status;
         if (ok && !copy) {
             length=response.clip.bytes;
-            ok=length<GUI_CLIPBOARD_BYTES && (!length || (msg.fd>=0 &&
+            ok=length<GUI_CLIPBOARD_BYTES && ((!length && (!response.clip.mime || response.clip.mime==CLIP_TEXT_UTF8)) ||
+                (msg.fd>=0 &&
                 uos_nfd_read((unsigned)msg.fd,text,length)==(int64_t)length &&
                 clip_valid(response.clip.mime,text,length)));
             if (ok) { text[length]=0;*mime=response.clip.mime; }
@@ -132,7 +151,7 @@ bool gui_clipboard_typed(struct gui_client *client,char text[GUI_CLIPBOARD_BYTES
         if (msg.fd>=0) { (void)uos_nfd_close((unsigned)msg.fd); }
         if (n==sizeof(response.gui) && !msg.flags && !strcmp(msg.name,GUI_SERVER) &&
             response.gui.version==GUI_VERSION && response.gui.op==GUI_INPUT) { queue_input(client,response.gui.event);continue; }
-        if (n==sizeof(response.clip)) { return ok; }
+        if (n==sizeof(response.clip) && !strcmp(msg.name,CLIP_NAME)) { return ok; }
     }
     return false;
 }
@@ -145,7 +164,7 @@ void gui_close(struct gui_client *client)
 {
     if (client->socket>=0) {
         const struct gui_message request={.version=GUI_VERSION,.op=GUI_CLOSE};
-        if (send(client,&request,-1)) { (void)accepted(client,GUI_CLOSE,NULL); }
+        if (send(client,&request,-1)) { (void)accepted(client,GUI_CLOSE,NULL,NULL); }
         (void)uos_nfd_close((unsigned)client->socket);
     }
     if (client->pixels) { (void)uos_munmap(client->pixels,GUI_BYTES); }
@@ -155,7 +174,7 @@ void gui_close(struct gui_client *client)
 }
 void gui_text_span(uint16_t *pixels,unsigned x,unsigned y,const unsigned char *text,size_t length,uint16_t ink)
 {
-    for (size_t at=0;at<length && x+8<=GUI_WIDTH && y+8<=GUI_HEIGHT;x+=8) {
+    for (size_t at=0;at<length && x<=GUI_WIDTH-8 && y<=GUI_HEIGHT-8;x+=8) {
         size_t next=utf8_next(text,length,at);
         uint8_t glyph[8];
         ui_utf8_glyph(text+at,next-at,glyph);
@@ -215,7 +234,7 @@ bool gui_file_dialog(struct gui_client *client,bool save,char path[256])
                 } else if (event.y>=16) { key='\n'; }
                 else { continue; }
             }
-            if (key==27 || key==CANVAS_CLOSE) { return false; }
+            if (key==27 || (event.kind==CANVAS_KEY && key==CANVAS_CLOSE)) { return false; }
             if (key=='\t') { focus=(focus+1)%3;break; }
             if ((key=='\n' || key=='\r') && focus==2 && event.kind==CANVAS_KEY) { return false; }
             if (key==UOS_KEY_UP || key==UOS_KEY_DOWN) {
@@ -239,7 +258,11 @@ bool gui_file_dialog(struct gui_client *client,bool save,char path[256])
                 if (length<0 || (size_t)length>=sizeof(selected)) { continue; }
                 if (!*name && entry.type==UOS_DIRECTORY) {
                     strcpy(directory,selected);index=0;
-                } else if (key!=UOS_KEY_RIGHT) { strcpy(path,selected);return true; }
+                } else if (key!=UOS_KEY_RIGHT) {
+                    struct uos_entry chosen;
+                    if (!save && (uos_stat(selected,&chosen) || chosen.type!=UOS_FILE)) { continue; }
+                    strcpy(path,selected);return true;
+                }
             } else if (save) {
                 size_t size=strlen(name);
                 if ((key==8 || key==127) && size) { name[size-1]=0; }

@@ -5,7 +5,7 @@
 
 static bool valid(const struct gfx3d_surface *s)
 {
-    return s->pixels && s->depth && s->width && s->height && s->width<=4096 && s->height<=4096 &&
+    return s && s->pixels && s->depth && s->width && s->height && s->width<=4096 && s->height<=4096 &&
            s->stride>=s->width && s->stride<=4096;
 }
 
@@ -109,7 +109,7 @@ void gfx3d_cube(const struct gfx3d_surface *s,unsigned phase)
         int y=(model[i][1]*cx)/128-(z*sx)/32768;
         z=1024+(model[i][1]*sx)/128+(z*cx)/32768;
         int f=(int)span*256;
-        vertex[i]=(struct gfx3d_vertex){.x=(int)s->width*128+x*f/z,.y=(int)s->height*128-y*f/z,
+        vertex[i]=(struct gfx3d_vertex){.x=(int)s->width*128+(int)((int64_t)x*f/z),.y=(int)s->height*128-(int)((int64_t)y*f/z),
             .depth=(uint32_t)(33554432/z)};
         if (vertex[i].depth>65535) { vertex[i].depth=65535; }
     }

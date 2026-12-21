@@ -214,8 +214,17 @@ static int view_document(const char *path,bool check)
             }
             ok=gui_present(&window,full);
             if (ok && state==DOC_READY && check) {
-                char sample[GUI_CLIPBOARD_BYTES]="ourgui-shared-clipboard";
-                ok=gui_clipboard(&window,sample,true);
+                char sample[GUI_CLIPBOARD_BYTES]="/boot/CONFIG.TXT";
+                unsigned mime=CLIP_FILE_PATH;
+                ok=gui_clipboard_typed(&window,sample,&mime,true);
+                memset(sample,0,sizeof(sample));mime=0;
+                ok=ok && gui_clipboard_typed(&window,sample,&mime,false) &&
+                    mime==CLIP_FILE_PATH && !strcmp(sample,"/boot/CONFIG.TXT");
+                memset(sample,'x',sizeof(sample));
+                ok=ok && !gui_clipboard(&window,sample,true);
+                strcpy(sample,"ourgui-shared-clipboard");
+                ok=ok && gui_clipboard(&window,sample,true);
+                if (ok) { uos_puts("PASS: typed GUI clipboard round trip and bounded copy.\n"); }
                 until=uos_time_ms()+2800;
                 if (!ok) { uos_puts("imgview: compositor clipboard check failed\n"); }
             }

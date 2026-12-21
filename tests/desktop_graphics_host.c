@@ -4,6 +4,7 @@
 #include "desktop_clipboard.h"
 #include "vector_path.h"
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -136,6 +137,32 @@ static void widgets(void)
     assert(partial>10 && full>10);
 }
 
+static void boundary_geometry(void)
+{
+    struct ui_rect extreme={INT_MAX-2,INT_MAX-2,10,10};
+    struct ui_rect clipped=ui_intersect(extreme,(struct ui_rect){INT_MIN,INT_MIN,1,1});
+    assert(!clipped.w && !clipped.h);
+    assert(ui_contains(extreme,INT_MAX-1,INT_MAX-1));
+    assert(!ui_contains((struct ui_rect){INT_MIN,0,-1,10},INT_MIN,0));
+    struct ui_tiles tiles={0};
+    struct ui_rect tile;
+    assert(!ui_tiles_mark(&tiles,extreme,extreme));
+    assert(ui_tiles_mark(&tiles,(struct ui_rect){0,0,4096,2160},(struct ui_rect){4000,0,32,64}));
+    assert(ui_tiles_mark(&tiles,(struct ui_rect){0,0,4096,2160},(struct ui_rect){0,2048,64,64}));
+    assert(!ui_tiles_take(&tiles,(struct ui_rect){0,0,64,64},&tile));
+    assert(!ui_tiles_take(&tiles,(struct ui_rect){0,0,4096,2160},&tile));
+    assert(ui_scroll_to((struct ui_rect){0,INT_MIN,12,200},INT_MAX,50,10)==40);
+    assert(ui_scroll_to((struct ui_rect){0,INT_MAX,12,200},INT_MIN,50,10)==0);
+    assert(ui_menu(NULL,(struct ui_rect){0,0,-1,10},NULL,2,0,0,0)==2);
+    const char *const labels[]={"A","B"};
+    assert(ui_menu(NULL,(struct ui_rect){0,0,2,10},labels,2,0,1,0)==1);
+    struct ui ui={{0,0,64,64},fill,NULL};
+    assert(!vector_svg_path(&ui,(struct ui_rect){100,100,64,64},"L40,40",0xffffff));
+    gfx3d_clear(NULL,0);
+    gfx3d_cube(NULL,0);
+    puts("PASS: extreme rectangle coordinates, tile bounds, widget geometry and offscreen path validation.");
+}
+
 static void text_and_occlusion(void)
 {
     const unsigned char text[]="e\xcc\x81 \xce\xbb \xe4\xb8\xad\r\n";
@@ -172,6 +199,6 @@ static void text_and_occlusion(void)
 
 int main(void)
 {
-    graphics();vectors();widgets();text_and_occlusion();
+    graphics();vectors();widgets();text_and_occlusion();boundary_geometry();
     puts("PASS: depth order, perspective texture interpolation, shading, clipped vector coverage and widgets.");
 }

@@ -371,8 +371,9 @@ def ourgui(guest):
     guest.terminal_tab(0)
     guest.send("bg 20 /boot/UTERM.ELF")
     guest.await_screen("ourgui-terminal-window",
-                       lambda screen: pixel(screen, 920, 444) == bytes((40, 86, 154)),
-                       "Second EL0 window did not appear")
+                       lambda screen: pixel(screen, 920, 444) == bytes((40, 86, 154)) and
+                           pixel(screen, 886, 420) == bytes((36, 48, 68)),
+                       "Second EL0 window did not appear with exclusive title focus")
     guest.pointer(899, 421, True)
     guest.pointer(954, 427)
     guest.pointer(954, 427, False)

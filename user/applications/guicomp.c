@@ -3,7 +3,7 @@
 #include "desktop_clipboard.h"
 #include "../../drivers/display/font8x8.h"
 
-enum { TITLE=10,TASKBAR=16,WORK_HEIGHT=CANVAS_HEIGHT-TASKBAR,TAB_WIDTH=CANVAS_WIDTH/GUI_WINDOWS };
+enum { TITLE=10,TASKBAR=16,WORK_HEIGHT=CANVAS_HEIGHT-TASKBAR,LAUNCH_WIDTH=40,TAB_WIDTH=(CANVAS_WIDTH-LAUNCH_WIDTH)/GUI_WINDOWS };
 struct window {
     char peer[UOS_LOCAL_NAME_MAX+1],title[24];
     const uint16_t *pixels;
@@ -34,7 +34,7 @@ static const struct {
     {"Open document","/boot/IMGVIEW.ELF --gui"},
     {"Software","/boot/SOFTWARE.ELF"},
 };
-enum { APPLICATIONS=sizeof(applications)/sizeof(applications[0]),LAUNCH_WIDTH=40,
+enum { APPLICATIONS=sizeof(applications)/sizeof(applications[0]),
        LAUNCH_ROW=14,INSTALLED_LIMIT=4 };
 static struct { char name[32],path[128],extension[16]; } installed[INSTALLED_LIMIT];
 static unsigned installed_count;
@@ -46,7 +46,7 @@ static struct {
     int64_t next_frame;
     uint32_t pixels[CANVAS_WIDTH*CANVAS_HEIGHT];
     uint64_t sequence;
-    int focus,drag,x,y;
+    int focus,drag,capture,x,y;
     unsigned buttons,opened,closed,peak;
     bool resize,launcher,saving,open_file;
     unsigned launcher_row;
@@ -54,6 +54,7 @@ static struct {
     unsigned file_bytes;
     char notice[32];
     char clipboard[GUI_CLIPBOARD_BYTES];
+    unsigned clipboard_mime;
 } desktop;
 static const struct ui_rect screen={0,0,CANVAS_WIDTH,CANVAS_HEIGHT};
 static const struct ui_rect taskbar={0,WORK_HEIGHT,CANVAS_WIDTH,TASKBAR};
@@ -331,6 +332,7 @@ static bool paint_region(int canvas,struct ui_rect damage)
             }
             if (y>=WORK_HEIGHT) {
                 unsigned slot=(unsigned)x/TAB_WIDTH, column=(unsigned)x%TAB_WIDTH;
+                if (slot>=GUI_WINDOWS) { slot=GUI_WINDOWS-1; }
                 const struct window *tab=&desktop.windows[slot];
                 pixel=tab->live && column<TAB_WIDTH-2 ?
                     (tab->minimized ? 0xff354557 : slot==(unsigned)desktop.focus ? 0xff28569a : 0xff243044) :
@@ -421,12 +423,14 @@ static void close_window(int slot)
     (void)uos_munmap((void *)win->pixels,GUI_BYTES);
     *win=(struct window){0};
     if (desktop.drag==slot) { desktop.drag=-1; }
+    if (desktop.capture==slot) { desktop.capture=-1; }
     if (desktop.focus==slot) { desktop.focus=top(); }
     ++desktop.closed;
 }
 static int open_window(const char *peer,const struct gui_message *request,int fd)
 {
-    if (fd<0 || find(peer)>=0) { return -1; }
+    struct uos_file_info info;
+    if (fd<0 || find(peer)>=0 || uos_nfd_fstat((unsigned)fd,&info) || info.bytes!=GUI_BYTES) { return -1; }
     unsigned slot=0;
     while (slot<GUI_WINDOWS && desktop.windows[slot].live) { ++slot; }
     if (slot==GUI_WINDOWS) { return -1; }
@@ -472,17 +476,29 @@ static bool receive(unsigned socket,int canvas)
         int slot=find(msg.name);
         struct gui_message result={.version=GUI_VERSION,.op=GUI_REPLY,.x=(int32_t)request.op};
         if (request.op==GUI_OPEN) {
+            int previous=desktop.focus;
             slot=open_window(msg.name,&request,msg.fd);
-            if (slot>=0) { good=render(canvas,desktop.windows[slot].rect) && render(canvas,taskbar); }
+            if (slot>=0) {
+                good=render(canvas,desktop.windows[slot].rect) && render(canvas,taskbar);
+                if (previous>=0 && previous!=desktop.focus) {
+                    struct ui_rect title=desktop.windows[previous].rect;
+                    title.h=TITLE;
+                    good=good && render(canvas,title);
+                }
+            }
         } else if (slot>=0 && msg.fd<0) {
             desktop.windows[slot].activity=uos_time_ms();
             if (request.op==GUI_PING) { return true; }
             if (canvas<0 && request.op==GUI_CLIPBOARD_GET) {
-                memcpy(result.text,desktop.clipboard,sizeof(result.text));good=true;
+                memcpy(result.text,desktop.clipboard,sizeof(result.text));
+                result.w=desktop.clipboard_mime ? (int)desktop.clipboard_mime : CLIP_TEXT_UTF8;good=true;
             } else if (canvas<0 && request.op==GUI_CLIPBOARD_SET) {
-                request.text[sizeof(request.text)-1]=0;
-                good=request.w==CLIP_TEXT_UTF8 && clip_valid((unsigned)request.w,request.text,strlen(request.text));
-                if (good) { memcpy(desktop.clipboard,request.text,sizeof(desktop.clipboard)); }
+                const char *end=memchr(request.text,0,sizeof(request.text));
+                good=end && clip_valid((unsigned)request.w,request.text,(size_t)(end-request.text));
+                if (good) {
+                    memcpy(desktop.clipboard,request.text,sizeof(desktop.clipboard));
+                    desktop.clipboard_mime=(unsigned)request.w;
+                }
             } else if (request.op==GUI_CLOSE) {
                 struct ui_rect old=desktop.windows[slot].rect;
                 close_window(slot);good=render(canvas,old) && render(canvas,taskbar);
@@ -569,6 +585,8 @@ static bool input(unsigned socket,int canvas,struct canvas_input event)
         }
     }
     if (event.kind==CANVAS_POINTER) {
+        event.x=clamp(event.x,0,CANVAS_WIDTH-1);
+        event.y=clamp(event.y,0,CANVAS_HEIGHT-1);
         bool pressed=(event.buttons&1)!=0;
         bool pushed=pressed && !(desktop.buttons&1);
         if (desktop.open_file) {
@@ -594,7 +612,8 @@ static bool input(unsigned socket,int canvas,struct canvas_input event)
             } else { desktop.launcher=false; }
             return render(canvas,menu) && render(canvas,taskbar) && render(canvas,notice_area);
         }
-        if (pressed && !(desktop.buttons&1)) {
+        if (pushed) {
+            desktop.capture=-1;
             if (event.y>=WORK_HEIGHT && event.x>=0 && event.x<CANVAS_WIDTH) {
                 unsigned slot=(unsigned)event.x/TAB_WIDTH;
                 struct window *win=&desktop.windows[slot];
@@ -624,7 +643,7 @@ static bool input(unsigned socket,int canvas,struct canvas_input event)
                 desktop.resize=event.x>=win->rect.x+win->rect.w-8 && event.y>=win->rect.y+win->rect.h-8;
                 if (desktop.resize || event.y<win->rect.y+TITLE) {
                     desktop.drag=slot;desktop.x=event.x-win->rect.x;desktop.y=event.y-win->rect.y;
-                }
+                } else { desktop.capture=slot; }
             }
             repaint=true;
         }
@@ -640,11 +659,22 @@ static bool input(unsigned socket,int canvas,struct canvas_input event)
             }
             if (!render(canvas,combined(old,*win))) { return false; }
         }
-        if (!pressed && desktop.drag>=0) { desktop.drag=-1;workspace_save(false); }
+        if (!pressed && desktop.drag>=0) {
+            desktop.drag=-1;workspace_save(false);desktop.buttons=event.buttons;
+            return render(canvas,screen);
+        }
         desktop.buttons=event.buttons;
     }
-    if (desktop.focus>=0 && desktop.drag<0) {
-        struct window *win=&desktop.windows[desktop.focus];
+    int target=event.kind==CANVAS_POINTER ? desktop.capture : desktop.focus;
+    if (event.kind==CANVAS_POINTER && target<0 && !event.buttons && desktop.focus>=0) {
+        const struct ui_rect r=desktop.windows[desktop.focus].rect;
+        if (ui_contains((struct ui_rect){r.x+1,r.y+TITLE,r.w-2,r.h-TITLE-1},event.x,event.y)) {
+            target=desktop.focus;
+        }
+    }
+    if (event.kind==CANVAS_POINTER && !(event.buttons&1)) { desktop.capture=-1; }
+    if (target>=0 && desktop.drag<0) {
+        struct window *win=&desktop.windows[target];
         if (event.kind==CANVAS_POINTER) {
             event.x=clamp((event.x-win->rect.x-1)*GUI_WIDTH/(win->rect.w-2),0,GUI_WIDTH-1);
             event.y=clamp((event.y-win->rect.y-TITLE)*GUI_HEIGHT/(win->rect.h-TITLE-1),0,GUI_HEIGHT-1);
@@ -667,7 +697,7 @@ int app_main(void)
         canvas=uos_nfd_open("/dev/canvas",UOS_WRITE|UOS_CLOEXEC);
         if (canvas<0 || uos_ioctl((unsigned)canvas,UOS_IOCTL_CANVAS_BEGIN,NULL,0)) { return 1; }
     }
-    desktop.focus=desktop.drag=-1;
+    desktop.focus=desktop.drag=desktop.capture=-1;
     if (!restore) { strcpy(workspace.path,"/data/desktop.workspace"); }
     if (restore) { workspace_load();workspace_start(); }
     bool ok=render((int)canvas,screen);

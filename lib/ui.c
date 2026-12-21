@@ -1,17 +1,28 @@
 
 #include "ui.h"
 #include "utf8.h"
+#include <limits.h>
 #include "../drivers/display/font8x8.h"
 
 static int low(int a,int b) { return a<b ? a : b; }
 static int high(int a,int b) { return a>b ? a : b; }
-static int right(struct ui_rect a) { return a.x+a.w; }
-static int bottom(struct ui_rect a) { return a.y+a.h; }
+static int edge(int origin,int extent)
+{
+    int64_t end=(int64_t)origin+high(0,extent);
+    return end>INT_MAX ? INT_MAX : (int)end;
+}
+static int right(struct ui_rect a) { return edge(a.x,a.w); }
+static int bottom(struct ui_rect a) { return edge(a.y,a.h); }
+static int span(int start,int end)
+{
+    int64_t size=(int64_t)end-start;
+    return size<=0 ? 0 : size>INT_MAX ? INT_MAX : (int)size;
+}
 
 struct ui_rect ui_intersect(struct ui_rect a,struct ui_rect b)
 {
     int x=high(a.x,b.x),y=high(a.y,b.y);
-    return (struct ui_rect){x,y,high(0,low(right(a),right(b))-x),high(0,low(bottom(a),bottom(b))-y)};
+    return (struct ui_rect){x,y,span(x,low(right(a),right(b))),span(y,low(bottom(a),bottom(b)))};
 }
 
 bool ui_contains(struct ui_rect a,int x,int y)
@@ -22,7 +33,7 @@ bool ui_contains(struct ui_rect a,int x,int y)
 static struct ui_rect unite(struct ui_rect a,struct ui_rect b)
 {
     int x=low(a.x,b.x),y=low(a.y,b.y);
-    return (struct ui_rect){x,y,high(right(a),right(b))-x,high(bottom(a),bottom(b))-y};
+    return (struct ui_rect){x,y,span(x,high(right(a),right(b))),span(y,high(bottom(a),bottom(b)))};
 }
 
 static uint64_t tiles_mask(unsigned first,unsigned end)
@@ -34,7 +45,8 @@ static uint64_t tiles_mask(unsigned first,unsigned end)
 static bool tiles_supported(struct ui_rect bounds)
 {
     return bounds.w>0 && bounds.w<=UI_TILE_SIZE*UI_TILE_COLUMNS &&
-           bounds.h>0 && bounds.h<=UI_TILE_SIZE*UI_TILE_ROWS;
+           bounds.h>0 && bounds.h<=UI_TILE_SIZE*UI_TILE_ROWS &&
+           bounds.x<=INT_MAX-bounds.w && bounds.y<=INT_MAX-bounds.h;
 }
 
 bool ui_tiles_mark(struct ui_tiles *tiles,struct ui_rect bounds,struct ui_rect area)
@@ -55,6 +67,9 @@ bool ui_tiles_take(struct ui_tiles *tiles,struct ui_rect bounds,struct ui_rect *
 {
     if (!tiles_supported(bounds)) { return false; }
     unsigned rows=((unsigned)bounds.h+UI_TILE_SIZE-1)/UI_TILE_SIZE;
+    unsigned columns=((unsigned)bounds.w+UI_TILE_SIZE-1)/UI_TILE_SIZE;
+    uint64_t valid=tiles_mask(0,columns);
+    for (unsigned y=0;y<UI_TILE_ROWS;++y) { tiles->rows[y]&=y<rows ? valid : 0; }
     for (unsigned y=0;y<rows;++y) {
         uint64_t bits=tiles->rows[y];
         if (!bits) { continue; }
@@ -148,7 +163,7 @@ void ui_label(const struct ui *ui,int x,int y,const char *text,unsigned columns)
         for (;i<next;++i) { line[i]=text[i]; }
     }
     line[i]=0;
-    if (i && y+8>ui->clip.y && y<bottom(ui->clip)) { ui->text(x,y,line); }
+    if (i && (int64_t)y+8>ui->clip.y && y<bottom(ui->clip)) { ui->text(x,y,line); }
 }
 
 bool ui_button(const struct ui *ui,struct ui_rect r,const char *text,bool selected,int x,int y)
@@ -176,10 +191,11 @@ bool ui_dialog(const struct ui *ui,struct ui_rect r,const char *title,const char
 
 unsigned ui_menu(const struct ui *ui,struct ui_rect r,const char *const *items,unsigned count,unsigned active,int x,int y)
 {
-    if (!count || count>(unsigned)r.w) { return count; }
+    if (r.w<=0 || r.h<=0 || r.x>INT_MAX-r.w || !count || count>(unsigned)r.w) { return count; }
     for (unsigned i=0;i<count;++i) {
-        int first=r.w*(int)i/(int)count,last=r.w*(int)(i+1)/(int)count;
-        if (ui_button(ui,(struct ui_rect){r.x+first,r.y,last-first-2,r.h},items[i],i==active,x,y) && !ui) { return i; }
+        int first=(int)((int64_t)r.w*i/count),last=(int)((int64_t)r.w*(i+1)/count);
+        int width=last-first;
+        if (ui_button(ui,(struct ui_rect){r.x+first,r.y,width>2 ? width-2 : width,r.h},items[i],i==active,x,y) && !ui) { return i; }
     }
     return count;
 }
@@ -252,7 +268,7 @@ static unsigned thumb(struct ui_rect r,unsigned total,unsigned visible)
 void ui_scrollbar(const struct ui *ui,struct ui_rect r,unsigned position,unsigned total,unsigned visible)
 {
     ui_box(ui,r,0x121d2b,255);
-    if (!r.h || total<=visible) { return; }
+    if (r.h<=0 || r.w<=4 || total<=visible) { return; }
     unsigned size=thumb(r,total,visible);
     if (position>total-visible) { position=total-visible; }
     unsigned at=(unsigned)((uint64_t)((unsigned)r.h-size)*position/(total-visible));
@@ -264,8 +280,8 @@ unsigned ui_scroll_to(struct ui_rect r,int y,unsigned total,unsigned visible)
     if (r.h<=0 || total<=visible) { return 0; }
     unsigned size=thumb(r,total,visible),travel=(unsigned)r.h-size;
     if (!travel) { return 0; }
-    int point=y-r.y-(int)size/2;
-    unsigned offset=(unsigned)low(high(0,point),(int)travel);
+    int64_t point=(int64_t)y-r.y-(int)size/2;
+    unsigned offset=point<=0 ? 0 : point>=travel ? travel : (unsigned)point;
     return (unsigned)(((uint64_t)offset*(total-visible)+travel/2)/travel);
 }
 

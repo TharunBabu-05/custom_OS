@@ -79,11 +79,11 @@ static unsigned scan(const struct path *path,int point_y,int crossings[MAX_EDGES
 
 bool vector_fill(const struct ui *ui,struct ui_rect box,const struct vector_step *steps,unsigned count,uint32_t color)
 {
-    if (!ui || !steps || !count || count>64 || box.w<1 || box.h<1 || box.w>128 || box.h>128) { return false; }
-    struct ui_rect clip=ui_intersect(ui->clip,box);
-    if (!clip.w || !clip.h) { return true; }
+    if (!ui || !ui->fill || !steps || !count || count>64 || box.w<1 || box.h<1 || box.w>128 || box.h>128) { return false; }
     struct path path={0};
     if (!build(&path,box,steps,count)) { return false; }
+    struct ui_rect clip=ui_intersect(ui->clip,box);
+    if (!clip.w || !clip.h) { return true; }
     for (int y=clip.y;y<clip.y+clip.h;++y) {
         uint8_t coverage[128]={0};
         for (int sy=2;sy<SUBPIXEL;sy+=4) {

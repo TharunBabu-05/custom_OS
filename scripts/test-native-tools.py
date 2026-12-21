@@ -378,7 +378,8 @@ def check_compilers(guest):
 
 def check_gui(guest):
     guest.expect("bg 12 /boot/GUICOMP.ELF check", "guicomp: ready")
-    guest.expect("bg 10 /boot/IMGVIEW.ELF --gui-check /boot/QTESTGUI.BIN", "imgview: window displayed")
+    guest.expect("bg 10 /boot/IMGVIEW.ELF --gui-check /boot/QTESTGUI.BIN", "PASS: typed GUI clipboard round trip and bounded copy.")
+    guest.wait("imgview: window displayed")
     guest.expect("bg 10 /boot/UFM.ELF --gui-check /boot", "ufm: window displayed")
     guest.expect("waitall", "PASS: two GUI clients shared surfaces and closed cleanly.")
     guest.wait(r"job pid=\d+ exit=0")

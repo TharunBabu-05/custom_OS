@@ -278,9 +278,44 @@ python scripts/test-qemu-uplink.py build/ci-fixture/work.img --output build/task
   successfully. The documentation evidence, syscall ABI and CI fixture checks
   passed. Hosted CI and physical networking verification remain pending.
 
+## 411–420 · Desktop, graphics and application ecosystem
+
+| ID | Task | Acceptance |
+| --- | --- | --- |
+| 411 | Harden rectangle intersection and damage geometry. | Extreme signed coordinates and negative extents produce safe clipped rectangles. |
+| 412 | Validate tile damage against the current display dimensions. | Reject overflowing bounds and discard stale columns outside the active grid. |
+| 413 | Bound widget layout and scrolling arithmetic. | Reject invalid menu dimensions and handle extreme scroll positions without overflow. |
+| 414 | Validate vector paths before clipping. | Malformed paths fail even when fully offscreen, and missing drawing callbacks are rejected. |
+| 415 | Harden software 3D surface validation. | Null surfaces are rejected, and cube projection uses wide intermediate arithmetic. |
+| 416 | Validate shared application surfaces before mapping. | The compositor accepts a transferred file only when its length matches the GUI surface. |
+| 417 | Improve window focus and taskbar layout. | Reserve space for the launcher and all four tabs, and redraw the previous focus when a window opens. |
+| 418 | Improve pointer capture and event delivery. | Route content drags to their original window, consume decoration drags and coalesce consecutive motion events with unchanged buttons. |
+| 419 | Improve typed clipboard interoperability. | Bound text reads, validate responses, retain file-path MIME in headless mode, and accept legacy text responses. |
+| 420 | Improve application continuity and dialogs. | Maintain heartbeats during input, signal closure when the compositor disappears, and require an existing file in the open dialog. |
+
+### Verification commands
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-desktop-graphics.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Target handoff-test -KeepBuildFiles
+python scripts/test-qemu-devices.py --only ourgui --image <current-image>
+```
+
+### Local verification
+
+- GCC and Clang ASan/UBSan desktop graphics suites passed the guarded
+  rasterization, UTF-8, damage, extreme rectangle, tile, widget and vector cases.
+- The AArch64 QEMU and Pi 5 header-UART kernels and GUI applications built.
+- Live QEMU passed file and PTY window display, exclusive title focus, minimize
+  and restore, pointer move and resize, keyboard routing and viewer cleanup.
+- The headless native GUI check passed the typed file-path clipboard round trip,
+  rejection of an unterminated copy, shared text transfer between two clients,
+  zero exit statuses and zero remaining open files.
+- The evidence index (199 captures), frozen syscall ABI and CI fixture regression
+  checks passed. Hosted CI and physical Pi 5 graphics verification remain pending.
+
 ## Subsequent phases
 
 | Range | Focus |
 | --- | --- |
-| 411–420 | Desktop, graphics and application ecosystem |
 | 421–430 | Security, installation, recovery and release qualification |
