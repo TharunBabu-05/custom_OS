@@ -168,11 +168,47 @@ python scripts/test-portability-profiles.py laptop --image build/x86_64-virt/Our
   Documentation evidence, syscall ABI and CI fixture regression checks passed.
 - Hosted CI and physical laptop verification are pending for these changes.
 
+## 396–400 · PC input, timer calibration and console idle
+
+| ID | Task | Acceptance |
+| --- | --- | --- |
+| 396 | Discover the i8042 from the FADT boot architecture flags. | Honor an explicit UEFI presence or absence flag and preserve serial input. Legacy PIC-based firmware without the field and the Multiboot reference retain polling-only input. |
+| 397 | Decode translated PS/2 input in a testable driver. | Handle independent Shift keys, Caps Lock, keypad Enter and slash, multipart keys, and receive errors without emitting stray characters. |
+| 398 | Calibrate x86 scheduling and timekeeping against the PM timer. | Derive the LAPIC reload and TSC rate from a bounded ACPI timer measurement, with the legacy calibration as fallback. |
+| 399 | Use interrupt-driven idle in the x86 console wait loop. | Halt between periodic timer interrupts while continuing to service network polling and detect power-button and input events. |
+| 400 | Qualify keyboard and serial-only UEFI operation. | Exercise Q35 with the i8042 enabled and disabled. Verify PS/2 modifier and keypad input, two power-button events, serial input after idle and clean shutdown. |
+
+The CPU idle wait retains initialized devices. Hardware suspend/resume, battery,
+AC adapter and lid support still need AML/EC integration and physical validation.
+Older UEFI firmware that omits the i8042 flag retains keyboard polling on
+legacy PIC-based systems. The Q35 reference supplies the flag for both
+controller configurations.
+[ACPI IA-PC Boot Architecture Flags](https://uefi.org/specs/ACPI/6.5_A/05_ACPI_Software_Programming_Model.html)
+
+### Verification commands
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-fdt.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-x86_64.ps1 -Test -TestIntel
+python scripts/test-qemu-platform.py uefi-pc
+python scripts/test-portability-profiles.py laptop --image build/x86_64-virt/OurOS-QEMU-x86_64-root.img --output build/tasks396-laptop-check
+```
+
+### Local verification
+
+- GCC and Clang ASan/UBSan passed the ACPI and PS/2 host regressions.
+- The x86-64 build and QEMU smoke suite passed legacy, Intel NIC, UEFI and
+  persistent storage checks. Both `pc` and `q35` UEFI removable-media boots passed.
+- The Q35 laptop test passed PM timer calibration, Shift and keypad input,
+  two power-button events, and interrupt-driven idle. With the i8042 disabled,
+  the same fixture accepted serial commands after idle and shut down cleanly.
+- AArch64 UEFI, documentation evidence, frozen syscall ABI, and CI fixture
+  checks passed. Hosted CI and physical laptop testing remain pending.
+
 ## Subsequent phases
 
 | Range | Focus |
 | --- | --- |
-| 396–400 | Hardware drivers, ACPI and laptop power management |
 | 401–410 | Networking, wireless and network boot |
 | 411–420 | Desktop, graphics and application ecosystem |
 | 421–430 | Security, installation, recovery and release qualification |

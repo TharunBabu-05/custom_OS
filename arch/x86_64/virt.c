@@ -24,6 +24,7 @@
 #include "x86_uefi.h"
 #include "pc_storage.h"
 #include "partition.h"
+#include "ps2_keyboard.h"
 
 #define USER_BASE APP_VA_BASE
 #define ARENA_BASE X86_ARENA_BASE
@@ -123,6 +124,9 @@ static bool shell_running;
 static uint64_t free_pages;
 static bool skip_lf;
 static uint64_t x86_tsc_base,x86_tsc_per_us=1000;
+uint32_t x86_timer_reload=625000; /* Legacy QEMU APIC clock divided by 16. */
+static uint64_t console_idle_waits;
+static bool keyboard_present=true; /* The Multiboot reference is a legacy PC. */
 static _Alignas(16) unsigned char fpu_default[512];
 
 static struct x86_spinlock fs_lock,vm_lock,alloc_lock,net_lock,sched_lock;
@@ -1533,38 +1537,21 @@ static int64_t data_io_path(struct process *p,const struct x86_frame *frame,cons
 static int64_t data_io(struct process *p,const struct x86_frame *frame)
 { return data_io_path(p,frame,NULL); }
 
-/* The PC firmware leaves the i8042 keyboard in translated scan-set 1. */
 static int keyboard_char(void)
 {
-    static unsigned shifts;
-    static bool extended;
-    static const char normal[128]={
-        [2]='1',[3]='2',[4]='3',[5]='4',[6]='5',[7]='6',[8]='7',[9]='8',[10]='9',[11]='0',
-        [12]='-',[13]='=',[14]=8,[15]=9,[16]='q',[17]='w',[18]='e',[19]='r',[20]='t',
-        [21]='y',[22]='u',[23]='i',[24]='o',[25]='p',[26]='[',[27]=']',[28]='\r',
-        [30]='a',[31]='s',[32]='d',[33]='f',[34]='g',[35]='h',[36]='j',[37]='k',[38]='l',
-        [39]=';',[40]=39,[41]='`',[43]=92,[44]='z',[45]='x',[46]='c',[47]='v',[48]='b',
-        [49]='n',[50]='m',[51]=',',[52]='.',[53]='/',[57]=' '
-    };
-    static const char shifted[128]={
-        [2]='!',[3]='@',[4]='#',[5]='$',[6]='%',[7]='^',[8]='&',[9]='*',[10]='(',[11]=')',
-        [12]='_',[13]='+',[26]='{',[27]='}',[39]=':',[40]=34,[41]='~',[43]='|',[51]='<',[52]='>',[53]='?'
-    };
-    unsigned status=in8(0x64);
-    if (!(status&1)) { return -1; }
-    unsigned code=in8(0x60);
-    if (status&0xe0) { return -1; }
-    if (code==0xe0 || code==0xe1) { extended=true;return -1; }
-    if (extended) { extended=false;return -1; }
-    unsigned key=code&127;
-    if (key==42 || key==54) {
-        unsigned bit=key==42 ? 1 : 2;
-        if (code&128) { shifts&=~bit; } else { shifts|=bit; }
-        return -1;
+    static struct ps2_keyboard keyboard;
+    static struct x86_spinlock keyboard_lock;
+    if (!keyboard_present) { return -1; }
+    struct x86_lock_guard guard=x86_lock(&keyboard_lock);
+    int input=-1;
+    for (unsigned i=0;i<16;++i) {
+        uint8_t status=in8(0x64);
+        if (!(status&1) || status==0xff) { break; }
+        input=ps2_keyboard_byte(&keyboard,status,in8(0x60));
+        if (input>=0) { break; }
     }
-    if (code&128 || !normal[key]) { return -1; }
-    if (shifts && normal[key]>='a' && normal[key]<='z') { return normal[key]-'a'+'A'; }
-    return shifts && shifted[key] ? shifted[key] : normal[key];
+    x86_unlock(guard);
+    return input;
 }
 
 static int64_t readline(struct process *p,uint64_t pointer,uint64_t capacity)
@@ -1579,7 +1566,9 @@ static int64_t readline(struct process *p,uint64_t pointer,uint64_t capacity)
         while ((input=(in8(COM+5)&1) ? in8(COM) : keyboard_char())<0) {
             poll_power_button();
             poll_net();
-            __asm__ volatile("sti; pause; cli":::"memory");
+            __atomic_add_fetch(&console_idle_waits,1,__ATOMIC_RELAXED);
+            /* Periodic LAPIC ticks bound the wait for polled input and network. */
+            __asm__ volatile("sti; hlt; cli":::"memory");
         }
         unsigned c=(unsigned)input;
         if (c=='\n' && skip_lf) { skip_lf=false;continue; }
@@ -3012,6 +3001,33 @@ void x86_interrupt(struct x86_frame *frame)
     fault_detail("kernel-exc",frame,cr2);
 }
 
+static bool calibrate_pm_clock(const struct acpi_pc *platform)
+{
+    if (!platform) { return false; }
+    uint16_t port=acpi_pc_io_port(&platform->pm_timer,4,3);
+    unsigned bits=platform->pm_timer_bits;
+    if (!port || (bits!=24 && bits!=32)) { return false; }
+    const unsigned interval=ACPI_PM_TIMER_HZ/100;
+    x86_lapic[0x320/4]=(1u<<16)|X86_TIMER_VECTOR;
+    x86_lapic[0x380/4]=UINT32_MAX;
+    uint32_t first=in32(port),apic_first=x86_lapic[0x390/4];
+    uint64_t tsc_first=read_tsc();
+    for (unsigned i=0;i<250000;++i) {
+        uint32_t elapsed=acpi_pc_timer_delta(first,in32(port),bits);
+        if (elapsed<interval) { continue; }
+        uint32_t ticks=apic_first-x86_lapic[0x390/4];
+        uint64_t cycles=read_tsc()-tsc_first;
+        if (elapsed>2*interval || ticks>20000000 || cycles>200000000) { break; }
+        uint32_t reload=(uint64_t)ticks*interval/elapsed;
+        uint64_t per_us=cycles*ACPI_PM_TIMER_HZ/(UINT64_C(1000000)*elapsed);
+        if (reload<100 || !per_us) { break; }
+        x86_timer_reload=reload;
+        x86_tsc_per_us=per_us;
+        return true;
+    }
+    return false;
+}
+
 static void interrupt_init(unsigned bsp_lapic,const struct acpi_pc *platform)
 {
     for (unsigned vector=0;vector<32;++vector) { x86_gate(vector,x86_exc_stubs[vector]); }
@@ -3049,14 +3065,18 @@ static void interrupt_init(unsigned bsp_lapic,const struct acpi_pc *platform)
     }
     x86_lapic[0xf0/4]=0x1ff;
     x86_lapic[0x3e0/4]=3;
+    bool calibrated=calibrate_pm_clock(platform);
     x86_lapic[0x320/4]=X86_TIMER_VECTOR;
     x86_tsc_base=read_tsc();
-    x86_lapic[0x380/4]=625000;
+    x86_lapic[0x380/4]=x86_timer_reload;
     while (!__atomic_load_n(&x86_ticks,__ATOMIC_RELAXED)) {
         __asm__ volatile("sti; hlt; cli":::"memory");
     }
-    uint64_t elapsed_tsc=read_tsc()-x86_tsc_base;
-    x86_tsc_per_us=elapsed_tsc>=10000 ? elapsed_tsc/10000ULL : 1;
+    if (!calibrated) {
+        uint64_t elapsed_tsc=read_tsc()-x86_tsc_base;
+        x86_tsc_per_us=elapsed_tsc>=10000 ? elapsed_tsc/10000ULL : 1;
+    }
+    x86_console_print(calibrated ? "X86_CLOCK_V1 source=acpi-pm-timer\n" : "X86_CLOCK_V1 source=legacy-apic\n");
     x86_lapic[0x320/4]=1u<<16|X86_TIMER_VECTOR;
     unsigned route=X86_UART_VECTOR|((flags&3)==3 ? 1u<<13 : 0)|((flags&12)==12 ? 1u<<15 : 0);
     io[0]=0x11+2*uart_pin;io[4]=(uint32_t)bsp_lapic<<24;
@@ -3159,7 +3179,7 @@ static bool timer_probe(void)
 {
     uint64_t start=now_us(),initial=now_ticks();
     x86_lapic[0x320/4]=X86_TIMER_VECTOR;
-    x86_lapic[0x380/4]=625000;
+    x86_lapic[0x380/4]=x86_timer_reload;
     while (now_ticks()==initial && now_us()-start<500000) {
         __asm__ volatile("sti; pause; cli":::"memory");
     }
@@ -3198,6 +3218,8 @@ static void shutdown_request(void *context)
         }
     }
     x86_unlock(guard);
+    x86_console_print("X86_CONSOLE_IDLE_V1 waits=");
+    print_hex64(__atomic_load_n(&console_idle_waits,__ATOMIC_RELAXED));x86_console_print("\n");
     out8(0xf4,0x10);
 }
 static const struct platform_ops x86_ops={now_us,timer_probe,permissions_probe,ipi_probe,shutdown_request};
@@ -3381,6 +3403,8 @@ void x86_main(uint32_t boot_magic,const struct x86_efi_handoff *boot)
             !boot->arena || boot->arena%PAGE || boot->arena>UINT64_C(0xc0000000)-ARENA_BYTES ||
             boot->device_path_bytes>sizeof(boot->device_path) || !efi_memory_valid(boot)) { x86_fault(); }
         platform=&boot->platform;
+        keyboard_present=platform->i8042_known ? platform->i8042_present :
+                                                platform->legacy_pic && !platform->hardware_reduced;
         if (!platform->cpu_count || platform->cpu_count>ACPI_CPU_LIMIT ||
             !platform->ioapic_count || platform->ioapic_count>ACPI_PC_IOAPIC_LIMIT ||
             platform->pci_count>ACPI_PC_PCI_LIMIT || platform->lapic!=(uintptr_t)x86_lapic) {
@@ -3394,6 +3418,9 @@ void x86_main(uint32_t boot_magic,const struct x86_efi_handoff *boot)
             !memory_reserve(&map,(uintptr_t)boot,sizeof(*boot),"UEFI handoff")) { x86_fault(); }
         x86_console_print("x86_64 UEFI handoff: ExitBootServices and memory map verified.\n");
         efi_inventory(boot);
+        x86_console_print(!keyboard_present ? "X86_INPUT_V1 i8042=unavailable serial=available\n" :
+                          platform->i8042_known ? "X86_INPUT_V1 i8042=present serial=available\n" :
+                                                  "X86_INPUT_V1 i8042=legacy-probe serial=available\n");
         if (boot->framebuffer && boot->framebuffer_bytes && boot->width && boot->height && boot->stride>=boot->width) {
             x86_console_print("x86_64 UEFI GOP framebuffer handed off.\n");
         }

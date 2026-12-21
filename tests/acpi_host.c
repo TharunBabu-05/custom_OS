@@ -66,6 +66,8 @@ static void pc_fixture(bool modern)
     }
     checksum(apic,length,9);
     unsigned char *fixed=table(fadt_pos,"FACP",modern ? 220 : 116);
+    fixed[8]=modern ? 5 : 1;
+    fixed[109]=2;
     fixed[46]=9;
     number(fixed+64,0x604,4);fixed[89]=2;
     number(fixed+56,0x600,4);fixed[88]=4;
@@ -88,6 +90,7 @@ static void pc_fixture(bool modern)
     struct acpi_pc p;
     assert(acpi_read_pc(0,map,NULL,&p));
     assert(p.sci_irq==9 && p.fixed_power_button && !p.hardware_reduced && p.low_power_s0==modern);
+    assert(p.i8042_known==modern && p.i8042_present==modern);
     assert(acpi_pc_io_port(&p.pm1_event,4,2)==0x600 && acpi_pc_io_port(&p.pm1a,2,2)==0x604);
     assert(acpi_pc_io_port(&p.pm_timer,4,3)==(modern ? 0x628 : 0x608));
     assert(p.pm_timer_bits==(modern ? 32 : 24));
@@ -108,6 +111,9 @@ static void pc_fixture(bool modern)
         assert(acpi_read_pc(0,map,NULL,&p) && p.hardware_reduced && p.low_power_s0);
         assert(!p.fixed_power_button && !p.pm1a.address && !p.pm1b.address && !p.pm1_event.address &&
                !p.pm1b_event.address && !p.pm_timer.address && !p.pm_timer_bits);
+        fixed[109]=0;
+        checksum(fixed,220,9);
+        assert(acpi_read_pc(0,map,NULL,&p) && p.i8042_known && !p.i8042_present);
         number(pci+60,0xe0000000,8);pci[68]=0;pci[70]=127;
         checksum(pci,76,9);
         assert(!acpi_read_pc(0,map,NULL,&p));

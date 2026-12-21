@@ -14,4 +14,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'ACPI host test build failed' }
     & .\build\qemu_virt\test-acpi.exe
     if ($LASTEXITCODE -ne 0) { throw 'ACPI tests failed' }
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/ps2_keyboard_host.c drivers/input/ps2_keyboard.c -o build/qemu_virt/test-ps2-keyboard.exe
+    if ($LASTEXITCODE -ne 0) { throw 'PS/2 keyboard host test build failed' }
+    & .\build\qemu_virt\test-ps2-keyboard.exe
+    if ($LASTEXITCODE -ne 0) { throw 'PS/2 keyboard tests failed' }
 } finally { Pop-Location }

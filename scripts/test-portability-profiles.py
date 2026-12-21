@@ -166,19 +166,21 @@ def laptop(image, output):
     with socket.socket() as reserve:
         reserve.bind(("127.0.0.1", 0))
         port = reserve.getsockname()[1]
-    command = [qemu, "-M", "pc", "-cpu", "qemu64", "-m", str(profile["memory_mib"]), "-smp", "2",
+    command = [qemu, "-M", "q35", "-cpu", "qemu64", "-m", str(profile["memory_mib"]), "-smp", "2",
                "-display", "none", "-serial", "stdio", "-monitor", "none",
                "-qmp", f"tcp:127.0.0.1:{port},server=on,wait=off",
                "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={firmware}",
                "-drive", f"if=pflash,unit=1,format=raw,file={variables}",
                "-drive", f"file={image},if=none,format=raw,id=root,readonly=on",
-               "-device", "virtio-blk-pci,drive=root,disable-modern=on,vectors=0,bootindex=0",
+               "-device", "virtio-blk-pci,drive=root,disable-modern=on,disable-legacy=off,vectors=0,bootindex=0",
                "-device", "isa-debug-exit,iobase=0xf4,iosize=4"]
     rpc = runpy.run_path(str(ROOT / "scripts/test-x86_64.py"))["qmp_request"]
     with Guest(qemu, image, image, 0, output / "laptop.log", command=command) as g:
         g.wait("ACPI_PC_POWER_V1 fixed_button=available",60)
         g.wait(r"^ACPI_PC_POWER_CAPS_V1 sci=0*9 hardware_reduced=no low_power_s0=unadvertised acpi_mode=(enabled|disabled)$")
         g.wait(r"^ACPI_PC_PM_TIMER_V1 state=ticking port=0*[1-9a-f][0-9a-f]* bits=0*(18|20) delta=0*[1-9a-f][0-9a-f]*$")
+        g.wait(r"^X86_INPUT_V1 i8042=present serial=available$")
+        g.wait(r"^X86_CLOCK_V1 source=acpi-pm-timer$")
         g.wait("OurOS EL0 shell",60)
         with socket.create_connection(("127.0.0.1",port), timeout=10) as connection, connection.makefile("rwb") as qmp:
             json.loads(qmp.readline())
@@ -188,15 +190,30 @@ def laptop(image, output):
             g.expect("echo laptop-after-button", r"^laptop-after-button$")
             rpc(qmp, "system_powerdown")
             g.wait("ACPI fixed power-button event observed",10)
-            for key in ("e","c","h","o","spc","o","k","ret"):
+            for key in ("e","c","h","o","spc","o","shift-k","kp_enter"):
                 rpc(qmp, "human-monitor-command", {"command-line": f"sendkey {key} 50"})
                 time.sleep(.08)
-            g.wait(r"^ok$")
+            g.wait(r"^oK$")
             g.expect("echo laptop-serial-ok", r"^laptop-serial-ok$")
         g.send("exit")
+        g.wait(r"^X86_CONSOLE_IDLE_V1 waits=0*[1-9a-f][0-9a-f]*$")
         if g.process.wait(timeout=15)!=33:
             raise RuntimeError("Laptop reference guest did not exit cleanly")
+    shutil.copyfile(firmware.with_name("edk2-i386-vars.fd"), variables)
+    serial_only = command.copy()
+    serial_only[serial_only.index("-M") + 1] = "q35,i8042=off"
+    qmp_index = serial_only.index("-qmp")
+    del serial_only[qmp_index:qmp_index+2]
+    with Guest(qemu, image, image, 0, output / "laptop-serial-only.log", command=serial_only) as g:
+        g.wait(r"^X86_INPUT_V1 i8042=unavailable serial=available$",60)
+        g.wait("OurOS EL0 shell",60)
+        g.expect("echo serial-only-ok", r"^serial-only-ok$")
+        g.send("exit")
+        g.wait(r"^X86_CONSOLE_IDLE_V1 waits=0*[1-9a-f][0-9a-f]*$")
+        if g.process.wait(timeout=15)!=33:
+            raise RuntimeError("Serial-only reference guest did not exit cleanly")
     return {"fixed_button": "PASS", "fixed_button_events": 2, "pm_timer": "PASS", "fixed_power_inventory": "PASS",
+            "pm_timer_calibration": "PASS", "console_idle": "PASS", "serial_only": "PASS",
             "ps2_input": "PASS", "serial_recovery": "PASS",
             "battery": "pending physical AML/EC support", "ac": "pending",
             "lid": "pending", "suspend": "pending", "physical": "pending"}

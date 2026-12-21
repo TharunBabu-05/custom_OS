@@ -123,7 +123,7 @@ void x86_arm_periodic_timer(void)
 {
     x86_lapic[0x3e0/4]=3;
     x86_lapic[0x320/4]=(1u<<17)|X86_TIMER_VECTOR;
-    x86_lapic[0x380/4]=625000; /* 10 ms at QEMU 1 GHz APIC clock / 16 */
+    x86_lapic[0x380/4]=x86_timer_reload;
 }
 
 bool x86_wait_u32(const volatile uint32_t *value,uint32_t target,bool at_least,unsigned slices)

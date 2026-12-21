@@ -30,11 +30,13 @@ struct acpi_pc {
     uint16_t sci_irq;
     uint8_t reset_value,pm_timer_bits;
     bool legacy_pic,fixed_power_button,hardware_reduced,low_power_s0;
+    bool i8042_known,i8042_present;
 };
 
 /* Only System I/O GAS entries in the kernel's supported access profile. */
 uint16_t acpi_pc_io_port(const struct acpi_pc_register *,unsigned bytes,unsigned access);
 uint32_t acpi_pc_timer_delta(uint32_t first,uint32_t last,unsigned bits);
+enum { ACPI_PM_TIMER_HZ=3579545 };
 
 bool acpi_read_pc(uint64_t rsdp,acpi_map_fn map,void *context,struct acpi_pc *out);
 #endif

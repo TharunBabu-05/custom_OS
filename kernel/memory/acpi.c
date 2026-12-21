@@ -247,6 +247,8 @@ static struct acpi_pc_register fixed_register(const unsigned char *p,unsigned n,
 static void pc_fadt(const unsigned char *p,unsigned n,struct acpi_pc *info)
 {
     unsigned flags=u32(p+112);
+    info->i8042_known=p[8]>=3;
+    info->i8042_present=info->i8042_known && (u16(p+109)&2)!=0;
     info->sci_irq=(uint16_t)u16(p+46);
     info->hardware_reduced=(flags&(1u<<20))!=0;
     info->low_power_s0=(flags&(1u<<21))!=0;

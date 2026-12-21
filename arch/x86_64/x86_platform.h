@@ -101,6 +101,7 @@ static inline struct cpu_local *x86_this_cpu(void)
 extern volatile uint32_t x86_ticks;
 extern volatile uint32_t x86_aps;
 extern volatile uint32_t x86_uart_irqs;
+extern uint32_t x86_timer_reload;
 extern volatile uint32_t *const x86_lapic;
 extern uint64_t x86_pml4[],x86_pdpt[],x86_gdt[];
 extern unsigned char x86_stack_top[];
