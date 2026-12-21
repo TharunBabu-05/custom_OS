@@ -13,7 +13,7 @@ function packet(mac,xid,type,address,options,zeroUDP=false){
 const lines=[];
 for(let i=0;i<16;i++){
     const mac=Buffer.from([2,0,0,0,0,i+1]),entropy=Buffer.alloc(10);entropy.writeUInt32BE(0x12345678+i);entropy.writeUInt16BE(i*379,4);entropy.writeUInt16BE(i*101,6);entropy.writeUInt16BE(i*239,8);
-    const xid=entropy.readUInt32BE(),address=ip([192,0,2,10+i]),client=[61,7,1,...mac],prl=[55,4,1,3,6,51,57,2,2,64,255];
+    const xid=entropy.readUInt32BE(),address=ip([192,0,2,10+i]),client=[61,7,1,...mac],prl=[55,6,1,3,6,51,58,59,57,2,2,64,255];
     const discover=packet(mac,xid,1,address,[53,1,1,...client,...prl]),request=packet(mac,xid,3,address,[53,1,3,...client,50,4,...address,54,4,...server,...prl]);
     const config=[54,4,...server,51,4,0,0,14,16,1,4,255,255,255,0,3,4,...server,6,8,8,8,8,8,1,1,1,1,...client];
     const opts=t=>i%3?[53,1,t,...config,255]:[0,...config,53,1,t,255];

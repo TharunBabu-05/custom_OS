@@ -454,7 +454,8 @@ static enum block_result network_probe(struct adapter *a)
     unsigned char entropy[32]={0};bool random=a->base->random(a->base->join.policy.context,entropy);enum block_result r=BLOCK_IO;
     if (random) {
         const struct dhcp_io io={a,network_tx,network_poll,delay,milliseconds,network_ready};
-        a->s->lease_origin=milliseconds(a);r=dhcp_probe_run(&io,a->s->peer.local,entropy,&a->s->dhcp);
+        r=dhcp_probe_run(&io,a->s->peer.local,entropy,&a->s->dhcp);
+        if (r==BLOCK_OK) { a->s->lease_origin=a->s->dhcp.request_origin; }
     }
     crypto_wipe(entropy,sizeof(entropy));return r;
 }

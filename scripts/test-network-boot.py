@@ -44,15 +44,20 @@ def time_peer():
             worker.join(2)
 
 
-def links(guest):
-    guest.expect("qnet static 10.0.2.15", "virtio-net static /24 started")
+def links(guest, *, dhcp=False):
+    if dhcp:
+        guest.expect("qnet up", "virtio-net DHCP started")
+    else:
+        guest.expect("qnet static 10.0.2.15", "virtio-net static /24 started")
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
-        state = guest.expect("qnet", r"virtio-net (ready|down) address=")
+        state = guest.expect("qnet", r"virtio-net (ready|down) address=(\S+)")
         if state[1] == "ready":
+            if state[2] != "10.0.2.15":
+                raise RuntimeError(f"Unexpected primary address. See {guest.log}")
             return
         time.sleep(0.4)
-    raise RuntimeError(f"Static test interface did not come up. See {guest.log}")
+    raise RuntimeError(f"Test interface did not come up. See {guest.log}")
 
 
 def elapsed(guest):
@@ -80,7 +85,7 @@ def verify(disk, output):
             guest.expect("utc", "UTC unset")
             guest.expect("radio status", "No Wi-Fi backend on this platform")
             guest.expect(f"ntpdate 10.0.2.2 {port}", "SNTP requires an active network session")
-            links(guest)
+            links(guest, dhcp=True)
             guest.expect(f"ntpdate 10.0.2.2 {port}", "SNTP UTC synchronized")
             guest.expect("utc", r"^UTC 2025-01-01T00:\d\d:\d\dZ source=sntp")
             guest.send("write /data/suspend-proof retained")

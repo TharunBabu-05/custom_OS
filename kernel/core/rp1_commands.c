@@ -681,8 +681,7 @@ static uint64_t wired_dhcp_ms(void *context)
 
 static uint64_t wired_lease_remaining(uint64_t now_ms)
 {
-    uint64_t life=(uint64_t)wired.dhcp.lease.seconds*1000,age=now_ms-wired.lease_origin;
-    return age<life ? life-age : 0;
+    return dhcp_lease_remaining(&wired.dhcp.lease,now_ms,wired.lease_origin);
 }
 
 static bool wired_dhcp_ready(void *context)
@@ -749,7 +748,6 @@ static enum block_result wired_dhcp_complete(void *context,enum block_result res
 static enum block_result wired_dhcp_tx(void *context,const void *frame,size_t bytes)
 {
     uint64_t now=wired_dhcp_ms(context);
-    if (wired.dhcp.phase==DHCP_REQUESTING && !wired.dhcp.request_sent) { wired.lease_origin=now; }
     return wired_dhcp_complete(context,rp1_eth_dma_dhcp_send(&wired.session,frame,bytes,now));
 }
 
@@ -840,6 +838,7 @@ static void wired_dhcp_acquire(const struct rp1_eth_io *phy)
         wired.state=WIRED_DHCP;
         wired.dhcp_result=dhcp_probe_run(&io,rp1_eth_mac,entropy,&wired.dhcp);
         if (wired.dhcp_result==BLOCK_OK && wired.dhcp_apply) {
+            wired.lease_origin=wired.dhcp.request_origin;
             wired.dhcp_result=wired_claim(&context,entropy+10,entropy+42);
         }
         if (wired.claim.conflict) { dhcp_retry_after=timer_ticks()+10*context.phy.hz; }
@@ -1116,7 +1115,9 @@ void rp1_ethernet_lease(void)
         console_write(" rebroadcasts=");console_u64(r->rebroadcasts);
         console_write(" completed=");console_u64(r->completed);
         console_write(" remaining_seconds=");
-        console_u64(wired.state==WIRED_UP ? (wired_lease_remaining(wired_dhcp_ms(NULL))+999)/1000 : 0);
+        uint64_t remaining=wired.state==WIRED_UP ? wired_lease_remaining(wired_dhcp_ms(NULL)) : 0;
+        if (remaining==UINT64_MAX) { console_write("infinite"); }
+        else { console_u64((remaining+999)/1000); }
         console_write("\n");
     }
 #else

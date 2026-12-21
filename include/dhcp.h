@@ -16,11 +16,12 @@ struct dhcp_client {
     unsigned char mac[6];uint32_t xid;struct dhcp_lease offer,lease;
     unsigned discover_sent,request_sent,received,ignored,malformed,deferrals,polls;
     unsigned initial_delay_ms,retry_ms[2];
+    uint64_t request_origin;
     bool renewal,rebinding;
 };
 struct dhcp_renewal {
     struct dhcp_client exchange;
-    uint64_t first_sent,next;
+    uint64_t first_sent,started,retry_since,retry_delay;
     unsigned completed,requests,rebroadcasts;
     uint32_t xid;
     bool queued,rejected;
@@ -46,6 +47,13 @@ enum block_result dhcp_probe_run(const struct dhcp_io *,const unsigned char mac[
 bool dhcp_selftest(void);
 /* Typed transport guard; no arbitrary IPv4 or UDP TX entry point. */
 bool dhcp_wire_request_valid(const void *,size_t);
+/* Remaining milliseconds, or UINT64_MAX for an infinite lease. */
+static inline uint64_t dhcp_lease_remaining(const struct dhcp_lease *lease,uint64_t now,uint64_t origin)
+{
+    if (lease->seconds==UINT32_MAX) { return UINT64_MAX; }
+    uint64_t life=(uint64_t)lease->seconds*1000,age=now-origin;
+    return age<life ? life-age : 0;
+}
 /* Pump after receive and link validation. Updates the bound lease only on
  * an accepted reply to a completed send before the old lease expires. */
 enum block_result dhcp_renew_service(const struct dhcp_renew_io *,struct dhcp_renewal *,

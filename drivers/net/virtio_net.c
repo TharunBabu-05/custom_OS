@@ -533,7 +533,7 @@ static void run(void *ctx)
         outcome=BLOCK_OK;
     } else { outcome=dhcp_probe_run(&io,mac,entropy,&dhcp); }
     if (outcome!=BLOCK_OK) { goto done; }
-    lease_origin=milliseconds(NULL);
+    lease_origin=static_prefix ? milliseconds(NULL) : dhcp.request_origin;
     const struct dhcp_lease *lease=&dhcp.lease;
     uint32_t mask=net_be32(lease->mask);
     if (!lease->have_mask || !mask || mask==UINT32_MAX ||
@@ -561,7 +561,7 @@ static void run(void *ctx)
     uint32_t dhcp6_seed=net_be32(entropy+6);
     while (network_worker_pause()) {
         uint64_t now=milliseconds(NULL);
-        if (!link_ready(NULL) || now-lease_origin>=(uint64_t)lease->seconds*1000) { outcome=BLOCK_NOT_READY;break; }
+        if (!link_ready(NULL) || !dhcp_lease_remaining(lease,now,lease_origin)) { outcome=BLOCK_NOT_READY;break; }
         if (backup.online) {
             enum block_result backup_result=backup_service(now);
             if (backup_result!=BLOCK_OK && backup_result!=BLOCK_NOT_READY) { (void)backup_stop(); }

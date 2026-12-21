@@ -43,8 +43,7 @@ static enum block_result encode(const struct dhcp_client *s,unsigned type,unsign
     for (unsigned i=0;i<6;++i) { b[at++]=s->mac[i]; }
     if ((request && !renewal) || decline) { b[at++]=50;b[at++]=4;for (unsigned i=0;i<4;++i) { b[at++]=lease->address[i]; }b[at++]=54;b[at++]=4;for (unsigned i=0;i<4;++i) { b[at++]=lease->server[i]; } }
     if (!decline) {
-        b[at++]=55;b[at++]=renewal ? 6 : 4;b[at++]=1;b[at++]=3;b[at++]=6;b[at++]=51;
-        if (renewal) { b[at++]=58;b[at++]=59; }
+        b[at++]=55;b[at++]=6;b[at++]=1;b[at++]=3;b[at++]=6;b[at++]=51;b[at++]=58;b[at++]=59;
         b[at++]=57;b[at++]=2;b[at++]=2;b[at++]=64;
     }
     b[at]=255;
@@ -163,8 +162,12 @@ enum block_result dhcp_probe_run(const struct dhcp_io *io,const unsigned char ma
     for (unsigned poll=0;poll<4500;++poll) {
         ++s->polls;r=io->poll(io->context);if (r!=BLOCK_OK) { break; }if (!io->ready(io->context)) { r=BLOCK_NOT_READY;break; }
         if (s->phase==DHCP_FAILED) { r=s->error;break; }
-        if (s->ack_seen && s->request_written) { s->phase=DHCP_ACKED;r=BLOCK_OK;break; }
-        uint64_t elapsed=io->milliseconds(io->context)-start;if (elapsed>=45000) { r=BLOCK_TIMEOUT;break; }
+        uint64_t now=io->milliseconds(io->context),elapsed=now-start;
+        if (elapsed>=45000) { r=BLOCK_TIMEOUT;break; }
+        if (s->ack_seen && s->request_written) {
+            if (!dhcp_lease_remaining(&s->lease,now,s->request_origin)) { r=BLOCK_TIMEOUT;break; }
+            s->phase=DHCP_ACKED;r=BLOCK_OK;break;
+        }
         if (s->phase==DHCP_SELECTING && s->have_offer && s->discover_written) { s->phase=DHCP_REQUESTING;next=elapsed; }
         unsigned sent=s->phase==DHCP_REQUESTING ? s->request_sent : s->discover_sent;
         if (elapsed>=next && sent<3) {
@@ -172,9 +175,21 @@ enum block_result dhcp_probe_run(const struct dhcp_io *io,const unsigned char ma
             r=dhcp_encode(s,request,(unsigned)(elapsed/1000),frame,sizeof(frame),&bytes);if (r!=BLOCK_OK) { break; }
             if (request) { s->request_issued=true; }else { s->discover_issued=true; }
             r=io->tx(io->context,frame,bytes);
-            if (r==BLOCK_NOT_READY && ++s->deferrals<=8) { continue; }if (r!=BLOCK_OK) { break; }
-            if (request) { s->request_written=true;++s->request_sent; }else { s->discover_written=true;++s->discover_sent; }
-            next=elapsed+s->retry_ms[sent ? 1 : 0];
+            if (r==BLOCK_NOT_READY && ++s->deferrals<=8) {
+                if (request && !s->request_written) {
+                    s->request_issued=s->ack_seen=s->nak_seen=false;
+                    s->phase=DHCP_REQUESTING;s->error=BLOCK_NOT_READY;
+                } else if (!request && !s->discover_written) {
+                    s->discover_issued=s->have_offer=false;
+                }
+            } else if (r!=BLOCK_OK) { break; }
+            else {
+                if (request) {
+                    if (!s->request_written) { s->request_origin=now; }
+                    s->request_written=true;++s->request_sent;
+                } else { s->discover_written=true;++s->discover_sent; }
+                next=elapsed+s->retry_ms[sent ? 1 : 0];
+            }
         }
         r=io->delay_us(io->context,10000);if (r!=BLOCK_OK) { break; }r=BLOCK_TIMEOUT;
     }
@@ -186,46 +201,54 @@ enum block_result dhcp_renew_service(const struct dhcp_renew_io *io,struct dhcp_
 {
     if (!io || !io->tx || !io->random || !io->milliseconds || !r || !mac || !lease || !origin) { return BLOCK_ARGUMENT; }
     struct dhcp_client *exchange=&r->exchange;
-    uint64_t now=io->milliseconds(io->context),age=now-*origin,life=(uint64_t)lease->seconds*1000;
-    if (age>=life) { exchange->armed=false;r->queued=false;return BLOCK_OK; }
+    uint64_t now=io->milliseconds(io->context),age=now-*origin;
+    uint64_t remaining=dhcp_lease_remaining(lease,now,*origin);
+    bool infinite=remaining==UINT64_MAX;
+    if (!remaining || (infinite && exchange->armed && now-r->started>=180000)) {
+        exchange->armed=exchange->request_issued=exchange->request_written=false;
+        exchange->ack_seen=exchange->nak_seen=r->queued=false;
+        return BLOCK_OK;
+    }
     if (exchange->request_written && exchange->nak_seen) {
         r->rejected=true;exchange->armed=false;return BLOCK_IO;
     }
     if (exchange->request_written && exchange->ack_seen) {
-        if (now-r->first_sent<(uint64_t)exchange->lease.seconds*1000) {
+        if (dhcp_lease_remaining(&exchange->lease,now,r->first_sent)) {
             *lease=exchange->lease;*origin=r->first_sent;++r->completed;
             exchange->armed=false;exchange->request_written=false;r->queued=false;
             return BLOCK_OK;
         }
         exchange->ack_seen=false;
     }
+    uint64_t life=(uint64_t)lease->seconds*1000;
     uint64_t t1=lease->t1_seconds ? (uint64_t)lease->t1_seconds*1000 : life/2;
     uint64_t t2=lease->t2_seconds ? (uint64_t)lease->t2_seconds*1000 : life*7/8;
     if (t1>=t2 || t2>=life) { t1=life/2;t2=life*7/8; }
-    bool rebinding=age>=t2;
+    bool rebinding=!infinite && age>=t2;
     if (!exchange->armed || rebinding!=exchange->rebinding) {
-        if (age<t1 && !r->queued) { return BLOCK_OK; }
+        if ((infinite || age<t1) && !r->queued) { return BLOCK_OK; }
         unsigned char entropy[32]={0};
         if (!io->random(io->context,entropy) || be32(entropy)==r->xid ||
             dhcp_client_init(exchange,mac,entropy)!=BLOCK_OK) { return BLOCK_IO; }
-        r->xid=exchange->xid;r->queued=false;r->next=now;
+        r->xid=exchange->xid;r->queued=false;r->retry_delay=0;r->started=now;
         exchange->renewal=true;exchange->rebinding=rebinding;exchange->phase=DHCP_REQUESTING;exchange->offer=*lease;
     }
-    if (now<r->next) { return BLOCK_OK; }
+    if (now-r->retry_since<r->retry_delay) { return BLOCK_OK; }
     unsigned char frame[DHCP_FRAME_BYTES];size_t bytes;
     enum block_result result=encode(exchange,3,0,frame,sizeof(frame),&bytes);
     if (result!=BLOCK_OK) { return result; }
     exchange->request_issued=true;
     result=io->tx(io->context,frame,bytes);
     if (result!=BLOCK_OK && !exchange->request_written) { exchange->ack_seen=exchange->nak_seen=false;exchange->request_issued=false; }
-    if (result==BLOCK_NOT_READY && ++exchange->deferrals<=8) { r->next=now+100;return BLOCK_OK; }
+    r->retry_since=now;
+    if (result==BLOCK_NOT_READY && ++exchange->deferrals<=8) { r->retry_delay=100;return BLOCK_OK; }
     if (result!=BLOCK_OK && result!=BLOCK_NOT_READY) { return result; }
     if (result==BLOCK_OK) {
         if (!exchange->request_written) { r->first_sent=now;exchange->request_written=true; }
         ++r->requests;if (rebinding) { ++r->rebroadcasts; }
     }
     exchange->deferrals=0;
-    uint64_t remain=(rebinding ? life : t2)-age;
-    r->next=now+(remain/2>60000 ? remain/2 : 60000);
+    uint64_t remain=infinite ? 0 : rebinding ? remaining : t2-age;
+    r->retry_delay=remain/2>60000 ? remain/2 : 60000;
     return BLOCK_OK;
 }

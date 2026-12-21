@@ -56,7 +56,7 @@ enum block_result netprobe_encode(const struct netprobe *s,enum netprobe_packet 
 bool netprobe_packet_valid(const struct netprobe *s,enum netprobe_packet kind,unsigned sequence,const void *p,size_t n)
 { unsigned char expected[NETPROBE_FRAME_BYTES];size_t bytes=0;return p && netprobe_encode(s,kind,sequence,expected,sizeof(expected),&bytes)==BLOCK_OK && bytes==n && eq(p,expected,n); }
 bool netprobe_can_tx(const struct netprobe *s,uint64_t now)
-{ return s && s->armed && !s->conflict && !s->gateway_changed && now-s->start<(s->live ? 3600000u : 30000u) && now-s->lease_origin<(uint64_t)s->lease.seconds*1000; }
+{ return s && s->armed && !s->conflict && !s->gateway_changed && now-s->start<(s->live ? 3600000u : 30000u) && dhcp_lease_remaining(&s->lease,now,s->lease_origin); }
 void netprobe_receive(struct netprobe *s,const void *buffer,size_t n)
 {
     if (!s || !s->armed || s->conflict || !buffer) { return; }++s->received;const unsigned char *p=buffer;
@@ -103,7 +103,7 @@ static enum block_result run(const struct netprobe_io *io,const unsigned char lo
         ++s->polls;r=io->poll(io->context);if (r!=BLOCK_OK) { break; }
         if (s->conflict || s->gateway_changed) { r=BLOCK_IO;break; }if (!io->ready(io->context)) { r=BLOCK_NOT_READY;break; }
         uint64_t now=io->milliseconds(io->context),elapsed=now-s->start;
-        if (elapsed>=30000 || now-s->lease_origin>=(uint64_t)s->lease.seconds*1000) { r=BLOCK_TIMEOUT;break; }
+        if (elapsed>=30000 || !dhcp_lease_remaining(&s->lease,now,s->lease_origin)) { r=BLOCK_TIMEOUT;break; }
         for (unsigned j=0;j<3;++j) { unsigned bit=1u<<j;if ((s->seen_mask&s->written_mask&bit) && !(s->received_mask&bit)) { s->received_mask|=bit;s->latency_ms[j]=now-s->echo_started[j]; } }
         if (s->phase==NP_RESOLVING && s->gateway_known && s->resolutions) {
             if (mode==PROBE_GATEWAY) { r=BLOCK_OK;break; }

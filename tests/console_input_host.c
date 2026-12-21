@@ -2,6 +2,7 @@
 #include <string.h>
 #include "console.h"
 #include "fb_desktop.h"
+#include "framebuffer.h"
 #include "xhci_test.h"
 #include "host_assert.h"
 static const unsigned char *input;
@@ -10,6 +11,7 @@ static unsigned reads;
 int xhci_keyboard_getc(void) { return CONSOLE_NO_INPUT; }
 bool xhci_pointer_get(struct usb_pointer_event *event) { (void)event;return false; }
 void fb_desktop_service(void) {}
+void framebuffer_service(void) {}
 bool fb_desktop_locked(void) { return false; }
 int fb_desktop_focus_key(void) { return CONSOLE_NO_INPUT; }
 void fb_desktop_pointer(int x,int y,bool absolute,unsigned buttons,int wheel)

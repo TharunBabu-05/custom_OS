@@ -205,10 +205,47 @@ python scripts/test-portability-profiles.py laptop --image build/x86_64-virt/Our
 - AArch64 UEFI, documentation evidence, frozen syscall ABI, and CI fixture
   checks passed. Hosted CI and physical laptop testing remain pending.
 
+## 401–405 · DHCP acquisition and lease continuity
+
+| ID | Task | Acceptance |
+| --- | --- | --- |
+| 401 | Request renewal and rebinding timers during DHCP discovery and selection. | Advertise options 58 and 59 in the parameter request list. Verify complete Ethernet, IPv4, UDP and DHCP bytes against independent vectors. |
+| 402 | Use the first successful DHCPREQUEST as the initial lease time origin. | VirtIO, Pi Ethernet and Wi-Fi share the same timestamp. A retransmission preserves that origin, and an expired ACK cannot activate a lease. |
+| 403 | Handle deferred sends during DHCP acquisition. | Pace retries and discard early replies to a transmission that never completed, while retaining replies tied to an earlier completed send. |
+| 404 | Handle infinite DHCP leases consistently. | Keep the address eligible for use without an automatic expiry or renewal. Bound a manual renewal attempt to three minutes and report infinite remaining time. |
+| 405 | Keep lease renewal scheduling correct across counter rollover. | Use elapsed time for retry delays, preserve T1 and T2 behavior, close expired exchanges, and exercise a DHCP-configured interface in the QEMU network-boot suite. |
+
+Lease timing follows [RFC 2131, sections 3.3 and 4.4](https://www.rfc-editor.org/rfc/rfc2131.html#section-4.4.5).
+
+### Verification commands
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-wifi.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Target handoff-test -KeepBuildFiles
+python scripts/test-network-boot.py build/ci-fixture/work.img --output build/tasks401-network-boot
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Target rpi5 -Console header -KeepBuildFiles
+```
+
+Use a fixture built with the current shell applications. An older fixture can
+contain a firewall executable that predates the `secondary` interface option.
+
+### Local verification
+
+- The GCC Wi-Fi host suite and Clang ASan/UBSan DHCP checks passed, including
+  16 wire-vector sets, 10,000 receive mutations, deferred sends, clock rollover,
+  and finite and infinite lease timing.
+- The Pi 5 header-UART and AArch64 QEMU kernels built successfully.
+- The QEMU VirtIO guest acquired `10.0.2.15` through DHCP, synchronized UTC over
+  the leased interface, and passed the reboot and firewall-persistence checks.
+- The two-uplink QEMU suite passed IPv4 failover, socket continuity, primary
+  recovery and IPv6 path-MTU handling.
+- Documentation, syscall ABI, CI fixture and wired DHCP evidence checks passed.
+  Hosted CI and physical Pi 5 Ethernet and Wi-Fi checks remain pending.
+
 ## Subsequent phases
 
 | Range | Focus |
 | --- | --- |
-| 401–410 | Networking, wireless and network boot |
+| 406–410 | Networking, wireless and network boot |
 | 411–420 | Desktop, graphics and application ecosystem |
 | 421–430 | Security, installation, recovery and release qualification |

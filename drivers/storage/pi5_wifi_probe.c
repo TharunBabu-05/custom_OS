@@ -955,8 +955,10 @@ void platform_network_info(void)
                 console_write(" state=");console_write(s->renewal.rejected ? "rejected" : s->renewal.queued ? "queued" :
                     s->renewal.exchange.armed ? s->renewal.exchange.rebinding ? "rebinding" : "renewing" : "idle");
                 if (n->active) {
-                    uint64_t age=scan_milliseconds(NULL)-n->lease_origin,life=(uint64_t)n->lease.seconds*1000;
-                    console_write(" remaining_seconds=");console_u64(age<life ? (life-age)/1000 : 0);
+                    uint64_t remaining=dhcp_lease_remaining(&n->lease,scan_milliseconds(NULL),n->lease_origin);
+                    console_write(" remaining_seconds=");
+                    if (remaining==UINT64_MAX) { console_write("infinite"); }
+                    else { console_u64(remaining/1000); }
                 }
                 console_write("\n");
                 if (s->session.ended) {

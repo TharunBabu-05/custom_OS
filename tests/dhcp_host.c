@@ -111,6 +111,39 @@ static void renew_cases(const struct dhcp_lease *initial)
     assert(dhcp_renew_service(&io,&renewal,mac,&lease,&origin)==BLOCK_OK && live.sends==1 && !renewal.rebroadcasts);
     live.now=52500;
     assert(dhcp_renew_service(&io,&renewal,mac,&lease,&origin)==BLOCK_OK && live.sends==2 && renewal.rebroadcasts==1);
+
+    memset(&live,0,sizeof(live));memset(&renewal,0,sizeof(renewal));
+    lease.seconds=UINT32_MAX;origin=5;
+    live.now=origin+(uint64_t)UINT32_MAX*1000;
+    assert(dhcp_lease_remaining(&lease,live.now,origin)==UINT64_MAX);
+    assert(dhcp_renew_service(&io,&renewal,mac,&lease,&origin)==BLOCK_OK && !live.sends);
+    renewal.queued=true;
+    assert(dhcp_renew_service(&io,&renewal,mac,&lease,&origin)==BLOCK_OK && live.sends==1 && !renewal.rebroadcasts);
+    ++live.now;
+    assert(dhcp_renew_service(&io,&renewal,mac,&lease,&origin)==BLOCK_OK && renewal.completed==1 && lease.seconds==3600);
+    lease.seconds=UINT32_MAX;renewal.queued=true;live.mode=2;
+    assert(dhcp_renew_service(&io,&renewal,mac,&lease,&origin)==BLOCK_OK && live.sends==2);
+    for (unsigned retry=0;retry<2;++retry) {
+        live.now+=60000;
+        assert(dhcp_renew_service(&io,&renewal,mac,&lease,&origin)==BLOCK_OK && live.sends==retry+3);
+    }
+    live.now+=60000;
+    assert(dhcp_renew_service(&io,&renewal,mac,&lease,&origin)==BLOCK_OK && live.sends==4 &&
+           !renewal.exchange.armed && lease.seconds==UINT32_MAX);
+
+    memset(&live,0,sizeof(live));memset(&renewal,0,sizeof(renewal));
+    lease.seconds=120;lease.t1_seconds=10;lease.t2_seconds=80;
+    origin=UINT64_MAX-10050;live.now=origin+10000;live.mode=1;
+    assert(dhcp_renew_service(&io,&renewal,mac,&lease,&origin)==BLOCK_OK && live.sends==1);
+    live.now+=99;
+    assert(dhcp_renew_service(&io,&renewal,mac,&lease,&origin)==BLOCK_OK && live.sends==1);
+    live.mode=2;++live.now;
+    assert(dhcp_renew_service(&io,&renewal,mac,&lease,&origin)==BLOCK_OK && live.sends==2);
+    live.now=origin+80000;
+    assert(dhcp_renew_service(&io,&renewal,mac,&lease,&origin)==BLOCK_OK && live.sends==3 && renewal.rebroadcasts==1);
+    live.now=origin+120000;
+    assert(!dhcp_lease_remaining(&lease,live.now,origin));
+    assert(dhcp_renew_service(&io,&renewal,mac,&lease,&origin)==BLOCK_OK && !renewal.exchange.request_written);
 }
 static void parser_negatives(void)
 {
@@ -136,7 +169,7 @@ static void parser_negatives(void)
     neg.offer.server[3]^=1;dhcp_receive(&neg,nak,an);assert(!neg.nak_seen);neg.offer.server[3]^=1;dhcp_receive(&neg,nak,an);assert(neg.nak_seen && neg.phase==DHCP_FAILED);
 }
 static struct dhcp_client s;
-static struct { uint64_t ms;unsigned calls,tx,polls,delays,mode;bool ready,in_rx; } m;
+static struct { uint64_t ms,first_request;unsigned calls,tx,polls,delays,mode;bool ready,in_rx; } m;
 static void receive(const void *p,size_t n) { m.in_rx=true;dhcp_receive(&s,p,n);m.in_rx=false; }
 static bool ready(void *ctx) { assert(ctx==&m && !m.in_rx);return m.ready; }
 static enum block_result tx(void *ctx,const void *p,size_t n)
@@ -144,10 +177,24 @@ static enum block_result tx(void *ctx,const void *p,size_t n)
     assert(ctx==&m && !m.in_rx && dhcp_wire_request_valid(p,n));++m.calls;++m.tx;const unsigned char *frame=p;unsigned type=frame[282+2];
     if (m.mode==7) { return BLOCK_NOT_READY; }
     if (type==1 && m.mode!=1) { receive(offer,on);assert(s.have_offer);if (m.mode==8) { return BLOCK_IO; } }
+    if (type==3 && m.mode==14 && !m.first_request) { m.first_request=m.ms;return BLOCK_OK; }
     if (type==3 && m.mode!=2) { receive(ack,an);assert(s.ack_seen);if (m.mode==9) { return BLOCK_IO; } }
+    if ((m.mode==10 && m.tx==1) || (m.mode==11 && m.tx==2)) { return BLOCK_NOT_READY; }
+    if (m.mode==12 && type==3) {
+        s.lease.seconds=1;
+        m.ms+=1000;
+    }
+    if (m.mode==13 && type==3) { m.ms+=45000; }
     return BLOCK_OK;
 }
-static enum block_result poll(void *ctx) { assert(ctx==&m && !m.in_rx);++m.calls;++m.polls;if (m.mode==3) { return BLOCK_IO; }return BLOCK_OK; }
+static enum block_result poll(void *ctx)
+{
+    assert(ctx==&m && !m.in_rx);++m.calls;++m.polls;
+    if (m.mode==3) { return BLOCK_IO; }
+    if (m.mode==10 && m.tx==1) { assert(!s.discover_issued && !s.have_offer); }
+    if (m.mode==11 && m.tx==2) { assert(!s.request_issued && !s.ack_seen); }
+    return BLOCK_OK;
+}
 static enum block_result delay(void *ctx,unsigned us) { assert(ctx==&m && us==10000 && !m.in_rx);++m.calls;++m.delays;if (m.mode==4) { return BLOCK_IO; }if (m.mode!=5) { m.ms+=10; }return BLOCK_OK; }
 static uint64_t time_ms(void *ctx) { assert(ctx==&m);return m.ms; }
 static const struct dhcp_io io={&m,tx,poll,delay,time_ms,ready};
@@ -187,6 +234,20 @@ int main(int argc,char **argv)
             if (mode==8) { assert(s.have_offer && !s.discover_written && !s.request_sent); }
             if (mode==9) { assert(s.ack_seen && !s.request_written && r==BLOCK_IO); }
         }
+        for (unsigned mode=10;mode<=13;++mode) {
+            seed(mode);
+            enum block_result result=dhcp_probe_run(&io,mac,entropy,&s);
+            assert(s.request_written && s.request_origin>=s.initial_delay_ms && !s.armed);
+            if (mode<=11) {
+                assert(result==BLOCK_OK && m.tx==3 && s.deferrals==1 && s.request_sent==1 && s.discover_sent==1);
+                assert(s.request_origin==m.ms-10 && s.request_origin>=s.initial_delay_ms+10u);
+            } else {
+                assert(result==BLOCK_TIMEOUT && s.phase==DHCP_FAILED && m.tx==2);
+            }
+        }
+        seed(14);
+        assert(dhcp_probe_run(&io,mac,entropy,&s)==BLOCK_OK && s.request_sent==2 &&
+               s.request_origin==m.first_request && m.ms>m.first_request+1000);
         ++count;
     }fclose(f);assert(count==16);uint32_t random=0x1234;
     for (unsigned i=0;i<10000;++i) {
@@ -195,5 +256,6 @@ int main(int argc,char **argv)
         dhcp_receive(&guard.state,bad,i%3 ? on : random%1601);for (unsigned j=0;j<8;++j) { assert(guard.before[j]==0xa5 && guard.after[j]==0xa5); }
     }
     puts("PASS: T1 unicast and T2 broadcast with ciaddr and fresh XID, timer options, early/manual request, stale replies, changed configuration, NAK, failed/deferred writes and expiry");
+    puts("PASS: timer options requested in DORA, first successful request timestamp, deferred reply rollback, expiring ACKs, infinite leases and clock rollover");
     puts("PASS: 16 independent exact DHCP client packets and server DORA fixtures, checksum/identity/transaction gates, early reply vs failed write, lost OFFER/ACK, bounded retries/deferrals/stalled clocks, 10000 receive mutations and output guards; no configured IP");return 0;
 }

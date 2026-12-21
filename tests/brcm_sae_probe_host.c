@@ -509,6 +509,10 @@ static enum block_result dhcp_tx(void *ctx,const void *frame,size_t n)
         }
     } /* selected-server NAK; fixture has legal zero IPv4 UDP checksum */
     m.in_callback=true;brcm_assoc_data(&assoc,bcdc,sizeof(bcdc));m.in_callback=false;
+    if (request && m.gateway_probe && m.gateway_case==13) {
+        /* Let the one-second lease expire after the request was sent. */
+        m.clock+=1000;
+    }
     if (m.dhcp_case==4 && request) { return BLOCK_IO; }
     if (m.dhcp_case==8 && request) { m.assoc_case=ASSOC_WRONG_ID; }
     return BLOCK_OK;

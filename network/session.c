@@ -54,7 +54,7 @@ static enum block_result session_poll(const struct network_session_io *io,struct
     if (r!=BLOCK_OK) {
         if (n->conflict) { s->reason=NS_CONFLICT; }
         else if (n->lease_rejected) { s->reason=NS_LEASE_REJECTED; }
-        else if (r==BLOCK_TIMEOUT && *now-n->lease_origin>=(uint64_t)n->lease.seconds*1000) { s->reason=NS_LEASE; }
+        else if (r==BLOCK_TIMEOUT && !dhcp_lease_remaining(&n->lease,*now,n->lease_origin)) { s->reason=NS_LEASE; }
         else { s->reason=r==BLOCK_TIMEOUT && *now-n->start>=3600000 ? NS_LIMIT : NS_LINK; }
         return r;
     }
