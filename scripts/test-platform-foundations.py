@@ -11,6 +11,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = runpy.run_path(str(ROOT / "scripts/platform-profile.py"))
 RELEASE = runpy.run_path(str(ROOT / "scripts/release-manifest.py"))
+project = runpy.run_path(str(ROOT / "scripts/read-support-bundle.py"))["project"]
 Guest = runpy.run_path(str(ROOT / "scripts/test-release-qemu.py"))["ReleaseGuest"]
 CROSS = runpy.run_path(str(ROOT / "scripts/test-cross-arch.py"))
 PROFILES = {"aarch64": "aarch64-qemu-virt", "riscv64": "rv64-qemu-virt", "x86_64": "x86-64-qemu-pc"}
@@ -86,6 +87,7 @@ def run(profile_path, firmware_path, disk, output, source):
                 guest.expect("smpirq on", "Secondary SGI routes ready")
                 guest.expect("storageinit", "/boot: FAT32")
                 guest.expect("platformcheck", "^PLATFORM_CHECK_V1 ipi=PASS$")
+                guest.expect("bootstats", "Boot timing origin=kernel_entry")
                 guest.poweroff()
             else:
                 guest.wait("OurOS EL0 shell", 60)
@@ -94,6 +96,9 @@ def run(profile_path, firmware_path, disk, output, source):
     report["profile_sha256"] = PROFILE["digest"](profile_path)
     PROFILE["validate_evidence"](profile_path, report, output, source["revision"], source["inputs_sha256"])
     (output / (profile["id"] + ".json")).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    reference = json.loads((ROOT / "boards/profiles" / (PROFILES[arch] + ".json")).read_text(encoding="utf-8"))
+    support = project(reference, log.read_text(encoding="utf-8").splitlines())
+    (output / (profile["id"] + "-support.json")).write_text(json.dumps(support, indent=2) + "\n", encoding="utf-8")
     print(f"PASS: {profile['id']} boot context, driver bindings, bring-up, and shutdown")
 
 

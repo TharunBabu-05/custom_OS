@@ -9,6 +9,8 @@ storage and supports Ethernet, WPA3 Wi-Fi, and a directly connected USB
 keyboard. QEMU also provides a graphical desktop and virtual hardware for
 testing without a board.
 
+[Platform compatibility catalog](docs/compatibility-catalog.md)
+
 [Try it in QEMU](#try-it-in-qemu) · [Boot on Raspberry Pi 5](#boot-on-raspberry-pi-5) · [What works today](#what-works-today) · [Verification](#verification) · [Source map](#source-map)
 
 <img src="docs/assets/hero.svg" width="100%" alt="OurOS AArch64 project banner with a Raspberry Pi 5 boot console" />

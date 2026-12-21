@@ -3371,5 +3371,6 @@ void x86_main(uint32_t boot_magic,const struct x86_efi_handoff *boot)
     }
     x86_pci_inventory(x86_console_print);
     free_pages=pmm_free_pages();
+    platform_memory_report(x86_console_print);
     start_first_user("/HELLO.ELF");
 }

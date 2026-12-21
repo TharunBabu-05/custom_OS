@@ -80,6 +80,12 @@ def run(source, kernel, work, output):
             peer.sendall(b"k")
             check_exited(guest, "kept")
         check_exited(guest, "lost")
+        guest.check(f"svc start -n silent /boot/UPLINK.ELF {port} s", "Service started")
+        with listener.accept()[0] as peer:
+            peer.settimeout(8)
+            if peer.recv(1) != b"s":
+                raise RuntimeError("silent-peer test did not start")
+            check_exited(guest, "silent", timeout=5)
         guest.send(f"appterm 8 /boot/UPLINK.ELF {port} r")
         with listener.accept()[0] as peer:
             peer.settimeout(8)
@@ -300,8 +306,9 @@ def route_generation(guest, interface, source):
     return int(route.rsplit(" generation=", 1)[1].split()[0])
 
 
-def check_exited(guest, service):
-    for _ in range(10):
+def check_exited(guest, service, timeout=1):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         status = guest.check(f"svc status {service}", "Service name=")
         if "active=no" in status:
             assert "last_code=0 cleanup=ok" in status, status

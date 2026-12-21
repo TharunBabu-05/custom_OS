@@ -155,11 +155,21 @@ def tls_samples(target, disk, kernel, output):
 def benchmark(target, disk, output, kernel, record):
     counts = {"v7-positioned-write" if target == "aarch64" else "v7-whole-file-write":
               (24, 384 if target == "aarch64" else 12288),
-              "v7-read": (64, 32768), "scheduler-child-roundtrip": (8, 0)}
+              "v7-read": (64, 32768), "scheduler-child-roundtrip": (8, 0), "tcp-loopback": (64, 32768)}
     samples = {name: [] for name in counts}
-    with CROSS["start"](target, disk, output / "io-baseline.log", kernel) as guest:
-        environment = profile(guest.command, (ROOT / "tests/release_io.c", Path(__file__)))
-        CROSS["shell"](guest, target, True)
+    started = time.perf_counter_ns()
+    with CROSS["start"](target, disk, output / "io-baseline.log", kernel, network=True) as guest:
+        memory = guest.wait(r"^PLATFORM_MEMORY_V1 managed_bytes=(0x[0-9a-f]+) allocated_bytes=(0x[0-9a-f]+)$", 60)
+        boot_us = (time.perf_counter_ns() - started) // 1000
+        managed, allocated = (int(value, 16) for value in memory.groups())
+        if not 0 < allocated <= managed:
+            raise RuntimeError("invalid initial allocator footprint")
+        environment = profile(guest.command, (ROOT / "tests/release_io.c", Path(__file__), ROOT / "scripts/test-cross-arch.py"))
+        if target == "aarch64":
+            guest.boot(data_expected="/data: OurFS v7", net=True)
+            guest.expect("appshell", "OurOS EL0 shell")
+        else:
+            CROSS["shell"](guest, target, True)
         for _ in range(3):
             guest.send("run /boot/ACCEPTIO.ELF")
             for name, (count, amount) in counts.items():
@@ -174,7 +184,15 @@ def benchmark(target, disk, output, kernel, record):
                       "bytes": counts[name][1],
                       "samples_us": values, "median_us": statistics.median(values),
                       "spread_us": max(values)-min(values)} for name, values in samples.items()}
-    report = {"target": target, "benchmark_version": 2, "revision": record["source"]["revision"],
+    for metric in metrics.values():
+        if metric["bytes"]:
+            metric["bytes_per_second"] = round(metric["bytes"] * 1_000_000 / metric["median_us"])
+    metrics["boot-to-platform-snapshot"] = {"median_us": boot_us, "samples_us": [boot_us],
+                                            "clock": "host process launch to UART allocator snapshot"}
+    metrics["idle-allocated-memory"] = {"median_bytes": allocated, "samples_bytes": [allocated],
+                                        "managed_bytes": managed}
+    metrics["power"] = {"status": "unavailable: QEMU reference has no physical power meter"}
+    report = {"target": target, "benchmark_version": 3, "revision": record["source"]["revision"],
               "environment": environment,
               "archive_sha256": record["archive"]["sha256"],
               "inputs_sha256": record["source"]["inputs_sha256"], "cpus": 1 if target == "aarch64" else 2,

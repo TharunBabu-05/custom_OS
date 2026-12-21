@@ -31,7 +31,7 @@ def workloads(profile):
 def workload_key(profile, metric):
     return (profile["environment"], profile["qemu"], profile["cpus"], profile.get("benchmark_version", 1),
             metric.get("operations"), metric.get("bytes"), metric.get("clock", "guest monotonic"),
-            len(metric.get("samples_us", [])))
+            metric.get("managed_bytes"), len(metric.get("samples_us", [])), len(metric.get("samples_bytes", [])))
 
 
 def compare(candidate, baseline, limit):
@@ -48,15 +48,16 @@ def compare(candidate, baseline, limit):
                                          if key in ("revision", "inputs_sha256", "qemu", "cpus", "benchmark_version", "environment")},
                    "baseline_profile": {key: value for key, value in (previous or {}).items()
                                         if key in ("revision", "inputs_sha256", "qemu", "cpus", "benchmark_version", "environment")}}
-            if "median_us" not in new:
+            unit = next((key for key in ("median_us", "median_bytes") if key in new), None)
+            if unit is None:
                 row["status"] = new.get("status", "candidate missing")
-            elif "median_us" not in old:
+            elif unit not in old:
                 row["status"] = old.get("status", "baseline missing") if baseline else "recorded"
             elif (not current.get("environment") or not previous.get("environment") or
                   workload_key(current, new) != workload_key(previous, old)):
                 row["status"] = "incompatible configuration or workload"
             else:
-                now, before = new["median_us"], old["median_us"]
+                now, before = new[unit], old[unit]
                 if not all(math.isfinite(value) and value > 0 for value in (now, before)):
                     raise ValueError(f"{target} {name} has an invalid median")
                 row["change_percent"] = round((now/before - 1)*100, 2)

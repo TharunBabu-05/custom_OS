@@ -123,13 +123,15 @@ def qualify_disk(args, work, transport):
                 else:
                     if "error" in reply:
                         raise RuntimeError(reply)
-                    observed = g.expect("write /data/removed.txt must-fail", r"storage I/O error|read-only filesystem")
+                    observed = g.expect("write /data/removed.txt must-fail", r"storage I/O error|read-only filesystem", timeout=15)
                     result["removal"] = observed.group()
                     g.process.kill()
         with guest(args.kernel, disk, args.output / f"{transport}-{case}-reopen.log", transport) as (g, _):
             g.boot(data_expected="/data: OurFS v7")
             g.expect("cat /data/proof.txt", f"^{text}$")
             g.expect("datacheck", "PASS: OurFS v7 inode reachability")
+            if case == "remove":
+                g.expect("ls /data/removed.txt", r"fs: path not found")
             g.poweroff()
         result["remount"] = "PASS"
         result["durable_payload_sha256"] = raw_check(disk, text, args.host_compiler)

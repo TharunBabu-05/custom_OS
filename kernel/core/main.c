@@ -1127,6 +1127,7 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
         boot_mark("monitor-ready",true);
         if (report) { boot_stats(); }
     }
+    platform_memory_report(console_write);
     console_write("Kernel monitor ready. Type help.\n> ");
     struct terminal_line line;
     (void)terminal_begin(&line,TERMINAL_BYTES);

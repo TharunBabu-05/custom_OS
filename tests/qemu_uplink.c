@@ -44,8 +44,9 @@ int app_main(void)
     if (socket<0 || tcp_wait_connected((uint64_t)socket,deadline)) { return 3; }
     if (tcp_write_all((uint64_t)socket,mode,1,deadline)) { return 4; }
     char data;
-    int64_t received=tcp_read_exact((uint64_t)socket,&data,1,deadline);
+    int64_t received=tcp_read_exact((uint64_t)socket,&data,1,mode[0]=='s' ? uos_time_ms()+1500 : deadline);
     if (uos_tcp_close((uint64_t)socket)) { return 5; }
     if (mode[0]=='d') { return received==UOS_ENETDOWN ? 0 : 6; }
+    if (mode[0]=='s') { return received==UOS_ETIMEDOUT ? 0 : 13; }
     return !received && data==mode[0] ? 0 : 7;
 }

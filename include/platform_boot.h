@@ -13,6 +13,7 @@ typedef void (*platform_emit)(const char *);
 bool platform_boot_valid(const struct platform_boot *);
 bool platform_boot_arena(const struct platform_boot *,struct memory_range);
 void platform_boot_report(platform_emit,const struct platform_boot *);
+void platform_memory_report(platform_emit);
 void platform_device_report(platform_emit,const char *bus,uint64_t address,
                             uint32_t vendor,uint32_t device,const char *driver);
 

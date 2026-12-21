@@ -2215,6 +2215,7 @@ void rv_runtime_boot(const uint64_t *kernel_root,const struct platform_boot *han
     worker_online=rv_smp_ensure_worker(owner_hart);
     virtio_mmio_inventory(rv_print);
     if (!platform_bringup(rv_print,&rv_platform_ops)) { rv_fail("RV64 platform checks"); }
+    platform_memory_report(rv_print);
     if (!app_args_parse("/boot/SHELL.ELF",&args) || !load(apps,&args)) { rv_fail("RV64 load SHELL.ELF"); }
     execute(apps,UINT64_MAX,NULL);
     int result=apps[0].status;

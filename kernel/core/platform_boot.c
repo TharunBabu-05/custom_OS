@@ -59,6 +59,13 @@ void platform_boot_report(platform_emit emit,const struct platform_boot *boot)
     emit(" reserved_ranges=");hex(emit,boot->memory->reserved_count);emit("\n");
 }
 
+void platform_memory_report(platform_emit emit)
+{
+    struct page_stats pages=pages_stats();
+    emit("PLATFORM_MEMORY_V1 managed_bytes=");hex(emit,pages.managed_pages*PAGE_SIZE);
+    emit(" allocated_bytes=");hex(emit,pages.allocated_pages*PAGE_SIZE);emit("\n");
+}
+
 void platform_device_report(platform_emit emit,const char *bus,uint64_t address,
                             uint32_t vendor,uint32_t device,const char *driver)
 {
