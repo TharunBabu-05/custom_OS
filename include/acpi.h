@@ -24,12 +24,17 @@ struct acpi_pc {
     uint32_t cpu[ACPI_CPU_LIMIT];
     struct acpi_pc_ioapic ioapic[ACPI_PC_IOAPIC_LIMIT];
     struct acpi_pc_pci pci[ACPI_PC_PCI_LIMIT];
-    struct acpi_pc_register serial,pm1a,reset,pm1_event;
+    struct acpi_pc_register serial,pm1a,pm1b,reset,pm1_event,pm1b_event,pm_timer;
     uint64_t lapic;
     unsigned cpu_count,ioapic_count,pci_count,com1_gsi,com1_flags;
-    uint8_t reset_value;
-    bool legacy_pic,fixed_power_button;
+    uint16_t sci_irq;
+    uint8_t reset_value,pm_timer_bits;
+    bool legacy_pic,fixed_power_button,hardware_reduced,low_power_s0;
 };
+
+/* Only System I/O GAS entries in the kernel's supported access profile. */
+uint16_t acpi_pc_io_port(const struct acpi_pc_register *,unsigned bytes,unsigned access);
+uint32_t acpi_pc_timer_delta(uint32_t first,uint32_t last,unsigned bits);
 
 bool acpi_read_pc(uint64_t rsdp,acpi_map_fn map,void *context,struct acpi_pc *out);
 #endif

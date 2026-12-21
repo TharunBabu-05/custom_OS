@@ -82,7 +82,7 @@ try {
         'drivers/display/simple_framebuffer.c','drivers/display/framebuffer_terminal.c',
         'lib/memory.c','kernel/process/app_args.c','kernel/process/elf_app.c','kernel/process/byte_pipe.c',
           'filesystem/fat32.c','drivers/storage/partition.c','drivers/storage/block.c','arch/x86_64/virtio_pci.c','arch/x86_64/e1000.c',
-        'arch/x86_64/pc_storage.c','drivers/storage/nvme_core.c',
+        'arch/x86_64/pc_storage.c','drivers/storage/nvme_core.c','kernel/memory/acpi.c',
         'network/ethernet_ipv4.c','network/udp.c','network/tcp.c','lib/crypto.c','filesystem/persist.c','filesystem/ourfs_v7.c','lib/sha256.c','lib/compress.c',
         '-o',"$out/kernel.elf"))
     Native $copy @('-O','binary',"$out/kernel.elf","$out/OurOS-QEMU-x86_64.img")

@@ -177,10 +177,15 @@ def laptop(image, output):
     rpc = runpy.run_path(str(ROOT / "scripts/test-x86_64.py"))["qmp_request"]
     with Guest(qemu, image, image, 0, output / "laptop.log", command=command) as g:
         g.wait("ACPI_PC_POWER_V1 fixed_button=available",60)
+        g.wait(r"^ACPI_PC_POWER_CAPS_V1 sci=0*9 hardware_reduced=no low_power_s0=unadvertised acpi_mode=(enabled|disabled)$")
+        g.wait(r"^ACPI_PC_PM_TIMER_V1 state=ticking port=0*[1-9a-f][0-9a-f]* bits=0*(18|20) delta=0*[1-9a-f][0-9a-f]*$")
         g.wait("OurOS EL0 shell",60)
         with socket.create_connection(("127.0.0.1",port), timeout=10) as connection, connection.makefile("rwb") as qmp:
             json.loads(qmp.readline())
             rpc(qmp, "qmp_capabilities")
+            rpc(qmp, "system_powerdown")
+            g.wait("ACPI fixed power-button event observed",10)
+            g.expect("echo laptop-after-button", r"^laptop-after-button$")
             rpc(qmp, "system_powerdown")
             g.wait("ACPI fixed power-button event observed",10)
             for key in ("e","c","h","o","spc","o","k","ret"):
@@ -191,7 +196,7 @@ def laptop(image, output):
         g.send("exit")
         if g.process.wait(timeout=15)!=33:
             raise RuntimeError("Laptop reference guest did not exit cleanly")
-    return {"fixed_button": "PASS",
+    return {"fixed_button": "PASS", "fixed_button_events": 2, "pm_timer": "PASS", "fixed_power_inventory": "PASS",
             "ps2_input": "PASS", "serial_recovery": "PASS",
             "battery": "pending physical AML/EC support", "ac": "pending",
             "lid": "pending", "suspend": "pending", "physical": "pending"}

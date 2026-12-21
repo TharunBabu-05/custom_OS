@@ -131,11 +131,48 @@ python scripts/test-v7-workload.py build/ci-fixture/work.img --host-compiler C:/
   documentation evidence, frozen syscall ABI and CI regression checks passed.
 - Hosted CI and physical hardware verification remain pending for this change.
 
+## 391–395 · PC ACPI fixed hardware and power diagnostics
+
+| ID | Task | Acceptance |
+| --- | --- | --- |
+| 391 | Extend FADT fixed-register discovery. | Read PM1a and optional PM1b event/control blocks from legacy or extended fields, with size checks before decoding each extended descriptor. |
+| 392 | Report firmware power capabilities. | Show the SCI, hardware-reduced flag, low-power S0 advertisement and readable SCI_EN state. Suppress legacy fixed blocks on hardware-reduced systems. |
+| 393 | Validate System I/O descriptors before register access. | Reject mismatched address spaces, widths, offsets, access sizes, alignment and port ranges. |
+| 394 | Handle repeated fixed power-button events. | Acknowledge latched status across the supported event banks, report two successive injections, and preserve unrelated event-enable bits during shutdown. |
+| 395 | Verify the ACPI PM timer. | Read the validated port using a bounded probe, handle 24-bit and 32-bit wraparound, and report whether the counter advances. |
+
+The x86_64 UEFI reference polls fixed power-button status at the shell. Low-power
+S0 reporting describes the firmware advertisement. Battery, AC adapter, lid,
+AML/EC operation, and hardware suspend/resume remain pending. The register
+definitions follow the ACPI 6.5 specification.
+
+- [ACPI fixed hardware registers](https://uefi.org/specs/ACPI/6.5/04_ACPI_Hardware_Specification.html)
+- [ACPI FADT fields](https://uefi.org/specs/ACPI/6.5/05_ACPI_Software_Programming_Model.html)
+
+### Verification commands
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-fdt.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-x86_64.ps1 -Test -TestIntel
+python scripts/test-portability-profiles.py laptop --image build/x86_64-virt/OurOS-QEMU-x86_64-root.img --output build/tasks391-laptop
+```
+
+### Local verification
+
+- GCC and Clang ASan/UBSan passed the ACPI fixtures for legacy and extended
+  registers, hardware-reduced platforms, invalid I/O descriptors and timer wrap.
+- The x86_64 UEFI laptop reference reported SCI 9 and an advancing 24-bit PM
+  timer, acknowledged two power-button events, retained PS/2 and serial input,
+  and shut down cleanly. The optional PM1b bank is covered by host fixtures.
+- AArch64 UEFI boot, ACPI enumeration, EL0 shell and power-off passed.
+  Documentation evidence, syscall ABI and CI fixture regression checks passed.
+- Hosted CI and physical laptop verification are pending for these changes.
+
 ## Subsequent phases
 
 | Range | Focus |
 | --- | --- |
-| 391–400 | Hardware drivers, ACPI and laptop power management |
+| 396–400 | Hardware drivers, ACPI and laptop power management |
 | 401–410 | Networking, wireless and network boot |
 | 411–420 | Desktop, graphics and application ecosystem |
 | 421–430 | Security, installation, recovery and release qualification |

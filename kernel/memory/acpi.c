@@ -232,6 +232,56 @@ static struct acpi_pc_register gas(const unsigned char *p)
     return (struct acpi_pc_register){u64(p+4),p[0],p[1],p[2],p[3]};
 }
 
+static struct acpi_pc_register fixed_register(const unsigned char *p,unsigned n,unsigned extended,
+                                               unsigned legacy,unsigned length,unsigned bytes,unsigned access)
+{
+    struct acpi_pc_register reg={0};
+    /* Preserve a populated extended GAS even when the consumer cannot access it. */
+    if (n>=extended+12) { reg=gas(p+extended); }
+    if (!reg.address && p[length]==bytes && u32(p+legacy)) {
+        reg=(struct acpi_pc_register){u32(p+legacy),1,bytes*8,0,access};
+    }
+    return reg;
+}
+
+static void pc_fadt(const unsigned char *p,unsigned n,struct acpi_pc *info)
+{
+    unsigned flags=u32(p+112);
+    info->sci_irq=(uint16_t)u16(p+46);
+    info->hardware_reduced=(flags&(1u<<20))!=0;
+    info->low_power_s0=(flags&(1u<<21))!=0;
+    if (!info->hardware_reduced) {
+        info->pm1_event=fixed_register(p,n,148,56,88,4,2);
+        info->pm1b_event=fixed_register(p,n,160,60,88,4,2);
+        info->pm1a=fixed_register(p,n,172,64,89,2,2);
+        info->pm1b=fixed_register(p,n,184,68,89,2,2);
+        info->pm_timer=fixed_register(p,n,208,76,91,4,3);
+        if (info->pm_timer.address) { info->pm_timer_bits=flags&(1u<<8) ? 32 : 24; }
+        info->fixed_power_button=!(flags&(1u<<4));
+    }
+    if ((flags&(1u<<10)) && n>=129) {
+        info->reset=gas(p+116);
+        info->reset_value=p[128];
+    }
+}
+
+uint16_t acpi_pc_io_port(const struct acpi_pc_register *reg,unsigned bytes,unsigned access)
+{
+    if (!reg || access<1 || access>3) { return 0; }
+    unsigned alignment=1u<<(access-1);
+    if (!bytes || bytes>8 || bytes%alignment || !reg->address || reg->address>0x10000u-bytes ||
+        reg->address%alignment || reg->space!=1 || reg->width!=bytes*8 || reg->offset ||
+        (reg->access && reg->access!=access)) { return 0; }
+    return (uint16_t)reg->address;
+}
+
+uint32_t acpi_pc_timer_delta(uint32_t first,uint32_t last,unsigned bits)
+{
+    if (bits==32) { return last-first; }
+    if (bits==24) { return (last-first)&0xffffff; }
+    return 0;
+}
+
 bool acpi_read_pc(uint64_t address,acpi_map_fn map,void *ctx,struct acpi_pc *out)
 {
     if (!map || !out) { return false; }
@@ -252,22 +302,7 @@ bool acpi_read_pc(uint64_t address,acpi_map_fn map,void *ctx,struct acpi_pc *out
             seen|=2;
         } else if (signature(child,"FACP",4)) {
             if ((seen&4) || length<116) { return false; }
-            unsigned flags=u32(child+112);
-            if (!(flags&(1u<<20))) {
-                if (length>=160) { info.pm1_event=gas(child+148); }
-                if (!info.pm1_event.address && u32(child+56) && child[88]==4) {
-                    info.pm1_event=(struct acpi_pc_register){u32(child+56),1,32,0,2};
-                }
-                info.fixed_power_button=!(flags&(1u<<4));
-                if (length>=184) { info.pm1a=gas(child+172); }
-                if (!info.pm1a.address && u32(child+64) && child[89]==2) {
-                    info.pm1a=(struct acpi_pc_register){u32(child+64),1,16,0,2};
-                }
-            }
-            if ((flags&(1u<<10)) && length>=129) {
-                info.reset=gas(child+116);
-                info.reset_value=child[128];
-            }
+            pc_fadt(child,length,&info);
             seen|=4;
         } else if (signature(child,"SPCR",4)) {
             if ((seen&8) || length<52) { return false; }

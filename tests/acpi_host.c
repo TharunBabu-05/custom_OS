@@ -65,14 +65,19 @@ static void pc_fixture(bool modern)
         number(x2+4,257,4);x2[8]=1;
     }
     checksum(apic,length,9);
-    unsigned char *fixed=table(fadt_pos,"FACP",184);
+    unsigned char *fixed=table(fadt_pos,"FACP",modern ? 220 : 116);
+    fixed[46]=9;
     number(fixed+64,0x604,4);fixed[89]=2;
     number(fixed+56,0x600,4);fixed[88]=4;
+    number(fixed+76,0x608,4);fixed[91]=4;
     if (modern) {
-        number(fixed+112,1u<<10,4);
+        number(fixed+112,(1u<<8)|(1u<<10)|(1u<<21),4);
         fixed[116]=1;fixed[117]=8;fixed[119]=1;number(fixed+120,0xcf9,8);fixed[128]=6;
+        fixed[160]=1;fixed[161]=32;fixed[163]=2;number(fixed+164,0x620,8);
+        fixed[184]=1;fixed[185]=16;fixed[187]=2;number(fixed+188,0x624,8);
+        fixed[208]=1;fixed[209]=32;fixed[211]=3;number(fixed+212,0x628,8);
     }
-    checksum(fixed,184,9);
+    checksum(fixed,modern ? 220 : 116,9);
     unsigned char *pci=table(mcfg_pos,"MCFG",76);
     number(pci+44,0xe0000000,8);pci[55]=127;
     number(pci+60,0xf0000000,8);pci[68]=1;pci[70]=128;pci[71]=255;
@@ -82,23 +87,62 @@ static void pc_fixture(bool modern)
     checksum(spcr,80,9);
     struct acpi_pc p;
     assert(acpi_read_pc(0,map,NULL,&p));
+    assert(p.sci_irq==9 && p.fixed_power_button && !p.hardware_reduced && p.low_power_s0==modern);
+    assert(acpi_pc_io_port(&p.pm1_event,4,2)==0x600 && acpi_pc_io_port(&p.pm1a,2,2)==0x604);
+    assert(acpi_pc_io_port(&p.pm_timer,4,3)==(modern ? 0x628 : 0x608));
+    assert(p.pm_timer_bits==(modern ? 32 : 24));
     assert(p.cpu_count==(modern ? 3u : 2u) && p.cpu[0]==2 && p.cpu[1]==7 &&
            p.lapic==0xfee00000 && p.ioapic_count==1 && p.ioapic[0].address==0xfec00000 && p.legacy_pic);
     assert(p.pm1a.address==0x604 && p.pm1a.space==1);
     assert(p.pm1_event.address==0x600 && p.pm1_event.width==32 && p.fixed_power_button);
     if (modern) {
+        assert(acpi_pc_io_port(&p.pm1b_event,4,2)==0x620 && acpi_pc_io_port(&p.pm1b,2,2)==0x624);
         assert(p.cpu[2]==257 && p.com1_gsi==21 && p.com1_flags==15 && p.pci_count==2);
         assert(p.pci[1].segment==1 && p.pci[1].first==128 && p.serial.address==0x3f8);
         assert(p.reset.address==0xcf9 && p.reset_value==6);
+        fixed[208]=0; /* An MMIO timer is inventoried without issuing an I/O access. */
+        checksum(fixed,220,9);
+        assert(acpi_read_pc(0,map,NULL,&p) && p.pm_timer.address==0x628 && !acpi_pc_io_port(&p.pm_timer,4,3));
+        number(fixed+112,(1u<<20)|(1u<<21),4);
+        checksum(fixed,220,9);
+        assert(acpi_read_pc(0,map,NULL,&p) && p.hardware_reduced && p.low_power_s0);
+        assert(!p.fixed_power_button && !p.pm1a.address && !p.pm1b.address && !p.pm1_event.address &&
+               !p.pm1b_event.address && !p.pm_timer.address && !p.pm_timer_bits);
         number(pci+60,0xe0000000,8);pci[68]=0;pci[70]=127;
         checksum(pci,76,9);
         assert(!acpi_read_pc(0,map,NULL,&p));
     } else {
         assert(!p.pci_count && p.com1_gsi==4 && !p.serial.address && !p.reset.address);
+        assert(!p.pm1b_event.address && !p.pm1b.address);
+        fixed[91]=2;
+        number(fixed+112,1u<<4,4);
+        checksum(fixed,116,9);
+        assert(acpi_read_pc(0,map,NULL,&p) && !p.pm_timer.address && !p.pm_timer_bits && !p.fixed_power_button);
         cpu[11]=2;
         checksum(apic,length,9);
         assert(!acpi_read_pc(0,map,NULL,&p));
     }
+}
+
+static void fixed_io(void)
+{
+    struct acpi_pc_register reg={.address=0xfffc,.space=1,.width=32,.access=2};
+    assert(acpi_pc_io_port(&reg,4,2)==0xfffc);
+    reg.address=0xfffe;
+    assert(!acpi_pc_io_port(&reg,4,2));
+    reg.address=0x601;
+    assert(!acpi_pc_io_port(&reg,4,2));
+    reg.address=0x600;reg.offset=1;
+    assert(!acpi_pc_io_port(&reg,4,2));
+    reg.offset=0;reg.width=16;
+    assert(!acpi_pc_io_port(&reg,4,2));
+    reg.width=32;reg.access=3;
+    assert(!acpi_pc_io_port(&reg,4,2));
+    reg.access=0;
+    assert(acpi_pc_io_port(&reg,4,3)==0x600);
+    assert(acpi_pc_timer_delta(0xfffffe,3,24)==5);
+    assert(acpi_pc_timer_delta(0xfffffffe,3,32)==5);
+    assert(acpi_pc_timer_delta(42,50,24)==8 && !acpi_pc_timer_delta(42,50,16));
 }
 
 int main(void)
@@ -153,6 +197,7 @@ int main(void)
     puts("PASS: ACPI inventory, checksum, duplicate affinity, entry length and table range validation.");
     pc_fixture(false);
     pc_fixture(true);
+    fixed_io();
     puts("PASS: PC RSDT and XSDT inventory, APIC IDs, IRQ override, MCFG, SPCR, FADT and malformed records.");
     return 0;
 }
