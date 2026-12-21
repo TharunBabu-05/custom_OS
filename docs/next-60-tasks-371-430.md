@@ -314,8 +314,55 @@ python scripts/test-qemu-devices.py --only ourgui --image <current-image>
 - The evidence index (199 captures), frozen syscall ABI and CI fixture regression
   checks passed. Hosted CI and physical Pi 5 graphics verification remain pending.
 
-## Subsequent phases
+## 421–430 · Security, installation, recovery and release qualification
 
-| Range | Focus |
-| --- | --- |
-| 421–430 | Security, installation, recovery and release qualification |
+| ID | Task | Acceptance |
+| --- | --- | --- |
+| 421 | Isolate credential transitions. | Reject login while sibling threads or isolated namespaces are active; demonstrate successful login after joining the sibling. |
+| 422 | Preserve audit attribution and counters. | Coalesce firewall events only for identical process and account identities; saturate aggregate lost-event counters. |
+| 423 | Harden encrypted backup processing. | Wipe transient key material, bound file geometry and reject input timestamp or length changes before publishing authentication-verified output. |
+| 424 | Publish verified whole-image backups and restores atomically. | Detect source drift, reject malformed backup geometry and leave no destination on failed digest or filesystem verification. |
+| 425 | Protect signed installation target geometry. | Reject primary and backup GPT headers on the selected disk before any write. |
+| 426 | Verify installer readback publication. | Reserve a staged capture before writes and publish it only after flushing and checking the exact signed image digest. |
+| 427 | Bind staged upgrades to source and candidate image hashes. | Verify the original image copy and check source identity and timestamps before publishing the staged candidate. |
+| 428 | Validate logical recovery records and slot metadata. | Validate shared manifests, bound selected record expansion to target capacity and reject invalid migration modes. |
+| 429 | Strengthen offline release and CI qualification. | Reject unsafe or colliding archive paths, bind CI evidence to independently verified sidecars, require all supported target checks and verify benchmark medians against samples. |
+| 430 | Strengthen release promotion. | Require all independent reports, valid SDK identity, ordered unique two-version boot captures, correct installation transport/profile and independent daily-use operators. |
+
+### Verification commands
+
+```powershell
+python -m unittest discover -s tests -p "*_test.py"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-installer.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Target handoff-test -KeepBuildFiles
+python scripts/test-security-phase300.py
+python scripts/test-qemu-security.py <current-v5-image>
+python scripts/test-pi5-installation.py <pi5-archive> <manifest> --host-compiler <gcc> --output build/tasks421-install
+python scripts/test-platform-installation.py aarch64 --archive <archive> --manifest <manifest> --kernel <kernel> --host-compiler <gcc> --output build/tasks421-platform
+python scripts/test-pi5-recovery.py <standard-image> --host-compiler <gcc> --output build/tasks421-recovery --only rebuild
+```
+
+### Local verification
+
+- The complete Python regression suite passed all 55 tests, including GPT
+  refusal, failed backup publication, SDK path collisions, incorrect CI
+  artifact identities, invalid benchmark medians and duplicated boot evidence.
+- GCC and Clang ASan/UBSan installer tests passed. The sanitized parser
+  corpus completed 4,800 deterministic mutations.
+- The AArch64 QEMU and Pi 5 header-UART kernels built successfully. QEMU
+  verified the sibling-thread login refusal and subsequent authenticated login,
+  signed sandbox and key policies, password recovery, the restricted LAN,
+  persistent audit verification and replayed boot measurements.
+- The signed Pi 5 installation, exact readback, factory reset and rebuilt
+  A/B recovery passed against disposable image fixtures. An encrypted
+  whole-image backup restored to an identical SHA-256 digest. The AArch64
+  signed staged upgrade passed tamper rejection, interrupted staging, candidate
+  and fallback boots, and matching source/candidate hash assertions.
+- The SDK inventory was rebuilt and inspected, and the four historical
+  release archives and matching SDK passed independent offline validation.
+- Documentation counts (169 applications, 143 syscall IDs), the frozen ABI,
+  compatibility catalog, evidence index (199 captures) and fixture checks passed.
+
+Hosted CI and physical installation, upgrade, recovery, HDMI and independent
+daily-use qualification remain pending. Promotion requires the corresponding
+exact-candidate reports.

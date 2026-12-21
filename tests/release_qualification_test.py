@@ -1,4 +1,5 @@
 import json
+from zipfile import ZipFile
 from pathlib import Path
 import runpy
 import subprocess
@@ -13,6 +14,19 @@ TARGETS = ("aarch64", "riscv64", "x86_64", "pi5")
 
 
 class QualificationTest(unittest.TestCase):
+    def test_sdk_archive_paths(self):
+        tool = runpy.run_path(str(ROOT / "scripts/verify-release-set.py"))
+        with tempfile.TemporaryDirectory() as temporary:
+            archive = Path(temporary) / "sdk.zip"
+            for names in (("include/FILE.H", "include/file.h"), ("CON.txt",), ("a/../file",),
+                          ("file:stream",), ("folder.",), ("a", "a/b")):
+                with ZipFile(archive, "w") as zipped:
+                    zipped.writestr("sdk.json", "{}")
+                    for name in names:
+                        zipped.writestr(name, "fixture")
+                with self.assertRaisesRegex(ValueError, "invalid ZIP members"):
+                    tool["sdk_inventory"](archive)
+
     def test_missing_sdk_reports_upstream_failures(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -34,7 +48,7 @@ class QualificationTest(unittest.TestCase):
         revision = "1" * 40
         source = {"revision": revision, "inputs_sha256": "2" * 64, "working_tree_modified": False}
         jobs = {job: {"result": "success"} for job in tool["REQUIRED_JOBS"]}
-        evidence = {"source": source, "sdk_sha256": "3" * 64}
+        evidence = {"source": source, "sdk_sha256": "3" * 64, "targets": {}, "manifests": {}}
         metric = {"samples_us": [15, 16, 17], "median_us": 16}
         with tempfile.TemporaryDirectory() as temporary, patch.dict(
                 tool["RELEASE"], {"verify_set": lambda *_: evidence}):
@@ -51,9 +65,9 @@ class QualificationTest(unittest.TestCase):
                 save(sidecar, {"source": source, "archive": archive,
                                "provenance": {"profile": {}, "toolchain": {}}, "filesystem": {},
                                "payloads": {"disk.img": {}}, "disk": "disk.img"})
-                checks = dict.fromkeys(("Build", "ZIP and manifest", "Offline fsck", "Backup restore",
-                                        "Signed A/B recovery", "Prior release upgrade", "I/O baseline",
-                                        "OurHV operations", "Staged signed install"), "PASS")
+                checks = tool["required_checks"](target)
+                evidence["targets"][target] = archive
+                evidence["manifests"][target] = tool["TOOLS"]["sha"](sidecar)
                 save(folder / "result.json", {"target": target, "source": source, "archive": archive,
                                               "manifest_sha256": tool["TOOLS"]["sha"](sidecar),
                                               "outcome": "PASS", "checks": checks})
@@ -92,6 +106,21 @@ class QualificationTest(unittest.TestCase):
             duplicate.write_text(saved, encoding="utf-8")
             self.assertIn("riscv64: expected exactly one result.json, found 2", qualify()["errors"])
             duplicate.unlink()
+            wrong = json.loads(saved)
+            wrong["checks"]["Fork"] = "FAIL"
+            save(result, wrong)
+            self.assertIn("riscv64: required correctness checks did not pass", qualify()["errors"])
+            save(result, json.loads(saved))
+            benchmark = root / "riscv64/io-baseline.json"
+            profile = json.loads(benchmark.read_text(encoding="utf-8"))
+            profile["metrics"]["v7-read"]["median_us"] = 999
+            save(benchmark, profile)
+            self.assertIn("riscv64: missing valid latency samples for v7-read", qualify()["errors"])
+            profile["metrics"]["v7-read"]["median_us"] = 16
+            save(benchmark, profile)
+            evidence["manifests"]["riscv64"] = "9"*64
+            self.assertIn("riscv64: evidence manifest differs from the verified release", qualify()["errors"])
+            evidence["manifests"]["riscv64"] = tool["TOOLS"]["sha"](root / "riscv64/image.manifest.json")
             wrong = json.loads(saved)
             wrong["source"]["revision"] = "0" * 40
             save(result, wrong)

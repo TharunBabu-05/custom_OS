@@ -2,7 +2,7 @@
 import argparse
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import runpy
 import shutil
@@ -19,6 +19,10 @@ TARGETS = ("pi5", *MACHINES)
 FAT = runpy.run_path(str(ROOT / "scripts/image-rpi5-ab.py"))
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\Z")
+
+
+def safe_filename(name):
+    return bool(NAME.fullmatch(name) and not name.endswith(".") and not PureWindowsPath(name).is_reserved())
 
 
 def sha(path):
@@ -225,7 +229,7 @@ def inspect(archive, target, revision, scratch, expected=None):
         raise ValueError("ZIP SHA-256 or name mismatch")
     with ZipFile(archive) as zipped:
         names = zipped.namelist()
-        if len(names) != len(set(names)) or not all(NAME.fullmatch(name) for name in names):
+        if len(names) != len({name.casefold() for name in names}) or not all(safe_filename(name) for name in names):
             raise ValueError("duplicate or unsafe ZIP member")
         if target == "pi5":
             disks = [name for name in names if name.endswith(".img")]
@@ -252,7 +256,7 @@ def inspect(archive, target, revision, scratch, expected=None):
     if sha(archive) != before["sha256"]:
         raise ValueError("ZIP changed during verification")
     schema = expected["schema"] if expected else 3
-    if schema not in (1, 2, 3):
+    if type(schema) is not int or schema not in (1, 2, 3):
         raise ValueError("unsupported release manifest schema")
     return {"schema": schema, "target": target, "archive": before, "disk": disks[0],
             "payloads": members, **identity(target, files[disks[0]], files, revision, schema)}

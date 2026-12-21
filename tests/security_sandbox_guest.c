@@ -1,9 +1,35 @@
 #include "user.h"
 
+static unsigned login_release;
+
+static int login_sibling(void *argument)
+{
+    (void)argument;
+    while (!__atomic_load_n(&login_release,__ATOMIC_ACQUIRE)) { (void)uos_sleep_ms(10); }
+    return 0;
+}
+
+static int login_isolation(void)
+{
+    const struct uos_login login={.name="alice",.password="initial-alice",.bytes=13};
+    struct uos_credentials current;
+    int64_t sibling=uos_thread_create(login_sibling,NULL,0);
+    if (sibling<=0) { return 20; }
+    int64_t denied=uos_call2(UOS_SYS_CREDENTIALS,UOS_CREDENTIAL_LOGIN,(uintptr_t)&login);
+    __atomic_store_n(&login_release,1,__ATOMIC_RELEASE);
+    if (uos_thread_join((uint64_t)sibling) || denied!=UOS_EACCES ||
+        uos_call2(UOS_SYS_CREDENTIALS,UOS_CREDENTIAL_INFO,(uintptr_t)&current) || current.uid!=0) { return 21; }
+    if (uos_call2(UOS_SYS_CREDENTIALS,UOS_CREDENTIAL_LOGIN,(uintptr_t)&login) ||
+        uos_call2(UOS_SYS_CREDENTIALS,UOS_CREDENTIAL_INFO,(uintptr_t)&current) || current.uid!=1001) { return 22; }
+    uos_puts("PASS: login refused while sibling thread lived and succeeded after join.\n");
+    return 0;
+}
+
 int app_main(void)
 {
     char mode[16];
     if (uos_arg(1,mode,sizeof(mode))<=0) { return 2; }
+    if (mode[0]=='l') { return login_isolation(); }
     if (mode[0]=='e' || mode[0]=='r') {
         struct uos_key_spec key={.name="no-entropy",.type=UOS_KEY_P256,.scope=UOS_KEY_PROCESS};
         unsigned char sample[32]={0};

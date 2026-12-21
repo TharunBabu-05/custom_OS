@@ -4,7 +4,7 @@
 
 Use a dedicated USB drive, microSD card or firmware-supported NVMe device with 512-byte logical sectors. Keep a verified backup of any existing installation. The guide accepts a Pi A/B release ZIP, its manifest, a detached SHA-256 signature of that manifest, and the release authority's trusted public key. Obtain the public key independently of the archive. An authorized release signer can create the signature with `openssl dgst -sha256 -sign RELEASE_PRIVATE.pem -out release.sig release.manifest.json`.
 
-Run in an administrator PowerShell terminal. Keep the target offline while writing so Windows cannot change FAT metadata. The installer refuses system/boot disks, unsupported buses, ambiguous IDs, undersized or read-only targets, and an existing GPT backup header. Windows removable-device drivers that cannot expose an offline exclusive handle require an external imaging tool and a separate exact readback. The installer writes the authenticated image prefix; sectors beyond the image are left untouched.
+Run in an administrator PowerShell terminal. Keep the target offline while writing so Windows cannot change FAT metadata. The installer refuses system/boot disks, unsupported buses, ambiguous IDs, undersized or read-only targets, and an existing primary or backup GPT header. Windows removable-device drivers that cannot expose an offline exclusive handle require an external imaging tool and a separate exact readback. The installer writes the authenticated image prefix; sectors beyond the image are left untouched.
 
 ```powershell
 $archive = 'build/phase306-310-candidate/pi5/OurOS-Pi5-header-AB-release.zip'
@@ -24,7 +24,7 @@ $confirm = Read-Host 'Type the exact ID to authorize replacing the disk contents
 python scripts/install-pi5.py apply --archive $archive --manifest $manifest --signature $signature --public-key $public --host-compiler $compiler --target-id $id --confirm-id $confirm --readback build/flash-readback.img --report build/installation.json
 ```
 
-`READBACK VERIFIED` means the bytes stored on the target match the signed image digest. It also verifies the source A/B layout and clean filesystem before writing. On the Pi, capture the firmware source, `bootslot`, `osstatus`, `datacheck` and `sha256 /boot/OUROS.IMG DIGEST` inside `appshell`, then `exit`, using the correct digest from the manifest. The existing USB physical verifier binds these observations to the flash readback. SD and NVMe boot acceptance requires a capture of the actual medium and firmware profile.
+`READBACK VERIFIED` means the bytes stored on the target match the signed image digest. It also verifies the source A/B layout and clean filesystem before writing. When a readback path is supplied, the capture is staged in that directory and published only after its digest and disk flush succeed. On the Pi, capture the firmware source, `bootslot`, `osstatus`, `datacheck` and `sha256 /boot/OUROS.IMG DIGEST` inside `appshell`, then `exit`, using the correct digest from the manifest. The existing USB physical verifier binds these observations to the flash readback. SD and NVMe boot acceptance requires a capture of the actual medium and firmware profile.
 
 ## 307 - Distinct-version upgrade
 

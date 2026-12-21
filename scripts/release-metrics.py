@@ -39,7 +39,7 @@ def samples(metric, unit):
     values = metric.get("samples_"+unit.removeprefix("median_"), [])
     if not values or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in values):
         raise ValueError("Invalid benchmark samples")
-    if statistics.median(values) != metric[unit]:
+    if type(metric.get(unit)) not in (int, float) or statistics.median(values) != metric[unit]:
         raise ValueError("Benchmark median does not match samples")
     return values
 

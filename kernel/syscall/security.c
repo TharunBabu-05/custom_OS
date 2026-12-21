@@ -118,9 +118,10 @@ static int64_t credential_call(struct process *p,uint64_t action,uint64_t addres
         return assume_account(p,address,action==UOS_CREDENTIAL_ASSUME_HOME);
     }
     if (action!=UOS_CREDENTIAL_LOGIN || !proc_user_range(p,address,sizeof(struct uos_login),false)) { return UOS_EFAULT; }
-    if (p->namespaces.ipc) { return UOS_EACCES; }
+    if (p->namespaces.ipc || p->namespaces.mount || proc_pid_namespace(p)) { return UOS_EACCES; }
     if (p!=space || proc_current!=proc_terminal_owner_on(p->vt) || !proc_terminal_can_read(p) ||
-        p->stdin_handle || p->stdout_handle || p->pipe_stage || proc_has_children()) { return UOS_EACCES; }
+        p->stdin_handle || p->stdout_handle || p->pipe_stage || proc_has_children() ||
+        proc_thread_count(p)) { return UOS_EACCES; }
     struct uos_login request;
     struct uos_credentials result;
     proc_user_copy(p,address,&request,sizeof(request),false);

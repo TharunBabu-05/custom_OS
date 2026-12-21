@@ -3,7 +3,6 @@
 import argparse
 from datetime import datetime, timezone
 import json
-import math
 from pathlib import Path
 import runpy
 
@@ -19,6 +18,23 @@ APP_CHECKS = (
     "SDK build", "Signed application delivery", "zlib build", "Signed zlib service",
     "Three-target SDK contract", "Portable application profile",
 )
+
+
+def required_checks(target):
+    checks = dict.fromkeys(("Build", "ZIP and manifest", "Offline fsck", "Backup restore"), "PASS")
+    if target == "pi5":
+        checks["Signed A/B recovery"] = "PASS"
+    else:
+        checks.update(dict.fromkeys(("Shell", "Exec", "Fork", "Pipeline", "Persistent data",
+                                     "Prior release upgrade", "I/O baseline"), "PASS"))
+        checks["Descriptor readiness"] = {
+            "aarch64": "PASS", "riscv64": "PASS (TCP, pipe, file)",
+            "x86_64": "PASS (socket event smoke)",
+        }[target]
+        if target == "aarch64":
+            checks.update(dict.fromkeys(("OurHV operations", "Staged signed install",
+                                         "Shared mapping durability"), "PASS"))
+    return checks
 
 
 def read_one(directory, target, filename):
@@ -40,6 +56,7 @@ def qualify(directory, sdk, revision, jobs):
         if result != "success":
             errors.append(f"{job}: {result}")
     source = None
+    release_set = None
     try:
         release_set = RELEASE["verify_set"](directory, sdk)
         source = release_set["source"]
@@ -62,6 +79,9 @@ def qualify(directory, sdk, revision, jobs):
             row["archive"] = manifest["archive"]
             row["image"] = manifest["payloads"][manifest["disk"]]
             row["manifest_sha256"] = TOOLS["sha"](sidecar)
+            if release_set and (release_set["targets"][target] != manifest["archive"] or
+                                release_set["manifests"][target] != row["manifest_sha256"]):
+                errors.append(f"{target}: evidence manifest differs from the verified release")
             _, reproduction = read_one(directory, target, "reproducibility.json")
             comparison = reproduction[target]
             row["reproducibility"] = comparison["outcome"]
@@ -74,11 +94,9 @@ def qualify(directory, sdk, revision, jobs):
                     result.get("archive") != manifest["archive"] or
                     result.get("manifest_sha256") != TOOLS["sha"](sidecar)):
                 errors.append(f"{target}: correctness evidence belongs to a different artifact")
-            required = ["Build", "ZIP and manifest", "Offline fsck", "Backup restore"]
-            required += ["Signed A/B recovery"] if target == "pi5" else ["Prior release upgrade", "I/O baseline"]
-            if target == "aarch64":
-                required += ["OurHV operations", "Staged signed install"]
-            if result["outcome"] != "PASS" or any(result["checks"].get(name) != "PASS" for name in required):
+            required = required_checks(target)
+            if result["outcome"] != "PASS" or any(result["checks"].get(name) != status
+                                                  for name, status in required.items()):
                 errors.append(f"{target}: required correctness checks did not pass")
             if target == "aarch64":
                 _, apps = read_one(directory, target, "qualification.json")
@@ -101,9 +119,9 @@ def qualify(directory, sdk, revision, jobs):
                     errors.append(f"{target}: incomplete benchmark environment")
                 for name in ("v7-read", "scheduler-child-roundtrip"):
                     metric = profile["metrics"].get(name, {})
-                    samples = metric.get("samples_us", [])
-                    if (not samples or not all(math.isfinite(value) and value > 0 for value in samples)
-                            or not math.isfinite(metric.get("median_us", 0)) or metric.get("median_us", 0) <= 0):
+                    try:
+                        METRICS["samples"](metric, "median_us")
+                    except (ValueError, KeyError, TypeError):
                         errors.append(f"{target}: missing valid latency samples for {name}")
         except (OSError, ValueError, KeyError, TypeError) as error:
             errors.append(f"{target}: {error}")

@@ -127,6 +127,8 @@ def verify(work):
         g.expect("cat /data/home/alice/inside.txt","^sandbox$")
         g.expect("ls /data/home/bob/inside.txt","path not found")
         g.expect("pkgstart writer","Package operation failed")
+        g.expect("appterm 20 /boot/SBXCHK.ELF login", "PASS: login refused while sibling thread lived and succeeded after join.")
+        g.wait("App resources restored")
         login(g,"initial-alice",True)
         password(g,"accountpasswd alice","changed-alice","Account operation complete")
         login(g,"initial-alice",False)

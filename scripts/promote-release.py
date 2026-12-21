@@ -27,6 +27,8 @@ def evidence(paths, kind, now, errors):
         return {}
     try:
         row = json.loads(paths[0].read_text(encoding="utf-8-sig"))
+        if not isinstance(row, dict):
+            raise ValueError("report must be a JSON object")
         at = datetime.fromisoformat(row["created_at"])
         if at.tzinfo is None or not now-timedelta(days=30) <= at <= now+timedelta(minutes=5):
             raise ValueError("stale or future report")
@@ -37,6 +39,9 @@ def evidence(paths, kind, now, errors):
 
 
 def evaluate(candidate, manifest_sha, ci, physical, replay, producer, errors):
+    for kind, row in (("CI", ci), ("Physical", physical), ("Replay", replay)):
+        if not row:
+            errors.append(f"{kind}: required report missing")
     targets = {}
     rows = ci.get("targets", {})
     pi = rows.get("pi5", {})
@@ -49,16 +54,14 @@ def evaluate(candidate, manifest_sha, ci, physical, replay, producer, errors):
                 candidate["source"]["working_tree_modified"] or
                 pi.get("archive") != candidate["archive"] or
                 pi.get("image", {}).get("sha256") != candidate["image"]["sha256"] or
-                pi.get("manifest_sha256") != manifest_sha):
+                pi.get("manifest_sha256") != manifest_sha or
+                not re.fullmatch(r"[0-9a-f]{64}", ci.get("sdk_sha256") or "")):
             errors.append("CI: candidate source, archive, image or manifest differs")
     for name, installation in INSTALL.items():
         row = rows.get(name, {})
         checks = row.get("correctness", {})
-        required = ["Build", "ZIP and manifest", "Offline fsck", "Backup restore"]
-        required += ["Signed A/B recovery"] if name == "pi5" else ["Prior release upgrade", "I/O baseline"]
-        if name == "aarch64":
-            required += ["OurHV operations", "Staged signed install"]
-        pending = [check for check in required if checks.get(check) != "PASS"]
+        required = CI["required_checks"](name)
+        pending = [check for check, status in required.items() if checks.get(check) != status]
         if ci and (pending or not row.get("archive", {}).get("sha256") or not row.get("image", {}).get("sha256")):
             errors.append(f"{name}: incomplete CI correctness or artifact identity")
         targets[name] = {"installation": installation, "archive": row.get("archive"), "image": row.get("image"),
@@ -117,6 +120,32 @@ def markdown(report):
     return "\n".join(lines)
 
 
+def valid_upgrade(upgrade, candidate, manifest):
+    if (not upgrade or upgrade.get("verdict") != "VERSION UPGRADE PASSED" or
+            upgrade.get("candidate") != candidate or upgrade.get("release_manifest", {}).get("sha256") != manifest):
+        return False
+    old = upgrade.get("old", {})
+    previous = old.get("source", {})
+    if (not re.fullmatch(r"[0-9a-f]{40}", previous.get("revision", "")) or
+            previous.get("revision") == candidate["source"]["revision"] or previous.get("working_tree_modified") is not False):
+        return False
+    boots = upgrade.get("boots", [])
+    phases = (("stage", "1", old), ("commit", "4", candidate), ("stage-failure", "4", candidate),
+              ("watchdog", "1", old), ("recovered", "4", candidate))
+    if len(boots) != len(phases):
+        return False
+    seen = set()
+    for boot, (phase, partition, release) in zip(boots, phases):
+        digest = boot.get("capture_sha256", "")
+        kernel = release.get("boot_kernels", {}).get("1")
+        if (not re.fullmatch(r"[0-9a-f]{64}", digest) or digest in seen or not kernel or
+                boot.get("phase") != phase or boot.get("partition") != partition or
+                boot.get("kernel_sha256") != kernel or boot.get("revision") != release["source"]["revision"]):
+            return False
+        seen.add(digest)
+    return True
+
+
 def qualify_preview(report, ci, daily, upgrade=None, installation=None):
     errors = report["errors"]
     reproducible = {target: ci.get("targets", {}).get(target, {}).get("reproducibility", "PENDING")
@@ -124,25 +153,24 @@ def qualify_preview(report, ci, daily, upgrade=None, installation=None):
     for target, status in reproducible.items():
         if status != "PASS":
             errors.append(f"Preview reproducibility {target}: {status}")
-    if daily:
+    if not daily:
+        errors.append("Preview daily use: required report missing")
+    else:
         rows = daily.get("checks", {})
         if (daily.get("verdict") != "DAILY USE PASSED" or daily.get("errors") != [] or
                 daily.get("candidate") != report["candidate"] or
                 daily.get("release_manifest", {}).get("sha256") != report["manifest_sha256"] or
-                not daily.get("producer") or not daily.get("operator") or
+                not daily.get("producer", "").strip() or not daily.get("operator", "").strip() or
                 daily["producer"].strip().casefold() == daily["operator"].strip().casefold() or
                 not isinstance(daily.get("duration_seconds"), int) or daily["duration_seconds"] < DAILY["MIN_DURATION_SECONDS"] or
                 set(rows) != set(DAILY["CHECKS"]) or len(rows.get("soak", {}).get("evidence", [])) < 3 or any(row.get("status") != "PASS" or
                     not row.get("notes") or not row.get("evidence") for row in rows.values())):
             errors.append("Preview daily use: exact candidate and complete independent observations required")
-    if (not upgrade or upgrade.get("verdict") != "VERSION UPGRADE PASSED" or
-            upgrade.get("candidate") != report["candidate"] or
-            upgrade.get("release_manifest", {}).get("sha256") != report["manifest_sha256"] or
-            len(upgrade.get("boots", [])) != 5 or
-            upgrade.get("old", {}).get("source", {}).get("revision") == report["candidate"]["source"]["revision"]):
+    if not valid_upgrade(upgrade, report["candidate"], report["manifest_sha256"]):
         errors.append("Preview version upgrade: matching two-version physical upgrade and fallback required")
     if (not installation or installation.get("status") != "READBACK VERIFIED" or
-            installation.get("transport") == "fixture" or
+            installation.get("transport") not in ("USB", "SD", "MMC", "NVMe", 7, 12, 13, 17) or
+            installation.get("profile") != "pi5-ab" or not installation.get("target_id") or
             installation.get("image_sha256") != report["candidate"]["image"]["sha256"] or
             installation.get("manifest_sha256") != report["manifest_sha256"] or
             installation.get("source") != report["candidate"]["source"]):

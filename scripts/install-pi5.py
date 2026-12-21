@@ -1,6 +1,6 @@
 """Plan, install or verify a signed OurOS factory release on a selected disk."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -80,6 +80,8 @@ def target_stream(row, writing):
 
 
 def hash_prefix(stream, length):
+    if length<=0:
+        raise ValueError("invalid image length")
     stream.seek(0)
     digest = hashlib.sha256()
     while length:
@@ -159,14 +161,26 @@ def install(archive, manifest, signature, key, fixtures, identity, confirmation,
             raise ValueError("readback destination already exists")
         if choose(targets(fixtures), identity, size) != selected:
             raise ValueError("target identity changed after preview")
-        with target_stream(selected, True) as target, image.open("rb") as source:
+        with ExitStack() as stack:
+            staged_capture = None
+            if readback:
+                temp = Path(stack.enter_context(tempfile.TemporaryDirectory(
+                    prefix=".ouros-readback-", dir=readback.resolve().parent)))
+                staged_capture = temp / "capture.img"
+                capture = stack.enter_context(staged_capture.open("xb"))
+            target = stack.enter_context(target_stream(selected, True))
+            source = stack.enter_context(image.open("rb"))
             if choose(targets(fixtures), identity, size) != selected:
                 raise ValueError("target identity changed before write")
-            # A target can contain a stale GPT backup header at its end. Refuse
-            # GPT instead of altering bytes beyond the authenticated image.
-            target.seek(selected["bytes"] - 512)
-            if target.read(8) == b"EFI PART":
-                raise ValueError("existing GPT backup header; clear the dedicated disk separately")
+            # Reject both GPT headers, including a damaged backup-only or
+            # primary-only layout. Do not clear bytes beyond the signed image.
+            for offset in (512, selected["bytes"] - 512):
+                target.seek(offset)
+                sector = target.read(512)
+                if len(sector) != 512:
+                    raise ValueError("unable to inspect target GPT headers")
+                if sector[:8] == b"EFI PART":
+                    raise ValueError("existing GPT header; clear the dedicated disk separately")
             target.seek(0)
             while block := source.read(CHUNK):
                 if target.write(block) != len(block):
@@ -175,18 +189,22 @@ def install(archive, manifest, signature, key, fixtures, identity, confirmation,
             os.fsync(target.fileno())
             if hash_prefix(target, size) != expected:
                 raise ValueError("exact readback differs from signed image")
-            if readback:
+            if staged_capture is not None:
                 target.seek(0)
                 remaining = size
-                with readback.open("xb") as capture:
-                    while remaining:
-                        block = target.read(min(CHUNK, remaining))
-                        if not block:
-                            raise ValueError("short readback capture")
-                        capture.write(block)
-                        remaining -= len(block)
-                if MANIFEST["sha"](readback) != expected:
+                while remaining:
+                    block = target.read(min(CHUNK, remaining))
+                    if not block:
+                        raise ValueError("short readback capture")
+                    if capture.write(block) != len(block):
+                        raise OSError("short capture write")
+                    remaining -= len(block)
+                capture.flush()
+                os.fsync(capture.fileno())
+                capture.close()
+                if MANIFEST["sha"](staged_capture) != expected:
                     raise ValueError("saved capture differs from signed image")
+                RECOVERY["publish"](staged_capture, readback)
         report["status"] = "READBACK VERIFIED"
         report["physical_boot"] = "PENDING"
         return report

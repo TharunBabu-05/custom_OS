@@ -57,13 +57,18 @@ def test_audit(guest):
     print(f"PASS: security audit within the default shell budget ({time.monotonic()-started:.2f} s including input).")
     guest.check("exit", "App resources restored")
     guest.check("qnet up", "virtio-net DHCP started")
-    deadline = time.monotonic() + 20
+    # DHCP selection and duplicate-address probing run in separate bounded
+    # guest windows. Allow both to finish on slower hosted TCG runners.
+    deadline = time.monotonic() + 65
     while time.monotonic() < deadline:
-        if "virtio-net ready address=" in guest.check("qnet", " address="):
+        state = guest.check("qnet", " address=")
+        if "virtio-net ready address=10.0.2.15 gateway=0.0.0.0" in state:
             break
         time.sleep(.2)
     else:
-        raise RuntimeError("QEMU DHCP did not publish IPv4")
+        raise RuntimeError(f"QEMU restricted LAN did not publish its lease: {state}")
+    guest.check("qnet route 10.0.2.2", "IPv4 route interface=primary source=10.0.2.15 next_hop=10.0.2.2")
+    guest.check("qnet route 192.0.2.1", "IPv4 route unavailable.")
     assert "code=0 " in app(guest, "FW.ELF add out drop udp4 any 10.0.2.2/32 0,4040,new")
     assert "code=1 " in app(guest, "UDPCHK.ELF 10.0.2.2 4040 audit", seconds=25)
     flushed = app(guest, "AUDITD.ELF flush")

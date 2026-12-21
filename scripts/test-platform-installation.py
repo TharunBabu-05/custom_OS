@@ -86,6 +86,8 @@ def rehearsal(profile, archive, manifest, kernel, compiler, output):
                 raise AssertionError("interrupted candidate was published")
         trial = stage(target, archive, manifest, signature, public, profile, candidate, compiler)
         assert trial["status"] == "STAGED" and INSTALL["MANIFEST"]["sha"](target) == known_good
+        assert trial["source_image_sha256"] == known_good
+        assert trial["candidate_image_sha256"] == INSTALL["MANIFEST"]["sha"](candidate / "disk.img")
         for disk, name in ((candidate / "disk.img", "candidate"), (target, "fallback")):
             with CROSS["start"](profile, disk, output / f"{name}.log", kernel, serial_socket=True) as guest:
                 CROSS["shell"](guest, profile, True)

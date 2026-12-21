@@ -25,7 +25,8 @@ CHECKS = {
 def review(candidate, manifest_sha, producer, reviewer, cases, base, started_at=None, finished_at=None):
     base = base.resolve(strict=True)
     results, errors = {}, []
-    if not producer or not reviewer or reviewer == producer:
+    if (not producer or not reviewer or not producer.strip() or not reviewer.strip() or
+            reviewer.strip().casefold() == producer.strip().casefold()):
         errors.append("Daily use requires a different operator")
     if not isinstance(cases, dict) or set(cases)-CHECKS.keys():
         raise ValueError("Unexpected daily-use case keys")

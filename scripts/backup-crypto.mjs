@@ -10,13 +10,16 @@ const maxBytes = 2 ** 36 - 32;
 
 function recoveryKey(path) {
     const input = openSync(path, 'r');
+    const key = Buffer.alloc(32);
     try {
         const info = fstatSync(input);
-        const key = Buffer.alloc(32);
         if (!info.isFile() || info.size !== key.length || readSync(input, key) !== key.length) {
             throw new Error('Expected a 32-byte recovery key');
         }
         return key;
+    } catch (error) {
+        key.fill(0);
+        throw error;
     } finally {
         closeSync(input);
     }
@@ -28,10 +31,11 @@ function transform(operation, keyPath, source, destination) {
     let stage;
     try {
         input = openSync(source, 'r');
-        const info = fstatSync(input);
+        const info = fstatSync(input, { bigint: true });
         if (!info.isFile()) throw new Error('Expected a regular backup file');
+        if (info.size > BigInt(maxBytes + headerBytes + tagBytes)) throw new Error('Archive exceeds the GCM size limit');
         const header = Buffer.alloc(headerBytes);
-        let bytes = info.size;
+        let bytes = Number(info.size);
         let cipher;
         if (operation === 'seal') {
             if (bytes > maxBytes) throw new Error('Archive exceeds the GCM size limit');
@@ -70,7 +74,10 @@ function transform(operation, keyPath, source, destination) {
             }
             write(cipher.final());
             if (operation === 'seal') write(cipher.getAuthTag());
-            if (fstatSync(input).size !== info.size) throw new Error('Archive changed during processing');
+            const after = fstatSync(input, { bigint: true });
+            if (after.size !== info.size || after.mtimeNs !== info.mtimeNs || after.ctimeNs !== info.ctimeNs) {
+                throw new Error('Archive changed during processing');
+            }
             fsyncSync(output);
         } finally {
             closeSync(output);
@@ -86,7 +93,9 @@ function transform(operation, keyPath, source, destination) {
 try {
     const [operation, key, source, destination, ...extra] = process.argv.slice(2);
     if (operation === 'keygen' && key && !source) {
-        writeFileSync(key, randomBytes(32), { flag: 'wx', mode: 0o600 });
+        const material = randomBytes(32);
+        try { writeFileSync(key, material, { flag: 'wx', mode: 0o600 }); }
+        finally { material.fill(0); }
     } else if (['seal', 'open'].includes(operation) && key && source && destination && !extra.length) {
         transform(operation, key, source, destination);
     } else {

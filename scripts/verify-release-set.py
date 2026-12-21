@@ -2,7 +2,7 @@
 import argparse
 import hashlib
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import runpy
 import tempfile
 from zipfile import BadZipFile, ZipFile
@@ -10,15 +10,23 @@ from zipfile import BadZipFile, ZipFile
 TOOLS = runpy.run_path(str(Path(__file__).with_name("release-manifest.py")))
 
 
+def safe_member(name):
+    parts = name.split("/")
+    return all(TOOLS["safe_filename"](part) for part in parts)
+
+
 def sdk_inventory(path):
     with ZipFile(path) as archive:
         entries = archive.infolist()
         names = {entry.filename for entry in entries}
-        if len(names) != len(entries) or any(
-                entry.is_dir() or entry.file_size > 32*1024*1024 or "\\" in entry.filename or
-                PurePosixPath(entry.filename).is_absolute() or
-                any(part in ("", ".", "..") for part in entry.filename.split("/")) for entry in entries):
+        folded = {name.casefold() for name in names}
+        if len(folded) != len(entries) or any(
+                entry.is_dir() or entry.file_size > 32*1024*1024 or not safe_member(entry.filename) or
+                any("/".join(entry.filename.casefold().split("/")[:i]) in folded
+                    for i in range(1, len(entry.filename.split("/")))) for entry in entries):
             raise ValueError("SDK has invalid ZIP members")
+        if archive.getinfo("sdk.json").file_size > 1024*1024:
+            raise ValueError("oversized SDK manifest")
         sdk = json.loads(archive.read("sdk.json"))
         hashes = sdk["sha256"]
         arches = set(TOOLS["MACHINES"])
@@ -36,21 +44,25 @@ def sdk_inventory(path):
 
 def verify_set(directory, sdk_path):
     try:
+        sdk_sha = TOOLS["sha"](sdk_path)
         sdk = sdk_inventory(sdk_path)
     except (OSError, ValueError, TypeError, KeyError, BadZipFile) as error:
         raise ValueError(f"SDK {sdk_path}: {error}") from error
     sidecars = {}
     for sidecar in directory.rglob("*.manifest.json"):
         target = json.loads(sidecar.read_text(encoding="utf-8"))["target"]
+        if target not in TOOLS["TARGETS"]:
+            raise ValueError(f"unexpected release target {target}")
         if target in sidecars:
             raise ValueError(f"{target}: multiple release sidecars")
         sidecars[target] = sidecar
-    archives = {}
+    archives, manifests = {}, {}
     for target in TOOLS["TARGETS"]:
         try:
             if target not in sidecars:
                 raise ValueError("missing release sidecar")
             sidecar = sidecars[target]
+            manifest_sha = TOOLS["sha"](sidecar)
             archive = sidecar.with_name(sidecar.name.removesuffix(".manifest.json") + ".zip")
             with tempfile.TemporaryDirectory() as tmp:
                 release = TOOLS["verify"](archive, sidecar, target, Path(tmp), sdk["source"])
@@ -59,10 +71,15 @@ def verify_set(directory, sdk_path):
             identifier = release["provenance"]["sdk"]
             if identifier["projection_sha256"] != TOOLS["sdk_projection"](sdk["sha256"], identifier["architecture"]):
                 raise ValueError("SDK target payloads differ from the image build inputs")
+            if TOOLS["sha"](sidecar) != manifest_sha:
+                raise ValueError("manifest changed during release verification")
             archives[target] = release["archive"]
+            manifests[target] = manifest_sha
         except (OSError, ValueError, KeyError, TypeError, BadZipFile) as error:
             raise ValueError(f"{target}: {error}") from error
-    return {"source": sdk["source"], "sdk_sha256": TOOLS["sha"](sdk_path), "targets": archives}
+    if TOOLS["sha"](sdk_path) != sdk_sha:
+        raise ValueError("SDK changed during verification")
+    return {"source": sdk["source"], "sdk_sha256": sdk_sha, "targets": archives, "manifests": manifests}
 
 
 def main():

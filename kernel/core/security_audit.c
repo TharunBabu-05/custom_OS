@@ -33,6 +33,7 @@ void audit_record(unsigned kind,uint64_t pid,uint32_t uid,uint64_t argument)
     }
     struct uos_audit_record *last=&events[(head+used+QUEUE-1)%QUEUE];
     if (used && kind==UOS_AUDIT_FIREWALL && last->kind==kind && last->argument==argument &&
+        last->pid==pid && last->uid==uid &&
         now-last->ticks<hz && last->count<UINT64_MAX) { ++last->count; }
     else if (used<QUEUE) {
         events[(head+used++)%QUEUE]=(struct uos_audit_record){.ticks=now,.pid=pid,
@@ -102,7 +103,8 @@ static bool commit(void)
     unsigned from_queue=used,n=from_queue;
     for (unsigned i=0;i<SMP_LOCK_SLOTS;++i) {
         new_lost[i]=__atomic_load_n(&lost[i],__ATOMIC_RELAXED);
-        dropped+=new_lost[i]-lost_seen[i];
+        uint64_t delta=new_lost[i]-lost_seen[i];
+        dropped=delta>UINT64_MAX-dropped ? UINT64_MAX : dropped+delta;
     }
     if (dropped) {
         batch[n++]=(struct uos_audit_record){.ticks=now,.kind=UOS_AUDIT_LOST,.count=dropped};
@@ -155,7 +157,10 @@ void audit_status(struct uos_audit_status *out)
     *out=(struct uos_audit_status){.records=records,.pending=pending(),
         .counter_hz=timer_frequency(),.version=1,.state=state};
     memcpy(out->tip,tip,32);
-    for (unsigned i=0;i<SMP_LOCK_SLOTS;++i) { out->lost+=__atomic_load_n(&lost[i],__ATOMIC_RELAXED); }
+    for (unsigned i=0;i<SMP_LOCK_SLOTS;++i) {
+        uint64_t count=__atomic_load_n(&lost[i],__ATOMIC_RELAXED);
+        out->lost=count>UINT64_MAX-out->lost ? UINT64_MAX : out->lost+count;
+    }
 }
 
 bool audit_verify(const unsigned char *expected)

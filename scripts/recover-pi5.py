@@ -47,7 +47,7 @@ def decode_state(data):
     version, state, gen, active, staged, pending, attempts, seq, staged_seq, error = struct.unpack_from(
         "<10I", data, 8)
     if (version != 1 or state >= len(STATE_NAMES) or not gen or not seq or active not in (1, 4)
-            or staged not in (0, 1, 4) or pending not in (0, 1, 4) or attempts > 1):
+            or staged not in (0, 1, 4) or pending not in (0, 1, 4) or attempts > 1 or data[112] > 2):
         raise ValueError("invalid installer state fields")
     if state in (2, 4, 5):
         if not pending or pending == active or pending != staged or staged_seq < seq:
@@ -267,6 +267,18 @@ def grow(source, destination, data_mib, compiler):
     return {"old_blocks": blocks, "grown_blocks": new_blocks}
 
 
+def logical_members(zipped):
+    if sorted(zipped.namelist()) != ["files.v7", "manifest.json"] or zipped.getinfo("manifest.json").file_size > 8192:
+        raise ValueError("unexpected logical archive members")
+    manifest = json.loads(zipped.read("manifest.json"))
+    records = zipped.getinfo("files.v7")
+    if (manifest["format"] != "OurFS-logical-v1" or type(manifest["bytes"]) is not int or
+            not 0 < manifest["bytes"] == records.file_size or
+            not re.fullmatch(r"[0-9a-f]{64}", manifest["records_sha256"])):
+        raise ValueError("invalid backup format, length or digest")
+    return manifest, records
+
+
 def selected_restore(archive, template, destination, compiler, source_path, target_path):
     for path in (source_path, target_path):
         if ("\0" in path or not path.startswith("/") or
@@ -275,12 +287,9 @@ def selected_restore(archive, template, destination, compiler, source_path, targ
     source_name, target_name = (os.fsencode(path) for path in (source_path,target_path))
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp, ZipFile(archive) as zipped:
         work = Path(tmp)
-        if sorted(zipped.namelist()) != ["files.v7","manifest.json"] or zipped.getinfo("manifest.json").file_size > 8192:
-            raise ValueError("unexpected logical archive members")
-        manifest = json.loads(zipped.read("manifest.json"))
-        records = zipped.getinfo("files.v7")
-        if manifest["format"] != "OurFS-logical-v1" or records.file_size != manifest["bytes"]:
-            raise ValueError("invalid backup format or length")
+        manifest, records = logical_members(zipped)
+        _, sectors = geometry(template)
+        limit = sectors*(2*512+64)
         digest = hashlib.sha256()
         found = False
         take = False
@@ -302,6 +311,8 @@ def selected_restore(archive, template, destination, compiler, source_path, targ
                         selected.write(header+b" "+mapped.hex().encode()+b"\n")
                 elif take:
                     selected.write(line)
+                if selected.tell() > limit:
+                    raise ValueError("target data partition is too small for selected records")
             if not found or digest.hexdigest() != manifest["records_sha256"]:
                 raise ValueError("selected path missing or backup checksum mismatch")
             helper = compile_helper(work, compiler)
@@ -367,16 +378,12 @@ def restore(archive, template, destination, compiler):
         work = Path(tmp)
         helper = compile_helper(work, compiler)
         with ZipFile(archive) as zipped, tempfile.TemporaryFile(dir=work) as records:
-            if sorted(zipped.namelist()) != ["files.v7", "manifest.json"] or zipped.getinfo("manifest.json").file_size > 8192:
-                raise ValueError("unexpected logical archive members")
-            manifest = json.loads(zipped.read("manifest.json"))
-            if manifest["format"] != "OurFS-logical-v1" or manifest["bytes"] != zipped.getinfo("files.v7").file_size:
-                raise ValueError("invalid backup format or length")
+            manifest, member = logical_members(zipped)
             _, sectors = geometry(template)
             if manifest["bytes"] > sectors*(2*512+64):
                 raise ValueError("target data partition is too small for the backup records")
-            with zipped.open("files.v7") as member:
-                shutil.copyfileobj(member, records)
+            with zipped.open(member) as payload:
+                shutil.copyfileobj(payload, records)
             records.seek(0)
             if sha(records) != manifest["records_sha256"]:
                 raise ValueError("backup namespace or payload digest differs")
