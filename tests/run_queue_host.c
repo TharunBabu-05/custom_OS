@@ -81,6 +81,60 @@ static void limit_and_idle_lane(void)
     puts("PASS: overflow-safe utilization and idle lane reassignment preserve pinned work and affinity.");
 }
 
+static void affinity_chain(void)
+{
+    struct run_queue q={.online=15};
+    struct run_link links[4]={0};
+    unsigned picks[RUN_QUEUE_CPUS],stolen;
+    run_queue_push_policy(&q,&links[0],10,0,3,0,false,100);
+    run_queue_push_policy(&q,&links[1],11,1,6,0,false,200);
+    run_queue_push_policy(&q,&links[2],12,2,12,0,false,300);
+    run_queue_push_policy(&q,&links[3],13,0,1,0,false,400);
+    assert(run_queue_select(&q,picks,&stolen)==15 && !q.ready && stolen==3);
+    assert(picks[0]==13 && picks[1]==10 && picks[2]==11 && picks[3]==12);
+    puts("PASS: three-hop affinity repair fills all eligible lanes without dropping selected tasks.");
+}
+
+static unsigned maximum_matching(const unsigned masks[4],unsigned task,unsigned busy)
+{
+    if (task==4) { return 0; }
+    unsigned best=maximum_matching(masks,task+1,busy);
+    for (unsigned cpu=0;cpu<4;++cpu) {
+        unsigned bit=1u<<cpu;
+        if (!(masks[task]&bit) || (busy&bit)) { continue; }
+        unsigned count=1+maximum_matching(masks,task+1,busy|bit);
+        if (count>best) { best=count; }
+    }
+    return best;
+}
+
+static void exhaustive_affinity(void)
+{
+    for (unsigned combination=0;combination<65536;++combination) {
+        struct run_queue q={.online=15};
+        struct run_link links[4]={0};
+        unsigned masks[4],origins[4],picks[4],stolen;
+        for (unsigned task=0;task<4;++task) {
+            masks[task]=(combination>>(4*task))&15;
+            run_queue_push_policy(&q,&links[task],task,task,masks[task],0,false,0);
+            origins[task]=links[task].cpu;
+        }
+        unsigned assigned=run_queue_select(&q,picks,&stolen),seen=0,moved=0;
+        assert((unsigned)__builtin_popcount(assigned)==maximum_matching(masks,0,0));
+        for (unsigned cpu=0;cpu<4;++cpu) {
+            if (!(assigned&(1u<<cpu))) { continue; }
+            unsigned task=picks[cpu];
+            assert(task<4 && !(seen&(1u<<task)) && (masks[task]&(1u<<cpu)));
+            seen|=1u<<task;moved+=origins[task]!=cpu;
+        }
+        assert(moved==stolen);
+        for (unsigned task=0;task<4;++task) {
+            assert(links[task].queued==(masks[task]!=0 && !(seen&(1u<<task))));
+        }
+    }
+    puts("PASS: all 65536 four-task affinity combinations match maximum dispatch cardinality.");
+}
+
 int main(void)
 {
     unsigned picks[RUN_QUEUE_CPUS],stolen;
@@ -128,5 +182,7 @@ int main(void)
     affinity_edf();
     weighted_balance();
     limit_and_idle_lane();
+    affinity_chain();
+    exhaustive_affinity();
     return 0;
 }

@@ -9,7 +9,10 @@ enum { SMP_MEMORY_MAX_ROUNDS=16, SMP_MEMORY_DEFAULT_ROUNDS=4 };
 bool smp_memory_begin(unsigned workers);
 void smp_memory_service(void);
 void smp_memory_abort(void);
+/* Only participants that acknowledged the current round may be reclaimed.
+ * Unacknowledged owners remain retained until verified quiescence. */
 bool smp_memory_finish(unsigned acknowledged);
+/* Boot CPU only, after the specified worker has stopped accessing leases. */
 bool smp_memory_reclaim(unsigned slot);
 void smp_memory_print(unsigned slot);
 

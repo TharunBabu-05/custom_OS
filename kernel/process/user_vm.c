@@ -92,7 +92,6 @@ static void clean_file_page(struct vm_page *page)
             }
         }
     }
-    mmu_tlb_sync();
     page->dirty=false;
     --dirty_file_pages;
 }
@@ -142,9 +141,13 @@ static enum fs_result sync_file_pages(const void *identity,uint64_t owner,uint64
     }
     enum fs_result result=kfile_sync_mapping(owner,pin);
     if (result!=FS_OK) { return result; }
+    bool cleaned=false;
     for (struct vm_page *page=file_pages;page;page=page->next) {
-        if (page->identity==identity && page->dirty && page->offset<length) { clean_file_page(page); }
+        if (page->identity==identity && page->dirty && page->offset<length) {
+            clean_file_page(page);cleaned=true;
+        }
     }
+    if (cleaned) { mmu_tlb_sync(); }
     return FS_OK;
 }
 static struct elf_backing *image_backings;
@@ -238,6 +241,7 @@ bool user_vm_shared_word(const struct user_vm_space *vm,uint64_t address,bool wr
 
 bool user_vm_private_word(const struct user_vm_space *vm,uint64_t address,bool write)
 {
+    if (address%sizeof(uint32_t)) { return false; }
     const struct user_vma *area=area_at(vm,address);
     return area && !area->shared && (area->protection&(write ? UOS_WRITE : UOS_READ));
 }
@@ -590,6 +594,7 @@ enum user_vm_fault_result user_vm_fault(struct user_vm_space *vm,uint64_t *root,
 
 void user_vm_touch(struct user_vm_space *vm,uint8_t asid,uint64_t address)
 {
+    if (!user_mmap_address(address)) { return; }
     struct user_vm_leaf *leaf=leaf_at(vm,leaf_slot(address));
     if (!leaf) { return; }
     uint64_t *entry=&leaf->entries[page_slot(address)];
@@ -632,10 +637,11 @@ bool user_vm_reclaim(struct user_vm_space *vm,uint8_t asid,uint64_t skip,bool ag
             vm->reclaim_leaf=leaf->index;vm->reclaim_offset=i+1;
             return true;
         }
+        if (wrapped) { break; }
         leaf=leaf->next ? leaf->next : vm->leaves;
         offset=0;
         if (leaf==first) {
-            if (wrapped || !start) { break; }
+            if (!start) { break; }
             wrapped=true;limit=start;
         }
     }
@@ -822,6 +828,7 @@ static enum fs_result sync_area(const struct user_vm_space *vm,const struct user
             if (page && page->dirty) { clean_file_page(page); }
         }
     }
+    mmu_tlb_sync();
     return FS_OK;
 }
 

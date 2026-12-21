@@ -11,12 +11,13 @@
 enum { PAGES=1600, ROOT_INDEX=USER_MMAP_BASE>>30 };
 static unsigned char arena[PAGES*PAGE_SIZE+UOS_HUGE_PAGE_SIZE-1];
 static unsigned char (*ram)[PAGE_SIZE];
-static bool claimed[PAGES],fail_read,fail_write,immutable_file;
+static bool claimed[PAGES],fail_read,fail_write,fail_sync,immutable_file;
 static unsigned live,objects,pins,invalidations,writes,tlb_syncs;
 static int allocation_budget=-1;
 static unsigned char file[PAGE_SIZE+7];
 static uint32_t file_length=sizeof(file);
 static void (*resize_mapping)(const void *,uint32_t);
+static enum fs_result (*sync_mapping)(const void *,uint64_t,uint64_t,uint32_t);
 static uint64_t root[512],child_root[512];
 
 void *kmalloc(size_t bytes)
@@ -117,9 +118,9 @@ enum fs_result kfile_write_mapping(uint64_t owner,uint64_t pin,const void *buffe
 }
 void kfile_set_page_resize(void (*resize)(const void *,uint32_t)) { resize_mapping=resize; }
 void kfile_set_page_sync(enum fs_result (*writeback)(const void *,uint64_t,uint64_t,uint32_t))
-{ assert(writeback); }
+{ sync_mapping=writeback; }
 enum fs_result kfile_sync_mapping(uint64_t owner,uint64_t pin)
-{ assert(owner && pin==2 && pins);return FS_OK; }
+{ assert(owner && pin==2 && pins);return fail_sync ? FS_IO : FS_OK; }
 void kfile_set_page_lookup(void *(*lookup)(const void *identity,uint64_t offset,bool *dirty))
 { (void)lookup; }
 
@@ -130,6 +131,7 @@ static void sparse(void)
     unsigned permissions=UOS_READ|UOS_WRITE;
     assert(user_vm_map(&vm,root,0,size,permissions,UOS_MAP_PRIVATE|UOS_MAP_ANON,1,0,0,true)==(int64_t)base);
     assert(user_vm_private_word(&vm,base,true) && !user_vm_private_word(&vm,base+size,false));
+    assert(!user_vm_private_word(&vm,base+1,true));
     assert(!live && !root[ROOT_INDEX] && user_vm_fault(&vm,root,1,base,true,2)==USER_VM_FAULT_DENIED);
     for (int budget=0;budget<3;++budget) {
         allocation_budget=budget;
@@ -235,6 +237,54 @@ static void files(void)
     puts("PASS: file alias identity, private CoW across fork, failed writeback retains mapping, rights and pin cleanup.");
 }
 
+static void batched_writeback(void)
+{
+    fail_write=false;
+    struct user_vm_space vm={0};
+    uint64_t base=USER_MMAP_BASE;
+    unsigned rw=UOS_READ|UOS_WRITE;
+    assert(user_vm_map(&vm,root,base,sizeof(file),rw,UOS_MAP_SHARED,1,1,0,true)==(int64_t)base);
+    assert(user_vm_fault(&vm,root,1,base,true,3)==USER_VM_FAULT_OK);
+    assert(user_vm_fault(&vm,root,1,base+PAGE_SIZE,true,1)==USER_VM_FAULT_OK);
+    unsigned before=tlb_syncs;
+    fail_sync=true;
+    assert(user_vm_sync(&vm,base,sizeof(file))<0 && tlb_syncs==before);
+    struct user_translation t;
+    assert(user_vm_lookup(&vm,base,&t) && t.kind==USER_PAGE_RW);
+    assert(user_vm_lookup(&vm,base+PAGE_SIZE,&t) && t.kind==USER_PAGE_RW);
+    fail_sync=false;
+    assert(!user_vm_sync(&vm,base,sizeof(file)) && tlb_syncs==before+1);
+    assert(user_vm_lookup(&vm,base,&t) && t.kind==USER_PAGE_RO);
+    assert(user_vm_lookup(&vm,base+PAGE_SIZE,&t) && t.kind==USER_PAGE_RO);
+    assert(!user_vm_sync(&vm,base,sizeof(file)) && tlb_syncs==before+1);
+    assert(user_vm_fault(&vm,root,1,base,true,0)==USER_VM_FAULT_OK);
+    assert(user_vm_fault(&vm,root,1,base+PAGE_SIZE,true,0)==USER_VM_FAULT_OK);
+    assert(sync_mapping && sync_mapping(file,1,2,file_length)==FS_OK && tlb_syncs==before+2);
+    assert(user_vm_lookup(&vm,base,&t) && t.kind==USER_PAGE_RO);
+    assert(user_vm_lookup(&vm,base+PAGE_SIZE,&t) && t.kind==USER_PAGE_RO);
+    assert(!user_vm_unmap(&vm,root,1,base,sizeof(file)) && !live && !objects && !pins);
+    puts("PASS: multi-page writeback synchronizes translations once after durable sync; failure retains dirty permissions.");
+}
+
+static void reclaim_cursor(void)
+{
+    struct user_vm_space vm={0};
+    uint64_t base=USER_MMAP_BASE,other=base+UOS_HUGE_PAGE_SIZE;
+    assert(user_vm_map(&vm,root,base,UOS_HUGE_PAGE_SIZE+PAGE_SIZE,UOS_READ|UOS_WRITE,
+                       UOS_MAP_PRIVATE|UOS_MAP_ANON,1,0,0,true)==(int64_t)base);
+    assert(user_vm_fault(&vm,root,1,base,true,3)==USER_VM_FAULT_OK);
+    assert(user_vm_fault(&vm,root,1,other,true,2)==USER_VM_FAULT_OK);
+    vm.reclaim_leaf=0;vm.reclaim_offset=1;
+    assert(!user_vm_reclaim(&vm,1,0,true) && vm.resident==2 && !saved);
+    unsigned before=invalidations;
+    user_vm_touch(&vm,1,base+USER_MMAP_SIZE);
+    assert(invalidations==before);
+    assert(user_vm_reclaim(&vm,1,base,false) && vm.resident==1 && saved);
+    assert(user_vm_restore_disk(&vm,1) && !saved);
+    assert(!user_vm_unmap(&vm,root,1,base,UOS_HUGE_PAGE_SIZE+PAGE_SIZE) && !live && !objects);
+    puts("PASS: wrapped reclaim visits each leaf once and rejects aliased out-of-range touches.");
+}
+
 static void blocks_and_reclaim(void)
 {
     unsigned rw=UOS_READ|UOS_WRITE,anon=UOS_MAP_ANON|UOS_MAP_PRIVATE;
@@ -313,5 +363,5 @@ int main(void)
 {
     uintptr_t base=((uintptr_t)arena+UOS_HUGE_PAGE_SIZE-1)&~(UOS_HUGE_PAGE_SIZE-1);
     ram=(void *)base;
-    sparse();files();immutable_image_pages();blocks_and_reclaim();return 0;
+    sparse();files();batched_writeback();reclaim_cursor();immutable_image_pages();blocks_and_reclaim();return 0;
 }

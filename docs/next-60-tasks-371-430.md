@@ -86,11 +86,55 @@ python scripts/test-qemu-scheduler.py build/ci-fixture/work.img
 - RV64 and x86_64 builds and target smoke suites passed. Hosted CI and physical
   hardware verification remain pending for this change.
 
+## 386–390 · Memory reclamation and multiprocessing
+
+| ID | Task | Acceptance |
+| --- | --- | --- |
+| 386 | Batch shared-mapping writeback translation maintenance. | After successful storage synchronization, rearm writable aliases with one TLB synchronization per writeback batch. Errors retain dirty state and allow retry. |
+| 387 | Bound the clock reclaim scan and validate memory access hints. | Visit each leaf range once per scan, preserve a newly aged page until a later scan, and reject out-of-arena access hints. |
+| 388 | Protect futex and priority-inheritance wait queues. | Track intrusive waiter ownership, reject removal from another queue, preserve FIFO order and reject unaligned private futex words. |
+| 389 | Fill idle CPU lanes through affinity chains. | Find the shortest eligible reassignment chain while retaining selected tasks and existing scheduling policies. Verify dispatch cardinality against an independent reference. |
+| 390 | Harden SMP memory lease lifecycle. | Reject invalid worker masks and active-worker reclamation, restrict cleanup to acknowledged participants, and verify allocation and release across worker parking and restart. |
+
+The changes use the existing quiesced address-space broker and four-lane
+scheduler. The writeback batch completes its translation synchronization before
+returning to EL0. The SMP memory test retains unacknowledged leases until the
+worker is confirmed quiescent. The syscall ABI and on-disk formats are preserved.
+
+### Verification commands
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-user-mmu.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-process-state.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-concurrency-model.ps1
+python scripts/test-qemu-scheduler.py build/ci-fixture/work.img
+python scripts/test-v7-workload.py build/ci-fixture/work.img --host-compiler C:/msys64/mingw64/bin/gcc.exe --cuts 1
+```
+
+### Local verification
+
+- Native VM and process-state regression suites passed with GCC and Clang
+  AddressSanitizer/UndefinedBehaviorSanitizer, including failed
+  writeback retry, wraparound reclaim, queue ownership and all 65,536 four-task
+  affinity combinations compared to maximum dispatch cardinality.
+- The concurrency model passed 30 native schedule replays and the exhaustive
+  state comparisons.
+- Four-CPU QEMU passed the memory lease tests with three, two and three
+  secondary workers, buddy integrity checks, EDF, PI and final resource cleanup.
+- The QEMU shared-mapping test crossed the 32-page dirty budget with 34 pages,
+  checked the persisted hash after restart, and passed concurrent-write crash
+  recovery and offline filesystem validation with one abrupt stop.
+- The fresh CI-style v5 image passed the low-memory QEMU suite with huge-page
+  isolation, RAM and disk eviction, encrypted compressed swap, OOM recovery,
+  disk-slot draining and resource restoration.
+- AArch64 QEMU and both Pi 5 UART profile kernels built successfully. The
+  documentation evidence, frozen syscall ABI and CI regression checks passed.
+- Hosted CI and physical hardware verification remain pending for this change.
+
 ## Subsequent phases
 
 | Range | Focus |
 | --- | --- |
-| 386–390 | Memory management, process scheduling and multiprocessing |
 | 391–400 | Hardware drivers, ACPI and laptop power management |
 | 401–410 | Networking, wireless and network boot |
 | 411–420 | Desktop, graphics and application ecosystem |

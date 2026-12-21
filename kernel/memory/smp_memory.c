@@ -88,6 +88,7 @@ static bool release(unsigned slot,uint64_t base,unsigned pages)
 
 bool smp_memory_reclaim(unsigned slot)
 {
+    if (slot>=SMP_WORKER_LIMIT || (active&(1u<<slot))) { return false; }
     bool clean=true;
     for (unsigned i=0;i<RUN_LIMIT;++i) {
         if (owners[slot].runs[i].pages && !release_run(slot,i,true)) { clean=false; }
@@ -99,7 +100,7 @@ bool smp_memory_reclaim(unsigned slot)
 
 bool smp_memory_begin(unsigned workers)
 {
-    if (active || retained || !workers) { return false; }
+    if (active || retained || !workers || workers&~((1u<<SMP_WORKER_LIMIT)-1)) { return false; }
     aborted=false;
     for (unsigned slot=0;slot<SMP_WORKER_LIMIT;++slot) {
         if (workers&(1u<<slot)) { owners[slot].mailbox=(struct mailbox){0}; }
@@ -110,15 +111,16 @@ bool smp_memory_begin(unsigned workers)
 
 bool smp_memory_finish(unsigned acknowledged)
 {
+    acknowledged&=active;
     bool returned=true;
     retained|=active&~acknowledged;
+    active=0;
     for (unsigned slot=0;slot<SMP_WORKER_LIMIT;++slot) {
         if (acknowledged&(1u<<slot)) {
             returned=returned && !owners[slot].pages;
             (void)smp_memory_reclaim(slot);
         }
     }
-    active=0;
     return returned && !retained;
 }
 

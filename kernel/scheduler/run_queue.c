@@ -94,6 +94,19 @@ void run_queue_remove(struct run_queue *q,struct run_link *link)
     *link=(struct run_link){0};
 }
 
+static struct run_link *steal_candidate(struct run_queue *q,unsigned cpu)
+{
+    struct run_link *link=0;
+    for (unsigned i=0;i<RUN_QUEUE_CPUS;++i) {
+        struct run_link *candidate=eligible_head(q->cpu[i].head,cpu,q->inherited!=0);
+        if (!candidate) { continue; }
+        if (!link || precedes(candidate,link) ||
+            (!precedes(link,candidate) && (q->weighted ? pressure(q,i)>pressure(q,link->cpu) :
+             q->cpu[i].count>q->cpu[link->cpu].count))) { link=candidate; }
+    }
+    return link;
+}
+
 unsigned run_queue_select(struct run_queue *q,unsigned slots[RUN_QUEUE_CPUS],unsigned *stolen)
 {
     unsigned assigned=0;
@@ -110,36 +123,50 @@ unsigned run_queue_select(struct run_queue *q,unsigned slots[RUN_QUEUE_CPUS],uns
     }
     for (unsigned cpu=0;cpu<RUN_QUEUE_CPUS && q->ready;++cpu) {
         if (!(q->online&(1u<<cpu)) || (assigned&(1u<<cpu))) { continue; }
-        struct run_link *link=0;
-        for (unsigned i=0;i<RUN_QUEUE_CPUS;++i) {
-            struct run_link *candidate=eligible_head(q->cpu[i].head,cpu,q->inherited!=0);
-            if (!candidate) { continue; }
-            if (!link || precedes(candidate,link) ||
-                (!precedes(link,candidate) && (q->weighted ? pressure(q,i)>pressure(q,link->cpu) :
-                 q->cpu[i].count>q->cpu[link->cpu].count))) { link=candidate; }
-        }
+        struct run_link *link=steal_candidate(q,cpu);
         if (!link) { continue; }
         slots[cpu]=link->slot;
         affinity[cpu]=link->affinity;origin[cpu]=link->cpu;
         run_queue_remove(q,link);
         assigned|=1u<<cpu;
-        ++*stolen;
+        *stolen+=origin[cpu]!=cpu;
     }
-    /* A flexible choice may have occupied the only lane a waiting pinned
-     * task can use. Move that choice to an idle compatible lane and fill
-     * the vacated lane, without changing queued affinity or deadline. */
+    /* Find the shortest chain of compatible moves from an idle lane to
+     * queued work. Explore each occupied lane at most once. Commit only
+     * after a waiting task is found, preserving every existing selection. */
     for (unsigned cpu=0;cpu<RUN_QUEUE_CPUS && q->ready;++cpu) {
         if (!(q->online&(1u<<cpu)) || (assigned&(1u<<cpu))) { continue; }
-        for (unsigned donor=0;donor<RUN_QUEUE_CPUS;++donor) {
-            if (!(assigned&(1u<<donor)) || !(affinity[donor]&(1u<<cpu))) { continue; }
-            struct run_link *waiting=eligible_head(q->cpu[donor].head,donor,q->inherited!=0);
-            if (!waiting) { continue; }
-            *stolen-=origin[donor]!=donor;
-            *stolen+=origin[donor]!=cpu;
-            slots[cpu]=slots[donor];affinity[cpu]=affinity[donor];origin[cpu]=origin[donor];
-            slots[donor]=waiting->slot;affinity[donor]=waiting->affinity;origin[donor]=waiting->cpu;
-            run_queue_remove(q,waiting);assigned|=1u<<cpu;
-            break;
+        unsigned lanes[RUN_QUEUE_CPUS]={cpu},parent[RUN_QUEUE_CPUS];
+        unsigned count=1,visited=1u<<cpu;
+        for (unsigned i=0;i<count;++i) {
+            unsigned lane=lanes[i];
+            struct run_link *waiting=eligible_head(q->cpu[lane].head,lane,q->inherited!=0);
+            if (!waiting) { waiting=steal_candidate(q,lane); }
+            if (waiting) {
+                unsigned target=lane;
+                unsigned path[RUN_QUEUE_CPUS],length=0;
+                while (lane!=cpu) {
+                    path[length++]=lane;
+                    lane=parent[lane];
+                }
+                while (length) {
+                    lane=path[--length];
+                    unsigned destination=parent[lane];
+                    *stolen-=origin[lane]!=lane;
+                    *stolen+=origin[lane]!=destination;
+                    slots[destination]=slots[lane];affinity[destination]=affinity[lane];
+                    origin[destination]=origin[lane];
+                }
+                slots[target]=waiting->slot;affinity[target]=waiting->affinity;origin[target]=waiting->cpu;
+                *stolen+=origin[target]!=target;
+                run_queue_remove(q,waiting);assigned|=1u<<cpu;
+                break;
+            }
+            for (unsigned donor=0;donor<RUN_QUEUE_CPUS;++donor) {
+                unsigned bit=1u<<donor;
+                if (!(assigned&bit) || (visited&bit) || !(affinity[donor]&(1u<<lane))) { continue; }
+                visited|=bit;parent[donor]=lane;lanes[count++]=donor;
+            }
         }
     }
     return assigned;

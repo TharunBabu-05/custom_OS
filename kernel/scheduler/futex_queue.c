@@ -11,7 +11,7 @@ void futex_enqueue(struct futex_queue *queue,struct futex_link *link,struct shar
     if (link->word.object || !word.object) { return; }
     unsigned index=bucket(word);
     struct futex_link *last=queue->buckets[index].last;
-    *link=(struct futex_link){.word=word,.previous=last};
+    *link=(struct futex_link){.word=word,.previous=last,.owner=queue};
     if (last) { last->next=link; }
     else { queue->buckets[index].first=link; }
     queue->buckets[index].last=link;
@@ -19,7 +19,7 @@ void futex_enqueue(struct futex_queue *queue,struct futex_link *link,struct shar
 
 void futex_remove(struct futex_queue *queue,struct futex_link *link)
 {
-    if (!link->word.object) { return; }
+    if (link->owner!=queue) { return; }
     unsigned index=bucket(link->word);
     if (link->previous) { link->previous->next=link->next; }
     else { queue->buckets[index].first=link->next; }
