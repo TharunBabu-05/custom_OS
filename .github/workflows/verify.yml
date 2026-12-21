@@ -55,6 +55,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p portable_release_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p reliability_test.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p ci_verification_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p backup_crypto_test.py
@@ -355,7 +357,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-kernel-soak.py $image --duration-seconds 10 --output build/handoff-test/kernel-soak/mixed
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-runtime-recovery.py $image
+          python scripts/test-ci-repeat.py recovery $image --output build/ci-timing/recovery --timeout 180
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-first-boot.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

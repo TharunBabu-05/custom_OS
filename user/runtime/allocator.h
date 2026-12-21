@@ -38,4 +38,6 @@ void *uos_realloc(struct uos_allocator *,void *,size_t);
 bool uos_free(struct uos_allocator *,void *);
 bool uos_allocator_destroy(struct uos_allocator *);
 struct uos_allocator_stats uos_allocator_stats(const struct uos_allocator *);
+/* Read-only diagnostic for a quiescent allocator, including retained runs. */
+bool uos_allocator_check(const struct uos_allocator *);
 #endif

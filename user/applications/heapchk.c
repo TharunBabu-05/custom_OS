@@ -30,7 +30,8 @@ static int basic(void)
     for (unsigned i=0;i<64;++i) { small[i]=uos_malloc(&a,8);if (!small[i] || !zeroed(small[i],8)) { return 11; }fill(small[i],8,pattern); }
     if (uos_memory_info(&info) || info.live_pages!=1 || uos_malloc(&a,8) || uos_realloc(&a,small[0],64)) { return 12; }
     struct uos_allocator_stats stats=uos_allocator_stats(&a);
-    if (stats.live_blocks!=64 || stats.requested_bytes!=512 || stats.pages!=1 || stats.poisoned) { return 13; }
+    if (stats.live_blocks!=64 || stats.requested_bytes!=512 || stats.pages!=1 || stats.poisoned ||
+        !uos_allocator_check(&a)) { return 13; }
     for (unsigned round=0;round<3;++round) {
         if (uos_yield() || uos_sleep_ms(10)) { return 14; }
         for (unsigned i=0;i<64;++i) { if (!filled(small[i],8,pattern)) { return 15; } }
@@ -67,7 +68,8 @@ static int resize_check(void)
         !zeroed(base+40000,20000) || uos_memory_info(&info) || info.live_pages!=15) { return 40; }
     if (uos_realloc(&heap,base,5000)!=base || !filled(base,5000,0x62) ||
         uos_memory_info(&info) || info.live_pages!=2 || uos_write(base+8192,1)!=UOS_EFAULT) { return 41; }
-    if (uos_realloc(&heap,base,7000)!=base || !zeroed(base+5000,2000)) { return 42; }
+    if (uos_realloc(&heap,base,7000)!=base || !zeroed(base+5000,2000) ||
+        !uos_allocator_check(&heap)) { return 42; }
     if (!uos_free(&heap,base) || !uos_allocator_destroy(&heap) ||
         uos_memory_info(&info) || info.live_pages) { return 43; }
     uos_puts("PASS: in-place page resize and realloc, preserved contents, zeroed growth and reclaimed tail pages.\n");

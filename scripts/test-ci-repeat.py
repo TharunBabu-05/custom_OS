@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import time
@@ -13,6 +14,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 GROUPS = {"usb": ("usb-pointer", "usb-hub"), "storage": ("snapshot",),
+          "recovery": ("runtime-recovery",),
           "stream-timing": ("stream",), "tcp-timing": ("tcp-policy",)}
 KERNEL = ROOT / "build/handoff-test/kernel.bin"
 QEMU = ROOT / ".dist/qemu/qemu-system-aarch64.exe"
@@ -58,10 +60,12 @@ def process_job(child):
     api.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
     api.CloseHandle.argtypes = [wintypes.HANDLE]
     job = api.CreateJobObjectW(None, None)
+    assigned = False
     try:
         if not job or not api.AssignProcessToJobObject(job, int(child._handle)):
             child.kill()
             raise ctypes.WinError(ctypes.get_last_error())
+        assigned = True
 
         def terminate():
             if not api.TerminateJobObject(job, 1):
@@ -70,7 +74,11 @@ def process_job(child):
         yield terminate
     finally:
         if job:
-            api.CloseHandle(job)
+            try:
+                if assigned:
+                    api.TerminateJobObject(job, 1)
+            finally:
+                api.CloseHandle(job)
 
 
 def run_case(case, image, compiler, destination, timeout, profile, seed, fixture_hash):
@@ -82,6 +90,8 @@ def run_case(case, image, compiler, destination, timeout, profile, seed, fixture
     elif case == "stream":
         command += ["scripts/test-v7-maintenance.py", str(image), "--only", "large",
                     "--host-compiler", str(compiler)]
+    elif case == "runtime-recovery":
+        command += ["scripts/test-runtime-recovery.py", str(image), "--cycles", "2"]
     elif case == "tcp-policy":
         command += ["scripts/test-tls13-qemu.py", str(image), "--dns-only"]
     else:
@@ -156,7 +166,7 @@ def main():
     args = parser.parse_args()
     if min(args.runs, args.jobs, args.timeout) < 1:
         parser.error("runs, jobs and timeout must be positive")
-    cases = GROUPS["usb"] + GROUPS["storage"] if args.group == "all" else GROUPS[args.group]
+    cases = GROUPS["usb"] + GROUPS["storage"] + GROUPS["recovery"] if args.group == "all" else GROUPS[args.group]
     timing = args.group.endswith("-timing")
     if timing and args.jobs != 1:
         parser.error("timing profiles require sequential execution")
@@ -173,30 +183,47 @@ def main():
         return hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest()
 
     original = input_hash()
+    source_snapshot = runpy.run_path(str(ROOT / "scripts/release-manifest.py"))["source_snapshot"]
+    source = source_snapshot()
     settings = {"group": args.group, "runs": args.runs, "jobs": args.jobs, "timeout_seconds": args.timeout,
                 "seed": args.seed if timing else None, "image_sha256": original, "kernel_sha256": sha(KERNEL),
                 "qemu_version": subprocess.check_output([QEMU, "--version"], text=True).splitlines()[0],
-                "compiler_sha256": sha(compiler) if compiler else None}
+                "compiler_sha256": sha(compiler) if compiler else None, "source": source,
+                "qemu_sha256": sha(QEMU), "host_cpus": os.cpu_count()}
     if args.match and json.loads(args.match.read_text(encoding="utf-8"))["settings"] != settings:
         parser.error("replay inputs or settings differ from the saved report")
     output = args.output.resolve()
     output.mkdir(parents=True)
     profiles = ("idle", "contended") if timing else ("idle",)
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        pending = [pool.submit(run_case, case, image, compiler,
-                               output / (f"{number:02d}-{case}-{profile}" if timing else f"{number:02d}-{case}"),
-                               args.timeout, profile, args.seed + number - 1, original)
-                   for number in range(1, args.runs + 1) for case in cases for profile in profiles]
-        results = [future.result() for future in pending]
+        pending = []
+        for number in range(1, args.runs + 1):
+            for case in cases:
+                for profile in profiles:
+                    destination = output / (f"{number:02d}-{case}-{profile}" if timing else f"{number:02d}-{case}")
+                    future = pool.submit(run_case, case, image, compiler, destination,
+                                         args.timeout, profile, args.seed + number - 1, original)
+                    pending.append((future, case, profile, destination))
+        results = []
+        for future, case, profile, destination in pending:
+            try:
+                results.append(future.result())
+            except Exception as error:
+                record = {"case": case, "profile": profile, "status": "fail", "exit_code": None,
+                          "error": str(error), "evidence": str(destination)}
+                results.append(record)
+                destination.mkdir(exist_ok=True)
+                (destination / "result.json").write_text(json.dumps(record, indent=2)+"\n", encoding="utf-8")
     tally = {case: {state: sum(r["case"] == case and r["status"] == state for r in results)
                     for state in ("pass", "fail", "timeout")} for case in cases}
     profile_tally = {profile: {state: sum(r["profile"] == profile and r["status"] == state for r in results)
                                for state in ("pass", "fail", "timeout")} for profile in profiles}
     report = {"settings": settings, "tally": tally, "profile_tally": profile_tally, "results": results}
     report["fixture_intact"] = input_hash() == original
+    report["source_intact"] = source_snapshot() == source and sha(KERNEL) == settings["kernel_sha256"] and sha(QEMU) == settings["qemu_sha256"]
     (output / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(tally, indent=2))
-    return 0 if report["fixture_intact"] and all(r["status"] == "pass" for r in results) else 1
+    return 0 if report["fixture_intact"] and report["source_intact"] and all(r["status"] == "pass" for r in results) else 1
 
 
 if __name__ == "__main__":

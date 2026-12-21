@@ -76,6 +76,12 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("--kernel", type=Path, default=ROOT / "build/handoff-test/kernel.bin")
     parser.add_argument("--output", type=Path, default=ROOT / "build/handoff-test/runtime-recovery")
+    parser.add_argument("--cycles", type=int, default=1)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    verify(args.source.resolve(), args.kernel.resolve(), args.output.resolve())
+    if not 1 <= args.cycles <= 20:
+        parser.error("--cycles must be 1..20")
+    for index in range(args.cycles):
+        output = args.output.resolve() if args.cycles == 1 else args.output.resolve() / f"cycle-{index+1:02d}"
+        output.mkdir(exist_ok=args.cycles == 1)
+        verify(args.source.resolve(), args.kernel.resolve(), output)

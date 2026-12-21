@@ -238,3 +238,5 @@ See [portable release qualification](portable-release.md) for commands and evide
 6. Finish **366–370** on one candidate revision. Track local, emulator, physical, and independent evidence separately. Hardware-dependent acceptance stays pending until a matching capture exists.
 
 Each batch records the exact revision, test commands, artifact hashes, and required capability results. The first supported profiles should cover a physical PC, a Pi 5, a documented non-Pi AArch64 board, and a documented RV64 board. Keep exploratory and emulator-only profiles visible in the compatibility catalog with their evidence scope.
+
+Continue with [tasks 371–430](next-60-tasks-371-430.md) for reliability and general-purpose platform development.

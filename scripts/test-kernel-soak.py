@@ -1,6 +1,7 @@
 """Gate repeated TCP, subprocess, mapping and service teardown on four CPUs."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -25,6 +26,9 @@ def snapshot(guest):
     }
     result = {key: list(map(int, guest.expect(command, pattern).groups()))
               for key, (command, pattern) in patterns.items()}
+    managed, free, allocated = result["pages"]
+    if managed != free+allocated:
+        raise RuntimeError("Invalid page accounting in soak snapshot")
     guest.send("resinfo")
     rows = []
     while True:
@@ -80,7 +84,12 @@ def run(kernel, disk, output, cycles, duration=None, mixed=False):
     with socket.socket() as local:
         local.bind(("127.0.0.1", 0))
         port = local.getsockname()[1]
+    def digest(path):
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
     report = {"cycles_requested":cycles if duration is None else None,
+              "kernel_sha256":digest(kernel),"initial_disk_sha256":digest(disk),
+              "qemu_sha256":digest(qemu),"mixed":mixed,
               "duration_requested_seconds":duration,"cycles_completed":0,"outcome":"RUNNING",
               "samples":[],"worst_cycle_seconds":0,"worst_shell_us":0,"high_water":{}}
     report_path = output / "result.json"
@@ -102,6 +111,8 @@ def run(kernel, disk, output, cycles, duration=None, mixed=False):
                 free=int(guest.expect("meminfo", r"free_pages=(\d+)")[1])
                 guest.expect(f"vmpressure {free+128} {free+136}", "VM pressure v1")
             initial=snapshot(guest)
+            report["initial_resources"]=initial
+            save()
             started=time.monotonic()
             cycle=0
             while (cycle<=cycles if duration is None else
@@ -147,6 +158,7 @@ def run(kernel, disk, output, cycles, duration=None, mixed=False):
                     del report["samples"][1]
                 if not cycle:
                     baseline=latest
+                    report["baseline_resources"]=baseline
                     for key in ("files","sockets","vm","hypervisor"):
                         if any(latest[key]):
                             raise RuntimeError(f"Warm-up left live {key}: {latest[key]}")
@@ -157,8 +169,7 @@ def run(kernel, disk, output, cycles, duration=None, mixed=False):
                 report["worst_cycle_seconds"]=max(report["worst_cycle_seconds"],round(time.monotonic()-cycle_started,3))
                 report["cycles_completed"]=cycle
                 report["elapsed_seconds"]=round(time.monotonic()-started,2)
-                if duration is not None:
-                    save()
+                save()
                 cycle+=1
             guest.expect("datacheck","PASS: OurFS v7 inode reachability")
             guest.poweroff()

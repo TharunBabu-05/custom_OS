@@ -17,9 +17,24 @@ static bool block_valid(const struct uos_allocator *a,unsigned id)
     return g->base && g->pages && g->pages<=16 && g->unit>=16 && g->unit<=UOS_ALLOC_MAX && g->live &&
         b->bytes<=g->unit && b->slot<(unsigned)g->pages*UOS_ALLOC_PAGE/g->unit && b->pointer==g->base+(uintptr_t)b->slot*g->unit;
 }
-static bool vacant(const struct uos_allocator *a,unsigned group,unsigned slot)
+/* At most 64 live objects occupy a group with at most 256 slots.
+ * Build its occupancy map once, rather than scanning all objects per slot. */
+static bool group_slot(const struct uos_allocator *a,unsigned group,unsigned *slot)
 {
-    for (unsigned i=0;i<UOS_ALLOC_BLOCKS;++i) { if (a->blocks[i].pointer && a->blocks[i].group==group && a->blocks[i].slot==slot) { return false; } }return true;
+    const struct uos_alloc_group *g=&a->groups[group];
+    unsigned slots=(unsigned)g->pages*UOS_ALLOC_PAGE/g->unit;
+    uint64_t occupied[4]={0};
+    if (slots>256) { return false; }
+    for (unsigned i=0;i<UOS_ALLOC_BLOCKS;++i) {
+        const struct uos_alloc_block *b=&a->blocks[i];
+        if (!b->pointer || b->group!=group) { continue; }
+        if (b->slot>=slots) { return false; }
+        occupied[b->slot/64]|=UINT64_C(1)<<(b->slot%64);
+    }
+    for (unsigned i=0;i<slots;++i) {
+        if (!(occupied[i/64]&(UINT64_C(1)<<(i%64)))) { *slot=i;return true; }
+    }
+    return false;
 }
 bool uos_allocator_setup(struct uos_allocator *a,const struct uos_allocator_ops *ops)
 {
@@ -36,8 +51,7 @@ void *uos_malloc(struct uos_allocator *a,size_t bytes)
     unsigned group=UOS_ALLOC_GROUPS,slot=0;
     for (unsigned i=0;i<UOS_ALLOC_GROUPS && group==UOS_ALLOC_GROUPS;++i) {
         const struct uos_alloc_group *g=&a->groups[i];if (!g->base || g->unit!=unit || g->pages!=pages) { continue; }
-        unsigned slots=pages*4096/unit;
-        for (unsigned j=0;j<slots;++j) { if (vacant(a,i,j)) { group=i;slot=j;break; } }
+        if (g->live<pages*UOS_ALLOC_PAGE/unit && group_slot(a,i,&slot)) { group=i; }
     }
     if (group==UOS_ALLOC_GROUPS) {
         for (unsigned i=0;i<UOS_ALLOC_GROUPS;++i) { if (!a->groups[i].base) { group=i;break; } }
@@ -121,4 +135,37 @@ struct uos_allocator_stats uos_allocator_stats(const struct uos_allocator *a)
         ++s.live_blocks;s.requested_bytes+=a->blocks[i].bytes;
         if (a->blocks[i].group<UOS_ALLOC_GROUPS) { s.capacity_bytes+=a->groups[a->blocks[i].group].unit; }
     } }return s;
+}
+
+bool uos_allocator_check(const struct uos_allocator *a)
+{
+    if (!a || !a->ready) { return false; }
+    unsigned live[UOS_ALLOC_GROUPS]={0},pages=0;
+    for (unsigned i=0;i<UOS_ALLOC_GROUPS;++i) {
+        const struct uos_alloc_group *g=&a->groups[i];
+        if (!g->base) { if (g->pages || g->unit || g->live) { return false; }continue; }
+        if ((g->base&(UOS_ALLOC_PAGE-1)) || !g->pages || g->pages>16 ||
+            g->base>UINTPTR_MAX-(uintptr_t)g->pages*UOS_ALLOC_PAGE || g->unit<16 ||
+            (g->unit<=2048 ? (g->pages!=1 || (g->unit&(g->unit-1))) :
+             g->unit!=(unsigned)g->pages*UOS_ALLOC_PAGE)) { return false; }
+        pages+=g->pages;
+        for (unsigned j=0;j<i;++j) {
+            const struct uos_alloc_group *other=&a->groups[j];
+            if (other->base && g->base<other->base+other->pages*UOS_ALLOC_PAGE &&
+                other->base<g->base+g->pages*UOS_ALLOC_PAGE) { return false; }
+        }
+    }
+    if (pages>16 || a->peak_pages<pages || a->peak_pages>16) { return false; }
+    for (unsigned i=0;i<UOS_ALLOC_BLOCKS;++i) {
+        if (!a->blocks[i].pointer) { continue; }
+        if (!block_valid(a,i)) { return false; }
+        ++live[a->blocks[i].group];
+        for (unsigned j=0;j<i;++j) {
+            if (a->blocks[j].pointer==a->blocks[i].pointer) { return false; }
+        }
+    }
+    for (unsigned i=0;i<UOS_ALLOC_GROUPS;++i) {
+        if (live[i]!=a->groups[i].live || (a->groups[i].base && !live[i])) { return false; }
+    }
+    return true;
 }

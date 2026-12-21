@@ -18,6 +18,16 @@ static bool release(void *context,void *base)
     assert(pages && pages!=255 && first+pages<=16);memset(base,0,pages*4096);for (unsigned i=0;i<pages;++i) { runs[first+i]=0; }return true;
 }
 static const struct uos_allocator_ops ops={.allocate=allocate,.release=release};
+static bool resize(void *context,void *base,unsigned pages)
+{
+    (void)context;
+    unsigned first=(unsigned)(((uintptr_t)base-(uintptr_t)pool)/4096),old=runs[first];
+    if (!pages || first+pages>16) { return false; }
+    for (unsigned i=old;i<pages;++i) { if (runs[first+i]) { return false; } }
+    for (unsigned i=old;i<pages;++i) { runs[first+i]=255;memset(pool[first+i],0xcc,4096); }
+    for (unsigned i=pages;i<old;++i) { runs[first+i]=0;memset(pool[first+i],0xdd,4096); }
+    runs[first]=(unsigned char)pages;return true;
+}
 static unsigned active_pages(void) { unsigned n=0;for (unsigned i=0;i<16;++i) { n+=runs[i]!=0; }return n; }
 static void reset(void) { memset(runs,0,sizeof(runs));memset(pool,0xdd,sizeof(pool));allocations=releases=fail_allocate=fail_release_count=0; }
 static bool zeroed(const void *p,size_t n) { const unsigned char *b=p;for (size_t i=0;i<n;++i) { if (b[i]) { return false; } }return true; }
@@ -58,6 +68,24 @@ static void failures(void)
     puts("PASS: allocation/quota failure and failed release preserve the old object; realloc rollback frees candidates, failed rollback stays tracked/poisoned, and destroy retry releases retained runs.");
 }
 static uint32_t random_state=0xf81ca357;
+static void resize_and_integrity(void)
+{
+    reset();struct uos_allocator a={0};struct uos_allocator_ops provider=ops;provider.resize=resize;
+    assert(uos_allocator_setup(&a,&provider));
+    unsigned char *p=uos_malloc(&a,5000);assert(p);memset(p,0x57,5000);
+    assert(uos_realloc(&a,p,12000)==p && active_pages()==3);
+    content(p,5000,0x57);assert(zeroed(p+5000,7000));
+    assert(uos_realloc(&a,p,3000)==p && active_pages()==1);
+    assert(uos_realloc(&a,p,4000)==p && zeroed(p+3000,1000));
+    unsigned char *q=uos_malloc(&a,4096);assert(q);
+    assert(uos_allocator_check(&a));
+    a.groups[a.blocks[0].group].live++;
+    assert(!uos_allocator_check(&a));
+    a.groups[a.blocks[0].group].live--;
+    assert(uos_realloc(&a,p,8000)!=NULL); /* blocked in-place growth moves */
+    assert(uos_allocator_check(&a) && uos_allocator_destroy(&a) && !active_pages());
+    puts("PASS: provider resize growth/shrink, blocked growth fallback and allocator integrity diagnostics.");
+}
 static unsigned random_next(void) { random_state=random_state*1664525+1013904223;return random_state>>8; }
 static void model(void)
 {
@@ -81,8 +109,9 @@ static void model(void)
             for (unsigned j=0;j<i;++j) { if (live[j].p) { assert((uintptr_t)live[i].p+live[i].bytes<=(uintptr_t)live[j].p || (uintptr_t)live[j].p+live[j].bytes<=(uintptr_t)live[i].p); } }
         } }
         struct uos_allocator_stats s=uos_allocator_stats(&a);assert(!s.poisoned && s.live_blocks==objects && s.requested_bytes==bytes && s.pages==active_pages() && s.pages<=16);
+        assert(uos_allocator_check(&a));
     }
     for (unsigned i=0;i<48;++i) { if (live[i].p) { assert(uos_free(&a,live[i].p)); } }
     assert(!active_pages() && uos_allocator_destroy(&a));puts("PASS: 6000 independent malloc/free/realloc model operations; every live byte, non-overlap, requested-byte count, zeroed growth and final page baseline checked.");
 }
-int main(void) { basics();failures();model();return 0; }
+int main(void) { basics();failures();resize_and_integrity();model();return 0; }
