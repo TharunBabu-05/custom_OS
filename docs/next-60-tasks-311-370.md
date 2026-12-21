@@ -218,6 +218,16 @@ See [new hardware classes](new-hardware-classes.md) for reference configurations
 | 369 | Define driver ownership, compatibility policy, and update support windows. | Every supported profile has maintenance contacts, a tested firmware baseline, a rollback procedure, a documented support window, and a process for retiring unsupported hardware. |
 | 370 | Qualify and publish the portable OurOS release. | Required hosted jobs, reproducibility, installation, update/rollback, and each supported profile's physical acceptance pass for the exact revision. Publish installers, SDK, checksums, known gaps, and support dates. |
 
+### Implementation and qualification
+
+- **366** Backup restoration now relocates the populated data partition between architecture-specific boot layouts. The release interchange verifies file content, credentials and persistent settings. The SDK contract uses the same migration path before signed native application reinstall.
+- **367** Profile channel inventories bind the verified four-target release set, SDK, native boot inventory, source and toolchain provenance, and board profile hashes. Independent host replay remains pending.
+- **368** Two-hour physical workload checklists and capture digest validation are available for PC desktop, ARM/RV server and Pi 5 daily use. Hardware execution remains pending.
+- **369** The release policy records maintenance roles, issue contact, firmware scope, rollback procedures, a 90-day support window and retirement process. Named physical platform ownership and exact firmware qualification remain open.
+- **370** The portable publication gate requires clean matching release artifacts, preview promotion, independent replay and all three physical workloads. Local blocked-verdict verification passed. Publication awaits these prerequisites.
+
+See [portable release qualification](portable-release.md) for commands and evidence requirements.
+
 ## Delivery order and release gates
 
 1. Implement **311–315** first. Freeze the boot context and support-profile schema against the current QEMU baseline before expanding drivers.

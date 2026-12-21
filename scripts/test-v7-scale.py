@@ -1,6 +1,7 @@
 """Verify large v7 files, mmap writeback and cross-architecture disk interchange."""
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import re
 import runpy
@@ -183,6 +184,42 @@ def boot_partition(source, target):
             remaining -= len(chunk)
 
 
+def migrate_backup(source, boot_source, destination, compiler, work):
+    """Restore a verified backup, relocating /data behind the new boot layout."""
+    backup = runpy.run_path(str(ROOT / "scripts/backup-v7.py"))
+    layout = runpy.run_path(str(ROOT / "scripts/mkfs-v7.py"))
+    archive, restored = work / "migration.zip", work / "restored.img"
+    backup["backup"](source, archive, compiler)
+    backup["restore"](archive, restored, compiler)
+    with restored.open("rb") as old, boot_source.open("rb") as boot, destination.open("xb+") as out:
+        old_start, count = layout["data_partition"](old.read(512), restored.stat().st_size//512)
+        mbr = bytearray(boot.read(512))
+        start, size = struct.unpack_from("<II", mbr, 454)
+        new_start = max(start+size, old_start+2048)
+        new_start = (new_start+2047)//2048*2048
+        if new_start+count > 0xffffffff:
+            raise ValueError("Migration exceeds MBR address space")
+        mbr[462:510] = bytes(48)
+        mbr[466] = 0xda
+        struct.pack_into("<II", mbr, 470, new_start, count)
+        out.write(mbr)
+        for stream, first, target, sectors in ((boot, start, start, size), (old, old_start, new_start, count)):
+            stream.seek(first*512)
+            out.seek(target*512)
+            remaining = sectors*512
+            while remaining:
+                chunk = stream.read(min(remaining, 1024*1024))
+                if not chunk:
+                    raise ValueError("Truncated migration source")
+                out.write(chunk)
+                remaining -= len(chunk)
+        out.truncate((new_start+count)*512)
+    backup["verify_image"](destination, compiler)
+    with archive.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {"backup_sha256": digest, "old_lba": old_start, "new_lba": new_start}
+
+
 def interchange(source, compiler, logs, raw, packages=None):
     disk = raw / "handoff.img"
     WORKLOAD["format_v7"](source, disk, 32, path_cow=True)
@@ -193,8 +230,26 @@ def interchange(source, compiler, logs, raw, packages=None):
         sources = {arch: package[0] for arch, package in packages.items()}
         kernels = {arch: package[1] for arch, package in packages.items()}
     previous = None
+    evidence = []
     for i, arch in enumerate(("aarch64", "riscv64", "x86_64", "aarch64")):
-        boot_partition(sources[arch], disk)
+        if i:
+            migrated = raw / f"handoff-{i}.img"
+            with tempfile.TemporaryDirectory(dir=raw) as temporary:
+                migration = migrate_backup(disk, sources[arch], migrated, compiler, Path(temporary))
+            disk = migrated
+            contents, attrs = read_file(disk, "handoff")
+            if contents != previous.encode() or attrs != (0o1640, 1234, 456):
+                raise RuntimeError("Restored backup lost data or ownership")
+            settings, settings_attrs = read_file(disk, "settings")
+            if settings != b"portable-setting" or settings_attrs != initial_settings:
+                raise RuntimeError("Restored backup lost settings or their ownership")
+            evidence.append({"destination": arch, **migration,
+                             "file_sha256": hashlib.sha256(contents).hexdigest(),
+                             "settings_sha256": hashlib.sha256(settings).hexdigest(),
+                             "ownership": list(attrs)})
+            print(f"PASS: backup restored at changed LBA {migration['old_lba']} -> {migration['new_lba']}")
+        else:
+            boot_partition(sources[arch], disk)
         with ARCH_TEST["start"](arch, disk, logs / f"handoff-{i}-{arch}.log", kernels.get(arch)) as guest:
             if arch == "aarch64":
                 shell_v7(guest)
@@ -205,16 +260,21 @@ def interchange(source, compiler, logs, raw, packages=None):
             value = f"handoff-{i}-{arch}"
             guest.expect(f"write /data/handoff {value} && echo handoff-written", r"^handoff-written$")
             if i == 0:
+                guest.expect("write /data/settings portable-setting && echo saved", r"^saved$")
                 guest.app("run /boot/OSCTL.ELF chmod 640 /data/handoff")
                 guest.app("run /boot/OSCTL.ELF chown 1234 456 /data/handoff")
             guest.expect("sync && echo handoff-synced", r"^handoff-synced$")
+            guest.expect("cat /data/settings", r"^portable-setting(?:\s*user:.*)?$")
             ARCH_TEST["stop"](guest, arch)
         WORKLOAD["fsck"](disk, compiler)
         contents, current = read_file(disk, "handoff")
         if contents != value.encode() or current != (0o1640, 1234, 456):
             raise RuntimeError(f"Unexpected filesystem data or credentials after {arch}: {contents!r}, {current}")
+        if i == 0:
+            initial_settings = read_file(disk, "settings")[1]
         previous = value
-    print("PASS: one checked v7 disk made AArch64 -> RV64 -> x86_64 -> AArch64 handoffs")
+    (logs / "migration.json").write_text(json.dumps(evidence, indent=2)+"\n", encoding="utf-8")
+    print("PASS: verified backups migrated across layouts from AArch64 -> RV64 -> x86_64 -> AArch64")
 
 
 def feature_matrix(source, compiler, logs, raw):

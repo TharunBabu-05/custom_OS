@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "support_days": 90,
+  "contact": "https://github.com/TharunBabu-05/custom_OS/issues",
+  "targets": {
+    "aarch64": {"profile": "aarch64-qemu-virt", "owner": "AArch64 platform maintainers", "firmware": "QEMU virt FDT", "rollback": "Restore previous kernel, boot partition and verified backup", "channel": "reference"},
+    "riscv64": {"profile": "rv64-qemu-virt", "owner": "RV64 platform maintainers", "firmware": "QEMU virt OpenSBI", "rollback": "Restore previous kernel, boot partition and verified backup", "channel": "reference"},
+    "x86_64": {"profile": "x86-64-qemu-pc", "owner": "PC platform maintainers", "firmware": "QEMU PC Multiboot1 and OVMF UEFI", "rollback": "Restore previous EFI boot media and verified backup", "channel": "reference"},
+    "pi5": {"profile": "rpi5-header", "owner": "Pi platform maintainers", "firmware": "Pi 5 firmware FDT; exact EEPROM baseline pending", "rollback": "Signed A/B rollback or verified offline backup", "channel": "preview"}
+  },
+  "physical_workloads": {
+    "pc-desktop": {"targets": ["x86_64"], "checks": ["boot", "input", "desktop", "files", "network", "reboot"]},
+    "arm-rv-server": {"targets": ["aarch64", "riscv64"], "checks": ["boot", "service", "network", "failure-recovery", "reboot"]},
+    "pi5-daily": {"targets": ["pi5"], "checks": ["boot", "desktop", "files", "network", "update", "restore", "reboot"]}
+  }
+}

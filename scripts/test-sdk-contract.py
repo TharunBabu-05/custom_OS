@@ -294,10 +294,14 @@ def main():
         for index,arch in enumerate(CROSS["ARCH"]):
             try:
                 source=work / "boot.img"
+                migration_record=None
                 io,apply,_,*zfiles=binaries[arch]
                 SDK["make_disk"](arch,source,[io,apply,*signed,*zfiles,*documents])
                 if index:
-                    V7["boot_partition"](source,shared)
+                    migrated=work / f"migrated-{arch}.img"
+                    with tempfile.TemporaryDirectory(dir=work) as migration:
+                        migration_record=V7["migrate_backup"](shared,source,migrated,args.host_compiler.resolve(),Path(migration))
+                    shared=migrated
                 else:
                     SDK["V7"]["format_copy"](source,shared,64,path_cow=True,large_index=True)
                 source.unlink()
@@ -319,6 +323,7 @@ def main():
                         table[arch]["zlib"]!=expected_zlib or table[arch]["signed_service"]!=expected_service:
                     raise RuntimeError(f"{arch}: capability declaration disagrees with the tested profile")
                 results[arch]={"outcome":"PASS", **identity, **observed, "zlib_linkage":expected_zlib,
+                               "backup_migration":migration_record,
                                "bootstrap":"PASS","yxml":"PASS","readiness":{"verified":["pipeline stdin","file","TCP"],
                                "checks":descriptor_operations(arch),
                                "gaps":["explicit user cancellation during poll","same descriptor closed by another thread"]}}

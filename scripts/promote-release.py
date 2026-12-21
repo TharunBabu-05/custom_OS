@@ -87,7 +87,8 @@ def evaluate(candidate, manifest_sha, ci, physical, replay, producer, errors):
             errors.append("Replay: a different host identity is required")
     targets["pi5"]["physical_checks"] = hardware
     return {"verdict": "BLOCKED" if errors else "PROMOTABLE", "candidate": candidate,
-            "manifest_sha256": manifest_sha, "targets": targets, "errors": errors}
+            "manifest_sha256": manifest_sha, "sdk_sha256": ci.get("sdk_sha256"),
+            "targets": targets, "errors": errors}
 
 
 def markdown(report):
