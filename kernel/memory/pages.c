@@ -875,3 +875,52 @@ struct page_stats pages_stats(void)
     page_leave(guard);
     return snapshot;
 }
+
+/* A free span must agree with the bitmap and must contain no nested buddy
+ * heads. Each list has a bounded walk and mutually consistent back links. */
+bool pages_audit(struct page_audit *out)
+{
+    if (!out) { return false; }
+    struct page_guard guard=page_enter();
+    struct page_audit audit={0};
+    bool ok=stats.ready && used && stats.free_pages<=stats.managed_pages &&
+        stats.allocated_pages==stats.managed_pages-stats.free_pages;
+    for (unsigned zone=0;ok && zone<=BUDDY_GENERAL;++zone) {
+        unsigned seen_orders=0;
+        for (unsigned order=0;ok && order<=PMM_BUDDY_MAX_ORDER;++order) {
+            uint32_t encoded=heads[zone][order],previous=0;
+            unsigned count=1u<<order;
+            if (encoded) { seen_orders|=1u<<order;audit.largest_order=order>audit.largest_order ? order : audit.largest_order; }
+            while (encoded) {
+                uint32_t page=encoded-1;
+                const struct buddy_link *link=link_at(page);
+                const struct memory_range *range=managed_range((uint64_t)page*PAGE_SIZE,count);
+                unsigned actual=BUDDY_GENERAL;
+                for (unsigned i=0;i<PAGE_POOL_COUNT;++i) { if (range==&pools[i]) { actual=i;break; } }
+                if (!link || !range || actual!=zone || (page&(count-1)) ||
+                    link->previous!=((order+1)<<BUDDY_ORDER_SHIFT|previous) ||
+                    count>stats.free_pages-audit.buddy_free_pages) { ok=false;break; }
+                for (uint32_t i=page;i<page+count;++i) {
+                    const struct buddy_link *part=link_at(i);
+                    if (!part || (used[i/64]&(UINT64_C(1)<<(i%64))) ||
+                        (i!=page && part->previous>>BUDDY_ORDER_SHIFT)) { ok=false;break; }
+                }
+                if (!ok) { break; }
+                ++audit.free_blocks[zone][order];audit.buddy_free_pages+=count;
+                previous=encoded;encoded=link->next;
+            }
+        }
+        if (seen_orders!=orders[zone]) { ok=false; }
+    }
+    for (unsigned i=0;ok && i<usable_count+PAGE_POOL_COUNT;++i) {
+        struct memory_range range=i<usable_count ? usable[i] : pools[i-usable_count];
+        uint64_t first=range.base/PAGE_SIZE,end=first+range.size/PAGE_SIZE;
+        for (uint64_t page=first;page<end;++page) {
+            audit.bitmap_free_pages+=!(used[page/64]&(UINT64_C(1)<<(page%64)));
+        }
+    }
+    ok=ok && audit.buddy_free_pages==stats.free_pages && audit.bitmap_free_pages==stats.free_pages;
+    if (ok) { *out=audit; }
+    page_leave(guard);
+    return ok;
+}

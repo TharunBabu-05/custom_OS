@@ -60,6 +60,27 @@ static void weighted_balance(void)
     puts("PASS: exponential CPU load moves eligible work while preserving pinning, EDF and PI.");
 }
 
+static void limit_and_idle_lane(void)
+{
+    struct run_queue q={.online=3};
+    struct run_link links[3]={0};
+    unsigned picks[RUN_QUEUE_CPUS],stolen;
+    run_queue_sample(&q,0,UINT64_MAX/2,UINT64_MAX);
+    assert(q.cpu[0].load==16);
+    q.weighted=false;
+    run_queue_push_policy(&q,&links[0],10,0,3,0,false,0);
+    run_queue_push_policy(&q,&links[1],11,0,1,0,false,0);
+    assert(run_queue_select(&q,picks,&stolen)==3 && picks[0]==11 && picks[1]==10 && stolen==1 && !q.ready);
+    q.online=0x80000001u;
+    run_queue_push_policy(&q,&links[2],12,31,0x80000000u,0,false,0);
+    assert(!links[2].queued);
+    q.online=3;
+    run_queue_push_policy(&q,&links[1],11,0,1,0,false,0);
+    links[1].affinity=2;
+    assert(run_queue_select(&q,picks,&stolen)==2 && picks[1]==11 && stolen==1);
+    puts("PASS: overflow-safe utilization and idle lane reassignment preserve pinned work and affinity.");
+}
+
 int main(void)
 {
     unsigned picks[RUN_QUEUE_CPUS],stolen;
@@ -106,5 +127,6 @@ int main(void)
     puts("PASS: per-CPU FIFO, sparse topology, cancellation, slot reuse and oldest-task stealing.");
     affinity_edf();
     weighted_balance();
+    limit_and_idle_lane();
     return 0;
 }

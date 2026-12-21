@@ -27,10 +27,10 @@ static struct page_budget *process_budget(const struct process *p)
 bool proc_resize_charge(struct process *p,unsigned pages)
 {
     unsigned old=p->page_charge;
-    if (p->page_limit && pages>p->page_limit) { return false; }
+    if (p->page_limit && pages>p->page_limit && pages>old) { return false; }
     for (struct resource_group *g=p->group;g;g=g->parent) {
         if (!page_budget_allows(&g->memory,old,pages)) {
-            ++g->memory.refused;
+            if (g->memory.refused!=UINT64_MAX) { ++g->memory.refused; }
             group_pressure(g,UOS_PRESSURE_QUOTA,pages>old ? pages-old : 0);
             if (p->group!=g) { group_pressure(p->group,UOS_PRESSURE_QUOTA,pages>old ? pages-old : 0); }
             return false;
@@ -80,12 +80,13 @@ void proc_group_vm_info(const struct resource_group *group,struct uos_cgroup_vm_
 static unsigned available_budget(const struct process *p)
 {
     const struct page_budget *budget=process_budget(p);
-    unsigned available=budget->limit ? budget->limit-budget->used : UINT32_MAX;
-    if (p->page_limit && p->page_limit-p->page_charge<available) {
-        available=p->page_limit-p->page_charge;
+    unsigned available=page_budget_remaining(budget);
+    if (p->page_limit) {
+        unsigned remaining=p->page_charge>=p->page_limit ? 0 : p->page_limit-p->page_charge;
+        if (remaining<available) { available=remaining; }
     }
     for (const struct resource_group *g=p->group;g;g=g->parent) {
-        unsigned remaining=g->memory.limit-g->memory.used;
+        unsigned remaining=page_budget_remaining(&g->memory);
         if (remaining<available) { available=remaining; }
     }
     return available;
@@ -142,13 +143,13 @@ enum user_vm_fault_result proc_general_fault(struct process *p,uint64_t va,bool 
     if (result==USER_VM_FAULT_QUOTA) {
         bool group_limited=false;
         for (struct resource_group *g=space->group;g;g=g->parent) {
-            if (g->memory.limit-g->memory.used==budget) {
-                ++g->memory.refused;
+            if (page_budget_remaining(&g->memory)==budget) {
+                if (g->memory.refused!=UINT64_MAX) { ++g->memory.refused; }
                 group_pressure(g,UOS_PRESSURE_QUOTA,0);
                 group_limited=true;
             }
         }
-        if (group_limited && space->group->memory.limit-space->group->memory.used!=budget) {
+        if (group_limited && page_budget_remaining(&space->group->memory)!=budget) {
             group_pressure(space->group,UOS_PRESSURE_QUOTA,0);
         }
         return USER_VM_FAULT_DENIED;

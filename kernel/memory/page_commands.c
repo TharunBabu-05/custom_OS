@@ -261,7 +261,24 @@ static void magazine_test(void)
 
 bool page_monitor_command(const char *line)
 {
-    if (word(&line,"pagerun")) { allocate(line,false); }
+    if (word(&line,"pageaudit")) {
+        if (*line) { console_write("Usage: pageaudit\n");return true; }
+        struct page_audit report;
+        if (!pages_audit(&report)) { console_write("FAIL: PMM buddy/bitmap accounting.\n");return true; }
+        console_write("PASS: PMM buddy/bitmap accounting.\nBuddy free pages=");
+        console_u64(report.buddy_free_pages);
+        console_write(" bitmap free pages=");console_u64(report.bitmap_free_pages);
+        console_write(" largest_order=");console_u64(report.largest_order);console_write("\n");
+        for (unsigned i=0;i<=PAGE_POOL_COUNT;++i) {
+            console_write("Buddy pool=");console_u64(i);console_write(" blocks_by_order=");
+            for (unsigned order=0;order<=PMM_BUDDY_MAX_ORDER;++order) {
+                if (order) { console_write(","); }
+                console_u64(report.free_blocks[i][order]);
+            }
+            console_write("\n");
+        }
+    }
+    else if (word(&line,"pagerun")) { allocate(line,false); }
     else if (word(&line,"compactrun")) { compact(line); }
     else if (word(&line,"compacttest")) {
         if (*line) { console_write("Usage: compacttest\n"); }

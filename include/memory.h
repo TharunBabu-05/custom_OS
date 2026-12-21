@@ -104,6 +104,14 @@ unsigned page_shared_count(void);
 /* The caller owns the entire run. Validate all pages before freeing any. */
 bool page_free_run(uint64_t physical,unsigned count);
 struct page_stats pages_stats(void);
+/* Audit buddy lists and backing bitmap under the PMM lock. Cached magazine
+ * pages remain allocated in this view. Order counts exclude magazines. */
+struct page_audit {
+    uint64_t free_blocks[PAGE_POOL_COUNT+1][PMM_BUDDY_MAX_ORDER+1];
+    uint64_t buddy_free_pages,bitmap_free_pages;
+    unsigned largest_order;
+};
+bool pages_audit(struct page_audit *out);
 void memory_boot_init(uintptr_t dtb,const char *board,uint64_t console,bool cache_requested,bool cache_user);
 bool memory_boot_map(struct memory_map *out);
 void memory_print_info(void);

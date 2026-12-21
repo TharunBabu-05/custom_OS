@@ -891,7 +891,7 @@ static void command(const char *line)
         console_write("hdmimodes | hdmiaudio info|pcmtest | pcienvme test|recover\n");
         console_write("desktop [on|off|stats] | desktop login NAME | desktop lock-account NAME\n");
         console_write("bootstats (kernel startup timestamps and stage results)\n");
-        console_write("memmap memzones membench pagealloc pagefree <slot> pagetest pcpinfo pcptest pageslots pagetrim <slot> <keep-pages>\npagezone <all|low32|high> | pagerun <pages> <alignment-pages> <boundary-pages|0> <all|low32|high>\n");
+        console_write("memmap memzones membench pageaudit pagealloc pagefree <slot> pagetest pcpinfo pcptest pageslots pagetrim <slot> <keep-pages>\npagezone <all|low32|high> | pagerun <pages> <alignment-pages> <boundary-pages|0> <all|low32|high>\n");
         console_write("mmuinfo mmuinit mmutest asidinfo asidbench cacheinfo cachebench\n");
         console_write("fbinfo fbtest fbansi fbon fboff (firmware HDMI framebuffer and UART mirror)\n");
         console_write("excinfo exctest irqinit irqinfo irqtest timerstart timerinfo timertest timerstop\n");

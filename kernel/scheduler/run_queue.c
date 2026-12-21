@@ -9,7 +9,16 @@ void run_queue_sample(struct run_queue *q,unsigned cpu,uint64_t busy,uint64_t to
 {
     if (cpu>=RUN_QUEUE_CPUS || !total) { return; }
     q->weighted=true;
-    unsigned sample=busy>=total ? 256 : (unsigned)(busy*256/total);
+    unsigned sample=256;
+    if (busy<total) {
+        /* Eight binary fractional bits, with no overflowing busy*256. */
+        sample=0;
+        for (unsigned bit=0;bit<8;++bit) {
+            sample<<=1;
+            if (busy>=total-busy) { busy-=total-busy;sample|=1; }
+            else { busy+=busy; }
+        }
+    }
     q->cpu[cpu].load=(7*q->cpu[cpu].load+sample+4)/8;
 }
 
@@ -21,7 +30,7 @@ static bool precedes(const struct run_link *a,const struct run_link *b)
 void run_queue_push_policy(struct run_queue *q,struct run_link *link,unsigned slot,unsigned preferred_cpu,
     unsigned affinity,unsigned priority,bool inherited,uint64_t deadline)
 {
-    unsigned available=q->online&affinity;
+    unsigned available=q->online&affinity&((1u<<RUN_QUEUE_CPUS)-1);
     if (!available || link->queued) { return; }
     unsigned cpu=preferred_cpu;
     if (cpu>=RUN_QUEUE_CPUS || !(available&(1u<<cpu))) {
@@ -88,11 +97,14 @@ void run_queue_remove(struct run_queue *q,struct run_link *link)
 unsigned run_queue_select(struct run_queue *q,unsigned slots[RUN_QUEUE_CPUS],unsigned *stolen)
 {
     unsigned assigned=0;
+    unsigned affinity[RUN_QUEUE_CPUS]={0},origin[RUN_QUEUE_CPUS]={0};
     *stolen=0;
     for (unsigned cpu=0;cpu<RUN_QUEUE_CPUS;++cpu) {
         if (!(q->online&(1u<<cpu)) || !q->cpu[cpu].head) { continue; }
         struct run_link *link=eligible_head(q->cpu[cpu].head,cpu,q->inherited!=0);
+        if (!link) { continue; }
         slots[cpu]=link->slot;
+        affinity[cpu]=link->affinity;origin[cpu]=link->cpu;
         run_queue_remove(q,link);
         assigned|=1u<<cpu;
     }
@@ -108,9 +120,27 @@ unsigned run_queue_select(struct run_queue *q,unsigned slots[RUN_QUEUE_CPUS],uns
         }
         if (!link) { continue; }
         slots[cpu]=link->slot;
+        affinity[cpu]=link->affinity;origin[cpu]=link->cpu;
         run_queue_remove(q,link);
         assigned|=1u<<cpu;
         ++*stolen;
+    }
+    /* A flexible choice may have occupied the only lane a waiting pinned
+     * task can use. Move that choice to an idle compatible lane and fill
+     * the vacated lane, without changing queued affinity or deadline. */
+    for (unsigned cpu=0;cpu<RUN_QUEUE_CPUS && q->ready;++cpu) {
+        if (!(q->online&(1u<<cpu)) || (assigned&(1u<<cpu))) { continue; }
+        for (unsigned donor=0;donor<RUN_QUEUE_CPUS;++donor) {
+            if (!(assigned&(1u<<donor)) || !(affinity[donor]&(1u<<cpu))) { continue; }
+            struct run_link *waiting=eligible_head(q->cpu[donor].head,donor,q->inherited!=0);
+            if (!waiting) { continue; }
+            *stolen-=origin[donor]!=donor;
+            *stolen+=origin[donor]!=cpu;
+            slots[cpu]=slots[donor];affinity[cpu]=affinity[donor];origin[cpu]=origin[donor];
+            slots[donor]=waiting->slot;affinity[donor]=waiting->affinity;origin[donor]=waiting->cpu;
+            run_queue_remove(q,waiting);assigned|=1u<<cpu;
+            break;
+        }
     }
     return assigned;
 }

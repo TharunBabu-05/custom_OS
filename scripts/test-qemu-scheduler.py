@@ -12,6 +12,22 @@ Console = runpy.run_path(str(ROOT / "scripts/test-qemu-diagnostics.py"))["Consol
 QEMU = ROOT / ".dist/qemu/qemu-system-aarch64.exe"
 
 
+def audit_pages(guest):
+    guest.check("pageaudit", "PASS: PMM buddy/bitmap accounting.")
+    row = guest.wait("Buddy free pages=")
+    match = re.search(r"Buddy free pages=(\d+) bitmap free pages=(\d+) largest_order=(\d+)", row)
+    free, bitmap, largest = map(int, match.groups())
+    total, highest = 0, 0
+    for pool in range(4):
+        row = guest.wait(f"Buddy pool={pool} blocks_by_order=")
+        counts = list(map(int, row.split("blocks_by_order=")[1].strip().split(",")))
+        assert len(counts)==11, row
+        total += sum(count*(1<<order) for order,count in enumerate(counts))
+        highest=max(highest,max((order for order,count in enumerate(counts) if count),default=0))
+    assert total==free==bitmap and highest==largest, (total,free,bitmap,highest,largest)
+    return free
+
+
 def run(image, kernel):
     args = [QEMU, "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "cortex-a76",
             "-smp", "4", "-m", "256", "-display", "none", "-monitor", "none", "-serial", "stdio",
@@ -27,6 +43,13 @@ def run(image, kernel):
             guest.wait("Kernel monitor ready")
             guest.check("irqinit", "GICv2 initialization")
             guest.check("timerstart", "Periodic physical timer started")
+            initial=audit_pages(guest)
+            guest.check("pagerun 7 8 0 all", "Allocated slot=0")
+            assert audit_pages(guest)==initial-7
+            guest.check("pagetrim 0 3", "Trimmed slot=0")
+            assert audit_pages(guest)==initial-3
+            guest.check("pagefree 0", "Freed slot=0")
+            assert audit_pages(guest)==initial
             guest.check("preempttest", "PASS: timer preemption preserved EL1 registers")
             line = guest.check("taskinfo", "EL1 timer preemptions=")
             assert re.search(r"preemptions=[1-9]\d* deferred=[1-9]\d*", line), line
@@ -53,9 +76,11 @@ def run(image, kernel):
                 print(line)
             assert cpus == {0, 1, 2, 3}, cpus
             guest.wait("App resources restored")
+            audit_pages(guest)
             guest.check("smpirq off", "Secondary SGI routes released")
             guest.check("smpstop", "Secondary CPU stacks released")
             guest.check("qnet down", "virtio-net stopped")
+            audit_pages(guest)
             print("PASS: SMP scheduling, priority inheritance, EDF and resource cleanup.")
         finally:
             process.kill()

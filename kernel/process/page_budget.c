@@ -1,9 +1,18 @@
 #include "page_budget.h"
 #include <limits.h>
 
+unsigned page_budget_remaining(const struct page_budget *budget)
+{
+    unsigned limit=budget->limit ? budget->limit : UINT_MAX;
+    return budget->used>=limit ? 0 : limit-budget->used;
+}
+
 bool page_budget_allows(const struct page_budget *budget,unsigned old_charge,unsigned new_charge)
 {
     if (old_charge>budget->used) { return false; }
+    /* Always permit unchanged charges and reclamation after a limit is
+     * lowered below current usage. Only increases consume new capacity. */
+    if (new_charge<=old_charge) { return true; }
     unsigned others=budget->used-old_charge;
     unsigned limit=budget->limit ? budget->limit : UINT_MAX;
     return others<=limit && new_charge<=limit-others;
@@ -12,7 +21,7 @@ bool page_budget_allows(const struct page_budget *budget,unsigned old_charge,uns
 bool page_budget_resize(struct page_budget *budget,unsigned *charge,unsigned pages)
 {
     if (!page_budget_allows(budget,*charge,pages)) {
-        ++budget->refused;
+        if (budget->refused!=UINT64_MAX) { ++budget->refused; }
         return false;
     }
     budget->used=budget->used-*charge+pages;

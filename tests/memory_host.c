@@ -206,6 +206,17 @@ static void allocator_cases(void)
     assert(memory_reserve(&m,0x4000,0x2000,"overlap"));
     assert(memory_normalize(&m)); assert(INIT(&m));
     assert(pages_stats().managed_pages==6 && pages_stats().free_pages==6);
+    struct page_audit audit;
+    assert(pages_audit(&audit) && audit.buddy_free_pages==6 && audit.bitmap_free_pages==6);
+    struct page_audit before=audit;
+    workspace[0]|=UINT64_C(1)<<6; /* A managed free page is marked allocated. */
+    assert(!pages_audit(&audit) && !memcmp(&audit,&before,sizeof(audit)));
+    workspace[0]&=~(UINT64_C(1)<<6);
+    uint64_t saved_link=workspace[PMM_BITMAP_BYTES/8];
+    workspace[PMM_BITMAP_BYTES/8]|=UINT64_C(0xffffffff)<<32;
+    assert(!pages_audit(&audit) && !memcmp(&audit,&before,sizeof(audit)));
+    workspace[PMM_BITMAP_BYTES/8]=saved_link;
+    assert(pages_audit(&audit));
     assert(!page_alloc(NULL));
     for (unsigned i=0;i<6;++i) {
         assert(page_alloc(&p[i])); assert(!(p[i]&(PAGE_SIZE-1)));
@@ -215,6 +226,7 @@ static void allocator_cases(void)
     unsigned high=0;
     for (unsigned i=0;i<6;++i) { if (p[i]>=0x100000000ULL) { ++high; } }
     assert(high==2 && !page_alloc(&p[6]));
+    assert(pages_audit(&audit) && !audit.buddy_free_pages && !audit.bitmap_free_pages);
     assert(pages_stats().peak_allocated_pages==6 && pages_stats().exhausted_allocations==1);
 
     assert(!page_free(0x2000)); assert(!page_free(0x9000)); assert(!page_free(p[0]+1));
@@ -229,6 +241,7 @@ static void allocator_cases(void)
     assert(page_alloc_run(2,&replacement) && replacement==0x100000000ULL);
     assert(pages_stats().allocated_pages==5);
     assert(page_free_run(0x6000,3) && page_free_run(replacement,2));
+    assert(pages_audit(&audit) && audit.buddy_free_pages==6);
 
     memset(&m,0,sizeof(m)); m.ram_count=1;
     m.ram[0]=(struct memory_range){PMM_ADDRESS_LIMIT-PAGE_SIZE,2*PAGE_SIZE};
@@ -543,6 +556,7 @@ static void allocator_benchmark(void)
         QueryPerformanceCounter(&end);
         struct page_layout layout=buddy ? page_window_layout(map.ram[0]) : reference_layout();
         assert(allocated+layout.free==BENCH_PAGES);
+        if (buddy) { struct page_audit audit;assert(pages_audit(&audit) && audit.buddy_free_pages==layout.free); }
         printf("%s: %u requests, %.1f ns/request, failures=%u free=%llu runs=%llu largest=%llu pages\n",
                buddy ? "Buddy" : "Bitmap reference",BENCH_OPERATIONS,
                (end.QuadPart-start.QuadPart)*1e9/(hz.QuadPart*BENCH_OPERATIONS),failures,
@@ -554,6 +568,7 @@ static void allocator_benchmark(void)
         }
         layout=buddy ? page_window_layout(map.ram[0]) : reference_layout();
         assert(layout.free==BENCH_PAGES && layout.largest==BENCH_PAGES && layout.runs==1);
+        if (buddy) { struct page_audit audit;assert(pages_audit(&audit) && audit.buddy_free_pages==BENCH_PAGES); }
     }
     puts("PASS: buddy and bitmap fragmentation benchmark released every live run.");
 }
