@@ -228,6 +228,12 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-phase70-qemu.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-portability-profiles.py zero --emulator-only --output build/hardware-classes-ci/zero
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-portability-profiles.py server --image $image --output build/hardware-classes-ci/server
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-riscv32-bringup.py --clang $env:OUROS_CLANG --output build/hardware-classes-ci/rv32
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-pi5-hil-replay.ps1
           python scripts/test-release-qemu.py --image $image --distribution
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -271,6 +277,10 @@ jobs:
           python scripts/test-runtime-portability.py $image --output build/runtime-portability-ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-platform.py uefi-pc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-portability-profiles.py laptop --image build/x86_64-virt/OurOS-QEMU-x86_64-root.img --output build/hardware-classes-ci/laptop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-portability-profiles.py network --image build/x86_64-virt/OurOS-QEMU-x86_64-root.img --output build/hardware-classes-ci/network
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-startup-plan.py --output build/startup-plan-ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -511,6 +521,8 @@ jobs:
             build/handoff-test/ourhv-inventory/*.log
             build/platform-foundations-ci/*.log
             build/platform-foundations-ci/*.json
+            build/hardware-classes-ci/**/*.log
+            build/hardware-classes-ci/**/*.json
             build/startup-plan-ci/*.log
             build/runtime-portability-ci/*.log
             build/handoff-test/release-qemu/**/*.log

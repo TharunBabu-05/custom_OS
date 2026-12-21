@@ -406,6 +406,36 @@ static void startup(bool record,bool report)
     if (process_shell()!=0) { console_write("Startup shell could not run or ended unsuccessfully.\n"); }
 }
 
+/* An explicit firmware boot argument selects a bounded serial-only service.
+ * The service binds the acquired primary address and cannot write user data. */
+static void startup_server(void)
+{
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+    if (storage_mount_boot() && mmu_ensure_enabled() && irq_ensure_periodic()) {
+        (void)qemu_network_command("qnet static 10.0.2.15");
+        uint64_t start=timer_ticks(),limit=timer_frequency()*15;
+        struct tcp_link_info link={0};
+        while (network_worker_active() && timer_ticks()-start<limit) {
+            irq_run_deferred();network_worker_service();
+            if (tcp_link_info(NET_LINK_PRIMARY,&link) && link.online) {
+                struct app_args args;
+                struct process_service_limits limits={.permissions=UOS_ALLOW_NETWORK,.bind_port=7018,
+                    .custom_retries=true,.retries=2,.binding={.family=4,.interface=NET_LINK_PRIMARY}};
+                for (unsigned i=0;i<4;++i) { limits.binding.address[i]=link.address[i]; }
+                if (app_args_parse("/boot/TCPSRV.ELF 7018 240",&args) &&
+                    process_service_start_limited(&args,"headless-echo",NULL,&limits)) {
+                    console_write("Headless server: primary-bound TCP fixture started. Serial monitor available.\n");
+                    return;
+                }
+                break;
+            }
+        }
+        (void)network_worker_stop();
+    }
+#endif
+    console_write("Headless server startup failed; serial recovery available.\n");
+}
+
 /* Run once on an observed trial before starting the interactive shell. */
 static bool trial_health(const char *board,uintptr_t dtb)
 {
@@ -1105,7 +1135,11 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     bool report=boot_requested(dtb,"ouros.bootstats=","on");
     bool healthy=rescue || !boot_requested(dtb,"ouros.trialhealth=","auto") || trial_health(board.name,dtb);
     setup_disabled=rescue || !healthy;
-    if (healthy && !rescue && boot_requested(dtb,"ouros.startup=","shell")) {
+    if (healthy && !rescue && boot_requested(dtb,"ouros.startup=","server")) {
+        startup_server();
+        boot_mark("monitor-ready",true);
+        if (report) { boot_stats(); }
+    } else if (healthy && !rescue && boot_requested(dtb,"ouros.startup=","shell")) {
         startup(true,report);
     } else {
         if (rescue) {

@@ -254,6 +254,11 @@ bool acpi_read_pc(uint64_t address,acpi_map_fn map,void *ctx,struct acpi_pc *out
             if ((seen&4) || length<116) { return false; }
             unsigned flags=u32(child+112);
             if (!(flags&(1u<<20))) {
+                if (length>=160) { info.pm1_event=gas(child+148); }
+                if (!info.pm1_event.address && u32(child+56) && child[88]==4) {
+                    info.pm1_event=(struct acpi_pc_register){u32(child+56),1,32,0,2};
+                }
+                info.fixed_power_button=!(flags&(1u<<4));
                 if (length>=184) { info.pm1a=gas(child+172); }
                 if (!info.pm1a.address && u32(child+64) && child[89]==2) {
                     info.pm1a=(struct acpi_pc_register){u32(child+64),1,16,0,2};

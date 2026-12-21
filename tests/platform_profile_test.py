@@ -16,7 +16,7 @@ class PlatformProfileTest(unittest.TestCase):
 
     def test_reference_profiles_and_invalid_requirements(self):
         references = sorted((ROOT / "boards/profiles").glob("*.json"))
-        self.assertEqual(len(references), 4)
+        self.assertEqual(len(references), 5)
         for path in references:
             PROFILE["validate"](json.loads(path.read_text(encoding="utf-8")))
         for field, value in (("schema", 2), ("minimum_ram_mib", True), ("required_checks", ["console"]),

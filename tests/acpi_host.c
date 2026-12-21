@@ -67,6 +67,7 @@ static void pc_fixture(bool modern)
     checksum(apic,length,9);
     unsigned char *fixed=table(fadt_pos,"FACP",184);
     number(fixed+64,0x604,4);fixed[89]=2;
+    number(fixed+56,0x600,4);fixed[88]=4;
     if (modern) {
         number(fixed+112,1u<<10,4);
         fixed[116]=1;fixed[117]=8;fixed[119]=1;number(fixed+120,0xcf9,8);fixed[128]=6;
@@ -84,6 +85,7 @@ static void pc_fixture(bool modern)
     assert(p.cpu_count==(modern ? 3u : 2u) && p.cpu[0]==2 && p.cpu[1]==7 &&
            p.lapic==0xfee00000 && p.ioapic_count==1 && p.ioapic[0].address==0xfec00000 && p.legacy_pic);
     assert(p.pm1a.address==0x604 && p.pm1a.space==1);
+    assert(p.pm1_event.address==0x600 && p.pm1_event.width==32 && p.fixed_power_button);
     if (modern) {
         assert(p.cpu[2]==257 && p.com1_gsi==21 && p.com1_flags==15 && p.pci_count==2);
         assert(p.pci[1].segment==1 && p.pci[1].first==128 && p.serial.address==0x3f8);

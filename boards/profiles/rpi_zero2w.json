@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "rpi_zero2w",
+  "architecture": "aarch64",
+  "machine": "bcm2837",
+  "firmware": ["firmware-fdt", "board-default"],
+  "cpu_features": ["armv8-a", "cortex-a53"],
+  "minimum_ram_mib": 448,
+  "boot_media": ["sdhci"],
+  "devices": [
+    {"bus": "mmio", "vendor": 65, "device": 17, "driver": "pl011"}
+  ],
+  "required_checks": ["console", "allocator", "monotonic", "timer-irq", "page-permissions", "shutdown"],
+  "known_gaps": [
+    "The RAM floor is the fallback board map; native SD and serial have only emulator coverage.",
+    "Physical firmware boot, Wi-Fi, power and shutdown qualification remain pending."
+  ],
+  "evidence": ["scripts/test-portability-profiles.py", "docs/new-hardware-classes.md"]
+}

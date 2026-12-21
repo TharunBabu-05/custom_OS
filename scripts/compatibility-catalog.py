@@ -72,6 +72,10 @@ def generate(root):
                     "to the compatibility issue. Update the catalog only once its evidence covers the claimed configuration. "
                     "[Hardware runner guide](platform-operations.md) · "
                     "[Open a compatibility issue](https://github.com/TharunBabu-05/custom_OS/issues/new)", ""])
+    details.extend(["## Workload and architecture bring-up profiles", "",
+                    "See [workload profiles](../boards/workload-profiles.json) for the headless and laptop classes. "
+                    "The [new hardware class guide](new-hardware-classes.md) records the narrower RV32 emulator "
+                    "bring-up, Zero 2 W SD and UEFI network-boot qualification scope.", ""])
     return "\n".join(lines + details)
 
 

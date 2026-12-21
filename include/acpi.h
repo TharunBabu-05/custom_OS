@@ -24,11 +24,11 @@ struct acpi_pc {
     uint32_t cpu[ACPI_CPU_LIMIT];
     struct acpi_pc_ioapic ioapic[ACPI_PC_IOAPIC_LIMIT];
     struct acpi_pc_pci pci[ACPI_PC_PCI_LIMIT];
-    struct acpi_pc_register serial,pm1a,reset;
+    struct acpi_pc_register serial,pm1a,reset,pm1_event;
     uint64_t lapic;
     unsigned cpu_count,ioapic_count,pci_count,com1_gsi,com1_flags;
     uint8_t reset_value;
-    bool legacy_pic;
+    bool legacy_pic,fixed_power_button;
 };
 
 bool acpi_read_pc(uint64_t rsdp,acpi_map_fn map,void *context,struct acpi_pc *out);

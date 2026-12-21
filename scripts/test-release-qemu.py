@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class ReleaseGuest:
     def __init__(self, qemu, kernel, disk, port, log, *, nvme_disk=None, append="ouros.startup=monitor ouros.bootslot=auto",
                  command=None, block_debug=None, smp=1, network_args=None, extra_forwards=(), serial_socket=False,
-                 virtio_storage=False, drive_cache=None):
+                 virtio_storage=False, drive_cache=None, memory_mib=256):
         self.log = log
         self.booting = True
         self.output = queue.Queue()
@@ -41,7 +41,7 @@ class ReleaseGuest:
             network = "user,id=lan" + "".join(f",hostfwd=tcp:127.0.0.1:{host}-:{guest}" for host, guest in forwards)
             command = [
                 str(qemu), "-machine", "virt-9.2,virtualization=on,secure=off",
-                "-cpu", "cortex-a76", "-accel", "tcg", "-m", "256", "-smp", str(smp),
+                "-cpu", "cortex-a76", "-accel", "tcg", "-m", str(memory_mib), "-smp", str(smp),
                 "-display", "none", "-monitor", "none", "-serial", "stdio",
                 "-kernel", str(kernel), "-append", append,
                 "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device",

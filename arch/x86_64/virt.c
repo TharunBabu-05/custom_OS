@@ -139,6 +139,29 @@ static uint8_t in8(uint16_t port)
 static void out8(uint16_t port,uint8_t value)
 { __asm__ volatile("outb %0,%1"::"a"(value),"Nd"(port)); }
 
+static uint16_t power_event_port;
+static uint16_t power_event_enable;
+static bool power_pressed;
+static uint16_t in16(uint16_t port)
+{
+    uint16_t value;
+    __asm__ volatile("inw %1,%0":"=a"(value):"Nd"(port));
+    return value;
+}
+static void out16(uint16_t port,uint16_t value)
+{ __asm__ volatile("outw %0,%1"::"a"(value),"Nd"(port)); }
+
+static void poll_power_button(void)
+{
+    if (!power_event_port) { return; }
+    if (in16(power_event_port)&(1u<<8)) {
+        out16(power_event_port,1u<<8); /* PM1_STS is write-one-to-clear. */
+        if (power_pressed) { return; }
+        power_pressed=true;
+        x86_console_print("\nACPI fixed power-button event observed.\n");
+    }
+}
+
 static void uart_init(void)
 {
     out8(COM+1,0);out8(COM+3,0x80);out8(COM,1);out8(COM+1,0);
@@ -1531,6 +1554,7 @@ static int64_t readline(struct process *p,uint64_t pointer,uint64_t capacity)
     for (;;) {
         int input;
         while ((input=(in8(COM+5)&1) ? in8(COM) : keyboard_char())<0) {
+            poll_power_button();
             poll_net();
             __asm__ volatile("sti; pause; cli":::"memory");
         }
@@ -3139,7 +3163,12 @@ static enum platform_result ipi_probe(void)
     return PLATFORM_PASS;
 }
 
-static void shutdown_request(void *context) { (void)context; out8(0xf4,0x10); }
+static void shutdown_request(void *context)
+{
+    (void)context;
+    if (power_event_port) { out16(power_event_port+2,power_event_enable); }
+    out8(0xf4,0x10);
+}
 static const struct platform_ops x86_ops={now_us,timer_probe,permissions_probe,ipi_probe,shutdown_request};
 
 static bool efi_memory_valid(const struct x86_efi_handoff *boot)
@@ -3226,6 +3255,18 @@ static void efi_inventory(const struct x86_efi_handoff *boot)
     x86_console_print(" pm1a=");print_hex64(p->pm1a.address);
     x86_console_print(" reset=");print_hex64(p->reset.address);
     x86_console_print("\n");
+    const struct acpi_pc_register *event=&p->pm1_event;
+    if (p->fixed_power_button && event->space==1 && event->width==32 && !event->offset &&
+        event->address && event->address<=0xfffc && !(event->address&1) &&
+        (!event->access || event->access==2)) {
+        power_event_port=(uint16_t)event->address;
+        power_event_enable=in16(power_event_port+2);
+        out16(power_event_port,1u<<8);
+        out16(power_event_port+2,power_event_enable|(1u<<8));
+    }
+    x86_console_print("ACPI_PC_POWER_V1 fixed_button=");
+    x86_console_print(power_event_port ? "available" : "unavailable");
+    x86_console_print(" battery=unavailable ac=unavailable lid=unavailable suspend=unavailable\n");
     for (unsigned i=0;i<p->cpu_count;++i) {
         x86_console_print("ACPI_PC_CPU_V1 apic_id=");print_hex64(p->cpu[i]);x86_console_print("\n");
     }

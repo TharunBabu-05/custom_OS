@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "profiles": [
+    {
+      "id": "headless-128",
+      "base": "aarch64-qemu-virt",
+      "memory_mib": 128,
+      "bootargs": "ouros.startup=server ouros.bootstats=on",
+      "display": false,
+      "network": {"interface": "primary", "ipv4": "10.0.2.15", "port": 7018},
+      "checks": ["serial", "primary-bound-echo", "service-restart", "link-recovery"],
+      "physical": "pending"
+    },
+    {
+      "id": "laptop-uefi",
+      "base": "x86-64-qemu-pc",
+      "memory_mib": 256,
+      "firmware": "uefi",
+      "checks": ["fixed-power-button", "battery", "ac", "lid", "built-in-input", "reboot", "suspend"],
+      "physical": "pending"
+    }
+  ]
+}

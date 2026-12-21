@@ -198,6 +198,16 @@ See [installation, trust, and startup profiles](installation-profiles.md) for th
 | 364 | Establish a repeatable new-architecture bring-up gate. | Select one additional architecture with a supported emulator and maintained toolchain. Demonstrate early console, exception handling, paging, timer, and one userspace executable in its emulator. |
 | 365 | Qualify boot over the network on supported firmware. | Boot a verified kernel and read-only root or installer payload through a UEFI network path. Corrupt-payload and timeout fixtures return to an authorized local boot path. |
 
+### Local implementation and verification
+
+- **361** The Zero 2 W SD image and emulator shell/timer checks passed, including allocator snapshots and unchanged SD bytes. Physical board, native networking and power evidence are pending.
+- **362** The 128 MiB headless emulator booted the primary-bound echo service and passed byte transfer, service restart and network recovery through serial. Physical platform provisioning is pending.
+- **363** The x86_64 UEFI reference delivered an injected fixed power-button event and PS/2 input, then exited cleanly. Physical battery, AC, lid and suspend support remain open.
+- **364** The RV32 OpenSBI emulator gate passed console, Sv32 paging, illegal instruction and user access faults, timer interrupt and execution of a separate user ELF.
+- **365** Host-side EFI payload digest rejection and read-only local fallback passed. The installed UEFI firmware selected local boot even with a valid PXE fixture. Network boot, actual timeout recovery and firmware-enforced payload authentication remain to be qualified.
+
+See [new hardware classes](new-hardware-classes.md) for reference configurations, commands and remaining acceptance work.
+
 ## 366–370 · Release qualification and platform ownership
 
 | ID | Implementation task | Acceptance |
