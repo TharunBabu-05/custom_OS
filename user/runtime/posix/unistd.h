@@ -9,6 +9,7 @@
 #define SEEK_END 2
 extern char **environ;
 int chdir(const char *);
+char *getcwd(char *,size_t);
 ssize_t read(int,void *,size_t);
 ssize_t write(int,const void *,size_t);
 off_t lseek(int,off_t,int);
@@ -16,7 +17,11 @@ int close(int);
 int fsync(int);
 int fdatasync(int);
 int dup2(int,int);
+int dup3(int,int,int);
 int pipe(int [2]);
+int pipe2(int [2],int);
+unsigned sleep(unsigned);
+int usleep(unsigned);
 int link(const char *,const char *);
 int symlink(const char *,const char *);
 ssize_t readlink(const char *,char *,size_t);

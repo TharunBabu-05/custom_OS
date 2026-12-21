@@ -1,13 +1,17 @@
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <spawn.h>
+#include <time.h>
 #include <unistd.h>
 #include "user.h"
 
@@ -80,7 +84,7 @@ static int extent_owner(bool owner)
 }
 
 static volatile sig_atomic_t handled;
-static void handler(int signal) { if (signal==SIGUSR1) { ++handled; } }
+static void handler(int signal) { if (signal==SIGUSR1 || signal==SIGALRM) { ++handled; } }
 static bool check_rights(void)
 {
     int receive=socket(AF_UNIX,SOCK_DGRAM,0),send=socket(AF_UNIX,SOCK_DGRAM,0);
@@ -109,8 +113,62 @@ static bool check_rights(void)
         read(transferred[1],&byte,1)==1 && byte==0x7f && !close(transferred[0]) && !close(transferred[1]) && !close(receive);
 }
 
+static int portable_runtime(void)
+{
+    char original[256],cwd[1024],small[1]={'!'};
+    if (!getcwd(original,sizeof(original)) || chdir("/boot") ||
+        getcwd(cwd,sizeof(cwd))!=cwd || strcmp(cwd,"/boot") ||
+        getcwd(small,sizeof(small)) || errno!=ERANGE || small[0]!='!' ||
+        getcwd(cwd,0) || errno!=EINVAL || !getcwd(cwd,6) || chdir(original)) { return 50; }
+    DIR *dir=opendir("/boot");
+    if (!dir) { return 51; }
+    struct dirent *entry=readdir(dir);
+    if (!entry || !entry->d_name[0]) { return 51; }
+    char first[256];strcpy(first,entry->d_name);
+    rewinddir(dir);entry=readdir(dir);
+    if (!entry || strcmp(first,entry->d_name) || closedir(dir)) { return 51; }
+    if (chmod(NULL,0)!=-1 || errno!=EFAULT || chown(NULL,0,0)!=-1 || errno!=EFAULT ||
+        link(NULL,"/tmp/a")!=-1 || errno!=EFAULT || symlink("a",NULL)!=-1 || errno!=EFAULT ||
+        readlink(NULL,cwd,sizeof(cwd))!=-1 || errno!=EFAULT || unlink(NULL)!=-1 || errno!=EFAULT ||
+        strcmp(strerror(EXDEV),"Cross-device operation") || strcmp(strerror(EISDIR),"Is a directory")) { return 52; }
+    int fds[2];
+    if (pipe2(fds,O_CREAT)!=-1 || errno!=EINVAL || pipe2(fds,O_CLOEXEC) ||
+        dup3(fds[0],fds[0],0)!=-1 || errno!=EINVAL || dup3(fds[0],15,O_CLOEXEC)!=15 ||
+        write(fds[1],"A",1)!=1 || read(15,cwd,1)!=1 || cwd[0]!='A') { return 53; }
+    char read_fd[16],write_fd[16];
+    snprintf(read_fd,sizeof(read_fd),"%d",fds[0]);snprintf(write_fd,sizeof(write_fd),"%d",fds[1]);
+    char *args[]={"posixchk","cloexec",read_fd,write_fd,NULL};
+    pid_t child=-1;int status;
+    errno=ERANGE;
+    if (posix_spawn(&child,"/boot/POSIXCHK.ELF",NULL,NULL,args,NULL) || errno!=ERANGE ||
+        waitpid(child,&status,0)!=child || !WIFEXITED(status) || WEXITSTATUS(status)!=0 ||
+        close(fds[0]) || close(fds[1]) || close(15)) { return 54; }
+    child=-1;errno=ERANGE;
+    if (posix_spawn(&child,"/boot/NOFILE.ELF",NULL,NULL,args,NULL)!=ENOENT || child!=-1 || errno!=ERANGE) { return 55; }
+    struct timespec resolution,before,after;
+    if (clock_getres(CLOCK_MONOTONIC,&resolution) || resolution.tv_sec || resolution.tv_nsec!=1000000L ||
+        clock_getres(CLOCK_REALTIME,&resolution) || resolution.tv_sec!=1 || resolution.tv_nsec ||
+        clock_getres(-1,NULL)!=-1 || errno!=EINVAL || sleep(0) || clock_gettime(CLOCK_MONOTONIC,&before) ||
+        usleep(20000) || clock_gettime(CLOCK_MONOTONIC,&after) ||
+        (after.tv_sec-before.tv_sec)*1000000000LL+after.tv_nsec-before.tv_nsec<19000000LL) { return 56; }
+    struct sigaction alarm={.sa_handler=handler};
+    sig_atomic_t previous=handled;
+    int64_t timer=uos_timer_open();
+    if (timer<0 || sigaction(SIGALRM,&alarm,NULL) || uos_timer_notify((uint64_t)timer,true) ||
+        uos_timer_arm((uint64_t)timer,100,0)) { return 58; }
+    unsigned remaining=sleep(2);
+    if (!remaining || remaining>2 || errno!=EINTR || handled!=previous+1 || uos_timer_close((uint64_t)timer)) { return 58; }
+    puts("PASS: POSIX cwd, directory streams, path errors, CLOEXEC, spawn and timing.");
+    return 0;
+}
+
 int main(int argc,char **argv)
 {
+    if (argc==4 && !strcmp(argv[1],"cloexec")) {
+        if (close(atoi(argv[2]))!=-1 || errno!=EBADF || close(atoi(argv[3]))!=-1 || errno!=EBADF ||
+            close(15)!=-1 || errno!=EBADF) { return 57; }
+        return 0;
+    }
     if (argc==2) {
         if (!strcmp(argv[1],"threads")) { return thread_libc(); }
         if (!strcmp(argv[1],"owner")) { return extent_owner(true); }
@@ -157,5 +215,5 @@ int main(int argc,char **argv)
     puts("PASS: POSIX signal return, descriptor I/O, pipe, fork, execve and waitpid.");
     puts("PASS: POSIX SCM_RIGHTS carries a pipe and a file in one message.");
     puts("PASS: POSIX flock and fcntl advisory locking.");
-    return 0;
+    return portable_runtime();
 }

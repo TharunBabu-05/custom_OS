@@ -613,9 +613,10 @@ if ($DynamicElf -or $LibcRuntime -or $PosixRuntime) {
         $expected+=@('PASS: dynamic interpreter, libc symbols and PLT calls.',
             'ELF shared object pages=0 refs=0')
     } elseif ($PosixRuntime) {
-        $actions+=@(@{Text='run /boot/POSIXCHK.ELF';Delay=1500},'exit')
+        $actions+=@(@{Text='run /boot/POSIXCHK.ELF';Until='child exit=0'},'exit')
         $expected+=@('PASS: POSIX signal return, descriptor I/O, pipe, fork, execve and waitpid.',
-            'PASS: POSIX SCM_RIGHTS carries a pipe and a file in one message.')
+            'PASS: POSIX SCM_RIGHTS carries a pipe and a file in one message.',
+            'PASS: POSIX cwd, directory streams, path errors, CLOEXEC, spawn and timing.')
     } else {
         $actions+=@(@{Text='run /boot/LIBCCHK.ELF';Delay=1600},'exit')
         $expected+='PASS: buffered stdio, sscanf, UTC time, setjmp, math and regular expressions.'

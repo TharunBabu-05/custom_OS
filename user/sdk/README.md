@@ -40,6 +40,12 @@ rewind, `posix_spawn` with default actions and attributes, millisecond
 monotonic time, whole-second operator-provisioned UTC, and interruptible
 `nanosleep`. Relative `fstatat` uses `AT_FDCWD`. Directory streams use
 an absolute pathname and can fail if the directory is renamed.
+The runtime also exposes `getcwd` with caller-provided storage, `pipe2`
+and `dup3` with optional `O_CLOEXEC`, `sleep`, `usleep`, and `clock_getres`.
+The timing resolution is one millisecond for monotonic time and one second
+for the operator-provisioned realtime clock. The descriptor and sleep
+extensions require the AArch64 profile. `posix_spawn` returns its error
+number directly and preserves the caller's `errno`.
 
 `capabilities.json` lists the expected capabilities of each target. Query it
 directly with `python build.py caps [--target ARCH]`, and validate an app's
