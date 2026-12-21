@@ -74,6 +74,9 @@ static void invalid_headers(void)
         assert(!ustar_scan(archive,length,&index));
         assert(!ustar_make_header(archive,names[i],0,false));
     }
+    assert(!ustar_scan(NULL,length,&index));
+    assert(!ustar_scan(archive,length,NULL));
+    assert(!ustar_make_header(archive,NULL,0,false));
     length=sample_archive();
     archive[156]='2';checksum(archive);
     assert(!ustar_scan(archive,length,&index));
@@ -104,6 +107,11 @@ static void path_conflicts_and_limits(void)
     ustar_member_at(archive,index.offsets[0],&member);
     assert(!strcmp(member.path,path));
 
+    memset(archive,0,sizeof(archive));
+    at=0;append(&at,"folder/file name.txt",false,sample,sizeof(sample));
+    assert(ustar_scan(archive,at+2*USTAR_BLOCK,&index));
+    ustar_member_at(archive,index.offsets[0],&member);
+    assert(!strcmp(member.path,"folder/file name.txt"));
     memset(archive,0,sizeof(archive));
     assert(ustar_scan(archive,2*USTAR_BLOCK,&index) && !index.count);
     at=0;

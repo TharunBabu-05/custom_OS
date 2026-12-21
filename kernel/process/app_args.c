@@ -16,7 +16,7 @@ bool app_args_valid(const struct app_args *args)
 #include "app_env.h"
 bool app_args_uint(const char *text,unsigned limit,unsigned *out)
 {
-    if (!*text) { return false; }
+    if (!text || !out || !*text) { return false; }
     unsigned n=0;
     for (;*text;++text) {
         unsigned digit=(unsigned)(*text-'0');
@@ -42,6 +42,7 @@ static bool expand(const char *line,size_t length,size_t *i,app_args_lookup look
     }
     if (braces) { if (!used || *i==length || line[*i]!='}') { return false; }++*i; }
     if (!used) { if (out->used>=APP_ARG_BYTES-1) { return false; }out->bytes[out->used++]='$';return true; }
+    for (size_t j=0;j<sizeof(value);++j) { value[j]=(char)0xff; }
     if (!lookup(key,value,sizeof(value),context)) { return false; }
     size_t n=0;while (n<sizeof(value) && value[n]) {
         if ((unsigned char)value[n]<32 || (unsigned char)value[n]>126) { return false; }++n;
@@ -90,6 +91,9 @@ bool app_args_expand(const char *line,app_args_lookup lookup,void *context,struc
 { if (!lookup) { if (out) { clear(out); }return false; }return parse(line,out,lookup,context,NULL); }
 bool app_args_patterns(const char *line,app_args_lookup lookup,void *context,struct app_args *out,unsigned char patterns[APP_ARG_BYTES])
 {
+    if (!patterns) { if (out) { clear(out); }return false; }
     for (unsigned i=0;i<APP_ARG_BYTES;++i) { patterns[i]=0; }
-    return parse(line,out,lookup,context,patterns);
+    if (parse(line,out,lookup,context,patterns)) { return true; }
+    for (unsigned i=0;i<APP_ARG_BYTES;++i) { patterns[i]=0; }
+    return false;
 }

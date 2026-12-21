@@ -9,6 +9,7 @@ static bool lookup(const char *key,char *out,size_t capacity,void *context)
     if (!strcmp(key,"GREETING")) { value="hello world"; }else if (!strcmp(key,"?")) { value="42"; }
     else if (!strcmp(key,"VALUE")) { value="$GREETING; 'quoted' \\ literal"; }
     else if (!strcmp(key,"FAIL")) { return false; }
+    else if (!strcmp(key,"UNTERMINATED")) { out[0]='x';return true; }
     else if (!strcmp(key,"CONTROL")) { value="bad\nvalue"; }
     else if (!strcmp(key,"LONG")) { if (capacity<128) { return false; }memset(out,'L',127);out[127]=0;return true; }
     if (strlen(value)>=capacity) { return false; }strcpy(out,value);return true;
@@ -32,6 +33,11 @@ static void expanded(void)
     CHECK(app_args_patterns("echo test?.txt '*' \\* \"*.ELF\" ?*",lookup,NULL,&a,pattern));
     CHECK(pattern[a.offset[1]+4] && !pattern[a.offset[2]] && !pattern[a.offset[3]] &&
         !pattern[a.offset[4]] && pattern[a.offset[5]] && pattern[a.offset[5]+1]);
+    CHECK(!app_args_patterns("echo * $UNTERMINATED",lookup,NULL,&a,pattern));
+    for (unsigned i=0;i<APP_ARG_BYTES;++i) { CHECK(!pattern[i]); }
+    CHECK(!app_args_patterns("echo *",lookup,NULL,&a,NULL) && !a.count);
+    unsigned number=42;CHECK(!app_args_uint(NULL,100,&number) && number==42);
+    CHECK(!app_args_uint("1",100,NULL));
     puts("PASS: shell expansion, quote-aware wildcard marks and exact 512-byte expansion bounds.");
 }
 int main(void)

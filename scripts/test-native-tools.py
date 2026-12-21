@@ -376,6 +376,41 @@ def check_compilers(guest):
     print("PASS: native assembly and compilation, segmented data/BSS, control flow, calls, and failed-output preservation.", flush=True)
 
 
+def check_user_tools(guest):
+    guest.send("mkdir /tmp/tool431")
+    guest.send("mkdir /tmp/tool431/sub")
+    guest.app("echo banana > /tmp/tool431/one.txt")
+    guest.app("echo apple >> /tmp/tool431/one.txt")
+    guest.app("echo apple >> /tmp/tool431/one.txt")
+    guest.app("echo berry >> /tmp/tool431/one.txt")
+    guest.app("find /tmp/tool431 -type f -name '*.txt'", r"^/tmp/tool431/one.txt$")
+    guest.app("find /tmp/tool431 -type d -name sub", r"^/tmp/tool431/sub$")
+    guest.app("find /tmp/tool431 -type x", "Usage: find", status=2)
+    guest.app("wc -l /tmp/tool431/one.txt", r"^4$")
+    guest.app("wc -wc /tmp/tool431/one.txt", r"^4 25$")
+    guest.app("sort -u /tmp/tool431/one.txt > /tmp/sorted431")
+    guest.app("wc -l /tmp/sorted431", r"^3$")
+    guest.app("sort -r -u /tmp/tool431/one.txt > /tmp/reverse431")
+    guest.app("head -n 1 /tmp/reverse431", r"^berry$")
+    guest.app("uniq -c -d /tmp/tool431/one.txt", r"^2 apple$")
+    guest.app("uniq -u /tmp/tool431/one.txt > /tmp/single431")
+    guest.app("wc -l /tmp/single431", r"^2$")
+    guest.app("echo a:b:c > /tmp/fields431")
+    guest.app("echo plain >> /tmp/fields431")
+    guest.app("cut -s -d : -f 2 /tmp/fields431 > /tmp/cut431")
+    guest.app("wc -l /tmp/cut431", r"^1$")
+    guest.expect("cat /tmp/cut431", r"^b$")
+    guest.app("tar create /tmp/tool431 > /tmp/tree431")
+    guest.app("tar verify /tmp/tree431", "tar: valid ustar archive")
+    guest.app("tar compare /tmp/tree431 /tmp/tool431")
+    for path in ("/tmp/tree431", "/tmp/cut431", "/tmp/fields431", "/tmp/single431",
+                 "/tmp/sorted431", "/tmp/reverse431", "/tmp/tool431/one.txt"):
+        guest.send(f"rm {path}")
+    guest.send("rmdir /tmp/tool431/sub")
+    guest.send("rmdir /tmp/tool431")
+    print("PASS: typed file search, selective counts, unique sort, duplicate filters and archive tree comparison.", flush=True)
+
+
 def check_gui(guest):
     guest.expect("bg 12 /boot/GUICOMP.ELF check", "guicomp: ready")
     guest.expect("bg 10 /boot/IMGVIEW.ELF --gui-check /boot/QTESTGUI.BIN", "PASS: typed GUI clipboard round trip and bounded copy.")
@@ -735,6 +770,7 @@ def check_package(guest, port):
 def first_boot(guest, port):
     guest.boot(net=True)
     guest.shell()
+    check_user_tools(guest)
     check_compilers(guest)
     check_gui(guest)
     check_shared_libraries(guest)

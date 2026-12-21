@@ -1,6 +1,6 @@
 #include "text_io.h"
 
-struct cut_options { unsigned first,last,path_arg;unsigned char delimiter; };
+struct cut_options { unsigned first,last,path_arg;unsigned char delimiter;bool only_delimited; };
 
 static bool field_range(char *range,struct cut_options *out)
 {
@@ -20,7 +20,12 @@ static bool options(struct cut_options *out)
     out->delimiter='\t';
     for (unsigned i=1;i<argc;++i) {
         char option[3];
-        if (uos_arg(i,option,sizeof(option))!=2 || option[0]!='-' ||
+        int64_t length=uos_arg(i,option,sizeof(option));
+        if (length==2 && option[0]=='-' && option[1]=='s') {
+            if (out->only_delimited) { return false; }
+            out->only_delimited=true;continue;
+        }
+        if (length!=2 || option[0]!='-' ||
             (option[1]!='d' && option[1]!='f')) {
             out->path_arg=i;
             return out->first && i+1==argc;
@@ -43,6 +48,7 @@ static bool select_fields(const struct cut_options *args,const unsigned char *li
 {
     size_t at=0;
     while (at<bytes && line[at]!=args->delimiter) { ++at; }
+    if (at==bytes && args->only_delimited) { return true; }
     size_t start=0,end=bytes;
     if (at<bytes) {
         unsigned field=1;
@@ -59,7 +65,7 @@ static bool select_fields(const struct cut_options *args,const unsigned char *li
 int app_main(void)
 {
     struct cut_options args={0};
-    if (!options(&args)) { uos_puts("Usage: cut [-d BYTE] -f N[-M] [file|-]\n");return 2; }
+    if (!options(&args)) { uos_puts("Usage: cut [-s] [-d BYTE] -f N[-M] [file|-]\n");return 2; }
     struct text_reader reader={.input=text_open_input(args.path_arg)};
     if (reader.input<0) { uos_puts("cut: cannot open input\n");return 2; }
     unsigned char line[TEXT_LINE_BYTES];

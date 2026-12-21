@@ -53,9 +53,10 @@ bool text_write(const void *data,size_t length)
     const unsigned char *bytes=data;
     while (length) {
         size_t chunk=length<TEXT_IO_BYTES ? length : TEXT_IO_BYTES;
-        if (uos_write(bytes,chunk)!=(int64_t)chunk) { return false; }
-        bytes+=chunk;
-        length-=chunk;
+        int64_t written=uos_write(bytes,chunk);
+        if (written<=0 || (uint64_t)written>chunk) { return false; }
+        bytes+=(size_t)written;
+        length-=(size_t)written;
     }
     return true;
 }

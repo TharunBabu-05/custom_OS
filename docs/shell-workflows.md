@@ -137,10 +137,11 @@ and ASCII output for the three-byte range, and cleanup.
 
 ## Recursive search and directory usage
 
-`find [path] [-name pattern]` lists a file or walks a directory,
+`find [path] [-name pattern] [-type f|d]` lists a file or walks a directory,
 including its starting path. The optional pattern matches the basename
 and is case-sensitive. `*` matches any number of bytes and `?` matches
-one byte. `du [path]` reports logical file bytes, file count, and directory
+one byte. Use `-type f` for regular files or `-type d` for directories.
+Both filters can be combined. `du [path]` reports logical file bytes, file count, and directory
 count for the same tree, including the starting directory. With no path,
 both use the current directory.
 
@@ -220,7 +221,7 @@ argument is omitted or is `-`.
 | Command | Output |
 | --- | --- |
 | `grep LITERAL [file]` | Lines containing the case-sensitive literal. Status 0 means a match, 1 means no match, and 2 means an input or usage error. The pattern is 1–127 bytes and each line can contain up to 4,096 bytes before LF. |
-| `wc [file]` | Newlines, words separated by ASCII whitespace, and bytes, in that order. An unterminated final line counts toward words and bytes. |
+| `wc [-lwc] [file]` | Newlines, words separated by ASCII whitespace, and bytes, in that order. Select any of these with `-l`, `-w`, or `-c`. An unterminated final line counts toward words and bytes. |
 | `head [-n N] [file]` | The first N lines, including any unterminated last line within that limit. The default is 10. In a pipeline it drains the remaining input so the producer can finish. |
 
 Try these from the `user:/$` prompt.
@@ -259,9 +260,9 @@ the expected output and zero exit statuses. [Pi text utility capture](../proofs/
 | Command | Behavior |
 | --- | --- |
 | `tail [-n N\|-c N] [file]` | Prints the last N lines or bytes. The default is 10 lines. Counts range from 0 through 32,768. Line mode keeps up to 32 KiB of the suffix and reports an error if the requested lines exceed it. |
-| `cut [-d BYTE] -f N[-M] [file]` | Selects one field or a contiguous range using a single delimiter byte. Fields start at 1. The default delimiter is a tab. Lines without the delimiter pass through. |
-| `sort [-r] [file]` | Orders lines by unsigned byte value. `-r` reverses the order. The input limit is 32 KiB and 1,024 lines. |
-| `uniq [-c] [file]` | Collapses adjacent equal lines. `-c` prefixes each result with its count. Use `sort` first to group duplicates from different parts of the input. |
+| `cut [-s] [-d BYTE] -f N[-M] [file]` | Selects one field or a contiguous range using a single delimiter byte. Fields start at 1. The default delimiter is a tab. Lines without the delimiter pass through unless `-s` is supplied. |
+| `sort [-r] [-u] [file]` | Orders lines by unsigned byte value. `-r` reverses the order and `-u` removes duplicate lines. The input limit is 32 KiB and 1,024 lines. |
+| `uniq [-c] [-d\|-u] [file]` | Collapses adjacent equal lines. `-c` prefixes each result with its count, `-d` selects repeated runs, and `-u` selects singletons. Use `sort` first to group duplicates from different parts of the input. |
 | `tr FROM TO [file]`, `tr -d BYTES [file]` | Maps equal-length literal byte sets or deletes selected bytes. The escape sequences are `\n`, `\r`, `\t`, `\\`, and `\xHH`. |
 
 All five commands accept a filename, redirected input, or one upstream
@@ -296,8 +297,8 @@ new empty or partially written file if the shell opened the output
 before the command failed.
 
 The uncompressed ustar reader accepts regular files and directories
-with components up to 31 bytes using letters, digits, `.`, `_`, or
-`-`. The archive cap is 32 KiB, including its headers and padding.
+with components up to 31 bytes using letters, digits, spaces, `.`, `_`,
+or `-`. Quote member names containing spaces. The archive cap is 32 KiB, including its headers and padding.
 The destination mount can impose a smaller file limit, including
 RAMFS's 4 KiB limit. Creation writes fixed metadata and preserves file
 bytes and empty directories. Run creation and comparison while the

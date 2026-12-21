@@ -33,7 +33,7 @@ static void sift(struct sort_input *input,unsigned root,unsigned count,bool reve
     }
 }
 
-static int sorted(struct text_reader *reader,struct sort_input *input,bool reverse)
+static int sorted(struct text_reader *reader,struct sort_input *input,bool reverse,bool unique)
 {
     unsigned char line[TEXT_LINE_BYTES];
     size_t bytes,used=0;
@@ -58,6 +58,8 @@ static int sorted(struct text_reader *reader,struct sort_input *input,bool rever
     }
     for (unsigned i=0;i<count;++i) {
         struct sort_record record=input->records[i];
+        if (unique && i && !text_compare(input->data+input->records[i-1].offset,input->records[i-1].bytes,
+                                        input->data+record.offset,record.bytes)) { continue; }
         if (!text_write(input->data+record.offset,record.bytes) || !text_write("\n",1)) { return 2; }
     }
     return 0;
@@ -67,16 +69,22 @@ int app_main(void)
 {
     int64_t argc=uos_argc();
     char option[3];
-    bool reverse=argc>1 && uos_arg(1,option,sizeof(option))==2 && option[0]=='-' && option[1]=='r';
-    unsigned first=reverse ? 2 : 1;
-    if (argc>first+1) { uos_puts("Usage: sort [-r] [file|-]\n");return 2; }
+    bool reverse=false,unique=false;
+    unsigned first=1;
+    for (;first<argc;++first) {
+        if (uos_arg(first,option,sizeof(option))!=2 || option[0]!='-') { break; }
+        if (option[1]=='r' && !reverse) { reverse=true; }
+        else if (option[1]=='u' && !unique) { unique=true; }
+        else { break; }
+    }
+    if (argc>first+1) { uos_puts("Usage: sort [-r] [-u] [file|-]\n");return 2; }
     struct text_reader reader={.input=text_open_input(argc>first ? first : 0)};
     if (reader.input<0) { uos_puts("sort: cannot open input\n");return 2; }
     unsigned pages=(sizeof(struct sort_input)+APP_PAGE_BYTES-1)/APP_PAGE_BYTES;
     int64_t storage=uos_alloc_pages(pages);
     if (storage<=0) { uos_puts("sort: cannot allocate input buffer\n");return file_input_finish(reader.input,2); }
     struct sort_input *input=(void *)(uintptr_t)storage;
-    int result=sorted(&reader,input,reverse);
+    int result=sorted(&reader,input,reverse,unique);
     if (uos_free_pages(input)) { result=2; }
     return file_input_finish(reader.input,result);
 }

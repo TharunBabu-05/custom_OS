@@ -37,6 +37,11 @@ static void bounds(void)
     struct app_environment child=env;assert(app_env_set(&child,"PATH","child")==APP_ENV_OK && app_env_unset(&child,"HOME")==APP_ENV_OK);
     get(&env,"PATH","/boot");get(&env,"HOME","/home/user");app_env_init(&child);assert(child.count==3);
     get(&child,"PATH","/data/bin:/boot");
+    struct app_environment malformed=env;
+    memset(malformed.entries[0].name,'x',APP_ENV_NAME_BYTES);
+    assert(app_env_get(&malformed,"PATH",out,sizeof(out),&bytes)==APP_ENV_INVALID);
+    assert(app_env_set(&malformed,"PATH","/boot")==APP_ENV_INVALID);
+    assert(app_env_unset(&malformed,"PATH")==APP_ENV_INVALID);
     puts("PASS: environment defaults, printable/empty values, name/case/length boundaries, exact buffer bounds, full-table overwrite/reuse, zeroed removal, failed-operation preservation and private copies.");
 }
 static uint32_t state=0x6d293a71;

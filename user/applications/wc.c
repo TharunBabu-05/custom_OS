@@ -1,4 +1,4 @@
-#include "file_input.h"
+#include "text_io.h"
 #include <stdbool.h>
 
 static bool whitespace(unsigned char c)
@@ -16,10 +16,26 @@ int app_main(void)
 {
     int64_t argc=uos_argc();
     char path[256],output[63];
-    if (argc>2 || (argc==2 && uos_arg(1,path,sizeof(path))<=0)) {
-        uos_puts("Usage: wc [file|-]\n");return 2;
+    enum { LINES=1,WORDS=2,BYTES=4 };
+    unsigned selected=0;
+    bool have_path=false;
+    for (unsigned i=1;i<argc;++i) {
+        char arg[256];
+        if (uos_arg(i,arg,sizeof(arg))<=0 || have_path) { goto usage; }
+        if (arg[0]=='-' && arg[1]) {
+            for (unsigned j=1;arg[j];++j) {
+                unsigned flag=arg[j]=='l' ? LINES : arg[j]=='w' ? WORDS : arg[j]=='c' ? BYTES : 0;
+                if (!flag) { goto usage; }
+                selected|=flag;
+            }
+        } else {
+            size_t length=uos_length(arg);
+            for (size_t j=0;j<=length;++j) { path[j]=arg[j]; }
+            have_path=true;
+        }
     }
-    int64_t input=file_input_open(argc==2 ? path : 0);
+    if (!selected) { selected=LINES|WORDS|BYTES; }
+    int64_t input=file_input_open(have_path ? path : NULL);
     if (input<0) { uos_puts("wc: cannot open input\n");return 2; }
     unsigned char chunk[512];
     uint64_t lines=0,words=0,bytes=0;
@@ -40,8 +56,14 @@ int app_main(void)
         }
     }
     size_t at=0;
-    decimal(output,&at,lines);output[at++]=' ';
-    decimal(output,&at,words);output[at++]=' ';
-    decimal(output,&at,bytes);output[at++]='\n';
-    return file_input_finish(input,uos_write(output,at)==(int64_t)at ? 0 : 2);
+    const uint64_t values[]={lines,words,bytes};
+    for (unsigned i=0;i<3;++i) {
+        if (!(selected&(1u<<i))) { continue; }
+        if (at) { output[at++]=' '; }
+        decimal(output,&at,values[i]);
+    }
+    output[at++]='\n';
+    return file_input_finish(input,text_write(output,at) ? 0 : 2);
+usage:
+    uos_puts("Usage: wc [-lwc] [file|-]\n");return 2;
 }

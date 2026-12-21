@@ -1,8 +1,9 @@
 # Remaining operating-system work
 
-The [current 50-task roadmap](next-50-tasks-261-310.md) builds on the
-[OurOS 1.0 preview roadmap](next-50-tasks-211-260.md) with ten new batches
-and acceptance criteria for reliability, hardware, applications and release qualification.
+The [431-440 shell and filesystem tools roadmap](next-10-tasks-431-440.md)
+builds on the [371-430 implementation roadmap](next-60-tasks-371-430.md).
+Earlier batches remain documented in the [261-310 roadmap](next-50-tasks-261-310.md)
+and [OurOS 1.0 preview roadmap](next-50-tasks-211-260.md).
 
 The [implementation batches](implementation-batches.md) track upcoming work in
 five-feature batches with verification gates.

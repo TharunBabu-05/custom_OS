@@ -20,7 +20,7 @@ static const char *basename(const char *path,size_t bytes)
     return start==bytes ? path : path+start;
 }
 
-enum dir_walk_result dir_walk(char path[DIR_WALK_PATH_BYTES],dir_walk_visit visit,void *context)
+static enum dir_walk_result walk(char path[DIR_WALK_PATH_BYTES],dir_walk_visit visit,void *context)
 {
     struct uos_entry entry;
     if (uos_stat(path,&entry)) { return DIR_WALK_MISSING; }
@@ -36,7 +36,6 @@ enum dir_walk_result dir_walk(char path[DIR_WALK_PATH_BYTES],dir_walk_visit visi
         struct directory_frame *frame=&frames[depth];
         bytes=frame->length;
         path[bytes]=0;
-        if (frame->next==DIRECTORY_LIMIT) { return DIR_WALK_LIMIT; }
         int64_t result=uos_readdir(path,frame->next++,&entry);
         if (result<0) { return DIR_WALK_READ; }
         if (!result) {
@@ -44,7 +43,7 @@ enum dir_walk_result dir_walk(char path[DIR_WALK_PATH_BYTES],dir_walk_visit visi
             --depth;
             continue;
         }
-        if (seen++==ENTRY_LIMIT) { return DIR_WALK_LIMIT; }
+        if (frame->next>DIRECTORY_LIMIT || seen++==ENTRY_LIMIT) { return DIR_WALK_LIMIT; }
         if (entry.type!=UOS_FILE && entry.type!=UOS_DIRECTORY) { return DIR_WALK_READ; }
         size_t n=0;
         while (n<sizeof(entry.name) && entry.name[n] && entry.name[n]!='/') { ++n; }
@@ -60,4 +59,17 @@ enum dir_walk_result dir_walk(char path[DIR_WALK_PATH_BYTES],dir_walk_visit visi
             frames[++depth]=(struct directory_frame){(uint16_t)(bytes+n),0};
         }
     }
+}
+
+enum dir_walk_result dir_walk(char path[DIR_WALK_PATH_BYTES],dir_walk_visit visit,void *context)
+{
+    if (!path || !visit) { return DIR_WALK_READ; }
+    char scratch[DIR_WALK_PATH_BYTES];
+    size_t length=0;
+    while (length<sizeof(scratch) && path[length]) {
+        scratch[length]=path[length];++length;
+    }
+    if (!length || length==sizeof(scratch)) { return DIR_WALK_LIMIT; }
+    scratch[length]=0;
+    return walk(scratch,visit,context);
 }

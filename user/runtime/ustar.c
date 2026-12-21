@@ -34,7 +34,7 @@ static bool path_valid(const char *path,size_t bytes)
                 (path[start]=='.' && (n==1 || (n==2 && path[start+1]=='.')))) { return false; }
             start=i+1;
         } else if (!((c>='A' && c<='Z') || (c>='a' && c<='z') ||
-                     (c>='0' && c<='9') || c=='.' || c=='_' || c=='-')) { return false; }
+                     (c>='0' && c<='9') || c=='.' || c=='_' || c=='-' || c==' ')) { return false; }
     }
     return true;
 }
@@ -76,6 +76,7 @@ static uint32_t checksum(const unsigned char *header)
 
 bool ustar_make_header(unsigned char header[USTAR_BLOCK],const char *path,uint32_t bytes,bool directory)
 {
+    if (!header || !path) { return false; }
     size_t length=bounded_length((const unsigned char *)path,USTAR_PATH);
     if (!path_valid(path,length) || bytes>USTAR_LIMIT || (directory && bytes)) { return false; }
     size_t prefix=0,name=0;
@@ -144,8 +145,9 @@ static bool conflicting_path(const struct ustar_member *a,const struct ustar_mem
 
 bool ustar_scan(const unsigned char *archive,size_t bytes,struct ustar_index *index)
 {
+    if (!index) { return false; }
     index->count=0;
-    if (bytes<2*USTAR_BLOCK || bytes>USTAR_LIMIT || bytes%USTAR_BLOCK) { return false; }
+    if (!archive || bytes<2*USTAR_BLOCK || bytes>USTAR_LIMIT || bytes%USTAR_BLOCK) { return false; }
     struct ustar_index found={0};
     for (size_t at=0;at+2*USTAR_BLOCK<=bytes;) {
         const unsigned char *header=archive+at;
