@@ -79,6 +79,14 @@ static void adversarial(const char *name)
     }
     seed();assert(netprobe_dns_start(&s,name,entropy,0)==BLOCK_OK);s.dns.issued=true;memcpy(p,response,sn);p[40]=p[41]=0;receive(p,sn);assert(s.dns.seen); /* IPv4 UDP checksum zero is permitted. */
     unsigned char reject[32];memset(reject,255,sizeof(reject));d=(struct dns_query){0};assert(dns_begin(&d,name,reject)==BLOCK_ARGUMENT);reject[2]=0;reject[3]=1;assert(dns_begin(&d,name,reject)==BLOCK_OK && d.id==65535 && d.port==1025);
+    /* A CNAME must not coexist with an A RR, even if the address is unusable. */
+    memcpy(p,query,qn);p[2]=0x81;p[3]=0x80;p[7]=2;
+    static const unsigned char mixed[]={
+        0xc0,12,0,1,0,1,0,0,0,60,0,4,127,0,0,1,
+        0xc0,12,0,5,0,1,0,0,0,60,0,3,1,'x',0};
+    memcpy(p+qn,mixed,sizeof(mixed));
+    d=(struct dns_query){0};assert(dns_begin(&d,name,entropy)==BLOCK_OK);d.issued=true;
+    dns_receive(&d,p,qn+sizeof(mixed));assert(!d.seen && d.malformed==1);
 }
 int main(int argc,char **argv)
 {
@@ -109,7 +117,7 @@ int main(int argc,char **argv)
             for (unsigned fail=1;fail<=calls;++fail) { seed();m.fail_at=fail;assert(netprobe_dns_start(&s,v[1],entropy,0)==BLOCK_OK && run()!=BLOCK_OK && s.dns.status!=DNS_SUCCESS);netprobe_close(&s); }
         }
         ++rows;
-    }fclose(file);assert(rows==13);
+    }fclose(file);assert(rows==15);
     char out[DNS_NAME_MAX+1];memset(out,0xa5,sizeof(out));const char *bad[]={"",".","-a.com","a-.com","a..com","a b.com","a/com","a.com.."};for (unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);++i) { assert(!dns_name_normalize(bad[i],out) && (unsigned char)out[0]==0xa5); }
     assert(dns_name_normalize("WWW.Example.Com.",out) && !strcmp(out,"www.example.com"));
     seed();
@@ -131,5 +139,5 @@ int main(int argc,char **argv)
     assert(dns_cache_scope_update(&identities[1],&scopes[1],10,0xc0000201,53)==3);
     assert(!dns_cache_get(&scopes[1],1,"example.com",102,&cached));
     seed();s.lease.have_dns=false;assert(netprobe_dns_start(&s,"example.com",entropy,0)==BLOCK_UNSUPPORTED && !s.dns.attempted);s.lease.have_dns=true;s.lease.dns[3]=20;assert(netprobe_dns_start(&s,"example.com",entropy,0)==BLOCK_UNSUPPORTED && !s.dns.attempted);
-    puts("PASS: 13 independent exact DNS/UDP/IPv4 fixtures; A/multiple A/compressed ordered-unordered CNAMEs, hop limit/loops/forward pointers, NXDOMAIN/NODATA/SERVFAIL/truncation/additional isolation, maximum name, matched question/transaction/endpoints/checksums, unbiased random port selection, bounded retries, failed writes/credit wait/lease expiry, every truncation and 12000 guard-page mutations; no I/O in RX");return 0;
+    puts("PASS: 15 independent exact DNS/UDP/IPv4 fixtures; A/multiple A/compressed ordered-unordered CNAMEs, minimum RRset TTL, SOA-backed NODATA, hop limit/loops/forward pointers, NXDOMAIN/NODATA/SERVFAIL/truncation/additional isolation, maximum name, matched question/transaction/endpoints/checksums, unbiased random port selection, bounded retries, failed writes/credit wait/lease expiry, every truncation and 12000 guard-page mutations; no I/O in RX");return 0;
 }

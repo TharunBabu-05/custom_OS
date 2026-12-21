@@ -119,22 +119,25 @@ static void receive(struct dns_query *s,const void *buffer,size_t n,size_t limit
     if (!(flags&15)) {
         for (unsigned i=0;i<=DNS_NAME_MAX;++i) { current[i]=s->name[i];if (!current[i]) { break; } }
         for (unsigned hop=0;hop<=8;++hop) {
-            bool have_a=false,have_cname=false;unsigned cname_index=0;uint32_t a_ttl=0,c_ttl=0;
+            bool have_a=false,have_address=false,have_cname=false;unsigned cname_index=0;uint32_t a_ttl=UINT32_MAX,c_ttl=UINT32_MAX;
             for (unsigned i=0;i<answers;++i) {
                 if (rr[i].cls!=1 || !name_at(p,n,rr[i].owner,owner,&used) || !equal(owner,current)) { continue; }
+                if (rr[i].type==DNS_A || rr[i].type==DNS_AAAA) { have_address=true; }
                 if (rr[i].type==type_wanted) {
+                    if (rr[i].ttl<a_ttl) { a_ttl=rr[i].ttl; }
                     const unsigned char *v=p+rr[i].data;
                     const unsigned char zero[16]={0};
                     bool usable=type_wanted==DNS_A ? v[0] && v[0]!=127 && v[0]<224 :
                         v[0]!=255 && !net_equal(v,zero,12);
-                    if (usable && !have_a) { memcpy(address,v,rr[i].bytes);a_ttl=rr[i].ttl;have_a=true; }
+                    if (usable && !have_a) { memcpy(address,v,rr[i].bytes);have_a=true; }
                 }else if (rr[i].type==5) {
                     char alias[DNS_NAME_MAX+1];if (!name_at(p,n,rr[i].data,alias,&used)) { goto malformed; }
                     if (have_cname && !equal(alias,next)) { goto malformed; }
-                    for (unsigned j=0;j<=DNS_NAME_MAX;++j) { next[j]=alias[j];if (!alias[j]) { break; } }have_cname=true;cname_index=i;c_ttl=rr[i].ttl;
+                    for (unsigned j=0;j<=DNS_NAME_MAX;++j) { next[j]=alias[j];if (!alias[j]) { break; } }
+                    have_cname=true;cname_index=i;if (rr[i].ttl<c_ttl) { c_ttl=rr[i].ttl; }
                 }
             }
-            if (have_a && have_cname) { goto malformed; }
+            if (have_address && have_cname) { goto malformed; }
             if (have_a) { if (a_ttl<ttl) { ttl=a_ttl; }result=DNS_SUCCESS;break; }
             if (!have_cname) { break; }
             if (visited&(1u<<cname_index)) { goto malformed; }visited|=1u<<cname_index;
@@ -142,7 +145,8 @@ static void receive(struct dns_query *s,const void *buffer,size_t n,size_t limit
             for (unsigned j=0;j<=DNS_NAME_MAX;++j) { current[j]=next[j];if (!next[j]) { break; } }
         }
     }
-    s->observed_status=result;s->rcode=flags&15;s->cnames=cnames;s->ttl=result==DNS_SUCCESS ? ttl : result==DNS_NXDOMAIN && !answers ? negative_ttl : 0;
+    s->observed_status=result;s->rcode=flags&15;s->cnames=cnames;
+    s->ttl=result==DNS_SUCCESS ? ttl : (result==DNS_NXDOMAIN || result==DNS_NODATA) && !answers ? negative_ttl : 0;
     memset(s->address,0,sizeof(s->address));
     if (result==DNS_SUCCESS) { memcpy(s->address,address,sizeof(address)); }
     s->seen=true;return;
@@ -174,15 +178,25 @@ uint64_t dns_cache_scope_update(struct dns_cache_scope *scope,struct dns_cache *
 }
 
 bool dns_cache_get(const struct dns_cache *cache,uint64_t scope,const char *input,uint64_t now,struct dns_query *out)
+{ return dns_cache_get_type(cache,scope,input,DNS_A,now,out); }
+
+static uint64_t remaining(const struct dns_cache_entry *e,uint64_t now)
+{
+    uint64_t elapsed=now-e->stored;
+    return elapsed<e->lifetime ? e->lifetime-elapsed : 0;
+}
+
+bool dns_cache_get_type(const struct dns_cache *cache,uint64_t scope,const char *input,unsigned type,uint64_t now,struct dns_query *out)
 {
     char name[DNS_NAME_MAX+1];
-    if (!dns_name_normalize(input,name)) { return false; }
+    if ((type!=DNS_A && type!=DNS_AAAA) || !dns_name_normalize(input,name)) { return false; }
     for (unsigned i=0;i<DNS_CACHE_LIMIT;++i) {
         const struct dns_cache_entry *e=&cache->entries[i];
-        if (e->expires<=now || e->scope!=scope || !equal(e->name,name)) { continue; }
+        uint64_t left=remaining(e,now);
+        if (!left || e->scope!=scope || (e->type!=type && e->status!=DNS_NXDOMAIN) || !equal(e->name,name)) { continue; }
         *out=(struct dns_query){.status=e->status,.rcode=e->status==DNS_NXDOMAIN ? 3u : 0u,
-            .type=DNS_A,.ttl=(uint32_t)((e->expires-now)/1000)};
-        memcpy(out->name,e->name,sizeof(out->name));memcpy(out->address,e->address,4);
+            .type=type,.ttl=(uint32_t)(left/1000)};
+        memcpy(out->name,e->name,sizeof(out->name));memcpy(out->address,e->address,sizeof(out->address));
         return true;
     }
     return false;
@@ -190,14 +204,20 @@ bool dns_cache_get(const struct dns_cache *cache,uint64_t scope,const char *inpu
 
 void dns_cache_put(struct dns_cache *cache,uint64_t scope,const struct dns_query *result,uint64_t now)
 {
-    if ((result->status!=DNS_SUCCESS && result->status!=DNS_NXDOMAIN) || !result->ttl || result->type==DNS_AAAA) { return; }
+    if (result->status!=DNS_SUCCESS && result->status!=DNS_NXDOMAIN && result->status!=DNS_NODATA) { return; }
+    unsigned type=result->type ? result->type : DNS_A;
+    char name[DNS_NAME_MAX+1];
+    if ((type!=DNS_A && type!=DNS_AAAA) || !dns_name_normalize(result->name,name)) { return; }
     struct dns_cache_entry *slot=&cache->entries[0];
     for (unsigned i=0;i<DNS_CACHE_LIMIT;++i) {
         struct dns_cache_entry *e=&cache->entries[i];
-        if (e->expires && e->scope==scope && equal(e->name,result->name)) { slot=e;break; }
-        if (e->expires<slot->expires) { slot=e; }
+        if (e->lifetime && e->scope==scope && equal(e->name,name) &&
+            (type==e->type || e->status==DNS_NXDOMAIN || result->status==DNS_NXDOMAIN)) { *e=(struct dns_cache_entry){0}; }
+        if (remaining(e,now)<remaining(slot,now)) { slot=e; }
     }
+    if (!result->ttl) { return; }
     uint64_t lifetime=(uint64_t)result->ttl*1000;
-    *slot=(struct dns_cache_entry){.scope=scope,.status=result->status,.expires=now>UINT64_MAX-lifetime ? UINT64_MAX : now+lifetime};
-    memcpy(slot->name,result->name,sizeof(slot->name));memcpy(slot->address,result->address,4);
+    *slot=(struct dns_cache_entry){.scope=scope,.status=result->status,.stored=now,.lifetime=lifetime,.type=type};
+    for (unsigned i=0;i<=DNS_NAME_MAX;++i) { slot->name[i]=name[i];if (!name[i]) { break; } }
+    if (result->status==DNS_SUCCESS) { memcpy(slot->address,result->address,type==DNS_A ? 4 : 16); }
 }

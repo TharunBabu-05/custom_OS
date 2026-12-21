@@ -87,9 +87,32 @@ static void cache_tests(void)
     assert(!dns_cache_get(&cache,6,"fixture.test",1000,&lookup));
     assert(dns_cache_get(&cache,5,"fixture.test",5999,&lookup) && !lookup.ttl);
     assert(!dns_cache_get(&cache,5,"fixture.test",6000,&lookup));
+    answer.ttl=5;
+    uint64_t start=UINT64_MAX-1000;
+    dns_cache_put(&cache,5,&answer,start);
+    assert(dns_cache_get(&cache,5,"fixture.test",start+2000,&lookup) && lookup.ttl==3);
+    assert(!dns_cache_get(&cache,5,"fixture.test",start+5000,&lookup));
+    dns_cache_put(&cache,5,&answer,100);
+    struct dns_query six={.status=DNS_SUCCESS,.type=DNS_AAAA,.ttl=10,.name="FIXTURE.TEST.",.address={0x20,1,0xd,0xb8,[15]=9}};
+    dns_cache_put(&cache,5,&six,100);
+    assert(dns_cache_get(&cache,5,"fixture.test",101,&lookup) && lookup.type==DNS_A && lookup.address[3]==9);
+    assert(dns_cache_get_type(&cache,5,"fixture.test",DNS_AAAA,101,&lookup) && !memcmp(lookup.address,six.address,16));
+    six.status=DNS_NODATA;six.ttl=2;
+    dns_cache_put(&cache,5,&six,102);
+    assert(dns_cache_get_type(&cache,5,"fixture.test",DNS_AAAA,103,&lookup) && lookup.status==DNS_NODATA);
+    assert(dns_cache_get(&cache,5,"fixture.test",103,&lookup) && lookup.status==DNS_SUCCESS);
+    six.status=DNS_NXDOMAIN;
+    dns_cache_put(&cache,5,&six,104);
+    assert(dns_cache_get(&cache,5,"fixture.test",105,&lookup) && lookup.status==DNS_NXDOMAIN && lookup.rcode==3);
+    assert(dns_cache_get_type(&cache,5,"fixture.test",DNS_AAAA,105,&lookup) && lookup.status==DNS_NXDOMAIN);
     answer.ttl=0;
-    dns_cache_put(&cache,5,&answer,6000);
-    assert(!dns_cache_get(&cache,5,"fixture.test",6000,&lookup));
+    dns_cache_put(&cache,5,&answer,106);
+    assert(!dns_cache_get(&cache,5,"fixture.test",106,&lookup));
+    assert(!dns_cache_get_type(&cache,5,"fixture.test",DNS_AAAA,106,&lookup));
+    answer.ttl=10;dns_cache_put(&cache,5,&answer,107);
+    answer.ttl=0;
+    dns_cache_put(&cache,5,&answer,108);
+    assert(!dns_cache_get(&cache,5,"fixture.test",108,&lookup));
 }
 
 static void firewall_tests(void)

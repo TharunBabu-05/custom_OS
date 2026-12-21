@@ -177,12 +177,16 @@ def resolver(address):
                     continue
                 name = packet[12:].split(b"\0",1)[0]
                 requests[name] = requests.get(name,0)+1
-                negative = b"missing" in name
-                header = struct.pack("!HHHHH",0x8183 if negative else 0x8180,1,
+                kind = struct.unpack("!H",packet[-4:-2])[0]
+                missing = b"missing" in name
+                negative = missing or (b"v4only" in name and kind==28)
+                header = struct.pack("!HHHHH",0x8183 if missing else 0x8180,1,
                                      int(not negative),int(negative),0)
                 if negative:
                     soa = b"\xc0\x0c\xc0\x0c"+struct.pack("!IIIII",1,60,60,60,2)
                     answer = b"\x04test\x00"+struct.pack("!HHIH",6,1,10,len(soa))+soa
+                elif kind==28:
+                    answer = b"\xc0\x0c"+struct.pack("!HHIH",28,1,8,16)+socket.inet_pton(socket.AF_INET6,f"2001:db8::{address:x}")
                 else:
                     answer = b"\xc0\x0c"+struct.pack("!HHIHBBBB",1,1,8,4,192,0,2,address)
                 server.sendto(packet[:2]+header+packet[12:]+answer,sender)
@@ -197,8 +201,8 @@ def resolver(address):
 
 
 def check_dns(guest, first, second):
-    def query(name, interface, outcome, sent):
-        guest.check(f"qnet dns {name}", "DNS queued")
+    def query(name, interface, outcome, sent, kind=4):
+        guest.check(f"qnet {'dns6' if kind==6 else 'dns'} {name}", "DNS queued")
         deadline=time.monotonic()+10
         while time.monotonic()<deadline:
             row=guest.check("qnet dnsinfo", "DNS interface=")
@@ -225,6 +229,16 @@ def check_dns(guest, first, second):
     guest.check("qnet primary on","primary restored")
     query("live.test","primary","address=192.0.2.11",1)
     assert sum(first[1].values())==2 and sum(second[1].values())==4, (first,second)
+    query("live.test","primary","address=2001:0db8:0000:0000:0000:0000:0000:000b",1,6)
+    query("live.test","primary","address=2001:0db8:0000:0000:0000:0000:0000:000b",0,6)
+    query("live.test","primary","address=192.0.2.11",0)
+    query("v4only.test","primary","no usable address",1,6)
+    query("v4only.test","primary","no usable address",0,6)
+    query("v4only.test","primary","address=192.0.2.11",1)
+    query("missing.test","primary","NXDOMAIN",1,6)
+    query("missing.test","primary","NXDOMAIN",0)
+    assert sum(first[1].values())==6, first
+    print("PASS: independent A and AAAA cache hits, type-specific NODATA and shared NXDOMAIN across query types.")
 
 
 def trace_policy(guest, listener, port):

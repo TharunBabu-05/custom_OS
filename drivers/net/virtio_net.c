@@ -478,7 +478,7 @@ static void service_dns(uint64_t now)
     if (result==(int64_t)length) { dns.issued=dns.written=true;++dns.sent;dns_retry=now+2200; }
     else if (result!=UOS_EAGAIN && result!=UOS_ETIMEDOUT && result!=UOS_EHOSTUNREACH) { finish_dns(DNS_CANCELLED); }
 }
-static bool start_dns(const char *text)
+static bool start_dns(const char *text,unsigned type)
 {
     if (!ready || dns_socket || dns_tcp) { return false; }
     struct app_args args;
@@ -506,10 +506,10 @@ static bool start_dns(const char *text)
     dns_route_generation=tcp_route_generation(dns_interface);
     dns_scope=dns_cache_scope_update(&resolver[dns_interface],&dns_cache[dns_interface],
                                      dns_route_generation,net_be32(peer.ipv4),(uint16_t)port);
-    if (dns_cache_get(&dns_cache[dns_interface],dns_scope,args.bytes,milliseconds(NULL),&dns)) { return true; }
+    if (dns_cache_get_type(&dns_cache[dns_interface],dns_scope,args.bytes,type,milliseconds(NULL),&dns)) { return true; }
     unsigned char entropy[32];
     struct dns_query next={0};
-    bool ok=virtio_rng_read(entropy,sizeof(entropy))==BLOCK_OK && dns_begin(&next,args.bytes,entropy)==BLOCK_OK;
+    bool ok=virtio_rng_read(entropy,sizeof(entropy))==BLOCK_OK && dns_begin_type(&next,args.bytes,entropy,type)==BLOCK_OK;
     crypto_wipe(entropy,sizeof(entropy));
     if (!ok) { return false; }
     peer.local_port=(uint16_t)next.port;
@@ -787,11 +787,15 @@ bool qemu_network_command(const char *line)
         console_write(" status=");console_write(dns_status_text(dns.status));
         console_write(" sent=");console_u64(dns.sent);
         console_write(" ttl=");console_u64(dns.ttl);
-        if (dns.status==DNS_SUCCESS) { console_write(" address=");print_ip(dns.address); }
+        if (dns.status==DNS_SUCCESS) {
+            console_write(" address=");if (dns.type==DNS_AAAA) { print_ip6(dns.address); }else { print_ip(dns.address); }
+        }
         console_write("\n");
+    } else if (command(line,"qnet dns6") && line[9]==' ') {
+        console_write(start_dns(line+10,DNS_AAAA) ? "virtio-net DNS queued.\n" : "virtio-net DNS unavailable.\n");
     } else if (command(line,"qnet dns") && line[8]==' ') {
         if (ready && mdns_lookup(&mdns,line+9,milliseconds(NULL))) { console_write("mDNS query queued. Use qnet mdns.\n"); }
-        else { console_write(start_dns(line+9) ? "virtio-net DNS queued.\n" : "virtio-net DNS unavailable.\n"); }
+        else { console_write(start_dns(line+9,DNS_A) ? "virtio-net DNS queued.\n" : "virtio-net DNS unavailable.\n"); }
     } else if (command(line,"qnet mdns host") && line[14]==' ') {
         struct app_args args;const char *name=0,*port=0;unsigned number=0;
         if (app_args_parse(line+15,&args) && args.count==2) {
@@ -851,7 +855,7 @@ bool qemu_network_command(const char *line)
         console_write(" tcp_handles=");console_u64(tcp_open_count());
         console_write(" udp_handles=");console_u64(udp_open_count());
         console_write(" dns=");console_write(dns_status_text(dns.status));
-        console_write(" answer=");print_ip(dns.address);
+        console_write(" answer=");if (dns.type==DNS_AAAA) { print_ip6(dns.address); }else { print_ip(dns.address); }
         console_write(" dns_sent=");console_u64(dns.sent);console_write(" ttl=");console_u64(dns.ttl);console_write("\n");
         if (ready) {
             console_write("IPv6 link-local=");print_ip6(ipv6.local.bytes);
@@ -864,7 +868,7 @@ bool qemu_network_command(const char *line)
         }
     } else {
         console_write("Usage: qnet up|static ADDRESS|down|ping ADDRESS|dns NAME [SERVER [PORT]]|mdns|radvd PREFIX|dhcp6\n");
-        console_write("qnet ipv6 prefer slaac|dhcp\n");
+        console_write("qnet dns6 NAME [SERVER [PORT]] | qnet ipv6 prefer slaac|dhcp\n");
         console_write("Static QEMU failover: qnet backup ADDRESS GATEWAY | qnet primary on/off | qnet route ADDRESS\n");
     }
     return true;

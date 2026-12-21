@@ -18,11 +18,12 @@ struct dns_query {
 };
 enum { DNS_CACHE_LIMIT=4 };
 struct dns_cache_entry {
-    uint64_t expires;
+    uint64_t stored,lifetime;
     uint64_t scope;
     char name[DNS_NAME_MAX+1];
-    unsigned char address[4];
+    unsigned char address[16];
     enum dns_status status;
+    unsigned type;
 };
 struct dns_cache { struct dns_cache_entry entries[DNS_CACHE_LIMIT]; };
 struct dns_cache_scope {
@@ -35,6 +36,7 @@ struct dns_cache_scope {
 uint64_t dns_cache_scope_update(struct dns_cache_scope *,struct dns_cache *,
                                 uint64_t lease_origin,uint32_t server,uint16_t port);
 bool dns_cache_get(const struct dns_cache *,uint64_t scope,const char *,uint64_t now,struct dns_query *);
+bool dns_cache_get_type(const struct dns_cache *,uint64_t scope,const char *,unsigned type,uint64_t now,struct dns_query *);
 void dns_cache_put(struct dns_cache *,uint64_t scope,const struct dns_query *,uint64_t now);
 bool dns_name_normalize(const char *,char out[DNS_NAME_MAX+1]);
 enum block_result dns_begin(struct dns_query *,const char *,const unsigned char entropy[32]);

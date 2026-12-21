@@ -242,10 +242,45 @@ contain a firewall executable that predates the `secondary` interface option.
 - Documentation, syscall ABI, CI fixture and wired DHCP evidence checks passed.
   Hosted CI and physical Pi 5 Ethernet and Wi-Fi checks remain pending.
 
+## 406–410 · Dual-stack DNS and resolver continuity
+
+| ID | Task | Acceptance |
+| --- | --- | --- |
+| 406 | Preserve the shortest DNS resource-record lifetime. | Use the minimum TTL across an address RRset and duplicate CNAME records. Reject an address and CNAME at the same owner, even when the address is unusable. |
+| 407 | Cache direct negative answers with an SOA lifetime. | Cache empty-answer NXDOMAIN and NODATA responses with a matching authority SOA, bounded to 300 seconds. |
+| 408 | Extend the per-interface resolver cache to IPv6 answers. | Store full AAAA addresses, distinguish A from AAAA and share direct NXDOMAIN across both query types. Preserve resolver and route-generation isolation. |
+| 409 | Harden cache replacement and time accounting. | Expire entries using elapsed milliseconds across wraparound. Replace contradictory cached answers and invalidate stale entries on a zero-TTL response. |
+| 410 | Expose and verify AAAA resolution on VirtIO networking. | Add `qnet dns6 NAME [SERVER [PORT]]`, report full IPv6 answers, and exercise separate A/AAAA cache hits and negative results through an independent resolver. |
+
+The DNS monitor queries AAAA over the existing IPv4 resolver transport, with
+the existing TCP fallback for UDP truncation. The resolver uses the bounded
+cache and current route selection. Physical wireless and firmware PXE remain
+pending. DNS lifetime and negative-answer handling follow [RFC 2181](https://www.rfc-editor.org/rfc/rfc2181.html#section-5.2)
+and [RFC 2308](https://www.rfc-editor.org/rfc/rfc2308.html#section-5).
+
+### Verification commands
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-dns.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-net-protocols.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Target handoff-test -KeepBuildFiles
+python scripts/test-qemu-uplink.py build/ci-fixture/work.img --output build/tasks406-uplink
+```
+
+### Local verification
+
+- GCC and Clang ASan/UBSan DNS and network protocol suites passed, including
+  15 independent wire-vector sets and 12,000 guarded DNS mutations.
+- QEMU passed independent A and AAAA resolution and cache reuse, type-specific
+  NODATA, shared NXDOMAIN, resolver isolation across uplink failover, IPv6
+  path-MTU handling and socket cleanup. Reference-server query counts matched.
+- The AArch64 QEMU and Pi 5 header-UART kernels and the DOH application built
+  successfully. The documentation evidence, syscall ABI and CI fixture checks
+  passed. Hosted CI and physical networking verification remain pending.
+
 ## Subsequent phases
 
 | Range | Focus |
 | --- | --- |
-| 406–410 | Networking, wireless and network boot |
 | 411–420 | Desktop, graphics and application ecosystem |
 | 421–430 | Security, installation, recovery and release qualification |
