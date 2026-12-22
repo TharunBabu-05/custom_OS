@@ -46,6 +46,10 @@ unsigned proc_cancel_group_io(struct resource_group *group)
 void proc_poll_close(struct process *p)
 {
     proc_ring_drop(p);
+    if (p->poll_items) {
+        (void)kfree(p->poll_items);
+        p->poll_items=NULL;
+    }
     struct poll_table *table=p->poll_table;
     if (!table) { return; }
     struct poll_table **link=&proc_poll_tables;
@@ -492,10 +496,11 @@ done:
 void proc_poll_refresh(struct process *p,uint64_t now,bool expired)
 {
     if (p->ring_minimum) {
+        const struct process *space=proc_address_space(p);
         int64_t cancel=(p->io_cancelled || proc_ready_signals(p)) ? UOS_EINTR : expired ? UOS_ETIMEDOUT : 0;
         unsigned uid,gid;
         fs_get_identity(&uid,&gid);
-        vfs_identity(p->uid,p->gid);
+        vfs_identity(space->uid,space->gid);
         bool complete=false;
         int64_t result=ring_submit(p,p->wait_address,p->ring_minimum,&complete,&p->ring_pending->ring,cancel);
         vfs_identity(uid,gid);
@@ -1250,9 +1255,10 @@ static int64_t stream_fd_transfer(struct process *p,struct numbered_fd fd,uint64
         return result;
     }
     unsigned char buffer[512];
-    uint64_t owner,token=proc_descriptor_file(p,fd,&owner);
+    struct process *space=proc_address_space(p);
+    uint64_t owner,token=proc_descriptor_file(space,fd,&owner);
     if (token) {
-        if (!reading && !(p->permissions&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
+        if (!reading && !(space->permissions&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
         if (!reading) { proc_user_copy(p,address,buffer,(size_t)bytes,false); }
         size_t count;
         enum fs_result r=reading ? kfile_read(owner,token,buffer,(size_t)bytes,&count) :
@@ -1355,7 +1361,8 @@ int64_t proc_descriptor_transfer(struct process *p,uint64_t slot,uint64_t addres
                                    bool reading,bool legacy)
 {
     if (slot>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
-    struct numbered_fd fd=p->numbered[slot];
+    const struct process *space=proc_address_space(p);
+    struct numbered_fd fd=space->numbered[slot];
     size_t limit=fd.kind==FD_WATCH ? sizeof(struct uos_fs_event) : sizeof(p->pipe_buffer);
     if (bytes>limit) { return UOS_ERROR; }
     if (!proc_user_range(p,address,(size_t)bytes,reading)) { return UOS_EFAULT; }
@@ -1414,14 +1421,15 @@ static int64_t sendfile_read(void *context,void *output,size_t capacity)
 
 int64_t proc_sendfile_call(struct process *p,uint64_t socket,uint64_t file,uint64_t offset,uint64_t bytes)
 {
-    const uint8_t *rules=proc_address_space(p)->syscall_filter.rule;
-    if (!(p->permissions&UOS_ALLOW_NETWORK) || rules[UOS_SYS_PREAD] ||
+    struct process *space=proc_address_space(p);
+    const uint8_t *rules=space->syscall_filter.rule;
+    if (!(space->permissions&UOS_ALLOW_NETWORK) || rules[UOS_SYS_PREAD] ||
         rules[UOS_SYS_READ] || rules[UOS_SYS_NUMBERED_FD]) { return UOS_EACCES; }
     if (socket>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
-    struct numbered_fd fd=p->numbered[socket];
-    if (fd.kind!=FD_TCP || (fd.flags&NUMBERED_NO_WRITE) || !kfile_regular(p->owner,file)) { return UOS_EBADF; }
-    struct sendfile_input input={p->owner,file,offset};
-    return tcp_write_from(proc_fd_owner(p,fd),fd.token,(size_t)bytes,sendfile_read,&input);
+    struct numbered_fd fd=space->numbered[socket];
+    if (fd.kind!=FD_TCP || (fd.flags&NUMBERED_NO_WRITE) || !kfile_regular(space->owner,file)) { return UOS_EBADF; }
+    struct sendfile_input input={space->owner,file,offset};
+    return tcp_write_from(proc_fd_owner(space,fd),fd.token,(size_t)bytes,sendfile_read,&input);
 }
 
 static int64_t splice_tcp_read(void *context,void *buffer,size_t bytes)
@@ -1439,7 +1447,7 @@ static int64_t splice_tcp_fill(void *context,void *buffer,size_t bytes)
 static int64_t ring_splice(struct process *p,const struct uos_io_submission *op)
 {
     if (op->handle>=UOS_NUMBERED_FD_MAX || op->file>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
-    const struct process *space=proc_address_space(p);
+    struct process *space=proc_address_space(p);
     struct numbered_fd in=space->numbered[op->handle],out=space->numbered[op->file];
     bool from_pipe=(in.flags&NUMBERED_PIPE)!=0,to_pipe=(out.flags&NUMBERED_PIPE)!=0;
     if (from_pipe==to_pipe || (in.flags&NUMBERED_NO_READ) || (out.flags&NUMBERED_NO_WRITE)) {
@@ -1449,16 +1457,16 @@ static int64_t ring_splice(struct process *p,const struct uos_io_submission *op)
     bool tcp=other.kind==FD_TCP;
     uint64_t owner=0,handle=0;
     if (tcp) {
-        if (!(p->permissions&UOS_ALLOW_NETWORK) || op->offset) { return UOS_EACCES; }
-        owner=proc_fd_owner(p,other);handle=other.token;
+        if (!(space->permissions&UOS_ALLOW_NETWORK) || op->offset) { return UOS_EACCES; }
+        owner=proc_fd_owner(space,other);handle=other.token;
     } else {
-        if (other.kind!=FD_FILE || !(handle=proc_descriptor_file(p,other,&owner)) || !kfile_regular(owner,handle)) {
+        if (other.kind!=FD_FILE || !(handle=proc_descriptor_file(space,other,&owner)) || !kfile_regular(owner,handle)) {
             return UOS_EBADF;
         }
-        if (from_pipe && (!(p->permissions&UOS_ALLOW_FILE_WRITE) || p->syscall_filter.rule[UOS_SYS_PWRITE])) {
+        if (from_pipe && (!(space->permissions&UOS_ALLOW_FILE_WRITE) || space->syscall_filter.rule[UOS_SYS_PWRITE])) {
             return UOS_EACCES;
         }
-        if (!from_pipe && p->syscall_filter.rule[UOS_SYS_PREAD]) { return UOS_EACCES; }
+        if (!from_pipe && space->syscall_filter.rule[UOS_SYS_PREAD]) { return UOS_EACCES; }
     }
     size_t bytes=op->bytes<UOS_TCP_MAX_BYTES ? op->bytes : UOS_TCP_MAX_BYTES;
     if (!bytes) { return 0; }
@@ -1510,13 +1518,13 @@ static int64_t ring_operation(struct process *p,const struct uos_io_submission *
         if (fd.kind==FD_LOCAL) { return local_fd_transfer(p,fd,op->address,op->bytes,reading,false); }
         return socket_fd_transfer(p,fd,op->address,op->bytes,reading,false);
     }
-    if (!reading && !(p->permissions&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
-    if (!kfile_regular(p->owner,op->handle)) { return UOS_EBADF; }
+    if (!reading && !(space->permissions&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
+    if (!kfile_regular(space->owner,op->handle)) { return UOS_EBADF; }
     unsigned char buffer[512];
     size_t count;
     if (!reading) { proc_user_copy(p,op->address,buffer,op->bytes,false); }
-    enum fs_result result=reading ? kfile_pread(p->owner,op->handle,buffer,op->bytes,op->offset,&count) :
-        kfile_pwrite(p->owner,op->handle,buffer,op->bytes,op->offset,&count);
+    enum fs_result result=reading ? kfile_pread(space->owner,op->handle,buffer,op->bytes,op->offset,&count) :
+        kfile_pwrite(space->owner,op->handle,buffer,op->bytes,op->offset,&count);
     if (result!=FS_OK) { return proc_file_error(result,true); }
     if (reading) { proc_user_copy(p,op->address,buffer,count,true); }
     return (int64_t)count;

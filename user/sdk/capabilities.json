@@ -2,27 +2,28 @@
   "schema": 1,
   "sdk_version": 1,
   "syscall_abi": 1,
+  "syscall_abi_minor": 1,
   "targets": {
     "aarch64": {
       "positioned_vectors": true,
       "numbered_file_locks": true,
       "zlib": "shared-libc-gzip",
       "signed_service": "kernel-and-sdk",
-      "features": ["native", "posix", "packages", "services", "positioned_io", "file_locks", "shared_libc", "tls13", "gui", "canvas", "v7", "wasm", "posix_core"]
+      "features": ["native", "posix", "packages", "services", "positioned_io", "file_locks", "shared_libc", "tls13", "gui", "canvas", "v7", "wasm", "posix_core", "abi_v1_1"]
     },
     "riscv64": {
       "positioned_vectors": true,
       "numbered_file_locks": true,
       "zlib": "static-libuos-gzip",
       "signed_service": "sdk",
-      "features": ["native", "positioned_io", "file_locks", "wasm", "posix_core"]
+      "features": ["native", "positioned_io", "file_locks", "wasm", "posix_core", "abi_v1_1"]
     },
     "x86_64": {
       "positioned_vectors": true,
       "numbered_file_locks": true,
       "zlib": "static-libuos-gzip",
       "signed_service": "sdk",
-      "features": ["native", "positioned_io", "file_locks", "wasm", "posix_core"]
+      "features": ["native", "positioned_io", "file_locks", "wasm", "posix_core", "abi_v1_1"]
     }
   }
 }

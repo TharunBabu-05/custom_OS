@@ -1060,8 +1060,8 @@ int64_t proc_vm_call(struct process *p,struct exception_frame *f)
     if (f->x[8]==UOS_SYS_VM_REVOKE) {
         if (!creator || !region->peer) { return UOS_ENOENT; }
         if (region->peer_mapped) {
-            struct process *mapped=proc_owned_child((region->peer&~(1ULL<<63))+1);
-            if (!mapped || !vm_change(mapped,region,true,USER_PAGE_RO)) { return UOS_ERROR; }
+            struct process *mapped=proc_task(region->peer,true);
+            if (mapped && mapped->tables.ready && !vm_change(mapped,region,true,USER_PAGE_RO)) { return UOS_ERROR; }
         }
         (void)vm_release(region,region->peer);
         return 0;

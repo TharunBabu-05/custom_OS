@@ -27,13 +27,24 @@ jobs:
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-proof.ps1 -All
           exit $LASTEXITCODE
-      - name: Verify the frozen syscall ABI
+      - name: Verify the frozen syscall ABI and repository archive policy
         shell: powershell
-        run: python scripts/syscall-abi.py
+        run: |
+          python scripts/syscall-abi.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/check-repo-bloat.py
+          exit $LASTEXITCODE
       - name: Replay evidence regression tests
         shell: powershell
         run: |
           python -m unittest discover -s tests -p proof_index_test.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p syscall_abi_test.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p repo_bloat_test.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p release_publish_test.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p release_proof_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -797,6 +808,8 @@ jobs:
 
   release-summary:
     needs: [documentation-evidence, windows-fixtures, windows-qemu, traces-performance-reproducibility, clang-sanitizers, release-target]
+    permissions:
+      contents: write
     if: always()
     runs-on: windows-latest
     timeout-minutes: 25
@@ -871,6 +884,14 @@ jobs:
           foreach ($problem in $report.errors) { "- $problem" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8 }
           "[Physical Pi 5 acceptance procedure](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:SOURCE_REVISION/docs/pi5-release-handoff.md)" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           exit $status
+      - name: Stage GitHub Release bundle
+        if: needs.release-target.result == 'success'
+        run: python scripts/publish-release.py stage build/release-download build/release-summary --output build/release-summary/github-release
+      - name: Publish GitHub Release assets
+        if: needs.release-target.result == 'success' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/publish-release.py publish build/release-download build/release-summary --output build/release-summary/github-release --tag $env:GITHUB_REF_NAME
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

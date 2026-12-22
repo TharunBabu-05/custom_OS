@@ -1,6 +1,7 @@
 #ifndef OUR_OS_USER_ABI_H
 #define OUR_OS_USER_ABI_H
-/* Version 1 of the original OurOS AArch64 syscall ABI. x8 selects the call;
+/* Version 1.1 of the OurOS AArch64 syscall ABI (backward compatible with v1;
+ * UOS_ESTOPPED is assigned unique error number -30). x8 selects the call;
  * x0..x5 hold arguments. The return value is a signed x0. No libc or Linux
  * syscall compatibility is implied. All pointers are checked by the kernel. */
 #include <stddef.h>
@@ -696,7 +697,8 @@ _Static_assert(sizeof(struct uos_release_request)==624,"release request ABI size
 #define UOS_ELOOP (-27LL)
 #define UOS_EDEADLK (-28LL)
 #define UOS_EOWNERDEAD (-29LL)
-#define UOS_ESTOPPED (-28LL)
+#define UOS_ESTOPPED (-30LL)
 /* abi-v1:errors:end */
+_Static_assert(UOS_ESTOPPED==-30 && UOS_ESTOPPED!=UOS_EDEADLK && UOS_ESTOPPED!=UOS_EOWNERDEAD,"ABI v1.1 unique UOS_ESTOPPED");
 #define UOS_TID_ERRNO_SLOT 1
 #endif

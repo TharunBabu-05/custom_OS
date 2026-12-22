@@ -65,6 +65,7 @@ workload. A blocked verdict exits nonzero and records outstanding gates.
 
 A qualified verdict supplies the support dates for the release announcement.
 Publish the matching installers, SDK, checksums, known gaps, policy and
-qualification evidence together. Publication requires an authorized release
-operator. No physical workload or independent host is available in the
-current development session.
+qualification evidence together via GitHub Releases (`scripts/publish-release.py`;
+new `.zip` and `.img` binaries are excluded from Git tracking). Publication
+requires an authorized release operator. No physical workload or independent
+host is available in the current development session.

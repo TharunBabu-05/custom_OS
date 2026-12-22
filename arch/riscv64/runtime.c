@@ -1896,6 +1896,7 @@ static int64_t syscall(struct app *p,uint64_t *regs)
             case UOS_NFD_CLOSE:native[RV_A7]=UOS_SYS_CLOSE;break;
             case UOS_NFD_SEEK:native[RV_A7]=UOS_SYS_SEEK;break;
             case UOS_NFD_SYNC:native[RV_A7]=UOS_SYS_SYNC;break;
+            case UOS_NFD_FSTAT:if (d) { return UOS_ERROR; }native[RV_A7]=UOS_SYS_FSTAT;break;
             default:return UOS_ERROR;
             }
             return syscall(p,native);
@@ -1918,7 +1919,7 @@ static int64_t syscall(struct app *p,uint64_t *regs)
             if (!r && size && !copy_to_user(p,d,copy,(size_t)size)) { return UOS_EFAULT; }
             return r;
         }
-        if (a==UOS_NFD_READ || a==UOS_NFD_WRITE || a==UOS_NFD_TCP_SHUTDOWN) { return UOS_EBADF; }
+        if (a==UOS_NFD_READ || a==UOS_NFD_WRITE || a==UOS_NFD_TCP_SHUTDOWN || a==UOS_NFD_FSTAT) { return UOS_EBADF; }
         return UOS_ERROR;
     }
     case UOS_SYS_ALLOC_PAGES:

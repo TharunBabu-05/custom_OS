@@ -1269,6 +1269,23 @@ static int64_t commit_process_file(const struct data_handle *file,const uint32_t
     return result==FS_BUSY && initial ? UOS_EBUSY : data_result(result);
 }
 
+/* Release one open data handle, committing buffered writes and clearing record locks. */
+static int64_t close_file_handle(struct process *p,struct data_handle *file,bool commit)
+{
+    int64_t close_result=(commit && file->writable) ? commit_process_file(file,NULL) : 0;
+    if (data_v7.inode_count && !file->boot) {
+        struct x86_lock_guard guard=x86_lock(&fs_lock);
+        unsigned inode=file->record_inode;
+        if (inode) { --record_open_refs[inode]; }
+        else if (ourfs_v7_file_id(&data_v7,file->path,&inode)!=FS_OK) { inode=0; }
+        if (inode) { record_release(&file_records,(uintptr_t)p,inode); }
+        x86_unlock(guard);
+    }
+    if (file->buf) { (void)kheap_free(file->buf); }
+    *file=(struct data_handle){0};
+    return close_result;
+}
+
 /* Kernel paths are used only to open standard streams before publishing a pipeline. */
 static int64_t data_io_path(struct process *p,const struct x86_frame *frame,const char *open_path)
 {
@@ -1294,18 +1311,7 @@ static int64_t data_io_path(struct process *p,const struct x86_frame *frame,cons
         if (!a || a>DATA_HANDLES || !p->files[a-1].used) { return UOS_EBADF; }
         struct data_handle *file=&p->files[a-1];
         if (frame->rax==UOS_SYS_CLOSE) {
-            int64_t close_result=file->writable ? commit_process_file(file,NULL) : 0;
-            if (v7 && !file->boot) {
-                struct x86_lock_guard guard=x86_lock(&fs_lock);
-                unsigned inode=file->record_inode;
-                if (inode) { --record_open_refs[inode]; }
-                else if (ourfs_v7_file_id(&data_v7,file->path,&inode)!=FS_OK) { inode=0; }
-                if (inode) { record_release(&file_records,(uintptr_t)p,inode); }
-                x86_unlock(guard);
-            }
-            if (file->buf) { (void)kheap_free(file->buf); }
-            *file=(struct data_handle){0};
-            return close_result;
+            return close_file_handle(p,file,true);
         }
         if (frame->rax==UOS_SYS_WRITE_FILE || frame->rax==UOS_SYS_PWRITE) {
             bool positioned=frame->rax==UOS_SYS_PWRITE;
@@ -1773,6 +1779,11 @@ static int64_t replace_process(struct process *active,struct x86_frame *frame)
     if (!load_user(next_mm,&args,&next_args,&next_frame)) {
         mm_release(next_mm);
         return UOS_ENOENT;
+    }
+    for (unsigned i=0;i<DATA_HANDLES;++i) {
+        if (active->files[i].used && (active->files[i].flags&UOS_CLOEXEC)) {
+            (void)close_file_handle(active,&active->files[i],true);
+        }
     }
     struct addr_space *old_mm=active->mm;
     uint64_t flags=x86_irq_save();
@@ -2723,6 +2734,7 @@ static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *
             case UOS_NFD_WRITE:call.rax=UOS_SYS_WRITE_FILE;break;
             case UOS_NFD_SEEK:call.rax=UOS_SYS_SEEK;break;
             case UOS_NFD_CLOSE:call.rax=UOS_SYS_CLOSE;break;
+            case UOS_NFD_FSTAT:if (frame->r10) { return UOS_ERROR; }call.rax=UOS_SYS_FSTAT;break;
             case UOS_NFD_SYNC: {
                 struct data_handle *file=&p->files[handle-1];
                 int64_t result=file->writable ? commit_process_file(file,NULL) : 0;
@@ -2733,6 +2745,7 @@ static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *
             }
             return data_io(p,&call);
         }
+        if (a==UOS_NFD_FSTAT) { return UOS_EBADF; }
         if ((a==UOS_NFD_READ && b==0) || (a==UOS_NFD_WRITE && (b==1 || b==2))) {
             return standard_io(p,frame,(unsigned)b,c,frame->r10,switched);
         }

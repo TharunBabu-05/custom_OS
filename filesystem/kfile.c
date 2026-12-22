@@ -976,7 +976,7 @@ enum fs_result kfile_truncate(uint64_t owner,uint64_t handle,uint64_t bytes)
 {
     if (operating) { return FS_BUSY; }
     struct descriptor *fd=lookup(owner,handle);
-    if (!fd) { return FS_BAD_HANDLE; }
+    if (!fd || fd->mapping) { return FS_BAD_HANDLE; }
     if (!(fd->flags&KFILE_WRITE)) { return FS_ACCESS; }
     struct description *f=fd->file;
     if (f->kind) { return FS_UNSUPPORTED; }
@@ -1017,7 +1017,7 @@ enum fs_result kfile_dup_to(uint64_t owner,uint64_t handle,uint64_t recipient,un
     *duplicate=0;
     if (!recipient || (access&~ACCESS) || (flags&~KFILE_CLOEXEC)) { return FS_BAD_ARGUMENT; }
     if (operating) { return FS_BUSY; }
-    struct descriptor *fd=lookup(owner,handle);if (!fd) { return FS_BAD_HANDLE; }
+    struct descriptor *fd=lookup(owner,handle);if (!fd || fd->mapping) { return FS_BAD_HANDLE; }
     unsigned current=fd->flags&ACCESS;
     if (access&~current) { return FS_ACCESS; }
     unsigned slot=reserve_slots(1) ? free_slot() : TABLE_LIMIT;
@@ -1053,10 +1053,14 @@ enum fs_result kfile_clone_owner(uint64_t owner,uint64_t recipient)
     for (unsigned i=0;i<table_slots;++i) {
         const struct descriptor *source=handle_at(i);
         if (source->owner!=owner) { continue; }
+        if (source->file->refs==UINT32_MAX || (source->mapping && source->file->mappings==UINT32_MAX)) {
+            return FS_NO_HANDLES;
+        }
         struct descriptor *target=handle_at(free_slot());
         *target=*source;
         target->owner=recipient;
         ++target->file->refs;
+        if (target->mapping) { ++target->file->mappings; }
     }
     return FS_OK;
 }
@@ -1093,14 +1097,14 @@ unsigned kfile_owner_count(uint64_t owner)
 enum fs_result kfile_set_cloexec(uint64_t owner,uint64_t handle,bool enabled)
 {
     if (operating) { return FS_BUSY; }
-    struct descriptor *fd=lookup(owner,handle);if (!fd) { return FS_BAD_HANDLE; }
+    struct descriptor *fd=lookup(owner,handle);if (!fd || fd->mapping) { return FS_BAD_HANDLE; }
     fd->flags=(fd->flags&~KFILE_CLOEXEC)|(enabled ? KFILE_CLOEXEC : 0);
     return FS_OK;
 }
 enum fs_result kfile_set_append(uint64_t owner,uint64_t handle,bool enabled)
 {
     if (operating) { return FS_BUSY; }
-    struct descriptor *fd=lookup(owner,handle);if (!fd) { return FS_BAD_HANDLE; }
+    struct descriptor *fd=lookup(owner,handle);if (!fd || fd->mapping) { return FS_BAD_HANDLE; }
     if (!(fd->flags&KFILE_WRITE)) { return FS_ACCESS; }
     fd->file->flags=(fd->file->flags&~KFILE_APPEND)|(enabled ? KFILE_APPEND : 0);
     return FS_OK;

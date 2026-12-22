@@ -15,11 +15,12 @@
 #include <unistd.h>
 #include "user.h"
 
-struct libc_worker { FILE *stream;int value; };
+struct libc_worker { FILE *stream;int value;int pipe_write; };
 static int exercise_libc(void *argument)
 {
     const struct libc_worker *job=argument;
     errno=job->value;
+    if (job->pipe_write>=0 && write(job->pipe_write,(const char *)&job->value,1)!=1) { return 5; }
     for (unsigned i=0;i<32;++i) {
         char *p=malloc(32+i);
         if (!p) { return 1; }
@@ -36,14 +37,17 @@ static int exercise_libc(void *argument)
 static int thread_libc(void)
 {
     FILE *stream=fopen("/tmp/thread-libc","w+");
-    if (!stream) { return 21; }
-    struct libc_worker jobs[2]={{stream,'A'},{stream,'B'}};
+    int thread_pipe[2]={-1,-1};
+    if (!stream || pipe(thread_pipe)) { return 21; }
+    struct libc_worker jobs[2]={{stream,'A',thread_pipe[1]},{stream,'B',-1}};
     errno=7;
     int64_t first=uos_thread_create(exercise_libc,&jobs[0],0);
     int64_t second=uos_thread_create(exercise_libc,&jobs[1],(uintptr_t)&jobs[1]);
     int64_t a_status=first>0 ? uos_thread_join((uint64_t)first) : first;
     int64_t b_status=second>0 ? uos_thread_join((uint64_t)second) : second;
-    if (a_status || b_status || errno!=7 || fflush(stream) || fseek(stream,0,SEEK_SET)) {
+    char pipe_byte=0;
+    if (a_status || b_status || errno!=7 || read(thread_pipe[0],&pipe_byte,1)!=1 || pipe_byte!='A' ||
+        close(thread_pipe[0]) || close(thread_pipe[1]) || fflush(stream) || fseek(stream,0,SEEK_SET)) {
         printf("FAIL: libc worker results %lld/%lld, main errno %d\n",(long long)a_status,(long long)b_status,errno);
         return 22;
     }
@@ -127,6 +131,17 @@ static int portable_runtime(void)
     char first[256];strcpy(first,entry->d_name);
     rewinddir(dir);entry=readdir(dir);
     if (!entry || strcmp(first,entry->d_name) || closedir(dir)) { return 51; }
+    if (opendir("")!=NULL || errno!=ENOENT ||
+        dup3(-1,-1,0)!=-1 || errno!=EBADF || dup2(-1,0)!=-1 || errno!=EBADF ||
+        close(-1)!=-1 || errno!=EBADF || lseek(-1,0,SEEK_SET)!=-1 || errno!=EBADF ||
+        fsync(-1)!=-1 || errno!=EBADF || listen(-1,1)!=-1 || errno!=EBADF ||
+        bind(-1,NULL,0)!=-1 || errno!=EBADF || connect(-1,NULL,0)!=-1 || errno!=EBADF) { return 52; }
+    if (strcmp(strerror(ECANCELED),"Operation canceled") || strcmp(strerror(EDEADLK),"Resource deadlock") ||
+        strcmp(strerror(EOWNERDEAD),"Owner died") || UOS_ESTOPPED==UOS_EDEADLK) { return 52; }
+    int stat_fd=open("/boot/HELLO.ELF",O_RDONLY);
+    struct uos_file_info finfo={0};
+    if (stat_fd<0 || uos_nfd_fstat((unsigned)stat_fd,&finfo) || !finfo.bytes ||
+        uos_nfd_fstat(UOS_NUMBERED_FD_MAX,&finfo)!=UOS_EBADF || close(stat_fd)) { return 52; }
     if (chmod(NULL,0)!=-1 || errno!=EFAULT || chown(NULL,0,0)!=-1 || errno!=EFAULT ||
         link(NULL,"/tmp/a")!=-1 || errno!=EFAULT || symlink("a",NULL)!=-1 || errno!=EFAULT ||
         readlink(NULL,cwd,sizeof(cwd))!=-1 || errno!=EFAULT || unlink(NULL)!=-1 || errno!=EFAULT ||

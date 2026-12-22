@@ -82,10 +82,13 @@ Freeze new features for this window. The goal is structural, not functional.
 roughly 2,000 lines; SMP stress passes 100 cycles; no ABI drift;
 `check-doc-sync.ps1` still passes.
 
-The [version 1 syscall table](syscall-abi-v1.tsv) defines the syscall
-numbers, published errors and permission/filter constants.
-`python scripts/syscall-abi.py` checks the generated blocks in
-`include/user_abi.h`. The kernel's public process interface remains
+The [version 1 syscall table](syscall-abi-v1.tsv) and the backward-compatible
+[version 1.1 syscall table](syscall-abi-v1.1.tsv) (which assigns `UOS_ESTOPPED`
+unique error code `-30`) define the syscall numbers, published errors and
+permission/filter constants.
+`python scripts/syscall-abi.py` checks ABI v1 compatibility, unique error codes,
+and the generated blocks in `include/user_abi.h`. The kernel's public process
+interface remains
 `include/process.h`. The exception path enters the dispatcher in
 `kernel/syscall/` and the implementations share a private process header.
 

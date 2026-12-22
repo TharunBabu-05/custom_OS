@@ -82,9 +82,12 @@ enum { VOL_SECTORS=16384,VOL_START=64,VOL_HOME=72 };
 static unsigned char volume_disk[VOL_SECTORS][512];
 static unsigned writes_until_cut;
 static bool cut_enabled;
+static uint64_t read_fail_lba;
 static enum block_result volume_read(void *unused,uint64_t lba,unsigned char *data)
 {
-    (void)unused;assert(lba<VOL_SECTORS);memcpy(data,volume_disk[lba],512);return BLOCK_OK;
+    (void)unused;assert(lba<VOL_SECTORS);
+    if (read_fail_lba && lba==read_fail_lba) { return BLOCK_IO; }
+    memcpy(data,volume_disk[lba],512);return BLOCK_OK;
 }
 static enum block_result volume_write(void *unused,uint64_t lba,const unsigned char *data)
 {
@@ -277,6 +280,13 @@ static void checked_volume_test(void)
     puts("PASS: v7 snapshot publication is atomic across seven interruption points and shares the original extent leaf.");
 }
 
+static void find_second_leaf(unsigned inode,uint64_t physical,uint64_t logical,bool data,void *context)
+{
+    (void)inode;(void)logical;
+    struct { unsigned seen;uint64_t second; } *state=context;
+    if (!data && ++state->seen==2) { state->second=physical; }
+}
+
 static void chained_extents(void)
 {
     static struct ourfs_v7_mutation work;
@@ -304,6 +314,17 @@ static void chained_extents(void)
         assert(ourfs_v7_read(&v,"/clone",at,chunk,sizeof(chunk),&got)==FS_OK && got);
         assert(!memcmp(chunk,source+at,got));
     }
+    unsigned clone_id=0,failed_inode=0;
+    assert(ourfs_v7_file_id(&v,"/clone",&clone_id)==FS_OK && clone_id);
+    struct { unsigned seen;uint64_t second; } leaf_scan={0};
+    assert(ourfs_v7_inspect(&v,clone_id,find_second_leaf,&leaf_scan,&failed_inode)==FS_OK && leaf_scan.second);
+    struct ourfs_v7_scrub scrub={.inode=clone_id};
+    unsigned char scrub_buf[4096];
+    read_fail_lba=VOL_START+leaf_scan.second*8;
+    enum fs_result sr=FS_OK;
+    while (sr==FS_OK && scrub.inode==clone_id && !scrub.done) { sr=ourfs_v7_scrub_step(&v,&scrub,scrub_buf); }
+    assert(sr==FS_IO && scrub.failed_block==leaf_scan.second);
+    read_fail_lba=0;
     assert(ourfs_v7_unlink(&v,&work,"/clone",false)==FS_OK);
     assert(ourfs_v7_unlink(&v,&work,"/large",false)==FS_OK);
     assert(ourfs_v7_validate(&v,validation,sizeof(validation))==FS_OK);

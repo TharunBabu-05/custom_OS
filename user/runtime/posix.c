@@ -67,6 +67,7 @@ char *strerror(int error)
     case ELOOP:return "Too many symbolic links";
     case ENOTSUP:return "Operation not supported";
     case ETIMEDOUT:return "Operation timed out";
+    case ECANCELED:return "Operation canceled";
     case EOWNERDEAD:return "Owner died";
     default:return "Unknown error";
     }
@@ -97,6 +98,7 @@ static int64_t result(int64_t value)
     case UOS_EDEADLK:errno=EDEADLK;break;
     case UOS_ETIMEDOUT:errno=ETIMEDOUT;break;
     case UOS_EOWNERDEAD:errno=EOWNERDEAD;break;
+    case UOS_ESTOPPED:errno=ECANCELED;break;
     default:errno=EINVAL;break;
     }
     return -1;
@@ -202,9 +204,21 @@ static ssize_t transfer(int fd,void *buffer,size_t bytes,bool reading)
 }
 ssize_t read(int fd,void *buffer,size_t bytes) { return transfer(fd,buffer,bytes,true); }
 ssize_t write(int fd,const void *buffer,size_t bytes) { return transfer(fd,(void *)buffer,bytes,false); }
-off_t lseek(int fd,off_t offset,int base) { return result(uos_nfd_seek((unsigned)fd,offset,(unsigned)base)); }
-int close(int fd) { return (int)result(uos_nfd_close((unsigned)fd)); }
-int fsync(int fd) { return (int)result(uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SYNC,(unsigned)fd,0,0)); }
+off_t lseek(int fd,off_t offset,int base)
+{
+    if (fd<0) { errno=EBADF;return -1; }
+    return result(uos_nfd_seek((unsigned)fd,offset,(unsigned)base));
+}
+int close(int fd)
+{
+    if (fd<0) { errno=EBADF;return -1; }
+    return (int)result(uos_nfd_close((unsigned)fd));
+}
+int fsync(int fd)
+{
+    if (fd<0) { errno=EBADF;return -1; }
+    return (int)result(uos_call4(UOS_SYS_NUMBERED_FD,UOS_NFD_SYNC,(unsigned)fd,0,0));
+}
 int fdatasync(int fd) { return fsync(fd); }
 
 void *mmap(void *address,size_t bytes,int protection,int flags,int fd,off_t offset)
@@ -215,6 +229,7 @@ void *mmap(void *address,size_t bytes,int protection,int flags,int fd,off_t offs
     case MAP_PRIVATE:native=UOS_MAP_PRIVATE;break;
     default:errno=EINVAL;return MAP_FAILED;
     }
+    if (bytes>SIZE_MAX-4095) { errno=ENOMEM;return MAP_FAILED; }
     if (!bytes || offset<0 || (protection&~(PROT_READ|PROT_WRITE|PROT_EXEC)) ||
         ((flags&MAP_ANONYMOUS) && (offset || native!=UOS_MAP_PRIVATE))) {
         errno=EINVAL;return MAP_FAILED;
@@ -241,9 +256,14 @@ int msync(void *address,size_t bytes,int flags)
     return (int)result(uos_msync(address,bytes));
 }
 
-int dup2(int fd,int to) { return (int)result(uos_nfd_dup2((unsigned)fd,(unsigned)to,0)); }
+int dup2(int fd,int to)
+{
+    if (fd<0 || to<0) { errno=EBADF;return -1; }
+    return (int)result(uos_nfd_dup2((unsigned)fd,(unsigned)to,0));
+}
 int dup3(int fd,int to,int flags)
 {
+    if (fd<0 || to<0) { errno=EBADF;return -1; }
     if (fd==to || (flags&~O_CLOEXEC)) { errno=EINVAL;return -1; }
     return (int)result(uos_nfd_dup2((unsigned)fd,(unsigned)to,flags&O_CLOEXEC ? UOS_CLOEXEC : 0));
 }
@@ -344,7 +364,8 @@ DIR *opendir(const char *path)
 {
     if (!path) { errno=EFAULT;return NULL; }
     size_t len=strnlen(path,256);
-    if (!len || len>=256) { errno=EINVAL;return NULL; }
+    if (!len) { errno=ENOENT;return NULL; }
+    if (len>=256) { errno=EINVAL;return NULL; }
     struct uos_entry info;
     int64_t status=uos_stat(path,&info);
     if (status<0) { (void)result(status);return NULL; }
@@ -599,14 +620,20 @@ int socket(int family,int type,int protocol)
 int bind(int fd,const struct sockaddr *address,socklen_t bytes)
 {
     char name[48];
+    if (fd<0) { errno=EBADF;return -1; }
     return socket_path(address,bytes,name) ? (int)result(uos_bind((unsigned)fd,name)) : -1;
 }
 int connect(int fd,const struct sockaddr *address,socklen_t bytes)
 {
     char name[48];
+    if (fd<0) { errno=EBADF;return -1; }
     return socket_path(address,bytes,name) ? (int)result(uos_connect((unsigned)fd,name)) : -1;
 }
-int listen(int fd,int backlog) { return (int)result(uos_listen((unsigned)fd,(unsigned)backlog)); }
+int listen(int fd,int backlog)
+{
+    if (fd<0) { errno=EBADF;return -1; }
+    return (int)result(uos_listen((unsigned)fd,backlog<0 ? 0u : (unsigned)backlog));
+}
 static bool socket_wait(int fd,unsigned interest)
 {
     struct uos_poll_fd watch={.fd=fd,.events=(uint16_t)interest};

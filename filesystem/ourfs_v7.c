@@ -1197,7 +1197,10 @@ static enum fs_result read_file_inode(const struct ourfs_v7_volume *v,const unsi
             extent=get64(root);
             if (!extent) { break; }
             if (extent<v->data || extent>=v->blocks) { r=FS_CORRUPT;break; }
-            if (read_block(v,extent,root)!=FS_OK) { r=FS_IO;break; }
+            if (read_block(v,extent,root)!=FS_OK) {
+                if (failed_block) { *failed_block=extent; }
+                r=FS_IO;break;
+            }
         }
     }
     if (r!=FS_OK) { memset(output,0,bytes);return r; }

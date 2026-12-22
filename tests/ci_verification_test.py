@@ -47,6 +47,7 @@ class LocalReplayTest(unittest.TestCase):
         self.assertFalse(tool["selected"](step, {"group": "network"}, False, {}, {}, "storage"))
         self.assertFalse(tool["selected"]({}, {}, True, {}, {}, "none"))
         self.assertTrue(tool["selected"]({"if": "always()"}, {}, True, {}, {}, "none"))
+        self.assertFalse(tool["selected"]({"if": "startsWith(github.ref, 'refs/tags/v')"}, {}, False, {}, {}, "none"))
 
     def test_command_echo_and_completion_are_distinct(self):
         with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):

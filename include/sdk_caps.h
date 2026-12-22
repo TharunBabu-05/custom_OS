@@ -21,7 +21,7 @@ struct sdk_abi_info {
     char features[SDK_FEATURES_MAX];
 };
 
-#define SDK_PORTABLE_FEATURES "native,positioned_io,file_locks,wasm,posix_core"
+#define SDK_PORTABLE_FEATURES "native,positioned_io,file_locks,wasm,posix_core,abi_v1_1"
 #define SDK_AARCH64_FEATURES SDK_PORTABLE_FEATURES ",posix,packages,services,shared_libc,tls13,gui,canvas"
 
 static inline void sdk_caps_copy(char *dst,size_t cap,const char *src)

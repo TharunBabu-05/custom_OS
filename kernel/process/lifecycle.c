@@ -28,13 +28,17 @@ bool proc_release(struct process *p)
     p->signals=NULL;
     if (p->thread_stack) {
         struct process *space=proc_address_space(p);
+        bool good=true;
         if (space && space->tables.ready) {
             uint64_t base=p->thread_stack;
-            if (user_vm_unmap(&space->vm,space->tables.root.entries,space->asid,base,THREAD_STACK_BYTES)) { return false; }
-            proc_word_unmapped(space,base,THREAD_STACK_BYTES);
-            if (!proc_charge_image(space,space->map_count,&space->tables)) { return false; }
+            if (user_vm_unmap(&space->vm,space->tables.root.entries,space->asid,base,THREAD_STACK_BYTES)) { good=false; }
+            else {
+                proc_word_unmapped(space,base,THREAD_STACK_BYTES);
+                if (!proc_charge_image(space,space->map_count,&space->tables)) { good=false; }
+            }
         }
-        return proc_resize_charge(p,0);
+        bool released=proc_resize_charge(p,0);
+        return good && released;
     }
     keyring_drop(p->owner);
     proc_close_shared_descriptors(p);
@@ -775,7 +779,7 @@ int64_t proc_replace_image(struct process *p,uint64_t address,uint64_t path_addr
         enum fs_result access=vfs_resolve_in(process_root(p),p->cwd,requested,canonical,&directory,true);
         if (access!=FS_OK) { return proc_numbered_error(access); }
         struct fs_metadata mode;
-        if (directory || vfs_metadata(canonical,&mode)!=FS_OK || !(mode.mode&0100)) { return UOS_EACCES; }
+        if (directory || vfs_metadata(canonical,&mode)!=FS_OK || !fs_mode_allows(&mode,0100)) { return UOS_EACCES; }
         path=requested;
         struct app_environment input={0};
         if (env_address) {
@@ -795,6 +799,8 @@ int64_t proc_replace_image(struct process *p,uint64_t address,uint64_t path_addr
     staged->namespaces=p->namespaces;
     staged->syscall_filter=p->syscall_filter;
     staged->next_namespace_pid=p->next_namespace_pid;
+    staged->uid=p->uid;staged->gid=p->gid;
+    staged->permissions=p->permissions;staged->file_mask=p->file_mask;
     /* The kernel root is active. Old pages, handles and frame remain intact
      * until every ELF byte, allocation and new table has been prepared. */
     bool loaded=load_at(staged,path,p->cwd,&args,environment,p->owner);
@@ -850,6 +856,7 @@ int64_t proc_replace_image(struct process *p,uint64_t address,uint64_t path_addr
         }
     }
     proc_copy(staged->numbered,p->numbered,sizeof(p->numbered));
+    proc_copy(staged->fd_generation,p->fd_generation,sizeof(staged->fd_generation));
     staged->stdin_handle=p->stdin_handle;staged->stdout_handle=p->stdout_handle;
     (void)kfile_close_on_exec(p->owner);
     fuse_cancel(proc_numbered_owner(p->owner));
@@ -1207,7 +1214,11 @@ int64_t proc_thread_create(struct process *p,const struct exception_frame *f)
     }
     thread->thread_stack=base;thread->parent=p->slot;thread->vt=p->vt;
     thread->owner=(1ULL<<63)|++proc_pid_sequence;
+    thread->uid=p->uid;thread->gid=p->gid;
+    thread->permissions=p->permissions;thread->file_mask=p->file_mask;
+    thread->syscall_filter=p->syscall_filter;
     thread->namespaces=p->namespaces;thread->blocked_signals=p->blocked_signals;
+    proc_copy(thread->cwd,p->cwd,sizeof(thread->cwd));
     proc_assign_namespace_pids(thread,false);
     thread->sp=base+THREAD_STACK_BYTES-16;thread->thread_pointer=f->x[2];
     thread->deadline=p->deadline;

@@ -1,7 +1,8 @@
 /build/
 /.dist/
+*.zip
+*.img
 /image_files/*
-!/image_files/*.zip
 !/image_files/*.manifest.json
 *.pyc
 __pycache__/

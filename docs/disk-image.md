@@ -48,7 +48,9 @@ phase or date/time filenames directly in that same folder.
 Each completed build also generates `OurOS-Pi5-header-experimental-sd.zip`
 (or the debug-console equivalent) in `image_files`, checks its decompressed
 SHA256 against the entire disk, and preserves the previous ZIP under a dated
-name. ZIPs are tracked in Git; raw `.img` files remain ignored. Extract the
+name. Both `.img` and new `.zip` files remain ignored by Git (existing Git
+history is preserved), and new release packages are distributed via GitHub Releases
+using `scripts/publish-release.py`. Extract the
 image before flashing. This ZIP contains the whole disk, whereas the existing
 `ouros-rpi5-boot-files.zip` contains only individual boot files.
 

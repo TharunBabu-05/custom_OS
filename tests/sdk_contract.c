@@ -91,7 +91,10 @@ static int lock_test(void)
     CHECK(!uos_nfd_close((unsigned)fd));
     CHECK(await_child_state((uint64_t)child,UOS_PROCESS_EXITED) && !uos_wait((uint64_t)child));
     fd=uos_nfd_open(path,UOS_READ);
-    CHECK(fd>=3 && !uos_nfd_lock((unsigned)fd,&lock) && !uos_nfd_close((unsigned)fd));
+    struct uos_file_info finfo={0};
+    CHECK(fd>=3 && !uos_nfd_fstat((unsigned)fd,&finfo) && finfo.bytes==4 &&
+          uos_nfd_fstat(UOS_NUMBERED_FD_MAX,&finfo)==UOS_EBADF &&
+          !uos_nfd_lock((unsigned)fd,&lock) && !uos_nfd_close((unsigned)fd));
     puts("PASS: numbered file locks");
     return 0;
 }

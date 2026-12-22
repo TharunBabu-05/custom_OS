@@ -56,6 +56,29 @@ static int inside(uint64_t outside_pid,uint64_t outside_fd)
             !uos_connect((unsigned)peer,"/ns-check") && uos_nfd_write((unsigned)peer,"x",1)==1 ? 0 : 16;
     }
     if (child!=3 || uos_wait((uint64_t)child) || uos_nfd_read((unsigned)unix_fd,&byte,1)!=1 || byte!='x') { return 17; }
+    child=uos_fork();
+    if (!child) {
+        struct uos_message msg;
+        if (uos_ipc_recv(1,&msg,2000) || msg.bytes!=sizeof(uint64_t)) { return 23; }
+        uint64_t token=0;
+        memcpy(&token,msg.data,sizeof(token));
+        int64_t mapped=uos_vm_map(token);
+        if (mapped<=0 || *(const volatile unsigned char *)(uintptr_t)mapped!='V') { return 24; }
+        msg=(struct uos_message){.peer=1,.bytes=1,.data={'K'}};
+        if (uos_ipc_send(&msg,2000) || uos_ipc_recv(1,&msg,2000)) { return 25; }
+        return uos_vm_map(token)==UOS_ENOENT ? 0 : 26;
+    }
+    if (child!=4) { return 27; }
+    uint64_t vm_token=0;
+    int64_t shared=uos_vm_create((uint64_t)child,1,UOS_READ,&vm_token);
+    if (shared<=0) { return 28; }
+    ((unsigned char *)(uintptr_t)shared)[0]='V';
+    struct uos_message vm_msg={.peer=(uint64_t)child,.bytes=sizeof(vm_token)};
+    memcpy(vm_msg.data,&vm_token,sizeof(vm_token));
+    if (uos_ipc_send(&vm_msg,2000) || uos_ipc_recv((uint64_t)child,&vm_msg,2000) ||
+        vm_msg.bytes!=1 || vm_msg.data[0]!='K' || uos_vm_revoke(vm_token)) { return 29; }
+    vm_msg=(struct uos_message){.peer=(uint64_t)child,.bytes=1,.data={'R'}};
+    if (uos_ipc_send(&vm_msg,2000) || uos_vm_unmap(vm_token) || uos_wait((uint64_t)child)) { return 30; }
     if (uos_pivot_root("/sub") || !cwd_is("/") || uos_stat("/value",&entry)>=0 ||
         !text_file("/inside","sub-data") || uos_nfd_close((unsigned)unix_fd)!=UOS_EBADF ||
         !text_file("/proc/1/status","\nPid:\t1\nPPid:\t0\n")) { return 18; }
@@ -64,7 +87,7 @@ static int inside(uint64_t outside_pid,uint64_t outside_fd)
         if (uos_sleep_ms(160)<0) { return 19; }
         return uos_replace("/survived","bad",3)==3 ? 0 : 19;
     }
-    return child==4 ? 0 : 19;
+    return child==5 ? 0 : 19;
 }
 
 int app_main(void)

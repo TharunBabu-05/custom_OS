@@ -58,9 +58,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/clean-build.ps1 -Inc
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-image-archive.ps1
 ```
 
-Raw images remain local and ignored by Git. Only `.zip` files in this folder
-are tracked and published with the corresponding project update. Existing raw
-phase backups are retained; ZIP publication starts with the current revision.
+Raw images remain local and ignored by Git. New `.zip` archives in this folder
+are also ignored by Git (existing history is preserved) and published via
+GitHub Releases using `scripts/publish-release.py`. Existing raw phase
+backups remain untouched locally.
 `image-rpi5.ps1` automatically runs `compress-image.ps1` after image validation.
 The ZIP contains exactly one complete disk, with its original `.img` name.
 Compression streams the image, then independently decompresses the entry to

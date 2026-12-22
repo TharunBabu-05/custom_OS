@@ -447,6 +447,11 @@ static void mapping_pin(void)
     assert(kfile_open(1,"/",path,KFILE_READ|KFILE_WRITE|KFILE_CREATE,&h)==FS_OK);
     assert(kfile_write(1,h,"original",8,&n)==FS_OK && n==8);
     assert(kfile_pin_mapping(1,h,2,KFILE_READ|KFILE_WRITE,&pin,&identity)==FS_OK && identity);
+    uint64_t dup_pin=0;
+    assert(kfile_dup_to(2,pin,3,KFILE_READ,0,&dup_pin)==FS_BAD_HANDLE && !dup_pin);
+    assert(kfile_truncate(2,pin,1)==FS_BAD_HANDLE && kfile_set_cloexec(2,pin,true)==FS_BAD_HANDLE &&
+           kfile_set_append(2,pin,true)==FS_BAD_HANDLE);
+    assert(kfile_clone_owner(2,4)==FS_OK && kfile_close(4,pin)==FS_OK);
     assert(kfile_pwrite(1,h,"no",2,0,&n)==FS_BUSY && !n && kfile_truncate(1,h,5)==FS_BUSY);
     assert(kfile_write_mapping(1,h,"no",2,0)==FS_BUSY);
     assert(kfile_write_mapping(2,pin,"ok",2,0)==FS_OK && position(1,h)==8);

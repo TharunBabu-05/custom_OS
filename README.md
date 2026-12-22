@@ -167,7 +167,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/image-rpi5.ps1 -Cons
 ```
 
 The raw image is `build/rpi5-header/OurOS-Pi5-header-experimental-sd-extents-v5.img`.
-The image builder also writes and verifies the ZIP in `image_files/`.
+The image builder also writes and verifies local ZIPs in `image_files/`.
+New `.zip` and `.img` files are ignored by Git (existing history is preserved),
+and release archives + SHA-256 checksums are distributed through GitHub Releases
+(`scripts/publish-release.py`).
 
 The [experimental A/B image](image_files/OurOS-Pi5-header-AB.zip) adds
 `OUROSA` for the normal boot, `OUROSB` for the firmware trial boot and

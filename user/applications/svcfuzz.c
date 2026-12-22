@@ -116,7 +116,7 @@ static int filter_matrix(void)
     /* Exercise all published errno values through the policy dispatcher.
      * Leave EXIT available so the test child can always be collected. */
     for (unsigned call=1;call<=UOS_SYS_LAST;++call) {
-        rules.rule[call]=(uint8_t)(1+(call-1)%(unsigned)(-UOS_EOWNERDEAD));
+        rules.rule[call]=(uint8_t)(1+(call-1)%(unsigned)(-UOS_ESTOPPED));
     }
     if (uos_filter_restrict(&rules)) { return failure(UOS_SYS_POLICY_RESTRICT,0); }
     for (unsigned call=1;call<=UOS_SYS_LAST;++call) {

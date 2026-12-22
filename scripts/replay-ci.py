@@ -76,6 +76,9 @@ def selected(step, matrix, failed, outcomes, needs, fail_group):
         elif term == "steps.windows-logs.outputs.artifact-url != ''":
             # A local replay has no hosted artifact URL.
             return False
+        elif term == "startsWith(github.ref, 'refs/tags/v')":
+            # Tag-triggered release publication runs only in hosted tag pipelines.
+            return False
         else:
             raise ValueError(f"Unsupported workflow condition: {term}")
     return True
