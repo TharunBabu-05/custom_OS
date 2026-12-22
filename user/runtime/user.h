@@ -474,6 +474,9 @@ static inline int64_t uos_pipe_chain(const struct app_args *stages,unsigned coun
 static inline bool uos_abi_query(struct sdk_abi_info *out)
 {
     if (!out) { return false; }
+    char report[SDK_CAPS_TEXT_MAX];
+    int64_t bytes=uos_call4(UOS_SYS_SYSTEM_STATS,(uintptr_t)report,sizeof(report),UOS_STATS_ABI_CAPS,0);
+    if (bytes>0 && (uint64_t)bytes<sizeof(report) && sdk_abi_parse(report,(size_t)bytes,out)) { return true; }
     int64_t fd=uos_open("/proc/abi",UOS_READ);
     if (fd>=0) {
         char buf[SDK_CAPS_TEXT_MAX];

@@ -55,6 +55,10 @@ static int stat_reads(unsigned cpu)
     uos_yield();
     struct uos_cpu_schedule schedule;
     CHECK(!uos_sched_control(UOS_SCHED_CPU_GET,0,(uintptr_t)&schedule) && schedule.cpu==cpu);
+    struct uos_credentials identity={0};
+    CHECK(!uos_call2(UOS_SYS_CREDENTIALS,UOS_CREDENTIAL_INFO,(uintptr_t)&identity));
+    CHECK(identity.uid==0 && identity.gid==0 && identity.capabilities==UOS_POLICY_ALL && !identity.reserved);
+    CHECK(uos_call2(UOS_SYS_CREDENTIALS,UOS_CREDENTIAL_INFO,0)==UOS_EFAULT);
     const char *paths[]={"/tmp/worker-stat","tmp/worker-stat"};
     for (unsigned mode=0;mode<2;++mode) {
         int64_t file=uos_nfd_open(paths[mode],UOS_READ);

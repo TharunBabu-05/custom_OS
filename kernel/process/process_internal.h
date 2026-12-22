@@ -425,7 +425,7 @@ struct descriptor_control {
 
 enum scalar_kind { SCALAR_TIME=1,SCALAR_PID=2,SCALAR_ARGC=4,SCALAR_POLICY=8,SCALAR_RCU=128 };
 
-enum { SCALAR_ARG=16,SCALAR_CWD=32,SCALAR_ENV_ENTRY=64 };
+enum { SCALAR_ARG=16,SCALAR_CWD=32,SCALAR_ENV_ENTRY=64,SCALAR_CREDENTIALS=256 };
 
 enum { LOCAL_ENV_GET=1,LOCAL_MEMORY=2,LOCAL_PRESSURE=4,LOCAL_READ=8,LOCAL_PREAD=16,
        LOCAL_NUMBERED_READ=32,LOCAL_STDIN=64,LOCAL_FSTAT=128,
@@ -657,6 +657,10 @@ bool proc_cow_present(const struct process *p,uint64_t va,const struct user_tran
 
 bool proc_retain_mapping(const struct user_mapping *map);
 
+int64_t proc_load(struct process *p,const char *path,const char *cwd,const struct app_args *args,
+                  const struct app_environment *env);
+struct uos_process_event proc_describe_event(const struct process *p,unsigned event);
+void proc_record_event(const struct process *p,unsigned kind,unsigned flags);
 bool proc_load_elf_page(struct process *p,uint64_t va,enum user_page_kind kind,
                           const unsigned char *data,unsigned bytes,bool allow_sharing);
 
@@ -944,6 +948,20 @@ enum fs_result proc_namespace_root(const struct process *p,const char *requested
 
 int64_t proc_sendfile_call(struct process *p,uint64_t socket,uint64_t file,uint64_t offset,uint64_t bytes);
 
+bool proc_numbered_timer_token(const struct process *p,uint64_t token);
+unsigned proc_timer_fd_ready(struct process *p,struct numbered_fd fd,uint64_t now);
+void proc_fd_reference_put(struct fd_reference *object);
+int64_t proc_local_name_call(struct process *p,uint64_t token,uint64_t address,uint64_t bytes,bool bind);
+int64_t proc_local_sendmsg(struct process *p,uint64_t token,const struct uos_local_msgvec *vec);
+int64_t proc_local_recvmsg(struct process *p,uint64_t token,uint64_t address,struct uos_local_msgvec *vec,bool vector);
+unsigned proc_numbered_ready(struct process *space,unsigned slot,uint64_t now);
+bool proc_waited_fd_closed(struct process *p,uint64_t slot);
+int64_t proc_local_fd_transfer(struct process *p,struct numbered_fd fd,uint64_t address,size_t bytes,
+                               bool reading,bool legacy);
+int64_t proc_socket_fd_transfer(struct process *p,struct numbered_fd fd,uint64_t address,size_t bytes,
+                                bool reading,bool legacy);
+int64_t proc_ring_submit(struct process *p,uint64_t address,unsigned minimum,bool *complete,
+                        struct uos_ioring *ring,int64_t cancel);
 int64_t proc_ioring_call(struct process *p,uint64_t address,bool setup,uint64_t minimum,uint64_t timeout);
 
 bool proc_heap_publish(void *context,const struct user_mapping *maps,unsigned count);

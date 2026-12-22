@@ -1058,6 +1058,14 @@ bool process_slice_syscall(struct smp_user_slice *slice,struct exception_frame *
         f->x[0]=proc_cpu_snapshot(slice->pid,cpu,true);kind=SCALAR_RCU;
     }
     if (!kind && slice->process) { kind=slice_string_syscall(slice,f); }
+    if (!kind && slice->descriptor_process && f->vector==8 && f->esr==UINT64_C(0x56000000) &&
+        f->x[8]==UOS_SYS_CREDENTIALS && f->x[0]==UOS_CREDENTIAL_INFO) {
+        struct uos_credentials info={.uid=slice->uid,.gid=slice->gid,.capabilities=slice->permissions};
+        if (slice_user_access(f->x[1],sizeof(info),true)) {
+            slice_usercopy(f->x[1],&info,sizeof(info),true);
+            f->x[0]=0;kind=SCALAR_CREDENTIALS;
+        }
+    }
     if (!kind) {
         unsigned local=slice->process ? slice_local_syscall(slice,f) : 0;
         if (!local && f->vector==8 && f->esr==UINT64_C(0x56000000)) {
@@ -1220,7 +1228,7 @@ void proc_run_remote(unsigned worker_mask,unsigned workers,uint64_t flags)
                 .budgeted=p->group!=NULL,
                 .pid=process_pid(p),.caller_pid=proc_visible_pid(space,space),.tid=proc_visible_pid(space,p),.counter_hz=hz,
                 .file_timestamp=file_timestamp,
-                .argc=space->args.count,.permissions=space->permissions,
+                .argc=space->args.count,.permissions=space->permissions,.uid=space->uid,.gid=space->gid,
                 .fp=&p->fp,.fp_used=p->fp_used,.args=&p->args,.cwd=proc_visible_cwd(space),.environment=&p->environment,
                 .isolated=space->namespaces.ipc!=0,
                 .syscall_filter=space->syscall_filter.rule,

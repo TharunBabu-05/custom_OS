@@ -155,6 +155,9 @@ enum uos_syscall {
 };
 #define UOS_SYS_LAST UOS_SYS_CHILD_CORE
 /* abi-v1:syscalls:end */
+/* UOS_SYS_SYSTEM_STATS (buffer, capacity, UOS_STATS_ABI_CAPS) returns
+ * a NUL-terminated capability report length excluding the terminator. */
+#define UOS_STATS_ABI_CAPS 1u
 enum { UOS_IORING_ENTRIES=16 };
 enum { UOS_IO_PREAD=1,UOS_IO_PWRITE,UOS_IO_RECV,UOS_IO_SEND,UOS_IO_SENDFILE,UOS_IO_SPLICE };
 struct uos_io_submission {

@@ -103,6 +103,19 @@ int app_main(void)
 {
     char mode[16];
     CHECK(uos_arg(1,mode,sizeof(mode))>0);
+    if (!strcmp(mode,"caps")) {
+        struct sdk_abi_info info;
+        char small[1]={'!'};
+        CHECK(uos_call4(UOS_SYS_SYSTEM_STATS,(uintptr_t)small,sizeof(small),UOS_STATS_ABI_CAPS,0)==UOS_ENOSPC);
+        CHECK(small[0]=='!' && uos_abi_query(&info));
+        CHECK(info.sdk_version==OUROS_SDK_VERSION && info.syscall_abi==OUROS_SYSCALL_ABI_VERSION &&
+              info.syscall_abi_minor==OUROS_SYSCALL_ABI_MINOR && info.arch==package_host_arch());
+        CHECK(sdk_abi_has(&info,"native") && sdk_abi_has(&info,"posix_core") && sdk_abi_has(&info,"v7"));
+        CHECK(sdk_abi_has(&info,"gui")== (info.arch==PACKAGE_ARCH_AARCH64));
+        printf("PASS: live ABI %u.%u arch=%s features=%s\n",info.syscall_abi,info.syscall_abi_minor,
+               package_arch_name(info.arch),info.features);
+        return 0;
+    }
     if (!strcmp(mode,"locks")) { return lock_test(); }
     return positioned(!strcmp(mode,"reopen"));
 }

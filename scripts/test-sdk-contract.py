@@ -189,6 +189,7 @@ def run_target(arch, disk, logs, config_written):
         else:
             CROSS["shell"](guest,arch,True)
         guest.app("run /boot/PROJECT.ELF",r"^PASS: OurOS SDK project\.$")
+        guest.app("run /boot/CONTRACT.ELF caps",rf"^PASS: live ABI 1\.1 arch={arch} features=")
         XML["verify"](guest)
         descriptor_checks(guest)
         if config_written:

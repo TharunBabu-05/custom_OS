@@ -32,7 +32,6 @@ static volatile uint64_t worker_va;
 static volatile uint32_t ap_user_mode;
 static volatile uint32_t ap_user_ready;
 
-static struct x86_spinlock console_lock;
 static struct x86_spinlock tlb_lock;
 static volatile uint32_t tlb_seq;
 static struct {
@@ -46,26 +45,6 @@ struct descriptor_pointer { uint16_t limit;uintptr_t address; } __attribute__((p
 
 static void out8(uint16_t port,uint8_t value)
 { __asm__ volatile("outb %0,%1"::"a"(value),"Nd"(port)); }
-static uint8_t in8(uint16_t port)
-{
-    uint8_t value;
-    __asm__ volatile("inb %1,%0":"=a"(value):"Nd"(port));
-    return value;
-}
-
-static void put_raw(char ch)
-{
-    while (!(in8(0x3f8+5)&0x20)) {}
-    out8(0x3f8,(uint8_t)ch);
-}
-
-void x86_console_print(const char *s)
-{
-    struct x86_lock_guard g=x86_lock(&console_lock);
-    while (*s) { put_raw(*s++); }
-    x86_unlock(g);
-}
-
 static _Noreturn void stop(uint8_t status)
 {
     out8(0xf4,status);

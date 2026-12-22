@@ -47,7 +47,7 @@ struct smp_user_slice {
     struct exception_frame *frame;
     uint64_t ttbr0,stack,thread_pointer,quantum,deadline,begin,end;
     uint64_t pid,caller_pid,tid,counter_hz,scalar_calls,file_timestamp;
-    unsigned argc,permissions,scalar_kinds;
+    unsigned argc,permissions,scalar_kinds,uid,gid;
     /* The process FP/SIMD context. fp_used means it holds live state to
      * restore; fp_live means this CPU enabled EL0 access during the slice. */
     struct fp_state *fp;

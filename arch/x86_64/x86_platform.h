@@ -138,5 +138,9 @@ void x86_worker_handle_ipi(void);
 _Noreturn void x86_cpu_idle(void);
 _Noreturn void x86_fault_msg(const char *msg);
 void x86_console_print(const char *s);
+struct x86_efi_handoff;
+bool x86_gop_init(const struct x86_efi_handoff *boot);
+void *x86_kheap_alloc(size_t bytes);
+bool x86_kheap_free(void *ptr);
 void x86_fault(void) __attribute__((noreturn));
 #endif

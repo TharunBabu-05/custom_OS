@@ -101,8 +101,10 @@ def run(kernel, disk, log, check_locks=False):
         if stats != {(kind, cpu) for kind in ("Local", "Broker") for cpu in range(4)}:
             raise RuntimeError("Missing local and brokered stat measurements from four CPUs")
         guest.send("exit")
-        mask = guest.wait(r"worker_local_mask=0x([0-9a-f]+)")[1]
-        if int(mask,16)&0x60000!=0x60000:
+        masks = guest.wait(r"worker_svc_mask=0x([0-9a-f]+) worker_local_mask=0x([0-9a-f]+)")
+        if int(masks[1],16)&0x100!=0x100:
+            raise RuntimeError("No credential queries completed on a secondary CPU")
+        if int(masks[2],16)&0x60000!=0x60000:
             raise RuntimeError("No namespace syscalls ran on a secondary CPU")
         lanes = guest.wait(r"Run queues .* dispatches=(\d+)/(\d+)/(\d+)/(\d+)")
         if sum(int(count)>0 for count in lanes.groups()[1:])<2:

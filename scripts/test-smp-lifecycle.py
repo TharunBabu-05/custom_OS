@@ -3,6 +3,8 @@
 import argparse
 from pathlib import Path
 import runpy
+import shutil
+import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +54,35 @@ def run(kernel, image, log, cycles):
     print(f"PASS: {cycles} SMP park, resume, resident-stop and PSCI restart cycles with resources restored.")
 
 
+def verify_startup(kernel, image, logs):
+    qemu = ROOT / ".dist/qemu/qemu-system-aarch64.exe"
+    memory = []
+    with tempfile.TemporaryDirectory(dir=logs) as scratch:
+        for mode, option in (("auto", ""), ("off", " ouros.smp=off")):
+            disk = Path(scratch) / f"startup-{mode}.img"
+            shutil.copyfile(image, disk)
+            with Guest(qemu, kernel, disk, 0, logs / f"smp-startup-{mode}.log",
+                       append="ouros.startup=shell" + option, smp=4) as guest:
+                guest.wait("Boot menu", 60)
+                guest.send("1")
+                if mode == "auto":
+                    guest.wait("Startup SMP: routed EL0 workers ready")
+                guest.wait("OurOS EL0 shell")
+                guest.app("run /boot/HELLO.ELF", "Hello from an OurOS EL0 application.")
+                guest.send("exit")
+                if mode == "auto":
+                    guest.wait("Multicore EL0 workers=3")
+                guest.wait("App resources restored")
+                memory.append(guest.wait(r"PLATFORM_MEMORY_V1 managed_bytes=0x[0-9a-f]+ allocated_bytes=0x[0-9a-f]+")[0])
+                guest.expect("fileinfo", "Open files: 0/16")
+                if any("cleanup unverified" in line for line in guest.lines):
+                    raise RuntimeError("Automatic startup left secondary workers active")
+                guest.poweroff()
+    if memory[0] != memory[1]:
+        raise RuntimeError(f"Automatic startup memory drift: {memory}")
+    print("PASS: default multicore startup, opt-out and equal post-shell page counts.")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
@@ -61,3 +92,4 @@ if __name__ == "__main__":
     logs = ROOT / "build/handoff-test"
     logs.mkdir(parents=True, exist_ok=True)
     run(args.kernel.resolve(), args.image.resolve(), logs / "smp-lifecycle.log", args.cycles)
+    verify_startup(args.kernel.resolve(), args.image.resolve(), logs)

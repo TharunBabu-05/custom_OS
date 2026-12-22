@@ -1,5 +1,7 @@
 # Remaining operating-system work
 
+The [462-471 modularization, SMP and architecture parity roadmap](next-10-tasks-462-471.md)
+records the current implementation and remaining acceptance work.
 The [451-460 stability, ABI v1.1 and portability roadmap](next-10-tasks-451-460.md)
 and [441-450 POSIX runtime compatibility roadmap](next-10-tasks-441-450.md)
 extend the [431-440 shell and filesystem tools roadmap](next-10-tasks-431-440.md), which

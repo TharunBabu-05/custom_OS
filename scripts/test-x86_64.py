@@ -208,8 +208,9 @@ def qmp_request(channel, command, arguments=None):
 def boot_with_network(image, disk, network, check, firmware, intel=False):
     qemu = ROOT / ".dist/qemu/qemu-system-x86_64.exe"
     console = runpy.run_path(str(Path(__file__).with_name("test-qemu-diagnostics.py")))["Console"]
+    entropy_test = check == "readonly" and not intel
     command = [
-        qemu, "-machine", "pc,accel=tcg", "-cpu", "qemu64", "-smp", "4", "-m", "256" if firmware else "128",
+        qemu, "-machine", "pc,accel=tcg", "-cpu", "qemu64,+rdrand" if entropy_test else "qemu64", "-smp", "4", "-m", "256" if firmware else "128",
         "-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot",
         "-drive", f"file={disk},if=none,format=raw,id=boot,readonly={'on' if check in ('readonly', 'v7-readonly') else 'off'}",
         "-device", "virtio-blk-pci,drive=boot,disable-modern=on,vectors=0",
@@ -284,14 +285,25 @@ def boot_with_network(image, disk, network, check, firmware, intel=False):
                 for invalid in ("XMISS.ELF", "XREL.ELF"):
                     guest.check(f"run /boot/{invalid}", "shell: launch/wait failed", 45)
                 print("PASS: x86_64 refused missing dependency and unsupported relocation.")
-            for _ in range(2):
+            layouts = set()
+            for _ in range(4 if entropy_test else 2):
                 print(guest.check("run /boot/XLIB.ELF", "PASS: x86_64 dependent PIE libraries and private relocation state.", 45))
+                layout = guest.wait("X86_LIBRARY_LAYOUT_V1", 45)
+                if "entropy=rdrand" in layout:
+                    layouts.add(layout)
                 guest.wait("child exit=0", 45)
+            if entropy_test:
+                if layouts and len(layouts) < 2:
+                    raise RuntimeError("Hardware entropy was advertised but independent PIE layouts did not vary")
+                if layouts:
+                    print("PASS: x86_64 hardware-entropy PIE and library placement varied across launches.")
+                else:
+                    print("x86_64 RDRAND unavailable in this QEMU CPU profile; fixed layout exercised.")
             print(guest.check("run /boot/FORKCHK.ELF", "PASS: x86_64 fork resumed a child", 45))
             print(guest.wait("PASS: x86_64 exec replaced a child image", 45))
             guest.wait("child exit=0", 45)
-            print(guest.check("run /boot/X86SMP.ELF",
-                              "PASS: x86_64 AP preemptive Ring 3 scheduling and cross-CPU TLB shootdown verified.", 45))
+            print(guest.check("run /boot/X86SMP.ELF", "PASS: x86_64 weighted scheduling quantum and validation.", 45))
+            print(guest.wait("PASS: x86_64 AP preemptive Ring 3 scheduling and cross-CPU TLB shootdown verified.", 45))
             guest.wait("child exit=0", 45)
             if check in ("readonly", "write", "v7-write", "uefi"):
                 verify_pipelines(guest, check in ("write", "v7-write"))

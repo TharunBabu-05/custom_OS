@@ -19,6 +19,7 @@ struct sdk_abi_info {
     uint32_t syscall_abi;
     unsigned arch;
     char features[SDK_FEATURES_MAX];
+    uint32_t syscall_abi_minor;
 };
 
 #define SDK_PORTABLE_FEATURES "native,positioned_io,file_locks,wasm,posix_core,abi_v1_1"
@@ -84,12 +85,35 @@ static inline void sdk_abi_default(struct sdk_abi_info *out)
 {
     out->sdk_version=OUROS_SDK_VERSION;
     out->syscall_abi=OUROS_SYSCALL_ABI_VERSION;
+    out->syscall_abi_minor=OUROS_SYSCALL_ABI_MINOR;
     out->arch=package_host_arch();
 #if defined(__aarch64__)
     sdk_caps_copy(out->features,sizeof(out->features),SDK_AARCH64_FEATURES);
 #else
     sdk_caps_copy(out->features,sizeof(out->features),SDK_PORTABLE_FEATURES);
 #endif
+}
+
+/* Shared kernel report formatter. The probe reports the running kernel's
+ * architecture, ABI revision and available filesystem capability. */
+static inline size_t sdk_abi_report(char text[SDK_CAPS_TEXT_MAX],bool v7)
+{
+    struct sdk_abi_info info;
+    sdk_abi_default(&info);
+    char *p=text,*end=text+SDK_CAPS_TEXT_MAX;
+    p=sdk_caps_append(p,end,"sdk_version=");
+    p=sdk_caps_append_u32(p,end,info.sdk_version);
+    p=sdk_caps_append(p,end,"\nsyscall_abi=");
+    p=sdk_caps_append_u32(p,end,info.syscall_abi);
+    p=sdk_caps_append(p,end,"\nsyscall_abi_minor=");
+    p=sdk_caps_append_u32(p,end,info.syscall_abi_minor);
+    p=sdk_caps_append(p,end,"\narch=");
+    p=sdk_caps_append(p,end,package_arch_name(info.arch));
+    p=sdk_caps_append(p,end,"\nfeatures=");
+    p=sdk_caps_append(p,end,info.features);
+    if (v7) { p=sdk_caps_append(p,end,",v7"); }
+    p=sdk_caps_append(p,end,"\n");
+    return (size_t)(p-text);
 }
 
 static inline bool sdk_abi_has(const struct sdk_abi_info *info,const char *feature)
@@ -116,7 +140,7 @@ static inline bool sdk_abi_parse(const char *text,size_t bytes,struct sdk_abi_in
 {
     if (!text || !bytes || bytes>SDK_CAPS_TEXT_MAX || !out) { return false; }
     struct sdk_abi_info parsed={0};
-    bool has_sdk=false,has_abi=false,has_arch=false,has_features=false;
+    bool has_sdk=false,has_abi=false,has_minor=false,has_arch=false,has_features=false;
     size_t at=0;
     while (at<bytes) {
         size_t end=at;
@@ -139,6 +163,10 @@ static inline bool sdk_abi_parse(const char *text,size_t bytes,struct sdk_abi_in
             } else if (sdk_caps_eq(key,"syscall_abi")) {
                 if (has_abi || !sdk_caps_parse_u32(v,vlen,&parsed.syscall_abi)) { return false; }
                 has_abi=true;
+            } else if (sdk_caps_eq(key,"syscall_abi_minor")) {
+                if (has_minor || !vlen || (!(vlen==1 && *v=='0') &&
+                    !sdk_caps_parse_u32(v,vlen,&parsed.syscall_abi_minor))) { return false; }
+                has_minor=true;
             } else if (sdk_caps_eq(key,"arch")) {
                 char name[16];
                 if (has_arch || !vlen || vlen>=sizeof(name)) { return false; }
@@ -165,6 +193,9 @@ static inline bool sdk_abi_parse(const char *text,size_t bytes,struct sdk_abi_in
         at=end<bytes ? end+1 : bytes;
     }
     if (!has_sdk || !has_abi || !has_arch || !has_features) { return false; }
+    if (!has_minor && parsed.syscall_abi==1 && sdk_abi_has(&parsed,"abi_v1_1")) {
+        parsed.syscall_abi_minor=1;
+    }
     *out=parsed;
     return true;
 }

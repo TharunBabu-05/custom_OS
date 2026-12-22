@@ -3,6 +3,7 @@
   "sdk_version": 1,
   "syscall_abi": 1,
   "syscall_abi_minor": 1,
+  "runtime_probe": "UOS_SYS_SYSTEM_STATS/UOS_STATS_ABI_CAPS",
   "targets": {
     "aarch64": {
       "positioned_vectors": true,

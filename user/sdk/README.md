@@ -50,9 +50,11 @@ number directly and preserves the caller's `errno`.
 `capabilities.json` lists the expected capabilities of each target. Query it
 directly with `python build.py caps [--target ARCH]`, and validate an app's
 compatibility manifest during build with `--check-compat compat.txt`.
-At runtime on AArch64, include `user.h` and `sdk_caps.h` and call
-`uos_abi_query(&info)` to read `/proc/abi` (falling back to the compiled
-target defaults where `/proc/abi` is absent), then test individual tokens
+At runtime, include `user.h` and `sdk_caps.h` and call
+`uos_abi_query(&info)` on all three targets to query the running kernel's
+ABI major, minor and feature tokens. The live `v7` token depends on the mounted
+filesystem and can be reported on any of the three targets. The helper accepts the older `/proc/abi`
+report and returns false when it must use compiled target defaults. Test individual tokens
 with `sdk_abi_has(&info, "gui")`. Signed packages may include an optional
 `compat.txt` member (`sdk=`, `abi=`, `arch=`, `requires=`) that is checked
 before `pkgplan`, `pkginstall`, `pkgstart`, and `pkgservice`.

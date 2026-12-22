@@ -1,4 +1,5 @@
 #include "../process/process_internal.h"
+#include "sdk_caps.h"
 
 static int64_t environment_call(struct process *p,struct exception_frame *f)
 {
@@ -155,7 +156,15 @@ int64_t syscall_process(struct process *p,struct exception_frame *f)
     case UOS_SYS_ENV_GET:case UOS_SYS_ENV_SET:case UOS_SYS_ENV_UNSET:case UOS_SYS_ENV_ENTRY:return environment_call(p,f);
     case UOS_SYS_ARG:if (a>=p->args.count) { return UOS_ERROR; }return proc_string_out(p,b,c,p->args.bytes+p->args.offset[a]);
     case UOS_SYS_GETCWD:return proc_string_out(p,a,b,proc_visible_cwd(p));
-    case UOS_SYS_SYSTEM_STATS:return proc_system_stats(p,a,b);
+    case UOS_SYS_SYSTEM_STATS: {
+        if (c!=UOS_STATS_ABI_CAPS) { return proc_system_stats(p,a,b); }
+        char text[SDK_CAPS_TEXT_MAX];
+        size_t bytes=sdk_abi_report(text,vfs_data_v7());
+        if (b<=bytes) { return UOS_ENOSPC; }
+        if (!proc_user_range(p,a,bytes+1,true)) { return UOS_EFAULT; }
+        proc_user_copy(p,a,text,bytes+1,true);
+        return (int64_t)bytes;
+    }
     case UOS_SYS_PROCESS_EVENTS:return proc_pid_namespace(p) ? UOS_EACCES : proc_events_call(p,a,b,c);
     default:return UOS_ERROR;
     }

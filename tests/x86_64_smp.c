@@ -154,6 +154,13 @@ static int check_tlb_shootdown(void)
 
 int app_main(void)
 {
+    struct uos_sched_info sched;
+    struct uos_cpu_schedule cpu;
+    if (uos_sched_control(UOS_SCHED_WEIGHTED,0,UOS_SCHED_HIGH) || uos_sched_get(0,&sched) ||
+        sched.quantum_ticks!=UOS_SCHED_HIGH || uos_sched_control(UOS_SCHED_CPU_GET,0,(uintptr_t)&cpu) ||
+        cpu.base_priority!=UOS_SCHED_HIGH || uos_sched_control(UOS_SCHED_WEIGHTED,0,3)!=UOS_ERROR ||
+        uos_sched_control(UOS_SCHED_WEIGHTED,0,UOS_SCHED_NORMAL)) { return 1; }
+    uos_puts("PASS: x86_64 weighted scheduling quantum and validation.\n");
     if (check_multicore_workers()) { uos_puts("FAIL: x86 SMP multicore workload\n");return 1; }
     if (check_ap_preemption()) { uos_puts("FAIL: x86 SMP same-CPU preemption\n");return 1; }
     if (check_tlb_shootdown()) { uos_puts("FAIL: x86 SMP remote TLB shootdown\n");return 1; }

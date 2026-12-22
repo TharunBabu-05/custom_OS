@@ -403,7 +403,21 @@ static void startup(bool record,bool report)
         return;
     }
     if (profile==1) { console_write("Startup desktop unavailable; starting serial shell.\n"); }
-    if (process_shell()!=0) { console_write("Startup shell could not run or ended unsuccessfully.\n"); }
+    bool multicore=false,started_workers=false;
+    if (record && !boot_requested(firmware_dtb,"ouros.smp=","off")) {
+        unsigned mask=0;
+        (void)smp_command("smpstart",(const void *)firmware_dtb);
+        struct smp_worker_counts counts=smp_count_workers();
+        started_workers=counts.ready || counts.parked || counts.faulted || counts.transitioning;
+        if (counts.ready) {
+            (void)smp_command("smpirq on",(const void *)firmware_dtb);
+            multicore=smp_user_workers(&mask)>=2;
+        }
+        console_write(multicore ? "Startup SMP: routed EL0 workers ready.\n" : "Startup SMP: boot CPU shell.\n");
+    }
+    int status=multicore ? process_shell_multi() : process_shell();
+    if (started_workers && !smp_shutdown()) { console_write("Startup SMP: worker cleanup unverified.\n"); }
+    if (status!=0) { console_write("Startup shell could not run or ended unsuccessfully.\n"); }
 }
 
 /* An explicit firmware boot argument selects a bounded serial-only service.

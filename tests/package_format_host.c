@@ -144,6 +144,13 @@ static void check_sdk_caps(void)
     assert(info.sdk_version==1 && info.syscall_abi==1 && info.arch==PACKAGE_ARCH_AARCH64);
     assert(sdk_abi_has(&info,"posix") && sdk_abi_has(&info,"v7") && !sdk_abi_has(&info,"vulkan"));
     assert(!sdk_abi_has(&info,"v") && !sdk_abi_has(&info,"pos"));
+    char live[SDK_CAPS_TEXT_MAX];
+    struct sdk_abi_info report;
+    size_t live_bytes=sdk_abi_report(live,true);
+    assert(live_bytes<sizeof(live) && sdk_abi_parse(live,live_bytes,&report));
+    assert(report.syscall_abi_minor==OUROS_SYSCALL_ABI_MINOR && sdk_abi_has(&report,"v7"));
+    static const char legacy_minor[]="sdk_version=1\nsyscall_abi=1\narch=aarch64\nfeatures=native,abi_v1_1\n";
+    assert(sdk_abi_parse(legacy_minor,strlen(legacy_minor),&report) && report.syscall_abi_minor==1);
     char reason[SDK_REASON_MAX];
     const char *good="sdk=1\nabi=1\narch=aarch64\nrequires=gui,v7\n";
     assert(sdk_compat_check(good,strlen(good),&info,reason) && !reason[0]);

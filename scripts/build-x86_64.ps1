@@ -77,7 +77,7 @@ try {
     foreach ($name in @('QTESTJIT.BIN','QTESTJOP.BIN','QTESTWLP.BIN','QTESTWNM.BIN','QTESTWOB.BIN','QTESTWNF.BIN','QTESTWIO.BIN','QTESTIN.BIN')) {
         $applications+=(Join-Path $wasmDir $name)
     }
-    Native $clang ($flags+$link+@('-include',$sourceHeader,'-Wl,-T,linker/x86_64-virt.ld','arch/x86_64/boot.S','arch/x86_64/virt.c','arch/x86_64/smp.c',
+    Native $clang ($flags+$link+@('-include',$sourceHeader,'-Wl,-T,linker/x86_64-virt.ld','arch/x86_64/boot.S','arch/x86_64/virt.c','arch/x86_64/process.c','arch/x86_64/syscall.c','arch/x86_64/irq.c','arch/x86_64/smp.c','arch/x86_64/console.c',
         'kernel/core/platform_boot.c','kernel/memory/pages.c','kernel/memory/map.c','kernel/memory/heap.c','filesystem/ramfs.c',
         'drivers/display/simple_framebuffer.c','drivers/display/framebuffer_terminal.c',
         'lib/memory.c','kernel/process/app_args.c','kernel/process/elf_app.c','kernel/process/byte_pipe.c',
