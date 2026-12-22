@@ -271,7 +271,7 @@ int64_t proc_file_error(enum fs_result result,bool extended)
 }
 
 _Static_assert((int)UOS_EXCL==(int)KFILE_EXCL && (int)UOS_APPEND==(int)KFILE_APPEND &&
-               (int)UOS_CLOEXEC==(int)KFILE_CLOEXEC && (int)UOS_FD_MAX==(int)KFILE_LIMIT,"file handle ABI");
+               (int)UOS_CLOEXEC==(int)KFILE_CLOEXEC,"file handle ABI");
 
 int64_t proc_descriptor_call(struct process *p,struct exception_frame *f)
 {
@@ -281,6 +281,7 @@ int64_t proc_descriptor_call(struct process *p,struct exception_frame *f)
         struct kfile_entry entries[KFILE_LIMIT];
         struct uos_fd_table out={0};
         out.count=(uint32_t)kfile_list_owner(p->owner,p->stdin_handle,p->stdout_handle,entries);
+        if (out.count>UOS_FD_MAX) { out.count=UOS_FD_MAX; }
         for (unsigned i=0;i<out.count;++i) {
             const struct kfile_entry *e=&entries[i];
             out.entries[i]=(struct uos_fd_entry){e->token,e->status.bytes,e->status.offset,e->status.flags,e->descriptor_flags};
@@ -826,7 +827,9 @@ int64_t proc_local_fd_transfer(struct process *p,struct numbered_fd fd,uint64_t 
 static unsigned watch_fd_ready(struct process *p,struct numbered_fd fd,uint64_t now)
 {
     (void)p;(void)now;
-    return vfs_watch_ready((const void *)(uintptr_t)fd.token) ? UOS_EVENT_READ : 0;
+    const struct fs_watch *watch=(const void *)(uintptr_t)fd.token;
+    return (vfs_watch_ready(watch) ? UOS_EVENT_READ : 0) |
+           (vfs_watch_disconnected(watch) ? UOS_EVENT_HANGUP : 0);
 }
 
 static int64_t watch_fd_read(struct process *p,struct numbered_fd fd,uint64_t address,size_t bytes,
@@ -836,7 +839,8 @@ static int64_t watch_fd_read(struct process *p,struct numbered_fd fd,uint64_t ad
     if (!reading) { return UOS_EBADF; }
     if (bytes<sizeof(struct uos_fs_event)) { return UOS_EMSGSIZE; }
     struct uos_fs_event event;
-    if (!vfs_watch_read((void *)(uintptr_t)fd.token,&event)) { return UOS_EAGAIN; }
+    struct fs_watch *watch=(void *)(uintptr_t)fd.token;
+    if (!vfs_watch_read(watch,&event)) { return vfs_watch_disconnected(watch) ? 0 : UOS_EAGAIN; }
     if (process_root(p)) {
         char *paths[]={event.path,event.target};
         for (unsigned i=0;i<sizeof(paths)/sizeof(paths[0]);++i) {

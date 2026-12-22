@@ -288,6 +288,23 @@ static int v7_large(void)
     return 0;
 }
 
+static int v7_create_many(void)
+{
+    if (uos_mkdir("/data/many")) { return 1; }
+    char path[32];
+    for (unsigned i=0;i<10000;++i) {
+        (void)snprintf(path,sizeof(path),"/data/many/n%05u",i);
+        int64_t fd=uos_open(path,UOS_WRITE|UOS_CREATE|UOS_EXCL);
+        if (fd<0 || uos_close((uint64_t)fd)) {
+            printf("FAIL: create file %u\n",i);
+            return 2;
+        }
+    }
+    if (uos_sync()) { return 3; }
+    uos_puts("PASS: created 10,000 indexed files in OurFS.\n");
+    return 0;
+}
+
 static int v7_quota_worker(void)
 {
     if (uos_argc()!=2) { return 2; }
@@ -505,6 +522,27 @@ static int v7_append(void)
     return 0;
 }
 
+static int descriptor_scale(void)
+{
+    const char *path="/tmp/fdscale";
+    int64_t seed=uos_nfd_open(path,UOS_WRITE|UOS_CREATE|UOS_TRUNC);
+    if (seed<0 || uos_nfd_close((unsigned)seed)) { return 1; }
+    unsigned descriptors[64];
+    for (unsigned i=0;i<64;++i) {
+        int64_t fd=uos_nfd_open(path,UOS_READ);
+        if (fd<0) { return 2; }
+        descriptors[i]=(unsigned)fd;
+        struct uos_file_lock lock={.first=2*i,.length=1,.mode=UOS_LOCK_SHARED};
+        if (uos_nfd_lock(descriptors[i],&lock)) { return 3; }
+    }
+    for (unsigned i=64;i>0;--i) {
+        if (uos_nfd_close(descriptors[i-1])) { return 4; }
+    }
+    if (uos_remove(path,0)) { return 5; }
+    uos_puts("PASS: 64 concurrent EL0 file descriptors and record locks.\n");
+    return 0;
+}
+
 int app_main(void)
 {
     char mode[24];
@@ -521,6 +559,7 @@ int app_main(void)
     if (uos_argc()!=2 || uos_arg(1,mode,sizeof(mode))<=0) { return 2; }
     if (!strcmp(mode,"v7-large")) { return v7_large(); }
     if (!strcmp(mode,"v7-stream")) { return v7_stream(); }
+    if (!strcmp(mode,"v7-many")) { return v7_create_many(); }
     if (!strcmp(mode,"v7-quota")) { return v7_quota_worker(); }
     if (!strcmp(mode,"v7-lifetime")) { return v7_lifetime(false); }
     if (!strcmp(mode,"v7-orphan-cut")) { return v7_lifetime(true); }
@@ -537,6 +576,7 @@ int app_main(void)
     if (!strcmp(mode,"data-reopen")) { return links("/data/linkcheck",true); }
     if (!strcmp(mode,"fb")) { return framebuffer(); }
     if (!strcmp(mode,"watch")) { return watch_case(); }
+    if (!strcmp(mode,"fd-scale")) { return descriptor_scale(); }
     if (!strcmp(mode,"lock")) { return lock_case(); }
     if (!strcmp(mode,"overlay")) { return overlay_case(); }
     if (!strcmp(mode,"reflink")) { return reflink_case(false); }

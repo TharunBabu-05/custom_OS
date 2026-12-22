@@ -203,6 +203,67 @@ static void snapshot_remove(void)
     free(baseline);free(m.bytes);
 }
 
+static void fourth_inode_group(void)
+{
+    struct media m;
+    struct block_device d;
+    struct ourfs_v7_volume v;
+    prepare(&m,&d,&v,16*1024*1024,OURFS_V7_CHECKED|OURFS_V7_PATH_COW|OURFS_V7_LARGE_INDEX);
+    assert(ourfs_v7_mkdir(&v,&work,"/many")==FS_OK);
+    for (unsigned n=0;n<16384;++n) { create_name(&v,n); }
+    reopen(&m,&d,&v);
+    validate(&v);
+    struct fs_metadata info;
+    assert(ourfs_v7_metadata(&v,"/many/n16383",&info)==FS_OK && info.inode>16384);
+    assert(ourfs_v7_unlink(&v,&work,"/many/n16383",false)==FS_OK);
+    reopen(&m,&d,&v);
+    validate(&v);
+    assert(ourfs_v7_metadata(&v,"/many/n16383",&info)==FS_NOT_FOUND);
+    free(m.bytes);
+    puts("PASS: 16,384 files grew the fourth inode group and survived reopen and validation.");
+}
+
+static void streamed_publication_recovery(void)
+{
+    struct media m;
+    struct block_device d;
+    struct ourfs_v7_volume v;
+    prepare(&m,&d,&v,SMALL_BYTES,OURFS_V7_CHECKED|OURFS_V7_PATH_COW|OURFS_V7_LARGE_INDEX);
+    unsigned id;
+    uint64_t size;
+    unsigned char data[CHUNK];
+    memset(data,0xa7,sizeof(data));
+    assert(ourfs_v7_stage_file(&v,&work,"/copy",false,&id,&size)==FS_OK && !size);
+    assert(ourfs_v7_patch_inode(&v,&work,id,sizeof(data),0,data,sizeof(data))==FS_OK);
+    struct fs_metadata info;
+    assert(ourfs_v7_metadata(&v,"/copy",&info)==FS_NOT_FOUND);
+
+    unsigned char *baseline=malloc(m.size);
+    assert(baseline);
+    memcpy(baseline,m.bytes,m.size);
+    for (unsigned cut=1;cut<=24;++cut) {
+        memcpy(m.bytes,baseline,m.size);
+        m.steps=0;m.cut=cut;
+        enum fs_result r=ourfs_v7_publish_file(&v,&work,"/copy",id,false);
+        assert(r==FS_OK || r==FS_IO);
+        reopen(&m,&d,&v);
+        validate(&v);
+        assert(ourfs_v7_reap_all(&v,&work)==FS_OK);
+        validate(&v);
+        r=ourfs_v7_metadata(&v,"/copy",&info);
+        assert(r==FS_NOT_FOUND || (r==FS_OK && info.bytes==sizeof(data)));
+        if (r==FS_OK) {
+            unsigned char readback[CHUNK];
+            size_t count;
+            assert(ourfs_v7_read(&v,"/copy",0,readback,sizeof(readback),&count)==FS_OK);
+            assert(count==sizeof(data) && !memcmp(readback,data,sizeof(data)));
+        }
+    }
+    free(baseline);
+    free(m.bytes);
+    puts("PASS: staged stream was absent or complete across 24 publication cuts.");
+}
+
 static void streamed_file(void)
 {
     struct media m;struct block_device d;struct ourfs_v7_volume v;
@@ -412,5 +473,6 @@ static void compressed_trim(void)
 int main(void)
 {
     sparse_growth_uses_current_quota_state();
+    fourth_inode_group();streamed_publication_recovery();
     compressed_trim();scrub();near_full();orphan_recovery();large_index();snapshot_remove();streamed_file();return 0;
 }

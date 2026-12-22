@@ -94,15 +94,24 @@ feature bit 3 set. Older readers reject that feature. Existing v7 volumes keep
 their original inode layout and 16 MiB write limit. The Pi acceptance image
 and AArch64 QEMU image for this batch enable the larger format.
 
-The root inode retains 42 direct inode-block references. Three dynamically
-allocated indirect groups support up to 12,624 inode IDs. Trailing empty
-inode blocks and their unused indirect groups are reclaimed transactionally.
+The root inode retains 42 direct inode-block references. Four dynamically
+allocated indirect groups support up to 16,752 inode IDs on a volume with
+32 base inodes. The fourth group uses the previously reserved root field at
+offset 80. Readers limited to three groups reject volumes that grow into the
+fourth group. Trailing empty inode blocks and their unused indirect groups are reclaimed transactionally.
 A persisted allocation cursor avoids scanning occupied records from the start
 on each create. The name index uses a 4 KiB table of 2,048 buckets. A bucket
 selects a chain of inode IDs by parent ID and name. Lookup compares names in
 the inode records, and fsck verifies bucket membership, directory reachability,
 and allocation ownership. Create, unlink, and rename update the index and
 inode records in the same redo transaction.
+
+Large file copies write an unnamed inode in bounded journal transactions and
+verify each chunk before publishing the destination name. Mount recovery reaps
+an interrupted copy. Guest backup restore on v7 builds a sibling staging
+directory and publishes the complete tree with one directory rename. A power
+cut before publication may leave a `.restore-*` staging directory for inspection
+and cleanup. An existing destination stays intact.
 
 Indexed volumes support files up to 128 MiB. AArch64 file descriptors accept
 up to 64 KiB per write to v7. Each successful write commits independently.

@@ -283,6 +283,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-v7-scale.py $image --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-v7-scale.py $image --host-compiler $env:OUROS_HOST_CC --inode-scale
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/build-riscv64.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/build-x86_64.ps1 -TestIntel

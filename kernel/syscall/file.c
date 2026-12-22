@@ -76,6 +76,11 @@ static int64_t file_operation(struct process *p,struct exception_frame *f)
     if (copying && limit>OURFS_V7_WRITE_MAX) { limit=OURFS_V7_WRITE_MAX; }
     if (resolved_result!=FS_OK || dir || vfs_file_size(resolved,&bytes)!=FS_OK || bytes>limit) { return UOS_ERROR; }
     if (kfile_open(p->owner,"/",resolved,KFILE_READ,&h)!=FS_OK) { return UOS_ERROR; }
+    if (copying && bytes>sizeof(process_io.file) && vfs_on_v7(absolute)) {
+        enum fs_result copy=vfs_v7_copy_from(p->owner,h,absolute,bytes);
+        if (kfile_close(p->owner,h)!=FS_OK) { return UOS_ERROR; }
+        return copy==FS_OK ? (int64_t)bytes : proc_numbered_error(copy);
+    }
     if (!copying && bytes>4096 && !proc_service_slice) {
         struct file_hash_job *job=kmalloc(sizeof(*job));
         if (!job) { (void)kfile_close(p->owner,h);return UOS_ENOMEM; }
@@ -131,9 +136,10 @@ enum fs_result proc_namespace_root(const struct process *p,const char *requested
 
 bool process_namespace_directory_busy(const char *path)
 {
+    if (proc_ancestor(path,filesystem_cwd())) { return true; }
     for (const struct process *p=proc_tasks;p;p=p->next) {
         const char *root=process_root(p);
-        if (proc_live(p) && root && (proc_ancestor(path,root) || proc_ancestor(path,p->cwd))) { return true; }
+        if (proc_live(p) && ((root && proc_ancestor(path,root)) || proc_ancestor(path,p->cwd))) { return true; }
     }
     return false;
 }

@@ -297,7 +297,7 @@ enum { UOS_RANDOM_MAX=64 };
  * index is a fresh traversal, not a stable cursor across filesystem edits. */
 struct uos_entry { uint64_t bytes;uint32_t type,reserved;char name[32]; };
 enum { UOS_DIRECTORY_ENTRIES=4096 };
-enum { UOS_V7_DIRECTORY_ENTRIES=12624,UOS_V7_STREAM_BYTES=64*1024 };
+enum { UOS_V7_DIRECTORY_ENTRIES=16752,UOS_V7_STREAM_BYTES=64*1024 };
 /* Empty path keeps the terminal/default stream. Output creates a new file;
  * existing files are refused. Paths are relative to the spawning process. */
 struct uos_stdio { char input[256],output[256]; };
@@ -548,7 +548,7 @@ _Static_assert(sizeof(struct uos_vm_entry)==48,"VM entry ABI size");
 _Static_assert(sizeof(struct uos_vm_info)==216,"VM inventory ABI size");
 /* Query an existing path's mount; zero write limit means read-only. */
 enum { UOS_FS_RAM=1,UOS_FS_FAT=2,UOS_FS_SNAPSHOT=3,UOS_FS_PROC=4,UOS_FS_DEV=5,UOS_FS_9P=6,UOS_FS_ISO=7,UOS_FS_FUSE=8,
-       UOS_FS_READONLY=1,UOS_FS_VOLATILE=2 };
+       UOS_FS_READONLY=1,UOS_FS_VOLATILE=2,UOS_FS_MODE_BITS=4 };
 struct uos_fs_info { uint64_t max_write_bytes;uint32_t type,version,node_limit,used_nodes;uint64_t flags; };
 _Static_assert(sizeof(struct uos_fs_info)==32,"filesystem info ABI size");
 enum { UOS_READ=1,UOS_WRITE=2,UOS_CREATE=4,UOS_TRUNC=8,UOS_EXCL=16,UOS_APPEND=32,UOS_CLOEXEC=64 };
@@ -557,7 +557,7 @@ struct uos_file_info { uint64_t bytes,offset;uint32_t flags,reserved; };
 _Static_assert(sizeof(struct uos_file_info)==24,"file-handle info ABI size");
 enum { UOS_FD_MAX=16 }; /* Legacy fd-list ABI width. */
 enum { UOS_AARCH64_FILE_HANDLES=128 };
-enum { UOS_NUMBERED_FD_MAX=16 };
+enum { UOS_NUMBERED_FD_MAX=68 };
 enum uos_numbered_fd_op {
     UOS_NFD_OPEN=1,UOS_NFD_READ,UOS_NFD_WRITE,UOS_NFD_CLOSE,UOS_NFD_DUP2,UOS_NFD_SEEK,
     UOS_NFD_UDP_OPEN,UOS_NFD_TCP_OPEN,UOS_NFD_TCP_LISTEN,UOS_NFD_TCP_ACCEPT,
@@ -569,6 +569,7 @@ enum uos_numbered_fd_op {
     UOS_NFD_WATCH,UOS_NFD_LOCK,UOS_NFD_PTY,UOS_NFD_SYNC,UOS_NFD_TCP_LISTEN_CONFIG,UOS_NFD_FSTAT
 };
 enum { UOS_FS_CREATE=1,UOS_FS_MODIFY=2,UOS_FS_DELETE=4,UOS_FS_RENAME=8,UOS_FS_OVERFLOW=16 };
+enum { UOS_FS_RECURSIVE=32 };
 struct uos_fs_event { uint32_t kind,reserved;char path[256],target[256]; };
 enum { UOS_LOCK_UNLOCK=0,UOS_LOCK_SHARED=1,UOS_LOCK_EXCLUSIVE=2,UOS_LOCK_WHOLE=4 };
 struct uos_file_lock { uint64_t first,length;uint32_t mode,timeout_ms; };
@@ -602,7 +603,7 @@ struct uos_local_message {
     char name[UOS_LOCAL_NAME_MAX+1];
 };
 _Static_assert(sizeof(struct uos_local_message)==72,"local socket message ABI");
-enum { UOS_LOCAL_RIGHTS_MAX=UOS_NUMBERED_FD_MAX,UOS_LOCAL_MSG_VECTOR=1 };
+enum { UOS_LOCAL_RIGHTS_MAX=16,UOS_LOCAL_MSG_VECTOR=1 };
 struct uos_local_right { int32_t fd;uint32_t rights; };
 /* count is the control array length on send and its capacity on receive.
  * A successful receive sets it to the number of installed descriptors. */

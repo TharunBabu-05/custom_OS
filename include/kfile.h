@@ -3,7 +3,7 @@
 #include "ramfs.h"
 #include <stdint.h>
 
-enum { KFILE_LIMIT=16, KFILE_READ=1, KFILE_WRITE=2, KFILE_CREATE=4, KFILE_TRUNC=8,
+enum { KFILE_LIMIT=64, KFILE_READ=1, KFILE_WRITE=2, KFILE_CREATE=4, KFILE_TRUNC=8,
        KFILE_EXCL=16, KFILE_APPEND=32, KFILE_CLOEXEC=64 };
 enum kfile_whence { KFILE_SET, KFILE_CUR, KFILE_END };
 struct kfile_status { uint32_t bytes,offset;unsigned flags; };

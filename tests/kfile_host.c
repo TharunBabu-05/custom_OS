@@ -15,8 +15,9 @@
 #include "console.h"
 #include "cpu.h"
 
-_Alignas(4096) static unsigned char page_memory[32][4096];
-static bool used_pages[32];
+enum { HOST_PAGES=48 };
+_Alignas(4096) static unsigned char page_memory[HOST_PAGES][4096];
+static bool used_pages[HOST_PAGES];
 static int allocation_budget=-1;
 static unsigned live_pages;
 static unsigned data_min_sectors=DATA_MIN_SECTORS;
@@ -24,16 +25,16 @@ static unsigned data_min_sectors=DATA_MIN_SECTORS;
 uint64_t timer_ticks(void) { return 0; }
 uint64_t timer_frequency(void) { return 0; }
 struct page_stats pages_stats(void)
-{ return (struct page_stats){.ready=true,.allocated_pages=live_pages,.free_pages=32-live_pages}; }
+{ return (struct page_stats){.ready=true,.allocated_pages=live_pages,.free_pages=HOST_PAGES-live_pages}; }
 bool page_alloc(uint64_t *physical)
 { return page_alloc_run(1,physical); }
 bool page_free(uint64_t physical)
 { return page_free_run(physical,1); }
 bool page_alloc_run(unsigned count,uint64_t *physical)
 {
-    if (!physical || !count || count>32 || (allocation_budget>=0 && count>(unsigned)allocation_budget)) { return false; }
+    if (!physical || !count || count>HOST_PAGES || (allocation_budget>=0 && count>(unsigned)allocation_budget)) { return false; }
     unsigned run=0;
-    for (unsigned i=0;i<32;++i) {
+    for (unsigned i=0;i<HOST_PAGES;++i) {
         run=used_pages[i] ? 0 : run+1;
         if (run!=count) { continue; }
         unsigned start=i+1-count;
@@ -501,6 +502,37 @@ static void locking_and_watch(void)
     assert(!vfs_watch_ready(watch));vfs_watch_close(watch);
     puts("PASS: flock lifetime, contention cycles, interval unlock, close release and watch overflow.");
 }
+static void scaled_watches(void)
+{
+    struct fs_watch *watches[64],*shallow;
+    struct uos_fs_event event;
+    assert(vfs_mkdir("/tmp/watch")==FS_OK && vfs_mkdir("/tmp/watch/sub")==FS_OK);
+    assert(vfs_watch_open("/","/tmp/watch",UOS_FS_CREATE,&shallow)==FS_OK);
+    for (unsigned i=0;i<63;++i) {
+        assert(vfs_watch_open("/","/tmp/watch",UOS_FS_CREATE|UOS_FS_RECURSIVE,&watches[i])==FS_OK);
+    }
+    assert(vfs_watch_open("/","/tmp/watch",UOS_FS_CREATE,&watches[63])==FS_NO_HANDLES);
+    assert(vfs_write("/tmp/watch/sub/leaf","x",1)==FS_OK && !vfs_watch_ready(shallow));
+    for (unsigned i=0;i<63;++i) {
+        assert(vfs_watch_read(watches[i],&event) && event.kind==UOS_FS_CREATE);
+        assert(!strcmp(event.path,"/tmp/watch/sub/leaf") && !vfs_watch_ready(watches[i]));
+        vfs_watch_close(watches[i]);
+    }
+    vfs_watch_close(shallow);
+    struct fs_watch *removal;
+    struct block_device spare=disk;
+    spare.context=&spare;
+    spare.write=NULL;
+    spare.flush=NULL;
+    assert(vfs_removable_mount(&spare,false)==FS_OK);
+    assert(vfs_watch_open("/","/removable",UOS_FS_CREATE|UOS_FS_RECURSIVE,&removal)==FS_OK);
+    assert(vfs_removable_lost()==FS_OK && vfs_watch_disconnected(removal));
+    assert(!vfs_watch_ready(removal) && !vfs_watch_read(removal,&event));
+    vfs_watch_close(removal);
+    assert(vfs_remove("/tmp/watch/sub/leaf",false)==FS_OK);
+    assert(vfs_remove("/tmp/watch/sub",true)==FS_OK && vfs_remove("/tmp/watch",true)==FS_OK);
+}
+
 static void mount_inventory(void *context,const char *path,unsigned type,unsigned refs)
 {
     unsigned *seen=context;
@@ -530,6 +562,21 @@ static void mount_references(void)
     assert(vfs_virtual("/mnt/iso/nested/file")==&iso_ops);
     assert(vfs_unmount_aux(VFS_ISO)==FS_OK && !vfs_virtual("/mnt/iso/dir/file"));
     assert(vfs_unmount_aux(VFS_FUSE)==FS_OK);
+    char path[32];
+    struct vfs_mount_ref *many[32];
+    for (unsigned round=0;round<3;++round) {
+        for (unsigned i=0;i<32;++i) {
+            snprintf(path,sizeof(path),"/mnt/scaled-%u",i);
+            assert(vfs_mount_aux_at(path,VFS_FUSE,&fuse_ops)==FS_OK);
+            many[i]=vfs_mount_hold(path);
+            assert(many[i] && vfs_unmount_aux_at(path)==FS_BUSY);
+        }
+        for (unsigned i=0;i<32;++i) {
+            snprintf(path,sizeof(path),"/mnt/scaled-%u",i);
+            vfs_mount_drop(many[i]);
+            assert(vfs_unmount_aux_at(path)==FS_OK && !vfs_virtual(path));
+        }
+    }
     puts("PASS: mount inventory, component boundaries, busy mount references and teardown.");
 }
 int main(int argc,char **argv)
@@ -549,6 +596,7 @@ int main(int argc,char **argv)
     assert(heap_init() && ramfs_init("host-test")==FS_OK && vfs_mount_boot(&disk)==FS_OK && vfs_mount_data(&disk)==FS_OK);
     mounted_capacity();cursors_and_modes();leases();unlink_pinned();lock_order();limits_and_rollback();rename_leases();directory_leases();replacement_leases();
     extended_handles();descriptor_lifecycle();mapping_pin();boot_and_data();
+    scaled_watches();
     locking_and_watch();mount_references();
     assert(vfs_remove("/tmp/base.txt",false)==FS_OK && !kfile_count() && heap_check());
     struct heap_stats heap=heap_get_stats();assert(heap.objects==3 && heap.pages==2 && heap.metadata_pages==1 && heap.capacity_bytes==544 && live_pages==3);

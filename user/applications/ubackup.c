@@ -274,7 +274,6 @@ static bool capture(const char *path,const char *name,const struct uos_entry *en
 }
 static bool check_or_restore(const char *repo,const struct manifest *m,const char *dest)
 {
-    if (dest && uos_mkdir(dest)) { return false; }
     size_t at=HEADER;
     for (unsigned i=0;i<m->count;++i) {
         struct item entry;
@@ -299,6 +298,67 @@ static bool check_or_restore(const char *repo,const struct manifest *m,const cha
         if (!good) { return false; }
     }
     return true;
+}
+
+static void discard_restore(const char *stage,const struct manifest *m)
+{
+    size_t bytes=m->count*sizeof(uint32_t);
+    uint32_t *offsets=bytes ? map_buffer(bytes) : NULL;
+    size_t at=HEADER;
+    unsigned count=0;
+    while (offsets && count<m->count) {
+        struct item entry;
+        offsets[count]=(uint32_t)at;
+        if (!item_at(m,&at,&entry)) { break; }
+        ++count;
+    }
+    while (count) {
+        struct item entry;
+        at=offsets[--count];
+        if (!item_at(m,&at,&entry)) { continue; }
+        char relative[256],path[256];
+        memcpy(relative,entry.path,entry.path_bytes);
+        relative[entry.path_bytes]=0;
+        if (joined(path,stage,relative)) { (void)uos_remove(path,entry.directory); }
+    }
+    unmap_buffer(offsets,bytes);
+    if (uos_remove(stage,1)) { printf("ubackup: incomplete restore remains at %s\n",stage); }
+}
+
+static bool restore_tree(const char *repo,const struct manifest *m,const char *destination)
+{
+    char target[256],parent[256];
+    size_t length=strlen(destination);
+    while (length>1 && destination[length-1]=='/') { --length; }
+    if (!length || length>=sizeof(target)) { return false; }
+    memcpy(target,destination,length);
+    target[length]=0;
+
+    const char *slash=strrchr(target,'/');
+    size_t prefix=slash ? (size_t)(slash-target) : 0;
+    if (prefix) {
+        memcpy(parent,target,prefix);
+        parent[prefix]=0;
+    } else { strcpy(parent,slash ? "/" : "."); }
+    struct uos_fs_info info;
+    if (uos_statfs(parent,&info)) { return false; }
+    if (info.type!=UOS_FS_SNAPSHOT || info.version!=7) {
+        return !uos_mkdir(target) && check_or_restore(repo,m,target);
+    }
+    struct uos_entry existing;
+    if (!uos_stat(target,&existing)) { return false; }
+
+    char stage[256],name[30];
+    (void)snprintf(name,sizeof(name),".restore-%08x%08x",(unsigned)uos_gettid(),(unsigned)uos_time_us());
+    if (!joined(stage,parent,name) || uos_mkdir(stage)) { return false; }
+    struct uos_file_metadata mode;
+    bool modes=(info.flags&UOS_FS_MODE_BITS)!=0;
+    bool ok=(!modes || (!uos_vfs_control(UOS_VFS_LSTAT,stage,(uintptr_t)&mode,sizeof(mode)) &&
+        !uos_vfs_control(UOS_VFS_CHMOD,stage,0700,0))) && check_or_restore(repo,m,stage);
+    if (ok && modes) { ok=!uos_vfs_control(UOS_VFS_CHMOD,stage,mode.mode&0777,0); }
+    if (ok) { ok=!uos_sync() && !uos_rename(stage,target); }
+    if (!ok) { discard_restore(stage,m); }
+    return ok;
 }
 
 static struct chunk *entry_for(struct inventory *index,const unsigned char *hash)
@@ -530,7 +590,7 @@ int app_main(void)
         }
     } else if ((argc==4 && !strcmp(action,"verify")) || (argc==5 && !strcmp(action,"restore"))) {
         ok=load_manifest(repo,a,&one) && check_or_restore(repo,&one,NULL) &&
-            (argc==4 || check_or_restore(repo,&one,b));
+            (argc==4 || restore_tree(repo,&one,b));
     } else if ((argc==5 && !strcmp(action,"diff")) || ((argc==6 || argc==8) && (!strcmp(action,"send") || !strcmp(action,"send-resume")))) {
         ok=(!strcmp(a,"-") || load_manifest(repo,a,&one)) && load_manifest(repo,b,&two);
         if (ok && argc==5) { ok=difference(repo,&one,&two,NULL,false); }

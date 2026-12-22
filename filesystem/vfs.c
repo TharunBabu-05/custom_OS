@@ -20,15 +20,18 @@ static unsigned v7_umask;
 static bool data_attempted;
 static enum fs_result data_mount_result;
 static bool package_edit,account_edit,audit_edit;
-enum { WATCH_LIMIT=8,WATCH_QUEUE=8 };
+enum { WATCH_LIMIT=64,WATCH_QUEUE=8 };
 struct fs_watch {
-    struct uos_fs_event events[WATCH_QUEUE];
+    struct fs_watch *next;
+    struct uos_fs_event *events[WATCH_QUEUE];
     char path[RAMFS_PATH_MAX];
     unsigned mask,head,count;
-    bool directory,overflow;
+    bool directory,overflow,disconnected;
 };
-static struct fs_watch *watches[WATCH_LIMIT];
+static struct fs_watch *watches;
+static unsigned watch_count;
 static void watch_emit(unsigned kind,const char *path,const char *target);
+static void watch_disconnect(const char *path);
 /* Existing regular files only. Namespace changes still publish synchronously. */
 enum { PENDING_FILES=4 };
 struct pending_file {
@@ -46,13 +49,13 @@ static const char *path_suffix(const char *root,const char *path);
 static bool same(const char *a,const char *b);
 
 /* Mount changes and virtual backend calls are brokered on the boot CPU. */
-enum { VIRTUAL_MOUNT_LIMIT=16 };
 struct vfs_mount_ref {
+    struct vfs_mount_ref *next;
     char path[RAMFS_PATH_MAX];
     const struct vfs_virtual_ops *ops;
     unsigned type,refs;
 };
-static struct vfs_mount_ref virtual_mounts[VIRTUAL_MOUNT_LIMIT];
+static struct vfs_mount_ref *virtual_mounts;
 static struct vfs_mount_ref core_mounts[]={
     {.path="/",.type=VFS_RAM},
     {.path="/boot",.type=VFS_FAT},
@@ -79,9 +82,7 @@ static struct vfs_mount_ref *find_virtual_mount(const char *path)
     if (!path) { return NULL; }
     struct vfs_mount_ref *best=NULL;
     size_t length=0;
-    for (unsigned i=0;i<VIRTUAL_MOUNT_LIMIT;++i) {
-        struct vfs_mount_ref *mount=&virtual_mounts[i];
-        if (!mount->ops) { continue; }
+    for (struct vfs_mount_ref *mount=virtual_mounts;mount;mount=mount->next) {
         const char *suffix=path_suffix(mount->path,path);
         if (suffix && (size_t)(suffix-path)>length) {
             best=mount;length=(size_t)(suffix-path);
@@ -89,9 +90,12 @@ static struct vfs_mount_ref *find_virtual_mount(const char *path)
     }
     return best;
 }
+static struct vfs_mount_ref *overlay_reference(const char *path);
+
 struct vfs_mount_ref *vfs_mount_hold(const char *path)
 {
     struct vfs_mount_ref *mount=find_virtual_mount(path);
+    if (!mount && path) { mount=overlay_reference(path); }
     if (!mount && path) {
         mount=&core_mounts[CORE_ROOT];
         for (unsigned i=CORE_BOOT;i<=CORE_REMOVABLE;++i) {
@@ -109,22 +113,21 @@ void vfs_mount_drop(struct vfs_mount_ref *mount)
 static enum fs_result register_mount(const char *path,unsigned type,const struct vfs_virtual_ops *ops,bool mkdir)
 {
     if (!ops) { return FS_BAD_ARGUMENT; }
-    struct vfs_mount_ref *slot=NULL;
-    for (unsigned i=0;i<VIRTUAL_MOUNT_LIMIT;++i) {
-        struct vfs_mount_ref *mount=&virtual_mounts[i];
-        if (!mount->ops) { if (!slot) { slot=mount; } }
-        else if (path_suffix(path,mount->path)) { return FS_BUSY; }
+    for (struct vfs_mount_ref *mount=virtual_mounts;mount;mount=mount->next) {
+        if (path_suffix(path,mount->path)) { return FS_BUSY; }
     }
-    if (!slot) { return FS_NO_SPACE; }
     if (kfile_path_busy(path,true)) { return FS_BUSY; }
+    struct vfs_mount_ref *slot=kcalloc(1,sizeof(*slot));
+    if (!slot) { return FS_NO_MEMORY; }
     if (mkdir) {
         enum fs_result result=ramfs_mkdir(0,path);
-        if (result!=FS_OK) { return result; }
+        if (result!=FS_OK) { (void)kfree(slot);return result; }
     }
     size_t i=0;
     do { slot->path[i]=path[i]; } while (path[i++]);
     slot->type=type;
     slot->ops=ops;
+    slot->next=virtual_mounts;virtual_mounts=slot;
     return FS_OK;
 }
 void vfs_register_virtual(const struct vfs_virtual_ops *ops)
@@ -182,11 +185,13 @@ enum fs_result vfs_unmount_aux_at(const char *path)
     struct vfs_mount_ref *mount=find_virtual_mount(path);
     if (!mount || !aux_path(mount->type) || !same(path,mount->path)) { return FS_NOT_FOUND; }
     if (mount->refs || kfile_path_busy(path,true)) { return FS_BUSY; }
-    for (unsigned i=0;i<VIRTUAL_MOUNT_LIMIT;++i) {
-        if (&virtual_mounts[i]!=mount && virtual_mounts[i].ops && path_suffix(path,virtual_mounts[i].path)) { return FS_BUSY; }
+    struct vfs_mount_ref **link=&virtual_mounts;
+    for (struct vfs_mount_ref **at=&virtual_mounts;*at;at=&(*at)->next) {
+        if (*at==mount) { link=at; }
+        else if (path_suffix(path,(*at)->path)) { return FS_BUSY; }
     }
     enum fs_result result=ramfs_remove(0,path,true);
-    if (result==FS_OK) { *mount=(struct vfs_mount_ref){0}; }
+    if (result==FS_OK) { *link=mount->next;(void)kfree(mount); }
     return result;
 }
 enum fs_result vfs_unmount_aux(unsigned type)
@@ -223,21 +228,31 @@ static bool watch_matches(const struct fs_watch *watch,const char *path)
     const char *child=same(watch->path,"/") ? path+1 : path_suffix(watch->path,path);
     if (!child || !*child) { return false; }
     if (*child=='/') { ++child; }
+    if (watch->mask&UOS_FS_RECURSIVE) { return true; }
     while (*child && *child!='/') { ++child; }
     return !*child;
+}
+
+static void watch_clear(struct fs_watch *watch)
+{
+    while (watch->count) {
+        kfree(watch->events[watch->head]);
+        watch->head=(watch->head+1)%WATCH_QUEUE;
+        --watch->count;
+    }
 }
 
 static void watch_emit(unsigned kind,const char *path,const char *target)
 {
     if (same(path,"/data/.passwd") || same(path,"/data/.audit") ||
         (target && (same(target,"/data/.passwd") || same(target,"/data/.audit")))) { return; }
-    for (unsigned i=0;i<WATCH_LIMIT;++i) {
-        struct fs_watch *watch=watches[i];
-        if (!watch || !(watch->mask&kind) || watch->overflow ||
+    for (struct fs_watch *watch=watches;watch;watch=watch->next) {
+        if (watch->disconnected || !(watch->mask&kind) || watch->overflow ||
             (!watch_matches(watch,path) && !watch_matches(watch,target))) { continue; }
-        if (watch->count==WATCH_QUEUE) { watch->overflow=true;watch->count=0;continue; }
-        struct uos_fs_event *event=&watch->events[(watch->head+watch->count)%WATCH_QUEUE];
-        *event=(struct uos_fs_event){.kind=kind};
+        struct uos_fs_event *event=watch->count<WATCH_QUEUE ? kcalloc(1,sizeof(*event)) : NULL;
+        if (!event) { watch_clear(watch);watch->overflow=true;continue; }
+        watch->events[(watch->head+watch->count)%WATCH_QUEUE]=event;
+        event->kind=kind;
         unsigned n=0;do { event->path[n]=path[n]; } while (path[n++]);
         if (target) { n=0;do { event->target[n]=target[n]; } while (target[n++]); }
         ++watch->count;
@@ -246,38 +261,47 @@ static void watch_emit(unsigned kind,const char *path,const char *target)
 
 enum fs_result vfs_watch_open_in(const char *root,const char *cwd,const char *path,unsigned mask,struct fs_watch **result)
 {
-    if (!result || !mask || (mask&~(UOS_FS_CREATE|UOS_FS_MODIFY|UOS_FS_DELETE|UOS_FS_RENAME))) { return FS_BAD_ARGUMENT; }
+    const unsigned events=UOS_FS_CREATE|UOS_FS_MODIFY|UOS_FS_DELETE|UOS_FS_RENAME;
+    if (!result || !(mask&events) || (mask&~(events|UOS_FS_RECURSIVE))) { return FS_BAD_ARGUMENT; }
     char absolute[RAMFS_PATH_MAX];bool directory;
     enum fs_result r=vfs_resolve_in(root,cwd,path,absolute,&directory,true);
     if (r!=FS_OK) { return r; }
     struct fs_metadata info;
     r=vfs_metadata(absolute,&info);if (r!=FS_OK) { return r; }
     if (vfs_virtual(absolute) || !fs_mode_allows(&info,directory ? 0500 : 0400)) { return FS_ACCESS; }
-    for (unsigned i=0;i<WATCH_LIMIT;++i) {
-        if (watches[i]) { continue; }
-        struct fs_watch *watch=kcalloc(1,sizeof(*watch));
-        if (!watch) { return FS_NO_MEMORY; }
-        watch->mask=mask;watch->directory=directory;
-        unsigned n=0;do { watch->path[n]=absolute[n]; } while (absolute[n++]);
-        *result=watches[i]=watch;return FS_OK;
-    }
-    return FS_NO_HANDLES;
+    if (!directory && (mask&UOS_FS_RECURSIVE)) { return FS_BAD_ARGUMENT; }
+    if (watch_count==WATCH_LIMIT) { return FS_NO_HANDLES; }
+    struct fs_watch *watch=kcalloc(1,sizeof(*watch));
+    if (!watch) { return FS_NO_MEMORY; }
+    watch->mask=mask;watch->directory=directory;
+    unsigned n=0;do { watch->path[n]=absolute[n]; } while (absolute[n++]);
+    watch->next=watches;watches=watch;++watch_count;
+    *result=watch;return FS_OK;
 }
 enum fs_result vfs_watch_open(const char *cwd,const char *path,unsigned mask,struct fs_watch **result)
 { return vfs_watch_open_in(NULL,cwd,path,mask,result); }
 void vfs_watch_close(struct fs_watch *watch)
 {
-    for (unsigned i=0;i<WATCH_LIMIT;++i) {
-        if (watches[i]==watch) { watches[i]=NULL;(void)kfree(watch);return; }
+    for (struct fs_watch **at=&watches;*at;at=&(*at)->next) {
+        if (*at==watch) { *at=watch->next;--watch_count;watch_clear(watch);kfree(watch);return; }
     }
 }
+static void watch_disconnect(const char *path)
+{
+    for (struct fs_watch *watch=watches;watch;watch=watch->next) {
+        if (path_suffix(path,watch->path)) { watch->disconnected=true; }
+    }
+}
+bool vfs_watch_disconnected(const struct fs_watch *watch) { return watch && watch->disconnected; }
 bool vfs_watch_ready(const struct fs_watch *watch) { return watch && (watch->count || watch->overflow); }
 bool vfs_watch_read(struct fs_watch *watch,struct uos_fs_event *event)
 {
     if (!vfs_watch_ready(watch)) { return false; }
     if (watch->overflow) { *event=(struct uos_fs_event){.kind=UOS_FS_OVERFLOW};watch->overflow=false; }
     else {
-        *event=watch->events[watch->head];watch->head=(watch->head+1)%WATCH_QUEUE;--watch->count;
+        *event=*watch->events[watch->head];
+        kfree(watch->events[watch->head]);
+        watch->head=(watch->head+1)%WATCH_QUEUE;--watch->count;
     }
     return true;
 }
@@ -611,6 +635,63 @@ void vfs_v7_drop_inode(unsigned id)
     enum fs_result r=ourfs_v7_reap(&v7,work,id);
     kfree(work);
     if (r==FS_IO || r==FS_CORRUPT) { ++v7_revision;v7_failed=true; }
+}
+
+enum fs_result vfs_v7_copy_from(uint64_t owner,uint64_t handle,const char *absolute,uint32_t size)
+{
+    const char *path=data_path(absolute);
+    if (!path || !vfs_data_v7()) { return FS_BAD_ARGUMENT; }
+    enum fs_result r=write_gate(absolute);
+    if (r!=FS_OK) { return r; }
+    if (v7_failed) { return FS_IO; }
+    if (!v7_writable) { return FS_READ_ONLY; }
+    if (size>ourfs_v7_write_limit(&v7)) { return FS_FILE_TOO_LARGE; }
+
+    struct ourfs_v7_volume volume=v7_request();
+    if (volume.uid && !(volume.features&OURFS_V7_OWNERS)) { return FS_ACCESS; }
+    enum { COPY_CHUNK=UOS_V7_STREAM_BYTES };
+    struct ourfs_v7_mutation *work=kmalloc(sizeof(*work));
+    unsigned char *buffer=kvmalloc(2*COPY_CHUNK);
+    if (!work || !buffer) {
+        if (buffer) { kfree(buffer); }
+        if (work) { kfree(work); }
+        return FS_NO_MEMORY;
+    }
+
+    /* Checkpoint an unnamed inode in bounded transactions. Replay can reap an
+     * interrupted copy, and the destination appears only after publication. */
+    unsigned id=0;
+    uint64_t initial_size;
+    r=ourfs_v7_stage_file(&volume,work,path,false,&id,&initial_size);
+    bool source_failed=false;
+    for (uint32_t offset=0;r==FS_OK && offset<size;) {
+        size_t count=0,chunk=size-offset;
+        if (chunk>COPY_CHUNK) { chunk=COPY_CHUNK; }
+        r=kfile_read(owner,handle,buffer,chunk,&count);
+        if (r!=FS_OK || count!=chunk) { source_failed=true;r=FS_IO;break; }
+        r=ourfs_v7_patch_inode(&volume,work,id,offset+(uint32_t)chunk,offset,buffer,chunk);
+        if (r!=FS_OK) { break; }
+        r=ourfs_v7_read_inode(&volume,id,offset,buffer+COPY_CHUNK,chunk,&count);
+        if (r==FS_OK && count!=chunk) { r=FS_CORRUPT; }
+        for (size_t i=0;r==FS_OK && i<chunk;++i) {
+            if (buffer[i]!=buffer[COPY_CHUNK+i]) { r=FS_CORRUPT; }
+        }
+        offset+=(uint32_t)chunk;
+    }
+    if (r==FS_OK) { r=ourfs_v7_publish_file(&volume,work,path,id,false); }
+    if (r!=FS_OK && id && (source_failed || (r!=FS_IO && r!=FS_CORRUPT))) {
+        enum fs_result cleanup=ourfs_v7_reap(&volume,work,id);
+        if (cleanup!=FS_OK) { source_failed=false;r=cleanup; }
+    }
+    kfree(buffer);
+    kfree(work);
+    if (!source_failed && (r==FS_IO || r==FS_CORRUPT)) { v7_failed=true; }
+    if (id || v7_failed) { ++v7_revision; }
+    if (r==FS_OK) {
+        v7_directory.path[0]=0;
+        watch_emit(UOS_FS_CREATE,absolute,NULL);
+    }
+    return r==FS_NO_NODES ? FS_NO_SPACE : r;
 }
 
 enum v7_operation { V7_REPLACE,V7_PATCH,V7_MKDIR,V7_REMOVE,V7_RENAME,V7_CLONE,V7_SNAPSHOT,V7_UNSNAPSHOT,V7_DETACH,V7_CHMOD,V7_CHOWN };
@@ -1000,25 +1081,34 @@ static bool on_fat(const char *path)
     return fat_path(path,&volume)!=NULL;
 }
 static const char union_root[]="/overlay",upper_root[]="/.ouros-overlay";
-enum { OVERLAY_LIMIT=4,OVERLAY_NAME_MAX=12 };
-struct overlay_mount { char path[sizeof("/ovl-")+OVERLAY_NAME_MAX],upper[sizeof(upper_root)+OVERLAY_NAME_MAX+1]; };
-static struct overlay_mount overlays[OVERLAY_LIMIT];
-static unsigned overlay_count;
+enum { OVERLAY_NAME_MAX=12 };
+struct overlay_mount {
+    struct vfs_mount_ref ref;
+    struct overlay_mount *next;
+    char upper[sizeof(upper_root)+OVERLAY_NAME_MAX+1];
+};
+static struct overlay_mount *overlays;
 static char whiteouts[RAMFS_NODES][RAMFS_PATH_MAX];
 
-static const struct overlay_mount *overlay_for(const char *path)
+static struct overlay_mount *overlay_for(const char *path)
 {
-    for (unsigned i=0;i<overlay_count;++i) {
-        if (path_suffix(overlays[i].path,path)) { return &overlays[i]; }
+    for (struct overlay_mount *mount=overlays;mount;mount=mount->next) {
+        if (path_suffix(mount->ref.path,path)) { return mount; }
     }
     return NULL;
 }
+static struct vfs_mount_ref *overlay_reference(const char *path)
+{
+    struct overlay_mount *mount=overlay_for(path);
+    return mount ? &mount->ref : NULL;
+}
+
 bool vfs_overlay_mounted(void) { return overlay_for(union_root)!=NULL; }
 
 static const char *union_path(const char *path)
 {
     const struct overlay_mount *mount=path ? overlay_for(path) : NULL;
-    return mount ? path_suffix(mount->path,path) : NULL;
+    return mount ? path_suffix(mount->ref.path,path) : NULL;
 }
 
 static bool joined(char out[RAMFS_PATH_MAX],const char *prefix,const char *suffix)
@@ -1033,13 +1123,13 @@ static bool joined(char out[RAMFS_PATH_MAX],const char *prefix,const char *suffi
 static bool union_upper(char out[RAMFS_PATH_MAX],const char *path)
 {
     const struct overlay_mount *mount=path ? overlay_for(path) : NULL;
-    return mount && joined(out,mount->upper,path_suffix(mount->path,path));
+    return mount && joined(out,mount->upper,path_suffix(mount->ref.path,path));
 }
 
 enum fs_result vfs_overlay_mount_named(const char *name)
 {
     if (!boot.ready) { return FS_NOT_READY; }
-    if (boot.writable || overlay_count==OVERLAY_LIMIT) { return FS_BUSY; }
+    if (boot.writable) { return FS_BUSY; }
     size_t bytes=0;
     if (name) {
         for (;name[bytes];++bytes) {
@@ -1052,9 +1142,11 @@ enum fs_result vfs_overlay_mount_named(const char *name)
     (void)joined(path,name ? "/ovl-" : union_root,name ? name : "");
     if (overlay_for(path)) { return FS_BUSY; }
     (void)joined(upper,"/.ouros-overlay/",name ? name : "default");
-    if (!overlay_count) {
+    struct overlay_mount *mount=kcalloc(1,sizeof(*mount));
+    if (!mount) { return FS_NO_MEMORY; }
+    if (!overlays) {
         enum fs_result root=ramfs_mkdir(0,upper_root);
-        if (root!=FS_OK) { return root; }
+        if (root!=FS_OK) { (void)kfree(mount);return root; }
     }
     enum fs_result r=ramfs_mkdir(0,upper);
     if (r==FS_OK) {
@@ -1062,12 +1154,15 @@ enum fs_result vfs_overlay_mount_named(const char *name)
         if (r!=FS_OK) { (void)ramfs_remove(0,upper,true); }
     }
     if (r!=FS_OK) {
-        if (!overlay_count) { (void)ramfs_remove(0,upper_root,true); }
+        if (!overlays) { (void)ramfs_remove(0,upper_root,true); }
+        (void)kfree(mount);
         return r;
     }
-    struct overlay_mount *mount=&overlays[overlay_count++];
-    memcpy(mount->path,path,name ? sizeof("/ovl-")+bytes : sizeof(union_root));
+    mount->ref.type=VFS_OVERLAY;
+    memcpy(mount->ref.path,path,name ? sizeof("/ovl-")+bytes : sizeof(union_root));
     memcpy(mount->upper,upper,sizeof("/.ouros-overlay/")+(name ? bytes : sizeof("default")-1));
+    mount->next=overlays;
+    overlays=mount;
     return FS_OK;
 }
 enum fs_result vfs_overlay_mount(void) { return vfs_overlay_mount_named(NULL); }
@@ -1205,6 +1300,7 @@ static enum fs_result removable_unmount(bool lost)
     if (result==FS_OK) {
         block_cache_invalidate(&removable.device,0,removable.device.sectors);
         removable=(struct fat32_volume){0};
+        watch_disconnect("/removable");
     }
     return result;
 }
@@ -1645,7 +1741,7 @@ bool vfs_slice_ramfs(const char *path,bool writing)
     if (data_path(path) || on_fat(path) || union_path(path) || vfs_virtual(path) ||
         path_suffix(upper_root,path)) { return false; }
     if (writing) {
-        for (unsigned i=0;i<WATCH_LIMIT;++i) { if (watches[i]) { return false; } }
+        if (watches) { return false; }
     }
     return true;
 }
@@ -2051,7 +2147,11 @@ enum fs_result vfs_move_in(const char *root,const char *cwd,const char *source,c
     char from[RAMFS_PATH_MAX],to[RAMFS_PATH_MAX];bool directory;
     enum fs_result r=vfs_resolve_in(root,cwd,source,from,&directory,false);
     if (r!=FS_OK) { return r; }
-    if (directory) { return FS_IS_DIR; }
+    if (directory) {
+        if (replace || !vfs_on_v7(from)) { return FS_IS_DIR; }
+        if (kfile_path_busy(from,true) ||
+            (process_namespace_directory_busy && process_namespace_directory_busy(from))) { return FS_BUSY; }
+    }
     if (vfs_virtual(from)) { return FS_READ_ONLY; }
     r=write_gate(from);if (r!=FS_OK) { return r; }
     r=prepare(root,cwd,target,to,false);
@@ -2124,6 +2224,7 @@ enum fs_result vfs_volume_info(const char *path,struct vfs_volume_info *out)
         info.type=VFS_SNAPSHOT;info.version=7;info.nodes=ourfs_v7_total_inodes(&v7);
         if (v7_writable && !v7_failed) { info.max_write_bytes=ourfs_v7_write_limit(&v7); }
         else { info.flags=VFS_READONLY; }
+        if (v7.features&OURFS_V7_OWNERS) { info.flags|=VFS_MODE_BITS; }
     } else if (data_path(path)) {
         info.type=VFS_SNAPSHOT;info.version=data_volume.version;info.max_write_bytes=data_volume.file_bytes;info.nodes=data_volume.files;
         for (unsigned i=0;i<data_volume.files;++i) { if (data_volume.live[i*64]) { ++info.used; } }
@@ -2145,11 +2246,10 @@ void vfs_visit_mounts(vfs_mount_visitor visit,void *context)
         const struct vfs_mount_ref *mount=&core_mounts[i];
         if (core_mounted(i)) { visit(context,mount->path,mount->type,mount->refs); }
     }
-    for (unsigned i=0;i<VIRTUAL_MOUNT_LIMIT;++i) {
-        const struct vfs_mount_ref *mount=&virtual_mounts[i];
+    for (const struct vfs_mount_ref *mount=virtual_mounts;mount;mount=mount->next) {
         if (mount->ops) { visit(context,mount->path,mount->type,mount->refs); }
     }
-    for (unsigned i=0;i<overlay_count;++i) {
-        visit(context,overlays[i].path,VFS_OVERLAY,0);
+    for (const struct overlay_mount *mount=overlays;mount;mount=mount->next) {
+        visit(context,mount->ref.path,VFS_OVERLAY,mount->ref.refs);
     }
 }

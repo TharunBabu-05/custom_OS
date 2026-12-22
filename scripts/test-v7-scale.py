@@ -102,6 +102,17 @@ def scale(source, compiler, logs, raw):
     with boot_v7(disk, logs / "large-write.log") as guest:
         shell_v7(guest)
         guest.app("run -t 30 /boot/FSCHK.ELF v7-large", r"^PASS: v7 sparse 16 MiB file")
+        guest.app("run -t 30 /boot/FSCHK.ELF fd-scale", r"^PASS: 64 concurrent EL0 file descriptors")
+        guest.expect("cp /data/large /data/copied && echo copy-published", r"^copy-published$", timeout=180)
+        guest.expect("mkdir /data/restore-source && write /data/restore-source/check restored-data && echo restore-seed",
+                     r"^restore-seed$")
+        guest.app("run -t 90 /boot/UBACKUP.ELF create /data/backup /data/restore-source first",
+                  r"^ubackup: complete$", timeout=100)
+        guest.app("run -t 90 /boot/UBACKUP.ELF restore /data/backup first /data/restored",
+                  r"^ubackup: complete$", timeout=100)
+        guest.app("run -t 90 /boot/UBACKUP.ELF restore /data/backup first /data/restored",
+                  status=1, timeout=100)
+        guest.expect("cat /data/restored/check", r"^restored-data$")
         guest.expect("exit", "App resources restored")
         live = guest.expect("datainfo", SPACE).groups()
         guest.poweroff()
@@ -109,6 +120,7 @@ def scale(source, compiler, logs, raw):
         guest.boot(data_expected="/data: OurFS v7")
         guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
         guest.expect("stat /data/large", r"16777216")
+        guest.expect("cat /data/restored/check", r"^restored-data$")
         guest.poweroff()
     checked = re.search(SPACE, WORKLOAD["fsck"](disk, compiler))
     if checked is None or checked.groups() != live:
@@ -118,9 +130,10 @@ def scale(source, compiler, logs, raw):
     expected[len(expected)//2+7:len(expected)//2+13] = b"middle"
     expected[-8] = ord("t")
     expected[-3:] = b"end"
-    got, _ = read_file(disk, "large")
-    if hashlib.sha256(expected).digest() != hashlib.sha256(got).digest():
-        raise RuntimeError("16 MiB file hash mismatch")
+    for name in ("large", "copied"):
+        got, _ = read_file(disk, name)
+        if hashlib.sha256(expected).digest() != hashlib.sha256(got).digest():
+            raise RuntimeError(f"16 MiB file hash mismatch: {name}")
     print("PASS: 16 MiB file survived reboot. Host hash and space accounting agree.")
     backup = runpy.run_path(str(ROOT / "scripts/backup-v7.py"))
     archive, restored = raw / "sparse.zip", raw / "restored.img"
@@ -161,6 +174,26 @@ def scale(source, compiler, logs, raw):
         if read_file(disk, "mapped")[0] != original:
             raise RuntimeError(f"{op} changed the file despite a block write error")
         print(f"PASS: injected block write error reached {op}; prior bytes survived")
+
+
+def inode_scale(source, compiler, logs, raw):
+    disk = raw / "inode-scale.img"
+    WORKLOAD["format_v7"](source, disk, 32, data_mib=32, path_cow=True, large_index=True)
+    with boot_v7(disk, logs / "inode-scale-write.log") as guest:
+        shell_v7(guest)
+        guest.app("run -t 300 /boot/FSCHK.ELF v7-many", r"^PASS: created 10,000 indexed files", timeout=330)
+        guest.expect("exit", "App resources restored")
+        live = guest.expect("datainfo", SPACE).groups()
+        guest.poweroff()
+    with boot_v7(disk, logs / "inode-scale-reopen.log") as guest:
+        guest.boot(data_expected="/data: OurFS v7")
+        guest.expect("datacheck", "PASS: OurFS v7 inode reachability", timeout=120)
+        guest.expect("stat /data/many/n09999", r"type=file bytes=0")
+        guest.poweroff()
+    offline = re.search(SPACE, WORKLOAD["fsck"](disk, compiler))
+    if offline is None or offline.groups() != live:
+        raise RuntimeError("Indexed inode growth changed space accounting after reboot")
+    print("PASS: 10,000 QEMU-created files validated after reboot and offline fsck.")
 
 
 def boot_partition(source, target):
@@ -340,6 +373,7 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("--host-compiler", type=Path, required=True)
     suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--inode-scale", action="store_true")
     suite.add_argument("--interchange", action="store_true")
     suite.add_argument("--feature-matrix", action="store_true")
     args = parser.parse_args()
@@ -348,7 +382,13 @@ def main():
     logs = Path(tempfile.mkdtemp(dir=parent))
     print(f"UART logs: {logs}", flush=True)
     with tempfile.TemporaryDirectory(dir=logs) as directory:
-        test = feature_matrix if args.feature_matrix else interchange if args.interchange else scale
+        test = scale
+        if args.feature_matrix:
+            test = feature_matrix
+        elif args.interchange:
+            test = interchange
+        elif args.inode_scale:
+            test = inode_scale
         test(args.source, args.host_compiler, logs, Path(directory))
 
 

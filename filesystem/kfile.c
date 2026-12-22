@@ -38,19 +38,20 @@ struct descriptor {
     bool mapping;
 };
 enum { TABLE_LIMIT=UOS_AARCH64_FILE_HANDLES, TOKEN_BITS=7 };
+enum { FILE_SLAB_SLOTS=16 };
 struct file_table_slab {
-    struct descriptor handles[KFILE_LIMIT];
-    struct description files[KFILE_LIMIT];
+    struct descriptor handles[FILE_SLAB_SLOTS];
+    struct description files[FILE_SLAB_SLOTS];
 };
 static struct file_table_slab initial_slab;
-static struct file_table_slab *slabs[TABLE_LIMIT/KFILE_LIMIT]={&initial_slab};
-static unsigned table_slots=KFILE_LIMIT;
+static struct file_table_slab *slabs[TABLE_LIMIT/FILE_SLAB_SLOTS]={&initial_slab};
+static unsigned table_slots=FILE_SLAB_SLOTS;
 _Static_assert(TABLE_LIMIT==(1<<TOKEN_BITS),"file token slot encoding");
 
 static struct descriptor *handle_at(unsigned i)
-{ return &slabs[i/KFILE_LIMIT]->handles[i%KFILE_LIMIT]; }
+{ return &slabs[i/FILE_SLAB_SLOTS]->handles[i%FILE_SLAB_SLOTS]; }
 static struct description *description_at(unsigned i)
-{ return &slabs[i/KFILE_LIMIT]->files[i%KFILE_LIMIT]; }
+{ return &slabs[i/FILE_SLAB_SLOTS]->files[i%FILE_SLAB_SLOTS]; }
 
 static bool reserve_slots(unsigned count)
 {
@@ -60,24 +61,24 @@ static bool reserve_slots(unsigned count)
         struct file_table_slab *slab=kmalloc(sizeof(*slab));
         if (!slab) { return false; }
         *slab=(struct file_table_slab){0};
-        slabs[table_slots/KFILE_LIMIT]=slab;
-        table_slots+=KFILE_LIMIT;
+        slabs[table_slots/FILE_SLAB_SLOTS]=slab;
+        table_slots+=FILE_SLAB_SLOTS;
     }
     return true;
 }
 static void trim_slots(void)
 {
-    while (table_slots>KFILE_LIMIT) {
-        unsigned start=table_slots-KFILE_LIMIT;
+    while (table_slots>FILE_SLAB_SLOTS) {
+        unsigned start=table_slots-FILE_SLAB_SLOTS;
         for (unsigned i=start;i<table_slots;++i) {
             if (handle_at(i)->token || description_at(i)->refs) { return; }
         }
-        (void)kfree(slabs[start/KFILE_LIMIT]);
-        slabs[start/KFILE_LIMIT]=NULL;
+        (void)kfree(slabs[start/FILE_SLAB_SLOTS]);
+        slabs[start/FILE_SLAB_SLOTS]=NULL;
         table_slots=start;
     }
 }
-enum { LOCK_LIMIT=48, LOCK_WAIT_LIMIT=32 };
+enum { LOCK_LIMIT=96, LOCK_WAIT_LIMIT=64 };
 struct file_lock {
     struct description *file;
     uint64_t owner,first,end;
