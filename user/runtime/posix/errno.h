@@ -29,6 +29,7 @@ int *__uos_errno_location(void);
 #define EDEADLK 35
 #define ELOOP 40
 #define ENOTSUP 95
+#define EAFNOSUPPORT 97
 #define ETIMEDOUT 110
 #define ECANCELED 125
 #define EOWNERDEAD 130

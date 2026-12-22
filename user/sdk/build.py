@@ -52,7 +52,7 @@ def check_compat(manifest_path, target):
     if not 1 <= len(raw_text) <= 255 or b"\0" in raw_text:
         raise ValueError("invalid compat.txt length or NUL byte")
     text = raw_text.decode("ascii")
-    req_sdk = req_abi = None
+    req_sdk = req_abi = req_minor = None
     req_arch = None
     req_features = None
     for raw in text.split("\n"):
@@ -70,6 +70,10 @@ def check_compat(manifest_path, target):
             if req_abi is not None or not re.fullmatch(r"[0-9]+", value) or not 0 < int(value) <= 0xffffffff:
                 raise ValueError("invalid compat.txt")
             req_abi = int(value)
+        elif key == "abi_minor":
+            if req_minor is not None or not re.fullmatch(r"[0-9]+", value) or not 0 < int(value) <= 0xffffffff:
+                raise ValueError("invalid compat.txt")
+            req_minor = int(value)
         elif key == "arch":
             aliases = {"any": "any", "aarch64": "aarch64", "arm64": "aarch64",
                        "x86_64": "x86_64", "amd64": "x86_64",
@@ -90,6 +94,9 @@ def check_compat(manifest_path, target):
         raise ValueError(f"requires sdk={req_sdk} (supported <={sdk_version})")
     if req_abi is not None and req_abi > abi_version:
         raise ValueError(f"requires abi={req_abi} (supported <={abi_version})")
+    minor = int(caps.get("syscall_abi_minor", 0))
+    if req_minor is not None and (req_abi != abi_version or req_minor > minor):
+        raise ValueError(f"requires abi_minor={req_minor} (supported <={minor})")
     if req_arch is not None and req_arch != "any" and req_arch != target:
         raise ValueError(f"requires arch={req_arch} (host {target})")
     for token in req_features or ():
@@ -104,7 +111,8 @@ def caps_command(argv):
     data = load_capabilities()
     if args.target:
         entry = {"schema": data["schema"], "sdk_version": data.get("sdk_version", 1),
-                 "syscall_abi": data.get("syscall_abi", 1), "target": args.target,
+                 "syscall_abi": data.get("syscall_abi", 1),
+                 "syscall_abi_minor": data.get("syscall_abi_minor", 0), "target": args.target,
                  **data["targets"][args.target]}
         print(json.dumps(entry, indent=2))
     else:
@@ -129,6 +137,74 @@ def symbolize(argv):
     print(result, end="")
 
 
+def meson_cross(argv):
+    parser = argparse.ArgumentParser(prog="build.py meson-cross")
+    parser.add_argument("--target", choices=FLAGS, required=True)
+    parser.add_argument("--cc", type=Path, required=True)
+    parser.add_argument("--ar", type=Path, required=True)
+    parser.add_argument("--strip", type=Path, help="Target strip executable")
+    parser.add_argument("-o", type=Path, required=True)
+    args = parser.parse_args(argv)
+    cc = args.cc.resolve(strict=True)
+    ar = args.ar.resolve(strict=True)
+    target = SDK / "targets" / args.target
+    arm = args.target == "aarch64"
+    def strings(values):
+        return "[" + ", ".join(repr(str(value).replace("\\", "/")) for value in values) + "]"
+    compile_flags = [*FLAGS[args.target], "-ffreestanding", "-fno-builtin", "-fno-pie",
+                     "-fno-pic", "-fno-stack-protector", "-ffunction-sections", "-fdata-sections",
+                     "-D__OUROS__=1", f"-I{SDK.as_posix()}/include"]
+    link_flags = [*FLAGS[args.target], "-nostdlib", "-Wl,--gc-sections,--build-id=none,-z,max-page-size=4096,-u,_start",
+                  "-T", target / "user.ld"]
+    if not arm:
+        link_flags += ["-fuse-ld=lld", f"-B{cc.parent.as_posix()}"]
+    if arm:
+        link_flags += [target / "crt0.o"]
+    link_flags += [target / "libuos.a"]
+    if arm:
+        link_flags += ["-lgcc"]
+    strip = f"strip = {strings([args.strip.resolve(strict=True)])}\n" if args.strip else ""
+    content = ("[binaries]\n"
+               f"c = {strings([cc])}\nar = {strings([ar])}\n"
+               f"{strip}"
+               "[host_machine]\nsystem = 'ouros'\n"
+               f"cpu_family = '{args.target}'\ncpu = '{args.target}'\nendian = 'little'\n"
+               "[properties]\nneeds_exe_wrapper = true\n"
+               "[built-in options]\n"
+               f"c_args = {strings(compile_flags)}\nc_link_args = {strings(link_flags)}\n")
+    args.o.write_text(content, encoding="utf-8")
+
+
+def run_guest(argv):
+    parser = argparse.ArgumentParser(prog="build.py run", description="Boot an OurOS QEMU disk with an interactive serial console.")
+    parser.add_argument("--target", choices=FLAGS, required=True)
+    parser.add_argument("--qemu", type=Path, required=True)
+    parser.add_argument("--kernel", type=Path, required=True)
+    parser.add_argument("--disk", type=Path, required=True, help="Prepared boot disk containing the application")
+    args = parser.parse_args(argv)
+    qemu = args.qemu.resolve(strict=True)
+    kernel = args.kernel.resolve(strict=True)
+    disk = args.disk.resolve(strict=True)
+    command = [qemu, "-display", "none", "-monitor", "none", "-serial", "stdio",
+               "-m", "256M", "-smp", "2", "-kernel", kernel,
+               "-drive", f"file={disk},if=none,format=raw,id=boot,snapshot=on"]
+    if args.target == "aarch64":
+        command += ["-machine", "virt-9.2,virtualization=on,secure=off", "-cpu", "cortex-a76",
+                    "-append", "ouros.startup=monitor ouros.bootslot=auto",
+                    "-device", "qemu-xhci,id=xhci,p3=0", "-device", "usb-storage,bus=xhci.0,drive=boot"]
+    elif args.target == "riscv64":
+        command += ["-machine", "virt", "-cpu", "rv64,h=false", "-global", "virtio-mmio.force-legacy=false",
+                    "-device", "virtio-blk-device,drive=boot"]
+    else:
+        command += ["-machine", "pc,accel=tcg", "-cpu", "qemu64",
+                    "-device", "virtio-blk-pci,drive=boot,disable-modern=on,vectors=0",
+                    "-device", "isa-debug-exit,iobase=0xf4,iosize=4"]
+    status = subprocess.run(command).returncode
+    if args.target == "x86_64" and status == 33:
+        status = 0
+    raise SystemExit(status)
+
+
 def main():
     if sys.argv[1:2] == ["init"]:
         init_project(sys.argv[2:])
@@ -139,10 +215,18 @@ def main():
     if sys.argv[1:2] == ["symbolize"]:
         symbolize(sys.argv[2:])
         return
+    if sys.argv[1:2] == ["meson-cross"]:
+        meson_cross(sys.argv[2:])
+        return
+    if sys.argv[1:2] == ["run"]:
+        run_guest(sys.argv[2:])
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=FLAGS, required=True)
     parser.add_argument("--cc", type=Path, required=True)
     parser.add_argument("--posix", action="store_true", help="Use the target POSIX main(argc, argv) profile")
+    parser.add_argument("--shared", action="store_true", help="Link a native executable against the shared runtime")
+    parser.add_argument("--cxx", action="store_true", help="Build a freestanding C++17 application with a C++ compiler")
     parser.add_argument("--debug", action="store_true", help="Retain DWARF and print the ELF SHA-256 build ID")
     parser.add_argument("--size", action="store_true", help="Optimize aggressively for size (-Oz)")
     parser.add_argument("--check-compat", type=Path, help="Validate an app compat.txt against target capabilities")
@@ -157,26 +241,43 @@ def main():
         except (OSError, ValueError) as error:
             parser.exit(1, f"Compatibility check failed: {error}\n")
     arm = args.target == "aarch64"
+    if args.shared and args.posix:
+        parser.error("The POSIX profile currently requires static linking")
+    if args.cxx and args.posix:
+        parser.error("The C++ profile uses the native app_main entry point")
     cc = args.cc.resolve(strict=True)
     target = SDK / "targets" / args.target
-    command = [cc, *FLAGS[args.target], "-std=c11", "-Oz" if args.size else "-Os", "-ffreestanding", "-fno-builtin",
-               "-fno-pic", "-fno-pie", "-fno-stack-protector", "-ffunction-sections",
+    target_flags = [flag for flag in FLAGS[args.target] if not (args.shared and flag=="-mcmodel=large")]
+    language = ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics",
+                "-fno-use-cxa-atexit"] if args.cxx else ["-std=c11", "-Werror=implicit-function-declaration"]
+    command = [cc, *target_flags, *language, "-Oz" if args.size else "-Os", "-ffreestanding", "-fno-builtin",
+               *(["-fPIC"] if args.shared else ["-fno-pic", "-fno-pie"]),
+               "-fno-stack-protector", "-ffunction-sections",
                "-fdata-sections", "-nostdlib", "-D__OUROS__=1",
-               f"-I{SDK / 'include'}", "-Werror=implicit-function-declaration"]
+               f"-I{SDK / 'include'}"]
     if args.posix:
         command += [f"-I{SDK / 'include/posix'}"]
     if not arm:
         command += ["-fuse-ld=lld", f"-B{cc.parent}"]
     command += [f"-I{x}" for x in args.include] + [f"-D{x}" for x in args.define]
+    linker_script = target / ("user-dynamic.ld" if args.shared else "user.ld")
     command += ["-Wl,--gc-sections,--build-id=none,-z,max-page-size=4096,-u,_start" + ("" if args.debug else ",-s"),
-                "-T", target / "user.ld", "-o", args.o, *args.source]
+                "-T", linker_script, "-o", args.o, *args.source]
     if args.debug:
         command += ["-g", "-fno-omit-frame-pointer"]
-    if arm:
-        command += [target / "crt0.o"]
+    if arm or args.shared:
+        command += [target / ("start-dynamic.o" if args.shared and arm else "crt0.o")]
     if args.posix:
         command += ["-Wl,-u,app_main", target / "libposix.a"]
-    command += [target / "libuos.a"]
+    if args.shared:
+        if arm:
+            command += ["-pie", "-Wl,--dynamic-linker=/boot/LD-OUROS.SO,--hash-style=sysv,-z,now",
+                        target / "LIBC.SO"]
+        else:
+            command += ["-Wl,-pie,--no-dynamic-linker,--hash-style=sysv,-Bdynamic,-z,norelro",
+                        target / "libuos.so"]
+    else:
+        command += [target / "libuos.a"]
     if arm:
         command += ["-lgcc"]
     subprocess.run(command, check=True)

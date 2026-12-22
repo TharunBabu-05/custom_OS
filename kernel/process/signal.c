@@ -1,9 +1,22 @@
 #include "process_internal.h"
 
+static bool signal_interrupts_suspend(const struct process *p,unsigned signal)
+{
+    uint64_t handler=p->signals ? p->signals->actions[signal].code.handler : 0;
+    return handler>1 || (!handler && (signal==UOS_SIGINT || signal==UOS_SIGTERM));
+}
+
 static void post_signal(struct process *p,unsigned signal)
 {
     if (p->signals && p->signals->actions[signal].code.handler==1) { return; }
-    if (p->status==SIGNAL_WAIT && !(p->blocked_signals&(1u<<signal))) { proc_wait_complete(p,signal);return; }
+    if (p->status==SIGNAL_WAIT && !(p->blocked_signals&(1u<<signal))) {
+        if (!p->signal_suspended) { proc_wait_complete(p,signal);return; }
+        if (signal_interrupts_suspend(p,signal)) {
+            p->pending_signals|=1u<<signal;
+            proc_wait_complete(p,UOS_EINTR);
+            return;
+        }
+    }
     p->pending_signals|=1u<<signal;
     if (p->blocked_signals&(1u<<signal)) { return; }
     /* An event wait samples pending signals together with its sources. */
@@ -156,7 +169,9 @@ bool proc_deliver_signal(struct process *p,struct exception_frame *f)
         saved->fp_used=p->fp_used;
         if (p->fp_used) { saved->fp=p->fp; }
         saved->interrupted=*f;saved->frame=address;saved->cookie=frame.cookie;saved->signal=signal;
-        saved->sp=sp;saved->thread_pointer=p->thread_pointer;saved->on_stack=on_stack;saved->mask=p->blocked_signals;
+        saved->sp=sp;saved->thread_pointer=p->thread_pointer;saved->on_stack=on_stack;
+        saved->mask=p->signal_suspended ? p->suspend_mask : p->blocked_signals;
+        p->signal_suspended=false;
         p->blocked_signals|=(unsigned)action.mask;
         if (!(action.flags&UOS_SA_NODEFER)) { p->blocked_signals|=1u<<signal; }
         p->sp=address;f->elr=action.code.handler;f->x[0]=signal;f->x[30]=action.code.restorer;
@@ -193,6 +208,22 @@ void proc_timer_signal(uint64_t owner)
 int64_t proc_signal_call(struct process *p,struct exception_frame *f)
 {
     if (f->x[8]==UOS_SYS_SIGNAL_WAIT) {
+        if (f->x[1]==UOS_SIGNAL_SUSPEND) {
+            if (p->signal_suspended || !smp_lock_may_block(smp_current_slot())) { return UOS_EBUSY; }
+            p->suspend_mask=p->blocked_signals;
+            p->blocked_signals=(unsigned)(f->x[0]&signal_mask_bits());
+            p->signal_suspended=true;
+            unsigned ready=proc_ready_signals(p);
+            while (ready) {
+                unsigned signal=(unsigned)__builtin_ctz(ready);
+                if (signal_interrupts_suspend(p,signal)) { return UOS_EINTR; }
+                ready&=ready-1;
+            }
+            proc_set_status(p,SIGNAL_WAIT);
+            ++p->sleeps;
+            return 0;
+        }
+        if (f->x[1]) { return UOS_ERROR; }
         if (f->x[0]>UOS_WAIT_MAX_MS) { return UOS_ERROR; }
         unsigned ready=proc_ready_signals(p);
         if (ready) {

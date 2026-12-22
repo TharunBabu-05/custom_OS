@@ -207,6 +207,7 @@ struct process {
     struct exception_frame context;
     unsigned char image_sha256[32];
     uint64_t sp,stack_low,stack_top,thread_pointer,thread_stack,owner,calls,dispatches,esr,far,pc;
+    bool thread_detached;
     uint64_t user_ticks,ready_ticks,user_tick_remainder,ready_tick_remainder,symbol_bias;
     unsigned slot,last_cpu,page_charge,page_limit,descriptor_limit;
     unsigned quantum_ticks,slice_left,permissions,affinity,cpuset,boost,inherited,visited;
@@ -265,6 +266,8 @@ struct process {
     uint64_t proc_ipc_peer,wait_address,ipc_image,ipc_wait_link;
     unsigned inbox_count,event_count,stop_signal;
     unsigned pending_signals,blocked_signals;
+    unsigned suspend_mask;
+    bool signal_suspended;
     struct signal_delivery *signals;
     uint64_t wait_status_address;
     bool wait_posix;
@@ -1015,6 +1018,7 @@ int64_t proc_thread_create(struct process *p,const struct exception_frame *f);
 
 int64_t proc_thread_cancel_wait(struct process *,uint64_t tid);
 int64_t proc_thread_join(struct process *p,uint64_t tid);
+int64_t proc_thread_detach(struct process *p,uint64_t tid);
 
 void proc_debug_prepare(struct process *p,struct exception_frame *frame);
 

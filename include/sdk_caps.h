@@ -227,10 +227,10 @@ static inline bool sdk_compat_check(const char *text,size_t bytes,
             return false;
         }
     }
-    uint32_t req_sdk=0,req_abi=0;
+    uint32_t req_sdk=0,req_abi=0,req_minor=0;
     unsigned req_arch=PACKAGE_ARCH_ANY;
     char req_features[SDK_FEATURES_MAX]={0};
-    bool has_sdk=false,has_abi=false,has_arch=false,has_req=false;
+    bool has_sdk=false,has_abi=false,has_minor=false,has_arch=false,has_req=false;
     size_t at=0;
     while (at<bytes) {
         size_t end=at;
@@ -265,6 +265,12 @@ static inline bool sdk_compat_check(const char *text,size_t bytes,
                     return false;
                 }
                 has_abi=true;
+            } else if (sdk_caps_eq(key,"abi_minor")) {
+                if (has_minor || !sdk_caps_parse_u32(v,vlen,&req_minor)) {
+                    if (reason) { sdk_caps_copy(reason,SDK_REASON_MAX,"invalid compat.txt"); }
+                    return false;
+                }
+                has_minor=true;
             } else if (sdk_caps_eq(key,"arch")) {
                 char arch_name[16];
                 if (has_arch || !vlen || vlen>=sizeof(arch_name)) {
@@ -312,6 +318,10 @@ static inline bool sdk_compat_check(const char *text,size_t bytes,
     }
     if (has_abi && req_abi>host->syscall_abi) {
         sdk_compat_reason(reason,"requires abi=",req_abi," (supported <=",host->syscall_abi,")");
+        return false;
+    }
+    if (has_minor && (!has_abi || req_abi!=host->syscall_abi || req_minor>host->syscall_abi_minor)) {
+        sdk_compat_reason(reason,"requires abi_minor=",req_minor," (supported <=",host->syscall_abi_minor,")");
         return false;
     }
     if (has_arch && req_arch!=PACKAGE_ARCH_ANY && req_arch!=host->arch) {

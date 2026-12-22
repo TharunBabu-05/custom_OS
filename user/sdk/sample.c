@@ -1,7 +1,6 @@
-#include "user.h"
+#include "libc.h"
 
 int app_main(void)
 {
-    uos_puts("PASS: OurOS host SDK sample.\n");
-    return 0;
+    return puts("PASS: OurOS host SDK sample.")<0;
 }

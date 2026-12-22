@@ -62,11 +62,11 @@ try {
         user/runtime/sdk-note.S @libSources -o $library
     if ($LASTEXITCODE) { throw 'RV64 libuos shared build failed' }
     $applications=@()
-    foreach ($source in @('posix','posix_main')) {
+    foreach ($source in @('posix','posix_main','pthread','inet')) {
         & $clang @flags -Iuser/runtime/posix -Iuser/runtime -c "user/runtime/$source.c" -o "$out/$source.o"
         if ($LASTEXITCODE) { throw "RV64 POSIX $source build failed" }
     }
-    & $ar rcsD "$out/libposix.a" "$out/posix.o" "$out/posix_main.o"
+    & $ar rcsD "$out/libposix.a" "$out/posix.o" "$out/posix_main.o" "$out/pthread.o" "$out/inet.o"
     if ($LASTEXITCODE) { throw 'RV64 POSIX archive failed' }
     foreach ($app in @('shell','hello','forkchk','spin','echo','cat','wc','portdiag','grep','head','tail','cut','sort','uniq','tr','cmp','hexdump','forth')) {
         $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')

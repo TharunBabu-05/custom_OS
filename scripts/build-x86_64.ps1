@@ -41,11 +41,16 @@ try {
     } finally {
         if (Test-Path -LiteralPath $temporaryArchive) { Remove-Item -LiteralPath $temporaryArchive }
     }
+    $pieLink=@('-Wl,--hash-style=sysv,-z,norelro,-T,linker/x86_64-user-pie.ld,-z,max-page-size=4096')
+    Native $clang ($fpFlags+$link+$pieLink+@('-fPIC','-DOUROS_SHARED_RUNTIME',
+        '-Wl,-shared,-Bdynamic,-Bsymbolic,-soname,libuos.so,-e,0,--no-undefined','user/runtime/start-x86_64.S',
+        'lib/memory.c','kernel/process/app_args.c','user/runtime/allocator.c','user/runtime/allocator_svc.c',
+        'user/runtime/libc.c','-o',"$out/libuos.so"))
     $applications=@()
-    foreach ($source in @('posix','posix_main')) {
+    foreach ($source in @('posix','posix_main','pthread','inet')) {
         Native $clang ($flags+@('-mcmodel=large','-Iuser/runtime/posix','-c',"user/runtime/$source.c",'-o',"$out/$source.o"))
     }
-    Native $ar @('rcsD',"$out/libposix.a","$out/posix.o","$out/posix_main.o")
+    Native $ar @('rcsD',"$out/libposix.a","$out/posix.o","$out/posix_main.o","$out/pthread.o","$out/inet.o")
     foreach ($app in @('hello','shell','forkchk','spin','echo','cat','portdiag','grep','wc','head','tail','cut','sort','uniq','tr','cmp','hexdump','forth')) {
         $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')
         Native $clang ($flags+$link+@('-mcmodel=large','-Wl,-T,linker/x86_64-user.ld,-z,max-page-size=4096',
@@ -64,7 +69,6 @@ try {
             $fixture[1],"$out/libuos.a",'-o',$exe))
         $applications+=$exe
     }
-    $pieLink=@('-Wl,--hash-style=sysv,-z,norelro,-T,linker/x86_64-user-pie.ld,-z,max-page-size=4096')
     $leaf="$out/XLEAF1.SO"
     $wrap="$out/XWRAP1.SO"
     $libraryApp="$out/XLIB.ELF"
@@ -107,7 +111,8 @@ try {
     . "$PSScriptRoot/data-format.ps1"
     $data="$out/data-v5.bin"
     [IO.File]::WriteAllBytes((Join-Path $ProjectRoot $data),(New-OurOSDataPartition -Version 5))
-    $parameters=@("$out/OurOS-QEMU-x86_64.img",$data)+$applications+@('--efi',$efi,'--library',$leaf,'--library',$wrap)
+    $parameters=@("$out/OurOS-QEMU-x86_64.img",$data)+$applications+@('--efi',$efi,'--library',$leaf,'--library',$wrap,
+        '--library',"$out/libuos.so")
     if ($Test) { $parameters+='--test' }
     if ($TestIntel) { $parameters+='--test-intel' }
     if ($Archive) { $parameters+=@('--archive','image_files/OurOS-QEMU-x86_64.zip') }

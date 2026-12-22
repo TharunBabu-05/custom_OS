@@ -190,7 +190,7 @@ void proc_children_refresh(void)
         unsigned owner=child->parent;
         if (child->status==UNUSED || owner>=proc_total || child->pipe_stage) { continue; }
         struct process *p=proc_task_at(owner);
-        if (!proc_live(p)) {
+        if (!proc_live(p) || (child->thread_detached && !proc_live(child))) {
             (void)proc_collect_child(child);
         } else if (p->status==CHILD_WAIT && p->wait_posix && !proc_live(child) && !child->thread_stack &&
                    (p->wait_child==i || p->wait_child==NO_TASK)) {
@@ -419,17 +419,32 @@ int64_t proc_thread_cancel_wait(struct process *p,uint64_t tid)
     return UOS_ECHILD;
 }
 
-int64_t proc_thread_join(struct process *p,uint64_t tid)
+static struct process *thread_child(struct process *p,uint64_t tid)
 {
     for (unsigned i=0;i<proc_total;++i) {
         struct process *thread=proc_task_at(i);
-        if (!thread || !thread->thread_stack || thread->parent!=p->slot || proc_visible_pid(p,thread)!=tid) { continue; }
-        if (!proc_live(thread)) { return proc_collect_child(thread); }
-        p->wait_child=i;
-        proc_set_status(p,THREAD_JOIN);
-        return 0;
+        if (thread && thread->thread_stack && !thread->thread_detached &&
+            thread->parent==p->slot && proc_visible_pid(p,thread)==tid) { return thread; }
     }
-    return UOS_ECHILD;
+    return NULL;
+}
+
+int64_t proc_thread_join(struct process *p,uint64_t tid)
+{
+    struct process *thread=thread_child(p,tid);
+    if (!thread) { return UOS_ECHILD; }
+    if (!proc_live(thread)) { return proc_collect_child(thread); }
+    p->wait_child=thread->slot;
+    proc_set_status(p,THREAD_JOIN);
+    return 0;
+}
+
+int64_t proc_thread_detach(struct process *p,uint64_t tid)
+{
+    struct process *thread=thread_child(p,tid);
+    if (!thread) { return UOS_ECHILD; }
+    thread->thread_detached=true;
+    return 0;
 }
 
 static struct background_resources background_usage(void)

@@ -54,6 +54,18 @@ int main(void) {
 int increment(int value) { return value + 1; }
 int main(void) { int (*callback)(int) = increment; if (callback(9) != 10) { return 1; } return 0; }
 """,
+        "QTESTGO.BIN": """
+int main(void) {
+    int value = 0;
+    goto start;
+    return 1;
+start:
+    value = value + 1;
+    if (value < 3) { goto start; }
+    return value - 3;
+}
+""",
+        "QTESTGM.BIN": "int main(void) { goto absent; return 0; }\n",
         "QTESTSTA.BIN": """
 .text
 .global _start
@@ -269,6 +281,9 @@ def benchmark_jit(guest):
 
 
 def check_callbacks(guest):
+    guest.app("ucc /boot/QTESTGO.BIN -o /data/goto.elf")
+    guest.app("run /data/goto.elf")
+    guest.app("ucc /boot/QTESTGM.BIN -o /data/missing.elf",r"goto to undefined label",status=1)
     guest.app("ucc /boot/QTESTCX.BIN -o /data/callback.elf")
     guest.app("run /data/callback.elf")
     guest.app("uasm -c /boot/QTESTSTA.BIN -o /data/cbstart.o")

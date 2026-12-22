@@ -58,10 +58,14 @@ def obtain_upstream(cache, directory):
     return directory
 
 
-def compile_elf(sdk, arch, cc, output, *sources, posix=False):
+def compile_elf(sdk, arch, cc, output, *sources, posix=False, shared=False, cxx=False):
     argv = [sys.executable, sdk / "build.py", "--target", arch, "--cc", cc, "-o", output]
     if posix:
         argv.append("--posix")
+    if shared:
+        argv.append("--shared")
+    if cxx:
+        argv.append("--cxx")
     subprocess.run([*argv, *sources], cwd=output.parent, check=True)
 
 
@@ -80,12 +84,26 @@ def sdk_samples(sdk, args, work, logs):
         output.mkdir()
         cc = args.arm_gcc if arch == "aarch64" else args.clang
         sample = output / "SAMPLE.ELF"
+        dynamic = output / "SHARED.ELF"
+        posix = output / "PXCORE.ELF"
+        cpp = output / "CPP.ELF"
         compile_elf(sdk, arch, cc, sample, sdk / "sample.c")
+        compile_elf(sdk, arch, cc, dynamic, sdk / "sample.c", shared=True)
+        compile_elf(sdk, arch, cc, posix, ROOT / "tests/sdk_posix_batch3.c", posix=True)
+        cxx = cc.with_name(cc.name.replace("gcc", "g++") if arch=="aarch64" else cc.name.replace("clang", "clang++"))
+        compile_elf(sdk, arch, cxx, cpp, sdk / "examples/cmake/cpp.cpp", cxx=True)
         disk = output / "sdk.img"
-        make_disk(arch, disk, [sample])
+        target = sdk / "targets" / arch
+        if arch=="aarch64":
+            make_disk(arch, disk, [sample, dynamic, posix, cpp, target / "LIBC.SO", target / "LD-OUROS.SO"])
+        else:
+            make_disk(arch, disk, [sample, dynamic, posix, cpp], libraries=[target / "libuos.so"])
         with ARCH["start"](arch, disk, logs / f"sdk-{arch}.log") as guest:
             ARCH["shell"](guest, arch)
             guest.app("run /boot/SAMPLE.ELF", r"^PASS: OurOS host SDK sample\.$")
+            guest.app("run /boot/SHARED.ELF", r"^PASS: OurOS host SDK sample\.$")
+            guest.app("run /boot/PXCORE.ELF", r"^PASS: POSIX numeric IPv4/IPv6 lookup and descriptor adapters\.$")
+            guest.app("run /boot/CPP.ELF", r"^PASS: freestanding C\+\+17 SDK\.$")
             ARCH["stop"](guest, arch)
         surface = "extended POSIX fixtures on AArch64" if arch == "aarch64" else "native runtime and POSIX core library"
         print(f"PASS: extracted SDK sample on {arch} ({surface})")

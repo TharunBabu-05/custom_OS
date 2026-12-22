@@ -6,7 +6,7 @@ int ucc_integer(char *,long *,int *);
 enum { WORD=256,INTEGER,STRING,EQ,NE,LE,GE,AND,OR,SHL,SHR,ARROW,
        FUNCTIONS=64,CALLS=512,LOCALS=48,MAX_DEPTH=48,NAME=32,LOCAL_REGS=6,TEMP_REGS=4,
        SAVED_REGS=LOCAL_REGS+TEMP_REGS,STRUCTS=32,FIELDS=16,PARAMS=8,TYPED_FRAME=32768,
-       ENUM_TAGS=32,ENUM_VALUES=128,CALLABLES=32 };
+       ENUM_TAGS=32,ENUM_VALUES=128,CALLABLES=32,GOTO_LABELS=64 };
 enum { TYPE_INT,TYPE_CHAR,TYPE_VOID,TYPE_LONG,TYPE_STRUCT };
 struct type { unsigned short base,array;unsigned char pointer,callable; };
 struct callable { struct type result,parameters[PARAMS];unsigned count; };
@@ -20,6 +20,7 @@ struct function {
 struct call { size_t at;unsigned fn,argc,line;bool address; };
 struct local { char name[NAME];unsigned depth,offset;struct type type; };
 struct break_scope { struct break_scope *outer;uint32_t head; };
+struct goto_label { char name[NAME];uint32_t head;size_t offset; };
 struct compiler {
     struct native_image image;
     struct obj_output object;
@@ -29,6 +30,7 @@ struct compiler {
     struct local locals[LOCALS];
     struct record records[STRUCTS];
     struct callable callables[CALLABLES];
+    struct goto_label labels[GOTO_LABELS];
     char enum_tags[ENUM_TAGS][NAME];
     struct { char name[NAME];uint32_t value; } enums[ENUM_VALUES];
     struct type type,return_type;
@@ -38,7 +40,7 @@ struct compiler {
     uint32_t known_value;
     unsigned line,error_line,function_count,call_count,local_count,scope,depth,live_temps;
     unsigned record_count,frame_used,enum_count,enum_tag_count,callable_count;
-    unsigned frame_peak;
+    unsigned frame_peak,label_count;
     uint32_t return_head;
     bool relocatable,optimize,known,returns,extended,lvalue;
 };
@@ -140,7 +142,7 @@ static bool name_token(struct compiler *c,char name[NAME])
     if (c->token.kind!=WORD || c->token.size>=NAME || keyword(c,"int") || keyword(c,"void") ||
         keyword(c,"return") || keyword(c,"if") || keyword(c,"else") || keyword(c,"while") ||
         keyword(c,"char") || keyword(c,"long") || keyword(c,"struct") || keyword(c,"union") || keyword(c,"switch") ||
-        keyword(c,"case") || keyword(c,"default") || keyword(c,"break")) {
+        keyword(c,"case") || keyword(c,"default") || keyword(c,"break") || keyword(c,"goto")) {
         return fail(c,"expected identifier");
     }
     memcpy(name,c->token.text,c->token.size);
@@ -1186,15 +1188,34 @@ static bool typed_declaration(struct compiler *c)
     return need(c,';');
 }
 
-static bool close_breaks(struct compiler *c,struct break_scope *scope,size_t end)
+static bool patch_jumps(struct compiler *c,uint32_t head,size_t end)
 {
-    for (uint32_t at=scope->head;at!=UINT32_MAX;) {
+    for (uint32_t at=head;at!=UINT32_MAX;) {
         uint32_t next_at=(uint32_t)obj_get(c->image.data[NATIVE_TEXT]+at,4);
         if (!jump(c,at,end)) { return false; }
         at=next_at;
     }
-    c->breaks=scope->outer;
     return true;
+}
+
+static bool close_breaks(struct compiler *c,struct break_scope *scope,size_t end)
+{
+    c->breaks=scope->outer;
+    return patch_jumps(c,scope->head,end);
+}
+
+static struct goto_label *goto_label(struct compiler *c)
+{
+    char name[NAME];
+    if (!name_token(c,name)) { return NULL; }
+    for (unsigned i=0;i<c->label_count;++i) {
+        if (!strcmp(c->labels[i].name,name)) { return &c->labels[i]; }
+    }
+    if (c->label_count==GOTO_LABELS) { fail(c,"too many labels in function");return NULL; }
+    struct goto_label *label=&c->labels[c->label_count++];
+    *label=(struct goto_label){.head=UINT32_MAX,.offset=SIZE_MAX};
+    strcpy(label->name,name);
+    return label;
 }
 
 static bool switch_body(struct compiler *c)
@@ -1250,6 +1271,16 @@ static bool statement_body(struct compiler *c)
     if (take(c,';')) { return true; }
     if (c->extended && type_start(c)) { return typed_declaration(c); }
     if (keyword(c,"int")) { return declaration(c); }
+    if (c->extended && keyword(c,"goto")) {
+        next(c);
+        struct goto_label *label=goto_label(c);
+        if (!label || !need(c,';')) { return false; }
+        size_t at=here(c);
+        if (label->offset!=SIZE_MAX) { return emit(c,0) && jump(c,at,label->offset); }
+        if (!emit(c,label->head)) { return false; }
+        label->head=(uint32_t)at;
+        return true;
+    }
     if (keyword(c,"switch")) { return switch_body(c); }
     if (keyword(c,"break")) {
         next(c);
@@ -1292,7 +1323,24 @@ static bool statement_body(struct compiler *c)
         c->returns=false;
         return condition(c,test,here(c),false);
     }
-    if (c->extended) { return typed_expression(c,1) && need(c,';'); }
+    if (c->extended) {
+        if (c->token.kind==WORD) {
+            struct token saved=c->token;
+            const char *resume=c->p;
+            unsigned line=c->line;
+            next(c);
+            bool labeled=c->token.kind==':';
+            c->token=saved;c->p=resume;c->line=line;
+            if (labeled) {
+                struct goto_label *label=goto_label(c);
+                if (!label || !need(c,':')) { return false; }
+                if (label->offset!=SIZE_MAX) { return fail(c,"duplicate label"); }
+                label->offset=here(c);
+                return patch_jumps(c,label->head,label->offset) && statement(c);
+            }
+        }
+        return typed_expression(c,1) && need(c,';');
+    }
     if (c->token.kind==WORD) {
         struct token saved=c->token;
         const char *resume=c->p;
@@ -1405,6 +1453,7 @@ static bool typed_function(struct compiler *c)
     if (f->defined || !need(c,'{')) { return fail(c,"duplicate function definition"); }
     f->defined=true;f->at=here(c);
     c->local_count=c->frame_used=c->frame_peak=0;c->scope=1;c->return_type=result;c->return_head=UINT32_MAX;
+    c->label_count=0;
     if (!emit(c,0xa9bf7bfdU)) { return false; }
     size_t allocation=here(c);
     if (!emit(c,0) || !emit(c,0) || !emit(c,0x910003fdU)) { return false; }
@@ -1414,6 +1463,9 @@ static bool typed_function(struct compiler *c)
     }
     c->scope=0;
     if (!block(c) || (!c->returns && !literal(c,0,false,0))) { return false; }
+    for (unsigned i=0;i<c->label_count;++i) {
+        if (c->labels[i].offset==SIZE_MAX) { return fail(c,"goto to undefined label"); }
+    }
     unsigned frame=(c->frame_peak+15)&~15u,high=frame>>12,low=frame&4095;
     dev_le(c->image.data[NATIVE_TEXT]+allocation,0xd14003ffU|high<<10,4);
     dev_le(c->image.data[NATIVE_TEXT]+allocation+4,0xd10003ffU|low<<10,4);
@@ -1430,7 +1482,7 @@ static bool typed_source(struct compiler *lex,const char *source)
     bool after_int=false,after_parenthesis=false;
     for (next(lex);lex->token.kind && !lex->error;next(lex)) {
         if (keyword(lex,"char") || keyword(lex,"long") || keyword(lex,"struct") || keyword(lex,"union") || keyword(lex,"enum") || keyword(lex,"switch") ||
-            lex->token.kind=='[' || lex->token.kind=='.' || lex->token.kind==ARROW || lex->token.kind=='&' ||
+            keyword(lex,"goto") || lex->token.kind=='[' || lex->token.kind=='.' || lex->token.kind==ARROW || lex->token.kind=='&' ||
             ((after_int || after_parenthesis) && lex->token.kind=='*')) { return true; }
         after_int=keyword(lex,"int") || keyword(lex,"void");
         after_parenthesis=lex->token.kind=='(';

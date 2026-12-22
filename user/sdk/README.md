@@ -1,6 +1,6 @@
 # OurOS host SDK version 1
 
-The SDK contains public headers, static runtimes, and ELF linker scripts.
+The SDK contains public headers, static and shared native runtimes, and ELF linker scripts.
 Extract it into an empty directory. Supply Arm GNU Tools for AArch64 or
 Clang and LLD from the same installation for RV64 and x86_64.
 
@@ -32,8 +32,51 @@ Use `find_package(OurOS 1 CONFIG REQUIRED)` in your own project and
 Link `OurOS::Native` to static libraries that use SDK headers. For an
 POSIX executable with `main(argc, argv)`, use `add_executable` and link
 `OurOS::POSIX`. Use GCC on AArch64 and Clang with LLD on RV64 and x86_64.
-The profile supports freestanding C and static libraries. C++, hosted libc,
-and CMake shared-library targets fall outside this profile.
+Link `OurOS::Shared` for a native executable using the shipped shared runtime.
+For the same native shared executable from the command line, add `--shared`
+to the invocation of `build.py`. Install `LIBC.SO` and `LD-OUROS.SO` in
+`/boot` on AArch64, and `libuos.so` in `/boot/lib` on RV64 and x86_64.
+The shared executable path uses eager relocation. The POSIX archive requires
+static linking.
+
+For a freestanding C++17 application, use `--cxx` with Arm GNU g++ or
+Clang++ and define the entry point as `extern "C" int app_main()`.
+The supported subset includes templates, classes and constant expressions
+with the freestanding compiler headers and the C runtime header `libc.h`.
+Exceptions, RTTI, hosted C++ libraries and global constructor startup are
+outside this profile.
+
+Generate a Meson native static cross file with the extracted SDK.
+
+```text
+python build.py meson-cross --target riscv64 --cc <clang> --ar <llvm-ar> -o our-os.ini
+meson setup build-rv64 <sdk> --cross-file our-os.ini
+meson compile -C build-rv64
+```
+
+The cross file identifies the OurOS platform, which current Meson versions
+report as an unknown system. An optional `--strip` accepts the matching
+target strip tool.
+
+Boot a prepared application disk interactively with the corresponding
+QEMU executable and kernel from an OurOS build.
+
+```text
+python build.py run --target riscv64 --qemu <qemu-system-riscv64> --kernel <kernel.img> --disk <boot.img>
+```
+
+The launcher uses QEMU snapshot mode so guest writes are temporary.
+
+The POSIX readiness adapters provide `poll`, `select` and `ppoll` with a
+null signal mask on all three targets. AArch64 also supplies default pthread
+mutexes, conditions, rwlocks, once, creator-owned join and detach, as well as
+foreground terminal and PTY mode controls. The terminal subset supports
+`TCSANOW`, `VMIN=1`, `VTIME=0` and `TIOCGWINSZ`.
+The AArch64 signal suspension call switches masks atomically and restores
+the previous mask after the signal handler returns.
+Numeric IPv4 and IPv6 `inet_pton`, `inet_ntop` and `getaddrinfo` are
+available across targets. The native TCP descriptor supports write shutdown.
+Full POSIX Internet socket creation and DNS resolution require further work.
 
 The AArch64 POSIX library includes path-based `fstatat`, directory stream
 rewind, `posix_spawn` with default actions and attributes, millisecond
@@ -56,7 +99,7 @@ ABI major, minor and feature tokens. The live `v7` token depends on the mounted
 filesystem and can be reported on any of the three targets. The helper accepts the older `/proc/abi`
 report and returns false when it must use compiled target defaults. Test individual tokens
 with `sdk_abi_has(&info, "gui")`. Signed packages may include an optional
-`compat.txt` member (`sdk=`, `abi=`, `arch=`, `requires=`) that is checked
+`compat.txt` member (`sdk=`, `abi=`, `abi_minor=`, `arch=`, `requires=`) that is checked
 before `pkgplan`, `pkginstall`, `pkgstart`, and `pkgservice`.
 
 The AArch64 SDK also exports `gui_client.h`, `desktop_canvas.h`, and `ui.h`

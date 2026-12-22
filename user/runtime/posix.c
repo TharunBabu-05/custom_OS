@@ -3,14 +3,17 @@
 #include <errno.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sched.h>
 #include <signal.h>
 #include <spawn.h>
 #include <string.h>
+#include <termios.h>
 #include <time.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/stat.h>
@@ -66,6 +69,7 @@ char *strerror(int error)
     case EDEADLK:return "Resource deadlock";
     case ELOOP:return "Too many symbolic links";
     case ENOTSUP:return "Operation not supported";
+    case EAFNOSUPPORT:return "Address family not supported";
     case ETIMEDOUT:return "Operation timed out";
     case ECANCELED:return "Operation canceled";
     case EOWNERDEAD:return "Owner died";
@@ -274,11 +278,109 @@ int pipe2(int descriptors[2],int flags)
     return (int)result(uos_pipe(descriptors,flags&O_CLOEXEC ? UOS_CLOEXEC : 0));
 }
 int pipe(int descriptors[2]) { return pipe2(descriptors,0); }
+
+static int poll_wait(struct pollfd *fds,nfds_t count,uint64_t remaining)
+{
+    if (count>UOS_NUMBERED_FD_MAX) { errno=EINVAL;return -1; }
+    if (count && !fds) { errno=EFAULT;return -1; }
+    struct uos_poll_fd native[UOS_NUMBERED_FD_MAX];
+    native[0]=(struct uos_poll_fd){.fd=-1};
+    for (nfds_t i=0;i<count;++i) {
+        unsigned events=UOS_EVENT_INVALID;
+        if (fds[i].events&POLLIN) { events|=UOS_EVENT_READ; }
+        if (fds[i].events&POLLOUT) { events|=UOS_EVENT_WRITE; }
+        native[i]=(struct uos_poll_fd){.fd=fds[i].fd,.events=(uint16_t)events};
+    }
+    for (;;) {
+        unsigned interval=remaining>UOS_WAIT_MAX_MS ? UOS_WAIT_MAX_MS : (unsigned)remaining;
+        int64_t status=uos_poll(native,count ? count : 1,interval);
+        if (status<0) { return (int)result(status); }
+        if (status || remaining<=interval) { break; }
+        if (remaining!=UINT64_MAX) { remaining-=interval; }
+    }
+    int ready=0;
+    for (nfds_t i=0;i<count;++i) {
+        unsigned flags=native[i].revents;
+        short events=0;
+        if (flags&UOS_EVENT_INVALID) { events=POLLNVAL; }
+        else {
+            if (flags&UOS_EVENT_READ) { events|=POLLIN; }
+            if (flags&UOS_EVENT_WRITE) { events|=POLLOUT; }
+            if (flags&UOS_EVENT_HANGUP) { events|=POLLHUP; }
+            if (flags&(UOS_EVENT_ERROR|UOS_EVENT_WRITE_CLOSED)) { events|=POLLERR; }
+        }
+        fds[i].revents=events;
+        ready+=events!=0;
+    }
+    return ready;
+}
+
+int poll(struct pollfd *fds,nfds_t count,int timeout)
+{
+    return poll_wait(fds,count,timeout<0 ? UINT64_MAX : (uint64_t)timeout);
+}
+
+static uint64_t wait_ms(time_t seconds,unsigned fraction)
+{
+    return (uint64_t)seconds>(UINT64_MAX-1-fraction)/1000 ?
+        UINT64_MAX-1 : (uint64_t)seconds*1000+fraction;
+}
+
+int ppoll(struct pollfd *fds,nfds_t count,const struct timespec *timeout,const sigset_t *mask)
+{
+    if (mask) { errno=ENOTSUP;return -1; }
+    if (!timeout) { return poll_wait(fds,count,UINT64_MAX); }
+    if (timeout->tv_sec<0 || timeout->tv_nsec<0 || timeout->tv_nsec>=1000000000L) {
+        errno=EINVAL;return -1;
+    }
+    return poll_wait(fds,count,wait_ms(timeout->tv_sec,(unsigned)(timeout->tv_nsec+999999)/1000000));
+}
+
+int select(int nfds,fd_set *readable,fd_set *writable,fd_set *exceptional,struct timeval *timeout)
+{
+    if (nfds<0 || nfds>FD_SETSIZE ||
+        (timeout && (timeout->tv_sec<0 || timeout->tv_usec<0 || timeout->tv_usec>=1000000L))) {
+        errno=EINVAL;return -1;
+    }
+    struct pollfd rows[FD_SETSIZE];
+    unsigned count=0;
+    for (int fd=0;fd<nfds;++fd) {
+        short events=0;
+        if (readable && FD_ISSET(fd,readable)) { events|=POLLIN; }
+        if (writable && FD_ISSET(fd,writable)) { events|=POLLOUT; }
+        if (exceptional && FD_ISSET(fd,exceptional)) { errno=ENOTSUP;return -1; }
+        if (events) { rows[count++]=(struct pollfd){.fd=fd,.events=events}; }
+    }
+    uint64_t duration=timeout ? wait_ms(timeout->tv_sec,(unsigned)(timeout->tv_usec+999)/1000) : UINT64_MAX;
+    int status=poll_wait(rows,count,duration);
+    if (status<0) { return -1; }
+    for (unsigned i=0;i<count;++i) {
+        if (rows[i].revents&POLLNVAL) { errno=EBADF;return -1; }
+    }
+    fd_set read_result={0},write_result={0};
+    int ready=0;
+    for (unsigned i=0;i<count;++i) {
+        struct pollfd row=rows[i];
+        if ((row.events&POLLIN) && (row.revents&(POLLIN|POLLHUP|POLLERR))) {
+            FD_SET(row.fd,&read_result);
+            ++ready;
+        }
+        if ((row.events&POLLOUT) && (row.revents&(POLLOUT|POLLERR))) {
+            FD_SET(row.fd,&write_result);
+            ++ready;
+        }
+    }
+    if (readable) { *readable=read_result; }
+    if (writable) { *writable=write_result; }
+    if (exceptional) { FD_ZERO(exceptional); }
+    return ready;
+}
+
 int ioctl(int fd,unsigned long request,...)
 {
     size_t bytes;
     switch (request) {
-    case UOS_IOCTL_TTY_SIZE:bytes=sizeof(struct uos_tty_size);break;
+    case UOS_IOCTL_TTY_SIZE:case TIOCGWINSZ:bytes=sizeof(struct uos_tty_size);break;
     case UOS_IOCTL_FB_MODE:bytes=sizeof(struct uos_fb_mode);break;
     case UOS_IOCTL_BLOCK_BYTES:bytes=sizeof(uint64_t);break;
     default:errno=ENOTTY;return -1;
@@ -286,7 +388,58 @@ int ioctl(int fd,unsigned long request,...)
     va_list args;va_start(args,request);
     void *out=va_arg(args,void *);
     va_end(args);
+    if (fd<0) { errno=EBADF;return -1; }
+    if (!out) { errno=EFAULT;return -1; }
+    if (request==TIOCGWINSZ) {
+        struct uos_tty_size size;
+        int64_t status=uos_ioctl((unsigned)fd,UOS_IOCTL_TTY_SIZE,&size,sizeof(size));
+        if (status<0) { return (int)result(status); }
+        if (size.rows>UINT16_MAX || size.columns>UINT16_MAX) { errno=ERANGE;return -1; }
+        *(struct winsize *)out=(struct winsize){.ws_row=(unsigned short)size.rows,
+                                               .ws_col=(unsigned short)size.columns};
+        return 0;
+    }
     return (int)result(uos_ioctl((unsigned)fd,(unsigned)request,out,bytes));
+}
+
+static int64_t tty_flags(int fd,unsigned request,unsigned flags)
+{
+    if (fd<0) { errno=EBADF;return -1; }
+#if !defined(__aarch64__)
+    (void)request;(void)flags;
+    errno=ENOTTY;return -1;
+#else
+    return result(uos_call(UOS_SYS_NUMBERED_FD,UOS_NFD_IOCTL,(unsigned)fd,request,flags,0,0));
+#endif
+}
+
+int isatty(int fd) { return tty_flags(fd,UOS_IOCTL_TTY_MODE,0)>=0; }
+
+int tcgetattr(int fd,struct termios *attributes)
+{
+    if (!attributes) { errno=EFAULT;return -1; }
+    int64_t flags=tty_flags(fd,UOS_IOCTL_TTY_MODE,0);
+    if (flags<0) { return -1; }
+    *attributes=(struct termios){.c_oflag=(unsigned)flags&OPOST,
+        .c_lflag=(unsigned)flags&(ECHO|ICANON|ISIG),.c_cc={[VMIN]=1,[VTIME]=0}};
+    return 0;
+}
+
+int tcsetattr(int fd,int action,const struct termios *attributes)
+{
+    if (!attributes) { errno=EFAULT;return -1; }
+    if (action<TCSANOW || action>TCSAFLUSH) { errno=EINVAL;return -1; }
+    if (action!=TCSANOW || attributes->c_iflag || attributes->c_cflag ||
+        (attributes->c_lflag&~(ECHO|ICANON|ISIG)) || (attributes->c_oflag&~OPOST) ||
+        attributes->c_cc[VMIN]!=1 || attributes->c_cc[VTIME]) {
+        errno=ENOTSUP;return -1;
+    }
+    return (int)tty_flags(fd,UOS_IOCTL_TTY_SET_MODE,attributes->c_lflag|attributes->c_oflag);
+}
+
+void cfmakeraw(struct termios *attributes)
+{
+    *attributes=(struct termios){.c_cc={[VMIN]=1,[VTIME]=0}};
 }
 static int stat_file(const char *path,struct stat *out,unsigned op)
 {
@@ -562,6 +715,15 @@ int sigprocmask(int how,const sigset_t *set,sigset_t *old)
     if (set && (how<SIG_BLOCK || how>SIG_SETMASK)) { errno=EINVAL;return -1; }
     return (int)result(uos_call4(UOS_SYS_SIGACTION,(unsigned)how,(uintptr_t)set,(uintptr_t)old,UOS_SIG_MASK));
 }
+int sigsuspend(const sigset_t *mask)
+{
+    if (!mask) { errno=EFAULT;return -1; }
+#if defined(__aarch64__)
+    return (int)result(uos_call2(UOS_SYS_SIGNAL_WAIT,*mask,UOS_SIGNAL_SUSPEND));
+#else
+    errno=ENOTSUP;return -1;
+#endif
+}
 int sigaltstack(const stack_t *stack,stack_t *old)
 {
     struct uos_sigstack next={0},previous;
@@ -612,7 +774,8 @@ static const char *socket_path(const struct sockaddr *address,socklen_t bytes,ch
 }
 int socket(int family,int type,int protocol)
 {
-    if (protocol || family!=AF_UNIX || ((type&~SOCK_CLOEXEC)!=SOCK_STREAM && (type&~SOCK_CLOEXEC)!=SOCK_DGRAM)) {
+    if (family!=AF_UNIX) { errno=EAFNOSUPPORT;return -1; }
+    if (protocol || ((type&~SOCK_CLOEXEC)!=SOCK_STREAM && (type&~SOCK_CLOEXEC)!=SOCK_DGRAM)) {
         errno=EINVAL;return -1;
     }
     return (int)result(uos_socket((unsigned)family,(unsigned)(type&~SOCK_CLOEXEC),type&SOCK_CLOEXEC ? UOS_CLOEXEC : 0));
@@ -652,6 +815,14 @@ int accept(int fd,struct sockaddr *address,socklen_t *bytes)
         }
         if (!socket_wait(fd,UOS_EVENT_READ)) { return -1; }
     }
+}
+
+int shutdown(int fd,int how)
+{
+    if (fd<0) { errno=EBADF;return -1; }
+    if (how<SHUT_RD || how>SHUT_RDWR) { errno=EINVAL;return -1; }
+    if (how!=SHUT_WR) { errno=ENOTSUP;return -1; }
+    return (int)result(uos_nfd_tcp_shutdown_write((unsigned)fd));
 }
 
 static bool message_bytes(const struct msghdr *message,uint32_t *bytes)

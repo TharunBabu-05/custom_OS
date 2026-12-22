@@ -559,12 +559,20 @@ if ($ForkRegions -or $ThreadLibc) {
     $marker=if ($ForkRegions) {
         'PASS: fork inherits shared and private mappings, pipes and local sockets with clean closure.'
     } else {
-        'PASS: concurrent malloc, realloc, printf and buffered stream writes with thread-local errno.'
+        'PASS: pthread creation, pointer join, detach, mutex, condition, rwlock and once.'
     }
     $suite=if ($ForkRegions) { 'fork-regions' } else { 'libc-threads' }
-    Session $source $suite 'cortex-a76' 'on' @('storageinit','mmuinit','irqinit','timerstart','meminfo',
-        'appshell',@{Text=$command;Until=$marker;Delay=300},'exit','meminfo','fileinfo','pwd','halt') @(
-        $marker,'child exit=0','Open files: 0/16') 1 'ouros.cache=wb-user' $false $true
+    $actions=@('storageinit','mmuinit','irqinit','timerstart')
+    $smp=1
+    $shell='appshell'
+    if ($ThreadLibc) {
+        $smp=4
+        $shell='appsmpshell'
+        $actions+=@('smpstart','smpirq on')
+    }
+    $actions+=@('meminfo',$shell,@{Text=$command;Until=$marker;Delay=300},'exit','meminfo','fileinfo','pwd','halt')
+    Session $source $suite 'cortex-a76' 'on' $actions @(
+        $marker,'child exit=0','Open files: 0/16') 1 'ouros.cache=wb-user' $false $true $false $smp
     $log=Get-Content -Raw -LiteralPath (Join-Path $out "$suite.log")
     $pages=[regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
     if ($pages.Count -ne 2 -or $pages[0].Value -cne $pages[1].Value) { throw "$suite held pages" }
@@ -613,9 +621,14 @@ if ($DynamicElf -or $LibcRuntime -or $PosixRuntime) {
         $expected+=@('PASS: dynamic interpreter, libc symbols and PLT calls.',
             'ELF shared object pages=0 refs=0')
     } elseif ($PosixRuntime) {
-        $actions+=@(@{Text='run /boot/POSIXCHK.ELF';Until='child exit=0'},'exit')
+        $actions+=@(@{Text='run /boot/POSIXCHK.ELF';Until='child exit=0'},
+            @{Text='run /boot/POSIXCHK.ELF tty';Until='PASS: POSIX tty mode round trip'},
+            @{Text='run /boot/POSIXCHK.ELF suspend';Until='PASS: POSIX sigsuspend atomically waits'},'exit')
         $expected+=@('PASS: POSIX signal return, descriptor I/O, pipe, fork, execve and waitpid.',
             'PASS: POSIX SCM_RIGHTS carries a pipe and a file in one message.',
+            'PASS: POSIX poll, ppoll and select distinguish readiness, EOF and invalid descriptors.',
+            'PASS: POSIX tty mode round trip, window size and file rejection.',
+            'PASS: POSIX sigsuspend atomically waits and restores the previous mask.',
             'PASS: POSIX cwd, directory streams, path errors, CLOEXEC, spawn and timing.')
     } else {
         $actions+=@(@{Text='run /boot/LIBCCHK.ELF';Delay=1600},'exit')

@@ -1,3 +1,4 @@
+#ifndef OUROS_SHARED_RUNTIME
 .section .text.start,"ax"
 .global _start
 _start:
@@ -6,6 +7,7 @@ _start:
     xor %eax,%eax
     syscall
     ud2
+#endif
 
 .section .text.uos_thread_return,"ax"
 .global uos_thread_return

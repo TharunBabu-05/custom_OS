@@ -127,6 +127,11 @@ static int64_t poll_probe(struct process *p,struct uos_poll_fd *items,unsigned c
                     }
                 }
             } else { ready=proc_numbered_ready(space,slot,now); }
+            if ((item->events&UOS_EVENT_INVALID) &&
+                (slot>=UOS_NUMBERED_FD_MAX || !space->numbered[slot].kind ||
+                 (waiting && proc_waited_fd_closed(p,slot)))) {
+                ready=UOS_EVENT_INVALID;
+            }
         }
         item->revents=(uint16_t)(ready&readiness_mask(item->events));
         hits+=item->revents!=0;
@@ -161,7 +166,7 @@ static int64_t poll_call(struct process *p,const struct exception_frame *f)
     for (unsigned i=0;i<count;++i) {
         const struct uos_poll_fd *item=&items[i];
         if (item->reserved || (item->flags&~UOS_POLL_EDGE) ||
-            (item->events&~(UOS_EVENT_READ|UOS_EVENT_WRITE|UOS_EVENT_FIN_ACK))) { goto done; }
+            (item->events&~(UOS_EVENT_READ|UOS_EVENT_WRITE|UOS_EVENT_FIN_ACK|UOS_EVENT_INVALID))) { goto done; }
         edge|=(item->flags&UOS_POLL_EDGE) && item->fd>=0 && item->fd<UOS_NUMBERED_FD_MAX;
     }
     if (edge && !space->poll_table) {

@@ -533,6 +533,24 @@ int64_t proc_numbered_control(struct process *p,const struct exception_frame *f)
         return 0;
     }
     if (operation==UOS_NFD_IOCTL) {
+        if ((fd.kind==FD_INPUT || fd.kind==FD_OUTPUT || fd.kind==FD_CONSOLE) &&
+            !proc_descriptor_pipe(p,fd.kind) && proc_terminal_can_read(p) &&
+            (fd.kind!=FD_OUTPUT || !p->stdout_handle)) {
+            if (arg==UOS_IOCTL_TTY_MODE && !flags && !f->x[4]) {
+                return proc_terminal_control(p,UOS_TERMINAL_GET_MODE,0);
+            }
+            if (arg==UOS_IOCTL_TTY_SET_MODE && !f->x[4]) {
+                return proc_terminal_control(p,UOS_TERMINAL_SET_MODE,flags);
+            }
+            if (arg==UOS_IOCTL_TTY_SIZE && f->x[4]==sizeof(struct uos_tty_size)) {
+                if (!proc_user_range(p,flags,sizeof(struct uos_tty_size),true)) { return UOS_EFAULT; }
+                unsigned columns=80,rows=24;
+                (void)framebuffer_console_size(&columns,&rows);
+                struct uos_tty_size size={columns,rows};
+                proc_user_copy(p,flags,&size,sizeof(size),true);
+                return 0;
+            }
+        }
         if (fd.kind==FD_LOCAL) {
             struct uos_tty_size size;
             if (arg==UOS_IOCTL_PTY_PEER && !f->x[4]) {

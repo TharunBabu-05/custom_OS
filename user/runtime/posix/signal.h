@@ -20,10 +20,13 @@ struct sigaction { void (*sa_handler)(int);sigset_t sa_mask;int sa_flags; };
 #define SIGUSR1 10
 #define SIGALRM 14
 #define SIGTERM 15
+#define SIGCONT 18
+#define SIGTSTP 20
 #define SIGWINCH 28
 int sigemptyset(sigset_t *);
 int sigaddset(sigset_t *,int);
 int sigprocmask(int,const sigset_t *,sigset_t *);
+int sigsuspend(const sigset_t *);
 int sigaltstack(const stack_t *,stack_t *);
 int sigaction(int,const struct sigaction *,struct sigaction *);
 int kill(pid_t,int);

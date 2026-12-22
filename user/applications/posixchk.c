@@ -1,7 +1,11 @@
 #include <errno.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
+#include <sys/select.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
@@ -12,13 +16,96 @@
 #include <sys/wait.h>
 #include <spawn.h>
 #include <time.h>
+#include <termios.h>
 #include <unistd.h>
 #include "user.h"
 
 struct libc_worker { FILE *stream;int value;int pipe_write; };
+static pthread_mutex_t test_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t test_changed=PTHREAD_COND_INITIALIZER;
+static pthread_once_t test_once=PTHREAD_ONCE_INIT;
+static pthread_rwlock_t test_rwlock=PTHREAD_RWLOCK_INITIALIZER;
+static unsigned once_count,threads_done;
+
+static void count_once(void) { ++once_count; }
+
+static void *pthread_worker(void *argument)
+{
+    if (pthread_once(&test_once,count_once) || pthread_rwlock_wrlock(&test_rwlock) ||
+        pthread_rwlock_unlock(&test_rwlock) || pthread_mutex_lock(&test_lock)) {
+        return NULL;
+    }
+    ++threads_done;
+    (void)pthread_cond_signal(&test_changed);
+    (void)pthread_mutex_unlock(&test_lock);
+    return argument;
+}
+
+static int pthread_checks(void)
+{
+    pthread_t first,second;
+    int value=42;
+    void *returned=NULL;
+    if (pthread_mutex_lock(&test_lock) || pthread_mutex_trylock(&test_lock)!=EBUSY ||
+        pthread_create(&first,NULL,pthread_worker,&value) ||
+        pthread_create(&second,NULL,pthread_worker,&value) || pthread_detach(second)) {
+        return 26;
+    }
+    while (threads_done!=2) {
+        if (pthread_cond_wait(&test_changed,&test_lock)) { return 27; }
+    }
+    if (pthread_mutex_unlock(&test_lock) || pthread_join(first,&returned) ||
+        returned!=&value || once_count!=1 || pthread_join(second,NULL)!=ESRCH ||
+        pthread_rwlock_rdlock(&test_rwlock) || pthread_rwlock_unlock(&test_rwlock)) {
+        return 28;
+    }
+    puts("PASS: pthread creation, pointer join, detach, mutex, condition, rwlock and once.");
+    return 0;
+}
+
+static int poll_checks(void)
+{
+    int fds[2];
+    if (pipe(fds)) { return 29; }
+    struct pollfd rows[]={{fds[0],POLLIN,0},{fds[1],POLLOUT,0},{-1,POLLIN,0},{FD_SETSIZE,POLLIN,0}};
+    if (poll(rows,4,0)!=2 || rows[0].revents || rows[1].revents!=POLLOUT ||
+        rows[2].revents || rows[3].revents!=POLLNVAL || write(fds[1],"x",1)!=1) { return 29; }
+    fd_set set;
+    FD_ZERO(&set);
+    FD_SET(fds[0],&set);
+    struct timeval timeout={0};
+    if (select(fds[0]+1,&set,NULL,NULL,&timeout)!=1 || !FD_ISSET(fds[0],&set) ||
+        close(fds[1])) { return 29; }
+    struct timespec immediate={0};
+    if (ppoll(rows,1,&immediate,NULL)!=1 || !(rows[0].revents&POLLIN) || close(fds[0]) ||
+        poll(rows,1,0)!=1 || rows[0].revents!=POLLNVAL) { return 29; }
+    puts("PASS: POSIX poll, ppoll and select distinguish readiness, EOF and invalid descriptors.");
+    return 0;
+}
+
+static int tty_checks(void)
+{
+    struct termios saved,raw,observed;
+    struct winsize size;
+    if (!isatty(STDIN_FILENO) || tcgetattr(STDIN_FILENO,&saved) ||
+        ioctl(STDIN_FILENO,TIOCGWINSZ,&size) || !size.ws_row || !size.ws_col) { return 30; }
+    cfmakeraw(&raw);
+    if (tcsetattr(STDIN_FILENO,TCSANOW,&raw)) { return 30; }
+    int error=tcgetattr(STDIN_FILENO,&observed);
+    if (tcsetattr(STDIN_FILENO,TCSANOW,&saved) || error ||
+        observed.c_lflag || observed.c_oflag || observed.c_cc[VMIN]!=1 || observed.c_cc[VTIME]) {
+        return 30;
+    }
+    int fd=open("/boot/HELLO.ELF",O_RDONLY);
+    if (fd<0 || isatty(fd) || errno!=ENOTTY || close(fd)) { return 30; }
+    puts("PASS: POSIX tty mode round trip, window size and file rejection.");
+    return 0;
+}
 static int exercise_libc(void *argument)
 {
     const struct libc_worker *job=argument;
+    char path[]="/tmp/thread-file-A";
+    path[sizeof(path)-2]=(char)job->value;
     errno=job->value;
     if (job->pipe_write>=0 && write(job->pipe_write,(const char *)&job->value,1)!=1) { return 5; }
     for (unsigned i=0;i<32;++i) {
@@ -29,6 +116,12 @@ static int exercise_libc(void *argument)
         if (!q || q[31]!=job->value) { return 2; }
         free(q);
         if (fprintf(job->stream,"%c\n",job->value)!=2 || errno!=job->value) { return 3; }
+        FILE *private_stream=fopen(path,"w+");
+        char byte=(char)job->value,readback=0;
+        if (!private_stream || fwrite(&byte,1,1,private_stream)!=1 ||
+            fseek(private_stream,0,SEEK_SET) || fread(&readback,1,1,private_stream)!=1 || readback!=byte ||
+            fclose(private_stream) || strcmp(strerror(EINVAL),"Invalid argument") ||
+            errno!=job->value) { return 6; }
         (void)uos_yield();
     }
     return printf("libc worker %c complete\n",job->value)<0 ? 4 : 0;
@@ -58,9 +151,10 @@ static int thread_libc(void)
         a+=bytes[i]=='A';b+=bytes[i]=='B';
         if (bytes[i+1]!='\n') { return 24; }
     }
-    if (a!=32 || b!=32 || fclose(stream) || uos_remove("/tmp/thread-libc",0)) { return 25; }
+    if (a!=32 || b!=32 || fclose(stream) || uos_remove("/tmp/thread-libc",0) ||
+        uos_remove("/tmp/thread-file-A",0) || uos_remove("/tmp/thread-file-B",0)) { return 25; }
     puts("PASS: concurrent malloc, realloc, printf and buffered stream writes with thread-local errno.");
-    return 0;
+    return pthread_checks();
 }
 
 static int extent_owner(bool owner)
@@ -89,6 +183,23 @@ static int extent_owner(bool owner)
 
 static volatile sig_atomic_t handled;
 static void handler(int signal) { if (signal==SIGUSR1 || signal==SIGALRM) { ++handled; } }
+static int suspend_checks(void)
+{
+    const struct sigaction action={.sa_handler=handler};
+    sigset_t blocked=0,empty=0,previous=0,observed=0;
+    if (sigaddset(&blocked,SIGUSR1) || sigaddset(&blocked,SIGALRM) ||
+        sigaction(SIGUSR1,&action,NULL) || sigaction(SIGALRM,&action,NULL) ||
+        sigprocmask(SIG_BLOCK,&blocked,&previous) || raise(SIGUSR1) || handled ||
+        sigsuspend(&empty)!=-1 || errno!=EINTR || handled!=1 ||
+        sigprocmask(SIG_SETMASK,NULL,&observed) || observed!=(previous|blocked)) { return 32; }
+    int64_t timer=uos_timer_open();
+    if (timer<0 || uos_timer_notify((uint64_t)timer,true) || uos_timer_arm((uint64_t)timer,100,0) ||
+        sigsuspend(&empty)!=-1 || errno!=EINTR || handled!=2 ||
+        sigprocmask(SIG_SETMASK,NULL,&observed) || observed!=(previous|blocked) ||
+        uos_timer_close((uint64_t)timer) || sigprocmask(SIG_SETMASK,&previous,NULL)) { return 33; }
+    puts("PASS: POSIX sigsuspend atomically waits and restores the previous mask.");
+    return 0;
+}
 static bool check_rights(void)
 {
     int receive=socket(AF_UNIX,SOCK_DGRAM,0),send=socket(AF_UNIX,SOCK_DGRAM,0);
@@ -186,6 +297,8 @@ int main(int argc,char **argv)
     }
     if (argc==2) {
         if (!strcmp(argv[1],"threads")) { return thread_libc(); }
+        if (!strcmp(argv[1],"tty")) { return tty_checks(); }
+        if (!strcmp(argv[1],"suspend")) { return suspend_checks(); }
         if (!strcmp(argv[1],"owner")) { return extent_owner(true); }
         if (!strcmp(argv[1],"peer")) { return extent_owner(false); }
         struct sigaction action;
@@ -230,5 +343,6 @@ int main(int argc,char **argv)
     puts("PASS: POSIX signal return, descriptor I/O, pipe, fork, execve and waitpid.");
     puts("PASS: POSIX SCM_RIGHTS carries a pipe and a file in one message.");
     puts("PASS: POSIX flock and fcntl advisory locking.");
-    return portable_runtime();
+    int checked=poll_checks();
+    return checked ? checked : portable_runtime();
 }

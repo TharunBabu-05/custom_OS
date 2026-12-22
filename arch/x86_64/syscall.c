@@ -253,13 +253,13 @@ static unsigned numbered_events(struct process *p,uint64_t fd)
         return (flags&UOS_READ ? UOS_EVENT_READ : 0)|(flags&UOS_WRITE ? UOS_EVENT_WRITE : 0);
     }
     if (fd>=3) {
-        if (fd>=UOS_NUMBERED_FD_MAX || !p->tcp_fds[fd-3]) { return UOS_EVENT_ERROR; }
+        if (fd>=UOS_NUMBERED_FD_MAX || !p->tcp_fds[fd-3]) { return UOS_EVENT_ERROR|UOS_EVENT_INVALID; }
         struct x86_lock_guard guard=x86_lock(&x86_net_lock);
         unsigned ready=tcp_ready((uintptr_t)p,p->tcp_fds[fd-3]);
         x86_unlock(guard);
         return ready;
     }
-    if (p->closed_streams&(1u<<(unsigned)fd)) { return UOS_EVENT_ERROR; }
+    if (p->closed_streams&(1u<<(unsigned)fd)) { return UOS_EVENT_ERROR|UOS_EVENT_INVALID; }
     struct x86_lock_guard guard=x86_lock(&x86_sched_lock);
     struct byte_pipe *ring=x86_stage_pipe(p,fd==0);
     unsigned ready=0;
@@ -289,7 +289,8 @@ static int64_t event_wait_call(struct process *p,struct x86_frame *frame,bool *s
     if (!x86_copy_from_user(p->mm,&rows,ptr,bytes)) { return UOS_EFAULT; }
     for (unsigned i=0;i<count;++i) {
         unsigned interest=poll ? rows.fds[i].events : rows.events[i].events;
-        if (interest&~(UOS_EVENT_READ|UOS_EVENT_WRITE|UOS_EVENT_FIN_ACK)) { return UOS_ERROR; }
+        unsigned supported=UOS_EVENT_READ|UOS_EVENT_WRITE|UOS_EVENT_FIN_ACK|(poll ? UOS_EVENT_INVALID : 0);
+        if (interest&~supported) { return UOS_ERROR; }
         if (poll) {
             if (rows.fds[i].flags || rows.fds[i].reserved || rows.fds[i].cursor) { return UOS_ERROR; }
         } else if (!interest || (rows.events[i].source!=UOS_EVENT_UDP &&
@@ -313,6 +314,7 @@ static int64_t event_wait_call(struct process *p,struct x86_frame *frame,bool *s
                 tcp_ready((uintptr_t)p,rows.events[i].object);
             x86_unlock(ng);
         }
+        if (poll && (interest&UOS_EVENT_INVALID) && (mask&UOS_EVENT_INVALID)) { mask=UOS_EVENT_INVALID; }
         uint16_t revents=(uint16_t)(mask&(interest|UOS_EVENT_HANGUP|UOS_EVENT_ERROR|
             ((interest&UOS_EVENT_WRITE) ? UOS_EVENT_WRITE_CLOSED : 0)));
         if (poll) { rows.fds[i].revents=revents; }

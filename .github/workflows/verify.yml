@@ -757,13 +757,15 @@ jobs:
         run: |
           python scripts/test-sdk-contract.py --sdk build/release/sdk/OurOS-SDK-v1.zip --clang $env:OUROS_CLANG --host-compiler $env:OUROS_CLANG --service-out build/release/sdk/OurOS-SDK-service.zip
           exit $LASTEXITCODE
-      - name: Qualify CMake SDK, POSIX operations, Yxml and repository acquisition
+      - name: Qualify CMake and Meson SDK, POSIX operations, Yxml and repository acquisition
         if: matrix.target == 'aarch64'
         run: |
           $gcc = (Get-ChildItem .dist/arm-gnu-toolchain*/bin/aarch64-none-elf-gcc.exe | Select-Object -First 1).FullName
           $cmake = (Get-Command cmake.exe).Source
           $ninja = (Get-Command ninja.exe).Source
-          python scripts/test-sdk-portability.py --sdk build/release/sdk/OurOS-SDK-v1.zip --arm-gcc $gcc --clang $env:OUROS_CLANG --host-compiler $env:OUROS_CLANG --cmake $cmake --ninja $ninja --output build/release/sdk/portability
+          python -m pip install meson==1.13.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-sdk-portability.py --sdk build/release/sdk/OurOS-SDK-v1.zip --arm-gcc $gcc --clang $env:OUROS_CLANG --host-compiler $env:OUROS_CLANG --cmake $cmake --ninja $ninja --meson --output build/release/sdk/portability
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-repository-acquire.py --output build/release/sdk/repository-acquire
           exit $LASTEXITCODE

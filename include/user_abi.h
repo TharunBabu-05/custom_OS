@@ -330,7 +330,7 @@ enum uos_process_state {
     UOS_PROCESS_UDP_WAIT,UOS_PROCESS_IPC_SEND,UOS_PROCESS_IPC_RECV,UOS_PROCESS_SIGNAL_WAIT,
     UOS_PROCESS_WORD_WAIT,UOS_PROCESS_THREAD_JOIN,UOS_PROCESS_STOPPED,UOS_PROCESS_FILE_LOCK_WAIT
 };
-enum { UOS_THREAD_CANCEL_WAIT=1 };
+enum { UOS_THREAD_CANCEL_WAIT=1,UOS_THREAD_DETACH=2 };
 enum { UOS_THREADS_MAX=3,UOS_THREAD_STACK_PAGES=4 };
 enum { UOS_CLONE_VM=1,UOS_CLONE_FILES=2,UOS_CLONE_THREAD=4,
        UOS_CLONE_NEWPID=8,UOS_CLONE_NEWNS=16,UOS_CLONE_NEWNET=32 };
@@ -413,7 +413,7 @@ enum uos_event_source {
 };
 enum {
     UOS_EVENT_READ=1,UOS_EVENT_WRITE=2,UOS_EVENT_HANGUP=4,UOS_EVENT_ERROR=8,
-    UOS_EVENT_FIN_ACK=16,UOS_EVENT_WRITE_CLOSED=32
+    UOS_EVENT_FIN_ACK=16,UOS_EVENT_WRITE_CLOSED=32,UOS_EVENT_INVALID=64
 };
 /* READ includes file/pipe EOF and TCP data or EOF. WRITE applies to
  * channels, sockets and writable descriptors.
@@ -487,6 +487,7 @@ struct uos_sigaction { uint64_t handler,restorer; };
 enum { UOS_SIG_EXTENDED=1,UOS_SIG_MASK=2,UOS_SIG_STACK=3,
        UOS_SA_ONSTACK=1,UOS_SA_NODEFER=2,UOS_SS_DISABLE=1,UOS_SS_ONSTACK=2,
        UOS_SIG_BLOCK=0,UOS_SIG_UNBLOCK=1,UOS_SIG_SETMASK=2,UOS_SIGSTACK_MIN=4096 };
+enum { UOS_SIGNAL_SUSPEND=1 };
 struct uos_sigaction_ex { struct uos_sigaction code;uint64_t mask,flags; };
 struct uos_sigstack { uint64_t base,bytes,flags; };
 struct uos_signal_frame { uint64_t cookie,signal; };

@@ -57,8 +57,8 @@ static int install(const unsigned char *blob,size_t bytes,const unsigned char *i
         if (arch>3 || !files || files>4 || deps>3 || end-at<deps*IDENTITY) { return 1; }
         at+=deps*IDENTITY;
         bool matches=arch==(wasm ? PACKAGE_ARCH_ANY : ARCH) && !memcmp(row,identity,IDENTITY);
-        if (matches && (files>2 || deps || selected)) { return 1; }
-        bool compatible=false;
+        if (matches && (files>3 || deps || selected)) { return 1; }
+        bool compatible=false,licensed=false;
         for (unsigned n=0;n<files;++n) {
             if (end-at<MEMBER) { return 1; }
             const unsigned char *member=blob+at;
@@ -67,7 +67,8 @@ static int install(const unsigned char *blob,size_t bytes,const unsigned char *i
             at+=MEMBER;
             if (length>MEMBER_MAX || length>end-at) { return 1; }
             if (matches) {
-                static const char native_name[24]="main.elf",wasm_name[24]="main.wasm",compat_name[24]="compat.txt";
+                static const char native_name[24]="main.elf",wasm_name[24]="main.wasm",
+                    compat_name[24]="compat.txt",license_name[24]="license.txt";
                 const unsigned char *elf=blob+at;
                 digest(elf,length,hash);
                 if (memcmp(member+28,hash,32)) { return 1; }
@@ -78,6 +79,9 @@ static int install(const unsigned char *blob,size_t bytes,const unsigned char *i
                         uos_puts("Package incompatible: ");uos_puts(reason);uos_puts("\n");return 5;
                     }
                     compatible=true;
+                } else if (!memcmp(member,license_name,sizeof(license_name))) {
+                    if (licensed || !length) { return 1; }
+                    licensed=true;
                 } else {
                     if (selected || memcmp(member,wasm ? wasm_name : native_name,sizeof(native_name))) { return 1; }
                     if (wasm ? (length<8 || memcmp(elf,"\0asm\1\0\0\0",8)) :

@@ -17,7 +17,9 @@ target_compile_definitions(OurOS::Native INTERFACE __OUROS__=1)
 target_compile_features(OurOS::Native INTERFACE c_std_11)
 target_compile_options(OurOS::Native INTERFACE
     -ffreestanding -fno-builtin -fno-pic -fno-pie -fno-stack-protector
-    -ffunction-sections -fdata-sections -Werror=implicit-function-declaration)
+    -ffunction-sections -fdata-sections $<$<COMPILE_LANGUAGE:C>:-Werror=implicit-function-declaration>)
+target_compile_options(OurOS::Native INTERFACE
+    "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti;-fno-threadsafe-statics;-fno-use-cxa-atexit>")
 target_link_options(OurOS::Native INTERFACE -nostdlib
     "LINKER:--gc-sections" "LINKER:--build-id=none" "LINKER:-z,max-page-size=4096"
     "LINKER:-u,_start" "LINKER:-T,${_ouros_arch}/user.ld")
@@ -46,6 +48,35 @@ add_library(OurOS::POSIX INTERFACE IMPORTED GLOBAL)
 target_include_directories(OurOS::POSIX INTERFACE "${_ouros_sdk}/include/posix")
 target_link_options(OurOS::POSIX INTERFACE "LINKER:-u,app_main")
 target_link_libraries(OurOS::POSIX INTERFACE "${_ouros_arch}/libposix.a" OurOS::Native)
+
+add_library(OurOS::Shared INTERFACE IMPORTED GLOBAL)
+target_include_directories(OurOS::Shared INTERFACE "${_ouros_sdk}/include")
+target_compile_definitions(OurOS::Shared INTERFACE __OUROS__=1)
+target_compile_features(OurOS::Shared INTERFACE c_std_11)
+target_compile_options(OurOS::Shared INTERFACE -ffreestanding -fno-builtin -fPIC -fno-stack-protector
+    -ffunction-sections -fdata-sections $<$<COMPILE_LANGUAGE:C>:-Werror=implicit-function-declaration>)
+target_compile_options(OurOS::Shared INTERFACE
+    "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti;-fno-threadsafe-statics;-fno-use-cxa-atexit>")
+target_link_options(OurOS::Shared INTERFACE -nostdlib "LINKER:--gc-sections" "LINKER:--build-id=none"
+    "LINKER:--hash-style=sysv" "LINKER:-z,max-page-size=4096" "LINKER:-u,_start"
+    "LINKER:-T,${_ouros_arch}/user-dynamic.ld")
+set_property(TARGET OurOS::Shared PROPERTY INTERFACE_LINK_DEPENDS "${_ouros_arch}/user-dynamic.ld")
+if(OUROS_TARGET STREQUAL "aarch64")
+    target_compile_options(OurOS::Shared INTERFACE -mcpu=cortex-a53)
+    target_link_options(OurOS::Shared INTERFACE -pie "LINKER:--dynamic-linker=/boot/LD-OUROS.SO" "LINKER:-z,now")
+    target_link_libraries(OurOS::Shared INTERFACE "${_ouros_arch}/start-dynamic.o" "${_ouros_arch}/LIBC.SO" gcc)
+else()
+    target_link_options(OurOS::Shared INTERFACE -fuse-ld=lld
+        "LINKER:-pie,--no-dynamic-linker,-Bdynamic,-z,norelro")
+    if(OUROS_TARGET STREQUAL "riscv64")
+        target_compile_options(OurOS::Shared INTERFACE
+            -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -msmall-data-limit=0)
+        target_link_options(OurOS::Shared INTERFACE -march=rv64gc -mabi=lp64 -mno-relax)
+    else()
+        target_compile_options(OurOS::Shared INTERFACE -mno-red-zone)
+    endif()
+    target_link_libraries(OurOS::Shared INTERFACE "${_ouros_arch}/crt0.o" "${_ouros_arch}/libuos.so")
+endif()
 
 function(ouros_add_executable target)
     add_executable(${target} ${ARGN})

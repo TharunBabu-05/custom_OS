@@ -10,6 +10,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* string.h */
 void *memcpy(void *destination,const void *source,size_t count);
@@ -93,4 +96,7 @@ int fputs(const char *text,FILE *file);
 int feof(FILE *file);
 int ferror(FILE *file);
 void clearerr(FILE *file);
+#ifdef __cplusplus
+}
+#endif
 #endif

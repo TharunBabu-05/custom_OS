@@ -127,7 +127,8 @@ static unsigned descriptor_events(struct app *p,uint64_t fd,uint64_t token,unsig
         unsigned flags=p->files[handle-1].flags;
         return interest&((flags&UOS_READ ? UOS_EVENT_READ : 0)|(flags&UOS_WRITE ? UOS_EVENT_WRITE : 0));
     }
-    if (fd<3 && (p->closed_streams&(1u<<(unsigned)fd))) { return UOS_EVENT_ERROR; }
+    unsigned invalid=(interest&UOS_EVENT_INVALID) ? UOS_EVENT_INVALID : UOS_EVENT_ERROR;
+    if (fd<3 && (p->closed_streams&(1u<<(unsigned)fd))) { return invalid; }
     if (!fd && p->streaming) {
         if (p->input_file) { return interest&UOS_EVENT_READ; }
         if (p->reader) {
@@ -140,7 +141,7 @@ static unsigned descriptor_events(struct app *p,uint64_t fd,uint64_t token,unsig
         return p->writer->used<PIPE_BYTES ? interest&UOS_EVENT_WRITE : 0;
     }
     if (fd==1 || fd==2) { return interest&UOS_EVENT_WRITE; }
-    return token ? tcp_events(p,token,interest) : UOS_EVENT_ERROR;
+    return token ? tcp_events(p,token,interest) : (!fd && (interest&UOS_EVENT_INVALID)) ? 0 : invalid;
 }
 
 static int64_t network_wait(struct app *p,uint64_t address,uint64_t count,uint64_t ms,uint64_t flags)
@@ -161,7 +162,7 @@ static int64_t network_wait(struct app *p,uint64_t address,uint64_t count,uint64
         if (poll) {
             struct uos_poll_fd *row=&input.fds[i];
             if (row->flags || row->reserved || row->cursor ||
-                (row->events&~(UOS_EVENT_READ|UOS_EVENT_WRITE|UOS_EVENT_FIN_ACK))) { return UOS_ERROR; }
+                (row->events&~(UOS_EVENT_READ|UOS_EVENT_WRITE|UOS_EVENT_FIN_ACK|UOS_EVENT_INVALID))) { return UOS_ERROR; }
             uint64_t *token=row->fd>=0 ? tcp_fd(p,(unsigned)row->fd) : NULL;
             tokens[i]=token ? *token : 0;
         } else {

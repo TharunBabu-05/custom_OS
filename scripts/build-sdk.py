@@ -11,13 +11,16 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = {
-    "aarch64": ("build/apps", "user/runtime/user-segmented.ld", ("start.o", "libposix.a")),
-    "riscv64": ("build/riscv64-virt", "user/runtime/user-riscv64.ld", ("libposix.a",)),
-    "x86_64": ("build/x86_64-virt", "linker/x86_64-user.ld", ("libposix.a",)),
+    "aarch64": ("build/apps", "user/runtime/user-segmented.ld",
+                ("start.o", "libposix.a", "LIBC.SO", "LD-OUROS.SO", "start-dynamic.o", "user-dynamic.ld")),
+    "riscv64": ("build/riscv64-virt", "user/runtime/user-riscv64.ld", ("libposix.a", "libuos.so", "start-riscv64.o")),
+    "x86_64": ("build/x86_64-virt", "linker/x86_64-user.ld", ("libposix.a", "libuos.so", "start.o")),
 }
+PORTABLE_PIE = {"riscv64": "user/runtime/user-riscv64-pie.ld", "x86_64": "linker/x86_64-user-pie.ld"}
 def populate(root, arches=TARGETS):
     headers = root / "include"
     shutil.copytree(ROOT / "user/runtime/posix", headers / "posix")
+    shutil.copyfile(ROOT / "user/runtime/posix/inttypes.h", headers / "inttypes.h")
     for name in ("user_abi.h", "user_security.h", "app_args.h", "app_env.h", "sdk_version.h",
                  "sdk_caps.h", "package_format.h", "gui_client.h", "desktop_canvas.h", "ui.h",
                  "ecdsa.h", "p256.h", "sha256.h", "crypto.h"):
@@ -31,9 +34,12 @@ def populate(root, arches=TARGETS):
         target = root / "targets" / arch
         target.mkdir(parents=True)
         shutil.copyfile(ROOT / linker, target / "user.ld")
+        if arch in PORTABLE_PIE:
+            shutil.copyfile(ROOT / PORTABLE_PIE[arch], target / "user-dynamic.ld")
         for name in ("libuos.a", *extra):
-            shutil.copyfile(ROOT / build / name, target / ("crt0.o" if name == "start.o" else name))
-    for name in ("build.py", "sample.c", "README.md"):
+            installed = "crt0.o" if name in ("start.o", "start-riscv64.o") else name
+            shutil.copyfile(ROOT / build / name, target / installed)
+    for name in ("build.py", "sample.c", "README.md", "meson.build"):
         shutil.copyfile(ROOT / "user/sdk" / name, root / name)
     for name in ("cmake", "examples/cmake"):
         shutil.copytree(ROOT / "user/sdk" / name, root / name)
@@ -57,7 +63,9 @@ def inventory(root):
     hashes = populate(root)
     if source != release["source_snapshot"]():
         raise ValueError("SDK inputs changed while packaging")
+    capabilities = json.loads((root / "capabilities.json").read_text(encoding="utf-8"))
     metadata = {"sdk_version": release["SDK_VERSION"], "syscall_abi": release["SYSCALL_ABI"],
+                "syscall_abi_minor": capabilities["syscall_abi_minor"],
                 "source_revision": source["revision"], "source": source,
                 "targets": list(TARGETS), "sha256": hashes}
     (root / "sdk.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")

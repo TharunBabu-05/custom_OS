@@ -36,7 +36,7 @@ int app_main(void)
            info.sdk_version, info.syscall_abi, package_arch_name(info.arch));
     printf("abiprobe: features=%s\n", info.features);
     char reason[SDK_REASON_MAX];
-    const char *good = "sdk=1\nabi=1\narch=aarch64\nrequires=gui,canvas,v7\n";
+    const char *good = "sdk=1\nabi=1\nabi_minor=1\narch=aarch64\nrequires=gui,canvas,v7\n";
     if (!sdk_compat_check(good, strlen(good), &info, reason)) {
         printf("abiprobe: unexpected failure %s\n", reason);
         return 2;
@@ -47,6 +47,8 @@ int app_main(void)
         return 3;
     }
     printf("abiprobe: rejected=%s\n", reason);
+    const char *future = "abi=1\nabi_minor=4294967295\n";
+    if (sdk_compat_check(future, strlen(future), &info, reason)) { return 4; }
     return 0;
 }
 '''

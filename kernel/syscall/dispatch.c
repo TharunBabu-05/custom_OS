@@ -186,6 +186,8 @@ bool syscall_dispatch(struct process *p,struct process *space,struct exception_f
             f->x[0]=(uint64_t)proc_clone_namespaces(p,f);
         } else if (f->x[8]==UOS_SYS_THREAD_JOIN && f->x[1]==UOS_THREAD_CANCEL_WAIT) {
             f->x[0]=(uint64_t)proc_thread_cancel_wait(p,f->x[0]);
+        } else if (f->x[8]==UOS_SYS_THREAD_JOIN && f->x[1]==UOS_THREAD_DETACH) {
+            f->x[0]=(uint64_t)proc_thread_detach(p,f->x[0]);
         } else {
             f->x[0]=(uint64_t)(f->x[8]==UOS_SYS_THREAD_JOIN ? proc_thread_join(p,f->x[0]) : proc_thread_create(p,f));
         }

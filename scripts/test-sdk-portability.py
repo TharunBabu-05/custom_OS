@@ -2,9 +2,11 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -29,7 +31,7 @@ def utility_package(destination, work, binaries):
     pin = None
     for arch,binary in binaries.items():
         compat = binary.with_name("compat.txt")
-        compat.write_text(f"sdk=1\nabi=1\narch={arch}\nrequires=native\n",encoding="ascii")
+        compat.write_text(f"sdk=1\nabi=1\nabi_minor=1\narch={arch}\nrequires=native\n",encoding="ascii")
         entry = {"name":"yxml","version":"1","arch":arch,
                  "files":{"main.elf":str(binary),"compat.txt":str(compat),"license.txt":str(license_path)}}
         manifest.write_text(json.dumps({"packages":[entry]}),encoding="ascii")
@@ -49,6 +51,9 @@ def utility_package(destination, work, binaries):
     with ZipFile(destination) as archive:
         if archive.testzip() or any(archive.read(f"{arch}/YXML.OPR")!=data for arch,data in catalogs.items()):
             raise ValueError("Yxml package post-write verification failed")
+    for arch,binary in binaries.items():
+        (binary.parent/"YXML.OPR").write_bytes(catalogs[arch])
+        (binary.parent/"PIN.TXT").write_text(pin,encoding="ascii")
 
 
 def verify(args, work):
@@ -59,6 +64,7 @@ def verify(args, work):
     documents = XML["prepare"](xml,args.host_compiler)
     binaries = {}
     matrix = {}
+    boot_files = {}
     if args.posix_host:
         host = work / "posix-host"
         subprocess.run([args.posix_host,"-std=c11",POSIX,"-o",host],check=True)
@@ -80,21 +86,63 @@ def verify(args, work):
         if header[:6]!=b"\x7fELF\x02\x01" or int.from_bytes(header[18:20],"little")!=machine:
             raise ValueError(f"CMake produced the wrong executable for {arch}")
         SDK["compile_elf"](sdk,arch,compiler,driver,"-I",xml,"-I",xml/"shim",xml/"yxml.c",xml/"driver.c")
-        extras = [exe,driver,*documents]
+        installer=folder/"PKGAPPLY.ELF"
+        SDK["compile_elf"](sdk,arch,compiler,installer,*sorted((sdk/"src").glob("*.c")))
+        extras = [exe,folder/"CMAKEDYN.ELF",driver,*documents]
+        extras.append(installer)
+        if args.meson:
+            ar=compiler.with_name("aarch64-none-elf-ar.exe" if arch=="aarch64" else "llvm-ar.exe")
+            strip=compiler.with_name("aarch64-none-elf-strip.exe" if arch=="aarch64" else "llvm-strip.exe")
+            cross_file=folder/"our-os.ini"
+            native_file=folder/"host.ini"
+            meson_build=folder/"meson-build"
+            native_file.write_text(f"[binaries]\nc = {args.host_compiler.as_posix()!r}\n",encoding="utf-8")
+            environment={**os.environ,"PATH":str(args.ninja.parent)+os.pathsep+os.environ.get("PATH","")}
+            subprocess.run([sys.executable,sdk/"build.py","meson-cross","--target",arch,
+                "--cc",compiler,"--ar",ar,"--strip",strip,"-o",cross_file],check=True)
+            subprocess.run([sys.executable,"-m","mesonbuild.mesonmain","setup",meson_build,sdk,
+                            "--cross-file",cross_file,"--native-file",native_file],check=True,env=environment)
+            subprocess.run([sys.executable,"-m","mesonbuild.mesonmain","compile","-C",meson_build],
+                           check=True,env=environment)
+            extras.append(meson_build/"MESONAPP.ELF")
+        target = sdk / "targets" / arch
+        libraries = []
+        if arch=="aarch64":
+            extras.extend([target/"LIBC.SO",target/"LD-OUROS.SO"])
+        else:
+            libraries.append(target/"libuos.so")
         if arch=="aarch64":
             fixture = folder/"PXPORT.ELF"
             SDK["compile_elf"](sdk,arch,compiler,fixture,POSIX,posix=True)
             extras.append(fixture)
+        binaries[arch]=driver
+        boot_files[arch]=(extras,libraries)
+    utility_archive=work/"OurOS-Yxml.zip"
+    utility_package(utility_archive,work,binaries)
+    for arch in ARCH["ARCH"]:
+        folder=binaries[arch].parent
+        extras,libraries=boot_files[arch]
+        extras.extend([folder/"YXML.OPR",folder/"PIN.TXT"])
         source, disk = folder/"source.img",folder/"guest.img"
-        SDK["make_disk"](arch,source,extras)
+        SDK["make_disk"](arch,source,extras,libraries=libraries)
         SDK["V7"]["format_copy"](source,disk,32)
         with ARCH["start"](arch,disk,args.output/f"{arch}.log",serial_socket=True) as guest:
             ARCH["shell"](guest,arch,True)
             guest.app("run /boot/CMAKEAPP.ELF",r"^PASS: CMake SDK static libraries\.$")
+            guest.app("run /boot/CMAKEDYN.ELF",r"^PASS: CMake SDK static libraries\.$")
+            if args.meson:
+                guest.app("run /boot/MESONAPP.ELF",r"^PASS: OurOS host SDK sample\.$")
             XML["verify"](guest)
             guest.expect("cat /boot/VALID.XML | /boot/XMLTEST.ELF",r"^elemstart root$")
             guest.wait(r"^ok$")
             guest.wait(r"^pipeline exit=0$")
+            guest.app("run /boot/PKGAPPLY.ELF /boot/YXML.OPR /boot/PIN.TXT yxml 1 /data/yxml.elf",
+                      "Signed service installed")
+            guest.send("run /data/yxml.elf /boot/VALID.XML")
+            guest.wait(r"^elemstart root$")
+            guest.wait(r"^ok$")
+            guest.wait(r"^child exit=0$")
+            guest.expect("rm /data/yxml.elf && echo removed",r"^removed$")
             if arch=="aarch64":
                 guest.expect("exit","App resources restored")
                 guest.expect("utc set 2026-01-01T00:00:00Z","source=operator")
@@ -106,11 +154,12 @@ def verify(args, work):
                     guest.wait(rf"^PASS: POSIX {result}\.$")
                 guest.wait(r"^child exit=0$")
             ARCH["stop"](guest,arch)
-        matrix[arch]={"cmake":"PASS","yxml":"PASS","posix_extended":"PASS" if arch=="aarch64" else "UNSUPPORTED"}
-        binaries[arch]=driver
-    utility_package(args.output/"OurOS-Yxml.zip",work,binaries)
+        matrix[arch]={"cmake":"PASS","yxml":"PASS","signed_utility":"PASS",
+                      "meson":"PASS" if args.meson else "NOT_RUN",
+                      "posix_extended":"PASS" if arch=="aarch64" else "UNSUPPORTED"}
     report = {"sdk_sha256":hashlib.sha256(args.sdk.read_bytes()).hexdigest(),
               "host_posix":"PASS" if args.posix_host else "NOT_RUN","targets":matrix}
+    utility_archive.replace(args.output/"OurOS-Yxml.zip")
     (args.output/"portability.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
 
 
@@ -119,9 +168,10 @@ def main():
     for name in ("sdk","arm-gcc","clang","host-compiler","cmake","ninja","output"):
         parser.add_argument(f"--{name}",type=Path,required=True)
     parser.add_argument("--posix-host",type=Path,help="A hosted POSIX C compiler for the same conformance source")
+    parser.add_argument("--meson",action="store_true",help="Build and boot the Meson example using the installed Python package")
     args = parser.parse_args()
     for name,value in vars(args).items():
-        if value is not None:
+        if isinstance(value,Path):
             setattr(args,name,value.resolve(strict=name!="output"))
     args.output.mkdir(parents=True,exist_ok=True)
     with TemporaryDirectory(dir=args.output) as temp:
