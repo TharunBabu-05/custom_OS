@@ -62,7 +62,7 @@ bool platform_storage_attach(struct block_device *device, uintptr_t dtb)
     if (!emmc.ticket) { return false; }
 
     const struct sdhci_io io = { sd_read32, sd_write32, sd_ticks, NULL, timer_frequency() };
-    if (!sdhci_open(&emmc.host, &io, sd_write8, NULL, false, device)) {
+    if (!sdhci_open(&emmc.host, &io, sd_write8, NULL, true, device)) {
         (void)sdhci_close(&emmc.host, sd_write8);
         (void)resource_release(emmc.ticket);
         emmc.ticket = 0;

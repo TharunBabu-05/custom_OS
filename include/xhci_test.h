@@ -109,6 +109,21 @@ void xhci_pointer_enable(bool enabled,unsigned port);
 void xhci_desktop_input(void);
 void xhci_pointer_info(void);
 struct usb_pointer_event { int dx,dy,wheel; unsigned buttons; };
+struct usb_hid_field { uint16_t bit; uint8_t width; bool signed_value; };
+struct usb_mouse_layout {
+    struct usb_hid_field x,y,wheel,buttons[16];
+    uint16_t bits;
+    uint8_t report_id;
+};
+struct usb_keyboard_layout {
+    uint16_t offsets[256]; /* zero = absent, otherwise bit offset plus one */
+    uint16_t bits;
+    uint8_t report_id;
+};
+bool usb_parse_mouse_report(const unsigned char *,size_t,struct usb_mouse_layout *);
+bool usb_decode_mouse_report(const struct usb_mouse_layout *,const unsigned char *,size_t,struct usb_pointer_event *);
+bool usb_parse_keyboard_report(const unsigned char *,size_t,struct usb_keyboard_layout *);
+bool usb_decode_keyboard_report(const struct usb_keyboard_layout *,const unsigned char *,size_t,unsigned char [32]);
 bool xhci_pointer_get(struct usb_pointer_event *);
 #ifdef OUROS_PI5
 void pi5_usb_accessory(uintptr_t dtb,uintptr_t uart,unsigned host,const struct xhci_accessory *);
@@ -119,6 +134,7 @@ bool usb_parse_hub(const unsigned char *,size_t,struct usb2_hub *);
 bool usb_hub_endpoint(const unsigned char *,size_t,struct usb_boot_keyboard *);
 bool usb_find_boot_keyboard(const unsigned char *,size_t,struct usb_boot_keyboard *);
 bool usb_find_boot_mouse(const unsigned char *,size_t,struct usb_boot_keyboard *);
+bool usb_find_report_hid(const unsigned char *,size_t,struct usb_boot_keyboard *);
 bool usb_decode_boot_mouse(const unsigned char *,size_t,struct usb_pointer_event *);
 bool usb_mouse_wheel_layout(const unsigned char *,size_t);
 bool xhci_storage_check(void);

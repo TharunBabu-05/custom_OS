@@ -156,12 +156,51 @@ def hdmi(uart, *, require_input=False):
         step(blocks, at, limit, "datacheck", r"^PASS: OurFS v7 inode reachability, extent ownership and allocation bitmap\.$")
 
 
-def zero2w(uart):
-    _, body = stamped(uart, "rpi_zero2w")
+def zero2w(uart, reboot=None):
+    build, body = stamped(uart, "rpi_zero2w")
     for expected in ("Kernel monitor ready", "/boot: FAT32 read-only", "Hello from an OurOS EL0 application.",
                      "App resources restored"):
         if expected not in body:
             raise ValueError(f"Missing Zero 2 W UART result {expected!r}")
+    if reboot is not None:
+        next_build, after = stamped(reboot, "rpi_zero2w")
+        if next_build != build:
+            raise ValueError("Zero 2 W persistence captures must use the same build")
+        before_blocks, after_blocks = scan(body,board="rpi_zero2w"), scan(after,board="rpi_zero2w")
+        at = step(before_blocks, -1, len(before_blocks), "datainit", r"^/data: OurFS v7 read-only\b")
+        at = step(before_blocks, at, len(before_blocks), "datawrite on", r"^/data: OurFS v7 writable\b")
+        at = step(before_blocks, at, len(before_blocks), "write /data/zero2w.txt zero2w-persistent")
+        for blocks, previous in ((before_blocks, at), (after_blocks, -1)):
+            if previous == -1:
+                previous = step(blocks, previous, len(blocks), "datainit", r"^/data: OurFS v7 read-only\b")
+            previous = step(blocks, previous, len(blocks), "cat /data/zero2w.txt", r"^zero2w-persistent$")
+            if blocks is before_blocks:
+                previous = step(blocks, previous, len(blocks), "sync", r"^Data cache flushed\.$")
+            step(blocks, previous, len(blocks), "datacheck", r"^PASS: OurFS v7 inode reachability")
+
+
+def zero2w_fsck(image, compiler):
+    with image.open("rb") as disk:
+        mbr = disk.read(512)
+        start, sectors = runpy.run_path(str(Path(__file__).with_name("mkfs-v7.py")))["data_partition"](
+            mbr, image.stat().st_size // 512)
+        disk.seek(2048 * 512 + 71)
+        if disk.read(11) != b"OUROSZERO2W" or start != 131072 or sectors != 131072:
+            raise ValueError("Expected the Zero 2 W v7 release image layout")
+    script = Path(__file__).with_name("fsck-v7.ps1").resolve()
+    result = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+                             "-Image", str(image.resolve()), "-VolumeLba", str(start),
+                             "-JournalLba", str(start+8), "-JournalSectors", "57", "-HomeFirstLba", str(start+80),
+                             "-HomeSectors", str(sectors-80), "-HostCompiler", str(compiler.resolve())],
+                            check=True, capture_output=True, text=True)
+    if "Journal empty." not in result.stdout:
+        raise ValueError("Zero 2 W readback contains an unreplayed journal")
+    read_file = runpy.run_path(str(Path(__file__).with_name("test-v7-scale.py")))["read_file"]
+    payload, _ = read_file(image, "zero2w.txt")
+    if payload not in (b"zero2w-persistent", b"zero2w-persistent\n"):
+        raise ValueError("Zero 2 W readback sentinel differs")
+    print(result.stdout, end="")
+    print(f"PASS: Zero 2 W SD readback SHA-256 {hashlib.sha256(payload).hexdigest()}")
 
 
 def main():
@@ -182,6 +221,8 @@ def main():
         parser.error("Supply the echo peer IPv4 address")
     if args.disk and not args.host_compiler:
         parser.error("--disk requires --host-compiler")
+    if args.scenario == "zero2w" and args.disk and not args.reboot:
+        parser.error("Zero 2 W readback requires the persistence and reboot captures")
     try:
         uart = read(args.uart)
         if args.scenario in ("sd", "nvme"):
@@ -197,7 +238,9 @@ def main():
                     raise ValueError("missing visual evidence file")
                 print(f"Review recorded HDMI and pointer behavior in {args.visual}.")
         else:
-            zero2w(uart)
+            zero2w(uart, read(args.reboot) if args.reboot else None)
+            if args.disk:
+                zero2w_fsck(args.disk, args.host_compiler)
     except subprocess.CalledProcessError as error:
         parser.exit(1, f"P2 offline fsck failed:\n{error.stdout}{error.stderr}")
     except (OSError, ValueError) as error:

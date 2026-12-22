@@ -42,6 +42,7 @@ def run_gpio_and_watchdog(kernel: Path) -> None:
 
         guest.check("watchdog test", "PASS: sbsa-gwdt WS0 bark IRQ delivered, fed/disarmed, and claims restored.")
         guest.check("btloop", "PASS: Bluetooth H4 framing, command encode and local-version loopback verified.")
+        guest.wait("PASS: Bluetooth simulated passive LE scan and disable verified.")
         guest.check("btinfo", "Bluetooth HCI UART unavailable on this board DT.")
         guest.check("rp1businfo", "RP1 header bus commands require a Raspberry Pi 5.")
         guest.check("sdwrite", "microSD spare write test requires a Raspberry Pi 5.")

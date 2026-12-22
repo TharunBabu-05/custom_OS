@@ -19,12 +19,28 @@ struct mock_uart {
     size_t tx_n,rx_i,rx_n;
     uint64_t ticks;
     bool fail_tx;
+    bool scan_peer, malformed_report;
+    size_t command_start;
 };
 static bool m_tx(void *ctx,uint8_t b)
 {
     struct mock_uart *m=ctx;
     if (m->fail_tx || m->tx_n>=sizeof(m->tx)) { return false; }
     m->tx[m->tx_n++]=b;
+    if (m->scan_peer && m->tx_n-m->command_start>=4) {
+        const uint8_t *command=m->tx+m->command_start;
+        if (m->tx_n-m->command_start==4u+command[3]) {
+            const uint8_t complete[]={4,0x0e,4,1,command[1],command[2],0};
+            memcpy(m->rx,complete,sizeof(complete));m->rx_i=0;m->rx_n=sizeof(complete);
+            if (command[1]==0x0c && command[2]==0x20 && command[3]==2 && command[4]==1) {
+                const uint8_t report[]={4,0x3e,13,2,1,0,0,1,2,3,4,5,6,1,0xab,0xc0};
+                memcpy(m->rx+m->rx_n,report,sizeof(report));
+                if (m->malformed_report) { m->rx[m->rx_n+13]=32; }
+                m->rx_n+=sizeof(report);
+            }
+            m->command_start=m->tx_n;
+        }
+    }
     return true;
 }
 static bool m_rx(void *ctx,uint8_t *out)
@@ -106,6 +122,15 @@ int main(int argc,char **argv)
     assert(bt_hci_cmd_sync(&short_io,BT_HCI_OP_RESET,NULL,0u,NULL,0u,NULL)==BT_HCI_TIMEOUT);
     assert(u.rx_i==3u);
 
-    puts("PASS: BCM43455 DT discovery, H4 framing, command sync, version/BD_ADDR, and fault tests.");
+    const struct bt_uart_io scan_io={&u,m_tx,m_rx,m_ticks,1000u};
+    unsigned reports=0;
+    u=(struct mock_uart){.scan_peer=true};
+    assert(bt_hci_passive_scan(&scan_io,1,&reports)==BT_HCI_OK && reports==1);
+    assert(u.tx_n==23 && u.tx[17]==1 && u.tx[18]==0x0c && u.tx[21]==0 && u.tx[22]==0);
+    u=(struct mock_uart){.scan_peer=true,.malformed_report=true};
+    assert(bt_hci_passive_scan(&scan_io,1,&reports)==BT_HCI_PROTOCOL && reports==0);
+    assert(u.tx_n==23 && u.tx[21]==0 && u.tx[22]==0);
+
+    puts("PASS: BCM43455 DT discovery, H4 framing, command sync, version/BD_ADDR, passive scan, disable and fault tests.");
     return 0;
 }

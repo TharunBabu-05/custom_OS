@@ -213,6 +213,8 @@ static enum bt_hci_result wait_event(const struct bt_uart_io *io,uint16_t opcode
                 return BT_HCI_OK;
             }
         }
+        if (rx.buf[0]==BT_H4_EVT && rx.buf[1]==0x0f && rx.len==7u &&
+            ((uint16_t)rx.buf[5]|((uint16_t)rx.buf[6]<<8))==opcode && rx.buf[3]) { return BT_HCI_PROTOCOL; }
         bt_h4_rx_reset(&rx);
     }
     return BT_HCI_TIMEOUT;
@@ -263,6 +265,47 @@ enum bt_hci_result bt_hci_read_bd_addr(const struct bt_uart_io *io,uint8_t addr[
     return BT_HCI_OK;
 }
 
+enum bt_hci_result bt_hci_passive_scan(const struct bt_uart_io *io,unsigned seconds,unsigned *reports)
+{
+    if (!io || !reports || !seconds || seconds>5 || !io->hz || io->hz>UINT64_MAX/seconds) { return BT_HCI_ARG; }
+    *reports=0;
+    const uint8_t parameters[]={0,0x20,0,0x20,0,0,0}; /* passive, 20 ms interval/window, public address */
+    const uint8_t enable[]={1,1},disable[]={0,0};
+    enum bt_hci_result r=bt_hci_cmd_sync(io,BT_HCI_OP_LE_SCAN_PARAMETERS,parameters,sizeof(parameters),NULL,0,NULL);
+    if (r!=BT_HCI_OK) { return r; }
+    r=bt_hci_cmd_sync(io,BT_HCI_OP_LE_SCAN_ENABLE,enable,sizeof(enable),NULL,0,NULL);
+    if (r==BT_HCI_OK) {
+        struct bt_h4_rx rx;
+        bt_h4_rx_reset(&rx);
+        uint64_t start=io->ticks(io->context),limit=io->hz*seconds;
+        for (unsigned spins=0;spins<20000000u && io->ticks(io->context)-start<limit;++spins) {
+            uint8_t byte;
+            if (!io->rx_byte(io->context,&byte)) { continue; }
+            r=bt_h4_rx_feed(&rx,byte);
+            if (r!=BT_HCI_OK) { break; }
+            if (!rx.complete) { continue; }
+            if (rx.buf[0]==BT_H4_EVT && rx.buf[1]==0x3e && rx.len>=5 && rx.buf[3]==2) {
+                size_t at=5;
+                unsigned count=rx.buf[4];
+                if (!count) { r=BT_HCI_PROTOCOL;break; }
+                for (unsigned i=0;i<count;++i) {
+                    if (rx.len-at<10 || rx.buf[at+8]>31 || rx.buf[at+8]>rx.len-at-10) {
+                        r=BT_HCI_PROTOCOL;break;
+                    }
+                    at+=10u+rx.buf[at+8];
+                }
+                if (r!=BT_HCI_OK || at!=rx.len) { r=BT_HCI_PROTOCOL;break; }
+                if (*reports>UINT32_MAX-count) { r=BT_HCI_OVERFLOW;break; }
+                *reports+=count;
+            }
+            bt_h4_rx_reset(&rx);
+        }
+        if (r==BT_HCI_OK && io->ticks(io->context)-start<limit) { r=BT_HCI_TIMEOUT; }
+    }
+    enum bt_hci_result stopped=bt_hci_cmd_sync(io,BT_HCI_OP_LE_SCAN_ENABLE,disable,sizeof(disable),NULL,0,NULL);
+    return r==BT_HCI_OK ? stopped : r;
+}
+
 const char *bt_hci_error(enum bt_hci_result r)
 {
     switch (r) {
@@ -301,6 +344,35 @@ static bool loop_rx(void *ctx,uint8_t *out)
 }
 
 static uint64_t hw_ticks(void *ctx) { (void)ctx; return timer_ticks(); }
+
+struct h4_scan_peer { struct h4_loop_ctx rx;struct bt_h4_rx command;unsigned phase; };
+
+static bool scan_peer_tx(void *context,uint8_t byte)
+{
+    struct h4_scan_peer *peer=context;
+    if (bt_h4_rx_feed(&peer->command,byte)!=BT_HCI_OK) { return false; }
+    if (!peer->command.complete) { return true; }
+    const uint8_t *cmd=peer->command.buf;
+    static const uint8_t parameters[]={1,0x0b,0x20,7,0,0x20,0,0x20,0,0,0};
+    static const uint8_t enable[]={1,0x0c,0x20,2,1,1},disable[]={1,0x0c,0x20,2,0,0};
+    const uint8_t *expected=peer->phase==0 ? parameters : peer->phase==1 ? enable : disable;
+    size_t length=peer->phase==0 ? sizeof(parameters) : sizeof(enable);
+    if (peer->phase>2 || peer->command.len!=length) { return false; }
+    for (size_t i=0;i<length;++i) { if (cmd[i]!=expected[i]) { return false; } }
+    const uint8_t complete[]={4,0x0e,4,1,cmd[1],cmd[2],0};
+    for (size_t i=0;i<sizeof(complete);++i) { if (!loop_tx(&peer->rx,complete[i])) { return false; } }
+    if (peer->phase==1) {
+        const uint8_t advert[]={4,0x3e,13,2,1,0,0,1,2,3,4,5,6,1,0xab,0xc0};
+        for (size_t i=0;i<sizeof(advert);++i) { if (!loop_tx(&peer->rx,advert[i])) { return false; } }
+    }
+    ++peer->phase;bt_h4_rx_reset(&peer->command);return true;
+}
+
+static bool scan_peer_rx(void *context,uint8_t *byte)
+{ return loop_rx(&((struct h4_scan_peer *)context)->rx,byte); }
+
+static uint64_t scan_peer_ticks(void *context)
+{ return ++((struct h4_scan_peer *)context)->rx.fake_ticks; }
 
 #ifdef OUROS_PI5
 static void delay_ms(unsigned ms)
@@ -364,7 +436,7 @@ static bool set_gpio_bit(uintptr_t addr,uint32_t mask,uint32_t bits)
         exception_mmio_read32(addr,&word) && (word&mask)==(bits&mask);
 }
 
-static void run_pi5_bt_probe(const struct bt_uart_desc *d)
+static void run_pi5_bt_probe(const struct bt_uart_desc *d,bool scan)
 {
     const uintptr_t stepping=0x1001504004ULL;
     const uint64_t hz=timer_frequency();
@@ -445,6 +517,7 @@ static void run_pi5_bt_probe(const struct bt_uart_desc *d)
 
     const struct bt_uart_io io={&u,hw_tx,hw_rx,hw_ticks,hz};
     struct bt_hci_version ver={0};
+    uint8_t address[6]={0};unsigned reports=0;
     const char *phase="shutdown-gpio";
     enum bt_hci_result r=BT_HCI_IO;
     if (reset && !divisor_set) { phase="baud-divisor"; }
@@ -456,6 +529,14 @@ static void run_pi5_bt_probe(const struct bt_uart_desc *d)
         if (r==BT_HCI_OK) {
             phase="local-version";
             r=bt_hci_read_version(&io,&ver);
+        }
+        if (scan && r==BT_HCI_OK) {
+            phase="read-bd-addr";
+            r=bt_hci_read_bd_addr(&io,address);
+        }
+        if (scan && r==BT_HCI_OK) {
+            phase="le-passive-scan";
+            r=bt_hci_passive_scan(&io,3,&reports);
         }
     }
     uint32_t last_lsr=u_rd(&u,UART16550_LSR),last_msr=u_rd(&u,UART16550_MSR);
@@ -489,6 +570,13 @@ static void run_pi5_bt_probe(const struct bt_uart_desc *d)
         console_write(" hci_ver="); console_u64(ver.hci_version);
         console_write(" hci_rev="); console_hex(ver.hci_revision);
         console_write("\n");
+        if (scan) {
+            console_write("PASS: Bluetooth passive LE scan reports=");console_u64(reports);
+            console_write(" BD_ADDR=");
+            uint64_t value=0;
+            for (unsigned i=0;i<6;++i) { value|=(uint64_t)address[i]<<(8*i); }
+            console_hex(value);console_write("\n");
+        }
     } else {
         console_write("Bluetooth HCI probe: "); console_write(bt_hci_error(r));
         console_write(released ? " (claims restored)\n" : " (restore failed)\n");
@@ -524,6 +612,13 @@ static void run_loopback_test(void)
     ok&=r==BT_HCI_OK && ver.manufacturer==0x000fu && ver.hci_version==9u && ver.hci_revision==0x1234u;
     console_write(ok ? "PASS: Bluetooth H4 framing, command encode and local-version loopback verified.\n" :
                        "FAIL: Bluetooth H4 loopback test failed.\n");
+    struct h4_scan_peer peer={0};
+    bt_h4_rx_reset(&peer.command);
+    const struct bt_uart_io scan={&peer,scan_peer_tx,scan_peer_rx,scan_peer_ticks,1000};
+    unsigned reports=0;
+    ok=bt_hci_passive_scan(&scan,1,&reports)==BT_HCI_OK && reports==1 && peer.phase==3;
+    console_write(ok ? "PASS: Bluetooth simulated passive LE scan and disable verified.\n" :
+                       "FAIL: Bluetooth simulated LE scan failed.\n");
 }
 
 void bt_hci_setup(const char *board,uintptr_t dtb)
@@ -553,13 +648,13 @@ bool bt_hci_command(const char *line)
         run_loopback_test();
         return true;
     }
-    if (same(line,"btprobe")) {
+    if (same(line,"btprobe") || same(line,"btscan")) {
 #ifdef OUROS_PI5
         struct bt_uart_desc d={0};
         if (!bt_dtb || !mmu_dma_compatible() || !bt_hci_discover(bt_board,(const void *)bt_dtb,0x200000,&d)) {
             console_write("Bluetooth HCI UART discovery failed.\n"); return true;
         }
-        run_pi5_bt_probe(&d);
+        run_pi5_bt_probe(&d,same(line,"btscan"));
 #else
         console_write("Bluetooth hardware probe requires a Raspberry Pi 5; use btloop on QEMU.\n");
 #endif

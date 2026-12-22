@@ -142,14 +142,19 @@ def run_virt_media(kernel: Path) -> None:
     print("PASS: QEMU hda-duplex (playback + capture), /dev/audio, VirtIO GPU 2D scanout, and media checks verified.")
 
 
-def run_raspi3b_zero2w(kernel: Path, image: Path | None = None) -> None:
+def run_raspi3b_zero2w(kernel: Path, image: Path | None = None, host_compiler: Path | None = None) -> None:
     assert kernel.exists(), f"Missing kernel image: {kernel}"
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
         sd_path = Path(directory) / "sd_zero2w.img"
         if image:
             shutil.copyfile(image, sd_path)
         else:
-            make_fat32_sd_image(sd_path)
+            boot_path = Path(directory) / "boot-only.img"
+            make_fat32_sd_image(boot_path)
+            runpy.run_path(str(ROOT / "scripts/image-zero2w.py"))["add_data_partition"](boot_path, sd_path)
+        with sd_path.open("rb") as disk:
+            mbr = disk.read(512)
+        has_data = mbr[466] == 0xDA
         args = [
             QEMU, "-M", "raspi3b",
             "-display", "none", "-monitor", "none",
@@ -179,12 +184,42 @@ def run_raspi3b_zero2w(kernel: Path, image: Path | None = None) -> None:
                     guest.wait("App resources restored")
                 else:
                     guest.check("cat /boot/HELLO.TXT", "Phase 70 Pi Zero 2 W SDHCI FAT32 test")
+                if has_data:
+                    guest.check("datainit", "/data: OurFS v7 read-only")
+                    guest.check("datawrite on", "/data: OurFS v7 writable")
+                    guest.send("write /data/zero2w.txt zero2w-persistent")
+                    guest.check("cat /data/zero2w.txt", "zero2w-persistent")
+                    guest.check("sync", "Data cache flushed.")
+                    guest.check("datacheck", "PASS: OurFS v7 inode reachability")
                 guest.check("resinfo", "owner=bcm283x-sdhci")
                 guest.check("timerstop", "Periodic timer stopped")
             finally:
                 if process.poll() is None:
                     process.kill()
                 process.wait()
+        if has_data:
+            with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
+                try:
+                    guest = Console(process)
+                    guest.wait("Kernel monitor ready")
+                    guest.check("irqinit", "BCM2836 local IRQ initialization: ready timer_INTID=30")
+                    guest.check("timerstart", "Periodic physical timer started: requested_hz=100")
+                    guest.check("storageinit", "/boot: FAT32")
+                    guest.check("datainit", "/data: OurFS v7 read-only")
+                    guest.check("cat /data/zero2w.txt", "zero2w-persistent")
+                    guest.check("datacheck", "PASS: OurFS v7 inode reachability")
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait()
+            print("PASS: QEMU BCM283x SDHCI writable OurFS v7, persisted file and clean reboot.")
+            read_file = runpy.run_path(str(ROOT / "scripts/test-v7-scale.py"))["read_file"]
+            observed, _ = read_file(sd_path, "zero2w.txt")
+            assert observed in (b"zero2w-persistent", b"zero2w-persistent\n"), observed
+            print("PASS: independent SD image extent and data checksum readback.")
+            if image and host_compiler:
+                runpy.run_path(str(ROOT / "scripts/verify-p2-platform.py"))["zero2w_fsck"](sd_path, host_compiler)
     print("PASS: QEMU raspi3b booted rpi_zero2w (MMU, heap, 100 Hz BCM2836 timer IRQs, Arasan SDHCI FAT32).")
 
 
@@ -193,12 +228,13 @@ def main() -> None:
     parser.add_argument("--virt-kernel", type=Path, default=DEFAULT_VIRT_KERNEL)
     parser.add_argument("--zero2w-kernel", type=Path, default=DEFAULT_ZERO2W_KERNEL)
     parser.add_argument("--zero2w-image", type=Path, help="Use the extracted Zero 2 W boot SD image")
+    parser.add_argument("--host-compiler", type=Path, help="Also verify the extracted Zero 2 W data partition offline")
     parser.add_argument("--suite", choices=["all", "virt", "raspi3b"], default="all")
     args = parser.parse_args()
     if args.suite in ("all", "virt"):
         run_virt_media(args.virt_kernel)
     if args.suite in ("all", "raspi3b"):
-        run_raspi3b_zero2w(args.zero2w_kernel, args.zero2w_image)
+        run_raspi3b_zero2w(args.zero2w_kernel, args.zero2w_image, args.host_compiler)
 
 
 if __name__ == "__main__":

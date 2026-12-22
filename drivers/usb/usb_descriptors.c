@@ -204,12 +204,211 @@ bool usb_find_boot_keyboard(const unsigned char *p,size_t n,struct usb_boot_keyb
 bool usb_find_boot_mouse(const unsigned char *p,size_t n,struct usb_boot_keyboard *out)
 { return find_boot_hid(p,n,2,3,out); }
 
+bool usb_find_report_hid(const unsigned char *p,size_t n,struct usb_boot_keyboard *out)
+{
+    struct usb_device_info validated={0};
+    if (!out || !usb_parse_configuration(p,n,&validated)) { return false; }
+    bool candidate=false,found=false;
+    unsigned interface=0,report_bytes=0;
+    struct usb_boot_keyboard result={0};
+    for (size_t i=9;i<n;i+=p[i]) {
+        const unsigned char *d=p+i;
+        if (d[1]==4) {
+            candidate=!d[3] && d[5]==3 && !d[6] && !d[7];
+            interface=d[2];report_bytes=0;
+        } else if (candidate && d[1]==0x21 && d[0]>=9 && d[6]==0x22) {
+            report_bytes=le16(d+7);
+        } else if (candidate && d[1]==5 && (d[2]&0x80) && (d[3]&3)==3 && d[6] &&
+                   report_bytes && report_bytes<=512 && le16(d+4)>=3 && le16(d+4)<=64) {
+            if (found) { return false; }
+            result=(struct usb_boot_keyboard){interface,d[2],d[6],le16(d+4),report_bytes};
+            found=true;
+        }
+    }
+    if (found) { *out=result; }
+    return found;
+}
+
 bool usb_decode_boot_mouse(const unsigned char *report,size_t bytes,struct usb_pointer_event *out)
 {
     if (!report || bytes<3 || !out) { return false; }
     *out=(struct usb_pointer_event){.dx=report[1]<128 ? report[1] : (int)report[1]-256,
         .dy=report[2]<128 ? report[2] : (int)report[2]-256,.buttons=report[0]&7};
     if (bytes==4) { out->wheel=report[3]<128 ? report[3] : (int)report[3]-256; }
+    return true;
+}
+
+/* Bound the supported report to one relative-pointer input report, with up
+ * to sixteen buttons and 16-bit axes. Unknown fields still occupy bits. */
+bool usb_parse_mouse_report(const unsigned char *p,size_t n,struct usb_mouse_layout *out)
+{
+    if (!p || !out || !n || n>512) { return false; }
+    struct usb_mouse_layout layout={0};
+    unsigned page=0,width=0,count=0,depth=0,used=0,first=0,last=0;
+    unsigned usages[32];
+    bool signed_value=false,range=false,mouse=false;
+    for (size_t at=0;at<n;) {
+        unsigned tag=p[at++],bytes=tag&3,value=0;
+        if (tag==0xfe) { return false; }
+        if (bytes==3) { bytes=4; }
+        if (bytes>n-at) { return false; }
+        for (unsigned i=0;i<bytes;++i) { value|=(unsigned)p[at++]<<(8*i); }
+        switch (tag&0xfc) {
+        case 0x04:page=value;break;
+        case 0x14:signed_value=bytes && (value>>(bytes*8-1));break;
+        case 0x74:width=value;break;
+        case 0x94:count=value;break;
+        case 0x84:
+            if (!value || value>255 || layout.bits || (layout.report_id && layout.report_id!=value)) { return false; }
+            layout.report_id=(uint8_t)value;break;
+        case 0xa4:case 0xb4:return false;
+        case 0x08:
+            if (used==32 || value>0xffff) { return false; }
+            usages[used++]=value;break;
+        case 0x18:first=value;last=0;range=true;break;
+        case 0x28:last=value;break;
+        case 0xa0:
+            if (++depth>8) { return false; }
+            if (depth==1 && page==1 && used==1 && usages[0]==2 && value==1) { mouse=true; }
+            used=0;range=false;break;
+        case 0xc0:
+            if (!depth) { return false; }
+            --depth;if (!depth) { mouse=false; }used=0;range=false;break;
+        case 0x80:
+            if (!mouse || !depth || !width || width>16 || !count || count>512/width ||
+                width*count>512u-layout.bits || (range && (first>last || last>0xffff))) { return false; }
+            if ((value&3)==2) {
+                for (unsigned i=0;i<count;++i) {
+                    unsigned usage=i<used ? usages[i] : range && i<=last-first ? first+i : 0;
+                    struct usb_hid_field *field=NULL;
+                    if (page==9 && usage>=1 && usage<=16 && width==1) { field=&layout.buttons[usage-1]; }
+                    if (page==1 && (value&4) && signed_value) {
+                        if (usage==0x30) { field=&layout.x; }
+                        if (usage==0x31) { field=&layout.y; }
+                        if (usage==0x38) { field=&layout.wheel; }
+                    }
+                    if (field) {
+                        if (field->width) { return false; }
+                        *field=(struct usb_hid_field){(uint16_t)(layout.bits+i*width),(uint8_t)width,signed_value};
+                    }
+                }
+            }
+            layout.bits=(uint16_t)(layout.bits+width*count);
+            used=0;range=false;break;
+        case 0x90:case 0xb0:used=0;range=false;break;
+        default:break;
+        }
+    }
+    if (depth || !layout.x.width || !layout.y.width || (layout.report_id && layout.bits>504)) { return false; }
+    *out=layout;return true;
+}
+
+static int mouse_field(const unsigned char *report,struct usb_hid_field field)
+{
+    unsigned value=0;
+    for (unsigned i=0;i<field.width;++i) {
+        unsigned bit=field.bit+i;
+        value|=((report[bit/8]>>(bit%8))&1u)<<i;
+    }
+    if (field.signed_value && field.width && (value&(1u<<(field.width-1)))) {
+        return (int)value-(int)(1u<<field.width);
+    }
+    return (int)value;
+}
+
+bool usb_decode_mouse_report(const struct usb_mouse_layout *layout,const unsigned char *report,size_t bytes,
+                             struct usb_pointer_event *out)
+{
+    if (!layout || !report || !out || !layout->bits || layout->bits>512 ||
+        bytes!=(layout->bits+7u)/8u+(layout->report_id!=0)) { return false; }
+    if (layout->x.width>16 || layout->y.width>16 || layout->wheel.width>16 ||
+        layout->x.bit+layout->x.width>layout->bits || layout->y.bit+layout->y.width>layout->bits ||
+        layout->wheel.bit+layout->wheel.width>layout->bits) { return false; }
+    for (unsigned i=0;i<16;++i) {
+        if (layout->buttons[i].width>1 || layout->buttons[i].bit+layout->buttons[i].width>layout->bits) { return false; }
+    }
+    if (layout->report_id && *report++!=layout->report_id) { return false; }
+    struct usb_pointer_event event={.dx=mouse_field(report,layout->x),.dy=mouse_field(report,layout->y),
+        .wheel=mouse_field(report,layout->wheel)};
+    for (unsigned i=0;i<16;++i) {
+        if (mouse_field(report,layout->buttons[i])) { event.buttons|=1u<<i; }
+    }
+    *out=event;return true;
+}
+
+/* Variable one-bit keyboard inputs provide an NKRO bitmap. Array-style
+ * reports stay on the existing boot-keyboard path. */
+bool usb_parse_keyboard_report(const unsigned char *p,size_t n,struct usb_keyboard_layout *out)
+{
+    if (!p || !out || !n || n>512) { return false; }
+    struct usb_keyboard_layout layout={0};
+    unsigned page=0,width=0,count=0,depth=0,used=0,first=0,last=0;
+    unsigned usages[32];bool range=false,keyboard=false,keys=false;
+    for (size_t at=0;at<n;) {
+        unsigned tag=p[at++],bytes=tag&3,value=0;
+        if (tag==0xfe) { return false; }
+        if (bytes==3) { bytes=4; }
+        if (bytes>n-at) { return false; }
+        for (unsigned i=0;i<bytes;++i) { value|=(unsigned)p[at++]<<(8*i); }
+        switch (tag&0xfc) {
+        case 0x04:page=value;break;
+        case 0x74:width=value;break;
+        case 0x94:count=value;break;
+        case 0x84:
+            if (!value || value>255 || layout.bits || (layout.report_id && layout.report_id!=value)) { return false; }
+            layout.report_id=(uint8_t)value;break;
+        case 0xa4:case 0xb4:return false;
+        case 0x08:
+            if (used==32 || value>0xffff) { return false; }
+            usages[used++]=value;break;
+        case 0x18:first=value;last=0;range=true;break;
+        case 0x28:last=value;break;
+        case 0xa0:
+            if (++depth>8) { return false; }
+            if (depth==1 && page==1 && used==1 && usages[0]==6 && value==1) { keyboard=true; }
+            used=0;range=false;break;
+        case 0xc0:
+            if (!depth) { return false; }
+            --depth;if (!depth) { keyboard=false; }used=0;range=false;break;
+        case 0x80:
+            if (!keyboard || !depth || !width || width>32 || !count || count>512/width ||
+                width*count>512u-layout.bits || (range && (first>last || last>255))) { return false; }
+            if (!(value&1) && page==7) {
+                if ((value&6)!=2 || width!=1) { return false; }
+                for (unsigned i=0;i<count;++i) {
+                    unsigned usage=i<used ? usages[i] : range && i<=last-first ? first+i : 0;
+                    if (usage>255) { return false; }
+                    if (!usage) { continue; }
+                    if (layout.offsets[usage]) { return false; }
+                    layout.offsets[usage]=(uint16_t)(layout.bits+i+1);
+                    if (usage>=4 && usage<224) { keys=true; }
+                }
+            }
+            layout.bits=(uint16_t)(layout.bits+width*count);used=0;range=false;break;
+        case 0x90:case 0xb0:used=0;range=false;break;
+        default:break;
+        }
+    }
+    if (depth || !keys || (layout.report_id && layout.bits>504)) { return false; }
+    *out=layout;return true;
+}
+
+bool usb_decode_keyboard_report(const struct usb_keyboard_layout *layout,const unsigned char *report,size_t bytes,
+                                unsigned char keys[32])
+{
+    if (!layout || !report || !keys || !layout->bits || layout->bits>512 ||
+        bytes!=(layout->bits+7u)/8u+(layout->report_id!=0)) { return false; }
+    if (layout->report_id && *report++!=layout->report_id) { return false; }
+    unsigned char decoded[32]={0};
+    for (unsigned usage=1;usage<256;++usage) {
+        unsigned offset=layout->offsets[usage];
+        if (offset>layout->bits) { return false; }
+        if (offset && (report[(offset-1)/8]&(1u<<((offset-1)%8)))) {
+            if (usage<4) { return false; }
+            decoded[usage/8]|=(unsigned char)(1u<<(usage%8));
+        }
+    }
+    for (unsigned i=0;i<32;++i) { keys[i]=decoded[i]; }
     return true;
 }
 

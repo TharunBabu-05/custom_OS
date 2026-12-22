@@ -27,6 +27,8 @@ enum {
     BT_HCI_OP_RESET=0x0c03u,
     BT_HCI_OP_READ_LOCAL_VERSION=0x1001u,
     BT_HCI_OP_READ_BD_ADDR=0x1009u,
+    BT_HCI_OP_LE_SCAN_PARAMETERS=0x200bu,
+    BT_HCI_OP_LE_SCAN_ENABLE=0x200cu,
     BT_HCI_EVT_CMD_COMPLETE=0x0eu,
     BT_HCI_EVT_NUM_PACKETS=0x13u,
     BT_H4_MAX_FRAME=264u
@@ -70,6 +72,7 @@ enum bt_hci_result bt_hci_cmd_sync(const struct bt_uart_io *io,uint16_t opcode,
                                    uint8_t *reply,size_t reply_cap,size_t *reply_len);
 enum bt_hci_result bt_hci_read_version(const struct bt_uart_io *io,struct bt_hci_version *out);
 enum bt_hci_result bt_hci_read_bd_addr(const struct bt_uart_io *io,uint8_t addr[6]);
+enum bt_hci_result bt_hci_passive_scan(const struct bt_uart_io *,unsigned seconds,unsigned *reports);
 const char *bt_hci_error(enum bt_hci_result);
 
 void bt_hci_setup(const char *board,uintptr_t dtb);

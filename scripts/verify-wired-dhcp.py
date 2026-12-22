@@ -53,11 +53,11 @@ def uart_lines(uart):
         yield prompt[1] + "".join(command).rstrip()
 
 
-def scan(uart, operator_typo=None):
+def scan(uart, operator_typo=None, *, board="rpi5-header"):
     lines = list(uart_lines(uart))
     if lines.count("OurOS: AArch64 kernel booted") != 1 or not any(
-            line.startswith("Board=rpi5-header ") for line in lines):
-        raise ValueError("capture one Pi 5 header UART boot and its test commands")
+            line.startswith(f"Board={board} ") for line in lines):
+        raise ValueError(f"capture one {board} UART boot and its test commands")
     commands = []
     for line in lines:
         if (line == "Unknown command. Type help." and operator_typo and commands and

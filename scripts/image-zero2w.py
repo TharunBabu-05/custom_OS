@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import struct
 import tempfile
 from urllib.request import urlopen
 
@@ -43,6 +44,24 @@ def asset(cache, name, expected):
     return path
 
 
+def add_data_partition(source, destination):
+    """Extend the generated 64 MiB boot disk to 128 MiB with OurFS v7."""
+    with source.open("r+b") as disk:
+        mbr = bytearray(disk.read(512))
+        if source.stat().st_size != 64 * 1024 * 1024 or len(mbr) != 512 or mbr[510:] != b"\x55\xaa" or any(mbr[462:510]):
+            raise ValueError("Expected a single-partition 64 MiB boot image")
+        start = source.stat().st_size // 512
+        first, length = struct.unpack_from("<II", mbr, 454)
+        if first + length != start:
+            raise ValueError("Boot partition must end at the original image boundary")
+        mbr[466] = 0xDA
+        struct.pack_into("<II", mbr, 470, start, start)
+        disk.seek(0)
+        disk.write(mbr)
+        disk.truncate(start * 1024)
+    runpy.run_path(str(ROOT / "scripts/mkfs-v7.py"))["format_copy"](source, destination, 32, path_cow=True)
+
+
 def build(kernel, apps, archive, cache):
     with kernel.open("rb") as file:
         header = file.read(64)
@@ -63,7 +82,9 @@ def build(kernel, apps, archive, cache):
         (stage / "CMDLINE.TXT").write_bytes(b"ouros.startup=monitor\n")
         files = sorted(stage.iterdir())
         image = stage / archive.with_suffix(".img").name
-        disk_tools["write_disk"](image, None, files, label=b"OUROSZERO2W", boot_sectors=129024)
+        boot_image = stage / "boot-only.img"
+        disk_tools["write_disk"](boot_image, None, files, label=b"OUROSZERO2W", boot_sectors=129024)
+        add_data_partition(boot_image, image)
         with image.open("rb") as disk:
             fat = fat_tools["Fat"](disk, disk_tools["START"], 129024)
             for path in files:
@@ -74,7 +95,8 @@ def build(kernel, apps, archive, cache):
         manifest = stage / archive.with_suffix(".manifest.json").name
         manifest.write_text(json.dumps({"board": "rpi_zero2w", "firmware_revision": REVISION,
                                         "image": image.name, "sha256": sha256(image),
-                                        "kernel_sha256": sha256(kernel)}, indent=2) + "\n", encoding="utf-8")
+                                        "kernel_sha256": sha256(kernel), "data_format": "OurFS v7",
+                                        "data_bytes": 64 * 1024 * 1024}, indent=2) + "\n", encoding="utf-8")
         disk_tools["archive_image"](archive, [image, manifest])
 
 

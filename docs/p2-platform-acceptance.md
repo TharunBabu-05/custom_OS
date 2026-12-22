@@ -86,11 +86,20 @@ the display actually showed. [Framebuffer commands](hdmi-framebuffer.md)
 
 ## Pi Zero 2 W
 
-Flash the [Zero 2 W image](../image_files/OurOS-PiZero2W-uart-acceptance.zip) to
-a microSD dedicated to that board. The manifest in the ZIP records the image
-and kernel SHA-256 and the pinned firmware revision. The image configures
+Build the current Zero 2 W image and flash the generated ZIP's `.img` to
+a microSD dedicated to that board. The earlier
+[UART acceptance image](../image_files/OurOS-PiZero2W-uart-acceptance.zip)
+contains the boot-only profile. The manifest in the new ZIP records the image
+and kernel SHA-256, pinned firmware revision and v7 data geometry. The image configures
 PL011 on GPIO14 and GPIO15. Connect the 3.3 V UART with shared ground, TX to
 RX, RX to TX, and use 115200 baud. [Raspberry Pi UART configuration](https://www.raspberrypi.com/documentation/computers/configuration.html#configuring-uarts)
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Target rpi_zero2w
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-apps.ps1 -Only shell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-apps.ps1 -Only hello
+python scripts/image-zero2w.py build/OurOS-PiZero2W-v7.zip
+```
 
 Capture `zero2w.txt` from power-on and verify the `Board=rpi_zero2w` banner.
 
@@ -101,11 +110,52 @@ timerstart
 timertest
 storageinit
 appexec /boot/HELLO.ELF
+datainit
+datawrite on
+write /data/zero2w.txt zero2w-persistent
+cat /data/zero2w.txt
+sync
+datacheck
 ```
+
+After successful synchronization, power down and start a separate UART capture
+`zero2w-reboot.txt`. Restart the board and run:
+
+```text
+irqinit
+timerstart
+storageinit
+datainit
+cat /data/zero2w.txt
+datacheck
+```
+
+Read the card into an image file after the second clean shutdown. Supply that
+image for offline fsck and independent sentinel SHA-256 validation.
 
 ```powershell
-python scripts/verify-p2-platform.py zero2w build/pi5-p2/zero2w.txt
+python scripts/verify-p2-platform.py zero2w build/pi5-p2/zero2w.txt build/pi5-p2/zero2w-reboot.txt --disk build/pi5-p2/zero2w-readback.img --host-compiler C:/msys64/mingw64/bin/gcc.exe
 ```
 
-The Zero 2 W package is a boot and UART diagnostic image. It mounts the FAT32
-boot partition read-only. Physical boot acceptance is pending.
+The current Zero 2 W package includes a 64 MiB FAT32 boot region (including
+the MBR gap) and a 64 MiB OurFS v7 data partition. FAT32 `/boot` mounts
+read-only and `/data` writes are opt-in. Persistence and independent data
+checksums passed the QEMU raspi3b regression. Physical boot, SD readback and
+four-core SMP startup are pending.
+
+## Pi 5 Bluetooth and thermal follow-up
+
+With the UART capture running, use `btinfo`, `btprobe`, and `btscan` on the
+current Pi 5 build. The scan command attempts HCI Reset, Local Version,
+Read BD_ADDR and a three-second passive BLE scan, then disables scanning
+and restores UART/GPIO claims. Record the returned address, advertisement
+count or the diagnostic phase and status on failure. A nearby advertising
+BLE device is needed to establish reception of actual advertising reports.
+
+The historical RTC capture reported an invalid request or response when
+querying `rtcalarm`. The current mailbox diagnostic prints the individual
+RTC selector, firmware status, tag response and returned value on rejection.
+Capture `rtcinfo`, `rtcalarm` and, when no existing alarm is armed, the
+`rtcalarm +10`, `rtcalarm wait 20`, `rtcalarm off` sequence. Use the
+[platform driver instructions](platform-driver-plan.md) for the cooling fan,
+resistor-protected GPIO loopback, RP1 buses and DMA scratch test.

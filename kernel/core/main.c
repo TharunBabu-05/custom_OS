@@ -869,7 +869,7 @@ static void command(const char *line)
         console_write("pcieinfo [rp1] | pciewin [rp1] | pcielink | pcienvme [attach|detach] (Pi 5 PCIe)\n");
         console_write("sdcut [recover] | nvmecut [recover] (marked spare v7 media)\n");
         console_write("gpiostatus | gpioirq [PIN] | rp1businfo | rp1gpioirq | rp1spitest | rp1pwmtest\n");
-        console_write("watchdog status|arm <ms>|feed|off|test | btinfo|btloop|btprobe\n");
+        console_write("watchdog status|arm <ms>|feed|off|test | btinfo|btloop|btprobe|btscan\n");
         console_write("rp1info ethprobe [reset] ethup ethdown ethrecover ethstatus ethstats ethloop etharp ethping ethaddr [ip|IPv4/prefix] ethudpup ethtcpup\n");
         console_write("ethipv6 prefer slaac|dhcp\n");
         console_write("netroute IPv4 (selected TCP interface, source and next hop)\n");

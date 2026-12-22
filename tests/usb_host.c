@@ -210,6 +210,10 @@ static void descriptor_tests(void)
     mouse[16]=2;mouse[31]=4;
     assert(usb_find_boot_mouse(mouse,sizeof(mouse),&key) && key.endpoint==0x81 && key.packet==4);
     assert(!usb_find_boot_keyboard(mouse,sizeof(mouse),&key));
+    mouse[15]=0;mouse[16]=0;
+    assert(usb_find_report_hid(mouse,sizeof(mouse),&key) && key.endpoint==0x81 && key.packet==4);
+    assert(!usb_find_boot_mouse(mouse,sizeof(mouse),&key));
+    mouse[15]=1;mouse[16]=2;
     mouse[31]=2;
     assert(!usb_find_boot_mouse(mouse,sizeof(mouse),&key));
     const unsigned char report[]={5,0x80,0x7f,0xfe};
@@ -224,6 +228,55 @@ static void descriptor_tests(void)
         0x15,0x81,0x25,0x7f,0x75,8,0x95,3,0x81,6,0xc0,0xc0};
     assert(usb_mouse_wheel_layout(wheel_layout,sizeof(wheel_layout)));
     assert(!usb_mouse_wheel_layout(wheel_layout,sizeof(wheel_layout)-5));
+    struct usb_mouse_layout layout;
+    assert(usb_parse_mouse_report(wheel_layout,sizeof(wheel_layout),&layout));
+    assert(usb_decode_mouse_report(&layout,report,sizeof(report),&pointer) && pointer.dx==-128 &&
+           pointer.dy==127 && pointer.wheel==-2 && pointer.buttons==5);
+    unsigned char extended[]={0x05,1,0x09,2,0xa1,1,0x85,7,0x09,1,0xa1,0,
+        0x05,9,0x19,1,0x29,5,0x15,0,0x25,1,0x95,5,0x75,1,0x81,2,
+        0x95,1,0x75,3,0x81,1,0x05,1,0x09,0x30,0x09,0x31,
+        0x16,0,0x80,0x26,0xff,0x7f,0x75,16,0x95,2,0x81,6,
+        0x09,0x38,0x15,0x81,0x25,0x7f,0x75,8,0x95,1,0x81,6,0xc0,0xc0};
+    unsigned char extended_report[]={7,0x15,0,0x80,0xff,0x7f,0xff};
+    assert(usb_parse_mouse_report(extended,sizeof(extended),&layout));
+    assert(usb_decode_mouse_report(&layout,extended_report,sizeof(extended_report),&pointer));
+    assert(pointer.dx==-32768 && pointer.dy==32767 && pointer.wheel==-1 && pointer.buttons==0x15);
+    assert(!usb_decode_mouse_report(&layout,extended_report,sizeof(extended_report)-1,&pointer));
+    extended_report[0]=8;
+    assert(!usb_decode_mouse_report(&layout,extended_report,sizeof(extended_report),&pointer));
+    uint32_t hid_random=0x432173;
+    for (unsigned i=0;i<50000;++i) {
+        hid_random=hid_random*1664525u+1013904223u;
+        unsigned at=hid_random%sizeof(extended);
+        extended[at]^=(unsigned char)(1u<<(i%8));
+        if (usb_parse_mouse_report(extended,sizeof(extended),&layout)) {
+            (void)usb_decode_mouse_report(&layout,extended_report,sizeof(extended_report),&pointer);
+        }
+        extended[at]^=(unsigned char)(1u<<(i%8));
+    }
+    puts("PASS: bounded HID relative mouse reports, five buttons, report ID, 16-bit axes and 50000 mutations");
+    unsigned char nkro[]={0x05,1,0x09,6,0xa1,1,0x85,2,0x05,7,
+        0x19,0xe0,0x29,0xe7,0x15,0,0x25,1,0x75,1,0x95,8,0x81,2,
+        0x19,4,0x29,19,0x75,1,0x95,16,0x81,2,0xc0};
+    struct usb_keyboard_layout keyboard_layout;
+    unsigned char keys[32],nkro_report[]={2,0x02,0xff,0x81};
+    assert(usb_parse_keyboard_report(nkro,sizeof(nkro),&keyboard_layout));
+    assert(usb_decode_keyboard_report(&keyboard_layout,nkro_report,sizeof(nkro_report),keys));
+    assert(keys[0]==0xf0 && keys[1]==0x1f && keys[2]==0x08 && keys[28]==2);
+    assert(!usb_decode_keyboard_report(&keyboard_layout,nkro_report,sizeof(nkro_report)-1,keys));
+    nkro_report[0]=3;
+    assert(!usb_decode_keyboard_report(&keyboard_layout,nkro_report,sizeof(nkro_report),keys));
+    assert(!usb_parse_keyboard_report(nkro,sizeof(nkro)-1,&keyboard_layout));
+    for (unsigned i=0;i<50000;++i) {
+        hid_random=hid_random*1664525u+1013904223u;
+        unsigned at=hid_random%sizeof(nkro);
+        nkro[at]^=(unsigned char)(1u<<(i%8));
+        if (usb_parse_keyboard_report(nkro,sizeof(nkro),&keyboard_layout)) {
+            (void)usb_decode_keyboard_report(&keyboard_layout,nkro_report,sizeof(nkro_report),keys);
+        }
+        nkro[at]^=(unsigned char)(1u<<(i%8));
+    }
+    puts("PASS: HID NKRO bitmap with ten simultaneous keys and modifiers, report ID and 50000 mutations");
     unsigned char hub_desc[]={11,0x29,8,0x21,0,10,0,0,0,0xff,0xff};
     struct usb2_hub hub;
     assert(usb_parse_hub(hub_desc,sizeof(hub_desc),&hub) && hub.ports==8 &&

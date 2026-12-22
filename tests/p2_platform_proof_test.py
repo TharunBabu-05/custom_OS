@@ -75,3 +75,19 @@ class PlatformProofTest(unittest.TestCase):
         checker["zero2w"](uart)
         with self.assertRaises(ValueError):
             checker["zero2w"](uart.replace("rpi_zero2w", "qemu-virt"))
+
+    def test_zero2w_data_requires_matching_boot_and_durable_readback(self):
+        boot = BOOT.replace("rpi5-header", "rpi_zero2w")
+        mount = "> datainit\n/data: OurFS v7 read-only; allocation blocks=16384 inodes=32\n"
+        readback = ("> cat /data/zero2w.txt\nzero2w-persistent\n"
+                    "> datacheck\nPASS: OurFS v7 inode reachability, extent ownership and allocation bitmap.\n")
+        first = (boot + "Kernel monitor ready\n/boot: FAT32 read-only\nHello from an OurOS EL0 application.\n"
+                 "App resources restored\n" + mount + "> datawrite on\n/data: OurFS v7 writable\n"
+                 "> write /data/zero2w.txt zero2w-persistent\n" + readback.replace("> datacheck", "> sync\nData cache flushed.\n> datacheck"))
+        second = boot + mount + readback
+        checker["zero2w"](first, second)
+        for invalid in (second.replace("1234567", "7654321"), second.replace("zero2w-persistent", "lost")):
+            with self.assertRaises(ValueError):
+                checker["zero2w"](first, invalid)
+        with self.assertRaises(ValueError):
+            checker["zero2w"](first.replace("Data cache flushed.", "Data sync failed."), second)

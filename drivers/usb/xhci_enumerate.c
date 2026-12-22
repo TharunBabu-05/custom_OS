@@ -186,19 +186,21 @@ static struct usb_hub {
     unsigned root,route,speed;
 } hub,nested;
 
-enum { MOUSE_QUEUE=16,KEY_QUEUE=16 };
+enum { MOUSE_QUEUE=16,KEY_QUEUE=256,KEY_BITMAP_KEYS=220 };
 struct hid_endpoint {
     struct usb_device_info identity;
+    struct usb_mouse_layout mouse_layout;
+    struct usb_keyboard_layout keyboard_layout;
     unsigned slot,port,hub_port,endpoint,index,cycle,wraps,selected,seen,seen_hub[2],transfer_bytes;
     uint64_t ring_dma,report_dma,expected,next_scan;
     struct xhci_trb *ring;
     unsigned char *report;
-    bool enabled,failed,closing,wheel_protocol;
+    bool enabled,failed,closing,report_protocol;
 };
 static struct hid_endpoint keyboard,mouse;
 static struct {
     unsigned read,queued;
-    unsigned char previous[6];
+    unsigned char previous[32];
     uint16_t input[KEY_QUEUE];
     bool caps;
 } keys;
@@ -245,23 +247,37 @@ static int key_character(unsigned usage,unsigned modifiers)
     return -1;
 }
 
+static void key_press(unsigned usage,unsigned modifiers)
+{
+    if (usage==57) { keys.caps=!keys.caps;return; }
+    int c=key_character(usage,modifiers);
+    if (c>0 && keys.queued<KEY_QUEUE) { keys.input[(keys.read+keys.queued++)%KEY_QUEUE]=(uint16_t)c; }
+}
+
 static void key_report(const unsigned char *report)
 {
     if (report[1]) { return; }
     for (unsigned i=2;i<8;++i) { if (report[i] && report[i]<4) { return; } }
+    unsigned char next[32]={0};
     for (unsigned i=2;i<8;++i) {
-        unsigned usage=report[i];bool repeated=false;
+        unsigned usage=report[i];
         if (!usage) { continue; }
-        for (unsigned j=0;j<6;++j) { repeated|=keys.previous[j]==usage; }
-        for (unsigned j=2;j<i;++j) { repeated|=report[j]==usage; }
-        if (repeated) { continue; }
-        if (usage==57) { keys.caps=!keys.caps;continue; }
-        int c=key_character(usage,report[0]);
-        if (c>0 && keys.queued<KEY_QUEUE) {
-            keys.input[(keys.read+keys.queued++)%KEY_QUEUE]=(uint16_t)c;
-        }
+        unsigned mask=1u<<(usage%8),index=usage/8;
+        if (!((keys.previous[index]|next[index])&mask)) { key_press(usage,report[0]); }
+        next[index]|=(unsigned char)mask;
     }
-    for (unsigned i=0;i<6;++i) { keys.previous[i]=report[i+2]; }
+    for (unsigned i=0;i<32;++i) { keys.previous[i]=next[i]; }
+}
+
+static void key_bitmap_report(const unsigned char *report,size_t bytes)
+{
+    unsigned char next[32];
+    if (!usb_decode_keyboard_report(&keyboard.keyboard_layout,report,bytes,next)) { return; }
+    for (unsigned usage=4;usage<224;++usage) {
+        unsigned mask=1u<<(usage%8),index=usage/8;
+        if ((next[index]&mask) && !(keys.previous[index]&mask)) { key_press(usage,next[28]); }
+    }
+    for (unsigned i=0;i<32;++i) { keys.previous[i]=next[i]; }
 }
 
 static bool hid_event(const struct session *t,const struct completion *entry)
@@ -275,10 +291,14 @@ static bool hid_event(const struct session *t,const struct completion *entry)
         if (!hid->expected || hid->expected!=entry->address || (code!=1 && code!=13) || residue>hid->transfer_bytes) {
             hid->failed=true;
         } else if (hid==&keyboard) {
-            if (!residue) { key_report(hid->report); }
+            if (hid->report_protocol) { key_bitmap_report(hid->report,hid->transfer_bytes-residue); }
+            else if (!residue) { key_report(hid->report); }
         } else {
             struct usb_pointer_event event;
-            if (pointer.queued<MOUSE_QUEUE && usb_decode_boot_mouse(hid->report,hid->transfer_bytes-residue,&event)) {
+            size_t bytes=hid->transfer_bytes-residue;
+            bool decoded=hid->report_protocol ? usb_decode_mouse_report(&hid->mouse_layout,hid->report,bytes,&event) :
+                usb_decode_boot_mouse(hid->report,bytes,&event);
+            if (pointer.queued<MOUSE_QUEUE && decoded) {
                 if (event.wheel) { ++pointer.wheel_events; }
                 pointer.events[(pointer.read+pointer.queued++)%MOUSE_QUEUE]=event;
             }
@@ -420,7 +440,7 @@ void xhci_storage_forget(void)
     disk.bot.error=BLOCK_NOT_READY;
     keyboard=(struct hid_endpoint){0};mouse=(struct hid_endpoint){0};
     keys.read=keys.queued=0;keys.caps=false;
-    for (unsigned i=0;i<6;++i) { keys.previous[i]=0; }
+    for (unsigned i=0;i<32;++i) { keys.previous[i]=0; }
     pointer.read=pointer.queued=0;
     inventory.length=0;
 }
@@ -1026,18 +1046,19 @@ enum xhci_test_result xhci_enumerate(const struct xhci_test_io *io,struct xhci_t
 
 static enum xhci_test_result hid_configure(struct session *t,const struct usb_device_info *info,
                                            const struct usb_boot_keyboard *key,struct hid_endpoint *hid,
-                                           bool is_mouse)
+                                           bool is_mouse,bool report_only)
 {
     unsigned ep=(key->endpoint&15)*2+1,cs=t->snapshot->context64 ? 64 : 32;
     unsigned interval=key->interval-1;
-    if (info->speed!=3) {
+    if (info->speed!=3 && info->speed!=4) {
         interval=0;
         for (unsigned uf=(unsigned)key->interval*8;uf>1;uf>>=1) { ++interval; }
         if (info->speed==2 && key->packet>8) { return XHCI_TEST_UNSUPPORTED; }
     } else if (interval>15) { return XHCI_TEST_UNSUPPORTED; }
     hid->ring=is_mouse ? t->m->mouse_interrupt : t->m->key_interrupt;
     hid->report=is_mouse ? t->m->mouse_report : t->m->key_report;
-    hid->transfer_bytes=is_mouse ? key->packet : 8;
+    bool keyboard_reports=hid==&keyboard && (report_only || key->packet>8);
+    hid->transfer_bytes=is_mouse || keyboard_reports ? key->packet : 8;
     if (!map(t,hid->ring,sizeof(t->m->key_interrupt),&hid->ring_dma) ||
         !map(t,hid->report,sizeof(t->m->key_report),&hid->report_dma)) {
         return XHCI_TEST_DMA;
@@ -1054,12 +1075,19 @@ static enum xhci_test_result hid_configure(struct session *t,const struct usb_de
     enum xhci_test_result r=command(t,12,t->input,(uint32_t)t->slot<<24,NULL);
     if (r==XHCI_TEST_OK) { r=request(t,0,9,info->configuration,0); }
     unsigned protocol=0;
-    if (r==XHCI_TEST_OK && is_mouse && key->packet>=4 && key->report_bytes && key->report_bytes<=512) {
+    if (r==XHCI_TEST_OK && (is_mouse || keyboard_reports) && key->packet>=3 && key->report_bytes && key->report_bytes<=512) {
         r=request_index(t,0x81,6,0x2200,key->interface,key->report_bytes);
-        if (r==XHCI_TEST_OK && usb_mouse_wheel_layout(t->m->data,key->report_bytes)) { protocol=1; }
+        if (r==XHCI_TEST_OK) {
+            if (is_mouse && usb_parse_mouse_report(t->m->data,key->report_bytes,&hid->mouse_layout) &&
+                (hid->mouse_layout.bits+7u)/8u+(hid->mouse_layout.report_id!=0)<=key->packet) { protocol=1; }
+            if (keyboard_reports && usb_parse_keyboard_report(t->m->data,key->report_bytes,&hid->keyboard_layout) &&
+                (hid->keyboard_layout.bits+7u)/8u+(hid->keyboard_layout.report_id!=0)<=key->packet) { protocol=1; }
+        }
     }
-    if (r==XHCI_TEST_OK) { r=request_index(t,0x21,11,protocol,key->interface,0); }
-    hid->wheel_protocol=protocol==1;
+    if (r==XHCI_TEST_OK && report_only && !protocol) { return XHCI_TEST_UNSUPPORTED; }
+    if (r==XHCI_TEST_OK && !report_only) { r=request_index(t,0x21,11,protocol,key->interface,0); }
+    hid->report_protocol=protocol==1;
+    if (!is_mouse && !protocol) { hid->transfer_bytes=8; }
     return r;
 }
 
@@ -1067,7 +1095,7 @@ static enum xhci_test_result keyboard_input(struct session *t,const struct usb_d
                                             const struct usb_boot_keyboard *key,unsigned *usage,unsigned *modifiers)
 {
     struct hid_endpoint hid={0};
-    enum xhci_test_result r=hid_configure(t,info,key,&hid,false);
+    enum xhci_test_result r=hid_configure(t,info,key,&hid,false,false);
     uint64_t ring_dma=hid.ring_dma,buffer_dma=hid.report_dma;
     if (r!=XHCI_TEST_OK) { return r; }
     unsigned ep=(key->endpoint&15)*2+1;
@@ -1192,7 +1220,8 @@ static bool hid_attach(struct hid_endpoint *hid,unsigned port,unsigned child,uns
     enum xhci_test_result result=enumerate_device(&t,port,child,speed,disk.t.slot,&info,&length);
     if (result==XHCI_TEST_OK) {
         bool found=is_mouse ? usb_find_boot_mouse(t.m->data,length,&key) : usb_find_boot_keyboard(t.m->data,length,&key);
-        result=found ? hid_configure(&t,&info,&key,hid,is_mouse) : XHCI_TEST_UNSUPPORTED;
+        bool report_only=!found && usb_find_report_hid(t.m->data,length,&key);
+        result=(found || report_only) ? hid_configure(&t,&info,&key,hid,is_mouse,report_only) : XHCI_TEST_UNSUPPORTED;
     }
     if (result==XHCI_TEST_OK) {
         hid->slot=t.slot;hid->port=port;hid->hub_port=child;hid->endpoint=(key.endpoint&15)*2+1;
@@ -1214,11 +1243,11 @@ static void hid_detach(struct hid_endpoint *hid)
     }
     hid->slot=hid->port=hid->hub_port=0;hid->expected=0;
     hid->identity=(struct usb_device_info){0};
-    hid->wheel_protocol=false;
+    hid->report_protocol=false;
     hid->failed=hid->closing=false;
     if (hid==&keyboard) {
         keys.read=keys.queued=0;keys.caps=false;
-        for (unsigned i=0;i<6;++i) { keys.previous[i]=0; }
+        for (unsigned i=0;i<32;++i) { keys.previous[i]=0; }
     } else {
         /* Release a desktop drag even when the mouse vanishes with a button down. */
         pointer.read=0;pointer.queued=1;
@@ -1255,7 +1284,7 @@ static void hid_info(const struct hid_endpoint *hid,const char *label)
         console_write(" VID=");console_hex(hid->identity.vendor);
         console_write(" PID=");console_hex(hid->identity.product);
         if (hid==&mouse) {
-            console_write(hid->wheel_protocol ? " wheel=report" : " wheel=boot");
+            console_write(hid->report_protocol ? " wheel=report" : " wheel=boot");
             console_write(" wheel_events=");console_u64(pointer.wheel_events);
         }
         console_write("\n");
@@ -1357,7 +1386,8 @@ int xhci_keyboard_getc(void)
             stop_storage();hid_detach(&keyboard);hid_detach(&mouse);return CONSOLE_RX_ERROR;
         }
     }
-    hid_submit(t,&keyboard,keys.queued<=KEY_QUEUE-6);
+    unsigned max_keys=keyboard.report_protocol ? KEY_BITMAP_KEYS : 6;
+    hid_submit(t,&keyboard,keys.queued<=KEY_QUEUE-max_keys);
     hid_submit(t,&mouse,pointer.queued<MOUSE_QUEUE);
     if (!keys.queued) { return CONSOLE_NO_INPUT; }
     int c=keys.input[keys.read];--keys.queued;
