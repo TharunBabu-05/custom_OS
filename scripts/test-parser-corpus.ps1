@@ -5,7 +5,7 @@ Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
     $compiler=(Resolve-Path -LiteralPath $HostCompiler).Path
     $disk=(Resolve-Path -LiteralPath $Image).Path
-    foreach ($fixture in @('dns','net-protocols','tls13-stream','ourfs-v7','storage','ssh','package','security-corpus')) {
+    foreach ($fixture in @('dns','net-protocols','tls13-stream','ourfs-v7','storage','ssh','package','security-corpus','storage-corpus')) {
         Write-Output "PARSER CORPUS: $fixture"
         if ($fixture -eq 'ssh') {
             python scripts/test-ssh-interop.py --vectors-only --host-compiler $compiler

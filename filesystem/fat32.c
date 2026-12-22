@@ -505,6 +505,184 @@ static enum fs_result invalidate_fsinfo(struct fat32_volume *v,uint32_t offset)
     put32(sector_bytes+488,UINT32_MAX);put32(sector_bytes+492,UINT32_MAX);
     return write_sector(v,lba,sector_bytes);
 }
+static bool marked(const unsigned char *bits,uint32_t cluster)
+{ return (bits[cluster/8]&(1u<<(cluster%8)))!=0; }
+
+static void mark(unsigned char *bits,uint32_t cluster)
+{ bits[cluster/8]|=1u<<(cluster%8); }
+
+size_t fat32_check_workspace(const struct fat32_volume *v)
+{ return v && v->ready ? 3*(((size_t)v->clusters+9)/8) : 0; }
+
+static enum fs_result check_chain(struct fat32_volume *v,unsigned char *used,unsigned char *dirs,
+                                  uint32_t first,uint32_t expected,uint32_t *pending)
+{
+    uint32_t count=0,cluster=first;
+    bool ended=false;
+    do {
+        if (!valid_cluster(v,cluster) || marked(used,cluster)) { return FS_CORRUPT; }
+        mark(used,cluster);
+        ++count;
+        if (!dirs && count>expected) { return FS_CORRUPT; }
+        if (dirs && !ended) {
+            for (unsigned i=0;i<v->spc && !ended;++i) {
+                unsigned char row[512];
+                enum fs_result r=sector(v,v->data_lba+(cluster-2)*v->spc+i,row);
+                if (r!=FS_OK) { return r; }
+                for (unsigned offset=0;offset<512;offset+=32) {
+                    const unsigned char *entry=row+offset;
+                    unsigned attr=entry[11];
+                    if (!entry[0]) { ended=true;break; }
+                    if (entry[0]==0xe5 || attr==15 || (attr&8)) { continue; }
+                    if (entry[0]=='.' && (entry[1]==' ' || (entry[1]=='.' && entry[2]==' '))) { continue; }
+                    if (attr&0xc0) { return FS_CORRUPT; }
+                    uint32_t target=(uint32_t)u16(entry+20)<<16|u16(entry+26);
+                    uint32_t bytes=u32(entry+28);
+                    if (attr&16) {
+                        if (bytes || !valid_cluster(v,target) || marked(used,target) || marked(dirs,target)) {
+                            return FS_CORRUPT;
+                        }
+                        mark(dirs,target);
+                        if (target<*pending) { *pending=target; }
+                    } else if (target || bytes) {
+                        uint32_t per_cluster=v->spc*512;
+                        uint32_t blocks=bytes/per_cluster+(bytes%per_cluster!=0);
+                        r=check_chain(v,used,NULL,target,blocks,NULL);
+                        if (r!=FS_OK) { return r; }
+                    }
+                }
+            }
+        }
+        enum fs_result r=fat_value(v,cluster,&cluster);
+        if (r!=FS_OK) { return r; }
+    } while (cluster<0x0ffffff8);
+    return dirs || count==expected ? FS_OK : FS_CORRUPT;
+}
+
+static enum fs_result check_tree(struct fat32_volume *v,unsigned char *used,unsigned char *dirs,size_t bytes)
+{
+    memset(used,0,bytes);memset(dirs,0,bytes);
+    mark(dirs,v->root);
+    uint32_t pending=v->root;
+    while (pending<=v->clusters+1) {
+        uint32_t dir=pending++;
+        if (!marked(dirs,dir)) { continue; }
+        dirs[dir/8]&=~(1u<<(dir%8));
+        enum fs_result r=check_chain(v,used,dirs,dir,0,&pending);
+        if (r!=FS_OK) { return r; }
+    }
+    return FS_OK;
+}
+
+static uint32_t normalized(uint32_t entry,const unsigned char *used,uint32_t cluster)
+{ return entry==0x0ffffff7 || marked(used,cluster) ? entry : 0; }
+
+static enum fs_result check_fat_table(struct fat32_volume *v,const unsigned char *used[2],unsigned source,
+                                       bool repair,bool apply,uint32_t *free_count,uint32_t *first_free)
+{
+    *free_count=0;*first_free=UINT32_MAX;
+    for (uint32_t i=0;i<v->fat_sectors;++i) {
+        unsigned char row[2][512],updated[512];
+        uint32_t lba=v->fat_lba+i;
+        enum fs_result r=sector(v,lba,row[0]);
+        if (r!=FS_OK) { return r; }
+        if (v->fats==2) {
+            r=sector(v,lba+v->fat_sectors,row[1]);
+            if (r!=FS_OK) { return r; }
+            if (!repair) {
+                for (unsigned j=0;j<512;++j) { if (row[0][j]!=row[1][j]) { return FS_CORRUPT; } }
+            }
+        }
+        if (!i && ((u32(row[source])&0x0fffffff)<0x0ffffff8 ||
+                   (u32(row[source]+4)&0x03ffffff)!=0x03ffffff)) { return FS_CORRUPT; }
+        memcpy(updated,row[source],sizeof(updated));
+        for (unsigned j=0;j<128;++j) {
+            uint64_t wide=(uint64_t)i*128+j;
+            if (wide<2 || wide>v->clusters+1u) { continue; }
+            uint32_t cluster=(uint32_t)wide;
+            uint32_t word=u32(row[source]+4*j),entry=word&0x0fffffff;
+            uint32_t selected=normalized(entry,used[source],cluster);
+            if (!repair && selected!=entry) { return FS_CORRUPT; }
+            if (repair && v->fats==2) {
+                uint32_t peer=u32(row[1-source]+4*j)&0x0fffffff;
+                if (used[1-source]) {
+                    peer=normalized(peer,used[1-source],cluster);
+                    if (peer!=selected && (peer<0x0ffffff8 || selected<0x0ffffff8) &&
+                        !((peer==0x0ffffff7 && !selected) || (!peer && selected==0x0ffffff7))) {
+                        return FS_CORRUPT;
+                    }
+                }
+                if (peer==0x0ffffff7) {
+                    if (selected && selected!=peer) { return FS_CORRUPT; }
+                    selected=peer;
+                }
+            }
+            put32(updated+j*4,(word&0xf0000000u)|selected);
+            if (!selected) {
+                ++*free_count;
+                if (*first_free==UINT32_MAX) { *first_free=cluster; }
+            }
+        }
+        if (apply) {
+            for (unsigned j=0;j<v->fats;++j) {
+                unsigned mirror=j ? source : v->fats-1-source;
+                bool changed=false;
+                for (unsigned k=0;k<512;++k) { changed|=row[mirror][k]!=updated[k]; }
+                if (changed) {
+                    r=write_sector(v,lba+mirror*v->fat_sectors,updated);
+                    if (r!=FS_OK) { return r; }
+                }
+            }
+        }
+    }
+    return FS_OK;
+}
+
+enum fs_result fat32_check(struct fat32_volume *v,void *workspace,size_t bytes,bool repair)
+{
+    if (!v || !v->ready || v->failed) { return FS_NOT_READY; }
+    size_t needed=fat32_check_workspace(v);
+    if (!workspace || bytes<needed) { return FS_NO_MEMORY; }
+    if (repair && (v->writable || !v->device.write || !v->device.flush)) { return FS_BUSY; }
+    size_t span=needed/3;
+    unsigned char *first=workspace,*second=first+span,*dirs=second+span;
+    const unsigned char *maps[2]={first,NULL};
+    unsigned source=0;
+    if (repair && v->fats==2) {
+        struct fat32_volume single=*v;
+        single.fats=1;
+        enum fs_result left=check_tree(&single,first,dirs,span);
+        single.fat_lba+=single.fat_sectors;
+        enum fs_result right=check_tree(&single,second,dirs,span);
+        if (left==FS_IO || right==FS_IO) { return FS_IO; }
+        if (left!=FS_OK && right!=FS_OK) { return FS_CORRUPT; }
+        if (left!=FS_OK) { source=1;maps[0]=NULL; }
+        if (right==FS_OK) { maps[1]=second; }
+    } else {
+        enum fs_result r=check_tree(v,first,dirs,span);
+        if (r!=FS_OK) { return r; }
+    }
+    uint32_t free_count,hint;
+    enum fs_result r=check_fat_table(v,maps,source,repair,false,&free_count,&hint);
+    if (r!=FS_OK || !repair) { return r; }
+    r=check_fat_table(v,maps,source,true,true,&free_count,&hint);
+    if (r!=FS_OK) { return r; }
+    uint32_t offsets[]={v->fsinfo,(uint32_t)v->fsinfo+v->backup};
+    unsigned copies=v->backup ? 2 : 1;
+    for (unsigned i=0;i<copies;++i) {
+        uint32_t offset=offsets[i];
+        if (!v->fsinfo || offset>=v->fat_lba-v->start) { continue; }
+        unsigned char row[512];
+        r=sector(v,v->start+offset,row);
+        if (r!=FS_OK) { return r; }
+        if (u32(row)!=0x41615252 || u32(row+484)!=0x61417272 || u32(row+508)!=0xaa550000) { continue; }
+        put32(row+488,free_count);put32(row+492,hint);
+        r=write_sector(v,v->start+offset,row);
+        if (r!=FS_OK) { return r; }
+    }
+    return flush(v);
+}
+
 enum fs_result fat32_enable_writes(struct fat32_volume *v)
 {
     if (!v || !v->ready) { return FS_NOT_READY; }

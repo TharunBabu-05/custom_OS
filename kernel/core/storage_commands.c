@@ -649,6 +649,12 @@ bool storage_command(const char *line)
         else { console_write(ramfs_error(r));console_write("\n"); }
         return true;
     }
+    if (same(line,"exchange check") || same(line,"exchange repair")) {
+        enum fs_result r=vfs_exchange_check(same(line,"exchange repair"));
+        console_write(r==FS_OK ? "PASS: exchange FAT32 allocation and mirrors.\n" : ramfs_error(r));
+        if (r!=FS_OK) { console_write("\n"); }
+        return true;
+    }
     if (same(line,"exchange on") || same(line,"fatwrite on")) {
         enum fs_result r=vfs_exchange_enable_writes();
         console_write(r==FS_OK ? "/exchange: FAT32 file writes enabled for this boot.\n" : ramfs_error(r));

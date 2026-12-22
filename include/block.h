@@ -4,7 +4,11 @@
 #include <stddef.h>
 #include <stdint.h>
 enum block_result { BLOCK_OK, BLOCK_ARGUMENT, BLOCK_RANGE, BLOCK_TIMEOUT, BLOCK_IO, BLOCK_UNSUPPORTED, BLOCK_NOT_READY, BLOCK_STALL };
-enum { BLOCK_BATCH_SECTORS=3 };
+enum { BLOCK_BATCH_SECTORS=3,BLOCK_MAX_BATCH_SECTORS=8 };
+struct block_io_stats {
+    uint64_t read_sectors,write_sectors,flushes,write_batches;
+    unsigned dirty_pages;
+};
 struct block_device {
     const char *name;
     uint64_t sectors; /* Bounds, in 512-byte sectors. May be an address limit. */
@@ -22,6 +26,8 @@ struct block_device {
     enum block_result (*check_media)(void *context);
     enum block_result (*write_batch)(void *context,uint64_t lba,const unsigned char *sectors,unsigned count);
     enum block_result (*discard)(void *context,uint64_t lba,unsigned sectors);
+    struct block_io_stats *io_stats;
+    unsigned batch_sectors; /* Zero uses the legacy controller limit. */
 };
 enum block_result block_read(const struct block_device *device,uint64_t lba,void *sector);
 enum block_result block_read_window(const struct block_device *device,uint64_t lba,void *sector,unsigned contiguous);
@@ -46,6 +52,7 @@ bool block_cache_init(void *arena,size_t bytes);
 /* Shared page LRU with sector validity. Writes invalidate overlapping data. */
 struct block_cache_stats {
     uint64_t hits,misses,evictions,read_ahead_batches,read_ahead_sectors,write_batches,write_sectors;
+    uint64_t discard_requests,discard_sectors,discard_errors,syncs;
     unsigned capacity,valid,pages,dirty_pages,dirty_sectors,peak_dirty_pages;
 };
 uint64_t block_cache_generation(void);

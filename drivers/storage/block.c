@@ -12,6 +12,7 @@ static struct cache_page {
 static unsigned char *backing;
 static uint64_t cache_generation;
 static uint64_t cache_clock,cache_hits,cache_misses,cache_evictions,read_ahead_batches,read_ahead_sectors;
+static uint64_t discard_requests,discard_sectors,discard_errors,syncs;
 struct dirty_page { uint64_t first;unsigned dirty; };
 static struct {
     const struct block_device *device;
@@ -19,6 +20,12 @@ static struct {
     unsigned head,count,peak;
     uint64_t batches,sectors;
 } stage;
+
+static unsigned batch_limit(const struct block_device *device)
+{
+    unsigned limit=device->batch_sectors ? device->batch_sectors : BLOCK_BATCH_SECTORS;
+    return limit>BLOCK_MAX_BATCH_SECTORS ? BLOCK_MAX_BATCH_SECTORS : limit;
+}
 
 bool block_cache_init(void *arena,size_t bytes)
 {
@@ -87,7 +94,8 @@ struct block_cache_stats block_cache_stats(void)
     struct block_cache_stats s={.hits=cache_hits,.misses=cache_misses,.evictions=cache_evictions,
         .read_ahead_batches=read_ahead_batches,.read_ahead_sectors=read_ahead_sectors,
         .write_batches=stage.batches,.write_sectors=stage.sectors,
-        .dirty_pages=stage.count,.peak_dirty_pages=stage.peak};
+        .dirty_pages=stage.count,.peak_dirty_pages=stage.peak,
+        .discard_requests=discard_requests,.discard_sectors=discard_sectors,.discard_errors=discard_errors,.syncs=syncs};
     if (backing) { s.capacity=BLOCK_CACHE_PAGES*SECTORS_PER_PAGE; }
     for (unsigned i=0;i<BLOCK_CACHE_PAGES;++i) {
         unsigned valid=cache[i].valid;
@@ -118,7 +126,7 @@ static void remember(const struct block_device *device,uint64_t lba,const unsign
     slot->valid|=1u<<sector_slot(lba);
 }
 
-enum block_result block_read_window(const struct block_device *device,uint64_t lba,void *sector,unsigned contiguous)
+static enum block_result read_window(const struct block_device *device,uint64_t lba,void *sector,unsigned contiguous)
 {
     if (!device || !device->read || !sector || !contiguous) { return BLOCK_ARGUMENT; }
     if (lba>=device->sectors) { return BLOCK_RANGE; }
@@ -134,20 +142,26 @@ enum block_result block_read_window(const struct block_device *device,uint64_t l
     if (e) { ++cache_hits;e->used=++cache_clock;copy_sector(sector,sector_data(e,lba));return BLOCK_OK; }
     ++cache_misses;
     unsigned count=1;
-    while (device->read_batch && count<contiguous && count<BLOCK_BATCH_SECTORS &&
+    while (device->read_batch && count<contiguous && count<batch_limit(device) &&
            count<device->sectors-lba && !cache_find(device,lba+count)) { ++count; }
     if (count==1) {
         enum block_result r=device->read(device->context,lba,sector);
         if (r==BLOCK_OK) { remember(device,lba,sector); }
         return r;
     }
-    unsigned char data[BLOCK_BATCH_SECTORS*512];
+    unsigned char data[BLOCK_MAX_BATCH_SECTORS*512];
     enum block_result r=device->read_batch(device->context,lba,data,count);
     if (r!=BLOCK_OK) { return r; }
     ++read_ahead_batches;read_ahead_sectors+=count-1;
     for (unsigned i=0;i<count;++i) { remember(device,lba+i,data+i*512); }
     copy_sector(sector,data);
     return BLOCK_OK;
+}
+enum block_result block_read_window(const struct block_device *device,uint64_t lba,void *sector,unsigned contiguous)
+{
+    enum block_result r=read_window(device,lba,sector,contiguous);
+    if (r==BLOCK_OK && device->io_stats) { ++device->io_stats->read_sectors; }
+    return r;
 }
 enum block_result block_read(const struct block_device *device,uint64_t lba,void *sector)
 { return block_read_window(device,lba,sector,1); }
@@ -170,12 +184,12 @@ static enum block_result drain_oldest(const struct block_device *device)
     if (next && (next->first<=page->first || next->first-page->first!=SECTORS_PER_PAGE)) { next=NULL; }
     while (page->dirty) {
         unsigned first=(unsigned)__builtin_ctz(page->dirty),count=1;
-        while (count<BLOCK_BATCH_SECTORS && first+count<SECTORS_PER_PAGE && (page->dirty&(1u<<(first+count)))) { ++count; }
+        while (count<batch_limit(device) && first+count<SECTORS_PER_PAGE && (page->dirty&(1u<<(first+count)))) { ++count; }
         unsigned from_next=0;
-        unsigned char joined[BLOCK_BATCH_SECTORS*SECTOR_BYTES];
+        unsigned char joined[BLOCK_MAX_BATCH_SECTORS*SECTOR_BYTES];
         const unsigned char *bytes=staged_sector(stage.head,first);
         if (next && first+count==SECTORS_PER_PAGE) {
-            while (from_next+count<BLOCK_BATCH_SECTORS && (next->dirty&(1u<<from_next))) { ++from_next; }
+            while (from_next+count<batch_limit(device) && (next->dirty&(1u<<from_next))) { ++from_next; }
             if (from_next) {
                 for (unsigned i=0;i<count;++i) { copy_sector(joined+i*SECTOR_BYTES,bytes+i*SECTOR_BYTES); }
                 for (unsigned i=0;i<from_next;++i) {
@@ -191,10 +205,12 @@ static enum block_result drain_oldest(const struct block_device *device)
         page->dirty&=~(((1u<<count)-1)<<first);
         if (from_next) { next->dirty&=~((1u<<from_next)-1); }
         ++stage.batches;stage.sectors+=total;
+        if (stage.device->io_stats) { ++stage.device->io_stats->write_batches; }
     }
     unsigned drained=next && !next->dirty ? 2 : 1;
     stage.head=stage_slot(drained);
     stage.count-=drained;
+    if (stage.device->io_stats) { stage.device->io_stats->dirty_pages=stage.count; }
     if (!stage.count) { stage.device=NULL; }
     return BLOCK_OK;
 }
@@ -232,6 +248,7 @@ enum block_result block_stage_write(const struct block_device *device,uint64_t l
         if (stage.count>stage.peak) { stage.peak=stage.count; }
     }
     stage.device=device;
+    if (device->io_stats) { ++device->io_stats->write_sectors;device->io_stats->dirty_pages=stage.count; }
     copy_sector(staged_sector(page,sector_index),sector);
     stage.pages[page].dirty|=1u<<sector_index;
     block_cache_invalidate(device,lba,1);
@@ -240,7 +257,10 @@ enum block_result block_stage_write(const struct block_device *device,uint64_t l
 
 void block_discard_staged(const struct block_device *device)
 {
-    if (stage.device==device) { stage.count=0;stage.device=NULL; }
+    if (stage.device==device) {
+        stage.count=0;stage.device=NULL;
+        if (device->io_stats) { device->io_stats->dirty_pages=0; }
+    }
 }
 
 enum block_result block_write(const struct block_device *device,uint64_t lba,const void *sector)
@@ -255,7 +275,9 @@ enum block_result block_write(const struct block_device *device,uint64_t lba,con
     /* Any write through the same transport makes a cached copy stale. */
     struct cache_page *e=cache_find(device,lba);
     if (e) { e->valid&=~(1u<<sector_slot(lba)); }
-    return device->write(device->context,lba,sector);
+    enum block_result r=device->write(device->context,lba,sector);
+    if (r==BLOCK_OK && device->io_stats) { ++device->io_stats->write_sectors; }
+    return r;
 }
 enum block_result block_flush(const struct block_device *device)
 {
@@ -265,7 +287,9 @@ enum block_result block_flush(const struct block_device *device)
         enum block_result result=drain_stage(device);
         if (result!=BLOCK_OK) { return result; }
     }
-    return device->flush(device->context);
+    enum block_result result=device->flush(device->context);
+    if (result==BLOCK_OK) { ++syncs;if (device->io_stats) { ++device->io_stats->flushes; } }
+    return result;
 }
 enum block_result block_discard(const struct block_device *device,uint64_t lba,unsigned sectors)
 {
@@ -275,7 +299,11 @@ enum block_result block_discard(const struct block_device *device,uint64_t lba,u
     enum block_result r=block_flush(device);
     if (r!=BLOCK_OK) { return r; }
     block_cache_invalidate(device,lba,sectors);
-    return device->discard(device->context,lba,sectors);
+    ++discard_requests;
+    r=device->discard(device->context,lba,sectors);
+    if (r==BLOCK_OK) { discard_sectors+=sectors; }
+    else { ++discard_errors; }
+    return r;
 }
 const char *block_error(enum block_result result)
 {

@@ -596,6 +596,11 @@ int main(int argc,char **argv)
     assert(heap_init() && ramfs_init("host-test")==FS_OK && vfs_mount_boot(&disk)==FS_OK && vfs_mount_data(&disk)==FS_OK);
     mounted_capacity();cursors_and_modes();leases();unlink_pinned();lock_order();limits_and_rollback();rename_leases();directory_leases();replacement_leases();
     extended_handles();descriptor_lifecycle();mapping_pin();boot_and_data();
+    assert(vfs_symlink("/","/tmp/loop-b","/tmp/loop-a")==FS_OK);
+    assert(vfs_symlink("/","/tmp/loop-a","/tmp/loop-b")==FS_OK);
+    char canonical[RAMFS_PATH_MAX];bool directory;
+    assert(vfs_resolve("/","/tmp/loop-a",canonical,&directory)==FS_LOOP);
+    assert(vfs_remove("/tmp/loop-a",false)==FS_OK && vfs_remove("/tmp/loop-b",false)==FS_OK);
     scaled_watches();
     locking_and_watch();mount_references();
     assert(vfs_remove("/tmp/base.txt",false)==FS_OK && !kfile_count() && heap_check());

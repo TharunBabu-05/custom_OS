@@ -39,8 +39,8 @@ static const char *const devices[]={"null","zero","random","tty","console","fb0"
 enum { NULL_DEVICE,ZERO_DEVICE,RANDOM_DEVICE,TTY_DEVICE,CONSOLE_DEVICE,FB_DEVICE,VDA_DEVICE,PTMX_DEVICE,CANVAS_DEVICE,GPIO_DEVICE,
        AUDIO_DEVICE,HV_DEVICE,TUN_DEVICE,MD_DEVICE };
 #define FUSE_DEVICE (sizeof(devices)/sizeof(*devices)-1)
-static const char *const proc_files[]={"uptime","meminfo","cpuinfo","mounts","processes","processes-long","net","desktop-apps","abi"};
-enum { UPTIME,MEMINFO,CPUINFO,MOUNTS,PROCESSES,PROCESSES_LONG,NET,DESKTOP_APPS,ABI,TCP,PID_DIR,STATUS,MAPS };
+static const char *const proc_files[]={"uptime","meminfo","cpuinfo","mounts","processes","processes-long","net","desktop-apps","abi","storage"};
+enum { UPTIME,MEMINFO,CPUINFO,MOUNTS,PROCESSES,PROCESSES_LONG,NET,DESKTOP_APPS,ABI,STORAGE,TCP,PID_DIR,STATUS,MAPS };
 
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a;++b; }return *a==*b; }
 static bool dev_path(const char *path) { return path[1]=='d'; }
@@ -54,7 +54,7 @@ static int proc_path(const char *path,uint64_t *pid)
     bool restricted=process_proc_restricted();
     if (same(path,"net/tcp")) { return restricted ? -1 : TCP; }
     int index=find(path,proc_files,sizeof(proc_files)/sizeof(*proc_files));
-    if (restricted && (index==MEMINFO || index==CPUINFO || index==NET || index==MOUNTS)) { return -1; }
+    if (restricted && (index==MEMINFO || index==CPUINFO || index==NET || index==MOUNTS || index==STORAGE)) { return -1; }
     if (index>=0) { return index; }
     if (*path<'1' || *path>'9') { return -1; }
     uint64_t id=0;
@@ -233,6 +233,36 @@ static enum fs_result generate(const char *path,struct proc_output *out)
     case PROCESSES: process_proc_table(false,out);break;
     case PROCESSES_LONG: process_proc_table(true,out);break;
     case DESKTOP_APPS: package_desktop_entries(out);break;
+    case STORAGE: {
+        const char *paths[]={"/boot","/data","/exchange","/removable"};
+        uint64_t hz=timer_frequency(),seconds=hz ? timer_ticks()/hz : 0;
+        for (unsigned i=0;i<sizeof(paths)/sizeof(*paths);++i) {
+            struct block_io_stats row=vfs_mount_io(paths[i]);
+            proc_text(out,"mount=");proc_text(out,paths[i]);
+            proc_text(out," read_sectors=");proc_number(out,row.read_sectors,10,0);
+            proc_text(out," write_sectors=");proc_number(out,row.write_sectors,10,0);
+            proc_text(out," syncs=");proc_number(out,row.flushes,10,0);
+            proc_text(out," read_sectors_per_second=");proc_number(out,seconds ? row.read_sectors/seconds : 0,10,0);
+            proc_text(out," write_sectors_per_second=");proc_number(out,seconds ? row.write_sectors/seconds : 0,10,0);
+            proc_text(out," syncs_per_second=");proc_number(out,seconds ? row.flushes/seconds : 0,10,0);
+            proc_text(out," dirty_pages=");proc_number(out,row.dirty_pages,10,0);
+            proc_text(out,"\n");
+        }
+        struct block_cache_stats io=block_cache_stats();
+        proc_text(out,"mount=/data deferred_files=");proc_number(out,vfs_data_pending_files(),10,0);
+        proc_text(out," owned_pages=");proc_number(out,vfs_data_owned_pages(),10,0);
+        proc_text(out,"\nshared_cache read_hits=");proc_number(out,io.hits,10,0);
+        proc_text(out," read_misses=");proc_number(out,io.misses,10,0);
+        proc_text(out," read_ahead_sectors=");proc_number(out,io.read_ahead_sectors,10,0);
+        proc_text(out," write_sectors=");proc_number(out,io.write_sectors,10,0);
+        proc_text(out," write_batches=");proc_number(out,io.write_batches,10,0);
+        proc_text(out," syncs=");proc_number(out,io.syncs,10,0);
+        proc_text(out," dirty_sectors=");proc_number(out,io.dirty_sectors,10,0);
+        proc_text(out," discard_requests=");proc_number(out,io.discard_requests,10,0);
+        proc_text(out," discard_sectors=");proc_number(out,io.discard_sectors,10,0);
+        proc_text(out," discard_errors=");proc_number(out,io.discard_errors,10,0);
+        proc_text(out,"\n");break;
+    }
     case ABI:
         metric(out,"sdk_version=",OUROS_SDK_VERSION,"\n");
         metric(out,"syscall_abi=",OUROS_SYSCALL_ABI_VERSION,"\n");

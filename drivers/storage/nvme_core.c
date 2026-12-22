@@ -118,6 +118,7 @@ bool nvme_core_init_namespace(struct nvme_controller *nv,const struct nvme_io_op
     }
     memcpy(nv->serial_raw,data+4,sizeof(nv->serial_raw));
     nv->serial[20]=0;
+    nv->deallocate=(data[520]&4u)!=0; /* Identify Controller ONCS: Dataset Management. */
     if (nvme_core_submit(nv,0,6,0,bounce_dma(nv),2,0,0)!=BLOCK_OK) {
         (void)nvme_core_shutdown(nv);
         return false;
@@ -231,6 +232,53 @@ static enum block_result block_write_cb(void *context,uint64_t lba,const unsigne
 
 static enum block_result block_flush_cb(void *context)
 { return nvme_core_flush(context); }
+static enum block_result block_discard_cb(void *context,uint64_t sector,unsigned sectors)
+{
+    struct nvme_controller *nv=context;
+    if (!nv->ready) { return BLOCK_NOT_READY; }
+    unsigned unit=nv->sectors_per_lba;
+    if (!nv->deallocate || !unit || sector%unit || sectors%unit) { return BLOCK_UNSUPPORTED; }
+    if (!sectors || sector>=nv->sectors || sectors>nv->sectors-sector) { return BLOCK_RANGE; }
+    uint32_t range[4]={0,sectors/unit,(uint32_t)(sector/unit),(uint32_t)((sector/unit)>>32)};
+    memcpy(bounce_ptr(nv),range,sizeof(range));
+    return nvme_core_submit(nv,1,9,nv->namespace_id,bounce_dma(nv),0,4,0);
+}
+
+static enum block_result block_batch(struct nvme_controller *nv,uint64_t sector,void *data,unsigned count,bool write)
+{
+    if (!nv->ready) { return BLOCK_NOT_READY; }
+    if (!count || sector>=nv->sectors || count>nv->sectors-sector) { return BLOCK_RANGE; }
+    unsigned unit=nv->sectors_per_lba;
+    unsigned char *bytes=data,*bounce=bounce_ptr(nv);
+    while (count) {
+        unsigned batch=8;
+        if (count<batch) { batch=count; }
+        batch-=batch%unit;
+        if (sector%unit || !batch) {
+            enum block_result r=nvme_core_io(nv,sector++,bytes,write);
+            if (r!=BLOCK_OK) { return r; }
+            bytes+=512;--count;continue;
+        }
+        uint64_t lba=sector/unit;
+        if (write) { memcpy(bounce,bytes,batch*512u); }
+        enum block_result r=nvme_core_submit(nv,1,write ? 1 : 2,nv->namespace_id,bounce_dma(nv),
+                                             (uint32_t)lba,(uint32_t)(lba>>32),batch/unit-1);
+        if (r!=BLOCK_OK) { return r; }
+        if (!write) { memcpy(bytes,bounce,batch*512u); }
+        sector+=batch;bytes+=batch*512u;count-=batch;
+    }
+    return BLOCK_OK;
+}
+
+static enum block_result block_read_batch_cb(void *context,uint64_t sector,unsigned char *data,unsigned count)
+{
+    struct nvme_controller *nv=context;
+    if (nv->fail_next_read) { nv->fail_next_read=false;return BLOCK_IO; }
+    return block_batch(nv,sector,data,count,false);
+}
+static enum block_result block_write_batch_cb(void *context,uint64_t sector,const unsigned char *data,unsigned count)
+{ return block_batch(context,sector,(void *)data,count,true); }
+
 static enum block_result block_check_cb(void *context)
 {
     struct nvme_controller *nv=context;
@@ -244,6 +292,9 @@ void nvme_core_block_device(struct nvme_controller *nv,const char *name,bool wri
         .name=name,.sectors=nv->sectors,.capacity_known=true,
         .context=nv,.read=block_read_cb,
         .write=writable ? block_write_cb : NULL,
-        .flush=writable ? block_flush_cb : NULL,.check_media=block_check_cb
+        .flush=writable ? block_flush_cb : NULL,.check_media=block_check_cb,
+        .discard=writable && nv->deallocate ? block_discard_cb : NULL,
+        .read_batch=block_read_batch_cb,.write_batch=writable ? block_write_batch_cb : NULL,
+        .batch_sectors=8
     };
 }

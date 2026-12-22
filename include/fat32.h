@@ -52,6 +52,8 @@ enum fs_result fat32_plan_open(struct fat32_volume *,const char *path,struct fat
  * and the staging buffer can contain a prefix. */
 enum fs_result fat32_plan_read(const struct fat32_read_plan *,uint32_t offset,void *buffer,
                                size_t capacity,size_t *count,bool cache_only);
+size_t fat32_check_workspace(const struct fat32_volume *);
+enum fs_result fat32_check(struct fat32_volume *,void *,size_t,bool repair);
 enum fs_result fat32_enable_writes(struct fat32_volume *);
 enum fs_result fat32_format(const struct block_device *,uint32_t start,uint32_t total,const char label[11]);
 enum fs_result fat32_mkdir(struct fat32_volume *,const char *);

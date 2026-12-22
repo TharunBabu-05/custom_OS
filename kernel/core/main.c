@@ -1149,6 +1149,12 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     bool report=boot_requested(dtb,"ouros.bootstats=","on");
     bool healthy=rescue || !boot_requested(dtb,"ouros.trialhealth=","auto") || trial_health(board.name,dtb);
     setup_disabled=rescue || !healthy;
+    if (healthy && !rescue && !boot_requested(dtb,"ouros.startup=","resc") &&
+        boot_requested(dtb,"ouros.root=","data-overlay")) {
+        bool mounted=storage_mount_boot() && storage_mount_data() && vfs_root_overlay_enable()==FS_OK;
+        console_write(mounted ? "Root overlay active: OurFS v7 over RAMFS.\n" :
+                                "Root overlay unavailable. Using volatile RAMFS.\n");
+    }
     if (healthy && !rescue && boot_requested(dtb,"ouros.startup=","server")) {
         startup_server();
         boot_mark("monitor-ready",true);

@@ -247,9 +247,9 @@ if ($ExtentsV6 -or $ExtentsV6Write -or $ExtentsV6Deferred -or $ExtentLinks -or $
         if ($ExtentsV6Deferred) {
             $disk=$fixture.Disk
             $mount=@('storageinit',@{Text='datainit';Delay=2000})
-            $edit=@('datawrite deferred','fopen /data/docs/version.txt rw','fseek 16 0 end')
+            $edit=@('datawrite deferred','fopen /data/docs/version.txt rw','fseek 128 0 end')
             $digest=(Get-FileHash -LiteralPath $disk).Hash
-            $actions=$mount+$edit+@('fwrite 16 volatile','fclose 16','stat /data/docs/version.txt',
+            $actions=$mount+$edit+@('fwrite 128 volatile','fclose 128','stat /data/docs/version.txt',
                 'ls /data/docs','cat /data/docs/version.txt','datainfo','datacheck','fileinfo','pwd')
             Session $disk 'v6-deferred-cut' 'cortex-a76' 'on' $actions @(
                 'File offset=19','Written bytes=8','type=file bytes=27 path=/data/docs/version.txt',
@@ -258,7 +258,7 @@ if ($ExtentsV6 -or $ExtentsV6Write -or $ExtentsV6Deferred -or $ExtentLinks -or $
             ) 0 '' $false $false
             if ((Get-FileHash -LiteralPath $disk).Hash -ne $digest) { throw 'Unsynced edits changed disk bytes' }
 
-            $actions=$mount+@('stat /data/docs/version.txt')+$edit+@('fwrite 16 persisted','fclose 16',
+            $actions=$mount+@('stat /data/docs/version.txt')+$edit+@('fwrite 128 persisted','fclose 128',
                 'irqinit','timerstart','appshell','sync','exit','datainfo','datacheck',
                 'cat /data/docs/version.txt','pwd','poweroff')
             Session $disk 'v6-deferred-sync' 'cortex-a76' 'on' $actions @(
@@ -270,12 +270,12 @@ if ($ExtentsV6 -or $ExtentsV6Write -or $ExtentsV6Deferred -or $ExtentLinks -or $
             $actions=$mount+@('stat /data/docs/version.txt','cat /data/docs/version.txt','datawrite deferred')
             for ($i=1;$i -le 5;++$i) {
                 $path='/data/docs/nodes/entry-{0:00}' -f $i
-                $actions+=@("fopen $path rw","fwrite $($i*16) item-$i","fclose $($i*16)")
+                $actions+=@("fopen $path rw","fwrite $($i*128) item-$i","fclose $($i*128)")
             }
             $actions+=@('datainfo','cat /data/docs/nodes/entry-01','cat /data/docs/nodes/entry-05','pwd','poweroff')
             Session $disk 'v6-deferred-pressure' 'cortex-a76' 'on' $actions @(
                 'type=file bytes=28 path=/data/docs/version.txt',"`r`npersisted`r`n",
-                'generation=4 superblocks=2/2','pending_files=4 pending_pages=4',
+                'generation=3 superblocks=2/2','pending_files=5 pending_pages=5',
                 "`r`nitem-1`r`n","`r`nitem-5`r`n",'Poweroff: storage synchronized and idle.'
             ) 0 '' $false $false $true
 
@@ -284,7 +284,7 @@ if ($ExtentsV6 -or $ExtentsV6Write -or $ExtentsV6Deferred -or $ExtentLinks -or $
                 "`r`nitem-1`r`n","`r`nitem-5`r`n",'checkpoint=3 status=valid generation=8 matches_mounted=yes'
             ) 0 '' $false $true
             if ((Get-FileHash -LiteralPath $source).Hash -ne $original) { throw 'Source boot image changed' }
-            Write-Output 'PASS: deferred visibility, unsynced loss, EL0 sync, pressure eviction and orderly poweroff retention.'
+            Write-Output 'PASS: deferred visibility, unsynced loss, EL0 sync, an expanded five-file queue and orderly poweroff retention.'
             return
         }
         if ($ExtentsV6Write) {

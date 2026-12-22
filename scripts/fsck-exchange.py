@@ -1,4 +1,4 @@
-"""Check the third MBR partition of a regular OurOS image without writing it."""
+"""Check the third MBR partition of a regular OurOS image with optional offline repair."""
 
 import argparse
 from array import array
@@ -86,17 +86,20 @@ def lfn_name(rows, alias):
     return name
 
 
-def check(source):
-    primary, fat_sectors, data, spc, limit, root = geometry(source)
+def load_fat(source, first, sectors, limit):
     fat = array("I")
-    for first in range(0, fat_sectors, 128):
-        count = min(128, fat_sectors-first)
-        table = read_at(source, primary+first, count)
-        require(table == read_at(source, primary+fat_sectors+first, count), "FAT mirrors disagree")
-        if len(fat)<limit:
+    for at in range(0, sectors, 128):
+        count = min(128, sectors-at)
+        table = read_at(source, first+at, count)
+        if len(fat) < limit:
             fat.frombytes(table[:4*(limit-len(fat))])
     if sys.byteorder != "little":
         fat.byteswap()
+    return fat
+
+
+def walk(source, layout, fat):
+    _, _, data, spc, limit, root = layout
     require(len(fat) == limit and fat[0]&MASK >= END and fat[1]&0x03FFFFFF == 0x03FFFFFF, "invalid reserved FAT entries")
     claimed = bytearray(limit)
 
@@ -166,20 +169,104 @@ def check(source):
                     actual = sum(1 for _ in chain(target)) if target else 0
                     require(actual == expected, "file length disagrees with FAT chain")
         require(not pending and (not parent or len(dots)==2), "incomplete FAT32 directory")
+    return (file_count, directory_count, claimed.count(1)), claimed
+
+
+def check(source):
+    layout = geometry(source)
+    primary, sectors, _, _, limit, _ = layout
+    for at in range(0, sectors, 128):
+        count = min(128, sectors-at)
+        require(read_at(source, primary+at, count) ==
+                read_at(source, primary+sectors+at, count), "FAT mirrors disagree")
+    fat = load_fat(source, primary, sectors, limit)
+    stats, claimed = walk(source, layout, fat)
     for cluster in range(2, limit):
         if fat[cluster]&MASK not in (0, BAD):
             require(claimed[cluster], "unreachable allocated FAT32 cluster")
-    return file_count, directory_count, claimed.count(1)
+    return stats
+
+
+def repair(source):
+    layout = geometry(source)
+    primary, sectors, _, _, limit, _ = layout
+    candidates = []
+    for base in (primary, primary+sectors):
+        fat = load_fat(source, base, sectors, limit)
+        try:
+            _, claimed = walk(source, layout, fat)
+        except (ValueError, UnicodeError):
+            continue
+        for i in range(2, limit):
+            if not claimed[i] and fat[i]&MASK != BAD:
+                fat[i] &= ~MASK
+        candidates.append((base, fat))
+    require(candidates, "neither FAT mirror describes a consistent directory tree")
+    base, fat = candidates[0]
+    if len(candidates) == 2:
+        peer = candidates[1][1]
+        # Preserve every bad-cluster marker, even if just one readable copy has it.
+        for i in range(2, limit):
+            left, right = fat[i]&MASK, peer[i]&MASK
+            if {left, right} == {0, BAD}:
+                fat[i] = (fat[i]&~MASK) | BAD
+            else:
+                require(left == right or min(left, right) >= END,
+                        "ambiguous FAT mirrors describe different live or bad chains")
+    else:
+        peer = load_fat(source, primary+sectors if base == primary else primary, sectors, limit)
+        for i in range(2, limit):
+            if peer[i]&MASK == BAD:
+                require(fat[i]&MASK in (0, BAD), "bad-cluster marker conflicts with live data")
+                fat[i] = (fat[i]&~MASK) | BAD
+
+    if sys.byteorder != "little":
+        fat.byteswap()
+    table = fat.tobytes()
+    if sys.byteorder != "little":
+        fat.byteswap()
+    # Retain padding from the verified copy. Update the other FAT first so
+    # the selected live mapping remains available if the repair is interrupted.
+    padding = len(table)%SECTOR
+    if padding:
+        table += read_at(source, base+len(table)//SECTOR)[padding:]
+    for at in range(len(table)//SECTOR, sectors):
+        table += read_at(source, base+at)
+    for mirror in (primary+sectors if base == primary else primary, base):
+        source.seek(mirror*SECTOR)
+        source.write(table)
+        source.flush()
+        os.fsync(source.fileno())
+
+    mbr = read_at(source, 0)
+    start = number(mbr, 486, 4)
+    boot = read_at(source, start)
+    fsinfo, backup = number(boot, 48, 2), number(boot, 50, 2)
+    free = sum(not value&MASK for value in fat[2:])
+    hint = next((i for i in range(2, limit) if not fat[i]&MASK), 0xffffffff)
+    if 0 < fsinfo < primary-start:
+        for offset in dict.fromkeys((fsinfo, backup+fsinfo)):
+            if offset >= primary-start:
+                continue
+            row = bytearray(read_at(source, start+offset))
+            if row[:4] == b"RRaA" and row[484:488] == b"rrAa" and row[508:] == b"\0\0\x55\xaa":
+                struct.pack_into("<II", row, 488, free, hint)
+                source.seek((start+offset)*SECTOR)
+                source.write(row)
+        source.flush()
+        os.fsync(source.fileno())
+    return check(source)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
+    parser.add_argument("--repair", action="store_true", help="repair an unmounted image in place")
     args = parser.parse_args()
     try:
         require(args.image.is_file(), "expected a regular image file")
-        with args.image.open("rb") as source:
-            files, directories, clusters = check(source)
+        with args.image.open("r+b" if args.repair else "rb") as source:
+            files, directories, clusters = (repair if args.repair else check)(source)
     except (ValueError, OSError) as error:
         parser.exit(1, f"fsck-exchange: {error}\n")
     print(f"PASS: exchange FAT32 mirrors, {files} files, {directories} directories and {clusters} reachable clusters.")

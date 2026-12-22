@@ -17,6 +17,7 @@ static bool v7_writable,v7_failed;
 static uint64_t v7_revision=1;
 uint64_t vfs_v7_revision(void) { return v7_revision; }
 static unsigned v7_umask;
+static bool root_overlay;
 static bool data_attempted;
 static enum fs_result data_mount_result;
 static bool package_edit,account_edit,audit_edit;
@@ -33,14 +34,15 @@ static unsigned watch_count;
 static void watch_emit(unsigned kind,const char *path,const char *target);
 static void watch_disconnect(const char *path);
 /* Existing regular files only. Namespace changes still publish synchronously. */
-enum { PENDING_FILES=4 };
+enum { PENDING_MAX_FILES=64,PENDING_MAX_PAGES=1024 };
 struct pending_file {
     char path[RAMFS_PATH_MAX];
     uint64_t physical;
     unsigned pages;
     uint32_t size;
 };
-static struct pending_file pending[PENDING_FILES];
+static struct pending_file *pending;
+static unsigned pending_capacity;
 static unsigned pending_count;
 static bool deferred_writes;
 static const char *boot_path(const char *path);
@@ -64,6 +66,17 @@ static struct vfs_mount_ref core_mounts[]={
     {.path="/removable",.type=VFS_FAT}
 };
 enum { CORE_ROOT, CORE_BOOT, CORE_DATA, CORE_EXCHANGE, CORE_REMOVABLE };
+static struct block_io_stats mount_io[CORE_REMOVABLE+1];
+
+struct block_io_stats vfs_mount_io(const char *path)
+{
+    if (!path) { return (struct block_io_stats){0}; }
+    if (same(path,"/boot")) { return mount_io[CORE_BOOT]; }
+    if (same(path,"/data")) { return mount_io[CORE_DATA]; }
+    if (same(path,"/exchange")) { return mount_io[CORE_EXCHANGE]; }
+    if (same(path,"/removable")) { return mount_io[CORE_REMOVABLE]; }
+    return (struct block_io_stats){0};
+}
 
 static bool core_mounted(unsigned index)
 {
@@ -96,6 +109,7 @@ struct vfs_mount_ref *vfs_mount_hold(const char *path)
 {
     struct vfs_mount_ref *mount=find_virtual_mount(path);
     if (!mount && path) { mount=overlay_reference(path); }
+    if (!mount && vfs_on_v7(path)) { mount=&core_mounts[CORE_DATA]; }
     if (!mount && path) {
         mount=&core_mounts[CORE_ROOT];
         for (unsigned i=CORE_BOOT;i<=CORE_REMOVABLE;++i) {
@@ -211,6 +225,7 @@ static unsigned pending_pages(void)
     for (unsigned i=0;i<pending_count;++i) { pages+=pending[i].pages; }
     return pages;
 }
+unsigned vfs_data_pending_files(void) { return pending_count; }
 unsigned vfs_data_owned_pages(void) { return extents.index_pages+pending_pages(); }
 
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a; ++b; } return *a==*b; }
@@ -355,11 +370,30 @@ static enum fs_result write_gate(const char *path)
 }
 bool vfs_write_denied(const char *path)
 { return write_gate(path)==FS_ACCESS; }
-static const char *data_path(const char *p)
+static bool root_lower(const char *path)
 {
-    const char *relative=p ? path_suffix(core_mounts[CORE_DATA].path,p) : NULL;
-    return relative && !*relative ? "/" : relative;
+    static const char *const reserved[]={"/boot","/data","/dev","/proc","/tmp","/sys","/var","/mnt",
+                                         "/exchange","/removable","/README.txt","/overlay","/.ouros-overlay",
+                                         "/.ouros-root"};
+    for (unsigned i=0;i<sizeof(reserved)/sizeof(*reserved);++i) {
+        if (path_suffix(reserved[i],path)) { return true; }
+    }
+    return path[0]=='/' && path[1]=='o' && path[2]=='v' && path[3]=='l' && path[4]=='-';
 }
+static const char *data_relative(const char *path,char upper[RAMFS_PATH_MAX+5])
+{
+    if (!path) { return NULL; }
+    const char *local=path_suffix("/data",path);
+    if (local) { return *local ? local : "/"; }
+    if (!root_overlay || path[0]!='/' || !path[1] || root_lower(path)) { return NULL; }
+    size_t length=0;
+    while (length<RAMFS_PATH_MAX && path[length]) { ++length; }
+    if (length==RAMFS_PATH_MAX) { return NULL; }
+    memcpy(upper,"/root",5);
+    memcpy(upper+5,path,length+1);
+    return upper;
+}
+#define data_path(path) data_relative((path),(char[RAMFS_PATH_MAX+5]){0})
 static unsigned pending_find(const char *path)
 {
     unsigned i=0;
@@ -371,7 +405,7 @@ static void pending_drop(unsigned i)
     if (i==pending_count) { return; }
     if (pending[i].pages) { (void)page_free_run(pending[i].physical,pending[i].pages); }
     for (;i+1<pending_count;++i) { pending[i]=pending[i+1]; }
-    --pending_count;
+    if (!--pending_count) { kfree(pending);pending=NULL;pending_capacity=0; }
 }
 static enum fs_result pending_flush(unsigned i)
 {
@@ -423,9 +457,26 @@ static enum fs_result pending_patch(const char *path,uint32_t size,uint32_t offs
     } else if (grew && old_size && !fresh) {
         memcpy(data,(const void *)(uintptr_t)file.physical,(size_t)old_size);
     }
-    if (fresh && pending_count==PENDING_FILES) {
-        r=pending_flush(0);
+    unsigned owned=pending_pages();
+    uint64_t budget=(pages_stats().free_pages+owned)/32;
+    if (budget>PENDING_MAX_PAGES) { budget=PENDING_MAX_PAGES; }
+    if (budget<pages) {
+        r=FS_NO_MEMORY;
+        goto failed;
+    }
+    while ((fresh && pending_count==PENDING_MAX_FILES) || owned-file.pages+pages>budget) {
+        unsigned oldest=(!fresh && !slot) ? 1 : 0;
+        if (oldest>=pending_count) { r=FS_NO_MEMORY;goto failed; }
+        r=pending_flush(oldest);
         if (r!=FS_OK) { goto failed; }
+        if (!fresh && oldest<slot) { --slot; }
+        owned=pending_pages();
+    }
+    if (fresh && pending_count==pending_capacity) {
+        unsigned capacity=pending_capacity ? pending_capacity*2 : 4;
+        struct pending_file *grown=krealloc(pending,capacity*sizeof(*pending));
+        if (!grown) { r=FS_NO_MEMORY;goto failed; }
+        pending=grown;pending_capacity=capacity;
     }
     if (size>old_size) { memset(data+old_size,0,size-old_size); }
     if (length) { memcpy(data+offset,bytes,length); }
@@ -530,7 +581,12 @@ enum fs_result vfs_data_v7_check(void)
 enum fs_result vfs_data_v7_scrub_step(struct ourfs_v7_scrub *cursor,void *buffer)
 {
     if (!vfs_data_v7()) { return FS_NOT_READY; }
-    return v7_failed ? FS_IO : ourfs_v7_scrub_step(&v7,cursor,buffer);
+    if (v7_failed) { return FS_IO; }
+    struct block_device uncached=*v7.device;
+    uncached.cached=false;
+    struct ourfs_v7_volume scanned=v7;
+    scanned.device=&uncached;
+    return ourfs_v7_scrub_step(&scanned,cursor,buffer);
 }
 
 enum fs_result vfs_data_v7_repair(const struct block_device *device,struct ourfs_v7_repair_report *report)
@@ -786,6 +842,15 @@ enum fs_result vfs_data_reclaim(unsigned budget,unsigned *steps)
     return r;
 }
 
+enum fs_result vfs_data_trim_step(uint64_t *cursor,uint64_t *discarded)
+{
+    if (!v7_writable) { return FS_READ_ONLY; }
+    if (v7_failed) { return FS_IO; }
+    enum fs_result r=ourfs_v7_trim(&v7,cursor,128,discarded);
+    if (r==FS_OK && *cursor==v7.blocks) { *cursor=0; }
+    return r;
+}
+
 enum fs_result vfs_data_trim(uint64_t *cursor,uint64_t *discarded)
 {
     if (!v7_writable) { return FS_READ_ONLY; }
@@ -886,14 +951,75 @@ enum fs_result vfs_snapshot_report(const char *path)
     return r;
 }
 
+static const char root_marker[]="ouros-root-v1\n";
+
+static enum fs_result seed_root_overlay(void)
+{
+    const char *dirs[]={"/data/root","/data/root/etc","/data/root/home","/data/root/home/user"};
+    for (unsigned i=0;i<sizeof(dirs)/sizeof(*dirs);++i) {
+        enum fs_result r=vfs_mkdir(dirs[i]);
+        if (r!=FS_OK) { return r; }
+    }
+    const char *source[]={"/etc/hostname","/etc/board"};
+    const char *target[]={"/data/root/etc/hostname","/data/root/etc/board"};
+    for (unsigned i=0;i<2;++i) {
+        const char *bytes;
+        size_t length;
+        enum fs_result r=ramfs_read(0,source[i],&bytes,&length);
+        if (r==FS_OK) { r=vfs_write(target[i],bytes,length); }
+        if (r!=FS_OK) { return r; }
+    }
+    return vfs_write("/data/root/.ouros-root",root_marker,sizeof(root_marker)-1);
+}
+
+enum fs_result vfs_root_overlay_enable(void)
+{
+    if (root_overlay) { return FS_OK; }
+    if (!vfs_data_v7() || v7_failed) { return FS_UNSUPPORTED; }
+    struct fs_metadata info;
+    enum fs_result r=ourfs_v7_metadata(&v7,"/root",&info);
+    bool new_root=r==FS_NOT_FOUND;
+    if (!new_root) {
+        if (r!=FS_OK || (info.mode&FS_MODE_TYPE)!=FS_MODE_DIR) { return FS_CORRUPT; }
+        if ((v7.features&OURFS_V7_OWNERS) && (info.uid || (info.mode&0022))) { return FS_ACCESS; }
+        if (v7.features&OURFS_V7_OWNERS) {
+            r=ourfs_v7_metadata(&v7,"/root/.ouros-root",&info);
+            if (r!=FS_OK || info.uid || (info.mode&0022)) { return FS_ACCESS; }
+        }
+        char stamp[sizeof(root_marker)];
+        size_t length;
+        r=ourfs_v7_read(&v7,"/root/.ouros-root",0,stamp,sizeof(stamp),&length);
+        if (r!=FS_OK || length!=sizeof(root_marker)-1) { return FS_CORRUPT; }
+        for (size_t i=0;i<length;++i) { if (stamp[i]!=root_marker[i]) { return FS_CORRUPT; } }
+        const char *dirs[]={"/root/etc","/root/home"};
+        for (unsigned i=0;i<2;++i) {
+            if (ourfs_v7_metadata(&v7,dirs[i],&info)!=FS_OK || (info.mode&FS_MODE_TYPE)!=FS_MODE_DIR) { return FS_CORRUPT; }
+        }
+    }
+    r=vfs_data_enable_writes(false);
+    if (r!=FS_OK) { return r; }
+    if (new_root) {
+        unsigned saved_mask=v7_umask;
+        v7_umask=022;
+        r=seed_root_overlay();
+        v7_umask=saved_mask;
+        if (r!=FS_OK) { v7_writable=false;return r; }
+    }
+    root_overlay=true;
+    return FS_OK;
+}
+
 enum fs_result vfs_mount_data(const struct block_device *device)
 {
+    if (!device) { return FS_BAD_ARGUMENT; }
     if (vfs_data_mounted()) { return FS_BUSY; }
     if (!data_attempted) {
         data_attempted=true;
-        data_mount_result=mount_v7(device);
-        if (data_mount_result==FS_UNSUPPORTED) { data_mount_result=data_extents_mount(&extents,device); }
-        if (data_mount_result==FS_UNSUPPORTED) { data_mount_result=persist_mount(&data_volume,device); }
+        struct block_device tracked=*device;
+        tracked.io_stats=&mount_io[CORE_DATA];
+        data_mount_result=mount_v7(&tracked);
+        if (data_mount_result==FS_UNSUPPORTED) { data_mount_result=data_extents_mount(&extents,&tracked); }
+        if (data_mount_result==FS_UNSUPPORTED) { data_mount_result=persist_mount(&data_volume,&tracked); }
     }
     return data_mount_result;
 }
@@ -1245,6 +1371,7 @@ enum fs_result vfs_mount_boot_slot(const struct block_device *device,unsigned pa
     if (!device) { return FS_BAD_ARGUMENT; }
     struct block_device cached=*device;cached.cached=true;
     block_cache_reset();
+    cached.io_stats=&mount_io[CORE_BOOT];
     return fat32_mount_boot_slot(&boot,&cached,partition);
 }
 enum fs_result vfs_mount_boot_id(const struct block_device *device,const struct partition_id *id)
@@ -1252,27 +1379,52 @@ enum fs_result vfs_mount_boot_id(const struct block_device *device,const struct 
     if (boot.ready) { return FS_BUSY; }
     if (!device || !id) { return FS_BAD_ARGUMENT; }
     struct block_device cached=*device;cached.cached=true;
+    cached.io_stats=&mount_io[CORE_BOOT];
     return fat32_mount_id(&boot,&cached,id);
 }
 bool vfs_boot_mounted(void) { return boot.ready; }
+static enum fs_result check_exchange(bool repair)
+{
+    size_t bytes=fat32_check_workspace(&exchange);
+    void *work=bytes ? kvmalloc(bytes) : NULL;
+    if (!work) { return FS_NO_MEMORY; }
+    enum fs_result r=fat32_check(&exchange,work,bytes,repair);
+    kfree(work);
+    return r;
+}
+
+static enum fs_result exchange_writable(void)
+{
+    if (exchange.writable) { return FS_OK; }
+    enum fs_result r=check_exchange(false);
+    return r==FS_OK ? fat32_enable_writes(&exchange) : r;
+}
+
 static enum fs_result mount_exchange(bool writable)
 {
     if (!boot.ready) { return FS_NOT_READY; }
     if (exchange.ready) {
         if (exchange.failed) { return FS_IO; }
-        return writable ? fat32_enable_writes(&exchange) : FS_OK;
+        return writable ? exchange_writable() : FS_OK;
     }
     if (kfile_path_busy("/exchange",true)) { return FS_BUSY; }
     int node;
     if (ramfs_lookup(0,"/exchange",&node)!=FS_NOT_FOUND) { return FS_EXISTS; }
-    enum fs_result result=fat32_mount_exchange(&exchange,&boot.device);
-    if (result==FS_OK && writable) { result=fat32_enable_writes(&exchange); }
+    struct block_device tracked=boot.device;tracked.io_stats=&mount_io[CORE_EXCHANGE];
+    enum fs_result result=fat32_mount_exchange(&exchange,&tracked);
     if (result==FS_OK) { result=ramfs_mkdir(0,"/exchange"); }
     if (result!=FS_OK) { exchange.ready=false; }
-    return result;
+    return result==FS_OK && writable ? exchange_writable() : result;
 }
 enum fs_result vfs_exchange_mount(void) { return mount_exchange(false); }
 enum fs_result vfs_exchange_enable_writes(void) { return mount_exchange(true); }
+enum fs_result vfs_exchange_check(bool repair)
+{
+    if (repair && kfile_path_busy("/exchange",true)) { return FS_BUSY; }
+    enum fs_result r=mount_exchange(false);
+    return r==FS_OK ? check_exchange(repair) : r;
+}
+
 bool vfs_removable_mounted(void) { return removable.ready; }
 bool vfs_on_removable(const char *path)
 { return removable.ready && path && path_suffix("/removable",path); }
@@ -1284,7 +1436,8 @@ enum fs_result vfs_removable_mount(const struct block_device *device,bool writab
     if (removable.ready || kfile_path_busy("/removable",true)) { return FS_BUSY; }
     int node;
     if (ramfs_lookup(0,"/removable",&node)!=FS_NOT_FOUND) { return FS_EXISTS; }
-    enum fs_result result=fat32_mount(&removable,device);
+    struct block_device tracked=*device;tracked.io_stats=&mount_io[CORE_REMOVABLE];
+    enum fs_result result=fat32_mount(&removable,&tracked);
     if (result==FS_OK && writable) { result=fat32_enable_writes(&removable); }
     if (result==FS_OK) { result=ramfs_mkdir(0,"/removable"); }
     if (result!=FS_OK) { removable=(struct fat32_volume){0}; }
@@ -1651,6 +1804,19 @@ static void ramfs_public_entry(const char *name,bool directory,size_t bytes,void
     if (!same(name,upper_root+1)) { listing->emit(name,directory,bytes,listing->context); }
 }
 
+static void root_layer_entry(const char *name,bool directory,size_t bytes,void *context)
+{
+    const struct listing *listing=context;
+    char path[RAMFS_PATH_MAX];
+    if (joined(path,"/",name) && !root_lower(path)) { listing->emit(name,directory,bytes,listing->context); }
+}
+
+static void root_base_entry(const char *name,bool directory,size_t bytes,void *context)
+{
+    char path[RAMFS_PATH_MAX];
+    if (joined(path,"/",name) && root_lower(path)) { ramfs_public_entry(name,directory,bytes,context); }
+}
+
 enum fs_result vfs_list(const char *absolute,ramfs_emit emit,void *context)
 {
     if (!absolute || !emit) { return FS_BAD_ARGUMENT; }
@@ -1678,6 +1844,12 @@ enum fs_result vfs_list(const char *absolute,ramfs_emit emit,void *context)
     const char *path=fat_path(absolute,&volume);
     if (path && volume->ready) { struct listing l={emit,context}; return fat32_list(volume,path,fat_entry,&l); }
     struct listing listing={emit,context};
+    if (root_overlay && same(absolute,"/")) {
+        struct ourfs_v7_volume volume=v7_request();
+        if (v7_failed) { return FS_IO; }
+        enum fs_result r=ourfs_v7_list(&volume,"/root",root_layer_entry,&listing);
+        return r==FS_OK ? ramfs_list(0,absolute,root_base_entry,&listing) : r;
+    }
     return same(absolute,"/") ? ramfs_list(0,absolute,ramfs_public_entry,&listing) :
                                 ramfs_list(0,absolute,emit,context);
 }

@@ -31,7 +31,7 @@ struct nvme_controller {
     char serial[21];
     unsigned char nguid[16],eui64[8],serial_raw[20];
     unsigned step,commands,timeout_ms,sectors_per_lba;
-    bool ready,fail_next_read;
+    bool ready,fail_next_read,deallocate;
 };
 
 bool nvme_core_init(struct nvme_controller *,const struct nvme_io_ops *);

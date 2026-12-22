@@ -12,7 +12,9 @@
 static const char log_path[]="/data/maintenance.log",previous_path[]="/data/maintenance.prev";
 static struct schedule {
     uint64_t period,next,runs,failures;
-} scrub_schedule,rotate_schedule;
+} scrub_schedule,rotate_schedule,trim_schedule;
+static uint64_t trim_cursor,trim_blocks,scrub_bad_inode,scrub_bad_offset,scrub_bad_block;
+static bool trimming;
 static struct ourfs_v7_scrub scrub;
 static uint64_t scrub_budget,scrub_deadline,scrub_revision,poll_at;
 static bool scrubbing;
@@ -25,6 +27,11 @@ static void log_scrub(const char *result)
 {
     ++scrub_schedule.runs;
     if (!equal(result,"ok")) { ++scrub_schedule.failures; }
+    if (equal(result,"error")) {
+        scrub_bad_inode=scrub.inode;
+        scrub_bad_offset=scrub.offset;
+        scrub_bad_block=scrub.failed_block;
+    }
     scrubbing=false;
     char text[512];
     size_t used=0;
@@ -37,7 +44,7 @@ static void log_scrub(const char *result)
 
 void maintenance_poll(uint64_t now)
 {
-    if ((!scrub_schedule.period && !rotate_schedule.period) || now<poll_at) { return; }
+    if ((!scrub_schedule.period && !rotate_schedule.period && !trim_schedule.period) || now<poll_at) { return; }
     uint64_t hz=timer_frequency();
     poll_at=now+hz/100+1;
     if (!vfs_data_mounted()) { return; }
@@ -50,7 +57,10 @@ void maintenance_poll(uint64_t now)
     }
     if (scrubbing) {
         if (now>=scrub_deadline) { log_scrub("timeout"); }
-        else if (scrub_revision!=vfs_v7_revision()) { log_scrub("changed"); }
+        else if (scrub_revision!=vfs_v7_revision()) {
+            scrub=(struct ourfs_v7_scrub){0};
+            scrub_revision=vfs_v7_revision();
+        }
         else if (vfs_data_v7_scrub_step(&scrub,scrub_buffer)!=FS_OK) { log_scrub("error"); }
         else if (scrub.done) { log_scrub("ok"); }
     } else if (rotate_schedule.period && now>=rotate_schedule.next) {
@@ -58,6 +68,18 @@ void maintenance_poll(uint64_t now)
         enum fs_result r=vfs_publish("/",log_path,previous_path);
         ++rotate_schedule.runs;
         if (r!=FS_OK && r!=FS_NOT_FOUND) { ++rotate_schedule.failures; }
+    }
+    if (!scrubbing && trim_schedule.period && (trimming || now>=trim_schedule.next)) {
+        uint64_t discarded=0;
+        if (!trimming) { trim_cursor=0;trimming=true; }
+        enum fs_result r=vfs_data_trim_step(&trim_cursor,&discarded);
+        trim_blocks+=discarded;
+        if (r!=FS_OK || !trim_cursor) {
+            trimming=false;
+            ++trim_schedule.runs;
+            if (r!=FS_OK) { ++trim_schedule.failures; }
+            trim_schedule.next=now+trim_schedule.period;
+        }
     }
     vfs_identity(uid,gid);
 }
@@ -120,25 +142,33 @@ bool maintenance_command(const char *line)
             console_write(" active=");console_write(scrubbing ? "yes" : "no");
             console_write(" rotate runs=");console_u64(rotate_schedule.runs);
             console_write(" failures=");console_u64(rotate_schedule.failures);console_write("\n");
+            console_write("Last scrub error inode=");console_u64(scrub_bad_inode);
+            console_write(" offset=");console_u64(scrub_bad_offset);
+            console_write(" block=");console_u64(scrub_bad_block);
+            console_write(" trim runs=");console_u64(trim_schedule.runs);
+            console_write(" failures=");console_u64(trim_schedule.failures);
+            console_write(" discarded_blocks=");console_u64(trim_blocks);console_write("\n");
             return true;
         }
         if (args.count==1 && equal(args.bytes,"off")) {
-            scrub_schedule.period=rotate_schedule.period=0;scrubbing=false;
+            scrub_schedule.period=rotate_schedule.period=trim_schedule.period=0;scrubbing=trimming=false;
             console_write("Built-in maintenance schedules cleared.\n");return true;
         }
         bool is_scrub=args.count==3 && equal(args.bytes,"scrub");
         bool is_rotate=args.count==2 && equal(args.bytes,"rotate");
+        bool is_trim=args.count==2 && equal(args.bytes,"trim");
         unsigned interval,budget=0;
-        if ((is_scrub || is_rotate) && app_args_uint(args.bytes+args.offset[1],86400,&interval) && interval &&
+        if ((is_scrub || is_rotate || is_trim) && app_args_uint(args.bytes+args.offset[1],86400,&interval) && interval &&
             (!is_scrub || (app_args_uint(args.bytes+args.offset[2],300,&budget) && budget && budget<=interval))) {
             uint64_t hz=timer_frequency();
             if (!hz || !vfs_data_v7()) { console_write("Maintenance requires a timer and mounted OurFS v7.\n");return true; }
-            struct schedule *job=is_scrub ? &scrub_schedule : &rotate_schedule;
+            struct schedule *job=is_scrub ? &scrub_schedule : is_trim ? &trim_schedule : &rotate_schedule;
             job->period=interval*hz;job->next=timer_ticks();
             if (is_scrub) { scrub_budget=budget*hz;scrubbing=false; }
+            if (is_trim) { trimming=false; }
             console_write("Built-in maintenance scheduled.\n");return true;
         }
     }
-    console_write("Usage: maint scrub INTERVAL BUDGET | maint rotate INTERVAL | maint status | maint off\n");
+    console_write("Usage: maint scrub INTERVAL BUDGET | maint rotate INTERVAL | maint trim INTERVAL | maint status | maint off\n");
     return true;
 }

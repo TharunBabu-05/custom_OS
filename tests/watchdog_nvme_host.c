@@ -107,7 +107,7 @@ static void nv_wr(void *ctx,unsigned off,uint32_t v)
         uint8_t *buf=prp ? (uint8_t *)(uintptr_t)(prp-0x1000000000ULL) : NULL;
         if (op==6u) {
             memset(buf,0,4096u);
-            if (sq[10]==1u) { buf[0]='O'; buf[1]='U'; }
+            if (sq[10]==1u) { buf[0]='O'; buf[1]='U';buf[520]=4; }
             else if (sq[10]==2u) {
                 const uint32_t ids[]={1,7};
                 memcpy(buf,ids,sizeof(ids));
@@ -136,8 +136,19 @@ static void nv_wr(void *ctx,unsigned off,uint32_t v)
         uint8_t *buf=prp ? (uint8_t *)(uintptr_t)(prp-0x1000000000ULL) : NULL;
         uint32_t lba=sq[10];
         size_t blk=1u<<n->lba_shift;
-        if (op==2u) { memcpy(buf,n->disk[lba],blk); }
-        else if (op==1u) { memcpy(n->disk[lba],buf,blk); }
+        if (op==2u || op==1u) {
+            for (uint32_t i=0;i<=sq[12];++i) {
+                assert(lba+i<16 && (i+1)*blk<=4096);
+                if (op==2u) { memcpy(buf+i*blk,n->disk[lba+i],blk); }
+                else { memcpy(n->disk[lba+i],buf+i*blk,blk); }
+            }
+        } else if (op==9u) {
+            uint32_t fields[4];
+            memcpy(fields,buf,sizeof(fields));
+            assert(sq[10]==0 && sq[11]==4 && !fields[0] && !fields[3]);
+            assert(fields[1] && fields[2]<16 && fields[1]<=16-fields[2]);
+            for (uint32_t i=0;i<fields[1];++i) { memset(n->disk[fields[2]+i],0,blk); }
+        }
         post_cqe(n->iocq,idx,(uint16_t)v,1u,(uint16_t)cid,n->fail_cmd ? 1u : 0u);
     }
 }
@@ -199,6 +210,18 @@ int main(int argc,char **argv)
         if (shift==12) {
             assert(bdev.read(bdev.context,8u,rx)==BLOCK_OK && memcmp(neighbor,rx,512u)==0);
         }
+        uint8_t run[4096],check[4096];
+        memset(run,0x7d,sizeof(run));
+        assert(bdev.batch_sectors==8 && bdev.discard && bdev.write_batch && bdev.read_batch);
+        unsigned commands=ctrl.commands;
+        assert(bdev.write_batch(bdev.context,8,run,8)==BLOCK_OK);
+        assert(bdev.read_batch(bdev.context,8,check,8)==BLOCK_OK);
+        assert(ctrl.commands==commands+2 && !memcmp(run,check,sizeof(run)));
+        if (shift==12) { assert(bdev.discard(bdev.context,9,1)==BLOCK_UNSUPPORTED); }
+        assert(bdev.discard(bdev.context,8,8)==BLOCK_OK);
+        assert(bdev.read_batch(bdev.context,8,check,8)==BLOCK_OK);
+        for (unsigned i=0;i<sizeof(check);++i) { assert(!check[i]); }
+        if (shift==12) { assert(bdev.write(bdev.context,sec,tx)==BLOCK_OK); }
         assert(bdev.read(bdev.context,bdev.sectors,rx)==BLOCK_RANGE);
         nm.fail_cmd=true;
         assert(bdev.read(bdev.context,0u,rx)==BLOCK_IO);

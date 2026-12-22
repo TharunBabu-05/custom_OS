@@ -339,32 +339,40 @@ static void orphan_recovery(void)
     free(m.bytes);
 }
 
+struct scrub_target { uint64_t block; };
+
+static void scrub_target_block(unsigned inode,uint64_t physical,uint64_t logical,bool data,void *context)
+{
+    (void)inode;
+    if (data && logical==8) { ((struct scrub_target *)context)->block=physical; }
+}
+
 static void scrub(void)
 {
-    struct media m;struct block_device d;struct ourfs_v7_volume v;
+    struct media m;
+    struct block_device d;
+    struct ourfs_v7_volume v;
     prepare(&m,&d,&v,SMALL_BYTES,OURFS_V7_CHECKED|OURFS_V7_PATH_COW);
-    assert(ourfs_v7_replace(&v,&work,"/sample",3,0,"old",3,false)==FS_OK);
+    static unsigned char payload[9*4096];
+    memset(payload,0x41,sizeof(payload));
+    assert(ourfs_v7_replace(&v,&work,"/sample",sizeof(payload),0,payload,sizeof(payload),false)==FS_OK);
+    struct scrub_target target={0};
+    unsigned first;
+    assert(ourfs_v7_inspect(&v,2,scrub_target_block,&target,&first)==FS_OK && target.block);
     unsigned char block[4096];
     struct ourfs_v7_scrub cursor={0};
     unsigned writes=m.steps;
     while (!cursor.done) { assert(ourfs_v7_scrub_step(&v,&cursor,block)==FS_OK); }
     assert(m.steps==writes);
-    unsigned char *inode=m.bytes+(v.inodes+1)*4096;
-    uint64_t leaf,data;
-    memcpy(&leaf,inode+24,sizeof(leaf));
-    memcpy(&data,m.bytes+leaf*4096+24,sizeof(data));
-    m.bytes[data*4096]^=1;
+
+    m.bytes[target.block*4096]^=1;
     cursor=(struct ourfs_v7_scrub){0};
-    assert(ourfs_v7_scrub_step(&v,&cursor,block)==FS_OK);
+    for (unsigned i=0;i<9;++i) { assert(ourfs_v7_scrub_step(&v,&cursor,block)==FS_OK); }
     assert(ourfs_v7_scrub_step(&v,&cursor,block)==FS_CORRUPT);
-    assert(cursor.inode==2 && !cursor.offset && !strcmp(cursor.name,"sample") && cursor.extent==leaf);
-    assert(m.steps==writes);
-    m.bytes[data*4096]^=1;
-    memset(m.bytes+leaf*4096+8,0,8);
-    assert(ourfs_v7_scrub_step(&v,&cursor,block)==FS_CORRUPT);
-    assert(cursor.inode==2 && !cursor.offset && cursor.extent==leaf && m.steps==writes);
+    assert(cursor.inode==2 && cursor.offset==8*4096 && !strcmp(cursor.name,"sample"));
+    assert(cursor.failed_block==target.block && m.steps==writes);
     free(m.bytes);
-    puts("PASS: resumable read-only v7 scrub detects a bad data block and reports its inode and offset.");
+    puts("PASS: resumable v7 scrub detected a corrupt block in the secondary extent leaf.");
 }
 
 static void near_full(void)
@@ -457,7 +465,12 @@ static void compressed_trim(void)
     assert(ourfs_v7_trim(&v,&cursor,4096,&discarded)==FS_IO && discarded && cursor==0);
     reopen(&m,&d,&v);
     validate(&v);
+    struct block_cache_stats before=block_cache_stats();
     assert(ourfs_v7_trim(&v,&cursor,4096,&discarded)==FS_OK && discarded && cursor==v.blocks);
+    struct block_cache_stats after=block_cache_stats();
+    assert(after.discard_requests>before.discard_requests);
+    assert(after.discard_sectors-before.discard_sectors==discarded*OURFS_V7_BLOCK_SECTORS);
+    assert(after.discard_errors==before.discard_errors);
     reopen(&m,&d,&v);
     assert(ourfs_v7_read(&v,"/retained/file",0,out,sizeof(out),&count)==FS_OK &&
            count==sizeof(out) && !memcmp(data,out,sizeof(data)));

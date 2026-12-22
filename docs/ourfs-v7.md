@@ -135,6 +135,31 @@ FAT copies, cluster ownership, directory records, and file-length agreement.
 [QEMU capacity test](../scripts/test-v7-capacity.py) ·
 [Exchange consistency checker](../scripts/fsck-exchange.py)
 
+`exchange on` checks ownership, chains and both FAT mirrors before enabling
+writes. `exchange check` reports allocation consistency. On a read-only
+exchange mount, `exchange repair` reconciles a torn mirror when the live
+mapping is unambiguous, frees orphaned chains and corrects valid FSInfo
+records. It preserves bad-cluster markers and refuses cross-linked trees.
+For an unmounted host image, use `python scripts/fsck-exchange.py IMAGE --repair`.
+
+`maint scrub INTERVAL BUDGET` checks published data from the backing device in
+small steps. `maint status` reports the last failing inode and block. Use
+`maint trim INTERVAL` to scan free blocks periodically on a writable v7 volume.
+Trim checks the journal before each batch. It needs a transport that
+advertises discard, such as a compatible NVMe or VirtIO block device.
+
+Boot with `ouros.root=data-overlay` to use `/data/root` as the persistent layer
+for ordinary root paths including `/etc` and `/home`. The initial mount seeds
+hostname and board data from RAMFS. System mount points, `/tmp`, `/var` and the
+built-in README continue to use their existing backends. An invalid or
+incomplete root marker leaves RAMFS active and the persistent tree accessible
+through a successful `/data` mount. Rescue startup uses RAMFS.
+
+`/proc/storage` reports I/O sectors, syncs, boot-average rates and the
+device write-cache depth for each storage mount. It also reports the
+deferred-file queue on `/data` and shared cache and discard counters.
+
+
 Create, replace, truncate, unlink and rename publish inode and allocation
 changes through the redo journal. A reflink publishes a second inode pointing
 to the same immutable extent tree or leaf chain. Updating either file allocates

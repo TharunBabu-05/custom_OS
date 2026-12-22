@@ -327,6 +327,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-fsck-exchange.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-root-overlay-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-installer.ps1 -HostCompiler $env:OUROS_HOST_CC
           & scripts/test-ourfs-v7.ps1 -HostCompiler $env:OUROS_HOST_CC
           & scripts/test-files.ps1 -Image $image -HostCompiler $env:OUROS_HOST_CC

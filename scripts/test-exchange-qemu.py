@@ -101,7 +101,25 @@ def main(image, interchange=False):
             )
             if interchange:
                 runpy.run_path(str(ROOT / "scripts/fsck-exchange.py"))["check"](output)
-    print("PASS: explicit /exchange mount, FAT32 persistence and identical FAT mirrors; /boot bytes unchanged.")
+        cluster = (sectors - reserved - 2*fat_size)//bpb[13] + 1
+        entry = (first+fat_size)*SECTOR + 4*cluster
+        with disk.open("r+b") as output:
+            output.seek(entry)
+            assert output.read(4) == bytes(4)
+            output.seek(entry)
+            output.write(struct.pack("<I", 0x0fffffff))
+        with memory["session"](kernel, devices) as guest:
+            guest.check("storageinit", "/boot: FAT32 read-only")
+            guest.check("exchange on", "corrupt filesystem")
+            guest.check("exchange repair", "PASS: exchange FAT32 allocation and mirrors.")
+            guest.check("exchange check", "PASS: exchange FAT32 allocation and mirrors.")
+            guest.check("exchange on", "/exchange: FAT32 file writes enabled for this boot.")
+            guest.check("poweroff", "Poweroff: storage synchronized and idle.")
+        with disk.open("rb") as output:
+            output.seek(entry)
+            assert output.read(4) == bytes(4)
+            assert digest_region(output, boot * SECTOR, sectors * SECTOR) == boot_hash
+    print("PASS: exchange mount, FAT32 persistence, torn mirror write gate and repair; /boot bytes unchanged.")
 
 
 if __name__ == "__main__":
