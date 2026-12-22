@@ -149,7 +149,7 @@ bool x86_copy_user_locked(struct addr_space *mm,uint64_t user_va,void *kernel_bu
                              bool *need_shootdown)
 {
     if (!bytes) { return true; }
-    if (!mm || user_va<USER_BASE || user_va-USER_BASE>=USER_SLOTS*PAGE ||
+    if (!mm || !kernel_buf || user_va<USER_BASE || user_va-USER_BASE>=USER_SLOTS*PAGE ||
         bytes>USER_SLOTS*PAGE-(user_va-USER_BASE)) { return false; }
     uint64_t start=user_va-USER_BASE;
     uint64_t first_slot=start/PAGE,last_slot=(start+bytes-1)/PAGE;
@@ -157,6 +157,11 @@ bool x86_copy_user_locked(struct addr_space *mm,uint64_t user_va,void *kernel_bu
         uint64_t entry=mm->pt[slot];
         if ((entry&(PRESENT|USER))!=(PRESENT|USER)) { return false; }
         if (write && !(entry&(WRITABLE|COW))) { return false; }
+    }
+    if (write) {
+        for (uint64_t slot=first_slot;slot<=last_slot;++slot) {
+            if ((mm->pt[slot]&COW) && !x86_break_cow_locked(mm,(unsigned)slot,need_shootdown)) { return false; }
+        }
     }
     unsigned char *kbytes=kernel_buf;
     size_t done=0;
@@ -166,7 +171,6 @@ bool x86_copy_user_locked(struct addr_space *mm,uint64_t user_va,void *kernel_bu
         unsigned page_off=(unsigned)(offset%PAGE);
         size_t chunk=PAGE-page_off;
         if (chunk>bytes-done) { chunk=bytes-done; }
-        if (write && (mm->pt[slot]&COW) && !x86_break_cow_locked(mm,slot,need_shootdown)) { return false; }
         uint64_t pa=(mm->pt[slot]&FRAME_ADDRESS)+page_off;
         if (write) {
             memcpy((void *)(uintptr_t)pa,kbytes+done,chunk);
@@ -188,12 +192,14 @@ bool x86_copy_from_user(struct addr_space *mm,void *dst,uint64_t user_va,size_t 
 
 bool x86_copy_to_user(struct addr_space *mm,uint64_t user_va,const void *src,size_t bytes)
 {
+    if (!bytes) { return true; }
+    if (!mm || !src) { return false; }
     bool shootdown=false;
     struct x86_lock_guard vg=x86_lock(&x86_vm_lock);
     uint64_t cr3=(uintptr_t)mm->pml4;
     bool ok=x86_copy_user_locked(mm,user_va,(void *)(uintptr_t)src,bytes,true,&shootdown);
     x86_unlock(vg);
-    if (ok && shootdown) { x86_tlb_shootdown(cr3,user_va&~(uint64_t)(PAGE-1),(bytes+PAGE-1)/PAGE+1); }
+    if (shootdown) { x86_tlb_shootdown(cr3,user_va&~(uint64_t)(PAGE-1),(bytes+PAGE-1)/PAGE+1); }
     return ok;
 }
 

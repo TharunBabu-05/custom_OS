@@ -81,7 +81,9 @@ The kernel is modular and monolithic. Firmware hands control to the AArch64
 entry code, the kernel runs at EL1, and applications run with user privileges
 at EL0. Secondary CPUs can execute user code and handle selected syscalls
 when enabled. The boot CPU still coordinates shared kernel state and most
-drivers. [Architecture](docs/architecture.md) · [Boot source](arch/aarch64/boot/firmware.S) · [ELF loader](kernel/process/elf_app.c)
+drivers. [Architecture and decisions](docs/architecture.md#architecture-decisions) · [Boot source](arch/aarch64/boot/firmware.S) · [ELF loader](kernel/process/elf_app.c)
+
+For setup, contributor checks and hardware evidence, see the [maintainer guide](docs/CONTRIBUTING.md).
 
 ## Try it in QEMU
 

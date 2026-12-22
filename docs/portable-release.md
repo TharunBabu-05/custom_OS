@@ -29,6 +29,21 @@ for the destination architecture.
 
 ## Artifact inventory and independent replay
 
+Stage the candidate with `scripts/publish-release.py stage RELEASE SUMMARY
+--output STAGING`. The staged `release-sbom.json` binds the source and ABI,
+target toolchains, firmware pins and artifact hashes. `SHA256SUMS.txt` also
+covers the BOM. Use a fresh directory for a second staging run or a
+`publish --dry-run` rehearsal. Publication checks the staged hashes and
+requires the named tag to exist before creating a GitHub Release.
+
+The [retirement manifest](../boards/archive-retirement.json) records the
+checksums of legacy Git ZIPs and their intended release URLs. A `retained`
+record still resolves through Git. Mark an asset `retired` after copying it
+to the recorded URL and independently verifying its SHA-256. Remove that
+ZIP and its allowlist entry together, preserve the sidecar, and run
+`python scripts/check-repo-bloat.py --verify-remote`. Earlier commits retain
+the original binaries.
+
 Use a release directory containing the four ZIPs and their sidecars, plus
 the corresponding SDK. The inventory binds source inputs, build provenance,
 toolchains, native boot dependencies, profile hashes, and artifact hashes.

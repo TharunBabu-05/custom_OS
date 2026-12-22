@@ -1,0 +1,342 @@
+{
+  "schema": 1,
+  "features": {
+    "Pi 5 USB boot and UART": {
+      "maturity": "works",
+      "source_sha256": "83b5168fae4a9afd0987f1fcec3ccca210f0a8ca2948e3a1c5a15c1af93d05e2",
+      "physical_captures": 2,
+      "documentation_links": 0,
+      "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
+      "capture_commit": "dbbbc4c5a37b-dirty",
+      "status": "dirty-capture",
+      "changed_files": 6,
+      "capture_date": "2026-12-14"
+    },
+    "Signed A/B updates and watchdog rollback": {
+      "maturity": "works",
+      "source_sha256": "1badba752d65b68cb390c3464b05e1bfc715e506eaacff07ee0b966e6465a52d",
+      "physical_captures": 2,
+      "documentation_links": 0,
+      "last_capture": "proofs/pi5-preview-uart-2026-12-19.txt",
+      "capture_commit": "f385bb78c4a8",
+      "status": "stale",
+      "changed_files": 2,
+      "capture_date": "2026-12-19"
+    },
+    "Automatic trial health gate": {
+      "maturity": "works",
+      "source_sha256": "a40cf53857be4079357833f18ff1620cf91441bf16e2c708e5bd9a30333152c9",
+      "physical_captures": 1,
+      "documentation_links": 0,
+      "last_capture": "proofs/pi5-automatic-trial-health-2026-12-12.txt",
+      "capture_commit": null,
+      "status": "unrecorded-commit",
+      "changed_files": null,
+      "capture_date": "2026-12-12"
+    },
+    "RISC-V 64": {
+      "maturity": "partial",
+      "source_sha256": "f6fde1531b9bdd59b776f76dc7f21c0d17120b9d226bd43f1c6e10f239923c03",
+      "physical_captures": 0,
+      "documentation_links": 1,
+      "last_capture": null,
+      "capture_commit": null,
+      "status": "no-physical-capture",
+      "changed_files": null
+    },
+    "x86_64": {
+      "maturity": "partial",
+      "source_sha256": "934e8c1e0393dd0597650b98c500404aae28f124e085362b4d336eb361ee1dc8",
+      "physical_captures": 0,
+      "documentation_links": 1,
+      "last_capture": null,
+      "capture_commit": null,
+      "status": "no-physical-capture",
+      "changed_files": null
+    },
+    "EL0 processes and IPC": {
+      "maturity": "works",
+      "source_sha256": "fe3b09eeb55a89c6fbb0654257647a67a778a8297e90456cd8059f607658a02f",
+      "physical_captures": 2,
+      "documentation_links": 0,
+      "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
+      "capture_commit": "dbbbc4c5a37b-dirty",
+      "status": "dirty-capture",
+      "changed_files": 25,
+      "capture_date": "2026-12-14"
+    },
+    "Multicore kernel": {
+      "maturity": "partial",
+      "source_sha256": "f2e36eea50c6d9ac3f2f11881a9831d4e19bb8a494bf52e3c0c3fc85d3c545ca",
+      "physical_captures": 2,
+      "documentation_links": 1,
+      "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",
+      "capture_commit": "f80cea73e22a-dirty",
+      "status": "dirty-capture",
+      "changed_files": 21,
+      "capture_date": "2026-12-13"
+    },
+    "Memory and scheduling": {
+      "maturity": "works",
+      "source_sha256": "7cf1dc932ca2966666147b90f19882cee8467069570f2d8d6934ebd434c7aea1",
+      "physical_captures": 1,
+      "documentation_links": 2,
+      "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
+      "capture_commit": null,
+      "status": "unrecorded-commit",
+      "changed_files": null,
+      "capture_date": "2026-11-27"
+    },
+    "Shell, PTYs, editor and multiplexer": {
+      "maturity": "works",
+      "source_sha256": "4c68529bd478e17262d3e963795c80127e5bff047483e64e8d5eed9c12418f54",
+      "physical_captures": 2,
+      "documentation_links": 0,
+      "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
+      "capture_commit": "b6d669b",
+      "status": "stale",
+      "changed_files": 23,
+      "capture_date": "2026-12-05"
+    },
+    "USB keyboard shell input": {
+      "maturity": "works",
+      "source_sha256": "8489351055d1e6a6434f45a8cec98a7034e33ee796953b2d3526fdadba040e03",
+      "physical_captures": 1,
+      "documentation_links": 0,
+      "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
+      "capture_commit": "b6d669b",
+      "status": "stale",
+      "changed_files": 10,
+      "capture_date": "2026-12-05"
+    },
+    "USB hubs, mouse and SuperSpeed": {
+      "maturity": "partial",
+      "source_sha256": "613f8a96f5b4bc10843d9a571c160db68fbebed35834346031402330622b4e1a",
+      "physical_captures": 1,
+      "documentation_links": 1,
+      "last_capture": "proofs/pi5-usb-accessories-boot-selection-2026-11-24.txt",
+      "capture_commit": null,
+      "status": "unrecorded-commit",
+      "changed_files": null,
+      "capture_date": "2026-11-24"
+    },
+    "ELF runtime and native tools": {
+      "maturity": "partial",
+      "source_sha256": "8a9ca5ee17530b67391e65e9d45bea249684073d3c09aec3ee202366dfc5d66a",
+      "physical_captures": 1,
+      "documentation_links": 1,
+      "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
+      "capture_commit": "b6d669b",
+      "status": "stale",
+      "changed_files": 67,
+      "capture_date": "2026-12-05"
+    },
+    "Local filesystems and package management": {
+      "maturity": "works",
+      "source_sha256": "58c962ab4a1784a0c052967cda20220b94a91cb7194c04f83f25925e98f399f8",
+      "physical_captures": 2,
+      "documentation_links": 1,
+      "last_capture": "proofs/pi5-storage-migration-power-cut-2026-11-27.txt",
+      "capture_commit": null,
+      "status": "unrecorded-commit",
+      "changed_files": null,
+      "capture_date": "2026-11-27"
+    },
+    "OurFS v7": {
+      "maturity": "partial",
+      "source_sha256": "fbd08f330193ae48d241c382a1b2d34b9f42dbddb6d47d37b5c07a340c9bcbaa",
+      "physical_captures": 2,
+      "documentation_links": 1,
+      "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
+      "capture_commit": "dbbbc4c5a37b-dirty",
+      "status": "dirty-capture",
+      "changed_files": 16,
+      "capture_date": "2026-12-14"
+    },
+    "Wired Ethernet and DHCP": {
+      "maturity": "works",
+      "source_sha256": "bb14849ae8803ad9fe493422a9545d9194bbc86da8580dfe32bbffe9bc319fa5",
+      "physical_captures": 3,
+      "documentation_links": 0,
+      "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
+      "capture_commit": "dbbbc4c5a37b-dirty",
+      "status": "dirty-capture",
+      "changed_files": 2,
+      "capture_date": "2026-12-14"
+    },
+    "Wired DHCP recovery": {
+      "maturity": "works",
+      "source_sha256": "20fc7f432213109a9fd854d9c8d4fa40e124caf2f2a64cb13f9b2029bb85bab9",
+      "physical_captures": 4,
+      "documentation_links": 0,
+      "last_capture": "proofs/pi5-wired-dhcp-renewal-2026-12-13.txt",
+      "capture_commit": "f80cea73e22a-dirty",
+      "status": "dirty-capture",
+      "changed_files": 3,
+      "capture_date": "2026-12-13"
+    },
+    "Pi 5 Ethernet and Wi-Fi route selection": {
+      "maturity": "partial",
+      "source_sha256": "02139781ca78111b04fe15e441972e9d0aeb3c651dc1d6c329e0b3e6342862f6",
+      "physical_captures": 2,
+      "documentation_links": 3,
+      "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
+      "capture_commit": "dbbbc4c5a37b-dirty",
+      "status": "dirty-capture",
+      "changed_files": 3,
+      "capture_date": "2026-12-14"
+    },
+    "WPA3 Wi-Fi, DNS and ping": {
+      "maturity": "works",
+      "source_sha256": "09c368671c28822870222daf89f48c992054e636521d4708f83db5b14aa368b2",
+      "physical_captures": 3,
+      "documentation_links": 0,
+      "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
+      "capture_commit": "b6d669b",
+      "status": "stale",
+      "changed_files": 16,
+      "capture_date": "2026-12-05"
+    },
+    "TLS and HTTPS": {
+      "maturity": "partial",
+      "source_sha256": "dab0a1234c8bc3b0e740044866dc26f8749a71ca7d1e8a45d5fb9cf0f7d2aec5",
+      "physical_captures": 3,
+      "documentation_links": 1,
+      "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
+      "capture_commit": "dbbbc4c5a37b-dirty",
+      "status": "dirty-capture",
+      "changed_files": 4,
+      "capture_date": "2026-12-14"
+    },
+    "SSH, HTTP, chat and distributed networking": {
+      "maturity": "partial",
+      "source_sha256": "cc6c8192d729ebf184149cd7b24843427c8e164592cc2ce8600f8fac9e89d8a8",
+      "physical_captures": 1,
+      "documentation_links": 2,
+      "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
+      "capture_commit": "dbbbc4c5a37b-dirty",
+      "status": "dirty-capture",
+      "changed_files": 4,
+      "capture_date": "2026-12-14"
+    },
+    "QEMU desktop and audio": {
+      "maturity": "works",
+      "source_sha256": "4fb869db81eff54f55c92163350cd44c935b2f016364f62c631a1ad1c9141dd4",
+      "physical_captures": 0,
+      "documentation_links": 2,
+      "last_capture": null,
+      "capture_commit": null,
+      "status": "no-physical-capture",
+      "changed_files": null
+    },
+    "Pi 5 HDMI desktop and audio": {
+      "maturity": "unproven",
+      "source_sha256": "0d8ec0fa2ee98be8e53309cac7ce8c53cd61bf0924453c3584bc8cf610232f5e",
+      "physical_captures": 1,
+      "documentation_links": 1,
+      "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
+      "capture_commit": "b6d669b",
+      "status": "stale",
+      "changed_files": 10,
+      "capture_date": "2026-12-05"
+    },
+    "Pi 5 microSD": {
+      "maturity": "partial",
+      "source_sha256": "f035724d72049fb424f021d27db391675efb6a79c949ef9739dc207d3eba1b47",
+      "physical_captures": 2,
+      "documentation_links": 1,
+      "last_capture": "proofs/pi5-microsd-tail-2026-11-24.txt",
+      "capture_commit": null,
+      "status": "unrecorded-commit",
+      "changed_files": null,
+      "capture_date": "2026-11-24"
+    },
+    "Pi 5 external PCIe and NVMe": {
+      "maturity": "probe-only",
+      "source_sha256": "676421871a3c4cc19902c7026ec0d8aa9fd94b927306a08f0acf28daa0bb0f49",
+      "physical_captures": 1,
+      "documentation_links": 1,
+      "last_capture": "proofs/pi5-pcie-inventory-pass-2026-11-24.txt",
+      "capture_commit": null,
+      "status": "unrecorded-commit",
+      "changed_files": null,
+      "capture_date": "2026-11-24"
+    },
+    "Pi 5 RP1 GPIO, DMA and MSI-X": {
+      "maturity": "partial",
+      "source_sha256": "d0e11413b2816b2569543802c292c887a9af9013b5bb911d5b1715772f363da5",
+      "physical_captures": 3,
+      "documentation_links": 0,
+      "last_capture": "proofs/pi5-rp1-msix-2026-11-22.txt",
+      "capture_commit": null,
+      "status": "unrecorded-commit",
+      "changed_files": null,
+      "capture_date": "2026-11-22"
+    },
+    "Pi 5 I2C, SPI, PWM and Bluetooth": {
+      "maturity": "probe-only",
+      "source_sha256": "8c4c37c37df74ec25779e8dc0ba5de3272a0ab0eeaaec30b9a4cfd530bcf976b",
+      "physical_captures": 1,
+      "documentation_links": 1,
+      "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
+      "capture_commit": "b6d669b",
+      "status": "stale",
+      "changed_files": 2,
+      "capture_date": "2026-12-05"
+    },
+    "Pi 5 thermal, RTC and power": {
+      "maturity": "partial",
+      "source_sha256": "d48eef3055503b80adb1a708b879b456586638e671a54e899ab69ada6e286849",
+      "physical_captures": 2,
+      "documentation_links": 0,
+      "last_capture": "proofs/pi5-rtc-power-2026-11-24.txt",
+      "capture_commit": null,
+      "status": "unrecorded-commit",
+      "changed_files": null,
+      "capture_date": "2026-11-24"
+    },
+    "OurHV, isolation and virtual devices": {
+      "maturity": "partial",
+      "source_sha256": "dc85bc1f2da6e5eb25bb4f5aaecbf1a4ecf034fbe15d7b7fa4937cfe06edb988",
+      "physical_captures": 1,
+      "documentation_links": 1,
+      "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
+      "capture_commit": "b6d669b",
+      "status": "stale",
+      "changed_files": 12,
+      "capture_date": "2026-12-05"
+    },
+    "Measured boot and integrity": {
+      "maturity": "partial",
+      "source_sha256": "db2ebe81dbe80417ac9c13dc62f8d5c92bc113c16b38d9fbd91edd75ae665d64",
+      "physical_captures": 2,
+      "documentation_links": 1,
+      "last_capture": "proofs/pi5-slot-b-cold-boot-2026-12-12.txt",
+      "capture_commit": null,
+      "status": "unrecorded-commit",
+      "changed_files": null,
+      "capture_date": "2026-12-12"
+    },
+    "Diagnostics and build verification": {
+      "maturity": "works",
+      "source_sha256": "2803f2934f6864e9953da383c2bc15bba40533bcd82c12af48fd4b66d9d0a436",
+      "physical_captures": 1,
+      "documentation_links": 1,
+      "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
+      "capture_commit": "b6d669b",
+      "status": "stale",
+      "changed_files": 3,
+      "capture_date": "2026-12-05"
+    },
+    "Pi Zero 2 W boot": {
+      "maturity": "unproven",
+      "source_sha256": "eed8d18c974539316e2d18539396c5c2b6d6d8333f8e1562ed09eaa57df06c06",
+      "physical_captures": 0,
+      "documentation_links": 2,
+      "last_capture": null,
+      "capture_commit": null,
+      "status": "no-physical-capture",
+      "changed_files": null
+    }
+  }
+}

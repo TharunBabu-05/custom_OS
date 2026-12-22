@@ -11,7 +11,7 @@ RELEASE = runpy.run_path(str(SCRIPTS / "verify-release-set.py"))
 METRICS = runpy.run_path(str(SCRIPTS / "release-metrics.py"))
 TOOLS = RELEASE["TOOLS"]
 REQUIRED_JOBS = (
-    "documentation-evidence", "windows-fixtures", "windows-qemu",
+    "documentation-evidence", "linux-native", "windows-fixtures", "windows-qemu",
     "traces-performance-reproducibility", "clang-sanitizers", "release-target", "release-interchange",
 )
 APP_CHECKS = (

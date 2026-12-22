@@ -40,3 +40,13 @@ foreach ($path in @('README.md', 'docs/os-status.md')) {
     }
 }
 Write-Output "PASS: docs match $($apps.Count) applications, $($ids.Count) syscall IDs, $foreground foreground slots, and $services service slots."
+& python (Join-Path $PSScriptRoot 'proof-index.py') --links-only
+if ($LASTEXITCODE) { throw 'Proof link or coverage verification failed' }
+$architecture=Get-Content -LiteralPath (Join-Path $root 'docs/architecture.md') -Raw -Encoding UTF8
+$readme=Get-Content -LiteralPath (Join-Path $root 'README.md') -Raw -Encoding UTF8
+if (!$readme.Contains('(docs/architecture.md#architecture-decisions)') -or !$readme.Contains('(docs/CONTRIBUTING.md)')) {
+    throw 'README must link the architecture decisions and maintainer guide'
+}
+foreach ($decision in Get-ChildItem -LiteralPath (Join-Path $root 'docs/adr') -File -Filter '*.md') {
+    if (!$architecture.Contains("(adr/$($decision.Name))")) { throw "Unlinked architecture decision $($decision.Name)" }
+}

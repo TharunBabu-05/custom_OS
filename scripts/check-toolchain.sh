@@ -49,3 +49,10 @@ for board in rpi_zero2w rpi5; do
     printf 'PASS: %s: freestanding ELF64 AArch64; no unresolved symbols or dynamic runtime.\n' "$board"
 done
 printf '%s\n' 'Compiler checks only: these probe binaries are NOT bootable kernels.'
+for tool in clang ld.lld llvm-objcopy llvm-ar qemu-system-riscv64 qemu-system-x86_64; do
+    command -v "$tool" >/dev/null || { printf 'ERROR: missing %s\n' "$tool" >&2; exit 1; }
+done
+for target in riscv64-none-elf x86_64-none-elf; do
+    printf 'int probe(void) { return 0; }\n' | clang --target="$target" -ffreestanding -x c -c -o "build/toolchain/$target.o" -
+done
+printf '%s\n' 'PASS: RV64 and x86_64 freestanding cross-compiler probes.'

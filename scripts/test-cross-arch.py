@@ -1,5 +1,6 @@
 """Run a shared shell, process, pipeline and persistence matrix."""
 import argparse
+import os
 from pathlib import Path
 import runpy
 import shutil
@@ -9,7 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 Guest = runpy.run_path(str(ROOT / "scripts/test-release-qemu.py"))["ReleaseGuest"]
 ARCH = ("aarch64", "riscv64", "x86_64")
-CAPABILITIES = ("Shell", "Exec", "Fork", "Pipeline", "Persistent data")
+CAPABILITIES = ("Shell", "Exec", "User pointer containment", "Fork", "Pipeline", "Persistent data")
 DISKS = {
     "riscv64": "build/riscv64-virt/OurOS-QEMU-RV64-root.img",
     "x86_64": "build/x86_64-virt/OurOS-QEMU-x86_64-root.img",
@@ -18,6 +19,8 @@ DISKS = {
 
 def start(arch, disk, log, kernel=None, *, serial_socket=False, network=False, drive_cache=None):
     qemu = ROOT / f".dist/qemu/qemu-system-{arch}.exe"
+    if os.name != "nt":
+        qemu = Path(shutil.which(f"qemu-system-{arch}") or f"qemu-system-{arch}")
     if arch == "aarch64":
         return Guest(qemu, kernel or ROOT / "build/handoff-test/kernel.bin", disk, 0, log,
                      serial_socket=serial_socket, drive_cache=drive_cache)
@@ -69,6 +72,8 @@ def run(arch, disk, work, results, *, kernel=None, v7=False):
         results["Shell"] = "PASS"
         guest.app("run /boot/HELLO.ELF", r"^Hello from an OurOS EL0 application\.$")
         results["Exec"] = "PASS"
+        guest.app("run /boot/BADPTR.ELF", r"^PASS: EL0 syscall pointers rejected kernel/null/overflow ranges; valid cursor unchanged\.$")
+        results["User pointer containment"] = "PASS"
         if arch == "x86_64":
             guest.app("run /boot/XLIB.ELF", "PASS: x86_64 dependent PIE libraries and private relocation state.")
         guest.app("run /boot/FORKCHK.ELF", r"^PASS: .*fork (?:context|resumed)")

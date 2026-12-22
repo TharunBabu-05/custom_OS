@@ -10,6 +10,10 @@ on:
         type: choice
         default: none
         options: [none, boot-platform, storage, userland, network]
+      linux_build:
+        description: Also build and boot all three QEMU architectures on Ubuntu
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,6 +26,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Verify generated documentation and classified captures
         shell: powershell
         run: |
@@ -44,7 +49,6 @@ jobs:
           python -m unittest discover -s tests -p repo_bloat_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p release_publish_test.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p release_proof_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -72,6 +76,43 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p backup_crypto_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+  linux-native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify evidence and ABI on Linux
+        shell: bash
+        run: |
+          python3 scripts/proof-index.py
+          python3 scripts/syscall-abi.py
+          python3 -m unittest discover -s tests -p proof_index_test.py
+          python3 -m unittest discover -s tests -p syscall_abi_test.py
+          python3 -m unittest discover -s tests -p repo_bloat_test.py
+          python3 -m unittest discover -s tests -p release_publish_test.py
+      - name: Run native libFuzzer parser sweeps
+        shell: bash
+        env:
+          ASAN_OPTIONS: halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: python3 scripts/fuzz-parsers.py --clang clang --runs 10000 --output build/linux-parser-fuzz
+      - name: Optional portable QEMU builds
+        if: inputs.linux_build == true
+        shell: bash
+        run: |
+          bash scripts/install-deps-ubuntu.sh
+          source scripts/arm-toolchain.sh
+          bash scripts/check-toolchain.sh
+          python3 scripts/build-portable.py --arm-bin "$arm_dist/$arm_toolchain/bin" --test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: linux-parser-fuzz
+          path: build/linux-parser-fuzz/
 
   windows-fixtures:
     runs-on: windows-latest
@@ -672,6 +713,8 @@ jobs:
           try {
             & scripts/test-host.ps1 -HostCompiler $compiler -Image $env:OUROS_CLANG_TEST_DISK
             & scripts/test-parser-corpus.ps1 -HostCompiler $compiler -Image $env:OUROS_CLANG_TEST_DISK
+            python scripts/fuzz-parsers.py --clang $env:OUROS_CLANG --runs 10000 --output build/clang/ci-logs/parser-fuzz
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
           } finally {
             Stop-Transcript
           }
@@ -682,6 +725,7 @@ jobs:
           name: clang-sanitizer-diagnostics
           path: |
             build/clang/ci-logs/*.log
+            build/clang/ci-logs/parser-fuzz/
             build/tls-live-test-*/server*.log
             build/security-corpus/last-input-*.bin
           if-no-files-found: ignore
@@ -813,7 +857,7 @@ jobs:
           overwrite: true
 
   release-summary:
-    needs: [documentation-evidence, windows-fixtures, windows-qemu, traces-performance-reproducibility, clang-sanitizers, release-target]
+    needs: [documentation-evidence, linux-native, windows-fixtures, windows-qemu, traces-performance-reproducibility, clang-sanitizers, release-target]
     permissions:
       contents: write
     if: always()
@@ -897,7 +941,7 @@ jobs:
         if: needs.release-target.result == 'success' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/publish-release.py publish build/release-download build/release-summary --output build/release-summary/github-release --tag $env:GITHUB_REF_NAME
+        run: python scripts/publish-release.py publish build/release-download build/release-summary --output build/release-summary/github-release-tag --tag $env:GITHUB_REF_NAME
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

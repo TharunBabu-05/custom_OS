@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 from urllib.parse import quote
 
@@ -201,6 +202,74 @@ def generated(path, marker, rows):
     return content, content[:first] + "\n".join([begin, *rows, end]) + content[last:]
 
 
+def git_bytes(root, *args):
+    return subprocess.check_output(["git", "-C", str(root), *args], stderr=subprocess.DEVNULL)
+
+
+def coverage(root, records, *, history=True):
+    policy = read_json(root / "docs/proof-coverage-policy.json")
+    features = read_json(root / "docs/feature-status.yml")
+    if set(policy) != {entry["feature"] for entry in features}:
+        raise ValueError("Proof coverage policy must scope every feature")
+    captures = {"proofs/" + name: (record, commits) for name, record, _, commits in records}
+    rows = {}
+    for feature in features:
+        name = feature["feature"]
+        paths = policy[name]
+        if not isinstance(paths, list) or not paths or not all(text_field(path) and (root/path).exists() and
+                    (root/path).resolve().is_relative_to(root) for path in paths):
+            raise ValueError(f"{name}: invalid proof coverage paths")
+        files = git_bytes(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", *paths)
+        digest = hashlib.sha256()
+        for path in sorted(set(files.split(b"\0")) - {b""}):
+            source = root / path.decode("utf-8")
+            if source.is_file():
+                digest.update(path+b"\0"+hashlib.sha256(source.read_bytes().replace(b"\r\n", b"\n")).digest())
+        references = [ref["path"].split("#", 1)[0] for ref in feature["proofs"]]
+        physical = [(path, *captures[path]) for path in references if path in captures]
+        row = {"maturity": feature["maturity"], "source_sha256": digest.hexdigest(),
+               "physical_captures": len(physical), "documentation_links": len(references)-len(physical)}
+        if history:
+            row.update(last_capture=None, capture_commit=None, status="no-physical-capture", changed_files=None)
+            if physical:
+                path, record, commits = max(physical, key=lambda item: (item[1]["date"], item[0]))
+                revision = record["commit"] or (next(iter(commits)) if len(commits)==1 else None)
+                row.update(last_capture=path, capture_date=record["date"], capture_commit=revision, status="unrecorded-commit")
+                if revision:
+                    try:
+                        commit = git_bytes(root, "rev-parse", "--verify", revision.removesuffix("-dirty")+"^{commit}").decode().strip()
+                    except subprocess.CalledProcessError:
+                        row["status"] = "commit-unavailable"
+                    else:
+                        changes = git_bytes(root, "diff", "--name-only", "-z", commit, "--", *paths).split(b"\0")
+                        row["changed_files"] = len([item for item in changes if item])
+                        row["status"] = ("dirty-capture" if revision.endswith("-dirty") else
+                                         "stale" if row["changed_files"] else "current")
+        rows[name] = row
+    return {"schema": 1, "features": rows}
+
+
+def verify_coverage(root, records, update=False, fingerprints_only=False):
+    policy = root / "docs/proof-coverage-policy.json"
+    if not policy.exists():
+        return
+    path = root / "docs/proof-coverage.json"
+    shallow = git_bytes(root, "rev-parse", "--is-shallow-repository").strip()==b"true"
+    history = not (fingerprints_only or shallow)
+    observed = coverage(root, records, history=history)
+    if update:
+        if not history:
+            raise ValueError("Full Git history is required to regenerate proof coverage")
+        path.write_text(json.dumps(observed, indent=2)+"\n", encoding="utf-8", newline="\n")
+        return
+    saved = read_json(path)
+    if not history:
+        saved = {"schema": saved["schema"], "features": {name: {key: row[key] for key in observed["features"][name]}
+                 for name, row in saved["features"].items()}}
+    if saved != observed:
+        raise ValueError("Proof coverage drift: run scripts/verify-proof.ps1 -All -Update and review stale evidence")
+
+
 def verify(root, update=False):
     # Windows may expand an 8.3 temporary-directory alias during resolve().
     # Resolve the root as well as its targets before checking containment.
@@ -221,13 +290,21 @@ def verify(root, update=False):
     if mismatches:
         raise ValueError("Generated documentation drift in " + ", ".join(mismatches)
                          + ". Run scripts/verify-proof.ps1 -All -Update.")
+    verify_coverage(root, captures, update)
     return len(captures)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--update", action="store_true", help="Regenerate both Markdown tables")
+    parser.add_argument("--links-only", action="store_true", help="Validate evidence links and coverage fingerprints")
     args = parser.parse_args()
+    if args.links_only:
+        records = load_captures(ROOT)
+        feature_table(ROOT, records)
+        verify_coverage(ROOT, records, fingerprints_only=True)
+        print("PASS: evidence links and coverage fingerprints.")
+        return
     count = verify(ROOT, args.update)
     print(f"PASS: {count}/{count} captures classified. "
           "The capture matrix and feature status table match their sources.")

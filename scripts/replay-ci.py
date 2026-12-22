@@ -67,6 +67,9 @@ def selected(step, matrix, failed, outcomes, needs, fail_group):
         if term == "inputs.fail_group == matrix.group":
             if matrix.get("group") != fail_group:
                 return False
+        elif term == "inputs.linux_build == true":
+            # Optional hosted Linux build is replayed directly with build-portable.py.
+            return False
         elif match := re.fullmatch(r"matrix\.(\w+) == '([^']+)'", term):
             if matrix.get(match[1]) != match[2]:
                 return False
@@ -193,14 +196,21 @@ def replay(args, steps, matrix):
                 record.update(result="success", detail="local compiler paths validated")
             else:
                 command = expand(step["run"], matrix, revision, outcomes, needs)
-                script = args.output / f"{index:02d}.ps1"
+                bash = step.get("shell") == "bash"
+                if bash and os.name == "nt":
+                    raise ValueError("Replay Linux-native steps inside a Linux/WSL checkout")
+                script = args.output / f"{index:02d}{'.sh' if bash else '.ps1'}"
                 log = script.with_suffix(".log")
-                script.write_text("$ErrorActionPreference = 'Stop'\n" + command +
-                                  "\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }\n", encoding="utf-8-sig")
+                if bash:
+                    script.write_text("set -euo pipefail\n" + command + "\n", encoding="utf-8")
+                else:
+                    script.write_text("$ErrorActionPreference = 'Stop'\n" + command +
+                                      "\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }\n", encoding="utf-8-sig")
                 step_env = {**env, **{key: expand(value, matrix, revision, outcomes, needs)
                                       for key, value in step.get("env", {}).items()}}
                 with log.open("wb") as stream:
-                    result = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script],
+                    launcher = ["bash", script] if bash else ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script]
+                    result = subprocess.run(launcher,
                                             cwd=ROOT, env=step_env, stdout=stream, stderr=subprocess.STDOUT)
                 record.update(result="success" if result.returncode == 0 else "failure",
                               exit_code=result.returncode, log=log.name, script=script.name)

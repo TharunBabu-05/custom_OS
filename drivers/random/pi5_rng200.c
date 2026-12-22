@@ -52,8 +52,10 @@ enum block_result platform_random_bytes(void *out,size_t n) { return entropy_res
 bool platform_rng_prepare(uintptr_t dtb)
 {
     if (!tested) {
+        uint64_t hz=timer_frequency();
+        if (!hz || hz>10000000000ULL) { return false; }
         uint64_t address;if (!pi5_rng200_description((const void *)dtb,0x200000,&address)) { return false; }
-        base=(uintptr_t)address;tested=true;struct rng200_io io={NULL,read_reg,write_reg,ticks,timer_frequency()};
+        base=(uintptr_t)address;tested=true;struct rng200_io io={NULL,read_reg,write_reg,ticks,hz};
         enum block_result r=rng200_init(&io,&source);unsigned char first[64]={0},second[64]={0};
         if (r==BLOCK_OK) { r=rng200_bytes(&source,first,sizeof(first)); }
         if (r==BLOCK_OK) { r=rng200_bytes(&source,second,sizeof(second)); }

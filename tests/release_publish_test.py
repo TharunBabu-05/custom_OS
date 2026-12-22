@@ -1,4 +1,5 @@
 import json
+import hashlib
 from pathlib import Path
 import runpy
 import tempfile
@@ -13,11 +14,13 @@ MANIFEST = runpy.run_path(str(ROOT / "scripts/release-manifest.py"))
 def make_fixture(directory, sdk_path, source):
     directory.mkdir(parents=True, exist_ok=True)
     with ZipFile(sdk_path, "w") as sdk_zip:
+        payloads = {f"targets/{arch}/user.ld": arch.encode() for arch in ("aarch64", "riscv64", "x86_64")}
         sdk_manifest = {"schema": 1, "sdk_version": 1, "syscall_abi": 1,
-                        "sha256": {"targets/aarch64/user.ld": "a"*64,
-                                   "targets/riscv64/user.ld": "b"*64,
-                                   "targets/x86_64/user.ld": "c"*64}}
+                        "source": source, "source_revision": source["revision"], "targets": ["aarch64", "riscv64", "x86_64"],
+                        "sha256": {name: hashlib.sha256(data).hexdigest() for name, data in payloads.items()}}
         sdk_zip.writestr("sdk.json", json.dumps(sdk_manifest))
+        for name, data in payloads.items():
+            sdk_zip.writestr(name, data)
     sdk_sha = PUBLISH["file_sha256"](sdk_path)
     targets = MANIFEST["TARGETS"]
     archives = {
@@ -71,7 +74,10 @@ class ReleasePublishTest(unittest.TestCase):
                 PUBLISH["VERIFY_SET"]["verify_set"] = lambda d, s: {
                     "source": source,
                     "sdk_sha256": PUBLISH["file_sha256"](s),
-                    "targets": {t: {"archive": f"{t}.zip", "manifest_sha256": "c"*64} for t in MANIFEST["TARGETS"]},
+                    "targets": {t: {"name": archive.name, "sha256": PUBLISH["file_sha256"](archive)}
+                                for t, (_, archive) in PUBLISH["discover_archives"](d).items()},
+                    "manifests": {t: PUBLISH["file_sha256"](sidecar)
+                                  for t, (sidecar, _) in PUBLISH["discover_archives"](d).items()},
                 }
                 meta = PUBLISH["stage_release"](rel_dir, sum_dir, out_dir, tag="v1.1.0")
                 self.assertEqual(meta["tag"], "v1.1.0")
@@ -79,10 +85,25 @@ class ReleasePublishTest(unittest.TestCase):
                 self.assertIn("OurOS-SDK-v1.zip", sums)
                 self.assertIn("qualification.json", sums)
                 self.assertIn("OurOS-Pi5-header-AB-release.zip", sums)
+                self.assertIn("release-sbom.json", sums)
+                bom = json.loads((out_dir / "assets" / "release-sbom.json").read_text(encoding="utf-8"))
+                self.assertEqual(bom["abi"], {"major": 1, "minor": 1})
+                self.assertEqual(bom["source"], source)
                 dry = PUBLISH["publish_release"](out_dir, "v1.1.0", repo="owner/repo", dry_run=True)
                 self.assertEqual(dry["mode"], "dry-run")
                 self.assertEqual(dry["asset_count"], len(meta["assets"]) + 1)
                 self.assertTrue(any(arg.endswith("SHA256SUMS.txt") for arg in dry["create_cmd"]))
+                self.assertIn("--verify-tag", dry["create_cmd"])
+                self.assertNotIn("--clobber", dry["upload_cmd"])
+                second = root / "clean-room"
+                PUBLISH["stage_release"](rel_dir, sum_dir, second, tag="v1.1.0")
+                self.assertEqual({p.name: PUBLISH["file_sha256"](p) for p in (out_dir / "assets").iterdir()},
+                                 {p.name: PUBLISH["file_sha256"](p) for p in (second / "assets").iterdir()})
+                with self.assertRaisesRegex(ValueError, "differs from the staged release tag"):
+                    PUBLISH["publish_release"](out_dir, "v1.2.0", dry_run=True)
+                (out_dir / "assets" / "release-sbom.json").write_text("{}", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "asset changed"):
+                    PUBLISH["publish_release"](out_dir, "v1.1.0", dry_run=True)
             finally:
                 PUBLISH["VERIFY_SET"]["verify_set"] = saved_verify
 

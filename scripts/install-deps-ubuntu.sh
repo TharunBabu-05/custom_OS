@@ -12,8 +12,8 @@ if [[ "$ID" != ubuntu ]]; then
 fi
 sudo apt-get update
 sudo apt-get install -y \
-    build-essential git python3 ca-certificates curl xz-utils \
-    qemu-system-arm gdb-multiarch \
+    build-essential git python3 python-is-python3 ca-certificates curl xz-utils \
+    clang llvm lld qemu-system-arm qemu-system-misc qemu-system-x86 gdb-multiarch \
     device-tree-compiler dosfstools mtools parted file
 
 source "$(dirname -- "${BASH_SOURCE[0]}")/arm-toolchain.sh"

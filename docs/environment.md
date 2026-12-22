@@ -1,5 +1,29 @@
 # Optional Ubuntu WSL2 environment
 
+## Portable build entry point
+
+On Ubuntu, WSL2 or the project dev container, install PowerShell 7 (`pwsh`) and
+run the dependency installer. The dev container installs PowerShell and runs
+the dependency installer on creation. Use the same kernel and application
+build definitions that run on Windows.
+
+```bash
+bash scripts/install-deps-ubuntu.sh
+source scripts/arm-toolchain.sh
+bash scripts/check-toolchain.sh
+python3 scripts/build-portable.py --arm-bin "$arm_dist/$arm_toolchain/bin" --test
+python3 scripts/fuzz-parsers.py --clang clang --runs 10000
+```
+
+On macOS, install PowerShell 7, Python, LLVM tools and QEMU, and make the
+matching Arm GNU `aarch64-none-elf` tools available to the same entry point.
+The Ubuntu installer is specific to Ubuntu. GitHub Actions runs the Linux
+native checks by default and accepts `linux_build` on manual dispatch for
+the full cross-build. The current batch has local Windows/QEMU results and
+still requires Ubuntu/WSL and macOS build validation.
+
+## Earlier Windows host setup
+
 **The default workflow now runs directly in Windows PowerShell.** See
 [Native Windows build, run and debug](windows.md). The AArch64 compiler and QEMU
 have been installed locally in `.dist/`, both CPU compiler checks pass, and the

@@ -1,5 +1,13 @@
 # Architecture and staged implementation
 
+## Architecture decisions
+
+- [0001 Syscall ABI evolution](adr/0001-syscall-abi.md)
+- [0002 SMP ownership and lock boundaries](adr/0002-smp-ownership.md)
+- [0003 OurFS v7 journal and reflink ordering](adr/0003-ourfs-journal.md)
+- [0004 Static and dynamic ELF loading](adr/0004-elf-loading.md)
+- [0005 Release archive policy](adr/0005-release-archives.md)
+
 Current status (2026-11-28): the staged milestones below are complete through
 the multicore user-space stage. The tested Pi 5 boots from USB into an EL0
 serial shell with MMU protection, ASID-tagged private address spaces, timer

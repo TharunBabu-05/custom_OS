@@ -43,7 +43,8 @@ enum block_result rng200_init(const struct rng200_io *io,struct rng200_state *s)
         if (io->ticks(io->context)-start>=io->hz) { break; }
     }
     if (!warm) { return failed(s,BLOCK_TIMEOUT); }
-    s->phase=4;uint32_t ignored=0;
+    /* Warm-up and discarded-word collection each have a bounded deadline. */
+    s->phase=4;start=io->ticks(io->context);uint32_t ignored=0;
     for (unsigned i=0;i<16;++i) {
         enum block_result r=word(s,start,&ignored);if (r!=BLOCK_OK) { crypto_wipe(&ignored,sizeof(ignored));return failed(s,r); }++s->discarded;
     }

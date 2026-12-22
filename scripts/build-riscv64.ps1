@@ -68,7 +68,7 @@ try {
     }
     & $ar rcsD "$out/libposix.a" "$out/posix.o" "$out/posix_main.o" "$out/pthread.o" "$out/inet.o"
     if ($LASTEXITCODE) { throw 'RV64 POSIX archive failed' }
-    foreach ($app in @('shell','hello','forkchk','spin','echo','cat','wc','portdiag','grep','head','tail','cut','sort','uniq','tr','cmp','hexdump','forth')) {
+    foreach ($app in @('shell','hello','badptr','forkchk','spin','echo','cat','wc','portdiag','grep','head','tail','cut','sort','uniq','tr','cmp','hexdump','forth')) {
         $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')
         & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' "user/applications/$app.c" user/runtime/text_io.c $runtime -o $exe
         if ($LASTEXITCODE) { throw "RV64 $app build failed" }

@@ -4,11 +4,14 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 Push-Location $ProjectRoot
 try {
-    $clang=if ($env:OUROS_CLANG) { $env:OUROS_CLANG } else { '.dist/msys-clang/clang64/bin/clang.exe' }
+    $clang=if ($env:OUROS_CLANG) { $env:OUROS_CLANG } elseif ($ToolSuffix) { '.dist/msys-clang/clang64/bin/clang.exe' }
+           else { (Get-Command clang -ErrorAction Stop).Source }
     $clang=(Resolve-Path -LiteralPath $clang).Path
     $bin=Split-Path -Parent $clang
-    $copy=Join-Path $bin 'llvm-objcopy.exe'
-    $ar=Join-Path $bin 'llvm-ar.exe'
+    $copy=Join-Path $bin "llvm-objcopy$ToolSuffix"
+    $ar=Join-Path $bin "llvm-ar$ToolSuffix"
+    if (!(Test-Path -LiteralPath $copy)) { $copy=(Get-Command llvm-objcopy -ErrorAction Stop).Source }
+    if (!(Test-Path -LiteralPath $ar)) { $ar=(Get-Command llvm-ar -ErrorAction Stop).Source }
     $out='build/x86_64-virt'
     New-Item -ItemType Directory -Force -Path $out | Out-Null
     . "$PSScriptRoot/reproducible.ps1"
@@ -51,7 +54,7 @@ try {
         Native $clang ($flags+@('-mcmodel=large','-Iuser/runtime/posix','-c',"user/runtime/$source.c",'-o',"$out/$source.o"))
     }
     Native $ar @('rcsD',"$out/libposix.a","$out/posix.o","$out/posix_main.o","$out/pthread.o","$out/inet.o")
-    foreach ($app in @('hello','shell','forkchk','spin','echo','cat','portdiag','grep','wc','head','tail','cut','sort','uniq','tr','cmp','hexdump','forth')) {
+    foreach ($app in @('hello','shell','badptr','forkchk','spin','echo','cat','portdiag','grep','wc','head','tail','cut','sort','uniq','tr','cmp','hexdump','forth')) {
         $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')
         Native $clang ($flags+$link+@('-mcmodel=large','-Wl,-T,linker/x86_64-user.ld,-z,max-page-size=4096',
             "user/applications/$app.c",'user/runtime/text_io.c',"$out/libuos.a",'-o',$exe))
@@ -91,7 +94,9 @@ try {
         'network/ethernet_ipv4.c','network/udp.c','network/tcp.c','lib/crypto.c','filesystem/persist.c','filesystem/ourfs_v7.c','lib/sha256.c','lib/compress.c',
         '-o',"$out/kernel.elf"))
     Native $copy @('-O','binary',"$out/kernel.elf","$out/OurOS-QEMU-x86_64.img")
-    $symbols=& (Join-Path $bin 'llvm-nm.exe') "$out/kernel.elf"
+    $nm=Join-Path $bin "llvm-nm$ToolSuffix"
+    if (!(Test-Path -LiteralPath $nm)) { $nm=(Get-Command llvm-nm -ErrorAction Stop).Source }
+    $symbols=& $nm "$out/kernel.elf"
     if ($LASTEXITCODE) { throw 'Cannot read x86 kernel handoff symbols' }
     $entry=[regex]::Match(($symbols -join "`n"),'(?m)^([0-9a-f]+) T x86_efi_entry\s*$').Groups[1].Value
     $end=[regex]::Match(($symbols -join "`n"),'(?m)^([0-9a-f]+) B x86_memory_end\s*$').Groups[1].Value
@@ -105,7 +110,9 @@ try {
     Native $clang ($efiFlags+@('-c','lib/uefi_loader.c','-o',"$out/efi-loader.obj"))
     Native $clang ($efiFlags+@('-c','lib/memory.c','-o',"$out/efi-memory.obj"))
     $efi="$out/BOOTX64.EFI"
-    Native (Join-Path $bin 'lld-link.exe') @('/nologo','/nodefaultlib','/machine:x64','/subsystem:efi_application','/timestamp:0',
+    $efiLink=Join-Path $bin "lld-link$ToolSuffix"
+    if (!(Test-Path -LiteralPath $efiLink)) { $efiLink=(Get-Command lld-link -ErrorAction Stop).Source }
+    Native $efiLink @('/nologo','/nodefaultlib','/machine:x64','/subsystem:efi_application','/timestamp:0',
         '/entry:efi_main','/base:0x400000',"/out:$efi","$out/uefi.obj","$out/uefi_payload.obj",
         "$out/efi-acpi.obj","$out/efi-loader.obj","$out/efi-memory.obj")
     . "$PSScriptRoot/data-format.ps1"

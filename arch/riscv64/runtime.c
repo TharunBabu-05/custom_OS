@@ -96,7 +96,7 @@ static bool make_private(struct app *app,unsigned slot)
 }
 bool rv_check_user_range(const struct app *app,uint64_t address,size_t size,unsigned rights)
 {
-    if (address<RV_USER_CODE) { return false; }
+    if (!app || address<RV_USER_CODE) { return false; }
     uint64_t offset=address-RV_USER_CODE;
     if (offset>=(uint64_t)USER_SLOTS*RV_PAGE || size>(uint64_t)USER_SLOTS*RV_PAGE-offset) { return false; }
     uint64_t end=(offset+(size ? size-1 : 0))/RV_PAGE;
@@ -109,7 +109,7 @@ bool rv_check_user_range(const struct app *app,uint64_t address,size_t size,unsi
 }
 bool rv_copy_from_user(const struct app *app,void *dst,uint64_t address,size_t size)
 {
-    if (!rv_check_user_range(app,address,size,USER_R)) { return false; }
+    if ((size && !dst) || !rv_check_user_range(app,address,size,USER_R)) { return false; }
     uint8_t *out=dst;
     uint64_t offset=address-RV_USER_CODE;
     for (size_t done=0;done<size;) {
@@ -135,7 +135,7 @@ int64_t rv_prepare_user_write(struct app *app,uint64_t address,size_t size)
 }
 bool rv_copy_to_user(struct app *app,uint64_t address,const void *src,size_t size)
 {
-    if (rv_prepare_user_write(app,address,size)<0) { return false; }
+    if ((size && !src) || rv_prepare_user_write(app,address,size)<0) { return false; }
     const uint8_t *in=src;
     uint64_t offset=address-RV_USER_CODE;
     for (size_t done=0;done<size;) {

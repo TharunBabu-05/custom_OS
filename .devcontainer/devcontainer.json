@@ -1,0 +1,9 @@
+{
+  "name": "OurOS Ubuntu development",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "features": {
+    "ghcr.io/devcontainers/features/powershell:1": {}
+  },
+  "postCreateCommand": "bash scripts/install-deps-ubuntu.sh",
+  "remoteUser": "vscode"
+}

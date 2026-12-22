@@ -14,8 +14,8 @@ static bool rd(void *ctx,unsigned at,uint32_t *v)
     switch (at) {
     case 0:*v=m.mode==1 ? UINT32_MAX : m.control;break;
     case 0x18:*v=m.mode==2 || (m.mode==8 && m.data_words>35) ? 0x80000000 : m.mode==3 ? 32 : 0;break;
-    case 0x0c:*v=m.mode==4 ? 0 : m.mode==5 ? UINT32_MAX : 64;break;
-    case 0x24:*v=m.mode==6 ? 0 : m.mode==7 ? UINT32_MAX : 16;break;
+    case 0x0c:*v=m.mode==4 || (m.mode==12 && m.time<900) ? 0 : m.mode==5 ? UINT32_MAX : 64;break;
+    case 0x24:*v=m.mode==6 || (m.mode==12 && m.time<1100) ? 0 : m.mode==7 ? UINT32_MAX : 16;break;
     case 0x20:
         ++m.data_words;if (m.mode==9 || (m.mode==10 && m.data_words>35)) { *v=0x12345678; }
         else { m.value=m.value*1664525u+1013904223u;*v=m.value; }break;
@@ -51,6 +51,9 @@ int main(void)
     }
     seed(true);s=(struct rng200_state){0};assert(rng200_init(&io,&s)==BLOCK_OK && s.inherited && !m.writes);
     calls=m.calls;assert(rng200_bytes(&s,first,0)==BLOCK_ARGUMENT && rng200_bytes(&s,first,257)==BLOCK_ARGUMENT && m.calls==calls);
+    seed(false);m.mode=12;s=(struct rng200_state){0};
+    assert(rng200_init(&io,&s)==BLOCK_OK && s.discarded==16 && m.time>=1100);
+    assert(rng200_bytes(&s,first,32)==BLOCK_OK);
     for (unsigned fail=1;fail<=total;++fail) {
         seed(false);s=(struct rng200_state){0};m.fail_at=fail;enum block_result r=rng200_init(&io,&s);
         if (fail<=init_calls) { assert(r!=BLOCK_OK && !s.ready && m.calls==fail); }
